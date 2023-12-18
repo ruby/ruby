@@ -90,6 +90,12 @@ static ID id_instance_variables_to_inspect;
 /*! \endcond */
 
 
+/**
+ * Hide `obj` from `ObjectSpace`.
+ *
+ * \param[in] The `obj` to hide
+ * \return The now-hidden object
+ **/
 VALUE
 rb_obj_hide(VALUE obj)
 {
