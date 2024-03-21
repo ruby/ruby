@@ -37,7 +37,7 @@ static VALUE eSSLErrorWaitReadable;
 static VALUE eSSLErrorWaitWritable;
 
 static ID id_call, id_npn_protocols_encoded, id_each, id_original_context,
-          id_io;
+          id_io, id_read_nonblock, id_write_nonblock, id_bio_rbuf, id_bio_wbuf;
 static VALUE sym_wait_readable, sym_wait_writable;
 
 static ID id_i_cert_store, id_i_ca_file, id_i_ca_path, id_i_verify_mode,
@@ -52,6 +52,9 @@ static ID id_i_context, id_i_hostname, id_i_sync_close;
 
 static int ossl_ssl_ex_ptr_idx;
 static int ossl_sslctx_ex_ptr_idx;
+
+static BIO_METHOD *ossl_ssl_bio_meth;
+static VALUE nonblock_kwargs;
 
 static void
 ossl_sslctx_mark(void *ptr)
@@ -1794,8 +1797,11 @@ ossl_ssl_s_alloc(VALUE klass)
  *    SSLSocket.new(io, ctx) => aSSLSocket
  *    SSLSocket.new(io, ctx, sync_close:) => aSSLSocket
  *
- * Creates a new SSL socket from _io_ which must be a real IO object (not an
- * IO-like object that responds to read/write).
+ * Creates a new SSL socket from the underlying socket _io_ and the SSLContext
+ * _ctx_.
+ *
+ * _io_ is typically a TCPSocket or Socket from the socket library, but can be
+ * any object that behaves like an IO object. See below for details.
  *
  * If _ctx_ is provided the SSL Sockets initial params will be taken from
  * the context.
@@ -1808,6 +1814,20 @@ ossl_ssl_s_alloc(VALUE klass)
  *
  * This method will freeze the SSLContext if one is provided;
  * however, session management is still allowed in the frozen SSLContext.
+ *
+ * == Using an \IO-like object as the underlying socket
+ *
+ * As of version 4.1, _io_ must respond to at least the following methods,
+ * which must behave in the same way as the methods of IO with the same name:
+ *
+ * - <tt>write_nonblock(string, exception: false)</tt>
+ * - <tt>read_nonblock(maxlen, buffer, exception: false)</tt>
+ * - <tt>wait_readable(timeout)</tt>
+ * - <tt>wait_writable(timeout)</tt>
+ * - <tt>close</tt>
+ * - <tt>closed?</tt>
+ *
+ * Future versions may require _io_ to respond to more methods of IO.
  */
 static VALUE
 ossl_ssl_initialize(int argc, VALUE *argv, VALUE self)
@@ -1838,7 +1858,6 @@ ossl_ssl_initialize(int argc, VALUE *argv, VALUE self)
     rb_ivar_set(self, id_original_context, v_ctx);
     ossl_sslctx_setup(v_ctx);
 
-    Check_Type(io, T_FILE);
     rb_ivar_set(self, id_io, io);
 
     ssl = SSL_new(ctx);
@@ -1878,24 +1897,35 @@ io_descriptor_fallback(VALUE io)
 #define rb_io_descriptor io_descriptor_fallback
 #endif
 
+static BIO *ossl_ssl_bio_setup(SSL *ssl);
+
 static VALUE
 ossl_ssl_setup(VALUE self)
 {
     VALUE io;
     SSL *ssl;
-    rb_io_t *fptr;
 
     GetSSL(self, ssl);
     if (ssl_started(ssl))
         return Qtrue;
 
     io = ossl_ssl_get_io(self);
-    GetOpenFile(io, fptr);
-    rb_io_check_readable(fptr);
-    rb_io_check_writable(fptr);
-    rb_io_set_nonblock(fptr);
-    if (!SSL_set_fd(ssl, TO_SOCKET(rb_io_descriptor(io))))
-        ossl_raise(eSSLError, "SSL_set_fd");
+    if (RB_TYPE_P(io, T_FILE)) {
+        rb_io_t *fptr;
+        GetOpenFile(io, fptr);
+        rb_io_check_readable(fptr);
+        rb_io_check_writable(fptr);
+        rb_io_set_nonblock(fptr);
+        if (!SSL_set_fd(ssl, TO_SOCKET(rb_io_descriptor(io))))
+            ossl_raise(eSSLError, "SSL_set_fd");
+    }
+    else {
+        rb_ivar_set(self, id_bio_rbuf, rb_str_buf_new(0));
+        rb_ivar_set(self, id_bio_wbuf, rb_str_buf_new(0));
+
+        BIO *bio = ossl_ssl_bio_setup(ssl);
+        SSL_set_bio(ssl, bio, bio);
+    }
 
     return Qtrue;
 }
@@ -1914,6 +1944,8 @@ ssl_unset_fd_if_closed(const SSL *ssl)
     VALUE self = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
     VALUE io = ossl_ssl_get_io(self);
 
+    if (!RB_TYPE_P(io, T_FILE))
+        return;
     if (RTEST(rb_io_closed_p(io))) {
         BIO *bio = SSL_get_rbio(ssl);
         BIO_set_fd(bio, -1, BIO_NOCLOSE);
@@ -1923,7 +1955,9 @@ ssl_unset_fd_if_closed(const SSL *ssl)
 static void
 ssl_call_begin(VALUE self)
 {
-    (void)rb_io_descriptor(ossl_ssl_get_io(self));
+    VALUE io = ossl_ssl_get_io(self);
+    if (RB_TYPE_P(io, T_FILE))
+        (void)rb_io_descriptor(io);
     ossl_cb_state_begin();
 }
 
@@ -2738,6 +2772,227 @@ ossl_ssl_get_group(VALUE self)
 }
 #endif
 
+/*
+ * ossl_ssl_bio_meth
+ */
+static BIO *
+ossl_ssl_bio_setup(SSL *ssl)
+{
+    BIO *bio = BIO_new(ossl_ssl_bio_meth);
+    if (!bio)
+        ossl_raise(eOSSLError, "BIO_new");
+
+    BIO_set_data(bio, ssl);
+    BIO_set_init(bio, 1);
+    return bio;
+}
+
+struct bio_call_args {
+    int state_orig;
+    VALUE (*func)(VALUE);
+    VALUE args;
+};
+
+static VALUE
+bio_call_jump(VALUE args_)
+{
+    struct bio_call_args *args = (void *)args_;
+    rb_jump_tag(args->state_orig);
+}
+
+static VALUE
+bio_call_rescue(VALUE args_, VALUE exc)
+{
+    struct bio_call_args *args = (void *)args_;
+    return args->func(args->args);
+}
+
+static VALUE
+bio_call_pending(VALUE args_)
+{
+    return rb_rescue(bio_call_jump, args_, bio_call_rescue, args_);
+}
+
+/*
+ * BIO functions may be called by OpenSSL when something has already gone
+ * wrong, such as when a Ruby callback registered to SSLContext raised an
+ * exception or was interrupted by Thread#kill.
+ *
+ * Here, we execute func(args) when a jump is already pending, but only if it
+ * is an ordinary StandardError, because we don't want to swallow a fatal like
+ * Thread#kill.
+ */
+static int
+bio_call(VALUE (*func)(VALUE), VALUE args)
+{
+    struct ossl_err_state es;
+    int state, state_orig = ossl_cb_state_get();
+
+    ossl_err_state_save(&es);
+    if (!state_orig) {
+        rb_protect(func, args, &state);
+        if (state)
+            ossl_cb_state_set(state);
+    }
+    else {
+        struct bio_call_args pargs = { state_orig, func, args };
+        ossl_cb_state_end();
+        ossl_cb_state_begin();
+        rb_protect(bio_call_pending, (VALUE)&pargs, &state);
+        ossl_cb_state_set(state ? state : state_orig);
+    }
+    ossl_err_state_restore(&es);
+
+    errno = 0;
+#ifdef _WIN32
+    WSASetLastError(0);
+#endif
+    return !state;
+}
+
+struct bwrite_args {
+    BIO *bio;
+    const char *data;
+    int dlen;
+    int ret;
+};
+
+static VALUE
+bio_bwrite0(VALUE args_)
+{
+    struct bwrite_args *args = (void *)args_;
+    SSL *ssl;
+    VALUE self, io, buf, fargs[2], ret;
+
+    ssl = BIO_get_data(args->bio);
+    self = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
+    io = ossl_ssl_get_io(self);
+
+    buf = rb_attr_get(self, id_bio_wbuf);
+    if ((rb_len_t)rb_str_capacity(buf) >= args->dlen)
+        rb_str_modify(buf);
+    else
+        rb_str_modify_expand(buf, args->dlen - RSTRING_LEN(buf));
+    memcpy(RSTRING_PTR(buf), args->data, args->dlen);
+    rb_str_set_len(buf, args->dlen);
+
+    fargs[0] = buf;
+    fargs[1] = nonblock_kwargs;
+    ret = rb_funcallv_kw(io, id_write_nonblock, 2, fargs, RB_PASS_KEYWORDS);
+
+    if (RB_INTEGER_TYPE_P(ret)) {
+        int len = NUM2INT(ret);
+        if (len < 0 || len > args->dlen)
+            rb_raise(rb_eTypeError, "write_nonblock wrote too much data");
+        args->ret = len;
+    }
+    else if (ret == sym_wait_readable) {
+        BIO_set_retry_read(args->bio);
+        args->ret = -1;
+    }
+    else if (ret == sym_wait_writable) {
+        BIO_set_retry_write(args->bio);
+        args->ret = -1;
+    }
+    else {
+        rb_raise(rb_eTypeError, "write_nonblock must return an Integer, "
+                 ":wait_readable, or :wait_writable");
+    }
+    return Qnil;
+}
+
+static int
+bio_bwrite(BIO *bio, const char *data, int dlen)
+{
+    struct bwrite_args args = { bio, data, dlen, -1 };
+    BIO_clear_retry_flags(bio);
+    if (bio_call(bio_bwrite0, (VALUE)&args))
+        return args.ret;
+    return -1;
+}
+
+struct bread_args {
+    BIO *bio;
+    char *data;
+    int dlen;
+    int ret;
+};
+
+static VALUE
+bio_bread0(VALUE args_)
+{
+    struct bread_args *args = (void *)args_;
+    SSL *ssl;
+    VALUE self, io, fargs[3], ret;
+
+    ssl = BIO_get_data(args->bio);
+    self = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
+    io = ossl_ssl_get_io(self);
+
+    fargs[0] = INT2NUM(args->dlen);
+    fargs[1] = rb_attr_get(self, id_bio_rbuf);
+    fargs[2] = nonblock_kwargs;
+    ret = rb_funcallv_kw(io, id_read_nonblock, 3, fargs, RB_PASS_KEYWORDS);
+
+    if (RB_TYPE_P(ret, T_STRING)) {
+        int len = RSTRING_LENINT(ret);
+        if (len > args->dlen)
+            rb_raise(rb_eTypeError, "read_nonblock returned too much data");
+        memcpy(args->data, RSTRING_PTR(ret), len);
+        args->ret = len;
+    }
+    else if (NIL_P(ret)) {
+#if OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)
+        /*
+         * Only needed for OpenSSL 3.x. OpenSSL 4.x will automatically handle
+         * it based on the return value of 0 in the BIO layer.
+         *
+         * OpenSSL 1.1.1, LibreSSL, and AWS-LC don't use BIO_eof().
+         */
+        BIO_set_flags(args->bio, BIO_FLAGS_IN_EOF);
+#endif
+        args->ret = 0;
+    }
+    else if (ret == sym_wait_readable) {
+        BIO_set_retry_read(args->bio);
+        args->ret = -1;
+    }
+    else if (ret == sym_wait_writable) {
+        BIO_set_retry_write(args->bio);
+        args->ret = -1;
+    }
+    else {
+        rb_raise(rb_eTypeError, "read_nonblock must return a String, nil, "
+                 ":wait_readable, or :wait_writable");
+    }
+    return Qnil;
+}
+
+static int
+bio_bread(BIO *bio, char *data, int dlen)
+{
+    struct bread_args args = { bio, data, dlen, -1 };
+    BIO_clear_retry_flags(bio);
+    if (bio_call(bio_bread0, (VALUE)&args))
+        return args.ret;
+    return -1;
+}
+
+static long
+bio_ctrl(BIO *bio, int cmd, long larg, void *parg)
+{
+    switch (cmd) {
+#if OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)
+      case BIO_CTRL_EOF:
+        return BIO_test_flags(bio, BIO_FLAGS_IN_EOF) != 0;
+#endif
+      case BIO_CTRL_FLUSH:
+        return 1;
+      default:
+        return 0;
+    }
+}
+
 #endif /* !defined(OPENSSL_NO_SOCK) */
 
 void
@@ -3337,6 +3592,10 @@ Init_ossl_ssl(void)
     id_each = rb_intern_const("each");
     id_original_context = rb_intern_const("original_context");
     id_io = rb_intern_const("io");
+    id_read_nonblock = rb_intern_const("read_nonblock");
+    id_write_nonblock = rb_intern_const("write_nonblock");
+    id_bio_rbuf = rb_intern_const("bio_rbuf");
+    id_bio_wbuf = rb_intern_const("bio_wbuf");
 
 #define DefIVarID(name) do \
     id_i_##name = rb_intern_const("@"#name); while (0)
@@ -3370,5 +3629,25 @@ Init_ossl_ssl(void)
     DefIVarID(context);
     DefIVarID(hostname);
     DefIVarID(sync_close);
+
+    int bio_index = BIO_get_new_index();
+    if (bio_index < 0)
+        rb_raise(rb_eRuntimeError, "BIO_get_new_index");
+    ossl_ssl_bio_meth = BIO_meth_new(BIO_TYPE_SOURCE_SINK | bio_index,
+                                     "Ruby IO-like object");
+    if (!ossl_ssl_bio_meth)
+        rb_raise(rb_eRuntimeError, "BIO_meth_new");
+    if (!BIO_meth_set_write(ossl_ssl_bio_meth, bio_bwrite) ||
+        !BIO_meth_set_read(ossl_ssl_bio_meth, bio_bread) ||
+        !BIO_meth_set_ctrl(ossl_ssl_bio_meth, bio_ctrl)) {
+        BIO_meth_free(ossl_ssl_bio_meth);
+        ossl_ssl_bio_meth = NULL;
+        rb_raise(rb_eRuntimeError, "BIO_meth_set_*");
+    }
+
+    nonblock_kwargs = rb_hash_new();
+    rb_hash_aset(nonblock_kwargs, ID2SYM(rb_intern_const("exception")), Qfalse);
+    rb_obj_freeze(nonblock_kwargs);
+    rb_global_variable(&nonblock_kwargs);
 #endif /* !defined(OPENSSL_NO_SOCK) */
 }

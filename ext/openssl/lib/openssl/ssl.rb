@@ -465,10 +465,10 @@ module OpenSSL
       #   begin
       #     ssl.connect_nonblock
       #   rescue IO::WaitReadable
-      #     IO.select([s2])
+      #     ssl.wait_readable
       #     retry
       #   rescue IO::WaitWritable
-      #     IO.select(nil, [s2])
+      #     ssl.wait_writable
       #     retry
       #   end
       #
@@ -503,10 +503,10 @@ module OpenSSL
       #   begin
       #     ssl.accept_nonblock
       #   rescue IO::WaitReadable
-      #     IO.select([s2])
+      #     ssl.wait_readable
       #     retry
       #   rescue IO::WaitWritable
-      #     IO.select(nil, [s2])
+      #     ssl.wait_writable
       #     retry
       #   end
       #
