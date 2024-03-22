@@ -1966,8 +1966,7 @@ static VALUE
 peeraddr_ip_str(VALUE self)
 {
     VALUE io = ossl_ssl_get_io(self);
-    return rb_rescue2(peer_ip_address, io, fallback_peer_ip_address, Qnil,
-                      rb_eSystemCallError, (VALUE)0);
+    return rb_rescue(peer_ip_address, io, fallback_peer_ip_address, Qnil);
 }
 
 static VALUE

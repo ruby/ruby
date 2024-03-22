@@ -269,25 +269,6 @@ module OpenSSL
       def wait_writable(*args)
         to_io.wait_writable(*args)
       end
-
-      if IO.method_defined?(:timeout)
-        def timeout
-          to_io.timeout
-        end
-
-        def timeout=(value)
-          to_io.timeout=(value)
-        end
-      else
-        def timeout
-          nil
-        end
-
-        def timeout=(value)
-          raise NotImplementedError,
-            "IO#timeout= is not available on this Ruby version"
-        end
-      end
     end
 
     def verify_certificate_identity(cert, hostname)
@@ -410,6 +391,23 @@ module OpenSSL
       # Ruby 3.2
       IO_TimeoutError = defined?(IO::TimeoutError) ? IO::TimeoutError : IOError
       private_constant :IO_TimeoutError
+
+      def timeout
+        io = self.io
+        unless io.respond_to?(:timeout)
+          return nil
+        end
+        io.timeout
+      end
+
+      def timeout=(value)
+        io = self.io
+        unless io.respond_to?(:timeout=)
+          raise NotImplementedError,
+            "IO#timeout= is not available on this Ruby version"
+        end
+        io.timeout = value
+      end
 
       private def blocking(timeout = self.timeout)
         if timeout
