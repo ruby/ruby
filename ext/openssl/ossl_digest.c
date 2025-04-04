@@ -292,6 +292,45 @@ ossl_digest_finish(VALUE self)
     return str;
 }
 
+#ifdef HAVE_EVP_DIGESTSQUEEZE
+/*
+ * call-seq:
+ *    digest.squeeze(length) -> string
+ *
+ * Returns the next _length_ bytes of output from the extendable-output
+ * function (XOF). This method can be called repeatedly to obtain successive
+ * bytes.
+ *
+ * Unlike #digest, this method changes the state of the digest instance: once
+ * it has been called, #update and #<< can no longer be used.
+ *
+ * To compute the output for a message prefix without changing the state of
+ * the original digest instance, use #dup to create a copy.
+ *
+ * See also the man page EVP_DigestSqueeze(3).
+ * This method is compatible with OpenSSL 3.3 or later.
+ */
+static VALUE
+ossl_digest_squeeze(VALUE self, VALUE length)
+{
+    EVP_MD_CTX *ctx;
+    rb_len_t size;
+    VALUE str;
+
+    GetDigest(self, ctx);
+    size = NUM2LEN(length);
+    if (size < 0)
+        rb_raise(rb_eArgError, "length must be non-negative");
+    str = rb_str_new(NULL, size);
+    if (!EVP_DigestSqueeze(ctx, (unsigned char *)RSTRING_PTR(str), size))
+        ossl_raise(eDigestError, "EVP_DigestSqueeze");
+
+    return str;
+}
+#else
+#define ossl_digest_squeeze rb_f_notimplement
+#endif
+
 /*
  *  call-seq:
  *      digest.name -> string
@@ -466,6 +505,7 @@ Init_ossl_digest(void)
     rb_define_method(cDigest, "update", ossl_digest_update, 1);
     rb_define_alias(cDigest, "<<", "update");
     rb_define_private_method(cDigest, "finish", ossl_digest_finish, 0);
+    rb_define_method(cDigest, "squeeze", ossl_digest_squeeze, 1);
     rb_define_method(cDigest, "digest_length", ossl_digest_size, 0);
     rb_define_method(cDigest, "block_length", ossl_digest_block_length, 0);
 

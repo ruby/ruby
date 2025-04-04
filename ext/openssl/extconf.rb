@@ -183,6 +183,7 @@ have_func("SSL_get_event_timeout(NULL, NULL, NULL)", ssl_h)
 
 # added in 3.3.0
 have_func("SSL_SESSION_get_time_ex(NULL)", ssl_h)
+have_func("EVP_DigestSqueeze(NULL, NULL, 0)", evp_h)
 
 # added in 3.4.0
 have_func("TS_VERIFY_CTX_set0_certs(NULL, NULL)", ts_h)
