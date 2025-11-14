@@ -2004,6 +2004,15 @@ eom
     assert_valid_syntax('build 10 do end.transform (1) {}', parser: :*)
   end
 
+  def test_command_as_the_only_argument_with_paren
+    bug21168 = '[Bug #21168]'
+    assert_valid_syntax('foo(bar baz do end)', bug21168)
+    assert_syntax_error('foo[bar baz do end]', /unexpected 'do'/, bug21168)
+    assert_syntax_error('foo[bar baz do end] = 1', /unexpected 'do'/, bug21168)
+    assert_syntax_error('foo[bar baz do end] += 1', /unexpected 'do'/, bug21168)
+    assert_syntax_error('a, foo[bar baz do end] = 1, 2', /unexpected 'do'/, bug21168)
+  end
+
   def test_numbered_parameter
     assert_valid_syntax('proc {_1}')
     assert_equal(3, eval('[1,2].then {_1+_2}'))
