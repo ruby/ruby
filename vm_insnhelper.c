@@ -3625,6 +3625,9 @@ vm_call_iseq_setup_normal(rb_execution_context_t *ec, rb_control_frame_t *cfp, s
 {
     const rb_iseq_t *iseq = def_iseq_ptr(me->def);
     const struct rb_iseq_constant_body *body = def_iseq_body(me->def);
+
+    RUBY_DTRACE_METHOD_ENTRY_HOOK(ec, me->owner, me->def->original_id);
+
     VALUE *argv = cfp->sp - calling->argc;
     VALUE *sp = argv + param_size;
     cfp->sp = argv - 1 /* recv */;
@@ -6255,30 +6258,6 @@ vm_check_keyword(lindex_t bits, lindex_t idx, const VALUE *ep)
     return Qtrue;
 }
 
-static void
-vm_dtrace(rb_event_flag_t flag, rb_execution_context_t *ec)
-{
-    if (RUBY_DTRACE_METHOD_ENTRY_ENABLED() ||
-        RUBY_DTRACE_METHOD_RETURN_ENABLED() ||
-        RUBY_DTRACE_CMETHOD_ENTRY_ENABLED() ||
-        RUBY_DTRACE_CMETHOD_RETURN_ENABLED()) {
-
-        switch (flag) {
-          case RUBY_EVENT_CALL:
-            RUBY_DTRACE_METHOD_ENTRY_HOOK(ec, 0, 0);
-            return;
-          case RUBY_EVENT_C_CALL:
-            RUBY_DTRACE_CMETHOD_ENTRY_HOOK(ec, 0, 0);
-            return;
-          case RUBY_EVENT_RETURN:
-            RUBY_DTRACE_METHOD_RETURN_HOOK(ec, 0, 0);
-            return;
-          case RUBY_EVENT_C_RETURN:
-            RUBY_DTRACE_CMETHOD_RETURN_HOOK(ec, 0, 0);
-            return;
-        }
-    }
-}
 
 static VALUE
 vm_const_get_under(ID id, rb_num_t flags, VALUE cbase)
@@ -7750,7 +7729,6 @@ vm_trace_hook(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, const VAL
     if (event & global_hooks->events) {
         /* point PC to the next instruction, like during execution, for the source line */
         reg_cfp->pc += pc_len;
-        vm_dtrace(event, ec);
         rb_exec_event_hook_orig(ec, global_hooks, event, self, 0, 0, 0 , val, 0);
         reg_cfp->pc -= pc_len;
     }
