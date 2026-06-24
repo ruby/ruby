@@ -1209,6 +1209,7 @@ typedef struct rb_vm_struct {
     st_table overloaded_cme_table; // cme -> overloaded_cme
     set_table unused_block_warning_table;
     VALUE cc_refinement_set;
+    set_table re_cache_table;
 
     // This id table contains a mapping from ID to ICs. A name used by a single IC
     // stores it directly, tagged with the low bit (see CONSTANT_CACHE_SINGLE_P),
