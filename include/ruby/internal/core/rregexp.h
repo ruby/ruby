@@ -56,6 +56,8 @@ struct RRegexp {
     /** Source code of this expression. */
     const VALUE src;
 
+    st_index_t hash;
+
     /**
      * Compiled variants for other encodings.
      *
