@@ -38,6 +38,7 @@ mod jit_frame;
 mod payload;
 mod json;
 mod ttycolors;
+mod fxhash;
 
 /// Pull in YJIT's symbols for linking the test binary in `make zjit-test`. The test binary builds
 /// ZJIT symbols and they should take precendence over the ones built for miniruby, so libminiruby
