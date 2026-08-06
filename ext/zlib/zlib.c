@@ -1458,10 +1458,26 @@ zstream_memsize(const void *p)
     return sizeof(struct zstream);
 }
 
+/*
+ * zstream_new stores the wrapper's own VALUE in stream.opaque so the
+ * Z_NEED_DICT branch can find its way back to the Ruby object.  Nothing
+ * keeps that object in PLACE, so compaction has to be told about the copy;
+ * buf, input and mutex need no entry here because zstream_mark pins them
+ * with the non-movable rb_gc_mark.
+ */
+static void
+zstream_compact(void *p)
+{
+    struct zstream *z = p;
+    if (z->stream.opaque != Z_NULL) {
+	z->stream.opaque = (voidpf)rb_gc_location((VALUE)z->stream.opaque);
+    }
+}
+
 static const rb_data_type_t zstream_data_type = {
     "zstream",
-    { zstream_mark, zstream_free, zstream_memsize, },
-     0, 0, RUBY_TYPED_FREE_IMMEDIATELY
+    { zstream_mark, zstream_free, zstream_memsize, zstream_compact, },
+    0, 0, RUBY_TYPED_FREE_IMMEDIATELY
 };
 
 static VALUE
