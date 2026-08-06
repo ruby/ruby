@@ -980,6 +980,35 @@ if defined? Zlib
       z.close
     end
 
+    def test_needdict_after_compaction
+      # zstream_new stores the stream's own VALUE in stream.opaque, and the
+      # Z_NEED_DICT branch reads it back.  Without a dcompact that copy goes
+      # stale as soon as compaction relocates the stream.  Held off-stack on
+      # purpose: a local in a live frame is pinned and hides the move.
+      omit "compaction unavailable" unless GC.respond_to?(:verify_compaction_references)
+
+      d = Zlib::Deflate.new
+      d.set_dictionary("foo")
+      s = d.deflate("foo" * 100, Zlib::FINISH)
+      d.close
+
+      $zlib_compaction_subjects = Array.new(10) { Zlib::Inflate.new }
+      begin
+        GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      rescue NotImplementedError, ArgumentError
+        omit "compaction unavailable"
+      end
+
+      $zlib_compaction_subjects.each do |z|
+        assert_raise(Zlib::NeedDict) { z.inflate(s) }
+        z.set_dictionary("foo")
+        assert_equal("foo" * 100, z.inflate(s))
+        z.close
+      end
+    ensure
+      $zlib_compaction_subjects = nil
+    end
+
     def test_multithread_deflate
       pend 'hangs' if RUBY_ENGINE == 'truffleruby'
       zd = Zlib::Deflate.new
