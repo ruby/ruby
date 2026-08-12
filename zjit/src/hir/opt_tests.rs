@@ -32151,4 +32151,164 @@ mod hir_opt_tests {
           Return v35
         ");
     }
+
+    #[test]
+    fn test_deduplicate_30k_ifelse() {
+        set_call_threshold(3);
+        eval(r#"
+            @count = 0
+            def inc(x) = @count += 1
+            def d(x)
+              if x < 1
+                inc(x)
+              else
+                inc(x)
+              end
+            end
+            def c(x)
+              if x < 1
+                d(x)
+              else
+                d(x)
+              end
+            end
+            def b(x)
+              if x < 1
+                c(x)
+              else
+                c(x)
+              end
+            end
+            def a(x)
+              if x < 1
+                b(x)
+              else
+                b(x)
+              end
+            end
+            a(0)
+            a(1)
+        "#);
+        // Deduplicate FixnumLt, Test
+        // TODO(max): Mark condition true in one branch and false in the other branch and fold
+        // nested CondBranch
+        assert_snapshot!(hir_string("a"), @"
+        fn a@<compiled>:26:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:Fixnum[1] = Const Value(1)
+          PatchPoint MethodRedefined(Integer@0x1008, <@0x1010, cme:0x1018)
+          v51:Fixnum = GuardType v10, Fixnum recompile
+          v52:BoolExact = FixnumLt v51, v15
+          CondBranchTest v52, bb5(), bb4()
+        bb5():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, b@0x1048, cme:0x1050)
+          v54:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          PushInlineFrame :b, v54 (0x1078), num_args=1
+          PatchPoint MethodRedefined(Integer@0x1008, <@0x1010, cme:0x1018)
+          CondBranchTest v52, bb9(), bb8()
+        bb9():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, c@0x1098, cme:0x10a0)
+          PushInlineFrame :c, v54 (0x10c8), num_args=1
+          PatchPoint MethodRedefined(Integer@0x1008, <@0x1010, cme:0x1018)
+          CondBranchTest v52, bb17(), bb16()
+        bb17():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, d@0x10e8, cme:0x10f0)
+          v337:BasicObject = SendDirect v54, 0x0, :d (0x1118), v51
+          PatchPoint NoEPEscape(c)
+          Jump bb14(v337)
+        bb16():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, d@0x10e8, cme:0x10f0)
+          v340:BasicObject = SendDirect v54, 0x0, :d (0x1118), v51
+          PatchPoint NoEPEscape(c)
+          Jump bb14(v340)
+        bb14(v201:BasicObject):
+          PopInlineFrame
+          PatchPoint NoEPEscape(b)
+          Jump bb6(v201)
+        bb8():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, c@0x1098, cme:0x10a0)
+          PushInlineFrame :c, v54 (0x10c8), num_args=1
+          PatchPoint MethodRedefined(Integer@0x1008, <@0x1010, cme:0x1018)
+          CondBranchTest v52, bb21(), bb20()
+        bb21():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, d@0x10e8, cme:0x10f0)
+          v347:BasicObject = SendDirect v54, 0x0, :d (0x1118), v51
+          PatchPoint NoEPEscape(c)
+          Jump bb18(v347)
+        bb20():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, d@0x10e8, cme:0x10f0)
+          v350:BasicObject = SendDirect v54, 0x0, :d (0x1118), v51
+          PatchPoint NoEPEscape(c)
+          Jump bb18(v350)
+        bb18(v243:BasicObject):
+          PopInlineFrame
+          PatchPoint NoEPEscape(b)
+          Jump bb6(v243)
+        bb6(v97:BasicObject):
+          PopInlineFrame
+          PatchPoint NoEPEscape(a)
+          CheckInterrupts
+          Return v97
+        bb4():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, b@0x1048, cme:0x1050)
+          v57:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          PushInlineFrame :b, v57 (0x1078), num_args=1
+          PatchPoint MethodRedefined(Integer@0x1008, <@0x1010, cme:0x1018)
+          CondBranchTest v52, bb13(), bb12()
+        bb13():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, c@0x1098, cme:0x10a0)
+          PushInlineFrame :c, v57 (0x10c8), num_args=1
+          PatchPoint MethodRedefined(Integer@0x1008, <@0x1010, cme:0x1018)
+          CondBranchTest v52, bb25(), bb24()
+        bb25():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, d@0x10e8, cme:0x10f0)
+          v357:BasicObject = SendDirect v57, 0x0, :d (0x1118), v51
+          PatchPoint NoEPEscape(c)
+          Jump bb22(v357)
+        bb24():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, d@0x10e8, cme:0x10f0)
+          v360:BasicObject = SendDirect v57, 0x0, :d (0x1118), v51
+          PatchPoint NoEPEscape(c)
+          Jump bb22(v360)
+        bb22(v285:BasicObject):
+          PopInlineFrame
+          PatchPoint NoEPEscape(b)
+          Jump bb10(v285)
+        bb12():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, c@0x1098, cme:0x10a0)
+          PushInlineFrame :c, v57 (0x10c8), num_args=1
+          PatchPoint MethodRedefined(Integer@0x1008, <@0x1010, cme:0x1018)
+          CondBranchTest v52, bb29(), bb28()
+        bb29():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, d@0x10e8, cme:0x10f0)
+          v367:BasicObject = SendDirect v57, 0x0, :d (0x1118), v51
+          PatchPoint NoEPEscape(c)
+          Jump bb26(v367)
+        bb28():
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1040, d@0x10e8, cme:0x10f0)
+          v370:BasicObject = SendDirect v57, 0x0, :d (0x1118), v51
+          PatchPoint NoEPEscape(c)
+          Jump bb26(v370)
+        bb26(v327:BasicObject):
+          PopInlineFrame
+          PatchPoint NoEPEscape(b)
+          Jump bb10(v327)
+        bb10(v139:BasicObject):
+          PopInlineFrame
+          PatchPoint NoEPEscape(a)
+          CheckInterrupts
+          Return v139
+        ");
+    }
 }
