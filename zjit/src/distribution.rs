@@ -100,6 +100,15 @@ impl<T: Copy + PartialEq + Default + std::fmt::Debug, const N: usize> Distributi
         Self { kind: DistributionKind::Monomorphic, buckets, num_buckets: 1 }
     }
 
+    /// Construct a polymorphic summary from the entries `items`, most frequent first.
+    pub fn polymorphic(items: &[T]) -> Self {
+        assert!(items.len() > 1, "need at least two entries");
+        assert!(items.len() <= N, "too many entries");
+        let mut buckets = [Default::default(); N];
+        buckets[..items.len()].copy_from_slice(items);
+        Self { kind: DistributionKind::Polymorphic, buckets, num_buckets: items.len() }
+    }
+
     pub fn new(dist: &Distribution<T, N>) -> Self {
         #[cfg(debug_assertions)]
         {
