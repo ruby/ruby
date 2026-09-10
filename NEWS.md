@@ -648,6 +648,11 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 * `Class.allocate` now raises `TypeError`.  `Class#initialize` was removed,
   and `Class.new` is now a singleton method of `Class`.  [[Feature #22376]]
 
+* On Windows, `Process.kill(0, pid)` now raises `Errno::ESRCH` for a process
+  that has exited but whose handle is still open, such as a child spawned by
+  `IO.popen` before it is reaped.  It used to return 1.  A process which exited
+  with the code 259 is still reported as alive. [[Feature #7082]]
+
 ## Stdlib compatibility issues
 
 * prism is now a bundled gem.  Under Bundler, `require "prism"` needs prism
@@ -1039,6 +1044,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Bug #22276]: https://bugs.ruby-lang.org/issues/22276
 [Bug #22545]: https://bugs.ruby-lang.org/issues/22545
 [Bug #22562]: https://bugs.ruby-lang.org/issues/22562
+[Feature #7082]: https://bugs.ruby-lang.org/issues/7082
 [Feature #8948]: https://bugs.ruby-lang.org/issues/8948
 [Feature #9779]: https://bugs.ruby-lang.org/issues/9779
 [Feature #14177]: https://bugs.ruby-lang.org/issues/14177
