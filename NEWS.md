@@ -728,6 +728,10 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   As with the existing skip path, `errno` is `0` because the function was
   never called.  [[Feature #22138]]
 
+* `rb_internal_thread_add_event_hook` now works on Windows.  It used to be a
+  no-op there, so a profiler built on the thread event hooks recorded nothing.
+  [[Feature #18339]]
+
 * The following APIs are added.
 
     * `RUBY_TYPED_THREAD_SAFE_FREE` [[Feature #22067]]
@@ -1047,6 +1051,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #17548]: https://bugs.ruby-lang.org/issues/17548
 [Feature #17593]: https://bugs.ruby-lang.org/issues/17593
 [Feature #17944]: https://bugs.ruby-lang.org/issues/17944
+[Feature #18339]: https://bugs.ruby-lang.org/issues/18339
 [Feature #18439]: https://bugs.ruby-lang.org/issues/18439
 [Feature #18915]: https://bugs.ruby-lang.org/issues/18915
 [Feature #19107]: https://bugs.ruby-lang.org/issues/19107
