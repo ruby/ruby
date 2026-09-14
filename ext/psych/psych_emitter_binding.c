@@ -17,6 +17,10 @@ typedef struct {
     psych_emitter_t *emitter;
     VALUE output;
     int has_output;
+    /* The libraries call the output's #write in the middle of an event, and an
+     * event emitted from there frees the one in progress, so the flag is set
+     * around #write to reject such a call. */
+    int writing;
 } psych_emitter_box_t;
 
 /* rb_gc_mark pins, which keeps the output where the writer can find it. */
@@ -68,6 +72,14 @@ static psych_emitter_t *unbox_emitter(VALUE self)
     return unbox(self)->emitter;
 }
 
+static void check_not_writing(psych_emitter_box_t *box)
+{
+    if (box->writing) {
+        rb_raise(rb_const_get(mPsych, rb_intern("Exception")),
+                "emitter is already emitting, it cannot be reused from the output's write");
+    }
+}
+
 /* An emitter made by allocate or dup, or by a subclass that skips super, has
  * nowhere to write, and the libraries abort when they flush. */
 static psych_emitter_t *unbox_initialized(VALUE self)
@@ -75,6 +87,7 @@ static psych_emitter_t *unbox_initialized(VALUE self)
     psych_emitter_box_t *box = unbox(self);
 
     if (!box->has_output) rb_raise(rb_eTypeError, "uninitialized Psych::Emitter");
+    check_not_writing(box);
     return box->emitter;
 }
 
@@ -96,15 +109,43 @@ static const char *optional_cstr(VALUE *string)
 /* Booleans test against false, so nil counts as true here. */
 #define FLAG(_value) ((_value) ? 1 : 0)
 
+struct writer_args {
+    psych_emitter_box_t *box;
+    const char *buffer;
+    size_t size;
+    int wrote;
+};
+
+static VALUE writer_body(VALUE data)
+{
+    struct writer_args *args = (struct writer_args *)data;
+    VALUE str = rb_utf8_str_new(args->buffer, (rb_len_t)args->size);
+    VALUE wrote = rb_funcall(args->box->output, id_write, 1, str);
+
+    args->wrote = (int)NUM2INT(wrote);
+    return Qnil;
+}
+
+static VALUE writer_ensure(VALUE data)
+{
+    ((psych_emitter_box_t *)data)->writing = 0;
+    return Qnil;
+}
+
 /* Not a boxing wrapper: the libraries flush in the middle of emitting an
  * event, so this is where the emitter calls into Ruby. */
 static int writer(void *data, const char *buffer, size_t size)
 {
-    psych_emitter_box_t *box = data;
-    VALUE str = rb_utf8_str_new(buffer, (rb_len_t)size);
-    VALUE wrote = rb_funcall(box->output, id_write, 1, str);
+    struct writer_args args;
 
-    return (int)NUM2INT(wrote);
+    args.box = data;
+    args.buffer = buffer;
+    args.size = size;
+    args.wrote = 0;
+    args.box->writing = 1;
+    rb_ensure(writer_body, (VALUE)&args, writer_ensure, (VALUE)args.box);
+
+    return args.wrote;
 }
 
 static VALUE set_output(VALUE self, VALUE output)
@@ -291,7 +332,13 @@ static VALUE indentation(VALUE self)
 
 static VALUE set_indentation(VALUE self, VALUE level)
 {
-    psych_emitter_set_indentation(unbox_emitter(self), NUM2INT(level));
+    psych_emitter_box_t *box = unbox(self);
+
+#ifdef PSYCH_USE_LIBFYAML
+    /* libfyaml creates its emitter again for a new option. */
+    check_not_writing(box);
+#endif
+    psych_emitter_set_indentation(box->emitter, NUM2INT(level));
     return Qnil;
 }
 
@@ -302,7 +349,12 @@ static VALUE line_width(VALUE self)
 
 static VALUE set_line_width(VALUE self, VALUE width)
 {
-    psych_emitter_set_line_width(unbox_emitter(self), NUM2INT(width));
+    psych_emitter_box_t *box = unbox(self);
+
+#ifdef PSYCH_USE_LIBFYAML
+    check_not_writing(box);
+#endif
+    psych_emitter_set_line_width(box->emitter, NUM2INT(width));
     return Qnil;
 }
 
