@@ -5,6 +5,32 @@ require_relative 'helper'
 
 module Psych
   class TestEmitter < TestCase
+    # Calls the block with the emitter it is writing for, once, from #write.
+    class ReentrantOutput
+      attr_accessor :emitter
+      attr_reader :inner_error, :string
+
+      def initialize &reenter
+        @emitter     = nil
+        @reenter     = reenter
+        @inner_error = nil
+        @string      = ''.dup
+      end
+
+      def write data
+        reenter, @reenter = @reenter, nil
+
+        begin
+          reenter.call @emitter if reenter
+        rescue => e
+          @inner_error = e
+        end
+
+        @string << data
+        data.bytesize
+      end
+    end
+
     def setup
       super
       @out = StringIO.new(''.dup)
@@ -298,6 +324,65 @@ module Psych
         emitter = Psych::Emitter.new(StringIO.new)
         assert_raise(TypeError) { emitter.alias(nil) }
       RUBY
+    end
+
+    def test_emit_is_not_reentrant
+      pend "Failing on JRuby" if RUBY_PLATFORM =~ /java/
+
+      output = ReentrantOutput.new do |emitter|
+        emitter.scalar 'inner', nil, nil, true, false, Nodes::Scalar::ANY
+      end
+      output.emitter = Psych::Emitter.new output
+
+      emit_scalar_document output.emitter, 'outer'
+      emit_scalar_document @emitter, 'outer'
+
+      assert_kind_of Psych::Exception, output.inner_error
+      assert_equal @out.string, output.string
+    end
+
+    def test_set_indentation_from_write
+      omit 'only the libfyaml backend recreates its emitter for new options' unless libfyaml?
+
+      output = ReentrantOutput.new { |emitter| emitter.indentation = 4 }
+      output.emitter = Psych::Emitter.new output
+
+      emit_scalar_document output.emitter, 'outer'
+
+      assert_kind_of Psych::Exception, output.inner_error
+    end
+
+    def test_emit_after_write_raised
+      fail_write = false
+      @out.define_singleton_method(:write) do |data|
+        raise IOError, 'write failed' if fail_write
+        super(data)
+      end
+
+      @emitter.start_stream Psych::Nodes::Stream::UTF8
+      @emitter.start_document [], [], true
+      @emitter.scalar 'foo', nil, nil, true, false, Nodes::Scalar::ANY
+      fail_write = true
+      assert_raise(IOError) { @emitter.end_document true }
+      fail_write = false
+
+      # Whether the stream can be resumed is up to the backend, but the emitter
+      # must not keep rejecting calls as if #write were still running.
+      begin
+        @emitter.end_stream
+      rescue RuntimeError => e
+        assert_not_kind_of Psych::Exception, e
+      end
+    end
+
+    private
+
+    def emit_scalar_document emitter, value
+      emitter.start_stream Psych::Nodes::Stream::UTF8
+      emitter.start_document [], [], true
+      emitter.scalar value, nil, nil, true, false, Nodes::Scalar::ANY
+      emitter.end_document true
+      emitter.end_stream
     end
   end
 end
