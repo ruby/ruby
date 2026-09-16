@@ -506,6 +506,11 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   defaults to UTF-8 as a script file does.  It used to default to the
   locale encoding, such as Windows-31J on a CP932 console.
 
+* `File::Stat#dev` and `File::Stat#rdev` on Windows now hold the volume
+  serial number instead of the drive letter index, so two paths to one file
+  through `subst` or a UNC share get the same `dev` and `ino`, and
+  `File#stat` agrees with `File.stat`.
+
 ## Stdlib compatibility issues
 
 * prism is now a bundled gem.  Under Bundler, `require "prism"` needs prism
