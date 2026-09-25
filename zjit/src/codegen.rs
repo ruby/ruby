@@ -23,7 +23,7 @@ use crate::profile::reset_profiles_remaining;
 use crate::perf;
 use crate::state::{rb_zjit_compiling_p, ZJITState};
 use crate::stats::{CompileError, exit_counter_for_compile_error, exit_counter_for_unhandled_hir_insn, incr_counter, incr_counter_by, send_fallback_counter, send_fallback_counter_for_method_type, send_fallback_counter_for_super_method_type, send_fallback_counter_ptr_for_opcode, send_fallback_counter_for_optimized_method_type};
-use crate::stats::{counter_ptr, with_compile_time_stat, trace_compile_phase, Counter, Counter::{compile_time_ns, exit_compile_error}};
+use crate::stats::{counter_ptr, with_compile_time_stat, trace_compile_phase, trace_compile_phase_with, Counter, Counter::{compile_time_ns, exit_compile_error}};
 use crate::{asm::CodeBlock, cruby::*, options::debug, virtualmem::CodePtr};
 use crate::backend::lir::{self, Assembler, CArgLocation, C_ARG_OPNDS, C_RET_OPND, CFP, EC, NATIVE_BASE_PTR, NATIVE_STACK_PTR, Opnd, SP, SideExit, SideExitRecompile, SideExitStackMap, SideExitTarget, StackMapEntry, Target, asm_ccall, asm_comment};
 use crate::hir::{self, iseq_to_hir, BlockId, Invariant, RangeType, SideExitReason::{self, *}, SpecialBackrefSymbol, SpecialObjectType};
@@ -240,8 +240,7 @@ fn gen_iseq_entry_point(cb: &mut CodeBlock, iseq: IseqPtr, jit_exception: bool) 
         return gen_exception_handler_counter(cb);
     }
 
-    let iseq_name = iseq_get_location(iseq, 0);
-    trace_compile_phase(&iseq_name, || {
+    trace_compile_phase_with(|| iseq_get_location(iseq, 0), || {
         // Compile ISEQ into High-level IR
         let function = crate::stats::with_time_stat(Counter::compile_hir_time_ns, || compile_iseq(iseq).inspect_err(|_| {
             incr_counter!(failed_iseq_count);
@@ -359,7 +358,7 @@ fn gen_iseq(cb: &mut CodeBlock, iseq: IseqPtr, function: Option<&Function>) -> R
     let mut version = IseqVersion::new(iseq);
     let start_pos = cb.get_write_pos();
     let code_ptrs = if function.is_none() {
-        trace_compile_phase(&iseq_get_location(iseq, 0), || gen_iseq_body(cb, iseq, version, function))
+        trace_compile_phase_with(|| iseq_get_location(iseq, 0), || gen_iseq_body(cb, iseq, version, function))
     } else {
         gen_iseq_body(cb, iseq, version, function)
     };
@@ -369,7 +368,7 @@ fn gen_iseq(cb: &mut CodeBlock, iseq: IseqPtr, function: Option<&Function>) -> R
             incr_counter!(compiled_iseq_count);
             // Give the new version a fresh budget of recompile exits. See exit_recompile().
             payload.num_exits_until_invalidate = get_option!(num_exits_until_invalidate);
-            trace_compile_size(cb, &iseq_get_location(iseq, 0), start_pos);
+            trace_compile_size_with(cb, || iseq_get_location(iseq, 0), start_pos);
         }
         Err(err) => {
             unsafe { version.as_mut() }.status = IseqStatus::CantCompile(err.clone());
@@ -385,12 +384,18 @@ fn gen_iseq(cb: &mut CodeBlock, iseq: IseqPtr, function: Option<&Function>) -> R
 /// `name`) and as a point on the running "code size" graph. We call this for
 /// method compiles and the startup trampolines, so the code-size graph is
 /// attributable from the moment ZJIT starts up.
-pub fn trace_compile_size(cb: &CodeBlock, name: &str, start_pos: usize) {
+/// Dynamic names go through [`trace_compile_size_with`] so they're only built when tracing.
+pub fn trace_compile_size(cb: &CodeBlock, name: &'static str, start_pos: usize) {
+    trace_compile_size_with(cb, || name, start_pos);
+}
+
+/// Like [`trace_compile_size`], but only builds the name when tracing is enabled.
+pub fn trace_compile_size_with<S: AsRef<str>>(cb: &CodeBlock, name: impl FnOnce() -> S, start_pos: usize) {
     if get_option!(trace_compiles, false) {
         if let Some(tracer) = ZJITState::get_tracer() {
             let end_pos = cb.get_write_pos();
             let size = end_pos.saturating_sub(start_pos) as u64;
-            tracer.write_compile_size(name, size, end_pos as u64);
+            tracer.write_compile_size(name().as_ref(), size, end_pos as u64);
             tracer.write_code_size_counter(size, end_pos as u64);
         }
     }
