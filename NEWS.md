@@ -565,6 +565,13 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 
 ## C API updates
 
+### Added C APIs
+
+* `int onig_region_set_position(OnigRegion* region, int at,
+  OnigPosition beg, OnigPosition end)`, similar to `onig_region_set`
+  but accepts `OnigPosition`, was added for longer offsets.  The
+  latter function is deprecated now.
+
 ### Embedded TypedData
 
 * The `RUBY_TYPED_EMBEDDABLE` flag is now public and documented and can be used by C extensions.
