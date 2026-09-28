@@ -390,6 +390,17 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal([[[1, 0], [3, 2], [1, 3]], [[2, 1], [2, 4]]], @obj.each_with_index.partition(&cond))
   end
 
+  def test_partition_with_pattern
+    @obj = [1, '2', 3, '4']
+    assert_equal([['2', '4'], [1, 3]], @obj.partition(String))
+  end
+
+  def test_partition_with_unused_block
+    assert_in_out_err [], <<-EOS, [], ["-:1: warning: given block not used"]
+      [1, "2"].partition(String) {|x| x == "2" }
+    EOS
+  end
+
   def test_group_by
     h = { 1 => [1, 1], 2 => [2, 2], 3 => [3] }
     assert_equal(h, @obj.group_by {|x| x })
