@@ -757,6 +757,127 @@ impl Vm<'_, '_, '_> {
         (text == self.prog.bytes(p, n)).then_some(pos(su + n))
     }
 
+    // -- loops of one character (see is_char_loop) --
+
+    /// Where the character that the one-character instruction `op` with
+    /// operands at `p` matches at `s` ends.
+    #[inline]
+    fn char_step(&self, op: u8, mut p: usize, s: Pos) -> Option<Pos> {
+        if s >= self.end {
+            return None;
+        }
+        match op {
+            OP_EXACT1 => (self.prog.u8(p) == self.ch(s)).then_some(s + 1),
+            OP_CCLASS | OP_CCLASS_NOT => {
+                (self.bitset_at(p, self.ch(s)) == (op == OP_CCLASS)).then(|| s + self.enclen(s))
+            }
+            OP_CCLASS_MB | OP_CCLASS_MIX => {
+                if !self.enc.is_mbc_head(self.sb, self.u(s), self.end as usize) {
+                    return (op == OP_CCLASS_MIX && self.bitset_at(p, self.ch(s))).then_some(s + 1);
+                }
+                if op == OP_CCLASS_MIX {
+                    p += SIZE_BITSET as usize;
+                }
+                let tlen = usize::try_from(self.prog.i32(p)).ok()?;
+                let mb_len = self.enclen_approx(s);
+                if s + mb_len > self.end {
+                    return None;
+                }
+                let code = self.mbc_to_code(s, s + mb_len);
+                Self::in_code_range(self.prog.bytes(p + 4, tlen), code).then_some(s + mb_len)
+            }
+            OP_CCLASS_MB_NOT | OP_CCLASS_MIX_NOT => {
+                if !self.enc.is_mbc_head(self.sb, self.u(s), self.end as usize) {
+                    return (op == OP_CCLASS_MB_NOT || !self.bitset_at(p, self.ch(s))).then_some(s + 1);
+                }
+                if op == OP_CCLASS_MIX_NOT {
+                    p += SIZE_BITSET as usize;
+                }
+                let tlen = usize::try_from(self.prog.i32(p)).ok()?;
+                let next = s + self.enclen(s);
+                let code = self.mbc_to_code(s, next);
+                (!Self::in_code_range(self.prog.bytes(p + 4, tlen), code)).then_some(next)
+            }
+            OP_ANYCHAR | OP_ANYCHAR_ML => {
+                let n = self.enclen_approx(s);
+                if s + n > self.end || (op == OP_ANYCHAR && self.is_mbc_newline_ex(s, false)) {
+                    return None;
+                }
+                Some(s + n)
+            }
+            OP_WORD | OP_NOT_WORD => (self.is_mbc_word(s) == (op == OP_WORD)).then(|| s + self.enclen(s)),
+            OP_ASCII_WORD | OP_NOT_ASCII_WORD => {
+                (self.is_mbc_ascii_word(s) == (op == OP_ASCII_WORD)).then(|| s + self.enclen(s))
+            }
+            _ => None,
+        }
+    }
+
+    /// For `char_step` of `op` in a single-byte encoding, where it looks at
+    /// one byte: what `byte_matches` gives for a byte the loop takes.
+    #[inline]
+    fn byte_class(&self, op: u8) -> Option<bool> {
+        if !self.enc.is_single_byte() {
+            return None;
+        }
+        match op {
+            OP_EXACT1 | OP_CCLASS => Some(true),
+            OP_CCLASS_NOT => Some(false),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn byte_matches(&self, op: u8, p: usize, c: u8) -> bool {
+        if op == OP_EXACT1 { self.prog.u8(p) == c } else { self.bitset_at(p, c) }
+    }
+
+    /// For OP_PUSH at `push` whose operand ends at `x`: the instruction of
+    /// its one-character loop and the start of its operands, unless the
+    /// match cache needs the states it pushes.
+    #[inline]
+    fn char_loop(&self, push: usize, x: usize) -> Option<(u8, usize)> {
+        (self.reg.is_char_loop(push) && self.msa.match_cache != MatchCache::Enabled)
+            .then(|| (self.prog.u8(x), x + 1))
+    }
+
+    /// For OP_REPEAT `mem` whose operands end at `x` and whose loop ends at
+    /// `end`: the instruction of `x: X; REPEAT_INC mem; end:`, the start of
+    /// its operands and the count, when the count is fixed. Such a repeat
+    /// pushes no state to come back to, only its counter.
+    fn char_repeat(&self, mem: i32, x: usize, end: usize) -> Option<(u8, usize, usize)> {
+        if self.msa.match_cache == MatchCache::Enabled {
+            return None;
+        }
+        let range = *self.reg.repeat_range.get(usize::try_from(mem).ok()?)?;
+        if range.lower != range.upper || range.lower < 1 {
+            return None;
+        }
+        let op = self.prog.u8(x);
+        let inc = x + 1 + char_op_len(self.prog, op, x + 1)?;
+        if inc + SIZE_OP_REPEAT_INC as usize != end
+            || self.prog.u8(inc) != OP_REPEAT_INC
+            || i32::from(self.prog.i16(inc + 1)) != mem
+        {
+            return None;
+        }
+        Some((op, x + 1, usize::try_from(range.lower).ok()?))
+    }
+
+    /// Counts `n` interrupt checks the loops replaced, and makes the check
+    /// once if any of them would have.
+    fn count_checks(&mut self, n: usize) -> VmResult<()> {
+        let total = usize::try_from(self.msa.counter).unwrap_or(0) + n;
+        self.msa.counter = (total % 128) as i32;
+        if total < 128 {
+            return Ok(());
+        }
+        match (self.msa.check)() {
+            0 => Ok(()),
+            r => Err(r as isize),
+        }
+    }
+
     // -- stack --
 
     fn grow(&mut self) -> VmResult<()> {
@@ -1956,6 +2077,36 @@ impl Vm<'_, '_, '_> {
                     OP_PUSH => {
                         let addr = self.get_reladdr(&mut p);
                         let target = Self::jump_target(p, addr);
+                        if let Some((x, operands)) = self.char_loop(pbegin, p) {
+                            let mut n = 0;
+                            if let Some(want) = self.byte_class(x) {
+                                // One byte per character, compared here
+                                // rather than with a call per character.
+                                while s < self.end && self.byte_matches(x, operands, self.ch(s)) == want {
+                                    sprev = s;
+                                    s += 1;
+                                    n += 1;
+                                }
+                            } else {
+                                while let Some(next) = self.char_step(x, operands, s) {
+                                    sprev = s;
+                                    s = next;
+                                    n += 1;
+                                }
+                            }
+                            // The JUMPs taken, then the step that fails and
+                            // pops the last state.
+                            self.count_checks(n)?;
+                            self.on_fail_match_cache()?;
+                            self.check_interrupt()?;
+                            if self.prog.u8(target) == OP_POP_STOP_BT {
+                                // The other states, which stack_stop_bt_end
+                                // would void and count as failures.
+                                self.msa.num_fails += n as i64;
+                            }
+                            p = target;
+                            break 'op Flow::Jump;
+                        }
                         cache_check!('op, pbegin);
                         self.push_state(STK_ALT, target as isize, s, sprev, pkeep)?;
                         Flow::Jump
@@ -1985,6 +2136,19 @@ impl Vm<'_, '_, '_> {
                     OP_REPEAT | OP_REPEAT_NG => {
                         let mem = self.get_memnum(&mut p); /* mem: OP_REPEAT ID */
                         let addr = self.get_reladdr(&mut p);
+                        if let Some((x, operands, n)) = self.char_repeat(mem, p, Self::jump_target(p, addr)) {
+                            for i in 0..n {
+                                let Some(next) = self.char_step(x, operands, s) else {
+                                    self.count_checks(i)?;
+                                    break 'op Flow::Fail;
+                                };
+                                sprev = s;
+                                s = next;
+                            }
+                            self.count_checks(n)?;
+                            p = Self::jump_target(p, addr);
+                            break 'op Flow::Jump;
+                        }
                         if self.stk.len() == self.stk.capacity() {
                             self.grow()?;
                         }
@@ -2251,6 +2415,40 @@ impl Vm<'_, '_, '_> {
         }
         Ok((best_len >= 0).then_some(best_len))
     }
+}
+
+/// The length of the operands at `p` of `op` when it matches exactly one
+/// character.
+fn char_op_len(prog: Reader, op: u8, p: usize) -> Option<usize> {
+    Some(match op {
+        OP_EXACT1 => 1,
+        OP_CCLASS | OP_CCLASS_NOT => SIZE_BITSET as usize,
+        OP_CCLASS_MB | OP_CCLASS_MB_NOT => 4 + usize::try_from(prog.i32(p)).ok()?,
+        OP_CCLASS_MIX | OP_CCLASS_MIX_NOT => {
+            SIZE_BITSET as usize + 4 + usize::try_from(prog.i32(p + SIZE_BITSET as usize)).ok()?
+        }
+        OP_ANYCHAR | OP_ANYCHAR_ML | OP_WORD | OP_NOT_WORD | OP_ASCII_WORD | OP_NOT_ASCII_WORD => 0,
+        _ => return None,
+    })
+}
+
+/// Whether the OP_PUSH at `push` starts `push: PUSH target; X; JUMP push;
+/// target:` over a one-character instruction X, followed by OP_END or by the
+/// end of an atomic group. Such a loop pushes a state for every character
+/// it takes, which is then discarded unused, so the VM runs it without them
+/// (`Vm::char_step`, which matches X as its arm in `run` does).
+pub(crate) fn is_char_loop(program: &[u8], push: usize, find_condition: bool) -> bool {
+    let prog = Reader { p: program };
+    let x = push + SIZE_OP_PUSH as usize;
+    let Some(len) = program.get(x).and_then(|&op| char_op_len(prog, op, x + 1)) else {
+        return false;
+    };
+    let jump = x + 1 + len;
+    let target = jump + SIZE_OP_JUMP as usize;
+    program.get(target).is_some_and(|&op| op == OP_POP_STOP_BT || (op == OP_END && !find_condition))
+        && program[jump] == OP_JUMP
+        && Vm::jump_target(target, prog.i32(jump + 1)) == push
+        && Vm::jump_target(x, prog.i32(push + 1)) == target
 }
 
 /// The memory numbers in a backref operand.
