@@ -2316,10 +2316,78 @@ fn match_at(
 
 // ---- string search used by the optimizer ----
 
+const LO: u64 = 0x0101_0101_0101_0101;
+const HI: u64 = 0x8080_8080_8080_8080;
+
+#[inline]
+fn load8(s: &[u8], p: usize) -> u64 {
+    let mut b = [0; 8];
+    b.copy_from_slice(&s[p..p + 8]);
+    u64::from_le_bytes(b)
+}
+
+/// The high bit of each zero byte of `v`, and nothing else.
+#[inline]
+fn zero_bytes(v: u64) -> u64 {
+    !(((v & !HI) + !HI) | v | !HI)
+}
+
+/// The first `p` in `start..end` where `target`, of two bytes or more,
+/// occurs in `hay`, testing its first and last bytes at eight positions at a
+/// time. The last candidate must leave room for `target`.
+#[inline]
+fn find_str(hay: &[u8], target: &[u8], start: usize, end: usize) -> Option<usize> {
+    let last = target.len() - 1;
+    let first = LO * u64::from(target[0]);
+    let tail = LO * u64::from(target[last]);
+    let mut p = start;
+    while p + 8 <= end {
+        let mut m = zero_bytes(load8(hay, p) ^ first) & zero_bytes(load8(hay, p + last) ^ tail);
+        while m != 0 {
+            let at = p + (m.trailing_zeros() / 8) as usize;
+            if hay[at + 1..at + last] == target[1..last] {
+                return Some(at);
+            }
+            m &= m - 1;
+        }
+        p += 8;
+    }
+    (p..end).find(|&at| hay[at..at + target.len()] == *target)
+}
+
+/// The first `b` in `hay`, reading eight bytes at a time.
+#[inline]
+fn find_byte(hay: &[u8], b: u8) -> Option<usize> {
+    let pattern = LO * u64::from(b);
+    let mut chunks = hay.chunks_exact(8);
+    let mut at = 0;
+    for c in &mut chunks {
+        let v = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) ^ pattern;
+        // The lowest set bit marks the first zero byte of v.
+        let zero = v.wrapping_sub(LO) & !v & HI;
+        if zero != 0 {
+            return Some(at + (zero.trailing_zeros() / 8) as usize);
+        }
+        at += 8;
+    }
+    chunks.remainder().iter().position(|&x| x == b).map(|i| at + i)
+}
+
+#[inline(never)]
 fn slow_search(enc: Enc, target: &[u8], sb: &[u8], text: usize, text_end: usize, text_range: usize) -> Option<usize> {
     let tlen = target.len();
     let end = (text_end + 1).saturating_sub(tlen).min(text_range);
     let mut s = text;
+    if enc.is_self_synchronizing() {
+        while s < end {
+            s += find_byte(&sb[s..end], target[0])?;
+            if sb[s + 1..s + tlen] == target[1..] {
+                return Some(s);
+            }
+            s += 1;
+        }
+        return None;
+    }
     let fixed = enc.min_len() == enc.max_len();
     while s < end {
         if sb[s] == target[0] && sb[s + 1..s + tlen] == target[1..] {
@@ -2333,12 +2401,33 @@ fn slow_search(enc: Enc, target: &[u8], sb: &[u8], text: usize, text_end: usize,
 /// `str_lower_case_match`: `t` against the folded text of `p..end`.
 #[inline]
 fn str_lower_case_match(enc: Enc, case_fold_flag: u32, t: &[u8], sb: &[u8], p: usize, end: usize) -> bool {
+    // Most candidates of a search fail at an ASCII first character, so
+    // that one is compared here without a call.
+    if let (Some(&t0), true) = (t.first(), p < end) {
+        if enc.is_ascii_compatible() && sb[p] < 0x80 && sb[p].to_ascii_lowercase() != t0 {
+            return false;
+        }
+    }
+    fold_match(enc, case_fold_flag, t, sb, p, end)
+}
+
+#[inline(never)]
+fn fold_match(enc: Enc, case_fold_flag: u32, t: &[u8], sb: &[u8], p: usize, end: usize) -> bool {
+    let ascii = enc.is_ascii_compatible();
     let mut lowbuf = [0u8; ONIGENC_MBC_CASE_FOLD_MAXLEN];
     let mut ti = 0;
     let mut p = p;
     while ti < t.len() {
         if p >= end {
             return false;
+        }
+        if ascii && sb[p] < 0x80 {
+            if t[ti] != sb[p].to_ascii_lowercase() {
+                return false;
+            }
+            p += 1;
+            ti += 1;
+            continue;
         }
         let lowlen = enc.mbc_case_fold(case_fold_flag, sb, &mut p, end, &mut lowbuf);
         for &c in &lowbuf[..lowlen] {
@@ -2458,25 +2547,11 @@ fn bm_search_notrev(
     None
 }
 
-/// Sunday's quick search.
-fn bm_search(reg: &Regex, target: &[u8], sb: &[u8], text: usize, text_end: usize, text_range: usize) -> Option<usize> {
-    let last = target.len() - 1;
-    let end = (text_range + last).min(text_end);
-    let mut s = text + last;
-    while s < end {
-        let mut i = last;
-        while sb[s - last + i] == target[i] {
-            if i == 0 {
-                return Some(s - last);
-            }
-            i -= 1;
-        }
-        if s + 1 == end {
-            break;
-        }
-        s += usize::from(reg.map[usize::from(sb[s + 1])]);
-    }
-    None
+/// The first occurrence of `target` from `text`, which the encoding allows
+/// to be found without regard to character heads.
+fn bm_search(target: &[u8], sb: &[u8], text: usize, text_end: usize, text_range: usize) -> Option<usize> {
+    let end = text_range.min((text_end + 1).saturating_sub(target.len()));
+    find_str(sb, target, text, end)
 }
 
 /// Sunday's quick search applied to a multibyte string (ignore case)
@@ -2545,6 +2620,10 @@ fn map_search(
     text_range: usize,
     text_end: usize,
 ) -> Option<usize> {
+    if enc.is_single_byte() {
+        let found = sb.get(text..text_range)?.iter().position(|&b| map[usize::from(b)] != 0);
+        return found.map(|i| text + i);
+    }
     let mut s = text;
     while s < text_range {
         if map[usize::from(sb[s])] != 0 {
@@ -2609,7 +2688,7 @@ fn forward_search_range(reg: &Regex, sb: &[u8], s: usize, range: usize, want_low
         let found = match reg.optimize {
             ONIG_OPTIMIZE_EXACT => slow_search(enc, &reg.exact, sb, p, end, range),
             ONIG_OPTIMIZE_EXACT_IC => slow_search_ic(enc, reg.case_fold_flag, &reg.exact, sb, p, end, range),
-            ONIG_OPTIMIZE_EXACT_BM => bm_search(reg, &reg.exact, sb, p, end, range),
+            ONIG_OPTIMIZE_EXACT_BM => bm_search(&reg.exact, sb, p, end, range),
             ONIG_OPTIMIZE_EXACT_BM_NOT_REV => bm_search_notrev(reg, &reg.exact, sb, p, end, range),
             ONIG_OPTIMIZE_EXACT_BM_IC => bm_search_ic(reg, &reg.exact, sb, p, end, range),
             ONIG_OPTIMIZE_EXACT_BM_NOT_REV_IC => bm_search_notrev_ic(reg, &reg.exact, sb, p, end, range),
