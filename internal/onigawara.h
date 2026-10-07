@@ -13,7 +13,7 @@
 #include "ruby/onigmo.h"
 
 /* Must match onigawara::ffi::ABI_VERSION. */
-#define RB_ONIGAWARA_ABI_VERSION 3
+#define RB_ONIGAWARA_ABI_VERSION 4
 
 #define RB_REGEXP_WARN_ENABLED 1
 #define RB_REGEXP_WARN_VERBOSE 2
@@ -72,7 +72,7 @@ struct rb_onigawara_info {
 };
 
 uint32_t rb_onigawara_abi_version(void);
-void rb_onigawara_init(const OnigEncodingType *ascii);
+void rb_onigawara_init(const OnigEncodingType *ascii, const OnigEncodingType *utf8);
 int rb_onigawara_take_panic_message(char *buf, size_t len);
 unsigned int rb_onigawara_get_parse_depth_limit(void);
 int rb_onigawara_set_parse_depth_limit(unsigned int depth);

@@ -2,6 +2,7 @@
 
 #include "internal.h"
 #include "internal/re.h"
+#include "ruby/encoding.h"
 
 #ifndef RB_DEFAULT_REGEXP_ENGINE
 # define RB_DEFAULT_REGEXP_ENGINE RB_REGEXP_ENGINE_ONIGMO
@@ -32,7 +33,7 @@ rb_reg_default_engine_set(rb_regexp_engine_t engine)
             rb_bug("regexp engine ABI mismatch: %u != %u",
                    rb_onigawara_abi_version(), RB_ONIGAWARA_ABI_VERSION);
         }
-        rb_onigawara_init(ONIG_ENCODING_ASCII);
+        rb_onigawara_init(ONIG_ENCODING_ASCII, rb_utf8_encoding());
         break;
 #else
         return false;

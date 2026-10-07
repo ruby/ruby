@@ -113,7 +113,7 @@ compile_onigawara(VALUE src, unsigned int options, rb_encoding *enc)
 {
     static int inited;
     if (!inited) {
-        rb_onigawara_init(ONIG_ENCODING_ASCII);
+        rb_onigawara_init(ONIG_ENCODING_ASCII, rb_utf8_encoding());
         inited = 1;
     }
     rb_onigawara_t *h;
