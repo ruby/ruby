@@ -26848,39 +26848,39 @@ mod hir_opt_tests {
         bb3(v8:HeapBasicObject):
           v95:NilClass = Const Value(nil)
           v13:Fixnum[0] = Const Value(0)
-          Jump bb6(v13)
-        bb6(v19:Fixnum):
+          Jump bb6(v8, v13)
+        bb6(v18:HeapBasicObject, v19:Fixnum):
           v23:Fixnum[10] = Const Value(10)
           PatchPoint MethodRedefined(Integer@0x1000, <@0x1008, cme:0x1010)
           v90:BoolExact = FixnumLt v19, v23
           CheckInterrupts
           CondBranchTest v90, bb4(), bb7()
         bb4():
-          v44:CShape = LoadField v8, :shape_id@0x1038
+          v44:CShape = LoadField v18, :shape_id@0x1038
           v46:CShape[0x1039] = Const CShape(0x1039)
           v47:CBool = IsBitEqual v44, v46
           CondBranch v47, bb9(), bb10()
         bb9():
-          v49:BasicObject = LoadField v8, :@levar@0x103a
+          v49:BasicObject = LoadField v18, :@levar@0x103a
           Jump bb8(v49)
         bb10():
           v51:CShape[0x103b] = GuardBitEquals v44, CShape(0x103b) recompile
           Jump bb8(v95)
         bb8(v45:BasicObject):
           PatchPoint NoEPEscape(set_value_loop)
-          CondBranchTest v45, bb5(), bb12()
+          CondBranchTest v45, bb5(v18), bb12()
         bb12():
-          v64:CShape = LoadField v8, :shape_id@0x1038
+          v64:CShape = LoadField v18, :shape_id@0x1038
           v65:CShape[0x103b] = GuardBitEquals v64, CShape(0x103b) recompile
-          StoreField v8, :@levar@0x103a, v19
-          StoreField v8, :shape_id@0x1038, v46
+          StoreField v18, :@levar@0x103a, v19
+          StoreField v18, :shape_id@0x1038, v46
           PatchPoint NoEPEscape(set_value_loop)
-          Jump bb5()
-        bb5():
+          Jump bb5(v18)
+        bb5(v74:HeapBasicObject):
           v80:Fixnum[1] = Const Value(1)
           PatchPoint MethodRedefined(Integer@0x1000, +@0x103c, cme:0x1040)
           v94:Fixnum = FixnumAdd v19, v80
-          Jump bb6(v94)
+          Jump bb6(v74, v94)
         bb7():
           CheckInterrupts
           Return v95
