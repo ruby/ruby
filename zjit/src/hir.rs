@@ -6930,13 +6930,14 @@ impl Function {
     fn canonicalize(&mut self) {
         // TODO(max): Don't make so many maps. Instead, use either undo-redo or dominator numbering
         // information for dominator tree.
+        type HashMap<K, V> = crate::fxhash::FxHashMap<K, V>;
         let mut rewrite_maps: Vec<Option<HashMap<InsnId, InsnId>>> = vec![None; self.blocks.len()];
         let mut value_numbers: Vec<Option<HashMap<Insn, InsnId>>> = vec![None; self.blocks.len()];
         let dominators = Dominators::new(self);
         for &block in dominators.cfi.reverse_post_order() {
             let idom = dominators.idom(block);
-            let mut rewrite_map = rewrite_maps[idom].clone().unwrap_or_else(|| HashMap::new());
-            let mut value_number = value_numbers[idom].clone().unwrap_or_else(|| HashMap::new());
+            let mut rewrite_map = rewrite_maps[idom].clone().unwrap_or_else(|| HashMap::default());
+            let mut value_number = value_numbers[idom].clone().unwrap_or_else(|| HashMap::default());
             self.blocks[block].insns.retain(|&insn_id| {
                 let canonical_id = self.union_find.borrow().find_const(insn_id);
 
