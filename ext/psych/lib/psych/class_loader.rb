@@ -35,6 +35,11 @@ module Psych
       sym.to_sym
     end
 
+    # Raises if instance variables may not be restored on +obj+. The
+    # unrestricted loader allows instance variables on any object.
+    def check_ivars obj
+    end
+
     constants.each do |const|
       konst = const_get const
       class_eval <<~RUBY, __FILE__, __LINE__ + 1
@@ -76,6 +81,12 @@ module Psych
     }.compact].freeze
 
     class Restricted < ClassLoader
+      # Core classes whose instances must not have instance variables
+      # restored on them unless the class is explicitly permitted. Exact
+      # class match only, so permitted subclasses (for example a String
+      # subclass with its own ivars) still load.
+      BUILTIN_CLASSES = [::String, ::Hash].freeze
+
       def initialize classes, symbols
         @classes = classes
         @symbols = symbols
@@ -89,6 +100,13 @@ module Psych
           super
         else
           raise DisallowedClass.new('load', 'Symbol')
+        end
+      end
+
+      def check_ivars obj
+        klass = obj.class
+        if BUILTIN_CLASSES.include?(klass) && !@classes.include?(klass.name)
+          raise DisallowedInstanceVariables.new(klass.name)
         end
       end
 

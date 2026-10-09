@@ -274,7 +274,9 @@ module Psych
           members = Hash[o.children.map { |c| accept c }.each_slice(2).to_a]
           list.replace members['internal']
 
-          members['ivars'].each do |ivar, v|
+          ivars = members['ivars']
+          class_loader.check_ivars(list) unless ivars.empty?
+          ivars.each do |ivar, v|
             list.instance_variable_set ivar, v
           end
           list
@@ -309,6 +311,7 @@ module Psych
             when 'elements'
               revive_hash hash, value
             when 'ivars'
+              class_loader.check_ivars(hash) unless value.children.empty?
               value.children.each_slice(2) do |k,v|
                 hash.instance_variable_set accept(k), accept(v)
               end
@@ -457,6 +460,7 @@ module Psych
         if o.respond_to?(:init_with)
           o.init_with c
         else
+          class_loader.check_ivars(o) unless h.empty?
           h.each { |k,v| o.instance_variable_set(:"@#{k}", v) }
         end
         o
