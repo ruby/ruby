@@ -2878,6 +2878,12 @@ load_file_internal(VALUE argp_v)
         return rb_parser_compile_string_path(parser, orig_fname, f, line_start);
     }
     rb_funcall(f, set_encoding, 2, rb_enc_from_encoding(enc), rb_str_new_cstr("-"));
+    if (!script) {
+        /* Non-script files never define DATA, so the rest of the file need
+         * not be left in the IO.  Reading it at once is much cheaper than
+         * letting the parser read it line by line. */
+        return rb_parser_compile_string_path(parser, orig_fname, rb_io_read_all(f), line_start);
+    }
     ast_value = rb_parser_compile_file_path(parser, orig_fname, f, line_start);
     rb_funcall(f, set_encoding, 1, rb_parser_encoding(parser));
     if (script && rb_parser_end_seen_p(parser)) {
