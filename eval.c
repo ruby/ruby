@@ -2123,7 +2123,10 @@ rb_ec_get_errinfo(const rb_execution_context_t *ec)
 static VALUE
 get_errinfo(void)
 {
-    return get_ec_errinfo(GET_EC());
+    VALUE errinfo = get_ec_errinfo(GET_EC());
+
+    if (!RB_TYPE_P(errinfo, T_OBJECT)) errinfo = Qnil;
+    return errinfo;
 }
 
 static VALUE
