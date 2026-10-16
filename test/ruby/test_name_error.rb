@@ -167,4 +167,17 @@ class TestNameError < Test::Unit::TestCase
       assert_equal(a_mesg.to_str, a_mesg.clone.to_str)
     RUBY
   end
+
+  def test_errorinfo_after_throw
+    k = Class.new
+    k.define_singleton_method(:name) { throw :d, :payload }
+    e = assert_raise(NoMethodError) { k.new.unknown_probe }
+    assert_include(catch(:d) { e.to_s }, "unknown_probe")
+    err = $!
+    msg = proc {
+      require "objspace"
+      "leaked internal object: #{ObjectSpace.dump(err)}"
+    }
+    assert(nil == err, msg)
+  end
 end
