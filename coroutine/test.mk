@@ -8,6 +8,7 @@ COROUTINE_TEST_OBJS = \
 		$(COROUTINE_TEST_DIR)/test_transfer_repeat.$(OBJEXT) \
 		$(COROUTINE_TEST_DIR)/test_transfer_return.$(OBJEXT) \
 		$(empty) # COROUTINE_TEST_OBJS
+COROUTINE_CPPFLAGS = -D_POSIX_C_SOURCE
 
 $(COROUTINE_TEST): $(COROUTINE_TEST_OBJS) $(COROUTINE_OBJ)
 	$(ECHO) linking $@
@@ -16,7 +17,7 @@ $(COROUTINE_TEST): $(COROUTINE_TEST_OBJS) $(COROUTINE_OBJ)
 # NMake defines $< only in inference rules.  Use $* to derive the source.
 $(COROUTINE_TEST_OBJS): $(COROUTINE_TEST_DIR)/.time
 	$(ECHO) compiling $(srcdir)/$*.c
-	$(Q) $(CC) $(CFLAGS) $(XCFLAGS) $(CPPFLAGS) $(COUTFLAG)$@ -c $(CSRCFLAG)$(srcdir)/$*.c
+	$(Q) $(CC) $(CFLAGS) $(XCFLAGS) $(CPPFLAGS) $(COROUTINE_CPPFLAGS) $(COUTFLAG)$@ -c $(CSRCFLAG)$(srcdir)/$*.c
 
 $(COROUTINE_TEST_DIR)/.time:
 	$(Q) $(MAKEDIRS) $(@D)
@@ -28,7 +29,7 @@ test-coroutine-prereq:
 yes-test-coroutine: test-coroutine-prereq PHONY
 	$(ACTIONS_GROUP)
 do-test-coroutine: yes-test-coroutine $(DOT_WAIT) $(COROUTINE_TEST) PHONY
-	$(Q)$(COROUTINE_TEST_RUN)
+	$(Q)$(COROUTINE_TEST_RUN) $(V0:1=-v)
 	$(ACTIONS_ENDGROUP)
 no-test-coroutine: PHONY
 
