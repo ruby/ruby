@@ -28,7 +28,7 @@ goto :optloop
     call :usage 1 1>&2
 
 :optloop
-set "opt=%1"
+set "opt=%~1"
 if not defined opt (goto :optend)
 if not "%opt:~0,1%" == "-" (goto :optend)
 if "%opt%" == "--" (shift /1 & goto :optend)
@@ -44,8 +44,8 @@ if "%opt%" == "--" (shift /1 & goto :optend)
             if not defined optarg (
                 call :die "Missing argument for %opt%"
             )
+            set "optarg=%~1"
             if "%optarg:~0,1%" == "-" (set optarg=) else (shift)
-            goto :eachopt
         :have_optarg
             if "%opt%" == "-g" (set "opt=--git" & goto :eachopt)
             if "%opt%" == "-d" (set "opt=--date" & goto :eachopt)
@@ -56,7 +56,7 @@ if "%opt%" == "--" (shift /1 & goto :optend)
             call :die "Unknown option %opt"
         ::-
     :eachopt
-    if defined optarg goto :havearg
+    if defined optarg (for %%I in ("%optarg%") do (set "optarg=%%~I") & goto :havearg)
         set "optarg=%1"
         if "%optarg:~0,1%" == "-" (set "optarg=") else (shift)
     :havearg
@@ -95,8 +95,8 @@ if "%opt%" == "--" (shift /1 & goto :optend)
 
 if not defined git goto :EOF
 
-if not "%1" == "" (set "gitdir=%1")
-if not "%2" == "" (set "head=%2")
+if not "%1" == "" (set "gitdir=%~1")
+if not "%2" == "" (set "head=%~2")
 
 set TZ=UTC
 
@@ -118,7 +118,7 @@ if not defined branch (
 ) do set "title=%%I") 2> nul
 if defined title (set title=%title:"=\"%)
 
-for /f "usebackq tokens=1-6" %%A in (
+(for /f "usebackq tokens=1-6" %%A in (
     `%git% -C "%gitdir%" log -1 --no-show-signature "--abbrev=%width%" ^
      "--date=format-local:%%FT%%TZ %%Y %%m %%d" "--format=%%h %%H %%%date_type%" "%head%" --`
 ) do (
@@ -128,7 +128,7 @@ for /f "usebackq tokens=1-6" %%A in (
     set yy=%%D
     set /a mm=1%%E %% 100
     set /a dd=1%%F %% 100
-)
+)) 2> nul
 
 if "%rev%" == "" goto :EOF
 
