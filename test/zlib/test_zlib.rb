@@ -945,6 +945,40 @@ if defined? Zlib
       zd.finish
     end
 
+    def test_deflate_in_progress
+      zd = Zlib::Deflate.new
+      s = Random.new(0).bytes(100_000)
+      zd.deflate(s, Zlib::FINISH) do
+        assert_raise(Zlib::InProgressError) { zd.close }
+        assert_raise(Zlib::InProgressError) { zd.reset }
+        assert_raise(Zlib::InProgressError) { zd.flush_next_in }
+        assert_raise(Zlib::InProgressError) { zd.flush_next_out }
+        assert_raise(Zlib::InProgressError) { zd.avail_out = 10 }
+        assert_raise(Zlib::InProgressError) { zd.params(1, Zlib::DEFAULT_STRATEGY) }
+        assert_raise(Zlib::InProgressError) { zd.set_dictionary("foo") }
+        assert_raise(Zlib::InProgressError) { zd.dup }
+        break
+      end
+      zd.finish
+    end
+
+    def test_inflate_in_progress
+      zi = Zlib::Inflate.new
+      s = Zlib.deflate(Random.new(0).bytes(100_000))
+      zi.inflate(s) do
+        assert_raise(Zlib::InProgressError) { zi.close }
+        assert_raise(Zlib::InProgressError) { zi.reset }
+        assert_raise(Zlib::InProgressError) { zi.flush_next_in }
+        assert_raise(Zlib::InProgressError) { zi.flush_next_out }
+        assert_raise(Zlib::InProgressError) { zi.avail_out = 10 }
+        assert_raise(Zlib::InProgressError) { zi.sync("foo") }
+        assert_raise(Zlib::InProgressError) { zi.sync_point? }
+        assert_raise(Zlib::InProgressError) { zi.set_dictionary("foo") }
+        break
+      end
+      zi.close
+    end
+
     def test_recursive_inflate
       original_gc_stress = GC.stress
       GC.stress = true
