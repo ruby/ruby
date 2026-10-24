@@ -1941,6 +1941,27 @@ if defined? Zlib
   end
 
   class TestZlibGzipWriter < Test::Unit::TestCase
+    def test_close_while_writing_in_another_thread
+      gz = Zlib::GzipWriter.new(StringIO.new(+""))
+      s = Random.new(0).bytes(1_000_000)
+      q = Thread::Queue.new
+      th = Thread.new do
+        gz.write(s)
+        q << true
+        10.times { gz.write(s) }
+      rescue Zlib::GzipFile::Error, Zlib::InProgressError
+      end
+      q.pop
+      begin
+        gz.close
+      rescue Zlib::InProgressError
+        Thread.pass
+        retry
+      end
+      th.join
+      assert_predicate(gz, :closed?)
+    end
+
     def test_invalid_new
       assert_raise(NoMethodError, "[ruby-dev:23228]") { Zlib::GzipWriter.new(nil).close }
       assert_raise(NoMethodError, "[ruby-dev:23344]") { Zlib::GzipWriter.new(true).close }
