@@ -3642,8 +3642,11 @@ overlapped_socket_io(BOOL input, int fd, char *buf, int len, int flags,
         wbuf.len = len;
         wbuf.buf = buf;
         memset(&wol, 0, sizeof(wol));
+        if (!overlapped_event_new(&wol, FALSE)) {
+            errno = map_errno(GetLastError());
+            return -1;
+        }
         RUBY_CRITICAL {
-            overlapped_event_new(&wol, FALSE);
             if (input) {
                 flg = flags;
                 if (addr && addrlen)
@@ -3798,8 +3801,11 @@ recvmsg(int fd, struct msghdr *msg, int flags)
         DWORD size;
         WSAOVERLAPPED wol;
         memset(&wol, 0, sizeof(wol));
+        if (!overlapped_event_new(&wol, FALSE)) {
+            errno = map_errno(GetLastError());
+            return -1;
+        }
         RUBY_CRITICAL {
-            overlapped_event_new(&wol, FALSE);
             if (stream)
                 ret = WSARecv(s, wsamsg.lpBuffers, wsamsg.dwBufferCount, &size, &wsamsg.dwFlags, &wol, NULL);
             else
@@ -3861,8 +3867,11 @@ sendmsg(int fd, const struct msghdr *msg, int flags)
         DWORD size;
         WSAOVERLAPPED wol;
         memset(&wol, 0, sizeof(wol));
+        if (!overlapped_event_new(&wol, FALSE)) {
+            errno = map_errno(GetLastError());
+            return -1;
+        }
         RUBY_CRITICAL {
-            overlapped_event_new(&wol, FALSE);
             if (stream)
                 ret = WSASend(s, wsamsg.lpBuffers, wsamsg.dwBufferCount, &size, flags, &wol, NULL);
             else
