@@ -1205,6 +1205,108 @@ ossl_crypto_fixed_length_secure_compare(VALUE dummy, VALUE str1, VALUE str2)
  * If the server certificate is invalid or <tt>context.ca_file</tt> is not set
  * when verifying peers an OpenSSL::SSL::SSLError will be raised.
  *
+ * === Post-Quantum Cryptography
+ *
+ * Post-quantum cryptography (PQC) secures electronic information against
+ * attacks by quantum computers. PQC is available in \OpenSSL >= 3.5.0.
+ *
+ * Two aspects of a TLS connection can use PQC algorithms:
+ *
+ * * Key exchange - ML-KEM specifying via OpenSSL::SSL::SSLContext#groups= and
+ *   getting via OpenSSL::SSL::SSLSocket#group.
+ * * Signature - ML-DSA specifying via
+ *   OpenSSL::SSL::SSLContext#sigalgs= and getting via
+ *   OpenSSL::SSL::SSLSocket#sigalg and OpenSSL::SSL::SSLSocket#peer_sigalg.
+ *
+ * ==== Multiple Key Exchanges (PQC and Classical) Server and Clients
+ *
+ * A server can be configured with both ML-KEM (PQC) and X25519 (classical) key
+ * exchange groups, so that it can serve both PQC-capable and classical clients.
+ * X25519MLKEM768 is a hybrid algorithm (X25519 + ML-KEM-768).
+ * \OpenSSL automatically selects the appropriate key exchange group based on
+ * the client's capabilities.
+ *
+ *   require 'socket'
+ *
+ *   context = OpenSSL::SSL::SSLContext.new
+ *   # Set the allowed TLS group with X25519MLKEM768 and X25519
+ *   context.groups = 'X25519MLKEM768:X25519'
+ *   context.add_certificate(cert, key)
+ *
+ *   tcp_server = TCPServer.new('localhost', 5000)
+ *
+ *   loop do
+ *     tcp_connection = tcp_server.accept
+ *     ssl_connection = OpenSSL::SSL::SSLSocket.new(tcp_connection, context)
+ *     ssl_connection.accept
+ *
+ *     p ssl_connection.group
+ *
+ *     ssl_connection.close
+ *     tcp_connection.close
+ *   end
+ *
+ * A client connecting with X25519MLKEM768 key exchange group to the server:
+ *
+ *   context.groups = 'X25519MLKEM768'
+ *   # After connecting:
+ *   p ssl_client.group # => "X25519MLKEM768"
+ *
+ * A client connecting with X25519 key exchange group to the server:
+ *
+ *   context.groups = 'X25519'
+ *   # After connecting:
+ *   p ssl_client.group # => "X25519"
+ *
+ * ==== Multiple Certificates (PQC and Classical) Server and Clients
+ *
+ * A server can be configured with both ML-DSA (PQC) and RSA (classical)
+ * certificates, so that it can serve both PQC-capable and classical clients.
+ * ML-DSA-65 is a variant of ML-DSA.
+ * \OpenSSL automatically selects the appropriate certificate based on the
+ * client's capabilities.
+ *
+ *   require 'socket'
+ *
+ *   # ML-DSA-65 server certificate and key
+ *   mldsa_cert = OpenSSL::X509::Certificate.new(File.read('mldsa65_server_cert.pem'))
+ *   mldsa_key = OpenSSL::PKey.read(File.read('mldsa65_server_key.pem'))
+ *   # RSA server certificate and key
+ *   rsa_cert = OpenSSL::X509::Certificate.new(File.read('rsa_server_cert.pem'))
+ *   rsa_key = OpenSSL::PKey::RSA.new(File.read('rsa_server_key.pem'))
+ *
+ *   context = OpenSSL::SSL::SSLContext.new
+ *   context.add_certificate(mldsa_cert, mldsa_key)
+ *   context.add_certificate(rsa_cert, rsa_key)
+ *
+ *   tcp_server = TCPServer.new('localhost', 5000)
+ *
+ *   loop do
+ *     tcp_connection = tcp_server.accept
+ *     ssl_connection = OpenSSL::SSL::SSLSocket.new(tcp_connection, context)
+ *     ssl_connection.accept
+ *
+ *     p ssl_connection.sigalg
+ *     p ssl_connection.peer_sigalg
+ *
+ *     ssl_connection.close
+ *     tcp_connection.close
+ *   end
+ *
+ * A client connecting with ML-DSA signature to the server:
+ *
+ *   context.sigalgs = 'mldsa65'
+ *   context.ca_file = 'mldsa65_ca_cert.pem'
+ *   # After connecting:
+ *   p ssl_client.peer_sigalg # => "mldsa65"
+ *
+ * A client connecting with RSA signature to the server:
+ *
+ *   context.sigalgs = 'rsa_pss_rsae_sha256'
+ *   context.ca_file = 'rsa_ca_cert.pem'
+ *   # After connecting:
+ *   p ssl_client.peer_sigalg # => "rsa_pss_rsae_sha256"
+ *
  */
 void
 Init_openssl(void)
