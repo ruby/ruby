@@ -1665,6 +1665,10 @@ obj_traverse_reachable_i(VALUE obj, void *ptr)
 {
     struct obj_traverse_callback_data *d = (struct obj_traverse_callback_data *)ptr;
 
+    // rb_objspace_reachable_objects_from() has no way to stop early, so skip
+    // the remaining children ourselves once one of them has failed.
+    if (d->stop) return;
+
     if (obj_traverse_i(obj, d->data)) {
         d->stop = true;
     }
@@ -1980,10 +1984,21 @@ static VALUE
 rescue_freeze(VALUE data, VALUE freeze_exception)
 {
     struct rescue_freeze_data *rescue_freeze_data = (struct rescue_freeze_data *)data;
-    VALUE exception = rb_exc_new3(rb_eRactorError, rb_str_new_cstr("raised calling #freeze"));
+    VALUE exception = rb_exc_new_cstr(rb_eRactorError, "raised calling #freeze");
     rb_ivar_set(exception, rb_intern("cause"), freeze_exception);
     rescue_freeze_data->exception = exception;
     return Qfalse;
+}
+
+// Report obj as the object that could not be made shareable. The chain of
+// references leading to it is appended by the callers as the traversal unwinds.
+static enum obj_traverse_iterator_result
+make_shareable_error(struct obj_traverse_data *data, VALUE exception)
+{
+    if (data->exception) {
+        *data->exception = exception;
+    }
+    return traverse_stop;
 }
 
 static enum obj_traverse_iterator_result
@@ -1992,18 +2007,11 @@ make_shareable_check_shareable_freeze(VALUE obj, enum obj_traverse_iterator_resu
     if (!RB_OBJ_FROZEN_RAW(obj)) {
         struct rescue_freeze_data rescue_freeze_data = { 0 };
         if (!rb_rescue(try_freeze, obj, rescue_freeze, (VALUE)&rescue_freeze_data)) {
-            if (data->exception) {
-                *data->exception = rescue_freeze_data.exception;
-            }
-            return traverse_stop;
+            return make_shareable_error(data, rescue_freeze_data.exception);
         }
 
         if (UNLIKELY(!RB_OBJ_FROZEN_RAW(obj))) {
-            VALUE exception = rb_exc_new3(rb_eRactorError, rb_str_new_cstr("#freeze does not freeze object correctly"));
-            if (data->exception) {
-                *data->exception = exception;
-            }
-            return traverse_stop;
+            return make_shareable_error(data, rb_exc_new_cstr(rb_eRactorError, "#freeze does not freeze object correctly"));
         }
 
         if (RB_OBJ_SHAREABLE_P(obj)) {
@@ -2026,8 +2034,8 @@ make_shareable_check_shareable(VALUE obj, struct obj_traverse_data *data)
     }
     else if (!allow_frozen_shareable_p(obj)) {
         if (!RB_TYPE_P(obj, T_DATA)) {
-            rb_raise(rb_eRactorError,
-                     "can not make shareable object for %+"PRIsVALUE, obj);
+            return make_shareable_error(data, rb_exc_new_str(rb_eRactorError,
+                    rb_sprintf("can not make shareable object for %+"PRIsVALUE, obj)));
         }
         else if (RTYPEDDATA_TYPE(obj)->flags & RUBY_TYPED_FROZEN_SHAREABLE_NO_REC) {
             if (obj_refer_only_shareables_p(obj)) {
@@ -2037,8 +2045,8 @@ make_shareable_check_shareable(VALUE obj, struct obj_traverse_data *data)
                 return traverse_skip;
             }
             else {
-                rb_raise(rb_eRactorError,
-                         "can not make shareable object for %+"PRIsVALUE" because it refers unshareable objects", obj);
+                return make_shareable_error(data, rb_exc_new_str(rb_eRactorError,
+                        rb_sprintf("can not make shareable object for %+"PRIsVALUE" because it refers unshareable objects", obj)));
             }
         }
         else if (rb_obj_is_proc(obj)) {
@@ -2052,15 +2060,14 @@ make_shareable_check_shareable(VALUE obj, struct obj_traverse_data *data)
                     obj_traverse_chain_splice(data->chain, nested.str);
                 }
 
-                if (data->exception) {
-                    *data->exception = rb_exc_new3(rb_eRactorIsolationError, rb_sprintf("Proc's self is not shareable: %" PRIsVALUE, obj));
-                }
-                return traverse_stop;
+                return make_shareable_error(data, rb_exc_new_str(rb_eRactorIsolationError,
+                        rb_sprintf("Proc's self is not shareable: %"PRIsVALUE, obj)));
             }
             return traverse_cont;
         }
         else {
-            return traverse_stop;
+            return make_shareable_error(data, rb_exc_new_str(rb_eRactorError,
+                    rb_sprintf("can not make shareable object for %+"PRIsVALUE, obj)));
         }
     }
 

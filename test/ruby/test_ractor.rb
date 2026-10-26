@@ -1577,9 +1577,23 @@ class TestRactor < Test::Unit::TestCase
     assert_unshareable(h, detailed_message: /from Hash default proc/)
   end
 
+  # The message must name the unshareable default value, not the Hash we were
+  # asked to make shareable (whose #inspect does not even show the default).
   def test_error_includes_hash_default_value
     h = Hash.new(Mutex.new)
-    assert_unshareable(h, detailed_message: /from Hash default value/, exception: Ractor::Error)
+    assert_unshareable(h, /\Acan not make shareable object for #<Thread::Mutex:/,
+                       detailed_message: /from Hash default value/, exception: Ractor::Error)
+  end
+
+  # Traversal must stop at the first unshareable object: walking the remaining
+  # siblings appends a second chain, reports the wrong object, and freezes
+  # objects that were never reported.
+  def test_error_chain_stops_at_first_failure
+    a = [-> {}]
+    b = [-> {}]
+    e = assert_unshareable(Set.new([a, b]), /\AProc's self is not shareable/)
+    assert_equal 1, e.detailed_message.scan("from Array element at index 0").size
+    assert_equal 1, [a, b].count(&:frozen?)
   end
 
   S = Struct.new(:member)
