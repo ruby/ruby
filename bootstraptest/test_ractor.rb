@@ -1072,11 +1072,8 @@ assert_equal '333', %q{
 
 assert_equal <<-output.chomp, %q{
   from Hash default proc
-  from instance variable @ivar of an instance of Foo
-  from block's self (an instance of Foo)
-  from Hash default proc
-  from instance variable @ivar of an instance of Foo
-  from member :foo of an instance of Bar
+  from @ivar on an instance of Foo
+  from member :foo on an instance of Bar (a Struct)
 output
   class Foo
     def initialize
@@ -1091,6 +1088,33 @@ output
     Ractor.make_shareable(Bar.new(Foo.new))
   rescue Ractor::Error
     $!.detailed_message.lines[1..].join
+  end
+}
+
+# the chain must not repeat references the enclosing traversal already walked,
+# even when the proc's self is only reachable from them
+assert_equal <<-output.chomp, %q{
+  from @callback on an instance of Object
+  from Array element at index 0
+output
+  class Config
+    def initialize(app)
+      @app = app
+    end
+
+    def callback
+      -> {} # the lambda's self is this Config instance
+    end
+  end
+
+  app = Object.new
+  config = Config.new(app).freeze
+  app.instance_variable_set(:@callback, config.callback)
+
+  begin
+    Ractor.make_shareable([app])
+  rescue Ractor::Error
+    lines = $!.detailed_message.lines[1..].join
   end
 }
 

@@ -1557,7 +1557,7 @@ class TestRactor < Test::Unit::TestCase
         @unshareable = -> {}
       end
     end.new
-    assert_unshareable(obj, detailed_message: /from instance variable @unshareable of an instance of #<Class:/)
+    assert_unshareable(obj, detailed_message: /from @unshareable on an instance of #<Class:/)
   end
 
   def test_error_includes_array_index
@@ -1585,12 +1585,46 @@ class TestRactor < Test::Unit::TestCase
   S = Struct.new(:member)
   def test_error_includes_struct_member
     s = S.new(-> {})
-    assert_unshareable(s, detailed_message: /from member :member of an instance of TestRactor::S/)
+    assert_unshareable(s, detailed_message: /from member :member on an instance of TestRactor::S \(a Struct\)/)
   end
 
   def test_error_includes_block_self
     pr = -> {}
     assert_unshareable(pr, detailed_message: /from block's self \(an instance of #{self.class.name}\)/)
+  end
+
+  class SelfRef
+    def initialize
+      @ivar = Hash.new { |h, k| h[k] = [] } # the default proc holds self
+    end
+  end
+
+  # The proc's self is checked by a nested traversal, which walks the same
+  # references the enclosing one did. Its chain must not be repeated.
+  def test_error_chain_does_not_repeat_cycle_through_block_self
+    e = assert_unshareable(SelfRef.new)
+    assert_equal ["  from Hash default proc",
+                  "  from @ivar on an instance of TestRactor::SelfRef"],
+                 e.detailed_message.lines[1..].map(&:chomp)
+  end
+
+  class SelfHolder
+    def initialize(other)
+      @other = other
+    end
+  end
+
+  # Same, but the proc's self is not itself on the enclosing path: the nested
+  # traversal only loops back once it reaches @other.
+  def test_error_chain_does_not_repeat_cycle_reached_from_block_self
+    outer = Object.new
+    holder = SelfHolder.new(outer).freeze
+    outer.instance_variable_set(:@pr, holder.instance_eval { -> {} })
+
+    e = assert_unshareable([outer])
+    assert_equal ["  from @pr on an instance of Object",
+                  "  from Array element at index 0"],
+                 e.detailed_message.lines[1..].map(&:chomp)
   end
 
   def test_error_wraps_freeze_error

@@ -1628,7 +1628,7 @@ struct obj_traverse_data {
 
     st_table *rec;
     VALUE rec_hash;  // objects seen during traversal
-    VALUE *chain; // reference chain string built during unwinding (NULL if not needed)
+    struct rb_ractor_error_chain *chain; // reference chain built during unwinding (NULL if not needed)
     VALUE *exception; // exception raised trying to freeze an object
 };
 
@@ -1702,7 +1702,7 @@ obj_traverse_ivar_foreach_i(ID key, VALUE val, st_data_t ptr)
 
     if (obj_traverse_i(val, d->data)) {
         rb_ractor_error_chain_append(d->data->chain,
-                                     "\n  from instance variable %"PRIsVALUE" of an instance of %"PRIsVALUE,
+                                     "\n  from %"PRIsVALUE" on an instance of %"PRIsVALUE,
                                      rb_id2str(key), rb_class_real(CLASS_OF(d->obj)));
         d->stop = true;
         return ST_STOP;
@@ -1712,7 +1712,7 @@ obj_traverse_ivar_foreach_i(ID key, VALUE val, st_data_t ptr)
 }
 
 static int
-obj_traverse_i(VALUE obj, struct obj_traverse_data *data)
+obj_traverse_body(VALUE obj, struct obj_traverse_data *data)
 {
     if (RB_SPECIAL_CONST_P(obj)) return 0;
 
@@ -1797,7 +1797,7 @@ obj_traverse_i(VALUE obj, struct obj_traverse_data *data)
                     VALUE members = rb_struct_members(obj);
                     VALUE member_name = rb_array_const_ptr(members)[i];
                     rb_ractor_error_chain_append(data->chain,
-                                                 "\n  from member %+"PRIsVALUE" of an instance of %"PRIsVALUE,
+                                                 "\n  from member %+"PRIsVALUE" on an instance of %"PRIsVALUE" (a Struct)",
                                                  member_name, rb_class_real(CLASS_OF(obj)));
                     return 1;
                 }
@@ -1884,7 +1884,7 @@ rb_obj_traverse(VALUE obj,
                 rb_obj_traverse_enter_func enter_func,
                 rb_obj_traverse_leave_func leave_func,
                 rb_obj_traverse_final_func final_func,
-                VALUE *chain,
+                struct rb_ractor_error_chain *chain,
                 VALUE *exception)
 {
     struct obj_traverse_data data = {
@@ -1904,6 +1904,34 @@ rb_obj_traverse(VALUE obj,
         return f.stopped;
     }
     return 0;
+}
+
+// Flags the chain when the failing path leads back through an object an
+// enclosing traversal already walked: that chain only repeats the enclosing one.
+static int
+obj_traverse_i(VALUE obj, struct obj_traverse_data *data)
+{
+    int stopped = obj_traverse_body(obj, data);
+
+    if (stopped && data->chain && data->chain->visited &&
+        st_lookup(data->chain->visited, (st_data_t)obj, NULL)) {
+        data->chain->looped = true;
+    }
+
+    return stopped;
+}
+
+static void
+obj_traverse_chain_splice(struct rb_ractor_error_chain *chain, VALUE nested)
+{
+    if (!chain || NIL_P(nested)) return;
+
+    if (NIL_P(chain->str)) {
+        chain->str = nested;
+    }
+    else {
+        rb_str_update(chain->str, 0, 0, nested);
+    }
 }
 
 static int
@@ -2014,9 +2042,15 @@ make_shareable_check_shareable(VALUE obj, struct obj_traverse_data *data)
             }
         }
         else if (rb_obj_is_proc(obj)) {
-            if (!rb_proc_ractor_make_shareable_continue(obj, Qundef, data->chain)) {
+            struct rb_ractor_error_chain nested = { .str = Qnil, .visited = data->rec };
+
+            if (!rb_proc_ractor_make_shareable_continue(obj, Qundef, data->chain ? &nested : NULL)) {
                 rb_proc_t *proc = (rb_proc_t *)RTYPEDDATA_DATA(obj);
                 if (proc->block.type != block_type_iseq) rb_raise(rb_eRuntimeError, "not supported yet");
+
+                if (!nested.looped) {
+                    obj_traverse_chain_splice(data->chain, nested.str);
+                }
 
                 if (data->exception) {
                     *data->exception = rb_exc_new3(rb_eRactorIsolationError, rb_sprintf("Proc's self is not shareable: %" PRIsVALUE, obj));
@@ -2068,22 +2102,18 @@ mark_shareable(VALUE obj)
 VALUE
 rb_ractor_make_shareable(VALUE obj)
 {
-    VALUE chain = Qnil;
+    struct rb_ractor_error_chain chain = { .str = Qnil };
     VALUE exception = Qfalse;
     if (rb_obj_traverse(obj, make_shareable_check_shareable, null_leave, mark_shareable, &chain, &exception)) {
-        if (exception) {
-            if (!NIL_P(chain)) {
-                rb_ivar_set(exception, id_reference_chain, chain);
-            }
-            rb_exc_raise(exception);
+        if (!exception) {
+            exception = rb_exc_new3(rb_eRactorError, rb_sprintf("can not make shareable object for %+"PRIsVALUE, obj));
         }
-        exception = rb_exc_new3(rb_eRactorError, rb_sprintf("can not make shareable object for %+"PRIsVALUE, obj));
-        if (!NIL_P(chain)) {
-            rb_ivar_set(exception, id_reference_chain, chain);
+        if (!NIL_P(chain.str)) {
+            rb_ivar_set(exception, id_reference_chain, chain.str);
         }
         rb_exc_raise(exception);
     }
-    RB_GC_GUARD(chain);
+    RB_GC_GUARD(chain.str);
     RB_GC_GUARD(exception);
     return obj;
 }
@@ -2166,7 +2196,7 @@ shareable_p_enter(VALUE obj, struct obj_traverse_data *data)
 }
 
 bool
-rb_ractor_shareable_p_continue(VALUE obj, VALUE *chain)
+rb_ractor_shareable_p_continue(VALUE obj, struct rb_ractor_error_chain *chain)
 {
     if (rb_obj_traverse(obj, shareable_p_enter, null_leave, mark_shareable, chain, NULL)) {
         return false;

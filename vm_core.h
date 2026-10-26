@@ -1397,7 +1397,8 @@ VALUE rb_proc_isolate_bang(VALUE self, VALUE replace_self);
 VALUE rb_proc_ractor_make_shareable(VALUE proc, VALUE replace_self);
 RUBY_SYMBOL_EXPORT_END
 
-bool rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, VALUE *chain);
+struct rb_ractor_error_chain;
+bool rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb_ractor_error_chain *chain);
 
 typedef struct {
     VALUE flags; /* imemo header */

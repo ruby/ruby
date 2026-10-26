@@ -263,10 +263,21 @@ VALUE rb_ractor_autoload_load(VALUE space, ID id);
 VALUE rb_ractor_ensure_shareable(VALUE obj, VALUE name);
 st_table *rb_ractor_targeted_hooks(rb_ractor_t *cr);
 
+/* The chain of references leading to an unshareable object, built up while the
+ * failing traversal unwinds.  `visited` holds the objects an enclosing traversal
+ * has already walked through; a nested traversal that fails back through one of
+ * them would only repeat the enclosing chain, so it reports that through
+ * `looped` and its own chain is discarded. */
+struct rb_ractor_error_chain {
+    VALUE str;
+    st_table *visited;
+    bool looped;
+};
+
 RUBY_SYMBOL_EXPORT_BEGIN
 void rb_ractor_finish_marking(bool full_mark);
 
-bool rb_ractor_shareable_p_continue(VALUE obj, VALUE *chain);
+bool rb_ractor_shareable_p_continue(VALUE obj, struct rb_ractor_error_chain *chain);
 NORETURN(void rb_ractor_raise_isolation_error_with_chain(VALUE klass, VALUE chain, const char *fmt, ...));
 
 // THIS FUNCTION SHOULD NOT CALL WHILE INCREMENTAL MARKING!!
@@ -278,7 +289,7 @@ RUBY_SYMBOL_EXPORT_END
 /* rb_ractor_shareable_p(), collecting the chain of references that made obj
  * unshareable into *chain for the error message. */
 static inline bool
-rb_ractor_shareable_p_chain(VALUE obj, VALUE *chain)
+rb_ractor_shareable_p_chain(VALUE obj, struct rb_ractor_error_chain *chain)
 {
     if (RB_SPECIAL_CONST_P(obj)) {
         return true;
@@ -405,18 +416,18 @@ rb_ractor_targeted_hooks_cnt(rb_ractor_t *cr)
 }
 
 static inline void
-rb_ractor_error_chain_append(VALUE *chain_ptr, const char *fmt, ...)
+rb_ractor_error_chain_append(struct rb_ractor_error_chain *chain, const char *fmt, ...)
 {
-    if (!chain_ptr) return;
+    if (!chain) return;
 
     va_list args;
     va_start(args, fmt);
 
-    if (NIL_P(*chain_ptr)) {
-        *chain_ptr = rb_vsprintf(fmt, args);
+    if (NIL_P(chain->str)) {
+        chain->str = rb_vsprintf(fmt, args);
     }
     else {
-        rb_str_vcatf(*chain_ptr, fmt, args);
+        rb_str_vcatf(chain->str, fmt, args);
     }
 
     va_end(args);

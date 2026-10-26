@@ -254,6 +254,8 @@ RBIMPL_SYMBOL_EXPORT_END()
  */
 #define RB_OBJ_SHAREABLE_P(obj) FL_TEST_RAW((obj), RUBY_FL_SHAREABLE)
 
+struct rb_ractor_error_chain;
+
 /**
  * Queries if multiple Ractors can share the passed object or not.  Ractors run
  * without protecting  each other.  Sharing  an object among them  is basically
@@ -268,7 +270,7 @@ RBIMPL_SYMBOL_EXPORT_END()
 static inline bool
 rb_ractor_shareable_p(VALUE obj)
 {
-    bool rb_ractor_shareable_p_continue(VALUE obj, VALUE *chain);
+    bool rb_ractor_shareable_p_continue(VALUE obj, struct rb_ractor_error_chain *chain);
 
     if (RB_SPECIAL_CONST_P(obj)) {
         return true;

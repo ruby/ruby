@@ -1144,9 +1144,9 @@ vm_get_ev_const(rb_execution_context_t *ec, VALUE orig_klass, ID id, bool allow_
                         }
                         else {
                             if (UNLIKELY(!rb_class_owned_p(klass))) {
-                                VALUE chain = Qnil;
+                                struct rb_ractor_error_chain chain = { .str = Qnil };
                                 if (!rb_ractor_shareable_p_chain(val, &chain)) {
-                                    rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain,
+                                    rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain.str,
                                              "can not access non-shareable objects in constant %"PRIsVALUE"::%"PRIsVALUE" of a class/module created by another Ractor.",
                                              rb_class_path(klass), rb_id2str(id));
                                 }
