@@ -212,6 +212,23 @@ class TestBignum < Test::Unit::TestCase
     end;
   end
 
+  def test_allocation_failure_of_digits
+    omit unless /linux/ =~ RUBY_PLATFORM
+    omit if 1.size < 8
+    omit if sanitizers&.asan_enabled?
+    omit "default GC only" unless GC.config[:implementation] == "default"
+    omit if GC::INTERNAL_CONSTANTS[:RB_BUG_INSTEAD_OF_RB_MEMERROR]
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      Process.setrlimit(:AS, 1 << 32)
+      a = Array.new(200_000) { "A" * 8 }
+      a.each_index { |i| a[i] = nil if i.odd? }
+      GC.start
+      assert_raise(NoMemoryError) { 1 << (2**35) }
+      GC.start
+    end;
+  end
+
   def test_to_s2
     assert_raise(ArgumentError) { T31P.to_s(37) }
     assert_equal("9" * 32768, (10**32768-1).to_s)
