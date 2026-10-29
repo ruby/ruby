@@ -3094,6 +3094,8 @@ bignew_1(VALUE klass, size_t len, int sign)
     else {
         NEWOBJ_OF(big, struct RBignum, klass, T_BIGNUM, sizeof(struct RBignum));
         bigv = (VALUE)big;
+        big->as.heap.digits = NULL;
+        big->as.heap.len = 0;
         BIGNUM_SET_SIGN(bigv, sign);
         big->as.heap.digits = ALLOC_N(BDIGIT, len);
         big->as.heap.len = len;
