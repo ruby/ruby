@@ -557,6 +557,24 @@ fn gen_function(cb: &mut CodeBlock, iseq: IseqPtr, version: IseqVersionRef, func
                         assert!(asm.current_block().insns.last().unwrap().is_terminator());
                         Ok(())
                     }
+                    Insn::CondBranchTest { val, if_true, if_false } => {
+                        let val_opnd = jit.get_opnd(*val);
+
+                        let true_branch = lir::BranchEdge {
+                            target: hir_to_lir[if_true.target].unwrap(),
+                            args: if_true.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
+                        };
+
+                        let false_branch = lir::BranchEdge {
+                            target: hir_to_lir[if_false.target].unwrap(),
+                            args: if_false.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
+                        };
+
+                        gen_cond_branch_test(&mut asm, val_opnd, true_branch, false_branch);
+
+                        assert!(asm.current_block().insns.last().unwrap().is_terminator());
+                        Ok(())
+                    }
                     Insn::Jump(target) => {
                         let lir_target = hir_to_lir[target.target].unwrap();
                         let branch_edge = lir::BranchEdge {
@@ -857,7 +875,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::ArrayMax { ref elements, state } => gen_array_max(jit, asm, function, opnds!(elements), &function.frame_state(state)),
         &Insn::ArrayMin { ref elements, state } => gen_array_min(jit, asm, function, opnds!(elements), &function.frame_state(state)),
         &Insn::Throw { throw_state, val, state } => no_output!(gen_throw(jit, asm, function, throw_state, opnd!(val), &function.frame_state(state))),
-        &Insn::CondBranch { .. } | &Insn::CondBranchHasType { .. }
+        &Insn::CondBranch { .. } | &Insn::CondBranchHasType { .. } | &Insn::CondBranchTest { .. }
         | &Insn::Jump { .. } | Insn::Entries { .. } => unreachable!(),
     };
 
@@ -3210,6 +3228,15 @@ fn gen_bool_negate(asm: &mut Assembler, val: lir::Opnd, val_type: Type) -> lir::
         asm.test(val, Opnd::Imm(!Qnil.as_i64()));
         asm.csel_e(Qtrue.into(), Qfalse.into())
     }
+}
+
+/// Branch to `if_true` if `val` is truthy (neither nil nor false) and to `if_false` otherwise,
+/// using only the condition flags like gen_test does, without materializing 0/1 and testing it again.
+fn gen_cond_branch_test(asm: &mut Assembler, val: lir::Opnd, if_true: lir::BranchEdge, if_false: lir::BranchEdge) {
+    // Test if any bit (outside of the Qnil bit) is on. See RB_TEST().
+    asm.test(val, Opnd::Imm(!Qnil.as_i64()));
+    asm.push_insn(lir::Insn::Jnz(Target::Block(Box::new(if_true))));
+    asm.jmp(Target::Block(Box::new(if_false)));
 }
 
 /// Branch to `if_true` if `val` has type `ty` and to `if_false` otherwise, using only the
