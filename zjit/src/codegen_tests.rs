@@ -7,7 +7,7 @@ use crate::cast::IntoUsize;
 use crate::codegen::max_iseq_versions;
 use crate::cruby::*;
 use crate::hir::{Insn, iseq_to_hir};
-use crate::options::{CallThreshold, disable_hir_opt, get_option, rb_zjit_prepare_options, set_call_threshold, set_exec_mem_bytes, set_inline_threshold, set_max_versions, set_mem_bytes, set_num_exits_until_invalidate};
+use crate::options::{CallThreshold, disable_hir_opt, enable_zjit_stats, get_option, rb_zjit_prepare_options, set_call_threshold, set_exec_mem_bytes, set_inline_threshold, set_max_versions, set_mem_bytes, set_num_exits_until_invalidate};
 use crate::payload::IseqVersion;
 use crate::hir::tests::hir_build_tests::assert_contains_opcode;
 use crate::payload::*;
@@ -7865,6 +7865,155 @@ fn test_method_call() {
         test
         test
     "), @"12");
+}
+
+#[test]
+fn test_send_on_method_entry_for_unprofiled_subclasses() {
+    set_call_threshold(3);
+    enable_zjit_stats();
+    assert_snapshot!(inspect("
+        class Base
+          def foo(x) = x + 1
+          attr_reader :iv
+          define_method(:bm) { |x| x * 2 }
+          def initialize = @iv = 7
+          def method_missing(name, *) = name
+        end
+        CLASSES = 8.times.map { Class.new(Base) }
+        class Other
+          def foo(x) = x + 10
+        end
+        def test(o) = [o.foo(1), o.iv, o.bm(3)]
+        test(CLASSES[0].new); test(CLASSES[1].new); test(CLASSES[0].new)
+        CLASSES.each { test(it.new) }
+        r = CLASSES.map { test(it.new) }
+        CLASSES[2].class_eval { def foo(x) = x + 100 }
+        Base.class_eval { def bm(x) = x * 3 }
+        res = r + [test(CLASSES[2].new), test(CLASSES[3].new), [Other.new.foo(1)], test(Struct.new(:iv) { def foo(x) = 5; def bm(x) = 6 }.new(8))]
+        s = RubyVM::ZJIT.stats
+        hits = s[:ccall_rb_zjit_cached_cme] - s[:send_fallback_send_method_entry_miss]
+        [res, hits > 0]
+    "), @"[[[2, 7, 6], [2, 7, 6], [2, 7, 6], [2, 7, 6], [2, 7, 6], [2, 7, 6], [2, 7, 6], [2, 7, 6], [101, 7, 9], [2, 7, 9], [11], [5, 8, 6]], true]");
+}
+
+#[test]
+fn test_send_on_method_entry_with_keywords() {
+    set_call_threshold(3);
+    enable_zjit_stats();
+    assert_snapshot!(inspect("
+        class Base
+          def foo(a, b = a + 1, k: b + 1, j: 4) = [a, b, k, j]
+        end
+        CLASSES = 8.times.map { Class.new(Base) }
+        def test(o) = [o.foo(1), o.foo(1, j: 6), o.foo(1, 2, j: 6, k: 5)]
+        test(CLASSES[0].new); test(CLASSES[1].new); test(CLASSES[0].new)
+        CLASSES.each { test(it.new) }
+        res = CLASSES.map { test(it.new) }.uniq
+        s = RubyVM::ZJIT.stats
+        hits = s[:ccall_rb_zjit_cached_cme] - s[:send_fallback_send_method_entry_miss]
+        [res, hits > 0]
+    "), @"[[[[1, 2, 3, 4], [1, 2, 3, 6], [1, 2, 5, 6]]], true]");
+}
+
+#[test]
+fn test_send_on_method_entry_respects_visibility() {
+    set_call_threshold(3);
+    enable_zjit_stats();
+    assert_snapshot!(inspect("
+        class Base
+          def call_foo = foo
+          private def foo = :private
+        end
+        class Pub
+          def foo = :public
+          def call_foo = foo
+        end
+        A = Class.new(Base); B = Class.new(Base); C = Class.new(Base)
+        P1 = Class.new(Pub); P2 = Class.new(Pub); P3 = Class.new(Pub)
+        def test(o) = (o.foo rescue :no_method)
+        def test_fcall(o) = o.call_foo
+        test(P1.new); test(P2.new); test(P1.new)
+        test_fcall(A.new); test_fcall(B.new); test_fcall(A.new)
+        test(P3.new); test_fcall(C.new)
+        res = [test(P3.new), test(A.new), test_fcall(C.new), test_fcall(P3.new)]
+        s = RubyVM::ZJIT.stats
+        hits = s[:ccall_rb_zjit_cached_cme] - s[:send_fallback_send_method_entry_miss]
+        [res, hits > 0]
+    "), @"[[:public, :no_method, :private, :public], true]");
+}
+
+#[test]
+fn test_send_on_method_entry_after_singleton_method() {
+    set_call_threshold(3);
+    enable_zjit_stats();
+    assert_snapshot!(inspect("
+        class Base
+          def self.name2 = :base
+        end
+        CLASSES = 6.times.map { Class.new(Base) }
+        def test(k) = k.name2
+        test(CLASSES[0]); test(CLASSES[1]); test(CLASSES[0])
+        CLASSES.each { test(it) }
+        r1 = CLASSES.map { test(it) }
+        CLASSES[4].define_singleton_method(:name2) { :redefined }
+        r2 = CLASSES.map { test(it) }
+        s = RubyVM::ZJIT.stats
+        hits = s[:ccall_rb_zjit_cached_cme] - s[:send_fallback_send_method_entry_miss]
+        [r1, r2, hits > 0]
+    "), @"[[:base, :base, :base, :base, :base, :base], [:base, :base, :base, :base, :redefined, :base], true]");
+}
+
+#[test]
+fn test_send_on_method_entry_with_mandatory_only() {
+    set_call_threshold(3);
+    enable_zjit_stats();
+    assert_snapshot!(inspect("
+        CLASSES = 6.times.map { Class.new(Array) }
+        def test(a) = [a.first, a.first(2)]
+        test(CLASSES[0].new([1, 2, 3]))
+        test(CLASSES[1].new([1, 2, 3]))
+        test(CLASSES[0].new([1, 2, 3]))
+        CLASSES.each { test(it.new([1, 2, 3])) }
+        r = CLASSES.map { test(it.new([1, 2, 3])) }
+        CLASSES[3].class_eval { def first(n = nil) = n ? :with_arg : :no_arg }
+        res = r + [test(CLASSES[3].new([1, 2, 3])), test(CLASSES[4].new([1, 2, 3]))]
+        s = RubyVM::ZJIT.stats
+        hits = s[:ccall_rb_zjit_cached_cme] - s[:send_fallback_send_method_entry_miss]
+        [res, hits > 0]
+    "), @"[[[1, [1, 2]], [1, [1, 2]], [1, [1, 2]], [1, [1, 2]], [1, [1, 2]], [1, [1, 2]], [:no_arg, :with_arg], [1, [1, 2]]], true]");
+}
+
+#[test]
+fn test_send_on_method_entry_with_refinement() {
+    set_call_threshold(3);
+    enable_zjit_stats();
+    assert_snapshot!(inspect("
+        class Base
+          def foo = :base
+        end
+        CLASSES = 5.times.map { Class.new(Base) }
+        module R
+          refine Base do end
+          refine CLASSES[2] do
+            def foo = :refined
+          end
+        end
+        def plain(o) = o.foo
+        plain(CLASSES[0].new); plain(CLASSES[1].new); plain(CLASSES[0].new)
+        CLASSES.each { plain(it.new) }
+        module C
+          using R
+          def self.test(o) = o.foo
+        end
+        C.test(CLASSES[0].new); C.test(CLASSES[1].new); C.test(CLASSES[0].new)
+        CLASSES.each { C.test(it.new) }
+        r = CLASSES.map { C.test(it.new) }
+        R.module_eval { refine Base do def foo = :refined_base end }
+        res = r + [C.test(CLASSES[0].new), C.test(CLASSES[2].new), plain(CLASSES[0].new), plain(CLASSES[2].new)]
+        s = RubyVM::ZJIT.stats
+        hits = s[:ccall_rb_zjit_cached_cme] - s[:send_fallback_send_method_entry_miss]
+        [res, hits > 0, s[:send_fallback_send_method_entry_miss] > 0]
+    "), @"[[:base, :base, :refined, :base, :base, :refined_base, :refined, :base, :base], true, true]");
 }
 
 #[test]

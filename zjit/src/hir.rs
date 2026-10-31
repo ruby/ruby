@@ -806,6 +806,9 @@ pub enum SendFallbackReason {
     SendNotOptimizedMethodTypeOptimized(OptimizedMethodType),
     SendOperandsNotFixnum,
     SendPolymorphicFallback,
+    /// The fallback of a send whose profiled receiver classes all call one method, when the
+    /// receiver's class doesn't have that method cached
+    SendMethodEntryMiss,
     SendDirectKeywordMismatch,
     SendDirectKeywordCountMismatch,
     SendDirectMissingKeyword,
@@ -880,6 +883,7 @@ impl Display for SendFallbackReason {
             SendNotOptimizedNeedPermission => write!(f, "Send: method private or protected and no FCALL"),
             SendOperandsNotFixnum => write!(f, "Send: operands are not fixnums"),
             SendPolymorphicFallback => write!(f, "Send: polymorphic fallback"),
+            SendMethodEntryMiss => write!(f, "Send: receiver class doesn't call the profiled method"),
             SendDirectKeywordMismatch => write!(f, "SendDirect: keyword mismatch"),
             SendDirectKeywordCountMismatch => write!(f, "SendDirect: keyword count mismatch"),
             SendDirectMissingKeyword => write!(f, "SendDirect: missing keyword"),
@@ -3237,6 +3241,12 @@ struct SendDirectCall {
     jit_entry_idx: u16,
 }
 
+/// Target resolved for a polymorphic/megamorphic send guarded by a cached CME check.
+enum MethodEntryTarget {
+    Iseq { iseq: IseqPtr, call: SendDirectCall, needs_single_ractor: bool },
+    Ivar(ID),
+}
+
 /// Why a SendDirect call could not be built, including feature counters that
 /// should only be recorded when the caller keeps the dynamic fallback.
 struct SendDirectFailure {
@@ -3945,7 +3955,7 @@ impl Function {
             => {
                 // Ignore the case where the instruction is intentionally a fallback for a
                 // polymorphic send. We already know that case is a lost cause.
-                if *reason != SendFallbackReason::SendPolymorphicFallback {
+                if !matches!(*reason, SendFallbackReason::SendPolymorphicFallback | SendFallbackReason::SendMethodEntryMiss) {
                     *reason = dynamic_send_reason;
                 }
             }
@@ -4897,6 +4907,133 @@ impl Function {
             }
             resolution => resolution,
         }
+    }
+
+    /// Resolve a single shared method entry and target when every profiled receiver class calls
+    /// the same visible ISEQ, bmethod, or attr_reader.
+    fn resolve_shared_method_entry(
+        &self,
+        summary: &TypeDistributionSummary,
+        ci: *const rb_callinfo,
+        args: &[InsnId],
+        has_block: bool,
+    ) -> Option<(*const rb_callable_method_entry_t, *const rb_callable_method_entry_t, MethodEntryTarget)> {
+        // Check if all profiled receiver classes share the same method entry.
+        let mid = unsafe { vm_ci_mid(ci) };
+        let flags = unsafe { rb_vm_ci_flag(ci) };
+        let mut lookup_cme: *const rb_callable_method_entry_t = std::ptr::null();
+        for profiled_type in summary.buckets().iter().filter(|pt| !pt.is_empty()) {
+            let cme = unsafe { rb_callable_method_entry(profiled_type.class(), mid) };
+            if cme.is_null() || (!lookup_cme.is_null() && cme != lookup_cme) {
+                return None;
+            }
+            lookup_cme = cme;
+        }
+        if lookup_cme.is_null() {
+            return None;
+        }
+
+        // If `try_send_direct_on_method_entry` can specialize the method entry, return it.
+        match (unsafe { METHOD_ENTRY_VISI(lookup_cme) }, flags & VM_CALL_FCALL != 0) {
+            (METHOD_VISI_PUBLIC, _) | (METHOD_VISI_PRIVATE, true) | (METHOD_VISI_PROTECTED, true) => {}
+            _ => return None,
+        }
+        let mut cme = unsafe { rb_check_overloaded_cme(lookup_cme, ci) };
+        while unsafe { get_cme_def_type(cme) } == VM_METHOD_TYPE_ALIAS {
+            cme = unsafe { rb_aliased_callable_method_entry(cme) };
+        }
+        let target = match unsafe { get_cme_def_type(cme) } {
+            VM_METHOD_TYPE_ISEQ => {
+                let iseq = unsafe { get_def_iseq_ptr((*cme).def) };
+                let call = self.build_send_direct_args(&CallerArguments::new(args, ci), None, iseq, has_block).ok()?;
+                MethodEntryTarget::Iseq { iseq, call, needs_single_ractor: false }
+            }
+            VM_METHOD_TYPE_BMETHOD if !has_block => {
+                let procv = unsafe { rb_get_def_bmethod_proc((*cme).def) };
+                let proc_block = unsafe { (*rb_jit_get_proc_ptr(procv)).block.as_ref() };
+                if proc_block.type_() != block_type_iseq {
+                    return None;
+                }
+                let iseq = unsafe { *proc_block.as_.captured.as_ref().code.iseq.as_ref() };
+                let call = self.build_send_direct_args(&CallerArguments::new(args, ci), None, iseq, has_block).ok()?;
+                MethodEntryTarget::Iseq { iseq, call, needs_single_ractor: !procv.shareable_p() }
+            }
+            VM_METHOD_TYPE_IVAR if !has_block && args.is_empty() => {
+                MethodEntryTarget::Ivar(unsafe { get_cme_def_body_attr_id(cme) })
+            }
+            _ => return None,
+        };
+        Some((lookup_cme, cme, target))
+    }
+
+    /// Specialize a polymorphic/megamorphic send whose profiled classes all resolve to one method.
+    fn try_send_direct_on_method_entry(&mut self, block: BlockId, insn_id: InsnId, summary: &TypeDistributionSummary, state: InsnId) -> Option<BlockId> {
+        let send_insn = self.resolve(insn_id).insn(self).clone();
+        let Insn::Send { recv, cd, block: send_block, ref args, caller_splat_length: None, reason, .. } = send_insn else { return None };
+        let has_block = match send_block {
+            None => false,
+            Some(BlockHandler::BlockIseq(_)) => true,
+            Some(_) => return None,
+        };
+        let ci = unsafe { (*cd).ci };
+        if reason == SendMethodEntryMiss || unspecializable_call_type(unsafe { rb_vm_ci_flag(ci) }) {
+            return None;
+        }
+        let (lookup_cme, cme, target) = self.resolve_shared_method_entry(summary, ci, args, has_block)?;
+        if matches!(target, MethodEntryTarget::Iseq { needs_single_ractor: true, .. })
+            && !self.assume_single_ractor_mode(block, state) {
+            return None;
+        }
+
+        // Recompile if the profiled method entry is invalidated.
+        let klass = summary.bucket(0).class();
+        let mid = unsafe { vm_ci_mid(ci) };
+        self.push_insn(block, Insn::PatchPoint { invariant: Invariant::MethodRedefined { klass, method: mid, cme: lookup_cme }, state });
+
+        // Look up a method entry on the receiver, and check if it's the same as the profiled method entry.
+        let mid_opnd = self.push_insn(block, Insn::Const { val: Const::Value(unsafe { rb_id2sym(mid) }) });
+        let recv_cme = self.push_insn(block, Insn::CCall {
+            cfunc: rb_zjit_cached_cme as *const u8,
+            recv,
+            args: vec![mid_opnd],
+            name: ID!(rb_zjit_cached_cme),
+            owner: Qnil,
+            // A method entry, or 0 if the class doesn't have it cached
+            return_type: types::RubyValue,
+            elidable: false,
+        });
+        let expected_cme = self.push_insn(block, Insn::Const { val: Const::Value(VALUE::from(lookup_cme)) });
+        let is_expected = self.push_insn(block, Insn::IsBitEqual { left: recv_cme, right: expected_cme });
+        let call_block = self.new_block(u32::MAX);
+        let miss_block = self.new_block(u32::MAX);
+        let join_block = self.new_block(u32::MAX);
+        self.push_insn(block, Insn::CondBranch {
+            val: is_expected,
+            if_true: BranchEdge { target: call_block, args: vec![] },
+            if_false: BranchEdge { target: miss_block, args: vec![] },
+        });
+
+        // If it's the expected method entry, run the optimized code for the method entry.
+        let result = match target {
+            MethodEntryTarget::Iseq { iseq, call, .. } => {
+                let SendDirectArgs { state: send_state, args: send_args, jit_entry_idx } =
+                    self.emit_send_direct_args(call_block, call, args, state, state);
+                self.try_inline_send_direct(call_block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: send_block })))
+            }
+            MethodEntryTarget::Ivar(id) => self.push_insn(call_block, Insn::GetIvar { self_val: recv, id, ic: std::ptr::null(), state }),
+        };
+        self.push_insn(call_block, Insn::Jump(BranchEdge { target: join_block, args: vec![result] }));
+
+        // Otherwise, make a fallback call.
+        let mut fallback = send_insn.clone();
+        if let Insn::Send { reason, .. } = &mut fallback { *reason = SendMethodEntryMiss; }
+        let fallback = self.push_insn(miss_block, fallback);
+        self.push_insn(miss_block, Insn::Jump(BranchEdge { target: join_block, args: vec![fallback] }));
+
+        let result = self.push_insn(join_block, Insn::Param);
+        self.insn_types[result] = types::BasicObject;
+        self.make_equal_to(insn_id, result);
+        Some(join_block)
     }
 
     fn profile_summary(&self, profiles: &ProfileOracle, recv: InsnId, state: InsnId) -> TypeDistributionSummary {
@@ -5938,19 +6075,33 @@ impl Function {
                     continue;
                 }
                 match resolved.insn(self) {
-                    &Insn::Send { recv, state, .. } => {
+                    &Insn::Send { recv, state, reason, .. } => {
+                        // The fallback of a polymorphic dispatch sees receiver classes outside the profile.
+                        if reason == SendPolymorphicFallback {
+                            if let Some(summary) = self.profiles.as_ref().and_then(|profiles| self.polymorphic_summary(profiles, recv, state)) {
+                                if let Some(next_block) = self.try_send_direct_on_method_entry(block, insn_id, &summary, state) {
+                                    block = next_block;
+                                    continue;
+                                }
+                            }
+                        }
                         let (klass, profiled_type) = match self.resolve_receiver_type(recv, self.type_of(recv), state) {
                             ReceiverTypeResolution::StaticallyKnown { class } => (class, None),
                             ReceiverTypeResolution::Monomorphic { profiled_type }
                             | ReceiverTypeResolution::SkewedPolymorphic { profiled_type } => (profiled_type.class(), Some(profiled_type)),
-                            ReceiverTypeResolution::SkewedMegamorphic { .. }
-                            | ReceiverTypeResolution::Megamorphic => {
-                                self.set_dynamic_send_reason(insn_id, SendMegamorphic);
-                                self.push_insn_id(block, insn_id);
-                                continue;
-                            }
-                            ReceiverTypeResolution::Polymorphic => {
-                                self.set_dynamic_send_reason(insn_id, SendPolymorphic);
+                            resolution @ (ReceiverTypeResolution::SkewedMegamorphic { .. }
+                            | ReceiverTypeResolution::Megamorphic
+                            | ReceiverTypeResolution::Polymorphic) => {
+                                // Polymorphic sends that weren't split by receiver class, e.g. `!=`, and
+                                // megamorphic sends may still call one method.
+                                if let Some(summary) = self.profiles.as_ref().map(|profiles| self.profile_summary(profiles, recv, state)) {
+                                    if let Some(next_block) = self.try_send_direct_on_method_entry(block, insn_id, &summary, state) {
+                                        block = next_block;
+                                        continue;
+                                    }
+                                }
+                                let reason = if matches!(resolution, ReceiverTypeResolution::Polymorphic) { SendPolymorphic } else { SendMegamorphic };
+                                self.set_dynamic_send_reason(insn_id, reason);
                                 self.push_insn_id(block, insn_id);
                                 continue;
                             }

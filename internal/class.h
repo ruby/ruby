@@ -498,6 +498,21 @@ RCLASS_EXT_WRITABLE(VALUE obj)
     return RCLASS_EXT_WRITABLE_LOOKUP(obj, box);
 }
 
+// Read the current box's cc_tbl without duplicating classext, or return 0 if none exists yet.
+static inline VALUE
+RCLASS_EXISTING_CC_TBL(VALUE obj)
+{
+    if (LIKELY(RCLASS_PRIME_CLASSEXT_WRITABLE_P(obj))) {
+        return RUBY_ATOMIC_VALUE_LOAD(RCLASS_EXT_PRIME(obj)->cc_tbl);
+    }
+    const rb_box_t *box = rb_current_box();
+    if (BOX_MASTER_P(box)) {
+        return RUBY_ATOMIC_VALUE_LOAD(RCLASS_EXT_PRIME(obj)->cc_tbl);
+    }
+    rb_classext_t *ext = RCLASS_EXT_TABLE_LOOKUP_INTERNAL(obj, box);
+    return ext ? RUBY_ATOMIC_VALUE_LOAD(ext->cc_tbl) : 0;
+}
+
 static inline void
 RCLASSEXT_SET_ORIGIN(rb_classext_t *ext, VALUE klass, VALUE origin)
 {
