@@ -2,7 +2,7 @@ use std::alloc::{handle_alloc_error, Layout};
 use std::ptr;
 
 use crate::cast::IntoU64;
-use crate::cruby::{IseqPtr, VALUE, Qnil, rb_gc_mark_movable, rb_gc_location};
+use crate::cruby::{IseqPtr, VALUE, Qnil, rb_gc_location};
 use crate::cruby::{ZJIT_STACK_MAP_OP_BITS, ZJIT_STACK_MAP_VARINT_BITS, ZJIT_STACK_MAP_OP_END, ZJIT_STACK_MAP_OP_VREG, ZJIT_STACK_MAP_OP_SKIP, ZJIT_STACK_MAP_OP_BASE_PTR, ZJIT_STACK_MAP_OP_IMM, ZJIT_STACK_MAP_OP_NIL, ZJIT_STACK_MAP_OP_SKIP_VM_ENV_DATA, ZJIT_STACK_MAP_OP_PREV_FRAME};
 use crate::cruby::zjit_jit_frame;
 use crate::codegen::iseq_may_write_block_code;
@@ -237,6 +237,9 @@ impl JITFrame {
             });
         }
         ZJITState::get_jit_frames().push(raw_ptr);
+        if !iseq.is_null() {
+            ZJITState::get_jit_frame_iseqs().insert(iseq);
+        }
         raw_ptr.cast_const()
     }
 
@@ -268,13 +271,6 @@ impl JITFrame {
     pub fn new_iseq(pc: *const VALUE, iseq: IseqPtr) -> *const Self {
         let materialize_block_code = !iseq_may_write_block_code(iseq);
         Self::alloc(pc, iseq, materialize_block_code)
-    }
-
-    /// Mark the iseq pointer for GC. Called from rb_zjit_root_mark.
-    pub fn mark(&self) {
-        if !self.iseq.is_null() {
-            unsafe { rb_gc_mark_movable(VALUE::from(self.iseq)); }
-        }
     }
 
     /// Update the iseq pointer after GC compaction.
@@ -338,9 +334,65 @@ impl std::hash::Hash for PendingJITFrame {
 
 #[cfg(test)]
 mod tests {
-    use crate::cruby::{eval, inspect, VALUE};
+    use std::collections::HashSet;
+    use crate::cruby::{eval, inspect, imemo_iseq, rb_IMEMO_TYPE_P, with_rubyvm, IseqPtr, VALUE};
+    use crate::state::ZJITState;
     use insta::assert_snapshot;
     use super::StackMapWriter;
+
+    #[test]
+    fn test_jit_frame_iseqs_survive_compaction() {
+        assert_snapshot!(inspect("
+            def callee = caller_locations(1, 1).first.label
+            def test = callee
+            test
+            test
+            GC.verify_compaction_references(expand_heap: true, toward: :empty)
+            GC.start
+            test
+        "), @r#""Object#test""#);
+    }
+
+    #[test]
+    fn test_jit_frame_iseqs_keep_iseqs_alive() {
+        with_rubyvm(|| {
+            eval("
+                50.times do |i|
+                  klass = Class.new
+                  klass.class_eval('def test = itself')
+                  object = klass.new
+                  2.times { object.test }
+                end
+                4.times { GC.start }
+            ");
+            let iseqs = ZJITState::get_jit_frame_iseqs();
+            assert!(iseqs.len() >= 50, "the methods were not compiled");
+            for &iseq in iseqs.iter() {
+                let is_iseq = unsafe { rb_IMEMO_TYPE_P(VALUE::from(iseq), imemo_iseq) } != 0;
+                assert!(is_iseq, "the ISEQ of a JITFrame was freed");
+            }
+        });
+    }
+
+    #[test]
+    fn test_jit_frame_iseqs_follow_compaction() {
+        with_rubyvm(|| {
+            eval("
+                def test = itself
+                test
+                test
+            ");
+            let before = ZJITState::get_jit_frame_iseqs().clone();
+            eval("GC.verify_compaction_references(expand_heap: true, toward: :empty)");
+            let iseqs = ZJITState::get_jit_frame_iseqs();
+            assert_ne!(&before, iseqs, "no ISEQ moved");
+            let frame_iseqs: HashSet<IseqPtr> = ZJITState::get_jit_frames().iter()
+                .map(|&jit_frame| unsafe { (*jit_frame).iseq })
+                .filter(|iseq| !iseq.is_null())
+                .collect();
+            assert_eq!(&frame_iseqs, iseqs);
+        });
+    }
 
     #[test]
     fn test_stack_map_writer_bit_layout() {
