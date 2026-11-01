@@ -113,6 +113,11 @@ pub extern "C" fn rb_zjit_root_update_references() {
     for &jit_frame in ZJITState::get_jit_frames().iter() {
         unsafe { &mut *jit_frame }.update_references();
     }
+    // The set is keyed by address, so rebuild it with the new addresses
+    let jit_frame_iseqs = ZJITState::get_jit_frame_iseqs();
+    *jit_frame_iseqs = jit_frame_iseqs.iter()
+        .map(|&iseq| unsafe { rb_gc_location(VALUE::from(iseq)) }.as_iseq())
+        .collect();
 }
 
 fn iseq_mark(payload: &IseqPayload) {
@@ -254,9 +259,11 @@ pub extern "C" fn rb_zjit_root_mark() {
     if !ZJITState::has_instance() {
         return;
     }
+    // There are far fewer distinct ISEQs than JITFrames, so mark the ISEQs without
+    // loading every JITFrame.
     with_time_stat(gc_time_ns, || {
-        for &jit_frame in ZJITState::get_jit_frames().iter() {
-            unsafe { &*jit_frame }.mark();
+        for &iseq in ZJITState::get_jit_frame_iseqs().iter() {
+            unsafe { rb_gc_mark_movable(VALUE::from(iseq)); }
         }
     });
 }
