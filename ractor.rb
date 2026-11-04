@@ -714,10 +714,10 @@ class Ractor
   #     Ractor.shareable_proc(self: self){}
   #     #=> self should be shareable: main (Ractor::IsolationError)
   #
-  def self.shareable_proc self: nil
+  def self.shareable_proc self: (self_omitted = true; nil)
     Primitive.attr! :use_block
 
-    Primitive.rb_builtin_shareable_proc(Primitive.arg!(:self))
+    Primitive.rb_builtin_shareable_proc(Primitive.arg!(:self), self_omitted)
   end
 
   #
@@ -726,10 +726,10 @@ class Ractor
   #
   # Same as Ractor.shareable_proc, but returns a lambda Proc.
   #
-  def self.shareable_lambda self: nil
+  def self.shareable_lambda self: (self_omitted = true; nil)
     Primitive.attr! :use_block
 
-    Primitive.rb_builtin_shareable_lambda(Primitive.arg!(:self))
+    Primitive.rb_builtin_shareable_lambda(Primitive.arg!(:self), self_omitted)
   end
 
   # \Port objects transmit messages between Ractors.
