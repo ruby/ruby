@@ -813,6 +813,35 @@ Bundler::TestCase.describe "Bundler.setup" do
     expect(out).to eq("[]")
   end
 
+  it "keeps Bundler::Thor available to gems after setup" do
+    install_gemfile <<-G
+      source "https://gem.repo1"
+      gem "myrack"
+    G
+
+    run <<-R
+      puts Bundler::Thor::Base.shell.new.is_a?(Bundler::Thor::Shell::Basic)
+    R
+
+    expect(out).to eq("true")
+  end
+
+  it "lets gems require the vendored Thor after setup without warnings" do
+    install_gemfile <<-G
+      source "https://gem.repo1"
+      gem "myrack"
+    G
+
+    run <<-R
+      $VERBOSE = true
+      require "bundler/vendored_thor"
+      puts Bundler::Thor::Base
+    R
+
+    expect(out).to eq("Bundler::Thor::Base")
+    expect(err).to be_empty
+  end
+
   it "does not load all gemspecs" do
     install_gemfile <<-G
       source "https://gem.repo1"
