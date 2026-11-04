@@ -169,7 +169,7 @@ module Bundler
       end
 
       def word_wrap(text, line_width = nil)
-        shell # Thor::Terminal loads with it
+        require_relative "../vendor/thor/lib/thor/shell/terminal"
         line_width ||= Thor::Terminal.terminal_width
         strip_leading_spaces(text).split("\n").collect do |line|
           line.length > line_width ? line.gsub(/(.{1,#{line_width}})(\s+|$)/, "\\1\n").strip : line

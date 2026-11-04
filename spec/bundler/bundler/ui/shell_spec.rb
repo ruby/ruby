@@ -28,6 +28,21 @@ Bundler::TestCase.describe Bundler::UI::Shell do
 
       expect(out).to eq(("word " * 8).strip + "\n" + ("word " * 8).strip + "\n" + ("word " * 4).strip)
     end
+
+    it "wraps a long message printed through a replaced shell" do
+      ruby <<~R, env: { "THOR_COLUMNS" => "40" }
+        require "bundler"
+        ui = Bundler::UI::Shell.new
+        shell = Object.new
+        def shell.say(message, *)
+          puts message
+        end
+        ui.shell = shell
+        ui.info("word " * 20, wrap: true)
+      R
+
+      expect(out).to eq(("word " * 8).strip + "\n" + ("word " * 8).strip + "\n" + ("word " * 4).strip)
+    end
   end
 
   describe "#confirm" do
