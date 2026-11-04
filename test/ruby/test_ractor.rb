@@ -1767,11 +1767,64 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_method_proc_is_shareable
+    pr = 1.method(:+).to_proc
+    assert_make_shareable(pr)
+    assert_equal 3, pr.call(2)
+  end
+
+  def test_method_proc_with_unshareable_receiver_not_shareable
+    pr = Object.new.method(:itself).to_proc
+    assert_unshareable(pr, /receiver of #<Method: .*#itself.*> is not shareable/)
+  end
+
+  def test_shareable_proc_from_method
+    assert_ractor(<<~'RUBY')
+      m = Kernel.method(:format)
+      pr = Ractor.shareable_proc(&m)
+      assert_predicate pr, :lambda?
+      assert_predicate pr, :frozen?
+      assert_not_predicate m, :frozen?, "the Method itself is left alone"
+      assert_equal "a=1", pr.call("a=%d", 1)
+      assert_equal "a=1", Ractor.new(pr) { |pr| pr.call("a=%d", 1) }.value
+      assert_equal 2, Ractor.new(&1.method(:succ)).value
+
+      o = Object.new
+      assert_raise_with_message(Ractor::IsolationError, /receiver of #<Method: .*#itself.*> is not shareable/) do
+        Ractor.new(&o.method(:itself))
+      end
+
+      # the receiver can't be replaced
+      assert_raise_with_message(ArgumentError, /can not replace self/) do
+        Ractor.shareable_proc(self: 5, &1.method(:+))
+      end
+      assert_raise_with_message(ArgumentError, /can not replace self/) do
+        Ractor.shareable_lambda(self: nil, &1.method(:+))
+      end
+    RUBY
+  end
+
+  # $~ set by a shared Method proc must not be written into the frame that
+  # called Method#to_proc, which may belong to another Ractor.
+  def test_shareable_proc_from_method_backref
+    assert_ractor(<<~'RUBY')
+      def make
+        backref = -> { $~ }
+        [Ractor.shareable_proc(&"abc".freeze.method(:match)), backref]
+      end
+      pr, backref = make
+      assert_equal "b", pr.call(/b/)[0]
+      assert_nil backref.call
+      assert_equal ["c", "c"], Ractor.new(pr) { |pr| [pr.call(/c/)[0], $~[0]] }.value
+      assert_nil backref.call
+    RUBY
+  end
+
   # [Bug #21775]
   def test_ifunc_proc_not_shareable
     h = Hash.new { self }
     pr = h.to_proc
-    assert_unshareable(pr, /not supported yet/, exception: RuntimeError)
+    assert_unshareable(pr, /can not make a shareable Proc from #<Proc:/)
   end
 
   def test_copy_unshareable_object_error_message
@@ -1836,10 +1889,16 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
-  def test_ractor_new_with_method_proc_is_not_supported
+  def test_ractor_new_with_method_proc
     assert_ractor(<<~'RUBY')
+      module Body
+        def self.run = :ok
+      end
+      assert_equal :ok, Ractor.new(&Body.method(:run)).value
+
+      # the receiver is not replaced by the new Ractor, so it must be shareable
       def ractor_body = :ok
-      assert_raise_with_message(RuntimeError, /not supported yet/) do
+      assert_raise_with_message(Ractor::IsolationError, /receiver of .* is not shareable/) do
         Ractor.new(&method(:ractor_body))
       end
     RUBY

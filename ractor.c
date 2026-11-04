@@ -4100,18 +4100,31 @@ ractor_local_value_store_if_absent(rb_execution_context_t *ec, VALUE self, VALUE
 
 // shareable_proc
 
-static VALUE
-ractor_shareable_proc(rb_execution_context_t *ec, VALUE replace_self, bool is_lambda)
+static bool
+method_proc_p(VALUE procval)
 {
+    const rb_proc_t *proc;
+    GetProcPtr(procval, proc);
+    return proc->block.type == block_type_ifunc &&
+           RTEST(rb_method_proc_method(proc->block.as.captured.code.ifunc));
+}
+
+static VALUE
+ractor_shareable_proc(rb_execution_context_t *ec, VALUE replace_self, VALUE self_omitted, bool is_lambda)
+{
+    VALUE proc = is_lambda ? rb_block_lambda() : rb_block_proc();
+
+    if (!RTEST(self_omitted) && method_proc_p(proc)) {
+        // it always calls the Method's receiver
+        rb_raise(rb_eArgError, "can not replace self of a Proc made by Method#to_proc");
+    }
+
     struct rb_ractor_error_chain chain = { .str = Qnil };
     if (!rb_ractor_shareable_p_chain(replace_self, &chain)) {
         rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, rb_ractor_error_chain_str(&chain),
                                                    "self should be shareable: %" PRIsVALUE, replace_self);
     }
-    else {
-        VALUE proc = is_lambda ? rb_block_lambda() : rb_block_proc();
-        return rb_proc_ractor_make_shareable(rb_proc_dup(proc), replace_self);
-    }
+    return rb_proc_ractor_make_shareable(rb_proc_dup(proc), replace_self);
 }
 
 // Ractor#require
@@ -4862,15 +4875,15 @@ rb_ractor_autoload_load(VALUE module, ID name)
 }
 
 VALUE
-rb_builtin_shareable_proc(rb_execution_context_t *ec, VALUE self, VALUE arg_self)
+rb_builtin_shareable_proc(rb_execution_context_t *ec, VALUE self, VALUE arg_self, VALUE self_omitted)
 {
-    return ractor_shareable_proc(ec, arg_self, false);
+    return ractor_shareable_proc(ec, arg_self, self_omitted, false);
 }
 
 VALUE
-rb_builtin_shareable_lambda(rb_execution_context_t *ec, VALUE self, VALUE arg_self)
+rb_builtin_shareable_lambda(rb_execution_context_t *ec, VALUE self, VALUE arg_self, VALUE self_omitted)
 {
-    return ractor_shareable_proc(ec, arg_self, true);
+    return ractor_shareable_proc(ec, arg_self, self_omitted, true);
 }
 
 #include "ractor.rbinc"
