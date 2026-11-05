@@ -2432,6 +2432,112 @@ class TestRactor < Test::Unit::TestCase
     assert_unshareable(pr, /can not make a shareable Proc from #<Proc:/)
   end
 
+  # Traversing a T_DATA replays its GC marking, which reaches the imemo holding its
+  # fields. That imemo used to fail the lazy shareable check.
+  def test_shareable_p_frozen_data_with_object_id
+    set = Set[1, 2].freeze
+    set.object_id
+    assert Ractor.shareable?(set)
+  end
+
+  def test_shareable_p_frozen_data_with_ivar
+    set = Set[1, 2]
+    set.instance_variable_set(:@x, 1)
+    set.freeze
+    assert Ractor.shareable?(set)
+  end
+
+  # A shareable T_OBJECT must get its object_id before it is shared. Adding it later
+  # could move its fields out of full embedded slots or st_insert into its complex
+  # table under lock-free ivar readers on other Ractors (torn reads, segfaults), and
+  # object_id reads the id of a shareable T_OBJECT without the VM lock.
+  def test_object_id_created_before_make_shareable
+    assert_object_id_created_before_sharing { |obj| Ractor.make_shareable(obj) }
+  end
+
+  def test_object_id_created_before_lazy_shareable_check
+    assert_object_id_created_before_sharing { |obj| assert Ractor.shareable?(obj.freeze) }
+  end
+
+  private def assert_object_id_created_before_sharing
+    require "objspace"
+    layout = ->(obj) { ObjectSpace.dump(obj).scan(/"(?:shape_id|embedded|ivars|complex_shape)":[^,}]*/) }
+    saw_complex = false
+    [*1..10, 300].each do |n|
+      klass = Class.new do
+        define_method(:initialize) { n.times { instance_variable_set(:"@i#{it}", it) } }
+      end
+      3.times { klass.new }
+      obj = klass.new
+      yield obj
+      shared = layout.(obj)
+      saw_complex ||= shared.include?('"complex_shape":true')
+      assert_include shared, %("ivars":#{n + 1}), "sharing should add the object_id field (#{n} ivars)"
+      obj.object_id
+      assert_equal shared, layout.(obj), "object_id changed a shared object with #{n} ivars"
+    end
+    assert saw_complex, "the 300-ivar object should have a complex shape"
+  end
+
+  # A reader that makes a dead, unabsorbed Ractor's object shareable creates its
+  # object_id only where that allocates no fields object, which would be born in the
+  # reader's objspace: in a free slot or in the complex table.
+  def test_object_id_created_in_free_slot_when_sharing_zombie_object
+    omit 'per-Ractor objspace semantics of the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{ZOMBIE_OBJECT_ID_LAYOUTS}
+      roomy = layouts.select { |n, before, after| !before.include?('"complex_shape":true') && after.include?(%("ivars":\#{n + 1})) }
+      refute_empty roomy
+      roomy.each { |n, before, after| assert_equal before.grep(/embedded/), after.grep(/embedded/), "\#{n} ivars" }
+    RUBY
+  end
+
+  def test_object_id_created_in_complex_table_when_sharing_zombie_object
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{ZOMBIE_OBJECT_ID_LAYOUTS}
+      n, before, after = layouts.last
+      assert_include before, '"complex_shape":true'
+      assert_include after, %("ivars":\#{n + 1})
+    RUBY
+  end
+
+  def test_object_id_not_created_when_sharing_full_zombie_object
+    omit 'per-Ractor objspace semantics of the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{ZOMBIE_OBJECT_ID_LAYOUTS}
+      full = layouts.select { |n, before, after| after.include?(%("ivars":\#{n})) }
+      refute_empty full
+      full.each { |n, before, after| assert_equal before, after, "\#{n} ivars" }
+    RUBY
+  end
+
+  # layouts: [ivar count, layout in the owner before it died, layout once main shared it]
+  ZOMBIE_OBJECT_ID_LAYOUTS = <<~'RUBY'
+    def layout(obj) = ObjectSpace.dump(obj).scan(/"(?:shape_id|embedded|ivars|complex_shape)":[^,}]*/)
+    counts = [*1..10, 300]
+    port = Ractor::Port.new
+    r = Ractor.new(port, counts) do |p, counts|
+      klass = Class.new
+      before = counts.map do |n|
+        holder = Class.new do
+          define_method(:initialize) { n.times { instance_variable_set(:"@i#{it}", it) } }
+        end
+        3.times { holder.new }
+        klass.const_set(:"OBJ#{n}", holder.new.freeze)
+        layout(klass.const_get(:"OBJ#{n}"))
+      end
+      p.send([klass, before])
+      nil
+    end
+    klass, before = port.receive
+    r.join
+    layouts = counts.each_with_index.map do |n, i|
+      obj = klass.const_get(:"OBJ#{n}")
+      assert Ractor.shareable?(obj)
+      [n, before[i], layout(obj)]
+    end
+  RUBY
+
   def test_copy_unshareable_object_error_message
     assert_ractor(<<~'RUBY')
       pr = proc {}

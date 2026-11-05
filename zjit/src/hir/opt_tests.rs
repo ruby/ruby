@@ -23821,9 +23821,10 @@ mod hir_opt_tests {
           PatchPoint MethodRedefined(TestMultiIvars@0x1010, b@0x1018, cme:0x1020)
           v23:CShape = LoadField v11, :shape_id@0x1048
           v24:CShape[0x1049] = GuardBitEquals v23, CShape(0x1049) recompile
-          v25:BasicObject = LoadField v11, :@b@0x104a
+          v25:IMemo = LoadField v11, :fields_obj@0x104a
+          v26:BasicObject = LoadField v25, :@b@0x104b
           CheckInterrupts
-          Return v25
+          Return v26
         ");
     }
 
@@ -24146,18 +24147,20 @@ mod hir_opt_tests {
           PatchPoint MethodRedefined(TestNestedAccess@0x1010, x@0x1018, cme:0x1020)
           v31:CShape = LoadField v11, :shape_id@0x1048
           v32:CShape[0x1049] = GuardBitEquals v31, CShape(0x1049) recompile
-          v33:BasicObject = LoadField v11, :@x@0x104a
+          v33:IMemo = LoadField v11, :fields_obj@0x104a
+          v34:BasicObject = LoadField v33, :@x@0x104a
           v16:ObjectSubclass[VALUE(0x1008)] = Const Value(VALUE(0x1008))
           PatchPoint MethodRedefined(TestNestedAccess@0x1010, y@0x104b, cme:0x1050)
-          v38:CShape = LoadField v16, :shape_id@0x1048
-          v39:CShape[0x1049] = GuardBitEquals v38, CShape(0x1049) recompile
-          v40:BasicObject = LoadField v16, :@y@0x1078
+          v39:CShape = LoadField v16, :shape_id@0x1048
+          v40:CShape[0x1049] = GuardBitEquals v39, CShape(0x1049) recompile
+          v41:IMemo = LoadField v16, :fields_obj@0x104a
+          v42:BasicObject = LoadField v41, :@y@0x1078
           PatchPoint MethodRedefined(Integer@0x1080, +@0x1088, cme:0x1090)
-          v43:Fixnum = GuardType v33, Fixnum recompile
-          v44:Fixnum = GuardType v40, Fixnum recompile
-          v45:Fixnum = FixnumAdd v43, v44
+          v45:Fixnum = GuardType v34, Fixnum recompile
+          v46:Fixnum = GuardType v42, Fixnum recompile
+          v47:Fixnum = FixnumAdd v45, v46
           CheckInterrupts
-          Return v45
+          Return v47
         ");
     }
 
