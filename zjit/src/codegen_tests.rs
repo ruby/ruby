@@ -11,6 +11,7 @@ use crate::options::{CallThreshold, disable_hir_opt, get_option, rb_zjit_prepare
 use crate::payload::IseqVersion;
 use crate::hir::tests::hir_build_tests::assert_contains_opcode;
 use crate::payload::*;
+use crate::stats::{Counter, counter_ptr};
 use insta::assert_snapshot;
 
 /// Run the Ruby fragment with the inliner enabled with the default inline
@@ -9442,6 +9443,37 @@ fn test_singleton_class_invalidation_retracks_for_other_iseq() {
         result << second(b)
         result
     "), @"[1, 1, 1, 2, 1, 1, 1, 3]");
+}
+
+#[test]
+fn test_singleton_class_invalidation_extend() {
+    // First, have ZJIT compile `test`.
+    eval("
+        module PushOverride
+          def push(x) = super(x * 1000)
+        end
+
+        def maybe_extend(arr, extend)
+          arr.extend(PushOverride) if extend
+          1
+        end
+
+        def test(extend)
+          arr = []
+          val = maybe_extend(arr, extend)
+          arr.push(val)
+          arr[0]
+        end
+
+        test(false)
+        test(false)
+    ");
+
+    // Extending one array creates its singleton class and changes method lookup for that
+    // object only. Array#push itself is untouched, so its CME shouldn't be invalidated.
+    let cme_invalidations_before = unsafe { *counter_ptr(Counter::invalidation_event_count_cme) };
+    assert_snapshot!(inspect("test(true)"), @"1000");
+    assert_eq!(cme_invalidations_before, unsafe { *counter_ptr(Counter::invalidation_event_count_cme) }, "extend should not invalidate CMEs");
 }
 
 #[test]
