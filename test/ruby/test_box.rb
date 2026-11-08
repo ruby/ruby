@@ -260,18 +260,19 @@ class TestBox < Test::Unit::TestCase
     require 'fileutils'
     Dir.mktmpdir do |gem_home|
       FileUtils.mkdir_p(File.join(gem_home, "gems/box_cmdline_gem-1.0/lib"))
-      File.write(File.join(gem_home, "gems/box_cmdline_gem-1.0/lib/box_cmdline_gem.rb"), "")
+      File.write(File.join(gem_home, "gems/box_cmdline_gem-1.0/lib/box_cmdline_gem.rb"), "module BoxCmdlineGem; end\n")
       FileUtils.mkdir_p(File.join(gem_home, "specifications"))
       File.write(File.join(gem_home, "specifications/box_cmdline_gem-1.0.gemspec"), <<~'SPEC')
         Gem::Specification.new("box_cmdline_gem", "1.0") do |s|
           s.files = ["lib/box_cmdline_gem.rb"]
         end
       SPEC
-      code = 'p Gem.loaded_specs.key?("box_cmdline_gem")'
+      code = 'p [defined?(BoxCmdlineGem), Gem.loaded_specs.key?("box_cmdline_gem")]'
+      expected = ['["constant", true]']
       [{'RUBY_BOX' => nil}, ENV_ENABLE_BOX].each do |env|
         env = env.merge('GEM_HOME' => gem_home, 'GEM_PATH' => gem_home)
-        assert_in_out_err([env, "--enable=gems", "-W:no-experimental", "-rbox_cmdline_gem", "-e", code], "", ["true"], [])
-        assert_in_out_err([env.merge('RUBYOPT' => '-rbox_cmdline_gem'), "--enable=gems", "-W:no-experimental", "-e", code], "", ["true"], [])
+        assert_in_out_err([env, "--enable=gems", "-W:no-experimental", "-rbox_cmdline_gem", "-e", code], "", expected, [])
+        assert_in_out_err([env.merge('RUBYOPT' => '-rbox_cmdline_gem'), "--enable=gems", "-W:no-experimental", "-e", code], "", expected, [])
       end
     end
   end
