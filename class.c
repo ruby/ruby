@@ -603,6 +603,7 @@ class_alloc0(enum ruby_value_type type, VALUE klass, bool boxable, bool struct_i
     // The creating Ractor owns the new class/module; an iclass has no owner.
     // Singleton classes of classes/modules override this below.
     if (type != T_ICLASS && UNLIKELY(!rb_ractor_main_p())) {
+        GET_RACTOR()->owns_classes = true;
         RCLASS_SET_OWNER_RACTOR_ID((VALUE)obj, rb_ractor_id(GET_RACTOR()));
     }
 
@@ -639,9 +640,17 @@ class_alloc(enum ruby_value_type type, VALUE klass)
 }
 
 bool
-rb_class_owned_by_ractor_p(rb_serial_t owner_id)
+rb_class_owned_by_ractor_p(VALUE klass, rb_serial_t owner_id)
 {
-    return owner_id == rb_ractor_id(GET_RACTOR());
+    rb_ractor_t *const cr = GET_RACTOR();
+    if (owner_id == rb_ractor_id(cr)) return true;
+    if (!rb_ractor_inherited_id_p(cr, owner_id)) return false;
+
+    /* klass's owner terminated and this Ractor took its value: take klass over,
+     * so the next check is the fast one.  To every other Ractor either id is someone
+     * else's, so a plain store will do. */
+    RCLASS_SET_OWNER_RACTOR_ID(klass, rb_ractor_main_p() ? 0 : rb_ractor_id(cr));
+    return true;
 }
 
 /* A singleton class has no class path of its own, so name it by the object it
@@ -671,6 +680,7 @@ rb_class_take_ownership(VALUE klass)
 {
     // keep class_alloc0's "0 means main" encoding
     rb_serial_t id = rb_ractor_main_p() ? 0 : rb_ractor_id(GET_RACTOR());
+    GET_RACTOR()->owns_classes = true;
 
     // and up the eigenclass chain: each one belongs to the class below it
     do {
