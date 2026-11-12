@@ -782,7 +782,6 @@ struct SendSpecialization {
     /// The original Send instruction.
     insn_id: InsnId,
     recv: InsnId,
-    cd: *const rb_call_data,
     ci: *const rb_callinfo,
     flags: u32,
     mid: ID,
@@ -978,7 +977,6 @@ impl From<ID> for FieldName {
 /// Payload of [`Insn::CCallWithFrame`]. Boxed in the enum to keep `Insn` small.
 #[derive(Debug, Clone)]
 pub struct CCallWithFrameData {
-    pub cd: *const rb_call_data, // cd for falling back to Send
     pub cfunc: *const u8,
     pub recv: InsnId,
     pub args: Vec<InsnId>,
@@ -994,7 +992,7 @@ pub struct CCallWithFrameData {
 #[derive(Debug, Clone)]
 pub struct SendDirectData {
     pub recv: InsnId,
-    pub cd: *const rb_call_data,
+    pub ci: *const rb_callinfo,
     pub cme: *const rb_callable_method_entry_t,
     pub iseq: IseqPtr,
     pub args: Vec<InsnId>,
@@ -1353,7 +1351,6 @@ pub enum Insn {
     /// Optimized invokeblock for IFUNC block handlers.
     /// Calls rb_vm_yield_with_cfunc directly instead of going through rb_vm_invokeblock.
     InvokeBlockIfunc {
-        cd: *const rb_call_data,
         block_handler: InsnId,
         args: Vec<InsnId>,
         state: InsnId,
@@ -2434,7 +2431,7 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
                 Ok(())
             }
             Insn::Test { val } => { write!(f, "Test {val}") }
-            Insn::IsMethodCfunc { val, cd, .. } => { write!(f, "IsMethodCFunc {val}, :{}", ruby_call_method_name(*cd)) }
+            Insn::IsMethodCfunc { val, cd, .. } => { write!(f, "IsMethodCFunc {val}, :{}", ruby_call_method_name(unsafe { (**cd).ci })) }
             Insn::IsBitEqual { left, right } => write!(f, "IsBitEqual {left}, {right}"),
             Insn::IsBitNotEqual { left, right } => write!(f, "IsBitNotEqual {left}, {right}"),
             Insn::BoxBool { val } => write!(f, "BoxBool {val}"),
@@ -2486,20 +2483,20 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
                 // use as a "pointer" so we can check the rest of the HIR.
                 match *block {
                     Some(BlockHandler::BlockIseq(blockiseq)) =>
-                        write!(f, "Send {recv}, {:p}, :{}", self.ptr_map.map_ptr(blockiseq), ruby_call_method_name(*cd))?,
+                        write!(f, "Send {recv}, {:p}, :{}", self.ptr_map.map_ptr(blockiseq), ruby_call_method_name(unsafe { (**cd).ci }))?,
                     Some(BlockHandler::BlockArg) =>
-                        write!(f, "Send {recv}, &block, :{}", ruby_call_method_name(*cd))?,
+                        write!(f, "Send {recv}, &block, :{}", ruby_call_method_name(unsafe { (**cd).ci }))?,
                     Some(BlockHandler::BlockArgProc(_) | BlockHandler::SpecVal(_)) =>
                         unreachable!("BlockArgProc and SpecVal are not sent through Send"),
                     None =>
-                        write!(f, "Send {recv}, :{}", ruby_call_method_name(*cd))?,
+                        write!(f, "Send {recv}, :{}", ruby_call_method_name(unsafe { (**cd).ci }))?,
                 }
                 write_separated!(f, ", ", ", ", args);
                 write!(f, " # SendFallbackReason: {reason}")?;
                 Ok(())
             }
             Insn::SendForward { recv, cd, args, blockiseq, reason, .. } => {
-                write!(f, "SendForward {recv}, {:p}, :{}", self.ptr_map.map_ptr(*blockiseq), ruby_call_method_name(*cd))?;
+                write!(f, "SendForward {recv}, {:p}, :{}", self.ptr_map.map_ptr(*blockiseq), ruby_call_method_name(unsafe { (**cd).ci }))?;
                 write_separated!(f, ", ", ", ", args);
                 write!(f, " # SendFallbackReason: {reason}")?;
                 Ok(())
@@ -3654,7 +3651,7 @@ impl Function {
             if_false: BranchEdge { target: generic_block, args: vec![] },
         });
 
-        let ifunc_result = self.push_insn(ifunc_block, Insn::InvokeBlockIfunc { cd, block_handler, args: args.clone(), state });
+        let ifunc_result = self.push_insn(ifunc_block, Insn::InvokeBlockIfunc { block_handler, args: args.clone(), state });
         self.push_insn(ifunc_block, Insn::Jump(BranchEdge { target: join_block, args: vec![ifunc_result] }));
 
         let generic_result = self.push_insn(generic_block, Insn::InvokeBlock { cd, args, state, reason });
@@ -5290,14 +5287,13 @@ impl Function {
         };
         let recv = data.recv;
         let iseq = data.iseq;
-        let cd = data.cd;
+        let ci = data.ci;
         let state = data.state;
         let args = &data.args;
         // The trivial inliner runs first to handle simple cases (constant returns,
         // parameter returns, etc.) without frame push/pop overhead. The general
         // inliner then handles more complex methods that require full inlining.
-        let call_info = unsafe { (*cd).ci };
-        let ci_flags = unsafe { vm_ci_flag(call_info) };
+        let ci_flags = unsafe { vm_ci_flag(ci) };
         // .send call is not currently supported for builtins
         if ci_flags & VM_CALL_OPT_SEND != 0 {
             return self.push_insn(block, insn);
@@ -5390,7 +5386,7 @@ impl Function {
         }
 
         let has_block = send_block.is_some();
-        let send = SendSpecialization { insn_id, recv, cd, ci, flags, mid, args, send_block, caller_splat_length, state, klass, profiled_type, lookup_cme, cme };
+        let send = SendSpecialization { insn_id, recv, ci, flags, mid, args, send_block, caller_splat_length, state, klass, profiled_type, lookup_cme, cme };
         match def_type {
             VM_METHOD_TYPE_ISEQ => return self.type_specialize_iseq(block, send),
             VM_METHOD_TYPE_BMETHOD if !has_block => self.type_specialize_bmethod(block, send),
@@ -5404,7 +5400,7 @@ impl Function {
 
     /// Specialize a Send to an ISEQ method into a SendDirect, and try to inline it.
     fn type_specialize_iseq(&mut self, mut block: BlockId, send: SendSpecialization) -> Result<(BlockId, InsnId), SendFallbackReason> {
-        let SendSpecialization { insn_id, cd, ci, flags, mid, state, klass, lookup_cme, cme, caller_splat_length, .. } = send;
+        let SendSpecialization { insn_id, ci, flags, mid, state, klass, lookup_cme, cme, caller_splat_length, .. } = send;
         // Check if we can optimize `foo(&block)` to a direct send: either `block` is
         // nil (strip it and send without a block) or `block` is monomorphically an
         // exact-class Proc (pass it through as the callee frame's specval).
@@ -5561,13 +5557,13 @@ impl Function {
 
         let SendDirectArgs { state: send_state, args: send_args, jit_entry_idx } =
             self.emit_send_direct_args(block, call, &args, send_frame_state, state);
-        let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: send_block })));
+        let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, ci, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: send_block })));
         Ok((block, replacement))
     }
 
     /// Specialize a Send to a method whose body is a block (`define_method`) into a SendDirect.
     fn type_specialize_bmethod(&mut self, block: BlockId, send: SendSpecialization) -> Result<InsnId, SendFallbackReason> {
-        let SendSpecialization { insn_id, cd, ci, mid, state, klass, lookup_cme, cme, .. } = send;
+        let SendSpecialization { insn_id, ci, mid, state, klass, lookup_cme, cme, .. } = send;
         let procv = unsafe { rb_get_def_bmethod_proc((*cme).def) };
         let proc = unsafe { rb_jit_get_proc_ptr(procv) };
         let proc_block = unsafe { (*proc).block.as_ref() };
@@ -5602,7 +5598,7 @@ impl Function {
 
         let SendDirectArgs { state: send_state, args: send_args, jit_entry_idx } =
             self.emit_send_direct_args(block, call, &send.args, state, state);
-        Ok(self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: None }))))
+        Ok(self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, ci, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: None }))))
     }
 
     /// The profiled receiver shapes that an ivar accessor branches on (with a generic fallback)
@@ -5842,7 +5838,7 @@ impl Function {
     /// Specialize a Send to a C method into an inlined replacement, a CCall, or a C call with a
     /// frame.
     fn type_specialize_cfunc(&mut self, block: BlockId, send: SendSpecialization) -> Result<InsnId, SendFallbackReason> {
-        let SendSpecialization { insn_id: send_insn_id, cd, ci: call_info, state, klass: recv_class, lookup_cme, cme, .. } = send;
+        let SendSpecialization { insn_id: send_insn_id, ci: call_info, state, klass: recv_class, lookup_cme, cme, .. } = send;
         let args = send.args.clone();
         let argc = unsafe { vm_ci_argc(call_info) };
         let method_id = unsafe { rb_vm_ci_mid(call_info) };
@@ -5924,7 +5920,6 @@ impl Function {
                     self.count_not_inlined_cfunc(block, cme);
                 }
                 let ccall = self.push_insn(block, Insn::CCallWithFrame(Box::new(CCallWithFrameData {
-                    cd,
                     cfunc: cfunc_ptr,
                     recv,
                     args,
@@ -6350,7 +6345,7 @@ impl Function {
                             // Use SendDirect with the super method's CME and ISEQ.
                             let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData {
                                 recv,
-                                cd,
+                                ci,
                                 cme: super_cme,
                                 iseq: super_iseq,
                                 args: send_args,
@@ -6414,7 +6409,6 @@ impl Function {
                                             self.count_not_inlined_cfunc(block, super_cme);
                                         }
                                         self.push_insn(block, Insn::CCallWithFrame(Box::new(CCallWithFrameData {
-                                            cd,
                                             cfunc: cfunc_ptr,
                                             recv,
                                             args,
