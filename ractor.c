@@ -1585,6 +1585,10 @@ rb_obj_set_shareable_no_assert(VALUE obj)
      * the VALUE members inside its fptr. */
     VM_ASSERT(!RB_TYPE_P(obj, T_FILE));
 
+    if (RB_TYPE_P(obj, T_STRING)) {
+        rb_enc_str_coderange(obj);
+    }
+
     // pairs with the acquire in rb_class_field_shareable_p
     rbimpl_atomic_value_store(&RBASIC(obj)->flags, RBASIC(obj)->flags | FL_SHAREABLE, RBIMPL_ATOMIC_RELEASE);
     rb_gc_obj_became_shareable(obj);
