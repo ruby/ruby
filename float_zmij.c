@@ -18,6 +18,9 @@
 #  define __has_include(header) 0
 # endif
 # include "internal/zmij.h"
+# ifndef ZMIJ_RUBY_PRECISION
+#  define ZMIJ_RUBY_PRECISION 1
+# endif
 # include "missing/zmij/zmij.c"
 
 /* Return NULL when the magnitude needs the general binary64 converter. */

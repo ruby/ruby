@@ -1,6 +1,7 @@
 # frozen_string_literal: false
 require 'test/unit'
 require 'rbconfig/sizeof'
+require_relative '../lib/float_precision'
 
 class TestSprintf < Test::Unit::TestCase
   def test_positional
@@ -448,6 +449,22 @@ class TestSprintf < Test::Unit::TestCase
     end
     # sprintf pads beyond 1026 places on binary64. These values terminate before then.
     [0.1, -0.1, Float::MIN].each {|value| assert_float_fixed(value, 2000)}
+  end
+
+  def test_float_significant_precision
+    omit "requires binary64" unless Float::RADIX == 2 && Float::MANT_DIG == 53 && Float::MAX_EXP == 1024
+
+    value = Float("-0x1.3fbcd022f62cdp+2")
+    assert_equal("-4.9958992330000002723977559071499854326248168945312e+00", sprintf("%.49e", value))
+
+    FloatPrecision.each_rounding_boundary do |value, precision|
+      coefficient, exponent = FloatPrecision.exact_digits(value, precision)
+      digits = coefficient.to_s
+      sign = value.negative? ? "-" : ""
+      exponent_field = "%+03d" % (exponent + precision - 1)
+      expected = "#{sign}#{digits[0]}.#{digits[1..]}e#{exponent_field}"
+      assert_equal(expected, sprintf("%.*e", precision - 1, value), [value, precision].inspect)
+    end
   end
 
   BSIZ = 120
