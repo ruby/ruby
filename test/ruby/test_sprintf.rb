@@ -379,12 +379,28 @@ class TestSprintf < Test::Unit::TestCase
     assert_equal("5.02", sprintf("%.2f",5.015))
     assert_equal("5.02", sprintf("%.2f",5.025))
     assert_equal("5.04", sprintf("%.2f",5.035))
+    assert_equal("2.68", sprintf("%.2f", 2.675))
+    assert_equal("5.02", sprintf("%.3g", 5.015))
+    assert_equal("1.2e+00", sprintf("%.1e", 1.25))
+    assert_equal("1.8", sprintf("%.1f", 1.75))
+    assert_equal("0.00", sprintf("%.2f", 0.001))
+    assert_equal("-0.00", sprintf("%.2f", -0.0))
+    assert_equal("0.10000000000000000555", sprintf("%.20f", 0.1))
+
     bug12889 = '[ruby-core:77864] [Bug #12889]'
     assert_equal("1234567892", sprintf("%.0f", 1234567891.99999))
     assert_equal("1234567892", sprintf("%.0f", 1234567892.49999))
     assert_equal("1234567892", sprintf("%.0f", 1234567892.50000))
     assert_equal("1234567894", sprintf("%.0f", 1234567893.50000))
     assert_equal("1234567892", sprintf("%.0f", 1234567892.00000), bug12889)
+  end
+
+  def test_float_near_midpoint_rounding
+    omit "requires binary64" unless Float::RADIX == 2 && Float::MANT_DIG == 53 && Float::MAX_EXP == 1024
+    assert_equal("5.02", sprintf("%.2f", 5.015.prev_float))
+    assert_equal("5.01", sprintf("%.2f", 5.014999999999996))
+    assert_equal("99.7230", sprintf("%g", 99.72305))
+    assert_equal("7.64e-310", sprintf("%.2e", 7.645e-310))
   end
 
   BSIZ = 120
