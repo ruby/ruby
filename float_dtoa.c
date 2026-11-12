@@ -25,6 +25,15 @@ copy_digits(const char *digits, size_t length, char **rve)
     return out;
 }
 
+static int
+fixed_rounds_to_zero(uint64_t bits, int precision)
+{
+    /* The magnitude is less than 2**exponent, including for subnormals. */
+    int exponent = (int)(bits >> 52) - 1022;
+    /* 10**3 < 2**10 gives a conservative bound, away from rounding ties. */
+    return bits && exponent < 0 && exponent <= -1 - (10 * precision + 2) / 3;
+}
+
 char *
 ruby_zmij_dtoa(double value, int mode, int ndigits, int *decpt, int *sign, char **rve)
 {
@@ -54,6 +63,12 @@ ruby_zmij_dtoa(double value, int mode, int ndigits, int *decpt, int *sign, char 
     else {
         int precision = ndigits;
         if (precision > DTOA_EXACT_PRECISION) precision = DTOA_EXACT_PRECISION;
+        uint64_t bits;
+        memcpy(&bits, &magnitude, sizeof(bits));
+        if (fixed_rounds_to_zero(bits, precision)) {
+            *decpt = -ndigits;
+            return copy_digits("", 0, rve);
+        }
         end = zmij_write_fixed(buffer, sizeof(buffer), magnitude, precision);
     }
 
