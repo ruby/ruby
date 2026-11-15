@@ -8967,7 +8967,7 @@ mod hir_opt_tests {
     }
 
     #[test]
-    fn test_dont_specialize_proc_call_kwarg() {
+    fn test_specialize_proc_call_kwarg() {
         eval("
             p = proc { |a:| a }
             def test(p)
@@ -8990,10 +8990,15 @@ mod hir_opt_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           v15:Fixnum[1] = Const Value(1)
-          v17:BasicObject = Send v10, :call, v15 # SendFallbackReason: Complex argument passing
+          PatchPoint NoSingletonClass(Proc@0x1008)
+          PatchPoint MethodRedefined(Proc@0x1008, call@0x1010, cme:0x1018)
+          v27:ObjectSubclass[class_exact:Proc] = GuardType v10, ObjectSubclass[class_exact:Proc] recompile
+          v28:StaticSymbol[:a] = Const Value(VALUE(0x1040))
+          v29:HashExact = NewHash v28: v15
+          v30:BasicObject = InvokeProc v27, v29, kw_splat
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v17
+          Return v30
         ");
     }
 
