@@ -1,7 +1,7 @@
 # frozen_string_literal: false
 
 module Bundler
-  VERSION = "4.1.4".freeze
+  VERSION = "4.2.0.dev".freeze
 
   def self.bundler_major_version
     @bundler_major_version ||= gem_version.segments.first
