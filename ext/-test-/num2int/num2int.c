@@ -107,6 +107,22 @@ test_fix2ulong(VALUE obj, VALUE num)
 }
 
 static VALUE
+test_fix2intptr(VALUE obj, VALUE num)
+{
+    char buf[128];
+    snprintf(buf, sizeof(buf), "%"PRIdPTR, FIX2INTPTR(num));
+    return rb_str_new_cstr(buf);
+}
+
+static VALUE
+test_fix2uintptr(VALUE obj, VALUE num)
+{
+    char buf[128];
+    snprintf(buf, sizeof(buf), "%"PRIuPTR, FIX2UINTPTR(num));
+    return rb_str_new_cstr(buf);
+}
+
+static VALUE
 test_len2fix(VALUE obj, VALUE num)
 {
     rb_len_t len = NUM2LEN(num);
@@ -155,6 +171,9 @@ Init_num2int(void)
 
     rb_define_module_function(mNum2int, "FIX2LONG", test_fix2long, 1);
     rb_define_module_function(mNum2int, "FIX2ULONG", test_fix2ulong, 1);
+
+    rb_define_module_function(mNum2int, "FIX2INTPTR", test_fix2intptr, 1);
+    rb_define_module_function(mNum2int, "FIX2UINTPTR", test_fix2uintptr, 1);
 
     rb_define_module_function(mNum2int, "LEN2FIX", test_len2fix, 1);
     rb_define_module_function(mNum2int, "rb_len2long", test_len2long, 1);
