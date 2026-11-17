@@ -87,7 +87,7 @@ use std::convert::From;
 use std::ffi::{c_void, CString, CStr};
 use std::fmt::{Debug, Display, Formatter};
 use std::os::raw::{c_char, c_int, c_long, c_uint};
-use std::panic::{catch_unwind, UnwindSafe};
+use std::panic::{catch_unwind, AssertUnwindSafe, UnwindSafe};
 use std::ptr::NonNull;
 
 use crate::cast::IntoUsize;
@@ -1165,6 +1165,68 @@ where
         }
         rb_jit_vm_unlock(&mut recursive_lock_level, file, line);
     };
+
+    ret
+}
+
+/// The VM lock held while running [with_vm_lock_lazy_barrier]'s closure.
+pub struct VmLock {
+    barrier: bool,
+    gc_was_disabled: bool,
+}
+
+impl VmLock {
+    /// Stop other Ractors so code can be patched and disable GC, as [with_vm_lock] does.
+    /// Releases the VM lock while waiting for them, so recheck anything read under it
+    /// before this call.
+    pub fn take_barrier(&mut self) {
+        if !self.barrier {
+            unsafe { rb_vm_barrier() };
+            self.gc_was_disabled = unsafe { rb_gc_disable() }.test();
+            self.barrier = true;
+        }
+    }
+}
+
+/// Acquire the VM lock without stopping other Ractors and run `func`. Enough to read or
+/// update [crate::invariants::Invariants], whose writers all hold the VM lock; `func` must
+/// call [VmLock::take_barrier] before patching code. GC stays enabled until then, so `func`
+/// must not allocate Ruby objects before it.
+pub fn with_vm_lock_lazy_barrier<F, R>(loc: SourceLocation, func: F) -> R
+where
+    F: FnOnce(&mut VmLock) -> R,
+{
+    let file = loc.file.as_ptr();
+    let line = loc.line;
+    let mut recursive_lock_level: c_uint = 0;
+
+    unsafe { rb_jit_vm_lock(&mut recursive_lock_level, file, line) };
+    let mut lock = VmLock { barrier: false, gc_was_disabled: false };
+
+    let ret = match catch_unwind(AssertUnwindSafe(|| func(&mut lock))) {
+        Ok(result) => result,
+        Err(_) => {
+            // Theoretically we can recover from some of these panics,
+            // but it's too late if the unwind reaches here.
+
+            let _ = catch_unwind(|| {
+                // IO functions can panic too.
+                eprintln!(
+                    "ZJIT panicked while holding VM lock acquired at {}:{}. Aborting...",
+                    loc.file.to_string_lossy(),
+                    line,
+                );
+            });
+            std::process::abort();
+        }
+    };
+
+    unsafe {
+        if lock.barrier && !lock.gc_was_disabled {
+            rb_gc_enable();
+        }
+        rb_jit_vm_unlock(&mut recursive_lock_level, file, line);
+    }
 
     ret
 }
