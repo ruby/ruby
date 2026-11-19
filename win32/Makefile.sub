@@ -379,6 +379,9 @@ YJIT_SUPPORT = no
 RUSTC = no
 !endif
 !endif
+!if defined(ONIGAWARA_SUPPORT) && "$(ONIGAWARA_SUPPORT)" != "no"
+!error Onigawara requires GNU make.  Retry with --with-gnu-make.
+!endif
 !if !defined(INSTALL_STATIC_LIBRARY)
 INSTALL_STATIC_LIBRARY = yes
 !endif
