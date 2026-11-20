@@ -5559,9 +5559,11 @@ rb_io_ungetc(VALUE io, VALUE c)
  *  Returns +true+ if the stream is associated with a terminal device (tty),
  *  +false+ otherwise:
  *
- *    f = File.new('t.txt').isatty    #=> false
+ *    f = File.new('t.txt')
+ *    f.isatty # => false
  *    f.close
- *    f = File.new('/dev/tty').isatty #=> true
+ *    f = File.new('/dev/tty')
+ *    f.isatty # => true
  *    f.close
  *
  */
