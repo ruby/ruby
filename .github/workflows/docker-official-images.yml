@@ -44,7 +44,7 @@ jobs:
   wait:
     name: Wait for ${{ inputs.version }} on docker-library/ruby
     runs-on: ubuntu-latest
-    # update.yml can wait up to 2 hours for www.ruby-lang.org's releases.yml, then builds and tests
+    # update.yml can wait up to 30 minutes for the tarballs on cache.ruby-lang.org, then builds and tests
     timeout-minutes: 300
     outputs:
       ready: ${{ steps.wait.outputs.ready }}
@@ -134,7 +134,8 @@ jobs:
 
       - name: File or update the PR
         env:
-          GH_TOKEN: ${{ secrets.MATZBOT_GITHUB_WORKFLOW_TOKEN }}
+          # matzbot's classic PAT (repo and workflow): a fine-grained PAT can't open PRs on docker-library
+          GH_TOKEN: ${{ secrets.MATZBOT_DOCKER_LIBRARY_TOKEN }}
           RUBY_VERSION: ${{ inputs.version }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
