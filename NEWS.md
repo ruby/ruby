@@ -300,6 +300,11 @@ Note: We're only listing outstanding class updates.
       [[Feature #22010]] (also applies to Regexp)
     * `String#tr` now accept a Hash for multi-character replacement.
       [[Feature #22238]]
+    * `String#crypt` is deprecated and will be removed in Ruby 4.2.
+      You can use the string-crypt gem for a `String#crypt` that doesn't
+      warn, or preferably switch to the bcrypt or argon2 gem to use a
+      more secure password hash algorithm.
+      [[Feature #22611]]
 
 * Symbol
 
@@ -670,6 +675,8 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 * `Class.allocate` now raises `TypeError`.  `Class#initialize` was removed,
   and `Class.new` is now a singleton method of `Class`.  [[Feature #22376]]
 
+* `String#crypt` now raises `NotImplementedError` if crypt(3) is not defined.
+
 ## Stdlib compatibility issues
 
 * prism is now a bundled gem.  Under Bundler, `require "prism"` needs prism
@@ -887,6 +894,9 @@ The following APIs, which have been deprecated for many years, are removed.
 * `RSTRUCT_PTR` macro,
 * `rb_mul_size_overflow` function,
 * and some functions and constants for internal use.
+
+Additionally, `ruby/missing.h` no longer declares `crypt` if crypt(3) is
+not defined.
 
 ## Implementation improvements
 
@@ -1180,6 +1190,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22483]: https://bugs.ruby-lang.org/issues/22483
 [Feature #22503]: https://bugs.ruby-lang.org/issues/22503
 [Feature #22549]: https://bugs.ruby-lang.org/issues/22549
+[Feature #22611]: https://bugs.ruby-lang.org/issues/22611
 [Feature #22726]: https://bugs.ruby-lang.org/issues/22726
 [Feature #22732]: https://bugs.ruby-lang.org/issues/22732
 [Feature #22744]: https://bugs.ruby-lang.org/issues/22744
