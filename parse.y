@@ -473,6 +473,16 @@ typedef struct token_info {
     int indent;
     int nonspc;
     struct token_info *next;
+    const char *opening_token;
+    rb_code_position_t opening_pos;
+    int opening_indent;
+#ifndef RIPPER
+    struct {
+        const char *token;
+        rb_code_position_t beg;
+        int end_lineno;
+    } indent_mismatch;
+#endif
 } token_info;
 
 typedef struct end_expect_token_locations {
@@ -518,6 +528,8 @@ struct parser_params {
         const char *pcur;
         const char *pend;
         const char *ptok;
+        /* Resume indentation checks at the previous token on this line. */
+        rb_parser_token_indent_t token_indent;
         enum lex_state_e state;
         /* track the nest level of any parens "()[]{}" */
         int paren_nest;
@@ -1060,7 +1072,7 @@ static int parser_yyerror0(struct parser_params*, const char*);
 
 static enum yytokentype parser_variable_name_p(const struct parser_params *p);
 
-static void token_info_setup(token_info *ptinfo, const char *ptr, const rb_code_location_t *loc);
+static int token_info_setup(token_info *ptinfo, struct parser_params *p, const rb_code_location_t *loc);
 static void token_info_push(struct parser_params*, const char *token, const rb_code_location_t *loc);
 static void token_info_pop(struct parser_params*, const char *token, const rb_code_location_t *loc);
 static void token_info_warn(struct parser_params *p, const char *token, token_info *ptinfo_beg, int same, const rb_code_location_t *loc);
@@ -2807,7 +2819,7 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
 %type <node> var_ref var_lhs
 %type <node> command_rhs arg_rhs
 %type <node> command_asgn mrhs mrhs_arg superclass block_call block_command
-%type <node_args> f_arglist f_opt_paren_args f_paren_args f_args f_empty_arg
+%type <node_args> f_arglist f_endless_args f_opt_paren_args f_paren_args f_args f_empty_arg
 %type <node_args_aux> f_arg f_arg_item
 %type <node> f_marg f_rest_marg
 %type <node_masgn> f_margs
@@ -2984,7 +2996,7 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
                 ;
 
 %rule def_endless_method(bodystmt) <node>
-                : defn_head[head] f_opt_paren_args[args] '=' bodystmt
+                : defn_head[head] f_endless_args[args] '=' bodystmt
                     {
                         endless_method_name(p, $head->nd_mid, &@head);
                         restore_defun(p, $head);
@@ -2995,7 +3007,7 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
                     /*% ripper: def!($:head, $:args, $:$) %*/
                         local_pop(p);
                     }
-                | defs_head[head] f_opt_paren_args[args] '=' bodystmt
+                | defs_head[head] f_endless_args[args] '=' bodystmt
                     {
                         endless_method_name(p, $head->nd_mid, &@head);
                         restore_defun(p, $head);
@@ -4777,8 +4789,10 @@ k_if		: keyword_if
                     {
                         WARN_EOL("if");
                         token_info_push(p, "if", &@$);
-                        if (p->token_info && p->token_info->nonspc &&
-                            p->token_info->next && !strcmp(p->token_info->next->token, "else")) {
+                        if (p->token_info_enabled && p->token_info && p->token_info->nonspc &&
+                            p->token_info->next && !strcmp(p->token_info->next->token, "else") &&
+                            p->token_info->next->beg.lineno == p->ruby_sourceline &&
+                            p->lex.ptok - p->lex.pbeg >= (ptrdiff_t)rb_strlen_lit("if")) {
                             const char *tok = p->lex.ptok - rb_strlen_lit("if");
                             const char *beg = p->lex.pbeg + p->token_info->next->beg.column;
                             beg += rb_strlen_lit("else");
@@ -4895,11 +4909,10 @@ k_else		: keyword_else
                         token_info *ptinfo_beg = p->token_info;
                         int same = ptinfo_beg && strcmp(ptinfo_beg->token, "case") != 0;
                         token_info_warn(p, "else", p->token_info, same, &@$);
-                        if (same) {
-                            token_info e;
-                            e.next = ptinfo_beg->next;
+                        if (same && p->token_info_enabled) {
+                            token_info e = *ptinfo_beg;
                             e.token = "else";
-                            token_info_setup(&e, p->lex.pbeg, &@$);
+                            token_info_setup(&e, p, &@$);
                             if (!e.nonspc) *ptinfo_beg = e;
                         }
                     }
@@ -5202,6 +5215,15 @@ lambda_body	: tLAMBEG compstmt(stmts) '}'
                     }
                 | keyword_do_LAMBDA
                     {
+#ifndef RIPPER
+                        token_info *info = p->token_info;
+                        if (info && !strcmp(info->token, "->")) {
+                            token_info opener;
+                            info->opening_token = "do";
+                            info->opening_pos = @1.beg_pos;
+                            info->opening_indent = token_info_setup(&opener, p, &@1);
+                        }
+#endif
                         COND_PUSH(0);
                         push_end_expect_token_locations(p, &@1.beg_pos);
                     }
@@ -6286,6 +6308,15 @@ superclass	: '<'
                 | none
                 ;
 
+f_endless_args	: f_opt_paren_args
+                    {
+                        /* The '=' lookahead rules out an 'end', even if the body is incomplete. */
+                        if (p->token_info) p->token_info->opening_token = NULL;
+                        $$ = $1;
+                    /*% ripper: $:1 %*/
+                    }
+                ;
+
 f_opt_paren_args: f_paren_args
                 | f_empty_arg
                     {
@@ -7078,23 +7109,44 @@ parser_isascii(struct parser_params *p)
     return ISASCII(*(p->lex.pcur-1));
 }
 
-static void
-token_info_setup(token_info *ptinfo, const char *ptr, const rb_code_location_t *loc)
+static int
+token_info_setup(token_info *ptinfo, struct parser_params *p, const rb_code_location_t *loc)
 {
-    int column = 1, nonspc = 0, i;
-    for (i = 0; i < loc->beg_pos.column; i++, ptr++) {
+    const char *ptr = p->lex.pbeg;
+    unsigned long long column = 1, line_indent = 0;
+    rb_parser_token_indent_t *indent = &p->lex.token_indent;
+    int i = indent->offset;
+
+    ptinfo->beg = loc->beg_pos;
+    ptinfo->indent = 0;
+    ptinfo->nonspc = 1;
+    if (!ptr || ptinfo->beg.lineno != p->ruby_sourceline ||
+        ptinfo->beg.column < 0 || ptinfo->beg.column > p->lex.pend - ptr) return 0;
+
+    if (i > 0 && i <= ptinfo->beg.column) {
+        column = indent->column;
+        line_indent = indent->line_indent;
+        ptr += i;
+    }
+    else {
+        i = 0;
+    }
+    for (; i < ptinfo->beg.column; i++, ptr++) {
         if (*ptr == '\t') {
             column = (((column - 1) / TAB_WIDTH) + 1) * TAB_WIDTH;
         }
-        column++;
-        if (*ptr != ' ' && *ptr != '\t') {
-            nonspc = 1;
+        else if (*ptr != ' ' && !line_indent) {
+            line_indent = column;
         }
+        column++;
     }
 
-    ptinfo->beg = loc->beg_pos;
-    ptinfo->indent = column;
-    ptinfo->nonspc = nonspc;
+    indent->offset = i;
+    indent->column = column > INT_MAX ? INT_MAX : (int)column;
+    indent->line_indent = line_indent > INT_MAX ? INT_MAX : (int)line_indent;
+    ptinfo->indent = indent->column;
+    ptinfo->nonspc = line_indent != 0;
+    return line_indent ? indent->line_indent : ptinfo->indent;
 }
 
 static void
@@ -7102,14 +7154,47 @@ token_info_push(struct parser_params *p, const char *token, const rb_code_locati
 {
     token_info *ptinfo;
 
+#ifdef RIPPER
     if (!p->token_info_enabled) return;
+#endif
     ptinfo = ALLOC(token_info);
     ptinfo->token = token;
     ptinfo->next = p->token_info;
-    token_info_setup(ptinfo, p->lex.pbeg, loc);
+    ptinfo->opening_token = token[0] == '-' ? NULL : token;
+    ptinfo->opening_pos = loc->beg_pos;
+    ptinfo->opening_indent = token_info_setup(ptinfo, p, loc);
+#ifndef RIPPER
+    ptinfo->indent_mismatch.token = NULL;
+#endif
 
     p->token_info = ptinfo;
 }
+
+#ifndef RIPPER
+static void
+token_info_record_mismatch(struct parser_params *p, const token_info *opener, const rb_code_location_t *loc)
+{
+    token_info end;
+
+    token_info *outer = p->token_info;
+    if (!outer->opening_token || !opener->opening_token ||
+        opener->opening_pos.lineno == loc->beg_pos.lineno ||
+        loc->beg_pos.column >= opener->opening_indent - 1) return;
+
+    token_info_setup(&end, p, loc);
+    if (end.nonspc || end.indent >= opener->opening_indent) return;
+
+    /* Carry the innermost candidate through consecutive shallow ends only. */
+    if (opener->indent_mismatch.token) {
+        outer->indent_mismatch = opener->indent_mismatch;
+    }
+    else {
+        outer->indent_mismatch.token = opener->opening_token;
+        outer->indent_mismatch.beg = opener->opening_pos;
+        outer->indent_mismatch.end_lineno = end.beg.lineno;
+    }
+}
+#endif
 
 static void
 token_info_pop(struct parser_params *p, const char *token, const rb_code_location_t *loc)
@@ -7122,6 +7207,11 @@ token_info_pop(struct parser_params *p, const char *token, const rb_code_locatio
     token_info_warn(p, token, ptinfo_beg, 1, loc);
 
     p->token_info = ptinfo_beg->next;
+#ifndef RIPPER
+    if (p->token_info && strcmp(token, "end") == 0) {
+        token_info_record_mismatch(p, ptinfo_beg, loc);
+    }
+#endif
     ruby_xfree_sized(ptinfo_beg, sizeof(*ptinfo_beg));
 }
 
@@ -7151,7 +7241,7 @@ token_info_warn(struct parser_params *p, const char *token, token_info *ptinfo_b
     token_info ptinfo_end_body, *ptinfo_end = &ptinfo_end_body;
     if (!p->token_info_enabled) return;
     if (!ptinfo_beg) return;
-    token_info_setup(ptinfo_end, p->lex.pbeg, loc);
+    token_info_setup(ptinfo_end, p, loc);
     if (ptinfo_beg->beg.lineno == ptinfo_end->beg.lineno) return; /* ignore one-line block */
     if (ptinfo_beg->nonspc || ptinfo_end->nonspc) return; /* ignore keyword in the middle of a line */
     if (ptinfo_beg->indent == ptinfo_end->indent) return; /* the indents are matched */
@@ -7206,6 +7296,24 @@ parser_yyerror(struct parser_params *p, const rb_code_location_t *yylloc, const 
 #endif
     parser_compile_error(p, yylloc, "%s", msg);
     parser_show_error_line(p, yylloc);
+
+    static const char eof_error[] = "syntax error, unexpected end-of-input";
+    if (!p->eofp || !p->token_info || strncmp(msg, eof_error, sizeof(eof_error) - 1) != 0) return 0;
+
+    const token_info *open = p->token_info;
+    while (open && !open->opening_token) open = open->next;
+    if (!open) return 0;
+
+    if (open->indent_mismatch.token) {
+        YYLTYPE loc = {open->indent_mismatch.beg, open->indent_mismatch.beg};
+        parser_compile_error(p, &loc,
+                             "'%s' may be missing its 'end'; the 'end' at line %d is indented less",
+                             open->indent_mismatch.token, open->indent_mismatch.end_lineno);
+    }
+    else {
+        YYLTYPE loc = {open->opening_pos, open->opening_pos};
+        parser_compile_error(p, &loc, "unterminated '%s' meets end of file", open->opening_token);
+    }
     return 0;
 }
 
@@ -7696,6 +7804,7 @@ set_lastline(struct parser_params *p, rb_parser_string_t *str)
     p->lex.pbeg = p->lex.pcur = PARSER_STRING_PTR(str);
     p->lex.pend = p->lex.pcur + PARSER_STRING_LEN(str);
     p->lex.lastline = str;
+    p->lex.token_indent.offset = 0;
 }
 
 static int
@@ -8855,6 +8964,10 @@ heredoc_identifier(struct parser_params *p)
     here->quote = quote;
     here->func = func;
     here->lastline = p->lex.lastline;
+    /* A BOM can shift pbeg relative to the line restored after the heredoc. */
+    if (p->lex.pbeg == PARSER_STRING_PTR(here->lastline)) {
+        here->token_indent = p->lex.token_indent;
+    }
 
     token_flush(p);
     p->heredoc_indent = indent;
@@ -8865,14 +8978,11 @@ heredoc_identifier(struct parser_params *p)
 static void
 heredoc_restore(struct parser_params *p, rb_strterm_heredoc_t *here)
 {
-    rb_parser_string_t *line;
     rb_strterm_t *term = p->lex.strterm;
 
     p->lex.strterm = 0;
-    line = here->lastline;
-    p->lex.lastline = line;
-    p->lex.pbeg = PARSER_STRING_PTR(line);
-    p->lex.pend = p->lex.pbeg + PARSER_STRING_LEN(line);
+    set_lastline(p, here->lastline);
+    p->lex.token_indent = here->token_indent;
     p->lex.pcur = p->lex.pbeg + here->offset + here->length + here->quote;
     p->lex.ptok = p->lex.pbeg + here->offset - here->quote;
     p->heredoc_end = p->ruby_sourceline;
