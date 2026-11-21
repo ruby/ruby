@@ -357,6 +357,41 @@ class TestZJITCLI < Test::Unit::TestCase
     end
   end
 
+  def test_getconstant_path_in_lazily_loaded_method_bound_twice
+    # The first `def` of a lazily loaded method doesn't load it, so the bind is recorded on the ISEQ
+    assert_runs '[[:old, :new], [[:top, :top], :first]]', %q{
+      def lazy_eval(src) = RubyVM::InstructionSequence.load_from_binary(RubyVM::InstructionSequence.compile(src).to_binary, lazy: true).eval
+      LAZY_REBIND_E = :top
+      [lazy_eval(<<~'CALLED_BETWEEN'), lazy_eval(<<~'BOUND_BEFORE_CALL')]
+        [:old, :new].map do |value|
+          module LazyRebindM
+            def self.value = C
+          end
+          LazyRebindM::C = value
+          LazyRebindM.value
+          result = LazyRebindM.value
+          Object.send(:remove_const, :LazyRebindM)
+          result
+        end
+      CALLED_BETWEEN
+        mods = 2.times.map do
+          mod = Module.new
+          Object.const_set(:LazyRebindTwice, mod)
+          module LazyRebindTwice
+            def self.value = LAZY_REBIND_E
+          end
+          Object.send(:remove_const, :LazyRebindTwice)
+          mod
+        end
+        mods[1].value
+        mods[1].value
+        before = [mods[0].value, mods[1].value]
+        mods[0].const_set(:LAZY_REBIND_E, :first)
+        [before, mods[0].value]
+      BOUND_BEFORE_CALL
+    }, call_threshold: 2
+  end
+
   def test_getconstant_path_with_box
     # String has BoxS in its ancestors only in the main box. Array#each is defined in the root box,
     # so the constant is removed while the root box is the current one.
