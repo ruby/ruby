@@ -2359,6 +2359,38 @@ mod tests {
     }
 
     #[test]
+    fn test_ccall_register_preservation_with_result() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let v0 = asm.load(1.into());
+        let v1 = asm.load(2.into());
+        let result = asm.ccall(0 as _, vec![]);
+        _ = asm.add(v0, v1);
+        _ = asm.add(result, v0);
+
+        asm.compile_with_num_regs(&mut cb, ALLOC_REGS.len());
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov edi, 1
+        0x5: mov esi, 2
+        0xa: push rdi
+        0xb: push rsi
+        0xc: mov eax, 0
+        0x11: call rax
+        0x13: pop rsi
+        0x14: pop rdi
+        0x15: mov rdx, rax
+        0x18: mov r10, rsi
+        0x1b: mov rsi, rdi
+        0x1e: add rsi, r10
+        0x21: mov r10, rdi
+        0x24: mov rdi, rdx
+        0x27: add rdi, r10
+        ");
+        assert_snapshot!(cb.hexdump(), @"bf01000000be020000005756b800000000ffd05e5f4889c24989f24889fe4c01d64989fa4889d74c01d7");
+    }
+
+    #[test]
     fn test_ccall_stack_args() {
         let (mut asm, mut cb) = setup_asm();
 
