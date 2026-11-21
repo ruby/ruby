@@ -2284,7 +2284,7 @@ remove_coverage_i(void *vstart, void *vend, size_t stride, void *data)
         // A failed ibf load can leave an iseq without a body.
         if (rb_obj_is_iseq(v) && !FL_TEST_RAW(v, ISEQ_NOT_LOADED_YET)) {
             rb_iseq_t *iseq = (rb_iseq_t *)v;
-            if (ISEQ_VARIABLE(iseq)) {
+            if (ISEQ_BODY(iseq) && ISEQ_VARIABLE(iseq)) {
                 ISEQ_COVERAGE_SET(iseq, Qnil);
             }
         }
@@ -2733,9 +2733,7 @@ iseqw_check(VALUE iseqw)
     TypedData_Get_Struct(iseqw, rb_iseq_t *, &iseqw_data_type, iseq_ptr);
     rb_iseq_t *iseq = *iseq_ptr;
 
-    if (!ISEQ_BODY(iseq)) {
-        rb_ibf_load_iseq_complete(iseq);
-    }
+    rb_iseq_check(iseq);
 
     if (!ISEQ_BODY(iseq)->location.label) {
         rb_raise(rb_eTypeError, "uninitialized InstructionSequence");
@@ -3729,6 +3727,9 @@ rb_estimate_iv_count(VALUE klass, const rb_iseq_t * initialize_iseq)
     set_table iv_names = { 0 };
     set_init_embedded_numtable_with_size(&iv_names, 0);
 
+    /* initialize is nearly always called, so materialize it if lazily loaded */
+    rb_iseq_check(initialize_iseq);
+
     const struct rb_iseq_constant_body *body = ISEQ_BODY(initialize_iseq);
     if (iseq_body_ivc_size(body)) {
         bool translated = FL_TEST_RAW((VALUE)initialize_iseq, ISEQ_TRANSLATED);
@@ -3771,7 +3772,8 @@ outer_variables_add(struct rb_id_table *tbl, ID id, bool write)
 static void
 collect_outer_variables(const rb_iseq_t *iseq, unsigned int depth, struct rb_id_table *tbl)
 {
-    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    // Nested blocks of a lazily loaded binary may not be loaded yet.
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(rb_iseq_check(iseq));
     const VALUE *code = body->iseq_encoded;
     bool translated = FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED);
 
@@ -3809,14 +3811,17 @@ collect_outer_variables(const rb_iseq_t *iseq, unsigned int depth, struct rb_id_
             if (level > depth) outer_variables_add(tbl, rb_intern("yield"), true);
             level = 0;
             break;
+          case BIN(definemethod):
+          case BIN(definesmethod):
+          case BIN(defineclass):
+            // Locals of a method or class body never reach past it. Checking the
+            // instruction instead of the body's type keeps a lazily loaded body unloaded.
+            break;
           default: {
             const char *types = insn_op_types(insn);
             for (int j = 0; types[j]; j++) {
                 const rb_iseq_t *child = (const rb_iseq_t *)code[pos + j + 1];
-                // Locals of a method or class body never reach past it.
-                if (types[j] == TS_ISEQ && child &&
-                    ISEQ_BODY(child)->type != ISEQ_TYPE_METHOD &&
-                    ISEQ_BODY(child)->type != ISEQ_TYPE_CLASS) {
+                if (types[j] == TS_ISEQ && child) {
                     collect_outer_variables(child, depth + 1, tbl);
                 }
             }
@@ -3840,7 +3845,7 @@ rb_iseq_outer_variables(const rb_iseq_t *iseq)
 {
     struct rb_id_table tbl;
     rb_id_table_init(&tbl, 0);
-    if (ISEQ_BODY(iseq)->accesses_outer_variables) collect_outer_variables(iseq, 0, &tbl);
+    if (ISEQ_BODY(rb_iseq_check(iseq))->accesses_outer_variables) collect_outer_variables(iseq, 0, &tbl);
     return tbl;
 }
 
@@ -3885,7 +3890,7 @@ iseq_iterate_children(const rb_iseq_t *iseq, void (*iter_func)(const rb_iseq_t *
             if (child) {
                 if (NIL_P(rb_hash_aref(all_children, (VALUE)child))) {
                     rb_hash_aset(all_children, (VALUE)child, Qtrue);
-                    (*iter_func)(child, data);
+                    (*iter_func)(rb_iseq_check(child), data);
                 }
             }
         }
@@ -3904,7 +3909,7 @@ iseq_iterate_children(const rb_iseq_t *iseq, void (*iter_func)(const rb_iseq_t *
                 if (child) {
                     if (NIL_P(rb_hash_aref(all_children, (VALUE)child))) {
                         rb_hash_aset(all_children, (VALUE)child, Qtrue);
-                        (*iter_func)(child, data);
+                        (*iter_func)(rb_iseq_check(child), data);
                     }
                 }
                 break;
@@ -4948,12 +4953,12 @@ rb_iseq_remove_local_tracepoint_recursively(const rb_iseq_t *iseq, VALUE tpval, 
 void
 rb_iseq_trace_set(const rb_iseq_t *iseq, rb_iseq_events_t turnon_events)
 {
-    if (iseq->aux.exec.global_trace_events == turnon_events) {
+    if (!ISEQ_EXECUTABLE_P(iseq)) {
+        /* this is building or not-yet-loaded ISeq (aux is not aux.exec) */
         return;
     }
 
-    if (!ISEQ_EXECUTABLE_P(iseq)) {
-        /* this is building ISeq */
+    if (iseq->aux.exec.global_trace_events == turnon_events) {
         return;
     }
     else {
@@ -5052,7 +5057,11 @@ trace_set_i(void *vstart, void *vend, size_t stride, void *data)
         rb_asan_unpoison_object(v, false);
 
         if (rb_obj_is_iseq(v)) {
-            rb_iseq_trace_set(rb_iseq_check((rb_iseq_t *)v), turnon_events);
+            /* A not-yet-loaded ISeq gets the current global events when it
+             * is completed (rb_iseq_init_trace), so leave it unloaded. */
+            if (ISEQ_BODY((rb_iseq_t *)v)) {
+                rb_iseq_trace_set((rb_iseq_t *)v, turnon_events);
+            }
         }
         else if (clear_attr_cc(v)) {
         }
@@ -5102,7 +5111,7 @@ iseqw_to_binary(int argc, VALUE *argv, VALUE self)
 
 /*
  *  call-seq:
- *     RubyVM::InstructionSequence.load_from_binary(binary[, file[, path]]) -> iseq
+ *     RubyVM::InstructionSequence.load_from_binary(binary[, file[, path]], lazy: false) -> iseq
  *
  *  Load an iseq object from binary format String object
  *  created by RubyVM::InstructionSequence.to_binary.
@@ -5115,6 +5124,11 @@ iseqw_to_binary(int argc, VALUE *argv, VALUE self)
  *  path. If not provided it defaults to the values provided or inferred during
  *  compilation.
  *
+ *  With <code>lazy: true</code>, only the top-level iseq is materialized;
+ *  child iseqs (method bodies, blocks, class bodies, ...) are loaded from
+ *  +binary+ the first time they are needed.  Until all of them are loaded,
+ *  the iseqs keep a frozen copy-on-write reference to +binary+ alive.
+ *
  *  This loader does not have a verifier, so that loading broken/modified
  *  binary causes critical problem.
  *
@@ -5122,22 +5136,21 @@ iseqw_to_binary(int argc, VALUE *argv, VALUE self)
  *  You should only use binary data translated by yourself.
  */
 static VALUE
-iseqw_s_load_from_binary(int argc, VALUE* argv, VALUE self)
+iseqw_s_load_from_binary(int argc, VALUE *argv, VALUE self)
 {
-    rb_check_arity(argc, 1, 3);
-    VALUE str = argv[0], fname = Qnil, path = Qnil;
+    VALUE str, fname, path, opt, lazy = Qfalse;
+    static ID kw_lazy;
+
+    int n = rb_scan_args(argc, argv, "12:", &str, &fname, &path, &opt);
     Check_Type(str, T_STRING);
-
-    if (argc >= 2) {
-        fname = argv[1];
-        Check_Type(fname, T_STRING);
-
-        if (argc >= 3) {
-            path = argv[2];
-            Check_Type(path, T_STRING);
-        }
+    if (n >= 2) Check_Type(fname, T_STRING);
+    if (n >= 3) Check_Type(path, T_STRING);
+    if (!NIL_P(opt)) {
+        if (!kw_lazy) kw_lazy = rb_intern_const("lazy");
+        rb_get_kwargs(opt, &kw_lazy, 0, 1, &lazy);
+        if (UNDEF_P(lazy)) lazy = Qfalse;
     }
-    return iseqw_new(rb_iseq_ibf_load(str, fname, path));
+    return iseqw_new(rb_iseq_ibf_load_lazy(str, fname, path, RTEST(lazy)));
 }
 
 VALUE
