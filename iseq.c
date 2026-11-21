@@ -62,6 +62,8 @@ static void succ_index_table_fill(struct succ_index_table *sd, int max_pos, cons
 static int succ_index_lookup(const struct succ_index_table *sd, int x);
 static void iseq_insn_info_free(const struct rb_iseq_constant_body *body);
 static size_t iseq_insn_info_memsize(const struct rb_iseq_constant_body *body);
+static size_t iseq_inline_storage_bytes(const struct rb_iseq_constant_body *body);
+static void iseq_free_inline_storage(struct rb_iseq_constant_body *body);
 
 #define hidden_obj_p(obj) (!SPECIAL_CONST_P(obj) && !RBASIC(obj)->klass)
 
@@ -215,8 +217,7 @@ rb_iseq_free(const rb_iseq_t *iseq)
 #endif
         SIZED_FREE_N(body->iseq_encoded, body->iseq_size);
         iseq_insn_info_free(body);
-        ruby_xfree_sized(body->is_entries, ISEQ_IS_BYTESIZE(body));
-        SIZED_FREE_N(body->call_data, body->ci_size);
+        iseq_free_inline_storage(body);
         if (body->catch_table) {
             ruby_xfree_sized(body->catch_table, iseq_catch_table_bytes(body->catch_table->size));
         }
@@ -616,11 +617,9 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
 
         if (body->outer_variables) size += rb_id_table_memsize(body->outer_variables);
 
-        /* body->is_entries */
-        size += ISEQ_IS_BYTESIZE(body);
+        /* body->is_entries and body->call_data */
+        size += iseq_inline_storage_bytes(body);
 
-        /* body->call_data */
-        size += body->ci_size * sizeof(struct rb_call_data);
         // TODO: should we count imemo_callinfo?
     }
 
@@ -940,6 +939,38 @@ iseq_node_ids_store(struct rb_iseq_constant_body *body, const uint8_t *node_ids,
     MEMCPY(buf, prefix, uint8_t, prefix_len);
     MEMCPY(buf + prefix_len, node_ids, uint8_t, node_ids_size);
     body->insns_info.node_ids = buf;
+}
+
+/*
+ * is_entries and call_data share one block: both are sized once all
+ * instructions are known, both are written at run time by the inline
+ * caches, and the IC/IVC/ICVARC and call data pointers embedded as
+ * operands in iseq_encoded point into them.
+ */
+
+static size_t
+iseq_inline_storage_bytes(const struct rb_iseq_constant_body *body)
+{
+    return ISEQ_IS_BYTESIZE(body) + body->ci_size * sizeof(struct rb_call_data);
+}
+
+void
+rb_iseq_alloc_inline_storage(struct rb_iseq_constant_body *body)
+{
+    const size_t is_bytes = ISEQ_IS_BYTESIZE(body);
+    const size_t bytes = iseq_inline_storage_bytes(body);
+    char *buf = bytes ? ZALLOC_N(char, bytes) : NULL;
+
+    body->is_entries = ISEQ_IS_SIZE(body) ? buf : NULL;
+    body->call_data = body->ci_size ? (struct rb_call_data *)(buf + is_bytes) : NULL;
+}
+
+static void
+iseq_free_inline_storage(struct rb_iseq_constant_body *body)
+{
+    /* is_entries may be missing after a compile error. */
+    void *buf = body->is_entries ? (void *)body->is_entries : (void *)body->call_data;
+    if (buf) ruby_xfree_sized(buf, iseq_inline_storage_bytes(body));
 }
 
 void

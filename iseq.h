@@ -301,6 +301,8 @@ void rb_iseq_trace_set(const rb_iseq_t *iseq, rb_iseq_events_t turnon_events);
 void rb_iseq_trace_set_all(rb_iseq_events_t turnon_events);
 rb_iseq_events_t rb_iseq_events(const rb_iseq_t *iseq, size_t pos);
 
+void rb_iseq_alloc_inline_storage(struct rb_iseq_constant_body *body);
+
 struct rb_iseq_constant_body *rb_iseq_constant_body_alloc(void);
 VALUE rb_iseqw_new(const rb_iseq_t *iseq);
 const rb_iseq_t *rb_iseqw_to_iseq(VALUE iseqw);
