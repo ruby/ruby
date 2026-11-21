@@ -3303,6 +3303,80 @@ fn test_cfunc_asserts_argument_values() {
 }
 
 #[test]
+fn test_ccall_keeps_caller_stack_across_call() {
+    unsafe extern "C" fn two_with_callback(recv: VALUE, a: VALUE, b: VALUE) -> VALUE {
+        unsafe {
+            rb_funcallv(recv, rb_intern(c"callback".as_ptr()), 0, std::ptr::null());
+            rb_ary_new_from_args(2, a, b)
+        }
+    }
+
+    unsafe extern "C" fn variadic_with_callback(argc: std::os::raw::c_int, argv: *const VALUE, recv: VALUE) -> VALUE {
+        unsafe {
+            rb_funcallv(recv, rb_intern(c"callback".as_ptr()), 0, std::ptr::null());
+            let ary = rb_ary_new_capa(argc.into());
+            for i in 0..usize::try_from(argc).unwrap() {
+                rb_ary_push(ary, *argv.add(i));
+            }
+            ary
+        }
+    }
+
+    with_rubyvm(|| {
+        let klass = define_class("ZJITCallbackC", unsafe { rb_cObject });
+        unsafe {
+            rb_define_method(
+                klass,
+                c"two".as_ptr(),
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(VALUE, VALUE, VALUE) -> VALUE,
+                    unsafe extern "C" fn(VALUE) -> VALUE,
+                >(two_with_callback)),
+                2,
+            );
+            rb_define_method(
+                klass,
+                c"var".as_ptr(),
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(std::os::raw::c_int, *const VALUE, VALUE) -> VALUE,
+                    unsafe extern "C" fn(VALUE) -> VALUE,
+                >(variadic_with_callback)),
+                -1,
+            );
+        }
+    });
+
+    assert_snapshot!(assert_compiles_allowing_exits(r#"
+        class ZJITCallbackC
+          attr_writer :raise_error
+
+          def callback
+            GC.start
+            Array.new(100) { |i| "garbage#{i}" }
+            raise "error" if @raise_error
+          end
+        end
+
+        def test(obj, s)
+          [s + "a", [s].first, obj.two(s + "b", 2), obj.var(s + "c", 3, s + "d"), s + "e"]
+        end
+
+        def test_rescue(obj, s)
+          [s + "a", (obj.two(s + "b", 2) rescue s + "r"), (obj.var(s + "c", 3) rescue s + "v"), s + "e"]
+        end
+
+        obj = ZJITCallbackC.new
+        raising = ZJITCallbackC.new
+        raising.raise_error = true
+        test(obj, "s")
+        test(obj, "s")
+        test_rescue(raising, "s")
+        test_rescue(raising, "s")
+        [test(obj, "s"), test_rescue(raising, "s"), test_rescue(obj, "s")]
+    "#), @r#"[["sa", "s", ["sb", 2], ["sc", 3, "sd"], "se"], ["sa", "sr", "sv", "se"], ["sa", ["sb", 2], ["sc", 3], "se"]]"#);
+}
+
+#[test]
 fn test_string_new_preserves_string_arg() {
     assert_snapshot!(inspect(r#"
         def test
