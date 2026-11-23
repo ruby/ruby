@@ -69,7 +69,10 @@ when true
      /(\d+)\.(\d+)/ =~ IO.popen([gperf, "--version"], err: File::NULL, &:gets) and
      ([$1.to_i, $2.to_i] <=> [3, 1]) >= 0 and
      vk_mk = (File.read("#$srcdir/win32_vk.mk") rescue nil)
-    $cleanfiles.concat(%w'win32_vk.inc win32_vk.chksum')
+    # Do not remove the pregenerated files when building in the source directory.
+    unless File.identical?($srcdir, ".")
+      $cleanfiles.concat(%w'win32_vk.inc win32_vk.chksum')
+    end
   end
 
   create_makefile("io/console") {|conf|
