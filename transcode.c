@@ -1393,7 +1393,7 @@ rb_econv_convert0(rb_econv_t *ec,
         (flags & ECONV_AFTER_OUTPUT) &&
         *input_ptr != input_stop) {
         input_stop = *input_ptr;
-        res = rb_trans_conv(ec, input_ptr, input_stop, output_ptr, output_stop, flags, &result_position);
+        res = rb_trans_conv(ec, input_ptr, input_stop, output_ptr, output_stop, flags|ECONV_PARTIAL_INPUT, &result_position);
         if (res == econv_source_buffer_empty)
             res = econv_after_output;
     }
