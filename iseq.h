@@ -306,6 +306,19 @@ rb_iseq_events_t rb_iseq_events(const rb_iseq_t *iseq, size_t pos);
 void rb_iseq_alloc_inline_storage(struct rb_iseq_constant_body *body);
 void rb_iseq_pack_body(rb_iseq_t *iseq);
 
+/* What rb_iseq_alloc_packed() needs beyond the sizes already in the body
+ * (iseq_size, local_table_size, param.opt_num). */
+struct rb_iseq_pack_sizes {
+    bool own_local_table;         /* false for none or rb_iseq_shared_exc_local_tbl */
+    bool mark_bits;               /* mark_bits.list is needed (more than one word) */
+    bool keyword;
+    int keyword_default_num;
+    unsigned int catch_table_size;
+    size_t node_ids_bytes;        /* rb_iseq_node_ids_stored_bytes() */
+};
+uint8_t *rb_iseq_alloc_packed(rb_iseq_t *iseq, const struct rb_iseq_pack_sizes *sizes, size_t *total);
+void rb_iseq_finish_packed_load(rb_iseq_t *iseq, size_t total);
+
 struct rb_iseq_constant_body *rb_iseq_constant_body_alloc(void);
 VALUE rb_iseqw_new(const rb_iseq_t *iseq);
 const rb_iseq_t *rb_iseqw_to_iseq(VALUE iseqw);
@@ -340,7 +353,8 @@ struct rb_compile_option_struct {
 
 void rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_insn_info_entry *entries,
                              const unsigned int *positions, unsigned int size,
-                             const uint8_t *node_ids, unsigned int node_ids_size);
+                             const uint8_t *node_ids, unsigned int node_ids_size, uint8_t *node_ids_dst);
+size_t rb_iseq_node_ids_stored_bytes(unsigned int node_ids_size);
 struct iseq_insn_info_entry rb_iseq_insn_info_at(const rb_iseq_t *iseq, size_t pos);
 int rb_iseq_previous_lineno(const rb_iseq_t *iseq, size_t pos);
 
