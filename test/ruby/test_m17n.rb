@@ -1237,6 +1237,15 @@ class TestM17N < Test::Unit::TestCase
     assert_equal(expected, actual)
   end
 
+  def test_justify_default_pad_in_ascii_incompatible_encoding
+    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |enc|
+      str = "a".encode(enc)
+      assert_equal("  a".encode(enc), str.rjust(3), enc)
+      assert_equal("a  ".encode(enc), str.ljust(3), enc)
+      assert_equal(" a  ".encode(enc), str.center(4), enc)
+    end
+  end
+
   def test_each_char
     a = [e("\xa4\xa2"), "b", e("\xa4\xa4"), "c"]
     s = "\xa4\xa2b\xa4\xa4c".force_encoding("euc-jp")
