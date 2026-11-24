@@ -31,7 +31,7 @@ use crate::hir::{BlockHandler, CCallVariadicData, CCallWithFrameData, CondBranch
 use crate::hir_type::{types, Type};
 use crate::options::{get_option, InlineDepth, DEFAULT_MAX_VERSIONS};
 use crate::cast::IntoUsize;
-use crate::vm_frame::{ControlFrame, EP, sp_slot};
+use crate::vm_frame::{ControlFrame, EP, EnvField, FrameLayout, local_idx_to_bp_slot, sp_slot};
 
 /// Maximum number of compiled versions per ISEQ.
 /// Configurable via --zjit-max-versions.
@@ -1183,18 +1183,17 @@ fn gen_ccall_with_frame(
         VM_BLOCK_HANDLER_NONE.into()
     };
 
-    gen_push_frame(asm, args_with_recv_len, state, PushFrameArgs {
+    let layout = FrameLayout::for_cfunc(caller_stack_size);
+    gen_push_frame(asm, layout, PushFrameArgs {
         recv,
-        iseq: None,
         cme,
         frame_type: VM_FRAME_MAGIC_CFUNC | VM_FRAME_FLAG_CFRAME | VM_ENV_FLAG_LOCAL,
         specval: block_handler_specval,
         write_block_code: false,
-        forwarded_argc: None, // cfunc doesn't support forwarded arguments
     });
 
     asm_comment!(asm, "switch to new SP register");
-    let sp_offset = (caller_stack_size + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
+    let sp_offset = layout.sp_offset();
     let new_sp = asm.add(SP, sp_offset.into());
     asm.mov(SP, new_sp);
 
@@ -1296,18 +1295,17 @@ fn gen_ccall_variadic(
         VM_BLOCK_HANDLER_NONE.into()
     };
 
-    gen_push_frame(asm, args_with_recv_len, state, PushFrameArgs {
+    let layout = FrameLayout::for_cfunc(caller_stack_size);
+    gen_push_frame(asm, layout, PushFrameArgs {
         recv,
-        iseq: None,
         cme,
         frame_type: VM_FRAME_MAGIC_CFUNC | VM_FRAME_FLAG_CFRAME | VM_ENV_FLAG_LOCAL,
         specval: block_handler_specval,
         write_block_code: false,
-        forwarded_argc: None, // cfunc doesn't support forwarded arguments
     });
 
     asm_comment!(asm, "switch to new SP register");
-    let sp_offset = (caller_stack_size + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
+    let sp_offset = layout.sp_offset();
     let new_sp = asm.add(SP, sp_offset.into());
     asm.mov(SP, new_sp);
 
@@ -1798,8 +1796,9 @@ fn gen_push_inline_frame(
     block: Option<lir::BlockHandler>,
     captured: Option<Opnd>,
 ) {
-    let local_size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
-    let stack_growth = state.stack_size() + local_size + unsafe { get_iseq_body_stack_max(iseq) }.to_usize();
+    // The callee's frame starts at the caller's first argument slot.
+    let layout = FrameLayout::for_iseq(state.stack().len() - num_args.to_usize(), iseq, num_args.to_usize());
+    let stack_growth = state.stack_size() + layout.num_local_slots() + unsafe { get_iseq_body_stack_max(iseq) }.to_usize();
     gen_stack_overflow_check(jit, asm, function, exit_state, stack_growth);
 
     // Save cfp->pc and cfp->sp for the caller frame.
@@ -1832,14 +1831,12 @@ fn gen_push_inline_frame(
         (VM_FRAME_MAGIC_METHOD | VM_ENV_FLAG_LOCAL, specval)
     };
 
-    gen_push_frame(asm, num_args.to_usize(), state, PushFrameArgs {
+    gen_push_frame(asm, layout, PushFrameArgs {
         recv,
-        iseq: Some(iseq),
         cme,
         frame_type,
         specval,
         write_block_code: iseq_may_write_block_code(iseq),
-        forwarded_argc: None, // `can_inline` rejects forwardable callees
     });
 
     // Publish the inlined callee's entry JITFrame before the inlined body runs.
@@ -1880,9 +1877,8 @@ fn gen_push_inline_frame(
     // the inlined body, FrameState materialization writes the local back to
     // the callee frame.
 
-    let sp_offset = (state.stack().len() + local_size - num_args.to_usize() + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
     asm_comment!(asm, "switch to inlined callee SP");
-    let new_sp = asm.add(SP, sp_offset.into());
+    let new_sp = asm.add(SP, layout.sp_offset().into());
     asm.mov(SP, new_sp);
 
     asm_comment!(asm, "switch to inlined callee CFP");
@@ -1898,11 +1894,12 @@ fn gen_pop_inline_frame(
     argc: usize,
     state: &FrameState,
 ) {
-    let local_size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
-    let sp_offset = (state.stack().len() + local_size - argc + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
+    // This has to be the same layout that gen_push_inline_frame() pushed the frame with, or the
+    // SP register won't land back where the caller left it.
+    let layout = FrameLayout::for_iseq(state.stack().len() - argc, iseq, argc);
 
     asm_comment!(asm, "restore caller SP after inline");
-    asm.sub_into(SP, sp_offset.into());
+    asm.sub_into(SP, layout.sp_offset().into());
 
     asm_comment!(asm, "restore caller CFP after inline");
     asm.add_into(CFP, ControlFrame::SIZE.into());
@@ -1933,11 +1930,13 @@ fn gen_send_iseq_direct(
     // frame's local_size is increased by the callinfo's argc (see vm_call_iseq_forwardable()) to
     // keep the caller's arguments as part of the callee's extra locals.
     let forwarding = unsafe { rb_get_iseq_flags_forwardable(iseq) };
-    let forwarded_argc = if forwarding { args.len() } else { 0 };
     // Bake the callinfo as a GC offset since a non-packed (`vm_ci_packed_p`) callinfo is a movable imemo_callinfo.
     let forwarded_ci = Opnd::Value(unsafe { (*cd).ci }.into());
-    let local_size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize() + forwarded_argc;
-    let stack_growth = state.stack_size() + local_size + unsafe { get_iseq_body_stack_max(iseq) }.to_usize();
+
+    // The callee's frame starts at the caller's first argument slot. A forwardable callee keeps
+    // the arguments there, below its local table.
+    let layout = FrameLayout::for_iseq(state.stack().len() - args.len(), iseq, args.len());
+    let stack_growth = state.stack_size() + layout.num_local_slots() + unsafe { get_iseq_body_stack_max(iseq) }.to_usize();
     gen_stack_overflow_check(jit, asm, function, exit_state, stack_growth);
 
     // Save cfp->pc and cfp->sp for the caller frame
@@ -1970,14 +1969,12 @@ fn gen_send_iseq_direct(
 
     // Set up the new frame
     // TODO: Lazily materialize caller frames on side exits or when needed
-    gen_push_frame(asm, args.len(), state, PushFrameArgs {
+    gen_push_frame(asm, layout, PushFrameArgs {
         recv,
-        iseq: Some(iseq),
         cme,
         frame_type,
         specval,
         write_block_code: iseq_may_write_block_code(iseq),
-        forwarded_argc: Some(forwarded_argc),
     });
 
     // A forwardable callee reads its arguments out of the VM stack using memcpy on rb_vm_sendforward
@@ -1985,17 +1982,15 @@ fn gen_send_iseq_direct(
     // goes into the `...` local, which sits directly above them.
     if forwarding {
         asm_comment!(asm, "copy forwarded arguments to callee frame");
-        let locals_base = state.stack().len() - args.len();
         for (idx, &arg) in args.iter().enumerate() {
-            asm.store(sp_slot(locals_base + idx), arg);
+            asm.store(layout.forwarded_arg(idx), arg);
         }
         // The `...` local on top of the above argument is a method parameter of the callee, so
         // the callee will spill the callinfo passed as part of `c_args` into the `...` local.
     }
 
     asm_comment!(asm, "switch to new SP register");
-    let sp_offset = (state.stack().len() + local_size - args.len() + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
-    let new_sp = asm.add(SP, sp_offset.into());
+    let new_sp = asm.add(SP, layout.sp_offset().into());
     asm.mov(SP, new_sp);
 
     asm_comment!(asm, "switch to new CFP");
@@ -2050,7 +2045,7 @@ fn gen_send_iseq_direct(
     asm.je(jit, ZJITState::get_exit_trampoline().into());
 
     asm_comment!(asm, "restore SP register for the caller");
-    let new_sp = asm.sub(SP, sp_offset.into());
+    let new_sp = asm.sub(SP, layout.sp_offset().into());
     asm.mov(SP, new_sp);
 
     ret
@@ -2158,8 +2153,9 @@ fn gen_invoke_block_iseq_direct(
 ) -> lir::Opnd {
     gen_incr_counter(asm, Counter::block_iseq_direct_optimized_send_count);
 
-    let local_size = unsafe { get_iseq_body_local_table_size(block_iseq) }.to_usize();
-    let stack_growth = state.stack_size() + local_size + unsafe { get_iseq_body_stack_max(block_iseq) }.to_usize();
+    // The block's frame starts at the caller's first argument slot.
+    let layout = FrameLayout::for_iseq(state.stack().len() - args.len(), block_iseq, args.len());
+    let stack_growth = state.stack_size() + layout.num_local_slots() + unsafe { get_iseq_body_stack_max(block_iseq) }.to_usize();
     gen_stack_overflow_check(jit, asm, function, state, stack_growth);
 
     // `captured` is the guarded `struct rb_captured_block *` (block handler with the ISEQ tag
@@ -2178,19 +2174,16 @@ fn gen_invoke_block_iseq_direct(
 
     asm.stack_map(stack_map, jit_frame, state.depth);
 
-    gen_push_frame(asm, args.len(), state, PushFrameArgs {
+    gen_push_frame(asm, layout, PushFrameArgs {
         recv: captured_self,
-        iseq: Some(block_iseq),
         cme: std::ptr::null(),
         frame_type: VM_FRAME_MAGIC_BLOCK,
         specval,
         write_block_code: iseq_may_write_block_code(block_iseq),
-        forwarded_argc: None, // `...` is not allowed in block arguments
     });
 
     asm_comment!(asm, "switch to new SP register");
-    let sp_offset = (stack_size + local_size + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
-    let new_sp = asm.add(SP, sp_offset.into());
+    let new_sp = asm.add(SP, layout.sp_offset().into());
     asm.mov(SP, new_sp);
 
     asm_comment!(asm, "switch to new CFP");
@@ -2214,7 +2207,7 @@ fn gen_invoke_block_iseq_direct(
     asm.je(jit, ZJITState::get_exit_trampoline().into());
 
     asm_comment!(asm, "restore SP register for the caller");
-    let new_sp = asm.sub(SP, sp_offset.into());
+    let new_sp = asm.sub(SP, layout.sp_offset().into());
     asm.mov(SP, new_sp);
 
     ret
@@ -3884,7 +3877,6 @@ fn gen_prepare_non_leaf_call_with_operand_stack(
 /// Frame metadata written by gen_push_frame()
 struct PushFrameArgs {
     recv: Opnd,
-    iseq: Option<IseqPtr>,
     cme: *const rb_callable_method_entry_t,
     frame_type: u32,
     /// The [`VM_ENV_DATA_INDEX_SPECVAL`] slot of the frame.
@@ -3893,34 +3885,24 @@ struct PushFrameArgs {
     /// Whether to write block_code = 0 at frame push time.
     /// True when the callee ISEQ may write to block_code (has send/invokesuper/invokeblock).
     write_block_code: bool,
-    /// Number of caller arguments a forwardable callee (`def foo(...)`) keeps below
-    /// the `...` local. `None` for non-forwardable callees.
-    forwarded_argc: Option<usize>,
 }
 
 /// Compile an interpreter frame
-fn gen_push_frame(asm: &mut Assembler, argc: usize, state: &FrameState, frame: PushFrameArgs) {
+fn gen_push_frame(asm: &mut Assembler, layout: FrameLayout, frame: PushFrameArgs) {
     // Locals are written by the callee frame on side-exits or non-leaf calls
 
     // See vm_push_frame() for details
     asm_comment!(asm, "push cme, specval, frame type");
-    // ep[-2]: cref of cme
-    let local_size = if let Some(iseq) = frame.iseq {
-        (unsafe { get_iseq_body_local_table_size(iseq) }) as i32 + frame.forwarded_argc.unwrap_or(0) as i32
-    } else {
-        0
-    };
-    let ep_offset = state.stack().len() as i32 + local_size - argc as i32 + VM_ENV_DATA_SIZE as i32 - 1;
     // ep[-2]: CME
-    asm.store(sp_slot(ep_offset - 2), VALUE::from(frame.cme).into());
+    asm.store(layout.env_slot(EnvField::MeCref), VALUE::from(frame.cme).into());
     // ep[-1]: specval
-    asm.store(sp_slot(ep_offset - 1), frame.specval);
+    asm.store(layout.env_slot(EnvField::Specval), frame.specval);
     // ep[0]: ENV_FLAGS
-    asm.store(sp_slot(ep_offset), frame.frame_type.into());
+    asm.store(layout.env_slot(EnvField::Flags), frame.frame_type.into());
 
     asm_comment!(asm, "push callee control frame");
 
-    if frame.iseq.is_some() {
+    if layout.has_iseq() {
         // PC, SP, and ISEQ are written lazily by the callee on side-exits, non-leaf calls, or GC.
         // cfp->jit_return will be written by gen_entry_point() on the callee after this frame push.
         if frame.write_block_code {
@@ -3930,10 +3912,10 @@ fn gen_push_frame(asm: &mut Assembler, argc: usize, state: &FrameState, frame: P
     } else {
         // C frames don't have a PC and ISEQ in normal operation. ISEQ frames set PC on gen_write_jit_frame().
         // When runtime checks are enabled we poison the PC for C frames so accidental reads stand out.
-        if let (None, Some(pc)) = (frame.iseq, PC_POISON) {
+        if let Some(pc) = PC_POISON {
             asm.mov(ControlFrame::CURRENT.pc(), Opnd::const_ptr(pc));
         }
-        let new_sp = asm.lea(sp_slot(ep_offset + 1));
+        let new_sp = asm.lea(layout.sp());
         asm.mov(ControlFrame::CALLEE.sp(), new_sp);
         // block_code must be written explicitly because the interpreter reads
         // captured->code.ifunc directly from cfp->block_code (not through JITFrame).
@@ -3948,7 +3930,7 @@ fn gen_push_frame(asm: &mut Assembler, argc: usize, state: &FrameState, frame: P
     }
 
     asm.mov(ControlFrame::CALLEE.self_(), frame.recv);
-    let ep = asm.lea(sp_slot(ep_offset));
+    let ep = asm.lea(layout.ep());
     asm.mov(ControlFrame::CALLEE.ep(), ep);
 }
 
@@ -4144,7 +4126,7 @@ c_callable! {
                     let local_size = get_iseq_body_local_table_size(iseq).to_usize();
                     let params = iseq.params();
                     let params_size = params.size.to_usize();
-                    let frame_base = sp.offset(-local_size_and_idx_to_bp_offset(local_size, 0) as isize);
+                    let frame_base = sp.offset(local_idx_to_bp_slot(local_size, 0) as isize);
                     let locals = slice::from_raw_parts_mut(frame_base, local_size);
                     // Fill nils to uninitialized (non-parameter) locals
                     locals.get_mut(params_size..).unwrap_or_default().fill(Qnil);
@@ -4355,7 +4337,7 @@ fn gen_function_stub(cb: &mut CodeBlock, iseq_call: IseqCallRef) -> Result<CodeP
             }
         };
         asm.store(
-            sp_slot(-local_size_and_idx_to_bp_offset(local_size, local_idx)),
+            sp_slot(local_idx_to_bp_slot(local_size, local_idx)),
             src,
         );
     }

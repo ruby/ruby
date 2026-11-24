@@ -399,12 +399,6 @@ pub fn local_size_and_idx_to_ep_offset(local_size: usize, local_idx: usize) -> i
     local_size as i32 - local_idx as i32 - 1 + VM_ENV_DATA_SIZE as i32
 }
 
-/// Convert the number of locals and a local index to an offset from the BP.
-/// We don't move the SP register after entry, so we often use SP as BP.
-pub fn local_size_and_idx_to_bp_offset(local_size: usize, local_idx: usize) -> i32 {
-    local_size_and_idx_to_ep_offset(local_size, local_idx) + 1
-}
-
 /// Iterate over all existing ISEQs
 pub fn for_each_iseq<F: FnMut(IseqPtr)>(mut callback: F) {
     unsafe extern "C" fn callback_wrapper(iseq: IseqPtr, data: *mut c_void) {
