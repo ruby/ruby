@@ -37,8 +37,8 @@
 // support one scheme for simplicity.
 STATIC_ASSERT(pointer_tagging_scheme, USE_FLONUM);
 
-// ZJIT's hand-written control frame size doesn't include bp_check, so ZJIT would get the size of
-// a control frame wrong in a build that has it.
+// ZJIT's control frame layout comes from the checked-in bindgen output, which doesn't include
+// bp_check, so ZJIT would get the size of a control frame wrong in a build that has it.
 #if VM_DEBUG_BP_CHECK
 #error "ZJIT does not support VM_DEBUG_BP_CHECK"
 #endif

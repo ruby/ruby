@@ -7,6 +7,7 @@
 #![allow(clippy::match_like_matches_macro)]
 use crate::{
     cast::IntoUsize, codegen::{max_iseq_versions, update_cref}, cruby::*, invariants::{self, iseq_seen_ep_escape}, json::Json, options::{DumpHIR, InlineDepth, debug, get_option}, payload::get_or_create_iseq_payload, profile::reset_profiles_remaining, state::{self, ZJITState},
+    vm_frame::{ControlFrame, EP_FLAGS_DISP, EP_ME_CREF_DISP, EP_SPECVAL_DISP, bp_local_disp, ep_local_disp, slot_disp},
 };
 use std::{
     cell::RefCell, collections::{HashMap, HashSet, VecDeque}, ffi::{c_void, c_uint, c_int, CStr}, fmt::Display, ptr, slice::Iter,
@@ -5193,7 +5194,7 @@ impl Function {
     }
 
     fn load_ep_env_field(&mut self, block: BlockId, ep: InsnId, id: FieldName, index: i32, return_type: Type) -> InsnId {
-        self.load_field(block, ep, id, SIZEOF_VALUE_I32 * index, return_type)
+        self.load_field(block, ep, id, slot_disp(index), return_type)
     }
 
     pub fn guard_not_frozen(&mut self, block: BlockId, recv: InsnId, state: InsnId) {
@@ -5231,7 +5232,7 @@ impl Function {
         let local_id = get_local_var_id(iseq, level, ep_offset);
         let ep_offset = i32::try_from(ep_offset)
             .unwrap_or_else(|_| panic!("Could not convert ep_offset {ep_offset} to i32"));
-        let offset = -(SIZEOF_VALUE_I32 * ep_offset);
+        let offset = ep_local_disp(ep_offset);
 
         self.load_field(block, ep, local_id.into(), offset, return_type)
     }
@@ -5249,7 +5250,7 @@ impl Function {
         let local_id = get_local_var_id(iseq, 0, ep_offset);
         let ep_offset = i32::try_from(ep_offset)
             .unwrap_or_else(|_| panic!("Could not convert ep_offset {ep_offset} to i32"));
-        let offset = -(SIZEOF_VALUE_I32 * (ep_offset + 1));
+        let offset = bp_local_disp(ep_offset);
 
         self.load_field(block, sp, local_id.into(), offset, return_type)
     }
@@ -6194,7 +6195,7 @@ impl Function {
                             let level = get_lvar_level(local_iseq);
                             let lep = fun.get_ep(block, level);
                             // Load ep[VM_ENV_DATA_INDEX_ME_CREF]
-                            let method_entry = fun.load_field(block, lep, FieldName::VM_ENV_DATA_INDEX_ME_CREF, SIZEOF_VALUE_I32 * VM_ENV_DATA_INDEX_ME_CREF, types::RubyValue);
+                            let method_entry = fun.load_field(block, lep, FieldName::VM_ENV_DATA_INDEX_ME_CREF, EP_ME_CREF_DISP, types::RubyValue);
                             // Guard that it matches the expected CME
                             fun.push_insn(block, Insn::GuardBitEquals { val: method_entry, expected: Const::Value(current_cme.into()), reason: Box::new(SideExitReason::GuardSuperMethodEntry), state, recompile: None });
 
@@ -6207,7 +6208,7 @@ impl Function {
                                 fun.push_insn(block, Insn::GuardType { val: is_a, guard_type: types::TrueClass, state, recompile: None });
                             }
 
-                            let block_handler = fun.load_field(block, lep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, SIZEOF_VALUE_I32 * VM_ENV_DATA_INDEX_SPECVAL, types::RubyValue);
+                            let block_handler = fun.load_field(block, lep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, EP_SPECVAL_DISP, types::RubyValue);
                             fun.push_insn(block, Insn::GuardBitEquals {
                                 val: block_handler,
                                 expected: Const::Value(VALUE(VM_BLOCK_HANDLER_NONE as usize)),
@@ -7377,7 +7378,7 @@ impl Function {
                 self.push_insn(block, Insn::StoreField {
                     recv,
                     id: local_id.into(),
-                    offset: -(SIZEOF_VALUE_I32 * (ep_offset + 1)),
+                    offset: bp_local_disp(ep_offset),
                     val,
                     num_bits: types::BasicObject.num_bits(),
                 });
@@ -8558,7 +8559,7 @@ impl Function {
                 if let Some((slots, state)) = self.frame_push_stack_growth(self.find_ref(insn_id)) {
                     let (frames, total_slots) = self.total_stack_growth(slots, state);
                     // CHECK_VM_STACK_OVERFLOW0 adds one extra control frame margin with `&bounds[1]`.
-                    let bytes = (frames + 1) * RUBY_SIZEOF_CONTROL_FRAME + total_slots * SIZEOF_VALUE;
+                    let bytes = (frames + 1) * ControlFrame::SIZE + total_slots * SIZEOF_VALUE;
                     max_bytes = max_bytes.max(bytes);
                 }
             }
@@ -11114,7 +11115,7 @@ fn add_iseq_to_hir(
                         state.setlocal(ep_offset, val);
                     }
                     let ep = fun.get_ep(block, level);
-                    let flags = fun.load_field(block, ep, FieldName::VM_ENV_DATA_INDEX_FLAGS, SIZEOF_VALUE_I32 * (VM_ENV_DATA_INDEX_FLAGS as i32), types::CInt64);
+                    let flags = fun.load_field(block, ep, FieldName::VM_ENV_DATA_INDEX_FLAGS, EP_FLAGS_DISP, types::CInt64);
                     let modified_flag = fun.push_insn(block, Insn::Const {
                         val: Const::CInt64(VM_FRAME_FLAG_MODIFIED_BLOCK_PARAM.into()),
                     });
@@ -11122,7 +11123,7 @@ fn add_iseq_to_hir(
                     fun.push_insn(block, Insn::StoreField {
                         recv: ep,
                         id: FieldName::VM_ENV_DATA_INDEX_FLAGS,
-                        offset: SIZEOF_VALUE_I32 * (VM_ENV_DATA_INDEX_FLAGS as i32),
+                        offset: EP_FLAGS_DISP,
                         val: modified,
                         num_bits: types::CInt64.num_bits(),
                     });
@@ -12385,7 +12386,7 @@ fn compile_jit_entry_state(fun: &mut Function, jit_entry_block: BlockId, jit_ent
             fun.push_insn(jit_entry_block, Insn::StoreField {
                 recv: ep,
                 id: local_id.into(),
-                offset: -(SIZEOF_VALUE_I32 * ep_offset),
+                offset: ep_local_disp(ep_offset),
                 val: local,
                 num_bits: types::BasicObject.num_bits(),
             });
