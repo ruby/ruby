@@ -37,6 +37,23 @@ class TestSocket < Test::Unit::TestCase
     assert_raise(ArgumentError) { Socket.unpack_sockaddr_un("") }
   end if Socket.respond_to?(:sockaddr_un)
 
+  def test_unpack_sockaddr_in_too_short
+    sockaddr = Socket.sockaddr_in(80, "127.0.0.1")
+    [2, 4, 8, 15].each do |len|
+      assert_raise(ArgumentError) { Socket.unpack_sockaddr_in(sockaddr.byteslice(0, len)) }
+    end
+    assert_equal([80, "127.0.0.1"], Socket.unpack_sockaddr_in(sockaddr))
+  end
+
+  def test_unpack_sockaddr_in6_too_short
+    omit_unless_ipv6
+    sockaddr = Socket.sockaddr_in(80, "::1")
+    [2, 4, 8, 16, 27].each do |len|
+      assert_raise(ArgumentError) { Socket.unpack_sockaddr_in(sockaddr.byteslice(0, len)) }
+    end
+    assert_equal([80, "::1"], Socket.unpack_sockaddr_in(sockaddr))
+  end
+
   def test_sysaccept
     serv = Socket.new(Socket::AF_INET, Socket::SOCK_STREAM, 0)
     serv.bind(Socket.sockaddr_in(0, "127.0.0.1"))
