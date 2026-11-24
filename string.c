@@ -5822,8 +5822,9 @@ str_succ(VALUE str)
             switch (neighbor) {
               case NEIGHBOR_FOUND:
                 MEMCPY(s, tmp, char, l);
+                /* "\x7F" becomes "\x80", so the copied 7BIT is stale. */
+                ENC_CODERANGE_CLEAR(str);
                 return str;
-                break;
               case NEIGHBOR_WRAPPED:
                 MEMCPY(s, tmp, char, l);
                 break;

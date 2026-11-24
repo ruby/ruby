@@ -3143,6 +3143,11 @@ class TestString < Test::Unit::TestCase
     s = S("\xff").b
     assert_not_predicate(s, :ascii_only?)
     assert_predicate(s.succ, :ascii_only?, bug)
+
+    s = S("\x7F").force_encoding("ISO-8859-1")
+    assert_predicate(s, :ascii_only?)
+    assert_not_predicate(s.succ, :ascii_only?)
+    assert_raise(Encoding::CompatibilityError) { s.succ + "\u00e9" }
   end
 
   def test_succ!
