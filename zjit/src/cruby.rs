@@ -1366,16 +1366,6 @@ mod manual_defs {
     pub const RUBY_OFFSET_RSTRING_AS_HEAP_PTR: i32 = 24; // struct RString, subfield "as.heap.ptr"
     pub const RUBY_OFFSET_RSTRING_AS_ARY: i32 = 24; // struct RString, subfield "as.embed.ary"
 
-    // Constants from rb_control_frame_t vm_core.h
-    pub const RUBY_OFFSET_CFP_PC: i32 = 0;
-    pub const RUBY_OFFSET_CFP_SP: i32 = 8;
-    pub const RUBY_OFFSET_CFP_ISEQ: i32 = 16;
-    pub const RUBY_OFFSET_CFP_SELF: i32 = 24;
-    pub const RUBY_OFFSET_CFP_EP: i32 = 32;
-    pub const RUBY_OFFSET_CFP_BLOCK_CODE: i32 = 40;
-    pub const RUBY_OFFSET_CFP_JIT_RETURN: i32 = 48;
-    pub const RUBY_SIZEOF_CONTROL_FRAME: usize = 56;
-
     // Constants from rb_thread_t in vm_core.h
     pub const RUBY_OFFSET_THREAD_SELF: i32 = 16;
 
