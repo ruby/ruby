@@ -2496,7 +2496,9 @@ str_strlen(VALUE str, rb_encoding *enc)
 
     if (cr == ENC_CODERANGE_UNKNOWN) {
         rb_len_t n = rb_enc_strlen_cr(p, e, enc, &cr);
-        if (cr) str_memoize_coderange(str, cr);
+        /* enc can be another encoding compatible with str's (rb_enc_check),
+         * and the coderange in that one isn't str's. */
+        if (cr && enc == STR_ENC_GET(str)) str_memoize_coderange(str, cr);
         return n;
     }
     else {
