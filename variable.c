@@ -2124,7 +2124,7 @@ void
 rb_obj_freeze_inline(VALUE x)
 {
     if (RB_FL_ABLE(x)) {
-        RB_FL_SET_RAW(x, RUBY_FL_FREEZE);
+        rb_obj_flags_update_atomic(x, RUBY_FL_FREEZE, 0);
         if (TYPE(x) == T_STRING) {
             RB_FL_UNSET_RAW(x, FL_USER2); // STR_CHILLED
         }
@@ -2146,10 +2146,10 @@ rb_obj_freeze_inline(VALUE x)
                 }
             }
             // FIXME: How to do multi-shape?
-            RBASIC_SET_SHAPE_ID(x, shape_id);
+            RBASIC_SET_SHAPE_ID_ATOMIC(x, shape_id);
             break;
           default:
-            RBASIC_SET_SHAPE_ID(x, shape_id);
+            RBASIC_SET_SHAPE_ID_ATOMIC(x, shape_id);
             break;
         }
 
