@@ -4962,8 +4962,15 @@ concat_left_node_opt_info(OnigEncoding enc, NodeOptInfo* to, NodeOptInfo* add)
 
   if (to->expr.len > 0) {
     if (add->len.max > 0) {
-      if ((OnigDistance )to->expr.len > add->len.max)
-        to->expr.len = (int )add->len.max;
+      if ((OnigDistance )to->expr.len > add->len.max) {
+        int i, len;
+
+        for (i = 0; (OnigDistance )i < add->len.max; i += len) {
+          len = enclen(enc, to->expr.s + i, to->expr.s + to->expr.len);
+          if ((OnigDistance )(i + len) > add->len.max) break;
+        }
+        to->expr.len = i;
+      }
 
       if (to->expr.mmd.max == 0)
         select_opt_exact_info(enc, &to->exb, &to->expr);
