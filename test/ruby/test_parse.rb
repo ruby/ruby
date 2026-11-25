@@ -826,6 +826,11 @@ x = __ENCODING__
     end
     assert_equal(__ENCODING__, x)
 
+    assert_nothing_raised do
+      eval "# coding\0x: sjis\nx = __ENCODING__\n", nil, __FILE__, __LINE__
+    end
+    assert_equal(__ENCODING__, x)
+
     assert_raise(ArgumentError) do
       EnvUtil.with_default_external(Encoding::US_ASCII) {eval <<-END, nil, __FILE__, __LINE__+1}
 # coding = external
