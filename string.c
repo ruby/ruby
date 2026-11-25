@@ -2599,6 +2599,16 @@ rb_str_empty(VALUE str)
     return RBOOL(RSTRING_LEN(str) == 0);
 }
 
+/* The coderange str contributes when its bytes are joined into a string in
+ * enc. An empty string contributes nothing, though in an encoding that is
+ * not ASCII compatible its own coderange is VALID, not 7BIT. */
+static inline int
+str_part_coderange(VALUE str, rb_encoding *enc)
+{
+    if (RSTRING_LEN(str) == 0 && STR_ENC_GET(str) != enc) return ENC_CODERANGE_7BIT;
+    return ENC_CODERANGE(str);
+}
+
 /*
  *  call-seq:
  *    self + other_string -> new_string
@@ -2635,7 +2645,8 @@ rb_str_plus(VALUE str1, VALUE str2)
     TERM_FILL(&ptr3[len1+len2], termlen);
 
     ENCODING_CODERANGE_SET(str3, rb_enc_to_index(enc),
-                           ENC_CODERANGE_AND(ENC_CODERANGE(str1), ENC_CODERANGE(str2)));
+                           ENC_CODERANGE_AND(str_part_coderange(str1, enc),
+                                             str_part_coderange(str2, enc)));
     RB_GC_GUARD(str1);
     RB_GC_GUARD(str2);
     return str3;
@@ -14706,7 +14717,7 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
     n = width - len;
     llen = (jflag == 'l') ? 0 : ((jflag == 'r') ? n : n/2);
     rlen = n - llen;
-    cr = ENC_CODERANGE(str);
+    cr = str_part_coderange(str, enc);
     if (flen > 1) {
         llen2 = str_offset(f, f + flen, llen % fclen, enc, singlebyte);
         rlen2 = str_offset(f, f + flen, rlen % fclen, enc, singlebyte);
