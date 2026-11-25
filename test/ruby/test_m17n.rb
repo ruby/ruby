@@ -1104,6 +1104,15 @@ class TestM17N < Test::Unit::TestCase
     assert_equal(2, s("\x81\x81\x81\x81A").byterindex(s("\x81\x81A")))
   end
 
+  def test_rindex_does_not_set_coderange_from_other_encoding
+    nul = "\0".encode("UTF-32BE")
+    str = String.new("", encoding: "UTF-32BE")
+    assert_nil(str.rindex("a".encode("EUC-JP")))
+    assert_not_predicate(str, :ascii_only?)
+    str << 0
+    assert_equal(1, {nul => 1}[str])
+  end
+
   def test_next
     s1 = e("\xa1\xa1")
     s2 = s1.dup
