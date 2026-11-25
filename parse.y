@@ -9618,19 +9618,21 @@ parser_magic_comment(struct parser_params *p, const char *str, long len)
         for (i = 0; i < n; ++i) {
             if (s[i] == '-') s[i] = '_';
         }
-        do {
-            if (STRNCASECMP(mc->name, s, n) == 0 && !mc->name[n]) {
-                n = vend - vbeg;
-                if (mc->length) {
-                    n = (*mc->length)(p, vbeg, n);
+        if (!memchr(s, '\0', n)) {
+            do {
+                if (STRNCASECMP(mc->name, s, n) == 0 && !mc->name[n]) {
+                    n = vend - vbeg;
+                    if (mc->length) {
+                        n = (*mc->length)(p, vbeg, n);
+                    }
+                    str_copy(val, vbeg, n);
+                    p->lex.ptok = tok_beg;
+                    p->lex.pcur = tok_end;
+                    (*mc->func)(p, mc->name, RSTRING_PTR(val));
+                    break;
                 }
-                str_copy(val, vbeg, n);
-                p->lex.ptok = tok_beg;
-                p->lex.pcur = tok_end;
-                (*mc->func)(p, mc->name, RSTRING_PTR(val));
-                break;
-            }
-        } while (++mc < magic_comments + numberof(magic_comments));
+            } while (++mc < magic_comments + numberof(magic_comments));
+        }
 #ifdef RIPPER
         str_copy(val, vbeg, vend - vbeg);
         dispatch2(magic_comment, name, val);
