@@ -14653,7 +14653,7 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
     const char *f = " ";
     rb_len_t n, size, llen, rlen, llen2 = 0, rlen2 = 0;
     VALUE pad;
-    int singlebyte = 1, cr;
+    int singlebyte = 1, cr, pad_whole;
     int termlen;
 
     rb_scan_args(argc, argv, "11", &w, &pad);
@@ -14685,6 +14685,8 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
     n = width - len;
     llen = (jflag == 'l') ? 0 : ((jflag == 'r') ? n : n/2);
     rlen = n - llen;
+    /* Only the start of pad may be used, which can leave out its non-ASCII part. */
+    pad_whole = llen / fclen + rlen / fclen > 0;
     cr = ENC_CODERANGE(str);
     if (flen > 1) {
         llen2 = str_offset(f, f + flen, llen % fclen, enc, singlebyte);
@@ -14734,8 +14736,11 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
     TERM_FILL(p, termlen);
     STR_SET_LEN(res, p-RSTRING_PTR(res));
 
-    if (argc == 2)
-        cr = ENC_CODERANGE_AND(cr, ENC_CODERANGE(pad));
+    if (argc == 2) {
+        int pad_cr = ENC_CODERANGE(pad);
+        if (pad_cr != ENC_CODERANGE_7BIT && !pad_whole) pad_cr = ENC_CODERANGE_UNKNOWN;
+        cr = ENC_CODERANGE_AND(cr, pad_cr);
+    }
     if (cr != ENC_CODERANGE_BROKEN)
         ENC_CODERANGE_SET(res, cr);
 
