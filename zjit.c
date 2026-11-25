@@ -390,6 +390,23 @@ rb_zjit_iseq_return_traced_p(const rb_iseq_t *iseq)
         (iseq->aux.exec.global_trace_events & (RUBY_EVENT_RETURN | RUBY_EVENT_B_RETURN)) != 0;
 }
 
+// Return true if a `break` from `block_iseq` lands at `epc`, the PC after its call in `iseq`.
+// This mirrors the catch table lookup that vm_throw_start() does for `break`.
+bool
+rb_zjit_iseq_break_lands_p(const rb_iseq_t *iseq, const rb_iseq_t *block_iseq, unsigned int epc)
+{
+    const struct iseq_catch_table *ct = ISEQ_BODY(iseq)->catch_table;
+    if (!ct) return false;
+    for (unsigned int i = 0; i < ct->size; i++) {
+        const struct iseq_catch_table_entry *entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
+        if (entry->type == CATCH_TYPE_BREAK && entry->iseq == block_iseq &&
+            entry->start < epc && entry->end >= epc) {
+            return entry->cont == epc;
+        }
+    }
+    return false;
+}
+
 bool rb_zjit_cme_is_cfunc(const rb_callable_method_entry_t *me, const void *func);
 
 const struct rb_callable_method_entry_struct *

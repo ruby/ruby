@@ -30432,8 +30432,7 @@ mod hir_opt_tests {
     }
 
     #[test]
-    fn test_inline_block_with_only_break_obeys_inline_threshold() {
-        // The `break` stays a `throw`, so the block gets no exception to the inline threshold
+    fn test_inline_block_with_only_break_skips_inline_threshold() {
         set_inline_threshold(5);
         eval(r"
             def yielder = yield
@@ -30469,11 +30468,31 @@ mod hir_opt_tests {
           v35:CInt64 = LoadField v34, :VM_ENV_DATA_INDEX_SPECVAL@0x1080
           v36:CInt64[-4] = Const CInt64(-4)
           v37:CInt64 = IntAnd v35, v36
-          v38:BasicObject = InvokeBlockIseqDirect (0x1060), v37
+          v86:BasicObject = LoadField v37, :captured_self@0x1081
+          v87:NilClass = Const Value(nil)
+          PushInlineFrame <block>, v86 (0x1060), captured=v37, num_args=0
+          v54:CPtr = GetEP 1
+          v55:BasicObject = LoadField v54, :x@0x1082
+          v57:Fixnum[1] = Const Value(1)
+          PatchPoint MethodRedefined(Integer@0x1088, +@0x1090, cme:0x1098)
+          v94:Fixnum = GuardType v55, Fixnum recompile
+          v95:Fixnum = FixnumAdd v94, v57
+          v65:Fixnum[10] = Const Value(10)
+          PatchPoint MethodRedefined(Integer@0x1088, >@0x10c0, cme:0x10c8)
+          v99:BoolExact = FixnumGt v95, v65
+          v70:CBool = Test v99
+          CondBranch v70, bb9(), bb8()
+        bb9():
+          PopInlineFrame
+          Jump bb4()
+        bb8():
+          PopInlineFrame
+          Jump bb4()
+        bb4():
           PopInlineFrame
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v38
+          Return v95
         ");
     }
 
@@ -30525,6 +30544,51 @@ mod hir_opt_tests {
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v40
+        ");
+    }
+
+    #[test]
+    fn test_inline_block_with_only_return_from_bmethod_obeys_inline_threshold() {
+        set_inline_threshold(5);
+        eval(r"
+            def yielder = yield
+            define_method(:test) do |x|
+              yielder do
+                y = x + 1
+                return y if y > 10
+                y
+              end
+            end
+            test(1)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn block in <compiled>@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:CPtr = LoadSP
+          StoreField v15, :x@0x1000, v10
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, yielder@0x1010, cme:0x1018)
+          v27:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          PushInlineFrame :yielder, v27 (0x1040), num_args=0, block=0x1060
+          v34:CPtr = GetEP 0
+          v35:CInt64 = LoadField v34, :VM_ENV_DATA_INDEX_SPECVAL@0x1080
+          v36:CInt64[-4] = Const CInt64(-4)
+          v37:CInt64 = IntAnd v35, v36
+          v38:BasicObject = InvokeBlockIseqDirect (0x1060), v37
+          PopInlineFrame
+          PatchPoint NoEPEscape(block in <compiled>)
+          CheckInterrupts
+          Return v38
         ");
     }
 
@@ -30659,6 +30723,106 @@ mod hir_opt_tests {
           v53:CPtr = GetEP 1
           v54:BasicObject = LoadField v53, :x@0x1082
           Throw TAG_RETURN, v54
+        ");
+    }
+
+    #[test]
+    fn test_inline_block_break_stays_throw_when_return_events_traced() {
+        eval(r"
+            TracePoint.new(:b_return, :return) {}.enable {}
+            def yielder = yield
+            def test(x) = yielder { break x if x }
+            test(1)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:CPtr = LoadSP
+          StoreField v15, :x@0x1000, v10
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, yielder@0x1010, cme:0x1018)
+          v26:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          PushInlineFrame :yielder, v26 (0x1040), num_args=0, block=0x1060
+          v33:CPtr = GetEP 0
+          v34:CInt64 = LoadField v33, :VM_ENV_DATA_INDEX_SPECVAL@0x1080
+          v35:CInt64[-4] = Const CInt64(-4)
+          v36:CInt64 = IntAnd v34, v35
+          v71:BasicObject = LoadField v36, :captured_self@0x1081
+          PushInlineFrame <block>, v71 (0x1060), captured=v36, num_args=0
+          v52:CPtr = GetEP 1
+          v53:BasicObject = LoadField v52, :x@0x1082
+          v55:CBool = Test v53
+          CondBranch v55, bb9(), bb8()
+        bb9():
+          v60:CPtr = GetEP 1
+          v61:BasicObject = LoadField v60, :x@0x1082
+          Throw TAG_BREAK, v61
+        bb8():
+          v67:NilClass = Const Value(nil)
+          SideExit UnhandledYARVInsn(trace_leave)
+        ");
+    }
+
+    #[test]
+    fn test_inline_block_break_becomes_jump() {
+        eval(r"
+            def yielder = yield
+            def test(x) = yielder { break x if x }
+            test(1)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:CPtr = LoadSP
+          StoreField v15, :x@0x1000, v10
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, yielder@0x1010, cme:0x1018)
+          v27:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          PushInlineFrame :yielder, v27 (0x1040), num_args=0, block=0x1060
+          v34:CPtr = GetEP 0
+          v35:CInt64 = LoadField v34, :VM_ENV_DATA_INDEX_SPECVAL@0x1080
+          v36:CInt64[-4] = Const CInt64(-4)
+          v37:CInt64 = IntAnd v35, v36
+          v73:BasicObject = LoadField v37, :captured_self@0x1081
+          PushInlineFrame <block>, v73 (0x1060), captured=v37, num_args=0
+          v53:CPtr = GetEP 1
+          v54:BasicObject = LoadField v53, :x@0x1082
+          v56:CBool = Test v54
+          CondBranch v56, bb9(), bb8()
+        bb9():
+          v61:CPtr = GetEP 1
+          v62:BasicObject = LoadField v61, :x@0x1082
+          PopInlineFrame
+          Jump bb4(v62)
+        bb8():
+          v69:NilClass = Const Value(nil)
+          PopInlineFrame
+          Jump bb4(v69)
+        bb4(v42:BasicObject):
+          PopInlineFrame
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v42
         ");
     }
 }
