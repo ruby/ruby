@@ -2780,6 +2780,8 @@ io_fillbuf(rb_io_t *fptr)
     return 0;
 }
 
+static int io_readconv_pending_p(rb_io_t *fptr);
+
 /*
  *  call-seq:
  *    eof -> true or false
@@ -2831,7 +2833,11 @@ rb_io_eof(VALUE io)
         return RBOOL(eof(fptr->fd));
     }
 #endif
-    return RBOOL(io_fillbuf(fptr) < 0);
+    if (io_fillbuf(fptr) >= 0) return Qfalse;
+    /* The converter can still hold input it has consumed: UTF8-MAC keeps
+     * the last character in case a combining mark follows. */
+    if (fptr->readconv) return RBOOL(!io_readconv_pending_p(fptr));
+    return Qtrue;
 }
 
 /*
@@ -3430,6 +3436,13 @@ more_char(rb_io_t *fptr)
     if (v != MORE_CHAR_SUSPENDED && v != MORE_CHAR_FINISHED)
         rb_exc_raise(v);
     return v;
+}
+
+/* For eof?: whether a read would still return characters. */
+static int
+io_readconv_pending_p(rb_io_t *fptr)
+{
+    return more_char(fptr) != MORE_CHAR_FINISHED || READ_CHAR_PENDING(fptr);
 }
 
 static VALUE
