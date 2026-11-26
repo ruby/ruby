@@ -837,6 +837,18 @@ class TestSuper < Test::Unit::TestCase
       end
 
       assert_equal :ok, "[Bug #21694]".no_super
+
+      class ::BasicObject
+        def no_super_error
+          super()
+        rescue ::NameError => e
+          e
+        end
+      end
+
+      e = "".no_super_error
+      assert_instance_of NoMethodError, e
+      assert_match(/\Asuper: no superclass method 'no_super_error'/, e.message)
     end;
   end
 end
