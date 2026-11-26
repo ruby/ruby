@@ -474,7 +474,7 @@ pub fn parse_make_tree(
     }
 }
 
-impl<'a> Parser<'a> {
+impl Parser<'_> {
     // scanning helpers: PEND, PFETCH, PINC, PPEEK ...
 
     #[inline]
@@ -3822,8 +3822,7 @@ fn is_onechar_cclass(cc: &CClass) -> Option<CodePoint> {
         }
     }
     /* check bitset */
-    for i in 0..BITSET_SIZE {
-        let b1 = cc.bs.0[i];
+    for (i, &b1) in cc.bs.0.iter().enumerate() {
         if b1 != 0 {
             if b1.is_power_of_two() && c.is_none() {
                 c = Some((BITS_IN_ROOM * i) as u32 + b1.trailing_zeros());
