@@ -7178,6 +7178,18 @@ impl Function {
         false
     }
 
+    /// Return true if we can know statically that `left != right`. Return `false` otherwise (if we
+    /// either know they are equal or we don't know).
+    fn is_bit_not_equal(&self, left: InsnId, right: InsnId) -> bool {
+        let left_type = self.type_of(left);
+        let right_type = self.type_of(right);
+        // Don't consider primitive integer width fiddliness for now; only consider Ruby objects.
+        if !left_type.is_subtype(types::RubyValue) || !right_type.is_subtype(types::RubyValue) {
+            return false;
+        }
+        !left_type.could_be(right_type)
+    }
+
     /// Use type information left by `infer_types` to fold away operations that can be evaluated at compile-time.
     ///
     /// It can fold fixnum math, truthiness tests, and branches with constant conditionals.
@@ -7355,6 +7367,9 @@ impl Function {
                     }
                     &Insn::IsBitEqual { left, right } if self.is_bit_equal(left, right) => {
                         self.new_insn(Insn::Const { val: Const::CBool(true) })
+                    }
+                    &Insn::IsBitEqual { left, right } if self.is_bit_not_equal(left, right) => {
+                        self.new_insn(Insn::Const { val: Const::CBool(false) })
                     }
                     &Insn::FixnumAdd { left, right, .. } => {
                         match (self.type_of(left).fixnum_value(), self.type_of(right).fixnum_value()) {
