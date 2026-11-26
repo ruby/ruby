@@ -2,8 +2,8 @@
 
 Onigawara is named after the traditional Japanese roof tiles that guard buildings against evil spirits.
 
-It is an experimental port of Onigmo's parser, compiler and matcher
-(`regparse.c`, `regcomp.c`, `regexec.c`) to safe Rust, living in `onigawara/`.
+Onigawara is an experimental regular expression engine for Ruby written in Rust. Its parser, compiler and matcher derive from Onigmo's `regparse.c`, `regcomp.c` and `regexec.c`. The source lives in `onigawara/`.
+
 The goal is that a defect in the engine ends in a Ruby exception or a crash
 instead of memory corruption. The encoding layer (`OnigEncodingType`,
 `enc/*.c`, `regenc.c`) stays in C and is called through its function table.
@@ -52,17 +52,19 @@ performance by a set of workloads:
 
 ## Status
 
-Measured on arm64 macOS:
+Measured on x64 mswin (clang-cl, YJIT) on 2026-11-26:
 
 * The programs and optimizer choices are identical to Onigmo's for the
-  2798 regexp literals of the test suite in six encodings.
-* `test/ruby`, the regexp, string and matchdata specs and the tests of the
-  default gems pass on Onigawara; the failures left are the RSS-based
-  leak checks, which fail on Onigmo the same way on this machine.
-* Fuzzing found no difference in about 70,000 patterns, each matched
-  against several subjects, in seven encodings.
-* The workloads above take 1.36 times as long as on Onigmo (geometric mean).
-  Compiling is 1.8 times slower, matching 1.1 to 2 times.
+  regexp literals of the test suite in six encodings.
+* `make check` passes, and so does `make test-all` on Onigawara
+  (41,288 tests).
+* Fuzzing 32 seeds of 5,000 patterns, each matched against several
+  subjects, in seven encodings found no difference in the results. One
+  pattern with an absent operator hit the fuzzer's time limit on Onigawara only, taking 13 seconds against Onigmo's 10.
+* On 2026-10-31, on a machine that was not idle, the workloads above took
+  0.83 times as long as on Onigmo (geometric mean of 14). Without the three
+  literal searches, which Onigawara does with word-sized compares,
+  they took about 1.08 times as long, and compiling about 1.2 times.
 
 ## Open problems
 
@@ -96,30 +98,27 @@ Problems found while porting. Each one needs a decision before Onigawara can bec
 5. **The encoding layer depends on the engine.** `enc/unicode.c`,
    `enc/euc_jp.c` and `enc/shift_jis.h` call `onig_is_in_code_range`, which
    is defined in `regcomp.c`.
-6. **Interrupts longjmp out of the matcher.** `CHECK_INTERRUPT_IN_MATCH_AT`
-   calls `rb_thread_check_ints()`, which may raise. A longjmp across Rust
-   frames is undefined behaviour, so Onigawara returns to C first and
-   C re-raises.
-7. **`tool/lib/envutil.rb` is a copy** of ruby/test-unit-ruby-core. The
+6. **`tool/lib/envutil.rb` is a copy** of ruby/test-unit-ruby-core. The
    `--regexp-engine` propagation has to go upstream as well.
-8. **The JIT panic hooks abort on any panic.** YJIT (`yjit/src/yjit.rs`)
+7. **The JIT panic hooks abort on any panic.** YJIT (`yjit/src/yjit.rs`)
    and ZJIT (`zjit/src/cruby.rs`) replace the process-wide panic hook with
    one that calls `rb_bug()`. The hook runs before unwinding starts, so with
    a JIT enabled a panic in this engine aborts the process even though the
    FFI boundary catches it. The crates linked into one ruby need a shared
    hook that knows which component panicked.
-9. **Warnings run Ruby code.** Onigmo calls `rb_warn` from inside the
-   parser, and `Warning.warn` may raise, which longjmps out of
-   `onig_compile`. Onigawara collects warnings during compilation and
-   C emits them after it returns.
-10. **Deep patterns overflow the machine stack.** Parsing, the tree passes
-    and the optimizer recurse once per nesting level, up to the parse depth
-    limit of 4096. Threads may run on 128KB machine stacks (M:N threads),
-    where Onigmo compiles up to 199 nested groups and then relies on Ruby
-    turning the overflow into SystemStackError by longjmp from its SIGSEGV
-    handler. That cannot cross Rust frames, so Onigawara compares its
-    frame address with a limit taken from the execution context and returns
-    before the stack runs out; C raises SystemStackError. Its frames are
-    larger than Onigmo's, so it stops at 104 nested groups in such a thread.
-    Matching Onigmo needs smaller frames or an explicit stack in the parser.
-    On the main thread both engines reach the parse depth limit.
+8. **Deep patterns overflow the machine stack.** Parsing, the tree passes
+   and the optimizer recurse once per nesting level, up to the parse depth
+   limit of 4096. Threads may run on 128KB machine stacks (M:N threads),
+   where Onigmo compiles up to 199 nested groups and then relies on Ruby
+   turning the overflow into SystemStackError by longjmp from its SIGSEGV
+   handler. That cannot cross Rust frames, so Onigawara compares its
+   frame address with a limit taken from the execution context and returns
+   before the stack runs out; C raises SystemStackError. Its frames are
+   larger than Onigmo's, so it stops at 104 nested groups in such a thread.
+   Matching Onigmo needs smaller frames or an explicit stack in the parser.
+   On the main thread both engines reach the parse depth limit.
+9. **Every change to Onigmo has to be ported.** While both engines are
+   built, a fix to `regparse.c`, `regcomp.c` or `regexec.c` needs the same
+   change in `onigawara/src`, or `test_compiled_form` and the fuzzer report a
+   difference. Moving from the master of 2026-11-19 to that of 2026-11-26
+   brought 24 commits to these files, and 11 of them needed a change in Onigawara.
