@@ -671,6 +671,10 @@ pub struct rb_iseq_variable {
     pub mandatory_only_iseq: *const rb_iseq_struct,
 }
 pub type rb_iseq_events_t = u16;
+pub const ISEQ_CREF_UNBOUND: rb_iseq_cref_binding = 0;
+pub const ISEQ_CREF_BOUND: rb_iseq_cref_binding = 1;
+pub const ISEQ_CREF_REBOUND: rb_iseq_cref_binding = 2;
+pub type rb_iseq_cref_binding = u32;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct rb_iseq_constant_body_rb_iseq_parameters {
@@ -2321,6 +2325,10 @@ unsafe extern "C" {
         buff_size: usize,
         obj: VALUE,
     ) -> *const ::std::os::raw::c_char;
+    pub fn rb_gc_handle_weak_references_alive_p(
+        objspace: *mut ::std::os::raw::c_void,
+        obj: VALUE,
+    ) -> bool;
     pub fn rb_gc_writebarrier_remember(obj: VALUE);
     pub fn rb_ec_stack_check(ec: *mut rb_execution_context_struct) -> ::std::os::raw::c_int;
     pub fn rb_id_table_lookup(
@@ -2491,6 +2499,10 @@ unsafe extern "C" {
         index: rb_len_t,
         out: *mut VALUE,
     ) -> bool;
+    pub fn rb_zjit_frame_cref(cfp: *const rb_control_frame_t) -> *const rb_cref_t;
+    pub fn rb_zjit_iseq_cref_rebound_p(iseq: *const rb_iseq_t) -> bool;
+    pub fn rb_zjit_cref_may_search_class_p(cref: *const rb_cref_t, klass: VALUE) -> bool;
+    pub fn rb_zjit_weak_references_new() -> VALUE;
     pub fn rb_nil_to_s(obj: VALUE) -> VALUE;
     pub fn rb_true_to_s(obj: VALUE) -> VALUE;
     pub fn rb_false_to_s(obj: VALUE) -> VALUE;

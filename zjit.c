@@ -26,6 +26,8 @@
 #include "internal/jit.h"
 #include "ractor_core.h"
 #include "shape.h"
+#include "eval_intern.h"
+#include "internal/object.h"
 
 #ifndef _WIN32
 #include <sys/mman.h>
@@ -406,6 +408,101 @@ rb_zjit_array_aref_with_adjusted_index(VALUE ary, rb_len_t index, VALUE *out)
     else {
         return false;
     }
+}
+
+rb_cref_t *rb_vm_get_cref(const VALUE *ep);
+
+// Return true if ZJIT records the lexical scope `cref`: no scope in it is pushed by eval, dynamic,
+// or a singleton class
+static bool
+zjit_cref_recordable_p(const rb_cref_t *cref)
+{
+    for (const rb_cref_t *c = cref; c; c = CREF_NEXT(c)) {
+        // rb_zjit_cref_may_search_class_p() can't use a cref pushed by eval, and constants aren't
+        // folded under a dynamic cref. The class of a singleton cref (instance_eval, `class << obj`)
+        // is the receiver's singleton class, so marking it would keep the receiver alive.
+        if (CREF_PUSHED_BY_EVAL(c) || CREF_DYNAMIC(c) || CREF_SINGLETON(c)) return false;
+    }
+    return true;
+}
+
+// Return the lexical scope (cref) of an ISEQ frame, or NULL if ZJIT doesn't record it
+const rb_cref_t *
+rb_zjit_frame_cref(const rb_control_frame_t *cfp)
+{
+    const rb_cref_t *cref = rb_vm_get_cref(cfp->ep);
+    return zjit_cref_recordable_p(cref) ? cref : NULL;
+}
+
+// Called when defineclass or a method definition binds an ISEQ to `cref`. If that happens twice,
+// e.g. `module M` runs again after remove_const(:M), the ISEQ has no single lexical scope anymore.
+void
+rb_zjit_iseq_cref_bound(const rb_iseq_t *iseq, const rb_cref_t *cref)
+{
+    if (!zjit_cref_recordable_p(cref)) return;
+
+    // A method ISEQ may not be loaded yet
+    struct rb_iseq_constant_body *body = ISEQ_BODY(rb_iseq_check(iseq));
+    switch (body->cref_binding) {
+      case ISEQ_CREF_UNBOUND:
+        body->cref_binding = ISEQ_CREF_BOUND;
+        break;
+      case ISEQ_CREF_BOUND:
+        body->cref_binding = ISEQ_CREF_REBOUND;
+        rb_zjit_iseq_cref_rebound();
+        break;
+      case ISEQ_CREF_REBOUND:
+        break;
+    }
+}
+
+// Return true if the cref of the ISEQ's frames comes from an ISEQ that was bound to a cref again.
+// A block gets its cref from the method or the class body that it's in.
+bool
+rb_zjit_iseq_cref_rebound_p(const rb_iseq_t *iseq)
+{
+    const rb_iseq_t *local_iseq = ISEQ_BODY(iseq)->local_iseq;
+    return ISEQ_BODY(local_iseq ? local_iseq : iseq)->cref_binding == ISEQ_CREF_REBOUND;
+}
+
+// Return true if a constant lookup in the lexical scope `cref` may search `klass`. It checks the
+// scopes and the ancestors that vm_get_ev_const() searches for a constant without a scope (`Foo`).
+bool
+rb_zjit_cref_may_search_class_p(const rb_cref_t *cref, VALUE klass)
+{
+    for (const rb_cref_t *c = cref; c; c = CREF_NEXT(c)) {
+        // vm_get_ev_const() skips scopes pushed by class_eval, so give up on them.
+        if (CREF_CLASS(c) == klass || CREF_PUSHED_BY_EVAL(c)) return true;
+    }
+    VALUE cref_class = CREF_CLASS(cref);
+    if (!RB_TYPE_P(cref_class, T_CLASS) && !RB_TYPE_P(cref_class, T_MODULE)) return true;
+    if (rb_class_search_ancestor(cref_class, klass)) return true;
+    // A module falls back to Object (rb_const_search())
+    return RB_TYPE_P(cref_class, T_MODULE) && rb_class_search_ancestor(rb_cObject, klass);
+}
+
+void rb_zjit_handle_weak_references(void *objspace); // in Rust
+
+static void
+zjit_weak_references_handle(void *ptr, void *objspace)
+{
+    rb_zjit_handle_weak_references(objspace);
+}
+
+static const rb_data_type_t zjit_weak_references_type = {
+    "ZJIT/weak_references",
+    {NULL, NULL, NULL, NULL, zjit_weak_references_handle},
+    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED
+};
+
+// Make the object that declares ZJIT's weak references to the GC. After marking, the GC calls
+// rb_zjit_handle_weak_references() for it, which drops the references to dead objects.
+VALUE
+rb_zjit_weak_references_new(void)
+{
+    VALUE obj = TypedData_Wrap_Struct(0, &zjit_weak_references_type, NULL);
+    rb_gc_declare_weak_references(obj);
+    return obj;
 }
 
 VALUE rb_nil_to_s(VALUE obj);

@@ -3,7 +3,7 @@
 use crate::codegen::{gen_entry_trampoline, gen_exit_trampoline, gen_function_stub_hit_trampoline, gen_materialize_exit_trampoline, gen_materialize_exit_trampoline_with_counter, trace_compile_size};
 use crate::cruby::{self, rb_bug_panic_hook, rb_vm_insn_count, src_loc, EcPtr, Qnil, Qtrue, rb_profile_frames, rb_profile_frame_full_label, rb_profile_frame_absolute_path, rb_profile_frame_path, VALUE, VM_INSTRUCTION_SIZE, with_vm_lock, rust_str_to_id, rb_funcallv, rb_const_get, rb_cRubyVM};
 use crate::cruby_methods;
-use cruby::{ID, rb_callable_method_entry, get_def_method_serial, rb_gc_register_mark_object, ruby_str_to_rust_string_result};
+use cruby::{ID, rb_callable_method_entry, get_def_method_serial, rb_gc_register_mark_object, rb_zjit_weak_references_new, ruby_str_to_rust_string_result};
 use std::sync::atomic::Ordering;
 use crate::invariants::Invariants;
 use crate::asm::CodeBlock;
@@ -86,6 +86,10 @@ pub struct ZJITState {
 
     /// Assumptions that require invalidation
     invariants: Invariants,
+
+    /// Object that declares the weak references in `invariants` to the GC, which calls
+    /// [`crate::gc::rb_zjit_handle_weak_references`] for it after marking
+    weak_references: VALUE,
 
     /// Assert successful compilation if set to true
     assert_compiles: bool,
@@ -189,6 +193,9 @@ impl ZJITState {
             None
         };
 
+        let weak_references = unsafe { rb_zjit_weak_references_new() };
+        unsafe { rb_gc_register_mark_object(weak_references) };
+
         // Initialize the codegen globals instance
         let zjit_state = ZJITState {
             code_block: cb,
@@ -196,6 +203,7 @@ impl ZJITState {
             exit_counters: [0; VM_INSTRUCTION_SIZE as usize],
             send_fallback_counters: [0; VM_INSTRUCTION_SIZE as usize],
             invariants: Invariants::default(),
+            weak_references,
             assert_compiles: false,
             method_annotations,
             exit_trampoline,
@@ -259,6 +267,11 @@ impl ZJITState {
     /// Get a mutable reference to the invariants
     pub fn get_invariants() -> &'static mut Invariants {
         &mut ZJITState::get_instance().invariants
+    }
+
+    /// Get the object that declares ZJIT's weak references to the GC
+    pub fn get_weak_references() -> VALUE {
+        ZJITState::get_instance().weak_references
     }
 
     pub fn get_jit_frames() -> &'static mut Vec<*mut JITFrame> {
