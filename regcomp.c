@@ -3993,6 +3993,29 @@ setup_comb_exp_check(Node* node, int state, ScanEnv* env)
 }
 #endif
 
+static int
+is_empty_sequence(Node* node)
+{
+  switch (NTYPE(node)) {
+  case NT_STR:
+    return NSTRING_LEN(node) == 0;
+  case NT_ENCLOSE:
+    return NENCLOSE(node)->type == ENCLOSE_MEMORY &&
+           is_empty_sequence(NENCLOSE(node)->target);
+  case NT_LIST:
+    do {
+      if (!is_empty_sequence(NCAR(node))) return 0;
+    } while ((node = NCDR(node)) != 0);
+    return 1;
+  case NT_QTFR:
+    return NQTFR(node)->upper == 0 ||
+           (NQTFR(node)->lower == NQTFR(node)->upper &&
+            is_empty_sequence(NQTFR(node)->target));
+  default:
+    return 0;
+  }
+}
+
 /* setup_tree does the following work.
  1. check empty loop. (set qn->target_empty_info)
  2. expand ignore-case in char class.
@@ -4071,34 +4094,28 @@ restart:
   case NT_QTFR:
     {
       OnigDistance d;
+      int target_can_be_empty = 0;
       QtfrNode* qn = NQTFR(node);
       Node* target = qn->target;
+      int infinite = IS_REPEAT_INFINITE(qn->upper);
 
       if ((state & IN_REPEAT) != 0) {
         qn->state |= NST_IN_REPEAT;
       }
 
-      if (IS_REPEAT_INFINITE(qn->upper) || qn->upper >= 1) {
+      if (infinite || qn->upper >= 1) {
         r = get_min_match_length(target, &d, env);
         if (r) break;
-        if (d == 0) {
+        target_can_be_empty = (d == 0);
+
+        /* abort unbounded repeats that don't make progress */
+        if (infinite && target_can_be_empty) {
           qn->target_empty_info = NQ_TARGET_IS_EMPTY;
 #ifdef USE_MONOMANIAC_CHECK_CAPTURES_IN_ENDLESS_REPEAT
           r = quantifiers_memory_node_info(target);
           if (r < 0) break;
           if (r > 0) {
             qn->target_empty_info = r;
-          }
-#endif
-#if 0
-          r = get_max_match_length(target, &d, env);
-          if (r == 0 && d == 0) {
-            /*  ()* ==> ()?, ()+ ==> ()  */
-            qn->upper = 1;
-            if (qn->lower > 1) qn->lower = 1;
-            if (NTYPE(target) == NT_STR) {
-              qn->upper = qn->lower = 0;  /* /(?:)+/ ==> // */
-            }
           }
 #endif
         }
@@ -4109,6 +4126,14 @@ restart:
         state |= IN_VAR_REPEAT;
       r = setup_tree(target, reg, state, env);
       if (r) break;
+
+      /* drop redundant repeats, e.g. (){100} */
+      if (reg->num_call == 0 && qn->upper > 1 &&
+          target_can_be_empty && is_empty_sequence(qn->target)) {
+        if (qn->lower > 0) qn->lower = 1;
+        qn->upper = 1;
+        if (qn->lower == 1) qn->greedy = 1;
+      }
 
       /* expand string */
 #define EXPAND_STRING_MAX_LENGTH  100
@@ -4158,7 +4183,7 @@ restart:
       }
 
 #ifdef USE_OP_PUSH_OR_JUMP_EXACT
-      if (qn->greedy && (qn->target_empty_info != 0)) {
+      if (qn->greedy && target_can_be_empty) {
         if (NTYPE(target) == NT_QTFR) {
           QtfrNode* tqn = NQTFR(target);
           if (IS_NOT_NULL(tqn->head_exact)) {
