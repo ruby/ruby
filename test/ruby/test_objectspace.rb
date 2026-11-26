@@ -138,6 +138,21 @@ class TestObjectSpace < Test::Unit::TestCase
     end;
   end
 
+  def test_finalizers_after_exception_in_finalizer
+    assert_in_out_err([], "#{<<~"begin;"}\n#{<<~'end;'}", %w(c1 c2 c3), /finalizing c1.*finalizing c2/m)
+    begin;
+      c1 = proc { puts "c1"; raise "finalizing c1" }
+      c2 = proc { puts "c2"; raise "finalizing c2" }
+      c3 = proc { puts "c3" }
+      tap do
+        obj = Object.new
+        ObjectSpace.define_finalizer(obj, c1)
+        ObjectSpace.define_finalizer(obj, c2)
+        ObjectSpace.define_finalizer(obj, c3)
+      end
+    end;
+  end
+
   def test_finalizer_thread_raise
     EnvUtil.without_gc do
       fzer = proc do |id|
