@@ -310,6 +310,7 @@ rb_gc_run_obj_finalizer(VALUE objid, rb_len_t count, VALUE (*callback)(rb_len_t 
         rb_control_frame_t *cfp;
         VALUE *sp;
         rb_len_t finished;
+        rb_len_t count;
     } saved;
 
     rb_execution_context_t * volatile ec = GET_EC();
@@ -322,6 +323,7 @@ rb_gc_run_obj_finalizer(VALUE objid, rb_len_t count, VALUE (*callback)(rb_len_t 
     saved.cfp = ec->cfp;
     saved.sp = ec->cfp->sp;
     saved.finished = 0;
+    saved.count = count;
     saved.final = Qundef;
 
     ASSERT_vm_unlocking();
@@ -339,7 +341,7 @@ rb_gc_run_obj_finalizer(VALUE objid, rb_len_t count, VALUE (*callback)(rb_len_t 
         }
     }
 
-    for (rb_len_t i = saved.finished; RESTORE_FINALIZER(), i < count; saved.finished = ++i) {
+    for (rb_len_t i = saved.finished; RESTORE_FINALIZER(), i < saved.count; saved.finished = ++i) {
         saved.final = callback(i, data);
         rb_check_funcall(saved.final, idCall, 1, &objid);
     }
