@@ -5358,6 +5358,7 @@ vm_search_super_method(const rb_control_frame_t *reg_cfp, struct rb_call_data *c
     if (!klass) {
         /* bound instance method of module */
         cc = vm_cc_new(Qundef, NULL, vm_call_method_missing, cc_type_super);
+        vm_cc_method_missing_reason_set(cc, ci_missing_reason(cd->ci));
         RB_OBJ_WRITE(iseq, &cd->cc, cc);
     }
     else {
