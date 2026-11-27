@@ -835,6 +835,13 @@ module Test
         result = []
         if @options[:parallel]
           _run_parallel suites, type, result
+        elsif EnvUtil.split_tests_across_ractors?
+          GC.start
+          begin
+            result.concat _run_suites_split_across_ractors(suites, type)
+          rescue Interrupt => e
+            @interrupt = e
+          end
         else
           GC.start
           suites.each {|suite|
@@ -1384,6 +1391,11 @@ module Test
       end
 
       def _run_suite(suite, type)
+        _apply_excludes(suite)
+        super
+      end
+
+      def _apply_excludes(suite)
         if ex = ExcludedMethods.load(@options[:excludes], suite.name)
           ex.exclude_from(suite)
         end
@@ -1697,15 +1709,7 @@ module Test
         header = "#{type}_suite_header"
         puts send(header, suite) if respond_to? header
 
-        filter = options[:filter]
-
-        all_test_methods = suite.send "#{type}_methods"
-        if filter
-          all_test_methods.select! {|method|
-            filter === "#{suite}##{method}"
-          }
-        end
-        all_test_methods = @order.sort_by_name(all_test_methods)
+        all_test_methods = _suite_test_methods(suite, type)
 
         leakchecker = LeakChecker.new
         if ENV["LEAK_CHECKER_TRACE_OBJECT_ALLOCATION"]
@@ -1714,11 +1718,7 @@ module Test
         end
 
         run_tests_inside_ractors_num = EnvUtil::RUBY_TESTS_WITH_RACTORS
-        if run_tests_inside_ractors_num > 1
-          def GC.stress=(val)
-            raise "Cannot call GC.stress=(val) concurrently (it might not be set back properly after teardown)"
-          end
-        end
+        _forbid_concurrent_gc_stress if run_tests_inside_ractors_num > 1
         tests_run = 0
         assertions = all_test_methods.map { |method|
           inst = suite.new method.to_s
@@ -1822,6 +1822,101 @@ module Test
       def __init_runner(runner)
       end
 
+      def _apply_excludes(suite)
+      end
+
+      def _suite_test_methods(suite, type)
+        filter = options[:filter]
+        methods = suite.send "#{type}_methods"
+        if filter
+          methods.select! {|method|
+            filter === "#{suite}##{method}"
+          }
+        end
+        @order.sort_by_name(methods)
+      end
+
+      def _forbid_concurrent_gc_stress
+        def GC.stress=(val)
+          raise "Cannot call GC.stress=(val) concurrently (it might not be set back properly after teardown)"
+        end
+      end
+
+      # Each worker ractor runs one test method at a time, taking the next one
+      # from the main ractor when done, so different tests run in parallel.
+      def _run_suites_split_across_ractors(suites, type)
+        jobs = suites.flat_map {|suite|
+          _apply_excludes(suite)
+          _suite_test_methods(suite, type).map {|method| [suite, method.to_s]}
+        }
+        return [] if jobs.empty?
+
+        _forbid_concurrent_gc_stress if EnvUtil.multiple_ractors?
+        port = Ractor::Port.new
+        ractor_runner = _runner_for_ractor
+        workers = []
+        running = {}
+        dispatch = proc do |id|
+          if (job = jobs.shift)
+            running[id] = job
+            workers[id].send(job)
+          else
+            workers[id].send(nil)
+          end
+        end
+        start_worker = proc do |id|
+          workers[id] = _new_test_worker_ractor(id, port, ractor_runner)
+          dispatch.(id)
+        end
+        [EnvUtil::RUBY_TESTS_WITH_RACTORS, jobs.size].min.times(&start_worker)
+
+        counts = Hash.new {|h, suite| h[suite] = [0, 0]}
+        until running.empty?
+          id, status, *data = port.receive
+          suite, method = running.delete(id)
+          if status == :done
+            result, assertions, report, failures, errors, skips = data
+            self.report.concat(report)
+            self.failures += failures
+            self.errors += errors
+            self.skips += skips
+            self.assertion_count += assertions
+          else
+            self.report << "Error:\n#{suite}##{method}:\nworker ractor died: #{data.first}"
+            self.errors += 1
+            result = "E"
+            assertions = 0
+            start_worker.(id)
+          end
+          print "#{suite}##{method} = " if @verbose
+          print result
+          puts if @verbose
+          $stdout.flush
+          counts[suite][0] += 1
+          counts[suite][1] += assertions
+          dispatch.(id) if status == :done
+        end
+        workers.each(&:join)
+        counts.values
+      end
+
+      def _new_test_worker_ractor(id, port, runner)
+        Ractor.new(id, port, runner) do |id, port, runner|
+          while (job = Ractor.receive)
+            suite, method = job
+            runner.report = []
+            runner.failures = runner.errors = runner.skips = 0
+            inst = suite.new(method)
+            inst._assertions = 0
+            result = inst.run(runner)
+            port << [id, :done, result, inst._assertions, runner.report,
+                     runner.failures, runner.errors, runner.skips]
+          end
+        rescue Exception => e
+          port << [id, :died, "#{e.class}: #{e.message}"]
+        end
+      end
+
       # IOs can't be copied into a Ractor: @output wraps one and @failed_output is one.
       RUNNER_UNCOPYABLE_IVARS = %i[@output @failed_output].freeze
 
@@ -1917,8 +2012,13 @@ module Test
         puts "Run options: #{help}"
         ractors_num = EnvUtil::RUBY_TESTS_WITH_RACTORS
         if ractors_num > 0
-          puts "\nNOTE: Running tests inside ractors (each test method inside #{ractors_num} " \
-            "ractor#{ractors_num > 1 ? 's' : ''})"
+          if EnvUtil.split_tests_across_ractors?
+            puts "\nNOTE: Running tests inside ractors (test methods split among #{ractors_num} " \
+              "ractor#{ractors_num > 1 ? 's' : ''})"
+          else
+            puts "\nNOTE: Running tests inside ractors (each test method inside #{ractors_num} " \
+              "ractor#{ractors_num > 1 ? 's' : ''})"
+          end
         end
 
         self.class.plugins.each do |plugin|

@@ -44,6 +44,9 @@ module EnvUtil
 
   RUBYLIB = ENV["RUBYLIB"].to_s.freeze
   RUBY_TESTS_WITH_RACTORS = ENV["RUBY_TESTS_WITH_RACTORS"].to_i
+  # "split": distribute test methods among RUBY_TESTS_WITH_RACTORS ractors
+  # instead of running each test method in all of them.
+  RUBY_TESTS_RACTOR_SPLIT = ENV["RUBY_TESTS_RACTOR_MODE"] == "split"
 
   # Ruby::Box prints this at startup of every child process when RUBY_BOX=1
   # is inherited from the environment.
@@ -60,13 +63,16 @@ module EnvUtil
     attr_reader :original_internal_encoding, :original_external_encoding,
                 :original_verbose, :original_warning
 
-    # multiple ractors for each testcase
+    # tests run concurrently in multiple ractors
     def multiple_ractors?
       RUBY_TESTS_WITH_RACTORS > 1
     end
-    # at least 1 ractor for each testcase
+    # tests run in non-main ractors
     def tests_with_ractors?
       RUBY_TESTS_WITH_RACTORS > 0
+    end
+    def split_tests_across_ractors?
+      RUBY_TESTS_RACTOR_SPLIT && tests_with_ractors?
     end
 
     def capture_global_values
