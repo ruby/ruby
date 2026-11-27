@@ -657,10 +657,21 @@ class Resolv
     RequestID = {} # :nodoc:
     RequestIDMutex = Thread::Mutex.new # :nodoc:
 
+    # Ractors other than the main one can't use RequestID and RequestIDMutex,
+    # and keep their own.
+    def self.request_id_table # :nodoc:
+      if defined?(Ractor.store_if_absent) && !Ractor.main?
+        Ractor.store_if_absent(:resolv_dns_request_id) { [{}, Thread::Mutex.new] }
+      else
+        [RequestID, RequestIDMutex]
+      end
+    end
+
     def self.allocate_request_id(host, port) # :nodoc:
       id = nil
-      RequestIDMutex.synchronize {
-        h = (RequestID[[host, port]] ||= {})
+      request_ids, mutex = request_id_table
+      mutex.synchronize {
+        h = (request_ids[[host, port]] ||= {})
         begin
           id = random(0x0000..0xffff)
         end while h[id]
@@ -670,12 +681,13 @@ class Resolv
     end
 
     def self.free_request_id(host, port, id) # :nodoc:
-      RequestIDMutex.synchronize {
+      request_ids, mutex = request_id_table
+      mutex.synchronize {
         key = [host, port]
-        if h = RequestID[key]
+        if h = request_ids[key]
           h.delete id
           if h.empty?
-            RequestID.delete key
+            request_ids.delete key
           end
         end
       }
@@ -1530,7 +1542,18 @@ class Resolv
     class Message # :nodoc:
       @@identifier = -1
 
-      def initialize(id = (@@identifier += 1) & 0xffff)
+      # Ractors other than the main one can't set @@identifier, and count on
+      # their own.
+      def self.next_identifier # :nodoc:
+        if defined?(Ractor.store_if_absent) && !Ractor.main?
+          counter = Ractor.store_if_absent(:resolv_dns_message_identifier) { [-1] }
+          counter[0] += 1
+        else
+          @@identifier += 1
+        end
+      end
+
+      def initialize(id = Message.next_identifier & 0xffff)
         @id = id
         @qr = 0
         @opcode = 0
