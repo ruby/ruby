@@ -1856,9 +1856,15 @@ module Test
         ractor_runner = _runner_for_ractor
         workers = []
         running = {}
+        job_log = _open_ractor_job_log
         dispatch = proc do |id|
           if (job = jobs.shift)
             running[id] = job
+            if job_log
+              suite, method = job
+              file, line = suite.instance_method(method).source_location
+              job_log.puts "#{Process.pid} start #{id} #{suite}##{method} #{file}:#{line}"
+            end
             workers[id].send(job)
           else
             workers[id].send(nil)
@@ -1874,6 +1880,7 @@ module Test
         until running.empty?
           id, status, *data = port.receive
           suite, method = running.delete(id)
+          job_log&.puts "#{Process.pid} #{status} #{id} #{suite}##{method}"
           if status == :done
             result, assertions, report, failures, errors, skips = data
             self.report.concat(report)
@@ -1898,6 +1905,17 @@ module Test
         end
         workers.each(&:join)
         counts.values
+      ensure
+        job_log&.close
+      end
+
+      # Each line is written before the test starts, so that the tests
+      # running at a crash are the ones with no "done" line.
+      def _open_ractor_job_log
+        return unless (path = ENV["RUBY_TESTS_RACTOR_LOG"])
+        log = File.open(path, "a")
+        log.sync = true
+        log
       end
 
       def _new_test_worker_ractor(id, port, runner)
