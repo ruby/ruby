@@ -92,6 +92,37 @@ const_path_node_offset(rb_const_path_t const_path)
     return (rb_const_path_node_offset_t)(const_path >> CONST_PATH_SHIFT);
 }
 
+static inline size_t
+const_path_size(rb_const_path_t const_path)
+{
+    if (const_path_immediate_p(const_path)) {
+        if ((const_path >> CONST_PATH_SHIFT >> PACKED_ID_BITS) & PACKED_ID_BITS_MASK) {
+            return 2;
+        }
+        if ((const_path >> CONST_PATH_SHIFT) & PACKED_ID_BITS_MASK) {
+            return 1;
+        }
+        return 0;
+    }
+    else {
+        size_t size = 1;
+        VALUE v_tree = RUBY_ATOMIC_VALUE_LOAD(rb_const_path_tree);
+        struct rb_const_path_tree *tree = RTYPEDDATA_GET_DATA(v_tree);
+        rb_const_path_node_offset_t node_offset = const_path_node_offset(const_path);
+        RUBY_ASSERT(node_offset < tree->size);
+
+        struct rb_const_path_node *n = tree->nodes + node_offset;
+        while (n->parent_offset) {
+            n = tree->nodes + n->parent_offset;
+            size++;
+        }
+
+        RB_GC_GUARD(v_tree);
+
+        return size;
+    }
+}
+
 static inline ID
 const_path_aref(const rb_const_path_t const_path, size_t index)
 {
@@ -143,6 +174,7 @@ const_path_aref(const rb_const_path_t const_path, size_t index)
 
 VALUE rb_const_path_to_array(const rb_const_path_t const_path);
 rb_const_path_t rb_const_path_from_array(VALUE arr);
+rb_const_path_t rb_const_path_from_ids(bool absolute, const ID *ids, size_t size);
 void rb_free_const_path_tree(void);
 bool rb_obj_is_const_path_tree(VALUE obj);
 
