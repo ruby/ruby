@@ -998,6 +998,16 @@ pub fn cstr_to_rust_string(c_char_ptr: *const c_char) -> Option<String> {
     }
 }
 
+pub fn const_path_ids(const_path: rb_const_path_t) -> impl Iterator<Item = ID> {
+    (0..)
+        .map(move |idx| unsafe { rb_jit_const_path_aref(const_path, idx) })
+        .take_while(|id| id.0 != 0)
+}
+
+pub fn const_path_absolute_p(const_path: rb_const_path_t) -> bool {
+    unsafe { rb_jit_const_path_absolute_p(const_path) }
+}
+
 pub fn iseq_name(iseq: IseqPtr) -> String {
     if iseq.is_null() {
         return "<NULL>".to_string();
@@ -1665,9 +1675,8 @@ pub fn class_has_leaf_allocator(class: VALUE) -> bool {
     if class == unsafe { rb_cString } { return true; }
     // rb_reg_s_alloc
     if class == unsafe { rb_cRegexp } { return true; }
-    // struct_alloc, used by every Struct subclass, is leaf: it reads the hidden __members__ ivar
-    // and allocates, without calling into Ruby. It does modify the class's __members__ ivar once
-    // to cache the members, but without a Ractor check.
+    // struct_alloc, used by every Struct subclass, is leaf: it reads the members kept in the
+    // inline field of the class and allocates, without calling into Ruby or writing anything.
     if unsafe { rb_zjit_class_has_struct_allocator(class) } { return true; }
     // rb_class_allocate_instance
     unsafe { rb_zjit_class_has_default_allocator(class) }

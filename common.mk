@@ -111,6 +111,7 @@ LIBPRISM_OBJS = \
 		prism/json.$(OBJEXT) \
 		prism/line_offset_list.$(OBJEXT) \
 		prism/list.$(OBJEXT) \
+		prism/memequal.$(OBJEXT) \
 		prism/memchr.$(OBJEXT) \
 		prism/node.$(OBJEXT) \
 		prism/options.$(OBJEXT) \
@@ -149,6 +150,7 @@ COMMONOBJS    = \
 		compile.$(OBJEXT) \
 		complex.$(OBJEXT) \
 		concurrent_set.$(OBJEXT) \
+		const_path.$(OBJEXT) \
 		cont.$(OBJEXT) \
 		debug.$(OBJEXT) \
 		debug_counter.$(OBJEXT) \

@@ -55,6 +55,15 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_char_property_name_with_large_code
+    # GB18030 has codes of 0x80000000 and above, negative as int
+    c = "\x81\x30\x90\x32".force_encoding("GB18030")
+    ["\\p{#{c}lnum}", "\\p{A#{c}num}", "[[:#{c}lnum:]]"].each do |pattern|
+      assert_raise(RegexpError) { Regexp.new(pattern) }
+    end
+    assert_match(Regexp.new("\\p{ALNUM}".encode("GB18030")), "a".encode("GB18030"))
+  end
+
   def test_assert_normal_exit
     # moved from knownbug.  It caused core.
     Regexp.union("a", "a")
@@ -269,6 +278,17 @@ class TestRegexp < Test::Unit::TestCase
   def test_word_boundary
     assert_match(/\u3042\b /, "\u3042 ")
     assert_not_match(/\u3042\ba/, "\u3042a")
+  end
+
+  def test_word_boundary_after_empty_backref
+    # An empty back reference used to leave the previous character pointing
+    # at the current position, so \b and \B looked at the wrong character.
+    assert_match(/(y?)a\1\b/, "a-")
+    assert_not_match(/(y?)a\1\B/, "a-")
+    assert_match(/(y?)a\1\b/i, "a-")
+    assert_match(/(?<n>y?)(?<n>z?)a\k<n>\b/, "a-")
+    assert_not_match(/(y?)a\1\b/, "ab")
+    assert_match(/(y?)a\1\B/, "ab")
   end
 
   def test_named_capture
@@ -605,6 +625,33 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal([2, 3], m.offset(3))
   end
 
+  # Character offsets of a shareable MatchData are computed lazily on first use.
+  # Ractors racing on that first use read the cache before it was filled in and
+  # got 0 instead of the offsets.
+  def test_match_char_offset_shared_across_ractors
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
+    begin;
+      Warning[:experimental] = false
+      re = /(x)(y)(z)(\u3044+)(q)?(nomatch)?/
+      mk = ->(i) { re.match("\u3042" * (i % 7 + 1) + "xyz" + "\u3044" * 3 + "q") }
+      def read(m) = [m.offset(1), m.offset(4), m.begin(5), m.end(0), m.match_length(4)]
+      want = Ractor.make_shareable(Array.new(200) { |i| read(mk.(i)) })
+
+      10.times do
+        mds = Ractor.make_shareable(Array.new(200) { |i| mk.(i) })
+        rs = Array.new(4) do
+          Ractor.new(mds, want) do |mds, want|
+            Ractor.receive
+            mds.each_index.reject { |i| read(mds[i]) == want[i] }
+          end
+        end
+        rs.each { |r| r.send(nil) }
+        rs.each { |r| assert_equal([], r.value) }
+        assert_equal(want[3], read(mds[3].dup))
+      end
+    end;
+  end
+
   def test_match_byteoffset_begin_end
     m = /(?<x>b..)/.match("foobarbaz")
     assert_equal([3, 6], m.byteoffset("x"))
@@ -634,6 +681,18 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal([6, 9], m.byteoffset(3))
     assert_equal(6, m.bytebegin(3))
     assert_equal(9, m.byteend(3))
+  end
+
+  def test_match_offset_reuse
+    input = "abcdefgh"
+    big = /(.)(.)(.)(.)(.)(.)(.)(.)/
+    small = /(.)/
+    big =~ input
+    input.split(small, 2) { |s| Regexp.last_match.offset(1) if s.length == 1 }
+    m = big.match(input)
+
+    expected = [[0, 8], [0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8]]
+    assert_equal(expected, (0..8).map { |i| m.offset(i) })
   end
 
   def test_match_to_s
@@ -841,7 +900,7 @@ class TestRegexp < Test::Unit::TestCase
           src, inner = inner, nil
           begin
             re.send(:initialize, src) if src
-          rescue RegexpError => error
+          rescue TypeError => error
           end
           re.freeze if freeze
         end
@@ -850,22 +909,17 @@ class TestRegexp < Test::Unit::TestCase
       re = Regexp.allocate
       inner = "(?<n>a)(b)(c)[b-a]?x{2,3}" * 20
       re.send(:initialize, "(?<m>x)[]a](y)")
-      assert_kind_of(RegexpError, error)
+      assert_kind_of(TypeError, error)
       assert_equal("(?<m>x)[]a](y)", re.source)
       assert_equal(["x"], re.match("xay").captures)
       assert_equal(["m"], re.names)
 
       re = Regexp.allocate
-      inner = "(?<n>a)(b)"
-      assert_raise(FrozenError) { re.send(:initialize, "(?<m>x)[]a](y)") }
-      assert_equal("(?<n>a)(b)", re.source)
-      assert_equal(["a"], re.match("ab").captures)
-      assert_equal(["n"], re.names)
-
-      re = Regexp.allocate
       freeze = true
-      assert_raise(FrozenError) { re.send(:initialize, "(?<m>x)[]a](y)") }
-      assert_raise(TypeError) { re.source }
+      re.send(:initialize, "(?<m>x)[]a](y)")
+      assert_predicate(re, :frozen?)
+      assert_equal("(?<m>x)[]a](y)", re.source)
+      assert_equal(["m"], re.names)
     end;
   end
 
@@ -1038,6 +1092,71 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal(false, /R.../.match?("Ruby", 1))
     assert_equal(false, /P.../.match?("Ruby"))
     assert_equal('backref', $&)
+  end
+
+  # Runs re.match?(s) in the current thread and the block in another thread
+  # while the match is running. Since a thread switch happens only at the
+  # timer interrupt, retries with a longer s if the match is too fast.
+  def match_with_thread_in_match(re = /(\w)\1*\d/) # O(n^2) on the "a" run
+    main = Thread.current
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    n = 3000
+    while true
+      s = "a" * n + "-" * 10_000
+      done = false
+      busy = Thread::Queue.new
+      th = Thread.new do
+        Thread.pass until (in_match = main.backtrace.any? { it.include?("match?") }) || done
+        busy << in_match
+        yield s, main if in_match
+      end
+      th.report_on_exception = false
+      begin
+        result = re.match?(s)
+      rescue Interrupt => e
+        result = e
+      ensure
+        done = true
+      end
+      return s, result, th if busy.pop
+      th.join
+      if Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 > 10
+        omit "no thread switch in the match"
+      end
+      n *= 2
+    end
+  end
+
+  def test_match_locks_string
+    s, result, th = match_with_thread_in_match { |str| str.replace("x") }
+    assert_equal(false, result)
+    assert_raise_with_message(RuntimeError, /temporarily locked/) { th.join }
+    assert_operator(s.size, :>, 1)
+  end
+
+  def test_match_unlocks_string_on_exception
+    s, result, th = match_with_thread_in_match { |_, main| main.raise(Interrupt) }
+    th.join
+    assert_kind_of(Interrupt, result)
+    assert_nothing_raised { s << "x" }
+  end
+
+  def test_match_concurrently_on_same_string
+    re = /(\w)\1*\d/
+    # the main thread takes the lock, the other matches without it
+    s, _, th = match_with_thread_in_match(re) { |str| re.match?(str) }
+    in_match = -> { th.backtrace&.any? { it.include?("match?") } }
+    Thread.pass until in_match.() || !th.alive?
+    omit "the other match finished first" unless th.alive?
+    begin
+      s.replace("x") # nobody holds the lock now
+    rescue RuntimeError => e
+      raise unless e.message.include?("temporarily locked")
+      omit "the other match started after the lock was released"
+    end
+    # the replace happened in the other match only if it is still running
+    omit "the other match finished first" unless in_match.()
+    assert_raise_with_message(RuntimeError, /string modified/) { th.join }
   end
 
   def test_eqq
@@ -1513,12 +1632,29 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_keep_in_lookbehind
+    assert_equal([1, 3], /ab(?<=a\Kb)c/.match("abc").byteoffset(0))
+    assert_equal([2, 2], /(?<=a\Kb)/.match("abc").byteoffset(0))
+    assert_equal([2, 2], /(?<=a\Kb)/.match("abc", 2).byteoffset(0))
+    assert_equal([1, 2], /(?<=\Ka)a/.match("aaaa").byteoffset(0))
+    assert_equal([2, 3], /(?<=\Ka)a/.match("aaaa", 2).byteoffset(0))
+  end
+
   def test_char_type
     check(/\u3042\d/, ["\u30421", "\u30422"])
 
     # CClassTable cache test
     assert_match(/\u3042\d/, "\u30421")
     assert_match(/\u3042\d/, "\u30422")
+  end
+
+  def test_non_ascii_property_name_in_jis_encodings
+    %w[Shift_JIS Windows-31J EUC-JP].each do |enc|
+      ["\\p{\xC4ha}", "\\p{ab\xC4}", "\\P{\xC4ha}"].each do |src|
+        assert_raise(RegexpError) { Regexp.new(src.b.force_encoding(enc)) }
+      end
+      assert_match(Regexp.new("\\p{Hiragana}".encode(enc)), "\u3042".encode(enc))
+    end
   end
 
   def test_char_class
@@ -1750,6 +1886,16 @@ class TestRegexp < Test::Unit::TestCase
       re = Regexp.new("(?i:xw)\u6203AB".encode(enc))
       assert_match(re, "xW\u6203AB".encode(enc))
       assert_no_match(re, "x\u1E98\u6203AB".encode(enc))
+    end;
+  end
+
+  def test_ignorecase_literal_search_at_end_of_string
+    assert_separately([], "#{<<-"begin;"}\n#{<<-'end;'}", timeout: 30)
+    begin;
+      s = "x" * 100 + "\u212a\u00e9"
+      s.chop!
+      assert_no_match(/k\0A/i, s)
+      assert_nil(s.rindex(/k\0A/i))
     end;
   end
 
@@ -2187,6 +2333,23 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_quantifier_with_zero_upper
+    check(/a{0}(?:a$|b)/, [["b", "ab"]])
+    check(/a{0,0}?(?:a$|b)/, [["b", "ab"]])
+    check(/a{,0}?(?:a$|b)/, [["b", "ab"]])
+    check(/(?:xa){0,0}?(?:xa$|b)/, [["b", "xab"]])
+    check(/\Aa{0,0}?(?:a$|b)/, [], %w(ab))
+    assert_equal(["b", nil], /(a){0,0}?(?:a$|b)/.match("ab").to_a)
+
+    # [Bug #22606]
+    assert_nil(/\Ax{0,0}?x\z/.match("xx"))
+    assert_nil(/\A(\w){0,0}?\w\z/.match("ab"))
+    assert_nil(/\A(?:ab){0,0}?ab\z/.match("abab"))
+    assert_equal([""], /(?:x{0,0}?a+?)?/.match("").to_a)
+    assert_equal(["", nil], /(a)\1{0,0}?|$/.match("").to_a)
+    assert_equal([""], /(?:ab{0,0}?)*/.match("x").to_a)
+  end
+
   def test_once
     pr1 = proc{|i| /#{i}/o}
     assert_equal(/0/, pr1.call(0))
@@ -2297,6 +2460,27 @@ class TestRegexp < Test::Unit::TestCase
     end;
   end
 
+  def test_match_cache_with_range_repeat
+    pre = ->(n) {"a" * n + "!"}
+    [
+      /(?:a|a){4,}[bc]?\z/,
+      /(?:a+){4,}[bc]?\z/,
+      /(?:a|a){2,100}[bc]?\z/,
+      /(?:a|a){4,}?[bc]?\z/,
+    ].each do |re|
+      assert_linear_performance([10, 29], pre: pre) do |s|
+        assert_no_match(re, s)
+      end
+    end
+  end
+
+  def test_match_cache_with_range_repeat_in_lookaround
+    re = /(?!(?:[^#]+?){3,}\0c?.)/n
+    assert_equal(0, "ab\0c!" =~ re)
+    assert_equal(6, "\0" * 10 =~ re)
+    assert_equal(36, "\0" * 40 =~ re)
+  end
+
   def test_absent
     assert_equal(0, /(?~(a|c)c)/ =~ "abb")
     assert_equal("abb", $&)
@@ -2315,6 +2499,20 @@ class TestRegexp < Test::Unit::TestCase
     assert_no_match(/(k\0)\1/i, "k\0\u212a")
     assert_match(/(k)\1/i, "k\u212a")
     assert_match(/(k\0)\1/i, "k\0\u212a\0")
+  end
+
+  def test_match_cache_large_table
+    # The match cache table has a bit for each point (about 200,000 here) at
+    # each position; past 64 MB it is sparse.  It had no bound: a large pattern
+    # and a long subject could ask for terabytes.
+    re = /(?:a|a){0,100000}(?:a|a)*[bc]?\z/
+    assert_send([Regexp, :linear_time?, re])
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
+    begin;
+      Regexp.timeout = 30
+      re = /(?:a|a){0,100000}(?:a|a)*[bc]?\z/
+      assert_equal(3001, re =~ "a" * 3000 + "!")
+    end;
   end
 
   def test_backref_overrun
@@ -2439,6 +2637,67 @@ class TestRegexp < Test::Unit::TestCase
       10.times(&code)
     begin;
       100.times(&code)
+    end;
+  end
+
+  def test_match_interrupted_no_memory_leak
+    # An exception from the interrupts (Thread#raise, which Timeout.timeout
+    # uses) jumped out of the matcher and leaked the match stack.
+    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true, samples: 2..6)
+      Thread.report_on_exception = false
+      regex = /(a|a)*(a*)*\\1(?!a)(?<!a)/ # a back reference: no match cache
+      str = "a" * 20_000
+
+      code = proc do
+        q = Thread::Queue.new
+        th = Thread.new { q << 1; regex.match?(str) }
+        q.pop # the thread keeps the GVL into the match
+        th.raise(IOError)
+        begin
+          th.join
+        rescue IOError
+        else
+          raise "the match was not interrupted"
+        end
+      end
+
+      2.times(&code)
+    begin;
+      5.times(&code)
+    end;
+  end
+
+  def test_warning_raise_no_memory_leak
+    # An exception from Warning.warn jumped out of the parser and leaked the
+    # parse tree built so far.
+    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true, samples: 2..10)
+      $VERBOSE = true
+      def Warning.warn(*) = raise("warned")
+      src = "(?:abc|def)" * 1_000 + "[aa]"
+
+      code = proc do
+        Regexp.new(src)
+      rescue RuntimeError
+      end
+
+      10.times(&code)
+    begin;
+      100.times(&code)
+    end;
+  end
+
+  def test_warning_raise
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      $VERBOSE = true
+      def Warning.warn(msg, **) = raise(ArgumentError, msg)
+      e = assert_raise(ArgumentError) { Regexp.new("[aa]") }
+      assert_match(/character class has duplicated range: \/\[aa\]\//, e.message)
+      # the warning still comes before the error
+      e = assert_raise(ArgumentError) { Regexp.new("[aa](") }
+      assert_match(/character class has duplicated range/, e.message)
+      e = assert_raise(ArgumentError) { eval("/[bb]/", nil, "lit.rb", 3) }
+      assert_match(/\Alit\.rb:3: warning: character class has duplicated range/, e.message)
     end;
   end
 
@@ -2620,6 +2879,18 @@ class TestRegexp < Test::Unit::TestCase
     end;
   end
 
+  def test_match_cache_with_zero_upper
+    pre = ->(n) {"a" * n + "x"}
+    [
+      /\A(?:a{0,0}?|a)*\z/,
+      /\A(?:(?:a|a)*){0,0}?\z/,
+    ].each do |re|
+      assert_linear_performance([10, 29], pre: pre) do |s|
+        assert_nil(re =~ s)
+      end
+    end
+  end
+
   def test_cache_opcodes_initialize
     str = 'test1-test2-test3-test4-test_5'
     re = '^([0-9a-zA-Z\-/]*){1,256}$'
@@ -2716,6 +2987,10 @@ class TestRegexp < Test::Unit::TestCase
     assert_not_send [Regexp, :linear_time?, /(?=(a))/]
     assert_not_send [Regexp, :linear_time?, /(?!(a))/]
 
+    assert_send [Regexp, :linear_time?, /(?:b{0,0}?a){2,3}/]
+
+    assert_send [Regexp, :linear_time?, /(a\1){0}/]
+
     assert_raise(TypeError) {Regexp.linear_time?(nil)}
     assert_raise(TypeError) {Regexp.linear_time?(Regexp.allocate)}
   end
@@ -2769,5 +3044,12 @@ class TestRegexp < Test::Unit::TestCase
     assert_raise_with_message(RegexpError, /too big compiled program/) do
       Regexp.new("(?:#{'.{100000,}' * k}.{#{rest - 1},})?")
     end
+  end
+
+  def test_look_behind_length_overflow
+    ["(?<=(?:a{65536}){65536})b", "(?<=(?:a{32768}){65536})b", "(?<!(?:a{65536}){65536})b"].each do |src|
+      assert_raise(RegexpError, src) { Regexp.new(src) }
+    end
+    assert_match(Regexp.new("(?<=(?:a{100}){100})b"), "a" * 10000 + "b")
   end
 end

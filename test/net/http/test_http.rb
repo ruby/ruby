@@ -1142,6 +1142,146 @@ class TestNetHTTPContinue < Test::Unit::TestCase
     assert_match(/Expect: 100-continue/, @debug.string)
     assert_not_match(/HTTP\/1.1 100 continue/, @debug.string)
   end
+
+  def test_expect_continue_after_early_hints
+    server = TCPServer.new(config('host'), 0)
+    th = Thread.new do
+      sock = server.accept
+      begin
+        while (reqline = sock.gets)
+          clen = 0
+          while (line = sock.gets) && line != "\r\n"
+            clen = line.split(':', 2)[1].to_i if line.start_with?('Content-Length')
+          end
+          if reqline.start_with?('PUT')
+            sock.write "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n"
+            body = sock.read(clen)
+            sock.write "HTTP/1.1 201 Created\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body}"
+          else
+            sock.write "HTTP/1.1 200 OK\r\nContent-Length: #{reqline.bytesize}\r\n\r\n#{reqline}"
+          end
+        end
+      ensure
+        sock.close
+      end
+    end
+    http = Net::HTTP.new(config('host'), server.addr[1])
+    http.continue_timeout = 10
+    http.start {
+      t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      res = http.request_put('/first', 'data!', 'expect' => '100-continue')
+      assert_operator(Process.clock_gettime(Process::CLOCK_MONOTONIC) - t, :<, 5)
+      assert_equal('201', res.code)
+      assert_equal('data!', res.body)
+      res = http.get('/second')
+      assert_equal("GET /second HTTP/1.1\r\n", res.body)
+    }
+  ensure
+    th&.kill
+    th&.join
+    server&.close
+  end
+
+  def test_expect_continue_early_hints_with_final_response
+    server = TCPServer.new(config('host'), 0)
+    th = Thread.new do
+      sock = server.accept
+      begin
+        while (reqline = sock.gets)
+          while (line = sock.gets) && line != "\r\n"
+          end
+          if reqline.start_with?('PUT')
+            sock.write "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n"
+          else
+            sock.write "HTTP/1.1 200 OK\r\nContent-Length: #{reqline.bytesize}\r\n\r\n#{reqline}"
+          end
+        end
+      ensure
+        sock.close
+      end
+    end
+    http = Net::HTTP.new(config('host'), server.addr[1])
+    http.continue_timeout = 10
+    http.start {
+      t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      res = http.request_put('/first', 'data!', 'expect' => '100-continue')
+      assert_equal('429', res.code)
+      assert_operator(Process.clock_gettime(Process::CLOCK_MONOTONIC) - t, :<, 5)
+    }
+  ensure
+    th&.kill
+    th&.join
+    server&.close
+  end
+
+  def test_expect_continue_pending_ssl_data
+    io = Object.new
+    def io.pending
+      1
+    end
+    def io.to_io
+      raise "must not wait on the socket"
+    end
+    sock = Object.new
+    sock.define_singleton_method(:io) { io }
+    def sock.rbuf_size
+      0
+    end
+    sock.singleton_class.send(:private, :rbuf_size)
+    req = Net::HTTP::Put.new('/')
+    assert_equal(true, req.__send__(:response_available?, sock, 10))
+  end
+
+  def test_expect_continue_buffered_io_wait_readable
+    sock = Object.new
+    def sock.wait_readable(timeout)
+      @timeout = timeout
+      :ready
+    end
+    def sock.io
+      raise "must not look at the socket directly"
+    end
+    req = Net::HTTP::Put.new('/')
+    assert_equal(:ready, req.__send__(:response_available?, sock, 10))
+    assert_equal(10, sock.instance_variable_get(:@timeout))
+  end
+
+  def test_expect_continue_early_response
+    server = TCPServer.new(config('host'), 0)
+    th = Thread.new do
+      2.times do
+        sock = server.accept
+        begin
+          while (reqline = sock.gets)
+            clen = 0
+            while (line = sock.gets) && line != "\r\n"
+              clen = line.split(':', 2)[1].to_i if line.start_with?('Content-Length')
+            end
+            if reqline.start_with?('PUT')
+              sock.write "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n"
+              sock.read(clen)
+            else
+              sock.write "HTTP/1.1 200 OK\r\nContent-Length: #{reqline.bytesize}\r\n\r\n#{reqline}"
+            end
+          end
+        ensure
+          sock.close
+        end
+      end
+    end
+    http = Net::HTTP.new(config('host'), server.addr[1])
+    http.continue_timeout = 1
+    http.start {
+      res = http.request_put('/first', 'data!', 'expect' => '100-continue')
+      assert_equal('429', res.code)
+      res = http.get('/second')
+      assert_equal("GET /second HTTP/1.1\r\n", res.body)
+    }
+  ensure
+    th&.kill
+    th&.join
+    server&.close
+  end
 end
 
 class TestNetHTTPSwitchingProtocols < Test::Unit::TestCase
@@ -1360,6 +1500,89 @@ class TestNetHTTPKeepAlive < Test::Unit::TestCase
       assert_equal 1, called
     }
     @log_tester = nil
+  end
+
+  class RecordingMockSocket < MockSocket
+    def written
+      @written ||= +""
+    end
+    def continue_timeout
+    end
+    def write(*strs)
+      strs.each { |str| written << str }
+      strs.sum(&:bytesize)
+    end
+    alias << write
+  end
+
+  def with_mock_socket(success_after: nil)
+    start {|http|
+      socket = RecordingMockSocket.new(success_after: success_after)
+      http.instance_variable_get(:@socket).close
+      http.instance_variable_set(:@socket, socket)
+      http.max_retries = 10
+      yield http, socket
+    }
+  end
+
+  def test_http_retry_with_string_body
+    with_mock_socket {|http, socket|
+      req = Net::HTTP::Put.new("/")
+      req.body = "data"
+      assert_raise(Errno::ECONNRESET) { http.request(req) }
+      assert_equal 11, socket.count
+    }
+  end
+
+  def test_http_retry_with_multipart_form
+    with_mock_socket {|http, socket|
+      req = Net::HTTP::Put.new("/")
+      req.set_form([["a", "b"]], "multipart/form-data")
+      assert_raise(Errno::ECONNRESET) { http.request(req) }
+      assert_equal 11, socket.count
+    }
+  end
+
+  def test_http_retry_with_urlencoded_form
+    with_mock_socket {|http, socket|
+      req = Net::HTTP::Put.new("/")
+      req.set_form([["a", "b"]])
+      assert_raise(Errno::ECONNRESET) { http.request(req) }
+      assert_equal 11, socket.count
+    }
+  end
+
+  def test_http_no_retry_with_body_stream
+    with_mock_socket {|http, socket|
+      req = Net::HTTP::Put.new("/")
+      req["Transfer-Encoding"] = "chunked"
+      req.body_stream = StringIO.new("data")
+      assert_raise(Errno::ECONNRESET) { http.request(req) }
+      assert_equal 1, socket.count
+      assert_equal 1, socket.written.scan("PUT / HTTP/1.1\r\n").size
+    }
+  end
+
+  def test_http_no_retry_with_body_stream_when_retry_would_succeed
+    with_mock_socket(success_after: 2) {|http, socket|
+      req = Net::HTTP::Put.new("/")
+      req["Transfer-Encoding"] = "chunked"
+      req.body_stream = StringIO.new("data")
+      assert_raise(Errno::ECONNRESET) { http.request(req) }
+      assert_equal 1, socket.count
+      assert_equal 1, socket.written.scan("PUT / HTTP/1.1\r\n").size
+    }
+  end
+
+  def test_http_no_retry_with_multipart_io
+    with_mock_socket {|http, socket|
+      req = Net::HTTP::Put.new("/")
+      req["Transfer-Encoding"] = "chunked"
+      req.set_form([["file", StringIO.new("data"), {filename: "f.txt"}]], "multipart/form-data")
+      assert_raise(Errno::ECONNRESET) { http.request(req) }
+      assert_equal 1, socket.count
+      assert_equal 1, socket.written.scan("PUT / HTTP/1.1\r\n").size
+    }
   end
 
   def test_keep_alive_server_close

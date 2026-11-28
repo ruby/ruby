@@ -25,6 +25,7 @@
 #include "internal/bits.h"
 #include "internal/class.h"
 #include "internal/compile.h"
+#include "const_path.h"
 #include "internal/coverage.h"
 #include "internal/error.h"
 #include "internal/file.h"
@@ -142,24 +143,21 @@ iseq_clear_ic_references(const rb_iseq_t *iseq)
 
         // Iterate over the IC's constant path's segments and clean any references to
         // the ICs out of the VM's constant cache table.
-        const ID *segments = ic->segments;
+        const rb_const_path_t const_path = ic->const_path;
 
         // It's possible that segments is NULL if we overallocated an IC but
         // optimizations removed the instruction using it
-        if (segments == NULL)
+        if (!const_path)
             continue;
 
-        int i;
-        for (i = 0; segments[i]; i++) {
-            ID id = segments[i];
-            if (id == idNULL) continue;
-            remove_from_constant_cache(id, ic);
+        size_t i = 0;
+        ID segment;
+        while ((segment = const_path_aref(const_path, i))) {
+            remove_from_constant_cache(segment, ic);
+            i++;
         }
-
-        SIZED_FREE_N(segments, i + 1);
     }
 }
-
 
 rb_hook_list_t *
 rb_iseq_local_hooks(const rb_iseq_t *iseq, rb_ractor_t *r, bool create)
@@ -598,19 +596,6 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
 
         /* body->is_entries */
         size += ISEQ_IS_SIZE(body) * sizeof(union iseq_inline_storage_entry);
-
-        if (ISEQ_BODY(iseq)->is_entries) {
-            /* IC entries constant segments */
-            for (unsigned int ic_idx = 0; ic_idx < body->ic_size; ic_idx++) {
-                IC ic = &ISEQ_IS_IC_ENTRY(body, ic_idx);
-                const ID *ids = ic->segments;
-                if (!ids) continue;
-                while (*ids++) {
-                    size += sizeof(ID);
-                }
-                size += sizeof(ID); // null terminator
-            }
-        }
 
         /* body->call_data */
         size += body->ci_size * sizeof(struct rb_call_data);
@@ -3143,10 +3128,18 @@ rb_insn_operand_intern(const rb_iseq_t *iseq,
       case TS_IC:
         {
             ret = rb_sprintf("<ic:%"PRIdPTRDIFF" ", (union iseq_inline_storage_entry *)op - ISEQ_BODY(iseq)->is_entries);
-            const ID *segments = ((IC)op)->segments;
-            rb_str_cat2(ret, rb_id2name(*segments++));
-            while (*segments) {
-                rb_str_catf(ret, "::%s", rb_id2name(*segments++));
+            const rb_const_path_t const_path = ((IC)op)->const_path;
+
+            size_t i = 0;
+            if (!const_path_absolute_p(const_path)) {
+                rb_str_cat2(ret, rb_id2name(const_path_aref(const_path, 0)));
+                i++;
+            }
+
+            ID segment;
+            while ((segment = const_path_aref(const_path, i))) {
+                rb_str_catf(ret, "::%s", rb_id2name(segment));
+                i++;
             }
             rb_str_cat2(ret, ">");
         }
@@ -4048,12 +4041,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
                 break;
               case TS_IC:
                 {
-                    VALUE list = rb_ary_new();
-                    const ID *ids = ((IC)*seq)->segments;
-                    while (*ids) {
-                        rb_ary_push(list, ID2SYM(*ids++));
-                    }
-                    rb_ary_push(ary, list);
+                    rb_ary_push(ary, rb_const_path_to_array(((IC)*seq)->const_path));
                 }
                 break;
               case TS_IVC:
@@ -4876,10 +4864,18 @@ iseqw_to_binary(int argc, VALUE *argv, VALUE self)
 
 /*
  *  call-seq:
- *     RubyVM::InstructionSequence.load_from_binary(binary) -> iseq
+ *     RubyVM::InstructionSequence.load_from_binary(binary[, file[, path]]) -> iseq
  *
  *  Load an iseq object from binary format String object
  *  created by RubyVM::InstructionSequence.to_binary.
+ *
+ *  Optionally takes +file+ and +path+ which describe the file path and
+ *  real path of the original Ruby code being loaded.
+ *
+ *  +file+ is used for +__FILE__+ and exception backtrace. +path+ is used for
+ *  +require_relative+ base. It is recommended these should be the same full
+ *  path. If not provided it defaults to the values provided or inferred during
+ *  compilation.
  *
  *  This loader does not have a verifier, so that loading broken/modified
  *  binary causes critical problem.
@@ -4888,15 +4884,28 @@ iseqw_to_binary(int argc, VALUE *argv, VALUE self)
  *  You should only use binary data translated by yourself.
  */
 static VALUE
-iseqw_s_load_from_binary(VALUE self, VALUE str)
+iseqw_s_load_from_binary(int argc, VALUE* argv, VALUE self)
 {
-    return iseqw_new(rb_iseq_ibf_load(str));
+    rb_check_arity(argc, 1, 3);
+    VALUE str = argv[0], fname = Qnil, path = Qnil;
+    Check_Type(str, T_STRING);
+
+    if (argc >= 2) {
+        fname = argv[1];
+        Check_Type(fname, T_STRING);
+
+        if (argc >= 3) {
+            path = argv[2];
+            Check_Type(path, T_STRING);
+        }
+    }
+    return iseqw_new(rb_iseq_ibf_load(str, fname, path));
 }
 
 VALUE
-rb_iseq_load_from_binary(const char *ptr, size_t len)
+rb_iseq_load_from_binary(const char *ptr, size_t len, VALUE fname, VALUE path)
 {
-    return iseqw_new(rb_iseq_ibf_load_bytes(ptr, len));
+    return iseqw_new(rb_iseq_ibf_load_bytes(ptr, len, fname, path));
 }
 
 /*
@@ -4987,7 +4996,7 @@ Init_ISeq(void)
     rb_define_method(rb_cISeq, "eval", iseqw_eval, 0);
 
     rb_define_method(rb_cISeq, "to_binary", iseqw_to_binary, -1);
-    rb_define_singleton_method(rb_cISeq, "load_from_binary", iseqw_s_load_from_binary, 1);
+    rb_define_singleton_method(rb_cISeq, "load_from_binary", iseqw_s_load_from_binary, -1);
     rb_define_singleton_method(rb_cISeq, "load_from_binary_extra_data", iseqw_s_load_from_binary_extra_data, 1);
 
     /* location APIs */

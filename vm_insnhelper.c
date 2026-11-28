@@ -17,6 +17,7 @@
 #endif
 
 #include "constant.h"
+#include "const_path.h"
 #include "debug_counter.h"
 #include "internal.h"
 #include "internal/class.h"
@@ -1193,20 +1194,21 @@ rb_vm_get_ev_const(rb_execution_context_t *ec, VALUE orig_klass, ID id, VALUE al
 }
 
 static inline VALUE
-vm_get_ev_const_chain(rb_execution_context_t *ec, const ID *segments)
+vm_get_ev_const_chain(rb_execution_context_t *ec, const rb_const_path_t const_path)
 {
     VALUE val = Qnil;
-    int idx = 0;
     int allow_nil = TRUE;
-    if (segments[0] == idNULL) {
+
+    if (const_path_absolute_p(const_path)) {
         val = rb_cObject;
-        idx++;
         allow_nil = FALSE;
     }
-    while (segments[idx]) {
-        ID id = segments[idx++];
-        val = vm_get_ev_const(ec, val, id, allow_nil, 0);
+    size_t i = 0;
+    ID segment;
+    while ((segment = const_path_aref(const_path, i))) {
+        val = vm_get_ev_const(ec, val, segment, allow_nil, 0);
         allow_nil = FALSE;
+        i++;
     }
     return val;
 }
@@ -1451,7 +1453,7 @@ vm_setivar_class(VALUE obj, VALUE val, rb_setivar_cache cache)
     RB_OBJ_WRITE(fields_obj, &rb_imemo_fields_ptr(fields_obj)[cache.index], val);
 
     if (shape_id != dest_shape_id) {
-        RBASIC_SET_SHAPE_ID(obj, dest_shape_id);
+        RBASIC_SET_SHAPE_ID_ATOMIC(obj, dest_shape_id);
         RBASIC_SET_SHAPE_ID(fields_obj, dest_shape_id);
     }
 
@@ -1544,7 +1546,7 @@ update_classvariable_cache(const rb_iseq_t *iseq, VALUE klass, ID id, const rb_c
 
     VALUE ent_data;
     if (!rb_marked_id_table_lookup(rb_cvc_tbl, id, &ent_data)) {
-        rb_bug("should have cvar cache entry");
+        rb_bug("should have cvar cache entry (%s)", rb_id2name(id));
     }
 
     struct rb_cvar_class_tbl_entry *ent = (void *)ent_data;
@@ -5355,6 +5357,7 @@ vm_search_super_method(const rb_control_frame_t *reg_cfp, struct rb_call_data *c
     }
     else {
         cc = vm_search_method_fastpath(reg_cfp, cd, klass);
+        VM_ASSERT(cc != &rb_vm_uncached_cc);
         const rb_callable_method_entry_t *cached_cme = vm_cc_cme(cc);
 
         // define_method can cache for different method id
@@ -5412,7 +5415,7 @@ static VALUE
 vm_yield_with_cfunc(rb_execution_context_t *ec,
                     const struct rb_captured_block *captured,
                     VALUE self, int argc, const VALUE *argv, int kw_splat, VALUE block_handler,
-                    const rb_callable_method_entry_t *me)
+                    const rb_callable_method_entry_t *me, int stack_argc)
 {
     int is_lambda = FALSE; /* TODO */
     VALUE val, arg, blockarg;
@@ -5436,12 +5439,16 @@ vm_yield_with_cfunc(rb_execution_context_t *ec,
         frame_flag |= VM_FRAME_FLAG_CFRAME_KW;
     }
 
+    rb_control_frame_t *cfp = ec->cfp;
     vm_push_frame(ec, (const rb_iseq_t *)captured->code.ifunc,
                   frame_flag,
                   self,
                   VM_GUARDED_PREV_EP(captured->ep),
                   (VALUE)me,
-                  0, ec->cfp->sp, 0, 0);
+                  0, cfp->sp, 0, 0);
+    /* The new frame keeps the arguments live. Pop them from the caller
+     * before the callback can exit via break. */
+    cfp->sp -= stack_argc;
     val = (*ifunc->func)(arg, (VALUE)ifunc->data, argc, argv, blockarg);
     rb_vm_pop_frame(ec);
 
@@ -5451,7 +5458,7 @@ vm_yield_with_cfunc(rb_execution_context_t *ec,
 VALUE
 rb_vm_yield_with_cfunc(rb_execution_context_t *ec, const struct rb_captured_block *captured, int argc, const VALUE *argv)
 {
-    return vm_yield_with_cfunc(ec, captured, captured->self, argc, argv, 0, VM_BLOCK_HANDLER_NONE, NULL);
+    return vm_yield_with_cfunc(ec, captured, captured->self, argc, argv, 0, VM_BLOCK_HANDLER_NONE, NULL, 0);
 }
 
 static VALUE
@@ -5701,14 +5708,11 @@ vm_invoke_ifunc_block(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp,
                       struct rb_calling_info *calling, const struct rb_callinfo *ci,
                       MAYBE_UNUSED(bool is_lambda), VALUE block_handler)
 {
-    VALUE val;
-    int argc;
     const struct rb_captured_block *captured = VM_BH_TO_IFUNC_BLOCK(block_handler);
-    CALLER_SETUP_ARG(ec->cfp, calling, ci, ALLOW_HEAP_ARGV_KEEP_KWSPLAT);
-    argc = calling->argc;
-    val = vm_yield_with_cfunc(ec, captured, captured->self, CALLING_ARGC(calling), calling->heap_argv ? RARRAY_CONST_PTR(calling->heap_argv) : STACK_ADDR_FROM_TOP(argc), calling->kw_splat, calling->block_handler, NULL);
-    POPN(argc); /* TODO: should put before C/yield? */
-    return val;
+    CALLER_SETUP_ARG(reg_cfp, calling, ci, ALLOW_HEAP_ARGV_KEEP_KWSPLAT);
+    const VALUE *argv = calling->heap_argv ? RARRAY_CONST_PTR(calling->heap_argv) : STACK_ADDR_FROM_TOP(calling->argc);
+    return vm_yield_with_cfunc(ec, captured, captured->self, CALLING_ARGC(calling), argv,
+                               calling->kw_splat, calling->block_handler, NULL, calling->argc);
 }
 
 static inline VALUE
@@ -6867,13 +6871,14 @@ vm_track_constant_cache(ID id, void *ic)
 }
 
 static void
-vm_ic_track_const_chain(rb_control_frame_t *cfp, IC ic, const ID *segments)
+vm_ic_track_const_chain(rb_control_frame_t *cfp, IC ic, const rb_const_path_t const_path)
 {
     RB_VM_LOCKING() {
-        for (int i = 0; segments[i]; i++) {
-            ID id = segments[i];
-            if (id == idNULL) continue;
-            vm_track_constant_cache(id, ic);
+        size_t i = 0;
+        ID segment;
+        while (((segment = const_path_aref(const_path, i)))) {
+            vm_track_constant_cache(segment, ic);
+            i++;
         }
     }
 }
@@ -6935,7 +6940,7 @@ VALUE
 rb_vm_opt_getconstant_path(rb_execution_context_t *ec, rb_control_frame_t *const reg_cfp, IC ic)
 {
     VALUE val;
-    const ID *segments = ic->segments;
+    const rb_const_path_t const_path = ic->const_path;
     struct iseq_inline_constant_cache_entry *ice = ic->entry;
 
     if (ice && vm_ic_hit_p(ice, GET_EP())) {
@@ -6945,12 +6950,12 @@ rb_vm_opt_getconstant_path(rb_execution_context_t *ec, rb_control_frame_t *const
         // shareable constant (which invalidates ICs asynchronously), so the
         // cached-but-still-shareable value may legitimately differ from a
         // freshly recomputed chain. Only assert equality when single-ractor.
-        VM_ASSERT(val == vm_get_ev_const_chain(ec, segments) || rb_multi_ractor_p());
+        VM_ASSERT(val == vm_get_ev_const_chain(ec, const_path) || rb_multi_ractor_p());
     }
     else {
         ruby_vm_constant_cache_misses++;
-        val = vm_get_ev_const_chain(ec, segments);
-        vm_ic_track_const_chain(GET_CFP(), ic, segments);
+        val = vm_get_ev_const_chain(ec, const_path);
+        vm_ic_track_const_chain(GET_CFP(), ic, const_path);
         // Undo the PC increment to get the address to this instruction
         // INSN_ATTR(width) == 2
         vm_ic_update(ec, CFP_ISEQ(GET_CFP()), ic, val, GET_EP(), CFP_PC(GET_CFP()) - 2);

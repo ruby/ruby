@@ -2120,6 +2120,17 @@ class TestArray < Test::Unit::TestCase
     assert_equal(orig, ary, "must not be modified once frozen")
   end
 
+  def test_sort_bang_slice_in_block
+    ary = Array.new(1000) { |i| "s#{i}" }
+    x = nil
+    ary.sort! do |p, q|
+      x ||= ary[0, 500]
+      p <=> q
+    end
+    ary.clear
+    assert_equal("s0", x[0])
+  end
+
   def test_short_heap_array_sort_bang_memory_leak
     bug11332 = '[ruby-dev:49166] [Bug #11332]'
     assert_no_memory_leak([], <<-PREP, <<-TEST, bug11332, limit: 1.3, timeout: 60, samples: 2..100)
@@ -3265,6 +3276,25 @@ class TestArray < Test::Unit::TestCase
     assert_equal([["a", 0], ["b", 1], ["c", 2]], a.zip(e), bug17814)
     assert_equal([["a", 3], ["b", 4], ["c", 5]], a.zip(e), bug17814)
     assert_equal([["a", 6], ["b", 7], ["c", 8]], a.zip(e), bug17814)
+  end
+
+  def test_zip_with_saved_block
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      enum = Object.new
+      class << enum
+        attr_reader :block
+
+        def each(&block)
+          @block = block
+          self
+        end
+      end
+
+      assert_equal([[1, nil], [2, nil]], [1, 2].zip(enum))
+      GC.start
+      assert_nil(enum.block.call(3))
+    };
   end
 
   def test_zip_modify_during_to_ary

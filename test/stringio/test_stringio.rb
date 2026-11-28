@@ -75,6 +75,19 @@ class TestStringIO < Test::Unit::TestCase
     assert_predicate io, :eof?
   end
 
+  def test_each_null
+    io = StringIO.new(nil)
+    assert_equal([], io.each_line.to_a)
+    assert_equal([], io.readlines)
+    assert_equal([], io.each_byte.to_a)
+    assert_equal([], io.each_codepoint.to_a)
+  end
+
+  def test_binmode_null
+    io = StringIO.new(nil)
+    assert_same(io, io.binmode)
+  end
+
   def test_pread_null
     io = StringIO.new(nil)
     assert_raise(EOFError) { io.pread(1, 0) }
@@ -160,6 +173,19 @@ class TestStringIO < Test::Unit::TestCase
     assert_equal("abcdef".b, stringio.gets(5).b)
     assert_equal(6, stringio.pos)
     assert_nil(stringio.gets(5))
+  end
+
+  def test_gets_limit_around_truncated_char
+    # The limit is at the start of or inside the truncated last character.
+    [
+      ["\xE3\x81", Encoding::UTF_8, 1, 2],
+      ["ab", Encoding::UTF_32LE, 1, 2],
+      ["abc", Encoding::UTF_16LE, 2, 2],
+    ].each do |string, encoding, limit, pos|
+      stringio = StringIO.new(string.dup.force_encoding(encoding))
+      stringio.gets(limit)
+      assert_equal(pos, stringio.pos, encoding.name)
+    end
   end
 
   def test_gets_chomp
@@ -504,6 +530,12 @@ class TestStringIO < Test::Unit::TestCase
     assert_equal([12, nil], [f.pos, f.gets])
     f.freeze
     assert_nothing_raised { f.pos }
+  end
+
+  def test_pos_to_int
+    f = StringIO.new("foo")
+    f.pos = 1.0
+    assert_equal(1, f.pos)
   end
 
   def test_reopen

@@ -299,7 +299,12 @@ class Ractor
   #    # r0 done
   #
   # Closing one of the given ports raises Ractor::ClosedError, whether it was
-  # closed before the call or while it waits.
+  # closed before the call or while it waits, and even if another port has a
+  # message. Nothing is lost: those messages stay queued for the next call.
+  # A closed port which still has messages is receivable until it is drained.
+  #
+  # Ractor::ClosedError is a StopIteration, so <code>loop { Ractor.select(*ports) }</code>
+  # exits silently when any of the ports is closed.
   #
   # The following example is almost equivalent to <code>ractors.map(&:value)</code> except the thread
   # is unblocked when any of the ractors has terminated as opposed to waiting for their termination in
@@ -892,7 +897,7 @@ class Ractor
     #    port.inspect -> string
     def inspect
       "#<Ractor::Port to:\##{
-        __builtin_cexpr! "ULL2NUM(rb_ractor_id(ractor_port_ptr_check(self)->r))"
+        __builtin_cexpr! "ULL2NUM(rb_ractor_id(RACTOR_PORT_PTR(self)->r))"
       } id:#{
         __builtin_cexpr! "SIZET2NUM(ractor_port_id(RACTOR_PORT_PTR(self)))"
       }>"

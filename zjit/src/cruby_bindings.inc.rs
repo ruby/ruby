@@ -580,6 +580,7 @@ pub struct rb_code_location_struct {
     pub end_pos: rb_code_position_t,
 }
 pub type rb_code_location_t = rb_code_location_struct;
+pub type rb_const_path_t = usize;
 pub type rb_num_t = ::std::os::raw::c_ulong;
 pub type rb_snum_t = ::std::os::raw::c_long;
 pub const RUBY_TAG_NONE: ruby_tag_type = 0;
@@ -607,7 +608,7 @@ pub struct iseq_inline_constant_cache_entry {
 #[derive(Debug, Copy, Clone)]
 pub struct iseq_inline_constant_cache {
     pub entry: *mut iseq_inline_constant_cache_entry,
-    pub segments: *const ID,
+    pub const_path: rb_const_path_t,
 }
 #[repr(C)]
 pub struct iseq_inline_iv_cache_entry {
@@ -2467,6 +2468,7 @@ unsafe extern "C" {
     );
     pub fn rb_zjit_print_exception();
     pub fn rb_zjit_singleton_class_p(klass: VALUE) -> bool;
+    pub fn rb_zjit_iclass_for_refinement_p(iclass: VALUE) -> bool;
     pub fn rb_zjit_defined_ivar(obj: VALUE, id: ID, pushval: VALUE) -> VALUE;
     pub fn rb_zjit_method_tracing_currently_enabled() -> bool;
     pub fn rb_zjit_iseq_tracing_currently_enabled() -> bool;
@@ -2600,6 +2602,8 @@ unsafe extern "C" {
     pub fn rb_jit_shape_complex_p(shape_id: shape_id_t) -> bool;
     pub fn rb_jit_multi_ractor_p() -> bool;
     pub fn rb_jit_constcache_shareable(ice: *const iseq_inline_constant_cache_entry) -> bool;
+    pub fn rb_jit_const_path_aref(const_path: rb_const_path_t, index: usize) -> ID;
+    pub fn rb_jit_const_path_absolute_p(const_path: rb_const_path_t) -> bool;
     pub fn rb_jit_vm_lock_then_barrier(
         recursive_lock_level: *mut ::std::os::raw::c_uint,
         file: *const ::std::os::raw::c_char,
@@ -2623,7 +2627,6 @@ unsafe extern "C" {
     );
     pub fn rb_jit_fix_div_fix(recv: VALUE, obj: VALUE) -> VALUE;
     pub fn rb_yarv_str_eql_internal(str1: VALUE, str2: VALUE) -> VALUE;
-    pub fn rb_jit_str_simple_append(str1: VALUE, str2: VALUE) -> VALUE;
     pub fn rb_jit_str_concat_codepoint(str_: VALUE, codepoint: VALUE);
     pub fn rb_jit_io_buffer_readable_ptr(
         self_: VALUE,
@@ -2631,4 +2634,5 @@ unsafe extern "C" {
         length: usize,
     ) -> *const ::std::os::raw::c_void;
     pub fn rb_jit_shape_capacity(shape_id: shape_id_t) -> attr_index_t;
+    pub fn rb_jit_frozen_obj_ivar_layout_stable_p(obj: VALUE) -> bool;
 }

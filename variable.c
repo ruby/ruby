@@ -1400,11 +1400,9 @@ obj_use_generic_fields_tbl_p(VALUE obj)
     }
 }
 
-VALUE
-rb_obj_fields(VALUE obj, ID field_name)
+static VALUE
+obj_fields_get(VALUE obj)
 {
-    ivar_ractor_assert(obj, field_name);
-
     switch (BUILTIN_TYPE(obj)) {
       case T_IMEMO:
         RUBY_ASSERT(IMEMO_TYPE_P(obj, imemo_fields));
@@ -1443,6 +1441,22 @@ rb_obj_fields(VALUE obj, ID field_name)
             return fields_obj;
         }
     }
+}
+
+VALUE
+rb_obj_fields(VALUE obj, ID field_name)
+{
+    ivar_ractor_assert(obj, field_name);
+    return obj_fields_get(obj);
+}
+
+static VALUE
+obj_fields(VALUE obj, shape_id_t shape_id)
+{
+#if RUBY_DEBUG
+    ivar_ractor_assert(obj, RSHAPE_EDGE_NAME(shape_id));
+#endif
+    return obj_fields_get(obj);
 }
 
 void
@@ -1599,7 +1613,7 @@ rb_obj_field_get(VALUE obj, shape_id_t target_shape_id)
 {
     RUBY_ASSERT(!SPECIAL_CONST_P(obj));
 
-    return rb_imemo_fields_field_get(rb_obj_fields(obj, RSHAPE_EDGE_NAME(target_shape_id)), target_shape_id);
+    return rb_imemo_fields_field_get(obj_fields(obj, target_shape_id), target_shape_id);
 }
 
 VALUE
@@ -1822,6 +1836,9 @@ rb_ivar_delete(VALUE obj, ID id, VALUE undef)
         else {
             RBASIC_SET_SHAPE_ID_WITH_LAYOUT(obj, next_shape_id, SHAPE_ID_LAYOUT_EXTENDED);
         }
+    }
+    else if (type == T_CLASS || type == T_MODULE) {
+        RBASIC_SET_SHAPE_ID_ATOMIC(obj, next_shape_id);
     }
     else {
         RBASIC_SET_SHAPE_ID(obj, next_shape_id);
@@ -4582,6 +4599,7 @@ rb_mod_remove_cvar(VALUE mod, VALUE name)
     cvar_set_ractor_check(mod, id);
     val = rb_ivar_delete(mod, id, Qundef);
     if (!UNDEF_P(val)) {
+        ruby_vm_global_cvar_state++;
         return (VALUE)val;
     }
     if (rb_cvar_defined(mod, id)) {
@@ -4704,7 +4722,7 @@ class_ivar_set(VALUE obj, ID id, VALUE val, bool *new_ivar)
     // TODO: What should we set as the T_CLASS shape_id?
     // In most case we can replicate the single `fields_obj` shape
     // but in namespaced case? Perhaps INVALID_SHAPE_ID?
-    RBASIC_SET_SHAPE_ID(obj, RBASIC_SHAPE_ID(new_fields_obj));
+    RBASIC_SET_SHAPE_ID_ATOMIC(obj, RBASIC_SHAPE_ID(new_fields_obj));
     return index;
 }
 

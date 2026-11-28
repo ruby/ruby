@@ -1156,6 +1156,7 @@ scan_env_clear(ScanEnv* env)
   env->has_recursion       = 0;
 #endif
   env->parse_depth         = 0;
+  env->cclass_size         = 0;
   env->warnings_flag       = 0;
 }
 
@@ -1865,8 +1866,8 @@ add_code_range_to_buf0(BBuf** pbuf, ScanEnv* env, OnigCodePoint from, OnigCodePo
    * data[(high-1)*2+1] <= to << data[high*2]
    */
 
-  inc_n = low + 1 - high;
-  if (n + inc_n > ONIG_MAX_MULTI_BYTE_RANGES_NUM)
+  inc_n = (int )low + 1 - (int )high;
+  if ((int )n + inc_n > ONIG_MAX_MULTI_BYTE_RANGES_NUM)
     return ONIGERR_TOO_MANY_MULTI_BYTE_RANGES;
 
   if (inc_n != 1) {
@@ -1898,7 +1899,7 @@ add_code_range_to_buf0(BBuf** pbuf, ScanEnv* env, OnigCodePoint from, OnigCodePo
   BBUF_ENSURE_SIZE(bbuf, pos + SIZE_CODE_POINT * 2);
   BBUF_WRITE_CODE_POINT(bbuf, pos, from);
   BBUF_WRITE_CODE_POINT(bbuf, pos + SIZE_CODE_POINT, to);
-  n += inc_n;
+  n = (OnigCodePoint )((int )n + inc_n);
   BBUF_WRITE_CODE_POINT(bbuf, 0, n);
 
   return 0;
@@ -3000,10 +3001,8 @@ onig_syntax_warn(ScanEnv *env, const char *fmt, ...)
                 fmt, args);
     va_end(args);
 #ifdef RUBY
-    if (env->sourcefile == NULL)
-      rb_warn("%s", (char *)buf);
-    else
-      rb_compile_warn(env->sourcefile, env->sourceline, "%s", (char *)buf);
+    /* may be kept until the compilation returns (Warning.warn may raise) */
+    rb_reg_warn(env->sourcefile, env->sourceline, (char *)buf);
 #else
     (*onig_warn)((char* )buf);
 #endif
@@ -4525,6 +4524,20 @@ fetch_char_property_to_ctype(UChar** src, UChar* end, ScanEnv* env)
 
 static int cclass_case_fold(Node** np, CClassNode* cc, CClassNode* asc_cc, ScanEnv* env);
 
+/* The multi-byte ranges of a character class are copied into the compiled
+   program, so give up once their total alone exceeds the program size limit,
+   instead of building a huge tree only to fail in the compiler. */
+static int
+count_cclass_size(CClassNode* cc, ScanEnv* env)
+{
+  if (IS_NOT_NULL(cc->mbuf)) {
+    env->cclass_size += cc->mbuf->used;
+    if (env->cclass_size > MAX_COMPILED_PROGRAM_SIZE)
+      return ONIGERR_TOO_BIG_COMPILED_PROGRAM;
+  }
+  return 0;
+}
+
 static int
 parse_char_property(Node** np, OnigToken* tok, UChar** src, UChar* end,
                     ScanEnv* env)
@@ -4545,8 +4558,9 @@ parse_char_property(Node** np, OnigToken* tok, UChar** src, UChar* end,
   if (IS_IGNORECASE(env->option)) {
     if (ctype != ONIGENC_CTYPE_ASCII)
       r = cclass_case_fold(np, cc, cc, env);
+    if (r != 0) return r;
   }
-  return r;
+  return count_cclass_size(cc, env);
 }
 
 
@@ -6544,6 +6558,8 @@ parse_exp(Node** np, OnigToken* tok, int term,
               IS_ASCII_RANGE(env->option), env);
           if (r != 0) return r;
           if (tok->u.prop.not != 0) NCCLASS_SET_NOT(cc);
+          r = count_cclass_size(cc, env);
+          if (r != 0) return r;
         }
         break;
 
@@ -6589,6 +6605,8 @@ parse_exp(Node** np, OnigToken* tok, int term,
         }
       }
       onig_node_free(asc_node);
+      r = count_cclass_size(cc, env);
+      if (r != 0) return r;
     }
     break;
 
@@ -6625,6 +6643,8 @@ parse_exp(Node** np, OnigToken* tok, int term,
       int gnum = tok->u.call.gnum;
 
       if (gnum < 0 || tok->u.call.rel != 0) {
+        if (gnum > ONIG_MAX_CAPTURE_GROUP_NUM)
+          return ONIGERR_INVALID_BACKREF;
         if (gnum > 0) gnum--;
         gnum = BACKREF_REL_TO_ABS(gnum, env);
         if (gnum <= 0)

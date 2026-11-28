@@ -3,6 +3,7 @@
 use super::{gen_insn, JITState};
 use crate::asm::CodeBlock;
 use crate::backend::lir::Assembler;
+use crate::cast::IntoUsize;
 use crate::codegen::max_iseq_versions;
 use crate::cruby::*;
 use crate::hir::{Insn, iseq_to_hir};
@@ -64,6 +65,19 @@ fn assert_inlines_allowing_exits(program: &str) -> String {
     let result = assert_compiles_allowing_exits(program);
     assert!(counters.inline_method_count > inline_count_before,
         "expected the program to inline at least one method, but inline_method_count did not increase");
+    result
+}
+
+/// Like `assert_compiles`, but also asserts that the program inlined at least one block
+/// body into its yielding frame while running.
+#[track_caller]
+fn assert_inlines_block(program: &str) -> String {
+    ensure_rubyvm(); // ZJITState is not available until the VM is booted
+    let counters = crate::state::ZJITState::get_counters();
+    let inline_count_before = counters.inline_block_count;
+    let result = assert_compiles(program);
+    assert!(counters.inline_block_count > inline_count_before,
+        "expected the program to inline at least one block, but inline_block_count did not increase");
     result
 }
 
@@ -1218,6 +1232,152 @@ fn test_yield_inline_invocation_live_stack_below_args() {
 }
 
 #[test]
+fn test_inline_block_into_array_each() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_block("
+            def test(a)
+              sum = 0
+              a.each { |x| sum += x }
+              sum
+            end
+            test([1, 2, 3])
+            test([1, 2, 3])
+        "), @"6");
+    });
+}
+
+#[test]
+fn test_inline_block_self_is_captured_self() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_block("
+            class InlineBlockSelf
+              def initialize(v) = @v = v
+              def run(a) = a.map { |x| x + @v }
+            end
+            O = InlineBlockSelf.new(10)
+            def test = O.run([1, 2])
+            test
+            test
+        "), @"[11, 12]");
+    });
+}
+
+#[test]
+fn test_inline_block_writes_outer_locals() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_block("
+            def test(a)
+              seen = []
+              last = nil
+              a.each { |x| seen << x; last = x }
+              [seen, last]
+            end
+            test([1, 2])
+            test([1, 2])
+        "), @"[[1, 2], 2]");
+    });
+}
+
+#[test]
+fn test_inline_block_side_exit_materializes_block_frame() {
+    with_inlining(|| {
+        eval("
+            def test(a)
+              r = []
+              a.each { |x| r << x + 1 }
+              r
+            end
+            test([1, 2])
+            test([1, 2])
+        ");
+        // Float + 1 fails the Fixnum guard inside the inlined block.
+        assert_snapshot!(assert_compiles_allowing_exits("test([1, 2.5, 3])"), @"[2, 3.5, 4]");
+    });
+}
+
+#[test]
+fn test_inline_block_raise_has_block_frame_in_backtrace() {
+    with_inlining(|| {
+        eval("
+            def test(a)
+              a.each { |x| raise 'boom' if x == 2 }
+            rescue => e
+              e.backtrace_locations.map(&:label).first(3)
+            end
+            test([1])
+            test([1])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("test([1, 2])"), @r#"["block in Object#test", "Array#each", "Object#test"]"#);
+    });
+}
+
+#[test]
+fn test_inline_block_raise_with_caller_stack() {
+    // The caller frames have stack slots below the inlined block frame. Materializing them
+    // must account for `invokeblock` not having a receiver below the block's locals.
+    with_inlining(|| {
+        eval("
+            def test(a)
+              [:before, :before2, a.map { |x| x.fetch(9) }]
+            rescue IndexError
+              :rescued
+            end
+            test([[1]])
+            test([[1]])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("[test([[1]]), test([[1]])]"), @"[:rescued, :rescued]");
+    });
+}
+
+#[test]
+fn test_inline_block_yields_to_method_block() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_block("
+            def each_twice(a)
+              a.each { |x| yield x; yield x }
+            end
+            def test
+              r = []
+              each_twice([1, 2]) { |x| r << x }
+              r
+            end
+            test
+            test
+        "), @"[1, 1, 2, 2]");
+    });
+}
+
+#[test]
+fn test_inline_block_defined_yield_checks_method_block() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_block("
+            def foo(a)
+              a.map { |x| defined?(yield) ? yield(x) : x }
+            end
+            def test = [foo([1]), foo([1]) { |x| x * 10 }]
+            test
+            test
+        "), @"[[1], [10]]");
+    });
+}
+
+#[test]
+fn test_inline_block_skips_block_with_break() {
+    // can_direct_invoke_block_iseq rejects blocks that may throw, so a block with `break`
+    // is not inlined. Make sure it still works.
+    with_inlining(|| {
+        let counters = crate::state::ZJITState::get_counters();
+        let inline_count_before = counters.inline_block_count;
+        assert_snapshot!(assert_compiles_allowing_exits("
+            def test(a) = a.each { |x| break x * 10 if x == 2 }
+            test([1, 2, 3])
+            test([1, 2, 3])
+        "), @"20");
+        assert_eq!(counters.inline_block_count, inline_count_before, "expected the block with `break` not to be inlined");
+    });
+}
+
+#[test]
 fn test_yield_inlined_caller_block_dispatches_without_guards() {
     // When the yielding method is inlined into a caller that passes a literal block, the block
     // handler is written into the inlined frame's EP from a compile-time constant, so the yield
@@ -1811,6 +1971,31 @@ fn test_optimized_method_call_proc_kw_splat() {
     ");
     assert_contains_opcode("test", YARVINSN_opt_send_without_block);
     assert_snapshot!(assert_compiles("test(proc { |**kw| kw[:a] + kw[:b] }, { a: 1, b: 2 })"), @"3");
+}
+
+#[test]
+fn test_optimized_method_call_method_proc_empty_kw_splat() {
+    eval("
+        def target(*args, **kwargs) = [args, kwargs]
+        def test(p, x, kwargs) = p.call(x, **kwargs)
+        @pr = method(:target).to_proc
+        test(@pr, 1, {})
+    ");
+    assert_snapshot!(assert_compiles("test(@pr, 1, {})"), @"[[1], {}]");
+    assert_snapshot!(assert_compiles("test(@pr, {x: 1}, {})"), @"[[{x: 1}], {}]");
+    assert_snapshot!(assert_compiles("test(@pr, {}, {})"), @"[[{}], {}]");
+    assert_snapshot!(assert_compiles("test(@pr, 1, {z: 2})"), @"[[1], {z: 2}]");
+}
+
+#[test]
+fn test_optimized_method_call_method_proc_empty_kw_splat_required_positional() {
+    eval("
+        def target(x, **kwargs) = [x, kwargs]
+        def test(p, x, kwargs) = p.call(x, **kwargs)
+        @pr = method(:target).to_proc
+        test(@pr, {x: 1}, {})
+    ");
+    assert_snapshot!(assert_compiles("test(@pr, {x: 1}, {})"), @"[{x: 1}, {}]");
 }
 
 #[test]
@@ -2741,6 +2926,33 @@ fn test_invokesuper_to_iseq() {
         test  # profile invokesuper
         test  # compile + run compiled code
     "#), @r#"["B", "A"]"#);
+}
+
+#[test]
+fn test_invokesuper_from_refined_method_skips_other_refinements() {
+    assert_snapshot!(inspect(r#"
+        class A
+          def foo = "A"
+        end
+
+        module R1
+          refine(A) { def foo = "R1 " + super }
+        end
+
+        module R2
+          refine(A) { def foo = "R2 " + super }
+        end
+
+        module Client
+          using R1
+          using R2
+          def self.test(a) = a.foo
+        end
+
+        a = A.new
+        Client.test(a) # profile invokesuper
+        Client.test(a) # compile + run compiled code
+    "#), @r#""R2 A""#);
 }
 
 #[test]
@@ -5440,6 +5652,95 @@ fn test_string_append_broken_coderange() {
     "#), @"[4, false]");
 }
 
+/// The code range cached on the String that `program` evaluates to. Unlike `valid_encoding?`
+/// and `ascii_only?`, this doesn't scan the string when nothing is cached.
+fn cached_coderange(program: &str) -> ruby_coderange_type {
+    let flags = eval(program).builtin_flags();
+    (flags & RUBY_ENC_CODERANGE_MASK.to_usize()).try_into().unwrap()
+}
+
+// [Bug #22551] Appending leaves the receiver with the same cached code range as the interpreter
+// does. Clearing it would be correct too, since the code range is only a cache, but then the next
+// String#length or String#[] on the receiver has to scan all of it again.
+#[test]
+fn test_string_append_keeps_coderange() {
+    eval(r#"
+        def test(s, x) = s << x
+        test(+"abc", "def")
+
+        def scanned(s) = s.dup.tap(&:valid_encoding?)
+        def unscanned(s) = [s].pack("a*").force_encoding(Encoding::UTF_8)
+        $ascii = scanned("abc")
+        $valid = scanned("é")
+        $broken = scanned("\xE3".dup.force_encoding(Encoding::UTF_8))
+        $unscanned = unscanned("é")
+        $unscanned_broken = unscanned("\xE3")
+    "#);
+    assert_contains_opcode("test", YARVINSN_opt_ltlt);
+    assert_eq!(RUBY_ENC_CODERANGE_UNKNOWN, cached_coderange("$unscanned"));
+    assert_eq!(RUBY_ENC_CODERANGE_UNKNOWN, cached_coderange("$unscanned_broken"));
+    // Nothing here may ask about the results, since that would scan them. The unscanned receivers
+    // go first: appending $unscanned scans it, and String#dup copies the cached code range.
+    assert_snapshot!(assert_compiles(r#"
+        $unscanned_valid = test($unscanned.dup, $valid)
+        $unscanned_broken_valid = test($unscanned_broken.dup, $valid)
+        $ascii_ascii = test($ascii.dup, $ascii)
+        $ascii_valid = test($ascii.dup, $valid)
+        $valid_ascii = test($valid.dup, $ascii)
+        $valid_valid = test($valid.dup, $valid)
+        $valid_unscanned = test($valid.dup, $unscanned)
+        $valid_broken = test($valid.dup, $broken)
+        :done
+    "#), @":done");
+    // A receiver that hasn't been scanned stays that way. Its bytes might be broken, so it can't
+    // take on the code range of what gets appended.
+    assert_eq!(RUBY_ENC_CODERANGE_UNKNOWN, cached_coderange("$unscanned_valid"));
+    assert_eq!(RUBY_ENC_CODERANGE_UNKNOWN, cached_coderange("$unscanned_broken_valid"));
+    assert_eq!(RUBY_ENC_CODERANGE_7BIT, cached_coderange("$ascii_ascii"));
+    assert_eq!(RUBY_ENC_CODERANGE_VALID, cached_coderange("$ascii_valid"));
+    assert_eq!(RUBY_ENC_CODERANGE_VALID, cached_coderange("$valid_ascii"));
+    assert_eq!(RUBY_ENC_CODERANGE_VALID, cached_coderange("$valid_valid"));
+    // Not a saved scan: rb_str_buf_append() scans an argument that hasn't been scanned yet, so the
+    // work only moves from the next read of the receiver to the append.
+    assert_eq!(RUBY_ENC_CODERANGE_VALID, cached_coderange("$valid_unscanned"));
+    assert_eq!(RUBY_ENC_CODERANGE_BROKEN, cached_coderange("$valid_broken"));
+    assert_snapshot!(inspect("$unscanned_broken_valid.valid_encoding?"), @"false");
+}
+
+#[test]
+fn test_string_append_broken_strings_into_valid() {
+    eval(r#"
+        def test(s, x) = s << x
+        test(+"abc", "def")
+    "#);
+    assert_contains_opcode("test", YARVINSN_opt_ltlt);
+    // Two halves of one character. The result must not be left marked broken.
+    assert_snapshot!(assert_compiles(r#"
+        head = "\xE3".dup.force_encoding(Encoding::UTF_8)
+        tail = "\x81\x82".dup.force_encoding(Encoding::UTF_8)
+        halves = [head.valid_encoding?, tail.valid_encoding?]
+        test(head, tail)
+        [halves, head, head.valid_encoding?]
+    "#), @r#"[[false, false], "あ", true]"#);
+}
+
+#[test]
+fn test_string_append_empty_string_to_frozen() {
+    eval(r#"
+        def test(s, x) = s << x
+        test(+"abc", "def")
+    "#);
+    assert_contains_opcode("test", YARVINSN_opt_ltlt);
+    assert_snapshot!(assert_compiles(r#"
+        begin
+          test("abc".freeze, "")
+          :no_error
+        rescue FrozenError
+          :frozen_error
+        end
+    "#), @":frozen_error");
+}
+
 #[test]
 fn test_new_hash_nonempty() {
     eval(r#"
@@ -6066,6 +6367,24 @@ fn test_array_aset_non_fixnum_index() {
 fn test_empty_array_pop() {
     assert_snapshot!(inspect("
         def test(arr) = arr.pop
+        test([])
+        test([])
+    "), @"nil");
+}
+
+#[test]
+fn test_array_last() {
+    assert_snapshot!(inspect("
+        def test(arr) = arr.last
+        test([32, 33, 42])
+        test([32, 33, 42])
+    "), @"42");
+}
+
+#[test]
+fn test_array_last_empty() {
+    assert_snapshot!(inspect("
+        def test(arr) = arr.last
         test([])
         test([])
     "), @"nil");
@@ -6818,6 +7137,73 @@ fn test_getivar_frozen_constant_with_other_shape() {
       def test = EXTENDED.v
     "#);
     assert_snapshot!(assert_compiles_allowing_exits("[test, test]"), @"[:v, :v]");
+}
+
+#[test]
+fn test_getivar_frozen_constant_gains_object_id() {
+    // Regression test: the shape of a frozen constant was folded into the compiled code,
+    // but hashing it adds an object_id, which moves its fields out of a full embedded
+    // slot. The compiled embedded read of @a then returned the fields IMemo.
+    set_call_threshold(2);
+    eval(r#"
+      class C
+        attr_reader :a
+        def initialize
+          @a = :a
+          @b = :b
+          @c = +"unshareable"
+        end
+      end
+      10.times { C.new }
+      OBJ = C.new.freeze
+      def test = OBJ.a
+      test; test
+      $h = { OBJ => 1 }
+    "#);
+    assert_snapshot!(assert_compiles_allowing_exits("[test.class, test]"), @"[Symbol, :a]");
+}
+
+#[test]
+fn test_getivar_frozen_constant_reembedded_by_compaction() {
+    // Regression test: the shape of a frozen constant with out-of-line fields was folded
+    // into the compiled code, but GC compaction re-embeds it, so the compiled load of its
+    // fields object read @a instead and dereferenced it.
+    set_call_threshold(2);
+    eval(r#"
+      class C
+        attr_reader :a
+        def initialize
+          @a = :a
+          20.times { |i| instance_variable_set(:"@x#{i}", i) }
+          freeze
+        end
+      end
+      OBJ = C.new
+      OBJ.object_id
+      def test = OBJ.a
+      test; test
+      GC.verify_compaction_references(expand_heap: true, toward: :empty) if GC.respond_to?(:compact)
+    "#);
+    assert_snapshot!(assert_compiles_allowing_exits("[test.class, test]"), @"[Symbol, :a]");
+}
+
+#[test]
+fn test_getivar_frozen_generic_fields_constant_gains_object_id() {
+    // Objects with generic fields keep their fields in a separate fields object, which
+    // adding an object_id may replace without changing the ivar indices.
+    set_call_threshold(2);
+    eval(r#"
+      class C < String
+        attr_reader :a
+      end
+      def make = C.new("str").tap { it.instance_variable_set(:@a, :a); it.instance_variable_set(:@b, []); it.freeze }
+      make.object_id
+      OBJ = make
+      def test = OBJ.a
+      test; test
+      OBJ.object_id
+    "#);
+    assert_snapshot!(assert_compiles_allowing_exits("[test.class, test]"), @"[Symbol, :a]");
 }
 
 #[test]

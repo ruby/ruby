@@ -1652,6 +1652,20 @@ class TestIO < Test::Unit::TestCase
     assert_in_out_err([], "STDOUT.write(:foo, :bar)", ["foobar"])
   end
 
+  def test_write_with_multiple_arguments_drop_bytes
+    str = "x" * 1_000
+    obj = Object.new
+    obj.define_singleton_method(:to_s) { str[0, 5] = ""; "y" }
+
+    with_pipe do |r, w|
+      w.write(str, obj)
+      assert_equal("x" * 1_000 + "y", r.read(1_001))
+    end
+
+    str << "z" * 10
+    assert_equal("x" * 995 + "z" * 10, str)
+  end
+
   def test_write_buffered_with_multiple_arguments
     out, err, (_, status) = EnvUtil.invoke_ruby(["-e", "sleep 0.1;puts 'foo'"], "", true, true) do |_, o, e, i|
       [o.read, e.read, Process.waitpid2(i)]
@@ -4362,6 +4376,36 @@ __END__
         }
         t1_value, _ = assert_join_threads([t1, t2])
         assert_equal("foo", t1_value)
+      EOS
+    end
+  end
+
+  def test_write_multiple_arguments_during_flush
+    mkcdtmpdir do
+      File.mkfifo("fifo")
+    rescue NotImplementedError
+    else
+      assert_separately([], <<-'EOS')
+        r = File.open("fifo", File::RDONLY | File::NONBLOCK)
+        w = File.open("fifo", "w")
+        filler = File.open("fifo", File::WRONLY | File::NONBLOCK)
+        r.close
+        r = File.open("fifo", "r")
+
+        nil while filler.write_nonblock("x" * 4096, exception: false) != :wait_writable
+
+        w.write("a" * 8000)
+        t1 = Thread.new { w.flush }
+        Thread.pass until t1.stop?
+        t2 = Thread.new { w.sync = true; w.write("b" * 100, "c" * 100) }
+        Thread.pass until t2.stop?
+
+        reader = Thread.new { r.read }
+        assert_join_threads([t1, t2])
+        w.close
+        filler.close
+        data = reader.value
+        assert_equal([8000, 100, 100], %w[a b c].map {|c| data.count(c) })
       EOS
     end
   end

@@ -128,6 +128,8 @@ class TC_IPAddr < Test::Unit::TestCase
     assert_raise(IPAddr::InvalidPrefixError) { IPAddr.new("::1/129") }
     assert_raise(IPAddr::InvalidPrefixError) { IPAddr.new("192.168.0.1/33") }
     assert_raise(IPAddr::InvalidPrefixError) { IPAddr.new("192.168.0.1/255.255.255.1") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("192.168.0.1/255.255.255.0/8") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("3ffe:505::1/ffff:ffff::/16") }
     assert_raise(IPAddr::AddressFamilyError) { IPAddr.new(1) }
     assert_raise(IPAddr::AddressFamilyError) { IPAddr.new("::ffff:192.168.1.2/120", Socket::AF_INET) }
     assert_raise(IPAddr::AddressFamilyError) { IPAddr.new("[::]", Socket::AF_INET) }
@@ -186,6 +188,23 @@ class TC_IPAddr < Test::Unit::TestCase
     assert_raise(IPAddr::InvalidAddressError) {
       IPAddr.ntop("\xFE\x80\x00\x00\x00\x00\x00\x00\xF0\x9F\x99\x85\xF0\x9F\x99\x86")
     }
+  end
+
+  def test_class_netmask
+    assert_equal("0.0.0.0", IPAddr.netmask(0, Socket::AF_INET))
+    assert_equal("255.255.255.0", IPAddr.netmask(24, Socket::AF_INET))
+    assert_equal("255.255.255.255", IPAddr.netmask(32, Socket::AF_INET))
+    assert_raise(IPAddr::InvalidPrefixError) { IPAddr.netmask(33, Socket::AF_INET) }
+    assert_raise(IPAddr::InvalidPrefixError) { IPAddr.netmask(-1, Socket::AF_INET) }
+
+    assert_equal("0000:0000:0000:0000:0000:0000:0000:0000", IPAddr.netmask(0, Socket::AF_INET6))
+    assert_equal("ffff:ffff:ffff:ffff:0000:0000:0000:0000", IPAddr.netmask(64, Socket::AF_INET6))
+    assert_equal("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", IPAddr.netmask(128, Socket::AF_INET6))
+    assert_raise(IPAddr::InvalidPrefixError) { IPAddr.netmask(129, Socket::AF_INET6) }
+    assert_raise(IPAddr::InvalidPrefixError) { IPAddr.netmask(-1, Socket::AF_INET6) }
+
+    assert_raise(IPAddr::AddressFamilyError) { IPAddr.netmask(24) }
+    assert_raise(IPAddr::AddressFamilyError) { IPAddr.netmask(24, Socket::AF_UNSPEC) }
   end
 
   def test_ipv4_compat
@@ -552,6 +571,8 @@ class TC_Operator < Test::Unit::TestCase
     assert_equal("192.168.2.0", a.to_s)
     assert_raise(IPAddr::InvalidPrefixError) {a.mask("255.255.0.255")}
     assert_raise(IPAddr::InvalidPrefixError) {@a.mask("ffff:1::")}
+    assert_raise(IPAddr::InvalidAddressError) {a.mask("255.255.255.0/8")}
+    assert_raise(IPAddr::InvalidAddressError) {@a.mask("ffff:ffff::/16")}
   end
 
   def test_include?
@@ -575,6 +596,22 @@ class TC_Operator < Test::Unit::TestCase
   def test_native_coerce_mask_addr
     assert_equal(IPAddr.new("0.0.0.2/255.255.255.255"), IPAddr.new("::2").native)
     assert_equal(IPAddr.new("0.0.0.2/255.255.255.255").to_range, IPAddr.new("::2").native.to_range)
+  end
+
+  def test_native_drops_zone_id
+    a = IPAddr.new("::ffff:192.168.1.2%eth0")
+    b = a.native
+    c = IPAddr.new("192.168.1.2")
+    assert_equal(Socket::AF_INET, b.family)
+    assert_equal(c, b)
+    assert_equal(true, b.eql?(c))
+    assert_equal(c.hash, b.hash)
+    assert_equal(1, [b, c].uniq.size)
+    assert_equal("%eth0", a.zone_id)
+
+    b = IPAddr.new("::192.168.1.2%eth0").native
+    assert_equal(true, b.eql?(c))
+    assert_equal(c.hash, b.hash)
   end
 
   def test_loopback?

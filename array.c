@@ -19,6 +19,7 @@
 #include "internal/enum.h"
 #include "internal/gc.h"
 #include "internal/hash.h"
+#include "internal/imemo.h"
 #include "internal/numeric.h"
 #include "internal/object.h"
 #include "internal/proc.h"
@@ -65,9 +66,6 @@ VALUE rb_cArray_empty_frozen;
  *                they cannot be modified. Not updating the reference count
  *                improves copy-on-write performance. Their reference count is
  *                assumed to be infinity.
- * 14:  RARRAY_PTR_IN_USE_FLAG
- *          The buffer of the array is in use. This is only used during
- *          debugging.
  * 19:  RARRAY_FAKEARY
  *            The array is not allocated or managed by the garbage collector.
  *            Typically, the array object header (struct RString) is temporarily
@@ -297,23 +295,6 @@ ary_verify_(VALUE ary, const char *file, int line)
 #else
 #define ary_verify(ary) ((void)0)
 #endif
-
-VALUE *
-rb_ary_ptr_use_start(VALUE ary)
-{
-#if ARRAY_DEBUG
-    FL_SET_RAW(ary, RARRAY_PTR_IN_USE_FLAG);
-#endif
-    return (VALUE *)RARRAY_CONST_PTR(ary);
-}
-
-void
-rb_ary_ptr_use_end(VALUE ary)
-{
-#if ARRAY_DEBUG
-    FL_UNSET_RAW(ary, RARRAY_PTR_IN_USE_FLAG);
-#endif
-}
 
 void
 rb_mem_clear(VALUE *mem, rb_len_t size)
@@ -2849,6 +2830,12 @@ rb_builtin_ary_first(rb_execution_context_t *ec, VALUE self)
     return ary_first(self);
 }
 
+VALUE
+rb_builtin_ary_last(rb_execution_context_t *ec, VALUE self)
+{
+    return ary_last(self);
+}
+
 // Push a value onto an array and return the value.
 static VALUE
 rb_jit_ary_push(rb_execution_context_t *ec, VALUE self, VALUE ary, VALUE val)
@@ -3702,6 +3689,17 @@ rb_ary_sort_bang(VALUE ary)
             ary_memcpy(ary, 0, ARY_EMBED_LEN(tmp), ARY_EMBED_PTR(tmp));
             ARY_SET_LEN(ary, ARY_EMBED_LEN(tmp));
         }
+        else if (ARY_SHARED_ROOT_REFCNT(tmp) > 1) {
+            RUBY_ASSERT(!ARY_SHARED_P(ary));
+            if (len > ARY_CAPA(ary)) {
+                ary_resize_capa(ary, len);
+            }
+            ary_memcpy(ary, 0, len, ARY_HEAP_PTR(tmp));
+            ARY_SET_LEN(ary, len);
+            FL_UNSET(tmp, RARRAY_SHARED_ROOT_FLAG);
+            ARY_SET_CAPA(tmp, RARRAY_LEN(tmp));
+            OBJ_FREEZE(tmp);
+        }
         else {
             if (!ARY_EMBED_P(ary) && ARY_HEAP_PTR(ary) == ARY_HEAP_PTR(tmp)) {
                 FL_UNSET_SHARED(ary);
@@ -3993,8 +3991,16 @@ rb_get_values_at(VALUE obj, rb_len_t olen, int argc, const VALUE *argv, VALUE (*
             for (j = beg; j < end; j++) {
                 rb_ary_push(result, (*func)(obj, j));
             }
-            if (beg + len > j)
-                rb_ary_resize(result, RARRAY_LEN(result) + (beg + len) - j);
+            if (beg + len > j) {
+                /* beg + len does not exceed RB_LEN_MAX, but adding it
+                 * to the length of the result can overflow. */
+                const rb_len_t rest = beg + len - j;
+                if (rest > ARY_MAX_SIZE - RARRAY_LEN(result)) {
+                    rb_raise(rb_eIndexError, "index %"PRIdLEN" too big",
+                             beg + len - 1);
+                }
+                rb_ary_resize(result, RARRAY_LEN(result) + rest);
+            }
             continue;
         }
         rb_ary_push(result, (*func)(obj, NUM2LEN(argv[i])));
@@ -4735,10 +4741,10 @@ rb_ary_delete_if(VALUE ary)
 static VALUE
 take_i(RB_BLOCK_CALL_FUNC_ARGLIST(val, cbarg))
 {
-    VALUE *args = (VALUE *)cbarg;
+    struct MEMO *memo = MEMO_CAST(cbarg);
     if (argc > 1) val = rb_ary_new4(argc, argv);
-    rb_ary_push(args[0], val);
-    if (--args[1] == 0) rb_iter_break();
+    rb_ary_push(memo->v1, val);
+    if (--memo->u3.cnt == 0) rb_iter_break();
     return Qnil;
 }
 
@@ -4746,15 +4752,16 @@ static VALUE
 take_items(VALUE obj, rb_len_t n)
 {
     VALUE result = rb_check_array_type(obj);
-    VALUE args[2];
+    VALUE memo;
 
     if (n == 0) return result;
     if (!NIL_P(result)) return rb_ary_subseq(result, 0, n);
     result = rb_ary_new2(n);
-    args[0] = result; args[1] = (VALUE)n;
-    if (UNDEF_P(rb_check_block_call(obj, idEach, 0, 0, take_i, (VALUE)args)))
+    memo = (VALUE)rb_imemo_memo_new(result, Qnil, n);
+    if (UNDEF_P(rb_check_block_call(obj, idEach, 0, 0, take_i, memo)))
         rb_raise(rb_eTypeError, "wrong argument type %"PRIsVALUE" (must respond to :each)",
                  rb_obj_class(obj));
+    RB_GC_GUARD(memo);
     return result;
 }
 

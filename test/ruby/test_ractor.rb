@@ -166,6 +166,16 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_shareable_proc_argument_forward
+    assert_ractor(<<~'RUBY')
+      def foo(*a) = a
+      def bar(...) = Ractor.shareable_proc { foo(...) }
+
+      pr = bar(1, 2)
+      assert_equal([1, 2], pr.call)
+    RUBY
+  end
+
   def test_shareability_error_uses_inspect
     x = (+"").instance_exec { method(:to_s) }
     def x.to_s
@@ -393,6 +403,28 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_port_cannot_be_reinitialized
+    assert_ractor(<<~'RUBY')
+      port = Ractor::Port.new
+      assert_raise(TypeError) { Ractor::Port.allocate }
+      assert_raise(TypeError) { port.dup }
+      assert_raise(TypeError) { port.clone }
+      assert_raise(FrozenError) { port.__send__(:initialize_copy, Ractor::Port.new) }
+
+      # another Ractor must not be able to take the port over
+      r = Ractor.new(port) do |pt|
+        pt.__send__(:initialize)
+        pt.receive(timeout: 0)
+      rescue Ractor::Error
+        :not_owner
+      end
+      assert_equal :not_owner, r.value
+
+      port << :ok
+      assert_equal :ok, port.receive
+    RUBY
+  end
+
   def test_read_frozen_class_fields_of_non_main
     assert_ractor(<<~'RUBY')
       port = Ractor::Port.new
@@ -436,6 +468,85 @@ class TestRactor < Test::Unit::TestCase
       assert_equal :done, owner.value
       GC.start
       assert_equal ["c"], c::CONST
+    RUBY
+  end
+
+  # The owner makes a frozen class field shareable while other Ractors may be reading it.
+  # It must flag the root last or else  a reader taking the FL_SHAREABLE fast path sees a
+  # shareable root with unshareable children.
+  def test_read_frozen_class_field_while_owner_makes_it_shareable
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class Box
+        def self.data = @data
+      end
+      graph = -> { Array.new(50_000) { |i| "s#{i}".freeze }.freeze }
+      Box.instance_variable_set(:@data, graph.())
+
+      duration = 0.5
+      readers = 4.times.map do |i|
+        Ractor.new(duration, i.zero?) do |duration, trigger|
+          torn = 0
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + duration
+          while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+            v = Box.data
+            torn += 1 if Ractor.shareable?(v) && !Ractor.shareable?(v.last)
+            sleep(rand * 0.05) unless trigger
+          end
+          torn
+        end
+      end
+
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + duration
+      while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+        Box.instance_variable_set(:@data, graph.())
+      end
+
+      assert_equal [0] * readers.size, readers.map(&:value)
+    RUBY
+  end
+
+  # Like the above, but the torn node is an interior node of one class field's graph that is
+  # also another class field's root. Every node, not just the root, must be flagged after
+  # its children.
+  def test_read_frozen_class_field_interior_while_owner_makes_it_shareable
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class Box
+        def self.outer = @outer
+        def self.inner = @inner
+      end
+      publish = -> {
+        inner = Array.new(50_000) { |i| "s#{i}".freeze }.freeze
+        Box.instance_variable_set(:@inner, inner)
+        Box.instance_variable_set(:@outer, [inner].freeze)
+      }
+      publish.()
+
+      duration = 0.5
+      triggers = 2.times.map do
+        Ractor.new(duration) do |duration|
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + duration
+          Box.outer while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+          0
+        end
+      end
+      readers = 4.times.map do
+        Ractor.new(duration) do |duration|
+          torn = 0
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + duration
+          while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+            v = Box.inner
+            torn += 1 if Ractor.shareable?(v) && !Ractor.shareable?(v.last)
+            sleep(rand * 0.05)
+          end
+          torn
+        end
+      end
+
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + duration
+      publish.() while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+
+      assert_equal [0] * readers.size, readers.map(&:value)
+      triggers.each(&:join)
     RUBY
   end
 
@@ -756,6 +867,22 @@ class TestRactor < Test::Unit::TestCase
         end
       end.value
       assert_equal "uh oh", err_msg
+    RUBY
+  end
+
+  # The main Ractor can't copy the exception back, so it must send that error instead
+  def test_require_raises_uncopyable_exception
+    assert_ractor(<<~'RUBY', timeout: 30)
+      require "tempfile"
+      f = Tempfile.new(["file_to_require_from_ractor", ".rb"])
+      f.write("e = RuntimeError.new('uh oh'); e.instance_variable_set(:@m, Mutex.new); raise e")
+      f.flush
+      err = Ractor.new(f.path) do |path|
+        require path
+      rescue Exception => e
+        e.class
+      end.value
+      assert_equal Ractor::Error, err
     RUBY
   end
 
@@ -1423,6 +1550,16 @@ class TestRactor < Test::Unit::TestCase
       assert_equal 4, ports.size
     RUBY
   end
+
+  def test_gc_stress_pooled_pages_no_crash
+    assert_separately([{"RUBY_GC_HEAP_OLDOBJECT_LIMIT_FACTOR" => "0.1"}, "-W0"], __FILE__, __LINE__, <<-'RUBY')
+      r = Ractor.new do
+        GC.stress = true
+        +""
+      end
+      assert_equal "", r.value
+    RUBY
+  end
   def test_port_receive_timeout
     assert_separately([], __FILE__, __LINE__, <<-'RUBY')
       Warning[:experimental] = false
@@ -1465,6 +1602,71 @@ class TestRactor < Test::Unit::TestCase
 
       p2 << :b
       assert_equal [p2, :b], Ractor.select(p1, p2, timeout: 10)
+    RUBY
+  end
+
+  def test_select_on_port_of_other_ractor
+    assert_ractor(<<~'RUBY')
+      mine = Ractor::Port.new
+      r = Ractor.new { Ractor.main << Ractor::Port.new; Ractor.receive }
+      foreign = Ractor.receive
+      mine << :secret
+
+      assert_raise(Ractor::Error) { Ractor.select(foreign, timeout: 0) }
+      assert_equal :secret, mine.receive(timeout: 0)
+
+      r << :done
+      r.join
+    RUBY
+  end
+
+  def test_select_closed_port_raises_regardless_of_order
+    assert_separately([], __FILE__, __LINE__, <<-'RUBY')
+      Warning[:experimental] = false
+      ready, closed = Ractor::Port.new, Ractor::Port.new
+      ready << :msg
+      closed.close
+
+      assert_raise(Ractor::ClosedError) { Ractor.select(ready, closed, timeout: 0) }
+      assert_raise(Ractor::ClosedError) { Ractor.select(closed, ready, timeout: 0) }
+      assert_raise(Ractor::ClosedError) { Ractor.select(ready, closed) }
+      assert_equal [ready, :msg], Ractor.select(ready, timeout: 0)
+
+      queued = Ractor::Port.new
+      queued << :kept
+      queued.close
+      assert_equal [queued, :kept], Ractor.select(ready, queued, timeout: 0)
+      assert_raise(Ractor::ClosedError) { Ractor.select(ready, queued, timeout: 0) }
+    RUBY
+  end
+
+  def test_select_port_closed_while_another_receives
+    assert_separately([], __FILE__, __LINE__, <<-'RUBY')
+      Warning[:experimental] = false
+      ready, closed = Ractor::Port.new, Ractor::Port.new
+      main = Thread.current
+      t = Thread.new do
+        Thread.pass until main.status == "sleep"
+        # both land before the waiting select runs again
+        ready << :msg
+        closed.close
+      end
+
+      assert_raise(Ractor::ClosedError) { Ractor.select(ready, closed) }
+      t.join
+      assert_equal :msg, ready.receive(timeout: 0)
+    RUBY
+  end
+
+  def test_select_all_ports_closed
+    assert_separately([], __FILE__, __LINE__, <<-'RUBY')
+      Warning[:experimental] = false
+      p1, p2 = Ractor::Port.new, Ractor::Port.new
+      p1.close
+      p2.close
+
+      assert_raise(Ractor::ClosedError) { Ractor.select(p1, p2) }
+      assert_raise(Ractor::ClosedError) { Ractor.select(p1, p2, timeout: 0) }
     RUBY
   end
 

@@ -106,6 +106,14 @@
 # define ARG_UNUSED
 #endif
 
+/* For functions whose error must not be dropped, e.g. those emitting into
+   the compiled program: ignoring one leaves a broken program. */
+#if defined(__GNUC__)
+# define ONIG_NODISCARD  __attribute__ ((warn_unused_result))
+#else
+# define ONIG_NODISCARD
+#endif
+
 #if !defined(RUBY) && defined(RUBY_EXPORT)
 # define RUBY
 #endif
@@ -123,6 +131,14 @@
 #  define LONG_LONG long long
 # endif
 #endif /* RUBY */
+
+#if defined(RB_THREAD_LOCAL_SPECIFIER)
+# define ONIG_THREAD_LOCAL RB_THREAD_LOCAL_SPECIFIER
+#elif defined(_MSC_VER)
+# define ONIG_THREAD_LOCAL __declspec(thread)
+#elif defined(_WIN32) && defined(__GNUC__)
+# define ONIG_THREAD_LOCAL __thread
+#endif
 
 #include <stdarg.h>
 
@@ -152,6 +168,9 @@
 
 #ifdef RUBY
 
+/* The interrupts may raise (e.g. Thread#raise).  rb_reg_check_ints() keeps
+   that from jumping out of the matcher, which would leak what it holds; the
+   matcher frees it and returns ONIGERR_INTERRUPTED, and re.c raises again. */
 # define CHECK_INTERRUPT_IN_MATCH_AT do { \
   msa->counter++; \
   if (msa->counter >= 128) { \
@@ -159,9 +178,13 @@
     if (rb_reg_timeout_p(reg, &msa->end_time)) { \
       goto timeout; \
     } \
-    rb_thread_check_ints(); \
+    if (rb_reg_check_ints()) { \
+      goto interrupted; \
+    } \
   } \
 } while(0)
+/* Internal to Ruby: never returned to the users of the Onigmo API. */
+# define ONIGERR_INTERRUPTED                               -1100
 # define onig_st_init_table                  st_init_table
 # define onig_st_init_table_with_size        st_init_table_with_size
 # define onig_st_init_numtable               st_init_numtable
@@ -352,14 +375,14 @@ typedef unsigned int  BitStatusType;
 
 #define BIT_STATUS_ON_AT(stats,n) do {\
   if ((n) < (int )BIT_STATUS_BITS_NUM)\
-    (stats) |= (1 << (n));\
+    (stats) |= ((BitStatusType )1 << (n));\
   else\
     (stats) |= 1;\
 } while (0)
 
 #define BIT_STATUS_ON_AT_SIMPLE(stats,n) do {\
   if ((n) < (int )BIT_STATUS_BITS_NUM)\
-    (stats) |= (1 << (n));\
+    (stats) |= ((BitStatusType )1 << (n));\
 } while (0)
 
 
@@ -869,8 +892,7 @@ typedef struct _OnigStackType {
     } absent_pos;
 #ifdef USE_MATCH_CACHE
     struct {
-      OnigPosition index; /* index of the match cache buffer */
-      uint8_t mask;       /* bit-mask for the match cache buffer */
+      OnigPosition bit;   /* of the match cache table */
     } match_cache_point;
 #endif
   } u;
@@ -883,6 +905,7 @@ typedef struct {
   int outer_repeat_mem;
   long num_cache_points_at_outer_repeat;
   long num_cache_points_in_outer_repeat;
+  int num_cache_points_of_outer_repeat_inc;
   int lookaround_nesting;
   UChar *match_addr;
 } OnigCacheOpcode;
@@ -916,12 +939,17 @@ typedef struct {
   long             num_cache_opcodes;
   OnigCacheOpcode* cache_opcodes;
   long             num_cache_points;
+  /* the match cache table: a flat bit array, or a sparse table (regexec.c) */
   uint8_t*         match_cache_buf;
+  struct OnigMatchCacheSparse* match_cache_sparse;
+  int              match_cache_error; /* a chunk of the sparse table could not be allocated */
 #endif
 } OnigMatchArg;
 
 #define NUM_CACHE_OPCODES_UNINIT      1
 #define NUM_CACHE_OPCODES_IMPOSSIBLE -1
+
+#define MATCH_CACHE_TOO_MANY_POINTS   1
 
 #define MATCH_CACHE_STATUS_UNINIT    1
 #define MATCH_CACHE_STATUS_INIT      2
@@ -991,6 +1019,8 @@ extern int onig_st_insert_strend(hash_table_type* table, const UChar* str_key, c
 extern size_t onig_memsize(const regex_t *reg);
 extern size_t onig_region_memsize(const struct re_registers *regs);
 bool rb_reg_timeout_p(regex_t *reg, void *end_time);
+int rb_reg_check_ints(void);
+void rb_reg_warn(const char *sourcefile, int sourceline, const char *msg);
 #endif
 
 RUBY_SYMBOL_EXPORT_END

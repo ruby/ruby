@@ -420,6 +420,9 @@ typedef enum {
     /* a rescue else statement within a lambda expression */
     PM_CONTEXT_LAMBDA_ELSE,
 
+    /* expressions in lambda parameters */
+    PM_CONTEXT_LAMBDA_PARAMETERS,
+
     /* a rescue statement within a lambda expression */
     PM_CONTEXT_LAMBDA_RESCUE,
 
@@ -456,6 +459,9 @@ typedef enum {
     /* a BEGIN block */
     PM_CONTEXT_PREEXE,
 
+    /* the exception list and assignment target of a rescue clause */
+    PM_CONTEXT_RESCUE_HEADER,
+
     /* a modifier rescue clause */
     PM_CONTEXT_RESCUE_MODIFIER,
 
@@ -487,17 +493,12 @@ typedef enum {
     PM_CONTEXT_MAXIMUM,
 } pm_context_t;
 
-/* This is a node in a linked list of contexts. */
-typedef struct pm_context_node {
-    /* The context that this node represents. */
+typedef struct {
     pm_context_t context;
 
-    /* A pointer to the previous context in the linked list. */
-    struct pm_context_node *prev;
-
-    /* One bit set per context in this list, including one for this node. */
-    uint64_t mask;
-} pm_context_node_t;
+    /* Popping the outermost occurrence clears this context's membership bit. */
+    bool outermost;
+} pm_context_frame_t;
 
 /* The type of shareable constant value that can be set. */
 typedef uint8_t pm_shareable_constant_value_t;
@@ -745,8 +746,11 @@ struct pm_parser_t {
     /* The pointer to the start of the source. */
     const uint8_t *start;
 
-    /* The pointer to the end of the source. */
+    /* The end of the full input, including the data section. */
     const uint8_t *end;
+
+    /* The end of the Ruby code, at the start of the __END__ marker if present. */
+    const uint8_t *source_end;
 
     /* The previous token we were considering. */
     pm_token_t previous;
@@ -828,15 +832,13 @@ struct pm_parser_t {
      */
     pm_scope_t *free_scopes;
 
-    /* The current parsing context. */
-    pm_context_node_t *current_context;
+    /* Slot 0 holds PM_CONTEXT_NONE. The depth indexes the current frame. */
+    pm_context_frame_t *contexts;
+    uint32_t context_depth;
+    uint32_t context_capacity;
 
-    /*
-     * Context nodes that have been popped, kept for reuse by the next push.
-     * Context nodes are allocated from the scratch arena, so they are never
-     * freed individually.
-     */
-    pm_context_node_t *free_contexts;
+    /* One bit per context present anywhere on the stack. */
+    uint64_t context_mask;
 
     /*
      * The encoding functions for the current file is attached to the parser as
@@ -852,8 +854,8 @@ struct pm_parser_t {
     pm_encoding_changed_callback_t encoding_changed_callback;
 
     /*
-     * This pointer indicates where a comment must start if it is to be
-     * considered an encoding comment.
+     * Start of the source line that can contain an encoding comment, or NULL
+     * if there is no eligible line.
      */
     const uint8_t *encoding_comment_start;
 
@@ -1076,13 +1078,8 @@ struct pm_parser_t {
      */
     bool encoding_changed;
 
-    /*
-     * This flag indicates that we are currently parsing a pattern matching
-     * expression and impacts that calculation of newlines.
-     */
-    bool pattern_matching_newlines;
-
-    /* This flag indicates that we are currently parsing a keyword argument. */
+    /* In bare method parameters and patterns, a newline after a label
+     * terminates the expression. Braced hash patterns clear this flag. */
     bool in_keyword_arg;
 
     /*
@@ -1105,14 +1102,10 @@ struct pm_parser_t {
     bool stack_exhausted_reported;
 
 #if defined(PRISM_HAS_NEON) || defined(PRISM_HAS_SSE2) || defined(PRISM_HAS_SWAR)
-    /*
-     * Cached lookup tables for pm_strpbrk's SIMD fast path. Avoids rebuilding
-     * the nibble-based tables on every call when the charset hasn't changed
-     * (which is the common case during string/regex/list lexing).
-     */
+    /* Breakpoint lookup tables shared by the ASCII and encoding-aware scanners. */
     struct {
-        /* The cached charset (null-terminated, max 11 chars + NUL). */
-        uint8_t charset[12];
+        /* The NUL-padded charset used to build the lookup tables. */
+        uint8_t charset[PM_STRPBRK_CACHE_SIZE];
 
         /* Nibble-based low lookup table for SIMD matching. */
         uint8_t low_lut[16];
@@ -1120,7 +1113,7 @@ struct pm_parser_t {
         /* Nibble-based high lookup table for SIMD matching. */
         uint8_t high_lut[16];
 
-        /* Scalar fallback table (4 x 64-bit bitmasks covering all ASCII). */
+        /* One bit per byte for scalar breakpoint checks. */
         uint64_t table[4];
     } strpbrk_cache;
 #endif

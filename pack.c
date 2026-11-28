@@ -913,6 +913,9 @@ pack_pack(rb_execution_context_t *ec, VALUE ary, VALUE fmt, VALUE buffer)
                 }
 
                 rb_str_buf_cat(res, RSTRING_PTR(buf), RSTRING_LEN(buf));
+                /* rb_str_buf_cat may trigger GC while resizing res before
+                 * copying from buf. */
+                RB_GC_GUARD(buf);
             }
             break;
 
@@ -1521,7 +1524,8 @@ pack_unpack_internal(VALUE str, VALUE fmt, VALUE ofs, enum unpack_mode mode)
 
           case 'u':
             {
-                VALUE buf = rb_str_new(0, (send - s)*3/4);
+                /* (send - s) * 3 / 4, computed without overflow */
+                VALUE buf = rb_str_new(0, (send - s) / 4 * 3 + (send - s) % 4 * 3 / 4);
                 char *ptr = RSTRING_PTR(buf);
                 rb_len_t total = 0;
 

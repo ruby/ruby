@@ -6248,7 +6248,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     pm_node_list_t *block_locals = NULL;
     bool trailing_comma = false;
 
-    if (PM_NODE_TYPE_P(scope_node->ast_node, PM_CLASS_NODE) || PM_NODE_TYPE_P(scope_node->ast_node, PM_MODULE_NODE)) {
+    if (body->type == ISEQ_TYPE_CLASS) {
         PUSH_TRACE(ret, RUBY_EVENT_CLASS);
     }
 
@@ -7049,20 +7049,18 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         break;
       }
       case ISEQ_TYPE_BLOCK: {
+        // A for-loop target is assigned during block argument setup, before
+        // the body's redo and next labels are in scope and before B_CALL.
+        if (PM_NODE_TYPE_P(scope_node->ast_node, PM_FOR_NODE)) {
+            pm_compile_for_node_index(iseq, ((const pm_for_node_t *) scope_node->ast_node)->index, ret, scope_node);
+        }
+
         LABEL *start = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL(0);
         LABEL *end = ISEQ_COMPILE_DATA(iseq)->end_label = NEW_LABEL(0);
         const pm_node_location_t block_location = { .line = body->location.first_lineno, .node_id = scope_node->ast_node->node_id };
 
         start->rescued = LABEL_RESCUE_BEG;
         end->rescued = LABEL_RESCUE_END;
-
-        // For nodes automatically assign the iteration variable to whatever
-        // index variable. We need to handle that write here because it has
-        // to happen in the context of the block. Note that this happens
-        // before the B_CALL tracepoint event.
-        if (PM_NODE_TYPE_P(scope_node->ast_node, PM_FOR_NODE)) {
-            pm_compile_for_node_index(iseq, ((const pm_for_node_t *) scope_node->ast_node)->index, ret, scope_node);
-        }
 
         PUSH_TRACE(ret, RUBY_EVENT_B_CALL);
         PUSH_INSN(ret, block_location, nop);
@@ -7170,7 +7168,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         break;
     }
 
-    if (PM_NODE_TYPE_P(scope_node->ast_node, PM_CLASS_NODE) || PM_NODE_TYPE_P(scope_node->ast_node, PM_MODULE_NODE)) {
+    if (body->type == ISEQ_TYPE_CLASS) {
         const pm_node_location_t end_location = PM_NODE_END_LOCATION(scope_node->ast_node);
         PUSH_TRACE(ret, RUBY_EVENT_END);
         ISEQ_COMPILE_DATA(iseq)->last_line = end_location.line;
@@ -8691,7 +8689,8 @@ pm_compile_return_node(rb_iseq_t *iseq, const pm_return_node_t *node, const pm_n
         break;
     }
 
-    if (type == ISEQ_TYPE_METHOD) {
+    bool direct_return = can_inline_return(iseq, type);
+    if (direct_return) {
         splabel = NEW_LABEL(0);
         PUSH_LABEL(ret, splabel);
         PUSH_ADJUST(ret, *location, 0);
@@ -8704,7 +8703,7 @@ pm_compile_return_node(rb_iseq_t *iseq, const pm_return_node_t *node, const pm_n
         PUSH_INSN(ret, *location, putnil);
     }
 
-    if (type == ISEQ_TYPE_METHOD && can_add_ensure_iseq(iseq)) {
+    if (direct_return) {
         pm_add_ensure_iseq(ret, iseq, 1, scope_node);
         PUSH_TRACE(ret, RUBY_EVENT_RETURN);
         PUSH_INSN(ret, *location, leave);
@@ -10232,33 +10231,28 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         LINK_ANCHOR *outer_pre = scope_node->pre_execution_anchor;
         RUBY_ASSERT(outer_pre != NULL);
 
-        // BEGIN{} nodes can be nested, so here we're going to do the same thing
-        // that we did for the top-level compilation where we create two
-        // anchors and then join them in the correct order into the resulting
-        // anchor.
-        DECL_ANCHOR(inner_pre);
-        scope_node->pre_execution_anchor = inner_pre;
-
-        DECL_ANCHOR(inner_body);
-
         if (cast->statements != NULL) {
             const pm_node_list_t *body = &cast->statements->body;
+            LINK_ANCHOR *body_anchor = outer_pre;
+            DECL_ANCHOR(inner_body);
+
+            // Nested BEGIN blocks run before the rest of this BEGIN body.
+            if (PM_NODE_FLAG_P(cast->statements, PM_STATEMENTS_FLAGS_CONTAINS_PRE_EXECUTION)) {
+                body_anchor = inner_body;
+            }
 
             for (uint32_t index = 0; index < body->size; index++) {
-                pm_compile_node(iseq, body->nodes[index], inner_body, true, scope_node);
+                pm_compile_node(iseq, body->nodes[index], body_anchor, true, scope_node);
+            }
+
+            if (body_anchor == inner_body) {
+                PUSH_SEQ(outer_pre, inner_body);
             }
         }
 
         if (!popped) {
-            PUSH_INSN(inner_body, location, putnil);
+            PUSH_INSN(outer_pre, location, putnil);
         }
-
-        // Now that everything has been compiled, join both anchors together
-        // into the correct outer pre execution anchor, and reset the value so
-        // that subsequent BEGIN{} nodes can be compiled correctly.
-        PUSH_SEQ(outer_pre, inner_pre);
-        PUSH_SEQ(outer_pre, inner_body);
-        scope_node->pre_execution_anchor = outer_pre;
 
         return;
       }
@@ -11119,7 +11113,7 @@ VALUE
 pm_parse_file(pm_parse_result_t *result, VALUE filepath, VALUE *script_lines)
 {
     result->node.filepath_encoding = rb_enc_get(filepath);
-    pm_options_filepath_set(result->options, RSTRING_PTR(filepath));
+    pm_options_filepath_set(result->options, RSTRING_PTR(filepath), RSTRING_LEN(filepath));
     RB_GC_GUARD(filepath);
 
     pm_options_version_for_current_ruby_set(result->options);
@@ -11177,10 +11171,11 @@ pm_parse_string(pm_parse_result_t *result, VALUE source, VALUE filepath, VALUE *
 
     pm_options_frozen_string_literal_init(result->options);
     result->source = pm_source_constant_new((const uint8_t *) RSTRING_PTR(source), (size_t) RSTRING_LEN(source));
-    pm_options_encoding_set(result->options, rb_enc_name(encoding));
+    const char *encoding_name = rb_enc_name(encoding);
+    pm_options_encoding_set(result->options, encoding_name, strlen(encoding_name));
 
     result->node.filepath_encoding = rb_enc_get(filepath);
-    pm_options_filepath_set(result->options, RSTRING_PTR(filepath));
+    pm_options_filepath_set(result->options, RSTRING_PTR(filepath), RSTRING_LEN(filepath));
 
     pm_options_version_for_current_ruby_set(result->options);
     pm_options_stack_budget_init(result->options);

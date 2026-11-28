@@ -10,6 +10,7 @@
 #include "prism/internal/diagnostic.h"
 #include "prism/internal/encoding.h"
 #include "prism/internal/memchr.h"
+#include "prism/internal/memequal.h"
 #include "prism/internal/node.h"
 #include "prism/internal/options.h"
 #include "prism/internal/parser.h"
@@ -90,21 +91,24 @@ pm_regexp_format_for_error(pm_buffer_t *buffer, const pm_encoding_t *encoding, c
             size_t width = pm_encoding_char_width(encoding, cursor, end - cursor);
 
             if (width == 0) {
-                pm_buffer_append_format(buffer, "\\x%02X", byte);
+                pm_buffer_append_byte_escape(buffer, byte);
                 cursor++;
                 continue;
             }
 
             int32_t codepoint = pm_encoding_unicode_codepoint(encoding, cursor, width);
             if (codepoint >= 0x10000) {
-                pm_buffer_append_format(buffer, "\\u{%X}", (unsigned int) codepoint);
+                PM_BUFFER_APPEND_LITERAL(buffer, "\\u{");
+                pm_buffer_append_hexadecimal(buffer, (uint32_t) codepoint, 0);
+                pm_buffer_append_byte(buffer, '}');
             } else if (codepoint >= 0) {
-                pm_buffer_append_format(buffer, "\\u%04X", (unsigned int) codepoint);
+                PM_BUFFER_APPEND_LITERAL(buffer, "\\u");
+                pm_buffer_append_hexadecimal(buffer, (uint32_t) codepoint, 4);
             } else if (width == 1) {
-                pm_buffer_append_format(buffer, "\\x%02X", byte);
+                pm_buffer_append_byte_escape(buffer, byte);
             } else {
                 pm_buffer_append_string(buffer, "\\x{", 3);
-                for (size_t index = 0; index < width; index++) pm_buffer_append_format(buffer, "%02X", cursor[index]);
+                for (size_t index = 0; index < width; index++) pm_buffer_append_hexadecimal(buffer, cursor[index], 2);
                 pm_buffer_append_byte(buffer, '}');
             }
 
@@ -116,7 +120,7 @@ pm_regexp_format_for_error(pm_buffer_t *buffer, const pm_encoding_t *encoding, c
             pm_buffer_append_byte(buffer, byte);
             cursor++;
         } else {
-            pm_buffer_append_format(buffer, "\\x%02X", byte);
+            pm_buffer_append_byte_escape(buffer, byte);
             cursor++;
         }
     }
@@ -161,17 +165,17 @@ typedef struct {
 } pm_regexp_t;
 
 /**
- * Write the letters of the options that an error shows after the quoted
- * regular expression, the way Ruby writes them: m, i, and x, in that order. The
- * encoding options are not shown.
+ * Write the option letters shown after a quoted regular expression in a
+ * diagnostic and return the number written. Ruby shows m, i, and x in that
+ * order and omits encoding options.
  */
-static void
-pm_regexp_option_letters(pm_node_flags_t flags, char letters[4]) {
+static size_t
+pm_regexp_option_letters(pm_node_flags_t flags, char letters[3]) {
     size_t index = 0;
     if (flags & PM_REGULAR_EXPRESSION_FLAGS_MULTI_LINE) letters[index++] = 'm';
     if (flags & PM_REGULAR_EXPRESSION_FLAGS_IGNORE_CASE) letters[index++] = 'i';
     if (flags & PM_REGULAR_EXPRESSION_FLAGS_EXTENDED) letters[index++] = 'x';
-    letters[index] = '\0';
+    return index;
 }
 
 /**
@@ -374,7 +378,7 @@ pm_regexp_name_binding(const pm_regexp_names_t *names, pm_regexp_name_t name, ui
     while (names->bindings[index].capture != 0) {
         pm_regexp_name_binding_t *binding = &names->bindings[index];
         const pm_regexp_name_t *capture = &names->values[binding->capture - 1];
-        if (binding->hash == hash && capture->length == name.length && memcmp(capture->start, name.start, name.length) == 0) return binding;
+        if (binding->hash == hash && capture->length == name.length && pm_memequal(capture->start, name.start, name.length)) return binding;
         index = (index + 1) & mask;
     }
 
@@ -538,6 +542,32 @@ pm_regexp_source_offset(const pm_regexp_parser_t *parser, const uint8_t *positio
     return pm_regexp_offsets_map(parser->offsets, parser->source_start, content, start);
 }
 
+/** Report a message followed by the quoted regular expression and its options. */
+static void
+pm_regexp_error_with_content(const pm_regexp_t *regexp, uint32_t start, uint32_t length, const char *message, size_t message_length) {
+    pm_parser_t *parser = regexp->parser;
+
+    char letters[3];
+    size_t letters_length = pm_regexp_option_letters(regexp->flags, letters);
+
+    pm_buffer_t buffer = { 0 };
+    pm_buffer_append_string(&buffer, message, message_length);
+    pm_buffer_append_string(&buffer, ": /", 3);
+    pm_regexp_format_for_error(&buffer, regexp->encoding, regexp->source, regexp->size);
+    pm_buffer_append_byte(&buffer, '/');
+    pm_buffer_append_string(&buffer, letters, letters_length);
+
+    pm_diagnostic_list_append_slice(
+        &parser->metadata_arena,
+        &parser->error_list,
+        start,
+        length,
+        PM_ERR_REGEXP_PARSE_ERROR,
+        pm_diagnostic_slice(pm_buffer_value(&buffer), buffer.length)
+    );
+    pm_buffer_cleanup(&buffer);
+}
+
 /**
  * Append a syntax error to the parser's error list, at the place in the source
  * of the given range of the content. The first eight messages are followed by
@@ -545,7 +575,7 @@ pm_regexp_source_offset(const pm_regexp_parser_t *parser, const uint8_t *positio
  * parenthesis: /a)/i".
  */
 static void
-pm_regexp_parse_error(pm_regexp_parser_t *regexp_parser, const uint8_t *start, const uint8_t *end, const char *message) {
+pm_regexp_parse_error(pm_regexp_parser_t *regexp_parser, const uint8_t *start, const uint8_t *end, const char *message, size_t message_length) {
     pm_parser_t *parser = regexp_parser->parser;
     const pm_regexp_t *regexp = regexp_parser->regexp;
 
@@ -555,24 +585,58 @@ pm_regexp_parse_error(pm_regexp_parser_t *regexp_parser, const uint8_t *start, c
     /* Recovery can report an error for every byte of the pattern. Limit how
      * many diagnostics copy it so the total message size remains linear. */
     if (regexp_parser->quoted_errors == 8) {
-        pm_diagnostic_list_append_format(&parser->metadata_arena, &parser->error_list, source_start, source_end - source_start, PM_ERR_REGEXP_PARSE_ERROR, message);
+        pm_diagnostic_list_append_slice(
+            &parser->metadata_arena,
+            &parser->error_list,
+            source_start,
+            source_end - source_start,
+            PM_ERR_REGEXP_PARSE_ERROR,
+            (pm_string_t) { .source = (const uint8_t *) message, .length = message_length }
+        );
     } else {
         regexp_parser->quoted_errors++;
-
-        char letters[4];
-        pm_regexp_option_letters(regexp->flags, letters);
-
-        pm_buffer_t buffer = { 0 };
-        pm_buffer_append_string(&buffer, message, strlen(message));
-        pm_buffer_append_string(&buffer, ": /", 3);
-        pm_regexp_format_for_error(&buffer, regexp->encoding, regexp->source, regexp->size);
-        pm_buffer_append_byte(&buffer, '/');
-        pm_buffer_append_string(&buffer, letters, strlen(letters));
-        pm_buffer_append_byte(&buffer, '\0');
-
-        pm_diagnostic_list_append_format(&parser->metadata_arena, &parser->error_list, source_start, source_end - source_start, PM_ERR_REGEXP_PARSE_ERROR, pm_buffer_value(&buffer));
-        pm_buffer_cleanup(&buffer);
+        pm_regexp_error_with_content(regexp, source_start, source_end - source_start, message, message_length);
     }
+}
+
+/* Report a literal message using its compile-time length. */
+#define PM_REGEXP_PARSE_ERROR(parser_, start_, end_, message_) \
+    pm_regexp_parse_error((parser_), (start_), (end_), "" message_, sizeof(message_) - 1)
+
+/** The text around a name quoted in a regular expression error. */
+typedef struct {
+    const char *before;
+    const char *after;
+    uint8_t before_length;
+    uint8_t after_length;
+} pm_regexp_quoted_error_t;
+
+#define PM_REGEXP_QUOTED_ERROR(before_, after_) \
+    { .before = "" before_, .after = "" after_, .before_length = sizeof(before_) - 1, .after_length = sizeof(after_) - 1 }
+
+static const pm_regexp_quoted_error_t pm_regexp_invalid_property_name = PM_REGEXP_QUOTED_ERROR("invalid character property name {", "}");
+static const pm_regexp_quoted_error_t pm_regexp_invalid_group_name = PM_REGEXP_QUOTED_ERROR("invalid group name <", ">");
+static const pm_regexp_quoted_error_t pm_regexp_invalid_char_in_group_name = PM_REGEXP_QUOTED_ERROR("invalid char in group name <", ">");
+static const pm_regexp_quoted_error_t pm_regexp_undefined_group = PM_REGEXP_QUOTED_ERROR("undefined group <", "> reference");
+static const pm_regexp_quoted_error_t pm_regexp_undefined_name = PM_REGEXP_QUOTED_ERROR("undefined name <", "> reference");
+static const pm_regexp_quoted_error_t pm_regexp_multiplex_name = PM_REGEXP_QUOTED_ERROR("multiplex definition name <", "> call");
+
+#undef PM_REGEXP_QUOTED_ERROR
+
+/**
+ * Report an error that quotes a name, like "undefined group <2> reference".
+ */
+static void
+pm_regexp_parse_quoted_error(pm_regexp_parser_t *parser, const uint8_t *start, const uint8_t *end, const pm_regexp_quoted_error_t *error) {
+    pm_buffer_t buffer = { 0 };
+    pm_buffer_append_string(&buffer, error->before, error->before_length);
+    pm_buffer_append_bytes(&buffer, start, (size_t) (end - start));
+    pm_buffer_append_string(&buffer, error->after, error->after_length);
+
+    /* A NUL in the name ends the message before the quoted regexp is appended. */
+    pm_string_t message = pm_diagnostic_slice(buffer.value, buffer.length);
+    pm_regexp_parse_error(parser, start, end, buffer.value, message.length);
+    pm_buffer_cleanup(&buffer);
 }
 
 /**
@@ -653,24 +717,6 @@ pm_regexp_skip_char(pm_regexp_parser_t *parser) {
     ptrdiff_t remaining = parser->end - parser->cursor;
     size_t width = parser->encoding_changed ? pm_encoding_char_width(parser->encoding, parser->cursor, remaining) : pm_encoding_utf_8_char_width(parser->cursor, remaining);
     parser->cursor += (width == 0) ? 1 : width;
-}
-
-/**
- * This advances the current token to the next instance of the given character.
- */
-static bool
-pm_regexp_char_find(pm_regexp_parser_t *parser, uint8_t value) {
-    if (pm_regexp_char_is_eof(parser)) {
-        return false;
-    }
-
-    const uint8_t *end = (const uint8_t *) pm_memchr(parser->cursor, value, (size_t) (parser->end - parser->cursor), parser->encoding_changed, parser->encoding);
-    if (end == NULL) {
-        return false;
-    }
-
-    parser->cursor = end + 1;
-    return true;
 }
 
 /**
@@ -798,7 +844,7 @@ pm_regexp_parse_interval(pm_regexp_parser_t *parser) {
 
     uint32_t lower;
     if (!pm_regexp_parse_interval_bound(parser, &cursor, &lower)) {
-        pm_regexp_parse_error(parser, start, cursor, "too big number for repeat range");
+        PM_REGEXP_PARSE_ERROR(parser, start, cursor, "too big number for repeat range");
         return PM_REGEXP_INTERVAL_INVALID;
     }
 
@@ -809,7 +855,7 @@ pm_regexp_parse_interval(pm_regexp_parser_t *parser) {
     if (cursor < end && *cursor == ',') {
         const uint8_t *digits = ++cursor;
         if (!pm_regexp_parse_interval_bound(parser, &cursor, &upper)) {
-            pm_regexp_parse_error(parser, start, cursor, "too big number for repeat range");
+            PM_REGEXP_PARSE_ERROR(parser, start, cursor, "too big number for repeat range");
             return PM_REGEXP_INTERVAL_INVALID;
         }
 
@@ -826,7 +872,7 @@ pm_regexp_parse_interval(pm_regexp_parser_t *parser) {
     cursor++;
 
     if (has_upper && lower > upper) {
-        pm_regexp_parse_error(parser, start, cursor, "upper is smaller than lower in repeat range");
+        PM_REGEXP_PARSE_ERROR(parser, start, cursor, "upper is smaller than lower in repeat range");
         return PM_REGEXP_INTERVAL_INVALID;
     }
 
@@ -1022,16 +1068,7 @@ pm_regexp_parse_property_escape(pm_regexp_parser_t *parser) {
         if (byte == '(' || byte == ')' || byte == '{' || byte == '|') break;
     }
 
-    pm_buffer_t buffer = { 0 };
-    const char *message = "invalid character property name {";
-    pm_buffer_append_string(&buffer, message, strlen(message));
-    pm_buffer_append_string(&buffer, (const char *) name_start, (size_t) (previous - name_start));
-    pm_buffer_append_byte(&buffer, '}');
-    pm_buffer_append_byte(&buffer, '\0');
-
-    pm_regexp_parse_error(parser, name_start, previous, pm_buffer_value(&buffer));
-    pm_buffer_cleanup(&buffer);
-
+    pm_regexp_parse_quoted_error(parser, name_start, previous, &pm_regexp_invalid_property_name);
     return true;
 }
 
@@ -1062,23 +1099,6 @@ pm_regexp_parse_hex_escape(pm_regexp_parser_t *parser) {
     for (int index = 0; index < 2 && !pm_regexp_char_is_eof(parser) && pm_char_is_hexadecimal_digit(*parser->cursor); index++) {
         parser->cursor++;
     }
-}
-
-/**
- * Report an error about the name of a group, like "invalid group name <1x>",
- * that quotes the name, which runs from start to end.
- */
-static void
-pm_regexp_parse_name_error(pm_regexp_parser_t *parser, const uint8_t *start, const uint8_t *end, const char *message) {
-    pm_buffer_t buffer = { 0 };
-    pm_buffer_append_string(&buffer, message, strlen(message));
-    pm_buffer_append_string(&buffer, " <", 2);
-    pm_buffer_append_string(&buffer, (const char *) start, (size_t) (end - start));
-    pm_buffer_append_byte(&buffer, '>');
-    pm_buffer_append_byte(&buffer, '\0');
-
-    pm_regexp_parse_error(parser, start, end, pm_buffer_value(&buffer));
-    pm_buffer_cleanup(&buffer);
 }
 
 /**
@@ -1144,7 +1164,7 @@ pm_regexp_parse_reference(pm_regexp_parser_t *parser, uint8_t close, pm_regexp_r
     const uint8_t *start = parser->cursor;
 
     if (parser->cursor >= parser->end || *parser->cursor == close) {
-        pm_regexp_parse_error(parser, start, parser->cursor, "group name is empty");
+        PM_REGEXP_PARSE_ERROR(parser, start, parser->cursor, "group name is empty");
         return false;
     }
 
@@ -1165,7 +1185,7 @@ pm_regexp_parse_reference(pm_regexp_parser_t *parser, uint8_t close, pm_regexp_r
     pm_regexp_skip_char(parser);
 
     const uint8_t *name_end = parser->end;
-    const char *message = NULL;
+    const pm_regexp_quoted_error_t *error = NULL;
     bool closed = false;
 
     while (parser->cursor < parser->end) {
@@ -1176,7 +1196,7 @@ pm_regexp_parse_reference(pm_regexp_parser_t *parser, uint8_t close, pm_regexp_r
             pm_regexp_skip_char(parser);
 
             if (kind == SIGN) {
-                message = "invalid group name";
+                error = &pm_regexp_invalid_group_name;
             } else {
                 closed = (byte == close);
             }
@@ -1190,7 +1210,7 @@ pm_regexp_parse_reference(pm_regexp_parser_t *parser, uint8_t close, pm_regexp_r
                 continue;
             }
 
-            message = pm_regexp_word_char_p(parser) ? "invalid group name" : "invalid char in group name";
+            error = pm_regexp_word_char_p(parser) ? &pm_regexp_invalid_group_name : &pm_regexp_invalid_char_in_group_name;
             pm_regexp_skip_char(parser);
             break;
         }
@@ -1198,7 +1218,7 @@ pm_regexp_parse_reference(pm_regexp_parser_t *parser, uint8_t close, pm_regexp_r
         pm_regexp_skip_char(parser);
     }
 
-    if (message != NULL) {
+    if (error != NULL) {
         /* After an error, the engine still looks for the character that would
          * end the name, to quote the name up to it, or to the end of the
          * pattern when the name runs there. */
@@ -1210,24 +1230,24 @@ pm_regexp_parse_reference(pm_regexp_parser_t *parser, uint8_t close, pm_regexp_r
         }
 
         if (parser->cursor >= parser->end) name_end = parser->end;
-        pm_regexp_parse_name_error(parser, start, name_end, message);
+        pm_regexp_parse_quoted_error(parser, start, name_end, error);
         return false;
     }
 
     if (!closed) {
-        pm_regexp_parse_name_error(parser, start, parser->end, "invalid group name");
+        pm_regexp_parse_quoted_error(parser, start, parser->end, &pm_regexp_invalid_group_name);
         return false;
     }
 
     uint32_t number = 0;
     if (kind != NAME) {
         if (!pm_regexp_reference_number(parser, digits, name_end, &number)) {
-            pm_regexp_parse_error(parser, start, name_end, "too big number");
+            PM_REGEXP_PARSE_ERROR(parser, start, name_end, "too big number");
             return false;
         }
 
         if (number == 0) {
-            pm_regexp_parse_name_error(parser, start, name_end, "invalid group name");
+            pm_regexp_parse_quoted_error(parser, start, name_end, &pm_regexp_invalid_group_name);
             return false;
         }
     }
@@ -1251,7 +1271,7 @@ pm_regexp_parse_reference_with_level(pm_regexp_parser_t *parser, uint8_t close, 
     const uint8_t *start = parser->cursor;
 
     if (parser->cursor >= parser->end || *parser->cursor == close) {
-        pm_regexp_parse_error(parser, start, parser->cursor, "group name is empty");
+        PM_REGEXP_PARSE_ERROR(parser, start, parser->cursor, "group name is empty");
         return false;
     }
 
@@ -1273,7 +1293,7 @@ pm_regexp_parse_reference_with_level(pm_regexp_parser_t *parser, uint8_t close, 
     pm_regexp_skip_char(parser);
 
     const uint8_t *name_end = parser->end;
-    const char *message = NULL;
+    const pm_regexp_quoted_error_t *error = NULL;
     uint8_t terminator = 0;
 
     while (parser->cursor < parser->end) {
@@ -1283,7 +1303,7 @@ pm_regexp_parse_reference_with_level(pm_regexp_parser_t *parser, uint8_t close, 
         if (byte == close || byte == ')' || byte == '+' || byte == '-') {
             pm_regexp_skip_char(parser);
             terminator = byte;
-            if (kind == SIGN) message = "invalid group name";
+            if (kind == SIGN) error = &pm_regexp_invalid_group_name;
             break;
         }
 
@@ -1295,19 +1315,19 @@ pm_regexp_parse_reference_with_level(pm_regexp_parser_t *parser, uint8_t close, 
             }
 
             /* The rest of the name is still read, as a name. */
-            message = "invalid group name";
+            error = &pm_regexp_invalid_group_name;
             kind = NAME;
         }
 
         pm_regexp_skip_char(parser);
     }
 
-    if (message == NULL && terminator != close) {
+    if (error == NULL && terminator != close) {
         bool valid = false;
 
         if (terminator == '+' || terminator == '-') {
             if (parser->cursor >= parser->end) {
-                pm_regexp_parse_name_error(parser, start, name_end, "invalid char in group name");
+                pm_regexp_parse_quoted_error(parser, start, name_end, &pm_regexp_invalid_char_in_group_name);
                 return false;
             }
 
@@ -1316,7 +1336,7 @@ pm_regexp_parse_reference_with_level(pm_regexp_parser_t *parser, uint8_t close, 
 
                 while (parser->cursor < parser->end && pm_regexp_digit(parser, parser->cursor, &width, &digit)) {
                     if (!pm_regexp_number_append(&level, digit)) {
-                        pm_regexp_parse_error(parser, start, parser->cursor, "too big number");
+                        PM_REGEXP_PARSE_ERROR(parser, start, parser->cursor, "too big number");
                         return false;
                     }
                     parser->cursor += width;
@@ -1331,25 +1351,25 @@ pm_regexp_parse_reference_with_level(pm_regexp_parser_t *parser, uint8_t close, 
         }
 
         if (!valid) {
-            pm_regexp_parse_name_error(parser, start, parser->end, "invalid group name");
+            pm_regexp_parse_quoted_error(parser, start, parser->end, &pm_regexp_invalid_group_name);
             return false;
         }
     }
 
-    if (message != NULL) {
-        pm_regexp_parse_name_error(parser, start, name_end, message);
+    if (error != NULL) {
+        pm_regexp_parse_quoted_error(parser, start, name_end, error);
         return false;
     }
 
     uint32_t number = 0;
     if (kind == NUMBER) {
         if (!pm_regexp_reference_number(parser, digits, name_end, &number)) {
-            pm_regexp_parse_error(parser, start, name_end, "too big number");
+            PM_REGEXP_PARSE_ERROR(parser, start, name_end, "too big number");
             return false;
         }
 
         if (number == 0) {
-            pm_regexp_parse_name_error(parser, start, parser->end, "invalid group name");
+            pm_regexp_parse_quoted_error(parser, start, parser->end, &pm_regexp_invalid_group_name);
             return false;
         }
     }
@@ -1373,7 +1393,7 @@ pm_regexp_name_count(pm_regexp_parser_t *parser, const uint8_t *start, const uin
         size_t count = 0;
         for (size_t index = 0; index < names->size; index++) {
             const pm_regexp_name_t *name = &names->values[index];
-            if (name->length == length && memcmp(name->start, start, length) == 0) count++;
+            if (name->length == length && pm_memequal(name->start, start, length)) count++;
         }
         return count;
     }
@@ -1401,19 +1421,12 @@ pm_regexp_check_reference(pm_regexp_parser_t *parser, const pm_regexp_reference_
     if (reference->number == 0) {
         if (pm_regexp_name_count(parser, reference->start, reference->end) > 0) return true;
 
-        pm_buffer_t buffer = { 0 };
-        pm_buffer_append_string(&buffer, "undefined name <", 16);
-        pm_buffer_append_string(&buffer, (const char *) reference->start, (size_t) (reference->end - reference->start));
-        pm_buffer_append_string(&buffer, "> reference", 11);
-        pm_buffer_append_byte(&buffer, '\0');
-
-        pm_regexp_parse_error(parser, reference->start, reference->end, pm_buffer_value(&buffer));
-        pm_buffer_cleanup(&buffer);
+        pm_regexp_parse_quoted_error(parser, reference->start, reference->end, &pm_regexp_undefined_name);
         return false;
     }
 
     if (reference->number < 0 && (int64_t) parser->groups + 1 + reference->number <= 0) {
-        pm_regexp_parse_error(parser, reference->start, reference->end, "invalid backref number/name");
+        PM_REGEXP_PARSE_ERROR(parser, reference->start, reference->end, "invalid backref number/name");
         return false;
     }
 
@@ -1432,7 +1445,7 @@ pm_regexp_check_relative_call(pm_regexp_parser_t *parser, const pm_regexp_refere
     int64_t number = reference->number > 0 ? reference->number - 1 : reference->number;
     if ((int64_t) parser->groups + 1 + number > 0) return true;
 
-    pm_regexp_parse_error(parser, reference->start, reference->end, "invalid backref number/name");
+    PM_REGEXP_PARSE_ERROR(parser, reference->start, reference->end, "invalid backref number/name");
     return false;
 }
 
@@ -1448,22 +1461,6 @@ pm_regexp_defer_reference(pm_regexp_parser_t *parser, const pm_regexp_reference_
     int64_t number = reference->number;
     if (number < 0) number += (int64_t) parser->groups + 1;
     pm_regexp_defer(parser, type, reference->start, reference->end, number);
-}
-
-/**
- * Report an error that quotes a name, like "undefined group <2> reference",
- * with the given text before and after the name.
- */
-static void
-pm_regexp_parse_quoted_error(pm_regexp_parser_t *parser, const uint8_t *start, const uint8_t *end, const char *before, const char *after) {
-    pm_buffer_t buffer = { 0 };
-    pm_buffer_append_string(&buffer, before, strlen(before));
-    pm_buffer_append_string(&buffer, (const char *) start, (size_t) (end - start));
-    pm_buffer_append_string(&buffer, after, strlen(after));
-    pm_buffer_append_byte(&buffer, '\0');
-
-    pm_regexp_parse_error(parser, start, end, pm_buffer_value(&buffer));
-    pm_buffer_cleanup(&buffer);
 }
 
 /**
@@ -1489,31 +1486,31 @@ pm_regexp_check_deferreds(pm_regexp_parser_t *parser) {
                 bool remap_error = deferred->type == PM_REGEXP_DEFERRED_CONDITION_NUMBER &&
                     parser->groups > parser->names.size && out_of_range;
                 if (named && !remap_error) {
-                    pm_regexp_parse_error(parser, deferred->start, deferred->end, "numbered backref/call is not allowed. (use name)");
+                    PM_REGEXP_PARSE_ERROR(parser, deferred->start, deferred->end, "numbered backref/call is not allowed. (use name)");
                 } else if (out_of_range) {
-                    pm_regexp_parse_error(parser, deferred->start, deferred->end, "invalid backref number/name");
+                    PM_REGEXP_PARSE_ERROR(parser, deferred->start, deferred->end, "invalid backref number/name");
                 }
                 break;
             }
             case PM_REGEXP_DEFERRED_NAMED_NUMBER:
                 if (deferred->number > (int64_t) parser->groups) {
-                    pm_regexp_parse_error(parser, deferred->start, deferred->end, "invalid backref number/name");
+                    PM_REGEXP_PARSE_ERROR(parser, deferred->start, deferred->end, "invalid backref number/name");
                 }
                 break;
             case PM_REGEXP_DEFERRED_CALL_NUMBER:
                 if (named) {
-                    pm_regexp_parse_error(parser, deferred->start, deferred->end, "numbered backref/call is not allowed. (use name)");
+                    PM_REGEXP_PARSE_ERROR(parser, deferred->start, deferred->end, "numbered backref/call is not allowed. (use name)");
                 } else if (deferred->number > (int64_t) parser->groups) {
-                    pm_regexp_parse_quoted_error(parser, deferred->start, deferred->end, "undefined group <", "> reference");
+                    pm_regexp_parse_quoted_error(parser, deferred->start, deferred->end, &pm_regexp_undefined_group);
                 }
                 break;
             case PM_REGEXP_DEFERRED_CALL_NAME: {
                 size_t count = pm_regexp_name_count(parser, deferred->start, deferred->end);
 
                 if (count == 0) {
-                    pm_regexp_parse_quoted_error(parser, deferred->start, deferred->end, "undefined name <", "> reference");
+                    pm_regexp_parse_quoted_error(parser, deferred->start, deferred->end, &pm_regexp_undefined_name);
                 } else if (count > 1) {
-                    pm_regexp_parse_quoted_error(parser, deferred->start, deferred->end, "multiplex definition name <", "> call");
+                    pm_regexp_parse_quoted_error(parser, deferred->start, deferred->end, &pm_regexp_multiplex_name);
                 }
                 break;
             }
@@ -1851,13 +1848,30 @@ pm_regexp_class_token_fetch(pm_regexp_parser_t *parser, pm_regexp_class_token_t 
     token->value = pm_regexp_parse_char_value(parser);
 }
 
+#define PM_REGEXP_POSIX_BRACKET_NAME(name_) { .name = name_, .length = sizeof(name_) - 1 }
+typedef struct { char name[7]; uint8_t length; } pm_regexp_posix_bracket_name_t;
+
 /**
  * The names of the POSIX brackets, like [:alpha:].
  */
-static const char *const pm_regexp_posix_bracket_names[] = {
-    "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower",
-    "print", "punct", "space", "upper", "xdigit", "ascii", "word"
+static const pm_regexp_posix_bracket_name_t pm_regexp_posix_bracket_names[] = {
+    PM_REGEXP_POSIX_BRACKET_NAME("alnum"),
+    PM_REGEXP_POSIX_BRACKET_NAME("alpha"),
+    PM_REGEXP_POSIX_BRACKET_NAME("blank"),
+    PM_REGEXP_POSIX_BRACKET_NAME("cntrl"),
+    PM_REGEXP_POSIX_BRACKET_NAME("digit"),
+    PM_REGEXP_POSIX_BRACKET_NAME("graph"),
+    PM_REGEXP_POSIX_BRACKET_NAME("lower"),
+    PM_REGEXP_POSIX_BRACKET_NAME("print"),
+    PM_REGEXP_POSIX_BRACKET_NAME("punct"),
+    PM_REGEXP_POSIX_BRACKET_NAME("space"),
+    PM_REGEXP_POSIX_BRACKET_NAME("upper"),
+    PM_REGEXP_POSIX_BRACKET_NAME("xdigit"),
+    PM_REGEXP_POSIX_BRACKET_NAME("ascii"),
+    PM_REGEXP_POSIX_BRACKET_NAME("word")
 };
+
+#undef PM_REGEXP_POSIX_BRACKET_NAME
 
 /**
  * The results of reading a POSIX bracket.
@@ -1897,13 +1911,14 @@ pm_regexp_parse_posix_bracket(pm_regexp_parser_t *parser, const uint8_t *start) 
 
     if (characters >= 7) {
         for (size_t index = 0; index < sizeof(pm_regexp_posix_bracket_names) / sizeof(pm_regexp_posix_bracket_names[0]); index++) {
-            const char *name = pm_regexp_posix_bracket_names[index];
-            size_t length = strlen(name);
-            if ((size_t) (end - cursor) < length || memcmp(cursor, name, length) != 0) continue;
+            const pm_regexp_posix_bracket_name_t *bracket_name = pm_regexp_posix_bracket_names + index;
+            uint8_t length = bracket_name->length;
+
+            if ((size_t) (end - cursor) < length || !pm_memequal(cursor, bracket_name->name, length)) continue;
 
             cursor += length;
             if (end - cursor < 2 || cursor[0] != ':' || cursor[1] != ']') {
-                pm_regexp_parse_error(parser, start, cursor, "invalid POSIX bracket type");
+                PM_REGEXP_PARSE_ERROR(parser, start, cursor, "invalid POSIX bracket type");
                 return PM_REGEXP_POSIX_BRACKET_INVALID;
             }
 
@@ -1920,7 +1935,7 @@ pm_regexp_parse_posix_bracket(pm_regexp_parser_t *parser, const uint8_t *start) 
     }
 
     if (end - cursor >= 2 && cursor[0] == ':' && cursor[1] == ']') {
-        pm_regexp_parse_error(parser, start, cursor + 2, "invalid POSIX bracket type");
+        PM_REGEXP_PARSE_ERROR(parser, start, cursor + 2, "invalid POSIX bracket type");
         return PM_REGEXP_POSIX_BRACKET_INVALID;
     }
 
@@ -1970,7 +1985,7 @@ pm_regexp_class_add_char(pm_regexp_parser_t *parser, pm_regexp_class_t *characte
     switch (character_class->state) {
         case PM_REGEXP_CLASS_STATE_RANGE:
             if (character_class->value > value) {
-                pm_regexp_parse_error(parser, character_class->start, parser->cursor, "empty range in char class");
+                PM_REGEXP_PARSE_ERROR(parser, character_class->start, parser->cursor, "empty range in char class");
                 return false;
             }
             character_class->state = PM_REGEXP_CLASS_STATE_COMPLETE;
@@ -1996,7 +2011,7 @@ pm_regexp_class_add_char(pm_regexp_parser_t *parser, pm_regexp_class_t *characte
 static bool
 pm_regexp_class_add_set(pm_regexp_parser_t *parser, pm_regexp_class_t *character_class, const uint8_t *start) {
     if (character_class->state == PM_REGEXP_CLASS_STATE_RANGE) {
-        pm_regexp_parse_error(parser, character_class->start, parser->cursor, "char-class value at end of range");
+        PM_REGEXP_PARSE_ERROR(parser, character_class->start, parser->cursor, "char-class value at end of range");
         return false;
     }
 
@@ -2021,7 +2036,7 @@ pm_regexp_parse_character_class(pm_regexp_parser_t *parser, uint16_t depth) {
     const uint8_t *open = parser->cursor - 1;
 
     if (depth >= PM_REGEXP_PARSE_DEPTH_MAX) {
-        pm_regexp_parse_error(parser, parser->start, parser->end, "parse depth limit over");
+        PM_REGEXP_PARSE_ERROR(parser, parser->start, parser->end, "parse depth limit over");
         return false;
     }
 
@@ -2040,8 +2055,8 @@ pm_regexp_parse_character_class(pm_regexp_parser_t *parser, uint16_t depth) {
     /* A ] right after the [ or [^ is a character of the class, as long as
      * another ] comes later in the pattern. Otherwise the class is empty. */
     if (token.type == PM_REGEXP_CLASS_TOKEN_CLOSE) {
-        if (pm_memchr(parser->cursor, ']', (size_t) (parser->end - parser->cursor), parser->encoding_changed, parser->encoding) == NULL) {
-            pm_regexp_parse_error(parser, token.start, parser->cursor, "empty char-class");
+        if (pm_memchr_boundary(parser->cursor, ']', (size_t) (parser->end - parser->cursor), parser->encoding) == NULL) {
+            PM_REGEXP_PARSE_ERROR(parser, token.start, parser->cursor, "empty char-class");
             return false;
         }
 
@@ -2056,7 +2071,7 @@ pm_regexp_parse_character_class(pm_regexp_parser_t *parser, uint16_t depth) {
 
         switch (token.type) {
             case PM_REGEXP_CLASS_TOKEN_EOF:
-                pm_regexp_parse_error(parser, open, parser->end, "premature end of char-class");
+                PM_REGEXP_PARSE_ERROR(parser, open, parser->end, "premature end of char-class");
                 return false;
             case PM_REGEXP_CLASS_TOKEN_CHAR:
                 if (!pm_regexp_class_add_char(parser, &character_class, token.value, token.start)) return false;
@@ -2093,7 +2108,7 @@ pm_regexp_parse_character_class(pm_regexp_parser_t *parser, uint16_t depth) {
                         if (token.type == PM_REGEXP_CLASS_TOKEN_CLOSE || token.type == PM_REGEXP_CLASS_TOKEN_AND) {
                             if (!pm_regexp_class_add_char(parser, &character_class, '-', range)) return false;
                         } else if (character_class.set) {
-                            pm_regexp_parse_error(parser, character_class.start, parser->cursor, "unmatched range specifier in char-class");
+                            PM_REGEXP_PARSE_ERROR(parser, character_class.start, parser->cursor, "unmatched range specifier in char-class");
                             return false;
                         } else {
                             character_class.state = PM_REGEXP_CLASS_STATE_RANGE;
@@ -2149,12 +2164,12 @@ pm_regexp_parse_group_name(pm_regexp_parser_t *parser, uint8_t close) {
     const uint8_t *start = parser->cursor;
 
     if (parser->cursor >= parser->end) {
-        pm_regexp_parse_error(parser, start, parser->cursor, "group name is empty");
+        PM_REGEXP_PARSE_ERROR(parser, start, parser->cursor, "group name is empty");
         return false;
     }
 
     if (*parser->cursor == close) {
-        pm_regexp_parse_error(parser, start, parser->cursor, "group name is empty");
+        PM_REGEXP_PARSE_ERROR(parser, start, parser->cursor, "group name is empty");
         parser->cursor++;
         return true;
     }
@@ -2171,7 +2186,7 @@ pm_regexp_parse_group_name(pm_regexp_parser_t *parser, uint8_t close) {
 
     if (invalid) {
         /* The engine quotes the name up to the character that would end it. */
-        pm_regexp_parse_name_error(parser, start, parser->cursor, "invalid group name");
+        pm_regexp_parse_quoted_error(parser, start, parser->cursor, &pm_regexp_invalid_group_name);
         if (parser->cursor >= parser->end || *parser->cursor != close) return false;
 
         parser->groups++;
@@ -2181,7 +2196,7 @@ pm_regexp_parse_group_name(pm_regexp_parser_t *parser, uint8_t close) {
 
     if (parser->cursor >= parser->end || *parser->cursor != close) {
         /* A name that is not closed is quoted to the end of the pattern. */
-        pm_regexp_parse_name_error(parser, start, parser->end, "invalid group name");
+        pm_regexp_parse_quoted_error(parser, start, parser->end, &pm_regexp_invalid_group_name);
         return false;
     }
 
@@ -2200,7 +2215,7 @@ pm_regexp_parse_group_name(pm_regexp_parser_t *parser, uint8_t close) {
 static bool
 pm_regexp_parse_condition(pm_regexp_parser_t *parser, const uint8_t *group_start) {
     if (pm_regexp_char_is_eof(parser)) {
-        pm_regexp_parse_error(parser, group_start, parser->cursor, "undefined group option");
+        PM_REGEXP_PARSE_ERROR(parser, group_start, parser->cursor, "undefined group option");
         return false;
     }
 
@@ -2223,7 +2238,7 @@ pm_regexp_parse_condition(pm_regexp_parser_t *parser, const uint8_t *group_start
 
             /* The name must be followed by the ) that ends the condition. */
             if (parser->cursor >= parser->end || *parser->cursor != ')') {
-                pm_regexp_parse_error(parser, parser->cursor, parser->cursor, "undefined group option");
+                PM_REGEXP_PARSE_ERROR(parser, parser->cursor, parser->cursor, "undefined group option");
                 return false;
             }
 
@@ -2231,7 +2246,7 @@ pm_regexp_parse_condition(pm_regexp_parser_t *parser, const uint8_t *group_start
             return true;
         }
         default:
-            pm_regexp_parse_error(parser, parser->cursor, parser->cursor + 1, "invalid conditional pattern");
+            PM_REGEXP_PARSE_ERROR(parser, parser->cursor, parser->cursor + 1, "invalid conditional pattern");
             return false;
     }
 }
@@ -2289,7 +2304,7 @@ pm_regexp_parse_group(pm_regexp_parser_t *parser, uint16_t depth, bool *options_
         parser->groups++;
     } else {
         if (pm_regexp_char_is_eof(parser)) {
-            pm_regexp_parse_error(parser, group_start, parser->cursor, "end pattern in group");
+            PM_REGEXP_PARSE_ERROR(parser, group_start, parser->cursor, "end pattern in group");
             return false;
         }
 
@@ -2308,7 +2323,7 @@ pm_regexp_parse_group(pm_regexp_parser_t *parser, uint16_t depth, bool *options_
                     if (byte == '\\' && parser->cursor < parser->end) pm_regexp_skip_char(parser);
                 }
 
-                pm_regexp_parse_error(parser, group_start, parser->cursor, "end pattern in group");
+                PM_REGEXP_PARSE_ERROR(parser, group_start, parser->cursor, "end pattern in group");
                 return false;
             }
             case ':': // non-capturing group
@@ -2321,7 +2336,7 @@ pm_regexp_parse_group(pm_regexp_parser_t *parser, uint16_t depth, bool *options_
             case '<':
                 parser->cursor++;
                 if (pm_regexp_char_is_eof(parser)) {
-                    pm_regexp_parse_error(parser, group_start, parser->cursor, "end pattern with unmatched parenthesis");
+                    PM_REGEXP_PARSE_ERROR(parser, group_start, parser->cursor, "end pattern with unmatched parenthesis");
                     return false;
                 }
 
@@ -2354,7 +2369,7 @@ pm_regexp_parse_group(pm_regexp_parser_t *parser, uint16_t depth, bool *options_
 
                 while (true) {
                     if (pm_regexp_char_is_eof(parser)) {
-                        pm_regexp_parse_error(parser, group_start, parser->cursor, "end pattern in group");
+                        PM_REGEXP_PARSE_ERROR(parser, group_start, parser->cursor, "end pattern in group");
                         return false;
                     }
 
@@ -2377,7 +2392,7 @@ pm_regexp_parse_group(pm_regexp_parser_t *parser, uint16_t depth, bool *options_
                             if (!negated) break;
                             PRISM_FALLTHROUGH
                         default:
-                            pm_regexp_parse_error(parser, parser->cursor, parser->cursor + 1, "undefined group option");
+                            PM_REGEXP_PARSE_ERROR(parser, parser->cursor, parser->cursor + 1, "undefined group option");
                             return false;
                     }
 
@@ -2397,7 +2412,7 @@ pm_regexp_parse_group(pm_regexp_parser_t *parser, uint16_t depth, bool *options_
             }
             default:
                 parser->cursor++;
-                pm_regexp_parse_error(parser, parser->cursor - 1, parser->cursor, "undefined group option");
+                PM_REGEXP_PARSE_ERROR(parser, parser->cursor - 1, parser->cursor, "undefined group option");
                 break;
         }
     }
@@ -2418,7 +2433,7 @@ pm_regexp_parse_group(pm_regexp_parser_t *parser, uint16_t depth, bool *options_
         }
 
         if (pm_regexp_char_accept(parser, '|') && conditional && ++alternatives == 3) {
-            pm_regexp_parse_error(parser, parser->cursor - 1, parser->cursor, "invalid conditional pattern");
+            PM_REGEXP_PARSE_ERROR(parser, parser->cursor - 1, parser->cursor, "invalid conditional pattern");
         }
     }
 
@@ -2426,7 +2441,7 @@ pm_regexp_parse_group(pm_regexp_parser_t *parser, uint16_t depth, bool *options_
     parser->extended_mode = extended_mode;
     if (pm_regexp_char_expect(parser, ')')) return true;
 
-    pm_regexp_parse_error(parser, group_start, parser->cursor, "end pattern with unmatched parenthesis");
+    PM_REGEXP_PARSE_ERROR(parser, group_start, parser->cursor, "end pattern with unmatched parenthesis");
     return false;
 }
 
@@ -2470,7 +2485,7 @@ pm_regexp_parse_item(pm_regexp_parser_t *parser, uint16_t depth) {
         case '?':
         case '+':
             parser->cursor++;
-            pm_regexp_parse_error(parser, parser->cursor - 1, parser->cursor, "target of repeat operator is not specified");
+            PM_REGEXP_PARSE_ERROR(parser, parser->cursor - 1, parser->cursor, "target of repeat operator is not specified");
             return true;
         case '{': {
             const uint8_t *start = parser->cursor++;
@@ -2482,7 +2497,7 @@ pm_regexp_parse_item(pm_regexp_parser_t *parser, uint16_t depth) {
                     /* The { is a character. */
                     return pm_regexp_parse_quantifier(parser);
                 case PM_REGEXP_INTERVAL_VALID:
-                    pm_regexp_parse_error(parser, start, parser->cursor, "target of repeat operator is not specified");
+                    PM_REGEXP_PARSE_ERROR(parser, start, parser->cursor, "target of repeat operator is not specified");
                     return true;
             }
 
@@ -2490,11 +2505,12 @@ pm_regexp_parse_item(pm_regexp_parser_t *parser, uint16_t depth) {
         }
         case ')':
             parser->cursor++;
-            pm_regexp_parse_error(parser, parser->cursor - 1, parser->cursor, "unmatched close parenthesis");
+            PM_REGEXP_PARSE_ERROR(parser, parser->cursor - 1, parser->cursor, "unmatched close parenthesis");
             return true;
         case '#':
             if (parser->extended_mode) {
-                if (!pm_regexp_char_find(parser, '\n')) parser->cursor = parser->end;
+                const uint8_t *newline = pm_memchr(parser->cursor, '\n', (size_t) (parser->end - parser->cursor));
+                parser->cursor = newline != NULL ? newline + 1 : parser->end;
                 return true;
             }
         PRISM_FALLTHROUGH
@@ -2529,7 +2545,7 @@ pm_regexp_parse_item(pm_regexp_parser_t *parser, uint16_t depth) {
 static bool
 pm_regexp_parse_expression(pm_regexp_parser_t *parser, uint16_t depth) {
     if (depth >= PM_REGEXP_PARSE_DEPTH_MAX) {
-        pm_regexp_parse_error(parser, parser->start, parser->end, "parse depth limit over");
+        PM_REGEXP_PARSE_ERROR(parser, parser->start, parser->end, "parse depth limit over");
         return false;
     }
 
@@ -2571,30 +2587,14 @@ pm_regexp_parse_pattern(pm_regexp_parser_t *parser) {
 // Encoding validation
 // ---------------------------------------------------------------------------
 
-/**
- * Append an error to the regular expression as a whole, followed by its
- * content, which is how errors are reported once its pattern has been read but
- * before it is parsed. The message is written out with the content, since the
- * same error kind holds any of these messages.
- */
+/** Report a preprocessing error at the whole regular expression. */
 static void
-pm_regexp_error_with_content(const pm_regexp_t *regexp, const char *message) {
-    pm_parser_t *parser = regexp->parser;
-
-    char letters[4];
-    pm_regexp_option_letters(regexp->flags, letters);
-
-    pm_buffer_t buffer = { 0 };
-    pm_buffer_append_string(&buffer, message, strlen(message));
-    pm_buffer_append_string(&buffer, ": /", 3);
-    pm_regexp_format_for_error(&buffer, regexp->encoding, regexp->source, regexp->size);
-    pm_buffer_append_byte(&buffer, '/');
-    pm_buffer_append_string(&buffer, letters, strlen(letters));
-    pm_buffer_append_byte(&buffer, '\0');
-
-    pm_diagnostic_list_append_format(&parser->metadata_arena, &parser->error_list, regexp->location.start, regexp->location.length, PM_ERR_REGEXP_PARSE_ERROR, pm_buffer_value(&buffer));
-    pm_buffer_cleanup(&buffer);
+pm_regexp_preprocess_error(const pm_regexp_t *regexp, const char *message, size_t message_length) {
+    pm_regexp_error_with_content(regexp, regexp->location.start, regexp->location.length, message, message_length);
 }
+
+#define PM_REGEXP_PREPROCESS_ERROR(regexp_, message_) \
+    pm_regexp_preprocess_error((regexp_), "" message_, sizeof(message_) - 1)
 
 /**
  * Append an error of the given kind to the regular expression as a whole, where
@@ -2604,22 +2604,39 @@ static void
 pm_regexp_error_kind_with_content(const pm_regexp_t *regexp, pm_diagnostic_id_t diag_id) {
     pm_parser_t *parser = regexp->parser;
 
-    char letters[4];
-    pm_regexp_option_letters(regexp->flags, letters);
+    char letters[3];
+    size_t letters_length = pm_regexp_option_letters(regexp->flags, letters);
 
     pm_buffer_t buffer = { 0 };
     pm_regexp_format_for_error(&buffer, regexp->encoding, regexp->source, regexp->size);
-    pm_diagnostic_list_append_format(&parser->metadata_arena, &parser->error_list, regexp->location.start, regexp->location.length, diag_id, (int) buffer.length, pm_buffer_value(&buffer), letters);
+    pm_diagnostic_list_append_slice_slice(
+        &parser->metadata_arena,
+        &parser->error_list,
+        regexp->location.start,
+        regexp->location.length,
+        diag_id,
+        pm_diagnostic_slice(pm_buffer_value(&buffer), buffer.length),
+        (pm_string_t) { .source = (const uint8_t *) letters, .length = letters_length }
+    );
     pm_buffer_cleanup(&buffer);
 }
 
 /**
- * Whether the content holds a character that is not ASCII. An invalid
- * character does not count, since it is an error of its own, reported where it
- * is lexed.
+ * An interpolated string can contain any byte produced by a string escape.
+ * In the regexp's own text, the lexer already diagnosed invalid characters,
+ * so only valid non-ASCII characters count against the encoding option.
  */
 static bool
-pm_regexp_non_ascii_p(const pm_encoding_t *encoding, const uint8_t *cursor, const uint8_t *end) {
+pm_regexp_non_ascii_p(const pm_regexp_t *regexp) {
+    if (regexp->unlexed) {
+        const pm_string_t string = { .source = regexp->source, .length = regexp->size };
+        return !pm_string_ascii_only_p(&string);
+    }
+
+    const pm_encoding_t *encoding = regexp->encoding;
+    const uint8_t *cursor = regexp->source;
+    const uint8_t *end = cursor + regexp->size;
+
     switch (encoding->kind) {
         case PM_ENCODING_KIND_ASCII:
             /* No byte that is not ASCII is a valid character. */
@@ -2673,7 +2690,8 @@ pm_regexp_encoding_option(pm_node_flags_t flags, const pm_encoding_t **encoding)
 }
 
 /**
- * Pick the encoding to read the escapes of a regular expression in.
+ * Check the encoding option against the literal bytes before reading regexp
+ * escapes. On a mismatch, report the error and return the content's encoding.
  *
  * If it has an encoding option like /u, use that encoding, as long as the
  * content has no non-ASCII characters in some other encoding. Otherwise, use
@@ -2683,44 +2701,26 @@ pm_regexp_encoding_option(pm_node_flags_t flags, const pm_encoding_t **encoding)
  * The option encoding is NULL if the regular expression has no such option.
  */
 static const pm_encoding_t *
-pm_regexp_read_encoding(const pm_regexp_t *regexp, const pm_encoding_t *option_encoding) {
+pm_regexp_check_option(const pm_regexp_t *regexp, char option, const pm_encoding_t *option_encoding) {
     const pm_encoding_t *content = regexp->encoding;
 
     if (option_encoding == NULL) {
         return (content == PM_ENCODING_US_ASCII_ENTRY) ? PM_ENCODING_ASCII_8BIT_ENTRY : content;
     }
 
-    if (content == option_encoding || !pm_regexp_non_ascii_p(content, regexp->source, regexp->source + regexp->size)) return option_encoding;
-    return content;
-}
+    if (content == option_encoding || !pm_regexp_non_ascii_p(regexp)) return option_encoding;
 
-/**
- * Check the encoding option of a regular expression (/n, /u, /e, or /s)
- * against the characters written in it, before any of its escapes are read.
- * Every character that is not ASCII must already be in the encoding that the
- * option names, so the content must be in that one, which is the source
- * encoding unless the content joins strings in another encoding. When it is
- * not, the regular expression is still validated, in the encoding of its
- * content, except with /n, where such a character is an error of its own and
- * nothing more is checked.
- *
- * Returns the encoding that the rest of the regular expression is read in, as
- * pm_regexp_read_encoding gives it, or NULL if nothing more is checked.
- */
-static const pm_encoding_t *
-pm_regexp_check_option(const pm_regexp_t *regexp) {
     pm_parser_t *parser = regexp->parser;
-    const pm_encoding_t *encoding;
-    char option = pm_regexp_encoding_option(regexp->flags, &encoding);
-
-    const pm_encoding_t *read_encoding = pm_regexp_read_encoding(regexp, encoding);
-    if (option == '\0' || read_encoding == encoding) return read_encoding;
-
-    pm_diagnostic_list_append_format(&parser->metadata_arena, &parser->error_list, regexp->location.start, regexp->location.length, PM_ERR_REGEXP_ENCODING_OPTION_MISMATCH, option, regexp->encoding->name);
-    if (option != 'n') return read_encoding;
-
-    pm_regexp_error_kind_with_content(regexp, PM_ERR_REGEXP_NON_ESCAPED_MBC);
-    return NULL;
+    pm_diagnostic_list_append_byte_slice(
+        &parser->metadata_arena,
+        &parser->error_list,
+        regexp->location.start,
+        regexp->location.length,
+        PM_ERR_REGEXP_ENCODING_OPTION_MISMATCH,
+        (uint8_t) option,
+        pm_encoding_string(regexp->encoding)
+    );
+    return content;
 }
 
 /**
@@ -2821,12 +2821,12 @@ pm_regexp_preprocess_escaped_byte(pm_regexp_preprocessor_t *preprocessor, const 
     uint32_t length;
 
     if (cursor == end || *cursor++ != '\\') {
-        pm_regexp_error_with_content(preprocessor->regexp, "too short escaped multibyte character");
+        PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "too short escaped multibyte character");
         return -1;
     }
 
     if (cursor == end) {
-        pm_regexp_error_with_content(preprocessor->regexp, "too short escape sequence");
+        PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "too short escape sequence");
         return -1;
     }
 
@@ -2846,18 +2846,18 @@ pm_regexp_preprocess_escaped_byte(pm_regexp_preprocessor_t *preprocessor, const 
         case 'x':
             code = pm_regexp_scan_digits(cursor, end, 2, 16, &length);
             if (length == 0) {
-                pm_regexp_error_with_content(preprocessor->regexp, "invalid hex escape");
+                PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "invalid hex escape");
                 return -1;
             }
             cursor += length;
             break;
         default:
-            pm_regexp_error_with_content(preprocessor->regexp, "unexpected escape sequence");
+            PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "unexpected escape sequence");
             return -1;
     }
 
     if (code > 0xFF) {
-        pm_regexp_error_with_content(preprocessor->regexp, "invalid escape code");
+        PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "invalid escape code");
         return -1;
     }
 
@@ -2918,7 +2918,7 @@ pm_regexp_preprocess_code_point(pm_regexp_preprocessor_t *preprocessor, uint32_t
     }
 
     if (value < 0x80) {
-        pm_buffer_append_format(&preprocessor->pattern, "\\x%02X", (unsigned int) value);
+        pm_buffer_append_byte_escape(&preprocessor->pattern, (uint8_t) value);
         return true;
     }
 
@@ -2970,7 +2970,7 @@ pm_regexp_preprocess_code_point_list(pm_regexp_preprocessor_t *preprocessor, con
     }
 
     if (!has_code_point || cursor == end || *cursor++ != '}') {
-        pm_regexp_error_with_content(preprocessor->regexp, "invalid Unicode list");
+        PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "invalid Unicode list");
         return false;
     }
 
@@ -3075,7 +3075,7 @@ pm_regexp_preprocess_scan(pm_regexp_preprocessor_t *preprocessor, const uint8_t 
         switch (*cursor++) {
             case '\\': {
                 if (cursor == end) {
-                    pm_regexp_error_with_content(preprocessor->regexp, "too short escape sequence");
+                    PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "too short escape sequence");
                     return false;
                 }
 
@@ -3083,7 +3083,7 @@ pm_regexp_preprocess_scan(pm_regexp_preprocessor_t *preprocessor, const uint8_t 
                     size_t width = pm_encoding_char_width(encoding, cursor, end - cursor);
                     if (width == 0) {
                         if (preprocessor->regexp->unlexed) {
-                            pm_regexp_error_with_content(preprocessor->regexp, "invalid multibyte character");
+                            PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "invalid multibyte character");
                             return false;
                         }
 
@@ -3096,7 +3096,7 @@ pm_regexp_preprocess_scan(pm_regexp_preprocessor_t *preprocessor, const uint8_t 
                     if (width > 1) {
                         cursor += width;
                         if (!pm_regexp_preprocess_fix_encoding(preprocessor, encoding)) {
-                            pm_regexp_error_with_content(preprocessor->regexp, "non ASCII character in UTF-8 regexp");
+                            PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "non ASCII character in UTF-8 regexp");
                             return false;
                         }
                         break;
@@ -3119,7 +3119,7 @@ pm_regexp_preprocess_scan(pm_regexp_preprocessor_t *preprocessor, const uint8_t 
                         break;
                     case 'u':
                         if (cursor == end) {
-                            pm_regexp_error_with_content(preprocessor->regexp, "too short escape sequence");
+                            PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "too short escape sequence");
                             return false;
                         }
 
@@ -3133,7 +3133,7 @@ pm_regexp_preprocess_scan(pm_regexp_preprocessor_t *preprocessor, const uint8_t 
                             uint32_t length;
                             uint32_t value = pm_regexp_scan_digits(cursor, end, 4, 16, &length);
                             if (length != 4) {
-                                pm_regexp_error_with_content(preprocessor->regexp, "invalid Unicode escape");
+                                PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "invalid Unicode escape");
                                 return false;
                             }
 
@@ -3206,7 +3206,7 @@ pm_regexp_preprocess_scan(pm_regexp_preprocessor_t *preprocessor, const uint8_t 
                             if (cursor < end) {
                                 size_t width = pm_encoding_char_width(encoding, cursor, end - cursor);
                                 if (width == 0 && preprocessor->regexp->unlexed) {
-                                    pm_regexp_error_with_content(preprocessor->regexp, "invalid multibyte character");
+                                    PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "invalid multibyte character");
                                     return false;
                                 }
 
@@ -3266,7 +3266,7 @@ pm_regexp_preprocess_scan(pm_regexp_preprocessor_t *preprocessor, const uint8_t 
                 size_t width = pm_encoding_char_width(encoding, cursor - 1, end - (cursor - 1));
                 if (width == 0) {
                     if (preprocessor->regexp->unlexed) {
-                        pm_regexp_error_with_content(preprocessor->regexp, "invalid multibyte character");
+                        PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "invalid multibyte character");
                         return false;
                     }
 
@@ -3275,7 +3275,7 @@ pm_regexp_preprocess_scan(pm_regexp_preprocessor_t *preprocessor, const uint8_t 
 
                 cursor += width - 1;
                 if (!pm_regexp_preprocess_fix_encoding(preprocessor, encoding)) {
-                    pm_regexp_error_with_content(preprocessor->regexp, "non ASCII character in UTF-8 regexp");
+                    PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "non ASCII character in UTF-8 regexp");
                     return false;
                 }
                 break;
@@ -3370,12 +3370,21 @@ pm_regexp_check_properties(const pm_regexp_t *regexp, const pm_regexp_parser_t *
 
     if (name == NULL) return;
 
-    char letters[4];
-    pm_regexp_option_letters(regexp->flags, letters);
+    char letters[3];
+    size_t letters_length = pm_regexp_option_letters(regexp->flags, letters);
 
     pm_buffer_t formatted = { 0 };
     pm_regexp_format_for_error(&formatted, regexp->encoding, regexp->source, regexp->size);
-    pm_diagnostic_list_append_format(&parser->metadata_arena, &parser->error_list, regexp->location.start, regexp->location.length, PM_ERR_REGEXP_INVALID_CHAR_PROPERTY, (int) length, (const char *) name, (int) formatted.length, (const char *) formatted.value, letters);
+    pm_diagnostic_list_append_slice_slice_slice(
+        &parser->metadata_arena,
+        &parser->error_list,
+        regexp->location.start,
+        regexp->location.length,
+        PM_ERR_REGEXP_INVALID_CHAR_PROPERTY,
+        pm_diagnostic_slice(name, length),
+        pm_diagnostic_slice(formatted.value, formatted.length),
+        (pm_string_t) { .source = (const uint8_t *) letters, .length = letters_length }
+    );
     pm_buffer_cleanup(&formatted);
 }
 
@@ -3405,8 +3414,13 @@ pm_regexp_validate(const pm_regexp_t *regexp, const pm_regexp_offsets_t *offsets
     pm_node_flags_t flags = regexp->flags;
     bool extended_mode = (flags & PM_REGULAR_EXPRESSION_FLAGS_EXTENDED) != 0;
 
-    const pm_encoding_t *read_encoding = pm_regexp_check_option(regexp);
-    if (read_encoding == NULL) return 0;
+    const pm_encoding_t *option_encoding;
+    char letter = pm_regexp_encoding_option(flags, &option_encoding);
+    const pm_encoding_t *read_encoding = pm_regexp_check_option(regexp, letter, option_encoding);
+    if (letter == 'n' && read_encoding != option_encoding) {
+        pm_regexp_error_kind_with_content(regexp, PM_ERR_REGEXP_NON_ESCAPED_MBC);
+        return 0;
+    }
 
     pm_regexp_preprocessor_t preprocessor = {
         .regexp = regexp,
@@ -3431,9 +3445,6 @@ pm_regexp_validate(const pm_regexp_t *regexp, const pm_regexp_offsets_t *offsets
     if (preprocessor.has_property && preprocessor.fixed_encoding == NULL) {
         preprocessor.fixed_encoding = read_encoding;
     }
-
-    const pm_encoding_t *option_encoding;
-    char letter = pm_regexp_encoding_option(flags, &option_encoding);
 
     pm_regexp_encoding_option_t option = PM_REGEXP_ENCODING_OPTION_NONE;
     if (letter == 'n') {
@@ -3483,11 +3494,18 @@ pm_regexp_validate(const pm_regexp_t *regexp, const pm_regexp_offsets_t *offsets
     if (match_receiver != NULL && regexp_parser.names.size > 0) {
         pm_regexp_match_t *match = PM_ARENA_ALLOC(&parser->scratch_arena, pm_regexp_match_t);
         match->receiver = match_receiver;
-        match->size = regexp_parser.names.size;
-        match->captures = PM_ARENA_ALLOC_ARRAY(&parser->scratch_arena, pm_regexp_capture_t, match->size);
+        match->size = 0;
+        match->captures = PM_ARENA_ALLOC_ARRAY(&parser->scratch_arena, pm_regexp_capture_t, regexp_parser.names.size);
 
-        for (size_t index = 0; index < match->size; index++) {
+        for (size_t index = 0; index < regexp_parser.names.size; index++) {
             const pm_regexp_name_t *name = &regexp_parser.names.values[index];
+
+            /* When the regexp and source encodings differ, only ASCII names can become locals. */
+            if (encoding != parser->encoding) {
+                const pm_string_t string = { .source = name->start, .length = name->length };
+                if (!pm_string_ascii_only_p(&string)) continue;
+            }
+
             uint32_t start = pm_regexp_source_offset(&regexp_parser, name->start, true);
             uint32_t end = pm_regexp_source_offset(&regexp_parser, name->start + name->length, false);
             const uint8_t *bytes = name->start;
@@ -3499,7 +3517,7 @@ pm_regexp_validate(const pm_regexp_t *regexp, const pm_regexp_offsets_t *offsets
                 bytes = copy;
             }
 
-            match->captures[index] = (pm_regexp_capture_t) { .name = bytes, .length = name->length, .location = { .start = start, .length = end - start } };
+            match->captures[match->size++] = (pm_regexp_capture_t) { .name = bytes, .length = name->length, .location = { .start = start, .length = end - start } };
         }
 
         parser->regexp_match = match;
@@ -3546,11 +3564,11 @@ typedef struct {
     /** The bytes of the content. */
     pm_buffer_t buffer;
 
-    /** The encoding of the content so far, or NULL before its first string. */
-    const pm_encoding_t *encoding;
+    /** The first part determines the encoding while every part is ASCII. */
+    const pm_encoding_t *first_encoding;
 
-    /** Whether the content so far is all ASCII. */
-    bool ascii_only;
+    /** The encoding of the non-ASCII bytes encountered so far. */
+    const pm_encoding_t *encoding;
 
     /**
      * The encoding of the first string that is not ASCII and is in another
@@ -3560,15 +3578,11 @@ typedef struct {
     const pm_encoding_t *incompatible;
 } pm_regexp_joined_t;
 
-/**
- * Return the encoding of a string node. That is UTF-8 or binary if the string
- * forces one, and the source encoding otherwise.
- */
 static const pm_encoding_t *
-pm_regexp_string_encoding(const pm_parser_t *parser, const pm_string_node_t *node) {
-    if (PM_NODE_FLAG_P(node, PM_STRING_FLAGS_FORCED_UTF8_ENCODING)) return PM_ENCODING_UTF_8_ENTRY;
-    if (PM_NODE_FLAG_P(node, PM_STRING_FLAGS_FORCED_BINARY_ENCODING)) return PM_ENCODING_ASCII_8BIT_ENTRY;
-    return parser->encoding;
+pm_regexp_joined_encoding(const pm_regexp_joined_t *joined) {
+    if (joined->encoding != NULL) return joined->encoding;
+    if (joined->first_encoding != NULL) return joined->first_encoding;
+    return joined->parser->encoding;
 }
 
 /**
@@ -3578,18 +3592,9 @@ static void
 pm_regexp_join(pm_regexp_joined_t *joined, const uint8_t *source, size_t size, const pm_encoding_t *encoding) {
     pm_string_t content;
     pm_string_shared_init(&content, source, source + size);
-    bool ascii_only = pm_string_ascii_only_p(&content);
-
-    if (joined->encoding == NULL) {
-        joined->encoding = encoding;
-        joined->ascii_only = ascii_only;
-    } else if (!ascii_only) {
-        if (joined->ascii_only) {
-            joined->encoding = encoding;
-            joined->ascii_only = false;
-        } else if (encoding != joined->encoding && joined->incompatible == NULL) {
-            joined->incompatible = encoding;
-        }
+    if (joined->first_encoding == NULL) joined->first_encoding = encoding;
+    if (joined->encoding != encoding && joined->incompatible == NULL && !pm_string_ascii_only_p(&content)) {
+        if (!pm_encoding_concat(&joined->encoding, encoding)) joined->incompatible = encoding;
     }
 
     pm_buffer_append_string(&joined->buffer, (const char *) source, size);
@@ -3607,7 +3612,7 @@ pm_regexp_join_string_parts(pm_regexp_joined_t *joined, const pm_node_list_t *pa
         switch (PM_NODE_TYPE(part)) {
             case PM_STRING_NODE: {
                 const pm_string_node_t *string = (const pm_string_node_t *) part;
-                pm_regexp_join(joined, pm_string_source(&string->unescaped), pm_string_length(&string->unescaped), pm_regexp_string_encoding(joined->parser, string));
+                pm_regexp_join(joined, pm_string_source(&string->unescaped), pm_string_length(&string->unescaped), pm_string_node_encoding(string, joined->parser->encoding));
                 break;
             }
             case PM_INTERPOLATED_STRING_NODE:
@@ -3628,7 +3633,15 @@ pm_regexp_join_string_parts(pm_regexp_joined_t *joined, const pm_node_list_t *pa
  */
 static void
 pm_regexp_error_incompatible(pm_parser_t *parser, pm_location_t location, const pm_encoding_t *left, const pm_encoding_t *right) {
-    pm_diagnostic_list_append_format(&parser->metadata_arena, &parser->error_list, location.start, location.length, PM_ERR_REGEXP_INTERPOLATION_ENCODING, left->name, right->name);
+    pm_diagnostic_list_append_slice_slice(
+        &parser->metadata_arena,
+        &parser->error_list,
+        location.start,
+        location.length,
+        PM_ERR_REGEXP_INTERPOLATION_ENCODING,
+        pm_encoding_string(left),
+        pm_encoding_string(right)
+    );
 }
 
 /**
@@ -3655,17 +3668,15 @@ typedef struct {
  */
 static bool
 pm_regexp_part_init(pm_regexp_part_t *part, pm_parser_t *parser, pm_node_flags_t flags, const pm_node_t *node) {
-    part->joined = (pm_regexp_joined_t) { .parser = parser, .buffer = { 0 }, .encoding = NULL, .ascii_only = true, .incompatible = NULL };
+    part->joined = (pm_regexp_joined_t) { .parser = parser };
 
     /* The lexer already reported invalid characters in the regular
      * expression's own text. Nothing has checked the value of a string that
      * it interpolates yet. */
     bool unlexed = false;
     if (PM_NODE_TYPE_P(node, PM_EMBEDDED_STATEMENTS_NODE)) {
-        const pm_statements_node_t *statements = ((const pm_embedded_statements_node_t *) node)->statements;
-        if (statements == NULL || statements->body.size != 1) return false;
-
-        node = statements->body.nodes[0];
+        node = pm_statements_node_single_expression(((const pm_embedded_statements_node_t *) node)->statements);
+        if (node == NULL) return false;
         unlexed = true;
     }
 
@@ -3678,7 +3689,7 @@ pm_regexp_part_init(pm_regexp_part_t *part, pm_parser_t *parser, pm_node_flags_t
             const pm_string_node_t *string = (const pm_string_node_t *) node;
             source = pm_string_source(&string->unescaped);
             size = pm_string_length(&string->unescaped);
-            encoding = pm_regexp_string_encoding(parser, string);
+            encoding = pm_string_node_encoding(string, parser->encoding);
             break;
         }
         case PM_INTERPOLATED_STRING_NODE: {
@@ -3687,7 +3698,7 @@ pm_regexp_part_init(pm_regexp_part_t *part, pm_parser_t *parser, pm_node_flags_t
 
             source = (const uint8_t *) pm_buffer_value(&part->joined.buffer);
             size = pm_buffer_length(&part->joined.buffer);
-            encoding = (part->joined.encoding == NULL) ? parser->encoding : part->joined.encoding;
+            encoding = pm_regexp_joined_encoding(&part->joined);
             break;
         }
         default:
@@ -3731,17 +3742,14 @@ pm_regexp_part_cleanup(pm_regexp_part_t *part) {
  * Return whether the escapes are valid. If not, the error has been reported.
  */
 static bool
-pm_regexp_part_escapes_valid_p(const pm_regexp_t *regexp) {
+pm_regexp_part_escapes_valid_p(const pm_regexp_t *regexp, const pm_encoding_t *encoding) {
     const uint8_t *source = regexp->source;
     if (!pm_regexp_preprocess_needed_p(source, source + regexp->size)) return true;
-
-    const pm_encoding_t *option_encoding;
-    pm_regexp_encoding_option(regexp->flags, &option_encoding);
 
     pm_regexp_preprocessor_t preprocessor = {
         .regexp = regexp,
         .end = source + regexp->size,
-        .encoding = pm_regexp_read_encoding(regexp, option_encoding),
+        .encoding = encoding,
         .fixed_encoding = NULL,
         .has_property = false,
         .pattern = { 0 },
@@ -3761,9 +3769,8 @@ pm_regexp_part_escapes_valid_p(const pm_regexp_t *regexp) {
  * Validate a regular expression with interpolation, one literal part at a
  * time.
  *
- * For each part, check the encoding option against it, unless the regular
- * expression is a static literal. Then check the escapes of the part. Only the
- * first error in the escapes is reported.
+ * Check the encoding option against each literal part before preprocessing
+ * its escapes. Only the first error in the escapes is reported.
  *
  * If it is a static literal, join its parts and validate the result as one
  * regular expression.
@@ -3780,26 +3787,26 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, const pm_interpolated_regular_
     /* Each part that does not match the option is its own error, so the
      * option is checked against every part, even after an error. */
     const pm_encoding_t *option_encoding;
-    bool check_option = !is_static && pm_regexp_encoding_option(flags, &option_encoding) != '\0';
+    char option = pm_regexp_encoding_option(flags, &option_encoding);
 
-    pm_regexp_joined_t joined = { .parser = parser, .buffer = { 0 }, .encoding = NULL, .ascii_only = true, .incompatible = NULL };
+    pm_regexp_joined_t joined = { .parser = parser };
     bool valid = true;
 
-    for (size_t index = 0; index < parts->size && (valid || check_option); index++) {
+    for (size_t index = 0; index < parts->size && (valid || option_encoding != NULL); index++) {
         match_receiver = match_receiver && PM_NODE_TYPE_P(parts->nodes[index], PM_STRING_NODE);
         pm_regexp_part_t part;
         if (!pm_regexp_part_init(&part, parser, flags, parts->nodes[index])) continue;
 
-        if (check_option && part.joined.incompatible == NULL) pm_regexp_check_option(&part.regexp);
-
-        /* After the first error, only the option is checked. */
-        if (valid) {
-            if (part.joined.incompatible != NULL) {
-                pm_regexp_error_incompatible(parser, part.regexp.location, part.joined.encoding, part.joined.incompatible);
+        if (part.joined.incompatible != NULL) {
+            if (valid) pm_regexp_error_incompatible(parser, part.regexp.location, part.joined.encoding, part.joined.incompatible);
+            valid = false;
+        } else {
+            const pm_encoding_t *encoding = pm_regexp_check_option(&part.regexp, option, option_encoding);
+            if (option_encoding != NULL && encoding != option_encoding) {
                 valid = false;
-            } else if (!pm_regexp_part_escapes_valid_p(&part.regexp)) {
+            } else if (valid && !pm_regexp_part_escapes_valid_p(&part.regexp, encoding)) {
                 valid = false;
-            } else if (is_static) {
+            } else if (valid && is_static) {
                 pm_regexp_join(&joined, part.regexp.source, part.regexp.size, part.regexp.encoding);
             }
         }
@@ -3819,7 +3826,7 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, const pm_interpolated_regular_
                 .parser = parser,
                 .source = (const uint8_t *) pm_buffer_value(&joined.buffer),
                 .size = pm_buffer_length(&joined.buffer),
-                .encoding = (joined.encoding == NULL) ? parser->encoding : joined.encoding,
+                .encoding = pm_regexp_joined_encoding(&joined),
                 .flags = flags,
                 .location = node->base.location,
                 .unlexed = false

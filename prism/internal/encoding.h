@@ -4,6 +4,7 @@
 #include "prism/compiler/inline.h"
 #include "prism/excludes.h"
 #include "prism/internal/options.h"
+#include "prism/stringy.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -78,7 +79,29 @@ typedef struct {
      * pm_encoding_kind_t stored in a byte to keep the table of encodings small.
      */
     uint8_t kind;
+
+    /* The length of the encoding name in bytes, excluding the terminator. */
+    uint8_t name_length;
+
+    /* The byte above 0x7F that represents whitespace on its own, or zero if none. */
+    uint8_t space;
 } pm_encoding_t;
+
+/* Return a string view of the encoding name. */
+static PRISM_INLINE pm_string_t
+pm_encoding_string(const pm_encoding_t *encoding) {
+    pm_string_t name = { (const uint8_t *) encoding->name, encoding->name_length };
+    return name;
+}
+
+/* Join the encodings of two strings' non-ASCII bytes. NULL means all ASCII. */
+static PRISM_INLINE bool
+pm_encoding_concat(const pm_encoding_t **left, const pm_encoding_t *right) {
+    if (right == NULL) return true;
+    if (*left != NULL && *left != right) return false;
+    *left = right;
+    return true;
+}
 
 /*
  * Return true if the encoding is a multibyte encoding. Every kind other than
@@ -136,6 +159,9 @@ bool pm_encoding_unicode_digit_p(uint32_t codepoint, pm_options_version_t versio
  * code points, since each version of Ruby uses a version of Unicode.
  */
 bool pm_encoding_isupper_char(const pm_encoding_t *encoding, const uint8_t *b, ptrdiff_t n, pm_options_version_t version);
+
+/* Return true if the byte is a complete whitespace character in the encoding. */
+bool pm_encoding_space_char(const pm_encoding_t *encoding, uint8_t byte);
 
 /* Return the size of the next character in the UTF-8 encoding. */
 size_t pm_encoding_utf_8_char_width(const uint8_t *b, ptrdiff_t n);

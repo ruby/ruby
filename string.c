@@ -331,8 +331,11 @@ rb_str_make_embedded(VALUE str)
 
     if (len > 0) {
         memcpy(RSTRING_PTR(str), buf, len);
-        SIZED_FREE_N(buf, old_capa);
     }
+
+    /* `String#delete!` can leave an empty string with a heap buffer.
+     * Free it even when there's nothing to copy. */
+    SIZED_FREE_N(buf, old_capa);
 
     TERM_FILL(RSTRING(str)->as.embed.ary + len, termlen);
 }
@@ -1656,10 +1659,12 @@ rb_str_tmp_frozen_release(VALUE orig, VALUE tmp)
             !OBJ_FROZEN_RAW(orig)) {
         VALUE shared = RSTRING(orig)->as.heap.aux.shared;
 
-        if (shared == tmp && !FL_TEST_RAW(tmp, STR_BORROWED)) {
-            RUBY_ASSERT(RSTRING(orig)->as.heap.ptr == RSTRING(tmp)->as.heap.ptr);
-            RUBY_ASSERT(RSTRING_LEN(orig) == RSTRING_LEN(tmp));
-
+        if (shared == tmp &&
+                !FL_TEST_RAW(tmp, STR_BORROWED) &&
+                /* It's possible that orig was modified since rb_str_tmp_frozen_acquire
+                 * so we should not modify orig if that happened. */
+                RSTRING(orig)->as.heap.ptr == RSTRING(tmp)->as.heap.ptr &&
+                RSTRING_LEN(orig) == RSTRING_LEN(tmp)) {
             /* Unshare orig since the root (tmp) only has this one child. */
             FL_UNSET_RAW(orig, STR_SHARED);
             RSTRING(orig)->as.heap.aux.capa = RSTRING(tmp)->as.heap.aux.capa + TERM_LEN(tmp) - TERM_LEN(orig);
@@ -3295,6 +3300,11 @@ VALUE
 rb_str_subseq(VALUE str, rb_len_t beg, rb_len_t len)
 {
     VALUE str2 = str_subseq(str, beg, len);
+    if (len > 0 && ENC_CODERANGE(str) != ENC_CODERANGE_7BIT) {
+        str_enc_copy(str2, str);
+        ENC_CODERANGE_CLEAR(str2);
+        return str2;
+    }
     rb_enc_cr_str_copy_for_substr(str2, str);
     return str2;
 }
@@ -3523,6 +3533,44 @@ rb_str_locktmp_ensure(VALUE str, VALUE (*func)(VALUE), VALUE arg)
 {
     rb_str_locktmp(str);
     return rb_ensure(func, arg, rb_str_unlocktmp, str);
+}
+
+/* Keeps the current heap buffer of str alive even if str is modified. */
+static VALUE
+str_keep_buffer(VALUE str)
+{
+    if (STR_EMBED_P(str) || FL_TEST_RAW(str, STR_NOFREE)) return Qfalse;
+    if (STR_SHARED_P(str)) {
+        const VALUE shared = RSTRING(str)->as.heap.aux.shared;
+        if (RBASIC_CLASS(shared) == 0) FL_SET_RAW(shared, STR_BORROWED);
+        return shared;
+    }
+    const VALUE root = heap_str_make_shared(0, str, TERM_LEN(str));
+    OBJ_FREEZE(root);
+    return root;
+}
+
+/* Locks str unless it is frozen.  If str is already locked, its owner may
+ * unlock and modify it meanwhile: keep the buffer instead.  Returns Qtrue if
+ * this locked str, otherwise the root keeping the buffer or Qfalse. */
+VALUE
+rb_str_try_locktmp(VALUE str)
+{
+    if (OBJ_FROZEN_RAW(str)) return Qfalse;
+    if (FL_TEST_RAW(str, STR_TMPLOCK)) return str_keep_buffer(str);
+    FL_SET_RAW(str, STR_TMPLOCK);
+    return Qtrue;
+}
+
+void
+rb_str_try_unlocktmp(VALUE str, VALUE lock)
+{
+    if (lock == Qtrue) {
+        FL_UNSET_RAW(str, STR_TMPLOCK);
+    }
+    else if (lock) {
+        rb_str_tmp_frozen_release(str, lock);
+    }
 }
 
 void
@@ -3795,6 +3843,9 @@ rb_enc_cr_str_buf_cat(VALUE str, const char *ptr, rb_len_t len,
     int str_cr, res_cr;
     rb_encoding *str_enc, *ptr_enc;
 
+    if (len < 0) {
+        rb_raise(rb_eArgError, "negative string size (or size too big)");
+    }
     str_cr = RSTRING_LEN(str) ? ENC_CODERANGE(str) : ENC_CODERANGE_7BIT;
 
     if (str_encindex == ptr_encindex) {
@@ -3863,9 +3914,6 @@ rb_enc_cr_str_buf_cat(VALUE str, const char *ptr, rb_len_t len,
         if (0 < len) res_cr = ENC_CODERANGE_UNKNOWN;
     }
 
-    if (len < 0) {
-        rb_raise(rb_eArgError, "negative string size (or size too big)");
-    }
     str_buf_cat(str, ptr, len);
     ENCODING_CODERANGE_SET(str, res_encindex, res_cr);
     return str;
@@ -4228,20 +4276,22 @@ rb_str_concat(VALUE str1, VALUE str2)
         rb_len_t pos = RSTRING_LEN(str1);
         int cr = ENC_CODERANGE(str1);
         int len;
-        char *buf;
+        char buf[ONIGENC_CODE_TO_MBC_MAXLEN];
 
         switch (len = rb_enc_codelen(code, enc)) {
-          case ONIGERR_INVALID_CODE_POINT_VALUE:
-            rb_raise(rb_eRangeError, "invalid codepoint 0x%X in %s", code, rb_enc_name(enc));
-            break;
           case ONIGERR_TOO_BIG_WIDE_CHAR_VALUE:
           case 0:
             rb_raise(rb_eRangeError, "%u out of char range", code);
             break;
+          default:
+            if (len < 0) {
+                rb_raise(rb_eRangeError, "invalid codepoint 0x%X in %s", code, rb_enc_name(enc));
+            }
+            break;
         }
-        buf = ALLOCA_N(char, len + 1);
+        RUBY_ASSERT(len <= ONIGENC_CODE_TO_MBC_MAXLEN);
         rb_enc_mbcput(code, buf, enc);
-        if (rb_enc_precise_mbclen(buf, buf + len + 1, enc) != len) {
+        if (rb_enc_precise_mbclen(buf, buf + len, enc) != len) {
             rb_raise(rb_eRangeError, "invalid codepoint 0x%X in %s", code, rb_enc_name(enc));
         }
         rb_str_resize(str1, pos+len);
@@ -4985,16 +5035,13 @@ str_rindex(VALUE str, VALUE sub, const char *s, rb_encoding *enc)
     c = *t & 0xff;
     searchlen = s - sbeg + 1;
 
-    if (s + slen <= e && memcmp(s, t, slen) == 0) {
-        return s - sbeg;
-    }
-
     do {
         hit = memrchr(sbeg, c, searchlen);
         if (!hit) break;
         adjusted = rb_enc_left_char_head(sbeg, hit, e, enc);
         if (hit != adjusted) {
-            searchlen = adjusted - sbeg;
+            /* hit is inside a character, which could still start a match */
+            searchlen = adjusted - sbeg + 1;
             continue;
         }
         if (hit + slen <= e && memcmp(hit, t, slen) == 0)
@@ -6778,6 +6825,7 @@ rb_str_slice_bang(int argc, VALUE *argv, VALUE str)
             slen -= len;
             STR_SET_LEN(str, slen);
             TERM_FILL(&sptr[slen], TERM_LEN(str));
+            ENC_CODERANGE_CLEAR(str);
         }
     }
     return result;
@@ -7605,14 +7653,10 @@ str_lsb_first_from_opts(VALUE opts)
     }
 
     rb_get_kwargs(opts, keywords, 0, 1, &vlsb_first);
-    if (vlsb_first == Qundef || vlsb_first == Qtrue) {
+    if (vlsb_first == Qundef) {
         return true;
     }
-    if (vlsb_first == Qfalse) {
-        return false;
-    }
-    rb_raise(rb_eArgError, "lsb_first must be true or false");
-    UNREACHABLE_RETURN(false);
+    return rb_bool_expected(vlsb_first, "lsb_first", TRUE);
 }
 
 static bool
@@ -7667,13 +7711,10 @@ str_get_bit_location(const char *ptr, struct str_bit_location location)
     return (((unsigned char)ptr[location.byte_index]) >> location.bit_offset) & 1;
 }
 
+/* The bit at a coerced offset, or -1 beyond the end of str. */
 static int
-str_bit_get(int argc, VALUE *argv, VALUE str)
+str_bit_get_at(VALUE str, struct str_bit_offset offset, bool lsb_first)
 {
-    VALUE index;
-    bool lsb_first = str_lsb_first(argc, argv, &index);
-    struct str_bit_offset offset = str_bit_offset_from_index(index);
-
     if (str_bit_offset_out_of_range(RSTRING_LEN(str), offset.value)) {
         return -1;
     }
@@ -7686,9 +7727,89 @@ str_bit_get(int argc, VALUE *argv, VALUE str)
     }
 }
 
+static int
+str_bit_get(int argc, VALUE *argv, VALUE str)
+{
+    VALUE index;
+    bool lsb_first = str_lsb_first(argc, argv, &index);
+    return str_bit_get_at(str, str_bit_offset_from_index(index), lsb_first);
+}
+
+/*
+ * Read the logical bits [beg, beg+len) of ptr as an unsigned Integer.
+ *
+ * With lsb_first, the first bit of the region is the least significant bit
+ * of the result, so a byte-aligned region reads as a little-endian number.
+ * With MSB-first numbering, the first bit of the region is the most
+ * significant bit of the result, which is the wire order of RFC bit
+ * diagrams and of MSB-first packed formats.
+ *
+ * The bits are gathered one byte at a time into a little-endian buffer:
+ * a uint64_t for regions up to 64 bits, a heap buffer for larger ones.
+ */
+static VALUE
+str_bit_region_read(const unsigned char *ptr, uint64_t beg, uint64_t len, bool lsb_first)
+{
+    uint64_t end = beg + len;
+    uint64_t pos = beg;
+    uint64_t word = 0;
+    VALUE tmp = 0;
+    unsigned char *buf = NULL;
+    size_t buf_len = 0;
+
+    if (len > 64) {
+        buf_len = (size_t)((len + CHAR_BIT - 1) / CHAR_BIT);
+        buf = ALLOCV_N(unsigned char, tmp, buf_len);
+        memset(buf, 0, buf_len);
+    }
+
+    while (pos < end) {
+        rb_len_t byte_index = (rb_len_t)(pos / CHAR_BIT);
+        unsigned int lo = (unsigned int)(pos % CHAR_BIT);
+        unsigned int hi = ((end - 1) / CHAR_BIT == (uint64_t)byte_index) ? (unsigned int)((end - 1) % CHAR_BIT) : 7;
+        unsigned int n = hi - lo + 1;
+        unsigned int chunk;
+        uint64_t shift;
+
+        /*
+         * Extract the n logical bits lo..hi of this byte as a number whose
+         * least significant bit is the least significant logical position
+         * of the region.  Under MSB-first numbering, that is logical hi,
+         * which sits at physical 7-hi.
+         */
+        if (lsb_first) {
+            chunk = (ptr[byte_index] >> lo) & ((1u << n) - 1);
+            shift = pos - beg;
+        }
+        else {
+            chunk = (ptr[byte_index] >> (7 - hi)) & ((1u << n) - 1);
+            shift = (end - 1) - (pos + n - 1);
+        }
+
+        if (buf) {
+            size_t i = (size_t)(shift / CHAR_BIT);
+            unsigned int off = (unsigned int)(shift % CHAR_BIT);
+            buf[i] |= (unsigned char)(chunk << off);
+            if (off + n > CHAR_BIT) buf[i + 1] |= (unsigned char)(chunk >> (CHAR_BIT - off));
+        }
+        else {
+            word |= (uint64_t)chunk << shift;
+        }
+        pos += n;
+    }
+
+    if (!buf) return ULL2NUM(word);
+
+    VALUE result = rb_integer_unpack(buf, buf_len, 1, 0, INTEGER_PACK_LSWORD_FIRST | INTEGER_PACK_NATIVE_BYTE_ORDER);
+    ALLOCV_END(tmp);
+    return result;
+}
+
 /*
  *  call-seq:
  *    bit_get(offset, lsb_first: true) -> 0, 1, or nil
+ *    bit_get(offset, length, lsb_first: true) -> integer or nil
+ *    bit_get(range, lsb_first: true) -> integer or nil
  *
  *  Returns +0+ or +1+ for the bit at zero-based bit +offset+:
  *
@@ -7700,6 +7821,40 @@ str_bit_get(int argc, VALUE *argv, VALUE str)
  *
  *    s.bit_get(8) # => nil
  *
+ *  With +offset+ and +length+, returns the +length+ bits beginning at +offset+ as
+ *  a non-negative Integer; with a Range, returns the bits covered by +range+.
+ *  This is the same extension that Integer#[] has for the bits of an Integer.
+ *  By default, the first bit of the region is the least significant bit of the
+ *  result, so a byte-aligned region reads as a little-endian number:
+ *
+ *    data = "\xF0\xAA"
+ *    data.bit_get(0, 8)  # => 240
+ *    data.bit_get(8, 8)  # => 170
+ *    data.bit_get(0, 4)  # => 0
+ *    data.bit_get(4, 4)  # => 15
+ *    data.bit_get(4, 8)  # => 175
+ *    data.bit_get(0..7)  # => 240
+ *    data.bit_get(0, 16) # => 43760
+ *
+ *  A negative Range endpoint does not count from the end of +self+. Use an
+ *  endless Range to read to the end:
+ *
+ *    data.bit_get(8..)   # => 170
+ *    data.bit_get(8..-1) # Raises IndexError
+ *
+ *  A region that extends beyond the end of +self+ is not clamped, because a
+ *  truncated value would be wrong; the method returns +nil+ instead. An empty
+ *  region returns +0+, unless it begins beyond the end of +self+:
+ *
+ *    data.bit_get(8, 9)  # => nil
+ *    data.bit_get(16, 1) # => nil
+ *    data.bit_get(8, 0)  # => 0
+ *    data.bit_get(5..2)  # => 0
+ *    data.bit_get(16, 0) # => 0
+ *    data.bit_get(17, 0) # => nil
+ *
+ *  The result has no width limit; a region wider than 64 bits returns a Bignum.
+ *
  *  By default, bits within each byte are numbered from least-significant to
  *  most-significant. If +lsb_first+ is +false+, byte order is unchanged but bits
  *  within each byte are numbered from most-significant to least-significant:
@@ -7707,16 +7862,71 @@ str_bit_get(int argc, VALUE *argv, VALUE str)
  *    s.bit_get(0, lsb_first: false) # => 1
  *    s.bit_get(1, lsb_first: false) # => 0
  *
- *  Raises +IndexError+ if +offset+ is negative.
- *  Raises +ArgumentError+ if +offset+ is too large to be represented.
+ *  For a region, +lsb_first: false+ also makes the first bit of the region the
+ *  most significant bit of the result. This is the order of RFC bit diagrams and
+ *  of other MSB-first packed formats:
+ *
+ *    "\xAC".bit_get(0, 4, lsb_first: false) # => 10
+ *    hdr = "\x12\x34\x81\x80"               # a DNS header
+ *    hdr.bit_get(0, 16, lsb_first: false)   # => 0x1234
+ *    hdr.bit_get(16, 16, lsb_first: false)  # => 0x8180
+ *    hdr.bit_get(4, 12, lsb_first: false)   # => 0x234
+ *
+ *  The value is read from the bytes of +self+ and is independent of string
+ *  encoding.
+ *  Raises +IndexError+ if +offset+ or a Range endpoint is negative.
+ *  Raises +ArgumentError+ if +length+ is negative.
+ *  Raises +ArgumentError+ if a bit position is too large to be represented.
  *  Raises +ArgumentError+ if +lsb_first+ is neither +true+ nor +false+.
  *
  */
 static VALUE
 rb_str_bit_get(int argc, VALUE *argv, VALUE str)
 {
-    int bit = str_bit_get(argc, argv, str);
-    return bit < 0 ? Qnil : INT2FIX(bit);
+    VALUE v0, v1, opts;
+    uint64_t beg = 0, len = 0;
+
+    int nargs = rb_scan_args(argc, argv, "11:", &v0, &v1, &opts);
+    bool lsb_first = str_lsb_first_from_opts(opts);
+
+    bool is_range = rb_obj_is_kind_of(v0, rb_cRange);
+    if (!is_range && nargs == 1) {
+        /* The one-bit form. */
+        int bit = str_bit_get_at(str, str_bit_offset_from_index(v0), lsb_first);
+        return bit < 0 ? Qnil : INT2FIX(bit);
+    }
+
+    /* The region form.  Coerce before the length is read: to_int may resize self. */
+    struct str_bit_range range = {0};
+    if (is_range) {
+        if (nargs == 2) {
+            rb_raise(rb_eArgError, "bit length not allowed with a Range");
+        }
+        str_bit_range_to_offsets(v0, &range);
+    }
+    else {
+        beg = str_bit_offset_from_index(v0).value;
+        len = str_bit_length_from_index(v1);
+    }
+
+    uint64_t total_bits = str_bit_size(RSTRING_LEN(str));
+    if (is_range) {
+        if (!str_bit_range_resolve(&range, total_bits, &beg, &len)) {
+            return Qnil;
+        }
+    }
+    else if (beg > total_bits) {
+        return Qnil;
+    }
+
+    /*
+     * Unlike bit_count, a region read does not clamp: a truncated value would
+     * be silently wrong.  A region that does not fit reads as nil, like one
+     * bit beyond the end.
+     */
+    if (len > total_bits - beg) return Qnil;
+    if (len == 0) return INT2FIX(0);
+    return str_bit_region_read((const unsigned char *)RSTRING_PTR(str), beg, len, lsb_first);
 }
 
 /*
@@ -10527,7 +10737,7 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
     int modify = 0, i, l;
     unsigned char *s, *send;
     VALUE hash = 0;
-    int singlebyte = single_byte_optimizable(str);
+    int singlebyte;
     int termlen;
     int cr;
 
@@ -10542,6 +10752,7 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
         return rb_str_delete_bang(1, &src, str);
     }
 
+    singlebyte = single_byte_optimizable(str);
     cr = ENC_CODERANGE(str);
     e1 = rb_enc_check(str, src);
     e2 = rb_enc_check(str, repl);
@@ -11109,6 +11320,9 @@ tr_trans_pairs(VALUE str, VALUE pairs_val)
     for (size_t index = 0; index < pairs_count; index++) {
         struct tr_pair *pair = &pairs[index];
 
+        mustnot_broken(pair->search);
+        mustnot_broken(pair->replace);
+
         if (RSTRING_LEN(pair->search) != 1 && str_strlen(pair->search, NULL) != 1) {
             rb_raise(rb_eArgError, "keys must be of size 1"); // TODO: better error message
         }
@@ -11219,7 +11433,8 @@ tr_trans_pairs(VALUE str, VALUE pairs_val)
                 modify = true;
             }
 
-            if (cr == ENC_CODERANGE_7BIT && !rb_isascii(c)) {
+            if (cr == ENC_CODERANGE_7BIT && !NIL_P(replacement) &&
+                rb_enc_str_coderange(replacement) != ENC_CODERANGE_7BIT) {
                 cr = ENC_CODERANGE_VALID;
             }
 
@@ -12297,7 +12512,11 @@ rb_str_split_m(int argc, VALUE *argv, VALUE str)
     else if (split_type == SPLIT_TYPE_CHARS) {
         int n;
 
-        if (result) result = rb_ary_new_capa(RSTRING_LEN(str));
+        if (result) {
+            rb_len_t capa = RSTRING_LEN(str);
+            if (!NIL_P(limit) && lim < capa) capa = lim;
+            result = rb_ary_new_capa(capa);
+        }
         mustnot_broken(str);
         enc = rb_enc_get(str);
         while (ptr < eptr &&
@@ -13027,6 +13246,8 @@ rb_str_each_grapheme_cluster_size(VALUE str, VALUE args, VALUE eobj)
         cached_reg_grapheme_cluster = false;
     }
 
+    /* interrupt checks in onig_match may run other threads that modify str */
+    str = rb_str_new_frozen(str);
     ptr = RSTRING_PTR(str);
     end = RSTRING_END(str);
 
@@ -13043,7 +13264,43 @@ rb_str_each_grapheme_cluster_size(VALUE str, VALUE args, VALUE eobj)
         onig_free(reg_grapheme_cluster);
     }
 
+    RB_GC_GUARD(str);
     return SIZET2NUM(grapheme_cluster_count);
+}
+
+struct enumerate_grapheme_clusters_args {
+    VALUE str;
+    VALUE ary;
+    regex_t *reg_grapheme_cluster;
+};
+
+static VALUE
+enumerate_grapheme_clusters(VALUE v)
+{
+    struct enumerate_grapheme_clusters_args *args = (struct enumerate_grapheme_clusters_args *)v;
+    VALUE str = args->str;
+    const char *ptr0, *ptr, *end;
+
+    ptr0 = ptr = RSTRING_PTR(str);
+    end = RSTRING_END(str);
+
+    while (ptr < end) {
+        OnigPosition len = onig_match(args->reg_grapheme_cluster,
+                                      (const OnigUChar *)ptr, (const OnigUChar *)end,
+                                      (const OnigUChar *)ptr, NULL, 0);
+        if (len <= 0) break;
+        ENUM_ELEM(args->ary, rb_str_subseq(str, ptr-ptr0, len));
+        ptr += len;
+    }
+
+    return Qnil;
+}
+
+static VALUE
+free_reg_grapheme_cluster(VALUE reg_grapheme_cluster)
+{
+    onig_free((regex_t *)reg_grapheme_cluster);
+    return Qnil;
 }
 
 static VALUE
@@ -13051,35 +13308,30 @@ rb_str_enumerate_grapheme_clusters(VALUE str, VALUE ary)
 {
     VALUE orig = str;
     rb_encoding *enc = get_encoding(str);
-    const char *ptr0, *ptr, *end;
 
     if (!rb_enc_unicode_p(enc)) {
         return rb_str_enumerate_chars(str, ary);
     }
 
-    if (!ary) str = rb_str_new_frozen(str);
+    /* the block and interrupt checks in onig_match may modify str */
+    str = rb_str_new_frozen(str);
 
-    bool cached_reg_grapheme_cluster = true;
-    regex_t *reg_grapheme_cluster = get_cached_reg_grapheme_cluster(enc);
-    if (!reg_grapheme_cluster) {
-        reg_grapheme_cluster = get_reg_grapheme_cluster(enc);
-        cached_reg_grapheme_cluster = false;
+    struct enumerate_grapheme_clusters_args args = {
+        .str = str,
+        .ary = ary,
+        .reg_grapheme_cluster = get_cached_reg_grapheme_cluster(enc),
+    };
+
+    if (args.reg_grapheme_cluster) {
+        enumerate_grapheme_clusters((VALUE)&args);
     }
+    else {
+        /* The regexp is not cached, so it must be freed even if the block
+         * breaks or raises. */
+        args.reg_grapheme_cluster = get_reg_grapheme_cluster(enc);
 
-    ptr0 = ptr = RSTRING_PTR(str);
-    end = RSTRING_END(str);
-
-    while (ptr < end) {
-        OnigPosition len = onig_match(reg_grapheme_cluster,
-                                      (const OnigUChar *)ptr, (const OnigUChar *)end,
-                                      (const OnigUChar *)ptr, NULL, 0);
-        if (len <= 0) break;
-        ENUM_ELEM(ary, rb_str_subseq(str, ptr-ptr0, len));
-        ptr += len;
-    }
-
-    if (!cached_reg_grapheme_cluster) {
-        onig_free(reg_grapheme_cluster);
+        rb_ensure(enumerate_grapheme_clusters, (VALUE)&args,
+                  free_reg_grapheme_cluster, (VALUE)args.reg_grapheme_cluster);
     }
 
     RB_GC_GUARD(str);
@@ -13991,8 +14243,10 @@ rb_str_scan(VALUE str, VALUE pat)
     mustnot_broken(str);
     if (!rb_block_given_p()) {
         VALUE ary = rb_ary_new();
+        int set_backref_str = 1;
 
-        while (!NIL_P(result = scan_once(str, pat, &start, 0))) {
+        while (!NIL_P(result = scan_once(str, pat, &start, set_backref_str))) {
+            set_backref_str = 0;
             last = prev;
             prev = start;
             rb_ary_push(ary, result);
@@ -15500,6 +15754,10 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
         }
         cr = ENC_CODERANGE_VALID;
     }
+    /* rep points into repl, which may be a new string converted from the
+     * argument, and rb_str_buf_cat may trigger GC while resizing buf before
+     * copying from rep. */
+    RB_GC_GUARD(repl);
     rb_enc_associate(buf, enc);
     ENC_CODERANGE_SET(buf, cr);
     return buf;

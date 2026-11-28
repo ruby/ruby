@@ -1,6 +1,7 @@
 #ifndef RUBY_SHAPE_H
 #define RUBY_SHAPE_H
 
+#include "internal/symbol.h"
 #include "internal/gc.h"
 #include "internal/imemo.h"
 
@@ -114,7 +115,7 @@ enum shape_type {
 
 struct rb_shape {
     VALUE edges; // id_table from ID (ivar) to next shape
-    ID edge_name; // ID (ivar) for transition from parent to rb_shape
+    rb_id_serial_t edge_serial; // rb_id_serial_t (ivar) for transition from parent to rb_shape
     redblack_id_t ancestor_index;
     shape_id_t parent_offset;
     attr_index_t next_field_index; // Fields are either ivars or internal properties like `object_id`
@@ -136,6 +137,7 @@ typedef struct {
     rb_shape_t *shape_list;
     attr_index_t max_capacity;
     ID id_object_id;
+    rb_id_serial_t serial_object_id;
 } rb_shape_tree_t;
 
 RUBY_SYMBOL_EXPORT_BEGIN
@@ -257,6 +259,21 @@ RBASIC_SET_SHAPE_ID(VALUE obj, shape_id_t shape_id)
         (RBASIC_SHAPE_ID(obj) & SHAPE_ID_FL_PRIVATE_MASK)
     ));
 }
+
+#if RBASIC_SHAPE_ID_FIELD
+#define RBASIC_SET_SHAPE_ID_ATOMIC(obj, shape_id) RBASIC_SET_SHAPE_ID((obj), (shape_id))
+#else
+#define RBASIC_SET_SHAPE_ID_ATOMIC(obj, shape_id) do { \
+    VALUE rbimpl_set_shape_obj = (obj); \
+    shape_id_t rbimpl_set_shape_id = (shape_id); \
+    RUBY_ASSERT(!RB_SPECIAL_CONST_P(rbimpl_set_shape_obj)); \
+    rb_obj_flags_update_atomic( \
+        rbimpl_set_shape_obj, \
+        (VALUE)(rbimpl_set_shape_id & ~SHAPE_ID_FL_PRIVATE_MASK) << SHAPE_FLAG_SHIFT, \
+        (VALUE)(shape_id_t)~SHAPE_ID_FL_PRIVATE_MASK << SHAPE_FLAG_SHIFT); \
+    RUBY_ASSERT(rb_shape_verify_consistency(rbimpl_set_shape_obj, RBASIC_SHAPE_ID(rbimpl_set_shape_obj))); \
+} while (0)
+#endif
 
 static inline shape_id_t
 RSHAPE_FLAGS(shape_id_t shape_id)
@@ -416,7 +433,7 @@ RSHAPE_INDEX(shape_id_t shape_id)
 static inline ID
 RSHAPE_EDGE_NAME(shape_id_t shape_id)
 {
-    return RSHAPE(shape_id)->edge_name;
+    return rb_id_serial_to_id(RSHAPE(shape_id)->edge_serial);
 }
 
 static inline VALUE *
@@ -546,6 +563,7 @@ rb_shape_transition_slot_size(shape_id_t shape_id, size_t slot_size)
 }
 
 shape_id_t rb_shape_transition_object_id(shape_id_t shape_id);
+bool rb_shape_object_id_child_exists_p(shape_id_t shape_id);
 
 static inline shape_id_t
 rb_obj_shape_transition_frozen(VALUE obj)

@@ -93,6 +93,7 @@
 #include "gc/gc.h"
 #include "id_table.h"
 #include "internal.h"
+#include "const_path.h"
 #include "internal/class.h"
 #include "internal/compile.h"
 #include "internal/complex.h"
@@ -413,6 +414,7 @@ rb_gc_shutdown_call_finalizer_p(VALUE obj)
         if (rb_ractor_p(obj)) return false;
         if (rb_obj_is_fstring_table(obj)) return false;
         if (rb_obj_is_symbol_table(obj)) return false;
+        if (rb_obj_is_const_path_tree(obj)) return false;
 
         return true;
 
@@ -1689,7 +1691,7 @@ rb_gc_obj_needs_cleanup_p(VALUE obj)
         return (flags & RHASH_ST_TABLE_FLAG);
 
       case T_MATCH:
-        return (flags & (RMATCH_ONIG | RMATCH_OFFSETS_EXTERNAL)) || USE_DEBUG_COUNTER;
+        return (flags & RMATCH_ONIG) || RMATCH(obj)->char_offset || USE_DEBUG_COUNTER;
 
       case T_BIGNUM:
         return !(flags & BIGNUM_EMBED_FLAG);
@@ -3071,6 +3073,8 @@ gc_mark_and_pin_internal(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 static inline void
 gc_mark_maybe_internal(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 {
+    (void)VALGRIND_MAKE_MEM_DEFINED(&obj, sizeof(obj));
+
     RB_GC_MARK_OR_TRAVERSE(ctx, rb_gc_impl_mark_maybe, obj, obj, true);
 }
 
@@ -3115,6 +3119,8 @@ rb_gc_mark_and_pin_ctx(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 void
 rb_gc_mark_maybe(VALUE obj)
 {
+    (void)VALGRIND_MAKE_MEM_DEFINED(&obj, sizeof(obj));
+
     if (RB_SPECIAL_CONST_P(obj)) return;
 
     const struct rb_gc_mark_ctx ctx = gc_current_mark_ctx();
@@ -3915,6 +3921,9 @@ gc_mark_children_ctx(const struct rb_gc_mark_ctx *ctx, VALUE obj)
       case T_MODULE:
         foreach_args.ctx = ctx;
         foreach_args.obj = obj;
+        if (RCLASS_HAS_STRUCT_INLINE_FIELD(obj)) {
+            gc_mark_internal(ctx, RCLASS_STRUCT_INLINE_FIELD(obj));
+        }
         rb_class_classext_foreach(obj, gc_mark_classext_module, (void *)&foreach_args);
         if (BOX_USER_P(RCLASS_PRIME_BOX(obj))) {
             gc_mark_internal(ctx, RCLASS_PRIME_BOX(obj)->box_object);
@@ -5537,6 +5546,9 @@ rb_gc_update_object_references(void *objspace, VALUE obj)
       case T_MODULE:
         args.klass = obj;
         args.objspace = objspace;
+        if (RCLASS_HAS_STRUCT_INLINE_FIELD(obj)) {
+            UPDATE_IF_MOVED(objspace, *RCLASS_STRUCT_INLINE_FIELD_PTR(obj));
+        }
         rb_class_classext_foreach(obj, update_classext, (void *)&args);
         break;
 
