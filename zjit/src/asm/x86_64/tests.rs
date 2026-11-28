@@ -246,22 +246,168 @@ fn test_cmp() {
     let cb3 = compile(|cb| cmp(cb, RDX, mem_opnd(64, R12, 0)));
     let cb4 = compile(|cb| cmp(cb, RAX, imm_opnd(2)));
     let cb5 = compile(|cb| cmp(cb, ECX, uimm_opnd(0x8000_0000)));
+    let cb6 = compile(|cb| cmp(cb, RAX, imm_opnd(-1)));
+    let cb7 = compile(|cb| cmp(cb, RAX, uimm_opnd(u64::MAX)));
 
-    assert_disasm_snapshot!(disasms!(cb1, cb2, cb3, cb4, cb5), @"
+    assert_disasm_snapshot!(disasms!(cb1, cb2, cb3, cb4, cb5, cb6, cb7), @"
     0x0: cmp cl, dl
     0x0: cmp ecx, edi
     0x0: cmp rdx, qword ptr [r12]
     0x0: cmp rax, 2
     0x0: cmp ecx, 0x80000000
+    0x0: cmp rax, -1
+    0x0: cmp rax, -1
     ");
 
-    assert_snapshot!(hexdumps!(cb1, cb2, cb3, cb4, cb5), @"
+    assert_snapshot!(hexdumps!(cb1, cb2, cb3, cb4, cb5, cb6, cb7), @"
     38d1
     39f9
     493b1424
     4883f802
     81f900000080
+    4883f8ff
+    4883f8ff
     ");
+}
+
+#[test]
+fn test_cmp_narrow_with_imm_fitting_only_unsigned() {
+    let cb = compile(|cb| {
+        cmp(cb, mem_opnd(8, RAX, 0),         imm_opnd(0x80));
+        cmp(cb, mem_opnd(8, RAX, 0),        uimm_opnd(0x80));
+        cmp(cb, CL,                          imm_opnd(0x80));
+        cmp(cb, CL,                         uimm_opnd(0x80));
+
+        cmp(cb, mem_opnd(16, RAX, 0),      imm_opnd(0x8000));
+        cmp(cb, mem_opnd(16, RAX, 0),     uimm_opnd(0x8000));
+        cmp(cb, CX,                        imm_opnd(0x8000));
+        cmp(cb, CX,                       uimm_opnd(0x8000));
+
+        cmp(cb, mem_opnd(32, RAX, 0), imm_opnd(0x8000_0000));
+        cmp(cb, mem_opnd(32, RAX, 0), uimm_opnd(0x8000_0000));
+        cmp(cb, ECX,                  imm_opnd(0x8000_0000));
+        cmp(cb, ECX,                  uimm_opnd(0x8000_0000));
+    });
+
+    assert_disasm_snapshot!(cb.disasm(), @"
+    0x0: cmp byte ptr [rax], 0x80
+    0x3: cmp byte ptr [rax], 0x80
+    0x6: cmp cl, 0x80
+    0x9: cmp cl, 0x80
+    0xc: cmp word ptr [rax], 0x8000
+    0x11: cmp word ptr [rax], 0x8000
+    0x16: cmp cx, 0x8000
+    0x1b: cmp cx, 0x8000
+    0x20: cmp dword ptr [rax], 0x80000000
+    0x26: cmp dword ptr [rax], 0x80000000
+    0x2c: cmp ecx, 0x80000000
+    0x32: cmp ecx, 0x80000000
+    ");
+    assert_snapshot!(cb.hexdump(), @"80388080388080f98080f980668138008066813800806681f900806681f9008081380000008081380000008081f90000008081f900000080");
+}
+
+#[test]
+fn test_cmp_16_picks_sign_extended_imm8() {
+    let imm8 = compile(|cb| for imm in [imm_opnd(-0x80), uimm_opnd(0xff80), imm_opnd(0xff80), imm_opnd(0x7f), uimm_opnd(0x7f)] { cmp(cb, CX, imm) });
+    let long = compile(|cb| for imm in [imm_opnd(0x80), uimm_opnd(0x80), imm_opnd(-0x81), uimm_opnd(0xff7f)] { cmp(cb, CX, imm) });
+    assert_eq!(imm8.get_write_pos(), 5 * 4, "0x66 + opcode + ModR/M + imm8 for each");
+    assert_eq!(long.get_write_pos(), 4 * 5, "0x66 + opcode + ModR/M + imm16 for each");
+    assert_disasm_snapshot!(disasms!(imm8, long), @"
+    0x0: cmp cx, -0x80
+    0x4: cmp cx, -0x80
+    0x8: cmp cx, -0x80
+    0xc: cmp cx, 0x7f
+    0x10: cmp cx, 0x7f
+    0x0: cmp cx, 0x80
+    0x5: cmp cx, 0x80
+    0xa: cmp cx, 0xff7f
+    0xf: cmp cx, 0xff7f
+    ");
+    assert_snapshot!(hexdumps!(imm8, long), @"
+    6683f9806683f9806683f9806683f97f6683f97f
+    6681f980006681f980006681f97fff6681f97fff
+    ");
+}
+
+#[test]
+fn test_cmp_32_picks_sign_extended_imm8() {
+    let imm8 = compile(|cb| for imm in [imm_opnd(-0x80), uimm_opnd(0xffff_ff80), imm_opnd(0xffff_ff80), imm_opnd(0x7f), uimm_opnd(0x7f)] { cmp(cb, ECX, imm) });
+    let long = compile(|cb| for imm in [imm_opnd(0x80), uimm_opnd(0x80), imm_opnd(-0x81), uimm_opnd(0xffff_ff7f)] { cmp(cb, ECX, imm) });
+    assert_eq!(imm8.get_write_pos(), 5 * 3, "opcode + ModR/M + imm8 for each");
+    assert_eq!(long.get_write_pos(), 4 * 6, "opcode + ModR/M + imm32 for each");
+    assert_disasm_snapshot!(disasms!(imm8, long), @"
+    0x0: cmp ecx, -0x80
+    0x3: cmp ecx, -0x80
+    0x6: cmp ecx, -0x80
+    0x9: cmp ecx, 0x7f
+    0xc: cmp ecx, 0x7f
+    0x0: cmp ecx, 0x80
+    0x6: cmp ecx, 0x80
+    0xc: cmp ecx, 0xffffff7f
+    0x12: cmp ecx, 0xffffff7f
+    ");
+    assert_snapshot!(hexdumps!(imm8, long), @"
+    83f98083f98083f98083f97f83f97f
+    81f98000000081f98000000081f97fffffff81f97fffffff
+    ");
+}
+
+#[test]
+fn test_cmp_64_picks_sign_extended_imm8() {
+    let imm8 = compile(|cb| for imm in [imm_opnd(-0x80), uimm_opnd(0xffff_ffff_ffff_ff80), imm_opnd(0x7f), uimm_opnd(0x7f)] { cmp(cb, RCX, imm) });
+    let long = compile(|cb| for imm in [imm_opnd(0x80), uimm_opnd(0x80), imm_opnd(-0x81), uimm_opnd(0xffff_ffff_ffff_ff7f)] { cmp(cb, RCX, imm) });
+    assert_eq!(imm8.get_write_pos(), 4 * 4, "REX + opcode + ModR/M + imm8 for each");
+    assert_eq!(long.get_write_pos(), 4 * 7, "REX + opcode + ModR/M + imm32 for each");
+    assert_disasm_snapshot!(disasms!(imm8, long), @"
+    0x0: cmp rcx, -0x80
+    0x4: cmp rcx, -0x80
+    0x8: cmp rcx, 0x7f
+    0xc: cmp rcx, 0x7f
+    0x0: cmp rcx, 0x80
+    0x7: cmp rcx, 0x80
+    0xe: cmp rcx, -0x81
+    0x15: cmp rcx, -0x81
+    ");
+    assert_snapshot!(hexdumps!(imm8, long), @"
+    4883f9804883f9804883f97f4883f97f
+    4881f9800000004881f9800000004881f97fffffff4881f97fffffff
+    ");
+}
+
+#[test]
+#[should_panic]
+fn test_cmp_8_uimm_all_ones() {
+    compile(|cb| cmp(cb, CL, uimm_opnd(u64::MAX)));
+}
+
+#[test]
+#[should_panic]
+fn test_cmp_16_uimm_too_large() {
+    compile(|cb| cmp(cb, CX, uimm_opnd(0x1_0000)));
+}
+
+#[test]
+#[should_panic]
+fn test_cmp_16_imm_too_small() {
+    compile(|cb| cmp(cb, CX, imm_opnd(-0x8001)));
+}
+
+#[test]
+#[should_panic]
+fn test_cmp_32_uimm_all_ones() {
+    compile(|cb| cmp(cb, ECX, uimm_opnd(u64::MAX)));
+}
+
+#[test]
+#[should_panic]
+fn test_cmp_64_uimm_too_large() {
+    compile(|cb| cmp(cb, RCX, uimm_opnd(0x8000_0000)));
+}
+
+#[test]
+#[should_panic]
+fn test_cmp_64_imm_too_small() {
+    compile(|cb| cmp(cb, RCX, imm_opnd(i32::MIN as i64 - 1)));
 }
 
 #[test]
