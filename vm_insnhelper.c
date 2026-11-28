@@ -6913,7 +6913,7 @@ rb_vm_ic_hit_p(IC ic, const VALUE *reg_ep)
 }
 
 static void
-vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VALUE val, const VALUE *reg_ep, const VALUE *pc)
+vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VALUE val, const VALUE *reg_ep)
 {
     if (ruby_vm_const_missing_count > 0) {
         ruby_vm_const_missing_count = 0;
@@ -6931,9 +6931,22 @@ vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VAL
         ice->flags |= IMEMO_CONST_CACHE_SHAREABLE;
     }
     RB_OBJ_WRITE(iseq, &ic->entry, ice);
-    RUBY_ASSERT(pc >= ISEQ_BODY(iseq)->iseq_encoded);
-    unsigned pos = (unsigned)(pc - ISEQ_BODY(iseq)->iseq_encoded);
-    rb_yjit_constant_ic_update(iseq, ic, pos);
+
+#if USE_YJIT
+    if (rb_yjit_enabled_p && ISEQ_BODY(iseq)->jit_payload) {
+        // Multiple `opt_getconstant_path` instructions may share the same IC,
+        // we must call `rb_yjit_constant_ic_update` for each of them.
+        const VALUE *encoded = ISEQ_BODY(iseq)->iseq_encoded;
+        unsigned int size = ISEQ_BODY(iseq)->iseq_size;
+        for (unsigned int pos = 0; pos < size;) {
+            int insn = rb_vm_insn_decode(encoded[pos]);
+            if (insn == BIN(opt_getconstant_path) && (IC)encoded[pos + 1] == ic) {
+                rb_yjit_constant_ic_update(iseq, ic, pos);
+            }
+            pos += insn_len(insn);
+        }
+    }
+#endif
 }
 
 VALUE
@@ -6956,9 +6969,7 @@ rb_vm_opt_getconstant_path(rb_execution_context_t *ec, rb_control_frame_t *const
         ruby_vm_constant_cache_misses++;
         val = vm_get_ev_const_chain(ec, const_path);
         vm_ic_track_const_chain(GET_CFP(), ic, const_path);
-        // Undo the PC increment to get the address to this instruction
-        // INSN_ATTR(width) == 2
-        vm_ic_update(ec, CFP_ISEQ(GET_CFP()), ic, val, GET_EP(), CFP_PC(GET_CFP()) - 2);
+        vm_ic_update(ec, CFP_ISEQ(GET_CFP()), ic, val, GET_EP());
     }
     return val;
 }
