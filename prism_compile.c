@@ -5652,9 +5652,8 @@ pm_compile_constant_read(rb_iseq_t *iseq, VALUE name, const pm_location_t *name_
 
     if (ISEQ_COMPILE_DATA(iseq)->option->inline_const_cache) {
         ISEQ_BODY(iseq)->ic_size++;
-        VALUE segments = rb_ary_new_from_args(1, name);
-        RB_OBJ_SET_SHAREABLE(segments);
-        PUSH_INSN1(ret, location, opt_getconstant_path, segments);
+        ID id = SYM2ID(name);
+        PUSH_INSN1(ret, location, opt_getconstant_path, (VALUE)rb_const_path_from_ids(false, &id, 1));
     }
     else {
         PUSH_INSN(ret, location, putnil);
@@ -5664,40 +5663,44 @@ pm_compile_constant_read(rb_iseq_t *iseq, VALUE name, const pm_location_t *name_
 }
 
 /**
- * Returns a Ruby array of the parts of the constant path node if it is constant
- * reads all of the way down. If it isn't, then Qnil is returned.
+ * Returns the constant path of the node if it is constant reads all of the
+ * way down. If it isn't, then 0 is returned.
  */
-static VALUE
-pm_constant_path_parts(const pm_node_t *node, const pm_scope_node_t *scope_node)
+static rb_const_path_t
+pm_parse_constant_path(const pm_node_t *node, const pm_scope_node_t *scope_node)
 {
-    VALUE parts = rb_ary_new();
-
-    while (true) {
-        switch (PM_NODE_TYPE(node)) {
-          case PM_CONSTANT_READ_NODE: {
-            const pm_constant_read_node_t *cast = (const pm_constant_read_node_t *) node;
-            VALUE name = ID2SYM(pm_constant_id_lookup(scope_node, cast->name));
-
-            rb_ary_unshift(parts, name);
-            return parts;
-          }
-          case PM_CONSTANT_PATH_NODE: {
-            const pm_constant_path_node_t *cast = (const pm_constant_path_node_t *) node;
-            VALUE name = ID2SYM(pm_constant_id_lookup(scope_node, cast->name));
-
-            rb_ary_unshift(parts, name);
-            if (cast->parent == NULL) {
-                rb_ary_unshift(parts, ID2SYM(idNULL));
-                return parts;
-            }
-
-            node = cast->parent;
+    size_t size = 1;
+    bool absolute = false;
+    const pm_node_t *n = node;
+    while (PM_NODE_TYPE_P(n, PM_CONSTANT_PATH_NODE)) {
+        const pm_node_t *parent = ((const pm_constant_path_node_t *) n)->parent;
+        if (parent == NULL) {
+            absolute = true;
             break;
-          }
-          default:
-            return Qnil;
+        }
+        n = parent;
+        size++;
+    }
+    if (!absolute && !PM_NODE_TYPE_P(n, PM_CONSTANT_READ_NODE)) {
+        return 0;
+    }
+
+    VALUE buf_v = 0;
+    ID *ids = ALLOCV_N(ID, buf_v, size);
+    n = node;
+    for (size_t i = size; i > 0; i--) {
+        if (PM_NODE_TYPE_P(n, PM_CONSTANT_READ_NODE)) {
+            ids[i - 1] = pm_constant_id_lookup(scope_node, ((const pm_constant_read_node_t *) n)->name);
+        }
+        else {
+            const pm_constant_path_node_t *cast = (const pm_constant_path_node_t *) n;
+            ids[i - 1] = pm_constant_id_lookup(scope_node, cast->name);
+            n = cast->parent;
         }
     }
+    rb_const_path_t const_path = rb_const_path_from_ids(absolute, ids, size);
+    ALLOCV_END(buf_v);
+    return const_path;
 }
 
 /**
@@ -9185,12 +9188,11 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
       case PM_CONSTANT_PATH_NODE: {
         // Foo::Bar
         // ^^^^^^^^
-        VALUE parts;
+        rb_const_path_t const_path;
 
-        if (ISEQ_COMPILE_DATA(iseq)->option->inline_const_cache && ((parts = pm_constant_path_parts(node, scope_node)) != Qnil)) {
+        if (ISEQ_COMPILE_DATA(iseq)->option->inline_const_cache && ((const_path = pm_parse_constant_path(node, scope_node)) != 0)) {
             ISEQ_BODY(iseq)->ic_size++;
-            RB_OBJ_SET_SHAREABLE(parts);
-            PUSH_INSN1(ret, location, opt_getconstant_path, parts);
+            PUSH_INSN1(ret, location, opt_getconstant_path, (VALUE)const_path);
         }
         else {
             DECL_ANCHOR(prefix);

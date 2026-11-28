@@ -257,42 +257,18 @@ const_path_tree_find_or_create(uint32_t node_offset, ID id)
 }
 
 rb_const_path_t
-rb_const_path_from_array(VALUE arr)
+rb_const_path_from_ids(bool absolute, const ID *ids, size_t size)
 {
-    RUBY_ASSERT(RB_TYPE_P(arr, T_ARRAY));
-    rb_len_t array_size = RARRAY_LEN(arr);
-    RUBY_ASSERT(array_size >= 1);
-
-    size_t size = array_size;
-
-    rb_len_t i = 0;
-    bool absolute = RARRAY_AREF(arr, i) == ID2SYM(idNULL);
-    if (absolute) {
-        size--;
-        i++;
-    }
-
     RUBY_ASSERT(size >= 1);
     RUBY_ASSERT(size < UINT32_MAX);
 
-    if (size == 1) {
-        VALUE sym = RARRAY_AREF(arr, i);
-        ID id = SYM2ID(sym);
-        if (packable_id_p(id)) {
-            return const_path_packed1(absolute, id);
-        }
+    if (size == 1 && packable_id_p(ids[0])) {
+        return const_path_packed1(absolute, ids[0]);
     }
 
 #if SIZEOF_VOIDP == 8
-    if (size == 2) {
-        VALUE first_sym = RARRAY_AREF(arr, i);
-        VALUE second_sym = RARRAY_AREF(arr, i + 1);
-        ID first_id = SYM2ID(first_sym);
-        ID second_id = SYM2ID(second_sym);
-
-        if (packable_id_p(first_id) && packable_id_p(second_id)) {
-            return const_path_packed2(absolute, first_id, second_id);
-        }
+    if (size == 2 && packable_id_p(ids[0]) && packable_id_p(ids[1])) {
+        return const_path_packed2(absolute, ids[0], ids[1]);
     }
 #endif
 
@@ -300,9 +276,8 @@ rb_const_path_from_array(VALUE arr)
     RB_VM_LOCKING() {
         rb_const_path_node_offset_t node_offset = 0;
 
-        for (; i < array_size; i++) {
-            VALUE sym = RARRAY_AREF(arr, i);
-            node_offset = const_path_tree_find_or_create(node_offset, SYM2ID(sym));
+        for (size_t i = 0; i < size; i++) {
+            node_offset = const_path_tree_find_or_create(node_offset, ids[i]);
         }
 
         packed = (rb_const_path_t)node_offset << CONST_PATH_SHIFT;
@@ -314,6 +289,28 @@ rb_const_path_from_array(VALUE arr)
     }
 
     return packed;
+}
+
+rb_const_path_t
+rb_const_path_from_array(VALUE arr)
+{
+    RUBY_ASSERT(RB_TYPE_P(arr, T_ARRAY));
+    rb_len_t array_size = RARRAY_LEN(arr);
+    RUBY_ASSERT(array_size >= 1);
+
+    rb_len_t i = 0;
+    bool absolute = RARRAY_AREF(arr, 0) == ID2SYM(idNULL);
+    if (absolute) i++;
+
+    size_t size = (size_t)(array_size - i);
+    VALUE buf_v = 0;
+    ID *ids = ALLOCV_N(ID, buf_v, size);
+    for (size_t j = 0; j < size; j++) {
+        ids[j] = SYM2ID(RARRAY_AREF(arr, i + j));
+    }
+    rb_const_path_t const_path = rb_const_path_from_ids(absolute, ids, size);
+    ALLOCV_END(buf_v);
+    return const_path;
 }
 
 VALUE

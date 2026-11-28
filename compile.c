@@ -1438,7 +1438,6 @@ iseq_insn_each_markable_object(INSN *insn, void (*func)(VALUE *, VALUE), VALUE d
           case TS_CDHASH:
           case TS_ISEQ:
           case TS_VALUE:
-          case TS_IC: // constant path array
           case TS_CALLDATA: // ci is stored.
             func(&OPERAND_AT(insn, j), data);
             break;
@@ -2880,7 +2879,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                                               ic_index, ISEQ_IS_SIZE(body));
                             }
 
-                            ic->const_path = rb_const_path_from_array(operands[j]);
+                            ic->const_path = (rb_const_path_t)operands[j];
 
                             generated_iseq[code_index + 1 + j] = (VALUE)ic;
                         }
@@ -6278,29 +6277,56 @@ compile_massign(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node,
     return COMPILE_OK;
 }
 
-static VALUE
-collect_const_segments(rb_iseq_t *iseq, const NODE *node)
+static size_t
+constant_path_size(const NODE *node, bool *absolute)
 {
-    VALUE arr = rb_ary_new();
-    for (;;) {
+    size_t size = 1;
+    while (true) {
         switch (nd_type(node)) {
           case NODE_CONST:
-            rb_ary_unshift(arr, ID2SYM(RNODE_CONST(node)->nd_vid));
-            RB_OBJ_SET_SHAREABLE(arr);
-            return arr;
+            return size;
           case NODE_COLON3:
-            rb_ary_unshift(arr, ID2SYM(RNODE_COLON3(node)->nd_mid));
-            rb_ary_unshift(arr, ID2SYM(idNULL));
-            RB_OBJ_SET_SHAREABLE(arr);
-            return arr;
+            *absolute = true;
+            return size;
           case NODE_COLON2:
-            rb_ary_unshift(arr, ID2SYM(RNODE_COLON2(node)->nd_mid));
             node = RNODE_COLON2(node)->nd_head;
+            size++;
             break;
           default:
-            return Qfalse;
+            return 0;
         }
     }
+}
+
+static rb_const_path_t
+compile_const_path(rb_iseq_t *iseq, const NODE *node)
+{
+    bool absolute = false;
+    size_t size = constant_path_size(node, &absolute);
+    if (size == 0) {
+        return 0;
+    }
+
+    VALUE buf_v;
+    ID *ids = ALLOCV_N(ID, buf_v, size);
+
+    for (size_t i = size; i > 0; i--) {
+        switch (nd_type(node)) {
+          case NODE_CONST:
+            ids[i - 1] = RNODE_CONST(node)->nd_vid;
+            break;
+          case NODE_COLON3:
+            ids[i - 1] = RNODE_COLON3(node)->nd_mid;
+            break;
+          default:
+            ids[i - 1] = RNODE_COLON2(node)->nd_mid;
+            node = RNODE_COLON2(node)->nd_head;
+            break;
+        }
+    }
+    rb_const_path_t const_path = rb_const_path_from_ids(absolute, ids, size);
+    ALLOCV_END(buf_v);
+    return const_path;
 }
 
 static int
@@ -10542,12 +10568,11 @@ compile_colon2(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, 
 {
     if (rb_is_const_id(RNODE_COLON2(node)->nd_mid)) {
         /* constant */
-        VALUE segments;
+        rb_const_path_t const_path;
         if (ISEQ_COMPILE_DATA(iseq)->option->inline_const_cache &&
-                (segments = collect_const_segments(iseq, node))) {
+                (const_path = compile_const_path(iseq, node))) {
             ISEQ_BODY(iseq)->ic_size++;
-            ADD_INSN1(ret, node, opt_getconstant_path, segments);
-            RB_OBJ_WRITTEN(iseq, Qundef, segments);
+            ADD_INSN1(ret, node, opt_getconstant_path, (VALUE)const_path);
         }
         else {
             /* constant */
@@ -10587,10 +10612,8 @@ compile_colon3(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, 
     /* add cache insn */
     if (ISEQ_COMPILE_DATA(iseq)->option->inline_const_cache) {
         ISEQ_BODY(iseq)->ic_size++;
-        VALUE segments = rb_ary_new_from_args(2, ID2SYM(idNULL), ID2SYM(RNODE_COLON3(node)->nd_mid));
-        RB_OBJ_SET_FROZEN_SHAREABLE(segments);
-        ADD_INSN1(ret, node, opt_getconstant_path, segments);
-        RB_OBJ_WRITTEN(iseq, Qundef, segments);
+        rb_const_path_t const_path = rb_const_path_from_ids(true, &RNODE_COLON3(node)->nd_mid, 1);
+        ADD_INSN1(ret, node, opt_getconstant_path, (VALUE)const_path);
     }
     else {
         ADD_INSN1(ret, node, putobject, rb_cObject);
@@ -11443,10 +11466,8 @@ iseq_compile_each0(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const no
 
         if (ISEQ_COMPILE_DATA(iseq)->option->inline_const_cache) {
             body->ic_size++;
-            VALUE segments = rb_ary_new_from_args(1, ID2SYM(RNODE_CONST(node)->nd_vid));
-            RB_OBJ_SET_FROZEN_SHAREABLE(segments);
-            ADD_INSN1(ret, node, opt_getconstant_path, segments);
-            RB_OBJ_WRITTEN(iseq, Qundef, segments);
+            rb_const_path_t const_path = rb_const_path_from_ids(false, &RNODE_CONST(node)->nd_vid, 1);
+            ADD_INSN1(ret, node, opt_getconstant_path, (VALUE)const_path);
         }
         else {
             ADD_INSN(ret, node, putnil);
@@ -12030,7 +12051,7 @@ insn_data_to_s_detail(INSN *iobj)
                 rb_str_concat(str, opobj_inspect(OPERAND_AT(iobj, j)));
                 break;
               case TS_IC:	/* inline cache */
-                rb_str_concat(str, opobj_inspect(OPERAND_AT(iobj, j)));
+                rb_str_concat(str, opobj_inspect(rb_const_path_to_array((rb_const_path_t)OPERAND_AT(iobj, j))));
                 break;
               case TS_IVC:	/* inline ivar cache */
                 rb_str_catf(str, "<ivc:%d>", FIX2INT(OPERAND_AT(iobj, j)));
@@ -12452,9 +12473,10 @@ iseq_build_from_ary_body(rb_iseq_t *iseq, LINK_ANCHOR *const anchor,
                                 rb_ary_push(segments, sym);
                             }
 
+                            rb_const_path_t const_path = rb_const_path_from_array(segments);
+                            argv[j] = (VALUE)const_path;
                             RB_GC_GUARD(op);
-                            argv[j] = segments;
-                            RB_OBJ_WRITTEN(iseq, Qundef, segments);
+                            RB_GC_GUARD(segments);
                             ISEQ_BODY(iseq)->ic_size++;
                         }
                         break;
@@ -12837,7 +12859,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 12
+#define IBF_DEVEL_VERSION 13
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -13284,11 +13306,14 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
                 break;
               case TS_IC:
                 {
-                    IC ic = (IC)op;
-                    VALUE arr = rb_const_path_to_array(ic->const_path);
-                    wv = ibf_dump_object(dump, arr);
+                    const rb_const_path_t const_path = ((IC)op)->const_path;
+                    VALUE size = const_path_size(const_path);
+                    ibf_dump_write_small_value(dump, (size << 1) | (const_path_absolute_p(const_path) ? 1 : 0));
+                    for (size_t i = 0; i < size; i++) {
+                        ibf_dump_write_small_value(dump, ibf_dump_id(dump, const_path_aref(const_path, i)));
+                    }
+                    goto skip_wv;
                 }
-                break;
               case TS_ISE:
               case TS_IVC:
               case TS_ICVARC:
@@ -13321,6 +13346,30 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
     }
 
     return offset;
+}
+
+static rb_const_path_t
+ibf_load_const_path(const struct ibf_load *load, ibf_offset_t *reading_pos)
+{
+    size_t header = (size_t)ibf_load_small_value(load, reading_pos);
+    bool absolute = header & 1;
+    size_t size = header >> 1;
+    if (size == 0) {
+        rb_raise(rb_eRuntimeError, "broken binary format");
+    }
+
+    VALUE buf_v = 0;
+    ID *ids = ALLOCV_N(ID, buf_v, size);
+    for (size_t i = 0; i < size; i++) {
+        ids[i] = ibf_load_id(load, (ID)ibf_load_small_value(load, reading_pos));
+        if (!is_notop_id(ids[i]) || !is_const_id(ids[i])) {
+            rb_raise(rb_eRuntimeError, "broken binary format");
+        }
+    }
+
+    rb_const_path_t const_path = rb_const_path_from_ids(absolute, ids, size);
+    ALLOCV_END(buf_v);
+    return const_path;
 }
 
 static VALUE *
@@ -13403,11 +13452,8 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
                 }
               case TS_IC:
                 {
-                    VALUE op = ibf_load_small_value(load, &reading_pos);
-                    VALUE arr = ibf_load_object(load, op);
-
                     IC ic = &ISEQ_IS_IC_ENTRY(load_body, ic_index++);
-                    ic->const_path = rb_const_path_from_array(arr);
+                    ic->const_path = ibf_load_const_path(load, &reading_pos);
 
                     code[code_index] = (VALUE)ic;
                 }
