@@ -7194,8 +7194,8 @@ d_lite_eql_p(VALUE self, VALUE other)
 static VALUE
 d_lite_hash(VALUE self)
 {
-    st_index_t v, h[5];
-    VALUE nth;
+    st_index_t v, h[6];
+    VALUE nth, sf;
 
     get_d1(self);
     nth = m_nth(dat);
@@ -7210,7 +7210,15 @@ d_lite_hash(VALUE self)
 
     h[2] = m_jd(dat);
     h[3] = m_df(dat);
-    h[4] = m_sf(dat);
+    sf = m_sf(dat);
+
+    if (FIXNUM_P(sf)) {
+        h[4] = 0;
+        h[5] = (st_index_t)sf;
+    } else {
+        h[4] = 1;
+        h[5] = (st_index_t)FIX2LONG(rb_hash(sf));
+    }
 
     v = rb_memhash(h, sizeof(h));
     return ST2FIX(v);
