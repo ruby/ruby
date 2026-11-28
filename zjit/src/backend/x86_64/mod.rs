@@ -1891,6 +1891,51 @@ mod tests {
     }
 
     #[test]
+    fn test_emit_cmp_narrow_with_imm_fitting_only_unsigned() {
+        // Regression test: operand sizes below 64 bits with a positive signed immediate that has the
+        // operand's sign bit set used to panic. For example, Cmp(Mem8, 0x80_i64) panicked but
+        // Cmp(Mem8, 0x80_u64) worked.
+        let (mut asm, mut cb) = setup_asm();
+        let mem8  = Opnd::mem( 8, Opnd::Reg(RAX_REG), 0);
+        let mem16 = Opnd::mem(16, Opnd::Reg(RAX_REG), 0);
+        let mem32 = Opnd::mem(32, Opnd::Reg(RAX_REG), 0);
+        let reg8  = Opnd::Reg(RCX_REG.with_num_bits( 8));
+        let reg16 = Opnd::Reg(RCX_REG.with_num_bits(16));
+        let reg32 = Opnd::Reg(RCX_REG.with_num_bits(32));
+
+        asm.cmp(mem8,         0x80_i64.into());
+        asm.cmp(mem8,         0x80_u64.into());
+        asm.cmp(reg8,         0x80_i64.into());
+        asm.cmp(reg8,         0x80_u64.into());
+
+        asm.cmp(mem16,      0x8000_i64.into());
+        asm.cmp(mem16,      0x8000_u64.into());
+        asm.cmp(reg16,      0x8000_i64.into());
+        asm.cmp(reg16,      0x8000_u64.into());
+
+        asm.cmp(mem32, 0x8000_0000_i64.into());
+        asm.cmp(mem32, 0x8000_0000_u64.into());
+        asm.cmp(reg32, 0x8000_0000_i64.into());
+        asm.cmp(reg32, 0x8000_0000_u64.into());
+        asm.compile_with_num_regs(&mut cb, 0);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: cmp byte ptr [rax], 0x80
+        0x3: cmp byte ptr [rax], 0x80
+        0x6: cmp cl, 0x80
+        0x9: cmp cl, 0x80
+        0xc: cmp word ptr [rax], 0x8000
+        0x11: cmp word ptr [rax], 0x8000
+        0x16: cmp cx, 0x8000
+        0x1b: cmp cx, 0x8000
+        0x20: cmp dword ptr [rax], 0x80000000
+        0x26: cmp dword ptr [rax], 0x80000000
+        0x2c: cmp ecx, 0x80000000
+        0x32: cmp ecx, 0x80000000
+        ");
+    }
+
+    #[test]
     fn test_emit_cmp_mem_32_bits_with_imm_32() {
         let (mut asm, mut cb) = setup_asm();
 
