@@ -319,6 +319,30 @@ class TestISeq < Test::Unit::TestCase
     assert_equal iseq_eval(source, "/override/file.rb"), load_iseq_eval(source, "/override/file.rb")
   end
 
+  def test_constant_cache_dedup
+    references = ['Foo', '::Foo', 'Foo::Bar', '::Foo::Bar']
+
+    repeat = 4
+    src = "[#{(references * repeat).join(', ')}]"
+    iseq = ISeq.compile(src)
+    ic_indexes = iseq.disasm.scan(/ <ic:(\d+) /).map { |m| Integer(m.first) }
+    assert_equal [0, 1, 2, 3] * repeat, ic_indexes
+
+    iseq = ISeq.load_from_binary(iseq.to_binary)
+    ic_indexes = iseq.disasm.scan(/ <ic:(\d+) /).map { |m| Integer(m.first) }
+    assert_equal [0, 1, 2, 3] * repeat, ic_indexes
+
+    repeat = 16
+    src = "[#{(references * repeat).join(', ')}]"
+    iseq = ISeq.compile(src)
+    ic_indexes = iseq.disasm.scan(/ <ic:(\d+) /).map { |m| Integer(m.first) }
+    assert_equal [0, 1, 2, 3] * repeat, ic_indexes
+
+    iseq = ISeq.load_from_binary(iseq.to_binary)
+    ic_indexes = iseq.disasm.scan(/ <ic:(\d+) /).map { |m| Integer(m.first) }
+    assert_equal [0, 1, 2, 3] * repeat, ic_indexes
+  end
+
   def iseq_eval(source, ...)
     iseq = ISeq.compile(source, ...)
     iseq.eval
