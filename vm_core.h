@@ -424,6 +424,7 @@ struct rb_iseq_variable {
     VALUE coverage;
     VALUE pc2branchindex;
     VALUE *original_iseq;
+    const struct rb_iseq_struct *mandatory_only_iseq;
 };
 
 struct rb_iseq_constant_body {
@@ -565,8 +566,6 @@ struct rb_iseq_constant_body {
     } mark_bits;
 
     struct rb_id_table *outer_variables;
-
-    const rb_iseq_t *mandatory_only_iseq;
 
 #if USE_YJIT || USE_ZJIT
     // Number of calls on jit_exec()

@@ -115,10 +115,18 @@ ISEQ_BODY_VARIABLE_ORIGINAL_ISEQ(const rb_iseq_t *iseq)
     return v ? v->original_iseq : NULL;
 }
 
+static inline const rb_iseq_t *
+ISEQ_BODY_VARIABLE_MANDATORY_ONLY_ISEQ(const rb_iseq_t *iseq)
+{
+    struct rb_iseq_variable *v = ISEQ_BODY_VARIABLE(iseq);
+    return v ? v->mandatory_only_iseq : NULL;
+}
+
 /* Write accessors (lazily allocate variable as needed). */
 void rb_iseq_coverage_set(rb_iseq_t *iseq, VALUE cov);
 void rb_iseq_pc2branchindex_set(rb_iseq_t *iseq, VALUE h);
 rb_snum_t rb_iseq_flip_cnt_increment(const rb_iseq_t *iseq);
+void rb_iseq_mandatory_only_iseq_set(rb_iseq_t *iseq, const rb_iseq_t *mandatory_only_iseq);
 
 /* Short macros for reading variable fields. */
 #define ISEQ_VARIABLE(iseq)           ISEQ_BODY_VARIABLE(iseq)
@@ -134,6 +142,7 @@ rb_snum_t rb_iseq_flip_cnt_increment(const rb_iseq_t *iseq);
 #define ISEQ_FLIP_CNT(iseq)             ISEQ_BODY_VARIABLE_FLIP_CNT(iseq)
 #define ISEQ_FLIP_CNT_INCREMENT(iseq)   rb_iseq_flip_cnt_increment(iseq)
 #define ISEQ_ORIGINAL_ISEQ(iseq)        ISEQ_BODY_VARIABLE_ORIGINAL_ISEQ(iseq)
+#define ISEQ_MANDATORY_ONLY_ISEQ(iseq)  ISEQ_BODY_VARIABLE_MANDATORY_ONLY_ISEQ(iseq)
 
 #define ISEQ_FROZEN_STRING_LITERAL_ENABLED 1
 #define ISEQ_FROZEN_STRING_LITERAL_DISABLED 0
