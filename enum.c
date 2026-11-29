@@ -4091,6 +4091,9 @@ slicebefore_i(RB_BLOCK_CALL_FUNC_ARGLIST(yielder, enumerator))
     memo = MEMO_FOR(struct slicebefore_arg, arg);
     if (!NIL_P(memo->prev_elts))
         rb_funcallv(memo->yielder, id_lshift, 1, &memo->prev_elts);
+    /* &memo->prev_elts points into arg, and the call may trigger GC before
+     * it reads the argument. */
+    RB_GC_GUARD(arg);
     return Qnil;
 }
 
@@ -4337,6 +4340,9 @@ sliceafter_i(RB_BLOCK_CALL_FUNC_ARGLIST(yielder, enumerator))
     memo = MEMO_FOR(struct sliceafter_arg, arg);
     if (!NIL_P(memo->prev_elts))
         rb_funcallv(memo->yielder, id_lshift, 1, &memo->prev_elts);
+    /* &memo->prev_elts points into arg, and the call may trigger GC before
+     * it reads the argument. */
+    RB_GC_GUARD(arg);
     return Qnil;
 }
 
@@ -4468,6 +4474,9 @@ slicewhen_i(RB_BLOCK_CALL_FUNC_ARGLIST(yielder, enumerator))
     memo = MEMO_FOR(struct slicewhen_arg, arg);
     if (!NIL_P(memo->prev_elts))
         rb_funcallv(memo->yielder, id_lshift, 1, &memo->prev_elts);
+    /* &memo->prev_elts points into arg, and the call may trigger GC before
+     * it reads the argument. */
+    RB_GC_GUARD(arg);
     return Qnil;
 }
 
