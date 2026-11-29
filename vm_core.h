@@ -522,8 +522,8 @@ struct rb_iseq_constant_body {
         } positions_or_succ_index_table;
         unsigned int size;
 #ifdef USE_ISEQ_NODE_ID
-        const uint8_t *node_ids;
         unsigned int node_ids_size;
+        const uint8_t *node_ids;
 #endif
     } insns_info;
 
@@ -554,13 +554,10 @@ struct rb_iseq_constant_body {
     unsigned int ci_size;
     unsigned int stack_max; /* for stack overflow check */
 
-    unsigned int builtin_attrs; // Union of rb_builtin_attr
+    unsigned char builtin_attrs; // Union of rb_builtin_attr
 
-    bool prism; // ISEQ was generated from prism compiler
-    bool no_realpath; // location.pathobj names no real file (ex: during eval)
-
-    // Set once an EP escape of this iseq has been reported to the enabled JIT.
-    rb_atomic_t jit_ep_escape_recorded;
+    bool prism : 1; // ISEQ was generated from prism compiler
+    bool no_realpath : 1; // location.pathobj names no real file (ex: during eval)
 
     union {
         iseq_bits_t * list; /* Find references for GC */
@@ -581,6 +578,8 @@ struct rb_iseq_constant_body {
     // Function pointer for JIT code on jit_exec_exception()
     rb_jit_func_t jit_exception;
     void *jit_payload;
+    // Set once an EP escape of this iseq has been reported to the enabled JIT.
+    rb_atomic_t jit_ep_escape_recorded;
 #endif
 
 #if USE_YJIT
