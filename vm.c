@@ -1188,23 +1188,24 @@ vm_make_env_each(const rb_execution_context_t * const ec, rb_control_frame_t *co
         local_size += VM_ENV_DATA_SIZE;
     }
 
-    // Invalidate JIT code that assumes cfp->ep == vm_base_ptr(cfp).
-    // This is done before creating the imemo_env because VM_STACK_ENV_WRITE
-    // below leaves the on-stack ep in a state that is unsafe to GC.
-    // Once the enabled JIT has recorded this iseq's escape, the invalidations
-    // are no longer useful and can slow down Ractors.
-    if (VM_FRAME_RUBYFRAME_P(cfp) &&
-        !rbimpl_atomic_load(&ISEQ_BODY(iseq)->jit_ep_escape_recorded, RBIMPL_ATOMIC_RELAXED)) {
-        if (rb_yjit_enabled_p) rb_yjit_invalidate_ep_is_bp(iseq);
-        if (rb_zjit_enabled_p) rb_zjit_invalidate_no_ep_escape(iseq);
-    }
-
-    // Spill ZJIT frame if there is one to get locals out.
+#if USE_YJIT || USE_ZJIT
     if (VM_FRAME_RUBYFRAME_P(cfp)) {
+        // Invalidate JIT code that assumes cfp->ep == vm_base_ptr(cfp).
+        // This is done before creating the imemo_env because VM_STACK_ENV_WRITE
+        // below leaves the on-stack ep in a state that is unsafe to GC.
+        // Once the enabled JIT has recorded this iseq's escape, the invalidations
+        // are no longer useful and can slow down Ractors.
+        if (!rbimpl_atomic_load(&ISEQ_BODY(iseq)->jit_ep_escape_recorded, RBIMPL_ATOMIC_RELAXED)) {
+            if (rb_yjit_enabled_p) rb_yjit_invalidate_ep_is_bp(iseq);
+            if (rb_zjit_enabled_p) rb_zjit_invalidate_no_ep_escape(iseq);
+        }
+
+        // Spill ZJIT frame if there is one to get locals out.
         // We only need the locals here but we reconstruct the stack as well for simplicity.
         // TODO(alan): Directly extract to the heap env from the stackmap.
         rb_zjit_extract_values_from_stack_map(ec, cfp);
     }
+#endif
 
     /*
      * # local variables on a stack frame (N == local_size)
