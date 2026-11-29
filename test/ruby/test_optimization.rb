@@ -704,6 +704,25 @@ class TestRubyOptimization < Test::Unit::TestCase
     assert_equal([[100, 1], {k: 3}], call_forwarding(100, 1))
   end
 
+  def test_tailcall_not_inherited_by_forwarded_call
+    a = Class.new do
+      def m(*args) = yield(*args)
+    end
+
+    b = Class.new(a) do
+      def m(...)
+        l1 = l2 = l3 = l4 = l5 = l6 = l7 = l8 = 1
+        super { [l1, l2, l3, l4, l5, l6, l7, l8] }
+      end
+    end
+
+    tailcall(<<~RUBY)
+      def call(b) = b.m
+    RUBY
+
+    assert_equal([1, 1, 1, 1, 1, 1, 1, 1], call(b.new))
+  end
+
   def test_tailcall_super
     parent = Class.new { def m(*args, **kw) = [args, kw] }
     zsuper = Class.new(parent)
