@@ -447,13 +447,13 @@ struct rb_iseq_constant_body {
      *
      *  lead_num     = M
      *  opt_num      = N
-     *  rest_start   = M+N
-     *  post_start   = M+N+(*1)
+     *  rest_start   = M+N                          // rb_iseq_param_rest_start()
+     *  post_start   = M+N+(*1)                     // rb_iseq_param_post_start()
      *  post_num     = O
      *  keyword_num  = K
-     *  block_start  = M+N+(*1)+O+K
-     *  keyword_bits = M+N+(*1)+O+K+(&1)
-     *  size         = M+N+O+(*1)+K+(&1)+(**1) // parameter size.
+     *  keyword_bits = M+N+(*1)+O+K
+     *  block_start  = M+N+(*1)+O+K+(K?1)+(**1)
+     *  size         = M+N+O+(*1)+K+(K?1)+(**1)+(&1) // parameter size.
      */
 
     struct rb_iseq_parameters {
@@ -480,8 +480,6 @@ struct rb_iseq_constant_body {
 
         int lead_num;
         int opt_num;
-        int rest_start;
-        int post_start;
         int post_num;
         int block_start;
 
@@ -591,6 +589,18 @@ struct rb_iseq_constant_body {
     // 0 never denotes a real hash.
     uint64_t source_hash;
 };
+
+static inline int
+rb_iseq_param_rest_start(const struct rb_iseq_constant_body *body)
+{
+    return body->param.lead_num + body->param.opt_num;
+}
+
+static inline int
+rb_iseq_param_post_start(const struct rb_iseq_constant_body *body)
+{
+    return rb_iseq_param_rest_start(body) + body->param.flags.has_rest;
+}
 
 /* T_IMEMO/iseq */
 /* typedef rb_iseq_t is in method.h */

@@ -2015,10 +2015,10 @@ iseq_calc_param_size(rb_iseq_t *iseq)
             body->param.size = body->param.keyword->bits_start + 1;
         }
         else if (body->param.flags.has_post) {
-            body->param.size = body->param.post_start + body->param.post_num;
+            body->param.size = rb_iseq_param_post_start(body) + body->param.post_num;
         }
         else if (body->param.flags.has_rest) {
-            body->param.size = body->param.rest_start + 1;
+            body->param.size = rb_iseq_param_rest_start(body) + 1;
         }
         else if (body->param.flags.has_opt) {
             body->param.size = body->param.lead_num + body->param.opt_num;
@@ -2222,21 +2222,17 @@ iseq_set_arguments(rb_iseq_t *iseq, LINK_ANCHOR *const optargs, const NODE *cons
         }
 
         if (rest_id) {
-            body->param.rest_start = arg_size++;
+            RUBY_ASSERT(rb_iseq_param_rest_start(body) == arg_size);
+            arg_size++;
             body->param.flags.has_rest = TRUE;
             if (rest_id == '*') body->param.flags.anon_rest = TRUE;
-            RUBY_ASSERT(body->param.rest_start != -1);
         }
 
         if (args->first_post_arg) {
-            body->param.post_start = arg_size;
+            RUBY_ASSERT(rb_iseq_param_post_start(body) == arg_size);
             body->param.post_num = args->post_args_num;
             body->param.flags.has_post = TRUE;
             arg_size += args->post_args_num;
-
-            if (body->param.flags.has_rest) { /* TODO: why that? */
-                body->param.post_start = body->param.rest_start + 1;
-            }
         }
 
         if (args->kw_args) {
@@ -10437,17 +10433,17 @@ compile_super(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
         }
         if (local_body->param.flags.has_rest) {
             /* rest argument */
-            int idx = local_body->local_table_size - local_body->param.rest_start;
+            int idx = local_body->local_table_size - rb_iseq_param_rest_start(local_body);
             ADD_GETLOCAL(args, node, idx, lvar_level);
             ADD_INSN1(args, node, splatarray, RBOOL(local_body->param.flags.has_post));
 
-            argc = local_body->param.rest_start + 1;
+            argc = rb_iseq_param_rest_start(local_body) + 1;
             flag |= VM_CALL_ARGS_SPLAT;
         }
         if (local_body->param.flags.has_post) {
             /* post arguments */
             int post_len = local_body->param.post_num;
-            int post_start = local_body->param.post_start;
+            int post_start = rb_iseq_param_post_start(local_body);
 
             if (local_body->param.flags.has_rest) {
                 int j;
@@ -12768,10 +12764,9 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
         ISEQ_BODY(iseq)->param.flags.has_lead = TRUE;
     }
     if (INT_PARAM(post_num)) ISEQ_BODY(iseq)->param.flags.has_post = TRUE;
-    if (INT_PARAM(post_start)) ISEQ_BODY(iseq)->param.flags.has_post = TRUE;
-    if (INT_PARAM(rest_start)) ISEQ_BODY(iseq)->param.flags.has_rest = TRUE;
     if (INT_PARAM(block_start)) ISEQ_BODY(iseq)->param.flags.has_block = TRUE;
 #undef INT_PARAM
+    if (Qtrue == rb_hash_aref(params, SYM(rest))) ISEQ_BODY(iseq)->param.flags.has_rest = TRUE;
     {
 #define INT_PARAM(F) F = (int_param(&x, misc, SYM(F)) ? (unsigned int)x : 0)
         int x;
@@ -12912,7 +12907,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 14
+#define IBF_DEVEL_VERSION 15
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -14147,8 +14142,6 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     ibf_dump_write_small_value(dump, body->param.size);
     ibf_dump_write_small_value(dump, body->param.lead_num);
     ibf_dump_write_small_value(dump, body->param.opt_num);
-    ibf_dump_write_small_value(dump, body->param.rest_start);
-    ibf_dump_write_small_value(dump, body->param.post_start);
     ibf_dump_write_small_value(dump, body->param.post_num);
     ibf_dump_write_small_value(dump, body->param.block_start);
     ibf_dump_write_small_value(dump, IBF_BODY_OFFSET(param_opt_table_offset));
@@ -14266,8 +14259,6 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     const unsigned int param_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
     const int param_lead_num = (int)ibf_load_small_value(load, &reading_pos);
     const int param_opt_num = (int)ibf_load_small_value(load, &reading_pos);
-    const int param_rest_start = (int)ibf_load_small_value(load, &reading_pos);
-    const int param_post_start = (int)ibf_load_small_value(load, &reading_pos);
     const int param_post_num = (int)ibf_load_small_value(load, &reading_pos);
     const int param_block_start = (int)ibf_load_small_value(load, &reading_pos);
     const ibf_offset_t param_opt_table_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
@@ -14371,8 +14362,6 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     load_body->param.size = param_size;
     load_body->param.lead_num = param_lead_num;
     load_body->param.opt_num = param_opt_num;
-    load_body->param.rest_start = param_rest_start;
-    load_body->param.post_start = param_post_start;
     load_body->param.post_num = param_post_num;
     load_body->param.block_start = param_block_start;
     load_body->local_table_size = local_table_size;
