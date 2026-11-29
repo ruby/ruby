@@ -10981,13 +10981,17 @@ select_internal(VALUE read, VALUE write, VALUE except, struct timeval *tp, rb_fd
     if (!NIL_P(read)) {
         Check_Type(read, T_ARRAY);
         for (i=0; i<RARRAY_LEN(read); i++) {
-            GetOpenFile(rb_io_get_io(RARRAY_AREF(read, i)), fptr);
+            VALUE io = rb_io_get_io(RARRAY_AREF(read, i));
+            GetOpenFile(io, fptr);
             rb_fd_set(fptr->fd, &fds[0]);
             if (READ_DATA_PENDING(fptr) || READ_CHAR_PENDING(fptr)) { /* check for buffered data */
                 pending++;
                 rb_fd_set(fptr->fd, &fds[3]);
             }
             if (max < fptr->fd) max = fptr->fd;
+            /* io may be a new object from #to_io, referred to only from here,
+             * and rb_fd_set may trigger GC before fptr is read. */
+            RB_GC_GUARD(io);
         }
         if (pending) {		/* no blocking if there's buffered data */
             timerec.tv_sec = timerec.tv_usec = 0;
@@ -11005,6 +11009,7 @@ select_internal(VALUE read, VALUE write, VALUE except, struct timeval *tp, rb_fd
             GetOpenFile(write_io, fptr);
             rb_fd_set(fptr->fd, &fds[1]);
             if (max < fptr->fd) max = fptr->fd;
+            RB_GC_GUARD(write_io);
         }
         wp = &fds[1];
     }
@@ -11024,6 +11029,7 @@ select_internal(VALUE read, VALUE write, VALUE except, struct timeval *tp, rb_fd
                 rb_fd_set(fptr->fd, &fds[2]);
                 if (max < fptr->fd) max = fptr->fd;
             }
+            RB_GC_GUARD(write_io);
         }
         ep = &fds[2];
     }
