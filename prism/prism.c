@@ -14230,6 +14230,7 @@ parse_assocs(pm_parser_t *parser, pm_static_literals_t *literals, pm_hash_elemen
                         value = invalid ? NULL : parse_variable(parser, &identifier);
                         if (value == NULL) {
                             value = UP(pm_call_node_variable_call_create(parser, &identifier));
+                            if (!invalid) pm_node_flag_set(value, PM_CALL_NODE_FLAGS_VARIABLE_CALL);
                         }
                     }
 
