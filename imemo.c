@@ -54,6 +54,7 @@ rb_imemo_name(enum imemo_type type)
         IMEMO_NAME(fields);
         IMEMO_NAME(subclasses);
         IMEMO_NAME(cdhash);
+        IMEMO_NAME(once_storage);
 #undef IMEMO_NAME
     }
     rb_bug("unreachable");
@@ -149,6 +150,15 @@ rb_imemo_cdhash_new(size_t size, const struct st_hash_type *type)
     memo->tbl.num_entries = 0;
     st_init_existing_table_with_size(&memo->tbl, type, size);
     return (VALUE)memo;
+}
+
+VALUE
+rb_imemo_once_storage_new(void)
+{
+    struct rb_imemo_once_storage *once_storage = SHAREABLE_IMEMO_NEW(struct rb_imemo_once_storage, imemo_once_storage, 0);
+    *((VALUE *)&once_storage->value) = Qnil;
+    once_storage->running_thread = NULL;
+    return (VALUE)once_storage;
 }
 
 static VALUE
@@ -328,6 +338,8 @@ rb_imemo_memsize(VALUE obj)
       case imemo_cdhash:
         size += st_memsize(rb_imemo_cdhash_tbl(obj)) - sizeof(st_table);
 
+        break;
+      case imemo_once_storage:
         break;
       default:
         rb_bug("unreachable");
@@ -603,6 +615,9 @@ rb_imemo_mark_and_move(const struct rb_gc_mark_ctx *ctx, VALUE obj, bool referen
         }
         break;
       }
+      case imemo_once_storage:
+        rb_gc_mark_and_move_ctx(ctx, (VALUE *)&((struct rb_imemo_once_storage *)obj)->value);
+        break;
       default:
         rb_bug("unreachable");
     }
@@ -718,6 +733,10 @@ rb_imemo_free(VALUE obj)
       case imemo_cdhash:
         st_free_embedded_table(rb_imemo_cdhash_tbl(obj));
         RB_DEBUG_COUNTER_INC(obj_imemo_cdhash);
+
+        break;
+      case imemo_once_storage:
+        RB_DEBUG_COUNTER_INC(obj_imemo_once_storage);
 
         break;
       default:

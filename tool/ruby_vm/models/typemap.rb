@@ -17,7 +17,6 @@ RubyVM::Typemap = {
   "IVC"            => %w[A TS_IVC],
   "ICVARC"         => %w[J TS_ICVARC],
   "ID"             => %w[I TS_ID],
-  "ISE"            => %w[T TS_ISE],
   "ISEQ"           => %w[S TS_ISEQ],
   "OFFSET"         => %w[O TS_OFFSET],
   "VALUE"          => %w[V TS_VALUE],

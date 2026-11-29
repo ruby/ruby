@@ -275,10 +275,6 @@ struct iseq_inline_cvar_cache_entry {
 };
 
 union iseq_inline_storage_entry {
-    struct {
-        struct rb_thread_struct *running_thread;
-        VALUE value;
-    } once;
     struct iseq_inline_constant_cache ic_cache;
     struct iseq_inline_iv_cache_entry iv_cache;
 };
@@ -358,10 +354,10 @@ pathobj_realpath(VALUE pathobj, bool no_realpath)
 /* Forward declarations */
 typedef uintptr_t iseq_bits_t;
 
-#define ISEQ_IS_SIZE(body) (body->ic_size + body->ivc_size + body->ise_size + body->icvarc_size)
+#define ISEQ_IS_SIZE(body) (body->ic_size + body->ivc_size + body->icvarc_size)
 
-/* [ TS_IVC | TS_ICVARC | TS_ISE | TS_IC ] */
-#define ISEQ_IS_IC_ENTRY(body, idx) (body->is_entries[(idx) + body->ise_size + body->icvarc_size + body->ivc_size].ic_cache);
+/* [ TS_IVC | TS_ICVARC | TS_IC ] */
+#define ISEQ_IS_IC_ENTRY(body, idx) (body->is_entries[(idx) + body->icvarc_size + body->ivc_size].ic_cache);
 
 /* instruction sequence type */
 enum rb_iseq_type {
@@ -528,14 +524,13 @@ struct rb_iseq_constant_body {
     const struct rb_iseq_struct *parent_iseq;
     struct rb_iseq_struct *local_iseq; /* local_iseq->flip_cnt can be modified */
 
-    union iseq_inline_storage_entry *is_entries; /* [ TS_IVC | TS_ICVARC | TS_ISE | TS_IC ] */
+    union iseq_inline_storage_entry *is_entries; /* [ TS_IVC | TS_ICVARC | TS_IC ] */
     struct rb_call_data *call_data; //struct rb_call_data calls[ci_size];
 
     struct rb_iseq_variable *variable;
 
     unsigned int local_table_size;
     unsigned int ic_size;     // Number of IC caches
-    unsigned int ise_size;    // Number of ISE caches
     unsigned int ivc_size;    // Number of IVC caches
     unsigned int icvarc_size; // Number of ICVARC caches
     unsigned int ci_size;
@@ -1446,7 +1441,6 @@ enum vm_svar_index {
 typedef struct iseq_inline_constant_cache *IC;
 typedef struct iseq_inline_iv_cache_entry *IVC;
 typedef struct iseq_inline_cvar_cache_entry *ICVARC;
-typedef union iseq_inline_storage_entry *ISE;
 typedef const struct rb_callinfo *CALL_INFO;
 typedef const struct rb_callcache *CALL_CACHE;
 typedef struct rb_call_data *CALL_DATA;

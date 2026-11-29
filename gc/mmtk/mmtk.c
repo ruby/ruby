@@ -981,6 +981,7 @@ enum imemo_type {
     imemo_fields         = 13,
     imemo_subclasses     = 14,
     imemo_cdhash         = 15,
+    imemo_once_storage   = 16,
 };
 
 #define IMEMO_MASK (FL_USER0 | FL_USER1 | FL_USER2 | FL_USER3 | FL_USER4)
@@ -1022,6 +1023,7 @@ obj_can_parallel_free_p(VALUE obj)
           case imemo_callcache:
           case imemo_throw_data:
           case imemo_cvar_entry:
+          case imemo_once_storage:
             rb_bug("obj_can_parallel_free_p: imemo does not need obj_free");
           default:
             return false;
@@ -1058,6 +1060,7 @@ obj_need_obj_free_p(VALUE obj)
           case imemo_callcache:
           case imemo_throw_data:
           case imemo_cvar_entry:
+          case imemo_once_storage:
             return false;
           default:
             return true;

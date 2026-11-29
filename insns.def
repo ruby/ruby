@@ -1374,11 +1374,11 @@ branchnil_without_ints
 /* run iseq only once */
 DEFINE_INSN
 once
-(ISEQ iseq, ISE ise)
+(ISEQ iseq, VALUE once_storage)
 ()
 (VALUE val)
 {
-    val = vm_once_dispatch(ec, iseq, ise);
+    val = vm_once_dispatch(ec, iseq, once_storage);
 }
 
 /* case dispatcher, jump by table if possible */

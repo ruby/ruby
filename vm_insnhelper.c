@@ -5829,7 +5829,7 @@ vm_once_exec(VALUE iseq)
 
 struct vm_once_wait_arg {
     rb_vm_t *vm;
-    union iseq_inline_storage_entry *is;
+    struct rb_imemo_once_storage *storage;
 };
 
 static void
@@ -5848,7 +5848,7 @@ vm_once_wait_no_gvl(void *ptr)
     rb_thread_t *running_th;
 
     rb_native_mutex_lock(&vm->once_lock);
-    running_th = rbimpl_atomic_ptr_load((void **)&arg->is->once.running_thread, RBIMPL_ATOMIC_ACQUIRE);
+    running_th = rbimpl_atomic_ptr_load((void **)&arg->storage->running_thread, RBIMPL_ATOMIC_ACQUIRE);
     if (running_th != NULL && running_th != RUNNING_THREAD_ONCE_DONE) {
         rb_native_cond_wait(&vm->once_cond, &vm->once_lock);
     }
@@ -5865,8 +5865,8 @@ vm_once_wait_ubf(void *ptr)
 static VALUE
 vm_once_clear(VALUE data)
 {
-    union iseq_inline_storage_entry *is = (union iseq_inline_storage_entry *)data;
-    rbimpl_atomic_ptr_store((volatile void **)&is->once.running_thread, NULL, RBIMPL_ATOMIC_RELEASE);
+    struct rb_imemo_once_storage *storage = (struct rb_imemo_once_storage *)data;
+    rbimpl_atomic_ptr_store((volatile void **)&storage->running_thread, NULL, RBIMPL_ATOMIC_RELEASE);
     vm_once_broadcast(GET_VM());
     return Qnil;
 }
@@ -6983,31 +6983,33 @@ rb_vm_opt_getconstant_path(rb_execution_context_t *ec, rb_control_frame_t *const
 // Otherwise, return false.
 // Used for ZJIT. Keep in sync with `vm_once_dispatch` below.
 bool
-rb_vm_once_done_value(ISE is, VALUE *result)
+rb_vm_once_done_value(VALUE once_storage, VALUE *result)
 {
-    rb_thread_t *running_th = rbimpl_atomic_ptr_load((void**)&is->once.running_thread, RBIMPL_ATOMIC_ACQUIRE);
+    struct rb_imemo_once_storage *storage = (struct rb_imemo_once_storage *)once_storage;
+    rb_thread_t *running_th = rbimpl_atomic_ptr_load((void **)&storage->running_thread, RBIMPL_ATOMIC_ACQUIRE);
     if (running_th == RUNNING_THREAD_ONCE_DONE) {
-        *result = is->once.value;
+        *result = storage->value;
         return true;
     }
     return false;
 }
 
 static VALUE
-vm_once_dispatch(rb_execution_context_t *ec, ISEQ iseq, ISE is)
+vm_once_dispatch(rb_execution_context_t *ec, ISEQ iseq, VALUE once_storage)
 {
+    struct rb_imemo_once_storage *storage = (struct rb_imemo_once_storage *)once_storage;
     rb_thread_t *th = rb_ec_thread_ptr(ec);
     rb_thread_t *running_th;
 
   again:
-    running_th = rbimpl_atomic_ptr_load((void**)&is->once.running_thread, RBIMPL_ATOMIC_ACQUIRE);
+    running_th = rbimpl_atomic_ptr_load((void **)&storage->running_thread, RBIMPL_ATOMIC_ACQUIRE);
     if (running_th == RUNNING_THREAD_ONCE_DONE) {
-        return is->once.value;
+        return storage->value;
     }
     else if (running_th == NULL) {
         VALUE val = Qundef;
         enum ruby_tag_type state;
-        if (rbimpl_atomic_ptr_cas((void**)&is->once.running_thread, running_th, th, RBIMPL_ATOMIC_RELEASE, RBIMPL_ATOMIC_RELAXED) != running_th) {
+        if (rbimpl_atomic_ptr_cas((void **)&storage->running_thread, running_th, th, RBIMPL_ATOMIC_RELEASE, RBIMPL_ATOMIC_RELAXED) != running_th) {
             goto again;
         }
         EC_PUSH_TAG(ec);
@@ -7016,7 +7018,7 @@ vm_once_dispatch(rb_execution_context_t *ec, ISEQ iseq, ISE is)
         }
         EC_POP_TAG();
         if (state != TAG_NONE) {
-            vm_once_clear((VALUE)is);
+            vm_once_clear((VALUE)storage);
             EC_JUMP_TAG(ec, state);
         }
 
@@ -7025,9 +7027,9 @@ vm_once_dispatch(rb_execution_context_t *ec, ISEQ iseq, ISE is)
             RB_OBJ_SET_SHAREABLE(val);
         }
 
-        RB_OBJ_WRITE(CFP_ISEQ(ec->cfp), &is->once.value, val);
+        RB_OBJ_WRITE((VALUE)storage, &storage->value, val);
 
-        rbimpl_atomic_ptr_store((volatile void**)&is->once.running_thread, RUNNING_THREAD_ONCE_DONE, RBIMPL_ATOMIC_RELEASE); /* success */
+        rbimpl_atomic_ptr_store((volatile void**)&storage->running_thread, RUNNING_THREAD_ONCE_DONE, RBIMPL_ATOMIC_RELEASE); /* success */
         vm_once_broadcast(rb_ec_vm_ptr(ec));
         return val;
     }
@@ -7037,7 +7039,7 @@ vm_once_dispatch(rb_execution_context_t *ec, ISEQ iseq, ISE is)
     }
     else {
         /* wait for the winner to finish */
-        struct vm_once_wait_arg arg = { .vm = rb_ec_vm_ptr(ec), .is = is };
+        struct vm_once_wait_arg arg = { .vm = rb_ec_vm_ptr(ec), .storage = storage };
         rb_nogvl(vm_once_wait_no_gvl, &arg, vm_once_wait_ubf, arg.vm,
                  RB_NOGVL_UBF_ASYNC_SAFE | RB_NOGVL_INTR_FAIL);
         RUBY_VM_CHECK_INTS(ec);

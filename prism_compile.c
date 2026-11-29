@@ -8817,8 +8817,6 @@ pm_compile_regexp_once(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_loc
 {
     const rb_iseq_t *prevblock = ISEQ_COMPILE_DATA(iseq)->current_block;
     const rb_iseq_t *block_iseq = NULL;
-    int ise_index = ISEQ_BODY(iseq)->ise_size++;
-
     pm_scope_node_t next_scope_node;
     pm_scope_node_init(node, &next_scope_node, scope_node);
 
@@ -8826,7 +8824,9 @@ pm_compile_regexp_once(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_loc
     pm_scope_node_destroy(&next_scope_node);
 
     ISEQ_COMPILE_DATA(iseq)->current_block = block_iseq;
-    PUSH_INSN2(ret, *node_location, once, block_iseq, INT2FIX(ise_index));
+    VALUE once_storage = rb_imemo_once_storage_new();
+    PUSH_INSN2(ret, *node_location, once, block_iseq, once_storage);
+    RB_OBJ_WRITTEN(iseq, Qundef, once_storage);
     ISEQ_COMPILE_DATA(iseq)->current_block = prevblock;
 }
 
@@ -10269,9 +10269,10 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
 
         ISEQ_COMPILE_DATA(iseq)->current_block = child_iseq;
 
-        int is_index = ISEQ_BODY(iseq)->ise_size++;
-        PUSH_INSN2(ret, location, once, child_iseq, INT2FIX(is_index));
+        VALUE once_storage = rb_imemo_once_storage_new();
+        PUSH_INSN2(ret, location, once, child_iseq, once_storage);
         RB_OBJ_WRITTEN(iseq, Qundef, (VALUE) child_iseq);
+        RB_OBJ_WRITTEN(iseq, Qundef, once_storage);
         if (popped) PUSH_INSN(ret, location, pop);
 
         ISEQ_COMPILE_DATA(iseq)->current_block = prevblock;

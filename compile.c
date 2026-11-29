@@ -2912,7 +2912,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                             }
                             break;
                         }
-                      /* [ TS_IVC | TS_ICVARC | TS_ISE | TS_IC ] */
+                      /* [ TS_IVC | TS_ICVARC | TS_IC ] */
                       case TS_IC: /* inline cache: constants */
                         {
                             const struct ic_site *site = &ic_sites[ic_site_cursor++];
@@ -2937,7 +2937,6 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                                 cache->value = rb_getivar_cache_pack(ROOT_SHAPE_ID, ATTR_INDEX_NOT_SET);
                             }
                         }
-                      case TS_ISE: /* inline storage entry: `once` insn */
                       case TS_ICVARC: /* inline cvar cache */
                         {
                             unsigned int ic_index = FIX2UINT(operands[j]);
@@ -11660,12 +11659,13 @@ iseq_compile_each0(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const no
         compile_dregx(iseq, ret, node, popped);
         break;
       case NODE_ONCE:{
-        int ic_index = body->ise_size++;
         const rb_iseq_t *block_iseq;
         block_iseq = NEW_CHILD_ISEQ(RNODE_ONCE(node)->nd_body, make_name_for_block(iseq), ISEQ_TYPE_PLAIN, line);
 
-        ADD_INSN2(ret, node, once, block_iseq, INT2FIX(ic_index));
+        VALUE once_storage = rb_imemo_once_storage_new();
+        ADD_INSN2(ret, node, once, block_iseq, once_storage);
         RB_OBJ_WRITTEN(iseq, Qundef, (VALUE)block_iseq);
+        RB_OBJ_WRITTEN(iseq, Qundef, once_storage);
 
         if (popped) {
             ADD_INSN(ret, node, pop);
@@ -11927,14 +11927,15 @@ iseq_compile_each0(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const no
         /* compiled to:
          *   ONCE{ rb_mRubyVMFrozenCore::core#set_postexe{ ... } }
          */
-        int is_index = body->ise_size++;
         struct rb_iseq_new_with_callback_callback_func *ifunc =
             rb_iseq_new_with_callback_new_callback(build_postexe_iseq, RNODE_POSTEXE(node)->nd_body);
         const rb_iseq_t *once_iseq =
             NEW_CHILD_ISEQ_WITH_CALLBACK(ifunc, rb_fstring(make_name_for_block(iseq)), ISEQ_TYPE_BLOCK, line);
 
-        ADD_INSN2(ret, node, once, once_iseq, INT2FIX(is_index));
+        VALUE once_storage = rb_imemo_once_storage_new();
+        ADD_INSN2(ret, node, once, once_iseq, once_storage);
         RB_OBJ_WRITTEN(iseq, Qundef, (VALUE)once_iseq);
+        RB_OBJ_WRITTEN(iseq, Qundef, once_storage);
 
         if (popped) {
             ADD_INSN(ret, node, pop);
@@ -12071,9 +12072,6 @@ insn_data_to_s_detail(INSN *iobj)
                 break;
               case TS_ICVARC:   /* inline cvar cache */
                 rb_str_catf(str, "<icvarc:%d>", FIX2INT(OPERAND_AT(iobj, j)));
-                break;
-              case TS_ISE:	/* inline storage entry */
-                rb_str_catf(str, "<ise:%d>", FIX2INT(OPERAND_AT(iobj, j)));
                 break;
               case TS_CALLDATA: /* we store these as call infos at compile time */
                 {
@@ -12454,6 +12452,7 @@ iseq_build_from_ary_body(rb_iseq_t *iseq, LINK_ANCHOR *const anchor,
                         argv[j] = op;
                         break;
                       case TS_VALUE:
+                        if (insn_id == BIN(once)) op = rb_imemo_once_storage_new();
                         argv[j] = op;
                         RB_OBJ_WRITTEN(iseq, Qundef, op);
                         break;
@@ -12467,12 +12466,6 @@ iseq_build_from_ary_body(rb_iseq_t *iseq, LINK_ANCHOR *const anchor,
                             else {
                                 argv[j] = 0;
                             }
-                        }
-                        break;
-                      case TS_ISE:
-                        argv[j] = op;
-                        if (NUM2UINT(op) >= ISEQ_BODY(iseq)->ise_size) {
-                            ISEQ_BODY(iseq)->ise_size = NUM2INT(op) + 1;
                         }
                         break;
                       case TS_IC:
@@ -13315,7 +13308,6 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
                 wv = (VALUE)ibf_dump_iseq(dump, (const rb_iseq_t *)op);
                 break;
               case TS_IC:
-              case TS_ISE:
               case TS_IVC:
               case TS_ICVARC:
                 {
@@ -13451,13 +13443,12 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
                     break;
                 }
               case TS_IC:
-              case TS_ISE:
               case TS_ICVARC:
               case TS_IVC:
                 {
                     unsigned int op = (unsigned int)ibf_load_small_value(load, &reading_pos);
 
-                    ISE ic = ISEQ_IS_ENTRY_START(load_body, operand_type) + op;
+                    union iseq_inline_storage_entry *ic = ISEQ_IS_ENTRY_START(load_body, operand_type) + op;
                     code[code_index] = (VALUE)ic;
 
                     if (operand_type == TS_IVC) {
@@ -14120,7 +14111,6 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     ibf_dump_write_small_value(dump, body->local_table_size);
     ibf_dump_write_small_value(dump, body->ivc_size);
     ibf_dump_write_small_value(dump, body->icvarc_size);
-    ibf_dump_write_small_value(dump, body->ise_size);
     ibf_dump_write_small_value(dump, body->ic_size);
     if (body->ic_size) {
         ibf_dump_write_small_value(dump, IBF_BODY_OFFSET(ic_entries_offset));
@@ -14237,7 +14227,6 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
 
     const unsigned int ivc_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
     const unsigned int icvarc_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
-    const unsigned int ise_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
     const unsigned int ic_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
     const ibf_offset_t ic_entries_offset = ic_size ? (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos)) : 0;
 
@@ -14331,7 +14320,6 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
 
     load_body->ivc_size             = ivc_size;
     load_body->icvarc_size          = icvarc_size;
-    load_body->ise_size             = ise_size;
     load_body->ic_size              = ic_size;
 
     if (ISEQ_IS_SIZE(load_body)) {
@@ -14762,7 +14750,10 @@ ibf_dump_cdhash_i(st_data_t key, st_data_t val, st_data_t ptr)
 static void
 ibf_dump_object_imemo(struct ibf_dump *dump, VALUE obj)
 {
+    ibf_dump_write_small_value(dump, (VALUE)imemo_type(obj));
     switch (imemo_type(obj)) {
+      case imemo_once_storage:
+        break;
       case imemo_cdhash: {
         st_table *tbl = rb_imemo_cdhash_tbl(obj);
 
@@ -14780,19 +14771,27 @@ ibf_dump_object_imemo(struct ibf_dump *dump, VALUE obj)
 static VALUE
 ibf_load_object_imemo(const struct ibf_load *load, const struct ibf_object_header *header, ibf_offset_t offset)
 {
-    long len = (long)ibf_load_small_value(load, &offset);
-    VALUE obj = cdhash_new(len);
+    enum imemo_type type = (enum imemo_type)ibf_load_small_value(load, &offset);
+    switch (type) {
+      case imemo_once_storage:
+        return rb_imemo_once_storage_new();
+      case imemo_cdhash: {
+        long len = (long)ibf_load_small_value(load, &offset);
+        VALUE obj = cdhash_new(len);
 
-    int i;
-    for (i = 0; i < len; i++) {
-        VALUE key_index = ibf_load_small_value(load, &offset);
-        VALUE val = ibf_load_small_value(load, &offset);
+        for (long i = 0; i < len; i++) {
+            VALUE key_index = ibf_load_small_value(load, &offset);
+            VALUE val = ibf_load_small_value(load, &offset);
 
-        VALUE key = ibf_load_object(load, key_index);
-        cdhash_aset(obj, key, val);
+            VALUE key = ibf_load_object(load, key_index);
+            cdhash_aset(obj, key, val);
+        }
+
+        return obj;
+      }
+      default:
+        return ibf_load_object_unsupported(load, header, offset);
     }
-
-    return obj;
 }
 
 static void
