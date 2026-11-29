@@ -12794,6 +12794,10 @@ rb_io_s_binwrite(int argc, VALUE *argv, VALUE io)
 struct copy_stream_struct {
     VALUE src;
     VALUE dst;
+    /* The IOs that src_fptr and dst_fptr belong to, which may be new objects
+     * from #to_io referred to only from here */
+    VALUE src_io;
+    VALUE dst_io;
     rb_off_t copy_length; /* (rb_off_t)-1 if not specified */
     rb_off_t src_offset; /* (rb_off_t)-1 if not specified */
 
@@ -13603,6 +13607,7 @@ copy_stream_body(VALUE arg)
             stp->src = src_io;
             stp->close_src = 1;
         }
+        stp->src_io = src_io;
         RB_IO_POINTER(src_io, stp->src_fptr);
         rb_io_check_byte_readable(stp->src_fptr);
 
@@ -13640,6 +13645,7 @@ copy_stream_body(VALUE arg)
             dst_io = GetWriteIO(dst_io);
             stp->dst = dst_io;
         }
+        stp->dst_io = dst_io;
         RB_IO_POINTER(dst_io, stp->dst_fptr);
         rb_io_check_writable(stp->dst_fptr);
 
