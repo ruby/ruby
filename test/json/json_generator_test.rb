@@ -1392,6 +1392,13 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_rfc8785 '{"a":1,"b":2}', { a: 1, 'b' => 2 }
   end
 
+  def test_rfc8785_duplicate_key_raise_generator_error
+    hash =  { "1" => "user", 1 => "admin" }
+    assert_raise(JSON::GeneratorError) do
+      JSON.generate(hash, rfc8785: true)
+    end
+  end
+
   def test_rfc8785_key_order_with_as_json
     key = Object.new
     def key.to_s
