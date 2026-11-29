@@ -614,7 +614,11 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
         if (body->catch_table) {
             size += iseq_catch_table_bytes(body->catch_table->size);
         }
-        size += (body->param.opt_num + 1) * sizeof(VALUE);
+
+        if (body->param.flags.has_opt) {
+            size += (body->param.opt_num + 1) * sizeof(VALUE);
+        }
+
         size += param_keyword_size(body->param.keyword);
 
         if (body->outer_variables) size += rb_id_table_memsize(body->outer_variables);
