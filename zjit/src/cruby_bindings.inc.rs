@@ -667,6 +667,7 @@ pub struct rb_iseq_variable {
     pub coverage: VALUE,
     pub pc2branchindex: VALUE,
     pub original_iseq: *mut VALUE,
+    pub mandatory_only_iseq: *const rb_iseq_struct,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

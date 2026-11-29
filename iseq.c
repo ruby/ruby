@@ -267,6 +267,7 @@ rb_iseq_variable_ensure(rb_iseq_t *iseq)
     v->coverage = Qfalse;
     v->pc2branchindex = Qfalse;
     v->original_iseq = NULL;
+    v->mandatory_only_iseq = NULL;
     struct rb_iseq_variable *prev = ATOMIC_PTR_CAS(ISEQ_BODY(iseq)->variable, NULL, v);
     if (prev) {
         xfree(v);
@@ -289,6 +290,14 @@ rb_iseq_pc2branchindex_set(rb_iseq_t *iseq, VALUE h)
     if (!RTEST(h) && !ISEQ_VARIABLE(iseq)) return;
     struct rb_iseq_variable *v = rb_iseq_variable_ensure(iseq);
     RB_OBJ_WRITE(iseq, &v->pc2branchindex, h);
+}
+
+void
+rb_iseq_mandatory_only_iseq_set(rb_iseq_t *iseq, const rb_iseq_t *mandatory_only_iseq)
+{
+    if (!mandatory_only_iseq && !ISEQ_VARIABLE(iseq)) return;
+    struct rb_iseq_variable *v = rb_iseq_variable_ensure(iseq);
+    RB_OBJ_WRITE(iseq, &v->mandatory_only_iseq, mandatory_only_iseq);
 }
 
 rb_snum_t
@@ -423,12 +432,14 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
         rb_iseq_mark_and_move_each_body_value(ctx, iseq, reference_updating ? ISEQ_ORIGINAL_ISEQ(iseq) : NULL);
 
         struct rb_iseq_variable *v = ISEQ_VARIABLE(iseq);
-        if (v) rb_gc_mark_and_move_ctx(ctx, &v->script_lines);
+        if (v) {
+            rb_gc_mark_and_move_ctx(ctx, &v->script_lines);
+            if (v->mandatory_only_iseq) rb_gc_mark_and_move_ptr_ctx(ctx, &v->mandatory_only_iseq);
+        }
         rb_gc_mark_and_move_ctx(ctx, &body->location.label);
         rb_gc_mark_and_move_ctx(ctx, &body->location.pathobj);
         if (body->local_iseq) rb_gc_mark_and_move_ptr_ctx(ctx, &body->local_iseq);
         if (body->parent_iseq) rb_gc_mark_and_move_ptr_ctx(ctx, &body->parent_iseq);
-        if (body->mandatory_only_iseq) rb_gc_mark_and_move_ptr_ctx(ctx, &body->mandatory_only_iseq);
 
         if (body->call_data) {
             struct rb_call_data *cds = body->call_data;
@@ -3148,8 +3159,8 @@ rb_iseq_disasm_recursive(const rb_iseq_t *iseq, VALUE indent)
         n += rb_iseq_disasm_insn(str, code, n, iseq, child);
     }
 
-    if (body->mandatory_only_iseq) {
-        rb_ary_push(child, (VALUE)body->mandatory_only_iseq);
+    if (ISEQ_MANDATORY_ONLY_ISEQ(iseq)) {
+        rb_ary_push(child, (VALUE)ISEQ_MANDATORY_ONLY_ISEQ(iseq));
     }
 
     for (l = 0; l < RARRAY_LEN(child); l++) {
