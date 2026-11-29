@@ -375,14 +375,6 @@ rb_iseq_mark_and_move_each_body_value(const struct rb_gc_mark_ctx *ctx, const rb
             }
         }
 
-        // ISE entries
-        for (unsigned int i = 0; i < body->ise_size; i++, is_entries++) {
-            union iseq_inline_storage_entry *const is = (union iseq_inline_storage_entry *)is_entries;
-            if (is->once.value) {
-                rb_gc_mark_and_move_ctx(ctx, &is->once.value);
-            }
-        }
-
         // IC Entries
         for (unsigned int i = 0; i < body->ic_size; i++, is_entries++) {
             IC ic = (IC)is_entries;
@@ -2652,6 +2644,10 @@ rb_insn_operand_intern(const rb_iseq_t *iseq,
         break;
 
       case TS_VALUE:		/* VALUE */
+        if (RB_TYPE_P(op, T_IMEMO)) {
+            ret = rb_sprintf("<imemo_%s>", rb_imemo_name(imemo_type(op)));
+            break;
+        }
         op = obj_resurrect(op);
         if (insn == BIN(defined) && op_no == 1 && FIXNUM_P(op)) {
             /* should be DEFINED_REF */
@@ -2710,7 +2706,6 @@ rb_insn_operand_intern(const rb_iseq_t *iseq,
         break;
       case TS_IVC:
       case TS_ICVARC:
-      case TS_ISE:
         ret = rb_sprintf("<is:%"PRIdPTRDIFF">", (union iseq_inline_storage_entry *)op - ISEQ_BODY(iseq)->is_entries);
         break;
 
@@ -3584,7 +3579,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
                 rb_ary_push(ary, INT2FIX(*seq));
                 break;
               case TS_VALUE:
-                rb_ary_push(ary, obj_resurrect(*seq));
+                rb_ary_push(ary, RB_TYPE_P(*seq, T_IMEMO) ? Qnil : obj_resurrect(*seq));
                 break;
               case TS_ISEQ:
                 {
@@ -3605,7 +3600,6 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
                 break;
               case TS_IVC:
               case TS_ICVARC:
-              case TS_ISE:
                 {
                     union iseq_inline_storage_entry *is = (union iseq_inline_storage_entry *)*seq;
                     rb_ary_push(ary, INT2FIX(is - ISEQ_IS_ENTRY_START(ISEQ_BODY(iseq), op_type)));

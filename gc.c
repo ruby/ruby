@@ -1599,6 +1599,7 @@ rb_gc_imemo_needs_cleanup_p(VALUE obj)
       case imemo_callcache:
       case imemo_throw_data:
       case imemo_cvar_entry:
+      case imemo_once_storage:
         return false;
 
       case imemo_env:
