@@ -134,6 +134,18 @@ class TestNetHTTP < Test::Unit::TestCase
     end
   end
 
+  def test_proxy_user_no_proxy
+    TestNetHTTPUtils.clean_http_proxy_env do
+      http = Net::HTTP.new 'hostname.example', nil, 'proxy.com', nil, 'user', 'pass', 'example'
+      assert_nil http.proxy_user
+      assert_nil http.proxy_pass
+
+      http = Net::HTTP.new 'hostname.other', nil, 'proxy.com', nil, 'user', 'pass', 'example'
+      assert_equal 'user', http.proxy_user
+      assert_equal 'pass', http.proxy_pass
+    end
+  end
+
   def test_proxy_from_env_ENV
     TestNetHTTPUtils.clean_http_proxy_env do
       ENV['http_proxy'] = 'http://proxy.example:8000'

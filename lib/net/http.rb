@@ -1116,6 +1116,8 @@ module Net   #:nodoc:
         if p_addr && p_no_proxy && !URI::Generic.use_proxy?(address, address, port, p_no_proxy)
           p_addr = nil
           p_port = nil
+          p_user = nil
+          p_pass = nil
         end
         http.proxy_address = p_addr
         http.proxy_port    = p_port || default_port
