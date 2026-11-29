@@ -116,6 +116,11 @@ module Ruby::Prism
       end
     end
 
+    def test_retry_inside_defined_across_a_class_boundary
+      assert Ruby::Prism.parse_success?("defined?(class C; retry; end)")
+      assert_equal [:invalid_retry_without_rescue], Ruby::Prism.parse("class C; retry; end").errors.map(&:type)
+    end
+
     def test_retry_in_dead_code_still_requires_a_rescue_in_its_own_scope
       errors = Ruby::Prism.parse("if false; x rescue f { retry }; end").errors
       assert_equal [:invalid_retry_without_rescue], errors.map(&:type)

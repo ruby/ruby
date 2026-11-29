@@ -18354,6 +18354,8 @@ ensure_valid_retry(pm_parser_t *parser, const pm_node_t *node) {
 
     for (const pm_context_frame_t *frame = context_top(parser); frame->context != PM_CONTEXT_NONE; frame--) {
         switch (frame->context) {
+            case PM_CONTEXT_DEFINED:
+                return;
             case PM_CONTEXT_BEGIN_RESCUE:
             case PM_CONTEXT_BLOCK_RESCUE:
             case PM_CONTEXT_CLASS_RESCUE:
@@ -18363,17 +18365,9 @@ ensure_valid_retry(pm_parser_t *parser, const pm_node_t *node) {
             case PM_CONTEXT_SCLASS_RESCUE:
             case PM_CONTEXT_RESCUE_HEADER:
             case PM_CONTEXT_RESCUE_MODIFIER:
-                if (!same_scope && !context_p(parser, PM_CONTEXT_DEFINED)) {
-                    pm_parser_err_node(parser, node, diagnostic);
-                }
-                return;
-            case PM_CONTEXT_DEFINED:
-                return;
-            case PM_CONTEXT_POSTEXE:
-                /* k_END starts a fresh rescue context. Inside defined?,
-                 * parse.y suppresses this lexical check on retry. */
-                if (context_p(parser, PM_CONTEXT_DEFINED)) break;
+                if (same_scope) return;
                 PRISM_FALLTHROUGH
+            case PM_CONTEXT_POSTEXE:
             case PM_CONTEXT_CLASS:
             case PM_CONTEXT_DEF:
             case PM_CONTEXT_DEF_PARAMS:
@@ -18381,7 +18375,8 @@ ensure_valid_retry(pm_parser_t *parser, const pm_node_t *node) {
             case PM_CONTEXT_MODULE:
             case PM_CONTEXT_PREEXE:
             case PM_CONTEXT_SCLASS:
-                pm_parser_err_node(parser, node, diagnostic);
+                /* A surrounding defined? can be outside this scope. */
+                if (!context_p(parser, PM_CONTEXT_DEFINED)) pm_parser_err_node(parser, node, diagnostic);
                 return;
             case PM_CONTEXT_BLOCK_ELSE:
             case PM_CONTEXT_CLASS_ELSE:
