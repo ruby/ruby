@@ -6532,13 +6532,11 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     // def foo(a, (b, *c, d), e = 1, *f, g, (h, *i, j), k:, l: 1, **m, &n)
     //                               ^^
     if (parameters_node && parameters_node->rest) {
-        body->param.rest_start = local_index;
-
         // If there's a trailing comma, we'll have an implicit rest node,
         // and we don't want it to impact the rest variables on param
         if (!(PM_NODE_TYPE_P(parameters_node->rest, PM_IMPLICIT_REST_NODE))) {
+            RUBY_ASSERT(rb_iseq_param_rest_start(body) == (int)local_index);
             body->param.flags.has_rest = true;
-            RUBY_ASSERT(body->param.rest_start != -1);
 
             pm_constant_id_t name = ((const pm_rest_parameter_node_t *) parameters_node->rest)->name;
 
@@ -6567,8 +6565,8 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     // def foo(a, (b, *c, d), e = 1, *f, g, (h, *i, j), k:, l: 1, **m, &n)
     //                                   ^^^^^^^^^^^^^
     if (posts_list && posts_list->size) {
+        RUBY_ASSERT(rb_iseq_param_post_start(body) == (int)local_index);
         body->param.post_num = (int) posts_list->size;
-        body->param.post_start = local_index;
         body->param.flags.has_post = true;
 
         for (uint32_t i = 0; i < posts_list->size; i++, local_index++) {
@@ -6745,7 +6743,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
                 //         ^^^
                 if (!ISEQ_BODY(iseq)->param.flags.forwardable) {
                     // Add the anonymous *
-                    body->param.rest_start = local_index;
+                    RUBY_ASSERT(rb_iseq_param_rest_start(body) == (int)local_index);
                     body->param.flags.has_rest = true;
                     body->param.flags.anon_rest = true;
                     pm_insert_local_special(PM_CONSTANT_MULT, idMULT, local_index++, &index_lookup_table, local_table_for_iseq);
@@ -6857,7 +6855,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
             body->param.lead_num++;
         }
         else {
-            body->param.rest_start = local_index;
+            RUBY_ASSERT(rb_iseq_param_rest_start(body) == (int)local_index);
             body->param.flags.has_rest = true;
         }
 
@@ -7031,7 +7029,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
             const pm_node_t *post = posts_list->nodes[i];
 
             if (PM_NODE_TYPE_P(post, PM_MULTI_TARGET_NODE)) {
-                PUSH_GETLOCAL(ret, location, table_size - body->param.post_start - (int) i, 0);
+                PUSH_GETLOCAL(ret, location, table_size - rb_iseq_param_post_start(body) - (int)i, 0);
                 pm_compile_destructured_param_writes(iseq, (const pm_multi_target_node_t *) post, ret, scope_node);
             }
         }
@@ -8181,18 +8179,18 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
 
     if (local_body->param.flags.has_rest) {
         /* rest argument */
-        int idx = local_body->local_table_size - local_body->param.rest_start;
+        int idx = local_body->local_table_size - rb_iseq_param_rest_start(local_body);
         PUSH_GETLOCAL(args, *location, idx, depth);
         PUSH_INSN1(args, *location, splatarray, Qfalse);
 
-        argc = local_body->param.rest_start + 1;
+        argc = rb_iseq_param_rest_start(local_body) + 1;
         flag |= VM_CALL_ARGS_SPLAT;
     }
 
     if (local_body->param.flags.has_post) {
         /* post arguments */
         int post_len = local_body->param.post_num;
-        int post_start = local_body->param.post_start;
+        int post_start = rb_iseq_param_post_start(local_body);
 
         int j = 0;
         for (; j < post_len; j++) {

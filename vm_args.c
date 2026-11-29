@@ -918,7 +918,7 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
     }
 
     if (ISEQ_BODY(iseq)->param.flags.has_post) {
-        args_setup_post_parameters(args, ISEQ_BODY(iseq)->param.post_num, locals + ISEQ_BODY(iseq)->param.post_start);
+        args_setup_post_parameters(args, ISEQ_BODY(iseq)->param.post_num, locals + rb_iseq_param_post_start(ISEQ_BODY(iseq)));
     }
 
     if (ISEQ_BODY(iseq)->param.flags.has_opt) {
@@ -928,12 +928,12 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
 
     if (ISEQ_BODY(iseq)->param.flags.has_rest) {
         if (UNLIKELY(ISEQ_BODY(iseq)->param.flags.anon_rest && args->argc == 0 && !args->rest && !ISEQ_BODY(iseq)->param.flags.has_post)) {
-            *(locals + ISEQ_BODY(iseq)->param.rest_start) = args->rest = rb_cArray_empty_frozen;
+            *(locals + rb_iseq_param_rest_start(ISEQ_BODY(iseq))) = args->rest = rb_cArray_empty_frozen;
             args->rest_index = 0;
         }
         else {
-            args_setup_rest_parameter(args, locals + ISEQ_BODY(iseq)->param.rest_start);
-            VALUE ary = *(locals + ISEQ_BODY(iseq)->param.rest_start);
+            args_setup_rest_parameter(args, locals + rb_iseq_param_rest_start(ISEQ_BODY(iseq)));
+            VALUE ary = *(locals + rb_iseq_param_rest_start(ISEQ_BODY(iseq)));
             rb_len_t index = RARRAY_LEN(ary);
             if (splat_flagged_keyword_hash &&
                 !ISEQ_BODY(iseq)->param.flags.ruby2_keywords &&

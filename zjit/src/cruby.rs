@@ -354,9 +354,8 @@ pub fn iseq_supports_jit_entry(iseq: IseqPtr) -> bool {
 
 /// Index of the local variable that has a rest parameter if any
 pub fn iseq_rest_param_idx(params: &IseqParameters) -> Option<i32> {
-    // TODO(alan): replace with `params.rest_start`
     if params.flags.has_rest() != 0 {
-        Some(params.opt_num + params.lead_num)
+        Some(params.rest_start())
     } else {
         None
     }
@@ -850,6 +849,16 @@ impl IseqAccess for IseqPtr {
 }
 
 impl IseqParameters {
+    /// `rb_iseq_param_rest_start(const struct rb_iseq_constant_body *body)`.
+    pub fn rest_start(&self) -> i32 {
+        self.lead_num + self.opt_num
+    }
+
+    /// `rb_iseq_param_post_start(const struct rb_iseq_constant_body *body)`.
+    pub fn post_start(&self) -> i32 {
+        self.rest_start() + self.flags.has_rest() as i32
+    }
+
     /// The `opt_table` is a mapping where `opt_table[number_of_optional_parameters_filled]`
     /// gives the YARV entry point of ISeq as an index of the iseq_encoded array.
     /// This method gives over the table that additionally works when `opt_num==0`,

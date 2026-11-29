@@ -3110,7 +3110,7 @@ rb_iseq_disasm_recursive(const rb_iseq_t *iseq, VALUE indent)
                     body->local_table_size,
                     body->param.lead_num,
                     body->param.opt_num,
-                    body->param.flags.has_rest ? body->param.rest_start : -1,
+                    body->param.flags.has_rest ? rb_iseq_param_rest_start(body) : -1,
                     body->param.post_num,
                     body->param.flags.has_block ? body->param.block_start : -1,
                     body->param.flags.has_kw ? keyword->num : -1,
@@ -3137,8 +3137,8 @@ rb_iseq_disasm_recursive(const rb_iseq_t *iseq, VALUE indent)
             snprintf(argi, sizeof(argi), "%s%s%s%s%s%s",	/* arg, opts, rest, post, kwrest, block */
                      (body->param.lead_num > li) ? (body->param.flags.ambiguous_param0 ? "AmbiguousArg" : "Arg") : "",
                      opti,
-                     (body->param.flags.has_rest && body->param.rest_start == li) ? (body->param.flags.anon_rest ? "AnonRest" : "Rest") : "",
-                     (body->param.flags.has_post && body->param.post_start <= li && li < body->param.post_start + body->param.post_num) ? "Post" : "",
+                     (body->param.flags.has_rest && rb_iseq_param_rest_start(body) == li) ? (body->param.flags.anon_rest ? "AnonRest" : "Rest") : "",
+                     (body->param.flags.has_post && rb_iseq_param_post_start(body) <= li && li < rb_iseq_param_post_start(body) + body->param.post_num) ? "Post" : "",
                      (body->param.flags.has_kwrest && keyword->rest_start == li) ? (body->param.flags.anon_kwrest ? "AnonKwrest" : "Kwrest") : "",
                      (body->param.flags.has_block && body->param.block_start == li) ? "Block" : "");
 
@@ -3632,8 +3632,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
         /* commit */
         if (iseq_body->param.flags.has_lead) rb_hash_aset(params, ID2SYM(rb_intern("lead_num")), INT2FIX(iseq_body->param.lead_num));
         if (iseq_body->param.flags.has_post) rb_hash_aset(params, ID2SYM(rb_intern("post_num")), INT2FIX(iseq_body->param.post_num));
-        if (iseq_body->param.flags.has_post) rb_hash_aset(params, ID2SYM(rb_intern("post_start")), INT2FIX(iseq_body->param.post_start));
-        if (iseq_body->param.flags.has_rest) rb_hash_aset(params, ID2SYM(rb_intern("rest_start")), INT2FIX(iseq_body->param.rest_start));
+        if (iseq_body->param.flags.has_rest) rb_hash_aset(params, ID2SYM(rb_intern("rest")), Qtrue);
         if (iseq_body->param.flags.has_block) rb_hash_aset(params, ID2SYM(rb_intern("block_start")), INT2FIX(iseq_body->param.block_start));
         if (iseq_body->param.flags.has_kw) {
             VALUE keywords = rb_ary_new();
@@ -3952,16 +3951,16 @@ rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc)
     }
     if (body->param.flags.has_rest) {
         CONST_ID(rest, "rest");
-        rb_ary_push(args, PARAM(body->param.rest_start, rest));
+        rb_ary_push(args, PARAM(rb_iseq_param_rest_start(body), rest));
     }
-    r = body->param.post_start + body->param.post_num;
+    r = rb_iseq_param_post_start(body) + body->param.post_num;
     if (is_proc) {
-        for (i = body->param.post_start; i < r; i++) {
+        for (i = rb_iseq_param_post_start(body); i < r; i++) {
             rb_ary_push(args, PARAM(i, opt));
         }
     }
     else {
-        for (i = body->param.post_start; i < r; i++) {
+        for (i = rb_iseq_param_post_start(body); i < r; i++) {
             rb_ary_push(args, PARAM(i, req));
         }
     }
