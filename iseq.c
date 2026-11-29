@@ -182,6 +182,12 @@ rb_iseq_local_hooks(const rb_iseq_t *iseq, rb_ractor_t *r, bool create)
     return hook_list;
 }
 
+static bool
+iseq_mark_bits_allocated_p(const struct rb_iseq_constant_body *body)
+{
+    return ISEQ_MBITS_BUFLEN(body->iseq_size) > 1 && body->mark_bits.list;
+}
+
 void
 rb_iseq_free(const rb_iseq_t *iseq)
 {
@@ -216,7 +222,7 @@ rb_iseq_free(const rb_iseq_t *iseq)
             ruby_xfree_sized(body->catch_table, iseq_catch_table_bytes(body->catch_table->size));
         }
         SIZED_FREE_N(body->param.opt_table, body->param.opt_num + 1);
-        if (ISEQ_MBITS_BUFLEN(body->iseq_size) > 1 && body->mark_bits.list) {
+        if (iseq_mark_bits_allocated_p(body)) {
             SIZED_FREE_N(body->mark_bits.list, ISEQ_MBITS_BUFLEN(body->iseq_size));
         }
 
@@ -602,7 +608,9 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
         if (!ISEQ_LVAR_STATES_EMBED_P(body->local_table_size) && body->lvar_states.list) {
             size += ISEQ_LVAR_STATES_BUFLEN(body->local_table_size) * sizeof(uint8_t);
         }
-        size += ISEQ_MBITS_BUFLEN(body->iseq_size) * ISEQ_MBITS_SIZE;
+        if (iseq_mark_bits_allocated_p(body)) {
+            size += ISEQ_MBITS_BUFLEN(body->iseq_size) * ISEQ_MBITS_SIZE;
+        }
         if (body->catch_table) {
             size += iseq_catch_table_bytes(body->catch_table->size);
         }
