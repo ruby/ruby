@@ -1992,18 +1992,23 @@ vm_expandarray(struct rb_control_frame_struct *cfp, VALUE ary, rb_num_t num, int
         }
 
         if (is_splat) {
-            *cfp->sp++ = rb_ary_new4(len - j, ptr);
+            /* Not `*cfp->sp++ = ...`: the compiler may bump sp before the
+             * call, and a GC run by the allocation would then mark the
+             * still unwritten slot. */
+            *cfp->sp = rb_ary_new4(len - j, ptr);
+            cfp->sp++;
         }
     }
     else {
         /* normal: ary[num..-1], ary[num-2], ary[num-3], ..., ary[0] # top */
         if (is_splat) {
             if (num > len) {
-                *cfp->sp++ = rb_ary_new();
+                *cfp->sp = rb_ary_new();
             }
             else {
-                *cfp->sp++ = rb_ary_new4(len - num, ptr + num);
+                *cfp->sp = rb_ary_new4(len - num, ptr + num);
             }
+            cfp->sp++;
         }
 
         if (num > len) {
