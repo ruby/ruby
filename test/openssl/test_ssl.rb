@@ -1984,6 +1984,33 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
     }
   end
 
+  def test_callback_close_underlying
+    omit "LibreSSL does not call session_new_cb in TLS 1.3" if libressl?
+
+    server_proc = proc do |sock|
+      ssl = OpenSSL::SSL::SSLSocket.new(sock, make_server_context).accept
+      readwrite_loop(ssl)
+    rescue SystemCallError, OpenSSL::SSL::SSLError
+    end
+    start_server_proc(server_proc) do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      sock2 = TCPSocket.for_fd(sock.fileno)
+      sock2.autoclose = false
+      ctx = OpenSSL::SSL::SSLContext.new
+      ctx.session_cache_mode = OpenSSL::SSL::SSLContext::SESSION_CACHE_CLIENT
+      ctx.session_new_cb = proc do |ssl, session|
+        sock2.close
+      end
+      ssl = OpenSSL::SSL::SSLSocket.new(sock2, ctx)
+      ssl.connect
+      ssl.puts("abc")
+      assert_raise(Errno::EBADF, Errno::ENOTSOCK) { ssl.gets }
+      assert_raise(IOError) { ssl.puts("abc") }
+    ensure
+      sock&.close
+    end
+  end
+
   def test_ssl_shutdown
     server_can_close = Thread::Queue.new
     server_proc = proc do |sock|

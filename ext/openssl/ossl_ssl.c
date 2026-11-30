@@ -111,8 +111,10 @@ ossl_sslctx_s_alloc(VALUE klass)
     return obj;
 }
 
+static void ssl_unset_fd_if_closed(const SSL *ssl);
+
 static int
-ssl_cb_call(VALUE (*func)(VALUE args), VALUE args, VALUE *ret)
+ssl_cb_call(const SSL *ssl, VALUE (*func)(VALUE args), VALUE args, VALUE *ret)
 {
     struct ossl_err_state es;
     int state;
@@ -123,6 +125,7 @@ ssl_cb_call(VALUE (*func)(VALUE args), VALUE args, VALUE *ret)
     }
     ossl_err_state_save(&es);
     *ret = rb_protect(func, args, &state);
+    ssl_unset_fd_if_closed(ssl);
     ossl_err_state_restore(&es);
     if (state) {
         ossl_cb_state_set(state);
@@ -184,7 +187,7 @@ ossl_client_cert_cb(SSL *ssl, X509 **x509, EVP_PKEY **pkey)
     struct client_cert_cb_args args = { ssl, x509, pkey };
     VALUE ret;
 
-    if (!ssl_cb_call(ossl_call_client_cert_cb, (VALUE)&args, &ret))
+    if (!ssl_cb_call(ssl, ossl_call_client_cert_cb, (VALUE)&args, &ret))
         return -1;
     return RTEST(ret);
 }
@@ -225,7 +228,7 @@ ossl_tmp_dh_callback(SSL *ssl, int is_export, int keylength)
     struct tmp_dh_callback_args args = {rb_ssl, is_export, keylength};
     VALUE ret;
 
-    if (!ssl_cb_call(ossl_call_tmp_dh_callback, (VALUE)&args, &ret))
+    if (!ssl_cb_call(ssl, ossl_call_tmp_dh_callback, (VALUE)&args, &ret))
         return NULL;
     return (DH *)ret;
 }
@@ -257,6 +260,7 @@ ossl_ssl_verify_callback(int preverify_ok, X509_STORE_CTX *ctx)
 {
     VALUE cb, ssl_obj, sslctx_obj, verify_hostname, ret;
     SSL *ssl;
+    int ok;
 
     ssl = X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx());
     ssl_obj = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
@@ -266,7 +270,8 @@ ossl_ssl_verify_callback(int preverify_ok, X509_STORE_CTX *ctx)
 
     if (preverify_ok && RTEST(verify_hostname) && !SSL_is_server(ssl) &&
         !X509_STORE_CTX_get_error_depth(ctx)) {
-        if (!ssl_cb_call(call_verify_certificate_identity, (VALUE)ctx, &ret))
+        if (!ssl_cb_call(ssl, call_verify_certificate_identity, (VALUE)ctx,
+                         &ret))
             return 0;
         if (ret != Qtrue) {
             preverify_ok = 0;
@@ -274,7 +279,9 @@ ossl_ssl_verify_callback(int preverify_ok, X509_STORE_CTX *ctx)
         }
     }
 
-    return ossl_verify_cb_call(cb, preverify_ok, ctx);
+    ok = ossl_verify_cb_call(cb, preverify_ok, ctx);
+    ssl_unset_fd_if_closed(ssl);
+    return ok;
 }
 
 struct sess_get_cb_args {
@@ -315,7 +322,7 @@ ossl_sslctx_session_get_cb(SSL *ssl, const unsigned char *buf, int len, int *cop
     VALUE ret;
 
     OSSL_Debug("SSL SESSION get callback entered");
-    if (!ssl_cb_call(ossl_call_session_get_cb, (VALUE)&args, &ret))
+    if (!ssl_cb_call(ssl, ossl_call_session_get_cb, (VALUE)&args, &ret))
         return NULL;
     if (!ret)
         return NULL;
@@ -356,7 +363,7 @@ ossl_sslctx_session_new_cb(SSL *ssl, SSL_SESSION *sess)
     VALUE ret;
 
     OSSL_Debug("SSL SESSION new callback entered");
-    (void)ssl_cb_call(ossl_call_session_new_cb, (VALUE)&args, &ret);
+    (void)ssl_cb_call(ssl, ossl_call_session_new_cb, (VALUE)&args, &ret);
 
     /*
      * return 0 which means to OpenSSL that the session is still
@@ -408,7 +415,7 @@ ossl_sslctx_keylog_cb(const SSL *ssl, const char *line)
     args.ssl_obj = ssl_obj;
     args.line = line;
 
-    (void)ssl_cb_call(ossl_call_keylog_cb, (VALUE)&args, &ret);
+    (void)ssl_cb_call(ssl, ossl_call_keylog_cb, (VALUE)&args, &ret);
 }
 #endif
 
@@ -507,7 +514,7 @@ ssl_servername_cb(SSL *ssl, int *ad, void *arg)
 {
     VALUE ret;
 
-    if (!ssl_cb_call(ossl_call_servername_cb, (VALUE)ssl, &ret))
+    if (!ssl_cb_call(ssl, ossl_call_servername_cb, (VALUE)ssl, &ret))
         return SSL_TLSEXT_ERR_ALERT_FATAL;
 
     return SSL_TLSEXT_ERR_OK;
@@ -540,7 +547,7 @@ ssl_info_cb(const SSL *ssl, int where, int val)
     VALUE ret;
 
     if (where & SSL_CB_HANDSHAKE_START && SSL_is_server(ssl)) {
-        (void)ssl_cb_call(call_renegotiation_cb, (VALUE)&args, &ret);
+        (void)ssl_cb_call(ssl, call_renegotiation_cb, (VALUE)&args, &ret);
     }
 }
 
@@ -611,7 +618,7 @@ ssl_npn_select_cb_common(SSL *ssl, VALUE cb, const unsigned char **out,
     args.in = in;
     args.inlen = inlen;
 
-    if (!ssl_cb_call(npn_select_cb_common_i, (VALUE)&args, &selected))
+    if (!ssl_cb_call(ssl, npn_select_cb_common_i, (VALUE)&args, &selected))
         return SSL_TLSEXT_ERR_ALERT_FATAL;
 
     *out = (unsigned char *)RSTRING_PTR(selected);
@@ -1893,9 +1900,30 @@ ossl_ssl_setup(VALUE self)
     return Qtrue;
 }
 
+#ifndef HAVE_RB_IO_CLOSED_P
+static VALUE
+rb_io_closed_p(VALUE io)
+{
+    return RFILE(io)->fptr->fd < 0 ? Qtrue : Qfalse;
+}
+#endif
+
+static void
+ssl_unset_fd_if_closed(const SSL *ssl)
+{
+    VALUE self = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
+    VALUE io = ossl_ssl_get_io(self);
+
+    if (RTEST(rb_io_closed_p(io))) {
+        BIO *bio = SSL_get_rbio(ssl);
+        BIO_set_fd(bio, -1, BIO_NOCLOSE);
+    }
+}
+
 static void
 ssl_call_begin(VALUE self)
 {
+    (void)rb_io_descriptor(ossl_ssl_get_io(self));
     ossl_cb_state_begin();
 }
 
