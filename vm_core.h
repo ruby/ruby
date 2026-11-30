@@ -425,9 +425,8 @@ struct iseq_insn_info {
 };
 
 struct rb_iseq_constant_body {
-    enum rb_iseq_type type;
-
     unsigned int iseq_size;
+    unsigned int stack_max; /* for stack overflow check */
     VALUE *iseq_encoded; /* encoded iseq (insn addr and operands) */
 
     /**
@@ -534,8 +533,8 @@ struct rb_iseq_constant_body {
     unsigned int ivc_size;    // Number of IVC caches
     unsigned int icvarc_size; // Number of ICVARC caches
     unsigned int ci_size;
-    unsigned int stack_max; /* for stack overflow check */
 
+    BITFIELD(enum rb_iseq_type, type, 8);
     unsigned char builtin_attrs; // Union of rb_builtin_attr
 
     bool prism : 1; // ISEQ was generated from prism compiler
@@ -572,6 +571,13 @@ struct rb_iseq_constant_body {
     // 0 never denotes a real hash.
     uint64_t source_hash;
 };
+
+#if defined(__linux__) || defined(__APPLE__)
+// It's best if `rb_iseq_constant_body` remains 256B or smaller, because
+// Ruby is very commonly used with jemalloc, and past 256B it uses 64B of spacing,
+// so going just 1B over 256 would increase memory usage by 64B per iseq.
+STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 256);
+#endif
 
 static inline int
 rb_iseq_param_rest_start(const struct rb_iseq_constant_body *body)
