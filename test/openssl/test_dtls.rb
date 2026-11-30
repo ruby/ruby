@@ -221,6 +221,53 @@ class OpenSSL::TestDTLS < OpenSSL::SSLTestCase
     end
   end
 
+  def test_minmax_version
+    # Assumption: OpenSSL supports DTLS 1.2, and it is enabled by default
+
+    # Client supports DTLS 1.2 only
+    cctx = OpenSSL::SSL::SSLContext.dtls
+    cctx.min_version = cctx.max_version = OpenSSL::SSL::DTLS1_2_VERSION
+    socketpair do |csock, ssock|
+      dtls_pair(csock, ssock, cctx) do |c, s|
+        assert_equal("DTLSv1.2", c.ssl_version)
+        assert_equal("DTLSv1.2", s.ssl_version)
+      end
+    end
+
+    # Server supports up to DTLS 1.2
+    sctx = make_server_context
+    sctx.max_version = :DTLS1_2
+    socketpair do |csock, ssock|
+      dtls_pair(csock, ssock, OpenSSL::SSL::SSLContext.dtls, sctx) do |c, s|
+        assert_equal("DTLSv1.2", c.ssl_version)
+        assert_equal("DTLSv1.2", s.ssl_version)
+      end
+    end
+  end
+
+  def test_minmax_version_dtls13
+    # DTLS 1.3 was added in OpenSSL 4.1
+    omit "DTLS 1.3 is not supported" unless openssl?(4, 1, 0)
+
+    cctx = OpenSSL::SSL::SSLContext.dtls
+    begin
+      cctx.min_version = :DTLS1_3
+    rescue OpenSSL::SSL::SSLError
+      omit "DTLS 1.3 is disabled by a compile-time option"
+    end
+    socketpair do |csock, ssock|
+      dtls_pair(csock, ssock, cctx) do |c, s|
+        assert_equal("DTLSv1.3", c.ssl_version)
+        assert_equal("DTLSv1.3", s.ssl_version)
+
+        c.syswrite("abc")
+        assert_equal("abc", s.sysread(100))
+        s.syswrite("def")
+        assert_equal("def", c.sysread(100))
+      end
+    end
+  end
+
 end
 
 end
