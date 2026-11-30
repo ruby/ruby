@@ -92,6 +92,7 @@ ossl_verify_cb_call(VALUE proc, int ok, X509_STORE_CTX *ctx)
 static VALUE cX509Store;
 static VALUE cX509StoreContext;
 static VALUE eX509StoreError;
+static ID id_store;
 
 static void
 ossl_x509store_mark(void *ptr)
@@ -656,6 +657,7 @@ ossl_x509stctx_initialize(int argc, VALUE *argv, VALUE self)
         sk_X509_pop_free(x509s, X509_free);
         ossl_raise(eX509StoreError, "X509_STORE_CTX_init");
     }
+    rb_ivar_set(self, id_store, store);
     rb_iv_set(self, "@verify_callback", rb_iv_get(store, "@verify_callback"));
     rb_iv_set(self, "@cert", cert);
 
@@ -1104,4 +1106,6 @@ Init_ossl_x509store(void)
     rb_define_method(cX509StoreContext, "purpose=", ossl_x509stctx_set_purpose, 1);
     rb_define_method(cX509StoreContext, "trust=", ossl_x509stctx_set_trust, 1);
     rb_define_method(cX509StoreContext, "time=", ossl_x509stctx_set_time, 1);
+
+    id_store = rb_intern_const("store");
 }

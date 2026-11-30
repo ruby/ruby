@@ -432,6 +432,33 @@ class OpenSSL::TestX509Store < OpenSSL::TestCase
     ctx   = OpenSSL::X509::StoreContext.new(store, cert, [])
     assert_warning(/cleanup/) { ctx.cleanup }
   end
+
+  def test_store_context_gc
+    assert_separately(["-ropenssl"], <<~"end;")
+      key = OpenSSL::PKey::EC.generate("prime256v1")
+      cert = OpenSSL::X509::Certificate.new
+      cert.version = 2
+      cert.serial = 1
+      cert.subject = cert.issuer = OpenSSL::X509::Name.parse("/CN=x")
+      cert.public_key = key
+      cert.not_before = Time.now - 10
+      cert.not_after = Time.now + 1000
+      cert.sign(key, "sha256")
+
+      wm = ObjectSpace::WeakMap.new
+      marker = Object.new
+      ctx = Thread.new {
+        store = OpenSSL::X509::Store.new
+        store.add_cert(cert)
+        wm[marker] = store
+        OpenSSL::X509::StoreContext.new(store, cert)
+      }.value
+
+      GC.start
+      assert_kind_of(OpenSSL::X509::Store, wm[marker])
+      assert_equal(true, ctx.verify)
+    end;
+  end
 end
 
 end
