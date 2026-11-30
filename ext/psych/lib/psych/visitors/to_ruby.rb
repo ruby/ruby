@@ -48,7 +48,9 @@ module Psych
           end
         end
 
-        result = deduplicate(result).freeze if @freeze
+        # Classes and modules named by !ruby/class and !ruby/module are shared
+        # by the whole process, not created by this load, so leave them alone.
+        result = deduplicate(result).freeze if @freeze && !(Module === result)
         result
       end
 

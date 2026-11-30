@@ -247,6 +247,29 @@ class TestPsych < Psych::TestCase
     assert_predicate data['foo'].first, :frozen?
   end
 
+  def test_load_freeze_does_not_freeze_classes_or_modules
+    klass = Class.new
+    mod = Module.new
+    Psych.const_set(:FreezeProbeClass, klass)
+    Psych.const_set(:FreezeProbeModule, mod)
+
+    data = Psych.unsafe_load(<<~YAML, freeze: true)
+      - !ruby/class Psych::FreezeProbeClass
+      - !ruby/module Psych::FreezeProbeModule
+      - foo
+    YAML
+
+    assert_same klass, data[0]
+    assert_same mod, data[1]
+    assert_not_predicate klass, :frozen?
+    assert_not_predicate mod, :frozen?
+    assert_predicate data, :frozen?
+    assert_predicate data[2], :frozen?
+  ensure
+    Psych.send(:remove_const, :FreezeProbeClass) if Psych.const_defined?(:FreezeProbeClass, false)
+    Psych.send(:remove_const, :FreezeProbeModule) if Psych.const_defined?(:FreezeProbeModule, false)
+  end
+
   def test_load_freeze_deduplication
     unless String.method_defined?(:-@) && (-("a" * 20)).equal?((-("a" * 20)))
       pend "This Ruby implementation doesn't support string deduplication"
