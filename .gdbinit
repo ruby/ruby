@@ -1002,8 +1002,9 @@ define print_lineno
   end
 
   set $index = 0
-  set $size = $iseq->body->insns_info.size
-  set $table = $iseq->body->insns_info.body
+  set $info = $iseq->body->insns_info
+  set $size = $info ? $info->size : 0
+  set $table = $info->entries
   #printf "size: %d\n", $size
   if $size == 0
   else
@@ -1011,7 +1012,7 @@ define print_lineno
     printf "%d", $table[0].line_no
   else
     # get_insn_info_succinct_bitvector.
-    set $sd = $iseq->body->insns_info.succ_index_table
+    set $sd = (struct succ_index_table *)((char *)($table + $size) + ($info->node_ids_size + 7) / 8 * 8)
     set $immediate_table_size = sizeof($sd->imm_part) / sizeof(uint64_t) * 9
     if $pos < $immediate_table_size
       set $i = $pos / 9
