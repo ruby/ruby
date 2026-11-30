@@ -16057,23 +16057,18 @@ ensure_valid_jump(pm_parser_t *parser, pm_node_t *node) {
                 // in these contexts.
                 return;
             case PM_CONTEXT_POSTEXE:
-                /* Ruby 4.1 checks jumps in END unless it occurs inside defined?. */
-                if (parser->version < PM_OPTIONS_VERSION_CRUBY_4_1 || context_p(parser, PM_CONTEXT_DEFINED)) return;
+                /* Ruby 4.1 checks block exits in END. */
+                if (parser->version < PM_OPTIONS_VERSION_CRUBY_4_1) return;
             PRISM_FALLTHROUGH
             case PM_CONTEXT_DEF:
             case PM_CONTEXT_DEF_PARAMS:
             case PM_CONTEXT_MAIN:
             case PM_CONTEXT_PREEXE:
             case PM_CONTEXT_SCLASS:
-                // These are the bad cases. We're not allowed to have a block
-                // exit in these contexts.
-                //
-                // If we get here, then we're about to mark this block exit
-                // as invalid. However, it could later _become_ valid if we
-                // find a trailing while/until on the expression. In this
-                // case instead of adding the error here, we'll add the
-                // block exit to the list of exits for the expression, and
-                // the node parsing will handle validating it instead.
+                /* A surrounding defined? can be outside this scope. */
+                if (context_p(parser, PM_CONTEXT_DEFINED)) return;
+
+                /* Defer the error because a trailing while or until can make this exit valid. */
                 PRISM_ASSERT(parser->current_block_exits != NULL);
                 pm_scratch_node_list_append(&parser->scratch_arena, parser->current_block_exits, node);
                 return;

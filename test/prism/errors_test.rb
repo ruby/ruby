@@ -218,6 +218,14 @@ module Ruby::Prism
       assert_equal [:invalid_retry_without_rescue], Ruby::Prism.parse("class C; retry; end").errors.map(&:type)
     end
 
+    def test_block_exits_inside_defined_across_scope_boundaries
+      ["class << self; break; end", "def f; next; end", "def f(a = (redo if cond)); end"].each do |body|
+        errors = Ruby::Prism.parse("defined?(#{body})\n#{body}").errors
+        assert_equal [:invalid_block_exit], errors.map(&:type), body
+        assert_equal 2, errors.first.location.start_line, body
+      end
+    end
+
     def test_retry_in_dead_code_still_requires_a_rescue_in_its_own_scope
       errors = Ruby::Prism.parse("if false; x rescue f { retry }; end").errors
       assert_equal [:invalid_retry_without_rescue], errors.map(&:type)
