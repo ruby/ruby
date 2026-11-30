@@ -250,7 +250,10 @@ static VALUE rvalue_stack_push(rvalue_stack *stack, VALUE value, VALUE *handle, 
 
 static inline VALUE *rvalue_stack_peek(rvalue_stack *stack, long count)
 {
-    return stack->ptr + (stack->head - count);
+    // stack->ptr may be NULL (e.g. a resumable parser that hasn't pushed anything yet),
+    // in which case count is 0. `NULL + 0` is UB in C, so do the arithmetic on uintptr_t
+    // to avoid both the UB and a branch.
+    return (VALUE *)((uintptr_t)stack->ptr + (uintptr_t)(stack->head - count) * sizeof(VALUE));
 }
 
 static inline void rvalue_stack_pop(rvalue_stack *stack, long count)
