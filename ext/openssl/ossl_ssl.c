@@ -2817,6 +2817,60 @@ ossl_ssl_get_group(VALUE self)
 }
 #endif
 
+#ifdef OSSL_USE_DTLS
+/*
+ * call-seq:
+ *    ssl.event_timeout -> Float or nil
+ *
+ * Returns the number of seconds after which #handle_events should be called,
+ * or +nil+ if no timer is running.
+ *
+ * See also the man page SSL_get_event_timeout(3).
+ */
+static VALUE
+ossl_ssl_get_event_timeout(VALUE self)
+{
+    SSL *ssl;
+    struct timeval tv;
+    int is_infinite;
+
+    GetSSL(self, ssl);
+    if (!SSL_get_event_timeout(ssl, &tv, &is_infinite))
+        ossl_raise(eSSLError, "SSL_get_event_timeout");
+    if (is_infinite)
+        return Qnil;
+    return DBL2NUM((double)tv.tv_sec + (double)tv.tv_usec / 1000000.0);
+}
+
+/*
+ * call-seq:
+ *    ssl.handle_events -> nil
+ *
+ * Calls SSL_handle_events() once. If the timer reported by #event_timeout
+ * has expired, the messages that the peer has not answered are sent again.
+ *
+ * This method does not block. SSLError is raised if SSL_handle_events()
+ * fails, for example when the peer has not answered after a number of
+ * retransmissions.
+ *
+ * See also the man page SSL_handle_events(3).
+ */
+static VALUE
+ossl_ssl_handle_events(VALUE self)
+{
+    SSL *ssl;
+    int ret;
+
+    GetSSL(self, ssl);
+    ssl_call_begin(self);
+    ret = SSL_handle_events(ssl);
+    ssl_call_end(self);
+    if (!ret)
+        ossl_raise(eSSLError, "SSL_handle_events");
+    return Qnil;
+}
+#endif /* OSSL_USE_DTLS */
+
 /*
  * ossl_ssl_bio_meth
  */
@@ -3506,8 +3560,31 @@ Init_ossl_ssl(void)
      *
      * DTLSSocket and SSLContext.dtls require \OpenSSL 3.2 or later with DTLS
      * enabled.
+     *
+     * == Retransmission
+     *
+     * A program must call #handle_events when #event_timeout seconds have
+     * passed, also after the handshake:
+     *
+     *   loop do
+     *     case ssl.connect_nonblock(exception: false)
+     *     when :wait_readable
+     *       udp.wait_readable(ssl.event_timeout)
+     *     when :wait_writable
+     *       udp.wait_writable(ssl.event_timeout)
+     *     else
+     *       break
+     *     end
+     *     ssl.handle_events
+     *   end
+     *
+     * With DTLS 1.3, read from the DTLSSocket regularly even when no data is
+     * expected: the peer's acknowledgments and NewSessionTicket messages are
+     * only processed while reading.
      */
     cDTLSSocket = rb_define_class_under(mSSL, "DTLSSocket", cSSLSocket);
+    rb_define_method(cDTLSSocket, "event_timeout", ossl_ssl_get_event_timeout, 0);
+    rb_define_method(cDTLSSocket, "handle_events", ossl_ssl_handle_events, 0);
 #endif /* OSSL_USE_DTLS */
 
     rb_define_const(mSSL, "VERIFY_NONE", INT2NUM(SSL_VERIFY_NONE));

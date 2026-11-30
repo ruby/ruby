@@ -268,6 +268,36 @@ class OpenSSL::TestDTLS < OpenSSL::SSLTestCase
     end
   end
 
+  def test_event_timeout
+    socketpair do |csock, ssock|
+      obj = make_io_like(ssock)
+      sent = 0
+      obj.define_singleton_method(:write_nonblock) { |str, **kwargs|
+        sent += 1
+        super(str, **kwargs)
+      }
+      c = OpenSSL::SSL::DTLSSocket.new(csock)
+      s = OpenSSL::SSL::DTLSSocket.new(obj, make_server_context)
+      assert_nil(s.event_timeout)
+      assert_nil(s.handle_events)
+
+      # The server sends its first flight, which the client does not answer
+      assert_equal(:wait_readable, c.connect_nonblock(exception: false))
+      while sent == 0
+        ssock.wait_readable
+        assert_equal(:wait_readable, s.accept_nonblock(exception: false))
+      end
+      flight = sent
+      assert_kind_of(Float, s.event_timeout)
+
+      # It is sent again when the timer expires
+      sleep(s.event_timeout) while s.event_timeout > 0
+      assert_nil(s.handle_events)
+      assert_operator(sent, :>, flight)
+      assert_equal(:wait_readable, s.accept_nonblock(exception: false))
+    end
+  end
+
 end
 
 end
