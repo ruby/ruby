@@ -32,6 +32,20 @@ module Ruby::Prism
       end
     end
 
+    def test_quoted_symbol_encoding_in_interpolation
+      result = Ruby::Prism.parse(<<~'RUBY')
+        # encoding: US-ASCII
+        <<~TEXT
+          #{:"\240"} #{:"\u3042"}
+        TEXT
+      RUBY
+
+      assert_predicate result, :success?
+      binary, utf8 = result.value.breadth_first_search_all { |node| node.is_a?(SymbolNode) }
+      assert_predicate binary, :forced_binary_encoding?
+      assert_predicate utf8, :forced_utf8_encoding?
+    end
+
     def test_invalid_static_symbol_array_elements
       ["%I[\\xC0]", "%I[valid \\xC0]", "%I[\\xC0 valid]", "%I[\\xC0\\xAF]"].each do |expression|
         source = "# encoding: UTF-8\nif false\n#{expression}\nend"

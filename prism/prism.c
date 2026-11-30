@@ -6770,7 +6770,9 @@ pm_string_node_to_symbol_node(pm_parser_t *parser, pm_string_node_t *node, const
         .end = parser->start + node->content_loc.start + node->content_loc.length
     };
 
-    pm_node_flag_set(UP(new_node), parse_symbol_encoding(parser, parser->explicit_encoding, &content, &node->unescaped, true));
+    /* The token after the closing quote may have reset the lexer's encoding. */
+    const pm_encoding_t *explicit_encoding = pm_string_node_encoding(node, NULL);
+    pm_node_flag_set(UP(new_node), parse_symbol_encoding(parser, explicit_encoding, &content, &node->unescaped, true));
 
     /* The old node is arena-allocated so no explicit free is needed. */
     return new_node;
