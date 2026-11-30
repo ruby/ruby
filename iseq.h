@@ -280,9 +280,7 @@ int rb_iseq_opt_frozen_string_literal(void);
 rb_hook_list_t *rb_iseq_local_hooks(const rb_iseq_t *iseq, rb_ractor_t *r, bool create);
 
 
-#if VM_INSN_INFO_TABLE_IMPL == 2
 unsigned int *rb_iseq_insns_info_decode_positions(const struct rb_iseq_constant_body *body);
-#endif
 
 int rb_vm_insn_addr2opcode(const void *addr);
 
@@ -305,7 +303,7 @@ int rb_iseq_node_id(const rb_iseq_t *iseq, size_t pos);
 #endif
 void rb_iseq_trace_set(const rb_iseq_t *iseq, rb_event_flag_t turnon_events);
 void rb_iseq_trace_set_all(rb_event_flag_t turnon_events);
-void rb_iseq_insns_info_encode_positions(const rb_iseq_t *iseq);
+struct succ_index_table *rb_iseq_insns_info_encode_positions(unsigned int iseq_size, const unsigned int *positions, unsigned int size);
 
 struct rb_iseq_constant_body *rb_iseq_constant_body_alloc(void);
 VALUE rb_iseqw_new(const rb_iseq_t *iseq);

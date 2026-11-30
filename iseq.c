@@ -56,11 +56,10 @@ VALUE rb_cISeq;
 static VALUE iseqw_new(const rb_iseq_t *iseq);
 static const rb_iseq_t *iseqw_check(VALUE iseqw);
 
-#if VM_INSN_INFO_TABLE_IMPL == 2
-static struct succ_index_table *succ_index_table_create(int max_pos, int *data, int size);
+static size_t succ_index_table_bytes(int max_pos);
+static struct succ_index_table *succ_index_table_create(int max_pos, const int *data, int size);
 static unsigned int *succ_index_table_invert(int max_pos, struct succ_index_table *sd, int size);
 static int succ_index_lookup(const struct succ_index_table *sd, int x);
-#endif
 
 #define hidden_obj_p(obj) (!SPECIAL_CONST_P(obj) && !RBASIC(obj)->klass)
 
@@ -211,11 +210,7 @@ rb_iseq_free(const rb_iseq_t *iseq)
 #ifdef USE_ISEQ_NODE_ID
         SIZED_FREE_N(body->insns_info.node_ids, body->insns_info.node_ids_size);
 #endif
-#if VM_INSN_INFO_TABLE_IMPL == 2
-        ruby_xfree(body->insns_info.positions_or_succ_index_table.succ_index_table);
-#else
-        SIZED_FREE_N(body->insns_info.positions_or_succ_index_table.positions, body->insns_info.size);
-#endif
+        ruby_xfree_sized(body->insns_info.succ_index_table, succ_index_table_bytes(body->iseq_size));
         SIZED_FREE_N(body->is_entries, ISEQ_IS_SIZE(body));
         SIZED_FREE_N(body->call_data, body->ci_size);
         if (body->catch_table) {
@@ -859,35 +854,30 @@ prepare_iseq_build(rb_iseq_t *iseq,
     return Qtrue;
 }
 
-#if VM_CHECK_MODE > 0 && VM_INSN_INFO_TABLE_IMPL > 0
-static void validate_get_insn_info(const rb_iseq_t *iseq);
-#endif
-
-void
-rb_iseq_insns_info_encode_positions(const rb_iseq_t *iseq)
+struct succ_index_table *
+rb_iseq_insns_info_encode_positions(unsigned int iseq_size, const unsigned int *positions, unsigned int size)
 {
-#if VM_INSN_INFO_TABLE_IMPL == 2
-    /* create succ_index_table */
-    struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-    int size = body->insns_info.size;
-    int max_pos = body->iseq_size;
-    unsigned int *positions = body->insns_info.positions_or_succ_index_table.positions;
-    struct succ_index_table *sd = succ_index_table_create(max_pos, (int *)positions, size);
-    SIZED_FREE_N(positions, size);
-    body->insns_info.positions_or_succ_index_table.succ_index_table = sd;
+    struct succ_index_table *sd = succ_index_table_create((int)iseq_size, (const int *)positions, (int)size);
+#if VM_CHECK_MODE > 0
+    unsigned int rank = 0;
+    for (unsigned int pos = 0; pos < iseq_size; pos++) {
+        while (rank < size && positions[rank] <= pos) rank++;
+        if ((unsigned int)succ_index_lookup(sd, (int)pos) != rank) {
+            rb_bug("rb_iseq_insns_info_encode_positions: succ_index_lookup(%u) != %u", pos, rank);
+        }
+    }
 #endif
+    return sd;
 }
 
-#if VM_INSN_INFO_TABLE_IMPL == 2
 unsigned int *
 rb_iseq_insns_info_decode_positions(const struct rb_iseq_constant_body *body)
 {
     int size = body->insns_info.size;
     int max_pos = body->iseq_size;
-    struct succ_index_table *sd = body->insns_info.positions_or_succ_index_table.succ_index_table;
+    struct succ_index_table *sd = body->insns_info.succ_index_table;
     return succ_index_table_invert(max_pos, sd, size);
 }
-#endif
 
 void
 rb_iseq_init_trace(rb_iseq_t *iseq)
@@ -906,10 +896,6 @@ finish_iseq_build(rb_iseq_t *iseq)
     VALUE err = data->err_info;
     ISEQ_COMPILE_DATA_CLEAR(iseq);
     compile_data_free(data);
-
-#if VM_CHECK_MODE > 0 && VM_INSN_INFO_TABLE_IMPL > 0
-    validate_get_insn_info(iseq);
-#endif
 
     if (RTEST(err)) {
         VALUE path = pathobj_path(body->location.pathobj);
@@ -2416,60 +2402,6 @@ iseqw_to_a(VALUE self)
     return iseq_data_to_ary(iseq);
 }
 
-#if VM_INSN_INFO_TABLE_IMPL == 1 /* binary search */
-static const struct iseq_insn_info_entry *
-get_insn_info_binary_search(const rb_iseq_t *iseq, size_t pos)
-{
-    const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-    size_t size = body->insns_info.size;
-    const struct iseq_insn_info_entry *insns_info = body->insns_info.body;
-    const unsigned int *positions = body->insns_info.positions_or_succ_index_table.positions;
-    const int debug = 0;
-
-    if (debug) {
-        printf("size: %"PRIuSIZE"\n", size);
-        printf("insns_info[%"PRIuSIZE"]: position: %d, line: %d, pos: %"PRIuSIZE"\n",
-               (size_t)0, positions[0], insns_info[0].line_no, pos);
-    }
-
-    if (size == 0) {
-        return NULL;
-    }
-    else if (size == 1) {
-        return &insns_info[0];
-    }
-    else {
-        size_t l = 1, r = size - 1;
-        while (l <= r) {
-            size_t m = l + (r - l) / 2;
-            if (positions[m] == pos) {
-                return &insns_info[m];
-            }
-            if (positions[m] < pos) {
-                l = m + 1;
-            }
-            else {
-                r = m - 1;
-            }
-        }
-        if (l >= size) {
-            return &insns_info[size-1];
-        }
-        if (positions[l] > pos) {
-            return &insns_info[l-1];
-        }
-        return &insns_info[l];
-    }
-}
-
-static const struct iseq_insn_info_entry *
-get_insn_info(const rb_iseq_t *iseq, size_t pos)
-{
-    return get_insn_info_binary_search(iseq, pos);
-}
-#endif
-
-#if VM_INSN_INFO_TABLE_IMPL == 2 /* succinct bitvector */
 static const struct iseq_insn_info_entry *
 get_insn_info_succinct_bitvector(const rb_iseq_t *iseq, size_t pos)
 {
@@ -2492,8 +2424,8 @@ get_insn_info_succinct_bitvector(const rb_iseq_t *iseq, size_t pos)
     }
     else {
         int index;
-        VM_ASSERT(body->insns_info.positions_or_succ_index_table.succ_index_table != NULL);
-        index = succ_index_lookup(body->insns_info.positions_or_succ_index_table.succ_index_table, (int)pos);
+        VM_ASSERT(body->insns_info.succ_index_table != NULL);
+        index = succ_index_lookup(body->insns_info.succ_index_table, (int)pos);
         return &insns_info[index-1];
     }
 }
@@ -2503,75 +2435,6 @@ get_insn_info(const rb_iseq_t *iseq, size_t pos)
 {
     return get_insn_info_succinct_bitvector(iseq, pos);
 }
-#endif
-
-#if VM_CHECK_MODE > 0 || VM_INSN_INFO_TABLE_IMPL == 0
-static const struct iseq_insn_info_entry *
-get_insn_info_linear_search(const rb_iseq_t *iseq, const unsigned int *positions, size_t pos)
-{
-    const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-    size_t i = 0, size = body->insns_info.size;
-    const struct iseq_insn_info_entry *insns_info = body->insns_info.body;
-    const int debug = 0;
-
-    if (debug) {
-        printf("size: %"PRIuSIZE"\n", size);
-        printf("insns_info[%"PRIuSIZE"]: position: %d, line: %d, pos: %"PRIuSIZE"\n",
-               i, positions[i], insns_info[i].line_no, pos);
-    }
-
-    if (size == 0) {
-        return NULL;
-    }
-    else if (size == 1) {
-        return &insns_info[0];
-    }
-    else {
-        for (i=1; i<size; i++) {
-            if (debug) printf("insns_info[%"PRIuSIZE"]: position: %d, line: %d, pos: %"PRIuSIZE"\n",
-                              i, positions[i], insns_info[i].line_no, pos);
-
-            if (positions[i] == pos) {
-                return &insns_info[i];
-            }
-            if (positions[i] > pos) {
-                return &insns_info[i-1];
-            }
-        }
-    }
-    return &insns_info[i-1];
-}
-#endif
-
-#if VM_INSN_INFO_TABLE_IMPL == 0 /* linear search */
-static const struct iseq_insn_info_entry *
-get_insn_info(const rb_iseq_t *iseq, size_t pos)
-{
-    return get_insn_info_linear_search(iseq, ISEQ_BODY(iseq)->insns_info.positions_or_succ_index_table.positions, pos);
-}
-#endif
-
-#if VM_CHECK_MODE > 0 && VM_INSN_INFO_TABLE_IMPL > 0
-static void
-validate_get_insn_info(const rb_iseq_t *iseq)
-{
-    const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-    size_t i;
-#if VM_INSN_INFO_TABLE_IMPL == 2
-    unsigned int *positions = rb_iseq_insns_info_decode_positions(body);
-#else
-    const unsigned int *positions = body->insns_info.positions_or_succ_index_table.positions;
-#endif
-    for (i = 0; i < body->iseq_size; i++) {
-        if (get_insn_info_linear_search(iseq, positions, i) != get_insn_info(iseq, i)) {
-            rb_bug("validate_get_insn_info: get_insn_info_linear_search(iseq, %"PRIuSIZE") != get_insn_info(iseq, %"PRIuSIZE")", i, i);
-        }
-    }
-#if VM_INSN_INFO_TABLE_IMPL == 2
-    SIZED_FREE_N(positions, body->insns_info.size);
-#endif
-}
-#endif
 
 unsigned int
 rb_iseq_line_no(const rb_iseq_t *iseq, size_t pos)
@@ -4567,8 +4430,6 @@ iseqw_s_load_from_binary_extra_data(VALUE self, VALUE str)
     return rb_iseq_ibf_load_extra_data(str);
 }
 
-#if VM_INSN_INFO_TABLE_IMPL == 2
-
 /* An implementation of succinct bit-vector for insn_info table.
  *
  * A succinct bit-vector is a small and efficient data structure that provides
@@ -4616,15 +4477,32 @@ struct succ_index_table {
 #define small_block_rank_set(v, i, r) (v) |= (uint64_t)(r) << (9 * ((i) - 1))
 #define small_block_rank_get(v, i) ((i) == 0 ? 0 : (((int)((v) >> (((i) - 1) * 9))) & 0x1ff))
 
-static struct succ_index_table *
-succ_index_table_create(int max_pos, int *data, int size)
+static inline int
+succ_index_table_imm_size(int max_pos)
 {
-    const int imm_size = (max_pos < IMMEDIATE_TABLE_SIZE ? max_pos + 8 : IMMEDIATE_TABLE_SIZE) / 9;
-    const int succ_size = (max_pos < IMMEDIATE_TABLE_SIZE ? 0 : (max_pos - IMMEDIATE_TABLE_SIZE + 511)) / 512;
-    struct succ_index_table *sd =
-        rb_xcalloc_mul_add_mul(
-            imm_size, sizeof(uint64_t),
-            succ_size, sizeof(struct succ_dict_block));
+    return (max_pos < IMMEDIATE_TABLE_SIZE ? max_pos + 8 : IMMEDIATE_TABLE_SIZE) / 9;
+}
+
+static inline int
+succ_index_table_succ_size(int max_pos)
+{
+    return (max_pos < IMMEDIATE_TABLE_SIZE ? 0 : (max_pos - IMMEDIATE_TABLE_SIZE + 511)) / 512;
+}
+
+static size_t
+succ_index_table_bytes(int max_pos)
+{
+    return rbimpl_size_add_or_raise(
+        rbimpl_size_mul_or_raise(succ_index_table_imm_size(max_pos), sizeof(uint64_t)),
+        rbimpl_size_mul_or_raise(succ_index_table_succ_size(max_pos), sizeof(struct succ_dict_block)));
+}
+
+static struct succ_index_table *
+succ_index_table_create(int max_pos, const int *data, int size)
+{
+    const int imm_size = succ_index_table_imm_size(max_pos);
+    const int succ_size = succ_index_table_succ_size(max_pos);
+    struct succ_index_table *sd = ruby_xcalloc(1, succ_index_table_bytes(max_pos));
     int i, j, k, r;
 
     r = 0;
@@ -4657,8 +4535,8 @@ succ_index_table_create(int max_pos, int *data, int size)
 static unsigned int *
 succ_index_table_invert(int max_pos, struct succ_index_table *sd, int size)
 {
-    const int imm_size = (max_pos < IMMEDIATE_TABLE_SIZE ? max_pos + 8 : IMMEDIATE_TABLE_SIZE) / 9;
-    const int succ_size = (max_pos < IMMEDIATE_TABLE_SIZE ? 0 : (max_pos - IMMEDIATE_TABLE_SIZE + 511)) / 512;
+    const int imm_size = succ_index_table_imm_size(max_pos);
+    const int succ_size = succ_index_table_succ_size(max_pos);
     unsigned int *positions = ALLOC_N(unsigned int, size), *p;
     int i, j, k, r = -1;
     p = positions;
@@ -4700,7 +4578,6 @@ succ_index_lookup(const struct succ_index_table *sd, int x)
         return block->rank + small_block_popcount + popcnt;
     }
 }
-#endif
 
 
 /*

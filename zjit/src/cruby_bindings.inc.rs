@@ -1278,19 +1278,13 @@ pub struct rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword {
     pub default_values: *mut VALUE,
 }
 #[repr(C)]
-#[derive(Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct rb_iseq_constant_body_iseq_insn_info {
     pub body: *const iseq_insn_info_entry,
-    pub positions_or_succ_index_table: rb_iseq_constant_body_iseq_insn_info__bindgen_ty_1,
+    pub succ_index_table: *mut succ_index_table,
     pub size: ::std::os::raw::c_uint,
     pub node_ids_size: ::std::os::raw::c_uint,
     pub node_ids: *const u8,
-}
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union rb_iseq_constant_body_iseq_insn_info__bindgen_ty_1 {
-    pub positions: *mut ::std::os::raw::c_uint,
-    pub succ_index_table: *mut succ_index_table,
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
