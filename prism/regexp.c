@@ -3572,6 +3572,9 @@ typedef struct {
      * NULL if every string can be.
      */
     const pm_encoding_t *incompatible;
+
+    /** Whether the joined text contains an interpolation evaluated at runtime. */
+    bool interpolated;
 } pm_regexp_joined_t;
 
 static const pm_encoding_t *
@@ -3597,13 +3600,19 @@ pm_regexp_join(pm_regexp_joined_t *joined, const uint8_t *source, size_t size, c
 }
 
 /**
- * Join the given parts to the content. An interpolated string is joined part
- * by part. Every part must have a value known while parsing.
+ * Join the parts of a string whose value is known while parsing.
  */
 static void
-pm_regexp_join_string_parts(pm_regexp_joined_t *joined, const pm_node_list_t *parts) {
-    for (size_t index = 0; index < parts->size; index++) {
-        const pm_node_t *part = parts->nodes[index];
+pm_regexp_join_string_parts(pm_regexp_joined_t *joined, const pm_interpolated_string_node_t *node) {
+    for (size_t index = 0; index < node->parts.size; index++) {
+        const pm_node_t *part = node->parts.nodes[index];
+
+        if (PM_NODE_TYPE_P(part, PM_EMBEDDED_STATEMENTS_NODE)) {
+            /* Without /o, nested interpolation constructs a fresh regexp each time.
+             * Dedenting a heredoc can fold a literal interpolation into its text. */
+            if (!PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_DEDENTED)) joined->interpolated = true;
+            part = pm_statements_node_single_expression(((const pm_embedded_statements_node_t *) part)->statements);
+        }
 
         switch (PM_NODE_TYPE(part)) {
             case PM_STRING_NODE: {
@@ -3612,10 +3621,7 @@ pm_regexp_join_string_parts(pm_regexp_joined_t *joined, const pm_node_list_t *pa
                 break;
             }
             case PM_INTERPOLATED_STRING_NODE:
-                pm_regexp_join_string_parts(joined, &((const pm_interpolated_string_node_t *) part)->parts);
-                break;
-            case PM_EMBEDDED_STATEMENTS_NODE:
-                pm_regexp_join_string_parts(joined, &((const pm_embedded_statements_node_t *) part)->statements->body);
+                pm_regexp_join_string_parts(joined, (const pm_interpolated_string_node_t *) part);
                 break;
             default:
                 PRISM_ASSERT(false && "unexpected part of a string whose value is known");
@@ -3690,7 +3696,7 @@ pm_regexp_part_init(pm_regexp_part_t *part, pm_parser_t *parser, pm_node_flags_t
         }
         case PM_INTERPOLATED_STRING_NODE: {
             if (!PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_STATIC_VALUE)) return false;
-            pm_regexp_join_string_parts(&part->joined, &((const pm_interpolated_string_node_t *) node)->parts);
+            pm_regexp_join_string_parts(&part->joined, (const pm_interpolated_string_node_t *) node);
 
             source = (const uint8_t *) pm_buffer_value(&part->joined.buffer);
             size = pm_buffer_length(&part->joined.buffer);
@@ -3768,13 +3774,13 @@ pm_regexp_part_escapes_valid_p(const pm_regexp_t *regexp, const pm_encoding_t *e
  * Check the encoding option against each literal part before preprocessing
  * its escapes. Only the first error in the escapes is reported.
  *
- * If it is a static literal, join its parts and validate the result as one
- * regular expression.
+ * If its value is known, join its parts and validate the result as one
+ * regular expression, even if a fresh regexp is needed for each evaluation.
  */
 void
-pm_regexp_parse_interpolated(pm_parser_t *parser, const pm_interpolated_regular_expression_node_t *node) {
+pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expression_node_t *node) {
     pm_node_flags_t flags = PM_NODE_FLAGS(node);
-    bool is_static = PM_NODE_FLAG_P(node, PM_NODE_FLAG_STATIC_LITERAL);
+    bool static_value = PM_NODE_FLAG_P(node, PM_NODE_FLAG_STATIC_LITERAL);
     const pm_node_list_t *parts = &node->parts;
     /* A heredoc can split a regexp into several literal tokens. Those can
      * still introduce locals, unlike a regexp with actual interpolation. */
@@ -3792,6 +3798,7 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, const pm_interpolated_regular_
         match_receiver = match_receiver && PM_NODE_TYPE_P(parts->nodes[index], PM_STRING_NODE);
         pm_regexp_part_t part;
         if (!pm_regexp_part_init(&part, parser, flags, parts->nodes[index])) continue;
+        if (part.joined.interpolated) node->base.flags &= (pm_node_flags_t) ~PM_NODE_FLAG_STATIC_LITERAL;
 
         if (part.joined.incompatible != NULL) {
             if (valid) pm_regexp_error_incompatible(parser, part.regexp.location, part.joined.encoding, part.joined.incompatible);
@@ -3802,7 +3809,7 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, const pm_interpolated_regular_
                 valid = false;
             } else if (valid && !pm_regexp_part_escapes_valid_p(&part.regexp, encoding)) {
                 valid = false;
-            } else if (valid && is_static) {
+            } else if (valid && static_value) {
                 pm_regexp_join(&joined, part.regexp.source, part.regexp.size, part.regexp.encoding);
             }
         }
@@ -3810,7 +3817,7 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, const pm_interpolated_regular_
         pm_regexp_part_cleanup(&part);
     }
 
-    if (valid && is_static) {
+    if (valid && static_value) {
         if (joined.incompatible != NULL) {
             pm_regexp_error_incompatible(parser, node->base.location, joined.encoding, joined.incompatible);
         } else {

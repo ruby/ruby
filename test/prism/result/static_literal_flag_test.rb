@@ -4,15 +4,35 @@ require_relative "../test_helper"
 
 module Ruby::Prism
   class StaticLiteralFlagTest < TestCase
-    # A regular expression or symbol that interpolates only strings whose values
-    # are known while parsing is a static literal. Whether those strings are
-    # frozen does not matter, since only their values are interpolated.
     def test_interpolated_strings_with_known_values
       [
-        '/a#{"b" "c"}/', '/a#{"b#{"c"}"}/', ':"a#{"b" "c"}"', ':"a#{"b#{"c"}"}"'
+        '/a#{"b" "c"}/', ':"a#{"b" "c"}"', ':"a#{"b#{"c"}"}"'
       ].each do |source|
         assert_static_literal(true, source)
       end
+    end
+
+    def test_regexp_with_nested_interpolation
+      assert_static_literal(false, '/a#{"b#{"c"}"}/')
+      assert_static_literal(false, <<~'RUBY')
+        /#{<<OUTER}/
+        #{<<INNER}
+        INNER
+        OUTER
+      RUBY
+    end
+
+    def test_regexp_interpolating_a_dedented_heredoc
+      assert_static_literal(true, <<~'RUBY')
+        /#{<<~TEXT}/
+          #{"x"}
+        TEXT
+      RUBY
+      assert_static_literal(false, <<~'RUBY')
+        /#{<<~TEXT}/
+          #{"x#{"y"}"}
+        TEXT
+      RUBY
     end
 
     def test_interpolated_strings_with_unknown_values

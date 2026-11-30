@@ -58,11 +58,13 @@ pm_string_node_encoding(const pm_string_node_t *node, const pm_encoding_t *sourc
 /*
  * Marks an interpolated string whose value is known while parsing. That is
  * true when every part is a string literal or another string with this flag,
- * whether or not the string is frozen. A regular expression or symbol that
- * interpolates the string uses it to decide whether it is a static literal.
+ * whether or not the string is frozen.
  * This flag is only used while parsing, so it is not exposed with the others.
  */
 static const pm_node_flags_t PM_INTERPOLATED_STRING_NODE_FLAGS_STATIC_VALUE = ((PM_INTERPOLATED_STRING_NODE_FLAGS_LAST - 1) << 1);
+
+/* Dedenting a heredoc folds interpolated string literals into its text. */
+static const pm_node_flags_t PM_INTERPOLATED_STRING_NODE_FLAGS_DEDENTED = ((PM_INTERPOLATED_STRING_NODE_FLAGS_LAST - 1) << 2);
 
 /*
  * A growable list of nodes for bookkeeping that never becomes part of the tree,

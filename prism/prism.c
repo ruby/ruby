@@ -19598,6 +19598,7 @@ parse_heredoc(pm_parser_t *parser, uint16_t depth) {
                 nodes = &((pm_interpolated_x_string_node_t *) node)->parts;
             } else {
                 nodes = &((pm_interpolated_string_node_t *) node)->parts;
+                pm_node_flag_set(node, PM_INTERPOLATED_STRING_NODE_FLAGS_DEDENTED);
             }
 
             parse_heredoc_dedent(parser, nodes, common_whitespace);
