@@ -1086,6 +1086,20 @@ class TestGc < Test::Unit::TestCase
     assert_in_out_err([{"RUBY_DEBUG"=>"gc_stress"}], '', [], [], '[Bug #15784]', success: true, timeout: 120)
   end
 
+  def test_gc_stress_converts_objects_to_true
+    stress = nil
+    original_gc_stress = GC.stress
+
+    begin
+      GC.stress = Object.new
+      stress = GC.stress
+    ensure
+      GC.stress = original_gc_stress
+    end
+
+    assert_equal(true, stress)
+  end
+
   def test_gc_disabled_start
     EnvUtil.without_gc do
       c = GC.count
