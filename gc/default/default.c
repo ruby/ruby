@@ -218,17 +218,26 @@ rb_hrtime_sub(rb_hrtime_t a, rb_hrtime_t b)
 #ifndef GC_OLDMALLOC_LIMIT_MIN
 #define GC_OLDMALLOC_LIMIT_MIN (16 * 1024 * 1024 /* 16MB */)
 #endif
-#define GC_SHAREABLE_RETAINED_LIMIT_MIN (1 << 16)
-
-#ifndef GC_SHAREABLE_RETAINED_LIMIT_FACTOR
-#define GC_SHAREABLE_RETAINED_LIMIT_FACTOR 2.0
-#endif
-
 #ifndef GC_OLDMALLOC_LIMIT_GROWTH_FACTOR
 #define GC_OLDMALLOC_LIMIT_GROWTH_FACTOR 1.2
 #endif
 #ifndef GC_OLDMALLOC_LIMIT_MAX
 #define GC_OLDMALLOC_LIMIT_MAX (128 * 1024 * 1024 /* 128MB */)
+#endif
+
+/* The floor keeps a global GC from running as soon as a few shareable objects appear;
+ * the factor follows the rule used for the old-generation limit. */
+#ifndef GC_SHAREABLE_OBJECTS_LIMIT_MIN
+#define GC_SHAREABLE_OBJECTS_LIMIT_MIN (1 << 16)
+#endif
+#ifndef GC_SHAREABLE_OBJECTS_LIMIT_FACTOR
+#define GC_SHAREABLE_OBJECTS_LIMIT_FACTOR 2.0
+#endif
+#ifndef GC_SHAREABLE_RETAINED_LIMIT_MIN
+#define GC_SHAREABLE_RETAINED_LIMIT_MIN (1 << 16)
+#endif
+#ifndef GC_SHAREABLE_RETAINED_LIMIT_FACTOR
+#define GC_SHAREABLE_RETAINED_LIMIT_FACTOR 2.0
 #endif
 
 #ifndef GC_MALLOC_INCREASE_LOCAL_THRESHOLD
@@ -299,8 +308,10 @@ typedef struct {
     size_t oldmalloc_limit_max;
     double oldmalloc_limit_growth_factor;
 
-    double shareable_retained_limit_factor;
+    size_t shareable_objects_limit_min;
+    double shareable_objects_limit_factor;
     size_t shareable_retained_limit_min;
+    double shareable_retained_limit_factor;
 } ruby_gc_params_t;
 
 static ruby_gc_params_t gc_params = {
@@ -324,8 +335,10 @@ static ruby_gc_params_t gc_params = {
     GC_OLDMALLOC_LIMIT_MAX,
     GC_OLDMALLOC_LIMIT_GROWTH_FACTOR,
 
-    GC_SHAREABLE_RETAINED_LIMIT_FACTOR,
+    GC_SHAREABLE_OBJECTS_LIMIT_MIN,
+    GC_SHAREABLE_OBJECTS_LIMIT_FACTOR,
     GC_SHAREABLE_RETAINED_LIMIT_MIN,
+    GC_SHAREABLE_RETAINED_LIMIT_FACTOR,
 };
 
 /* GC_DEBUG:
@@ -720,11 +733,12 @@ typedef struct rb_objspace {
      * limit requests a global GC. */
     size_t shareable_objects;
     size_t shareable_objects_limit;
-    /* Slots kept alive only by shareable objects and shrefs. The slots may be garbage or they
-     * may not be, depending on the shareables. Only a global GC can reclaim these slots. */
-    size_t shareable_retained_slots;
-    /* What the figure above may reach before a global GC is due. Derived at the end of
-     * each global GC from the live heap that objspace was left with. */
+    /* Slots that only shrefs keep alive, measured by each local major and zeroed by a
+     * global GC.  The shareable objects created since the last global GC plus these are
+     * checked against shareable_retained_limit, which that global GC derives from this
+     * objspace's live slots. */
+    size_t shref_retained_slots;
+    size_t shareable_objects_at_global;
     size_t shareable_retained_limit;
     /* Whether the last mark ran the pinned walk; the sweep asserts on it. */
     unsigned char last_cycle_pinned;
@@ -969,10 +983,6 @@ tdata_deferred_free_count_load(void)
     return rbimpl_atomic_size_load(&global_objspace->tdata_deferred_free_count, RBIMPL_ATOMIC_RELAXED);
 }
 
-/* The floor keeps a global GC from running as soon as a few shareable objects appear;
- * the factor follows the rule used for the old-generation limit. */
-#define SHAREABLE_OBJECTS_LIMIT_MIN (1 << 16)
-#define SHAREABLE_OBJECTS_LIMIT_FACTOR 2.0
 /* Start a global GC once terminated, uninherited Ractors hold this many heap pages.  A
  * small Ractor's objspace is about 13 pages, so discarding many of them still stays
  * below it, while a single fat zombie crosses it. */
@@ -6731,7 +6741,7 @@ gc_mark_set_parent_invalid(rb_objspace_t *objspace)
     asan_poison_memory_region(&objspace->rgengc.parent_object_old_p, sizeof(objspace->rgengc.parent_object_old_p));
 }
 
-static void pinned_roots_mark(rb_objspace_t *objspace, rb_heap_t *heap);
+static size_t pinned_roots_mark(rb_objspace_t *objspace, rb_heap_t *heap);
 
 static void
 mark_roots(rb_objspace_t *objspace, const char **categoryp)
@@ -7873,18 +7883,17 @@ gc_marks_finish(rb_objspace_t *objspace)
     objspace->last_cycle_pinned = 0;
     if (!rb_gc_single_objspace_p() && !objspace->flags.during_global_gc) {
         const size_t marked_before = objspace->marked_slots;
+        size_t shareable_pins = 0;
         objspace->last_cycle_pinned = 1;
         gc_mark_set_parent_raw(objspace, Qundef, false);
         for (int i = 0; i < HEAP_COUNT; i++) {
-            pinned_roots_mark(objspace, &heaps[i]);
+            shareable_pins += pinned_roots_mark(objspace, &heaps[i]);
         }
         /* And everything they keep alive. */
         gc_mark_stacked_objects_all(objspace);
 
-        /* Whatever this pass added to the mark set was unreachable from ordinary roots.
-         * They are alive only because a shareable object or a shref roots it. */
         if (is_full_marking(objspace)) {
-            objspace->shareable_retained_slots = objspace->marked_slots - marked_before;
+            objspace->shref_retained_slots = objspace->marked_slots - marked_before - shareable_pins;
         }
     }
 
@@ -8227,10 +8236,11 @@ gc_marks_continue(rb_objspace_t *objspace, rb_heap_t *heap)
  *   write barrier maintains them.
  * Skipped while the VM has a single Ractor: a local GC is then a whole-world GC and
  * shareable objects may die normally. */
-static void
+static size_t
 pinned_roots_mark(rb_objspace_t *objspace, rb_heap_t *heap)
 {
     struct heap_page *page = NULL;
+    size_t shareable_pins = 0;
 
     /* Runs before mark_roots, so rgengc_check_relation sees a valid (absent) parent rather
      * than the poison left by the previous GC. */
@@ -8255,10 +8265,11 @@ pinned_roots_mark(rb_objspace_t *objspace, rb_heap_t *heap)
 
         for (int j = 0; j < bitmap_plane_count; j++) {
             bits_t sr_bits = page->shref_bits[j];
+            bits_t sh_bits = page->shareable_bits[j];
             /* Only the pins ordinary marking left unmarked need work here: an already
              * marked object (reached by traversal, or pre-marked because it is old) is a
              * no-op in gc_mark_set, so skip visiting it. */
-            bits_t bitset = (page->shareable_bits[j] | sr_bits) & ~page->mark_bits[j];
+            bits_t bitset = (sh_bits | sr_bits) & ~page->mark_bits[j];
             uintptr_t pp = p;
             while (bitset) {
                 if (bitset & 1) {
@@ -8273,14 +8284,20 @@ pinned_roots_mark(rb_objspace_t *objspace, rb_heap_t *heap)
                           default:
                             gc_report(2, objspace, "pinned_roots_mark: mark %s\n", rb_obj_info(obj));
                             if (sr_bits & 1) {
+                                GC_ASSERT(!(sh_bits & 1));
                                 gc_mark(objspace, obj);          /* shref: root + traverse */
                             }
-                            else if (gc_mark_set(objspace, obj)) {
+                            else {
+                                GC_ASSERT(sh_bits & 1);
+                                GC_ASSERT(!(sr_bits & 1));
+                                gc_mark_set(objspace, obj);
                                 gc_aging(objspace, obj);         /* shareable: mark, no traverse */
                                 /* Pin as well when compaction runs alongside: if a shareable
                                  * object moved, the C-struct slots of other Ractors (a
                                  * port in sync, say) are not updated and go stale. */
                                 gc_pin(objspace, obj);
+                                /* Already counted by shareable_objects. */
+                                shareable_pins++;
                             }
                             break;
                         }
@@ -8289,10 +8306,12 @@ pinned_roots_mark(rb_objspace_t *objspace, rb_heap_t *heap)
                 pp += slot_size;
                 bitset >>= 1;
                 sr_bits >>= 1;
+                sh_bits >>= 1;
             }
             p += BITS_BITLENGTH * slot_size;
         }
     }
+    return shareable_pins;
 }
 
 static void
@@ -9030,7 +9049,11 @@ gc_need_global_p(rb_objspace_t *objspace)
     /* A Ractor's death must not stop the world, so the retire GC stays local. */
     if (objspace->flags.during_postmortem) return false;
     if (objspace->shareable_objects > objspace->shareable_objects_limit) return true;
-    if (objspace->shareable_retained_slots > objspace->shareable_retained_limit) return true;
+    if (gc_params.shareable_retained_limit_min != 0 &&
+        objspace->shareable_objects - objspace->shareable_objects_at_global + objspace->shref_retained_slots >
+            objspace->shareable_retained_limit) {
+        return true;
+    }
     /* A zombie's garbage only a global cycle reclaims, but what survived the last one
      * is live data, so retrigger only once TRIGGER more pages accumulate on top of it.
      * Otherwise one live-heavy unjoined zombie turns every GC stop-the-world forever. */
@@ -10142,18 +10165,16 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
             }
         }
         objspace->shareable_objects = survivors;
-        size_t new_limit = (size_t)(survivors * SHAREABLE_OBJECTS_LIMIT_FACTOR);
-        if (new_limit < SHAREABLE_OBJECTS_LIMIT_MIN) new_limit = SHAREABLE_OBJECTS_LIMIT_MIN;
+        size_t new_limit = (size_t)(survivors * gc_params.shareable_objects_limit_factor);
+        if (new_limit < gc_params.shareable_objects_limit_min) new_limit = gc_params.shareable_objects_limit_min;
         objspace->shareable_objects_limit = new_limit;
 
-        objspace->shareable_retained_slots = 0; /* The next major local mark measures it again */
-        /* marked_slots was zeroed per objspace before the unified mark, so it now holds
-         * this objspace's actual live count. */
-        size_t retained_limit =
-            (size_t)(objspace->marked_slots * gc_params.shareable_retained_limit_factor);
-        if (retained_limit < gc_params.shareable_retained_limit_min) {
-            retained_limit = gc_params.shareable_retained_limit_min;
-        }
+        /* marked_slots is the live count from the unified mark.  It includes every shref graph
+         * still alive, so with a factor above 1 that graph cannot retrigger on its own. */
+        objspace->shareable_objects_at_global = survivors;
+        objspace->shref_retained_slots = 0;
+        size_t retained_limit = (size_t)(objspace->marked_slots * gc_params.shareable_retained_limit_factor);
+        if (retained_limit < gc_params.shareable_retained_limit_min) retained_limit = gc_params.shareable_retained_limit_min;
         objspace->shareable_retained_limit = retained_limit;
     }
 
@@ -11679,6 +11700,19 @@ rb_gc_impl_stress_set(void *objspace_ptr, VALUE flag)
     global_objspace->gc_stress_mode = flag;
 }
 
+static bool
+envparam_nonpositive_p(const char *name)
+{
+    const char *ptr = getenv(name);
+    if (ptr == NULL || !*ptr) return false;
+
+    char *end;
+    long long val = strtoll(ptr, &end, 0);
+    if (end == ptr) return false;
+    while (*end && isspace((unsigned char)*end)) end++;
+    return !*end && val <= 0;
+}
+
 static int
 get_envparam_size(const char *name, size_t *default_value, size_t lower_bound)
 {
@@ -11817,8 +11851,10 @@ get_envparam_double(const char *name, double *default_value, double lower_bound,
  * * RUBY_GC_OLDMALLOC_LIMIT (new from 2.1)
  * * RUBY_GC_OLDMALLOC_LIMIT_MAX (new from 2.1)
  * * RUBY_GC_OLDMALLOC_LIMIT_GROWTH_FACTOR (new from 2.1)
+ * * RUBY_GC_SHAREABLE_OBJECTS_LIMIT_MIN
+ * * RUBY_GC_SHAREABLE_OBJECTS_LIMIT_FACTOR
+ * * RUBY_GC_SHAREABLE_RETAINED_LIMIT_MIN
  * * RUBY_GC_SHAREABLE_RETAINED_LIMIT_FACTOR
- * * RUBY_GC_SHAREABLE_RETAINED_SLOTS_MIN
  */
 
 void
@@ -11860,10 +11896,24 @@ rb_gc_impl_set_params(void *objspace_ptr)
     get_envparam_double("RUBY_GC_OLDMALLOC_LIMIT_GROWTH_FACTOR", &gc_params.oldmalloc_limit_growth_factor, 1.0, 0.0, FALSE);
 #endif
 
-    get_envparam_double("RUBY_GC_SHAREABLE_RETAINED_LIMIT_FACTOR",
-                        &gc_params.shareable_retained_limit_factor, 0.0, 0.0, FALSE);
-    get_envparam_size("RUBY_GC_SHAREABLE_RETAINED_SLOTS_MIN",
-                      &gc_params.shareable_retained_limit_min, 0);
+    /* objspace_init already set this objspace's limit from the default. */
+    if (get_envparam_size("RUBY_GC_SHAREABLE_OBJECTS_LIMIT_MIN", &gc_params.shareable_objects_limit_min, 0)) {
+        objspace->shareable_objects_limit = gc_params.shareable_objects_limit_min;
+    }
+    get_envparam_double("RUBY_GC_SHAREABLE_OBJECTS_LIMIT_FACTOR", &gc_params.shareable_objects_limit_factor, 1.0, 0.0, FALSE);
+
+    /* Zero or negative turns the shareable + shref-retained check off. */
+    if (envparam_nonpositive_p("RUBY_GC_SHAREABLE_RETAINED_LIMIT_MIN")) {
+        if (RTEST(ruby_verbose)) {
+            fprintf(stderr, "RUBY_GC_SHAREABLE_RETAINED_LIMIT_MIN=%s disables the shareable retained limit\n",
+                    getenv("RUBY_GC_SHAREABLE_RETAINED_LIMIT_MIN"));
+        }
+        gc_params.shareable_retained_limit_min = 0;
+    }
+    else if (get_envparam_size("RUBY_GC_SHAREABLE_RETAINED_LIMIT_MIN", &gc_params.shareable_retained_limit_min, 0)) {
+        objspace->shareable_retained_limit = gc_params.shareable_retained_limit_min;
+    }
+    get_envparam_double("RUBY_GC_SHAREABLE_RETAINED_LIMIT_FACTOR", &gc_params.shareable_retained_limit_factor, 1.0, 0.0, FALSE);
 }
 
 static inline size_t
@@ -13657,7 +13707,7 @@ rb_gc_impl_objspace_init(void *objspace_ptr)
     gc_config_full_mark_set(TRUE);
 
     malloc_limit = gc_params.malloc_limit_min;
-    objspace->shareable_objects_limit = SHAREABLE_OBJECTS_LIMIT_MIN;
+    objspace->shareable_objects_limit = gc_params.shareable_objects_limit_min;
     objspace->shareable_retained_limit = gc_params.shareable_retained_limit_min;
 #ifdef MALLOC_COUNTERS_NEED_LOCK
     rb_native_mutex_initialize(&objspace->malloc_counters.lock);
