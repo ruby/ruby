@@ -4,12 +4,7 @@ require "-test-/eval"
 
 class IseqLoadTest < Test::Unit::TestCase
   def test_rb_iseq_load_from_binary
-    binary = begin
-      RubyVM::InstructionSequence.compile('1 + 1').to_binary
-    rescue RuntimeError => e
-      omit e.message if /compile with coverage/ =~ e.message
-      raise
-    end
+    binary = iseq_to_binary(RubyVM::InstructionSequence.compile('1 + 1'))
     assert_equal 2, rb_iseq_load_from_binary(binary, nil, nil).eval
   end
 
@@ -28,8 +23,15 @@ class IseqLoadTest < Test::Unit::TestCase
   end
 
   def load_iseq_eval(source, file, path)
-    binary = RubyVM::InstructionSequence.compile(source).to_binary
+    binary = iseq_to_binary(RubyVM::InstructionSequence.compile(source))
     iseq = rb_iseq_load_from_binary(binary, file, path)
     iseq.eval
+  end
+
+  def iseq_to_binary(iseq)
+    iseq.to_binary
+  rescue RuntimeError => e
+    omit e.message if /compile with coverage/ =~ e.message
+    raise
   end
 end
