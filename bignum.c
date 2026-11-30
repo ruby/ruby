@@ -6119,6 +6119,11 @@ bigdivrem(VALUE x, VALUE y, volatile VALUE *divp, volatile VALUE *modp)
 
     bary_divmod_branch(qds, qn, rds, rn, xds, xn, yds, yn);
 
+    /* xds and yds point into x and y, which may be new bignums referred to
+     * only from here, and allocating q and r may trigger GC. */
+    RB_GC_GUARD(x);
+    RB_GC_GUARD(y);
+
     if (divp) {
         bigtrunc(q);
         *divp = q;
