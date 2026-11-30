@@ -271,9 +271,11 @@ BSD__sfvwrite(register FILE *fp, register struct __suio *uio)
 			if (fp->_flags & __SSTR) {
 				if (len < w)
 					w = len;
-				COPY(w);	/* copy MIN(fp->_w,len), */
+				if (w) {
+					COPY(w);	/* copy MIN(fp->_w,len), */
+					fp->_p += w;
+				}
 				fp->_w -= w;
-				fp->_p += w;
 				w = len;	/* but pretend copied all */
 			} else {
 				/* fjc 7-31-97 Will never happen.  We are working with
