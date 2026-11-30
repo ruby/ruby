@@ -886,36 +886,34 @@ pack_pack(rb_execution_context_t *ec, VALUE ary, VALUE fmt, VALUE buffer)
 
           case 'w':		/* BER compressed integer  */
             while (len-- > 0) {
-                VALUE buf;
                 size_t numbytes;
                 int sign;
                 char *cp;
 
                 from = NEXTFROM;
                 from = rb_to_int(from);
+                if (rb_int_negative_p(from))
+                    rb_raise(rb_eArgError, "can't compress negative numbers");
                 numbytes = rb_absint_numwords(from, 7, NULL);
                 if (numbytes == 0)
                     numbytes = 1;
-                buf = rb_str_new(NULL, numbytes);
+                rb_str_modify_expand(res, numbytes);
 
-                sign = rb_integer_pack(from, RSTRING_PTR(buf), RSTRING_LEN(buf), 1, 1, INTEGER_PACK_BIG_ENDIAN);
+                cp = RSTRING_END(res);
+                sign = rb_integer_pack(from, cp, numbytes, 1, 1, INTEGER_PACK_BIG_ENDIAN);
+                rb_str_set_len(res, RSTRING_LEN(res) + numbytes);
 
-                if (sign < 0)
-                    rb_raise(rb_eArgError, "can't compress negative numbers");
-                if (sign == 2)
+                /* paranoiac checks */
+                if (UNLIKELY(sign < 0))
+                    rb_bug("rb_integer_pack returned negative for non-negative integer");
+                if (UNLIKELY(sign == 2))
                     rb_bug("buffer size problem?");
 
-                cp = RSTRING_PTR(buf);
                 while (1 < numbytes) {
                     *cp |= 0x80;
                     cp++;
                     numbytes--;
                 }
-
-                rb_str_buf_cat(res, RSTRING_PTR(buf), RSTRING_LEN(buf));
-                /* rb_str_buf_cat may trigger GC while resizing res before
-                 * copying from buf. */
-                RB_GC_GUARD(buf);
             }
             break;
 
