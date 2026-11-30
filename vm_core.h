@@ -414,6 +414,20 @@ struct rb_iseq_variable {
     const struct rb_iseq_struct *mandatory_only_iseq;
 };
 
+struct iseq_insn_info_entry {
+    int line_no;
+    rb_event_flag_t events;
+};
+
+struct iseq_insn_info {
+    unsigned int size;
+    unsigned int node_ids_size;
+    struct iseq_insn_info_entry entries[FLEX_ARY_LEN];
+// Followed by:
+//  uint8_t node_ids[node_ids_size];
+//  struct succ_index_table index;
+};
+
 struct rb_iseq_constant_body {
     enum rb_iseq_type type;
 
@@ -498,13 +512,7 @@ struct rb_iseq_constant_body {
     rb_iseq_location_t location;
 
     /* insn info, must be freed */
-    struct iseq_insn_info {
-        const struct iseq_insn_info_entry *body;
-        struct succ_index_table *succ_index_table;
-        unsigned int size;
-        unsigned int node_ids_size;
-        const uint8_t *node_ids;
-    } insns_info;
+    const struct iseq_insn_info *insns_info;
 
     const ID *local_table;		/* must free */
 

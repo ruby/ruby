@@ -301,7 +301,6 @@ unsigned int rb_iseq_line_no(const rb_iseq_t *iseq, size_t pos);
 int rb_iseq_node_id(const rb_iseq_t *iseq, size_t pos);
 void rb_iseq_trace_set(const rb_iseq_t *iseq, rb_event_flag_t turnon_events);
 void rb_iseq_trace_set_all(rb_event_flag_t turnon_events);
-struct succ_index_table *rb_iseq_insns_info_encode_positions(unsigned int iseq_size, const unsigned int *positions, unsigned int size);
 
 struct rb_iseq_constant_body *rb_iseq_constant_body_alloc(void);
 VALUE rb_iseqw_new(const rb_iseq_t *iseq);
@@ -335,10 +334,15 @@ struct rb_compile_option_struct {
     int debug_level;
 };
 
-struct iseq_insn_info_entry {
-    int line_no;
-    rb_event_flag_t events;
-};
+const struct iseq_insn_info *rb_iseq_insn_info_new(unsigned int iseq_size, const struct iseq_insn_info_entry *entries,
+                                                   const unsigned int *positions, unsigned int size,
+                                                   const uint8_t *node_ids, unsigned int node_ids_size);
+
+static inline const uint8_t *
+rb_iseq_insn_info_node_ids(const struct iseq_insn_info *info)
+{
+    return (const uint8_t *)(info->entries + info->size);
+}
 
 /*
  * iseq type:

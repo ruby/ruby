@@ -509,6 +509,7 @@ fn main() {
         .blocklist_item("iseq_inline_storage_entry_.*")
         .opaque_type("iseq_inline_storage_entry")
         .opaque_type("iseq_compile_data")
+        .blocklist_type("iseq_insn_info.*")
 
         // Finish the builder and generate the bindings.
         .generate()
