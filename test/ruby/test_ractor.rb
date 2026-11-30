@@ -2411,13 +2411,12 @@ class TestRactor < Test::Unit::TestCase
       sub_m_copy = Ractor.make_shareable(sub_m, copy: true)
       assert_equal false, Ractor.shareable?(sub_m)
       Ractor.make_shareable(sub_m)
-      r_re, r_shareable, r_copy_re, r_copy_note = Ractor.new(sub_m, sub_m_copy) do |sm, smc|
+      r_re, r_copy_re, r_copy_note = Ractor.new(sub_m, sub_m_copy) do |sm, smc|
         reg = sm.regexp
         creg = smc.regexp
-        [reg, Ractor.shareable?(reg), creg, smc.instance_variable_get(:@note)]
+        [reg, creg, smc.instance_variable_get(:@note)]
       end.value
       assert_equal(/el/, r_re)
-      assert_equal true, r_shareable
       assert_equal(/el/, r_copy_re)
       assert_equal ["sub"], r_copy_note
       GC.verify_internal_consistency

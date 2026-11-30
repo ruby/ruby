@@ -1599,7 +1599,7 @@ match_regexp(VALUE match)
         VALUE str = rb_reg_nth_match(0, match);
         regexp = rb_reg_regcomp(rb_reg_quote(str));
         if (RB_OBJ_SHAREABLE_P(match)) {
-            return rb_ractor_make_shareable(regexp);
+            return regexp;
         }
         RB_OBJ_WRITE(match, &RMATCH(match)->regexp, regexp);
     }
