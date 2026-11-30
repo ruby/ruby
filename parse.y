@@ -1337,6 +1337,7 @@ struct RNode_DEF_TEMP {
         int max_numparam;
         NODE *numparam_save;
         struct lex_context ctxt;
+        rb_node_exits_t *exits;
     } save;
 };
 
@@ -1705,6 +1706,7 @@ restore_defun(struct parser_params *p, rb_node_def_temp_t *temp)
     p->max_numparam = temp->save.max_numparam;
     numparam_pop(p, temp->save.numparam_save);
     clear_block_exit(p, true);
+    restore_block_exit(p, temp->save.exits);
 }
 
 static void
@@ -12521,6 +12523,8 @@ def_head_save(struct parser_params *p, rb_node_def_temp_t *n)
 {
     n->save.numparam_save = numparam_push(p);
     n->save.max_numparam = p->max_numparam;
+    /* a method body is not inside an enclosing loop or block */
+    n->save.exits = init_block_exit(p);
     return n;
 }
 
