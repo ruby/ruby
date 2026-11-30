@@ -207,9 +207,7 @@ rb_iseq_free(const rb_iseq_t *iseq)
 #endif
         SIZED_FREE_N(body->iseq_encoded, body->iseq_size);
         SIZED_FREE_N(body->insns_info.body, body->insns_info.size);
-#ifdef USE_ISEQ_NODE_ID
         SIZED_FREE_N(body->insns_info.node_ids, body->insns_info.node_ids_size);
-#endif
         ruby_xfree_sized(body->insns_info.succ_index_table, succ_index_table_bytes(body->iseq_size));
         SIZED_FREE_N(body->is_entries, ISEQ_IS_SIZE(body));
         SIZED_FREE_N(body->call_data, body->ci_size);
@@ -607,9 +605,7 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
         if (body->variable) size += sizeof(struct rb_iseq_variable);
         size += body->iseq_size * sizeof(VALUE);
         size += body->insns_info.size * (sizeof(struct iseq_insn_info_entry) + sizeof(unsigned int));
-#ifdef USE_ISEQ_NODE_ID
         size += body->insns_info.node_ids_size;
-#endif
         size += body->local_table_size * sizeof(ID); // body->local_table
         if (!ISEQ_LVAR_STATES_EMBED_P(body->local_table_size) && body->lvar_states.list) {
             size += ISEQ_LVAR_STATES_BUFLEN(body->local_table_size) * sizeof(uint8_t);
@@ -2449,7 +2445,6 @@ rb_iseq_line_no(const rb_iseq_t *iseq, size_t pos)
     }
 }
 
-#ifdef USE_ISEQ_NODE_ID
 static int
 node_id_stream_read(const uint8_t **ptr, const uint8_t *end)
 {
@@ -2490,7 +2485,6 @@ rb_iseq_node_id(const rb_iseq_t *iseq, size_t pos)
 
     rb_bug("node_id out of sync with iseq");
 }
-#endif
 
 rb_event_flag_t
 rb_iseq_event_flags(const rb_iseq_t *iseq, size_t pos)
@@ -3676,12 +3670,10 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
     /* make body with labels and insert line number */
     body = rb_ary_new();
     prev_insn_info = NULL;
-#ifdef USE_ISEQ_NODE_ID
     VALUE node_ids = rb_ary_new();
     const uint8_t *nid_ptr = iseq_body->insns_info.node_ids;
     const uint8_t *nid_end = nid_ptr ? nid_ptr + iseq_body->insns_info.node_ids_size : NULL;
     int node_id = 0;
-#endif
 
     for (l=0, pos=0; l<RARRAY_LEN(nbody); l++) {
         const struct iseq_insn_info_entry *info;
@@ -3693,13 +3685,11 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
         }
 
         info = get_insn_info(iseq, pos);
-#ifdef USE_ISEQ_NODE_ID
         VM_ASSERT(nid_ptr && nid_ptr < nid_end);
         if (nid_ptr && nid_ptr < nid_end) {
             node_id += node_id_stream_read(&nid_ptr, nid_end);
         }
         rb_ary_push(node_ids, INT2FIX(node_id));
-#endif
 
         if (prev_insn_info != info) {
             int line = info->line_no;
@@ -3739,9 +3729,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
                 INT2FIX(iseq_body->location.code_location.beg_pos.column),
                 INT2FIX(iseq_body->location.code_location.end_pos.lineno),
                 INT2FIX(iseq_body->location.code_location.end_pos.column)));
-#ifdef USE_ISEQ_NODE_ID
     rb_hash_aset(misc, ID2SYM(rb_intern("node_ids")), node_ids);
-#endif
     rb_hash_aset(misc, ID2SYM(rb_intern("parser")), iseq_body->prism ? ID2SYM(rb_intern("prism")) : ID2SYM(rb_intern("parse.y")));
 
     /*
