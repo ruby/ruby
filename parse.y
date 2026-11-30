@@ -4574,11 +4574,20 @@ primary		: inline_primary
                 /*% ripper: case!($:expr, $:body) %*/
                 }
             | k_for[k_for] for_var[for_var] keyword_in[keyword_in]
-              {COND_PUSH(1);} expr_value[expr_value] do[do] {COND_POP();}
+                {
+                    COND_PUSH(1);
+                    /* the collection is evaluated outside the loop */
+                    restore_block_exit(p, $k_for);
+                }
+              expr_value[expr_value] do[do]
+                {
+                    COND_POP();
+                    $$ = allow_block_exit(p);
+                }[exits]<node_exits>
               compstmt(stmts)[compstmt]
               k_end[k_end]
                 {
-                    restore_block_exit(p, $k_for);
+                    restore_block_exit(p, $exits);
                     /*
                      *  for a, b, c in e
                      *  #=>
