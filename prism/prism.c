@@ -8935,23 +8935,12 @@ escape_write_unicode(pm_parser_t *parser, pm_buffer_t *buffer, const uint8_t fla
 static PRISM_INLINE void
 escape_write_byte_encoded(pm_parser_t *parser, pm_buffer_t *buffer, const uint8_t flags, uint8_t byte) {
     if (byte >= 0x80) {
-        if (parser->explicit_encoding != NULL && parser->explicit_encoding == PM_ENCODING_UTF_8_ENTRY && parser->encoding != PM_ENCODING_UTF_8_ENTRY) {
-            if (flags & PM_ESCAPE_FLAG_REGEXP) {
-                // In regexp context, suppress this error — the regexp encoding
-                // validation will produce a more specific error message.
-            } else {
-                pm_diagnostic_list_append_slice(
-                    &parser->metadata_arena,
-                    &parser->error_list,
-                    PM_TOKEN_START(parser, &parser->current),
-                    PM_TOKEN_LENGTH(&parser->current),
-                    PM_ERR_MIXED_ENCODING,
-                    pm_encoding_string(parser->encoding)
-                );
-            }
+        if (flags & PM_ESCAPE_FLAG_REGEXP) {
+            /* Regexp validation reports encoding conflicts. */
+            parser->explicit_encoding = parser->encoding;
+        } else {
+            pm_parser_explicit_encoding_set(parser, PM_TOKEN_START(parser, &parser->current), PM_TOKEN_LENGTH(&parser->current));
         }
-
-        parser->explicit_encoding = parser->encoding;
     }
 
     if (!(flags & PM_ESCAPE_FLAG_REGEXP)) pm_buffer_append_byte(buffer, byte);
@@ -9059,7 +9048,10 @@ escape_write_escape_encoded(pm_parser_t *parser, pm_buffer_t *buffer, uint8_t fl
         if (*parser->current.end == '\n') escape_consume_newline(parser, 1);
         escape_write_byte(parser, buffer, flags, escape_byte(*parser->current.end++, flags));
     } else if (width > 1) {
-        // Valid multibyte character. Just ignore the escape.
+        /* The escaped character keeps its source encoding. */
+        if (parser->encoding_changed) {
+            pm_parser_explicit_encoding_set(parser, U32(parser->current.end - parser->start), U32(width));
+        }
         pm_buffer_append_bytes(buffer, parser->current.end, width);
         parser->current.end += width;
     } else {

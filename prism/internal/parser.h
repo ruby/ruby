@@ -1081,6 +1081,10 @@ void pm_parser_init(pm_arena_t *arena, pm_parser_t *parser, const uint8_t *sourc
  */
 void pm_parser_cleanup(pm_parser_t *parser);
 
+/* A non-ASCII source character or byte escape fixes the literal to the source
+ * encoding. A preceding Unicode escape may already have fixed it to UTF-8. */
+void pm_parser_explicit_encoding_set(pm_parser_t *parser, uint32_t start, uint32_t length);
+
 /*
  * Returns true if the bytes between start and end spell a keyword, using the
  * same lookup that the lexer does.

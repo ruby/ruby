@@ -557,6 +557,19 @@ module Ruby::Prism
       end
     end
 
+    def test_mixed_encoding_with_an_escaped_multibyte_character
+      character = "\xA1\xA1".b
+      escaped = "\\" + character
+      unicode = '\u{df}'
+
+      { unicode + escaped => character, escaped + unicode => "df" }.each do |content, location|
+        errors = Ruby::Prism.parse(%("#{content}"), encoding: "EUC-JP").errors
+        assert_equal [:mixed_encoding], errors.map(&:type)
+        assert_equal "UTF-8 mixed within EUC-JP source", errors.first.message
+        assert_equal location, errors.first.location.slice.b
+      end
+    end
+
     def test_mixed_encoding_location_for_invalid_multibyte_character
       return if ENV["PRISM_BUILD_MINIMAL"]
 
