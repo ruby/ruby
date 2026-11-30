@@ -3334,6 +3334,6 @@ RUBY_SYMBOL_EXPORT_END
 
 #ifdef RUBY_UBSAN_ENABLED
 RUBY_SYMBOL_EXPORT_BEGIN
-const char ruby_ubsan_default_options[] = "print_stacktrace=1";
+const char ruby_ubsan_default_options[] = "print_stacktrace=1:handle_segv=0:handle_sigbus=0:handle_sigill=0";
 RUBY_SYMBOL_EXPORT_END
 #endif
