@@ -566,6 +566,11 @@ date_zone_to_diff_frac(VALUE str, int *fracp, long *whole)
 			min  = ruby_scan_digits(&s[2 - l % 2], 2, 10, &n, &ov);
 		    if (l >= 5)
 			sec  = ruby_scan_digits(&s[4 - l % 2], 2, 10, &n, &ov);
+
+		    if (out_of_range(hour, 0, 23) ||
+			out_of_range(min, 0, 59) ||
+			out_of_range(sec, 0, 59))
+			return Qnil;
 		}
 		sec += min * 60 + hour * 3600;
 		if (sign) sec = -sec;
