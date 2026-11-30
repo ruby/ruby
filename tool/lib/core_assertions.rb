@@ -811,7 +811,7 @@ eom
         rescue Test::Unit::PendedError => e
           raise e unless exp.include? Test::Unit::PendedError
         rescue *exp => e
-          pass
+          assert(true)
         rescue Exception => e
           flunk(message(msg) {"#{mu_pp(exp)} family exception expected, not #{mu_pp(e)}"})
         ensure
