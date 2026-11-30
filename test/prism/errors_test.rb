@@ -408,6 +408,24 @@ module Ruby::Prism
       end
     end
 
+    def test_parenthesized_targets_after_class_and_module_names
+      %w[class module].each do |keyword|
+        source = "#{keyword} A (b,)=()end"
+        result = Ruby::Prism.parse(source)
+        assert_equal :write_target_unexpected, result.errors.first.type, source
+        assert_equal "(b,)", result.errors.first.location.slice
+
+        group = result.statement.body.body.first
+        assert_instance_of ParenthesesNode, group
+        assert_instance_of ErrorRecoveryNode, group.body.body.first
+
+        ["; (b,)=()", "\n(b,)=()", " (b,=())"].each do |body|
+          source = "#{keyword} A#{body} end"
+          assert_predicate Ruby::Prism.parse(source), :success?, source
+        end
+      end
+    end
+
     def test_unexpected_in_after_an_assignment_inside_a_case_clause
       source = "case x; in First; (work rescue u, v = values in Second); tail; in Third; end"
       result = Ruby::Prism.parse(source)

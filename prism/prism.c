@@ -19166,12 +19166,11 @@ parse_parentheses(pm_parser_t *parser, pm_binding_power_t binding_power, uint16_
     pm_node_t *statement = parse_statement(parser, (uint16_t) (depth + 1));
     context_pop(parser);
 
+    bool bare_target = PM_NODE_TYPE_P(statement, PM_MULTI_TARGET_NODE) || PM_NODE_TYPE_P(statement, PM_SPLAT_NODE);
+
     /* A leading semicolon introduces a statement list, where a multiple
      * assignment target needs an assignment. */
-    if (
-        (paren_flags & PM_PARENTHESES_NODE_FLAGS_MULTIPLE_STATEMENTS) &&
-        (PM_NODE_TYPE_P(statement, PM_MULTI_TARGET_NODE) || PM_NODE_TYPE_P(statement, PM_SPLAT_NODE))
-    ) {
+    if ((paren_flags & PM_PARENTHESES_NODE_FLAGS_MULTIPLE_STATEMENTS) && bare_target) {
         pm_parser_err_node(parser, statement, PM_ERR_WRITE_TARGET_UNEXPECTED);
     }
 
@@ -19207,7 +19206,7 @@ parse_parentheses(pm_parser_t *parser, pm_binding_power_t binding_power, uint16_
         parser_lex(parser);
         pop_block_exits(parser, previous_block_exits);
 
-        if (PM_NODE_TYPE_P(statement, PM_MULTI_TARGET_NODE) || PM_NODE_TYPE_P(statement, PM_SPLAT_NODE)) {
+        if (opening.type == PM_TOKEN_PARENTHESIS_LEFT_GROUPING && bare_target) {
             /* If we have a single statement and are ending on a right
              * parenthesis, then we need to check if this is possibly a multiple
              * target node. */
@@ -19236,9 +19235,14 @@ parse_parentheses(pm_parser_t *parser, pm_binding_power_t binding_power, uint16_
             return result;
         }
 
-        /* If we have a single statement and are ending on a right parenthesis
-         * and we didn't return a multiple assignment node, then we can return a
-         * regular parentheses node now. */
+        if (bare_target) {
+            /* A spaced argument parenthesis contains statements. A bare
+             * target list would need an assignment before the closing ')'. */
+            pm_parser_err(parser, PM_TOKEN_START(parser, &opening), PM_TOKENS_LENGTH(&opening, &parser->previous), PM_ERR_WRITE_TARGET_UNEXPECTED);
+            statement = UP(pm_error_recovery_node_create_unexpected(parser, statement));
+        }
+
+        /* The parentheses contain a single statement. */
         pm_statements_node_t *statements = pm_statements_node_single_create(parser, statement, true);
         pm_node_flag_set(UP(statements), statement_flags);
         return UP(pm_parentheses_node_create(parser, &opening, UP(statements), &parser->previous, paren_flags));
