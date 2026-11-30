@@ -430,8 +430,13 @@ __extension__({ \
 # define RUBY__ASAN_DEFAULT_OPTIONS
 #endif
 
+#ifndef RUBY__UBSAN_DEFAULT_OPTIONS
+# define RUBY__UBSAN_DEFAULT_OPTIONS
+#endif
+
 #define RUBY_GLOBAL_SETUP \
     RUBY__ASAN_DEFAULT_OPTIONS \
+    RUBY__UBSAN_DEFAULT_OPTIONS \
     /* RUBY_GLOBAL_SETUP end */
 
 #if defined(__wasm__) && !defined(__EMSCRIPTEN__)
