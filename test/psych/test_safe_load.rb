@@ -183,6 +183,24 @@ module Psych
       assert_equal 1, Psych.safe_load(yaml, permitted_classes: [String]).instance_variable_get(:@x)
     end
 
+    def test_no_ivars_on_class_named_by_str_value
+      klass = Class.new
+      Psych.const_set(:SafeLoadIvarProbe, klass)
+      yaml = "--- !str\nstr: !ruby/class Psych::SafeLoadIvarProbe\nx: 1\n"
+
+      assert_raise(TypeError) { Psych.safe_load(yaml, permitted_classes: [klass]) }
+      assert_raise(TypeError) { Psych.unsafe_load(yaml) }
+      assert_empty klass.instance_variables
+    ensure
+      Psych.send(:remove_const, :SafeLoadIvarProbe) if Psych.const_defined?(:SafeLoadIvarProbe, false)
+    end
+
+    def test_str_value_must_be_a_string
+      assert_raise(TypeError) { Psych.unsafe_load("--- !str\nstr: [a]\n") }
+      assert_raise(TypeError) { Psych.unsafe_load("--- !str\nstr: 1\n") }
+      assert_equal "1", Psych.unsafe_load("--- !str\nstr: '1'\n")
+    end
+
     def test_ivars_on_permitted_array
       yaml = "--- !ruby/array:Array\ninternal: [1]\nivars: {\"@x\": 1}\n"
       assert_raise(Psych::DisallowedClass) { Psych.safe_load(yaml) }

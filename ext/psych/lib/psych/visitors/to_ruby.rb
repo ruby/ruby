@@ -259,6 +259,12 @@ module Psych
               if klass
                 string = klass.allocate.replace value
               else
+                # The value node can carry any tag, for example !ruby/class.
+                # Without this check the instance variables below would be
+                # set on whatever shared object that tag resolved to.
+                unless value.is_a?(String)
+                  raise TypeError, "Invalid tag: expected a String for str, got #{value.class}"
+                end
                 string = value
               end
               register(o, string)
