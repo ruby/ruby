@@ -6613,6 +6613,7 @@ singleton	: value_expr(singleton_expr)
                           case NODE_DXSTR:
                           case NODE_REGX:
                           case NODE_DREGX:
+                          case NODE_ONCE:
                           case NODE_SYM:
                           case NODE_LINE:
                           case NODE_FILE:
