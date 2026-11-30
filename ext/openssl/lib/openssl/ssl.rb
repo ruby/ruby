@@ -117,6 +117,8 @@ module OpenSSL
       # If an argument is given, #ssl_version= is called with the value. Note
       # that this form is deprecated. New applications should use #min_version=
       # and #max_version= as necessary.
+      #
+      # For DTLS contexts, use SSLContext.dtls instead.
       def initialize(version = nil)
         self.ssl_version = version if version
         self.verify_mode = OpenSSL::SSL::VERIFY_NONE
@@ -693,6 +695,14 @@ module OpenSSL
           end
         end
       end
+    end
+
+    if defined?(DTLSSocket)
+    class DTLSSocket
+      def initialize(io, context = SSLContext.dtls, **kwargs)
+        super
+      end
+    end
     end
 
     ##

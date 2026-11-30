@@ -18,6 +18,11 @@
 # define OSSL_USE_NEXTPROTONEG
 #endif
 
+/* SSLContext.dtls and DTLSSocket need SSL_get_event_timeout() (OpenSSL 3.2) */
+#if defined(HAVE_SSL_GET_EVENT_TIMEOUT) && !defined(OPENSSL_NO_DTLS)
+# define OSSL_USE_DTLS
+#endif
+
 #ifdef _WIN32
 #  define TO_SOCKET(s) _get_osfhandle(s)
 #else
@@ -32,6 +37,9 @@ VALUE mSSL;
 static VALUE eSSLError;
 static VALUE cSSLContext;
 VALUE cSSLSocket;
+#ifdef OSSL_USE_DTLS
+static VALUE cDTLSSocket;
+#endif
 
 static VALUE eSSLErrorWaitReadable;
 static VALUE eSSLErrorWaitWritable;
@@ -119,6 +127,24 @@ ossl_sslctx_s_alloc(VALUE klass)
 {
     return sslctx_alloc(klass, TLS_method());
 }
+
+#ifdef OSSL_USE_DTLS
+/*
+ * call-seq:
+ *    SSLContext.dtls -> ctx
+ *
+ * Creates a new SSLContext for DTLS, for use with DTLSSocket.
+ */
+static VALUE
+ossl_sslctx_s_dtls(VALUE klass)
+{
+    /* The SSL_METHOD is given to SSL_CTX_new(), so this cannot use .new */
+    VALUE obj = sslctx_alloc(klass, DTLS_method());
+
+    rb_obj_call_init(obj, 0, NULL);
+    return obj;
+}
+#endif
 
 static void ssl_unset_fd_if_closed(const SSL *ssl);
 
@@ -3056,6 +3082,9 @@ Init_ossl_ssl(void)
     cSSLContext = rb_define_class_under(mSSL, "SSLContext", rb_cObject);
     rb_define_alloc_func(cSSLContext, ossl_sslctx_s_alloc);
     rb_undef_method(cSSLContext, "initialize_copy");
+#ifdef OSSL_USE_DTLS
+    rb_define_singleton_method(cSSLContext, "dtls", ossl_sslctx_s_dtls, 0);
+#endif
 
     /*
      * Context certificate
@@ -3449,6 +3478,29 @@ Init_ossl_ssl(void)
 #ifdef HAVE_SSL_GET0_GROUP_NAME
     rb_define_method(cSSLSocket, "group", ossl_ssl_get_group, 0);
 #endif
+
+#ifdef OSSL_USE_DTLS
+    /*
+     * Document-class: OpenSSL::SSL::DTLSSocket
+     *
+     * An SSLSocket for DTLS. A DTLSSocket is the connection with one peer,
+     * and uses a context from SSLContext.dtls, which DTLSSocket.new creates
+     * if none is given. The underlying socket, typically a UDPSocket, must
+     * be connected to the peer, also for #accept.
+     *
+     *   ctx = OpenSSL::SSL::SSLContext.dtls
+     *   udp = UDPSocket.new
+     *   udp.connect("192.0.2.1", 4433)
+     *   ssl = OpenSSL::SSL::DTLSSocket.new(udp, ctx)
+     *   ssl.connect
+     *   ssl.syswrite("ping")
+     *   ssl.sysread(2048) #=> "pong"
+     *
+     * DTLSSocket and SSLContext.dtls require \OpenSSL 3.2 or later with DTLS
+     * enabled.
+     */
+    cDTLSSocket = rb_define_class_under(mSSL, "DTLSSocket", cSSLSocket);
+#endif /* OSSL_USE_DTLS */
 
     rb_define_const(mSSL, "VERIFY_NONE", INT2NUM(SSL_VERIFY_NONE));
     rb_define_const(mSSL, "VERIFY_PEER", INT2NUM(SSL_VERIFY_PEER));
