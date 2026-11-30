@@ -16599,9 +16599,17 @@ mod hir_opt_tests {
         ");
     }
 
+    /// Assert that `a` and `b` have different shape IDs (slot sizes), so that a send seeing both of them is
+    /// profiled as polymorphic.
+    fn assert_different_shapes(a: &str, b: &str) {
+        let (a_shape, b_shape) = (eval(a).shape_id_of(), eval(b).shape_id_of());
+        assert_ne!(a_shape, b_shape, "{a} and {b} should have different shape IDs");
+    }
+
     #[test]
     fn test_embedded_and_heap_strings_are_monomorphic() {
         set_call_threshold(3);
+        assert_different_shapes(r#""a""#, r#""a" * 100"#);
         eval(r#"
             def test(s) = s.bytesize
             test("a")
@@ -16635,6 +16643,7 @@ mod hir_opt_tests {
     #[test]
     fn test_embedded_and_heap_arrays_are_monomorphic() {
         set_call_threshold(3);
+        assert_different_shapes("[1]", "[1] * 100");
         eval(r#"
             def test(a) = a.size
             test([1])
@@ -16667,6 +16676,7 @@ mod hir_opt_tests {
     #[test]
     fn test_embedded_and_heap_hashes_are_monomorphic() {
         set_call_threshold(3);
+        assert_different_shapes("{ a: 1 }", "{ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }");
         eval(r#"
             def test(h) = h.size
             test({ a: 1 })
