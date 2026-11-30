@@ -250,6 +250,7 @@ static VALUE rvalue_stack_push(rvalue_stack *stack, VALUE value, VALUE *handle, 
 
 static inline VALUE *rvalue_stack_peek(rvalue_stack *stack, long count)
 {
+    if (RB_UNLIKELY(!stack->ptr)) return NULL;
     return stack->ptr + (stack->head - count);
 }
 
