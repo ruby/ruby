@@ -1024,7 +1024,7 @@ void
 rb_class_set_initialized(VALUE klass)
 {
     RUBY_ASSERT(RB_TYPE_P(klass, T_CLASS) || RB_TYPE_P(klass, T_MODULE));
-    FL_SET_RAW(klass, RCLASS_IS_INITIALIZED);
+    rb_obj_flags_update_atomic(klass, RCLASS_IS_INITIALIZED, 0);
     /* no more re-initialization */
 }
 
