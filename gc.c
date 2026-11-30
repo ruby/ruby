@@ -1709,13 +1709,6 @@ io_fptr_finalize(void *fptr)
     rb_io_fptr_finalize((struct rb_io *)fptr);
 }
 
-static inline void
-make_io_zombie(void *objspace, VALUE obj)
-{
-    rb_io_t *fptr = RFILE(obj)->fptr;
-    rb_gc_impl_make_zombie(objspace, obj, io_fptr_finalize, fptr);
-}
-
 static bool
 rb_data_free(void *objspace, VALUE obj)
 {
@@ -1908,8 +1901,11 @@ rb_gc_obj_free(void *objspace, VALUE obj)
         break;
       case T_FILE:
         if (RFILE(obj)->fptr) {
-            bool closed = rb_io_fptr_finalize_closed(RFILE(obj)->fptr);
-            if (!closed) make_io_zombie(objspace, obj);
+            rb_io_t *fptr = RFILE(obj)->fptr;
+            bool closed = rb_io_fptr_finalize_closed(fptr);
+            if (!closed) {
+                rb_gc_impl_make_zombie(objspace, obj, io_fptr_finalize, fptr);
+            }
             RB_DEBUG_COUNTER_INC(obj_file_ptr);
             return closed;
         }
