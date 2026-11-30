@@ -1683,6 +1683,25 @@ class TestTranscode < Test::Unit::TestCase
     assert_equal("\e$B\x25\x2B\e(B", dst.b)
   end
 
+  def test_to_cp50220_unencodable_replacement
+    # [Bug #22651]
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}", timeout: 10)
+    begin;
+      %w[CP50220 CP50221].each do |enc|
+        ["\e(B", "\x0E", "\x0F", "qk\x0F"].each do |rep|
+          assert_raise(Encoding::UndefinedConversionError, "#{enc} #{rep.dump}") do
+            "\u20AC".encode(enc, undef: :replace, replace: rep.b)
+          end
+        end
+        assert_raise(Encoding::InvalidByteSequenceError, enc) do
+          "\xFF".encode(enc, "UTF-8", invalid: :replace, replace: "\e(B".b)
+        end
+        assert_equal("?".encode(enc), "\u20AC".encode(enc, undef: :replace))
+        assert_equal("qk".encode(enc), "\u20AC".encode(enc, undef: :replace, replace: "qk"))
+      end
+    end;
+  end
+
   def test_iso_2022_jp_1
     # check_both_ways("\u9299", "\x1b$(Dd!\x1b(B", "iso-2022-jp-1") # JIS X 0212 区68 点01 銙
   end
