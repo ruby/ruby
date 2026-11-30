@@ -3331,3 +3331,9 @@ RUBY_SYMBOL_EXPORT_BEGIN
 const char ruby_asan_default_options[] = "use_sigaltstack=0:detect_leaks=0";
 RUBY_SYMBOL_EXPORT_END
 #endif
+
+#ifdef RUBY_UBSAN_ENABLED
+RUBY_SYMBOL_EXPORT_BEGIN
+const char ruby_ubsan_default_options[] = "print_stacktrace=1";
+RUBY_SYMBOL_EXPORT_END
+#endif
