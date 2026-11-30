@@ -347,6 +347,25 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_stream_closed_special_exception_in_non_main_ractor
+    assert_ractor(<<~'RUBY')
+      r = Ractor.new do
+        IO.pipe do |r, w|
+          th = Thread.new do
+            r.gets
+          rescue IOError => e
+            e
+          end
+          Thread.pass until th.stop?
+          r.close
+          e = th.value
+          [e.class, e.message, Ractor.shareable?(e.message)]
+        end
+      end
+      assert_equal [IOError, "stream closed in another thread", true], r.value
+    RUBY
+  end
+
   def test_kept_reply_port_passes_verify
     assert_ractor(<<~'RUBY')
       owner = Ractor.new { c = Class.new; c.const_set(:V, ["x".dup.freeze].freeze); Ractor.main << c; Ractor.receive }
