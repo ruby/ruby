@@ -7834,7 +7834,9 @@ static const uint32_t context_terminators[] = {
     [PM_CONTEXT_POSTEXE] = (1U << PM_TOKEN_BRACE_RIGHT),
     [PM_CONTEXT_PREDICATE] = (1U << PM_TOKEN_KEYWORD_THEN) | (1U << PM_TOKEN_NEWLINE) | (1U << PM_TOKEN_SEMICOLON),
     [PM_CONTEXT_PREEXE] = (1U << PM_TOKEN_BRACE_RIGHT),
-    [PM_CONTEXT_RESCUE_HEADER] = 0, /* parse_rescues consumes the clause delimiter */
+    /* A malformed header can also stop at the next clause or the closing end. */
+    [PM_CONTEXT_RESCUE_HEADER] = (1U << PM_TOKEN_NEWLINE) | (1U << PM_TOKEN_SEMICOLON) | (1U << PM_TOKEN_KEYWORD_THEN) |
+        (1U << PM_TOKEN_KEYWORD_RESCUE) | (1U << PM_TOKEN_KEYWORD_ELSE) | (1U << PM_TOKEN_KEYWORD_ENSURE) | (1U << PM_TOKEN_KEYWORD_END),
     [PM_CONTEXT_RESCUE_MODIFIER] = (1U << PM_TOKEN_EOF),
     [PM_CONTEXT_SCLASS] = (1U << PM_TOKEN_KEYWORD_END) | (1U << PM_TOKEN_KEYWORD_RESCUE) | (1U << PM_TOKEN_KEYWORD_ENSURE),
     [PM_CONTEXT_TERNARY] = (1U << PM_TOKEN_EOF),
@@ -15080,22 +15082,14 @@ parser_warn_indentation_mismatch(pm_parser_t *parser, size_t opening_newline_ind
     );
 }
 
-/* The body supplies the scope and the clause supplies the statement delimiters. */
-static pm_statements_node_t *
-parse_rescue_statements(pm_parser_t *parser, pm_context_t owner, pm_context_t clause, uint16_t depth) {
-    context_push(parser, owner);
-    parser->contexts[parser->context_depth].scope_only = true;
-    pm_statements_node_t *statements = parse_statements(parser, clause, depth);
-    context_pop(parser);
-    return statements;
-}
-
 /**
  * Parse the rescue clauses and optional else and ensure clauses of a bodystmt.
  */
 static PRISM_INLINE void
 parse_rescues(pm_parser_t *parser, size_t opening_newline_index, const pm_token_t *opening, pm_begin_node_t *parent_node, pm_context_t owner, uint16_t depth) {
-    if (owner == PM_CONTEXT_DEF) context_push(parser, owner);
+    /* Each clause handles its own delimiters from here to the end of the body. */
+    context_push(parser, owner);
+    parser->contexts[parser->context_depth].scope_only = true;
     pm_rescue_node_t *current = NULL;
 
     while (match1(parser, PM_TOKEN_KEYWORD_RESCUE)) {
@@ -15127,6 +15121,9 @@ parse_rescues(pm_parser_t *parser, size_t opening_newline_index, const pm_token_
                 reference = parse_expression(parser, PM_BINDING_POWER_INDEX, PM_PARSE_ACCEPTS_DO_BLOCK, PM_ERR_RESCUE_VARIABLE, (uint16_t) (depth + 1)).node;
                 reference = parse_target(parser, reference, false, false);
             }
+            if (parser->recovering && context_terminator(PM_CONTEXT_RESCUE_HEADER, &parser->current)) {
+                parser->recovering = false;
+            }
             context_pop(parser);
         }
 
@@ -15140,7 +15137,7 @@ parse_rescues(pm_parser_t *parser, size_t opening_newline_index, const pm_token_
         }
 
         if (!match3(parser, PM_TOKEN_KEYWORD_ELSE, PM_TOKEN_KEYWORD_ENSURE, PM_TOKEN_KEYWORD_END)) {
-            statements = parse_rescue_statements(parser, owner, PM_CONTEXT_RESCUE, (uint16_t) (depth + 1));
+            statements = parse_statements(parser, PM_CONTEXT_RESCUE, (uint16_t) (depth + 1));
             accept2(parser, PM_TOKEN_NEWLINE, PM_TOKEN_SEMICOLON);
         }
 
@@ -15181,7 +15178,7 @@ parse_rescues(pm_parser_t *parser, size_t opening_newline_index, const pm_token_
         pm_statements_node_t *else_statements = NULL;
         if (!match2(parser, PM_TOKEN_KEYWORD_END, PM_TOKEN_KEYWORD_ENSURE)) {
             pm_accepts_block_stack_push(parser, true);
-            else_statements = parse_rescue_statements(parser, owner, PM_CONTEXT_RESCUE_ELSE, (uint16_t) (depth + 1));
+            else_statements = parse_statements(parser, PM_CONTEXT_RESCUE_ELSE, (uint16_t) (depth + 1));
             pm_accepts_block_stack_pop(parser);
 
             accept2(parser, PM_TOKEN_NEWLINE, PM_TOKEN_SEMICOLON);
@@ -15204,7 +15201,7 @@ parse_rescues(pm_parser_t *parser, size_t opening_newline_index, const pm_token_
         pm_statements_node_t *ensure_statements = NULL;
         if (!match1(parser, PM_TOKEN_KEYWORD_END)) {
             pm_accepts_block_stack_push(parser, true);
-            ensure_statements = parse_rescue_statements(parser, owner, PM_CONTEXT_ENSURE, (uint16_t) (depth + 1));
+            ensure_statements = parse_statements(parser, PM_CONTEXT_ENSURE, (uint16_t) (depth + 1));
             pm_accepts_block_stack_pop(parser);
 
             accept2(parser, PM_TOKEN_NEWLINE, PM_TOKEN_SEMICOLON);
@@ -15222,7 +15219,7 @@ parse_rescues(pm_parser_t *parser, size_t opening_newline_index, const pm_token_
         pm_begin_node_end_keyword_set(parser, parent_node, &end_keyword);
     }
 
-    if (owner == PM_CONTEXT_DEF) context_pop(parser);
+    context_pop(parser);
 }
 
 /**
@@ -18275,10 +18272,6 @@ ensure_valid_retry(pm_parser_t *parser, const pm_node_t *node) {
             case PM_CONTEXT_MODULE:
             case PM_CONTEXT_PREEXE:
             case PM_CONTEXT_SCLASS:
-                if (frame->scope_only) {
-                    same_scope = false;
-                    break;
-                }
                 /* A surrounding defined? can be outside this scope. */
                 if (!context_p(parser, PM_CONTEXT_DEFINED)) pm_parser_err_node(parser, node, diagnostic);
                 return;
@@ -21209,36 +21202,27 @@ parse_expression_prefix(pm_parser_t *parser, pm_binding_power_t binding_power, u
             return pm_reduction(parse_symbol(parser, PM_LEX_STATE_END, (uint16_t) (depth + 1)));
         default: {
             pm_context_t recoverable = context_recoverable(parser, &parser->current);
+            bool generic_error = diag_id == PM_ERR_CANNOT_PARSE_EXPRESSION;
+
+            if (!generic_error) pm_parser_err_prefix(parser, diag_id);
 
             if (recoverable != PM_CONTEXT_NONE) {
-                parser->recovering = true;
-
-                // If the given error is not the generic one, then we'll add it
-                // here because it will provide more context in addition to the
-                // recoverable error that we will also add.
-                if (diag_id != PM_ERR_CANNOT_PARSE_EXPRESSION) {
-                    pm_parser_err_prefix(parser, diag_id);
+                /* At a rescue header delimiter, explain recovery only if it is
+                 * the first diagnostic for the missing expression. */
+                if (recoverable != PM_CONTEXT_RESCUE_HEADER || (generic_error && !parser->recovering)) {
+                    pm_diagnostic_list_append_slice_slice(
+                        &parser->metadata_arena,
+                        &parser->error_list,
+                        PM_TOKEN_START(parser, &parser->current),
+                        PM_TOKEN_LENGTH(&parser->current),
+                        PM_ERR_UNEXPECTED_TOKEN_CLOSE_CONTEXT,
+                        pm_token_string(parser->current.type),
+                        pm_context_string(recoverable)
+                    );
                 }
-
-                // If we get here, then we are assuming this token is closing a
-                // parent context, so we'll indicate that to the user so that
-                // they know how we behaved.
-                pm_diagnostic_list_append_slice_slice(
-                    &parser->metadata_arena,
-                    &parser->error_list,
-                    PM_TOKEN_START(parser, &parser->current),
-                    PM_TOKEN_LENGTH(&parser->current),
-                    PM_ERR_UNEXPECTED_TOKEN_CLOSE_CONTEXT,
-                    pm_token_string(parser->current.type),
-                    pm_context_string(recoverable)
-                );
-            } else if (diag_id == PM_ERR_CANNOT_PARSE_EXPRESSION) {
-                // We're going to make a special case here, because "cannot
-                // parse expression" is pretty generic, and we know here that we
-                // have an unexpected token.
+                parser->recovering = true;
+            } else if (generic_error) {
                 pm_parser_err_token_type(parser, &parser->current, PM_ERR_UNEXPECTED_TOKEN_IGNORE, parser->current.type);
-            } else {
-                pm_parser_err_prefix(parser, diag_id);
             }
 
             return pm_reduction(UP(pm_error_recovery_node_create(parser, PM_TOKEN_START(parser, &parser->previous), PM_TOKEN_LENGTH(&parser->previous))));

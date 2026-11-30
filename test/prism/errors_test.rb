@@ -67,6 +67,96 @@ module Ruby::Prism
       end
     end
 
+    def test_implicit_rescue_in_singleton_class_allows_constant_target
+      assert Ruby::Prism.parse_success?("def f; class << self; rescue => Caught; end; end")
+
+      result = Ruby::Prism.parse(<<~RUBY)
+        def f
+          class << self
+          rescue (Kind = StandardError) => Errors::Caught
+            return
+          end
+        rescue => Outer
+        end
+      RUBY
+
+      assert_equal [:write_target_in_method], result.errors.map(&:type)
+      assert_equal "Outer", result.errors.first.location.slice
+    end
+
+    def test_class_and_module_rescue_headers_reject_return
+      ["class C", "module M"].each do |opening|
+        source = "#{opening}; rescue (return if a) => errors[(return if b)]; end"
+        assert_equal [:return_invalid, :return_invalid], Ruby::Prism.parse(source).errors.map(&:type), source
+      end
+    end
+
+    def test_block_and_lambda_rescue_headers_allow_block_exits
+      ["each do", "-> do"].each do |opening|
+        %w[break next redo return].each do |keyword|
+          source = "class C; #{opening}; rescue (#{keyword} if done); end; end"
+          assert Ruby::Prism.parse_success?(source), source
+        end
+      end
+    end
+
+    def test_missing_rescue_target_preserves_following_statements
+      ["def inner", "class << self"].each do |opening|
+        result = Ruby::Prism.parse("def outer; #{opening}; rescue => end; :inside; end; :outside")
+
+        assert_equal [:rescue_variable, :rescue_term], result.errors.map(&:type)
+        outer, outside = result.value.statements.body
+        assert_equal ["#{opening}; rescue => end", ":inside"], outer.body.body.map(&:slice)
+        assert_equal ":outside", outside&.slice
+      end
+    end
+
+    def test_missing_rescue_header_expression_before_then
+      { "A," => :rescue_expression, "=>" => :rescue_variable }.each do |header, diagnostic|
+        result = Ruby::Prism.parse("begin; rescue #{header} then; :handled; end; :after")
+        assert_equal [diagnostic], result.errors.map(&:type)
+        body, following = result.value.statements.body
+        assert_equal ":handled", body.rescue_clause.statements.body.first.slice
+        assert_equal ":after", following.slice
+      end
+    end
+
+    def test_unclosed_parentheses_in_rescue_header
+      result = Ruby::Prism.parse("begin; rescue => (end; :after")
+      closing = result.errors.select { |error| error.type == :unexpected_token_close_context }
+      assert_equal ["end"], closing.map { |error| error.location.slice }
+      assert_include result.errors.map(&:type), :expect_rparen
+      assert_equal ":after", result.value.statements.body.last.slice
+    end
+
+    def test_else_after_ensure_preserves_following_statement
+      result = Ruby::Prism.parse("begin; ensure; cleanup; else; end; :after")
+      assert_include result.errors.map(&:type), :unexpected_token_ignore
+      assert_equal [:begin_node, :symbol_node], result.value.statements.body.map(&:type)
+    end
+
+    def test_retry_in_each_part_of_a_method_body
+      result = Ruby::Prism.parse(<<~RUBY)
+        def f
+          retry
+        rescue (retry if again)
+          retry
+        else
+          retry
+        ensure
+          retry
+        end
+      RUBY
+
+      assert_equal [[:invalid_retry_without_rescue, 2], [:invalid_retry_after_else, 6], [:invalid_retry_after_ensure, 8]],
+        result.errors.map { |error| [error.type, error.location.start_line] }
+    end
+
+    def test_retry_in_a_nested_class_ensure
+      source = "begin; rescue; nil; else; class C; ensure; retry; end; end"
+      assert_equal [:invalid_retry_after_ensure], Ruby::Prism.parse(source).errors.map(&:type)
+    end
+
     def test_anonymous_splat_at_the_end_of_command_arguments
       ["g *", "g 1, *", "super *", "return *"].each do |body|
         source = "def f(*) = #{body}"
