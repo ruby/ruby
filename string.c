@@ -5302,7 +5302,7 @@ rb_str_byterindex(VALUE str, VALUE sub, rb_len_t pos)
  *    s.byterindex("\uFFFF", 3) # => 3
  *    s.byterindex("\uFFFF", 4) # Raises IndexError
  *    s.byterindex("\uFFFF", 5) # Raises IndexError
- *    s.byterindex("\uFFFF", 6) # => nil
+ *    s.byterindex("\uFFFF", 6) # => 3
  *
  *  Related: see {Querying}[rdoc-ref:String@Querying].
  */
