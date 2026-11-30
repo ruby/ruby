@@ -9359,6 +9359,9 @@ rb_str_escape(VALUE str)
     }
     if (p > prev) str_buf_cat(result, prev, p - prev);
     ENCODING_CODERANGE_SET(result, rb_usascii_encindex(), ENC_CODERANGE_7BIT);
+    /* p points into str, which may be a new string referred to only from
+     * here, and appending to result may trigger GC. */
+    RB_GC_GUARD(str);
 
     return result;
 }
@@ -9526,6 +9529,9 @@ rb_str_inspect(VALUE str)
     }
     if (p > prev) str_buf_cat(result, prev, p - prev);
     str_buf_cat2(result, "\"");
+    /* p points into str, which may be a new string referred to only from
+     * here, and appending to result may trigger GC. */
+    RB_GC_GUARD(str);
 
     return result;
 }
