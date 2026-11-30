@@ -91,7 +91,7 @@ static const rb_data_type_t ossl_sslctx_type = {
 };
 
 static VALUE
-ossl_sslctx_s_alloc(VALUE klass)
+sslctx_alloc(VALUE klass, const SSL_METHOD *method)
 {
     SSL_CTX *ctx;
     long mode = 0 |
@@ -101,7 +101,7 @@ ossl_sslctx_s_alloc(VALUE klass)
     VALUE obj;
 
     obj = TypedData_Wrap_Struct(klass, &ossl_sslctx_type, 0);
-    ctx = SSL_CTX_new(TLS_method());
+    ctx = SSL_CTX_new(method);
     if (!ctx) {
         ossl_raise(eSSLError, "SSL_CTX_new");
     }
@@ -112,6 +112,12 @@ ossl_sslctx_s_alloc(VALUE klass)
         ossl_raise(eSSLError, "SSL_CTX_set_ex_data");
 
     return obj;
+}
+
+static VALUE
+ossl_sslctx_s_alloc(VALUE klass)
+{
+    return sslctx_alloc(klass, TLS_method());
 }
 
 static void ssl_unset_fd_if_closed(const SSL *ssl);
