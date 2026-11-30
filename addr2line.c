@@ -231,12 +231,9 @@ uleb128(const char **p)
     int s = 0;
     for (;;) {
         unsigned char b = (unsigned char)*(*p)++;
-        if (b < 0x80) {
-            r += (unsigned long)b << s;
-            break;
-        }
-        r += (b & 0x7f) << s;
+        if (s < (int)(sizeof(r) * CHAR_BIT)) r |= (unsigned long)(b & 0x7f) << s;
         s += 7;
+        if (b < 0x80) break;
     }
     return r;
 }
@@ -244,23 +241,18 @@ uleb128(const char **p)
 static long
 sleb128(const char **p)
 {
-    long r = 0;
+    unsigned long r = 0;
     int s = 0;
     for (;;) {
         unsigned char b = (unsigned char)*(*p)++;
+        if (s < (int)(sizeof(r) * CHAR_BIT)) r |= (unsigned long)(b & 0x7f) << s;
+        s += 7;
         if (b < 0x80) {
-            if (b & 0x40) {
-                r -= (0x80 - b) << s;
-            }
-            else {
-                r += (b & 0x3f) << s;
-            }
+            if ((b & 0x40) && s < (int)(sizeof(r) * CHAR_BIT)) r |= ~0UL << s;
             break;
         }
-        r += (b & 0x7f) << s;
-        s += 7;
     }
-    return r;
+    return (long)r;
 }
 
 static const char *
