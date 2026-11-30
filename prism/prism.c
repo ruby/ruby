@@ -19108,6 +19108,7 @@ parse_module(pm_parser_t *parser, uint8_t flags, uint16_t depth) {
         constant_path = UP(pm_error_recovery_node_create_unexpected(parser, constant_path));
     }
 
+    pm_do_loop_stack_push(parser, false);
     pm_parser_scope_push(parser, true);
     pm_node_t *statements = parse_body(parser, PM_CONTEXT_MODULE, opening_newline_index, &module_keyword, (uint16_t) (depth + 1));
 
@@ -19115,6 +19116,7 @@ parse_module(pm_parser_t *parser, uint8_t flags, uint16_t depth) {
     pm_locals_order(parser, &locals, false);
 
     pm_parser_scope_pop(parser);
+    pm_do_loop_stack_pop(parser);
     expect1_opening(parser, PM_TOKEN_KEYWORD_END, PM_ERR_MODULE_TERM, &module_keyword);
 
     if (context_def_p(context_top(parser))) {
