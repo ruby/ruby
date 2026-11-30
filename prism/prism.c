@@ -18276,12 +18276,12 @@ ensure_valid_retry(pm_parser_t *parser, const pm_node_t *node) {
                 if (!context_p(parser, PM_CONTEXT_DEFINED)) pm_parser_err_node(parser, node, diagnostic);
                 return;
             case PM_CONTEXT_RESCUE_ELSE:
-                diagnostic = PM_ERR_INVALID_RETRY_AFTER_ELSE;
+                if (diagnostic == PM_ERR_INVALID_RETRY_WITHOUT_RESCUE) diagnostic = PM_ERR_INVALID_RETRY_AFTER_ELSE;
                 break;
             case PM_CONTEXT_ENSURE:
                 /* An ensure handler has its own instruction sequence. */
                 same_scope = false;
-                diagnostic = PM_ERR_INVALID_RETRY_AFTER_ENSURE;
+                if (diagnostic == PM_ERR_INVALID_RETRY_WITHOUT_RESCUE) diagnostic = PM_ERR_INVALID_RETRY_AFTER_ENSURE;
                 break;
             case PM_CONTEXT_NONE:
             case PM_CONTEXT_MAXIMUM:
