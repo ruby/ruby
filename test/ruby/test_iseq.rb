@@ -328,7 +328,7 @@ class TestISeq < Test::Unit::TestCase
     ic_indexes = iseq.disasm.scan(/ <ic:(\d+) /).map { |m| Integer(m.first) }
     assert_equal [0, 1, 2, 3] * repeat, ic_indexes
 
-    iseq = ISeq.load_from_binary(iseq.to_binary)
+    iseq = ISeq.load_from_binary(iseq_to_binary(iseq))
     ic_indexes = iseq.disasm.scan(/ <ic:(\d+) /).map { |m| Integer(m.first) }
     assert_equal [0, 1, 2, 3] * repeat, ic_indexes
 
@@ -338,7 +338,7 @@ class TestISeq < Test::Unit::TestCase
     ic_indexes = iseq.disasm.scan(/ <ic:(\d+) /).map { |m| Integer(m.first) }
     assert_equal [0, 1, 2, 3] * repeat, ic_indexes
 
-    iseq = ISeq.load_from_binary(iseq.to_binary)
+    iseq = ISeq.load_from_binary(iseq_to_binary(iseq))
     ic_indexes = iseq.disasm.scan(/ <ic:(\d+) /).map { |m| Integer(m.first) }
     assert_equal [0, 1, 2, 3] * repeat, ic_indexes
   end
@@ -349,7 +349,7 @@ class TestISeq < Test::Unit::TestCase
   end
 
   def load_iseq_eval(source, ...)
-    binary = ISeq.compile(source).to_binary
+    binary = iseq_to_binary(ISeq.compile(source))
     iseq = ISeq.load_from_binary(binary, ...)
     iseq.eval
   end
