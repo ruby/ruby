@@ -3773,6 +3773,11 @@ push_glob(VALUE ary, VALUE str, VALUE base, int flags)
 
     int status = ruby_glob0(RSTRING_PTR(str), fd, args.base, flags, &rb_glob_funcs,
                             (VALUE)&args, enc);
+    /* ruby_glob0 keeps reading str and base, which may be new strings
+     * referred to only from here, while pushing the matched paths, which
+     * may trigger GC. */
+    RB_GC_GUARD(str);
+    RB_GC_GUARD(base);
     if (status == GLOB_INVALID_BYTES) raise_invalid_byte_sequence(enc);
     return status;
 }
