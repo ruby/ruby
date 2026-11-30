@@ -3611,7 +3611,9 @@ pm_regexp_join_string_parts(pm_regexp_joined_t *joined, const pm_interpolated_st
             /* Without /o, nested interpolation constructs a fresh regexp each time.
              * Dedenting a heredoc can fold a literal interpolation into its text. */
             if (!PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_DEDENTED)) joined->interpolated = true;
-            part = pm_statements_node_single_expression(((const pm_embedded_statements_node_t *) part)->statements);
+            const pm_statements_node_t *statements = ((const pm_embedded_statements_node_t *) part)->statements;
+            PRISM_ASSERT(pm_statements_node_single_expression_p(statements));
+            part = statements->body.nodes[0];
         }
 
         switch (PM_NODE_TYPE(part)) {
