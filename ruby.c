@@ -3334,6 +3334,11 @@ RUBY_SYMBOL_EXPORT_END
 
 #ifdef RUBY_UBSAN_ENABLED
 RUBY_SYMBOL_EXPORT_BEGIN
-const char ruby_ubsan_default_options[] = "print_stacktrace=1:handle_segv=0:handle_sigbus=0:handle_sigill=0";
+const char ruby_ubsan_default_options[] = "print_stacktrace=1:halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0"
+#ifdef __APPLE__
+    /* tests that replace PATH must not make the runtime warn that atos is missing */
+    ":external_symbolizer_path=/usr/bin/atos"
+#endif
+    ;
 RUBY_SYMBOL_EXPORT_END
 #endif
