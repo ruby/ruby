@@ -683,13 +683,11 @@ pm_regexp_char_expect(pm_regexp_parser_t *parser, uint8_t value) {
 }
 
 /**
- * Skip the whitespace that extended mode ignores outside of a character class:
- * a space, tab, newline, carriage return, or form feed. Each place that reads
- * the next part of the pattern skips it first, so in /( *)/x the * has nothing
- * to repeat.
+ * Skip whitespace and line comments between tokens in extended mode. A
+ * quantifier can follow its target across either one.
  */
 static PRISM_INLINE void
-pm_regexp_skip_extended_whitespace(pm_regexp_parser_t *parser) {
+pm_regexp_skip_ignored(pm_regexp_parser_t *parser) {
     if (!parser->extended_mode) return;
 
     while (parser->cursor < parser->end) {
@@ -701,6 +699,11 @@ pm_regexp_skip_extended_whitespace(pm_regexp_parser_t *parser) {
             case '\f':
                 parser->cursor++;
                 break;
+            case '#': {
+                const uint8_t *newline = pm_memchr(parser->cursor, '\n', (size_t) (parser->end - parser->cursor));
+                parser->cursor = newline != NULL ? newline + 1 : parser->end;
+                break;
+            }
             default:
                 return;
         }
@@ -891,7 +894,7 @@ pm_regexp_parse_interval(pm_regexp_parser_t *parser) {
 static bool
 pm_regexp_parse_quantifier(pm_regexp_parser_t *parser) {
     while (true) {
-        pm_regexp_skip_extended_whitespace(parser);
+        pm_regexp_skip_ignored(parser);
         if (pm_regexp_char_is_eof(parser)) return true;
 
         switch (*parser->cursor) {
@@ -2424,7 +2427,7 @@ pm_regexp_parse_group(pm_regexp_parser_t *parser, uint16_t depth, bool *options_
     size_t alternatives = 1;
 
     while (true) {
-        pm_regexp_skip_extended_whitespace(parser);
+        pm_regexp_skip_ignored(parser);
         if (pm_regexp_char_is_eof(parser) || *parser->cursor == ')') break;
 
         if (!pm_regexp_parse_expression(parser, (uint16_t) (depth + 1))) {
@@ -2507,13 +2510,6 @@ pm_regexp_parse_item(pm_regexp_parser_t *parser, uint16_t depth) {
             parser->cursor++;
             PM_REGEXP_PARSE_ERROR(parser, parser->cursor - 1, parser->cursor, "unmatched close parenthesis");
             return true;
-        case '#':
-            if (parser->extended_mode) {
-                const uint8_t *newline = pm_memchr(parser->cursor, '\n', (size_t) (parser->end - parser->cursor));
-                parser->cursor = newline != NULL ? newline + 1 : parser->end;
-                return true;
-            }
-        PRISM_FALLTHROUGH
         default: {
             size_t width;
             if (!parser->encoding_changed) {
@@ -2555,7 +2551,7 @@ pm_regexp_parse_expression(pm_regexp_parser_t *parser, uint16_t depth) {
     }
 
     while (true) {
-        pm_regexp_skip_extended_whitespace(parser);
+        pm_regexp_skip_ignored(parser);
         if (pm_regexp_char_is_eof(parser) || *parser->cursor == '|') return true;
 
         /* A ) ends the group that this expression is in. Outside of every
@@ -2575,7 +2571,7 @@ pm_regexp_parse_expression(pm_regexp_parser_t *parser, uint16_t depth) {
 static bool
 pm_regexp_parse_pattern(pm_regexp_parser_t *parser) {
     do {
-        pm_regexp_skip_extended_whitespace(parser);
+        pm_regexp_skip_ignored(parser);
         if (pm_regexp_char_is_eof(parser)) return true;
         if (!pm_regexp_parse_expression(parser, 0)) return false;
     } while (pm_regexp_char_accept(parser, '|'));

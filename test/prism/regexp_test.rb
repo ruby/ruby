@@ -486,6 +486,15 @@ module Ruby::Prism
       assert_equal [2, 0], [errors.first.location.start_line, errors.first.location.start_column]
     end
 
+    def test_repeat_after_extended_comment_with_bracket_in_capture_name
+      assert_empty Ruby::Prism.parse("/(?<a[>x) # comment\n*/x").errors
+      assert_empty Ruby::Prism.parse("/(?'a['x)(?x:y # comment\n+)/").errors
+
+      errors = Ruby::Prism.parse("/(?<a[>x)(?x: # comment\n+)/").errors
+      assert_equal [:regexp_parse_error], errors.map(&:type)
+      assert_equal "+", errors.first.location.slice
+    end
+
     def test_regexp_recovery_limits_repeated_pattern_quotes
       pattern = ")" * 4000
       errors = Ruby::Prism.parse("/#{pattern}/").errors
