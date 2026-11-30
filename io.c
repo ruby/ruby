@@ -12318,6 +12318,10 @@ open_key_args(VALUE klass, int argc, VALUE *argv, VALUE opt, struct foreach_arg 
         n = RARRAY_LENINT(v);
         rb_check_arity(n, 0, 3); /* rb_io_open */
         rb_scan_args_kw(RB_SCAN_ARGS_LAST_HASH_KEYWORDS, n, RARRAY_CONST_PTR(v), "02:", &vmode, &vperm, &opt);
+        /* v may be a new array from #to_ary, referred to only from here, and
+         * rb_scan_args_kw may trigger GC, duplicating the keywords, before it
+         * reads the elements. */
+        RB_GC_GUARD(v);
     }
     arg->io = rb_io_open(klass, path, vmode, vperm, opt);
 }
