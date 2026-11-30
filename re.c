@@ -686,6 +686,7 @@ reg_onig_raise_interrupt(void)
 static void
 reg_warn_now(const char *sourcefile, int sourceline, const char *msg)
 {
+    RBIMPL_ASSERT_OR_ASSUME(msg);
     if (sourcefile == NULL)
         rb_warn("%s", msg);
     else
