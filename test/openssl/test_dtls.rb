@@ -298,6 +298,77 @@ class OpenSSL::TestDTLS < OpenSSL::SSLTestCase
     end
   end
 
+  def test_retransmission
+    socketpair do |csock, ssock|
+      c = OpenSSL::SSL::DTLSSocket.new(csock)
+      s = OpenSSL::SSL::DTLSSocket.new(ssock, make_server_context)
+      server_proc = proc do
+        # The first datagram from the client is lost
+        ssock.wait_readable
+        ssock.recv_nonblock(65536)
+        s.accept
+      end
+      # Waking up to send the first flight again is not the timeout
+      start_threads(server_proc) { c.connect(timeout: 10) }
+      start_threads do
+        c.syswrite("abc")
+        assert_equal("abc", s.sysread(100))
+      end
+    end
+  end
+
+  def test_connect_timeout
+    timeout_error = defined?(IO::TimeoutError) ? IO::TimeoutError : IOError
+
+    # The server does not answer. The timeout is not put off until the timer
+    # of the first flight expires, which is 1 second
+    socketpair do |csock, ssock|
+      ssl = OpenSSL::SSL::DTLSSocket.new(csock)
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      assert_raise(timeout_error) { ssl.connect(timeout: 0.1) }
+      taken = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
+      assert_operator(taken, :>=, 0.1)
+      assert_operator(taken, :<, 0.1 + EnvUtil.apply_timeout_scale(0.8))
+    end
+  end
+
+  def test_read_with_timeout
+    timeout_error = defined?(IO::TimeoutError) ? IO::TimeoutError : IOError
+
+    # The underlying socket is always readable, but has nothing but datagrams
+    # that DTLS discards
+    socketpair do |csock, ssock|
+      dtls_pair(csock, ssock) do |c, s|
+        ssock.define_singleton_method(:timeout) { 0.1 }
+        ssock.define_singleton_method(:wait_readable) { |*|
+          csock.send("junk", 0)
+          self
+        }
+        assert_raise(timeout_error) { s.sysread(100) }
+      end
+    end
+
+    # A record that arrives after the timeout is left for the next read
+    socketpair do |csock, ssock|
+      dtls_pair(csock, ssock) do |c, s|
+        timeout = 0.1
+        ssock.define_singleton_method(:timeout) { timeout }
+        ssock.define_singleton_method(:wait_readable) { |*args|
+          if timeout
+            sleep(timeout + 0.05)
+            c.syswrite("abc")
+            nil
+          else
+            super(*args)
+          end
+        }
+        assert_raise(timeout_error) { s.sysread(100) }
+        timeout = nil
+        assert_equal("abc", s.sysread(100))
+      end
+    end
+  end
+
 end
 
 end

@@ -3563,8 +3563,10 @@ Init_ossl_ssl(void)
      *
      * == Retransmission
      *
-     * A program must call #handle_events when #event_timeout seconds have
-     * passed, also after the handshake:
+     * The blocking methods call #handle_events while they wait for the
+     * underlying socket. A program that uses the non-blocking methods must
+     * call #handle_events when #event_timeout seconds have passed, also
+     * after the handshake:
      *
      *   loop do
      *     case ssl.connect_nonblock(exception: false)

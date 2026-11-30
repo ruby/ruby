@@ -702,6 +702,46 @@ module OpenSSL
       def initialize(io, context = SSLContext.dtls, **kwargs)
         super
       end
+
+      # Works as SSLSocket#blocking, but also wakes up when #event_timeout
+      # expires, and calls #handle_events before retrying.
+      #
+      # _timeout_ applies to the whole operation and is not extended by a
+      # retransmission. A wait can end without progress, when the timer
+      # expires or a datagram that DTLS discards arrives, so the deadline is
+      # checked after each wait.
+      private def blocking(timeout = self.timeout)
+        if timeout
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+        end
+
+        while true
+          ret = yield
+          if :wait_readable != ret && :wait_writable != ret
+            return ret
+          end
+
+          wait = event_timeout
+          if deadline
+            now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            remaining = [0, deadline - now].max
+            wait = remaining if !wait || remaining < wait
+          end
+          if :wait_readable == ret
+            io.wait_readable(wait)
+          else
+            io.wait_writable(wait)
+          end
+
+          if deadline
+            now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            now < deadline or raise IO_TimeoutError,
+              "Timed out while waiting to become " \
+              "#{:wait_readable == ret ? "readable" : "writable"}!"
+          end
+          handle_events
+        end
+      end
     end
     end
 
