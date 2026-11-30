@@ -11640,7 +11640,13 @@ void
 rb_gc_impl_stress_set(void *objspace_ptr, VALUE flag)
 {
     global_objspace->gc_stressful = RTEST(flag);
-    global_objspace->gc_stress_mode = flag;
+
+    if (FIXNUM_P(flag)) {
+        global_objspace->gc_stress_mode = flag;
+    }
+    else {
+        global_objspace->gc_stress_mode = RTEST(flag) ? Qtrue : Qfalse;
+    }
 }
 
 static int
