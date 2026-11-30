@@ -1621,6 +1621,21 @@ class TestNetHTTPKeepAlive < Test::Unit::TestCase
     }
   end
 
+  def test_leaving_request_block_closes_connection
+    start {|http|
+      [
+        -> { http.request_get('/') { break } },
+        -> { catch(:done) { http.request_get('/') { throw :done } } },
+        -> { assert_raise(Interrupt) { http.request_get('/') { raise Interrupt } } },
+      ].each do |leave|
+        leave.call
+        assert_predicate http.instance_variable_get(:@socket), :closed?
+        res = http.get('/')
+        assert_kind_of Net::HTTPResponse, res
+      end
+    }
+  end
+
   def test_keep_alive_server_close
     def @server.run(sock)
       sock.close

@@ -2520,6 +2520,7 @@ module Net   #:nodoc:
 
     def transport_request(req)
       count = 0
+      finished = false
       begin
         body_sent = false
         begin_transport req
@@ -2569,17 +2570,18 @@ module Net   #:nodoc:
           retry
         end
         debug "Conn close because of error #{exception}"
-        @socket.close if @socket
         raise
       end
 
       @socket.close unless body_sent
       end_transport req, res
+      finished = true
       res
     rescue => exception
       debug "Conn close because of error #{exception}"
-      @socket.close if @socket
       raise exception
+    ensure
+      @socket.close if !finished && @socket && !@socket.closed?
     end
 
     def begin_transport(req)
