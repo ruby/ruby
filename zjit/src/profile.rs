@@ -280,6 +280,7 @@ pub struct Flags(u32);
 impl Flags {
     const NONE: u32 = 0;
     const IS_IMMEDIATE: u32 = 1 << 0;
+    // 1 << 1 is unused. It was IS_EMBEDDED, which only duplicated the layout bits of the shape ID.
     /// Object is a T_OBJECT
     const IS_T_OBJECT: u32 = 1 << 2;
     /// Object is a struct with embedded fields
