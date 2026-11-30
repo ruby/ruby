@@ -2613,7 +2613,6 @@ fix_sp_depth(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     return stack_max;
 }
 
-#ifdef USE_ISEQ_NODE_ID
 static void
 add_node_id(uint8_t *node_ids, unsigned int *node_ids_size, int node_id, int *prev_node_id)
 {
@@ -2626,7 +2625,6 @@ add_node_id(uint8_t *node_ids, unsigned int *node_ids_size, int node_id, int *pr
         node_ids[(*node_ids_size)++] = zz ? (byte | 0x80) : byte;
     } while (zz);
 }
-#endif
 
 static int
 add_insn_info(struct iseq_insn_info_entry *insns_info, unsigned int *positions,
@@ -2807,11 +2805,9 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
 
     VALUE positions_buf;
     unsigned int *positions = ALLOCV_N(unsigned int, positions_buf, insn_num);
-#ifdef USE_ISEQ_NODE_ID
     uint8_t *node_ids = ALLOC_N(uint8_t, (size_t)insn_num * 5);
     unsigned int node_ids_size = 0;
     int prev_node_id = 0;
-#endif
     if (ISEQ_IS_SIZE(body)) {
         body->is_entries = ZALLOC_N(union iseq_inline_storage_entry, ISEQ_IS_SIZE(body));
     }
@@ -2982,9 +2978,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                     }
                 }
                 if (add_insn_info(insns_info, positions, insns_info_index, code_index, iobj)) insns_info_index++;
-#ifdef USE_ISEQ_NODE_ID
                 add_node_id(node_ids, &node_ids_size, iobj->insn_info.node_id, &prev_node_id);
-#endif
                 code_index += len;
                 break;
             }
@@ -3020,9 +3014,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                                           "iseq_set_sequence: adjust bug (ISEQ_ELEMENT_ADJUST must not be the first in iseq)");
                         }
                         if (add_adjust_info(insns_info, positions, insns_info_index, code_index, adjust)) insns_info_index++;
-#ifdef USE_ISEQ_NODE_ID
                         add_node_id(node_ids, &node_ids_size, -1, &prev_node_id);
-#endif
                     }
                     if (diff > 1) {
                         generated_iseq[code_index++] = BIN(adjuststack);
@@ -3036,9 +3028,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                         SIZED_FREE_N(generated_iseq, generated_iseq_size);
                         SIZED_FREE_N(insns_info, insns_info_size);
                         ALLOCV_END(positions_buf);
-#ifdef USE_ISEQ_NODE_ID
                         SIZED_FREE_N(node_ids, (size_t)insns_info_size * 5);
-#endif
                         if (ISEQ_MBITS_BUFLEN(code_size) > 1) {
                             SIZED_FREE_N(mark_offset_bits, ISEQ_MBITS_BUFLEN(code_index));
                         }
@@ -3078,20 +3068,16 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
 
     /* get rid of memory leak when REALLOC failed */
     body->insns_info.body = insns_info;
-#ifdef USE_ISEQ_NODE_ID
     body->insns_info.node_ids = node_ids;
-#endif
 
     SIZED_REALLOC_N(insns_info, struct iseq_insn_info_entry, insns_info_index, insns_info_size);
     body->insns_info.body = insns_info;
     body->insns_info.size = insns_info_index;
     body->insns_info.succ_index_table = rb_iseq_insns_info_encode_positions(body->iseq_size, positions, insns_info_index);
     ALLOCV_END(positions_buf);
-#ifdef USE_ISEQ_NODE_ID
     SIZED_REALLOC_N(node_ids, uint8_t, node_ids_size, (size_t)insns_info_size * 5);
     body->insns_info.node_ids = node_ids;
     body->insns_info.node_ids_size = node_ids_size;
-#endif
 
     ALLOCV_END(ic_site_buf);
     return COMPILE_OK;
@@ -12775,12 +12761,10 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
     }
 
     VALUE node_ids = Qfalse;
-#ifdef USE_ISEQ_NODE_ID
     node_ids = rb_hash_aref(misc, ID2SYM(rb_intern("node_ids")));
     if (!RB_TYPE_P(node_ids, T_ARRAY)) {
         rb_raise(rb_eTypeError, "node_ids is not an array");
     }
-#endif
 
     if (RB_TYPE_P(arg_opt_labels, T_ARRAY)) {
         len = RARRAY_LENINT(arg_opt_labels);
@@ -13627,19 +13611,15 @@ ibf_dump_insns_info_body(struct ibf_dump *dump, const rb_iseq_t *iseq)
     const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
     const struct iseq_insn_info_entry *entries = body->insns_info.body;
 
-#ifdef USE_ISEQ_NODE_ID
     ibf_dump_write_small_value(dump, body->insns_info.node_ids_size);
-#endif
     unsigned int i;
     for (i = 0; i < body->insns_info.size; i++) {
         ibf_dump_write_small_value(dump, entries[i].line_no);
         ibf_dump_write_small_value(dump, entries[i].events);
     }
-#ifdef USE_ISEQ_NODE_ID
     if (body->insns_info.node_ids_size > 0) {
         ibf_dump_write(dump, body->insns_info.node_ids, body->insns_info.node_ids_size);
     }
-#endif
 
     return offset;
 }
@@ -13651,15 +13631,12 @@ ibf_load_insns_info_body(const struct ibf_load *load, ibf_offset_t body_offset, 
     ibf_offset_t reading_pos = body_offset;
     struct iseq_insn_info_entry *entries = ALLOC_N(struct iseq_insn_info_entry, size);
 
-#ifdef USE_ISEQ_NODE_ID
     const unsigned int node_ids_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
-#endif
     unsigned int i;
     for (i = 0; i < size; i++) {
         entries[i].line_no = (int)ibf_load_small_value(load, &reading_pos);
         entries[i].events = (rb_event_flag_t)ibf_load_small_value(load, &reading_pos);
     }
-#ifdef USE_ISEQ_NODE_ID
     if (node_ids_size > 0) {
         if (node_ids_size > load->current_buffer->size - reading_pos) {
             rb_raise(rb_eRuntimeError, "invalid byte sequence");
@@ -13669,7 +13646,6 @@ ibf_load_insns_info_body(const struct ibf_load *load, ibf_offset_t body_offset, 
         load_body->insns_info.node_ids = node_ids;
         load_body->insns_info.node_ids_size = node_ids_size;
     }
-#endif
     load_body->insns_info.body = entries;
 }
 

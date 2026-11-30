@@ -131,9 +131,6 @@ If `rb_vm_check_ints()` is called between the `RUBY_ASSERT_CRITICAL_SECTION_ENTE
 #include "const_path.h"
 
 #include "ruby/thread_native.h"
-#ifndef USE_ISEQ_NODE_ID
-#define USE_ISEQ_NODE_ID 1
-#endif
 
 #if defined(NSIG_MAX)           /* POSIX issue 8 */
 # undef NSIG
@@ -505,10 +502,8 @@ struct rb_iseq_constant_body {
         const struct iseq_insn_info_entry *body;
         struct succ_index_table *succ_index_table;
         unsigned int size;
-#ifdef USE_ISEQ_NODE_ID
         unsigned int node_ids_size;
         const uint8_t *node_ids;
-#endif
     } insns_info;
 
     const ID *local_table;		/* must free */
