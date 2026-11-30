@@ -3772,8 +3772,8 @@ void
 rb_vm_register_special_exception_str(enum ruby_special_exceptions sp, VALUE cls, VALUE mesg)
 {
     rb_vm_t *vm = GET_VM();
-    VALUE exc = rb_exc_new3(cls, rb_obj_freeze(mesg));
-    OBJ_FREEZE(exc);
+    VALUE exc = rb_exc_new3(cls, RB_OBJ_SET_FROZEN_SHAREABLE(mesg));
+    RB_OBJ_SET_FROZEN_SHAREABLE(exc);
     ((VALUE *)vm->special_exceptions)[sp] = exc;
     rb_vm_register_global_object(exc);
 }
