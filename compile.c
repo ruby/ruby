@@ -13317,17 +13317,16 @@ ibf_load_builtin(const struct ibf_load *load, ibf_offset_t *offset)
 static int
 ibf_dump_insn_info(struct ibf_dump *dump, const rb_iseq_t *iseq, unsigned int pos, int prev_line)
 {
-    int line = rb_iseq_line_no(iseq, pos);
-    rb_iseq_events_t events = rb_iseq_events(iseq, pos);
+    struct iseq_insn_info_entry info = rb_iseq_insn_info_at(iseq, pos);
 
-    if (line == prev_line) {
-        ibf_dump_write_small_value(dump, events << 1);
+    if (info.line_no == prev_line) {
+        ibf_dump_write_small_value(dump, info.events << 1);
     }
     else {
-        ibf_dump_write_small_value(dump, (events << 1) | 1);
-        ibf_dump_write_small_int32(dump, line - prev_line);
+        ibf_dump_write_small_value(dump, (info.events << 1) | 1);
+        ibf_dump_write_small_int32(dump, info.line_no - prev_line);
     }
-    return line;
+    return info.line_no;
 }
 
 static ibf_offset_t
