@@ -881,7 +881,7 @@ typedef struct rb_global_objspace {
         int arena_count;                        /* current mapped arenas (for GC.stat total_pages) */
         int advised_count;                      /* page bodies with MADV_* applied (for GC.stat discarded pages) */
         size_t arenas_unmapped;                 /* cumulative arenas munmapped (for GC.stat) */
-        size_t released_since_reclaim;          /* page_pool_reclaim has nothing to do while 0 */
+        bool reclaim_pending;                   /* a body was released since the last page_pool_reclaim */
     } page_pool;
 
     /* Pages held by zombie objspaces (sum of their zombie_pages), and what was left of
@@ -1010,7 +1010,7 @@ global_objspace_init(void)
         g->tdata_unsafe_free_cache = NULL;
         g->tdata_unsafe_free_cache_len = 0;
         g->page_pool.arenas_unmapped = 0;
-        g->page_pool.released_since_reclaim = 0;
+        g->page_pool.reclaim_pending = false;
         g->page_pool.can_advise = page_pool_advise_supported();
         global_objspace = g;
     }
@@ -2855,7 +2855,7 @@ page_pool_release_locked(struct heap_page_body *body, struct arena_descriptor *a
 
     arena->free_mask |= bit;
     arena->zeroed_mask &= ~bit;
-    global_objspace->page_pool.released_since_reclaim++;
+    global_objspace->page_pool.reclaim_pending = true;
     asan_poison_memory_region(body, HEAP_PAGE_SIZE);
 }
 #endif
@@ -2890,11 +2890,11 @@ page_pool_reclaim(rb_global_objspace_t *g)
     rb_native_mutex_lock(&g->page_pool.lock);
 
     /* Only a release can create a body to advise or a fully free arena to unmap. */
-    if (g->page_pool.released_since_reclaim == 0) {
+    if (!g->page_pool.reclaim_pending) {
         rb_native_mutex_unlock(&g->page_pool.lock);
         return;
     }
-    g->page_pool.released_since_reclaim = 0;
+    g->page_pool.reclaim_pending = false;
 
     /* Step A — advise free bodies (immediate release: drop RSS now if the platform
      * allows).  The mask is in address order, so walking it issues one call per run of
@@ -5855,7 +5855,8 @@ gc_sweep_finish(rb_objspace_t *objspace)
     gc_prof_set_heap_info(objspace);
     heap_pages_free_unused_pages(objspace);
     if (rb_gc_single_objspace_p()) {
-        /* gc_marks_finish retains ~2/3 of empty pages in objspace->empty_pages for reuse,
+        /* Also on minors: majors may be rare or disabled (rgengc_allow_full_mark: false).
+         * gc_marks_finish retains ~2/3 of empty pages in objspace->empty_pages for reuse,
          * only the excess reaches the pool. */
         page_pool_reclaim(global_objspace);
     }
@@ -10557,6 +10558,9 @@ rb_gc_impl_prepare_heap(void *objspace_ptr)
     objspace->heap_pages.allocatable_bytes = 0;
     heap_pages_freeable_pages = objspace->empty_pages_count;
     heap_pages_free_unused_pages(objspace_ptr);
+    if (rb_gc_single_objspace_p()) {
+        page_pool_reclaim(global_objspace);
+    }
     GC_ASSERT(heap_pages_freeable_pages == 0);
     GC_ASSERT(objspace->empty_pages_count == 0);
 
