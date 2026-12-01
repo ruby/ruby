@@ -644,7 +644,7 @@ numparam_id_p(struct parser_params *p, ID id)
     unsigned int idx = NUMPARAM_ID_TO_IDX(id);
     return idx > 0 && idx <= NUMPARAM_MAX;
 }
-static void numparam_name(struct parser_params *p, ID id);
+static bool numparam_name(struct parser_params *p, ID id);
 
 #ifdef RIPPER
 static void
@@ -13597,6 +13597,7 @@ assignable0(struct parser_params *p, ID id, const char **err)
                               NUMPARAM_ID_TO_IDX(id));
                 return -1;
             }
+            if (numparam_name(p, id)) return -1;
             if (dvar_curr(p, id)) return NODE_DASGN;
             if (dvar_defined(p, id)) return NODE_DASGN;
             if (local_id(p, id)) return NODE_LASGN;
@@ -15179,12 +15180,13 @@ local_tbl(struct parser_params *p)
     return tbl;
 }
 
-static void
+static bool
 numparam_name(struct parser_params *p, ID id)
 {
-    if (!NUMPARAM_ID_P(id)) return;
+    if (!NUMPARAM_ID_P(id)) return false;
     compile_error(p, "_%d is reserved for numbered parameter",
         NUMPARAM_ID_TO_IDX(id));
+    return true;
 }
 
 static void
