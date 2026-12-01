@@ -5438,28 +5438,38 @@ pm_token_is_it(const uint8_t *start, const uint8_t *end) {
 }
 
 /**
- * Returns true if the given bounds comprise a numbered parameter (i.e., they
- * are of the form /^_\d$/).
+ * Returns true if the given name is a numbered parameter (_1 through _9).
  */
 static PRISM_INLINE bool
+pm_name_is_numbered_parameter(const uint8_t *name, size_t length) {
+    return length == 2 && name[0] == '_' && name[1] != '0' && pm_char_is_decimal_digit(name[1]);
+}
+
+static PRISM_INLINE bool
 pm_token_is_numbered_parameter(const pm_parser_t *parser, uint32_t start, uint32_t length) {
-    return (
-        (length == 2) &&
-        (parser->start[start] == '_') &&
-        (parser->start[start + 1] != '0') &&
-        pm_char_is_decimal_digit(parser->start[start + 1])
-    );
+    return pm_name_is_numbered_parameter(parser->start + start, length);
 }
 
 /**
- * Ensure the given bounds do not comprise a numbered parameter. If they do, add
- * an appropriate error message to the parser.
+ * Report a reserved numbered parameter at the original spelling of its name.
  */
 static PRISM_INLINE void
-pm_refute_numbered_parameter(pm_parser_t *parser, uint32_t start, uint32_t length) {
-    if (pm_token_is_numbered_parameter(parser, start, length)) {
-        pm_parser_err_content(parser, start, length, PM_ERR_PARAMETER_NUMBERED_RESERVED);
+pm_refute_numbered_parameter(pm_parser_t *parser, pm_location_t location, const uint8_t *name, size_t length) {
+    if (pm_name_is_numbered_parameter(name, length)) {
+        pm_diagnostic_list_append_slice(
+            &parser->metadata_arena,
+            &parser->error_list,
+            location.start,
+            location.length,
+            PM_ERR_PARAMETER_NUMBERED_RESERVED,
+            pm_diagnostic_slice(name, length)
+        );
     }
+}
+
+static PRISM_INLINE void
+pm_refute_numbered_parameter_at(pm_parser_t *parser, pm_location_t location) {
+    pm_refute_numbered_parameter(parser, location, parser->start + location.start, location.length);
 }
 
 /**
@@ -5468,7 +5478,8 @@ pm_refute_numbered_parameter(pm_parser_t *parser, uint32_t start, uint32_t lengt
  */
 static pm_local_variable_target_node_t *
 pm_local_variable_target_node_create(pm_parser_t *parser, const pm_location_t *location, pm_constant_id_t name, uint32_t depth) {
-    pm_refute_numbered_parameter(parser, location->start, location->length);
+    const pm_constant_t *constant = pm_constant_pool_id_to_constant(&parser->constant_pool, name);
+    pm_refute_numbered_parameter(parser, *location, constant->start, constant->length);
 
     return pm_local_variable_target_node_new(
         parser->arena,
@@ -7215,7 +7226,7 @@ static bool
 pm_parser_parameter_name_check(pm_parser_t *parser, const pm_token_t *name) {
     // We want to check whether the parameter name is a numbered parameter or
     // not.
-    pm_refute_numbered_parameter(parser, PM_TOKEN_START(parser, name), PM_TOKEN_LENGTH(name));
+    pm_refute_numbered_parameter_at(parser, TOK2LOC(parser, name));
 
     // Otherwise we'll fetch the constant id for the parameter name and check
     // whether it's already in the current scope.
@@ -13707,7 +13718,7 @@ parse_write(pm_parser_t *parser, pm_node_t *target, pm_token_t *operator, pm_nod
                     // =, so we know it's a local variable write.
                     pm_location_t message_loc = call->message_loc;
 
-                    pm_refute_numbered_parameter(parser, message_loc.start, message_loc.length);
+                    pm_refute_numbered_parameter_at(parser, message_loc);
                     pm_parser_local_add_location(parser, &message_loc, 0);
 
                     pm_constant_id_t constant_id = pm_parser_constant_id_raw(parser, parser->start + PM_LOCATION_START(&message_loc), parser->start + PM_LOCATION_END(&message_loc));
@@ -16840,7 +16851,7 @@ parse_method_definition_name(pm_parser_t *parser) {
             parser_lex(parser);
             return parser->previous;
         case PM_TOKEN_IDENTIFIER:
-            pm_refute_numbered_parameter(parser, PM_TOKEN_START(parser, &parser->current), PM_TOKEN_LENGTH(&parser->current));
+            pm_refute_numbered_parameter_at(parser, TOK2LOC(parser, &parser->current));
             parser_lex(parser);
             return parser->previous;
         case PM_CASE_OPERATOR:
@@ -17288,8 +17299,9 @@ parse_pattern(pm_parser_t *parser, pm_constant_id_set_t *captures, uint8_t flags
  */
 static void
 parse_pattern_capture(pm_parser_t *parser, pm_constant_id_set_t *captures, pm_constant_id_t capture, const pm_location_t *location) {
-    // Skip this capture if it starts with an underscore.
-    if (peek_at(parser, parser->start + location->start) == '_') return;
+    /* Skip this capture if it starts with an underscore. */
+    const pm_constant_t *name = pm_constant_pool_id_to_constant(&parser->constant_pool, capture);
+    if (name->length && name->start[0] == '_') return;
 
     if (!pm_constant_id_set_insert(&parser->scratch_arena, captures, capture)) {
         pm_parser_err(parser, location->start, location->length, PM_ERR_PATTERN_CAPTURE_DUPLICATE);
@@ -17517,25 +17529,37 @@ pm_slice_is_valid_local(const pm_parser_t *parser, const uint8_t *start, const u
  */
 static pm_node_t *
 parse_pattern_hash_implicit_value(pm_parser_t *parser, pm_constant_id_set_t *captures, pm_symbol_node_t *key) {
-    const pm_location_t *value_loc = &((pm_symbol_node_t *) key)->content_loc;
-    const uint8_t *start = parser->start + PM_LOCATION_START(value_loc);
-    const uint8_t *end = parser->start + PM_LOCATION_END(value_loc);
+    const pm_location_t *value_loc = &key->content_loc;
+    const uint8_t *name = pm_string_source(&key->unescaped);
+    size_t length = pm_string_length(&key->unescaped);
 
-    pm_constant_id_t constant_id = pm_parser_constant_id_raw(parser, start, end);
-    int depth = -1;
+    /* A non-ASCII Unicode escape names a UTF-8 symbol, even in another source encoding. */
+    if ((PM_NODE_FLAG_P(key, PM_SYMBOL_FLAGS_FORCED_UTF8_ENCODING) && parser->encoding != PM_ENCODING_UTF_8_ENTRY) ||
+        !pm_slice_is_valid_local(parser, name, name + length)) {
+        pm_parser_err_node(parser, UP(key), PM_ERR_PATTERN_HASH_KEY_LOCALS);
 
-    if (pm_slice_is_valid_local(parser, start, end)) {
-        depth = pm_parser_local_depth_constant_id(parser, constant_id);
-    } else {
-        pm_parser_err(parser, PM_NODE_START(key), PM_NODE_LENGTH(key), PM_ERR_PATTERN_HASH_KEY_LOCALS);
-
-        if ((end > start) && ((end[-1] == '!') || (end[-1] == '?'))) {
-            pm_parser_err_content(parser, value_loc->start, value_loc->length, PM_ERR_INVALID_LOCAL_VARIABLE_WRITE);
+        if (length && (name[length - 1] == '!' || name[length - 1] == '?')) {
+            pm_diagnostic_list_append_slice(
+                &parser->metadata_arena,
+                &parser->error_list,
+                value_loc->start,
+                value_loc->length,
+                PM_ERR_INVALID_LOCAL_VARIABLE_WRITE,
+                pm_diagnostic_slice(name, length)
+            );
         }
+
+        return UP(pm_error_recovery_node_create(parser, value_loc->start, value_loc->length));
     }
 
+    const uint8_t *start = parser->start + value_loc->start;
+    pm_constant_id_t constant_id = (name == start)
+        ? pm_parser_constant_id_raw(parser, start, start + length)
+        : pm_parser_constant_insert(parser, name, length);
+
+    int depth = pm_parser_local_depth_constant_id(parser, constant_id);
     if (depth == -1) {
-        pm_parser_local_add(parser, constant_id, start, end, 0);
+        pm_locals_write(parser, constant_id, value_loc->start, value_loc->length, 0);
     }
 
     parse_pattern_capture(parser, captures, constant_id, value_loc);
@@ -17965,13 +17989,14 @@ parse_pattern_alternation_error_each(const pm_node_t *node, void *data) {
     pm_parser_t *parser = (pm_parser_t *) data;
 
     switch (PM_NODE_TYPE(node)) {
-        case PM_LOCAL_VARIABLE_TARGET_NODE:
-            // Underscore-prefixed names are not captures, see
-            // parse_pattern_capture.
-            if (peek_at(parser, parser->start + PM_NODE_START(node)) != '_') {
+        case PM_LOCAL_VARIABLE_TARGET_NODE: {
+            /* Underscore-prefixed names are not captures, see parse_pattern_capture. */
+            const pm_constant_t *name = pm_constant_pool_id_to_constant(&parser->constant_pool, ((const pm_local_variable_target_node_t *) node)->name);
+            if (name->length && name->start[0] != '_') {
                 pm_parser_err(parser, PM_NODE_START(node), PM_NODE_LENGTH(node), PM_ERR_PATTERN_CAPTURE_IN_ALTERNATIVE);
             }
             return PM_VISIT_SKIP;
+        }
         case PM_ARRAY_PATTERN_NODE:
         case PM_ASSOC_NODE:
         case PM_ASSOC_SPLAT_NODE:
@@ -18825,7 +18850,7 @@ parse_def(pm_parser_t *parser, pm_binding_power_t binding_power, uint8_t flags, 
                 operator = parser->previous;
                 name = parse_method_definition_name(parser);
             } else {
-                pm_refute_numbered_parameter(parser, PM_TOKEN_START(parser, &parser->previous), PM_TOKEN_LENGTH(&parser->previous));
+                pm_refute_numbered_parameter_at(parser, TOK2LOC(parser, &parser->previous));
                 pm_parser_scope_push(parser, true);
 
                 name = parser->previous;
@@ -21869,7 +21894,7 @@ parse_and_equal(pm_parser_t *parser, pm_node_t *node, pm_binding_power_t previou
             // receiver that could have been a local variable) then we
             // will transform it into a local variable write.
             if (PM_NODE_FLAG_P(cast, PM_CALL_NODE_FLAGS_VARIABLE_CALL)) {
-                pm_refute_numbered_parameter(parser, cast->message_loc.start, cast->message_loc.length);
+                pm_refute_numbered_parameter_at(parser, cast->message_loc);
                 pm_constant_id_t constant_id = pm_parser_local_add_location(parser, &cast->message_loc, 1);
                 parser_lex(parser);
 
@@ -22002,7 +22027,7 @@ parse_or_equal(pm_parser_t *parser, pm_node_t *node, pm_binding_power_t previous
             // receiver that could have been a local variable) then we
             // will transform it into a local variable write.
             if (PM_NODE_FLAG_P(cast, PM_CALL_NODE_FLAGS_VARIABLE_CALL)) {
-                pm_refute_numbered_parameter(parser, cast->message_loc.start, cast->message_loc.length);
+                pm_refute_numbered_parameter_at(parser, cast->message_loc);
                 pm_constant_id_t constant_id = pm_parser_local_add_location(parser, &cast->message_loc, 1);
                 parser_lex(parser);
 
@@ -22132,7 +22157,7 @@ parse_operator_equal(pm_parser_t *parser, pm_node_t *node, pm_binding_power_t pr
 
             /* Register a new local before lexing the first RHS token. */
             if (PM_NODE_FLAG_P(cast, PM_CALL_NODE_FLAGS_VARIABLE_CALL)) {
-                pm_refute_numbered_parameter(parser, cast->message_loc.start, cast->message_loc.length);
+                pm_refute_numbered_parameter_at(parser, cast->message_loc);
                 pm_constant_id_t constant_id = pm_parser_local_add_location(parser, &cast->message_loc, 1);
                 parser_lex(parser);
 
