@@ -191,8 +191,11 @@ perf script --fields +pid > /tmp/test.perf
 You can also profile the number of cycles consumed by code generated from each kind of HIR instruction.
 
 ```bash
-# Install perf
+# Install perf (Debian/Ubuntu)
 apt-get install linux-tools-common linux-tools-generic linux-tools-`uname -r`
+
+# Install perf (SLES/openSUSE)
+sudo zypper install perf
 
 # [Optional] Allow running perf without sudo
 echo 0 | sudo tee /proc/sys/kernel/kptr_restrict

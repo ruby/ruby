@@ -40,6 +40,12 @@ sudo apt install bpftrace systemtap-sdt-dev
 sudo apt remove dtrace
 ```
 
+On SLES/openSUSE, you can use the following command:
+
+```shell
+sudo zypper install bpftrace systemtap-sdt-devel
+```
+
 Build the `ruby` executable.  Make sure the `ruby` executable is built with USDT trace points.  If
 the `configure` command detectes the `dtrace` command line tool, it should be enabled by default. If
 not, add `--with-dtrace` to the `configure` command.  You can use the `readelf -n` command to check
