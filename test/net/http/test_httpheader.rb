@@ -394,6 +394,12 @@ class HTTPHeaderTest < Test::Unit::TestCase
     try_chunked false, 'gzip'
   end
 
+  def test_chunked_not_a_list_member
+    try_chunked false, 'identity chunked'
+    try_chunked false, 'gzip;param=chunked'
+    try_chunked false, 'x/chunked'
+  end
+
   def try_chunked(bool, str)
     @c['transfer-encoding'] = str
     assert_equal bool, @c.chunked?
