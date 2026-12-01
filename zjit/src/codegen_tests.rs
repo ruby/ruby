@@ -6334,6 +6334,25 @@ fn test_array_fixnum_aset_frozen() {
     "), @"FrozenError");
 }
 
+// A call that resolves to rb_ary_aset without going through opt_aset checks
+// for a frozen receiver before it checks the index.
+#[test]
+fn test_array_aset_alias_frozen_out_of_bounds() {
+    assert_snapshot!(inspect("
+        class Array; alias set []=; end
+        def test(arr, idx, val)
+          arr.set(idx, val)
+        end
+        test([1,2,3], 1, 9)
+        test([1,2,3], 1, 9)
+        begin
+          test([1,2,3].freeze, -10, 9)
+        rescue => e
+          e.class
+        end
+    "), @"FrozenError");
+}
+
 #[test]
 fn test_array_fixnum_aset_array_subclass() {
     eval("

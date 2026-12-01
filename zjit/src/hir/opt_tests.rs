@@ -16213,8 +16213,10 @@ mod hir_opt_tests {
           PatchPoint NoSingletonClass(Array@0x1008)
           PatchPoint MethodRedefined(Array@0x1008, []=@0x1010, cme:0x1018)
           v35:ArrayExact = GuardType v10, ArrayExact recompile
-          v38:CInt64[1] = Const CInt64(1)
-          ArrayStore v35, v38, v19
+          v36:CUInt64 = LoadField v35, :RBASIC_FLAGS@0x1040
+          v37:CUInt64 = GuardNoBitsSet v36, RUBY_FL_FREEZE=CUInt64(2048)
+          v40:CInt64[1] = Const CInt64(1)
+          ArrayStore v35, v40, v19
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v19
@@ -16251,8 +16253,10 @@ mod hir_opt_tests {
           PatchPoint MethodRedefined(Array@0x1008, []=@0x1010, cme:0x1018)
           v39:ArrayExact = GuardType v14, ArrayExact recompile
           v40:Fixnum = GuardType v15, Fixnum recompile
-          v41:CInt64 = UnboxFixnum v40
-          ArrayStore v39, v41, v16
+          v41:CUInt64 = LoadField v39, :RBASIC_FLAGS@0x1040
+          v42:CUInt64 = GuardNoBitsSet v41, RUBY_FL_FREEZE=CUInt64(2048)
+          v43:CInt64 = UnboxFixnum v40
+          ArrayStore v39, v43, v16
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v16
@@ -29825,7 +29829,7 @@ mod hir_opt_tests {
     }
 
     #[test]
-    fn test_array_aset_immediates_share_flags_load() {
+    fn test_array_aset_immediates_reload_flags() {
         eval("
             def test(arr)
               arr[0] = 1
@@ -29852,15 +29856,19 @@ mod hir_opt_tests {
           PatchPoint NoSingletonClass(Array@0x1008)
           PatchPoint MethodRedefined(Array@0x1008, []=@0x1010, cme:0x1018)
           v47:ArrayExact = GuardType v10, ArrayExact recompile
-          v56:CInt64[0] = Const CInt64(0)
-          ArrayStore v47, v56, v17
+          v48:CUInt64 = LoadField v47, :RBASIC_FLAGS@0x1040
+          v49:CUInt64 = GuardNoBitsSet v48, RUBY_FL_FREEZE=CUInt64(2048)
+          v60:CInt64[0] = Const CInt64(0)
+          ArrayStore v47, v60, v17
           PatchPoint NoEPEscape(test)
           v29:Fixnum[1] = Const Value(1)
           v31:Fixnum[2] = Const Value(2)
           PatchPoint NoSingletonClass(Array@0x1008)
           PatchPoint MethodRedefined(Array@0x1008, []=@0x1010, cme:0x1018)
-          v57:CInt64[1] = Const CInt64(1)
-          ArrayStore v47, v57, v31
+          v56:CUInt64 = LoadField v47, :RBASIC_FLAGS@0x1040
+          v57:CUInt64 = GuardNoBitsSet v56, RUBY_FL_FREEZE=CUInt64(2048)
+          v61:CInt64[1] = Const CInt64(1)
+          ArrayStore v47, v61, v31
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v31
@@ -29868,7 +29876,7 @@ mod hir_opt_tests {
     }
 
     #[test]
-    fn test_array_incr_pair_shares_flags_load() {
+    fn test_array_incr_pair_reloads_flags() {
         eval("
             def test(arr, i, j)
               arr[i] += 1
@@ -29908,27 +29916,31 @@ mod hir_opt_tests {
           v77:Fixnum = GuardType v74, Fixnum recompile
           v78:Fixnum = FixnumAdd v77, v28
           PatchPoint MethodRedefined(Array@0x1008, []=@0x1078, cme:0x1080)
-          v84:CInt64 = UnboxFixnum v70
-          ArrayStore v69, v84, v78
+          v84:CUInt64 = LoadField v69, :RBASIC_FLAGS@0x10a8
+          v85:CUInt64 = GuardNoBitsSet v84, RUBY_FL_FREEZE=CUInt64(2048)
+          v86:CInt64 = UnboxFixnum v70
+          ArrayStore v69, v86, v78
           PatchPoint NoEPEscape(test)
           v40:NilClass = Const Value(nil)
           PatchPoint NoSingletonClass(Array@0x1008)
           PatchPoint MethodRedefined(Array@0x1008, []@0x1010, cme:0x1018)
-          v90:Fixnum = GuardType v16, Fixnum recompile
-          v91:CInt64 = UnboxFixnum v90
-          v92:CInt64 = ArrayLength v69
-          v93:CInt64 = AdjustBounds v91, v92
-          v94:BasicObject = ArrayArefChecked v69, v93, v92
+          v92:Fixnum = GuardType v16, Fixnum recompile
+          v93:CInt64 = UnboxFixnum v92
+          v94:CInt64 = ArrayLength v69
+          v95:CInt64 = AdjustBounds v93, v94
+          v96:BasicObject = ArrayArefChecked v69, v95, v94
           v50:Fixnum[1] = Const Value(1)
           PatchPoint MethodRedefined(Integer@0x1040, +@0x1048, cme:0x1050)
-          v97:Fixnum = GuardType v94, Fixnum recompile
-          v98:Fixnum = FixnumAdd v97, v50
+          v99:Fixnum = GuardType v96, Fixnum recompile
+          v100:Fixnum = FixnumAdd v99, v50
           PatchPoint MethodRedefined(Array@0x1008, []=@0x1078, cme:0x1080)
-          v104:CInt64 = UnboxFixnum v90
-          ArrayStore v69, v104, v98
+          v106:CUInt64 = LoadField v69, :RBASIC_FLAGS@0x10a8
+          v107:CUInt64 = GuardNoBitsSet v106, RUBY_FL_FREEZE=CUInt64(2048)
+          v108:CInt64 = UnboxFixnum v92
+          ArrayStore v69, v108, v100
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v98
+          Return v100
         ");
     }
 
@@ -29963,14 +29975,18 @@ mod hir_opt_tests {
           PatchPoint NoSingletonClass(Array@0x1008)
           PatchPoint MethodRedefined(Array@0x1008, []=@0x1010, cme:0x1018)
           v51:ArrayExact = GuardType v14, ArrayExact recompile
-          v60:CInt64[0] = Const CInt64(0)
-          ArrayStore v51, v60, v15
+          v52:CUInt64 = LoadField v51, :RBASIC_FLAGS@0x1040
+          v53:CUInt64 = GuardNoBitsSet v52, RUBY_FL_FREEZE=CUInt64(2048)
+          v64:CInt64[0] = Const CInt64(0)
+          ArrayStore v51, v64, v15
           PatchPoint NoEPEscape(test)
           v34:Fixnum[1] = Const Value(1)
           PatchPoint NoSingletonClass(Array@0x1008)
           PatchPoint MethodRedefined(Array@0x1008, []=@0x1010, cme:0x1018)
-          v61:CInt64[1] = Const CInt64(1)
-          ArrayStore v51, v61, v16
+          v60:CUInt64 = LoadField v51, :RBASIC_FLAGS@0x1040
+          v61:CUInt64 = GuardNoBitsSet v60, RUBY_FL_FREEZE=CUInt64(2048)
+          v65:CInt64[1] = Const CInt64(1)
+          ArrayStore v51, v65, v16
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v16
