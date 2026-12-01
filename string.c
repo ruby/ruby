@@ -2844,6 +2844,7 @@ rb_str_modify_expand(VALUE str, rb_len_t expand)
 {
     RUBY_ASSERT(ruby_thread_has_gvl_p());
 
+    int independent = str_independent(str);
     int termlen = TERM_LEN(str);
     rb_len_t len = RSTRING_LEN(str);
 
@@ -2854,7 +2855,7 @@ rb_str_modify_expand(VALUE str, rb_len_t expand)
         rb_raise(rb_eArgError, "string size too big");
     }
 
-    if (!str_independent(str)) {
+    if (!independent) {
         str_make_independent_expand(str, len, expand, termlen);
     }
     else if (expand > 0) {
@@ -3579,9 +3580,9 @@ rb_str_set_len(VALUE str, rb_len_t len)
     RUBY_ASSERT(ruby_thread_has_gvl_p());
 
     rb_len_t capa;
-    const int termlen = TERM_LEN(str);
 
     str_modifiable(str);
+    const int termlen = TERM_LEN(str);
     if (STR_SHARED_P(str)) {
         rb_raise(rb_eRuntimeError, "can't set length of shared string");
     }
