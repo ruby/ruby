@@ -1022,9 +1022,9 @@ rb_iseq_translate_threaded_code(rb_iseq_t *iseq)
     VALUE *encoded = (VALUE *)ISEQ_BODY(iseq)->iseq_encoded;
 
     for (i = 0; i < ISEQ_BODY(iseq)->iseq_size; /* */ ) {
-        int insn = (int)ISEQ_BODY(iseq)->iseq_encoded[i];
+        int insn = (int)vm_insn_unpack_insn(encoded[i]);
         int len = insn_len(insn);
-        encoded[i] = (VALUE)table[insn];
+        encoded[i] = vm_insn_repack_insn(encoded[i], (VALUE)table[insn]);
         i += len;
     }
 #endif

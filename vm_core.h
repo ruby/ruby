@@ -426,6 +426,36 @@ struct iseq_insn_info {
 //  struct succ_index_table index;
 };
 
+#if OPT_DIRECT_THREADED_CODE
+/* An instruction slot keeps the encoded instruction (a handler offset, see
+ * TC_BASE_LABEL) in its low 32 bits; the high bits are free for other data. */
+#define VM_INSN_ENCODED_MASK ((VALUE)UINT32_MAX)
+static inline VALUE
+vm_insn_unpack_insn(VALUE slot)
+{
+    return slot & VM_INSN_ENCODED_MASK;
+}
+
+static inline VALUE
+vm_insn_repack_insn(VALUE slot, VALUE insn)
+{
+    RUBY_ASSERT((insn & ~VM_INSN_ENCODED_MASK) == 0);
+    return (slot & ~VM_INSN_ENCODED_MASK) | insn;
+}
+#else
+static inline VALUE
+vm_insn_unpack_insn(VALUE slot)
+{
+    return slot;
+}
+
+static inline VALUE
+vm_insn_repack_insn(VALUE slot, VALUE insn)
+{
+    return insn;
+}
+#endif
+
 struct rb_iseq_constant_body {
     unsigned int iseq_size;
     unsigned int stack_max; /* for stack overflow check */
