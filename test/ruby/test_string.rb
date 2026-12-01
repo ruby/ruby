@@ -1354,6 +1354,31 @@ class TestString < Test::Unit::TestCase
     };
   end
 
+  def test_initialize_capacity_chilled_string_warning
+    return unless @cls == String
+
+    assert_separately(["-W:deprecated"], "#{<<-"{#"}\n#{<<-'};'}")
+    $target = "abcd"
+    END {
+      $target.__send__(:initialize, capacity: 4096)
+      $target << ("\0\0\0D" * 1024).force_encoding(Encoding::UTF_32BE)
+      assert_equal(Encoding::UTF_32BE, $target.encoding)
+      assert_equal(4096, $target.bytesize)
+    }
+    {#
+      module ChangeEncodingWarning
+        def warn(message, category: nil, **kwargs)
+          if category == :deprecated
+            $target.force_encoding(Encoding::UTF_32BE)
+            return nil
+          end
+          super
+        end
+      end
+      Warning.extend(ChangeEncodingWarning)
+    };
+  end
+
   def test_append_as_bytes_chilled_string_warning
     return unless @cls == String
     # The argument grows inside the chilled string warning: the capacity
