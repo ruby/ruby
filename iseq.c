@@ -2463,17 +2463,30 @@ get_insn_info(const rb_iseq_t *iseq, size_t pos)
     return get_insn_info_succinct_bitvector(iseq, pos);
 }
 
+static struct iseq_insn_info_entry
+iseq_insn_info_at(const rb_iseq_t *iseq, size_t pos)
+{
+    const struct iseq_insn_info_entry *entry = get_insn_info(iseq, pos);
+    return entry ? *entry : (struct iseq_insn_info_entry){0};
+}
+
+static rb_iseq_events_t
+iseq_insn_events_at(const rb_iseq_t *iseq, size_t pos)
+{
+    const struct iseq_insn_info_entry *entry = get_insn_info(iseq, pos);
+    return entry ? entry->events : 0;
+}
+
 int
 rb_iseq_line_no(const rb_iseq_t *iseq, size_t pos)
 {
-    const struct iseq_insn_info_entry *entry = get_insn_info(iseq, pos);
+    return iseq_insn_info_at(iseq, pos).line_no;
+}
 
-    if (entry) {
-        return entry->line_no;
-    }
-    else {
-        return 0;
-    }
+struct iseq_insn_info_entry
+rb_iseq_insn_info_at(const rb_iseq_t *iseq, size_t pos)
+{
+    return iseq_insn_info_at(iseq, pos);
 }
 
 static int
@@ -2517,13 +2530,7 @@ rb_iseq_node_id(const rb_iseq_t *iseq, size_t pos)
 rb_iseq_events_t
 rb_iseq_events(const rb_iseq_t *iseq, size_t pos)
 {
-    const struct iseq_insn_info_entry *entry = get_insn_info(iseq, pos);
-    if (entry) {
-        return entry->events;
-    }
-    else {
-        return 0;
-    }
+    return iseq_insn_events_at(iseq, pos);
 }
 
 static void rb_iseq_trace_flag_cleared(const rb_iseq_t *iseq, size_t pos);
@@ -2822,7 +2829,7 @@ rb_iseq_disasm_insn(VALUE ret, const VALUE *code, size_t pos,
     }
 
     {
-        int line_no = rb_iseq_line_no(iseq, pos);
+        int line_no = iseq_insn_info_at(iseq, pos).line_no;
         int prev = pos == 0 ? 0 : rb_iseq_line_no(iseq, pos - 1);
         if (line_no && line_no != prev) {
             rb_len_t slen = RSTRING_LEN(str);
@@ -3229,16 +3236,15 @@ iseqw_trace_points(VALUE self)
 {
     const rb_iseq_t *iseq = iseqw_check(self);
     const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-    const struct iseq_insn_info *info = body->insns_info;
-    const struct iseq_insn_info_entry *entries = info->entries;
-    unsigned int i;
     VALUE ary = rb_ary_new();
+    struct iseq_insn_info_entry prev = {0};
 
-    for (i=0; i<info->size; i++) {
-        const struct iseq_insn_info_entry *entry = &entries[i];
-        if (entry->events) {
-            push_event_info(iseq, entry->events, entry->line_no, ary);
+    for (size_t pos = 0; pos < body->iseq_size; pos += insn_len(rb_vm_insn_decode(body->iseq_encoded[pos]))) {
+        struct iseq_insn_info_entry info = iseq_insn_info_at(iseq, pos);
+        if (info.events && (pos == 0 || info.line_no != prev.line_no || info.events != prev.events)) {
+            push_event_info(iseq, info.events, info.line_no, ary);
         }
+        prev = info;
     }
     return ary;
 }
@@ -3459,7 +3465,6 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
     unsigned int i;
     rb_len_t l;
     const struct rb_iseq_constant_body *const iseq_body = ISEQ_BODY(iseq);
-    const struct iseq_insn_info_entry *prev_insn_info;
     unsigned int pos;
     int last_line = 0;
     VALUE *seq, *iseq_original;
@@ -3701,14 +3706,14 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
 
     /* make body with labels and insert line number */
     body = rb_ary_new();
-    prev_insn_info = NULL;
+    bool first_insn_info = true;
+    struct iseq_insn_info_entry prev_info = {0};
     VALUE node_ids = rb_ary_new();
     const uint8_t *nid_ptr = rb_iseq_insn_info_node_ids(iseq_body->insns_info);
     const uint8_t *nid_end = nid_ptr + iseq_body->insns_info->node_ids_size;
     int node_id = 0;
 
     for (l=0, pos=0; l<RARRAY_LEN(nbody); l++) {
-        const struct iseq_insn_info_entry *info;
         VALUE ary = RARRAY_AREF(nbody, l);
         st_data_t label;
 
@@ -3716,14 +3721,14 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
             rb_ary_push(body, (VALUE)label);
         }
 
-        info = get_insn_info(iseq, pos);
+        struct iseq_insn_info_entry info = iseq_insn_info_at(iseq, pos);
         VM_ASSERT(nid_ptr < nid_end);
         node_id += node_id_stream_read(&nid_ptr, nid_end);
         rb_ary_push(node_ids, INT2FIX(node_id));
 
-        if (prev_insn_info != info) {
-            int line = info->line_no;
-            rb_iseq_events_t events = info->events;
+        if (first_insn_info || info.line_no != prev_info.line_no || info.events != prev_info.events) {
+            int line = info.line_no;
+            rb_iseq_events_t events = info.events;
 
             if (line > 0 && last_line != line) {
                 rb_ary_push(body, INT2FIX(line));
@@ -3739,7 +3744,8 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
             CHECK_EVENT(RUBY_EVENT_B_RETURN);
             CHECK_EVENT(RUBY_EVENT_RESCUE);
 #undef CHECK_EVENT
-            prev_insn_info = info;
+            first_insn_info = false;
+            prev_info = info;
         }
 
         rb_ary_push(body, ary);
@@ -4098,10 +4104,10 @@ iseq_add_local_tracepoint(const rb_iseq_t *iseq, rb_iseq_events_t turnon_events,
     ASSERT_vm_locking_with_barrier();
 
     for (pc=0; pc<body->iseq_size;) {
-        const struct iseq_insn_info_entry *entry = get_insn_info(iseq, pc);
-        rb_iseq_events_t pc_events = entry->events;
+        struct iseq_insn_info_entry info = iseq_insn_info_at(iseq, pc);
+        rb_iseq_events_t pc_events = info.events;
         rb_iseq_events_t target_events = turnon_events;
-        unsigned int line = (int)entry->line_no;
+        unsigned int line = (unsigned int)info.line_no;
 
         if (target_line == 0 || target_line == line) {
             /* ok */
