@@ -79,6 +79,18 @@ RSpec.describe "post bundle message" do
         bundle :install
         expect(without_groups_line).to eq("Gems in the groups 'emo' and 'obama' were not installed, except for 'activesupport' and 'myrack-obama' because they are also part of the non-excluded group 'test'.")
       end
+
+      it "names the non-excluded groups of each gem installed anyway" do
+        gemfile <<-G
+          source "https://gem.repo1"
+          gem "myrack"
+          gem "activesupport", "2.3.5", :group => [:emo, :test]
+          gem "myrack-obama", :group => [:emo, :obama]
+        G
+        bundle_config "without emo"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the group 'emo' were not installed, except for 'activesupport' because it is also part of the non-excluded group 'test', and 'myrack-obama' because it is also part of the non-excluded group 'obama'.")
+      end
     end
 
     describe "for second bundle install run" do

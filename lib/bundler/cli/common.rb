@@ -85,10 +85,11 @@ module Bundler
       message = "Gems in the #{verbalize_groups(groups)} were not #{command_in_past_tense}"
       return "#{message}." if exceptions.empty?
 
-      included_groups = exceptions.flat_map {|_, gem_groups| gem_groups }.uniq
-      pronoun = exceptions.size == 1 ? "it is" : "they are"
-      "#{message}, except for #{verbalize_list(exceptions.map(&:first))} " \
-        "because #{pronoun} also part of the non-excluded #{verbalize_groups(included_groups)}."
+      reasons = exceptions.group_by {|_, included_groups| included_groups }.map do |included_groups, gems|
+        pronoun = gems.size == 1 ? "it is" : "they are"
+        "#{verbalize_list(gems.map(&:first))} because #{pronoun} also part of the non-excluded #{verbalize_groups(included_groups)}"
+      end
+      "#{message}, except for #{[reasons[0...-1].join(", "), reasons[-1]].reject(&:empty?).join(", and ")}."
     end
 
     # Gems that belong to one of the excluded groups, but are still installed
