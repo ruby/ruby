@@ -1081,7 +1081,6 @@ pub enum Insn {
     /// adjusted to index 2, so any negative `index` is definitely considered out-of-bounds).
     /// `index` but may be out-of-bounds, in which case it returns `nil`.
     ArrayArefChecked { array: InsnId, index: InsnId, length: InsnId  },
-    ArrayAset { array: InsnId, index: InsnId, val: InsnId },
     // ArrayStore lowers to a C function call (rb_ary_store) which can do lots
     // more. It can raise, it fires a write barrier, and it can allocate.
     ArrayStore { array: InsnId, index: InsnId, val: InsnId, state: InsnId },
@@ -1629,11 +1628,6 @@ macro_rules! for_each_operand_impl {
                 $visit_one!(*index);
                 $visit_one!(*length);
             }
-            Insn::ArrayAset { array, index, val } => {
-                $visit_one!(*array);
-                $visit_one!(*index);
-                $visit_one!(*val);
-            }
             Insn::ArrayStore { array, index, val, state } => {
                 $visit_one!(*array);
                 $visit_one!(*index);
@@ -1798,7 +1792,7 @@ impl Insn {
             | Insn::SetLocal { .. } | Insn::Throw { .. } | Insn::IncrCounter(_) | Insn::IncrCounterPtr { .. }
             | Insn::CheckInterrupts { .. } | Insn::BreakPoint | Insn::Unreachable
             | Insn::StoreField { .. } | Insn::WriteBarrier { .. } | Insn::HashAset { .. }
-            | Insn::ArrayAset { .. } | Insn::ArrayStore { .. }
+            | Insn::ArrayStore { .. }
             | Insn::PushInlineFrame { .. } | Insn::PopInlineFrame { .. } => false,
             _ => true,
         }
@@ -1899,7 +1893,6 @@ impl Insn {
             Insn::ArrayPush { .. } => effects::Any,
             Insn::ArrayAref { ..  } => Effect::read_write(abstract_heaps::Memory, abstract_heaps::Empty),
             Insn::ArrayArefChecked { ..  } => Effect::read_write(abstract_heaps::Memory, abstract_heaps::Empty),
-            Insn::ArrayAset { .. } => effects::Any,
             Insn::ArrayStore { .. } => effects::Any,
             Insn::ArrayPop { ..  } => effects::Any,
             Insn::ArrayLength { .. } => Effect::write(abstract_heaps::Empty),
@@ -2205,9 +2198,6 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
             }
             Insn::ArrayArefChecked { array, index, length } => {
                 write!(f, "ArrayArefChecked {array}, {index}, {length}")
-            }
-            Insn::ArrayAset { array, index, val, ..} => {
-                write!(f, "ArrayAset {array}, {index}, {val}")
             }
             Insn::ArrayStore { array, index, val, .. } => {
                 write!(f, "ArrayStore {array}, {index}, {val}")
@@ -3879,7 +3869,7 @@ impl Function {
             | Insn::ArrayPush { .. } | Insn::SideExit { .. } | Insn::SetLocal { .. }
             | Insn::IncrCounter(_) | Insn::IncrCounterPtr { .. }
             | Insn::CheckInterrupts { .. } | Insn::BreakPoint | Insn::Unreachable
-            | Insn::StoreField { .. } | Insn::WriteBarrier { .. } | Insn::HashAset { .. } | Insn::ArrayAset { .. } | Insn::ArrayStore { .. }
+            | Insn::StoreField { .. } | Insn::WriteBarrier { .. } | Insn::HashAset { .. } | Insn::ArrayStore { .. }
             | Insn::PushInlineFrame { .. } | Insn::PopInlineFrame { .. } =>
                 panic!("Cannot infer type of instruction with no output: {}. See Insn::has_output().", self.insns[insn]),
             Insn::Const { val: Const::Value(val) } => Type::from_value(*val),
@@ -7091,15 +7081,6 @@ impl Function {
                         }
                         insn_id
                     }
-                    &Insn::ArrayAset { .. } => {
-                        // TODO: Model this better using separate effects. Aset doesn't change the
-                        // array's flags, but the current effects system lumps flags in with other
-                        // memory writes, so we manually exclude the flags from invalidation for
-                        // now.
-                        let offset = RUBY_OFFSET_RBASIC_FLAGS;
-                        compile_time_heap.retain(|(_, off), _| *off == offset);
-                        insn_id
-                    }
                     &Insn::WriteBarrier { .. } | &Insn::StringCoderange { .. } => {
                         // Both operations may update object flags. We must invalidate cached flag
                         // bits loads until the effect system can model individual fields.
@@ -8625,10 +8606,6 @@ impl Function {
                 self.assert_subtype(insn_id, array, types::Array)?;
                 self.assert_subtype(insn_id, index, types::CInt64)?;
                 self.assert_subtype(insn_id, length, types::CInt64)
-            }
-            Insn::ArrayAset { array, index, .. } => {
-                self.assert_subtype(insn_id, array, types::ArrayExact)?;
-                self.assert_subtype(insn_id, index, types::CInt64)
             }
             Insn::ArrayStore { array, index, val, .. } => {
                 self.assert_subtype(insn_id, array, types::Array)?;

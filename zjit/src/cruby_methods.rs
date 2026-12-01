@@ -486,6 +486,10 @@ fn inline_array_aset(fun: &mut hir::Function, block: hir::BlockId, recv: hir::In
         {
             let recv = fun.coerce_to(block, recv, types::ArrayExact, state);
             let index = fun.coerce_to(block, index, types::Fixnum, state);
+            // rb_ary_aset checks for a frozen receiver before it looks at the index, but
+            // rb_ary_store checks the index first. Guard here so a frozen receiver raises
+            // FrozenError from the interpreter no matter what the index is.
+            fun.guard_not_frozen(block, recv, state);
 
             // rb_ary_store handles negative and out-of-bounds indices and the write barrier.
             let index = fun.push_insn(block, hir::Insn::UnboxFixnum { val: index });

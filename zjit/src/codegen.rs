@@ -689,9 +689,6 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         Insn::AdjustBounds { index, length } => gen_adjust_bounds(asm, opnd!(index), opnd!(length)),
         Insn::ArrayAref { array, index, .. } => gen_array_aref(asm, opnd!(array), opnd!(index)),
         Insn::ArrayArefChecked { array, index, length } => gen_array_aref_checked(jit, asm, opnd!(array), opnd!(index), opnd!(length)),
-        Insn::ArrayAset { array, index, val } => {
-            no_output!(gen_array_aset(asm, opnd!(array), opnd!(index), opnd!(val)))
-        }
         Insn::ArrayStore { array, index, val, state } => {
             no_output!(gen_array_store(jit, asm, function, opnd!(array), opnd!(index), opnd!(val), &function.frame_state(*state)))
         }
@@ -2478,20 +2475,6 @@ fn gen_array_aref_checked(
     let result = asm.new_block_param(VALUE_BITS);
     asm.current_block().add_parameter(result);
     result
-}
-
-fn gen_array_aset(
-    asm: &mut Assembler,
-    array: Opnd,
-    index: Opnd,
-    val: Opnd,
-) {
-    let unboxed_idx = asm.load_mem(index);
-    let array = asm.load_mem(array);
-    let array_ptr = gen_array_ptr(asm, array);
-    let elem_offset = asm.lshift(unboxed_idx, Opnd::UImm(SIZEOF_VALUE.trailing_zeros() as u64));
-    let elem_ptr = asm.add(array_ptr, elem_offset);
-    asm.store(Opnd::mem(VALUE_BITS, elem_ptr, 0), val);
 }
 
 fn gen_array_store(jit: &mut JITState, asm: &mut Assembler, function: &Function, array: Opnd, index: Opnd, val: Opnd, state: &FrameState) {
