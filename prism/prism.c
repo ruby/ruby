@@ -16845,55 +16845,6 @@ heredoc_dedent_discard_string_node(pm_parser_t *parser, pm_string_node_t *string
     return false;
 }
 
-/**
- * Take a heredoc node that is indented by a ~ and trim the leading whitespace.
- */
-static void
-parse_heredoc_dedent(pm_parser_t *parser, pm_node_list_t *nodes, size_t common_whitespace) {
-    // The next node should be dedented if it's the first node in the list or if
-    // it follows a string node.
-    bool dedent_next = true;
-
-    // Iterate over all nodes, and trim whitespace accordingly. We're going to
-    // keep around two indices: a read and a write.
-    uint32_t write_index = 0;
-
-    pm_node_t *node;
-    PM_NODE_LIST_FOREACH(nodes, read_index, node) {
-        // We're not manipulating child nodes that aren't strings. In this case
-        // we'll skip past it and indicate that the subsequent node should not
-        // be dedented.
-        if (!PM_NODE_TYPE_P(node, PM_STRING_NODE)) {
-            nodes->nodes[write_index++] = node;
-            dedent_next = false;
-            continue;
-        }
-
-        pm_string_node_t *string_node = ((pm_string_node_t *) node);
-        if (dedent_next) {
-            parse_heredoc_dedent_string(parser->arena, &string_node->unescaped, common_whitespace);
-        }
-
-        if (heredoc_dedent_discard_string_node(parser, string_node)) {
-        } else {
-            nodes->nodes[write_index++] = node;
-        }
-
-        // We always dedent the next node if it follows a string node.
-        dedent_next = true;
-    }
-
-    nodes->size = write_index;
-}
-
-/**
- * Return a string content token at a particular location that is empty.
- */
-static pm_token_t
-parse_strings_empty_content(const uint8_t *location) {
-    return (pm_token_t) { .type = PM_TOKEN_STRING_CONTENT, .start = location, .end = location };
-}
-
 typedef enum {
     PM_STRING_CONCAT_NEUTRAL,
     PM_STRING_CONCAT_SIGNIFICANT,
@@ -16935,6 +16886,64 @@ pm_string_concat_encoding(pm_parser_t *parser, const pm_node_t *part, const pm_e
     return PM_STRING_CONCAT_INVALID;
 }
 
+/**
+ * Trim the common indentation and check the encodings of consecutive literal
+ * parts. Return false on the first incompatible pair, after finishing the trim.
+ */
+static bool
+parse_heredoc_dedent(pm_parser_t *parser, pm_node_list_t *nodes, size_t common_whitespace) {
+    const pm_encoding_t *encoding = NULL;
+    bool valid_encoding = true;
+
+    // The next node should be dedented if it's the first node in the list or if
+    // it follows a string node.
+    bool dedent_next = true;
+
+    // Iterate over all nodes, and trim whitespace accordingly. We're going to
+    // keep around two indices: a read and a write.
+    uint32_t write_index = 0;
+
+    pm_node_t *node;
+    PM_NODE_LIST_FOREACH(nodes, read_index, node) {
+        if (parser->encoding_changed && valid_encoding) {
+            valid_encoding = pm_string_concat_encoding(parser, node, &encoding) != PM_STRING_CONCAT_INVALID;
+        }
+
+        // We're not manipulating child nodes that aren't strings. In this case
+        // we'll skip past it and indicate that the subsequent node should not
+        // be dedented.
+        if (!PM_NODE_TYPE_P(node, PM_STRING_NODE)) {
+            nodes->nodes[write_index++] = node;
+            dedent_next = false;
+            continue;
+        }
+
+        pm_string_node_t *string_node = ((pm_string_node_t *) node);
+        if (dedent_next) {
+            parse_heredoc_dedent_string(parser->arena, &string_node->unescaped, common_whitespace);
+        }
+
+        if (heredoc_dedent_discard_string_node(parser, string_node)) {
+        } else {
+            nodes->nodes[write_index++] = node;
+        }
+
+        // We always dedent the next node if it follows a string node.
+        dedent_next = true;
+    }
+
+    nodes->size = write_index;
+    return valid_encoding;
+}
+
+/**
+ * Return a string content token at a particular location that is empty.
+ */
+static pm_token_t
+parse_strings_empty_content(const uint8_t *location) {
+    return (pm_token_t) { .type = PM_TOKEN_STRING_CONTENT, .start = location, .end = location };
+}
+
 typedef struct {
     pm_node_list_t list;
     const pm_encoding_t *encoding;
@@ -16965,16 +16974,21 @@ pm_string_parts_append(pm_parser_t *parser, pm_string_parts_t *parts, pm_node_t 
     return pm_string_parts_append_operand(parser, parts, part, part, part);
 }
 
+static void
+pm_interpolated_string_node_static_flags_clear(pm_node_t *node) {
+    pm_node_flag_unset(
+        node,
+        PM_NODE_FLAG_STATIC_LITERAL | PM_INTERPOLATED_STRING_NODE_FLAGS_STATIC_VALUE |
+        PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN | PM_INTERPOLATED_STRING_NODE_FLAGS_MUTABLE
+    );
+}
+
 static pm_node_t *
 pm_string_parts_to_string(pm_parser_t *parser, const pm_token_t *opening, pm_string_parts_t *parts, const pm_token_t *closing) {
     pm_node_t *node = UP(pm_interpolated_string_node_create(parser, opening, &parts->list, closing));
 
     if (parts->invalid_encoding) {
-        pm_node_flag_unset(
-            node,
-            PM_NODE_FLAG_STATIC_LITERAL | PM_INTERPOLATED_STRING_NODE_FLAGS_STATIC_VALUE |
-            PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN | PM_INTERPOLATED_STRING_NODE_FLAGS_MUTABLE
-        );
+        pm_interpolated_string_node_static_flags_clear(node);
     }
 
     return node;
@@ -19628,7 +19642,9 @@ parse_heredoc(pm_parser_t *parser, uint16_t depth) {
                 pm_node_flag_set(node, PM_INTERPOLATED_STRING_NODE_FLAGS_DEDENTED);
             }
 
-            parse_heredoc_dedent(parser, nodes, common_whitespace);
+            if (!parse_heredoc_dedent(parser, nodes, common_whitespace) && PM_NODE_TYPE_P(node, PM_INTERPOLATED_STRING_NODE)) {
+                pm_interpolated_string_node_static_flags_clear(node);
+            }
         }
     }
 
