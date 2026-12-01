@@ -1677,7 +1677,11 @@ class Resolv
           data_start = @data.length
           yield
           data_end = @data.length
-          @data[length_index, 2] = [data_end - data_start].pack("n")
+          length = data_end - data_start
+          if length > 0xFFFF
+            raise ArgumentError, "data is too long (#{length} bytes, max 65535)"
+          end
+          @data[length_index, 2] = [length].pack("n")
         end
 
         def put_string(d)
