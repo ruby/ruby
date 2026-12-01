@@ -2332,10 +2332,10 @@ rb_ary_index(int argc, VALUE *argv, VALUE ary)
  *  selects the search position by counting backward from the end of +self+:
  *
  *    a = [:foo, 'bar', 2, 'bar']
- *    a.rindex('bar', -1) # => 3
- *    a.rindex('bar', -2) # => 1
- *    a.rindex('bar', -3) # => 1
- *    a.rindex('bar', -4) # => nil
+ *    a.rindex('bar', offset: -1) # => 3
+ *    a.rindex('bar', offset: -2) # => 1
+ *    a.rindex('bar', offset: -3) # => 1
+ *    a.rindex('bar', offset: -4) # => nil
  *
  *  When neither an argument nor a block is given, returns a new Enumerator.
  *
