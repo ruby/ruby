@@ -2051,6 +2051,9 @@ eom
     assert_valid_syntax("proc {def foo(_);end;_1}")
     assert_valid_syntax("p { [_1 **2] }")
     assert_valid_syntax("proc {_1;def foo();end;_1}")
+
+    assert_syntax_error('m do _9; ->{ /(?<_1>)/ =~ g } end', /_1 is reserved for numbered parameter/)
+    assert_syntax_error('->{ _9; ->(a, (b, _9)) do end }', /_9 is reserved for numbered parameter/)
   end
 
   def test_it
