@@ -2661,4 +2661,17 @@ class TestHashOnly < Test::Unit::TestCase
     assert_raise(FrozenError) { h.replace(obj) }
     assert_equal({a: 1}, h)
   end
+
+  def test_initialize_capacity_during_iteration
+    h = {a: 1}
+    h.transform_values! do |v|
+      h.clear
+      h.__send__(:initialize, capacity: 100)
+      2
+    end
+    assert_equal(0, h.size)
+    h[:b] = 3
+    assert_equal({b: 3}, h)
+  end
+
 end
