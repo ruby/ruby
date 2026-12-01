@@ -591,6 +591,7 @@ impl Assembler {
                             let value = match *src {
                                 // Unlike other instructions, we can avoid splitting this case, using movz.
                                 Opnd::UImm(uimm) if uimm <= 0xffff => *src,
+                                 Opnd::Imm( imm) if  imm <= 0xffff => *src,
                                 _ => split_bitmask_immediate(asm, *src, dest.rm_num_bits()),
                             };
                             asm.mov(*dest, value);
@@ -2950,6 +2951,18 @@ mod tests {
 
         assert_disasm_snapshot!(cb.disasm(), @"  0x0: stur wzr, [x21]");
         assert_snapshot!(cb.hexdump(), @"bf0200b8");
+    }
+
+    #[test]
+    fn test_mov_reg64_imm_zero() {
+        // Regression test: we used to encode this incorrectly as `add x1, sp, #0`.
+        let (mut asm, mut cb) = setup_asm();
+
+        asm.mov(Opnd::Reg(X1_REG), Opnd::Imm(0));
+        asm.compile_with_num_regs(&mut cb, 0);
+
+        assert_disasm_snapshot!(cb.disasm(), @"  0x0: mov x1, #0");
+        assert_snapshot!(cb.hexdump(), @"010080d2");
     }
 
     #[test]
