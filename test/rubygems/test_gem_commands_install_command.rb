@@ -1370,6 +1370,30 @@ ERROR:  Possible alternatives: non_existent_with_hint
     assert_match "Installing a (2)", @ui.output
   end
 
+  def test_execute_installs_from_a_gemdeps_with_git_source
+    spec_fetcher do |fetcher|
+      fetcher.download "a", 2
+    end
+
+    File.open @gemdeps, "w" do |f|
+      f << "gem 'a', github: 'example/a'"
+    end
+
+    @cmd.options[:gemdeps] = @gemdeps
+
+    use_ui @ui do
+      e = assert_raise Gem::OperationNotSupportedError do
+        @cmd.execute
+      end
+
+      assert_match "uses git sources for a,", e.message
+      assert_match "Use `bundle install` instead.", e.message
+    end
+
+    assert_path_not_exist File.join(@gemhome, "specifications", "a-2.gemspec")
+    assert_path_not_exist "#{@gemdeps}.lock"
+  end
+
   def test_execute_installs_from_a_gemdeps_with_prerelease
     spec_fetcher do |fetcher|
       fetcher.download "a", 1
