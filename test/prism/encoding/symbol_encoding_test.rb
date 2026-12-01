@@ -75,6 +75,21 @@ module Ruby::Prism
       end
     end
 
+    def test_symbol_array_element_across_a_pending_heredoc
+      ["", " next"].each do |suffix|
+        source = "<<H; %I[before \\xC3\\\nH\n\\xA9#{suffix}]"
+        result = Ruby::Prism.parse(source, encoding: "UTF-8")
+        assert_equal [:invalid_symbol], result.errors.map(&:type)
+        assert_equal '\xA9', result.errors.first.location.slice
+        assert_predicate Ruby::Prism.parse(source, encoding: "ASCII-8BIT"), :success?
+      end
+
+      ['\xC3\xA9', '#{value}\xA9'].each do |tail|
+        source = "<<H; %I[word\\\nH\n#{tail}]"
+        assert_predicate Ruby::Prism.parse(source, encoding: "UTF-8"), :success?
+      end
+    end
+
     def test_invalid_bytes_in_dynamic_symbol_array_elements
       ['%I[\xC0#{x}]', '%I[#{x}\xC0]'].each do |expression|
         assert_predicate Ruby::Prism.parse("# encoding: UTF-8\n#{expression}"), :success?

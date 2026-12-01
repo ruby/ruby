@@ -6624,11 +6624,11 @@ parse_symbol_encoding(pm_parser_t *parser, const pm_encoding_t *explicit_encodin
  * of parts.
  */
 static pm_interpolated_symbol_node_t *
-pm_interpolated_symbol_node_create(pm_parser_t *parser, const pm_token_t *opening, pm_node_list_t *parts, const pm_token_t *closing) {
+pm_interpolated_symbol_node_create(pm_parser_t *parser, const pm_token_t *opening, const pm_token_t *error_token, pm_node_list_t *parts, const pm_token_t *closing) {
     pm_node_list_finalize(&parser->node_chunks, parser->arena, parts);
 
     pm_node_flags_t flags = PM_NODE_FLAG_STATIC_LITERAL;
-    bool literal = opening != NULL && closing != NULL && parts->size > 1;
+    bool literal = error_token != NULL && parts->size > 1;
     bool rewritten = false;
 
     for (size_t idx = 0; idx < parts->size; ++idx) {
@@ -6643,7 +6643,7 @@ pm_interpolated_symbol_node_create(pm_parser_t *parser, const pm_token_t *openin
         }
     }
 
-    /* A pending heredoc can split a quoted symbol, even between the bytes of
+    /* A pending heredoc can split a literal symbol, even between the bytes of
      * a multibyte character. The lexer already checked the source bytes. */
     if (PRISM_UNLIKELY(literal && rewritten)) {
         pm_buffer_t buffer = { 0 };
@@ -6655,7 +6655,7 @@ pm_interpolated_symbol_node_create(pm_parser_t *parser, const pm_token_t *openin
         /* The last text token carries the encoding forced by any escape. */
         const pm_string_node_t *last = (const pm_string_node_t *) parts->nodes[parts->size - 1];
         pm_string_t joined = { (const uint8_t *) buffer.value, buffer.length };
-        parse_symbol_encoding(parser, pm_string_node_encoding(last, NULL), opening, &joined, true);
+        parse_symbol_encoding(parser, pm_string_node_encoding(last, NULL), error_token, &joined, true);
         pm_buffer_cleanup(&buffer);
     }
 
@@ -16607,11 +16607,11 @@ parse_symbol(pm_parser_t *parser, pm_lex_state_t next_state, uint16_t depth) {
         if (next_state != PM_LEX_STATE_NONE) lex_state_set(parser, next_state);
         if (match1(parser, PM_TOKEN_EOF)) {
             pm_parser_err_token(parser, &opening, PM_ERR_SYMBOL_TERM_INTERPOLATED);
-            return UP(pm_interpolated_symbol_node_create(parser, &opening, &parts, NULL));
+            return UP(pm_interpolated_symbol_node_create(parser, &opening, NULL, &parts, NULL));
         }
 
         expect1(parser, PM_TOKEN_STRING_END, PM_ERR_SYMBOL_TERM_INTERPOLATED);
-        return UP(pm_interpolated_symbol_node_create(parser, &opening, &parts, &parser->previous));
+        return UP(pm_interpolated_symbol_node_create(parser, &opening, &opening, &parts, &parser->previous));
     }
 
     pm_token_t content;
@@ -16646,7 +16646,7 @@ parse_symbol(pm_parser_t *parser, pm_lex_state_t next_state, uint16_t depth) {
             parser_lex(parser);
             expect1(parser, PM_TOKEN_STRING_END, PM_ERR_SYMBOL_TERM_DYNAMIC);
 
-            return UP(pm_interpolated_symbol_node_create(parser, &opening, &parts, &parser->previous));
+            return UP(pm_interpolated_symbol_node_create(parser, &opening, &opening, &parts, &parser->previous));
         }
     } else {
         content = (pm_token_t) { .type = PM_TOKEN_STRING_CONTENT, .start = parser->previous.end, .end = parser->previous.end };
@@ -17022,7 +17022,9 @@ pm_string_parts_to_string(pm_parser_t *parser, const pm_token_t *opening, pm_str
 
 static pm_node_t *
 pm_string_parts_to_symbol(pm_parser_t *parser, const pm_token_t *opening, pm_string_parts_t *parts, const pm_token_t *closing) {
-    pm_node_t *node = UP(pm_interpolated_symbol_node_create(parser, opening, &parts->list, closing));
+    /* A %I element has no opener of its own. Report errors on its last part. */
+    const pm_token_t *error_token = opening != NULL ? opening : &parser->previous;
+    pm_node_t *node = UP(pm_interpolated_symbol_node_create(parser, opening, error_token, &parts->list, closing));
     if (parts->invalid_encoding) pm_node_flag_unset(node, PM_NODE_FLAG_STATIC_LITERAL);
     return node;
 }
@@ -20321,7 +20323,7 @@ parse_uninterpolated_symbol_array(pm_parser_t *parser) {
         }
 
         if (parts.size > 0) {
-            pm_array_elements_append(parser, &elements, UP(pm_interpolated_symbol_node_create(parser, NULL, &parts, NULL)));
+            pm_array_elements_append(parser, &elements, UP(pm_interpolated_symbol_node_create(parser, NULL, NULL, &parts, NULL)));
             parts = (pm_node_list_t) { 0 };
         } else if (current != NULL) {
             pm_array_elements_append(parser, &elements, current);
