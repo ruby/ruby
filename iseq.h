@@ -280,9 +280,6 @@ const rb_iseq_t *rb_iseq_compile_iseq(VALUE str, VALUE fname);
 int rb_iseq_opt_frozen_string_literal(void);
 rb_hook_list_t *rb_iseq_local_hooks(const rb_iseq_t *iseq, rb_ractor_t *r, bool create);
 
-
-unsigned int *rb_iseq_insns_info_decode_positions(const struct rb_iseq_constant_body *body);
-
 int rb_vm_insn_addr2opcode(const void *addr);
 
 RUBY_SYMBOL_EXPORT_BEGIN
