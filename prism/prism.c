@@ -19598,13 +19598,19 @@ parse_heredoc(pm_parser_t *parser, uint16_t depth) {
         // If we get here, then we have multiple parts in the heredoc,
         // so we'll need to create an interpolated string node to hold
         // them all.
-        pm_node_list_t parts = { 0 };
-        pm_node_list_open_append(&parser->node_chunks, &parts, part);
-
-        while (!match2(parser, PM_TOKEN_HEREDOC_END, PM_TOKEN_EOF)) {
-            if ((part = parse_string_part(parser, (uint16_t) (depth + 1))) != NULL) {
-                pm_node_list_open_append(&parser->node_chunks, &parts, part);
+        pm_string_parts_t parts = { 0 };
+        while (true) {
+            if (part != NULL) {
+                if (lex_mode.indent == PM_HEREDOC_INDENT_TILDE) {
+                    /* Squiggly heredocs check literal encodings when dedenting. */
+                    pm_node_list_open_append(&parser->node_chunks, &parts.list, part);
+                } else {
+                    pm_string_parts_append(parser, &parts, part);
+                }
             }
+
+            if (match2(parser, PM_TOKEN_HEREDOC_END, PM_TOKEN_EOF)) break;
+            part = parse_string_part(parser, (uint16_t) (depth + 1));
         }
 
         // Now that we have all of the parts, create the correct type of
@@ -19614,7 +19620,7 @@ parse_heredoc(pm_parser_t *parser, uint16_t depth) {
         if (lex_mode.quote == PM_HEREDOC_QUOTE_BACKTICK) {
             /* The parts of a backtick heredoc are kept as they are, without
              * the processing that pm_interpolated_xstring_node_create does. */
-            pm_node_list_finalize(&parser->node_chunks, parser->arena, &parts);
+            pm_node_list_finalize(&parser->node_chunks, parser->arena, &parts.list);
 
             node = UP(pm_interpolated_x_string_node_new(
                 parser->arena,
@@ -19622,13 +19628,12 @@ parse_heredoc(pm_parser_t *parser, uint16_t depth) {
                 0,
                 TOK2LOC(parser, &opening),
                 TOK2LOC(parser, &opening),
-                parts,
+                parts.list,
                 TOK2LOC(parser, &parser->previous)
             ));
         } else {
-            pm_interpolated_string_node_t *cast = pm_interpolated_string_node_create(parser, &opening, &parts, &parser->previous);
-            cast->base.location = cast->opening_loc;
-            node = UP(cast);
+            node = pm_string_parts_to_string(parser, &opening, &parts, &parser->previous);
+            node->location = TOK2LOC(parser, &opening);
         }
 
         // If this is a heredoc that is indented with a ~, then we need

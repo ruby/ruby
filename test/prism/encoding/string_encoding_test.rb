@@ -143,26 +143,27 @@ module Ruby::Prism
       assert_equal '\u3042', errors.first.location.slice
     end
 
-    def test_encoding_at_dedented_heredoc_interpolation
+    def test_encoding_at_heredoc_interpolation
       unicode = '#{?\u3042}'
       raw = "\x9Da".b
       encoding = ENV["PRISM_BUILD_MINIMAL"] ? "ASCII-8BIT" : "Windows-31J"
 
-      ["~H", "~`H`"].each do |opening|
+      ["H", "-H", "`H`", "~H", "~`H`"].each do |opening|
         source = "<<#{opening}\n  #{unicode}#{raw}\nH\n"
         errors = Ruby::Prism.parse(source, encoding: encoding).errors
-        assert_equal ["string literal encodings differ (UTF-8 / #{encoding})"], errors.map(&:message)
+        assert_equal ["string literal encodings differ (UTF-8 / #{encoding})"], errors.map(&:message), opening
+
+        source = "<<#{opening}\n  #{raw}\n  #{unicode}\nH\n"
+        result = Ruby::Prism.parse(source, encoding: encoding)
+        assert_equal ["string literal encodings differ (#{encoding} / UTF-8)"], result.errors.map(&:message), opening
+        assert_equal unicode, result.errors.first.location.slice
+        refute_predicate result.statement, :static_literal?
+
+        source = "<<#{opening}\n  #{unicode}\#{value}#{raw}\nH\n"
+        assert_predicate Ruby::Prism.parse(source, encoding: encoding), :success?, opening
       end
 
-      source = "<<~H\n  #{raw}\n  #{unicode}\nH\n"
-      result = Ruby::Prism.parse(source, encoding: encoding)
-      assert_equal ["string literal encodings differ (#{encoding} / UTF-8)"], result.errors.map(&:message)
-      assert_equal unicode, result.errors.first.location.slice
-      refute_predicate result.statement, :static_literal?
-
-      ["  #{unicode}\#{value}#{raw}", "  #{unicode}\n#{raw}"].each do |body|
-        assert_predicate Ruby::Prism.parse("<<~H\n#{body}\nH\n", encoding: encoding), :success?
-      end
+      assert_predicate Ruby::Prism.parse("<<~H\n  #{unicode}\n#{raw}\nH\n", encoding: encoding), :success?
     end
 
     def test_interpolation_encoding_errors_in_source_order
