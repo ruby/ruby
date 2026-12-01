@@ -2953,6 +2953,27 @@ mod tests {
     }
 
     #[test]
+    fn test_and_reg32_with_imm_zero() {
+        // Regression test: this used to panic with "All operands must be of the same size".
+        let (mut asm, mut cb) = setup_asm();
+
+        let reg32 = Opnd::Reg(X0_REG.with_num_bits(32));
+        let out = asm.and(reg32, Opnd::Imm(0));
+        asm.mov(reg32, out);
+        let out = asm.or(reg32, Opnd::Imm(0));
+        asm.mov(reg32, out);
+        let out = asm.xor(reg32, Opnd::Imm(0));
+        asm.mov(reg32, out);
+
+        asm.compile_with_num_regs(&mut cb, 0);
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: and w0, w0, wzr
+        0x4: orr w0, w0, wzr
+        0x8: eor w0, w0, wzr
+        ");
+    }
+
+    #[test]
     fn test_emit_test_with_encodable_unsigned_immediate() {
         let (mut asm, mut cb) = setup_asm();
 
