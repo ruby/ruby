@@ -3899,6 +3899,27 @@ pm_constant_write_node_create(pm_parser_t *parser, pm_constant_read_node_t *targ
     );
 }
 
+/* Check whether an array containing splats counts as a literal receiver. */
+static bool
+pm_def_node_receiver_array_literal_p(const pm_array_node_t *array) {
+    /* A leading splat needs another positional element to fold into the array. */
+    const pm_node_list_t *elements = &array->elements;
+    if (elements->size == 1 || PM_NODE_TYPE_P(elements->nodes[1], PM_KEYWORD_HASH_NODE)) return false;
+
+    pm_node_t *element;
+    PM_NODE_LIST_FOREACH(elements, index, element) {
+        if (PM_NODE_TYPE_P(element, PM_SPLAT_NODE)) {
+            const pm_node_t *expression = ((const pm_splat_node_t *) element)->expression;
+            if (expression == NULL || !PM_NODE_TYPE_P(expression, PM_ARRAY_NODE)) return false;
+
+            const pm_array_node_t *operand = (const pm_array_node_t *) expression;
+            if (!operand->elements.size) return false;
+            if (PM_NODE_FLAG_P(operand, PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT) && !pm_def_node_receiver_array_literal_p(operand)) return false;
+        }
+    }
+    return true;
+}
+
 /**
  * Check if the receiver of a `def` node is allowed.
  */
@@ -3922,6 +3943,8 @@ pm_def_node_receiver_check(pm_parser_t *parser, const pm_node_t *node) {
             break;
         }
         case PM_ARRAY_NODE:
+            if (PM_NODE_FLAG_P(node, PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT) && !pm_def_node_receiver_array_literal_p((const pm_array_node_t *) node)) break;
+            PRISM_FALLTHROUGH
         case PM_FLOAT_NODE:
         case PM_IMAGINARY_NODE:
         case PM_INTEGER_NODE:

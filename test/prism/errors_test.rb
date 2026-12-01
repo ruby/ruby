@@ -495,6 +495,17 @@ module Ruby::Prism
       assert_equal [:begin_lonely_else, :singleton_for_literals], Ruby::Prism.parse("def (begin 1; else; end).m; end").errors.map(&:type)
     end
 
+    def test_singleton_method_receiver_with_array_splats
+      ["[*a]", "[1, *a]", "[*a, 1]", "[*[1]]", "[1, *[]]", "[*[1], key: 2]"].each do |receiver|
+        assert_predicate Ruby::Prism.parse("def (#{receiver}).m; end"), :success?, receiver
+      end
+
+      ["[]", "[a]", "[[*a]]", "[1, *[2]]", "[*[1], {key: 2}]", "[*[*[1], 2], 3]"].each do |receiver|
+        errors = Ruby::Prism.parse("def (#{receiver}).m; end").errors
+        assert_equal [:singleton_for_literals], errors.map(&:type), receiver
+      end
+    end
+
     def test_shorthand_hash_labels_resolve_block_parameters
       assert_equal [:it_not_allowed_ordinary], Ruby::Prism.parse("proc { |x| {it:} }", version: "3.4").errors.map(&:type)
       assert_equal [:it_not_allowed_numbered], Ruby::Prism.parse("proc { _1; {it:} }", version: "3.4").errors.map(&:type)
