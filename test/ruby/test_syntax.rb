@@ -1941,6 +1941,12 @@ eom
     assert_valid_syntax('while -> a = -> do tap do end end do end; break; end', parser: :*)
   end
 
+  def test_numbered_parameter_after_nested_block_using_it
+    assert_syntax_error("tap { it; it = it; (m do end) ? it : _2 }",
+                        /numbered parameters are not allowed when 'it' is already used/,
+                        parser: :*)
+  end
+
   def test_while_until_conditional_bug_22002
     @foo = 123 until defined?(@foo)
     assert_equal(123, @foo)
