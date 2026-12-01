@@ -6468,6 +6468,18 @@ pm_statements_node_single_create(pm_parser_t *parser, pm_node_t *statement, bool
     );
 }
 
+/* A statement can wrap its sole expression in one or more plain begin/end blocks. */
+static const pm_node_t *
+pm_statements_node_single_expression_unwrap(const pm_statements_node_t *statements) {
+    const pm_node_t *node = pm_statements_node_single_expression(statements);
+    while (node != NULL && PM_NODE_TYPE_P(node, PM_BEGIN_NODE)) {
+        const pm_begin_node_t *begin = (const pm_begin_node_t *) node;
+        if (begin->rescue_clause != NULL || begin->else_clause != NULL || begin->ensure_clause != NULL) break;
+        node = pm_statements_node_single_expression(begin->statements);
+    }
+    return node;
+}
+
 /**
  * Get the length of the given StatementsNode node's body.
  */
@@ -16917,14 +16929,7 @@ static pm_string_concat_result_t
 pm_string_concat_encoding(pm_parser_t *parser, const pm_node_t *part, const pm_encoding_t **left) {
     const pm_node_t *value = part;
     if (PM_NODE_TYPE_P(part, PM_EMBEDDED_STATEMENTS_NODE)) {
-        value = pm_statements_node_single_expression(((const pm_embedded_statements_node_t *) part)->statements);
-
-        /* A plain begin/end around a literal also folds into the string. */
-        while (value != NULL && PM_NODE_TYPE_P(value, PM_BEGIN_NODE)) {
-            const pm_begin_node_t *begin = (const pm_begin_node_t *) value;
-            if (begin->rescue_clause != NULL || begin->else_clause != NULL || begin->ensure_clause != NULL) break;
-            value = pm_statements_node_single_expression(begin->statements);
-        }
+        value = pm_statements_node_single_expression_unwrap(((const pm_embedded_statements_node_t *) part)->statements);
     }
 
     if (value == NULL || !PM_NODE_TYPE_P(value, PM_STRING_NODE)) {
