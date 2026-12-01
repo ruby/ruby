@@ -1321,6 +1321,7 @@ struct RNode_DEF_TEMP {
     struct {
         int max_numparam;
         NODE *numparam_save;
+        rb_node_exits_t *exits;
         struct lex_context ctxt;
     } save;
 };
@@ -1688,6 +1689,7 @@ restore_defun(struct parser_params *p, rb_node_def_temp_t *temp)
     p->max_numparam = temp->save.max_numparam;
     numparam_pop(p, temp->save.numparam_save);
     clear_block_exit(p, true);
+    restore_block_exit(p, temp->save.exits);
 }
 
 static void
@@ -12512,6 +12514,7 @@ rb_node_def_temp_new(struct parser_params *p, const YYLTYPE *loc)
 {
     rb_node_def_temp_t *n = NODE_NEWNODE((enum node_type)NODE_DEF_TEMP, rb_node_def_temp_t, loc);
     n->save.numparam_save = 0;
+    n->save.exits = 0;
     n->save.max_numparam = 0;
     n->save.ctxt = p->ctxt;
     n->nd_def = 0;
@@ -12525,6 +12528,7 @@ def_head_save(struct parser_params *p, rb_node_def_temp_t *n)
 {
     n->save.numparam_save = numparam_push(p);
     n->save.max_numparam = p->max_numparam;
+    n->save.exits = init_block_exit(p);
     return n;
 }
 
