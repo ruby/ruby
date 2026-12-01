@@ -456,6 +456,42 @@ vm_insn_repack_insn(VALUE slot, VALUE insn)
 }
 #endif
 
+#if !(OPT_DIRECT_THREADED_CODE && SIZEOF_VALUE >= 8)
+# undef VM_INSN_INLINE_INFO
+# define VM_INSN_INLINE_INFO 0
+#elif !defined(VM_INSN_INLINE_INFO)
+# define VM_INSN_INLINE_INFO 1
+#endif
+
+#if VM_INSN_INLINE_INFO
+/* When the iseq's insns_info_packed is set, the high bits of each opcode slot
+ * hold the instruction's events and the line of the previous instruction (slot
+ * 0 holds the line of the last one) relative to the iseq's first_lineno, see
+ * rb_iseq_insn_info_setup(). */
+#define VM_INSN_EVENTS_SHIFT 32
+#define VM_INSN_LINENO_SHIFT 48
+
+static inline VALUE
+vm_insn_pack(VALUE insn, rb_iseq_events_t events, int16_t prev_lineno_delta)
+{
+    RUBY_ASSERT((insn & ~VM_INSN_ENCODED_MASK) == 0);
+    return insn | ((VALUE)events << VM_INSN_EVENTS_SHIFT) |
+        ((VALUE)prev_lineno_delta << VM_INSN_LINENO_SHIFT);
+}
+
+static inline rb_iseq_events_t
+vm_insn_unpack_events(VALUE slot)
+{
+    return (rb_iseq_events_t)(slot >> VM_INSN_EVENTS_SHIFT);
+}
+
+static inline int16_t
+vm_insn_unpack_prev_lineno_delta(VALUE slot)
+{
+    return (SIGNED_VALUE)slot >> VM_INSN_LINENO_SHIFT;
+}
+#endif
+
 struct rb_iseq_constant_body {
     unsigned int iseq_size;
     unsigned int stack_max; /* for stack overflow check */
@@ -571,6 +607,7 @@ struct rb_iseq_constant_body {
 
     bool prism : 1; // ISEQ was generated from prism compiler
     bool no_realpath : 1; // location.pathobj names no real file (ex: during eval)
+    bool insns_info_packed : 1; // lines and events are in iseq_encoded, see VM_INSN_INLINE_INFO
 
     union {
         iseq_bits_t * list; /* Find references for GC */
