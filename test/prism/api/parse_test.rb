@@ -93,6 +93,22 @@ module Ruby::Prism
       assert_equal filepath, Ruby::Prism.parse_statement("__FILE__", filepath: filepath).filepath
     end
 
+    def test_filepath_reflects_changes_during_option_conversion
+      filepath = +""
+      line = Object.new
+      line.define_singleton_method(:to_int) do
+        filepath << "test.rb"
+        7
+      end
+
+      [{ filepath: filepath, line: line }, { line: line, filepath: filepath }].each do |options|
+        filepath.clear
+        node = Ruby::Prism.parse_statement("__FILE__", **options)
+        assert_equal "test.rb", node.filepath
+        assert_equal 7, node.location.start_line
+      end
+    end
+
     def test_parse_takes_line
       line = 4
       result = Ruby::Prism.parse("def foo\n __FILE__\nend", line: line)

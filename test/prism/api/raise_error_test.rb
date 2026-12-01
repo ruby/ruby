@@ -28,6 +28,24 @@ module Ruby::Prism
       assert_syntax_error_path "single.rb", error
     end
 
+    def test_stream_error_uses_the_original_parse_options
+      filepath = +"one.rb"
+      calls = 0
+      line = Object.new
+      line.define_singleton_method(:to_int) { calls += 1 }
+
+      stream = StringIO.new(")\n")
+      stream.define_singleton_method(:gets) do |limit|
+        filepath.upcase!
+        super(limit)
+      end
+
+      error = assert_raise(SyntaxError) { Ruby::Prism.parse_stream(stream, filepath: filepath, line: line, raise_error: :plain) }
+      assert_include error.message, "one.rb:1:"
+      assert_syntax_error_path "one.rb", error
+      assert_equal 1, calls
+    end
+
     def test_syntax_error_multiple
       error = assert_raise(SyntaxError) { Ruby::Prism.parse("foo = 1 +\n", raise_error: :plain, filepath: "test.rb") }
       assert_includes error.message, "syntax errors found"
