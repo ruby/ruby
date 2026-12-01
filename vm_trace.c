@@ -1421,7 +1421,7 @@ rb_tracepoint_enable_for_target(VALUE tpval, VALUE target, VALUE target_line)
         }
 
         /* iseq */
-        n += rb_iseq_add_local_tracepoint_recursively(iseq, tp->events, tpval, line, target_bmethod);
+        n += rb_iseq_add_local_tracepoint_recursively(iseq, tp->events & ISEQ_TRACE_EVENTS, tpval, line, target_bmethod);
         if (n > 0) {
             rb_hash_aset(tp->local_target_set, (VALUE)iseq, Qtrue);
 

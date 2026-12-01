@@ -42,7 +42,7 @@
 #define RUBY_EVENT_RETURN    (1U <<  4) /**< Encountered a `return` statement. */
 #define RUBY_EVENT_C_CALL    (1U <<  5) /**< A method, written in C, is called. */
 #define RUBY_EVENT_C_RETURN  (1U <<  6) /**< Return from a method, written in C. */
-#define RUBY_EVENT_RAISE     (1U <<  7) /**< Encountered a `raise` statement. */
+#define RUBY_EVENT_RAISE     (1U << 16) /**< Encountered a `raise` statement. */
 /** Bitmask of traditional events. */
 #define RUBY_EVENT_ALL (RUBY_EVENT_LINE | RUBY_EVENT_CLASS | RUBY_EVENT_END | \
                         RUBY_EVENT_CALL | RUBY_EVENT_RETURN | RUBY_EVENT_C_CALL | \
@@ -57,12 +57,12 @@
  */
 #define RUBY_EVENT_B_CALL          (1U <<  8) /**< Encountered an `yield` statement. */
 #define RUBY_EVENT_B_RETURN        (1U <<  9) /**< Encountered a `next` statement. */
-#define RUBY_EVENT_THREAD_BEGIN    (1U << 10) /**< Encountered a new thread. */
-#define RUBY_EVENT_THREAD_END      (1U << 11) /**< Encountered an end of a thread. */
-#define RUBY_EVENT_FIBER_SWITCH    (1U << 12) /**< Encountered a `Fiber#yield`. */
-#define RUBY_EVENT_SCRIPT_COMPILED (1U << 13) /**< Encountered an `eval`. */
 #define RUBY_EVENT_RESCUE          (1U << 14) /**< Encountered a `rescue` statement. */
-#define RUBY_EVENT_TRACEPOINT_ALL  ((1U << 16) - 1) /**< Bitmask of extended events. */
+#define RUBY_EVENT_THREAD_BEGIN    (1U << 17) /**< Encountered a new thread. */
+#define RUBY_EVENT_THREAD_END      (1U << 18) /**< Encountered an end of a thread. */
+#define RUBY_EVENT_FIBER_SWITCH    (1U << 19) /**< Encountered a `Fiber#yield`. */
+#define RUBY_EVENT_SCRIPT_COMPILED (1U << 20) /**< Encountered an `eval`. */
+#define RUBY_EVENT_TRACEPOINT_ALL  (((1U << 21) - 1) & ~RUBY_EVENT_RESERVED_FOR_INTERNAL_USE)
 
 /** @} */
 
@@ -77,7 +77,7 @@
  *
  * @{
  */
-#define RUBY_EVENT_RESERVED_FOR_INTERNAL_USE ((1U << 16) | (1U << 17)) /**< Opaque bits. */
+#define RUBY_EVENT_RESERVED_FOR_INTERNAL_USE ((1U << 10) | (1U << 11)) /**< Opaque bits. */
 
 /** @} */
 
@@ -90,23 +90,22 @@
  *
  * @{
  */
-#define RUBY_INTERNAL_EVENT_SWITCH        (1U << 18) /**< Thread switched. */
-#define RUBY_EVENT_SWITCH                 (1U << 18) /**< @old{RUBY_INTERNAL_EVENT_SWITCH} */
-                                       /* (1U << 19) */
-#define RUBY_INTERNAL_EVENT_NEWOBJ        (1U << 20) /**< Object allocated. */
-#define RUBY_INTERNAL_EVENT_FREEOBJ       (1U << 21) /**< Object swept. */
-#define RUBY_INTERNAL_EVENT_GC_START      (1U << 22) /**< GC started. */
-#define RUBY_INTERNAL_EVENT_GC_END_MARK   (1U << 23) /**< GC ended mark phase. */
-#define RUBY_INTERNAL_EVENT_GC_END_SWEEP  (1U << 24) /**< GC ended sweep phase. */
-#define RUBY_INTERNAL_EVENT_GC_ENTER      (1U << 25) /**< `gc_enter()` is called. */
-#define RUBY_INTERNAL_EVENT_GC_EXIT       (1U << 26) /**< `gc_exit()` is called. */
+#define RUBY_INTERNAL_EVENT_SWITCH        (1U << 21) /**< Thread switched. */
+#define RUBY_EVENT_SWITCH                 (1U << 21) /**< @old{RUBY_INTERNAL_EVENT_SWITCH} */
+#define RUBY_INTERNAL_EVENT_NEWOBJ        (1U << 22) /**< Object allocated. */
+#define RUBY_INTERNAL_EVENT_FREEOBJ       (1U << 23) /**< Object swept. */
+#define RUBY_INTERNAL_EVENT_GC_START      (1U << 24) /**< GC started. */
+#define RUBY_INTERNAL_EVENT_GC_END_MARK   (1U << 25) /**< GC ended mark phase. */
+#define RUBY_INTERNAL_EVENT_GC_END_SWEEP  (1U << 26) /**< GC ended sweep phase. */
+#define RUBY_INTERNAL_EVENT_GC_ENTER      (1U << 27) /**< `gc_enter()` is called. */
+#define RUBY_INTERNAL_EVENT_GC_EXIT       (1U << 28) /**< `gc_exit()` is called. */
 /** Bitmask of GC events. */
 #define RUBY_INTERNAL_EVENT_OBJSPACE_MASK \
     (RUBY_INTERNAL_EVENT_NEWOBJ | RUBY_INTERNAL_EVENT_FREEOBJ | \
      RUBY_INTERNAL_EVENT_GC_START | RUBY_INTERNAL_EVENT_GC_END_MARK | \
      RUBY_INTERNAL_EVENT_GC_END_SWEEP | RUBY_INTERNAL_EVENT_GC_ENTER | \
      RUBY_INTERNAL_EVENT_GC_EXIT)
-#define RUBY_INTERNAL_EVENT_MASK          (~0U << 16) /**< Bitmask of internal events. */
+#define RUBY_INTERNAL_EVENT_MASK          (~0U << 21) /**< Bitmask of internal events. */
 
 /** @} */
 
