@@ -76,13 +76,12 @@ typedef struct rb_callable_method_entry_struct { /* same fields with rb_method_e
 #define METHOD_ENTRY_INVALIDATED(me)         ((me)->flags & IMEMO_FL_USER5)
 #define METHOD_ENTRY_INVALIDATED_SET(me)     ((me)->flags |= IMEMO_FL_USER5)
 
-static inline void
-METHOD_ENTRY_CACHED_SET(rb_callable_method_entry_t *me)
-{
-    if (!METHOD_ENTRY_CACHED(me)) {
-        me->flags |= IMEMO_FL_USER4;
-    }
-}
+#define METHOD_ENTRY_CACHED_SET(me) do { \
+    const rb_callable_method_entry_t *rbimpl_cached_me = (me); \
+    if (!METHOD_ENTRY_CACHED(rbimpl_cached_me)) { \
+        rb_obj_flags_update_atomic((VALUE)rbimpl_cached_me, IMEMO_FL_USER4, 0); \
+    } \
+} while (0)
 
 static inline void
 METHOD_ENTRY_VISI_SET(rb_method_entry_t *me, rb_method_visibility_t visi)
@@ -96,23 +95,20 @@ METHOD_ENTRY_BASIC_SET(rb_method_entry_t *me, unsigned int basic)
     VM_ASSERT(basic <= 1);
     me->flags = (me->flags & ~(IMEMO_FL_USER2                 )) | (basic << (IMEMO_FL_USHIFT+2));
 }
-static inline void
-METHOD_ENTRY_FLAGS_SET(rb_method_entry_t *me, rb_method_visibility_t visi, unsigned int basic)
-{
-    VM_ASSERT((int)visi >= 0 && visi <= 3);
-    VM_ASSERT(basic <= 1);
-    me->flags =
-      (me->flags & ~(IMEMO_FL_USER0|IMEMO_FL_USER1|IMEMO_FL_USER2)) |
-        ((visi << (IMEMO_FL_USHIFT+0)) | (basic << (IMEMO_FL_USHIFT+2)));
-}
-static inline void
-METHOD_ENTRY_FLAGS_COPY(rb_method_entry_t *dst, const rb_method_entry_t *src)
-{
-    dst->flags =
-      (dst->flags & ~(IMEMO_FL_USER0|IMEMO_FL_USER1|IMEMO_FL_USER2
-      |IMEMO_FL_USER3)) |
-        (src->flags & (IMEMO_FL_USER0|IMEMO_FL_USER1|IMEMO_FL_USER2|IMEMO_FL_USER3));
-}
+#define METHOD_ENTRY_FLAGS_SET(me, visi, basic) do { \
+    VALUE rbimpl_flags_me = (VALUE)(me); \
+    rb_method_visibility_t rbimpl_flags_visi = (visi); \
+    unsigned int rbimpl_flags_basic = (basic); \
+    VM_ASSERT((int)rbimpl_flags_visi >= 0 && rbimpl_flags_visi <= 3); \
+    VM_ASSERT(rbimpl_flags_basic <= 1); \
+    rb_obj_flags_update_atomic(rbimpl_flags_me, \
+        (rbimpl_flags_visi << (IMEMO_FL_USHIFT+0)) | (rbimpl_flags_basic << (IMEMO_FL_USHIFT+2)), \
+        IMEMO_FL_USER0|IMEMO_FL_USER1|IMEMO_FL_USER2); \
+} while (0)
+#define METHOD_ENTRY_FLAGS_COPY(dst, src) \
+    rb_obj_flags_update_atomic((VALUE)(dst), \
+        (src)->flags & (IMEMO_FL_USER0|IMEMO_FL_USER1|IMEMO_FL_USER2|IMEMO_FL_USER3), \
+        IMEMO_FL_USER0|IMEMO_FL_USER1|IMEMO_FL_USER2|IMEMO_FL_USER3)
 
 typedef enum {
     VM_METHOD_TYPE_ISEQ,      /*!< Ruby method */
