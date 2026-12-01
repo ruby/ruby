@@ -967,6 +967,42 @@ __EOM__
     }
   end
 
+  def test_set_form_chunked_with_empty_file
+    require 'tempfile'
+    Tempfile.create('ruby-test') {|empty|
+      data = [
+        ['empty', empty, {filename: 'a'}],
+        ['string_io', StringIO.new(''), {filename: 'b'}],
+        ['after', 'value'],
+      ]
+      expected = <<"__EOM__".gsub(/\n/, "\r\n")
+--BOUNDARY
+Content-Disposition: form-data; name="empty"; filename="a"
+Content-Type: application/octet-stream
+
+
+--BOUNDARY
+Content-Disposition: form-data; name="string_io"; filename="b"
+Content-Type: application/octet-stream
+
+
+--BOUNDARY
+Content-Disposition: form-data; name="after"
+
+value
+--BOUNDARY--
+__EOM__
+      start {|http|
+        @server.mount('/', lambda {|req, res| res.body = req.body })
+        req = Net::HTTP::Post.new('/')
+        req['Transfer-Encoding'] = 'chunked'
+        req.set_form(data, 'multipart/form-data', boundary: 'BOUNDARY')
+        res = http.request req
+        assert_equal(expected, res.body)
+      }
+    }
+  end
+
   def test_set_form_multipart_crlf_injection
     build = ->(data, opt = {}) {
       req = Net::HTTP::Post.new('/')
