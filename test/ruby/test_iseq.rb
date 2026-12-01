@@ -1292,6 +1292,27 @@ class TestISeq < Test::Unit::TestCase
     end
   end
 
+  def test_retry_at_threaded_rescue_entry
+    source = <<~'RUBY'
+      matched = true
+      attempts = 0
+      [:left, :right, (case when matched; begin; if true
+        attempts += 1
+        raise if attempts == 1
+        :done
+      end
+      rescue
+        retry
+      end; end), attempts]
+    RUBY
+    each_compiler(source) do |iseq|
+      # retry only restores the PC, so execution alone cannot detect a bad depth.
+      retry_entry = iseq.to_a[12].find { |type, *| type == :retry }
+      assert_equal(2, retry_entry.last)
+      assert_equal([:left, :right, :done, 2], iseq.eval)
+    end
+  end
+
   def test_short_circuited_break_in_ensure
     assert_in_out_err(["--parser=parse.y"], <<~'RUBY', %w[OK], success: true)
       while false
