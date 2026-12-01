@@ -445,6 +445,15 @@ class TestProcess < Test::Unit::TestCase
     end
   end
 
+  def test_execopts_env_cleared_by_to_str
+    env = {}
+    val = Object.new
+    val.define_singleton_method(:to_str) { env.clear; "" }
+    env["A"] = val
+    env["B=C"] = ""
+    assert_equal(true, system(env, *TRUECOMMAND))
+  end
+
   def test_execopts_env_replaced_by_to_str
     %i[rehash compare_by_identity].each do |m|
       env = Hash.new(capacity: 32)
