@@ -59,7 +59,6 @@ static const rb_iseq_t *iseqw_check(VALUE iseqw);
 struct succ_index_table;
 static size_t succ_index_table_bytes(int max_pos);
 static void succ_index_table_fill(struct succ_index_table *sd, int max_pos, const int *data, int size);
-static unsigned int *succ_index_table_invert(int max_pos, const struct succ_index_table *sd, int size);
 static int succ_index_lookup(const struct succ_index_table *sd, int x);
 static void iseq_insn_info_free(const struct iseq_insn_info *info, unsigned int iseq_size);
 static size_t iseq_insn_info_memsize(const struct iseq_insn_info *info, unsigned int iseq_size);
@@ -905,13 +904,6 @@ static size_t
 iseq_insn_info_memsize(const struct iseq_insn_info *info, unsigned int iseq_size)
 {
     return info ? iseq_insn_info_bytes(info->size, info->node_ids_size, iseq_size) : 0;
-}
-
-unsigned int *
-rb_iseq_insns_info_decode_positions(const struct rb_iseq_constant_body *body)
-{
-    const struct iseq_insn_info *info = body->insns_info;
-    return succ_index_table_invert(body->iseq_size, iseq_insn_info_succ_index_table(info), info->size);
 }
 
 void
@@ -4555,33 +4547,6 @@ succ_index_table_fill(struct succ_index_table *sd, int max_pos, const int *data,
             small_rank += rb_popcount64(bits);
         }
     }
-}
-
-static unsigned int *
-succ_index_table_invert(int max_pos, const struct succ_index_table *sd, int size)
-{
-    const int imm_size = succ_index_table_imm_size(max_pos);
-    const int succ_size = succ_index_table_succ_size(max_pos);
-    unsigned int *positions = ALLOC_N(unsigned int, size), *p;
-    int i, j, k, r = -1;
-    p = positions;
-    for (j = 0; j < imm_size; j++) {
-        for (i = 0; i < 9; i++) {
-            int nr = imm_block_rank_get(sd->imm_part[j], i);
-            if (r != nr) *p++ = j * 9 + i;
-            r = nr;
-        }
-    }
-    for (k = 0; k < succ_size; k++) {
-        for (j = 0; j < 8; j++) {
-            for (i = 0; i < 64; i++) {
-                if (sd->succ_part[k].bits[j] & (((uint64_t)1) << i)) {
-                    *p++ = k * 512 + j * 64 + i + IMMEDIATE_TABLE_SIZE;
-                }
-            }
-        }
-    }
-    return positions;
 }
 
 static int

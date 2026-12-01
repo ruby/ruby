@@ -12862,7 +12862,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 16
+#define IBF_DEVEL_VERSION 17
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -13254,6 +13254,19 @@ ibf_load_small_value_nullable(const struct ibf_load *load, ibf_offset_t *offset)
 }
 
 static void
+ibf_dump_write_small_int32(struct ibf_dump *dump, int32_t x)
+{
+    ibf_dump_write_small_value(dump, ((uint32_t)x << 1) ^ -(uint32_t)(x < 0)); // zigzag encoding.
+}
+
+static int32_t
+ibf_load_small_int32(const struct ibf_load *load, ibf_offset_t *offset)
+{
+    VALUE x = ibf_load_small_value(load, offset);
+    return (int32_t)((x >> 1) ^ -(x & 1));
+}
+
+static void
 ibf_dump_builtin(struct ibf_dump *dump, const struct rb_builtin_function *bf)
 {
     // short: index
@@ -13289,6 +13302,22 @@ ibf_load_builtin(const struct ibf_load *load, ibf_offset_t *offset)
     return &table[i];
 }
 
+static int
+ibf_dump_insn_info(struct ibf_dump *dump, const rb_iseq_t *iseq, unsigned int pos, int prev_line)
+{
+    int line = rb_iseq_line_no(iseq, pos);
+    rb_iseq_events_t events = rb_iseq_events(iseq, pos);
+
+    if (line == prev_line) {
+        ibf_dump_write_small_value(dump, events << 1);
+    }
+    else {
+        ibf_dump_write_small_value(dump, (events << 1) | 1);
+        ibf_dump_write_small_int32(dump, line - prev_line);
+    }
+    return line;
+}
+
 static ibf_offset_t
 ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
@@ -13296,10 +13325,13 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
     const int iseq_size = body->iseq_size;
     int code_index;
     const VALUE *orig_code = rb_iseq_original_iseq(iseq);
+    int prev_line = body->location.first_lineno;
 
     ibf_offset_t offset = ibf_dump_pos(dump);
 
     for (code_index=0; code_index<iseq_size;) {
+        prev_line = ibf_dump_insn_info(dump, iseq, code_index, prev_line);
+
         const VALUE insn = orig_code[code_index++];
         const char *types = insn_op_types(insn);
         int op_index;
@@ -13379,8 +13411,51 @@ ibf_load_const_path(const struct ibf_load *load, ibf_offset_t *reading_pos)
     return const_path;
 }
 
+/* The run-length insns_info entries rebuilt while loading the bytecode. */
+struct ibf_insn_info_builder {
+    struct iseq_insn_info_entry *entries;
+    unsigned int *positions;
+    unsigned int size;
+    int line;
+};
+
+static void
+ibf_load_insn_info(const struct ibf_load *load, ibf_offset_t *reading_pos, unsigned int pos,
+                   struct ibf_insn_info_builder *info)
+{
+    VALUE header = ibf_load_small_value(load, reading_pos);
+    bool line_changed = header & 1;
+    rb_iseq_events_t events = (rb_iseq_events_t)(header >> 1);
+    if (line_changed) {
+        info->line += ibf_load_small_int32(load, reading_pos);
+    }
+
+    const struct iseq_insn_info_entry *last = info->size ? &info->entries[info->size - 1] : NULL;
+    if (!last || last->line_no != info->line || last->events != events) {
+        info->entries[info->size].line_no = info->line;
+        info->entries[info->size].events = events;
+        info->positions[info->size] = pos;
+        info->size++;
+    }
+}
+
+static const struct iseq_insn_info *
+ibf_load_insns_info(const struct ibf_load *load, ibf_offset_t body_offset, unsigned int iseq_size,
+                    const struct ibf_insn_info_builder *info)
+{
+    ibf_offset_t reading_pos = body_offset;
+    const unsigned int node_ids_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
+    if (node_ids_size == 0 || node_ids_size > load->current_buffer->size - reading_pos) {
+        rb_raise(rb_eRuntimeError, "invalid byte sequence");
+    }
+    const uint8_t *node_ids = (const uint8_t *)load->current_buffer->buff + reading_pos;
+
+    return rb_iseq_insn_info_new(iseq_size, info->entries, info->positions, info->size, node_ids, node_ids_size);
+}
+
 static VALUE *
-ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecode_offset, ibf_offset_t bytecode_size, unsigned int iseq_size)
+ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecode_offset, ibf_offset_t bytecode_size, unsigned int iseq_size,
+              ibf_offset_t insns_info_body_offset)
 {
     VALUE iseqv = (VALUE)iseq;
     unsigned int code_index;
@@ -13404,7 +13479,16 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
     }
     bool needs_bitmap = false;
 
+    VALUE entries_buf, positions_buf;
+    struct ibf_insn_info_builder insns_info = {
+        .entries = ALLOCV_N(struct iseq_insn_info_entry, entries_buf, iseq_size),
+        .positions = ALLOCV_N(unsigned int, positions_buf, iseq_size),
+        .line = load_body->location.first_lineno,
+    };
+
     for (code_index=0; code_index<iseq_size;) {
+        ibf_load_insn_info(load, &reading_pos, code_index, &insns_info);
+
         /* opcode */
         const VALUE insn = code[code_index] = ibf_load_small_value(load, &reading_pos);
         const char *types = insn_op_types(insn);
@@ -13515,6 +13599,11 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
 
     RUBY_ASSERT(code_index == iseq_size);
     RUBY_ASSERT(reading_pos == bytecode_offset + bytecode_size);
+
+    load_body->insns_info = ibf_load_insns_info(load, insns_info_body_offset, iseq_size, &insns_info);
+    ALLOCV_END(entries_buf);
+    ALLOCV_END(positions_buf);
+
     return code;
 }
 
@@ -13598,67 +13687,12 @@ static ibf_offset_t
 ibf_dump_insns_info_body(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
     ibf_offset_t offset = ibf_dump_pos(dump);
-    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
-    const struct iseq_insn_info *info = body->insns_info;
-    const struct iseq_insn_info_entry *entries = info->entries;
+    const struct iseq_insn_info *info = ISEQ_BODY(iseq)->insns_info;
 
     ibf_dump_write_small_value(dump, info->node_ids_size);
-    unsigned int i;
-    for (i = 0; i < info->size; i++) {
-        ibf_dump_write_small_value(dump, entries[i].line_no);
-        ibf_dump_write_small_value(dump, entries[i].events);
-    }
     ibf_dump_write(dump, rb_iseq_insn_info_node_ids(info), info->node_ids_size);
 
     return offset;
-}
-
-static ibf_offset_t
-ibf_dump_insns_info_positions(struct ibf_dump *dump, const unsigned int *positions, unsigned int size)
-{
-    ibf_offset_t offset = ibf_dump_pos(dump);
-
-    unsigned int last = 0;
-    unsigned int i;
-    for (i = 0; i < size; i++) {
-        ibf_dump_write_small_value(dump, positions[i] - last);
-        last = positions[i];
-    }
-
-    return offset;
-}
-
-static const struct iseq_insn_info *
-ibf_load_insns_info(const struct ibf_load *load, ibf_offset_t body_offset, ibf_offset_t positions_offset,
-                    unsigned int size, unsigned int iseq_size)
-{
-    VALUE entries_buf, positions_buf;
-    struct iseq_insn_info_entry *entries = ALLOCV_N(struct iseq_insn_info_entry, entries_buf, size);
-    unsigned int *positions = ALLOCV_N(unsigned int, positions_buf, size);
-
-    ibf_offset_t reading_pos = body_offset;
-    const unsigned int node_ids_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
-    for (unsigned int i = 0; i < size; i++) {
-        entries[i].line_no = (int)ibf_load_small_value(load, &reading_pos);
-        entries[i].events = (rb_iseq_events_t)ibf_load_small_value(load, &reading_pos);
-    }
-    if (node_ids_size == 0 || node_ids_size > load->current_buffer->size - reading_pos) {
-        rb_raise(rb_eRuntimeError, "invalid byte sequence");
-    }
-    const uint8_t *node_ids = (const uint8_t *)load->current_buffer->buff + reading_pos;
-
-    reading_pos = positions_offset;
-    unsigned int last = 0;
-    for (unsigned int i = 0; i < size; i++) {
-        positions[i] = last + (unsigned int)ibf_load_small_value(load, &reading_pos);
-        last = positions[i];
-    }
-
-    const struct iseq_insn_info *info = rb_iseq_insn_info_new(iseq_size, entries, positions, size, node_ids, node_ids_size);
-
-    ALLOCV_END(entries_buf);
-    ALLOCV_END(positions_buf);
-    return info;
 }
 
 static ibf_offset_t
@@ -14012,8 +14046,6 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
     RUBY_ASSERT(dump->current_buffer == &dump->global_buffer);
 
-    unsigned int *positions;
-
     const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
 
     const VALUE location_pathobj_index = ibf_dump_object(dump, body->location.pathobj); /* TODO: freeze */
@@ -14034,10 +14066,6 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     const ibf_offset_t param_opt_table_offset = ibf_dump_param_opt_table(dump, iseq);
     const ibf_offset_t param_keyword_offset =   ibf_dump_param_keyword(dump, iseq);
     const ibf_offset_t insns_info_body_offset = ibf_dump_insns_info_body(dump, iseq);
-
-    positions = rb_iseq_insns_info_decode_positions(ISEQ_BODY(iseq));
-    const ibf_offset_t insns_info_positions_offset = ibf_dump_insns_info_positions(dump, positions, body->insns_info->size);
-    SIZED_FREE_N(positions, body->insns_info->size);
 
     const ibf_offset_t local_table_offset = ibf_dump_local_table(dump, iseq);
     const ibf_offset_t lvar_states_offset = ibf_dump_lvar_states(dump, iseq);
@@ -14110,8 +14138,6 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     ibf_dump_write_small_value(dump, body->location.code_location.end_pos.lineno);
     ibf_dump_write_small_value(dump, body->location.code_location.end_pos.column);
     ibf_dump_write_small_value(dump, IBF_BODY_OFFSET(insns_info_body_offset));
-    ibf_dump_write_small_value(dump, IBF_BODY_OFFSET(insns_info_positions_offset));
-    ibf_dump_write_small_value(dump, body->insns_info->size);
     ibf_dump_write_small_value(dump, IBF_BODY_OFFSET(local_table_offset));
     ibf_dump_write_small_value(dump, IBF_BODY_OFFSET(lvar_states_offset));
     ibf_dump_write_small_value(dump, catch_table_size);
@@ -14225,8 +14251,6 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     const int location_code_location_end_pos_lineno = (int)ibf_load_small_value(load, &reading_pos);
     const int location_code_location_end_pos_column = (int)ibf_load_small_value(load, &reading_pos);
     const ibf_offset_t insns_info_body_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
-    const ibf_offset_t insns_info_positions_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
-    const unsigned int insns_info_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
     const ibf_offset_t local_table_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
     const ibf_offset_t lvar_states_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
     const unsigned int catch_table_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
@@ -14367,9 +14391,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
         keyword->table = &load_body->local_table[keyword->bits_start - keyword->num];
     }
 
-    ibf_load_code(load, iseq, bytecode_offset, bytecode_size, iseq_size);
-    load_body->insns_info = ibf_load_insns_info(load, insns_info_body_offset, insns_info_positions_offset,
-                                                insns_info_size, load_body->iseq_size);
+    ibf_load_code(load, iseq, bytecode_offset, bytecode_size, iseq_size, insns_info_body_offset);
 
     rb_iseq_translate_threaded_code(iseq);
 
