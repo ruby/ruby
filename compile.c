@@ -12862,7 +12862,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 15
+#define IBF_DEVEL_VERSION 16
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -13239,6 +13239,20 @@ ibf_load_small_value(const struct ibf_load *load, ibf_offset_t *offset)
     return x;
 }
 
+/* For values that are -1 when absent, which would otherwise take the longest
+ * small value encoding: they are written shifted by one. */
+static void
+ibf_dump_write_small_value_nullable(struct ibf_dump *dump, VALUE x)
+{
+    ibf_dump_write_small_value(dump, x + 1);
+}
+
+static VALUE
+ibf_load_small_value_nullable(const struct ibf_load *load, ibf_offset_t *offset)
+{
+    return ibf_load_small_value(load, offset) - 1;
+}
+
 static void
 ibf_dump_builtin(struct ibf_dump *dump, const struct rb_builtin_function *bf)
 {
@@ -13305,8 +13319,8 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
                 wv = ibf_dump_object(dump, op);
                 break;
               case TS_ISEQ:
-                wv = (VALUE)ibf_dump_iseq(dump, (const rb_iseq_t *)op);
-                break;
+                ibf_dump_write_small_value_nullable(dump, (VALUE)ibf_dump_iseq(dump, (const rb_iseq_t *)op));
+                goto skip_wv;
               case TS_IC:
               case TS_IVC:
               case TS_ICVARC:
@@ -13432,7 +13446,7 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
                 }
               case TS_ISEQ:
                 {
-                    VALUE op = (VALUE)ibf_load_small_value(load, &reading_pos);
+                    VALUE op = ibf_load_small_value_nullable(load, &reading_pos);
                     VALUE v = (VALUE)ibf_load_iseq(load, (const rb_iseq_t *)op);
                     code[code_index] = v;
                     if (!SPECIAL_CONST_P(v)) {
@@ -13739,7 +13753,7 @@ ibf_dump_catch_table(struct ibf_dump *dump, const rb_iseq_t *iseq)
         const ibf_offset_t offset = ibf_dump_pos(dump);
 
         for (i=0; i<table->size; i++) {
-            ibf_dump_write_small_value(dump, iseq_indices[i]);
+            ibf_dump_write_small_value_nullable(dump, (VALUE)iseq_indices[i]);
             ibf_dump_write_small_value(dump, table->entries[i].type);
             ibf_dump_write_small_value(dump, table->entries[i].start);
             ibf_dump_write_small_value(dump, table->entries[i].end);
@@ -13765,7 +13779,7 @@ ibf_load_catch_table(const struct ibf_load *load, ibf_offset_t catch_table_offse
 
         unsigned int i;
         for (i=0; i<table->size; i++) {
-            int iseq_index = (int)ibf_load_small_value(load, &reading_pos);
+            int iseq_index = (int)ibf_load_small_value_nullable(load, &reading_pos);
             table->entries[i].type = (enum rb_catch_type)ibf_load_small_value(load, &reading_pos);
             table->entries[i].start = (unsigned int)ibf_load_small_value(load, &reading_pos);
             table->entries[i].end = (unsigned int)ibf_load_small_value(load, &reading_pos);
@@ -13795,7 +13809,7 @@ ibf_dump_ci_entries(struct ibf_dump *dump, const rb_iseq_t *iseq)
     for (i = 0; i < ci_size; i++) {
         const struct rb_callinfo *ci = cds[i].ci;
         if (ci != NULL) {
-            ibf_dump_write_small_value(dump, ibf_dump_id(dump, vm_ci_mid(ci)));
+            ibf_dump_write_small_value_nullable(dump, ibf_dump_id(dump, vm_ci_mid(ci)));
             ibf_dump_write_small_value(dump, vm_ci_flag(ci));
             ibf_dump_write_small_value(dump, vm_ci_argc(ci));
 
@@ -13814,7 +13828,7 @@ ibf_dump_ci_entries(struct ibf_dump *dump, const rb_iseq_t *iseq)
         }
         else {
             // TODO: truncate NULL ci from call_data.
-            ibf_dump_write_small_value(dump, (VALUE)-1);
+            ibf_dump_write_small_value_nullable(dump, (VALUE)-1);
         }
     }
 
@@ -13940,7 +13954,7 @@ ibf_load_ci_entries(const struct ibf_load *load,
     *cd_ptr = cds;
 
     for (i = 0; i < ci_size; i++) {
-        VALUE mid_index = ibf_load_small_value(load, &reading_pos);
+        VALUE mid_index = ibf_load_small_value_nullable(load, &reading_pos);
         if (mid_index != (VALUE)-1) {
             ID mid = ibf_load_id(load, mid_index);
             unsigned int flag = (unsigned int)ibf_load_small_value(load, &reading_pos);
@@ -14102,9 +14116,9 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     ibf_dump_write_small_value(dump, IBF_BODY_OFFSET(lvar_states_offset));
     ibf_dump_write_small_value(dump, catch_table_size);
     ibf_dump_write_small_value(dump, IBF_BODY_OFFSET(catch_table_offset));
-    ibf_dump_write_small_value(dump, parent_iseq_index);
-    ibf_dump_write_small_value(dump, local_iseq_index);
-    ibf_dump_write_small_value(dump, mandatory_only_iseq_index);
+    ibf_dump_write_small_value_nullable(dump, (VALUE)parent_iseq_index);
+    ibf_dump_write_small_value_nullable(dump, (VALUE)local_iseq_index);
+    ibf_dump_write_small_value_nullable(dump, (VALUE)mandatory_only_iseq_index);
     ibf_dump_write_small_value(dump, IBF_BODY_OFFSET(ci_entries_offset));
     ibf_dump_write_small_value(dump, IBF_BODY_OFFSET(outer_variables_offset));
     ibf_dump_write_small_value(dump, ISEQ_FLIP_CNT(iseq));
@@ -14217,9 +14231,9 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     const ibf_offset_t lvar_states_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
     const unsigned int catch_table_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
     const ibf_offset_t catch_table_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
-    const int parent_iseq_index = (int)ibf_load_small_value(load, &reading_pos);
-    const int local_iseq_index = (int)ibf_load_small_value(load, &reading_pos);
-    const int mandatory_only_iseq_index = (int)ibf_load_small_value(load, &reading_pos);
+    const int parent_iseq_index = (int)ibf_load_small_value_nullable(load, &reading_pos);
+    const int local_iseq_index = (int)ibf_load_small_value_nullable(load, &reading_pos);
+    const int mandatory_only_iseq_index = (int)ibf_load_small_value_nullable(load, &reading_pos);
     const ibf_offset_t ci_entries_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
     const ibf_offset_t outer_variables_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
     const rb_snum_t variable_flip_count = (rb_snum_t)ibf_load_small_value(load, &reading_pos);
