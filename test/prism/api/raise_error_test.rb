@@ -70,6 +70,35 @@ module Ruby::Prism
       assert_raise(SyntaxError) { Ruby::Prism.parse("foo = 1 +\n", raise_error: true) }
     end
 
+    def test_line_and_raise_error_callbacks_follow_keyword_order
+      original_stderr = $stderr
+      $stderr = StringIO.new
+      calls = []
+      number = 7
+      $stderr.define_singleton_method(:tty?) do
+        calls << :tty?
+        number = 9
+        false
+      end
+      line = Object.new
+      line.define_singleton_method(:to_int) do
+        calls << :to_int
+        number
+      end
+
+      result = Ruby::Prism.parse("1", line: line, raise_error: true)
+      assert_equal [:to_int, :tty?], calls
+      assert_equal 7, result.value.location.start_line
+
+      number = 7
+      calls.clear
+      result = Ruby::Prism.parse("1", raise_error: true, line: line)
+      assert_equal [:tty?, :to_int], calls
+      assert_equal 9, result.value.location.start_line
+    ensure
+      $stderr = original_stderr
+    end
+
     def test_syntax_error_style
       error = assert_raise(SyntaxError) { Ruby::Prism.parse("foo = 1 +\n", raise_error: :style) }
       assert_include error.message, "\e[m"
