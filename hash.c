@@ -4777,7 +4777,9 @@ rb_hash_assoc(VALUE hash, VALUE key)
             value = rb_ensure(assoc_lookup, arg, hash_foreach_ensure, hash);
         }
         hash_verify(hash);
-        if (!UNDEF_P(value)) return rb_assoc_new(key, value);
+        if (!UNDEF_P(value) && RHASH_ST_TABLE(hash)->num_entries == assoctable.num_entries) {
+            return rb_assoc_new(key, value);
+        }
     }
 
     args[0] = key;
