@@ -571,8 +571,8 @@ fstring_concurrent_set_create(VALUE str, void *data)
         }
     }
 
-    if ((int)ENC_CODERANGE(str) != coderange) ENC_CODERANGE_SET(str, coderange);
-    RBASIC(str)->flags |= RSTRING_FSTR;
+    if (!RB_OBJ_SHAREABLE_P(str) && (int)ENC_CODERANGE(str) != coderange) ENC_CODERANGE_SET(str, coderange);
+    rb_obj_flags_update_atomic(str, RSTRING_FSTR, 0);
     if (!RB_OBJ_SHAREABLE_P(str)) {
         RB_OBJ_SET_SHAREABLE(str);
     }
