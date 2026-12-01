@@ -86,6 +86,7 @@ typedef struct iseq_label_data {
     unsigned int set: 1;
     unsigned int rescued: 2;
     unsigned int unremovable: 1;
+    unsigned int sp_from_jump: 1;
 } LABEL;
 
 typedef struct iseq_insn_data {
@@ -1413,6 +1414,7 @@ new_label_body(rb_iseq_t *iseq, long line)
     labelobj->set = 0;
     labelobj->rescued = LABEL_RESCUE_NONE;
     labelobj->unremovable = 0;
+    labelobj->sp_from_jump = 0;
     labelobj->position = -1;
     return labelobj;
 }
@@ -2570,6 +2572,12 @@ fix_sp_depth(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
             {
                 LABEL *lobj = (LABEL *)list;
                 if (lobj->sp == -1) {
+                    /* The loop's catch prologue starts at the depth of its
+                     * entry jump, even when jump threading bypasses it. */
+                    LINK_ELEMENT *prev = list->prev;
+                    if (lobj->sp_from_jump && IS_INSN(prev) && IS_INSN_ID(prev, jump)) {
+                        sp = ((LABEL *)OPERAND_AT(prev, 0))->sp;
+                    }
                     lobj->sp = sp;
                 }
                 else {
@@ -8678,6 +8686,7 @@ compile_loop(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
         tmp_label = NEW_LABEL(line);
         ADD_INSNL(ret, line_node, jump, tmp_label);
     }
+    adjust_label->sp_from_jump = 1;
     ADD_LABEL(ret, adjust_label);
     ADD_INSN(ret, line_node, putnil);
     ADD_LABEL(ret, next_catch_label);
