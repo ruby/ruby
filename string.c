@@ -2158,6 +2158,7 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
             rb_len_t len = 0;
             int termlen;
 
+            str_modifiable(str);
             if (capa < STR_BUF_MIN_SIZE) {
                 capa = STR_BUF_MIN_SIZE;
             }
@@ -2169,7 +2170,6 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
                 if (orig == str) orig = 0;
             }
             termlen = enc ? rb_enc_mbminlen(enc) : TERM_LEN(orig ? orig : str);
-            str_modifiable(str);
 
             const size_t size = (size_t)capa + termlen;
 
