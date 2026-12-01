@@ -777,13 +777,13 @@ enum_to_h_ii(RB_BLOCK_CALL_FUNC_ARGLIST(i, hash))
  *  returns a hash each of whose entries is the key-value pair
  *  formed from one of those arrays:
  *
- *    [[:foo, 0], [:bar, 1], [:baz, 2]].to_h # => {:foo=>0, :bar=>1, :baz=>2}
+ *    [[:foo, 0], [:bar, 1], [:baz, 2]].to_h # => {foo: 0, bar: 1, baz: 2}
  *
  *  When a block is given, the block is called with each element of +self+;
  *  the block should return a 2-element array which becomes a key-value pair
  *  in the returned hash:
  *
- *    (0..3).to_h {|i| [i, i ** 2]} # => {0=>0, 1=>1, 2=>4, 3=>9}
+ *    (0..3).to_h {|i| [i, i ** 2]} # => {0 => 0, 1 => 1, 2 => 4, 3 => 9}
  *
  *  Raises an exception if an element of +self+ is not a 2-element array,
  *  and a block is not passed.
