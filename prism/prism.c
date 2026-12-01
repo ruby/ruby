@@ -12505,7 +12505,6 @@ parser_lex(pm_parser_t *parser) {
 
                         // Split a squiggly heredoc into lines so each can be dedented.
                         if (heredoc_lex_mode->indent == PM_HEREDOC_INDENT_TILDE) {
-                            pm_heredoc_update_common_whitespace(parser, start, lex_mode->as.heredoc.common_whitespace);
                             parser->current.end = breakpoint + 1;
                             pm_token_buffer_flush(parser, token_cursor);
                             LEX(PM_TOKEN_STRING_CONTENT);
@@ -19628,8 +19627,8 @@ parse_heredoc(pm_parser_t *parser, uint16_t depth) {
         pm_string_parts_t parts = { 0 };
         while (true) {
             if (part != NULL) {
-                if (lex_mode.indent == PM_HEREDOC_INDENT_TILDE) {
-                    /* Squiggly heredocs check literal encodings when dedenting. */
+                if (lex_mode.indent == PM_HEREDOC_INDENT_TILDE && common_whitespace) {
+                    /* Defer encoding checks while there is indentation to trim. */
                     pm_node_list_open_append(&parser->node_chunks, &parts.list, part);
                 } else {
                     pm_string_parts_append(parser, &parts, part);

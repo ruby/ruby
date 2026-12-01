@@ -164,6 +164,16 @@ module Ruby::Prism
       end
 
       assert_predicate Ruby::Prism.parse("<<~H\n  #{unicode}\n#{raw}\nH\n", encoding: encoding), :success?
+
+      ["~H", "~`H`"].each do |opening|
+        result = Ruby::Prism.parse("<<#{opening}\n#{unicode}#{raw}\nH\n", encoding: encoding)
+        assert_equal ["string literal encodings differ (UTF-8 / #{encoding})"], result.errors.map(&:message), opening
+        refute_predicate result.statement, :static_literal?
+      end
+
+      result = Ruby::Prism.parse("<<~H\n  #{raw}\n#{unicode}\nH\n", encoding: encoding)
+      assert_equal ["string literal encodings differ (#{encoding} / UTF-8)"], result.errors.map(&:message)
+      assert_equal unicode, result.errors.first.location.slice
     end
 
     def test_interpolation_encoding_errors_in_source_order
