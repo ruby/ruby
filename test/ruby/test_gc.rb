@@ -479,6 +479,34 @@ class TestGc < Test::Unit::TestCase
     RUBY
   end
 
+  def test_page_pool_reclaim_during_minor_gc
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'needs the mmap page pool' if GC.stat(:page_pool_arenas, process: true) == 0
+
+    # Reclaim used to run only after majors, so with majors disabled pages freed
+    # by minors were never madvised or unmapped.
+    assert_separately(["-W0"], __FILE__, __LINE__, <<~RUBY, timeout: 60)
+      GC.config(rgengc_allow_full_mark: false)
+
+      before = {}
+      GC.disable
+      ary = 600_000.times.map { "x" * 40 }
+      ary = nil
+      GC.stat(before, process: true)
+      GC.enable
+
+      # Only one: it sets need_major_by, and an explicit GC.start re-allows majors.
+      GC.start(full_mark: false, immediate_sweep: true)
+      after = GC.stat(process: true)
+
+      assert_equal before[:major_gc_count], after[:major_gc_count]
+      assert(after[:page_pool_discarded_pages] > before[:page_pool_discarded_pages] ||
+             after[:page_pool_arenas_freed] > before[:page_pool_arenas_freed],
+             "the minor GC did not reclaim pool pages: before=\#{before.slice(:page_pool_discarded_pages, :page_pool_arenas_freed)} " \\
+             "after=\#{after.slice(:page_pool_discarded_pages, :page_pool_arenas_freed)}")
+    RUBY
+  end
+
   def test_measure_total_time
     assert_separately([], __FILE__, __LINE__, <<~RUBY, timeout: 60)
       GC.measure_total_time = false
