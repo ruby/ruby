@@ -7718,7 +7718,7 @@ vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp)
                                   (int)pos,
                                   (int)pc_events,
                                   RSTRING_LENINT(path), RSTRING_PTR(path),
-                                  (int)rb_iseq_line_no(iseq, pos),
+                                  rb_iseq_line_no(iseq, pos),
                                   RSTRING_LENINT(label), RSTRING_PTR(label));
             }
             VM_ASSERT(reg_cfp->pc == pc);

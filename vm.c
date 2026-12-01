@@ -3040,12 +3040,12 @@ zjit_check_owned_slot(const rb_control_frame_t *cfp, const zjit_jit_frame_t *jit
 
     const rb_iseq_t *iseq = jit_frame->iseq;
     const char *label = "(no iseq)";
-    unsigned int line = 0;
+    int line = 0;
     if (iseq && jit_frame->pc) {
         label = RSTRING_PTR(ISEQ_BODY(iseq)->location.label);
         line = rb_iseq_line_no(iseq, jit_frame->pc - ISEQ_BODY(iseq)->iseq_encoded);
     }
-    rb_bug("ZJIT: stack map opcode %d writes %p, at or above cfp->sp %p (ep=%p, %s:%u). "
+    rb_bug("ZJIT: stack map opcode %d writes %p, at or above cfp->sp %p (ep=%p, %s:%d). "
            "That slot belongs to a frame pushed over this frame's operand stack.",
            i, (const void *)slot, (const void *)cfp->sp,
            (const void *)cfp->ep, label, line);
