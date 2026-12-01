@@ -1872,7 +1872,9 @@ func##_noinsert(st_data_t *key, st_data_t *val, st_data_t arg, int existing) \
 static int                                                                   \
 func##_insert(st_data_t *key, st_data_t *val, st_data_t arg, int existing)   \
 {                                                                            \
-    return func(key, val, (struct update_arg *)arg, existing);               \
+    struct update_arg *p = (struct update_arg *)arg;                         \
+    if (!existing && hash_iterating_p(p->hash)) no_new_key();                \
+    return func(key, val, p, existing);                                      \
 }
 
 struct update_arg {
