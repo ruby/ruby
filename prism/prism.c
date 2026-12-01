@@ -5147,30 +5147,6 @@ pm_interpolated_string_node_create(pm_parser_t *parser, const pm_token_t *openin
 }
 
 /**
- * Allocate and initialize a new InterpolatedSymbolNode node from its open list
- * of parts.
- */
-static pm_interpolated_symbol_node_t *
-pm_interpolated_symbol_node_create(pm_parser_t *parser, const pm_token_t *opening, pm_node_list_t *parts, const pm_token_t *closing) {
-    pm_node_list_finalize(&parser->node_chunks, parser->arena, parts);
-
-    pm_node_flags_t flags = PM_NODE_FLAG_STATIC_LITERAL;
-    for (size_t idx = 0; idx < parts->size; ++idx) {
-        pm_interpolated_part_flags(&flags, parts->nodes[idx]);
-    }
-
-    return pm_interpolated_symbol_node_new(
-        parser->arena,
-        ++parser->node_id,
-        flags,
-        pm_interpolated_location(parser, opening, parts, closing),
-        NTOK2LOC(parser, opening),
-        *parts,
-        NTOK2LOC(parser, closing)
-    );
-}
-
-/**
  * Allocate and initialize a new InterpolatedXStringNode node from its open list
  * of parts. Its parts are processed like those of an interpolated symbol, but
  * an xstring is never a static literal.
@@ -6641,6 +6617,57 @@ parse_symbol_encoding(pm_parser_t *parser, const pm_encoding_t *explicit_encodin
     }
 
     return 0;
+}
+
+/**
+ * Allocate and initialize a new InterpolatedSymbolNode node from its open list
+ * of parts.
+ */
+static pm_interpolated_symbol_node_t *
+pm_interpolated_symbol_node_create(pm_parser_t *parser, const pm_token_t *opening, pm_node_list_t *parts, const pm_token_t *closing) {
+    pm_node_list_finalize(&parser->node_chunks, parser->arena, parts);
+
+    pm_node_flags_t flags = PM_NODE_FLAG_STATIC_LITERAL;
+    bool literal = opening != NULL && closing != NULL && parts->size > 1;
+    bool rewritten = false;
+
+    for (size_t idx = 0; idx < parts->size; ++idx) {
+        pm_node_t *part = parts->nodes[idx];
+        pm_interpolated_part_flags(&flags, part);
+
+        if (!PM_NODE_TYPE_P(part, PM_STRING_NODE)) {
+            literal = false;
+        } else if (literal && !rewritten) {
+            const pm_string_node_t *string = (const pm_string_node_t *) part;
+            rewritten = string->unescaped.length != 0 && string->unescaped.source != parser->start + string->content_loc.start;
+        }
+    }
+
+    /* A pending heredoc can split a quoted symbol, even between the bytes of
+     * a multibyte character. The lexer already checked the source bytes. */
+    if (PRISM_UNLIKELY(literal && rewritten)) {
+        pm_buffer_t buffer = { 0 };
+        for (uint32_t index = 0; index < parts->size; index++) {
+            const pm_string_t *string = &((const pm_string_node_t *) parts->nodes[index])->unescaped;
+            pm_buffer_append_string(&buffer, (const char *) pm_string_source(string), pm_string_length(string));
+        }
+
+        /* The last text token carries the encoding forced by any escape. */
+        const pm_string_node_t *last = (const pm_string_node_t *) parts->nodes[parts->size - 1];
+        pm_string_t joined = { (const uint8_t *) buffer.value, buffer.length };
+        parse_symbol_encoding(parser, pm_string_node_encoding(last, NULL), opening, &joined, true);
+        pm_buffer_cleanup(&buffer);
+    }
+
+    return pm_interpolated_symbol_node_new(
+        parser->arena,
+        ++parser->node_id,
+        flags,
+        pm_interpolated_location(parser, opening, parts, closing),
+        NTOK2LOC(parser, opening),
+        *parts,
+        NTOK2LOC(parser, closing)
+    );
 }
 
 /**

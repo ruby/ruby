@@ -46,6 +46,25 @@ module Ruby::Prism
       assert_predicate utf8, :forced_utf8_encoding?
     end
 
+    def test_quoted_symbol_across_a_pending_heredoc
+      [%(<<H; :"\\324\nH\n "), %(<<H; {"\nH\n\\324": 1})].each do |source|
+        errors = Ruby::Prism.parse(source, encoding: "UTF-8").errors
+        assert_equal [:invalid_symbol], errors.map(&:type)
+      end
+      errors = Ruby::Prism.parse(%(<<H; :"\xFF\nH\n ").b, encoding: "UTF-8").errors
+      assert_equal [:invalid_multibyte_character], errors.map(&:type)
+
+      source = %(<<H; :"\\xC3\\\nH\n\\xA9")
+      result = Ruby::Prism.parse(source, encoding: "UTF-8")
+      assert_predicate result, :success?
+      assert_equal ["\\xC3\\", "\\xA9"], result.value.statements.body.last.parts.map(&:slice)
+
+      assert_predicate Ruby::Prism.parse(%(<<H; :"\\324\nH\n "), encoding: "ASCII-8BIT"), :success?
+      ['#{value}', '#{""}'].each do |interpolation|
+        assert_predicate Ruby::Prism.parse(%(<<H; :"\\324\nH\n#{interpolation}"), encoding: "UTF-8"), :success?
+      end
+    end
+
     def test_invalid_static_symbol_array_elements
       ["%I[\\xC0]", "%I[valid \\xC0]", "%I[\\xC0 valid]", "%I[\\xC0\\xAF]"].each do |expression|
         source = "# encoding: UTF-8\nif false\n#{expression}\nend"
