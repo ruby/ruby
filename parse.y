@@ -4624,8 +4624,9 @@ primary		: inline_primary
                     p->ctxt.shareable_constant_value = $k_class.shareable_constant_value;
                     p->ctxt.in_rescue = $k_class.in_rescue;
                 }
-            | k_class tLSHFT expr_value
+            | k_class tLSHFT {p->ctxt = $k_class;} expr_value
                 {
+                    p->ctxt.in_rescue = before_rescue;
                     begin_definition("", &@k_class, &@tLSHFT);
                 }
               term
