@@ -1689,6 +1689,34 @@ class TestString < Test::Unit::TestCase
     assert_equal [65, 66, 67], res
   end
 
+  # Substrings keep the receiver's coderange, so consuming a non-ASCII
+  # string piece by piece does not rescan the rest each time.
+  def test_consuming_non_ascii_string_is_linear
+    unit = "\u65e5\u672c "
+    pre = ->(n) { (unit * n).tap(&:valid_encoding?) }
+    assert_linear_performance([100, 1_000, 10_000], rehearsal: 10, pre:) do |str|
+      str = str.partition(/ /)[2] until str.empty?
+    end
+    assert_linear_performance([100, 1_000, 10_000], rehearsal: 10, pre:) do |str|
+      str = str.delete_prefix("\u65e5\u672c").lstrip until str.empty?
+    end
+  end
+
+  def test_each_line_with_broken_separator
+    str = "\u65e5\u672c".tap(&:valid_encoding?)
+    rs = "\xE6\x9C"
+    [false, true].each do |chomp|
+      lines = str.each_line(rs, chomp:).to_a
+      assert_equal 2, lines.size
+      lines.each do |line|
+        # .b.force_encoding drops the cached coderange and scans afresh
+        fresh = line.b.force_encoding(line.encoding).valid_encoding?
+        assert_equal fresh, line.valid_encoding?, [chomp, line].inspect
+      end
+      assert_not_predicate lines.last, :valid_encoding?
+    end
+  end
+
   def test_each_char
     s = S("ABC")
 

@@ -1341,6 +1341,26 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  # $' keeps the match's coderange: rescanning it after each match made a
+  # `str = $'` tokenizer quadratic on non-ASCII text.
+  def test_post_match_tokenizer_is_linear
+    {
+      Encoding::UTF_8 => "\xE6\x97\xA5",
+      Encoding::Shift_JIS => "\x93\xFA",
+      Encoding::EUC_JP => "\xC6\xFC",
+    }.each do |enc, char|
+      unit = "msgid \"#{char * 2}\"\n".b.force_encoding(enc)
+      assert_linear_performance([100, 1_000, 10_000], rehearsal: 10, pre: ->(n) { unit * n }) do |str|
+        until str.empty?
+          case str
+          when /\A\s+/, /\Amsgid/, /\A"(.*)"/ then str = $'
+          else flunk "unexpected #{str[0, 10].inspect}"
+          end
+        end
+      end
+    end
+  end
+
   def test_match_without_regexp
     # create a MatchData for each assertion because the internal state may change
     test = proc {|&blk| "abc".sub("a", ""); blk.call($~) }

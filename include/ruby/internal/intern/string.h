@@ -758,6 +758,9 @@ VALUE rb_str_substr(VALUE str, rb_len_t beg, rb_len_t len);
  * @return     A new string whose contents is the specified substring of `str`.
  * @pre        `str` must not be any arbitrary objects except ::RString.
  * @pre        `beg` and `len` must not point to OOB contents.
+ * @note       The result inherits the 7bit/valid coderange of `str`.  If
+ *             `beg` or `beg + len` can fall inside a character, clear it
+ *             with RB_ENC_CODERANGE_CLEAR().
  */
 VALUE rb_str_subseq(VALUE str, rb_len_t beg, rb_len_t len);
 

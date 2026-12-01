@@ -3300,11 +3300,6 @@ VALUE
 rb_str_subseq(VALUE str, rb_len_t beg, rb_len_t len)
 {
     VALUE str2 = str_subseq(str, beg, len);
-    if (len > 0 && ENC_CODERANGE(str) != ENC_CODERANGE_7BIT) {
-        str_enc_copy(str2, str);
-        ENC_CODERANGE_CLEAR(str2);
-        return str2;
-    }
     rb_enc_cr_str_copy_for_substr(str2, str);
     return str2;
 }
@@ -12645,7 +12640,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
     VALUE line, rs, orig = str, opts = Qnil, chomp = Qfalse;
     const char *pend, *subptr, *subend, *rsptr, *hit, *adjusted;
     rb_len_t pos, rslen;
-    int rsnewline = 0;
+    int rsnewline = 0, rs_broken = 0;
 
     if (rb_scan_args(argc, argv, "01:", &rs, &opts) == 0)
         rs = rb_rs;
@@ -12677,8 +12672,11 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
 
     if (rs == rb_default_rs)
         enc = rb_enc_get(str);
-    else
+    else {
         enc = rb_enc_check(str, rs);
+        /* a broken separator can end inside a character */
+        rs_broken = rb_enc_str_coderange(rs) == ENC_CODERANGE_BROKEN;
+    }
 
     if (rslen == 0) {
         /* paragraph mode */
@@ -12750,9 +12748,11 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
             }
         }
         line = rb_str_subseq(str, subptr - ptr, subend - subptr);
+        if (rs_broken) ENC_CODERANGE_CLEAR(line);
         if (ENUM_ELEM(ary, line)) {
             str_mod_check(str, ptr, len);
             str_mod_check(rs, rsptr, rslen);
+            rs_broken = rb_enc_str_coderange(rs) == ENC_CODERANGE_BROKEN;
         }
         subptr = hit;
     }
@@ -12768,6 +12768,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
             }
         }
         line = rb_str_subseq(str, subptr - ptr, pend - subptr);
+        if (rs_broken) ENC_CODERANGE_CLEAR(line);
         ENUM_ELEM(ary, line);
         RB_GC_GUARD(str);
     }
