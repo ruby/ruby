@@ -5739,6 +5739,29 @@ impl Function {
                         self.insn_types[replacement] = self.infer_type(replacement);
                         self.make_equal_to(insn_id, replacement);
                     }
+                    &Insn::IsMethodCfunc { val, cd, cfunc, state } => {
+                        // The receiver is not a known object, but if its type gives us its exact
+                        // class, we can still look the method up. This is where most folds to false
+                        // come from: an object that is not a class, such as nil or an instance of a
+                        // class with its own #new, does not respond to #new with Class#new.
+                        let Some(klass) = self.type_of(val).runtime_exact_ruby_class() else {
+                            self.push_insn_id(block, insn_id); continue;
+                        };
+                        let method = unsafe { rb_vm_ci_mid((*cd).ci) };
+                        // If the method is not defined, this is a negative CME, which is invalidated
+                        // when the method gets defined, so we can depend on it like any other CME.
+                        let cme = unsafe { rb_callable_method_entry_or_negative(klass, method) };
+                        if cme.is_null() || !self.assume_no_singleton_classes(block, klass, state) {
+                            self.push_insn_id(block, insn_id); continue;
+                        }
+                        // A negative CME has no definition to inspect, so check for it first.
+                        let is_expected_cfunc = !unsafe { rb_zjit_callable_method_entry_is_undefined(cme) }
+                            && unsafe { rb_zjit_cme_is_cfunc(cme, cfunc as *const c_void) };
+                        self.push_insn(block, Insn::PatchPoint { invariant: Invariant::MethodRedefined { klass, method, cme }, state });
+                        let replacement = self.push_insn(block, Insn::Const { val: Const::CBool(is_expected_cfunc) });
+                        self.insn_types[replacement] = self.infer_type(replacement);
+                        self.make_equal_to(insn_id, replacement);
+                    }
                     &Insn::ObjectAlloc { val, state } => {
                         if let Some(replacement) = self.try_inline_object_alloc(block, val, state) {
                             self.insn_types[replacement] = self.infer_type(replacement);

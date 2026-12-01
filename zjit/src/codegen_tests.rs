@@ -5048,6 +5048,73 @@ fn test_opt_new_invalidate_new() {
 }
 
 #[test]
+fn test_opt_new_on_instance_with_new_method() {
+    eval(r#"
+        class Factory
+          def new = "made"
+        end
+        def test = Factory.allocate.new
+        test
+    "#);
+    assert_contains_opcode("test", YARVINSN_opt_new);
+    assert_snapshot!(assert_compiles(r#"test"#), @r#""made""#);
+}
+
+#[test]
+fn test_opt_new_on_instance_define_new() {
+    eval(r#"
+        class Foo; end
+        def test = Foo.allocate.new
+        test rescue nil
+    "#);
+    assert_contains_opcode("test", YARVINSN_opt_new);
+    assert_snapshot!(assert_compiles(r#"
+        result = [(test rescue "undefined")]
+        class Foo
+          def new = "defined"
+        end
+        result << test
+    "#), @r#"["undefined", "defined"]"#);
+}
+
+#[test]
+fn test_opt_new_on_instance_with_singleton_new() {
+    eval(r#"
+        class Factory
+          def new = :factory
+          def build = new
+        end
+        def test(factory) = factory.build
+        test(Factory.new)
+    "#);
+    assert_snapshot!(assert_compiles_allowing_exits(r#"
+        result = [test(Factory.new)]
+        special = Factory.new
+        def special.new = :singleton
+        result << test(special) << test(Factory.new)
+    "#), @"[:factory, :singleton, :factory]");
+}
+
+#[test]
+fn test_opt_new_on_guarded_class_invalidate_new() {
+    eval(r#"
+        class Foo
+          def self.build = new
+        end
+        class Bar < Foo
+          def self.new = :bar
+        end
+        def test(klass) = klass.build
+        test(Foo)
+    "#);
+    assert_snapshot!(assert_compiles_allowing_exits(r#"
+        result = [test(Foo).class, test(Bar)]
+        def Foo.new = :foo
+        result << test(Foo)
+    "#), @"[Foo, :bar, :foo]");
+}
+
+#[test]
 fn test_opt_newarray_send_include_p() {
     eval("
         def test(x)
