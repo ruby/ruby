@@ -9334,7 +9334,7 @@ parser_encode_length(struct parser_params *p, const char *name, long len)
 }
 
 static void
-parser_set_encode(struct parser_params *p, const char *name)
+parser_set_encode(struct parser_params *p, const char *name, long len)
 {
     rb_encoding *enc;
     VALUE excargs[3];
@@ -9347,6 +9347,7 @@ parser_set_encode(struct parser_params *p, const char *name)
       case 'f': case 'F': wrong = "filesystem"; break;
       case 'l': case 'L': wrong = "locale"; break;
     }
+    if (memchr(name, '\0', len)) goto unknown;
     if (wrong && STRCASECMP(name, wrong) == 0) goto unknown;
     idx = rb_enc_find_index(name);
     if (idx < 0) {
@@ -9388,30 +9389,36 @@ comment_at_top(struct parser_params *p)
 }
 
 typedef long (*rb_magic_comment_length_t)(struct parser_params *p, const char *name, long len);
-typedef void (*rb_magic_comment_setter_t)(struct parser_params *p, const char *name, const char *val);
+typedef void (*rb_magic_comment_setter_t)(struct parser_params *p, const char *name, const char *val, long len);
 
 static int parser_invalid_pragma_value(struct parser_params *p, const char *name, const char *val);
 
 static void
-magic_comment_encoding(struct parser_params *p, const char *name, const char *val)
+magic_comment_encoding(struct parser_params *p, const char *name, const char *val, long len)
 {
     if (!comment_at_top(p)) {
         return;
     }
-    parser_set_encode(p, val);
+    parser_set_encode(p, val, len);
 }
 
 static int
-parser_get_bool(struct parser_params *p, const char *name, const char *val)
+magic_comment_value_eq(const char *val, long len, const char *str)
+{
+    return len == (long)strlen(str) && STRNCASECMP(val, str, len) == 0;
+}
+
+static int
+parser_get_bool(struct parser_params *p, const char *name, const char *val, long len)
 {
     switch (*val) {
       case 't': case 'T':
-        if (STRCASECMP(val, "true") == 0) {
+        if (magic_comment_value_eq(val, len, "true")) {
             return TRUE;
         }
         break;
       case 'f': case 'F':
-        if (STRCASECMP(val, "false") == 0) {
+        if (magic_comment_value_eq(val, len, "false")) {
             return FALSE;
         }
         break;
@@ -9427,14 +9434,14 @@ parser_invalid_pragma_value(struct parser_params *p, const char *name, const cha
 }
 
 static void
-parser_set_token_info(struct parser_params *p, const char *name, const char *val)
+parser_set_token_info(struct parser_params *p, const char *name, const char *val, long len)
 {
-    int b = parser_get_bool(p, name, val);
+    int b = parser_get_bool(p, name, val, len);
     if (b >= 0) p->token_info_enabled = b;
 }
 
 static void
-parser_set_frozen_string_literal(struct parser_params *p, const char *name, const char *val)
+parser_set_frozen_string_literal(struct parser_params *p, const char *name, const char *val, long len)
 {
     int b;
 
@@ -9443,14 +9450,14 @@ parser_set_frozen_string_literal(struct parser_params *p, const char *name, cons
         return;
     }
 
-    b = parser_get_bool(p, name, val);
+    b = parser_get_bool(p, name, val, len);
     if (b < 0) return;
 
     p->frozen_string_literal = b;
 }
 
 static void
-parser_set_shareable_constant_value(struct parser_params *p, const char *name, const char *val)
+parser_set_shareable_constant_value(struct parser_params *p, const char *name, const char *val, long len)
 {
     for (const char *s = p->lex.pbeg, *e = p->lex.pcur; s < e; ++s) {
         if (*s == ' ' || *s == '\t') continue;
@@ -9461,23 +9468,23 @@ parser_set_shareable_constant_value(struct parser_params *p, const char *name, c
 
     switch (*val) {
       case 'n': case 'N':
-        if (STRCASECMP(val, "none") == 0) {
+        if (magic_comment_value_eq(val, len, "none")) {
             p->ctxt.shareable_constant_value = rb_parser_shareable_none;
             return;
         }
         break;
       case 'l': case 'L':
-        if (STRCASECMP(val, "literal") == 0) {
+        if (magic_comment_value_eq(val, len, "literal")) {
             p->ctxt.shareable_constant_value = rb_parser_shareable_literal;
             return;
         }
         break;
       case 'e': case 'E':
-        if (STRCASECMP(val, "experimental_copy") == 0) {
+        if (magic_comment_value_eq(val, len, "experimental_copy")) {
             p->ctxt.shareable_constant_value = rb_parser_shareable_copy;
             return;
         }
-        if (STRCASECMP(val, "experimental_everything") == 0) {
+        if (magic_comment_value_eq(val, len, "experimental_everything")) {
             p->ctxt.shareable_constant_value = rb_parser_shareable_everything;
             return;
         }
@@ -9488,9 +9495,9 @@ parser_set_shareable_constant_value(struct parser_params *p, const char *name, c
 
 # if WARN_PAST_SCOPE
 static void
-parser_set_past_scope(struct parser_params *p, const char *name, const char *val)
+parser_set_past_scope(struct parser_params *p, const char *name, const char *val, long len)
 {
-    int b = parser_get_bool(p, name, val);
+    int b = parser_get_bool(p, name, val, len);
     if (b >= 0) p->past_scope_enabled = b;
 }
 # endif
@@ -9641,7 +9648,7 @@ parser_magic_comment(struct parser_params *p, const char *str, long len)
                     str_copy(val, vbeg, n);
                     p->lex.ptok = tok_beg;
                     p->lex.pcur = tok_end;
-                    (*mc->func)(p, mc->name, RSTRING_PTR(val));
+                    (*mc->func)(p, mc->name, RSTRING_PTR(val), RSTRING_LEN(val));
                     break;
                 }
             } while (++mc < magic_comments + numberof(magic_comments));
@@ -9697,7 +9704,7 @@ set_file_encoding(struct parser_params *p, const char *str, const char *send)
     s = rb_str_new(beg, parser_encode_length(p, beg, str - beg));
     p->lex.ptok = beg;
     p->lex.pcur = str;
-    parser_set_encode(p, RSTRING_PTR(s));
+    parser_set_encode(p, RSTRING_PTR(s), RSTRING_LEN(s));
     rb_str_resize(s, 0);
 }
 
