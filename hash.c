@@ -661,23 +661,33 @@ ar_hint_first_match(ar_hint_t needle, VALUE haystack)
     return index;
 }
 
+static inline bool
+ar_changed_p(VALUE hash, unsigned index, st_data_t entry_key, unsigned bound, unsigned size)
+{
+    return RHASH_AR_TABLE_BOUND(hash) != bound ||
+        RHASH_AR_TABLE_SIZE(hash) != size ||
+        RHASH_AR_TABLE_REF(hash, index)->key != entry_key;
+}
+
 static inline unsigned ar_find_entry_hint(VALUE hash, ar_hint_t hint, st_data_t key);
 NOINLINE(static unsigned ar_find_entry_hint_slowpath(VALUE hash, ar_hint_t hint, st_data_t key, unsigned first_match));
 static unsigned
 ar_find_entry_hint_slowpath(VALUE hash, ar_hint_t hint, st_data_t key, unsigned first_match)
 {
+    unsigned bound = RHASH_AR_TABLE_BOUND(hash);
+    unsigned size = RHASH_AR_TABLE_SIZE(hash);
     st_data_t entry_key = RHASH_AR_TABLE_REF(hash, first_match)->key;
     RUBY_ASSERT(key != entry_key);
     bool eq = ar_equal(hash, key, entry_key);
     if (UNLIKELY(!RHASH_AR_TABLE_P(hash))) {
         return RHASH_AR_TABLE_CONVERTED_TO_ST_TABLE;
     }
+    if (UNLIKELY(ar_changed_p(hash, first_match, entry_key, bound, size))) {
+        /* #eql? changed the table; search again */
+        return ar_find_entry_hint(hash, hint, key);
+    }
 
     if (eq) {
-        if (UNLIKELY(RHASH_AR_TABLE_REF(hash, first_match)->key != entry_key)) {
-            /* #eql? deleted or replaced the entry; search again */
-            return ar_find_entry_hint(hash, hint, key);
-        }
         return first_match;
     }
 
@@ -692,10 +702,10 @@ ar_find_entry_hint_slowpath(VALUE hash, ar_hint_t hint, st_data_t key, unsigned 
             if (UNLIKELY(!RHASH_AR_TABLE_P(hash))) {
                 return RHASH_AR_TABLE_CONVERTED_TO_ST_TABLE;
             }
+            if (UNLIKELY(ar_changed_p(hash, i, entry_key, bound, size))) {
+                return ar_find_entry_hint(hash, hint, key);
+            }
             if (eq) {
-                if (UNLIKELY(RHASH_AR_TABLE_REF(hash, i)->key != entry_key)) {
-                    return ar_find_entry_hint(hash, hint, key);
-                }
                 RB_DEBUG_COUNTER_INC(artable_hint_hit);
                 return i;
             }
