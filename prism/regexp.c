@@ -3399,8 +3399,8 @@ pm_regexp_check_properties(const pm_regexp_t *regexp, const pm_regexp_parser_t *
  * told from literal ones. The offsets map places in the content to places in
  * the source, starting at the given offset, for errors in the pattern. Without
  * them, those errors are reported at the whole regular expression. Returns the
- * flags of the encoding of the regular expression. If the next token is =~,
- * save the capture names until the Ruby parser has read the right operand.
+ * flags of the encoding of the regular expression. A literal can be the
+ * receiver of =~ directly or through a parenthesized command argument.
  */
 static pm_node_flags_t
 pm_regexp_validate(const pm_regexp_t *regexp, const pm_regexp_offsets_t *offsets, uint32_t source_start, const pm_node_t *match_receiver) {
@@ -3487,7 +3487,8 @@ pm_regexp_validate(const pm_regexp_t *regexp, const pm_regexp_offsets_t *offsets
     pm_regexp_check_deferreds(&regexp_parser);
     pm_regexp_check_properties(regexp, &regexp_parser);
 
-    if (match_receiver != NULL && regexp_parser.names.size > 0) {
+    if (match_receiver != NULL && regexp_parser.names.size > 0 &&
+        (parser->current.type == PM_TOKEN_EQUAL_TILDE || pm_parser_context_p(parser, PM_CONTEXT_PARENS))) {
         pm_regexp_match_t *match = PM_ARENA_ALLOC(&parser->scratch_arena, pm_regexp_match_t);
         match->receiver = match_receiver;
         match->size = 0;
@@ -3541,8 +3542,7 @@ pm_regexp_parse(pm_parser_t *parser, pm_regular_expression_node_t *node, const p
         .unlexed = false
     };
 
-    const pm_node_t *match_receiver = parser->current.type == PM_TOKEN_EQUAL_TILDE ? (const pm_node_t *) node : NULL;
-    return pm_regexp_validate(&regexp, offsets, node->content_loc.start, match_receiver);
+    return pm_regexp_validate(&regexp, offsets, node->content_loc.start, (const pm_node_t *) node);
 }
 
 /**
@@ -3789,7 +3789,7 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expres
     const pm_node_list_t *parts = &node->parts;
     /* A heredoc can split a regexp into several literal tokens. Those can
      * still introduce locals, unlike a regexp with actual interpolation. */
-    bool match_receiver = parser->current.type == PM_TOKEN_EQUAL_TILDE;
+    bool match_receiver = true;
 
     /* Each part that does not match the option is its own error, so the
      * option is checked against every part, even after an error. */

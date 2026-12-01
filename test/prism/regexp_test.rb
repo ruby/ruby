@@ -86,6 +86,48 @@ module Ruby::Prism
       assert_equal :outer, result.value.statements.body.first.targets.first.name
     end
 
+    def test_named_captures_in_parenthesized_command_arguments
+      ["/(?<a>x)/", "/(?<a>x)/;", "begin begin /(?<a>x)/; end; end"].each do |body|
+        result = Ruby::Prism.parse("p (#{body}) =~ a; a")
+        assert_empty result.errors, body
+        assert_equal [:a], result.value.locals, body
+
+        command, read = result.value.statements.body
+        match = command.arguments.arguments.first
+        assert_kind_of MatchWriteNode, match
+        assert_equal "(#{body})", match.call.receiver.slice
+        assert_equal "a", match.targets.first.slice
+        assert_kind_of CallNode, match.call.arguments.arguments.first
+        assert_kind_of LocalVariableReadNode, read
+      end
+    end
+
+    def test_parenthesized_command_argument_with_a_regexp_split_by_a_heredoc
+      result = Ruby::Prism.parse(<<~'RUBY')
+        <<H; p (/(?<a>x)
+        H
+        y/) =~ "x\ny"; a
+      RUBY
+      assert_empty result.errors
+      assert_equal [:a], result.value.locals
+      assert_kind_of LocalVariableReadNode, result.value.statements.body.last
+    end
+
+    def test_grouped_receivers_that_do_not_bind_named_captures
+      regexp = "/(?<a>x)/"
+      [
+        "(#{regexp})", "begin #{regexp} end", "p ((#{regexp}))", "p (begin (#{regexp}) end)",
+        "p (#{regexp}).itself",
+        "p (;#{regexp})", "p (1; #{regexp})", "p (begin; #{regexp} end)",
+        "p (begin #{regexp}; rescue; end)", "p (begin #{regexp}; ensure; end)",
+        'p (/(?<a>#{x})/)'
+      ].each do |receiver|
+        result = Ruby::Prism.parse("#{receiver} =~ 'x'")
+        assert_empty result.errors, receiver
+        assert_empty result.value.locals, receiver
+      end
+    end
+
     def test_named_captures_after_range_of_escapes
       assert_equal([:foo], named_captures("[\\u{61}-\\u{7a}](?<foo>bar)"))
     end

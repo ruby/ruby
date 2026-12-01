@@ -1737,6 +1737,9 @@ enum pm_reduction_kind {
      * statements, and error recovery nodes. */
     PM_REDUCTION_DEFAULT,
 
+    /* A spaced command argument in parentheses, as in `f (expr)`. */
+    PM_REDUCTION_PARENTHESIZED_ARGUMENT,
+
     /* A `command_call`, such as `f x` or `yield x`. A prefix `!` uses this
      * kind to recognize the `! command_call` production. */
     PM_REDUCTION_COMMAND,
@@ -21111,8 +21114,9 @@ parse_expression_prefix(pm_parser_t *parser, pm_binding_power_t binding_power, u
         case PM_TOKEN_BRACKET_LEFT_ARRAY:
             return pm_reduction(UP(parse_array(parser, flags, depth)));
         case PM_TOKEN_PARENTHESIS_LEFT_GROUPING:
-        case PM_TOKEN_PARENTHESIS_LEFT_PARENTHESES:
             return pm_reduction(parse_parentheses(parser, binding_power, depth));
+        case PM_TOKEN_PARENTHESIS_LEFT_PARENTHESES:
+            return (pm_reduction_t) { .node = parse_parentheses(parser, binding_power, depth), .kind = PM_REDUCTION_PARENTHESIZED_ARGUMENT };
         case PM_TOKEN_BRACE_LEFT_HASH:
             return pm_reduction(UP(parse_hash(parser, depth)));
         case PM_TOKEN_CHARACTER_LITERAL:
@@ -21725,7 +21729,7 @@ parse_constant_path_infix(pm_parser_t *parser, pm_reduction_t receiver, pm_bindi
 }
 
 static pm_node_t *
-parse_match(pm_parser_t *parser, pm_node_t *node, pm_binding_power_t binding_power, uint8_t flags, uint16_t depth) {
+parse_match(pm_parser_t *parser, pm_reduction_t left, pm_binding_power_t binding_power, uint8_t flags, uint16_t depth) {
     /* Note that we _must_ parse the value before adding the local variables in
      * order to properly mirror the behavior of Ruby. For example,
      *
@@ -21741,9 +21745,16 @@ parse_match(pm_parser_t *parser, pm_node_t *node, pm_binding_power_t binding_pow
     parser_lex(parser);
 
     pm_node_t *argument = parse_expression(parser, binding_power, flags & PM_PARSE_ACCEPTS_DO_BLOCK, PM_ERR_EXPECT_EXPRESSION_AFTER_OPERATOR, (uint16_t) (depth + 1)).node;
-    pm_call_node_t *call = pm_call_node_binary_create(parser, node, &operator, argument, 0);
+    pm_call_node_t *call = pm_call_node_binary_create(parser, left.node, &operator, argument, 0);
+    if (match == NULL) return UP(call);
 
-    return match != NULL && match->receiver == node ? parse_match_write(parser, call, match) : UP(call);
+    const pm_node_t *receiver = left.node;
+    if (PM_REDUCTION_KIND(left) == PM_REDUCTION_PARENTHESIZED_ARGUMENT && PM_NODE_TYPE_P(receiver, PM_PARENTHESES_NODE)) {
+        const pm_parentheses_node_t *parens = (const pm_parentheses_node_t *) receiver;
+        receiver = pm_statements_node_single_expression_unwrap((const pm_statements_node_t *) parens->body);
+    }
+
+    return match->receiver == receiver ? parse_match_write(parser, call, match) : UP(call);
 }
 
 static pm_reduction_t
@@ -22334,7 +22345,7 @@ parse_expression_infix(pm_parser_t *parser, pm_reduction_t left, pm_binding_powe
             return pm_reduction(UP(pm_or_node_create(parser, node, &token, right)));
         }
         case PM_TOKEN_EQUAL_TILDE:
-            return pm_reduction(parse_match(parser, node, binding_power, flags, depth));
+            return pm_reduction(parse_match(parser, left, binding_power, flags, depth));
         case PM_TOKEN_UAMPERSAND:
         case PM_TOKEN_USTAR:
         case PM_TOKEN_USTAR_STAR:
@@ -22499,6 +22510,7 @@ parse_expression_terminator(pm_parser_t *parser, pm_reduction_t *reduction) {
         case PM_REDUCTION_STATEMENT:
             return left > PM_BINDING_POWER_MODIFIER;
         case PM_REDUCTION_DEFAULT:
+        case PM_REDUCTION_PARENTHESIZED_ARGUMENT:
             break;
     }
 
