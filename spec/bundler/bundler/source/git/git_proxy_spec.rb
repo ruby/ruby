@@ -181,6 +181,50 @@ RSpec.describe Bundler::Source::Git::GitProxy do
       end
     end
 
+    describe "debug output of the commands run" do
+      let(:debug_messages) { [] }
+      let(:debug_commands) { debug_messages.grep(/\ARunning `git /) }
+
+      before do
+        allow(Bundler.ui).to receive(:debug) {|msg = nil, &blk| debug_messages << (msg || blk.call) }
+      end
+
+      it "reports each git command with configured credentials redacted" do
+        Bundler.settings.temporary("github.com" => "user:#{secret}") do
+          expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError)
+        end
+
+        expect(debug_commands).to include(a_string_including("clone --bare"))
+        expect(debug_commands.join).not_to include(secret)
+        expect(debug_commands.join).to include(redacted_uri)
+      end
+
+      context "when the URI itself embeds credentials" do
+        let(:uri) { credentialed_uri }
+
+        it "redacts them" do
+          expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError)
+
+          expect(debug_commands).not_to be_empty
+          expect(debug_commands.join).not_to include(secret)
+          expect(debug_commands.join).to include(redacted_uri)
+        end
+      end
+
+      context "when the password contains characters that need shell escaping" do
+        let(:secret) { "s3cr3t%21" }
+
+        it "still redacts it" do
+          Bundler.settings.temporary("github.com" => "user:#{secret}") do
+            expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError)
+          end
+
+          expect(debug_commands).not_to be_empty
+          expect(debug_commands.join).not_to include("s3cr3t")
+        end
+      end
+    end
+
     context "when no credentials are involved" do
       it "leaves output untouched" do
         allow(Open3).to receive(:capture3).and_return(["cloning #{uri}", "error: #{uri}", fail_result])
