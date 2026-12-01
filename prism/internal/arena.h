@@ -85,7 +85,7 @@ PRISM_NORETURN void pm_arena_alloc_overflow(void);
  */
 static PRISM_INLINE size_t
 pm_arena_padding(const char *address, size_t alignment) {
-    return (size_t) (-(uintptr_t) address & (alignment - 1));
+    return (size_t) ((0u - (uintptr_t)address) & (alignment - 1));
 }
 
 /*
