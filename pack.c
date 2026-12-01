@@ -584,6 +584,7 @@ pack_pack(rb_execution_context_t *ec, VALUE ary, VALUE fmt, VALUE buffer)
                 }
                 break;
             }
+            RB_GC_GUARD(from);
             break;
 
           case 'c':		/* signed char */
@@ -847,6 +848,7 @@ pack_pack(rb_execution_context_t *ec, VALUE ary, VALUE fmt, VALUE buffer)
                 plen -= todo;
                 ptr += todo;
             }
+            RB_GC_GUARD(from);
             break;
 
           case 'M':		/* quoted-printable encoded string */
@@ -1056,6 +1058,7 @@ qpencode(VALUE str, VALUE from, rb_len_t len)
     if (i > 0) {
         rb_str_buf_cat(str, buff, i);
     }
+    RB_GC_GUARD(from);
 }
 
 static inline int
