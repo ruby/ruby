@@ -398,6 +398,20 @@ module Ruby::Prism
       end
     end
 
+    def test_unicode_list_across_a_pending_heredoc
+      result = Ruby::Prism.parse("<<H; /\\u{\nheredoc body\nH\ne}/")
+      assert_empty result.errors
+      assert_equal ["\\u{\n", "e}"], result.value.statements.body.last.parts.map(&:slice)
+      assert_empty Ruby::Prism.parse('<<H; /#{x}\\u{' + "\nH\ne}/").errors
+      assert_empty Ruby::Prism.parse("<<H; /# \\u{!\nH\na/x").errors
+
+      errors = Ruby::Prism.parse("<<H; /\\u{\nH\ng}/").errors
+      assert_equal ["invalid Unicode list: /\\u{\ng}/"], errors.map(&:message)
+
+      errors = Ruby::Prism.parse("<<H; /\\u{\nH\n" + '#{x}e}/').errors
+      assert_equal ["invalid Unicode list: /\\u{\n/"], errors.map(&:message)
+    end
+
     def test_malformed_hex_escape
       node = Ruby::Prism.parse_statement("/a\\xZb/")
       assert_kind_of RegularExpressionNode, node

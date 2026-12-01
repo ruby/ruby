@@ -3658,8 +3658,8 @@ typedef struct {
     pm_regexp_t regexp;
 
     /**
-     * If the part interpolates an interpolated string, its parts are joined
-     * here, and the buffer holds the content of the part.
+     * Holds the joined content of text split by a heredoc or of an
+     * interpolated string whose value is known while parsing.
      */
     pm_regexp_joined_t joined;
 } pm_regexp_part_t;
@@ -3671,7 +3671,8 @@ typedef struct {
  * The flags are the flags of the regular expression.
  */
 static bool
-pm_regexp_part_init(pm_regexp_part_t *part, pm_parser_t *parser, pm_node_flags_t flags, const pm_node_t *node) {
+pm_regexp_part_init(pm_regexp_part_t *part, pm_parser_t *parser, pm_node_flags_t flags, uint32_t nnodes, pm_node_t *const *nodes) {
+    const pm_node_t *node = nodes[0];
     part->joined = (pm_regexp_joined_t) { .parser = parser };
 
     /* The lexer already reported invalid characters in the regular
@@ -3688,25 +3689,26 @@ pm_regexp_part_init(pm_regexp_part_t *part, pm_parser_t *parser, pm_node_flags_t
     size_t size;
     const pm_encoding_t *encoding;
 
-    switch (PM_NODE_TYPE(node)) {
-        case PM_STRING_NODE: {
-            const pm_string_node_t *string = (const pm_string_node_t *) node;
-            source = pm_string_source(&string->unescaped);
-            size = pm_string_length(&string->unescaped);
-            encoding = pm_string_node_encoding(string, parser->encoding);
-            break;
-        }
-        case PM_INTERPOLATED_STRING_NODE: {
-            if (!PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_STATIC_VALUE)) return false;
+    if (nnodes == 1 && PM_NODE_TYPE_P(node, PM_STRING_NODE)) {
+        const pm_string_node_t *string = (const pm_string_node_t *) node;
+        source = pm_string_source(&string->unescaped);
+        size = pm_string_length(&string->unescaped);
+        encoding = pm_string_node_encoding(string, parser->encoding);
+    } else {
+        if (nnodes > 1) {
+            for (uint32_t index = 0; index < nnodes; index++) {
+                const pm_string_node_t *string = (const pm_string_node_t *) nodes[index];
+                pm_regexp_join(&part->joined, pm_string_source(&string->unescaped), pm_string_length(&string->unescaped), pm_string_node_encoding(string, parser->encoding));
+            }
+        } else if (PM_NODE_TYPE_P(node, PM_INTERPOLATED_STRING_NODE) && PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_STATIC_VALUE)) {
             pm_regexp_join_string_parts(&part->joined, (const pm_interpolated_string_node_t *) node);
-
-            source = (const uint8_t *) pm_buffer_value(&part->joined.buffer);
-            size = pm_buffer_length(&part->joined.buffer);
-            encoding = pm_regexp_joined_encoding(&part->joined);
-            break;
-        }
-        default:
+        } else {
             return false;
+        }
+
+        source = (const uint8_t *) pm_buffer_value(&part->joined.buffer);
+        size = pm_buffer_length(&part->joined.buffer);
+        encoding = pm_regexp_joined_encoding(&part->joined);
     }
 
     /* In a US-ASCII source, a part of a regular expression without an
@@ -3728,6 +3730,7 @@ pm_regexp_part_init(pm_regexp_part_t *part, pm_parser_t *parser, pm_node_flags_t
         .location = node->location,
         .unlexed = unlexed
     };
+    if (nnodes > 1) part->regexp.location.length = PM_LOCATION_END(&nodes[nnodes - 1]->location) - node->location.start;
 
     return true;
 }
@@ -3796,15 +3799,29 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expres
     pm_regexp_joined_t joined = { .parser = parser };
     bool valid = true;
 
-    for (size_t index = 0; index < parts->size && (valid || option_encoding != NULL); index++) {
-        match_receiver = match_receiver && PM_NODE_TYPE_P(parts->nodes[index], PM_STRING_NODE);
+    for (uint32_t index = 0; index < parts->size && (valid || option_encoding != NULL); index++) {
+        /* A pending heredoc can split one literal fragment across two tokens. */
+        uint32_t first = index;
+        if (PM_NODE_TYPE_P(parts->nodes[first], PM_STRING_NODE)) {
+            while (index + 1 < parts->size && PM_NODE_TYPE_P(parts->nodes[index + 1], PM_STRING_NODE)) index++;
+        } else {
+            match_receiver = false;
+        }
+
         pm_regexp_part_t part;
-        if (!pm_regexp_part_init(&part, parser, flags, parts->nodes[index])) continue;
+        if (!pm_regexp_part_init(&part, parser, flags, index - first + 1, &parts->nodes[first])) continue;
         if (part.joined.interpolated) node->base.flags &= (pm_node_flags_t) ~PM_NODE_FLAG_STATIC_LITERAL;
 
         if (part.joined.incompatible != NULL) {
             if (valid) pm_regexp_error_incompatible(parser, part.regexp.location, part.joined.encoding, part.joined.incompatible);
             valid = false;
+        } else if (first == 0 && index > first && index + 1 == parts->size) {
+            /* All the text belongs to one literal regexp, including its options. */
+            part.regexp.flags = flags;
+            part.regexp.location = node->base.location;
+            pm_regexp_validate(&part.regexp, NULL, 0, match_receiver ? (const pm_node_t *) node : NULL);
+            pm_regexp_part_cleanup(&part);
+            return;
         } else {
             const pm_encoding_t *encoding = pm_regexp_check_option(&part.regexp, option, option_encoding);
             if (option_encoding != NULL && encoding != option_encoding) {
