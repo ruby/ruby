@@ -15,6 +15,20 @@
     edit: __FILE__,
 } -%>
 
+#if OPT_DIRECT_THREADED_CODE
+static const int insns_offset_table[] = {
+% insns.each do |i|
+    LABEL_OFFSET(<%= i.name %>),
+% end
+#if USE_ZJIT
+% zjit_insns.each do |i|
+    LABEL_OFFSET(<%= i.name %>),
+% end
+#endif
+};
+
+ASSERT_VM_INSTRUCTION_SIZE(insns_offset_table);
+#else
 static const void *const insns_address_table[] = {
 % insns.each do |i|
     LABEL_PTR(<%= i.name %>),
@@ -27,3 +41,4 @@ static const void *const insns_address_table[] = {
 };
 
 ASSERT_VM_INSTRUCTION_SIZE(insns_address_table);
+#endif

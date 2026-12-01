@@ -2469,7 +2469,7 @@ static inline size_t
 iseq_insn_len_at(const rb_iseq_t *iseq, size_t pos)
 {
     VALUE slot = ISEQ_BODY(iseq)->iseq_encoded[pos];
-    int insn = FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED) ? rb_vm_insn_decode(slot) : (int)slot;
+    int insn = FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED) ? rb_vm_insn_decode(slot) : (int)vm_insn_unpack_insn(slot);
     return (size_t)insn_len(insn);
 }
 
@@ -4027,7 +4027,7 @@ rb_vm_encoded_insn_data_table_init(void)
 int
 rb_vm_insn_addr2insn(const void *addr)
 {
-    st_data_t key = (st_data_t)addr;
+    st_data_t key = (st_data_t)vm_insn_unpack_insn((VALUE)addr);
     st_data_t val;
 
     if (st_lookup(encoded_insn_data, key, &val)) {
@@ -4043,17 +4043,17 @@ rb_vm_insn_addr2insn(const void *addr)
 int
 rb_vm_insn_addr2opcode(const void *addr)
 {
-    st_data_t key = (st_data_t)addr;
+    st_data_t key = (st_data_t)vm_insn_unpack_insn((VALUE)addr);
     st_data_t val;
 
     if (st_lookup(encoded_insn_data, key, &val)) {
         insn_data_t *e = (insn_data_t *)val;
         int opcode = e->insn;
-        if (addr == e->trace_encoded_insn) {
+        if (key == (st_data_t)e->trace_encoded_insn) {
             opcode += VM_BARE_INSTRUCTION_SIZE;
         }
 #if USE_ZJIT
-        else if (addr == e->zjit_encoded_insn) {
+        else if (key == (st_data_t)e->zjit_encoded_insn) {
             opcode = e->zjit_insn;
         }
 #endif
@@ -4076,7 +4076,7 @@ rb_vm_insn_decode(const VALUE encoded)
 static inline int
 encoded_iseq_trace_instrument(VALUE *iseq_encoded_insn, rb_iseq_events_t turnon, bool remain_traced)
 {
-    st_data_t key = (st_data_t)*iseq_encoded_insn;
+    st_data_t key = (st_data_t)vm_insn_unpack_insn(*iseq_encoded_insn);
     st_data_t val;
 
     if (st_lookup(encoded_insn_data, key, &val)) {
@@ -4084,7 +4084,7 @@ encoded_iseq_trace_instrument(VALUE *iseq_encoded_insn, rb_iseq_events_t turnon,
         if (remain_traced && key == (st_data_t)e->trace_encoded_insn) {
             turnon = 1;
         }
-        *iseq_encoded_insn = (VALUE) (turnon ? e->trace_encoded_insn : e->notrace_encoded_insn);
+        *iseq_encoded_insn = vm_insn_repack_insn(*iseq_encoded_insn, (VALUE)(turnon ? e->trace_encoded_insn : e->notrace_encoded_insn));
         return e->insn_len;
     }
 
