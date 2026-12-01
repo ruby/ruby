@@ -1504,6 +1504,28 @@ rb_free_generic_ivar(VALUE obj)
 }
 
 static void
+obj_set_shape_id(VALUE obj, shape_id_t shape_id)
+{
+    if (RB_OBJ_SHAREABLE_P(obj)) {
+        RBASIC_SET_SHAPE_ID_ATOMIC(obj, shape_id);
+    }
+    else {
+        RBASIC_SET_SHAPE_ID(obj, shape_id);
+    }
+}
+
+static void
+obj_set_full_shape_id(VALUE obj, shape_id_t shape_id)
+{
+    if (RB_OBJ_SHAREABLE_P(obj)) {
+        RBASIC_SET_FULL_SHAPE_ID_ATOMIC(obj, shape_id);
+    }
+    else {
+        RBASIC_SET_FULL_SHAPE_ID(obj, shape_id);
+    }
+}
+
+static void
 rb_obj_set_fields(VALUE obj, VALUE fields_obj, ID field_name, VALUE original_fields_obj)
 {
     ivar_ractor_assert(obj, field_name);
@@ -1567,10 +1589,10 @@ rb_obj_set_fields(VALUE obj, VALUE fields_obj, ID field_name, VALUE original_fie
     }
 
     if (type == T_OBJECT) {
-        RBASIC_SET_SHAPE_ID_WITH_LAYOUT(obj, RBASIC_SHAPE_ID(fields_obj), SHAPE_ID_LAYOUT_EXTENDED);
+        obj_set_full_shape_id(obj, rb_shape_id_with_layout(RBASIC_SHAPE_ID(obj), RBASIC_SHAPE_ID(fields_obj), SHAPE_ID_LAYOUT_EXTENDED));
     }
     else {
-        RBASIC_SET_SHAPE_ID(obj, RBASIC_SHAPE_ID(fields_obj));
+        obj_set_shape_id(obj, RBASIC_SHAPE_ID(fields_obj));
     }
 }
 
@@ -1730,7 +1752,7 @@ rb_obj_convert_too_complex(VALUE obj, VALUE fields_obj, shape_id_t shape_id)
     shape_id = rb_shape_transition_complex(shape_id);
     VALUE new_fields_obj = imemo_fields_evacutate_to_complex(obj, fields_obj, shape_id, 1);
     ROBJECT_SET_EXTENDED(obj, new_fields_obj);
-    RBASIC_SET_SHAPE_ID_WITH_LAYOUT(obj, shape_id, SHAPE_ID_LAYOUT_EXTENDED);
+    obj_set_full_shape_id(obj, rb_shape_id_with_layout(RBASIC_SHAPE_ID(obj), shape_id, SHAPE_ID_LAYOUT_EXTENDED));
     return shape_id;
 }
 
@@ -2045,9 +2067,9 @@ obj_field_set(VALUE obj, shape_id_t target_shape_id, ID field_name, VALUE val)
         st_insert(rb_imemo_fields_complex_tbl(fields_obj), (st_data_t)field_name, (st_data_t)val);
         RB_OBJ_WRITTEN(fields_obj, Qundef, val);
 
-        RBASIC_SET_SHAPE_ID(obj, target_shape_id);
+        obj_set_shape_id(obj, target_shape_id);
         if (obj != fields_obj) {
-            RBASIC_SET_SHAPE_ID(fields_obj, target_shape_id);
+            obj_set_shape_id(fields_obj, target_shape_id);
         }
 
         return ATTR_INDEX_NOT_SET;
@@ -2066,15 +2088,15 @@ obj_field_set(VALUE obj, shape_id_t target_shape_id, ID field_name, VALUE val)
         if (UNLIKELY(index >= RSHAPE_CAPACITY(current_shape_id))) {
             fields_obj = imemo_fields_copy_append(obj, fields_obj, current_shape_id, target_shape_id, val);
             ROBJECT_SET_EXTENDED(obj, fields_obj);
-            RBASIC_SET_FULL_SHAPE_ID(obj, rb_shape_transition_layout(target_shape_id, SHAPE_ID_LAYOUT_EXTENDED));
+            obj_set_full_shape_id(obj, rb_shape_transition_layout(target_shape_id, SHAPE_ID_LAYOUT_EXTENDED));
         }
         else {
             RB_OBJ_WRITE(fields_obj, &rb_imemo_fields_ptr(fields_obj)[index], val);
-            RBASIC_SET_SHAPE_ID(obj, target_shape_id);
+            obj_set_shape_id(obj, target_shape_id);
         }
 
         if (obj != fields_obj) {
-            RBASIC_SET_SHAPE_ID(fields_obj, target_shape_id);
+            obj_set_shape_id(fields_obj, target_shape_id);
         }
 
         return index;
