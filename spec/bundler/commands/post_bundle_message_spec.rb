@@ -91,6 +91,69 @@ RSpec.describe "post bundle message" do
         bundle :install
         expect(without_groups_line).to eq("Gems in the group 'emo' were not installed, except for 'activesupport' because it is also part of the non-excluded group 'test', and 'myrack-obama' because it is also part of the non-excluded group 'obama'.")
       end
+
+      it "lists a gem declared separately in an excluded and a non-excluded group" do
+        gemfile <<-G
+          source "https://gem.repo1"
+          gem "myrack"
+          group :emo do
+            gem "activesupport", "2.3.5"
+          end
+          group :test do
+            gem "activesupport", "2.3.5"
+          end
+        G
+        bundle_config "without emo"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the group 'emo' were not installed, except for 'activesupport' because it is also part of the non-excluded group 'test'.")
+      end
+
+      it "does not list gems whose other groups are not selected" do
+        gemfile <<-G
+          source "https://gem.repo1"
+          gem "myrack"
+          gem "activesupport", "2.3.5", :group => [:emo, :debugging]
+          gem "myrack-obama", :group => [:emo, :test]
+          group :debugging, :optional => true do
+            gem "thin"
+          end
+        G
+        bundle_config "without emo"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the group 'emo' were not installed, except for 'myrack-obama' because it is also part of the non-excluded group 'test'.")
+        expect(the_bundle).not_to include_gems "activesupport 2.3.5"
+
+        bundle_config "only default"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the group 'emo' were not installed.")
+        expect(the_bundle).not_to include_gems "myrack-obama 1.0"
+      end
+
+      it "does not list gems skipped by install_if, env or platforms" do
+        gemfile <<-G
+          source "https://gem.repo1"
+          gem "myrack"
+          gem "activesupport", "2.3.5", :group => [:emo, :test], :install_if => false
+          gem "rspec", :group => [:emo, :test], :platforms => :#{not_local_tag}
+          env "BUNDLER_SPEC_UNSET_VARIABLE" do
+            gem "myrack-obama", :group => [:emo, :test]
+          end
+        G
+        bundle_config "without emo"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the group 'emo' were not installed.")
+      end
+
+      it "does not mention groups selected again by with" do
+        bundle_config "without emo"
+        bundle_config "with emo"
+        bundle :install
+        expect(without_groups_line).to be_nil
+
+        bundle_config "without emo obama"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the group 'obama' were not installed, except for 'activesupport' because it is also part of the non-excluded groups 'emo' and 'test', and 'myrack-obama' because it is also part of the non-excluded group 'test'.")
+      end
     end
 
     describe "for second bundle install run" do

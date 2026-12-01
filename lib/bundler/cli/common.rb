@@ -75,12 +75,13 @@ module Bundler
 
     def self.output_without_groups_message(command)
       return if Bundler.settings[:without].empty?
-      Bundler.ui.confirm without_groups_message(command)
+      groups = Bundler.settings[:without] - Bundler.definition.requested_groups
+      return if groups.empty?
+      Bundler.ui.confirm without_groups_message(command, groups)
     end
 
-    def self.without_groups_message(command)
+    def self.without_groups_message(command, groups)
       command_in_past_tense = command == :install ? "installed" : "updated"
-      groups = Bundler.settings[:without].map(&:to_s)
       exceptions = gems_installed_despite_exclusion(groups)
       message = "Gems in the #{verbalize_groups(groups)} were not #{command_in_past_tense}"
       return "#{message}." if exceptions.empty?
@@ -95,20 +96,17 @@ module Bundler
     # Gems that belong to one of the excluded groups, but are still installed
     # because they also belong to a group that is not excluded. Without this,
     # the "Gems in the group ... were not installed" message is not accurate.
+    # The groups and dependencies are selected the same way the installer does.
     def self.gems_installed_despite_exclusion(groups)
-      exceptions = {}
-      Bundler.definition.dependencies.each do |dependency|
-        dependency_groups = dependency.groups.map(&:to_s).uniq
-        next unless dependency_groups.any? {|group| groups.include?(group) }
+      definition = Bundler.definition
+      requested_groups = definition.requested_groups
+      definition.current_dependencies.group_by(&:name).filter_map do |name, dependencies|
+        gem_groups = dependencies.flat_map(&:groups).uniq
+        included_groups = gem_groups & requested_groups
+        next if included_groups.empty? || !gem_groups.intersect?(groups)
 
-        included_groups = dependency_groups - groups
-        next if included_groups.empty?
-
-        (exceptions[dependency.name] ||= []).concat(included_groups)
+        [name, included_groups]
       end
-
-      exceptions.each_value(&:uniq!)
-      exceptions.to_a
     end
 
     def self.verbalize_groups(groups)

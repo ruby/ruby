@@ -318,6 +318,12 @@ module Bundler
       specs_for(requested_groups)
     end
 
+    def requested_groups
+      values = groups - Bundler.settings[:without] - @optional_groups + Bundler.settings[:with]
+      values &= Bundler.settings[:only] unless Bundler.settings[:only].empty?
+      values
+    end
+
     def requested_dependencies
       dependencies_for(requested_groups)
     end
@@ -1546,12 +1552,6 @@ module Bundler
 
     def default_source
       sources.default_source
-    end
-
-    def requested_groups
-      values = groups - Bundler.settings[:without] - @optional_groups + Bundler.settings[:with]
-      values &= Bundler.settings[:only] unless Bundler.settings[:only].empty?
-      values
     end
 
     def lockfiles_equal?(current, proposed, preserve_unknown_sections)
