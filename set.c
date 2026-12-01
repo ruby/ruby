@@ -1381,6 +1381,9 @@ set_reset_table_with_type(VALUE set, const struct st_hash_type *type)
             .into = new
         };
         set_iter(set, set_merge_i, (st_data_t)&args);
+        if (set_iterating_p(set)) {
+            rb_raise(rb_eRuntimeError, "reset during iteration");
+        }
         set_table old_table = sobj->table;
         sobj->table = *new;
         *new = old_table;

@@ -2290,6 +2290,9 @@ rb_hash_rehash(VALUE hash)
             FL_SET_RAW(tmp, RHASH_COMPARE_BY_IDENTITY);
         }
         rb_hash_foreach(hash, rb_hash_rehash_i, (VALUE)tmp);
+        if (hash_iterating_p(hash)) {
+            rb_raise(rb_eRuntimeError, "rehash during iteration");
+        }
 
         hash_ar_free_and_clear_table(hash);
         ar_copy(hash, tmp);
@@ -2306,6 +2309,9 @@ rb_hash_rehash(VALUE hash)
         tbl = RHASH_ST_TABLE(tmp);
 
         rb_hash_foreach(hash, rb_hash_rehash_i, (VALUE)tmp);
+        if (hash_iterating_p(hash)) {
+            rb_raise(rb_eRuntimeError, "rehash during iteration");
+        }
 
         hash_st_free(hash);
         rb_hash_st_table_set(hash, tbl);
