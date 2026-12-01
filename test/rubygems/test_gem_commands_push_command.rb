@@ -1001,6 +1001,63 @@ class TestGemCommandsPushCommand < Gem::TestCase
     assert_match response, @ui.error
   end
 
+  def test_sending_gem_to_push_host_on_another_port
+    [
+      ["https://privategemserver.example", "https://privategemserver.example:8443"],
+      ["https://privategemserver.example:8443", "https://privategemserver.example"],
+    ].each do |host, push_host|
+      @host = host
+      @ui = Gem::MockGemUi.new
+
+      @spec, @path = util_gem "freebird", "1.0.1" do |spec|
+        spec.metadata["allowed_push_host"] = push_host
+      end
+
+      assert_raise Gem::MockGemUi::TermError do
+        send_battery
+      end
+
+      assert_match "ERROR:  \"#{@host}\" is not allowed by the gemspec, which only allows \"#{push_host}\"", @ui.error
+      assert_nil @fetcher.last_request
+    end
+  end
+
+  def test_sending_gem_to_allowed_push_host_with_default_port
+    [
+      ["https://privategemserver.example", "https://privategemserver.example:443"],
+      ["http://privategemserver.example:80", "http://privategemserver.example"],
+    ].each do |host, push_host|
+      @host = host
+      @ui = Gem::MockGemUi.new
+
+      @spec, @path = util_gem "freebird", "1.0.1" do |spec|
+        spec.metadata["allowed_push_host"] = push_host
+      end
+
+      @api_key = "PRIVKEY"
+      ENV["GEM_HOST_API_KEY"] = "PRIVKEY"
+
+      @response = "Successfully registered gem: freebird (1.0.1)"
+      @fetcher.data[Gem::URI.parse("#{@host}/api/v1/gems").to_s] = HTTPResponseFactory.create(body: @response, code: 200, msg: "OK")
+      send_battery
+    end
+  end
+
+  def test_sending_gem_to_allowed_push_host_with_another_path
+    @host = "https://privategemserver.example"
+
+    @spec, @path = util_gem "freebird", "1.0.1" do |spec|
+      spec.metadata["allowed_push_host"] = "https://privategemserver.example/private"
+    end
+
+    @api_key = "PRIVKEY"
+    ENV["GEM_HOST_API_KEY"] = "PRIVKEY"
+
+    @response = "Successfully registered gem: freebird (1.0.1)"
+    @fetcher.data["#{@host}/api/v1/gems"] = HTTPResponseFactory.create(body: @response, code: 200, msg: "OK")
+    send_battery
+  end
+
   def test_sending_gem_defaulting_to_allowed_push_host
     host = "http://privategemserver.example"
 

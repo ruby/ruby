@@ -114,7 +114,7 @@ module Gem::GemcutterUtilities
       allowed_host_uri = Gem::URI.parse(allowed_push_host)
       host_uri         = Gem::URI.parse(self.host)
 
-      unless (host_uri.scheme == allowed_host_uri.scheme) && (host_uri.host == allowed_host_uri.host)
+      unless (host_uri.scheme == allowed_host_uri.scheme) && (host_uri.host == allowed_host_uri.host) && (host_uri.port == allowed_host_uri.port)
         alert_error "#{self.host.inspect} is not allowed by the gemspec, which only allows #{allowed_push_host.inspect}"
         terminate_interaction(ERROR_CODE)
       end

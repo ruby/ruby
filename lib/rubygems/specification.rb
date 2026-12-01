@@ -416,6 +416,14 @@ class Gem::Specification < Gem::BasicSpecification
   # validation against following regex.
   #
   #   %r{\Ahttps?:\/\/([^\s:@]+:[^\s:@]*@)?[A-Za-z\d\-]+(\.[A-Za-z\d\-]+)+\.?(:\d{1,5})?([\/?]\S*)?\z}
+  #
+  # Set "allowed_push_host" to restrict <tt>gem push</tt> to a single gem
+  # server. The push host must have the same scheme, host name and port, where
+  # an omitted port means the scheme's default. The path is not compared, so
+  # <tt>https://gems.example.com/private</tt> also allows pushing to
+  # <tt>https://gems.example.com</tt>.
+  #
+  #   s.metadata["allowed_push_host"] = "https://gems.example.com:8443"
 
   attr_accessor :metadata
 
