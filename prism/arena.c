@@ -1,7 +1,6 @@
 #include "prism/internal/arena.h"
 
 #include "prism/internal/allocator.h"
-#include "prism/internal/assert.h"
 #include "prism/internal/oom.h"
 
 #include <stdint.h>
@@ -50,12 +49,11 @@ pm_arena_next_block_size(const pm_arena_t *arena) {
 }
 
 /**
- * Allocate a block with the given data capacity and initial usage, linked to
+ * Allocate an empty block with the given data capacity, linked to
  * the given previous block. Aborts on allocation failure.
  */
 static pm_arena_block_t *
-pm_arena_block_alloc(pm_arena_block_t *prev, size_t data_size, size_t initial_used) {
-    PRISM_ASSERT(initial_used <= data_size);
+pm_arena_block_alloc(pm_arena_block_t *prev, size_t data_size) {
     if (PRISM_UNLIKELY(data_size > SIZE_MAX - PM_ARENA_BLOCK_SIZE(0))) {
         pm_arena_alloc_overflow();
     }
@@ -64,19 +62,19 @@ pm_arena_block_alloc(pm_arena_block_t *prev, size_t data_size, size_t initial_us
     if (block == NULL) PRISM_OOM();
 
     block->capacity = data_size;
-    block->used = initial_used;
+    block->used = 0;
     block->prev = prev;
 
     return block;
 }
 
 /**
- * Allocate a new block with the given data capacity and initial usage, make it
+ * Allocate an empty block with the given data capacity, make it
  * the current block, and return it.
  */
 static pm_arena_block_t *
-pm_arena_block_new(pm_arena_t *arena, size_t data_size, size_t initial_used) {
-    pm_arena_block_t *block = pm_arena_block_alloc(arena->current, data_size, initial_used);
+pm_arena_block_new(pm_arena_t *arena, size_t data_size) {
+    pm_arena_block_t *block = pm_arena_block_alloc(arena->current, data_size);
     arena->current = block;
     arena->block_count++;
     return block;
@@ -103,60 +101,31 @@ void
 pm_arena_reserve(pm_arena_t *arena, size_t capacity) {
     if (capacity <= PM_ARENA_INITIAL_SIZE) return;
     if (arena->current != NULL && (arena->current->capacity - arena->current->used) >= capacity) return;
-    pm_arena_block_new(arena, capacity, 0);
+    pm_arena_block_new(arena, capacity);
 }
 
 /**
- * Slow path for pm_arena_alloc: allocate a new block and return a pointer to
- * the first `size` bytes. Called when the current block has insufficient space.
- * A large allocation goes in a block of exactly its size on the large list,
- * which leaves the current block in place.
+ * A new block's address is unknown until it is allocated. Allow for the
+ * maximum padding when choosing its capacity, then consume the actual padding.
  */
 void *
-pm_arena_alloc_slow(pm_arena_t *arena, size_t size) {
+pm_arena_alloc_slow(pm_arena_t *arena, size_t size, size_t alignment) {
+    size_t max_padding = alignment - 1;
+    if (PRISM_UNLIKELY(size > SIZE_MAX - max_padding)) pm_arena_alloc_overflow();
+    size_t needed = size + max_padding;
     size_t block_data_size = pm_arena_next_block_size(arena);
 
-    if (size > block_data_size / PM_ARENA_LARGE_DIVISOR) {
-        arena->large = pm_arena_block_alloc(arena->large, size, size);
-        return arena->large->data;
+    pm_arena_block_t *block;
+    if (needed > block_data_size / PM_ARENA_LARGE_DIVISOR) {
+        block = pm_arena_block_alloc(arena->large, needed);
+        arena->large = block;
+    } else {
+        block = pm_arena_block_new(arena, block_data_size);
     }
 
-    pm_arena_block_t *block = pm_arena_block_new(arena, block_data_size, size);
-    return block->data;
-}
-
-/**
- * Allocate memory whose address is aligned to the given power of two. In the
- * current block the address is known ahead of time, so this pads by exactly
- * what it needs. A new block's address is only known once it exists, so that
- * case asks for the worst case and gives the unused tail back to the block.
- */
-void *
-pm_arena_alloc_aligned(pm_arena_t *arena, size_t size, size_t alignment) {
-    pm_arena_block_t *block = arena->current;
-
-    if (block != NULL) {
-        uintptr_t next = (uintptr_t) (block->data + block->used);
-        size_t padding = (size_t) (-next & (alignment - 1));
-        size_t available = block->capacity - block->used;
-
-        if (padding <= available && size <= available - padding) {
-            block->used += padding + size;
-            return (void *) (next + padding);
-        }
-    }
-
-    size_t mask = alignment - 1;
-    if (PRISM_UNLIKELY(size > SIZE_MAX - mask)) pm_arena_alloc_overflow();
-    uintptr_t start = (uintptr_t) pm_arena_alloc_slow(arena, size + mask);
-    uintptr_t aligned = (start + mask) & ~(uintptr_t) mask;
-
-    block = arena->current;
-    if (block != NULL && (uintptr_t) block->data == start) {
-        block->used = (size_t) (aligned - start) + size;
-    }
-
-    return (void *) aligned;
+    size_t padding = pm_arena_padding(block->data, alignment);
+    block->used = padding + size;
+    return block->data + padding;
 }
 
 /**
