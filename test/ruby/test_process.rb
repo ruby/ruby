@@ -445,6 +445,17 @@ class TestProcess < Test::Unit::TestCase
     end
   end
 
+  def test_execopts_env_replaced_by_to_str
+    %i[rehash compare_by_identity].each do |m|
+      env = Hash.new(capacity: 32)
+      val = Object.new
+      val.define_singleton_method(:to_str) { env.__send__(m); "" }
+      env["A"] = val
+      20.times { |i| env["B#{i}"] = "" }
+      assert_equal(true, system(env, *TRUECOMMAND), m)
+    end
+  end
+
   def test_execopts_preserve_env_on_exec_failure
     with_tmpchdir {|d|
       File.write 's', <<-"End"
