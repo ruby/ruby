@@ -2208,7 +2208,9 @@ match_nth_length(VALUE match, VALUE n)
 void
 rb_match_busy(VALUE match)
 {
-    FL_SET(match, MATCH_BUSY);
+    if (RB_FL_ABLE(match)) {
+        rb_obj_flags_update_atomic(match, MATCH_BUSY, 0);
+    }
 }
 
 void
