@@ -256,7 +256,7 @@ module Ruby::Prism
     def test_command_block_in_a_loop_header_inside_command_arguments
       ["while", "until", "for i in"].each do |header|
         source = "outer value = #{header} check def task = inner item {} do work end do loop_body end"
-        result = Ruby::Prism.parse(source)
+        result = Ruby::Prism.parse(source, version: "4.0")
         assert_predicate result, :success?, source
 
         loop_node = result.statement.arguments.arguments.first.value
