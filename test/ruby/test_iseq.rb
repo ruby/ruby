@@ -999,6 +999,22 @@ class TestISeq < Test::Unit::TestCase
     RUBY
   end
 
+  def test_retry_in_singleton_class_receiver
+    source = <<~'RUBY'
+      n = 0
+      begin
+        n += 1
+        raise if n == 1
+      rescue
+        class << (begin; retry; rescue; end); end
+      end
+      n
+    RUBY
+    each_compiler(source) do |iseq|
+      assert_equal(2, iseq.eval)
+    end
+  end
+
   def test_short_circuited_break_in_ensure
     assert_in_out_err(["--parser=parse.y"], <<~'RUBY', %w[OK], success: true)
       while false
