@@ -97,7 +97,7 @@ typedef struct iseq_insn_data {
     struct {
         int line_no;
         int node_id;
-        rb_event_flag_t events;
+        rb_iseq_events_t events;
     } insn_info;
 } INSN;
 
@@ -109,7 +109,7 @@ typedef struct iseq_adjust_data {
 
 typedef struct iseq_trace_data {
     LINK_ELEMENT link;
-    rb_event_flag_t event;
+    rb_iseq_events_t event;
     long data;
 } TRACE;
 
@@ -505,7 +505,7 @@ static int calc_sp_depth(int depth, INSN *iobj);
 static INSN *new_insn_body(rb_iseq_t *iseq, int line_no, int node_id, enum ruby_vminsn_type insn_id, int argc, ...);
 static LABEL *new_label_body(rb_iseq_t *iseq, long line);
 static ADJUST *new_adjust_body(rb_iseq_t *iseq, LABEL *label, int line);
-static TRACE *new_trace_body(rb_iseq_t *iseq, rb_event_flag_t event, long data);
+static TRACE *new_trace_body(rb_iseq_t *iseq, rb_iseq_events_t event, long data);
 
 
 static int iseq_compile_each(rb_iseq_t *iseq, LINK_ANCHOR *anchor, const NODE *n, int);
@@ -1274,9 +1274,9 @@ ELEM_SWAP(LINK_ELEMENT *first, LINK_ELEMENT *second)
         // [Bug #22299] If both instructions are on the same line and the first one carries
         // a line event we need to swap the event as well.
         if (first_insn->insn_info.line_no == second_insn->insn_info.line_no) {
-            rb_event_flag_t mask = (RUBY_EVENT_LINE | RUBY_EVENT_COVERAGE_LINE);
-            rb_event_flag_t first_events = first_insn->insn_info.events & mask;
-            rb_event_flag_t second_events = second_insn->insn_info.events & mask;
+            rb_iseq_events_t mask = (RUBY_EVENT_LINE | RUBY_EVENT_COVERAGE_LINE);
+            rb_iseq_events_t first_events = first_insn->insn_info.events & mask;
+            rb_iseq_events_t second_events = second_insn->insn_info.events & mask;
             first_insn->insn_info.events = (first_insn->insn_info.events & ~mask) | second_events;
             second_insn->insn_info.events = (second_insn->insn_info.events & ~mask) | first_events;
         }
@@ -1386,7 +1386,7 @@ debug_list(ISEQ_ARG_DECLARE LINK_ANCHOR *const anchor, LINK_ELEMENT *cur)
 #endif
 
 static TRACE *
-new_trace_body(rb_iseq_t *iseq, rb_event_flag_t event, long data)
+new_trace_body(rb_iseq_t *iseq, rb_iseq_events_t event, long data)
 {
     TRACE *trace = compile_data_alloc_trace(iseq);
 
@@ -2705,7 +2705,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
     LINK_ELEMENT *list;
     VALUE *generated_iseq;
-    rb_event_flag_t events = 0;
+    rb_iseq_events_t events = 0;
     long data = 0;
 
     int insn_num, code_index, insns_info_index, sp = 0;
@@ -3188,7 +3188,7 @@ get_destination_insn(INSN *iobj)
 {
     LABEL *lobj = (LABEL *)OPERAND_AT(iobj, 0);
     LINK_ELEMENT *list;
-    rb_event_flag_t events = 0;
+    rb_iseq_events_t events = 0;
 
     list = lobj->link.next;
     while (list) {
@@ -12352,7 +12352,7 @@ iseq_build_callinfo_from_hash(rb_iseq_t *iseq, VALUE op)
     return (VALUE)ci;
 }
 
-static rb_event_flag_t
+static rb_iseq_events_t
 event_name_to_flag(VALUE sym)
 {
 #define CHECK_EVENT(ev) if (sym == ID2SYM(rb_intern_const(#ev))) return ev;
@@ -12392,7 +12392,7 @@ iseq_build_from_ary_body(rb_iseq_t *iseq, LINK_ANCHOR *const anchor,
         VALUE obj = RARRAY_AREF(body, i);
 
         if (SYMBOL_P(obj)) {
-            rb_event_flag_t event;
+            rb_iseq_events_t event;
             if ((event = event_name_to_flag(obj)) != RUBY_EVENT_NONE) {
                 ADD_TRACE(anchor, event);
             }
@@ -13626,7 +13626,7 @@ ibf_load_insns_info(const struct ibf_load *load, ibf_offset_t body_offset, ibf_o
     const unsigned int node_ids_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
     for (unsigned int i = 0; i < size; i++) {
         entries[i].line_no = (int)ibf_load_small_value(load, &reading_pos);
-        entries[i].events = (rb_event_flag_t)ibf_load_small_value(load, &reading_pos);
+        entries[i].events = (rb_iseq_events_t)ibf_load_small_value(load, &reading_pos);
     }
     if (node_ids_size == 0 || node_ids_size > load->current_buffer->size - reading_pos) {
         rb_raise(rb_eRuntimeError, "invalid byte sequence");

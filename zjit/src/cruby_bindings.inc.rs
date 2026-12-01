@@ -670,6 +670,7 @@ pub struct rb_iseq_variable {
     pub original_iseq: *mut VALUE,
     pub mandatory_only_iseq: *const rb_iseq_struct,
 }
+pub type rb_iseq_events_t = u16;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct rb_iseq_constant_body_rb_iseq_parameters {
@@ -1312,7 +1313,7 @@ pub struct rb_iseq_struct__bindgen_ty_1__bindgen_ty_1 {
 #[derive(Debug, Copy, Clone)]
 pub struct rb_iseq_struct__bindgen_ty_1__bindgen_ty_2 {
     pub local_hooks_cnt: ::std::os::raw::c_uint,
-    pub global_trace_events: rb_event_flag_t,
+    pub global_trace_events: rb_iseq_events_t,
 }
 #[repr(C)]
 pub struct rb_captured_block {

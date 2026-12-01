@@ -410,9 +410,11 @@ struct rb_iseq_variable {
     const struct rb_iseq_struct *mandatory_only_iseq;
 };
 
+typedef uint16_t rb_iseq_events_t;
+
 struct iseq_insn_info_entry {
     int line_no;
-    rb_event_flag_t events;
+    rb_iseq_events_t events;
 };
 
 struct iseq_insn_info {
@@ -608,7 +610,7 @@ struct rb_iseq_struct {
 
         struct {
             unsigned int local_hooks_cnt;
-            rb_event_flag_t global_trace_events;
+            rb_iseq_events_t global_trace_events;
         } exec;
     } aux;
 };
@@ -2481,9 +2483,9 @@ RUBY_SYMBOL_EXPORT_BEGIN
 
 int rb_thread_check_trap_pending(void);
 
-/* #define RUBY_EVENT_RESERVED_FOR_INTERNAL_USE ((1U << 16) | (1U << 17)) */ /* from vm_core.h */
-#define RUBY_EVENT_COVERAGE_LINE                (1U << 16)
-#define RUBY_EVENT_COVERAGE_BRANCH              (1U << 17)
+/* #define RUBY_EVENT_RESERVED_FOR_INTERNAL_USE ((1U << 10) | (1U << 11)) */ /* from event.h */
+#define RUBY_EVENT_COVERAGE_LINE                (1U << 10)
+#define RUBY_EVENT_COVERAGE_BRANCH              (1U << 11)
 
 void rb_postponed_job_flush(void);
 void rb_postponed_job_trigger_for_ractor(unsigned int h, VALUE running_ractor);
