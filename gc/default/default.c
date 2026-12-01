@@ -1349,10 +1349,30 @@ RVALUE_AGE_SET_BITMAP(VALUE obj, int age)
 }
 
 static void
+rvalue_flags_update_atomic(VALUE obj, VALUE set, VALUE clear)
+{
+    volatile VALUE *flags = &RBASIC(obj)->flags;
+    VALUE old = rbimpl_atomic_value_load(flags, RBIMPL_ATOMIC_RELAXED);
+
+    for (;;) {
+        VALUE new_flags = (old & ~clear) | set;
+        if (new_flags == old) return;
+        VALUE prev = rbimpl_atomic_value_cas(flags, old, new_flags,
+                                             RBIMPL_ATOMIC_RELAXED, RBIMPL_ATOMIC_RELAXED);
+        if (prev == old) return;
+        old = prev;
+    }
+}
+
+static void
 RVALUE_AGE_SET(VALUE obj, int age)
 {
     RVALUE_AGE_SET_BITMAP(obj, age);
-    if (age == RVALUE_OLD_AGE) {
+    VALUE set = age == RVALUE_OLD_AGE ? RUBY_FL_PROMOTED : 0;
+    if (RB_FL_TEST_RAW(obj, RUBY_FL_SHAREABLE)) {
+        rvalue_flags_update_atomic(obj, set, RUBY_FL_PROMOTED & ~set);
+    }
+    else if (set) {
         RB_FL_SET_RAW(obj, RUBY_FL_PROMOTED);
     }
     else {
