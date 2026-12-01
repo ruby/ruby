@@ -1929,6 +1929,11 @@ eom
     assert_valid_syntax('while def foo a = tap do end; end; break; end')
   end
 
+  def test_redo_in_modifier_loop_body_before_endless_method_condition
+    assert_valid_syntax('(redo) while (def f = 1)', parser: :*)
+    assert_syntax_error('def f; redo; end', /Invalid redo/, parser: :*)
+  end
+
   def test_classdef_in_cond
     assert_valid_syntax('while class Foo; tap do end; end; break; end')
     assert_valid_syntax('while class Foo a = tap do end; end; break; end')
