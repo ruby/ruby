@@ -3143,24 +3143,29 @@ iseq_set_exception_table(rb_iseq_t *iseq)
 
         for (i = 0; i < table->size; i++) {
             ptr = RARRAY_CONST_PTR(tptr[i]);
+            enum rb_catch_type type = (enum rb_catch_type)(ptr[0] & 0xffff);
+            LABEL *end_label = (LABEL *)(ptr[2] & ~1);
             int start = label_get_position((LABEL *)(ptr[1] & ~1));
-            int end = label_get_position((LABEL *)(ptr[2] & ~1));
+            int end = label_get_position(end_label);
             int cont = 0;
             int sp = 0;
             if (start < 0 || end < 0) {
-                if ((ptr[0] & 0xffff) != CATCH_TYPE_ENSURE) continue;
+                if (type != CATCH_TYPE_ENSURE) continue;
                 if (start < 0) start = 0;
                 if (end < 0) end = 0;
             }
             if (ptr[4]) {
-                LABEL *lobj = (LABEL *)(ptr[4] & ~1);
-                cont = label_get_position(lobj);
+                LABEL *cont_label = (LABEL *)(ptr[4] & ~1);
+                cont = label_get_position(cont_label);
                 if (cont < 0) continue;
-                sp = label_get_sp(lobj);
+                /* A retry restarts with the stack saved for its rescue handler.
+                 * The retry range ends at the rescue continuation, where the
+                 * stack also includes the handler's result. */
+                sp = label_get_sp(type == CATCH_TYPE_RETRY ? end_label : cont_label);
             }
 
             entry = UNALIGNED_MEMBER_PTR(table, entries[table_size++]);
-            entry->type = (enum rb_catch_type)(ptr[0] & 0xffff);
+            entry->type = type;
             entry->start = (unsigned int)start;
             entry->end = (unsigned int)end;
             entry->iseq = (rb_iseq_t *)ptr[3];
@@ -3172,9 +3177,8 @@ iseq_set_exception_table(rb_iseq_t *iseq)
                 entry->sp = sp;
 
                 /* TODO: Dirty Hack!  Fix me */
-                if (entry->type == CATCH_TYPE_RESCUE ||
-                    entry->type == CATCH_TYPE_BREAK ||
-                    entry->type == CATCH_TYPE_NEXT) {
+                if (type == CATCH_TYPE_RESCUE || type == CATCH_TYPE_RETRY ||
+                    type == CATCH_TYPE_BREAK || type == CATCH_TYPE_NEXT) {
                     RUBY_ASSERT(entry->sp > 0);
                     entry->sp--;
                 }
