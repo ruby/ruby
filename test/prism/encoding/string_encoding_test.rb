@@ -108,6 +108,24 @@ module Ruby::Prism
       end
     end
 
+    def test_adjacent_strings_with_literal_interpolation
+      [
+        '"\u3042""#{"\xcd"}"', '"#{"\u3042"}ascii" "\xCD"',
+        '"\u3042" "#{"ascii"}" "\xCD"', '"\u3042" "ascii#{"\xCD"}"'
+      ].each do |source|
+        errors = Ruby::Prism.parse(source, encoding: "ASCII-8BIT").errors
+        assert_equal ["string literal encodings differ (UTF-8 / ASCII-8BIT)"], errors.map(&:message), source
+      end
+
+      errors = Ruby::Prism.parse('"\xCD" "#{"\u3042"}"', encoding: "ASCII-8BIT").errors
+      assert_equal ["string literal encodings differ (ASCII-8BIT / UTF-8)"], errors.map(&:message)
+      assert_equal '#{"\u3042"}', errors.first.location.slice
+
+      ['"\u3042" "#{x}#{"\xCD"}"', '"\u3042" "#{"#{"\xCD"}"}"'].each do |source|
+        assert_predicate Ruby::Prism.parse(source, encoding: "ASCII-8BIT"), :success?, source
+      end
+    end
+
     def test_incompatible_encodings_in_string_interpolation
       [
         '"\u3042#{"\xD4"}"',

@@ -16894,8 +16894,14 @@ parse_strings_empty_content(const uint8_t *location) {
     return (pm_token_t) { .type = PM_TOKEN_STRING_CONTENT, .start = location, .end = location };
 }
 
+typedef enum {
+    PM_STRING_CONCAT_NEUTRAL,
+    PM_STRING_CONCAT_SIGNIFICANT,
+    PM_STRING_CONCAT_INVALID
+} pm_string_concat_result_t;
+
 /* Check one operand in a run of literal string parts. */
-static bool
+static pm_string_concat_result_t
 pm_string_concat_encoding(pm_parser_t *parser, const pm_node_t *part, const pm_encoding_t **left) {
     const pm_node_t *value = part;
     if (PM_NODE_TYPE_P(part, PM_EMBEDDED_STATEMENTS_NODE)) {
@@ -16911,12 +16917,13 @@ pm_string_concat_encoding(pm_parser_t *parser, const pm_node_t *part, const pm_e
 
     if (value == NULL || !PM_NODE_TYPE_P(value, PM_STRING_NODE)) {
         *left = NULL;
-        return true;
+        return PM_STRING_CONCAT_SIGNIFICANT;
     }
 
     const pm_string_node_t *string = (const pm_string_node_t *) value;
     const pm_encoding_t *right = pm_string_node_encoding(string, parser->encoding);
-    if (*left == right || pm_string_ascii_only_p(&string->unescaped) || pm_encoding_concat(left, right)) return true;
+    if (pm_string_ascii_only_p(&string->unescaped)) return PM_STRING_CONCAT_NEUTRAL;
+    if (pm_encoding_concat(left, right)) return PM_STRING_CONCAT_SIGNIFICANT;
 
     pm_diagnostic_list_append_slice_slice(
         &parser->metadata_arena, &parser->error_list, part->location.start, part->location.length,
@@ -16925,7 +16932,7 @@ pm_string_concat_encoding(pm_parser_t *parser, const pm_node_t *part, const pm_e
 
     /* The next operand starts a fresh run after an incompatible pair. */
     *left = NULL;
-    return false;
+    return PM_STRING_CONCAT_INVALID;
 }
 
 typedef struct {
@@ -16934,11 +16941,13 @@ typedef struct {
     bool invalid_encoding;
 } pm_string_parts_t;
 
-/* Check each join as its right operand is appended, in source order. */
-static PRISM_INLINE void
+/* Check the join in source order and return the result for its first part. */
+static PRISM_INLINE pm_string_concat_result_t
 pm_string_parts_append_operand(pm_parser_t *parser, pm_string_parts_t *parts, pm_node_t *part, const pm_node_t *first, const pm_node_t *last) {
+    pm_string_concat_result_t result = PM_STRING_CONCAT_NEUTRAL;
     if (parser->encoding_changed) {
-        if (first != NULL && !pm_string_concat_encoding(parser, first, &parts->encoding)) {
+        if (first != NULL) result = pm_string_concat_encoding(parser, first, &parts->encoding);
+        if (result == PM_STRING_CONCAT_INVALID) {
             parts->invalid_encoding = true;
         } else if (first == NULL || first != last) {
             /* Interpolation separates the leading text from the trailing text. */
@@ -16948,11 +16957,12 @@ pm_string_parts_append_operand(pm_parser_t *parser, pm_string_parts_t *parts, pm
     }
 
     pm_node_list_open_append(&parser->node_chunks, &parts->list, part);
+    return result;
 }
 
-static PRISM_INLINE void
+static PRISM_INLINE pm_string_concat_result_t
 pm_string_parts_append(pm_parser_t *parser, pm_string_parts_t *parts, pm_node_t *part) {
-    pm_string_parts_append_operand(parser, parts, part, part, part);
+    return pm_string_parts_append_operand(parser, parts, part, part, part);
 }
 
 static pm_node_t *
@@ -17118,18 +17128,27 @@ parse_strings(pm_parser_t *parser, pm_node_t *current, bool accepts_label, uint1
         if (node == NULL) {
             /* Interpolated strings can start with literal text or with an interpolation. */
             pm_string_parts_t parts = { 0 };
-            if (first_part != NULL) pm_string_parts_append(parser, &parts, first_part);
+            if (first_part != NULL) {
+                if (pm_string_parts_append(parser, &parts, first_part) == PM_STRING_CONCAT_NEUTRAL) first_part = NULL;
+                last_part = first_part;
+            }
 
             while (!match3(parser, PM_TOKEN_STRING_END, PM_TOKEN_LABEL_END, PM_TOKEN_EOF)) {
                 pm_node_t *part = parse_string_part(parser, (uint16_t) (depth + 1));
-                if (part != NULL) pm_string_parts_append(parser, &parts, part);
+                if (part != NULL && pm_string_parts_append(parser, &parts, part) != PM_STRING_CONCAT_NEUTRAL) {
+                    if (first_part == NULL) first_part = part;
+                    last_part = part;
+                }
             }
 
-            /* An incompatible pair discarded the leading text during recovery. */
-            if (parts.invalid_encoding) first_part = NULL;
-            if (parts.encoding != NULL && parts.list.size > 0) {
-                const pm_node_t *last = pm_node_list_open_last(&parts.list);
-                if (PM_NODE_TYPE_P(last, PM_STRING_NODE)) last_part = last;
+            /* An all-ASCII operand carries the previous encoding through. */
+            if (first_part == NULL && parts.list.size > 0) {
+                first_part = pm_node_list_open_last(&parts.list);
+                last_part = first_part;
+            }
+            if (parts.invalid_encoding) {
+                first_part = NULL;
+                if (parts.encoding == NULL) last_part = NULL;
             }
 
             if (accept1(parser, PM_TOKEN_LABEL_END)) {
