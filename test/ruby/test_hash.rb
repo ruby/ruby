@@ -2634,4 +2634,23 @@ class TestHashOnly < Test::Unit::TestCase
       assert_equal(:w, h[key])
     end
   end
+  def test_replace_to_hash_starts_iteration
+    h = {}
+    20.times { |i| h[i] = i }
+    fiber = Fiber.new { h.each { Fiber.yield } }
+    obj = Object.new
+    obj.define_singleton_method(:to_hash) { fiber.resume; {a: 1} }
+    assert_raise(RuntimeError) { h.replace(obj) }
+    fiber.resume
+    assert_equal(20, h.size)
+  end
+
+  def test_replace_to_hash_returns_self
+    h = {a: 1}
+    obj = Object.new
+    obj.define_singleton_method(:to_hash) { h }
+    h.replace(obj)
+    assert_equal({a: 1}, h)
+  end
+
 end
