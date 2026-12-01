@@ -9777,7 +9777,7 @@ fn add_iseq_to_hir(
             // We add NoTracePoint patch points before every instruction that could be affected by TracePoint.
             // This ensures that if TracePoint is enabled, we can exit the generated code as fast as possible.
             unsafe extern "C" {
-                fn rb_iseq_event_flags(iseq: IseqPtr, pos: usize) -> rb_event_flag_t;
+                fn rb_iseq_events(iseq: IseqPtr, pos: usize) -> rb_iseq_events_t;
             }
             let exit_id = fun.push_insn(block, Insn::Snapshot { state: Box::new(exit_state.clone()) });
 
@@ -9799,7 +9799,7 @@ fn add_iseq_to_hir(
                 profiles.profile_stack(exit_id, &exit_state);
             }
 
-            if unsafe { rb_iseq_event_flags(iseq, insn_idx as usize) } != 0 {
+            if unsafe { rb_iseq_events(iseq, insn_idx as usize) } != 0 {
                 fun.push_insn(block, Insn::PatchPoint { invariant: Invariant::NoTracePoint, state: exit_id });
             }
 

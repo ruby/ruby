@@ -547,6 +547,7 @@ ossl_x509store_verify(int argc, VALUE *argv, VALUE self)
     rb_iv_set(self, "@error", ossl_x509stctx_get_err(ctx));
     rb_iv_set(self, "@error_string", ossl_x509stctx_get_err_string(ctx));
     rb_iv_set(self, "@chain", ossl_x509stctx_get_chain(ctx));
+    RB_GC_GUARD(ctx);
 
     return result;
 }

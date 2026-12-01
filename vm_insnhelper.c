@@ -7586,8 +7586,6 @@ vm_opt_regexpmatch2(VALUE recv, VALUE obj)
 #undef EQ_UNREDEFINED_P
 #undef OP_UNREDEFINED_P
 
-rb_event_flag_t rb_iseq_event_flags(const rb_iseq_t *iseq, size_t pos);
-
 NOINLINE(static void vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp));
 
 static inline void
@@ -7654,7 +7652,7 @@ vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp)
     else {
         const rb_iseq_t *iseq = CFP_ISEQ(reg_cfp);
         size_t pos = pc - ISEQ_BODY(iseq)->iseq_encoded;
-        rb_event_flag_t pc_events = rb_iseq_event_flags(iseq, pos);
+        rb_iseq_events_t pc_events = rb_iseq_events(iseq, pos);
         unsigned int local_hooks_cnt = iseq->aux.exec.local_hooks_cnt;
         rb_hook_list_t *local_hooks = NULL;
         if (RB_UNLIKELY(local_hooks_cnt > 0)) {

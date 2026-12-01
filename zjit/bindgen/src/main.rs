@@ -322,6 +322,7 @@ fn main() {
         .allowlist_type("vm_opt_newarray_send_type")
         .allowlist_type("rb_iseq_type")
         .allowlist_type("rb_event_flag_t")
+        .allowlist_type("rb_iseq_events_t")
         .allowlist_function("rb_object_shape_count")
         .allowlist_function("rb_iseq_(get|set|clear)_jit_payload")
         .allowlist_function("rb_iseq_pc_at_idx")

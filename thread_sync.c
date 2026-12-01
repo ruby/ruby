@@ -960,6 +960,9 @@ queue_initialize(rb_execution_context_t *ec, VALUE self, VALUE initial)
         ring_buffer_init(q, initial_capa);
         MEMCPY(q->buffer, RARRAY_CONST_PTR(initial), VALUE, len);
         q->len = len;
+        /* The elements were copied without write barriers, and the queue
+         * may have been promoted by GCs that ran in rb_to_array above. */
+        rb_gc_writebarrier_remember(self);
     }
     return self;
 }

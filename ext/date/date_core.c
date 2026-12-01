@@ -3361,6 +3361,9 @@ old_to_new(VALUE ajd, VALUE of, VALUE sg,
 {
     VALUE jd, df, sf, of2, t;
 
+    if (RB_TYPE_P(ajd, T_FLOAT))
+	ajd = f_to_r(ajd);
+
     decode_day(f_add(ajd, half_days_in_day),
 	       &jd, &df, &sf);
     t = day_to_sec(of);
@@ -4097,6 +4100,16 @@ rt_rewrite_frags(VALUE hash)
     seconds = del_hash("seconds");
     if (!NIL_P(seconds)) {
 	VALUE offset, d, h, min, s, fr;
+
+	fr = ref_hash("sec_fraction");
+	if (!NIL_P(fr) && RB_INTEGER_TYPE_P(seconds)) {
+	    /* "%s.%N": the fraction has the sign of the seconds,
+	       as in Time.strptime. */
+	    if (f_negative_p(seconds))
+		seconds = f_sub(seconds, fr);
+	    else
+		seconds = f_add(seconds, fr);
+	}
 
 	offset = ref_hash("offset");
 	if (!NIL_P(offset))
@@ -7191,8 +7204,8 @@ d_lite_eql_p(VALUE self, VALUE other)
 static VALUE
 d_lite_hash(VALUE self)
 {
-    st_index_t v, h[5];
-    VALUE nth;
+    st_index_t v, h[6];
+    VALUE nth, sf;
 
     get_d1(self);
     nth = m_nth(dat);
@@ -7207,7 +7220,15 @@ d_lite_hash(VALUE self)
 
     h[2] = m_jd(dat);
     h[3] = m_df(dat);
-    h[4] = m_sf(dat);
+    sf = m_sf(dat);
+
+    if (FIXNUM_P(sf)) {
+        h[4] = 0;
+        h[5] = (st_index_t)sf;
+    } else {
+        h[4] = 1;
+        h[5] = (st_index_t)FIX2LONG(rb_hash(sf));
+    }
 
     v = rb_memhash(h, sizeof(h));
     return ST2FIX(v);

@@ -967,6 +967,42 @@ __EOM__
     }
   end
 
+  def test_set_form_chunked_with_empty_file
+    require 'tempfile'
+    Tempfile.create('ruby-test') {|empty|
+      data = [
+        ['empty', empty, {filename: 'a'}],
+        ['string_io', StringIO.new(''), {filename: 'b'}],
+        ['after', 'value'],
+      ]
+      expected = <<"__EOM__".gsub(/\n/, "\r\n")
+--BOUNDARY
+Content-Disposition: form-data; name="empty"; filename="a"
+Content-Type: application/octet-stream
+
+
+--BOUNDARY
+Content-Disposition: form-data; name="string_io"; filename="b"
+Content-Type: application/octet-stream
+
+
+--BOUNDARY
+Content-Disposition: form-data; name="after"
+
+value
+--BOUNDARY--
+__EOM__
+      start {|http|
+        @server.mount('/', lambda {|req, res| res.body = req.body })
+        req = Net::HTTP::Post.new('/')
+        req['Transfer-Encoding'] = 'chunked'
+        req.set_form(data, 'multipart/form-data', boundary: 'BOUNDARY')
+        res = http.request req
+        assert_equal(expected, res.body)
+      }
+    }
+  end
+
   def test_set_form_multipart_crlf_injection
     build = ->(data, opt = {}) {
       req = Net::HTTP::Post.new('/')
@@ -1582,6 +1618,21 @@ class TestNetHTTPKeepAlive < Test::Unit::TestCase
       assert_raise(Errno::ECONNRESET) { http.request(req) }
       assert_equal 1, socket.count
       assert_equal 1, socket.written.scan("PUT / HTTP/1.1\r\n").size
+    }
+  end
+
+  def test_leaving_request_block_closes_connection
+    start {|http|
+      [
+        -> { http.request_get('/') { break } },
+        -> { catch(:done) { http.request_get('/') { throw :done } } },
+        -> { assert_raise(Interrupt) { http.request_get('/') { raise Interrupt } } },
+      ].each do |leave|
+        leave.call
+        assert_predicate http.instance_variable_get(:@socket), :closed?
+        res = http.get('/')
+        assert_kind_of Net::HTTPResponse, res
+      end
     }
   end
 

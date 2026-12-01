@@ -646,6 +646,26 @@ class TestSocket < Test::Unit::TestCase
     }
   end
 
+  def test_getifaddrs_netmask
+    begin
+      list = Socket.getifaddrs
+    rescue NotImplementedError
+      return
+    end
+    loopback = list.find {|ifaddr| ifaddr.addr&.ipv4_loopback?}
+    omit "no IPv4 loopback interface" unless loopback
+    # Windows derives the netmask from OnLinkPrefixLength, so it always has one.
+    omit "no netmask reported" unless loopback.netmask || /mswin|mingw/ =~ RUBY_PLATFORM
+    assert_not_nil(loopback.netmask)
+
+    to_i = ->(ai) {ai.ip_address.split(".").inject(0) {|n, o| n << 8 | o.to_i}}
+    mask = to_i[loopback.netmask]
+    host_bits = ~mask & 0xffffffff
+    assert_equal(0, host_bits & (host_bits + 1), "netmask is not contiguous")
+    assert_equal(0x7f000000, to_i[loopback.addr] & mask & 0xff000000,
+                 "netmask does not cover the loopback prefix")
+  end
+
   def test_connect_in_rescue
     serv = Addrinfo.tcp(nil, 0).listen
     addr = serv.connect_address
@@ -815,6 +835,44 @@ class TestSocket < Test::Unit::TestCase
         end
       }
     }
+  end
+
+  def test_udp_recv_nonblock_truncation
+    s1 = Addrinfo.udp("127.0.0.1", 0).bind
+    s2 = s1.connect_address.connect
+    %w[a b c d].each {|c| s2.send(c * 100, 0) }
+    IO.select([s1])
+    assert_equal "a" * 10, s1.recv_nonblock(10)
+    IO.select([s1])
+    ret, addr = s1.recvfrom_nonblock(10)
+    assert_equal "b" * 10, ret
+    assert_equal s2.local_address.ip_unpack, addr.ip_unpack
+    # The nonblock calls above may leave the socket in O_NONBLOCK mode.
+    assert_equal "c" * 10, s1.recv(10)
+    ret, addr = s1.recvfrom(10)
+    assert_equal "d" * 10, ret
+    assert_equal s2.local_address.ip_unpack, addr.ip_unpack
+  ensure
+    s1.close
+    s2.close
+  end
+
+  def test_udp_recvmsg_nonblock_truncation
+    s1 = Addrinfo.udp("127.0.0.1", 0).bind
+    s2 = s1.connect_address.connect
+    %w[a b].each {|c| s2.send(c * 100, 0) }
+    IO.select([s1])
+    ret, addr, rflags = s1.recvmsg_nonblock(10)
+    assert_equal "a" * 10, ret
+    assert_equal s2.local_address.ip_unpack, addr.ip_unpack
+    assert_equal Socket::MSG_TRUNC, rflags & Socket::MSG_TRUNC if !rflags.nil?
+    ret, addr, rflags = s1.recvmsg(10)
+    assert_equal "b" * 10, ret
+    assert_equal s2.local_address.ip_unpack, addr.ip_unpack
+    assert_equal Socket::MSG_TRUNC, rflags & Socket::MSG_TRUNC if !rflags.nil?
+  ensure
+    s1.close
+    s2.close
   end
 
   def test_resolurion_error_error_code

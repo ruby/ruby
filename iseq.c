@@ -2522,8 +2522,8 @@ rb_iseq_node_id(const rb_iseq_t *iseq, size_t pos)
     rb_bug("node_id out of sync with iseq");
 }
 
-rb_event_flag_t
-rb_iseq_event_flags(const rb_iseq_t *iseq, size_t pos)
+rb_iseq_events_t
+rb_iseq_events(const rb_iseq_t *iseq, size_t pos)
 {
     const struct iseq_insn_info_entry *entry = get_insn_info(iseq, pos);
     if (entry) {
@@ -2539,7 +2539,7 @@ static void rb_iseq_trace_flag_cleared(const rb_iseq_t *iseq, size_t pos);
 // Clear tracing event flags and turn off tracing for a given instruction as needed.
 // This is currently used after updating a one-shot line coverage for the current instruction.
 void
-rb_iseq_clear_event_flags(const rb_iseq_t *iseq, size_t pos, rb_event_flag_t reset)
+rb_iseq_clear_event_flags(const rb_iseq_t *iseq, size_t pos, rb_iseq_events_t reset)
 {
     RB_VM_LOCKING() {
         rb_vm_barrier();
@@ -2840,7 +2840,7 @@ rb_iseq_disasm_insn(VALUE ret, const VALUE *code, size_t pos,
     }
 
     {
-        rb_event_flag_t events = rb_iseq_event_flags(iseq, pos);
+        rb_iseq_events_t events = rb_iseq_events(iseq, pos);
         if (events) {
             str = rb_str_catf(str, "[%s%s%s%s%s%s%s%s%s%s%s%s]",
                               events & RUBY_EVENT_LINE     ? "Li" : "",
@@ -3211,7 +3211,7 @@ iseqw_each_child(VALUE self)
 }
 
 static void
-push_event_info(const rb_iseq_t *iseq, rb_event_flag_t events, int line, VALUE ary)
+push_event_info(const rb_iseq_t *iseq, rb_iseq_events_t events, int line, VALUE ary)
 {
 #define C(ev, cstr, l) if (events & ev) rb_ary_push(ary, rb_ary_new_from_args(2, l, ID2SYM(rb_intern(cstr))));
     C(RUBY_EVENT_CLASS,    "class",    rb_iseq_first_lineno(iseq));
@@ -3731,7 +3731,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
 
         if (prev_insn_info != info) {
             int line = info->line_no;
-            rb_event_flag_t events = info->events;
+            rb_iseq_events_t events = info->events;
 
             if (line > 0 && last_line != line) {
                 rb_ary_push(body, INT2FIX(line));
@@ -4050,7 +4050,7 @@ rb_vm_insn_decode(const VALUE encoded)
 
 // Turn on or off tracing for a given instruction address
 static inline int
-encoded_iseq_trace_instrument(VALUE *iseq_encoded_insn, rb_event_flag_t turnon, bool remain_traced)
+encoded_iseq_trace_instrument(VALUE *iseq_encoded_insn, rb_iseq_events_t turnon, bool remain_traced)
 {
     st_data_t key = (st_data_t)*iseq_encoded_insn;
     st_data_t val;
@@ -4080,8 +4080,8 @@ rb_iseq_trace_flag_cleared(const rb_iseq_t *iseq, size_t pos)
 // is running as a method. So, if we are listening for call events, then
 // instructions that have b_call events need to become trace variants.
 // Use this function when making decisions about recompiling to trace variants.
-static inline rb_event_flag_t
-add_bmethod_events(rb_event_flag_t events)
+static inline rb_iseq_events_t
+add_bmethod_events(rb_iseq_events_t events)
 {
     if (events & RUBY_EVENT_CALL) {
         events |= RUBY_EVENT_B_CALL;
@@ -4094,7 +4094,7 @@ add_bmethod_events(rb_event_flag_t events)
 
 // Note, to support call/return events for bmethods, turnon_event can have more events than tpval.
 static int
-iseq_add_local_tracepoint(const rb_iseq_t *iseq, rb_event_flag_t turnon_events, VALUE tpval, unsigned int target_line, rb_ractor_t *r)
+iseq_add_local_tracepoint(const rb_iseq_t *iseq, rb_iseq_events_t turnon_events, VALUE tpval, unsigned int target_line, rb_ractor_t *r)
 {
     unsigned int pc;
     int n = 0;
@@ -4107,8 +4107,8 @@ iseq_add_local_tracepoint(const rb_iseq_t *iseq, rb_event_flag_t turnon_events, 
 
     for (pc=0; pc<body->iseq_size;) {
         const struct iseq_insn_info_entry *entry = get_insn_info(iseq, pc);
-        rb_event_flag_t pc_events = entry->events;
-        rb_event_flag_t target_events = turnon_events;
+        rb_iseq_events_t pc_events = entry->events;
+        rb_iseq_events_t target_events = turnon_events;
         unsigned int line = (int)entry->line_no;
 
         if (target_line == 0 || target_line == line) {
@@ -4134,7 +4134,7 @@ iseq_add_local_tracepoint(const rb_iseq_t *iseq, rb_event_flag_t turnon_events, 
 }
 
 struct trace_set_local_events_struct {
-    rb_event_flag_t turnon_events;
+    rb_iseq_events_t turnon_events;
     VALUE tpval;
     unsigned int target_line;
     int n;
@@ -4150,7 +4150,7 @@ iseq_add_local_tracepoint_i(const rb_iseq_t *iseq, void *p)
 }
 
 int
-rb_iseq_add_local_tracepoint_recursively(const rb_iseq_t *iseq, rb_event_flag_t turnon_events, VALUE tpval, unsigned int target_line, bool target_bmethod)
+rb_iseq_add_local_tracepoint_recursively(const rb_iseq_t *iseq, rb_iseq_events_t turnon_events, VALUE tpval, unsigned int target_line, bool target_bmethod)
 {
     ASSERT_vm_locking_with_barrier();
     struct trace_set_local_events_struct data;
@@ -4205,7 +4205,7 @@ iseq_remove_local_tracepoint(const rb_iseq_t *iseq, VALUE tpval, rb_ractor_t *r)
                 iseq_encoded = (VALUE *)body->iseq_encoded;
                 local_events = add_bmethod_events(local_events);
                 for (pc = 0; pc<body->iseq_size;) {
-                    rb_event_flag_t pc_events = rb_iseq_event_flags(iseq, pc);
+                    rb_iseq_events_t pc_events = rb_iseq_events(iseq, pc);
                     pc += encoded_iseq_trace_instrument(&iseq_encoded[pc], pc_events & (local_events | iseq->aux.exec.global_trace_events), false);
                 }
             }
@@ -4244,7 +4244,7 @@ rb_iseq_remove_local_tracepoint_recursively(const rb_iseq_t *iseq, VALUE tpval, 
 }
 
 void
-rb_iseq_trace_set(const rb_iseq_t *iseq, rb_event_flag_t turnon_events)
+rb_iseq_trace_set(const rb_iseq_t *iseq, rb_iseq_events_t turnon_events)
 {
     if (iseq->aux.exec.global_trace_events == turnon_events) {
         return;
@@ -4260,14 +4260,14 @@ rb_iseq_trace_set(const rb_iseq_t *iseq, rb_event_flag_t turnon_events)
         const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
 
         VALUE *iseq_encoded = (VALUE *)body->iseq_encoded;
-        rb_event_flag_t enabled_events;
+        rb_iseq_events_t enabled_events;
         rb_hook_list_t *local_hooks = rb_iseq_local_hooks(iseq, GET_RACTOR(), false);
         rb_event_flag_t local_events = local_hooks ? local_hooks->events : 0;
         ((rb_iseq_t *)iseq)->aux.exec.global_trace_events = turnon_events;
         enabled_events = add_bmethod_events(turnon_events | local_events);
 
         for (pc=0; pc<body->iseq_size;) {
-            rb_event_flag_t pc_events = rb_iseq_event_flags(iseq, pc);
+            rb_iseq_events_t pc_events = rb_iseq_events(iseq, pc);
             pc += encoded_iseq_trace_instrument(&iseq_encoded[pc], pc_events & enabled_events, true);
         }
     }
@@ -4342,7 +4342,7 @@ rb_clear_bf_ccs(void)
 static int
 trace_set_i(void *vstart, void *vend, size_t stride, void *data)
 {
-    rb_event_flag_t turnon_events = *(rb_event_flag_t *)data;
+    rb_iseq_events_t turnon_events = *(rb_iseq_events_t *)data;
 
     VALUE v = (VALUE)vstart;
     for (; v != (VALUE)vend; v += stride) {
@@ -4363,7 +4363,7 @@ trace_set_i(void *vstart, void *vend, size_t stride, void *data)
 }
 
 void
-rb_iseq_trace_set_all(rb_event_flag_t turnon_events)
+rb_iseq_trace_set_all(rb_iseq_events_t turnon_events)
 {
     rb_objspace_each_objects(trace_set_i, &turnon_events);
 }

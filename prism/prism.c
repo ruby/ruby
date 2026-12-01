@@ -22977,7 +22977,10 @@ pm_parser_init(pm_arena_t *arena, pm_parser_t *parser, const uint8_t *source, si
                 size_t length = pm_string_length(local);
 
                 uint8_t *allocated = PM_ARENA_ALLOC_ARRAY(&parser->metadata_arena, uint8_t, length);
-                memcpy(allocated, source, length);
+
+                // The source can be NULL for hidden locals, so avoid calling memcpy with a
+                // NULL pointer (undefined behavior even when the length is 0).
+                if (length > 0) memcpy(allocated, source, length);
                 pm_parser_local_add_owned(parser, allocated, length);
             }
         }

@@ -145,6 +145,10 @@ class TestDate < Test::Unit::TestCase
     assert_equal(true, h.key?(Date.new(3171505571716611468830131104691,2,19)))
 
     h = {}
+    h[DateTime.new(1999,5,25,0,0,Rational(1,3))] = 0
+    assert_equal(true, h.key?(DateTime.new(1999,5,25,0,0,Rational(1,3))))
+
+    h = {}
     h[DateTime.new(1999,5,23)] = 0
     h[DateTime.new(1999,5,24)] = 1
     h[DateTime.new(1999,5,25)] = 2
