@@ -792,6 +792,11 @@ FOO
     assert_equal("[Bug #19539]\n", x)
   end
 
+  def test_magic_comment_value_with_nul
+    assert_in_out_err(%w[--parser=parse.y -], "# encoding: binary\0ignored\np __ENCODING__\n", [], /unknown encoding name/)
+    assert_in_out_err(%w[--parser=parse.y -W -], "# frozen_string_literal: true\0x\np 'a'.frozen?\n", ["false"], /invalid value for frozen_string_literal/)
+  end
+
   def test_magic_comment
     x = nil
 
