@@ -926,9 +926,7 @@ static int
 ar_general_foreach(VALUE hash, st_foreach_check_callback_func *func, st_update_callback_func *replace, st_data_t arg)
 {
     if (RHASH_AR_TABLE_SIZE(hash) > 0) {
-        unsigned i, bound = RHASH_AR_TABLE_BOUND(hash);
-
-        for (i = 0; i < bound; i++) {
+        for (unsigned i = 0; i < RHASH_AR_TABLE_BOUND(hash); i++) {
             if (ar_cleared_entry(hash, i)) continue;
 
             ar_table_pair *pair = RHASH_AR_TABLE_REF(hash, i);
