@@ -51,6 +51,8 @@ static VALUE rb_cRactorMovedObject;
 
 static ID id_marshal_dump, id_marshal_load;
 static ID id_dump, id_load, id_dump_data, id_load_data;
+static ID id_reference_chain;
+extern ID ruby_static_id_cause;
 
 static void vm_ractor_blocking_cnt_inc(rb_vm_t *vm, rb_ractor_t *r, const char *file, int line);
 
@@ -1439,6 +1441,26 @@ ractor_moved_missing(int argc, VALUE *argv, VALUE self)
 static unsigned int shareable_p_pjob;
 static void ractor_shareable_p_drain(void *);
 
+/*
+ * call-seq:
+ *   detailed_message(highlight: false, **kwargs) -> string
+ *
+ * Returns the message string with the reference chain appended.
+ */
+static VALUE
+ractor_error_detailed_message(int argc, VALUE *argv, VALUE exc)
+{
+    // Call super to get the base detailed_message
+    VALUE base_message = rb_call_super_kw(argc, argv, RB_PASS_CALLED_KEYWORDS);
+
+    VALUE chain = rb_attr_get(exc, id_reference_chain);
+    if (NIL_P(chain)) {
+        return base_message;
+    }
+
+    return rb_sprintf("%"PRIsVALUE"%"PRIsVALUE, base_message, chain);
+}
+
 void
 Init_Ractor(void)
 {
@@ -1446,7 +1468,11 @@ Init_Ractor(void)
     rb_cRactor = rb_define_class("Ractor", rb_cObject);
     rb_undef_alloc_func(rb_cRactor);
 
+    id_reference_chain = rb_intern_const("reference_chain");
+
     rb_eRactorError          = rb_define_class_under(rb_cRactor, "Error", rb_eRuntimeError);
+    rb_define_method(rb_eRactorError, "detailed_message", ractor_error_detailed_message, -1);
+
     rb_eRactorIsolationError = rb_define_class_under(rb_cRactor, "IsolationError", rb_eRactorError);
     rb_eRactorRemoteError    = rb_define_class_under(rb_cRactor, "RemoteError", rb_eRactorError);
     rb_eRactorMovedError     = rb_define_class_under(rb_cRactor, "MovedError",  rb_eRactorError);
@@ -1661,7 +1687,8 @@ enum obj_traverse_iterator_result {
     traverse_stop,
 };
 
-typedef enum obj_traverse_iterator_result (*rb_obj_traverse_enter_func)(VALUE obj);
+struct obj_traverse_data;
+typedef enum obj_traverse_iterator_result (*rb_obj_traverse_enter_func)(VALUE obj, struct obj_traverse_data *data);
 typedef enum obj_traverse_iterator_result (*rb_obj_traverse_leave_func)(VALUE obj);
 typedef enum obj_traverse_iterator_result (*rb_obj_traverse_final_func)(VALUE obj);
 
@@ -1672,15 +1699,17 @@ struct obj_traverse_data {
     rb_obj_traverse_leave_func leave_func;
 
     st_table *rec;
-    VALUE rec_hash;
-    VALUE post;
+    VALUE rec_hash; // objects seen during traversal
+    struct rb_ractor_error_chain *chain; // reference chain built during unwinding (NULL if not needed)
+    VALUE *exception; // exception raised trying to freeze an object
+    VALUE post; // post-order list of objects so we can make them shareable in the correct order
     bool record_post;
 };
-
 
 struct obj_traverse_callback_data {
     bool stop;
     struct obj_traverse_data *data;
+    VALUE obj;
 };
 
 static int obj_traverse_i(VALUE obj, struct obj_traverse_data *data);
@@ -1691,11 +1720,13 @@ obj_hash_traverse_i(VALUE key, VALUE val, VALUE ptr)
     struct obj_traverse_callback_data *d = (struct obj_traverse_callback_data *)ptr;
 
     if (obj_traverse_i(key, d->data)) {
+        rb_ractor_error_chain_append(d->data->chain, "\n  from Hash key %+"PRIsVALUE, key);
         d->stop = true;
         return ST_STOP;
     }
 
     if (obj_traverse_i(val, d->data)) {
+        rb_ractor_error_chain_append(d->data->chain, "\n  from Hash value at key %+"PRIsVALUE, key);
         d->stop = true;
         return ST_STOP;
     }
@@ -1726,6 +1757,10 @@ static void
 obj_traverse_reachable_i(VALUE obj, void *ptr)
 {
     struct obj_traverse_callback_data *d = (struct obj_traverse_callback_data *)ptr;
+
+    // rb_objspace_reachable_objects_from() has no way to stop early, so skip
+    // the remaining children ourselves once one of them has failed.
+    if (d->stop) return;
 
     // We need to assume foreign objects are properly shareable. If we check
     // their shareability, this could result in a crash because the page could
@@ -1776,6 +1811,17 @@ obj_traverse_ivar_foreach_i(ID key, VALUE val, st_data_t ptr)
     struct obj_traverse_callback_data *d = (struct obj_traverse_callback_data *)ptr;
 
     if (obj_traverse_i(val, d->data)) {
+        VALUE name = rb_is_instance_id(key) ? rb_id2str(key) : 0;
+        if (name) {
+            rb_ractor_error_chain_append(d->data->chain,
+                                         "\n  from %"PRIsVALUE" on an instance of %"PRIsVALUE,
+                                         name, rb_class_real(CLASS_OF(d->obj)));
+        }
+        else {
+            rb_ractor_error_chain_append(d->data->chain,
+                                         "\n  from an instance of %"PRIsVALUE,
+                                         rb_class_real(CLASS_OF(d->obj)));
+        }
         d->stop = true;
         return ST_STOP;
     }
@@ -1784,11 +1830,11 @@ obj_traverse_ivar_foreach_i(ID key, VALUE val, st_data_t ptr)
 }
 
 static int
-obj_traverse_i(VALUE obj, struct obj_traverse_data *data)
+obj_traverse_body(VALUE obj, struct obj_traverse_data *data)
 {
     if (RB_SPECIAL_CONST_P(obj)) return 0;
 
-    switch (data->enter_func(obj)) {
+    switch (data->enter_func(obj, data)) {
       case traverse_cont: break;
       case traverse_skip: return 0; // skip children
       case traverse_stop: return 1; // stop search
@@ -1806,6 +1852,7 @@ obj_traverse_i(VALUE obj, struct obj_traverse_data *data)
         struct obj_traverse_callback_data d = {
             .stop = false,
             .data = data,
+            .obj = obj,
         };
         rb_ivar_foreach(obj, obj_traverse_ivar_foreach_i, (st_data_t)&d);
         if (d.stop) return 1;
@@ -1828,14 +1875,26 @@ obj_traverse_i(VALUE obj, struct obj_traverse_data *data)
         {
             for (rb_len_t i = 0; i < RARRAY_LEN(obj); i++) {
                 VALUE e = RARRAY_AREF(obj, i);
-                if (obj_traverse_i(e, data)) return 1;
+                if (obj_traverse_i(e, data)) {
+                    rb_ractor_error_chain_append(data->chain, "\n  from Array element at index %"PRIdLEN, i);
+                    return 1;
+                }
             }
         }
         break;
 
       case T_HASH:
         {
-            if (obj_traverse_i(RHASH_IFNONE(obj), data)) return 1;
+            const VALUE ifnone = RHASH_IFNONE(obj);
+            if (obj_traverse_i(ifnone, data)) {
+                if (RB_FL_TEST_RAW(obj, RHASH_PROC_DEFAULT)) {
+                    rb_ractor_error_chain_append(data->chain, "\n  from Hash default proc");
+                }
+                else {
+                    rb_ractor_error_chain_append(data->chain, "\n  from Hash default value");
+                }
+                return 1;
+            }
 
             struct obj_traverse_callback_data d = {
                 .stop = false,
@@ -1852,7 +1911,15 @@ obj_traverse_i(VALUE obj, struct obj_traverse_data *data)
             const VALUE *ptr = RSTRUCT_CONST_PTR(obj);
 
             for (rb_len_t i=0; i<len; i++) {
-                if (obj_traverse_i(ptr[i], data)) return 1;
+                if (obj_traverse_i(ptr[i], data)) {
+                    VALUE members = rb_struct_members(obj);
+                    VALUE member_name = rb_array_const_ptr(members)[i];
+                    rb_ractor_error_chain_append(data->chain,
+                                                 "\n  from member %+"PRIsVALUE" on an instance of %"PRIsVALUE"%s",
+                                                 member_name, rb_class_real(CLASS_OF(obj)),
+                                                 rb_obj_is_kind_of(obj, rb_cStruct) ? " (a Struct)" : "");
+                    return 1;
+                }
             }
         }
         break;
@@ -1922,16 +1989,22 @@ static int
 rb_obj_traverse(VALUE obj,
                 rb_obj_traverse_enter_func enter_func,
                 rb_obj_traverse_leave_func leave_func,
-                rb_obj_traverse_final_func final_func)
+                rb_obj_traverse_final_func final_func,
+                struct rb_ractor_error_chain *chain,
+                VALUE *exception)
 {
     struct obj_traverse_data data = {
         .enter_func = enter_func,
         .leave_func = leave_func,
         .rec = NULL,
         .record_post = final_func != NULL,
+        .chain = chain,
+        .exception = exception,
     };
 
-    if (obj_traverse_i(obj, &data)) return 1;
+    if (obj_traverse_i(obj, &data)) {
+        return 1;
+    }
     if (final_func && data.rec) {
         VM_ASSERT(data.post);
         // post-order: another Ractor that sees a node shareable must also see its children
@@ -1941,6 +2014,34 @@ rb_obj_traverse(VALUE obj,
         }
     }
     return 0;
+}
+
+// Flags the chain when the failing path leads back through an object an
+// enclosing traversal already walked: that chain only repeats the enclosing one.
+static int
+obj_traverse_i(VALUE obj, struct obj_traverse_data *data)
+{
+    int stopped = obj_traverse_body(obj, data);
+
+    if (stopped && data->chain && data->chain->visited &&
+        st_lookup(data->chain->visited, (st_data_t)obj, NULL)) {
+        data->chain->looped = true;
+    }
+
+    return stopped;
+}
+
+static void
+obj_traverse_chain_splice(struct rb_ractor_error_chain *chain, VALUE nested)
+{
+    if (!chain || NIL_P(nested)) return;
+
+    if (NIL_P(chain->str)) {
+        chain->str = nested;
+    }
+    else {
+        rb_str_update(chain->str, 0, 0, nested);
+    }
 }
 
 static int
@@ -1962,8 +2063,8 @@ allow_frozen_shareable_p(VALUE obj)
     return false;
 }
 
-static void
-make_shareable_freeze(VALUE obj)
+static VALUE
+try_freeze(VALUE obj)
 {
     VALUE klass = RBASIC_CLASS(obj);
     if (klass == rb_cString && BASIC_OP_UNREDEFINED_P(BOP_FREEZE, STRING_REDEFINED_OP_FLAG)) {
@@ -1978,16 +2079,48 @@ make_shareable_freeze(VALUE obj)
     else {
         rb_funcall(obj, idFreeze, 0);
     }
+    return Qtrue;
+}
+
+struct rescue_freeze_data {
+    VALUE exception;
+};
+
+static VALUE
+rescue_freeze(VALUE data, VALUE freeze_exception)
+{
+    struct rescue_freeze_data *rescue_freeze_data = (struct rescue_freeze_data *)data;
+    VALUE exception = rb_exc_new_cstr(rb_eRactorError, "raised calling #freeze");
+    rb_ivar_set(exception, ruby_static_id_cause, freeze_exception);
+    if (!RB_OBJ_FROZEN(freeze_exception) && !rb_ivar_defined(freeze_exception, ruby_static_id_cause)) {
+        rb_ivar_set(freeze_exception, ruby_static_id_cause, Qnil);
+    }
+    rescue_freeze_data->exception = exception;
+    return Qfalse;
+}
+
+// Report obj as the object that could not be made shareable. The chain of
+// references leading to it is appended by the callers as the traversal unwinds.
+static enum obj_traverse_iterator_result
+make_shareable_error(struct obj_traverse_data *data, VALUE exception)
+{
+    if (data->exception) {
+        *data->exception = exception;
+    }
+    return traverse_stop;
 }
 
 static enum obj_traverse_iterator_result
-make_shareable_check_shareable_freeze(VALUE obj, enum obj_traverse_iterator_result result)
+make_shareable_check_shareable_freeze(VALUE obj, enum obj_traverse_iterator_result result, struct obj_traverse_data *data)
 {
     if (!RB_OBJ_FROZEN_RAW(obj)) {
-        make_shareable_freeze(obj);
+        struct rescue_freeze_data rescue_freeze_data = { 0 };
+        if (!rb_rescue(try_freeze, obj, rescue_freeze, (VALUE)&rescue_freeze_data)) {
+            return make_shareable_error(data, rescue_freeze_data.exception);
+        }
 
         if (UNLIKELY(!RB_OBJ_FROZEN_RAW(obj))) {
-            rb_raise(rb_eRactorError, "#freeze does not freeze object correctly");
+            return make_shareable_error(data, rb_exc_new_cstr(rb_eRactorError, "#freeze does not freeze object correctly"));
         }
 
         if (RB_OBJ_SHAREABLE_P(obj)) {
@@ -2001,7 +2134,7 @@ make_shareable_check_shareable_freeze(VALUE obj, enum obj_traverse_iterator_resu
 static int obj_refer_only_shareables_p(VALUE obj);
 
 static enum obj_traverse_iterator_result
-make_shareable_check_shareable(VALUE obj)
+make_shareable_check_shareable(VALUE obj, struct obj_traverse_data *data)
 {
     VM_ASSERT(!SPECIAL_CONST_P(obj));
 
@@ -2013,26 +2146,40 @@ make_shareable_check_shareable(VALUE obj)
     }
     else if (!allow_frozen_shareable_p(obj)) {
         if (!RB_TYPE_P(obj, T_DATA)) {
-            rb_raise(rb_eRactorError,
-                     "can not make shareable object for %+"PRIsVALUE, obj);
+            return make_shareable_error(data, rb_exc_new_str(rb_eRactorError,
+                    rb_sprintf("can not make shareable object for %+"PRIsVALUE, obj)));
         }
         else if (RTYPEDDATA_TYPE(obj)->flags & RUBY_TYPED_FROZEN_SHAREABLE_NO_REC) {
             if (obj_refer_only_shareables_p(obj)) {
-                make_shareable_check_shareable_freeze(obj, traverse_skip);
+                enum obj_traverse_iterator_result result = make_shareable_check_shareable_freeze(obj, traverse_skip, data);
+                if (result == traverse_stop) return traverse_stop;
                 RB_OBJ_SET_SHAREABLE(obj);
                 return traverse_skip;
             }
             else {
-                rb_raise(rb_eRactorError,
-                         "can not make shareable object for %+"PRIsVALUE" because it refers unshareable objects", obj);
+                return make_shareable_error(data, rb_exc_new_str(rb_eRactorError,
+                        rb_sprintf("can not make shareable object for %+"PRIsVALUE" because it refers unshareable objects", obj)));
             }
         }
         else if (rb_obj_is_proc(obj)) {
-            rb_proc_ractor_make_shareable(obj, Qundef);
+            struct rb_ractor_error_chain nested = { .str = Qnil, .visited = data->rec };
+
+            if (!rb_proc_ractor_make_shareable_continue(obj, Qundef, data->chain ? &nested : NULL)) {
+                rb_proc_t *proc = (rb_proc_t *)RTYPEDDATA_DATA(obj);
+                if (proc->block.type != block_type_iseq) rb_raise(rb_eRuntimeError, "not supported yet");
+
+                if (!nested.looped) {
+                    obj_traverse_chain_splice(data->chain, nested.str);
+                }
+
+                return make_shareable_error(data, rb_exc_new_str(rb_eRactorIsolationError,
+                        rb_sprintf("Proc's self is not shareable: %"PRIsVALUE, obj)));
+            }
             return traverse_cont;
         }
         else {
-            rb_raise(rb_eRactorError, "can not make shareable object for %+"PRIsVALUE, obj);
+            return make_shareable_error(data, rb_exc_new_str(rb_eRactorError,
+                    rb_sprintf("can not make shareable object for %+"PRIsVALUE, obj)));
         }
     }
 
@@ -2057,7 +2204,7 @@ make_shareable_check_shareable(VALUE obj)
         break;
     }
 
-    return make_shareable_check_shareable_freeze(obj, traverse_cont);
+    return make_shareable_check_shareable_freeze(obj, traverse_cont, data);
 }
 
 static enum obj_traverse_iterator_result
@@ -2077,9 +2224,16 @@ mark_shareable(VALUE obj)
 VALUE
 rb_ractor_make_shareable(VALUE obj)
 {
-    rb_obj_traverse(obj,
-                    make_shareable_check_shareable,
-                    null_leave, mark_shareable);
+    struct rb_ractor_error_chain chain = { .str = Qnil };
+    VALUE exception = Qfalse;
+    if (rb_obj_traverse(obj, make_shareable_check_shareable, null_leave, mark_shareable, &chain, &exception)) {
+        if (!exception) {
+            exception = rb_exc_new3(rb_eRactorError, rb_sprintf("can not make shareable object for %+"PRIsVALUE, obj));
+        }
+        rb_ractor_raise_with_chain(exception, chain.str);
+    }
+    RB_GC_GUARD(chain.str);
+    RB_GC_GUARD(exception);
     return obj;
 }
 
@@ -2111,8 +2265,28 @@ rb_ractor_ensure_main_ractor(const char *msg)
     }
 }
 
+void
+rb_ractor_raise_with_chain(VALUE exception, VALUE chain)
+{
+    if (!NIL_P(chain)) {
+        rb_ivar_set(exception, id_reference_chain, chain);
+    }
+    rb_exc_raise(exception);
+}
+
+void
+rb_ractor_raise_isolation_error_with_chain(VALUE klass, VALUE chain, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    VALUE message = rb_vsprintf(fmt, args);
+    va_end(args);
+
+    rb_ractor_raise_with_chain(rb_exc_new_str(klass, message), chain);
+}
+
 static enum obj_traverse_iterator_result
-shareable_p_enter(VALUE obj)
+shareable_p_enter(VALUE obj, struct obj_traverse_data *data)
 {
     if (RB_OBJ_SHAREABLE_P(obj)) {
         return traverse_skip;
@@ -2149,11 +2323,9 @@ shareable_p_enter(VALUE obj)
 }
 
 bool
-rb_ractor_shareable_p_continue(VALUE obj)
+rb_ractor_shareable_p_chain_continue(VALUE obj, struct rb_ractor_error_chain *chain)
 {
-    if (rb_obj_traverse(obj,
-                        shareable_p_enter, null_leave,
-                        mark_shareable)) {
+    if (rb_obj_traverse(obj, shareable_p_enter, null_leave, mark_shareable, chain, NULL)) {
         return false;
     }
     else {
@@ -2161,12 +2333,17 @@ rb_ractor_shareable_p_continue(VALUE obj)
     }
 }
 
+bool
+rb_ractor_shareable_p_continue(VALUE obj)
+{
+    return rb_ractor_shareable_p_chain_continue(obj, NULL);
+}
+
 static enum obj_traverse_iterator_result
 null_leave(VALUE obj)
 {
     return traverse_cont;
 }
-
 
 /// traverse and replace function
 
@@ -4182,8 +4359,10 @@ ractor_local_value_store_if_absent(rb_execution_context_t *ec, VALUE self, VALUE
 static VALUE
 ractor_shareable_proc(rb_execution_context_t *ec, VALUE replace_self, bool is_lambda)
 {
-    if (!rb_ractor_shareable_p(replace_self)) {
-        rb_raise(rb_eRactorIsolationError, "self should be shareable: %" PRIsVALUE, replace_self);
+    struct rb_ractor_error_chain chain = { .str = Qnil };
+    if (!rb_ractor_shareable_p_chain(replace_self, &chain)) {
+        rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain.str,
+                                                   "self should be shareable: %" PRIsVALUE, replace_self);
     }
     else {
         VALUE proc = is_lambda ? rb_block_lambda() : rb_block_proc();
@@ -4404,6 +4583,10 @@ struct class_field_shareable_p {
     st_data_t port_id;
     struct ractor_basket *reply; // the reply to send; owned by the reader until it waits
     bool shareable; // the answer, written by the owner before it sets DONE
+    // the owner's reference chain, copied out of its objspace; written before DONE
+    char *chain;
+    long chain_len;
+    int chain_encidx;
     rb_atomic_t state;
 };
 
@@ -4441,6 +4624,7 @@ shareable_p_free(struct class_field_shareable_p *c)
     rb_native_mutex_lock(&shareable_p_inflight_lock);
     ccan_list_del(&c->inflight);
     rb_native_mutex_unlock(&shareable_p_inflight_lock);
+    if (c->chain) ruby_mimfree(c->chain);
     ruby_mimfree(c);
 }
 
@@ -4462,6 +4646,30 @@ static VALUE
 shareable_p_here(VALUE val)
 {
     return rb_ractor_shareable_p(val) ? val : Qundef;
+}
+
+struct shareable_p_check {
+    VALUE val;
+    struct rb_ractor_error_chain chain;
+};
+
+static VALUE
+shareable_p_check_body(VALUE arg)
+{
+    struct shareable_p_check *const k = (struct shareable_p_check *)arg;
+    return RBOOL(rb_ractor_shareable_p_chain(k->val, &k->chain));
+}
+
+static void
+shareable_p_set_chain(struct class_field_shareable_p *c, VALUE chain)
+{
+    const long len = RSTRING_LEN(chain);
+    char *const buf = ruby_mimmalloc(len);
+    if (!buf) return;
+    memcpy(buf, RSTRING_PTR(chain), len);
+    c->chain = buf;
+    c->chain_len = len;
+    c->chain_encidx = rb_enc_get_index(chain);
 }
 
 #if defined(HAVE_WORKING_FORK)
@@ -4497,10 +4705,13 @@ ractor_shareable_p_one(struct class_field_shareable_p *c)
     // off the list now, so this stack holds them
     VALUE val = c->val, reader = c->reader;
     int state;
-    const VALUE result = rb_protect(shareable_p_here, val, &state);
+    struct shareable_p_check k = { val, { .str = Qnil } };
+    const VALUE result = rb_protect(shareable_p_check_body, (VALUE)&k, &state);
     // any non-local exit answers "not shareable": a postponed job cannot propagate it
     if (state) rb_set_errinfo(Qnil);
-    c->shareable = !state && !UNDEF_P(result);
+    c->shareable = !state && RTEST(result);
+    if (!state && !c->shareable && RB_TYPE_P(k.chain.str, T_STRING)) shareable_p_set_chain(c, k.chain.str);
+    RB_GC_GUARD(k.chain.str);
     // a reader not waiting yet takes the answer from c; only a waiting one needs the port
     rb_atomic_t st = RUBY_ATOMIC_CAS(c->state, SHAREABLE_P_PENDING, SHAREABLE_P_DONE);
     if (st == SHAREABLE_P_WAITING) {
@@ -4641,14 +4852,22 @@ shareable_p_wait_release(VALUE arg)
 
 // returns the owner's answer once it has given one, and frees c
 static bool
-shareable_p_wait(struct class_field_shareable_p *c)
+shareable_p_wait(struct class_field_shareable_p *c, struct rb_ractor_error_chain *chain)
 {
     if (RUBY_ATOMIC_LOAD(c->state) != SHAREABLE_P_DONE) {
         struct shareable_p_wait w = { c, Qfalse };
         rb_ensure(shareable_p_wait_body, (VALUE)&w, shareable_p_wait_release, (VALUE)&w);
     }
     const bool shareable = c->shareable;
+    char *const buf = c->chain;
+    const long len = c->chain_len;
+    const int encidx = c->chain_encidx;
+    c->chain = NULL;
     shareable_p_free(c);
+    if (buf) {
+        if (chain) chain->str = rb_enc_str_new(buf, len, rb_enc_from_index(encidx));
+        ruby_mimfree(buf);
+    }
     return shareable;
 }
 
@@ -4678,7 +4897,7 @@ ractor_living_by_id(rb_serial_t id)
  * whether it is shareable, asking the Ractor that holds val's page to flag it if needed.
  * Nothing between the read and shareable_p_new may GC: until then only this stack holds val. */
 bool
-rb_class_field_shareable_p(VALUE klass, VALUE val)
+rb_class_field_shareable_p(VALUE klass, VALUE val, struct rb_ractor_error_chain *chain)
 {
     if (RB_SPECIAL_CONST_P(val)) return true;
     // the owner may be marking val's graph right now; see rb_obj_traverse
@@ -4698,9 +4917,9 @@ rb_class_field_shareable_p(VALUE klass, VALUE val)
     if (multi_objspace && rb_gc_obj_in_objspace_p(main_r->objspace, val)) {
         if (cr == main_r) {
             shareable_p_free(c);
-            return rb_ractor_shareable_p(val);
+            return rb_ractor_shareable_p_chain(val, chain);
         }
-        if (shareable_p_push(main_r, c)) return shareable_p_wait(c);
+        if (shareable_p_push(main_r, c)) return shareable_p_wait(c, chain);
     }
     while (1) {
         enum { HERE, DONE, PUSHED, RETRY } st;
@@ -4724,12 +4943,12 @@ rb_class_field_shareable_p(VALUE klass, VALUE val)
             }
         }
         switch (st) {
-          case HERE: shareable_p_free(c); return !UNDEF_P(shareable_p_here(val));
+          case HERE: shareable_p_free(c); return rb_ractor_shareable_p_chain(val, chain);
           case DONE:
             shareable_p_free(c);
             if (state) rb_jump_tag(state); // outside the lock
             return !UNDEF_P(result);
-          case PUSHED: return shareable_p_wait(c);
+          case PUSHED: return shareable_p_wait(c, chain);
           case RETRY: break;
         }
         // its Ractor has not started, or is between closing and parking the objspace as a zombie

@@ -1735,6 +1735,18 @@ proc_shared_outer_variables(struct rb_id_table *outer_variables, const char *mes
 VALUE
 rb_proc_ractor_make_shareable(VALUE self, VALUE replace_self)
 {
+    struct rb_ractor_error_chain chain = { .str = Qnil };
+    if (!rb_proc_ractor_make_shareable_continue(self, replace_self, &chain)) {
+        rb_raise(rb_eRactorIsolationError,
+                    "Proc's self is not shareable: %" PRIsVALUE "%"PRIsVALUE,
+                    self, chain.str);
+    }
+    return self;
+}
+
+bool
+rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb_ractor_error_chain *chain)
+{
     const rb_iseq_t *iseq = vm_proc_iseq(self);
 
     if (iseq) {
@@ -1746,10 +1758,11 @@ rb_proc_ractor_make_shareable(VALUE self, VALUE replace_self)
             RB_OBJ_WRITE(self, &proc->block.as.captured.self, replace_self);
         }
 
-        if (!rb_ractor_shareable_p(vm_block_self(&proc->block))) {
-            rb_raise(rb_eRactorIsolationError,
-                     "Proc's self is not shareable: %" PRIsVALUE,
-                     self);
+        VALUE block_self = vm_block_self(&proc->block);
+        if (!rb_ractor_shareable_p_chain(block_self, chain)) {
+            rb_ractor_error_chain_append(chain, "\n  from block's self (an instance of %"PRIsVALUE")",
+                                         rb_class_real(CLASS_OF(block_self)));
+            return false;
         }
 
         VALUE read_only_variables = Qfalse;
@@ -1766,16 +1779,11 @@ rb_proc_ractor_make_shareable(VALUE self, VALUE replace_self)
         const struct rb_block *block = vm_proc_block(self);
         if (block->type != block_type_symbol) rb_raise(rb_eRuntimeError, "not supported yet");
 
-        VALUE proc_self = vm_block_self(block);
-        if (!rb_ractor_shareable_p(proc_self)) {
-            rb_raise(rb_eRactorIsolationError,
-                     "Proc's self is not shareable: %" PRIsVALUE,
-                     self);
-        }
+        VM_ASSERT(vm_block_self(block) == Qundef);
     }
 
     RB_OBJ_SET_FROZEN_SHAREABLE(self);
-    return self;
+    return true;
 }
 
 VALUE
