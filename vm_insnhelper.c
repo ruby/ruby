@@ -2843,9 +2843,17 @@ vm_caller_setup_arg_splat(rb_control_frame_t *cfp, struct rb_calling_info *calli
                  *
                  * Also, copy up to one more argument than the maximum,
                  * in case it is an empty keyword hash that will be removed.
+                 *
+                 * calling->argc still counts the arguments that are not
+                 * copied, so that arity errors report the given number.
                  */
-                calling->argc += len - (max_args - argc + 1);
-                len = max_args - argc + 1;
+                rb_len_t copy_len = max_args - argc + 1;
+                if (copy_len < 0) {
+                    /* More than max_args + 1 arguments precede the splat. */
+                    copy_len = 0;
+                }
+                calling->argc += len - copy_len;
+                len = copy_len;
                 ret = true;
             }
             else {
