@@ -253,6 +253,20 @@ module Ruby::Prism
       assert_equal "do end", result.errors.first.location.slice
     end
 
+    def test_command_block_in_a_loop_header_inside_command_arguments
+      ["while", "until", "for i in"].each do |header|
+        source = "outer value = #{header} check def task = inner item {} do work end do loop_body end"
+        result = Ruby::Prism.parse(source)
+        assert_predicate result, :success?, source
+
+        loop_node = result.statement.arguments.arguments.first.value
+        call = loop_node.is_a?(ForNode) ? loop_node.collection : loop_node.predicate
+        assert_equal :check, call.name
+        assert_equal "do work end", call.block.slice
+        assert_equal :loop_body, loop_node.statements.body.first.name
+      end
+    end
+
     def test_do_after_a_brace_command_in_an_endless_method_argument
       ["super A::B {}", "inner g (x) {}", "yield g (x) {}", "not super A::B {}", "return inner A::B {}"].each do |body|
         source = "outer def f = #{body} do end; tail"

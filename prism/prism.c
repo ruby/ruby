@@ -19822,7 +19822,7 @@ parse_for(pm_parser_t *parser, uint8_t flags, uint16_t depth) {
     expect1(parser, PM_TOKEN_KEYWORD_IN, PM_ERR_FOR_IN);
     pm_token_t in_keyword = parser->previous;
 
-    pm_node_t *collection = parse_value_expression(parser, PM_BINDING_POWER_COMPOSITION, (uint8_t) ((flags & PM_PARSE_ACCEPTS_DO_BLOCK) | PM_PARSE_ACCEPTS_COMMAND_CALL), PM_ERR_FOR_COLLECTION, (uint16_t) (depth + 1));
+    pm_node_t *collection = parse_value_expression(parser, PM_BINDING_POWER_COMPOSITION, PM_PARSE_ACCEPTS_DO_BLOCK | PM_PARSE_ACCEPTS_COMMAND_CALL, PM_ERR_FOR_COLLECTION, (uint16_t) (depth + 1));
     pm_do_loop_stack_pop(parser);
 
     pm_token_t do_keyword = { 0 };
@@ -20081,7 +20081,7 @@ parse_alias(pm_parser_t *parser, pm_binding_power_t binding_power, uint16_t dept
 }
 
 static pm_until_node_t *
-parse_until(pm_parser_t *parser, uint8_t flags, uint16_t depth) {
+parse_until(pm_parser_t *parser, uint16_t depth) {
     pm_token_t keyword = parser->current;
     size_t opening_newline_index = token_newline_index(parser);
 
@@ -20089,7 +20089,7 @@ parse_until(pm_parser_t *parser, uint8_t flags, uint16_t depth) {
     pm_do_loop_stack_push(parser, true);
 
     parser_lex(parser);
-    pm_node_t *predicate = parse_value_expression(parser, PM_BINDING_POWER_COMPOSITION, (uint8_t) ((flags & PM_PARSE_ACCEPTS_DO_BLOCK) | PM_PARSE_ACCEPTS_COMMAND_CALL), PM_ERR_CONDITIONAL_UNTIL_PREDICATE, (uint16_t) (depth + 1));
+    pm_node_t *predicate = parse_value_expression(parser, PM_BINDING_POWER_COMPOSITION, PM_PARSE_ACCEPTS_DO_BLOCK | PM_PARSE_ACCEPTS_COMMAND_CALL, PM_ERR_CONDITIONAL_UNTIL_PREDICATE, (uint16_t) (depth + 1));
 
     pm_do_loop_stack_pop(parser);
     context_pop(parser);
@@ -20116,7 +20116,7 @@ parse_until(pm_parser_t *parser, uint8_t flags, uint16_t depth) {
 }
 
 static pm_while_node_t *
-parse_while(pm_parser_t *parser, uint8_t flags, uint16_t depth) {
+parse_while(pm_parser_t *parser, uint16_t depth) {
     pm_token_t keyword = parser->current;
     size_t opening_newline_index = token_newline_index(parser);
 
@@ -20124,7 +20124,7 @@ parse_while(pm_parser_t *parser, uint8_t flags, uint16_t depth) {
     pm_do_loop_stack_push(parser, true);
 
     parser_lex(parser);
-    pm_node_t *predicate = parse_value_expression(parser, PM_BINDING_POWER_COMPOSITION, (uint8_t) ((flags & PM_PARSE_ACCEPTS_DO_BLOCK) | PM_PARSE_ACCEPTS_COMMAND_CALL), PM_ERR_CONDITIONAL_WHILE_PREDICATE, (uint16_t) (depth + 1));
+    pm_node_t *predicate = parse_value_expression(parser, PM_BINDING_POWER_COMPOSITION, PM_PARSE_ACCEPTS_DO_BLOCK | PM_PARSE_ACCEPTS_COMMAND_CALL, PM_ERR_CONDITIONAL_WHILE_PREDICATE, (uint16_t) (depth + 1));
 
     pm_do_loop_stack_pop(parser);
     context_pop(parser);
@@ -21254,9 +21254,9 @@ parse_expression_prefix(pm_parser_t *parser, pm_binding_power_t binding_power, u
             parser_lex(parser);
             return pm_reduction(UP(pm_true_node_create(parser, &parser->previous)));
         case PM_TOKEN_KEYWORD_UNTIL:
-            return pm_reduction(UP(parse_until(parser, flags, depth)));
+            return pm_reduction(UP(parse_until(parser, depth)));
         case PM_TOKEN_KEYWORD_WHILE:
-            return pm_reduction(UP(parse_while(parser, flags, depth)));
+            return pm_reduction(UP(parse_while(parser, depth)));
         case PM_TOKEN_PERCENT_LOWER_I:
             return pm_reduction(UP(parse_uninterpolated_symbol_array(parser)));
         case PM_TOKEN_PERCENT_UPPER_I:
