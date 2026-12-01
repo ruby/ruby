@@ -2879,9 +2879,10 @@ page_pool_release(struct heap_page_body *body, struct arena_descriptor *arena)
 
 /* Allow the OS to reclaim pool memory.
  *
- * Step A: madvise free bodies, coalescing physically adjacent ones into a single call.
- * Step B: munmap arenas whose 32 bodies are all free, keeping one extra empty
- * arena as a retention buffer when the remaining free pool is < half an arena. */
+ * Step A: munmap arenas whose 32 bodies are all free, keeping one extra empty
+ * arena as a retention buffer when the remaining free pool is < half an arena.
+ * Step B: madvise the remaining free bodies, coalescing physically adjacent ones
+ * into a single call. */
 static void
 page_pool_reclaim(rb_global_objspace_t *g)
 {
@@ -2896,41 +2897,8 @@ page_pool_reclaim(rb_global_objspace_t *g)
     }
     g->page_pool.reclaim_pending = false;
 
-    /* Step A — advise free bodies (immediate release: drop RSS now if the platform
-     * allows).  The mask is in address order, so walking it issues one call per run of
-     * physically adjacent bodies: a fully free arena costs one madvise rather than 32. */
-    if (g->page_pool.can_advise) {
-        for (struct arena_descriptor *a = g->page_pool.arenas; a; a = a->next) {
-            uint32_t advise_mask = a->free_mask & ~a->advised_mask;
-            uint32_t zeroed_mask = 0;
-            if (advise_mask == 0) continue; /* steady state */
-
-            for (int i = 0; i < PAGE_POOL_ARENA_BODIES; i++) {
-                if (!(advise_mask & ((uint32_t)1 << i))) continue;
-
-                int run = i;
-                while (i + 1 < PAGE_POOL_ARENA_BODIES &&
-                       (advise_mask & ((uint32_t)1 << (i + 1)))) {
-                    i++;
-                }
-                int run_len = i - run + 1;
-
-                bool zeroed;
-                rb_vm_map_reusable_immediate(page_pool_body_at(a, run),
-                                             (size_t)run_len * HEAP_PAGE_SIZE, 0, &zeroed);
-                if (zeroed) {
-                    for (int j = run; j <= i; j++) {
-                        zeroed_mask |= (uint32_t)1 << j;
-                    }
-                }
-                g->page_pool.advised_count += run_len;
-            }
-            a->advised_mask |= advise_mask;
-            a->zeroed_mask |= zeroed_mask;
-        }
-    }
-
-    /* Step B — munmap fully-free arenas (with retention buffer).
+    /* Step A — munmap fully-free arenas (with retention buffer).  This runs first so
+     * Step B never advises bodies that are about to be unmapped anyway.
      *
      * total_free = sum(popcount(free_mask)). An arena is eligible when all 32 of its
      * bodies are free. Keep one extra empty arena when the rest of the free pool is
@@ -2974,6 +2942,40 @@ page_pool_reclaim(rb_global_objspace_t *g)
             g->page_pool.arena_end = NULL;
         }
         free(a);
+    }
+
+    /* Step B — advise free bodies (immediate release: drop RSS now if the platform
+     * allows).  The mask is in address order, so walking it issues one call per run of
+     * physically adjacent bodies: a fully free arena costs one madvise rather than 32. */
+    if (g->page_pool.can_advise) {
+        for (struct arena_descriptor *a = g->page_pool.arenas; a; a = a->next) {
+            uint32_t advise_mask = a->free_mask & ~a->advised_mask;
+            uint32_t zeroed_mask = 0;
+            if (advise_mask == 0) continue; /* steady state */
+
+            for (int i = 0; i < PAGE_POOL_ARENA_BODIES; i++) {
+                if (!(advise_mask & ((uint32_t)1 << i))) continue;
+
+                int run = i;
+                while (i + 1 < PAGE_POOL_ARENA_BODIES &&
+                       (advise_mask & ((uint32_t)1 << (i + 1)))) {
+                    i++;
+                }
+                int run_len = i - run + 1;
+
+                bool zeroed;
+                rb_vm_map_reusable_immediate(page_pool_body_at(a, run),
+                                             (size_t)run_len * HEAP_PAGE_SIZE, 0, &zeroed);
+                if (zeroed) {
+                    for (int j = run; j <= i; j++) {
+                        zeroed_mask |= (uint32_t)1 << j;
+                    }
+                }
+                g->page_pool.advised_count += run_len;
+            }
+            a->advised_mask |= advise_mask;
+            a->zeroed_mask |= zeroed_mask;
+        }
     }
 
     rb_native_mutex_unlock(&g->page_pool.lock);
