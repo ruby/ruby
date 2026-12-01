@@ -4673,7 +4673,7 @@ class_fields_ivar_set(VALUE klass, VALUE fields_obj, ID id, VALUE val, bool conc
 
         if (new_ivar) {
             RUBY_ASSERT(rb_shape_layout(next_shape_id) == SHAPE_ID_LAYOUT_ROBJECT);
-            RBASIC_SET_SHAPE_ID(fields_obj, next_shape_id);
+            RBASIC_SET_SHAPE_ID_ATOMIC(fields_obj, next_shape_id);
         }
     }
 

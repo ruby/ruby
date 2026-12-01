@@ -4216,7 +4216,7 @@ rb_gc_impl_define_finalizer(void *objspace_ptr, VALUE obj, VALUE block)
                  "can not define a finalizer for an object of another Ractor");
     }
 
-    RBASIC(obj)->flags |= FL_FINALIZE;
+    rvalue_flags_update_atomic(obj, FL_FINALIZE, 0);
 
     unsigned int lev = RB_GC_VM_LOCK();
 
@@ -4272,7 +4272,7 @@ rb_gc_impl_undefine_finalizer(void *objspace_ptr, VALUE obj)
     st_delete(finalizer_table, &data, 0);
     RB_GC_VM_UNLOCK(lev);
 
-    FL_UNSET(obj, FL_FINALIZE);
+    rvalue_flags_update_atomic(obj, 0, FL_FINALIZE);
 }
 
 void
