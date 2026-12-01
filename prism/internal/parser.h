@@ -1068,6 +1068,11 @@ struct pm_parser_t {
 #endif
 };
 
+static PRISM_INLINE bool
+pm_parser_context_p(const pm_parser_t *parser, pm_context_t context) {
+    return parser->context_mask & ((uint64_t) 1 << context);
+}
+
 /*
  * Initialize a parser with the given start and end pointers.
  */

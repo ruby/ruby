@@ -7974,11 +7974,6 @@ context_pop(pm_parser_t *parser) {
 }
 
 static bool
-context_p(const pm_parser_t *parser, pm_context_t context) {
-    return parser->context_mask & ((uint64_t) 1 << context);
-}
-
-static bool
 context_def_p(const pm_context_frame_t *frame) {
     for (; frame->context != PM_CONTEXT_NONE; frame--) {
         switch (frame->context) {
@@ -16141,7 +16136,7 @@ ensure_valid_jump(pm_parser_t *parser, pm_node_t *node) {
             case PM_CONTEXT_PREEXE:
             case PM_CONTEXT_SCLASS:
                 /* A surrounding defined? can be outside this scope. */
-                if (context_p(parser, PM_CONTEXT_DEFINED)) return;
+                if (pm_parser_context_p(parser, PM_CONTEXT_DEFINED)) return;
 
                 /* Defer the error because a trailing while or until can make this exit valid. */
                 PRISM_ASSERT(parser->current_block_exits != NULL);
@@ -18377,7 +18372,7 @@ ensure_valid_retry(pm_parser_t *parser, const pm_node_t *node) {
             case PM_CONTEXT_PREEXE:
             case PM_CONTEXT_SCLASS:
                 /* A surrounding defined? can be outside this scope. */
-                if (!context_p(parser, PM_CONTEXT_DEFINED)) pm_parser_err_node(parser, node, diagnostic);
+                if (!pm_parser_context_p(parser, PM_CONTEXT_DEFINED)) pm_parser_err_node(parser, node, diagnostic);
                 return;
             case PM_CONTEXT_RESCUE_ELSE:
                 if (diagnostic == PM_ERR_INVALID_RETRY_WITHOUT_RESCUE) diagnostic = PM_ERR_INVALID_RETRY_AFTER_ELSE;
@@ -21365,7 +21360,7 @@ parse_rescue_modifier_value(pm_parser_t *parser, uint8_t flags, bool statement, 
  * Inside a rescue handler, defer that decision until the handler returns. */
 static void
 parse_unexpected_statement_operator(pm_parser_t *parser, uint8_t flags, uint16_t depth) {
-    if (match1(parser, PM_TOKEN_KEYWORD_IN) && context_p(parser, PM_CONTEXT_CASE_IN)) {
+    if (match1(parser, PM_TOKEN_KEYWORD_IN) && pm_parser_context_p(parser, PM_CONTEXT_CASE_IN)) {
         pm_context_t context = context_top(parser)->context;
         if (context == PM_CONTEXT_CASE_IN || context == PM_CONTEXT_RESCUE_MODIFIER) return;
     }
