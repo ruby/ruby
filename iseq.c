@@ -2471,7 +2471,7 @@ get_insn_info(const rb_iseq_t *iseq, size_t pos)
     return get_insn_info_succinct_bitvector(iseq, pos);
 }
 
-unsigned int
+int
 rb_iseq_line_no(const rb_iseq_t *iseq, size_t pos)
 {
     const struct iseq_insn_info_entry *entry = get_insn_info(iseq, pos);
@@ -2830,8 +2830,8 @@ rb_iseq_disasm_insn(VALUE ret, const VALUE *code, size_t pos,
     }
 
     {
-        unsigned int line_no = rb_iseq_line_no(iseq, pos);
-        unsigned int prev = pos == 0 ? 0 : rb_iseq_line_no(iseq, pos - 1);
+        int line_no = rb_iseq_line_no(iseq, pos);
+        int prev = pos == 0 ? 0 : rb_iseq_line_no(iseq, pos - 1);
         if (line_no && line_no != prev) {
             rb_len_t slen = RSTRING_LEN(str);
             slen = (slen > 70) ? 0 : (70 - slen);
