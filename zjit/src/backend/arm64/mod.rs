@@ -652,8 +652,7 @@ impl Assembler {
     /// VRegs, most splits should happen in [`Self::arm64_split`]. However, some instructions
     /// need to be split with registers after `alloc_regs`, e.g. for `compile_exits`, so this
     /// splits them and uses scratch registers for it.
-    /// Linearizes all blocks into a single giant block.
-    fn arm64_scratch_split(mut self, block_order: &[BlockId]) -> Assembler {
+    fn arm64_scratch_split(&mut self, block_order: &[BlockId]) {
         /// If opnd is Opnd::Mem with a too large disp, make the disp smaller using lea.
         fn split_large_disp(asm: &mut Assembler, opnd: Opnd, scratch_opnd: Opnd) -> Opnd {
             match opnd {
@@ -748,7 +747,7 @@ impl Assembler {
             let insns = std::mem::take(&mut self.basic_blocks[block_id.0].insns);
             self.basic_blocks[block_id.0].insn_ids.clear();
 
-            let asm = &mut self;
+            let asm = &mut *self;
 
             for (idx, insn) in insns.iter().enumerate() {
                 let mut insn = insn.clone();
@@ -919,17 +918,6 @@ impl Assembler {
                 }
             }
         }
-
-        // Linearize the split blocks into one giant block, lowering block
-        // edges into labels. This must come after the split above.
-        let mut asm_local = Assembler::new_with_asm_without_blocks(&self);
-        asm_local.accept_scratch_reg = true;
-        asm_local.new_block_without_id("linearized");
-        for insn in self.linearize_instructions() {
-            asm_local.push_insn(insn);
-        }
-
-        asm_local
     }
 
     /// Emit platform-specific machine code
@@ -1791,13 +1779,15 @@ impl Assembler {
         asm_dump!(asm, compile_exits);
 
         if use_scratch_reg {
-            asm = trace_compile_phase("scratch_split", || asm.arm64_scratch_split(&block_order));
+            trace_compile_phase("scratch_split", || asm.arm64_scratch_split(&block_order));
             asm_dump!(asm, scratch_split);
         } else {
             // For trampolines that use scratch registers, resolve ParallelMov without scratch_reg.
-            asm = trace_compile_phase("resolve_parallel_mov", || asm.resolve_parallel_mov_pass());
+            trace_compile_phase("resolve_parallel_mov", || asm.resolve_parallel_mov_pass());
             asm_dump!(asm, resolve_parallel_mov);
         }
+
+        asm = trace_compile_phase("linearize", || asm.linearize());
 
         trace_compile_phase("emit", || {
             // Create label instances in the code block

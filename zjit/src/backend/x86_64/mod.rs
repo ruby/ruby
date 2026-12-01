@@ -319,7 +319,7 @@ impl Assembler {
     /// for VRegs, most splits should happen in [`Self::x86_split`]. However, some instructions
     /// need to be split with registers after `alloc_regs`, e.g. for `compile_exits`, so
     /// this splits them and uses scratch registers for it.
-    pub fn x86_scratch_split(mut self, block_order: &[BlockId]) -> Assembler {
+    pub fn x86_scratch_split(&mut self, block_order: &[BlockId]) {
         /// For some instructions, we want to be able to lower a 64-bit operand
         /// without requiring more registers to be available in the register
         /// allocator. So we just use the SCRATCH0_OPND register temporarily to hold
@@ -459,7 +459,7 @@ impl Assembler {
             let insns = std::mem::take(&mut self.basic_blocks[block_id.0].insns);
             self.basic_blocks[block_id.0].insn_ids.clear();
 
-            let asm = &mut self;
+            let asm = &mut *self;
 
             for insn in insns.iter() {
                 let mut insn = insn.clone();
@@ -691,15 +691,6 @@ impl Assembler {
                 }
             }
         }
-
-        let mut asm_local = Assembler::new_with_asm_without_blocks(&self);
-        asm_local.accept_scratch_reg = true;
-        asm_local.new_block_without_id("linearized");
-        for insn in self.linearize_instructions() {
-            asm_local.push_insn(insn);
-        }
-
-        asm_local
     }
 
     /// Emit platform-specific machine code
@@ -1284,13 +1275,16 @@ impl Assembler {
         asm_dump!(asm, compile_exits);
 
         if use_scratch_regs {
-            asm = trace_compile_phase("scratch_split", || asm.x86_scratch_split(&block_order));
+            trace_compile_phase("scratch_split", || asm.x86_scratch_split(&block_order));
             asm_dump!(asm, scratch_split);
         } else {
             // For trampolines that use scratch registers, resolve ParallelMov without scratch_reg.
-            asm = trace_compile_phase("resolve_parallel_mov", || asm.resolve_parallel_mov_pass());
+            trace_compile_phase("resolve_parallel_mov", || asm.resolve_parallel_mov_pass());
             asm_dump!(asm, resolve_parallel_mov);
         }
+
+        // Linearize all blocks into a single giant block for emit
+        asm = trace_compile_phase("linearize", || asm.linearize());
 
         trace_compile_phase("emit", || {
             // Create label instances in the code block
@@ -1361,7 +1355,8 @@ mod tests {
             BinOpKind::Xor => asm.push_insn(Insn::Xor { left, right, out }),
         }
         let block_order = asm.block_order();
-        asm.x86_scratch_split(&block_order)
+        asm.x86_scratch_split(&block_order);
+        asm.linearize()
     }
 
     fn binop_mnemonic(kind: BinOpKind) -> &'static str {
@@ -2608,7 +2603,8 @@ mod tests {
         asm.store(Opnd::mem(VALUE_BITS, SP, 0), imitation_heap_value.into());
 
         let block_order = asm.block_order();
-        asm = asm.x86_scratch_split(&block_order);
+        asm.x86_scratch_split(&block_order);
+        asm = asm.linearize();
         for name in &asm.label_names {
             cb.new_label(*name);
         }
