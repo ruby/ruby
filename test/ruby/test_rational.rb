@@ -749,12 +749,14 @@ class Rational_Test < Test::Unit::TestCase
     x = Rational(n, d)
     assert_equal(x, r.to_r, "#{r.dump}.to_r")
     assert_equal(x, Rational(r), "Rational(#{r.dump})")
+    assert_equal(x, Rational(r, exception: false), "Rational(#{r.dump}, exception: false)")
   end
 
   def assert_invalid_rational(n, d, r)
     x = Rational(n, d)
     assert_equal(x, r.to_r, "#{r.dump}.to_r")
     assert_raise(ArgumentError, "Rational(#{r.dump})") {Rational(r)}
+    assert_nil(Rational(r, exception: false), "Rational(#{r.dump}, exception: false)")
   end
 
   def test_parse
@@ -859,6 +861,14 @@ class Rational_Test < Test::Unit::TestCase
   def test_parse_zero_denominator
     assert_raise(ZeroDivisionError) {"1/0".to_r}
     assert_raise(ZeroDivisionError) {Rational("1/0")}
+    assert_raise(ZeroDivisionError) {Rational(" 1/0 ")}
+    assert_raise(ZeroDivisionError) {Rational("1/0e1")}
+    # an invalid string is invalid even if its denominator is 0
+    %w[1/0x 1/0e+ 1/0e- 1/0.x].each do |s|
+      assert_raise(ZeroDivisionError, "#{s.dump}.to_r") {s.to_r}
+      assert_raise(ArgumentError, "Rational(#{s.dump})") {Rational(s)}
+      assert_nil(Rational(s, exception: false), "Rational(#{s.dump}, exception: false)")
+    end
   end
 
   def test_Rational_with_invalid_exception
