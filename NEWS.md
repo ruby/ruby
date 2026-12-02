@@ -373,7 +373,11 @@ They are still available on rubygems.org and can be installed with
 
 ### RubyGems and Bundler
 
-Ruby 4.0 bundled RubyGems and Bundler version 4. see the following links for details.
+Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for details.
+
+* [What's New in RubyGems/Bundler 4.1 - RubyGems Blog](https://blog.rubygems.org/2026/11/16/whats-new-rubygems-bundler-4-1.html)
+* [4.1.0 Released - RubyGems Blog](https://blog.rubygems.org/2026/11/16/4.1.0-released.html)
+* [4.1.1 Released - RubyGems Blog](https://blog.rubygems.org/2026/11/25/4.1.1-released.html)
 
 ## Supported platforms
 
