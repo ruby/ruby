@@ -690,7 +690,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         Insn::ArrayAref { array, index, .. } => gen_array_aref(asm, opnd!(array), opnd!(index)),
         Insn::ArrayArefChecked { array, index, length } => gen_array_aref_checked(jit, asm, opnd!(array), opnd!(index), opnd!(length)),
         Insn::ArrayStore { array, index, val, state } => {
-            no_output!(gen_array_store(jit, asm, function, opnd!(array), opnd!(index), opnd!(val), &function.frame_state(*state)))
+            no_output!(gen_array_store(jit, asm, function, opnd!(array), opnd!(index), opnd!(val), function.type_of(*val), &function.frame_state(*state)))
         }
         Insn::ArrayPop { array, state } => gen_array_pop(asm, opnd!(array), &function.frame_state(*state)),
         Insn::ArrayLength { array } => gen_array_length(asm, opnd!(array)),
@@ -2477,10 +2477,53 @@ fn gen_array_aref_checked(
     result
 }
 
-fn gen_array_store(jit: &mut JITState, asm: &mut Assembler, function: &Function, array: Opnd, index: Opnd, val: Opnd, state: &FrameState) {
+fn gen_array_aset(
+    asm: &mut Assembler,
+    array: Opnd,
+    index: Opnd,
+    val: Opnd,
+) {
+    let unboxed_idx = asm.load_mem(index);
+    let array = asm.load_mem(array);
+    let array_ptr = gen_array_ptr(asm, array);
+    let elem_offset = asm.lshift(unboxed_idx, Opnd::UImm(SIZEOF_VALUE.trailing_zeros() as u64));
+    let elem_ptr = asm.add(array_ptr, elem_offset);
+    asm.store(Opnd::mem(VALUE_BITS, elem_ptr, 0), val);
+}
+
+fn gen_array_store(jit: &mut JITState, asm: &mut Assembler, function: &Function, array: Opnd, index: Opnd, val: Opnd, val_type: Type, state: &FrameState) {
+    let hir_block_id = asm.current_block().hir_block_id;
+    let rpo_idx = asm.current_block().rpo_index;
+    let slow_block = asm.new_block(hir_block_id, false, rpo_idx);
+    let result_block = asm.new_block(hir_block_id, false, rpo_idx);
+    let slow_edge = || Target::Block(Box::new(lir::BranchEdge { target: slow_block, args: vec![] }));
+    let result_edge = || Target::Block(Box::new(lir::BranchEdge { target: result_block, args: vec![] }));
+
+    // Store in place if the array is neither frozen nor shared and 0 <= index < length.
+    let array = asm.load_mem(array);
+    let index = asm.load_mem(index);
+    let flags = Opnd::mem(VALUE_BITS, array, RUBY_OFFSET_RBASIC_FLAGS);
+    asm.test(flags, Opnd::UImm((RUBY_FL_FREEZE | RUBY_ELTS_SHARED) as u64));
+    asm.jnz(jit, slow_edge());
+    let length = gen_array_length(asm, array);
+    // An unsigned comparison also sends negative indices to the slow path.
+    asm.cmp(length, index);
+    asm.jbe(jit, slow_edge());
+    gen_array_aset(asm, array, index, val);
+    gen_write_barrier(jit, asm, array, val, val_type);
+    asm.jmp(result_edge());
+
+    asm.set_current_block(slow_block);
+    let label = jit.get_label(asm, slow_block, hir_block_id);
+    asm.write_label(label);
     // rb_ary_store can raise (IndexError, FrozenError) and allocate when growing the array.
     gen_prepare_non_leaf_call(jit, asm, function, state);
     asm_ccall!(asm, rb_ary_store, array, index, val);
+    asm.jmp(result_edge());
+
+    asm.set_current_block(result_block);
+    let label = jit.get_label(asm, result_block, hir_block_id);
+    asm.write_label(label);
 }
 
 fn gen_array_pop(asm: &mut Assembler, array: Opnd, state: &FrameState) -> lir::Opnd {
