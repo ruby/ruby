@@ -73,11 +73,7 @@ typedef struct {
     APPEND_LIST((seq1), (seq2))
 
 #define PUSH_SYNTHETIC_PUTNIL(seq, iseq) \
-    do { \
-        int lineno = ISEQ_COMPILE_DATA(iseq)->last_line; \
-        if (lineno == 0) lineno = FIX2INT(rb_iseq_first_lineno(iseq)); \
-        ADD_SYNTHETIC_INSN(seq, lineno, -1, putnil); \
-    } while (0)
+    ADD_SYNTHETIC_INSN(seq, iseq_synthetic_lineno(iseq), -1, putnil)
 
 /******************************************************************************/
 /* These functions compile getlocal/setlocal instructions but operate on      */
@@ -7181,7 +7177,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     }
 
     if (!PM_NODE_TYPE_P(scope_node->ast_node, PM_ENSURE_NODE)) {
-        const pm_node_location_t location = { .line = ISEQ_COMPILE_DATA(iseq)->last_line, .node_id = scope_node->ast_node->node_id };
+        const pm_node_location_t location = { .line = iseq_synthetic_lineno(iseq), .node_id = scope_node->ast_node->node_id };
         PUSH_INSN(ret, location, leave);
     }
 }
