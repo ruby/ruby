@@ -2463,6 +2463,22 @@ get_insn_info(const rb_iseq_t *iseq, size_t pos)
     return get_insn_info_succinct_bitvector(iseq, pos);
 }
 
+static inline size_t
+iseq_insn_len_at(const rb_iseq_t *iseq, size_t pos)
+{
+    VALUE slot = ISEQ_BODY(iseq)->iseq_encoded[pos];
+    int insn = FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED) ? rb_vm_insn_decode(slot) : (int)slot;
+    return (size_t)insn_len(insn);
+}
+
+static size_t
+iseq_insn_start(const rb_iseq_t *iseq, size_t pos)
+{
+    size_t start = 0, next;
+    while ((next = start + iseq_insn_len_at(iseq, start)) <= pos) start = next;
+    return start;
+}
+
 static struct iseq_insn_info_entry
 iseq_insn_info_at(const rb_iseq_t *iseq, size_t pos)
 {
@@ -2481,6 +2497,13 @@ int
 rb_iseq_line_no(const rb_iseq_t *iseq, size_t pos)
 {
     return iseq_insn_info_at(iseq, pos).line_no;
+}
+
+int
+rb_iseq_previous_lineno(const rb_iseq_t *iseq, size_t pos)
+{
+    RUBY_ASSERT(pos > 0 && pos <= ISEQ_BODY(iseq)->iseq_size);
+    return rb_iseq_line_no(iseq, pos - 1);
 }
 
 struct iseq_insn_info_entry
@@ -2543,11 +2566,12 @@ rb_iseq_clear_event_flags(const rb_iseq_t *iseq, size_t pos, rb_iseq_events_t re
     RB_VM_LOCKING() {
         rb_vm_barrier();
 
-        struct iseq_insn_info_entry *entry = (struct iseq_insn_info_entry *)get_insn_info(iseq, pos);
+        size_t start = iseq_insn_start(iseq, pos);
+        struct iseq_insn_info_entry *entry = (struct iseq_insn_info_entry *)get_insn_info(iseq, start);
         if (entry) {
             entry->events &= ~reset;
             if (!(entry->events & iseq->aux.exec.global_trace_events)) {
-                rb_iseq_trace_flag_cleared(iseq, pos);
+                rb_iseq_trace_flag_cleared(iseq, start);
             }
         }
     }
@@ -2830,7 +2854,7 @@ rb_iseq_disasm_insn(VALUE ret, const VALUE *code, size_t pos,
 
     {
         int line_no = iseq_insn_info_at(iseq, pos).line_no;
-        int prev = pos == 0 ? 0 : rb_iseq_line_no(iseq, pos - 1);
+        int prev = pos == 0 ? 0 : rb_iseq_previous_lineno(iseq, pos);
         if (line_no && line_no != prev) {
             rb_len_t slen = RSTRING_LEN(str);
             slen = (slen > 70) ? 0 : (70 - slen);
@@ -3239,7 +3263,7 @@ iseqw_trace_points(VALUE self)
     VALUE ary = rb_ary_new();
     struct iseq_insn_info_entry prev = {0};
 
-    for (size_t pos = 0; pos < body->iseq_size; pos += insn_len(rb_vm_insn_decode(body->iseq_encoded[pos]))) {
+    for (size_t pos = 0; pos < body->iseq_size; pos += iseq_insn_len_at(iseq, pos)) {
         struct iseq_insn_info_entry info = iseq_insn_info_at(iseq, pos);
         if (info.events && (pos == 0 || info.line_no != prev.line_no || info.events != prev.events)) {
             push_event_info(iseq, info.events, info.line_no, ary);

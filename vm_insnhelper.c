@@ -7598,7 +7598,7 @@ vm_opt_regexpmatch2(VALUE recv, VALUE obj)
 NOINLINE(static void vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp));
 
 static inline void
-vm_trace_hook(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, const VALUE *pc,
+vm_trace_hook(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, const VALUE *pc, size_t pc_len,
               rb_event_flag_t pc_events, rb_event_flag_t target_event,
               rb_hook_list_t *global_hooks, rb_hook_list_t *local_hooks, VALUE val)
 {
@@ -7610,20 +7610,20 @@ vm_trace_hook(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, const VAL
     if (local_hooks) local_hooks->running++; // make sure they don't get deleted while global hooks run
 
     if (event & global_hooks->events) {
-        /* increment PC because source line is calculated with PC-1 */
-        reg_cfp->pc++;
+        /* point PC to the next instruction, like during execution, for the source line */
+        reg_cfp->pc += pc_len;
         vm_dtrace(event, ec);
         rb_exec_event_hook_orig(ec, global_hooks, event, self, 0, 0, 0 , val, 0);
-        reg_cfp->pc--;
+        reg_cfp->pc -= pc_len;
     }
 
     if (local_hooks) local_hooks->running--;
     if (local_hooks != NULL) {
         if (event & local_hooks->events) {
-            /* increment PC because source line is calculated with PC-1 */
-            reg_cfp->pc++;
+            /* point PC to the next instruction, like during execution, for the source line */
+            reg_cfp->pc += pc_len;
             rb_exec_event_hook_orig(ec, local_hooks, event, self, 0, 0, 0 , val, 0);
-            reg_cfp->pc--;
+            reg_cfp->pc -= pc_len;
         }
     }
 }
@@ -7635,7 +7635,7 @@ vm_trace_hook(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, const VAL
 #define VM_TRACE_HOOK(target_event, val) do { \
     if ((pc_events & (target_event)) & enabled_flags) { \
         if (local_hooks_cnt > 0) local_hooks = rb_iseq_local_hooks(iseq, r, false); \
-        vm_trace_hook(ec, reg_cfp, pc, pc_events, (target_event), global_hooks, local_hooks, (val)); \
+        vm_trace_hook(ec, reg_cfp, pc, pc_len, pc_events, (target_event), global_hooks, local_hooks, (val)); \
     } \
 } while (0)
 
@@ -7718,6 +7718,7 @@ vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp)
             /* Note, not considering iseq local events here since the same
              * iseq could be used in multiple bmethods. */
             rb_event_flag_t bmethod_events = ractor_events | bmethod_local_events;
+            const size_t pc_len = (size_t)insn_len(rb_vm_insn_decode(*pc));
 
             if (0) {
                 VALUE path = rb_iseq_path(iseq);
@@ -7735,7 +7736,7 @@ vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp)
             /* check traces */
             if ((pc_events & RUBY_EVENT_B_CALL) && bmethod_frame && (bmethod_events & RUBY_EVENT_CALL)) {
                 /* b_call instruction running as a method. Fire call event. */
-                vm_trace_hook(ec, reg_cfp, pc, RUBY_EVENT_CALL, RUBY_EVENT_CALL, global_hooks, bmethod_local_hooks, Qundef);
+                vm_trace_hook(ec, reg_cfp, pc, pc_len, RUBY_EVENT_CALL, RUBY_EVENT_CALL, global_hooks, bmethod_local_hooks, Qundef);
             }
             VM_TRACE_HOOK(RUBY_EVENT_CLASS | RUBY_EVENT_CALL | RUBY_EVENT_B_CALL,   Qundef);
             VM_TRACE_HOOK(RUBY_EVENT_RESCUE,                                        rescue_errinfo(ec, reg_cfp));
@@ -7748,7 +7749,7 @@ vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp)
                 /* An earlier event's hook at this pc may have freed bmethod_local_hooks
                  * (see VM_TRACE_HOOK); reload it from its stable source. */
                 if (bmethod_hooks_cnt > 0) bmethod_local_hooks = rb_method_def_local_hooks(bmethod_def, r, false);
-                vm_trace_hook(ec, reg_cfp, pc, RUBY_EVENT_RETURN, RUBY_EVENT_RETURN, global_hooks, bmethod_local_hooks, TOPN(0));
+                vm_trace_hook(ec, reg_cfp, pc, pc_len, RUBY_EVENT_RETURN, RUBY_EVENT_RETURN, global_hooks, bmethod_local_hooks, TOPN(0));
             }
         }
     }
