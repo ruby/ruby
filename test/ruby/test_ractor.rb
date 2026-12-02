@@ -3042,6 +3042,127 @@ class TestRactor < Test::Unit::TestCase
                  e.detailed_message.lines[1..].map(&:chomp)
   end
 
+  def test_error_chain_elides_middle_of_long_chain
+    e = assert_unshareable(nested_hash(100, Mutex.new), exception: Ractor::Error)
+    expected = (0...9).map { |i| "  from Hash value at key :l#{i}" } +
+               ["  ... 87 levels..."] +
+               (96...100).map { |i| "  from Hash value at key :l#{i}" }
+    assert_equal expected, e.detailed_message.lines[1..].map(&:chomp)
+  end
+
+  def test_error_chain_elides_only_past_threshold
+    e = assert_unshareable(nested_hash(18, Mutex.new), exception: Ractor::Error)
+    assert_equal (0...18).map { |i| "  from Hash value at key :l#{i}" },
+                 e.detailed_message.lines[1..].map(&:chomp)
+
+    e = assert_unshareable(nested_hash(19, Mutex.new), exception: Ractor::Error)
+    expected = (0...9).map { |i| "  from Hash value at key :l#{i}" } +
+               ["  ... 6 levels..."] +
+               (15...19).map { |i| "  from Hash value at key :l#{i}" }
+    assert_equal expected, e.detailed_message.lines[1..].map(&:chomp)
+  end
+
+  def test_error_chain_elides_across_captured_outer_variable
+    x = nested_hash(10, +"mutable", freeze: true)
+    obj = nil.instance_exec { -> { x } }
+    10.times { obj = [obj] }
+
+    e = assert_unshareable(obj, /\Acannot make a shareable Proc because it can refer unshareable object/)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_equal (0...9).map { |i| "  from Hash value at key :l#{i}" }, lines[0, 9]
+    assert_equal "  ... 8 levels...", lines[9]
+    assert_equal ["  from Array element at index 0"] * 4, lines[10..]
+
+    x_short = nested_hash(5, +"mutable", freeze: true)
+    obj_short = nil.instance_exec { -> { x_short } }
+    15.times { obj_short = [obj_short] }
+    e_short = assert_unshareable(obj_short, /\Acannot make a shareable Proc because it can refer unshareable object/)
+    lines_short = e_short.detailed_message.lines[1..].map(&:chomp)
+    assert_equal (0...5).map { |i| "  from Hash value at key :l#{i}" }, lines_short[0, 5]
+    assert_match(/\A  from variable 'x_short' captured by \x23<Proc:/, lines_short[5])
+    assert_equal ["  from Array element at index 0"] * 3, lines_short[6, 3]
+    assert_equal "  ... 8 levels...", lines_short[9]
+    assert_equal ["  from Array element at index 0"] * 4, lines_short[10..]
+
+    x_deep = nested_hash(20, +"mutable", freeze: true)
+    obj_deep = nil.instance_exec { -> { x_deep } }
+    3.times { obj_deep = [obj_deep] }
+    e_deep = assert_unshareable(obj_deep, /\Acannot make a shareable Proc because it can refer unshareable object/)
+    lines_deep = e_deep.detailed_message.lines[1..].map(&:chomp)
+    assert_equal (0...9).map { |i| "  from Hash value at key :l#{i}" }, lines_deep[0, 9]
+    assert_equal "  ... 11 levels...", lines_deep[9]
+    assert_match(/\A  from variable 'x_deep' captured by \x23<Proc:/, lines_deep[10])
+    assert_equal ["  from Array element at index 0"] * 3, lines_deep[11..]
+  end
+
+  def test_error_chain_from_other_ractor_is_elided
+    assert_ractor(<<~'RUBY')
+      DEEP_UNSHAREABLE = 30.times.inject(+"mutable") { |obj, i| { "l#{i}": obj }.freeze }
+      e = Ractor.new { DEEP_UNSHAREABLE rescue $! }.value
+      assert_kind_of Ractor::IsolationError, e
+      refute_match(/\n  from /, e.message)
+      lines = e.detailed_message.lines[1..].map(&:chomp)
+      assert_equal 14, lines.size
+      assert_equal "  from Hash value at key :l0", lines[0]
+      assert_equal "  ... 17 levels...", lines[9]
+      assert_equal "  from Hash value at key :l29", lines[13]
+    RUBY
+  end
+
+  def test_error_chain_with_mixed_encodings_in_same_ractor
+    obj = Object.new
+    obj.instance_variable_set("@\u3042".to_sym, Mutex.new)
+    9.times { |i| obj = { i => obj } }
+    outer = Object.new
+    outer.instance_variable_set("@\xFF".b.to_sym, obj)
+
+    e = assert_unshareable(outer, exception: Ractor::Error)
+    message = e.detailed_message
+    assert_predicate message, :valid_encoding?
+    assert_include message, "from @\u3042 on an instance of Object"
+    assert_include message, "from Hash value at key 8\n  from @"
+    assert_equal 12, message.lines.size
+  end
+
+  def test_error_chain_with_mixed_encodings_in_buffered_tail
+    assert_ractor(<<~'RUBY')
+      build_mixed = -> do
+        obj = Object.new
+        obj.instance_variable_set("@\u3042".to_sym, +"mutable")
+        obj.freeze
+        9.times { |i| obj = { i => obj }.freeze }
+        outer = Object.new
+        outer.instance_variable_set("@\xFF".b.to_sym, obj)
+        outer.freeze
+      end
+
+      MIXED = build_mixed.call
+      e = Ractor.new { MIXED rescue $! }.value
+      assert_kind_of Ractor::IsolationError, e
+      assert_include(e.detailed_message, "from @\\u3042 on an instance of Object")
+      assert_include(e.detailed_message, "from Hash value at key 8\n  from @\\xFF on an instance of Object")
+
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |p|
+        klass = Class.new
+        obj = Object.new
+        obj.instance_variable_set("@\u3042".to_sym, +"mutable")
+        obj.freeze
+        9.times { |i| obj = { i => obj }.freeze }
+        outer = Object.new
+        outer.instance_variable_set("@\xFF".b.to_sym, obj)
+        klass.const_set(:MIXED, outer.freeze)
+        p.send(klass)
+        nil
+      end
+      klass = port.receive
+      r.join
+      e2 = assert_raise(Ractor::IsolationError) { klass::MIXED }
+      assert_include(e2.detailed_message, "from @\\u3042 on an instance of Object")
+      assert_include(e2.detailed_message, "from Hash value at key 8\n  from @\\xFF on an instance of Object")
+    RUBY
+  end
+
   def test_error_chain_escapes_mixed_encodings_across_ractors
     assert_ractor(<<~'RUBY')
       build_mixed = -> do
@@ -3203,6 +3324,7 @@ class TestRactor < Test::Unit::TestCase
         klass.const_set(:UNSHAREABLE, { target: [+"mutable"].freeze }.freeze)
         klass.const_set(:BAD_INSPECT, { bad_key => [+"mutable"].freeze }.freeze)
         klass.const_set(:NUL_SYM, { :"a\0b" => [+"mutable"].freeze }.freeze)
+        klass.const_set(:DEEP, 25.times.inject(+"mutable") { |obj, i| { "l#{i}": obj }.freeze })
         p.send(klass)
         nil
       end
@@ -3218,6 +3340,11 @@ class TestRactor < Test::Unit::TestCase
 
       e3 = assert_raise(Ractor::IsolationError) { klass::NUL_SYM }
       assert_match(/from Hash value at key :a\\0b/, e3.detailed_message)
+
+      e4 = assert_raise(Ractor::IsolationError) { klass::DEEP }
+      lines = e4.detailed_message.lines[1..].map(&:chomp)
+      assert_equal 14, lines.size
+      assert_equal "  ... 12 levels...", lines[9]
     RUBY
   end
 
@@ -3238,5 +3365,12 @@ class TestRactor < Test::Unit::TestCase
     assert_match(detailed_message, e.detailed_message) if detailed_message
     refute Ractor.shareable?(obj), "despite raising, object became shareable"
     e
+  end
+
+  def nested_hash(depth, leaf, freeze: false)
+    depth.times.inject(leaf) do |obj, i|
+      h = { "l#{i}": obj }
+      freeze ? h.freeze : h
+    end
   end
 end

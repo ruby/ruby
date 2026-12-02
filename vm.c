@@ -1580,7 +1580,7 @@ env_copy_check_shareable(VALUE procval, VALUE v, ID id, struct rb_ractor_error_c
     struct rb_ractor_error_chain var_chain = { .str = Qnil, .visited = chain ? chain->visited : NULL };
     if (!rb_ractor_shareable_p_chain(v, chain ? &var_chain : NULL)) {
         if (chain && !var_chain.looped) {
-            rb_ractor_error_chain_splice(chain, var_chain.str);
+            rb_ractor_error_chain_splice(chain, &var_chain);
         }
         VALUE name = rb_id2str(id);
         // Don't use inspect. It may be slow for a large object.
@@ -1780,7 +1780,7 @@ rb_proc_ractor_make_shareable(VALUE self, VALUE replace_self)
     struct rb_ractor_error_chain chain = { .str = Qnil };
     VALUE exception = Qfalse;
     if (!rb_proc_ractor_make_shareable_continue(self, replace_self, &chain, &exception)) {
-        rb_ractor_raise_with_chain(exception, chain.str);
+        rb_ractor_raise_with_chain(exception, &chain);
     }
     return self;
 }
@@ -1803,7 +1803,7 @@ rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb
         struct rb_ractor_error_chain self_chain = { .str = Qnil, .visited = chain ? chain->visited : NULL };
         if (!rb_ractor_shareable_p_chain(block_self, chain ? &self_chain : NULL)) {
             if (chain && !self_chain.looped) {
-                rb_ractor_error_chain_splice(chain, self_chain.str);
+                rb_ractor_error_chain_splice(chain, &self_chain);
                 rb_ractor_error_chain_append(chain, "\n  from block's self (an instance of %"PRIsVALUE")",
                                              rb_ractor_error_chain_class_name(block_self, chain));
             }
