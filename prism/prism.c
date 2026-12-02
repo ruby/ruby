@@ -17101,17 +17101,8 @@ parse_strings(pm_parser_t *parser, pm_node_t *current, bool accepts_label, uint1
                 content = parser->previous;
             }
 
-            // It is unfortunately possible to have multiple string content
-            // nodes in a row in the case that there's heredoc content in
-            // the middle of the string, like this cursed example:
-            //
-            // <<-END+'b
-            //  a
-            // END
-            //  c'+'d'
-            //
-            // In that case we need to switch to an interpolated string to
-            // be able to contain all of the parts.
+            /* A pending heredoc can split a single-quoted string or label
+             * into multiple content tokens with separate source locations. */
             if (match1(parser, PM_TOKEN_STRING_CONTENT)) {
                 pm_node_list_t parts = { 0 };
                 pm_node_t *part = UP(pm_string_node_create_unescaped(parser, NULL, &content, NULL, &unescaped));
@@ -17123,8 +17114,13 @@ parse_strings(pm_parser_t *parser, pm_node_t *current, bool accepts_label, uint1
                     parser_lex(parser);
                 } while (match1(parser, PM_TOKEN_STRING_CONTENT));
 
-                expect1(parser, PM_TOKEN_STRING_END, PM_ERR_STRING_LITERAL_EOF);
-                node = UP(pm_interpolated_string_node_create(parser, &opening, &parts, &parser->previous));
+                if (accept1(parser, PM_TOKEN_LABEL_END)) {
+                    node = UP(pm_interpolated_symbol_node_create(parser, &opening, &opening, &parts, &parser->previous));
+                    if (!label_allowed) pm_parser_err_node(parser, node, PM_ERR_UNEXPECTED_LABEL);
+                } else {
+                    expect1(parser, PM_TOKEN_STRING_END, PM_ERR_STRING_LITERAL_EOF);
+                    node = UP(pm_interpolated_string_node_create(parser, &opening, &parts, &parser->previous));
+                }
             } else if (accept1(parser, PM_TOKEN_LABEL_END)) {
                 node = UP(pm_symbol_node_create_unescaped(parser, &opening, &content, &parser->previous, &unescaped, parse_symbol_encoding(parser, explicit_encoding, &content, &unescaped, true)));
                 if (!label_allowed) pm_parser_err_node(parser, node, PM_ERR_UNEXPECTED_LABEL);
