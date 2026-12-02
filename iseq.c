@@ -1331,6 +1331,7 @@ rb_iseq_new_with_callback(
 
     if (!option) option = &COMPILE_OPTION_DEFAULT;
     prepare_iseq_build(iseq, name, path, realpath, first_lineno, NULL, -1, parent, 0, type, Qnil, option);
+    if (parent) ISEQ_BODY(iseq)->source_hash = ISEQ_BODY(parent)->source_hash;
 
     rb_iseq_compile_callback(iseq, ifunc);
     finish_iseq_build(iseq);
