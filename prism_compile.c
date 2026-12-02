@@ -10365,7 +10365,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
             &rescue_scope_node,
             rb_str_concat(rb_str_new2("rescue in "), ISEQ_BODY(iseq)->location.label),
             ISEQ_TYPE_RESCUE,
-            pm_node_line_number_cached(cast->rescue_expression, scope_node)
+            location.line
         );
 
         pm_scope_node_destroy(&rescue_scope_node);
