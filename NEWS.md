@@ -429,6 +429,9 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   or Windows Server 2019 or later.  Earlier Windows 10 releases and Windows
   Server 2016 are no longer supported.
 
+* Ruby built with MSVC for arm64 Windows is now built and tested in CI,
+  including `nmake check`.  [[Feature #21277]]
+
 * Ruby can now be built for mswin with clang-cl by
   `win32\configure.bat CC=clang-cl`.  This requires clang-cl 15 or later
   (Visual Studio 2022 version 17.4 or later), and the installed ruby builds
@@ -772,6 +775,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #17548]: https://bugs.ruby-lang.org/issues/17548
 [Feature #18439]: https://bugs.ruby-lang.org/issues/18439
 [Feature #20163]: https://bugs.ruby-lang.org/issues/20163
+[Feature #21277]: https://bugs.ruby-lang.org/issues/21277
 [Feature #21390]: https://bugs.ruby-lang.org/issues/21390
 [Feature #21768]: https://bugs.ruby-lang.org/issues/21768
 [Feature #21781]: https://bugs.ruby-lang.org/issues/21781
