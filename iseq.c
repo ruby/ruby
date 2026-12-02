@@ -3209,11 +3209,11 @@ push_event_info(const rb_iseq_t *iseq, rb_iseq_events_t events, int line, VALUE 
     C(RUBY_EVENT_CLASS,    "class",    rb_iseq_first_lineno(iseq));
     C(RUBY_EVENT_CALL,     "call",     rb_iseq_first_lineno(iseq));
     C(RUBY_EVENT_B_CALL,   "b_call",   rb_iseq_first_lineno(iseq));
-    C(RUBY_EVENT_LINE,     "line",     INT2FIX(line));
-    C(RUBY_EVENT_END,      "end",      INT2FIX(line));
-    C(RUBY_EVENT_RETURN,   "return",   INT2FIX(line));
-    C(RUBY_EVENT_B_RETURN, "b_return", INT2FIX(line));
-    C(RUBY_EVENT_RESCUE,    "rescue",  INT2FIX(line));
+    C(RUBY_EVENT_LINE,     "line",     INT2NUM(line));
+    C(RUBY_EVENT_END,      "end",      INT2NUM(line));
+    C(RUBY_EVENT_RETURN,   "return",   INT2NUM(line));
+    C(RUBY_EVENT_B_RETURN, "b_return", INT2NUM(line));
+    C(RUBY_EVENT_RESCUE,    "rescue",  INT2NUM(line));
 #undef C
 }
 
@@ -3726,7 +3726,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
             rb_iseq_events_t events = info->events;
 
             if (line > 0 && last_line != line) {
-                rb_ary_push(body, INT2FIX(line));
+                rb_ary_push(body, INT2NUM(line));
                 last_line = line;
             }
 #define CHECK_EVENT(ev) if (events & ev) rb_ary_push(body, ID2SYM(rb_intern(#ev)));
@@ -3755,9 +3755,9 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
     rb_hash_aset(misc, ID2SYM(rb_intern("source_hash")), iseq_body->source_hash ? ULL2NUM(iseq_body->source_hash) : Qnil);
     rb_hash_aset(misc, ID2SYM(rb_intern("code_location")),
             rb_ary_new_from_args(4,
-                INT2FIX(iseq_body->location.code_location.beg_pos.lineno),
+                INT2NUM(iseq_body->location.code_location.beg_pos.lineno),
                 INT2FIX(iseq_body->location.code_location.beg_pos.column),
-                INT2FIX(iseq_body->location.code_location.end_pos.lineno),
+                INT2NUM(iseq_body->location.code_location.end_pos.lineno),
                 INT2FIX(iseq_body->location.code_location.end_pos.column)));
     rb_hash_aset(misc, ID2SYM(rb_intern("node_ids")), node_ids);
     rb_hash_aset(misc, ID2SYM(rb_intern("parser")), iseq_body->prism ? ID2SYM(rb_intern("prism")) : ID2SYM(rb_intern("parse.y")));

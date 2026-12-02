@@ -2144,7 +2144,7 @@ rb_zjit_str_resurrect_fastpath(VALUE str, bool chilled, size_t *size_out,
 VALUE
 rb_str_with_debug_created_info(VALUE str, VALUE path, int line)
 {
-    VALUE debug_info = rb_ary_new_from_args(2, path, INT2FIX(line));
+    VALUE debug_info = rb_ary_new_from_args(2, path, INT2NUM(line));
     if (OBJ_FROZEN_RAW(str)) str = rb_str_dup(str);
     rb_ivar_set(str, id_debug_created_info, rb_ary_freeze(debug_info));
     FL_SET_RAW(str, STR_CHILLED);
