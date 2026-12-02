@@ -1066,6 +1066,25 @@ class TestISeq < Test::Unit::TestCase
     end
   end
 
+  def test_ensure_lines_not_before_first_lineno
+    source = <<~RUBY
+      def m
+        work
+      ensure
+        # comment
+
+        cleanup
+      end
+    RUBY
+    each_compiler(source) do |iseq|
+      iseqs = [iseq]
+      iseqs.each { |i| i.each_child { |child| iseqs << child } }
+      ensure_iseq = iseqs.find { |i| i.label == "ensure in m" }
+      assert_equal(6, ensure_iseq.first_lineno)
+      assert_equal([6], ensure_iseq.to_a[13].grep(Integer).uniq)
+    end
+  end
+
   def test_short_circuited_break_in_ensure
     assert_in_out_err(["--parser=parse.y"], <<~'RUBY', %w[OK], success: true)
       while false
