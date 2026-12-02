@@ -1235,23 +1235,42 @@ rb_str_new_static(const char *ptr, rb_len_t len)
     return str_new_static(rb_cString, ptr, len, 0);
 }
 
-/* Take an xmalloc'd buffer as the String's body without copying it; the String owns it
- * from here and frees it like any other heap string.  ptr must hold capa bytes plus the
- * terminator for encindex, which is what a Ractor courier's string node carries. */
+/* Take an xmalloc'd buffer as the String's body.  If capa fits in an embedded slot,
+ * copy the bytes into one with the same capacity (MMTk can embed arbitrarily large
+ * strings); otherwise the String takes ownership of the buffer.  ptr must hold capa
+ * bytes plus the terminator for encindex, which is what a Ractor courier's string
+ * node carries. */
 VALUE
 rb_str_new_owned(char *ptr, rb_len_t len, rb_len_t capa, int encindex)
 {
     RUBY_DTRACE_CREATE_HOOK(STRING, len);
-    VALUE str = str_alloc_heap(rb_cString);
-    RSTRING(str)->len = len;
-    RSTRING(str)->as.heap.ptr = ptr;
-    /* Freed by size (STR_HEAP_SIZE = capa + terminator), so capa must describe the
-     * allocation the caller made, not just the bytes in use. */
-    RSTRING(str)->as.heap.aux.capa = capa;
+    rb_encoding *enc = rb_enc_from_index(encindex);
+    int termlen = rb_enc_mbminlen(enc);
+
+    VALUE str;
+    if (STR_EMBEDDABLE_P(capa, termlen)) {
+        RUBY_ASSERT(capa >= len);
+
+        str = str_alloc_embed(rb_cString, capa + termlen);
+        if (len > 0) memcpy(RSTRING_PTR(str), ptr, len);
+        STR_SET_LEN(str, len);
+        TERM_FILL(RSTRING_PTR(str) + len, termlen);
+
+        ruby_xfree(ptr);
+    }
+    else {
+        str = str_alloc_heap(rb_cString);
+        RSTRING(str)->len = len;
+        RSTRING(str)->as.heap.ptr = ptr;
+        /* Freed by size (STR_HEAP_SIZE = capa + terminator), so capa must describe the
+        * allocation the caller made, not just the bytes in use. */
+        RSTRING(str)->as.heap.aux.capa = capa;
+    }
+
     /* capa and the buffer already account for encindex's terminator, so set the
      * encoding raw: rb_enc_associate_index would convert capa from the terminator
      * length of the encoding str was allocated with (binary) and get it wrong. */
-    rb_enc_raw_set(str, rb_enc_from_index(encindex));
+    rb_enc_raw_set(str, enc);
     return str;
 }
 
