@@ -1270,6 +1270,14 @@ class TestISeq < Test::Unit::TestCase
     RUBY
   end
 
+  def test_lambda_parameters_lines_not_before_first_lineno
+    assert_lines_not_before_first_lineno(<<~RUBY, "block in <compiled>" => 1)
+      ->(a = 1,
+         b: 2) {
+      }
+    RUBY
+  end
+
   def assert_lines_not_before_first_lineno(source, expected_first_linenos)
     each_compiler(source) do |iseq|
       first_linenos = {}
