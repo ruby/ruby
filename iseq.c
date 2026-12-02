@@ -864,12 +864,13 @@ iseq_insn_info_bytes(unsigned int size, unsigned int node_ids_size, unsigned int
                                     succ_index_table_bytes(iseq_size));
 }
 
-const struct iseq_insn_info *
-rb_iseq_insn_info_new(unsigned int iseq_size, const struct iseq_insn_info_entry *entries,
-                      const unsigned int *positions, unsigned int size,
-                      const uint8_t *node_ids, unsigned int node_ids_size)
+void
+rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_insn_info_entry *entries,
+                        const unsigned int *positions, unsigned int size,
+                        const uint8_t *node_ids, unsigned int node_ids_size)
 {
     RUBY_ASSERT(node_ids_size > 0);
+    const unsigned int iseq_size = body->iseq_size;
     size_t index_offset = iseq_insn_info_index_offset(size, node_ids_size);
     struct iseq_insn_info *info = ruby_xmalloc(iseq_insn_info_bytes(size, node_ids_size, iseq_size));
     info->size = size;
@@ -884,12 +885,12 @@ rb_iseq_insn_info_new(unsigned int iseq_size, const struct iseq_insn_info_entry 
     for (unsigned int pos = 0; pos < iseq_size; pos++) {
         while (rank < size && positions[rank] <= pos) rank++;
         if ((unsigned int)succ_index_lookup(sd, (int)pos) != rank) {
-            rb_bug("rb_iseq_insn_info_new: succ_index_lookup(%u) != %u", pos, rank);
+            rb_bug("rb_iseq_insn_info_setup: succ_index_lookup(%u) != %u", pos, rank);
         }
     }
 #endif
 
-    return info;
+    body->insns_info = info;
 }
 
 static void

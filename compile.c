@@ -3062,7 +3062,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
         }
     }
 
-    body->insns_info = rb_iseq_insn_info_new(body->iseq_size, insns_info, positions, insns_info_index, node_ids, node_ids_size);
+    rb_iseq_insn_info_setup(body, insns_info, positions, insns_info_index, node_ids, node_ids_size);
     ALLOCV_END(node_ids_buf);
     ALLOCV_END(insns_info_buf);
     ALLOCV_END(positions_buf);
@@ -13450,8 +13450,8 @@ ibf_load_insn_info(const struct ibf_load *load, ibf_offset_t *reading_pos, unsig
     }
 }
 
-static const struct iseq_insn_info *
-ibf_load_insns_info(const struct ibf_load *load, ibf_offset_t body_offset, unsigned int iseq_size,
+static void
+ibf_load_insns_info(const struct ibf_load *load, struct rb_iseq_constant_body *body, ibf_offset_t body_offset,
                     const struct ibf_insn_info_builder *info)
 {
     ibf_offset_t reading_pos = body_offset;
@@ -13461,7 +13461,7 @@ ibf_load_insns_info(const struct ibf_load *load, ibf_offset_t body_offset, unsig
     }
     const uint8_t *node_ids = (const uint8_t *)load->current_buffer->buff + reading_pos;
 
-    return rb_iseq_insn_info_new(iseq_size, info->entries, info->positions, info->size, node_ids, node_ids_size);
+    rb_iseq_insn_info_setup(body, info->entries, info->positions, info->size, node_ids, node_ids_size);
 }
 
 static VALUE *
@@ -13611,7 +13611,7 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
     RUBY_ASSERT(code_index == iseq_size);
     RUBY_ASSERT(reading_pos == bytecode_offset + bytecode_size);
 
-    load_body->insns_info = ibf_load_insns_info(load, insns_info_body_offset, iseq_size, &insns_info);
+    ibf_load_insns_info(load, load_body, insns_info_body_offset, &insns_info);
     ALLOCV_END(entries_buf);
     ALLOCV_END(positions_buf);
 

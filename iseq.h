@@ -333,9 +333,9 @@ struct rb_compile_option_struct {
     int debug_level;
 };
 
-const struct iseq_insn_info *rb_iseq_insn_info_new(unsigned int iseq_size, const struct iseq_insn_info_entry *entries,
-                                                   const unsigned int *positions, unsigned int size,
-                                                   const uint8_t *node_ids, unsigned int node_ids_size);
+void rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_insn_info_entry *entries,
+                             const unsigned int *positions, unsigned int size,
+                             const uint8_t *node_ids, unsigned int node_ids_size);
 struct iseq_insn_info_entry rb_iseq_insn_info_at(const rb_iseq_t *iseq, size_t pos);
 int rb_iseq_previous_lineno(const rb_iseq_t *iseq, size_t pos);
 
