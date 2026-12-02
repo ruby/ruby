@@ -2684,6 +2684,7 @@ class TestArray < Test::Unit::TestCase
     assert_equal(6, a.permutation(2).size)
     assert_equal(6, a.permutation(3).size)
     assert_equal(0, a.permutation(4).size)
+    assert_equal(0, a.permutation(2 ** (RbConfig::SIZEOF['rb_len_t'] * 8 - 1) - 1).size)
     assert_equal(6, a.permutation.size)
     assert_equal(@cls[[]], a.permutation(0).to_a)
     assert_equal(@cls[[1],[2],[3]], a.permutation(1).to_a.sort)
