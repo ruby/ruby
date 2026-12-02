@@ -2233,6 +2233,18 @@ class TestTranscode < Test::Unit::TestCase
     utf8 = "\xF0\x90\x80\x80 \xF0\xA0\x80\x80 \xF1\x90\x80\x80 \xF4\x8F\xBF\xBF"
     cesu = "\xED\xA0\x80\xED\xB0\x80 \xED\xA1\x80\xED\xB0\x80 \xED\xA4\x80\xED\xB0\x80 \xED\xAF\xBF\xED\xBF\xBF"
     check_both_ways(utf8, cesu, 'CESU-8')
+
+    # decorators feed the transcoder a character split across calls
+    assert_equal("a\u00E9".encode("CESU-8").b, "a\u00E9".encode("CESU-8", crlf_newline: true).b)
+    assert_equal("\u3042\u3044".encode("CESU-8").b, "\u3042\u3044".encode("CESU-8", xml: :text).b)
+  end
+
+  def test_nomap_partial_input
+    ec = Encoding::Converter.new("UTF-8", "CESU-8")
+    dst = +""
+    "a\xC3\xA9\xE3\x81\x82".each_char {|c| ec.primitive_convert(c, dst, nil, nil, partial_input: true) }
+    ec.primitive_convert(+"", dst)
+    assert_equal("a\xC3\xA9\xE3\x81\x82", dst.b)
   end
 
   def test_nothing_changed
