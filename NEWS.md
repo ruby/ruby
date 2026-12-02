@@ -247,13 +247,10 @@ Note: We're only listing outstanding class updates.
       double-quoted text.  A line continuation on its own no longer produces
       an argument.
 
-### The following bundled gems are added.
-
-
 We only list stdlib changes that are notable feature changes.
 
 Other changes are listed in the following sections. We also listed release
-history from the previous bundled version that is Ruby 3.4.0 if it has GitHub
+history from the previous bundled version that is Ruby 4.0.0 if it has GitHub
 releases.
 
 ### The following bundled gems are promoted from default gems.
@@ -270,8 +267,6 @@ releases.
 
 They are still available on rubygems.org and can be installed with
 `gem install`.  [[Feature #21835]]
-
-### The following default gem is added.
 
 ### The following default gems are updated.
 
