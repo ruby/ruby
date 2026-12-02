@@ -2286,11 +2286,11 @@ class TestRactor < Test::Unit::TestCase
     assert_ractor(<<~'RUBY', require: "objspace", timeout: 60)
       def utf16_with_spare_capacity
         str = String.new(capacity: 4096, encoding: Encoding::UTF_16LE)
-        str << "\u3042".encode(Encoding::UTF_16LE) * 10
+        str << "\u3042".encode(Encoding::UTF_16LE) * 1000
         str
       end
 
-      # Not embedded and with spare capacity, so the buffer is handed over as it is.
+      # Too long to embed and with spare capacity, so the buffer is handed over as it is.
       r = Ractor.new { Ractor.receive }
       r.send(utf16_with_spare_capacity, move: true)
       moved = r.value
