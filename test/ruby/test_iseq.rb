@@ -1092,6 +1092,30 @@ class TestISeq < Test::Unit::TestCase
     RUBY
   end
 
+  def test_ensure_with_multiline_statement_lines_not_before_first_lineno
+    assert_lines_not_before_first_lineno(<<~RUBY, "ensure in m" => 4)
+      def m
+        work
+      ensure
+        foo do
+          bar
+        end if c
+      end
+    RUBY
+    assert_lines_not_before_first_lineno(<<~RUBY, "ensure in m" => 4)
+      def m
+        work
+      ensure
+        begin
+          foo
+        rescue
+          bar
+        end
+        baz
+      end
+    RUBY
+  end
+
   def assert_lines_not_before_first_lineno(source, expected_first_linenos)
     each_compiler(source) do |iseq|
       first_linenos = {}
