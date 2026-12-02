@@ -7600,14 +7600,12 @@ NOINLINE(static void vm_trace(rb_execution_context_t *ec, rb_control_frame_t *re
 static inline void
 vm_trace_hook(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, const VALUE *pc, size_t pc_len,
               rb_event_flag_t pc_events, rb_event_flag_t target_event,
-              rb_hook_list_t *global_hooks, rb_hook_list_t *local_hooks, VALUE val)
+              rb_hook_list_t *global_hooks, st_data_t local_hooks_key, VALUE val)
 {
     rb_event_flag_t event = pc_events & target_event;
     VALUE self = GET_SELF();
 
     VM_ASSERT(rb_popcount64((uint64_t)event) == 1);
-
-    if (local_hooks) local_hooks->running++; // make sure they don't get deleted while global hooks run
 
     if (event & global_hooks->events) {
         /* point PC to the next instruction, like during execution, for the source line */
@@ -7617,8 +7615,9 @@ vm_trace_hook(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, const VAL
         reg_cfp->pc -= pc_len;
     }
 
-    if (local_hooks) local_hooks->running--;
-    if (local_hooks != NULL) {
+    st_data_t local_hooks_data;
+    if (local_hooks_key && st_lookup(rb_ractor_targeted_hooks(rb_ec_ractor_ptr(ec)), local_hooks_key, &local_hooks_data)) {
+        rb_hook_list_t *local_hooks = (rb_hook_list_t *)local_hooks_data;
         if (event & local_hooks->events) {
             /* point PC to the next instruction, like during execution, for the source line */
             reg_cfp->pc += pc_len;
@@ -7628,14 +7627,9 @@ vm_trace_hook(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, const VAL
     }
 }
 
-/* Re-fetch the iseq-local hook list before each event: a hook fired by an
- * earlier event at this pc can disable the last targeted TracePoint on this
- * iseq, which frees local_hooks. Reload from its stable source (the ractor's
- * targeted-hooks table) so we never dereference a dangling pointer. */
 #define VM_TRACE_HOOK(target_event, val) do { \
     if ((pc_events & (target_event)) & enabled_flags) { \
-        if (local_hooks_cnt > 0) local_hooks = rb_iseq_local_hooks(iseq, r, false); \
-        vm_trace_hook(ec, reg_cfp, pc, pc_len, pc_events, (target_event), global_hooks, local_hooks, (val)); \
+        vm_trace_hook(ec, reg_cfp, pc, pc_len, pc_events, (target_event), global_hooks, iseq_local_hooks_key, (val)); \
     } \
 } while (0)
 
@@ -7662,20 +7656,18 @@ vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp)
         const rb_iseq_t *iseq = CFP_ISEQ(reg_cfp);
         size_t pos = pc - ISEQ_BODY(iseq)->iseq_encoded;
         rb_iseq_events_t pc_events = rb_iseq_events(iseq, pos);
-        unsigned int local_hooks_cnt = iseq->aux.exec.local_hooks_cnt;
-        rb_hook_list_t *local_hooks = NULL;
-        if (RB_UNLIKELY(local_hooks_cnt > 0)) {
+        st_data_t iseq_local_hooks_key = 0;
+        rb_event_flag_t iseq_local_events = 0;
+        if (RB_UNLIKELY(iseq->aux.exec.local_hooks_cnt > 0)) {
             st_data_t val;
-            if (st_lookup(rb_ractor_targeted_hooks(r), (st_data_t)iseq, &val)) {
-                local_hooks = (rb_hook_list_t*)val;
+            iseq_local_hooks_key = (st_data_t)iseq;
+            if (st_lookup(rb_ractor_targeted_hooks(r), iseq_local_hooks_key, &val)) {
+                iseq_local_events = ((rb_hook_list_t *)val)->events;
             }
         }
-        rb_event_flag_t iseq_local_events = local_hooks != NULL ? local_hooks->events : 0;
 
-        rb_hook_list_t *bmethod_local_hooks = NULL;
+        st_data_t bmethod_local_hooks_key = 0;
         rb_event_flag_t bmethod_local_events = 0;
-        unsigned int bmethod_hooks_cnt = 0;
-        rb_method_definition_t *bmethod_def = NULL;
         const bool bmethod_frame = VM_FRAME_BMETHOD_P(reg_cfp);
         enabled_flags |= iseq_local_events;
 
@@ -7684,15 +7676,11 @@ vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp)
         if (bmethod_frame) {
             const rb_callable_method_entry_t *me = rb_vm_frame_method_entry(reg_cfp);
             VM_ASSERT(me->def->type == VM_METHOD_TYPE_BMETHOD);
-            bmethod_def = me->def;
-            bmethod_hooks_cnt = me->def->body.bmethod.local_hooks_cnt;
-            if (RB_UNLIKELY(bmethod_hooks_cnt > 0)) {
+            if (RB_UNLIKELY(me->def->body.bmethod.local_hooks_cnt > 0)) {
                 st_data_t val;
-                if (st_lookup(rb_ractor_targeted_hooks(r), (st_data_t)me->def, &val)) {
-                    bmethod_local_hooks = (rb_hook_list_t*)val;
-                }
-                if (bmethod_local_hooks) {
-                    bmethod_local_events = bmethod_local_hooks->events;
+                bmethod_local_hooks_key = (st_data_t)me->def;
+                if (st_lookup(rb_ractor_targeted_hooks(r), bmethod_local_hooks_key, &val)) {
+                    bmethod_local_events = ((rb_hook_list_t *)val)->events;
                 }
             }
         }
@@ -7736,7 +7724,7 @@ vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp)
             /* check traces */
             if ((pc_events & RUBY_EVENT_B_CALL) && bmethod_frame && (bmethod_events & RUBY_EVENT_CALL)) {
                 /* b_call instruction running as a method. Fire call event. */
-                vm_trace_hook(ec, reg_cfp, pc, pc_len, RUBY_EVENT_CALL, RUBY_EVENT_CALL, global_hooks, bmethod_local_hooks, Qundef);
+                vm_trace_hook(ec, reg_cfp, pc, pc_len, RUBY_EVENT_CALL, RUBY_EVENT_CALL, global_hooks, bmethod_local_hooks_key, Qundef);
             }
             VM_TRACE_HOOK(RUBY_EVENT_CLASS | RUBY_EVENT_CALL | RUBY_EVENT_B_CALL,   Qundef);
             VM_TRACE_HOOK(RUBY_EVENT_RESCUE,                                        rescue_errinfo(ec, reg_cfp));
@@ -7746,10 +7734,7 @@ vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp)
             VM_TRACE_HOOK(RUBY_EVENT_END | RUBY_EVENT_RETURN | RUBY_EVENT_B_RETURN, TOPN(0));
             if ((pc_events & RUBY_EVENT_B_RETURN) && bmethod_frame && (bmethod_events & RUBY_EVENT_RETURN)) {
                 /* b_return instruction running as a method. Fire return event. */
-                /* An earlier event's hook at this pc may have freed bmethod_local_hooks
-                 * (see VM_TRACE_HOOK); reload it from its stable source. */
-                if (bmethod_hooks_cnt > 0) bmethod_local_hooks = rb_method_def_local_hooks(bmethod_def, r, false);
-                vm_trace_hook(ec, reg_cfp, pc, pc_len, RUBY_EVENT_RETURN, RUBY_EVENT_RETURN, global_hooks, bmethod_local_hooks, TOPN(0));
+                vm_trace_hook(ec, reg_cfp, pc, pc_len, RUBY_EVENT_RETURN, RUBY_EVENT_RETURN, global_hooks, bmethod_local_hooks_key, TOPN(0));
             }
         }
     }
