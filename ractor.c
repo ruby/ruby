@@ -2948,22 +2948,20 @@ courier_capture(struct courier_build *b, VALUE obj)
         /* The receiver adopts this buffer as a String body, which is freed by size:
          * capa has to describe the allocation exactly (capa + terminator bytes). */
         const int termlen = rb_enc_mbminlen(rb_enc_from_index(encidx));
+        rb_len_t capa = (rb_len_t)rb_str_capacity(obj);
         char *ptr;
-        rb_len_t capa;
         if (!b->copy && !STR_EMBED_P(obj) && rb_str_reembeddable_p(obj)) {
             /* Owns a private heap buffer: carry the pointer over (zero-copy) and leave
              * the source as a shell that does not free it. */
             ptr = RSTRING(obj)->as.heap.ptr;
-            capa = RSTRING(obj)->as.heap.aux.capa;
         }
         else {
             /* Embedded or a shared root: copy the bytes into a courier-owned buffer.
              * Taking a root's buffer would dangle its copy-on-write children, so leave
              * it (the same reason T_ARRAY excludes ARY_SHARED_ROOT_P below). */
-            ptr = ALLOC_N(char, len + termlen);
+            ptr = ALLOC_N(char, (size_t)capa + termlen);
             if (len) memcpy(ptr, RSTRING_PTR(obj), len);
             memset(ptr + len, 0, termlen);
-            capa = len;
         }
         b->c->nodes[id].kind = COURIER_KIND_STRING;
         b->c->nodes[id].u.str.klass = courier_klass(b, obj);
@@ -3443,7 +3441,7 @@ rb_ractor_courier_materialize(struct rb_ractor_courier *c)
              * bytes were already copied (or taken from the source) when the node was
              * built. */
             shell = rb_str_new_owned(n->u.str.ptr, n->u.str.len, n->u.str.capa, n->u.str.encidx);
-            n->u.str.ptr = NULL;   /* consumed: the new String owns it now */
+            n->u.str.ptr = NULL;   /* consumed by rb_str_new_owned */
             courier_apply_klass(shell, n->u.str.klass);
             break;
           case COURIER_KIND_ARRAY:
