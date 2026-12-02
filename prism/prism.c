@@ -16184,10 +16184,9 @@ parse_conditional(pm_parser_t *parser, pm_context_t context, size_t opening_newl
     pm_node_t *predicate = parse_predicate(parser, PM_BINDING_POWER_COMPOSITION, context, &then_keyword, (uint16_t) (depth + 1));
     pm_statements_node_t *statements = NULL;
 
+    /* Conditional branches inherit the enclosing command-argument state for `do`. */
     if (!match3(parser, PM_TOKEN_KEYWORD_ELSIF, PM_TOKEN_KEYWORD_ELSE, PM_TOKEN_KEYWORD_END)) {
-        pm_accepts_block_stack_push(parser, true);
         statements = parse_statements(parser, context, (uint16_t) (depth + 1));
-        pm_accepts_block_stack_pop(parser);
         accept2(parser, PM_TOKEN_NEWLINE, PM_TOKEN_SEMICOLON);
     }
 
@@ -16220,10 +16219,7 @@ parse_conditional(pm_parser_t *parser, pm_context_t context, size_t opening_newl
             parser_lex(parser);
 
             pm_node_t *predicate = parse_predicate(parser, PM_BINDING_POWER_COMPOSITION, PM_CONTEXT_ELSIF, &then_keyword, (uint16_t) (depth + 1));
-            pm_accepts_block_stack_push(parser, true);
-
             pm_statements_node_t *statements = parse_statements(parser, PM_CONTEXT_ELSIF, (uint16_t) (depth + 1));
-            pm_accepts_block_stack_pop(parser);
             accept2(parser, PM_TOKEN_NEWLINE, PM_TOKEN_SEMICOLON);
 
             pm_node_t *elsif = UP(pm_if_node_create(parser, &elsif_keyword, predicate, NTOK2PTR(then_keyword), statements, NULL, NULL));
@@ -16239,9 +16235,7 @@ parse_conditional(pm_parser_t *parser, pm_context_t context, size_t opening_newl
         parser_lex(parser);
         pm_token_t else_keyword = parser->previous;
 
-        pm_accepts_block_stack_push(parser, true);
         pm_statements_node_t *else_statements = parse_statements(parser, PM_CONTEXT_ELSE, (uint16_t) (depth + 1));
-        pm_accepts_block_stack_pop(parser);
 
         accept2(parser, PM_TOKEN_NEWLINE, PM_TOKEN_SEMICOLON);
         parser_warn_indentation_mismatch(parser, opening_newline_index, &else_keyword, false, false);

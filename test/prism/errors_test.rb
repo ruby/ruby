@@ -261,6 +261,33 @@ module Ruby::Prism
       assert_equal "do end", result.errors.first.location.slice
     end
 
+    def test_command_blocks_in_conditional_branches_inside_command_arguments
+      command = "dispatch build () {} do work end"
+      branches = ["if flag;", "if flag; elsif other;", "if flag; else", "unless flag;", "unless flag; else"]
+      branches.each do |branch|
+        source = "outer case value; in Integer; else #{branch} #{command}; end; end"
+        result = Ruby::Prism.parse(source)
+        assert_predicate result, :success?, source
+
+        assert_nil result.statement.block
+        dispatch = result.statement.breadth_first_search { |node| node.is_a?(CallNode) && node.name == :dispatch }
+        assert_equal "do work end", dispatch.block.slice
+        assert_equal "{}", dispatch.arguments.arguments.first.block.slice
+      end
+
+      refute Ruby::Prism.parse_success?("if flag; #{command}; end")
+    end
+
+    def test_plain_do_blocks_in_a_conditional_command_argument
+      assert Ruby::Prism.parse_success?("outer :first, if flag; work do end; end")
+      assert Ruby::Prism.parse_success?("outer(:first, if flag; items.each do end; end)")
+
+      ["items.each", "run()", "items[0]"].each do |call|
+        source = "outer :first, if flag; #{call} do end; end"
+        refute Ruby::Prism.parse_success?(source), source
+      end
+    end
+
     def test_command_block_in_a_loop_header_inside_command_arguments
       ["while", "until", "for i in"].each do |header|
         source = "outer value = #{header} check def task = inner item {} do work end do loop_body end"
