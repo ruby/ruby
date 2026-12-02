@@ -515,6 +515,11 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 * `Etc.nprocessors` on Windows now counts the logical processors of all
   processor groups.  It used to return at most 64.
 
+* Net::HTTP
+
+    * `require "net/http"` no longer loads resolv.  Code that uses `Resolv`
+      has to `require "resolv"` itself.
+
 * Socket
 
     * `TCPSocket.new` now connects through Happy Eyeballs Version 2 on
