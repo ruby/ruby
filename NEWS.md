@@ -247,6 +247,13 @@ Note: We're only listing outstanding class updates.
       double-quoted text.  A line continuation on its own no longer produces
       an argument.
 
+* Socket
+
+    * On mswin, hostname resolution runs in a dedicated thread as on the
+      pthread platforms.  `Addrinfo.getaddrinfo` now honors `timeout:`, and
+      `Timeout`, `Thread#kill` and `Thread#raise` can stop a thread waiting
+      for it.
+
 We only list stdlib changes that are notable feature changes.
 
 Other changes are listed in the following sections. We also listed release
