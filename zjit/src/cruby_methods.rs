@@ -1133,6 +1133,11 @@ fn inline_struct_initialize(fun: &mut hir::Function, block: hir::BlockId, recv: 
     // (1) the receiver class is a known class
     let class = fun.type_of(recv).exact_ruby_class()?;
 
+    // The exact class is the singleton class when the receiver has one. rb_struct_initialize_m
+    // looks up keyword_init and the members through rb_obj_class(self), so ask the struct helpers
+    // about that class too rather than rely on them resolving a singleton class for us.
+    let class = unsafe { rb_class_real(class) };
+
     // (2) with a known number of members
     let num_members = unsafe { rb_zjit_struct_num_members(class) };
     debug_assert!(num_members >= 0, "rb_zjit_struct_num_members returned a negative value");
