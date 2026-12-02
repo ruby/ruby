@@ -12874,7 +12874,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 17
+#define IBF_DEVEL_VERSION 18
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -13315,16 +13315,23 @@ ibf_load_builtin(const struct ibf_load *load, ibf_offset_t *offset)
 }
 
 static int
-ibf_dump_insn_info(struct ibf_dump *dump, const rb_iseq_t *iseq, unsigned int pos, int prev_line)
+ibf_dump_insn_header(struct ibf_dump *dump, const rb_iseq_t *iseq, unsigned int pos, VALUE insn, int prev_line)
 {
     struct iseq_insn_info_entry info = rb_iseq_insn_info_at(iseq, pos);
+    bool changed = info.events || info.line_no != prev_line;
 
-    if (info.line_no == prev_line) {
-        ibf_dump_write_small_value(dump, info.events << 1);
-    }
-    else {
-        ibf_dump_write_small_value(dump, (info.events << 1) | 1);
-        ibf_dump_write_small_int32(dump, info.line_no - prev_line);
+    // Most instructions have no events and stay on the same line, so we use
+    // the opcode LSB to saves writing isns_info for most ops.
+    ibf_dump_write_small_value(dump, (insn << 1) | changed);
+
+    if (changed) {
+        if (info.line_no == prev_line) {
+            ibf_dump_write_small_value(dump, info.events << 1);
+        }
+        else {
+            ibf_dump_write_small_value(dump, (info.events << 1) | 1);
+            ibf_dump_write_small_int32(dump, info.line_no - prev_line);
+        }
     }
     return info.line_no;
 }
@@ -13341,15 +13348,13 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
     ibf_offset_t offset = ibf_dump_pos(dump);
 
     for (code_index=0; code_index<iseq_size;) {
-        prev_line = ibf_dump_insn_info(dump, iseq, code_index, prev_line);
-
-        const VALUE insn = orig_code[code_index++];
+        const VALUE insn = orig_code[code_index];
         const char *types = insn_op_types(insn);
         int op_index;
 
-        /* opcode */
         if (insn >= 0x100) { rb_raise(rb_eRuntimeError, "invalid instruction"); }
-        ibf_dump_write_small_value(dump, insn);
+        prev_line = ibf_dump_insn_header(dump, iseq, code_index, insn, prev_line);
+        code_index++;
 
         /* operands */
         for (op_index=0; types[op_index]; op_index++, code_index++) {
@@ -13430,15 +13435,22 @@ struct ibf_insn_info_builder {
     int line;
 };
 
-static void
-ibf_load_insn_info(const struct ibf_load *load, ibf_offset_t *reading_pos, unsigned int pos,
-                   struct ibf_insn_info_builder *info)
+static VALUE
+ibf_load_insn_header(const struct ibf_load *load, ibf_offset_t *reading_pos, unsigned int pos,
+                     struct ibf_insn_info_builder *info)
 {
-    VALUE header = ibf_load_small_value(load, reading_pos);
-    bool line_changed = header & 1;
-    rb_iseq_events_t events = (rb_iseq_events_t)(header >> 1);
-    if (line_changed) {
-        info->line += ibf_load_small_int32(load, reading_pos);
+    rb_iseq_events_t events = 0;
+    VALUE opcode = ibf_load_small_value(load, reading_pos);
+    bool has_events = opcode & 1;
+    opcode >>= 1;
+
+    if (has_events) {
+        VALUE header = ibf_load_small_value(load, reading_pos);
+        bool has_line = header & 1;
+        events = (rb_iseq_events_t)(header >> 1);
+        if (has_line) {
+            info->line += ibf_load_small_int32(load, reading_pos);
+        }
     }
 
     const struct iseq_insn_info_entry *last = info->size ? &info->entries[info->size - 1] : NULL;
@@ -13448,6 +13460,7 @@ ibf_load_insn_info(const struct ibf_load *load, ibf_offset_t *reading_pos, unsig
         info->positions[info->size] = pos;
         info->size++;
     }
+    return opcode;
 }
 
 static void
@@ -13498,10 +13511,7 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
     };
 
     for (code_index=0; code_index<iseq_size;) {
-        ibf_load_insn_info(load, &reading_pos, code_index, &insns_info);
-
-        /* opcode */
-        const VALUE insn = code[code_index] = ibf_load_small_value(load, &reading_pos);
+        const VALUE insn = code[code_index] = ibf_load_insn_header(load, &reading_pos, code_index, &insns_info);
         const char *types = insn_op_types(insn);
         int op_index;
 
