@@ -584,8 +584,12 @@ rb_math_log(int argc, const VALUE *argv)
         else if (b == 0.0) {
             return DBL2NUM(-0.0);
         }
-        d = log_intermediate(d) / log_intermediate(b);
-        d += (numbits - numbits_2) / log2(b);
+        if (numbits || numbits_2) {
+            d = (log2(d) + numbits) / (log2(b) + numbits_2);
+        }
+        else {
+            d = log_intermediate(d) / log_intermediate(b);
+        }
     }
     else {
         /* check for pole error */
