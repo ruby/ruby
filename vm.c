@@ -351,23 +351,10 @@ vm_cref_new0(VALUE klass, rb_method_visibility_t visi, int module_func, rb_cref_
 
     VM_ASSERT(singleton || klass);
 
-    bool cref_shareable = true;
-    if (singleton && klass && !SPECIAL_CONST_P(klass) && !RB_OBJ_SHAREABLE_P(klass)) {
-        cref_shareable = false;
-    }
-    else if (prev_cref != NULL && prev_cref != (void *)1 &&
-             !RB_OBJ_SHAREABLE_P((VALUE)prev_cref)) {
-        cref_shareable = false;
-    }
+    /* A cref is born unshareable: most never leave this Ractor.  The ones that do are
+     * promoted by rb_vm_cref_make_shareable() where they're published. */
+    rb_cref_t *cref = IMEMO_NEW(rb_cref_t, imemo_cref, refinements);
 
-    rb_cref_t *cref = cref_shareable
-        ? SHAREABLE_IMEMO_NEW(rb_cref_t, imemo_cref, refinements)
-        : IMEMO_NEW(rb_cref_t, imemo_cref, refinements);
-
-    /* A shareable cref's possibly-unshareable children (a singleton cref's self, `using`'s
-     * refinements hash) go through the write barrier to record a shref; a plain store
-     * would let the owner's local GC collect the child under the pinned cref.  A cref is
-     * born shareable only if next is shareable, so next is a plain store. */
     if (!SPECIAL_CONST_P(refinements)) RB_OBJ_WRITTEN(cref, Qundef, refinements);
     if (klass) {
         RB_OBJ_WRITE(cref, &cref->klass_or_self, klass);
