@@ -138,6 +138,16 @@ module Random::Formatter
       end
     end
 
+    def test_alphanumeric_chars_single
+      10.times do |n|
+        assert_equal("a" * n, @it.alphanumeric(n, chars: ["a"]))
+      end
+    end
+
+    def test_alphanumeric_chars_empty
+      assert_raise(ArgumentError) {@it.alphanumeric(3, chars: [])}
+    end
+
     def assert_in_range(range, result, mesg = nil)
       assert(range.cover?(result), build_message(mesg, "Expected #{result} to be in #{range}"))
     end
