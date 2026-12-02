@@ -4283,32 +4283,35 @@ impl Assembler {
     }
 
     /// This is used for trampolines that don't allow scratch registers.
-    /// Linearizes all blocks into a single giant block.
-    pub fn resolve_parallel_mov_pass(self) -> Assembler {
-        let mut asm_local = Assembler::new_with_asm_without_blocks(&self);
+    /// Works on each block in place. The caller is responsible for calling
+    /// [`Self::linearize`] afterwards.
+    pub fn resolve_parallel_mov_pass(&mut self) {
+        for block in self.basic_blocks.iter_mut() {
+            // Rebuild the block without redundant moves
+            let insns = take(&mut block.insns);
+            block.insn_ids.clear();
 
-        // Create one giant block to linearize everything into
-        asm_local.new_block_without_id("linearized");
-
-        // Get linearized instructions with branch parameters expanded into ParallelMov
-        let linearized_insns = self.linearize_instructions();
-
-        // TODO: Aaron, this could be better. We don't need to do this, FIXME
-        // Process each linearized instruction
-        for insn in linearized_insns {
-            match insn {
-                Insn::Mov { dest, src } => {
-                    if src != dest {
-                        asm_local.push_insn(insn);
-                    }
-                },
-                _ => {
-                    asm_local.push_insn(insn);
+            for insn in insns {
+                match insn {
+                    Insn::Mov { dest, src } if src == dest => {}
+                    _ => block.push_insn(insn),
                 }
             }
         }
+    }
 
-        asm_local
+    /// Linearize all blocks into a single giant block
+    pub fn linearize(self) -> Assembler {
+        let mut asm = Assembler::new_with_asm_without_blocks(&self);
+
+        // Create one giant block to linearize everything into
+        asm.new_block_without_id("linearized");
+
+        for insn in self.linearize_instructions() {
+            asm.push_insn(insn);
+        }
+
+        asm
     }
 }
 
