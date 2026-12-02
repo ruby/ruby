@@ -207,15 +207,16 @@ def resolve_repo(name)
   when "test-unit"
     { repo: name, org: "test-unit" }
   when "RubyGems"
-    { repo: "rubygems", org: "rubygems" }
+    { repo: "rubygems", org: "ruby" }
   when "bundler"
-    { repo: "rubygems", org: "rubygems", tag_prefix: "bundler-" }
+    # Bundler is released under the RubyGems tags since 4.0.18.
+    { repo: "rubygems", org: "ruby", tag_prefix: "bundler-", shared_tags: true }
   else
     { repo: name, org: "ruby" }
   end
 end
 
-def fetch_release_range(name, from_version, to_version, org, repo, tag_prefix: "")
+def fetch_release_range(name, from_version, to_version, org, repo, tag_prefix: "", shared_tags: false)
   releases = []
   begin
     Octokit.releases("#{org}/#{repo}").each do |release|
@@ -228,11 +229,14 @@ def fetch_release_range(name, from_version, to_version, org, repo, tag_prefix: "
 
   # Keep only this gem's version-like tags and sort ascending by semantic version
   prefix = Regexp.escape(tag_prefix)
-  releases = releases.select { |t| t =~ /\A#{prefix}v?\d/ }
-  releases = releases.sort_by { |t| Gem::Version.new(t.sub(/\A#{prefix}/, "").sub(/^v/, "").tr("_", ".")) }
+  pattern = shared_tags ? /\A(?:#{prefix})?v?\d/ : /\A#{prefix}v?\d/
+  version_of = ->(t) { Gem::Version.new(t.sub(/\A#{prefix}/, "").sub(/^v/, "").tr("_", ".")) }
+  releases = releases.select { |t| t =~ pattern }
+  # Prefer the prefixed tag where both exist for the same version
+  releases = releases.sort_by { |t| [version_of[t], t.start_with?(tag_prefix) ? 0 : 1] }.uniq(&version_of)
 
-  start_index = releases.index("#{tag_prefix}v#{from_version}") || releases.index("#{tag_prefix}#{from_version}")
-  end_index = releases.index("#{tag_prefix}v#{to_version}") || releases.index("#{tag_prefix}#{to_version}")
+  start_index = releases.index { |t| version_of[t] == Gem::Version.new(from_version) }
+  end_index = releases.index { |t| version_of[t] == Gem::Version.new(to_version) }
 
   # If the "to" version is unreleased (e.g. 4.1.0.dev), include every released
   # tag after the baseline up to the latest one available.
@@ -258,7 +262,8 @@ def collect_gem_updates(versions_from, versions_to)
     repo = info[:repo]
     tag_prefix = info[:tag_prefix] || ""
 
-    release_range = fetch_release_range(name, versions_from[name], version, org, repo, tag_prefix: tag_prefix)
+    release_range = fetch_release_range(name, versions_from[name], version, org, repo,
+                                        tag_prefix: tag_prefix, shared_tags: info[:shared_tags])
     next unless release_range
 
     footnote_links = release_range.map do |rel|
