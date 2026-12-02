@@ -1404,7 +1404,7 @@ bind_location(VALUE bindval)
     const rb_binding_t *bind;
     GetBindingPtr(bindval, bind);
     loc[0] = pathobj_path(bind->pathobj);
-    loc[1] = INT2FIX(bind->first_lineno);
+    loc[1] = INT2NUM(bind->first_lineno);
 
     return rb_ary_new4(2, loc);
 }

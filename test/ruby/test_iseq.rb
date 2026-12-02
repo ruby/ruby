@@ -56,6 +56,57 @@ class TestISeq < Test::Unit::TestCase
     EOS
   end
 
+  def large_lineno_iseq(first_lineno)
+    ISeq.compile(<<~RUBY, "lines.rb", "lines.rb", first_lineno)
+      o = Object.new
+      def o.m(x)
+        x.foo
+      end
+      [1].each { |y|
+        o.m(y)
+      }
+    RUBY
+  end
+
+  def large_lineno_backtrace(first_lineno)
+    large_lineno_iseq(first_lineno).eval
+    nil
+  rescue NoMethodError => e
+    e.backtrace_locations.first(3).map(&:lineno)
+  end
+
+  def large_lineno_events(first_lineno)
+    iseq = large_lineno_iseq(first_lineno)
+    lines = []
+    TracePoint.new(:line) { |tp| lines << tp.lineno if tp.path == "lines.rb" }.enable do
+      iseq.eval rescue nil
+    end
+    lines
+  end
+
+  def large_lineno_round_trip(first_lineno)
+    iseq = large_lineno_iseq(first_lineno)
+    [iseq.to_a, ISeq.load_from_binary(iseq.to_binary).to_a]
+  end
+
+  def test_large_line_numbers
+    # [Misc #20488]
+    max = 2**31 - 10
+    min = -(2**31) + 10
+
+    assert_equal [3, 6, 5], large_lineno_backtrace(1)
+    assert_equal [max + 2, max + 5, max + 4], large_lineno_backtrace(max)
+    assert_equal [min + 2, min + 5, min + 4], large_lineno_backtrace(min)
+
+    assert_equal [1, 2, 5, 6, 3], large_lineno_events(1)
+    assert_equal [max, max + 1, max + 4, max + 5, max + 2], large_lineno_events(max)
+    assert_equal [min, min + 1, min + 4, min + 5, min + 2], large_lineno_events(min)
+
+    assert_equal(*large_lineno_round_trip(1))
+    assert_equal(*large_lineno_round_trip(max))
+    assert_equal(*large_lineno_round_trip(min))
+  end
+
   def test_unsupported_type
     ary = compile("p").to_a
     ary[9] = :foobar

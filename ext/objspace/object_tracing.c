@@ -482,7 +482,7 @@ allocation_sourceline(VALUE self, VALUE obj)
     struct allocation_info *info = lookup_allocation_info(obj);
 
     if (info) {
-        return INT2FIX(info->line);
+        return LONG2NUM(info->line);
     }
     else {
         return Qnil;

@@ -193,7 +193,7 @@ location_lineno(rb_backtrace_location_t *loc)
 static VALUE
 location_lineno_m(VALUE self)
 {
-    return INT2FIX(location_lineno(location_ptr(self)));
+    return INT2NUM(location_lineno(location_ptr(self)));
 }
 
 VALUE rb_mod_name0(VALUE klass, bool *permanent);

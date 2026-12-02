@@ -646,9 +646,9 @@ setup_branch(const rb_code_location_t *loc, const char *type, VALUE structure, V
 
     rb_hash_aset(structure, key, branch);
     rb_ary_push(branch, ID2SYM(rb_intern(type)));
-    rb_ary_push(branch, INT2FIX(first_lineno));
+    rb_ary_push(branch, INT2NUM(first_lineno));
     rb_ary_push(branch, INT2FIX(first_column));
-    rb_ary_push(branch, INT2FIX(last_lineno));
+    rb_ary_push(branch, INT2NUM(last_lineno));
     rb_ary_push(branch, INT2FIX(last_column));
     return branch;
 }
@@ -674,7 +674,7 @@ decl_branch_base(rb_iseq_t *iseq, int node_id, const rb_code_location_t *loc, co
         ULONG2NUM((unsigned long)(source_hash >> 32)),
         ULONG2NUM((unsigned long)(source_hash & 0xffffffff)),
         INT2FIX(node_id),
-        INT2FIX(loc->beg_pos.lineno));
+        INT2NUM(loc->beg_pos.lineno));
     rb_ary_freeze(key);
 
     VALUE structure = RARRAY_AREF(ISEQ_BRANCH_COVERAGE(iseq), 0);
@@ -12401,7 +12401,7 @@ iseq_build_from_ary_body(rb_iseq_t *iseq, LINK_ANCHOR *const anchor,
                 ADD_LABEL(anchor, label);
             }
         }
-        else if (FIXNUM_P(obj)) {
+        else if (RB_INTEGER_TYPE_P(obj)) {
             line_no = NUM2INT(obj);
         }
         else if (RB_TYPE_P(obj, T_ARRAY)) {
