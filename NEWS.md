@@ -490,6 +490,9 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   in the Gemfile.  Use `Ruby::Prism` for the parser of the running
   interpreter.  [[Bug #22379]]
 
+* tsort and win32-registry are now bundled gems.  Under Bundler, add them to
+  the Gemfile to `require` them.  [[Feature #21442]] [[Bug #21855]]
+
 * `Etc.getlogin` on Windows now returns the login name determined when the
   process starts, from the `USER` or `USERNAME` environment variable or
   `GetUserName()`.  It used to follow later changes to `ENV['USER']`.
@@ -765,6 +768,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 
 [Bug #18661]: https://bugs.ruby-lang.org/issues/18661
 [Bug #18947]: https://bugs.ruby-lang.org/issues/18947
+[Bug #21855]: https://bugs.ruby-lang.org/issues/21855
 [Bug #22273]: https://bugs.ruby-lang.org/issues/22273
 [Bug #22276]: https://bugs.ruby-lang.org/issues/22276
 [Bug #22379]: https://bugs.ruby-lang.org/issues/22379
@@ -777,6 +781,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #20163]: https://bugs.ruby-lang.org/issues/20163
 [Feature #21277]: https://bugs.ruby-lang.org/issues/21277
 [Feature #21390]: https://bugs.ruby-lang.org/issues/21390
+[Feature #21442]: https://bugs.ruby-lang.org/issues/21442
 [Feature #21768]: https://bugs.ruby-lang.org/issues/21768
 [Feature #21781]: https://bugs.ruby-lang.org/issues/21781
 [Feature #21785]: https://bugs.ruby-lang.org/issues/21785
