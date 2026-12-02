@@ -880,8 +880,9 @@ typedef struct rb_global_objspace {
         struct arena_descriptor *arena_current; /* arena that arena_cursor carves from */
         int arena_count;                        /* current mapped arenas (for GC.stat total_pages) */
         int advised_count;                      /* page bodies with MADV_* applied (for GC.stat discarded pages) */
+        int free_count;                         /* sum of popcount(free_mask) over all arenas. Doesn't count uncarved pages */
         size_t arenas_unmapped;                 /* cumulative arenas munmapped (for GC.stat) */
-        bool reclaim_pending;                   /* a body was released since the last page_pool_reclaim */
+        bool reclaim_pending;                   /* a page was released since the last page_pool_reclaim */
     } page_pool;
 
     /* Pages held by zombie objspaces (sum of their zombie_pages), and what was left of
@@ -1005,6 +1006,7 @@ global_objspace_init(void)
         g->page_pool.arena_current = NULL;
         g->page_pool.arena_count = 0;
         g->page_pool.advised_count = 0;
+        g->page_pool.free_count = 0;
         g->tdata_deferred_free_pjob = POSTPONED_JOB_HANDLE_INVALID;
         g->tdata_unsafe_free_published = NULL;
         g->tdata_unsafe_free_cache = NULL;
@@ -2663,6 +2665,21 @@ gc_aligned_malloc(size_t alignment, size_t size)
 
 #define PAGE_POOL_ALL_BODIES ((uint32_t)((UINT64_C(1) << PAGE_POOL_ARENA_BODIES) - 1))
 
+#define PAGE_POOL_DECR_FREE_COUNT(n) do { \
+    GC_ASSERT(global_objspace->page_pool.free_count - (n) >= 0); \
+    global_objspace->page_pool.free_count -= (n); \
+} while (0)
+
+#define PAGE_POOL_DECR_ADVISED_COUNT(n) do { \
+    GC_ASSERT(global_objspace->page_pool.advised_count - (n) >= 0); \
+    global_objspace->page_pool.advised_count -= (n); \
+} while (0)
+
+#define PAGE_POOL_DECR_ARENA_COUNT() do { \
+    GC_ASSERT(global_objspace->page_pool.arena_count - 1 >= 0); \
+    global_objspace->page_pool.arena_count--; \
+} while (0)
+
 struct arena_descriptor {
     struct arena_descriptor *next;
     char *start;                  /* usable area, HEAP_PAGE_ALIGN aligned */
@@ -2807,10 +2824,11 @@ page_pool_acquire(struct arena_descriptor **arena_out, bool *zeroed_out)
             *zeroed_out = (a->zeroed_mask & bit) != 0;
             a->free_mask &= ~bit;
             a->zeroed_mask &= ~bit;
+            PAGE_POOL_DECR_FREE_COUNT(1);
             need_reuse = (a->advised_mask & bit) != 0;
             if (need_reuse) {
                 a->advised_mask &= ~bit;
-                g->page_pool.advised_count--;
+                PAGE_POOL_DECR_ADVISED_COUNT(1);
             }
             break;
         }
@@ -2855,6 +2873,7 @@ page_pool_release_locked(struct heap_page_body *body, struct arena_descriptor *a
 
     arena->free_mask |= bit;
     arena->zeroed_mask &= ~bit;
+    global_objspace->page_pool.free_count++;
     global_objspace->page_pool.reclaim_pending = true;
     asan_poison_memory_region(body, HEAP_PAGE_SIZE);
 }
@@ -2897,16 +2916,20 @@ page_pool_reclaim(rb_global_objspace_t *g)
     }
     g->page_pool.reclaim_pending = false;
 
-    /* Step A — munmap fully-free arenas (with retention buffer).  This runs first so
+    /* Step A — munmap fully-free arenas (with retention buffer). This runs first so
      * Step B never advises bodies that are about to be unmapped anyway.
      *
-     * total_free = sum(popcount(free_mask)). An arena is eligible when all 32 of its
-     * bodies are free. Keep one extra empty arena when the rest of the free pool is
-     * < half an arena, to avoid thrash. */
-    int total_free = 0;
-    for (struct arena_descriptor *a = g->page_pool.arenas; a; a = a->next) {
-        total_free += (int)rb_popcount32(a->free_mask);
+     * An arena is eligible when all 32 of its bodies are free. Keep one extra empty
+     * arena when the rest of the free pool is < half an arena, to avoid thrash. */
+#if RGENGC_CHECK_MODE
+    {
+        int sum = 0;
+        for (struct arena_descriptor *a = g->page_pool.arenas; a; a = a->next) {
+            sum += (int)rb_popcount32(a->free_mask);
+        }
+        GC_ASSERT(sum == g->page_pool.free_count);
     }
+#endif
 
     bool retained_one = false;
     struct arena_descriptor **pp = &g->page_pool.arenas;
@@ -2918,7 +2941,7 @@ page_pool_reclaim(rb_global_objspace_t *g)
             continue;
         }
 
-        int free_elsewhere = total_free - PAGE_POOL_ARENA_BODIES;
+        int free_elsewhere = g->page_pool.free_count - PAGE_POOL_ARENA_BODIES;
         if (free_elsewhere < PAGE_POOL_ARENA_KEEP_HALF && !retained_one) {
             retained_one = true;
             pp = &a->next;
@@ -2929,10 +2952,9 @@ page_pool_reclaim(rb_global_objspace_t *g)
         if (munmap(a->start, a->size)) {
             rb_bug("page_pool_reclaim: munmap failed");
         }
-        total_free -= PAGE_POOL_ARENA_BODIES;
-        g->page_pool.advised_count -= (int)rb_popcount32(a->advised_mask);
-        GC_ASSERT(g->page_pool.advised_count >= 0);
-        g->page_pool.arena_count--;
+        PAGE_POOL_DECR_FREE_COUNT(PAGE_POOL_ARENA_BODIES);
+        PAGE_POOL_DECR_ADVISED_COUNT((int)rb_popcount32(a->advised_mask));
+        PAGE_POOL_DECR_ARENA_COUNT();
         g->page_pool.arenas_unmapped++;
         if (a == g->page_pool.arena_current) {
             // During next acquire, any remaining arenas that have free bodies are used. This is guaranteed
