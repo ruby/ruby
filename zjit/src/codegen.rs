@@ -734,7 +734,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::InvokeSuperForward { cd, blockiseq, state, reason, .. } => gen_invokesuperforward(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
         &Insn::InvokeBlock { cd, state, reason, .. } => gen_invokeblock(jit, asm, function, cd, &function.frame_state(state), reason),
         Insn::InvokeBlockIfunc { cd, block_handler, args, state, .. } => gen_invokeblock_ifunc(jit, asm, function, *cd, opnd!(block_handler), opnds!(args), &function.frame_state(*state)),
-        Insn::InvokeProc { recv, args, state, kw_splat } => gen_invokeproc(jit, asm, function, opnd!(recv), opnds!(args), *kw_splat, &function.frame_state(*state)),
+        Insn::InvokeProc { recv, args, state } => gen_invokeproc(jit, asm, function, opnd!(recv), opnds!(args), &function.frame_state(*state)),
         Insn::InvokeBuiltin { bf, leaf, args, state, .. } => gen_invokebuiltin(jit, asm, function, &function.frame_state(*state), unsafe { &**bf }, *leaf, opnds!(args)),
         Insn::InvokeBlockIseqDirect { iseq, captured, args, state } => gen_invoke_block_iseq_direct(cb, jit, asm, function, *iseq, opnd!(captured), opnds!(args), &function.frame_state(*state)),
         &Insn::EntryPoint { jit_entry_idx } => no_output!(gen_entry_point(jit, asm, jit_entry_idx)),
@@ -2103,7 +2103,6 @@ fn gen_invokeproc(
     function: &Function,
     recv: Opnd,
     args: Vec<Opnd>,
-    kw_splat: bool,
     state: &FrameState,
 ) -> lir::Opnd {
     gen_prepare_fallback_call(jit, asm, function, state);
@@ -2111,7 +2110,6 @@ fn gen_invokeproc(
     asm_comment!(asm, "call invokeproc");
 
     let argv_ptr = gen_push_opnds(jit, asm, &args);
-    let kw_splat_opnd = Opnd::Imm(i64::from(kw_splat));
     asm_ccall!(
         asm,
         rb_optimized_call,
@@ -2119,7 +2117,7 @@ fn gen_invokeproc(
         EC,
         args.len().into(),
         argv_ptr,
-        kw_splat_opnd,
+        Opnd::Imm(0), // kw_splat
         VM_BLOCK_HANDLER_NONE.into()
     )
 }
