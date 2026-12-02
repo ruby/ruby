@@ -1085,6 +1085,27 @@ class TestISeq < Test::Unit::TestCase
     end
   end
 
+  def test_rescue_modifier_lines_not_before_first_lineno
+    assert_lines_not_before_first_lineno(<<~RUBY, "rescue in <compiled>" => 1)
+      x = foo.
+        bar rescue nil
+    RUBY
+  end
+
+  def assert_lines_not_before_first_lineno(source, expected_first_linenos)
+    each_compiler(source) do |iseq|
+      first_linenos = {}
+      iseqs = [iseq]
+      iseqs.each do |i|
+        first_linenos[i.label] = i.first_lineno
+        lines = i.to_a[13].grep(Integer)
+        assert_operator(lines.min, :>=, i.first_lineno, i.label) unless lines.empty?
+        i.each_child { |child| iseqs << child }
+      end
+      assert_equal(expected_first_linenos, first_linenos.slice(*expected_first_linenos.keys))
+    end
+  end
+
   def test_short_circuited_break_in_ensure
     assert_in_out_err(["--parser=parse.y"], <<~'RUBY', %w[OK], success: true)
       while false
