@@ -1292,6 +1292,32 @@ class TestISeq < Test::Unit::TestCase
     end
   end
 
+  def test_prism_inputs_across_compile_warnings
+    assert_separately(["--parser=prism"], <<~'RUBY')
+      original = "{a: 0, a: 1, a: 'ok'}"
+      expected_hash = EnvUtil.suppress_warning { RubyVM::InstructionSequence.compile(original).source_hash }
+      source = original.dup
+      file = +"test.rb"
+      warnings = []
+      Warning.define_singleton_method(:warn) do |message, **|
+        warnings << message.split(':').first
+        source.setbyte(original.index('ok'), 'x'.ord)
+        file.setbyte(0, 'x'.ord)
+      end
+
+      iseq = RubyVM::InstructionSequence.compile(source, file)
+      assert_equal({a: "ok"}, iseq.eval)
+      assert_equal expected_hash, iseq.source_hash
+      assert_equal %w[test.rb test.rb], warnings
+
+      source = original + " " * 4096
+      file = +"eval.rb"
+      warnings.clear
+      assert_equal({a: "ok"}, eval(source, nil, file))
+      assert_equal %w[eval.rb eval.rb], warnings
+    RUBY
+  end
+
   def block_using_method
     yield
   end

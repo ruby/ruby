@@ -1,5 +1,6 @@
 #include "prism.h"
 #include "prism_compile.h"
+#include "internal/string.h"
 #include "ruby/version.h"
 
 #include <fcntl.h>
@@ -10769,6 +10770,8 @@ pm_parse_result_free(pm_parse_result_t *result)
     pm_arena_free(result->arena);
     if (result->source) pm_source_free(result->source);
     pm_options_free(result->options);
+    if (result->frozen_filepath) rb_str_tmp_frozen_release(result->filepath, result->frozen_filepath);
+    if (result->frozen_source) rb_str_tmp_frozen_release(result->source_string, result->frozen_source);
 }
 
 /**
@@ -11109,6 +11112,15 @@ pm_options_stack_budget_init(pm_options_t *options)
     pm_options_stack_budget_set(options, rb_ec_stack_remaining(GET_EC()));
 }
 
+static void
+pm_filepath_set(pm_parse_result_t *result, VALUE filepath)
+{
+    result->node.filepath_encoding = rb_enc_get(filepath);
+    result->filepath = filepath;
+    result->frozen_filepath = rb_str_tmp_frozen_acquire(filepath);
+    pm_options_filepath_set(result->options, RSTRING_PTR(result->frozen_filepath), RSTRING_LEN(result->frozen_filepath));
+}
+
 /**
  * Parse the given filepath and store the resulting scope node in the given
  * parse result struct. It returns a Ruby error if the file cannot be read or
@@ -11118,9 +11130,7 @@ pm_options_stack_budget_init(pm_options_t *options)
 VALUE
 pm_parse_file(pm_parse_result_t *result, VALUE filepath, VALUE *script_lines)
 {
-    result->node.filepath_encoding = rb_enc_get(filepath);
-    pm_options_filepath_set(result->options, RSTRING_PTR(filepath), RSTRING_LEN(filepath));
-    RB_GC_GUARD(filepath);
+    pm_filepath_set(result, filepath);
 
     pm_options_version_for_current_ruby_set(result->options);
     pm_options_stack_budget_init(result->options);
@@ -11176,12 +11186,13 @@ pm_parse_string(pm_parse_result_t *result, VALUE source, VALUE filepath, VALUE *
     }
 
     pm_options_frozen_string_literal_init(result->options);
-    result->source = pm_source_constant_new((const uint8_t *) RSTRING_PTR(source), (size_t) RSTRING_LEN(source));
+    result->source_string = source;
+    result->frozen_source = rb_str_tmp_frozen_acquire(source);
+    result->source = pm_source_constant_new((const uint8_t *) RSTRING_PTR(result->frozen_source), (size_t) RSTRING_LEN(result->frozen_source));
     const char *encoding_name = rb_enc_name(encoding);
     pm_options_encoding_set(result->options, encoding_name, strlen(encoding_name));
 
-    result->node.filepath_encoding = rb_enc_get(filepath);
-    pm_options_filepath_set(result->options, RSTRING_PTR(filepath), RSTRING_LEN(filepath));
+    pm_filepath_set(result, filepath);
 
     pm_options_version_for_current_ruby_set(result->options);
     pm_options_stack_budget_init(result->options);
@@ -11189,11 +11200,7 @@ pm_parse_string(pm_parse_result_t *result, VALUE source, VALUE filepath, VALUE *
     result->parser = pm_parser_new(result->arena, pm_source_source(result->source), pm_source_length(result->source), result->options);
     pm_node_t *node = pm_parse(result->parser);
 
-    VALUE error = pm_parse_process(result, node, script_lines);
-
-    RB_GC_GUARD(source);
-    RB_GC_GUARD(filepath);
-    return error;
+    return pm_parse_process(result, node, script_lines);
 }
 
 typedef struct {
