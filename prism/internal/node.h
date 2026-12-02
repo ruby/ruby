@@ -47,6 +47,8 @@ pm_statements_node_single_expression(const pm_statements_node_t *node) {
     return pm_statements_node_single_expression_p(node) ? node->body.nodes[0] : NULL;
 }
 
+pm_node_t *pm_statements_node_single_expression_unwrap(const pm_statements_node_t *statements);
+
 /* A string literal uses the source encoding unless an escape forced one. */
 static PRISM_INLINE const pm_encoding_t *
 pm_string_node_encoding(const pm_string_node_t *node, const pm_encoding_t *source_encoding) {

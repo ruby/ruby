@@ -2872,6 +2872,13 @@ pm_regexp_preprocess_escaped_byte(pm_regexp_preprocessor_t *preprocessor, const 
 static bool
 pm_regexp_preprocess_escaped_char(pm_regexp_preprocessor_t *preprocessor, const uint8_t **parent_cursor) {
     const pm_encoding_t *encoding = preprocessor->encoding;
+
+    /* In US-ASCII the engine reads each byte escape as written, including
+     * escapes above 0x7F. Only the escape syntax is checked here. */
+    if (encoding == PM_ENCODING_US_ASCII_ENTRY) {
+        return pm_regexp_preprocess_escaped_byte(preprocessor, parent_cursor) >= 0;
+    }
+
     const uint8_t *start = *parent_cursor;
     uint8_t bytes[8];
     size_t length = 0;
@@ -3412,7 +3419,16 @@ pm_regexp_validate(const pm_regexp_t *regexp, const pm_regexp_offsets_t *offsets
 
     const pm_encoding_t *option_encoding;
     char letter = pm_regexp_encoding_option(flags, &option_encoding);
-    const pm_encoding_t *read_encoding = pm_regexp_check_option(regexp, letter, option_encoding);
+
+    /* A sole interpolated string supplies the encoding for the whole regexp.
+     * /e, /s and /u fix that encoding. /n still requires binary or ASCII. */
+    const pm_encoding_t *read_encoding = regexp->encoding;
+    if (!regexp->unlexed) {
+        read_encoding = pm_regexp_check_option(regexp, letter, option_encoding);
+    } else if (letter == 'n' && read_encoding != option_encoding && !pm_regexp_non_ascii_p(regexp)) {
+        read_encoding = option_encoding;
+    }
+
     if (letter == 'n' && read_encoding != option_encoding) {
         pm_regexp_error_kind_with_content(regexp, PM_ERR_REGEXP_NON_ESCAPED_MBC);
         return 0;
@@ -3680,7 +3696,7 @@ pm_regexp_part_init(pm_regexp_part_t *part, pm_parser_t *parser, pm_node_flags_t
      * it interpolates yet. */
     bool unlexed = false;
     if (PM_NODE_TYPE_P(node, PM_EMBEDDED_STATEMENTS_NODE)) {
-        node = pm_statements_node_single_expression(((const pm_embedded_statements_node_t *) node)->statements);
+        node = pm_statements_node_single_expression_unwrap(((const pm_embedded_statements_node_t *) node)->statements);
         if (node == NULL) return false;
         unlexed = true;
     }
@@ -3709,14 +3725,6 @@ pm_regexp_part_init(pm_regexp_part_t *part, pm_parser_t *parser, pm_node_flags_t
         source = (const uint8_t *) pm_buffer_value(&part->joined.buffer);
         size = pm_buffer_length(&part->joined.buffer);
         encoding = pm_regexp_joined_encoding(&part->joined);
-    }
-
-    /* In a US-ASCII source, a part of a regular expression without an
-     * encoding option is binary, even the value of a UTF-8 string like
-     * "あ". So the parts never conflict, and they join as binary. */
-    const pm_encoding_t *option_encoding;
-    if (parser->encoding == PM_ENCODING_US_ASCII_ENTRY && pm_regexp_encoding_option(flags, &option_encoding) == '\0') {
-        encoding = PM_ENCODING_ASCII_8BIT_ENTRY;
     }
 
     /* Ruby reads each part without the options m, i, and x, so a part's
@@ -3779,14 +3787,16 @@ pm_regexp_part_escapes_valid_p(const pm_regexp_t *regexp, const pm_encoding_t *e
  * Check the encoding option against each literal part before preprocessing
  * its escapes. Only the first error in the escapes is reported.
  *
- * If its value is known, join its parts and validate the result as one
- * regular expression, even if a fresh regexp is needed for each evaluation.
+ * When the parts can be joined without runtime preprocessing, validate their
+ * known value as one regexp, even if each evaluation needs a fresh object.
  */
 void
 pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expression_node_t *node) {
     pm_node_flags_t flags = PM_NODE_FLAGS(node);
-    bool static_value = PM_NODE_FLAG_P(node, PM_NODE_FLAG_STATIC_LITERAL);
     const pm_node_list_t *parts = &node->parts;
+
+    bool validate_joined = PM_NODE_FLAG_P(node, PM_NODE_FLAG_STATIC_LITERAL);
+
     /* A heredoc can split a regexp into several literal tokens. Those can
      * still introduce locals, unlike a regexp with actual interpolation. */
     bool match_receiver = true;
@@ -3809,14 +3819,38 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expres
         }
 
         pm_regexp_part_t part;
-        if (!pm_regexp_part_init(&part, parser, flags, index - first + 1, &parts->nodes[first])) continue;
-        if (part.joined.interpolated) node->base.flags &= (pm_node_flags_t) ~PM_NODE_FLAG_STATIC_LITERAL;
+        if (!pm_regexp_part_init(&part, parser, flags, index - first + 1, &parts->nodes[first])) {
+            continue;
+        }
+
+        if (part.joined.interpolated) {
+            /* Runtime interpolation preprocesses this string in its own
+             * encoding before joining it to the other fragments. Validating
+             * its bytes as part of the joined pattern can reject valid code. */
+            node->base.flags &= (pm_node_flags_t) ~PM_NODE_FLAG_STATIC_LITERAL;
+            if (part.joined.incompatible != NULL || pm_regexp_preprocess_needed_p(part.regexp.source, part.regexp.source + part.regexp.size)) {
+                validate_joined = false;
+            } else if (valid && validate_joined) {
+                pm_regexp_join(&joined, part.regexp.source, part.regexp.size, part.regexp.encoding);
+            }
+
+            pm_regexp_part_cleanup(&part);
+            continue;
+        }
+
+        /* Without an option, regexp fragments in US-ASCII source are binary.
+         * A sole interpolated string retains its own encoding. */
+        bool sole_string = part.regexp.unlexed && parts->size == 1;
+        if (option_encoding == NULL && parser->encoding == PM_ENCODING_US_ASCII_ENTRY && !sole_string) {
+            part.regexp.encoding = PM_ENCODING_ASCII_8BIT_ENTRY;
+        }
 
         if (part.joined.incompatible != NULL) {
             if (valid) pm_regexp_error_incompatible(parser, part.regexp.location, part.joined.encoding, part.joined.incompatible);
             valid = false;
-        } else if (first == 0 && index > first && index + 1 == parts->size) {
-            /* All the text belongs to one literal regexp, including its options. */
+        } else if (sole_string || (first == 0 && index > first && index + 1 == parts->size)) {
+            /* A sole string, or regexp text split by a heredoc, is compiled
+             * as a whole with its options. */
             part.regexp.flags = flags;
             part.regexp.location = node->base.location;
             pm_regexp_validate(&part.regexp, NULL, 0, match_receiver ? (const pm_node_t *) node : NULL);
@@ -3828,7 +3862,7 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expres
                 valid = false;
             } else if (valid && !pm_regexp_part_escapes_valid_p(&part.regexp, encoding)) {
                 valid = false;
-            } else if (valid && static_value) {
+            } else if (valid && validate_joined) {
                 pm_regexp_join(&joined, part.regexp.source, part.regexp.size, part.regexp.encoding);
             }
         }
@@ -3836,7 +3870,7 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expres
         pm_regexp_part_cleanup(&part);
     }
 
-    if (valid && static_value) {
+    if (valid && validate_joined) {
         if (joined.incompatible != NULL) {
             pm_regexp_error_incompatible(parser, node->base.location, joined.encoding, joined.incompatible);
         } else {

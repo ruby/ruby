@@ -469,6 +469,14 @@ module Ruby::Prism
       assert_equal ["end pattern with unmatched parenthesis: /abc(/"], errors.map(&:message)
     end
 
+    def test_nested_interpolation_preprocesses_its_string_at_runtime
+      assert_empty Ruby::Prism.parse('/#{"a#{"\u{e9}"}"}/e').errors
+      assert_empty Ruby::Prism.parse(%q!/#{ "a#{'\p{Emoji}'}" }/n!).errors
+
+      source = '/#{"a#{"\u{e9}"}"}#{"\xcd"}/n'
+      assert_equal [:regexp_encoding_option_mismatch], Ruby::Prism.parse(source).errors.map(&:type)
+    end
+
     def test_invalid_interpolated_regexp_in_unevaluated_code
       assert_equal [:regexp_parse_error], Ruby::Prism.parse('if false; /#{"["}/; end').errors.map(&:type)
       assert_equal [:invalid_multibyte_escape], Ruby::Prism.parse('defined? /\M- #@f/').errors.map(&:type)
@@ -476,7 +484,7 @@ module Ruby::Prism
     end
 
     def test_encoding_option_on_interpolated_bytes
-      ['/#{"\xcd"} /n', '/#{"\xcd"}/n', 'defined? /#{"\xcd"}#{value}/n'].each do |source|
+      ['/#{"\xcd"} /n', 'defined? /#{"\xcd"}#{value}/n'].each do |source|
         errors = Ruby::Prism.parse(source).errors
         assert_equal ["regexp encoding option 'n' differs from source encoding 'UTF-8'"], errors.map(&:message), source
         assert_equal '"\xcd"', errors.first.location.slice
@@ -489,6 +497,31 @@ module Ruby::Prism
       errors = Ruby::Prism.parse('/#{"\xff"}#{value}#{"\xcd"}/n').errors
       assert_equal [:regexp_encoding_option_mismatch] * 2, errors.map(&:type)
       assert_equal ['"\xff"', '"\xcd"'], errors.map { |error| error.location.slice }
+    end
+
+    def test_sole_interpolated_string_supplies_regexp_encoding
+      %w[e s].each do |option|
+        assert_empty Ruby::Prism.parse('/#{"\u{e9}"}/' + option).errors
+        assert_empty Ruby::Prism.parse(%q!/#{'\p{Emoji}'}/! + option).errors
+        assert_equal [:regexp_encoding_option_mismatch], Ruby::Prism.parse('/a#{"\u{e9}"}/' + option).errors.map(&:type)
+      end
+
+      assert_equal [:regexp_non_escaped_mbc], Ruby::Prism.parse('/#{"\xcd"}/n').errors.map(&:type)
+      assert_empty Ruby::Prism.parse(%q!/#{'\xFF'}/n!).errors
+      assert_empty Ruby::Prism.parse(%q!/#{'\xFF'}/u!, encoding: Encoding::US_ASCII).errors
+    end
+
+    def test_plain_begin_in_regexp_interpolation
+      result = Ruby::Prism.parse('/#{begin begin "é" end end}/e')
+      assert_empty result.errors
+      assert_predicate result.statement, :static_literal?
+      assert_equal [:regexp_parse_error], Ruby::Prism.parse('/#{begin "[" end}/').errors.map(&:type)
+
+      ['begin; "[" end', 'begin f; "[" end', 'begin "[" ensure f end', 'begin "["; rescue; f; end'].each do |body|
+        result = Ruby::Prism.parse('/#{' + body + '}/')
+        assert_empty result.errors, body
+        refute_predicate result.statement, :static_literal?, body
+      end
     end
 
     def test_leading_semicolon_in_regexp_interpolation

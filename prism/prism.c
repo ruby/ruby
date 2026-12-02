@@ -4938,14 +4938,16 @@ pm_instance_variable_write_node_create(pm_parser_t *parser, pm_instance_variable
  * Nested interpolated strings that are static literals keep the node static.
  */
 static void
-pm_interpolated_part_flags(pm_node_flags_t *flags, pm_node_t *part) {
+pm_interpolated_part_flags(pm_node_flags_t *flags, pm_node_t *part, bool unwrap_begin) {
     switch (PM_NODE_TYPE(part)) {
         case PM_STRING_NODE:
             pm_node_flag_set(part, PM_NODE_FLAG_STATIC_LITERAL | PM_STRING_FLAGS_FROZEN);
             break;
         case PM_EMBEDDED_STATEMENTS_NODE: {
             pm_embedded_statements_node_t *cast = (pm_embedded_statements_node_t *) part;
-            pm_node_t *embedded = pm_statements_node_single_expression(cast->statements);
+            pm_node_t *embedded = unwrap_begin
+                ? pm_statements_node_single_expression_unwrap(cast->statements)
+                : pm_statements_node_single_expression(cast->statements);
 
             if (embedded == NULL) {
                 // If there are no statements or more than one statement, then
@@ -5009,7 +5011,7 @@ pm_interpolated_regular_expression_node_create(pm_parser_t *parser, const pm_tok
 
     pm_node_flags_t flags = PM_NODE_FLAG_STATIC_LITERAL;
     for (size_t idx = 0; idx < parts->size; ++idx) {
-        pm_interpolated_part_flags(&flags, parts->nodes[idx]);
+        pm_interpolated_part_flags(&flags, parts->nodes[idx], true);
     }
     flags |= pm_regular_expression_flags_create(parser, closing);
 
@@ -5188,7 +5190,7 @@ pm_interpolated_xstring_node_create(pm_parser_t *parser, const pm_token_t *openi
 
     pm_node_flags_t flags = 0;
     for (size_t idx = 0; idx < parts->size; ++idx) {
-        pm_interpolated_part_flags(&flags, parts->nodes[idx]);
+        pm_interpolated_part_flags(&flags, parts->nodes[idx], false);
     }
 
     return pm_interpolated_x_string_node_new(
@@ -6476,14 +6478,16 @@ pm_statements_node_single_create(pm_parser_t *parser, pm_node_t *statement, bool
 }
 
 /* A statement can wrap its sole expression in one or more plain begin/end blocks. */
-static const pm_node_t *
+pm_node_t *
 pm_statements_node_single_expression_unwrap(const pm_statements_node_t *statements) {
-    const pm_node_t *node = pm_statements_node_single_expression(statements);
+    pm_node_t *node = pm_statements_node_single_expression(statements);
+
     while (node != NULL && PM_NODE_TYPE_P(node, PM_BEGIN_NODE)) {
         const pm_begin_node_t *begin = (const pm_begin_node_t *) node;
         if (begin->rescue_clause != NULL || begin->else_clause != NULL || begin->ensure_clause != NULL) break;
         node = pm_statements_node_single_expression(begin->statements);
     }
+
     return node;
 }
 
@@ -6687,7 +6691,7 @@ pm_interpolated_symbol_node_create(pm_parser_t *parser, const pm_token_t *openin
 
     for (size_t idx = 0; idx < parts->size; ++idx) {
         pm_node_t *part = parts->nodes[idx];
-        pm_interpolated_part_flags(&flags, part);
+        pm_interpolated_part_flags(&flags, part, false);
 
         if (!PM_NODE_TYPE_P(part, PM_STRING_NODE)) {
             literal = false;
