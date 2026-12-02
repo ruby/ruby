@@ -1300,7 +1300,7 @@ fn new_ivar_cache() -> *const iseq_inline_iv_cache_entry {
     Box::leak(Box::new(iseq_inline_iv_cache_entry { value: IVAR_CACHE_INIT, iv_set_name: ID(0) }))
 }
 
-/// Emit an uncached instance variable lookup
+/// Emit a generic instance variable lookup
 fn gen_getivar(jit: &mut JITState, asm: &mut Assembler, function: &Function, recv_id: InsnId, recv: Opnd, id: ID, ic: *const iseq_inline_iv_cache_entry, state: &FrameState) -> Opnd {
     gen_trace_fallback(asm, "getivar");
     if function.type_of(recv_id).could_be(types::Module) {
