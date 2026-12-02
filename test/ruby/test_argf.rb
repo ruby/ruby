@@ -948,6 +948,12 @@ class TestArgf < Test::Unit::TestCase
     end
   end
 
+  def test_closed_without_opened_file
+    argf = ARGF.class.new(File.join(@tmpdir, "nonexistent"))
+    assert_raise(Errno::ENOENT) { argf.closed? }
+    assert_predicate(argf, :closed?)
+  end
+
   def test_argv
     ruby('-e', "p ARGF.argv; p $*", @t1.path, @t2.path, @t3.path) do |f|
       assert_equal([@t1.path, @t2.path, @t3.path].inspect, f.gets.chomp)

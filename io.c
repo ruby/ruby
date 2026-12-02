@@ -14896,6 +14896,8 @@ static VALUE
 argf_closed(VALUE argf)
 {
     next_argv();
+    /* no file has been opened yet, e.g. the first one raised ENOENT */
+    if (NIL_P(ARGF.current_file)) return Qtrue;
     ARGF_FORWARD(0, 0);
     return rb_io_closed_p(ARGF.current_file);
 }
