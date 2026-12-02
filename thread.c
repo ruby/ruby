@@ -6264,7 +6264,6 @@ rb_check_deadlock(rb_ractor_t *r)
         argv[0] = rb_eFatal;
         argv[1] = rb_str_new2("No live threads left. Deadlock?");
         debug_deadlock_check(r, argv[1]);
-        rb_ractor_sleeper_threads_dec(GET_RACTOR());
         rb_threadptr_raise(r->threads.main, 2, argv);
     }
 }
