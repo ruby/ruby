@@ -796,6 +796,24 @@ class TestISeq < Test::Unit::TestCase
     iseq2
   end
 
+  def test_to_binary_source_hash
+    code = "[1].each { |x| x }\nbegin; raise; rescue; defined?(Foo::Bar); end\nEND { }\n"
+    hashes = ->(iseq) do
+      list = [iseq.source_hash]
+      iseq.each_child { |child| list.concat(hashes.(child)) }
+      list
+    end
+
+    iseq = RubyVM::InstructionSequence.compile(code)
+    expected = hashes.(iseq)
+    assert_operator expected.size, :>=, 5
+    assert_equal [iseq.source_hash], expected.uniq
+    refute_nil iseq.source_hash
+
+    assert_equal expected, hashes.(RubyVM::InstructionSequence.load_from_binary(iseq_to_binary(iseq)))
+    assert_iseq_to_binary(code)
+  end
+
   def test_to_binary_with_hidden_local_variables
     assert_iseq_to_binary("for _foo in bar; end")
 

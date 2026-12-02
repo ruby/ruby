@@ -12874,7 +12874,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 18
+#define IBF_DEVEL_VERSION 19
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -12899,6 +12899,8 @@ struct ibf_header {
     uint32_t global_object_list_size;
     ibf_offset_t iseq_list_offset;
     ibf_offset_t global_object_list_offset;
+    uint32_t source_hash_hi;
+    uint32_t source_hash_lo;
     uint8_t endian;
     uint8_t wordsize;           /* assume no 2048-bit CPU */
 };
@@ -14150,10 +14152,6 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     ibf_dump_write_small_value(dump, location_label_index);
     ibf_dump_write_small_value(dump, body->location.first_lineno);
     ibf_dump_write_small_value(dump, body->location.node_id);
-    /* Dump the source hash (0 if unavailable) in two 32-bit halves, because
-     * VALUE may be 32 bits wide. */
-    ibf_dump_write_small_value(dump, (VALUE)(uint32_t)(body->source_hash >> 32));
-    ibf_dump_write_small_value(dump, (VALUE)(uint32_t)body->source_hash);
     ibf_dump_write_small_value(dump, body->location.code_location.beg_pos.lineno);
     ibf_dump_write_small_value(dump, body->location.code_location.beg_pos.column);
     ibf_dump_write_small_value(dump, body->location.code_location.end_pos.lineno);
@@ -14264,9 +14262,6 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     const VALUE location_label_index = ibf_load_small_value(load, &reading_pos);
     const int location_first_lineno = (int)ibf_load_small_value(load, &reading_pos);
     const int location_node_id = (int)ibf_load_small_value(load, &reading_pos);
-    const uint64_t source_hash_hi = (uint64_t)ibf_load_small_value(load, &reading_pos);
-    const uint64_t source_hash_lo = (uint64_t)ibf_load_small_value(load, &reading_pos);
-    const uint64_t source_hash = (source_hash_hi << 32) | (uint32_t)source_hash_lo;
     const int location_code_location_beg_pos_lineno = (int)ibf_load_small_value(load, &reading_pos);
     const int location_code_location_beg_pos_column = (int)ibf_load_small_value(load, &reading_pos);
     const int location_code_location_end_pos_lineno = (int)ibf_load_small_value(load, &reading_pos);
@@ -14369,7 +14364,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
 
     load_body->location.first_lineno = location_first_lineno;
     load_body->location.node_id = location_node_id;
-    load_body->source_hash = source_hash;
+    load_body->source_hash = ((uint64_t)load->header->source_hash_hi << 32) | load->header->source_hash_lo;
     load_body->location.code_location.beg_pos.lineno = location_code_location_beg_pos_lineno;
     load_body->location.code_location.beg_pos.column = location_code_location_beg_pos_column;
     load_body->location.code_location.end_pos.lineno = location_code_location_end_pos_lineno;
@@ -15283,6 +15278,8 @@ iseq_ibf_dump_0(struct ibf_dump *dump, const rb_iseq_t *iseq, VALUE opt)
     header.minor_version = IBF_MINOR_VERSION;
     header.endian = IBF_ENDIAN_MARK;
     header.wordsize = (uint8_t)SIZEOF_VALUE;
+    header.source_hash_hi = (uint32_t)(ISEQ_BODY(iseq)->source_hash >> 32);
+    header.source_hash_lo = (uint32_t)ISEQ_BODY(iseq)->source_hash;
     ibf_dump_iseq_list(dump, &header);
     ibf_dump_object_list(dump, &header.global_object_list_offset, &header.global_object_list_size);
     header.size = ibf_dump_pos(dump);
