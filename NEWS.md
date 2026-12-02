@@ -621,6 +621,10 @@ The following APIs, which have been deprecated for many years, are removed.
   eagerly so that pre-forking servers keep their code in
   copy-on-write shared memory.  [[Feature #21951]]
 
+- On Windows, timed waits such as `sleep` use high-resolution waitable
+  timers.  `sleep(0.001)` used to take 15.6 ms on average, and now takes
+  about 1.5 ms, without raising the timer resolution of the whole process.
+
 ### Ractor
 
 A lot of work has gone into making Ractors more stable, performant, and usable. These improvements bring Ractor implementation closer to leaving experimental status.
