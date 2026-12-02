@@ -563,6 +563,10 @@ class TestInteger < Test::Unit::TestCase
     assert_int_equal(-20 * 10**70, (-25 * 10**70).truncate(-71))
     assert_int_equal(+20 * 10**70, (+25 * 10**70 - 1).truncate(-71))
     assert_int_equal(-20 * 10**70, (-25 * 10**70 + 1).truncate(-71))
+    assert_int_equal(+10**20, (+10**20).truncate(-1))
+    assert_int_equal(-10**20, (-10**20).truncate(-1))
+    assert_int_equal(-10**20, (-10**20).truncate(-2))
+    assert_int_equal(-20 * 10**70, (-20 * 10**70).truncate(-71))
 
     assert_int_equal(1111_1111_1111_1111_1111_1111_1111_1110, 1111_1111_1111_1111_1111_1111_1111_1111.truncate(-1))
     assert_int_equal(-1111_1111_1111_1111_1111_1111_1111_1110, (-1111_1111_1111_1111_1111_1111_1111_1111).truncate(-1))
