@@ -306,27 +306,6 @@ rb_zjit_new_obj_shape(VALUE flags, size_t alloc_size)
     return (flags & SHAPE_FLAG_MASK) | ((VALUE)shape_id << SHAPE_FLAG_SHIFT);
 }
 
-// rb_ivar_get() with an inline cache, for a read that has none in the ISEQ (a call to an attr_reader).
-// vm_getivar() moves its cache to a common ancestor of the shapes it sees, which misses for every
-// shape below it. This cache holds the last shape as is, so it hits whenever the shape repeats.
-VALUE
-rb_zjit_getivar(VALUE obj, ID id, IVC ic)
-{
-    if (!SPECIAL_CONST_P(obj) && BUILTIN_TYPE(obj) == T_OBJECT) {
-        VALUE fields_obj = ROBJECT_FIELDS_OBJ(obj);
-        shape_id_t shape_id = RBASIC_SHAPE_ID_FOR_READ(fields_obj);
-        rb_getivar_cache cache = rb_getivar_cache_unpack(vm_ic_atomic_cache_read(ic));
-        if (cache.shape_offset != shape_id) {
-            if (rb_shape_complex_p(shape_id)) return rb_ivar_get(obj, id);
-
-            if (!rb_shape_get_iv_index(shape_id, id, &cache.index)) cache.index = ATTR_INDEX_NOT_SET;
-            ATOMIC_U64_SET_RELAXED(ic->value, rb_getivar_cache_pack(shape_id, cache.index));
-        }
-        return cache.index == ATTR_INDEX_NOT_SET ? Qnil : rb_imemo_fields_ptr(fields_obj)[cache.index];
-    }
-    return rb_ivar_get(obj, id);
-}
-
 VALUE
 rb_zjit_defined_ivar(VALUE obj, ID id, VALUE pushval)
 {
