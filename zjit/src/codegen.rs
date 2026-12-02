@@ -1294,6 +1294,12 @@ fn gen_ccall_variadic(
     result
 }
 
+/// Allocate an ivar inline cache for JIT code. It's leaked since JIT code is never freed.
+/// TODO: Track these in the ISEQ payload and free them once we start freeing JIT code.
+fn new_ivar_cache() -> *const iseq_inline_iv_cache_entry {
+    Box::leak(Box::new(iseq_inline_iv_cache_entry { value: IVAR_CACHE_INIT, iv_set_name: ID(0) }))
+}
+
 /// Emit an uncached instance variable lookup
 fn gen_getivar(jit: &mut JITState, asm: &mut Assembler, function: &Function, recv_id: InsnId, recv: Opnd, id: ID, ic: *const iseq_inline_iv_cache_entry, state: &FrameState) -> Opnd {
     gen_trace_fallback(asm, "getivar");
@@ -1302,7 +1308,9 @@ fn gen_getivar(jit: &mut JITState, asm: &mut Assembler, function: &Function, rec
         gen_prepare_non_leaf_call(jit, asm, function, state);
     }
     if ic.is_null() {
-        asm_ccall!(asm, rb_ivar_get, recv, id.0.into())
+        // A call to an attr_reader has no inline cache in the ISEQ. rb_ivar_get() would look up the
+        // ivar's index in the shape on every call, so give the call an inline cache of its own.
+        asm_ccall!(asm, rb_zjit_getivar, recv, id.0.into(), Opnd::const_ptr(new_ivar_cache()))
     } else {
         let iseq = Opnd::Value(state.iseq.into());
         asm_ccall!(asm, rb_vm_getinstancevariable, iseq, recv, id.0.into(), Opnd::const_ptr(ic))

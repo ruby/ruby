@@ -7148,6 +7148,34 @@ fn test_attr_reader() {
 }
 
 #[test]
+fn test_attr_reader_with_multiple_shapes() {
+    // The call isn't specialized for a shape, so it reads @foo with its own inline cache
+    eval("
+        class C
+          attr_reader :foo
+          def foo_then_bar = (@foo = 1; @bar = 2; self)
+          def bar_then_foo = (@bar = 3; @foo = 4; self)
+          def only_bar = (@bar = 5; self)
+        end
+        class S < String
+          attr_reader :foo
+          def initialize = (super; @foo = 6)
+        end
+        O1 = C.new.foo_then_bar
+        O2 = C.new.bar_then_foo
+        def test(o) = o.foo
+        test(O1)
+        test(O2)
+    ");
+    assert_contains_opcode("test", YARVINSN_opt_send_without_block);
+    assert_snapshot!(assert_compiles_allowing_exits("
+        many = C.new.foo_then_bar
+        20.times { |i| many.instance_variable_set(:\"@v#{i}\", i) }
+        [test(O1), test(O2), test(O1), test(C.new.only_bar), test(C.new), test(many), test(S.new), test(O2)]
+    "), @"[1, 4, 1, nil, nil, 1, 6, 4]");
+}
+
+#[test]
 fn test_attr_accessor_getivar() {
     eval("
         class C

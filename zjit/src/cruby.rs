@@ -1281,6 +1281,9 @@ mod manual_defs {
     // Constants from iseq_inline_constant_cache (IC) and iseq_inline_constant_cache_entry (ICE) in vm_core.h
     pub const RUBY_OFFSET_IC_ENTRY: i32 = 0;
     pub const RUBY_OFFSET_ICE_VALUE: i32 = 8;
+
+    // IVAR_CACHE_INIT in shape.h
+    pub const IVAR_CACHE_INIT: u64 = u64::MAX;
 }
 pub use manual_defs::*;
 
