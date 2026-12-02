@@ -508,6 +508,13 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   process starts, from the `USER` or `USERNAME` environment variable or
   `GetUserName()`.  It used to follow later changes to `ENV['USER']`.
 
+* `Etc.uname` on Windows now reports the actual Windows version.  It used
+  to report 6.2.9200 on Windows 8.1 and later.  Its `:machine` is now
+  `"ARM64"` on arm64 Windows instead of `"unknown"`.
+
+* `Etc.nprocessors` on Windows now counts the logical processors of all
+  processor groups.  It used to return at most 64.
+
 * Socket
 
     * `TCPSocket.new` now connects through Happy Eyeballs Version 2 on
