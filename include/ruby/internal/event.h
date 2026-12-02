@@ -51,6 +51,21 @@
 /** @} */
 
 /**
+ * @name Special events
+ *
+ * @internal
+ *
+ * These bits are actually used internally.  See vm_core.h if you are curious.
+ *
+ * @endinternal
+ *
+ * @{
+ */
+#define RUBY_EVENT_RESERVED_FOR_INTERNAL_USE ((1U << 10) | (1U << 11)) /**< Opaque bits. */
+
+/** @} */
+
+/**
  * @name TracePoint extended events
  *
  * @{
@@ -63,21 +78,6 @@
 #define RUBY_EVENT_FIBER_SWITCH    (1U << 19) /**< Encountered a `Fiber#yield`. */
 #define RUBY_EVENT_SCRIPT_COMPILED (1U << 20) /**< Encountered an `eval`. */
 #define RUBY_EVENT_TRACEPOINT_ALL  (((1U << 21) - 1) & ~RUBY_EVENT_RESERVED_FOR_INTERNAL_USE)
-
-/** @} */
-
-/**
- * @name Special events
- *
- * @internal
- *
- * These bits are actually used internally.  See vm_core.h if you are curious.
- *
- * @endinternal
- *
- * @{
- */
-#define RUBY_EVENT_RESERVED_FOR_INTERNAL_USE ((1U << 10) | (1U << 11)) /**< Opaque bits. */
 
 /** @} */
 
