@@ -1933,7 +1933,7 @@ strio_readline(int argc, VALUE *argv, VALUE self)
  * **Special Record Separators**
  *
  * Like some methods in class `IO`, StringIO.each honors two special record separators;
- * see {Special Line Separators}[https://docs.ruby-lang.org/en/master/IO.html#class-IO-label-Special+Line+Separator+Values].
+ * see {Special Line Separators}[rdoc-ref:IO@Special+Line+Separator+Values].
  *
  * ```ruby
  * strio = StringIO.new(TEXT)
@@ -1978,7 +1978,7 @@ strio_readline(int argc, VALUE *argv, VALUE self)
  * "Fifth line"
  * ```
  *
- * With no block given, returns a new {Enumerator}[https://docs.ruby-lang.org/en/master/Enumerator.html].
+ * With no block given, returns a new {Enumerator}[rdoc-ref:Enumerator].
  *
  *
  * Related: StringIO.each_byte, StringIO.each_char, StringIO.each_codepoint.
