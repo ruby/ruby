@@ -5454,7 +5454,9 @@ pm_compile_for_node_index(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *c
         DECL_ANCHOR(writes);
         DECL_ANCHOR(cleanup);
 
-        pm_compile_target_node(iseq, node, ret, writes, cleanup, scope_node, NULL);
+        pm_multi_target_state_t state = { 0 };
+        state.position = 1;
+        pm_compile_target_node(iseq, node, ret, writes, cleanup, scope_node, &state);
 
         LABEL *not_single = NEW_LABEL(location.line);
         LABEL *not_ary = NEW_LABEL(location.line);
@@ -5493,6 +5495,8 @@ pm_compile_for_node_index(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *c
 
         PUSH_SEQ(ret, writes);
         PUSH_SEQ(ret, cleanup);
+
+        pm_multi_target_state_update(&state);
         break;
       }
       default:

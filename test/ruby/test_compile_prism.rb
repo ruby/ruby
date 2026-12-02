@@ -1098,6 +1098,18 @@ module Prism
       assert_prism_eval("r = []; for * in [[1,2], [3,4]] do; r << 'ok'; end; r")
       assert_prism_eval("r = []; for x, * in [[1,2], [3,4]] do; r << x; end; r")
       assert_prism_eval("r = []; for x, *y in [[1,2], [3,4]] do; r << [x, y]; end; r")
+
+      # Multiple targets with receivers
+      assert_prism_eval("o = Struct.new(:a, :b).new; h = {}; for o.a, h[0] in [[1, 2]]; end; [o.a, h]")
+      assert_prism_eval("o = Struct.new(:a, :b).new; h = {}; for h[0], o.a in [[1, 2]]; end; [o.a, h]")
+      assert_prism_eval("o = Struct.new(:a, :b).new; for o.a, o.b in [[1, 2], [3, 4]]; end; [o.a, o.b]")
+      assert_prism_eval("a = []; for a[0, 1], a[2] in [[1, 2]]; end; a")
+      assert_prism_eval("o = Struct.new(:a, :b).new; for x, o.a, y in [[1, 2, 3]]; end; [x, o.a, y]")
+      assert_prism_eval("o = Struct.new(:a, :b).new; h = {}; for o.a, *h[0] in [[1, 2, 3]]; end; [o.a, h]")
+      assert_prism_eval("o = Struct.new(:a, :b).new; h = {}; for *o.a, h[0] in [[1, 2, 3]]; end; [o.a, h]")
+      assert_prism_eval("o = Struct.new(:a, :b).new; h = {}; for (o.a, h[0]), o.b in [[[1, 2], 3]]; end; [o.a, o.b, h]")
+      assert_prism_eval("o = Struct.new(:a, :b).new; for *o.a in [[1, 2]]; end; o.a")
+      assert_prism_eval("m = Module.new; for m::A, m::B in [[1, 2]]; end; [m::A, m::B]")
     end
 
     def test_ForNode_jump_in_index
