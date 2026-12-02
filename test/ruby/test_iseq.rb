@@ -1265,6 +1265,20 @@ class TestISeq < Test::Unit::TestCase
     };
   end
 
+  def test_compile_splats_with_keyword_hash_in_middle
+    each_compiler("#{<<-"{#"}\n#{<<-'};'}") do |iseq|
+      {#
+        Class.new do
+          def foo(*args) = args
+          def run
+            foo(*[*[1]], *[j: 2], *[*[3]])
+          end
+        end.new.run
+      };
+      assert_equal [1, {j: 2}, 3], iseq.eval
+    end
+  end
+
   def each_compiler(src)
     COMPILE_METHODS.each do |compile|
       yield ISeq.__send__("compile_#{compile}", src)

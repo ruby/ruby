@@ -5314,7 +5314,7 @@ compile_args(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *node, NODE **k
             *kwnode_ptr = RNODE_LIST(node)->nd_head;
         }
         else {
-            RUBY_ASSERT(!keyword_node_p(RNODE_LIST(node)->nd_head));
+            // A keyword hash in a non-final position is a positional value.
             NO_CHECK(COMPILE_(ret, "array element", RNODE_LIST(node)->nd_head, FALSE));
         }
     }
@@ -6902,7 +6902,7 @@ setup_args_core(rb_iseq_t *iseq, LINK_ANCHOR *const args, const NODE *argn,
                     compile_single_keyword_splat_mutable(iseq, args, argn, kwnode, flag_ptr);
                 }
                 else {
-                    compile_hash(iseq, args, kwnode, TRUE, FALSE);
+                    compile_hash(iseq, args, kwnode, kwarg_ptr != NULL, FALSE);
                 }
             }
         }
@@ -6945,10 +6945,16 @@ setup_args_core(rb_iseq_t *iseq, LINK_ANCHOR *const args, const NODE *argn,
 
         // f(..., *a, ..., k1:1, ...) #=> f(..., *[*a, ...], **{k1:1, ...})
         if (kwnode) {
-            // kwsplat
-            if (flag_ptr) *flag_ptr |= VM_CALL_KW_SPLAT;
-            compile_hash(iseq, args, kwnode, TRUE, FALSE);
-            argc += 1;
+            compile_hash(iseq, args, kwnode, flag_ptr != NULL, FALSE);
+            if (flag_ptr) {
+                // Pass keyword arguments to the method call.
+                *flag_ptr |= VM_CALL_KW_SPLAT;
+                argc += 1;
+            }
+            else {
+                // Inside a splat array, this hash is a positional element.
+                ADD_INSN1(args, argn, pushtoarray, INT2FIX(1));
+            }
         }
 
         return argc;
@@ -6974,19 +6980,25 @@ setup_args_core(rb_iseq_t *iseq, LINK_ANCHOR *const args, const NODE *argn,
         }
 
         if (kwnode) {
-            // f(*a, k:1)
+            // At the call site this is f(*a, k:1). While building a splat
+            // array, append the hash as a positional element instead.
             if (flag_ptr) *flag_ptr |= VM_CALL_KW_SPLAT;
             if (!keyword_node_single_splat_p(kwnode)) {
                 if (flag_ptr) *flag_ptr |= VM_CALL_KW_SPLAT_MUT;
-                compile_hash(iseq, args, kwnode, TRUE, FALSE);
+                compile_hash(iseq, args, kwnode, flag_ptr != NULL, FALSE);
             }
             else if (*dup_rest & DUP_SINGLE_KW_SPLAT) {
                 compile_single_keyword_splat_mutable(iseq, args, argn, kwnode, flag_ptr);
             }
             else {
-                compile_hash(iseq, args, kwnode, TRUE, FALSE);
+                compile_hash(iseq, args, kwnode, flag_ptr != NULL, FALSE);
             }
-            argc += 1;
+            if (flag_ptr) {
+                argc += 1;
+            }
+            else {
+                ADD_INSN1(args, argn, pushtoarray, INT2FIX(1));
+            }
         }
 
         return argc;
