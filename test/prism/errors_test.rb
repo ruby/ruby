@@ -342,6 +342,26 @@ module Ruby::Prism
       assert_equal :tail, tail.name
     end
 
+    def test_in_clause_after_a_recovered_command
+      {
+        "f 1 {}.tail(2)&.last" => [:argument_unexpected_block],
+        "-return x" => [:expect_eol_after_statement, :void_expression]
+      }.each do |command, errors|
+        result = Ruby::Prism.parse("case x; in 1 then #{command} in 2; end")
+        assert_equal errors, result.errors.map(&:type), command
+        assert_equal [command, nil], result.statement.conditions.map { |clause| clause.statements&.slice }, command
+      end
+    end
+
+    def test_discarded_assignment_values_before_keyword_and
+      ["f()", "self.x = a.."].each do |target|
+        result = Ruby::Prism.parse("#{target} = 1, 2 and done")
+        assert_equal [:write_target_unexpected], result.errors.map(&:type), target
+        assert_instance_of AndNode, result.statement
+        assert_equal target, result.statement.left.slice
+      end
+    end
+
     def test_command_brace_block_chained_after_a_command_block
       [".", "&.", "::"].each do |operator|
         source = "f x do end#{operator}g (y) {}.h"

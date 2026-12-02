@@ -1751,6 +1751,10 @@ enum pm_reduction_kind {
     /* A block_call can take a call operator, as in `f x do end.tail`. */
     PM_REDUCTION_BLOCK_CALL,
 
+    /* A call operator follows a command with a misplaced brace block, as in
+     * `f 1 {}.tail`. The receiver's recovery continues through the chain. */
+    PM_REDUCTION_ERROR_RECOVERY_BLOCK_CALL,
+
     /* A command_asgn is a single-target write with a command_rhs, as in
      * `x = f 1`, or an endless method with an endless_command body. */
     PM_REDUCTION_COMMAND_ASSIGNMENT,
@@ -1764,8 +1768,8 @@ enum pm_reduction_kind {
      * `command_call` to `expr` preserves its existing kind. */
     PM_REDUCTION_EXPRESSION,
 
-    /* A `stmt` built by a statement modifier. Only another statement
-     * modifier can follow it. */
+    /* A statement such as alias, undef, END, a multiple assignment, or a
+     * statement modifier. Only a statement modifier can follow it. */
     PM_REDUCTION_STATEMENT
 };
 
@@ -13101,6 +13105,15 @@ pm_call_reduction(pm_node_t *node, const pm_arguments_t *arguments) {
     return (pm_reduction_t) { .node = node, .kind = arguments->kind };
 }
 
+/* Continue a recovered call chain through a call operator. When another
+ * operator binds more tightly than and/or, leave it for the enclosing parse. */
+static enum pm_reduction_kind
+pm_error_recovery_block_call_kind(const pm_parser_t *parser) {
+    pm_binding_power_t left = pm_binding_powers[parser->current.type].left;
+    if (left == PM_BINDING_POWER_CALL) return PM_REDUCTION_ERROR_RECOVERY_BLOCK_CALL;
+    return left > PM_BINDING_POWER_COMPOSITION ? PM_REDUCTION_COMMAND : PM_REDUCTION_DEFAULT;
+}
+
 static pm_reduction_t
 pm_chained_call_reduction(pm_parser_t *parser, pm_reduction_t receiver, pm_node_t *node, const pm_arguments_t *arguments) {
     /* block_call call_op2 operation2 command_args completes a command.
@@ -13116,6 +13129,11 @@ pm_chained_call_reduction(pm_parser_t *parser, pm_reduction_t receiver, pm_node_
 
         return (pm_reduction_t) { .node = node, .kind = PM_REDUCTION_BLOCK_CALL };
     }
+
+    if (PM_REDUCTION_KIND(receiver) == PM_REDUCTION_ERROR_RECOVERY_BLOCK_CALL && arguments->kind == PM_REDUCTION_DEFAULT) {
+        return (pm_reduction_t) { .node = node, .kind = pm_error_recovery_block_call_kind(parser) };
+    }
+
     return pm_call_reduction(node, arguments);
 }
 
@@ -14396,8 +14414,7 @@ pm_command_call_value_p(const pm_node_t *node) {
         }
         case PM_SUPER_NODE: {
             /* A command-style super (no parens). A super carrying a do-block is
-             * a block call (it permits chaining), so it is excluded here and
-             * handled by pm_block_call_p instead. */
+             * a block call which permits chaining. */
             const pm_super_node_t *cast = (const pm_super_node_t *) node;
             return cast->lparen_loc.length == 0 &&
                    (cast->arguments != NULL || cast->block != NULL) &&
@@ -14429,53 +14446,6 @@ pm_command_before_comma_p(enum pm_reduction_kind kind) {
         default:
             return false;
     }
-}
-
-/**
- * Returns true if the given node is a block call: a command
- * with a do-block, or any call chained (via `.`, `::`, `&.`) from such a node.
- * Block calls can only be followed by call chaining, composition (and/or), and
- * modifier operators.
- */
-static bool
-pm_block_call_p(const pm_node_t *node) {
-    while (PM_NODE_TYPE_P(node, PM_CALL_NODE)) {
-        const pm_call_node_t *call = (const pm_call_node_t *) node;
-
-        /* Root: a command (no parentheses) carrying command arguments and a
-         * block (brace or do), e.g. `foo bar do end`, `foo bar { }`. The
-         * no-parentheses requirement is what distinguishes a command root from
-         * a method call root like `foo.bar(1) { }`, which is a primary value
-         * and may be used as an argument.
-         */
-        if (call->opening_loc.length == 0 && call->arguments != NULL && call->block != NULL && PM_NODE_TYPE_P(call->block, PM_BLOCK_NODE)) {
-            return true;
-        }
-
-        /* Walk up the receiver chain of a `.`/`::`/`&.` call (e.g.,
-         * `foo bar do end.baz(1)`). Parentheses on the chained call are allowed
-         * here -- in parse.y a `block_call` can be extended by
-         * `call_op2 operation2 opt_paren_args` and remains a block call.
-         */
-        if (call->call_operator_loc.length > 0 && call->receiver != NULL) {
-            node = call->receiver;
-            continue;
-        }
-
-        return false;
-    }
-
-    /* A `super` with command arguments and a do-block is also a block-call root
-     * (parse.y: `command do_block`, where the command is `keyword_super
-     * command_args`). `super do end` with no arguments is a forwarding super
-     * (a primary value) and is handled elsewhere.
-     */
-    if (PM_NODE_TYPE_P(node, PM_SUPER_NODE)) {
-        const pm_super_node_t *super = (const pm_super_node_t *) node;
-        return super->lparen_loc.length == 0 && super->block != NULL && PM_NODE_TYPE_P(super->block, PM_BLOCK_NODE);
-    }
-
-    return false;
 }
 
 /**
@@ -16007,8 +15977,8 @@ parse_arguments_list(pm_parser_t *parser, pm_arguments_t *arguments, pm_argument
             block = parse_block(parser, (uint16_t) (depth + 1));
         } else if (accept1(parser, PM_TOKEN_BRACE_LEFT)) {
             found |= true;
-            arguments->kind = PM_REDUCTION_DEFAULT;
             block = parse_block(parser, (uint16_t) (depth + 1));
+            arguments->kind = has_command_arguments ? pm_error_recovery_block_call_kind(parser) : PM_REDUCTION_DEFAULT;
             pm_arguments_validate_block(parser, arguments, block);
         } else if (!has_command_arguments && accept1(parser, PM_TOKEN_KEYWORD_DO)) {
             found |= true;
@@ -20062,7 +20032,7 @@ parse_regexp(pm_parser_t *parser, uint16_t depth) {
     return UP(interpolated);
 }
 
-static pm_node_t *
+static pm_reduction_t
 parse_alias(pm_parser_t *parser, pm_binding_power_t binding_power, uint16_t depth) {
     bool misplaced = binding_power != PM_BINDING_POWER_STATEMENT;
     if (misplaced) {
@@ -20105,7 +20075,7 @@ parse_alias(pm_parser_t *parser, pm_binding_power_t binding_power, uint16_t dept
             break;
     }
 
-    return misplaced ? UP(pm_error_recovery_node_create_unexpected(parser, node)) : node;
+    return misplaced ? pm_reduction(UP(pm_error_recovery_node_create_unexpected(parser, node))) : pm_statement_reduction(node);
 }
 
 static pm_until_node_t *
@@ -20756,6 +20726,16 @@ parse_jump(pm_parser_t *parser, uint8_t flags, uint16_t depth) {
     return (pm_reduction_t) { .node = node, .kind = kind };
 }
 
+/* During recovery a unary call can wrap a command, as in `-return x in y`.
+ * Preserve its command kind for a surrounding ! when a tighter operator follows. */
+static pm_reduction_t
+pm_unary_reduction(const pm_parser_t *parser, pm_node_t *node) {
+    if (pm_binding_powers[parser->current.type].left > PM_BINDING_POWER_COMPOSITION && pm_command_call_value_p(node)) {
+        return (pm_reduction_t) { .node = node, .kind = PM_REDUCTION_COMMAND };
+    }
+    return pm_reduction(node);
+}
+
 static pm_reduction_t
 parse_not(pm_parser_t *parser, pm_binding_power_t binding_power, uint8_t flags, uint16_t depth) {
     pm_token_t message = parser->current;
@@ -20812,11 +20792,12 @@ parse_not(pm_parser_t *parser, pm_binding_power_t binding_power, uint8_t flags, 
     }
 
     pm_node_t *node = UP(pm_call_node_not_create(parser, receiver, &message, &arguments));
+    if (kind == PM_REDUCTION_DEFAULT) return pm_unary_reduction(parser, node);
     if (kind == PM_REDUCTION_EXPRESSION) return pm_logical_expression_reduction(parser, node, binding_power);
     return (pm_reduction_t) { .node = node, .kind = kind };
 }
 
-static pm_node_t *
+static pm_reduction_t
 parse_postexe(pm_parser_t *parser, pm_binding_power_t binding_power, uint16_t depth) {
     bool misplaced = binding_power != PM_BINDING_POWER_STATEMENT;
     if (misplaced) {
@@ -20839,10 +20820,10 @@ parse_postexe(pm_parser_t *parser, pm_binding_power_t binding_power, uint16_t de
     expect1_opening(parser, PM_TOKEN_BRACE_RIGHT, PM_ERR_END_UPCASE_TERM, &opening);
     flush_block_exits(parser, previous_block_exits);
     pm_node_t *node = UP(pm_post_execution_node_create(parser, &keyword, &opening, statements, &parser->previous));
-    return misplaced ? UP(pm_error_recovery_node_create_unexpected(parser, node)) : node;
+    return misplaced ? pm_reduction(UP(pm_error_recovery_node_create_unexpected(parser, node))) : pm_statement_reduction(node);
 }
 
-static pm_node_t *
+static pm_reduction_t
 parse_undef(pm_parser_t *parser, pm_binding_power_t binding_power, uint16_t depth) {
     bool misplaced = binding_power != PM_BINDING_POWER_STATEMENT;
     if (misplaced) {
@@ -20872,7 +20853,7 @@ parse_undef(pm_parser_t *parser, pm_binding_power_t binding_power, uint16_t dept
     }
 
     pm_node_t *node = UP(pm_undef_node_create(parser, &keyword, &names));
-    return misplaced ? UP(pm_error_recovery_node_create_unexpected(parser, node)) : node;
+    return misplaced ? pm_reduction(UP(pm_error_recovery_node_create_unexpected(parser, node))) : pm_statement_reduction(node);
 }
 
 static pm_reduction_t
@@ -20959,28 +20940,18 @@ parse_constant_path_prefix(pm_parser_t *parser, pm_binding_power_t binding_power
     return parse_multi_target(parser, pm_reduction(UP(pm_constant_path_node_create(parser, NULL, &delimiter, &parser->previous))), binding_power, depth);
 }
 
-static pm_call_node_t *
-parse_unary_plus(pm_parser_t *parser, pm_binding_power_t binding_power, uint8_t flags, uint16_t depth) {
+/* +@, -@, and ~ share the same operand grammar and reduction. */
+static pm_reduction_t
+parse_unary_call(pm_parser_t *parser, pm_binding_power_t binding_power, uint8_t flags, uint16_t depth, const char *name, size_t length) {
     if (binding_power > PM_BINDING_POWER_UNARY) {
         pm_parser_err_prefix(parser, PM_ERR_UNARY_DISALLOWED);
     }
+
+    pm_token_t operator = parser->current;
     parser_lex(parser);
 
-    pm_token_t operator = parser->previous;
-    pm_node_t *receiver = parse_expression(parser, pm_binding_powers[parser->previous.type].right, flags & PM_PARSE_ACCEPTS_DO_BLOCK, PM_ERR_UNARY_RECEIVER, (uint16_t) (depth + 1)).node;
-    return pm_call_node_unary_create(parser, &operator, receiver, "+@", 2);
-}
-
-static pm_call_node_t *
-parse_unary_minus(pm_parser_t *parser, pm_binding_power_t binding_power, uint8_t flags, uint16_t depth)  {
-    if (binding_power > PM_BINDING_POWER_UNARY) {
-        pm_parser_err_prefix(parser, PM_ERR_UNARY_DISALLOWED);
-    }
-    parser_lex(parser);
-
-    pm_token_t operator = parser->previous;
-    pm_node_t *receiver = parse_expression(parser, pm_binding_powers[parser->previous.type].right, flags & PM_PARSE_ACCEPTS_DO_BLOCK, PM_ERR_UNARY_RECEIVER, (uint16_t) (depth + 1)).node;
-    return pm_call_node_unary_create(parser, &operator, receiver, "-@", 2);
+    pm_node_t *receiver = parse_expression(parser, pm_binding_powers[operator.type].right, flags & PM_PARSE_ACCEPTS_DO_BLOCK, PM_ERR_UNARY_RECEIVER, (uint16_t) (depth + 1)).node;
+    return pm_unary_reduction(parser, UP(pm_call_node_unary_create(parser, &operator, receiver, name, length)));
 }
 
 static pm_node_t *
@@ -21088,21 +21059,8 @@ parse_bang(pm_parser_t *parser, pm_binding_power_t binding_power, uint8_t flags,
         case PM_REDUCTION_JUMP:
             return pm_logical_expression_reduction(parser, node, binding_power);
         default:
-            return pm_reduction(node);
+            return pm_unary_reduction(parser, node);
     }
-}
-
-static pm_call_node_t *
-parse_tilde(pm_parser_t *parser, pm_binding_power_t binding_power, uint8_t flags, uint16_t depth) {
-    if (binding_power > PM_BINDING_POWER_UNARY) {
-        pm_parser_err_prefix(parser, PM_ERR_UNARY_DISALLOWED);
-    }
-
-    parser_lex(parser);
-
-    pm_token_t operator = parser->previous;
-    pm_node_t *receiver = parse_expression(parser, pm_binding_powers[parser->previous.type].right, flags & PM_PARSE_ACCEPTS_DO_BLOCK, PM_ERR_UNARY_RECEIVER, (uint16_t) (depth + 1)).node;
-    return pm_call_node_unary_create(parser, &operator, receiver, "~", 1);
 }
 
 /**
@@ -21207,7 +21165,7 @@ parse_expression_prefix(pm_parser_t *parser, pm_binding_power_t binding_power, u
             parser_lex(parser);
             return pm_reduction(UP(pm_source_line_node_create(parser, &parser->previous)));
         case PM_TOKEN_KEYWORD_ALIAS:
-            return pm_reduction(parse_alias(parser, binding_power, depth));
+            return parse_alias(parser, binding_power, depth);
         case PM_TOKEN_KEYWORD_CASE:
             return pm_reduction(parse_case(parser, depth));
         case PM_TOKEN_KEYWORD_BEGIN:
@@ -21229,7 +21187,7 @@ parse_expression_prefix(pm_parser_t *parser, pm_binding_power_t binding_power, u
         case PM_TOKEN_KEYWORD_DEFINED:
             return pm_reduction(UP(parse_defined(parser, block_parameter_default_p(parser, binding_power), flags, depth)));
         case PM_TOKEN_KEYWORD_END_UPCASE:
-            return pm_reduction(parse_postexe(parser, binding_power, depth));
+            return parse_postexe(parser, binding_power, depth);
         case PM_TOKEN_KEYWORD_FALSE:
             parser_lex(parser);
             return pm_reduction(UP(pm_false_node_create(parser, &parser->previous)));
@@ -21246,7 +21204,7 @@ parse_expression_prefix(pm_parser_t *parser, pm_binding_power_t binding_power, u
 
             return pm_reduction(parse_conditional(parser, PM_CONTEXT_IF, opening_newline_index, if_after_else, (uint16_t) (depth + 1)));
         case PM_TOKEN_KEYWORD_UNDEF:
-            return pm_reduction(parse_undef(parser, binding_power, depth));
+            return parse_undef(parser, binding_power, depth);
         case PM_TOKEN_KEYWORD_NOT:
             return parse_not(parser, binding_power, flags, depth);
         case PM_TOKEN_KEYWORD_UNLESS: {
@@ -21304,15 +21262,15 @@ parse_expression_prefix(pm_parser_t *parser, pm_binding_power_t binding_power, u
         case PM_TOKEN_BANG:
             return parse_bang(parser, binding_power, flags, depth);
         case PM_TOKEN_TILDE:
-            return pm_reduction(UP(parse_tilde(parser, binding_power, flags, depth)));
+            return parse_unary_call(parser, binding_power, flags, depth, "~", 1);
         case PM_TOKEN_UMINUS:
-            return pm_reduction(UP(parse_unary_minus(parser, binding_power, flags, depth)));
+            return parse_unary_call(parser, binding_power, flags, depth, "-@", 2);
         case PM_TOKEN_UMINUS_NUM:
             return pm_reduction(UP(parse_unary_minus_number(parser, binding_power, flags, depth)));
         case PM_TOKEN_MINUS_GREATER:
             return pm_reduction(UP(parse_lambda(parser, depth)));
         case PM_TOKEN_UPLUS:
-            return pm_reduction(UP(parse_unary_plus(parser, binding_power, flags, depth)));
+            return parse_unary_call(parser, binding_power, flags, depth, "+@", 2);
         case PM_TOKEN_STRING_BEGIN:
             return pm_reduction(parse_strings(parser, NULL, flags & PM_PARSE_ACCEPTS_LABEL, (uint16_t) (depth + 1)));
         case PM_TOKEN_SYMBOL_BEGIN:
@@ -21542,12 +21500,13 @@ parse_assignment_values(pm_parser_t *parser, pm_binding_power_t previous_binding
             parse_assignment_value_local(parser, element);
         }
 
-        pm_reduction_t values = pm_reduction(UP(pm_array_node_create(parser, NULL, &elements, NULL)));
-        if (multiple_assignment) return parse_assignment_rescue(parser, values, true, flags, depth);
-        return values;
+        parsed = pm_reduction(UP(pm_array_node_create(parser, NULL, &elements, NULL)));
+        if (!multiple_assignment) return pm_statement_reduction(parsed.node);
     }
 
-    return parse_assignment_rescue(parser, parsed, multiple_assignment, flags, depth);
+    parsed = parse_assignment_rescue(parser, parsed, multiple_assignment, flags, depth);
+    if (multiple_assignment) return pm_statement_reduction(parsed.node);
+    return parsed;
 }
 
 /**
@@ -21788,7 +21747,14 @@ parse_equal(pm_parser_t *parser, pm_node_t *node, pm_binding_power_t previous_bi
                 pm_parser_err_node(parser, node, PM_ERR_UNEXPECTED_MULTI_WRITE);
             }
 
-            value.node = parse_write(parser, node, &operator, value.node);
+            pm_node_t *write = parse_write(parser, node, &operator, value.node);
+            if (PM_REDUCTION_KIND(value) == PM_REDUCTION_STATEMENT) {
+                /* A shareable constant wraps the write. An invalid call target
+                 * keeps its original arguments and discards the new RHS. */
+                if (PM_NODE_TYPE_P(write, PM_SHAREABLE_CONSTANT_NODE)) return pm_reduction(write);
+                if (PM_NODE_TYPE_P(write, PM_CALL_NODE) && !PM_NODE_FLAG_P(write, PM_CALL_NODE_FLAGS_IMPLICIT_ARRAY)) return pm_reduction(write);
+            }
+            value.node = write;
             return value;
         }
         case PM_SPLAT_NODE: {
@@ -21798,7 +21764,8 @@ parse_equal(pm_parser_t *parser, pm_node_t *node, pm_binding_power_t previous_bi
 
             parser_lex(parser);
             pm_reduction_t value = parse_assignment_values(parser, previous_binding_power, PM_BINDING_POWER_MULTI_ASSIGNMENT + 1, flags, PM_ERR_EXPECT_EXPRESSION_AFTER_EQUAL, (uint16_t) (depth + 1));
-            return pm_reduction(parse_write(parser, UP(multi_target), &operator, value.node));
+            value.node = parse_write(parser, UP(multi_target), &operator, value.node);
+            return value;
         }
         case PM_SOURCE_ENCODING_NODE:
         case PM_FALSE_NODE:
@@ -21811,7 +21778,8 @@ parse_equal(pm_parser_t *parser, pm_node_t *node, pm_binding_power_t previous_bi
             // and we will replace them with local variable writes.
             parser_lex(parser);
             pm_reduction_t value = parse_assignment_values(parser, previous_binding_power, binding_power, flags, PM_ERR_EXPECT_EXPRESSION_AFTER_EQUAL, (uint16_t) (depth + 1));
-            return pm_reduction(parse_unwriteable_write(parser, node, &operator, value.node));
+            pm_node_t *write = parse_unwriteable_write(parser, node, &operator, value.node);
+            return PM_NODE_FLAG_P(write, PM_WRITE_NODE_FLAGS_IMPLICIT_ARRAY) ? pm_statement_reduction(write) : pm_reduction(write);
         }
         default:
             // In this case we have an = sign, but we don't know what
@@ -21943,7 +21911,7 @@ parse_and_equal(pm_parser_t *parser, pm_node_t *node, pm_binding_power_t previou
             parser_lex(parser);
 
             pm_parser_err_token(parser, &operator, PM_ERR_AMPAMPEQ_MULTI_ASSIGN);
-            return pm_reduction(node);
+            return pm_statement_reduction(node);
         }
         default:
             parser_lex(parser);
@@ -22075,7 +22043,7 @@ parse_or_equal(pm_parser_t *parser, pm_node_t *node, pm_binding_power_t previous
         case PM_MULTI_WRITE_NODE: {
             parser_lex(parser);
             pm_parser_err_token(parser, &operator, PM_ERR_PIPEPIPEEQ_MULTI_ASSIGN);
-            return pm_reduction(node);
+            return pm_statement_reduction(node);
         }
         default:
             parser_lex(parser);
@@ -22203,7 +22171,7 @@ parse_operator_equal(pm_parser_t *parser, pm_node_t *node, pm_binding_power_t pr
         case PM_MULTI_WRITE_NODE: {
             parser_lex(parser);
             pm_parser_err_token(parser, &operator, PM_ERR_OPERATOR_MULTI_ASSIGN);
-            return pm_reduction(node);
+            return pm_statement_reduction(node);
         }
         default:
             parser_lex(parser);
@@ -22491,11 +22459,9 @@ parse_expression_infix(pm_parser_t *parser, pm_reduction_t left, pm_binding_powe
  * Check after parsing a prefix and after each infix reduction.
  */
 static bool
-parse_expression_terminator(pm_parser_t *parser, pm_reduction_t *reduction) {
-    pm_node_t *node = reduction->node;
+parse_expression_terminator(const pm_parser_t *parser, enum pm_reduction_kind kind) {
     pm_binding_power_t left = pm_binding_powers[parser->current.type].left;
-
-    switch (PM_REDUCTION_KIND(*reduction)) {
+    switch (kind) {
         case PM_REDUCTION_COMMAND:
         case PM_REDUCTION_BRACE_COMMAND:
             return left > PM_BINDING_POWER_COMPOSITION;
@@ -22511,44 +22477,12 @@ parse_expression_terminator(pm_parser_t *parser, pm_reduction_t *reduction) {
             return left > PM_BINDING_POWER_MODIFIER;
         case PM_REDUCTION_DEFAULT:
         case PM_REDUCTION_PARENTHESIZED_ARGUMENT:
-            break;
-    }
-
-    switch (PM_NODE_TYPE(node)) {
-        case PM_MULTI_WRITE_NODE:
-            return left > PM_BINDING_POWER_MODIFIER;
-        case PM_CLASS_VARIABLE_WRITE_NODE:
-        case PM_CONSTANT_PATH_WRITE_NODE:
-        case PM_CONSTANT_WRITE_NODE:
-        case PM_GLOBAL_VARIABLE_WRITE_NODE:
-        case PM_INSTANCE_VARIABLE_WRITE_NODE:
-        case PM_LOCAL_VARIABLE_WRITE_NODE:
-            return PM_NODE_FLAG_P(node, PM_WRITE_NODE_FLAGS_IMPLICIT_ARRAY) && left > PM_BINDING_POWER_MODIFIER;
-        case PM_CALL_NODE:
-            // Calls with an implicit array on the right-hand side are
-            // statements and can only be followed by modifiers.
-            if (PM_NODE_FLAG_P(node, PM_CALL_NODE_FLAGS_IMPLICIT_ARRAY)) {
-                return left > PM_BINDING_POWER_MODIFIER;
-            }
-
-            if (left > PM_BINDING_POWER_COMPOSITION && pm_command_call_value_p(node)) {
-                /* Preserve the command_call reduction for a surrounding `!`. */
-                reduction->kind = PM_REDUCTION_COMMAND;
-                return true;
-            }
-
-            PRISM_FALLTHROUGH
-        case PM_SUPER_NODE:
-            /* A block call can still take a call operator. */
-            if (left > PM_BINDING_POWER_COMPOSITION && left < PM_BINDING_POWER_CALL && pm_block_call_p(node)) {
-                reduction->kind = PM_REDUCTION_COMMAND;
-                return true;
-            }
-
-            return false;
-        default:
+        case PM_REDUCTION_ERROR_RECOVERY_BLOCK_CALL:
             return false;
     }
+
+    PRISM_ASSERT(false && "unreachable");
+    return false;
 }
 
 /**
@@ -22567,40 +22501,8 @@ parse_expression(pm_parser_t *parser, pm_binding_power_t binding_power, uint8_t 
 
     pm_reduction_t left = parse_expression_prefix(parser, binding_power, flags, diag_id, depth);
 
-    // Some prefix nodes are statements and can only be followed by modifiers
-    // (if/unless/while/until/rescue) or nothing at all. We check these cheaply
-    // here before entering the infix loop.
-    switch (PM_NODE_TYPE(left.node)) {
-        case PM_ERROR_RECOVERY_NODE:
-            return left;
-        case PM_POST_EXECUTION_NODE:
-        case PM_ALIAS_GLOBAL_VARIABLE_NODE:
-        case PM_ALIAS_METHOD_NODE:
-        case PM_UNDEF_NODE:
-            if (pm_binding_powers[parser->current.type].left > PM_BINDING_POWER_MODIFIER) {
-                return left;
-            }
-            break;
-        case PM_RETURN_NODE:
-        case PM_BREAK_NODE:
-        case PM_NEXT_NODE:
-        case PM_CALL_NODE:
-        case PM_SUPER_NODE:
-        case PM_YIELD_NODE:
-        case PM_DEF_NODE:
-            if (parse_expression_terminator(parser, &left)) {
-                return left;
-            }
-            break;
-        case PM_SYMBOL_NODE:
-        case PM_INTERPOLATED_SYMBOL_NODE:
-            if (pm_symbol_node_label_p(parser, left.node)) {
-                return left;
-            }
-            break;
-        default:
-            break;
-    }
+    if (PM_NODE_TYPE_P(left.node, PM_ERROR_RECOVERY_NODE) || pm_symbol_node_label_p(parser, left.node)) return left;
+    if (parse_expression_terminator(parser, PM_REDUCTION_KIND(left))) return left;
 
     return parse_expression_infixes(parser, left, binding_power, flags, depth);
 }
@@ -22621,7 +22523,7 @@ parse_expression_infixes(pm_parser_t *parser, pm_reduction_t left, pm_binding_po
         current_binding_powers.binary
      ) {
         left = parse_expression_infix(parser, left, binding_power, current_binding_powers.right, flags, (uint16_t) (depth + 1));
-        if (parse_expression_terminator(parser, &left)) return left;
+        if (parse_expression_terminator(parser, PM_REDUCTION_KIND(left))) return left;
 
         // If the operator is nonassoc and we should not be able to parse the
         // upcoming infix operator, break.
