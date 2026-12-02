@@ -890,6 +890,28 @@ method_entry_cref(const rb_callable_method_entry_t *me)
     }
 }
 
+#if VM_CHECK_MODE > 0
+/* A cref is shareable only once it has been published to other Ractors, so one we reach
+ * from here must be either shareable or our own.  An unshareable cref of another
+ * Ractor means some path published it without rb_vm_cref_make_shareable(). */
+static const rb_cref_t *
+vm_check_cref_reachable(const rb_cref_t *cref)
+{
+    for (const rb_cref_t *c = cref; c && c != (void *)1; c = c->next) {
+        if (RB_OBJ_SHAREABLE_P((VALUE)c)) {
+            for (const rb_cref_t *n = c->next; n && n != (void *)1; n = n->next) {
+                if (!RB_OBJ_SHAREABLE_P((VALUE)n)) rb_bug("shareable cref %p has an unshareable next %p", (void *)c, (void *)n);
+            }
+            break;
+        }
+        if (rb_gc_obj_foreign_p((VALUE)c)) rb_bug("reached another Ractor's unshareable cref %p", (void *)c);
+    }
+    return cref;
+}
+#else
+#define vm_check_cref_reachable(cref) (cref)
+#endif
+
 #if VM_CHECK_MODE == 0
 PUREFUNC(static rb_cref_t *check_cref(VALUE, int));
 #endif
@@ -904,9 +926,9 @@ check_cref(VALUE obj, int can_be_svar)
 
     switch (imemo_type(obj)) {
       case imemo_ment:
-        return method_entry_cref((rb_callable_method_entry_t *)obj);
+        return (rb_cref_t *)vm_check_cref_reachable(method_entry_cref((rb_callable_method_entry_t *)obj));
       case imemo_cref:
-        return (rb_cref_t *)obj;
+        return (rb_cref_t *)vm_check_cref_reachable((rb_cref_t *)obj);
       case imemo_svar:
         if (can_be_svar) {
             return check_cref(((struct vm_svar *)obj)->cref_or_me, FALSE);
