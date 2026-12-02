@@ -2443,12 +2443,12 @@ parse_rat(const char *s, const char *const e, int strict, int raise)
             if (strict) return Qnil;
             den = ONE;
         }
+        else if (strict && skip_ws(s, e) != e) {
+            return Qnil;
+        }
         else if (den == ZERO) {
             if (!raise) return Qnil;
             rb_num_zerodiv();
-        }
-        else if (strict && skip_ws(s, e) != e) {
-            return Qnil;
         }
         else {
             nexp = rb_int_minus(nexp, dexp);
