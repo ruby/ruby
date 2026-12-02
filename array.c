@@ -8540,6 +8540,11 @@ rb_ary_sum(int argc, VALUE *argv, VALUE ary)
             if (isinf(f)) continue;
 
             t = f + x;
+            if (isinf(t)) {
+                /* overflowed; the compensation would be -t and make f + c NaN */
+                f = t;
+                continue;
+            }
             if (fabs(f) >= fabs(x))
                 c += ((f - t) + x);
             else
