@@ -756,6 +756,13 @@ class TestGemRequire < Gem::TestCase
     end
   end
 
+  def test_kernel_require_is_defined_in_an_internal_file
+    out, _ = capture_subprocess_io do
+      system(*ruby_with_rubygems_in_load_path, "--disable=gems", "-rrubygems", "-e", "print Kernel.instance_method(:require).source_location[0]")
+    end
+    assert_match(/\A<internal:.*kernel_require\.rb>\z/, out)
+  end
+
   def test_no_crash_when_overriding_warn_with_warning_module
     Dir.mktmpdir("warn_test") do |dir|
       File.write(dir + "/main.rb", "module Warning; def warn(str); super; end; end; warn 'Foo Bar'")

@@ -1504,15 +1504,9 @@ Gem::Specification.load_defaults
 require_relative "rubygems/core_ext/kernel_gem"
 
 path = File.join(__dir__, "rubygems/core_ext/kernel_require.rb")
-# When https://bugs.ruby-lang.org/issues/17259 is available, there is no need to override Kernel#warn
-if RUBY_ENGINE == "truffleruby" ||
-   RUBY_ENGINE == "ruby"
-  file = "<internal:#{path}>"
-else
-  require_relative "rubygems/core_ext/kernel_warn"
-  file = path
-end
-eval File.read(path), nil, file
+# Kernel#warn(uplevel:) skips frames from <internal: files ([Feature #17259]),
+# so warnings raised while requiring point at the caller instead of RubyGems.
+eval File.read(path), nil, "<internal:#{path}>"
 
 # bundler/setup has to run before error_highlight, did_you_mean and
 # syntax_suggest are loaded, so that the Gemfile controls their versions
