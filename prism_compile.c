@@ -7111,15 +7111,16 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         break;
       }
       case ISEQ_TYPE_ENSURE: {
-        const pm_node_location_t statements_location = (scope_node->body != NULL ? PM_NODE_START_LOCATION(scope_node->body) : location);
         iseq_set_exception_local_table(iseq);
 
         if (scope_node->body != NULL) {
             PM_COMPILE_POPPED((const pm_node_t *) scope_node->body);
         }
 
-        PUSH_GETLOCAL(ret, statements_location, 1, 0);
-        PUSH_INSN1(ret, statements_location, throw, INT2FIX(0));
+        // The scope node starts at the ensure statements, not at the ensure
+        // keyword like its body, so the rethrow can't precede first_lineno.
+        PUSH_GETLOCAL(ret, location, 1, 0);
+        PUSH_INSN1(ret, location, throw, INT2FIX(0));
         return;
       }
       case ISEQ_TYPE_METHOD: {
