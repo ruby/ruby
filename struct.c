@@ -68,6 +68,10 @@ struct_info_of(VALUE klass)
         VALUE info = RCLASS_STRUCT_INLINE_FIELD(klass);
         if (LIKELY(!NIL_P(info))) return RTYPEDDATA_GET_DATA(info);
     }
+    else if (RCLASS_SINGLETON_P(klass)) {
+        // A singleton class is made without the field.
+        return struct_info_of(rb_class_real(klass));
+    }
     return NULL;
 }
 

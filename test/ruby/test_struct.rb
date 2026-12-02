@@ -589,6 +589,13 @@ module TestStruct
     assert_equal([:a], test.members)
   end
 
+  def test_singleton_class
+    sc = @Struct.new(:a, keyword_init: true).new(a: 0).singleton_class
+    assert_equal([:a], sc.members)
+    assert_equal(true, sc.keyword_init?)
+    assert_raise(TypeError) { sc.new(a: 0) }
+  end
+
   class TopStruct < Test::Unit::TestCase
     include TestStruct
 
