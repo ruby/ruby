@@ -21752,12 +21752,11 @@ parse_equal(pm_parser_t *parser, pm_node_t *node, pm_binding_power_t previous_bi
             }
 
             pm_node_t *write = parse_write(parser, node, &operator, value.node);
-            if (PM_REDUCTION_KIND(value) == PM_REDUCTION_STATEMENT) {
-                /* A shareable constant wraps the write. An invalid call target
-                 * keeps its original arguments and discards the new RHS. */
-                if (PM_NODE_TYPE_P(write, PM_SHAREABLE_CONSTANT_NODE)) return pm_reduction(write);
-                if (PM_NODE_TYPE_P(write, PM_CALL_NODE) && !PM_NODE_FLAG_P(write, PM_CALL_NODE_FLAGS_IMPLICIT_ARRAY)) return pm_reduction(write);
+            /* An invalid call target keeps its original arguments and discards the new RHS. */
+            if (PM_REDUCTION_KIND(value) == PM_REDUCTION_STATEMENT && PM_NODE_TYPE_P(write, PM_CALL_NODE) && !PM_NODE_FLAG_P(write, PM_CALL_NODE_FLAGS_IMPLICIT_ARRAY)) {
+                return pm_reduction(write);
             }
+
             value.node = write;
             return value;
         }
