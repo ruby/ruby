@@ -403,6 +403,16 @@ module Ruby::Prism
       end
     end
 
+    def test_required_keyword_parameter_before_a_newline_in_a_pattern_guard
+      result = Ruby::Prism.parse("case x; in [] if def f(b:\n) end; end")
+      assert_empty result.errors
+      parameter = result.statement.conditions.first.pattern.predicate.parameters.keywords.fetch(0)
+      assert_instance_of RequiredKeywordParameterNode, parameter
+      assert_equal :b, parameter.name
+
+      refute Ruby::Prism.parse_success?("case x; in [] if def f(b:\n1) end; end")
+    end
+
     def test_range_patterns_require_literal_bounds
       %w[.. ... 1.. 1...].each do |range|
         result = Ruby::Prism.parse("case x; in #{range}-2**2; end")
