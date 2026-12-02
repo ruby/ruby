@@ -11,7 +11,7 @@ based on comparisons of their entries.
 An entry <tt>h0[k0]</tt> in one hash
 is equal to an entry <tt>h1[k1]</tt> in another hash
 if and only if the two keys are equal (<tt>k0 == k1</tt>)
-and their two values are equal (<tt>h0[k0] == h1[h1]</tt>).
+and their two values are equal (<tt>h0[k0] == h1[k1]</tt>).
 
 A hash may be a subset or a superset of another hash:
 
