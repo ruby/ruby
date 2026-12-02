@@ -2370,7 +2370,7 @@ read_num(const char **s, const char *const end, VALUE *num, VALUE *nexp)
         fp = rb_int_parse_cstr(*s, end-*s, &e, &count,
                                10, RB_INT_PARSE_UNDERSCORE);
         if (NIL_P(fp))
-            return 1;
+            return ok;
         *s = e;
         {
             VALUE l = f_expt10(*nexp = SIZET2NUM(count));
@@ -2388,12 +2388,17 @@ read_num(const char **s, const char *const end, VALUE *num, VALUE *nexp)
         (*s)++;
     }
     else if (*s + 1 < end && islettere(**s)) {
+        const char *const mark = *s;
+
         (*s)++;
         expsign = read_sign(s, end);
         exp = rb_int_parse_cstr(*s, end-*s, &e, NULL,
                                 10, RB_INT_PARSE_UNDERSCORE);
-        if (NIL_P(exp))
+        if (NIL_P(exp)) {
+            /* leave "e" unconsumed so that the strict parser rejects it */
+            *s = mark;
             return 1;
+        }
         *s = e;
         if (exp != ZERO) {
             if (expsign == '-') {
