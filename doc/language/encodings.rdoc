@@ -9,7 +9,7 @@ often shortened to _encoding_, is a mapping between:
 - Characters in a specific character set.
 
 Some character sets contain only 1-byte characters;
-{US-ASCII}[https://en.wikipedia.org/wiki/ASCII], for example, has 256 1-byte characters.
+{US-ASCII}[https://en.wikipedia.org/wiki/ASCII], for example, has 128 1-byte characters.
 This string, encoded in US-ASCII, has six characters that are stored as six bytes:
 
   s = 'Hello!'.encode(Encoding::US_ASCII)  # => "Hello!"
