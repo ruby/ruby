@@ -16896,33 +16896,38 @@ typedef enum {
     PM_STRING_CONCAT_INVALID
 } pm_string_concat_result_t;
 
-static PRISM_INLINE const pm_encoding_t *
-pm_string_non_ascii_encoding(const pm_string_node_t *string, const pm_encoding_t *source_encoding) {
-    return pm_string_ascii_only_p(&string->unescaped) ? NULL : pm_string_node_encoding(string, source_encoding);
-}
-
-/* Adjacent plain strings inside an interpolation fold into one literal.
- * A nested interpolation, even of a literal, starts a separate run. */
 static bool
 pm_string_concat_literal_encoding(const pm_node_t *value, const pm_encoding_t *source_encoding, const pm_encoding_t **encoding) {
-    if (value == NULL) return false;
+    if (value == NULL) {
+        return false;
+    }
+
     if (PM_NODE_TYPE_P(value, PM_STRING_NODE)) {
-        *encoding = pm_string_non_ascii_encoding((const pm_string_node_t *) value, source_encoding);
+        const pm_string_node_t *string = (const pm_string_node_t *) value;
+        *encoding = pm_string_ascii_only_p(&string->unescaped) ? NULL : pm_string_node_encoding(string, source_encoding);
         return true;
     }
-    if (!PM_NODE_TYPE_P(value, PM_INTERPOLATED_STRING_NODE)) return false;
-    const pm_interpolated_string_node_t *concat = (const pm_interpolated_string_node_t *) value;
-    if (concat->opening_loc.length != 0) return false;
 
-    const pm_node_t *node;
-    PM_NODE_LIST_FOREACH(&concat->parts, index, node) {
-        if (!PM_NODE_TYPE_P(node, PM_STRING_NODE)) return false;
-        const pm_encoding_t *next = pm_string_non_ascii_encoding((const pm_string_node_t *) node, source_encoding);
-        /* An incompatible pair was diagnosed while parsing the concatenation. */
-        if (!pm_encoding_concat(encoding, next)) *encoding = NULL;
+    if (!PM_NODE_TYPE_P(value, PM_INTERPOLATED_STRING_NODE)) {
+        return false;
     }
 
-    return true;
+    switch (value->flags & PM_STRING_CONCAT_ENCODING_MASK) {
+        case PM_STRING_CONCAT_ENCODING_ASCII_ONLY:
+            *encoding = NULL;
+            return true;
+        case PM_STRING_CONCAT_ENCODING_SOURCE:
+            *encoding = source_encoding;
+            return true;
+        case PM_STRING_CONCAT_ENCODING_UTF8:
+            *encoding = PM_ENCODING_UTF_8_ENTRY;
+            return true;
+        case PM_STRING_CONCAT_ENCODING_BINARY:
+            *encoding = PM_ENCODING_ASCII_8BIT_ENTRY;
+            return true;
+        default:
+            return false;
+    }
 }
 
 /* Check one operand in a run of literal string parts. */
@@ -17076,6 +17081,7 @@ parse_strings(pm_parser_t *parser, pm_node_t *current, const pm_encoding_t *curr
     PRISM_ASSERT(parser->current.type == PM_TOKEN_STRING_BEGIN);
     pm_string_parts_t container = { .encoding = current_encoding };
     const pm_node_t *current_tail = current;
+    bool plain_literals = true;
 
     while (match1(parser, PM_TOKEN_STRING_BEGIN)) {
         pm_node_t *node = NULL;
@@ -17258,17 +17264,23 @@ parse_strings(pm_parser_t *parser, pm_node_t *current, const pm_encoding_t *curr
             // Otherwise we need to check the type of the node we just parsed.
             // If it cannot be concatenated with the previous node, then we'll
             // need to add a syntax error.
-            if (!PM_NODE_TYPE_P(node, PM_STRING_NODE) && !PM_NODE_TYPE_P(node, PM_INTERPOLATED_STRING_NODE)) {
-                pm_parser_err_node(parser, node, PM_ERR_STRING_CONCATENATION);
-                first_part = NULL;
-                last_part = NULL;
+            if (!PM_NODE_TYPE_P(node, PM_STRING_NODE)) {
+                plain_literals = false;
+                if (!PM_NODE_TYPE_P(node, PM_INTERPOLATED_STRING_NODE)) {
+                    pm_parser_err_node(parser, node, PM_ERR_STRING_CONCATENATION);
+                    first_part = NULL;
+                    last_part = NULL;
+                }
             }
 
             // If we haven't already started the parts of our container for
             // concatenation, we'll do that now.
             if (container.list.size == 0) {
-                if (!PM_NODE_TYPE_P(current, PM_STRING_NODE) && !PM_NODE_TYPE_P(current, PM_INTERPOLATED_STRING_NODE)) {
-                    pm_parser_err_node(parser, current, PM_ERR_STRING_CONCATENATION);
+                if (!PM_NODE_TYPE_P(current, PM_STRING_NODE)) {
+                    plain_literals = false;
+                    if (!PM_NODE_TYPE_P(current, PM_INTERPOLATED_STRING_NODE)) {
+                        pm_parser_err_node(parser, current, PM_ERR_STRING_CONCATENATION);
+                    }
                 }
 
                 /* A multipart heredoc supplies the encoding of its trailing literal text. */
@@ -17283,7 +17295,23 @@ parse_strings(pm_parser_t *parser, pm_node_t *current, const pm_encoding_t *curr
     }
 
     if (container.list.size > 0) {
-        return pm_string_parts_to_string(parser, NULL, &container, NULL);
+        pm_node_t *node = pm_string_parts_to_string(parser, NULL, &container, NULL);
+
+        if (parser->encoding_changed && plain_literals) {
+            pm_node_flags_t flag = PM_STRING_CONCAT_ENCODING_SOURCE;
+
+            if (container.encoding == NULL) {
+                flag = PM_STRING_CONCAT_ENCODING_ASCII_ONLY;
+            } else if (container.encoding == PM_ENCODING_UTF_8_ENTRY) {
+                flag = PM_STRING_CONCAT_ENCODING_UTF8;
+            } else if (container.encoding == PM_ENCODING_ASCII_8BIT_ENTRY) {
+                flag = PM_STRING_CONCAT_ENCODING_BINARY;
+            }
+
+            pm_node_flag_set(node, flag);
+        }
+
+        return node;
     }
 
     return current;

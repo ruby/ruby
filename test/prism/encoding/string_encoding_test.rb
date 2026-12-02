@@ -163,6 +163,16 @@ module Ruby::Prism
       assert_equal ['"\xcd"', '#{"\u3042" "\xcd" "\u3042"}'], errors.map { |error| error.location.slice }
     end
 
+    def test_concatenation_encodings_survive_until_heredoc_dedent
+      first = '#{"\u3042" ""}'
+      middle = '#{"a" "b"}' * 32
+      last = '#{"" "\xcd"}'
+      source = "<<~H\n  #{first}#{middle}#{last}\nH\n"
+      errors = Ruby::Prism.parse(source, encoding: "US-ASCII").errors
+      assert_equal ["string literal encodings differ (UTF-8 / ASCII-8BIT)"], errors.map(&:message)
+      assert_equal last, errors.first.location.slice
+    end
+
     def test_encoding_at_heredoc_interpolation
       unicode = '#{?\u3042}'
       raw = "\x9Da".b
