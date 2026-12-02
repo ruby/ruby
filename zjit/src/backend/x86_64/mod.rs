@@ -320,10 +320,10 @@ impl Assembler {
     /// need to be split with registers after `alloc_regs`, e.g. for `compile_exits`, so
     /// this splits them and uses scratch registers for it.
     pub fn x86_scratch_split(&mut self, block_order: &[BlockId]) {
-        /// For some instructions, we want to be able to lower a 64-bit operand
-        /// without requiring more registers to be available in the register
-        /// allocator. So we just use the SCRATCH0_OPND register temporarily to hold
-        /// the value before we immediately use it.
+        /// For instructions taking a 32-bit immediate sign-extended to 64 bits, we want to be
+        /// able to lower any 64-bit LIR immediate without requiring more registers to be
+        /// available in the register allocator. So we use a scratch register, `scratch_opnd`,
+        /// to temporarily hold the value before we immediately use it.
         fn split_64bit_immediate(asm: &mut Assembler, opnd: Opnd, scratch_opnd: Opnd) -> Opnd {
             match opnd {
                 Opnd::Imm(value) => {
@@ -345,6 +345,29 @@ impl Assembler {
                     }
                 },
                 _ => opnd
+            }
+        }
+
+        /// The smallest operand size in bits, among 8, 16, 32, and 64, that can hold the
+        /// immediate. None when the operand is not an immediate. An operation narrower
+        /// than 64 bits takes an immediate of its own size, so a signed immediate may
+        /// fit as either a signed or an unsigned value. E.g. both -1 and 0xff fit 8 bits.
+        fn immediate_size(opnd: Opnd) -> Option<u8> {
+            match opnd {
+                Opnd::Imm(value) => Some(imm_num_bits(value).min(uimm_num_bits(value as u64))),
+                Opnd::UImm(value) => Some(uimm_num_bits(value)),
+                _ => None,
+            }
+        }
+
+        /// A 64-bit operation with an immediate potentially needs a register, so splitting can
+        /// return a 64-bit operand. To avoid an operand size mismatch with a narrower operation
+        /// (32, 16, or 8 bits), we lower to an x86 immediate if at all possible. Narrower
+        /// operations take an immediate matching their operation size.
+        fn is_narrow_op_imm(sizer: Opnd, opnd: Opnd) -> bool {
+            match (sizer.num_bits(), immediate_size(opnd)) {
+                (Some(operand_size), Some(size)) => operand_size < 64 && size <= operand_size,
+                _ => false,
             }
         }
 
@@ -513,8 +536,10 @@ impl Assembler {
                         asm_mov(asm, *out, *left, SCRATCH0_OPND);
                         *left = *out;
 
-                        // Phase 6: Split large right immediates (>32-bit) into a register.
-                        *right = split_64bit_immediate(asm, *right, SCRATCH1_OPND);
+                        // Phase 6: Split right immediates that the instruction can't encode into a register.
+                        if !is_narrow_op_imm(*out, *right) {
+                            *right = split_64bit_immediate(asm, *right, SCRATCH1_OPND);
+                        }
 
                         // Phase 7: Emit the instruction.
                         asm.push_insn(insn);
@@ -551,20 +576,7 @@ impl Assembler {
                         *right = split_stack_membase(asm, *right, SCRATCH0_OPND);
                         *right = split_if_both_memory(asm, *right, *left, SCRATCH0_OPND);
 
-                        let num_bits = match right {
-                            Opnd::Imm(value) => Some(imm_num_bits(*value).min(uimm_num_bits(*value as u64))),
-                            Opnd::UImm(value) => Some(uimm_num_bits(*value)),
-                            _ => None
-                        };
-
-                        // If the immediate is less than 64 bits (like 32, 16, 8), and the operand
-                        // sizes match, then we can represent it as an immediate in the instruction
-                        // without moving it to a register first.
-                        // IOW, 64 bit immediates must always be moved to a register
-                        // before comparisons, where other sizes may be encoded
-                        // directly in the instruction.
-                        let use_imm = num_bits.is_some() && left.num_bits() == num_bits && num_bits.unwrap() < 64;
-                        if !use_imm {
+                        if !is_narrow_op_imm(*left, *right) {
                             *right = split_64bit_immediate(asm, *right, SCRATCH0_OPND);
                         }
                         asm.push_insn(insn);
@@ -1933,6 +1945,29 @@ mod tests {
         0x2c: cmp ecx, 0x80000000
         0x32: cmp ecx, 0x80000000
         ");
+    }
+
+    #[test]
+    fn test_alu_32_bits_with_imm_above_i32_max() {
+        // Regression test: an immediate in 0x8000_0000..=0xffff_ffff fits a 32-bit
+        // operand, but it used to be moved into a 64-bit scratch register as if the
+        // operand were 64 bits, which panicked on mismatched operand sizes.
+        let (mut asm, mut cb) = setup_asm();
+        let sink = Opnd::Reg(RAX_REG.with_num_bits(32));
+
+        let out = asm.add(Opnd::Reg(RCX_REG.with_num_bits(32)), Opnd::Imm(0x8000_0000));
+        asm.mov(sink, out);
+        let out = asm.and(Opnd::mem(32, Opnd::Reg(RCX_REG), 0), Opnd::UImm(0xffff_ffff));
+        asm.mov(sink, out);
+        asm.compile_with_num_regs(&mut cb, 1);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov eax, ecx
+        0x2: add eax, 0x80000000
+        0x8: mov eax, dword ptr [rcx]
+        0xa: and eax, 0xffffffff
+        ");
+        assert_snapshot!(cb.hexdump(), @"89c881c0000000808b0183e0ff");
     }
 
     #[test]
