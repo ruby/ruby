@@ -128,9 +128,11 @@ class TestSocket < Test::Unit::TestCase
   def test_getnameinfo_short_unix_sockaddr
     flags = Socket::NI_NUMERICHOST | Socket::NI_NUMERICSERV
     sockaddr = Socket.sockaddr_un("a" * 100)
+    short = sockaddr.byteslice(0, 2)
+    short.setbyte(0, short.bytesize) if sockaddr.getbyte(0) == sockaddr.bytesize # sa_len
     begin
       Socket.getnameinfo(sockaddr, flags)
-      _, serv = Socket.getnameinfo(sockaddr.byteslice(0, 2), flags)
+      _, serv = Socket.getnameinfo(short, flags)
     rescue Socket::ResolutionError
       omit "getnameinfo does not support AF_UNIX"
     end
