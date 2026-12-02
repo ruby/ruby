@@ -1988,7 +1988,7 @@ rb_hash_init(rb_execution_context_t *ec, VALUE hash, VALUE capa_value, VALUE ifn
         }
     }
     else {
-        RHASH_SET_IFNONE(hash, ifnone_unset == Qtrue ? Qnil : ifnone);
+        SET_DEFAULT(hash, ifnone_unset == Qtrue ? Qnil : ifnone);
     }
 
     hash_verify(hash);

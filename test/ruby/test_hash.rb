@@ -2090,6 +2090,19 @@ class TestHashOnly < Test::Unit::TestCase
     end
   end
 
+  def test_reinitialize_clears_default_proc
+    h = Hash.new { 2 }
+    h.send(:initialize, 3)
+    assert_nil(h.default_proc)
+    assert_equal(3, h.default)
+    assert_equal(3, h[:q])
+
+    h = Hash.new { 2 }
+    h.send(:initialize)
+    assert_nil(h.default_proc)
+    assert_nil(h[:q])
+  end
+
   def test_replace_memory_leak
     assert_no_memory_leak([], "#{<<-"begin;"}", "#{<<-'end;'}", rss: true, samples: 2..100)
     h = ("aa".."zz").each_with_index.to_h
