@@ -2343,6 +2343,11 @@ rb_int_round(VALUE num, int ndigits, enum ruby_num_rounding_mode mode)
 static VALUE
 rb_int_floor(VALUE num, int ndigits)
 {
+    /* Avoid computing a huge 10**-ndigits when the result is 0 */
+    if (!int_neg_p(num) && int_round_zero_p(num, ndigits)) {
+        return INT2FIX(0);
+    }
+
     VALUE f = int_pow(10, -ndigits);
     if (FIXNUM_P(num) && FIXNUM_P(f)) {
         SIGNED_VALUE x = FIX2LONG(num), y = FIX2LONG(f);
@@ -2364,6 +2369,11 @@ rb_int_floor(VALUE num, int ndigits)
 static VALUE
 rb_int_ceil(VALUE num, int ndigits)
 {
+    /* Avoid computing a huge 10**-ndigits when the result is 0 */
+    if (!int_pos_p(num) && int_round_zero_p(num, ndigits)) {
+        return INT2FIX(0);
+    }
+
     VALUE f = int_pow(10, -ndigits);
     if (FIXNUM_P(num) && FIXNUM_P(f)) {
         SIGNED_VALUE x = FIX2LONG(num), y = FIX2LONG(f);
