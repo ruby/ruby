@@ -484,6 +484,10 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   Integer index within the range of Array indices.  An index past the `int`
   range used to raise `RangeError`. [[Feature #22400]]
 
+* On Windows, a script read from stdin, as in `ruby < script.rb`, now
+  defaults to UTF-8 as a script file does.  It used to default to the
+  locale encoding, such as Windows-31J on a CP932 console.
+
 ## Stdlib compatibility issues
 
 * prism is now a bundled gem.  Under Bundler, `require "prism"` needs prism
