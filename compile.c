@@ -13256,14 +13256,14 @@ ibf_load_small_value_nullable(const struct ibf_load *load, ibf_offset_t *offset)
 static void
 ibf_dump_write_small_int32(struct ibf_dump *dump, int32_t x)
 {
-    ibf_dump_write_small_value(dump, ((uint32_t)x << 1) ^ -(uint32_t)(x < 0)); // zigzag encoding.
+    ibf_dump_write_small_value(dump, ((uint32_t)x << 1) ^ (x < 0 ? 0xffffffff : 0)); // zigzag encoding.
 }
 
 static int32_t
 ibf_load_small_int32(const struct ibf_load *load, ibf_offset_t *offset)
 {
     VALUE x = ibf_load_small_value(load, offset);
-    return (int32_t)((x >> 1) ^ -(x & 1));
+    return (int32_t)((x >> 1) ^ (x & 1 ? 0xffffffff : 0));
 }
 
 static void
