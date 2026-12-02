@@ -176,6 +176,25 @@ module Ruby::Prism
       assert_equal unicode, result.errors.first.location.slice
     end
 
+    def test_encoding_between_a_heredoc_and_an_adjacent_string
+      encoding = ENV["PRISM_BUILD_MINIMAL"] ? "ASCII-8BIT" : "Windows-31J"
+      unicode = '#{?\u3042}'
+      suffix = '"\xA2"'
+
+      [["H", unicode], ["-H", unicode], ["~H", unicode], ["~H", "  #{unicode}"]].each do |opening, body|
+        source = "<<#{opening}#{suffix}\n#{body}\nH\n"
+        result = Ruby::Prism.parse(source, encoding: encoding)
+        assert_equal ["string literal encodings differ (UTF-8 / #{encoding})"], result.errors.map(&:message), source
+        assert_equal suffix, result.errors.first.location.slice
+      end
+
+      source = "<<H#{suffix}\n#{unicode}\#{value}\nH\n"
+      assert_predicate Ruby::Prism.parse(source, encoding: encoding), :success?
+
+      source = "<<~H#{suffix}\n  #{unicode}\ntext\nH\n"
+      assert_predicate Ruby::Prism.parse(source, encoding: encoding), :success?
+    end
+
     def test_interpolation_encoding_errors_in_source_order
       errors = Ruby::Prism.parse('"\u3042#{"\xD4"}#{"\xD4" "\u3042"}"', encoding: "ASCII-8BIT").errors
       assert_equal ["string literal encodings differ (UTF-8 / ASCII-8BIT)", "string literal encodings differ (ASCII-8BIT / UTF-8)"], errors.map(&:message)

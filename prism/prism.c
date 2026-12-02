@@ -13151,7 +13151,7 @@ static pm_reduction_t
 parse_expression_infixes(pm_parser_t *parser, pm_reduction_t left, pm_binding_power_t binding_power, uint8_t flags, uint16_t depth);
 
 static pm_node_t *
-parse_heredoc(pm_parser_t *parser, uint16_t depth);
+parse_heredoc(pm_parser_t *parser, uint16_t depth, const pm_encoding_t **trailing_encoding);
 
 static pm_node_t *
 parse_variable(pm_parser_t *parser, const pm_token_t *name);
@@ -13203,7 +13203,7 @@ parse_resource_recovery(pm_parser_t *parser, uint16_t depth) {
 static void
 parse_discard_token(pm_parser_t *parser, uint16_t depth) {
     if (match1(parser, PM_TOKEN_HEREDOC_START)) {
-        (void) parse_heredoc(parser, depth);
+        (void) parse_heredoc(parser, depth, NULL);
     } else {
         parser_lex(parser);
     }
@@ -16929,8 +16929,7 @@ pm_string_concat_encoding(pm_parser_t *parser, const pm_node_t *part, const pm_e
  * parts. Return false on the first incompatible pair, after finishing the trim.
  */
 static bool
-parse_heredoc_dedent(pm_parser_t *parser, pm_node_list_t *nodes, size_t common_whitespace) {
-    const pm_encoding_t *encoding = NULL;
+parse_heredoc_dedent(pm_parser_t *parser, pm_node_list_t *nodes, size_t common_whitespace, const pm_encoding_t **encoding) {
     bool valid_encoding = true;
 
     // The next node should be dedented if it's the first node in the list or if
@@ -16944,7 +16943,7 @@ parse_heredoc_dedent(pm_parser_t *parser, pm_node_list_t *nodes, size_t common_w
     pm_node_t *node;
     PM_NODE_LIST_FOREACH(nodes, read_index, node) {
         if (parser->encoding_changed && valid_encoding) {
-            valid_encoding = pm_string_concat_encoding(parser, node, &encoding) != PM_STRING_CONCAT_INVALID;
+            valid_encoding = pm_string_concat_encoding(parser, node, encoding) != PM_STRING_CONCAT_INVALID;
         }
 
         // We're not manipulating child nodes that aren't strings. In this case
@@ -17045,9 +17044,9 @@ pm_string_parts_to_symbol(pm_parser_t *parser, const pm_token_t *opening, pm_str
  * Parse a set of strings that could be concatenated together.
  */
 static PRISM_INLINE pm_node_t *
-parse_strings(pm_parser_t *parser, pm_node_t *current, bool accepts_label, uint16_t depth) {
+parse_strings(pm_parser_t *parser, pm_node_t *current, const pm_encoding_t *current_encoding, bool accepts_label, uint16_t depth) {
     PRISM_ASSERT(parser->current.type == PM_TOKEN_STRING_BEGIN);
-    pm_string_parts_t container = { 0 };
+    pm_string_parts_t container = { .encoding = current_encoding };
     const pm_node_t *current_tail = current;
 
     while (match1(parser, PM_TOKEN_STRING_BEGIN)) {
@@ -17244,7 +17243,11 @@ parse_strings(pm_parser_t *parser, pm_node_t *current, bool accepts_label, uint1
                     pm_parser_err_node(parser, current, PM_ERR_STRING_CONCATENATION);
                 }
 
-                pm_string_parts_append_operand(parser, &container, current, current_tail, current_tail);
+                /* A multipart heredoc supplies the encoding of its trailing literal text. */
+                if (parser->encoding_changed && container.encoding == NULL && current_tail != NULL) {
+                    pm_string_concat_encoding(parser, current_tail, &container.encoding);
+                }
+                pm_node_list_open_append(&parser->node_chunks, &container.list, current);
             }
 
             pm_string_parts_append_operand(parser, &container, node, first_part, last_part);
@@ -17649,7 +17652,7 @@ parse_pattern_hash(pm_parser_t *parser, pm_constant_id_set_t *captures, pm_node_
             pm_node_t *key;
 
             if (match1(parser, PM_TOKEN_STRING_BEGIN)) {
-                key = parse_strings(parser, NULL, true, (uint16_t) (depth + 1));
+                key = parse_strings(parser, NULL, NULL, true, (uint16_t) (depth + 1));
 
                 if (PM_NODE_TYPE_P(key, PM_INTERPOLATED_SYMBOL_NODE)) {
                     pm_parser_err_node(parser, key, PM_ERR_PATTERN_HASH_KEY_INTERPOLATED);
@@ -19517,7 +19520,7 @@ parse_hash(pm_parser_t *parser, uint16_t depth) {
 }
 
 static pm_node_t *
-parse_heredoc(pm_parser_t *parser, uint16_t depth) {
+parse_heredoc(pm_parser_t *parser, uint16_t depth, const pm_encoding_t **trailing_encoding) {
     if (PRISM_UNLIKELY(depth >= PRISM_DEPTH_MAXIMUM || pm_parser_stack_exhausted(parser))) {
         return parse_resource_recovery(parser, depth);
     }
@@ -19633,9 +19636,13 @@ parse_heredoc(pm_parser_t *parser, uint16_t depth) {
                 pm_node_flag_set(node, PM_INTERPOLATED_STRING_NODE_FLAGS_DEDENTED);
             }
 
-            if (!parse_heredoc_dedent(parser, nodes, common_whitespace) && PM_NODE_TYPE_P(node, PM_INTERPOLATED_STRING_NODE)) {
+            if (!parse_heredoc_dedent(parser, nodes, common_whitespace, &parts.encoding) && PM_NODE_TYPE_P(node, PM_INTERPOLATED_STRING_NODE)) {
                 pm_interpolated_string_node_static_flags_clear(node);
             }
+        }
+
+        if (trailing_encoding != NULL && PM_NODE_TYPE_P(node, PM_INTERPOLATED_STRING_NODE)) {
+            *trailing_encoding = parts.encoding;
         }
     }
 
@@ -20848,7 +20855,7 @@ parse_char(pm_parser_t *parser, uint16_t depth) {
     /* Characters can be followed by strings in which case they are
      * automatically concatenated. */
     if (match1(parser, PM_TOKEN_STRING_BEGIN)) {
-        return parse_strings(parser, node, false, (uint16_t) (depth + 1));
+        return parse_strings(parser, node, NULL, false, (uint16_t) (depth + 1));
     }
 
     return node;
@@ -21057,9 +21064,10 @@ parse_expression_prefix(pm_parser_t *parser, pm_binding_power_t binding_power, u
         case PM_TOKEN_METHOD_NAME:
             return parse_identifier(parser, binding_power, flags, depth);
         case PM_TOKEN_HEREDOC_START: {
-            pm_node_t *node = parse_heredoc(parser, depth);
+            const pm_encoding_t *encoding = NULL;
+            pm_node_t *node = parse_heredoc(parser, depth, &encoding);
             if (match1(parser, PM_TOKEN_STRING_BEGIN)) {
-                return pm_reduction(parse_strings(parser, node, false, (uint16_t) (depth + 1)));
+                return pm_reduction(parse_strings(parser, node, encoding, false, (uint16_t) (depth + 1)));
             }
             return pm_reduction(node);
         }
@@ -21215,7 +21223,7 @@ parse_expression_prefix(pm_parser_t *parser, pm_binding_power_t binding_power, u
         case PM_TOKEN_UPLUS:
             return parse_unary_call(parser, binding_power, flags, depth, "+@", 2);
         case PM_TOKEN_STRING_BEGIN:
-            return pm_reduction(parse_strings(parser, NULL, flags & PM_PARSE_ACCEPTS_LABEL, (uint16_t) (depth + 1)));
+            return pm_reduction(parse_strings(parser, NULL, NULL, flags & PM_PARSE_ACCEPTS_LABEL, (uint16_t) (depth + 1)));
         case PM_TOKEN_SYMBOL_BEGIN:
             return pm_reduction(parse_symbol(parser, PM_LEX_STATE_END, (uint16_t) (depth + 1)));
         default: {
