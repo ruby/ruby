@@ -246,6 +246,14 @@ module Ruby::Prism
       assert Ruby::Prism.parse_success?("def f; yield if false; end")
     end
 
+    def test_yield_inside_defined_across_scope_boundaries
+      ["class C; yield; end", "module M; yield; end", "class << self; yield; end"].each do |body|
+        errors = Ruby::Prism.parse("defined?(#{body})\n#{body}").errors
+        assert_equal [:invalid_yield], errors.map(&:type), body
+        assert_equal 2, errors.first.location.start_line, body
+      end
+    end
+
     def test_endless_method_rescue_rejects_unattached_do_block
       result = Ruby::Prism.parse("relay def f = 1 rescue 2 do end")
 

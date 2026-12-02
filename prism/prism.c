@@ -18400,70 +18400,6 @@ ensure_valid_retry(pm_parser_t *parser, const pm_node_t *node) {
 }
 
 /**
- * Ensures that the current yield token is valid in the current context.
- */
-static void
-ensure_valid_yield(pm_parser_t *parser, const pm_yield_node_t *node) {
-    for (const pm_context_frame_t *frame = context_top(parser); frame->context != PM_CONTEXT_NONE; frame--) {
-        switch (frame->context) {
-            case PM_CONTEXT_DEF:
-            case PM_CONTEXT_DEF_PARAMS:
-            case PM_CONTEXT_DEFINED:
-                // These are the good cases. We're allowed to have a block exit
-                // in these contexts.
-                return;
-            case PM_CONTEXT_CLASS:
-            case PM_CONTEXT_MAIN:
-            case PM_CONTEXT_MODULE:
-            case PM_CONTEXT_SCLASS:
-                // These are the bad cases. We're not allowed to have a retry in
-                // these contexts.
-                pm_parser_err_node(parser, UP(node), PM_ERR_INVALID_YIELD);
-                return;
-            case PM_CONTEXT_NONE:
-            case PM_CONTEXT_MAXIMUM:
-                // This case should never happen.
-                PRISM_ASSERT(false && "unreachable");
-                break;
-            case PM_CONTEXT_BEGIN:
-            case PM_CONTEXT_RESCUE_ELSE:
-            case PM_CONTEXT_ENSURE:
-            case PM_CONTEXT_RESCUE:
-            case PM_CONTEXT_RESCUE_HEADER:
-            case PM_CONTEXT_BLOCK_BRACES:
-            case PM_CONTEXT_BLOCK_KEYWORDS:
-            case PM_CONTEXT_BLOCK_PARAMETERS:
-            case PM_CONTEXT_CASE_IN:
-            case PM_CONTEXT_CASE_WHEN:
-            case PM_CONTEXT_DEFAULT_PARAMS:
-            case PM_CONTEXT_ELSE:
-            case PM_CONTEXT_ELSIF:
-            case PM_CONTEXT_EMBEXPR:
-            case PM_CONTEXT_FOR_INDEX:
-            case PM_CONTEXT_FOR:
-            case PM_CONTEXT_IF:
-            case PM_CONTEXT_LAMBDA_BRACES:
-            case PM_CONTEXT_LAMBDA_DO_END:
-            case PM_CONTEXT_LAMBDA_PARAMETERS:
-            case PM_CONTEXT_LOOP_PREDICATE:
-            case PM_CONTEXT_MULTI_TARGET:
-            case PM_CONTEXT_PARENS:
-            case PM_CONTEXT_POSTEXE:
-            case PM_CONTEXT_PREDICATE:
-            case PM_CONTEXT_PREEXE:
-            case PM_CONTEXT_RESCUE_MODIFIER:
-            case PM_CONTEXT_TERNARY:
-            case PM_CONTEXT_UNLESS:
-            case PM_CONTEXT_UNTIL:
-            case PM_CONTEXT_WHILE:
-                // In these contexts we should continue walking up the list of
-                // contexts.
-                break;
-        }
-    }
-}
-
-/**
  * Parse a case expression (the `case` keyword). This handles both case-when and
  * case-in (pattern matching) forms.
  */
@@ -20878,7 +20814,14 @@ parse_yield(pm_parser_t *parser, uint8_t flags, uint16_t depth) {
     }
 
     pm_yield_node_t *node = pm_yield_node_create(parser, &keyword, &arguments.opening_loc, pm_arguments_node_create(parser, &arguments), &arguments.closing_loc);
-    if (!parser->parsing_eval && !parser->partial_script) ensure_valid_yield(parser, node);
+
+    /* A surrounding defined? permits yield even across class and module boundaries. */
+    if (
+        !parser->parsing_eval && !parser->partial_script &&
+        !pm_parser_context_p(parser, PM_CONTEXT_DEFINED) && !context_def_p(context_top(parser))
+    ) {
+        pm_parser_err_node(parser, UP(node), PM_ERR_INVALID_YIELD);
+    }
 
     return pm_call_reduction(UP(node), &arguments);
 }
