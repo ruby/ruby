@@ -3632,6 +3632,7 @@ io_getpartial(VALUE io, VALUE length, VALUE str, int no_exception, int nonblock)
     rb_io_t *fptr;
     rb_len_t n, len;
     struct io_internal_read_struct iis;
+    struct timeval timeout_storage;
     int shrinkable;
 
     if ((len = NUM2LEN(length)) < 0) {
@@ -3666,6 +3667,10 @@ io_getpartial(VALUE io, VALUE length, VALUE str, int no_exception, int nonblock)
         iis.buf = RSTRING_PTR(str);
         iis.capa = len;
         iis.timeout = NULL;
+        if (!nonblock && !NIL_P(fptr->timeout)) {
+            timeout_storage = rb_time_interval(fptr->timeout);
+            iis.timeout = &timeout_storage;
+        }
         n = io_read_memory_locktmp(str, &iis);
         if (n < 0) {
             int e = errno;
@@ -6407,6 +6412,7 @@ rb_io_sysread(int argc, VALUE *argv, VALUE io)
     rb_io_t *fptr;
     rb_len_t n, ilen;
     struct io_internal_read_struct iis;
+    struct timeval timeout_storage;
     int shrinkable;
 
     rb_scan_args(argc, argv, "11", &len, &str);
@@ -6439,6 +6445,10 @@ rb_io_sysread(int argc, VALUE *argv, VALUE io)
     iis.buf = RSTRING_PTR(str);
     iis.capa = ilen;
     iis.timeout = NULL;
+    if (!NIL_P(fptr->timeout)) {
+        timeout_storage = rb_time_interval(fptr->timeout);
+        iis.timeout = &timeout_storage;
+    }
     n = io_read_memory_locktmp(str, &iis);
 
     if (n < 0) {
