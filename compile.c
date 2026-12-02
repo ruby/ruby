@@ -9191,9 +9191,19 @@ compile_resbody(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node,
 }
 
 static int
+stmts_first_lineno(const NODE *stmts)
+{
+    // nd_line is the condition's line in a multi-line `stmt if cond`, while a
+    // `begin; rescue; end` statement has the `begin` line but nd_loc after it.
+    const NODE *first = nd_type_p(stmts, NODE_BLOCK) ? RNODE_BLOCK(stmts)->nd_head : stmts;
+    const int line = nd_first_lineno(stmts);
+    return nd_line(first) < line ? nd_line(first) : line;
+}
+
+static int
 compile_ensure(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, int popped)
 {
-    const int line = nd_line(RNODE_ENSURE(node)->nd_ensr);
+    const int line = stmts_first_lineno(RNODE_ENSURE(node)->nd_ensr);
     const NODE *line_node = node;
     DECL_ANCHOR(ensr);
     const rb_iseq_t *ensure = NEW_CHILD_ISEQ(RNODE_ENSURE(node)->nd_ensr,
