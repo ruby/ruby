@@ -752,6 +752,14 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
   exceeds it, YJIT pauses compilation until the budget is raised, which
   spreads the warmup overhead over a longer period. [[Feature #22236]]
 
+## Miscellaneous changes
+
+* Official binary packages of Ruby built with MSVC (mswin) are published
+  for x64 and arm64 at https://cache.ruby-lang.org/pub/ruby/binaries/mswin64/,
+  along with daily builds of master.  They are listed in
+  https://cache.ruby-lang.org/pub/ruby/binaries/index.json.  See
+  doc/distribution/windows.md for their layout and names.  [[Misc #22180]]
+
 [Bug #18661]: https://bugs.ruby-lang.org/issues/18661
 [Bug #18947]: https://bugs.ruby-lang.org/issues/18947
 [Bug #22273]: https://bugs.ruby-lang.org/issues/22273
@@ -796,6 +804,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22444]: https://bugs.ruby-lang.org/issues/22444
 [Feature #22483]: https://bugs.ruby-lang.org/issues/22483
 [Feature #22503]: https://bugs.ruby-lang.org/issues/22503
+[Misc #22180]: https://bugs.ruby-lang.org/issues/22180
 [PR #17201]: https://github.com/ruby/ruby/pull/17201
 [PR #19333]: https://github.com/ruby/ruby/pull/19333
 [GH-psych #805]: https://github.com/ruby/psych/pull/805
