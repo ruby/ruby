@@ -7386,6 +7386,26 @@ fn test_attr_writer() {
 }
 
 #[test]
+fn test_attr_writer_with_keyword_argument() {
+    eval("
+        class C
+          attr_writer :foo
+          alias set_foo foo=
+          def initialize
+            @foo = 4
+          end
+          def get_foo = @foo
+        end
+        def test(c)
+          c.set_foo(k: 5)
+          c.get_foo
+        end
+        test(C.new)
+    ");
+    assert_snapshot!(assert_compiles("c = C.new; [test(c), test(c)]"), @"[{k: 5}, {k: 5}]");
+}
+
+#[test]
 fn test_getconstant() {
     eval("
         class Foo
@@ -8886,6 +8906,19 @@ fn test_struct_set() {
           :frozen_error
         end
     "), @"[42, 42, :frozen_error]");
+}
+
+#[test]
+fn test_struct_set_with_keyword_argument() {
+    assert_snapshot!(inspect("
+        C = Struct.new(:foo) { alias set_foo foo= }
+        def test(c)
+          c.set_foo(k: 5)
+          c.foo
+        end
+        c = C.new
+        [test(c), test(c)]
+    "), @"[{k: 5}, {k: 5}]");
 }
 
 #[test]
