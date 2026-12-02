@@ -127,6 +127,41 @@ class TestIseqLoad < Test::Unit::TestCase
     Object.undef_method(:test_break_ensure_def_method) rescue nil
   end
 
+  def test_line_before_first_lineno
+    a = ISeq.compile("x = 1\ny = 2", __FILE__, __FILE__, 10).to_a
+    assert_equal(10, a[8])
+    body = a[13].map { |e| e == 11 ? 9 : e }
+    e = assert_raise(ArgumentError) { ISeq.iseq_load(a[0..12] << body) }
+    assert_equal("line 9 is before the first line 10", e.message)
+  end
+
+  def test_missing_lines_default_to_first_lineno
+    a = ISeq.compile("x = 1\ny = 2", __FILE__, __FILE__, 10).to_a
+    body = a[13].grep_v(Integer)
+    b = ISeq.iseq_load(a[0..12] << body).to_a
+    assert_equal([10], b[13].grep(Integer))
+  end
+
+  def test_roundtrip_non_positive_lines
+    src = <<~RUBY
+      x = 1
+      [x].each do |y|
+        y + 1
+      end
+      begin
+        x
+      rescue
+        nil
+      ensure
+        x
+      end
+    RUBY
+    [0, -3].each do |line|
+      assert_iseq_roundtrip(src, line)
+      assert_equal(line, ISeq.compile(src, __FILE__, __FILE__, line).to_a[13].grep(Integer).first)
+    end
+  end
+
   def test_kwarg
     assert_iseq_roundtrip "#{<<~"begin;"}\n#{<<~'end;'}"
     begin;
