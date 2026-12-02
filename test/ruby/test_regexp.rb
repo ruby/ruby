@@ -743,6 +743,8 @@ class TestRegexp < Test::Unit::TestCase
     require "rbconfig/sizeof"
     max = 2 ** (RbConfig::SIZEOF['rb_len_t'] * 8 - 1) - 1
     assert_equal(["foo", "bar", "baz", nil], m[1..max])
+    assert_equal(["foo", "bar", "baz", nil], m[1, max])
+    assert_equal(["baz", nil], m[-2, max])
   end
 
   def test_match_values_at
