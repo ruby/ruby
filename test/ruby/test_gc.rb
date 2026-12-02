@@ -1891,7 +1891,7 @@ class TestGc < Test::Unit::TestCase
   end
 
   # Stale shref bits keep overwritten graphs alive across local GCs. Before the
-  # shareable + shref-retained check, nothing counted them toward a global GC.
+  # shref-retained check, nothing counted them toward a global GC.
   def test_shref_retained_garbage_triggers_global_gc
     omit 'default GC only' unless GC.config[:implementation] == 'default'
     omit 'stress' if GC.stress
@@ -1980,8 +1980,8 @@ class TestGc < Test::Unit::TestCase
     RUBY
   end
 
-  # The shareable-objects check stays on even before any local major has set the
-  # shareable + shref-retained limit.
+  # Shareable garbage triggers a global GC through the shareable-objects check alone;
+  # the shref-retained check does not count shareable objects.
   def test_shareable_garbage_triggers_global_gc
     omit 'default GC only' unless GC.config[:implementation] == 'default'
     omit 'stress' if GC.stress

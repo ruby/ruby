@@ -729,16 +729,15 @@ typedef struct rb_objspace {
     size_t incremental_mark_step_allocated_slots;
 
     /* Inputs of the global GC trigger, all owned by this objspace's thread.
-     * shareable_objects is the live population of shareable objects; exceeding the
-     * limit requests a global GC. */
+     * shareable_objects is the live population of shareable objects. exceeding the
+     * limit requests a global GC. After a single objspace major mark, this is zeroed. */
     size_t shareable_objects;
     size_t shareable_objects_limit;
-    /* Slots that only shrefs keep alive, measured by each local major and zeroed by a
-     * global GC.  The shareable objects created since the last global GC plus these are
-     * checked against shareable_retained_limit, which that global GC derives from this
-     * objspace's live slots. */
+    /* Slots that only shrefs keep alive, measured by each multi-objspace local major.
+     * A precise mark (a global GC, or a major while this is the only objspace) zeroes
+     * both, as does objspace creation; while shareable_retained_limit is 0, the next
+     * local major derives it from its measurement. */
     size_t shref_retained_slots;
-    size_t shareable_objects_at_global;
     size_t shareable_retained_limit;
     /* Whether the last mark ran the pinned walk; the sweep asserts on it. */
     unsigned char last_cycle_pinned;
@@ -7893,17 +7892,22 @@ gc_marks_finish(rb_objspace_t *objspace)
         gc_mark_stacked_objects_all(objspace);
 
         if (is_full_marking(objspace)) {
-            objspace->shref_retained_slots = objspace->marked_slots - marked_before - shareable_pins;
+            size_t retained = objspace->marked_slots - marked_before - shareable_pins;
+            objspace->shref_retained_slots = retained;
+            if (objspace->shareable_retained_limit == 0) {
+                size_t limit = (size_t)(retained * gc_params.shareable_retained_limit_factor);
+                if (limit < gc_params.shareable_retained_limit_min) limit = gc_params.shareable_retained_limit_min;
+                objspace->shareable_retained_limit = limit;
+            }
         }
     }
     else if (rb_gc_single_objspace_p() && is_full_marking(objspace)) {
         /* A single-objspace major frees shareable objects and shref graphs like any other,
          * so start counting what a local GC cannot free from here. */
         objspace->shareable_objects = 0;
-        objspace->shareable_objects_at_global = 0;
         objspace->shref_retained_slots = 0;
         objspace->shareable_objects_limit = gc_params.shareable_objects_limit_min;
-        objspace->shareable_retained_limit = gc_params.shareable_retained_limit_min;
+        objspace->shareable_retained_limit = 0;
     }
 
     gc_update_weak_references(objspace);
@@ -9059,8 +9063,7 @@ gc_need_global_p(rb_objspace_t *objspace)
     if (objspace->flags.during_postmortem) return false;
     if (objspace->shareable_objects > objspace->shareable_objects_limit) return true;
     if (gc_params.shareable_retained_limit_min != 0 &&
-        objspace->shareable_objects - objspace->shareable_objects_at_global + objspace->shref_retained_slots >
-            objspace->shareable_retained_limit) {
+        objspace->shref_retained_slots > objspace->shareable_retained_limit) {
         return true;
     }
     /* A zombie's garbage only a global cycle reclaims, but what survived the last one
@@ -10178,13 +10181,10 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
         if (new_limit < gc_params.shareable_objects_limit_min) new_limit = gc_params.shareable_objects_limit_min;
         objspace->shareable_objects_limit = new_limit;
 
-        /* marked_slots is the live count from the unified mark.  It includes every shref graph
-         * still alive, so with a factor above 1 that graph cannot retrigger on its own. */
-        objspace->shareable_objects_at_global = survivors;
+        /* The unified mark cannot tell a live shref graph from other live objects, so the
+         * next local major, which sees mostly live shref graphs this soon, sets the limit. */
         objspace->shref_retained_slots = 0;
-        size_t retained_limit = (size_t)(objspace->marked_slots * gc_params.shareable_retained_limit_factor);
-        if (retained_limit < gc_params.shareable_retained_limit_min) retained_limit = gc_params.shareable_retained_limit_min;
-        objspace->shareable_retained_limit = retained_limit;
+        objspace->shareable_retained_limit = 0;
     }
 
     /* Deferred non-thread-safe frees: the world is already stopped here, so reap them
@@ -11911,7 +11911,7 @@ rb_gc_impl_set_params(void *objspace_ptr)
     }
     get_envparam_double("RUBY_GC_SHAREABLE_OBJECTS_LIMIT_FACTOR", &gc_params.shareable_objects_limit_factor, 1.0, 0.0, FALSE);
 
-    /* Zero or negative turns the shareable + shref-retained check off. */
+    /* Zero or negative turns the shref-retained check off. */
     if (envparam_nonpositive_p("RUBY_GC_SHAREABLE_RETAINED_LIMIT_MIN")) {
         if (RTEST(ruby_verbose)) {
             fprintf(stderr, "RUBY_GC_SHAREABLE_RETAINED_LIMIT_MIN=%s disables the shareable retained limit\n",
@@ -11919,8 +11919,8 @@ rb_gc_impl_set_params(void *objspace_ptr)
         }
         gc_params.shareable_retained_limit_min = 0;
     }
-    else if (get_envparam_size("RUBY_GC_SHAREABLE_RETAINED_LIMIT_MIN", &gc_params.shareable_retained_limit_min, 0)) {
-        objspace->shareable_retained_limit = gc_params.shareable_retained_limit_min;
+    else {
+        get_envparam_size("RUBY_GC_SHAREABLE_RETAINED_LIMIT_MIN", &gc_params.shareable_retained_limit_min, 0);
     }
     get_envparam_double("RUBY_GC_SHAREABLE_RETAINED_LIMIT_FACTOR", &gc_params.shareable_retained_limit_factor, 1.0, 0.0, FALSE);
 }
@@ -13717,7 +13717,7 @@ rb_gc_impl_objspace_init(void *objspace_ptr)
 
     malloc_limit = gc_params.malloc_limit_min;
     objspace->shareable_objects_limit = gc_params.shareable_objects_limit_min;
-    objspace->shareable_retained_limit = gc_params.shareable_retained_limit_min;
+    objspace->shareable_retained_limit = 0;
 #ifdef MALLOC_COUNTERS_NEED_LOCK
     rb_native_mutex_initialize(&objspace->malloc_counters.lock);
 #endif
