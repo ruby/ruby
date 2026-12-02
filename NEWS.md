@@ -520,6 +520,13 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
     * `require "net/http"` no longer loads resolv.  Code that uses `Resolv`
       has to `require "resolv"` itself.
 
+* Resolv
+
+    * On Windows other than Cygwin, the default configuration now comes from
+      the registry even when `/etc/resolv.conf` exists.  That path resolves
+      against the current drive there, so a stray `etc\resolv.conf` at the
+      drive root used to shadow the DNS settings of the system.
+
 * Socket
 
     * `TCPSocket.new` now connects through Happy Eyeballs Version 2 on
