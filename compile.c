@@ -12897,7 +12897,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 19
+#define IBF_DEVEL_VERSION 20
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -12946,6 +12946,7 @@ struct ibf_load_buffer {
     VALUE obj_list; /* [obj0, ...] */
     unsigned int obj_list_size;
     ibf_offset_t obj_list_offset;
+    ibf_offset_t *obj_offsets;
 };
 
 struct ibf_load {
@@ -14257,8 +14258,10 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     buffer.obj_list_offset = (ibf_offset_t)ibf_load_small_value(load, &reading_pos);
     buffer.obj_list_size = (ibf_offset_t)ibf_load_small_value(load, &reading_pos);
     buffer.obj_list = pinned_list_new(buffer.obj_list_size);
+    VALUE obj_offsets_tmp;
 
     load->current_buffer = &buffer;
+    ibf_load_object_offsets(load, ALLOCV_N(ibf_offset_t, obj_offsets_tmp, buffer.obj_list_size));
     reading_pos = body_offset;
 #endif
 
@@ -14442,6 +14445,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
 
 #if IBF_ISEQ_ENABLE_LOCAL_BUFFER
     load->current_buffer = saved_buffer;
+    ALLOCV_END(obj_offsets_tmp);
 #endif
     verify_call_cache(iseq);
 
@@ -15146,6 +15150,39 @@ static const ibf_load_object_function load_object_functions[RUBY_T_MASK+1] = {
     ibf_load_object_unsupported, /* 0x1f */
 };
 
+#if USE_LAZY_LOAD
+/* Lazily loaded iseqs are completed after the entry point returns, so the
+ * loader owns the offsets and frees them along with itself. */
+# define IBF_LOAD_ALLOC_OBJ_OFFSETS(load, ptr) \
+    VALUE ptr##_tmp = 0; \
+    ibf_offset_t *ptr = ALLOC_N(ibf_offset_t, (load)->current_buffer->obj_list_size)
+# define IBF_LOAD_FREE_OBJ_OFFSETS(load, ptr) ((void)(ptr##_tmp))
+#else
+# define IBF_LOAD_ALLOC_OBJ_OFFSETS(load, ptr) \
+    VALUE ptr##_tmp; \
+    ibf_offset_t *ptr = ALLOCV_N(ibf_offset_t, ptr##_tmp, (load)->current_buffer->obj_list_size)
+# define IBF_LOAD_FREE_OBJ_OFFSETS(load, ptr) \
+    ((load)->current_buffer->obj_offsets = NULL, ALLOCV_END(ptr##_tmp))
+#endif
+
+static void
+ibf_load_object_offsets(const struct ibf_load *load, ibf_offset_t *offsets)
+{
+    struct ibf_load_buffer *buffer = load->current_buffer;
+    ibf_offset_t reading_pos = buffer->obj_list_offset;
+    buffer->obj_offsets = offsets;
+    ibf_offset_t offset = 0;
+
+    for (unsigned int i = 0; i < buffer->obj_list_size; i++) {
+        VALUE delta = ibf_load_small_value(load, &reading_pos);
+        if (delta >= buffer->size - offset) {
+            rb_raise(rb_eIndexError, "object offset out of range");
+        }
+        offset += (ibf_offset_t)delta;
+        offsets[i] = offset;
+    }
+}
+
 static VALUE
 ibf_load_object(const struct ibf_load *load, VALUE object_index)
 {
@@ -15155,13 +15192,12 @@ ibf_load_object(const struct ibf_load *load, VALUE object_index)
     else {
         VALUE obj = pinned_list_fetch(load->current_buffer->obj_list, (long)object_index);
         if (!obj) {
-            ibf_offset_t *offsets = (ibf_offset_t *)(load->current_buffer->obj_list_offset + load->current_buffer->buff);
-            ibf_offset_t offset = offsets[object_index];
+            ibf_offset_t offset = load->current_buffer->obj_offsets[object_index];
             const struct ibf_object_header header = ibf_load_object_object_header(load, &offset);
 
 #if IBF_ISEQ_DEBUG
-            fprintf(stderr, "ibf_load_object: list=%#x offsets=%p offset=%#x\n",
-                    load->current_buffer->obj_list_offset, (void *)offsets, offset);
+            fprintf(stderr, "ibf_load_object: list=%#x offset=%#x\n",
+                    load->current_buffer->obj_list_offset, offset);
             fprintf(stderr, "ibf_load_object: type=%#x special=%d frozen=%d internal=%d\n",
                     header.type, header.special_const, header.frozen, header.internal);
 #endif
@@ -15218,15 +15254,21 @@ ibf_dump_object_list(struct ibf_dump *dump, ibf_offset_t *obj_list_offset, unsig
 
     st_foreach(obj_table, ibf_dump_object_list_i, (st_data_t)&args);
 
-    IBF_W_ALIGN(ibf_offset_t);
     *obj_list_offset = ibf_dump_pos(dump);
 
     st_index_t size = obj_table->num_entries;
     st_index_t i;
+    ibf_offset_t prev_offset = 0;
 
+    // Objects are dumped in list order, so offsets are monotonically increasing.
+    // So we store individual objects sizes instead, which is enough information
+    // to rebuild the offset list, but is more compact.
+    // The tradeoff is that it can't directly be indexed, it has to be decoded
+    // first.
     for (i=0; i<size; i++) {
         ibf_offset_t offset = NUM2UINT(RARRAY_AREF(offset_list, i));
-        IBF_WV(offset);
+        ibf_dump_write_small_value(dump, offset - prev_offset);
+        prev_offset = offset;
     }
 
     *obj_list_size = (unsigned int)size;
@@ -15467,8 +15509,8 @@ ibf_load_setup_bytes(struct ibf_load *load, VALUE loader_obj, const char *bytes,
         rb_raise(rb_eArgError, "unaligned iseq list offset: %u",
                  header->iseq_list_offset);
     }
-    if (load->global_buffer.obj_list_offset % RUBY_ALIGNOF(ibf_offset_t)) {
-        rb_raise(rb_eArgError, "unaligned object list offset: %u",
+    if (load->global_buffer.obj_list_offset >= load->global_buffer.size) {
+        rb_raise(rb_eArgError, "object list offset out of range: %u",
                  load->global_buffer.obj_list_offset);
     }
 }
@@ -15505,13 +15547,25 @@ static void
 ibf_loader_free(void *ptr)
 {
     struct ibf_load *load = (struct ibf_load *)ptr;
+#if USE_LAZY_LOAD
+    if (load->global_buffer.obj_offsets) {
+        SIZED_FREE_N(load->global_buffer.obj_offsets, load->global_buffer.obj_list_size);
+    }
+#endif
     SIZED_FREE(load);
 }
 
 static size_t
 ibf_loader_memsize(const void *ptr)
 {
-    return sizeof(struct ibf_load);
+    size_t size = sizeof(struct ibf_load);
+#if USE_LAZY_LOAD
+    const struct ibf_load *load = (const struct ibf_load *)ptr;
+    if (load->global_buffer.obj_offsets) {
+        size += load->global_buffer.obj_list_size * sizeof(ibf_offset_t);
+    }
+#endif
+    return size;
 }
 
 static const rb_data_type_t ibf_load_type = {
@@ -15529,16 +15583,25 @@ ibf_load_set_path(struct ibf_load *load, VALUE path, VALUE realpath)
     RB_OBJ_WRITE(load->loader_obj, &load->realpath_override, rb_fstring(realpath));
 }
 
+static const rb_iseq_t *
+iseq_ibf_load(struct ibf_load *load, VALUE fname, VALUE path)
+{
+    IBF_LOAD_ALLOC_OBJ_OFFSETS(load, obj_offsets);
+    ibf_load_object_offsets(load, obj_offsets);
+    ibf_load_set_path(load, fname, path);
+    rb_iseq_t *iseq = ibf_load_iseq(load, 0);
+    IBF_LOAD_FREE_OBJ_OFFSETS(load, obj_offsets);
+    return iseq;
+}
+
 const rb_iseq_t *
 rb_iseq_ibf_load(VALUE str, VALUE fname, VALUE path)
 {
     struct ibf_load *load;
-    rb_iseq_t *iseq;
     VALUE loader_obj = TypedData_Make_Struct(0, struct ibf_load, &ibf_load_type, load);
-
     ibf_load_setup(load, loader_obj, str);
-    ibf_load_set_path(load, fname, path);
-    iseq = ibf_load_iseq(load, 0);
+
+    const rb_iseq_t *iseq = iseq_ibf_load(load, fname, path);
 
     RB_GC_GUARD(loader_obj);
     return iseq;
@@ -15548,12 +15611,10 @@ const rb_iseq_t *
 rb_iseq_ibf_load_bytes(const char *bytes, size_t size, VALUE fname, VALUE path)
 {
     struct ibf_load *load;
-    rb_iseq_t *iseq;
     VALUE loader_obj = TypedData_Make_Struct(0, struct ibf_load, &ibf_load_type, load);
-
     ibf_load_setup_bytes(load, loader_obj, bytes, size);
-    ibf_load_set_path(load, fname, path);
-    iseq = ibf_load_iseq(load, 0);
+
+    const rb_iseq_t *iseq = iseq_ibf_load(load, fname, path);
 
     RB_GC_GUARD(loader_obj);
     return iseq;
@@ -15607,6 +15668,8 @@ rb_iseq_dup_with_independent_caches(const rb_iseq_t *src_root)
     struct ibf_load *load;
     VALUE loader_obj = TypedData_Make_Struct(0, struct ibf_load, &ibf_load_type, load);
     ibf_load_setup(load, loader_obj, str);
+    IBF_LOAD_ALLOC_OBJ_OFFSETS(load, obj_offsets);
+    ibf_load_object_offsets(load, obj_offsets);
 
     /* What the loader could not reconstruct is the same for every iseq in
      * the subtree: the only absent parent is the top's, every absent
@@ -15650,6 +15713,7 @@ rb_iseq_dup_with_independent_caches(const rb_iseq_t *src_root)
     if (ISEQ_PC2BRANCHINDEX(src_root) != Qnil) {
         iseq_subtree_copy_pc2branchindex(dump, load);
     }
+    IBF_LOAD_FREE_OBJ_OFFSETS(load, obj_offsets);
 
     RB_GC_GUARD(dump_obj);
     RB_GC_GUARD(loader_obj);
