@@ -4412,6 +4412,11 @@ method_super_method(VALUE method)
             // Refined methods need this check before superclass determination
             klass = RBASIC(klass)->klass;
         }
+        else if (data->me->defined_class && RB_TYPE_P(data->me->defined_class, T_CLASS) &&
+                 data->me->owner != data->me->defined_class) {
+            // Alias of a superclass method: super in its body starts above the original class
+            klass = data->me->defined_class;
+        }
         super_class = RCLASS_SUPER(RCLASS_ORIGIN(klass));
         mid = def->original_id;
     }
