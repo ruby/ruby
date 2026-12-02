@@ -6305,7 +6305,7 @@ rb_big_fdiv_double(VALUE x, VALUE y)
     dx = big2dbl(x);
     if (FIXNUM_P(y)) {
         dy = (double)FIX2LONG(y);
-        if (isinf(dx))
+        if (isinf(dx) && dy != 0.0)
             return big_fdiv_int(x, rb_int2big(FIX2LONG(y)));
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
@@ -6315,7 +6315,10 @@ rb_big_fdiv_double(VALUE x, VALUE y)
         dy = RFLOAT_VALUE(y);
         if (isnan(dy))
             return dy;
-        if (isinf(dx))
+        /* x is finite, so x / +-Inf is a signed zero, not Inf / Inf */
+        if (isinf(dy))
+            return (BIGNUM_SIGN(x) ? 1.0 : -1.0) / dy;
+        if (isinf(dx) && dy != 0.0)
             return big_fdiv_float(x, y);
     }
     else {

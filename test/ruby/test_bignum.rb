@@ -778,6 +778,21 @@ class TestBignum < Test::Unit::TestCase
     assert_in_delta(1E+300, (10**500).fdiv(1E+200), 1E+285)
   end
 
+  def test_huge_fdiv_zero_and_infinity
+    huge = 2**1024
+    assert_equal(Float::INFINITY, huge.fdiv(0))
+    assert_equal(-Float::INFINITY, (-huge).fdiv(0))
+    assert_equal(Float::INFINITY, huge.fdiv(0.0))
+    assert_equal(-Float::INFINITY, huge.fdiv(-0.0))
+    assert_equal(-Float::INFINITY, (-huge).fdiv(0.0))
+
+    # 1 / signed zero checks the sign of the zero
+    assert_equal(Float::INFINITY, 1 / huge.fdiv(Float::INFINITY))
+    assert_equal(-Float::INFINITY, 1 / (-huge).fdiv(Float::INFINITY))
+    assert_equal(-Float::INFINITY, 1 / huge.fdiv(-Float::INFINITY))
+    assert_equal(-Float::INFINITY, 1 / (2**64).fdiv(-Float::INFINITY))
+  end
+
   def test_obj_fdiv
     o = Object.new
     def o.coerce(x); [x, 2**100]; end
