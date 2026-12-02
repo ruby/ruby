@@ -9939,6 +9939,45 @@ fn test_struct_initialize_on_frozen_receiver() {
 }
 
 #[test]
+fn test_struct_initialize_on_receiver_with_singleton_class() {
+    assert_snapshot!(inspect("
+        S = Struct.new(:a, :b) do
+          def reinit(x) = initialize(x)
+        end
+
+        C = S.new(1, 2)
+
+        # Defining this method gives C a singleton class, which replaces S as C's exact class.
+        def C.throw_away_singleton_method = 0
+
+        def test(x) = C.reinit(x)
+        test 3
+        test 4
+        C.to_a
+    "), @"[4, nil]");
+}
+
+#[test]
+fn test_struct_initialize_on_keyword_init_receiver_with_singleton_class() {
+    assert_snapshot!(inspect("
+        S = Struct.new(:a, :b, keyword_init: true) do
+          def reinit(h) = initialize(h)
+        end
+
+        C = S.new(a: 1, b: 2)
+
+        # Defining this method gives C a singleton class, which replaces S as C's exact class.
+        def C.throw_away_singleton_method = 0
+
+        # With keyword_init: true, the positional Hash is treated as keywords.
+        def test(x) = C.reinit({a: x, b: x})
+        test 3
+        test 4
+        C.to_a
+    "), @"[4, 4]");
+}
+
+#[test]
 fn test_opt_case_dispatch() {
     eval("
         def test(x)

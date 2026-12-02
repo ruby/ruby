@@ -15260,6 +15260,56 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_inline_struct_initialize_on_receiver_with_singleton_class() {
+        eval(r#"
+            S = Struct.new(:a, :b) do
+              def reinit(x) = initialize(x)
+            end
+
+            C = S.new(1, 2)
+
+            # Defining this method gives C a singleton class, which replaces S as C's exact class.
+            def C.throw_away_singleton_method = 0
+
+            def test(x) = C.reinit(x)
+            test 3
+            test 4
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:11:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint SingleRactorMode
+          PatchPoint StableConstantNames(0x1008, C)
+          v16:ObjectSubclass[VALUE(0x1010)] = Const Value(VALUE(0x1010))
+          PatchPoint NoEPEscape(test)
+          PatchPoint MethodRedefined(#<Class:#<S>>@0x1018, reinit@0x1020, cme:0x1028)
+          PushInlineFrame :reinit, v16 (0x1050), num_args=1
+          PatchPoint MethodRedefined(#<Class:#<S>>@0x1018, initialize@0x1070, cme:0x1078)
+          v51:CUInt64 = LoadField v16, :RBASIC_FLAGS@0x10a0
+          v52:CUInt64 = GuardNoBitsSet v51, RUBY_FL_FREEZE=CUInt64(2048)
+          v53:NilClass = Const Value(nil)
+          StoreField v16, :a@0x10a1, v10
+          WriteBarrier v16, v10
+          StoreField v16, :b@0x10a2, v53
+          PatchPoint NoEPEscape(reinit)
+          PopInlineFrame
+          CheckInterrupts
+          Return v53
+        ");
+    }
+
+    #[test]
     fn test_inline_struct_aref_embedded() {
         eval(r#"
             C = Struct.new(:foo)
