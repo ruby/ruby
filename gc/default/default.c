@@ -7896,6 +7896,15 @@ gc_marks_finish(rb_objspace_t *objspace)
             objspace->shref_retained_slots = objspace->marked_slots - marked_before - shareable_pins;
         }
     }
+    else if (rb_gc_single_objspace_p() && is_full_marking(objspace)) {
+        /* A single-objspace major frees shareable objects and shref graphs like any other,
+         * so start counting what a local GC cannot free from here. */
+        objspace->shareable_objects = 0;
+        objspace->shareable_objects_at_global = 0;
+        objspace->shref_retained_slots = 0;
+        objspace->shareable_objects_limit = gc_params.shareable_objects_limit_min;
+        objspace->shareable_retained_limit = gc_params.shareable_retained_limit_min;
+    }
 
     gc_update_weak_references(objspace);
 
