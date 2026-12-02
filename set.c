@@ -2520,13 +2520,13 @@ rb_set_size(VALUE set)
  *   Returns whether +self+ considers only identity
  *   when comparing elements.
  * - #proper_subset? (aliased as #<):
- *   Returns whether the given enumerable is a proper subset of +self+.
+ *   Returns whether +self+ is a proper subset of the given enumerable.
  * - #proper_superset? (aliased as #>):
- *   Returns whether the given enumerable is a proper superset of +self+.
+ *   Returns whether +self+ is a proper superset of the given enumerable.
  * - #subset? (aliased as #<=):
- *   Returns whether the given object is a subset of +self+.
+ *   Returns whether +self+ is a subset of the given object.
  * - #superset? (aliased as #>=):
- *   Returns whether the given enumerable is a superset of +self+.
+ *   Returns whether +self+ is a superset of the given enumerable.
  *
  * === Methods for Querying
  *
