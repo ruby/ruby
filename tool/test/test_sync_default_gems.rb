@@ -483,6 +483,45 @@ class TestPrismFixup < Test::Unit::TestCase
   end
 end
 
+  class TestReplaceRdocRef < Test::Unit::TestCase
+    DOCS = "https://docs.ruby-lang.org/en/master"
+
+    def assert_replace_rdoc_ref(expected, src)
+      Dir.mktmpdir do |dir|
+        file = File.join(dir, "test.rb")
+        File.binwrite(file, src)
+        assert_equal(expected != src, SyncDefaultGems.replace_rdoc_ref(file))
+        assert_equal(expected, File.binread(file))
+      end
+    end
+
+    def test_class
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP]\n", "# [#{DOCS}/Net/HTTP.html]\n")
+    end
+
+    def test_method
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP#get]\n", "# [#{DOCS}/Net/HTTP.html#method-i-get]\n")
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP.start]\n", "# [#{DOCS}/Net/HTTP.html#method-c-start]\n")
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP#max_version=]\n", "# [#{DOCS}/Net/HTTP.html#attribute-i-max_version-3D]\n")
+    end
+
+    def test_label
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP@Proxies]\n", "# [#{DOCS}/Net/HTTP.html#class-Net::HTTP-label-Proxies]\n")
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP@Proxies]\n", "# [#{DOCS}/Net/HTTP.html#label-Proxies]\n")
+    end
+
+    def test_rdoc_page
+      assert_replace_rdoc_ref("# [rdoc-ref:syntax.rdoc]\n", "# [#{DOCS}/syntax_rdoc.html]\n")
+      assert_replace_rdoc_ref("# [rdoc-ref:syntax.rdoc@Literals]\n", "# [#{DOCS}/doc/syntax_rdoc.html#label-Literals]\n")
+    end
+
+    def test_unknown_anchor
+      src = "# [#{DOCS}/Object.html#class-object-whats-here]\n"
+      assert_replace_rdoc_ref(src, src)
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP#get]\n#{src}", "# [#{DOCS}/Net/HTTP.html#method-i-get]\n#{src}")
+    end
+  end
+
   class TestUpdateDefaultGems < Test::Unit::TestCase
     include CaptureProcessOutput
 
