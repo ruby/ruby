@@ -15,8 +15,8 @@ require_relative 'instructions_unification'
 require_relative 'trace_instruction'
 require_relative 'zjit_instruction'
 
-RubyVM::Instructions = RubyVM::BareInstruction.all +
-                       RubyVM::OperandsUnification.all +
+RubyVM::Instructions = RubyVM::OperandsUnification.all +
+                       RubyVM::BareInstruction.all +
                        RubyVM::InstructionsUnification.all +
                        RubyVM::TraceInstruction.all +
                        RubyVM::ZJITInstruction.all
