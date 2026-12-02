@@ -16896,6 +16896,35 @@ typedef enum {
     PM_STRING_CONCAT_INVALID
 } pm_string_concat_result_t;
 
+static PRISM_INLINE const pm_encoding_t *
+pm_string_non_ascii_encoding(const pm_string_node_t *string, const pm_encoding_t *source_encoding) {
+    return pm_string_ascii_only_p(&string->unescaped) ? NULL : pm_string_node_encoding(string, source_encoding);
+}
+
+/* Adjacent plain strings inside an interpolation fold into one literal.
+ * A nested interpolation, even of a literal, starts a separate run. */
+static bool
+pm_string_concat_literal_encoding(const pm_node_t *value, const pm_encoding_t *source_encoding, const pm_encoding_t **encoding) {
+    if (value == NULL) return false;
+    if (PM_NODE_TYPE_P(value, PM_STRING_NODE)) {
+        *encoding = pm_string_non_ascii_encoding((const pm_string_node_t *) value, source_encoding);
+        return true;
+    }
+    if (!PM_NODE_TYPE_P(value, PM_INTERPOLATED_STRING_NODE)) return false;
+    const pm_interpolated_string_node_t *concat = (const pm_interpolated_string_node_t *) value;
+    if (concat->opening_loc.length != 0) return false;
+
+    const pm_node_t *node;
+    PM_NODE_LIST_FOREACH(&concat->parts, index, node) {
+        if (!PM_NODE_TYPE_P(node, PM_STRING_NODE)) return false;
+        const pm_encoding_t *next = pm_string_non_ascii_encoding((const pm_string_node_t *) node, source_encoding);
+        /* An incompatible pair was diagnosed while parsing the concatenation. */
+        if (!pm_encoding_concat(encoding, next)) *encoding = NULL;
+    }
+
+    return true;
+}
+
 /* Check one operand in a run of literal string parts. */
 static pm_string_concat_result_t
 pm_string_concat_encoding(pm_parser_t *parser, const pm_node_t *part, const pm_encoding_t **left) {
@@ -16904,14 +16933,13 @@ pm_string_concat_encoding(pm_parser_t *parser, const pm_node_t *part, const pm_e
         value = pm_statements_node_single_expression_unwrap(((const pm_embedded_statements_node_t *) part)->statements);
     }
 
-    if (value == NULL || !PM_NODE_TYPE_P(value, PM_STRING_NODE)) {
+    const pm_encoding_t *right = NULL;
+    if (!pm_string_concat_literal_encoding(value, parser->encoding, &right)) {
         *left = NULL;
         return PM_STRING_CONCAT_SIGNIFICANT;
     }
 
-    const pm_string_node_t *string = (const pm_string_node_t *) value;
-    const pm_encoding_t *right = pm_string_node_encoding(string, parser->encoding);
-    if (pm_string_ascii_only_p(&string->unescaped)) return PM_STRING_CONCAT_NEUTRAL;
+    if (right == NULL) return PM_STRING_CONCAT_NEUTRAL;
     if (pm_encoding_concat(left, right)) return PM_STRING_CONCAT_SIGNIFICANT;
 
     pm_diagnostic_list_append_slice_slice(

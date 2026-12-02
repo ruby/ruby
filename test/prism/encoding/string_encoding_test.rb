@@ -143,6 +143,26 @@ module Ruby::Prism
       assert_equal '\u3042', errors.first.location.slice
     end
 
+    def test_encoding_of_adjacent_string_literals_inside_interpolation
+      [
+        ['"\xcd#{"\u3042"""}"', "ASCII-8BIT / UTF-8", '#{"\u3042"""}'],
+        ['"#{"" "ascii" "\u3042"}\xcd"', "UTF-8 / ASCII-8BIT", '\xcd'],
+        ['"\xcd#{"a" "b"}\u3042"', "ASCII-8BIT / UTF-8", '\u3042']
+      ].each do |source, encodings, location|
+        errors = Ruby::Prism.parse(source, encoding: "US-ASCII").errors
+        assert_equal ["string literal encodings differ (#{encodings})"], errors.map(&:message), source
+        assert_equal location, errors.first.location.slice
+      end
+
+      ['"\xcd#{"\u3042" "#{value}"}"', '"\xcd#{"" "#{"\u3042"}"}"', '"\xcd#{"ascii" "\xff"}"'].each do |source|
+        assert_predicate Ruby::Prism.parse(source, encoding: "US-ASCII"), :success?, source
+      end
+
+      source = '"\xcd#{"\u3042" "\xcd" "\u3042"}"'
+      errors = Ruby::Prism.parse(source, encoding: "US-ASCII").errors
+      assert_equal ['"\xcd"', '#{"\u3042" "\xcd" "\u3042"}'], errors.map { |error| error.location.slice }
+    end
+
     def test_encoding_at_heredoc_interpolation
       unicode = '#{?\u3042}'
       raw = "\x9Da".b
