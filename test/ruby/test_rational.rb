@@ -816,6 +816,10 @@ class Rational_Test < Test::Unit::TestCase
     ng[ 5, 1, '5e_']
     ng[ 5, 1, '5e_1']
     ng[50, 1, '5e1_']
+    ng[ 5, 1, '5e+']
+    ng[ 5, 1, '5e-']
+    ng[ 5, 1, '5e ']
+    ng[ 5, 1, '5e+ ']
 
     ok[ 50, 33, '5/3.3']
     ok[  5,  3, '5/3e0']
@@ -832,6 +836,10 @@ class Rational_Test < Test::Unit::TestCase
 
     ng[0, 1, '']
     ng[0, 1, ' ']
+    ng[0, 1, '.']
+    ng[0, 1, '-.']
+    ng[0, 1, '. ']
+    ng[5, 1, '5/.']
     ng[5, 1, "\f\n\r\t\v5\0"]
     ng[0, 1, '_']
     ng[0, 1, '_5']
