@@ -859,6 +859,9 @@ pub enum SendFallbackReason {
     /// The runtime block handler at a polymorphic `invokeblock` site did not match any
     /// profiled ISEQ candidate, so the site dispatched through the generic fallback.
     InvokeBlockPolymorphicMiss,
+    /// The runtime `Proc` receiver at a dynamic keyword `Proc#call` site was not eligible
+    /// for direct `jit_entry` dispatch, so the site fell back to a dynamic send.
+    ProcIseqDynamicFallback,
     /// The `sendforward` instruction (argument forwarding `...`) is not yet optimized in
     /// `type_specialize`.
     SendForwardNotSpecialized,
@@ -909,6 +912,7 @@ impl Display for SendFallbackReason {
             SuperTargetNotFound => write!(f, "super: profiled target method cannot be found"),
             InvokeBlockNotSpecialized => write!(f, "InvokeBlock: not yet specialized"),
             InvokeBlockPolymorphicMiss => write!(f, "InvokeBlock: polymorphic dispatch miss"),
+            ProcIseqDynamicFallback => write!(f, "Proc#call: dynamic dispatch fallback"),
             SendForwardNotSpecialized => write!(f, "SendForward: not yet specialized"),
             InvokeSuperForwardNotSpecialized => write!(f, "InvokeSuperForward: not yet specialized"),
             SingleRactorModeRequired => write!(f, "Single-ractor mode required"),
@@ -1358,7 +1362,12 @@ pub enum Insn {
         recv: InsnId,
         args: Vec<InsnId>,
         state: InsnId,
-        cd: *const rb_call_data,
+    },
+    /// Runtime-dispatched direct call to a compiled keyword lambda ISEQ via `ISEQ_BODY(iseq)->jit_entry`.
+    InvokeProcIseqDynamic {
+        proc: InsnId,
+        args: Vec<InsnId>,
+        state: InsnId,
     },
     /// Fast-path `yield`: the enclosing frame's block is a known ISEQ block, so push its frame
     /// inline and jump straight to its JIT entry. `iseq` is the comptime-known block iseq; the
@@ -1761,6 +1770,11 @@ macro_rules! for_each_operand_impl {
                 $visit_many!(args);
                 $visit_one!(*state);
             }
+            Insn::InvokeProcIseqDynamic { proc, args, state } => {
+                $visit_one!(*proc);
+                $visit_many!(args);
+                $visit_one!(*state);
+            }
             Insn::PushInlineFrame { recv, state, exit_state, block, captured, .. } => {
                 $visit_one!(*recv);
                 if let Some(BlockHandler::BlockArgProc(id)) = &$($mut)? *block {
@@ -2144,7 +2158,7 @@ impl Insn {
             Insn::IncrCounter(_) => Effect::read_write(abstract_heaps::Empty, abstract_heaps::Stats),
             Insn::IncrCounterPtr { .. } => Effect::read_write(abstract_heaps::Empty, abstract_heaps::Stats),
             Insn::CheckInterrupts { .. } => Effect::read_write(abstract_heaps::InterruptFlag, abstract_heaps::Control),
-            Insn::InvokeProc { .. } => effects::Any,
+            Insn::InvokeProcIseqDynamic { .. } | Insn::InvokeProc { .. } => effects::Any,
             Insn::InvokeBlockIseqDirect { .. } => effects::Any,
             Insn::RefineType { .. } => effects::Empty,
             Insn::Entries { .. } => effects::Any,
@@ -2513,13 +2527,14 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
                 write_separated!(f, ", ", ", ", args);
                 Ok(())
             }
-            Insn::InvokeProc { recv, args, cd, .. } => {
+            Insn::InvokeProc { recv, args, .. } => {
                 write!(f, "InvokeProc {recv}")?;
                 write_separated!(f, ", ", ", ", args);
-                let flags = unsafe { rb_vm_ci_flag((**cd).ci) };
-                if flags & VM_CALL_KWARG != 0 {
-                    write!(f, ", kwarg")?;
-                }
+                Ok(())
+            }
+            Insn::InvokeProcIseqDynamic { proc, args, .. } => {
+                write!(f, "InvokeProcIseqDynamic {proc}")?;
+                write_separated!(f, ", ", ", ", args);
                 Ok(())
             }
             Insn::InvokeBlockIseqDirect { iseq, captured, args, .. } => {
@@ -3657,6 +3672,58 @@ impl Function {
         (join_block, join_param)
     }
 
+    fn dispatch_invoke_proc_dynamic(
+        &mut self,
+        block: BlockId,
+        cd: *const rb_call_data,
+        recv: InsnId,
+        args: Vec<InsnId>,
+        state: InsnId,
+    ) -> (BlockId, InsnId) {
+        let insn_idx = self.frame_state(state).insn_idx() as u32;
+        let cd_const = self.push_insn(block, Insn::Const { val: Const::CPtr(cd as *const u8) });
+        let proc = self.push_insn(block, Insn::CCall {
+            cfunc: crate::codegen::rb_zjit_resolve_proc_iseq_dynamic as *const u8,
+            recv,
+            args: vec![cd_const],
+            name: ID!(resolve_proc_iseq_dynamic),
+            owner: Qnil,
+            return_type: types::CPtr,
+            // Callee compilation and invalidation mutate jit_entry across calls.
+            elidable: false,
+        });
+        // A non-null rb_proc_t* means recv is a compiled lambda eligible for direct jit_entry dispatch;
+        // NULL means it must fall back to a generic Send (e.g. uncompiled, non-lambda, or mismatched keywords).
+        let null = self.push_insn(block, Insn::Const { val: Const::CPtr(std::ptr::null()) });
+        let is_null = self.push_insn(block, Insn::IsBitEqual { left: proc, right: null });
+        let direct = self.new_block(insn_idx);
+        let fallback = self.new_block(insn_idx);
+        let join = self.new_block(insn_idx);
+        let result = self.push_insn(join, Insn::Param);
+        self.push_insn(block, Insn::CondBranch {
+            val: is_null,
+            if_true: BranchEdge { target: fallback, args: vec![] },
+            if_false: BranchEdge { target: direct, args: vec![] },
+        });
+        let direct_val = self.push_insn(direct, Insn::InvokeProcIseqDynamic {
+            proc,
+            args: args.clone(),
+            state,
+        });
+        self.push_insn(direct, Insn::Jump(BranchEdge { target: join, args: vec![direct_val] }));
+        let fallback_val = self.push_insn(fallback, Insn::Send {
+            recv,
+            cd,
+            block: None,
+            args,
+            caller_splat_length: None,
+            state,
+            reason: SendFallbackReason::ProcIseqDynamicFallback,
+        });
+        self.push_insn(fallback, Insn::Jump(BranchEdge { target: join, args: vec![fallback_val] }));
+        (join, result)
+    }
+
     // Add an instruction to an SSA block
     fn push_insn_id(&mut self, block: BlockId, insn_id: InsnId) -> InsnId {
         self.blocks[block].insns.push(insn_id);
@@ -4103,7 +4170,7 @@ impl Function {
             Insn::InvokeSuperForward { .. } => types::BasicObject,
             Insn::InvokeBlock { .. } => types::BasicObject,
             Insn::InvokeBlockIfunc { .. } => types::BasicObject,
-            Insn::InvokeProc { .. } => types::BasicObject,
+            Insn::InvokeProcIseqDynamic { .. } | Insn::InvokeProc { .. } => types::BasicObject,
             Insn::InvokeBlockIseqDirect { .. } => types::BasicObject,
             Insn::InvokeBuiltin { return_type, .. } => *return_type,
             Insn::Defined { pushval, .. } => Type::from_value(*pushval).union(types::NilClass),
@@ -5276,7 +5343,7 @@ impl Function {
     /// Try to specialize the Send `insn_id` for receivers of class `klass`. `profiled_type` is the
     /// profiled receiver type to guard on, or None if `klass` is known statically. Returns the
     /// replacement on success or fallback reason on failure.
-    fn type_specialize_send(&mut self, block: BlockId, insn_id: InsnId, klass: VALUE, profiled_type: Option<ProfiledType>) -> Result<InsnId, SendFallbackReason> {
+    fn type_specialize_send(&mut self, block: &mut BlockId, insn_id: InsnId, klass: VALUE, profiled_type: Option<ProfiledType>) -> Result<InsnId, SendFallbackReason> {
         let (recv, cd, state, send_block, caller_splat_length, args) = match self.resolve(insn_id).insn(self) {
             &Insn::Send { recv, cd, state, block, caller_splat_length, ref args, .. } => (recv, cd, state, block, caller_splat_length, args.to_vec()),
             insn => panic!("Expected Send instruction, got {insn:?}"),
@@ -5313,19 +5380,19 @@ impl Function {
         // Optimized methods(`VM_METHOD_TYPE_OPTIMIZED`) and C methods handle their own argument constraints (e.g., kw_splat for Proc call).
         // ISEQ methods check after handling a nil or Proc block arg.
         if def_type != VM_METHOD_TYPE_ISEQ && def_type != VM_METHOD_TYPE_OPTIMIZED && def_type != VM_METHOD_TYPE_CFUNC && unspecializable_call_type(flags) {
-            self.count_complex_call_features(block, insn_id, flags, state);
+            self.count_complex_call_features(*block, insn_id, flags, state);
             return Err(ComplexArgPass);
         }
 
         let has_block = send_block.is_some();
         let send = SendSpecialization { insn_id, recv, cd, ci, flags, mid, args, send_block, caller_splat_length, state, klass, profiled_type, lookup_cme, cme };
         match def_type {
-            VM_METHOD_TYPE_ISEQ => self.type_specialize_iseq(block, send),
-            VM_METHOD_TYPE_BMETHOD if !has_block => self.type_specialize_bmethod(block, send),
-            VM_METHOD_TYPE_IVAR if !has_block && send.args.is_empty() => self.type_specialize_ivar(block, send),
-            VM_METHOD_TYPE_ATTRSET if !has_block && send.args.len() == 1 => self.type_specialize_attrset(block, send),
+            VM_METHOD_TYPE_ISEQ => self.type_specialize_iseq(*block, send),
+            VM_METHOD_TYPE_BMETHOD if !has_block => self.type_specialize_bmethod(*block, send),
+            VM_METHOD_TYPE_IVAR if !has_block && send.args.is_empty() => self.type_specialize_ivar(*block, send),
+            VM_METHOD_TYPE_ATTRSET if !has_block && send.args.len() == 1 => self.type_specialize_attrset(*block, send),
             VM_METHOD_TYPE_OPTIMIZED if !has_block => self.type_specialize_optimized(block, send),
-            VM_METHOD_TYPE_CFUNC if !unsafe { rb_zjit_method_tracing_currently_enabled() } => self.type_specialize_cfunc(block, send),
+            VM_METHOD_TYPE_CFUNC if !unsafe { rb_zjit_method_tracing_currently_enabled() } => self.type_specialize_cfunc(*block, send),
             _ => Err(SendNotOptimizedMethodType(MethodType::from(def_type))),
         }
     }
@@ -5561,26 +5628,43 @@ impl Function {
     }
 
     /// Specialize a Send to an optimized method (Proc#call, Struct accessors).
-    fn type_specialize_optimized(&mut self, block: BlockId, send: SendSpecialization) -> Result<InsnId, SendFallbackReason> {
-        let SendSpecialization { insn_id, recv, cd, flags, mid, state, klass, lookup_cme, cme, .. } = send;
+    fn type_specialize_optimized(&mut self, block: &mut BlockId, send: SendSpecialization) -> Result<InsnId, SendFallbackReason> {
+        let cur_block = *block;
+        let SendSpecialization { insn_id, recv, cd, ci, flags, mid, state, klass, lookup_cme, cme, .. } = send;
         let opt_type: OptimizedMethodType = unsafe { get_cme_def_body_optimized_type(cme) }.into();
         match (opt_type, send.args.as_slice()) {
             (OptimizedMethodType::Call, _) => {
                 // rb_optimized_call doesn't drop a nil or empty keyword splat or convert it
                 // to a Hash as the interpreter does, so keyword splats take the generic send.
                 if flags & (VM_CALL_ARGS_SPLAT | VM_CALL_KW_SPLAT) != 0 {
-                    self.count_complex_call_features(block, insn_id, flags, state);
+                    self.count_complex_call_features(cur_block, insn_id, flags, state);
                     return Err(ComplexArgPass);
                 }
+                // With 31+ keywords, CRuby can use a set instead of a Fixnum
+                // bitmask for kw_bits, so take the generic send.
+                if flags & VM_CALL_KWARG != 0 {
+                    let kwarg = unsafe { rb_vm_ci_kwarg(ci) };
+                    if (unsafe { get_cikw_keyword_len(kwarg) } as usize) >= VM_KW_SPECIFIED_BITS_MAX as usize {
+                        return Err(SendDirectTooManyKeywords);
+                    }
+                }
                 // Check singleton class assumption first, before emitting other patchpoints
-                if !self.assume_no_singleton_classes(block, klass, state) {
+                if !self.assume_no_singleton_classes(cur_block, klass, state) {
                     return Err(SingletonClassSeen);
                 }
-                self.push_insn(block, Insn::PatchPoint { invariant: Invariant::MethodRedefined { klass, method: mid, cme: lookup_cme }, state });
-                let recv = self.guard_send_receiver(block, &send);
-                Ok(self.push_insn(block, Insn::InvokeProc { recv, args: send.args.clone(), state, cd }))
+                self.push_insn(cur_block, Insn::PatchPoint { invariant: Invariant::MethodRedefined { klass, method: mid, cme: lookup_cme }, state });
+                let recv = self.guard_send_receiver(cur_block, &send);
+                if flags & VM_CALL_KWARG != 0 {
+                    let (end, result) = self.dispatch_invoke_proc_dynamic(cur_block, cd, recv, send.args.clone(), state);
+                    *block = end;
+                    return Ok(result);
+                }
+                // TODO: Extend dynamic jit_entry dispatch to non-keyword Proc#call,
+                // falling back to InvokeProc (rb_optimized_call) for ineligible Procs.
+                Ok(self.push_insn(cur_block, Insn::InvokeProc { recv, args: send.args.clone(), state }))
             }
             (OptimizedMethodType::StructAref, &[]) | (OptimizedMethodType::StructAset, &[_]) => {
+                let block = cur_block;
                 // A keyword argument is passed to the setter as a Hash, as for attr_writer
                 if unspecializable_call_type(flags) || flags & VM_CALL_KWARG != 0 {
                     self.count_complex_call_features(block, insn_id, flags, state);
@@ -5829,7 +5913,7 @@ impl Function {
 
     /// Specialize the instructions in `blocks` that `filter` accepts. See [`Function::type_specialize`].
     fn type_specialize_blocks(&mut self, blocks: Vec<BlockId>, send_counters: &HashMap<InsnId, InsnId>, filter: impl Fn(&Self, &Insn) -> bool) {
-        for block in blocks {
+        for mut block in blocks {
             let old_insns = std::mem::take(&mut self.blocks[block].insns);
             assert!(self.blocks[block].insns.is_empty());
             for insn_id in old_insns {
@@ -5847,7 +5931,13 @@ impl Function {
                     continue;
                 }
                 match resolved.insn(self) {
-                    &Insn::Send { recv, state, .. } => {
+                    &Insn::Send { recv, state, reason, .. } => {
+                        // Do not re-specialize the fallback Send emitted by dispatch_invoke_proc_dynamic();
+                        // its receiver is already guarded to Proc, so later type_specialize passes would otherwise nest it.
+                        if reason == SendFallbackReason::ProcIseqDynamicFallback {
+                            self.push_insn_id(block, insn_id);
+                            continue;
+                        }
                         let (klass, profiled_type) = match self.resolve_receiver_type(recv, self.type_of(recv), state) {
                             ReceiverTypeResolution::StaticallyKnown { class } => (class, None),
                             ReceiverTypeResolution::Monomorphic { profiled_type }
@@ -5869,7 +5959,7 @@ impl Function {
                                 continue;
                             }
                         };
-                        match self.type_specialize_send(block, insn_id, klass, profiled_type) {
+                        match self.type_specialize_send(&mut block, insn_id, klass, profiled_type) {
                             Ok(replacement) => self.make_equal_to(insn_id, replacement),
                             Err(reason) => {
                                 self.set_dynamic_send_reason(insn_id, reason);
@@ -8916,6 +9006,13 @@ impl Function {
             | Insn::InvokeProc { recv, ref args, .. }
             | Insn::ArrayInclude { target: recv, elements: ref args, .. } => {
                 self.assert_subtype(insn_id, recv, types::BasicObject)?;
+                for &arg in args {
+                    self.assert_subtype(insn_id, arg, types::BasicObject)?;
+                }
+                Ok(())
+            }
+            Insn::InvokeProcIseqDynamic { proc, ref args, .. } => {
+                self.assert_subtype(insn_id, proc, types::CPtr)?;
                 for &arg in args {
                     self.assert_subtype(insn_id, arg, types::BasicObject)?;
                 }
