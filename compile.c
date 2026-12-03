@@ -12897,7 +12897,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 20
+#define IBF_DEVEL_VERSION 21
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -13747,7 +13747,7 @@ ibf_dump_local_table(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
     const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
     const int size = body->local_table_size;
-    ID *table = ALLOCA_N(ID, size);
+    ibf_offset_t offset = ibf_dump_pos(dump);
     int i;
 
     for (i=0; i<size; i++) {
@@ -13756,22 +13756,21 @@ ibf_dump_local_table(struct ibf_dump *dump, const rb_iseq_t *iseq)
             /* Dump hidden local variables as indexes, so load_from_binary will work with them */
             v = ibf_dump_object(dump, ULONG2NUM(body->local_table[i]));
         }
-        table[i] = v;
+        ibf_dump_write_small_value(dump, v);
     }
-
-    IBF_W_ALIGN(ID);
-    return ibf_dump_write(dump, table, sizeof(ID) * size);
+    return offset;
 }
 
 static const ID *
 ibf_load_local_table(const struct ibf_load *load, ibf_offset_t local_table_offset, int size)
 {
     if (size > 0) {
-        ID *table = IBF_R(local_table_offset, ID, size);
+        ID *table = ALLOC_N(ID, size);
+        ibf_offset_t reading_pos = local_table_offset;
         int i;
 
         for (i=0; i<size; i++) {
-            table[i] = ibf_load_id(load, table[i]);
+            table[i] = ibf_load_id(load, ibf_load_small_value(load, &reading_pos));
         }
 
         if (size == 1 && table[0] == idERROR_INFO) {
