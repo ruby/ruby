@@ -9779,11 +9779,20 @@ fn gen_invokesuper_specialized(
         return jit.defer_compilation(asm);
     }
 
-    // Handle the last two branches of vm_caller_setup_arg_block
-    let block = if let Some(iseq) = jit.get_arg(1).as_optional_ptr() {
-        BlockHandler::BlockISeq(iseq)
+    let ci = unsafe { get_call_data_ci(cd) };
+    let ci_flags = unsafe { vm_ci_flag(ci) };
+    let block_arg = ci_flags & VM_CALL_ARGS_BLOCKARG != 0;
+
+    // Handle the branches of vm_caller_setup_arg_block
+    let block_override = if block_arg {
+        // gen_send_iseq() and gen_send_cfunc() will extract VM_CALL_ARGS_BLOCKARG.
+        None
+    } else if let Some(iseq) = jit.get_arg(1).as_optional_ptr() {
+        // A literal block, like `super {}`.
+        Some(BlockHandler::BlockISeq(iseq))
     } else {
-        BlockHandler::LEPSpecVal
+        // An implicit block, like `super(0)`.
+        Some(BlockHandler::LEPSpecVal)
     };
 
     // Fallback to dynamic dispatch if this callsite is megamorphic
@@ -9813,10 +9822,7 @@ fn gen_invokesuper_specialized(
     let comptime_superclass =
         unsafe { rb_class_get_superclass(RCLASS_ORIGIN(current_defined_class)) };
 
-    let ci = unsafe { get_call_data_ci(cd) };
     let argc: i32 = unsafe { vm_ci_argc(ci) }.try_into().unwrap();
-
-    let ci_flags = unsafe { vm_ci_flag(ci) };
 
     // Don't JIT calls that aren't simple
     // Note, not using VM_CALL_ARGS_SIMPLE because sometimes we pass a block.
@@ -9839,7 +9845,8 @@ fn gen_invokesuper_specialized(
     // cheaper calculations first, but since we specialize on the method entry
     // and so only have to do this once at compile time this is fine to always
     // check and side exit.
-    let comptime_recv = jit.peek_at_stack(&asm.ctx, argc as isize);
+    // The receiver is below the arguments and the block argument, if any.
+    let comptime_recv = jit.peek_at_stack(&asm.ctx, (argc + i32::from(block_arg)) as isize);
     if unsafe { rb_obj_is_kind_of(comptime_recv, current_defined_class) } == VALUE(0) {
         gen_counter_incr(jit, asm, Counter::invokesuper_defined_class_mismatch);
         return None;
@@ -9896,10 +9903,10 @@ fn gen_invokesuper_specialized(
         VM_METHOD_TYPE_ISEQ => {
             let iseq = unsafe { get_def_iseq_ptr((*cme).def) };
             let frame_type = VM_FRAME_MAGIC_METHOD | VM_ENV_FLAG_LOCAL;
-            perf_call! { gen_send_iseq(jit, asm, iseq, ci, frame_type, None, cme, Some(block), ci_flags, argc, None) }
+            perf_call! { gen_send_iseq(jit, asm, iseq, ci, frame_type, None, cme, block_override, ci_flags, argc, None) }
         }
         VM_METHOD_TYPE_CFUNC => {
-            perf_call! { gen_send_cfunc(jit, asm, ci, cme, Some(block), None, ci_flags, argc) }
+            perf_call! { gen_send_cfunc(jit, asm, ci, cme, block_override, None, ci_flags, argc) }
         }
         _ => unreachable!(),
     }
