@@ -463,17 +463,9 @@ rb_imemo_mark_and_move(const struct rb_gc_mark_ctx *ctx, VALUE obj, bool referen
       case imemo_cref: {
         rb_cref_t *cref = (rb_cref_t *)obj;
 
-        if (!rb_gc_checking_shareable_ctx(ctx)) {
-            // cref->klass_or_self can be unshareable, but no way to access it from other ractors
-            rb_gc_mark_and_move_ctx(ctx, &cref->klass_or_self);
-        }
-
+        rb_gc_mark_and_move_ctx(ctx, &cref->klass_or_self);
         rb_gc_mark_and_move_ptr_ctx(ctx, &cref->next);
-
-        // TODO: Ractor and refeinements are not resolved yet
-        if (!rb_gc_checking_shareable_ctx(ctx)) {
-            rb_gc_mark_and_move_ctx(ctx, &cref->refinements);
-        }
+        rb_gc_mark_and_move_ctx(ctx, &cref->refinements);
 
         break;
       }
