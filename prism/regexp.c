@@ -3812,7 +3812,7 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expres
 
     /* A heredoc can split a regexp into several literal tokens. Those can
      * still introduce locals, unlike a regexp with actual interpolation. */
-    bool match_receiver = true;
+    const pm_node_t *match_receiver = PM_NODE_FLAG_P(node, PM_REGULAR_EXPRESSION_FLAGS_CONTAINS_INTERPOLATION) ? NULL : (const pm_node_t *) node;
 
     /* Each part that does not match the option is its own error, so the
      * option is checked against every part, even after an error. */
@@ -3827,8 +3827,6 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expres
         uint32_t first = index;
         if (PM_NODE_TYPE_P(parts->nodes[first], PM_STRING_NODE)) {
             while (index + 1 < parts->size && PM_NODE_TYPE_P(parts->nodes[index + 1], PM_STRING_NODE)) index++;
-        } else {
-            match_receiver = false;
         }
 
         pm_regexp_part_t part;
@@ -3866,7 +3864,7 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expres
              * as a whole with its options. */
             part.regexp.flags = flags;
             part.regexp.location = node->base.location;
-            pm_regexp_validate(&part.regexp, NULL, 0, match_receiver ? (const pm_node_t *) node : NULL);
+            pm_regexp_validate(&part.regexp, NULL, 0, match_receiver);
             pm_regexp_part_cleanup(&part);
             return;
         } else {
@@ -3901,7 +3899,7 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expres
                 .unlexed = false
             };
 
-            pm_regexp_validate(&regexp, NULL, 0, match_receiver ? (const pm_node_t *) node : NULL);
+            pm_regexp_validate(&regexp, NULL, 0, match_receiver);
         }
     }
 

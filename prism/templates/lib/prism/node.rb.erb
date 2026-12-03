@@ -221,7 +221,20 @@ module Ruby::Prism
       flags.anybits?(NodeFlags::NEWLINE)
     end
 
-    # Returns true if the node has the static literal flag set.
+    # Returns whether the parser identified a static literal. The node type
+    # determines what the parser knows at parse time.
+    #
+    # * For an integer such as `1`, the value itself is known.
+    # * For an array or hash, the entries can be precomputed. Each evaluation
+    #   still creates a fresh container. For example, `[1]` has the flag and
+    #   `[[1]]` does not, because the inner array must also be fresh.
+    # * A range has the flag when both endpoints are integers, nil, or omitted.
+    #   A range used as an array element or hash entry keeps the container's
+    #   flag clear.
+    # * For an interpolated string, symbol, or regexp, the flag describes the
+    #   contents. For example, `:"a#{"b"}"` has the flag because its text is
+    #   known. Ruby interns the symbol at evaluation time, so the enclosing
+    #   array in `[:"a#{"b"}"]` has the flag clear.
     #
     #: () -> bool
     def static_literal?
@@ -718,8 +731,7 @@ module Ruby::Prism
     # through tracepoint when compiled.
     NEWLINE = 1
 
-    # A flag to indicate that the value that the node represents is a value that
-    # can be determined at parse-time.
+    # Marks a static literal according to its node type. See Node#static_literal?.
     STATIC_LITERAL = 2
   end
 end
