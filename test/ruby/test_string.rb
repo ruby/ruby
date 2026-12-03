@@ -4307,6 +4307,50 @@ CODE
     end
   end
 
+  def test_bytesplice_coderange_of_partial_source
+    bug22711 = '[Bug #22711]'
+    [
+      [0, 1, "a\u00e9", 0, 1, "abc", true],
+      [0, 0, "a\u00e9", 1, 2, "\u00e9abc", false],
+      [3, 0, "\u00e9a", 2, 1, "abca", true],
+      [0, 1, "a\xff", 0, 1, "abc", true],
+    ].each do |beg, len, val, vbeg, vlen, expected, ascii_only|
+      [
+        [beg, len, val, vbeg, vlen],
+        [beg...beg + len, val, vbeg...vbeg + vlen],
+      ].each do |args|
+        s = S("abc")
+        s.ascii_only?
+        val.valid_encoding?
+        s.bytesplice(*args)
+        assert_equal(expected, s, bug22711)
+        assert_equal(ascii_only, s.ascii_only?, bug22711)
+        assert_predicate(s, :valid_encoding?, bug22711)
+        assert_equal(expected.hash, s.hash, bug22711)
+      end
+    end
+  end
+
+  def test_bytesplice_broken_source_forming_valid_character
+    bug22711 = '[Bug #22711]'
+    s = S("aa").force_encoding(Encoding::Shift_JIS)
+    s.ascii_only?
+    val = "\x82".force_encoding(Encoding::Shift_JIS)
+    val.valid_encoding?
+    s.bytesplice(0, 0, val, 0, 1)
+    assert_predicate(s, :valid_encoding?, bug22711)
+  end
+
+  def test_aset_regexp_broken_source_forming_valid_character
+    bug22711 = '[Bug #22711]'
+    s = S("aa").force_encoding(Encoding::Shift_JIS)
+    s.ascii_only?
+    val = "\x82".force_encoding(Encoding::Shift_JIS)
+    val.valid_encoding?
+    s[/(?=a)/] = val
+    assert_predicate(s, :valid_encoding?, bug22711)
+  end
+
   private
 
   def assert_bytesplice_result(expected, s, *args)
