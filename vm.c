@@ -1936,8 +1936,16 @@ invoke_iseq_block_from_c(rb_execution_context_t *ec, const struct rb_captured_bl
     cfp->sp = stack_argv + argc;
     MEMCPY(stack_argv, use_argv, VALUE, argc); // restrict: new stack space
 
-    opt_pc = vm_yield_setup_args(ec, iseq, argc, stack_argv, flags, passed_block_handler,
-                                 (is_lambda ? arg_setup_method : arg_setup_block));
+    // A simple ISEQ given exactly its lead parameters needs no argument setup. A non-lambda block autosplats
+    // a single argument for a parameter list like |a, |, so leave that case to vm_yield_setup_args().
+    if (flags == 0 && rb_simple_iseq_p(iseq) && argc == ISEQ_BODY(iseq)->param.lead_num &&
+        (is_lambda || argc != 1 || ISEQ_BODY(iseq)->param.flags.ambiguous_param0)) {
+        opt_pc = 0;
+    }
+    else {
+        opt_pc = vm_yield_setup_args(ec, iseq, argc, stack_argv, flags, passed_block_handler,
+                                     (is_lambda ? arg_setup_method : arg_setup_block));
+    }
     cfp->sp = sp;
 
     if (me == NULL) {
