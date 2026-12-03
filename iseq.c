@@ -2649,12 +2649,11 @@ static void rb_iseq_trace_flag_cleared(const rb_iseq_t *iseq, size_t pos);
 // Clear tracing event flags and turn off tracing for a given instruction as needed.
 // This is currently used after updating a one-shot line coverage for the current instruction.
 void
-rb_iseq_clear_event_flags(const rb_iseq_t *iseq, size_t pos, rb_iseq_events_t reset)
+rb_iseq_clear_event_flags(const rb_iseq_t *iseq, size_t start, rb_iseq_events_t reset)
 {
     RB_VM_LOCKING() {
         rb_vm_barrier();
 
-        size_t start = iseq_insn_start(iseq, pos);
         bool found = true;
         rb_iseq_events_t events = 0;
 #if VM_INSN_INLINE_INFO
