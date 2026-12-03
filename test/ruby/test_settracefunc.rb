@@ -688,6 +688,42 @@ class TestSetTraceFunc < Test::Unit::TestCase
     end;
   end
 
+  def test_tracepoint_disable_target_in_global_hook_memory_leak
+    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true)
+      def foo
+        1
+      end
+      target = method(:foo)
+      targeted = TracePoint.new(:line) {}
+      global = TracePoint.new(:line) { |tp| targeted.disable if tp.method_id == :foo }
+      global.enable
+    begin;
+      1_000_000.times do
+        targeted.enable(target: target)
+        foo # the global hook disables the targeted TracePoint on its own line event
+      end
+    end;
+  end
+
+  def test_tracepoint_throw_in_global_hook_with_target_memory_leak
+    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true)
+      def foo
+        1
+      end
+      target = method(:foo)
+      targeted = TracePoint.new(:line) {}
+      global = TracePoint.new(:line) { |tp| throw :tp if tp.method_id == :foo }
+    begin;
+      1_000_000.times do
+        targeted.enable(target: target)
+        global.enable
+        catch(:tp) { foo } # the global hook exits non-locally on the targeted line event
+        global.disable
+        targeted.disable
+      end
+    end;
+  end
+
   def trace_by_set_trace_func
     events = []
     trace = nil

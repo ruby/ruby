@@ -14595,6 +14595,40 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_dont_inline_attr_writer_with_kwarg() {
+        eval("
+            class C
+              attr_writer :foo
+              alias set_foo foo=
+            end
+
+            def test(o) = o.set_foo(k: 5)
+            test C.new
+            test C.new
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:7:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:Fixnum[5] = Const Value(5)
+          v17:BasicObject = Send v10, :set_foo, v15 # SendFallbackReason: Complex argument passing
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v17
+        ");
+    }
+
+    #[test]
     fn test_specialize_struct_new_generates_object_alloc_class() {
         // TODO(max): Figure out why a Struct with no members isn't embedded
         eval(r#"
@@ -15333,6 +15367,36 @@ mod hir_opt_tests {
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v13
+        ");
+    }
+
+    #[test]
+    fn test_dont_inline_struct_aset_with_kwarg() {
+        eval(r#"
+            C = Struct.new(:foo) { alias set_foo foo= }
+            def test(o) = o.set_foo(k: 5)
+            test C.new
+            test C.new
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:Fixnum[5] = Const Value(5)
+          v17:BasicObject = Send v10, :set_foo, v15 # SendFallbackReason: Complex argument passing
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v17
         ");
     }
 

@@ -796,6 +796,24 @@ class TestISeq < Test::Unit::TestCase
     iseq2
   end
 
+  def test_to_binary_source_hash
+    code = "[1].each { |x| x }\nbegin; raise; rescue; defined?(Foo::Bar); end\nEND { }\n"
+    hashes = ->(iseq) do
+      list = [iseq.source_hash]
+      iseq.each_child { |child| list.concat(hashes.(child)) }
+      list
+    end
+
+    iseq = RubyVM::InstructionSequence.compile(code)
+    expected = hashes.(iseq)
+    assert_operator expected.size, :>=, 5
+    assert_equal [iseq.source_hash], expected.uniq
+    refute_nil iseq.source_hash
+
+    assert_equal expected, hashes.(RubyVM::InstructionSequence.load_from_binary(iseq_to_binary(iseq)))
+    assert_iseq_to_binary(code)
+  end
+
   def test_to_binary_with_hidden_local_variables
     assert_iseq_to_binary("for _foo in bar; end")
 
@@ -1066,6 +1084,70 @@ class TestISeq < Test::Unit::TestCase
     end
   end
 
+  def test_ensure_lines_not_before_first_lineno
+    source = <<~RUBY
+      def m
+        work
+      ensure
+        # comment
+
+        cleanup
+      end
+    RUBY
+    each_compiler(source) do |iseq|
+      iseqs = [iseq]
+      iseqs.each { |i| i.each_child { |child| iseqs << child } }
+      ensure_iseq = iseqs.find { |i| i.label == "ensure in m" }
+      assert_equal(6, ensure_iseq.first_lineno)
+      assert_equal([6], ensure_iseq.to_a[13].grep(Integer).uniq)
+    end
+  end
+
+  def test_rescue_modifier_lines_not_before_first_lineno
+    assert_lines_not_before_first_lineno(<<~RUBY, "rescue in <compiled>" => 1)
+      x = foo.
+        bar rescue nil
+    RUBY
+  end
+
+  def test_ensure_with_multiline_statement_lines_not_before_first_lineno
+    assert_lines_not_before_first_lineno(<<~RUBY, "ensure in m" => 4)
+      def m
+        work
+      ensure
+        foo do
+          bar
+        end if c
+      end
+    RUBY
+    assert_lines_not_before_first_lineno(<<~RUBY, "ensure in m" => 4)
+      def m
+        work
+      ensure
+        begin
+          foo
+        rescue
+          bar
+        end
+        baz
+      end
+    RUBY
+  end
+
+  def assert_lines_not_before_first_lineno(source, expected_first_linenos)
+    each_compiler(source) do |iseq|
+      first_linenos = {}
+      iseqs = [iseq]
+      iseqs.each do |i|
+        first_linenos[i.label] = i.first_lineno
+        lines = i.to_a[13].grep(Integer)
+        assert_operator(lines.min, :>=, i.first_lineno, i.label) unless lines.empty?
+        i.each_child { |child| iseqs << child }
+      end
+      assert_equal(expected_first_linenos, first_linenos.slice(*expected_first_linenos.keys))
+    end
+  end
+
   def test_short_circuited_break_in_ensure
     assert_in_out_err(["--parser=parse.y"], <<~'RUBY', %w[OK], success: true)
       while false
@@ -1226,6 +1308,32 @@ class TestISeq < Test::Unit::TestCase
         RubyVM::InstructionSequence.compile_prism(f)
       end
     end
+  end
+
+  def test_prism_inputs_across_compile_warnings
+    assert_separately(["--parser=prism"], <<~'RUBY')
+      original = "{a: 0, a: 1, a: 'ok'}"
+      expected_hash = EnvUtil.suppress_warning { RubyVM::InstructionSequence.compile(original).source_hash }
+      source = original.dup
+      file = +"test.rb"
+      warnings = []
+      Warning.define_singleton_method(:warn) do |message, **|
+        warnings << message.split(':').first
+        source.setbyte(original.index('ok'), 'x'.ord)
+        file.setbyte(0, 'x'.ord)
+      end
+
+      iseq = RubyVM::InstructionSequence.compile(source, file)
+      assert_equal({a: "ok"}, iseq.eval)
+      assert_equal expected_hash, iseq.source_hash
+      assert_equal %w[test.rb test.rb], warnings
+
+      source = original + " " * 4096
+      file = +"eval.rb"
+      warnings.clear
+      assert_equal({a: "ok"}, eval(source, nil, file))
+      assert_equal %w[eval.rb eval.rb], warnings
+    RUBY
   end
 
   def block_using_method

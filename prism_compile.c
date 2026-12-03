@@ -1,5 +1,6 @@
 #include "prism.h"
 #include "prism_compile.h"
+#include "internal/string.h"
 #include "ruby/version.h"
 
 #include <fcntl.h>
@@ -73,11 +74,7 @@ typedef struct {
     APPEND_LIST((seq1), (seq2))
 
 #define PUSH_SYNTHETIC_PUTNIL(seq, iseq) \
-    do { \
-        int lineno = ISEQ_COMPILE_DATA(iseq)->last_line; \
-        if (lineno == 0) lineno = FIX2INT(rb_iseq_first_lineno(iseq)); \
-        ADD_SYNTHETIC_INSN(seq, lineno, -1, putnil); \
-    } while (0)
+    ADD_SYNTHETIC_INSN(seq, iseq_synthetic_lineno(iseq), -1, putnil)
 
 /******************************************************************************/
 /* These functions compile getlocal/setlocal instructions but operate on      */
@@ -3693,18 +3690,6 @@ retry:;
             PUSH_INSN1(ret, *node_location, putobject, Qfalse);
             return pm_compile_builtin_mandatory_only_method(iseq, scope_node, call_node, node_location);
         }
-        else if (strcmp("local_self!", builtin_func) == 0) {
-            // Push the local named "self" (e.g. the `self:` keyword parameter
-            // of Ractor.shareable_proc) onto the stack.
-            pm_constant_id_t self_id = pm_parser_constant_find(scope_node->parser, (const uint8_t *) "self", 4);
-            if (self_id == 0) {
-                COMPILE_ERROR(iseq, node_location->line, "local_self! called but 'self' not found in local table");
-                return COMPILE_NG;
-            }
-            pm_local_index_t self_index = pm_lookup_local_index(iseq, scope_node, self_id, /*start_depth=*/0);
-            PUSH_GETLOCAL(ret, *node_location, self_index.index, self_index.level);
-            return COMPILE_OK;
-        }
         else if (1) {
             rb_bug("can't find builtin function:%s", builtin_func);
         }
@@ -7111,15 +7096,16 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         break;
       }
       case ISEQ_TYPE_ENSURE: {
-        const pm_node_location_t statements_location = (scope_node->body != NULL ? PM_NODE_START_LOCATION(scope_node->body) : location);
         iseq_set_exception_local_table(iseq);
 
         if (scope_node->body != NULL) {
             PM_COMPILE_POPPED((const pm_node_t *) scope_node->body);
         }
 
-        PUSH_GETLOCAL(ret, statements_location, 1, 0);
-        PUSH_INSN1(ret, statements_location, throw, INT2FIX(0));
+        // The scope node starts at the ensure statements, not at the ensure
+        // keyword like its body, so the rethrow can't precede first_lineno.
+        PUSH_GETLOCAL(ret, location, 1, 0);
+        PUSH_INSN1(ret, location, throw, INT2FIX(0));
         return;
       }
       case ISEQ_TYPE_METHOD: {
@@ -7180,7 +7166,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     }
 
     if (!PM_NODE_TYPE_P(scope_node->ast_node, PM_ENSURE_NODE)) {
-        const pm_node_location_t location = { .line = ISEQ_COMPILE_DATA(iseq)->last_line, .node_id = scope_node->ast_node->node_id };
+        const pm_node_location_t location = { .line = iseq_synthetic_lineno(iseq), .node_id = scope_node->ast_node->node_id };
         PUSH_INSN(ret, location, leave);
     }
 }
@@ -8834,6 +8820,35 @@ pm_compile_regexp_once(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_loc
     ISEQ_COMPILE_DATA(iseq)->current_block = prevblock;
 }
 
+static inline VALUE
+pm_label(const char *prefix, size_t prefix_len, ID name)
+{
+    VALUE name_str = rb_id2str(name);
+    rb_len_t name_len = RSTRING_LEN(name_str);
+    size_t len = prefix_len + 1 + name_len;
+    char *str = alloca(len);
+    const char *start = str;
+
+    memcpy(str, prefix, prefix_len);
+    str += prefix_len;
+    memcpy(str, RSTRING_PTR(name_str), name_len);
+    str += name_len;
+    *str = '>';
+    return rb_enc_interned_str(start, len, rb_str_enc_get(name_str));
+}
+
+static VALUE
+pm_class_label(ID class_id)
+{
+    return pm_label("<class:", strlen("<class:"), class_id);
+}
+
+static VALUE
+pm_module_label(ID module_id)
+{
+    return pm_label("<module:", strlen("<module:"), module_id);
+}
+
 /**
  * Compiles a prism node into instruction sequences.
  *
@@ -9064,7 +9079,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         const pm_class_node_t *cast = (const pm_class_node_t *) node;
 
         ID class_id = pm_constant_id_lookup(scope_node, cast->name);
-        VALUE class_name = rb_str_freeze(rb_sprintf("<class:%"PRIsVALUE">", rb_id2str(class_id)));
+        VALUE class_name = pm_class_label(class_id);
 
         pm_scope_node_t next_scope_node;
         pm_scope_node_init((const pm_node_t *) cast, &next_scope_node, scope_node);
@@ -10088,7 +10103,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         const pm_module_node_t *cast = (const pm_module_node_t *) node;
 
         ID module_id = pm_constant_id_lookup(scope_node, cast->name);
-        VALUE module_name = rb_str_freeze(rb_sprintf("<module:%"PRIsVALUE">", rb_id2str(module_id)));
+        VALUE module_name = pm_module_label(module_id);
 
         pm_scope_node_t next_scope_node;
         pm_scope_node_init((const pm_node_t *) cast, &next_scope_node, scope_node);
@@ -10364,7 +10379,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
             &rescue_scope_node,
             rb_str_concat(rb_str_new2("rescue in "), ISEQ_BODY(iseq)->location.label),
             ISEQ_TYPE_RESCUE,
-            pm_node_line_number_cached(cast->rescue_expression, scope_node)
+            location.line
         );
 
         pm_scope_node_destroy(&rescue_scope_node);
@@ -10772,6 +10787,8 @@ pm_parse_result_free(pm_parse_result_t *result)
     pm_arena_free(result->arena);
     if (result->source) pm_source_free(result->source);
     pm_options_free(result->options);
+    if (result->frozen_filepath) rb_str_tmp_frozen_release(result->filepath, result->frozen_filepath);
+    if (result->frozen_source) rb_str_tmp_frozen_release(result->source_string, result->frozen_source);
 }
 
 /**
@@ -11112,6 +11129,15 @@ pm_options_stack_budget_init(pm_options_t *options)
     pm_options_stack_budget_set(options, rb_ec_stack_remaining(GET_EC()));
 }
 
+static void
+pm_filepath_set(pm_parse_result_t *result, VALUE filepath)
+{
+    result->node.filepath_encoding = rb_enc_get(filepath);
+    result->filepath = filepath;
+    result->frozen_filepath = rb_str_tmp_frozen_acquire(filepath);
+    pm_options_filepath_set(result->options, RSTRING_PTR(result->frozen_filepath), RSTRING_LEN(result->frozen_filepath));
+}
+
 /**
  * Parse the given filepath and store the resulting scope node in the given
  * parse result struct. It returns a Ruby error if the file cannot be read or
@@ -11121,9 +11147,7 @@ pm_options_stack_budget_init(pm_options_t *options)
 VALUE
 pm_parse_file(pm_parse_result_t *result, VALUE filepath, VALUE *script_lines)
 {
-    result->node.filepath_encoding = rb_enc_get(filepath);
-    pm_options_filepath_set(result->options, RSTRING_PTR(filepath), RSTRING_LEN(filepath));
-    RB_GC_GUARD(filepath);
+    pm_filepath_set(result, filepath);
 
     pm_options_version_for_current_ruby_set(result->options);
     pm_options_stack_budget_init(result->options);
@@ -11179,12 +11203,13 @@ pm_parse_string(pm_parse_result_t *result, VALUE source, VALUE filepath, VALUE *
     }
 
     pm_options_frozen_string_literal_init(result->options);
-    result->source = pm_source_constant_new((const uint8_t *) RSTRING_PTR(source), (size_t) RSTRING_LEN(source));
+    result->source_string = source;
+    result->frozen_source = rb_str_tmp_frozen_acquire(source);
+    result->source = pm_source_constant_new((const uint8_t *) RSTRING_PTR(result->frozen_source), (size_t) RSTRING_LEN(result->frozen_source));
     const char *encoding_name = rb_enc_name(encoding);
     pm_options_encoding_set(result->options, encoding_name, strlen(encoding_name));
 
-    result->node.filepath_encoding = rb_enc_get(filepath);
-    pm_options_filepath_set(result->options, RSTRING_PTR(filepath), RSTRING_LEN(filepath));
+    pm_filepath_set(result, filepath);
 
     pm_options_version_for_current_ruby_set(result->options);
     pm_options_stack_budget_init(result->options);
@@ -11192,11 +11217,7 @@ pm_parse_string(pm_parse_result_t *result, VALUE source, VALUE filepath, VALUE *
     result->parser = pm_parser_new(result->arena, pm_source_source(result->source), pm_source_length(result->source), result->options);
     pm_node_t *node = pm_parse(result->parser);
 
-    VALUE error = pm_parse_process(result, node, script_lines);
-
-    RB_GC_GUARD(source);
-    RB_GC_GUARD(filepath);
-    return error;
+    return pm_parse_process(result, node, script_lines);
 }
 
 typedef struct {

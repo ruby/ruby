@@ -1642,7 +1642,8 @@ class TestNetHTTPKeepAlive < Test::Unit::TestCase
     end
 
     start {|http|
-      assert_raise(EOFError, Errno::ECONNRESET, IOError) {
+      # Winsock may report the closed connection as ECONNABORTED.
+      assert_raise(EOFError, Errno::ECONNRESET, Errno::ECONNABORTED, IOError) {
         http.get('/')
       }
     }

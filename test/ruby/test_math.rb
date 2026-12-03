@@ -176,6 +176,10 @@ class TestMath < Test::Unit::TestCase
     assert_nothing_raised { assert_infinity(-Math.log(0)) }
     assert_nothing_raised { assert_infinity(-Math.log(0, 2)) }
     check(307.95368556425274, Math.log(2**1023, 10))
+    check(3.0 / 1100, Math.log(8, 2**1100))
+    check(0, Math.log(1, 2**1100))
+    check(2, Math.log(2**2200, 2**1100))
+    check(1100.0 / 3, Math.log(2**1100, 8))
   end
 
   def test_log2

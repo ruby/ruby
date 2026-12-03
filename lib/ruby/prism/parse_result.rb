@@ -202,7 +202,7 @@ module Ruby::Prism
     #
     #: (Integer byte_offset) -> Integer
     def line_start(byte_offset)
-      offsets[find_line(byte_offset)]
+      offsets.fetch(find_line(byte_offset))
     end
 
     # Returns the byte offset of the end of the line corresponding to the given
@@ -1049,7 +1049,7 @@ module Ruby::Prism
     #
     #: () -> void
     def mark_newlines!
-      value.accept(Newlines.new(source.offsets.size)) # steep:ignore
+      value.accept(Newlines.new(source.offsets.size))
     end
 
     # Returns a string representation of the syntax tree with the errors
