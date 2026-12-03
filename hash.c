@@ -1966,10 +1966,9 @@ set_proc_default(VALUE hash, VALUE proc)
 }
 
 static VALUE
-rb_hash_init(rb_execution_context_t *ec, VALUE hash, VALUE capa_value, VALUE ifnone_unset, VALUE ifnone, VALUE block)
+rb_hash_init(rb_execution_context_t *ec, VALUE hash, VALUE capa_value, VALUE ifnone_unset, VALUE ifnone)
 {
     rb_hash_modify(hash);
-
 
     if (capa_value != INT2FIX(0)) {
         rb_len_t capa = NUM2LEN(capa_value);
@@ -1979,12 +1978,12 @@ rb_hash_init(rb_execution_context_t *ec, VALUE hash, VALUE capa_value, VALUE ifn
         }
     }
 
-    if (!NIL_P(block)) {
+    if (rb_block_given_p()) {
         if (ifnone_unset != Qtrue) {
             rb_check_arity(1, 0, 0);
         }
         else {
-            SET_PROC_DEFAULT(hash, block);
+            SET_PROC_DEFAULT(hash, rb_block_proc());
         }
     }
     else {
