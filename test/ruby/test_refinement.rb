@@ -4576,6 +4576,44 @@ class TestRefinement < Test::Unit::TestCase
     end
   end
 
+  def test_bind_method_of_refinement
+    base = EnvUtil.labeled_class("Base")
+    refined = EnvUtil.labeled_class("Refined", base)
+    sub = EnvUtil.labeled_class("Sub", refined)
+    mod = EnvUtil.labeled_module("Mod")
+    of_class = of_module = nil
+    EnvUtil.labeled_module("R") do
+      of_class = refine(refined) { def foo = :of_class }
+      of_module = refine(mod) { def foo = :of_module }
+    end
+
+    # A method of a refinement of a class binds to instances of the class
+    # and of its subclasses.
+    foo = of_class.instance_method(:foo)
+    assert_equal(:of_class, foo.bind(refined.new).call)
+    assert_equal(:of_class, foo.bind_call(refined.new))
+    assert_equal(:of_class, foo.bind(sub.new).call)
+    assert_equal(:of_class, foo.bind_call(sub.new))
+    with_singleton_class = sub.new
+    with_singleton_class.singleton_class
+    assert_equal(:of_class, foo.bind_call(with_singleton_class))
+
+    # Not to instances of a superclass, nor of an unrelated class.
+    [base.new, Object.new, 1].each do |recv|
+      message = "bind argument must be an instance of Refined"
+      assert_raise_with_message(TypeError, message) { foo.bind(recv) }
+      assert_raise_with_message(TypeError, message) { foo.bind_call(recv) }
+    end
+
+    # A method of a refinement of a module binds to any object, like other
+    # methods from modules.
+    foo = of_module.instance_method(:foo)
+    [Object.new, 1, refined.new, Class.new { include mod }.new].each do |recv|
+      assert_equal(:of_module, foo.bind(recv).call)
+      assert_equal(:of_module, foo.bind_call(recv))
+    end
+  end
+
   def test_refine_frozen_class
     verbose_bak, $VERBOSE = $VERBOSE, nil
     singleton_class.instance_variable_set(:@x, self)
