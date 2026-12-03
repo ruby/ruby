@@ -577,8 +577,11 @@ struct rb_iseq_constant_body {
 
     rb_iseq_location_t location;
 
-    /* insn info, must be freed */
-    const struct iseq_insn_info *insns_info;
+    union {
+        const struct iseq_insn_info *info; /* !insns_info_packed, must be freed */
+        const uint8_t *node_ids;           /* insns_info_packed, must be freed */
+        uint8_t bytes[sizeof(void *)];     /* indexed by node_ids_inline_size */
+    } insns_info;
 
     const ID *local_table;		/* must free */
 
@@ -611,6 +614,7 @@ struct rb_iseq_constant_body {
     bool prism : 1; // ISEQ was generated from prism compiler
     bool no_realpath : 1; // location.pathobj names no real file (ex: during eval)
     bool insns_info_packed : 1; // lines and events are in iseq_encoded, see VM_INSN_INLINE_INFO
+    unsigned char node_ids_inline_size : 4; // 0 when the node id stream is out of line
 
     union {
         iseq_bits_t * list; /* Find references for GC */
