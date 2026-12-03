@@ -9,6 +9,7 @@ if !("".respond_to?(:append_as_bytes))
           arg = Integer === arg ? [arg].pack("C") : arg.b
           self.<<(arg) # steep:ignore
         end
+        self
       end
     }
   )
