@@ -1393,7 +1393,7 @@ fn test_inline_block_with_break() {
 }
 
 #[test]
-fn test_inline_block_return_from_home_method() {
+fn test_inline_block_return_from_local_method() {
     with_inlining(|| {
         assert_snapshot!(assert_inlines_throw("
             def test(a, key)
@@ -1469,8 +1469,8 @@ fn test_inline_block_return_runs_yielder_ensure() {
 }
 
 #[test]
-fn test_inline_block_return_runs_home_ensure() {
-    // The ensure clause in the home method must run, so the return stays a throw.
+fn test_inline_block_return_runs_local_method_ensure() {
+    // The ensure clause in the local method must run, so the return stays a throw.
     with_inlining(|| {
         eval("
             def test(a, log)
@@ -1490,7 +1490,7 @@ fn test_inline_block_return_runs_home_ensure() {
 
 #[test]
 fn test_inline_block_return_from_nested_block() {
-    // The inner block's home frame is `test`, but the frame that calls the inner `each` is the
+    // The inner block's local frame is `test`, but the frame that calls the inner `each` is the
     // outer block frame, so the return stays a throw.
     with_inlining(|| {
         eval("
@@ -1509,8 +1509,9 @@ fn test_inline_block_return_from_nested_block() {
 
 #[test]
 fn test_inline_block_return_from_bmethod() {
-    // The block's home frame is a bmethod frame. Its ISEQ is a block, which may also be called
-    // as a proc, so the return stays a throw. It returns from the bmethod, not from `test`.
+    // The frame that calls `each` is a bmethod frame, not the block's local frame. Its ISEQ is a
+    // block, which may also be called as a proc, so the return stays a throw. It returns from the
+    // bmethod, not from `test`.
     with_inlining(|| {
         eval("
             define_method(:bmethod) do |a|

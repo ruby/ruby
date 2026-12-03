@@ -1025,7 +1025,7 @@ struct InlinedBlockThrowTargets {
     /// Pops the inlined block frame
     block_pop: InlineFramePop,
     /// Pops the method frame that yielded to the block. Then the `return` returns from this
-    /// function, since the block's home frame is the frame of the ISEQ that it compiles.
+    /// function, since the block's local frame is the frame of the ISEQ that it compiles.
     yielder_pop: InlineFramePop,
 }
 
@@ -6550,11 +6550,11 @@ impl Function {
     /// * the block frame, which is about to be inlined
     /// * the method frame that yields to the block. It must have been inlined with the block as
     ///   its literal block in this `inline_methods` pass.
-    /// * the block's home frame, which called the method. It must be the frame of the ISEQ that
+    /// * the block's local frame, which called the method. It must be the frame of the ISEQ that
     ///   this function compiles, i.e. not an inlined frame.
     ///
     /// Like vm_throw_start() and vm_exec_handle_exception(), a `return` pops the first two frames and
-    /// returns from the home frame. This gives up when popping a frame would run an ensure clause.
+    /// returns from the local frame. This gives up when popping a frame would run an ensure clause.
     fn inlined_block_throw_targets(&self, yielders: &HashMap<InsnId, InlinedYielder>, block_pop: InlineFramePop) -> Option<InlinedBlockThrowTargets> {
         // The `yield` must be in the method frame. If it were in a block in the method,
         // the caller of `yield_state` would be the caller Snapshot of the block's frame.
@@ -6568,14 +6568,14 @@ impl Function {
             return None;
         }
 
-        // `return` returns from the home frame if it's a method frame whose ensure clause doesn't
-        // cover the call, which is where `return_block` starts. A home frame without a caller is
+        // `return` returns from the local frame if it's a method frame whose ensure clause doesn't
+        // cover the call, which is where `return_block` starts. A local frame without a caller is
         // not an inlined frame, so it's the frame of the ISEQ that this function compiles.
-        let home_state = self.frame_state_ref(yielder.pop.state);
+        let local_state = self.frame_state_ref(yielder.pop.state);
         let call_epc = self.blocks[yielder.return_block].insn_idx;
-        if home_state.caller().is_some()
-            || unsafe { rb_get_iseq_body_type(home_state.iseq) } != ISEQ_TYPE_METHOD
-            || unsafe { rb_zjit_iseq_ensure_covers_p(home_state.iseq, call_epc) } {
+        if local_state.caller().is_some()
+            || unsafe { rb_get_iseq_body_type(local_state.iseq) } != ISEQ_TYPE_METHOD
+            || unsafe { rb_zjit_iseq_ensure_covers_p(local_state.iseq, call_epc) } {
             return None;
         }
         Some(InlinedBlockThrowTargets { block_pop, yielder_pop: yielder.pop })
