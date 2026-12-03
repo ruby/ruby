@@ -3092,6 +3092,24 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_error_for_zombie_ractor_class_constant
+    assert_ractor(<<~'RUBY')
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |p|
+        klass = Class.new
+        klass.const_set(:UNSHAREABLE, { target: [+"mutable"].freeze }.freeze)
+        p.send(klass)
+        nil
+      end
+      klass = port.receive
+      r.join
+
+      e = assert_raise(Ractor::IsolationError) { klass::UNSHAREABLE }
+      refute_match(/from Array element/, e.message)
+      assert_match(/from Array element at index 0\n  from Hash value at key :target/, e.detailed_message)
+    RUBY
+  end
+
   private
 
   def assert_make_shareable(obj)
