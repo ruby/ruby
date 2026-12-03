@@ -666,6 +666,12 @@ VALUE
 rb_iseq_pathobj_new(VALUE path, VALUE realpath, bool *no_realpath)
 {
     VALUE pathobj;
+
+    if (RB_TYPE_P(path, T_ARRAY)) {
+        *no_realpath = false;
+        return path;
+    }
+
     VM_ASSERT(RB_TYPE_P(path, T_STRING));
     VM_ASSERT(NIL_P(realpath) || RB_TYPE_P(realpath, T_STRING));
 

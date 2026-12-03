@@ -1351,7 +1351,7 @@ pm_new_child_iseq(rb_iseq_t *iseq, pm_scope_node_t *node, VALUE name, const rb_i
     debugs("[new_child_iseq]> ---------------------------------------\n");
     int isolated_depth = ISEQ_COMPILE_DATA(iseq)->isolated_depth;
     rb_iseq_t *ret_iseq = pm_iseq_build(node, name,
-            rb_iseq_path(iseq), rb_iseq_realpath(iseq),
+            ISEQ_BODY(iseq)->location.pathobj, rb_iseq_realpath(iseq),
             line_no, parent,
             isolated_depth ? isolated_depth + 1 : 0,
             type, ISEQ_COMPILE_DATA(iseq)->option);
