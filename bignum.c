@@ -1144,7 +1144,7 @@ bary_unpack_internal(BDIGIT *bdigits, size_t num_bdigits, const void *words, siz
     dp = bdigits;
     de = dp + num_bdigits;
 
-    if (!(flags & INTEGER_PACK_FORCE_GENERIC_IMPLEMENTATION)) {
+    if (!(flags & INTEGER_PACK_FORCE_GENERIC_IMPLEMENTATION) && numwords != 0) {
         if (nails == 0 && numwords == 1) {
             int need_swap = wordsize != 1 &&
                 (flags & INTEGER_PACK_BYTEORDER_MASK) != INTEGER_PACK_NATIVE_BYTE_ORDER &&
