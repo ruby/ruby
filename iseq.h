@@ -345,6 +345,39 @@ rb_iseq_insn_info_node_ids(const struct iseq_insn_info *info)
     return (const uint8_t *)(info->entries + info->size);
 }
 
+#define ISEQ_NODE_IDS_INLINE_MAX sizeof(void *)
+
+static inline bool
+rb_iseq_node_ids_inline_p(const struct rb_iseq_constant_body *body)
+{
+    return body->node_ids_inline_size != 0;
+}
+
+/* Returns the node id stream (one zigzag varint delta per instruction). */
+static inline const uint8_t *
+rb_iseq_node_ids(const struct rb_iseq_constant_body *body, unsigned int *size)
+{
+    if (!body->insns_info_packed) {
+        *size = body->insns_info.info->node_ids_size;
+        return rb_iseq_insn_info_node_ids(body->insns_info.info);
+    }
+    if (rb_iseq_node_ids_inline_p(body)) {
+        *size = body->node_ids_inline_size;
+        return body->insns_info.bytes;
+    }
+
+    const uint8_t *ptr = body->insns_info.node_ids;
+    unsigned int len = 0, shift = 0;
+    uint8_t byte;
+    do {
+        byte = *ptr++;
+        len |= (unsigned int)(byte & 0x7f) << shift;
+        shift += 7;
+    } while (byte & 0x80);
+    *size = len;
+    return ptr;
+}
+
 /*
  * iseq type:
  *   CATCH_TYPE_RESCUE, CATCH_TYPE_ENSURE:

@@ -13729,10 +13729,11 @@ static ibf_offset_t
 ibf_dump_insns_info_body(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
     ibf_offset_t offset = ibf_dump_pos(dump);
-    const struct iseq_insn_info *info = ISEQ_BODY(iseq)->insns_info;
+    unsigned int node_ids_size;
+    const uint8_t *node_ids = rb_iseq_node_ids(ISEQ_BODY(iseq), &node_ids_size);
 
-    ibf_dump_write_small_value(dump, info->node_ids_size);
-    ibf_dump_write(dump, rb_iseq_insn_info_node_ids(info), info->node_ids_size);
+    ibf_dump_write_small_value(dump, node_ids_size);
+    ibf_dump_write(dump, node_ids, node_ids_size);
 
     return offset;
 }

@@ -666,6 +666,12 @@ pub struct rb_iseq_variable {
 }
 pub type rb_iseq_events_t = u16;
 #[repr(C)]
+#[repr(align(4))]
+#[derive(Debug, Copy, Clone)]
+pub struct iseq_insn_info {
+    pub _bindgen_opaque_blob: [u32; 2usize],
+}
+#[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct rb_iseq_constant_body_rb_iseq_parameters {
     pub flags: rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1,
@@ -1276,12 +1282,19 @@ pub struct rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword {
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub union rb_iseq_constant_body__bindgen_ty_1 {
+    pub info: *const iseq_insn_info,
+    pub node_ids: *const u8,
+    pub bytes: [u8; 8usize],
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union rb_iseq_constant_body__bindgen_ty_2 {
     pub list: *mut u8,
     pub single: [u8; 8usize],
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
-pub union rb_iseq_constant_body__bindgen_ty_2 {
+pub union rb_iseq_constant_body__bindgen_ty_3 {
     pub list: *mut iseq_bits_t,
     pub single: iseq_bits_t,
 }
