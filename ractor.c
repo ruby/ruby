@@ -2031,8 +2031,8 @@ obj_traverse_i(VALUE obj, struct obj_traverse_data *data)
     return stopped;
 }
 
-static void
-obj_traverse_chain_splice(struct rb_ractor_error_chain *chain, VALUE nested)
+void
+rb_ractor_error_chain_splice(struct rb_ractor_error_chain *chain, VALUE nested)
 {
     if (!chain || NIL_P(nested)) return;
 
@@ -2163,17 +2163,11 @@ make_shareable_check_shareable(VALUE obj, struct obj_traverse_data *data)
         }
         else if (rb_obj_is_proc(obj)) {
             struct rb_ractor_error_chain nested = { .str = Qnil, .visited = data->rec };
+            VALUE proc_exc = Qfalse;
 
-            if (!rb_proc_ractor_make_shareable_continue(obj, Qundef, data->chain ? &nested : NULL)) {
-                rb_proc_t *proc = (rb_proc_t *)RTYPEDDATA_DATA(obj);
-                if (proc->block.type != block_type_iseq) rb_raise(rb_eRuntimeError, "not supported yet");
-
-                if (!nested.looped) {
-                    obj_traverse_chain_splice(data->chain, nested.str);
-                }
-
-                return make_shareable_error(data, rb_exc_new_str(rb_eRactorIsolationError,
-                        rb_sprintf("Proc's self is not shareable: %"PRIsVALUE, obj)));
+            if (!rb_proc_ractor_make_shareable_continue(obj, Qundef, data->chain ? &nested : NULL, &proc_exc)) {
+                rb_ractor_error_chain_splice(data->chain, nested.str);
+                return make_shareable_error(data, proc_exc);
             }
             return traverse_cont;
         }

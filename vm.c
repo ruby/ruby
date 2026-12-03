@@ -1574,25 +1574,37 @@ collect_outer_variable_names(ID id, VALUE val, void *ptr)
     return ID_TABLE_CONTINUE;
 }
 
-static void
-env_copy_check_shareable(VALUE v, ID id)
+static bool
+env_copy_check_shareable(VALUE procval, VALUE v, ID id, struct rb_ractor_error_chain *chain, VALUE *exception)
 {
-    if (!rb_ractor_shareable_p(v)) {
+    struct rb_ractor_error_chain var_chain = { .str = Qnil, .visited = chain ? chain->visited : NULL };
+    if (!rb_ractor_shareable_p_chain(v, chain ? &var_chain : NULL)) {
+        if (chain && !var_chain.looped) {
+            rb_ractor_error_chain_splice(chain, var_chain.str);
+        }
         VALUE name = rb_id2str(id);
         // Don't use inspect. It may be slow for a large object.
         VALUE msg = rb_sprintf("cannot make a shareable Proc because it can refer to"
                                " an unshareable instance of %" PRIsVALUE " from ",
                                rb_class_name(rb_obj_class(v)));
-        if (name)
+        if (name) {
             rb_str_catf(msg, "variable '%" PRIsVALUE "'", name);
-        else
+            rb_ractor_error_chain_append(chain, "\n  from variable '%"PRIsVALUE"' captured by %+"PRIsVALUE, name, procval);
+        }
+        else {
             rb_str_cat_cstr(msg, "a hidden variable");
-        rb_exc_raise(rb_exc_new_str(rb_eRactorIsolationError, msg));
+            rb_ractor_error_chain_append(chain, "\n  from a hidden variable captured by %+"PRIsVALUE, procval);
+        }
+        if (exception) {
+            *exception = rb_exc_new_str(rb_eRactorIsolationError, msg);
+        }
+        return false;
     }
+    return true;
 }
 
 static const rb_env_t *
-env_copy(const VALUE *src_ep, VALUE read_only_variables)
+env_copy(VALUE procval, const VALUE *src_ep, VALUE read_only_variables, struct rb_ractor_error_chain *chain, VALUE *exception)
 {
     const rb_env_t *src_env = (rb_env_t *)VM_ENV_ENVVAL(src_ep);
     VM_ASSERT(src_env->ep == src_ep);
@@ -1641,24 +1653,34 @@ env_copy(const VALUE *src_ep, VALUE read_only_variables)
                         VALUE name = rb_id2str(id);
                         VALUE msg = rb_sprintf("cannot make a shareable Proc because "
                                                "the outer variable '%" PRIsVALUE "' may be reassigned.", name);
-                        rb_exc_raise(rb_exc_new_str(rb_eRactorIsolationError, msg));
+                        if (exception) {
+                            *exception = rb_exc_new_str(rb_eRactorIsolationError, msg);
+                        }
+                        rb_ractor_error_chain_append(chain, "\n  from %+"PRIsVALUE, procval);
+                        return NULL;
                     }
 
                     // check shareable
                     VALUE v = src_env->env[local_offset + j];
-                    env_copy_check_shareable(v, id);
+                    if (!env_copy_check_shareable(procval, v, id, chain, exception)) {
+                        return NULL;
+                    }
                     RB_OBJ_WRITE((VALUE)copied_env, &env_body[local_offset + j], v);
 
                     if (forwardable && j == body->param.size - 1) {
                         for (unsigned int k = 0; k < local_offset; k++) {
                             VALUE arg = src_env->env[k];
-                            env_copy_check_shareable(arg, id);
+                            if (!env_copy_check_shareable(procval, arg, id, chain, exception)) {
+                                return NULL;
+                            }
                             RB_OBJ_WRITE((VALUE)copied_env, &env_body[k], arg);
                         }
 
                         block_handler = VM_ENV_BLOCK_HANDLER(src_ep);
                         if (block_handler != VM_BLOCK_HANDLER_NONE) {
-                            env_copy_check_shareable(block_handler, id);
+                            if (!env_copy_check_shareable(procval, block_handler, id, chain, exception)) {
+                                return NULL;
+                            }
                         }
                     }
 
@@ -1671,7 +1693,8 @@ env_copy(const VALUE *src_ep, VALUE read_only_variables)
 
     if (!VM_ENV_LOCAL_P(src_ep)) {
         const VALUE *prev_ep = VM_ENV_PREV_EP(src_env->ep);
-        const rb_env_t *new_prev_env = env_copy(prev_ep, read_only_variables);
+        const rb_env_t *new_prev_env = env_copy(procval, prev_ep, read_only_variables, chain, exception);
+        if (!new_prev_env) return NULL;
         ep[VM_ENV_DATA_INDEX_SPECVAL] = VM_GUARDED_PREV_EP(new_prev_env->ep);
         RB_OBJ_WRITTEN(copied_env, Qundef, new_prev_env);
         VM_ENV_FLAGS_UNSET(ep, VM_ENV_FLAG_LOCAL);
@@ -1691,17 +1714,19 @@ env_copy(const VALUE *src_ep, VALUE read_only_variables)
     return copied_env;
 }
 
-static void
-proc_isolate_env(VALUE self, rb_proc_t *proc, VALUE read_only_variables)
+static bool
+proc_isolate_env(VALUE self, rb_proc_t *proc, VALUE read_only_variables, struct rb_ractor_error_chain *chain, VALUE *exception)
 {
     const struct rb_captured_block *captured = &proc->block.as.captured;
-    const rb_env_t *env = env_copy(captured->ep, read_only_variables);
+    const rb_env_t *env = env_copy(self, captured->ep, read_only_variables, chain, exception);
+    if (!env) return false;
     *((const VALUE **)&proc->block.as.captured.ep) = env->ep;
     RB_OBJ_WRITTEN(self, Qundef, env);
+    return true;
 }
 
-static VALUE
-proc_shared_outer_variables(struct rb_id_table *outer_variables, const char *message)
+static bool
+proc_shared_outer_variables(struct rb_id_table *outer_variables, const char *message, VALUE *read_only_variables, VALUE *exception)
 {
     struct collect_outer_variable_name_data data = {
         .ary = Qfalse,
@@ -1723,29 +1748,36 @@ proc_shared_outer_variables(struct rb_id_table *outer_variables, const char *mes
         }
         if (*sep == ',') rb_str_cat_cstr(str, ")");
         rb_str_cat_cstr(str, data.yield ? " and uses 'yield'." : ".");
-        rb_exc_raise(rb_exc_new_str(rb_eRactorIsolationError, str));
+        if (exception) {
+            *exception = rb_exc_new_str(rb_eRactorIsolationError, str);
+        }
+        return false;
     }
     else if (data.yield) {
-        rb_raise(rb_eRactorIsolationError, "can not %s because it uses 'yield'.", message);
+        if (exception) {
+            *exception = rb_exc_new_str(rb_eRactorIsolationError,
+                                        rb_sprintf("can not %s because it uses 'yield'.", message));
+        }
+        return false;
     }
 
-    return data.read_only;
+    *read_only_variables = data.read_only;
+    return true;
 }
 
 VALUE
 rb_proc_ractor_make_shareable(VALUE self, VALUE replace_self)
 {
     struct rb_ractor_error_chain chain = { .str = Qnil };
-    if (!rb_proc_ractor_make_shareable_continue(self, replace_self, &chain)) {
-        rb_raise(rb_eRactorIsolationError,
-                    "Proc's self is not shareable: %" PRIsVALUE "%"PRIsVALUE,
-                    self, chain.str);
+    VALUE exception = Qfalse;
+    if (!rb_proc_ractor_make_shareable_continue(self, replace_self, &chain, &exception)) {
+        rb_ractor_raise_with_chain(exception, chain.str);
     }
     return self;
 }
 
 bool
-rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb_ractor_error_chain *chain)
+rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb_ractor_error_chain *chain, VALUE *exception)
 {
     const rb_iseq_t *iseq = vm_proc_iseq(self);
 
@@ -1759,20 +1791,32 @@ rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb
         }
 
         VALUE block_self = vm_block_self(&proc->block);
-        if (!rb_ractor_shareable_p_chain(block_self, chain)) {
-            rb_ractor_error_chain_append(chain, "\n  from block's self (an instance of %"PRIsVALUE")",
-                                         rb_class_real(CLASS_OF(block_self)));
+        struct rb_ractor_error_chain self_chain = { .str = Qnil, .visited = chain ? chain->visited : NULL };
+        if (!rb_ractor_shareable_p_chain(block_self, chain ? &self_chain : NULL)) {
+            if (chain && !self_chain.looped) {
+                rb_ractor_error_chain_splice(chain, self_chain.str);
+                rb_ractor_error_chain_append(chain, "\n  from block's self (an instance of %"PRIsVALUE")",
+                                             rb_class_real(CLASS_OF(block_self)));
+            }
+            if (exception) {
+                *exception = rb_exc_new_str(rb_eRactorIsolationError,
+                                            rb_sprintf("Proc's self is not shareable: %"PRIsVALUE, self));
+            }
             return false;
         }
 
         VALUE read_only_variables = Qfalse;
 
         if (ISEQ_BODY(iseq)->outer_variables) {
-            read_only_variables =
-                proc_shared_outer_variables(ISEQ_BODY(iseq)->outer_variables, "make a Proc shareable");
+            if (!proc_shared_outer_variables(ISEQ_BODY(iseq)->outer_variables, "make a Proc shareable", &read_only_variables, exception)) {
+                rb_ractor_error_chain_append(chain, "\n  from %+"PRIsVALUE, self);
+                return false;
+            }
         }
 
-        proc_isolate_env(self, proc, read_only_variables);
+        if (!proc_isolate_env(self, proc, read_only_variables, chain, exception)) {
+            return false;
+        }
         proc->header.is_isolated = TRUE;
     }
     else {
