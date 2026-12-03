@@ -4744,6 +4744,8 @@ vm_call_method_missing(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, 
 }
 
 static const rb_callable_method_entry_t *refined_method_callable_without_refinement(const rb_callable_method_entry_t *me);
+static void vm_super_check_self(VALUE recv, const rb_callable_method_entry_t *super_cme);
+
 static VALUE
 vm_call_zsuper(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct rb_calling_info *calling, VALUE klass)
 {
@@ -4756,6 +4758,13 @@ vm_call_zsuper(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct rb_ca
     if (cme->def->type == VM_METHOD_TYPE_REFINED &&
         cme->def->body.refined.orig_me) {
         cme = refined_method_callable_without_refinement(cme);
+    }
+
+    // A VM_METHOD_TYPE_ZSUPER entry forwards to the next method. When `super`
+    // lands on one, the check on the landing is about the entry and not about
+    // where the call ends up, so check again with the method we forward to.
+    if (vm_ci_flag(calling->cd->ci) & VM_CALL_SUPER) {
+        vm_super_check_self(calling->recv, cme);
     }
 
     calling->cc = &VM_CC_ON_STACK(Qundef, vm_call_general, {{ 0 }}, cme);
@@ -4941,10 +4950,52 @@ search_refined_method(rb_execution_context_t *ec, rb_control_frame_t *cfp, struc
     }
 }
 
+NORETURN(static void vm_super_wrong_context(VALUE recv, VALUE expected));
+
+static void
+vm_super_wrong_context(VALUE recv, VALUE expected)
+{
+    rb_raise(rb_eTypeError,
+             "self has wrong type to call super in this context: "
+             "%"PRIsVALUE" (expected %"PRIsVALUE")",
+             rb_obj_class(recv), expected);
+}
+
+// Check `self` against the method `super` lands in, if any. A method from a
+// class assumes `self` is an instance of the class.
+// For methods from a module, accept what UnboundMethod#bind accepts when
+// transplanting: any object, except that a method from a refinement of a
+// class needs an instance of the refined class. The exception is to match
+// bind and not for safety, since `super` in a method from a refinement gets
+// this check too.
+static void
+vm_super_check_self(VALUE recv, const rb_callable_method_entry_t *super_cme)
+{
+    // A refined method entry is not yet a concrete call destination. We'll
+    // check once it is resolved.
+    if (!super_cme || super_cme->def->type == VM_METHOD_TYPE_REFINED) return;
+
+    VALUE owner = super_cme->owner;
+    if (RB_TYPE_P(owner, T_MODULE) && FL_TEST(owner, RMODULE_IS_REFINEMENT)) {
+        owner = rb_refinement_module_get_refined_class(owner);
+    }
+
+    if (RB_TYPE_P(owner, T_CLASS) && !rb_obj_is_kind_of(recv, owner)) {
+        vm_super_wrong_context(recv, owner);
+    }
+}
+
 static VALUE
 vm_call_refined(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct rb_calling_info *calling)
 {
     const rb_callable_method_entry_t *ref_cme = search_refined_method(ec, cfp, calling);
+
+    // The is-a check for `super` from a module needs to know the final destination,
+    // and that's known here, so this is where we do the check.
+    // Currently this happens for all `super`s that see a VM_METHOD_TYPE_REFINED.
+    if (vm_ci_flag(calling->cd->ci) & VM_CALL_SUPER) {
+        vm_super_check_self(calling->recv, ref_cme);
+    }
 
     if (ref_cme) {
         if (calling->cd->cc) {
@@ -5387,7 +5438,6 @@ empty_cc_for_super(void)
 static const struct rb_callcache *
 vm_search_super_method(const rb_control_frame_t *reg_cfp, struct rb_call_data *cd, VALUE recv)
 {
-    VALUE current_defined_class;
     const rb_iseq_t *iseq = CFP_ISEQ(reg_cfp);
     const rb_callable_method_entry_t *me = rb_vm_frame_method_entry(reg_cfp);
 
@@ -5395,20 +5445,14 @@ vm_search_super_method(const rb_control_frame_t *reg_cfp, struct rb_call_data *c
         vm_super_outside();
     }
 
-    current_defined_class = vm_defined_class_for_protected_call(me);
+    const VALUE klass = vm_search_normal_superclass(me->defined_class);
+    VM_ASSERT_TYPE2(me->defined_class, T_CLASS, T_ICLASS);
+    const enum ruby_value_type defined_class_type = RB_BUILTIN_TYPE(me->defined_class);
 
-    if (BUILTIN_TYPE(current_defined_class) != T_MODULE &&
-        iseq != method_entry_iseqptr(me) &&
-        !rb_obj_is_kind_of(recv, current_defined_class)) {
-        VALUE m = RB_TYPE_P(current_defined_class, T_ICLASS) ?
-            RCLASS_INCLUDER(current_defined_class) : current_defined_class;
-
-        if (m) { /* not bound UnboundMethod */
-            rb_raise(rb_eTypeError,
-                     "self has wrong type to call super in this context: "
-                     "%"PRIsVALUE" (expected %"PRIsVALUE")",
-                     rb_obj_class(recv), m);
-        }
+    if (defined_class_type == T_CLASS
+            && iseq != method_entry_iseqptr(me)
+            && !rb_obj_is_kind_of(recv, me->defined_class)) {
+        vm_super_wrong_context(recv, me->defined_class);
     }
 
     if (me->def->type == VM_METHOD_TYPE_BMETHOD && (vm_ci_flag(cd->ci) & VM_CALL_ZSUPER)) {
@@ -5434,8 +5478,6 @@ vm_search_super_method(const rb_control_frame_t *reg_cfp, struct rb_call_data *c
     }
 
     const struct rb_callcache *cc;
-
-    VALUE klass = vm_search_normal_superclass(me->defined_class);
 
     if (!klass) {
         /* bound instance method of module */
@@ -5479,6 +5521,13 @@ vm_search_super_method(const rb_control_frame_t *reg_cfp, struct rb_call_data *c
     }
 
     VM_ASSERT((vm_cc_cme(cc), true));
+
+    // When `super` from a module, is-a check self based on where the `super`
+    // lands. Note that this check happens even when the cc->call fastpath
+    // above is set.
+    if (defined_class_type == T_ICLASS) {
+        vm_super_check_self(recv, vm_cc_cme(cc));
+    }
 
     return cc;
 }
