@@ -1593,7 +1593,7 @@ new_child_iseq(rb_iseq_t *iseq, const NODE *const node,
     debugs("[new_child_iseq]> ---------------------------------------\n");
     int isolated_depth = ISEQ_COMPILE_DATA(iseq)->isolated_depth;
     ret_iseq = rb_iseq_new_with_opt(ast_value, name,
-                                    rb_iseq_path(iseq), rb_iseq_realpath(iseq),
+                                    ISEQ_BODY(iseq)->location.pathobj, rb_iseq_realpath(iseq),
                                     line_no, parent,
                                     isolated_depth ? isolated_depth + 1 : 0,
                                     type, ISEQ_COMPILE_DATA(iseq)->option,
@@ -1610,7 +1610,7 @@ new_child_iseq_with_callback(rb_iseq_t *iseq, const struct rb_iseq_new_with_call
 
     debugs("[new_child_iseq_with_callback]> ---------------------------------------\n");
     ret_iseq = rb_iseq_new_with_callback(ifunc, name,
-                                 rb_iseq_path(iseq), rb_iseq_realpath(iseq),
+                                 ISEQ_BODY(iseq)->location.pathobj, rb_iseq_realpath(iseq),
                                  line_no, parent, type, ISEQ_COMPILE_DATA(iseq)->option);
     debugs("[new_child_iseq_with_callback]< ---------------------------------------\n");
     return ret_iseq;
@@ -12950,6 +12950,8 @@ struct ibf_load {
     VALUE str;
     VALUE path_override;
     VALUE realpath_override;
+    VALUE pathobj;
+    VALUE pathobj_index;
     struct ibf_load_buffer *current_buffer;
 };
 
@@ -14307,8 +14309,11 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     const bool prism = (bool)ibf_load_small_value(load, &reading_pos);
 
     // setup fname and dummy frame
-    VALUE path = ibf_load_object(load, location_pathobj_index);
-    {
+    if (load->pathobj && load->pathobj_index == location_pathobj_index) {
+        rb_iseq_pathobj_set(iseq, load->pathobj, Qnil);
+    }
+    else {
+        VALUE path = ibf_load_object(load, location_pathobj_index);
         VALUE realpath = Qnil;
 
         if (RB_TYPE_P(path, T_STRING)) {
@@ -14339,11 +14344,17 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
             realpath = load->realpath_override;
         }
         rb_iseq_pathobj_set(iseq, path, realpath);
+
+        VALUE pathobj = ISEQ_BODY(iseq)->location.pathobj;
+        if (RB_TYPE_P(pathobj, T_ARRAY)) {
+            RB_OBJ_WRITE(load->loader_obj, &load->pathobj, pathobj);
+            load->pathobj_index = location_pathobj_index;
+        }
     }
 
     // push dummy frame
     rb_execution_context_t *ec = GET_EC();
-    VALUE dummy_frame = rb_vm_push_frame_fname(ec, path);
+    VALUE dummy_frame = rb_vm_push_frame_fname(ec, rb_iseq_path(iseq));
 
 #undef IBF_BODY_OFFSET
 
@@ -15530,6 +15541,7 @@ ibf_loader_mark(void *ptr)
     rb_gc_mark(load->str);
     rb_gc_mark(load->path_override);
     rb_gc_mark(load->realpath_override);
+    rb_gc_mark(load->pathobj);
     rb_gc_mark(load->iseq_list);
     rb_gc_mark(load->global_buffer.obj_list);
 }
