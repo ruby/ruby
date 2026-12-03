@@ -236,6 +236,22 @@ class TestPack < Test::Unit::TestCase
     assert_equal a, (a.pack("p") << "d").unpack("p*")
   end
 
+  def test_pack_p_address_survives_compaction
+    omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
+
+    embedded = +"alpha"
+    reembeddable = String.new("bravo", capacity: 100)
+    frozen = "charlie".freeze
+    packed_p = [embedded, reembeddable, frozen].pack("p*")
+    packed_P = [embedded].pack("P5")
+
+    GC.verify_compaction_references(expand_heap: true, toward: :empty)
+
+    assert_equal [embedded, reembeddable, frozen], packed_p.unpack("p*")
+    assert_same embedded, packed_p.unpack1("p")
+    assert_equal [embedded], packed_P.unpack("P5")
+  end
+
   def test_format_string_modified
     fmt = "CC"
     o = Object.new

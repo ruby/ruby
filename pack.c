@@ -874,6 +874,7 @@ pack_pack(rb_execution_context_t *ec, VALUE ary, VALUE fmt, VALUE buffer)
                 from = NEXTFROM;
                 if (!NIL_P(from)) {
                     STR_FROM(from);
+                    from = rb_str_fix_buffer(from);
                     t = RSTRING_PTR(from);
                 }
                 if (!associates) {
