@@ -208,16 +208,16 @@ mod snapshot_tests {
           v16:Any = Snapshot FrameState { pc: 0x1008, stack: [v6, v11, v13, v15], locals: [] }
           PatchPoint MethodRedefined(Object@0x1010, foo@0x1018, cme:0x1020), v16
           v24:ObjectSubclass[class_exact*:Object@VALUE(0x1010)] = GuardType v6, ObjectSubclass[class_exact*:Object@VALUE(0x1010)] recompile
-          v25:Any = Snapshot FrameState { pc: 0x1008, stack: [v24, v13, v15, v11], locals: [] }
-          v43:Fixnum[0] = Const Value(0)
-          v27:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [] }
-          PushInlineFrame :foo, v24 (0x1048), num_args=3
-          v38:Any = Snapshot FrameState { pc: 0x1068, stack: [v13, v15, v11], locals: [a=v13, b=v15, c=v11, ID(0)=v43], caller: v27 }
-          v39:ArrayExact = NewArray v13, v15, v11
+          v25:Fixnum[0] = Const Value(0)
+          v26:Any = Snapshot FrameState { pc: 0x1008, stack: [v24, v13, v15, v11, v25], locals: [] }
+          v28:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [] }
+          PushInlineFrame :foo, v24 (0x1048), num_args=4
+          v39:Any = Snapshot FrameState { pc: 0x1068, stack: [v13, v15, v11], locals: [a=v13, b=v15, c=v11, ID(0)=v25], caller: v28 }
+          v40:ArrayExact = NewArray v13, v15, v11
           PopInlineFrame
-          v18:Any = Snapshot FrameState { pc: 0x1070, stack: [v39], locals: [] }
+          v18:Any = Snapshot FrameState { pc: 0x1070, stack: [v40], locals: [] }
           CheckInterrupts
-          Return v39
+          Return v40
         ");
     }
 
@@ -249,15 +249,16 @@ mod snapshot_tests {
           v14:Any = Snapshot FrameState { pc: 0x1008, stack: [v6, v11, v13], locals: [] }
           PatchPoint MethodRedefined(Object@0x1010, foo@0x1018, cme:0x1020), v14
           v22:ObjectSubclass[class_exact*:Object@VALUE(0x1010)] = GuardType v6, ObjectSubclass[class_exact*:Object@VALUE(0x1010)] recompile
-          v38:Fixnum[0] = Const Value(0)
-          v24:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [] }
-          PushInlineFrame :foo, v22 (0x1048), num_args=2
-          v33:Any = Snapshot FrameState { pc: 0x1068, stack: [v11, v13], locals: [a=v11, b=v13, ID(0)=v38], caller: v24 }
-          v34:ArrayExact = NewArray v11, v13
+          v23:Fixnum[0] = Const Value(0)
+          v24:Any = Snapshot FrameState { pc: 0x1008, stack: [v22, v11, v13, v23], locals: [] }
+          v26:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [] }
+          PushInlineFrame :foo, v22 (0x1048), num_args=3
+          v35:Any = Snapshot FrameState { pc: 0x1068, stack: [v11, v13], locals: [a=v11, b=v13, ID(0)=v23], caller: v26 }
+          v36:ArrayExact = NewArray v11, v13
           PopInlineFrame
-          v16:Any = Snapshot FrameState { pc: 0x1070, stack: [v34], locals: [] }
+          v16:Any = Snapshot FrameState { pc: 0x1070, stack: [v36], locals: [] }
           CheckInterrupts
-          Return v34
+          Return v36
         ");
     }
 
@@ -295,16 +296,16 @@ mod snapshot_tests {
           v26:Any = Snapshot FrameState { pc: 0x1008, stack: [v6, v11, v13, v15, v17, v19, v21, v23, v25], locals: [] }
           PatchPoint MethodRedefined(Object@0x1010, foo@0x1018, cme:0x1020), v26
           v34:ObjectSubclass[class_exact*:Object@VALUE(0x1010)] = GuardType v6, ObjectSubclass[class_exact*:Object@VALUE(0x1010)] recompile
-          v35:Any = Snapshot FrameState { pc: 0x1008, stack: [v34, v11, v13, v19, v21, v17, v15, v23, v25], locals: [] }
-          v63:Fixnum[0] = Const Value(0)
-          v37:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [] }
-          PushInlineFrame :foo, v34 (0x1048), num_args=8
-          v58:Any = Snapshot FrameState { pc: 0x1068, stack: [v19, v21, v17, v15, v11, v13, v23, v25], locals: [five=v11, six=v13, a=v19, b=v21, c=v17, d=v15, e=v23, f=v25, ID(0)=v63], caller: v37 }
-          v59:ArrayExact = NewArray v19, v21, v17, v15, v11, v13, v23, v25
+          v35:Fixnum[0] = Const Value(0)
+          v36:Any = Snapshot FrameState { pc: 0x1008, stack: [v34, v11, v13, v19, v21, v17, v15, v23, v25, v35], locals: [] }
+          v38:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [] }
+          PushInlineFrame :foo, v34 (0x1048), num_args=9
+          v59:Any = Snapshot FrameState { pc: 0x1068, stack: [v19, v21, v17, v15, v11, v13, v23, v25], locals: [five=v11, six=v13, a=v19, b=v21, c=v17, d=v15, e=v23, f=v25, ID(0)=v35], caller: v38 }
+          v60:ArrayExact = NewArray v19, v21, v17, v15, v11, v13, v23, v25
           PopInlineFrame
-          v28:Any = Snapshot FrameState { pc: 0x1070, stack: [v59], locals: [] }
+          v28:Any = Snapshot FrameState { pc: 0x1070, stack: [v60], locals: [] }
           CheckInterrupts
-          Return v59
+          Return v60
         ");
     }
 
@@ -5372,20 +5373,19 @@ pub(crate) mod hir_build_tests {
           v8:BasicObject = LoadArg :self@0
           v9:BasicObject = LoadArg :arg@1
           v10:BasicObject = LoadArg :exception@2
-          v11:CPtr = GetEP 0
-          v12:BasicObject = LoadField v11, :<empty>@0x1003
-          Jump bb3(v8, v9, v10, v12)
-        bb3(v14:BasicObject, v15:BasicObject, v16:BasicObject, v17:BasicObject):
-          v21:CPtr = LoadSP
-          StoreField v21, :arg@0x1000, v15
-          StoreField v21, :exception@0x1001, v16
-          StoreField v21, :<empty>@0x1002, v17
-          v26:NilClass|Float = InvokeBuiltin rb_f_float, v14, v15, v16
+          v11:BasicObject = LoadArg :<empty>@3
+          Jump bb3(v8, v9, v10, v11)
+        bb3(v13:BasicObject, v14:BasicObject, v15:BasicObject, v16:BasicObject):
+          v20:CPtr = LoadSP
+          StoreField v20, :arg@0x1000, v14
+          StoreField v20, :exception@0x1001, v15
+          StoreField v20, :<empty>@0x1002, v16
+          v25:NilClass|Float = InvokeBuiltin rb_f_float, v13, v14, v15
           PatchPoint NoEPEscape(Float)
-          Jump bb4(v14, v15, v16, v17, v26)
-        bb4(v30:BasicObject, v31:BasicObject, v32:BasicObject, v33:BasicObject, v34:NilClass|Float):
+          Jump bb4(v13, v14, v15, v16, v25)
+        bb4(v29:BasicObject, v30:BasicObject, v31:BasicObject, v32:BasicObject, v33:NilClass|Float):
           CheckInterrupts
-          Return v34
+          Return v33
         ");
     }
 
@@ -5414,33 +5414,31 @@ pub(crate) mod hir_build_tests {
           v14:BasicObject = LoadArg :arg@1
           v15:NilClass = Const Value(nil)
           v16:BasicObject = LoadArg :exception@2
-          v17:CPtr = GetEP 0
-          v18:BasicObject = LoadField v17, :<empty>@0x1005
-          Jump bb3(v13, v14, v15, v16, v18)
-        bb3(v28:BasicObject, v29:BasicObject, v30:BasicObject, v31:BasicObject, v32:BasicObject):
-          v35:Fixnum[0] = Const Value(0)
-          Jump bb5(v28, v29, v35, v31, v32)
+          v17:BasicObject = LoadArg :<empty>@3
+          Jump bb3(v13, v14, v15, v16, v17)
+        bb3(v26:BasicObject, v27:BasicObject, v28:BasicObject, v29:BasicObject, v30:BasicObject):
+          v33:Fixnum[0] = Const Value(0)
+          Jump bb5(v26, v27, v33, v29, v30)
         bb4():
           EntryPoint JIT(1)
-          v21:BasicObject = LoadArg :self@0
-          v22:BasicObject = LoadArg :arg@1
-          v23:BasicObject = LoadArg :base@2
-          v24:BasicObject = LoadArg :exception@3
-          v25:CPtr = GetEP 0
-          v26:BasicObject = LoadField v25, :<empty>@0x1005
-          Jump bb5(v21, v22, v23, v24, v26)
-        bb5(v38:BasicObject, v39:BasicObject, v40:BasicObject, v41:BasicObject, v42:BasicObject):
-          v46:CPtr = LoadSP
-          StoreField v46, :arg@0x1000, v39
-          StoreField v46, :base@0x1001, v40
-          StoreField v46, :exception@0x1002, v41
-          StoreField v46, :<empty>@0x1003, v42
-          v52:NilClass|Integer = InvokeBuiltin rb_f_integer, v38, v39, v40, v41
+          v20:BasicObject = LoadArg :self@0
+          v21:BasicObject = LoadArg :arg@1
+          v22:BasicObject = LoadArg :base@2
+          v23:BasicObject = LoadArg :exception@3
+          v24:BasicObject = LoadArg :<empty>@4
+          Jump bb5(v20, v21, v22, v23, v24)
+        bb5(v36:BasicObject, v37:BasicObject, v38:BasicObject, v39:BasicObject, v40:BasicObject):
+          v44:CPtr = LoadSP
+          StoreField v44, :arg@0x1000, v37
+          StoreField v44, :base@0x1001, v38
+          StoreField v44, :exception@0x1002, v39
+          StoreField v44, :<empty>@0x1003, v40
+          v50:NilClass|Integer = InvokeBuiltin rb_f_integer, v36, v37, v38, v39
           PatchPoint NoEPEscape(Integer)
-          Jump bb6(v38, v39, v40, v41, v42, v52)
-        bb6(v56:BasicObject, v57:BasicObject, v58:BasicObject, v59:BasicObject, v60:BasicObject, v61:NilClass|Integer):
+          Jump bb6(v36, v37, v38, v39, v40, v50)
+        bb6(v54:BasicObject, v55:BasicObject, v56:BasicObject, v57:BasicObject, v58:BasicObject, v59:NilClass|Integer):
           CheckInterrupts
-          Return v61
+          Return v59
         ");
     }
 
@@ -5489,96 +5487,95 @@ pub(crate) mod hir_build_tests {
           v10:BasicObject = LoadArg :self@0
           v11:BasicObject = LoadArg :name@1
           v12:BasicObject = LoadArg :encoding@2
-          v13:CPtr = GetEP 0
-          v14:BasicObject = LoadField v13, :<empty>@0x1003
-          v15:BasicObject = LoadArg :block@3
-          v16:NilClass = Const Value(nil)
-          Jump bb3(v10, v11, v12, v14, v15, v16)
-        bb3(v18:BasicObject, v19:BasicObject, v20:BasicObject, v21:BasicObject, v22:BasicObject, v23:NilClass):
-          v27:CPtr = LoadSP
-          StoreField v27, :name@0x1000, v19
-          StoreField v27, :encoding@0x1001, v20
-          StoreField v27, :<empty>@0x1002, v21
-          StoreField v27, :block@0x1003, v22
-          StoreField v27, :dir@0x1004, v23
-          v34:BasicObject = InvokeBuiltin dir_s_open, v18, v19, v20
+          v13:BasicObject = LoadArg :<empty>@3
+          v14:BasicObject = LoadArg :block@4
+          v15:NilClass = Const Value(nil)
+          Jump bb3(v10, v11, v12, v13, v14, v15)
+        bb3(v17:BasicObject, v18:BasicObject, v19:BasicObject, v20:BasicObject, v21:BasicObject, v22:NilClass):
+          v26:CPtr = LoadSP
+          StoreField v26, :name@0x1000, v18
+          StoreField v26, :encoding@0x1001, v19
+          StoreField v26, :<empty>@0x1002, v20
+          StoreField v26, :block@0x1003, v21
+          StoreField v26, :dir@0x1004, v22
+          v33:BasicObject = InvokeBuiltin dir_s_open, v17, v18, v19
           PatchPoint NoEPEscape(open)
-          v42:CPtr = GetEP 0
-          v43:CUInt64 = LoadField v42, :VM_ENV_DATA_INDEX_FLAGS@0x1005
-          v44:CBool = IsBlockParamModified v43
-          CondBranch v44, bb6(), bb7()
+          v41:CPtr = GetEP 0
+          v42:CUInt64 = LoadField v41, :VM_ENV_DATA_INDEX_FLAGS@0x1005
+          v43:CBool = IsBlockParamModified v42
+          CondBranch v43, bb6(), bb7()
         bb6():
-          v46:BasicObject = LoadField v42, :block@0x1004
-          Jump bb8(v46, v46)
+          v45:BasicObject = LoadField v41, :block@0x1004
+          Jump bb8(v45, v45)
         bb7():
-          v48:CInt64 = LoadField v42, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
-          v49:CInt64[1] = Const CInt64(1)
-          v50:CInt64 = IntAnd v48, v49
-          v51:CBool = IsBitEqual v50, v49
-          CondBranch v51, bb9(), bb10()
+          v47:CInt64 = LoadField v41, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
+          v48:CInt64[1] = Const CInt64(1)
+          v49:CInt64 = IntAnd v47, v48
+          v50:CBool = IsBitEqual v49, v48
+          CondBranch v50, bb9(), bb10()
         bb9():
-          v53:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
-          Jump bb8(v53, v22)
+          v52:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          Jump bb8(v52, v21)
         bb10():
-          v55:CInt64[0] = Const CInt64(0)
-          v56:CBool = IsBitEqual v48, v55
-          CondBranch v56, bb11(), bb12()
+          v54:CInt64[0] = Const CInt64(0)
+          v55:CBool = IsBitEqual v47, v54
+          CondBranch v55, bb11(), bb12()
         bb11():
-          v58:NilClass = Const Value(nil)
-          Jump bb8(v58, v22)
+          v57:NilClass = Const Value(nil)
+          Jump bb8(v57, v21)
         bb12():
-          v60:CInt64[255] = Const CInt64(255)
-          v61:CInt64 = IntAnd v48, v60
-          v62:CInt64[12] = Const CInt64(12)
-          v63:CBool = IsBitEqual v61, v62
-          CondBranch v63, bb13(), bb14()
+          v59:CInt64[255] = Const CInt64(255)
+          v60:CInt64 = IntAnd v47, v59
+          v61:CInt64[12] = Const CInt64(12)
+          v62:CBool = IsBitEqual v60, v61
+          CondBranch v62, bb13(), bb14()
         bb14():
-          v65:CUInt64 = LoadField v48, :RBASIC_FLAGS@0x1005
-          v66:CUInt64[31] = Const CUInt64(31)
-          v67:CInt64 = IntAnd v65, v66
-          v68:CUInt64[20] = Const CUInt64(20)
-          v69:CBool = IsBitEqual v67, v68
-          CondBranch v69, bb13(), bb15()
+          v64:CUInt64 = LoadField v47, :RBASIC_FLAGS@0x1005
+          v65:CUInt64[31] = Const CUInt64(31)
+          v66:CInt64 = IntAnd v64, v65
+          v67:CUInt64[20] = Const CUInt64(20)
+          v68:CBool = IsBitEqual v66, v67
+          CondBranch v68, bb13(), bb15()
         bb13():
-          v71:BasicObject = SymToProc :block, l0, EP@4
-          Jump bb8(v71, v71)
+          v70:BasicObject = SymToProc :block, l0, EP@4
+          Jump bb8(v70, v70)
         bb15():
-          v73:BasicObject = LoadField v42, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
-          Jump bb8(v73, v22)
-        bb8(v40:BasicObject, v41:BasicObject):
-          v76:CBool = Test v40
-          v77:Falsy = RefineType v40, Falsy
-          CondBranch v76, bb16(), bb4(v18, v19, v20, v21, v41, v34)
+          v72:BasicObject = LoadField v41, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
+          Jump bb8(v72, v21)
+        bb8(v39:BasicObject, v40:BasicObject):
+          v75:CBool = Test v39
+          v76:Falsy = RefineType v39, Falsy
+          CondBranch v75, bb16(), bb4(v17, v18, v19, v20, v40, v33)
         bb16():
-          v79:Truthy = RefineType v40, Truthy
-          v83:CPtr = GetEP 0
-          v84:CInt64 = LoadField v83, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
-          v85:CInt64[3] = Const CInt64(3)
-          v86:CInt64 = IntAnd v84, v85
-          v87:CInt64[3] = Const CInt64(3)
-          v88:CBool = IsBitEqual v86, v87
-          CondBranch v88, bb18(), bb19()
+          v78:Truthy = RefineType v39, Truthy
+          v82:CPtr = GetEP 0
+          v83:CInt64 = LoadField v82, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
+          v84:CInt64[3] = Const CInt64(3)
+          v85:CInt64 = IntAnd v83, v84
+          v86:CInt64[3] = Const CInt64(3)
+          v87:CBool = IsBitEqual v85, v86
+          CondBranch v87, bb18(), bb19()
         bb18():
-          v91:BasicObject = InvokeBlockIfunc v84, v34
-          Jump bb17(v91)
+          v90:BasicObject = InvokeBlockIfunc v83, v33
+          Jump bb17(v90)
         bb19():
-          v93:BasicObject = InvokeBlock v34 # SendFallbackReason: InvokeBlock: not yet specialized
-          Jump bb17(v93)
-        bb17(v89:BasicObject):
+          v92:BasicObject = InvokeBlock v33 # SendFallbackReason: InvokeBlock: not yet specialized
+          Jump bb17(v92)
+        bb17(v88:BasicObject):
           PatchPoint NoEPEscape(open)
-          v99:CPtr = LoadSP
-          StoreField v99, :name@0x1000, v19
-          StoreField v99, :encoding@0x1001, v20
-          StoreField v99, :<empty>@0x1002, v21
-          StoreField v99, :block@0x1003, v41
-          StoreField v99, :dir@0x1004, v34
-          v106:BasicObject = InvokeBuiltin dir_s_close, v18, v34
+          v98:CPtr = LoadSP
+          StoreField v98, :name@0x1000, v18
+          StoreField v98, :encoding@0x1001, v19
+          StoreField v98, :<empty>@0x1002, v20
+          StoreField v98, :block@0x1003, v40
+          StoreField v98, :dir@0x1004, v33
+          v105:BasicObject = InvokeBuiltin dir_s_close, v17, v33
           PatchPoint NoEPEscape(open)
           CheckInterrupts
-          Return v89
-        bb4(v114:BasicObject, v115:BasicObject, v116:BasicObject, v117:BasicObject, v118:BasicObject, v119:BasicObject):
+          Return v88
+        bb4(v113:BasicObject, v114:BasicObject, v115:BasicObject, v116:BasicObject, v117:BasicObject, v118:BasicObject):
           CheckInterrupts
-          Return v119
+          Return v118
         ");
     }
 
@@ -5630,21 +5627,20 @@ pub(crate) mod hir_build_tests {
           v12:BasicObject = LoadArg :immediate_mark@2
           v13:BasicObject = LoadArg :immediate_sweep@3
           v14:BasicObject = LoadArg :global@4
-          v15:CPtr = GetEP 0
-          v16:BasicObject = LoadField v15, :<empty>@0x1005
-          Jump bb3(v10, v11, v12, v13, v14, v16)
-        bb3(v18:BasicObject, v19:BasicObject, v20:BasicObject, v21:BasicObject, v22:BasicObject, v23:BasicObject):
-          v30:FalseClass = Const Value(false)
-          v33:CPtr = LoadSP
-          StoreField v33, :full_mark@0x1000, v19
-          StoreField v33, :immediate_mark@0x1001, v20
-          StoreField v33, :immediate_sweep@0x1002, v21
-          StoreField v33, :global@0x1003, v22
-          StoreField v33, :<empty>@0x1004, v23
-          v40:BasicObject = InvokeBuiltin gc_start_internal, v18, v19, v20, v21, v30, v22
+          v15:BasicObject = LoadArg :<empty>@5
+          Jump bb3(v10, v11, v12, v13, v14, v15)
+        bb3(v17:BasicObject, v18:BasicObject, v19:BasicObject, v20:BasicObject, v21:BasicObject, v22:BasicObject):
+          v29:FalseClass = Const Value(false)
+          v32:CPtr = LoadSP
+          StoreField v32, :full_mark@0x1000, v18
+          StoreField v32, :immediate_mark@0x1001, v19
+          StoreField v32, :immediate_sweep@0x1002, v20
+          StoreField v32, :global@0x1003, v21
+          StoreField v32, :<empty>@0x1004, v22
+          v39:BasicObject = InvokeBuiltin gc_start_internal, v17, v18, v19, v20, v29, v21
           PatchPoint NoEPEscape(start)
           CheckInterrupts
-          Return v40
+          Return v39
         ");
     }
 
@@ -6422,23 +6418,22 @@ pub(crate) mod hir_build_tests {
           EntryPoint JIT(0)
           v7:BasicObject = LoadArg :self@0
           v8:BasicObject = LoadArg :kw@1
-          v9:CPtr = GetEP 0
-          v10:BasicObject = LoadField v9, :<empty>@0x1002
-          Jump bb3(v7, v8, v10)
-        bb3(v12:BasicObject, v13:BasicObject, v14:BasicObject):
-          v17:BoolExact = FixnumBitCheck v14, 0
-          v19:CBool = Test v17
-          v20:TrueClass = RefineType v17, Truthy
-          CondBranch v19, bb4(v12, v13, v14), bb5()
+          v9:BasicObject = LoadArg :<empty>@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          v16:BoolExact = FixnumBitCheck v13, 0
+          v18:CBool = Test v16
+          v19:TrueClass = RefineType v16, Truthy
+          CondBranch v18, bb4(v11, v12, v13), bb5()
         bb5():
-          v22:FalseClass = RefineType v17, Falsy
-          v24:Fixnum[1] = Const Value(1)
-          v26:Fixnum[1] = Const Value(1)
-          v29:BasicObject = Send v24, :+, v26 # SendFallbackReason: Uncategorized(opt_plus)
-          Jump bb4(v12, v29, v14)
-        bb4(v32:BasicObject, v33:BasicObject, v34:BasicObject):
+          v21:FalseClass = RefineType v16, Falsy
+          v23:Fixnum[1] = Const Value(1)
+          v25:Fixnum[1] = Const Value(1)
+          v28:BasicObject = Send v23, :+, v25 # SendFallbackReason: Uncategorized(opt_plus)
+          Jump bb4(v11, v28, v13)
+        bb4(v31:BasicObject, v32:BasicObject, v33:BasicObject):
           CheckInterrupts
-          Return v33
+          Return v32
         ");
     }
 
@@ -6531,10 +6526,9 @@ pub(crate) mod hir_build_tests {
           v70:BasicObject = LoadArg :k31@31
           v71:BasicObject = LoadArg :k32@32
           v72:BasicObject = LoadArg :k33@33
-          v73:CPtr = GetEP 0
-          v74:BasicObject = LoadField v73, :<empty>@0x1022
-          Jump bb3(v39, v40, v41, v42, v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v62, v63, v64, v65, v66, v67, v68, v69, v70, v71, v72, v74)
-        bb3(v76:BasicObject, v77:BasicObject, v78:BasicObject, v79:BasicObject, v80:BasicObject, v81:BasicObject, v82:BasicObject, v83:BasicObject, v84:BasicObject, v85:BasicObject, v86:BasicObject, v87:BasicObject, v88:BasicObject, v89:BasicObject, v90:BasicObject, v91:BasicObject, v92:BasicObject, v93:BasicObject, v94:BasicObject, v95:BasicObject, v96:BasicObject, v97:BasicObject, v98:BasicObject, v99:BasicObject, v100:BasicObject, v101:BasicObject, v102:BasicObject, v103:BasicObject, v104:BasicObject, v105:BasicObject, v106:BasicObject, v107:BasicObject, v108:BasicObject, v109:BasicObject, v110:BasicObject):
+          v73:BasicObject = LoadArg :<empty>@34
+          Jump bb3(v39, v40, v41, v42, v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v62, v63, v64, v65, v66, v67, v68, v69, v70, v71, v72, v73)
+        bb3(v75:BasicObject, v76:BasicObject, v77:BasicObject, v78:BasicObject, v79:BasicObject, v80:BasicObject, v81:BasicObject, v82:BasicObject, v83:BasicObject, v84:BasicObject, v85:BasicObject, v86:BasicObject, v87:BasicObject, v88:BasicObject, v89:BasicObject, v90:BasicObject, v91:BasicObject, v92:BasicObject, v93:BasicObject, v94:BasicObject, v95:BasicObject, v96:BasicObject, v97:BasicObject, v98:BasicObject, v99:BasicObject, v100:BasicObject, v101:BasicObject, v102:BasicObject, v103:BasicObject, v104:BasicObject, v105:BasicObject, v106:BasicObject, v107:BasicObject, v108:BasicObject, v109:BasicObject):
           SideExit TooManyKeywordParameters
         ");
     }
