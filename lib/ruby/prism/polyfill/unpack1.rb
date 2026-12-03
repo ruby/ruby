@@ -6,6 +6,7 @@
 if (unpack1 = String.instance_method(:unpack1)).respond_to?(:parameters) ? unpack1.parameters.none? { |_, name| name == :offset } : (unpack1.arity == 1)
   String.prepend(
     Module.new {
+      # @implements String
       def unpack1(format, offset: 0) # :nodoc:
         if 0 == offset
           super(format)

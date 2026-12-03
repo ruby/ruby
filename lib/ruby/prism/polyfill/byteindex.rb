@@ -4,9 +4,10 @@
 if !("".respond_to?(:byteindex))
   String.include(
     Module.new {
+      # @implements String
       def byteindex(needle, offset = 0)
         charindex = index(needle, offset)
-        slice(0...charindex).bytesize if charindex
+        slice(0...charindex)&.bytesize if charindex
       end
     }
   )
