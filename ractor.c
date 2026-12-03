@@ -1714,19 +1714,46 @@ struct obj_traverse_callback_data {
 
 static int obj_traverse_i(VALUE obj, struct obj_traverse_data *data);
 
+static VALUE
+chain_inspect_obj(VALUE obj)
+{
+    if (!RB_VM_LOCKED_P()) {
+        return rb_inspect(obj);
+    }
+    if (RB_SYMBOL_P(obj)) {
+        return rb_sprintf(":%"PRIsVALUE, rb_sym2str(obj));
+    }
+    if (RB_FIXNUM_P(obj)) {
+        return rb_fix2str(obj, 10);
+    }
+    if (NIL_P(obj)) {
+        return rb_fstring_lit("nil");
+    }
+    if (obj == Qtrue) {
+        return rb_fstring_lit("true");
+    }
+    if (obj == Qfalse) {
+        return rb_fstring_lit("false");
+    }
+    if (RB_TYPE_P(obj, T_STRING)) {
+        return rb_str_inspect(obj);
+    }
+    return rb_any_to_s(obj);
+}
+
 static int
 obj_hash_traverse_i(VALUE key, VALUE val, VALUE ptr)
 {
     struct obj_traverse_callback_data *d = (struct obj_traverse_callback_data *)ptr;
 
     if (obj_traverse_i(key, d->data)) {
-        rb_ractor_error_chain_append(d->data->chain, "\n  from Hash key %+"PRIsVALUE, key);
+        rb_ractor_error_chain_append(d->data->chain, "\n  from Hash key %"PRIsVALUE, chain_inspect_obj(key));
         d->stop = true;
         return ST_STOP;
     }
 
     if (obj_traverse_i(val, d->data)) {
-        rb_ractor_error_chain_append(d->data->chain, "\n  from Hash value at key %+"PRIsVALUE, key);
+        rb_ractor_error_chain_append(d->data->chain, "\n  from Hash value at key %"PRIsVALUE, chain_inspect_obj(key));
         d->stop = true;
         return ST_STOP;
     }
@@ -1815,12 +1842,12 @@ obj_traverse_ivar_foreach_i(ID key, VALUE val, st_data_t ptr)
         if (name) {
             rb_ractor_error_chain_append(d->data->chain,
                                          "\n  from %"PRIsVALUE" on an instance of %"PRIsVALUE,
-                                         name, rb_class_real(CLASS_OF(d->obj)));
+                                         name, rb_class_name(CLASS_OF(d->obj)));
         }
         else {
             rb_ractor_error_chain_append(d->data->chain,
                                          "\n  from an instance of %"PRIsVALUE,
-                                         rb_class_real(CLASS_OF(d->obj)));
+                                         rb_class_name(CLASS_OF(d->obj)));
         }
         d->stop = true;
         return ST_STOP;
@@ -1915,8 +1942,8 @@ obj_traverse_body(VALUE obj, struct obj_traverse_data *data)
                     VALUE members = rb_struct_members(obj);
                     VALUE member_name = rb_array_const_ptr(members)[i];
                     rb_ractor_error_chain_append(data->chain,
-                                                 "\n  from member %+"PRIsVALUE" on an instance of %"PRIsVALUE"%s",
-                                                 member_name, rb_class_real(CLASS_OF(obj)),
+                                                 "\n  from member %"PRIsVALUE" on an instance of %"PRIsVALUE"%s",
+                                                 chain_inspect_obj(member_name), rb_class_name(CLASS_OF(obj)),
                                                  rb_obj_is_kind_of(obj, rb_cStruct) ? " (a Struct)" : "");
                     return 1;
                 }
@@ -4636,12 +4663,6 @@ rb_ractor_mark_shareable_p_inflight(const struct rb_gc_mark_ctx *ctx)
 }
 
 // not the field: the owner's Box may resolve it to another value
-static VALUE
-shareable_p_here(VALUE val)
-{
-    return rb_ractor_shareable_p(val) ? val : Qundef;
-}
-
 struct shareable_p_check {
     VALUE val;
     struct rb_ractor_error_chain chain;
@@ -4917,7 +4938,8 @@ rb_class_field_shareable_p(VALUE klass, VALUE val, struct rb_ractor_error_chain 
     }
     while (1) {
         enum { HERE, DONE, PUSHED, RETRY } st;
-        VALUE result = Qundef;
+        VALUE result = Qfalse;
+        VALUE zombie_chain = Qnil;
         int state = 0;
         // keeps val's page from moving (absorb) and its objspace from changing hands
         RB_VM_LOCKING() {
@@ -4929,7 +4951,9 @@ rb_class_field_shareable_p(VALUE klass, VALUE val, struct rb_ractor_error_chain 
                 /* A zombie's page, which nobody owns, and the VM lock keeps out its absorption
                  * and a global GC, so the lock holder is the single writer (or, with a single
                  * objspace, klass's owner has terminated). */
-                result = rb_protect(shareable_p_here, val, &state);
+                struct shareable_p_check k = { val, { .str = Qnil } };
+                result = rb_protect(shareable_p_check_body, (VALUE)&k, &state);
+                if (!state && !RTEST(result)) zombie_chain = k.chain.str;
                 st = DONE;
             }
             else {
@@ -4941,7 +4965,8 @@ rb_class_field_shareable_p(VALUE klass, VALUE val, struct rb_ractor_error_chain 
           case DONE:
             shareable_p_free(c);
             if (state) rb_jump_tag(state); // outside the lock
-            return !UNDEF_P(result);
+            if (chain && !NIL_P(zombie_chain)) chain->str = zombie_chain;
+            return RTEST(result);
           case PUSHED: return shareable_p_wait(c, chain);
           case RETRY: break;
         }
