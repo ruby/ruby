@@ -55,6 +55,7 @@ rb_imemo_name(enum imemo_type type)
         IMEMO_NAME(subclasses);
         IMEMO_NAME(cdhash);
         IMEMO_NAME(once_storage);
+        IMEMO_NAME(tombstone);
 #undef IMEMO_NAME
     }
     rb_bug("unreachable");
@@ -217,13 +218,16 @@ rb_imemo_fields_clone(VALUE fields_obj)
     shape_id_t shape_id = RBASIC_SHAPE_ID(fields_obj);
     VALUE owner = rb_imemo_fields_owner(fields_obj);
     VALUE clone;
+    // A shareable owner's fields are read by other Ractors without a lock (and a class's
+    // are overwritten in place), so the clone is shareable and its values get shref bits.
+    const bool shareable = RB_OBJ_SHAREABLE_P(owner);
 
     if (rb_shape_complex_p(shape_id)) {
         st_table *src_table = rb_imemo_fields_complex_tbl(fields_obj);
 
         // We start with ROOT_SHAPE_ID so that if GC trigger in `st_replace` it won't try
         // to mark an uninitialized table.
-        clone = imemo_fields_new(owner, ROOT_SHAPE_ID, sizeof(struct rb_fields), false /* TODO: check */);
+        clone = imemo_fields_new(owner, ROOT_SHAPE_ID, sizeof(struct rb_fields), shareable);
         st_table *dest_table = rb_imemo_fields_complex_tbl(clone);
 #if RUBY_DEBUG
         dest_table->entries = NULL;
@@ -233,7 +237,7 @@ rb_imemo_fields_clone(VALUE fields_obj)
         RBASIC_SET_FULL_SHAPE_ID(clone, shape_id);
     }
     else {
-        clone = rb_imemo_fields_new(owner, shape_id, false /* TODO: check */);
+        clone = rb_imemo_fields_new(owner, shape_id, shareable);
         VALUE *fields = rb_imemo_fields_ptr(clone);
         attr_index_t fields_count = RSHAPE_LEN(shape_id);
         MEMCPY(fields, rb_imemo_fields_ptr(fields_obj), VALUE, fields_count);
@@ -340,6 +344,8 @@ rb_imemo_memsize(VALUE obj)
 
         break;
       case imemo_once_storage:
+        break;
+      case imemo_tombstone:
         break;
       default:
         rb_bug("unreachable");
@@ -618,6 +624,8 @@ rb_imemo_mark_and_move(const struct rb_gc_mark_ctx *ctx, VALUE obj, bool referen
       case imemo_once_storage:
         rb_gc_mark_and_move_ctx(ctx, (VALUE *)&((struct rb_imemo_once_storage *)obj)->value);
         break;
+      case imemo_tombstone:
+        break;
       default:
         rb_bug("unreachable");
     }
@@ -737,7 +745,9 @@ rb_imemo_free(VALUE obj)
         break;
       case imemo_once_storage:
         RB_DEBUG_COUNTER_INC(obj_imemo_once_storage);
-
+        break;
+      case imemo_tombstone:
+        RB_DEBUG_COUNTER_INC(obj_imemo_tombstone);
         break;
       default:
         rb_bug("unreachable");

@@ -473,6 +473,7 @@ count_imemo_objects(int argc, VALUE *argv, VALUE self)
         INIT_IMEMO_TYPE_ID(imemo_subclasses);
         INIT_IMEMO_TYPE_ID(imemo_cdhash);
         INIT_IMEMO_TYPE_ID(imemo_once_storage);
+        INIT_IMEMO_TYPE_ID(imemo_tombstone);
 #undef INIT_IMEMO_TYPE_ID
     }
 
