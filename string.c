@@ -6356,9 +6356,14 @@ rb_str_update_1(VALUE str, rb_len_t beg, rb_len_t len, VALUE val, rb_len_t vbeg,
         }
     }
 
-    if (ENC_CODERANGE(str) == ENC_CODERANGE_7BIT)
+    if (ENC_CODERANGE(str) != ENC_CODERANGE_7BIT)
+        cr = ENC_CODERANGE_UNKNOWN;
+    else if (vlen == RSTRING_LEN(val) || ENC_CODERANGE(val) == ENC_CODERANGE_7BIT)
         cr = rb_enc_str_coderange(val);
     else
+        cr = coderange_scan(RSTRING_PTR(val) + vbeg, vlen, get_encoding(val));
+    /* broken bytes may form a valid character with the following bytes */
+    if (cr == ENC_CODERANGE_BROKEN)
         cr = ENC_CODERANGE_UNKNOWN;
 
     if (vlen != len) {
@@ -8991,7 +8996,6 @@ rb_str_bytesplice(int argc, VALUE *argv, VALUE str)
 {
     rb_len_t beg, len, vbeg, vlen;
     VALUE val;
-    int cr;
 
     rb_check_arity(argc, 2, 5);
     if (!(argc == 2 || argc == 3 || argc == 5)) {
@@ -9047,9 +9051,6 @@ rb_str_bytesplice(int argc, VALUE *argv, VALUE str)
     }
 
     rb_str_update_1(str, beg, len, val, vbeg, vlen);
-    cr = ENC_CODERANGE_AND(ENC_CODERANGE(str), ENC_CODERANGE(val));
-    if (cr != ENC_CODERANGE_BROKEN)
-        ENC_CODERANGE_SET(str, cr);
     return str;
 }
 
