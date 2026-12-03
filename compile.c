@@ -1907,7 +1907,7 @@ access_outer_variables(const rb_iseq_t *iseq, int level, ID id, bool write)
         struct rb_id_table *ovs = ISEQ_BODY(iseq)->outer_variables;
 
         if (!ovs) {
-            ovs = ISEQ_BODY(iseq)->outer_variables = rb_id_table_create(8);
+            ovs = ISEQ_BODY(iseq)->outer_variables = rb_id_table_create(0);
         }
 
         if (rb_id_table_lookup(ISEQ_BODY(iseq)->outer_variables, id, &val)) {
