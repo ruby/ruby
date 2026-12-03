@@ -2796,17 +2796,22 @@ rb_iseq_only_optparam_p(const rb_iseq_t *iseq)
            ISEQ_BODY(iseq)->param.flags.accepts_no_block == FALSE;
 }
 
-bool
-rb_iseq_only_kwparam_p(const rb_iseq_t *iseq)
+static bool
+iseq_kwparam_fastpath_p(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_opt == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.has_rest == FALSE &&
+    return ISEQ_BODY(iseq)->param.flags.has_rest == FALSE &&
            ISEQ_BODY(iseq)->param.flags.has_post == FALSE &&
            ISEQ_BODY(iseq)->param.flags.has_kw == TRUE &&
            ISEQ_BODY(iseq)->param.flags.has_kwrest == FALSE &&
            ISEQ_BODY(iseq)->param.flags.forwardable == FALSE &&
            ISEQ_BODY(iseq)->param.flags.has_block == FALSE &&
            ISEQ_BODY(iseq)->param.flags.accepts_no_block == FALSE;
+}
+
+bool
+rb_iseq_only_kwparam_p(const rb_iseq_t *iseq)
+{
+    return ISEQ_BODY(iseq)->param.flags.has_opt == FALSE && iseq_kwparam_fastpath_p(iseq);
 }
 
 #define ALLOW_HEAP_ARGV (-2)
@@ -3125,6 +3130,19 @@ vm_call_iseq_forwardable(rb_execution_context_t *ec, rb_control_frame_t *cfp,
     return vm_call_iseq_setup_normal(ec, cfp, calling, vm_cc_cme(cc), 0, param_size, local_size);
 }
 
+static inline int
+vm_callee_setup_kw_opt(const rb_iseq_t *iseq, VALUE *argv, int given_opt)
+{
+    const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
+
+    if (!body->param.flags.has_opt) return 0;
+
+    for (int i = body->param.lead_num + given_opt; i < body->param.lead_num + body->param.opt_num; i++) {
+        argv[i] = Qnil;
+    }
+    return (int)body->param.opt_table[given_opt];
+}
+
 static VALUE
 vm_call_iseq_setup_kwparm_kwarg(rb_execution_context_t *ec, rb_control_frame_t *cfp,
                                 struct rb_calling_info *calling)
@@ -3143,13 +3161,15 @@ vm_call_iseq_setup_kwparm_kwarg(rb_execution_context_t *ec, rb_control_frame_t *
     VALUE *argv = cfp->sp - calling->argc;
     VALUE *const klocals = argv + kw_param->bits_start - kw_param->num;
     const int lead_num = ISEQ_BODY(iseq)->param.lead_num;
+    const int given_opt = calling->argc - ci_kw_len - lead_num;
     VALUE * const ci_kws = ALLOCA_N(VALUE, ci_kw_len);
-    MEMCPY(ci_kws, argv + lead_num, VALUE, ci_kw_len);
+    MEMCPY(ci_kws, argv + lead_num + given_opt, VALUE, ci_kw_len);
     args_setup_kw_parameters(ec, iseq, vm_cc_cme(cc), ci_kws, ci_kw_len, ci_keywords, klocals);
+    const int opt_pc = vm_callee_setup_kw_opt(iseq, argv, given_opt);
 
     int param = ISEQ_BODY(iseq)->param.size;
     int local = ISEQ_BODY(iseq)->local_table_size;
-    return vm_call_iseq_setup_normal(ec, cfp, calling, vm_cc_cme(cc), 0, param, local);
+    return vm_call_iseq_setup_normal(ec, cfp, calling, vm_cc_cme(cc), opt_pc, param, local);
 }
 
 static VALUE
@@ -3175,10 +3195,11 @@ vm_call_iseq_setup_kwparm_nokwarg(rb_execution_context_t *ec, rb_control_frame_t
     // NOTE:
     //   nobody check this value, but it should be cleared because it can
     //   points invalid VALUE (T_NONE objects, raw pointer and so on).
+    const int opt_pc = vm_callee_setup_kw_opt(iseq, argv, calling->argc - ISEQ_BODY(iseq)->param.lead_num);
 
     int param = ISEQ_BODY(iseq)->param.size;
     int local = ISEQ_BODY(iseq)->local_table_size;
-    return vm_call_iseq_setup_normal(ec, cfp, calling, vm_cc_cme(cc), 0, param, local);
+    return vm_call_iseq_setup_normal(ec, cfp, calling, vm_cc_cme(cc), opt_pc, param, local);
 }
 
 static VALUE builtin_invoker0(rb_execution_context_t *ec, VALUE self, const VALUE *argv, rb_insn_func_t funcptr);
@@ -3334,41 +3355,38 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
             }
             return (int)ISEQ_BODY(iseq)->param.opt_table[opt];
         }
-        else if (rb_iseq_only_kwparam_p(iseq) && !IS_ARGS_SPLAT(ci)) {
+        else if (iseq_kwparam_fastpath_p(iseq) && !IS_ARGS_SPLAT(ci)) {
             const int lead_num = ISEQ_BODY(iseq)->param.lead_num;
             const int argc = calling->argc;
             const struct rb_iseq_param_keyword *kw_param = ISEQ_BODY(iseq)->param.keyword;
+            const struct rb_callinfo_kwarg *kw_arg = (vm_ci_flag(ci) & VM_CALL_KWARG) ? vm_ci_kwarg(ci) : NULL;
+            const int given_opt = argc - (kw_arg ? kw_arg->keyword_len : 0) - lead_num;
 
-            if (vm_ci_flag(ci) & VM_CALL_KWARG) {
-                const struct rb_callinfo_kwarg *kw_arg = vm_ci_kwarg(ci);
+            if (given_opt >= 0 && given_opt <= (int)ISEQ_BODY(iseq)->param.opt_num) {
+                VALUE *const klocals = argv + kw_param->bits_start - kw_param->num;
 
-                if (argc - kw_arg->keyword_len == lead_num) {
+                if (kw_arg) {
                     const int ci_kw_len = kw_arg->keyword_len;
                     const VALUE * const ci_keywords = kw_arg->keywords;
                     VALUE * const ci_kws = ALLOCA_N(VALUE, ci_kw_len);
-                    MEMCPY(ci_kws, argv + lead_num, VALUE, ci_kw_len);
+                    MEMCPY(ci_kws, argv + lead_num + given_opt, VALUE, ci_kw_len);
 
-                    VALUE *const klocals = argv + kw_param->bits_start - kw_param->num;
                     args_setup_kw_parameters(ec, iseq, vm_cc_cme(cc), ci_kws, ci_kw_len, ci_keywords, klocals);
 
                     CC_SET_FASTPATH(cc, vm_call_iseq_setup_kwparm_kwarg,
                                     vm_call_cacheable(ci, cc));
-
-                    return 0;
                 }
-            }
-            else if (argc == lead_num) {
-                /* no kwarg */
-                VALUE *const klocals = argv + kw_param->bits_start - kw_param->num;
-                args_setup_kw_parameters(ec, iseq, vm_cc_cme(cc), NULL, 0, NULL, klocals);
+                else {
+                    args_setup_kw_parameters(ec, iseq, vm_cc_cme(cc), NULL, 0, NULL, klocals);
 
-                if (klocals[kw_param->num] == INT2FIX(0)) {
-                    /* copy from default_values */
-                    CC_SET_FASTPATH(cc, vm_call_iseq_setup_kwparm_nokwarg,
-                                    vm_call_cacheable(ci, cc));
+                    if (klocals[kw_param->num] == INT2FIX(0)) {
+                        /* copy from default_values */
+                        CC_SET_FASTPATH(cc, vm_call_iseq_setup_kwparm_nokwarg,
+                                        vm_call_cacheable(ci, cc));
+                    }
                 }
 
-                return 0;
+                return vm_callee_setup_kw_opt(iseq, argv, given_opt);
             }
         }
     }
