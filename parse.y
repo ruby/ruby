@@ -10016,7 +10016,7 @@ parse_qmark(struct parser_params *p, int space_seen)
         compile_error(p, "incomplete character syntax");
         return 0;
     }
-    if (rb_enc_isspace(c, p->enc)) {
+    if (ISSPACE(c)) {
         if (!IS_ARG()) {
             int c2 = escaped_control_code(c);
             if (c2) {
