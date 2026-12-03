@@ -83,6 +83,7 @@ module RubyTimelineTool
     imemo_subclasses:   14,
     imemo_cdhash:       15,
     imemo_once_storage: 16,
+    imemo_tombstone:    17,
   })
 
   # Keep in sync with `IMEMO_MASK` in `internal/imemo.h`.
