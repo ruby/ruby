@@ -352,7 +352,7 @@ iseq_variable_init(struct rb_iseq_variable *v)
 struct rb_iseq_variable *
 rb_iseq_variable_ensure(rb_iseq_t *iseq)
 {
-    struct rb_iseq_variable *v = ISEQ_VARIABLE(iseq);
+    struct rb_iseq_variable *v = RUBY_ATOMIC_PTR_LOAD(ISEQ_BODY(iseq)->variable);
     if (v) return v;
     v = ALLOC(struct rb_iseq_variable);
     iseq_variable_init(v);
