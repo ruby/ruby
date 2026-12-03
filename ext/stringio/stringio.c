@@ -179,6 +179,9 @@ static VALUE
 enc_subseq(VALUE str, rb_len_t pos, rb_len_t len, rb_encoding *enc)
 {
     str = rb_str_subseq(str, pos, len);
+    /* rb_str_subseq keeps the valid coderange of the whole string, but pos
+     * is a byte offset and the piece may start or end inside a character. */
+    if (ENC_CODERANGE(str) == ENC_CODERANGE_VALID) ENC_CODERANGE_CLEAR(str);
     rb_enc_associate(str, enc);
     return str;
 }
