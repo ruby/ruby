@@ -284,6 +284,7 @@ struct rb_ractor_error_chain {
     st_table *visited;
     bool looped;
 };
+void rb_ractor_error_chain_splice(struct rb_ractor_error_chain *chain, VALUE nested);
 NORETURN(void rb_ractor_raise_with_chain(VALUE exception, VALUE chain));
 bool rb_ractor_shareable_p_chain_continue(VALUE obj, struct rb_ractor_error_chain *chain);
 RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 3, 4)
