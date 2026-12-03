@@ -452,6 +452,13 @@ parse_regexp_error(rb_iseq_t *iseq, int32_t line_number, const char *fmt, ...)
     rb_exc_raise(error);
 }
 
+static bool
+pm_symbol_literal_p(const pm_node_t *node)
+{
+    return PM_NODE_TYPE_P(node, PM_SYMBOL_NODE) ||
+           (PM_NODE_TYPE_P(node, PM_INTERPOLATED_SYMBOL_NODE) && !PM_NODE_FLAG_P(node, PM_INTERPOLATED_SYMBOL_NODE_FLAGS_CONTAINS_INTERPOLATION));
+}
+
 static VALUE
 parse_regexp_string_part(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t *node, const pm_string_t *unescaped, rb_encoding *implicit_regexp_encoding, rb_encoding *explicit_regexp_encoding)
 {
@@ -1748,8 +1755,6 @@ pm_setup_args_core(const pm_arguments_node_t *arguments_node, const pm_node_t *b
                     }
                 }
                 else {
-                    // We need to first figure out if all elements of the
-                    // KeywordHashNode are AssocNodes with symbol keys.
                     if (PM_NODE_FLAG_P(keyword_arg, PM_KEYWORD_HASH_NODE_FLAGS_SYMBOL_KEYS)) {
                         // If they are all symbol keys then we can pass them as
                         // keyword arguments. The first thing we need to do is
@@ -2965,9 +2970,8 @@ pm_compile_pattern(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t
                 RUBY_ASSERT(PM_NODE_TYPE_P(element, PM_ASSOC_NODE));
 
                 const pm_node_t *key = ((const pm_assoc_node_t *) element)->key;
-                RUBY_ASSERT(PM_NODE_TYPE_P(key, PM_SYMBOL_NODE));
-
-                VALUE symbol = ID2SYM(parse_string_symbol(scope_node, (const pm_symbol_node_t *) key));
+                RUBY_ASSERT(pm_symbol_literal_p(key));
+                VALUE symbol = pm_static_literal_value(iseq, key, scope_node);
                 rb_ary_push(keys, symbol);
             }
         }
@@ -3017,9 +3021,8 @@ pm_compile_pattern(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t
 
                 const pm_assoc_node_t *assoc = (const pm_assoc_node_t *) element;
                 const pm_node_t *key = assoc->key;
-                RUBY_ASSERT(PM_NODE_TYPE_P(key, PM_SYMBOL_NODE));
-
-                VALUE symbol = ID2SYM(parse_string_symbol(scope_node, (const pm_symbol_node_t *) key));
+                RUBY_ASSERT(pm_symbol_literal_p(key));
+                VALUE symbol = pm_static_literal_value(iseq, key, scope_node);
                 PUSH_INSN(ret, location, dup);
                 PUSH_INSN1(ret, location, putobject, symbol);
                 PUSH_SEND(ret, location, rb_intern("key?"), INT2FIX(1));
@@ -3536,7 +3539,7 @@ pm_compile_builtin_attr(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_a
 
     const pm_node_t *argument;
     PM_NODE_LIST_FOREACH(&arguments->arguments, index, argument) {
-        if (!PM_NODE_TYPE_P(argument, PM_SYMBOL_NODE)) {
+        if (!pm_symbol_literal_p(argument)) {
             COMPILE_ERROR(iseq, node_location->line, "non symbol argument to attr!: %s", pm_node_type(PM_NODE_TYPE(argument)));
             return COMPILE_NG;
         }
@@ -3552,7 +3555,7 @@ pm_compile_builtin_attr(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_a
 }
 
 static int
-pm_compile_builtin_arg(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const pm_scope_node_t *scope_node, const pm_arguments_node_t *arguments, const pm_node_location_t *node_location, int popped)
+pm_compile_builtin_arg(rb_iseq_t *iseq, LINK_ANCHOR *const ret, pm_scope_node_t *scope_node, const pm_arguments_node_t *arguments, const pm_node_location_t *node_location, int popped)
 {
     if (arguments == NULL) {
         COMPILE_ERROR(iseq, node_location->line, "arg!: no argument");
@@ -3565,13 +3568,13 @@ pm_compile_builtin_arg(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const pm_scope_n
     }
 
     const pm_node_t *argument = arguments->arguments.nodes[0];
-    if (!PM_NODE_TYPE_P(argument, PM_SYMBOL_NODE)) {
+    if (!pm_symbol_literal_p(argument)) {
         COMPILE_ERROR(iseq, node_location->line, "non symbol argument to arg!: %s", pm_node_type(PM_NODE_TYPE(argument)));
         return COMPILE_NG;
     }
 
     if (!popped) {
-        ID name = parse_string_symbol(scope_node, ((const pm_symbol_node_t *) argument));
+        ID name = SYM2ID(pm_static_literal_value(iseq, argument, scope_node));
         int index = ISEQ_BODY(ISEQ_BODY(iseq)->local_iseq)->local_table_size - get_local_var_idx(iseq, name);
 
         debugs("id: %s idx: %d\n", rb_id2name(name), index);
@@ -7661,6 +7664,9 @@ pm_compile_case_node_dispatch(rb_iseq_t *iseq, VALUE dispatch, const pm_node_t *
 
         break;
       }
+      case PM_INTERPOLATED_SYMBOL_NODE:
+        if (!pm_symbol_literal_p(node)) return Qundef;
+        /* fall through */
       case PM_FALSE_NODE:
       case PM_INTEGER_NODE:
       case PM_NIL_NODE:
@@ -9830,6 +9836,10 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
       case PM_INTERPOLATED_SYMBOL_NODE: {
         // :"foo #{bar}"
         // ^^^^^^^^^^^^^
+        if (!PM_NODE_FLAG_P(node, PM_INTERPOLATED_SYMBOL_NODE_FLAGS_CONTAINS_INTERPOLATION)) {
+            if (!popped) PUSH_INSN1(ret, location, putobject, pm_static_literal_value(iseq, node, scope_node));
+            return;
+        }
         const pm_interpolated_symbol_node_t *cast = (const pm_interpolated_symbol_node_t *) node;
         int length = pm_interpolated_node_compile(iseq, &cast->parts, &location, ret, popped, scope_node, NULL, NULL, false, false);
 
