@@ -8832,6 +8832,35 @@ pm_compile_regexp_once(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_loc
     ISEQ_COMPILE_DATA(iseq)->current_block = prevblock;
 }
 
+static inline VALUE
+pm_label(const char *prefix, size_t prefix_len, ID name)
+{
+    VALUE name_str = rb_id2str(name);
+    rb_len_t name_len = RSTRING_LEN(name_str);
+    size_t len = prefix_len + 1 + name_len;
+    char *str = alloca(len);
+    const char *start = str;
+
+    memcpy(str, prefix, prefix_len);
+    str += prefix_len;
+    memcpy(str, RSTRING_PTR(name_str), name_len);
+    str += name_len;
+    *str = '>';
+    return rb_enc_interned_str(start, len, rb_str_enc_get(name_str));
+}
+
+static VALUE
+pm_class_label(ID class_id)
+{
+    return pm_label("<class:", strlen("<class:"), class_id);
+}
+
+static VALUE
+pm_module_label(ID module_id)
+{
+    return pm_label("<module:", strlen("<module:"), module_id);
+}
+
 /**
  * Compiles a prism node into instruction sequences.
  *
@@ -9062,7 +9091,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         const pm_class_node_t *cast = (const pm_class_node_t *) node;
 
         ID class_id = pm_constant_id_lookup(scope_node, cast->name);
-        VALUE class_name = rb_str_freeze(rb_sprintf("<class:%"PRIsVALUE">", rb_id2str(class_id)));
+        VALUE class_name = pm_class_label(class_id);
 
         pm_scope_node_t next_scope_node;
         pm_scope_node_init((const pm_node_t *) cast, &next_scope_node, scope_node);
@@ -10086,7 +10115,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         const pm_module_node_t *cast = (const pm_module_node_t *) node;
 
         ID module_id = pm_constant_id_lookup(scope_node, cast->name);
-        VALUE module_name = rb_str_freeze(rb_sprintf("<module:%"PRIsVALUE">", rb_id2str(module_id)));
+        VALUE module_name = pm_module_label(module_id);
 
         pm_scope_node_t next_scope_node;
         pm_scope_node_init((const pm_node_t *) cast, &next_scope_node, scope_node);
