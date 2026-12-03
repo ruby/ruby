@@ -2868,7 +2868,7 @@ rb_str_modify_expand(VALUE str, rb_len_t expand)
     if (!independent) {
         str_make_independent_expand(str, len, expand, termlen);
     }
-    else if (expand > 0) {
+    else if (expand > 0 && str_capacity(str, termlen) < len + expand) {
         RESIZE_CAPA_TERM(str, len + expand, termlen);
     }
     ENC_CODERANGE_CLEAR(str);
