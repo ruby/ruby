@@ -275,6 +275,13 @@ rb_zjit_iclass_for_refinement_p(VALUE iclass)
     return RICLASS_FOR_REFINEMENT_P(iclass);
 }
 
+// Whether Ruby::Box is enabled. When it is, user code runs in the main box, which is not the root box.
+bool
+rb_zjit_box_enabled_p(void)
+{
+    return rb_box_available();
+}
+
 /* Sets all of the required shape flags for the object including the layout type,
  * the frozen status, and the slot size. Mimics `rb_newobj`.
  */

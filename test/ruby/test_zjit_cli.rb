@@ -539,6 +539,22 @@ class TestZJITCLI < Test::Unit::TestCase
     RUBY
   end
 
+  def test_send_symbol_block_arg_in_main_box_with_redefined_to_proc
+    args = [{'RUBY_BOX' => '1'}, '--disable-gems', '-W0', '--zjit', '--zjit-call-threshold=2', '--zjit-num-profiles=1']
+    assert_in_out_err(args, <<~'RUBY', ['[10]'])
+      class Symbol
+        def to_proc = proc { |x| x + 10 }
+      end
+      result = nil
+      i = 0
+      while i < 4
+        1.times { |j| result = [j].map(&:succ) }
+        i += 1
+      end
+      p result
+    RUBY
+  end
+
   def test_send_forwarded_nil_block_arg_with_polymorphic_receiver
     # Regression test: the nil block optimization strips the block arg from the
     # frame state used to set up the callee frame, but the pre-call guards
