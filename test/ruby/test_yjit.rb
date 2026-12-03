@@ -929,6 +929,41 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_super_with_nil_block_arg_and_receiver_like_arg
+    # [Bug #22712]
+    # The first argument is an instance of the class with the method
+    assert_compiles(<<~'RUBY', insns: %i[invokesuper], result: %i[no_block no_block])
+      class A
+        def foo(x) = block_given? ? yield : :no_block
+      end
+
+      class B < A
+        def foo(x) = super(x, &nil)
+      end
+
+      b = B.new
+      [b.foo(b) { :from_caller }, b.foo(1) { :from_caller }]
+    RUBY
+  end
+
+  def test_super_with_block_arg_checks_self_not_first_arg
+    # [Bug #22712]
+    # With a block argument, the first argument used to be checked in place
+    # of `self`, running Array#include? on an Integer.
+    assert_compiles(<<~'RUBY', exits: :any, result: "Integer (expected Sub)")
+      class Sub < Array
+        def include?(x) = 0x6f56.instance_exec { super(x, &nil) }
+      end
+
+      sub = Sub.new
+      begin
+        sub.include?(sub)
+      rescue TypeError => e
+        e.message[/\w+ \(expected \w+\)/]
+      end
+    RUBY
+  end
+
   # Tests calling a variadic cfunc with many args
   def test_build_large_struct
     assert_compiles(<<~RUBY, insns: %i[opt_send_without_block], call_threshold: 2)
