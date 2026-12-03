@@ -104,6 +104,14 @@ io_buffer_storage_from_view(struct rb_io_buffer_view *view)
     return (struct rb_io_buffer_storage *)view;
 }
 
+static bool
+io_buffer_reported_to_gc_p(const struct rb_io_buffer_view *buffer)
+{
+    if (!(buffer->flags & RB_IO_BUFFER_ALLOCATION_FLAGS)) return false;
+    if (!(buffer->flags & RB_IO_BUFFER_FILE)) return true;
+    return (buffer->flags & RB_IO_BUFFER_PRIVATE) && !(buffer->flags & RB_IO_BUFFER_READONLY);
+}
+
 static inline void *
 io_buffer_map_memory(size_t size, int flags)
 {
@@ -211,6 +219,7 @@ io_buffer_storage_map_file(struct rb_io_buffer_storage *storage, int descriptor,
 
     buffer->flags |= RB_IO_BUFFER_MAPPED;
     buffer->flags |= RB_IO_BUFFER_FILE;
+    if (io_buffer_reported_to_gc_p(buffer)) rb_gc_adjust_memory_usage((ssize_t)size);
 }
 
 static void
@@ -280,6 +289,7 @@ io_buffer_storage_initialize(VALUE self, struct rb_io_buffer_storage *storage, v
     buffer->flags = flags & ~IO_BUFFER_SLICE;
     storage->lock_count = 0;
     RB_OBJ_WRITE(self, &buffer->source, source);
+    if (io_buffer_reported_to_gc_p(buffer)) rb_gc_adjust_memory_usage((ssize_t)size);
 
 #if defined(_WIN32)
     storage->mapping = NULL;
@@ -291,6 +301,8 @@ io_buffer_storage_release(struct rb_io_buffer_storage *storage)
 {
     struct rb_io_buffer_view *buffer = &storage->view;
     if (buffer->base) {
+        if (io_buffer_reported_to_gc_p(buffer)) rb_gc_adjust_memory_usage(-(ssize_t)buffer->size);
+
         if (buffer->flags & RB_IO_BUFFER_INTERNAL) {
             free(buffer->base);
         }
@@ -2484,6 +2496,7 @@ io_buffer_storage_resize(VALUE self, struct rb_io_buffer_storage *storage, size_
         }
 
         io_buffer_storage_resize_clear(storage, base, size);
+        if (io_buffer_reported_to_gc_p(buffer)) rb_gc_adjust_memory_usage((ssize_t)size - (ssize_t)buffer->size);
 
         buffer->base = base;
         buffer->size = size;
@@ -2500,6 +2513,7 @@ io_buffer_storage_resize(VALUE self, struct rb_io_buffer_storage *storage, size_
         }
 
         io_buffer_storage_resize_clear(storage, base, size);
+        rb_gc_adjust_memory_usage((ssize_t)size - (ssize_t)buffer->size);
 
         buffer->base = base;
         buffer->size = size;
