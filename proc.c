@@ -2812,7 +2812,7 @@ method_unbind(VALUE obj)
     RB_OBJ_WRITE(method, &data->recv, Qundef);
     RB_OBJ_WRITE(method, &data->klass, Qundef);
     RB_OBJ_WRITE(method, &data->iclass, orig->iclass);
-    RB_OBJ_WRITE(method, &data->owner, orig->me->owner);
+    RB_OBJ_WRITE(method, &data->owner, orig->owner);
     RB_OBJ_WRITE(method, &data->me, rb_method_entry_clone(orig->me));
 
     return method;
@@ -4168,7 +4168,14 @@ method_inspect(VALUE method)
 
     if (UNDEF_P(data->recv)) {
         // UnboundMethod
-        rb_str_buf_append(str, rb_inspect(defined_class));
+        VALUE owner = data->owner;
+        if (RB_TYPE_P(owner, T_ICLASS)) {
+            owner = RBASIC_CLASS(owner);
+        }
+        rb_str_buf_append(str, rb_inspect(owner));
+        if (defined_class != owner) {
+            rb_str_catf(str, "(% "PRIsVALUE")", defined_class);
+        }
     }
     else if (RCLASS_SINGLETON_P(mklass)) {
         VALUE v = RCLASS_ATTACHED_OBJECT(mklass);
