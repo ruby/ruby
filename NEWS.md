@@ -11,6 +11,11 @@ Note that each entry is kept to a minimum, see links for details.
   method now works correctly.
   [[Feature #22309]]
 
+* The check `super` does after switching what `self` is within a method is
+  amended for type and memory safety. Part of the check is now performed
+  after looking up the super method.
+  [[Bug #22562]]
+
 * `Module#clone` and `Module#dup` no longer rewrite the lexical scope of
   copied methods. Constants and class variables resolve through the
   original class, consistent with inheritance and mixins.
@@ -1032,6 +1037,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Bug #22273]: https://bugs.ruby-lang.org/issues/22273
 [Bug #22276]: https://bugs.ruby-lang.org/issues/22276
 [Bug #22545]: https://bugs.ruby-lang.org/issues/22545
+[Bug #22562]: https://bugs.ruby-lang.org/issues/22562
 [Feature #8948]: https://bugs.ruby-lang.org/issues/8948
 [Feature #9779]: https://bugs.ruby-lang.org/issues/9779
 [Feature #14177]: https://bugs.ruby-lang.org/issues/14177
