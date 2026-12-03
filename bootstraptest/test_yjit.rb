@@ -2372,6 +2372,24 @@ assert_equal '[:B, [:B, :m]]', %q{
   ins.bar
 }
 
+# invokesuper in a method of BasicObject, which has no superclass
+assert_equal '[NoMethodError, NoMethodError]', %q{
+  class BasicObject
+    def no_super = super()
+    def no_super_in_block = [1].each { super() }
+  end
+
+  def test(name)
+    Object.new.send(name)
+  rescue NoMethodError => e
+    e.class
+  end
+
+  test(:no_super)
+  test(:no_super_in_block)
+  [test(:no_super), test(:no_super_in_block)]
+}
+
 # invokesuper changed ancestor
 assert_equal '[:A, [:M, :B]]', %q{
   class B

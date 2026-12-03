@@ -10069,6 +10069,11 @@ fn gen_invokesuper_specialized(
     }
     let comptime_superclass =
         unsafe { rb_class_get_superclass(RCLASS_ORIGIN(current_defined_class)) };
+    // BasicObject has no superclass.
+    if !comptime_superclass.test() {
+        gen_counter_incr(jit, asm, Counter::invokesuper_no_cme);
+        return None;
+    }
 
     // Don't JIT calls that aren't simple
     // Note, not using VM_CALL_ARGS_SIMPLE because sometimes we pass a block.
