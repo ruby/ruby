@@ -7,7 +7,11 @@ if (unpack1 = String.instance_method(:unpack1)).respond_to?(:parameters) ? unpac
   String.prepend(
     Module.new {
       def unpack1(format, offset: 0) # :nodoc:
-        offset == 0 ? super(format) : self[offset..].unpack1(format) # steep:ignore
+        if 0 == offset
+          super(format)
+        else
+          (byteslice(offset, bytesize) or raise ArgumentError, "offset outside of string").unpack1(format)
+        end
       end
     }
   )
