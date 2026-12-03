@@ -441,13 +441,13 @@ pm_optimizable_range_item_p(const pm_node_t *node)
     return (!node || PM_NODE_TYPE_P(node, PM_INTEGER_NODE) || PM_NODE_TYPE_P(node, PM_NIL_NODE));
 }
 
-/** Raise an error corresponding to the invalid regular expression. */
+/** Raise a syntax error at the given source line. */
 static VALUE
-parse_regexp_error(rb_iseq_t *iseq, int32_t line_number, const char *fmt, ...)
+pm_raise_syntax_error(rb_iseq_t *iseq, int32_t line_number, const char *fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
-    VALUE error = rb_syntax_error_append(Qnil, rb_iseq_path(iseq), line_number, -1, NULL, "%" PRIsVALUE, args);
+    VALUE error = rb_syntax_error_append(Qnil, rb_iseq_path(iseq), line_number, -1, NULL, fmt, args);
     va_end(args);
     rb_exc_raise(error);
 }
@@ -482,7 +482,7 @@ parse_regexp_string_part(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_
     VALUE string = rb_enc_str_new((const char *) pm_string_source(unescaped), pm_string_length(unescaped), encoding);
     VALUE error = rb_reg_check_preprocess(string);
 
-    if (error != Qnil) parse_regexp_error(iseq, pm_node_line_number_cached(node, scope_node), "%" PRIsVALUE, rb_obj_as_string(error));
+    if (error != Qnil) pm_raise_syntax_error(iseq, pm_node_line_number_cached(node, scope_node), "%" PRIsVALUE, rb_obj_as_string(error));
     return string;
 }
 
@@ -504,7 +504,7 @@ pm_static_literal_concat(rb_iseq_t *iseq, const pm_node_list_t *nodes, pm_scope_
                 else {
                     string = parse_string_encoded(part, &((const pm_string_node_t *) part)->unescaped, scope_node->encoding);
                     VALUE error = rb_reg_check_preprocess(string);
-                    if (error != Qnil) parse_regexp_error(iseq, pm_node_line_number_cached(part, scope_node), "%" PRIsVALUE, rb_obj_as_string(error));
+                    if (error != Qnil) pm_raise_syntax_error(iseq, pm_node_line_number_cached(part, scope_node), "%" PRIsVALUE, rb_obj_as_string(error));
                 }
             }
             else {
@@ -628,7 +628,7 @@ parse_regexp(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t *node
         VALUE message = rb_attr_get(rb_errinfo(), idMesg);
         rb_set_errinfo(errinfo);
 
-        parse_regexp_error(iseq, line_number, "%" PRIsVALUE, message);
+        pm_raise_syntax_error(iseq, line_number, "%" PRIsVALUE, message);
         return Qnil;
     }
 
