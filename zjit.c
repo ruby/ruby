@@ -44,6 +44,9 @@ STATIC_ASSERT(pointer_tagging_scheme, USE_FLONUM);
 #endif
 
 enum zjit_struct_offsets {
+    ISEQ_BODY_OFFSET_JIT_ENTRY = offsetof(struct rb_iseq_constant_body, jit_entry),
+    ISEQ_BODY_OFFSET_STACK_MAX = offsetof(struct rb_iseq_constant_body, stack_max),
+    ISEQ_BODY_OFFSET_LOCAL_TABLE_SIZE = offsetof(struct rb_iseq_constant_body, local_table_size),
     RUBY_OFFSET_THREAD_RACTOR = offsetof(rb_thread_t, ractor),
 };
 
@@ -616,6 +619,77 @@ rb_zjit_weak_references_new(void)
     // The weakref values are all shareable, so this is okay.
     RB_OBJ_SET_SHAREABLE(obj);
     return obj;
+}
+
+// Interpreter jit_entry expects extra locals (past parameters + kw_bits) to be
+// initialized to Qnil for GC/EP-escape safety. ZJIT unrolls this nil-fill up to
+// a small cap to bound per-call-site code size without a runtime LIR loop.
+#define ZJIT_MAX_DYNAMIC_PROC_EXTRA_LOCALS 8
+
+// Return `rb_proc_t *` if `recv` is a compiled lambda ISEQ whose `jit_entry`
+// can be entered directly with caller arguments in caller order, else NULL.
+const rb_proc_t *
+rb_zjit_resolve_proc_iseq_dynamic(VALUE recv, const struct rb_call_data *cd)
+{
+    const rb_proc_t *proc = RTYPEDDATA_GET_DATA(recv);
+    if (proc->header.type != block_type_iseq ||
+        !proc->header.is_lambda ||
+        proc->header.is_from_method ||
+        proc->header.is_refined) {
+        return NULL;
+    }
+
+    const rb_iseq_t *iseq = proc->captured.captured.code.iseq;
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    // NULL covers both uncompiled ISEQs and invalidated ones (rb_iseq_reset_jit_func() clears jit_entry).
+    if (body->jit_entry == NULL) {
+        return NULL;
+    }
+
+    // has_kw with !has_rest && !has_kwrest also excludes forwardable,
+    // accepts_no_kwarg, and ruby2_keywords.
+    struct rb_iseq_param_flags flags = iseq_param_flags(body);
+    if (!flags.has_kw ||
+        flags.has_opt ||
+        flags.has_rest ||
+        flags.has_post ||
+        flags.has_block ||
+        flags.has_kwrest) {
+        return NULL;
+    }
+
+    const struct rb_callinfo *ci = cd->ci;
+    const struct rb_callinfo_kwarg *kwarg = vm_ci_kwarg(ci);
+    int caller_kw_count = kwarg->keyword_len;
+    // vm_ci_argc includes both positional arguments and keyword values.
+    int caller_lead_num = (int)vm_ci_argc(ci) - caller_kw_count;
+    // Require exact positional and keyword counts so no default-value setup or ArgumentError is needed.
+    if (caller_lead_num != iseq_param_lead_num(body) ||
+        caller_kw_count != iseq_param_kw_num(body)) {
+        return NULL;
+    }
+
+    // +1 for the hidden kw_bits local; extra locals beyond the unroll limit fall back.
+    int param_size = caller_lead_num + caller_kw_count + 1;
+    if (body->local_table_size > (unsigned int)(param_size + ZJIT_MAX_DYNAMIC_PROC_EXTRA_LOCALS)) {
+        return NULL;
+    }
+
+    // Require caller keywords to match callee's table in exact order so codegen can
+    // copy arguments directly without reordering (permuted keywords fall back).
+    const ID *callee_table = iseq_param_keyword_table(body);
+    for (int i = 0; i < caller_kw_count; i++) {
+        VALUE sym = kwarg->keywords[i];
+        if (!STATIC_SYM_P(sym)) {
+            return NULL;
+        }
+        ID caller_id = (ID)(sym >> RUBY_SPECIAL_SHIFT);
+        RUBY_ASSERT(caller_id == SYM2ID(sym));
+        if (caller_id != callee_table[i]) {
+            return NULL;
+        }
+    }
+    return proc;
 }
 
 VALUE rb_nil_to_s(VALUE obj);
