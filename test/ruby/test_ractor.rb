@@ -273,6 +273,22 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  # A Proc#refined made by one Ractor and called by another runs under the recipe's
+  # crefs, so they must have been made shareable.
+  def test_proc_refined_from_another_ractor_uses_shareable_crefs
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module RefinedAcrossRactors
+        refine(String) { def hi = :hi }
+      end
+      Ractor.make_shareable(RefinedAcrossRactors)
+      RefinedProc = Ractor.make_shareable(
+        Object.new.instance_exec { Ractor.shareable_proc { ["x".hi, Module.nesting] } }.refined(RefinedAcrossRactors))
+      3.times { GC.start }
+      r = Ractor.new { 100.times.map { RefinedProc.call }.last }
+      assert_equal [:hi, []], r.value
+    RUBY
+  end
+
   # `using` inside a shareable Proc replaces the cref in its shared env.  Another Ractor's
   # cref may point at the replaced one, so its owner's local GC must not free it.
   def test_cref_replaced_by_using_in_shareable_proc_outlives_local_gc
