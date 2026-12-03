@@ -2852,6 +2852,39 @@ pub(crate) mod hir_build_tests {
     }
 
     #[test]
+    fn test_cant_compile_super_in_basic_object_method() {
+        // BasicObject has no superclass to search.
+        eval("
+            class BasicObject
+              def no_super = super()
+            end
+
+            def test
+              Object.new.no_super
+            rescue NoMethodError
+              nil
+            end
+
+            test # profile invokesuper
+        ");
+        assert_snapshot!(hir_string("no_super"), @"
+        fn no_super@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v11:BasicObject = InvokeSuper v6, 0x1000 # SendFallbackReason: Uncategorized(invokesuper)
+          CheckInterrupts
+          Return v11
+        ");
+    }
+
+    #[test]
     fn test_cant_compile_super_nil_blockarg() {
         eval("
             def test = super(&nil)
