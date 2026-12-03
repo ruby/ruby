@@ -173,11 +173,10 @@ prefix or only the files that are requireable.
       absolute_path = File.join(prefix, basename)
       next if File.directory? absolute_path
 
-      if options[:prefix]
-        say absolute_path
-      else
-        say basename
-      end
+      path = options[:prefix] ? absolute_path : basename
+      # clean_text raises on invalid bytes and keeps CR and LF
+      path = path.dup.force_encoding(Encoding::UTF_8).scrub unless path.valid_encoding?
+      say clean_text(path).tr("\r\n", "..")
     end
   end
 
