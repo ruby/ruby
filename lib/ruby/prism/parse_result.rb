@@ -1049,7 +1049,7 @@ module Ruby::Prism
     #
     #: () -> void
     def mark_newlines!
-      value.accept(Newlines.new(source.offsets.size)) # steep:ignore
+      value.accept(Newlines.new(source.offsets.size))
     end
 
     # Returns a string representation of the syntax tree with the errors
