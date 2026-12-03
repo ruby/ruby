@@ -6280,9 +6280,9 @@ update_line_coverage(VALUE data, const rb_trace_arg_t *trace_arg)
             VM_ASSERT(line >= 0);
             long count;
             VALUE num;
-            void rb_iseq_clear_event_flags(const rb_iseq_t *iseq, size_t pos, rb_iseq_events_t reset);
+            void rb_iseq_clear_event_flags(const rb_iseq_t *iseq, size_t start, rb_iseq_events_t reset);
             if (GET_VM()->coverage_mode & COVERAGE_TARGET_ONESHOT_LINES) {
-                rb_iseq_clear_event_flags(CFP_ISEQ(cfp), CFP_PC(cfp) - ISEQ_BODY(CFP_ISEQ(cfp))->iseq_encoded - 1, RUBY_EVENT_COVERAGE_LINE);
+                rb_iseq_clear_event_flags(CFP_ISEQ(cfp), FIX2LONG(trace_arg->data), RUBY_EVENT_COVERAGE_LINE);
                 rb_ary_push(lines, LONG2NUM(line + 1));
                 return;
             }
