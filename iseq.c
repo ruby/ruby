@@ -3887,9 +3887,9 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
     rb_hash_aset(misc, ID2SYM(rb_intern("code_location")),
             rb_ary_new_from_args(4,
                 INT2NUM(iseq_body->location.code_location.beg_pos.lineno),
-                INT2FIX(iseq_body->location.code_location.beg_pos.column),
+                INT2NUM(iseq_body->location.code_location.beg_pos.column),
                 INT2NUM(iseq_body->location.code_location.end_pos.lineno),
-                INT2FIX(iseq_body->location.code_location.end_pos.column)));
+                INT2NUM(iseq_body->location.code_location.end_pos.column)));
     rb_hash_aset(misc, ID2SYM(rb_intern("node_ids")), node_ids);
     rb_hash_aset(misc, ID2SYM(rb_intern("parser")), iseq_body->prism ? ID2SYM(rb_intern("prism")) : ID2SYM(rb_intern("parse.y")));
 

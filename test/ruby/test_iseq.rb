@@ -107,6 +107,26 @@ class TestISeq < Test::Unit::TestCase
     assert_equal(*large_lineno_round_trip(min))
   end
 
+  def test_large_column_numbers
+    col = 2**16 + 10
+    pad = " " * col
+    iseq = ISeq.compile(<<~RUBY, "columns.rb")
+      o = Object.new
+      #{pad}def o.m(x) = x
+      #{pad}[o.method(:m), proc { |y| y }]
+    RUBY
+    m, pr = iseq.eval
+
+    assert_equal [2, col, 2, col + 14], m.source_range.then { [_1.start_line, _1.start_column, _1.end_line, _1.end_column] }
+    assert_equal [3, col + 20, 3, col + 29], pr.source_range.then { [_1.start_line, _1.start_column, _1.end_line, _1.end_column] }
+
+    codelocs = []
+    iseq.each_child { codelocs << _1.to_a[4][:code_location] }
+    assert_equal [[2, col, 2, col + 14], [3, col + 20, 3, col + 29]], codelocs
+
+    assert_equal iseq.to_a, ISeq.load_from_binary(iseq.to_binary).to_a
+  end
+
   def test_unsupported_type
     ary = compile("p").to_a
     ary[9] = :foobar

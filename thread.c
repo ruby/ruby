@@ -6335,9 +6335,9 @@ rb_resolve_me_location(const rb_method_entry_t *me, VALUE resolved_location[5])
         rb_iseq_location_t *loc = &ISEQ_BODY(iseq)->location;
         path = rb_iseq_path(iseq);
         beg_pos_lineno = INT2NUM(loc->code_location.beg_pos.lineno);
-        beg_pos_column = INT2FIX(loc->code_location.beg_pos.column);
+        beg_pos_column = INT2NUM(loc->code_location.beg_pos.column);
         end_pos_lineno = INT2NUM(loc->code_location.end_pos.lineno);
-        end_pos_column = INT2FIX(loc->code_location.end_pos.column);
+        end_pos_column = INT2NUM(loc->code_location.end_pos.column);
         break;
       }
       case VM_METHOD_TYPE_BMETHOD: {
@@ -6348,9 +6348,9 @@ rb_resolve_me_location(const rb_method_entry_t *me, VALUE resolved_location[5])
             path = rb_iseq_path(iseq);
             loc = &ISEQ_BODY(iseq)->location;
             beg_pos_lineno = INT2NUM(loc->code_location.beg_pos.lineno);
-            beg_pos_column = INT2FIX(loc->code_location.beg_pos.column);
+            beg_pos_column = INT2NUM(loc->code_location.beg_pos.column);
             end_pos_lineno = INT2NUM(loc->code_location.end_pos.lineno);
-            end_pos_column = INT2FIX(loc->code_location.end_pos.column);
+            end_pos_column = INT2NUM(loc->code_location.end_pos.column);
             break;
         }
         return NULL;

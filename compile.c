@@ -647,9 +647,9 @@ setup_branch(const rb_code_location_t *loc, const char *type, VALUE structure, V
     rb_hash_aset(structure, key, branch);
     rb_ary_push(branch, ID2SYM(rb_intern(type)));
     rb_ary_push(branch, INT2NUM(first_lineno));
-    rb_ary_push(branch, INT2FIX(first_column));
+    rb_ary_push(branch, INT2NUM(first_column));
     rb_ary_push(branch, INT2NUM(last_lineno));
-    rb_ary_push(branch, INT2FIX(last_column));
+    rb_ary_push(branch, INT2NUM(last_column));
     return branch;
 }
 
