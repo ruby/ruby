@@ -3231,7 +3231,6 @@ bigfixize(VALUE x)
     }
 
   return_big:
-    rb_big_resize(x, n);
     return x;
 }
 
@@ -3240,6 +3239,7 @@ bignorm(VALUE x)
 {
     if (RB_BIGNUM_TYPE_P(x)) {
         x = bigfixize(x);
+        if (!FIXNUM_P(x)) bigtrunc(x);
     }
     return x;
 }
@@ -5613,7 +5613,7 @@ VALUE
 rb_big_eq(VALUE x, VALUE y)
 {
     if (FIXNUM_P(y)) {
-        return RBOOL(bignorm(x) == y);
+        return RBOOL(bigfixize(x) == y);
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
     }
@@ -6345,7 +6345,7 @@ rb_big_pow(VALUE x, VALUE y)
         }
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
-        y = bignorm(y);
+        y = bigfixize(y);
         if (FIXNUM_P(y))
             goto again;
         rb_raise(rb_eArgError, "exponent is too large");
