@@ -1,7 +1,11 @@
 # frozen_string_literal: true
 
+require "rubygems/text"
+
 module Bundler
   class CLI::Info
+    include Gem::Text
+
     attr_reader :gem_name, :options
     def initialize(options, gem_name)
       @options = options
@@ -66,10 +70,10 @@ module Bundler
       gem_info << "\tReverse Dependencies: \n\t\t#{gem_dependencies.join("\n\t\t")}" if gem_dependencies.any?
 
       if name != "bundler" && spec.installation_missing?
-        return Bundler.ui.warn "The gem #{name} is missing. Gemspec information is still available though:\n#{gem_info}"
+        return Bundler.ui.warn "The gem #{name} is missing. Gemspec information is still available though:\n#{clean_text(gem_info.scrub)}"
       end
 
-      Bundler.ui.info gem_info
+      Bundler.ui.info clean_text(gem_info.scrub)
     end
 
     def gem_dependencies
