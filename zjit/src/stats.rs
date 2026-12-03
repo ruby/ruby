@@ -293,6 +293,7 @@ make_counters! {
         send_fallback_cannot_send_direct,
         send_fallback_invokeblock_not_specialized,
         send_fallback_invokeblock_polymorphic_miss,
+        send_fallback_proc_iseq_dynamic_fallback,
         send_fallback_sendforward_not_specialized,
         send_fallback_invokesuperforward_not_specialized,
         send_fallback_single_ractor_mode_required,
@@ -308,6 +309,7 @@ make_counters! {
         variadic_cfunc_optimized_send_count,
         block_iseq_direct_optimized_send_count,
         inline_block_optimized_send_count,
+        proc_iseq_dynamic_optimized_send_count,
     }
 
     // Ivar fallback counters that are summed as dynamic_setivar_count
@@ -697,6 +699,7 @@ pub fn send_fallback_counter(reason: crate::hir::SendFallbackReason) -> Counter 
         SuperTargetNotFound                       => send_fallback_super_target_not_found,
         InvokeBlockNotSpecialized                 => send_fallback_invokeblock_not_specialized,
         InvokeBlockPolymorphicMiss                => send_fallback_invokeblock_polymorphic_miss,
+        ProcIseqDynamicFallback                   => send_fallback_proc_iseq_dynamic_fallback,
         SendForwardNotSpecialized                 => send_fallback_sendforward_not_specialized,
         InvokeSuperForwardNotSpecialized          => send_fallback_invokesuperforward_not_specialized,
         SingleRactorModeRequired                  => send_fallback_single_ractor_mode_required,

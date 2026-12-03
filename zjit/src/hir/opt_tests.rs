@@ -8993,10 +8993,21 @@ mod hir_opt_tests {
           PatchPoint NoSingletonClass(Proc@0x1008)
           PatchPoint MethodRedefined(Proc@0x1008, call@0x1010, cme:0x1018)
           v27:ObjectSubclass[class_exact:Proc] = GuardType v10, ObjectSubclass[class_exact:Proc] recompile
-          v28:BasicObject = InvokeProc v27, v15, kwarg
+          v28:CPtr[CPtr(0x1040)] = Const CPtr(0x1040)
+          v29:CPtr = CCall v27, :resolve_proc_iseq_dynamic@0x1041, v28
+          v30:CPtr[CPtr(0x1042)] = Const CPtr(0x1042)
+          v31:CBool = IsBitEqual v29, v30
+          CondBranch v31, bb5(), bb4()
+        bb5():
+          v36:BasicObject = Send v27, :call, v15 # SendFallbackReason: Proc#call: dynamic dispatch fallback
+          Jump bb6(v36)
+        bb4():
+          v34:BasicObject = InvokeProcIseqDynamic v29, v15
+          Jump bb6(v34)
+        bb6(v32:BasicObject):
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v28
+          Return v32
         ");
     }
 

@@ -2061,6 +2061,63 @@ fn test_optimized_method_call_proc_call_kwarg_non_iseq() {
 }
 
 #[test]
+fn test_proc_iseq_dynamic() {
+    eval("
+        def test(p, x) = p.call(x, a: 2, b: 3)
+        def test_with_stack(p, x) = 100 + p.call(x, a: 2, b: 3)
+        @l1 = ->(x, a:, b:) { tmp = x + a; tmp + b }
+        @l2 = ->(x, a:, b:) { -> { x + a + b }.call }
+        2.times { test(@l1, 1); test(@l2, 1); test_with_stack(@l1, 1) }
+    ");
+    assert_snapshot!(assert_compiles("[test(@l1, 10), test(@l2, 20), test_with_stack(@l1, 10)]"), @"[15, 25, 115]");
+}
+
+#[test]
+fn test_proc_iseq_dynamic_fallback() {
+    eval("
+        def test(p, x) = p.call(x, a: 1, b: 2)
+        @perm = ->(x, b:, a:) { [x, b, a] }
+        @many_locals = ->(x, a:, b:) { l1 = l2 = l3 = l4 = l5 = l6 = l7 = l8 = l9 = 1; x + a + b + l9 }
+        @bad_kw = ->(x, a:, c:) { [x, a, c] }
+        2.times { test(@perm, 1); test(@many_locals, 1) }
+    ");
+    assert_snapshot!(assert_compiles("[test(@perm, 1), test(@many_locals, 10)]"), @"[[1, 2, 1], 14]");
+    assert_snapshot!(assert_compiles_allowing_exits("test(@bad_kw, 1) rescue $!.class"), @"ArgumentError");
+}
+
+#[test]
+fn test_proc_iseq_dynamic_side_exit() {
+    eval("
+        def test(p, x) = p.call(x, a: 1, b: 2)
+        @exit = ->(x, a:, b:) { x == :exit ? x.to_s : x + a + b }
+        @ret = ->(x, a:, b:) { return x + a if x > 0; x + b }
+        @brk = ->(x, a:, b:) { break x + b if x > 0; x + a }
+        2.times { test(@exit, 10); test(@ret, 10); test(@brk, 10) }
+    ");
+    assert_snapshot!(assert_compiles_allowing_exits("[test(@exit, :exit), test(@ret, 10), test(@ret, -1), test(@brk, 10)]"), @r#"["exit", 11, 1, 12]"#);
+}
+
+#[test]
+fn test_proc_iseq_dynamic_invalidation() {
+    eval("
+        class Box
+          def bonus = 10
+        end
+        @box = Box.new
+        def test(p) = p.call(a: 1, b: 2)
+        @l1 = ->(a:, b:) { a + b + @box.bonus }
+        @l2 = ->(a:, b:) { a * b + @box.bonus }
+        2.times { test(@l1); test(@l2) }
+    ");
+    assert_snapshot!(assert_compiles("[test(@l1), test(@l2)]"), @"[13, 12]");
+
+    eval("class Box; def bonus = 100; end");
+    assert_snapshot!(assert_compiles_allowing_exits("[test(@l1), test(@l2)]"), @"[103, 102]");
+    eval("2.times { test(@l1); test(@l2) }");
+    assert_snapshot!(assert_compiles("[test(@l1), test(@l2)]"), @"[103, 102]");
+}
+
+#[test]
 fn test_local_access_straddling_inlined_noop_call() {
     // https://github.com/Shopify/ruby/issues/976
     set_call_threshold(2);

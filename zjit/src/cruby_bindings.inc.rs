@@ -246,6 +246,7 @@ pub const ZJIT_STACK_MAP_OP_NIL: u32 = 5;
 pub const ZJIT_STACK_MAP_OP_SKIP_VM_ENV_DATA: u32 = 6;
 pub const ZJIT_STACK_MAP_OP_PREV_FRAME: u32 = 7;
 pub const ZJIT_JIT_RETURN_C_FRAME: u32 = 1;
+pub const ZJIT_MAX_DYNAMIC_PROC_EXTRA_LOCALS: u32 = 8;
 pub const RB_GC_ZJIT_FASTPATH_DATA_WORDS: u32 = 19;
 pub type rb_len_t = ::std::os::raw::c_long;
 pub type rb_alloc_func_t = ::std::option::Option<unsafe extern "C" fn(klass: VALUE) -> VALUE>;
@@ -2109,8 +2110,11 @@ pub struct zjit_jit_frame {
 pub type rb_iseq_callback = ::std::option::Option<
     unsafe extern "C" fn(arg1: *const rb_iseq_t, arg2: *mut ::std::os::raw::c_void),
 >;
+pub const ISEQ_BODY_OFFSET_STACK_MAX: zjit_struct_offsets = 4;
 pub const ISEQ_BODY_OFFSET_PARAM: zjit_struct_offsets = 16;
+pub const ISEQ_BODY_OFFSET_LOCAL_TABLE_SIZE: zjit_struct_offsets = 168;
 pub const ISEQ_BODY_OFFSET_OUTER_VARIABLES: zjit_struct_offsets = 200;
+pub const ISEQ_BODY_OFFSET_JIT_ENTRY: zjit_struct_offsets = 216;
 pub const RUBY_OFFSET_THREAD_RACTOR: zjit_struct_offsets = 24;
 pub type zjit_struct_offsets = u32;
 #[repr(C)]

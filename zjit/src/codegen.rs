@@ -734,7 +734,8 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::InvokeSuperForward { cd, blockiseq, state, reason, .. } => gen_invokesuperforward(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
         &Insn::InvokeBlock { cd, state, reason, .. } => gen_invokeblock(jit, asm, function, cd, &function.frame_state(state), reason),
         Insn::InvokeBlockIfunc { cd, block_handler, args, state, .. } => gen_invokeblock_ifunc(jit, asm, function, *cd, opnd!(block_handler), opnds!(args), &function.frame_state(*state)),
-        Insn::InvokeProc { recv, args, state, cd } => gen_invokeproc(jit, asm, function, opnd!(recv), opnds!(args), *cd, &function.frame_state(*state)),
+        Insn::InvokeProc { recv, args, state } => gen_invokeproc(jit, asm, function, opnd!(recv), opnds!(args), &function.frame_state(*state)),
+        Insn::InvokeProcIseqDynamic { proc, args, state } => gen_invoke_proc_iseq_dynamic(cb, jit, asm, function, opnd!(proc), opnds!(args), &function.frame_state(*state)),
         Insn::InvokeBuiltin { bf, leaf, args, state, .. } => gen_invokebuiltin(jit, asm, function, &function.frame_state(*state), unsafe { &**bf }, *leaf, opnds!(args)),
         Insn::InvokeBlockIseqDirect { iseq, captured, args, state } => gen_invoke_block_iseq_direct(cb, jit, asm, function, *iseq, opnd!(captured), opnds!(args), &function.frame_state(*state)),
         &Insn::EntryPoint { jit_entry_idx } => no_output!(gen_entry_point(jit, asm, jit_entry_idx)),
@@ -2085,24 +2086,12 @@ fn gen_invokeproc(
     function: &Function,
     recv: Opnd,
     args: Vec<Opnd>,
-    cd: *const rb_call_data,
     state: &FrameState,
 ) -> lir::Opnd {
     gen_prepare_fallback_call(jit, asm, function, state);
 
     asm_comment!(asm, "call invokeproc");
 
-    let ci = unsafe { (*cd).ci };
-    let flags = unsafe { rb_vm_ci_flag(ci) };
-    if flags & VM_CALL_KWARG != 0 {
-        // rb_optimized_call takes a raw argv without call info, so it cannot bind
-        // explicit keywords without allocating a Hash. Keep rb_optimized_call for
-        // non-kwarg calls since it avoids vm_sendish() overhead there.
-        unsafe extern "C" {
-            fn rb_vm_opt_send_without_block(ec: EcPtr, cfp: CfpPtr, cd: VALUE) -> VALUE;
-        }
-        return asm_ccall!(asm, rb_vm_opt_send_without_block, EC, CFP, Opnd::const_ptr(cd));
-    }
     let argv_ptr = gen_push_opnds(jit, asm, &args);
     asm_ccall!(
         asm,
@@ -2114,6 +2103,141 @@ fn gen_invokeproc(
         Opnd::Imm(0), // kw_splat
         VM_BLOCK_HANDLER_NONE.into()
     )
+}
+
+unsafe extern "C" {
+    pub(crate) fn rb_zjit_resolve_proc_iseq_dynamic(
+        recv: VALUE,
+        cd: *const rb_call_data,
+    ) -> *const rb_proc_t;
+}
+
+/// Emit a direct call to a runtime-resolved lambda ISEQ's interpreter entry
+/// (`ISEQ_BODY(iseq)->jit_entry`) via trampoline (see `ZJITState::get_jit_entry_call_trampoline`).
+///
+/// VM stack layout pushed for the callee:
+///
+/// ```text
+///                         low addr
+///                +---------------------------------+
+///          SP -> | caller stack (stack_size)       |
+///                +---------------------------------+
+///                | args..., kw_bits=0, Qnil...     | (local_table_size)
+///                +---------------------------------+
+///                | 0 (cref)                        | ep[-2]
+///                | VM_GUARDED_PREV_EP(captured_ep) | ep[-1]
+///          ep -> | BLOCK / LAMBDA frame flags      | ep[0]
+///                +---------------------------------+
+///      new_sp -> | callee temp stack (stack_max)   |
+///                +---------------------------------+
+///                         high addr
+/// ```
+fn gen_invoke_proc_iseq_dynamic(
+    cb: &CodeBlock,
+    jit: &mut JITState,
+    asm: &mut Assembler,
+    function: &Function,
+    proc: Opnd,
+    args: Vec<Opnd>,
+    state: &FrameState,
+) -> lir::Opnd {
+    gen_incr_counter(asm, Counter::proc_iseq_dynamic_optimized_send_count);
+
+    let argc = args.len();
+    let stack_size = state.stack().len() - argc - 1; // -1 for receiver
+
+    // Read captured self, captured EP, and ISEQ body from the validated rb_proc_t.
+    let captured_offset = std::mem::offset_of!(rb_proc_captured_t, captured) as i32;
+    let captured_self = asm.load(Opnd::mem(64, proc, captured_offset + std::mem::offset_of!(rb_captured_block, self_) as i32));
+    let captured_ep = asm.load(Opnd::mem(64, proc, captured_offset + std::mem::offset_of!(rb_captured_block, ep) as i32));
+    let specval = asm.or(captured_ep, Opnd::Imm(0x1)); // VM_GUARDED_PREV_EP(captured->ep)
+
+    // proc->captured.captured.code.iseq -> body -> jit_entry
+    let iseq = asm.load(Opnd::mem(64, proc, captured_offset + std::mem::offset_of!(rb_captured_block, code) as i32));
+    let body = asm.load(Opnd::mem(64, iseq, std::mem::offset_of!(rb_iseq_struct, body) as i32));
+    let jit_entry = asm.load(Opnd::mem(64, body, ISEQ_BODY_OFFSET_JIT_ENTRY as i32));
+    // Zero-extend 32-bit loads into 64-bit VRegs immediately so a register spill
+    // cannot leave garbage in the upper 32 bits of the stack slot on 64-bit reload.
+    let local_table_size = asm.load(Opnd::mem(32, body, ISEQ_BODY_OFFSET_LOCAL_TABLE_SIZE as i32));
+    let local_table_size = asm.and(local_table_size.with_num_bits(64), Opnd::UImm(u32::MAX as u64));
+    let stack_max = asm.load(Opnd::mem(32, body, ISEQ_BODY_OFFSET_STACK_MAX as i32));
+    let stack_max = asm.and(stack_max.with_num_bits(64), Opnd::UImm(u32::MAX as u64));
+
+    let callee_slots = asm.add(local_table_size, stack_max);
+    gen_dynamic_stack_overflow_check(jit, asm, function, state, stack_size + VM_ENV_DATA_SIZE.to_usize(), callee_slots);
+
+    // Lay out the callee's local area on the VM stack: [args..., kw_bits=0, Qnil...].
+    // The interpreter entry (jit_entry) reads parameters and kw_bits back from this VM frame.
+    asm_comment!(asm, "write callee arguments, kw_bits, and extra locals");
+    for (i, &arg) in args.iter().enumerate() {
+        asm.store(Opnd::mem(64, SP, (stack_size + i) as i32 * SIZEOF_VALUE_I32), arg);
+    }
+    // kw_bits = 0: all keyword parameters are explicitly passed here.
+    asm.store(Opnd::mem(64, SP, (stack_size + argc) as i32 * SIZEOF_VALUE_I32), VALUE::fixnum_from_usize(0).into());
+
+    // Unroll Qnil initialization for extra locals (past args + kw_bits) up to
+    // ZJIT_MAX_DYNAMIC_PROC_EXTRA_LOCALS (see: rb_zjit_resolve_proc_iseq_dynamic).
+    // The interpreter entry expects extra locals to be pre-initialized to Qnil for GC/EP-escape safety.
+    let hir_block_id = asm.current_block().hir_block_id;
+    let rpo_idx = asm.current_block().rpo_index;
+    let locals_done = asm.new_block(hir_block_id, false, rpo_idx);
+    let locals_done_edge = || Target::Block(Box::new(lir::BranchEdge { target: locals_done, args: vec![] }));
+    let first_extra = argc + 1;
+    for slot in first_extra..(first_extra + ZJIT_MAX_DYNAMIC_PROC_EXTRA_LOCALS as usize) {
+        asm.cmp(local_table_size, Opnd::UImm(slot as u64));
+        asm.jbe(jit, locals_done_edge());
+        asm.store(Opnd::mem(64, SP, (stack_size + slot) as i32 * SIZEOF_VALUE_I32), Qnil.into());
+    }
+    asm.jmp(locals_done_edge());
+    asm.set_current_block(locals_done);
+    let label = jit.get_label(asm, locals_done, hir_block_id);
+    asm.write_label(label);
+
+    // Publish caller frame and stack map before entering the callee.
+    let stack_map = build_stack_map(jit, function, &state.with_stack_size(stack_size));
+    let jit_frame = gen_write_jit_frame(asm, state);
+    gen_save_sp(asm, stack_size);
+    asm.stack_map(stack_map, jit_frame, state.depth);
+
+    // Push callee environment and control frame with dynamic local_table_size.
+    asm_comment!(asm, "push dynamic proc block frame");
+    let local_bytes = asm.lshift(local_table_size, Opnd::UImm(SIZEOF_VALUE.trailing_zeros() as u64));
+    let sp_plus_locals = asm.add(SP, local_bytes);
+    let ep = asm.add(sp_plus_locals, Opnd::UImm(((stack_size + VM_ENV_DATA_SIZE.to_usize() - 1) * SIZEOF_VALUE) as u64));
+    asm.store(Opnd::mem(64, ep, -2 * SIZEOF_VALUE_I32), 0.into());
+    asm.store(Opnd::mem(64, ep, -SIZEOF_VALUE_I32), specval);
+    asm.store(Opnd::mem(64, ep, 0), (VM_FRAME_MAGIC_BLOCK | VM_FRAME_FLAG_LAMBDA).into());
+
+    fn cfp_opnd(offset: i32) -> Opnd {
+        Opnd::mem(64, CFP, offset - (RUBY_SIZEOF_CONTROL_FRAME as i32))
+    }
+    asm.mov(cfp_opnd(RUBY_OFFSET_CFP_BLOCK_CODE), 0.into());
+    asm.mov(cfp_opnd(RUBY_OFFSET_CFP_SELF), captured_self);
+    asm.mov(cfp_opnd(RUBY_OFFSET_CFP_EP), ep);
+
+    asm_comment!(asm, "switch to new SP register");
+    let new_sp = asm.add(ep, (SIZEOF_VALUE as i64).into());
+    asm.mov(SP, new_sp);
+
+    asm_comment!(asm, "switch to new CFP");
+    let new_cfp = asm.sub(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
+    asm.mov(CFP, new_cfp); // will be published at `ec->cfp` after callee's entrypoint
+
+    let ret = asm.ccall(ZJITState::get_jit_entry_call_trampoline().raw_ptr(cb), vec![jit_entry]);
+
+    // If the callee side-exits (returns Qundef), propagate to the caller.
+    asm_comment!(asm, "side-exit if callee side-exits");
+    asm.cmp(ret, Qundef.into());
+    asm.je(jit, ZJITState::get_exit_trampoline().into());
+
+    // Recover caller SP from CFP->sp (= old_sp + stack_size * SIZEOF_VALUE) saved by gen_save_sp().
+    asm_comment!(asm, "restore SP register for the caller");
+    asm.load_into(SP, Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SP));
+    if stack_size > 0 {
+        asm.sub_into(SP, ((stack_size * SIZEOF_VALUE) as i64).into());
+    }
+
+    ret
 }
 
 /// Compile `yield`. Inlines the block ISEQ frame like `invokeblock` instead of calling vm_yield.
@@ -3899,6 +4023,28 @@ fn gen_stack_overflow_check(jit: &mut JITState, asm: &mut Assembler, function: &
     asm.jbe(jit, side_exit(jit, function, state, StackOverflow));
 }
 
+/// Dynamic stack overflow check: same margin as `gen_stack_overflow_check`, plus a runtime
+/// `dynamic_growth` slot count in VALUEs.
+fn gen_dynamic_stack_overflow_check(
+    jit: &mut JITState,
+    asm: &mut Assembler,
+    function: &Function,
+    state: &FrameState,
+    fixed_growth: usize,
+    dynamic_growth: Opnd,
+) {
+    asm_comment!(asm, "dynamic stack overflow check");
+    const { assert!(RUBY_SIZEOF_CONTROL_FRAME % SIZEOF_VALUE == 0, "sizeof(rb_control_frame_t) is a multiple of sizeof(VALUE)"); }
+    let cfp_growth = 2 * (RUBY_SIZEOF_CONTROL_FRAME / SIZEOF_VALUE);
+    let fixed_peak_bytes = ((cfp_growth + fixed_growth) * SIZEOF_VALUE) as i64;
+    // Convert VALUE slot count to bytes (dynamic_growth * SIZEOF_VALUE).
+    let dynamic_bytes = asm.lshift(dynamic_growth, Opnd::UImm(SIZEOF_VALUE.trailing_zeros() as u64));
+    let total_peak_bytes = asm.add(dynamic_bytes, fixed_peak_bytes.into());
+    let stack_limit = asm.add(SP, total_peak_bytes);
+    asm.cmp(CFP, stack_limit);
+    asm.jbe(jit, side_exit(jit, function, state, StackOverflow));
+}
+
 /// Convert ISEQ into High-level IR
 fn compile_iseq(iseq: IseqPtr) -> Result<Function, CompileError> {
     // Convert ZJIT instructions back to bare instructions
@@ -4397,6 +4543,20 @@ pub fn gen_materialize_exit_trampoline_with_counter(cb: &mut CodeBlock, material
     asm.compile(cb).map(|(code_ptr, gc_offsets)| {
         assert_eq!(gc_offsets.len(), 0);
         perf::register_current_code_range(cb, "materialize_exit_with_counter trampoline", code_ptr);
+        code_ptr
+    })
+}
+
+/// Compile a trampoline that tail-jumps to the callee entry point passed in `C_ARG_OPNDS[0]`.
+pub fn gen_jit_entry_call_trampoline(cb: &mut CodeBlock) -> Result<CodePtr, CompileError> {
+    let mut asm = Assembler::new();
+    asm.new_block_without_id("jit_entry_call_trampoline");
+    asm_comment!(asm, "tail-jump to the callee entry point");
+    asm.jmp_opnd(C_ARG_OPNDS[0]);
+
+    asm.compile(cb).map(|(code_ptr, gc_offsets)| {
+        assert_eq!(gc_offsets.len(), 0);
+        perf::register_current_code_range(cb, "jit entry call trampoline", code_ptr);
         code_ptr
     })
 }
