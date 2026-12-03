@@ -2371,6 +2371,171 @@ class TestRefinement < Test::Unit::TestCase
     end;
   end
 
+  def test_super_in_instance_exec_in_refined_module_method
+    assert_separately([], <<-"end;")
+      module M
+        def last = :M
+      end
+
+      module R
+        refine M do
+          def first(new_self) = new_self.instance_exec { super() }
+          def last(new_self) = new_self.instance_exec { super() }
+          def frozen?(new_self) = new_self.instance_exec { super() }
+        end
+      end
+      using R
+
+      class Sub < Array
+        include M
+      end
+
+      class Other
+        include M
+      end
+
+      class Prepended < Array
+        prepend M
+
+        def first = [:prepended, super]
+      end
+
+      # `super` continues onto the ancestors of the class with the refined
+      # module. `self` needs to be an instance of the class when it lands in
+      # a method from a class, but not when it lands in one from a module.
+      [0x6f56, Other.new].each do |new_self|
+        assert_raise_with_message(TypeError, /\#{new_self.class} \\(expected Array\\)/) do
+          Sub.new.first(new_self)
+        end
+        assert_equal(:M, Sub.new.last(new_self))
+      end
+
+      # The next class is the one the module is prepended to
+      [0x6f56, [], Sub.new].each do |new_self|
+        assert_raise_with_message(TypeError, /\#{new_self.class} \\(expected Prepended\\)/) do
+          Prepended.new.first(new_self)
+        end
+      end
+
+      # Control: `self` is an instance of the next class
+      assert_equal(:array, Sub.new.first([:array]))
+      assert_equal(:M, Sub.new.last([:array]))
+      assert_equal([:prepended, :array], Prepended.new.first(Prepended.new.push(:array)))
+      assert_equal(true, Other.new.frozen?([].freeze))
+    end;
+  end
+
+  def test_super_in_instance_exec_landing_in_refined_class_method
+    assert_separately([], <<-"end;")
+      class Refined < Array; end
+      class Unused < Array; end
+
+      module R
+        refine(Refined) { def first = [:refined, super] }
+      end
+
+      module Inactive
+        refine(Unused) { def first = :unused }
+      end
+
+      using R
+
+      module M
+        def first(new_self) = new_self.instance_exec { super() }
+      end
+
+      class Sub < Refined
+        include M
+      end
+
+      class SubOfUnused < Unused
+        include M
+      end
+
+      # Has the module, but is not an array
+      Integer.include(M)
+
+      # As with UnboundMethod#bind, a method from a refinement of a class is
+      # for instances of the class.
+      # Repeat since the call site caches the method from the refinement.
+      3.times do
+        assert_raise_with_message(TypeError, /Integer \\(expected Refined\\)/) do
+          Sub.new.first(0x6f56)
+        end
+      end
+
+      # Control: `self` is an instance of the refined class
+      assert_equal([:refined, :sub], Sub.new.first(Sub.new.push(:sub)))
+
+      # Without the refinement activated, `super` goes past the refined class
+      # and lands in a method that `self` can run.
+      2.times { assert_equal(:array, SubOfUnused.new.first([:array])) }
+    end;
+  end
+
+  def test_super_in_instance_exec_in_refined_class_method
+    assert_separately([], <<-"end;")
+      class Sub < Array; end
+
+      module R
+        refine Sub do
+          def first(new_self) = new_self.instance_exec { super() }
+        end
+      end
+      using R
+
+      assert_raise_with_message(TypeError, /Object \\(expected Array\\)/) do
+        Sub.new.first(Object.new)
+      end
+
+      # Not an instance of the refined class, but `super` lands in Array#first
+      assert_equal(:array, Sub.new.first([:array]))
+
+      assert_equal(:sub, Sub.new.first(Class.new(Sub).new.push(:sub)))
+    end;
+  end
+
+  def test_super_in_instance_exec_in_bound_refined_class_method
+    assert_separately([], <<-"end;")
+      class Sub < Array
+        def first = :sub_first
+      end
+
+      module R
+        refine Array do
+          def first(new_self) = new_self.instance_exec { super() }
+        end
+
+        refine Numeric do
+          def nan?(new_self) = new_self.instance_exec { super() }
+        end
+      end
+
+      # Binding a method of the refinement itself makes `super` start
+      # from the class of the bound object, not from the refined class.
+      refined_first = R.refinements.find { _1.target == Array }.instance_method(:first)
+      refined_nan = R.refinements.find { _1.target == Numeric }.instance_method(:nan?)
+
+      # An integer is an instance of the refined class,
+      # but `super` lands in Float#nan?
+      assert_raise_with_message(TypeError, /Integer \\(expected Float\\)/) do
+        refined_nan.bind_call(1.5, 0x6f56)
+      end
+
+      assert_equal(true, refined_nan.bind_call(1.5, Float::NAN))
+
+      # Array is the refined class, but it is not type-safe to
+      # run a Sub method on an Array instance.
+      assert_raise_with_message(TypeError, /Array \\(expected Sub\\)/) do
+        refined_first.bind_call(Sub.new, [])
+      end
+
+      assert_equal(:sub_first, refined_first.bind_call(Sub.new, Sub.new))
+
+      assert_equal(:elem, refined_first.bind_call([], Sub.new.push(:elem)))
+    end;
+  end
+
   def test_super_in_refined_module_method_combined_cases
     assert_separately([], <<-"end;")
       module M
