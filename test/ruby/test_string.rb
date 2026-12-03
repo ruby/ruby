@@ -5037,6 +5037,27 @@ class TestString < Test::Unit::TestCase
     end
   end
 
+  def test_bytesplice_self_with_different_length
+    bug22710 = '[Bug #22710]'
+    [
+      ["lohello", "hello", 0, 0, 3, 2],
+      ["hellohe", "hello", 5, 0, 0, 2],
+      ["hhellello", "hello", 1, 0, 0, 4],
+      ["hhellllo", "hello", 1, 1, 0, 4],
+      ["hellohello", "hello", 0, 0, 0, 5],
+      ["ho", "hello", 0, 4, 0, 1],
+      ["oo", "hello", 0, 4, 4, 1],
+      ["ちはこんにちは", "こんにちは", 0, 0, 9, 6],
+    ].each do |expected, str, beg, len, vbeg, vlen|
+      s = S(str)
+      assert_equal(expected, s.bytesplice(beg, len, s, vbeg, vlen), bug22710)
+      s = S(str)
+      assert_equal(expected,
+                   s.bytesplice(beg...beg + len, s, vbeg...vbeg + vlen),
+                   bug22710)
+    end
+  end
+
   private
 
   def assert_bytesplice_result(expected, s, *args)

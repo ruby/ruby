@@ -9032,6 +9032,11 @@ rb_str_bytesplice(int argc, VALUE *argv, VALUE str)
     }
     str_check_beg_len(str, &beg, &len);
     str_check_beg_len(val, &vbeg, &vlen);
+    if (val == str && len != vlen) {
+        /* rb_str_update_1 moves the tail of str before reading val */
+        val = rb_enc_str_new(RSTRING_PTR(str) + vbeg, vlen, get_encoding(str));
+        vbeg = 0;
+    }
     str_modify_keep_cr(str);
 
     if (RB_UNLIKELY(ENCODING_GET_INLINED(str) != ENCODING_GET_INLINED(val))) {
