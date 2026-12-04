@@ -5234,7 +5234,9 @@ has_drive_letter(const char *buf)
     }
 }
 
-#ifndef _WIN32
+#ifdef _WIN32
+# define getcwdofdrv(drv) rb_w32_getcwdofdrv(drv)
+#else
 static VALUE
 getcwdofdrv(int drv)
 {
@@ -5262,6 +5264,7 @@ getcwdofdrv(int drv)
     }
     return drvcwd;
 }
+#endif /* _WIN32 */
 
 static inline int
 not_same_drive(VALUE path, int drive)
@@ -5275,7 +5278,6 @@ not_same_drive(VALUE path, int drive)
         return has_unc(p);
     }
 }
-#endif /* _WIN32 */
 #endif /* DOSISH_DRIVE_LETTER */
 
 static inline char *
@@ -5569,7 +5571,7 @@ rb_home_dir_of(VALUE user, VALUE result)
     return result;
 }
 
-#ifndef _WIN32 /* this encompasses rb_file_expand_path_internal */
+#ifndef _WIN32 /* defined in win32/file.c */
 VALUE
 rb_default_home_dir(VALUE result)
 {
@@ -5632,6 +5634,7 @@ ospath_new(const char *ptr, rb_len_t len, rb_encoding *fsenc)
     return rb_enc_str_new(ptr, len, fsenc);
 #endif
 }
+#endif /* !_WIN32 */
 
 static char *
 append_fspath(VALUE result, VALUE fname, VALUE dirname, rb_encoding **enc, rb_encoding *fsenc)
@@ -5671,8 +5674,13 @@ append_fspath(VALUE result, VALUE fname, VALUE dirname, rb_encoding **enc, rb_en
     return buf + dirlen;
 }
 
+/*
+ * Expands a path without platform-specific APIs.  On Windows,
+ * rb_file_expand_path_internal in win32/file.c normalizes paths with
+ * GetFullPathNameW instead.
+ */
 VALUE
-rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_name, VALUE result)
+rb_file_expand_path_generic(VALUE fname, VALUE dname, int abs_mode, int long_name, VALUE result)
 {
     const char *s, *b, *fend;
     char *buf, *p, *pend, *root;
@@ -5906,7 +5914,14 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
     ENC_CODERANGE_CLEAR(result);
     return result;
 }
-#endif /* !_WIN32 (this ifdef started above rb_default_home_dir) */
+
+#ifndef _WIN32
+VALUE
+rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_name, VALUE result)
+{
+    return rb_file_expand_path_generic(fname, dname, abs_mode, long_name, result);
+}
+#endif /* !_WIN32 */
 
 static VALUE
 str_shrink(VALUE str)

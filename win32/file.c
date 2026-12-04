@@ -273,6 +273,36 @@ rb_default_home_dir(VALUE result)
     return result;
 }
 
+/* Returns the current directory of drive +drv+ in UTF-8, for file.c */
+VALUE
+rb_w32_getcwdofdrv(int drv)
+{
+    WCHAR drive[3], *wcwd;
+    VALUE v, cwd;
+    DWORD len;
+
+    drive[0] = (WCHAR)drv;
+    drive[1] = L':';
+    drive[2] = L'\0';
+    len = GetFullPathNameW(drive, 0, NULL, NULL);
+
+    if (len) {
+        wcwd = ALLOCV_N(WCHAR, v, len);
+        if (GetFullPathNameW(drive, len, wcwd, NULL) < len) {
+            replace_wchar(wcwd, L'\\', L'/');
+            cwd = append_wstr(rb_utf8_str_new(0, 0), wcwd, -1, CP_UTF8, rb_utf8_encoding());
+            ALLOCV_END(v);
+            return cwd;
+        }
+        ALLOCV_END(v);
+    }
+    /* the drive may not exist; return only the drive letter */
+    cwd = rb_utf8_str_new(0, 2);
+    RSTRING_PTR(cwd)[0] = (char)drv;
+    RSTRING_PTR(cwd)[1] = ':';
+    return cwd;
+}
+
 VALUE
 rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_name, VALUE result)
 {
