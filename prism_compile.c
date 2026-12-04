@@ -452,6 +452,17 @@ pm_raise_syntax_error(rb_iseq_t *iseq, int32_t line_number, const char *fmt, ...
     rb_exc_raise(error);
 }
 
+/* parse.y checks encoding compatibility when it joins adjacent literal text. */
+static VALUE
+pm_concat_literal_text(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t *node, VALUE left, VALUE right)
+{
+    if (UNLIKELY(!rb_enc_compatible(left, right))) {
+        pm_raise_syntax_error(iseq, pm_node_line_number_cached(node, scope_node),
+                              "string literal encodings differ (%s / %s)", rb_enc_name(rb_enc_get(left)), rb_enc_name(rb_enc_get(right)));
+    }
+    return rb_str_buf_append(left, right);
+}
+
 static bool
 pm_literal_interpolation_p(const pm_node_t *node)
 {
@@ -465,26 +476,26 @@ pm_symbol_literal_p(const pm_node_t *node)
            (PM_NODE_TYPE_P(node, PM_INTERPOLATED_SYMBOL_NODE) && !PM_NODE_FLAG_P(node, PM_INTERPOLATED_SYMBOL_NODE_FLAGS_CONTAINS_INTERPOLATION));
 }
 
-static VALUE pm_literal_string_part(const pm_node_t *part, pm_scope_node_t *scope_node);
+static VALUE pm_literal_string_part(rb_iseq_t *iseq, const pm_node_t *part, pm_scope_node_t *scope_node);
 
 /* Join the parts of a string known to contain only literal content. */
 static VALUE
-pm_literal_string_concat(const pm_interpolated_string_node_t *node, pm_scope_node_t *scope_node)
+pm_literal_string_concat(rb_iseq_t *iseq, const pm_interpolated_string_node_t *node, pm_scope_node_t *scope_node)
 {
     RUBY_ASSERT(PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT));
 
     const pm_node_list_t *parts = &node->parts;
     RUBY_ASSERT(parts->size > 0);
-    VALUE string = pm_literal_string_part(parts->nodes[0], scope_node);
+    VALUE string = pm_literal_string_part(iseq, parts->nodes[0], scope_node);
     for (uint32_t index = 1; index < parts->size; index++) {
-        VALUE part = pm_literal_string_part(parts->nodes[index], scope_node);
-        rb_str_buf_append(string, part);
+        VALUE part = pm_literal_string_part(iseq, parts->nodes[index], scope_node);
+        pm_concat_literal_text(iseq, scope_node, parts->nodes[index], string, part);
     }
     return string;
 }
 
 static VALUE
-pm_literal_string_part(const pm_node_t *part, pm_scope_node_t *scope_node)
+pm_literal_string_part(rb_iseq_t *iseq, const pm_node_t *part, pm_scope_node_t *scope_node)
 {
     if (PM_NODE_TYPE_P(part, PM_EMBEDDED_STATEMENTS_NODE)) {
         RUBY_ASSERT(PM_NODE_FLAG_P(part, PM_EMBEDDED_STATEMENTS_NODE_FLAGS_LITERAL_CONTENT));
@@ -499,13 +510,13 @@ pm_literal_string_part(const pm_node_t *part, pm_scope_node_t *scope_node)
     }
 
     RUBY_ASSERT(PM_NODE_TYPE_P(part, PM_INTERPOLATED_STRING_NODE));
-    return pm_literal_string_concat((const pm_interpolated_string_node_t *) part, scope_node);
+    return pm_literal_string_concat(iseq, (const pm_interpolated_string_node_t *) part, scope_node);
 }
 
 static VALUE
 parse_regexp_string_part(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t *node, rb_encoding *explicit_regexp_encoding)
 {
-    VALUE string = pm_literal_string_part(node, scope_node);
+    VALUE string = pm_literal_string_part(iseq, node, scope_node);
     if (explicit_regexp_encoding != NULL) {
         rb_enc_associate(string, explicit_regexp_encoding);
     }
@@ -558,7 +569,12 @@ pm_static_literal_concat(rb_iseq_t *iseq, const pm_node_list_t *nodes, pm_scope_
         }
 
         if (current != Qnil) {
-            current = rb_str_concat(current, string);
+            if (implicit_regexp_encoding == NULL) {
+                pm_concat_literal_text(iseq, scope_node, part, current, string);
+            }
+            else {
+                rb_str_concat(current, string);
+            }
         }
         else {
             current = string;
@@ -711,14 +727,19 @@ pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_list_t *parts, const
             if (string_part || pm_literal_interpolation_p(part)) {
                 VALUE string_value;
                 if (implicit_regexp_encoding == NULL) {
-                    string_value = pm_literal_string_part(part, scope_node);
+                    string_value = pm_literal_string_part(iseq, part, scope_node);
                 }
                 else {
                     string_value = parse_regexp_string_part(iseq, scope_node, part, explicit_regexp_encoding);
                 }
 
                 if (RTEST(current_string)) {
-                    rb_str_buf_append(current_string, string_value);
+                    if (implicit_regexp_encoding == NULL) {
+                        pm_concat_literal_text(iseq, scope_node, part, current_string, string_value);
+                    }
+                    else {
+                        rb_str_buf_append(current_string, string_value);
+                    }
                 }
                 else {
                     current_string = string_value;
@@ -9832,7 +9853,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
                 VALUE string;
                 if (PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT)) {
                     const pm_interpolated_string_node_t *cast = (const pm_interpolated_string_node_t *) node;
-                    VALUE text = pm_literal_string_concat(cast, scope_node);
+                    VALUE text = pm_literal_string_concat(iseq, cast, scope_node);
                     string = pm_static_literal_string(iseq, text, location.line);
                 }
                 else {
