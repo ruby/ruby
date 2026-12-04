@@ -482,8 +482,6 @@ static VALUE pm_literal_string_part(rb_iseq_t *iseq, const pm_node_t *part, pm_s
 static VALUE
 pm_literal_string_concat(rb_iseq_t *iseq, const pm_interpolated_string_node_t *node, pm_scope_node_t *scope_node)
 {
-    RUBY_ASSERT(PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT));
-
     const pm_node_list_t *parts = &node->parts;
     RUBY_ASSERT(parts->size > 0);
     VALUE string = pm_literal_string_part(iseq, parts->nodes[0], scope_node);
@@ -510,6 +508,7 @@ pm_literal_string_part(rb_iseq_t *iseq, const pm_node_t *part, pm_scope_node_t *
     }
 
     RUBY_ASSERT(PM_NODE_TYPE_P(part, PM_INTERPOLATED_STRING_NODE));
+    RUBY_ASSERT(PM_NODE_FLAG_P(part, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT));
     return pm_literal_string_concat(iseq, (const pm_interpolated_string_node_t *) part, scope_node);
 }
 
