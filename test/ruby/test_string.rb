@@ -5107,6 +5107,36 @@ class TestString < Test::Unit::TestCase
     assert_predicate(s, :valid_encoding?, bug22711)
   end
 
+  def test_insert_empty_ascii_incompatible_string
+    bug22713 = '[Bug #22713]'
+    e = String.new("", encoding: Encoding::UTF_16LE)
+    {
+      "a" => [
+        ->(s) { s[1, 1] = e },
+        ->(s) { s[1..1] = e },
+        ->(s) { s[/@/] = e },
+        ->(s) { s["@"] = e },
+        ->(s) { s.bytesplice(1, 1, e) },
+        ->(s) { s.bytesplice(1, 1, e, 0, 0) },
+      ],
+      "a@" => [
+        ->(s) { s[1, 0] = e },
+        ->(s) { s[0, 0] = e },
+        ->(s) { s.insert(1, e) },
+        ->(s) { s.bytesplice(1, 0, e) },
+      ],
+    }.each do |expected, procs|
+      procs.each do |pr|
+        s = S("a@")
+        s.ascii_only?
+        pr.call(s)
+        assert_equal(expected, s, bug22713)
+        assert_predicate(s, :ascii_only?, bug22713)
+        assert_equal(expected.hash, s.hash, bug22713)
+      end
+    end
+  end
+
   private
 
   def assert_bytesplice_result(expected, s, *args)

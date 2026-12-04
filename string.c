@@ -6358,6 +6358,8 @@ rb_str_update_1(VALUE str, rb_len_t beg, rb_len_t len, VALUE val, rb_len_t vbeg,
 
     if (ENC_CODERANGE(str) != ENC_CODERANGE_7BIT)
         cr = ENC_CODERANGE_UNKNOWN;
+    else if (vlen == 0)
+        cr = ENC_CODERANGE_7BIT;
     else if (vlen == RSTRING_LEN(val) || ENC_CODERANGE(val) == ENC_CODERANGE_7BIT)
         cr = rb_enc_str_coderange(val);
     else
@@ -6396,7 +6398,6 @@ rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
     char *p, *e;
     rb_encoding *enc;
     int singlebyte = single_byte_optimizable(str);
-    int cr;
 
     if (len < 0) rb_raise(rb_eIndexError, "negative length %"PRIdLEN, len);
 
@@ -6425,9 +6426,6 @@ rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
     len = e - p;		/* physical length */
     rb_str_update_0(str, beg, len, val);
     rb_enc_associate(str, enc);
-    cr = ENC_CODERANGE_AND(ENC_CODERANGE(str), ENC_CODERANGE(val));
-    if (cr != ENC_CODERANGE_BROKEN)
-        ENC_CODERANGE_SET(str, cr);
 }
 
 static void
