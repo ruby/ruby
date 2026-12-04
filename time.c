@@ -2382,7 +2382,7 @@ extract_vtm(VALUE time, VALUE orig_time, struct time_object *orig_tobj, VALUE su
 
 #define EXTRACT_VTM() do { \
         VALUE subsecx; \
-        vtm->year = obj2vint(AREF(year)); \
+        RB_OBJ_WRITE_UNALIGNED(orig_time, &vtm->year, obj2vint(AREF(year))); \
         vtm->mon = month_arg(AREF(mon)); \
         vtm->mday = obj2ubits(AREF(mday), 5); \
         vtm->hour = obj2ubits(AREF(hour), 5); \
