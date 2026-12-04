@@ -584,7 +584,7 @@ module Prism
     end
 
     def test_literal_content_in_interpolation
-      parts = 'a#{; ""}#{value}z'
+      parts = 'a#{""}#{begin "b" end}#{"c" "d"}#{; ""}#{value}z'
       [
         %("#{parts}"), %(:"#{parts}"), "%x[#{parts}]", "/#{parts}/",
         "%W[#{parts}]", "%I[#{parts}]", "if /#{parts}/ then 1 end"

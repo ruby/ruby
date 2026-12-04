@@ -503,26 +503,16 @@ pm_literal_string_part(const pm_node_t *part, pm_scope_node_t *scope_node)
 }
 
 static VALUE
-parse_regexp_string_part(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t *node, const pm_string_t *unescaped, rb_encoding *implicit_regexp_encoding, rb_encoding *explicit_regexp_encoding)
+parse_regexp_string_part(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t *node, rb_encoding *explicit_regexp_encoding)
 {
-    // If we were passed an explicit regexp encoding, then we need to double
-    // check that it's okay here for this fragment of the string.
-    rb_encoding *encoding;
-
+    VALUE string = pm_literal_string_part(node, scope_node);
     if (explicit_regexp_encoding != NULL) {
-        encoding = explicit_regexp_encoding;
+        rb_enc_associate(string, explicit_regexp_encoding);
     }
-    else if (node->flags & PM_STRING_FLAGS_FORCED_BINARY_ENCODING) {
-        encoding = rb_ascii8bit_encoding();
-    }
-    else if (node->flags & PM_STRING_FLAGS_FORCED_UTF8_ENCODING) {
-        encoding = rb_utf8_encoding();
-    }
-    else {
-        encoding = implicit_regexp_encoding;
+    else if (pm_parser_encoding_us_ascii(scope_node->parser)) {
+        rb_enc_associate(string, rb_ascii8bit_encoding());
     }
 
-    VALUE string = rb_enc_str_new((const char *) pm_string_source(unescaped), pm_string_length(unescaped), encoding);
     VALUE error = rb_reg_check_preprocess(string);
 
     if (error != Qnil) pm_raise_syntax_error(iseq, pm_node_line_number_cached(node, scope_node), "%" PRIsVALUE, rb_obj_as_string(error));
@@ -542,7 +532,7 @@ pm_static_literal_concat(rb_iseq_t *iseq, const pm_node_list_t *nodes, pm_scope_
           case PM_STRING_NODE:
             if (implicit_regexp_encoding != NULL) {
                 if (top) {
-                    string = parse_regexp_string_part(iseq, scope_node, part, &((const pm_string_node_t *) part)->unescaped, implicit_regexp_encoding, explicit_regexp_encoding);
+                    string = parse_regexp_string_part(iseq, scope_node, part, explicit_regexp_encoding);
                 }
                 else {
                     string = parse_string_encoded(part, &((const pm_string_node_t *) part)->unescaped, scope_node->encoding);
@@ -723,7 +713,7 @@ pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_list_t *parts, const
                     string_value = parse_string_encoded(part, &string_node->unescaped, scope_node->encoding);
                 }
                 else {
-                    string_value = parse_regexp_string_part(iseq, scope_node, (const pm_node_t *) string_node, &string_node->unescaped, implicit_regexp_encoding, explicit_regexp_encoding);
+                    string_value = parse_regexp_string_part(iseq, scope_node, part, explicit_regexp_encoding);
                 }
 
                 if (RTEST(current_string)) {
@@ -737,18 +727,14 @@ pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_list_t *parts, const
             else {
                 interpolated = true;
 
-                if (
-                    pm_literal_interpolation_p(part) &&
-                    PM_NODE_TYPE_P(((const pm_embedded_statements_node_t *) part)->statements->body.nodes[0], PM_STRING_NODE)
-                ) {
-                    const pm_string_node_t *string_node = (const pm_string_node_t *) ((const pm_embedded_statements_node_t *) part)->statements->body.nodes[0];
+                if (pm_literal_interpolation_p(part)) {
                     VALUE string_value;
 
                     if (implicit_regexp_encoding == NULL) {
-                        string_value = parse_string_encoded(part, &string_node->unescaped, scope_node->encoding);
+                        string_value = pm_literal_string_part(part, scope_node);
                     }
                     else {
-                        string_value = parse_regexp_string_part(iseq, scope_node, (const pm_node_t *) string_node, &string_node->unescaped, implicit_regexp_encoding, explicit_regexp_encoding);
+                        string_value = parse_regexp_string_part(iseq, scope_node, part, explicit_regexp_encoding);
                     }
 
                     if (RTEST(current_string)) {
