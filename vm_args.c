@@ -322,7 +322,7 @@ args_setup_kw_parameters_lookup(const ID key, VALUE *ptr, const VALUE *const pas
 
 /* Extends cfp->sp over the keyword locals so the GC marks them. The fast
  * paths in vm_insnhelper.c call args_setup_kw_parameters with the locals
- * above cfp->sp, and more than VM_KW_SPECIFIED_BITS_MAX keywords allocate
+ * above cfp->sp, and more than KW_SPECIFIED_BITS_MAX keywords allocate
  * a set while passed values are only referenced from the locals. */
 static void
 args_setup_kw_extend_sp(rb_execution_context_t *const ec, VALUE *const end)
@@ -352,7 +352,7 @@ args_setup_kw_parameters(rb_execution_context_t *const ec, const rb_iseq_t *cons
     VALUE unspecified_bits_value = Qnil;
     VALUE *orig_sp = NULL;
 
-    if (UNLIKELY(key_num > VM_KW_SPECIFIED_BITS_MAX)) {
+    if (UNLIKELY(key_num > KW_SPECIFIED_BITS_MAX)) {
         orig_sp = ec->cfp->sp;
         args_setup_kw_extend_sp(ec, locals + key_num + 1);
     }
