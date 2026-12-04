@@ -730,6 +730,18 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_not_nil(error.detailed_message)
   end
 
+  def test_json_generate_error_detailed_message_incompatible_encodings
+    object = Object.new
+    def object.inspect
+      "\u3042".encode(Encoding::Shift_JIS)
+    end
+
+    message = JSON::GeneratorError.new("\u00e9", object).detailed_message
+    assert_equal Encoding::UTF_8, message.encoding
+    assert_include message, "\u00e9"
+    assert_include message, "Invalid object: \u3042"
+  end
+
   def test_json_generate_unsupported_types
     assert_raise JSON::GeneratorError do
       generate(Object.new, strict: true)
