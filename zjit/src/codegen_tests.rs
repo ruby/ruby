@@ -1999,6 +1999,21 @@ fn test_optimized_method_call_method_proc_empty_kw_splat_required_positional() {
 }
 
 #[test]
+fn test_optimized_method_call_non_iseq_proc_kw_splat() {
+    eval("
+        def test(p, kw) = p.call(1, **kw)
+        def test_no_args(p, kw) = p.call(**kw)
+        O = Object.new
+        def O.to_hash = {a: 1}
+        test(:to_s.to_proc, {})
+        test_no_args(:itself.to_proc, {a: 1})
+    ");
+    assert_snapshot!(assert_compiles("[test(:to_s.to_proc, nil), test(method(:Array).to_proc, nil)]"), @r#"["1", [1]]"#);
+    assert_snapshot!(assert_compiles("test_no_args(:itself.to_proc, O)"), @"{a: 1}");
+    assert_snapshot!(inspect("test_no_args(:itself.to_proc, {}) rescue $!.class"), @"ArgumentError");
+}
+
+#[test]
 fn test_optimized_method_call_proc_call_splat() {
     assert_snapshot!(inspect("
         p = proc { |x| x + 1 }
