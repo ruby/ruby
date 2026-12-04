@@ -320,6 +320,23 @@ args_setup_kw_parameters_lookup(const ID key, VALUE *ptr, const VALUE *const pas
 
 #define KW_SPECIFIED_BITS_MAX (32-1) /* TODO: 32 -> Fixnum's max bits */
 
+/* Extends cfp->sp over the keyword locals so the GC marks them. The fast
+ * paths in vm_insnhelper.c call args_setup_kw_parameters with the locals
+ * above cfp->sp, and more than VM_KW_SPECIFIED_BITS_MAX keywords allocate
+ * a set while passed values are only referenced from the locals. */
+static void
+args_setup_kw_extend_sp(rb_execution_context_t *const ec, VALUE *const end)
+{
+    VALUE *sp = ec->cfp->sp;
+    if (sp >= end) return;
+
+    CHECK_VM_STACK_OVERFLOW0(ec->cfp, sp, end - sp);
+    for (; sp < end; sp++) {
+        *sp = Qnil;
+    }
+    ec->cfp->sp = end;
+}
+
 static void
 args_setup_kw_parameters(rb_execution_context_t *const ec, const rb_iseq_t *const iseq,
                          VALUE *const passed_values, const int passed_keyword_len, const VALUE *const passed_keywords,
@@ -333,6 +350,12 @@ args_setup_kw_parameters(rb_execution_context_t *const ec, const rb_iseq_t *cons
     int i, di, found = 0;
     int unspecified_bits = 0;
     VALUE unspecified_bits_value = Qnil;
+    VALUE *orig_sp = NULL;
+
+    if (UNLIKELY(key_num > VM_KW_SPECIFIED_BITS_MAX)) {
+        orig_sp = ec->cfp->sp;
+        args_setup_kw_extend_sp(ec, locals + key_num + 1);
+    }
 
     for (i=0; i<req_key_num; i++) {
         ID key = acceptable_keywords[i];
@@ -394,6 +417,7 @@ args_setup_kw_parameters(rb_execution_context_t *const ec, const rb_iseq_t *cons
         unspecified_bits_value = INT2FIX(unspecified_bits);
     }
     locals[key_num] = unspecified_bits_value;
+    if (orig_sp) ec->cfp->sp = orig_sp;
 }
 
 static void
