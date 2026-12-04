@@ -622,12 +622,6 @@ pub struct iseq_inline_cvar_cache_entry {
     pub entry: *mut rb_cvar_class_tbl_entry,
 }
 #[repr(C)]
-#[repr(align(8))]
-#[derive(Copy, Clone)]
-pub union iseq_inline_storage_entry {
-    pub _bindgen_opaque_blob: [u64; 2usize],
-}
-#[repr(C)]
 pub struct rb_iseq_location_struct {
     pub pathobj: VALUE,
     pub label: VALUE,

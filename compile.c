@@ -2824,7 +2824,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     unsigned int node_ids_size = 0;
     int prev_node_id = 0;
     if (ISEQ_IS_SIZE(body)) {
-        body->is_entries = ZALLOC_N(union iseq_inline_storage_entry, ISEQ_IS_SIZE(body));
+        body->is_entries = ZALLOC_N(char, ISEQ_IS_BYTESIZE(body));
     }
     else {
         body->is_entries = NULL;
@@ -2931,7 +2931,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                       case TS_IC: /* inline cache: constants */
                         {
                             const struct ic_site *site = &ic_sites[ic_site_cursor++];
-                            IC ic = &ISEQ_IS_ENTRY_START(body, type)[site->index].ic_cache;
+                            IC ic = ISEQ_IS_ENTRY(body, type, site->index);
                             ic->const_path = site->path;
 
                             generated_iseq[code_index + 1 + j] = (VALUE)ic;
@@ -2941,7 +2941,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                         {
                             unsigned int ic_index = FIX2UINT(operands[j]);
 
-                            IVC cache = ((IVC)&body->is_entries[ic_index]);
+                            IVC cache = ISEQ_IS_ENTRY(body, type, ic_index);
 
                             if (insn == BIN(setinstancevariable)) {
                                 cache->value = IVAR_CACHE_INIT;
@@ -2953,14 +2953,14 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                       case TS_ICVARC: /* inline cvar cache */
                         {
                             unsigned int ic_index = FIX2UINT(operands[j]);
-                            IC ic = &ISEQ_IS_ENTRY_START(body, type)[ic_index].ic_cache;
+                            void *entry = ISEQ_IS_ENTRY(body, type, ic_index);
                             if (UNLIKELY(ic_index >= ISEQ_IS_SIZE(body))) {
                                 BADINSN_DUMP(anchor, &iobj->link, 0);
                                 COMPILE_ERROR(iseq, iobj->insn_info.line_no,
                                               "iseq_set_sequence: ic_index overflow: index: %d, size: %d",
                                               ic_index, ISEQ_IS_SIZE(body));
                             }
-                            generated_iseq[code_index + 1 + j] = (VALUE)ic;
+                            generated_iseq[code_index + 1 + j] = (VALUE)entry;
 
                             break;
                         }
@@ -13390,10 +13390,7 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
               case TS_IC:
               case TS_IVC:
               case TS_ICVARC:
-                {
-                    union iseq_inline_storage_entry *is = (union iseq_inline_storage_entry *)op;
-                    wv = is - ISEQ_IS_ENTRY_START(body, types[op_index]);
-                }
+                wv = ISEQ_IS_ENTRY_INDEX(body, types[op_index], (const void *)op);
                 break;
               case TS_CALLDATA:
                 {
@@ -13585,11 +13582,11 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
                 {
                     unsigned int op = (unsigned int)ibf_load_small_value(load, &reading_pos);
 
-                    union iseq_inline_storage_entry *ic = ISEQ_IS_ENTRY_START(load_body, operand_type) + op;
-                    code[code_index] = (VALUE)ic;
+                    void *entry = ISEQ_IS_ENTRY(load_body, operand_type, op);
+                    code[code_index] = (VALUE)entry;
 
                     if (operand_type == TS_IVC) {
-                        IVC cache = (IVC)ic;
+                        IVC cache = entry;
 
                         if (insn == BIN(setinstancevariable)) {
                             cache->value = IVAR_CACHE_INIT;
@@ -13980,7 +13977,7 @@ ibf_dump_ic_entries(struct ibf_dump *dump, const rb_iseq_t *iseq)
     ibf_offset_t offset = ibf_dump_pos(dump);
 
     for (unsigned int i = 0; i < body->ic_size; i++) {
-        const struct iseq_inline_constant_cache *ic = &ISEQ_IS_IC_ENTRY(body, i);
+        const struct iseq_inline_constant_cache *ic = &ISEQ_IS_IC_ENTRIES(body)[i];
         const rb_const_path_t const_path = ic->const_path;
         size_t size = const_path_size(const_path);
         ibf_dump_write_small_value(dump, (size << 1) | (const_path_absolute_p(const_path) ? 1 : 0));
@@ -13998,7 +13995,7 @@ ibf_load_ic_entries(const struct ibf_load *load, ibf_offset_t ic_entries_offset,
     ibf_offset_t reading_pos = ic_entries_offset;
 
     for (unsigned int i = 0; i < load_body->ic_size; i++) {
-        IC ic = &ISEQ_IS_IC_ENTRY(load_body, i);
+        IC ic = &ISEQ_IS_IC_ENTRIES(load_body)[i];
         ic->const_path = ibf_load_const_path(load, &reading_pos);
     }
 }
@@ -14400,7 +14397,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     load_body->ic_size              = ic_size;
 
     if (ISEQ_IS_SIZE(load_body)) {
-        load_body->is_entries       = ZALLOC_N(union iseq_inline_storage_entry, ISEQ_IS_SIZE(load_body));
+        load_body->is_entries       = ZALLOC_N(char, ISEQ_IS_BYTESIZE(load_body));
     }
     else {
         load_body->is_entries       = NULL;
