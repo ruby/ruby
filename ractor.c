@@ -1543,7 +1543,7 @@ rb_ractor_stdin_set(VALUE in)
     }
     else {
         rb_ractor_t *cr = GET_RACTOR();
-        RB_OBJ_WRITE(cr->pub.self, &cr->r_stdin, in);
+        cr->r_stdin = in;
     }
 }
 
@@ -1555,7 +1555,7 @@ rb_ractor_stdout_set(VALUE out)
     }
     else {
         rb_ractor_t *cr = GET_RACTOR();
-        RB_OBJ_WRITE(cr->pub.self, &cr->r_stdout, out);
+        cr->r_stdout = out;
     }
 }
 
@@ -1567,7 +1567,7 @@ rb_ractor_stderr_set(VALUE err)
     }
     else {
         rb_ractor_t *cr = GET_RACTOR();
-        RB_OBJ_WRITE(cr->pub.self, &cr->r_stderr, err);
+        cr->r_stderr = err;
     }
 }
 
