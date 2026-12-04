@@ -1191,6 +1191,45 @@ class TestFileExhaustive < Test::Unit::TestCase
     assert_equal(File.join(rootdir, "a"), File.expand_path("#{rootdir}a "))
   end if DRIVE
 
+  def test_expand_path_spaces_only
+    assert_equal(Dir.pwd, File.expand_path(" "))
+    assert_equal(Dir.pwd, File.expand_path("   "))
+    assert_equal(File.join(rootdir, "foo"), File.expand_path(" ", "#{rootdir}foo"))
+  end if DRIVE
+
+  def test_expand_path_too_long
+    name = "a" * 40_000
+    assert_equal(File.join(Dir.pwd, name), File.expand_path(name))
+    assert_equal(File.join(rootdir, name), File.expand_path("#{rootdir}#{name}"))
+    assert_equal(File.join(rootdir, name), File.expand_path(name, rootdir))
+    assert_equal("//host/share", File.expand_path("//host/share/#{name}/../.."))
+    assert_equal("//host/share/#{name}", File.expand_path("/#{name}", "//host/share/d"))
+    if /\A[a-z]:\z/i.match?(DRIVE)
+      assert_equal(File.join(File.expand_path(DRIVE), name), File.expand_path("#{DRIVE}#{name}"))
+    end
+  end if DRIVE
+
+  def test_expand_path_too_long_normalization
+    short = "#{rootdir}a"
+    long = "#{rootdir}#{"a" * 40_000}"
+    [
+      "", "/", "//", "\\", "\\\\", "/./", "/.", "/..", "/../..", "/../../..",
+      "/b", "/b/", "/b//c", "/b\\c", "/b/./c", "/b/../c", "/b/c/../..",
+      "/../b", "/../../b", "/b.", "/b..", "/b ", "/b. .", "/b./c", "/b /c",
+      "/b/.", "/b/..", "/.b", "/..b", "/b.c", "/b../c", "/b.../c", "/.../c",
+    ].each do |suffix|
+      expected = File.expand_path(short + suffix)
+      expected = expected.sub(/\A#{Regexp.quote(short)}(?=\/|\z)/i) {long}
+      assert_equal(expected, File.expand_path(long + suffix), suffix)
+    end
+
+    name = "a" * 40_000
+    %w[//?/ //./].each do |device|
+      assert_equal(File.expand_path("#{device}#{rootdir}a/../../b"),
+                   File.expand_path("#{device}#{rootdir}#{name}/../../b"), device)
+    end
+  end if DRIVE
+
   def test_expand_path_converts_a_pathname_which_starts_with_a_slash_using_dir_s_drive
     assert_match(%r"\Az:/foo\z"i, File.expand_path('/foo', "z:/bar"))
   end if DRIVE
