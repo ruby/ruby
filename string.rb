@@ -84,7 +84,7 @@ class String
   #    String.new('foo', capacity: 1)    # Buffer size is at least 4 (includes terminal null byte).
   #    String.new('foo', capacity: 4096) # Buffer size is at least 4;
   #                                      # may be equal to, greater than, or less than 4096.
-  def initialize(string = (string_unset = true), encoding: (encoding_unset = true), capacity: 0)
+  def initialize(string = string_unset = true, encoding: encoding_unset = true, capacity: 0)
     # Avoid C primitive with more than 6 arguments as YJIT can't optimize them
     if string_unset
       Primitive.rb_str_new_enc_capa(encoding, encoding_unset, capacity)
