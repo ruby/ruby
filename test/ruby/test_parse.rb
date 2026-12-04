@@ -1455,6 +1455,11 @@ x = __ENCODING__
     assert_syntax_error('/#{"\xcd"}/', /invalid multibyte character/)
   end
 
+  def test_regexp_multiple_encoding_options
+    assert_valid_syntax("# coding: binary\n" '/ #{"\xcd"}/sn', parser: :*)
+    assert_syntax_error("# coding: binary\n" '/ #{"\xcd"}/ns', /differs from source encoding/, parser: :*)
+  end
+
   def test_lparenarg
     o = Struct.new(:x).new
     def o.i(x)
