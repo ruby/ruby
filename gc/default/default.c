@@ -8014,11 +8014,10 @@ static inline size_t
 objspace_malloc_size(rb_objspace_t *objspace, void *ptr, size_t hint)
 {
 #ifdef HAVE_MALLOC_USABLE_SIZE
-    if (!hint) {
-        hint = malloc_usable_size(ptr);
-    }
-#endif
+    return malloc_usable_size(ptr);
+#else
     return hint;
+#endif
 }
 
 enum memop_type {

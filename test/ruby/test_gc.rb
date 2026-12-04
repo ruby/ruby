@@ -379,6 +379,23 @@ class TestGc < Test::Unit::TestCase
     end
   end
 
+  def test_malloc_and_free_leave_oldmalloc_increase_unchanged
+    # [Bug #22725]
+    omit 'stress' if GC.stress
+    omit 'oldmalloc_increase_bytes is not tracked' unless GC.stat.key?(:oldmalloc_increase_bytes)
+
+    assert_separately([], __FILE__, __LINE__, <<~RUBY, timeout: 60)
+      GC.disable
+      @keep = "k" * 50_000_000 # the counter is clamped at 0, so start it high
+      before = GC.stat(:oldmalloc_increase_bytes)
+      10_000.times { String.new(capacity: 100_000).clear }
+      drift = GC.stat(:oldmalloc_increase_bytes) - before
+
+      assert_operator(drift.abs, :<, 20_000,
+        "allocating and freeing a buffer must leave oldmalloc_increase_bytes unchanged")
+    RUBY
+  end
+
   def test_latest_gc_info_weak_references_count
     assert_separately([], __FILE__, __LINE__, <<~RUBY)
       GC.disable
