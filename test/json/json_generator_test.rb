@@ -497,6 +497,16 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_equal %({\n    "foo": 42\n  }), state.generate(foo: 42)
   end
 
+  def test_large_max_nesting
+    [2**62, -(2**62) - 1, 2**63 - 1, -(2**63)].each do |value|
+      state = JSON::State.new
+      state.max_nesting = value
+      assert_equal value, state.max_nesting
+      assert_equal value, state.to_h[:max_nesting]
+      assert_equal value, JSON::State.new(max_nesting: value).max_nesting
+    end
+  end
+
   def test_depth_nesting_error
     ary = []; ary << ary
     assert_raise(JSON::NestingError) { generate(ary) }

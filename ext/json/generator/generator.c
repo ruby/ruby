@@ -1687,7 +1687,7 @@ static VALUE cState_check_circular_p(VALUE self)
 static VALUE cState_max_nesting(VALUE self)
 {
     GET_STATE(self);
-    return LONG2FIX(state->max_nesting);
+    return LONG2NUM(state->max_nesting);
 }
 
 static long long_config(VALUE num)
