@@ -146,7 +146,7 @@ iseq_clear_ic_references(const rb_iseq_t *iseq)
     }
 
     for (unsigned int ic_idx = 0; ic_idx < ISEQ_BODY(iseq)->ic_size; ic_idx++) {
-        IC ic = &ISEQ_IS_IC_ENTRY(ISEQ_BODY(iseq), ic_idx);
+        IC ic = &ISEQ_IS_IC_ENTRIES(ISEQ_BODY(iseq))[ic_idx];
 
         // Iterate over the IC's constant path's segments and clean any references to
         // the ICs out of the VM's constant cache table.
@@ -215,7 +215,7 @@ rb_iseq_free(const rb_iseq_t *iseq)
 #endif
         SIZED_FREE_N(body->iseq_encoded, body->iseq_size);
         iseq_insn_info_free(body->insns_info, iseq_insn_info_index_size(body));
-        SIZED_FREE_N(body->is_entries, ISEQ_IS_SIZE(body));
+        ruby_xfree_sized(body->is_entries, ISEQ_IS_BYTESIZE(body));
         SIZED_FREE_N(body->call_data, body->ci_size);
         if (body->catch_table) {
             ruby_xfree_sized(body->catch_table, iseq_catch_table_bytes(body->catch_table->size));
@@ -366,25 +366,19 @@ rb_iseq_mark_and_move_each_body_value(const struct rb_gc_mark_ctx *ctx, const rb
     size = body->iseq_size;
     code = body->iseq_encoded;
 
-    union iseq_inline_storage_entry *is_entries = body->is_entries;
-
     if (body->is_entries) {
-        // Skip iterating over ivc caches
-        is_entries += body->ivc_size;
-
-        // ICVARC entries
-        for (unsigned int i = 0; i < body->icvarc_size; i++, is_entries++) {
-            ICVARC icvarc = (ICVARC)is_entries;
-            if (icvarc->entry) {
-                rb_gc_mark_and_move_ctx(ctx, (VALUE *)&icvarc->entry);
+        // IVC entries hold no references
+        ICVARC icvarcs = ISEQ_IS_ICVARC_ENTRIES(body);
+        for (unsigned int i = 0; i < body->icvarc_size; i++) {
+            if (icvarcs[i].entry) {
+                rb_gc_mark_and_move_ctx(ctx, (VALUE *)&icvarcs[i].entry);
             }
         }
 
-        // IC Entries
-        for (unsigned int i = 0; i < body->ic_size; i++, is_entries++) {
-            IC ic = (IC)is_entries;
-            if (ic->entry) {
-                rb_gc_mark_and_move_ptr_ctx(ctx, &ic->entry);
+        IC ics = ISEQ_IS_IC_ENTRIES(body);
+        for (unsigned int i = 0; i < body->ic_size; i++) {
+            if (ics[i].entry) {
+                rb_gc_mark_and_move_ptr_ctx(ctx, &ics[i].entry);
             }
         }
     }
@@ -623,7 +617,7 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
         if (body->outer_variables) size += rb_id_table_memsize(body->outer_variables);
 
         /* body->is_entries */
-        size += ISEQ_IS_SIZE(body) * sizeof(union iseq_inline_storage_entry);
+        size += ISEQ_IS_BYTESIZE(body);
 
         /* body->call_data */
         size += body->ci_size * sizeof(struct rb_call_data);
@@ -2817,7 +2811,8 @@ rb_insn_operand_intern(const rb_iseq_t *iseq,
 
       case TS_IC:
         {
-            ret = rb_sprintf("<ic:%"PRIdPTRDIFF" ", (union iseq_inline_storage_entry *)op - ISEQ_BODY(iseq)->is_entries);
+            ret = rb_sprintf("<ic:%u ", ISEQ_BODY(iseq)->ivc_size + ISEQ_BODY(iseq)->icvarc_size +
+                                          ISEQ_IS_ENTRY_INDEX(ISEQ_BODY(iseq), TS_IC, (const void *)op));
             const rb_const_path_t const_path = ((IC)op)->const_path;
 
             size_t i = 0;
@@ -2835,8 +2830,11 @@ rb_insn_operand_intern(const rb_iseq_t *iseq,
         }
         break;
       case TS_IVC:
+        ret = rb_sprintf("<is:%u>", ISEQ_IS_ENTRY_INDEX(ISEQ_BODY(iseq), TS_IVC, (const void *)op));
+        break;
       case TS_ICVARC:
-        ret = rb_sprintf("<is:%"PRIdPTRDIFF">", (union iseq_inline_storage_entry *)op - ISEQ_BODY(iseq)->is_entries);
+        ret = rb_sprintf("<is:%u>", ISEQ_BODY(iseq)->ivc_size +
+                                    ISEQ_IS_ENTRY_INDEX(ISEQ_BODY(iseq), TS_ICVARC, (const void *)op));
         break;
 
       case TS_CALLDATA:
@@ -3733,10 +3731,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
                 break;
               case TS_IVC:
               case TS_ICVARC:
-                {
-                    union iseq_inline_storage_entry *is = (union iseq_inline_storage_entry *)*seq;
-                    rb_ary_push(ary, INT2FIX(is - ISEQ_IS_ENTRY_START(ISEQ_BODY(iseq), op_type)));
-                }
+                rb_ary_push(ary, INT2FIX(ISEQ_IS_ENTRY_INDEX(ISEQ_BODY(iseq), op_type, (const void *)*seq)));
                 break;
               case TS_CALLDATA:
                 {
