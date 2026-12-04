@@ -1502,7 +1502,7 @@ enum vm_special_object_type {
     VM_SPECIAL_OBJECT_VMCORE = 1,
     VM_SPECIAL_OBJECT_CBASE,
     VM_SPECIAL_OBJECT_CONST_BASE,
-    VM_SPECIAL_OBJECT_UNSET
+    VM_SPECIAL_OBJECT_UNSET,
 };
 
 enum vm_svar_index {
