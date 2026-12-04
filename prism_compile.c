@@ -3679,6 +3679,16 @@ retry:;
         else if (strcmp("arg!", builtin_func) == 0) {
             return pm_compile_builtin_arg(iseq, ret, scope_node, arguments, node_location, popped);
         }
+        else if (strcmp("unset!", builtin_func) == 0) {
+            if (arguments != NULL) {
+                COMPILE_ERROR(iseq, node_location->line, "unset!: no argument expected");
+                return COMPILE_NG;
+            }
+            if (!popped) {
+                PUSH_INSN1(ret, *node_location, putspecialobject, INT2FIX(VM_SPECIAL_OBJECT_UNSET));
+            }
+            return COMPILE_OK;
+        }
         else if (strcmp("mandatory_only?", builtin_func) == 0) {
             if (popped) {
                 rb_bug("mandatory_only? should be in if condition");

@@ -7,6 +7,12 @@ benchmark:
   new: |
     Hash.new
 
+  new_default: |
+    Hash.new(nil)
+
+  new_default_proc: |
+    Hash.new { }
+
   new_8: |
     Hash.new(capacity: 8)
 

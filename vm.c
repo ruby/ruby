@@ -719,6 +719,7 @@ VALUE rb_cRubyVM;
 VALUE rb_cThread;
 VALUE rb_mRubyVMFrozenCore;
 VALUE rb_block_param_proxy;
+VALUE rb_builtin_unset;
 
 VALUE ruby_vm_const_missing_count = 0;
 rb_vm_t *ruby_current_vm_ptr = NULL;
@@ -5134,6 +5135,11 @@ Init_VM(void)
     rb_add_method_optimized(proxy_singleton, idEqq,   OPTIMIZED_METHOD_TYPE_BLOCK_CALL, 0, METHOD_VISI_PUBLIC);
     rb_ractor_make_shareable(rb_block_param_proxy);
     rb_vm_register_global_object(rb_block_param_proxy);
+
+    rb_builtin_unset = rb_obj_alloc(rb_cBasicObject);
+    rb_obj_freeze(rb_builtin_unset);
+    rb_ractor_make_shareable(rb_builtin_unset);
+    rb_vm_register_global_object(rb_builtin_unset);
 
     /* vm_backtrace.c */
     Init_vm_backtrace();

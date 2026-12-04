@@ -6013,6 +6013,8 @@ vm_get_special_object(const VALUE *const reg_ep,
         return vm_get_cbase(reg_ep);
       case VM_SPECIAL_OBJECT_CONST_BASE:
         return vm_get_const_base(reg_ep);
+      case VM_SPECIAL_OBJECT_UNSET:
+        return rb_builtin_unset;
       default:
         rb_bug("putspecialobject insn: unknown value_type %d", type);
     }
