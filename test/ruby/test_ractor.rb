@@ -1307,6 +1307,25 @@ class TestRactor < Test::Unit::TestCase
     assert_make_shareable(pr)
   end
 
+  def test_dup_of_complex_object_is_shareable
+    assert_separately([], __FILE__, __LINE__, <<-'RUBY')
+      class ManyShapes; end
+      class ManyShapesString < String; end
+
+      [ManyShapes, ManyShapesString].each do |klass|
+        # Exceed the shape variations of klass so that its instances have complex shapes.
+        # Use new ivar names for each class since existing shape transitions don't count.
+        10.times { |i| klass.new.instance_variable_set(:"@#{klass.name.downcase}#{i}", 1) }
+        obj = klass.new
+        obj.instance_variable_set(:@iv, 1)
+
+        # The fields of the copy must not be owned by obj, which stays unshareable
+        assert_true Ractor.shareable?(obj.dup.freeze)
+        GC.verify_internal_consistency
+      end
+    RUBY
+  end
+
   # [Bug #21775]
   def test_ifunc_proc_not_shareable
     h = Hash.new { self }
