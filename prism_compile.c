@@ -864,21 +864,33 @@ pm_string_literal_value(rb_iseq_t *iseq, const pm_node_t *node, pm_scope_node_t 
     return rb_fstring(string);
 }
 
-/**
- * Return a static literal string, optionally with attached debugging
- * information.
- */
-static VALUE
-pm_static_literal_string(rb_iseq_t *iseq, VALUE string, int line_number)
+/* Keyword defaults and array templates can store these values directly.
+ * Only array templates can include frozen string literals. */
+static bool
+pm_static_literal_value_p(const pm_node_t *node, bool allow_frozen_strings)
 {
-    if (ISEQ_COMPILE_DATA(iseq)->option->debug_frozen_string_literal || RTEST(ruby_debug)) {
-        VALUE str = rb_str_with_debug_created_info(string, rb_iseq_path(iseq), line_number);
-        RB_OBJ_SET_SHAREABLE(str);
-        return str;
+    switch (PM_NODE_TYPE(node)) {
+      case PM_ARRAY_NODE:
+      case PM_ASSOC_NODE:
+      case PM_HASH_NODE:
+      case PM_RANGE_NODE:
+      case PM_FLIP_FLOP_NODE:
+      case PM_MATCH_LAST_LINE_NODE:
+      case PM_INTERPOLATED_MATCH_LAST_LINE_NODE:
+        return false;
+      case PM_STRING_NODE:
+      case PM_INTERPOLATED_STRING_NODE:
+        return allow_frozen_strings && pm_string_literal_p(node);
+      case PM_INTERPOLATED_SYMBOL_NODE:
+        if (PM_NODE_FLAG_P(node, PM_INTERPOLATED_SYMBOL_NODE_FLAGS_CONTAINS_INTERPOLATION)) return false;
+        break;
+      case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+        if (PM_NODE_FLAG_P(node, PM_REGULAR_EXPRESSION_FLAGS_CONTAINS_INTERPOLATION)) return false;
+        break;
+      default:
+        break;
     }
-    else {
-        return rb_fstring(string);
-    }
+    return PM_NODE_FLAG_P(node, PM_NODE_FLAG_STATIC_LITERAL);
 }
 
 /**
@@ -889,10 +901,6 @@ pm_static_literal_string(rb_iseq_t *iseq, VALUE string, int line_number)
 static VALUE
 pm_static_literal_value(rb_iseq_t *iseq, const pm_node_t *node, pm_scope_node_t *scope_node)
 {
-    // Every node that comes into this function should already be marked as
-    // static literal. If it's not, then we have a bug somewhere.
-    RUBY_ASSERT(PM_NODE_FLAG_P(node, PM_NODE_FLAG_STATIC_LITERAL));
-
     switch (PM_NODE_TYPE(node)) {
       case PM_ARRAY_NODE: {
         const pm_array_node_t *cast = (const pm_array_node_t *) node;
@@ -941,15 +949,12 @@ pm_static_literal_value(rb_iseq_t *iseq, const pm_node_t *node, pm_scope_node_t 
         const pm_interpolated_regular_expression_node_t *cast = (const pm_interpolated_regular_expression_node_t *) node;
         return parse_regexp_concat(iseq, scope_node, (const pm_node_t *) cast, &cast->parts);
       }
-      case PM_INTERPOLATED_STRING_NODE: {
-        VALUE string = pm_static_literal_concat(iseq, &((const pm_interpolated_string_node_t *) node)->parts, scope_node, NULL, NULL, false);
-        int line_number = pm_node_line_number_cached(node, scope_node);
-        return pm_static_literal_string(iseq, string, line_number);
-      }
+      case PM_INTERPOLATED_STRING_NODE:
+      case PM_STRING_NODE:
+        return pm_string_literal_value(iseq, node, scope_node);
       case PM_INTERPOLATED_SYMBOL_NODE: {
         const pm_interpolated_symbol_node_t *cast = (const pm_interpolated_symbol_node_t *) node;
-        VALUE string = pm_static_literal_concat(iseq, &cast->parts, scope_node, NULL, NULL, true);
-
+        VALUE string = pm_literal_string_concat(iseq, &cast->parts, scope_node);
         return ID2SYM(rb_intern_str(string));
       }
       case PM_MATCH_LAST_LINE_NODE: {
@@ -968,10 +973,6 @@ pm_static_literal_value(rb_iseq_t *iseq, const pm_node_t *node, pm_scope_node_t 
         return rb_enc_from_encoding(scope_node->encoding);
       case PM_SOURCE_LINE_NODE:
         return INT2NUM(pm_node_line_number_cached(node, scope_node));
-      case PM_STRING_NODE: {
-        const pm_string_node_t *cast = (const pm_string_node_t *) node;
-        return parse_static_literal_string(iseq, scope_node, node, &cast->unescaped);
-      }
       case PM_SYMBOL_NODE:
         return ID2SYM(parse_string_symbol(scope_node, (const pm_symbol_node_t *) node));
       case PM_TRUE_NODE:
@@ -6279,14 +6280,6 @@ pm_compile_constant_path_operator_write_node(rb_iseq_t *iseq, const pm_constant_
 }
 
 /**
- * Many nodes in Prism can be marked as a static literal, which means slightly
- * different things depending on which node it is. Occasionally we need to omit
- * container nodes from static literal checks, which is where this macro comes
- * in.
- */
-#define PM_CONTAINER_P(node) (PM_NODE_TYPE_P(node, PM_ARRAY_NODE) || PM_NODE_TYPE_P(node, PM_HASH_NODE) || PM_NODE_TYPE_P(node, PM_RANGE_NODE))
-
-/**
  * Compile a scope node, which is a special kind of node that represents a new
  * lexical scope, attached to a node in the AST.
  */
@@ -6707,7 +6700,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
                 pm_node_t *value = cast->value;
                 name = cast->name;
 
-                if (PM_NODE_FLAG_P(value, PM_NODE_FLAG_STATIC_LITERAL) && !PM_CONTAINER_P(value)) {
+                if (pm_static_literal_value_p(value, false)) {
                     rb_ary_push(default_values, pm_static_literal_value(iseq, value, scope_node));
                 }
                 else {
@@ -7037,7 +7030,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
                 pm_node_t *value = cast->value;
                 name = cast->name;
 
-                if (!PM_NODE_FLAG_P(value, PM_NODE_FLAG_STATIC_LITERAL) || PM_CONTAINER_P(value)) {
+                if (!pm_static_literal_value_p(value, false)) {
                     LABEL *end_label = NEW_LABEL(location.line);
 
                     pm_local_index_t index = pm_lookup_local_index(iseq, scope_node, name, 0);
@@ -7350,7 +7343,7 @@ pm_compile_array_node(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_list
 {
     // If every node in the array is static, then we can compile the entire
     // array now instead of later.
-    if (PM_NODE_FLAG_P(node, PM_NODE_FLAG_STATIC_LITERAL)) {
+    if (PM_NODE_TYPE_P(node, PM_ARRAY_NODE) && PM_NODE_FLAG_P(node, PM_NODE_FLAG_STATIC_LITERAL)) {
         // We're only going to compile this node if it's not popped. If it
         // is popped, then we know we don't need to do anything since it's
         // statically known.
@@ -7381,6 +7374,7 @@ pm_compile_array_node(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_list
     // concat the arrays with the SplatNode nodes.
     const int max_new_array_size = 0x100;
     const unsigned int min_tmp_array_size = 0x40;
+    const bool frozen_string_literal = scope_node->frozen_string_literal == PM_OPTIONS_FROZEN_STRING_LITERAL_ENABLED;
 
     int new_array_size = 0;
     bool first_chunk = true;
@@ -7464,8 +7458,7 @@ pm_compile_array_node(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_list
             }
         }
         else if (
-            PM_NODE_FLAG_P(element, PM_NODE_FLAG_STATIC_LITERAL) &&
-            !PM_CONTAINER_P(element) &&
+            pm_static_literal_value_p(element, frozen_string_literal) &&
             !static_literal &&
             ((index + min_tmp_array_size) < elements->size)
         ) {
@@ -7475,8 +7468,7 @@ pm_compile_array_node(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_list
             uint32_t right_index = index + 1;
             while (
                 right_index < elements->size &&
-                PM_NODE_FLAG_P(elements->nodes[right_index], PM_NODE_FLAG_STATIC_LITERAL) &&
-                !PM_CONTAINER_P(elements->nodes[right_index])
+                pm_static_literal_value_p(elements->nodes[right_index], frozen_string_literal)
             ) right_index++;
 
             uint32_t tmp_array_size = right_index - index;
@@ -10777,8 +10769,6 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         return;
     }
 }
-
-#undef PM_CONTAINER_P
 
 /** True if the given iseq can have pre execution blocks. */
 static inline bool
