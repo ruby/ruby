@@ -453,6 +453,12 @@ pm_raise_syntax_error(rb_iseq_t *iseq, int32_t line_number, const char *fmt, ...
 }
 
 static bool
+pm_literal_interpolation_p(const pm_node_t *node)
+{
+    return PM_NODE_TYPE_P(node, PM_EMBEDDED_STATEMENTS_NODE) && PM_NODE_FLAG_P(node, PM_EMBEDDED_STATEMENTS_NODE_FLAGS_LITERAL_CONTENT);
+}
+
+static bool
 pm_symbol_literal_p(const pm_node_t *node)
 {
     return PM_NODE_TYPE_P(node, PM_SYMBOL_NODE) ||
@@ -732,9 +738,7 @@ pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_list_t *parts, const
                 interpolated = true;
 
                 if (
-                    PM_NODE_TYPE_P(part, PM_EMBEDDED_STATEMENTS_NODE) &&
-                    ((const pm_embedded_statements_node_t *) part)->statements != NULL &&
-                    ((const pm_embedded_statements_node_t *) part)->statements->body.size == 1 &&
+                    pm_literal_interpolation_p(part) &&
                     PM_NODE_TYPE_P(((const pm_embedded_statements_node_t *) part)->statements->body.nodes[0], PM_STRING_NODE)
                 ) {
                     const pm_string_node_t *string_node = (const pm_string_node_t *) ((const pm_embedded_statements_node_t *) part)->statements->body.nodes[0];

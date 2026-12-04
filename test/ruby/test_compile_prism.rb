@@ -583,6 +583,16 @@ module Prism
       assert_prism_eval('"foo #{to_s} baz"')
     end
 
+    def test_literal_content_in_interpolation
+      parts = 'a#{; ""}#{value}z'
+      [
+        %("#{parts}"), %(:"#{parts}"), "%x[#{parts}]", "/#{parts}/",
+        "%W[#{parts}]", "%I[#{parts}]", "if /#{parts}/ then 1 end"
+      ].each do |literal|
+        compare_instruction_sequences("value = 1; #{literal}")
+      end
+    end
+
     def test_EmbeddedVariableNode
       assert_prism_eval('class Prism::TestCompilePrism; @pit = 1; "#@pit"; end')
       assert_prism_eval('class Prism::TestCompilePrism; @@pit = 1; "#@@pit"; end')
