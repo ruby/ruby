@@ -5675,6 +5675,46 @@ append_fspath(VALUE result, VALUE fname, VALUE dirname, rb_encoding **enc, rb_en
 }
 
 /*
+ * Returns the end of the root at the beginning of +path+.  The callers in
+ * rb_file_expand_path_generic use it for two purposes:
+ *
+ * - With +skip_separators+ true, to find the root of an absolute path,
+ *   which is copied to the result as is.
+ * - With +skip_separators+ false, to find the limit in the result above
+ *   which ".." cannot go.
+ *
+ * On Windows, both are the same, as in GetFullPathNameW: the device prefix
+ * ("\\?\" or "\\.\"), the UNC share ("//host/share"), or the drive
+ * letter ("C:").  +skip_separators+ is ignored, because the separators
+ * following the root must not be copied as is: "//host/share//a" is
+ * "//host/share/a".  rb_file_expand_path_generic collapses them later.
+ *
+ * On the other platforms, they differ, for compatibility:
+ *
+ * - With +skip_separators+ true, the root is the leading separators, so
+ *   "///a" is "///a".
+ * - With +skip_separators+ false, it is the prefix that skipprefix skips,
+ *   which is nothing except on Cygwin, so ".." can go up to the beginning
+ *   and "///a/.." is "/".
+ */
+static const char *
+expand_path_skip_prefix(const char *path, const char *end, bool skip_separators, bool mb_enc, rb_encoding *enc)
+{
+#ifdef _WIN32
+    if (end - path >= 3 && isdirsep(path[0]) && isdirsep(path[1]) &&
+        (path[2] == '?' || path[2] == '.') && (end - path == 3 || isdirsep(path[3]))) {
+        return path + 3;
+    }
+#else
+    if (skip_separators) {
+        while (path < end && isdirsep(*path)) path++;
+        return path;
+    }
+#endif
+    return skipprefix(path, end, mb_enc, enc);
+}
+
+/*
  * Expands a path without platform-specific APIs.  On Windows,
  * rb_file_expand_path_internal in win32/file.c normalizes paths with
  * GetFullPathNameW instead.
@@ -5683,9 +5723,14 @@ VALUE
 rb_file_expand_path_generic(VALUE fname, VALUE dname, int abs_mode, int long_name, VALUE result)
 {
     const char *s, *b, *fend;
-    char *buf, *p, *pend, *root;
+    char *buf, *p, *pend;
+    const char *root;
     size_t buflen, bdiff;
     rb_encoding *enc, *fsenc = rb_filesystem_encoding();
+#ifdef _WIN32
+    /* rb_dir_getwd_ospath and getcwdofdrv return UTF-8 strings */
+    fsenc = rb_utf8_encoding();
+#endif
 
     s = StringValuePtr(fname);
     fend = s + RSTRING_LEN(fname);
@@ -5817,11 +5862,13 @@ rb_file_expand_path_generic(VALUE fname, VALUE dname, int abs_mode, int long_nam
 
         size_t len;
         b = s;
-        do s++; while (s < fend && isdirsep(*s));
+        s = expand_path_skip_prefix(s, fend, true, mb_enc, enc);
         len = s - b;
         p = buf + len;
         BUFCHECK(bdiff >= buflen);
-        memset(buf, '/', len);
+        for (size_t i = 0; i < len; i++) {
+            buf[i] = isdirsep(b[i]) ? '/' : b[i];
+        }
         rb_str_set_len(result, len);
         rb_enc_associate(result, fs_enc_check(result, fname));
     }
@@ -5836,7 +5883,7 @@ rb_file_expand_path_generic(VALUE fname, VALUE dname, int abs_mode, int long_nam
     rb_str_set_len(result, p-buf+1);
     BUFCHECK(bdiff + 1 >= buflen);
     p[1] = 0;
-    root = skipprefix(buf, p+1, mb_enc, enc);
+    root = expand_path_skip_prefix(buf, p+1, false, mb_enc, enc);
 
     b = s;
     while (s < fend) {
@@ -5879,7 +5926,12 @@ rb_file_expand_path_generic(VALUE fname, VALUE dname, int abs_mode, int long_nam
           case FILE_ALT_SEPARATOR:
 #endif
             if (s > b) {
-                WITH_ROOTDIFF(BUFCOPY(b, s-b));
+                const char *e = s;
+#if USE_NTFS
+                /* Windows drops a single trailing dot of a path element */
+                if (e[-1] == '.' && !(e - b >= 2 && e[-2] == '.')) e--;
+#endif
+                WITH_ROOTDIFF(BUFCOPY(b, e-b));
                 *p = '/';
             }
             b = ++s;
@@ -5907,6 +5959,18 @@ rb_file_expand_path_generic(VALUE fname, VALUE dname, int abs_mode, int long_nam
         BUFCOPY(b, s-b);
         rb_str_set_len(result, p-buf);
     }
+#if USE_NTFS
+    /*
+     * Windows drops trailing dots and spaces unless the path ends with a
+     * separator, after resolving "." and "..".
+     */
+    if (!(fend > RSTRING_PTR(fname) && isdirsep(fend[-1]))) {
+        char *e = p;
+        const char *r = expand_path_skip_prefix(buf, p, false, mb_enc, enc);
+        while (p > r && istrailinggarbage(p[-1])) p--;
+        if (p < e && p > r && isdirsep(p[-1])) p--;
+    }
+#endif
     if (p == skiproot(buf, p + !!*p) - 1) p++;
 
     rb_str_set_len(result, p - buf);
