@@ -459,6 +459,43 @@ pm_symbol_literal_p(const pm_node_t *node)
            (PM_NODE_TYPE_P(node, PM_INTERPOLATED_SYMBOL_NODE) && !PM_NODE_FLAG_P(node, PM_INTERPOLATED_SYMBOL_NODE_FLAGS_CONTAINS_INTERPOLATION));
 }
 
+static VALUE pm_literal_string_part(const pm_node_t *part, pm_scope_node_t *scope_node);
+
+/* Join the parts of a string known to contain only literal content. */
+static VALUE
+pm_literal_string_concat(const pm_interpolated_string_node_t *node, pm_scope_node_t *scope_node)
+{
+    RUBY_ASSERT(PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT));
+
+    const pm_node_list_t *parts = &node->parts;
+    RUBY_ASSERT(parts->size > 0);
+    VALUE string = pm_literal_string_part(parts->nodes[0], scope_node);
+    for (uint32_t index = 1; index < parts->size; index++) {
+        VALUE part = pm_literal_string_part(parts->nodes[index], scope_node);
+        rb_str_buf_append(string, part);
+    }
+    return string;
+}
+
+static VALUE
+pm_literal_string_part(const pm_node_t *part, pm_scope_node_t *scope_node)
+{
+    if (PM_NODE_TYPE_P(part, PM_EMBEDDED_STATEMENTS_NODE)) {
+        RUBY_ASSERT(PM_NODE_FLAG_P(part, PM_EMBEDDED_STATEMENTS_NODE_FLAGS_LITERAL_CONTENT));
+        part = ((const pm_embedded_statements_node_t *) part)->statements->body.nodes[0];
+        while (PM_NODE_TYPE_P(part, PM_BEGIN_NODE)) {
+            part = ((const pm_begin_node_t *) part)->statements->body.nodes[0];
+        }
+    }
+
+    if (PM_NODE_TYPE_P(part, PM_STRING_NODE)) {
+        return parse_string_encoded(part, &((const pm_string_node_t *) part)->unescaped, scope_node->encoding);
+    }
+
+    RUBY_ASSERT(PM_NODE_TYPE_P(part, PM_INTERPOLATED_STRING_NODE));
+    return pm_literal_string_concat((const pm_interpolated_string_node_t *) part, scope_node);
+}
+
 static VALUE
 parse_regexp_string_part(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t *node, const pm_string_t *unescaped, rb_encoding *implicit_regexp_encoding, rb_encoding *explicit_regexp_encoding)
 {
@@ -9822,7 +9859,15 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         // ^^^^^^^^^^^^
         if (PM_NODE_FLAG_P(node, PM_NODE_FLAG_STATIC_LITERAL)) {
             if (!popped) {
-                VALUE string = pm_static_literal_value(iseq, node, scope_node);
+                VALUE string;
+                if (PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT)) {
+                    const pm_interpolated_string_node_t *cast = (const pm_interpolated_string_node_t *) node;
+                    VALUE text = pm_literal_string_concat(cast, scope_node);
+                    string = pm_static_literal_string(iseq, text, location.line);
+                }
+                else {
+                    string = pm_static_literal_value(iseq, node, scope_node);
+                }
 
                 if (PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN)) {
                     PUSH_INSN1(ret, location, putobject, string);
