@@ -1667,6 +1667,8 @@ Init_default_shapes(void)
     // We can't use NULL, because then the GC would skip the mark/compact callbacks,
     // so instead we pass a fake non-NULL pointer that will never be dereferenced.
     shape_tree_obj = TypedData_Wrap_Struct(0, &shape_tree_type, (void *)1);
+    FL_SET_RAW(shape_tree_obj, FL_SHAREABLE);
+    rb_gc_obj_became_shareable(shape_tree_obj);
 
     // Root shape
     rb_shape_t *root = rb_shape_alloc_with_parent_offset(0, INVALID_SHAPE_ID);
