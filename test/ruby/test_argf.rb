@@ -1116,6 +1116,55 @@ class TestArgf < Test::Unit::TestCase
     };
   end
 
+  def test_stdin_not_io
+    assert_in_out_err(["-rstringio", "-e", '$stdin = StringIO.new("x\n"); p readlines', "-"],
+                      "", ['["x\n"]'], [])
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      buf = "\xff".b * 200
+      o = Object.new
+      o.instance_variable_set(:@buf, buf)
+      o.instance_variable_set(:@lines, ["x\n"])
+      def o.gets(*) = @lines.shift
+      $stdin = o
+      ARGV.replace(["-"])
+      assert_equal(["x\n", nil], [gets, gets])
+      assert_equal("\xff".b * 200, buf)
+    };
+  end
+
+  def test_binmode_stdin_not_io
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      buf = "\0".b * 200
+      o = Object.new
+      o.instance_variable_set(:@buf, buf)
+      def o.binmode = self
+      def o.gets(*) = nil
+      $stdin = o
+      ARGV.replace(["-"])
+      ARGF.binmode
+      assert_nil(gets)
+      assert_equal("\0".b * 200, buf)
+    };
+  end
+
+  def test_set_encoding_stdin_not_io
+    assert_separately(["-rstringio"], "#{<<~"{#"}\n#{<<~"};"}")
+    {#
+      $stdin = StringIO.new("x\n")
+      ARGV.replace(["-", #{@t1.path.dump}])
+      ARGF.set_encoding("UTF-8")
+      assert_equal(["x\n", "1\n", "2\n"], ARGF.readlines)
+    };
+    assert_separately(["-rstringio"], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      $stdin = StringIO.new("x\n")
+      ARGF.set_encoding("UTF-8")
+      assert_equal(["x\n"], ARGF.readlines)
+    };
+  end
+
   def test_sized_read
     s = "a"
     [@t1, @t2, @t3].each { |t|
