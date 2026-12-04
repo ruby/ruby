@@ -9785,22 +9785,26 @@ Init_File(void)
     /*
      * Document-module: File::Constants
      *
-     * Module +File::Constants+ defines file-related constants.
+     * :markup: markdown
+     *
+     * Module \File::Constants defines file-related constants.
      *
      * There are two families of constants here:
      *
-     * - Those having to do with {file access}[rdoc-ref:File::Constants@File+Access].
-     * - Those having to do with {filename globbing}[rdoc-ref:File::Constants@Filename+Globbing+Constants+-28File-3A-3AFNM_-2A-29].
+     * - Those having to do with [file access](rdoc-ref:File::Constants@File+Access).
+     * - Those having to do with [filename globbing](rdoc-ref:File::Constants@Filename+Globbing+Constants+-28File-3A-3AFNM_-2A-29).
      *
      * \File constants defined for the local process may be retrieved
      * with method File::Constants.constants:
      *
-     *   File::Constants.constants.take(5)
-     *   # => [:RDONLY, :WRONLY, :RDWR, :APPEND, :CREAT]
+     * ```
+     * File::Constants.constants.take(5)
+     * # => [:RDONLY, :WRONLY, :RDWR, :APPEND, :CREAT]
+     * ```
      *
-     * == \File Access
+     * ## \File Access
      *
-     * \File-access constants may be used with optional argument +mode+ in calls
+     * \File-access constants may be used with optional argument `mode` in calls
      * to the following methods:
      *
      * - File.new.
@@ -9815,7 +9819,7 @@ Init_File(void)
      * - StringIO.open.
      * - StringIO#reopen.
      *
-     * === Read/Write Access
+     * ### Read/Write Access
      *
      * Read-write access for a stream
      * may be specified by a file-access constant.
@@ -9827,34 +9831,40 @@ Init_File(void)
      * - File::RDONLY:
      *   Specifies the stream should be opened for reading only:
      *
+     *     ```
      *     filepath = '/tmp/t.tmp'
      *     f = File.new(filepath, File::RDONLY)
      *     f.write('Foo') # Raises IOError (not opened for writing).
+     *     ```
      *
      * - File::WRONLY:
      *   Specifies that the stream should be opened for writing only:
      *
+     *     ```
      *     f = File.new(filepath, File::WRONLY)
      *     f.read # Raises IOError (not opened for reading).
+     *     ```
      *
      * - File::RDWR:
      *   Specifies that the stream should be opened
      *   for both reading and writing:
      *
+     *     ```
      *     f = File.new(filepath, File::RDWR)
      *     f.write('Foo') # => 3
      *     f.rewind       # => 0
      *     f.read         # => "Foo"
+     *     ```
      *
-     * === \File Positioning
+     * ### \File Positioning
      *
      * - File::APPEND:
      *   Specifies that the stream should be opened
      *   in append mode.
      *
-     *   Before each write operation, the position is set to end-of-stream.
-     *   The modification of the position and the following write operation
-     *   are performed as a single atomic step.
+     *     Before each write operation, the position is set to end-of-stream.
+     *     The modification of the position and the following write operation
+     *     are performed as a single atomic step.
      *
      * - File::TRUNC:
      *   Specifies that the stream should be truncated
@@ -9863,40 +9873,40 @@ Init_File(void)
      *   it is to be truncated to position zero;
      *   its ctime and mtime are updated.
      *
-     * There is no effect on a FIFO special file or a terminal device.
-     * The effect on other file types is implementation-defined.
-     * The result of using File::TRUNC with File::RDONLY is undefined.
+     *     There is no effect on a FIFO special file or a terminal device.
+     *     The effect on other file types is implementation-defined.
+     *     The result of using File::TRUNC with File::RDONLY is undefined.
      *
-     * === Creating and Preserving
+     * ### Creating and Preserving
      *
      * - File::CREAT:
      *   Specifies that the stream should be created
      *   if it does not already exist.
      *
-     *   If the file exists:
+     *     If the file exists:
      *
      *     - Raise an exception if File::EXCL is also specified.
      *     - Otherwise, do nothing.
      *
-     *   If the file does not exist, then it is created.
-     *   Upon successful completion, the atime, ctime, and mtime of the file are updated,
-     *   and the ctime and mtime of the parent directory are updated.
+     *     If the file does not exist, then it is created.
+     *     Upon successful completion, the atime, ctime, and mtime of the file are updated,
+     *     and the ctime and mtime of the parent directory are updated.
      *
      * - File::EXCL:
      *   Specifies that the stream should not already exist;
      *   If flags File::CREAT and File::EXCL are both specified
      *   and the stream already exists, an exception is raised.
      *
-     *   The check for the existence and creation of the file is performed as an
-     *   atomic operation.
+     *     The check for the existence and creation of the file is performed as an
+     *     atomic operation.
      *
-     *   If both File::EXCL and File::CREAT are specified and the path names a symbolic link,
-     *   an exception is raised regardless of the contents of the symbolic link.
+     *     If both File::EXCL and File::CREAT are specified and the path names a symbolic link,
+     *     an exception is raised regardless of the contents of the symbolic link.
      *
-     *   If File::EXCL is specified and File::CREAT is not specified,
-     *   the result is undefined.
+     *     If File::EXCL is specified and File::CREAT is not specified,
+     *     the result is undefined.
      *
-     * === POSIX \File \Constants
+     * ### POSIX \File \Constants
      *
      * Some file-access constants are defined only on POSIX-compliant systems;
      * those are:
@@ -9948,33 +9958,33 @@ Init_File(void)
      *   Specifies that if the stream is a terminal device,
      *   that device does not become the controlling terminal for the process.
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
      * - File::DIRECT:
      *   Requests that cache effects of the I/O to and from the stream
      *   be minimized.
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
      * - File::NOATIME:
      *   Specifies that act of opening the stream
      *   should not modify its access time (atime).
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
      * - File::NOFOLLOW:
      *   Specifies that if path is a symbolic link,
      *   it should not be followed.
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
      * - File::TMPFILE:
      *   Specifies that the opened stream
      *   should be a new temporary file.
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
-     * === Other File-Access \Constants
+     * ### Other File-Access \Constants
      *
      * - File::NONBLOCK:
      *   When possible, the file is opened in nonblocking mode.
@@ -9988,13 +9998,13 @@ Init_File(void)
      *   Enables other processes to open the stream
      *   with delete access.
      *
-     *   Windows only.
+     *     Windows only.
      *
-     *   If the stream is opened for (local) delete access without File::SHARE_DELETE,
-     *   and another process attempts to open it with delete access,
-     *   the attempt fails and the stream is not opened for that process.
+     *     If the stream is opened for (local) delete access without File::SHARE_DELETE,
+     *     and another process attempts to open it with delete access,
+     *     the attempt fails and the stream is not opened for that process.
      *
-     * == Locking
+     * ## Locking
      *
      * Four file constants relate to stream locking;
      * see File#flock:
@@ -10014,9 +10024,9 @@ Init_File(void)
      * - File::LOCK_UN:
      *   Specifies that the stream is not to be locked.
      *
-     * == Filename Globbing \Constants (File::FNM_*)
+     * ## Filename Globbing \Constants (File::FNM_*)
      *
-     * Filename-globbing constants may be used with optional argument +flags+
+     * Filename-globbing constants may be used with optional argument `flags`
      * in calls to the following methods:
      *
      * - Dir.glob.
@@ -10033,45 +10043,47 @@ Init_File(void)
      *
      * - File::FNM_DOTMATCH:
      *   Makes the <tt>'*'</tt> pattern
-     *   match a filename starting with <tt>'.'</tt>.
+     *   match a filename starting with `'.'`.
      *
      * - File::FNM_EXTGLOB:
-     *   Enables pattern <tt>'{a,b}'</tt>,
+     *   Enables pattern `'{a,b}'`,
      *   which matches pattern '_a_' and pattern '_b_';
      *   behaves like
      *   a {regexp union}[rdoc-ref:Regexp.union]
-     *   (e.g., <tt>'(?:a|b)'</tt>):
+     *   (e.g., `'(?:a|b)'`):
      *
+     *     ```
      *     pattern = '{LEGAL,BSDL}'
      *     Dir.glob(pattern)      # => ["LEGAL", "BSDL"]
      *     Pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
      *     pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
+     *     ```
      *
      * - File::FNM_NOESCAPE:
-     *   Disables <tt>'\'</tt> escaping.
+     *   Disables `'\'` escaping.
      *
      * - File::FNM_PATHNAME:
-     *   Specifies that patterns <tt>'*'</tt> and <tt>'?'</tt>
+     *   Specifies that patterns `'*'` and `'?'`
      *   do not match the directory separator
      *   (the value of constant File::SEPARATOR).
      *
      * - File::FNM_SHORTNAME:
      *   Allows patterns to match short names if they exist.
      *
-     *   Windows only.
+     *     Windows only.
      *
      * - File::FNM_SYSCASE:
      *   Specifies that case sensitivity
      *   is the same as in the underlying operating system;
      *   effective for File.fnmatch, but not Dir.glob.
      *
-     * == Other \Constants
+     * ## Other \Constants
      *
      * - File::NULL:
      *   Contains the string value of the null device:
      *
-     *   - On a Unix-like OS, <tt>'/dev/null'</tt>.
-     *   - On Windows, <tt>'NUL'</tt>.
+     *   - On a Unix-like OS, `'/dev/null'`.
+     *   - On Windows, `'NUL'`.
      *
      */
     rb_mFConst = rb_define_module_under(rb_cFile, "Constants");
