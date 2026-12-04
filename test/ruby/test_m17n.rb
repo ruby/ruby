@@ -1113,6 +1113,12 @@ class TestM17N < Test::Unit::TestCase
     end
   end
 
+  def test_byterindex_match_inside_char
+    # "\x95\\" is a single character whose trail byte is "\\"
+    assert_equal(2, s("C:\\\x95\\").byterindex("\\"))
+    assert_nil(s("\x95\\").byterindex("\\"))
+  end
+
   def test_rindex_first_byte_repeated_in_char
     # "\x81\x81" is a single character whose bytes are both "\x81"
     assert_equal(0, s("\x81\x81A").rindex(s("\x81\x81")))
