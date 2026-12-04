@@ -267,7 +267,6 @@ struct iseq_inline_constant_cache {
 
 struct iseq_inline_iv_cache_entry {
     uint64_t value; // Either rb_setivar_cache or rb_getivar_cache packed in a uint64_t.
-    ID iv_set_name;
 };
 
 struct iseq_inline_cvar_cache_entry {

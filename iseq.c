@@ -3215,11 +3215,16 @@ rb_estimate_iv_count(VALUE klass, const rb_iseq_t * initialize_iseq)
     set_table iv_names = { 0 };
     set_init_embedded_numtable_with_size(&iv_names, 0);
 
-    for (unsigned int i = 0; i < ISEQ_BODY(initialize_iseq)->ivc_size; i++) {
-        IVC cache = (IVC)&ISEQ_BODY(initialize_iseq)->is_entries[i];
-
-        if (cache->iv_set_name) {
-            set_insert(&iv_names, cache->iv_set_name);
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(initialize_iseq);
+    if (body->ivc_size) {
+        bool translated = FL_TEST_RAW((VALUE)initialize_iseq, ISEQ_TRANSLATED);
+        for (unsigned int pos = 0; pos < body->iseq_size;) {
+            VALUE slot = body->iseq_encoded[pos];
+            int insn = translated ? rb_vm_insn_decode(slot) : (int)vm_insn_unpack_insn(slot);
+            if (insn == BIN(setinstancevariable)) {
+                set_insert(&iv_names, (st_data_t)body->iseq_encoded[pos + 1]);
+            }
+            pos += insn_len(insn);
         }
     }
 
