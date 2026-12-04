@@ -105,6 +105,22 @@ mod autogened {
 }
 pub use autogened::*;
 
+/// See rb_ic_entry() in vm_core.h
+pub fn ic_entry(ic: *const iseq_inline_constant_cache) -> *const iseq_inline_constant_cache_entry {
+    let v = unsafe { (*ic).entry_or_path };
+    if v.special_const_p() { std::ptr::null() } else { v.as_ptr() }
+}
+
+/// See rb_ic_const_path() in vm_core.h
+pub fn ic_const_path(ic: *const iseq_inline_constant_cache) -> rb_const_path_t {
+    let ice = ic_entry(ic);
+    if ice.is_null() {
+        unsafe { (*ic).entry_or_path }.0 >> 1
+    } else {
+        unsafe { (*ice).const_path }
+    }
+}
+
 #[cfg(not(test))]
 pub fn const_path_ids(const_path: rb_const_path_t) -> impl Iterator<Item = ID> {
     (0..)

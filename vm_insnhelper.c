@@ -6923,7 +6923,8 @@ vm_ic_hit_p(const struct iseq_inline_constant_cache_entry *ice, const VALUE *reg
 bool
 rb_vm_ic_hit_p(IC ic, const VALUE *reg_ep)
 {
-    return ic->entry && vm_ic_hit_p(ic->entry, reg_ep);
+    const struct iseq_inline_constant_cache_entry *ice = rb_ic_entry(ic);
+    return ice && vm_ic_hit_p(ice, reg_ep);
 }
 
 static void
@@ -6931,7 +6932,7 @@ vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VAL
 {
     if (ruby_vm_const_missing_count > 0) {
         ruby_vm_const_missing_count = 0;
-        ic->entry = NULL;
+        rb_ic_clear(ic);
         return;
     }
 
@@ -6939,12 +6940,13 @@ vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VAL
     RB_OBJ_WRITE(ice, &ice->value, val);
     ice->ic_cref = vm_get_const_key_cref(reg_ep);
     ice->ractor_id = rb_ractor_id(rb_ec_ractor_ptr(ec));
+    ice->const_path = rb_ic_const_path(ic);
 
     if (rb_ractor_shareable_p(val)) {
         RUBY_ASSERT((rb_gc_verify_shareable(val), 1));
         ice->flags |= IMEMO_CONST_CACHE_SHAREABLE;
     }
-    RB_OBJ_WRITE(iseq, &ic->entry, ice);
+    RB_OBJ_ATOMIC_WRITE(iseq, &ic->entry_or_path, (VALUE)ice);
 
 #if USE_YJIT
     if (rb_yjit_enabled_p && ISEQ_BODY(iseq)->jit_payload) {
@@ -6967,8 +6969,7 @@ VALUE
 rb_vm_opt_getconstant_path(rb_execution_context_t *ec, rb_control_frame_t *const reg_cfp, IC ic)
 {
     VALUE val;
-    const rb_const_path_t const_path = ic->const_path;
-    struct iseq_inline_constant_cache_entry *ice = ic->entry;
+    struct iseq_inline_constant_cache_entry *ice = rb_ic_entry(ic);
 
     if (ice && vm_ic_hit_p(ice, GET_EP())) {
         val = ice->value;
@@ -6977,9 +6978,10 @@ rb_vm_opt_getconstant_path(rb_execution_context_t *ec, rb_control_frame_t *const
         // shareable constant (which invalidates ICs asynchronously), so the
         // cached-but-still-shareable value may legitimately differ from a
         // freshly recomputed chain. Only assert equality when single-ractor.
-        VM_ASSERT(val == vm_get_ev_const_chain(ec, const_path) || rb_multi_ractor_p());
+        VM_ASSERT(val == vm_get_ev_const_chain(ec, ice->const_path) || rb_multi_ractor_p());
     }
     else {
+        const rb_const_path_t const_path = rb_ic_const_path(ic);
         ruby_vm_constant_cache_misses++;
         val = vm_get_ev_const_chain(ec, const_path);
         vm_ic_track_const_chain(GET_CFP(), ic, const_path);

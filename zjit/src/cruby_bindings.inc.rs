@@ -604,12 +604,11 @@ pub struct iseq_inline_constant_cache_entry {
     pub value: VALUE,
     pub ic_cref: *const rb_cref_t,
     pub ractor_id: rb_serial_t,
+    pub const_path: rb_const_path_t,
 }
 #[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct iseq_inline_constant_cache {
-    pub entry: *mut iseq_inline_constant_cache_entry,
-    pub const_path: rb_const_path_t,
+    pub entry_or_path: VALUE,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -625,7 +624,7 @@ pub struct iseq_inline_cvar_cache_entry {
 #[repr(align(8))]
 #[derive(Copy, Clone)]
 pub union iseq_inline_storage_entry {
-    pub _bindgen_opaque_blob: [u64; 2usize],
+    pub _bindgen_opaque_blob: u64,
 }
 #[repr(C)]
 pub struct rb_iseq_location_struct {

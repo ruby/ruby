@@ -150,7 +150,7 @@ iseq_clear_ic_references(const rb_iseq_t *iseq)
 
         // Iterate over the IC's constant path's segments and clean any references to
         // the ICs out of the VM's constant cache table.
-        const rb_const_path_t const_path = ic->const_path;
+        const rb_const_path_t const_path = rb_ic_const_path(ic);
 
         // It's possible that segments is NULL if we overallocated an IC but
         // optimizations removed the instruction using it
@@ -383,8 +383,8 @@ rb_iseq_mark_and_move_each_body_value(const struct rb_gc_mark_ctx *ctx, const rb
         // IC Entries
         for (unsigned int i = 0; i < body->ic_size; i++, is_entries++) {
             IC ic = (IC)is_entries;
-            if (ic->entry) {
-                rb_gc_mark_and_move_ptr_ctx(ctx, &ic->entry);
+            if (!RB_SPECIAL_CONST_P(ic->entry_or_path)) {
+                rb_gc_mark_and_move_ctx(ctx, &ic->entry_or_path);
             }
         }
     }
@@ -2818,7 +2818,7 @@ rb_insn_operand_intern(const rb_iseq_t *iseq,
       case TS_IC:
         {
             ret = rb_sprintf("<ic:%"PRIdPTRDIFF" ", (union iseq_inline_storage_entry *)op - ISEQ_BODY(iseq)->is_entries);
-            const rb_const_path_t const_path = ((IC)op)->const_path;
+            const rb_const_path_t const_path = rb_ic_const_path((IC)op);
 
             size_t i = 0;
             if (!const_path_absolute_p(const_path)) {
@@ -3728,7 +3728,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
                 break;
               case TS_IC:
                 {
-                    rb_ary_push(ary, rb_const_path_to_array(((IC)*seq)->const_path));
+                    rb_ary_push(ary, rb_const_path_to_array(rb_ic_const_path((IC)*seq)));
                 }
                 break;
               case TS_IVC:

@@ -2932,7 +2932,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                         {
                             const struct ic_site *site = &ic_sites[ic_site_cursor++];
                             IC ic = &ISEQ_IS_ENTRY_START(body, type)[site->index].ic_cache;
-                            ic->const_path = site->path;
+                            ic->entry_or_path = rb_ic_tagged_const_path(site->path);
 
                             generated_iseq[code_index + 1 + j] = (VALUE)ic;
                         }
@@ -13981,7 +13981,7 @@ ibf_dump_ic_entries(struct ibf_dump *dump, const rb_iseq_t *iseq)
 
     for (unsigned int i = 0; i < body->ic_size; i++) {
         const struct iseq_inline_constant_cache *ic = &ISEQ_IS_IC_ENTRY(body, i);
-        const rb_const_path_t const_path = ic->const_path;
+        const rb_const_path_t const_path = rb_ic_const_path(ic);
         size_t size = const_path_size(const_path);
         ibf_dump_write_small_value(dump, (size << 1) | (const_path_absolute_p(const_path) ? 1 : 0));
         for (size_t j = 0; j < size; j++) {
@@ -13999,7 +13999,7 @@ ibf_load_ic_entries(const struct ibf_load *load, ibf_offset_t ic_entries_offset,
 
     for (unsigned int i = 0; i < load_body->ic_size; i++) {
         IC ic = &ISEQ_IS_IC_ENTRY(load_body, i);
-        ic->const_path = ibf_load_const_path(load, &reading_pos);
+        ic->entry_or_path = rb_ic_tagged_const_path(ibf_load_const_path(load, &reading_pos));
     }
 }
 

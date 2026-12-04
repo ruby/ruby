@@ -8,6 +8,15 @@
 #define PACKED_ID_MAX ((((uintptr_t)RB_ID_SERIAL_MAX) << 1) | PACKED_ID_STATIC_FLAG)
 STATIC_ASSERT(packed_id_fits, PACKED_ID_MAX <= PACKED_ID_BITS_MASK);
 
+#if SIZEOF_VOIDP == 8
+#define LAST_PACKED_ID_SHIFT (CONST_PATH_SHIFT + PACKED_ID_BITS)
+#else
+#define LAST_PACKED_ID_SHIFT CONST_PATH_SHIFT
+#endif
+/* rb_ic_tagged_const_path() needs the top bit of a packed path clear. */
+STATIC_ASSERT(packed_const_path_top_bit,
+              ((PACKED_ID_MAX + 1) << LAST_PACKED_ID_SHIFT) - 1 <= ((uintptr_t)-1 >> 1));
+
 #ifdef HAVE_MMAP
 #include <sys/mman.h>
 #endif

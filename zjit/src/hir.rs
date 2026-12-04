@@ -10173,8 +10173,8 @@ fn add_iseq_to_hir(
                 }
                 YARVINSN_opt_getconstant_path => {
                     let ic: *const iseq_inline_constant_cache = get_arg(pc, 0).as_ptr();
-                    let const_path = unsafe { (*ic).const_path };
-                    let ice = unsafe { (*ic).entry };
+                    let const_path = ic_const_path(ic);
+                    let ice = ic_entry(ic);
                     let can_fold = !ice.is_null()
                         && unsafe { (*ice).ic_cref }.is_null()
                         && (unsafe { rb_jit_constcache_shareable(ice) } || fun.assume_single_ractor_mode(block, exit_id));

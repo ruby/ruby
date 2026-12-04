@@ -10508,7 +10508,7 @@ fn gen_opt_getconstant_path(
 ) -> Option<CodegenStatus> {
     let const_cache_as_value = jit.get_arg(0);
     let ic: *const iseq_inline_constant_cache = const_cache_as_value.as_ptr();
-    let const_path = unsafe { (*ic).const_path };
+    let const_path = ic_const_path(ic);
 
     // Make sure there is an exit for this block as the interpreter might want
     // to invalidate this block from yjit_constant_ic_update().
@@ -10516,7 +10516,7 @@ fn gen_opt_getconstant_path(
 
     // See vm_ic_hit_p(). The same conditions are checked in yjit_constant_ic_update().
     // If a cache is not filled, fallback to the general C call.
-    let ice = unsafe { (*ic).entry };
+    let ice = ic_entry(ic);
     if ice.is_null() {
         // Prepare for const_missing
         jit_prepare_non_leaf_call(jit, asm);

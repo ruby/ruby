@@ -326,7 +326,7 @@ vm_cme_invalidate(rb_callable_method_entry_t *cme)
 static int
 rb_clear_constant_cache_for_id_i(st_data_t ic, st_data_t arg)
 {
-    ((IC) ic)->entry = NULL;
+    rb_ic_clear((IC)ic);
     return ST_CONTINUE;
 }
 

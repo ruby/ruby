@@ -255,15 +255,49 @@ struct iseq_inline_constant_cache_entry {
     /* Ractor that filled this entry.  An unshareable value may be handed out again
      * only to that Ractor: it is the one that passed the owner check. */
     rb_serial_t ractor_id;
-};
-STATIC_ASSERT(sizeof_iseq_inline_constant_cache_entry,
-              (offsetof(struct iseq_inline_constant_cache_entry, ractor_id) +
-               sizeof(rb_serial_t)) <= RVALUE_SIZE);
-
-struct iseq_inline_constant_cache {
-    struct iseq_inline_constant_cache_entry *entry;
     rb_const_path_t const_path;
 };
+#if SIZEOF_VALUE >= 8
+STATIC_ASSERT(sizeof_iseq_inline_constant_cache_entry,
+              sizeof(struct iseq_inline_constant_cache_entry) <= RVALUE_SIZE);
+#endif
+
+struct iseq_inline_constant_cache {
+    // Either:
+    //   - a tagged rb_const_path_t (cold)
+    //   - a IC (warm)
+    VALUE entry_or_path;
+};
+
+static inline VALUE
+rb_ic_tagged_const_path(rb_const_path_t const_path)
+{
+    RUBY_ASSERT(!(const_path >> (SIZEOF_VALUE * CHAR_BIT - 1)));
+    return ((VALUE)const_path << 1) | RUBY_FIXNUM_FLAG;
+}
+
+static inline struct iseq_inline_constant_cache_entry *
+rb_ic_entry(const struct iseq_inline_constant_cache *ic)
+{
+    VALUE v = ic->entry_or_path;
+    return RB_SPECIAL_CONST_P(v) ? NULL : (struct iseq_inline_constant_cache_entry *)v;
+}
+
+static inline rb_const_path_t
+rb_ic_const_path(const struct iseq_inline_constant_cache *ic)
+{
+    VALUE v = ic->entry_or_path;
+    if (RB_SPECIAL_CONST_P(v)) {
+        return (rb_const_path_t)(v >> 1);
+    }
+    return ((const struct iseq_inline_constant_cache_entry *)v)->const_path;
+}
+
+static inline void
+rb_ic_clear(struct iseq_inline_constant_cache *ic)
+{
+    ic->entry_or_path = rb_ic_tagged_const_path(rb_ic_const_path(ic));
+}
 
 struct iseq_inline_iv_cache_entry {
     uint64_t value; // Either rb_setivar_cache or rb_getivar_cache packed in a uint64_t.
@@ -277,6 +311,7 @@ union iseq_inline_storage_entry {
     struct iseq_inline_constant_cache ic_cache;
     struct iseq_inline_iv_cache_entry iv_cache;
 };
+STATIC_ASSERT(sizeof_iseq_inline_storage_entry, sizeof(union iseq_inline_storage_entry) == 8);
 
 struct rb_calling_info {
     const struct rb_call_data *cd;
