@@ -357,6 +357,15 @@ ruby_dtoa(double d, int mode, int ndigits, int *decpt, int *sign, char *buf)
     m = unpack(d, &e);
 
     if (mode == 0) {
+        double a = fabs(d);
+        if (a < 9007199254740992.0 && (double)(uint64_t)a == a) {
+            /* an integer below 2**53 is its own shortest form */
+            dd = (uint64_t)a;
+            len = count_digits(dd);
+            put_digits(buf, len, dd);
+            *decpt = len;
+            return trim_zeros(buf, len);
+        }
         dd = shortest(m, e, &p);
         len = count_digits(dd);
         put_digits(buf, len, dd);
