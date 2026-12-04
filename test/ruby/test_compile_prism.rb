@@ -593,6 +593,17 @@ module Prism
       end
     end
 
+    def test_folded_symbol_encoding
+      source = "# coding: binary\n" + ':"\xff#{""}\u30cd"'
+      expected = assert_raise(SyntaxError) { RubyVM::InstructionSequence.compile_parsey(source) }
+      actual = assert_raise(SyntaxError) { RubyVM::InstructionSequence.compile_prism(source) }
+      assert_equal(expected.message, actual.message)
+
+      source = "# coding: binary\n" + ':"\xff#{; ""}\u30cd"'
+      iseq = RubyVM::InstructionSequence.compile_prism(source)
+      assert_raise(Encoding::CompatibilityError) { iseq.eval }
+    end
+
     def test_EmbeddedVariableNode
       assert_prism_eval('class Prism::TestCompilePrism; @pit = 1; "#@pit"; end')
       assert_prism_eval('class Prism::TestCompilePrism; @@pit = 1; "#@@pit"; end')
