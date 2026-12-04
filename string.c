@@ -2421,7 +2421,7 @@ rb_enc_strlen_cr(const char *p, const char *e, rb_encoding *enc, int *cr)
                 p = e;
         }
     }
-    if (!*cr) *cr = ENC_CODERANGE_7BIT;
+    if (!*cr) *cr = ENC_CODERANGE_VALID;
     return c;
 }
 
@@ -3432,8 +3432,12 @@ rb_str_set_len(VALUE str, long len)
 
     int cr = ENC_CODERANGE(str);
     if (len == 0) {
-        /* Empty string does not contain non-ASCII */
-        ENC_CODERANGE_SET(str, ENC_CODERANGE_7BIT);
+        if (rb_enc_str_asciicompat(str)) {
+            ENC_CODERANGE_SET(str, ENC_CODERANGE_7BIT);
+        }
+        else {
+            ENC_CODERANGE_SET(str, ENC_CODERANGE_VALID);
+        }
     }
     else if (cr == ENC_CODERANGE_UNKNOWN) {
         /* Leave unknown. */
