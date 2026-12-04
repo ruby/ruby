@@ -1662,7 +1662,9 @@ static VALUE cState_as_json_set(VALUE self, VALUE as_json)
 {
     rb_check_frozen(self);
     GET_STATE(self);
-    RB_OBJ_WRITE(self, &state->as_json, as_json_config(as_json));
+    VALUE proc = as_json_config(as_json);
+    rb_check_frozen(self);
+    RB_OBJ_WRITE(self, &state->as_json, proc);
     return Qnil;
 }
 
@@ -1724,7 +1726,9 @@ static VALUE cState_max_nesting_set(VALUE self, VALUE depth)
 {
     rb_check_frozen(self);
     GET_STATE(self);
-    state->max_nesting = max_nesting_config(depth);
+    size_t value = max_nesting_config(depth);
+    rb_check_frozen(self);
+    state->max_nesting = value;
     return Qnil;
 }
 
@@ -1962,7 +1966,9 @@ static VALUE cState_depth_set(VALUE self, VALUE depth)
 {
     rb_check_frozen(self);
     GET_STATE(self);
-    state->depth = depth_config(depth);
+    size_t value = depth_config(depth);
+    rb_check_frozen(self);
+    state->depth = value;
     return Qnil;
 }
 
@@ -2015,6 +2021,13 @@ static inline void state_write_value(struct configure_state_data *data, VALUE *f
     }
 }
 
+// Option conversions can call user code (`to_proc`, `to_int`) which may
+// freeze the receiver, so recheck right before writing.
+static inline void configure_check_frozen(struct configure_state_data *data)
+{
+    if (RTEST(data->vstate)) rb_check_frozen(data->vstate);
+}
+
 static int configure_state_i(VALUE key, VALUE val, VALUE _arg)
 {
     struct configure_state_data *data = (struct configure_state_data *)_arg;
@@ -2025,10 +2038,18 @@ static int configure_state_i(VALUE key, VALUE val, VALUE _arg)
     else if (key == sym_space_before)          { state_write_value(data, &state->space_before, string_config(val)); }
     else if (key == sym_object_nl)             { state_write_value(data, &state->object_nl, string_config(val)); }
     else if (key == sym_array_nl)              { state_write_value(data, &state->array_nl, string_config(val)); }
-    else if (key == sym_max_nesting)           { state->max_nesting = max_nesting_config(val); }
+    else if (key == sym_max_nesting)           {
+        size_t max_nesting = max_nesting_config(val);
+        configure_check_frozen(data);
+        state->max_nesting = max_nesting;
+    }
     else if (key == sym_allow_nan)             { state->allow_nan = RTEST(val); }
     else if (key == sym_ascii_only)            { state->ascii_only = RTEST(val); }
-    else if (key == sym_depth)                 { state->depth = depth_config(val); }
+    else if (key == sym_depth)                 {
+        size_t depth = depth_config(val);
+        configure_check_frozen(data);
+        state->depth = depth;
+    }
     else if (key == sym_buffer_initial_length) { buffer_initial_length_set(state, val); }
     else if (key == sym_script_safe)           { state->script_safe = RTEST(val); }
     else if (key == sym_strict)                { state->strict = RTEST(val); }
@@ -2036,6 +2057,7 @@ static int configure_state_i(VALUE key, VALUE val, VALUE _arg)
     else if (key == sym_rfc8785)               { state->rfc8785 = RTEST(val); }
     else if (key == sym_as_json)               {
         VALUE proc = RTEST(val) ? as_json_config(val) : Qfalse;
+        configure_check_frozen(data);
         state->as_json_single_arg = proc && rb_proc_arity(proc) == 1;
         state_write_value(data, &state->as_json, proc);
     }

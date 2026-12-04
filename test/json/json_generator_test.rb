@@ -731,6 +731,38 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_equal 'original', state.clone.indent
   end
 
+  def test_as_json_to_proc_freezing_receiver
+    state = JSON::State.new
+    proxy = Object.new
+    proxy.define_singleton_method(:to_proc) do
+      state.freeze
+      proc { |object, _key| object.to_s }
+    end
+
+    assert_raise(FrozenError) { state.as_json = proxy }
+    assert_equal false, state.as_json
+
+    state = JSON::State.new
+    assert_raise(FrozenError) { state.configure(as_json: proxy) }
+    assert_equal false, state.as_json
+  end
+
+  def test_integer_option_to_int_freezing_receiver
+    state = JSON::State.new
+    value = Object.new
+    value.define_singleton_method(:to_int) do
+      state.freeze
+      42
+    end
+
+    assert_raise(FrozenError) { state.max_nesting = value }
+    assert_equal 100, state.max_nesting
+
+    state = JSON::State.new
+    assert_raise(FrozenError) { state.depth = value }
+    assert_equal 0, state.depth
+  end
+
   def test_json_state_to_h_roundtrip
     state = JSON.state.new
     assert_equal state.to_h, JSON.state.new(state.to_h).to_h
