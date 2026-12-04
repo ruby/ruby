@@ -705,103 +705,83 @@ pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_list_t *parts, const
         for (uint32_t index = 0; index < parts_size; index++) {
             const pm_node_t *part = parts->nodes[index];
 
-            if (PM_NODE_TYPE_P(part, PM_STRING_NODE)) {
-                const pm_string_node_t *string_node = (const pm_string_node_t *) part;
-                VALUE string_value;
+            bool string_part = PM_NODE_TYPE_P(part, PM_STRING_NODE);
+            if (!string_part) interpolated = true;
 
+            if (string_part || pm_literal_interpolation_p(part)) {
+                VALUE string_value;
                 if (implicit_regexp_encoding == NULL) {
-                    string_value = parse_string_encoded(part, &string_node->unescaped, scope_node->encoding);
+                    string_value = pm_literal_string_part(part, scope_node);
                 }
                 else {
                     string_value = parse_regexp_string_part(iseq, scope_node, part, explicit_regexp_encoding);
                 }
 
                 if (RTEST(current_string)) {
-                    current_string = rb_str_concat(current_string, string_value);
+                    rb_str_buf_append(current_string, string_value);
                 }
                 else {
                     current_string = string_value;
-                    if (index != 0) current_location = PM_NODE_END_LOCATION(part);
+                    if (!string_part) current_location = PM_NODE_START_LOCATION(part);
+                    else if (index != 0) current_location = PM_NODE_END_LOCATION(part);
                 }
+                continue;
             }
-            else {
-                interpolated = true;
 
-                if (pm_literal_interpolation_p(part)) {
-                    VALUE string_value;
+            if (!RTEST(current_string)) {
+                rb_encoding *encoding;
 
-                    if (implicit_regexp_encoding == NULL) {
-                        string_value = pm_literal_string_part(part, scope_node);
+                if (implicit_regexp_encoding != NULL) {
+                    if (explicit_regexp_encoding != NULL) {
+                        encoding = explicit_regexp_encoding;
+                    }
+                    else if (pm_parser_encoding_us_ascii(scope_node->parser)) {
+                        encoding = rb_ascii8bit_encoding();
                     }
                     else {
-                        string_value = parse_regexp_string_part(iseq, scope_node, part, explicit_regexp_encoding);
-                    }
-
-                    if (RTEST(current_string)) {
-                        current_string = rb_str_concat(current_string, string_value);
-                    }
-                    else {
-                        current_string = string_value;
-                        current_location = PM_NODE_START_LOCATION(part);
+                        encoding = implicit_regexp_encoding;
                     }
                 }
                 else {
-                    if (!RTEST(current_string)) {
-                        rb_encoding *encoding;
+                    encoding = scope_node->encoding;
+                }
 
-                        if (implicit_regexp_encoding != NULL) {
-                            if (explicit_regexp_encoding != NULL) {
-                                encoding = explicit_regexp_encoding;
-                            }
-                            else if (pm_parser_encoding_us_ascii(scope_node->parser)) {
-                                encoding = rb_ascii8bit_encoding();
-                            }
-                            else {
-                                encoding = implicit_regexp_encoding;
-                            }
-                        }
-                        else {
-                            encoding = scope_node->encoding;
-                        }
+                // concatstrings takes the encoding of its result from
+                // its first operand, so a string starting with an
+                // interpolation needs a leading empty string to start
+                // from the source encoding. toregexp only needs one
+                // when the interpolation is the sole part, where it
+                // carries the encoding from the regexp's flags.
+                if (index == 0 && (implicit_regexp_encoding == NULL || parts_size == 1)) {
+                    current_string = rb_enc_str_new(NULL, 0, encoding);
 
-                        // concatstrings takes the encoding of its result from
-                        // its first operand, so a string starting with an
-                        // interpolation needs a leading empty string to start
-                        // from the source encoding. toregexp only needs one
-                        // when the interpolation is the sole part, where it
-                        // carries the encoding from the regexp's flags.
-                        if (index == 0 && (implicit_regexp_encoding == NULL || parts_size == 1)) {
-                            current_string = rb_enc_str_new(NULL, 0, encoding);
-
-                            // The line event lands on the first instruction,
-                            // so this string takes the line of the code it
-                            // precedes rather than that of a heredoc opener.
-                            current_location = PM_NODE_START_LOCATION(part);
-                        }
-                    }
-
-                    if (RTEST(current_string)) {
-                        VALUE operand = rb_fstring(current_string);
-                        PUSH_INSN1(ret, current_location, putobject, operand);
-                        stack_size++;
-                    }
-
-                    PM_COMPILE_NOT_POPPED(part);
-
-                    const pm_node_location_t current_location = PM_NODE_START_LOCATION(part);
-                    PUSH_INSN(ret, current_location, dup);
-
-                    {
-                        const struct rb_callinfo *callinfo = new_callinfo(iseq, idTo_s, 0, VM_CALL_FCALL | VM_CALL_ARGS_SIMPLE, NULL, FALSE);
-                        PUSH_INSN1(ret, current_location, objtostring, callinfo);
-                    }
-
-                    PUSH_INSN(ret, current_location, anytostring);
-
-                    current_string = Qnil;
-                    stack_size++;
+                    // The line event lands on the first instruction,
+                    // so this string takes the line of the code it
+                    // precedes rather than that of a heredoc opener.
+                    current_location = PM_NODE_START_LOCATION(part);
                 }
             }
+
+            if (RTEST(current_string)) {
+                VALUE operand = rb_fstring(current_string);
+                PUSH_INSN1(ret, current_location, putobject, operand);
+                stack_size++;
+            }
+
+            PM_COMPILE_NOT_POPPED(part);
+
+            const pm_node_location_t current_location = PM_NODE_START_LOCATION(part);
+            PUSH_INSN(ret, current_location, dup);
+
+            {
+                const struct rb_callinfo *callinfo = new_callinfo(iseq, idTo_s, 0, VM_CALL_FCALL | VM_CALL_ARGS_SIMPLE, NULL, FALSE);
+                PUSH_INSN1(ret, current_location, objtostring, callinfo);
+            }
+
+            PUSH_INSN(ret, current_location, anytostring);
+
+            current_string = Qnil;
+            stack_size++;
         }
 
         if (RTEST(current_string)) {
