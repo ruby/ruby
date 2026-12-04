@@ -962,6 +962,7 @@ class TestString < Test::Unit::TestCase
     assert_raise(RuntimeError) { S('"\u3042\x82\xA0"'.force_encoding("SJIS")).undump }
     assert_raise(RuntimeError) { S('"".force_encoding()').undump }
     assert_raise(RuntimeError) { S('"".force_encoding("').undump }
+    assert_raise(RuntimeError) { S('"".force_encoding("UTF-8').undump }
     assert_raise(RuntimeError) { S('"".force_encoding("UNKNOWN")').undump }
     assert_raise(RuntimeError) { S('"\u3042".force_encoding("UTF-16LE")').undump }
     assert_raise(RuntimeError) { S('"\x00\x00".force_encoding("UTF-16LE")"').undump }
