@@ -493,8 +493,9 @@ clear_method_cache_by_id_in_class(VALUE klass, ID mid)
     RB_VM_LOCKING() {
         rb_vm_barrier();
 
+        // subclasses is non-zero if klass has ever had a subclass,
+        // including a singleton class.
         if (LIKELY(!RCLASS_SUBCLASSES(klass)) &&
-            !FL_TEST_RAW(klass, RCLASS_HAS_SUBCLASSES) &&
             // Non-refinement ICLASSes (from module inclusion) previously had
             // subclasses reparented onto them, so they need the tree path for
             // broader cme-based invalidation even though they now have no subclasses.
