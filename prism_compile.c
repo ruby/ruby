@@ -470,6 +470,13 @@ pm_literal_interpolation_p(const pm_node_t *node)
 }
 
 static bool
+pm_string_literal_p(const pm_node_t *node)
+{
+    return PM_NODE_TYPE_P(node, PM_STRING_NODE) ||
+           (PM_NODE_TYPE_P(node, PM_INTERPOLATED_STRING_NODE) && PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT));
+}
+
+static bool
 pm_symbol_literal_p(const pm_node_t *node)
 {
     return PM_NODE_TYPE_P(node, PM_SYMBOL_NODE) ||
@@ -837,6 +844,24 @@ pm_compile_regexp_dynamic(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_
 
     int length = pm_interpolated_node_compile(iseq, parts, node_location, ret, popped, scope_node, implicit_regexp_encoding, explicit_regexp_encoding, false, false);
     PUSH_INSN2(ret, *node_location, toregexp, INT2FIX(parse_regexp_flags(node) & 0xFF), INT2FIX(length));
+}
+
+/* Frozen value for uses of a parse.y STR, including an interpolated string
+ * that the parser folded back into literal text. */
+static VALUE
+pm_string_literal_value(rb_iseq_t *iseq, const pm_node_t *node, pm_scope_node_t *scope_node)
+{
+    if (PM_NODE_TYPE_P(node, PM_STRING_NODE)) {
+        return parse_static_literal_string(iseq, scope_node, node, &((const pm_string_node_t *) node)->unescaped);
+    }
+
+    RUBY_ASSERT(pm_string_literal_p(node));
+    VALUE string = pm_literal_string_concat(iseq, &((const pm_interpolated_string_node_t *) node)->parts, scope_node);
+    if (ISEQ_COMPILE_DATA(iseq)->option->debug_frozen_string_literal || RTEST(ruby_debug)) {
+        int line_number = pm_node_line_number_cached(node, scope_node);
+        return rb_ractor_make_shareable(rb_str_with_debug_created_info(string, rb_iseq_path(iseq), line_number));
+    }
+    return rb_fstring(string);
 }
 
 /**
@@ -5663,7 +5688,7 @@ pm_opt_str_freeze_p(const rb_iseq_t *iseq, const pm_call_node_t *node)
     return (
         !PM_NODE_FLAG_P(node, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) &&
         node->receiver != NULL &&
-        PM_NODE_TYPE_P(node->receiver, PM_STRING_NODE) &&
+        pm_string_literal_p(node->receiver) &&
         node->arguments == NULL &&
         node->block == NULL &&
         ISEQ_COMPILE_DATA(iseq)->option->specialized_instruction
@@ -7581,7 +7606,7 @@ pm_compile_call_node(rb_iseq_t *iseq, const pm_call_node_t *node, LINK_ANCHOR *c
     switch (method_id) {
       case idUMinus: {
         if (pm_opt_str_freeze_p(iseq, node)) {
-            VALUE value = parse_static_literal_string(iseq, scope_node, node->receiver, &((const pm_string_node_t * ) node->receiver)->unescaped);
+            VALUE value = pm_string_literal_value(iseq, node->receiver, scope_node);
             const struct rb_callinfo *callinfo = new_callinfo(iseq, idUMinus, 0, 0, NULL, FALSE);
             PUSH_INSN2(ret, location, opt_str_uminus, value, callinfo);
             if (popped) PUSH_INSN(ret, location, pop);
@@ -7591,7 +7616,7 @@ pm_compile_call_node(rb_iseq_t *iseq, const pm_call_node_t *node, LINK_ANCHOR *c
       }
       case idFreeze: {
         if (pm_opt_str_freeze_p(iseq, node)) {
-            VALUE value = parse_static_literal_string(iseq, scope_node, node->receiver, &((const pm_string_node_t * ) node->receiver)->unescaped);
+            VALUE value = pm_string_literal_value(iseq, node->receiver, scope_node);
             const struct rb_callinfo *callinfo = new_callinfo(iseq, idFreeze, 0, 0, NULL, FALSE);
             PUSH_INSN2(ret, location, opt_str_freeze, value, callinfo);
             if (popped) PUSH_INSN(ret, location, pop);
@@ -9848,9 +9873,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         // ^^^^^^^^^^^^
         if (PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT)) {
             if (!popped) {
-                const pm_interpolated_string_node_t *cast = (const pm_interpolated_string_node_t *) node;
-                VALUE text = pm_literal_string_concat(iseq, &cast->parts, scope_node);
-                VALUE string = pm_static_literal_string(iseq, text, location.line);
+                VALUE string = pm_string_literal_value(iseq, node, scope_node);
                 switch (scope_node->frozen_string_literal) {
                   case PM_OPTIONS_FROZEN_STRING_LITERAL_ENABLED:
                     PUSH_INSN1(ret, location, putobject, string);
