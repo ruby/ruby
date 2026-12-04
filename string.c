@@ -10346,8 +10346,8 @@ str_undump(VALUE str)
 
                 encname = s;
                 s = memchr(s, '"', s_end-s);
-                size = s - encname;
                 if (!s) goto invalid_format;
+                size = s - encname;
                 if (s_end - s != 2) goto invalid_format;
                 if (s[0] != '"' || s[1] != ')') goto invalid_format;
 
