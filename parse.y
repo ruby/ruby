@@ -8305,6 +8305,7 @@ regx_options(struct parser_params *p)
             tokadd(p, c);
         }
     }
+    if (kopt & ARG_ENCODING_NONE) kcode = 0;
     options |= kopt;
     pushback(p, c);
     if (toklen(p)) {
