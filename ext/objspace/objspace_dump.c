@@ -43,6 +43,7 @@ struct dump_config {
     size_t cur_obj_references;
     unsigned int roots: 1;
     unsigned int full_heap: 1;
+    unsigned int shapes: 1;
     unsigned int partial_dump;
     size_t since;
     size_t shapes_since;
@@ -785,6 +786,7 @@ dump_output(struct dump_config *dc, VALUE output, VALUE full, VALUE since, VALUE
     }
 
     dc->shapes_since = RTEST(shapes) ? NUM2SIZET(shapes) : 0;
+    dc->shapes = RTEST(shapes);
 }
 
 static VALUE
@@ -808,28 +810,26 @@ dump_result(struct dump_config *dc)
 static VALUE
 dump_locked(void *args_p)
 {
-    struct dump_config dc = {0,};
-    VALUE obj = ((VALUE*)args_p)[0];
-    VALUE output = ((VALUE*)args_p)[1];
+    struct dump_config *dc = args_p;
 
-    if (!RB_SPECIAL_CONST_P(obj)) {
-        dc.cur_page_slot_size = rb_gc_obj_slot_size(obj);
+    if (!RB_SPECIAL_CONST_P(dc->cur_obj)) {
+        dc->cur_page_slot_size = rb_gc_obj_slot_size(dc->cur_obj);
     }
-    dump_output(&dc, output, Qnil, Qnil, Qnil);
 
-    dump_object(obj, &dc);
+    dump_object(dc->cur_obj, dc);
 
-    return dump_result(&dc);
+    return Qnil;
 }
 
 /* :nodoc: */
 static VALUE
 objspace_dump(VALUE os, VALUE obj, VALUE output)
 {
-    VALUE args[2];
-    args[0] = obj;
-    args[1] = output;
-    return rb_vm_lock_with_barrier(dump_locked, (void*)args);
+    struct dump_config dc = {0,};
+    dc.cur_obj = obj;
+    dump_output(&dc, output, Qnil, Qnil, Qnil);
+    rb_vm_lock_with_barrier(dump_locked, &dc);
+    return dump_result(&dc);
 }
 
 static void
@@ -883,65 +883,55 @@ shape_id_i(shape_id_t shape_id, void *data)
 static VALUE
 dump_all_locked(void *args_p)
 {
-    struct dump_config dc = {0,};
-    VALUE output = ((VALUE*)args_p)[0];
-    VALUE full = ((VALUE*)args_p)[1];
-    VALUE since = ((VALUE*)args_p)[2];
-    VALUE shapes = ((VALUE*)args_p)[3];
+    struct dump_config *dc = args_p;
 
-    dump_output(&dc, output, full, since, shapes);
-
-    if (!dc.partial_dump || dc.since == 0) {
+    if (!dc->partial_dump || dc->since == 0) {
         /* dump roots */
-        rb_objspace_reachable_objects_from_root(root_obj_i, &dc);
-        if (dc.roots) dump_append(&dc, "]}\n");
+        rb_objspace_reachable_objects_from_root(root_obj_i, dc);
+        if (dc->roots) dump_append(dc, "]}\n");
     }
 
-    if (RTEST(shapes)) {
-        rb_shape_each_shape_id(shape_id_i, &dc);
+    if (dc->shapes) {
+        rb_shape_each_shape_id(shape_id_i, dc);
     }
 
     /* dump all objects */
-    rb_objspace_each_objects(heap_i, &dc);
+    rb_objspace_each_objects(heap_i, dc);
 
-    return dump_result(&dc);
+    return Qnil;
 }
 
 /* :nodoc: */
 static VALUE
 objspace_dump_all(VALUE os, VALUE output, VALUE full, VALUE since, VALUE shapes)
 {
-    VALUE args[4];
-    args[0] = output;
-    args[1] = full;
-    args[2] = since;
-    args[3] = shapes;
-    return rb_vm_lock_with_barrier(dump_all_locked, (void*)args);
+    struct dump_config dc = {0,};
+
+    dump_output(&dc, output, full, since, shapes);
+    rb_vm_lock_with_barrier(dump_all_locked, &dc);
+    return dump_result(&dc);
 }
 
 static VALUE
 dump_shapes_locked(void *args_p)
 {
-    struct dump_config dc = {0,};
-    VALUE output = ((VALUE*)args_p)[0];
-    VALUE shapes = ((VALUE*)args_p)[1];
+    struct dump_config *dc = args_p;
 
-    dump_output(&dc, output, Qfalse, Qnil, shapes);
-
-    if (RTEST(shapes)) {
-        rb_shape_each_shape_id(shape_id_i, &dc);
+    if (dc->shapes) {
+        rb_shape_each_shape_id(shape_id_i, dc);
     }
-    return dump_result(&dc);
+    return Qnil;
 }
 
 /* :nodoc: */
 static VALUE
 objspace_dump_shapes(VALUE os, VALUE output, VALUE shapes)
 {
-    VALUE args[2];
-    args[0] = output;
-    args[1] = shapes;
-    return rb_vm_lock_with_barrier(dump_shapes_locked, (void*)args);
+    struct dump_config dc = {0,};
+
+    dump_output(&dc, output, Qfalse, Qnil, shapes);
+    rb_vm_lock_with_barrier(dump_shapes_locked, &dc);
+    return dump_result(&dc);
 }
 
 void
