@@ -480,9 +480,8 @@ static VALUE pm_literal_string_part(rb_iseq_t *iseq, const pm_node_t *part, pm_s
 
 /* Join the parts of a string known to contain only literal content. */
 static VALUE
-pm_literal_string_concat(rb_iseq_t *iseq, const pm_interpolated_string_node_t *node, pm_scope_node_t *scope_node)
+pm_literal_string_concat(rb_iseq_t *iseq, const pm_node_list_t *parts, pm_scope_node_t *scope_node)
 {
-    const pm_node_list_t *parts = &node->parts;
     RUBY_ASSERT(parts->size > 0);
     VALUE string = pm_literal_string_part(iseq, parts->nodes[0], scope_node);
     for (uint32_t index = 1; index < parts->size; index++) {
@@ -509,7 +508,7 @@ pm_literal_string_part(rb_iseq_t *iseq, const pm_node_t *part, pm_scope_node_t *
 
     RUBY_ASSERT(PM_NODE_TYPE_P(part, PM_INTERPOLATED_STRING_NODE));
     RUBY_ASSERT(PM_NODE_FLAG_P(part, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT));
-    return pm_literal_string_concat(iseq, (const pm_interpolated_string_node_t *) part, scope_node);
+    return pm_literal_string_concat(iseq, &((const pm_interpolated_string_node_t *) part)->parts, scope_node);
 }
 
 static VALUE
@@ -9836,26 +9835,21 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
       case PM_INTERPOLATED_STRING_NODE: {
         // "foo #{bar}"
         // ^^^^^^^^^^^^
-        if (PM_NODE_FLAG_P(node, PM_NODE_FLAG_STATIC_LITERAL)) {
+        if (PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT)) {
             if (!popped) {
-                VALUE string;
-                if (PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT)) {
-                    const pm_interpolated_string_node_t *cast = (const pm_interpolated_string_node_t *) node;
-                    VALUE text = pm_literal_string_concat(iseq, cast, scope_node);
-                    string = pm_static_literal_string(iseq, text, location.line);
-                }
-                else {
-                    string = pm_static_literal_value(iseq, node, scope_node);
-                }
-
-                if (PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN)) {
+                const pm_interpolated_string_node_t *cast = (const pm_interpolated_string_node_t *) node;
+                VALUE text = pm_literal_string_concat(iseq, &cast->parts, scope_node);
+                VALUE string = pm_static_literal_string(iseq, text, location.line);
+                switch (scope_node->frozen_string_literal) {
+                  case PM_OPTIONS_FROZEN_STRING_LITERAL_ENABLED:
                     PUSH_INSN1(ret, location, putobject, string);
-                }
-                else if (PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_MUTABLE)) {
+                    break;
+                  case PM_OPTIONS_FROZEN_STRING_LITERAL_DISABLED:
                     PUSH_INSN1(ret, location, dupstring, string);
-                }
-                else {
+                    break;
+                  default:
                     PUSH_INSN1(ret, location, dupchilledstring, string);
+                    break;
                 }
             }
         }
@@ -10982,6 +10976,7 @@ pm_parse_process(pm_parse_result_t *result, pm_node_t *node, VALUE *script_lines
     // Now set up the constant pool and intern all of the various constants into
     // their corresponding IDs.
     scope_node->parser = parser;
+    scope_node->frozen_string_literal = pm_parser_frozen_string_literal(parser);
     scope_node->source_hash = pm_source_hash(parser);
     scope_node->options = result->options;
     scope_node->line_offsets = pm_parser_line_offsets(parser);
