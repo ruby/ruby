@@ -603,6 +603,24 @@ module TestStruct
       super
       @Struct = Struct
     end
+
+    # A subclass shares its superclass's struct info, here across Ractors.
+    def test_subclass_in_ractor
+      assert_ractor(<<~'RUBY', timeout: 60)
+        S = Struct.new(:a, :b, keyword_init: true)
+        D = Data.define(:x)
+        Big = Struct.new(*(1..20).map { :"m#{_1}" })
+        r = Ractor.new do
+          [
+            Class.new(S).new(a: 1, b: 2).to_h,
+            Class.new(D).new(x: 1).x,
+            Class.new(Big).new(*1..20).m20,
+            Class.new(Range).new(0, 1).minmax,
+          ]
+        end
+        assert_equal([{a: 1, b: 2}, 1, 20, [0, 1]], r.value)
+      RUBY
+    end
   end
 
   class SubStruct < Test::Unit::TestCase
