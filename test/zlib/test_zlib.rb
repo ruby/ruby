@@ -695,6 +695,35 @@ if defined? Zlib
       assert_equal src + "tail", inflated
     end
 
+    def test_inflate_buffer_same_as_input
+      src = "A" * 100_000
+      deflated = Zlib::Deflate.deflate(src)
+      expected = deflated.dup
+      message = "cannot inflate into the input string"
+
+      z = Zlib::Inflate.new
+      assert_raise_with_message(ArgumentError, message) { z.inflate(deflated, buffer: deflated) }
+      assert_equal expected, deflated
+      assert_equal src, z.inflate(deflated, buffer: String.new)
+
+      assert_predicate z, :finished?
+      tail = "tail".dup
+      assert_raise_with_message(ArgumentError, message) { z.inflate(tail, buffer: tail) }
+      assert_equal "tail", tail
+
+      wrapper = Object.new
+      wrapper.define_singleton_method(:to_str) { deflated }
+      assert_raise_with_message(ArgumentError, message) { Zlib::Inflate.new.inflate(wrapper, buffer: deflated) }
+      assert_equal expected, deflated
+
+      z = Zlib::Inflate.new
+      buf = String.new
+      z.inflate(deflated.byteslice(0, deflated.bytesize / 2), buffer: buf) {}
+      pending = buf.dup
+      assert_raise_with_message(ArgumentError, message) { z.inflate(buf, buffer: buf) {} }
+      assert_equal pending, buf
+    end
+
     def test_inflate_buffer_dropped_while_handling_need_dict
       dict = "dictionary-" * 4
       d = Zlib::Deflate.new

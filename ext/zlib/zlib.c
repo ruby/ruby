@@ -2335,7 +2335,14 @@ rb_inflate_inflate_body(VALUE _arguments)
             buffer = StringValue(buf);
         }
     }
+    rb_scan_args(argc, argv, "10", &src);
+    if (!NIL_P(src)) {
+        StringValue(src);
+    }
     if (buffer != Qnil) {
+        if (src == buffer) {
+            rb_raise(rb_eArgError, "cannot inflate into the input string");
+        }
         if (!(ZSTREAM_REUSE_BUFFER_P(z) && z->buf == buffer)) {
             rb_len_t len = RSTRING_LEN(buffer);
             if (len >= ZSTREAM_AVAIL_OUT_STEP_MAX) {
@@ -2371,7 +2378,6 @@ rb_inflate_inflate_body(VALUE _arguments)
         }
         RB_GC_GUARD(pending);
     }
-    rb_scan_args(argc, argv, "10", &src);
 
     if (ZSTREAM_IS_FINISHED(z)) {
 	if (NIL_P(src)) {
@@ -2427,6 +2433,8 @@ rb_inflate_inflate_body(VALUE _arguments)
  *   until then.  Also, do not mix it with other methods that produce output,
  *   such as #<< and Zlib::ZStream#finish.  Otherwise, the behavior is
  *   undefined.
+ * * The :buffer keyword argument must not be the same String object as
+ *   +deflate_string+.  ArgumentError is raised in that case.
  *
  * Raises a Zlib::NeedDict exception if a preset dictionary is needed to
  * decompress.  Set the dictionary by Zlib::Inflate#set_dictionary and then
