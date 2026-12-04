@@ -1246,6 +1246,39 @@ class TestM17N < Test::Unit::TestCase
     assert_equal(expected, actual)
   end
 
+  def test_each_line_separator_inside_char
+    # characters whose non-first byte is the same as the separator
+    [
+      [s("\x83\x5C"), "\\"],
+      ["\x83\x5C".force_encoding("Shift_JIS"), "\\"],
+      ["\x81\x40".force_encoding("GBK"), "@"],
+      ["\xA4\x40".force_encoding("Big5"), "@"],
+      ["\x81\x30\x81\x30".force_encoding("GB18030"), "0"],
+    ].each do |c, sep|
+      msg = c.encoding.name
+      str = "a#{c}b#{sep}c"
+      assert_equal(["a#{c}b#{sep}", "c"], str.lines(sep), msg)
+      assert_equal(["a#{c}b", "c"], str.lines(sep, chomp: true), msg)
+      str = "a#{c}"
+      assert_equal([str], str.lines(sep), msg)
+      assert_equal([str], str.lines(sep, chomp: true), msg)
+      str = "#{c}#{c}#{sep}d"
+      assert_equal(["#{c}#{c}#{sep}", "d"], str.lines(sep), msg)
+      str = "a#{c}Zb#{sep}Zc"
+      assert_equal(["a#{c}Zb#{sep}Z", "c"], str.lines("#{sep}Z"), msg)
+    end
+
+    str = s("a\x83\x5Cb\\c")
+    expected = [s("a\x83\x5Cb\\"), s("c")]
+    assert_equal(expected, str.each_line("\\").to_a)
+    actual = []
+    assert_same(str, str.each_line("\\") {|line| actual << line })
+    assert_equal(expected, actual)
+    actual = []
+    assert_same(str, str.lines("\\") {|line| actual << line })
+    assert_equal(expected, actual)
+  end
+
   def test_each_char
     a = [e("\xa4\xa2"), "b", e("\xa4\xa4"), "c"]
     s = "\xa4\xa2b\xa4\xa4c".force_encoding("euc-jp")

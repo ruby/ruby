@@ -1989,7 +1989,8 @@ class TestString < Test::Unit::TestCase
     s = S("AB").force_encoding(Encoding::UTF_32LE)
     sep = S("B").force_encoding(Encoding::UTF_32LE)
 
-    assert_empty(s.lines(sep).to_a)
+    assert_equal([s], s.lines(sep))
+    assert_equal([s], s.lines(sep, chomp: true))
   end
 
   def test_empty?
