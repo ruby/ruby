@@ -256,6 +256,7 @@ pub enum SpecialObjectType {
     VMCore = 1,
     CBase = 2,
     ConstBase = 3,
+    Unset = 4,
 }
 
 impl From<u32> for SpecialObjectType {
@@ -264,6 +265,7 @@ impl From<u32> for SpecialObjectType {
             VM_SPECIAL_OBJECT_VMCORE => SpecialObjectType::VMCore,
             VM_SPECIAL_OBJECT_CBASE => SpecialObjectType::CBase,
             VM_SPECIAL_OBJECT_CONST_BASE => SpecialObjectType::ConstBase,
+            VM_SPECIAL_OBJECT_UNSET => SpecialObjectType::Unset,
             _ => panic!("Invalid special object type: {value}"),
         }
     }
@@ -281,6 +283,7 @@ impl std::fmt::Display for SpecialObjectType {
             SpecialObjectType::VMCore => write!(f, "VMCore"),
             SpecialObjectType::CBase => write!(f, "CBase"),
             SpecialObjectType::ConstBase => write!(f, "ConstBase"),
+            SpecialObjectType::Unset => write!(f, "Unset"),
         }
     }
 }
@@ -9810,6 +9813,8 @@ fn add_iseq_to_hir(
                     let value_type = SpecialObjectType::from(get_arg(pc, 0).as_u32());
                     let insn = if value_type == SpecialObjectType::VMCore {
                         Insn::Const { val: Const::Value(unsafe { rb_mRubyVMFrozenCore }) }
+                    } else if value_type == SpecialObjectType::Unset {
+                        Insn::Const { val: Const::Value(unsafe { rb_builtin_unset }) }
                     } else {
                         Insn::PutSpecialObject { value_type, state: exit_id }
                     };

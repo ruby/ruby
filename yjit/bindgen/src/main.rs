@@ -157,6 +157,7 @@ fn main() {
         .allowlist_var("VM_ENV_DATA_INDEX_ME_CREF")
         .allowlist_var("VM_KW_SPECIFIED_BITS_MAX")
         .allowlist_var("rb_block_param_proxy")
+        .allowlist_var("rb_builtin_unset")
         .allowlist_function("rb_range_new")
         .allowlist_function("rb_intern")
         .allowlist_function("rb_intern2")

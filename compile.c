@@ -9761,6 +9761,16 @@ compile_builtin_function_call(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NOD
             else if (strcmp("arg!", builtin_func) == 0) {
                 return compile_builtin_arg(iseq, ret, args_node, line_node, popped);
             }
+            else if (strcmp("unset!", builtin_func) == 0) {
+                if (args_node) {
+                    COMPILE_ERROR(ERROR_ARGS "unset!: no argument expected");
+                    return COMPILE_NG;
+                }
+                if (!popped) {
+                    ADD_INSN1(ret, line_node, putspecialobject, INT2FIX(VM_SPECIAL_OBJECT_UNSET));
+                }
+                return COMPILE_OK;
+            }
             else if (strcmp("mandatory_only?", builtin_func) == 0) {
                 if (popped) {
                     rb_bug("mandatory_only? should be in if condition");

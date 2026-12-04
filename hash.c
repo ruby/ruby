@@ -1982,7 +1982,7 @@ set_proc_default(VALUE hash, VALUE proc)
 }
 
 static VALUE
-rb_hash_init(rb_execution_context_t *ec, VALUE hash, VALUE capa_value, VALUE ifnone_unset, VALUE ifnone)
+rb_hash_init(rb_execution_context_t *ec, VALUE hash, VALUE ifnone, VALUE capa_value)
 {
     rb_hash_modify(hash);
 
@@ -1996,7 +1996,7 @@ rb_hash_init(rb_execution_context_t *ec, VALUE hash, VALUE capa_value, VALUE ifn
     }
 
     if (rb_block_given_p()) {
-        if (ifnone_unset != Qtrue) {
+        if (!UNSET_P(ifnone)) {
             rb_check_arity(1, 0, 0);
         }
         else {
@@ -2004,7 +2004,7 @@ rb_hash_init(rb_execution_context_t *ec, VALUE hash, VALUE capa_value, VALUE ifn
         }
     }
     else {
-        SET_DEFAULT(hash, ifnone_unset == Qtrue ? Qnil : ifnone);
+        SET_DEFAULT(hash, UNSET_P(ifnone) ? Qnil : ifnone);
     }
 
     hash_verify(hash);

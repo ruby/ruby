@@ -1402,6 +1402,7 @@ RUBY_EXTERN VALUE rb_cISeq;
 RUBY_EXTERN VALUE rb_cRubyVM;
 RUBY_EXTERN VALUE rb_mRubyVMFrozenCore;
 RUBY_EXTERN VALUE rb_block_param_proxy;
+RUBY_EXTERN VALUE rb_builtin_unset;
 RUBY_SYMBOL_EXPORT_END
 
 extern const rb_data_type_t ruby_proc_data_type;
@@ -1504,7 +1505,8 @@ enum vm_opt_newarray_send_type {
 enum vm_special_object_type {
     VM_SPECIAL_OBJECT_VMCORE = 1,
     VM_SPECIAL_OBJECT_CBASE,
-    VM_SPECIAL_OBJECT_CONST_BASE
+    VM_SPECIAL_OBJECT_CONST_BASE,
+    VM_SPECIAL_OBJECT_UNSET
 };
 
 enum vm_svar_index {

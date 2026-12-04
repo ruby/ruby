@@ -1698,6 +1698,11 @@ fn gen_putspecialobject(
         let frozen_core = unsafe { rb_mRubyVMFrozenCore };
         asm.mov(stack_top, frozen_core.into());
         Some(KeepCompiling)
+    } else if object_type == VM_SPECIAL_OBJECT_UNSET.as_usize() {
+        let stack_top = asm.stack_push(Type::UnknownHeap);
+        let unset = unsafe { rb_builtin_unset };
+        asm.mov(stack_top, unset.into());
+        Some(KeepCompiling)
     } else {
         // TODO: implement for VM_SPECIAL_OBJECT_CBASE and
         // VM_SPECIAL_OBJECT_CONST_BASE

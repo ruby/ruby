@@ -105,6 +105,10 @@ def visit_call_node(source, node, name, locals, requires, bs, inlines)
       end
 
       return true
+    when "unset"
+      # Primitive.unset! returns a private sentinel object
+      raise "unexpected argument number #{argc}" if argc != 0
+      return true
     when "mandatory_only"
       # This is a call to Primitive.mandatory_only?. This method does not
       # require any further processing.

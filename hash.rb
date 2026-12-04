@@ -34,8 +34,8 @@ class Hash
   # initializes the hash with enough capacity to accommodate +n+ entries without resizing.
   #
   # See also {Methods for Creating a Hash}[rdoc-ref:Hash@Methods+for+Creating+a+Hash].
-  def initialize(ifnone = ifnone_unset = true, capacity: 0)
+  def initialize(ifnone = Primitive.unset!, capacity: 0)
     Primitive.attr! :use_block
-    Primitive.rb_hash_init(capacity, ifnone_unset, ifnone)
+    Primitive.rb_hash_init(ifnone, capacity)
   end
 end
