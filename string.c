@@ -51,6 +51,7 @@
 #include "ruby_assert.h"
 #include "shape.h"
 #include "vm_core.h"
+#include "builtin.h"
 #include "vm_sync.h"
 #include "zjit.h"
 #include "ruby/internal/attr/nonstring.h"
@@ -2254,23 +2255,12 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
 }
 
 static VALUE
-rb_str_init(rb_execution_context_t *ec, VALUE str, VALUE orig, VALUE venc, VALUE venc_unset, VALUE vcapa)
+rb_str_init(rb_execution_context_t *ec, VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
 {
-    if (!NIL_P(venc_unset)) {
-        venc = Qundef;
-    }
+    if (UNSET_P(orig)) orig = Qundef;
+    if (UNSET_P(venc)) venc = Qundef;
 
     return str_init(str, orig, venc, vcapa);
-}
-
-static VALUE
-rb_str_new_enc_capa(rb_execution_context_t *ec, VALUE str, VALUE venc, VALUE venc_unset, VALUE vcapa)
-{
-    if (!NIL_P(venc_unset)) {
-        venc = Qundef;
-    }
-
-    return str_init(str, Qundef, venc, vcapa);
 }
 
 VALUE
