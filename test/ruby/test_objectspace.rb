@@ -251,6 +251,23 @@ class TestObjectSpace < Test::Unit::TestCase
     assert_include(ObjectSpace.each_object(meta).to_a, sclass)
   end
 
+  def test_each_object_skips_block_param_proxy
+    assert_separately([], <<-End)
+      def m(&b) = b.call
+      assert_equal(1, m { 1 })
+
+      proxy_methods = [:===, :[], :call, :yield]
+
+      leaked = ObjectSpace.each_object(Object).select { |o| o.singleton_methods.sort == proxy_methods }
+      assert_empty(leaked)
+
+      leaked = ObjectSpace.each_object(Class).select { |k| k.singleton_class? && k.instance_methods(false).sort == proxy_methods }
+      assert_empty(leaked)
+
+      assert_equal(2, m { 2 })
+    End
+  end
+
   def test_each_object_with_allocation
     assert_normal_exit(<<-End)
       list = []

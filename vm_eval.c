@@ -308,6 +308,9 @@ vm_call0_body(rb_execution_context_t *ec, struct rb_calling_info *calling, const
                                 vm_call_opt_struct_aset0(ec, calling, argv[0]),
                                 (void)0);
             goto success;
+          case OPTIMIZED_METHOD_TYPE_BLOCK_CALL:
+            // Only reachable when rb_block_param_proxy leaks, which has no frame to take the block from.
+            rb_vm_localjump_error("no block given (yield)", Qnil, 0);
           default:
             rb_bug("vm_call0: unsupported optimized method type (%d)", vm_cc_cme(cc)->def->body.optimized.type);
         }
