@@ -1281,8 +1281,8 @@ class TestM17N < Test::Unit::TestCase
       assert_equal(expected, str.split(sep, -1))
     end
 
-    str = s("\u{30bd 30d5 30c8}")
-    assert_equal [str], str.split("@")
+    str = "\u{30bd 30d5 30c8}".encode("Windows-31J")
+    assert_equal [str], str.split("\\")
   end
 
   def test_nonascii_method_name
