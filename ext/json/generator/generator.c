@@ -1458,6 +1458,7 @@ static VALUE cState_init_copy(VALUE obj, VALUE orig)
 {
     JSON_Generator_State *objState, *origState;
 
+    rb_check_frozen(obj);
     if (obj == orig) return obj;
     GET_STATE_TO(obj, objState);
     GET_STATE_TO(orig, origState);

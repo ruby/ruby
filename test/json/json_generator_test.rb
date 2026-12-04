@@ -701,6 +701,19 @@ class JSONGeneratorTest < Test::Unit::TestCase
     bignum.class.define_method(:to_s, original_to_s) if original_to_s
   end
 
+  def test_initialize_copy_frozen_receiver
+    state = JSON::State.new(indent: 'original', max_nesting: 8).freeze
+    assert_raise(FrozenError) do
+      state.__send__(:initialize_copy, JSON::State.new(indent: 'replacement', max_nesting: 2))
+    end
+    assert_equal 'original', state.indent
+    assert_equal 8, state.max_nesting
+
+    assert_equal 'original', state.dup.indent
+    assert_predicate state.clone, :frozen?
+    assert_equal 'original', state.clone.indent
+  end
+
   def test_json_state_to_h_roundtrip
     state = JSON.state.new
     assert_equal state.to_h, JSON.state.new(state.to_h).to_h
