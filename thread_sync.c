@@ -1131,7 +1131,8 @@ rb_szqueue_push(rb_execution_context_t *ec, VALUE self, VALUE object, VALUE non_
                 .end = end
             };
             rb_ensure(queue_sleep, (VALUE)&queue_sleep_arg, szqueue_sleep_done, (VALUE)&queue_waiter);
-            if (!NIL_P(timeout) && rb_hrtime_now() >= end) {
+            if (!NIL_P(timeout) && rb_hrtime_now() >= end &&
+                (sq->q.len >= sq->max || queue_closed_p(self))) {
                 return Qnil;
             }
         }
