@@ -597,6 +597,12 @@ class TestRegexp < Test::Unit::TestCase
     end
     assert_equal([0, 3], m.offset(0))
     assert_equal(/foo/, m.dup.regexp)
+
+    m = /(b)/.match("ab")
+    assert_equal([1, 2], m.offset(1))
+    m2 = /(b)/.match("xxab")
+    m.instance_eval { initialize_copy(m2) }
+    assert_equal([3, 4], m.offset(1))
   end
 
   def test_match_size
