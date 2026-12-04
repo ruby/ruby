@@ -47,10 +47,11 @@ id_type(ID id)
     }
 }
 
-static const uint32_t RB_ID_SERIAL_MAX = /* 256M on LP32 */
-    UINT32_MAX >>
-    ((sizeof(ID)-sizeof(rb_id_serial_t))*CHAR_BIT < RUBY_ID_SCOPE_SHIFT ?
-     RUBY_ID_SCOPE_SHIFT : 0);
+#if SIZEOF_VOIDP == 8
+# define RB_ID_SERIAL_MAX ((uint32_t)((1U << 29) - 1))
+#else
+# define RB_ID_SERIAL_MAX ((uint32_t)((1U << 28) - 1))
+#endif
 
 static inline rb_id_serial_t
 rb_id_to_serial(ID id)

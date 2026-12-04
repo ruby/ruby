@@ -329,8 +329,20 @@ static ID
 next_id_base(void)
 {
     rb_atomic_t serial = RUBY_ATOMIC_FETCH_ADD(ruby_global_symbols.next_id, 1);
+    if (UNLIKELY(serial > RB_ID_SERIAL_MAX)) {
+        RUBY_ATOMIC_SET(ruby_global_symbols.next_id, RB_ID_SERIAL_MAX + 1);
+        return 0;
+    }
 
     return (ID)serial << ID_SCOPE_SHIFT;
+}
+
+NORETURN(static void ids_exhausted(void));
+
+static void
+ids_exhausted(void)
+{
+    rb_raise(rb_eRuntimeError, "too many symbols (%u)", (unsigned int)RB_ID_SERIAL_MAX);
 }
 
 static struct id_entry_dir *
@@ -424,19 +436,22 @@ sym_set_create(VALUE sym, void *data)
         return (VALUE)obj;
     }
     else {
-        struct sym_set_static_sym_entry *new_static_sym_entry = xmalloc(sizeof(struct sym_set_static_sym_entry));
-        new_static_sym_entry->str = str;
-
         VALUE static_sym = static_sym_entry->sym;
         if (static_sym == 0) {
             ID id = rb_str_symname_type(str, IDSET_ATTRSET_FOR_INTERN);
             if (id == (ID)-1) id = ID_INTERNAL;
 
-            id |= next_id_base();
+            /* The set is left untouched until create returns, so raising is safe. */
+            ID num = next_id_base();
+            if (UNLIKELY(!num)) ids_exhausted();
+            id |= num;
             id |= ID_STATIC_SYM;
 
             static_sym = STATIC_ID2SYM(id);
         }
+
+        struct sym_set_static_sym_entry *new_static_sym_entry = xmalloc(sizeof(struct sym_set_static_sym_entry));
+        new_static_sym_entry->str = str;
         new_static_sym_entry->sym = static_sym;
 
         RB_VM_LOCKING() {
@@ -1113,6 +1128,7 @@ rb_sym2id(VALUE sym)
             return id;
         }
 
+        bool exhausted = false;
         GLOBAL_SYMBOLS_LOCKING(symbols) {
             RUBY_ASSERT(!rb_objspace_garbage_object_p(sym));
             id = RSYMBOL(sym)->id;
@@ -1120,15 +1136,21 @@ rb_sym2id(VALUE sym)
             if (UNLIKELY(!(id & ~ID_SCOPE_MASK))) { // double-checked
                 VALUE fstr = RSYMBOL(sym)->fstr;
                 ID num = next_id_base();
-                id |= num;
+                if (UNLIKELY(!num)) {
+                    exhausted = true;
+                }
+                else {
+                    id |= num;
 
-                /* Populate the serial->{str,sym} entry before publishing the pinned id below.
-                 * The publish is a release store paired with the acquire in sym_id_load_acquire
-                 * so a lock-free reader that observes the pinned id is guaranteed to see this entry. */
-                set_id_entry(symbols, rb_id_to_serial(num), fstr, sym);
-                rbimpl_atomic_value_store((VALUE *)&RSYMBOL(sym)->id, (VALUE)id, RBIMPL_ATOMIC_RELEASE);
+                    /* Populate the serial->{str,sym} entry before publishing the pinned id below.
+                     * The publish is a release store paired with the acquire in sym_id_load_acquire
+                     * so a lock-free reader that observes the pinned id is guaranteed to see this entry. */
+                    set_id_entry(symbols, rb_id_to_serial(num), fstr, sym);
+                    rbimpl_atomic_value_store((VALUE *)&RSYMBOL(sym)->id, (VALUE)id, RBIMPL_ATOMIC_RELEASE);
+                }
             }
         }
+        if (UNLIKELY(exhausted)) ids_exhausted();
     }
     else {
         rb_raise(rb_eTypeError, "wrong argument type %s (expected Symbol)",
@@ -1192,7 +1214,9 @@ rb_id2name(ID id)
 ID
 rb_make_internal_id(void)
 {
-    return next_id_base() | ID_INTERNAL | ID_STATIC_SYM;
+    ID num = next_id_base();
+    if (UNLIKELY(!num)) ids_exhausted();
+    return num | ID_INTERNAL | ID_STATIC_SYM;
 }
 
 ID
