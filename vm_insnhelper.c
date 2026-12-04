@@ -4930,6 +4930,10 @@ vm_call_opt_block_call(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, 
     VALUE block_handler = VM_ENV_BLOCK_HANDLER(VM_CF_LEP(reg_cfp));
     const struct rb_callinfo *ci = calling->cd->ci;
 
+    if (UNLIKELY(block_handler == VM_BLOCK_HANDLER_NONE)) {
+        rb_vm_localjump_error("no block given (yield)", Qnil, 0);
+    }
+
     enum ruby_basic_operators bop;
     switch (vm_ci_mid(ci)) {
       case idAREF:  bop = BOP_AREF;  break;
