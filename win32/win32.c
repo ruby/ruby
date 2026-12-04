@@ -8297,7 +8297,7 @@ wunlink_tree_root(WCHAR *path)
 }
 
 int
-rb_w32_uunlink_recursive(const char *path)
+rb_w32_uunlink_recursive(const char *path, bool across)
 {
     size_t len = strlen(path);
     const char *end = path + len;

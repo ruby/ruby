@@ -4439,12 +4439,18 @@ unlink_internal(const char *path, void *arg)
     return unlink(path);
 }
 
+struct unlink_recursive_args {
+    const bool across;
+    bool changed;
+};
+
 #ifdef _WIN32
 static int
 unlink_recursive_internal(const char *path, void *arg)
 {
-    int ret = rb_w32_uunlink_recursive(path);
-    if (ret == -2) *(bool *)arg = true;
+    struct unlink_recursive_args *argp = arg;
+    int ret = rb_w32_uunlink_recursive(path, argp->across);
+    if (ret == -2) argp->changed = true;
     return ret;
 }
 #else
@@ -4465,11 +4471,11 @@ struct unlink_tree {
     DIR *stream;
 #endif
     struct unlink_tree_name *children;
-    bool eof;
     DIR *dir;
     struct unlink_tree *parent;
     dev_t dev;
     ino_t ino;
+    bool eof;
     char name[];
 };
 
@@ -4495,6 +4501,8 @@ unlink_tree_free(struct unlink_tree *entry)
     }
     free(entry);
 }
+
+#define stop_descending_p(across, dev, st) (!(across) && (dev) != (st)->st_dev)
 
 #if USE_UNLINKAT_TREE
 /* Retain this many ancestors in addition to the current directory and base. */
@@ -4602,7 +4610,7 @@ unlink_tree_parent(struct unlink_tree *entry)
  */
 static int
 unlink_tree_enter(int base, const char *name, const struct stat *root,
-                  struct unlink_tree **stack)
+                  struct unlink_tree **stack, bool across)
 {
     if (unlinkat(base, name, 0) == 0) return 0;
     int e = errno;
@@ -4614,6 +4622,7 @@ unlink_tree_enter(int base, const char *name, const struct stat *root,
         errno = e;
         return -1;
     }
+    if (*stack && stop_descending_p(across, (*stack)->dev, &before)) return 0;
     int fd = openat(base, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return -1;
     if (fstat(fd, &after) < 0) {
@@ -4673,7 +4682,7 @@ unlink_tree_enter(int base, const char *name, const struct stat *root,
 
 /* Return 1 for a child, 0 at the end, -1 for an OS error, or -2 for a mismatch. */
 static int
-unlink_tree_next(struct unlink_tree **stack, const struct stat *root)
+unlink_tree_next(struct unlink_tree **stack, const struct stat *root, bool across)
 {
     while (!(*stack)->children) {
         if ((*stack)->eof) return 0;
@@ -4681,7 +4690,7 @@ unlink_tree_next(struct unlink_tree **stack, const struct stat *root)
     }
     struct unlink_tree_name *child = (*stack)->children;
     (*stack)->children = child->next;
-    int ret = unlink_tree_enter(unlink_tree_fd(*stack), child->name, root, stack);
+    int ret = unlink_tree_enter(unlink_tree_fd(*stack), child->name, root, stack, across);
     int e = ret == -1 ? errno : 0;
     free(child);
     if (ret == -1) errno = e;
@@ -4709,11 +4718,12 @@ unlink_tree_leave(struct unlink_tree *entry, int base)
 #else
 /* The fallback retains paths rather than directory descriptors. */
 static int
-unlink_tree_enter(const char *path, const struct stat *root, struct unlink_tree **stack)
+unlink_tree_enter(const char *path, const struct stat *root, struct unlink_tree **stack, bool across)
 {
     struct stat st;
     if (lstat(path, &st) < 0) return -1;
     if (!S_ISDIR(st.st_mode)) return unlink(path);
+    if (*stack && stop_descending_p(across, (*stack)->dev, &st)) return 0;
     if (unlink_tree_identical(root->st_dev, root->st_ino, &st)) {
         errno = EBUSY;
         return -1;
@@ -4764,11 +4774,12 @@ unlink_tree_enter(const char *path, const struct stat *root, struct unlink_tree 
 }
 
 static int
-unlink_tree_next(struct unlink_tree **stack, const struct stat *root)
+unlink_tree_next(struct unlink_tree **stack, const struct stat *root, bool across)
 {
     struct unlink_tree *entry = *stack;
     struct stat st;
     if (lstat(entry->name, &st) < 0) return -1;
+    if (stop_descending_p(across, entry->dev, &st)) return 0;
     if (!S_ISDIR(st.st_mode) || !unlink_tree_identical(entry->dev, entry->ino, &st)) {
         return -2;
     }
@@ -4835,7 +4846,7 @@ unlink_tree_next(struct unlink_tree **stack, const struct stat *root)
     if (!entry->children) return 0;
     struct unlink_tree_name *child = entry->children;
     entry->children = child->next;
-    int ret = unlink_tree_enter(child->path, root, stack);
+    int ret = unlink_tree_enter(child->path, root, stack, across);
     int e = ret == -1 ? errno : 0;
     free(child);
     if (ret == -1) errno = e;
@@ -4856,6 +4867,8 @@ unlink_tree_leave(struct unlink_tree *entry, int base)
 static int
 unlink_recursive_internal(const char *path, void *arg)
 {
+    struct unlink_recursive_args *argp = arg;
+    const bool across = argp->across;
     size_t len = strlen(path);
     char *copy = (strdup)(path);
     if (!copy) return -1;
@@ -4903,16 +4916,16 @@ unlink_recursive_internal(const char *path, void *arg)
         goto done;
     }
 #if USE_UNLINKAT_TREE
-    ret = unlink_tree_enter(base, name, &root, &stack);
+    ret = unlink_tree_enter(base, name, &root, &stack, across);
 #else
-    ret = unlink_tree_enter(copy, &root, &stack);
+    ret = unlink_tree_enter(copy, &root, &stack, across);
 #endif
     if (ret < 0) {
         if (ret == -1) e = errno;
         goto done;
     }
     while (stack) {
-        ret = unlink_tree_next(&stack, &root);
+        ret = unlink_tree_next(&stack, &root, across);
         if (ret < 0) {
             if (ret == -1) e = errno;
             goto done;
@@ -4940,7 +4953,7 @@ unlink_recursive_internal(const char *path, void *arg)
         errno = e;
         return -1;
     }
-    if (ret == -2) *(bool *)arg = true;
+    if (ret == -2) argp->changed = true;
     return ret;
 }
 
@@ -5024,6 +5037,7 @@ static VALUE
 rb_file_s_unlink(int argc, VALUE *argv, VALUE klass)
 {
     int (*func)(const char *, void *) = unlink_internal;
+    bool across = false;
     if (rb_keyword_given_p()) {
         VALUE options = argv[--argc];
         ID key = rb_intern("recursive");
@@ -5031,13 +5045,17 @@ rb_file_s_unlink(int argc, VALUE *argv, VALUE klass)
         if (rb_hash_size_num(options) > (UNDEF_P(recursive) ? 0 : 1)) {
             rb_get_kwargs(options, &key, 0, 1, NULL);
         }
-        if (!UNDEF_P(recursive) && rb_bool_expected(recursive, "recursive", TRUE)) {
+        if (recursive == Qtrue || (across = recursive == ID2SYM(rb_intern("across")))) {
             func = unlink_recursive_internal;
         }
+        else if (recursive != Qfalse && !UNDEF_P(recursive)) {
+            rb_raise(rb_eArgError, "expected true, false or :across as recursive: %+"PRIsVALUE,
+                     recursive);
+        }
     }
-    bool changed = false;
-    VALUE result = apply2files(func, argc, argv, &changed);
-    if (changed) {
+    struct unlink_recursive_args flags = {.across = across, .changed = false};
+    VALUE result = apply2files(func, argc, argv, &flags);
+    if (flags.changed) {
         rb_raise(rb_eRuntimeError, "directory changed during recursive removal: %"PRIsVALUE,
                  result);
     }
