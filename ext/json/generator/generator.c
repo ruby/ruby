@@ -1026,9 +1026,9 @@ json_object_i(VALUE key, VALUE val, VALUE _arg)
 
     if (RB_UNLIKELY(data->state->object_nl)) {
         fbuffer_append_str(buffer, data->state->object_nl);
-    }
-    if (RB_UNLIKELY(data->state->indent)) {
-        fbuffer_append_str_repeat(buffer, data->state->indent, depth);
+        if (data->state->indent) {
+            fbuffer_append_str_repeat(buffer, data->state->indent, depth);
+        }
     }
 
     VALUE key_to_s;
@@ -1127,7 +1127,7 @@ static void generate_json_object(FBuffer *buffer, struct generate_json_data *dat
     depth = --data->depth;
     if (RB_UNLIKELY(data->state->object_nl)) {
         fbuffer_append_str(buffer, data->state->object_nl);
-        if (RB_UNLIKELY(data->state->indent)) {
+        if (data->state->indent) {
             fbuffer_append_str_repeat(buffer, data->state->indent, depth);
         }
     }
@@ -1151,7 +1151,7 @@ static void generate_json_array(FBuffer *buffer, struct generate_json_data *data
             fbuffer_append_char(buffer, ',');
             if (RB_UNLIKELY(data->state->array_nl)) fbuffer_append_str(buffer, data->state->array_nl);
         }
-        if (RB_UNLIKELY(data->state->indent)) {
+        if (RB_UNLIKELY(data->state->array_nl && data->state->indent)) {
             fbuffer_append_str_repeat(buffer, data->state->indent, depth);
         }
         generate_json(buffer, data, RARRAY_AREF(obj, i));
@@ -1159,7 +1159,7 @@ static void generate_json_array(FBuffer *buffer, struct generate_json_data *data
     data->depth = --depth;
     if (RB_UNLIKELY(data->state->array_nl)) {
         fbuffer_append_str(buffer, data->state->array_nl);
-        if (RB_UNLIKELY(data->state->indent)) {
+        if (data->state->indent) {
             fbuffer_append_str_repeat(buffer, data->state->indent, depth);
         }
     }

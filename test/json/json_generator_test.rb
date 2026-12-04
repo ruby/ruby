@@ -643,6 +643,14 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_equal as_json, state.as_json
   end
 
+  def test_indent_without_newlines
+    assert_equal '[1,[2]]', generate([1, [2]], indent: '**')
+    assert_equal '{"a":{"b":1}}', generate({ 'a' => { 'b' => 1 } }, indent: '**')
+    assert_equal "[\n**1\n]", generate([1], indent: '**', array_nl: "\n")
+    assert_equal "{\"a\":[\n****1\n**]}", generate({ 'a' => [1] }, indent: '**', array_nl: "\n")
+    assert_equal "{\n**\"a\":[1]\n}", generate({ 'a' => [1] }, indent: '**', object_nl: "\n")
+  end
+
   def test_configure_writes_a_string_option_given_as_nil
     state = JSON.state.new(indent: '1', space: '2')
     state.configure(indent: nil)
