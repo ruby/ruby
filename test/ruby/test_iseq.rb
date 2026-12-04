@@ -86,7 +86,7 @@ class TestISeq < Test::Unit::TestCase
 
   def large_lineno_round_trip(first_lineno)
     iseq = large_lineno_iseq(first_lineno)
-    [iseq.to_a, ISeq.load_from_binary(iseq.to_binary).to_a]
+    [iseq.to_a, ISeq.load_from_binary(iseq_to_binary(iseq)).to_a]
   end
 
   def test_large_line_numbers
@@ -124,7 +124,7 @@ class TestISeq < Test::Unit::TestCase
     iseq.each_child { codelocs << _1.to_a[4][:code_location] }
     assert_equal [[2, col, 2, col + 14], [3, col + 20, 3, col + 29]], codelocs
 
-    assert_equal iseq.to_a, ISeq.load_from_binary(iseq.to_binary).to_a
+    assert_equal iseq.to_a, ISeq.load_from_binary(iseq_to_binary(iseq)).to_a
   end
 
   def test_unsupported_type
