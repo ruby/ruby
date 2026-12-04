@@ -1297,7 +1297,7 @@ fn gen_ccall_variadic(
 /// Allocate an ivar inline cache for JIT code. It's leaked since JIT code is never freed.
 /// TODO: Track these in the ISEQ payload and free them once we start freeing JIT code.
 fn new_ivar_cache() -> *const iseq_inline_iv_cache_entry {
-    Box::leak(Box::new(iseq_inline_iv_cache_entry { value: IVAR_CACHE_INIT, iv_set_name: ID(0) }))
+    Box::leak(Box::new(iseq_inline_iv_cache_entry { value: IVAR_CACHE_INIT }))
 }
 
 /// Emit a generic instance variable lookup
