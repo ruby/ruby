@@ -5097,6 +5097,7 @@ Init_VM(void)
 
         /* create vm object */
         vm->self = TypedData_Wrap_Struct(rb_cRubyVM, &vm_data_type, vm);
+        RB_OBJ_SET_SHAREABLE(vm->self);
 
         /* create main thread */
         th->self = TypedData_Wrap_Struct(rb_cThread, &thread_data_type, th);
