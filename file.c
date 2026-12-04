@@ -5717,7 +5717,7 @@ expand_path_skip_prefix(const char *path, const char *end, bool skip_separators,
 /*
  * Expands a path without platform-specific APIs.  On Windows,
  * rb_file_expand_path_internal in win32/file.c normalizes paths with
- * GetFullPathNameW instead.
+ * GetFullPathNameW instead, and uses this when GetFullPathNameW fails.
  */
 VALUE
 rb_file_expand_path_generic(VALUE fname, VALUE dname, int abs_mode, int long_name, VALUE result)
