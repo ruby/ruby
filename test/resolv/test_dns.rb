@@ -294,7 +294,7 @@ class TestResolvDNS < Test::Unit::TestCase
         u.send(msg[0...512], 0, client_address, client_port)
       }
       tcp_server_thread = Thread.new {
-        ct = t.accept
+        ct = accept_within_timeout(t)
         msg = ct.recv(512)
         msg.slice!(0..1) # Size (only for TCP)
         id, word2, qdcount, ancount, nscount, arcount = msg.unpack("nnnnnn")
@@ -1033,11 +1033,11 @@ class TestResolvDNS < Test::Unit::TestCase
 
         tcp_server1_thread = Thread.new do
           # Keep this socket open so that the client experiences a timeout
-          t1.accept
+          accept_within_timeout(t1)
         end
 
         tcp_server2_thread = Thread.new do
-          ct = t2.accept
+          ct = accept_within_timeout(t2)
           msg = ct.recv(512)
           msg.slice!(0..1) # Size (only for TCP)
           id, word2, _qdcount, _ancount, _nscount, _arcount = msg.unpack('nnnnnn')
@@ -1096,7 +1096,7 @@ class TestResolvDNS < Test::Unit::TestCase
       _, server_port, _, server_address = t.addr
 
       server_thread = Thread.new do
-        ct = t.accept
+        ct = accept_within_timeout(t)
         ct.recv(512)
         ct.close
       end
@@ -1127,7 +1127,7 @@ class TestResolvDNS < Test::Unit::TestCase
       _, server_port, _, server_address = t.addr
 
       server_thread = Thread.new do
-        ct = t.accept
+        ct = accept_within_timeout(t)
         ct.recv(512)
         ct.send([100].pack('n'), 0)
         ct.close
@@ -1157,7 +1157,7 @@ class TestResolvDNS < Test::Unit::TestCase
       _, server_port, _, server_address = t.addr
 
       server_thread = Thread.new do
-        ct = t.accept
+        ct = accept_within_timeout(t)
         ct.recv(512)
         ct.write "A" # 1 byte
         ct.close
@@ -1187,7 +1187,7 @@ class TestResolvDNS < Test::Unit::TestCase
       _, server_port, _, server_address = t.addr
 
       server_thread = Thread.new do
-        ct = t.accept
+        ct = accept_within_timeout(t)
         ct.recv(512)
         ct.write([10].pack('n')) # length 10
         ct.write "12345" # 5 bytes (partial)
