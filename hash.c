@@ -787,6 +787,8 @@ ar_each_key(ar_table *ar, int max, enum ar_each_key_type type, st_data_t *dst_ke
     return 0;
 }
 
+static inline bool hash_iterating_p(VALUE hash);
+
 static st_table *
 ar_force_convert_table(VALUE hash)
 {
@@ -819,6 +821,10 @@ ar_force_convert_table(VALUE hash)
             if (UNLIKELY(ar_each_key(ar, bound, ar_each_key_cmp, keys, NULL, NULL))) continue;
 
             break;
+        }
+
+        if (UNLIKELY(hash_iterating_p(hash))) {
+            rb_raise(rb_eRuntimeError, "can't add a new key into hash during iteration");
         }
 
         // make st
