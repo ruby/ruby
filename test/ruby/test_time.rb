@@ -719,6 +719,11 @@ class TestTime < Test::Unit::TestCase
     assert_equal("Sat Jan  1 00:00:00 2000", t2000.asctime)
     assert_equal(Encoding::US_ASCII, t2000.asctime.encoding)
     assert_kind_of(String, Time.at(0).asctime)
+    ["Z", "UTC", "-00:00"].each do |zone|
+      assert_equal("Mon Jun 15 12:30:45 2020", Time.new(2020, 6, 15, 12, 30, 45, zone).asctime, zone)
+      assert_equal("Mon Jun 15 12:30:45 2020", Time.new(2020, 6, 15, 12, 30, 45, in: zone).ctime, zone)
+    end
+    assert_equal("Mon Jun 15 12:30:45 2020", Time.new("2020-06-15 12:30:45Z").asctime)
   end
 
   def test_to_s
