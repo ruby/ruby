@@ -43,6 +43,7 @@ enum method_missing_reason {
 
 /* vm_insnhelper.h */
 VALUE rb_vm_push_frame_fname(struct rb_execution_context_struct *ec, VALUE fname);
+void rb_vm_push_frame_dummy(struct rb_execution_context_struct *ec, VALUE dmy_iseq);
 
 /* vm.c */
 VALUE rb_obj_is_thread(VALUE obj);
