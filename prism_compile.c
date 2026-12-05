@@ -7729,11 +7729,12 @@ pm_compile_case_node_dispatch(rb_iseq_t *iseq, VALUE dispatch, const pm_node_t *
       case PM_TRUE_NODE:
         key = pm_static_literal_value(iseq, node, scope_node);
         break;
-      case PM_STRING_NODE: {
-        const pm_string_node_t *cast = (const pm_string_node_t *) node;
-        key = parse_static_literal_string(iseq, scope_node, node, &cast->unescaped);
+      case PM_INTERPOLATED_STRING_NODE:
+        if (!PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT)) return Qundef;
+        /* fall through */
+      case PM_STRING_NODE:
+        key = pm_string_literal_value(iseq, node, scope_node);
         break;
-      }
       default:
         return Qundef;
     }
@@ -7915,9 +7916,8 @@ pm_compile_case_node(rb_iseq_t *iseq, const pm_case_node_t *cast, const pm_node_
                     PUSH_INSN1(cond_seq, condition_location, checkmatch, INT2FIX(VM_CHECKMATCH_TYPE_CASE | VM_CHECKMATCH_ARRAY));
                 }
                 else {
-                    if (PM_NODE_TYPE_P(condition, PM_STRING_NODE)) {
-                        const pm_string_node_t *string = (const pm_string_node_t *) condition;
-                        VALUE value = parse_static_literal_string(iseq, scope_node, condition, &string->unescaped);
+                    if (pm_string_literal_p(condition)) {
+                        VALUE value = pm_string_literal_value(iseq, condition, scope_node);
                         PUSH_INSN1(cond_seq, condition_location, putobject, value);
                     }
                     else {
