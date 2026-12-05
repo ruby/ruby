@@ -7,7 +7,7 @@
 #![allow(clippy::match_like_matches_macro)]
 use crate::{
     cast::IntoUsize, codegen::{max_iseq_versions, update_cref}, cruby::*, invariants::{self, iseq_seen_ep_escape}, json::Json, options::{DumpHIR, InlineDepth, debug, get_option}, payload::get_or_create_iseq_payload, profile::reset_profiles_remaining, state::{self, ZJITState},
-    vm_frame::{ControlFrame, EP_FLAGS_DISP, EP_ME_CREF_DISP, EP_SPECVAL_DISP, bp_local_disp, ep_local_disp, slot_disp},
+    vm_frame::{ControlFrame, EnvField, bp_local_disp, ep_local_disp},
 };
 use std::{
     cell::RefCell, collections::{HashMap, HashSet, VecDeque}, ffi::{c_void, c_uint, c_int, CStr}, fmt::Display, ptr, slice::Iter,
@@ -941,9 +941,7 @@ pub enum BlockHandler {
 #[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FieldName {
-    VM_ENV_DATA_INDEX_ME_CREF,
-    VM_ENV_DATA_INDEX_SPECVAL,
-    VM_ENV_DATA_INDEX_FLAGS,
+    Env(EnvField),
     RBASIC_FLAGS,
     code_iseq,
     captured_self,
@@ -960,6 +958,9 @@ impl std::fmt::Display for FieldName {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         use FieldName::*;
         match self {
+            Env(EnvField::MeCref) => f.write_str("VM_ENV_DATA_INDEX_ME_CREF"),
+            Env(EnvField::Specval) => f.write_str("VM_ENV_DATA_INDEX_SPECVAL"),
+            Env(EnvField::Flags) => f.write_str("VM_ENV_DATA_INDEX_FLAGS"),
             Id(id) if id_is_empty(*id) => f.write_str("<empty>"),
             Id(id) => f.write_str(&id.contents_lossy()),
             SelfParam => f.write_str("self"),
@@ -3530,7 +3531,7 @@ impl Function {
     fn push_invoke_block_iseq_direct(&mut self, block: BlockId, iseq: IseqPtr, block_iseq: IseqPtr, level: u32, args: Vec<InsnId>, state: InsnId) -> InsnId {
         self.push_insn(block, Insn::PatchPoint { invariant: Invariant::NoEPEscape(iseq), state });
         let ep = self.get_ep(block, level);
-        let block_handler = self.load_ep_env_field(block, ep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::CInt64);
+        let block_handler = self.load_ep_env_field(block, ep, EnvField::Specval, types::CInt64);
         let captured = self.untag_block_handler(block, block_handler);
         self.push_insn(block, Insn::InvokeBlockIseqDirect { iseq: block_iseq, captured, args, state })
     }
@@ -3551,7 +3552,7 @@ impl Function {
     ) -> (BlockId, InsnId) {
         assert!(!iseqs.is_empty());
         let ep = self.get_ep(block, level);
-        let block_handler = self.load_ep_env_field(block, ep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::CInt64);
+        let block_handler = self.load_ep_env_field(block, ep, EnvField::Specval, types::CInt64);
 
         // The handler must be an ISEQ block: VM_BH_ISEQ_BLOCK_P is `& 0x3 == 0x1`.
         let tag_mask = self.push_insn(block, Insn::Const { val: Const::CInt64(0x3) });
@@ -3638,7 +3639,7 @@ impl Function {
         // Load the block handler from the current frame's LEP.
         let (block_handler, tag_bits) = loaded_block_handler.unwrap_or_else(|| {
             let lep = self.get_ep(block, level);
-            let block_handler = self.load_ep_env_field(block, lep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::CInt64);
+            let block_handler = self.load_ep_env_field(block, lep, EnvField::Specval, types::CInt64);
             let tag_mask = self.push_insn(block, Insn::Const { val: Const::CInt64(0x3) });
             let tag_bits = self.push_insn(block, Insn::IntAnd { left: block_handler, right: tag_mask });
             (block_handler, tag_bits)
@@ -4433,7 +4434,7 @@ impl Function {
 
         // Forward the method frame's specval when `block_arg` is rb_block_param_proxy.
         let lep = self.get_ep(proxy_block, get_lvar_level(self.frame_state_iseq(state)));
-        let specval = self.load_ep_env_field(proxy_block, lep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::CInt64);
+        let specval = self.load_ep_env_field(proxy_block, lep, EnvField::Specval, types::CInt64);
         self.push_insn(proxy_block, Insn::Jump(BranchEdge { target: join_block, args: vec![specval] }));
 
         // Otherwise, pass no block for nil and side-exit on other block args (Proc, Symbol, etc.).
@@ -5190,11 +5191,15 @@ impl Function {
     }
 
     fn load_ep_flags(&mut self, block: BlockId, ep: InsnId) -> InsnId {
-        self.load_ep_env_field(block, ep, FieldName::VM_ENV_DATA_INDEX_FLAGS, VM_ENV_DATA_INDEX_FLAGS as i32, types::CUInt64)
+        self.load_ep_env_field(block, ep, EnvField::Flags, types::CUInt64)
     }
 
-    fn load_ep_env_field(&mut self, block: BlockId, ep: InsnId, id: FieldName, index: i32, return_type: Type) -> InsnId {
-        self.load_field(block, ep, id, slot_disp(index), return_type)
+    pub fn load_ep_env_field(&mut self, block: BlockId, ep: InsnId, field: EnvField, return_type: Type) -> InsnId {
+        self.load_field(block, ep, FieldName::Env(field), field.disp(), return_type)
+    }
+
+    fn store_ep_env_field(&mut self, block: BlockId, ep: InsnId, field: EnvField, val: InsnId) {
+        self.push_insn(block, Insn::StoreField { recv: ep, id: FieldName::Env(field), offset: field.disp(), val, num_bits: VALUE_BITS });
     }
 
     pub fn guard_not_frozen(&mut self, block: BlockId, recv: InsnId, state: InsnId) {
@@ -6194,8 +6199,7 @@ impl Function {
                             // callee's CFP rather than the caller's.
                             let level = get_lvar_level(local_iseq);
                             let lep = fun.get_ep(block, level);
-                            // Load ep[VM_ENV_DATA_INDEX_ME_CREF]
-                            let method_entry = fun.load_field(block, lep, FieldName::VM_ENV_DATA_INDEX_ME_CREF, EP_ME_CREF_DISP, types::RubyValue);
+                            let method_entry = fun.load_ep_env_field(block, lep, EnvField::MeCref, types::RubyValue);
                             // Guard that it matches the expected CME
                             fun.push_insn(block, Insn::GuardBitEquals { val: method_entry, expected: Const::Value(current_cme.into()), reason: Box::new(SideExitReason::GuardSuperMethodEntry), state, recompile: None });
 
@@ -6208,7 +6212,7 @@ impl Function {
                                 fun.push_insn(block, Insn::GuardType { val: is_a, guard_type: types::TrueClass, state, recompile: None });
                             }
 
-                            let block_handler = fun.load_field(block, lep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, EP_SPECVAL_DISP, types::RubyValue);
+                            let block_handler = fun.load_ep_env_field(block, lep, EnvField::Specval, types::RubyValue);
                             fun.push_insn(block, Insn::GuardBitEquals {
                                 val: block_handler,
                                 expected: Const::Value(VALUE(VM_BLOCK_HANDLER_NONE as usize)),
@@ -11115,18 +11119,12 @@ fn add_iseq_to_hir(
                         state.setlocal(ep_offset, val);
                     }
                     let ep = fun.get_ep(block, level);
-                    let flags = fun.load_field(block, ep, FieldName::VM_ENV_DATA_INDEX_FLAGS, EP_FLAGS_DISP, types::CInt64);
+                    let flags = fun.load_ep_env_field(block, ep, EnvField::Flags, types::CInt64);
                     let modified_flag = fun.push_insn(block, Insn::Const {
                         val: Const::CInt64(VM_FRAME_FLAG_MODIFIED_BLOCK_PARAM.into()),
                     });
                     let modified = fun.push_insn(block, Insn::IntOr { left: flags, right: modified_flag });
-                    fun.push_insn(block, Insn::StoreField {
-                        recv: ep,
-                        id: FieldName::VM_ENV_DATA_INDEX_FLAGS,
-                        offset: EP_FLAGS_DISP,
-                        val: modified,
-                        num_bits: types::CInt64.num_bits(),
-                    });
+                    fun.store_ep_env_field(block, ep, EnvField::Flags, modified);
                 }
                 YARVINSN_getblockparamproxy => {
                     let ep_offset = get_arg(pc, 0).as_u32();
@@ -11171,7 +11169,7 @@ fn add_iseq_to_hir(
                     };
 
                     // Load a block_handler, which can be proxy to ISEQ/ifunc, nil, Proc, or something else.
-                    let block_handler = fun.load_ep_env_field(unmodified_block, ep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::CInt64);
+                    let block_handler = fun.load_ep_env_field(unmodified_block, ep, EnvField::Specval, types::CInt64);
 
                     // Handle two cases that use a tagged pointer:
                     //   VM_BH_ISEQ_BLOCK_P(): block_handler & 0x03 == 0x01
@@ -11240,7 +11238,7 @@ fn add_iseq_to_hir(
                     fun.push_insn(sym_block, Insn::Jump(BranchEdge { target: join_block, args: sym_args }));
 
                     // block_handler_type_proc: VM_BH_TO_PROC() is an identity cast, so no C call is needed.
-                    let proc_val = fun.load_ep_env_field(proc_block, ep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::BasicObject);
+                    let proc_val = fun.load_ep_env_field(proc_block, ep, EnvField::Specval, types::BasicObject);
                     jump_to_join_block(fun, proc_block, proc_val);
 
                     if let Some(local_param) = join_local {
