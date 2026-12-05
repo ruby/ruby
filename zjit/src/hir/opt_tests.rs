@@ -24088,6 +24088,216 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_invokesuper_from_module_to_class_iseq_checks_self() {
+        eval("
+            class A
+              def foo = 'A'
+            end
+
+            module M
+              def foo = super
+            end
+
+            class B < A
+              include M
+            end
+
+            B.new.foo; B.new.foo
+        ");
+
+        // `super` from a module landing in a method from a class runs only when `self` is an
+        // instance of the class.
+        let hir = hir_string_proc("B.new.method(:foo)");
+        assert!(!hir.contains("InvokeSuper "), "InvokeSuper should optimize to SendDirect but got:\n{hir}");
+        assert!(hir.contains("IsA "), "{hir}");
+
+        assert_snapshot!(hir, @"
+        fn foo@<compiled>:7:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          PatchPoint MethodRedefined(A@0x1000, foo@0x1008, cme:0x1010)
+          v18:CPtr = GetEP 0
+          v19:RubyValue = LoadField v18, :VM_ENV_DATA_INDEX_ME_CREF@0x1038
+          v20:CallableMethodEntry[VALUE(0x1040)] = GuardBitEquals v19, Value(VALUE(0x1040))
+          v21:ClassSubclass[A@0x1000] = Const Value(VALUE(0x1000))
+          v22:BoolExact = IsA v6, v21
+          v23:TrueClass = GuardBitEquals v22, Value(true)
+          v24:RubyValue = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1048
+          v25:FalseClass = GuardBitEquals v24, Value(false) recompile
+          PushInlineFrame :foo, v6 (0x1050), num_args=0
+          v32:StringExact[VALUE(0x1070)] = Const Value(VALUE(0x1070))
+          v33:StringExact = StringCopy v32
+          PopInlineFrame
+          CheckInterrupts
+          Return v33
+        ");
+    }
+
+    #[test]
+    fn test_invokesuper_from_module_to_class_cfunc_checks_self() {
+        eval("
+            module M
+              def size = super
+            end
+
+            class C < Hash
+              include M
+            end
+
+            C.new.size; C.new.size
+        ");
+
+        let hir = hir_string_proc("C.new.method(:size)");
+        assert!(!hir.contains("InvokeSuper "), "InvokeSuper should optimize to CCall but got:\n{hir}");
+        assert!(hir.contains("IsA "), "{hir}");
+
+        assert_snapshot!(hir, @"
+        fn size@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          PatchPoint MethodRedefined(Hash@0x1000, size@0x1008, cme:0x1010)
+          v18:CPtr = GetEP 0
+          v19:RubyValue = LoadField v18, :VM_ENV_DATA_INDEX_ME_CREF@0x1038
+          v20:CallableMethodEntry[VALUE(0x1040)] = GuardBitEquals v19, Value(VALUE(0x1040))
+          v21:ClassSubclass[Hash@0x1000] = Const Value(VALUE(0x1000))
+          v22:BoolExact = IsA v6, v21
+          v23:TrueClass = GuardBitEquals v22, Value(true)
+          v24:RubyValue = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1048
+          v25:FalseClass = GuardBitEquals v24, Value(false) recompile
+          v26:Fixnum = CCall v6, :Hash#size@0x1049
+          CheckInterrupts
+          Return v26
+        ");
+    }
+
+    #[test]
+    fn test_invokesuper_from_module_to_module_does_not_check_self() {
+        eval("
+            module L
+              def foo = 'L'
+            end
+
+            module M
+              def foo = super
+            end
+
+            class C
+              include L
+              include M
+            end
+
+            C.new.foo; C.new.foo
+        ");
+
+        // A method from a module runs with any `self`.
+        let hir = hir_string_proc("C.new.method(:foo)");
+        assert!(!hir.contains("InvokeSuper "), "InvokeSuper should optimize to SendDirect but got:\n{hir}");
+        assert!(!hir.contains("IsA "), "{hir}");
+
+        assert_snapshot!(hir, @"
+        fn foo@<compiled>:7:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          PatchPoint MethodRedefined(Unknown@0x1000, foo@0x1008, cme:0x1010)
+          v18:CPtr = GetEP 0
+          v19:RubyValue = LoadField v18, :VM_ENV_DATA_INDEX_ME_CREF@0x1038
+          v20:CallableMethodEntry[VALUE(0x1040)] = GuardBitEquals v19, Value(VALUE(0x1040))
+          v21:RubyValue = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1048
+          v22:FalseClass = GuardBitEquals v21, Value(false) recompile
+          PushInlineFrame :foo, v6 (0x1050), num_args=0
+          v29:StringExact[VALUE(0x1070)] = Const Value(VALUE(0x1070))
+          v30:StringExact = StringCopy v29
+          PopInlineFrame
+          CheckInterrupts
+          Return v30
+        ");
+    }
+
+    #[test]
+    fn test_invokesuper_from_inlined_module_method_folds_self_check() {
+        eval("
+            class A
+              def foo = 'A'
+            end
+
+            module M
+              def foo = super
+            end
+
+            class B < A
+              include M
+            end
+
+            def test(b) = b.foo
+
+            b = B.new
+            test(b); test(b)
+        ");
+
+        // With M#foo inlined, the receiver is known to be a B and so an A.
+        let hir = hir_string_with_inlining("test");
+        assert!(!hir.contains("InvokeSuper "), "InvokeSuper should optimize to SendDirect but got:\n{hir}");
+        assert!(!hir.contains("IsA "), "{hir}");
+
+        assert_snapshot!(hir, @"
+        fn test@<compiled>:14:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :b@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :b@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint NoSingletonClass(B@0x1008)
+          PatchPoint MethodRedefined(B@0x1008, foo@0x1010, cme:0x1018)
+          v25:ObjectSubclass[class_exact:B] = GuardType v10, ObjectSubclass[class_exact:B] recompile
+          PushInlineFrame :foo, v25 (0x1040), num_args=0
+          PatchPoint MethodRedefined(A@0x1060, foo@0x1010, cme:0x1068)
+          v42:CPtr = GetEP 0
+          v43:RubyValue = LoadField v42, :VM_ENV_DATA_INDEX_ME_CREF@0x1090
+          v44:CallableMethodEntry[VALUE(0x1018)] = GuardBitEquals v43, Value(VALUE(0x1018))
+          v65:TrueClass = Const Value(true)
+          v47:TrueClass = GuardBitEquals v65, Value(true)
+          v48:RubyValue = LoadField v42, :VM_ENV_DATA_INDEX_SPECVAL@0x1091
+          v49:FalseClass = GuardBitEquals v48, Value(false) recompile
+          PushInlineFrame :foo, v25 (0x1098), num_args=0
+          v56:StringExact[VALUE(0x10b8)] = Const Value(VALUE(0x10b8))
+          v57:StringExact = StringCopy v56
+          PopInlineFrame
+          PopInlineFrame
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v57
+        ");
+    }
+
+    #[test]
     fn test_invokesuper_from_refined_method_remains_invokesuper() {
         eval("
             class A
