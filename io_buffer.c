@@ -2476,7 +2476,8 @@ io_buffer_storage_resize(VALUE self, struct rb_io_buffer_storage *storage, size_
     }
 
 #if defined(HAVE_MREMAP) && defined(MREMAP_MAYMOVE)
-    if (buffer->flags & RB_IO_BUFFER_MAPPED) {
+    // Growing a file mapping past EOF would fault (SIGBUS); copy it instead.
+    if ((buffer->flags & RB_IO_BUFFER_MAPPED) && !(buffer->flags & RB_IO_BUFFER_FILE)) {
         void *base = mremap(buffer->base, buffer->size, size, MREMAP_MAYMOVE);
 
         if (base == MAP_FAILED) {
