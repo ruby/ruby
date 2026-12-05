@@ -5239,7 +5239,7 @@ rb_vm_register_global_object(VALUE obj)
         if (FL_TEST(obj, RCLASS_IS_ROOT)) {
             return;
         }
-        FL_SET(obj, RCLASS_IS_ROOT);
+        rb_obj_flags_update_atomic(obj, RCLASS_IS_ROOT, 0);
         break;
       default:
         break;
