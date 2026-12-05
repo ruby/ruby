@@ -79,17 +79,17 @@ static rb_encoding *enc_utf8;
 
 #define JSON_RVALUE_CACHE_MAX_ENTRY_LENGTH 55
 
-static inline VALUE build_interned_string(const char *str, const rb_len_t length)
+static inline VALUE build_interned_string(const char *str, const size_t length)
 {
 # ifdef HAVE_RB_ENC_INTERNED_STR
-    return rb_enc_interned_str(str, length, enc_utf8);
+    return rb_enc_interned_str(str, (rb_len_t)length, enc_utf8);
 # else
-    VALUE rstring = rb_utf8_str_new(str, length);
+    VALUE rstring = rb_utf8_str_new(str, (rb_len_t)length);
     return rb_funcall(rb_str_freeze(rstring), i_uminus, 0);
 # endif
 }
 
-static inline VALUE build_symbol(const char *str, const rb_len_t length)
+static inline VALUE build_symbol(const char *str, const size_t length)
 {
     return rb_str_intern(build_interned_string(str, length));
 }
@@ -106,12 +106,12 @@ static void rvalue_cache_insert_at(rvalue_cache *cache, int index, VALUE rstring
 #if JSON_CPU_LITTLE_ENDIAN_64BITS
 #if __has_builtin(__builtin_bswap64)
 #undef rstring_cache_memcmp
-ALWAYS_INLINE(static) int rstring_cache_memcmp(const char *str, const char *rptr, const long length)
+ALWAYS_INLINE(static) int rstring_cache_memcmp(const char *str, const char *rptr, const size_t length)
 {
     // The libc memcmp has numerous complex optimizations, but in this particular case,
     // we know the string is small (JSON_RVALUE_CACHE_MAX_ENTRY_LENGTH), so being able to
     // inline a simpler memcmp outperforms calling the libc version.
-    long i = 0;
+    size_t i = 0;
 
     for (; i + 8 <= length; i += 8) {
         uint64_t a, b;
@@ -135,21 +135,21 @@ ALWAYS_INLINE(static) int rstring_cache_memcmp(const char *str, const char *rptr
 #endif
 #endif
 
-ALWAYS_INLINE(static) int rstring_cache_cmp(const char *str, const long length, VALUE rstring)
+ALWAYS_INLINE(static) int rstring_cache_cmp(const char *str, const size_t length, VALUE rstring)
 {
     const char *rstring_ptr;
     rb_len_t rstring_length;
 
     RSTRING_GETMEM(rstring, rstring_ptr, rstring_length);
 
-    if (length == rstring_length) {
+    if (length == (size_t)rstring_length) {
         return rstring_cache_memcmp(str, rstring_ptr, length);
     } else {
-        return (int)(length - rstring_length);
+        return length < (size_t)rstring_length ? -1 : 1;
     }
 }
 
-ALWAYS_INLINE(static) VALUE rstring_cache_fetch(rvalue_cache *cache, const char *str, const long length)
+ALWAYS_INLINE(static) VALUE rstring_cache_fetch(rvalue_cache *cache, const char *str, const size_t length)
 {
     int low = 0;
     int high = cache->length - 1;
@@ -176,7 +176,7 @@ ALWAYS_INLINE(static) VALUE rstring_cache_fetch(rvalue_cache *cache, const char 
     return rstring;
 }
 
-static VALUE rsymbol_cache_fetch(rvalue_cache *cache, const char *str, const long length)
+static VALUE rsymbol_cache_fetch(rvalue_cache *cache, const char *str, const size_t length)
 {
     int low = 0;
     int high = cache->length - 1;
@@ -214,8 +214,8 @@ enum rvalue_stack_type {
 
 typedef struct rvalue_stack_struct {
     enum rvalue_stack_type type;
-    long capa;
-    long head;
+    size_t capa;
+    size_t head;
     VALUE *ptr;
 } rvalue_stack;
 
@@ -223,7 +223,7 @@ static rvalue_stack *rvalue_stack_spill(rvalue_stack *old_stack, VALUE *handle, 
 
 static rvalue_stack *rvalue_stack_grow(rvalue_stack *stack, VALUE *handle, rvalue_stack **stack_ref)
 {
-    long required = stack->capa ? stack->capa * 2 : RVALUE_STACK_INITIAL_CAPA;
+    size_t required = stack->capa ? stack->capa * 2 : RVALUE_STACK_INITIAL_CAPA;
 
     if (stack->type == RVALUE_STACK_STACK_ALLOCATED) {
         stack = rvalue_stack_spill(stack, handle, stack_ref);
@@ -248,7 +248,7 @@ static VALUE rvalue_stack_push(rvalue_stack *stack, VALUE value, VALUE *handle, 
     return value;
 }
 
-static inline VALUE *rvalue_stack_peek(rvalue_stack *stack, long count)
+static inline VALUE *rvalue_stack_peek(rvalue_stack *stack, size_t count)
 {
     // stack->ptr may be NULL (e.g. a resumable parser that hasn't pushed anything yet),
     // in which case count is 0. `NULL + 0` is UB in C, so do the arithmetic on uintptr_t
@@ -256,7 +256,7 @@ static inline VALUE *rvalue_stack_peek(rvalue_stack *stack, long count)
     return (VALUE *)((uintptr_t)stack->ptr + (uintptr_t)(stack->head - count) * sizeof(VALUE));
 }
 
-static inline void rvalue_stack_pop(rvalue_stack *stack, long count)
+static inline void rvalue_stack_pop(rvalue_stack *stack, size_t count)
 {
     stack->head -= count;
 }
@@ -264,7 +264,7 @@ static inline void rvalue_stack_pop(rvalue_stack *stack, long count)
 static void rvalue_stack_mark(void *ptr)
 {
     rvalue_stack *stack = (rvalue_stack *)ptr;
-    long index;
+    size_t index;
     if (stack && stack->ptr) {
         for (index = 0; index < stack->head; index++) {
             rb_gc_mark_movable(stack->ptr[index]);
@@ -302,7 +302,7 @@ static size_t rvalue_stack_memsize(const void *ptr)
 static void rvalue_stack_compact(void *ptr)
 {
     rvalue_stack *stack = (rvalue_stack *)ptr;
-    long index;
+    size_t index;
     if (stack && stack->ptr) {
         for (index = 0; index < stack->head; index++) {
             stack->ptr[index] = rb_gc_location(stack->ptr[index]);
@@ -398,14 +398,14 @@ enum json_frame_phase {
 typedef struct json_frame_struct {
     enum json_frame_type type;
     enum json_frame_phase phase;
-    long value_stack_head;    // rvalue_stack->head when this container opened
+    size_t value_stack_head;    // rvalue_stack->head when this container opened
     size_t start_offset; // object frames only (the '{'); NULL otherwise
 } json_frame;
 
 typedef struct json_frame_stack_struct {
     enum rvalue_stack_type type; // shared with rvalue_stack: is ptr stack- or heap-allocated
-    long capa;
-    long head;
+    size_t capa;
+    size_t head;
     json_frame *ptr;
 } json_frame_stack;
 
@@ -413,7 +413,7 @@ typedef struct JSON_ParserStruct {
     VALUE on_load_proc;
     VALUE decimal_class;
     ID decimal_method_id;
-    int max_nesting;
+    size_t max_nesting;
     bool allow_comments;
     bool allow_duplicate_key;
     bool allow_nan;
@@ -433,8 +433,8 @@ typedef struct JSON_ParserStateStruct {
     rvalue_stack *value_stack;
     json_frame_stack *frames;
     rvalue_cache name_cache;
-    int in_array;
-    int current_nesting;
+    size_t in_array;
+    size_t current_nesting;
     VALUE parser;
 } JSON_ParserState;
 
@@ -442,7 +442,7 @@ static json_frame_stack *json_frame_stack_spill(json_frame_stack *old_stack, VAL
 
 static json_frame_stack *json_frame_stack_grow(json_frame_stack *stack, VALUE *handle, json_frame_stack **stack_ref)
 {
-    long required = stack->capa ? stack->capa * 2 : JSON_FRAME_STACK_INITIAL_CAPA;
+    size_t required = stack->capa ? stack->capa * 2 : JSON_FRAME_STACK_INITIAL_CAPA;
 
     if (stack->type == RVALUE_STACK_STACK_ALLOCATED) {
         stack = json_frame_stack_spill(stack, handle, stack_ref);
@@ -586,7 +586,7 @@ static inline char peek(JSON_ParserState *state)
     return *state->cursor;
 }
 
-static void cursor_position(JSON_ParserState *state, long *line_out, rb_len_t *column_out)
+static void cursor_position(JSON_ParserState *state, size_t *line_out, rb_len_t *column_out)
 {
     JSON_ASSERT(!state->parser);
     JSON_ASSERT(state->cursor);
@@ -598,7 +598,7 @@ static void cursor_position(JSON_ParserState *state, long *line_out, rb_len_t *c
     }
 
     const char *cursor = state->cursor;
-    long line = 1;
+    size_t line = 1;
 
     while (cursor > state->start && cursor[-1] != '\n') {
         cursor--;
@@ -658,15 +658,15 @@ static VALUE json_path_new(JSON_ParserState *state, VALUE duplicate_key)
     json_frame_stack *frames = state->frames;
     rvalue_stack *values = state->value_stack;
 
-    for (long depth = 1; depth < frames->head; depth++) {
+    for (size_t depth = 1; depth < frames->head; depth++) {
         json_frame *frame = &frames->ptr[depth];
 
         bool innermost = depth == frames->head - 1;
-        long child_head = innermost ? values->head : frames->ptr[depth + 1].value_stack_head;
-        long count = child_head - frame->value_stack_head;
+        size_t child_head = innermost ? values->head : frames->ptr[depth + 1].value_stack_head;
+        size_t count = child_head - frame->value_stack_head;
 
         if (frame->type == JSON_FRAME_ARRAY) {
-            rb_ary_push(path, LONG2NUM(frame->phase == JSON_PHASE_ARRAY_COMMA ? count - 1 : count));
+            rb_ary_push(path, SIZET2NUM(frame->phase == JSON_PHASE_ARRAY_COMMA ? count - 1 : count));
         } else if (innermost && !UNDEF_P(duplicate_key)) {
             rb_ary_push(path, duplicate_key);
         } else if (count & 1) {
@@ -681,10 +681,10 @@ static VALUE json_path_new(JSON_ParserState *state, VALUE duplicate_key)
     return path;
 }
 
-static VALUE parse_error_new(JSON_ParserState *state, VALUE message, long line, rb_len_t column, bool eos)
+static VALUE parse_error_new(JSON_ParserState *state, VALUE message, size_t line, rb_len_t column, bool eos)
 {
     VALUE exc = rb_exc_new_str(eParserError, message);
-    rb_ivar_set(exc, i_at_line, LONG2NUM(line));
+    rb_ivar_set(exc, i_at_line, SIZET2NUM(line));
     rb_ivar_set(exc, i_at_column, LEN2NUM(column));
     rb_ivar_set(exc, i_at_json_path, json_path_new(state, Qundef));
     return exc;
@@ -703,10 +703,10 @@ NORETURN(static) void raise_parse_error(const char *format, JSON_ParserState *st
         }
     } else {
         VALUE message = build_parse_error_message(format, state);
-        long line;
+        size_t line;
         rb_len_t column;
         cursor_position(state, &line, &column);
-        rb_str_catf(message, " at line %ld column %"PRIdLEN, line, column);
+        rb_str_catf(message, " at line %"PRIuSIZE" column %"PRIdLEN, line, column);
         rb_exc_raise(parse_error_new(state, message, line, column, eos));
     }
 }
@@ -947,9 +947,9 @@ static inline VALUE json_string_fastpath(JSON_ParserState *state, JSON_ParserCon
 
 #define JSON_MAX_UNESCAPE_POSITIONS 16
 typedef struct _json_unescape_positions {
-    long size;
+    size_t size;
     const char **positions;
-    unsigned long additional_backslashes;
+    size_t additional_backslashes;
 } JSON_UnescapePositions;
 
 static inline const char *json_next_backslash(const char *pe, const char *stringEnd, JSON_UnescapePositions *positions)
@@ -1197,7 +1197,7 @@ static inline VALUE json_decode_float(JSON_ParserConfig *config, uint64_t mantis
     return DBL2NUM(ffp_s2d(exponent, mantissa, negative));
 }
 
-static inline VALUE json_decode_array(JSON_ParserState *state, JSON_ParserConfig *config, long count)
+static inline VALUE json_decode_array(JSON_ParserState *state, JSON_ParserConfig *config, size_t count)
 {
     VALUE array = rb_ary_new_from_values(count, rvalue_stack_peek(state->value_stack, count));
     rvalue_stack_pop(state->value_stack, count);
@@ -1238,10 +1238,10 @@ NORETURN(static) void raise_duplicate_key_error(JSON_ParserState *state, VALUE d
     if (state->parser) { // line and columns can't be accurate in resumable
         exc = parse_error_new(state, message, 0, 0, false);
     } else {
-        long line;
+        size_t line;
         rb_len_t column;
         cursor_position(state, &line, &column);
-        rb_str_catf(message, " at line %ld column %"PRIdLEN, line, column);
+        rb_str_catf(message, " at line %"PRIuSIZE" column %"PRIdLEN, line, column);
         exc = parse_error_new(state, message, line, column, false);
     }
     rb_ivar_set(exc, i_at_json_path, json_path_new(state, duplicate_key));
@@ -1551,7 +1551,7 @@ static inline VALUE json_parse_number(JSON_ParserState *state, JSON_ParserConfig
 // How many values (array elements, or interleaved object keys+values) have been
 // pushed onto the rvalue stack since this container opened. Used to size the
 // bulk decode on close, and to tell the first key/colon from later ones.
-static inline long json_frame_entry_count(const json_frame *frame, const rvalue_stack *value_stack)
+static inline size_t json_frame_entry_count(const json_frame *frame, const rvalue_stack *value_stack)
 {
     return value_stack->head - frame->value_stack_head;
 }
@@ -1731,7 +1731,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
 
                 state->current_nesting++;
                 if (RB_UNLIKELY(config->max_nesting && (config->max_nesting < state->current_nesting))) {
-                    rb_raise(eNestingError, "nesting of %d is too deep", state->current_nesting);
+                    rb_raise(eNestingError, "nesting of %"PRIuSIZE" is too deep", state->current_nesting);
                 }
                 state->in_array++;
 
@@ -1760,7 +1760,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
 
                 state->current_nesting++;
                 if (RB_UNLIKELY(config->max_nesting && (config->max_nesting < state->current_nesting))) {
-                    rb_raise(eNestingError, "nesting of %d is too deep", state->current_nesting);
+                    rb_raise(eNestingError, "nesting of %"PRIuSIZE" is too deep", state->current_nesting);
                 }
 
                 // Phase KEY: the next iteration reads the first key.
@@ -1882,7 +1882,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
             goto JSON_PHASE_VALUE;
         } else if (next_char == ']') {
             state->cursor++;
-            long count = json_frame_entry_count(frame, state->value_stack);
+            size_t count = json_frame_entry_count(frame, state->value_stack);
             state->current_nesting--;
             state->in_array--;
 
@@ -2009,13 +2009,23 @@ static void parser_config_wb_write(VALUE self, VALUE *dest, VALUE val)
     if (self) RB_OBJ_WRITTEN(self, Qundef, val);
 }
 
+static size_t max_nesting_config(VALUE num)
+{
+    if (!RTEST(num)) return 0;
+    ssize_t max_nesting = NUM2SSIZET(num);
+    if (RB_UNLIKELY(max_nesting < 0)) {
+        rb_raise(rb_eArgError, "max_nesting must be >= 0 (got %"PRIdSIZE")", max_nesting);
+    }
+    return (size_t)max_nesting;
+}
+
 static int parser_config_init_i(VALUE key, VALUE val, VALUE data)
 {
     struct parser_config_init_args *args = (struct parser_config_init_args *)data;
     JSON_ParserConfig *config = args->config;
     VALUE self = args->self;
 
-         if (key == sym_max_nesting)                { config->max_nesting = RTEST(val) ? FIX2INT(val) : 0; }
+         if (key == sym_max_nesting)                { config->max_nesting = max_nesting_config(val); }
     else if (key == sym_allow_nan)                  { config->allow_nan = RTEST(val); }
     else if (key == sym_allow_trailing_comma)       { config->allow_trailing_comma = RTEST(val); }
     else if (key == sym_allow_comments)             { config->allow_comments = RTEST(val); }
@@ -2674,10 +2684,8 @@ static VALUE cResumableParser_partial_value_body(VALUE self)
     }
 
     json_frame *frame = json_frame_stack_peek(parser.state.frames);
-    long missing_object_value = 0;
-    if (frame->type == JSON_FRAME_OBJECT && (frame->phase == JSON_PHASE_VALUE || frame->phase == JSON_PHASE_OBJECT_COLON)) {
-        missing_object_value = 1;
-    }
+    bool missing_object_value = frame->type == JSON_FRAME_OBJECT &&
+        (frame->phase == JSON_PHASE_VALUE || frame->phase == JSON_PHASE_OBJECT_COLON);
 
     // Copy the value stack as we need to mutate it. The collapse loop folds each
     // open container by popping its entries and pushing the single result, so a
@@ -2685,7 +2693,7 @@ static VALUE cResumableParser_partial_value_body(VALUE self)
     // most one, either for the missing-value placeholder pushed below or for the
     // result of folding an empty innermost container. That one spare slot keeps
     // rvalue_stack_push from growing (reallocating) this ALLOCV buffer.
-    long capa = parser.value_stack.head;
+    size_t capa = parser.value_stack.head;
     parser.value_stack.capa = capa + 1;
     VALUE tmpbuf, *value_stack_buffer = ALLOCV_N(VALUE, tmpbuf, parser.value_stack.capa);
     MEMCPY(value_stack_buffer, parser.value_stack.ptr, VALUE, capa);
@@ -2710,7 +2718,7 @@ static VALUE cResumableParser_partial_value_body(VALUE self)
             }
 
             case JSON_FRAME_ARRAY: {
-                long count = json_frame_entry_count(frame, state->value_stack);
+                size_t count = json_frame_entry_count(frame, state->value_stack);
                 json_push_value(state, config, json_decode_array(state, config, count));
                 json_frame_stack_pop(state->frames);
 
@@ -2718,7 +2726,7 @@ static VALUE cResumableParser_partial_value_body(VALUE self)
             }
 
             case JSON_FRAME_OBJECT: {
-                long count = json_frame_entry_count(frame, state->value_stack);
+                size_t count = json_frame_entry_count(frame, state->value_stack);
                 json_push_value(state, config, json_decode_object(state, config, count));
                 json_frame_stack_pop(state->frames);
                 break;

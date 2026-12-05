@@ -595,6 +595,9 @@ class JSONParserTest < Test::Unit::TestCase
     assert_equal too_deep_ary, ok
     ok = parse too_deep, max_nesting: 0
     assert_equal too_deep_ary, ok
+    ok = parse too_deep, max_nesting: 2**62
+    assert_equal too_deep_ary, ok
+    assert_raise(ArgumentError) { parse too_deep, max_nesting: -1 }
   end
 
   def test_backslash
