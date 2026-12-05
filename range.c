@@ -1637,6 +1637,9 @@ range_last(int argc, VALUE *argv, VALUE range)
 static VALUE
 range_min(int argc, VALUE *argv, VALUE range)
 {
+    /* nil means no count, as in Array#min and Enumerable#min */
+    if (argc == 1 && NIL_P(argv[0])) argc = 0;
+
     if (NIL_P(RANGE_BEG(range))) {
         rb_raise(rb_eRangeError, "cannot get the minimum of beginless range");
     }
@@ -1745,6 +1748,9 @@ range_min(int argc, VALUE *argv, VALUE range)
 static VALUE
 range_max(int argc, VALUE *argv, VALUE range)
 {
+    /* nil means no count, as in Array#max and Enumerable#max */
+    if (argc == 1 && NIL_P(argv[0])) argc = 0;
+
     VALUE e = RANGE_END(range);
     int nm = FIXNUM_P(e) || rb_obj_is_kind_of(e, rb_cNumeric);
 
