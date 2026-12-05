@@ -5802,6 +5802,10 @@ static VALUE
 pm_compile_shareable_constant_literal(rb_iseq_t *iseq, const pm_node_t *node, pm_scope_node_t *scope_node)
 {
     switch (PM_NODE_TYPE(node)) {
+      case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+      case PM_INTERPOLATED_SYMBOL_NODE:
+        if (!pm_static_literal_value_p(node, false)) return Qundef;
+        /* fall through */
       case PM_TRUE_NODE:
       case PM_FALSE_NODE:
       case PM_NIL_NODE:
@@ -5814,8 +5818,11 @@ pm_compile_shareable_constant_literal(rb_iseq_t *iseq, const pm_node_t *node, pm
       case PM_IMAGINARY_NODE:
       case PM_SOURCE_ENCODING_NODE:
         return pm_static_literal_value(iseq, node, scope_node);
+      case PM_INTERPOLATED_STRING_NODE:
+        if (!PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT)) return Qundef;
+        /* fall through */
       case PM_STRING_NODE:
-        return parse_static_literal_string(iseq, scope_node, node, &((const pm_string_node_t *) node)->unescaped);
+        return pm_string_literal_value(iseq, node, scope_node);
       case PM_ARRAY_NODE: {
         const pm_array_node_t *cast = (const pm_array_node_t *) node;
         VALUE result = rb_ary_new_capa(cast->elements.size);
