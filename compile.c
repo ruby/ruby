@@ -12959,6 +12959,7 @@ struct ibf_load {
     VALUE realpath_override;
     VALUE pathobj;
     VALUE pathobj_index;
+    VALUE dummy_frame_iseq;
     struct ibf_load_buffer *current_buffer;
 };
 
@@ -14355,7 +14356,12 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
 
     // push dummy frame
     rb_execution_context_t *ec = GET_EC();
-    VALUE dummy_frame = rb_vm_push_frame_fname(ec, rb_iseq_path(iseq));
+    VALUE path = rb_iseq_path(iseq);
+    if (!load->dummy_frame_iseq || rb_iseq_path((const rb_iseq_t *)load->dummy_frame_iseq) != path) {
+        rb_iseq_t *rb_iseq_alloc_with_dummy_path(VALUE fname);
+        RB_OBJ_WRITE(load->loader_obj, &load->dummy_frame_iseq, (VALUE)rb_iseq_alloc_with_dummy_path(path));
+    }
+    rb_vm_push_frame_dummy(ec, load->dummy_frame_iseq);
 
 #undef IBF_BODY_OFFSET
 
@@ -14452,7 +14458,6 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
 #endif
     verify_call_cache(iseq);
 
-    RB_GC_GUARD(dummy_frame);
     rb_vm_pop_frame_no_int(ec);
 }
 
@@ -15573,6 +15578,7 @@ ibf_loader_mark(void *ptr)
     rb_gc_mark(load->path_override);
     rb_gc_mark(load->realpath_override);
     rb_gc_mark(load->pathobj);
+    rb_gc_mark(load->dummy_frame_iseq);
     rb_gc_mark(load->iseq_list);
     rb_gc_mark(load->global_buffer.obj_list);
 }

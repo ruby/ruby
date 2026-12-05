@@ -464,14 +464,11 @@ rb_vm_pop_frame(rb_execution_context_t *ec)
 }
 
 // it pushes pseudo-frame with fname filename.
-VALUE
-rb_vm_push_frame_fname(rb_execution_context_t *ec, VALUE fname)
+void
+rb_vm_push_frame_dummy(rb_execution_context_t *ec, VALUE dmy_iseq)
 {
-    rb_iseq_t *rb_iseq_alloc_with_dummy_path(VALUE fname);
-    rb_iseq_t *dmy_iseq = rb_iseq_alloc_with_dummy_path(fname);
-
     vm_push_frame(ec,
-                  dmy_iseq, //const rb_iseq_t *iseq,
+                  (const rb_iseq_t *)dmy_iseq, //const rb_iseq_t *iseq,
                   VM_FRAME_MAGIC_DUMMY | VM_ENV_FLAG_LOCAL | VM_FRAME_FLAG_FINISH, // VALUE type,
                   ec->cfp->self, // VALUE self,
                   VM_BLOCK_HANDLER_NONE, // VALUE specval,
@@ -480,7 +477,14 @@ rb_vm_push_frame_fname(rb_execution_context_t *ec, VALUE fname)
                   ec->cfp->sp, // VALUE *sp,
                   0, // int local_size,
                   0); // int stack_max
+}
 
+VALUE
+rb_vm_push_frame_fname(rb_execution_context_t *ec, VALUE fname)
+{
+    rb_iseq_t *rb_iseq_alloc_with_dummy_path(VALUE fname);
+    rb_iseq_t *dmy_iseq = rb_iseq_alloc_with_dummy_path(fname);
+    rb_vm_push_frame_dummy(ec, (VALUE)dmy_iseq);
     return (VALUE)dmy_iseq;
 }
 
