@@ -113,7 +113,7 @@ mod snapshot_tests {
     }
 
     #[test]
-    fn test_remove_redundant_patch_points() {
+    fn test_optimize_patch_points() {
         eval("
             def test = 1 + 2 + 3
             test
@@ -134,12 +134,9 @@ mod snapshot_tests {
         bb3(v6:BasicObject):
           v8:Any = Snapshot FrameState { pc: 0x1000, stack: [], locals: [] }
           PatchPoint NoTracePoint, v8
-          v10:Fixnum[1] = Const Value(1)
-          v12:Fixnum[2] = Const Value(2)
-          v13:Any = Snapshot FrameState { pc: 0x1008, stack: [v10, v12], locals: [] }
-          PatchPoint MethodRedefined(Integer@0x1010, +@0x1018, cme:0x1020), v13
+          PatchPoint MethodRedefined(Integer@0x1008, +@0x1010, cme:0x1018), v8
           v35:Fixnum[6] = Const Value(6)
-          v21:Any = Snapshot FrameState { pc: 0x1048, stack: [v35], locals: [] }
+          v21:Any = Snapshot FrameState { pc: 0x1040, stack: [v35], locals: [] }
           CheckInterrupts
           Return v35
         ");
@@ -202,15 +199,15 @@ mod snapshot_tests {
         bb3(v6:BasicObject):
           v8:Any = Snapshot FrameState { pc: 0x1000, stack: [], locals: [] }
           PatchPoint NoTracePoint, v8
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, foo@0x1010, cme:0x1018), v8
           v11:Fixnum[3] = Const Value(3)
           v13:Fixnum[1] = Const Value(1)
           v15:Fixnum[2] = Const Value(2)
-          v16:Any = Snapshot FrameState { pc: 0x1008, stack: [v6, v11, v13, v15], locals: [] }
-          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1010, foo@0x1018, cme:0x1020), v16
+          v16:Any = Snapshot FrameState { pc: 0x1040, stack: [v6, v11, v13, v15], locals: [] }
           v24:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v6, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
           v25:Fixnum[0] = Const Value(0)
-          v26:Any = Snapshot FrameState { pc: 0x1008, stack: [v24, v13, v15, v11, v25], locals: [] }
-          v28:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [] }
+          v26:Any = Snapshot FrameState { pc: 0x1040, stack: [v24, v13, v15, v11, v25], locals: [] }
+          v28:Any = Snapshot FrameState { pc: 0x1040, stack: [], locals: [] }
           PushInlineFrame :foo, v24 (0x1048), num_args=4
           v39:Any = Snapshot FrameState { pc: 0x1068, stack: [v13, v15, v11], locals: [a=v13, b=v15, c=v11, ID(0)=v25], caller: v28 }
           v40:ArrayExact = NewArray v13, v15, v11
@@ -244,14 +241,14 @@ mod snapshot_tests {
         bb3(v6:BasicObject):
           v8:Any = Snapshot FrameState { pc: 0x1000, stack: [], locals: [] }
           PatchPoint NoTracePoint, v8
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, foo@0x1010, cme:0x1018), v8
           v11:Fixnum[1] = Const Value(1)
           v13:Fixnum[2] = Const Value(2)
-          v14:Any = Snapshot FrameState { pc: 0x1008, stack: [v6, v11, v13], locals: [] }
-          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1010, foo@0x1018, cme:0x1020), v14
+          v14:Any = Snapshot FrameState { pc: 0x1040, stack: [v6, v11, v13], locals: [] }
           v22:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v6, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
           v23:Fixnum[0] = Const Value(0)
-          v24:Any = Snapshot FrameState { pc: 0x1008, stack: [v22, v11, v13, v23], locals: [] }
-          v26:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [] }
+          v24:Any = Snapshot FrameState { pc: 0x1040, stack: [v22, v11, v13, v23], locals: [] }
+          v26:Any = Snapshot FrameState { pc: 0x1040, stack: [], locals: [] }
           PushInlineFrame :foo, v22 (0x1048), num_args=3
           v35:Any = Snapshot FrameState { pc: 0x1068, stack: [v11, v13], locals: [a=v11, b=v13, ID(0)=v23], caller: v26 }
           v36:ArrayExact = NewArray v11, v13
@@ -285,6 +282,7 @@ mod snapshot_tests {
         bb3(v6:BasicObject):
           v8:Any = Snapshot FrameState { pc: 0x1000, stack: [], locals: [] }
           PatchPoint NoTracePoint, v8
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, foo@0x1010, cme:0x1018), v8
           v11:Fixnum[5] = Const Value(5)
           v13:Fixnum[6] = Const Value(6)
           v15:Fixnum[4] = Const Value(4)
@@ -293,12 +291,11 @@ mod snapshot_tests {
           v21:Fixnum[2] = Const Value(2)
           v23:Fixnum[7] = Const Value(7)
           v25:Fixnum[8] = Const Value(8)
-          v26:Any = Snapshot FrameState { pc: 0x1008, stack: [v6, v11, v13, v15, v17, v19, v21, v23, v25], locals: [] }
-          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1010, foo@0x1018, cme:0x1020), v26
+          v26:Any = Snapshot FrameState { pc: 0x1040, stack: [v6, v11, v13, v15, v17, v19, v21, v23, v25], locals: [] }
           v34:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v6, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
           v35:Fixnum[0] = Const Value(0)
-          v36:Any = Snapshot FrameState { pc: 0x1008, stack: [v34, v11, v13, v19, v21, v17, v15, v23, v25, v35], locals: [] }
-          v38:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [] }
+          v36:Any = Snapshot FrameState { pc: 0x1040, stack: [v34, v11, v13, v19, v21, v17, v15, v23, v25, v35], locals: [] }
+          v38:Any = Snapshot FrameState { pc: 0x1040, stack: [], locals: [] }
           PushInlineFrame :foo, v34 (0x1048), num_args=9
           v59:Any = Snapshot FrameState { pc: 0x1068, stack: [v19, v21, v17, v15, v11, v13, v23, v25], locals: [five=v11, six=v13, a=v19, b=v21, c=v17, d=v15, e=v23, f=v25, ID(0)=v35], caller: v38 }
           v60:ArrayExact = NewArray v19, v21, v17, v15, v11, v13, v23, v25
@@ -356,6 +353,144 @@ mod snapshot_tests {
           PatchPoint NoTracePoint, v28
           CheckInterrupts
           Return v17
+        ");
+    }
+
+    #[test]
+    fn test_hoisted_patch_point_adopts_inline_frame_exit_state() {
+        eval("
+            def inner_reply(h) = h
+            def leaf(h) = inner_reply(h)
+            def test(x, y) = [:prefix, leaf(a: x, b: y)]
+            test(1, 2); test(1, 2)
+        ");
+        // Building the keyword hash ends the PatchPoint span, so `leaf`'s PushInlineFrame starts
+        // the next one. The PatchPoints hoisted out of the inlined frames adopt the inline frame's
+        // `exit_state` (i.e., the Snapshot of the original inline caller). Any later Snapshot would
+        // be wrong because the interpreter has to redo the send with its original arguments.
+        assert_snapshot!(optimized_hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb0():
+          Entries bb1, bb2
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          v4:BasicObject = LoadField v2, :y@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :x@1
+          v9:BasicObject = LoadArg :y@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          v15:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [x=v12, y=v13] }
+          PatchPoint NoTracePoint, v15
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1010, leaf@0x1018, cme:0x1020), v15
+          v17:StaticSymbol[:prefix] = Const Value(VALUE(0x1048))
+          v21:Any = Snapshot FrameState { pc: 0x1050, stack: [v17, v11, v12, v13], locals: [x=v12, y=v13] }
+          v33:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v11, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          v34:StaticSymbol[:a] = Const Value(VALUE(0x1058))
+          v35:StaticSymbol[:b] = Const Value(VALUE(0x1060))
+          v36:HashExact = NewHash v34: v12, v35: v13
+          PatchPoint NoTracePoint, v21
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1010, inner_reply@0x1068, cme:0x1070), v21
+          PatchPoint NoEPEscape(leaf), v21
+          PatchPoint NoEPEscape(test), v21
+          v25:Any = Snapshot FrameState { pc: 0x1098, stack: [v17, v36], locals: [x=v12, y=v13] }
+          v26:ArrayExact = NewArray v17, v36
+          v27:Any = Snapshot FrameState { pc: 0x10a0, stack: [v26], locals: [x=v12, y=v13] }
+          CheckInterrupts
+          Return v26
+        ");
+    }
+
+    #[test]
+    fn test_hoisted_patch_point_moves_above_skipped_code() {
+        eval("
+            FLAG = :old
+            @increments = 0
+
+            def set_flag(value)
+              Object.send(:remove_const, :FLAG)
+              Object.const_set(:FLAG, value)
+            end
+
+            def test(value)
+              set_flag(value)
+              @increments += 1
+              FLAG
+            end
+
+            test(:old); test(:old)
+        ");
+        // `set_flag` is inlined, and its call to `const_set` ends the PatchPoint span, so the next
+        // one starts right after that call. `FLAG`'s PatchPoint is hoisted there from just before
+        // the read of `FLAG`, which puts it ahead of the StoreField for `@increments += 1`. The
+        // codegen test `test_hoisted_patch_point_exit_runs_skipped_code_once` runs a method of
+        // this shape and only exercises an exit that skips over compiled code if the PatchPoint
+        // is placed this way.
+        assert_snapshot!(optimized_hir_string("test"), @"
+        fn test@<compiled>:11:
+        bb0():
+          Entries bb1, bb2
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :value@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :value@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v12:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [value=v10] }
+          PatchPoint NoTracePoint, v12
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1010, set_flag@0x1018, cme:0x1020), v12
+          PatchPoint StableConstantNames(0x1048, Object), v12
+          PatchPoint NoEPEscape(set_flag), v12
+          v15:Any = Snapshot FrameState { pc: 0x1050, stack: [v9, v10], locals: [value=v10] }
+          v54:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          v60:Any = Snapshot FrameState { pc: 0x1050, stack: [], locals: [value=v10] }
+          PushInlineFrame :set_flag, v54 (0x1058), num_args=1
+          v67:ClassSubclass[Object@0x1078] = Const Value(VALUE(0x1078))
+          v71:StaticSymbol[:remove_const] = Const Value(VALUE(0x1080))
+          v73:StaticSymbol[:FLAG] = Const Value(VALUE(0x1088))
+          v74:Any = Snapshot FrameState { pc: 0x1090, stack: [v67, v71, v73], locals: [value=v10], caller: v60 }
+          v75:BasicObject = Send v67, :send, v71, v73 # SendFallbackReason: Send: unsupported optimized method type Send
+          v76:Any = Snapshot FrameState { pc: 0x1098, stack: [v75], locals: [value=v10], caller: v60 }
+          PatchPoint NoEPEscape(set_flag), v76
+          PatchPoint NoTracePoint, v76
+          PatchPoint StableConstantNames(0x1048, Object), v76
+          PatchPoint MethodRedefined(#<Class:Object>@0x10a0, const_set@0x10a8, cme:0x10b0), v76
+          v82:ClassSubclass[Object@0x1078] = Const Value(VALUE(0x1078))
+          v86:StaticSymbol[:FLAG] = Const Value(VALUE(0x1088))
+          v88:Any = Snapshot FrameState { pc: 0x10d8, stack: [v82, v86, v10], locals: [value=v10], caller: v60 }
+          v102:BasicObject = CCallWithFrame v82, :Module#const_set@0x10e0, v86, v10
+          v90:Any = Snapshot FrameState { pc: 0x10e8, stack: [v102], locals: [value=v10], caller: v60 }
+          PatchPoint NoEPEscape(set_flag), v90
+          PatchPoint NoTracePoint, v90
+          PatchPoint NoEPEscape(test), v90
+          PatchPoint MethodRedefined(Integer@0x10f0, +@0x10f8, cme:0x1100), v90
+          PatchPoint StableConstantNames(0x1128, FLAG), v90
+          PopInlineFrame
+          v20:Any = Snapshot FrameState { pc: 0x1130, stack: [], locals: [value=v10] }
+          v23:CShape = LoadField v54, :shape_id@0x1138
+          v24:CShape[0x1139] = GuardBitEquals v23, CShape(0x1139) recompile
+          v25:BasicObject = LoadField v54, :@increments@0x113a
+          v29:Fixnum[1] = Const Value(1)
+          v30:Any = Snapshot FrameState { pc: 0x1140, stack: [v25, v29], locals: [value=v10] }
+          v58:Fixnum = GuardType v25, Fixnum recompile
+          v59:Fixnum = FixnumAdd v58, v29
+          StoreField v54, :@increments@0x113a, v59
+          v45:StaticSymbol[:old] = Const Value(VALUE(0x1148))
+          v48:Any = Snapshot FrameState { pc: 0x1150, stack: [v45], locals: [value=v10] }
+          CheckInterrupts
+          Return v45
         ");
     }
 }
