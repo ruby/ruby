@@ -1556,6 +1556,7 @@ rb_match_init_copy(VALUE obj, VALUE orig)
     RB_OBJ_WRITE(obj, &rm->str, RMATCH(orig)->str);
     RB_OBJ_WRITE(obj, &rm->regexp, RMATCH(orig)->regexp);
 
+    match_reuse(obj);
     match_set_regs(obj, RMATCH_NREGS(orig), RMATCH_BEG_PTR(orig), RMATCH_END_PTR(orig));
 
     const struct rmatch_offset *orig_offsets = RUBY_ATOMIC_PTR_LOAD(RMATCH(orig)->char_offset);
