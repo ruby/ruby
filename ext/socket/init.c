@@ -240,6 +240,10 @@ rsock_s_recvfrom(VALUE socket, int argc, VALUE *argv, enum sock_recv_type from)
             rb_sys_fail("recvfrom(2)");
     }
 
+    /* With MSG_TRUNC, Linux returns the full datagram length, which can
+     * exceed the buffer. Only buflen bytes were written. */
+    if (slen > buflen) slen = buflen;
+
     /* Resize the string to the amount of data received */
     rb_str_set_len(str, slen);
     switch (from) {
@@ -323,6 +327,8 @@ rsock_s_recvfrom_nonblock(VALUE sock, VALUE len, VALUE flg, VALUE str,
         }
         rb_syserr_fail(e, "recvfrom(2)");
     }
+    /* With MSG_TRUNC, Linux returns the full datagram length. */
+    if (slen > buflen) slen = buflen;
     if (slen != RSTRING_LEN(str)) {
         rb_str_set_len(str, slen);
     }
