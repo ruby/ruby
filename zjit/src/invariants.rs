@@ -11,6 +11,15 @@ use crate::stats::with_time_stat;
 use crate::stats::Counter::invalidation_time_ns;
 use crate::gc::remove_gc_offsets;
 
+/// Write a jump to the side exit at each patch point taken by the caller
+/// for the assumption being invalidated.
+///
+/// Entries for other assumptions stay in place. Sharing can make those
+/// entries redundant once their address has been patched. This is a known
+/// metadata leak: removing them would require scanning the invariant tables
+/// because they are keyed by assumption, not by patch address. If another
+/// assumption is invalidated later, rewriting the jump is idempotent: shared
+/// patch points have the same address and side exit.
 macro_rules! compile_patch_points {
     ($cb:expr, $patch_points:expr, $cause:ident, $($comment_args:tt)*) => {
         trace_invalidation(|| format!($($comment_args)*), || with_time_stat(invalidation_time_ns, || {

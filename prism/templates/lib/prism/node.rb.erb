@@ -691,7 +691,8 @@ module Ruby::Prism
         (<%= field.name %>.length == other.<%= field.name %>.length) &&
         <%= field.name %>.zip(other.<%= field.name %>).all? { |left, right| left === right }<%= " &&" if index != fields.length - 1 %>
         <%- elsif field.is_a?(Ruby::Prism::Template::Flags) -%>
-        (flags === other.flags)<%= " &&" if index != fields.length - 1 %>
+        <%- public_flags_mask = (1 << (Ruby::Prism::Template::COMMON_FLAGS_COUNT + field.values.length)) - 1 -%>
+        ((flags & <%= public_flags_mask %>) == (other.flags & <%= public_flags_mask %>))<%= " &&" if index != fields.length - 1 %>
         <%- else -%>
         (<%= field.name %> === other.<%= field.name %>)<%= " &&" if index != fields.length - 1 %>
         <%- end -%>

@@ -1592,12 +1592,14 @@ range_last(int argc, VALUE *argv, VALUE range)
  *    [4, 1]
  *
  *  With no argument and a block given,
- *  returns the return value of the last call to the block:
+ *  returns the minimum-valued element of +self+,
+ *  as determined by the block:
  *
  *    (1..4).min {|a, b| -(a <=> b) } # => 4
  *
  *  With non-negative integer argument +n+ given, and a block given,
- *  returns the return values of the last +n+ calls to the block in an array:
+ *  returns the +n+ minimum-valued elements of +self+,
+ *  as determined by the block, in an array:
  *
  *    (1..4).min(2) {|a, b| -(a <=> b) }  # => [4, 3]
  *    (1..4).min(50) {|a, b| -(a <=> b) } # => [4, 3, 2, 1]

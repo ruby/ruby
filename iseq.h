@@ -173,6 +173,7 @@ ISEQ_ORIGINAL_ISEQ_CLEAR(const rb_iseq_t *iseq)
                            RUBY_EVENT_RESCUE   | \
                            RUBY_EVENT_COVERAGE_LINE| \
                            RUBY_EVENT_COVERAGE_BRANCH)
+STATIC_ASSERT(iseq_trace_events_fit_in_iseq_events_t, (rb_iseq_events_t)ISEQ_TRACE_EVENTS == ISEQ_TRACE_EVENTS);
 
 #define ISEQ_NOT_LOADED_YET   IMEMO_FL_USER1
 #define ISEQ_USE_COMPILE_DATA IMEMO_FL_USER2
@@ -272,15 +273,12 @@ const rb_iseq_t *rb_iseq_ibf_load_bytes(const char *cstr, size_t, VALUE, VALUE);
 VALUE rb_iseq_ibf_load_extra_data(VALUE str);
 const rb_iseq_t *rb_iseq_dup_with_independent_caches(const rb_iseq_t *iseq);
 void rb_iseq_init_trace(rb_iseq_t *iseq);
-int rb_iseq_add_local_tracepoint_recursively(const rb_iseq_t *iseq, rb_event_flag_t turnon_events, VALUE tpval, unsigned int target_line, bool target_bmethod);
+int rb_iseq_add_local_tracepoint_recursively(const rb_iseq_t *iseq, rb_iseq_events_t turnon_events, VALUE tpval, unsigned int target_line, bool target_bmethod);
 int rb_iseq_remove_local_tracepoint_recursively(const rb_iseq_t *iseq, VALUE tpval, rb_ractor_t *r);
 const rb_iseq_t *rb_iseq_load_iseq(VALUE fname);
 const rb_iseq_t *rb_iseq_compile_iseq(VALUE str, VALUE fname);
 int rb_iseq_opt_frozen_string_literal(void);
 rb_hook_list_t *rb_iseq_local_hooks(const rb_iseq_t *iseq, rb_ractor_t *r, bool create);
-
-
-unsigned int *rb_iseq_insns_info_decode_positions(const struct rb_iseq_constant_body *body);
 
 int rb_vm_insn_addr2opcode(const void *addr);
 
@@ -297,10 +295,11 @@ void rb_iseq_mark_and_move_insn_storage(struct iseq_compile_data_storage *arena)
 
 VALUE rb_iseq_load(VALUE data, VALUE parent, VALUE opt);
 VALUE rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc);
-unsigned int rb_iseq_line_no(const rb_iseq_t *iseq, size_t pos);
+int rb_iseq_line_no(const rb_iseq_t *iseq, size_t pos);
 int rb_iseq_node_id(const rb_iseq_t *iseq, size_t pos);
-void rb_iseq_trace_set(const rb_iseq_t *iseq, rb_event_flag_t turnon_events);
-void rb_iseq_trace_set_all(rb_event_flag_t turnon_events);
+void rb_iseq_trace_set(const rb_iseq_t *iseq, rb_iseq_events_t turnon_events);
+void rb_iseq_trace_set_all(rb_iseq_events_t turnon_events);
+rb_iseq_events_t rb_iseq_events(const rb_iseq_t *iseq, size_t pos);
 
 struct rb_iseq_constant_body *rb_iseq_constant_body_alloc(void);
 VALUE rb_iseqw_new(const rb_iseq_t *iseq);
@@ -334,9 +333,11 @@ struct rb_compile_option_struct {
     int debug_level;
 };
 
-const struct iseq_insn_info *rb_iseq_insn_info_new(unsigned int iseq_size, const struct iseq_insn_info_entry *entries,
-                                                   const unsigned int *positions, unsigned int size,
-                                                   const uint8_t *node_ids, unsigned int node_ids_size);
+void rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_insn_info_entry *entries,
+                             const unsigned int *positions, unsigned int size,
+                             const uint8_t *node_ids, unsigned int node_ids_size);
+struct iseq_insn_info_entry rb_iseq_insn_info_at(const rb_iseq_t *iseq, size_t pos);
+int rb_iseq_previous_lineno(const rb_iseq_t *iseq, size_t pos);
 
 static inline const uint8_t *
 rb_iseq_insn_info_node_ids(const struct iseq_insn_info *info)

@@ -195,7 +195,7 @@ extern void rb_mmtk_call_gc_mark_children(MMTk_ObjectReference object);
 
 extern void rb_mmtk_handle_weak_references(MMTk_ObjectReference object, bool moving);
 
-extern void rb_mmtk_call_obj_free(MMTk_ObjectReference object);
+extern bool rb_mmtk_call_obj_free(MMTk_ObjectReference object);
 
 extern size_t rb_mmtk_vm_live_bytes(void);
 

@@ -803,6 +803,7 @@ typedef struct rb_objspace {
         size_t last_major_gc;
         size_t uncollectible_wb_unprotected_objects;
         size_t uncollectible_wb_unprotected_objects_limit;
+        size_t collectible_wb_unprotected_objects;
         size_t old_objects;
         size_t old_objects_limit;
 
@@ -881,6 +882,7 @@ typedef struct rb_global_objspace {
         int arena_count;                        /* current mapped arenas (for GC.stat total_pages) */
         int advised_count;                      /* page bodies with MADV_* applied (for GC.stat discarded pages) */
         size_t arenas_unmapped;                 /* cumulative arenas munmapped (for GC.stat) */
+        bool reclaim_pending;                   /* a body was released since the last page_pool_reclaim */
     } page_pool;
 
     /* Pages held by zombie objspaces (sum of their zombie_pages), and what was left of
@@ -1009,6 +1011,7 @@ global_objspace_init(void)
         g->tdata_unsafe_free_cache = NULL;
         g->tdata_unsafe_free_cache_len = 0;
         g->page_pool.arenas_unmapped = 0;
+        g->page_pool.reclaim_pending = false;
         g->page_pool.can_advise = page_pool_advise_supported();
         global_objspace = g;
     }
@@ -2853,6 +2856,7 @@ page_pool_release_locked(struct heap_page_body *body, struct arena_descriptor *a
 
     arena->free_mask |= bit;
     arena->zeroed_mask &= ~bit;
+    global_objspace->page_pool.reclaim_pending = true;
     asan_poison_memory_region(body, HEAP_PAGE_SIZE);
 }
 #endif
@@ -2885,6 +2889,13 @@ page_pool_reclaim(rb_global_objspace_t *g)
     if (!HEAP_PAGE_ALLOC_USE_MMAP) return;
 #ifdef HAVE_MMAP
     rb_native_mutex_lock(&g->page_pool.lock);
+
+    /* Only a release can create a body to advise or a fully free arena to unmap. */
+    if (!g->page_pool.reclaim_pending) {
+        rb_native_mutex_unlock(&g->page_pool.lock);
+        return;
+    }
+    g->page_pool.reclaim_pending = false;
 
     /* Step A — advise free bodies (immediate release: drop RSS now if the platform
      * allows).  The mask is in address order, so walking it issues one call per run of
@@ -5844,8 +5855,9 @@ gc_sweep_finish(rb_objspace_t *objspace)
 
     gc_prof_set_heap_info(objspace);
     heap_pages_free_unused_pages(objspace);
-    if (rb_gc_single_objspace_p() && is_full_marking(objspace)) {
-        /* gc_marks_finish retains ~2/3 of empty pages in objspace->empty_pages for reuse,
+    if (rb_gc_single_objspace_p()) {
+        /* Also on minors: majors may be rare or disabled (rgengc_allow_full_mark: false).
+         * gc_marks_finish retains ~2/3 of empty pages in objspace->empty_pages for reuse,
          * only the excess reaches the pool. */
         page_pool_reclaim(global_objspace);
     }
@@ -6462,6 +6474,13 @@ gc_mark_set(rb_objspace_t *objspace, VALUE obj)
 static void
 gc_aging(rb_objspace_t *objspace, VALUE obj)
 {
+    struct heap_page *page = GET_HEAP_PAGE(obj);
+    bool wb_unprotected = RVALUE_PAGE_WB_UNPROTECTED(page, obj);
+
+    if (wb_unprotected) {
+        page->objspace->rgengc.collectible_wb_unprotected_objects++;
+    }
+
     /* Disable aging if Major GC's are disabled. This will prevent longish lived
      * objects filling up the heap at the expense of marking many more objects.
      *
@@ -6472,12 +6491,10 @@ gc_aging(rb_objspace_t *objspace, VALUE obj)
     if(!gc_config_full_mark_val)
         return;
 
-    struct heap_page *page = GET_HEAP_PAGE(obj);
-
     GC_ASSERT(RVALUE_MARKING(objspace, obj) == FALSE);
     check_rvalue_consistency(objspace, obj);
 
-    if (!RVALUE_PAGE_WB_UNPROTECTED(page, obj)) {
+    if (!wb_unprotected) {
         if (!RVALUE_OLD_P(objspace, obj)) {
             int t = BUILTIN_TYPE(obj);
             if (t == T_CLASS || t == T_MODULE || t == T_ICLASS) {
@@ -8276,6 +8293,7 @@ gc_marks_start(rb_objspace_t *objspace, int full_mark)
     /* start marking */
     gc_report(1, objspace, "gc_marks_start: (%s)\n", full_mark ? "full" : "minor");
     gc_mode_transition(objspace, gc_mode_marking);
+    objspace->rgengc.collectible_wb_unprotected_objects = 0;
 
     if (full_mark) {
         size_t incremental_marking_steps = (objspace->rincgc.pooled_slots / INCREMENTAL_MARK_STEP_ALLOCATIONS) + 1;
@@ -9902,6 +9920,7 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
          * not re-check against a stale local cycle. */
         objspace->last_cycle_pinned = 0;
         objspace->rgengc.uncollectible_wb_unprotected_objects = 0;
+        objspace->rgengc.collectible_wb_unprotected_objects = 0;
         objspace->rgengc.old_objects = 0;
         objspace->profile.count++;
         objspace->profile.global_gc_count++;
@@ -10193,6 +10212,7 @@ gc_make_mid_mark_objspace_absorbable(rb_objspace_t *src)
     }
     objspace->rgengc.old_objects = 0;
     objspace->rgengc.uncollectible_wb_unprotected_objects = 0;
+    objspace->rgengc.collectible_wb_unprotected_objects = 0;
     objspace->marked_slots = 0;
 }
 
@@ -10418,6 +10438,7 @@ objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src)
     /* Counters inherited by dst. */
     dst->rgengc.old_objects += src->rgengc.old_objects;
     dst->rgengc.uncollectible_wb_unprotected_objects += src->rgengc.uncollectible_wb_unprotected_objects;
+    dst->rgengc.collectible_wb_unprotected_objects += src->rgengc.collectible_wb_unprotected_objects;
     dst->shareable_objects += src->shareable_objects;
 
     /* Merged pages carry src's mark/age state, so dst rebuilds its view at the next
@@ -10547,6 +10568,9 @@ rb_gc_impl_prepare_heap(void *objspace_ptr)
     objspace->heap_pages.allocatable_bytes = 0;
     heap_pages_freeable_pages = objspace->empty_pages_count;
     heap_pages_free_unused_pages(objspace_ptr);
+    if (rb_gc_single_objspace_p()) {
+        page_pool_reclaim(global_objspace);
+    }
     GC_ASSERT(heap_pages_freeable_pages == 0);
     GC_ASSERT(objspace->empty_pages_count == 0);
 
@@ -11207,6 +11231,7 @@ enum gc_stat_sym {
     gc_stat_sym_total_moved_objects,
     gc_stat_sym_remembered_wb_unprotected_objects,
     gc_stat_sym_remembered_wb_unprotected_objects_limit,
+    gc_stat_sym_collectible_wb_unprotected_objects,
     gc_stat_sym_old_objects,
     gc_stat_sym_old_objects_limit,
 #if RGENGC_ESTIMATE_OLDMALLOC
@@ -11264,6 +11289,7 @@ setup_gc_stat_symbols(void)
     S(total_moved_objects);
     S(remembered_wb_unprotected_objects);
     S(remembered_wb_unprotected_objects_limit);
+    S(collectible_wb_unprotected_objects);
     S(old_objects);
     S(old_objects_limit);
 #if RGENGC_ESTIMATE_OLDMALLOC
@@ -11429,6 +11455,7 @@ rb_gc_impl_stat(void *objspace_ptr, VALUE hash_or_sym)
     SET(total_moved_objects, objspace->rcompactor.total_moved);
     SET(remembered_wb_unprotected_objects, objspace->rgengc.uncollectible_wb_unprotected_objects);
     SET(remembered_wb_unprotected_objects_limit, objspace->rgengc.uncollectible_wb_unprotected_objects_limit);
+    SET(collectible_wb_unprotected_objects, objspace->rgengc.collectible_wb_unprotected_objects);
     SET(old_objects, objspace->rgengc.old_objects);
     SET(old_objects_limit, objspace->rgengc.old_objects_limit);
 #if RGENGC_ESTIMATE_OLDMALLOC

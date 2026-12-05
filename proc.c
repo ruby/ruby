@@ -468,6 +468,8 @@ refinement_memo_set(const rb_iseq_t *src_iseq, VALUE recipe, const rb_iseq_t *co
 
     RB_VM_LOCKING() {
         if (!refinement_memo_map) {
+            /* Mutated by Ractors only under the VM lock. Keys and values are shareable. */
+            RB_OBJ_SET_SHAREABLE(new_map);
             rb_vm_register_global_object(new_map);
             refinement_memo_map = new_map;
         }
@@ -1404,7 +1406,7 @@ bind_location(VALUE bindval)
     const rb_binding_t *bind;
     GetBindingPtr(bindval, bind);
     loc[0] = pathobj_path(bind->pathobj);
-    loc[1] = INT2FIX(bind->first_lineno);
+    loc[1] = INT2NUM(bind->first_lineno);
 
     return rb_ary_new4(2, loc);
 }
@@ -4411,6 +4413,11 @@ method_super_method(VALUE method)
         if (RICLASS_FOR_REFINEMENT_P(klass)) {
             // Refined methods need this check before superclass determination
             klass = RBASIC(klass)->klass;
+        }
+        else if (data->me->defined_class && RB_TYPE_P(data->me->defined_class, T_CLASS) &&
+                 data->me->owner != data->me->defined_class) {
+            // Alias of a superclass method: super in its body starts above the original class
+            klass = data->me->defined_class;
         }
         super_class = RCLASS_SUPER(RCLASS_ORIGIN(klass));
         mid = def->original_id;

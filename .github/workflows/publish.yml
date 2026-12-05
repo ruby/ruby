@@ -18,12 +18,16 @@ jobs:
   release:
     # ruby/setup-ruby has no Ruby 3.3.4 build for ubuntu-26.04
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # dispatch docker-official-images.yml
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1.346.0
         with:
           ruby-version: 3.3.4
 
@@ -96,23 +100,26 @@ jobs:
             https://api.github.com/repos/ruby/docker-images/dispatches \
             -d "{\"event_type\": \"build\", \"client_payload\": {\"ruby_version\": \"${RUBY_VERSION}\"}}"
 
+      # matzbot's classic PAT: it's a collaborator on docker-library/ruby, which a fine-grained PAT can't reach
       - name: Update docker-library/ruby
         run: |
-          curl -L -X POST \
-            -H "Authorization: Bearer ${{ secrets.MATZBOT_GITHUB_WORKFLOW_TOKEN }}" \
+          curl -L --fail-with-body -X POST \
+            -H "Authorization: Bearer ${{ secrets.MATZBOT_DOCKER_LIBRARY_TOKEN }}" \
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             https://api.github.com/repos/docker-library/ruby/actions/workflows/update.yml/dispatches \
             -d "{\"ref\": \"master\", \"inputs\": {\"version\": \"${RUBY_VERSION}\"}}"
+        continue-on-error: true
 
       - name: File a docker-library/official-images PR once docker-library/ruby is updated
         run: |
-          curl -L -X POST \
-            -H "Authorization: Bearer ${{ secrets.MATZBOT_GITHUB_WORKFLOW_TOKEN }}" \
+          curl -L --fail-with-body -X POST \
+            -H "Authorization: Bearer ${{ github.token }}" \
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             https://api.github.com/repos/ruby/ruby/actions/workflows/docker-official-images.yml/dispatches \
             -d "{\"ref\": \"master\", \"inputs\": {\"version\": \"${RUBY_VERSION}\"}}"
+        continue-on-error: true
 
       - name: Build snapcraft packages
         run: |

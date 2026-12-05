@@ -2780,6 +2780,8 @@ io_fillbuf(rb_io_t *fptr)
     return 0;
 }
 
+static int io_readconv_pending_p(rb_io_t *fptr);
+
 /*
  *  call-seq:
  *    eof -> true or false
@@ -2831,7 +2833,11 @@ rb_io_eof(VALUE io)
         return RBOOL(eof(fptr->fd));
     }
 #endif
-    return RBOOL(io_fillbuf(fptr) < 0);
+    if (io_fillbuf(fptr) >= 0) return Qfalse;
+    /* The converter can still hold input it has consumed: UTF8-MAC keeps
+     * the last character in case a combining mark follows. */
+    if (fptr->readconv) return RBOOL(!io_readconv_pending_p(fptr));
+    return Qtrue;
 }
 
 /*
@@ -3430,6 +3436,13 @@ more_char(rb_io_t *fptr)
     if (v != MORE_CHAR_SUSPENDED && v != MORE_CHAR_FINISHED)
         rb_exc_raise(v);
     return v;
+}
+
+/* For eof?: whether a read would still return characters. */
+static int
+io_readconv_pending_p(rb_io_t *fptr)
+{
+    return more_char(fptr) != MORE_CHAR_FINISHED || READ_CHAR_PENDING(fptr);
 }
 
 static VALUE
@@ -14896,6 +14909,8 @@ static VALUE
 argf_closed(VALUE argf)
 {
     next_argv();
+    /* no file has been opened yet, e.g. the first one raised ENOENT */
+    if (NIL_P(ARGF.current_file)) return Qtrue;
     ARGF_FORWARD(0, 0);
     return rb_io_closed_p(ARGF.current_file);
 }
@@ -15878,7 +15893,7 @@ set_LAST_READ_LINE(VALUE val, ID _x, VALUE *_y)
  *  - #readchar: Returns the next character read from +self+;
  *    same as #getc, but raises an exception on end-of-stream.
  *  - #readline: Returns the next line read from +self+;
- *    same as #getline, but raises an exception of end-of-stream.
+ *    same as #gets, but raises an exception on end-of-stream.
  *  - #readlines: Returns an array of all lines read read from +self+.
  *  - #readpartial: Returns up to the given number of bytes from +self+.
  *

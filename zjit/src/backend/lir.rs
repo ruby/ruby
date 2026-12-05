@@ -952,8 +952,10 @@ pub enum Insn {
     /// distance from it in turn.
     ///
     /// Zero-width whenever there is already enough room, which is the common
-    /// case.
-    PatchPointPad,
+    /// case. The label is this patch point's side exit, which decides whether
+    /// it can share the preceding patch point's address instead; see
+    /// [`patch_point_shares_address`].
+    PatchPointPad(Label),
 
     /// Space reserved at a boundary that a preceding PatchPoint's invalidation
     /// jump must not cross: the start of a non-entry block, the start of a side
@@ -1053,7 +1055,7 @@ macro_rules! for_each_operand_impl {
             Insn::Breakpoint | Insn::Abort |
             Insn::Comment(_) |
             Insn::CPop { .. } |
-            Insn::PatchPointPad |
+            Insn::PatchPointPad(_) |
             Insn::PosMarker(_) |
             Insn::PosMarkerAtBlockEnd(_) => {},
 
@@ -1244,7 +1246,7 @@ impl Insn {
             Insn::Not { .. } => "Not",
             Insn::Or { .. } => "Or",
             Insn::PatchPoint(..) => "PatchPoint",
-            Insn::PatchPointPad => "PatchPointPad",
+            Insn::PatchPointPad(_) => "PatchPointPad",
             Insn::PosMarker(_) => "PosMarker",
             Insn::PosMarkerAtBlockEnd(_) => "PosMarkerAtBlockEnd",
             Insn::RShift { .. } => "RShift",
@@ -2823,10 +2825,16 @@ impl Assembler
                             new_ids.push(None);
                         }
                     } else {
-                        if call_result_live {
+                        // When no pop writes C_RET, the result can be moved after the pops directly.
+                        let result_reg = if survivor_regs.contains(&C_RET_OPND) {
+                            Opnd::Reg(SCRATCH_REG)
+                        } else {
+                            C_RET_OPND
+                        };
+                        if call_result_live && result_reg != C_RET_OPND {
                             // Save CCall result to scratch immediately, before pops
                             // can clobber either C_RET or the output register.
-                            new_insns.push(Insn::Mov { dest: Opnd::Reg(SCRATCH_REG), src: C_RET_OPND });
+                            new_insns.push(Insn::Mov { dest: result_reg, src: C_RET_OPND });
                             new_ids.push(None);
                         }
 
@@ -2843,7 +2851,7 @@ impl Assembler
                         if call_result_live {
                             // Move result from scratch to output AFTER all pops.
                             let out = Self::rewritten_opnd(out, intervals, alloc_regs);
-                            new_insns.push(Insn::Mov { dest: out, src: Opnd::Reg(SCRATCH_REG) });
+                            new_insns.push(Insn::Mov { dest: out, src: result_reg });
                             new_ids.push(None);
                         }
                     }
@@ -3450,6 +3458,29 @@ impl Assembler
 
         live_in
     }
+}
+
+/// A patch point that a backend has emitted.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct PatchPointSite {
+    /// Where invalidation writes its jump.
+    pub pos: usize,
+    /// Where that jump goes.
+    pub side_exit: Label,
+}
+
+/// Whether a patch point at `write_pos` can share the address of
+/// `last_patch_point` instead of being padded away from it. That's safe when
+/// both have the same side exit, since invalidating either one writes the same
+/// jump there. Consecutive HIR PatchPoints often have the same FrameState, and
+/// so the same side exit.
+///
+/// Side exits only compare equal when `compile_exits` gives both patch points
+/// the same label. With `--zjit-stats`, in test builds, or when
+/// `--zjit-trace-exits` traces the exit, each patch point gets its own counted
+/// exit, so none of them share an address.
+pub fn patch_point_shares_address(last_patch_point: Option<PatchPointSite>, write_pos: usize, side_exit: Label) -> bool {
+    last_patch_point == Some(PatchPointSite { pos: write_pos, side_exit })
 }
 
 /// Return a result of fmt::Display for Assembler without escape sequence
@@ -4147,8 +4178,8 @@ impl Assembler {
         self.push_insn(Insn::PatchPoint(Box::new(PatchPointData { target, invariant, version })));
     }
 
-    pub fn patch_point_pad(&mut self) {
-        self.push_insn(Insn::PatchPointPad);
+    pub fn patch_point_pad(&mut self, side_exit: Label) {
+        self.push_insn(Insn::PatchPointPad(side_exit));
     }
 
     pub fn boundary_pad(&mut self) {
@@ -4258,32 +4289,35 @@ impl Assembler {
     }
 
     /// This is used for trampolines that don't allow scratch registers.
-    /// Linearizes all blocks into a single giant block.
-    pub fn resolve_parallel_mov_pass(self) -> Assembler {
-        let mut asm_local = Assembler::new_with_asm_without_blocks(&self);
+    /// Works on each block in place. The caller is responsible for calling
+    /// [`Self::linearize`] afterwards.
+    pub fn resolve_parallel_mov_pass(&mut self) {
+        for block in self.basic_blocks.iter_mut() {
+            // Rebuild the block without redundant moves
+            let insns = take(&mut block.insns);
+            block.insn_ids.clear();
 
-        // Create one giant block to linearize everything into
-        asm_local.new_block_without_id("linearized");
-
-        // Get linearized instructions with branch parameters expanded into ParallelMov
-        let linearized_insns = self.linearize_instructions();
-
-        // TODO: Aaron, this could be better. We don't need to do this, FIXME
-        // Process each linearized instruction
-        for insn in linearized_insns {
-            match insn {
-                Insn::Mov { dest, src } => {
-                    if src != dest {
-                        asm_local.push_insn(insn);
-                    }
-                },
-                _ => {
-                    asm_local.push_insn(insn);
+            for insn in insns {
+                match insn {
+                    Insn::Mov { dest, src } if src == dest => {}
+                    _ => block.push_insn(insn),
                 }
             }
         }
+    }
 
-        asm_local
+    /// Linearize all blocks into a single giant block
+    pub fn linearize(self) -> Assembler {
+        let mut asm = Assembler::new_with_asm_without_blocks(&self);
+
+        // Create one giant block to linearize everything into
+        asm.new_block_without_id("linearized");
+
+        for insn in self.linearize_instructions() {
+            asm.push_insn(insn);
+        }
+
+        asm
     }
 }
 
@@ -5304,5 +5338,57 @@ mod tests {
             }
         });
         assert!(has_stack_opnd, "v0 should be rewritten to a Stack memory operand");
+    }
+
+    #[test]
+    fn test_compile_exits_deduplicates_side_exits_that_restore_the_same_state() {
+        use crate::backend::current::ALLOC_REGS;
+        use crate::cruby::rb_iseq_pc_at_idx;
+        use crate::cruby::test_utils::{compile_to_iseq, with_rubyvm};
+
+        let iseq = compile_to_iseq("nil");
+
+        let (num_side_exits, num_jit_frames) = with_rubyvm(|| {
+            crate::options::rb_zjit_prepare_options(); // Allow `get_option!` in Assembler.
+            let mut asm = Assembler::new();
+            let bb0 = asm.new_block(hir::BlockId(0), true, 0);
+            asm.set_current_block(bb0);
+
+            let side_exit_at = |insn_idx: u32| {
+                let pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
+                Target::SideExit(Box::new(SideExitTarget {
+                    reason: SideExitReason::Interrupt,
+                    exit: SideExit {
+                        pc: Opnd::const_ptr(pc),
+                        iseq,
+                        vm_stack_size: 0,
+                        stack_map: SideExitStackMap {
+                            stack: vec![],
+                            frame_depth: 0,
+                            jit_frame: PendingJITFrame::new_iseq(pc, iseq),
+                        },
+                        recompile: None,
+                    },
+                }))
+            };
+
+            // The first two side exits restore the same state, so they share exit code. The third
+            // one restores a different PC, so it needs exit code of its own.
+            let opnd = Opnd::Reg(ALLOC_REGS[0]);
+            asm.push_insn(Insn::Joz(opnd, side_exit_at(0)));
+            asm.push_insn(Insn::Joz(opnd, side_exit_at(0)));
+            asm.push_insn(Insn::Joz(opnd, side_exit_at(1)));
+
+            let jit_frames_before = ZJITState::get_jit_frames().len();
+            let num_side_exits = asm.compile_exits().iter().filter(|insn| {
+                matches!(insn, Insn::Label(Target::Label(label)) if asm.label_names[label.0] == LabelName::Static("side_exit"))
+            }).count();
+
+            (num_side_exits, ZJITState::get_jit_frames().len() - jit_frames_before)
+        });
+
+        assert_eq!(2, num_side_exits);
+        // Only a side exit whose code gets compiled allocates a JITFrame.
+        assert_eq!(2, num_jit_frames);
     }
 }

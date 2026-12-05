@@ -584,8 +584,12 @@ rb_math_log(int argc, const VALUE *argv)
         else if (b == 0.0) {
             return DBL2NUM(-0.0);
         }
-        d = log_intermediate(d) / log_intermediate(b);
-        d += (numbits - numbits_2) / log2(b);
+        if (numbits || numbits_2) {
+            d = (log2(d) + numbits) / (log2(b) + numbits_2);
+        }
+        else {
+            d = log_intermediate(d) / log_intermediate(b);
+        }
     }
     else {
         /* check for pole error */
@@ -871,8 +875,8 @@ math_frexp(VALUE unused_obj, VALUE x)
  *    ldexp(-0.5, 2)       # => -2.0
  *    ldexp(-0.5, 1)       # => -1.0
  *    ldexp(0.0, 0)        # => 0.0
- *    ldexp(-0.5, 1)       # => 1.0
- *    ldexp(-0.5, 2)       # => 2.0
+ *    ldexp(0.5, 1)        # => 1.0
+ *    ldexp(0.5, 2)        # => 2.0
  *    ldexp(INFINITY, -1)  # => Infinity
  *
  *  Related: Math.frexp (inverse of Math.ldexp).

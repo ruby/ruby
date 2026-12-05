@@ -727,6 +727,7 @@ bool ruby_vm_keep_script_lines;
 
 #ifdef RB_THREAD_LOCAL_SPECIFIER
 RB_THREAD_LOCAL_SPECIFIER rb_execution_context_t *ruby_current_ec;
+RUBY_DEBUG_EXPORT_TLS(ruby_debug_current_ec, ruby_current_ec)
 
 #ifdef RUBY_NT_SERIAL
 RB_THREAD_LOCAL_SPECIFIER rb_atomic_t ruby_nt_serial;
@@ -1935,8 +1936,16 @@ invoke_iseq_block_from_c(rb_execution_context_t *ec, const struct rb_captured_bl
     cfp->sp = stack_argv + argc;
     MEMCPY(stack_argv, use_argv, VALUE, argc); // restrict: new stack space
 
-    opt_pc = vm_yield_setup_args(ec, iseq, argc, stack_argv, flags, passed_block_handler,
-                                 (is_lambda ? arg_setup_method : arg_setup_block));
+    // A simple ISEQ given exactly its lead parameters needs no argument setup. A non-lambda block autosplats
+    // a single argument for a parameter list like |a, |, so leave that case to vm_yield_setup_args().
+    if (flags == 0 && rb_simple_iseq_p(iseq) && argc == ISEQ_BODY(iseq)->param.lead_num &&
+        (is_lambda || argc != 1 || ISEQ_BODY(iseq)->param.flags.ambiguous_param0)) {
+        opt_pc = 0;
+    }
+    else {
+        opt_pc = vm_yield_setup_args(ec, iseq, argc, stack_argv, flags, passed_block_handler,
+                                     (is_lambda ? arg_setup_method : arg_setup_block));
+    }
     cfp->sp = sp;
 
     if (me == NULL) {
@@ -2969,6 +2978,7 @@ vm_exec(rb_execution_context_t *ec)
     EC_POP_TAG();
     return result;
 }
+RUBY_DEBUG_EXPORT(ruby_debug_vm_exec, vm_exec)
 
 static inline VALUE
 vm_exec_loop(rb_execution_context_t *ec, enum ruby_tag_type state,
@@ -3038,12 +3048,12 @@ zjit_check_owned_slot(const rb_control_frame_t *cfp, const zjit_jit_frame_t *jit
 
     const rb_iseq_t *iseq = jit_frame->iseq;
     const char *label = "(no iseq)";
-    unsigned int line = 0;
+    int line = 0;
     if (iseq && jit_frame->pc) {
         label = RSTRING_PTR(ISEQ_BODY(iseq)->location.label);
         line = rb_iseq_line_no(iseq, jit_frame->pc - ISEQ_BODY(iseq)->iseq_encoded);
     }
-    rb_bug("ZJIT: stack map opcode %d writes %p, at or above cfp->sp %p (ep=%p, %s:%u). "
+    rb_bug("ZJIT: stack map opcode %d writes %p, at or above cfp->sp %p (ep=%p, %s:%d). "
            "That slot belongs to a frame pushed over this frame's operand stack.",
            i, (const void *)slot, (const void *)cfp->sp,
            (const void *)cfp->ep, label, line);
@@ -5095,6 +5105,7 @@ Init_VM(void)
 
         /* create vm object */
         vm->self = TypedData_Wrap_Struct(rb_cRubyVM, &vm_data_type, vm);
+        RB_OBJ_SET_SHAREABLE(vm->self);
 
         /* create main thread */
         th->self = TypedData_Wrap_Struct(rb_cThread, &thread_data_type, th);

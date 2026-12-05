@@ -65,18 +65,21 @@ calc_pos(const rb_iseq_t *iseq, const VALUE *pc, int *lineno, int *node_id)
         VM_ASSERT((unsigned int)n <= ISEQ_BODY(iseq)->iseq_size);
         ASSUME(n >= 0);
         size_t pos = n; /* no overflow */
+        int line;
         if (LIKELY(pos)) {
-            /* use pos-1 because PC points next instruction at the beginning of instruction */
+            /* PC points to the next instruction, so use the one ending at pos */
+            line = rb_iseq_previous_lineno(iseq, pos);
             pos--;
         }
-#if VMDEBUG && defined(HAVE_BUILTIN___BUILTIN_TRAP)
         else {
+#if VMDEBUG && defined(HAVE_BUILTIN___BUILTIN_TRAP)
             /* SDR() is not possible; that causes infinite loop. */
             rb_print_backtrace(stderr);
             __builtin_trap();
-        }
 #endif
-        if (lineno) *lineno = rb_iseq_line_no(iseq, pos);
+            line = rb_iseq_line_no(iseq, pos);
+        }
+        if (lineno) *lineno = line;
         if (node_id) *node_id = rb_iseq_node_id(iseq, pos);
         return 1;
     }
@@ -193,7 +196,7 @@ location_lineno(rb_backtrace_location_t *loc)
 static VALUE
 location_lineno_m(VALUE self)
 {
-    return INT2FIX(location_lineno(location_ptr(self)));
+    return INT2NUM(location_lineno(location_ptr(self)));
 }
 
 VALUE rb_mod_name0(VALUE klass, bool *permanent);

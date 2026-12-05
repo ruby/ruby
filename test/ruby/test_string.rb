@@ -1354,6 +1354,31 @@ class TestString < Test::Unit::TestCase
     };
   end
 
+  def test_initialize_capacity_chilled_string_warning
+    return unless @cls == String
+
+    assert_separately(["-W:deprecated"], "#{<<-"{#"}\n#{<<-'};'}")
+    $target = "abcd"
+    END {
+      $target.__send__(:initialize, capacity: 4096)
+      $target << ("\0\0\0D" * 1024).force_encoding(Encoding::UTF_32BE)
+      assert_equal(Encoding::UTF_32BE, $target.encoding)
+      assert_equal(4096, $target.bytesize)
+    }
+    {#
+      module ChangeEncodingWarning
+        def warn(message, category: nil, **kwargs)
+          if category == :deprecated
+            $target.force_encoding(Encoding::UTF_32BE)
+            return nil
+          end
+          super
+        end
+      end
+      Warning.extend(ChangeEncodingWarning)
+    };
+  end
+
   def test_append_as_bytes_chilled_string_warning
     return unless @cls == String
     # The argument grows inside the chilled string warning: the capacity
@@ -3118,6 +3143,11 @@ class TestString < Test::Unit::TestCase
     s = S("\xff").b
     assert_not_predicate(s, :ascii_only?)
     assert_predicate(s.succ, :ascii_only?, bug)
+
+    s = S("\x7F").force_encoding("ISO-8859-1")
+    assert_predicate(s, :ascii_only?)
+    assert_not_predicate(s.succ, :ascii_only?)
+    assert_raise(Encoding::CompatibilityError) { s.succ + "\u00e9" }
   end
 
   def test_succ!
@@ -5009,6 +5039,131 @@ class TestString < Test::Unit::TestCase
         rescue TypeError
         end
       RUBY
+    end
+  end
+
+  def test_bytesplice_self_with_different_length
+    bug22710 = '[Bug #22710]'
+    [
+      ["lohello", "hello", 0, 0, 3, 2],
+      ["hellohe", "hello", 5, 0, 0, 2],
+      ["hhellello", "hello", 1, 0, 0, 4],
+      ["hhellllo", "hello", 1, 1, 0, 4],
+      ["hellohello", "hello", 0, 0, 0, 5],
+      ["ho", "hello", 0, 4, 0, 1],
+      ["oo", "hello", 0, 4, 4, 1],
+      ["ちはこんにちは", "こんにちは", 0, 0, 9, 6],
+    ].each do |expected, str, beg, len, vbeg, vlen|
+      s = S(str)
+      assert_equal(expected, s.bytesplice(beg, len, s, vbeg, vlen), bug22710)
+      s = S(str)
+      assert_equal(expected,
+                   s.bytesplice(beg...beg + len, s, vbeg...vbeg + vlen),
+                   bug22710)
+    end
+  end
+
+  def test_bytesplice_coderange_of_partial_source
+    bug22711 = '[Bug #22711]'
+    [
+      [0, 1, "a\u00e9", 0, 1, "abc", true],
+      [0, 0, "a\u00e9", 1, 2, "\u00e9abc", false],
+      [3, 0, "\u00e9a", 2, 1, "abca", true],
+      [0, 1, "a\xff", 0, 1, "abc", true],
+    ].each do |beg, len, val, vbeg, vlen, expected, ascii_only|
+      [
+        [beg, len, val, vbeg, vlen],
+        [beg...beg + len, val, vbeg...vbeg + vlen],
+      ].each do |args|
+        s = S("abc")
+        s.ascii_only?
+        val.valid_encoding?
+        s.bytesplice(*args)
+        assert_equal(expected, s, bug22711)
+        assert_equal(ascii_only, s.ascii_only?, bug22711)
+        assert_predicate(s, :valid_encoding?, bug22711)
+        assert_equal(expected.hash, s.hash, bug22711)
+      end
+    end
+  end
+
+  def test_bytesplice_broken_source_forming_valid_character
+    bug22711 = '[Bug #22711]'
+    s = S("aa").force_encoding(Encoding::Shift_JIS)
+    s.ascii_only?
+    val = "\x82".force_encoding(Encoding::Shift_JIS)
+    val.valid_encoding?
+    s.bytesplice(0, 0, val, 0, 1)
+    assert_predicate(s, :valid_encoding?, bug22711)
+  end
+
+  def test_aset_regexp_broken_source_forming_valid_character
+    bug22711 = '[Bug #22711]'
+    s = S("aa").force_encoding(Encoding::Shift_JIS)
+    s.ascii_only?
+    val = "\x82".force_encoding(Encoding::Shift_JIS)
+    val.valid_encoding?
+    s[/(?=a)/] = val
+    assert_predicate(s, :valid_encoding?, bug22711)
+  end
+
+  def test_insert_empty_ascii_incompatible_string
+    bug22713 = '[Bug #22713]'
+    e = String.new("", encoding: Encoding::UTF_16LE)
+    {
+      "a" => [
+        ->(s) { s[1, 1] = e },
+        ->(s) { s[1..1] = e },
+        ->(s) { s[/@/] = e },
+        ->(s) { s["@"] = e },
+        ->(s) { s.bytesplice(1, 1, e) },
+        ->(s) { s.bytesplice(1, 1, e, 0, 0) },
+      ],
+      "a@" => [
+        ->(s) { s[1, 0] = e },
+        ->(s) { s[0, 0] = e },
+        ->(s) { s.insert(1, e) },
+        ->(s) { s.bytesplice(1, 0, e) },
+      ],
+    }.each do |expected, procs|
+      procs.each do |pr|
+        s = S("a@")
+        s.ascii_only?
+        pr.call(s)
+        assert_equal(expected, s, bug22713)
+        assert_predicate(s, :ascii_only?, bug22713)
+        assert_equal(expected.hash, s.hash, bug22713)
+      end
+    end
+  end
+
+  def test_empty_ascii_incompatible_string_is_not_ascii_only
+    bug22722 = '[Bug #22722]'
+    [Encoding::UTF_16LE, Encoding::UTF_16BE].each do |enc|
+      %i[length size chars codepoints grapheme_clusters].each do |m|
+        s = String.new("", encoding: enc)
+        s.__send__(m)
+        assert_not_predicate(s, :ascii_only?, "#{bug22722} #{enc} #{m}")
+      end
+
+      {
+        "read(0)" => ->(f, s) { f.read(0, s) },
+        "read at EOF" => ->(f, s) { f.seek(0, :END); f.read(1, s) },
+        "readpartial at EOF" => ->(f, s) {
+          f.seek(0, :END)
+          assert_raise(EOFError) { f.readpartial(1, s) }
+        },
+        "sysread at EOF" => ->(f, s) {
+          f.sysseek(0, :END)
+          assert_raise(EOFError) { f.sysread(1, s) }
+        },
+      }.each do |name, pr|
+        s = "ab".encode(enc)
+        File.open(__FILE__) {|f| pr.call(f, s)}
+        assert_equal("", s.b)
+        assert_equal(enc, s.encoding)
+        assert_not_predicate(s, :ascii_only?, "#{bug22722} #{enc} #{name}")
+      end
     end
   end
 

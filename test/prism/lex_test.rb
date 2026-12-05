@@ -75,6 +75,13 @@ module Ruby::Prism
       end
     end
 
+    def test_do_in_a_module_in_a_loop_condition
+      result = Ruby::Prism.lex("while module M work do end end do break end")
+      assert_empty result.errors
+      keywords = result.value.select { |token| token.value == "do" }
+      assert_equal %i[KEYWORD_DO KEYWORD_DO_LOOP], keywords.map(&:type)
+    end
+
     def test_parse_lex_file
       node, tokens = Ruby::Prism.parse_lex_file(__FILE__).value
 
@@ -122,15 +129,18 @@ module Ruby::Prism
     end
 
     def test_whitespace_after_question_mark
+      [" ", "\t", "\n", "\v", "\f", "\r"].each do |whitespace|
+        assert_include token_types("foo ?#{whitespace}1 : 2"), :QUESTION_MARK
+      end
+
       encodings = [Encoding::ISO_8859_1, Encoding::KOI8_R, Encoding::Windows_1258, Encoding::ASCII_8BIT, Encoding::UTF_8]
       self.class.each_encoding(encodings) do |encoding|
         [0x85, 0x9A, 0xA0].each do |byte|
           character = byte.chr.force_encoding(encoding)
-          source = "# coding: #{encoding.name}\nx=?#{character}^()"
-          whitespace = character.valid_encoding? && character.match?(/[[:space:]]/)
+          source = "# coding: #{encoding.name}\n?#{character}"
           result = Ruby::Prism.lex(source)
-          assert_equal whitespace, result.value.any? { |token| token.type == :QUESTION_MARK }, source.inspect
-          assert_predicate result, :failure?, source.inspect if whitespace || !source.valid_encoding?
+          assert_include result.value.map(&:type), :CHARACTER_LITERAL, source.inspect
+          assert_equal character.valid_encoding?, result.success?, source.inspect
         end
       end
 

@@ -563,7 +563,7 @@ fstring_concurrent_set_create(VALUE str, void *data)
         }
     }
 
-    ENC_CODERANGE_SET(str, coderange);
+    if ((int)ENC_CODERANGE(str) != coderange) ENC_CODERANGE_SET(str, coderange);
     RBASIC(str)->flags |= RSTRING_FSTR;
     if (!RB_OBJ_SHAREABLE_P(str)) {
         RB_OBJ_SET_SHAREABLE(str);
@@ -973,11 +973,18 @@ rb_enc_str_coderange_scan(VALUE str, rb_encoding *enc)
     return enc_coderange_scan(str, enc);
 }
 
+static void
+str_memoize_coderange(VALUE str, int cr)
+{
+    RUBY_ASSERT(!RB_OBJ_SHAREABLE_P(str));
+    ENC_CODERANGE_SET(str, cr);
+}
+
 int
 rbimpl_enc_str_coderange_scan(VALUE str)
 {
     int cr = enc_coderange_scan(str, get_encoding(str));
-    ENC_CODERANGE_SET(str, cr);
+    str_memoize_coderange(str, cr);
     return cr;
 }
 
@@ -1228,20 +1235,42 @@ rb_str_new_static(const char *ptr, rb_len_t len)
     return str_new_static(rb_cString, ptr, len, 0);
 }
 
-/* Take an xmalloc'd buffer as the String's body without copying it; the String owns it
- * from here and frees it like any other heap string.  ptr must hold capa bytes plus the
- * terminator for encindex, which is what a Ractor courier's string node carries. */
+/* Take an xmalloc'd buffer as the String's body.  If capa fits in an embedded slot,
+ * copy the bytes into one with the same capacity (MMTk can embed arbitrarily large
+ * strings); otherwise the String takes ownership of the buffer.  ptr must hold capa
+ * bytes plus the terminator for encindex, which is what a Ractor courier's string
+ * node carries. */
 VALUE
 rb_str_new_owned(char *ptr, rb_len_t len, rb_len_t capa, int encindex)
 {
     RUBY_DTRACE_CREATE_HOOK(STRING, len);
-    VALUE str = str_alloc_heap(rb_cString);
-    RSTRING(str)->len = len;
-    RSTRING(str)->as.heap.ptr = ptr;
-    /* Freed by size (STR_HEAP_SIZE = capa + terminator), so capa must describe the
-     * allocation the caller made, not just the bytes in use. */
-    RSTRING(str)->as.heap.aux.capa = capa;
-    rb_enc_associate_index(str, encindex);
+    rb_encoding *enc = rb_enc_from_index(encindex);
+    int termlen = rb_enc_mbminlen(enc);
+
+    VALUE str;
+    if (STR_EMBEDDABLE_P(capa, termlen)) {
+        RUBY_ASSERT(capa >= len);
+
+        str = str_alloc_embed(rb_cString, capa + termlen);
+        if (len > 0) memcpy(RSTRING_PTR(str), ptr, len);
+        STR_SET_LEN(str, len);
+        TERM_FILL(RSTRING_PTR(str) + len, termlen);
+
+        ruby_xfree(ptr);
+    }
+    else {
+        str = str_alloc_heap(rb_cString);
+        RSTRING(str)->len = len;
+        RSTRING(str)->as.heap.ptr = ptr;
+        /* Freed by size (STR_HEAP_SIZE = capa + terminator), so capa must describe the
+        * allocation the caller made, not just the bytes in use. */
+        RSTRING(str)->as.heap.aux.capa = capa;
+    }
+
+    /* capa and the buffer already account for encindex's terminator, so set the
+     * encoding raw: rb_enc_associate_index would convert capa from the terminator
+     * length of the encoding str was allocated with (binary) and get it wrong. */
+    rb_enc_raw_set(str, enc);
     return str;
 }
 
@@ -2134,7 +2163,7 @@ rb_zjit_str_resurrect_fastpath(VALUE str, bool chilled, size_t *size_out,
 VALUE
 rb_str_with_debug_created_info(VALUE str, VALUE path, int line)
 {
-    VALUE debug_info = rb_ary_new_from_args(2, path, INT2FIX(line));
+    VALUE debug_info = rb_ary_new_from_args(2, path, INT2NUM(line));
     if (OBJ_FROZEN_RAW(str)) str = rb_str_dup(str);
     rb_ivar_set(str, id_debug_created_info, rb_ary_freeze(debug_info));
     FL_SET_RAW(str, STR_CHILLED);
@@ -2158,6 +2187,7 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
             rb_len_t len = 0;
             int termlen;
 
+            str_modifiable(str);
             if (capa < STR_BUF_MIN_SIZE) {
                 capa = STR_BUF_MIN_SIZE;
             }
@@ -2169,7 +2199,6 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
                 if (orig == str) orig = 0;
             }
             termlen = enc ? rb_enc_mbminlen(enc) : TERM_LEN(orig ? orig : str);
-            str_modifiable(str);
 
             const size_t size = (size_t)capa + termlen;
 
@@ -2467,7 +2496,7 @@ rb_enc_strlen_cr(const char *p, const char *e, rb_encoding *enc, int *cr)
                 p = e;
         }
     }
-    if (!*cr) *cr = ENC_CODERANGE_7BIT;
+    if (!*cr) *cr = ENC_CODERANGE_VALID;
     return c;
 }
 
@@ -2486,7 +2515,9 @@ str_strlen(VALUE str, rb_encoding *enc)
 
     if (cr == ENC_CODERANGE_UNKNOWN) {
         rb_len_t n = rb_enc_strlen_cr(p, e, enc, &cr);
-        if (cr) ENC_CODERANGE_SET(str, cr);
+        /* enc can be another encoding compatible with str's (rb_enc_check),
+         * and the coderange in that one isn't str's. */
+        if (cr && enc == STR_ENC_GET(str)) str_memoize_coderange(str, cr);
         return n;
     }
     else {
@@ -2568,6 +2599,16 @@ rb_str_empty(VALUE str)
     return RBOOL(RSTRING_LEN(str) == 0);
 }
 
+/* The coderange str contributes when its bytes are joined into a string in
+ * enc. An empty string contributes nothing, though in an encoding that is
+ * not ASCII compatible its own coderange is VALID, not 7BIT. */
+static inline int
+str_part_coderange(VALUE str, rb_encoding *enc)
+{
+    if (RSTRING_LEN(str) == 0 && STR_ENC_GET(str) != enc) return ENC_CODERANGE_7BIT;
+    return ENC_CODERANGE(str);
+}
+
 /*
  *  call-seq:
  *    self + other_string -> new_string
@@ -2604,7 +2645,8 @@ rb_str_plus(VALUE str1, VALUE str2)
     TERM_FILL(&ptr3[len1+len2], termlen);
 
     ENCODING_CODERANGE_SET(str3, rb_enc_to_index(enc),
-                           ENC_CODERANGE_AND(ENC_CODERANGE(str1), ENC_CODERANGE(str2)));
+                           ENC_CODERANGE_AND(str_part_coderange(str1, enc),
+                                             str_part_coderange(str2, enc)));
     RB_GC_GUARD(str1);
     RB_GC_GUARD(str2);
     return str3;
@@ -2844,6 +2886,7 @@ rb_str_modify_expand(VALUE str, rb_len_t expand)
 {
     RUBY_ASSERT(ruby_thread_has_gvl_p());
 
+    int independent = str_independent(str);
     int termlen = TERM_LEN(str);
     rb_len_t len = RSTRING_LEN(str);
 
@@ -2854,7 +2897,7 @@ rb_str_modify_expand(VALUE str, rb_len_t expand)
         rb_raise(rb_eArgError, "string size too big");
     }
 
-    if (!str_independent(str)) {
+    if (!independent) {
         str_make_independent_expand(str, len, expand, termlen);
     }
     else if (expand > 0) {
@@ -3300,11 +3343,6 @@ VALUE
 rb_str_subseq(VALUE str, rb_len_t beg, rb_len_t len)
 {
     VALUE str2 = str_subseq(str, beg, len);
-    if (len > 0 && ENC_CODERANGE(str) != ENC_CODERANGE_7BIT) {
-        str_enc_copy(str2, str);
-        ENC_CODERANGE_CLEAR(str2);
-        return str2;
-    }
     rb_enc_cr_str_copy_for_substr(str2, str);
     return str2;
 }
@@ -3490,7 +3528,7 @@ str_uplus(VALUE str)
  *
  * While its alias #dedup is better suited for chaining:
  *
- *   'foo'.dedup.gsub!('o')
+ *   'foo'.dedup.count('o')
  *
  * Related: see {Freezing/Unfreezing}[rdoc-ref:String@FreezingUnfreezing].
  */
@@ -3579,9 +3617,9 @@ rb_str_set_len(VALUE str, rb_len_t len)
     RUBY_ASSERT(ruby_thread_has_gvl_p());
 
     rb_len_t capa;
-    const int termlen = TERM_LEN(str);
 
     str_modifiable(str);
+    const int termlen = TERM_LEN(str);
     if (STR_SHARED_P(str)) {
         rb_raise(rb_eRuntimeError, "can't set length of shared string");
     }
@@ -3591,8 +3629,12 @@ rb_str_set_len(VALUE str, rb_len_t len)
 
     int cr = ENC_CODERANGE(str);
     if (len == 0) {
-        /* Empty string does not contain non-ASCII */
-        ENC_CODERANGE_SET(str, ENC_CODERANGE_7BIT);
+        if (rb_enc_str_asciicompat(str)) {
+            ENC_CODERANGE_SET(str, ENC_CODERANGE_7BIT);
+        }
+        else {
+            ENC_CODERANGE_SET(str, ENC_CODERANGE_VALID);
+        }
     }
     else if (cr == ENC_CODERANGE_UNKNOWN) {
         /* Leave unknown. */
@@ -5795,8 +5837,9 @@ str_succ(VALUE str)
             switch (neighbor) {
               case NEIGHBOR_FOUND:
                 MEMCPY(s, tmp, char, l);
+                /* "\x7F" becomes "\x80", so the copied 7BIT is stale. */
+                ENC_CODERANGE_CLEAR(str);
                 return str;
-                break;
               case NEIGHBOR_WRAPPED:
                 MEMCPY(s, tmp, char, l);
                 break;
@@ -6328,9 +6371,16 @@ rb_str_update_1(VALUE str, rb_len_t beg, rb_len_t len, VALUE val, rb_len_t vbeg,
         }
     }
 
-    if (ENC_CODERANGE(str) == ENC_CODERANGE_7BIT)
+    if (ENC_CODERANGE(str) != ENC_CODERANGE_7BIT)
+        cr = ENC_CODERANGE_UNKNOWN;
+    else if (vlen == 0)
+        cr = ENC_CODERANGE_7BIT;
+    else if (vlen == RSTRING_LEN(val) || ENC_CODERANGE(val) == ENC_CODERANGE_7BIT)
         cr = rb_enc_str_coderange(val);
     else
+        cr = coderange_scan(RSTRING_PTR(val) + vbeg, vlen, get_encoding(val));
+    /* broken bytes may form a valid character with the following bytes */
+    if (cr == ENC_CODERANGE_BROKEN)
         cr = ENC_CODERANGE_UNKNOWN;
 
     if (vlen != len) {
@@ -6363,7 +6413,6 @@ rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
     char *p, *e;
     rb_encoding *enc;
     int singlebyte = single_byte_optimizable(str);
-    int cr;
 
     if (len < 0) rb_raise(rb_eIndexError, "negative length %"PRIdLEN, len);
 
@@ -6392,9 +6441,6 @@ rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
     len = e - p;		/* physical length */
     rb_str_update_0(str, beg, len, val);
     rb_enc_associate(str, enc);
-    cr = ENC_CODERANGE_AND(ENC_CODERANGE(str), ENC_CODERANGE(val));
-    if (cr != ENC_CODERANGE_BROKEN)
-        ENC_CODERANGE_SET(str, cr);
 }
 
 static void
@@ -8963,7 +9009,6 @@ rb_str_bytesplice(int argc, VALUE *argv, VALUE str)
 {
     rb_len_t beg, len, vbeg, vlen;
     VALUE val;
-    int cr;
 
     rb_check_arity(argc, 2, 5);
     if (!(argc == 2 || argc == 3 || argc == 5)) {
@@ -9007,6 +9052,11 @@ rb_str_bytesplice(int argc, VALUE *argv, VALUE str)
     }
     str_check_beg_len(str, &beg, &len);
     str_check_beg_len(val, &vbeg, &vlen);
+    if (val == str && len != vlen) {
+        /* rb_str_update_1 moves the tail of str before reading val */
+        val = rb_enc_str_new(RSTRING_PTR(str) + vbeg, vlen, get_encoding(str));
+        vbeg = 0;
+    }
     str_modify_keep_cr(str);
 
     if (RB_UNLIKELY(ENCODING_GET_INLINED(str) != ENCODING_GET_INLINED(val))) {
@@ -9014,9 +9064,6 @@ rb_str_bytesplice(int argc, VALUE *argv, VALUE str)
     }
 
     rb_str_update_1(str, beg, len, val, vbeg, vlen);
-    cr = ENC_CODERANGE_AND(ENC_CODERANGE(str), ENC_CODERANGE(val));
-    if (cr != ENC_CODERANGE_BROKEN)
-        ENC_CODERANGE_SET(str, cr);
     return str;
 }
 
@@ -14670,7 +14717,7 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
     n = width - len;
     llen = (jflag == 'l') ? 0 : ((jflag == 'r') ? n : n/2);
     rlen = n - llen;
-    cr = ENC_CODERANGE(str);
+    cr = str_part_coderange(str, enc);
     if (flen > 1) {
         llen2 = str_offset(f, f + flen, llen % fclen, enc, singlebyte);
         rlen2 = str_offset(f, f + flen, rlen % fclen, enc, singlebyte);
@@ -15639,7 +15686,7 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
         }
         if (NIL_P(buf)) {
             if (p == e) {
-                ENC_CODERANGE_SET(str, cr);
+                if (enc == STR_ENC_GET(str)) str_memoize_coderange(str, cr);
                 return Qnil;
             }
             buf = rb_str_buf_new(RSTRING_LEN(str));
@@ -15733,7 +15780,7 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
         }
         if (NIL_P(buf)) {
             if (p == e) {
-                ENC_CODERANGE_SET(str, ENC_CODERANGE_VALID);
+                if (enc == STR_ENC_GET(str)) str_memoize_coderange(str, ENC_CODERANGE_VALID);
                 return Qnil;
             }
             buf = rb_str_buf_new(RSTRING_LEN(str));

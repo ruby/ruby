@@ -1307,6 +1307,25 @@ class TestRactor < Test::Unit::TestCase
     assert_make_shareable(pr)
   end
 
+  def test_dup_of_complex_object_is_shareable
+    assert_separately([], __FILE__, __LINE__, <<-'RUBY')
+      class ManyShapes; end
+      class ManyShapesString < String; end
+
+      [ManyShapes, ManyShapesString].each do |klass|
+        # Exceed the shape variations of klass so that its instances have complex shapes.
+        # Use new ivar names for each class since existing shape transitions don't count.
+        10.times { |i| klass.new.instance_variable_set(:"@#{klass.name.downcase}#{i}", 1) }
+        obj = klass.new
+        obj.instance_variable_set(:@iv, 1)
+
+        # The fields of the copy must not be owned by obj, which stays unshareable
+        assert_true Ractor.shareable?(obj.dup.freeze)
+        GC.verify_internal_consistency
+      end
+    RUBY
+  end
+
   # [Bug #21775]
   def test_ifunc_proc_not_shareable
     h = Hash.new { self }
@@ -1940,6 +1959,39 @@ class TestRactor < Test::Unit::TestCase
       refute_predicate m, :frozen?
       assert_equal ["qqq777", "qqq", "777"], [m[0], m[1], m[2]]
       r.value
+    RUBY
+  end
+
+  # The courier hands the moved String's buffer to a String rebuilt by
+  # rb_str_new_owned with a capacity that already excludes the terminator of the
+  # moved String's encoding.  That String is allocated as ASCII-8BIT, so giving it
+  # an encoding with a longer terminator (UTF-16LE here) must not convert the
+  # capacity again: it would leave the capacity, and the size the buffer is freed
+  # with, one byte short of the allocation.
+  def test_move_string_with_multibyte_terminator
+    assert_ractor(<<~'RUBY', require: "objspace", timeout: 60)
+      def utf16_with_spare_capacity
+        str = String.new(capacity: 4096, encoding: Encoding::UTF_16LE)
+        str << "\u3042".encode(Encoding::UTF_16LE) * 10
+        str
+      end
+
+      # Not embedded and with spare capacity, so the buffer is handed over as it is.
+      r = Ractor.new { Ractor.receive }
+      r.send(utf16_with_spare_capacity, move: true)
+      moved = r.value
+
+      assert_equal utf16_with_spare_capacity, moved
+      assert_equal Encoding::UTF_16LE, moved.encoding
+      assert_equal ObjectSpace.memsize_of(utf16_with_spare_capacity),
+                   ObjectSpace.memsize_of(moved)
+
+      # An embedded String is copied into a courier buffer sized for its own
+      # terminator, which must not be converted either.
+      embedded = "\u3042".encode(Encoding::UTF_16LE) * 10
+      r = Ractor.new { Ractor.receive }
+      r.send(embedded, move: true)
+      assert_equal "\u3042".encode(Encoding::UTF_16LE) * 10, r.value
     RUBY
   end
 

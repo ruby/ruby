@@ -683,6 +683,8 @@ class TestParse < Test::Unit::TestCase
     assert_syntax_error("?\r", /unexpected/)
     assert_syntax_error("?\f", /unexpected/)
     assert_syntax_error(" ?a\x8a".force_encoding("utf-8"), /invalid multibyte/)
+    assert_syntax_error("?\xA0".force_encoding("utf-8"), /invalid multibyte/)
+    assert_equal("\xA0".force_encoding("iso-8859-1"), eval("# encoding: iso-8859-1\n?\xA0"))
     assert_equal("\u{1234}", eval("?\u{1234}"))
     assert_equal("\u{1234}", eval('?\u{1234}'))
     assert_equal("\u{1234}", eval('?\u1234'))
@@ -792,6 +794,11 @@ FOO
     assert_equal("[Bug #19539]\n", x)
   end
 
+  def test_magic_comment_value_with_nul
+    assert_in_out_err(%w[--parser=parse.y -], "# encoding: binary\0ignored\np __ENCODING__\n", [], /unknown encoding name/)
+    assert_in_out_err(%w[--parser=parse.y -W -], "# frozen_string_literal: true\0x\np 'a'.frozen?\n", ["false"], /invalid value for frozen_string_literal/)
+  end
+
   def test_magic_comment
     x = nil
 
@@ -823,6 +830,11 @@ x = __ENCODING__
 # xxxx : coding sjis
 x = __ENCODING__
       END
+    end
+    assert_equal(__ENCODING__, x)
+
+    assert_nothing_raised do
+      eval "# coding\0x: sjis\nx = __ENCODING__\n", nil, __FILE__, __LINE__
     end
     assert_equal(__ENCODING__, x)
 
@@ -1443,6 +1455,11 @@ x = __ENCODING__
 
   def test_invalid_character_regexp_error
     assert_syntax_error('/#{"\xcd"}/', /invalid multibyte character/)
+  end
+
+  def test_regexp_multiple_encoding_options
+    assert_valid_syntax("# coding: binary\n" '/ #{"\xcd"}/sn', parser: :*)
+    assert_syntax_error("# coding: binary\n" '/ #{"\xcd"}/ns', /differs from source encoding/, parser: :*)
   end
 
   def test_lparenarg

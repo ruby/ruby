@@ -1692,7 +1692,7 @@ st_general_foreach(st_table *tab, st_foreach_check_callback_func *func, st_updat
             curr_entry_ptr->record = value;
         }
 
-        if (rebuilds_num != tab->rebuilds_num) {
+        if (rebuilds_num != tab->rebuilds_num || entries != tab->entries) {
         retry:
             entries = tab->entries;
             packed_p = !st_has_bins(tab);
@@ -1780,7 +1780,7 @@ st_foreach_with_hash(st_table *tab, st_foreach_with_hash_callback_func *func, st
         hash = curr_entry_ptr->hash;
         retval = (*func)(key, curr_entry_ptr->record, hash, arg);
 
-        if (rebuilds_num != tab->rebuilds_num) {
+        if (rebuilds_num != tab->rebuilds_num || entries != tab->entries) {
         retry:
             entries = tab->entries;
             packed_p = !st_has_bins(tab);
@@ -3294,7 +3294,7 @@ set_general_foreach(set_table *tab, set_foreach_check_callback_func *func,
             curr_entry_ptr->key = key;
         }
 
-        if (rebuilds_num != tab->rebuilds_num) {
+        if (rebuilds_num != tab->rebuilds_num || entries != tab->entries) {
         retry:
             entries = tab->entries;
             packed_p = !set_has_bins(tab);

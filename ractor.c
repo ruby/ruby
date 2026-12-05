@@ -1543,7 +1543,7 @@ rb_ractor_stdin_set(VALUE in)
     }
     else {
         rb_ractor_t *cr = GET_RACTOR();
-        RB_OBJ_WRITE(cr->pub.self, &cr->r_stdin, in);
+        cr->r_stdin = in;
     }
 }
 
@@ -1555,7 +1555,7 @@ rb_ractor_stdout_set(VALUE out)
     }
     else {
         rb_ractor_t *cr = GET_RACTOR();
-        RB_OBJ_WRITE(cr->pub.self, &cr->r_stdout, out);
+        cr->r_stdout = out;
     }
 }
 
@@ -1567,7 +1567,7 @@ rb_ractor_stderr_set(VALUE err)
     }
     else {
         rb_ractor_t *cr = GET_RACTOR();
-        RB_OBJ_WRITE(cr->pub.self, &cr->r_stderr, err);
+        cr->r_stderr = err;
     }
 }
 
@@ -1584,6 +1584,10 @@ rb_obj_set_shareable_no_assert(VALUE obj)
     /* make_shareable_check_shareable refuses an IO, because the traversal cannot reach
      * the VALUE members inside its fptr. */
     VM_ASSERT(!RB_TYPE_P(obj, T_FILE));
+
+    if (RB_TYPE_P(obj, T_STRING)) {
+        rb_enc_str_coderange(obj);
+    }
 
     // pairs with the acquire in rb_class_field_shareable_p
     rbimpl_atomic_value_store(&RBASIC(obj)->flags, RBASIC(obj)->flags | FL_SHAREABLE, RBIMPL_ATOMIC_RELEASE);
@@ -2944,22 +2948,20 @@ courier_capture(struct courier_build *b, VALUE obj)
         /* The receiver adopts this buffer as a String body, which is freed by size:
          * capa has to describe the allocation exactly (capa + terminator bytes). */
         const int termlen = rb_enc_mbminlen(rb_enc_from_index(encidx));
+        rb_len_t capa = (rb_len_t)rb_str_capacity(obj);
         char *ptr;
-        rb_len_t capa;
         if (!b->copy && !STR_EMBED_P(obj) && rb_str_reembeddable_p(obj)) {
             /* Owns a private heap buffer: carry the pointer over (zero-copy) and leave
              * the source as a shell that does not free it. */
             ptr = RSTRING(obj)->as.heap.ptr;
-            capa = RSTRING(obj)->as.heap.aux.capa;
         }
         else {
             /* Embedded or a shared root: copy the bytes into a courier-owned buffer.
              * Taking a root's buffer would dangle its copy-on-write children, so leave
              * it (the same reason T_ARRAY excludes ARY_SHARED_ROOT_P below). */
-            ptr = ALLOC_N(char, len + termlen);
+            ptr = ALLOC_N(char, (size_t)capa + termlen);
             if (len) memcpy(ptr, RSTRING_PTR(obj), len);
             memset(ptr + len, 0, termlen);
-            capa = len;
         }
         b->c->nodes[id].kind = COURIER_KIND_STRING;
         b->c->nodes[id].u.str.klass = courier_klass(b, obj);
@@ -3439,7 +3441,7 @@ rb_ractor_courier_materialize(struct rb_ractor_courier *c)
              * bytes were already copied (or taken from the source) when the node was
              * built. */
             shell = rb_str_new_owned(n->u.str.ptr, n->u.str.len, n->u.str.capa, n->u.str.encidx);
-            n->u.str.ptr = NULL;   /* consumed: the new String owns it now */
+            n->u.str.ptr = NULL;   /* consumed by rb_str_new_owned */
             courier_apply_klass(shell, n->u.str.klass);
             break;
           case COURIER_KIND_ARRAY:

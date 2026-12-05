@@ -1104,6 +1104,15 @@ class TestM17N < Test::Unit::TestCase
     assert_equal(2, s("\x81\x81\x81\x81A").byterindex(s("\x81\x81A")))
   end
 
+  def test_rindex_does_not_set_coderange_from_other_encoding
+    nul = "\0".encode("UTF-32BE")
+    str = String.new("", encoding: "UTF-32BE")
+    assert_nil(str.rindex("a".encode("EUC-JP")))
+    assert_not_predicate(str, :ascii_only?)
+    str << 0
+    assert_equal(1, {nul => 1}[str])
+  end
+
   def test_next
     s1 = e("\xa1\xa1")
     s2 = s1.dup
@@ -1235,6 +1244,21 @@ class TestM17N < Test::Unit::TestCase
     s.each_line {|line| actual << line }
     expected = [e("\xa4\xa2\n"), e("foo")]
     assert_equal(expected, actual)
+  end
+
+  def test_joining_empty_ascii_incompatible_string_keeps_7bit
+    empty = "".encode("UTF-16LE")
+    h = {"ab" => 1}
+    [
+      "ab" + empty,
+      empty + "ab",
+      empty.ljust(2, "ab"),
+      empty.rjust(2, "ab"),
+    ].each do |str|
+      assert_predicate(str, :ascii_only?)
+      assert_equal("ab".hash, str.hash)
+      assert_equal(1, h[str])
+    end
   end
 
   def test_each_char

@@ -322,6 +322,7 @@ fn main() {
         .allowlist_type("vm_opt_newarray_send_type")
         .allowlist_type("rb_iseq_type")
         .allowlist_type("rb_event_flag_t")
+        .allowlist_type("rb_iseq_events_t")
         .allowlist_function("rb_object_shape_count")
         .allowlist_function("rb_iseq_(get|set|clear)_jit_payload")
         .allowlist_function("rb_iseq_pc_at_idx")
@@ -506,8 +507,6 @@ fn main() {
         // Avoid binding to stuff we don't use
         .blocklist_item("rb_thread_struct.*")
         .opaque_type("rb_thread_struct.*")
-        .blocklist_item("iseq_inline_storage_entry_.*")
-        .opaque_type("iseq_inline_storage_entry")
         .opaque_type("iseq_compile_data")
         .blocklist_type("iseq_insn_info.*")
 

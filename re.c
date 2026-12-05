@@ -5124,15 +5124,15 @@ static VALUE reg_init_args(VALUE self, VALUE str, rb_encoding *enc, int flags);
  *  If +nil+ is passed as +timeout, it uses the timeout interval
  *  for the class, Regexp.timeout.
  *
- *  With argument +regexp+ given, returns a new regexp. The source,
- *  options, timeout are the same as +regexp+. +options+ and +n_flag+
- *  arguments are ineffective.  The timeout can be overridden by
- *  +timeout+ keyword.
+ *  With argument +regexp+ given, returns a new regexp. The source
+ *  and options are the same as +regexp+. +options+ and +n_flag+
+ *  arguments are ineffective. The timeout is not copied but can
+ *  be set by +timeout+ keyword.
  *
  *      options = Regexp::MULTILINE
  *      r = Regexp.new('foo', options, timeout: 1.1) # => /foo/m
  *      r2 = Regexp.new(r)                           # => /foo/m
- *      r2.timeout                                   # => 1.1
+ *      r2.timeout                                   # => nil
  *      r3 = Regexp.new(r, timeout: 3.14)            # => /foo/m
  *      r3.timeout                                   # => 3.14
  *

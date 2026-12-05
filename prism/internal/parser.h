@@ -890,7 +890,7 @@ struct pm_parser_t {
      */
     pm_regexp_offsets_t current_regexp_offsets;
 
-    /* Named captures from the regexp immediately before a pending =~. */
+    /* Named captures from a regexp that may be the receiver of =~. */
     const struct pm_regexp_match *regexp_match;
 
     /*
@@ -1067,6 +1067,11 @@ struct pm_parser_t {
     } strpbrk_cache;
 #endif
 };
+
+static PRISM_INLINE bool
+pm_parser_context_p(const pm_parser_t *parser, pm_context_t context) {
+    return parser->context_mask & ((uint64_t) 1 << context);
+}
 
 /*
  * Initialize a parser with the given start and end pointers.

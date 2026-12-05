@@ -218,8 +218,8 @@ class TestDateParse < Test::Unit::TestCase
 
      # rfc 2822
      [['Sun, 22 Aug 1999 00:45:29 -0400',false],[1999,8,22,0,45,29,'-0400',-4*3600,0], __LINE__],
-     [['Sun, 22 Aug 1999 00:45:29 -9959',false],[1999,8,22,0,45,29,'-9959',-(99*3600+59*60),0], __LINE__],
-     [['Sun, 22 Aug 1999 00:45:29 +9959',false],[1999,8,22,0,45,29,'+9959',+(99*3600+59*60),0], __LINE__],
+     [['Sun, 22 Aug 1999 00:45:29 -9959',false],[1999,8,22,0,45,29,'-9959',nil,0], __LINE__],
+     [['Sun, 22 Aug 1999 00:45:29 +9959',false],[1999,8,22,0,45,29,'+9959',nil,0], __LINE__],
      [['Sun, 22 Aug 05 00:45:29 -0400',true],[2005,8,22,0,45,29,'-0400',-4*3600,0], __LINE__],
      [['Sun, 22 Aug 49 00:45:29 -0400',true],[2049,8,22,0,45,29,'-0400',-4*3600,0], __LINE__],
      [['Sun, 22 Aug 1999 00:45:29 GMT',false],[1999,8,22,0,45,29,'GMT',0,0], __LINE__],
@@ -664,6 +664,26 @@ class TestDateParse < Test::Unit::TestCase
     assert_equal(['+24:00', nil], h.values_at(:zone, :offset))
     h = DateTime._parse('2001-02-03T04:05:06+12:60')
     assert_equal(['+12:60', nil], h.values_at(:zone, :offset))
+  end
+
+  def test__parse_invalid_offset_without_colon
+    h = DateTime._parse('2001-02-03T04:05:06+2400')
+    assert_equal(['+2400', nil], h.values_at(:zone, :offset))
+    h = DateTime._parse('2001-02-03T04:05:06+2500')
+    assert_equal(['+2500', nil], h.values_at(:zone, :offset))
+    h = DateTime._parse('2001-02-03T04:05:06+1260')
+    assert_equal(['+1260', nil], h.values_at(:zone, :offset))
+    h = DateTime._parse('2001-02-03T04:05:06+125960')
+    assert_equal(['+125960', nil], h.values_at(:zone, :offset))
+    h = DateTime._parse('2001-02-03T04:05:06-2500')
+    assert_equal(['-2500', nil], h.values_at(:zone, :offset))
+  end
+
+  def test_parse_invalid_offset_without_colon
+    d = DateTime.parse('2001-02-03T04:05:06+1260')
+    assert_equal(0, d.offset)
+    d = DateTime.parse('2001-02-03T04:05:06+0900')
+    assert_equal(Rational(9, 24), d.offset)
   end
 
   def test__parse_too_long_year

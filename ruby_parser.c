@@ -1064,7 +1064,7 @@ rb_node_regx_string_val(const NODE *node)
 VALUE
 rb_node_line_lineno_val(const NODE *node)
 {
-    return INT2FIX(node->nd_loc.beg_pos.lineno);
+    return INT2NUM(node->nd_loc.beg_pos.lineno);
 }
 
 VALUE

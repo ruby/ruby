@@ -70,6 +70,7 @@ module Ruby::Prism
       # Regular expressions whose interpolations are all strings, which are
       # validated as the content that they join to.
       "/\#{\"\\\\xFF\"}/", "/a\#{\"\\xE3\"}b/", "/\\xC3\#{\"\\\\xA9\"}/", "/\\M-a\#{\"b\"}/",
+      '/#{"\u{e9}"}/e', '/#{begin "\u{e9}" end}/s', '/#{"\xcd"}/n',
 
       # Strings in UTF-8 joined into a regular expression, which is binary in a
       # US-ASCII source.

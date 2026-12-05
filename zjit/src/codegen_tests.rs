@@ -1999,6 +1999,21 @@ fn test_optimized_method_call_method_proc_empty_kw_splat_required_positional() {
 }
 
 #[test]
+fn test_optimized_method_call_non_iseq_proc_kw_splat() {
+    eval("
+        def test(p, kw) = p.call(1, **kw)
+        def test_no_args(p, kw) = p.call(**kw)
+        O = Object.new
+        def O.to_hash = {a: 1}
+        test(:to_s.to_proc, {})
+        test_no_args(:itself.to_proc, {a: 1})
+    ");
+    assert_snapshot!(assert_compiles("[test(:to_s.to_proc, nil), test(method(:Array).to_proc, nil)]"), @r#"["1", [1]]"#);
+    assert_snapshot!(assert_compiles("test_no_args(:itself.to_proc, O)"), @"{a: 1}");
+    assert_snapshot!(inspect("test_no_args(:itself.to_proc, {}) rescue $!.class"), @"ArgumentError");
+}
+
+#[test]
 fn test_optimized_method_call_proc_call_splat() {
     assert_snapshot!(inspect("
         p = proc { |x| x + 1 }
@@ -3300,6 +3315,80 @@ fn test_cfunc_asserts_argument_values() {
         test(obj)
         test(obj)
     "#), @"[true, true]");
+}
+
+#[test]
+fn test_ccall_keeps_caller_stack_across_call() {
+    unsafe extern "C" fn two_with_callback(recv: VALUE, a: VALUE, b: VALUE) -> VALUE {
+        unsafe {
+            rb_funcallv(recv, rb_intern(c"callback".as_ptr()), 0, std::ptr::null());
+            rb_ary_new_from_args(2, a, b)
+        }
+    }
+
+    unsafe extern "C" fn variadic_with_callback(argc: std::os::raw::c_int, argv: *const VALUE, recv: VALUE) -> VALUE {
+        unsafe {
+            rb_funcallv(recv, rb_intern(c"callback".as_ptr()), 0, std::ptr::null());
+            let ary = rb_ary_new_capa(argc.into());
+            for i in 0..usize::try_from(argc).unwrap() {
+                rb_ary_push(ary, *argv.add(i));
+            }
+            ary
+        }
+    }
+
+    with_rubyvm(|| {
+        let klass = define_class("ZJITCallbackC", unsafe { rb_cObject });
+        unsafe {
+            rb_define_method(
+                klass,
+                c"two".as_ptr(),
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(VALUE, VALUE, VALUE) -> VALUE,
+                    unsafe extern "C" fn(VALUE) -> VALUE,
+                >(two_with_callback)),
+                2,
+            );
+            rb_define_method(
+                klass,
+                c"var".as_ptr(),
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(std::os::raw::c_int, *const VALUE, VALUE) -> VALUE,
+                    unsafe extern "C" fn(VALUE) -> VALUE,
+                >(variadic_with_callback)),
+                -1,
+            );
+        }
+    });
+
+    assert_snapshot!(assert_compiles_allowing_exits(r#"
+        class ZJITCallbackC
+          attr_writer :raise_error
+
+          def callback
+            GC.start
+            Array.new(100) { |i| "garbage#{i}" }
+            raise "error" if @raise_error
+          end
+        end
+
+        def test(obj, s)
+          [s + "a", [s].first, obj.two(s + "b", 2), obj.var(s + "c", 3, s + "d"), s + "e"]
+        end
+
+        def test_rescue(obj, s)
+          [s + "a", (obj.two(s + "b", 2) rescue s + "r"), (obj.var(s + "c", 3) rescue s + "v"), s + "e"]
+        end
+
+        obj = ZJITCallbackC.new
+        raising = ZJITCallbackC.new
+        raising.raise_error = true
+        test(obj, "s")
+        test(obj, "s")
+        test_rescue(raising, "s")
+        test_rescue(raising, "s")
+        [test(obj, "s"), test_rescue(raising, "s"), test_rescue(obj, "s")]
+    "#), @r#"[["sa", "s", ["sb", 2], ["sc", 3, "sd"], "se"], ["sa", "sr", "sv", "se"], ["sa", ["sb", 2], ["sc", 3], "se"]]"#);
 }
 
 #[test]
@@ -6288,6 +6377,87 @@ fn test_array_fixnum_aset_out_of_bounds() {
 }
 
 #[test]
+fn test_array_fixnum_aset_push_at_length() {
+    eval("
+        def test
+          a = []
+          a[0] = 1
+          a[1] = 2
+          i = 2
+          while i < 20
+            a[i] = i
+            i += 1
+          end
+          a
+        end
+        test
+    ");
+    assert_contains_opcode("test", YARVINSN_opt_aset);
+    assert_snapshot!(assert_compiles("test"), @"[1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]");
+}
+
+#[test]
+fn test_array_fixnum_aset_out_of_bounds_compiled() {
+    eval("
+        def test(arr, idx)
+          arr[idx] = 7
+        end
+        test([1,2,3], 0)
+    ");
+    assert_snapshot!(assert_compiles("[test(a = [1,2,3], 5), a, test(b = [1,2,3], -1), b, test(c = [1,2,3], 3), c]"), @"[7, [1, 2, 3, nil, nil, 7], 7, [1, 2, 7], 7, [1, 2, 3, 7]]");
+}
+
+#[test]
+fn test_array_fixnum_aset_negative_index_out_of_range() {
+    eval("
+        def test(arr, idx)
+          arr[idx] = 7
+        end
+        test([1,2,3], 0)
+    ");
+    assert_snapshot!(assert_compiles("
+        begin
+          test([1,2,3], -4)
+        rescue IndexError => e
+          e.message
+        end
+    "), @r#""index -4 too small for array; minimum: -3""#);
+}
+
+#[test]
+fn test_array_fixnum_aset_push_frozen() {
+    assert_snapshot!(inspect("
+        def test(arr, idx, val)
+          arr[idx] = val
+        end
+        arr = [1,2,3]
+        test(arr, 3, 9)
+        test(arr, 4, 9)
+        arr.freeze
+        begin
+          test(arr, 5, 9)
+        rescue => e
+          [e.class, arr]
+        end
+    "), @"[FrozenError, [1, 2, 3, 9, 9]]");
+}
+
+#[test]
+fn test_array_fixnum_aset_push_shared() {
+    assert_snapshot!(inspect("
+        def test(arr, idx, val)
+          arr[idx] = val
+        end
+        arr = (0..50).to_a
+        test(arr, 51, -1)
+        test(arr, 52, -2)
+        shared = arr[10, 20]
+        test(shared, 20, 999)
+        [arr.size, arr[30], shared.size, shared[20]]
+    "), @"[53, 30, 21, 999]");
+}
+
+#[test]
 fn test_array_fixnum_aset_negative_index() {
     assert_snapshot!(inspect("
         def test(arr)
@@ -6332,6 +6502,65 @@ fn test_array_fixnum_aset_frozen() {
           e.class
         end
     "), @"FrozenError");
+}
+
+// A call that resolves to rb_ary_aset without going through opt_aset checks
+// for a frozen receiver before it checks the index.
+#[test]
+fn test_array_aset_alias_frozen_out_of_bounds() {
+    assert_snapshot!(inspect("
+        class Array; alias set []=; end
+        def test(arr, idx, val)
+          arr.set(idx, val)
+        end
+        test([1,2,3], 1, 9)
+        test([1,2,3], 1, 9)
+        begin
+          test([1,2,3].freeze, -10, 9)
+        rescue => e
+          e.class
+        end
+    "), @"FrozenError");
+}
+
+#[test]
+fn test_array_fixnum_aset_in_place_write_barrier() {
+    eval("
+        def test(arr, idx, val)
+          arr[idx] = val
+        end
+        test([1,2,3], 1, 'x')
+    ");
+    assert_snapshot!(assert_compiles("
+        arr = [1,2,3]
+        4.times { GC.start }
+        test(arr, 1, 'x' * 2)
+        GC.verify_internal_consistency
+        arr
+    "), @r#"[1, "xx", 3]"#);
+}
+
+#[test]
+fn test_array_fixnum_aset_in_place_frozen_and_shared() {
+    eval("
+        def test(arr, idx, val)
+          arr[idx] = val
+        end
+        test([1,2,3], 1, 9)
+    ");
+    // A frozen receiver side-exits at the guard_not_frozen before ArrayStore
+    assert_snapshot!(assert_compiles_allowing_exits("
+        arr = (0..50).to_a
+        shared = arr[10, 20]
+        test(shared, 0, 999)
+        frozen = [1,2,3].freeze
+        error = begin
+          test(frozen, 1, 9)
+        rescue => e
+          e.class
+        end
+        [arr[10], shared[0], error, frozen]
+    "), @"[10, 999, FrozenError, [1, 2, 3]]");
 }
 
 #[test]
@@ -7008,6 +7237,34 @@ fn test_attr_reader() {
 }
 
 #[test]
+fn test_attr_reader_with_multiple_shapes() {
+    // The call isn't specialized for a shape, so it reads @foo with its own inline cache
+    eval("
+        class C
+          attr_reader :foo
+          def foo_then_bar = (@foo = 1; @bar = 2; self)
+          def bar_then_foo = (@bar = 3; @foo = 4; self)
+          def only_bar = (@bar = 5; self)
+        end
+        class S < String
+          attr_reader :foo
+          def initialize = (super; @foo = 6)
+        end
+        O1 = C.new.foo_then_bar
+        O2 = C.new.bar_then_foo
+        def test(o) = o.foo
+        test(O1)
+        test(O2)
+    ");
+    assert_contains_opcode("test", YARVINSN_opt_send_without_block);
+    assert_snapshot!(assert_compiles_allowing_exits("
+        many = C.new.foo_then_bar
+        20.times { |i| many.instance_variable_set(:\"@v#{i}\", i) }
+        [test(O1), test(O2), test(O1), test(C.new.only_bar), test(C.new), test(many), test(S.new), test(O2)]
+    "), @"[1, 4, 1, nil, nil, 1, 6, 4]");
+}
+
+#[test]
 fn test_attr_accessor_getivar() {
     eval("
         class C
@@ -7243,6 +7500,26 @@ fn test_attr_writer() {
     ");
     assert_contains_opcode("test", YARVINSN_opt_send_without_block);
     assert_snapshot!(assert_compiles("c = C.new; [test(c), test(c)]"), @"[5, 5]");
+}
+
+#[test]
+fn test_attr_writer_with_keyword_argument() {
+    eval("
+        class C
+          attr_writer :foo
+          alias set_foo foo=
+          def initialize
+            @foo = 4
+          end
+          def get_foo = @foo
+        end
+        def test(c)
+          c.set_foo(k: 5)
+          c.get_foo
+        end
+        test(C.new)
+    ");
+    assert_snapshot!(assert_compiles("c = C.new; [test(c), test(c)]"), @"[{k: 5}, {k: 5}]");
 }
 
 #[test]
@@ -8746,6 +9023,19 @@ fn test_struct_set() {
           :frozen_error
         end
     "), @"[42, 42, :frozen_error]");
+}
+
+#[test]
+fn test_struct_set_with_keyword_argument() {
+    assert_snapshot!(inspect("
+        C = Struct.new(:foo) { alias set_foo foo= }
+        def test(c)
+          c.set_foo(k: 5)
+          c.foo
+        end
+        c = C.new
+        [test(c), test(c)]
+    "), @"[{k: 5}, {k: 5}]");
 }
 
 #[test]

@@ -246,11 +246,60 @@ module Ruby::Prism
       assert Ruby::Prism.parse_success?("def f; yield if false; end")
     end
 
+    def test_yield_inside_defined_across_scope_boundaries
+      ["class C; yield; end", "module M; yield; end", "class << self; yield; end"].each do |body|
+        errors = Ruby::Prism.parse("defined?(#{body})\n#{body}").errors
+        assert_equal [:invalid_yield], errors.map(&:type), body
+        assert_equal 2, errors.first.location.start_line, body
+      end
+    end
+
     def test_endless_method_rescue_rejects_unattached_do_block
       result = Ruby::Prism.parse("relay def f = 1 rescue 2 do end")
 
       assert_equal [:def_endless_do_block], result.errors.map(&:type)
       assert_equal "do end", result.errors.first.location.slice
+    end
+
+    def test_command_blocks_in_conditional_branches_inside_command_arguments
+      command = "dispatch build () {} do work end"
+      branches = ["if flag;", "if flag; elsif other;", "if flag; else", "unless flag;", "unless flag; else"]
+      branches.each do |branch|
+        source = "outer case value; in Integer; else #{branch} #{command}; end; end"
+        result = Ruby::Prism.parse(source)
+        assert_predicate result, :success?, source
+
+        assert_nil result.statement.block
+        dispatch = result.statement.breadth_first_search { |node| node.is_a?(CallNode) && node.name == :dispatch }
+        assert_equal "do work end", dispatch.block.slice
+        assert_equal "{}", dispatch.arguments.arguments.first.block.slice
+      end
+
+      refute Ruby::Prism.parse_success?("if flag; #{command}; end")
+    end
+
+    def test_plain_do_blocks_in_a_conditional_command_argument
+      assert Ruby::Prism.parse_success?("outer :first, if flag; work do end; end")
+      assert Ruby::Prism.parse_success?("outer(:first, if flag; items.each do end; end)")
+
+      ["items.each", "run()", "items[0]"].each do |call|
+        source = "outer :first, if flag; #{call} do end; end"
+        refute Ruby::Prism.parse_success?(source), source
+      end
+    end
+
+    def test_command_block_in_a_loop_header_inside_command_arguments
+      ["while", "until", "for i in"].each do |header|
+        source = "outer value = #{header} check def task = inner item {} do work end do loop_body end"
+        result = Ruby::Prism.parse(source, version: "4.0")
+        assert_predicate result, :success?, source
+
+        loop_node = result.statement.arguments.arguments.first.value
+        call = loop_node.is_a?(ForNode) ? loop_node.collection : loop_node.predicate
+        assert_equal :check, call.name
+        assert_equal "do work end", call.block.slice
+        assert_equal :loop_body, loop_node.statements.body.first.name
+      end
     end
 
     def test_do_after_a_brace_command_in_an_endless_method_argument
@@ -281,6 +330,11 @@ module Ruby::Prism
 
       assert_equal [:module_name], result.errors.map(&:type)
       assert_equal ":A", result.errors.first.location.slice
+    end
+
+    def test_missing_class_name_is_reported_once
+      errors = Ruby::Prism.parse("class # comment\n").errors.select { |error| error.type == :class_name }
+      assert_equal ["class"], errors.map { |error| error.location.slice }
     end
 
     def test_begin_with_rescue_and_ensure_rejects_void_values
@@ -328,6 +382,26 @@ module Ruby::Prism
       assert_equal :tail, tail.name
     end
 
+    def test_in_clause_after_a_recovered_command
+      {
+        "f 1 {}.tail(2)&.last" => [:argument_unexpected_block],
+        "-return x" => [:expect_eol_after_statement, :void_expression]
+      }.each do |command, errors|
+        result = Ruby::Prism.parse("case x; in 1 then #{command} in 2; end")
+        assert_equal errors, result.errors.map(&:type), command
+        assert_equal [command, nil], result.statement.conditions.map { |clause| clause.statements&.slice }, command
+      end
+    end
+
+    def test_discarded_assignment_values_before_keyword_and
+      ["f()", "self.x = a.."].each do |target|
+        result = Ruby::Prism.parse("#{target} = 1, 2 and done")
+        assert_equal [:write_target_unexpected], result.errors.map(&:type), target
+        assert_instance_of AndNode, result.statement
+        assert_equal target, result.statement.left.slice
+      end
+    end
+
     def test_command_brace_block_chained_after_a_command_block
       [".", "&.", "::"].each do |operator|
         source = "f x do end#{operator}g (y) {}.h"
@@ -359,6 +433,16 @@ module Ruby::Prism
         assert_false Ruby::Prism.parse_success?(source), source
         assert Ruby::Prism.parse_success?(source.tr("\n", " ")), source
       end
+    end
+
+    def test_required_keyword_parameter_before_a_newline_in_a_pattern_guard
+      result = Ruby::Prism.parse("case x; in [] if def f(b:\n) end; end")
+      assert_empty result.errors
+      parameter = result.statement.conditions.first.pattern.predicate.parameters.keywords.fetch(0)
+      assert_instance_of RequiredKeywordParameterNode, parameter
+      assert_equal :b, parameter.name
+
+      refute Ruby::Prism.parse_success?("case x; in [] if def f(b:\n1) end; end")
     end
 
     def test_range_patterns_require_literal_bounds
@@ -405,6 +489,24 @@ module Ruby::Prism
         result = Ruby::Prism.parse(source)
 
         assert_equal [:write_target_unexpected], result.errors.map(&:type), source
+      end
+    end
+
+    def test_parenthesized_targets_after_class_and_module_names
+      %w[class module].each do |keyword|
+        source = "#{keyword} A (b,)=()end"
+        result = Ruby::Prism.parse(source)
+        assert_equal :write_target_unexpected, result.errors.first.type, source
+        assert_equal "(b,)", result.errors.first.location.slice
+
+        group = result.statement.body.body.first
+        assert_instance_of ParenthesesNode, group
+        assert_instance_of ErrorRecoveryNode, group.body.body.first
+
+        ["; (b,)=()", "\n(b,)=()", " (b,=())"].each do |body|
+          source = "#{keyword} A#{body} end"
+          assert_predicate Ruby::Prism.parse(source), :success?, source
+        end
       end
     end
 
@@ -464,6 +566,27 @@ module Ruby::Prism
 
         assert_equal [:def_receiver_setter], result.errors.map(&:type)
         assert_equal "target=", result.errors.first.location.slice
+      end
+    end
+
+    def test_singleton_method_receiver_with_rescue_or_ensure
+      ["rescue", "ensure"].each do |clause|
+        source = "def (begin 1; #{clause}; end).m; end"
+        assert_predicate Ruby::Prism.parse(source), :success?, source
+      end
+
+      assert_equal [:singleton_for_literals], Ruby::Prism.parse("def (begin 1; end).m; end").errors.map(&:type)
+      assert_equal [:begin_lonely_else, :singleton_for_literals], Ruby::Prism.parse("def (begin 1; else; end).m; end").errors.map(&:type)
+    end
+
+    def test_singleton_method_receiver_with_array_splats
+      ["[*a]", "[1, *a]", "[*a, 1]", "[*[1]]", "[1, *[]]", "[*[1], key: 2]"].each do |receiver|
+        assert_predicate Ruby::Prism.parse("def (#{receiver}).m; end"), :success?, receiver
+      end
+
+      ["[]", "[a]", "[[*a]]", "[1, *[2]]", "[*[1], {key: 2}]", "[*[*[1], 2], 3]"].each do |receiver|
+        errors = Ruby::Prism.parse("def (#{receiver}).m; end").errors
+        assert_equal [:singleton_for_literals], errors.map(&:type), receiver
       end
     end
 

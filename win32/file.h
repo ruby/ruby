@@ -41,11 +41,13 @@ int rb_w32_read_reparse_point(const WCHAR *path, rb_w32_reparse_buffer_t *rp,
 
 int lchown(const char *path, int owner, int group);
 int rb_w32_ulchown(const char *path, int owner, int group);
+int rb_w32_uunlink_recursive(const char *path);
 int fchmod(int fd, int mode);
 #define HAVE_FCHMOD 0
 
 UINT rb_w32_filecp(void);
 WCHAR *rb_w32_home_dir(void);
+VALUE rb_w32_getcwdofdrv(int drv);
 
 rb_pid_t rb_w32_uspawn_process(int mode, const char *prog, char *const *argv,
                                int in_fd, int out_fd, int err_fd, DWORD flags);

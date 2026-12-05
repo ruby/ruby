@@ -785,6 +785,11 @@ static void
 cc_refinement_set_handle_weak_references(void *ptr, void *objspace)
 {
     struct cc_refinement_entries *e = ptr;
+
+    /* Other Ractors insert under the VM lock, which a local GC doesn't hold. The
+     * entries are shareable so a local GC frees none of them anyway. */
+    if (!rb_gc_during_global_gc_p() && !rb_gc_single_objspace_p()) return;
+
     size_t write = 0;
     for (size_t read = 0; read < e->len; read++) {
         if (rb_gc_handle_weak_references_alive_p(objspace, e->entries[read])) {
@@ -817,6 +822,8 @@ rb_cc_refinement_set_create(void)
     e->capa = 0;
 
     rb_gc_declare_weak_references(obj);
+    FL_SET_RAW(obj, FL_SHAREABLE);
+    rb_gc_obj_became_shareable(obj);
 
     return obj;
 }
@@ -1144,7 +1151,7 @@ rb_method_definition_set(const rb_method_entry_t *me, rb_method_definition_t *de
                 cfp = rb_vm_get_ruby_level_next_cfp(ec, ec->cfp);
 
                 if (cfp && (line = rb_vm_get_sourceline(cfp))) {
-                    VALUE location = rb_ary_new3(2, rb_iseq_path(CFP_ISEQ(cfp)), INT2FIX(line));
+                    VALUE location = rb_ary_new3(2, rb_iseq_path(CFP_ISEQ(cfp)), INT2NUM(line));
                     rb_ary_freeze(location);
                     RB_OBJ_SET_SHAREABLE(location);
                     RB_OBJ_WRITE(me, &def->body.attr.location, location);

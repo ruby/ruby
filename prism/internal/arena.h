@@ -68,10 +68,10 @@ void pm_arena_reserve(pm_arena_t *arena, size_t capacity);
 
 /*
  * Slow path for pm_arena_alloc: allocate a new block, either the next current
- * block or a block of its own for a large allocation, and return a pointer to
- * the first `size` bytes. Do not call directly — use pm_arena_alloc instead.
+ * block or a block of its own for a large allocation, and return an aligned
+ * allocation from it. Do not call directly — use pm_arena_alloc instead.
  */
-void * pm_arena_alloc_slow(pm_arena_t *arena, size_t size);
+void * pm_arena_alloc_slow(pm_arena_t *arena, size_t size, size_t alignment);
 
 /*
  * Report an allocation whose total size does not fit in a size_t. This
@@ -81,33 +81,36 @@ void * pm_arena_alloc_slow(pm_arena_t *arena, size_t size);
 PRISM_NORETURN void pm_arena_alloc_overflow(void);
 
 /*
- * Allocate memory from the arena. The returned memory is NOT zeroed. This
- * function is infallible — it aborts on allocation failure.
+ * Bytes to skip from an address to meet a power-of-two alignment.
+ */
+static PRISM_INLINE size_t
+pm_arena_padding(const char *address, size_t alignment) {
+    return (size_t) ((0u - (uintptr_t)address) & (alignment - 1));
+}
+
+/*
+ * Allocate memory from the arena with the given power-of-two alignment. The
+ * returned memory is NOT zeroed. This function aborts on allocation failure.
  *
  * The fast path (bump pointer within the current block) is inlined at each
  * call site. The slow path (new block allocation) is out-of-line.
  */
 static PRISM_FORCE_INLINE void *
 pm_arena_alloc(pm_arena_t *arena, size_t size, size_t alignment) {
-    if (arena->current != NULL) {
-        size_t used_aligned = (arena->current->used + alignment - 1) & ~(alignment - 1);
-        size_t needed = used_aligned + size;
+    pm_arena_block_t *block = arena->current;
+    if (block != NULL) {
+        char *next = block->data + block->used;
+        size_t padding = pm_arena_padding(next, alignment);
+        size_t available = block->capacity - block->used;
 
-        if (used_aligned >= arena->current->used && needed >= used_aligned && needed <= arena->current->capacity) {
-            arena->current->used = needed;
-            return arena->current->data + used_aligned;
+        if (padding <= available && size <= available - padding) {
+            block->used += padding + size;
+            return next + padding;
         }
     }
 
-    return pm_arena_alloc_slow(arena, size);
+    return pm_arena_alloc_slow(arena, size, alignment);
 }
-
-/*
- * Allocate memory from the arena whose address is aligned to the given power of
- * two. Unlike pm_arena_alloc, the alignment may exceed the alignment of the
- * arena's blocks, at the cost of a slower path that is not inlined.
- */
-void * pm_arena_alloc_aligned(pm_arena_t *arena, size_t size, size_t alignment);
 
 /*
  * Allocate memory for a single element of type T_ from the arena.

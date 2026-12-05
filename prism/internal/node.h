@@ -47,6 +47,8 @@ pm_statements_node_single_expression(const pm_statements_node_t *node) {
     return pm_statements_node_single_expression_p(node) ? node->body.nodes[0] : NULL;
 }
 
+pm_node_t *pm_statements_node_single_expression_unwrap(const pm_statements_node_t *statements);
+
 /* A string literal uses the source encoding unless an escape forced one. */
 static PRISM_INLINE const pm_encoding_t *
 pm_string_node_encoding(const pm_string_node_t *node, const pm_encoding_t *source_encoding) {
@@ -65,6 +67,17 @@ static const pm_node_flags_t PM_INTERPOLATED_STRING_NODE_FLAGS_STATIC_VALUE = ((
 
 /* Dedenting a heredoc folds interpolated string literals into its text. */
 static const pm_node_flags_t PM_INTERPOLATED_STRING_NODE_FLAGS_DEDENTED = ((PM_INTERPOLATED_STRING_NODE_FLAGS_LAST - 1) << 2);
+
+/* Adjacent plain strings contribute one encoding when interpolated. Store the
+ * result of checking their parts on the concatenation. Zero means it is unknown. */
+enum {
+    PM_STRING_CONCAT_ENCODING_ASCII_ONLY = (PM_INTERPOLATED_STRING_NODE_FLAGS_LAST - 1) << 3,
+    PM_STRING_CONCAT_ENCODING_SOURCE = (PM_INTERPOLATED_STRING_NODE_FLAGS_LAST - 1) << 4,
+    PM_STRING_CONCAT_ENCODING_UTF8 = (PM_INTERPOLATED_STRING_NODE_FLAGS_LAST - 1) << 5,
+    PM_STRING_CONCAT_ENCODING_BINARY = (PM_INTERPOLATED_STRING_NODE_FLAGS_LAST - 1) << 6,
+    PM_STRING_CONCAT_ENCODING_MASK = PM_STRING_CONCAT_ENCODING_ASCII_ONLY | PM_STRING_CONCAT_ENCODING_SOURCE |
+        PM_STRING_CONCAT_ENCODING_UTF8 | PM_STRING_CONCAT_ENCODING_BINARY
+};
 
 /*
  * A growable list of nodes for bookkeeping that never becomes part of the tree,

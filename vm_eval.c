@@ -217,7 +217,17 @@ vm_call0_body(rb_execution_context_t *ec, struct rb_calling_info *calling, const
                 *reg_cfp->sp++ = argv[i];
             }
 
-            if (ISEQ_BODY(def_iseq_ptr(vm_cc_cme(cc)->def))->param.flags.forwardable) {
+            const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
+            const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+            // A simple ISEQ given exactly its lead parameters needs no argument setup.
+            // vm_callee_setup_arg() warns about an unused block, so leave that case to it.
+            if (rb_simple_iseq_p(iseq) && calling->argc == body->param.lead_num &&
+                !(vm_ci_flag(ci) & (VM_CALL_ARGS_SPLAT | VM_CALL_KW_SPLAT | VM_CALL_KWARG)) &&
+                !calling->kw_splat &&
+                (calling->block_handler == VM_BLOCK_HANDLER_NONE || body->param.flags.use_block)) {
+                vm_call_iseq_setup_2(ec, reg_cfp, calling, 0, body->param.size, body->local_table_size);
+            }
+            else if (body->param.flags.forwardable) {
                 vm_call_iseq_fwd_setup(ec, reg_cfp, calling);
             }
             else {
@@ -308,6 +318,9 @@ vm_call0_body(rb_execution_context_t *ec, struct rb_calling_info *calling, const
                                 vm_call_opt_struct_aset0(ec, calling, argv[0]),
                                 (void)0);
             goto success;
+          case OPTIMIZED_METHOD_TYPE_BLOCK_CALL:
+            // Only reachable when rb_block_param_proxy leaks, which has no frame to take the block from.
+            rb_vm_localjump_error("no block given (yield)", Qnil, 0);
           default:
             rb_bug("vm_call0: unsupported optimized method type (%d)", vm_cc_cme(cc)->def->body.optimized.type);
         }

@@ -115,3 +115,6 @@ test_open(ZlibGzipReaderSingletonTest)
 # Errno::EACCES: Permission denied @ rb_file_s_rename
 # D:/a/ruby/ruby/src/lib/rubygems/util/atomic_file_writer.rb:42:in 'File.rename'
 test_write_binary(GemSingletonTest)
+
+# Error: test_link(FileSingletonTest): Errno::EACCES: Permission denied @ apply2files - new_name
+test_link(FileSingletonTest)
