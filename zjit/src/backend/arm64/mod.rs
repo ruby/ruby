@@ -386,7 +386,7 @@ impl Assembler {
             (opnd0, opnd1)
         }
 
-        fn split_less_than_32_cmp(asm: &mut Assembler, opnd0: Opnd) -> Opnd {
+        fn split_less_than_32_reg(asm: &mut Assembler, opnd0: Opnd) -> Opnd {
             match opnd0 {
                 Opnd::Reg(_) | Opnd::VReg { .. } => {
                     match opnd0.rm_num_bits() {
@@ -397,6 +397,17 @@ impl Assembler {
                     }
                 }
                 _ => opnd0
+            }
+        }
+
+        // Return a version of `replacement` that has the same num_bits as `target`.
+        #[track_caller]
+        fn match_opnd_num_bits_if_reg(target: Opnd, replacement: Opnd) -> Opnd {
+            match replacement {
+                Opnd::Reg(_) | Opnd::VReg { .. } if replacement.num_bits() != target.num_bits() => {
+                    replacement.with_num_bits(target.num_bits().unwrap())
+                }
+                _ => replacement
             }
         }
 
@@ -494,14 +505,10 @@ impl Assembler {
                 */
                 Insn::Cmp { left, right } => {
                     let opnd0 = split_load_operand(asm, *left);
-                    let opnd0 = split_less_than_32_cmp(asm, opnd0);
+                    let opnd0 = split_less_than_32_reg(asm, opnd0);
                     let split_right = split_shifted_immediate(asm, *right);
-                    let opnd1 = match split_right {
-                        Opnd::VReg { .. } if opnd0.num_bits() != split_right.num_bits() => {
-                            split_right.with_num_bits(opnd0.num_bits().unwrap())
-                        },
-                        _ => split_right
-                    };
+                    let split_right = split_less_than_32_reg(asm, split_right);
+                    let opnd1 = match_opnd_num_bits_if_reg(opnd0, split_right);
 
                     asm.cmp(opnd0, opnd1);
                 },
@@ -632,12 +639,15 @@ impl Assembler {
                     // The value being tested must be in a register, so if it's
                     // not already one we'll load it first.
                     let opnd0 = split_load_operand(asm, *left);
+                    let opnd0 = split_less_than_32_reg(asm, opnd0);
 
                     // The second value must be either a register or an
                     // unsigned immediate that can be encoded as a bitmask
                     // immediate. If it's not one of those, we'll need to load
                     // it first.
                     let opnd1 = split_bitmask_immediate(asm, *right, opnd0.rm_num_bits());
+                    let opnd1 = split_less_than_32_reg(asm, opnd1);
+                    let opnd1 = match_opnd_num_bits_if_reg(opnd0, opnd1);
                     asm.test(opnd0, opnd1);
                 },
                 _ => {
@@ -3096,6 +3106,38 @@ mod tests {
         0x4: stur w16, [x0, #6]
         ");
         assert_snapshot!(cb.hexdump(), @"300082d2106000b8");
+    }
+
+    #[test]
+    fn test_cmp_mem8_with_reg8() {
+        // Regression test: this used to panic with "All operands must be of the same size".
+        let (mut asm, mut cb) = setup_asm();
+
+        asm.cmp(Opnd::mem(8, Opnd::Reg(X20_REG), 0), Opnd::Reg(X19_REG.with_num_bits(8)));
+        asm.compile_with_num_regs(&mut cb, 2);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: ldurb w0, [x20]
+        0x4: and x1, x19, #0xff
+        0x8: cmp w0, w1
+        ");
+        assert_snapshot!(cb.hexdump(), @"80024038611e40921f00016b");
+    }
+
+    #[test]
+    fn test_test_mem16_with_reg16() {
+        // Regression test: this used to panic with "All operands must be of the same size".
+        let (mut asm, mut cb) = setup_asm();
+
+        asm.test(Opnd::mem(16, Opnd::Reg(X20_REG), 0), Opnd::Reg(X19_REG.with_num_bits(16)));
+        asm.compile_with_num_regs(&mut cb, 2);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: ldurh w0, [x20]
+        0x4: and x1, x19, #0xffff
+        0x8: tst w0, w1
+        ");
+        assert_snapshot!(cb.hexdump(), @"80024078613e40921f00016a");
     }
 
     #[test]
