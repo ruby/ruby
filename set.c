@@ -1541,7 +1541,7 @@ set_i_xor(VALUE set, VALUE other)
         set_merge_enum_into(tmp, other);
         set_iter(tmp, set_xor_i, (st_data_t)new_set);
     }
-    set_compact_after_delete(set);
+    set_compact_after_delete(new_set);
 
     return new_set;
 }

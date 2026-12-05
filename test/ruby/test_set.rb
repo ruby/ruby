@@ -858,6 +858,20 @@ class TC_Set < Test::Unit::TestCase
     assert_equal(Set[2], result)
   end
 
+  def test_xor_compacts_result
+    require 'objspace'
+    set = Set.new(0..1000)
+    big = ObjectSpace.memsize_of(set)
+
+    ret_from_set = set ^ Set.new(0..999)
+    assert_equal(Set[1000], ret_from_set)
+    assert_operator(ObjectSpace.memsize_of(ret_from_set), :<, big / 10)
+
+    ret_from_ary = set ^ (0..999).to_a
+    assert_equal(Set[1000], ret_from_ary)
+    assert_operator(ObjectSpace.memsize_of(ret_from_ary), :<, big / 10)
+  end
+
   def test_eq
     set1 = Set[2,3,1]
     set2 = Set[1,2,3]
