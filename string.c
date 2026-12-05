@@ -3528,7 +3528,7 @@ str_uplus(VALUE str)
  *
  * While its alias #dedup is better suited for chaining:
  *
- *   'foo'.dedup.gsub!('o')
+ *   'foo'.dedup.count('o')
  *
  * Related: see {Freezing/Unfreezing}[rdoc-ref:String@FreezingUnfreezing].
  */
