@@ -1286,6 +1286,11 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal(-Float::INFINITY, k.new(0.0, -Float::INFINITY).sum)
     assert_equal(-Float::INFINITY, k.new(-Float::INFINITY, 0.0).sum)
     assert_predicate(k.new(-Float::INFINITY, Float::INFINITY).sum, :nan?)
+    assert_equal(+Float::INFINITY, k.new(Float::MAX, Float::MAX).sum)
+    assert_equal(-Float::INFINITY, k.new(-Float::MAX, -Float::MAX).sum)
+    assert_equal(+Float::INFINITY, k.new(Float::MAX, Float::MAX, 1.0).sum)
+    assert_equal(+Float::INFINITY, k.new(Float::MAX, Float::MAX, -Float::MAX).sum)
+    assert_predicate(k.new(Float::MAX, Float::MAX, -Float::INFINITY).sum, :nan?)
 
     assert_equal("abc", ["a", "b", "c"].each.sum(""))
     assert_equal([1, [2], 3], [[1], [[2]], [3]].each.sum([]))
