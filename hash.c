@@ -3292,6 +3292,7 @@ rb_hash_replace(VALUE hash, VALUE hash2)
 {
     rb_hash_modify_check(hash);
     hash2 = to_hash(hash2);
+    rb_hash_modify_check(hash);
     if (hash == hash2) return hash;
     if (hash_iterating_p(hash)) {
         rb_raise(rb_eRuntimeError, "can't replace hash during iteration");
