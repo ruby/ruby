@@ -2121,7 +2121,7 @@ static VALUE rb_mod_initialize_exec(VALUE module);
  *  The block may define methods and constants for the module:
  *
  *    MyModule = Module.new do |m|
- *      MY_CONSTANT = "#{MyModule} constant value"
+ *      m.const_set(:MY_CONSTANT, "constant value")
  *      def self.method1 = "#{MyModule} first method (singleton)"
  *      def method2 =      "#{MyModule} Second method (instance)"
  *    end
@@ -2135,7 +2135,7 @@ static VALUE rb_mod_initialize_exec(VALUE module);
  *    foo = Foo.new
  *    foo.method2      # => "MyModule Second method (instance)"
  *    foo.speak
- *    # => "MyModule constant value"
+ *    # => "constant value"
  *
  */
 
