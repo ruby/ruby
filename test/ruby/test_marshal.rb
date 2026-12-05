@@ -556,6 +556,21 @@ class TestMarshal < Test::Unit::TestCase
     assert_raise(ArgumentError){Marshal.load("\x04\bU:\rRational[\bi\x00i\x00i\x00")}
   end
 
+  module ModuleForCompatSingleton; end
+
+  def test_marshal_compat_with_singleton_class
+    [Set[1], 1..2].each do |obj|
+      expected = Marshal.dump(obj)
+      obj.singleton_class
+      assert_equal(expected, Marshal.dump(obj), obj.class.name)
+    end
+
+    set = Set[1].extend(ModuleForCompatSingleton)
+    loaded = Marshal.load(Marshal.dump(set))
+    assert_equal(Set[1], loaded)
+    assert_kind_of(ModuleForCompatSingleton, loaded)
+  end
+
   def test_marshal_flonum_reference
     bug7348 = '[ruby-core:49323]'
     e = []
