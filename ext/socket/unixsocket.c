@@ -311,6 +311,22 @@ recvmsg_blocking(void *data)
     return rsock_recvmsg(arg->fd, &arg->msg, flags);
 }
 
+static void
+recvmsg_release(VALUE result, void *data)
+{
+    struct iomsg_arg *arg = data;
+    if ((ssize_t)result < 0) return;
+#if FD_PASSING_BY_MSG_CONTROL
+    rsock_discard_cmsg_resource(&arg->msg, 0);
+#else
+    if (arg->msg.msg_accrightslen == (int)sizeof(int)) {
+        int fd;
+        memcpy(&fd, arg->msg.msg_accrights, sizeof(fd));
+        if (fd >= 0) close(fd);
+    }
+#endif
+}
+
 /*
  * call-seq:
  *   unixsocket.recv_io([klass [, mode]]) => io
@@ -393,7 +409,7 @@ retry:
 #endif
 
     arg.fd = fptr->fd;
-    while ((int)rb_io_blocking_region(fptr, recvmsg_blocking, &arg) == -1) {
+    while ((int)rb_io_blocking_region_release(fptr, recvmsg_blocking, &arg, recvmsg_release) == -1) {
         int e = errno;
         if (e == EMSGSIZE && !(gc_reason & GC_REASON_EMSGSIZE)) {
             /* FreeBSD gets here when we're out of FDs */
