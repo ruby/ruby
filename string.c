@@ -12778,13 +12778,15 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
         rslen = RSTRING_LEN(rs);
     }
 
-    while (subptr < pend) {
-        pos = rb_memsearch(rsptr, rslen, subptr, pend - subptr, enc);
+    const char *search = subptr;
+    while (search < pend) {
+        pos = rb_memsearch(rsptr, rslen, search, pend - search, enc);
         if (pos < 0) break;
-        hit = subptr + pos;
-        adjusted = rb_enc_right_char_head(subptr, hit, pend, enc);
+        hit = search + pos;
+        adjusted = rb_enc_right_char_head(search, hit, pend, enc);
         if (hit != adjusted) {
-            subptr = adjusted;
+            /* keep subptr: the skipped bytes belong to the current line */
+            search = adjusted;
             continue;
         }
         subend = hit += rslen;
@@ -12801,7 +12803,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
             str_mod_check(str, ptr, len);
             str_mod_check(rs, rsptr, rslen);
         }
-        subptr = hit;
+        subptr = search = hit;
     }
 
     if (subptr < pend) {
