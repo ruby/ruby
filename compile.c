@@ -12896,7 +12896,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 22
+#define IBF_DEVEL_VERSION 23
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -14664,22 +14664,61 @@ ibf_load_object_float(const struct ibf_load *load, const struct ibf_object_heade
     return f;
 }
 
+#define IBF_CODERANGE_BITS 2
+STATIC_ASSERT(ibf_coderange_bits,
+              (ENC_CODERANGE_MASK / ENC_CODERANGE_7BIT) < (1 << IBF_CODERANGE_BITS));
+
+struct ibf_enc_info {
+    int idx;
+    int cr;
+};
+
+static VALUE
+ibf_enc_info_pack(struct ibf_enc_info enc_info)
+{
+    return (enc_info.idx << IBF_CODERANGE_BITS) | (enc_info.cr / ENC_CODERANGE_7BIT);
+}
+
+static struct ibf_enc_info
+ibf_enc_info_unpack(VALUE packed)
+{
+    return (struct ibf_enc_info) {
+        .idx = (int)(packed >> IBF_CODERANGE_BITS),
+        .cr = (int)(packed & ((1 << IBF_CODERANGE_BITS) - 1)) * ENC_CODERANGE_7BIT,
+    };
+}
+
 static void
 ibf_dump_object_string(struct ibf_dump *dump, VALUE obj)
 {
-    long encindex = (long)rb_enc_get_index(obj);
+    struct ibf_enc_info enc_info = {
+        .idx = rb_enc_get_index(obj),
+        .cr = rb_enc_str_coderange(obj),
+    };
     rb_len_t len = RSTRING_LEN(obj);
     const char *ptr = RSTRING_PTR(obj);
 
-    if (encindex > RUBY_ENCINDEX_BUILTIN_MAX) {
-        rb_encoding *enc = rb_enc_from_index((int)encindex);
+    if (enc_info.idx > RUBY_ENCINDEX_BUILTIN_MAX) {
+        rb_encoding *enc = rb_enc_from_index(enc_info.idx);
         const char *enc_name = rb_enc_name(enc);
-        encindex = RUBY_ENCINDEX_BUILTIN_MAX + ibf_dump_object(dump, rb_str_new2(enc_name));
+        enc_info.idx = RUBY_ENCINDEX_BUILTIN_MAX + (int)ibf_dump_object(dump, rb_str_new2(enc_name));
     }
 
-    ibf_dump_write_small_value(dump, encindex);
+    ibf_dump_write_small_value(dump, ibf_enc_info_pack(enc_info));
     ibf_dump_write_small_value(dump, len);
     IBF_WP(ptr, char, len);
+}
+
+static struct ibf_enc_info
+ibf_load_enc_info(const struct ibf_load *load, ibf_offset_t *reading_pos)
+{
+    struct ibf_enc_info enc_info = ibf_enc_info_unpack(ibf_load_small_value(load, reading_pos));
+
+    if (enc_info.idx > RUBY_ENCINDEX_BUILTIN_MAX) {
+        VALUE enc_name_str = ibf_load_object(load, enc_info.idx - RUBY_ENCINDEX_BUILTIN_MAX);
+        enc_info.idx = rb_enc_find_index(RSTRING_PTR(enc_name_str));
+    }
+    return enc_info;
 }
 
 static VALUE
@@ -14687,21 +14726,17 @@ ibf_load_object_string(const struct ibf_load *load, const struct ibf_object_head
 {
     ibf_offset_t reading_pos = offset;
 
-    int encindex = (int)ibf_load_small_value(load, &reading_pos);
+    struct ibf_enc_info enc_info = ibf_load_enc_info(load, &reading_pos);
     const rb_len_t len = (rb_len_t)ibf_load_small_value(load, &reading_pos);
     const char *ptr = load->current_buffer->buff + reading_pos;
 
-    if (encindex > RUBY_ENCINDEX_BUILTIN_MAX) {
-        VALUE enc_name_str = ibf_load_object(load, encindex - RUBY_ENCINDEX_BUILTIN_MAX);
-        encindex = rb_enc_find_index(RSTRING_PTR(enc_name_str));
-    }
-
     VALUE str;
     if (header->frozen && !header->internal) {
-        str = rb_enc_literal_str(ptr, len, rb_enc_from_index(encindex));
+        str = rb_enc_literal_str_cr(ptr, len, rb_enc_from_index(enc_info.idx), enc_info.cr);
     }
     else {
-        str = rb_enc_str_new(ptr, len, rb_enc_from_index(encindex));
+        str = rb_enc_str_new(ptr, len, rb_enc_from_index(enc_info.idx));
+        ENC_CODERANGE_SET(str, enc_info.cr);
 
         if (header->internal) rb_obj_hide(str);
         if (header->frozen)   str = rb_fstring(str);
@@ -15011,16 +15046,11 @@ ibf_load_object_symbol(const struct ibf_load *load, const struct ibf_object_head
 {
     ibf_offset_t reading_pos = offset;
 
-    int encindex = (int)ibf_load_small_value(load, &reading_pos);
+    struct ibf_enc_info enc_info = ibf_load_enc_info(load, &reading_pos);
     const rb_len_t len = (rb_len_t)ibf_load_small_value(load, &reading_pos);
     const char *ptr = load->current_buffer->buff + reading_pos;
 
-    if (encindex > RUBY_ENCINDEX_BUILTIN_MAX) {
-        VALUE enc_name_str = ibf_load_object(load, encindex - RUBY_ENCINDEX_BUILTIN_MAX);
-        encindex = rb_enc_find_index(RSTRING_PTR(enc_name_str));
-    }
-
-    ID id = rb_intern3(ptr, len, rb_enc_from_index(encindex));
+    ID id = rb_intern3_cr(ptr, len, rb_enc_from_index(enc_info.idx), enc_info.cr);
     return ID2SYM(id);
 }
 

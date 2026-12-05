@@ -26,6 +26,7 @@ RUBY_SYMBOL_EXPORT_END
 void rb_sym_global_symbols_mark_and_move(void);
 VALUE rb_to_symbol_type(VALUE obj);
 VALUE rb_sym_intern(const char *ptr, rb_len_t len, rb_encoding *enc);
+ID rb_intern3_cr(const char *name, rb_len_t len, rb_encoding *enc, int cr);
 VALUE rb_sym_intern_ascii(const char *ptr, rb_len_t len);
 VALUE rb_sym_intern_ascii_cstr(const char *ptr);
 int rb_is_const_name(VALUE name);

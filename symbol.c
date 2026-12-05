@@ -1015,8 +1015,15 @@ lookup_str_id(VALUE str)
 ID
 rb_intern3(const char *name, rb_len_t len, rb_encoding *enc)
 {
+    return rb_intern3_cr(name, len, enc, ENC_CODERANGE_UNKNOWN);
+}
+
+ID
+rb_intern3_cr(const char *name, rb_len_t len, rb_encoding *enc, int cr)
+{
     struct RString fake_str = {RBASIC_INIT};
     VALUE str = rb_setup_fake_str(&fake_str, name, len, enc);
+    ENC_CODERANGE_SET(str, cr);
     OBJ_FREEZE(str);
 
     VALUE sym = sym_find_or_insert_static_symbol(&ruby_global_symbols, str);
