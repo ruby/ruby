@@ -29,16 +29,15 @@ module Ruby::Prism
       end
     end
 
-    # In an encoding that is not Unicode, a character that is neither uppercase
-    # nor lowercase begins a constant if case folding changes it. Windows-1252
-    # folds the multiplication sign to the division sign, for example.
+    # Ruby before ruby/ruby#19644 folded these characters by mistake, so it read
+    # a name that starts with one of them as a constant.
+    CASE_FOLD_FIXED = { "ISO-8859-16" => [0xA4], "Windows-1250" => [0xD7], "Windows-1252" => [0xAF, 0xD7] }
+
     if !ENV["PRISM_BUILD_MINIMAL"]
-      def test_case_folded_constants
-        { "ISO-8859-16" => [0xA4], "Windows-1250" => [0xD7], "Windows-1252" => [0xAF, 0xD7] }.each do |name, bytes|
+      def test_case_fold_fixed_identifiers
+        CASE_FOLD_FIXED.each do |name, bytes|
           bytes.each do |byte|
-            character = byte.chr(Encoding.find(name))
-            assert constant_start?(character), "Expected Ruby to read #{character.inspect} in #{name} as a constant."
-            assert_encoding_constant(name, character)
+            assert_encoding_identifier(name, byte.chr(Encoding.find(name)))
           end
         end
       end
@@ -120,6 +119,8 @@ module Ruby::Prism
       range = range.to_a - [0xb5] if encoding == Encoding::Windows_1253
 
       range.each do |codepoint|
+        next if CASE_FOLD_FIXED.any? { |fixed, bytes| Encoding.find(fixed) == encoding && bytes.include?(codepoint) }
+
         character = codepoint.chr(encoding)
 
         if constant_start?(character)
