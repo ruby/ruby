@@ -687,10 +687,59 @@ parse_hex_float(const char *s, const char **endp)
     return 0;
 }
 
+int
+ruby_hdtoa(double d, const char *xdigs, int ndigits, int *decpt, int *sign, char *buf)
+{
+    uint64_t b, m;
+    int i, len, be;
+
+    memcpy(&b, &d, sizeof(b));
+    *sign = (int)(b >> 63);
+    if (d == 0) {
+        buf[0] = '0';
+        *decpt = 1;
+        return 1;
+    }
+
+    m = b & ((UINT64_C(1) << 52) - 1);
+    be = (int)((b >> 52) & 0x7ff);
+    if (be) {
+        m |= UINT64_C(1) << 52;
+        *decpt = be - 1022;
+    }
+    else {
+        int s = (int)nlz_int64(m) - 11;
+        m <<= s;
+        *decpt = -1021 - s;
+    }
+
+    if (ndigits == 0) ndigits = 1;
+    if (ndigits > 0 && ndigits < 14) {
+        int drop = 4 * (14 - ndigits);
+        uint64_t half = UINT64_C(1) << (drop - 1), rem = m & ((half << 1) - 1);
+        m >>= drop;
+        if (rem > half || (rem == half && (m & 1))) m++;
+        m <<= drop;
+        if (m >> 53) {
+            m >>= 1;
+            ++*decpt;
+        }
+    }
+
+    RUBY_ASSERT(m >> 52 == 1);
+    len = ndigits < 0 ? 14 : ndigits;
+    buf[0] = '1';
+    for (i = 1; i < len; i++) {
+        buf[i] = i < 14 ? xdigs[(m >> (52 - 4 * i)) & 0xf] : '0';
+    }
+    if (ndigits < 0) {
+        while (len > 1 && buf[len - 1] == '0') len--;
+    }
+    return len;
+}
+
 #undef strtod
 #define strtod ruby_strtod
 #undef dtoa
 #define dtoa ruby_dtoa
-#undef hdtoa
-#define hdtoa ruby_hdtoa
 #include "missing/dtoa.c"

@@ -372,6 +372,12 @@ class TestSprintf < Test::Unit::TestCase
     bug3979 = '[ruby-dev:42453]'
     assert_equal("          0x0.000p+0", sprintf("%20.3a",  0), bug3979)
     assert_equal("          0x1.000p+0", sprintf("%20.3a",  1), bug3979)
+
+    assert_equal("0x1.a19e96a19fc41p+182", sprintf("%.13a", 1e55))
+    assert_equal("0x1.a19e96a19fc4p+182", sprintf("%.12a", 1e55))
+    assert_equal("0x1.0000000000001p+0", sprintf("%.13a", 1.0.next_float))
+    assert_equal("0x1.1234567890bbbp+0", sprintf("%.13a", Float("0x1.1234567890bbbp+0")))
+    assert_equal("0x1.1234567890123p+0", sprintf("%.13a", Float("0x1.1234567890123p+0")))
   end
 
   def test_float_prec
