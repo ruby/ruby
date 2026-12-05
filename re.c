@@ -3175,7 +3175,7 @@ match_aref(int argc, VALUE *argv, VALUE match)
         else if (beg > num_regs) {
             return Qnil;
         }
-        if (beg+len > num_regs) {
+        if (len > num_regs - beg) {
             len = num_regs - beg;
         }
         return match_ary_subseq(match, beg, len, Qnil);
