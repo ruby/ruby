@@ -290,6 +290,10 @@ bracket(
         not = 1;
         p++;
     }
+    if (*p == ']') {
+        if (s < send && *s == *p) ok = 1;
+        p++;
+    }
 
     while (*p != ']') {
         const char *t1 = p;
@@ -2282,6 +2286,7 @@ find_dirsep(const char *p, const char *pend, int flags, rb_encoding *enc)
         switch (c) {
           case '[':
             open = 1;
+            if (*p == ']') p++;
             continue;
           case ']':
             open = 0;
