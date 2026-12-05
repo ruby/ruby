@@ -2204,8 +2204,9 @@ rb_thread_mn_schedulable(VALUE thval)
     return th->mn_schedulable;
 }
 
-VALUE
-rb_thread_io_blocking_call(struct rb_io* io, rb_blocking_function_t *func, void *data1, int events)
+static VALUE
+thread_io_blocking_call(struct rb_io* io, rb_blocking_function_t *func, void *data1, int events,
+                        void (*release)(VALUE result, void *data1))
 {
     rb_execution_context_t * volatile ec = GET_EC();
     rb_thread_t * volatile th = rb_ec_thread_ptr(ec);
@@ -2213,8 +2214,9 @@ rb_thread_io_blocking_call(struct rb_io* io, rb_blocking_function_t *func, void 
     RUBY_DEBUG_LOG("th:%u fd:%d ev:%d", rb_th_serial(th), io->fd, events);
 
     volatile VALUE val = Qundef; /* shouldn't be used */
+    volatile bool returned = false;
     volatile int saved_errno = 0;
-    enum ruby_tag_type state;
+    volatile enum ruby_tag_type state;
     volatile bool prev_mn_schedulable = th->mn_schedulable;
     th->mn_schedulable = thread_io_mn_schedulable(th, events, NULL);
 
@@ -2231,6 +2233,7 @@ rb_thread_io_blocking_call(struct rb_io* io, rb_blocking_function_t *func, void 
         if ((state = EC_EXEC_TAG()) == TAG_NONE) {
             volatile enum ruby_tag_type saved_state = state; /* for BLOCKING_REGION */
           retry:
+            returned = false;
             BLOCKING_REGION(th, {
                 // `errno` is only valid when there is an actual error - but we can't
                 // extract that from the return value of `func` alone, so we clear any
@@ -2239,6 +2242,7 @@ rb_thread_io_blocking_call(struct rb_io* io, rb_blocking_function_t *func, void 
                 errno = 0;
                 val = func(data1);
                 saved_errno = errno;
+                returned = true;
             }, ubf_select, th, FALSE);
 
             RUBY_ASSERT(th == rb_ec_thread_ptr(ec));
@@ -2268,20 +2272,59 @@ rb_thread_io_blocking_call(struct rb_io* io, rb_blocking_function_t *func, void 
         th->mn_schedulable = prev_mn_schedulable;
     }
 
-    rb_io_blocking_operation_exit(io, &blocking_operation);
+    if (release && returned) {
+        enum ruby_tag_type exit_state;
+        EC_PUSH_TAG(ec);
+        if ((exit_state = EC_EXEC_TAG()) == TAG_NONE) {
+            rb_io_blocking_operation_exit(io, &blocking_operation);
+        }
+        EC_POP_TAG();
 
-    if (state) {
-        EC_JUMP_TAG(ec, state);
+        if (exit_state) {
+            state = exit_state;
+        }
+        if (state) {
+            th = rb_ec_thread_ptr(ec);
+            BLOCKING_REGION(th, {
+                release(val, data1);
+            }, ubf_select, th, FALSE);
+            EC_JUMP_TAG(ec, state);
+        }
+    }
+    else {
+        rb_io_blocking_operation_exit(io, &blocking_operation);
+        if (state) {
+            EC_JUMP_TAG(ec, state);
+        }
     }
 
     // If the error was a timeout, we raise a specific exception for that:
     if (saved_errno == ETIMEDOUT) {
+        if (release && returned) {
+            th = rb_ec_thread_ptr(ec);
+            BLOCKING_REGION(th, {
+                release(val, data1);
+            }, ubf_select, th, FALSE);
+        }
         rb_raise(rb_eIOTimeoutError, "Blocking operation timed out!");
     }
 
     errno = saved_errno;
 
     return val;
+}
+
+VALUE
+rb_thread_io_blocking_call(struct rb_io* io, rb_blocking_function_t *func, void *data1, int events)
+{
+    return thread_io_blocking_call(io, func, data1, events, NULL);
+}
+
+VALUE
+rb_thread_io_blocking_call_release(struct rb_io* io, rb_blocking_function_t *func, void *data1, int events,
+                                   void (*release)(VALUE result, void *data1))
+{
+    return thread_io_blocking_call(io, func, data1, events, release);
 }
 
 VALUE
