@@ -1217,6 +1217,14 @@ fn gen_block_handler_specval(asm: &mut Assembler, blockiseq: IseqPtr) -> lir::Op
     asm.or(cfp_self_addr, Opnd::Imm(1))
 }
 
+/// Loads `captured->ep` and tags it the way VM_GUARDED_PREV_EP() does, which makes it the
+/// specval of a frame that runs the captured block.
+fn gen_captured_block_specval(asm: &mut Assembler, captured: Opnd) -> lir::Opnd {
+    let ep_offset = std::mem::offset_of!(rb_captured_block, ep).try_into().unwrap();
+    let captured_ep = asm.load(Opnd::mem(VALUE_BITS, captured, ep_offset));
+    asm.or(captured_ep, Opnd::Imm(0x1))
+}
+
 fn lower_block_handler(jit: &JITState, bh: BlockHandler) -> lir::BlockHandler {
     match bh {
         BlockHandler::BlockIseq(blockiseq) => lir::BlockHandler::Iseq(blockiseq),
@@ -1779,9 +1787,8 @@ fn gen_push_inline_frame(
     let callee_is_bmethod = !cme.is_null() && VM_METHOD_TYPE_BMETHOD == unsafe { get_cme_def_type(cme) };
 
     let (frame_type, specval) = if let Some(captured) = captured {
-        // An inlined block, like vm_invoke_iseq_block_with_cref(): specval = VM_GUARDED_PREV_EP(captured->ep)
-        let captured_ep = asm.load(Opnd::mem(64, captured, SIZEOF_VALUE_I32)); // captured->ep
-        (VM_FRAME_MAGIC_BLOCK, asm.or(captured_ep, Opnd::Imm(0x1)))
+        // An inlined block, like vm_invoke_iseq_block_with_cref()
+        (VM_FRAME_MAGIC_BLOCK, gen_captured_block_specval(asm, captured))
     } else if callee_is_bmethod {
         // Extract EP from the Proc instance
         let procv = unsafe { rb_get_def_bmethod_proc((*cme).def) };
@@ -2120,11 +2127,10 @@ fn gen_invoke_block_iseq_direct(
     // `captured` is the guarded `struct rb_captured_block *` (block handler with the ISEQ tag
     // masked off). The HIR builder loaded it from the LEP and guarded the tag + iseq identity.
     // TODO: During inlining, captured->self can be known. It should be put into HIR.
-    let captured_self = asm.load(Opnd::mem(64, captured, 0)); // captured->self
+    let self_offset = std::mem::offset_of!(rb_captured_block, self_).try_into().unwrap();
+    let captured_self = asm.load(Opnd::mem(VALUE_BITS, captured, self_offset));
     // TODO: During inlining, captured->ep can sometimes also be known.
-    let captured_ep = asm.load(Opnd::mem(64, captured, SIZEOF_VALUE_I32)); // captured->ep
-    // specval = VM_GUARDED_PREV_EP(captured->ep) = captured->ep | 0x01
-    let specval = asm.or(captured_ep, Opnd::Imm(0x1));
+    let specval = gen_captured_block_specval(asm, captured);
 
     let stack_size = state.stack().len() - args.len();
     let stack_map = build_stack_map(jit, function, &state.with_stack_size(stack_size));
