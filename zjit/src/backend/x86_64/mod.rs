@@ -2439,6 +2439,106 @@ mod tests {
     }
 
     #[test]
+    fn test_ccall_register_preservation_with_result() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let v0 = asm.load(1.into());
+        let v1 = asm.load(2.into());
+        let result = asm.ccall(0 as _, vec![]);
+        _ = asm.add(v0, v1);
+        _ = asm.add(result, v0);
+
+        asm.compile_with_num_regs(&mut cb, ALLOC_REGS.len());
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov edi, 1
+        0x5: mov esi, 2
+        0xa: push rdi
+        0xb: push rsi
+        0xc: mov eax, 0
+        0x11: call rax
+        0x13: pop rsi
+        0x14: pop rdi
+        0x15: mov rdx, rax
+        0x18: mov r10, rsi
+        0x1b: mov rsi, rdi
+        0x1e: add rsi, r10
+        0x21: mov r10, rdi
+        0x24: mov rdi, rdx
+        0x27: add rdi, r10
+        ");
+        assert_snapshot!(cb.hexdump(), @"bf01000000be020000005756b800000000ffd05e5f4889c24989f24889fe4c01d64989fa4889d74c01d7");
+    }
+
+    #[test]
+    fn test_ccall_register_preservation_with_result_in_c_ret() {
+        let (mut asm, mut cb) = setup_asm();
+
+        // Keep the other registers busy, so the first result stays in C_RET_OPND across the second call
+        let vals: Vec<_> = (0..ALLOC_REGS.len() - 1).map(|i| asm.load(Opnd::UImm(i as u64))).collect();
+        let v0 = asm.ccall(0 as _, vec![]);
+        let v1 = asm.ccall(0 as _, vec![]);
+        let mut sum = asm.add(v0, v1);
+        for &val in vals.iter() {
+            sum = asm.add(sum, val);
+        }
+
+        asm.compile_with_num_regs(&mut cb, ALLOC_REGS.len());
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov edi, 0
+        0x5: mov esi, 1
+        0xa: mov edx, 2
+        0xf: mov ecx, 3
+        0x14: mov r8d, 4
+        0x1a: mov r11d, 5
+        0x20: mov qword ptr [rbp - 8], r11
+        0x24: push rdi
+        0x25: push rsi
+        0x26: push rdx
+        0x27: push rcx
+        0x28: push r8
+        0x2a: push 0
+        0x2c: mov eax, 0
+        0x31: call rax
+        0x33: pop r8
+        0x35: pop r8
+        0x37: pop rcx
+        0x38: pop rdx
+        0x39: pop rsi
+        0x3a: pop rdi
+        0x3b: push rdi
+        0x3c: push rsi
+        0x3d: push rdx
+        0x3e: push rcx
+        0x3f: push r8
+        0x41: push rax
+        0x42: mov eax, 0
+        0x47: call rax
+        0x49: mov r11, rax
+        0x4c: pop rax
+        0x4d: pop r8
+        0x4f: pop rcx
+        0x50: pop rdx
+        0x51: pop rsi
+        0x52: pop rdi
+        0x53: mov r9, r11
+        0x56: mov r10, r9
+        0x59: mov r9, rax
+        0x5c: add r9, r10
+        0x5f: mov r10, rdi
+        0x62: mov rdi, r9
+        0x65: add rdi, r10
+        0x68: add rdi, rsi
+        0x6b: add rdi, rdx
+        0x6e: add rdi, rcx
+        0x71: add rdi, r8
+        0x74: add rdi, qword ptr [rbp - 8]
+        ");
+        assert_snapshot!(cb.hexdump(), @"bf00000000be01000000ba02000000b90300000041b80400000041bb050000004c895df85756525141506a00b800000000ffd041584158595a5e5f57565251415050b800000000ffd04989c3584158595a5e5f4d89d94d89ca4989c14d01d14989fa4c89cf4c01d74801f74801d74801cf4c01c748037df8");
+    }
+
+    #[test]
     fn test_ccall_stack_args() {
         let (mut asm, mut cb) = setup_asm();
 
