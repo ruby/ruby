@@ -12797,6 +12797,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
             }
         }
         line = rb_str_subseq(str, subptr - ptr, subend - subptr);
+        if (is_broken_string(rs)) ENC_CODERANGE_CLEAR(line);
         if (ENUM_ELEM(ary, line)) {
             str_mod_check(str, ptr, len);
             str_mod_check(rs, rsptr, rslen);
@@ -12815,6 +12816,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
             }
         }
         line = rb_str_subseq(str, subptr - ptr, pend - subptr);
+        if (is_broken_string(rs)) ENC_CODERANGE_CLEAR(line);
         ENUM_ELEM(ary, line);
         RB_GC_GUARD(str);
     }
