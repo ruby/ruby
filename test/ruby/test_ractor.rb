@@ -1972,11 +1972,11 @@ class TestRactor < Test::Unit::TestCase
     assert_ractor(<<~'RUBY', require: "objspace", timeout: 60)
       def utf16_with_spare_capacity
         str = String.new(capacity: 4096, encoding: Encoding::UTF_16LE)
-        str << "\u3042".encode(Encoding::UTF_16LE) * 10
+        str << "\u3042".encode(Encoding::UTF_16LE) * 1000
         str
       end
 
-      # Not embedded and with spare capacity, so the buffer is handed over as it is.
+      # Too long to embed and with spare capacity, so the buffer is handed over as it is.
       r = Ractor.new { Ractor.receive }
       r.send(utf16_with_spare_capacity, move: true)
       moved = r.value
@@ -1992,6 +1992,32 @@ class TestRactor < Test::Unit::TestCase
       r = Ractor.new { Ractor.receive }
       r.send(embedded, move: true)
       assert_equal "\u3042".encode(Encoding::UTF_16LE) * 10, r.value
+    RUBY
+  end
+
+  def test_received_short_string_is_allocated_like_a_new_string
+    assert_ractor(<<~'RUBY', require: "objspace", timeout: 60)
+      %w[UTF-8 ASCII-8BIT UTF-16LE UTF-32LE].each do |name|
+        enc = Encoding.find(name)
+        [2, 3, 40].each do |chars|
+          # String#* builds its result with exactly the bytes it needs
+          expected = "a".encode(enc) * chars
+          sources = {
+            "embedded" => -> { "a".encode(enc) * chars },
+            "spare capacity" => -> { String.new(capacity: 4096, encoding: enc) << expected },
+          }
+          sources.each do |kind, make|
+            [true, false].each do |move|
+              r = Ractor.new { Ractor.receive }
+              r.send(make.(), move: move)
+              got = r.value
+              desc = "#{name} #{chars} chars #{kind} move=#{move}"
+              assert_equal expected, got, desc
+              assert_equal ObjectSpace.memsize_of(expected), ObjectSpace.memsize_of(got), desc
+            end
+          end
+        end
+      end
     RUBY
   end
 

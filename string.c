@@ -1243,6 +1243,16 @@ rb_str_new_static(const char *ptr, rb_len_t len)
 VALUE
 rb_str_new_owned(char *ptr, rb_len_t len, rb_len_t capa, int encindex)
 {
+    rb_encoding *enc = rb_enc_from_index(encindex);
+    const int termlen = rb_enc_mbminlen(enc);
+    RUBY_ASSERT(len <= capa);
+
+    if (STR_EMBEDDABLE_P(len, termlen)) {
+        VALUE str = str_enc_new(rb_cString, ptr, len, enc);
+        SIZED_FREE_N(ptr, (size_t)capa + termlen);
+        return str;
+    }
+
     RUBY_DTRACE_CREATE_HOOK(STRING, len);
     rb_encoding *enc = rb_enc_from_index(encindex);
     int termlen = rb_enc_mbminlen(enc);
@@ -2849,6 +2859,7 @@ str_make_independent_expand(VALUE str, rb_len_t len, rb_len_t expand, const int 
     if (len > capa) len = capa;
 
     if (!STR_EMBED_P(str) && str_embed_capa(str) >= capa + termlen) {
+        RUBY_ASSERT(FL_TEST_RAW(str, STR_SHARED|STR_NOFREE) || !RSTRING(str)->as.heap.ptr);
         ptr = RSTRING(str)->as.heap.ptr;
         STR_SET_EMBED(str);
         memcpy(RSTRING(str)->as.embed.ary, ptr, len);
