@@ -12906,7 +12906,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 23
+#define IBF_DEVEL_VERSION 24
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -14093,6 +14093,22 @@ ibf_load_outer_variables(const struct ibf_load * load, ibf_offset_t outer_variab
     return tbl;
 }
 
+static VALUE
+ibf_dump_location_label(struct ibf_dump *dump, const struct rb_iseq_constant_body *body)
+{
+    VALUE label = body->location.label;
+    if (body->type == ISEQ_TYPE_METHOD) {
+        // Most of the time, a method's label is the backing string of its `name` symbol,
+        // which would already have been dumped. So when that's the case we dump the symbol
+        // instread.
+        VALUE sym = rb_check_symbol(&label);
+        if (!NIL_P(sym) && rb_sym2str(sym) == label) {
+            return ibf_dump_object(dump, sym);
+        }
+    }
+    return ibf_dump_object(dump, label);
+}
+
 static ibf_offset_t
 ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
@@ -14101,8 +14117,7 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
 
     const VALUE location_pathobj_index = ibf_dump_object(dump, body->location.pathobj); /* TODO: freeze */
-    const VALUE location_label_index = ibf_dump_object(dump, body->location.label);
-
+    const VALUE location_label_index = ibf_dump_location_label(dump, body);
 #if IBF_ISEQ_ENABLE_LOCAL_BUFFER
     ibf_offset_t iseq_start = ibf_dump_pos(dump);
 
@@ -14236,9 +14251,10 @@ static VALUE
 ibf_load_location_str(const struct ibf_load *load, VALUE str_index)
 {
     VALUE str = ibf_load_object(load, str_index);
-    if (str != Qnil) {
-        str = rb_fstring(str);
+    if (SYMBOL_P(str)) {
+        str = rb_sym2str(str);
     }
+    RUBY_ASSERT(RB_TYPE_P(str, T_STRING) && FL_TEST_RAW(str, RSTRING_FSTR));
     return str;
 }
 
