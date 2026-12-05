@@ -206,4 +206,13 @@ static inline void raise_argument_error_on_unknown_keywords(VALUE unknown_keywor
     }
 }
 
+static inline size_t json_num2size(VALUE num, const char *name)
+{
+    int value = NUM2INT(num);
+    if (RB_UNLIKELY(value < 0)) {
+        rb_raise(rb_eArgError, "%s must be >= 0 (got %d)", name, value);
+    }
+    return (size_t)value;
+}
+
 #endif // _JSON_H_

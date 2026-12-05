@@ -498,19 +498,21 @@ class JSONGeneratorTest < Test::Unit::TestCase
   end
 
   def test_large_max_nesting
-    [2**62, 2**63 - 1].each do |value|
+    [2**30, 2**31 - 1].each do |value|
       state = JSON::State.new
       state.max_nesting = value
       assert_equal value, state.max_nesting
       assert_equal value, state.to_h[:max_nesting]
       assert_equal value, JSON::State.new(max_nesting: value).max_nesting
     end
+    assert_raise(RangeError) { JSON::State.new.max_nesting = 2**31 }
+    assert_raise(RangeError) { JSON::State.new(max_nesting: 2**31) }
   end
 
   def test_negative_max_nesting
     assert_raise(ArgumentError) { JSON::State.new.max_nesting = -1 }
     assert_raise(ArgumentError) { JSON::State.new(max_nesting: -1) }
-    assert_raise(ArgumentError) { JSON::State.new.configure(max_nesting: -(2**63)) }
+    assert_raise(RangeError) { JSON::State.new.configure(max_nesting: -(2**63)) }
     assert_raise(ArgumentError) { JSON.generate([], max_nesting: -1) }
   end
 

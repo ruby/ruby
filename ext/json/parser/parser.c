@@ -2011,12 +2011,7 @@ static void parser_config_wb_write(VALUE self, VALUE *dest, VALUE val)
 
 static size_t max_nesting_config(VALUE num)
 {
-    if (!RTEST(num)) return 0;
-    ssize_t max_nesting = NUM2SSIZET(num);
-    if (RB_UNLIKELY(max_nesting < 0)) {
-        rb_raise(rb_eArgError, "max_nesting must be >= 0 (got %"PRIdSIZE")", max_nesting);
-    }
-    return (size_t)max_nesting;
+    return RTEST(num) ? json_num2size(num, "max_nesting") : 0;
 }
 
 static int parser_config_init_i(VALUE key, VALUE val, VALUE data)

@@ -1693,26 +1693,12 @@ static VALUE cState_max_nesting(VALUE self)
 
 static size_t max_nesting_config(VALUE num)
 {
-    if (!RTEST(num)) return 0;
-    ssize_t max_nesting = NUM2SSIZET(num);
-    if (RB_UNLIKELY(max_nesting < 0)) {
-        rb_raise(rb_eArgError, "max_nesting must be >= 0 (got %"PRIdSIZE")", max_nesting);
-    }
-    return (size_t)max_nesting;
+    return RTEST(num) ? json_num2size(num, "max_nesting") : 0;
 }
 
-// depth must never be negative; reject early with a clear error.
 static size_t depth_config(VALUE num)
 {
-    if (!RTEST(num)) return 0;
-    ssize_t d = NUM2SSIZET(num);
-    if (RB_UNLIKELY(d < 0)) {
-        rb_raise(rb_eArgError, "depth must be >= 0 (got %"PRIdSIZE")", d);
-    }
-    if (RB_UNLIKELY(d > INT_MAX)) {
-        rb_raise(rb_eArgError, "depth is too large (got %"PRIdSIZE")", d);
-    }
-    return (size_t)d;
+    return RTEST(num) ? json_num2size(num, "depth") : 0;
 }
 
 /*
