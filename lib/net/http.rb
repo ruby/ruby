@@ -2491,7 +2491,7 @@ module Net   #:nodoc:
           return request(req, body, &block)
         }
       end
-      if proxy_user()
+      if proxy? && proxy_user()
         req.proxy_basic_auth proxy_user(), proxy_pass() unless use_ssl?
       end
       req.set_body_internal body
