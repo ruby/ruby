@@ -654,6 +654,12 @@ class TestSocket < Test::Unit::TestCase
     rescue NotImplementedError
       return
     end
+    if /openbsd/ =~ RUBY_PLATFORM
+      list = list.reject do
+        nm = it.netmask
+        nm.nil? || nm.pfamily == 0
+      end
+    end
     loopback = list.find {|ifaddr| ifaddr.addr&.ipv4_loopback?}
     omit "no IPv4 loopback interface" unless loopback
     # Windows derives the netmask from OnLinkPrefixLength, so it always has one.
