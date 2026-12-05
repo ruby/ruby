@@ -2955,8 +2955,8 @@ rb_file_sticky_p(VALUE obj, VALUE fname)
  *   File.identical?('README.md', 'LEGAL')       # => false
  *   File.identical?('README.md', 'nosuch')      # => false # Non-existent entry.
  *   # Links and File object.
- *   File.link('README.md', 'link')              # Symbolic link.
- *   File.symlink('README.md', 'symlink')        # Hard link.
+ *   File.link('README.md', 'link')              # Hard link.
+ *   File.symlink('README.md', 'symlink')        # Symbolic link.
  *   file = File.open('README.md', 'r')          # File object.
  *   File.identical?('README.md', 'link')        # => true
  *   File.identical?('README.md', 'symlink')     # => true
