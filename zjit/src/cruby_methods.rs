@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use crate::hir_type::{types, Type};
 use crate::hir::{self, FieldName};
-use crate::vm_frame::EP_SPECVAL_DISP;
+use crate::vm_frame::EnvField;
 
 // Core library builtin functions (defined in array.c and object.c)
 unsafe extern "C" {
@@ -456,7 +456,7 @@ fn inline_kernel_block_given_p(fun: &mut hir::Function, block: hir::BlockId, _re
         // Equivalent of GET_LEP() macro.
         let level = crate::cruby::get_lvar_level(call_site_iseq);
         let lep = fun.push_insn(block, hir::Insn::GetEP { level });
-        let block_handler = fun.load_field(block, lep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, EP_SPECVAL_DISP, types::RubyValue);
+        let block_handler = fun.load_ep_env_field(block, lep, EnvField::Specval, types::RubyValue);
         Some(fun.push_insn(block, hir::Insn::IsBlockGiven { block_handler }))
     } else {
         Some(fun.push_insn(block, hir::Insn::Const { val: hir::Const::Value(Qfalse) }))

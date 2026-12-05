@@ -36,18 +36,33 @@ use crate::cruby::{
 };
 
 /// Converts an index in VALUE slots into a byte displacement from a `VALUE *`.
-pub const fn slot_disp(idx: i32) -> i32 {
+const fn slot_disp(idx: i32) -> i32 {
     idx * SIZEOF_VALUE_I32
 }
 
-/// The offset in bytes from EP to `ep[VM_ENV_DATA_INDEX_ME_CREF]`.
-pub const EP_ME_CREF_DISP: i32 = slot_disp(VM_ENV_DATA_INDEX_ME_CREF);
+/// Identifies a fixed slot in the frame environment, independent of the local table size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EnvField {
+    MeCref,
+    Specval,
+    Flags,
+}
 
-/// The offset in bytes from EP to `ep[VM_ENV_DATA_INDEX_SPECVAL]`.
-pub const EP_SPECVAL_DISP: i32 = slot_disp(VM_ENV_DATA_INDEX_SPECVAL);
+impl EnvField {
+    /// Returns the field's index relative to EP.
+    fn index(self) -> i32 {
+        match self {
+            Self::MeCref => VM_ENV_DATA_INDEX_ME_CREF,
+            Self::Specval => VM_ENV_DATA_INDEX_SPECVAL,
+            Self::Flags => i32::try_from(VM_ENV_DATA_INDEX_FLAGS).unwrap(),
+        }
+    }
 
-/// The offset in bytes from EP to `ep[VM_ENV_DATA_INDEX_FLAGS]`.
-pub const EP_FLAGS_DISP: i32 = slot_disp(VM_ENV_DATA_INDEX_FLAGS as i32);
+    /// Returns the field's byte displacement from EP.
+    pub fn disp(self) -> i32 {
+        slot_disp(self.index())
+    }
+}
 
 /// The number of slots from a frame's EP up to its BP, for as long as the frame's environment
 /// is on the stack. `vm_push_frame()` sets `cfp->ep` to `sp - 1`, so BP is the slot right after
@@ -148,12 +163,12 @@ impl EP {
     /// Returns the operand for `ep[VM_ENV_DATA_INDEX_SPECVAL]`. That slot holds the block
     /// handler for a local EP, and the tagged EP of the enclosing scope otherwise.
     pub fn specval(self) -> Opnd {
-        Opnd::mem(VALUE_BITS, self.0, EP_SPECVAL_DISP)
+        Opnd::mem(VALUE_BITS, self.0, EnvField::Specval.disp())
     }
 
     /// Returns the operand for `ep[VM_ENV_DATA_INDEX_FLAGS]`.
     pub fn flags(self) -> Opnd {
-        Opnd::mem(VALUE_BITS, self.0, EP_FLAGS_DISP)
+        Opnd::mem(VALUE_BITS, self.0, EnvField::Flags.disp())
     }
 
     /// Returns the operand for the local variable that's `ep_offset` slots below EP.
