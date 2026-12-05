@@ -767,6 +767,7 @@ dump_output(struct dump_config *dc, VALUE output, VALUE full, VALUE since, VALUE
         dc->output_io = rb_io_get_write_io(output);
         rb_io_flush(dc->output_io);
         GetOpenFile(dc->output_io, fptr);
+        rb_io_check_writable(fptr);
         dc->stream = rb_io_stdio_file(fptr);
         dc->string = Qfalse;
     }
@@ -792,7 +793,11 @@ dump_result(struct dump_config *dc)
     dump_flush(dc);
 
     if (dc->stream) {
-        fflush(dc->stream);
+        if (dc->buffer_len || fflush(dc->stream) != 0 || ferror(dc->stream)) {
+            int e = errno;
+            clearerr(dc->stream);
+            rb_raise(rb_eIOError, "failed to write dump: %s", strerror(e));
+        }
     }
     if (dc->string) {
         return dc->string;
