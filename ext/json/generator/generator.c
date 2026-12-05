@@ -22,7 +22,6 @@ typedef struct JSON_Generator_StateStruct {
     size_t buffer_initial_length;
 
     bool allow_duplicate_key;
-    bool as_json_single_arg;
     bool allow_nan;
     bool ascii_only;
     bool script_safe;
@@ -2058,7 +2057,6 @@ static int configure_state_i(VALUE key, VALUE val, VALUE _arg)
     else if (key == sym_as_json)               {
         VALUE proc = RTEST(val) ? as_json_config(val) : Qfalse;
         configure_check_frozen(data);
-        state->as_json_single_arg = proc && rb_proc_arity(proc) == 1;
         state_write_value(data, &state->as_json, proc);
     }
     else if (key == sym_sort_keys)             {
