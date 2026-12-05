@@ -1250,6 +1250,7 @@ pm_compile_loop(rb_iseq_t *iseq, const pm_node_location_t *node_location, pm_nod
         PUSH_INSNL(ret, location, jump, next_label);
     }
 
+    adjust_label->sp_from_jump = 1;
     PUSH_LABEL(ret, adjust_label);
     PUSH_INSN(ret, location, putnil);
     PUSH_LABEL(ret, next_catch_label);
