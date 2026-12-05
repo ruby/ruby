@@ -218,6 +218,11 @@ pub enum Invariant {
     /// following code to be valid.
     StableConstantNames {
         const_path: rb_const_path_t,
+        /// The lexical scope (`rb_cref_t`) of the path, if known. A constant defined in a class
+        /// that this scope doesn't search can't change what the first segment resolves to.
+        /// `const_path` is interned, so this also keeps remove_redundant_patch_points() from
+        /// merging the same path in different lexical scopes, e.g. `Base` in an inlined method.
+        cref: Option<ptr::NonNull<rb_cref_t>>,
     },
     /// TracePoint is not enabled. If TracePoint is enabled, this is invalidated.
     NoTracePoint,
@@ -352,7 +357,7 @@ impl<'a> std::fmt::Display for InvariantPrinter<'a> {
                     self.ptr_map.map_ptr(cme)
                 )
             }
-            Invariant::StableConstantNames { const_path } => {
+            Invariant::StableConstantNames { const_path, .. } => {
                 let word = ptr::without_provenance::<u64>(const_path);
                 write!(f, "StableConstantNames({:p}, ", self.ptr_map.map_ptr(word))?;
                 let mut sep = if const_path_absolute_p(const_path) { "::" } else { "" };
@@ -9620,6 +9625,8 @@ fn add_iseq_to_hir(
     mode: AddIseqMode,
 ) -> Result<AddIseqResult, ParseError> {
     let payload = get_or_create_iseq_payload(iseq);
+    // An ISEQ that is bound to a cref again may run with another cref than the recorded one
+    let cref = payload.cref.filter(|_| !unsafe { rb_zjit_iseq_cref_rebound_p(iseq) });
     let mut profiles = ProfileOracle::new();
 
     // Build the initial FrameState for a block being translated. In inlined
@@ -10179,7 +10186,7 @@ fn add_iseq_to_hir(
                     let result = if can_fold {
                         // Invalidate output code on any constant writes associated with constants
                         // referenced after the PatchPoint.
-                        fun.push_insn(block, Insn::PatchPoint { invariant: Invariant::StableConstantNames { const_path }, state: exit_id });
+                        fun.push_insn(block, Insn::PatchPoint { invariant: Invariant::StableConstantNames { const_path, cref }, state: exit_id });
                         fun.push_insn(block, Insn::Const { val: Const::Value(unsafe { (*ice).value }) })
                     } else {
                         fun.push_insn(block, Insn::GetConstantPath { ic, state: exit_id })

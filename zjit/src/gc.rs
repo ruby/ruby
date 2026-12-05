@@ -1,6 +1,6 @@
 //! This module is responsible for marking/moving objects on GC.
 
-use std::ptr::null;
+use std::ptr::{NonNull, null};
 use std::{ffi::c_void, ops::Range};
 use crate::{cruby::*, state::ZJITState, stats::with_time_stat, virtualmem::CodePtr};
 use crate::payload::{IseqPayload, IseqVersionRef, get_iseq_payload_ptr};
@@ -93,6 +93,16 @@ pub extern "C" fn rb_zjit_klass_free(klass: VALUE) {
     invariants.forget_klass(klass);
 }
 
+/// GC callback after marking, for the object made by rb_zjit_weak_references_new().
+/// Drop the weak references to objects that the GC is going to free.
+#[unsafe(no_mangle)]
+pub extern "C" fn rb_zjit_handle_weak_references(objspace: *mut c_void) {
+    if !ZJITState::has_instance() {
+        return;
+    }
+    with_time_stat(gc_time_ns, || ZJITState::get_invariants().handle_weak_references(objspace));
+}
+
 /// GC callback for updating object references after all object moves
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_root_update_references() {
@@ -117,6 +127,11 @@ fn iseq_mark(payload: &IseqPayload) {
     payload.profile.each_object(|object| {
         unsafe { rb_gc_mark_movable(object); }
     });
+
+    // Mark the lexical scope. Invariants::update_references() moves its copies in patch points.
+    if let Some(cref) = payload.cref {
+        unsafe { rb_gc_mark_movable(cref.into()); }
+    }
 
     // Mark objects baked in JIT code
     let cb = ZJITState::get_code_block();
@@ -143,6 +158,14 @@ fn iseq_update_references(payload: &mut IseqPayload) {
             *old_object = new_object;
         }
     });
+
+    // Move the lexical scope
+    if let Some(old_cref) = payload.cref {
+        let new_cref = NonNull::new(unsafe { rb_gc_location(old_cref.into()) }.as_mut_ptr());
+        if payload.cref != new_cref {
+            payload.cref = new_cref;
+        }
+    }
 
     for &version in payload.versions.iter() {
         iseq_version_update_references(version);

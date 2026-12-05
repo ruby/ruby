@@ -495,6 +495,16 @@ vm_insn_unpack_prev_lineno_delta(VALUE slot)
 }
 #endif
 
+#if USE_ZJIT
+// Whether defineclass or a method definition has bound a class body or a method iseq to a cref.
+// An iseq that is bound again, e.g. a class body that runs twice, has no single lexical scope.
+enum rb_iseq_cref_binding {
+    ISEQ_CREF_UNBOUND,
+    ISEQ_CREF_BOUND,
+    ISEQ_CREF_REBOUND,
+};
+#endif
+
 struct rb_iseq_constant_body {
     unsigned int iseq_size;
     unsigned int stack_max; /* for stack overflow check */
@@ -611,6 +621,9 @@ struct rb_iseq_constant_body {
     bool prism : 1; // ISEQ was generated from prism compiler
     bool no_realpath : 1; // location.pathobj names no real file (ex: during eval)
     bool insns_info_packed : 1; // lines and events are in iseq_encoded, see VM_INSN_INLINE_INFO
+#if USE_ZJIT
+    BITFIELD(enum rb_iseq_cref_binding, cref_binding, 2);
+#endif
 
     union {
         iseq_bits_t * list; /* Find references for GC */
