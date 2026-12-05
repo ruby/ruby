@@ -16652,12 +16652,20 @@ rb_enc_interned_str(const char *ptr, rb_len_t len, rb_encoding *enc)
 VALUE
 rb_enc_literal_str(const char *ptr, rb_len_t len, rb_encoding *enc)
 {
+    return rb_enc_literal_str_cr(ptr, len, enc, ENC_CODERANGE_UNKNOWN);
+}
+
+VALUE
+rb_enc_literal_str_cr(const char *ptr, rb_len_t len, rb_encoding *enc, int cr)
+{
     if (enc != NULL && UNLIKELY(rb_enc_autoload_p(enc))) {
         rb_enc_autoload(enc);
     }
 
     struct RString fake_str = {RBASIC_INIT};
-    VALUE str = register_fstring(rb_setup_fake_str(&fake_str, ptr, len, enc), true, true);
+    VALUE str = rb_setup_fake_str(&fake_str, ptr, len, enc);
+    ENC_CODERANGE_SET(str, cr);
+    str = register_fstring(str, true, true);
     RUBY_ASSERT(RB_OBJ_SHAREABLE_P(str) && (rb_gc_verify_shareable(str), 1));
     return str;
 }
