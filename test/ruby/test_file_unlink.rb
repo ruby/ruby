@@ -6,6 +6,7 @@ require 'fileutils'
 class TestFileUnlinkRecursive < Test::Unit::TestCase
   def setup
     File.unlink(recursive: true)
+    File.unlink(recursive: :across)
     @root = File.realpath(Dir.mktmpdir('ruby-unlink'))
   end
 
