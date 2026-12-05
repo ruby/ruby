@@ -2469,6 +2469,7 @@ unsafe extern "C" {
     pub fn rb_zjit_print_exception();
     pub fn rb_zjit_singleton_class_p(klass: VALUE) -> bool;
     pub fn rb_zjit_iclass_for_refinement_p(iclass: VALUE) -> bool;
+    pub fn rb_zjit_box_enabled_p() -> bool;
     pub fn rb_zjit_defined_ivar(obj: VALUE, id: ID, pushval: VALUE) -> VALUE;
     pub fn rb_zjit_method_tracing_currently_enabled() -> bool;
     pub fn rb_zjit_iseq_tracing_currently_enabled() -> bool;
@@ -2494,6 +2495,7 @@ unsafe extern "C" {
         cme: *const rb_callable_method_entry_t,
     ) -> bool;
     pub fn rb_vm_get_untagged_block_handler(reg_cfp: *mut rb_control_frame_t) -> VALUE;
+    pub fn rb_vm_get_cref(ep: *const VALUE) -> *mut rb_cref_t;
     pub fn rb_vm_once_done_value(once_storage: VALUE, result: *mut VALUE) -> bool;
     pub fn rb_zjit_array_aref_with_adjusted_index(
         ary: VALUE,

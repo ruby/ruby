@@ -5,7 +5,7 @@ use std::{collections::{HashMap, HashSet}, mem};
 use crate::{backend::lir::{Assembler, asm_comment}, cruby::{ID, IseqPtr, RedefinitionFlag, VALUE, iseq_name, rb_callable_method_entry_t, rb_gc_location, ruby_basic_operators, src_loc, with_vm_lock}, hir::Invariant, options::debug, state::{ZJITState, zjit_enabled_p, trace_invalidation}, virtualmem::CodePtr};
 use crate::payload::{IseqVersionRef, get_or_create_iseq_payload};
 use crate::codegen::invalidate_iseq_version;
-use crate::cruby::{rb_iseq_reset_jit_func, rb_jit_iseq_ep_escape_recorded_p, rb_jit_iseq_mark_ep_escape_recorded};
+use crate::cruby::{rb_iseq_reset_jit_func, rb_jit_iseq_ep_escape_recorded_p, rb_jit_iseq_mark_ep_escape_recorded, rb_zjit_box_enabled_p};
 use crate::cruby::{rb_const_path_t, const_path_ids};
 use crate::stats::with_time_stat;
 use crate::stats::Counter::invalidation_time_ns;
@@ -525,7 +525,7 @@ pub fn track_root_box_assumption(
 
 /// Returns true if a non-root box has ever been created.
 pub fn non_root_box_created() -> bool {
-    ZJITState::get_invariants().non_root_box_created
+    ZJITState::get_invariants().non_root_box_created || unsafe { rb_zjit_box_enabled_p() }
 }
 
 /// Callback for when a non-root box is created. In that case we need to
