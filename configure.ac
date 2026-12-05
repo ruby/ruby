@@ -946,7 +946,12 @@ AS_IF([test "$GCC" = yes], [
         )
         AC_MSG_RESULT(["$rb_cv_libunwind_broken_ra_signing"])
         AS_IF([test "x$rb_cv_libunwind_broken_ra_signing" = "xno"], [
-            AS_FOR(option, opt, [-mbranch-protection=pac-ret -msign-return-address=all], [
+            # OpenBSD enforces BTI, so code without BTI landing pads faults on an
+            # indirect branch. -mbranch-protection=standard adds BTI to pac-ret.
+            AS_CASE(["$target_os"],
+                [openbsd*], [branch_protection_options="-mbranch-protection=standard"],
+                [branch_protection_options="-mbranch-protection=pac-ret -msign-return-address=all"])
+            AS_FOR(option, opt, [$branch_protection_options], [
                 # Try these flags in the _prepended_ position - i.e. we want to try building a program
                 # with CFLAGS="-mbranch-protection=pac-ret $CFLAGS". If the builder has provided different
                 # branch protection flags in CFLAGS, we don't want to overwrite those. We just want to
