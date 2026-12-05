@@ -246,6 +246,17 @@ class TestBignum < Test::Unit::TestCase
     assert_equal(-1, assert_warning(/out of Float range/) {(-(2**50000)).to_f}.infinite?)
   end
 
+  def test_to_f_rounding
+    # The rounding to the nearest even must happen once, not again after an extended
+    # precision sum (x87).  0x100000000000017ff drops the 12 bits 0x7ff, below the half (0x800);
+    # the next two are the half and above it.
+    assert_equal(Float("0x10000000000001000p+0"), 0x100000000000017ff.to_f)
+    assert_equal(Float("0x10000000000002000p+0"), 0x10000000000001800.to_f)
+    assert_equal(Float("0x10000000000002000p+0"), 0x10000000000001801.to_f)
+    assert_equal(Float("0x169383eed15b45000p+0"), 0x169383eed15b457ff.to_f)
+    assert_equal(Float("-0x1000000000000100000000000p+0"), -0x100000000000017ffffffffff.to_f)
+  end
+
   def test_cmp
     assert_operator(T31P, :>, 1)
     assert_operator(T31P, :<, 2147483648.0)

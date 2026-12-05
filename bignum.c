@@ -5386,6 +5386,9 @@ big2dbl(VALUE x)
                     if (!dl) d += 1;
                 }
             }
+            /* Drop the bits below the top DBL_MANT_DIG+1 bits to round only once: they are
+             * already reflected above, and the extended precision of x87 would round twice. */
+            if (bits) dl &= BDIGMAX << bits;
             d = dl + BIGRAD*d;
             if (lo) {
                 if (lo > INT_MAX / BITSPERDIG)
