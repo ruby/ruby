@@ -4111,8 +4111,9 @@ c_callable! {
     fn function_stub_hit(iseq_call_ptr: *const c_void, cfp: CfpPtr, sp: *mut VALUE, ec: EcPtr) -> *const u8 {
         // Make sure cfp is ready to be scanned by other Ractors and GC before taking the barrier
         {
-            unsafe { Rc::increment_strong_count(iseq_call_ptr as *const IseqCall); }
-            let iseq_call = unsafe { Rc::from_raw(iseq_call_ptr as *const IseqCall) };
+            // Borrow the IseqCall without touching its reference count: Rc counts aren't atomic, and
+            // other Ractors may run this block for the same stub before we take the VM lock.
+            let iseq_call = unsafe { &*(iseq_call_ptr as *const IseqCall) };
             let iseq = iseq_call.iseq.get();
             let opt_table = unsafe { iseq.opt_table_slice() };
             let entry_idx = iseq_call.jit_entry_idx.to_usize();
