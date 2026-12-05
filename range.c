@@ -614,6 +614,7 @@ range_step(int argc, VALUE *argv, VALUE range)
         // backwards compatibility behavior for String only, when no step/Integer step is passed
         // See discussion in https://bugs.ruby-lang.org/issues/18368
 
+        check_step_domain(step);
         VALUE iter[2] = {INT2FIX(1), step};
 
         if (NIL_P(e)) {
@@ -626,6 +627,7 @@ range_step(int argc, VALUE *argv, VALUE range)
     else if (!NIL_P(sym_b) && FIXNUM_P(step)) {
         // same as above: backward compatibility for symbols
 
+        check_step_domain(step);
         VALUE iter[2] = {INT2FIX(1), step};
 
         if (NIL_P(e)) {
