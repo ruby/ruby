@@ -545,6 +545,21 @@ size_t pthread_get_stacksize_np(pthread_t);
 # define get_main_stack(addr, size) get_stack(addr, size)
 #endif
 
+/*
+ * Since glibc 2.27, the guard area of a thread's stack is allocated below
+ * the stack that pthread_attr_getstack() reports, so the reported size
+ * doesn't include it.  Older versions report the guard as part of the
+ * stack.  [Bug #22640]
+ */
+#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+# if __GLIBC_PREREQ(2, 27)
+#  define PTHREAD_STACK_EXCLUDES_GUARD 1
+# endif
+#endif
+#ifndef PTHREAD_STACK_EXCLUDES_GUARD
+# define PTHREAD_STACK_EXCLUDES_GUARD 0
+#endif
+
 #ifdef STACKADDR_AVAILABLE
 /*
  * Get the initial address and size of current thread's stack
@@ -556,7 +571,6 @@ get_stack(void **addr, size_t *size)
     {int err = (expr); if (err) return err;}
 #ifdef HAVE_PTHREAD_GETATTR_NP /* Linux */
     pthread_attr_t attr;
-    size_t guard = 0;
     STACK_GROW_DIR_DETECTION;
     CHECK_ERR(pthread_getattr_np(pthread_self(), &attr));
 # ifdef HAVE_PTHREAD_ATTR_GETSTACK
@@ -566,12 +580,17 @@ get_stack(void **addr, size_t *size)
     CHECK_ERR(pthread_attr_getstackaddr(&attr, addr));
     CHECK_ERR(pthread_attr_getstacksize(&attr, size));
 # endif
-# ifdef HAVE_PTHREAD_ATTR_GETGUARDSIZE
-    CHECK_ERR(pthread_attr_getguardsize(&attr, &guard));
-# else
-    guard = RB_THREAD_PAGE_SIZE;
+# if !PTHREAD_STACK_EXCLUDES_GUARD
+    {
+        size_t guard = 0;
+#  ifdef HAVE_PTHREAD_ATTR_GETGUARDSIZE
+        CHECK_ERR(pthread_attr_getguardsize(&attr, &guard));
+#  else
+        guard = RB_THREAD_PAGE_SIZE;
+#  endif
+        *size -= guard;
+    }
 # endif
-    *size -= guard;
     pthread_attr_destroy(&attr);
 #elif defined HAVE_PTHREAD_ATTR_GET_NP /* FreeBSD, DragonFly BSD, NetBSD */
     pthread_attr_t attr;
