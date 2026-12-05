@@ -468,6 +468,8 @@ refinement_memo_set(const rb_iseq_t *src_iseq, VALUE recipe, const rb_iseq_t *co
 
     RB_VM_LOCKING() {
         if (!refinement_memo_map) {
+            /* Mutated by Ractors only under the VM lock. Keys and values are shareable. */
+            RB_OBJ_SET_SHAREABLE(new_map);
             rb_vm_register_global_object(new_map);
             refinement_memo_map = new_map;
         }

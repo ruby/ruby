@@ -547,6 +547,29 @@ class TC_Set < Test::Unit::TestCase
     end
   end
 
+  def test_reset_hash_starts_iteration
+    [0, 20].each do |n|
+      fiber = nil
+      resuming = false
+      elem = Object.new
+      elem.define_singleton_method(:hash) do
+        if resuming
+          resuming = false
+          fiber.resume
+        end
+        0
+      end
+      set = Set[elem, *0...n]
+      set.reset
+      visited = []
+      fiber = Fiber.new { set.each { |e| visited << e; Fiber.yield } }
+      resuming = true
+      assert_raise(RuntimeError) { set.reset }
+      fiber.resume while fiber.alive?
+      assert_equal([elem, *0...n], visited)
+    end
+  end
+
   def test_delete
     set = Set[1,2,3]
 
@@ -1071,6 +1094,35 @@ class TC_Set < Test::Unit::TestCase
 
       assert_equal(klass.new([a]), set, klass.name)
     }
+  end
+
+  def test_reset_raise
+    a = [1]
+    b = [2]
+    obj = Object.new
+    def obj.hash = @raise ? raise(ZeroDivisionError) : super
+    set = Set[a, b, obj]
+    obj.instance_variable_set(:@raise, true)
+
+    assert_raise(ZeroDivisionError) { set.reset }
+
+    obj.instance_variable_set(:@raise, false)
+    assert_equal(Set[[1], [2], obj], set)
+    a << 3
+    set.reset
+    assert_equal(Set[[1, 3], [2], obj], set)
+  end
+
+  def test_reset_raise_memory_leak
+    assert_no_memory_leak([], <<~PREP, <<~CODE, rss: true, samples: 5)
+      obj = Object.new
+      def obj.hash = @raise ? raise(ZeroDivisionError) : super
+      set = Set.new(1..100)
+      set << obj
+      obj.instance_variable_set(:@raise, true)
+    PREP
+      20_000.times { set.reset rescue nil }
+    CODE
   end
 
   def test_set_gc_compact_does_not_allocate

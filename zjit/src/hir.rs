@@ -256,6 +256,7 @@ pub enum SpecialObjectType {
     VMCore = 1,
     CBase = 2,
     ConstBase = 3,
+    Unset = 4,
 }
 
 impl From<u32> for SpecialObjectType {
@@ -264,6 +265,7 @@ impl From<u32> for SpecialObjectType {
             VM_SPECIAL_OBJECT_VMCORE => SpecialObjectType::VMCore,
             VM_SPECIAL_OBJECT_CBASE => SpecialObjectType::CBase,
             VM_SPECIAL_OBJECT_CONST_BASE => SpecialObjectType::ConstBase,
+            VM_SPECIAL_OBJECT_UNSET => SpecialObjectType::Unset,
             _ => panic!("Invalid special object type: {value}"),
         }
     }
@@ -281,6 +283,7 @@ impl std::fmt::Display for SpecialObjectType {
             SpecialObjectType::VMCore => write!(f, "VMCore"),
             SpecialObjectType::CBase => write!(f, "CBase"),
             SpecialObjectType::ConstBase => write!(f, "ConstBase"),
+            SpecialObjectType::Unset => write!(f, "Unset"),
         }
     }
 }
@@ -1267,7 +1270,6 @@ pub enum Insn {
         recv: InsnId,
         args: Vec<InsnId>,
         state: InsnId,
-        kw_splat: bool,
     },
     /// Fast-path `yield`: the enclosing frame's block is a known ISEQ block, so push its frame
     /// inline and jump straight to its JIT entry. `iseq` is the comptime-known block iseq; the
@@ -2412,12 +2414,9 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
                 write_separated!(f, ", ", ", ", args);
                 Ok(())
             }
-            Insn::InvokeProc { recv, args, kw_splat, .. } => {
+            Insn::InvokeProc { recv, args, .. } => {
                 write!(f, "InvokeProc {recv}")?;
                 write_separated!(f, ", ", ", ", args);
-                if *kw_splat {
-                    write!(f, ", kw_splat")?;
-                }
                 Ok(())
             }
             Insn::InvokeBlockIseqDirect { iseq, captured, args, .. } => {
@@ -5424,7 +5423,9 @@ impl Function {
                             let opt_type: OptimizedMethodType = unsafe { get_cme_def_body_optimized_type(cme) }.into();
                             match (opt_type, args.as_slice()) {
                                 (OptimizedMethodType::Call, _) => {
-                                    if flags & (VM_CALL_ARGS_SPLAT | VM_CALL_KWARG) != 0 {
+                                    // rb_optimized_call doesn't drop a nil or empty keyword splat or convert it
+                                    // to a Hash as the interpreter does, so keyword splats take the generic send.
+                                    if flags & (VM_CALL_ARGS_SPLAT | VM_CALL_KWARG | VM_CALL_KW_SPLAT) != 0 {
                                         self.count_complex_call_features(block, insn_id, flags, state);
                                         self.set_dynamic_send_reason(insn_id, ComplexArgPass);
                                         self.push_insn_id(block, insn_id); continue;
@@ -5438,8 +5439,7 @@ impl Function {
                                     if let Some(profiled_type) = profiled_type {
                                         recv = self.guard_type_recompile(block, recv, Type::from_profiled_type(profiled_type), state, Recompile);
                                     }
-                                    let kw_splat = flags & VM_CALL_KW_SPLAT != 0;
-                                    let invoke_proc = self.push_insn(block, Insn::InvokeProc { recv, args: args.clone(), state, kw_splat });
+                                    let invoke_proc = self.push_insn(block, Insn::InvokeProc { recv, args: args.clone(), state });
                                     self.make_equal_to(insn_id, invoke_proc);
                                 }
                                 (OptimizedMethodType::StructAref, &[]) | (OptimizedMethodType::StructAset, &[_]) => {
@@ -5877,7 +5877,8 @@ impl Function {
 
                         // Compute superclass: RCLASS_SUPER(RCLASS_ORIGIN(defined_class))
                         let superclass = unsafe { rb_class_get_superclass(RCLASS_ORIGIN(current_defined_class)) };
-                        if superclass.nil_p() {
+                        // RCLASS_SUPER() is 0 for BasicObject.
+                        if !superclass.test() {
                             self.push_insn_id(block, insn_id);
                             self.set_dynamic_send_reason(insn_id, SuperClassNotFound);
                             continue;
@@ -9812,6 +9813,8 @@ fn add_iseq_to_hir(
                     let value_type = SpecialObjectType::from(get_arg(pc, 0).as_u32());
                     let insn = if value_type == SpecialObjectType::VMCore {
                         Insn::Const { val: Const::Value(unsafe { rb_mRubyVMFrozenCore }) }
+                    } else if value_type == SpecialObjectType::Unset {
+                        Insn::Const { val: Const::Value(unsafe { rb_builtin_unset }) }
                     } else {
                         Insn::PutSpecialObject { value_type, state: exit_id }
                     };

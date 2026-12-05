@@ -210,7 +210,15 @@ module JSON
       if @invalid_object.nil?
         super_message
       else
-        "#{super_message}\nInvalid object: #{@invalid_object.inspect}"
+        inspect = @invalid_object.inspect
+        unless Encoding.compatible?(super_message, inspect)
+          inspect = begin
+            inspect.encode(super_message.encoding, invalid: :replace, undef: :replace)
+          rescue EncodingError
+            inspect.b.inspect
+          end
+        end
+        "#{super_message}\nInvalid object: #{inspect}"
       end
     end
   end

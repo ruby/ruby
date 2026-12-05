@@ -612,20 +612,14 @@ pub struct iseq_inline_constant_cache {
     pub const_path: rb_const_path_t,
 }
 #[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct iseq_inline_iv_cache_entry {
     pub value: u64,
-    pub iv_set_name: ID,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct iseq_inline_cvar_cache_entry {
     pub entry: *mut rb_cvar_class_tbl_entry,
-}
-#[repr(C)]
-#[repr(align(8))]
-#[derive(Copy, Clone)]
-pub struct iseq_inline_storage_entry {
-    pub _bindgen_opaque_blob: [u64; 2usize],
 }
 #[repr(C)]
 pub struct rb_iseq_location_struct {
@@ -671,6 +665,12 @@ pub struct rb_iseq_variable {
     pub mandatory_only_iseq: *const rb_iseq_struct,
 }
 pub type rb_iseq_events_t = u16;
+#[repr(C)]
+#[repr(align(4))]
+#[derive(Debug, Copy, Clone)]
+pub struct iseq_insn_info {
+    pub _bindgen_opaque_blob: [u32; 2usize],
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct rb_iseq_constant_body_rb_iseq_parameters {
@@ -1282,12 +1282,19 @@ pub struct rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword {
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub union rb_iseq_constant_body__bindgen_ty_1 {
+    pub info: *const iseq_insn_info,
+    pub node_ids: *const u8,
+    pub bytes: [u8; 8usize],
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union rb_iseq_constant_body__bindgen_ty_2 {
     pub list: *mut u8,
     pub single: [u8; 8usize],
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
-pub union rb_iseq_constant_body__bindgen_ty_2 {
+pub union rb_iseq_constant_body__bindgen_ty_3 {
     pub list: *mut iseq_bits_t,
     pub single: iseq_bits_t,
 }
@@ -1645,6 +1652,7 @@ pub type vm_opt_newarray_send_type = u32;
 pub const VM_SPECIAL_OBJECT_VMCORE: vm_special_object_type = 1;
 pub const VM_SPECIAL_OBJECT_CBASE: vm_special_object_type = 2;
 pub const VM_SPECIAL_OBJECT_CONST_BASE: vm_special_object_type = 3;
+pub const VM_SPECIAL_OBJECT_UNSET: vm_special_object_type = 4;
 pub type vm_special_object_type = u32;
 pub type IC = *mut iseq_inline_constant_cache;
 pub type IVC = *mut iseq_inline_iv_cache_entry;
@@ -2352,6 +2360,7 @@ unsafe extern "C" {
     pub static mut rb_cRubyVM: VALUE;
     pub static mut rb_mRubyVMFrozenCore: VALUE;
     pub static mut rb_block_param_proxy: VALUE;
+    pub static mut rb_builtin_unset: VALUE;
     pub fn rb_vm_ep_local_ep(ep: *const VALUE) -> *const VALUE;
     pub fn rb_iseq_path(iseq: *const rb_iseq_t) -> VALUE;
     pub fn rb_vm_env_write(ep: *const VALUE, index: ::std::os::raw::c_int, v: VALUE);

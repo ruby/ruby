@@ -734,7 +734,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::InvokeSuperForward { cd, blockiseq, state, reason, .. } => gen_invokesuperforward(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
         &Insn::InvokeBlock { cd, state, reason, .. } => gen_invokeblock(jit, asm, function, cd, &function.frame_state(state), reason),
         Insn::InvokeBlockIfunc { cd, block_handler, args, state, .. } => gen_invokeblock_ifunc(jit, asm, function, *cd, opnd!(block_handler), opnds!(args), &function.frame_state(*state)),
-        Insn::InvokeProc { recv, args, state, kw_splat } => gen_invokeproc(jit, asm, function, opnd!(recv), opnds!(args), *kw_splat, &function.frame_state(*state)),
+        Insn::InvokeProc { recv, args, state } => gen_invokeproc(jit, asm, function, opnd!(recv), opnds!(args), &function.frame_state(*state)),
         Insn::InvokeBuiltin { bf, leaf, args, state, .. } => gen_invokebuiltin(jit, asm, function, &function.frame_state(*state), unsafe { &**bf }, *leaf, opnds!(args)),
         Insn::InvokeBlockIseqDirect { iseq, captured, args, state } => gen_invoke_block_iseq_direct(cb, jit, asm, function, *iseq, opnd!(captured), opnds!(args), &function.frame_state(*state)),
         &Insn::EntryPoint { jit_entry_idx } => no_output!(gen_entry_point(jit, asm, jit_entry_idx)),
@@ -1130,7 +1130,6 @@ fn gen_ccall_with_frame(
     gen_save_sp(asm, caller_stack_size);
     asm_comment!(asm, "save SP as the stack map anchor");
     asm.mov(Opnd::mem(64, NATIVE_BASE_PTR, jit.base_ptr_slot_native_base_ptr_offset()), SP);
-    gen_spill_stack(jit, asm, function, state);
     asm.stack_map(stack_map, jit_frame, state.depth);
 
     let block_handler_specval = if let Some(BlockHandler::BlockIseq(block_iseq)) = block {
@@ -1249,7 +1248,6 @@ fn gen_ccall_variadic(
     gen_save_sp(asm, caller_stack_size);
     asm_comment!(asm, "save SP as the stack map anchor");
     asm.mov(Opnd::mem(64, NATIVE_BASE_PTR, jit.base_ptr_slot_native_base_ptr_offset()), SP);
-    gen_spill_stack(jit, asm, function, state);
     asm.stack_map(stack_map, jit_frame, state.depth);
 
     let block_handler_specval = if let Some(BlockHandler::BlockIseq(blockiseq)) = block {
@@ -1297,7 +1295,7 @@ fn gen_ccall_variadic(
 /// Allocate an ivar inline cache for JIT code. It's leaked since JIT code is never freed.
 /// TODO: Track these in the ISEQ payload and free them once we start freeing JIT code.
 fn new_ivar_cache() -> *const iseq_inline_iv_cache_entry {
-    Box::leak(Box::new(iseq_inline_iv_cache_entry { value: IVAR_CACHE_INIT, iv_set_name: ID(0) }))
+    Box::leak(Box::new(iseq_inline_iv_cache_entry { value: IVAR_CACHE_INIT }))
 }
 
 /// Emit a generic instance variable lookup
@@ -2087,7 +2085,6 @@ fn gen_invokeproc(
     function: &Function,
     recv: Opnd,
     args: Vec<Opnd>,
-    kw_splat: bool,
     state: &FrameState,
 ) -> lir::Opnd {
     gen_prepare_fallback_call(jit, asm, function, state);
@@ -2095,7 +2092,6 @@ fn gen_invokeproc(
     asm_comment!(asm, "call invokeproc");
 
     let argv_ptr = gen_push_opnds(jit, asm, &args);
-    let kw_splat_opnd = Opnd::Imm(i64::from(kw_splat));
     asm_ccall!(
         asm,
         rb_optimized_call,
@@ -2103,7 +2099,7 @@ fn gen_invokeproc(
         EC,
         args.len().into(),
         argv_ptr,
-        kw_splat_opnd,
+        Opnd::Imm(0), // kw_splat
         VM_BLOCK_HANDLER_NONE.into()
     )
 }

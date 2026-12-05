@@ -1250,6 +1250,7 @@ pm_compile_loop(rb_iseq_t *iseq, const pm_node_location_t *node_location, pm_nod
         PUSH_INSNL(ret, location, jump, next_label);
     }
 
+    adjust_label->sp_from_jump = 1;
     PUSH_LABEL(ret, adjust_label);
     PUSH_INSN(ret, location, putnil);
     PUSH_LABEL(ret, next_catch_label);
@@ -3678,6 +3679,16 @@ retry:;
         }
         else if (strcmp("arg!", builtin_func) == 0) {
             return pm_compile_builtin_arg(iseq, ret, scope_node, arguments, node_location, popped);
+        }
+        else if (strcmp("unset!", builtin_func) == 0) {
+            if (arguments != NULL) {
+                COMPILE_ERROR(iseq, node_location->line, "unset!: no argument expected");
+                return COMPILE_NG;
+            }
+            if (!popped) {
+                PUSH_INSN1(ret, *node_location, putspecialobject, INT2FIX(VM_SPECIAL_OBJECT_UNSET));
+            }
+            return COMPILE_OK;
         }
         else if (strcmp("mandatory_only?", builtin_func) == 0) {
             if (popped) {

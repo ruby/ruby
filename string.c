@@ -51,6 +51,7 @@
 #include "ruby_assert.h"
 #include "shape.h"
 #include "vm_core.h"
+#include "builtin.h"
 #include "vm_sync.h"
 #include "zjit.h"
 #include "ruby/internal/attr/nonstring.h"
@@ -2254,23 +2255,12 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
 }
 
 static VALUE
-rb_str_init(rb_execution_context_t *ec, VALUE str, VALUE orig, VALUE venc, VALUE venc_unset, VALUE vcapa)
+rb_str_init(rb_execution_context_t *ec, VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
 {
-    if (!NIL_P(venc_unset)) {
-        venc = Qundef;
-    }
+    if (UNSET_P(orig)) orig = Qundef;
+    if (UNSET_P(venc)) venc = Qundef;
 
     return str_init(str, orig, venc, vcapa);
-}
-
-static VALUE
-rb_str_new_enc_capa(rb_execution_context_t *ec, VALUE str, VALUE venc, VALUE venc_unset, VALUE vcapa)
-{
-    if (!NIL_P(venc_unset)) {
-        venc = Qundef;
-    }
-
-    return str_init(str, Qundef, venc, vcapa);
 }
 
 VALUE
@@ -2496,7 +2486,7 @@ rb_enc_strlen_cr(const char *p, const char *e, rb_encoding *enc, int *cr)
                 p = e;
         }
     }
-    if (!*cr) *cr = ENC_CODERANGE_7BIT;
+    if (!*cr) *cr = ENC_CODERANGE_VALID;
     return c;
 }
 
@@ -2599,6 +2589,16 @@ rb_str_empty(VALUE str)
     return RBOOL(RSTRING_LEN(str) == 0);
 }
 
+/* The coderange str contributes when its bytes are joined into a string in
+ * enc. An empty string contributes nothing, though in an encoding that is
+ * not ASCII compatible its own coderange is VALID, not 7BIT. */
+static inline int
+str_part_coderange(VALUE str, rb_encoding *enc)
+{
+    if (RSTRING_LEN(str) == 0 && STR_ENC_GET(str) != enc) return ENC_CODERANGE_7BIT;
+    return ENC_CODERANGE(str);
+}
+
 /*
  *  call-seq:
  *    self + other_string -> new_string
@@ -2635,7 +2635,8 @@ rb_str_plus(VALUE str1, VALUE str2)
     TERM_FILL(&ptr3[len1+len2], termlen);
 
     ENCODING_CODERANGE_SET(str3, rb_enc_to_index(enc),
-                           ENC_CODERANGE_AND(ENC_CODERANGE(str1), ENC_CODERANGE(str2)));
+                           ENC_CODERANGE_AND(str_part_coderange(str1, enc),
+                                             str_part_coderange(str2, enc)));
     RB_GC_GUARD(str1);
     RB_GC_GUARD(str2);
     return str3;
@@ -3517,7 +3518,7 @@ str_uplus(VALUE str)
  *
  * While its alias #dedup is better suited for chaining:
  *
- *   'foo'.dedup.gsub!('o')
+ *   'foo'.dedup.count('o')
  *
  * Related: see {Freezing/Unfreezing}[rdoc-ref:String@FreezingUnfreezing].
  */
@@ -3618,8 +3619,12 @@ rb_str_set_len(VALUE str, rb_len_t len)
 
     int cr = ENC_CODERANGE(str);
     if (len == 0) {
-        /* Empty string does not contain non-ASCII */
-        ENC_CODERANGE_SET(str, ENC_CODERANGE_7BIT);
+        if (rb_enc_str_asciicompat(str)) {
+            ENC_CODERANGE_SET(str, ENC_CODERANGE_7BIT);
+        }
+        else {
+            ENC_CODERANGE_SET(str, ENC_CODERANGE_VALID);
+        }
     }
     else if (cr == ENC_CODERANGE_UNKNOWN) {
         /* Leave unknown. */
@@ -6358,6 +6363,8 @@ rb_str_update_1(VALUE str, rb_len_t beg, rb_len_t len, VALUE val, rb_len_t vbeg,
 
     if (ENC_CODERANGE(str) != ENC_CODERANGE_7BIT)
         cr = ENC_CODERANGE_UNKNOWN;
+    else if (vlen == 0)
+        cr = ENC_CODERANGE_7BIT;
     else if (vlen == RSTRING_LEN(val) || ENC_CODERANGE(val) == ENC_CODERANGE_7BIT)
         cr = rb_enc_str_coderange(val);
     else
@@ -6396,7 +6403,6 @@ rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
     char *p, *e;
     rb_encoding *enc;
     int singlebyte = single_byte_optimizable(str);
-    int cr;
 
     if (len < 0) rb_raise(rb_eIndexError, "negative length %"PRIdLEN, len);
 
@@ -6425,9 +6431,6 @@ rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
     len = e - p;		/* physical length */
     rb_str_update_0(str, beg, len, val);
     rb_enc_associate(str, enc);
-    cr = ENC_CODERANGE_AND(ENC_CODERANGE(str), ENC_CODERANGE(val));
-    if (cr != ENC_CODERANGE_BROKEN)
-        ENC_CODERANGE_SET(str, cr);
 }
 
 static void
@@ -14707,7 +14710,7 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
     n = width - len;
     llen = (jflag == 'l') ? 0 : ((jflag == 'r') ? n : n/2);
     rlen = n - llen;
-    cr = ENC_CODERANGE(str);
+    cr = str_part_coderange(str, enc);
     if (flen > 1) {
         llen2 = str_offset(f, f + flen, llen % fclen, enc, singlebyte);
         rlen2 = str_offset(f, f + flen, rlen % fclen, enc, singlebyte);
@@ -16642,12 +16645,20 @@ rb_enc_interned_str(const char *ptr, rb_len_t len, rb_encoding *enc)
 VALUE
 rb_enc_literal_str(const char *ptr, rb_len_t len, rb_encoding *enc)
 {
+    return rb_enc_literal_str_cr(ptr, len, enc, ENC_CODERANGE_UNKNOWN);
+}
+
+VALUE
+rb_enc_literal_str_cr(const char *ptr, rb_len_t len, rb_encoding *enc, int cr)
+{
     if (enc != NULL && UNLIKELY(rb_enc_autoload_p(enc))) {
         rb_enc_autoload(enc);
     }
 
     struct RString fake_str = {RBASIC_INIT};
-    VALUE str = register_fstring(rb_setup_fake_str(&fake_str, ptr, len, enc), true, true);
+    VALUE str = rb_setup_fake_str(&fake_str, ptr, len, enc);
+    ENC_CODERANGE_SET(str, cr);
+    str = register_fstring(str, true, true);
     RUBY_ASSERT(RB_OBJ_SHAREABLE_P(str) && (rb_gc_verify_shareable(str), 1));
     return str;
 }

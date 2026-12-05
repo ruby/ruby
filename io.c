@@ -10576,19 +10576,22 @@ argf_next_argv(VALUE argf)
                 }
                 RB_GC_GUARD(filename);
             }
-            if (ARGF.binmode) rb_io_ascii8bit_binmode(ARGF.current_file);
-            GetOpenFile(ARGF.current_file, fptr);
-            if (ARGF.encs.enc) {
-                fptr->encs = ARGF.encs;
-                clear_codeconv(fptr);
-            }
-            else {
-                fptr->encs.ecflags &= ~ECONV_NEWLINE_DECORATOR_MASK;
-                if (!ARGF.binmode) {
-                    fptr->encs.ecflags |= ECONV_DEFAULT_NEWLINE_DECORATOR;
+            /* "-" may be a $stdin that is not an IO */
+            if (RB_TYPE_P(ARGF.current_file, T_FILE)) {
+                if (ARGF.binmode) rb_io_ascii8bit_binmode(ARGF.current_file);
+                GetOpenFile(ARGF.current_file, fptr);
+                if (ARGF.encs.enc) {
+                    fptr->encs = ARGF.encs;
+                    clear_codeconv(fptr);
+                }
+                else {
+                    fptr->encs.ecflags &= ~ECONV_NEWLINE_DECORATOR_MASK;
+                    if (!ARGF.binmode) {
+                        fptr->encs.ecflags |= ECONV_DEFAULT_NEWLINE_DECORATOR;
 #ifdef TEXTMODE_NEWLINE_DECORATOR_ON_WRITE
-                    fptr->encs.ecflags |= TEXTMODE_NEWLINE_DECORATOR_ON_WRITE;
+                        fptr->encs.ecflags |= TEXTMODE_NEWLINE_DECORATOR_ON_WRITE;
 #endif
+                    }
                 }
             }
             ARGF.next_p = 0;
@@ -14043,6 +14046,7 @@ argf_set_encoding(int argc, VALUE *argv, VALUE argf)
         rb_raise(rb_eArgError, "no stream to set encoding");
     }
     rb_io_set_encoding(argc, argv, ARGF.current_file);
+    if (!RB_TYPE_P(ARGF.current_file, T_FILE)) return argf;
     GetOpenFile(ARGF.current_file, fptr);
     ARGF.encs = fptr->encs;
     RB_OBJ_WRITTEN(argf, Qundef, ARGF.encs.ecopts);
@@ -15893,7 +15897,7 @@ set_LAST_READ_LINE(VALUE val, ID _x, VALUE *_y)
  *  - #readchar: Returns the next character read from +self+;
  *    same as #getc, but raises an exception on end-of-stream.
  *  - #readline: Returns the next line read from +self+;
- *    same as #getline, but raises an exception of end-of-stream.
+ *    same as #gets, but raises an exception on end-of-stream.
  *  - #readlines: Returns an array of all lines read read from +self+.
  *  - #readpartial: Returns up to the given number of bytes from +self+.
  *

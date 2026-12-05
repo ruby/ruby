@@ -134,6 +134,38 @@ class TestNetHTTP < Test::Unit::TestCase
     end
   end
 
+  def test_proxy_user_no_proxy
+    TestNetHTTPUtils.clean_http_proxy_env do
+      http = Net::HTTP.new 'hostname.example', nil, 'proxy.com', nil, 'user', 'pass', 'example'
+      assert_nil http.proxy_user
+      assert_nil http.proxy_pass
+
+      http = Net::HTTP.new 'hostname.other', nil, 'proxy.com', nil, 'user', 'pass', 'example'
+      assert_equal 'user', http.proxy_user
+      assert_equal 'pass', http.proxy_pass
+    end
+  end
+
+  def test_proxy_user_without_proxy
+    server = TCPServer.new('127.0.0.1', 0)
+    th = Thread.new do
+      sock = server.accept
+      head = +''
+      while (line = sock.gets) && line != "\r\n"
+        head << line
+      end
+      sock.write "HTTP/1.1 200 OK\r\nContent-Length: #{head.bytesize}\r\nConnection: close\r\n\r\n#{head}"
+      sock.close
+    end
+    TestNetHTTPUtils.clean_http_proxy_env do
+      http = Net::HTTP.new('127.0.0.1', server.addr[1], nil, nil, 'user', 'pass')
+      assert_not_match(/^Proxy-Authorization:/i, http.get('/').body)
+    end
+  ensure
+    th&.join
+    server&.close
+  end
+
   def test_proxy_from_env_ENV
     TestNetHTTPUtils.clean_http_proxy_env do
       ENV['http_proxy'] = 'http://proxy.example:8000'

@@ -225,6 +225,7 @@ fn main() {
         .allowlist_type("rb_callinfo")
         .allowlist_var("VM_ENV_DATA_INDEX_ME_CREF")
         .allowlist_var("rb_block_param_proxy")
+        .allowlist_var("rb_builtin_unset")
         .allowlist_function("rb_range_new")
         .allowlist_function("rb_intern")
         .allowlist_function("rb_intern2")
@@ -507,10 +508,9 @@ fn main() {
         // Avoid binding to stuff we don't use
         .blocklist_item("rb_thread_struct.*")
         .opaque_type("rb_thread_struct.*")
-        .blocklist_item("iseq_inline_storage_entry_.*")
-        .opaque_type("iseq_inline_storage_entry")
         .opaque_type("iseq_compile_data")
-        .blocklist_type("iseq_insn_info.*")
+        .blocklist_type("iseq_insn_info_.*")
+        .opaque_type("iseq_insn_info")
 
         // Finish the builder and generate the bindings.
         .generate()

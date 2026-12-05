@@ -875,8 +875,8 @@ math_frexp(VALUE unused_obj, VALUE x)
  *    ldexp(-0.5, 2)       # => -2.0
  *    ldexp(-0.5, 1)       # => -1.0
  *    ldexp(0.0, 0)        # => 0.0
- *    ldexp(-0.5, 1)       # => 1.0
- *    ldexp(-0.5, 2)       # => 2.0
+ *    ldexp(0.5, 1)        # => 1.0
+ *    ldexp(0.5, 2)        # => 2.0
  *    ldexp(INFINITY, -1)  # => Infinity
  *
  *  Related: Math.frexp (inverse of Math.ldexp).

@@ -661,23 +661,33 @@ ar_hint_first_match(ar_hint_t needle, VALUE haystack)
     return index;
 }
 
+static inline bool
+ar_changed_p(VALUE hash, unsigned index, st_data_t entry_key, unsigned bound, unsigned size)
+{
+    return RHASH_AR_TABLE_BOUND(hash) != bound ||
+        RHASH_AR_TABLE_SIZE(hash) != size ||
+        RHASH_AR_TABLE_REF(hash, index)->key != entry_key;
+}
+
 static inline unsigned ar_find_entry_hint(VALUE hash, ar_hint_t hint, st_data_t key);
 NOINLINE(static unsigned ar_find_entry_hint_slowpath(VALUE hash, ar_hint_t hint, st_data_t key, unsigned first_match));
 static unsigned
 ar_find_entry_hint_slowpath(VALUE hash, ar_hint_t hint, st_data_t key, unsigned first_match)
 {
+    unsigned bound = RHASH_AR_TABLE_BOUND(hash);
+    unsigned size = RHASH_AR_TABLE_SIZE(hash);
     st_data_t entry_key = RHASH_AR_TABLE_REF(hash, first_match)->key;
     RUBY_ASSERT(key != entry_key);
     bool eq = ar_equal(hash, key, entry_key);
     if (UNLIKELY(!RHASH_AR_TABLE_P(hash))) {
         return RHASH_AR_TABLE_CONVERTED_TO_ST_TABLE;
     }
+    if (UNLIKELY(ar_changed_p(hash, first_match, entry_key, bound, size))) {
+        /* #eql? changed the table; search again */
+        return ar_find_entry_hint(hash, hint, key);
+    }
 
     if (eq) {
-        if (UNLIKELY(RHASH_AR_TABLE_REF(hash, first_match)->key != entry_key)) {
-            /* #eql? deleted or replaced the entry; search again */
-            return ar_find_entry_hint(hash, hint, key);
-        }
         return first_match;
     }
 
@@ -692,10 +702,10 @@ ar_find_entry_hint_slowpath(VALUE hash, ar_hint_t hint, st_data_t key, unsigned 
             if (UNLIKELY(!RHASH_AR_TABLE_P(hash))) {
                 return RHASH_AR_TABLE_CONVERTED_TO_ST_TABLE;
             }
+            if (UNLIKELY(ar_changed_p(hash, i, entry_key, bound, size))) {
+                return ar_find_entry_hint(hash, hint, key);
+            }
             if (eq) {
-                if (UNLIKELY(RHASH_AR_TABLE_REF(hash, i)->key != entry_key)) {
-                    return ar_find_entry_hint(hash, hint, key);
-                }
                 RB_DEBUG_COUNTER_INC(artable_hint_hit);
                 return i;
             }
@@ -777,6 +787,8 @@ ar_each_key(ar_table *ar, int max, enum ar_each_key_type type, st_data_t *dst_ke
     return 0;
 }
 
+static inline bool hash_iterating_p(VALUE hash);
+
 static st_table *
 ar_force_convert_table(VALUE hash)
 {
@@ -809,6 +821,10 @@ ar_force_convert_table(VALUE hash)
             if (UNLIKELY(ar_each_key(ar, bound, ar_each_key_cmp, keys, NULL, NULL))) continue;
 
             break;
+        }
+
+        if (UNLIKELY(hash_iterating_p(hash))) {
+            rb_raise(rb_eRuntimeError, "can't add a new key into hash during iteration");
         }
 
         // make st
@@ -916,9 +932,7 @@ static int
 ar_general_foreach(VALUE hash, st_foreach_check_callback_func *func, st_update_callback_func *replace, st_data_t arg)
 {
     if (RHASH_AR_TABLE_SIZE(hash) > 0) {
-        unsigned i, bound = RHASH_AR_TABLE_BOUND(hash);
-
-        for (i = 0; i < bound; i++) {
+        for (unsigned i = 0; i < RHASH_AR_TABLE_BOUND(hash); i++) {
             if (ar_cleared_entry(hash, i)) continue;
 
             ar_table_pair *pair = RHASH_AR_TABLE_REF(hash, i);
@@ -1864,7 +1878,9 @@ func##_noinsert(st_data_t *key, st_data_t *val, st_data_t arg, int existing) \
 static int                                                                   \
 func##_insert(st_data_t *key, st_data_t *val, st_data_t arg, int existing)   \
 {                                                                            \
-    return func(key, val, (struct update_arg *)arg, existing);               \
+    struct update_arg *p = (struct update_arg *)arg;                         \
+    if (!existing && hash_iterating_p(p->hash)) no_new_key();                \
+    return func(key, val, p, existing);                                      \
 }
 
 struct update_arg {
@@ -1966,29 +1982,29 @@ set_proc_default(VALUE hash, VALUE proc)
 }
 
 static VALUE
-rb_hash_init(rb_execution_context_t *ec, VALUE hash, VALUE capa_value, VALUE ifnone_unset, VALUE ifnone, VALUE block)
+rb_hash_init(rb_execution_context_t *ec, VALUE hash, VALUE ifnone, VALUE capa_value)
 {
     rb_hash_modify(hash);
-
 
     if (capa_value != INT2FIX(0)) {
         rb_len_t capa = NUM2LEN(capa_value);
         if (capa > 0 && RHASH_AR_TABLE_P(hash) && RHASH_SIZE(hash) == 0 &&
-            (rb_ulen_t)capa > RHASH_AR_TABLE_MAX_BOUND(hash)) {
+            (rb_ulen_t)capa > RHASH_AR_TABLE_MAX_BOUND(hash) &&
+            !hash_iterating_p(hash)) {
             hash_st_table_init(hash, capa);
         }
     }
 
-    if (!NIL_P(block)) {
-        if (ifnone_unset != Qtrue) {
+    if (rb_block_given_p()) {
+        if (!UNSET_P(ifnone)) {
             rb_check_arity(1, 0, 0);
         }
         else {
-            SET_PROC_DEFAULT(hash, block);
+            SET_PROC_DEFAULT(hash, rb_block_proc());
         }
     }
     else {
-        SET_DEFAULT(hash, ifnone_unset == Qtrue ? Qnil : ifnone);
+        SET_DEFAULT(hash, UNSET_P(ifnone) ? Qnil : ifnone);
     }
 
     hash_verify(hash);
@@ -2282,6 +2298,9 @@ rb_hash_rehash(VALUE hash)
             FL_SET_RAW(tmp, RHASH_COMPARE_BY_IDENTITY);
         }
         rb_hash_foreach(hash, rb_hash_rehash_i, (VALUE)tmp);
+        if (hash_iterating_p(hash)) {
+            rb_raise(rb_eRuntimeError, "rehash during iteration");
+        }
 
         hash_ar_free_and_clear_table(hash);
         ar_copy(hash, tmp);
@@ -2298,6 +2317,9 @@ rb_hash_rehash(VALUE hash)
         tbl = RHASH_ST_TABLE(tmp);
 
         rb_hash_foreach(hash, rb_hash_rehash_i, (VALUE)tmp);
+        if (hash_iterating_p(hash)) {
+            rb_raise(rb_eRuntimeError, "rehash during iteration");
+        }
 
         hash_st_free(hash);
         rb_hash_st_table_set(hash, tbl);
@@ -3284,11 +3306,12 @@ static VALUE
 rb_hash_replace(VALUE hash, VALUE hash2)
 {
     rb_hash_modify_check(hash);
+    hash2 = to_hash(hash2);
+    rb_hash_modify_check(hash);
     if (hash == hash2) return hash;
     if (hash_iterating_p(hash)) {
         rb_raise(rb_eRuntimeError, "can't replace hash during iteration");
     }
-    hash2 = to_hash(hash2);
 
     COPY_DEFAULT(hash, hash2);
 
@@ -4768,7 +4791,9 @@ rb_hash_assoc(VALUE hash, VALUE key)
             value = rb_ensure(assoc_lookup, arg, hash_foreach_ensure, hash);
         }
         hash_verify(hash);
-        if (!UNDEF_P(value)) return rb_assoc_new(key, value);
+        if (!UNDEF_P(value) && RHASH_ST_TABLE(hash)->num_entries == assoctable.num_entries) {
+            return rb_assoc_new(key, value);
+        }
     }
 
     args[0] = key;

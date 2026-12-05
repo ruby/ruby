@@ -8998,6 +8998,38 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_dont_specialize_proc_call_kw_splat() {
+        eval("
+            p = proc { |a:| a }
+            def test(p, kw)
+              p.call(**kw)
+            end
+            test p, {a: 1}
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :p@0x1000
+          v4:BasicObject = LoadField v2, :kw@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :p@1
+          v9:BasicObject = LoadArg :kw@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          v19:BasicObject = Send v12, :call, v13 # SendFallbackReason: Complex argument passing
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v19
+        ");
+    }
+
+    #[test]
     fn test_dont_specialize_definedivar_with_immediate() {
         eval("
             module M

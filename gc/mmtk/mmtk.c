@@ -372,7 +372,7 @@ rb_mmtk_handle_weak_references(MMTk_ObjectReference mmtk_object, bool moving)
     marking_parent_object = 0;
 }
 
-RB_MMTK_UPCALL void
+RB_MMTK_UPCALL bool
 rb_mmtk_call_obj_free(MMTk_ObjectReference object)
 {
     VALUE obj = (VALUE)object;
@@ -384,13 +384,18 @@ rb_mmtk_call_obj_free(MMTk_ObjectReference object)
         pthread_mutex_unlock(&objspace->event_hook_mutex);
     }
 
+    bool rv = false;
+
     if (RB_UNLIKELY(rb_gc_obj_needs_cleanup_p(obj))) {
+        rv = true;
         rb_gc_obj_free(objspace, obj);
     }
 
 #ifdef MMTK_DEBUG
     memset((void *)obj, 0, rb_gc_impl_obj_slot_size(obj));
 #endif
+
+    return rv;
 }
 
 RB_MMTK_UPCALL size_t

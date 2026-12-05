@@ -52,6 +52,9 @@ class CaseFolding
 
   attr_reader :fold, :fold_locale, :unfold, :unfold_locale, :version
 
+  attr_writer :gperf
+  def gperf; @gperf || "gperf" end
+
   def load(filename)
     pattern = /([0-9A-F]{4,6}); ([CFT]); ([0-9A-F]{4,6})(?: ([0-9A-F]{4,6}))?(?: ([0-9A-F]{4,6}))?;/
 
@@ -104,7 +107,7 @@ class CaseFolding
     hash = "onigenc_unicode_#{key}_hash"
     lookup = "onigenc_unicode_#{key}_lookup"
     arity = Array(data[0][0]).size
-    gperf = %W"gperf -7 -k#{[*1..(arity*3)].join(',')} -F,-1 -c -j1 -i1 -t -T -E -C -H #{hash} -N #{lookup} -n"
+    gperf = %W"#{self.gperf} -7 -k#{[*1..(arity*3)].join(',')} -F,-1 -c -j1 -i1 -t -T -E -C -H #{hash} -N #{lookup} -n"
     argname = arity > 1 ? "codes" : "code"
     argdecl = "const OnigCodePoint #{arity > 1 ? "*": ""}#{argname}"
     n = 7
@@ -125,6 +128,7 @@ class CaseFolding
       name = $1
       body = $2
       body.gsub!(/\(unsigned char\)str\[(\d+)\]/, "bits_#{arity > 1 ? 'at' : 'of'}(#{argname}, \\1)")
+      body.sub!(/^ *\(void\) *len;\n/, "") # gperf 3.3 emits `len` even with the `-n` option
       "#{name}(#{argdecl})\n{\n#{body}}"
     }
     src.sub!(/const short *\*\n^(#{lookup})\s*\(.*?\).*?\n\{\n(.*)^\}/m) {
@@ -150,6 +154,7 @@ class CaseFolding
         "#{pre}{#{s}\n#{indent}}"
       }
       body.sub!(/\b(return\s+&)([^;]+);/, '\1'"#{key}_Table[#{v}].to;")
+      body.sub!(/\breturn\s*\K\(short *\*\) *(?=0;)/, "") # gperf 3.3 adds the cast to 0
       "static const #{type} *\n#{name}(#{argdecl})\n{\n#{body}}"
     }
     src
@@ -361,6 +366,7 @@ if $0 == __FILE__
   mapping_data = nil
   debug = false
   fold_1 = false
+  gperf = nil
   ARGV.options do |opt|
     opt.banner << " [INPUT]"
     opt.on("--output-file=FILE", "-o", "output to the FILE instead of STDOUT") {|output|
@@ -368,6 +374,9 @@ if $0 == __FILE__
     }
     opt.on('--mapping-data-directory=DIRECTORY', '-m', 'data DIRECTORY of mapping files') { |directory|
       mapping_directory = directory
+    }
+    opt.on('--gperf=GPERF-PATH') {|cmd|
+      gperf = cmd
     }
     opt.on('--debug', '-d') {
       debug = true
@@ -385,6 +394,7 @@ if $0 == __FILE__
   end
   filename ||= ARGV[0] || 'CaseFolding.txt'
   data = CaseFolding.load(filename)
+  data.gperf = gperf
   if mapping_data and data.version != mapping_data.version
     abort "Unicode data version mismatch\n" \
           "  #{filename} = #{data.version}\n" \

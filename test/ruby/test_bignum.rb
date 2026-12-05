@@ -246,6 +246,17 @@ class TestBignum < Test::Unit::TestCase
     assert_equal(-1, assert_warning(/out of Float range/) {(-(2**50000)).to_f}.infinite?)
   end
 
+  def test_to_f_rounding
+    # The rounding to the nearest even must happen once, not again after an extended
+    # precision sum (x87).  0x100000000000017ff drops the 12 bits 0x7ff, below the half (0x800);
+    # the next two are the half and above it.
+    assert_equal(Float("0x10000000000001000p+0"), 0x100000000000017ff.to_f)
+    assert_equal(Float("0x10000000000002000p+0"), 0x10000000000001800.to_f)
+    assert_equal(Float("0x10000000000002000p+0"), 0x10000000000001801.to_f)
+    assert_equal(Float("0x169383eed15b45000p+0"), 0x169383eed15b457ff.to_f)
+    assert_equal(Float("-0x1000000000000100000000000p+0"), -0x100000000000017ffffffffff.to_f)
+  end
+
   def test_cmp
     assert_operator(T31P, :>, 1)
     assert_operator(T31P, :<, 2147483648.0)
@@ -776,6 +787,21 @@ class TestBignum < Test::Unit::TestCase
     assert_equal(b, (b ** 2).fdiv(b))
     assert_send([@big.fdiv(0.0 / 0.0), :nan?])
     assert_in_delta(1E+300, (10**500).fdiv(1E+200), 1E+285)
+  end
+
+  def test_huge_fdiv_zero_and_infinity
+    huge = 2**1024
+    assert_equal(Float::INFINITY, huge.fdiv(0))
+    assert_equal(-Float::INFINITY, (-huge).fdiv(0))
+    assert_equal(Float::INFINITY, huge.fdiv(0.0))
+    assert_equal(-Float::INFINITY, huge.fdiv(-0.0))
+    assert_equal(-Float::INFINITY, (-huge).fdiv(0.0))
+
+    # 1 / signed zero checks the sign of the zero
+    assert_equal(Float::INFINITY, 1 / huge.fdiv(Float::INFINITY))
+    assert_equal(-Float::INFINITY, 1 / (-huge).fdiv(Float::INFINITY))
+    assert_equal(-Float::INFINITY, 1 / huge.fdiv(-Float::INFINITY))
+    assert_equal(-Float::INFINITY, 1 / (2**64).fdiv(-Float::INFINITY))
   end
 
   def test_obj_fdiv

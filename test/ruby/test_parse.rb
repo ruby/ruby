@@ -683,6 +683,8 @@ class TestParse < Test::Unit::TestCase
     assert_syntax_error("?\r", /unexpected/)
     assert_syntax_error("?\f", /unexpected/)
     assert_syntax_error(" ?a\x8a".force_encoding("utf-8"), /invalid multibyte/)
+    assert_syntax_error("?\xA0".force_encoding("utf-8"), /invalid multibyte/)
+    assert_equal("\xA0".force_encoding("iso-8859-1"), eval("# encoding: iso-8859-1\n?\xA0"))
     assert_equal("\u{1234}", eval("?\u{1234}"))
     assert_equal("\u{1234}", eval('?\u{1234}'))
     assert_equal("\u{1234}", eval('?\u1234'))
@@ -1453,6 +1455,11 @@ x = __ENCODING__
 
   def test_invalid_character_regexp_error
     assert_syntax_error('/#{"\xcd"}/', /invalid multibyte character/)
+  end
+
+  def test_regexp_multiple_encoding_options
+    assert_valid_syntax("# coding: binary\n" '/ #{"\xcd"}/sn', parser: :*)
+    assert_syntax_error("# coding: binary\n" '/ #{"\xcd"}/ns', /differs from source encoding/, parser: :*)
   end
 
   def test_lparenarg

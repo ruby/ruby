@@ -2019,9 +2019,13 @@ internal_object_p(VALUE obj)
 
             if (!RBASIC_CLASS(obj)) break;
             if (RCLASS_SINGLETON_P(obj)) {
+                if (RCLASS_ATTACHED_OBJECT(obj) == rb_block_param_proxy) return 1;
                 return rb_singleton_class_internal_p(obj);
             }
             return 0;
+          case T_OBJECT:
+            if (obj == rb_builtin_unset || obj == rb_block_param_proxy) return 1;
+            // fallthrough
           default:
             if (!RBASIC(obj)->klass) break;
             return 0;
