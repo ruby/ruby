@@ -9473,7 +9473,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
 {
     rb_encoding *enc;
     VALUE line, rs, orig = str, opts = Qnil, chomp = Qfalse;
-    const char *ptr, *pend, *subptr, *subend, *rsptr, *hit, *adjusted;
+    const char *ptr, *pend, *subptr, *subend, *rsptr, *hit, *adjusted, *search;
     long pos, len, rslen;
     int rsnewline = 0;
 
@@ -9561,13 +9561,15 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
         rslen = RSTRING_LEN(rs);
     }
 
-    while (subptr < pend) {
-        pos = rb_memsearch(rsptr, rslen, subptr, pend - subptr, enc);
+    search = subptr;
+    while (search < pend) {
+        pos = rb_memsearch(rsptr, rslen, search, pend - search, enc);
         if (pos < 0) break;
-        hit = subptr + pos;
-        adjusted = rb_enc_right_char_head(subptr, hit, pend, enc);
+        hit = search + pos;
+        adjusted = rb_enc_right_char_head(search, hit, pend, enc);
         if (hit != adjusted) {
-            subptr = adjusted;
+            /* false hit inside a character: resume the search, keep the line start */
+            search = adjusted;
             continue;
         }
         subend = hit += rslen;
@@ -9584,7 +9586,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
             str_mod_check(str, ptr, len);
             str_mod_check(rs, rsptr, rslen);
         }
-        subptr = hit;
+        subptr = search = hit;
     }
 
     if (subptr < pend) {
@@ -9593,7 +9595,8 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
                 pend = chomp_newline(subptr, pend, enc);
             }
             else if (pend - subptr >= rslen &&
-                     memcmp(pend - rslen, rsptr, rslen) == 0) {
+                     memcmp(pend - rslen, rsptr, rslen) == 0 &&
+                     at_char_boundary(subptr, pend - rslen, pend, enc)) {
                 pend -= rslen;
             }
         }
