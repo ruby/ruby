@@ -5367,28 +5367,28 @@ big2dbl(VALUE x)
                 d = ds[i] + BIGRAD*d;
             }
             dl = ds[i];
-            if (bits && (dl & ((BDIGIT)1 << (bits %= BITSPERDIG)))) {
-                int carry = (dl & ~(BDIGMAX << bits)) != 0;
-                if (!carry) {
-                    while (i-- > 0) {
-                        carry = ds[i] != 0;
-                        if (carry) break;
+            if (bits) {
+                BDIGIT mask, bit;
+                int carry = 0;
+                bits %= BITSPERDIG;
+                mask = BDIGMAX << bits;
+                bit = (BDIGIT)1 << bits;
+                if (dl & bit) {
+                    carry = (dl & ~mask) != 0;
+                    if (!carry) {
+                        while (i-- > 0) {
+                            carry = ds[i] != 0;
+                            if (carry) break;
+                        }
                     }
                 }
+                dl &= mask;
                 if (carry) {
-                    BDIGIT mask = BDIGMAX;
-                    BDIGIT bit = 1;
-                    mask <<= bits;
-                    bit <<= bits;
-                    dl &= mask;
                     dl += bit;
                     dl = BIGLO(dl);
                     if (!dl) d += 1;
                 }
             }
-            /* Drop the bits below the top DBL_MANT_DIG+1 bits to round only once: they are
-             * already reflected above, and the extended precision of x87 would round twice. */
-            if (bits) dl &= BDIGMAX << bits;
             d = dl + BIGRAD*d;
             if (lo) {
                 if (lo > INT_MAX / BITSPERDIG)
