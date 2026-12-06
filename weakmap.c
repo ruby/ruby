@@ -411,6 +411,7 @@ wmap_aset(VALUE self, VALUE key, VALUE val)
 {
     struct weakmap *w;
     TypedData_Get_Struct(self, struct weakmap, &rb_weakmap_type, w);
+    rb_check_frozen(self);
 
     st_insert(w->table, (st_data_t)key, (st_data_t)val);
 
@@ -481,6 +482,7 @@ wmap_delete(VALUE self, VALUE key)
 {
     struct weakmap *w;
     TypedData_Get_Struct(self, struct weakmap, &rb_weakmap_type, w);
+    rb_check_frozen(self);
 
     st_data_t orig_key = (st_data_t)key;
     st_data_t orig_val;
@@ -732,10 +734,29 @@ wkmap_aref(VALUE self, VALUE key)
     return !UNDEF_P(obj) ? obj : Qnil;
 }
 
-struct wkmap_aset_args {
-    VALUE new_key;
-    VALUE new_val;
+struct wkmap_update_args {
+    VALUE self;
+    VALUE val;
 };
+
+static int
+wkmap_aset_i(st_data_t *key, st_data_t *val, st_data_t arg, int existing)
+{
+    struct wkmap_update_args *args = (struct wkmap_update_args *)arg;
+    rb_check_frozen(args->self);
+    *val = (st_data_t)args->val;
+    return ST_CONTINUE;
+}
+
+static int
+wkmap_delete_i(st_data_t *key, st_data_t *val, st_data_t arg, int existing)
+{
+    struct wkmap_update_args *args = (struct wkmap_update_args *)arg;
+    rb_check_frozen(args->self);
+    if (!existing) return ST_STOP;
+    args->val = (VALUE)*val;
+    return ST_DELETE;
+}
 
 /*
  *  call-seq:
@@ -754,13 +775,15 @@ wkmap_aset(VALUE self, VALUE key, VALUE val)
 {
     struct weakkeymap *w;
     TypedData_Get_Struct(self, struct weakkeymap, &rb_weakkeymap_type, w);
+    rb_check_frozen(self);
 
     if (!FL_ABLE(key) || SYMBOL_P(key) || RB_BIGNUM_TYPE_P(key) || RB_TYPE_P(key, T_FLOAT)) {
         rb_raise(rb_eArgError, "WeakKeyMap keys must be garbage collectable");
         UNREACHABLE_RETURN(Qnil);
     }
 
-    st_insert(w->table, (st_data_t)key, (st_data_t)val);
+    struct wkmap_update_args args = { self, val };
+    st_update(w->table, (st_data_t)key, wkmap_aset_i, (st_data_t)&args);
 
     RB_OBJ_WRITTEN(self, Qundef, key);
     RB_OBJ_WRITTEN(self, Qundef, val);
@@ -802,11 +825,12 @@ wkmap_delete(VALUE self, VALUE key)
 {
     struct weakkeymap *w;
     TypedData_Get_Struct(self, struct weakkeymap, &rb_weakkeymap_type, w);
+    rb_check_frozen(self);
 
-    st_data_t orig_key = (st_data_t)key;
-    st_data_t orig_val;
-    if (st_delete(w->table, &orig_key, &orig_val)) {
-        return (VALUE)orig_val;
+    struct wkmap_update_args args = { self, Qundef };
+    st_update(w->table, (st_data_t)key, wkmap_delete_i, (st_data_t)&args);
+    if (!UNDEF_P(args.val)) {
+        return args.val;
     }
 
     if (rb_block_given_p()) {
@@ -871,6 +895,7 @@ wkmap_clear(VALUE self)
 {
     struct weakkeymap *w;
     TypedData_Get_Struct(self, struct weakkeymap, &rb_weakkeymap_type, w);
+    rb_check_frozen(self);
 
     st_clear(w->table);
 
