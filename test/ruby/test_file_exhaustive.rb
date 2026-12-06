@@ -707,6 +707,37 @@ class TestFileExhaustive < Test::Unit::TestCase
     assert_raise(Errno::ENOENT) { File.chmod(0600, nofile) }
   end if POSIX
 
+  def test_chmod_readonly_handle
+    path = regular_file
+    File.open(path, "r") do |f|
+      assert_equal(0, f.chmod(0444))
+      assert_equal(0, f.stat.mode & 0200)
+      assert_equal(0, f.chmod(0644))
+      assert_equal(0200, f.stat.mode & 0200)
+    end
+  ensure
+    File.chmod(0600, path) if path
+  end if NTFS
+
+  def test_chmod_preserves_windows_attributes
+    path = regular_file.tr("/", "\\")
+    assert(system("attrib.exe", "+H", "+A", path))
+    attributes = -> { IO.popen(["attrib.exe", path], &:read) }
+    writable = attributes.call
+    File.open(path, "r+") do |f|
+      File.chmod(0444, path)
+      readonly = attributes.call
+      File.chmod(0644, path)
+
+      f.chmod(0444)
+      assert_equal(readonly, attributes.call)
+      f.chmod(0644)
+      assert_equal(writable, attributes.call)
+    end
+  ensure
+    File.chmod(0600, path) if path
+  end if NTFS
+
   def test_lchmod
     [regular_file, utf8_file].each do |file|
       assert_equal(1, File.lchmod(0444, file))
