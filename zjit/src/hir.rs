@@ -2975,7 +2975,8 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     // A forwardable callee has a single `...` parameter that takes the caller's arguments, and its frame is
     // grown by exactly the call site's argument count, so none of the parameter matching below applies to it.
     if forwardable {
-        // `IseqCall` stores argc as u16, and the callee frame has to fit the copied arguments.
+        // The forwarded values are copied below the callee's locals, so hold them to the same
+        // u16 limit as the arguments of any other direct send.
         if u16::try_from(caller_args.original.len()).is_err() {
             return Err(SendDirectFailure::new(OperandTooLarge));
         }
@@ -3056,7 +3057,7 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     let send_positional_argc = if has_rest { min_positional as usize + passed_opt_num + 1 } else { effective_positional };
     let send_argc = send_positional_argc + kw_total_num as usize;
 
-    // IseqCall stores the JIT entry index and argc as u16.
+    // An inlined SendDirect records the packed argument count in PushInlineFrame's u16 operand.
     if u16::try_from(send_argc).is_err() {
         return Err(SendDirectFailure::new(OperandTooLarge));
     }
