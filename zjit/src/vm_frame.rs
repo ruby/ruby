@@ -13,11 +13,12 @@
 //! See [`FrameLayout`] for a diagram of a frame and where its EP and BP point.
 
 use std::mem::{offset_of, size_of};
+use std::ops::Range;
 
 use crate::backend::lir::{CFP, Opnd, SP};
 use crate::cast::IntoUsize;
 use crate::cruby::{
-    IseqPtr, SIZEOF_VALUE, SIZEOF_VALUE_I32, VALUE_BITS, VM_ENV_DATA_INDEX_FLAGS,
+    IseqAccess, IseqPtr, SIZEOF_VALUE, SIZEOF_VALUE_I32, VALUE_BITS, VM_ENV_DATA_INDEX_FLAGS,
     VM_ENV_DATA_INDEX_ME_CREF, VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_SIZE, get_iseq_body_local_table_size,
     rb_control_frame_t, rb_get_iseq_flags_forwardable,
 };
@@ -321,6 +322,78 @@ impl FrameLayout {
     /// Returns the slot index of the new frame's BP, which is right above the environment data.
     fn sp_idx(self) -> usize {
         self.base + self.forwarded_argc + locals_to_bp_slots(self.local_table_size.unwrap_or(0))
+    }
+}
+
+/// Maps the native arguments of a direct call to the callee's interpreter locals.
+///
+/// Argument zero is `self`. The rest are the callee's parameters in local table order, without
+/// the optional parameters the caller omitted. If the callee has a block parameter, it's a
+/// parameter like any other and the block handler is passed for it, which makes it the last
+/// argument. For `def f(...)`, the only parameter is the callinfo. The forwarded values below
+/// the local table aren't native arguments.
+///
+/// An argument's number isn't its local table index once optional parameters are omitted. Given
+/// `def f(a = 0, k:)`, `f(k: 9)` passes `9` right after `self`, but the interpreter expects `k`
+/// in the local after `a`. The JIT entry and the inliner both need that mapping, so they get it
+/// from here rather than each working it out.
+pub struct ArgumentLayout {
+    num_locals: usize,
+    param_size: usize,
+    omitted: Range<usize>,
+    block_local: Option<usize>,
+}
+
+impl ArgumentLayout {
+    /// Describes a direct call to `iseq` that passes `passed_opt_num` of its optional parameters.
+    pub fn new(iseq: IseqPtr, passed_opt_num: usize) -> Self {
+        let params = unsafe { iseq.params() };
+        let lead = usize::try_from(params.lead_num).unwrap();
+        let optional = usize::try_from(params.opt_num).unwrap();
+        assert!(passed_opt_num <= optional, "invalid optional entry for callee");
+        let omitted = lead + passed_opt_num..lead + optional;
+        let param_size = params.size.to_usize();
+        let num_locals = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
+        assert!(omitted.end <= param_size && param_size <= num_locals, "parameters don't fit in {num_locals} locals");
+
+        let block_local = params.flags.has_block().then(|| usize::try_from(params.block_start).unwrap());
+        Self { num_locals, param_size, omitted, block_local }
+    }
+
+    /// Returns the size of the callee's local table.
+    pub fn num_locals(&self) -> usize {
+        self.num_locals
+    }
+
+    /// Returns the native argument count of a direct call, including `self` and the block handler.
+    pub fn native_arg_count(&self) -> usize {
+        1 + self.param_size - self.omitted.len()
+    }
+
+    /// Returns the packed argument that initializes `local`, if any. Packed arguments omit `self`
+    /// and the block handler, so their indexes differ from native argument indexes.
+    pub fn packed_arg<T: Copy>(&self, local: usize, args: &[T]) -> Option<T> {
+        if Some(local) == self.block_local {
+            return None;
+        }
+        // The packed arguments are the native ones after `self`, which is native argument zero.
+        self.native_arg_index(local).map(|idx| args[idx - 1])
+    }
+
+    /// Returns which native argument initializes an interpreter local, or `None` if the call
+    /// doesn't pass one for it. Native argument zero is `self`.
+    pub fn native_arg_index(&self, local: usize) -> Option<usize> {
+        assert!(local < self.num_locals, "local {local} is outside the {} locals", self.num_locals);
+        if local >= self.param_size || self.omitted.contains(&local) {
+            return None;
+        }
+        let skipped_opts = if local >= self.omitted.end { self.omitted.len() } else { 0 };
+        Some(1 + local - skipped_opts)
+    }
+
+    /// Returns whether the callee has a block parameter. If so, the block handler is its argument.
+    pub fn has_block_param(&self) -> bool {
+        self.block_local.is_some()
     }
 }
 

@@ -502,6 +502,8 @@ See [doc/contributing/vm_stack_and_frames.md](rdoc-ref:contributing/vm_stack_and
 
 Code that reads or writes a frame should go through `zjit/src/vm_frame.rs` rather than computing byte offsets itself. `ControlFrame::CURRENT` addresses the frame that's running and `ControlFrame::CALLEE` addresses the frame being built for a callee, before the CFP register switches to it. ZJIT's `SP` register holds the base of the running frame's operand stack. It isn't the interpreter's `cfp->sp`, which moves as values are pushed and popped. Once an environment escapes to the heap, its locals have to be read through EP instead.
 
+For a direct call to an ISEQ, an argument's number isn't necessarily its local table index, because the caller leaves out the optional parameters it didn't pass. `ArgumentLayout` maps between the two for the optional entry the call uses, and its doc comment has an example.
+
 ## ZJIT Glossary
 
 This glossary contains terms that are helpful for understanding ZJIT.
