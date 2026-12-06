@@ -2338,12 +2338,46 @@ rb_econv_set_replacement(rb_econv_t *ec,
     return 0;
 }
 
+/*
+ * When the last transcoder encodes into an ASCII-incompatible encoding, the
+ * replacement is inserted into its input, so it has to be encodable by that
+ * transcoder.  Otherwise the same conversion error occurs again on the
+ * inserted replacement, and replacing it again never ends.
+ */
+static int
+replacement_encodable_p(rb_econv_t *ec)
+{
+    rb_transcoding *tc = ec->last_tc;
+    const rb_transcoder *tr;
+    unsigned char buf[64];
+    unsigned char *p;
+    size_t len, bufsize;
+
+    if (tc == NULL || ec->replacement_len == 0)
+        return 1;
+    tr = tc->transcoder;
+    if (tr->asciicompat_type != asciicompat_encoder)
+        return 1;
+
+    p = allocate_converted_string(ec->replacement_enc, tr->dst_encoding,
+            ec->replacement_str, ec->replacement_len,
+            buf, sizeof(buf), &len, &bufsize);
+    if (p == NULL)
+        return 0;
+    if (p != buf)
+        ruby_xfree_sized(p, bufsize);
+    return 1;
+}
+
 static int
 output_replacement_character(rb_econv_t *ec)
 {
     int ret;
 
     if (make_replacement(ec) == -1)
+        return -1;
+
+    if (!replacement_encodable_p(ec))
         return -1;
 
     ret = rb_econv_insert_output(ec, ec->replacement_str, ec->replacement_len, ec->replacement_enc);
