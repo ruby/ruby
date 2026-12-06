@@ -4525,10 +4525,10 @@ arith_seq_each(VALUE self)
 
 /*
  * call-seq:
- *   aseq.size -> num or nil
+ *   aseq.size -> num
  *
  * Returns the number of elements in this arithmetic sequence if it is a finite
- * sequence.  Otherwise, returns <code>nil</code>.
+ * sequence. Otherwise, returns Float::INFINITY.
  */
 static VALUE
 arith_seq_size(VALUE self)
