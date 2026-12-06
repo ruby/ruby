@@ -62,6 +62,12 @@ class TestString < Test::Unit::TestCase
     assert_equal(Encoding::EUC_JP, S("", capacity: 1000, encoding: "euc-jp").encoding)
   end
 
+  def test_s_new_kw_splat
+    assert_equal("", @cls.new(**nil))
+    assert_equal("x", @cls.new("x", **nil))
+    assert_equal(Encoding::EUC_JP, @cls.new("x", **{encoding: "euc-jp", capacity: 16}).encoding)
+  end
+
   def test_initialize
     str = S("").freeze
     assert_equal("", str.__send__(:initialize))
