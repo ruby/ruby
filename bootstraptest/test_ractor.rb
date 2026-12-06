@@ -2901,7 +2901,7 @@ assert_equal 'ok', %q{
 
 ## Ractor#monitor
 
-# monitor port returns [ractor, :exited] when the monitering Ractor terminated.
+# monitor port returns [ractor, :exited] when the monitoring Ractor terminated.
 assert_equal 'true', %q{
   r = Ractor.new do
     Ractor.main << :ok1
@@ -2936,7 +2936,7 @@ assert_equal 'false', %q{
   r.monitor Ractor::Port.new
 }
 
-# monitor port returns [ractor, :aborted] when the monitering Ractor is aborted.
+# monitor port returns [ractor, :aborted] when the monitoring Ractor is aborted.
 assert_equal 'true', %q{
   r = Ractor.new do
     Ractor.main << :ok1
