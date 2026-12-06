@@ -7,7 +7,7 @@
 #![allow(clippy::match_like_matches_macro)]
 use crate::{
     cast::IntoUsize, codegen::{max_iseq_versions, update_cref}, cruby::*, invariants::{self, iseq_seen_ep_escape}, json::Json, options::{DumpHIR, InlineDepth, debug, get_option}, payload::get_or_create_iseq_payload, profile::reset_profiles_remaining, state::{self, ZJITState},
-    vm_frame::{ControlFrame, EnvField, bp_local_disp, ep_local_disp, ep_offset_to_local_idx, local_idx_to_ep_offset},
+    vm_frame::{ArgumentLayout, ControlFrame, EnvField, bp_local_disp, ep_local_disp, ep_offset_to_local_idx, local_idx_to_ep_offset},
 };
 use std::{
     cell::RefCell, collections::{HashMap, HashSet, VecDeque}, ffi::{c_void, c_uint, c_int, CStr}, fmt::Display, ptr, slice::Iter,
@@ -6735,13 +6735,8 @@ impl Function {
                 // post-default body. SendDirect argument planning records the matching
                 // `jit_entry_idx` before packing the caller args, so do not recover the optional
                 // positional count from args.len() here.
-                let callee_params = unsafe { iseq.params() };
-                let lead_num = callee_params.lead_num as usize;
-                let opt_num = callee_params.opt_num as usize;
-                let post_num = callee_params.post_num as usize;
-                let kw_num = callee_kw_num(iseq);
-                let rest_slots = usize::from(callee_params.flags.has_rest());
                 let passed_opt_num = jit_entry_idx as usize;
+                let callee_args = ArgumentLayout::new(iseq, passed_opt_num);
 
                 // Create the continuation block before translating the callee so it
                 // can serve as the return_block argument; the callee's leaves become
@@ -6838,36 +6833,17 @@ impl Function {
                 let tail = self.blocks[block].insns.split_off(send_pos);
                 debug_assert!(self.is_send_direct(tail[0]) || self.is_invoke_block_iseq_direct(tail[0]));
 
-                let omitted_opt_num = opt_num - passed_opt_num;
-                // SendDirect passes the hidden kw_bits local as the argument after the keywords.
-                let kw_bits_slots = usize::from(callee_kw_bits_local_idx(iseq).is_some());
-                let param_args_end = lead_num + opt_num + rest_slots + post_num + kw_num + kw_bits_slots;
                 let callee_entry_body_block = add_result.body_entry_block
                     .expect("inlined compilation always produces a body entry block");
 
-                // Map callee body entry params to caller values:
-                //
-                // The callee's body entry block has params: [self, local0, local1, ..., stack0, stack1, ...]
-                // The first param is self (recv); the rest follow the callee's local
-                // table order (lead, opt, post, kw, then any hidden kw_bits slot, then
-                // non-parameter locals). The caller pushes args without gaps, so we map
-                // locals to args by category:
-                //
-                //   * lead locals (indices 0..lead_num) and filled optional locals
-                //     (lead_num..lead_num + passed_opt_num) take args in order.
-                //   * unfilled optional locals (lead_num + passed_opt_num..lead_num + opt_num)
-                //     are nil-initialized; the body's default-init code overwrites them.
-                //   * post-required, keyword, and hidden kw_bits locals
-                //     (lead_num + opt_num..param_args_end) take the trailing args, but
-                //     their position in the local table leaves a gap of
-                //     (opt_num - passed_opt_num) above the args' compact layout, so we
-                //     shift the arg index down by that amount. Keyword args follow this
-                //     same arithmetic because SendDirect argument planning already
-                //     reordered them into callee table order with defaults filled in.
-                //     The kw_bits arg is a fixnum constant, so `checkkeyword` in the
-                //     inlined body lowers to a `FixnumBitCheck` against a constant.
-                //   * any remaining non-parameter locals are nil-initialized.
+                // The callee's body entry block takes self followed by its locals in local table
+                // order. The caller passes its arguments without gaps, so `ArgumentLayout` maps
+                // each local back to the argument that initializes it. The kw_bits argument is a
+                // fixnum constant, so `checkkeyword` in the inlined body lowers to a
+                // `FixnumBitCheck` against a constant.
                 let callee_body_params: Vec<InsnId> = self.blocks[callee_entry_body_block].params.clone();
+                assert_eq!(callee_args.num_locals(), callee_body_params.len() - 1, "inlined callee's body entry block disagrees with its local table");
+                assert_eq!(callee_args.native_arg_count(), 1 + args.len() + usize::from(callee_args.has_block_param()), "inlined call disagrees with callee entry");
 
                 // First param is self. A block's self is the self captured when the block was created.
                 let recv = match inline_call {
@@ -6882,23 +6858,12 @@ impl Function {
                 }
 
                 // Next params are locals.
-                let num_locals = callee_body_params.len() - 1; // -1 for self
-                for (i, &param_id) in callee_body_params[1..].iter().enumerate() {
-                    if i < lead_num + passed_opt_num {
-                        // Lead local or filled optional: arg index matches local index.
-                        self.make_equal_to(param_id, args[i]);
-                    } else if i < lead_num + opt_num {
-                        // Unfilled optional: nil-initialized; default-init code will overwrite.
-                        let nil = self.push_insn(block, Insn::Const { val: Const::Value(Qnil) });
-                        self.insn_types[nil] = self.infer_type(nil);
-                        self.make_equal_to(param_id, nil);
-                    } else if i < param_args_end {
-                        // Post-required, keyword, or kw_bits local: the arg sits compactly
-                        // after the filled optionals, so shift the arg index down by the gap
-                        // of unfilled optionals between the optional and post regions.
-                        self.make_equal_to(param_id, args[i - omitted_opt_num]);
-                    } else if i < num_locals {
-                        // Non-parameter local: nil-initialized.
+                for (local_idx, &param_id) in callee_body_params[1..].iter().enumerate() {
+                    if let Some(arg) = callee_args.packed_arg(local_idx, &args) {
+                        self.make_equal_to(param_id, arg);
+                    } else {
+                        // An optional parameter the caller omitted, the block parameter, or a
+                        // non-parameter local. They all start as nil.
                         let nil = self.push_insn(block, Insn::Const { val: Const::Value(Qnil) });
                         self.insn_types[nil] = self.infer_type(nil);
                         self.make_equal_to(param_id, nil);
@@ -12340,36 +12305,29 @@ fn compile_jit_entry_block(fun: &mut Function, jit_entry_idx: usize, target_bloc
 /// Compile params and initial locals for a jit_entry_block
 fn compile_jit_entry_state(fun: &mut Function, jit_entry_block: BlockId, jit_entry_idx: usize) -> (InsnId, FrameState) {
     let iseq = fun.iseq;
-    let params = unsafe { iseq.params() };
-    let param_size = params.size.to_usize();
-    let opt_num: usize = params.opt_num.try_into().expect("iseq param opt_num >= 0");
-    let lead_num: usize = params.lead_num.try_into().expect("iseq param lead_num >= 0");
-    let passed_opt_num = jit_entry_idx;
+    let args = ArgumentLayout::new(iseq, jit_entry_idx);
     // We don't need to check iseq_ep_starts_escaped() because we
     // don't compile JIT entries for ISEQ_TYPE_MAIN/ISEQ_TYPE_EVAL.
     let seen_ep_escape = iseq_seen_ep_escape(iseq);
 
-    let mut arg_idx: u32 = 0;
     // For `def` methods on classes that can only produce heap (non-immediate)
     // instances, `self` is a HeapBasicObject. See `rb_zjit_iseq_self_is_heap_object_p`.
     let self_type = if fun.self_is_heap_object { types::HeapBasicObject } else { types::BasicObject };
-    let self_param = fun.push_insn(jit_entry_block, Insn::LoadArg { idx: arg_idx, id: FieldName::SelfParam, val_type: self_type });
-    arg_idx += 1;
+    let self_param = fun.push_insn(jit_entry_block, Insn::LoadArg { idx: 0, id: FieldName::SelfParam, val_type: self_type });
     let mut entry_state = FrameState::new(iseq);
     let insn_idx = fun.blocks[jit_entry_block].insn_idx;
     entry_state.insn_idx = insn_idx.to_usize();
     entry_state.pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
     let mut ep: Option<InsnId> = None;
-    for local_idx in 0..num_locals(iseq) {
-        let local = if (lead_num + passed_opt_num..lead_num + opt_num).contains(&local_idx) {
-            // Omitted optionals are locals, so they start as nils before their code run
-            fun.push_insn(jit_entry_block, Insn::Const { val: Const::Value(Qnil) })
-        } else if local_idx < param_size {
+    // The C arguments are the receiver, the packed arguments, and then the block handler.
+    // Visit the locals in table order so the LoadArgs are emitted in that same order.
+    for local_idx in 0..args.num_locals() {
+        let local = if let Some(c_arg_idx) = args.native_arg_index(local_idx) {
             let id = unsafe { rb_zjit_local_id(iseq, local_idx.try_into().unwrap()) };
-            let local = fun.push_insn(jit_entry_block, Insn::LoadArg { idx: arg_idx, id: id.into(), val_type: types::BasicObject });
-            arg_idx += 1;
-            local
+            let idx = u32::try_from(c_arg_idx).expect("argument index does not fit in u32");
+            fun.push_insn(jit_entry_block, Insn::LoadArg { idx, id: id.into(), val_type: types::BasicObject })
         } else {
+            // An optional parameter the caller omitted or a non-parameter local. Both start as nil.
             fun.push_insn(jit_entry_block, Insn::Const { val: Const::Value(Qnil) })
         };
         entry_state.locals.push(local);
