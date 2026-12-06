@@ -3961,6 +3961,16 @@ pub fn gen_branch(
 }
 
 pub fn gen_direct_jump(jit: &mut JITState, ctx: &Context, target0: BlockId, asm: &mut Assembler) {
+    // Pad before the branch, not after it. invalidate_block_version tells a
+    // fall-through branch from an ordinary one by comparing the branch's end
+    // address with the start of the block it points at, so the branch has to
+    // stay at the end of the block. This branch can end up emitting zero bytes,
+    // which is the only case where a block can be shorter than jmp_ptr_bytes:
+    // conditional branches always emit more than that.
+    if jit.block_entry_exit.is_some() {
+        asm.pad_inval_patch();
+    }
+
     let branch = new_pending_branch(jit, BranchGenFn::JumpToTarget0(Cell::new(BranchShape::Default)));
     let maybe_block = find_block_version(target0, ctx);
 
