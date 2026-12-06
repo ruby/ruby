@@ -438,7 +438,7 @@ class Ractor
 
   #
   #  call-seq:
-  #     ractor.close -> true | false
+  #     ractor.close -> port
   #
   # Closes the default port. Closing a port is allowed only by the ractor which created the port.
   # Therefore, the receiver must be the current ractor.
