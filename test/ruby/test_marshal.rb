@@ -272,6 +272,38 @@ class TestMarshal < Test::Unit::TestCase
     end
   end
 
+  def test_gc_encodings
+    assert_separately([], "#{<<-"begin;"}\n#{<<-"end;"}")
+    begin;
+      class S < String
+        def _dump(_limit)
+          "x"
+        end
+
+        def self._load(str)
+          new(str)
+        end
+      end
+
+      class GCTrigger
+        def _dump(_limit)
+          GC.start
+          GC.start
+          "x"
+        end
+
+        def self._load(_str)
+          new
+        end
+      end
+
+      dumped = Marshal.dump([S.new("a".encode("Shift_JIS")), GCTrigger.new, "b".encode("Shift_JIS")])
+      loaded = Marshal.load(dumped)
+      assert_equal(Encoding::Shift_JIS, loaded[2].encoding)
+      assert_equal("b".encode("Shift_JIS"), loaded[2])
+    end;
+  end
+
   def test_symbol2
     [:ruby, :"\u{7d05}\u{7389}"].each do |sym|
       assert_equal(sym, Marshal.load(Marshal.dump(sym)), '[ruby-core:24788]')
