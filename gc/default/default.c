@@ -875,14 +875,15 @@ typedef struct rb_global_objspace {
         bool can_advise;                        /* page_pool_advise_supported(), cached at init */
         /* List of mmap'd memory regions (arenas) for page bodies.  struct arena_descriptor
          * is defined with the rest of the pool code, since its size needs HEAP_PAGE_SIZE. */
-        struct arena_descriptor *arenas;        /* every arena, newest first */
+        struct ccan_list_head arenas;           /* every arena, newest first */
         char *arena_cursor;                     /* first body not yet carved out of the newest arena */
         char *arena_end;                        /* end of current arena */
         struct arena_descriptor *arena_current; /* arena that arena_cursor carves from */
         int arena_count;                        /* current mapped arenas (for GC.stat total_pages) */
         int advised_count;                      /* page bodies with MADV_* applied (for GC.stat discarded pages) */
+        int free_count;                         /* sum of popcount(free_mask) over all arenas. Doesn't count uncarved pages */
+        int full_count;                         /* arenas whose bodies are all free */
         size_t arenas_unmapped;                 /* cumulative arenas munmapped (for GC.stat) */
-        bool reclaim_pending;                   /* a body was released since the last page_pool_reclaim */
     } page_pool;
 
     /* Pages held by zombie objspaces (sum of their zombie_pages), and what was left of
@@ -971,9 +972,11 @@ static void objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src);
 static struct heap_page_body *page_pool_acquire(struct arena_descriptor **arena_out, bool *zeroed_out);
 static void page_pool_release(struct heap_page_body *body, struct arena_descriptor *arena);
 #ifdef HAVE_MMAP
+struct heap_page;
 static void page_pool_release_locked(struct heap_page_body *body, struct arena_descriptor *arena);
+static void page_pool_reclaim_batch_locked(rb_global_objspace_t *g, struct heap_page *pages);
 #endif
-static void page_pool_reclaim(rb_global_objspace_t *g);
+static void page_pool_reclaim_major(rb_global_objspace_t *g);
 static bool page_pool_advise_supported(void);
 
 #if RGENGC_CHECK_MODE && !defined(_WIN32) && !defined(__wasi__) && defined(HAVE_PTHREAD_H)
@@ -1000,18 +1003,19 @@ global_objspace_init(void)
     if (global_objspace == NULL) {
         rb_global_objspace_t *g = &rb_global_objspace_instance;
         page_pool_lock_initialize(&g->page_pool.lock);
-        g->page_pool.arenas = NULL;
+        ccan_list_head_init(&g->page_pool.arenas);
         g->page_pool.arena_cursor = NULL;
         g->page_pool.arena_end = NULL;
         g->page_pool.arena_current = NULL;
         g->page_pool.arena_count = 0;
         g->page_pool.advised_count = 0;
+        g->page_pool.free_count = 0;
+        g->page_pool.full_count = 0;
         g->tdata_deferred_free_pjob = POSTPONED_JOB_HANDLE_INVALID;
         g->tdata_unsafe_free_published = NULL;
         g->tdata_unsafe_free_cache = NULL;
         g->tdata_unsafe_free_cache_len = 0;
         g->page_pool.arenas_unmapped = 0;
-        g->page_pool.reclaim_pending = false;
         g->page_pool.can_advise = page_pool_advise_supported();
         global_objspace = g;
     }
@@ -2533,8 +2537,10 @@ heap_page_free(rb_objspace_t *objspace, struct heap_page *page)
     free(page);
 }
 
+/* With reclaim, the released bodies are also reclaimed before the pool lock is dropped,
+ * so exactly this batch is reclaimed and none of it can be acquired in between. */
 static void
-heap_pages_free_batch(rb_objspace_t *objspace, struct heap_page *pages)
+heap_pages_free_batch(rb_objspace_t *objspace, struct heap_page *pages, bool reclaim)
 {
     rb_global_objspace_t *g = global_objspace;
 
@@ -2546,6 +2552,11 @@ heap_pages_free_batch(rb_objspace_t *objspace, struct heap_page *pages)
             page_pool_release_locked(page->body, page->arena);
 #endif
         }
+    }
+    if (HEAP_PAGE_ALLOC_USE_MMAP && reclaim) {
+#ifdef HAVE_MMAP
+        page_pool_reclaim_batch_locked(g, pages);
+#endif
     }
     rb_native_mutex_unlock(&g->page_pool.lock);
 
@@ -2565,7 +2576,7 @@ heap_pages_free_batch(rb_objspace_t *objspace, struct heap_page *pages)
 }
 
 static void
-heap_pages_free_unused_pages(rb_objspace_t *objspace)
+heap_pages_free_unused_pages(rb_objspace_t *objspace, bool reclaim)
 {
     if (objspace->empty_pages != NULL && heap_pages_freeable_pages > 0) {
         GC_ASSERT(objspace->empty_pages_count > 0);
@@ -2616,7 +2627,7 @@ heap_pages_free_unused_pages(rb_objspace_t *objspace)
             heap_pages_himem = 0;
         }
 
-        heap_pages_free_batch(objspace, to_free);
+        heap_pages_free_batch(objspace, to_free, reclaim);
     }
 }
 
@@ -2656,7 +2667,7 @@ gc_aligned_malloc(size_t alignment, size_t size)
 /* The page pool (global_objspace->page_pool): heap page bodies are carved out of large
  * arenas and reused through the pool.  Each arena descriptor tracks its bodies in two
  * bitmasks rather than threading a freelist through the bodies themselves, so a free
- * body holds nothing and page_pool_reclaim can advise all of it. */
+ * body holds nothing and reclaim can advise all of it. */
 
 #define PAGE_POOL_ARENA_SIZE (HEAP_PAGE_SIZE * 32) /* 2MiB with 64KiB pages */
 #define PAGE_POOL_ARENA_BODIES (PAGE_POOL_ARENA_SIZE / HEAP_PAGE_SIZE) /* 32 */
@@ -2664,8 +2675,36 @@ gc_aligned_malloc(size_t alignment, size_t size)
 
 #define PAGE_POOL_ALL_BODIES ((uint32_t)((UINT64_C(1) << PAGE_POOL_ARENA_BODIES) - 1))
 
+static inline void
+page_pool_decr_free_count(rb_global_objspace_t *g, int n)
+{
+    GC_ASSERT(g->page_pool.free_count - n >= 0);
+    g->page_pool.free_count -= n;
+}
+
+static inline void
+page_pool_decr_advised_count(rb_global_objspace_t *g, int n)
+{
+    GC_ASSERT(g->page_pool.advised_count - n >= 0);
+    g->page_pool.advised_count -= n;
+}
+
+static inline void
+page_pool_decr_full_count(rb_global_objspace_t *g)
+{
+    GC_ASSERT(g->page_pool.full_count - 1 >= 0);
+    g->page_pool.full_count--;
+}
+
+static inline void
+page_pool_decr_arena_count(rb_global_objspace_t *g)
+{
+    GC_ASSERT(g->page_pool.arena_count - 1 >= 0);
+    g->page_pool.arena_count--;
+}
+
 struct arena_descriptor {
-    struct arena_descriptor *next;
+    struct ccan_list_node node;   /* in page_pool.arenas */
     char *start;                  /* usable area, HEAP_PAGE_ALIGN aligned */
     size_t size;                  /* usable bytes (a multiple of HEAP_PAGE_SIZE) */
     uint32_t free_mask;
@@ -2674,7 +2713,7 @@ struct arena_descriptor {
 };
 STATIC_ASSERT(page_pool_bodies_fit_mask, PAGE_POOL_ARENA_BODIES <= 32);
 
-/* page_pool_reclaim advises whole bodies, so a body has to be a whole number of OS
+/* Reclaim advises whole bodies, so a body has to be a whole number of OS
  * pages: rounding a partial one up would reach into the neighbouring body, which may be
  * in use.  A platform whose page size does not divide HEAP_PAGE_SIZE (or that cannot
  * report one) therefore advises nothing, and advised_count must not be adjusted
@@ -2767,8 +2806,7 @@ page_pool_add_arena(rb_global_objspace_t *g)
     arena->size = PAGE_POOL_ARENA_SIZE;
     arena->free_mask = 0;
     arena->advised_mask = 0;
-    arena->next = g->page_pool.arenas;
-    g->page_pool.arenas = arena;
+    ccan_list_add(&g->page_pool.arenas, &arena->node);
     g->page_pool.arena_count++;
     g->page_pool.arena_current = arena;
 
@@ -2792,9 +2830,11 @@ page_pool_acquire(struct arena_descriptor **arena_out, bool *zeroed_out)
         bool need_reuse = false;
         rb_global_objspace_t *g = global_objspace;
 
+        struct arena_descriptor *a;
+
         rb_native_mutex_lock(&g->page_pool.lock);
         // reuse a free body (it may have been madvised)
-        for (struct arena_descriptor *a = g->page_pool.arenas; a; a = a->next) {
+        ccan_list_for_each(&g->page_pool.arenas, a, node) {
             if (a->free_mask == 0) continue;
 
             /* Prefer a body the OS still backs: that skips both the MADV_FREE_REUSE
@@ -2806,12 +2846,16 @@ page_pool_acquire(struct arena_descriptor **arena_out, bool *zeroed_out)
             body = page_pool_body_at(a, i);
             *arena_out = a;
             *zeroed_out = (a->zeroed_mask & bit) != 0;
+            if (a->free_mask == PAGE_POOL_ALL_BODIES) {
+                page_pool_decr_full_count(g);
+            }
             a->free_mask &= ~bit;
             a->zeroed_mask &= ~bit;
+            page_pool_decr_free_count(g, 1);
             need_reuse = (a->advised_mask & bit) != 0;
             if (need_reuse) {
                 a->advised_mask &= ~bit;
-                g->page_pool.advised_count--;
+                page_pool_decr_advised_count(g, 1);
             }
             break;
         }
@@ -2856,7 +2900,10 @@ page_pool_release_locked(struct heap_page_body *body, struct arena_descriptor *a
 
     arena->free_mask |= bit;
     arena->zeroed_mask &= ~bit;
-    global_objspace->page_pool.reclaim_pending = true;
+    global_objspace->page_pool.free_count++;
+    if (arena->free_mask == PAGE_POOL_ALL_BODIES) {
+        global_objspace->page_pool.full_count++;
+    }
     asan_poison_memory_region(body, HEAP_PAGE_SIZE);
 }
 #endif
@@ -2878,103 +2925,158 @@ page_pool_release(struct heap_page_body *body, struct arena_descriptor *arena)
     }
 }
 
-/* Allow the OS to reclaim pool memory.
- *
- * Step A: madvise free bodies, coalescing physically adjacent ones into a single call.
- * Step B: munmap arenas whose 32 bodies are all free, keeping one extra empty
- * arena as a retention buffer when the remaining free pool is < half an arena. */
+#ifdef HAVE_MMAP
+/* A fully free arena is unmapped unless the rest of the free pool is < half an arena:
+ * then it is kept as a retention buffer, to avoid thrash.  A kept arena's bodies stay
+ * in free_count, so at most one fully free arena is ever kept. */
+static bool
+page_pool_arena_unmappable_p(const rb_global_objspace_t *g, const struct arena_descriptor *a)
+{
+    return a->free_mask == PAGE_POOL_ALL_BODIES &&
+        g->page_pool.free_count - PAGE_POOL_ARENA_BODIES >= PAGE_POOL_ARENA_KEEP_HALF;
+}
+
 static void
-page_pool_reclaim(rb_global_objspace_t *g)
+page_pool_unmap_arena(rb_global_objspace_t *g, struct arena_descriptor *a)
+{
+    ccan_list_del(&a->node);
+    if (munmap(a->start, a->size)) {
+        rb_bug("page_pool_unmap_arena: munmap failed");
+    }
+    page_pool_decr_free_count(g, PAGE_POOL_ARENA_BODIES);
+    page_pool_decr_advised_count(g, (int)rb_popcount32(a->advised_mask));
+    page_pool_decr_full_count(g);
+    page_pool_decr_arena_count(g);
+    g->page_pool.arenas_unmapped++;
+    if (a == g->page_pool.arena_current) {
+        // During next acquire, any remaining arenas that have free bodies are used. This is guaranteed
+        // because of the retention buffer.
+        g->page_pool.arena_current = NULL;
+        g->page_pool.arena_cursor = NULL;
+        g->page_pool.arena_end = NULL;
+    }
+    free(a);
+}
+
+/* advise_mask is in address order, so walking it issues one call per run of physically
+ * adjacent bodies: a fully free arena costs one madvise rather than 32. */
+static void
+page_pool_advise_arena(rb_global_objspace_t *g, struct arena_descriptor *a, uint32_t advise_mask)
+{
+    uint32_t zeroed_mask = 0;
+
+    for (int i = 0; i < PAGE_POOL_ARENA_BODIES; i++) {
+        if (!(advise_mask & ((uint32_t)1 << i))) continue;
+
+        int run = i;
+        while (i + 1 < PAGE_POOL_ARENA_BODIES &&
+               (advise_mask & ((uint32_t)1 << (i + 1)))) {
+            i++;
+        }
+        int run_len = i - run + 1;
+
+        bool zeroed;
+        rb_vm_map_reusable_immediate(page_pool_body_at(a, run),
+                                     (size_t)run_len * HEAP_PAGE_SIZE, 0, &zeroed);
+        if (zeroed) {
+            for (int j = run; j <= i; j++) {
+                zeroed_mask |= (uint32_t)1 << j;
+            }
+        }
+        g->page_pool.advised_count += run_len;
+    }
+    a->advised_mask |= advise_mask;
+    a->zeroed_mask |= zeroed_mask;
+}
+
+/* Unmap a if it is fully free (see page_pool_arena_unmappable_p), otherwise advise the
+ * bodies in advise_mask, which must be free and not yet advised. */
+static void
+page_pool_reclaim_arena(rb_global_objspace_t *g, struct arena_descriptor *a, uint32_t advise_mask)
+{
+    GC_ASSERT((advise_mask & ~(a->free_mask & ~a->advised_mask)) == 0);
+
+    if (page_pool_arena_unmappable_p(g, a)) {
+        page_pool_unmap_arena(g, a);
+    }
+    else if (g->page_pool.can_advise && advise_mask != 0) {
+        page_pool_advise_arena(g, a, advise_mask);
+    }
+}
+
+/* Minor reclaim: reclaim only the bodies of pages which the caller has just released
+ * under the same lock hold. Pages comes from heap_pages_free_unused_pages in descending
+ * address order, so each arena's pages are adjacent. */
+static void
+page_pool_reclaim_batch_locked(rb_global_objspace_t *g, struct heap_page *pages)
+{
+    ASSERT_PAGE_POOL_LOCKED(g);
+
+    struct heap_page *page = pages;
+    while (page != NULL) {
+        struct arena_descriptor *arena = page->arena;
+        uint32_t batch_mask = 0;
+        for (; page != NULL && page->arena == arena; page = page->free_next) {
+            GC_ASSERT(page->free_next == NULL ||
+                      (uintptr_t)page->free_next->body < (uintptr_t)page->body);
+            batch_mask |= (uint32_t)1 << page_pool_body_index(arena, page->body);
+        }
+        page_pool_reclaim_arena(g, arena, batch_mask);
+    }
+}
+
+/* Exactly when a walk in page_pool_reclaim_major would advise or unmap something. */
+static bool
+page_pool_reclaim_major_needed_p(const rb_global_objspace_t *g)
+{
+    /* Advised bodies are always free, so this is the number of free unadvised bodies. */
+    if (g->page_pool.can_advise && g->page_pool.free_count > g->page_pool.advised_count) {
+        return true;
+    }
+    /* With two fully free arenas, each sees at least 32 bodies free elsewhere. */
+    if (g->page_pool.full_count >= 2) return true;
+    return g->page_pool.full_count == 1 &&
+        g->page_pool.free_count - PAGE_POOL_ARENA_BODIES >= PAGE_POOL_ARENA_KEEP_HALF;
+}
+#endif
+
+/* Major reclaim: unmap fully free arenas and advise every free body that is not advised
+ * yet, whichever objspace released it. */
+static void
+page_pool_reclaim_major(rb_global_objspace_t *g)
 {
     if (!HEAP_PAGE_ALLOC_USE_MMAP) return;
 #ifdef HAVE_MMAP
     rb_native_mutex_lock(&g->page_pool.lock);
 
-    /* Only a release can create a body to advise or a fully free arena to unmap. */
-    if (!g->page_pool.reclaim_pending) {
-        rb_native_mutex_unlock(&g->page_pool.lock);
-        return;
-    }
-    g->page_pool.reclaim_pending = false;
+    bool needed = page_pool_reclaim_major_needed_p(g);
 
-    /* Step A — advise free bodies (immediate release: drop RSS now if the platform
-     * allows).  The mask is in address order, so walking it issues one call per run of
-     * physically adjacent bodies: a fully free arena costs one madvise rather than 32. */
-    if (g->page_pool.can_advise) {
-        for (struct arena_descriptor *a = g->page_pool.arenas; a; a = a->next) {
-            uint32_t advise_mask = a->free_mask & ~a->advised_mask;
-            uint32_t zeroed_mask = 0;
-            if (advise_mask == 0) continue; /* steady state */
-
-            for (int i = 0; i < PAGE_POOL_ARENA_BODIES; i++) {
-                if (!(advise_mask & ((uint32_t)1 << i))) continue;
-
-                int run = i;
-                while (i + 1 < PAGE_POOL_ARENA_BODIES &&
-                       (advise_mask & ((uint32_t)1 << (i + 1)))) {
-                    i++;
-                }
-                int run_len = i - run + 1;
-
-                bool zeroed;
-                rb_vm_map_reusable_immediate(page_pool_body_at(a, run),
-                                             (size_t)run_len * HEAP_PAGE_SIZE, 0, &zeroed);
-                if (zeroed) {
-                    for (int j = run; j <= i; j++) {
-                        zeroed_mask |= (uint32_t)1 << j;
-                    }
-                }
-                g->page_pool.advised_count += run_len;
+#if RGENGC_CHECK_MODE
+    {
+        int free_sum = 0, advised_sum = 0, full_sum = 0;
+        bool work = false;
+        struct arena_descriptor *a;
+        ccan_list_for_each(&g->page_pool.arenas, a, node) {
+            free_sum += (int)rb_popcount32(a->free_mask);
+            advised_sum += (int)rb_popcount32(a->advised_mask);
+            if (a->free_mask == PAGE_POOL_ALL_BODIES) full_sum++;
+            if (page_pool_arena_unmappable_p(g, a) ||
+                (g->page_pool.can_advise && (a->free_mask & ~a->advised_mask))) {
+                work = true;
             }
-            a->advised_mask |= advise_mask;
-            a->zeroed_mask |= zeroed_mask;
         }
+        GC_ASSERT(free_sum == g->page_pool.free_count);
+        GC_ASSERT(advised_sum == g->page_pool.advised_count);
+        GC_ASSERT(full_sum == g->page_pool.full_count);
+        GC_ASSERT(work == needed);
     }
+#endif
 
-    /* Step B — munmap fully-free arenas (with retention buffer).
-     *
-     * total_free = sum(popcount(free_mask)). An arena is eligible when all 32 of its
-     * bodies are free. Keep one extra empty arena when the rest of the free pool is
-     * < half an arena, to avoid thrash. */
-    int total_free = 0;
-    for (struct arena_descriptor *a = g->page_pool.arenas; a; a = a->next) {
-        total_free += (int)rb_popcount32(a->free_mask);
-    }
-
-    bool retained_one = false;
-    struct arena_descriptor **pp = &g->page_pool.arenas;
-    // munmap fully free arenas
-    while (*pp) {
-        struct arena_descriptor *a = *pp;
-        if (a->free_mask != PAGE_POOL_ALL_BODIES) {
-            pp = &a->next;
-            continue;
+    if (needed) {
+        struct arena_descriptor *a, *next;
+        ccan_list_for_each_safe(&g->page_pool.arenas, a, next, node) {
+            page_pool_reclaim_arena(g, a, a->free_mask & ~a->advised_mask);
         }
-
-        int free_elsewhere = total_free - PAGE_POOL_ARENA_BODIES;
-        if (free_elsewhere < PAGE_POOL_ARENA_KEEP_HALF && !retained_one) {
-            retained_one = true;
-            pp = &a->next;
-            continue;
-        }
-
-        *pp = a->next;
-        if (munmap(a->start, a->size)) {
-            rb_bug("page_pool_reclaim: munmap failed");
-        }
-        total_free -= PAGE_POOL_ARENA_BODIES;
-        g->page_pool.advised_count -= (int)rb_popcount32(a->advised_mask);
-        GC_ASSERT(g->page_pool.advised_count >= 0);
-        g->page_pool.arena_count--;
-        g->page_pool.arenas_unmapped++;
-        if (a == g->page_pool.arena_current) {
-            // During next acquire, any remaining arenas that have free bodies are used. This is guaranteed
-            // because of the retention buffer.
-            g->page_pool.arena_current = NULL;
-            g->page_pool.arena_cursor = NULL;
-            g->page_pool.arena_end = NULL;
-        }
-        free(a);
     }
 
     rb_native_mutex_unlock(&g->page_pool.lock);
@@ -5854,12 +5956,13 @@ gc_sweep_finish(rb_objspace_t *objspace)
     gc_report(1, objspace, "gc_sweep_finish\n");
 
     gc_prof_set_heap_info(objspace);
-    heap_pages_free_unused_pages(objspace);
-    if (rb_gc_single_objspace_p()) {
-        /* Also on minors: majors may be rare or disabled (rgengc_allow_full_mark: false).
-         * gc_marks_finish retains ~2/3 of empty pages in objspace->empty_pages for reuse,
-         * only the excess reaches the pool. */
-        page_pool_reclaim(global_objspace);
+    /* Reclaim also on minors: majors may be rare or disabled (rgengc_allow_full_mark: false).
+     * gc_marks_finish retains ~2/3 of empty pages in objspace->empty_pages for reuse,
+     * only the excess reaches the pool. */
+    bool reclaim = rb_gc_single_objspace_p();
+    heap_pages_free_unused_pages(objspace, reclaim && !is_full_marking(objspace));
+    if (reclaim && is_full_marking(objspace)) {
+        page_pool_reclaim_major(global_objspace);
     }
 #if RGENGC_ESTIMATE_OLDMALLOC
     if (!is_full_marking(objspace)) {
@@ -8902,7 +9005,7 @@ rb_gc_impl_objspace_retire_gc(void *objspace_ptr)
     }
 
     heap_pages_freeable_pages = objspace->empty_pages_count;
-    heap_pages_free_unused_pages(objspace);
+    heap_pages_free_unused_pages(objspace, false);
 
     objspace->flags.during_postmortem = 0;
 }
@@ -10489,7 +10592,7 @@ objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src)
     {
         rb_objspace_t *objspace = dst;
         heap_pages_freeable_pages = objspace->empty_pages_count;
-        heap_pages_free_unused_pages(objspace);
+        heap_pages_free_unused_pages(objspace, false);
     }
 
     global_objspace->during_absorb = prev_absorb;
@@ -10567,9 +10670,9 @@ rb_gc_impl_prepare_heap(void *objspace_ptr)
 
     objspace->heap_pages.allocatable_bytes = 0;
     heap_pages_freeable_pages = objspace->empty_pages_count;
-    heap_pages_free_unused_pages(objspace_ptr);
+    heap_pages_free_unused_pages(objspace_ptr, false);
     if (rb_gc_single_objspace_p()) {
-        page_pool_reclaim(global_objspace);
+        page_pool_reclaim_major(global_objspace);
     }
     GC_ASSERT(heap_pages_freeable_pages == 0);
     GC_ASSERT(objspace->empty_pages_count == 0);
