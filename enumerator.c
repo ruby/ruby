@@ -4351,9 +4351,9 @@ arith_seq_last(int argc, VALUE *argv, VALUE self)
     }
 
     ary = rb_ary_new_capa(n);
-    b = rb_int_minus(last, rb_int_mul(s, nv));
+    b = num_minus(last, num_mul(s, nv));
     while (n) {
-        b = rb_int_plus(b, s);
+        b = num_plus(b, s);
         rb_ary_push(ary, b);
         --n;
     }
@@ -4487,7 +4487,7 @@ arith_seq_each(VALUE self)
     if (NIL_P(e)) {
         while (1) {
             rb_yield(c);
-            c = rb_int_plus(c, s);
+            c = num_plus(c, s);
         }
 
         return self;
