@@ -59,6 +59,9 @@ enum rb_parser_string_coderange_type {
 
 typedef struct rb_parser_string {
     enum rb_parser_string_coderange_type coderange;
+    /* Whether the string is a source line in the line arena of the parser,
+     * which frees the lines all at once. */
+    bool in_arena;
     rb_encoding *enc;
     /* Length of the string, not including terminating NUL character. */
     rb_len_t len;
