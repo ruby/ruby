@@ -2880,6 +2880,16 @@ class TestString < Test::Unit::TestCase
       0
     end
     assert_nil(s.slice!(/l+$/, obj))
+
+    s = S("aéb")
+    obj = Object.new
+    obj.define_singleton_method(:to_int) do
+      s.replace("éé")
+      0
+    end
+    r = s.slice!(/é/, obj)
+    assert_equal("\xA9\xC3".b, r.b)
+    assert_not_predicate(r, :valid_encoding?)
   end
 
   def test_slice_bang_middle_updates_coderange
