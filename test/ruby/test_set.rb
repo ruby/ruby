@@ -985,6 +985,55 @@ class TC_Set < Test::Unit::TestCase
     assert_equal(Set[1,2,3], set)
   end
 
+  def test_freeze_in_delete_if_block
+    set = Set[1,2,3]
+    assert_raise(FrozenError) { set.delete_if { set.freeze } }
+    assert_equal(Set[1,2,3], set)
+
+    set = Set[1,2,3]
+    assert_raise(FrozenError) { set.reject! { set.freeze } }
+    assert_equal(Set[1,2,3], set)
+  end
+
+  def test_freeze_in_keep_if_block
+    set = Set[1,2,3]
+    assert_raise(FrozenError) { set.keep_if { set.freeze; false } }
+    assert_equal(Set[1,2,3], set)
+
+    set = Set[1,2,3]
+    assert_raise(FrozenError) { set.select! { set.freeze; false } }
+    assert_equal(Set[1,2,3], set)
+  end
+
+  def test_freeze_in_merge_enumerable
+    set = Set[1]
+    enum = Object.new
+    enum.instance_variable_set(:@set, set)
+    def enum.each
+      yield 2
+      @set.freeze
+      yield 3
+    end
+    assert_raise(FrozenError) { set.merge(enum) }
+    assert_predicate(set, :frozen?)
+    assert_equal(Set[1,2], set)
+  end
+
+  def test_freeze_in_replace_enumerable
+    set = Set[1,2,3]
+    enum = Object.new
+    enum.instance_variable_set(:@set, set)
+    def enum.respond_to_missing?(name, priv = false)
+      @set.freeze
+      false
+    end
+    def enum.each
+      yield 4
+    end
+    assert_raise(FrozenError) { set.replace(enum) }
+    assert_equal(Set[1,2,3], set)
+  end
+
   def test_initialize_copy_non_set
     set = Set[1,2,3]
     assert_raise(TypeError) { set.send(:initialize_copy, [4,5,6]) }
