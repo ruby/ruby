@@ -1459,6 +1459,41 @@ class TestString < Test::Unit::TestCase
     };
   end
 
+  def test_bit_error_messages
+    # A message shows the offending Fixnum, as "index 5 out of string" does.
+    assert_raise_with_message(IndexError, "bit offset 8 out of string") { S("\x00").bit_set(8) }
+    assert_raise_with_message(IndexError, "bit offset -1 out of string") { S("\x00").bit_clear(-1) }
+    assert_raise_with_message(IndexError, "bit offset -1 out of string") { S("\x00").bit_get(-1) }
+    assert_raise_with_message(IndexError, "bit offset -1 out of string") { S("\x00").bit_set(..-1) }
+    assert_raise_with_message(IndexError, "bit offset 9 out of string") { S("\x00").bit_set(9, 0) }
+    assert_raise_with_message(IndexError, "bit offset 4 with length 8 out of string") { S("\x00").bit_set(4, 8) }
+    assert_raise_with_message(IndexError, "bit offset 8 with length 1 out of string") { S("\x00").bit_flip(8, 1) }
+    assert_raise_with_message(IndexError, "bit range 4..11 out of string") { S("\x00").bit_set(4..11) }
+    assert_raise_with_message(IndexError, "bit range 9.. out of string") { S("\x00").bit_clear(9..) }
+    assert_raise_with_message(ArgumentError, "negative bit length -1") { S("\x00").bit_set(0, -1) }
+    assert_raise_with_message(ArgumentError, "negative bit length -1") { S("\x00").bit_count(0, -1) }
+    assert_raise_with_message(IndexError, "bit offset #{2**63} out of string") { S("\x00").bit_set(2**63) }
+
+    # bit_put uses the same messages.
+    assert_raise_with_message(IndexError, "bit offset 8 out of string") { S("\x00").bit_put(8, 1) }
+    assert_raise_with_message(IndexError, "bit offset -1 out of string") { S("\x00").bit_put(-1, 1) }
+    assert_raise_with_message(IndexError, "bit offset 9 out of string") { S("\x00").bit_put(9, 0, 0) }
+    assert_raise_with_message(IndexError, "bit offset 4 with length 8 out of string") { S("\x00").bit_put(4, 8, 0) }
+    assert_raise_with_message(IndexError, "bit offset 8 with length 1 out of string") { S("\x00").bit_put(8, 1, 0) }
+    assert_raise_with_message(IndexError, "bit range 4..11 out of string") { S("\x00").bit_put(4..11, 0) }
+    assert_raise_with_message(ArgumentError, "negative bit length -1") { S("\x00").bit_put(0, -1, 0) }
+
+    # A message does not expand a Bignum that is out of the uint64_t range, as that of Integer#chr.
+    assert_raise_with_message(IndexError, "bit offset out of string") { S("\x00").bit_flip(-(2**100)) }
+    assert_raise_with_message(ArgumentError, "bit offset out of representable range") { S("\x00").bit_get(2**100) }
+    assert_raise_with_message(ArgumentError, "negative bit length") { S("\x00").bit_set(0, -(2**100)) }
+    assert_raise_with_message(ArgumentError, "bit length out of representable range") { S("\x00").bit_set(0, 2**100) }
+
+    # The bit argument of bit_index follows the message of lsb_first.
+    assert_raise_with_message(ArgumentError, "expected 0 or 1 as bit: 2") { S("\x00").bit_index(2) }
+    assert_raise_with_message(ArgumentError, "expected 0 or 1 as bit: -1") { S("\x00").bit_index(-1) }
+  end
+
   def test_bit_count
     assert_equal(0, S("").bit_count)
     assert_equal(0, S("\x00").bit_count)

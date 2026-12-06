@@ -7553,19 +7553,20 @@ str_bit_offset_from_index(VALUE index)
     if (FIXNUM_P(integer)) {
         offset.index_value = FIX2LONG(integer);
         if (offset.index_value < 0) {
-            rb_raise(rb_eIndexError, "bit index out of range");
+            rb_raise(rb_eIndexError, "bit offset %"PRIdLEN" out of string", offset.index_value);
         }
         offset.value = (uint64_t)offset.index_value;
         offset.fits_index = true;
         return offset;
     }
 
+    /* As Integer#chr does, do not expand a Bignum that is out of the uint64_t range into the message. */
     RUBY_ASSERT(RB_TYPE_P(integer, T_BIGNUM));
     if (rb_int_negative_p(integer)) {
-        rb_raise(rb_eIndexError, "bit index out of range");
+        rb_raise(rb_eIndexError, "bit offset out of string");
     }
     if (rb_cmpint(rb_int_cmp(integer, ULL2NUM(UINT64_MAX)), integer, ULL2NUM(UINT64_MAX)) > 0) {
-        rb_raise(rb_eArgError, "bit index out of representable range");
+        rb_raise(rb_eArgError, "bit offset out of representable range");
     }
 
     offset.value = (uint64_t)NUM2ULL(integer);
@@ -7592,7 +7593,7 @@ str_bit_length_from_index(VALUE index)
     if (FIXNUM_P(integer)) {
         rb_len_t value = FIX2LONG(integer);
         if (value < 0) {
-            rb_raise(rb_eArgError, "negative bit length");
+            rb_raise(rb_eArgError, "negative bit length %"PRIdLEN, value);
         }
         return (uint64_t)value;
     }
@@ -8090,7 +8091,7 @@ str_mutate_single_bit(VALUE str, VALUE index, bool lsb_first, enum str_bit_mutat
     rb_check_frozen(str);
 
     if (str_bit_offset_out_of_range(RSTRING_LEN(str), offset.value)) {
-        rb_raise(rb_eIndexError, "bit index out of range");
+        rb_raise(rb_eIndexError, "bit offset %"PRIu64" out of string", offset.value);
     }
 
     rb_str_modify(str);
@@ -8149,13 +8150,16 @@ str_mutate_bit(int argc, VALUE *argv, VALUE str, enum str_bit_mutation mutation)
     uint64_t total_bits = str_bit_size(RSTRING_LEN(str));
     if (is_range) {
         if (!str_bit_range_resolve(&range, total_bits, &beg, &len) || len > total_bits - beg) {
-            rb_raise(rb_eIndexError, "bit range out of range");
+            rb_raise(rb_eIndexError, "bit range %+"PRIsVALUE" out of string", target);
         }
     }
     else {
         beg = offset.value;
-        if (beg > total_bits || len > total_bits - beg) {
-            rb_raise(rb_eIndexError, "bit range out of range");
+        if (beg > total_bits) {
+            rb_raise(rb_eIndexError, "bit offset %"PRIu64" out of string", beg);
+        }
+        if (len > total_bits - beg) {
+            rb_raise(rb_eIndexError, "bit offset %"PRIu64" with length %"PRIu64" out of string", beg, len);
         }
     }
 
@@ -8471,11 +8475,14 @@ rb_str_bit_put(int argc, VALUE *argv, VALUE str)
     uint64_t total_bits = str_bit_size(RSTRING_LEN(str));
     if (is_range) {
         if (!str_bit_range_resolve(&range, total_bits, &beg, &len) || len > total_bits - beg) {
-            rb_raise(rb_eIndexError, "bit range out of range");
+            rb_raise(rb_eIndexError, "bit range %+"PRIsVALUE" out of string", target);
         }
     }
-    else if (beg > total_bits || len > total_bits - beg) {
-        rb_raise(rb_eIndexError, is_single ? "bit index out of range" : "bit range out of range");
+    else if (beg > total_bits || (is_single && beg == total_bits)) {
+        rb_raise(rb_eIndexError, "bit offset %"PRIu64" out of string", beg);
+    }
+    else if (len > total_bits - beg) {
+        rb_raise(rb_eIndexError, "bit offset %"PRIu64" with length %"PRIu64" out of string", beg, len);
     }
 
     if (len == 0) {
@@ -8669,7 +8676,7 @@ str_bit_arg(VALUE bit)
     VALUE integer = rb_to_int(bit);
     if (integer == INT2FIX(0)) return 0;
     if (integer == INT2FIX(1)) return 1;
-    rb_raise(rb_eArgError, "bit must be 0 or 1");
+    rb_raise(rb_eArgError, "expected 0 or 1 as bit: %+"PRIsVALUE, integer);
     UNREACHABLE_RETURN(0);
 }
 
