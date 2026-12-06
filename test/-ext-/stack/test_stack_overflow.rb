@@ -3,7 +3,7 @@ require 'test/unit'
 
 class Test_StackOverflow < Test::Unit::TestCase
   def setup
-    omit "Stack overflow tests are not supported on this platform: #{RUBY_PLATFORM.inspect}" unless RUBY_PLATFORM =~ /x86_64-linux|darwin/
+    omit "Stack overflow tests are not supported on this platform: #{RUBY_PLATFORM.inspect}" unless RUBY_PLATFORM =~ /(x86_64|aarch64|powerpc64le)-linux|darwin/
 
     require '-test-/stack'
 
