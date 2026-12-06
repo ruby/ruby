@@ -68,10 +68,9 @@ args_extend(struct args_info *args, const int min_argc)
             rb_ary_push(args->rest, Qnil);
         }
     }
-    else {
-        for (i=args->argc; i<min_argc; i++) {
-            args->argv[args->argc++] = Qnil;
-        }
+    else if (args->argc < min_argc) {
+        vm_fill_nil(args->argv + args->argc, min_argc - args->argc);
+        args->argc = min_argc;
     }
 }
 
@@ -247,7 +246,6 @@ args_setup_opt_parameters(struct args_info *args, int opt_max, VALUE *locals)
         i = opt_max;
     }
     else {
-        int j;
         i = args->argc;
         args->argc = 0;
 
@@ -261,9 +259,7 @@ args_setup_opt_parameters(struct args_info *args, int opt_max, VALUE *locals)
         }
 
         /* initialize by nil */
-        for (j=i; j<opt_max; j++) {
-            locals[j] = Qnil;
-        }
+        vm_fill_nil(locals + i, opt_max - i);
     }
 
     return i;
@@ -362,9 +358,7 @@ args_setup_kw_extend_sp(rb_execution_context_t *const ec, VALUE *const end)
     if (sp >= end) return;
 
     CHECK_VM_STACK_OVERFLOW0(ec->cfp, sp, end - sp);
-    for (; sp < end; sp++) {
-        *sp = Qnil;
-    }
+    vm_fill_nil(sp, end - sp);
     ec->cfp->sp = end;
 }
 
@@ -641,9 +635,11 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
          * check in vm_push_frame has a chance to raise SystemStackError. */
         CHECK_VM_STACK_OVERFLOW0(ec->cfp, locals + calling->argc,
                                  ISEQ_BODY(iseq)->param.size - calling->argc);
+        vm_fill_nil(locals + calling->argc, ISEQ_BODY(iseq)->param.size - calling->argc);
+        i = ISEQ_BODY(iseq)->param.size;
     }
-    for (i=calling->argc; i<ISEQ_BODY(iseq)->param.size; i++) {
-        locals[i] = Qnil;
+    else {
+        i = calling->argc;
     }
     ec->cfp->sp = &locals[i];
 

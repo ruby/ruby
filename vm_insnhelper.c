@@ -370,6 +370,14 @@ STATIC_ASSERT(VM_ENV_DATA_INDEX_ME_CREF, VM_ENV_DATA_INDEX_ME_CREF == -2);
 STATIC_ASSERT(VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL == -1);
 STATIC_ASSERT(VM_ENV_DATA_INDEX_FLAGS,   VM_ENV_DATA_INDEX_FLAGS   == -0);
 
+static inline void
+vm_fill_nil(VALUE *ptr, long n)
+{
+    for (long i = 0; i < n; i++) {
+        ptr[i] = Qnil;
+    }
+}
+
 static void
 vm_push_frame(rb_execution_context_t *ec,
               const rb_iseq_t *iseq,
@@ -394,9 +402,8 @@ vm_push_frame(rb_execution_context_t *ec,
     /* setup vm value stack */
 
     /* initialize local variables */
-    for (int i=0; i < local_size; i++) {
-        *sp++ = Qnil;
-    }
+    vm_fill_nil(sp, local_size);
+    sp += local_size;
 
     /* setup ep with managing data */
     *sp++ = cref_or_me; /* ep[-2] / Qnil or T_IMEMO(cref) or T_IMEMO(ment) */
@@ -1941,9 +1948,9 @@ vm_expandarray(struct rb_control_frame_struct *cfp, VALUE ary, rb_num_t num, int
         rb_num_t i = 0, j;
 
         if (len < num) {
-            for (i = 0; i < num - len; i++) {
-                *cfp->sp++ = Qnil;
-            }
+            i = num - len;
+            vm_fill_nil(cfp->sp, i);
+            cfp->sp += i;
         }
 
         for (j = 0; i < num; i++, j++) {
@@ -1972,10 +1979,9 @@ vm_expandarray(struct rb_control_frame_struct *cfp, VALUE ary, rb_num_t num, int
         }
 
         if (num > len) {
-            rb_num_t i = 0;
-            for (; i < num - len; i++) {
-                *cfp->sp++ = Qnil;
-            }
+            rb_num_t i = num - len;
+            vm_fill_nil(cfp->sp, i);
+            cfp->sp += i;
 
             for (rb_num_t j = 0; i < num; i++, j++) {
                 *cfp->sp++ = ptr[len - j - 1];
@@ -3137,9 +3143,7 @@ vm_callee_setup_kw_opt(const rb_iseq_t *iseq, VALUE *argv, int given_opt)
 
     if (!body->param.flags.has_opt) return 0;
 
-    for (int i = body->param.lead_num + given_opt; i < body->param.lead_num + body->param.opt_num; i++) {
-        argv[i] = Qnil;
-    }
+    vm_fill_nil(argv + body->param.lead_num + given_opt, body->param.opt_num - given_opt);
     return (int)body->param.opt_table[given_opt];
 }
 
@@ -3350,9 +3354,7 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
 
             /* initialize opt vars for self-references */
             VM_ASSERT((int)ISEQ_BODY(iseq)->param.size == lead_num + opt_num);
-            for (int i=argc; i<lead_num + opt_num; i++) {
-                argv[i] = Qnil;
-            }
+            vm_fill_nil(argv + argc, lead_num + opt_num - argc);
             return (int)ISEQ_BODY(iseq)->param.opt_table[opt];
         }
         else if (iseq_kwparam_fastpath_p(iseq) && !IS_ARGS_SPLAT(ci)) {
@@ -5620,9 +5622,8 @@ vm_callee_setup_block_arg(rb_execution_context_t *ec, struct rb_calling_info *ca
         if (calling->argc != ISEQ_BODY(iseq)->param.lead_num) {
             if (arg_setup_type == arg_setup_block) {
                 if (calling->argc < ISEQ_BODY(iseq)->param.lead_num) {
-                    int i;
                     CHECK_VM_STACK_OVERFLOW(cfp, ISEQ_BODY(iseq)->param.lead_num);
-                    for (i=calling->argc; i<ISEQ_BODY(iseq)->param.lead_num; i++) argv[i] = Qnil;
+                    vm_fill_nil(argv + calling->argc, ISEQ_BODY(iseq)->param.lead_num - calling->argc);
                     calling->argc = ISEQ_BODY(iseq)->param.lead_num; /* fill rest parameters */
                 }
                 else if (calling->argc > ISEQ_BODY(iseq)->param.lead_num) {
