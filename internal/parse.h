@@ -67,6 +67,8 @@ void rb_ruby_parser_error_tolerant(rb_parser_t *p);
 void rb_ruby_parser_keep_tokens(rb_parser_t *p);
 typedef rb_parser_string_t*(rb_parser_lex_gets_func)(struct parser_params*, rb_parser_input_data, int);
 rb_ast_t *rb_parser_compile(rb_parser_t *p, rb_parser_lex_gets_func *gets, VALUE fname, rb_parser_input_data input, int line);
+rb_parser_string_t *rb_parser_lex_line_new(rb_parser_t *p, const char *ptr, long len, rb_encoding *enc);
+void rb_parser_set_lex_buffer(rb_parser_t *p, const char *ptr, long len, rb_encoding *enc);
 
 RUBY_SYMBOL_EXPORT_BEGIN
 
@@ -116,6 +118,8 @@ int rb_ruby_ripper_initialized_p(rb_parser_t *p);
 void rb_ruby_ripper_parser_initialize(rb_parser_t *p);
 long rb_ruby_ripper_column(rb_parser_t *p);
 long rb_ruby_ripper_token_len(rb_parser_t *p);
+rb_parser_string_t *ripper_lex_line_new(rb_parser_t *p, const char *ptr, long len, rb_encoding *enc);
+void ripper_set_lex_buffer(rb_parser_t *p, const char *ptr, long len, rb_encoding *enc);
 rb_parser_string_t *rb_ruby_ripper_lex_lastline(rb_parser_t *p);
 VALUE rb_ruby_ripper_lex_state_name(struct parser_params *p, int state);
 #ifdef UNIVERSAL_PARSER
