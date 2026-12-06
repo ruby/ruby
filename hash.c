@@ -1695,10 +1695,7 @@ static VALUE
 hash_copy(VALUE ret, VALUE hash)
 {
     RUBY_ASSERT(RHASH_SIZE(ret) == 0);
-    if (RHASH_ST_TABLE_P(ret)) {
-        RUBY_ASSERT(RHASH_ST_TABLE(ret)->entries == NULL);
-        RHASH_UNSET_ST_FLAG(ret);
-    }
+    RUBY_ASSERT(!RHASH_ST_TABLE_P(ret) || RHASH_ST_TABLE(ret)->entries == NULL);
 
     bool compare_by_id = RHASH_IDENTHASH_P(hash);
 
