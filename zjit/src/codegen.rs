@@ -31,7 +31,7 @@ use crate::hir::{BlockHandler, CCallVariadicData, CCallWithFrameData, CondBranch
 use crate::hir_type::{types, Type};
 use crate::options::{get_option, InlineDepth, DEFAULT_MAX_VERSIONS};
 use crate::cast::IntoUsize;
-use crate::vm_frame::{ControlFrame, EP, EnvField, FrameLayout, local_idx_to_bp_slot, sp_slot};
+use crate::vm_frame::{ControlFrame, EP, EnvField, FrameLayout, ep_local_slot, local_idx_to_bp_slot, locals_base_bp_slot, sp_slot};
 
 /// Maximum number of compiled versions per ISEQ.
 /// Configurable via --zjit-max-versions.
@@ -982,7 +982,7 @@ fn gen_setlocal(asm: &mut Assembler, val: Opnd, val_type: Type, local_ep_offset:
     } else {
         // We're potentially writing a reference to an IMEMO/env object,
         // so take care of the write barrier with a function.
-        let local_index = -local_ep_offset;
+        let local_index = ep_local_slot(local_ep_offset);
         asm_ccall!(asm, rb_vm_env_write, ep, local_index.into(), val);
     }
 }
@@ -4126,7 +4126,7 @@ c_callable! {
                     let local_size = get_iseq_body_local_table_size(iseq).to_usize();
                     let params = iseq.params();
                     let params_size = params.size.to_usize();
-                    let frame_base = sp.offset(local_idx_to_bp_slot(local_size, 0) as isize);
+                    let frame_base = sp.offset(locals_base_bp_slot(local_size) as isize);
                     let locals = slice::from_raw_parts_mut(frame_base, local_size);
                     // Fill nils to uninitialized (non-parameter) locals
                     locals.get_mut(params_size..).unwrap_or_default().fill(Qnil);

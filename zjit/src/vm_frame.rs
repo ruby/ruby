@@ -7,9 +7,8 @@
 //! instead of repeating the pointer arithmetic. The control frame offsets and environment
 //! indexes come from the bindgen definitions rather than from hand-copied numbers.
 //!
-//! Nearly everything here runs while compiling and only builds operands, so it adds nothing to
-//! the generated code. The one exception is [`local_idx_to_bp_slot`], which the function stub's
-//! exit path also calls at run time to find the callee's locals.
+//! Code generation uses these helpers to build operands. The function stub's exit path also uses
+//! them at run time, when it restores the callee's locals for the interpreter.
 //!
 //! See [`FrameLayout`] for a diagram of a frame and where its EP and BP point.
 
@@ -18,9 +17,9 @@ use std::mem::{offset_of, size_of};
 use crate::backend::lir::{CFP, Opnd, SP};
 use crate::cast::IntoUsize;
 use crate::cruby::{
-    IseqPtr, SIZEOF_VALUE, SIZEOF_VALUE_I32, VALUE_BITS, VM_ENV_DATA_INDEX_FLAGS, VM_ENV_DATA_INDEX_ME_CREF,
-    VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_SIZE, get_iseq_body_local_table_size, rb_control_frame_t,
-    rb_get_iseq_flags_forwardable,
+    IseqPtr, SIZEOF_VALUE, SIZEOF_VALUE_I32, VALUE_BITS, VM_ENV_DATA_INDEX_FLAGS,
+    VM_ENV_DATA_INDEX_ME_CREF, VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_SIZE, get_iseq_body_local_table_size,
+    rb_control_frame_t, rb_get_iseq_flags_forwardable,
 };
 
 /// Converts an index in VALUE slots into a byte displacement from a `VALUE *`.
@@ -57,36 +56,78 @@ impl EnvField {
 /// EP. This converts between EP-relative and BP-relative slot indexes.
 const EP_TO_BP_SLOTS: i32 = 1;
 
+/// Returns the slot index, relative to EP, of the local variable that's `ep_offset` slots below
+/// EP. The result is negative because locals sit below EP. This panics if the offset is too
+/// small to reach a local, since it would land on one of the environment data fields instead.
+pub fn ep_local_slot(ep_offset: i32) -> i32 {
+    assert!(ep_offset >= i32::try_from(VM_ENV_DATA_SIZE).unwrap(), "EP offset does not address a local");
+    -ep_offset
+}
+
 /// Returns the byte displacement from EP of the local variable that's `ep_offset` slots below EP.
-pub const fn ep_local_disp(ep_offset: i32) -> i32 {
-    slot_disp(-ep_offset)
+pub fn ep_local_disp(ep_offset: i32) -> i32 {
+    slot_disp(ep_local_slot(ep_offset))
 }
 
 /// Returns the byte displacement from BP of the local variable that's `ep_offset` slots below EP.
 /// This is only for frames whose EP hasn't escaped, which the `ep_escaped` checks in HIR
 /// construction guard. Once the environment is on the heap, the local has to be reached through EP.
-pub const fn bp_local_disp(ep_offset: i32) -> i32 {
-    slot_disp(-(ep_offset + EP_TO_BP_SLOTS))
+pub fn bp_local_disp(ep_offset: i32) -> i32 {
+    ep_local_disp(ep_offset) - slot_disp(EP_TO_BP_SLOTS)
 }
 
 /// Returns the number of slots between the start of a frame's local table and its BP. That's
 /// the local table followed by the environment data.
 ///
-/// Both [`FrameLayout`] and [`local_idx_to_bp_slot`] go through this. The first places a frame
+/// Both [`FrameLayout`] and [`locals_base_bp_slot`] go through this. The first places a frame
 /// for the caller and the second finds its locals for the callee, so sharing the calculation is
 /// what keeps the two in agreement.
 fn locals_to_bp_slots(local_table_size: usize) -> usize {
     local_table_size + VM_ENV_DATA_SIZE.to_usize()
 }
 
+/// Returns the slot index, relative to BP, of the start of a frame's local table. Unlike
+/// [`local_idx_to_bp_slot`], this has an answer for an ISEQ without any locals.
+pub fn locals_base_bp_slot(local_table_size: usize) -> i32 {
+    -i32::try_from(locals_to_bp_slots(local_table_size)).expect("local table does not fit in i32")
+}
+
 /// Returns the slot index, relative to BP, of the local variable at `local_idx` in a frame whose
 /// ISEQ has `local_table_size` locals. The result is negative because locals sit below BP.
 ///
-/// The function stub and the exit path use this to find the callee's locals. All they have to
-/// work from is the callee's ISEQ and its SP register.
+/// The function stub uses this to find the callee's locals. All it has to work from is the
+/// callee's ISEQ and its SP register.
 pub fn local_idx_to_bp_slot(local_table_size: usize, local_idx: usize) -> i32 {
-    let slots_below_bp = locals_to_bp_slots(local_table_size) - local_idx;
-    -i32::try_from(slots_below_bp).expect("local table does not fit in i32")
+    assert!(local_idx < local_table_size, "local {local_idx} is outside the {local_table_size} locals");
+    locals_base_bp_slot(local_table_size) + i32::try_from(local_idx).unwrap()
+}
+
+/// Returns a local's bytecode operand, measured in slots below EP rather than below BP. This is
+/// the inverse of [`ep_offset_to_local_idx`], which illustrates the layout.
+pub fn local_idx_to_ep_offset(iseq: IseqPtr, local_idx: usize) -> i32 {
+    let size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
+    -local_idx_to_bp_slot(size, local_idx) - EP_TO_BP_SLOTS
+}
+
+/// Decodes a bytecode local operand against the ISEQ that owns the local table.
+pub fn ep_offset_to_local_idx(iseq: IseqPtr, ep_offset: u32) -> usize {
+    // Layout illustration
+    // This is an array of VALUE
+    //                                           | VM_ENV_DATA_SIZE |
+    //                                           v                  v
+    // low addr <+-------+-------+-------+-------+------------------+
+    //           |local 0|local 1|  ...  |local n|       ....       |
+    //           +-------+-------+-------+-------+------------------+
+    //           ^       ^                       ^                  ^
+    //           +-------+---local_table_size----+         cfp->ep--+
+    //                   |                                          |
+    //                   +------------------ep_offset---------------+
+    //
+    // See usages of local_var_name() from iseq.c for similar calculation.
+
+    let size = unsafe { get_iseq_body_local_table_size(iseq) };
+    let from_last = ep_offset.checked_sub(VM_ENV_DATA_SIZE).expect("EP offset does not address a local");
+    size.checked_sub(from_last + 1).expect("EP offset is below the local table").to_usize()
 }
 
 /// Converts a struct size or field offset into a displacement. `try_from` isn't usable in a
@@ -188,7 +229,7 @@ impl EP {
 /// Describes where a frame that's about to be pushed sits on the VM stack, in slots above the
 /// caller's SP register. This mirrors what `vm_push_frame()` computes from `sp` and `local_size`.
 ///
-/// A frame on the VM stack, as an array of `VALUE` with addresses growing to the right:
+/// A frame at push, before its environment escapes, with `VALUE` addresses growing to the right:
 ///
 /// ```text
 ///   |<------- locals ------->|<---- VM_ENV_DATA_SIZE --->|<-- operand stack -->
@@ -199,11 +240,10 @@ impl EP {
 ///                                                EP      BP
 /// ```
 ///
-/// EP (`cfp->ep`) points at the flags slot. BP is the base of the operand stack, which is the
-/// value of `cfp->sp` when the frame is pushed. The interpreter moves `cfp->sp` as it pushes and
-/// pops values, but ZJIT keeps the running frame's BP in the SP register instead, so SP-relative
-/// slots are also BP-relative. The SP register only changes when JIT code switches to a callee's
-/// frame and when it switches back.
+/// At push, EP (`cfp->ep`) points at the flags slot and BP points one slot above it, where
+/// `vm_push_frame()` would set `cfp->sp`. ZJIT can defer writing that field, so it keeps BP in its
+/// SP register while the frame runs. If the environment escapes, `cfp->ep` follows the locals to
+/// the heap, but BP stays on the stack. Locals then have to be accessed through EP, not BP.
 ///
 /// The caller builds one layout per call and uses it to write the frame, to store any forwarded
 /// arguments, and to move the SP register. Since they all come from the same layout, they can't
@@ -281,5 +321,16 @@ impl FrameLayout {
     /// Returns the slot index of the new frame's BP, which is right above the environment data.
     fn sp_idx(self) -> usize {
         self.base + self.forwarded_argc + locals_to_bp_slots(self.local_table_size.unwrap_or(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "outside")]
+    fn local_past_end_cannot_address_me_cref() {
+        local_idx_to_bp_slot(2, 2);
     }
 }
