@@ -821,6 +821,17 @@ class TestRegexp < Test::Unit::TestCase
   def test_match_inspect
     m = /(...)(...)(...)(...)?/.match("foobarbaz")
     assert_equal('#<MatchData "foobarbaz" 1:"foo" 2:"bar" 3:"baz" 4:nil>', m.inspect)
+
+    name = "\u{65e5 672c}"
+    s = Regexp.new("(?<#{name}>.)").match("a").inspect
+    assert_equal(%[#<MatchData "a" #{name}:"a">], s)
+    assert_equal(Encoding::UTF_8, s.encoding)
+    assert_predicate(s, :valid_encoding?)
+
+    name = name.encode(Encoding::EUC_JP)
+    s = Regexp.new("(?<#{name}>.)").match("a").inspect
+    assert_equal(Encoding::EUC_JP, s.encoding)
+    assert_include(s, name)
   end
 
   def test_match_data_deconstruct

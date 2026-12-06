@@ -3614,7 +3614,8 @@ match_inspect(VALUE match)
         rb_str_buf_cat2(str, " ");
         if (0 < i) {
             if (names[i].name)
-                rb_str_buf_cat(str, (const char *)names[i].name, names[i].len);
+                rb_enc_str_buf_cat(str, (const char *)names[i].name, names[i].len,
+                                   rb_enc_get(regexp));
             else {
                 rb_str_catf(str, "%d", i);
             }
