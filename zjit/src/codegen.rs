@@ -31,7 +31,7 @@ use crate::hir::{BlockHandler, CCallVariadicData, CCallWithFrameData, CondBranch
 use crate::hir_type::{types, Type};
 use crate::options::{get_option, InlineDepth, TraceExits, DEFAULT_MAX_VERSIONS};
 use crate::cast::IntoUsize;
-use crate::vm_frame::{ControlFrame, EP, EnvField, FrameLayout, ep_local_slot, local_idx_to_bp_slot, locals_base_bp_slot, sp_slot};
+use crate::vm_frame::{ArgumentLayout, ControlFrame, EP, EnvField, FrameLayout, ep_local_slot, local_idx_to_bp_slot, locals_base_bp_slot, sp_slot};
 
 /// Maximum number of compiled versions per ISEQ.
 /// Configurable via --zjit-max-versions.
@@ -1659,9 +1659,14 @@ fn gen_const_attr_index_t(val: attr_index_t) -> lir::Opnd {
 }
 
 /// Compile a basic block argument
-fn gen_param(asm: &mut Assembler, _idx: usize) -> lir::Opnd {
+fn gen_param(asm: &mut Assembler, idx: usize) -> lir::Opnd {
     let vreg = asm.new_block_param(VALUE_BITS);
-    asm.current_block().add_parameter(vreg);
+    let block = asm.current_block();
+
+    // The backend locates a parameter by its position in the block and never looks at `idx`.
+    // HIR records `idx` as the parameter's argument index, so the two have to agree.
+    assert_eq!(idx, block.parameters.len(), "block parameter is out of order");
+    block.add_parameter(vreg);
     vreg
 }
 
@@ -1899,6 +1904,8 @@ fn gen_send_iseq_direct(
 ) -> lir::Opnd {
     gen_incr_counter(asm, Counter::iseq_optimized_send_count);
 
+    let arg_layout = ArgumentLayout::new(iseq, jit_entry_idx.to_usize());
+
     // The ISEQ of `def foo(...)` takes only 1 parameter for the forwarded callinfo, but the callee
     // frame's local_size is increased by the callinfo's argc (see vm_call_iseq_forwardable()) to
     // keep the caller's arguments as part of the callee's extra locals.
@@ -1966,19 +1973,13 @@ fn gen_send_iseq_direct(
     asm_comment!(asm, "switch to new CFP");
     asm.sub_into(CFP, ControlFrame::SIZE.into()); // will be published at `ec->cfp` after callee's entrypoint
 
-    let params = unsafe { iseq.params() };
-
     // For &block, the JIT entrypoint expects the block_handler as an argument
     // This HIR param is not actually used, things read from specval from the VM frame today.
     // TODO: Remove unused param from HIR, or pass specval through c_args.
     // See https://github.com/ruby/ruby/pull/15911#discussion_r2710544982
-    let needs_block = params.flags.has_block();
+    let needs_block = arg_layout.has_block_param();
 
-    // Set up arguments
-    let mut c_args = Vec::with_capacity({
-        // This is a heuristic to avoid re-allocation, not necessary for correctness
-        1 /* recv */ + args.len() + if needs_block { 1 } else { 0 }
-    });
+    let mut c_args = Vec::with_capacity(arg_layout.native_arg_count());
     c_args.push(recv);
     if forwarding {
         // The JIT entry of a forwardable ISEQ takes exactly one parameter, the `...` local.
@@ -1999,6 +2000,7 @@ fn gen_send_iseq_direct(
     }
 
     // Make a method call. The target address will be rewritten once compiled.
+    assert_eq!(c_args.len(), arg_layout.native_arg_count(), "direct call disagrees with callee entry");
     let call_argc = if forwarding { 1 } else { args.len() };
     let iseq_call = IseqCall::new(iseq, jit_entry_idx, call_argc.try_into().expect("checked in HIR"));
     let dummy_ptr = cb.get_write_ptr().raw_ptr(cb);
@@ -2159,6 +2161,7 @@ fn gen_invoke_block_iseq_direct(
     c_args.push(captured_self);
     c_args.extend(&args);
 
+    assert_eq!(c_args.len(), ArgumentLayout::new(block_iseq, 0).native_arg_count(), "block call disagrees with callee entry");
     let iseq_call = IseqCall::new(block_iseq, 0, args.len().try_into().expect("checked in HIR"));
     let dummy_ptr = cb.get_write_ptr().raw_ptr(cb);
     jit.iseq_calls.push(iseq_call.clone());
