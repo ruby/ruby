@@ -2095,12 +2095,11 @@ iseqw_s_compile_file(int argc, VALUE *argv, VALUE self)
 
     parser = rb_parser_new();
     rb_parser_set_context(parser, NULL, FALSE);
-    ast_value = rb_parser_load_file(parser, file);
+    ast_value = rb_parser_load_file_io(parser, file, f);
     if (option.coverage_enabled) iseq_new_setup_coverage(file, ast_line_count(ast_value));
     ast = rb_ruby_ast_data_get(ast_value);
     if (!ast->body.root) exc = GET_EC()->errinfo;
 
-    rb_io_close(f);
     if (!ast->body.root) {
         rb_ast_dispose(ast);
         rb_exc_raise(exc);

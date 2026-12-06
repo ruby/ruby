@@ -52,6 +52,7 @@ VALUE rb_parser_set_yydebug(VALUE, VALUE);
 VALUE rb_parser_build_script_lines_from(rb_parser_ary_t *script_lines);
 void rb_parser_set_options(VALUE, int, int, int, int);
 VALUE rb_parser_load_file(VALUE parser, VALUE name);
+VALUE rb_parser_load_file_io(VALUE parser, VALUE name, VALUE f);
 void rb_parser_set_script_lines(VALUE vparser);
 void rb_parser_error_tolerant(VALUE vparser);
 void rb_parser_keep_tokens(VALUE vparser);
