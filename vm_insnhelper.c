@@ -4787,7 +4787,7 @@ module_refinement_iclass(VALUE refinement_iclass, VALUE defined_class)
             module_ref_iclass = rb_wmap_lookup(cache, refinement_iclass);
         }
         else {
-            cache = rb_wmap_new_hidden();
+            cache = rb_wmap_new_hidden_shareable();
             RCLASS_SET_MODULE_REFINEMENT_ICLASSES(defined_class, cache);
         }
 

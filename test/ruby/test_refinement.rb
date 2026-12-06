@@ -5182,6 +5182,29 @@ class TestRefinement < Test::Unit::TestCase
     RUBY
   end
 
+  # The first refined call through X lazily creates the module refinement iclass
+  # cache on X's include iclass of M, here from a non-main Ractor.
+  def test_module_refinement_iclass_cache_created_in_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module M
+        refine M do
+          def r = :refined
+        end
+        using M
+
+        def call_r = r
+      end
+
+      class X
+        include M
+      end
+
+      assert_equal(:refined, Ractor.new { X.new.call_r.tap { GC.start } }.value)
+      GC.start
+      assert_equal(:refined, X.new.call_r)
+    RUBY
+  end
+
   private
 
   def eval_using(mod, s)

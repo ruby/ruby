@@ -189,6 +189,7 @@ RUBY_ATTR_MALLOC void *ruby_mimcalloc(size_t num, size_t size);
 void ruby_mimfree(void *ptr);
 void rb_gc_prepare_heap(void);
 VALUE rb_wmap_new_hidden(void);
+VALUE rb_wmap_new_hidden_shareable(void);
 VALUE rb_wmap_lookup(VALUE wmap, VALUE key);
 void rb_wmap_aset(VALUE wmap, VALUE key, VALUE val);
 void rb_objspace_set_event_hook(const rb_event_flag_t event);
