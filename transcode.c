@@ -600,12 +600,12 @@ transcode_restartable0(const unsigned char **in_pos, unsigned char **out_pos,
         switch (next_info & 0x1F) {
           case NOMAP:
             {
-                const unsigned char *p = inchar_start;
-                writebuf_off = 0;
-                while (p < in_p) {
-                    TRANSCODING_WRITEBUF(tc)[writebuf_off++] = (unsigned char)*p++;
-                }
-                writebuf_len = writebuf_off;
+                size_t char_len;
+                /* leading bytes may be in readbuf if the input was split */
+                const unsigned char *const char_start =
+                    transcode_char_start(tc, *in_pos, inchar_start, in_p, &char_len);
+                MEMCPY(TRANSCODING_WRITEBUF(tc), char_start, unsigned char, char_len);
+                writebuf_len = char_len;
                 writebuf_off = 0;
                 while (writebuf_off < writebuf_len) {
                     SUSPEND_OBUF(3);
