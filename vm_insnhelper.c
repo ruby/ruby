@@ -4030,6 +4030,9 @@ vm_call_get_kwarg(rb_control_frame_t *reg_cfp, CALL_DATA cd, ID kw)
     VALUE sym = ID2SYM(kw);
     if (vm_ci_flag(cd->ci) & VM_CALL_KW_SPLAT) {
         VALUE keywords = TOPN(0);
+        if (NIL_P(keywords)) {
+            return Qundef;
+        }
         if (UNLIKELY(!RB_TYPE_P(keywords, T_HASH))) {
             TOPN(0) = keywords = rb_to_hash_type(keywords);
         }

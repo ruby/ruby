@@ -177,6 +177,12 @@ class TestHash < Test::Unit::TestCase
     assert_equal('default', h['spurious'])
   end
 
+  def test_s_new_kw_splat
+    assert_instance_of(@cls, @cls.new(**nil))
+    assert_equal('default', @cls.new('default', **nil).default)
+    assert_equal('default', @cls.new('default', **{capacity: 16}).default)
+  end
+
   def test_st_literal_memory_leak
     assert_no_memory_leak([], "", "#{<<~"begin;"}\n#{<<~'end;'}", rss: true, samples: 5)
     begin;
