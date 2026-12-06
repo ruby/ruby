@@ -98,6 +98,9 @@ VALUE rb_cSymbol;
  * 2:     STR_CHILLED (will be frozen in a future version)
  *            The string was allocated as a literal in a file without an explicit `frozen_string_literal` comment.
  *            It emits a deprecation warning when mutated for the first time.
+ * 3:     STR_FIXED_BUFFER
+ *            The address of the heap buffer was handed out, for example by
+ *            Array#pack("p"). The GC must not re-embed the string.
  * 4:     STR_PRECOMPUTED_HASH
  *            The string is embedded and has its precomputed hashcode stored
  *            after the terminator.
@@ -133,12 +136,13 @@ VALUE rb_cSymbol;
 #define STR_BORROWED FL_USER6
 #define STR_TMPLOCK FL_USER7
 #define STR_NOFREE FL_USER18
+#define STR_FIXED_BUFFER FL_USER3
 
 #define STR_SET_NOEMBED(str) do {\
     FL_SET((str), STR_NOEMBED);\
     FL_UNSET((str), STR_SHARED | STR_SHARED_ROOT | STR_BORROWED);\
 } while (0)
-#define STR_SET_EMBED(str) FL_UNSET((str), STR_NOEMBED | STR_SHARED | STR_NOFREE)
+#define STR_SET_EMBED(str) FL_UNSET((str), STR_NOEMBED | STR_SHARED | STR_NOFREE | STR_FIXED_BUFFER)
 
 #define STR_SET_LEN(str, n) do { \
     RSTRING(str)->len = (n); \
@@ -230,7 +234,7 @@ str_embed_capa(VALUE str)
 bool
 rb_str_reembeddable_p(VALUE str)
 {
-    return !FL_TEST(str, STR_NOFREE|STR_SHARED_ROOT|STR_SHARED);
+    return !FL_TEST(str, STR_NOFREE|STR_SHARED_ROOT|STR_SHARED|STR_FIXED_BUFFER);
 }
 
 /* True when other strings read this string's bytes out of its own slot, so the slot
@@ -353,6 +357,24 @@ rb_str_make_heap(VALUE str)
         rb_len_t len = RSTRING_LEN(str);
         str_make_independent_expand(str, len, (rb_len_t)rb_str_capacity(str) - len, termlen);
     }
+}
+
+VALUE
+rb_str_fix_buffer(VALUE str)
+{
+    if (!STR_EMBED_P(str) && !rb_str_reembeddable_p(str)) return str;
+
+    if (OBJ_FROZEN_RAW(str)) {
+        VALUE copy = rb_enc_str_new(RSTRING_PTR(str), RSTRING_LEN(str), rb_enc_from_index(ENCODING_GET(str)));
+        rb_str_make_heap(copy);
+        FL_SET_RAW(copy, STR_FIXED_BUFFER);
+        OBJ_FREEZE(copy);
+        return copy;
+    }
+
+    rb_str_make_heap(str);
+    FL_SET_RAW(str, STR_FIXED_BUFFER);
+    return str;
 }
 
 void
@@ -2890,7 +2912,7 @@ rb_str_modify_expand(VALUE str, rb_len_t expand)
     if (!independent) {
         str_make_independent_expand(str, len, expand, termlen);
     }
-    else if (expand > 0) {
+    else if (expand > 0 && str_capacity(str, termlen) < len + expand) {
         RESIZE_CAPA_TERM(str, len + expand, termlen);
     }
     ENC_CODERANGE_CLEAR(str);
@@ -3462,7 +3484,7 @@ rb_str_freeze(VALUE str)
     }
 
     if (OBJ_FROZEN(str)) return str;
-    rb_str_resize(str, RSTRING_LEN(str));
+    if (!FL_TEST_RAW(str, STR_FIXED_BUFFER)) rb_str_resize(str, RSTRING_LEN(str));
     return rb_obj_freeze(str);
 }
 
