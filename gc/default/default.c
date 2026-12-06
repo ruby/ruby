@@ -13382,10 +13382,10 @@ gc_verify_compaction_references(int argc, VALUE* argv, VALUE self)
     VALUE options;
     rb_scan_args_kw(rb_keyword_given_p(), argc, argv, ":", &options);
 
-    VALUE arguments[3] = { Qnil, Qfalse, Qfalse };
-    int kwarg_count = rb_get_kwargs(options, keywords, 0, 3, arguments);
-    bool toward_empty = kwarg_count > 0 && SYMBOL_P(arguments[0]) && SYM2ID(arguments[0]) == rb_intern("empty");
-    bool expand_heap = (kwarg_count > 1 && RTEST(arguments[1])) || (kwarg_count > 2 && RTEST(arguments[2]));
+    VALUE arguments[3];
+    rb_get_kwargs(options, keywords, 0, 3, arguments);
+    bool toward_empty = !UNDEF_P(arguments[0]) && SYMBOL_P(arguments[0]) && SYM2ID(arguments[0]) == rb_intern("empty");
+    bool expand_heap = (!UNDEF_P(arguments[1]) && RTEST(arguments[1])) || (!UNDEF_P(arguments[2]) && RTEST(arguments[2]));
 
     rb_objspace_t *objspace = rb_gc_get_objspace();
 
