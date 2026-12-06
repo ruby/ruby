@@ -31,7 +31,7 @@ use crate::hir::{BlockHandler, CCallVariadicData, CCallWithFrameData, CondBranch
 use crate::hir_type::{types, Type};
 use crate::options::{get_option, InlineDepth, TraceExits, DEFAULT_MAX_VERSIONS};
 use crate::cast::IntoUsize;
-use crate::vm_frame::{ArgumentLayout, BPSlot, ControlFrame, EP, EnvField, FrameLayout, ep_local_slot, local_idx_to_bp_slot, locals_base_bp_slot, sp_slot};
+use crate::vm_frame::{ArgumentLayout, BPSlot, ControlFrame, EP, EnvField, FrameLayout, ep_local_slot, locals_base_bp_slot, sp_slot};
 
 /// Maximum number of compiled versions per ISEQ.
 /// Configurable via --zjit-max-versions.
@@ -2001,8 +2001,7 @@ fn gen_send_iseq_direct(
 
     // Make a method call. The target address will be rewritten once compiled.
     assert_eq!(c_args.len(), arg_layout.native_arg_count(), "direct call disagrees with callee entry");
-    let call_argc = if forwarding { 1 } else { args.len() };
-    let iseq_call = IseqCall::new(iseq, jit_entry_idx, call_argc.try_into().expect("checked in HIR"));
+    let iseq_call = IseqCall::new(iseq, jit_entry_idx);
     let dummy_ptr = cb.get_write_ptr().raw_ptr(cb);
     jit.iseq_calls.push(iseq_call.clone());
     let ret = asm.ccall_with_iseq_call(dummy_ptr, c_args, &iseq_call);
@@ -2162,7 +2161,7 @@ fn gen_invoke_block_iseq_direct(
     c_args.extend(&args);
 
     assert_eq!(c_args.len(), ArgumentLayout::new(block_iseq, 0).native_arg_count(), "block call disagrees with callee entry");
-    let iseq_call = IseqCall::new(block_iseq, 0, args.len().try_into().expect("checked in HIR"));
+    let iseq_call = IseqCall::new(block_iseq, 0);
     let dummy_ptr = cb.get_write_ptr().raw_ptr(cb);
     jit.iseq_calls.push(iseq_call.clone());
     let ret = asm.ccall_with_iseq_call(dummy_ptr, c_args, &iseq_call);
@@ -4092,12 +4091,13 @@ c_callable! {
         with_vm_lock_lazy_barrier(src_loc!(), |lock| {
             let iseq_call_ref = unsafe { &*(iseq_call_ptr as *const IseqCall) };
             let iseq = iseq_call_ref.iseq.get();
-            let argc = iseq_call_ref.argc;
             let num_opts_filled = iseq_call_ref.jit_entry_idx;
 
             // JIT-to-JIT calls don't eagerly fill nils to non-parameter locals.
             // If we side-exit from function_stub_hit (before JIT code runs), we need to set them here.
-            fn prepare_for_exit(iseq: IseqPtr, cfp: CfpPtr, sp: *mut VALUE, argc: u16, num_opts_filled: u16, compile_error: Option<&CompileError>) {
+            // The stub has already spilled each argument into its interpreter local, so the only
+            // other slots to fill are the optional parameters the caller omitted.
+            fn prepare_for_exit(iseq: IseqPtr, cfp: CfpPtr, sp: *mut VALUE, num_opts_filled: u16, compile_error: Option<&CompileError>) {
                 unsafe {
                     // Caller frames are materialized by the materialize_exit trampoline before unwinding native frames.
                     // The current frame's pc and iseq are already set by function_stub_hit before this point.
@@ -4105,58 +4105,11 @@ c_callable! {
                     // Set SP which gen_push_frame() doesn't set
                     rb_set_cfp_sp(cfp, sp);
 
-                    let local_size = get_iseq_body_local_table_size(iseq).to_usize();
-                    let params = iseq.params();
-                    let params_size = params.size.to_usize();
-                    let frame_base = locals_base_bp_slot(local_size).ptr_from(sp);
-                    let locals = slice::from_raw_parts_mut(frame_base, local_size);
-                    // Fill nils to uninitialized (non-parameter) locals
-                    locals.get_mut(params_size..).unwrap_or_default().fill(Qnil);
-
-                    // SendDirect packs args without gaps for unfilled optionals.
-                    // When we exit to the interpreter, we need to shift args right
-                    // to create the gap and nil-fill the unfilled optional slots.
-                    //
-                    // Example: def target(req, a = a, b = b, kw:); target(1, kw: 2)
-                    //   lead_num=1, opt_num=2, opts_filled=0, argc=2
-                    //
-                    //   locals[] as placed by SendDirect (argc=2, no gaps):
-                    //     [req, kw_val, ?, ?, ?, ...]
-                    //      0    1
-                    //      ^----caller's args----^
-                    //
-                    //   locals[] expected by interpreter (params_size=4):
-                    //     [req,  a,   b,  kw_val, ?, ...]
-                    //      0     1    2   3
-                    //            ^nil ^nil^--moved--^
-                    //
-                    //   gap_start = lead_num + opts_filled = 1
-                    //   gap_end   = lead_num + opt_num     = 3
-                    //   We move locals[gap_start..argc] to locals[gap_end..], then
-                    //   nil-fill locals[gap_start..gap_end].
-                    let opt_num: usize = params.opt_num.try_into().expect("ISEQ opt_num should be non-negative");
-                    let opts_filled = num_opts_filled.to_usize();
-                    let opts_unfilled = opt_num.saturating_sub(opts_filled);
-                    if opts_unfilled > 0 {
-                        let argc = argc.to_usize();
-                        let lead_num: usize = params.lead_num.try_into().expect("ISEQ lead_num should be non-negative");
-                        let param_locals = &mut locals[..params_size];
-                        // Gap of unspecified optional parameters
-                        let gap_start = lead_num + opts_filled;
-                        let gap_end = lead_num + opt_num;
-                        // When there are arguments in the gap, shift them past the gap
-                        let args_overlapping_gap = gap_start..argc;
-                        if !args_overlapping_gap.is_empty() {
-                            assert!(
-                                gap_end.checked_add(args_overlapping_gap.len())
-                                    .is_some_and(|new_end| new_end <= param_locals.len()) ,
-                                "shift past gap out-of-bounds. params={params:#?} args_overlapping_gap={args_overlapping_gap:?}"
-                            );
-                            param_locals.copy_within(args_overlapping_gap, gap_end);
-                        }
-                        // Nil-fill the now-vacant optional parameter slots
-                        param_locals[gap_start..gap_end].fill(Qnil);
-                    }
+                    let args = ArgumentLayout::new(iseq, num_opts_filled.to_usize());
+                    let frame_base = locals_base_bp_slot(args.num_locals()).ptr_from(sp);
+                    let locals = slice::from_raw_parts_mut(frame_base, args.num_locals());
+                    locals[args.omitted_optionals()].fill(Qnil);
+                    locals[args.extra_locals()].fill(Qnil);
                 }
 
                 // Increment a compile error counter for --zjit-stats
@@ -4192,7 +4145,7 @@ c_callable! {
             let is_compiled = {
                 let payload = get_or_create_iseq_payload(iseq);
                 if let Some(compile_error) = stub_compile_error(payload, native_stack_full) {
-                    prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, Some(compile_error));
+                    prepare_for_exit(iseq, cfp, sp, num_opts_filled, Some(compile_error));
                     return ZJITState::get_materialize_exit_trampoline_with_counter().raw_ptr(ZJITState::get_code_block());
                 }
                 matches!(
@@ -4203,7 +4156,7 @@ c_callable! {
 
             // Exit to the interpreter until the callee ISEQ collects enough profiles.
             if !is_compiled && !unsafe { rb_zjit_iseq_has_profiled_enough(iseq) } {
-                prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, None);
+                prepare_for_exit(iseq, cfp, sp, num_opts_filled, None);
                 incr_exit_counter(Counter::exit_function_stub_not_profiled);
                 return ZJITState::get_materialize_exit_trampoline().raw_ptr(ZJITState::get_code_block());
             }
@@ -4212,7 +4165,7 @@ c_callable! {
             // Recheck payload status since barrier() temporarily releases the VM lock.
             lock.barrier();
             if let Some(compile_error) = stub_compile_error(get_or_create_iseq_payload(iseq), false) {
-                prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, Some(compile_error));
+                prepare_for_exit(iseq, cfp, sp, num_opts_filled, Some(compile_error));
                 return ZJITState::get_materialize_exit_trampoline_with_counter().raw_ptr(ZJITState::get_code_block());
             }
 
@@ -4232,7 +4185,7 @@ c_callable! {
                 // We'll use this Rc again, so increment the ref count decremented by from_raw.
                 unsafe { Rc::increment_strong_count(iseq_call_ptr as *const IseqCall); }
 
-                prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, Some(&compile_error));
+                prepare_for_exit(iseq, cfp, sp, num_opts_filled, Some(&compile_error));
                 ZJITState::get_materialize_exit_trampoline_with_counter()
             });
             let cb = ZJITState::get_code_block();
@@ -4273,27 +4226,13 @@ fn gen_function_stub(cb: &mut CodeBlock, iseq_call: IseqCallRef) -> Result<CodeP
     asm.new_block_without_id("gen_function_stub");
     asm_comment!(asm, "Stub: {}", iseq_get_location(iseq_call.iseq.get(), 0));
 
-    // If the stubbed ISEQ fails to compile, function_stub_hit exits to the
-    // interpreter with this callee frame. Direct JIT-to-JIT calls pass arguments
-    // in C argument registers and the rest on the native stack, so spill the
-    // packed argument locals first. prepare_for_exit() will reshape these around
-    // any optional positional gaps.
-    let argc = iseq_call.argc.to_usize();
-    let local_size = unsafe { get_iseq_body_local_table_size(iseq_call.iseq.get()) }.to_usize();
-
-    // Mirror the argument layout of gen_send_direct: self, then the packed
-    // positional arguments, and the block handler if it exists.
-    // TODO: Unify the argument order to avoid having to manually keep in sync
-    let params = unsafe { iseq_call.iseq.get().params() };
-    let block_spill = params.flags.has_block().then(|| {
-        let block_local_idx: usize = params.block_start.try_into()
-            .expect("ISEQ block_start should be non-negative");
-        (argc + 1, block_local_idx) // +1 for self
-    });
-
-    let spills = (0..argc).map(|arg_idx| (arg_idx + 1, arg_idx)) // +1 for self
-        .chain(block_spill);
-    for (c_arg_idx, local_idx) in spills {
+    // If the stubbed ISEQ fails to compile, function_stub_hit exits to the interpreter with
+    // this callee frame. Direct JIT-to-JIT calls pass their arguments in C argument registers
+    // and on the native stack, so we spill them before calling function_stub_hit. They go
+    // straight into the local slots the interpreter expects, so the exit path only has to fill
+    // the slots that no argument initializes.
+    let args = ArgumentLayout::new(iseq_call.iseq.get(), iseq_call.jit_entry_idx.to_usize());
+    for (c_arg_idx, destination) in args.spills() {
         let src = match lir::c_arg_location(c_arg_idx) {
             CArgLocation::Reg(reg) => reg,
             CArgLocation::StackSlot(slot) => {
@@ -4305,10 +4244,7 @@ fn gen_function_stub(cb: &mut CodeBlock, iseq_call: IseqCallRef) -> Result<CodeP
                 scratch_reg
             }
         };
-        asm.store(
-            sp_slot(local_idx_to_bp_slot(local_size, local_idx)),
-            src,
-        );
+        asm.store(sp_slot(destination), src);
     }
 
     // Call function_stub_hit using the shared trampoline. See `gen_function_stub_hit_trampoline`.
@@ -4724,9 +4660,6 @@ pub struct IseqCall {
     /// Index that corresponds to an entry in [crate::cruby::IseqAccess::opt_table_slice]
     jit_entry_idx: u16,
 
-    /// Argument count passing to the HIR function
-    argc: u16,
-
     /// Position where the call instruction starts
     start_addr: Cell<Option<CodePtr>>,
 
@@ -4742,14 +4675,13 @@ pub type IseqCallRef = Rc<IseqCall>;
 
 impl IseqCall {
     /// Allocate a new IseqCall
-    fn new(iseq: IseqPtr, jit_entry_idx: u16, argc: u16) -> IseqCallRef {
+    fn new(iseq: IseqPtr, jit_entry_idx: u16) -> IseqCallRef {
         let iseq_call = IseqCall {
             iseq: Cell::new(iseq),
             start_addr: Cell::new(None),
             end_addr: Cell::new(None),
             stub_addr: Cell::new(None),
             jit_entry_idx,
-            argc,
         };
         Rc::new(iseq_call)
     }
