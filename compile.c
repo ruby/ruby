@@ -1744,6 +1744,24 @@ iseq_setup_insn(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     return COMPILE_OK;
 }
 
+static void
+iseq_check_insn_lines(const rb_iseq_t *iseq)
+{
+#if RUBY_DEBUG
+    const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
+    const struct iseq_insn_info *info = body->insns_info;
+    for (unsigned int i = 0; i < info->size; i++) {
+        // The compilers should never emit an instruction before first_lineno, and
+        // rb_iseq_load rejects such input, so a violation here is likely a compiler bug.
+        if (info->entries[i].line_no < body->location.first_lineno) {
+            rb_bug("iseq_check_insn_lines: %s@%s:%d has an instruction on line %d. Compiler bug?",
+                   RSTRING_PTR(body->location.label), RSTRING_PTR(rb_iseq_path(iseq)),
+                   body->location.first_lineno, info->entries[i].line_no);
+        }
+    }
+#endif
+}
+
 static int
 iseq_setup(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
 {
@@ -1752,6 +1770,7 @@ iseq_setup(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
 
     debugs("[compile step 4.1 (iseq_set_sequence)]\n");
     if (!iseq_set_sequence(iseq, anchor)) return COMPILE_NG;
+    iseq_check_insn_lines(iseq);
     if (compile_debug > 5)
         dump_disasm_list(FIRST_ELEMENT(anchor));
 
@@ -12004,7 +12023,7 @@ iseq_compile_each0(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const no
         break;
       case NODE_LAMBDA:{
         /* compile same as lambda{...} */
-        const rb_iseq_t *block = NEW_CHILD_ISEQ(RNODE_LAMBDA(node)->nd_body, make_name_for_block(iseq), ISEQ_TYPE_BLOCK, line);
+        const rb_iseq_t *block = NEW_CHILD_ISEQ(RNODE_LAMBDA(node)->nd_body, make_name_for_block(iseq), ISEQ_TYPE_BLOCK, nd_first_lineno(node));
         VALUE argc = INT2FIX(0);
 
         ADD_INSN1(ret, node, putspecialobject, INT2FIX(VM_SPECIAL_OBJECT_VMCORE));
@@ -12420,7 +12439,8 @@ iseq_build_from_ary_body(rb_iseq_t *iseq, LINK_ANCHOR *const anchor,
     rb_len_t i, len = RARRAY_LEN(body);
     struct st_table *labels_table = RTYPEDDATA_DATA(labels_wrapper);
     int j;
-    int line_no = 0, node_id = -1, insn_idx = 0;
+    const int first_lineno = ISEQ_BODY(iseq)->location.first_lineno;
+    int line_no = first_lineno, node_id = -1, insn_idx = 0;
     int ret = COMPILE_OK;
 
     /*
@@ -12447,6 +12467,9 @@ iseq_build_from_ary_body(rb_iseq_t *iseq, LINK_ANCHOR *const anchor,
         }
         else if (RB_INTEGER_TYPE_P(obj)) {
             line_no = NUM2INT(obj);
+            if (line_no < first_lineno) {
+                rb_raise(rb_eArgError, "line %d is before the first line %d", line_no, first_lineno);
+            }
         }
         else if (RB_TYPE_P(obj, T_ARRAY)) {
             VALUE *argv = 0;
