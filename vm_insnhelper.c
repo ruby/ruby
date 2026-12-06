@@ -373,8 +373,14 @@ STATIC_ASSERT(VM_ENV_DATA_INDEX_FLAGS,   VM_ENV_DATA_INDEX_FLAGS   == -0);
 static inline void
 vm_fill_nil(VALUE *ptr, long n)
 {
+    VALUE nil = Qnil;
+#if defined(__APPLE__) && defined(__clang__)
+    /* Hide the constant from clang, which otherwise turns the loop into a
+     * memset_pattern16 call, much slower for the few slots filled here. */
+    __asm__("" : "+r"(nil));
+#endif
     for (long i = 0; i < n; i++) {
-        ptr[i] = Qnil;
+        ptr[i] = nil;
     }
 }
 
