@@ -8443,11 +8443,7 @@ rb_str_bit_put(int argc, VALUE *argv, VALUE str)
     VALUE target, arg1, arg2, opts;
     uint64_t beg = 0, len = 1;
 
-    /*
-     * The value is the last positional argument, after the region arguments
-     * of bit_get.  Count the arguments so that an explicit nil is not
-     * mistaken for an omitted one.
-     */
+    /* Count positional arguments so that an explicit nil is not mistaken for an omitted one. */
     int nargs = rb_scan_args(argc, argv, "21:", &target, &arg1, &arg2, &opts);
     bool lsb_first = str_lsb_first_from_opts(opts);
     VALUE value = (nargs == 3) ? arg2 : arg1;
@@ -8464,7 +8460,6 @@ rb_str_bit_put(int argc, VALUE *argv, VALUE str)
     }
     else {
         beg = str_bit_offset_from_index(target).value;
-        /* The one-bit form is the region of length 1. */
         if (nargs == 3) len = str_bit_length_from_index(arg1);
     }
     value = rb_to_int(value);
@@ -8489,12 +8484,9 @@ rb_str_bit_put(int argc, VALUE *argv, VALUE str)
     }
 
     /*
-     * Unpack the value into a little-endian byte buffer of the region width
-     * rounded up to bytes: on the stack for regions up to 64 bits, on the
-     * heap for larger ones.  A truncated value would be silently wrong, so a
-     * value that does not fit is rejected before anything is written.
+     * Unpack the value into little-endian bytes.  Reject a value that does
+     * not fit before anything is written.
      */
-    /* Not "small": the Windows SDK defines it as a macro for char. */
     unsigned char word_buf[sizeof(uint64_t)];
     VALUE tmp = 0;
     size_t buf_len = (size_t)((len + CHAR_BIT - 1) / CHAR_BIT);
