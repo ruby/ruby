@@ -3164,6 +3164,8 @@ vm_call_iseq_setup_kwparm_kwarg(rb_execution_context_t *ec, rb_control_frame_t *
     const int given_opt = calling->argc - ci_kw_len - lead_num;
     VALUE * const ci_kws = ALLOCA_N(VALUE, ci_kw_len);
     MEMCPY(ci_kws, argv + lead_num + given_opt, VALUE, ci_kw_len);
+    /* The parameters are written above cfp->sp before vm_push_frame checks. */
+    CHECK_VM_STACK_OVERFLOW0(cfp, argv, ISEQ_BODY(iseq)->param.size);
     args_setup_kw_parameters(ec, iseq, vm_cc_cme(cc), ci_kws, ci_kw_len, ci_keywords, klocals);
     const int opt_pc = vm_callee_setup_kw_opt(iseq, argv, given_opt);
 
@@ -3186,6 +3188,9 @@ vm_call_iseq_setup_kwparm_nokwarg(rb_execution_context_t *ec, rb_control_frame_t
     const struct rb_iseq_param_keyword *kw_param = ISEQ_BODY(iseq)->param.keyword;
     VALUE * const argv = cfp->sp - calling->argc;
     VALUE * const klocals = argv + kw_param->bits_start - kw_param->num;
+
+    /* The parameters are written above cfp->sp before vm_push_frame checks. */
+    CHECK_VM_STACK_OVERFLOW0(cfp, argv, ISEQ_BODY(iseq)->param.size);
 
     int i;
     for (i=0; i<kw_param->num; i++) {
@@ -3364,6 +3369,9 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
 
             if (given_opt >= 0 && given_opt <= (int)ISEQ_BODY(iseq)->param.opt_num) {
                 VALUE *const klocals = argv + kw_param->bits_start - kw_param->num;
+
+                /* The parameters are written above cfp->sp before vm_push_frame checks. */
+                CHECK_VM_STACK_OVERFLOW0(ec->cfp, argv, ISEQ_BODY(iseq)->param.size);
 
                 if (kw_arg) {
                     const int ci_kw_len = kw_arg->keyword_len;
