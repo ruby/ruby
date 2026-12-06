@@ -2183,6 +2183,14 @@ class TestString < Test::Unit::TestCase
     end
   end
 
+  def test_each_line_broken_separator
+    s = S("あい")
+    assert_predicate(s, :valid_encoding?)
+    lines = s.each_line(S("\xE3")).to_a
+    assert_equal([S("\xE3"), S("\x81\x82\xE3"), S("\x81\x84")], lines)
+    lines.each {|line| assert_not_predicate(line, :valid_encoding?, line.dump) }
+  end
+
   def test_each_line_chomp
     res = []
     S("hello\nworld").each_line("\n", chomp: true) {|x| res << x}
