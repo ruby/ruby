@@ -2074,6 +2074,28 @@ class TestHashOnly < Test::Unit::TestCase
     assert_equal({a: 1}, h)
   end
 
+  def test_replace_same_size_in_eql_during_lookup
+    k = Class.new do
+      attr_reader :id
+      def initialize(id, &blk) = (@id = id; @blk = blk)
+      def hash = 1
+      def eql?(o)
+        if (blk = @blk)
+          @blk = nil
+          blk.call
+        end
+        self.class === o && o.id == id
+      end
+    end
+    h1 = Hash.new(capacity: 32)
+    h2 = Hash.new(capacity: 32)
+    10.times { |i| h1[i] = i; h2[i] = i }
+    10.times { |i| h1[k.new(i)] = i }
+    h2[k.new(:target)] = :found
+    9.times { |i| h2[k.new(i + 100)] = i }
+    assert_equal(:found, h1[k.new(:target) { h1.replace(h2) }])
+  end
+
   def test_replace_ar_with_ar
     # AR hash
     h1 = { a: 1, b: 2 }

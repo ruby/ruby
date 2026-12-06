@@ -3313,14 +3313,19 @@ rb_hash_replace(VALUE hash, VALUE hash2)
 
     COPY_DEFAULT(hash, hash2);
 
+    unsigned char rebuilds_num = 0;
     if (RHASH_AR_TABLE_P(hash)) {
         hash_ar_free_and_clear_table(hash);
     }
     else {
+        rebuilds_num = RHASH_ST_TABLE(hash)->rebuilds_num;
         hash_st_free_and_clear_table(hash);
     }
 
     hash_copy(hash, hash2);
+    if (RHASH_ST_TABLE_P(hash)) {
+        RHASH_ST_TABLE(hash)->rebuilds_num = rebuilds_num + 1;
+    }
 
     return hash;
 }
