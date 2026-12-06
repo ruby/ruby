@@ -3604,8 +3604,14 @@ push_glob(VALUE ary, VALUE str, VALUE base, int flags)
     enc = rb_utf8_encoding();
 #endif
 
-    return ruby_glob0(RSTRING_PTR(str), fd, args.base, flags, &rb_glob_funcs,
-                      (VALUE)&args, enc);
+    int status = ruby_glob0(RSTRING_PTR(str), fd, args.base, flags, &rb_glob_funcs,
+                            (VALUE)&args, enc);
+    /* ruby_glob0 keeps reading str and base, which may be new strings
+     * referred to only from here, while pushing the matched paths, which
+     * may trigger GC. */
+    RB_GC_GUARD(str);
+    RB_GC_GUARD(base);
+    return status;
 }
 
 static VALUE
