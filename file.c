@@ -502,7 +502,7 @@ no_gvl_apply2files(void *ptr)
  * Ordinary failures (-1) raise a system error; success returns the path count.
  */
 static VALUE
-apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg,
+apply2files(int (*func)(const char *, void *), int argc, const VALUE *argv, void *arg,
             void (*failed)(int, VALUE, void *))
 {
     VALUE v;
@@ -4432,16 +4432,24 @@ rb_readlink(VALUE path, rb_encoding *enc)
 #define rb_file_s_readlink rb_f_notimplement
 #endif
 
-static int
-unlink_internal(const char *path, void *arg)
-{
-    return unlink(path);
-}
 
 struct unlink_recursive_args {
+    int base;
+    bool close_base;
     bool changed;
     bool multi_fs;
 };
+
+static int
+unlink_internal(const char *path, void *arg)
+{
+#ifdef HAVE_UNLINKAT
+    struct unlink_recursive_args *argp = arg;
+    return unlinkat(argp->base, path, 0);
+#else
+    return unlink(path);
+#endif
+}
 
 #ifdef _WIN32
 static int
@@ -4966,7 +4974,7 @@ unlink_recursive_internal(const char *path, void *arg)
         parent = slash == copy ? "/" : copy;
     }
     /* Resolve the caller's parent path once, then retain its directory FD. */
-    base = open(parent, O_CLOEXEC | O_DIRECTORY |
+    base = openat(argp->base, parent, O_CLOEXEC | O_DIRECTORY |
 # ifdef O_SEARCH
                 O_SEARCH
 # elif defined(O_PATH)
@@ -5038,12 +5046,68 @@ unlink_failed(int e, VALUE path, void *uarg)
     }
 }
 
+struct unlink_apply_args {
+    VALUE base_value;
+    VALUE base_path;
+    VALUE paths;
+    int argc;
+    const VALUE *argv;
+    int (*func)(const char *, void *);
+    void (*failed)(int, VALUE, void *);
+    struct unlink_recursive_args context;
+};
+
+static VALUE
+rb_file_unlink_apply(VALUE opaque)
+{
+    struct unlink_apply_args *args = (void *)opaque;
+    const VALUE *argv = args->argv;
+
+#if defined(HAVE_UNLINKAT)
+    bool use_fd = args->func == unlink_internal;
+# if USE_UNLINKAT_TREE
+    use_fd = true;
+# endif
+    if (use_fd) {
+        args->context.base = rb_dir_open_base(args->base_value, &args->context.close_base);
+    }
+    else
+#endif
+    if (!NIL_P(args->base_value)) {
+        args->base_path = rb_str_encode_ospath(rb_dir_base_path(args->base_value));
+        args->paths = rb_ary_new_capa(args->argc);
+        for (int i = 0; i < args->argc; ++i) {
+            VALUE path = rb_get_path(args->argv[i]);
+            path = rb_file_expand_path_internal(path, args->base_path, 0, 0, rb_str_new(0, 0));
+            rb_ary_push(args->paths, path);
+        }
+        argv = RARRAY_CONST_PTR(args->paths);
+    }
+    VALUE result = apply2files(args->func, args->argc, argv,
+                               &args->context, args->failed);
+    if (args->context.changed) {
+        rb_raise(rb_eRuntimeError, "directory changed during recursive removal: %"PRIsVALUE,
+                 result);
+    }
+    return result;
+}
+
+static VALUE
+rb_file_unlink_cleanup(VALUE opaque)
+{
+    struct unlink_apply_args *args = (struct unlink_apply_args *)opaque;
+#ifdef HAVE_UNLINKAT
+    if (args->context.close_base) close(args->context.base);
+#endif
+    return Qnil;
+}
+
 /*
  *  :markup: markdown
  *
  *  call-seq:
- *    File.delete(*paths, recursive: false) -> integer
- *    File.unlink(*paths, recursive: false) -> integer
+ *    File.delete(*paths, recursive: false, base: nil) -> integer
+ *    File.unlink(*paths, recursive: false, base: nil) -> integer
  *
  *  Removes the entry ([hard link](rdoc-ref:file/hard_links.md)) at each path in `paths`;
  *  returns the count of removed entries:
@@ -5091,6 +5155,10 @@ unlink_failed(int e, VALUE path, void *uarg)
  *  File.unlink('tree', recursive: true) # => 1
  *  ```
  *
+ *  If `base:` is specified, relative paths are resolved from that directory.
+ *  It accepts a path or an open `Dir` object. On platforms without
+ *  directory-relative operations, the `Dir` object must have a path.
+ *
  *  Where supported, recursive removal resolves the parent of each given path
  *  once and uses directory descriptors to traverse its contents. A directory
  *  that is moved during traversal may still have its contents removed through
@@ -5120,23 +5188,40 @@ unlink_failed(int e, VALUE path, void *uarg)
 static VALUE
 rb_file_s_unlink(int argc, VALUE *argv, VALUE klass)
 {
-    int (*func)(const char *, void *) = unlink_internal;
-    void (*failed)(int, VALUE, void *) = 0;
-    struct unlink_recursive_args flags = {.changed = false, .multi_fs = false};
+    struct unlink_apply_args args = {
+        .base_value = Qnil, .base_path = Qnil, .paths = Qnil,
+        .argc = argc, .argv = argv,
+        .func = unlink_internal,
+        .context = {
+#ifdef AT_FDCWD
+            .base = AT_FDCWD,
+#else
+            .base = -1,
+#endif
+        }
+    };
+
     if (rb_keyword_given_p()) {
-        VALUE options = rb_hash_dup(argv[--argc]);
-        ID keys[] = {rb_intern("recursive"), rb_intern("one_file_system")};
+        VALUE options = rb_hash_dup(argv[--args.argc]);
+        ID keys[] = {
+            rb_intern("recursive"),
+            rb_intern("one_file_system"),
+            rb_intern("base"),
+        };
         VALUE values[numberof(keys)];
         rb_get_kwargs(options, keys, 0, numberof(keys), values);
         if (!UNDEF_P(values[0]) && rb_bool_expected(values[0], "recursive", TRUE)) {
-            func = unlink_recursive_internal;
-            failed = unlink_failed;
+            args.func = unlink_recursive_internal;
+            args.failed = unlink_failed;
         }
         if (!UNDEF_P(values[1]) && !rb_bool_expected(values[1], "one_file_system", TRUE)) {
-            flags.multi_fs = true;
+            args.context.multi_fs = true;
         }
+        if (UNDEF_P(args.base_value = values[2])) args.base_value = Qnil;
     }
-    return apply2files(func, argc, argv, &flags, failed);
+
+    return rb_ensure(rb_file_unlink_apply, (VALUE)&args,
+                     rb_file_unlink_cleanup, (VALUE)&args);
 }
 
 struct rename_args {

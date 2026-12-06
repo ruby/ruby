@@ -28,6 +28,30 @@ class TestFile < Test::Unit::TestCase
     }
   end
 
+  def test_unlink_base
+    Dir.mktmpdir('rubytest-file') do |base|
+      File.write(File.join(base, "from_path"), "path")
+      assert_equal(1, File.unlink("from_path", base: base))
+      assert_file.not_exist?(File.join(base, "from_path"))
+
+      File.write(File.join(base, "from_dir"), "dir")
+      Dir.open(base) do |dir|
+        assert_equal(1, File.unlink("from_dir", base: dir))
+      end
+      assert_file.not_exist?(File.join(base, "from_dir"))
+    end
+  end
+
+  def test_unlink_recursive_base
+    Dir.mktmpdir('rubytest-file') do |base|
+      Dir.mkdir(File.join(base, "tree/subdir"), parents: true)
+      File.write(File.join(base, "tree/subdir/file"), "content")
+
+      assert_equal(1, File.unlink("tree", recursive: true, base: base))
+      assert_file.not_exist?(File.join(base, "tree"))
+    end
+  end
+
   include TestEOF
   def open_file(content)
     Tempfile.create("test-eof") {|f|

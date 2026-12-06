@@ -67,5 +67,7 @@ dirent_dot_p(const struct dirent *dp)
 
 /* dir.c */
 VALUE rb_dir_getwd_ospath(void);
+VALUE rb_dir_base_path(VALUE base);
+int rb_dir_open_base(VALUE base, bool *closep);
 
 #endif /* INTERNAL_DIR_H */

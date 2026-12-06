@@ -66,10 +66,12 @@ Note: We're only listing outstanding class updates.
     * `Dir.glob` supports `***/` for recursive matching that follows
       directory symbolic links, stopping at links to ancestor directories.
       [[Feature #17548]]
-    * `Dir.mkdir` and `Dir.rmdir` accept a `parents:` keyword to make or
-      remove parent directories, and `Dir.rmdir` also accepts an
-      `ignore_non_empty:` keyword.  These features are still experimental.
-      [[Feature #22312]]
+    * `Dir.mkdir` and `Dir.rmdir` accept a `parents:` keyword to make
+      or remove parent directories, `Dir.rmdir` also accepts an
+      `ignore_non_empty:` keyword, and a `base:` keyword to resolve
+      relative paths from a specified directory.  These features are
+      still experimental.  [[Feature #22312]]
+    * `Dir.mkdir` and `Dir.rmdir` accept.  [[Feature #22731]]
     * `Dir.mkdir` accepts a `perm:` keyword.  [[Feature #22312]]
     * `Dir.scan` and `Dir#scan` are added.  They return the entry names
       with their file types.  [[Feature #21800]]
@@ -79,6 +81,8 @@ Note: We're only listing outstanding class updates.
     * `ENV.fetch_values` is added. It returns an array of values for the
       given names, raising `KeyError` for missing names unless a block is
       given. [[Feature #21781]]
+    * `File.unlink` and `File.delete` accept a `base:` keyword to resolve
+      relative paths from a specified directory.  [[Feature #22731]]
 
 * Enumerator::Lazy
 
@@ -1115,6 +1119,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22503]: https://bugs.ruby-lang.org/issues/22503
 [Feature #22549]: https://bugs.ruby-lang.org/issues/22549
 [Feature #22726]: https://bugs.ruby-lang.org/issues/22726
+[Feature #22731]: https://bugs.ruby-lang.org/issues/22731
 [Feature #22732]: https://bugs.ruby-lang.org/issues/22732
 [Misc #22180]: https://bugs.ruby-lang.org/issues/22180
 [GH-15738]: https://github.com/ruby/ruby/pull/15738

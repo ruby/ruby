@@ -115,6 +115,7 @@
 #include "internal/class.h"
 #include "internal/encoding.h"
 #include "internal/error.h"
+#include "internal/file.h"
 #include "internal/inits.h"
 #include "internal/io.h"
 #include "internal/numeric.h"
@@ -7412,7 +7413,7 @@ rb_sysopen_internal(struct sysopen_struct *data)
     return fd;
 }
 
-static int
+int
 rb_sysopen(VALUE fname, int oflags, mode_t perm)
 {
     int fd = -1;

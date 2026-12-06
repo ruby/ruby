@@ -27,6 +27,7 @@ VALUE rb_get_path_check_convert(VALUE);
 VALUE rb_get_path_check_no_convert(VALUE);
 int ruby_is_fd_loadable(int fd);
 char *rb_enc_path_skip_prefix_root(const char *path, const char *end, rb_encoding *enc);
+int rb_sysopen(VALUE fname, int oflags, mode_t perm);
 
 RUBY_SYMBOL_EXPORT_BEGIN
 /* file.c (export) */
