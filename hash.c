@@ -109,12 +109,13 @@ static VALUE rb_hash_s_try_convert(VALUE, VALUE);
  */
 
 static int ar_compact_table(VALUE hash);
+static inline bool hash_iterating_p(VALUE hash);
 
 /* :nodoc: */
 VALUE
 rb_hash_freeze(VALUE hash)
 {
-    if (!OBJ_FROZEN(hash) && RHASH_AR_TABLE_P(hash)) {
+    if (!OBJ_FROZEN(hash) && RHASH_AR_TABLE_P(hash) && !hash_iterating_p(hash)) {
         ar_compact_table(hash);
     }
     return rb_obj_freeze(hash);
@@ -787,8 +788,6 @@ ar_each_key(ar_table *ar, int max, enum ar_each_key_type type, st_data_t *dst_ke
     return 0;
 }
 
-static inline bool hash_iterating_p(VALUE hash);
-
 static st_table *
 ar_force_convert_table(VALUE hash)
 {
@@ -865,6 +864,8 @@ ar_compact_table(VALUE hash)
 {
     const unsigned bound = RHASH_AR_TABLE_BOUND(hash);
     const unsigned size = RHASH_AR_TABLE_SIZE(hash);
+
+    HASH_ASSERT(!hash_iterating_p(hash));
 
     if (size == bound) {
         return size;
