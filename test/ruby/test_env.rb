@@ -488,6 +488,8 @@ class TestEnv < Test::Unit::TestCase
       assert_equal("test", k)
       assert_equal("foo", v)
     end
+    assert_equal(ENCODING, k.encoding)
+    assert_predicate(k, :frozen?)
   end
 
   def test_to_hash
