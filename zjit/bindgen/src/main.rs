@@ -49,6 +49,7 @@ fn main() {
         .header("shape.h")
         .header("vm_core.h")
         .header("vm_callinfo.h")
+        .header("internal/eval.h")
 
         // Our C file for glue code
         .header(src_root.join(c_file).to_str().unwrap())
@@ -362,6 +363,7 @@ fn main() {
         .allowlist_function("rb_zjit_print_exception")
         .allowlist_function("rb_zjit_singleton_class_p")
         .allowlist_function("rb_zjit_iclass_for_refinement_p")
+        .allowlist_function("rb_refinement_module_get_refined_class")
         .allowlist_function("rb_zjit_defined_ivar")
         .allowlist_function("rb_zjit_insn_leaf")
         .allowlist_type("jit_bindgen_constants")
