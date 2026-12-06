@@ -181,7 +181,7 @@ class Dir
   #   Dir.open('.', encoding: Encoding::US_ASCII).read.encoding # => #<Encoding:US-ASCII>
   #
   def self.open(name, encoding: nil, &block)
-    dir = Primitive.dir_s_open(name, encoding)
+    dir = Primitive.dir_s_open(name, encoding, block)
     if block
       begin
         yield dir
