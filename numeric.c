@@ -2418,7 +2418,7 @@ rb_int_truncate(VALUE num, int ndigits)
         return INT2FIX(0);
     }
     m = rb_int_modulo(num, f);
-    if (int_neg_p(num)) {
+    if (int_neg_p(num) && !int_zero_p(m)) {
         return rb_int_plus(num, rb_int_minus(f, m));
     }
     else {
