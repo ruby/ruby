@@ -718,11 +718,30 @@ enc_dummy_p(VALUE enc)
  * call-seq:
  *   enc.ascii_compatible? -> true or false
  *
- * Returns whether ASCII-compatible or not.
+ * Returns whether the encoding is ASCII-compatible.
+ *
+ * An encoding is ASCII-compatible if it ecodes every ASCII character as its
+ * single US-ASCII byte (0x00..0x7F). This means a string containing only
+ * ASCII characters is valid and has the same meaning in any ASCII-compatible
+ * encoding, which is why such strings can be concatenated with, or
+ * interpolated into, strings of any ASCII-compatible encoding.
  *
  *   Encoding::UTF_8.ascii_compatible?     #=> true
+ *   Encoding::Shift_JIS.ascii_compatible? #=> true
  *   Encoding::UTF_16BE.ascii_compatible?  #=> false
  *
+ * It does *not* mean that a byte in the 0x00..0x7F range is always an ASCII
+ * character. Several ASCII-compatible encodings, such as Shift_JIS,
+ * Windows-31J, Big5, GBK and GB18030, use bytes in that range as the
+ * non-leading bytes of multibyte characters. For instance, the second byte of
+ * <tt>"表"</tt> in Shift_JIS is 0x5C, the byte of <tt>"\\"</tt>:
+ *
+ *   s = "表".encode(Encoding::Shift_JIS)
+ *   s.bytes                #=> [149, 92]
+ *   s.include?("\\")       #=> false
+ *   s.b.include?("\\")     #=> true
+ *
+ * As a consequence, it isn't safe to scan the bytes as if they were ASCII-characters.
  */
 static VALUE
 enc_ascii_compatible_p(VALUE enc)
