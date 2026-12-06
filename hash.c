@@ -5593,7 +5593,8 @@ env_str_encode(VALUE str, rb_encoding *enc)
     else if (!ienc || ienc == enc) {
         rb_enc_associate(str, enc);
     }
-    else if (rb_enc_asciicompat(enc) && rb_enc_str_asciionly_p(str)) {
+    else if (rb_enc_asciicompat(ienc) && rb_enc_asciicompat(enc) &&
+             rb_enc_str_asciionly_p(str)) {
         rb_enc_associate(str, ienc);
     }
     else {

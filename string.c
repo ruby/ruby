@@ -1451,9 +1451,10 @@ rb_external_str_new_with_enc(const char *ptr, rb_len_t len, rb_encoding *eenc)
     }
     /* ASCII compatible, and ASCII only string, no conversion in
      * default_internal */
-    if ((eidx == rb_ascii8bit_encindex()) ||
-        (eidx == rb_usascii_encindex()) ||
-        (rb_enc_asciicompat(eenc) && !search_nonascii(ptr, ptr + len))) {
+    if (rb_enc_asciicompat(ienc) &&
+        ((eidx == rb_ascii8bit_encindex()) ||
+         (eidx == rb_usascii_encindex()) ||
+         (rb_enc_asciicompat(eenc) && !search_nonascii(ptr, ptr + len)))) {
         return rb_enc_str_new(ptr, len, ienc);
     }
     /* convert from the given encoding to default_internal */
