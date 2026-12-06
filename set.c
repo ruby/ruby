@@ -888,9 +888,11 @@ set_i_delete_p(VALUE set, VALUE item)
 }
 
 static int
-set_delete_if_i(st_data_t key, st_data_t dummy)
+set_delete_if_i(st_data_t key, st_data_t set)
 {
-    return RTEST(rb_yield((VALUE)key)) ? ST_DELETE : ST_CONTINUE;
+    if (!RTEST(rb_yield((VALUE)key))) return ST_CONTINUE;
+    rb_check_frozen((VALUE)set);
+    return ST_DELETE;
 }
 
 /*
@@ -915,7 +917,7 @@ set_i_delete_if(VALUE set)
 {
     RETURN_SIZED_ENUMERATOR(set, 0, 0, set_enum_size);
     rb_check_frozen(set);
-    set_iter(set, set_delete_if_i, 0);
+    set_iter(set, set_delete_if_i, set);
     set_compact_after_delete(set);
     return set;
 }
@@ -944,7 +946,7 @@ set_i_reject(VALUE set)
 
     set_table *table = RSET_TABLE(set);
     size_t n = set_table_size(table);
-    set_iter(set, set_delete_if_i, 0);
+    set_iter(set, set_delete_if_i, set);
 
     if (n == set_table_size(table)) return Qnil;
 
@@ -1300,6 +1302,7 @@ static VALUE
 set_merge_block(RB_BLOCK_CALL_FUNC_ARGLIST(key, set))
 {
     VALUE element = key;
+    rb_check_frozen(set);
     set_insert_wb(set, element);
     return element;
 }
@@ -1710,10 +1713,11 @@ set_i_collect(VALUE set)
 }
 
 static int
-set_keep_if_i(st_data_t key, st_data_t into)
+set_keep_if_i(st_data_t key, st_data_t set)
 {
     if (!RTEST(rb_yield((VALUE)key))) {
-        set_table_delete((set_table *)into, &key);
+        rb_check_frozen((VALUE)set);
+        set_table_delete(RSET_TABLE((VALUE)set), &key);
     }
     return ST_CONTINUE;
 }
@@ -1742,7 +1746,7 @@ set_i_keep_if(VALUE set)
     RETURN_SIZED_ENUMERATOR(set, 0, 0, set_enum_size);
     rb_check_frozen(set);
 
-    set_iter(set, set_keep_if_i, (st_data_t)RSET_TABLE(set));
+    set_iter(set, set_keep_if_i, set);
     set_compact_after_delete(set);
 
     return set;
@@ -1772,7 +1776,7 @@ set_i_select(VALUE set)
 
     set_table *table = RSET_TABLE(set);
     size_t n = set_table_size(table);
-    set_iter(set, set_keep_if_i, (st_data_t)table);
+    set_iter(set, set_keep_if_i, set);
     set_compact_after_delete(set);
 
     return (n == set_table_size(table)) ? Qnil : set;
@@ -1805,6 +1809,7 @@ set_i_replace(VALUE set, VALUE other)
 
         // make sure enum is enumerable before calling clear
         enum_method_id(other);
+        rb_check_frozen(set);
 
         set_table_clear(RSET_TABLE(set));
         set_merge_enum_into(set, other);
