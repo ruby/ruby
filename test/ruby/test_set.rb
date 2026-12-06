@@ -35,6 +35,30 @@ class TC_Set < Test::Unit::TestCase
     assert_equal(Set[1, 2].compare_by_identity, set)
   end
 
+  class DemotingKey
+    class << self
+      attr_accessor :hash_to_demote
+    end
+
+    def hash
+      if (h = DemotingKey.hash_to_demote)
+        DemotingKey.hash_to_demote = nil
+        h.replace({1 => true})
+      end
+      super
+    end
+  end
+
+  def test_marshal_old_stdlib_set_demoted
+    obj = Object.new
+    obj.instance_variable_set(:@hash, 20.times.to_h { [DemotingKey.new, true] })
+    data = Marshal.dump(obj).sub("o:\vObject", "o:\bSet")
+    demote = ->(o) { DemotingKey.hash_to_demote = o if Hash === o && o.size == 20; o }
+    assert_raise(RuntimeError) { Marshal.load(data, demote) }
+  ensure
+    DemotingKey.hash_to_demote = nil
+  end
+
   def test_aref
     assert_nothing_raised {
       Set[]

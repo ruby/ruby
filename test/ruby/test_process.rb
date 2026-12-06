@@ -465,6 +465,28 @@ class TestProcess < Test::Unit::TestCase
     end
   end
 
+  def test_execopts_env_demoted_by_to_str
+    env = Hash.new(capacity: 32)
+    val = Object.new
+    val.define_singleton_method(:to_str) { env.replace({"X" => "1"}); "" }
+    env["A"] = val
+    20.times { |i| env["B#{i}"] = "" }
+    assert_raise(RuntimeError) { system(env, *TRUECOMMAND) }
+  end
+
+  def test_execopts_opthash_demoted_by_to_path
+    [
+      ->(opts) { system(*TRUECOMMAND, opts) },
+      ->(opts) { IO.popen(TRUECOMMAND, opts, &:read) },
+    ].each do |run|
+      opts = Hash.new(capacity: 32)
+      dir = Object.new
+      dir.define_singleton_method(:to_path) { opts.replace({"X" => "1"}); "." }
+      opts[:chdir] = dir
+      assert_raise(RuntimeError) { run.(opts) }
+    end
+  end
+
   def test_execopts_preserve_env_on_exec_failure
     with_tmpchdir {|d|
       File.write 's', <<-"End"
