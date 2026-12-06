@@ -129,6 +129,42 @@ fn test_breakpoint_hir_codegen() {
     assert_eq!(cb.hexdump(), "00003ed4");
 }
 
+// The poison is only compiled in with runtime checks.
+#[cfg(feature = "runtime_checks")]
+#[test]
+fn test_push_c_frame_poisons_pc_of_pushed_frame() {
+    use super::{PC_POISON, PushFrameArgs, gen_push_frame};
+    use crate::backend::lir::{self, CFP, Opnd};
+    use crate::vm_frame::FrameLayout;
+
+    rb_zjit_prepare_options();
+
+    let mut asm = Assembler::new();
+    asm.new_block_without_id("test");
+    gen_push_frame(&mut asm, FrameLayout::for_cfunc(0), PushFrameArgs {
+        recv: Qnil.into(),
+        cme: std::ptr::null(),
+        frame_type: VM_FRAME_MAGIC_CFUNC | VM_FRAME_FLAG_CFRAME | VM_ENV_FLAG_LOCAL,
+        specval: VM_BLOCK_HANDLER_NONE.into(),
+        write_block_code: false,
+    });
+
+    let poison = Opnd::const_ptr(PC_POISON.unwrap());
+    let poisoned: Vec<Opnd> = asm.basic_blocks.iter()
+        .flat_map(|block| block.insns.iter())
+        .filter_map(|insn| match insn {
+            lir::Insn::Mov { dest, src } | lir::Insn::Store { dest, src } if *src == poison => Some(*dest),
+            _ => None,
+        })
+        .collect();
+
+    // gen_push_frame() runs while the CFP register points at the caller's frame, so the new frame
+    // is one control frame below the register. The caller's `cfp->pc` is at the register itself.
+    let frame_size = i32::try_from(std::mem::size_of::<rb_control_frame_t>()).unwrap();
+    let pc_offset = i32::try_from(std::mem::offset_of!(rb_control_frame_t, pc)).unwrap();
+    assert_eq!(vec![Opnd::mem(64, CFP, pc_offset - frame_size)], poisoned);
+}
+
 #[test]
 fn test_call_itself() {
     assert_snapshot!(inspect("
