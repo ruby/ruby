@@ -12236,6 +12236,23 @@ rb_io_s_pipe(int argc, VALUE *argv, VALUE klass)
     VALUE ret;
 
     argc = rb_scan_args(argc, argv, "02:", &v1, &v2, &opt);
+    if (!NIL_P(opt)) {
+        rb_encoding *enc, *enc2;
+        if (rb_io_extract_encoding_option(opt, &enc, &enc2, NULL)) {
+            if (!NIL_P(v1)) {
+                rb_raise(rb_eArgError, "encoding specified twice");
+            }
+            /* io_encoding_set() reads the encodings only from v1 and v2 */
+            if (enc2) {
+                v1 = rb_enc_from_encoding(enc2);
+                v2 = rb_enc_from_encoding(enc);
+            }
+            else {
+                /* same encoding twice means no transcoding */
+                v1 = v2 = rb_enc_from_encoding(enc ? enc : rb_default_external_encoding());
+            }
+        }
+    }
     if (rb_pipe(pipes) < 0)
         rb_sys_fail(0);
 
