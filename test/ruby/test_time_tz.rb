@@ -234,6 +234,8 @@ class TestTimeTZ < Test::Unit::TestCase
       assert_time_constructor(tz, "2008-12-31 23:59:60 UTC", :utc, [2008,12,31,23,59,60])
       assert_time_constructor(tz, "2009-01-01 00:00:00 UTC", :utc, [2008,12,31,24,0,0])
       assert_time_constructor(tz, "2009-01-01 00:00:00 UTC", :utc, [2009,1,1,0,0,0])
+      assert_time_constructor(tz, "2008-12-31 23:59:60 UTC", :new, [2008,12,31,23,59,60,"UTC"])
+      assert_time_constructor(tz, "2008-12-31 23:59:00 UTC", :new, [2008,12,31,23,58,60,"UTC"])
     }
   end if has_right_tz
 
@@ -638,6 +640,13 @@ module TestTimeTZ::WithTZ
     assert_equal([0, 0, 0, 2, 5, 2018], [t.sec, t.min, t.hour, t.mday, t.mon, t.year])
   end
 
+  def subtest_sec60_normalization(time_class, tz, tzarg, tzname, abbr, utc_offset)
+    t = time_class.new(2018, 1, 1, 12, 0, 60, tzarg)
+    assert_equal([0, 1, 12, 1, 1, 2018], [t.sec, t.min, t.hour, t.mday, t.mon, t.year])
+    t = time_class.new(2018, 12, 31, 23, 59, 60, tzarg)
+    assert_equal([0, 0, 0, 1, 1, 2019], [t.sec, t.min, t.hour, t.mday, t.mon, t.year])
+  end
+
   def subtest_now(time_class, tz, tzarg, tzname, abbr, utc_offset)
     t = time_class.now(in: tzarg)
     assert_equal(tz, t.zone)
@@ -799,6 +808,17 @@ class TestTimeTZ::DummyTZ < Test::Unit::TestCase
     t1 = Time.new(2020,11,11,12,13,14.124r, '-08:00')
     t2 = Time.new(2020,11,11,12,13,14.124r, x)
     assert_equal(t1, t2)
+  end
+
+  def test_sec60_normalization_without_utc_to_local
+    tz = Object.new
+    def tz.local_to_utc(t); t - 2*3600; end
+
+    t = Time.new(2025, 1, 1, 0, 0, 60, tz)
+    assert_equal([0, 1, 0, 1, 1, 2025], [t.sec, t.min, t.hour, t.mday, t.mon, t.year])
+    assert_same(tz, t.zone)
+    assert_equal(2*3600, t.utc_offset)
+    assert_equal(Time.utc(2024, 12, 31, 22, 1, 0), t)
   end
 
   def test_new_with_zone_name_to_str

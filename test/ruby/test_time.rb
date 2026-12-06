@@ -1614,6 +1614,21 @@ class TestTime < Test::Unit::TestCase
                  Time.new(2025, 4, 31, 0, 0, 0, "UTC").to_i, bug21301)
   end
 
+  def test_utc_sec60_normalization
+    utc_name = Object.new
+    def utc_name.to_str; "UTC"; end
+
+    t = Time.new(2025, 1, 1, 0, 0, 60, "UTC")
+    assert_equal("2025-01-01 00:01:00 UTC", t.inspect)
+    assert_equal(Time.utc(2025, 1, 1, 0, 1, 0).to_a, t.to_a)
+    assert_equal("2025-01-01 00:01:00 UTC", Time.new(2025, 1, 1, 0, 0, 60, utc_name).inspect)
+    assert_equal("2025-01-01 00:01:00 UTC", Time.new("2025-01-01 00:00:60 UTC").inspect)
+    assert_equal("2026-01-01 00:00:00.5 UTC", Time.new(2025, 12, 31, 23, 59, 60.5r, "UTC").inspect)
+
+    leap_second = [2016, 12, 31, 23, 59, 60]
+    assert_equal(Time.utc(*leap_second).inspect, Time.new(*leap_second, "UTC").inspect)
+  end
+
   def test_month_mday_normalization_with_negative_utc_offset
     assert_equal(Time.utc(2026, 3, 4, 4), Time.new(2026, 2, 31, 23, 0, 0, -18000))
     assert_equal(Time.utc(2026, 3, 4, 4), Time.new(2026, 2, 31, 23, 0, 0, "-05:00"))

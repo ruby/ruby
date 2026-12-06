@@ -2608,7 +2608,12 @@ time_init_vtm(VALUE time, struct vtm vtm, VALUE zone)
     if (!NIL_P(zone)) {
         time_set_timew(time, tobj, timegmw(&vtm));
         struct vtm tvtm = vtm;
-        vtm_day_wraparound(&tvtm);
+        if (tvtm.sec == 60) {
+            GMTIMEW(tobj->timew, &tvtm);
+        }
+        else {
+            vtm_day_wraparound(&tvtm);
+        }
         time_set_vtm(time, tobj, tvtm);
         tobj->vtm.tm_got = 1;
         TZMODE_SET_LOCALTIME(tobj);
@@ -2627,7 +2632,12 @@ time_init_vtm(VALUE time, struct vtm vtm, VALUE zone)
     if (utc == UTC_ZONE) {
         time_set_timew(time, tobj, timegmw(&vtm));
         vtm.isdst = 0; /* No DST in UTC */
-        vtm_day_wraparound(&vtm);
+        if (vtm.sec == 60) {
+            GMTIMEW(tobj->timew, &vtm);
+        }
+        else {
+            vtm_day_wraparound(&vtm);
+        }
         time_set_vtm(time, tobj, vtm);
         tobj->vtm.tm_got = 1;
         TZMODE_SET_UTC(tobj);
