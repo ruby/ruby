@@ -108,9 +108,10 @@ module Test_SyncDefaultGems
       ENV["HOME"] = @testdir
       ENV["USER"] = user
       ENV["GNUPGHOME"] = @testdir + '/.gnupg'
-      expire = EnvUtil.apply_timeout_scale(30).to_i
+      expire = EnvUtil.apply_timeout_scale(3600).to_i
       # Generate a new unprotected key with default parameters that
-      # expires after 30 seconds.
+      # expires after an hour.  It has to outlive the slowest test, or
+      # signing a commit fails partway through it.
       if @gpgsign = system(*%w"gpg --quiet --batch --passphrase", "",
                            "--quick-generate-key", email, *%W"default default seconds=#{expire}",
                            err: IO::NULL)
