@@ -1493,6 +1493,23 @@ hash_foreach_ensure(VALUE hash)
     return 0;
 }
 
+struct stlike_foreach_arg {
+    VALUE hash;
+    st_foreach_callback_func *func;
+    st_data_t arg;
+};
+
+static int
+stlike_foreach_st_i(st_data_t key, st_data_t value, st_data_t argp)
+{
+    const struct stlike_foreach_arg *arg = (const struct stlike_foreach_arg *)argp;
+    int retval = (*arg->func)(key, value, arg->arg);
+    if (RHASH_AR_TABLE_P(arg->hash)) {
+        rb_raise(rb_eRuntimeError, "hash representation was changed during iteration");
+    }
+    return retval;
+}
+
 /* This does not manage iteration level */
 int
 rb_hash_stlike_foreach(VALUE hash, st_foreach_callback_func *func, st_data_t arg)
@@ -1501,7 +1518,8 @@ rb_hash_stlike_foreach(VALUE hash, st_foreach_callback_func *func, st_data_t arg
         return ar_foreach(hash, func, arg);
     }
     else {
-        return st_foreach(RHASH_ST_TABLE(hash), func, arg);
+        const struct stlike_foreach_arg st_arg = { hash, func, arg };
+        return st_foreach(RHASH_ST_TABLE(hash), stlike_foreach_st_i, (st_data_t)&st_arg);
     }
 }
 
