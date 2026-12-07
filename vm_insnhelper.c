@@ -6977,13 +6977,13 @@ rb_vm_ic_hit_p(IC ic, const VALUE *reg_ep)
     return ic->entry && vm_ic_hit_p(ic->entry, reg_ep);
 }
 
-static void
+static struct iseq_inline_constant_cache_entry *
 vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VALUE val, const VALUE *reg_ep)
 {
     if (ruby_vm_const_missing_count > 0) {
         ruby_vm_const_missing_count = 0;
         ic->entry = NULL;
-        return;
+        return NULL;
     }
 
     struct iseq_inline_constant_cache_entry *ice = SHAREABLE_IMEMO_NEW(struct iseq_inline_constant_cache_entry, imemo_constcache, 0);
@@ -6995,7 +6995,9 @@ vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VAL
         RUBY_ASSERT((rb_gc_verify_shareable(val), 1));
         ice->flags |= IMEMO_CONST_CACHE_SHAREABLE;
     }
-    RB_OBJ_WRITE(iseq, &ic->entry, ice);
+
+    // Other Ractors read ic->entry without the VM lock.
+    RB_OBJ_ATOMIC_WRITE(iseq, &ic->entry, ice);
 
 #if USE_YJIT
     if (rb_yjit_enabled_p && ISEQ_BODY(iseq)->jit_payload) {
@@ -7012,6 +7014,7 @@ vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VAL
         }
     }
 #endif
+    return ice;
 }
 
 VALUE
@@ -7034,7 +7037,18 @@ rb_vm_opt_getconstant_path(rb_execution_context_t *ec, rb_control_frame_t *const
         ruby_vm_constant_cache_misses++;
         val = vm_get_ev_const_chain(ec, const_path);
         vm_ic_track_const_chain(GET_CFP(), ic, const_path);
-        vm_ic_update(ec, CFP_ISEQ(GET_CFP()), ic, val, GET_EP());
+        struct iseq_inline_constant_cache_entry *filled = vm_ic_update(ec, CFP_ISEQ(GET_CFP()), ic, val, GET_EP());
+
+        // Another Ractor may have redefined the constant after the lookup above.
+        // So we must lookup again in case we accidentally refilled the cache with a stale value.
+        if (filled && rb_multi_ractor_p()) {
+            VALUE recheck = vm_get_ev_const_chain(ec, const_path);
+            if (recheck != val || ruby_vm_const_missing_count > 0) {
+                ruby_vm_const_missing_count = 0;
+                RUBY_ATOMIC_PTR_CAS(ic->entry, filled, NULL);
+                val = recheck;
+            }
+        }
     }
     return val;
 }

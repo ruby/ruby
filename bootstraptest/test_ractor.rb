@@ -3481,3 +3481,51 @@ assert_equal '[[:mm, :mm, :defined], [:mm, :mm, :defined]]', %q{
   rs.each { it << :go }
   rs.map(&:value)
 }
+
+# A Ractor must not fill a constant cache with a value it looked up before a
+# concurrent redefinition.
+assert_equal 'ok', <<~'RUBY'
+  $VERBOSE = nil
+  module StaleIC
+    V = 0
+  end
+
+  rs = 4.times.map do
+    Ractor.new do
+      epoch = 1
+      reads = 0
+      loop do
+        v = StaleIC::V
+        # A Ractor that never blocks keeps its native thread, so with more readers than
+        # RUBY_MAX_CPU (the CPU count by default) the others would never run.
+        sleep 0.001 if (reads += 1) % 1000 == 0
+        break if v == :stop
+        if v == -epoch
+          Ractor.main << epoch
+          epoch += 1
+        end
+      end
+    end
+  end
+
+  reports = Queue.new
+  Thread.new { loop { reports << Ractor.receive } }
+
+  result = :ok
+  epoch = 0
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+  while result == :ok && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+    epoch += 1
+    100.times { |i| StaleIC.const_set(:V, i) }
+    StaleIC.const_set(:V, -epoch)
+    rs.size.times do
+      unless reports.pop(timeout: 5)
+        result = "a Ractor never saw V = #{-epoch}"
+        break
+      end
+    end
+  end
+  StaleIC.const_set(:V, :stop)
+  rs.each(&:join)
+  result
+RUBY
