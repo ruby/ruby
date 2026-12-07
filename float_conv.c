@@ -208,12 +208,13 @@ rb_float_shortest_digits(double d, char *buf, int *decpt)
     n = 0;
     {
         char digits[RB_FLOAT_SHORTEST_DIGITS_MAX];
-        char *p = digits + sizeof(digits);
+        char *const end = digits + numberof(digits);
+        char *p = end;
         do {
             *--p = (char)('0' + m % 10);
             m /= 10;
         } while (m != 0);
-        n = (int)(digits + sizeof(digits) - p);
+        n = (int)(end - p);
         memcpy(buf, p, n);
     }
     *decpt = n + k;
