@@ -345,7 +345,8 @@ vm_cref_new0(VALUE klass, rb_method_visibility_t visi, int module_func, rb_cref_
 
         if (!NIL_P(refinements)) {
             omod_shared = TRUE;
-            CREF_OMOD_SHARED_SET(prev_cref);
+            /* prev_cref may be another Ractor's shareable cref, which already has it set */
+            if (!CREF_OMOD_SHARED(prev_cref)) CREF_OMOD_SHARED_SET(prev_cref);
         }
     }
 
@@ -443,7 +444,7 @@ rb_vm_cref_new_toplevel(void)
 
 /* Promote an unshareable cref chain before it is published through a shareable object
  * (a method entry, an isolated env, a Proc#refined recipe), where another Ractor can
- * reach it.  The chain's unshareable crefs are all this Ractor's own, and a shareable
+ * reach it, along with its refinements tables.  The chain's unshareable crefs are all this Ractor's own, and a shareable
  * cref's next is shareable, so the walk stops at the first shareable one. */
 void
 rb_vm_cref_make_shareable(const rb_cref_t *cref)
@@ -457,8 +458,17 @@ rb_vm_cref_make_shareable(const rb_cref_t *cref)
         if (!SPECIAL_CONST_P(cref->klass_or_self) && !RB_OBJ_SHAREABLE_P(cref->klass_or_self)) {
             rb_gc_writebarrier((VALUE)cref, cref->klass_or_self);
         }
-        if (!SPECIAL_CONST_P(cref->refinements) && !RB_OBJ_SHAREABLE_P(cref->refinements)) {
-            rb_gc_writebarrier((VALUE)cref, cref->refinements);
+        /* Crefs created under this one share its refinements table (vm_cref_new0), and
+         * those may belong to other Ractors, so the table must be shareable itself.
+         * `using` never changes an existing cref's table in place, so freezing it is
+         * safe, and OMOD_SHARED makes anything that would copy it first. */
+        VALUE refs = cref->refinements;
+        if (!NIL_P(refs)) {
+            if (!RB_OBJ_SHAREABLE_P(refs)) {
+                OBJ_FREEZE(refs);
+                RB_OBJ_SET_SHAREABLE(refs);
+            }
+            if (!CREF_OMOD_SHARED(cref)) CREF_OMOD_SHARED_SET((rb_cref_t *)cref);
         }
 
         cref = cref->next;

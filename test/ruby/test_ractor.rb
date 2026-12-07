@@ -345,6 +345,53 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  # A cref inherits its parent's refinements table, so a Ractor running under a
+  # published cref puts the owner's table in its own crefs, and publishes it again
+  # if it defines a method there.
+  def test_refinements_of_published_cref_used_from_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module RefinedAcrossCrefs
+        refine(String) { def r = :refined }
+      end
+      module RefinedAcrossCrefs2
+        refine(String) { def r2 = :r2 }
+      end
+      Ractor.make_shareable(RefinedAcrossCrefs)
+      Ractor.make_shareable(RefinedAcrossCrefs2)
+
+      using RefinedAcrossCrefs
+      module CrefRefinementsHolder
+        def self.run = Object.new.instance_eval { "x".r }
+        def self.publish = Class.new.class_eval { def z = "x".r; new.z }
+      end
+      def cref_refinements_toplevel = "x".r
+      using RefinedAcrossCrefs2
+      def cref_refinements_toplevel2 = ["x".r, "x".r2]
+
+      r = Ractor.new do
+        [CrefRefinementsHolder.run, CrefRefinementsHolder.publish,
+         cref_refinements_toplevel, cref_refinements_toplevel2]
+      end
+      assert_equal [:refined, :refined, :refined, [:refined, :r2]], r.value
+      GC.start
+    RUBY
+  end
+
+  # A refine block's cref uses its module's activated refinements table, which later
+  # refine calls add to after methods under it have been published.
+  def test_refine_block_refinements_from_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module RefineBlockAcrossRactors
+        refine(String) { def a = b; def c = Object.new.instance_eval { "z".b } }
+        refine(String) { def b = :b }
+      end
+      Ractor.make_shareable(RefineBlockAcrossRactors)
+      using RefineBlockAcrossRactors
+      r = Ractor.new { ["x".a, "x".c, Class.new { def m = "y".a; self }.new.m] }
+      assert_equal [:b, :b, :b], r.value
+    RUBY
+  end
+
   def test_shareability_error_uses_inspect
     x = (+"").instance_exec { method(:to_s) }
     def x.to_s
