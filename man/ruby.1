@@ -1,5 +1,5 @@
 .\"Ruby is copyrighted by Yukihiro Matsumoto <matz@netlab.jp>.
-.Dd September 25, 2026
+.Dd December 04, 2026
 .Dt RUBY 1 "Ruby Programmer's Reference Guide"
 .Os UNIX
 .Sh NAME
@@ -612,11 +612,6 @@ The available heaps can be found in the keys of
 .Ar n
 is a decimal number between 0 and 4.
 Introduced in Ruby 3.3.
-.Pp
-.It Ev RUBY_GC_HEAP_FREE_SLOTS
-Prepare at least this amount of slots after GC.
-Allocate this number slots if there are not enough slots.
-Introduced in Ruby 2.1, default: 4096
 .Pp
 .It Ev RUBY_GC_HEAP_GROWTH_FACTOR
 Increase allocation rate of heap slots by this factor.
