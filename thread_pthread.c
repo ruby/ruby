@@ -1389,32 +1389,12 @@ native_reset_timer_thread(void)
 int
 ruby_stack_overflowed_p(const rb_thread_t *th, const void *addr)
 {
-    void *base;
-    size_t size;
+    /* Called from the SIGSEGV handler, so only use the stack bounds recorded
+     * in th: get_stack() is not async-signal-safe. */
+    size_t size = th->ec->machine.stack_maxsize;
+    void *base = (char *)th->ec->machine.stack_start - STACK_DIR_UPPER(0, size);
     const size_t water_mark = RB_THREAD_PAGE_SIZE;
     STACK_GROW_DIR_DETECTION;
-
-    if (th) {
-        size = th->ec->machine.stack_maxsize;
-        base = (char *)th->ec->machine.stack_start - STACK_DIR_UPPER(0, size);
-    }
-#ifdef STACKADDR_AVAILABLE
-    else if (get_stack(&base, &size) == 0) {
-# ifdef __APPLE__
-        // th is NULL in this branch; ask about the calling thread itself.
-        if (pthread_equal(pthread_self(), native_main_thread.id)) {
-            struct rlimit rlim;
-            if (getrlimit(RLIMIT_STACK, &rlim) == 0 && rlim.rlim_cur > size) {
-                size = (size_t)rlim.rlim_cur;
-            }
-        }
-# endif
-        base = (char *)base + STACK_DIR_UPPER(+size, -size);
-    }
-#endif
-    else {
-        return 0;
-    }
 
     if (size > water_mark) size = water_mark;
     if (IS_STACK_DIR_UPPER()) {
