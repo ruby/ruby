@@ -777,6 +777,67 @@ pm_string_result_p(const pm_node_t *node)
     return false;
 }
 
+typedef struct {
+    VALUE string;
+    pm_node_location_t location;
+    int stack_size;
+} pm_string_fragments_t;
+
+static void
+pm_compile_string_fragments(rb_iseq_t *iseq, const pm_node_list_t *parts, LINK_ANCHOR *ret, pm_scope_node_t *scope_node, pm_string_fragments_t *fragments, bool leading_string, bool regexp, rb_encoding *regexp_encoding)
+{
+    for (uint32_t index = 0; index < parts->size; index++) {
+        const pm_node_t *part = parts->nodes[index];
+
+        if (PM_NODE_TYPE_P(part, PM_STRING_NODE) || pm_literal_interpolation_p(part)) {
+            VALUE string_value = regexp
+                ? parse_regexp_string_part(iseq, scope_node, part, regexp_encoding)
+                : pm_literal_string_part(iseq, part, scope_node);
+
+            if (!NIL_P(fragments->string)) {
+                if (regexp) rb_str_buf_append(fragments->string, string_value);
+                else pm_concat_literal_text(iseq, scope_node, part, fragments->string, string_value);
+            }
+            else {
+                fragments->string = string_value;
+                if (PM_NODE_TYPE_P(part, PM_EMBEDDED_STATEMENTS_NODE)) fragments->location = PM_NODE_START_LOCATION(part);
+                else if (index != 0) fragments->location = PM_NODE_END_LOCATION(part);
+            }
+            continue;
+        }
+
+        const pm_node_location_t location = PM_NODE_START_LOCATION(part);
+        if (index == 0 && leading_string && NIL_P(fragments->string)) {
+            rb_encoding *encoding = scope_node->encoding;
+            if (regexp_encoding != NULL) {
+                encoding = regexp_encoding;
+            }
+            else if (regexp && pm_parser_encoding_us_ascii(scope_node->parser)) {
+                encoding = rb_ascii8bit_encoding();
+            }
+
+            fragments->string = rb_enc_str_new(NULL, 0, encoding);
+            fragments->location = location;
+        }
+
+        if (!NIL_P(fragments->string)) {
+            PUSH_INSN1(ret, fragments->location, putobject, rb_fstring(fragments->string));
+            fragments->string = Qnil;
+            fragments->stack_size++;
+        }
+
+        PM_COMPILE_NOT_POPPED(part);
+        if (!pm_string_result_p(part)) {
+            PUSH_INSN(ret, location, dup);
+            const struct rb_callinfo *callinfo = new_callinfo(iseq, idTo_s, 0, VM_CALL_FCALL | VM_CALL_ARGS_SIMPLE, NULL, FALSE);
+            PUSH_INSN1(ret, location, objtostring, callinfo);
+            PUSH_INSN(ret, location, anytostring);
+        }
+
+        fragments->stack_size++;
+    }
+}
+
 static void
 pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_list_t *parts, const pm_node_location_t *node_location, LINK_ANCHOR *const ret, pm_scope_node_t *scope_node)
 {
@@ -787,6 +848,7 @@ pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_t *node, const pm_no
     // ordinary strings, start concatenation in the source encoding.
     rb_encoding *regexp_encoding = NULL;
     bool leading_string = true;
+
     if (regexp) {
         regexp_encoding = parse_regexp_encoding(scope_node, node);
         leading_string = parts->size == 1;
@@ -795,101 +857,29 @@ pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_t *node, const pm_no
         leading_string = PM_NODE_TYPE_P(node, PM_INTERPOLATED_SYMBOL_NODE) && ((const pm_interpolated_symbol_node_t *) node)->opening_loc.length == 0;
     }
 
-    bool dynamic = false;
-    int stack_size = 0;
-    uint32_t parts_size = parts->size;
+    pm_string_fragments_t fragments = { .string = Qnil, .location = *node_location };
+    pm_compile_string_fragments(iseq, parts, ret, scope_node, &fragments, leading_string, regexp, regexp_encoding);
 
-    if (parts_size > 0) {
-        VALUE current_string = Qnil;
-        pm_node_location_t current_location = *node_location;
-
-        for (uint32_t index = 0; index < parts_size; index++) {
-            const pm_node_t *part = parts->nodes[index];
-
-            bool string_part = PM_NODE_TYPE_P(part, PM_STRING_NODE);
-
-            if (string_part || pm_literal_interpolation_p(part)) {
-                VALUE string_value;
-                if (!regexp) {
-                    string_value = pm_literal_string_part(iseq, part, scope_node);
-                }
-                else {
-                    string_value = parse_regexp_string_part(iseq, scope_node, part, regexp_encoding);
-                }
-
-                if (RTEST(current_string)) {
-                    if (!regexp) {
-                        pm_concat_literal_text(iseq, scope_node, part, current_string, string_value);
-                    }
-                    else {
-                        rb_str_buf_append(current_string, string_value);
-                    }
-                }
-                else {
-                    current_string = string_value;
-                    if (!string_part) current_location = PM_NODE_START_LOCATION(part);
-                    else if (index != 0) current_location = PM_NODE_END_LOCATION(part);
-                }
-                continue;
-            }
-
-            if (index == 0 && leading_string && NIL_P(current_string)) {
-                rb_encoding *encoding = scope_node->encoding;
-                if (regexp_encoding != NULL) {
-                    encoding = regexp_encoding;
-                }
-                else if (regexp && pm_parser_encoding_us_ascii(scope_node->parser)) {
-                    encoding = rb_ascii8bit_encoding();
-                }
-
-                current_string = rb_enc_str_new(NULL, 0, encoding);
-                current_location = PM_NODE_START_LOCATION(part);
-            }
-
-            if (RTEST(current_string)) {
-                VALUE operand = rb_fstring(current_string);
-                PUSH_INSN1(ret, current_location, putobject, operand);
-                stack_size++;
-            }
-
-            PM_COMPILE_NOT_POPPED(part);
-
-            if (!pm_string_result_p(part)) {
-                const pm_node_location_t current_location = PM_NODE_START_LOCATION(part);
-                PUSH_INSN(ret, current_location, dup);
-                const struct rb_callinfo *callinfo = new_callinfo(iseq, idTo_s, 0, VM_CALL_FCALL | VM_CALL_ARGS_SIMPLE, NULL, FALSE);
-                PUSH_INSN1(ret, current_location, objtostring, callinfo);
-                PUSH_INSN(ret, current_location, anytostring);
-            }
-
-            current_string = Qnil;
-            stack_size++;
+    bool dynamic = fragments.stack_size != 0;
+    if (!NIL_P(fragments.string)) {
+        VALUE string = rb_fstring(fragments.string);
+        if (regexp || dynamic) {
+            PUSH_INSN1(ret, fragments.location, putobject, string);
         }
-
-        dynamic = stack_size != 0;
-        if (RTEST(current_string)) {
-            current_string = rb_fstring(current_string);
-
-            if (regexp || dynamic) {
-                PUSH_INSN1(ret, current_location, putobject, current_string);
-            }
-            else {
-                PUSH_INSN1(ret, current_location, dupstring, current_string);
-            }
-
-            current_string = Qnil;
-            stack_size++;
+        else {
+            PUSH_INSN1(ret, fragments.location, dupstring, string);
         }
+        fragments.stack_size++;
     }
-    else {
+    else if (parts->size == 0) {
         PUSH_INSN(ret, *node_location, putnil);
     }
 
     if (regexp) {
-        PUSH_INSN2(ret, *node_location, toregexp, INT2FIX(parse_regexp_flags(node) & 0xFF), INT2FIX(stack_size));
+        PUSH_INSN2(ret, *node_location, toregexp, INT2FIX(parse_regexp_flags(node) & 0xFF), INT2FIX(fragments.stack_size));
     }
     else if (dynamic) {
-        PUSH_INSN1(ret, *node_location, concatstrings, INT2FIX(stack_size));
+        PUSH_INSN1(ret, *node_location, concatstrings, INT2FIX(fragments.stack_size));
     }
 }
 
