@@ -712,6 +712,71 @@ parse_regexp_concat(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_
 
 static void pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, bool popped, pm_scope_node_t *scope_node);
 
+/* Return true if the interpolated expression is known to produce a string. */
+static bool
+pm_string_result_p(const pm_node_t *node)
+{
+    while (node != NULL) {
+        switch (PM_NODE_TYPE(node)) {
+          case PM_STRING_NODE:
+          case PM_INTERPOLATED_STRING_NODE:
+          case PM_SOURCE_FILE_NODE:
+            return true;
+          case PM_EMBEDDED_STATEMENTS_NODE:
+            node = (const pm_node_t *) ((const pm_embedded_statements_node_t *) node)->statements;
+            break;
+          case PM_STATEMENTS_NODE: {
+            const pm_statements_node_t *cast = (const pm_statements_node_t *) node;
+            if (cast->body.size != 1 || PM_NODE_FLAG_P(node, PM_STATEMENTS_FLAGS_LEADING_SEMICOLON)) return false;
+            node = cast->body.nodes[0];
+            // A plain begin/end in statement position takes its value from its body.
+            if (PM_NODE_TYPE_P(node, PM_BEGIN_NODE)) {
+                const pm_begin_node_t *begin = (const pm_begin_node_t *) node;
+                if (begin->rescue_clause || begin->else_clause || begin->ensure_clause) return false;
+                node = (const pm_node_t *) begin->statements;
+            }
+            break;
+          }
+          case PM_IF_NODE: {
+            const pm_if_node_t *cast = (const pm_if_node_t *) node;
+            const pm_node_t *then_node = (const pm_node_t *) cast->statements;
+            node = cast->subsequent;
+            if (cast->if_keyword_loc.length == 0) {
+                // Each ternary arm is a single expression wrapped in a StatementsNode.
+                then_node = cast->statements->body.nodes[0];
+                node = ((const pm_else_node_t *) node)->statements->body.nodes[0];
+            }
+            if (!pm_string_result_p(then_node)) return false;
+            break;
+          }
+          case PM_UNLESS_NODE: {
+            const pm_unless_node_t *cast = (const pm_unless_node_t *) node;
+            if (!pm_string_result_p((const pm_node_t *) cast->statements)) return false;
+            node = (const pm_node_t *) cast->else_clause;
+            break;
+          }
+          case PM_ELSE_NODE:
+            node = (const pm_node_t *) ((const pm_else_node_t *) node)->statements;
+            break;
+          case PM_AND_NODE: {
+            const pm_and_node_t *cast = (const pm_and_node_t *) node;
+            if (!pm_string_result_p(cast->right)) return false;
+            node = cast->left;
+            break;
+          }
+          case PM_OR_NODE: {
+            const pm_or_node_t *cast = (const pm_or_node_t *) node;
+            if (!pm_string_result_p(cast->right)) return false;
+            node = cast->left;
+            break;
+          }
+          default:
+            return false;
+        }
+    }
+    return false;
+}
+
 static int
 pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_list_t *parts, const pm_node_location_t *node_location, LINK_ANCHOR *const ret, bool popped, pm_scope_node_t *scope_node, rb_encoding *implicit_regexp_encoding, rb_encoding *explicit_regexp_encoding, bool mutable_result, bool frozen_result)
 {
@@ -796,15 +861,13 @@ pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_list_t *parts, const
 
             PM_COMPILE_NOT_POPPED(part);
 
-            const pm_node_location_t current_location = PM_NODE_START_LOCATION(part);
-            PUSH_INSN(ret, current_location, dup);
-
-            {
+            if (!pm_string_result_p(part)) {
+                const pm_node_location_t current_location = PM_NODE_START_LOCATION(part);
+                PUSH_INSN(ret, current_location, dup);
                 const struct rb_callinfo *callinfo = new_callinfo(iseq, idTo_s, 0, VM_CALL_FCALL | VM_CALL_ARGS_SIMPLE, NULL, FALSE);
                 PUSH_INSN1(ret, current_location, objtostring, callinfo);
+                PUSH_INSN(ret, current_location, anytostring);
             }
-
-            PUSH_INSN(ret, current_location, anytostring);
 
             current_string = Qnil;
             stack_size++;
