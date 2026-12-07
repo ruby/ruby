@@ -298,6 +298,33 @@ trim_zeros(const char *buf, int len)
     return len;
 }
 
+static inline uint64_t
+rotr64(uint64_t x, int s)
+{
+    return (x >> s) | (x << (64 - s));
+}
+
+/*
+ * strip_zeros removes the trailing decimal zeros of x, which is not 0, and
+ * returns how many it removed in *z. x is divisible by 10**k exactly when
+ * x times the inverse of 5**k mod 2**64, rotated right by k, is at most
+ * (2**64-1) / 10**k.
+ */
+static uint64_t
+strip_zeros(uint64_t x, int *z)
+{
+    uint64_t d;
+
+    *z = 0;
+    if ((d = rotr64(x * UINT64_C(0xcccccccccccccccd), 1)) > UINT64_MAX / 10) return x;
+    x = d, *z += 1;
+    if ((d = rotr64(x * UINT64_C(0xc767074b22e90e21), 8)) <= UINT64_MAX / 100000000) x = d, *z += 8;
+    if ((d = rotr64(x * UINT64_C(0xd288ce703afb7e91), 4)) <= UINT64_MAX / 10000) x = d, *z += 4;
+    if ((d = rotr64(x * UINT64_C(0x8f5c28f5c28f5c29), 2)) <= UINT64_MAX / 100) x = d, *z += 2;
+    if ((d = rotr64(x * UINT64_C(0xcccccccccccccccd), 1)) <= UINT64_MAX / 10) x = d, *z += 1;
+    return x;
+}
+
 /*
  * shortest computes the shortest formatting of m * 2**e,
  * using as few digits as possible that will still round trip
@@ -329,9 +356,10 @@ shortest(uint64_t m, int e, int *pp)
     d = dmax / 10;
     if (d * 10 >= dmin) {
         p--;
-        while (d != 0 && d % 10 == 0) {
-            d /= 10;
-            p--;
+        if (d != 0) {
+            int z;
+            d = strip_zeros(d, &z);
+            p -= z;
         }
     }
     else {
