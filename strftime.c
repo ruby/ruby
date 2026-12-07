@@ -231,7 +231,7 @@ static char *
 format_number(char *s, unsigned long u, char sign, int width, char padding)
 {
 	char buf[sizeof(long) * CHAR_BIT / 3 + 1];
-	char *const buf_end = buf + sizeof(buf);
+	char *const buf_end = buf + numberof(buf);
 	char *p = buf_end;
 	ptrdiff_t n;
 
