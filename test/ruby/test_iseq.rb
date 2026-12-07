@@ -414,6 +414,42 @@ class TestISeq < Test::Unit::TestCase
     assert_equal [0, 1, 2, 3] * repeat, ic_indexes
   end
 
+  def test_constant_cache_registers_again_after_clear
+    assert_separately([], <<~'RUBY')
+      module CCA1; module Mid; Leaf = :a1; end; end
+      module CCA2; module Mid; Leaf = :a2; end; end
+      CCNs = CCA1
+      def cc_leaf = CCNs::Mid::Leaf
+
+      assert_equal :a1, cc_leaf
+      Object.send(:remove_const, :CCNs)
+      CCNs = CCA2
+      assert_equal :a2, cc_leaf
+
+      # The clear above dropped the IC from the CCNs set only; each segment must still invalidate it.
+      before = RubyVM.stat(:constant_cache_invalidations)
+      CCA2::Mid.send(:remove_const, :Leaf)
+      CCA2::Mid.const_set(:Leaf, :leaf)
+      assert_equal :leaf, cc_leaf
+      CCA2.send(:remove_const, :Mid)
+      CCA2.const_set(:Mid, Module.new.tap { _1.const_set(:Leaf, :mid) })
+      assert_equal :mid, cc_leaf
+      Object.send(:remove_const, :CCNs)
+      CCNs = CCA1
+      assert_equal :a1, cc_leaf
+
+      # A cleared IC is no longer walked until it fills again.
+      walked = RubyVM.stat(:constant_cache_invalidations)
+      CCA1::Mid.send(:remove_const, :Leaf)
+      CCA1::Mid.const_set(:Leaf, :again)
+      CCA1::Mid.send(:remove_const, :Leaf)
+      CCA1::Mid.const_set(:Leaf, :again2)
+      assert_equal walked + 1, RubyVM.stat(:constant_cache_invalidations)
+      assert_equal :again2, cc_leaf
+      assert_operator before, :<, walked
+    RUBY
+  end
+
   def iseq_eval(source, ...)
     iseq = ISeq.compile(source, ...)
     iseq.eval
