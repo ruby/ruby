@@ -5,6 +5,19 @@
 #include "ruby.h"
 #include "ruby/encoding.h"
 #include "ruby/util.h"
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+# include "ruby/atomic.h"
+# include "ruby/ractor.h"
+# ifndef RUBY_ATOMIC_PTR_LOAD /* before Ruby 3.3 */
+#  define RUBY_ATOMIC_PTR_LOAD(var) (*(volatile VALUE *)&(var))
+# endif
+#else /* no Ractors before Ruby 3.0 */
+# define RUBY_ATOMIC_PTR_LOAD(var) (var)
+# define RUBY_ATOMIC_VALUE_CAS(var, oldval, newval) ((var) = (newval), (oldval))
+#endif
+#ifndef HAVE_RB_RACTOR_MAKE_SHAREABLE /* before Ruby 3.0, and TruffleRuby */
+# define rb_ractor_make_shareable(obj) rb_obj_freeze(obj)
+#endif
 
 #ifndef HAVE_RB_LEN_T
 typedef long rb_len_t;
@@ -4147,8 +4160,8 @@ rt_complete_frags(VALUE klass, VALUE hash)
     rb_len_t e;
     VALUE k, a, d;
 
-    if (NIL_P(tab)) {
-	tab = f_frozen_ary(11,
+    if (NIL_P((VALUE)RUBY_ATOMIC_PTR_LOAD(tab))) {
+	VALUE t = f_frozen_ary(11,
 			  f_frozen_ary(2,
 				      sym("time"),
 				      f_frozen_ary(3,
@@ -4237,7 +4250,9 @@ rt_complete_frags(VALUE klass, VALUE hash)
 						  sym("hour"),
 						  sym("min"),
 						  sym("sec"))));
-	rb_gc_register_mark_object(tab);
+	rb_ractor_make_shareable(t);
+	if (NIL_P(RUBY_ATOMIC_VALUE_CAS(tab, Qnil, t)))
+	    rb_gc_register_mark_object(t);
     }
 
     k = a = Qnil;

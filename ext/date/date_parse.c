@@ -6,6 +6,19 @@
 #include "ruby/encoding.h"
 #include "ruby/re.h"
 #include "ruby/util.h"
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+# include "ruby/atomic.h"
+# include "ruby/ractor.h"
+# ifndef RUBY_ATOMIC_PTR_LOAD /* before Ruby 3.3 */
+#  define RUBY_ATOMIC_PTR_LOAD(var) (*(volatile VALUE *)&(var))
+# endif
+#else /* no Ractors before Ruby 3.0 */
+# define RUBY_ATOMIC_PTR_LOAD(var) (var)
+# define RUBY_ATOMIC_VALUE_CAS(var, oldval, newval) ((var) = (newval), (oldval))
+#endif
+#ifndef HAVE_RB_RACTOR_MAKE_SHAREABLE /* before Ruby 3.0, and TruffleRuby */
+# define rb_ractor_make_shareable(obj) rb_obj_freeze(obj)
+#endif
 
 #ifndef HAVE_RB_LEN_T
 typedef long rb_len_t;
@@ -291,21 +304,21 @@ s3e(VALUE hash, VALUE y, VALUE m, VALUE d, int bc)
 #define EOS "\\s*\\z"
 #endif
 
-static VALUE
-regcomp(const char *source, long len, int opt)
+static void
+regcomp(VALUE *pat, const char *source, long len, int opt)
 {
-    VALUE pat;
+    VALUE re = rb_reg_new(source, len, opt);
 
-    pat = rb_reg_new(source, len, opt);
-    rb_obj_freeze(pat);
-    rb_gc_register_mark_object(pat);
-    return pat;
+    rb_ractor_make_shareable(re);
+    /* another Ractor may have stored one first */
+    if (NIL_P(RUBY_ATOMIC_VALUE_CAS(*pat, Qnil, re)))
+	rb_gc_register_mark_object(re);
 }
 
 #define REGCOMP(pat,opt) \
 do { \
-    if (NIL_P(pat)) \
-	pat = regcomp(pat##_source, sizeof pat##_source - 1, opt); \
+    if (NIL_P((VALUE)RUBY_ATOMIC_PTR_LOAD(pat))) \
+	regcomp(&pat, pat##_source, sizeof pat##_source - 1, opt); \
 } while (0)
 
 #define REGCOMP_0(pat) REGCOMP(pat, 0)
