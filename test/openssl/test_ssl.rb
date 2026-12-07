@@ -1131,6 +1131,20 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
       assert_equal(true,  OpenSSL::SSL.verify_certificate_identity(cert, '0013:0000:0000:0000:0000:0000:0000:0017'))
       assert_equal(false,  OpenSSL::SSL.verify_certificate_identity(cert, '1313:0000:0000:0000:0000:0000:0000:0017'))
     end
+
+    # Malformed SANs
+    cert = OpenSSL::X509::Certificate.new
+    bad_gn = OpenSSL::ASN1::ASN1Data.new(
+      [OpenSSL::ASN1::IA5String("a.example")], 2, :CONTEXT_SPECIFIC,
+    )
+    san = OpenSSL::ASN1::Sequence([bad_gn])
+    cert.add_extension(OpenSSL::X509::Extension.new("subjectAltName", san))
+    assert_false(OpenSSL::SSL.verify_certificate_identity(cert, "a.example"))
+
+    cert = OpenSSL::X509::Certificate.new
+    bad_san = "\x01\x02xx"
+    cert.add_extension(OpenSSL::X509::Extension.new("subjectAltName", bad_san))
+    assert_false(OpenSSL::SSL.verify_certificate_identity(cert, "a.example"))
   end
 
   def test_verify_hostname

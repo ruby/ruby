@@ -275,14 +275,20 @@ module OpenSSL
       should_verify_common_name = true
       cert.extensions.each{|ext|
         next if ext.oid != "subjectAltName"
-        ostr = OpenSSL::ASN1.decode(ext.to_der).value.last
-        sequence = OpenSSL::ASN1.decode(ostr.value)
+        sequence = OpenSSL::ASN1.decode(ext.value_der)
+        unless sequence.is_a?(OpenSSL::ASN1::Sequence) &&
+            sequence.value.is_a?(Array)
+          return false
+        end
         sequence.value.each{|san|
+          return false unless san.tag_class == :CONTEXT_SPECIFIC
           case san.tag
           when 2 # dNSName in GeneralName (RFC5280)
+            return false unless san.value.is_a?(String)
             should_verify_common_name = false
             return true if verify_hostname(hostname, san.value)
           when 7 # iPAddress in GeneralName (RFC5280)
+            return false unless san.value.is_a?(String)
             should_verify_common_name = false
             if san.value.size == 4 || san.value.size == 16
               begin
@@ -300,6 +306,10 @@ module OpenSSL
           end
         }
       end
+      return false
+    rescue OpenSSL::OpenSSLError
+      # Malformed DER encoding, or extensions or subject contain an OID that
+      # is too long for OpenSSL to process
       return false
     end
     module_function :verify_certificate_identity
