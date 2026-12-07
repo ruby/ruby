@@ -7036,11 +7036,12 @@ rb_vm_opt_getconstant_path(rb_execution_context_t *ec, rb_control_frame_t *const
     else {
         ruby_vm_constant_cache_misses++;
         val = vm_get_ev_const_chain(ec, const_path);
-        vm_ic_track_const_chain(GET_CFP(), ic, const_path);
         struct iseq_inline_constant_cache_entry *filled = vm_ic_update(ec, CFP_ISEQ(GET_CFP()), ic, val, GET_EP());
+        vm_ic_track_const_chain(GET_CFP(), ic, const_path);
 
-        // Another Ractor may have redefined the constant after the lookup above.
-        // So we must lookup again in case we accidentally refilled the cache with a stale value.
+        // Another Ractor may have redefined the constant after the lookup above, or before
+        // this IC was tracked, in which case its clear didn't see it.
+        // So we must lookup again, after tracking, in case we filled the cache with a stale value.
         if (filled && rb_multi_ractor_p()) {
             VALUE recheck = vm_get_ev_const_chain(ec, const_path);
             if (recheck != val || ruby_vm_const_missing_count > 0) {

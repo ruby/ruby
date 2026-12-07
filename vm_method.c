@@ -341,6 +341,14 @@ rb_clear_constant_cache_for_id(ID id)
             set_table *ics = (set_table *)lookup_result;
             set_table_foreach(ics, rb_clear_constant_cache_for_id_i, (st_data_t) NULL);
             ruby_vm_constant_cache_invalidations += ics->num_entries;
+
+            // Every IC of the set is empty now and registers again on its next fill.
+            // Freeing the set saves us from walking over not yet refilled ICs on the next invalidation
+            // and help keep the set smaller as some ICs are only used at boot time.
+            if (id != vm->inserting_constant_cache_id) {
+                rb_id_table_delete(&vm->constant_cache, id);
+                set_free_table(ics);
+            }
         }
     }
 
