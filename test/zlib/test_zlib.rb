@@ -2362,6 +2362,12 @@ if defined? Zlib
       end
     end
 
+    def test_gunzip_unknown_flags
+      src = %w[1f8b08800000000000034bcbcf07002165738c03000000].pack("H*")
+      e = assert_raise(Zlib::GzipFile::Error) { Zlib.gunzip(src) }
+      assert_equal("unknown flags 0x80", e.message)
+    end
+
     # Zlib.gunzip input is always considered a binary string, regardless of its String#encoding.
     def test_gunzip_encoding
       #                vvvvvvvv = mtime, but valid UTF-8 string of U+0080
