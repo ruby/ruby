@@ -847,14 +847,11 @@ prepare_iseq_build(rb_iseq_t *iseq,
     return Qtrue;
 }
 
-STATIC_ASSERT(iseq_insn_info_header_alignment, offsetof(struct iseq_insn_info, entries) % sizeof(uint64_t) == 0);
-STATIC_ASSERT(iseq_insn_info_entry_alignment, sizeof(struct iseq_insn_info_entry) % sizeof(uint64_t) == 0);
-
 static inline size_t
 iseq_insn_info_index_offset(unsigned int size, unsigned int node_ids_size)
 {
-    return offsetof(struct iseq_insn_info, entries) + size * sizeof(struct iseq_insn_info_entry) +
-        roomof(node_ids_size, sizeof(uint64_t)) * sizeof(uint64_t);
+    size_t end = offsetof(struct iseq_insn_info, entries) + size * sizeof(struct iseq_insn_info_entry) + node_ids_size;
+    return roomof(end, sizeof(uint64_t)) * sizeof(uint64_t);
 }
 
 static inline const struct succ_index_table *
