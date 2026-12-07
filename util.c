@@ -738,8 +738,4 @@ ruby_hdtoa(double d, const char *xdigs, int ndigits, int *decpt, int *sign, char
     return len;
 }
 
-#undef strtod
-#define strtod ruby_strtod
-#undef dtoa
-#define dtoa ruby_dtoa
-#include "missing/dtoa.c"
+#include "fpfmt.c"

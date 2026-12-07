@@ -1051,6 +1051,18 @@ class TestFloat < Test::Unit::TestCase
     end;
   end
 
+  def test_long_string_near_halfway
+    half = "1.00000000000000011102230246251565404236316680908203125"
+    assert_equal(1.0, half.to_f)
+    assert_equal(1.0.next_float, (half + "0" * 100 + "1").to_f)
+    assert_equal(1.0, (half.chop + "4" + "9" * 100).to_f)
+
+    s = "3.179055727000825029147945418644926530610754277533400014735521263865692904491273797560040256249009e-309"
+    assert_equal(Float("0x0.249366c01b64ep-1022"), s.to_f)
+    s = "2.99999999999999998719917748635423793361865272445272834465941888720419586130379556976117853012572218835789144762170661736741918720000000000000000000000001e+175"
+    assert_equal(Float("0x1.e52e52f6da42ap+582"), s.to_f)
+  end
+
   def test_next_float
     smallest = 0.0.next_float
     assert_equal(-Float::MAX, (-Float::INFINITY).next_float)
