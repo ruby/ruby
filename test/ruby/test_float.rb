@@ -237,11 +237,35 @@ class TestFloat < Test::Unit::TestCase
 
   def test_to_s
     inf = Float::INFINITY
-    assert_equal("Infinity", inf.to_s)
-    assert_equal("-Infinity", (-inf).to_s)
-    assert_equal("NaN", (inf / inf).to_s)
-
-    assert_equal("1.0e+18", 1000_00000_00000_00000.0.to_s)
+    nan = inf / inf
+    [
+      [0.0, "0.0"],
+      [-0.0, "-0.0"],
+      [0.1, "0.1"],
+      [-1.25, "-1.25"],
+      [1.0, "1.0"],
+      [1e-5, "1.0e-05"],
+      [1e-4, "0.0001"],
+      [1e14, "100000000000000.0"],
+      [1e15, "1.0e+15"],
+      [-1e15, "-1.0e+15"],
+      [1e15.next_float, "1000000000000000.1"],
+      [1e16, "1.0e+16"],
+      [1000_00000_00000_00000.0, "1.0e+18"],
+      [1e23, "1.0e+23"],
+      [0.0.next_float, "5.0e-324"],
+      [Float::MIN.prev_float, "2.225073858507201e-308"],
+      [Float::MIN, "2.2250738585072014e-308"],
+      [Float::MAX, "1.7976931348623157e+308"],
+      [inf, "Infinity"],
+      [-inf, "-Infinity"],
+      [nan, "NaN"],
+      [-nan, "NaN"],
+    ].each do |value, expected|
+      result = value.to_s
+      assert_equal(expected, result)
+      assert_equal(Encoding::US_ASCII, result.encoding, expected)
+    end
 
     bug3273 = '[ruby-core:30145]'
     [0.21611564636388508, 0.56].each do |f|
