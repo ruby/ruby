@@ -616,6 +616,7 @@ multadd(Bigint *b, int m, int a)   /* multiply by m and add a */
     return b;
 }
 
+#ifndef USE_USCALE_STRTOD
 static Bigint *
 s2b(const char *s, int nd0, int nd, ULong y9)
 {
@@ -654,6 +655,7 @@ s2b(const char *s, int nd0, int nd, ULong y9)
     }
     return b;
 }
+#endif /* !USE_USCALE_STRTOD */
 
 static int
 hi0bits(register ULong x)
@@ -1081,6 +1083,7 @@ diff(Bigint *a, Bigint *b)
     return c;
 }
 
+#ifndef USE_USCALE_STRTOD
 static double
 ulp(double x_)
 {
@@ -1183,6 +1186,7 @@ ret_d:
 #endif
     return dval(d);
 }
+#endif /* !USE_USCALE_STRTOD */
 
 static Bigint *
 d2b(double d_, int *e, int *bits)
@@ -1322,6 +1326,7 @@ d2b(double d_, int *e, int *bits)
 #undef d0
 #undef d1
 
+#ifndef USE_USCALE_STRTOD
 static double
 ratio(Bigint *a, Bigint *b)
 {
@@ -1357,6 +1362,7 @@ ratio(Bigint *a, Bigint *b)
 #endif
     return dval(da) / dval(db);
 }
+#endif /* !USE_USCALE_STRTOD */
 
 static const double
 tens[] = {
@@ -1371,6 +1377,7 @@ tens[] = {
 static const double
 #ifdef IEEE_Arith
 bigtens[] = { 1e16, 1e32, 1e64, 1e128, 1e256 };
+#ifndef USE_USCALE_STRTOD
 static const double tinytens[] = { 1e-16, 1e-32, 1e-64, 1e-128,
 #ifdef Avoid_Underflow
     9007199254740992.*9007199254740992.e-256
@@ -1382,6 +1389,7 @@ static const double tinytens[] = { 1e-16, 1e-32, 1e-64, 1e-128,
 /* The factor of 2^53 in tinytens[4] helps us avoid setting the underflow */
 /* flag unnecessarily.  It leads to a song and dance at the end of strtod. */
 #define Scale_Bit 0x10
+#endif
 #define n_bigtens 5
 #else
 #ifdef IBM
@@ -1395,6 +1403,7 @@ static const double tinytens[] = { 1e-16, 1e-32 };
 #endif
 #endif
 
+#ifndef USE_USCALE_STRTOD
 #ifndef IEEE_Arith
 #undef INFNAN_CHECK
 #endif
@@ -2444,6 +2453,7 @@ ret:
         *se = (char *)s;
     return sign ? -dval(rv) : dval(rv);
 }
+#endif /* !USE_USCALE_STRTOD */
 
 NO_SANITIZE("unsigned-integer-overflow", static int quorem(Bigint *b, Bigint *S));
 static int
