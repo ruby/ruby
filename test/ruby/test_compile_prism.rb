@@ -721,6 +721,15 @@ module Prism
       RUBY
     end
 
+    def test_literal_content_in_command_heredoc
+      assert_prism_eval(<<~'RUBY')
+        def self.`(command) = [command, command.frozen?]
+        <<~`COMMAND`
+          echo#{""}
+        COMMAND
+      RUBY
+    end
+
     def test_MatchLastLineNode
       assert_prism_eval("if /foo/; end")
       assert_prism_eval("if /foo/i; end")
