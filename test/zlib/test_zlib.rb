@@ -742,6 +742,23 @@ if defined? Zlib
       assert_equal "A" * 12_000, z.inflate("", buffer: buf)
     end
 
+    def test_inflate_buffer_frozen_while_handling_need_dict
+      dict = "dictionary-" * 4
+      d = Zlib::Deflate.new
+      d.set_dictionary(dict)
+      deflated = d.deflate("A" * 12_000, Zlib::FINISH)
+
+      # Kernel#freeze keeps the spare capacity that String#freeze trims, so
+      # the retry has room to write without growing the buffer.
+      z = Zlib::Inflate.new
+      buf = "\0".b * (1 << 15)
+      assert_raise(Zlib::NeedDict) { z.inflate(deflated, buffer: buf) }
+      z.set_dictionary(dict)
+      Kernel.instance_method(:freeze).bind_call(buf)
+      assert_raise(FrozenError) { z.inflate("", buffer: buf) }
+      assert_equal "A" * 12_000, z.inflate("", buffer: String.new)
+    end
+
     def test_inflate_buffer_locked_by_another_thread
       omit 'IO#read does not lock the buffer' if RUBY_ENGINE == 'truffleruby'
 
@@ -750,25 +767,37 @@ if defined? Zlib
       d.set_dictionary(dict)
       deflated = d.deflate("A" * 12_000, Zlib::FINISH)
 
-      # The buffer is kept across NeedDict, so the retry locks it without
-      # modifying it first. It is long enough that the first call keeps its
-      # capacity, and it gets a few bytes so that IO#read up to Ruby 3.1
-      # does not resize it.
-      z = Zlib::Inflate.new
-      buf = "\0".b * (1 << 15)
-      assert_raise(Zlib::NeedDict) { z.inflate(deflated, buffer: buf) }
-      z.set_dictionary(dict)
-      buf << "...."
+      # The buffer is kept across NeedDict. It is long enough that the first
+      # call keeps its capacity, and it gets a few bytes so that IO#read up
+      # to Ruby 3.1 does not resize it.
+      [false, true].each do |lock_in_to_str|
+        z = Zlib::Inflate.new
+        buf = "\0".b * (1 << 15)
+        assert_raise(Zlib::NeedDict) { z.inflate(deflated, buffer: buf) }
+        z.set_dictionary(dict)
+        buf << "...."
 
-      IO.pipe do |r, w|
-        reader = Thread.new { r.read(3, buf) }
-        Thread.pass until reader.stop?
-        assert_raise(RuntimeError) { z.inflate("", buffer: buf) }
-        w.write("foo")
-        assert_equal "foo", reader.value
+        IO.pipe do |r, w|
+          reader = nil
+          lock = -> do
+            reader = Thread.new { r.read(3, buf) }
+            Thread.pass until reader.stop?
+          end
+          src = ""
+          if lock_in_to_str
+            # lock the buffer while the input is converted
+            src = Object.new
+            src.define_singleton_method(:to_str) { lock.(); "" }
+          else
+            lock.()
+          end
+          assert_raise(RuntimeError) { z.inflate(src, buffer: buf) }
+          w.write("foo")
+          assert_equal "foo", reader.value
+        end
+        buf.clear
+        assert_equal "A" * 12_000, z.inflate("", buffer: buf)
       end
-      buf.clear
-      assert_equal "A" * 12_000, z.inflate("", buffer: buf)
     end
 
     def test_inflate_chunked_break
