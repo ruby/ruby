@@ -666,6 +666,28 @@ native_main_thread_atfork(void)
 extern void *STACK_END_ADDRESS;
 #endif
 
+#if defined(__linux__) && !MAINSTACKADDR_AVAILABLE && defined(HAVE_GETRLIMIT)
+/* Returns the end of the memory mapping containing addr, or 0 if unknown.
+ * Like pthread_getattr_np() in glibc, this reads /proc/self/maps. */
+static uintptr_t
+linux_mapping_end(const void *addr)
+{
+    FILE *maps = fopen("/proc/self/maps", "r");
+    unsigned long start, end;
+    uintptr_t result = 0;
+
+    if (!maps) return 0;
+    while (fscanf(maps, "%lx-%lx %*[^\n]", &start, &end) == 2) {
+        if (start <= (uintptr_t)addr && (uintptr_t)addr < end) {
+            result = end;
+            break;
+        }
+    }
+    fclose(maps);
+    return result;
+}
+#endif
+
 static void
 native_thread_init_main_thread_stack(void *addr)
 {
@@ -715,6 +737,17 @@ native_thread_init_main_thread_stack(void *addr)
         }
         else {
             space = (size_t)addr - ((size_t)((char *)addr - size) / RB_THREAD_PAGE_SIZE + 1) * RB_THREAD_PAGE_SIZE;
+#if defined(__linux__) && !MAINSTACKADDR_AVAILABLE
+            /* The kernel limits the stack size from the end of the stack mapping, which is above addr by the
+             * size of the arguments, the environment and the auxiliary vector. Without this, the stack limit
+             * would be too low by that size, and a fault at the actual end of the stack would not be detected
+             * as a stack overflow by ruby_stack_overflowed_p(). */
+            uintptr_t mapping_end = linux_mapping_end(addr);
+            if (mapping_end && size < mapping_end) {
+                uintptr_t limit = (mapping_end - size + RB_THREAD_PAGE_SIZE - 1) / RB_THREAD_PAGE_SIZE * RB_THREAD_PAGE_SIZE;
+                if (limit < (uintptr_t)addr) space = (uintptr_t)addr - limit;
+            }
+#endif
         }
         native_main_thread.stack_maxsize = space;
 #endif
