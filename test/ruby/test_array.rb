@@ -1978,6 +1978,12 @@ class TestArray < Test::Unit::TestCase
 
     assert_equal("[2, 3]", [1,2,3].slice!(1,10000).inspect, "moved from btest/knownbug")
 
+    len_max = RbConfig::LIMITS['RB_LEN_MAX']
+    a = @cls[1, 2, 3]
+    s = a.slice!(1, len_max)
+    assert_equal_instance([2, 3], s)
+    assert_equal(@cls[1], a)
+
     assert_raise(ArgumentError) { @cls[1].slice! }
     assert_raise(ArgumentError) { @cls[1].slice!(0, 0, 0) }
   end
