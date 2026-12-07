@@ -28,6 +28,9 @@
 #ifdef HAVE_SYS_PRCTL_H
 #include <sys/prctl.h>
 #endif
+#ifdef HAVE_SYS_AUXV_H
+#include <sys/auxv.h>
+#endif
 #if defined(HAVE_SYS_TIME_H)
 #include <sys/time.h>
 #endif
@@ -666,25 +669,20 @@ native_main_thread_atfork(void)
 extern void *STACK_END_ADDRESS;
 #endif
 
-#if defined(__linux__) && !MAINSTACKADDR_AVAILABLE && defined(HAVE_GETRLIMIT)
-/* Returns the end of the memory mapping containing addr, or 0 if unknown.
- * Like pthread_getattr_np() in glibc, this reads /proc/self/maps. */
+#if defined(__linux__) && !MAINSTACKADDR_AVAILABLE && defined(HAVE_GETRLIMIT) && defined(HAVE_GETAUXVAL) && defined(AT_EXECFN)
+# define USE_MAIN_STACK_MAPPING_END 1
+/* Returns the end of the main thread stack mapping, or 0 if unknown.
+ * Linux copies the executable file name (AT_EXECFN) to the top of that mapping, followed by a NULL pointer. */
 static uintptr_t
-linux_mapping_end(const void *addr)
+linux_main_stack_mapping_end(void)
 {
-    FILE *maps = fopen("/proc/self/maps", "r");
-    unsigned long start, end;
-    uintptr_t result = 0;
+    const char *execfn = (const char *)getauxval(AT_EXECFN);
+    uintptr_t end;
 
-    if (!maps) return 0;
-    while (fscanf(maps, "%lx-%lx %*[^\n]", &start, &end) == 2) {
-        if (start <= (uintptr_t)addr && (uintptr_t)addr < end) {
-            result = end;
-            break;
-        }
-    }
-    fclose(maps);
-    return result;
+    if (!execfn) return 0;
+    end = (uintptr_t)execfn + strlen(execfn) + 1 + sizeof(void *);
+    if (end % RB_THREAD_PAGE_SIZE != 0) return 0; /* not the expected layout */
+    return end;
 }
 #endif
 
@@ -737,13 +735,13 @@ native_thread_init_main_thread_stack(void *addr)
         }
         else {
             space = (size_t)addr - ((size_t)((char *)addr - size) / RB_THREAD_PAGE_SIZE + 1) * RB_THREAD_PAGE_SIZE;
-#if defined(__linux__) && !MAINSTACKADDR_AVAILABLE
+#ifdef USE_MAIN_STACK_MAPPING_END
             /* The kernel limits the stack size from the end of the stack mapping, which is above addr by the
              * size of the arguments, the environment and the auxiliary vector. Without this, the stack limit
              * would be too low by that size, and a fault at the actual end of the stack would not be detected
              * as a stack overflow by ruby_stack_overflowed_p(). */
-            uintptr_t mapping_end = linux_mapping_end(addr);
-            if (mapping_end && size < mapping_end) {
+            uintptr_t mapping_end = linux_main_stack_mapping_end();
+            if (mapping_end > (uintptr_t)addr && size < mapping_end) {
                 uintptr_t limit = (mapping_end - size + RB_THREAD_PAGE_SIZE - 1) / RB_THREAD_PAGE_SIZE * RB_THREAD_PAGE_SIZE;
                 if (limit < (uintptr_t)addr) space = (uintptr_t)addr - limit;
             }
