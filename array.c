@@ -4471,7 +4471,7 @@ ary_slice_bang_by_rb_ary_splice(VALUE ary, rb_len_t pos, rb_len_t len)
     else if (orig_len < pos) {
         return Qnil;
     }
-    if (orig_len < pos + len) {
+    if (len > orig_len - pos) {
         len = orig_len - pos;
     }
     if (len == 0) {

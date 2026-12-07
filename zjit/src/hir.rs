@@ -256,6 +256,7 @@ pub enum SpecialObjectType {
     VMCore = 1,
     CBase = 2,
     ConstBase = 3,
+    Unset = 4,
 }
 
 impl From<u32> for SpecialObjectType {
@@ -264,6 +265,7 @@ impl From<u32> for SpecialObjectType {
             VM_SPECIAL_OBJECT_VMCORE => SpecialObjectType::VMCore,
             VM_SPECIAL_OBJECT_CBASE => SpecialObjectType::CBase,
             VM_SPECIAL_OBJECT_CONST_BASE => SpecialObjectType::ConstBase,
+            VM_SPECIAL_OBJECT_UNSET => SpecialObjectType::Unset,
             _ => panic!("Invalid special object type: {value}"),
         }
     }
@@ -281,6 +283,7 @@ impl std::fmt::Display for SpecialObjectType {
             SpecialObjectType::VMCore => write!(f, "VMCore"),
             SpecialObjectType::CBase => write!(f, "CBase"),
             SpecialObjectType::ConstBase => write!(f, "ConstBase"),
+            SpecialObjectType::Unset => write!(f, "Unset"),
         }
     }
 }
@@ -969,7 +972,6 @@ pub struct SendDirectData {
     pub cme: *const rb_callable_method_entry_t,
     pub iseq: IseqPtr,
     pub args: Vec<InsnId>,
-    pub kw_bits: u32,
     pub jit_entry_idx: u16,
     pub block: Option<BlockHandler>,
     /// Frame state with the callee's normalized arguments; don't exit with it
@@ -1280,7 +1282,6 @@ pub enum Insn {
         recv: InsnId,
         args: Vec<InsnId>,
         state: InsnId,
-        kw_splat: bool,
     },
     /// Fast-path `yield`: the enclosing frame's block is a known ISEQ block, so push its frame
     /// inline and jump straight to its JIT entry. `iseq` is the comptime-known block iseq; the
@@ -2435,12 +2436,9 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
                 write_separated!(f, ", ", ", ", args);
                 Ok(())
             }
-            Insn::InvokeProc { recv, args, kw_splat, .. } => {
+            Insn::InvokeProc { recv, args, .. } => {
                 write!(f, "InvokeProc {recv}")?;
                 write_separated!(f, ", ", ", ", args);
-                if *kw_splat {
-                    write!(f, ", kw_splat")?;
-                }
                 Ok(())
             }
             Insn::InvokeBlockIseqDirect { iseq, captured, args, .. } => {
@@ -3087,7 +3085,6 @@ enum IseqReturn {
 struct SendDirectArgs {
     state: InsnId,
     args: Vec<InsnId>,
-    kw_bits: u32,
     jit_entry_idx: u16,
 }
 
@@ -3161,8 +3158,6 @@ enum SendDirectArg {
 struct SendDirectCall {
     /// Argument slots in the shape expected by SendDirect.
     args: Vec<SendDirectArg>,
-    /// Optional keyword slots omitted by the caller.
-    kw_bits: u32,
     /// Optional positional entry selected from the caller's argument count.
     jit_entry_idx: u16,
 }
@@ -4284,19 +4279,23 @@ impl Function {
         if 0 != unsafe { iseq.params() }.flags.forwardable() {
             return Ok(SendDirectCall {
                 args: caller_args.original.iter().copied().map(SendDirectArg::Existing).collect(),
-                kw_bits: 0,
                 jit_entry_idx: 0,
             });
         }
         let args = Self::expand_caller_splat_args(caller_args, caller_splat);
         let (args, kw_bits) = Self::plan_send_direct_keyword_arguments(args, caller_args, iseq)
             .map_err(SendDirectFailure::new)?;
-        let (args, jit_entry_idx) = Self::plan_send_direct_rest_parameter(args, iseq)
+        let (mut args, jit_entry_idx) = Self::plan_send_direct_rest_parameter(args, iseq)
             .map_err(SendDirectFailure::new)?;
+        // The hidden kw_bits local sits right after the keyword locals, so pass it
+        // as an ordinary argument. The callee's JIT entry takes it like any other
+        // parameter, and the arguments map 1:1 onto the callee's parameter locals.
+        if callee_kw_bits_local_idx(iseq).is_some() {
+            args.push(SendDirectArg::Constant(VALUE::fixnum_from_usize(kw_bits.to_usize())));
+        }
 
         Ok(SendDirectCall {
             args,
-            kw_bits,
             jit_entry_idx,
         })
     }
@@ -4324,7 +4323,6 @@ impl Function {
         SendDirectArgs {
             state: send_state,
             args,
-            kw_bits: call.kw_bits,
             jit_entry_idx: call.jit_entry_idx,
         }
     }
@@ -5374,9 +5372,9 @@ impl Function {
                                 self.insn_types[recv] = self.infer_type(recv);
                             }
 
-                            let SendDirectArgs { state: send_state, args: send_args, kw_bits, jit_entry_idx } =
+                            let SendDirectArgs { state: send_state, args: send_args, jit_entry_idx } =
                                 self.emit_send_direct_args(block, call, &args, send_frame_state, state);
-                            let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, kw_bits, jit_entry_idx, state: send_state, exit_state: state, block: send_block })));
+                            let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: send_block })));
                             self.make_equal_to(insn_id, replacement);
                         } else if !has_block && def_type == VM_METHOD_TYPE_BMETHOD {
                             let procv = unsafe { rb_get_def_bmethod_proc((*cme).def) };
@@ -5415,9 +5413,9 @@ impl Function {
                                 recv = self.guard_type_recompile(block, recv, Type::from_profiled_type(profiled_type), state, Recompile);
                             }
 
-                            let SendDirectArgs { state: send_state, args: send_args, kw_bits, jit_entry_idx } =
+                            let SendDirectArgs { state: send_state, args: send_args, jit_entry_idx } =
                                 self.emit_send_direct_args(block, call, &args, send_frame_state, state);
-                            let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, kw_bits, jit_entry_idx, state: send_state, exit_state: state, block: None })));
+                            let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: None })));
                             self.make_equal_to(insn_id, replacement);
                         } else if !has_block && def_type == VM_METHOD_TYPE_IVAR && args.is_empty() {
                             // Check singleton class assumption first, before emitting other patchpoints
@@ -5446,6 +5444,13 @@ impl Function {
                                 self.make_equal_to(insn_id, getivar);
                             }
                         } else if let (false, VM_METHOD_TYPE_ATTRSET, &[val]) = (has_block, def_type, args.as_slice()) {
+                            // With a keyword argument, the operand is the keyword's value, but the
+                            // method has to receive a Hash of the keywords.
+                            if flags & VM_CALL_KWARG != 0 {
+                                self.count_complex_call_features(block, insn_id, flags, state);
+                                self.set_dynamic_send_reason(insn_id, ComplexArgPass);
+                                self.push_insn_id(block, insn_id); continue;
+                            }
                             self.push_insn(block, Insn::PatchPoint { invariant: Invariant::MethodRedefined { klass, method: mid, cme: lookup_cme }, state });
                             let id = unsafe { get_cme_def_body_attr_id(cme) };
                             if let Some(profiled_type) = profiled_type {
@@ -5467,7 +5472,9 @@ impl Function {
                             let opt_type: OptimizedMethodType = unsafe { get_cme_def_body_optimized_type(cme) }.into();
                             match (opt_type, args.as_slice()) {
                                 (OptimizedMethodType::Call, _) => {
-                                    if flags & (VM_CALL_ARGS_SPLAT | VM_CALL_KWARG) != 0 {
+                                    // rb_optimized_call doesn't drop a nil or empty keyword splat or convert it
+                                    // to a Hash as the interpreter does, so keyword splats take the generic send.
+                                    if flags & (VM_CALL_ARGS_SPLAT | VM_CALL_KWARG | VM_CALL_KW_SPLAT) != 0 {
                                         self.count_complex_call_features(block, insn_id, flags, state);
                                         self.set_dynamic_send_reason(insn_id, ComplexArgPass);
                                         self.push_insn_id(block, insn_id); continue;
@@ -5481,12 +5488,12 @@ impl Function {
                                     if let Some(profiled_type) = profiled_type {
                                         recv = self.guard_type_recompile(block, recv, Type::from_profiled_type(profiled_type), state, Recompile);
                                     }
-                                    let kw_splat = flags & VM_CALL_KW_SPLAT != 0;
-                                    let invoke_proc = self.push_insn(block, Insn::InvokeProc { recv, args: args.clone(), state, kw_splat });
+                                    let invoke_proc = self.push_insn(block, Insn::InvokeProc { recv, args: args.clone(), state });
                                     self.make_equal_to(insn_id, invoke_proc);
                                 }
                                 (OptimizedMethodType::StructAref, &[]) | (OptimizedMethodType::StructAset, &[_]) => {
-                                    if unspecializable_call_type(flags) {
+                                    // A keyword argument is passed to the setter as a Hash, as for attr_writer
+                                    if unspecializable_call_type(flags) || flags & VM_CALL_KWARG != 0 {
                                         self.count_complex_call_features(block, insn_id, flags, state);
                                         self.set_dynamic_send_reason(insn_id, ComplexArgPass);
                                         self.push_insn_id(block, insn_id); continue;
@@ -5926,7 +5933,8 @@ impl Function {
 
                         // Compute superclass: RCLASS_SUPER(RCLASS_ORIGIN(defined_class))
                         let superclass = unsafe { rb_class_get_superclass(RCLASS_ORIGIN(current_defined_class)) };
-                        if superclass.nil_p() {
+                        // RCLASS_SUPER() is 0 for BasicObject.
+                        if !superclass.test() {
                             self.push_insn_id(block, insn_id);
                             self.set_dynamic_send_reason(insn_id, SuperClassNotFound);
                             continue;
@@ -5966,7 +5974,7 @@ impl Function {
 
                             emit_super_call_guards(self, block, lookup_cme, current_cme, mid, state, frame_state_iseq);
 
-                            let SendDirectArgs { state: send_state, args: send_args, kw_bits, jit_entry_idx } =
+                            let SendDirectArgs { state: send_state, args: send_args, jit_entry_idx } =
                                 self.emit_send_direct_args(block, call, &args, state, state);
                             // Use SendDirect with the super method's CME and ISEQ.
                             let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData {
@@ -5975,7 +5983,6 @@ impl Function {
                                 cme: super_cme,
                                 iseq: super_iseq,
                                 args: send_args,
-                                kw_bits,
                                 jit_entry_idx,
                                 state: send_state,
                                 exit_state: state,
@@ -6257,15 +6264,15 @@ impl Function {
 
                 let send_insn_id = self.blocks[block].insns[send_pos];
                 let send = self.resolve(send_insn_id);
-                let (inline_call, cme, iseq, kw_bits, jit_entry_idx, call_block, state, exit_state, args_len) = match send.insn(self) {
+                let (inline_call, cme, iseq, jit_entry_idx, call_block, state, exit_state, args_len) = match send.insn(self) {
                     Insn::SendDirect(data) => {
-                        let SendDirectData { recv, cme, iseq, kw_bits, jit_entry_idx, block, state, exit_state, .. } = **data;
-                        (InlineCall::Send { recv }, cme, iseq, kw_bits, jit_entry_idx, block, state, exit_state, data.args.len())
+                        let SendDirectData { recv, cme, iseq, jit_entry_idx, block, state, exit_state, .. } = **data;
+                        (InlineCall::Send { recv }, cme, iseq, jit_entry_idx, block, state, exit_state, data.args.len())
                     }
-                    // `can_direct_invoke_block_iseq` only accepts blocks with lead parameters, so it has 0 kw_bits and
-                    // uses JIT entry 0 (no optional arguments). A stack overflow exists with `state` to rerun the `yield`.
+                    // `can_direct_invoke_block_iseq` only accepts blocks with lead parameters, so it uses
+                    // JIT entry 0 (no optional arguments). A stack overflow exists with `state` to rerun the `yield`.
                     &Insn::InvokeBlockIseqDirect { iseq, captured, ref args, state } =>
-                        (InlineCall::InvokeBlock { captured }, ptr::null(), iseq, 0, 0, None, state, state, args.len()),
+                        (InlineCall::InvokeBlock { captured }, ptr::null(), iseq, 0, None, state, state, args.len()),
                     _ => unreachable!("position {send_insn_id} is not a SendDirect or InvokeBlockIseqDirect"),
                 };
                 // TODO(max): If we accept BlockArg here, we need to change the folding of Defined
@@ -6383,8 +6390,9 @@ impl Function {
                 debug_assert!(self.is_send_direct(tail[0]) || self.is_invoke_block_iseq_direct(tail[0]));
 
                 let omitted_opt_num = opt_num - passed_opt_num;
-                let positional_kw_end = lead_num + opt_num + rest_slots + post_num + kw_num;
-                let kw_bits_local_idx = callee_kw_bits_local_idx(iseq);
+                // SendDirect passes the hidden kw_bits local as the argument after the keywords.
+                let kw_bits_slots = usize::from(callee_kw_bits_local_idx(iseq).is_some());
+                let param_args_end = lead_num + opt_num + rest_slots + post_num + kw_num + kw_bits_slots;
                 let callee_entry_body_block = add_result.body_entry_block
                     .expect("inlined compilation always produces a body entry block");
 
@@ -6400,19 +6408,15 @@ impl Function {
                 //     (lead_num..lead_num + passed_opt_num) take args in order.
                 //   * unfilled optional locals (lead_num + passed_opt_num..lead_num + opt_num)
                 //     are nil-initialized; the body's default-init code overwrites them.
-                //   * post-required and keyword locals
-                //     (lead_num + opt_num..lead_num + opt_num + post_num + kw_num) take the
-                //     trailing args, but their position in the local table leaves a gap
-                //     of (opt_num - passed_opt_num) above the args' compact layout, so we
+                //   * post-required, keyword, and hidden kw_bits locals
+                //     (lead_num + opt_num..param_args_end) take the trailing args, but
+                //     their position in the local table leaves a gap of
+                //     (opt_num - passed_opt_num) above the args' compact layout, so we
                 //     shift the arg index down by that amount. Keyword args follow this
                 //     same arithmetic because SendDirect argument planning already
                 //     reordered them into callee table order with defaults filled in.
-                //   * the hidden kw_bits storage local (when the callee has keywords) is
-                //     aliased to the SendDirect's compile-time kw_bits value as a fixnum
-                //     constant. `checkkeyword` lowers to `FixnumBitCheck` against this
-                //     constant, and FrameState materialization on a side exit writes the
-                //     same value back to the runtime frame so a resuming interpreter sees
-                //     the correct bitmask.
+                //     The kw_bits arg is a fixnum constant, so `checkkeyword` in the
+                //     inlined body lowers to a `FixnumBitCheck` against a constant.
                 //   * any remaining non-parameter locals are nil-initialized.
                 let callee_body_params: Vec<InsnId> = self.blocks[callee_entry_body_block].params.clone();
 
@@ -6438,20 +6442,11 @@ impl Function {
                         // Unfilled optional: nil-initialized; default-init code will overwrite.
                         let nil = self.push_insn(block, Insn::Const { val: Const::Value(Qnil) });
                         self.make_equal_to(param_id, nil);
-                    } else if i < positional_kw_end {
-                        // Post-required or keyword local: the arg sits compactly after
-                        // the filled optionals, so shift the arg index down by the gap
+                    } else if i < param_args_end {
+                        // Post-required, keyword, or kw_bits local: the arg sits compactly
+                        // after the filled optionals, so shift the arg index down by the gap
                         // of unfilled optionals between the optional and post regions.
                         self.make_equal_to(param_id, args[i - omitted_opt_num]);
-                    } else if Some(i) == kw_bits_local_idx {
-                        // Hidden kw_bits slot: alias to the SendDirect's compile-time
-                        // value as a fixnum, the same encoding the interpreter uses for
-                        // this hidden local. checkkeyword's FixnumBitCheck will read
-                        // this constant directly inside the inlined body.
-                        let bits_const = self.push_insn(block, Insn::Const {
-                            val: Const::Value(VALUE::fixnum_from_usize(kw_bits as usize)),
-                        });
-                        self.make_equal_to(param_id, bits_const);
                     } else if i < num_locals {
                         // Non-parameter local: nil-initialized.
                         let nil = self.push_insn(block, Insn::Const { val: Const::Value(Qnil) });
@@ -9919,6 +9914,8 @@ fn add_iseq_to_hir(
                     let value_type = SpecialObjectType::from(get_arg(pc, 0).as_u32());
                     let insn = if value_type == SpecialObjectType::VMCore {
                         Insn::Const { val: Const::Value(unsafe { rb_mRubyVMFrozenCore }) }
+                    } else if value_type == SpecialObjectType::Unset {
+                        Insn::Const { val: Const::Value(unsafe { rb_builtin_unset }) }
                     } else {
                         Insn::PutSpecialObject { value_type, state: exit_id }
                     };
@@ -11717,18 +11714,6 @@ fn compile_jit_entry_state(fun: &mut Function, jit_entry_block: BlockId, jit_ent
     // don't compile JIT entries for ISEQ_TYPE_MAIN/ISEQ_TYPE_EVAL.
     let seen_ep_escape = iseq_seen_ep_escape(iseq);
 
-    // If the iseq has keyword parameters, the keyword bits local will be appended to the local table.
-    let kw_bits_idx: Option<usize> = if unsafe { rb_get_iseq_flags_has_kw(iseq) } {
-        let keyword = unsafe { rb_get_iseq_body_param_keyword(iseq) };
-        if !keyword.is_null() {
-            Some(unsafe { (*keyword).bits_start } as usize)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
     let mut arg_idx: u32 = 0;
     // For `def` methods on classes that can only produce heap (non-immediate)
     // instances, `self` is a HeapBasicObject. See `iseq_self_is_heap_object`.
@@ -11741,23 +11726,6 @@ fn compile_jit_entry_state(fun: &mut Function, jit_entry_block: BlockId, jit_ent
         let local = if (lead_num + passed_opt_num..lead_num + opt_num).contains(&local_idx) {
             // Omitted optionals are locals, so they start as nils before their code run
             fun.push_insn(jit_entry_block, Insn::Const { val: Const::Value(Qnil) })
-        } else if Some(local_idx) == kw_bits_idx {
-            // Read the kw_bits value written by the caller to the callee frame.
-            // This tells us which optional keywords were NOT provided and need their defaults evaluated.
-            // Note: The caller writes kw_bits to memory via gen_send_iseq_direct but does NOT pass it
-            // as a C argument, so we must read it from EP memory rather than Param.
-            let ep_offset = local_idx_to_ep_offset(iseq, local_idx);
-            let ep_offset_u32 = u32::try_from(ep_offset)
-                .unwrap_or_else(|_| panic!("Could not convert ep_offset {ep_offset} to u32"));
-            let ep = *ep.get_or_insert_with(|| fun.get_ep(jit_entry_block, 0));
-            fun.get_local_from_ep(
-                jit_entry_block,
-                iseq,
-                ep,
-                ep_offset_u32,
-                0,
-                types::BasicObject,
-            )
         } else if local_idx < param_size {
             let id = unsafe { rb_zjit_local_id(iseq, local_idx.try_into().unwrap()) };
             let local = fun.push_insn(jit_entry_block, Insn::LoadArg { idx: arg_idx, id: id.into(), val_type: types::BasicObject });

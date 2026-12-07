@@ -191,7 +191,7 @@ rb_zjit_profile_enable(const rb_iseq_t *iseq)
         int insn = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_idx]);
         int zjit_insn = vm_bare_insn_to_zjit_insn(insn);
         if (insn != zjit_insn) {
-            ISEQ_BODY(iseq)->iseq_encoded[insn_idx] = (VALUE)insn_table[zjit_insn];
+            ISEQ_BODY(iseq)->iseq_encoded[insn_idx] = vm_insn_repack_insn(ISEQ_BODY(iseq)->iseq_encoded[insn_idx], (VALUE)insn_table[zjit_insn]);
         }
         insn_idx += insn_len(insn);
     }
@@ -229,7 +229,7 @@ rb_zjit_profile_disable(const rb_iseq_t *iseq)
         int insn = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_idx]);
         int bare_insn = vm_zjit_insn_to_bare_insn(insn);
         if (insn != bare_insn) {
-            ISEQ_BODY(iseq)->iseq_encoded[insn_idx] = (VALUE)insn_table[bare_insn];
+            ISEQ_BODY(iseq)->iseq_encoded[insn_idx] = vm_insn_repack_insn(ISEQ_BODY(iseq)->iseq_encoded[insn_idx], (VALUE)insn_table[bare_insn]);
         }
         insn_idx += insn_len(insn);
     }
@@ -251,7 +251,7 @@ rb_zjit_iseq_insn_set(const rb_iseq_t *iseq, unsigned int insn_idx, enum ruby_vm
     RUBY_ASSERT(vm_zjit_insn_to_bare_insn(insn) == (int)bare_insn);
 #endif
     const void *const *insn_table = rb_vm_get_insns_address_table();
-    ISEQ_BODY(iseq)->iseq_encoded[insn_idx] = (VALUE)insn_table[bare_insn];
+    ISEQ_BODY(iseq)->iseq_encoded[insn_idx] = vm_insn_repack_insn(ISEQ_BODY(iseq)->iseq_encoded[insn_idx], (VALUE)insn_table[bare_insn]);
 }
 
 void

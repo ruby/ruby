@@ -320,10 +320,10 @@ impl Assembler {
     /// need to be split with registers after `alloc_regs`, e.g. for `compile_exits`, so
     /// this splits them and uses scratch registers for it.
     pub fn x86_scratch_split(&mut self, block_order: &[BlockId]) {
-        /// For some instructions, we want to be able to lower a 64-bit operand
-        /// without requiring more registers to be available in the register
-        /// allocator. So we just use the SCRATCH0_OPND register temporarily to hold
-        /// the value before we immediately use it.
+        /// For instructions taking a 32-bit immediate sign-extended to 64 bits, we want to be
+        /// able to lower any 64-bit LIR immediate without requiring more registers to be
+        /// available in the register allocator. So we use a scratch register, `scratch_opnd`,
+        /// to temporarily hold the value before we immediately use it.
         fn split_64bit_immediate(asm: &mut Assembler, opnd: Opnd, scratch_opnd: Opnd) -> Opnd {
             match opnd {
                 Opnd::Imm(value) => {
@@ -345,6 +345,29 @@ impl Assembler {
                     }
                 },
                 _ => opnd
+            }
+        }
+
+        /// The smallest operand size in bits, among 8, 16, 32, and 64, that can hold the
+        /// immediate. None when the operand is not an immediate. An operation narrower
+        /// than 64 bits takes an immediate of its own size, so a signed immediate may
+        /// fit as either a signed or an unsigned value. E.g. both -1 and 0xff fit 8 bits.
+        fn immediate_size(opnd: Opnd) -> Option<u8> {
+            match opnd {
+                Opnd::Imm(value) => Some(imm_num_bits(value).min(uimm_num_bits(value as u64))),
+                Opnd::UImm(value) => Some(uimm_num_bits(value)),
+                _ => None,
+            }
+        }
+
+        /// A 64-bit operation with an immediate potentially needs a register, so splitting can
+        /// return a 64-bit operand. To avoid an operand size mismatch with a narrower operation
+        /// (32, 16, or 8 bits), we lower to an x86 immediate if at all possible. Narrower
+        /// operations take an immediate matching their operation size.
+        fn is_narrow_op_imm(sizer: Opnd, opnd: Opnd) -> bool {
+            match (sizer.num_bits(), immediate_size(opnd)) {
+                (Some(operand_size), Some(size)) => operand_size < 64 && size <= operand_size,
+                _ => false,
             }
         }
 
@@ -513,8 +536,10 @@ impl Assembler {
                         asm_mov(asm, *out, *left, SCRATCH0_OPND);
                         *left = *out;
 
-                        // Phase 6: Split large right immediates (>32-bit) into a register.
-                        *right = split_64bit_immediate(asm, *right, SCRATCH1_OPND);
+                        // Phase 6: Split right immediates that the instruction can't encode into a register.
+                        if !is_narrow_op_imm(*out, *right) {
+                            *right = split_64bit_immediate(asm, *right, SCRATCH1_OPND);
+                        }
 
                         // Phase 7: Emit the instruction.
                         asm.push_insn(insn);
@@ -551,20 +576,7 @@ impl Assembler {
                         *right = split_stack_membase(asm, *right, SCRATCH0_OPND);
                         *right = split_if_both_memory(asm, *right, *left, SCRATCH0_OPND);
 
-                        let num_bits = match right {
-                            Opnd::Imm(value) => Some(imm_num_bits(*value).min(uimm_num_bits(*value as u64))),
-                            Opnd::UImm(value) => Some(uimm_num_bits(*value)),
-                            _ => None
-                        };
-
-                        // If the immediate is less than 64 bits (like 32, 16, 8), and the operand
-                        // sizes match, then we can represent it as an immediate in the instruction
-                        // without moving it to a register first.
-                        // IOW, 64 bit immediates must always be moved to a register
-                        // before comparisons, where other sizes may be encoded
-                        // directly in the instruction.
-                        let use_imm = num_bits.is_some() && left.num_bits() == num_bits && num_bits.unwrap() < 64;
-                        if !use_imm {
+                        if !is_narrow_op_imm(*left, *right) {
                             *right = split_64bit_immediate(asm, *right, SCRATCH0_OPND);
                         }
                         asm.push_insn(insn);
@@ -1891,6 +1903,74 @@ mod tests {
     }
 
     #[test]
+    fn test_emit_cmp_narrow_with_imm_fitting_only_unsigned() {
+        // Regression test: operand sizes below 64 bits with a positive signed immediate that has the
+        // operand's sign bit set used to panic. For example, Cmp(Mem8, 0x80_i64) panicked but
+        // Cmp(Mem8, 0x80_u64) worked.
+        let (mut asm, mut cb) = setup_asm();
+        let mem8  = Opnd::mem( 8, Opnd::Reg(RAX_REG), 0);
+        let mem16 = Opnd::mem(16, Opnd::Reg(RAX_REG), 0);
+        let mem32 = Opnd::mem(32, Opnd::Reg(RAX_REG), 0);
+        let reg8  = Opnd::Reg(RCX_REG.with_num_bits( 8));
+        let reg16 = Opnd::Reg(RCX_REG.with_num_bits(16));
+        let reg32 = Opnd::Reg(RCX_REG.with_num_bits(32));
+
+        asm.cmp(mem8,         0x80_i64.into());
+        asm.cmp(mem8,         0x80_u64.into());
+        asm.cmp(reg8,         0x80_i64.into());
+        asm.cmp(reg8,         0x80_u64.into());
+
+        asm.cmp(mem16,      0x8000_i64.into());
+        asm.cmp(mem16,      0x8000_u64.into());
+        asm.cmp(reg16,      0x8000_i64.into());
+        asm.cmp(reg16,      0x8000_u64.into());
+
+        asm.cmp(mem32, 0x8000_0000_i64.into());
+        asm.cmp(mem32, 0x8000_0000_u64.into());
+        asm.cmp(reg32, 0x8000_0000_i64.into());
+        asm.cmp(reg32, 0x8000_0000_u64.into());
+        asm.compile_with_num_regs(&mut cb, 0);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: cmp byte ptr [rax], 0x80
+        0x3: cmp byte ptr [rax], 0x80
+        0x6: cmp cl, 0x80
+        0x9: cmp cl, 0x80
+        0xc: cmp word ptr [rax], 0x8000
+        0x11: cmp word ptr [rax], 0x8000
+        0x16: cmp cx, 0x8000
+        0x1b: cmp cx, 0x8000
+        0x20: cmp dword ptr [rax], 0x80000000
+        0x26: cmp dword ptr [rax], 0x80000000
+        0x2c: cmp ecx, 0x80000000
+        0x32: cmp ecx, 0x80000000
+        ");
+    }
+
+    #[test]
+    fn test_alu_32_bits_with_imm_above_i32_max() {
+        // Regression test: an immediate in 0x8000_0000..=0xffff_ffff fits a 32-bit
+        // operand, but it used to be moved into a 64-bit scratch register as if the
+        // operand were 64 bits, which panicked on mismatched operand sizes.
+        let (mut asm, mut cb) = setup_asm();
+        let sink = Opnd::Reg(RAX_REG.with_num_bits(32));
+
+        let out = asm.add(Opnd::Reg(RCX_REG.with_num_bits(32)), Opnd::Imm(0x8000_0000));
+        asm.mov(sink, out);
+        let out = asm.and(Opnd::mem(32, Opnd::Reg(RCX_REG), 0), Opnd::UImm(0xffff_ffff));
+        asm.mov(sink, out);
+        asm.compile_with_num_regs(&mut cb, 1);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov eax, ecx
+        0x2: add eax, 0x80000000
+        0x8: mov eax, dword ptr [rcx]
+        0xa: and eax, 0xffffffff
+        ");
+        assert_snapshot!(cb.hexdump(), @"89c881c0000000808b0183e0ff");
+    }
+
+    #[test]
     fn test_emit_cmp_mem_32_bits_with_imm_32() {
         let (mut asm, mut cb) = setup_asm();
 
@@ -2356,6 +2436,106 @@ mod tests {
         0x3d: add rdi, r8
         ");
         assert_snapshot!(cb.hexdump(), @"bf01000000be02000000ba03000000b90400000041b8050000005756525141506a00b800000000ffd041584158595a5e5f4801f74889d74801cf4889d74c01c7");
+    }
+
+    #[test]
+    fn test_ccall_register_preservation_with_result() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let v0 = asm.load(1.into());
+        let v1 = asm.load(2.into());
+        let result = asm.ccall(0 as _, vec![]);
+        _ = asm.add(v0, v1);
+        _ = asm.add(result, v0);
+
+        asm.compile_with_num_regs(&mut cb, ALLOC_REGS.len());
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov edi, 1
+        0x5: mov esi, 2
+        0xa: push rdi
+        0xb: push rsi
+        0xc: mov eax, 0
+        0x11: call rax
+        0x13: pop rsi
+        0x14: pop rdi
+        0x15: mov rdx, rax
+        0x18: mov r10, rsi
+        0x1b: mov rsi, rdi
+        0x1e: add rsi, r10
+        0x21: mov r10, rdi
+        0x24: mov rdi, rdx
+        0x27: add rdi, r10
+        ");
+        assert_snapshot!(cb.hexdump(), @"bf01000000be020000005756b800000000ffd05e5f4889c24989f24889fe4c01d64989fa4889d74c01d7");
+    }
+
+    #[test]
+    fn test_ccall_register_preservation_with_result_in_c_ret() {
+        let (mut asm, mut cb) = setup_asm();
+
+        // Keep the other registers busy, so the first result stays in C_RET_OPND across the second call
+        let vals: Vec<_> = (0..ALLOC_REGS.len() - 1).map(|i| asm.load(Opnd::UImm(i as u64))).collect();
+        let v0 = asm.ccall(0 as _, vec![]);
+        let v1 = asm.ccall(0 as _, vec![]);
+        let mut sum = asm.add(v0, v1);
+        for &val in vals.iter() {
+            sum = asm.add(sum, val);
+        }
+
+        asm.compile_with_num_regs(&mut cb, ALLOC_REGS.len());
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov edi, 0
+        0x5: mov esi, 1
+        0xa: mov edx, 2
+        0xf: mov ecx, 3
+        0x14: mov r8d, 4
+        0x1a: mov r11d, 5
+        0x20: mov qword ptr [rbp - 8], r11
+        0x24: push rdi
+        0x25: push rsi
+        0x26: push rdx
+        0x27: push rcx
+        0x28: push r8
+        0x2a: push 0
+        0x2c: mov eax, 0
+        0x31: call rax
+        0x33: pop r8
+        0x35: pop r8
+        0x37: pop rcx
+        0x38: pop rdx
+        0x39: pop rsi
+        0x3a: pop rdi
+        0x3b: push rdi
+        0x3c: push rsi
+        0x3d: push rdx
+        0x3e: push rcx
+        0x3f: push r8
+        0x41: push rax
+        0x42: mov eax, 0
+        0x47: call rax
+        0x49: mov r11, rax
+        0x4c: pop rax
+        0x4d: pop r8
+        0x4f: pop rcx
+        0x50: pop rdx
+        0x51: pop rsi
+        0x52: pop rdi
+        0x53: mov r9, r11
+        0x56: mov r10, r9
+        0x59: mov r9, rax
+        0x5c: add r9, r10
+        0x5f: mov r10, rdi
+        0x62: mov rdi, r9
+        0x65: add rdi, r10
+        0x68: add rdi, rsi
+        0x6b: add rdi, rdx
+        0x6e: add rdi, rcx
+        0x71: add rdi, r8
+        0x74: add rdi, qword ptr [rbp - 8]
+        ");
+        assert_snapshot!(cb.hexdump(), @"bf00000000be01000000ba02000000b90300000041b80400000041bb050000004c895df85756525141506a00b800000000ffd041584158595a5e5f57565251415050b800000000ffd04989c3584158595a5e5f4d89d94d89ca4989c14d01d14989fa4c89cf4c01d74801f74801d74801cf4c01c748037df8");
     }
 
     #[test]

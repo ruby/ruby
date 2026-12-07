@@ -646,6 +646,22 @@ class TestDir < Test::Unit::TestCase
     end
   end
 
+  def test_glob_starts_with_bracket
+    close = "]"
+    FileUtils.touch("#{@root}/#{close}")
+    FileUtils.touch("#{@root}/#{@dirs[0]}#{close}")
+    Dir.chdir(@root) do
+      assert_equal([close], Dir.glob("[#{close}]"))
+      assert_equal([close], Dir.glob("[]/]"))
+      assert_not_include(Dir.glob("[^#{close}]"), close)
+      assert_not_include(Dir.glob("[!#{close}]"), close)
+    end
+    path = "#{@root}/#{close}"
+    assert_equal([path], Dir.glob("#{@root}/[#{close}]"))
+    assert_not_include(Dir.glob("#{@root}/[^#{close}]"), path)
+    assert_not_include(Dir.glob("#{@root}/[!#{close}]"), path)
+  end
+
   def test_glob_recursive_with_brace
     Dir.chdir(@root) do
       bug19042 = '[ruby-core:110220] [Bug #19042]'

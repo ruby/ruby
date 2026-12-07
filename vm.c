@@ -719,6 +719,7 @@ VALUE rb_cRubyVM;
 VALUE rb_cThread;
 VALUE rb_mRubyVMFrozenCore;
 VALUE rb_block_param_proxy;
+VALUE rb_builtin_unset;
 
 VALUE ruby_vm_const_missing_count = 0;
 rb_vm_t *ruby_current_vm_ptr = NULL;
@@ -1936,8 +1937,16 @@ invoke_iseq_block_from_c(rb_execution_context_t *ec, const struct rb_captured_bl
     cfp->sp = stack_argv + argc;
     MEMCPY(stack_argv, use_argv, VALUE, argc); // restrict: new stack space
 
-    opt_pc = vm_yield_setup_args(ec, iseq, argc, stack_argv, flags, passed_block_handler,
-                                 (is_lambda ? arg_setup_method : arg_setup_block));
+    // A simple ISEQ given exactly its lead parameters needs no argument setup. A non-lambda block autosplats
+    // a single argument for a parameter list like |a, |, so leave that case to vm_yield_setup_args().
+    if (flags == 0 && rb_simple_iseq_p(iseq) && argc == ISEQ_BODY(iseq)->param.lead_num &&
+        (is_lambda || argc != 1 || ISEQ_BODY(iseq)->param.flags.ambiguous_param0)) {
+        opt_pc = 0;
+    }
+    else {
+        opt_pc = vm_yield_setup_args(ec, iseq, argc, stack_argv, flags, passed_block_handler,
+                                     (is_lambda ? arg_setup_method : arg_setup_block));
+    }
     cfp->sp = sp;
 
     if (me == NULL) {
@@ -5097,6 +5106,7 @@ Init_VM(void)
 
         /* create vm object */
         vm->self = TypedData_Wrap_Struct(rb_cRubyVM, &vm_data_type, vm);
+        RB_OBJ_SET_SHAREABLE(vm->self);
 
         /* create main thread */
         th->self = TypedData_Wrap_Struct(rb_cThread, &thread_data_type, th);
@@ -5134,6 +5144,11 @@ Init_VM(void)
     rb_add_method_optimized(proxy_singleton, idEqq,   OPTIMIZED_METHOD_TYPE_BLOCK_CALL, 0, METHOD_VISI_PUBLIC);
     rb_ractor_make_shareable(rb_block_param_proxy);
     rb_vm_register_global_object(rb_block_param_proxy);
+
+    rb_builtin_unset = rb_obj_alloc(rb_cBasicObject);
+    rb_obj_freeze(rb_builtin_unset);
+    rb_ractor_make_shareable(rb_builtin_unset);
+    rb_vm_register_global_object(rb_builtin_unset);
 
     /* vm_backtrace.c */
     Init_vm_backtrace();

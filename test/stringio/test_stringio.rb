@@ -156,6 +156,46 @@ class TestStringIO < Test::Unit::TestCase
     assert_string("", Encoding::UTF_8, StringIO.new("foo").gets(0))
   end
 
+  def test_read_from_inside_a_character
+    [
+      "\u00e9\u00e9",
+      "\u65e5\u672c".encode("Shift_JIS"),
+      "\u65e5\u672c".encode("EUC-JP"),
+      "\u65e5\u672c".encode("UTF-16LE"),
+      "a\x95\x5Cb".force_encoding("Shift_JIS"),
+    ].each do |str|
+      str.valid_encoding?
+      [:gets, :getc, :read].each do |m|
+        f = StringIO.new(str)
+        f.read(1)
+        s = f.public_send(m)
+        assert_equal(str.byteslice(1, s.bytesize).b, s.b)
+        # Shift_JIS 93 FA 96 7B without its first byte is FA 96 7B, which
+        # is valid, so compare with a fresh scan of the same bytes.
+        fresh = s.b.force_encoding(s.encoding).valid_encoding?
+        assert_equal(fresh, s.valid_encoding?, "#{str.encoding} #{m}")
+      end
+    end
+  end
+
+  def test_gets_separator_inside_a_character
+    # U+3042 is E3 81 82 in UTF-8, so "\x81" matches its second byte.
+    str = "\u3042\u3042"
+    str.valid_encoding?
+    lines = StringIO.new(str).each_line("\x81".b.force_encoding("UTF-8")).to_a
+    assert_equal(["\xE3\x81".b, "\x82\xE3\x81".b, "\x82".b], lines.map(&:b))
+    lines.each do |line|
+      assert_not_predicate(line, :valid_encoding?, line.dump)
+    end
+  end
+
+  def test_gets_keeps_ascii_only
+    f = StringIO.new("a\nb\u00e9")
+    f.string.valid_encoding?
+    assert_predicate(f.gets, :ascii_only?)
+    assert_predicate(f.gets, :valid_encoding?)
+  end
+
   def test_gets_utf_16
     stringio = StringIO.new("line1\nline2\nline3\n".encode("utf-16le"))
     assert_equal("line1\n".encode("utf-16le"), stringio.gets)

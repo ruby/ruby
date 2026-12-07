@@ -477,7 +477,9 @@ pub extern "C" fn rb_yjit_constant_ic_update(iseq: *const rb_iseq_t, ic: IC, ins
         return;
     };
 
-    if !unsafe { (*(*ic).entry).ic_cref }.is_null() || unsafe { rb_jit_multi_ractor_p() } {
+    // Check for other Ractors before reading ic->entry: one of them may have cleared it
+    // since vm_ic_update set it, as the IC is filled without the VM lock.
+    if unsafe { rb_jit_multi_ractor_p() } || !unsafe { (*(*ic).entry).ic_cref }.is_null() {
         // We can't generate code in these situations, so no need to invalidate.
         // See gen_opt_getinlinecache.
         return;

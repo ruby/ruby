@@ -42,7 +42,11 @@ rsock_raise_resolution_error_for_host(const char *reason, int error, VALUE host)
 {
 #ifdef EAI_SYSTEM
     int e;
-    if (error == EAI_SYSTEM && (e = errno) != 0)
+    if (error == EAI_SYSTEM && (e = errno) != 0
+#ifdef __OpenBSD__
+           && e != EINVAL
+#endif
+           )
         rb_syserr_fail(e, reason);
 #endif
 

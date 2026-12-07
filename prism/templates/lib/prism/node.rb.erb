@@ -414,7 +414,7 @@ module Ruby::Prism
 
     # Initialize a new <%= node.name %> node.
     #
-    #: (Source source, Integer node_id, Location location, Integer flags, <%= node.fields.map { |field| "#{field.rbs_class} #{field.name}" }.join(", ") %>) -> void
+    #: (Source source, Integer node_id, Location | Integer location, Integer flags, <%= node.fields.map { |field| "#{field.rbs_param_class} #{field.name}" }.join(", ") %>) -> void
     def initialize(<%= ["source", "node_id", "location", "flags", *node.fields.map(&:name)].join(", ") %>)
       @source = source
       @node_id = node_id

@@ -1250,6 +1250,7 @@ pm_compile_loop(rb_iseq_t *iseq, const pm_node_location_t *node_location, pm_nod
         PUSH_INSNL(ret, location, jump, next_label);
     }
 
+    adjust_label->sp_from_jump = 1;
     PUSH_LABEL(ret, adjust_label);
     PUSH_INSN(ret, location, putnil);
     PUSH_LABEL(ret, next_catch_label);
@@ -1351,7 +1352,7 @@ pm_new_child_iseq(rb_iseq_t *iseq, pm_scope_node_t *node, VALUE name, const rb_i
     debugs("[new_child_iseq]> ---------------------------------------\n");
     int isolated_depth = ISEQ_COMPILE_DATA(iseq)->isolated_depth;
     rb_iseq_t *ret_iseq = pm_iseq_build(node, name,
-            rb_iseq_path(iseq), rb_iseq_realpath(iseq),
+            ISEQ_BODY(iseq)->location.pathobj, rb_iseq_realpath(iseq),
             line_no, parent,
             isolated_depth ? isolated_depth + 1 : 0,
             type, ISEQ_COMPILE_DATA(iseq)->option);
@@ -3679,6 +3680,16 @@ retry:;
         else if (strcmp("arg!", builtin_func) == 0) {
             return pm_compile_builtin_arg(iseq, ret, scope_node, arguments, node_location, popped);
         }
+        else if (strcmp("unset!", builtin_func) == 0) {
+            if (arguments != NULL) {
+                COMPILE_ERROR(iseq, node_location->line, "unset!: no argument expected");
+                return COMPILE_NG;
+            }
+            if (!popped) {
+                PUSH_INSN1(ret, *node_location, putspecialobject, INT2FIX(VM_SPECIAL_OBJECT_UNSET));
+            }
+            return COMPILE_OK;
+        }
         else if (strcmp("mandatory_only?", builtin_func) == 0) {
             if (popped) {
                 rb_bug("mandatory_only? should be in if condition");
@@ -3689,18 +3700,6 @@ retry:;
 
             PUSH_INSN1(ret, *node_location, putobject, Qfalse);
             return pm_compile_builtin_mandatory_only_method(iseq, scope_node, call_node, node_location);
-        }
-        else if (strcmp("local_self!", builtin_func) == 0) {
-            // Push the local named "self" (e.g. the `self:` keyword parameter
-            // of Ractor.shareable_proc) onto the stack.
-            pm_constant_id_t self_id = pm_parser_constant_find(scope_node->parser, (const uint8_t *) "self", 4);
-            if (self_id == 0) {
-                COMPILE_ERROR(iseq, node_location->line, "local_self! called but 'self' not found in local table");
-                return COMPILE_NG;
-            }
-            pm_local_index_t self_index = pm_lookup_local_index(iseq, scope_node, self_id, /*start_depth=*/0);
-            PUSH_GETLOCAL(ret, *node_location, self_index.index, self_index.level);
-            return COMPILE_OK;
         }
         else if (1) {
             rb_bug("can't find builtin function:%s", builtin_func);
@@ -8832,6 +8831,35 @@ pm_compile_regexp_once(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_loc
     ISEQ_COMPILE_DATA(iseq)->current_block = prevblock;
 }
 
+static inline VALUE
+pm_label(const char *prefix, size_t prefix_len, ID name)
+{
+    VALUE name_str = rb_id2str(name);
+    rb_len_t name_len = RSTRING_LEN(name_str);
+    size_t len = prefix_len + 1 + name_len;
+    char *str = alloca(len);
+    const char *start = str;
+
+    memcpy(str, prefix, prefix_len);
+    str += prefix_len;
+    memcpy(str, RSTRING_PTR(name_str), name_len);
+    str += name_len;
+    *str = '>';
+    return rb_enc_interned_str(start, len, rb_str_enc_get(name_str));
+}
+
+static VALUE
+pm_class_label(ID class_id)
+{
+    return pm_label("<class:", strlen("<class:"), class_id);
+}
+
+static VALUE
+pm_module_label(ID module_id)
+{
+    return pm_label("<module:", strlen("<module:"), module_id);
+}
+
 /**
  * Compiles a prism node into instruction sequences.
  *
@@ -9062,7 +9090,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         const pm_class_node_t *cast = (const pm_class_node_t *) node;
 
         ID class_id = pm_constant_id_lookup(scope_node, cast->name);
-        VALUE class_name = rb_str_freeze(rb_sprintf("<class:%"PRIsVALUE">", rb_id2str(class_id)));
+        VALUE class_name = pm_class_label(class_id);
 
         pm_scope_node_t next_scope_node;
         pm_scope_node_init((const pm_node_t *) cast, &next_scope_node, scope_node);
@@ -10086,7 +10114,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         const pm_module_node_t *cast = (const pm_module_node_t *) node;
 
         ID module_id = pm_constant_id_lookup(scope_node, cast->name);
-        VALUE module_name = rb_str_freeze(rb_sprintf("<module:%"PRIsVALUE">", rb_id2str(module_id)));
+        VALUE module_name = pm_module_label(module_id);
 
         pm_scope_node_t next_scope_node;
         pm_scope_node_init((const pm_node_t *) cast, &next_scope_node, scope_node);

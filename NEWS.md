@@ -58,12 +58,19 @@ Note: We're only listing outstanding class updates.
     * `Dir.glob` supports `***/` for recursive matching that follows
       directory symbolic links, stopping at links to ancestor directories.
       [[Feature #17548]]
+    * `Dir.mkdir` and `Dir.rmdir` accept a `recursive:` keyword to make or
+      remove parent directories.  [[Feature #22312]]
 
 * ENV
 
     * `ENV.fetch_values` is added. It returns an array of values for the
       given names, raising `KeyError` for missing names unless a block is
       given. [[Feature #21781]]
+
+* File
+
+    * `File.unlink` and `File.delete` accept a `recursive:` keyword to remove
+      remove entries at the paths.  [[Feature #22312]]
 
 * Fiber::Scheduler
 
@@ -206,6 +213,10 @@ Note: We're only listing outstanding class updates.
       (with their `!` variants) handle whole strings. [[Feature #22118]]
     * `String#bit_get` also reads a bit region as an Integer with
       `offset, length` or a Range. [[Feature #22483]]
+    * `String#bit_put` is added. It writes an Integer into a bit region
+      and is the writer for `String#bit_get`. [[Feature #22549]]
+    * `String#bit_index` finds the next bit of a given value.
+      [[Feature #22482]]
     * `String#tr` now accept a Hash for multi-character replacement.
       [[Feature #22238]]
 
@@ -841,12 +852,15 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22255]: https://bugs.ruby-lang.org/issues/22255
 [Feature #22297]: https://bugs.ruby-lang.org/issues/22297
 [Feature #22309]: https://bugs.ruby-lang.org/issues/22309
+[Feature #22312]: https://bugs.ruby-lang.org/issues/22312
 [Feature #22400]: https://bugs.ruby-lang.org/issues/22400
 [Feature #22408]: https://bugs.ruby-lang.org/issues/22408
 [Feature #22441]: https://bugs.ruby-lang.org/issues/22441
 [Feature #22444]: https://bugs.ruby-lang.org/issues/22444
+[Feature #22482]: https://bugs.ruby-lang.org/issues/22482
 [Feature #22483]: https://bugs.ruby-lang.org/issues/22483
 [Feature #22503]: https://bugs.ruby-lang.org/issues/22503
+[Feature #22549]: https://bugs.ruby-lang.org/issues/22549
 [Misc #22180]: https://bugs.ruby-lang.org/issues/22180
 [PR #17201]: https://github.com/ruby/ruby/pull/17201
 [PR #19333]: https://github.com/ruby/ruby/pull/19333

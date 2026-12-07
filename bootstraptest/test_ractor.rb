@@ -2901,7 +2901,7 @@ assert_equal 'ok', %q{
 
 ## Ractor#monitor
 
-# monitor port returns [ractor, :exited] when the monitering Ractor terminated.
+# monitor port returns [ractor, :exited] when the monitoring Ractor terminated.
 assert_equal 'true', %q{
   r = Ractor.new do
     Ractor.main << :ok1
@@ -2936,7 +2936,7 @@ assert_equal 'false', %q{
   r.monitor Ractor::Port.new
 }
 
-# monitor port returns [ractor, :aborted] when the monitering Ractor is aborted.
+# monitor port returns [ractor, :aborted] when the monitoring Ractor is aborted.
 assert_equal 'true', %q{
   r = Ractor.new do
     Ractor.main << :ok1
@@ -3481,3 +3481,92 @@ assert_equal '[[:mm, :mm, :defined], [:mm, :mm, :defined]]', %q{
   rs.each { it << :go }
   rs.map(&:value)
 }
+
+# A Ractor must not fill a constant cache with a value it looked up before a
+# concurrent redefinition.
+assert_equal 'ok', <<~'RUBY'
+  $VERBOSE = nil
+  module StaleIC
+    V = 0
+  end
+
+  rs = 4.times.map do
+    Ractor.new do
+      epoch = 1
+      reads = 0
+      loop do
+        v = StaleIC::V
+        # A Ractor that never blocks keeps its native thread, so with more readers than
+        # RUBY_MAX_CPU (the CPU count by default) the others would never run.
+        sleep 0.001 if (reads += 1) % 1000 == 0
+        break if v == :stop
+        if v == -epoch
+          Ractor.main << epoch
+          epoch += 1
+        end
+      end
+    end
+  end
+
+  reports = Queue.new
+  Thread.new { loop { reports << Ractor.receive } }
+
+  result = :ok
+  epoch = 0
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+  while result == :ok && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+    epoch += 1
+    100.times { |i| StaleIC.const_set(:V, i) }
+    StaleIC.const_set(:V, -epoch)
+    rs.size.times do
+      unless reports.pop(timeout: 5)
+        result = "a Ractor never saw V = #{-epoch}"
+        break
+      end
+    end
+  end
+  StaleIC.const_set(:V, :stop)
+  rs.each(&:join)
+  result
+RUBY
+
+# Constant cache tracking and invalidation are race free
+assert_equal 'ok', <<~'RUBY'
+  $VERBOSE = nil
+  module ClearIC
+    CUR = 0
+    X0 = 1
+  end
+
+  rs = 4.times.map do
+    Ractor.new do
+      # const_get skips the inline cache: a Ractor can still fill it with a CUR read
+      # before the last const_set, and the loop would never see -1.
+      while (cur = ClearIC.const_get(:CUR)) >= 0
+        # Eval keeps creating new IC, which end up tracked in `vm->constant_cache`.
+        eval(%Q{
+          begin
+            ClearIC::X#{cur}
+          rescue NameError
+          end
+        })
+      end
+    end
+  end
+
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+  r = 0
+  while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+    name = :"X#{r}"
+    50.times do
+      ClearIC.send(:remove_const, name)
+      ClearIC.const_set(name, 1)
+    end
+    r += 1
+    ClearIC.const_set(:"X#{r}", 1)
+    ClearIC.const_set(:CUR, r)
+  end
+  ClearIC.const_set(:CUR, -1)
+  rs.each(&:join)
+  :ok
+RUBY

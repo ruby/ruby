@@ -438,7 +438,7 @@ class Ractor
 
   #
   #  call-seq:
-  #     ractor.close -> true | false
+  #     ractor.close -> port
   #
   # Closes the default port. Closing a port is allowed only by the ractor which created the port.
   # Therefore, the receiver must be the current ractor.
@@ -721,7 +721,7 @@ class Ractor
   def self.shareable_proc self: nil
     Primitive.attr! :use_block
 
-    Primitive.rb_builtin_shareable_proc(Primitive.local_self!)
+    Primitive.rb_builtin_shareable_proc(Primitive.arg!(:self))
   end
 
   #
@@ -733,7 +733,7 @@ class Ractor
   def self.shareable_lambda self: nil
     Primitive.attr! :use_block
 
-    Primitive.rb_builtin_shareable_lambda(Primitive.local_self!)
+    Primitive.rb_builtin_shareable_lambda(Primitive.arg!(:self))
   end
 
   # \Port objects transmit messages between Ractors.

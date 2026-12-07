@@ -60,8 +60,8 @@ struct succ_index_table;
 static size_t succ_index_table_bytes(int max_pos);
 static void succ_index_table_fill(struct succ_index_table *sd, int max_pos, const int *data, int size);
 static int succ_index_lookup(const struct succ_index_table *sd, int x);
-static void iseq_insn_info_free(const struct iseq_insn_info *info, unsigned int iseq_size);
-static size_t iseq_insn_info_memsize(const struct iseq_insn_info *info, unsigned int iseq_size);
+static void iseq_insn_info_free(const struct rb_iseq_constant_body *body);
+static size_t iseq_insn_info_memsize(const struct rb_iseq_constant_body *body);
 
 #define hidden_obj_p(obj) (!SPECIAL_CONST_P(obj) && !RBASIC(obj)->klass)
 
@@ -146,7 +146,7 @@ iseq_clear_ic_references(const rb_iseq_t *iseq)
     }
 
     for (unsigned int ic_idx = 0; ic_idx < ISEQ_BODY(iseq)->ic_size; ic_idx++) {
-        IC ic = &ISEQ_IS_IC_ENTRY(ISEQ_BODY(iseq), ic_idx);
+        IC ic = &ISEQ_IS_IC_ENTRIES(ISEQ_BODY(iseq))[ic_idx];
 
         // Iterate over the IC's constant path's segments and clean any references to
         // the ICs out of the VM's constant cache table.
@@ -189,6 +189,12 @@ iseq_mark_bits_allocated_p(const struct rb_iseq_constant_body *body)
     return ISEQ_MBITS_BUFLEN(body->iseq_size) > 1 && body->mark_bits.list;
 }
 
+static inline unsigned int
+iseq_insn_info_index_size(const struct rb_iseq_constant_body *body)
+{
+    return body->insns_info_packed ? 0 : body->iseq_size;
+}
+
 void
 rb_iseq_free(const rb_iseq_t *iseq)
 {
@@ -200,16 +206,16 @@ rb_iseq_free(const rb_iseq_t *iseq)
 #if USE_YJIT
         if (rb_yjit_enabled_p) rb_yjit_iseq_free(iseq);
         if (FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED)) {
-            RUBY_ASSERT(rb_yjit_live_iseq_count > 0);
-            rb_yjit_live_iseq_count--;
+            RUBY_ASSERT(ATOMIC_U64_LOAD_RELAXED(rb_yjit_live_iseq_count) > 0);
+            ATOMIC_U64_FETCH_ADD_RELAXED(rb_yjit_live_iseq_count, -1);
         }
 #endif
 #if USE_ZJIT
         if (rb_zjit_enabled_p) rb_zjit_iseq_free(iseq);
 #endif
         SIZED_FREE_N(body->iseq_encoded, body->iseq_size);
-        iseq_insn_info_free(body->insns_info, body->iseq_size);
-        SIZED_FREE_N(body->is_entries, ISEQ_IS_SIZE(body));
+        iseq_insn_info_free(body);
+        ruby_xfree_sized(body->is_entries, ISEQ_IS_BYTESIZE(body));
         SIZED_FREE_N(body->call_data, body->ci_size);
         if (body->catch_table) {
             ruby_xfree_sized(body->catch_table, iseq_catch_table_bytes(body->catch_table->size));
@@ -360,25 +366,19 @@ rb_iseq_mark_and_move_each_body_value(const struct rb_gc_mark_ctx *ctx, const rb
     size = body->iseq_size;
     code = body->iseq_encoded;
 
-    union iseq_inline_storage_entry *is_entries = body->is_entries;
-
     if (body->is_entries) {
-        // Skip iterating over ivc caches
-        is_entries += body->ivc_size;
-
-        // ICVARC entries
-        for (unsigned int i = 0; i < body->icvarc_size; i++, is_entries++) {
-            ICVARC icvarc = (ICVARC)is_entries;
-            if (icvarc->entry) {
-                rb_gc_mark_and_move_ctx(ctx, (VALUE *)&icvarc->entry);
+        // IVC entries hold no references
+        ICVARC icvarcs = ISEQ_IS_ICVARC_ENTRIES(body);
+        for (unsigned int i = 0; i < body->icvarc_size; i++) {
+            if (icvarcs[i].entry) {
+                rb_gc_mark_and_move_ctx(ctx, (VALUE *)&icvarcs[i].entry);
             }
         }
 
-        // IC Entries
-        for (unsigned int i = 0; i < body->ic_size; i++, is_entries++) {
-            IC ic = (IC)is_entries;
-            if (ic->entry) {
-                rb_gc_mark_and_move_ptr_ctx(ctx, &ic->entry);
+        IC ics = ISEQ_IS_IC_ENTRIES(body);
+        for (unsigned int i = 0; i < body->ic_size; i++) {
+            if (ics[i].entry) {
+                rb_gc_mark_and_move_ptr_ctx(ctx, &ics[i].entry);
             }
         }
     }
@@ -596,7 +596,7 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
         size += sizeof(struct rb_iseq_constant_body);
         if (body->variable) size += sizeof(struct rb_iseq_variable);
         size += body->iseq_size * sizeof(VALUE);
-        size += iseq_insn_info_memsize(body->insns_info, body->iseq_size);
+        size += iseq_insn_info_memsize(body);
         size += body->local_table_size * sizeof(ID); // body->local_table
         if (!ISEQ_LVAR_STATES_EMBED_P(body->local_table_size) && body->lvar_states.list) {
             size += ISEQ_LVAR_STATES_BUFLEN(body->local_table_size) * sizeof(uint8_t);
@@ -617,7 +617,7 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
         if (body->outer_variables) size += rb_id_table_memsize(body->outer_variables);
 
         /* body->is_entries */
-        size += ISEQ_IS_SIZE(body) * sizeof(union iseq_inline_storage_entry);
+        size += ISEQ_IS_BYTESIZE(body);
 
         /* body->call_data */
         size += body->ci_size * sizeof(struct rb_call_data);
@@ -660,6 +660,12 @@ VALUE
 rb_iseq_pathobj_new(VALUE path, VALUE realpath, bool *no_realpath)
 {
     VALUE pathobj;
+
+    if (RB_TYPE_P(path, T_ARRAY)) {
+        *no_realpath = false;
+        return path;
+    }
+
     VM_ASSERT(RB_TYPE_P(path, T_STRING));
     VM_ASSERT(NIL_P(realpath) || RB_TYPE_P(realpath, T_STRING));
 
@@ -841,14 +847,11 @@ prepare_iseq_build(rb_iseq_t *iseq,
     return Qtrue;
 }
 
-STATIC_ASSERT(iseq_insn_info_header_alignment, offsetof(struct iseq_insn_info, entries) % sizeof(uint64_t) == 0);
-STATIC_ASSERT(iseq_insn_info_entry_alignment, sizeof(struct iseq_insn_info_entry) % sizeof(uint64_t) == 0);
-
 static inline size_t
 iseq_insn_info_index_offset(unsigned int size, unsigned int node_ids_size)
 {
-    return offsetof(struct iseq_insn_info, entries) + size * sizeof(struct iseq_insn_info_entry) +
-        roomof(node_ids_size, sizeof(uint64_t)) * sizeof(uint64_t);
+    size_t end = offsetof(struct iseq_insn_info, entries) + size * sizeof(struct iseq_insn_info_entry) + node_ids_size;
+    return roomof(end, sizeof(uint64_t)) * sizeof(uint64_t);
 }
 
 static inline const struct succ_index_table *
@@ -864,25 +867,107 @@ iseq_insn_info_bytes(unsigned int size, unsigned int node_ids_size, unsigned int
                                     succ_index_table_bytes(iseq_size));
 }
 
+#if VM_INSN_INLINE_INFO
+static void
+iseq_insn_info_unpack(VALUE *code, unsigned int end)
+{
+    for (unsigned int pc = 0; pc < end; ) {
+        code[pc] = vm_insn_unpack_insn(code[pc]);
+        pc += insn_len((int)code[pc]);
+    }
+}
+#endif
+
+static bool
+iseq_insn_info_pack(struct rb_iseq_constant_body *body, const struct iseq_insn_info_entry *entries,
+                    const unsigned int *positions, unsigned int size)
+{
+#if VM_INSN_INLINE_INFO
+    VALUE *code = (VALUE *)body->iseq_encoded;
+    const unsigned int iseq_size = body->iseq_size;
+    const long first_lineno = body->location.first_lineno;
+
+    if (size == 0 || positions[0] != 0) return false;
+
+    int16_t prev_lineno_delta = 0;
+    unsigned int e = 0;
+    for (unsigned int pc = 0; pc < iseq_size; ) {
+        VALUE encoded = vm_insn_unpack_insn(code[pc]);
+        while (e + 1 < size && positions[e + 1] <= pc) e++;
+        const struct iseq_insn_info_entry *entry = &entries[e];
+        long delta = (long)entry->line_no - first_lineno;
+
+        if (delta < INT16_MIN || delta > INT16_MAX || (entry->events & ~ISEQ_TRACE_EVENTS)) {
+            iseq_insn_info_unpack(code, pc);
+            return false;
+        }
+
+        code[pc] = vm_insn_pack(encoded, entry->events, prev_lineno_delta);
+        prev_lineno_delta = (int16_t)delta;
+        pc += insn_len((int)encoded);
+    }
+
+    /* Slot 0 holds the last instruction's line, only known at this point. */
+    code[0] = vm_insn_pack(vm_insn_unpack_insn(code[0]), vm_insn_unpack_events(code[0]), prev_lineno_delta);
+    return true;
+#else
+    return false;
+#endif
+}
+
+static void
+iseq_node_ids_store(struct rb_iseq_constant_body *body, const uint8_t *node_ids, unsigned int node_ids_size)
+{
+    STATIC_ASSERT(node_ids_inline_size_bits, ISEQ_NODE_IDS_INLINE_MAX < 16);
+    if (node_ids_size <= ISEQ_NODE_IDS_INLINE_MAX) {
+        body->node_ids_inline_size = node_ids_size;
+        MEMCPY(body->insns_info.bytes, node_ids, uint8_t, node_ids_size);
+        return;
+    }
+
+    body->node_ids_inline_size = 0;
+
+    uint8_t prefix[5];
+    size_t prefix_len = 0;
+    unsigned int len = node_ids_size;
+    do {
+        uint8_t byte = len & 0x7f;
+        len >>= 7;
+        prefix[prefix_len++] = len ? (byte | 0x80) : byte;
+    } while (len);
+
+    uint8_t *buf = ruby_xmalloc(prefix_len + node_ids_size);
+    MEMCPY(buf, prefix, uint8_t, prefix_len);
+    MEMCPY(buf + prefix_len, node_ids, uint8_t, node_ids_size);
+    body->insns_info.node_ids = buf;
+}
+
 void
 rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_insn_info_entry *entries,
                         const unsigned int *positions, unsigned int size,
                         const uint8_t *node_ids, unsigned int node_ids_size)
 {
     RUBY_ASSERT(node_ids_size > 0);
-    const unsigned int iseq_size = body->iseq_size;
+    body->insns_info_packed = iseq_insn_info_pack(body, entries, positions, size);
+    if (body->insns_info_packed) {
+        iseq_node_ids_store(body, node_ids, node_ids_size);
+        return;
+    }
+
+    const unsigned int index_size = iseq_insn_info_index_size(body);
     size_t index_offset = iseq_insn_info_index_offset(size, node_ids_size);
-    struct iseq_insn_info *info = ruby_xmalloc(iseq_insn_info_bytes(size, node_ids_size, iseq_size));
+    struct iseq_insn_info *info = ruby_xmalloc(iseq_insn_info_bytes(size, node_ids_size, index_size));
     info->size = size;
     info->node_ids_size = node_ids_size;
 
     MEMCPY(info->entries, entries, struct iseq_insn_info_entry, size);
     MEMCPY((uint8_t *)(info->entries + size), node_ids, uint8_t, node_ids_size);
+
     struct succ_index_table *sd = (struct succ_index_table *)((char *)info + index_offset);
-    succ_index_table_fill(sd, (int)iseq_size, (const int *)positions, (int)size);
+    succ_index_table_fill(sd, (int)index_size, (const int *)positions, (int)size);
 #if VM_CHECK_MODE > 0
     unsigned int rank = 0;
-    for (unsigned int pos = 0; pos < iseq_size; pos++) {
+    for (unsigned int pos = 0; pos < index_size; pos++) {
         while (rank < size && positions[rank] <= pos) rank++;
         if ((unsigned int)succ_index_lookup(sd, (int)pos) != rank) {
             rb_bug("rb_iseq_insn_info_setup: succ_index_lookup(%u) != %u", pos, rank);
@@ -890,21 +975,39 @@ rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_in
     }
 #endif
 
-    body->insns_info = info;
+    body->insns_info.info = info;
+}
+
+static size_t
+iseq_node_ids_bytes(const struct rb_iseq_constant_body *body)
+{
+    unsigned int size;
+    const uint8_t *ptr = rb_iseq_node_ids(body, &size);
+    return (size_t)(ptr - body->insns_info.node_ids) + size;
 }
 
 static void
-iseq_insn_info_free(const struct iseq_insn_info *info, unsigned int iseq_size)
+iseq_insn_info_free(const struct rb_iseq_constant_body *body)
 {
-    if (info) {
-        ruby_xfree_sized((void *)info, iseq_insn_info_bytes(info->size, info->node_ids_size, iseq_size));
+    if (body->insns_info_packed) {
+        if (!rb_iseq_node_ids_inline_p(body)) {
+            ruby_xfree_sized((void *)body->insns_info.node_ids, iseq_node_ids_bytes(body));
+        }
+    }
+    else if (body->insns_info.info) {
+        const struct iseq_insn_info *info = body->insns_info.info;
+        ruby_xfree_sized((void *)info, iseq_insn_info_bytes(info->size, info->node_ids_size, iseq_insn_info_index_size(body)));
     }
 }
 
 static size_t
-iseq_insn_info_memsize(const struct iseq_insn_info *info, unsigned int iseq_size)
+iseq_insn_info_memsize(const struct rb_iseq_constant_body *body)
 {
-    return info ? iseq_insn_info_bytes(info->size, info->node_ids_size, iseq_size) : 0;
+    if (body->insns_info_packed) {
+        return rb_iseq_node_ids_inline_p(body) ? 0 : iseq_node_ids_bytes(body);
+    }
+    const struct iseq_insn_info *info = body->insns_info.info;
+    return info ? iseq_insn_info_bytes(info->size, info->node_ids_size, iseq_insn_info_index_size(body)) : 0;
 }
 
 void
@@ -1331,6 +1434,7 @@ rb_iseq_new_with_callback(
 
     if (!option) option = &COMPILE_OPTION_DEFAULT;
     prepare_iseq_build(iseq, name, path, realpath, first_lineno, NULL, -1, parent, 0, type, Qnil, option);
+    if (parent) ISEQ_BODY(iseq)->source_hash = ISEQ_BODY(parent)->source_hash;
 
     rb_iseq_compile_callback(iseq, ifunc);
     finish_iseq_build(iseq);
@@ -2434,7 +2538,7 @@ static const struct iseq_insn_info_entry *
 get_insn_info_succinct_bitvector(const rb_iseq_t *iseq, size_t pos)
 {
     const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-    const struct iseq_insn_info *info = body->insns_info;
+    const struct iseq_insn_info *info = body->insns_info.info;
     size_t size = info->size;
     const struct iseq_insn_info_entry *insns_info = info->entries;
     const int debug = 0;
@@ -2461,6 +2565,7 @@ get_insn_info_succinct_bitvector(const rb_iseq_t *iseq, size_t pos)
 static const struct iseq_insn_info_entry *
 get_insn_info(const rb_iseq_t *iseq, size_t pos)
 {
+    RUBY_ASSERT(!ISEQ_BODY(iseq)->insns_info_packed);
     return get_insn_info_succinct_bitvector(iseq, pos);
 }
 
@@ -2468,21 +2573,33 @@ static inline size_t
 iseq_insn_len_at(const rb_iseq_t *iseq, size_t pos)
 {
     VALUE slot = ISEQ_BODY(iseq)->iseq_encoded[pos];
-    int insn = FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED) ? rb_vm_insn_decode(slot) : (int)slot;
+    int insn = FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED) ? rb_vm_insn_decode(slot) : (int)vm_insn_unpack_insn(slot);
     return (size_t)insn_len(insn);
 }
 
 static size_t
 iseq_insn_start(const rb_iseq_t *iseq, size_t pos)
 {
+    const size_t iseq_size = ISEQ_BODY(iseq)->iseq_size;
     size_t start = 0, next;
-    while ((next = start + iseq_insn_len_at(iseq, start)) <= pos) start = next;
+    while ((next = start + iseq_insn_len_at(iseq, start)) <= pos && next < iseq_size) start = next;
     return start;
 }
 
 static struct iseq_insn_info_entry
 iseq_insn_info_at(const rb_iseq_t *iseq, size_t pos)
 {
+#if VM_INSN_INLINE_INFO
+    const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
+    if (body->insns_info_packed) {
+        size_t next = pos + iseq_insn_len_at(iseq, pos);
+        if (next == body->iseq_size) next = 0;
+        return (struct iseq_insn_info_entry){
+            .line_no = body->location.first_lineno + vm_insn_unpack_prev_lineno_delta(body->iseq_encoded[next]),
+            .events = vm_insn_unpack_events(body->iseq_encoded[pos]),
+        };
+    }
+#endif
     const struct iseq_insn_info_entry *entry = get_insn_info(iseq, pos);
     return entry ? *entry : (struct iseq_insn_info_entry){0};
 }
@@ -2490,6 +2607,11 @@ iseq_insn_info_at(const rb_iseq_t *iseq, size_t pos)
 static rb_iseq_events_t
 iseq_insn_events_at(const rb_iseq_t *iseq, size_t pos)
 {
+#if VM_INSN_INLINE_INFO
+    if (ISEQ_BODY(iseq)->insns_info_packed) {
+        return vm_insn_unpack_events(ISEQ_BODY(iseq)->iseq_encoded[pos]);
+    }
+#endif
     const struct iseq_insn_info_entry *entry = get_insn_info(iseq, pos);
     return entry ? entry->events : 0;
 }
@@ -2497,6 +2619,7 @@ iseq_insn_events_at(const rb_iseq_t *iseq, size_t pos)
 int
 rb_iseq_line_no(const rb_iseq_t *iseq, size_t pos)
 {
+    if (ISEQ_BODY(iseq)->insns_info_packed) pos = iseq_insn_start(iseq, pos);
     return iseq_insn_info_at(iseq, pos).line_no;
 }
 
@@ -2504,6 +2627,14 @@ int
 rb_iseq_previous_lineno(const rb_iseq_t *iseq, size_t pos)
 {
     RUBY_ASSERT(pos > 0 && pos <= ISEQ_BODY(iseq)->iseq_size);
+
+#if VM_INSN_INLINE_INFO
+    const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
+    if (body->insns_info_packed) {
+        VALUE slot = body->iseq_encoded[pos == body->iseq_size ? 0 : pos];
+        return body->location.first_lineno + vm_insn_unpack_prev_lineno_delta(slot);
+    }
+#endif
     return rb_iseq_line_no(iseq, pos - 1);
 }
 
@@ -2532,10 +2663,10 @@ int
 rb_iseq_node_id(const rb_iseq_t *iseq, size_t pos)
 {
     const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-    const struct iseq_insn_info *info = body->insns_info;
     const VALUE *code = rb_iseq_original_iseq(iseq);
-    const uint8_t *ptr = rb_iseq_insn_info_node_ids(info);
-    const uint8_t *end = ptr + info->node_ids_size;
+    unsigned int node_ids_size;
+    const uint8_t *ptr = rb_iseq_node_ids(body, &node_ids_size);
+    const uint8_t *end = ptr + node_ids_size;
     size_t code_pos = 0;
     int node_id = 0;
 
@@ -2562,18 +2693,31 @@ static void rb_iseq_trace_flag_cleared(const rb_iseq_t *iseq, size_t pos);
 // Clear tracing event flags and turn off tracing for a given instruction as needed.
 // This is currently used after updating a one-shot line coverage for the current instruction.
 void
-rb_iseq_clear_event_flags(const rb_iseq_t *iseq, size_t pos, rb_iseq_events_t reset)
+rb_iseq_clear_event_flags(const rb_iseq_t *iseq, size_t start, rb_iseq_events_t reset)
 {
     RB_VM_LOCKING() {
         rb_vm_barrier();
 
-        size_t start = iseq_insn_start(iseq, pos);
-        struct iseq_insn_info_entry *entry = (struct iseq_insn_info_entry *)get_insn_info(iseq, start);
-        if (entry) {
-            entry->events &= ~reset;
-            if (!(entry->events & iseq->aux.exec.global_trace_events)) {
-                rb_iseq_trace_flag_cleared(iseq, start);
+        bool found = true;
+        rb_iseq_events_t events = 0;
+#if VM_INSN_INLINE_INFO
+        if (ISEQ_BODY(iseq)->insns_info_packed) {
+            VALUE *slot = (VALUE *)&ISEQ_BODY(iseq)->iseq_encoded[start];
+            events = vm_insn_unpack_events(*slot) & ~reset;
+            *slot = vm_insn_pack(vm_insn_unpack_insn(*slot), events, vm_insn_unpack_prev_lineno_delta(*slot));
+        }
+        else
+#endif
+        {
+            struct iseq_insn_info_entry *entry = (struct iseq_insn_info_entry *)get_insn_info(iseq, start);
+            found = entry != NULL;
+            if (found) {
+                entry->events &= ~reset;
+                events = entry->events;
             }
+        }
+        if (found && !(events & iseq->aux.exec.global_trace_events)) {
+            rb_iseq_trace_flag_cleared(iseq, start);
         }
     }
 }
@@ -2711,7 +2855,8 @@ rb_insn_operand_intern(const rb_iseq_t *iseq,
 
       case TS_IC:
         {
-            ret = rb_sprintf("<ic:%"PRIdPTRDIFF" ", (union iseq_inline_storage_entry *)op - ISEQ_BODY(iseq)->is_entries);
+            ret = rb_sprintf("<ic:%u ", ISEQ_BODY(iseq)->ivc_size + ISEQ_BODY(iseq)->icvarc_size +
+                                          ISEQ_IS_ENTRY_INDEX(ISEQ_BODY(iseq), TS_IC, (const void *)op));
             const rb_const_path_t const_path = ((IC)op)->const_path;
 
             size_t i = 0;
@@ -2729,8 +2874,11 @@ rb_insn_operand_intern(const rb_iseq_t *iseq,
         }
         break;
       case TS_IVC:
+        ret = rb_sprintf("<is:%u>", ISEQ_IS_ENTRY_INDEX(ISEQ_BODY(iseq), TS_IVC, (const void *)op));
+        break;
       case TS_ICVARC:
-        ret = rb_sprintf("<is:%"PRIdPTRDIFF">", (union iseq_inline_storage_entry *)op - ISEQ_BODY(iseq)->is_entries);
+        ret = rb_sprintf("<is:%u>", ISEQ_BODY(iseq)->ivc_size +
+                                    ISEQ_IS_ENTRY_INDEX(ISEQ_BODY(iseq), TS_ICVARC, (const void *)op));
         break;
 
       case TS_CALLDATA:
@@ -3114,11 +3262,16 @@ rb_estimate_iv_count(VALUE klass, const rb_iseq_t * initialize_iseq)
     set_table iv_names = { 0 };
     set_init_embedded_numtable_with_size(&iv_names, 0);
 
-    for (unsigned int i = 0; i < ISEQ_BODY(initialize_iseq)->ivc_size; i++) {
-        IVC cache = (IVC)&ISEQ_BODY(initialize_iseq)->is_entries[i];
-
-        if (cache->iv_set_name) {
-            set_insert(&iv_names, cache->iv_set_name);
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(initialize_iseq);
+    if (body->ivc_size) {
+        bool translated = FL_TEST_RAW((VALUE)initialize_iseq, ISEQ_TRANSLATED);
+        for (unsigned int pos = 0; pos < body->iseq_size;) {
+            VALUE slot = body->iseq_encoded[pos];
+            int insn = translated ? rb_vm_insn_decode(slot) : (int)vm_insn_unpack_insn(slot);
+            if (insn == BIN(setinstancevariable)) {
+                set_insert(&iv_names, (st_data_t)body->iseq_encoded[pos + 1]);
+            }
+            pos += insn_len(insn);
         }
     }
 
@@ -3622,10 +3775,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
                 break;
               case TS_IVC:
               case TS_ICVARC:
-                {
-                    union iseq_inline_storage_entry *is = (union iseq_inline_storage_entry *)*seq;
-                    rb_ary_push(ary, INT2FIX(is - ISEQ_IS_ENTRY_START(ISEQ_BODY(iseq), op_type)));
-                }
+                rb_ary_push(ary, INT2FIX(ISEQ_IS_ENTRY_INDEX(ISEQ_BODY(iseq), op_type, (const void *)*seq)));
                 break;
               case TS_CALLDATA:
                 {
@@ -3734,8 +3884,9 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
     bool first_insn_info = true;
     struct iseq_insn_info_entry prev_info = {0};
     VALUE node_ids = rb_ary_new();
-    const uint8_t *nid_ptr = rb_iseq_insn_info_node_ids(iseq_body->insns_info);
-    const uint8_t *nid_end = nid_ptr + iseq_body->insns_info->node_ids_size;
+    unsigned int node_ids_size;
+    const uint8_t *nid_ptr = rb_iseq_node_ids(iseq_body, &node_ids_size);
+    const uint8_t *nid_end = nid_ptr + node_ids_size;
     int node_id = 0;
 
     for (l=0, pos=0; l<RARRAY_LEN(nbody); l++) {
@@ -3787,9 +3938,9 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
     rb_hash_aset(misc, ID2SYM(rb_intern("code_location")),
             rb_ary_new_from_args(4,
                 INT2NUM(iseq_body->location.code_location.beg_pos.lineno),
-                INT2FIX(iseq_body->location.code_location.beg_pos.column),
+                INT2NUM(iseq_body->location.code_location.beg_pos.column),
                 INT2NUM(iseq_body->location.code_location.end_pos.lineno),
-                INT2FIX(iseq_body->location.code_location.end_pos.column)));
+                INT2NUM(iseq_body->location.code_location.end_pos.column)));
     rb_hash_aset(misc, ID2SYM(rb_intern("node_ids")), node_ids);
     rb_hash_aset(misc, ID2SYM(rb_intern("parser")), iseq_body->prism ? ID2SYM(rb_intern("prism")) : ID2SYM(rb_intern("parse.y")));
 
@@ -4026,7 +4177,7 @@ rb_vm_encoded_insn_data_table_init(void)
 int
 rb_vm_insn_addr2insn(const void *addr)
 {
-    st_data_t key = (st_data_t)addr;
+    st_data_t key = (st_data_t)vm_insn_unpack_insn((VALUE)addr);
     st_data_t val;
 
     if (st_lookup(encoded_insn_data, key, &val)) {
@@ -4042,17 +4193,17 @@ rb_vm_insn_addr2insn(const void *addr)
 int
 rb_vm_insn_addr2opcode(const void *addr)
 {
-    st_data_t key = (st_data_t)addr;
+    st_data_t key = (st_data_t)vm_insn_unpack_insn((VALUE)addr);
     st_data_t val;
 
     if (st_lookup(encoded_insn_data, key, &val)) {
         insn_data_t *e = (insn_data_t *)val;
         int opcode = e->insn;
-        if (addr == e->trace_encoded_insn) {
+        if (key == (st_data_t)e->trace_encoded_insn) {
             opcode += VM_BARE_INSTRUCTION_SIZE;
         }
 #if USE_ZJIT
-        else if (addr == e->zjit_encoded_insn) {
+        else if (key == (st_data_t)e->zjit_encoded_insn) {
             opcode = e->zjit_insn;
         }
 #endif
@@ -4075,7 +4226,7 @@ rb_vm_insn_decode(const VALUE encoded)
 static inline int
 encoded_iseq_trace_instrument(VALUE *iseq_encoded_insn, rb_iseq_events_t turnon, bool remain_traced)
 {
-    st_data_t key = (st_data_t)*iseq_encoded_insn;
+    st_data_t key = (st_data_t)vm_insn_unpack_insn(*iseq_encoded_insn);
     st_data_t val;
 
     if (st_lookup(encoded_insn_data, key, &val)) {
@@ -4083,7 +4234,7 @@ encoded_iseq_trace_instrument(VALUE *iseq_encoded_insn, rb_iseq_events_t turnon,
         if (remain_traced && key == (st_data_t)e->trace_encoded_insn) {
             turnon = 1;
         }
-        *iseq_encoded_insn = (VALUE) (turnon ? e->trace_encoded_insn : e->notrace_encoded_insn);
+        *iseq_encoded_insn = vm_insn_repack_insn(*iseq_encoded_insn, (VALUE)(turnon ? e->trace_encoded_insn : e->notrace_encoded_insn));
         return e->insn_len;
     }
 

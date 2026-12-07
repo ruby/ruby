@@ -65,6 +65,7 @@
 #include "internal/enc.h"
 #include "internal/file.h"
 #include "internal/object.h"
+#include "internal/random.h"
 #include "internal/static_assert.h"
 #include "ruby/internal/stdbool.h"
 #include "encindex.h"
@@ -5873,43 +5874,22 @@ fileattr_to_unixmode(DWORD attr, const WCHAR *path, unsigned mode)
 static int
 check_valid_dir(const WCHAR *path)
 {
-    WIN32_FIND_DATAW fd;
-    HANDLE fh;
-    WCHAR full[PATH_MAX];
-    WCHAR *p, *q;
+    const WCHAR *p = path, *q;
 
-    /* GetFileAttributes() determines "..." as directory. */
-    /* We recheck it by FindFirstFile(). */
-    if (!(p = wcsstr(path, L"...")))
-        return 0;
-    q = p + wcsspn(p, L".");
-    if ((p == path || wcschr(L":/\\", *(p - 1))) &&
-        (!*q || wcschr(L":/\\", *q))) {
-        errno = ENOENT;
-        return -1;
+    /* CreateFile() and GetFileAttributes() strip trailing dots and
+     * spaces of the last path component, so a component of dots
+     * followed by spaces only, which cannot actually exist, falsely
+     * resolves to its parent directory.  A match inside a name, as in
+     * "a...b", does not end the search. */
+    while ((p = wcsstr(p, L"...")) != NULL) {
+        q = p + wcsspn(p, L". ");
+        if ((p == path || wcschr(L":/\\", *(p - 1))) &&
+            (!*q || wcschr(L":/\\", *q))) {
+            errno = ENOENT;
+            return -1;
+        }
+        p = q;
     }
-
-    /* if the specified path is the root of a drive and the drive is empty, */
-    /* FindFirstFile() returns INVALID_HANDLE_VALUE. */
-    DWORD len = GetFullPathNameW(path, numberof(full), full, NULL);
-    if (len >= numberof(full)) {
-        WCHAR *fullpath = malloc(len * sizeof(WCHAR));
-        if (!fullpath) return -1;
-        len = GetFullPathNameW(path, len, fullpath, NULL);
-        if (len == 3) MEMCPY(full, fullpath, WCHAR, len+1);
-        free(fullpath);
-    }
-    if (!len) {
-        errno = map_errno(GetLastError());
-        return -1;
-    }
-    if (len == 3 && full[1] == L':' && GetDriveTypeW(full) != DRIVE_NO_ROOT_DIR)
-        return 0;               /* x:\ only */
-
-    fh = open_dir_handle(path, &fd);
-    if (fh == INVALID_HANDLE_VALUE)
-        return -1;
-    FindClose(fh);
     return 0;
 }
 
@@ -6113,7 +6093,10 @@ winnt_stat(const WCHAR *path, struct stati128 *st, BOOL lstat)
             break;
           default:
             if (attr & FILE_ATTRIBUTE_DIRECTORY) {
-                if (check_valid_dir(path)) return -1;
+                if (check_valid_dir(path)) {
+                    CloseHandle(f);
+                    return -1;
+                }
             }
             if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
                 FILE_ATTRIBUTE_TAG_INFO attr_info;
@@ -6892,8 +6875,15 @@ rb_w32_fclose(FILE *fp)
 int
 rb_w32_pipe(int fds[2])
 {
-    static long serial = 0;
     static const char prefix[] = "\\\\.\\pipe\\ruby";
+    static const DWORD pipe_flags = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+        FILE_FLAG_FIRST_PIPE_INSTANCE /* reject the other connections */;
+
+    /* for conflicts at both create and open; too many tries could
+     * give attackers more opportunities */
+    static const int max_tries = 3;
+
+    uint64_t serial;
     enum {
         width_of_prefix = (int)sizeof(prefix) - 1,
         width_of_pid = (int)sizeof(rb_pid_t) * 2,
@@ -6906,35 +6896,75 @@ rb_w32_pipe(int fds[2])
     int fdRead, fdWrite;
     int ret;
 
+#if defined(W32_PIPE_DEBUG) && W32_PIPE_DEBUG+0
+    /* Debug code for manual testing */
+    const char *const pipe_name = name + rb_strlen_lit("//./pipe/");
+    const char *debug_env = getenv("RB_W32_PIPE_DEBUG");
+    const char debug = !debug_env ? 0 : *debug_env;
+# define DEBUG_PAUSE(fmt, ...) \
+    if (debug) { \
+        fprintf(stderr, "w32_pipe: " fmt, __VA_ARGS__); fflush(stderr); \
+        if (debug == 'P' && fmt[0] != '!') { \
+            for (int c; (c = getchar()) != EOF && c != '\n';); \
+        } \
+    }
+#else
+# define DEBUG_PAUSE(...) /* nothing */
+#endif
+
     memcpy(name, prefix, width_of_prefix);
-    snprintf(name + width_of_prefix, width_of_ids, "%.*"PRI_PIDT_PREFIX"x-%.*lx",
-             width_of_pid, rb_w32_getpid(), width_of_serial, (unsigned long)(InterlockedIncrement(&serial)-1));
+    int pos = width_of_prefix;
+    pos += snprintf(name + pos, width_of_pid + 2, "%.*"PRI_PIDT_PREFIX"x-",
+                    width_of_pid, rb_w32_getpid());
+    RUBY_ASSERT(pos + width_of_serial < sizeof(name),
+                "%zd >= %zd", pos + width_of_serial, sizeof(name));
 
     sec.nLength = sizeof(sec);
     sec.lpSecurityDescriptor = NULL;
     sec.bInheritHandle = FALSE;
 
-    RUBY_CRITICAL {
-        hRead = CreateNamedPipe(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                                0, 2, 65536, 65536, 0, &sec);
-    }
-    if (hRead == INVALID_HANDLE_VALUE) {
-        DWORD err = GetLastError();
-        if (err == ERROR_PIPE_BUSY)
-            errno = EMFILE;
-        else
-            errno = map_errno(GetLastError());
-        return -1;
-    }
+    for (int retry = max_tries;;) {
+        ruby_fill_random_bytes(&serial, sizeof(serial), TRUE);
+        snprintf(name + pos, width_of_serial + 1, "%.*" PRIx64, width_of_serial, serial);
 
-    RUBY_CRITICAL {
-        hWrite = CreateFile(name, GENERIC_READ | GENERIC_WRITE, 0, &sec,
-                            OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-    }
-    if (hWrite == INVALID_HANDLE_VALUE) {
-        errno = map_errno(GetLastError());
-        CloseHandle(hRead);
-        return -1;
+        DEBUG_PAUSE("creating %s\n", pipe_name);
+        RUBY_CRITICAL {
+            hRead = CreateNamedPipe(name, pipe_flags, PIPE_REJECT_REMOTE_CLIENTS,
+                                    1, 65536, 65536, 0, &sec);
+        }
+        if (hRead == INVALID_HANDLE_VALUE) {
+            DWORD err = GetLastError();
+            DEBUG_PAUSE("!failed to create %s: %u\n", pipe_name, err);
+            switch (err) {
+              case ERROR_PIPE_BUSY:
+                errno = EMFILE;
+                break;
+              case ERROR_ACCESS_DENIED:
+                if (--retry > 0) continue;
+                errno = EAGAIN;
+                break;
+              default:
+                errno = map_errno(err);
+            }
+            return -1;
+        }
+
+        DEBUG_PAUSE("connecting %s\n", pipe_name);
+        RUBY_CRITICAL {
+            hWrite = CreateFile(name, GENERIC_READ | GENERIC_WRITE, 0, &sec,
+                                OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+        }
+        if (hWrite == INVALID_HANDLE_VALUE) {
+            /* the pipe was stolen? */
+            DWORD err = GetLastError();
+            CloseHandle(hRead);
+            DEBUG_PAUSE("!failed to connect %s: %u\n", pipe_name, err);
+            if (--retry > 0) continue;
+            errno = map_errno(err);
+            return -1;
+        }
+
+        break;
     }
 
     RUBY_CRITICAL do {

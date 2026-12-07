@@ -6280,9 +6280,9 @@ update_line_coverage(VALUE data, const rb_trace_arg_t *trace_arg)
             VM_ASSERT(line >= 0);
             long count;
             VALUE num;
-            void rb_iseq_clear_event_flags(const rb_iseq_t *iseq, size_t pos, rb_iseq_events_t reset);
+            void rb_iseq_clear_event_flags(const rb_iseq_t *iseq, size_t start, rb_iseq_events_t reset);
             if (GET_VM()->coverage_mode & COVERAGE_TARGET_ONESHOT_LINES) {
-                rb_iseq_clear_event_flags(CFP_ISEQ(cfp), CFP_PC(cfp) - ISEQ_BODY(CFP_ISEQ(cfp))->iseq_encoded - 1, RUBY_EVENT_COVERAGE_LINE);
+                rb_iseq_clear_event_flags(CFP_ISEQ(cfp), FIX2LONG(trace_arg->data), RUBY_EVENT_COVERAGE_LINE);
                 rb_ary_push(lines, LONG2NUM(line + 1));
                 return;
             }
@@ -6335,9 +6335,9 @@ rb_resolve_me_location(const rb_method_entry_t *me, VALUE resolved_location[5])
         rb_iseq_location_t *loc = &ISEQ_BODY(iseq)->location;
         path = rb_iseq_path(iseq);
         beg_pos_lineno = INT2NUM(loc->code_location.beg_pos.lineno);
-        beg_pos_column = INT2FIX(loc->code_location.beg_pos.column);
+        beg_pos_column = INT2NUM(loc->code_location.beg_pos.column);
         end_pos_lineno = INT2NUM(loc->code_location.end_pos.lineno);
-        end_pos_column = INT2FIX(loc->code_location.end_pos.column);
+        end_pos_column = INT2NUM(loc->code_location.end_pos.column);
         break;
       }
       case VM_METHOD_TYPE_BMETHOD: {
@@ -6348,9 +6348,9 @@ rb_resolve_me_location(const rb_method_entry_t *me, VALUE resolved_location[5])
             path = rb_iseq_path(iseq);
             loc = &ISEQ_BODY(iseq)->location;
             beg_pos_lineno = INT2NUM(loc->code_location.beg_pos.lineno);
-            beg_pos_column = INT2FIX(loc->code_location.beg_pos.column);
+            beg_pos_column = INT2NUM(loc->code_location.beg_pos.column);
             end_pos_lineno = INT2NUM(loc->code_location.end_pos.lineno);
-            end_pos_column = INT2FIX(loc->code_location.end_pos.column);
+            end_pos_column = INT2NUM(loc->code_location.end_pos.column);
             break;
         }
         return NULL;

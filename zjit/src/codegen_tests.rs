@@ -1999,6 +1999,21 @@ fn test_optimized_method_call_method_proc_empty_kw_splat_required_positional() {
 }
 
 #[test]
+fn test_optimized_method_call_non_iseq_proc_kw_splat() {
+    eval("
+        def test(p, kw) = p.call(1, **kw)
+        def test_no_args(p, kw) = p.call(**kw)
+        O = Object.new
+        def O.to_hash = {a: 1}
+        test(:to_s.to_proc, {})
+        test_no_args(:itself.to_proc, {a: 1})
+    ");
+    assert_snapshot!(assert_compiles("[test(:to_s.to_proc, nil), test(method(:Array).to_proc, nil)]"), @r#"["1", [1]]"#);
+    assert_snapshot!(assert_compiles("test_no_args(:itself.to_proc, O)"), @"{a: 1}");
+    assert_snapshot!(inspect("test_no_args(:itself.to_proc, {}) rescue $!.class"), @"ArgumentError");
+}
+
+#[test]
 fn test_optimized_method_call_proc_call_splat() {
     assert_snapshot!(inspect("
         p = proc { |x| x + 1 }
@@ -3502,6 +3517,80 @@ fn test_cfunc_asserts_argument_values() {
         test(obj)
         test(obj)
     "#), @"[true, true]");
+}
+
+#[test]
+fn test_ccall_keeps_caller_stack_across_call() {
+    unsafe extern "C" fn two_with_callback(recv: VALUE, a: VALUE, b: VALUE) -> VALUE {
+        unsafe {
+            rb_funcallv(recv, rb_intern(c"callback".as_ptr()), 0, std::ptr::null());
+            rb_ary_new_from_args(2, a, b)
+        }
+    }
+
+    unsafe extern "C" fn variadic_with_callback(argc: std::os::raw::c_int, argv: *const VALUE, recv: VALUE) -> VALUE {
+        unsafe {
+            rb_funcallv(recv, rb_intern(c"callback".as_ptr()), 0, std::ptr::null());
+            let ary = rb_ary_new_capa(argc.into());
+            for i in 0..usize::try_from(argc).unwrap() {
+                rb_ary_push(ary, *argv.add(i));
+            }
+            ary
+        }
+    }
+
+    with_rubyvm(|| {
+        let klass = define_class("ZJITCallbackC", unsafe { rb_cObject });
+        unsafe {
+            rb_define_method(
+                klass,
+                c"two".as_ptr(),
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(VALUE, VALUE, VALUE) -> VALUE,
+                    unsafe extern "C" fn(VALUE) -> VALUE,
+                >(two_with_callback)),
+                2,
+            );
+            rb_define_method(
+                klass,
+                c"var".as_ptr(),
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(std::os::raw::c_int, *const VALUE, VALUE) -> VALUE,
+                    unsafe extern "C" fn(VALUE) -> VALUE,
+                >(variadic_with_callback)),
+                -1,
+            );
+        }
+    });
+
+    assert_snapshot!(assert_compiles_allowing_exits(r#"
+        class ZJITCallbackC
+          attr_writer :raise_error
+
+          def callback
+            GC.start
+            Array.new(100) { |i| "garbage#{i}" }
+            raise "error" if @raise_error
+          end
+        end
+
+        def test(obj, s)
+          [s + "a", [s].first, obj.two(s + "b", 2), obj.var(s + "c", 3, s + "d"), s + "e"]
+        end
+
+        def test_rescue(obj, s)
+          [s + "a", (obj.two(s + "b", 2) rescue s + "r"), (obj.var(s + "c", 3) rescue s + "v"), s + "e"]
+        end
+
+        obj = ZJITCallbackC.new
+        raising = ZJITCallbackC.new
+        raising.raise_error = true
+        test(obj, "s")
+        test(obj, "s")
+        test_rescue(raising, "s")
+        test_rescue(raising, "s")
+        [test(obj, "s"), test_rescue(raising, "s"), test_rescue(obj, "s")]
+    "#), @r#"[["sa", "s", ["sb", 2], ["sc", 3, "sd"], "se"], ["sa", "sr", "sv", "se"], ["sa", ["sb", 2], ["sc", 3], "se"]]"#);
 }
 
 #[test]
@@ -7616,6 +7705,26 @@ fn test_attr_writer() {
 }
 
 #[test]
+fn test_attr_writer_with_keyword_argument() {
+    eval("
+        class C
+          attr_writer :foo
+          alias set_foo foo=
+          def initialize
+            @foo = 4
+          end
+          def get_foo = @foo
+        end
+        def test(c)
+          c.set_foo(k: 5)
+          c.get_foo
+        end
+        test(C.new)
+    ");
+    assert_snapshot!(assert_compiles("c = C.new; [test(c), test(c)]"), @"[{k: 5}, {k: 5}]");
+}
+
+#[test]
 fn test_getconstant() {
     eval("
         class Foo
@@ -9116,6 +9225,19 @@ fn test_struct_set() {
           :frozen_error
         end
     "), @"[42, 42, :frozen_error]");
+}
+
+#[test]
+fn test_struct_set_with_keyword_argument() {
+    assert_snapshot!(inspect("
+        C = Struct.new(:foo) { alias set_foo foo= }
+        def test(c)
+          c.set_foo(k: 5)
+          c.foo
+        end
+        c = C.new
+        [test(c), test(c)]
+    "), @"[{k: 5}, {k: 5}]");
 }
 
 #[test]

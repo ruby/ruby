@@ -2955,8 +2955,8 @@ rb_file_sticky_p(VALUE obj, VALUE fname)
  *   File.identical?('README.md', 'LEGAL')       # => false
  *   File.identical?('README.md', 'nosuch')      # => false # Non-existent entry.
  *   # Links and File object.
- *   File.link('README.md', 'link')              # Symbolic link.
- *   File.symlink('README.md', 'symlink')        # Hard link.
+ *   File.link('README.md', 'link')              # Hard link.
+ *   File.symlink('README.md', 'symlink')        # Symbolic link.
  *   file = File.open('README.md', 'r')          # File object.
  *   File.identical?('README.md', 'link')        # => true
  *   File.identical?('README.md', 'symlink')     # => true
@@ -5234,7 +5234,9 @@ has_drive_letter(const char *buf)
     }
 }
 
-#ifndef _WIN32
+#ifdef _WIN32
+# define getcwdofdrv(drv) rb_w32_getcwdofdrv(drv)
+#else
 static VALUE
 getcwdofdrv(int drv)
 {
@@ -5262,6 +5264,7 @@ getcwdofdrv(int drv)
     }
     return drvcwd;
 }
+#endif /* _WIN32 */
 
 static inline int
 not_same_drive(VALUE path, int drive)
@@ -5275,7 +5278,6 @@ not_same_drive(VALUE path, int drive)
         return has_unc(p);
     }
 }
-#endif /* _WIN32 */
 #endif /* DOSISH_DRIVE_LETTER */
 
 static inline char *
@@ -5569,7 +5571,7 @@ rb_home_dir_of(VALUE user, VALUE result)
     return result;
 }
 
-#ifndef _WIN32 /* this encompasses rb_file_expand_path_internal */
+#ifndef _WIN32 /* defined in win32/file.c */
 VALUE
 rb_default_home_dir(VALUE result)
 {
@@ -5632,6 +5634,7 @@ ospath_new(const char *ptr, rb_len_t len, rb_encoding *fsenc)
     return rb_enc_str_new(ptr, len, fsenc);
 #endif
 }
+#endif /* !_WIN32 */
 
 static char *
 append_fspath(VALUE result, VALUE fname, VALUE dirname, rb_encoding **enc, rb_encoding *fsenc)
@@ -5671,13 +5674,63 @@ append_fspath(VALUE result, VALUE fname, VALUE dirname, rb_encoding **enc, rb_en
     return buf + dirlen;
 }
 
+/*
+ * Returns the end of the root at the beginning of +path+.  The callers in
+ * rb_file_expand_path_generic use it for two purposes:
+ *
+ * - With +skip_separators+ true, to find the root of an absolute path,
+ *   which is copied to the result as is.
+ * - With +skip_separators+ false, to find the limit in the result above
+ *   which ".." cannot go.
+ *
+ * On Windows, both are the same, as in GetFullPathNameW: the device prefix
+ * ("\\?\" or "\\.\"), the UNC share ("//host/share"), or the drive
+ * letter ("C:").  +skip_separators+ is ignored, because the separators
+ * following the root must not be copied as is: "//host/share//a" is
+ * "//host/share/a".  rb_file_expand_path_generic collapses them later.
+ *
+ * On the other platforms, they differ, for compatibility:
+ *
+ * - With +skip_separators+ true, the root is the leading separators, so
+ *   "///a" is "///a".
+ * - With +skip_separators+ false, it is the prefix that skipprefix skips,
+ *   which is nothing except on Cygwin, so ".." can go up to the beginning
+ *   and "///a/.." is "/".
+ */
+static const char *
+expand_path_skip_prefix(const char *path, const char *end, bool skip_separators, bool mb_enc, rb_encoding *enc)
+{
+#ifdef _WIN32
+    if (end - path >= 3 && isdirsep(path[0]) && isdirsep(path[1]) &&
+        (path[2] == '?' || path[2] == '.') && (end - path == 3 || isdirsep(path[3]))) {
+        return path + 3;
+    }
+#else
+    if (skip_separators) {
+        while (path < end && isdirsep(*path)) path++;
+        return path;
+    }
+#endif
+    return skipprefix(path, end, mb_enc, enc);
+}
+
+/*
+ * Expands a path without platform-specific APIs.  On Windows,
+ * rb_file_expand_path_internal in win32/file.c normalizes paths with
+ * GetFullPathNameW instead, and uses this when GetFullPathNameW fails.
+ */
 VALUE
-rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_name, VALUE result)
+rb_file_expand_path_generic(VALUE fname, VALUE dname, int abs_mode, int long_name, VALUE result)
 {
     const char *s, *b, *fend;
-    char *buf, *p, *pend, *root;
+    char *buf, *p, *pend;
+    const char *root;
     size_t buflen, bdiff;
     rb_encoding *enc, *fsenc = rb_filesystem_encoding();
+#ifdef _WIN32
+    /* rb_dir_getwd_ospath and getcwdofdrv return UTF-8 strings */
+    fsenc = rb_utf8_encoding();
+#endif
 
     s = StringValuePtr(fname);
     fend = s + RSTRING_LEN(fname);
@@ -5809,11 +5862,13 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
 
         size_t len;
         b = s;
-        do s++; while (s < fend && isdirsep(*s));
+        s = expand_path_skip_prefix(s, fend, true, mb_enc, enc);
         len = s - b;
         p = buf + len;
         BUFCHECK(bdiff >= buflen);
-        memset(buf, '/', len);
+        for (size_t i = 0; i < len; i++) {
+            buf[i] = isdirsep(b[i]) ? '/' : b[i];
+        }
         rb_str_set_len(result, len);
         rb_enc_associate(result, fs_enc_check(result, fname));
     }
@@ -5828,7 +5883,7 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
     rb_str_set_len(result, p-buf+1);
     BUFCHECK(bdiff + 1 >= buflen);
     p[1] = 0;
-    root = skipprefix(buf, p+1, mb_enc, enc);
+    root = expand_path_skip_prefix(buf, p+1, false, mb_enc, enc);
 
     b = s;
     while (s < fend) {
@@ -5871,7 +5926,12 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
           case FILE_ALT_SEPARATOR:
 #endif
             if (s > b) {
-                WITH_ROOTDIFF(BUFCOPY(b, s-b));
+                const char *e = s;
+#if USE_NTFS
+                /* Windows drops a single trailing dot of a path element */
+                if (e[-1] == '.' && !(e - b >= 2 && e[-2] == '.')) e--;
+#endif
+                WITH_ROOTDIFF(BUFCOPY(b, e-b));
                 *p = '/';
             }
             b = ++s;
@@ -5899,6 +5959,18 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
         BUFCOPY(b, s-b);
         rb_str_set_len(result, p-buf);
     }
+#if USE_NTFS
+    /*
+     * Windows drops trailing dots and spaces unless the path ends with a
+     * separator, after resolving "." and "..".
+     */
+    if (!(fend > RSTRING_PTR(fname) && isdirsep(fend[-1]))) {
+        char *e = p;
+        const char *r = expand_path_skip_prefix(buf, p, false, mb_enc, enc);
+        while (p > r && istrailinggarbage(p[-1])) p--;
+        if (p < e && p > r && isdirsep(p[-1])) p--;
+    }
+#endif
     if (p == skiproot(buf, p + !!*p) - 1) p++;
 
     rb_str_set_len(result, p - buf);
@@ -5906,7 +5978,14 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
     ENC_CODERANGE_CLEAR(result);
     return result;
 }
-#endif /* !_WIN32 (this ifdef started above rb_default_home_dir) */
+
+#ifndef _WIN32
+VALUE
+rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_name, VALUE result)
+{
+    return rb_file_expand_path_generic(fname, dname, abs_mode, long_name, result);
+}
+#endif /* !_WIN32 */
 
 static VALUE
 str_shrink(VALUE str)
@@ -9785,22 +9864,26 @@ Init_File(void)
     /*
      * Document-module: File::Constants
      *
-     * Module +File::Constants+ defines file-related constants.
+     * :markup: markdown
+     *
+     * Module \File::Constants defines file-related constants.
      *
      * There are two families of constants here:
      *
-     * - Those having to do with {file access}[rdoc-ref:File::Constants@File+Access].
-     * - Those having to do with {filename globbing}[rdoc-ref:File::Constants@Filename+Globbing+Constants+-28File-3A-3AFNM_-2A-29].
+     * - Those having to do with [file access](rdoc-ref:File::Constants@File+Access).
+     * - Those having to do with [filename globbing](rdoc-ref:File::Constants@Filename+Globbing+Constants+-28File-3A-3AFNM_-2A-29).
      *
      * \File constants defined for the local process may be retrieved
      * with method File::Constants.constants:
      *
-     *   File::Constants.constants.take(5)
-     *   # => [:RDONLY, :WRONLY, :RDWR, :APPEND, :CREAT]
+     * ```
+     * File::Constants.constants.take(5)
+     * # => [:RDONLY, :WRONLY, :RDWR, :APPEND, :CREAT]
+     * ```
      *
-     * == \File Access
+     * ## \File Access
      *
-     * \File-access constants may be used with optional argument +mode+ in calls
+     * \File-access constants may be used with optional argument `mode` in calls
      * to the following methods:
      *
      * - File.new.
@@ -9815,7 +9898,7 @@ Init_File(void)
      * - StringIO.open.
      * - StringIO#reopen.
      *
-     * === Read/Write Access
+     * ### Read/Write Access
      *
      * Read-write access for a stream
      * may be specified by a file-access constant.
@@ -9827,34 +9910,40 @@ Init_File(void)
      * - File::RDONLY:
      *   Specifies the stream should be opened for reading only:
      *
+     *     ```
      *     filepath = '/tmp/t.tmp'
      *     f = File.new(filepath, File::RDONLY)
      *     f.write('Foo') # Raises IOError (not opened for writing).
+     *     ```
      *
      * - File::WRONLY:
      *   Specifies that the stream should be opened for writing only:
      *
+     *     ```
      *     f = File.new(filepath, File::WRONLY)
      *     f.read # Raises IOError (not opened for reading).
+     *     ```
      *
      * - File::RDWR:
      *   Specifies that the stream should be opened
      *   for both reading and writing:
      *
+     *     ```
      *     f = File.new(filepath, File::RDWR)
      *     f.write('Foo') # => 3
      *     f.rewind       # => 0
      *     f.read         # => "Foo"
+     *     ```
      *
-     * === \File Positioning
+     * ### \File Positioning
      *
      * - File::APPEND:
      *   Specifies that the stream should be opened
      *   in append mode.
      *
-     *   Before each write operation, the position is set to end-of-stream.
-     *   The modification of the position and the following write operation
-     *   are performed as a single atomic step.
+     *     Before each write operation, the position is set to end-of-stream.
+     *     The modification of the position and the following write operation
+     *     are performed as a single atomic step.
      *
      * - File::TRUNC:
      *   Specifies that the stream should be truncated
@@ -9863,40 +9952,40 @@ Init_File(void)
      *   it is to be truncated to position zero;
      *   its ctime and mtime are updated.
      *
-     * There is no effect on a FIFO special file or a terminal device.
-     * The effect on other file types is implementation-defined.
-     * The result of using File::TRUNC with File::RDONLY is undefined.
+     *     There is no effect on a FIFO special file or a terminal device.
+     *     The effect on other file types is implementation-defined.
+     *     The result of using File::TRUNC with File::RDONLY is undefined.
      *
-     * === Creating and Preserving
+     * ### Creating and Preserving
      *
      * - File::CREAT:
      *   Specifies that the stream should be created
      *   if it does not already exist.
      *
-     *   If the file exists:
+     *     If the file exists:
      *
      *     - Raise an exception if File::EXCL is also specified.
      *     - Otherwise, do nothing.
      *
-     *   If the file does not exist, then it is created.
-     *   Upon successful completion, the atime, ctime, and mtime of the file are updated,
-     *   and the ctime and mtime of the parent directory are updated.
+     *     If the file does not exist, then it is created.
+     *     Upon successful completion, the atime, ctime, and mtime of the file are updated,
+     *     and the ctime and mtime of the parent directory are updated.
      *
      * - File::EXCL:
      *   Specifies that the stream should not already exist;
      *   If flags File::CREAT and File::EXCL are both specified
      *   and the stream already exists, an exception is raised.
      *
-     *   The check for the existence and creation of the file is performed as an
-     *   atomic operation.
+     *     The check for the existence and creation of the file is performed as an
+     *     atomic operation.
      *
-     *   If both File::EXCL and File::CREAT are specified and the path names a symbolic link,
-     *   an exception is raised regardless of the contents of the symbolic link.
+     *     If both File::EXCL and File::CREAT are specified and the path names a symbolic link,
+     *     an exception is raised regardless of the contents of the symbolic link.
      *
-     *   If File::EXCL is specified and File::CREAT is not specified,
-     *   the result is undefined.
+     *     If File::EXCL is specified and File::CREAT is not specified,
+     *     the result is undefined.
      *
-     * === POSIX \File \Constants
+     * ### POSIX \File \Constants
      *
      * Some file-access constants are defined only on POSIX-compliant systems;
      * those are:
@@ -9948,33 +10037,33 @@ Init_File(void)
      *   Specifies that if the stream is a terminal device,
      *   that device does not become the controlling terminal for the process.
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
      * - File::DIRECT:
      *   Requests that cache effects of the I/O to and from the stream
      *   be minimized.
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
      * - File::NOATIME:
      *   Specifies that act of opening the stream
      *   should not modify its access time (atime).
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
      * - File::NOFOLLOW:
      *   Specifies that if path is a symbolic link,
      *   it should not be followed.
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
      * - File::TMPFILE:
      *   Specifies that the opened stream
      *   should be a new temporary file.
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
-     * === Other File-Access \Constants
+     * ### Other File-Access \Constants
      *
      * - File::NONBLOCK:
      *   When possible, the file is opened in nonblocking mode.
@@ -9988,13 +10077,13 @@ Init_File(void)
      *   Enables other processes to open the stream
      *   with delete access.
      *
-     *   Windows only.
+     *     Windows only.
      *
-     *   If the stream is opened for (local) delete access without File::SHARE_DELETE,
-     *   and another process attempts to open it with delete access,
-     *   the attempt fails and the stream is not opened for that process.
+     *     If the stream is opened for (local) delete access without File::SHARE_DELETE,
+     *     and another process attempts to open it with delete access,
+     *     the attempt fails and the stream is not opened for that process.
      *
-     * == Locking
+     * ## Locking
      *
      * Four file constants relate to stream locking;
      * see File#flock:
@@ -10014,9 +10103,9 @@ Init_File(void)
      * - File::LOCK_UN:
      *   Specifies that the stream is not to be locked.
      *
-     * == Filename Globbing \Constants (File::FNM_*)
+     * ## Filename Globbing \Constants (File::FNM_*)
      *
-     * Filename-globbing constants may be used with optional argument +flags+
+     * Filename-globbing constants may be used with optional argument `flags`
      * in calls to the following methods:
      *
      * - Dir.glob.
@@ -10033,45 +10122,47 @@ Init_File(void)
      *
      * - File::FNM_DOTMATCH:
      *   Makes the <tt>'*'</tt> pattern
-     *   match a filename starting with <tt>'.'</tt>.
+     *   match a filename starting with `'.'`.
      *
      * - File::FNM_EXTGLOB:
-     *   Enables pattern <tt>'{a,b}'</tt>,
+     *   Enables pattern `'{a,b}'`,
      *   which matches pattern '_a_' and pattern '_b_';
      *   behaves like
      *   a {regexp union}[rdoc-ref:Regexp.union]
-     *   (e.g., <tt>'(?:a|b)'</tt>):
+     *   (e.g., `'(?:a|b)'`):
      *
+     *     ```
      *     pattern = '{LEGAL,BSDL}'
      *     Dir.glob(pattern)      # => ["LEGAL", "BSDL"]
      *     Pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
      *     pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
+     *     ```
      *
      * - File::FNM_NOESCAPE:
-     *   Disables <tt>'\'</tt> escaping.
+     *   Disables `'\'` escaping.
      *
      * - File::FNM_PATHNAME:
-     *   Specifies that patterns <tt>'*'</tt> and <tt>'?'</tt>
+     *   Specifies that patterns `'*'` and `'?'`
      *   do not match the directory separator
      *   (the value of constant File::SEPARATOR).
      *
      * - File::FNM_SHORTNAME:
      *   Allows patterns to match short names if they exist.
      *
-     *   Windows only.
+     *     Windows only.
      *
      * - File::FNM_SYSCASE:
      *   Specifies that case sensitivity
      *   is the same as in the underlying operating system;
      *   effective for File.fnmatch, but not Dir.glob.
      *
-     * == Other \Constants
+     * ## Other \Constants
      *
      * - File::NULL:
      *   Contains the string value of the null device:
      *
-     *   - On a Unix-like OS, <tt>'/dev/null'</tt>.
-     *   - On Windows, <tt>'NUL'</tt>.
+     *   - On a Unix-like OS, `'/dev/null'`.
+     *   - On Windows, `'NUL'`.
      *
      */
     rb_mFConst = rb_define_module_under(rb_cFile, "Constants");

@@ -4,11 +4,13 @@
 if !("".respond_to?(:append_as_bytes))
   String.include(
     Module.new {
+      # @implements String
       def append_as_bytes(*args)
         args.each do |arg|
           arg = Integer === arg ? [arg].pack("C") : arg.b
-          self.<<(arg) # steep:ignore
+          self << arg
         end
+        self
       end
     }
   )

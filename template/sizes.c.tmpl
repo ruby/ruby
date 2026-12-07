@@ -8,13 +8,16 @@ class String
 end
 headers = Hash.new {[]}
 sizes = {}
-types = ARGF.grep(/^\s*RUBY_CHECK_SIZEOF\((\w[^\[\],#]*)[^#]*\)|
-                   ^\s*RUBY_DEFINT\((\w[^\[\],#]*)[^#]*\)|
+sizeof = {}
+types = ARGF.grep(/^\s*RUBY_(?:CHECK_SIZEOF|DEFINT)\((\w[^\[\],#]*)[^#]*\)|
+                   ^\s*RUBY_REPLACE_TYPE\((\w+)[^#]*\)|
                    ^\s*have_type\('(.+?)'(?:,\s*%w\[(.+)\])?\)/x) do
-  sizes[type = $3] = true
+  sizeof[$1] = true if defined?($1)
+  sizes[type = $2 || $3] = defined?($3)
   hdrs = $4 and hdrs.split.each {|h| headers[h] <<= type}
   type || $+
 end
+types.uniq!
 conditions = {
   "long long" => 'defined(HAVE_TRUE_LONG_LONG)',
 }
@@ -51,10 +54,18 @@ Init_sizeof(void)
 #define DEFINE_SIZE(type) rb_hash_aset(s, rb_usascii_str_new_lit(#type), INT2FIX(sizeof(type)))
 
 % types.each do |type|
-%   if sizes[type]
+%   unless sizeof[type]
+%     if sizes[type]
 #ifdef HAVE_TYPE_<%= type.tr_cpp %>
     DEFINE_SIZE(<%= type %>);
 #endif
+%     elsif sizes.key?(type)
+#if defined HAVE_TYPE_<%= type.tr_cpp %>
+    DEFINE_SIZE(<%= type %>);
+#elif defined rb_<%= type %>
+    DEFINE_SIZE(rb_<%= type %>);
+#endif
+%     end
 %     next
 %   end
 %   cond = conditions[type]

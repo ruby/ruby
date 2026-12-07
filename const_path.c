@@ -5,13 +5,8 @@
 #include "id_table.h"
 #include "vm_sync.h"
 
-#if SIZEOF_VOIDP == 8
-// On 64 bits, we only need the top two bits to be 0.
-#define PACKABLE_SERIAL_MASK (((uint32_t)0x3) << 30)
-#else
-// On 32 bits, we need the top tree bits to be 0.
-#define PACKABLE_SERIAL_MASK (((uint32_t)0x7) << 29)
-#endif
+#define PACKED_ID_MAX ((((uintptr_t)RB_ID_SERIAL_MAX) << 1) | PACKED_ID_STATIC_FLAG)
+STATIC_ASSERT(packed_id_fits, PACKED_ID_MAX <= PACKED_ID_BITS_MASK);
 
 #ifdef HAVE_MMAP
 #include <sys/mman.h>
@@ -24,12 +19,6 @@ const_path_pack_id(ID id)
     RUBY_ASSERT(id_type(id) == RUBY_ID_CONST);
     uint32_t packed_id = rb_id_to_serial(id) << 1;
     return DYNAMIC_ID_P(id) ? packed_id : packed_id | PACKED_ID_STATIC_FLAG;
-}
-
-static inline bool
-packable_id_p(ID id)
-{
-    return (const_path_pack_id(id) & PACKABLE_SERIAL_MASK) == 0;
 }
 
 static inline rb_const_path_t
@@ -193,7 +182,11 @@ const_path_tree_alloc(rb_const_path_node_offset_t capa)
         rb_memerror();
     }
     tree->capa = capa;
-    return TypedData_Wrap_Struct(0, &const_path_tree_type, tree);
+    VALUE obj = TypedData_Wrap_Struct(0, &const_path_tree_type, tree);
+    // Any Ractor can grow the tree.
+    FL_SET_RAW(obj, FL_SHAREABLE);
+    rb_gc_obj_became_shareable(obj);
+    return obj;
 }
 static rb_const_path_node_offset_t
 const_path_tree_find_or_create(uint32_t node_offset, ID id)
@@ -262,12 +255,12 @@ rb_const_path_from_ids(bool absolute, const ID *ids, size_t size)
     RUBY_ASSERT(size >= 1);
     RUBY_ASSERT(size < UINT32_MAX);
 
-    if (size == 1 && packable_id_p(ids[0])) {
+    if (size == 1) {
         return const_path_packed1(absolute, ids[0]);
     }
 
 #if SIZEOF_VOIDP == 8
-    if (size == 2 && packable_id_p(ids[0]) && packable_id_p(ids[1])) {
+    if (size == 2) {
         return const_path_packed2(absolute, ids[0], ids[1]);
     }
 #endif

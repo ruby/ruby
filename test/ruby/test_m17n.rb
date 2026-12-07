@@ -1051,6 +1051,19 @@ class TestM17N < Test::Unit::TestCase
     assert_equal("\u3044\u3046\u3044\u3046", a)
   end
 
+  def test_lone_caret_charset_in_wide_encoding
+    # A lone "^" is a literal caret, not negation. It used to be treated as
+    # negation when "^" encodes to more than one byte.
+    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |enc|
+      caret = "^".encode(enc)
+      assert_equal(1, "a^b".encode(enc).count(caret), enc)
+      assert_equal("ab".encode(enc), "a^b".encode(enc).delete(caret), enc)
+      assert_equal("aab".encode(enc), "aab".encode(enc).squeeze(caret), enc)
+      assert_equal("a^b".encode(enc), "a^^b".encode(enc).squeeze(caret), enc)
+      assert_equal(2, "a^b".encode(enc).count("^a".encode(enc)), enc)
+    end
+  end
+
   def test_include?
     assert_equal(false, e("\xa1\xa2\xa3\xa4").include?(e("\xa3")))
     s = e("\xa3\xb0\xa3\xb1\xa3\xb2\xa3\xb3\xa3\xb4")
@@ -1102,6 +1115,15 @@ class TestM17N < Test::Unit::TestCase
     assert_equal(0, s("\x81\x81A").byterindex(s("\x81\x81")))
     assert_equal(1, s("\x81\x81\x81\x81A").rindex(s("\x81\x81A")))
     assert_equal(2, s("\x81\x81\x81\x81A").byterindex(s("\x81\x81A")))
+  end
+
+  def test_rindex_does_not_set_coderange_from_other_encoding
+    nul = "\0".encode("UTF-32BE")
+    str = String.new("", encoding: "UTF-32BE")
+    assert_nil(str.rindex("a".encode("EUC-JP")))
+    assert_not_predicate(str, :ascii_only?)
+    str << 0
+    assert_equal(1, {nul => 1}[str])
   end
 
   def test_next
@@ -1235,6 +1257,54 @@ class TestM17N < Test::Unit::TestCase
     s.each_line {|line| actual << line }
     expected = [e("\xa4\xa2\n"), e("foo")]
     assert_equal(expected, actual)
+  end
+
+  def test_each_line_separator_inside_char
+    # characters whose non-first byte is the same as the separator
+    [
+      [s("\x83\x5C"), "\\"],
+      ["\x83\x5C".force_encoding("Shift_JIS"), "\\"],
+      ["\x81\x40".force_encoding("GBK"), "@"],
+      ["\xA4\x40".force_encoding("Big5"), "@"],
+      ["\x81\x30\x81\x30".force_encoding("GB18030"), "0"],
+    ].each do |c, sep|
+      msg = c.encoding.name
+      str = "a#{c}b#{sep}c"
+      assert_equal(["a#{c}b#{sep}", "c"], str.lines(sep), msg)
+      assert_equal(["a#{c}b", "c"], str.lines(sep, chomp: true), msg)
+      str = "a#{c}"
+      assert_equal([str], str.lines(sep), msg)
+      assert_equal([str], str.lines(sep, chomp: true), msg)
+      str = "#{c}#{c}#{sep}d"
+      assert_equal(["#{c}#{c}#{sep}", "d"], str.lines(sep), msg)
+      str = "a#{c}Zb#{sep}Zc"
+      assert_equal(["a#{c}Zb#{sep}Z", "c"], str.lines("#{sep}Z"), msg)
+    end
+
+    str = s("a\x83\x5Cb\\c")
+    expected = [s("a\x83\x5Cb\\"), s("c")]
+    assert_equal(expected, str.each_line("\\").to_a)
+    actual = []
+    assert_same(str, str.each_line("\\") {|line| actual << line })
+    assert_equal(expected, actual)
+    actual = []
+    assert_same(str, str.lines("\\") {|line| actual << line })
+    assert_equal(expected, actual)
+  end
+
+  def test_joining_empty_ascii_incompatible_string_keeps_7bit
+    empty = "".encode("UTF-16LE")
+    h = {"ab" => 1}
+    [
+      "ab" + empty,
+      empty + "ab",
+      empty.ljust(2, "ab"),
+      empty.rjust(2, "ab"),
+    ].each do |str|
+      assert_predicate(str, :ascii_only?)
+      assert_equal("ab".hash, str.hash)
+      assert_equal(1, h[str])
+    end
   end
 
   def test_each_char

@@ -3231,7 +3231,6 @@ bigfixize(VALUE x)
     }
 
   return_big:
-    rb_big_resize(x, n);
     return x;
 }
 
@@ -3240,6 +3239,7 @@ bignorm(VALUE x)
 {
     if (RB_BIGNUM_TYPE_P(x)) {
         x = bigfixize(x);
+        if (!FIXNUM_P(x)) bigtrunc(x);
     }
     return x;
 }
@@ -5367,20 +5367,23 @@ big2dbl(VALUE x)
                 d = ds[i] + BIGRAD*d;
             }
             dl = ds[i];
-            if (bits && (dl & ((BDIGIT)1 << (bits %= BITSPERDIG)))) {
-                int carry = (dl & ~(BDIGMAX << bits)) != 0;
-                if (!carry) {
-                    while (i-- > 0) {
-                        carry = ds[i] != 0;
-                        if (carry) break;
+            if (bits) {
+                BDIGIT mask, bit;
+                int carry = 0;
+                bits %= BITSPERDIG;
+                mask = BDIGMAX << bits;
+                bit = (BDIGIT)1 << bits;
+                if (dl & bit) {
+                    carry = (dl & ~mask) != 0;
+                    if (!carry) {
+                        while (i-- > 0) {
+                            carry = ds[i] != 0;
+                            if (carry) break;
+                        }
                     }
                 }
+                dl &= mask;
                 if (carry) {
-                    BDIGIT mask = BDIGMAX;
-                    BDIGIT bit = 1;
-                    mask <<= bits;
-                    bit <<= bits;
-                    dl &= mask;
                     dl += bit;
                     dl = BIGLO(dl);
                     if (!dl) d += 1;
@@ -5613,7 +5616,7 @@ VALUE
 rb_big_eq(VALUE x, VALUE y)
 {
     if (FIXNUM_P(y)) {
-        return RBOOL(bignorm(x) == y);
+        return RBOOL(bigfixize(x) == y);
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
     }
@@ -6305,7 +6308,7 @@ rb_big_fdiv_double(VALUE x, VALUE y)
     dx = big2dbl(x);
     if (FIXNUM_P(y)) {
         dy = (double)FIX2LONG(y);
-        if (isinf(dx))
+        if (isinf(dx) && dy != 0.0)
             return big_fdiv_int(x, rb_int2big(FIX2LONG(y)));
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
@@ -6315,7 +6318,10 @@ rb_big_fdiv_double(VALUE x, VALUE y)
         dy = RFLOAT_VALUE(y);
         if (isnan(dy))
             return dy;
-        if (isinf(dx))
+        /* x is finite, so x / +-Inf is a signed zero, not Inf / Inf */
+        if (isinf(dy))
+            return (BIGNUM_SIGN(x) ? 1.0 : -1.0) / dy;
+        if (isinf(dx) && dy != 0.0)
             return big_fdiv_float(x, y);
     }
     else {
@@ -6342,7 +6348,7 @@ rb_big_pow(VALUE x, VALUE y)
         }
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
-        y = bignorm(y);
+        y = bigfixize(y);
         if (FIXNUM_P(y))
             goto again;
         rb_raise(rb_eArgError, "exponent is too large");
@@ -7241,7 +7247,7 @@ rb_int_powm(int const argc, VALUE * const argv, VALUE const num)
             rb_raise(rb_eTypeError, "Integer#pow() 2nd argument not allowed unless all arguments are integers");
         }
 
-        if (rb_int_zero_p(a) && !rb_int_zero_p(b)) {
+        if (rb_int_zero_p(a) && !rb_int_zero_p(b) && !rb_int_zero_p(m)) {
             /* shortcut; 0**x => 0 except for x == 0 */
             return INT2FIX(0);
         }

@@ -929,6 +929,12 @@ rb_float_new_in_heap(double d)
 }
 
 /*
+ * The longest Float#to_s is a sign, 17 significant digits, a point and an
+ * exponent, as in "-2.2250738585072014e-308".
+ */
+#define FLO_TO_S_MAX_LEN (1 + 17 + 1 + 5)
+
+/*
  *  call-seq:
  *    to_s -> string
  *
@@ -952,12 +958,9 @@ rb_float_new_in_heap(double d)
 static VALUE
 flo_to_s(VALUE flt)
 {
-    enum {decimal_mant = DBL_MANT_DIG-DBL_DIG};
-    enum {float_dig = DBL_DIG+1};
-    char buf[float_dig + roomof(decimal_mant, CHAR_BIT) + 10];
+    char buf[FLO_TO_S_MAX_LEN], *p = buf;
+    char *digits, *e;
     double value = RFLOAT_VALUE(flt);
-    VALUE s;
-    char *p, *e;
     int sign, decpt, digs;
 
     if (isinf(value)) {
@@ -968,59 +971,56 @@ flo_to_s(VALUE flt)
     else if (isnan(value))
         return rb_usascii_str_new2("NaN");
 
-    p = ruby_dtoa(value, 0, 0, &decpt, &sign, &e);
-    s = sign ? rb_usascii_str_new_cstr("-") : rb_usascii_str_new(0, 0);
-    if ((digs = (int)(e - p)) >= (int)sizeof(buf)) digs = (int)sizeof(buf) - 1;
-    memcpy(buf, p, digs);
-    free(p);
-    if (decpt > 0) {
-        if (decpt < digs) {
-            memmove(buf + decpt + 1, buf + decpt, digs - decpt);
-            buf[decpt] = '.';
-            rb_str_cat(s, buf, digs + 1);
-        }
-        else if (decpt <= DBL_DIG) {
-            rb_len_t len;
-            char *ptr;
-            rb_str_cat(s, buf, digs);
-            rb_str_resize(s, (len = RSTRING_LEN(s)) + decpt - digs + 2);
-            ptr = RSTRING_PTR(s) + len;
-            if (decpt > digs) {
-                memset(ptr, '0', decpt - digs);
-                ptr += decpt - digs;
-            }
-            memcpy(ptr, ".0", 2);
+    digits = ruby_dtoa(value, 0, 0, &decpt, &sign, &e);
+    digs = (int)(e - digits);
+    if (sign) *p++ = '-';
+    if (0 < decpt && decpt < digs) {
+        /* 123.45 */
+        memcpy(p, digits, decpt);
+        p += decpt;
+        *p++ = '.';
+        memcpy(p, digits + decpt, digs - decpt);
+        p += digs - decpt;
+    }
+    else if (0 < decpt && decpt <= DBL_DIG) {
+        /* 1234500.0 */
+        memcpy(p, digits, digs);
+        p += digs;
+        memset(p, '0', decpt - digs);
+        p += decpt - digs;
+        *p++ = '.';
+        *p++ = '0';
+    }
+    else if (-4 < decpt && decpt <= 0) {
+        /* 0.0012345 */
+        *p++ = '0';
+        *p++ = '.';
+        memset(p, '0', -decpt);
+        p += -decpt;
+        memcpy(p, digits, digs);
+        p += digs;
+    }
+    else {
+        /* 1.2345e+19 */
+        int exponent = decpt - 1;
+        *p++ = digits[0];
+        *p++ = '.';
+        if (digs > 1) {
+            memcpy(p, digits + 1, digs - 1);
+            p += digs - 1;
         }
         else {
-            goto exp;
+            *p++ = '0';
         }
+        *p++ = 'e';
+        *p++ = exponent < 0 ? '-' : '+';
+        if (exponent < 0) exponent = -exponent;
+        if (exponent >= 100) *p++ = (char)('0' + exponent / 100);
+        *p++ = (char)('0' + exponent / 10 % 10);
+        *p++ = (char)('0' + exponent % 10);
     }
-    else if (decpt > -4) {
-        rb_len_t len;
-        char *ptr;
-        rb_str_cat(s, "0.", 2);
-        rb_str_resize(s, (len = RSTRING_LEN(s)) - decpt + digs);
-        ptr = RSTRING_PTR(s);
-        memset(ptr += len, '0', -decpt);
-        memcpy(ptr -= decpt, buf, digs);
-    }
-    else {
-        goto exp;
-    }
-    return s;
-
-  exp:
-    if (digs > 1) {
-        memmove(buf + 2, buf + 1, digs - 1);
-    }
-    else {
-        buf[2] = '0';
-        digs++;
-    }
-    buf[1] = '.';
-    rb_str_cat(s, buf, digs + 1);
-    rb_str_catf(s, "e%+03d", decpt - 1);
-    return s;
+    free(digits);
+    return rb_usascii_str_new(buf, p - buf);
 }
 
 /*

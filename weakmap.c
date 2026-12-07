@@ -4,6 +4,7 @@
 #include "internal/hash.h"
 #include "internal/proc.h"
 #include "internal/sanitizers.h"
+#include "ruby/ractor.h"
 #include "ruby/st.h"
 
 /* ===== WeakMap =====
@@ -28,6 +29,7 @@
 
 struct weakmap {
     st_table *table;
+    bool shareable;
 };
 
 struct weakmap_entry {
@@ -129,6 +131,10 @@ static void
 wmap_handle_weak_references(void *ptr, void *objspace)
 {
     struct weakmap *w = ptr;
+
+    /* Other Ractors use a shareable map under the VM lock, which a local GC does not
+     * hold; its entries are shareable, so a local GC frees none of them anyway. */
+    if (w->shareable && !rb_gc_during_global_gc_p() && !rb_gc_single_objspace_p()) return;
 
     st_foreach(w->table, rb_wmap_handle_weak_references_i, (st_data_t)objspace);
 }
@@ -412,6 +418,7 @@ wmap_aset(VALUE self, VALUE key, VALUE val)
     struct weakmap *w;
     TypedData_Get_Struct(self, struct weakmap, &rb_weakmap_type, w);
 
+    RUBY_ASSERT(!w->shareable || (rb_ractor_shareable_p(key) && rb_ractor_shareable_p(val)));
     st_insert(w->table, (st_data_t)key, (st_data_t)val);
 
     RB_OBJ_WRITTEN(self, Qundef, key);
@@ -533,6 +540,18 @@ VALUE
 rb_wmap_new_hidden(void)
 {
     return wmap_allocate(0);
+}
+
+/* For a map used by every Ractor under the VM lock. Keys and values must be shareable. */
+VALUE
+rb_wmap_new_hidden_shareable(void)
+{
+    VALUE obj = wmap_allocate(0);
+    struct weakmap *w;
+    TypedData_Get_Struct(obj, struct weakmap, &rb_weakmap_type, w);
+    w->shareable = true;
+    RB_OBJ_SET_SHAREABLE(obj);
+    return obj;
 }
 
 VALUE

@@ -130,6 +130,14 @@ class TC_IPAddr < Test::Unit::TestCase
     assert_raise(IPAddr::InvalidPrefixError) { IPAddr.new("192.168.0.1/255.255.255.1") }
     assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("192.168.0.1/255.255.255.0/8") }
     assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("3ffe:505::1/ffff:ffff::/16") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("fe80::1/ffff::%eth0") }
+    assert_equal(IPAddr.new("fe80::/16"), IPAddr.new("fe80::1/[ffff::]"))
+    assert_equal(16, IPAddr.new("fe80::1/[ffff::]").prefix)
+    assert_equal(IPAddr.new("fe80::/16"), IPAddr.new("fe80::1/16"))
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("fe80::1/[ffff::]%eth0") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("fe80::1/[ffff::") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("fe80::1/ffff::]") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("192.168.0.1/[255.255.255.0]") }
     assert_raise(IPAddr::AddressFamilyError) { IPAddr.new(1) }
     assert_raise(IPAddr::AddressFamilyError) { IPAddr.new("::ffff:192.168.1.2/120", Socket::AF_INET) }
     assert_raise(IPAddr::AddressFamilyError) { IPAddr.new("[::]", Socket::AF_INET) }
@@ -573,6 +581,15 @@ class TC_Operator < Test::Unit::TestCase
     assert_raise(IPAddr::InvalidPrefixError) {@a.mask("ffff:1::")}
     assert_raise(IPAddr::InvalidAddressError) {a.mask("255.255.255.0/8")}
     assert_raise(IPAddr::InvalidAddressError) {@a.mask("ffff:ffff::/16")}
+    assert_raise(IPAddr::InvalidAddressError) {@a.mask("ffff:ffff::%eth0")}
+    assert_equal("3ffe:505::", @a.mask("[ffff:ffff::]").to_s)
+    assert_equal(IPAddr.new("fe80::/16"), IPAddr.new("fe80::1").mask("[ffff::]"))
+    assert_raise(IPAddr::InvalidAddressError) {IPAddr.new("fe80::1").mask("ffff::%eth0")}
+    assert_equal("3ffe:505::", @a.mask("32").to_s)
+    assert_raise(IPAddr::InvalidAddressError) {@a.mask("[ffff:ffff::]%eth0")}
+    assert_raise(IPAddr::InvalidAddressError) {@a.mask("[ffff:ffff::")}
+    assert_raise(IPAddr::InvalidAddressError) {@a.mask("ffff:ffff::]")}
+    assert_raise(IPAddr::InvalidAddressError) {a.mask("[255.255.255.0]")}
   end
 
   def test_include?

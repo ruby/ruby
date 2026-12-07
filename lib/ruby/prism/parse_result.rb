@@ -202,7 +202,7 @@ module Ruby::Prism
     #
     #: (Integer byte_offset) -> Integer
     def line_start(byte_offset)
-      offsets[find_line(byte_offset)]
+      offsets.fetch(find_line(byte_offset))
     end
 
     # Returns the byte offset of the end of the line corresponding to the given
@@ -535,7 +535,7 @@ module Ruby::Prism
 
     # The offset from the start of the file in code units of the given encoding.
     #
-    #: (Encoding encoding) -> Integer
+    #: (?Encoding encoding) -> Integer
     def start_code_units_offset(encoding = Encoding::UTF_16LE)
       source.code_units_offset(start_offset, encoding)
     end
@@ -565,7 +565,7 @@ module Ruby::Prism
 
     # The offset from the start of the file in code units of the given encoding.
     #
-    #: (Encoding encoding) -> Integer
+    #: (?Encoding encoding) -> Integer
     def end_code_units_offset(encoding = Encoding::UTF_16LE)
       source.code_units_offset(end_offset, encoding)
     end
@@ -1049,7 +1049,7 @@ module Ruby::Prism
     #
     #: () -> void
     def mark_newlines!
-      value.accept(Newlines.new(source.offsets.size)) # steep:ignore
+      value.accept(Newlines.new(source.offsets.size))
     end
 
     # Returns a string representation of the syntax tree with the errors
@@ -1197,7 +1197,7 @@ module Ruby::Prism
     # Backwards compatibility for Ruby::Prism.lex/Ruby::Prism.lex_file/Ruby::Prism.parse_lex
     # when they returned a 2-element array.
 
-    #: (Integer index) -> Token | Integer
+    #: (Integer index) -> (Token | Integer)
     def [](index) # :nodoc:
       return self if index == 0
       return @state if index == 1

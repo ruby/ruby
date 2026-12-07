@@ -112,10 +112,10 @@ module Ruby::Prism
       result = LexResult.new(tokens, magic_comments, data_loc, errors, warnings, continuable, source)
 
       tokens.each do |token|
-        token[0].value.force_encoding(encoding)
+        token.value.force_encoding(encoding)
 
         if freeze
-          token[0].deep_freeze
+          token.deep_freeze
           token.freeze
         end
       end
@@ -201,10 +201,10 @@ module Ruby::Prism
       result = ParseLexResult.new(value, magic_comments, data_loc, errors, warnings, continuable, source)
 
       tokens.each do |token|
-        token[0].value.force_encoding(encoding)
+        token.value.force_encoding(encoding)
 
         if freeze
-          token[0].deep_freeze
+          token.deep_freeze
           token.freeze
         end
       end
@@ -564,21 +564,20 @@ module Ruby::Prism
         location
       end
 
-      # Load a location object from the serialized data. Note that we are lying
-      # about the signature a bit here, because we sometimes load it as a packed
-      # integer instead of an object.
+      # Load a location from the serialized data. Unless it is frozen, it stays
+      # a packed integer (start offset << 32 | length) until a node accessor
+      # turns it into a Location.
       #
-      #: (bool freeze) -> Location
+      #: (bool freeze) -> (Location | Integer)
       def load_location(freeze)
         return load_location_object(freeze) if freeze
-        (load_varuint << 32) | load_varuint #: Location
+        (load_varuint << 32) | load_varuint
       end
 
-      # Load an optional location object from the serialized data if it is
-      # present. Note that we are lying about the signature a bit here, because
-      # we sometimes load it as a packed integer instead of an object.
+      # Load an optional location from the serialized data if it is present,
+      # packed like load_location's.
       #
-      #: (bool freeze) -> Location?
+      #: (bool freeze) -> (Location | Integer)?
       def load_optional_location(freeze)
         load_location(freeze) if io.getbyte != 0
       end

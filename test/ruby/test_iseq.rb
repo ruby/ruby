@@ -86,7 +86,7 @@ class TestISeq < Test::Unit::TestCase
 
   def large_lineno_round_trip(first_lineno)
     iseq = large_lineno_iseq(first_lineno)
-    [iseq.to_a, ISeq.load_from_binary(iseq.to_binary).to_a]
+    [iseq.to_a, ISeq.load_from_binary(iseq_to_binary(iseq)).to_a]
   end
 
   def test_large_line_numbers
@@ -105,6 +105,26 @@ class TestISeq < Test::Unit::TestCase
     assert_equal(*large_lineno_round_trip(1))
     assert_equal(*large_lineno_round_trip(max))
     assert_equal(*large_lineno_round_trip(min))
+  end
+
+  def test_large_column_numbers
+    col = 2**16 + 10
+    pad = " " * col
+    iseq = ISeq.compile(<<~RUBY, "columns.rb")
+      o = Object.new
+      #{pad}def o.m(x) = x
+      #{pad}[o.method(:m), proc { |y| y }]
+    RUBY
+    m, pr = iseq.eval
+
+    assert_equal [2, col, 2, col + 14], m.source_range.then { [_1.start_line, _1.start_column, _1.end_line, _1.end_column] }
+    assert_equal [3, col + 20, 3, col + 29], pr.source_range.then { [_1.start_line, _1.start_column, _1.end_line, _1.end_column] }
+
+    codelocs = []
+    iseq.each_child { codelocs << _1.to_a[4][:code_location] }
+    assert_equal [[2, col, 2, col + 14], [3, col + 20, 3, col + 29]], codelocs
+
+    assert_equal iseq.to_a, ISeq.load_from_binary(iseq_to_binary(iseq)).to_a
   end
 
   def test_unsupported_type
@@ -796,6 +816,24 @@ class TestISeq < Test::Unit::TestCase
     iseq2
   end
 
+  def test_to_binary_source_hash
+    code = "[1].each { |x| x }\nbegin; raise; rescue; defined?(Foo::Bar); end\nEND { }\n"
+    hashes = ->(iseq) do
+      list = [iseq.source_hash]
+      iseq.each_child { |child| list.concat(hashes.(child)) }
+      list
+    end
+
+    iseq = RubyVM::InstructionSequence.compile(code)
+    expected = hashes.(iseq)
+    assert_operator expected.size, :>=, 5
+    assert_equal [iseq.source_hash], expected.uniq
+    refute_nil iseq.source_hash
+
+    assert_equal expected, hashes.(RubyVM::InstructionSequence.load_from_binary(iseq_to_binary(iseq)))
+    assert_iseq_to_binary(code)
+  end
+
   def test_to_binary_with_hidden_local_variables
     assert_iseq_to_binary("for _foo in bar; end")
 
@@ -1048,6 +1086,55 @@ class TestISeq < Test::Unit::TestCase
       end
       puts iterations
     RUBY
+  end
+
+  def test_break_in_loop_condition_in_when_clause
+    # Keep case, when, and the loop on one line so a line event does not
+    # prevent jump threading. [Bug #22658]
+    each_compiler("->(match, cond) { case when match; while cond && (break :done); end; end }") do |iseq|
+      run = iseq.eval
+      assert_equal(:done, run.call(true, true))
+      assert_nil(run.call(true, false))
+      assert_nil(run.call(false, true))
+    end
+
+    each_compiler("->(match, cond) { [:before, (case when match; until cond && (break :done); break :body; end; end)] }") do |iseq|
+      run = iseq.eval
+      assert_equal([:before, :done], run.call(true, true))
+      assert_equal([:before, :body], run.call(true, false))
+      assert_equal([:before, nil], run.call(false, true))
+    end
+  end
+
+  def test_loop_catch_entries_in_when_clause
+    source = <<~'RUBY'
+      matched = true
+      checks = attempts = 0
+      seen = []
+      result = [:left, :right, (case when matched; while (checks += 1) <= 4
+        begin
+          attempts += 1
+          raise
+        rescue
+          begin
+            case attempts
+            when 1 then retry
+            when 2 then next :ignored
+            when 3 then redo
+            else break :done
+            end
+          ensure
+            seen << attempts
+          end
+        end
+      end; end), :after]
+      [result, checks, seen]
+    RUBY
+    each_compiler(source) do |iseq|
+      depths = iseq.to_a[12].to_h { |type, *, sp| [type, sp] }
+      assert_equal({rescue: 2, retry: 2, break: 2, next: 2, redo: 2}, depths)
+      assert_equal([[:left, :right, :done, :after], 2, [1, 2, 3, 4]], iseq.eval)
+    end
   end
 
   def test_retry_in_singleton_class_receiver

@@ -332,6 +332,11 @@ module Ruby::Prism
       assert_equal ":A", result.errors.first.location.slice
     end
 
+    def test_missing_class_name_is_reported_once
+      errors = Ruby::Prism.parse("class # comment\n").errors.select { |error| error.type == :class_name }
+      assert_equal ["class"], errors.map { |error| error.location.slice }
+    end
+
     def test_begin_with_rescue_and_ensure_rejects_void_values
       result = Ruby::Prism.parse("def f; x = begin; return :body; rescue; return :rescue; ensure; end; end")
       assert_equal [:void_expression], result.errors.map(&:type)

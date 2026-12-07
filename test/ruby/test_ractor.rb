@@ -113,6 +113,25 @@ class TestRactor < Test::Unit::TestCase
 =end
   end
 
+  def test_const_path_tree_grown_in_non_main_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      r = Ractor.new do
+        5.times do |round|
+          iseqs = 1500.times.map { |i| RubyVM::InstructionSequence.compile("A#{round}::B::C#{i}") }
+          GC.start
+          50_000.times { Object.new }
+          iseqs.each_with_index do |iseq, i|
+            loaded = RubyVM::InstructionSequence.load_from_binary(iseq.to_binary)
+            insn = loaded.to_a.last.find { |insn| insn.is_a?(Array) && insn[0] == :opt_getconstant_path }
+            raise "round #{round}, path #{i}: #{insn.inspect}" unless insn[1] == [:"A#{round}", :B, :"C#{i}"]
+          end
+        end
+        :ok
+      end
+      assert_equal :ok, r.value
+    RUBY
+  end
+
   def test_shareable_proc_define_method_super_method_missing
     assert_ractor(<<~'RUBY', timeout: 30)
       iterations = 1_000_000
@@ -1305,6 +1324,25 @@ class TestRactor < Test::Unit::TestCase
   def test_symbol_proc_is_shareable
     pr = :symbol.to_proc
     assert_make_shareable(pr)
+  end
+
+  def test_dup_of_complex_object_is_shareable
+    assert_separately([], __FILE__, __LINE__, <<-'RUBY')
+      class ManyShapes; end
+      class ManyShapesString < String; end
+
+      [ManyShapes, ManyShapesString].each do |klass|
+        # Exceed the shape variations of klass so that its instances have complex shapes.
+        # Use new ivar names for each class since existing shape transitions don't count.
+        10.times { |i| klass.new.instance_variable_set(:"@#{klass.name.downcase}#{i}", 1) }
+        obj = klass.new
+        obj.instance_variable_set(:@iv, 1)
+
+        # The fields of the copy must not be owned by obj, which stays unshareable
+        assert_true Ractor.shareable?(obj.dup.freeze)
+        GC.verify_internal_consistency
+      end
+    RUBY
   end
 
   # [Bug #21775]

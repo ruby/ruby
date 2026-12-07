@@ -533,6 +533,25 @@ EOT
     }
   end
 
+  def test_eof_with_char_held_by_converter
+    with_tmpdir {
+      # UTF8-MAC holds the last character until it knows no combining
+      # mark follows.
+      generate_file('tmp', "ab")
+      open("tmp", "r:utf8-mac:utf-8") {|f|
+        assert_equal("a", f.getc)
+        assert_not_predicate(f, :eof?)
+        assert_equal("b", f.getc)
+        assert_predicate(f, :eof?)
+      }
+      open("tmp", "r:utf8-mac:utf-8") {|f|
+        chars = []
+        chars << f.readchar until f.eof?
+        assert_equal(%w[a b], chars)
+      }
+    }
+  end
+
   def test_getc_newlineconv
     with_tmpdir {
       src = "\u3042"

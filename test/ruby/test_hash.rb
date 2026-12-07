@@ -177,6 +177,12 @@ class TestHash < Test::Unit::TestCase
     assert_equal('default', h['spurious'])
   end
 
+  def test_s_new_kw_splat
+    assert_instance_of(@cls, @cls.new(**nil))
+    assert_equal('default', @cls.new('default', **nil).default)
+    assert_equal('default', @cls.new('default', **{capacity: 16}).default)
+  end
+
   def test_st_literal_memory_leak
     assert_no_memory_leak([], "", "#{<<~"begin;"}\n#{<<~'end;'}", rss: true, samples: 5)
     begin;
@@ -2057,6 +2063,17 @@ class TestHashOnly < Test::Unit::TestCase
     assert_equal(h2, h1)
   end
 
+  def test_replace_in_eql_during_lookup
+    h = (0...20).to_h { [_1, _1] }
+    k = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) { |_| h.replace({a: 1}); false }
+    end
+    h[k.new] = 1
+    assert_nil(h[k.new])
+    assert_equal({a: 1}, h)
+  end
+
   def test_replace_ar_with_ar
     # AR hash
     h1 = { a: 1, b: 2 }
@@ -2553,4 +2570,231 @@ class TestHashOnly < Test::Unit::TestCase
       end
     end
   end
+
+  def test_assoc_eq_deletes_entry
+    h = nil
+    deleting = false
+    key_class = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:==) do |other|
+        return false unless other.instance_of?(self.class)
+        if deleting
+          deleting = false
+          h.delete(other)
+          true
+        else
+          equal?(other)
+        end
+      end
+    end
+    (0..40).each do |n|
+      h = Hash.new(capacity: 16)
+      n.times { |i| h[i] = i }
+      h[key_class.new] = :v
+      deleting = true
+      assert_nil(h.assoc(key_class.new))
+      assert_equal(n, h.size)
+    end
+  end
+
+  def test_lookup_eql_clears_table
+    h = nil
+    clearing = false
+    key_class = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) do |_|
+        if clearing
+          clearing = false
+          h.clear
+        end
+        true
+      end
+    end
+    (0..40).each do |n|
+      h = {}
+      n.times { |i| h[i] = i }
+      h[key_class.new] = :v
+      clearing = true
+      assert_nil(h.delete(key_class.new))
+      assert_equal(0, h.size)
+      assert_equal([], h.keys)
+
+      h[key_class.new] = :v
+      clearing = true
+      assert_nil(h[key_class.new])
+      assert_equal(0, h.size)
+    end
+  end
+
+  def test_aset_eql_clears_and_adds_key
+    h = nil
+    adding = false
+    key_class = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) do |_|
+        if adding
+          adding = false
+          h.clear
+          h[self] = :v
+        end
+        false
+      end
+    end
+    (0..40).each do |n|
+      h = {}
+      n.times { |i| h[i] = i }
+      h[key_class.new] = :v
+      adding = true
+      key = key_class.new
+      h[key] = :w
+      assert_equal([key], h.keys)
+      assert_equal(:w, h[key])
+    end
+  end
+
+  def test_replace_to_hash_starts_iteration
+    h = {}
+    20.times { |i| h[i] = i }
+    fiber = Fiber.new { h.each { Fiber.yield } }
+    obj = Object.new
+    obj.define_singleton_method(:to_hash) { fiber.resume; {a: 1} }
+    assert_raise(RuntimeError) { h.replace(obj) }
+    fiber.resume
+    assert_equal(20, h.size)
+  end
+
+  def test_replace_to_hash_returns_self
+    h = {a: 1}
+    obj = Object.new
+    obj.define_singleton_method(:to_hash) { h }
+    h.replace(obj)
+    assert_equal({a: 1}, h)
+  end
+
+  def test_replace_to_hash_freezes_receiver
+    h = {a: 1}
+    obj = Object.new
+    obj.define_singleton_method(:to_hash) { h.freeze; {b: 2} }
+    assert_raise(FrozenError) { h.replace(obj) }
+    assert_equal({a: 1}, h)
+  end
+
+  def test_initialize_capacity_during_iteration
+    h = {a: 1}
+    h.transform_values! do |v|
+      h.clear
+      h.__send__(:initialize, capacity: 100)
+      2
+    end
+    assert_equal(0, h.size)
+    h[:b] = 3
+    assert_equal({b: 3}, h)
+  end
+
+  def test_rehash_hash_starts_iteration
+    [0, 20].each do |n|
+      fiber = nil
+      resuming = false
+      key = Object.new
+      key.define_singleton_method(:hash) do
+        if resuming
+          resuming = false
+          fiber.resume
+        end
+        0
+      end
+      h = Hash.new(capacity: n)
+      h[key] = 0
+      n.times { |i| h[i] = i }
+      visited = []
+      fiber = Fiber.new { h.each_key { |k| visited << k; Fiber.yield } }
+      resuming = true
+      assert_raise(RuntimeError) { h.rehash }
+      fiber.resume while fiber.alive?
+      assert_equal([key, *0...n], visited)
+    end
+  end
+
+  def test_aset_hash_starts_iteration
+    [2, 20].each do |n|
+      fiber = nil
+      resuming = false
+      key = Object.new
+      key.define_singleton_method(:hash) do
+        if resuming
+          resuming = false
+          fiber.resume
+        end
+        0
+      end
+      h = {}
+      n.times { |i| h[i] = i }
+      fiber = Fiber.new { h.transform_values! { |v| Fiber.yield; v + 1 } }
+      resuming = true
+      assert_raise(RuntimeError) { h[key] = 0 }
+      fiber.resume while fiber.alive?
+      assert_equal((0...n).to_h { [it, it + 1] }, h)
+    end
+  end
+
+  def test_aset_full_ar_table_hash_starts_iteration
+    fiber = nil
+    resuming = false
+    key = Object.new
+    key.define_singleton_method(:hash) do
+      if resuming
+        resuming = false
+        fiber.resume
+      end
+      0
+    end
+    h = {key => 0, 1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 5, 6 => 6, 7 => 7}
+    fiber = Fiber.new { h.transform_values! { |v| Fiber.yield; v + 1 } }
+    resuming = true
+    begin
+      h[:new] = 0
+    rescue RuntimeError
+    end
+    resuming = false
+    fiber.resume while fiber.alive?
+    expected = {key => 1, 1 => 2, 2 => 3, 3 => 4, 4 => 5, 5 => 6, 6 => 7, 7 => 8}
+    expected[:new] = 1 if h.key?(:new)
+    assert_equal(expected, h)
+  end
+
+  def test_freeze_during_iteration
+    h = {a: 1, b: 2, c: 3}
+    visited = []
+    h.each do |k, v|
+      visited << [k, v]
+      h.delete(:a) if k == :a
+      h.freeze if k == :b
+    end
+    assert_predicate(h, :frozen?)
+    assert_equal([[:a, 1], [:b, 2], [:c, 3]], visited)
+    assert_equal({b: 2, c: 3}, h)
+
+    h = {a: 1, b: 2}
+    visited = []
+    h.each do |k, v|
+      visited << [k, v]
+      if k == :a
+        h.delete(:a)
+        h.freeze
+      end
+    end
+    assert_predicate(h, :frozen?)
+    assert_equal([[:a, 1], [:b, 2]], visited)
+    assert_equal({b: 2}, h)
+
+    h = {a: 1, b: 2, c: 3}
+    h.merge!(b: 20) do |k, v1, v2|
+      h.delete(:a)
+      h.freeze
+      v1
+    end
+    assert_predicate(h, :frozen?)
+    assert_equal({b: 2, c: 3}, h)
+  end
+
 end

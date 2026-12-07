@@ -301,6 +301,40 @@ class TestFileExhaustive < Test::Unit::TestCase
     end
   end if NTFS
 
+  def test_stat_dotted_infix # [Bug #12040]
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "x...y")
+      Dir.mkdir(path)
+      assert_nothing_raised { File.stat(path) }
+      assert_raise(Errno::ENOENT) { File.stat(File.join(path, "...")) }
+      assert_raise(Errno::ENOENT) { File.stat(File.join(path, "....")) }
+      assert_raise(Errno::ENOENT) { File.stat(File.join(path, "... ")) }
+    end
+  end if NTFS
+
+  def test_stat_dotted_infix_unlistable # [Bug #12040]
+    user = ENV["USERNAME"]
+    omit "USERNAME is not set or empty" if user.nil? or user.empty?
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "x...y")
+      Dir.mkdir(path)
+      # Imitate a mount point root, which exists but cannot be enumerated.
+      case system("icacls", path, "/deny", "#{user}:(RD)", out: File::NULL, err: File::NULL)
+      when nil then omit "icacls is not available"
+      when false then omit "icacls failed to deny the listing"
+      end
+      begin
+        Dir.children(path)
+      rescue Errno::EACCES
+        assert_nothing_raised { File.stat(path) }
+      else
+        omit "denying the listing did not take effect"
+      ensure
+        system("icacls", path, "/remove:d", user, out: File::NULL, err: File::NULL)
+      end
+    end
+  end if NTFS
+
   def test_stat_symlink_loop
     return unless symlinkfile
     path = make_tmp_filename("symlink_loop")
@@ -1189,6 +1223,45 @@ class TestFileExhaustive < Test::Unit::TestCase
 
   def test_expand_path_removes_trailing_spaces_from_absolute_path
     assert_equal(File.join(rootdir, "a"), File.expand_path("#{rootdir}a "))
+  end if DRIVE
+
+  def test_expand_path_spaces_only
+    assert_equal(Dir.pwd, File.expand_path(" "))
+    assert_equal(Dir.pwd, File.expand_path("   "))
+    assert_equal(File.join(rootdir, "foo"), File.expand_path(" ", "#{rootdir}foo"))
+  end if DRIVE
+
+  def test_expand_path_too_long
+    name = "a" * 40_000
+    assert_equal(File.join(Dir.pwd, name), File.expand_path(name))
+    assert_equal(File.join(rootdir, name), File.expand_path("#{rootdir}#{name}"))
+    assert_equal(File.join(rootdir, name), File.expand_path(name, rootdir))
+    assert_equal("//host/share", File.expand_path("//host/share/#{name}/../.."))
+    assert_equal("//host/share/#{name}", File.expand_path("/#{name}", "//host/share/d"))
+    if /\A[a-z]:\z/i.match?(DRIVE)
+      assert_equal(File.join(File.expand_path(DRIVE), name), File.expand_path("#{DRIVE}#{name}"))
+    end
+  end if DRIVE
+
+  def test_expand_path_too_long_normalization
+    short = "#{rootdir}a"
+    long = "#{rootdir}#{"a" * 40_000}"
+    [
+      "", "/", "//", "\\", "\\\\", "/./", "/.", "/..", "/../..", "/../../..",
+      "/b", "/b/", "/b//c", "/b\\c", "/b/./c", "/b/../c", "/b/c/../..",
+      "/../b", "/../../b", "/b.", "/b..", "/b ", "/b. .", "/b./c", "/b /c",
+      "/b/.", "/b/..", "/.b", "/..b", "/b.c", "/b../c", "/b.../c", "/.../c",
+    ].each do |suffix|
+      expected = File.expand_path(short + suffix)
+      expected = expected.sub(/\A#{Regexp.quote(short)}(?=\/|\z)/i) {long}
+      assert_equal(expected, File.expand_path(long + suffix), suffix)
+    end
+
+    name = "a" * 40_000
+    %w[//?/ //./].each do |device|
+      assert_equal(File.expand_path("#{device}#{rootdir}a/../../b"),
+                   File.expand_path("#{device}#{rootdir}#{name}/../../b"), device)
+    end
   end if DRIVE
 
   def test_expand_path_converts_a_pathname_which_starts_with_a_slash_using_dir_s_drive

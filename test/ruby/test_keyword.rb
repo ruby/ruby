@@ -4351,6 +4351,36 @@ class TestKeywordArguments < Test::Unit::TestCase
     RUBY
   end
 
+  def test_kwargs_fastpath_at_stack_limit
+    assert_separately([], <<~'RUBY', timeout: 60)
+      # The keyword fast paths must raise SystemStackError before they
+      # write parameters over the control frames.
+      kws = (0...24).map { |i| "k#{i}: nil" }.join(", ")
+      eval "def kw_only(n, #{kws}) n; end"
+      eval "def opt_kw(n, a = 1, b = 2, c = 3, d = 4, #{kws}) n; end"
+
+      ["kw_only(n)", "kw_only(n, k0: 1)", "opt_kw(n)", "opt_kw(n, k0: 1)"].each_with_index do |call, i|
+        4.times do |pad|
+          # The frame size of the caller changes the distance to the limit.
+          deep = "deep_#{i}_#{pad}"
+          locals = (0...pad).map { |j| "_v#{j} = 0; " }.join
+          eval "def #{deep}(n, limit); #{locals}$depth = n; return #{deep}(n + 1, limit) if n < limit; #{call}; end"
+
+          begin
+            send(deep, 0, Float::INFINITY)
+          rescue SystemStackError
+          end
+          max = $depth
+
+          (max - 32..max).each do |limit|
+            assert_equal(limit, send(deep, 0, limit))
+          rescue SystemStackError
+          end
+        end
+      end
+    RUBY
+  end
+
   def test_splat_empty_hash_with_block_passing
     assert_valid_syntax("bug15087(**{}, &nil)")
   end

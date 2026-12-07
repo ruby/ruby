@@ -4,6 +4,32 @@ require_relative "../test_helper"
 
 module Ruby::Prism
   class ContinuableTest < TestCase
+    def test_invalid_class_and_module_names
+      # The declaration has moved past the invalid name.
+      refute_predicate Ruby::Prism.parse("class a; end\n"), :continuable?
+      refute_predicate Ruby::Prism.parse("module a; end\n"), :continuable?
+      refute_predicate Ruby::Prism.parse("class Mine\n  self << class\n    self.class\n  end\nend\n"), :continuable?
+
+      # Followed only by whitespace (or EOF), the name may still continue:
+      # `class a::B` or `class a\n.b::C` are valid.
+      assert_predicate Ruby::Prism.parse("class a"), :continuable?
+      assert_predicate Ruby::Prism.parse("class a\n"), :continuable?
+      assert_predicate Ruby::Prism.parse("module a"), :continuable?
+    end
+
+    def test_class_and_module_names_with_a_trailing_colon_or_comment
+      %w[class module].each do |keyword|
+        { "a:" => ":B; end", "a # comment\n" => ".b::C; end", "# comment\n" => "M; end" }.each do |name, suffix|
+          source = "#{keyword} #{name}"
+          assert_predicate Ruby::Prism.parse(source), :continuable?, source
+          assert_predicate Ruby::Prism.parse(source + suffix), :success?, source + suffix
+        end
+
+        refute_predicate Ruby::Prism.parse("#{keyword} a: "), :continuable?
+        refute_predicate Ruby::Prism.parse("#{keyword} a # comment\nbody"), :continuable?
+      end
+    end
+
     def test_valid_input
       # Valid input is not continuable (nothing to continue).
       refute_predicate Ruby::Prism.parse("1 + 1"), :continuable?

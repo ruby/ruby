@@ -1596,8 +1596,24 @@ pub mod test_utils {
 pub use test_utils::*;
 
 /// Get class name from a class pointer. For anonymous classes, includes the
-/// superclass name for context (e.g. `#<Class(String):0x00007f...>`).
+/// superclass name for context (e.g. `#<Class(String):0x00007f...>`). For
+/// singleton classes, includes the attached object (e.g. `#<Class:Foo>`)
+/// instead of collapsing to `Class` like `rb_class2name` does.
 pub fn get_class_name(class: VALUE) -> String {
+    // For singleton classes, rb_class2name resolves through rb_class_real and
+    // would just say "Class". Mirror Ruby's inspect instead: #<Class:Foo> for the
+    // singleton class of a class/module, #<Class:#<Foo>> for that of an instance.
+    if class.is_singleton_class() {
+        let attached = unsafe { rb_class_attached_object(class) };
+        let attached_name = if unsafe { RB_TYPE_P(attached, RUBY_T_CLASS) || RB_TYPE_P(attached, RUBY_T_MODULE) } {
+            get_class_name(attached)
+        } else {
+            // rb_obj_class skips singleton classes; class_of() would return `class` and recurse forever.
+            format!("#<{}>", get_class_name(unsafe { rb_obj_class(attached) }))
+        };
+        return format!("#<Class:{attached_name}>");
+    }
+
     // type checks for rb_class2name()
     let name = if unsafe { RB_TYPE_P(class, RUBY_T_MODULE) || RB_TYPE_P(class, RUBY_T_CLASS) } {
         Some(class)
@@ -1676,6 +1692,42 @@ mod class_name_tests {
         with_rubyvm(|| {
             let name = get_class_name(eval("Module.new"));
             assert!(name.starts_with("#<Module:0x"), "got: {name}");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_class() {
+        with_rubyvm(|| {
+            assert_eq!(get_class_name(eval("String.singleton_class")), "#<Class:String>");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_module() {
+        with_rubyvm(|| {
+            assert_eq!(get_class_name(eval("Kernel.singleton_class")), "#<Class:Kernel>");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_singleton_class() {
+        with_rubyvm(|| {
+            assert_eq!(get_class_name(eval("String.singleton_class.singleton_class")), "#<Class:#<Class:String>>");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_instance() {
+        with_rubyvm(|| {
+            assert_eq!(get_class_name(eval("Object.new.singleton_class")), "#<Class:#<Object>>");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_anonymous_class() {
+        with_rubyvm(|| {
+            let name = get_class_name(eval("Class.new(String).singleton_class"));
+            assert!(name.starts_with("#<Class:#<Class(String):0x"), "got: {name}");
         });
     }
 

@@ -18685,7 +18685,8 @@ parse_class(pm_parser_t *parser, uint8_t flags, uint16_t depth) {
     pm_scratch_node_list_t *previous_block_exits = push_block_exits(parser, &current_block_exits);
     pm_node_t *constant_path = parse_expression(parser, PM_BINDING_POWER_INDEX, flags & PM_PARSE_ACCEPTS_DO_BLOCK, PM_ERR_CLASS_NAME, (uint16_t) (depth + 1)).node;
     pm_token_t name = parser->previous;
-    if (name.type != PM_TOKEN_CONSTANT) {
+    /* parse_expression already reported a missing name. */
+    if (name.type != PM_TOKEN_CONSTANT && !PM_NODE_TYPE_P(constant_path, PM_ERROR_RECOVERY_NODE)) {
         pm_parser_err_token(parser, &name, PM_ERR_CLASS_NAME);
     }
 
@@ -18725,7 +18726,8 @@ parse_class(pm_parser_t *parser, uint8_t flags, uint16_t depth) {
     pm_parser_scope_pop(parser);
 
     if (!PM_NODE_TYPE_P(constant_path, PM_CONSTANT_PATH_NODE) && !(PM_NODE_TYPE_P(constant_path, PM_CONSTANT_READ_NODE))) {
-        pm_parser_err_node(parser, constant_path, PM_ERR_CLASS_NAME);
+        /* The name token check above already reported a non-constant name. */
+        if (name.type == PM_TOKEN_CONSTANT) pm_parser_err_node(parser, constant_path, PM_ERR_CLASS_NAME);
         if (!PM_NODE_TYPE_P(constant_path, PM_ERROR_RECOVERY_NODE)) {
             constant_path = UP(pm_error_recovery_node_create_unexpected(parser, constant_path));
         }
@@ -23229,6 +23231,27 @@ pm_parse_continuable(pm_parser_t *parser) {
         if (pm_parse_err_is_fatal(error->diag_id) && !at_eof) {
             parser->continuable = false;
             return;
+        }
+
+        if (error->diag_id == PM_ERR_CLASS_NAME || error->diag_id == PM_ERR_MODULE_NAME) {
+            const uint8_t *cursor = parser->start + error_end;
+
+            /* A colon immediately after the name can still become ::. */
+            if (parser->end - cursor == 1 && *cursor == ':') cursor++;
+
+            /* A name can continue on the next line, even across line comments. */
+            while (cursor < parser->end) {
+                cursor += pm_strspn_whitespace(cursor, parser->end - cursor);
+                if (cursor == parser->end || *cursor != '#') break;
+
+                const uint8_t *newline = next_newline(cursor, parser->end - cursor);
+                cursor = newline == NULL ? parser->end : newline + 1;
+            }
+
+            if (cursor < parser->end) {
+                parser->continuable = false;
+                return;
+            }
         }
 
         // Track non-stray, non-fatal error positions in list order.
