@@ -113,6 +113,25 @@ class TestRactor < Test::Unit::TestCase
 =end
   end
 
+  def test_const_path_tree_grown_in_non_main_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      r = Ractor.new do
+        5.times do |round|
+          iseqs = 1500.times.map { |i| RubyVM::InstructionSequence.compile("A#{round}::B::C#{i}") }
+          GC.start
+          50_000.times { Object.new }
+          iseqs.each_with_index do |iseq, i|
+            loaded = RubyVM::InstructionSequence.load_from_binary(iseq.to_binary)
+            insn = loaded.to_a.last.find { |insn| insn.is_a?(Array) && insn[0] == :opt_getconstant_path }
+            raise "round #{round}, path #{i}: #{insn.inspect}" unless insn[1] == [:"A#{round}", :B, :"C#{i}"]
+          end
+        end
+        :ok
+      end
+      assert_equal :ok, r.value
+    RUBY
+  end
+
   def test_shareable_proc_define_method_super_method_missing
     assert_ractor(<<~'RUBY', timeout: 30)
       iterations = 1_000_000
