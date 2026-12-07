@@ -1123,6 +1123,18 @@ again:
       case PM_NIL_NODE:
         PUSH_INSNL(ret, location, jump, else_label);
         return;
+      case PM_ARRAY_NODE:
+        if (PM_NODE_FLAG_P(cond, PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT)) {
+            pm_compile_node(iseq, cond, ret, false, scope_node);
+            break;
+        }
+        pm_compile_node(iseq, cond, ret, true, scope_node);
+        PUSH_INSNL(ret, location, jump, then_label);
+        return;
+      case PM_INTERPOLATED_STRING_NODE:
+        pm_compile_node(iseq, cond, ret, true, scope_node);
+        PUSH_INSNL(ret, location, jump, then_label);
+        return;
       case PM_FLOAT_NODE:
       case PM_IMAGINARY_NODE:
       case PM_INTEGER_NODE:
@@ -7362,6 +7374,13 @@ pm_compile_array_node(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_list
         return;
     }
 
+    if (popped && PM_NODE_TYPE_P(node, PM_ARRAY_NODE) && !PM_NODE_FLAG_P(node, PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT)) {
+        for (uint32_t index = 0; index < elements->size; index++) {
+            PM_COMPILE_POPPED(elements->nodes[index]);
+        }
+        return;
+    }
+
     // Here since we know there are possible side-effects inside the
     // array contents, we're going to build it entirely at runtime.
     // We'll do this by pushing all of the elements onto the stack and
@@ -9963,7 +9982,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
             }
         }
 
-        if (has_splat) {
+        if (has_splat && !popped) {
             pm_compile_hash_elements(iseq, node, elements, 0, Qundef, false, ret, scope_node);
         }
         else {
