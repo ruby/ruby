@@ -2981,7 +2981,8 @@ gzfile_read_header(struct gzfile *gz, VALUE outbuf)
 {
     const unsigned char *head;
     rb_len_t len;
-    char flags, *p;
+    unsigned char flags;
+    char *p;
 
     /* 10 is the size of gzip header */
     if (!gzfile_read_raw_ensure(gz, 10, outbuf)) {
