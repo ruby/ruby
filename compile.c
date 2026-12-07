@@ -1040,8 +1040,8 @@ rb_iseq_translate_threaded_code(rb_iseq_t *iseq)
     FL_SET((VALUE)iseq, ISEQ_TRANSLATED);
 
 #if USE_YJIT
-    rb_yjit_live_iseq_count++;
-    rb_yjit_iseq_alloc_count++;
+    ATOMIC_U64_FETCH_ADD_RELAXED(rb_yjit_live_iseq_count, 1);
+    ATOMIC_U64_FETCH_ADD_RELAXED(rb_yjit_iseq_alloc_count, 1);
 #endif
 
     return COMPILE_OK;

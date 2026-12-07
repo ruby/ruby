@@ -206,8 +206,8 @@ rb_iseq_free(const rb_iseq_t *iseq)
 #if USE_YJIT
         if (rb_yjit_enabled_p) rb_yjit_iseq_free(iseq);
         if (FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED)) {
-            RUBY_ASSERT(rb_yjit_live_iseq_count > 0);
-            rb_yjit_live_iseq_count--;
+            RUBY_ASSERT(ATOMIC_U64_LOAD_RELAXED(rb_yjit_live_iseq_count) > 0);
+            ATOMIC_U64_FETCH_ADD_RELAXED(rb_yjit_live_iseq_count, -1);
         }
 #endif
 #if USE_ZJIT
