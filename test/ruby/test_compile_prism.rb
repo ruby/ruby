@@ -608,6 +608,12 @@ module Prism
       end
     end
 
+    def test_single_interpolation_in_symbol_and_command
+      compare_instruction_sequences(':"#{value}"')
+      compare_instruction_sequences('%I[#{value}]')
+      compare_instruction_sequences('%x[#{value}]')
+    end
+
     def test_folded_symbol_encoding
       source = "# coding: binary\n" + ':"\xff#{""}\u30cd"'
       expected = assert_raise(SyntaxError) { RubyVM::InstructionSequence.compile_parsey(source) }

@@ -781,8 +781,20 @@ static void
 pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_list_t *parts, const pm_node_location_t *node_location, LINK_ANCHOR *const ret, pm_scope_node_t *scope_node)
 {
     bool regexp = PM_NODE_TYPE_P(node, PM_INTERPOLATED_REGULAR_EXPRESSION_NODE) || PM_NODE_TYPE_P(node, PM_INTERPOLATED_MATCH_LAST_LINE_NODE);
-    rb_encoding *regexp_encoding = regexp ? parse_regexp_encoding(scope_node, node) : NULL;
-    bool leading_string = !regexp || parts->size == 1;
+
+    // A quoted symbol or backtick command with just one dynamic interpolation
+    // passes its string straight to intern or backtick. %I elements, like
+    // ordinary strings, start concatenation in the source encoding.
+    rb_encoding *regexp_encoding = NULL;
+    bool leading_string = true;
+    if (regexp) {
+        regexp_encoding = parse_regexp_encoding(scope_node, node);
+        leading_string = parts->size == 1;
+    }
+    else if (parts->size == 1 && !PM_NODE_TYPE_P(node, PM_INTERPOLATED_STRING_NODE)) {
+        leading_string = PM_NODE_TYPE_P(node, PM_INTERPOLATED_SYMBOL_NODE) && ((const pm_interpolated_symbol_node_t *) node)->opening_loc.length == 0;
+    }
+
     bool dynamic = false;
     int stack_size = 0;
     uint32_t parts_size = parts->size;
