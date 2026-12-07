@@ -10002,8 +10002,14 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
 
         PUSH_INSN(ret, location, putself);
 
-        int length = pm_interpolated_node_compile(iseq, &cast->parts, &location, ret, false, scope_node, NULL, NULL, false, false);
-        if (length > 1) PUSH_INSN1(ret, location, concatstrings, INT2FIX(length));
+        if (PM_NODE_FLAG_P(node, PM_INTERPOLATED_X_STRING_NODE_FLAGS_LITERAL_CONTENT)) {
+            VALUE command = pm_literal_string_concat(iseq, &cast->parts, scope_node);
+            PUSH_INSN1(ret, location, putobject, rb_fstring(command));
+        }
+        else {
+            int length = pm_interpolated_node_compile(iseq, &cast->parts, &location, ret, false, scope_node, NULL, NULL, false, false);
+            if (length > 1) PUSH_INSN1(ret, location, concatstrings, INT2FIX(length));
+        }
 
         PUSH_SEND_WITH_FLAG(ret, location, idBackquote, INT2NUM(1), INT2FIX(VM_CALL_FCALL | VM_CALL_ARGS_SIMPLE));
         if (popped) PUSH_INSN(ret, location, pop);
