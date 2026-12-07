@@ -608,6 +608,11 @@ module Prism
       end
     end
 
+    def test_adjacent_interpolated_strings
+      compare_instruction_sequences('"left#{value}" "#{"middle"}" "#{value}right"')
+      compare_instruction_sequences('"#{value}" ""')
+    end
+
     def test_single_interpolation_in_symbol_and_command
       compare_instruction_sequences(':"#{value}"')
       compare_instruction_sequences('%I[#{value}]')

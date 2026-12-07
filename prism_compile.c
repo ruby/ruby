@@ -789,6 +789,26 @@ pm_compile_string_fragments(rb_iseq_t *iseq, const pm_node_list_t *parts, LINK_A
     for (uint32_t index = 0; index < parts->size; index++) {
         const pm_node_t *part = parts->nodes[index];
 
+        if (PM_NODE_TYPE_P(part, PM_INTERPOLATED_STRING_NODE)) {
+            // Lexically adjacent strings share one concatenation. An actual
+            // interpolation has its own EmbeddedStatementsNode or
+            // EmbeddedVariableNode.
+            const pm_interpolated_string_node_t *string = (const pm_interpolated_string_node_t *) part;
+
+            // A sole interpolation appended to a previous string contributes
+            // its expression directly, without an extra empty string.
+            bool leading = fragments->stack_size == 0 || string->parts.size > 1;
+
+            pm_compile_string_fragments(iseq, &string->parts, ret, scope_node, fragments, leading, false, NULL);
+            continue;
+        }
+
+        if (index > 0 && PM_NODE_TYPE_P(part, PM_STRING_NODE)) {
+            // An adjacent empty literal has no content token to append.
+            const pm_string_node_t *string = (const pm_string_node_t *) part;
+            if (string->opening_loc.length && !string->content_loc.length) continue;
+        }
+
         if (PM_NODE_TYPE_P(part, PM_STRING_NODE) || pm_literal_interpolation_p(part)) {
             VALUE string_value = regexp
                 ? parse_regexp_string_part(iseq, scope_node, part, regexp_encoding)
@@ -801,7 +821,7 @@ pm_compile_string_fragments(rb_iseq_t *iseq, const pm_node_list_t *parts, LINK_A
             else {
                 fragments->string = string_value;
                 if (PM_NODE_TYPE_P(part, PM_EMBEDDED_STATEMENTS_NODE)) fragments->location = PM_NODE_START_LOCATION(part);
-                else if (index != 0) fragments->location = PM_NODE_END_LOCATION(part);
+                else if (fragments->stack_size || index != 0) fragments->location = PM_NODE_END_LOCATION(part);
             }
             continue;
         }
@@ -860,6 +880,10 @@ pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_t *node, const pm_no
     pm_string_fragments_t fragments = { .string = Qnil, .location = *node_location };
     pm_compile_string_fragments(iseq, parts, ret, scope_node, &fragments, leading_string, regexp, regexp_encoding);
 
+    if (fragments.stack_size == 0 && NIL_P(fragments.string)) {
+        fragments.string = rb_enc_str_new(NULL, 0, scope_node->encoding);
+    }
+
     bool dynamic = fragments.stack_size != 0;
     if (!NIL_P(fragments.string)) {
         VALUE string = rb_fstring(fragments.string);
@@ -870,9 +894,6 @@ pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_t *node, const pm_no
             PUSH_INSN1(ret, fragments.location, dupstring, string);
         }
         fragments.stack_size++;
-    }
-    else if (parts->size == 0) {
-        PUSH_INSN(ret, *node_location, putnil);
     }
 
     if (regexp) {
