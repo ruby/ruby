@@ -6000,13 +6000,13 @@ pm_compile_shareable_constant_value(rb_iseq_t *iseq, const pm_node_t *node, cons
         DECL_ANCHOR(value_seq);
 
         pm_compile_node(iseq, node, value_seq, false, scope_node);
-        if (PM_NODE_TYPE_P(node, PM_INTERPOLATED_STRING_NODE)) {
-            PUSH_SEND_WITH_FLAG(value_seq, location, idUMinus, INT2FIX(0), INT2FIX(VM_CALL_ARGS_SIMPLE));
-        }
 
         if (shareability & PM_SHAREABLE_CONSTANT_NODE_FLAGS_LITERAL) {
             PUSH_INSN1(ret, location, putspecialobject, INT2FIX(VM_SPECIAL_OBJECT_VMCORE));
             PUSH_SEQ(ret, value_seq);
+            if (PM_NODE_TYPE_P(node, PM_INTERPOLATED_STRING_NODE)) {
+                PUSH_SEND_WITH_FLAG(ret, location, idUMinus, INT2FIX(0), INT2FIX(VM_CALL_ARGS_SIMPLE));
+            }
             if (!RB_OBJ_SHAREABLE_P(path)) {
                 RB_OBJ_SET_SHAREABLE(path);
             }
