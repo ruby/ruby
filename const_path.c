@@ -182,7 +182,11 @@ const_path_tree_alloc(rb_const_path_node_offset_t capa)
         rb_memerror();
     }
     tree->capa = capa;
-    return TypedData_Wrap_Struct(0, &const_path_tree_type, tree);
+    VALUE obj = TypedData_Wrap_Struct(0, &const_path_tree_type, tree);
+    // Any Ractor can grow the tree.
+    FL_SET_RAW(obj, FL_SHAREABLE);
+    rb_gc_obj_became_shareable(obj);
+    return obj;
 }
 static rb_const_path_node_offset_t
 const_path_tree_find_or_create(uint32_t node_offset, ID id)
