@@ -481,6 +481,36 @@ class TestISeq < Test::Unit::TestCase
     RUBY
   end
 
+  def test_constant_cache_single_ic
+    assert_separately([], <<~'RUBY')
+      module CCS; V = 1; end
+      def ccs_one = CCS::V
+      assert_equal 1, ccs_one
+      before = RubyVM.stat(:constant_cache_invalidations)
+      CCS.send(:remove_const, :V)
+      CCS.const_set(:V, 2)
+      assert_equal before + 1, RubyVM.stat(:constant_cache_invalidations)
+      assert_equal 2, ccs_one
+
+      def ccs_two = CCS::V
+      assert_equal [2, 2], [ccs_one, ccs_two]
+      before = RubyVM.stat(:constant_cache_invalidations)
+      CCS.send(:remove_const, :V)
+      CCS.const_set(:V, 3)
+      assert_equal before + 2, RubyVM.stat(:constant_cache_invalidations)
+      assert_equal [3, 3], [ccs_one, ccs_two]
+
+      # Freeing the iseq of a name's only IC removes the name.
+      names = 100.times.map { :"CCSFree#{_1}" }
+      names.each { Object.const_set(_1, 1) }
+      names.each { RubyVM::InstructionSequence.compile(_1.to_s).eval }
+      GC.start
+      before = RubyVM.stat(:constant_cache_invalidations)
+      names.each { Object.send(:remove_const, _1) }
+      assert_operator RubyVM.stat(:constant_cache_invalidations) - before, :<, 50
+    RUBY
+  end
+
   def iseq_eval(source, ...)
     iseq = ISeq.compile(source, ...)
     iseq.eval
