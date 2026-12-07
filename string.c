@@ -7538,6 +7538,34 @@ struct str_bit_offset {
 };
 
 /*
+ * Whether a message can show an endpoint of a bit Range.  The endpoint may
+ * not have passed str_bit_offset_convert yet, so this accepts only what is
+ * short to inspect: nil, a Fixnum, or a Bignum in the uint64_t range.
+ */
+static bool
+str_bit_range_endpoint_shown_p(VALUE endpoint)
+{
+    if (NIL_P(endpoint) || FIXNUM_P(endpoint)) return true;
+    if (!RB_TYPE_P(endpoint, T_BIGNUM) || rb_int_negative_p(endpoint)) return false;
+    return rb_cmpint(rb_int_cmp(endpoint, ULL2NUM(UINT64_MAX)), endpoint, ULL2NUM(UINT64_MAX)) <= 0;
+}
+
+NORETURN(static void str_bit_range_out_of_string(VALUE range));
+
+static void
+str_bit_range_out_of_string(VALUE range)
+{
+    VALUE beg, end;
+    int excl;
+
+    rb_range_values(range, &beg, &end, &excl);
+    if (str_bit_range_endpoint_shown_p(beg) && str_bit_range_endpoint_shown_p(end)) {
+        rb_raise(rb_eIndexError, "bit range %+"PRIsVALUE" out of string", range);
+    }
+    rb_raise(rb_eIndexError, "bit range out of string");
+}
+
+/*
  * range is the Range that holds index as an endpoint, or Qundef for a plain
  * offset.  A message names what the caller gave: the Range or the offset.
  */
@@ -7558,9 +7586,7 @@ str_bit_offset_convert(VALUE index, VALUE range)
     if (FIXNUM_P(integer)) {
         offset.index_value = FIX2LONG(integer);
         if (offset.index_value < 0) {
-            if (!UNDEF_P(range)) {
-                rb_raise(rb_eIndexError, "bit range %+"PRIsVALUE" out of string", range);
-            }
+            if (!UNDEF_P(range)) str_bit_range_out_of_string(range);
             rb_raise(rb_eIndexError, "bit offset %"PRIdLEN" out of string", offset.index_value);
         }
         offset.value = (uint64_t)offset.index_value;
@@ -8164,7 +8190,7 @@ str_mutate_bit(int argc, VALUE *argv, VALUE str, enum str_bit_mutation mutation)
     uint64_t total_bits = str_bit_size(RSTRING_LEN(str));
     if (is_range) {
         if (!str_bit_range_resolve(&range, total_bits, &beg, &len) || len > total_bits - beg) {
-            rb_raise(rb_eIndexError, "bit range %+"PRIsVALUE" out of string", target);
+            str_bit_range_out_of_string(target);
         }
     }
     else {
@@ -8489,7 +8515,7 @@ rb_str_bit_put(int argc, VALUE *argv, VALUE str)
     uint64_t total_bits = str_bit_size(RSTRING_LEN(str));
     if (is_range) {
         if (!str_bit_range_resolve(&range, total_bits, &beg, &len) || len > total_bits - beg) {
-            rb_raise(rb_eIndexError, "bit range %+"PRIsVALUE" out of string", target);
+            str_bit_range_out_of_string(target);
         }
     }
     else if (beg > total_bits || (is_single && beg == total_bits)) {

@@ -1494,6 +1494,15 @@ class TestString < Test::Unit::TestCase
     assert_raise_with_message(ArgumentError, "bit range out of representable range") { S("\x00").bit_set(0..2**100) }
     assert_raise_with_message(ArgumentError, "expected 0 or 1 as bit") { S("\x00").bit_index(2**100) }
 
+    # A message shows a Range only when each endpoint is nil or an Integer in the uint64_t range.
+    assert_raise_with_message(IndexError, "bit range 9..#{2**64 - 1} out of string") { S("\x00").bit_set(9..2**64 - 1) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_set(-1..2**100) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_set(-1..2**64) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_count(-1..-(2**100)) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_set(4.0..11) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_put(4..Rational(2**100, 2**96), 0) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_get(-1.0..3) }
+
     # The bit argument of bit_index follows the message of lsb_first.
     assert_raise_with_message(ArgumentError, "expected 0 or 1 as bit: 2") { S("\x00").bit_index(2) }
     assert_raise_with_message(ArgumentError, "expected 0 or 1 as bit: -1") { S("\x00").bit_index(-1) }
