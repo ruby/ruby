@@ -498,15 +498,22 @@ pm_literal_string_concat(rb_iseq_t *iseq, const pm_node_list_t *parts, pm_scope_
     return string;
 }
 
+static const pm_node_t *
+pm_literal_interpolation_node(const pm_node_t *part)
+{
+    RUBY_ASSERT(pm_literal_interpolation_p(part));
+    part = ((const pm_embedded_statements_node_t *) part)->statements->body.nodes[0];
+    while (PM_NODE_TYPE_P(part, PM_BEGIN_NODE)) {
+        part = ((const pm_begin_node_t *) part)->statements->body.nodes[0];
+    }
+    return part;
+}
+
 static VALUE
 pm_literal_string_part(rb_iseq_t *iseq, const pm_node_t *part, pm_scope_node_t *scope_node)
 {
     if (PM_NODE_TYPE_P(part, PM_EMBEDDED_STATEMENTS_NODE)) {
-        RUBY_ASSERT(PM_NODE_FLAG_P(part, PM_EMBEDDED_STATEMENTS_NODE_FLAGS_LITERAL_CONTENT));
-        part = ((const pm_embedded_statements_node_t *) part)->statements->body.nodes[0];
-        while (PM_NODE_TYPE_P(part, PM_BEGIN_NODE)) {
-            part = ((const pm_begin_node_t *) part)->statements->body.nodes[0];
-        }
+        part = pm_literal_interpolation_node(part);
     }
 
     if (PM_NODE_TYPE_P(part, PM_STRING_NODE)) {
@@ -518,75 +525,37 @@ pm_literal_string_part(rb_iseq_t *iseq, const pm_node_t *part, pm_scope_node_t *
     return pm_literal_string_concat(iseq, &((const pm_interpolated_string_node_t *) part)->parts, scope_node);
 }
 
+/* A regexp fragment is preprocessed after its literal string parts have folded.
+ * A sole literal is compiled as a whole regexp, with its own encoding. */
 static VALUE
-parse_regexp_string_part(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t *node, rb_encoding *explicit_regexp_encoding)
+pm_regexp_fragment(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_list_t *parts, uint32_t *index, rb_encoding *explicit_encoding)
 {
+    uint32_t first = *index;
+    const pm_node_t *node = parts->nodes[first];
     VALUE string = pm_literal_string_part(iseq, node, scope_node);
-    if (explicit_regexp_encoding != NULL) {
-        rb_enc_associate(string, explicit_regexp_encoding);
+
+    // A pending heredoc can split a regexp fragment in the middle of an escape.
+    if (PM_NODE_TYPE_P(node, PM_STRING_NODE)) {
+        while (*index + 1 < parts->size && PM_NODE_TYPE_P(parts->nodes[*index + 1], PM_STRING_NODE)) {
+            ++*index;
+            rb_str_concat(string, pm_literal_string_part(iseq, parts->nodes[*index], scope_node));
+        }
+    }
+    bool whole_regexp = first == 0 && *index + 1 == parts->size;
+    if (whole_regexp && PM_NODE_TYPE_P(node, PM_EMBEDDED_STATEMENTS_NODE)) return string;
+
+    if (explicit_encoding != NULL) {
+        rb_enc_associate(string, explicit_encoding);
     }
     else if (pm_parser_encoding_us_ascii(scope_node->parser)) {
         rb_enc_associate(string, rb_ascii8bit_encoding());
     }
 
-    VALUE error = rb_reg_check_preprocess(string);
-
-    if (error != Qnil) pm_raise_syntax_error(iseq, pm_node_line_number_cached(node, scope_node), "%" PRIsVALUE, rb_obj_as_string(error));
-    return string;
-}
-
-static VALUE
-pm_static_literal_concat(rb_iseq_t *iseq, const pm_node_list_t *nodes, pm_scope_node_t *scope_node, rb_encoding *implicit_regexp_encoding, rb_encoding *explicit_regexp_encoding, bool top)
-{
-    VALUE current = Qnil;
-
-    for (uint32_t index = 0; index < nodes->size; index++) {
-        const pm_node_t *part = nodes->nodes[index];
-        VALUE string;
-
-        switch (PM_NODE_TYPE(part)) {
-          case PM_STRING_NODE:
-            if (implicit_regexp_encoding != NULL) {
-                if (top) {
-                    string = parse_regexp_string_part(iseq, scope_node, part, explicit_regexp_encoding);
-                }
-                else {
-                    string = parse_string_encoded(part, &((const pm_string_node_t *) part)->unescaped, scope_node->encoding);
-                    VALUE error = rb_reg_check_preprocess(string);
-                    if (error != Qnil) pm_raise_syntax_error(iseq, pm_node_line_number_cached(part, scope_node), "%" PRIsVALUE, rb_obj_as_string(error));
-                }
-            }
-            else {
-                string = parse_string_encoded(part, &((const pm_string_node_t *) part)->unescaped, scope_node->encoding);
-            }
-            break;
-          case PM_INTERPOLATED_STRING_NODE:
-            string = pm_static_literal_concat(iseq, &((const pm_interpolated_string_node_t *) part)->parts, scope_node, implicit_regexp_encoding, explicit_regexp_encoding, false);
-            break;
-          case PM_EMBEDDED_STATEMENTS_NODE: {
-            const pm_embedded_statements_node_t *cast = (const pm_embedded_statements_node_t *) part;
-            string = pm_static_literal_concat(iseq, &cast->statements->body, scope_node, implicit_regexp_encoding, explicit_regexp_encoding, false);
-            break;
-          }
-          default:
-            RUBY_ASSERT(false && "unexpected node type in pm_static_literal_concat");
-            return Qnil;
-        }
-
-        if (current != Qnil) {
-            if (implicit_regexp_encoding == NULL) {
-                pm_concat_literal_text(iseq, scope_node, part, current, string);
-            }
-            else {
-                rb_str_concat(current, string);
-            }
-        }
-        else {
-            current = string;
-        }
+    if (!whole_regexp) {
+        VALUE error = rb_reg_check_preprocess(string);
+        if (!NIL_P(error)) pm_raise_syntax_error(iseq, pm_node_line_number_cached(node, scope_node), "%" PRIsVALUE, rb_obj_as_string(error));
     }
-
-    return top ? rb_fstring(current) : current;
+    return string;
 }
 
 #define RE_OPTION_ENCODING_SHIFT 8
@@ -703,10 +672,12 @@ parse_regexp_literal(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node
 static inline VALUE
 parse_regexp_concat(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t *node, const pm_node_list_t *parts)
 {
-    rb_encoding *explicit_regexp_encoding = parse_regexp_encoding(scope_node, node);
-    rb_encoding *implicit_regexp_encoding = explicit_regexp_encoding != NULL ? explicit_regexp_encoding : scope_node->encoding;
-
-    VALUE string = pm_static_literal_concat(iseq, parts, scope_node, implicit_regexp_encoding, explicit_regexp_encoding, false);
+    // A sole literal interpolation or text split by a pending heredoc is
+    // compiled as one regexp before the peephole optimizer runs.
+    RUBY_ASSERT(parts->size > 0);
+    uint32_t index = 0;
+    VALUE string = pm_regexp_fragment(iseq, scope_node, parts, &index, parse_regexp_encoding(scope_node, node));
+    RUBY_ASSERT(index + 1 == parts->size);
     return parse_regexp(iseq, scope_node, node, string);
 }
 
@@ -786,6 +757,8 @@ typedef struct {
 static void
 pm_compile_string_fragments(rb_iseq_t *iseq, const pm_node_list_t *parts, LINK_ANCHOR *ret, pm_scope_node_t *scope_node, pm_string_fragments_t *fragments, bool leading_string, bool regexp, rb_encoding *regexp_encoding)
 {
+    const pm_node_location_t enclosing_location = fragments->location;
+
     for (uint32_t index = 0; index < parts->size; index++) {
         const pm_node_t *part = parts->nodes[index];
 
@@ -811,7 +784,7 @@ pm_compile_string_fragments(rb_iseq_t *iseq, const pm_node_list_t *parts, LINK_A
 
         if (PM_NODE_TYPE_P(part, PM_STRING_NODE) || pm_literal_interpolation_p(part)) {
             VALUE string_value = regexp
-                ? parse_regexp_string_part(iseq, scope_node, part, regexp_encoding)
+                ? pm_regexp_fragment(iseq, scope_node, parts, &index, regexp_encoding)
                 : pm_literal_string_part(iseq, part, scope_node);
 
             if (!NIL_P(fragments->string)) {
@@ -820,8 +793,16 @@ pm_compile_string_fragments(rb_iseq_t *iseq, const pm_node_list_t *parts, LINK_A
             }
             else {
                 fragments->string = string_value;
-                if (PM_NODE_TYPE_P(part, PM_EMBEDDED_STATEMENTS_NODE)) fragments->location = PM_NODE_START_LOCATION(part);
-                else if (fragments->stack_size || index != 0) fragments->location = PM_NODE_END_LOCATION(part);
+                if (regexp && (fragments->stack_size == 0 || PM_NODE_TYPE_P(part, PM_STRING_NODE))) {
+                    fragments->location = enclosing_location;
+                }
+                else if (PM_NODE_TYPE_P(part, PM_EMBEDDED_STATEMENTS_NODE)) {
+                    const pm_node_t *literal = regexp ? pm_literal_interpolation_node(part) : part;
+                    fragments->location = PM_NODE_START_LOCATION(literal);
+                }
+                else if (fragments->stack_size || index != 0) {
+                    fragments->location = PM_NODE_END_LOCATION(part);
+                }
             }
             continue;
         }
@@ -901,6 +882,30 @@ pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_t *node, const pm_no
     }
     else if (dynamic) {
         PUSH_INSN1(ret, *node_location, concatstrings, INT2FIX(fragments.stack_size));
+    }
+}
+
+static void
+pm_compile_interpolated_regexp_body(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_location_t *location, LINK_ANCHOR *ret, bool popped, pm_scope_node_t *scope_node)
+{
+    const pm_node_list_t *parts;
+    if (PM_NODE_TYPE_P(node, PM_INTERPOLATED_REGULAR_EXPRESSION_NODE)) {
+        parts = &((const pm_interpolated_regular_expression_node_t *) node)->parts;
+    }
+    else {
+        RUBY_ASSERT(PM_NODE_TYPE_P(node, PM_INTERPOLATED_MATCH_LAST_LINE_NODE));
+        parts = &((const pm_interpolated_match_last_line_node_t *) node)->parts;
+    }
+
+    if (!PM_NODE_FLAG_P(node, PM_REGULAR_EXPRESSION_FLAGS_CONTAINS_INTERPOLATION) || (parts->size == 1 && pm_literal_interpolation_p(parts->nodes[0]))) {
+        if (!popped) {
+            VALUE regexp = parse_regexp_concat(iseq, scope_node, node, parts);
+            PUSH_INSN1(ret, *location, putobject, regexp);
+        }
+    }
+    else {
+        pm_interpolated_node_compile(iseq, node, parts, location, ret, scope_node);
+        if (popped) PUSH_INSN(ret, *location, pop);
     }
 }
 
@@ -999,10 +1004,6 @@ pm_static_literal_value(rb_iseq_t *iseq, const pm_node_t *node, pm_scope_node_t 
         return parse_imaginary((const pm_imaginary_node_t *) node);
       case PM_INTEGER_NODE:
         return parse_integer((const pm_integer_node_t *) node);
-      case PM_INTERPOLATED_MATCH_LAST_LINE_NODE: {
-        const pm_interpolated_match_last_line_node_t *cast = (const pm_interpolated_match_last_line_node_t *) node;
-        return parse_regexp_concat(iseq, scope_node, (const pm_node_t *) cast, &cast->parts);
-      }
       case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE: {
         const pm_interpolated_regular_expression_node_t *cast = (const pm_interpolated_regular_expression_node_t *) node;
         return parse_regexp_concat(iseq, scope_node, (const pm_node_t *) cast, &cast->parts);
@@ -7166,19 +7167,9 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     }
 
     switch (body->type) {
-      case ISEQ_TYPE_PLAIN: {
-        const pm_node_t *node = scope_node->ast_node;
-        const pm_node_list_t *parts;
-        if (PM_NODE_TYPE_P(node, PM_INTERPOLATED_REGULAR_EXPRESSION_NODE)) {
-            parts = &((const pm_interpolated_regular_expression_node_t *) node)->parts;
-        }
-        else {
-            RUBY_ASSERT(PM_NODE_TYPE_P(node, PM_INTERPOLATED_MATCH_LAST_LINE_NODE));
-            parts = &((const pm_interpolated_match_last_line_node_t *) node)->parts;
-        }
-        pm_interpolated_node_compile(iseq, node, parts, &location, ret, scope_node);
+      case ISEQ_TYPE_PLAIN:
+        pm_compile_interpolated_regexp_body(iseq, scope_node->ast_node, &location, ret, false, scope_node);
         break;
-      }
       case ISEQ_TYPE_BLOCK: {
         // A for-loop target is assigned during block argument setup, before
         // the body's redo and next labels are in scope and before B_CALL.
@@ -7213,11 +7204,9 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
                 PUSH_CALL_WITH_BLOCK(ret, block_location, id_core_set_postexe, INT2FIX(0), block);
                 break;
               }
-              case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE: {
-                const pm_interpolated_regular_expression_node_t *cast = (const pm_interpolated_regular_expression_node_t *) scope_node->ast_node;
-                pm_interpolated_node_compile(iseq, (const pm_node_t *) cast, &cast->parts, &location, ret, scope_node);
+              case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+                pm_compile_interpolated_regexp_body(iseq, scope_node->ast_node, &location, ret, false, scope_node);
                 break;
-              }
               default:
                 pm_compile_node(iseq, scope_node->body, ret, popped, scope_node);
                 break;
@@ -9908,46 +9897,30 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         }
         return;
       }
-      case PM_INTERPOLATED_MATCH_LAST_LINE_NODE: {
-        // if /foo #{bar}/ then end
-        //    ^^^^^^^^^^^^
-        if (PM_NODE_FLAG_P(node, PM_REGULAR_EXPRESSION_FLAGS_ONCE)) {
-            pm_compile_regexp_once(iseq, node, &location, ret, scope_node);
-        }
-        else if (PM_NODE_FLAG_P(node, PM_NODE_FLAG_STATIC_LITERAL)) {
-            VALUE regexp = pm_static_literal_value(iseq, node, scope_node);
-            PUSH_INSN1(ret, location, putobject, regexp);
-        }
-        else {
-            pm_interpolated_node_compile(iseq, node, &((const pm_interpolated_match_last_line_node_t *) node)->parts, &location, ret, scope_node);
-        }
-
-        PUSH_INSN1(ret, location, getglobal, rb_id2sym(idLASTLINE));
-        PUSH_SEND(ret, location, idEqTilde, INT2NUM(1));
-        if (popped) PUSH_INSN(ret, location, pop);
-
-        return;
-      }
+      case PM_INTERPOLATED_MATCH_LAST_LINE_NODE:
       case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE: {
-        // /foo #{bar}/
-        // ^^^^^^^^^^^^
-        if (PM_NODE_FLAG_P(node, PM_REGULAR_EXPRESSION_FLAGS_ONCE)) {
-            pm_compile_regexp_once(iseq, node, &location, ret, scope_node);
-            if (popped) PUSH_INSN(ret, location, pop);
-            return;
-        }
+        bool match = PM_NODE_TYPE_P(node, PM_INTERPOLATED_MATCH_LAST_LINE_NODE);
+        bool interpolated = PM_NODE_FLAG_P(node, PM_REGULAR_EXPRESSION_FLAGS_CONTAINS_INTERPOLATION);
+        bool discard_regexp = popped && !match;
 
-        if (PM_NODE_FLAG_P(node, PM_NODE_FLAG_STATIC_LITERAL)) {
-            if (!popped) {
-                VALUE regexp = pm_static_literal_value(iseq, node, scope_node);
-                PUSH_INSN1(ret, location, putobject, regexp);
-            }
+        if (interpolated && PM_NODE_FLAG_P(node, PM_REGULAR_EXPRESSION_FLAGS_ONCE)) {
+            pm_compile_regexp_once(iseq, node, &location, ret, scope_node);
+            if (discard_regexp) PUSH_INSN(ret, location, pop);
         }
         else {
-            pm_interpolated_node_compile(iseq, node, &((const pm_interpolated_regular_expression_node_t *) node)->parts, &location, ret, scope_node);
-            if (popped) PUSH_INSN(ret, location, pop);
+            pm_compile_interpolated_regexp_body(iseq, node, &location, ret, discard_regexp, scope_node);
         }
 
+        if (match) {
+            if (interpolated) {
+                PUSH_INSN1(ret, location, getglobal, rb_id2sym(idLASTLINE));
+            }
+            else {
+                PUSH_INSN2(ret, location, getspecial, INT2FIX(0), INT2FIX(0));
+            }
+            PUSH_SEND(ret, location, idEqTilde, INT2NUM(1));
+            if (popped) PUSH_INSN(ret, location, pop);
+        }
         return;
       }
       case PM_INTERPOLATED_STRING_NODE: {

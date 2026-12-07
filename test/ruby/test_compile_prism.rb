@@ -652,6 +652,25 @@ module Prism
       assert_prism_eval('a = "abc".dup.force_encoding("US-ASCII"); /#{a} z/u.encoding')
     end
 
+    def test_folded_regexp_interpolation
+      compare_instruction_sequences('/p#{begin "x" end}q/')
+      compare_instruction_sequences('if /#{"x"}/o then :match end')
+      compare_instruction_sequences(<<~'RUBY')
+        /#{value}#{
+          "x"
+        }suffix/
+      RUBY
+    end
+
+    def test_regexp_escape_split_by_heredoc
+      compare_instruction_sequences(<<~'RUBY')
+        [<<TEXT, /\u{41
+        heredoc body
+        TEXT
+        42}#{value}/]
+      RUBY
+    end
+
     def test_InterpolatedStringNode
       assert_prism_eval('$pit = 1; "1 #$pit 1"')
       assert_prism_eval('"1 #{1 + 2} 1"')
