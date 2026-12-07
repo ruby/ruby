@@ -8014,11 +8014,15 @@ static inline size_t
 objspace_malloc_size(rb_objspace_t *objspace, void *ptr, size_t hint)
 {
 #ifdef HAVE_MALLOC_USABLE_SIZE
-    if (!hint) {
-        hint = malloc_usable_size(ptr);
-    }
-#endif
+    // Even if hint gives us the exact requested size, we can't know
+    // if that buffer will be freed with `ruby_xfree_sized`, so we MUST
+    // query it's usable size.
+    // Otherwise we'd risk decrementing the GC counter more on free than
+    // we incremented on alloc, which could delay GC for a very long time.
+    return malloc_usable_size(ptr);
+#else
     return hint;
+#endif
 }
 
 enum memop_type {
@@ -8212,8 +8216,8 @@ malloc_during_gc_p(rb_objspace_t *objspace)
 static inline void *
 objspace_malloc_fixup(rb_objspace_t *objspace, void *mem, size_t size, bool gc_allowed)
 {
-    size = objspace_malloc_size(objspace, mem, size);
-    objspace_malloc_increase(objspace, mem, size, 0, MEMOP_TYPE_MALLOC, gc_allowed) {}
+    size_t counted_size = objspace_malloc_size(objspace, mem, size);
+    objspace_malloc_increase(objspace, mem, counted_size, 0, MEMOP_TYPE_MALLOC, gc_allowed) {}
 
 #if CALC_EXACT_MALLOC_SIZE
     {
@@ -8399,7 +8403,7 @@ rb_gc_impl_realloc(void *objspace_ptr, void *ptr, size_t new_size, size_t old_si
     old_size = objspace_malloc_size(objspace, ptr, old_size);
     TRY_WITH_GC(new_size, mem = RB_GNUC_EXTENSION_BLOCK(realloc(ptr, new_size)));
     if (!mem) return mem;
-    new_size = objspace_malloc_size(objspace, mem, new_size);
+    size_t counted_size = objspace_malloc_size(objspace, mem, new_size);
 
 #if CALC_EXACT_MALLOC_SIZE
     {
@@ -8409,7 +8413,7 @@ rb_gc_impl_realloc(void *objspace_ptr, void *ptr, size_t new_size, size_t old_si
     }
 #endif
 
-    objspace_malloc_increase(objspace, mem, new_size, old_size, MEMOP_TYPE_REALLOC, gc_allowed);
+    objspace_malloc_increase(objspace, mem, counted_size, old_size, MEMOP_TYPE_REALLOC, gc_allowed);
 
     RB_DEBUG_COUNTER_INC(heap_xrealloc);
     return mem;
