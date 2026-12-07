@@ -1122,10 +1122,10 @@ typedef struct rb_vm_struct {
     set_table unused_block_warning_table;
     VALUE cc_refinement_set;
 
-    // This id table contains a mapping from ID to ICs. It does this with ID
-    // keys and nested st_tables as values. The nested tables have ICs as keys
-    // and Qtrue as values. It is used when inline constant caches need to be
-    // invalidated or ISEQs are being freed.
+    // This id table contains a mapping from ID to ICs. A name used by a single IC
+    // stores it directly, tagged with the low bit (see CONSTANT_CACHE_SINGLE_P),
+    // others store a set_table of ICs. It is used when inline constant caches need
+    // to be invalidated or ISEQs are being freed.
     struct rb_id_table constant_cache;
     ID inserting_constant_cache_id;
 
@@ -1732,6 +1732,11 @@ enum vm_svar_index {
 
 /* inline cache */
 typedef struct iseq_inline_constant_cache *IC;
+
+#define CONSTANT_CACHE_SINGLE_P(v) (((v) & 1) != 0)
+#define CONSTANT_CACHE_SINGLE(ic) ((VALUE)(ic) | 1)
+#define CONSTANT_CACHE_SINGLE_IC(v) ((IC)((v) & ~(VALUE)1))
+
 typedef struct iseq_inline_iv_cache_entry *IVC;
 typedef struct iseq_inline_cvar_cache_entry *ICVARC;
 typedef const struct rb_callinfo *CALL_INFO;

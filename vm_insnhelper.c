@@ -6966,13 +6966,30 @@ vm_track_constant_cache(ID id, void *ic)
     VALUE lookup_result;
     set_table *ics;
 
-    if (rb_id_table_lookup(const_cache, id, &lookup_result)) {
-        ics = (set_table *)lookup_result;
+    if (!rb_id_table_lookup(const_cache, id, &lookup_result)) {
+        rb_id_table_insert(const_cache, id, CONSTANT_CACHE_SINGLE(ic));
+        return;
     }
-    else {
-        ics = set_init_numtable();
+
+    if (CONSTANT_CACHE_SINGLE_P(lookup_result)) {
+        if (CONSTANT_CACHE_SINGLE_IC(lookup_result) == ic) return;
+
+        // Allocating the set can trigger a GC that frees the other IC's iseq and removes
+        // the entry, so look it up again. Filling the set and overwriting the entry don't allocate.
+        ics = set_init_numtable_with_size(2);
+        if (!rb_id_table_lookup(const_cache, id, &lookup_result)) {
+            set_free_table(ics);
+            rb_id_table_insert(const_cache, id, CONSTANT_CACHE_SINGLE(ic));
+            return;
+        }
+        RUBY_ASSERT(CONSTANT_CACHE_SINGLE_P(lookup_result));
+        set_insert(ics, (st_data_t)CONSTANT_CACHE_SINGLE_IC(lookup_result));
+        set_insert(ics, (st_data_t)ic);
         rb_id_table_insert(const_cache, id, (VALUE)ics);
+        return;
     }
+
+    ics = (set_table *)lookup_result;
 
     /* The call below to st_insert could allocate which could trigger a GC.
      * If it triggers a GC, it may free an iseq that also holds a cache to this

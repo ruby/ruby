@@ -119,6 +119,13 @@ remove_from_constant_cache(ID id, IC ic)
     st_data_t ic_data = (st_data_t)ic;
 
     if (rb_id_table_lookup(&vm->constant_cache, id, &lookup_result)) {
+        if (CONSTANT_CACHE_SINGLE_P(lookup_result)) {
+            if (CONSTANT_CACHE_SINGLE_IC(lookup_result) == ic) {
+                rb_id_table_delete(&vm->constant_cache, id);
+            }
+            return;
+        }
+
         set_table *ics = (set_table *)lookup_result;
         set_table_delete(ics, &ic_data);
 

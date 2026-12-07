@@ -340,16 +340,23 @@ rb_clear_constant_cache_for_id_in(ID id, VALUE klass)
 
     RB_VM_LOCKING() {
         if (rb_id_table_lookup(&vm->constant_cache, id, &lookup_result)) {
-            set_table *ics = (set_table *)lookup_result;
-            set_table_foreach(ics, rb_clear_constant_cache_for_id_i, (st_data_t) NULL);
-            ruby_vm_constant_cache_invalidations += ics->num_entries;
-
-            // Every IC of the set is empty now and registers again on its next fill.
-            // Freeing the set saves us from walking over not yet refilled ICs on the next invalidation
-            // and help keep the set smaller as some ICs are only used at boot time.
-            if (id != vm->inserting_constant_cache_id) {
+            if (CONSTANT_CACHE_SINGLE_P(lookup_result)) {
+                CONSTANT_CACHE_SINGLE_IC(lookup_result)->entry = NULL;
+                ruby_vm_constant_cache_invalidations++;
                 rb_id_table_delete(&vm->constant_cache, id);
-                set_free_table(ics);
+            }
+            else {
+                set_table *ics = (set_table *)lookup_result;
+                set_table_foreach(ics, rb_clear_constant_cache_for_id_i, (st_data_t) NULL);
+                ruby_vm_constant_cache_invalidations += ics->num_entries;
+
+                // Every IC of the set is empty now and registers again on its next fill.
+                // Freeing the set saves us from walking over not yet refilled ICs on the next invalidation
+                // and help keep the set smaller as some ICs are only used at boot time.
+                if (id != vm->inserting_constant_cache_id) {
+                    rb_id_table_delete(&vm->constant_cache, id);
+                    set_free_table(ics);
+                }
             }
         }
     }
