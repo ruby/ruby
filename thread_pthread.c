@@ -556,9 +556,10 @@ get_stack(void **addr, size_t *size)
     {int err = (expr); if (err) return err;}
 #ifdef HAVE_PTHREAD_GETATTR_NP /* Linux */
     pthread_attr_t attr;
-    size_t guard = 0;
     STACK_GROW_DIR_DETECTION;
     CHECK_ERR(pthread_getattr_np(pthread_self(), &attr));
+    /* The reported stack does not include the guard area, so don't subtract it.
+     * Otherwise ruby_stack_overflowed_p() would not detect a fault in the guard page. */
 # ifdef HAVE_PTHREAD_ATTR_GETSTACK
     CHECK_ERR(pthread_attr_getstack(&attr, addr, size));
     STACK_DIR_UPPER((void)0, (void)(*addr = (char *)*addr + *size));
@@ -566,12 +567,6 @@ get_stack(void **addr, size_t *size)
     CHECK_ERR(pthread_attr_getstackaddr(&attr, addr));
     CHECK_ERR(pthread_attr_getstacksize(&attr, size));
 # endif
-# ifdef HAVE_PTHREAD_ATTR_GETGUARDSIZE
-    CHECK_ERR(pthread_attr_getguardsize(&attr, &guard));
-# else
-    guard = RB_THREAD_PAGE_SIZE;
-# endif
-    *size -= guard;
     pthread_attr_destroy(&attr);
 #elif defined HAVE_PTHREAD_ATTR_GET_NP /* FreeBSD, DragonFly BSD, NetBSD */
     pthread_attr_t attr;
