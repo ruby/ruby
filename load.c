@@ -1729,7 +1729,11 @@ rb_require_internal_silent(VALUE fname)
     }
 
     rb_execution_context_t *ec = GET_EC();
-    return require_internal(ec, fname, 1, false);
+    int result = require_internal(ec, fname, 1, false);
+    if (result == TAG_RAISE && !rb_obj_is_kind_of(ec->errinfo, rb_eLoadError)) {
+        EC_JUMP_TAG(ec, result);
+    }
+    return result;
 }
 
 int

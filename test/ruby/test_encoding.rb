@@ -116,6 +116,23 @@ class TestEncoding < Test::Unit::TestCase
     end;
   end
 
+  def test_autoload_does_not_swallow_errors
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    bug21967 = '[Bug #21967]'
+    begin;
+      [Interrupt, RuntimeError].each do |error|
+        path = Object.new
+        path.define_singleton_method(:to_path) do
+          $LOAD_PATH.delete(self)
+          raise error
+        end
+        $LOAD_PATH.unshift(path)
+        assert_raise(error, bug21967) { Encoding.find("EUC-KR") }
+      end
+      assert_equal("EUC-KR", Encoding.find("EUC-KR").name)
+    end;
+  end
+
   def test_nonascii_library_path
     assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}".force_encoding("US-ASCII"))
     begin;
