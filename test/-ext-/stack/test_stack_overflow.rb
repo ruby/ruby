@@ -22,6 +22,20 @@ class Test_StackOverflow < Test::Unit::TestCase
     RUBY
   end
 
+  # Only on the main thread: below a thread or fiber stack there can be other
+  # mapped memory, which a large frame could skip into without faulting.
+  def test_overflow_with_large_frames
+    assert_separately([], <<~RUBY)
+      # GC may try to scan the top of the stack and cause a SEGV.
+      GC.disable
+      require '-test-/stack'
+
+      assert_raise(SystemStackError) do
+        Thread.stack_overflow_with_large_frames
+      end
+    RUBY
+  end
+
   def test_thread_stack_overflow
     assert_separately([], <<~RUBY)
       require '-test-/stack'
