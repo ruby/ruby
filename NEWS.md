@@ -58,12 +58,19 @@ Note: We're only listing outstanding class updates.
     * `Dir.glob` supports `***/` for recursive matching that follows
       directory symbolic links, stopping at links to ancestor directories.
       [[Feature #17548]]
+    * `Dir.mkdir` and `Dir.rmdir` accept a `recursive:` keyword to make or
+      remove parent directories.  [[Feature #22312]]
 
 * ENV
 
     * `ENV.fetch_values` is added. It returns an array of values for the
       given names, raising `KeyError` for missing names unless a block is
       given. [[Feature #21781]]
+
+* File
+
+    * `File.unlink` and `File.delete` accept a `recursive:` keyword to remove
+      remove entries at the paths.  [[Feature #22312]]
 
 * Fiber::Scheduler
 
@@ -845,6 +852,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22255]: https://bugs.ruby-lang.org/issues/22255
 [Feature #22297]: https://bugs.ruby-lang.org/issues/22297
 [Feature #22309]: https://bugs.ruby-lang.org/issues/22309
+[Feature #22312]: https://bugs.ruby-lang.org/issues/22312
 [Feature #22400]: https://bugs.ruby-lang.org/issues/22400
 [Feature #22408]: https://bugs.ruby-lang.org/issues/22408
 [Feature #22441]: https://bugs.ruby-lang.org/issues/22441
