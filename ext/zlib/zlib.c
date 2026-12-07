@@ -2578,7 +2578,7 @@ inflate_set_dictionary(struct zstream *z, VALUE src)
 #define GZ_MAGIC1             0x1f
 #define GZ_MAGIC2             0x8b
 #define GZ_METHOD_DEFLATE     8
-#define GZ_FLAG_MULTIPART     0x2
+#define GZ_FLAG_HEAD_CRC      0x2
 #define GZ_FLAG_EXTRA         0x4
 #define GZ_FLAG_ORIG_NAME     0x8
 #define GZ_FLAG_COMMENT       0x10
@@ -2977,12 +2977,20 @@ gzfile_make_footer(struct gzfile *gz)
 }
 
 static void
+gzfile_discard_header(struct gzfile *gz, rb_len_t len, uLong *crc)
+{
+    *crc = checksum_long(crc32, *crc, (Bytef*)RSTRING_PTR(gz->z.input), len);
+    zstream_discard_input(&gz->z, len);
+}
+
+static void
 gzfile_read_header(struct gzfile *gz, VALUE outbuf)
 {
     const unsigned char *head;
     rb_len_t len;
     unsigned char flags;
     char *p;
+    uLong crc = crc32(0, Z_NULL, 0);
 
     /* 10 is the size of gzip header */
     if (!gzfile_read_raw_ensure(gz, 10, outbuf)) {
@@ -2999,10 +3007,7 @@ gzfile_read_header(struct gzfile *gz, VALUE outbuf)
     }
 
     flags = head[3];
-    if (flags & GZ_FLAG_MULTIPART) {
-	rb_raise(cGzError, "multi-part gzip file is not supported");
-    }
-    else if (flags & GZ_FLAG_ENCRYPT) {
+    if (flags & GZ_FLAG_ENCRYPT) {
 	rb_raise(cGzError, "encrypted gzip file is not supported");
     }
     else if (flags & GZ_FLAG_UNKNOWN_MASK) {
@@ -3021,7 +3026,7 @@ gzfile_read_header(struct gzfile *gz, VALUE outbuf)
 
     gz->mtime = gzfile_get32(&head[4]);
     gz->os_code = head[9];
-    zstream_discard_input(&gz->z, 10);
+    gzfile_discard_header(gz, 10, &crc);
 
     if (flags & GZ_FLAG_EXTRA) {
 	if (!gzfile_read_raw_ensure(gz, 2, outbuf)) {
@@ -3031,7 +3036,7 @@ gzfile_read_header(struct gzfile *gz, VALUE outbuf)
 	if (!gzfile_read_raw_ensure(gz, 2 + len, outbuf)) {
 	    rb_raise(cGzError, "unexpected end of file");
 	}
-	zstream_discard_input(&gz->z, 2 + len);
+	gzfile_discard_header(gz, 2 + len, &crc);
     }
     if (flags & GZ_FLAG_ORIG_NAME) {
 	if (!gzfile_read_raw_ensure(gz, 1, outbuf)) {
@@ -3040,7 +3045,7 @@ gzfile_read_header(struct gzfile *gz, VALUE outbuf)
 	p = gzfile_read_raw_until_zero(gz, 0);
 	len = p - RSTRING_PTR(gz->z.input);
 	gz->orig_name = rb_str_new(RSTRING_PTR(gz->z.input), len);
-	zstream_discard_input(&gz->z, len + 1);
+	gzfile_discard_header(gz, len + 1, &crc);
     }
     if (flags & GZ_FLAG_COMMENT) {
 	if (!gzfile_read_raw_ensure(gz, 1, outbuf)) {
@@ -3049,7 +3054,16 @@ gzfile_read_header(struct gzfile *gz, VALUE outbuf)
 	p = gzfile_read_raw_until_zero(gz, 0);
 	len = p - RSTRING_PTR(gz->z.input);
 	gz->comment = rb_str_new(RSTRING_PTR(gz->z.input), len);
-	zstream_discard_input(&gz->z, len + 1);
+	gzfile_discard_header(gz, len + 1, &crc);
+    }
+    if (flags & GZ_FLAG_HEAD_CRC) {
+	if (!gzfile_read_raw_ensure(gz, 2, outbuf)) {
+	    rb_raise(cGzError, "unexpected end of file");
+	}
+	if (gzfile_get16((Bytef*)RSTRING_PTR(gz->z.input)) != (crc & 0xffff)) {
+	    rb_raise(cGzError, "header crc mismatch");
+	}
+	zstream_discard_input(&gz->z, 2);
     }
 
     if (gz->z.input != Qnil && RSTRING_LEN(gz->z.input) > 0) {

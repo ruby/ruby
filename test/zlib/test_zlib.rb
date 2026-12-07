@@ -1918,6 +1918,29 @@ if defined? Zlib
       end
     end
 
+    def test_header_crc
+      gz = Zlib.gzip("foo").b
+      header = gz.byteslice(0, 10) + "\x02\x00ab" + "X\0" + "Y\0"
+      header.setbyte(3, 0x1e) # FHCRC, FEXTRA, FNAME, FCOMMENT
+      crc = Zlib.crc32(header) & 0xffff
+      src = header + [crc].pack("v") + gz.byteslice(10..)
+      Zlib::GzipReader.wrap(StringIO.new(src)) do |r|
+        assert_equal("X", r.orig_name)
+        assert_equal("Y", r.comment)
+        assert_equal("foo", r.read)
+      end
+
+      e = assert_raise(Zlib::GzipFile::Error) do
+        Zlib::GzipReader.new(StringIO.new(header + [crc ^ 1].pack("v") + gz.byteslice(10..)))
+      end
+      assert_equal("header crc mismatch", e.message)
+
+      e = assert_raise(Zlib::GzipFile::Error) do
+        Zlib::GzipReader.new(StringIO.new(header + [crc].pack("v").byteslice(0, 1)))
+      end
+      assert_equal("unexpected end of file", e.message)
+    end
+
     def test_encoding
       Tempfile.create("test_zlib_gzip_reader_encoding") {|t|
         t.binmode
@@ -2360,6 +2383,21 @@ if defined? Zlib
           Zlib.gunzip([hex].pack("H*"))
         end
       end
+    end
+
+    def test_gunzip_header_crc
+      gz = Zlib.gzip("foo").b
+      header = gz.byteslice(0, 10)
+      header.setbyte(3, 0x02)
+      crc = Zlib.crc32(header) & 0xffff
+      assert_equal("foo", Zlib.gunzip(header + [crc].pack("v") + gz.byteslice(10..)))
+
+      e = assert_raise(Zlib::GzipFile::Error) do
+        Zlib.gunzip(header + [crc ^ 1].pack("v") + gz.byteslice(10..))
+      end
+      assert_equal("header crc mismatch", e.message)
+
+      assert_raise(Zlib::GzipFile::Error) { Zlib.gunzip(header + [crc].pack("v").byteslice(0, 1)) }
     end
 
     def test_gunzip_unknown_flags
