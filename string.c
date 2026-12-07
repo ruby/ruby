@@ -7537,10 +7537,15 @@ struct str_bit_offset {
     bool fits_index;
 };
 
+/*
+ * range is the Range that holds index as an endpoint, or Qundef for a plain
+ * offset.  A message names what the caller gave: the Range or the offset.
+ */
 static inline struct str_bit_offset
-str_bit_offset_from_index(VALUE index)
+str_bit_offset_convert(VALUE index, VALUE range)
 {
     VALUE integer = rb_to_int(index);
+    const char *what = UNDEF_P(range) ? "offset" : "range";
     struct str_bit_offset offset;
 
     /*
@@ -7553,6 +7558,9 @@ str_bit_offset_from_index(VALUE index)
     if (FIXNUM_P(integer)) {
         offset.index_value = FIX2LONG(integer);
         if (offset.index_value < 0) {
+            if (!UNDEF_P(range)) {
+                rb_raise(rb_eIndexError, "bit range %+"PRIsVALUE" out of string", range);
+            }
             rb_raise(rb_eIndexError, "bit offset %"PRIdLEN" out of string", offset.index_value);
         }
         offset.value = (uint64_t)offset.index_value;
@@ -7563,10 +7571,10 @@ str_bit_offset_from_index(VALUE index)
     /* As Integer#chr does, do not expand a Bignum that is out of the uint64_t range into the message. */
     RUBY_ASSERT(RB_TYPE_P(integer, T_BIGNUM));
     if (rb_int_negative_p(integer)) {
-        rb_raise(rb_eIndexError, "bit offset out of string");
+        rb_raise(rb_eIndexError, "bit %s out of string", what);
     }
     if (rb_cmpint(rb_int_cmp(integer, ULL2NUM(UINT64_MAX)), integer, ULL2NUM(UINT64_MAX)) > 0) {
-        rb_raise(rb_eArgError, "bit offset out of representable range");
+        rb_raise(rb_eArgError, "bit %s out of representable range", what);
     }
 
     offset.value = (uint64_t)NUM2ULL(integer);
@@ -7579,6 +7587,12 @@ str_bit_offset_from_index(VALUE index)
         offset.fits_index = false;
     }
     return offset;
+}
+
+static inline struct str_bit_offset
+str_bit_offset_from_index(VALUE index)
+{
+    return str_bit_offset_convert(index, Qundef);
 }
 
 /*
@@ -7644,13 +7658,13 @@ str_bit_range_to_offsets(VALUE range, struct str_bit_range *out)
      */
     rb_range_values(range, &beg_v, &end_v, &excl);
 
-    out->beg = NIL_P(beg_v) ? 0 : str_bit_offset_from_index(beg_v).value;
+    out->beg = NIL_P(beg_v) ? 0 : str_bit_offset_convert(beg_v, range).value;
     if (NIL_P(end_v)) {
         out->end_open = true;
         out->end_exclusive = 0;
     }
     else {
-        uint64_t end = str_bit_offset_from_index(end_v).value;
+        uint64_t end = str_bit_offset_convert(end_v, range).value;
         out->end_open = false;
         /*
          * The saturation loses one position only for an inclusive end of
@@ -8676,7 +8690,11 @@ str_bit_arg(VALUE bit)
     VALUE integer = rb_to_int(bit);
     if (integer == INT2FIX(0)) return 0;
     if (integer == INT2FIX(1)) return 1;
-    rb_raise(rb_eArgError, "expected 0 or 1 as bit: %+"PRIsVALUE, integer);
+    /* As the offsets do, do not expand a Bignum into the message. */
+    if (!FIXNUM_P(integer)) {
+        rb_raise(rb_eArgError, "expected 0 or 1 as bit");
+    }
+    rb_raise(rb_eArgError, "expected 0 or 1 as bit: %ld", FIX2LONG(integer));
     UNREACHABLE_RETURN(0);
 }
 
