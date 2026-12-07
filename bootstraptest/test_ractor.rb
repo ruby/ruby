@@ -3529,3 +3529,44 @@ assert_equal 'ok', <<~'RUBY'
   rs.each(&:join)
   result
 RUBY
+
+# Constant cache tracking and invalidation are race free
+assert_equal 'ok', <<~'RUBY'
+  $VERBOSE = nil
+  module ClearIC
+    CUR = 0
+    X0 = 1
+  end
+
+  rs = 4.times.map do
+    Ractor.new do
+      # const_get skips the inline cache: a Ractor can still fill it with a CUR read
+      # before the last const_set, and the loop would never see -1.
+      while (cur = ClearIC.const_get(:CUR)) >= 0
+        # Eval keeps creating new IC, which end up tracked in `vm->constant_cache`.
+        eval(%Q{
+          begin
+            ClearIC::X#{cur}
+          rescue NameError
+          end
+        })
+      end
+    end
+  end
+
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+  r = 0
+  while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+    name = :"X#{r}"
+    50.times do
+      ClearIC.send(:remove_const, name)
+      ClearIC.const_set(name, 1)
+    end
+    r += 1
+    ClearIC.const_set(:"X#{r}", 1)
+    ClearIC.const_set(:CUR, r)
+  end
+  ClearIC.const_set(:CUR, -1)
+  rs.each(&:join)
+  :ok
+RUBY
