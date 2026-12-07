@@ -4170,23 +4170,75 @@ socketpair_unix_path(struct sockaddr_un *sock_un, WCHAR *wpath, const int maxpat
 }
 #endif
 
+typedef union {
+    struct sockaddr addr;
+    struct sockaddr_in in;
+#ifdef INET6
+    struct sockaddr_in6 in6;
+#endif
+#ifdef HAVE_AFUNIX_H
+    struct sockaddr_un un;
+#endif
+    struct sockaddr_storage storage;
+} sockaddr_any;
+
+static BOOL
+sockaddr_eql(int af, const sockaddr_any *sock1, int len1, const sockaddr_any *sock2, int len2)
+{
+    if (af != sock1->storage.ss_family) return FALSE;
+    if (af != sock2->storage.ss_family) return FALSE;
+
+    switch (af) {
+      case AF_INET: {
+        const struct sockaddr_in *s1 = &sock1->in;
+        const struct sockaddr_in *s2 = &sock2->in;
+        if (len1 < sizeof(*s1)) return FALSE;
+        if (len2 < sizeof(*s2)) return FALSE;
+        if (s1->sin_port != s2->sin_port) return FALSE;
+        if (s1->sin_addr.s_addr != s2->sin_addr.s_addr) return FALSE;
+        break;
+      }
+#ifdef INET6
+      case AF_INET6: {
+        const struct sockaddr_in6 *s1 = &sock1->in6;
+        const struct sockaddr_in6 *s2 = &sock2->in6;
+        if (len1 < sizeof(*s1)) return FALSE;
+        if (len2 < sizeof(*s2)) return FALSE;
+        if (s1->sin6_port != s2->sin6_port) return FALSE;
+        if (memcmp(&s1->sin6_addr, &s2->sin6_addr, sizeof(s1->sin6_addr))) return FALSE;
+        break;
+      }
+#endif
+#ifdef HAVE_AFUNIX_H
+      case AF_UNIX: {
+        const struct sockaddr_un *s1 = &sock1->un;
+        const struct sockaddr_un *s2 = &sock2->un;
+        if (len1 < (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
+        if (len2 < (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
+        if (strcmp(s1->sun_path, s2->sun_path) != 0) return FALSE;
+        break;
+      }
+#endif
+      default:
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /* License: Ruby's */
 static int
 socketpair_internal(int af, int type, int protocol, SOCKET *sv)
 {
-    SOCKET svr = INVALID_SOCKET, r = INVALID_SOCKET, w = INVALID_SOCKET;
-    struct sockaddr_in sock_in4;
+    static const int max_retries = 16;
 
-#ifdef INET6
-    struct sockaddr_in6 sock_in6;
-#endif
+    SOCKET svr = INVALID_SOCKET, r = INVALID_SOCKET, w = INVALID_SOCKET;
+    sockaddr_any sock = {{0}};
 
 #ifdef HAVE_AFUNIX_H
-    struct sockaddr_un sock_un = {0, {0}};
-    WCHAR wpath[sizeof(sock_un.sun_path)/sizeof(*sock_un.sun_path)] = L"";
+    WCHAR wpath[numberof(sock.un.sun_path)] = L"";
 #endif
 
-    struct sockaddr *addr;
+    struct sockaddr *const addr = &sock.addr;
     int ret = -1;
     int len;
 
@@ -4195,25 +4247,21 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
 #if defined PF_INET && PF_INET != AF_INET
       case PF_INET:
 #endif
-        sock_in4.sin_family = AF_INET;
-        sock_in4.sin_port = 0;
-        sock_in4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr = (struct sockaddr *)&sock_in4;
-        len = sizeof(sock_in4);
+        sock.in.sin_family = AF_INET;
+        sock.in.sin_port = 0;
+        sock.in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        len = sizeof(sock.in);
         break;
 #ifdef INET6
       case AF_INET6:
-        memset(&sock_in6, 0, sizeof(sock_in6));
-        sock_in6.sin6_family = AF_INET6;
-        sock_in6.sin6_addr = IN6ADDR_LOOPBACK_INIT;
-        addr = (struct sockaddr *)&sock_in6;
-        len = sizeof(sock_in6);
+        sock.in6.sin6_family = AF_INET6;
+        sock.in6.sin6_addr = IN6ADDR_LOOPBACK_INIT;
+        len = sizeof(sock.in6);
         break;
 #endif
 #ifdef HAVE_AFUNIX_H
       case AF_UNIX:
-        addr = (struct sockaddr *)&sock_un;
-        len = socketpair_unix_path(&sock_un, wpath, numberof(wpath));
+        len = socketpair_unix_path(&sock.un, wpath, numberof(wpath));
         if (!len) return -1;
         break;
 #endif
@@ -4229,6 +4277,9 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
     sv[0] = (SOCKET)INVALID_HANDLE_VALUE;
     sv[1] = (SOCKET)INVALID_HANDLE_VALUE;
     RUBY_CRITICAL {
+        sockaddr_any w_sock;
+        int w_len, err = 0;
+
         do {
             svr = open_ifs_socket(af, type, protocol);
             if (svr == INVALID_SOCKET)
@@ -4245,30 +4296,49 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
                 break;
             if (connect(w, addr, len) < 0)
                 break;
-
-            r = accept(svr, addr, &len);
-            if (r == INVALID_SOCKET)
+            w_len = sizeof(w_sock);
+            if (getsockname(w, &w_sock.addr, &w_len))
                 break;
-            SetHandleInformation((HANDLE)r, HANDLE_FLAG_INHERIT, 0);
 
             ret = 0;
         } while (0);
 
+        if (ret == 0) {
+            for (int retry = max_retries;;) {
+                sockaddr_any r_sock;
+                int r_len = sizeof(r_sock);
+                if ((r = accept(svr, &r_sock.addr, &r_len)) == INVALID_SOCKET) {
+                    ret = -1;
+                    break;
+                }
+                if (sockaddr_eql(af, &r_sock, r_len, &w_sock, w_len)) {
+                    break;
+                }
+                closesocket(r);
+                if (!--retry) {
+                    ret = -1;
+                    err = EAGAIN;
+                    break;
+                }
+            }
+        }
+
         if (ret < 0) {
-            errno = map_errno(WSAGetLastError());
+            errno = err ? err : map_errno(WSAGetLastError());
             if (r != INVALID_SOCKET)
                 closesocket(r);
             if (w != INVALID_SOCKET)
                 closesocket(w);
         }
         else {
+            SetHandleInformation((HANDLE)r, HANDLE_FLAG_INHERIT, 0);
             sv[0] = r;
             sv[1] = w;
         }
         if (svr != INVALID_SOCKET)
             closesocket(svr);
 #ifdef HAVE_AFUNIX_H
-        if (sock_un.sun_family == AF_UNIX)
+        if (sock.un.sun_family == AF_UNIX)
             DeleteFileW(wpath);
 #endif
     }
