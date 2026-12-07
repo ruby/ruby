@@ -26,6 +26,7 @@
 #include <stdio.h>
 
 #include "internal.h"
+#include "internal/bignum.h"
 #include "internal/bits.h"
 #include "internal/sanitizers.h"
 #include "internal/imemo.h"

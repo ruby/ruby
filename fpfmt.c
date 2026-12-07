@@ -85,10 +85,11 @@ count_digits(uint64_t d)
 static void
 put_digits(char *buf, int n, uint64_t d)
 {
-    while (n > 0) {
-        buf[--n] = (char)('0' + d % 10);
-        d /= 10;
-    }
+    size_t len;
+
+    STATIC_ASSERT(bdigit_dbl_holds_uint64, sizeof(BDIGIT_DBL) >= sizeof(uint64_t));
+    len = ruby_convert_to_decimals(buf + n, d);
+    memset(buf, '0', n - len);
 }
 
 /*
