@@ -583,6 +583,21 @@ module Prism
       assert_prism_eval('"foo #{to_s} baz"')
     end
 
+    def test_string_result_in_interpolation
+      [
+        'flag ? "x" : "y"',
+        'flag ? "x" : value',
+        'flag ? begin "x" end : "y"',
+        'if flag then __FILE__ elsif value then "x" else "y" end',
+        'unless flag then "x" else "y" end',
+        '"x" && "y" || __FILE__',
+        'begin __FILE__ end',
+        '; __FILE__',
+      ].each do |expression|
+        compare_instruction_sequences('"prefix#{' + expression + '}suffix"')
+      end
+    end
+
     def test_literal_content_in_interpolation
       parts = 'a#{""}#{begin "b" end}#{"c" "d"}#{; ""}#{value}z'
       [
