@@ -2498,7 +2498,14 @@ flo_round(int argc, VALUE *argv, VALUE num)
         return ndigits > 0 ? DBL2NUM(number) : INT2FIX(0);
     }
     if (ndigits < 0) {
-        return rb_int_round(flo_to_i(num), ndigits, mode);
+        VALUE i = flo_to_i(num);
+        /* +i+ has lost the fractional part of +number+, so when +i+ is
+         * exactly halfway between two multiples of 10**-ndigits, +number+
+         * itself is past that halfway point and must round away from zero. */
+        if (floor(number) != number) {
+            mode = RUBY_NUM_ROUND_HALF_UP;
+        }
+        return rb_int_round(i, ndigits, mode);
     }
     if (ndigits == 0) {
         x = ROUND_CALL(mode, round, (number, 1.0));
