@@ -3,12 +3,14 @@
 
 #include "prism/node.h"
 
+#include "prism/compiler/branch.h"
 #include "prism/compiler/force_inline.h"
 #include "prism/compiler/inline.h"
 
 #include "prism/arena.h"
 #include "prism/internal/assert.h"
 #include "prism/internal/encoding.h"
+#include "prism/internal/overflow.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -186,6 +188,7 @@ void pm_node_list_open_append_slow(pm_node_chunks_t *chunks, pm_node_list_t *lis
  */
 static PRISM_INLINE void
 pm_node_list_open_append(pm_node_chunks_t *chunks, pm_node_list_t *list, pm_node_t *node) {
+    if (PRISM_UNLIKELY(list->size == UINT32_MAX)) pm_overflow();
     if (((uintptr_t) list->nodes & PM_NODE_CHUNK_MASK) != 0) {
         *list->nodes++ = node;
         list->size++;

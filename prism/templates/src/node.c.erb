@@ -1,8 +1,10 @@
 #line <%= __LINE__ + 1 %> "prism/templates/src/<%= File.basename(__FILE__) %>"
 #include "prism/internal/node.h"
 
+#include "prism/compiler/branch.h"
 #include "prism/internal/arena.h"
 #include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 
 /**
  * Attempts to grow the scratch list to the next size. If there is already
@@ -12,20 +14,16 @@
  */
 static void
 pm_scratch_node_list_grow(pm_arena_t *arena, pm_scratch_node_list_t *list, uint32_t size) {
+    if (PRISM_UNLIKELY(size > UINT32_MAX - list->size)) pm_overflow();
     uint32_t requested_size = list->size + size;
-
-    // Guard against overflow on the addition.
-    if (requested_size < list->size) PRISM_OOM();
 
     // If the requested size is within the existing capacity, return.
     if (requested_size <= list->capacity) return;
 
     // Otherwise, compute the next capacity by doubling.
-    uint32_t next_capacity = list->capacity == 0 ? 4 : list->capacity * 2;
-
-    // Guard against overflow on the doubling.
+    uint32_t next_capacity = list->capacity == 0 ? 4 : list->capacity;
     while (requested_size > next_capacity) {
-        if (next_capacity == 0) PRISM_OOM();
+        if (PRISM_UNLIKELY(next_capacity > UINT32_MAX / 2)) pm_overflow();
         next_capacity *= 2;
     }
 
@@ -70,6 +68,9 @@ pm_scratch_node_list_concat(pm_arena_t *arena, pm_scratch_node_list_t *list, con
  */
 void
 pm_node_list_append(pm_arena_t *arena, pm_node_list_t *list, pm_node_t *node) {
+    if (PRISM_UNLIKELY(list->size == UINT32_MAX)) pm_overflow();
+    if (PRISM_UNLIKELY((size_t) list->size >= SIZE_MAX / sizeof(pm_node_t *))) pm_overflow();
+
     if (list->size == 0) {
         *list = pm_node_list_single(arena, node);
         return;
@@ -117,6 +118,8 @@ pm_node_chunk_acquire(pm_node_chunks_t *chunks) {
  */
 void
 pm_node_list_open_append_slow(pm_node_chunks_t *chunks, pm_node_list_t *list, pm_node_t *node) {
+    if (PRISM_UNLIKELY(list->size == UINT32_MAX)) pm_overflow();
+
     pm_node_chunk_t *chunk = pm_node_chunk_acquire(chunks);
     chunk->prev = list->nodes == NULL ? NULL : PM_NODE_CHUNK_OF(list->nodes - 1);
     chunk->slots[0] = node;
@@ -172,6 +175,8 @@ pm_node_list_single(pm_arena_t *arena, pm_node_t *node) {
  */
 void
 pm_node_list_prepend_finalized(pm_arena_t *arena, pm_node_list_t *list, pm_node_t *node) {
+    if (PRISM_UNLIKELY(list->size == UINT32_MAX)) pm_overflow();
+
     pm_node_t **nodes = PM_ARENA_ALLOC_ARRAY(arena, pm_node_t *, list->size + 1);
     nodes[0] = node;
 

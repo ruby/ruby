@@ -22,6 +22,7 @@
 #include "prism/internal/memequal.h"
 #include "prism/internal/node.h"
 #include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 #include "prism/internal/options.h"
 #include "prism/internal/parser.h"
 #include "prism/internal/regexp.h"
@@ -874,6 +875,8 @@ pm_parser_bindings_grow(pm_parser_t *parser) {
  */
 static void
 pm_parser_locals_grow(pm_parser_t *parser) {
+    if (PRISM_UNLIKELY(parser->locals_capacity > UINT32_MAX / 2)) pm_overflow();
+
     uint32_t capacity = parser->locals_capacity == 0 ? 16 : parser->locals_capacity * 2;
     pm_local_t *locals = PM_ARENA_ALLOC_ARRAY(&parser->scratch_arena, pm_local_t, capacity);
 
@@ -7299,6 +7302,9 @@ pm_state_stack_spill(pm_arena_t *arena, pm_state_stack_t *stack) {
     uint32_t size = (stack->depth >> 6) - 1;
 
     if (size == stack->capacity) {
+        if (PRISM_UNLIKELY(stack->capacity > UINT32_MAX / 2)) pm_overflow();
+        if (PRISM_UNLIKELY(stack->capacity != 0 && 2 * sizeof(uint64_t) > SIZE_MAX / stack->capacity)) pm_overflow();
+
         uint32_t capacity = stack->capacity == 0 ? 2 : stack->capacity * 2;
         stack->spill = PM_ARENA_REALLOC(arena, stack->spill, capacity * sizeof(uint64_t), stack->capacity * sizeof(uint64_t), uint64_t);
         stack->capacity = capacity;
@@ -7963,7 +7969,7 @@ context_push(pm_parser_t *parser, pm_context_t context) {
 
     if (PRISM_UNLIKELY(parser->context_depth == capacity - 1)) {
         const size_t max_capacity = MIN(UINT32_MAX, SIZE_MAX / sizeof(pm_context_frame_t));
-        if (PRISM_UNLIKELY(capacity > max_capacity / 2)) pm_arena_alloc_overflow();
+        if (PRISM_UNLIKELY(capacity > max_capacity / 2)) pm_overflow();
 
         size_t bytes = sizeof(pm_context_frame_t) * capacity;
         parser->contexts = PM_ARENA_REALLOC(&parser->scratch_arena, parser->contexts, bytes * 2, bytes, pm_context_frame_t);
@@ -22856,6 +22862,9 @@ pm_parser_init(pm_arena_t *arena, pm_parser_t *parser, const uint8_t *source, si
     PRISM_ASSERT(arena != NULL);
     PRISM_ASSERT(source != NULL);
 
+    const size_t maximum_size = MIN((size_t) PTRDIFF_MAX, (size_t) UINT32_MAX);
+    if (PRISM_UNLIKELY(size > maximum_size)) pm_overflow();
+
     *parser = (pm_parser_t) {
         .arena = arena,
         .metadata_arena = { 0 },
@@ -22954,7 +22963,12 @@ pm_parser_init(pm_arena_t *arena, pm_parser_t *parser, const uint8_t *source, si
      * block. Half of the input size on top covers what accumulates while
      * parsing, which is mostly comments. */
     if (size <= SIZE_MAX / 2) {
-        pm_arena_reserve(&parser->metadata_arena, pm_constant_pool_init_size(constant_size) + newline_size * sizeof(uint32_t) + size / 2);
+        size_t pool_size = pm_constant_pool_init_size(constant_size);
+        size_t offsets_size = newline_size * sizeof(uint32_t);
+
+        if (pool_size <= SIZE_MAX - offsets_size && pool_size + offsets_size <= SIZE_MAX - size / 2) {
+            pm_arena_reserve(&parser->metadata_arena, pool_size + offsets_size + size / 2);
+        }
     }
 
     pm_constant_pool_init(&parser->metadata_arena, &parser->constant_pool, constant_size);

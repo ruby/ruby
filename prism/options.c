@@ -1,11 +1,13 @@
 #include "prism/internal/options.h"
 
+#include "prism/compiler/branch.h"
 #include "prism/compiler/inline.h"
 
 #include "prism/internal/allocator.h"
 #include "prism/internal/char.h"
 #include "prism/internal/memequal.h"
 #include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 #include "prism/internal/stringy.h"
 
 #include <stdlib.h>
@@ -310,9 +312,14 @@ pm_options_stack_budget_set(pm_options_t *options, size_t stack_budget) {
  */
 bool
 pm_options_scopes_init(pm_options_t *options, size_t scopes_count) {
+    if (PRISM_UNLIKELY(scopes_count > SIZE_MAX / sizeof(pm_options_scope_t))) return false;
+
+    pm_options_scope_t *scopes = xcalloc(scopes_count, sizeof(pm_options_scope_t));
+    if (scopes == NULL) return false;
+
     options->scopes_count = scopes_count;
-    options->scopes = xcalloc(scopes_count, sizeof(pm_options_scope_t));
-    return options->scopes != NULL;
+    options->scopes = scopes;
+    return true;
 }
 
 /**
@@ -339,10 +346,14 @@ pm_options_scope_mut(pm_options_t *options, size_t index) {
  */
 void
 pm_options_scope_init(pm_options_scope_t *scope, size_t locals_count) {
+    if (PRISM_UNLIKELY(locals_count > SIZE_MAX / sizeof(pm_string_t))) pm_overflow();
+
+    pm_string_t *locals = xcalloc(locals_count, sizeof(pm_string_t));
+    if (locals == NULL) PRISM_OOM();
+
     scope->locals_count = locals_count;
-    scope->locals = xcalloc(locals_count, sizeof(pm_string_t));
+    scope->locals = locals;
     scope->forwarding = PM_OPTIONS_SCOPE_FORWARDING_NONE;
-    if (scope->locals == NULL) PRISM_OOM();
 }
 
 /**

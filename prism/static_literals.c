@@ -1,5 +1,6 @@
 #include "prism/internal/static_literals.h"
 
+#include "prism/compiler/branch.h"
 #include "prism/compiler/inline.h"
 
 #include "prism/internal/allocator.h"
@@ -11,6 +12,7 @@
 #include "prism/internal/line_offset_list.h"
 #include "prism/internal/memequal.h"
 #include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 #include "prism/internal/parser.h"
 #include "prism/internal/stringy.h"
 #include "prism/internal/xxh3.h"
@@ -38,6 +40,8 @@ key_hash(uint64_t type, uint64_t a, uint64_t b) {
  */
 static uint64_t
 integer_hash(const pm_integer_t *integer) {
+    if (PRISM_UNLIKELY(integer->length > 2 && sizeof(uint32_t) > SIZE_MAX / integer->length)) pm_overflow();
+
     uint64_t magnitude = (integer->length > 2)
         ? pm_xxh3((const uint8_t *) integer->words.values, sizeof(uint32_t) * integer->length)
         : pm_integer_uint64_value(integer);
@@ -267,6 +271,8 @@ pm_static_literals_place(pm_static_literals_entry_t *entries, uint32_t mask, pm_
  */
 static void
 pm_static_literals_resize(const pm_parser_t *parser, pm_static_literals_t *literals, uint32_t capacity) {
+    if (PRISM_UNLIKELY(capacity == 0 || sizeof(pm_static_literals_entry_t) > SIZE_MAX / capacity)) pm_overflow();
+
     pm_static_literals_entry_t *entries = xcalloc(capacity, sizeof(pm_static_literals_entry_t));
     if (entries == NULL) PRISM_OOM();
 
@@ -343,8 +349,9 @@ pm_static_literals_add(const pm_parser_t *parser, pm_static_literals_t *literals
          * sized to stay at most half full after this node is added, with room
          * to spare before its first resize. */
         pm_static_literals_resize(parser, literals, PM_STATIC_LITERALS_INLINE_CAPACITY * 4);
-    } else if (literals->size * 2 >= literals->capacity) {
+    } else if (literals->size >= literals->capacity / 2) {
         /* If we are out of space, we need to resize the hash. */
+        if (PRISM_UNLIKELY(literals->capacity > UINT32_MAX / 2)) pm_overflow();
         pm_static_literals_resize(parser, literals, literals->capacity * 2);
     }
 

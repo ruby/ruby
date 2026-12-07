@@ -1,10 +1,12 @@
 #include "prism/internal/source.h"
 
+#include "prism/compiler/branch.h"
 #include "prism/internal/allocator.h"
 #include "prism/internal/buffer.h"
 #include "prism/internal/memchr.h"
 #include "prism/internal/memequal.h"
 #include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -205,7 +207,17 @@ pm_source_mapped_new(const char *filepath, int open_flags, pm_source_init_result
     }
 
     /* mmap the file descriptor to virtually get the contents. */
+    if (sb.st_size < 0) {
+        close(fd);
+        *result = PM_SOURCE_INIT_ERROR_GENERIC;
+        return NULL;
+    }
+
     size_t size = (size_t) sb.st_size;
+    if (PRISM_UNLIKELY((uintmax_t) size != (uintmax_t) sb.st_size)) {
+        close(fd);
+        pm_overflow();
+    }
 
     if (size == 0) {
         close(fd);
@@ -307,7 +319,18 @@ pm_source_file_new(const char *filepath, pm_source_init_result_t *result) {
     }
 
     /* Check the size to see if it's empty. */
+    if (sb.st_size < 0) {
+        close(fd);
+        *result = PM_SOURCE_INIT_ERROR_GENERIC;
+        return NULL;
+    }
+
     size_t size = (size_t) sb.st_size;
+    if (PRISM_UNLIKELY((uintmax_t) size != (uintmax_t) sb.st_size)) {
+        close(fd);
+        pm_overflow();
+    }
+
     if (size == 0) {
         close(fd);
         *result = PM_SOURCE_INIT_SUCCESS;

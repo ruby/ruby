@@ -1,6 +1,6 @@
 #include "prism/internal/regexp.h"
 
-#include "prism/compiler/align.h"
+#include "prism/compiler/branch.h"
 #include "prism/compiler/inline.h"
 #include "prism/compiler/fallthrough.h"
 #include "prism/internal/arena.h"
@@ -13,6 +13,7 @@
 #include "prism/internal/memequal.h"
 #include "prism/internal/node.h"
 #include "prism/internal/options.h"
+#include "prism/internal/overflow.h"
 #include "prism/internal/parser.h"
 #include "prism/internal/stringy.h"
 #include "prism/internal/strncasecmp.h"
@@ -389,7 +390,10 @@ pm_regexp_name_binding(const pm_regexp_names_t *names, pm_regexp_name_t name, ui
 static void
 pm_regexp_name_bind(pm_arena_t *arena, pm_regexp_names_t *names, size_t capture) {
     const pm_regexp_name_binding_t *previous = names->bindings;
+
     if (previous == NULL || names->bindings_size >= names->bindings_capacity / 4 * 3) {
+        if (PRISM_UNLIKELY(previous != NULL && names->bindings_capacity > SIZE_MAX / 2)) pm_overflow();
+
         size_t capacity = previous == NULL ? 16 : names->bindings_capacity * 2;
         size_t mask = capacity - 1;
         pm_regexp_name_binding_t *bindings = PM_ARENA_ZALLOC_ARRAY(arena, pm_regexp_name_binding_t, capacity);
@@ -412,11 +416,13 @@ pm_regexp_name_bind(pm_arena_t *arena, pm_regexp_names_t *names, size_t capture)
     pm_regexp_name_t name = names->values[capture];
     uint64_t hash = pm_xxh3(name.start, name.length);
     pm_regexp_name_binding_t *binding = pm_regexp_name_binding(names, name, hash);
+
     if (binding->capture == 0) {
         binding->hash = hash;
         binding->capture = (uint32_t) (capture + 1);
         names->bindings_size++;
     }
+
     binding->count++;
 }
 
@@ -429,8 +435,10 @@ pm_regexp_names_append(pm_regexp_parser_t *parser, pm_regexp_name_t name) {
     pm_regexp_names_t *names = &parser->names;
 
     if (names->size == names->capacity) {
+        if (PRISM_UNLIKELY(names->capacity > SIZE_MAX / 2)) pm_overflow();
+
         size_t capacity = names->capacity == 0 ? 4 : names->capacity * 2;
-        pm_regexp_name_t *values = (pm_regexp_name_t *) pm_arena_alloc(&parser->parser->scratch_arena, capacity * sizeof(pm_regexp_name_t), PRISM_ALIGNOF(pm_regexp_name_t));
+        pm_regexp_name_t *values = PM_ARENA_ALLOC_ARRAY(&parser->parser->scratch_arena, pm_regexp_name_t, capacity);
 
         if (names->size > 0) memcpy(values, names->values, names->size * sizeof(pm_regexp_name_t));
         names->values = values;
@@ -450,8 +458,10 @@ pm_regexp_defer(pm_regexp_parser_t *parser, pm_regexp_deferred_type_t type, cons
     pm_regexp_deferreds_t *deferreds = &parser->deferreds;
 
     if (deferreds->size == deferreds->capacity) {
+        if (PRISM_UNLIKELY(deferreds->capacity > SIZE_MAX / 2)) pm_overflow();
+
         size_t capacity = deferreds->capacity == 0 ? 4 : deferreds->capacity * 2;
-        pm_regexp_deferred_t *values = (pm_regexp_deferred_t *) pm_arena_alloc(&parser->parser->scratch_arena, capacity * sizeof(pm_regexp_deferred_t), PRISM_ALIGNOF(pm_regexp_deferred_t));
+        pm_regexp_deferred_t *values = PM_ARENA_ALLOC_ARRAY(&parser->parser->scratch_arena, pm_regexp_deferred_t, capacity);
 
         if (deferreds->size > 0) memcpy(values, deferreds->values, deferreds->size * sizeof(pm_regexp_deferred_t));
         deferreds->values = values;
@@ -467,7 +477,10 @@ pm_regexp_defer(pm_regexp_parser_t *parser, pm_regexp_deferred_type_t type, cons
 void
 pm_regexp_offsets_append(pm_parser_t *parser, pm_regexp_offsets_t *offsets, pm_regexp_offset_t offset) {
     pm_regexp_offset_t *values = offsets->values;
+
     if (values == NULL || offsets->size == offsets->capacity) {
+        if (PRISM_UNLIKELY(values != NULL && offsets->capacity > SIZE_MAX / 2)) pm_overflow();
+
         size_t capacity = values == NULL ? 4 : offsets->capacity * 2;
         pm_regexp_offset_t *grown = PM_ARENA_ALLOC_ARRAY(&parser->scratch_arena, pm_regexp_offset_t, capacity);
 

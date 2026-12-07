@@ -1,7 +1,8 @@
 #include "prism/internal/line_offset_list.h"
 
-#include "prism/compiler/align.h"
+#include "prism/compiler/branch.h"
 #include "prism/internal/arena.h"
+#include "prism/internal/overflow.h"
 
 #include <string.h>
 
@@ -31,9 +32,12 @@ pm_line_offset_list_clear(pm_line_offset_list_t *list) {
  */
 void
 pm_line_offset_list_append_slow(pm_arena_t *arena, pm_line_offset_list_t *list, uint32_t cursor) {
-    size_t new_capacity = (list->capacity * 3) / 2;
-    uint32_t *new_offsets = PM_ARENA_ALLOC_ARRAY(arena, uint32_t, new_capacity);
+    if (PRISM_UNLIKELY(list->capacity > SIZE_MAX - list->capacity / 2)) pm_overflow();
 
+    size_t new_capacity = list->capacity + list->capacity / 2;
+    if (PRISM_UNLIKELY(new_capacity <= list->capacity)) pm_overflow();
+
+    uint32_t *new_offsets = PM_ARENA_ALLOC_ARRAY(arena, uint32_t, new_capacity);
     memcpy(new_offsets, list->offsets, list->size * sizeof(uint32_t));
 
     list->offsets = new_offsets;
