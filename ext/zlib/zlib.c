@@ -2318,6 +2318,11 @@ rb_inflate_inflate_body(VALUE _arguments)
             z->flags |= ZSTREAM_REUSE_BUFFER;
             z->buf = buffer;
         }
+        else {
+            /* reject a buffer frozen or locked since the last call before
+               the input is detached */
+            rb_str_modify(buffer);
+        }
     } else if (ZSTREAM_REUSE_BUFFER_P(z)) {
         VALUE pending = z->buf;
         z->flags &= ~ZSTREAM_REUSE_BUFFER;
