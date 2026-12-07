@@ -778,6 +778,10 @@ class Resolv
             # Don't wait anymore.
             raise ResolvTimeout
           end
+          # A socket can be reported readable without a datagram to read, for
+          # example when the kernel drops one with a bad checksum.  Wait again
+          # for whatever time is left.
+          next unless reply
           begin
             msg = Message.decode(reply)
           rescue DecodeError
@@ -849,7 +853,9 @@ class Resolv
 
         def recv_reply(readable_socks, timelimit = nil)
           lazy_initialize
-          reply, from = readable_socks[0].recvfrom(UDPSize)
+          result = readable_socks[0].recvfrom_nonblock(UDPSize, exception: false)
+          return nil if result == :wait_readable
+          reply, from = result
           return reply, [from[3],from[1]]
         end
 
@@ -922,7 +928,8 @@ class Resolv
 
         def recv_reply(readable_socks, timelimit = nil)
           lazy_initialize
-          reply = readable_socks[0].recv(UDPSize)
+          reply = readable_socks[0].recv_nonblock(UDPSize, exception: false)
+          return nil if reply == :wait_readable
           return reply, nil
         rescue Errno::ECONNREFUSED, Errno::ECONNRESET
           # The kernel reports these from an ICMP message, and a second one for

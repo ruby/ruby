@@ -541,6 +541,37 @@ class TestResolvDNS < Test::Unit::TestCase
     Resolv::DNS::RequestID.delete(key)
   end
 
+  def test_udp_readable_without_datagram
+    with_udp('127.0.0.1', 0) {|u|
+      _, port, _, host = u.addr
+      [
+        Resolv::DNS::Requester::ConnectedUDP.new(host, port),
+        Resolv::DNS::Requester::UnconnectedUDP.new([host, port]),
+      ].each do |requester|
+        begin
+          requester.lazy_initialize
+          sock = requester.instance_variable_get(:@socks).first
+          # Report the socket readable once, with no datagram to read.
+          def sock.wait_readable(*)
+            return super if @spent
+            @spent = true
+          end
+          msg = Resolv::DNS::Message.new
+          msg.rd = 1
+          msg.add_question('example.org', Resolv::DNS::Resource::IN::A)
+          sender = requester.sender(msg, msg, host, port)
+          assert_raise(Resolv::ResolvTimeout, requester.class.name) do
+            Timeout.timeout(EnvUtil.apply_timeout_scale(10)) do
+              requester.request(sender, 0.2)
+            end
+          end
+        ensure
+          requester.close
+        end
+      end
+    }
+  end
+
   def test_no_server
     omit if /mswin/ =~ RUBY_PLATFORM && ENV.key?('GITHUB_ACTIONS') # not working from the beginning
     u = UDPSocket.new
