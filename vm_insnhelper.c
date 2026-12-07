@@ -446,6 +446,14 @@ vm_push_frame(rb_execution_context_t *ec,
     vm_push_frame_debug_counter_inc(ec, cfp, type);
 }
 
+static inline void
+vm_check_stack_overflow(const rb_control_frame_t *cfp, const rb_iseq_t *iseq, const VALUE *argv)
+{
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    CHECK_VM_STACK_OVERFLOW0(RUBY_VM_NEXT_CONTROL_FRAME(cfp), argv,
+                             body->local_table_size + body->stack_max);
+}
+
 void
 rb_vm_pop_frame_no_int(rb_execution_context_t *ec)
 {
@@ -3174,8 +3182,7 @@ vm_call_iseq_setup_kwparm_kwarg(rb_execution_context_t *ec, rb_control_frame_t *
     const int given_opt = calling->argc - ci_kw_len - lead_num;
     VALUE * const ci_kws = ALLOCA_N(VALUE, ci_kw_len);
     MEMCPY(ci_kws, argv + lead_num + given_opt, VALUE, ci_kw_len);
-    /* The parameters are written above cfp->sp before vm_push_frame checks. */
-    CHECK_VM_STACK_OVERFLOW0(cfp, argv, ISEQ_BODY(iseq)->param.size);
+    vm_check_stack_overflow(cfp, iseq, argv);
     args_setup_kw_parameters(ec, iseq, vm_cc_cme(cc), ci_kws, ci_kw_len, ci_keywords, klocals);
     const int opt_pc = vm_callee_setup_kw_opt(iseq, argv, given_opt);
 
@@ -3199,8 +3206,7 @@ vm_call_iseq_setup_kwparm_nokwarg(rb_execution_context_t *ec, rb_control_frame_t
     VALUE * const argv = cfp->sp - calling->argc;
     VALUE * const klocals = argv + kw_param->bits_start - kw_param->num;
 
-    /* The parameters are written above cfp->sp before vm_push_frame checks. */
-    CHECK_VM_STACK_OVERFLOW0(cfp, argv, ISEQ_BODY(iseq)->param.size);
+    vm_check_stack_overflow(cfp, iseq, argv);
 
     int i;
     for (i=0; i<kw_param->num; i++) {
@@ -3305,6 +3311,8 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
     VM_ASSERT((vm_ci_argc(ci), 1));
     VM_ASSERT(vm_cc_cme(cc) != NULL);
 
+    vm_check_stack_overflow(ec->cfp, iseq, argv);
+
     if (UNLIKELY(!ISEQ_BODY(iseq)->param.flags.use_block &&
                  calling->block_handler != VM_BLOCK_HANDLER_NONE &&
                  !(vm_ci_flag(calling->cd->ci) & (VM_CALL_OPT_SEND | VM_CALL_SUPER)))) {
@@ -3377,9 +3385,6 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
 
             if (given_opt >= 0 && given_opt <= (int)ISEQ_BODY(iseq)->param.opt_num) {
                 VALUE *const klocals = argv + kw_param->bits_start - kw_param->num;
-
-                /* The parameters are written above cfp->sp before vm_push_frame checks. */
-                CHECK_VM_STACK_OVERFLOW0(ec->cfp, argv, ISEQ_BODY(iseq)->param.size);
 
                 if (kw_arg) {
                     const int ci_kw_len = kw_arg->keyword_len;
@@ -4293,6 +4298,7 @@ vm_call_iseq_bmethod(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct
         opt_pc = vm_callee_setup_block_arg(ec, calling, calling->cd->ci, iseq, argv, arg_setup_method);
     }
     else {
+        vm_check_stack_overflow(cfp, iseq, argv);
         opt_pc = setup_parameters_complex(ec, iseq, calling, calling->cd->ci, argv, arg_setup_method);
     }
 
@@ -5592,12 +5598,10 @@ vm_yield_with_symbol(rb_execution_context_t *ec,  VALUE symbol, int argc, const 
 }
 
 static inline int
-vm_callee_setup_block_arg_arg0_splat(rb_control_frame_t *cfp, const rb_iseq_t *iseq, VALUE *argv, VALUE ary)
+vm_callee_setup_block_arg_arg0_splat(const rb_iseq_t *iseq, VALUE *argv, VALUE ary)
 {
     int i;
     rb_len_t len = RARRAY_LEN(ary);
-
-    CHECK_VM_STACK_OVERFLOW(cfp, ISEQ_BODY(iseq)->param.lead_num);
 
     for (i=0; i<len && i<ISEQ_BODY(iseq)->param.lead_num; i++) {
         argv[i] = RARRAY_AREF(ary, i);
@@ -5622,6 +5626,8 @@ vm_callee_setup_block_arg_arg0_check(VALUE *argv)
 static int
 vm_callee_setup_block_arg(rb_execution_context_t *ec, struct rb_calling_info *calling, const struct rb_callinfo *ci, const rb_iseq_t *iseq, VALUE *argv, const enum arg_setup_type arg_setup_type)
 {
+    vm_check_stack_overflow(ec->cfp, iseq, argv);
+
     if (rb_simple_iseq_p(iseq)) {
         rb_control_frame_t *cfp = ec->cfp;
         VALUE arg0;
@@ -5633,13 +5639,12 @@ vm_callee_setup_block_arg(rb_execution_context_t *ec, struct rb_calling_info *ca
             ISEQ_BODY(iseq)->param.flags.has_lead &&
             !ISEQ_BODY(iseq)->param.flags.ambiguous_param0 &&
             !NIL_P(arg0 = vm_callee_setup_block_arg_arg0_check(argv))) {
-            calling->argc = vm_callee_setup_block_arg_arg0_splat(cfp, iseq, argv, arg0);
+            calling->argc = vm_callee_setup_block_arg_arg0_splat(iseq, argv, arg0);
         }
 
         if (calling->argc != ISEQ_BODY(iseq)->param.lead_num) {
             if (arg_setup_type == arg_setup_block) {
                 if (calling->argc < ISEQ_BODY(iseq)->param.lead_num) {
-                    CHECK_VM_STACK_OVERFLOW(cfp, ISEQ_BODY(iseq)->param.lead_num);
                     vm_fill_nil(argv + calling->argc, ISEQ_BODY(iseq)->param.lead_num - calling->argc);
                     calling->argc = ISEQ_BODY(iseq)->param.lead_num; /* fill rest parameters */
                 }
