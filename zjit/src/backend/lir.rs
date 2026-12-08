@@ -653,7 +653,7 @@ pub struct SideExitRecompile {
     /// The compiled unit whose version must be invalidated to force a recompile. For inlined
     /// methods, this will be the outer function it was inlined into.
     pub compiled_iseq: Opnd,
-    /// The ISEQ to mark with `exited_for_block_arg_refinements`, for a `BlockArgRefinements` exit.
+    /// ISEQ to mark on a `BlockArgRefinements` exit.
     pub refined_iseq: Option<Opnd>,
 }
 

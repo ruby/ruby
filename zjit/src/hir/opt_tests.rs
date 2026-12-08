@@ -13990,7 +13990,7 @@ mod hir_opt_tests {
           v5:BasicObject = LoadArg :self@0
           Jump bb3(v5)
         bb3(v8:BasicObject):
-          v38:NilClass = Const Value(nil)
+          v53:NilClass = Const Value(nil)
           v13:StaticSymbol[:to_s] = Const Value(VALUE(0x1000))
           PatchPoint RootBoxOnly
           PatchPoint MethodRedefined(Symbol@0x1008, to_proc@0x1010, cme:0x1018)
@@ -14000,10 +14000,13 @@ mod hir_opt_tests {
           v34:NilClass = GuardBitEquals v33, Value(nil) recompile
           PatchPoint MethodRedefined(#<Class:#<Object>>@0x1048, foo@0x1050, cme:0x1058)
           v36:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v8, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
-          v37:BasicObject = SendDirect v36, &v13, :foo (0x1080)
+          PushInlineFrame :foo, v36 (0x1080), num_args=0, block=&v13
+          v43:Fixnum[42] = Const Value(42)
+          v45:BasicObject = InvokeBlock v43 # SendFallbackReason: InvokeBlock: not yet specialized
+          PopInlineFrame
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v37
+          Return v45
         ");
     }
 
@@ -14064,7 +14067,7 @@ mod hir_opt_tests {
           v7:BasicObject = LoadArg :block@1
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
-          v24:StaticSymbol = GuardType v10, StaticSymbol recompile
+          v25:StaticSymbol = GuardType v10, StaticSymbol recompile
           PatchPoint RootBoxOnly
           PatchPoint MethodRedefined(Symbol@0x1008, to_proc@0x1010, cme:0x1018)
           v29:CPtr = GetEP 0
@@ -14073,10 +14076,13 @@ mod hir_opt_tests {
           v32:NilClass = GuardBitEquals v31, Value(nil) recompile
           PatchPoint MethodRedefined(#<Class:#<Object>>@0x1048, foo@0x1050, cme:0x1058)
           v34:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
-          v35:BasicObject = SendDirect v34, &v24, :foo (0x1080)
+          PushInlineFrame :foo, v34 (0x1080), num_args=0, block=&v25
+          v41:Fixnum[42] = Const Value(42)
+          v43:BasicObject = InvokeBlock v41 # SendFallbackReason: InvokeBlock: not yet specialized
+          PopInlineFrame
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v35
+          Return v43
         ");
     }
 
@@ -14213,6 +14219,34 @@ mod hir_opt_tests {
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v37
+        ");
+    }
+
+    #[test]
+    fn test_send_with_profiled_symbol_block_arg_fallback_has_no_guard() {
+        eval("
+            def callee = 123
+            def test(block) = callee(&block)
+            test(:to_s); test(:to_s)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :block@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :block@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v16:BasicObject = Send v9, &block, :callee, v10 # SendFallbackReason: Complex argument passing
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v16
         ");
     }
 

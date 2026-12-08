@@ -1581,18 +1581,18 @@ rb_method_entry_make(VALUE klass, ID mid, VALUE defined_class, rb_method_visibil
         rb_method_definition_t *old_def = old_me->def;
 
         if (rb_method_definition_eq(old_def, def)) {
-            /* The existing entry is reused, so a visibility change happens in
-             * place and ccs that still point at it must be invalidated. The
-             * entry also stops being basic, which JITs assume while it is valid. */
+            /* Reusing the entry mutates visibility/basic flags in place, so invalidate ccs. */
             bool visi_changed = METHOD_ENTRY_VISI(old_me) != visi;
-            bool basic_cleared = METHOD_ENTRY_BASIC(old_me);
-            if (visi_changed) {
+            bool was_basic = METHOD_ENTRY_BASIC(old_me);
+            if (visi_changed || was_basic) {
                 rb_vm_barrier();
+            }
+            if (visi_changed) {
                 rb_vm_check_redefinition_opt_method(old_me, klass, &warnings->performance);
             }
             old_def->no_redef_warning = TRUE;
             METHOD_ENTRY_FLAGS_SET(old_me, visi, FALSE);
-            if (visi_changed || basic_cleared) {
+            if (visi_changed || was_basic) {
                 rb_clear_method_cache(klass, mid);
                 /* Clearing the cache can replace the entry with a clone */
                 if (rb_id_table_lookup(mtbl, mid, &data)) old_me = (rb_method_entry_t *)data;

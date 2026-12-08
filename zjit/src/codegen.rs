@@ -4008,7 +4008,6 @@ c_callable! {
 }
 
 c_callable! {
-    /// Generated code calls this on a [hir::SideExitReason::BlockArgRefinements] exit, before [exit_recompile].
     pub(crate) fn exit_block_arg_refinements(iseq_raw: VALUE) {
         with_vm_lock(src_loc!(), || {
             get_or_create_iseq_payload(iseq_raw.as_iseq()).exited_for_block_arg_refinements = true;

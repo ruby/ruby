@@ -2771,6 +2771,26 @@ fn test_send_symbol_block_arg_errors() {
 }
 
 #[test]
+fn test_send_symbol_block_arg_with_refined_to_proc() {
+    assert_snapshot!(inspect("
+        module CustomToProc
+          refine(Symbol) do
+            def to_proc = proc { |x| x + 10 }
+          end
+        end
+        def foo = yield 3
+        def unrefined = [foo(&:succ), [3].flat_map(&:succ)]
+        module Refined
+          using CustomToProc
+          def self.test = [foo(&:succ), [3].flat_map(&:succ)]
+        end
+        unrefined; unrefined
+        Refined.test; Refined.test
+        [unrefined, Refined.test]
+    "), @"[[4, [4]], [4, [4]]]");
+}
+
+#[test]
 fn test_send_proc_block_arg_rest_optional_keyword_callee() {
     // Callee has rest/optional/keyword params (so `prepare_direct_send_args` builds
     // a `NewArray` for the rest param) and also `yield`s, so it's eligible for the
