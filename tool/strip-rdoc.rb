@@ -14,8 +14,12 @@ print ARGF.binmode.read.tap {|src|
     marker + comment
   }
 
-  if path == File.expand_path("../include/ruby/internal/ctype.h", __dir__)
+  case path
+  when File.expand_path("../include/ruby/internal/ctype.h", __dir__)
     # Preserve the GNU coreutils quotation's literal backtick in the output.
     src.sub!("with c being of type `char'") { "with c being of type \\`char'" }
+  when File.expand_path("../prism/prism.h", __dir__)
+    # Keep the Prism introduction as a separate page in the Ruby C API docs.
+    src.sub!(/^([ \t]*\*[ \t]+)@mainpage\b[^\r\n]*/, '\1@page prism Prism')
   end
 }
