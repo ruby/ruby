@@ -14718,7 +14718,7 @@ rb_str_hex(VALUE str)
  *    (each in the range <tt>'0'..'7'</tt>);
  *    the string to be interpreted ends at the first character that does not represent an octal digit:
  *
- *      '7'.oct      @ => 7
+ *      '7'.oct      # => 7
  *      '11'.oct     # => 9
  *      '777'.oct    # => 511
  *      '0777'.oct   # => 511
