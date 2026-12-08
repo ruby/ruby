@@ -22,11 +22,11 @@ module Bundler
       Pathname.new(gemfile).expand_path
     end
 
-    def default_lockfile
+    def default_lockfile(gemfile = nil)
       given = ENV["BUNDLE_LOCKFILE"]
       return Pathname.new(given) if given && !given.empty?
 
-      gemfile = default_gemfile
+      gemfile ||= default_gemfile
 
       case gemfile.basename.to_s
       when "gems.rb" then Pathname.new(gemfile.sub(/.rb$/, ".locked"))

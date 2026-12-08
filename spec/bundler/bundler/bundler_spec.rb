@@ -4,6 +4,15 @@ require "bundler"
 require "tmpdir"
 
 RSpec.describe Bundler do
+  describe "#definition" do
+    it "leaves the lockfile unset when explicitly passed nil" do
+      gemfile 'source "https://rubygems.org"'
+      Dir.chdir(bundled_app) do
+        expect(Bundler.definition(nil, nil).lockfile).to be_nil
+      end
+    end
+  end
+
   describe "#load_marshal" do
     it "is a private method and raises an error" do
       data = Marshal.dump(Bundler)

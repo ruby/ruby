@@ -109,7 +109,7 @@ module Bundler
 
       if lockfile_exists?
         @lockfile_contents = Bundler.read_file(lockfile)
-        @locked_gems = LockfileParser.new(@lockfile_contents, strict: strict)
+        @locked_gems = LockfileParser.new(@lockfile_contents, strict: strict, lockfile_path: SharedHelpers.relative_path_to(lockfile))
         @locked_platforms = @locked_gems.platforms
         @most_specific_locked_platform = @locked_gems.most_specific_locked_platform
         @platforms = @locked_platforms.dup
