@@ -6782,7 +6782,7 @@ gc_mark_children(rb_objspace_t *objspace, VALUE obj)
 
 /**
  * incremental: 0 -> not incremental (do all)
- * incremental: n -> mark at most `n' objects
+ * incremental: n -> mark at most `n` objects
  */
 static inline int
 gc_mark_stacked_objects(rb_objspace_t *objspace, int incremental, size_t count)
