@@ -1689,7 +1689,7 @@ rb_each(VALUE obj)
     return rb_call(obj, idEach, 0, 0, CALL_FCALL);
 }
 
-static VALUE eval_default_path = Qfalse;
+static VALUE eval_default_path;
 
 #define EVAL_LOCATION_MARK "eval at "
 #define EVAL_LOCATION_MARK_LEN (int)rb_strlen_lit(EVAL_LOCATION_MARK)
@@ -1704,10 +1704,6 @@ get_eval_default_path(void)
                                      location_path, location_lineno));
     }
 
-    if (!eval_default_path) {
-        eval_default_path = rb_fstring_lit("(eval)");
-        rb_vm_register_global_object(eval_default_path);
-    }
     return eval_default_path;
 }
 
@@ -2975,6 +2971,9 @@ rb_current_ifunc(void)
 void
 Init_vm_eval(void)
 {
+    eval_default_path = rb_fstring_lit("(eval)");
+    rb_vm_register_global_object(eval_default_path);
+
     rb_define_global_function("eval", rb_f_eval, -1);
     rb_define_global_function("local_variables", rb_f_local_variables, 0);
     rb_define_global_function("iterator?", rb_f_iterator_p, 0);
