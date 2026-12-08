@@ -4036,6 +4036,7 @@ gc_mark_children_ctx(const struct rb_gc_mark_ctx *ctx, VALUE obj)
             gc_mark_internal(ctx, RFILE(obj)->fptr->writeconv_pre_ecopts);
             gc_mark_internal(ctx, RFILE(obj)->fptr->encs.ecopts);
             gc_mark_internal(ctx, RFILE(obj)->fptr->write_lock);
+            gc_mark_internal(ctx, RFILE(obj)->fptr->read_lock);
             gc_mark_internal(ctx, RFILE(obj)->fptr->timeout);
             gc_mark_internal(ctx, RFILE(obj)->fptr->wakeup_mutex);
         }
@@ -5644,6 +5645,7 @@ rb_gc_update_object_references(void *objspace, VALUE obj)
             UPDATE_IF_MOVED(objspace, RFILE(obj)->fptr->writeconv_pre_ecopts);
             UPDATE_IF_MOVED(objspace, RFILE(obj)->fptr->encs.ecopts);
             UPDATE_IF_MOVED(objspace, RFILE(obj)->fptr->write_lock);
+            UPDATE_IF_MOVED(objspace, RFILE(obj)->fptr->read_lock);
             UPDATE_IF_MOVED(objspace, RFILE(obj)->fptr->timeout);
             UPDATE_IF_MOVED(objspace, RFILE(obj)->fptr->wakeup_mutex);
         }
