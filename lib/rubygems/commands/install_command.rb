@@ -192,7 +192,7 @@ You can use `i` command instead of `install`.
     terminate_interaction
   end
 
-  def install_gem(name, version) # :nodoc:
+  def install_gem(name, version, compact_indexes = {}) # :nodoc:
     return if options[:conservative] &&
               !Gem::Dependency.new(name, version).matching_specs.empty?
 
@@ -200,7 +200,7 @@ You can use `i` command instead of `install`.
 
     dinst = Gem::DependencyInstaller.new options
 
-    request_set = dinst.resolve_dependencies name, req
+    request_set = dinst.resolve_dependencies name, req, compact_indexes: compact_indexes
 
     if options[:explain]
       say "Gems to install:"
@@ -219,6 +219,7 @@ You can use `i` command instead of `install`.
 
   def install_gems # :nodoc:
     exit_code = 0
+    compact_indexes = {}
 
     get_all_gem_names_and_versions.each do |gem_name, gem_version|
       gem_version ||= options[:version]
@@ -227,7 +228,7 @@ You can use `i` command instead of `install`.
       suppress_suggestions = (domain == :local)
 
       begin
-        install_gem gem_name, gem_version
+        install_gem gem_name, gem_version, compact_indexes
       rescue Gem::InstallError => e
         alert_error "Error installing #{gem_name}:\n\t#{e.message}"
         exit_code |= 1

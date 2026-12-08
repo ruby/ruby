@@ -89,8 +89,8 @@ class Gem::Source
   #
   # The set will optionally fetch prereleases if requested.
   #
-  def dependency_resolver_set(prerelease = false)
-    new_dependency_resolver_set.tap {|set| set.prerelease = prerelease }
+  def dependency_resolver_set(prerelease = false, compact_indexes: {})
+    new_dependency_resolver_set(compact_indexes).tap {|set| set.prerelease = prerelease }
   end
 
   def hash # :nodoc:
@@ -479,19 +479,19 @@ class Gem::Source
     end
   end
 
-  def new_dependency_resolver_set
+  def new_dependency_resolver_set(compact_indexes)
     return Gem::Resolver::IndexSet.new self if uri.scheme == "file"
 
-    bundler_api_uri = enforce_trailing_slash(compact_index_uri) + "versions"
-
-    begin
+    dep_uri, versions = compact_indexes[uri] ||= begin
+      bundler_api_uri = enforce_trailing_slash(compact_index_uri) + "versions"
       fetcher = Gem::RemoteFetcher.fetcher
       response = fetcher.fetch_path bundler_api_uri, nil, true
+      [response.uri + "./info/", {}]
     rescue Gem::RemoteFetcher::FetchError
-      Gem::Resolver::IndexSet.new self
-    else
-      Gem::Resolver::APISet.new response.uri + "./info/"
+      return Gem::Resolver::IndexSet.new self
     end
+
+    Gem::Resolver::APISet.new(dep_uri, versions)
   end
 
   def enforce_trailing_slash(uri)

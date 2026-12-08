@@ -1084,6 +1084,47 @@ ERROR:  Possible alternatives: non_existent_with_hint
     assert_match "2 gems installed", @ui.output
   end
 
+  def test_execute_two_gems_reuses_remote_metadata
+    specs = spec_fetcher do |fetcher|
+      fetcher.download "a", 1, "shared" => ">= 0"
+      fetcher.download "b", 1, "shared" => ">= 0"
+      fetcher.download "shared", 1
+    end
+    util_setup_compact_index(*specs.values)
+
+    @cmd.options[:args] = %w[a b]
+    use_ui @ui do
+      assert_raise Gem::MockGemUi::SystemExitException do
+        @cmd.execute
+      end
+    end
+
+    assert_equal %w[a-1 b-1 shared-1], @cmd.installed_specs.map(&:full_name).sort
+    assert_equal 1, @fetcher.paths.count("#{@gem_repo}versions")
+    assert_equal 1, @fetcher.paths.count("#{@gem_repo}info/shared")
+  end
+
+  def test_execute_retries_failed_metadata_for_the_next_gem
+    specs = spec_fetcher do |fetcher|
+      fetcher.download "a", 1, "b" => ">= 0"
+      fetcher.download "b", 1
+    end
+    util_setup_compact_index(*specs.values)
+    path = "#{@gem_repo}info/b"
+    @fetcher.data[path] = [proc { raise Gem::RemoteFetcher::FetchError.new("unavailable", path) }, @fetcher.data[path]]
+
+    @cmd.options[:args] = %w[a b]
+    use_ui @ui do
+      error = assert_raise Gem::MockGemUi::TermError do
+        @cmd.execute
+      end
+      assert_equal 2, error.exit_code
+    end
+
+    assert_equal %w[b-1], @cmd.installed_specs.map(&:full_name)
+    assert_equal 2, @fetcher.paths.count(path)
+  end
+
   def test_execute_two_version
     @cmd.options[:args] = %w[a b]
     @cmd.options[:version] = Gem::Requirement.new("> 1")

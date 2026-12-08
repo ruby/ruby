@@ -35,7 +35,7 @@ class Gem::Resolver::InstallerSet < Gem::Resolver::Set
   ##
   # Creates a new InstallerSet that will look for gems in +domain+.
 
-  def initialize(domain)
+  def initialize(domain, compact_indexes: {})
     super()
 
     @domain = domain
@@ -47,7 +47,7 @@ class Gem::Resolver::InstallerSet < Gem::Resolver::Set
     @ignore_installed    = false
     @local               = {}
     @local_source        = Gem::Source::Local.new
-    @remote_set          = Gem::Resolver::BestSet.new
+    @remote_set          = Gem::Resolver::BestSet.new(compact_indexes: compact_indexes)
     @force               = false
     @specs               = {}
   end
