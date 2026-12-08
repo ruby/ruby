@@ -42,7 +42,7 @@ diff[:commits].each_with_index do |c, i|
   if c[:commit][:message] =~ /\[(Backport|Feature|Bug) #(\d*)\]/
     url = "https://bugs.ruby-lang.org/issues/#{$2}"
     title = Nokogiri::HTML(URI.open(url)).title
-    title.gsub!(/ - Ruby master - Ruby Issue Tracking System/, "")
+    title.gsub!(/ - Ruby( master)? - Ruby Issue Tracking System/, "")
   elsif c[:commit][:message] =~ /\(#(\d*)\)/
     url = "https://github.com/ruby/ruby/pull/#{$1}"
     title = Nokogiri::HTML(URI.open(url)).title
