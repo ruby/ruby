@@ -1022,10 +1022,46 @@ rb_enc_str_asciionly_p(VALUE str)
     }
 }
 
-static inline void
-str_mod_check(VALUE s, const char *p, rb_len_t len)
+struct str_snapshot {
+    const char *ptr;
+    rb_len_t len;
+    int encidx;
+    VALUE frozen;
+    char bytes[64];
+};
+
+static void
+str_take_snapshot(struct str_snapshot *snap, VALUE str)
 {
-    if (RSTRING_PTR(s) != p || RSTRING_LEN(s) != len){
+    snap->ptr = RSTRING_PTR(str);
+    snap->len = RSTRING_LEN(str);
+    snap->encidx = -1;
+    if (RB_FL_TEST_RAW(str, FL_FREEZE | STR_CHILLED) == FL_FREEZE) return;
+
+    snap->encidx = ENCODING_GET(str);
+    if (snap->len <= (rb_len_t)sizeof(snap->bytes)) {
+        snap->frozen = 0;
+        memcpy(snap->bytes, snap->ptr, snap->len);
+    }
+    else {
+        snap->frozen = rb_str_new_frozen(str);
+    }
+}
+
+static bool
+str_snapshot_differs_p(VALUE s, const struct str_snapshot *snap)
+{
+    const char *orig = snap->frozen ? RSTRING_PTR(snap->frozen) : snap->bytes;
+
+    return ENCODING_GET(s) != snap->encidx ||
+        (orig != snap->ptr && memcmp(orig, snap->ptr, snap->len) != 0);
+}
+
+static inline void
+str_mod_check(VALUE s, const struct str_snapshot *snap)
+{
+    if (RSTRING_PTR(s) != snap->ptr || RSTRING_LEN(s) != snap->len ||
+        (snap->encidx >= 0 && str_snapshot_differs_p(s, snap))) {
         rb_raise(rb_eRuntimeError, "string modified");
     }
 }
@@ -7007,7 +7043,8 @@ rb_str_sub_bang(int argc, VALUE *argv, VALUE str)
         }
 
         if (iter || !NIL_P(hash)) {
-            p = RSTRING_PTR(str); len = RSTRING_LEN(str);
+            struct str_snapshot snap;
+            str_take_snapshot(&snap, str);
 
             if (iter) {
                 repl = rb_obj_as_string(rb_yield(match0));
@@ -7016,7 +7053,7 @@ rb_str_sub_bang(int argc, VALUE *argv, VALUE str)
                 repl = rb_hash_aref(hash, rb_str_subseq(str, beg0, end0 - beg0));
                 repl = rb_obj_as_string(repl);
             }
-            str_mod_check(str, p, len);
+            str_mod_check(str, &snap);
             rb_check_frozen(str);
         }
         else {
@@ -7123,11 +7160,12 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
 {
     VALUE pat, val = Qnil, repl, match0 = Qnil, dest, hash = Qnil, match = Qnil;
     rb_len_t beg, beg0, end0;
-    rb_len_t offset, blen, slen, len, last;
+    rb_len_t offset, blen, len, last;
     enum {STR, ITER, FAST_MAP, MAP} mode = STR;
     char *sp, *cp;
     int need_backref_str = -1;
     rb_encoding *str_enc;
+    struct str_snapshot snap;
 
     switch (argc) {
       case 1:
@@ -7165,8 +7203,8 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
     offset = 0;
     blen = RSTRING_LEN(str) + 30; /* len + margin */
     dest = rb_str_buf_new(blen);
+    if (mode != STR) str_take_snapshot(&snap, str);
     sp = RSTRING_PTR(str);
-    slen = RSTRING_LEN(str);
     cp = sp;
     str_enc = STR_ENC_GET(str);
     rb_enc_associate(dest, str_enc);
@@ -7203,7 +7241,7 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
                 val = rb_hash_aref(hash, key);
                 val = rb_obj_as_string(val);
             }
-            str_mod_check(str, sp, slen);
+            str_mod_check(str, &snap);
             if (val == dest) { 	/* paranoid check [ruby-dev:24827] */
                 rb_raise(rb_eRuntimeError, "block should not cheat");
             }
@@ -12841,9 +12879,11 @@ rb_str_split_m(int argc, VALUE *argv, VALUE str)
 
 #define SPLIT_STR(beg, len) ( \
         empty_count = split_string(result, str, beg, len, empty_count), \
-        str_mod_check(str, str_start, str_len))
+        (result ? (void)0 : str_mod_check(str, &str_snap)))
 
     beg = 0;
+    struct str_snapshot str_snap;
+    if (!result) str_take_snapshot(&str_snap, str);
     const char *ptr = RSTRING_PTR(str);
     const char *const str_start = ptr;
     const rb_len_t str_len = RSTRING_LEN(str);
@@ -12911,6 +12951,8 @@ rb_str_split_m(int argc, VALUE *argv, VALUE str)
         const char *substr_start = ptr;
         const char *sptr = RSTRING_PTR(spat);
         rb_len_t slen = RSTRING_LEN(spat);
+        struct str_snapshot spat_snap;
+        if (!result) str_take_snapshot(&spat_snap, spat);
 
         if (result) result = rb_ary_new();
         mustnot_broken(str);
@@ -12924,7 +12966,7 @@ rb_str_split_m(int argc, VALUE *argv, VALUE str)
                 continue;
             }
             SPLIT_STR(substr_start - str_start, (ptr+end) - substr_start);
-            str_mod_check(spat, sptr, slen);
+            if (!result) str_mod_check(spat, &spat_snap);
             ptr += end + slen;
             substr_start = ptr;
             if (!NIL_P(limit) && lim <= ++i) break;
@@ -13065,6 +13107,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
 {
     rb_encoding *enc;
     VALUE line, rs, orig = str, opts = Qnil, chomp = Qfalse;
+    struct str_snapshot rs_snap;
     const char *pend, *subptr, *subend, *rsptr, *hit, *adjusted, *search;
     rb_len_t pos, rslen;
     int rsnewline = 0;
@@ -13092,7 +13135,6 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
     if (!RSTRING_LEN(str)) goto end;
     str = rb_str_new_frozen(str);
     const char *const ptr = subptr = RSTRING_PTR(str);
-    const rb_len_t len = RSTRING_LEN(str);
     pend = RSTRING_END(str);
     StringValue(rs);
     rslen = RSTRING_LEN(rs);
@@ -13131,9 +13173,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
             if (rslen == 0) chomp_rslen = 0;
             line = rb_str_subseq(str, subptr - ptr,
                                  subend - subptr + (chomp ? chomp_rslen : rslen));
-            if (ENUM_ELEM(ary, line)) {
-                str_mod_check(str, ptr, len);
-            }
+            ENUM_ELEM(ary, line);
             subptr = eol = NULL;
         }
         goto end;
@@ -13153,6 +13193,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
         rslen = RSTRING_LEN(rs);
     }
 
+    if (!ary) str_take_snapshot(&rs_snap, rs);
     search = subptr;
     while (search < pend) {
         pos = rb_memsearch(rsptr, rslen, search, pend - search, enc);
@@ -13175,8 +13216,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
         }
         line = rb_str_subseq(str, subptr - ptr, subend - subptr);
         if (ENUM_ELEM(ary, line)) {
-            str_mod_check(str, ptr, len);
-            str_mod_check(rs, rsptr, rslen);
+            str_mod_check(rs, &rs_snap);
         }
         subptr = search = hit;
     }
@@ -14661,8 +14701,6 @@ rb_str_scan(VALUE str, VALUE pat)
     VALUE result;
     rb_len_t start = 0;
     rb_len_t last = -1, prev = 0;
-    const char *p = RSTRING_PTR(str);
-    rb_len_t len = RSTRING_LEN(str);
 
     pat = get_pat_quoted(pat, 1);
     mustnot_broken(str);
@@ -14681,11 +14719,13 @@ rb_str_scan(VALUE str, VALUE pat)
         return ary;
     }
 
+    struct str_snapshot snap;
+    str_take_snapshot(&snap, str);
     while (!NIL_P(result = scan_once(str, pat, &start, 1))) {
         last = prev;
         prev = start;
         rb_yield(result);
-        str_mod_check(str, p, len);
+        str_mod_check(str, &snap);
     }
     if (last >= 0) rb_pat_search(pat, str, last, 1);
     return str;
@@ -15012,7 +15052,7 @@ static VALUE
 rb_str_sum(int argc, VALUE *argv, VALUE str)
 {
     int bits = 16;
-    char *ptr, *p, *pend;
+    char *p, *pend;
     rb_len_t len;
     VALUE sum = INT2FIX(0);
     unsigned long sum0 = 0;
@@ -15020,14 +15060,16 @@ rb_str_sum(int argc, VALUE *argv, VALUE str)
     if (rb_check_arity(argc, 0, 1) && (bits = NUM2INT(argv[0])) < 0) {
         bits = 0;
     }
-    ptr = p = RSTRING_PTR(str);
+    p = RSTRING_PTR(str);
     len = RSTRING_LEN(str);
     pend = p + len;
 
     while (p < pend) {
         if (FIXNUM_MAX - UCHAR_MAX < sum0) {
+            struct str_snapshot snap;
+            str_take_snapshot(&snap, str);
             sum = rb_funcall(sum, '+', 1, LONG2FIX(sum0));
-            str_mod_check(str, ptr, len);
+            str_mod_check(str, &snap);
             sum0 = 0;
         }
         sum0 += (unsigned char)*p;
@@ -15954,9 +15996,8 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
 {
     int encidx;
     VALUE buf = Qnil;
-    const char *rep, *p, *e, *p1, *sp;
+    const char *rep, *p, *e, *p1;
     rb_len_t replen = -1;
-    rb_len_t slen;
 
     if (rb_block_given_p()) {
         if (!NIL_P(repl))
@@ -15981,11 +16022,11 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
         rep = replace; replen = (int)sizeof(replace); \
     } while (0)
 
-    slen = RSTRING_LEN(str);
+    struct str_snapshot snap;
+    if (rb_block_given_p()) str_take_snapshot(&snap, str);
     p = RSTRING_PTR(str);
     e = RSTRING_END(str);
     p1 = p;
-    sp = p;
 
     if (rb_enc_asciicompat(enc)) {
         int rep7bit_p;
@@ -16058,7 +16099,7 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
                 }
                 else {
                     repl = rb_yield(rb_enc_str_new(p, clen, enc));
-                    str_mod_check(str, sp, slen);
+                    str_mod_check(str, &snap);
                     repl = str_compat_and_valid(repl, enc);
                     rb_str_buf_cat(buf, RSTRING_PTR(repl), RSTRING_LEN(repl));
                     if (ENC_CODERANGE(repl) == ENC_CODERANGE_VALID)
@@ -16093,7 +16134,7 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
             }
             else {
                 repl = rb_yield(rb_enc_str_new(p, e-p, enc));
-                str_mod_check(str, sp, slen);
+                str_mod_check(str, &snap);
                 repl = str_compat_and_valid(repl, enc);
                 rb_str_buf_cat(buf, RSTRING_PTR(repl), RSTRING_LEN(repl));
                 if (ENC_CODERANGE(repl) == ENC_CODERANGE_VALID)
@@ -16159,7 +16200,7 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
                 }
                 else {
                     repl = rb_yield(rb_enc_str_new(p, clen, enc));
-                    str_mod_check(str, sp, slen);
+                    str_mod_check(str, &snap);
                     repl = str_compat_and_valid(repl, enc);
                     rb_str_buf_cat(buf, RSTRING_PTR(repl), RSTRING_LEN(repl));
                 }
@@ -16186,7 +16227,7 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
             }
             else {
                 repl = rb_yield(rb_enc_str_new(p, e-p, enc));
-                str_mod_check(str, sp, slen);
+                str_mod_check(str, &snap);
                 repl = str_compat_and_valid(repl, enc);
                 rb_str_buf_cat(buf, RSTRING_PTR(repl), RSTRING_LEN(repl));
             }
