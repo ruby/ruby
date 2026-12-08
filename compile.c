@@ -343,12 +343,20 @@ static void iseq_add_setlocal(rb_iseq_t *iseq, LINK_ANCHOR *const seq, const NOD
      COMPILE(anchor, desc, recv) ? 0 : -1)
 
 #define OPERAND_AT(insn, idx) \
-  (((INSN*)(insn))->operands[(idx)])
+  (checked_insn(insn)->operands[(idx)])
 
 #define INSN_OF(insn) \
-  (((INSN*)(insn))->insn_id)
+  (checked_insn(insn)->insn_id)
 
 #define IS_INSN(link) ((link)->type == ISEQ_ELEMENT_INSN)
+
+static inline INSN *
+checked_insn(const void *elem)
+{
+    INSN *iobj = (INSN *)elem;
+    RUBY_ASSERT(IS_INSN(&iobj->link));
+    return iobj;
+}
 #define IS_LABEL(link) ((link)->type == ISEQ_ELEMENT_LABEL)
 #define IS_ADJUST(link) ((link)->type == ISEQ_ELEMENT_ADJUST)
 #define IS_TRACE(link) ((link)->type == ISEQ_ELEMENT_TRACE)
@@ -3161,7 +3169,10 @@ iseq_pop_newarray(rb_iseq_t *iseq, INSN *iobj)
 static int
 is_frozen_putstring(INSN *insn, VALUE *op)
 {
-    if (IS_INSN_ID(insn, putstring) || IS_INSN_ID(insn, putchilledstring)) {
+    if (!IS_INSN(&insn->link)) {
+        return 0;
+    }
+    else if (IS_INSN_ID(insn, putstring) || IS_INSN_ID(insn, putchilledstring)) {
         *op = OPERAND_AT(insn, 0);
         return 1;
     }
@@ -3235,15 +3246,18 @@ optimize_checktype(rb_iseq_t *iseq, INSN *iobj)
     }
 
     ciobj = (INSN *)get_next_insn(iobj);
+    if (!ciobj || !IS_INSN(&ciobj->link)) return FALSE;
     if (IS_INSN_ID(ciobj, jump)) {
         ciobj = (INSN *)get_next_insn((INSN*)OPERAND_AT(ciobj, 0));
+        if (!ciobj || !IS_INSN(&ciobj->link)) return FALSE;
     }
     if (IS_INSN_ID(ciobj, dup)) {
         ciobj = (INSN *)get_next_insn(dup = ciobj);
+        if (!ciobj || !IS_INSN(&ciobj->link)) return FALSE;
     }
-    if (!ciobj || !IS_INSN_ID(ciobj, checktype)) return FALSE;
+    if (!IS_INSN_ID(ciobj, checktype)) return FALSE;
     niobj = (INSN *)get_next_insn(ciobj);
-    if (!niobj) {
+    if (!niobj || !IS_INSN(&niobj->link)) {
         /* TODO: putobject true/false */
         return FALSE;
     }
@@ -3345,7 +3359,7 @@ iseq_peephole_optimize(rb_iseq_t *iseq, LINK_ELEMENT *list, const int do_tailcal
                 goto again;
             }
         }
-        else if (IS_INSN_ID(diobj, leave)) {
+        else if (IS_INSN(&diobj->link) && IS_INSN_ID(diobj, leave)) {
             /*
              *  jump LABEL
              *  ...
