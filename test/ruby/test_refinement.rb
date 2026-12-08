@@ -2425,6 +2425,45 @@ class TestRefinement < Test::Unit::TestCase
     end;
   end
 
+  def test_super_in_instance_exec_through_visibility_change_in_refinement
+    assert_separately([], <<-"end;")
+      module Forwarder; end
+      module PlainForwarder; private :hash; end
+
+      module R
+        # Unlike in PlainForwarder, the entry this makes forwards
+        # to the next method with rb_call_super() (public C API).
+        refine(Forwarder) { private :hash }
+      end
+
+      using R
+
+      module M
+        def hash(new_self) = new_self.instance_exec { super() }
+      end
+
+      class Sub < Array
+        include Forwarder
+        include M
+      end
+
+      class SubWithBoth < Array
+        include PlainForwarder
+        include Forwarder
+        include M
+      end
+
+      [Sub, SubWithBoth].each do |klass|
+        assert_raise_with_message(TypeError, /Integer \\(expected Array\\)/) do
+          klass.new.hash(1)
+        end
+
+        # Control: fine to `super` into Array#hash with an Array
+        assert_equal([:vanilla].hash, klass.new.hash([:vanilla]))
+      end
+    end;
+  end
+
   def test_super_in_instance_exec_landing_in_refined_class_method
     assert_separately([], <<-"end;")
       class Refined < Array; end
