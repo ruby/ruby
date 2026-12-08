@@ -776,6 +776,89 @@ class TestGemCommandsUpdateCommand < Gem::TestCase
     assert_empty out
   end
 
+  def test_execute_named_signed_gem
+    pend "openssl is missing" unless Gem::HAVE_OPENSSL && !Gem.java_platform?
+
+    util_test_execute_named_signed_gem(
+      RSA3072_PRIVATE_KEY_FILE, RSA3072_PUBLIC_CERT_FILE, RSA3072_PUBLIC_CERT
+    )
+  end
+
+  def test_execute_named_signed_gem_ml_dsa_65
+    pend "openssl is missing" unless Gem::HAVE_OPENSSL && !Gem.java_platform?
+
+    omit_unless_support_ml_dsa_key_load
+
+    util_test_execute_named_signed_gem(
+      ML_DSA_65_PRIVATE_KEY_FILE, ML_DSA_65_PUBLIC_CERT_FILE,
+      ML_DSA_65_PUBLIC_CERT
+    )
+  end
+
+  def test_execute_named_signed_gem_ml_dsa_65_without_ml_dsa_support
+    pend "openssl is missing" unless Gem::HAVE_OPENSSL
+
+    omit_if_support_ml_dsa_key_load
+
+    Gem::Security::SigningPolicy.stub(:verify, true) do
+      spec_fetcher do |fetcher|
+        fetcher.download "a", 2 do |s|
+          s.signing_key = PRIVATE_KEY
+          s.cert_chain = [ML_DSA_65_PUBLIC_CERT_FILE]
+        end
+
+        fetcher.spec "a", 1
+      end
+    end
+
+    @cmd.options[:args] = %w[a]
+    @cmd.options[:security_policy] = Gem::Security::HighSecurity
+
+    use_ui @ui do
+      e = assert_raise Gem::Security::Exception do
+        @cmd.execute
+      end
+
+      assert_match(
+        /^certificate verification failed: .+ ML-DSA requires OpenSSL >= 3\.5/,
+        e.message
+      )
+    end
+
+    out = @ui.output.split "\n"
+    assert_equal "Updating installed gems", out.shift
+    assert_equal "Updating a", out.shift
+
+    assert_empty out
+  end
+
+  def util_test_execute_named_signed_gem(key_file, cert_file, cert)
+    spec_fetcher do |fetcher|
+      fetcher.download "a", 2 do |s|
+        s.signing_key = key_file
+        s.cert_chain = [cert_file]
+      end
+
+      fetcher.spec "a", 1
+    end
+
+    Gem::Security.trust_dir.trust_cert cert
+
+    @cmd.options[:args] = %w[a]
+    @cmd.options[:security_policy] = Gem::Security::HighSecurity
+
+    use_ui @ui do
+      @cmd.execute
+    end
+
+    out = @ui.output.split "\n"
+    assert_equal "Updating installed gems", out.shift
+    assert_equal "Updating a", out.shift
+    assert_equal "Gems updated: a", out.shift
+
+    assert_empty out
+  end
+
   def test_execute_named_some_up_to_date
     spec_fetcher do |fetcher|
       fetcher.download "a", 2
