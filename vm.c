@@ -1589,11 +1589,17 @@ env_copy_check_shareable(VALUE procval, VALUE v, ID id, struct rb_ractor_error_c
                                rb_class_name(rb_obj_class(v)));
         if (name) {
             rb_str_catf(msg, "variable '%" PRIsVALUE "'", name);
-            rb_ractor_error_chain_append(chain, "\n  from variable '%"PRIsVALUE"' captured by %+"PRIsVALUE, name, procval);
+            if (chain) {
+                rb_ractor_error_chain_append(chain, "\n  from variable '%"PRIsVALUE"' captured by %"PRIsVALUE,
+                                             name, rb_ractor_error_chain_inspect(procval, chain));
+            }
         }
         else {
             rb_str_cat_cstr(msg, "a hidden variable");
-            rb_ractor_error_chain_append(chain, "\n  from a hidden variable captured by %+"PRIsVALUE, procval);
+            if (chain) {
+                rb_ractor_error_chain_append(chain, "\n  from a hidden variable captured by %"PRIsVALUE,
+                                             rb_ractor_error_chain_inspect(procval, chain));
+            }
         }
         if (exception) {
             *exception = rb_exc_new_str(rb_eRactorIsolationError, msg);
@@ -1656,7 +1662,10 @@ env_copy(VALUE procval, const VALUE *src_ep, VALUE read_only_variables, struct r
                         if (exception) {
                             *exception = rb_exc_new_str(rb_eRactorIsolationError, msg);
                         }
-                        rb_ractor_error_chain_append(chain, "\n  from %+"PRIsVALUE, procval);
+                        if (chain) {
+                            rb_ractor_error_chain_append(chain, "\n  from %"PRIsVALUE,
+                                                         rb_ractor_error_chain_inspect(procval, chain));
+                        }
                         return NULL;
                     }
 
@@ -1809,7 +1818,10 @@ rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb
 
         if (ISEQ_BODY(iseq)->outer_variables) {
             if (!proc_shared_outer_variables(ISEQ_BODY(iseq)->outer_variables, "make a Proc shareable", &read_only_variables, exception)) {
-                rb_ractor_error_chain_append(chain, "\n  from %+"PRIsVALUE, self);
+                if (chain) {
+                    rb_ractor_error_chain_append(chain, "\n  from %"PRIsVALUE,
+                                                 rb_ractor_error_chain_inspect(self, chain));
+                }
                 return false;
             }
         }

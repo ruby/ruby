@@ -1715,13 +1715,24 @@ struct obj_traverse_callback_data {
 static int obj_traverse_i(VALUE obj, struct obj_traverse_data *data);
 
 static VALUE
-chain_inspect_obj(VALUE obj)
+chain_inspect_obj(VALUE obj, const struct rb_ractor_error_chain *chain)
 {
-    if (!RB_VM_LOCKED_P()) {
-        return rb_inspect(obj);
+    if (!RB_VM_LOCKED_P() && !(chain && chain->no_ruby)) {
+        int state;
+        VALUE str = rb_protect(rb_inspect, obj, &state);
+        if (state) {
+            rb_set_errinfo(Qnil);
+        }
+        else if (RB_TYPE_P(str, T_STRING) && !memchr(RSTRING_PTR(str), '\0', RSTRING_LEN(str))) {
+            return str;
+        }
     }
     if (RB_SYMBOL_P(obj)) {
-        return rb_sprintf(":%"PRIsVALUE, rb_sym2str(obj));
+        VALUE str = rb_sym2str(obj);
+        if (!rb_str_symname_p(str)) {
+            str = rb_str_inspect(str);
+        }
+        return rb_sprintf(":%"PRIsVALUE, str);
     }
     if (RB_FIXNUM_P(obj)) {
         return rb_fix2str(obj, 10);
@@ -1741,19 +1752,31 @@ chain_inspect_obj(VALUE obj)
     return rb_any_to_s(obj);
 }
 
+VALUE
+rb_ractor_error_chain_inspect(VALUE obj, const struct rb_ractor_error_chain *chain)
+{
+    return chain_inspect_obj(obj, chain);
+}
+
 static int
 obj_hash_traverse_i(VALUE key, VALUE val, VALUE ptr)
 {
     struct obj_traverse_callback_data *d = (struct obj_traverse_callback_data *)ptr;
 
     if (obj_traverse_i(key, d->data)) {
-        rb_ractor_error_chain_append(d->data->chain, "\n  from Hash key %"PRIsVALUE, chain_inspect_obj(key));
+        if (d->data->chain) {
+            rb_ractor_error_chain_append(d->data->chain, "\n  from Hash key %"PRIsVALUE,
+                                         chain_inspect_obj(key, d->data->chain));
+        }
         d->stop = true;
         return ST_STOP;
     }
 
     if (obj_traverse_i(val, d->data)) {
-        rb_ractor_error_chain_append(d->data->chain, "\n  from Hash value at key %"PRIsVALUE, chain_inspect_obj(key));
+        if (d->data->chain) {
+            rb_ractor_error_chain_append(d->data->chain, "\n  from Hash value at key %"PRIsVALUE,
+                                         chain_inspect_obj(key, d->data->chain));
+        }
         d->stop = true;
         return ST_STOP;
     }
@@ -1838,16 +1861,18 @@ obj_traverse_ivar_foreach_i(ID key, VALUE val, st_data_t ptr)
     struct obj_traverse_callback_data *d = (struct obj_traverse_callback_data *)ptr;
 
     if (obj_traverse_i(val, d->data)) {
-        VALUE name = rb_is_instance_id(key) ? rb_id2str(key) : 0;
-        if (name) {
-            rb_ractor_error_chain_append(d->data->chain,
-                                         "\n  from %"PRIsVALUE" on an instance of %"PRIsVALUE,
-                                         name, rb_class_name(CLASS_OF(d->obj)));
-        }
-        else {
-            rb_ractor_error_chain_append(d->data->chain,
-                                         "\n  from an instance of %"PRIsVALUE,
-                                         rb_class_name(CLASS_OF(d->obj)));
+        if (d->data->chain) {
+            VALUE name = rb_is_instance_id(key) ? rb_id2str(key) : 0;
+            if (name) {
+                rb_ractor_error_chain_append(d->data->chain,
+                                             "\n  from %"PRIsVALUE" on an instance of %"PRIsVALUE,
+                                             name, rb_class_name(CLASS_OF(d->obj)));
+            }
+            else {
+                rb_ractor_error_chain_append(d->data->chain,
+                                             "\n  from an instance of %"PRIsVALUE,
+                                             rb_class_name(CLASS_OF(d->obj)));
+            }
         }
         d->stop = true;
         return ST_STOP;
@@ -1939,12 +1964,15 @@ obj_traverse_body(VALUE obj, struct obj_traverse_data *data)
 
             for (rb_len_t i=0; i<len; i++) {
                 if (obj_traverse_i(ptr[i], data)) {
-                    VALUE members = rb_struct_members(obj);
-                    VALUE member_name = rb_array_const_ptr(members)[i];
-                    rb_ractor_error_chain_append(data->chain,
-                                                 "\n  from member %"PRIsVALUE" on an instance of %"PRIsVALUE"%s",
-                                                 chain_inspect_obj(member_name), rb_class_name(CLASS_OF(obj)),
-                                                 rb_obj_is_kind_of(obj, rb_cStruct) ? " (a Struct)" : "");
+                    if (data->chain) {
+                        VALUE members = rb_struct_members(obj);
+                        VALUE member_name = rb_array_const_ptr(members)[i];
+                        rb_ractor_error_chain_append(data->chain,
+                                                     "\n  from member %"PRIsVALUE" on an instance of %"PRIsVALUE"%s",
+                                                     chain_inspect_obj(member_name, data->chain),
+                                                     rb_class_name(CLASS_OF(obj)),
+                                                     rb_obj_is_kind_of(obj, rb_cStruct) ? " (a Struct)" : "");
+                    }
                     return 1;
                 }
             }
@@ -4720,7 +4748,7 @@ ractor_shareable_p_one(struct class_field_shareable_p *c)
     // off the list now, so this stack holds them
     VALUE val = c->val, reader = c->reader;
     int state;
-    struct shareable_p_check k = { val, { .str = Qnil } };
+    struct shareable_p_check k = { val, { .str = Qnil, .no_ruby = true } };
     const VALUE result = rb_protect(shareable_p_check_body, (VALUE)&k, &state);
     // any non-local exit answers "not shareable": a postponed job cannot propagate it
     if (state) rb_set_errinfo(Qnil);

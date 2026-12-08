@@ -2806,6 +2806,45 @@ class TestRactor < Test::Unit::TestCase
     assert_unshareable({ -> {} => true }, detailed_message: /from Hash key \x23<Proc:0x[[:xdigit:]]+ #{Regexp.quote(__FILE__)}:#{__LINE__}/)
   end
 
+  def test_shareable_p_does_not_call_inspect_on_hash_key
+    no_inspect_key = Class.new { undef_method :inspect }.new.freeze
+    refute Ractor.shareable?({ no_inspect_key => +"mutable" }.freeze)
+
+    bad_inspect_key = Class.new do
+      def inspect = raise "should not inspect"
+    end.new.freeze
+    refute Ractor.shareable?({ bad_inspect_key => +"mutable" }.freeze)
+  end
+
+  def test_error_chain_falls_back_when_hash_key_inspect_fails
+    bad_key = Class.new do
+      def inspect = raise "inspect boom"
+    end.new.freeze
+    e = assert_unshareable({ bad_key => Mutex.new }, exception: Ractor::Error)
+    assert_match(/from Hash value at key \x23<\x23<Class:/, e.detailed_message)
+
+    no_inspect_key = Class.new { undef_method :inspect }.new.freeze
+    e2 = assert_unshareable({ no_inspect_key => Mutex.new }, exception: Ractor::Error)
+    assert_match(/from Hash value at key \x23<\x23<Class:/, e2.detailed_message)
+
+    nul_key = Class.new { def inspect = "a\0b" }.new.freeze
+    e3 = assert_unshareable({ nul_key => Mutex.new }, exception: Ractor::Error)
+    assert_match(/from Hash value at key \x23<\x23<Class:/, e3.detailed_message)
+  end
+
+  def test_error_chain_falls_back_when_proc_inspect_fails
+    x = [+"mutable"].freeze
+    pr = nil.instance_exec { -> { x } }
+    def pr.inspect = raise "inspect boom"
+    e = assert_unshareable([pr], /\Acannot make a shareable Proc because it can refer unshareable object/)
+    assert_match(/from variable 'x' captured by \x23<Proc:/, e.detailed_message)
+
+    pr2 = nil.instance_exec { y = 1; cb = -> { y }; y = 2; cb }
+    def pr2.inspect = raise "inspect boom"
+    e2 = assert_unshareable([pr2], /'y' may be reassigned/)
+    assert_match(/\n  from \x23<Proc:/, e2.detailed_message)
+  end
+
   def test_error_chain_handles_internal_ivar_ids
     err = NameError.new("msg", :x, receiver: Mutex.new)
     e = assert_unshareable([err], exception: Ractor::Error)
@@ -2988,6 +3027,19 @@ class TestRactor < Test::Unit::TestCase
                  e.detailed_message.lines[1..].map(&:chomp)
   end
 
+  def test_error_chain_from_live_ractor_never_calls_inspect
+    assert_ractor(<<~'RUBY')
+      $inspected = false
+      key = Class.new { def inspect = ($inspected = true; "key") }.new.freeze
+      LIVE_INSPECT = { key => [+"mutable"].freeze }.freeze
+
+      e = Ractor.new { LIVE_INSPECT rescue $! }.value
+      assert_kind_of Ractor::IsolationError, e
+      assert_match(/from Hash value at key \x23<\x23<Class:/, e.detailed_message)
+      refute $inspected
+    RUBY
+  end
+
   def test_error_wraps_freeze_error_with_reraisable_cause
     obj = Class.new { undef_method :freeze }.new
     e = assert_unshareable(obj, /raised calling \x23freeze/, exception: Ractor::Error)
@@ -3097,7 +3149,9 @@ class TestRactor < Test::Unit::TestCase
       port = Ractor::Port.new
       r = Ractor.new(port) do |p|
         klass = Class.new
+        bad_key = Class.new { def inspect = raise("boom") }.new.freeze
         klass.const_set(:UNSHAREABLE, { target: [+"mutable"].freeze }.freeze)
+        klass.const_set(:BAD_INSPECT, { bad_key => [+"mutable"].freeze }.freeze)
         p.send(klass)
         nil
       end
@@ -3107,6 +3161,9 @@ class TestRactor < Test::Unit::TestCase
       e = assert_raise(Ractor::IsolationError) { klass::UNSHAREABLE }
       refute_match(/from Array element/, e.message)
       assert_match(/from Array element at index 0\n  from Hash value at key :target/, e.detailed_message)
+
+      e2 = assert_raise(Ractor::IsolationError) { klass::BAD_INSPECT }
+      assert_match(/from Hash value at key \x23<\x23<Class:/, e2.detailed_message)
     RUBY
   end
 
