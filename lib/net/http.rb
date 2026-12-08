@@ -650,9 +650,9 @@ module Net   #:nodoc:
   # - {:extra_chain_cert=}[rdoc-ref:Net::HTTP#extra_chain_cert=]:
   #   Sets the extra X509 certificates to be added to the certificate chain.
   # - {:key}[rdoc-ref:Net::HTTP#key]:
-  #   Returns the OpenSSL::PKey::RSA or OpenSSL::PKey::DSA object.
+  #   Returns the client certificate's private key (OpenSSL::PKey::PKey).
   # - {:key=}[rdoc-ref:Net::HTTP#key=]:
-  #   Sets the OpenSSL::PKey::RSA or OpenSSL::PKey::DSA object.
+  #   Sets the client certificate's private key (OpenSSL::PKey::PKey).
   # - {:max_version}[rdoc-ref:Net::HTTP#max_version]:
   #   Returns the maximum SSL version.
   # - {:max_version=}[rdoc-ref:Net::HTTP#max_version=]:
@@ -1590,7 +1590,7 @@ module Net   #:nodoc:
     # See {OpenSSL::SSL::SSLContext#add_certificate}[rdoc-ref:OpenSSL::SSL::SSLContext#add_certificate].
     attr_accessor :extra_chain_cert
 
-    # Sets or returns the OpenSSL::PKey::RSA or OpenSSL::PKey::DSA object.
+    # Sets or returns the client certificate's private key (OpenSSL::PKey::PKey).
     attr_accessor :key
 
     # Sets or returns the SSL timeout seconds.
