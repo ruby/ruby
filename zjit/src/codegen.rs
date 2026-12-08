@@ -4051,7 +4051,7 @@ c_callable! {
             unsafe { rb_set_cfp_sp(cfp, sp) };
         }
 
-        with_vm_lock(src_loc!(), || {
+        let stub_hit = || {
             // Re-create the Rc inside the VM lock because IseqCall's interior
             // mutability (Cell<IseqPtr>) requires exclusive access.
             let iseq_call = unsafe { Rc::from_raw(iseq_call_ptr as *const IseqCall) };
@@ -4186,6 +4186,33 @@ c_callable! {
             });
             cb.mark_all_executable();
             code_ptr.raw_ptr(cb)
+        };
+
+        // Skip disabling GC until we figure out whether stub_hit() would compile the ISEQ.
+        // Disabling GC would finish any lazy sweep here.
+        with_vm_lock_no_gc_disable(src_loc!(), || {
+            let payload = get_iseq_payload_ptr(unsafe { &*(iseq_call_ptr as *const IseqCall) }.iseq.get());
+            let cant_compile = !payload.is_null() && matches!(
+                unsafe { &*payload }.versions.last().map(|version| &unsafe { version.as_ref() }.status),
+                Some(IseqStatus::CantCompile(_)));
+
+            // If we know we can't compile the ISEQ, call stub_hit() without disabling GC.
+            if cant_compile || ZJITState::get_code_block().has_dropped_bytes() {
+                #[cfg(debug_assertions)]
+                let gc_count = unsafe { rb_gc_count() };
+                let code_ptr = stub_hit();
+                #[cfg(debug_assertions)]
+                assert_eq!(gc_count, unsafe { rb_gc_count() }, "GC must not run in function_stub_hit with the GC enabled");
+                return code_ptr;
+            }
+
+            // A compile needs the GC disabled. See: with_vm_lock()
+            let gc_disabled = unsafe { rb_gc_disable() }.test();
+            let code_ptr = stub_hit();
+            if !gc_disabled {
+                unsafe { rb_gc_enable(); }
+            }
+            code_ptr
         })
     }
 }
