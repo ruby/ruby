@@ -114,7 +114,7 @@ pub struct Invariants {
 
 impl Invariants {
     pub fn new() -> Self {
-        // With Ruby::Box enabled, the main box exists before ZJIT starts, so rb_zjit_invalidate_root_box() never runs for it
+        // Main-box creation predates ZJIT enabling, so its invalidation callback records nothing.
         Self { non_root_box_created: unsafe { ruby_box_enabled }, ..Self::default() }
     }
 

@@ -1134,16 +1134,7 @@ fn gen_ccall_with_frame(
     asm.mov(Opnd::mem(64, NATIVE_BASE_PTR, jit.base_ptr_slot_native_base_ptr_offset()), SP);
     asm.stack_map(stack_map, jit_frame, state.depth);
 
-    let block_handler_specval = if let Some(BlockHandler::BlockIseq(block_iseq)) = block {
-        // Change cfp->block_code in the current frame. See vm_caller_setup_arg_block().
-        // VM_CFP_TO_CAPTURED_BLOCK then turns &cfp->self into a block handler.
-        // rb_captured_block->code.iseq aliases with cfp->block_code.
-        asm.store(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_BLOCK_CODE), VALUE::from(block_iseq).into());
-        let cfp_self_addr = asm.lea(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SELF));
-        asm.or(cfp_self_addr, Opnd::Imm(1))
-    } else {
-        block_arg_symbol(jit, block).unwrap_or_else(|| VM_BLOCK_HANDLER_NONE.into())
-    };
+    let block_handler_specval = block.map_or(VM_BLOCK_HANDLER_NONE.into(), |bh| gen_block_handler_opnd(asm, lower_block_handler(jit, bh)));
 
     gen_push_frame(asm, args_with_recv_len, state, ControlFrame {
         recv,
@@ -1200,18 +1191,11 @@ fn gen_block_handler_specval(asm: &mut Assembler, blockiseq: IseqPtr) -> lir::Op
     asm.or(cfp_self_addr, Opnd::Imm(1))
 }
 
-fn block_arg_symbol(jit: &JITState, block: Option<BlockHandler>) -> Option<lir::Opnd> {
-    match block {
-        Some(BlockHandler::BlockArgSymbol(symbol)) => Some(jit.get_opnd(symbol)),
-        _ => None,
-    }
-}
-
 fn lower_block_handler(jit: &JITState, bh: BlockHandler) -> lir::BlockHandler {
     match bh {
         BlockHandler::BlockIseq(blockiseq) => lir::BlockHandler::Iseq(blockiseq),
         BlockHandler::BlockArgProc(block_arg) | BlockHandler::BlockArgSymbol(block_arg) => lir::BlockHandler::Value(jit.get_opnd(block_arg)),
-        BlockHandler::BlockArg => unreachable!("BlockArg in a direct iseq call"),
+        BlockHandler::BlockArg => unreachable!("BlockArg in a direct call"),
     }
 }
 
@@ -1260,11 +1244,7 @@ fn gen_ccall_variadic(
     asm.mov(Opnd::mem(64, NATIVE_BASE_PTR, jit.base_ptr_slot_native_base_ptr_offset()), SP);
     asm.stack_map(stack_map, jit_frame, state.depth);
 
-    let block_handler_specval = if let Some(BlockHandler::BlockIseq(blockiseq)) = block {
-        gen_block_handler_specval(asm, blockiseq)
-    } else {
-        block_arg_symbol(jit, block).unwrap_or_else(|| VM_BLOCK_HANDLER_NONE.into())
-    };
+    let block_handler_specval = block.map_or(VM_BLOCK_HANDLER_NONE.into(), |bh| gen_block_handler_opnd(asm, lower_block_handler(jit, bh)));
 
     gen_push_frame(asm, args_with_recv_len, state, ControlFrame {
         recv,
