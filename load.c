@@ -1273,6 +1273,7 @@ require_internal(rb_execution_context_t *ec, VALUE fname, int exception, bool wa
     saved_path = path;
 
     EC_PUSH_TAG(ec);
+    rb_control_frame_t *volatile saved_cfp = ec->cfp;
     ec->errinfo = Qnil; /* ensure */
     th->top_wrapper = 0;
     if ((state = EC_EXEC_TAG()) == TAG_NONE) {
@@ -1315,6 +1316,9 @@ require_internal(rb_execution_context_t *ec, VALUE fname, int exception, bool wa
                 result = TAG_RETURN;
             }
         }
+    }
+    else {
+        rb_vm_rewind_cfp(saved.ec, saved_cfp);
     }
     EC_POP_TAG();
 
@@ -1369,7 +1373,11 @@ int
 rb_require_internal_silent(VALUE fname)
 {
     rb_execution_context_t *ec = GET_EC();
-    return require_internal(ec, fname, 1, false);
+    int result = require_internal(ec, fname, 1, false);
+    if (result == TAG_RAISE && !rb_obj_is_kind_of(ec->errinfo, rb_eLoadError)) {
+        EC_JUMP_TAG(ec, result);
+    }
+    return result;
 }
 
 int
