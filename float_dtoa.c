@@ -14,12 +14,22 @@
 enum { DTOA_EXACT_PRECISION = DBL_MANT_DIG - DBL_MIN_EXP };
 enum { DTOA_BUFFER_SIZE = DBL_MAX_10_EXP + DTOA_EXACT_PRECISION + 16 };
 
+static char *
+copy_digits(const char *digits, size_t length, char **rve)
+{
+    char *out = malloc(length + 1);
+    if (!out) rb_memerror();
+    memcpy(out, digits, length);
+    out[length] = '\0';
+    if (rve) *rve = out + length;
+    return out;
+}
+
 char *
 ruby_zmij_dtoa(double value, int mode, int ndigits, int *decpt, int *sign, char **rve)
 {
     char buffer[DTOA_BUFFER_SIZE], *end, *p, *out, *first;
     int before_point = 0, exponent = 0, exponent_sign = 1;
-    size_t length;
 
     /* Preserve dtoa's near-midpoint rounding, including trailing zeros in %g. */
     char *legacy = ruby_dtoa_legacy_digits(value, mode, ndigits, decpt, sign, rve);
@@ -27,16 +37,15 @@ ruby_zmij_dtoa(double value, int mode, int ndigits, int *decpt, int *sign, char 
     *sign = signbit(value) ? 1 : 0;
     if (!isfinite(value)) {
         const char *special = isnan(value) ? "NaN" : "Infinity";
-        length = strlen(special);
-        out = malloc(length + 1);
-        if (!out) rb_memerror();
-        memcpy(out, special, length + 1);
         *decpt = 9999;
-        if (rve) *rve = out + length;
-        return out;
+        return copy_digits(special, strlen(special), rve);
     }
 
     double magnitude = fabs(value);
+    int max_digits = mode == 2 ? (ndigits < 1 ? 1 : ndigits) : 17;
+    first = ruby_zmij_integer_digits(magnitude, max_digits, buffer, decpt, &end);
+    if (first) return copy_digits(first, (size_t)(end - first), rve);
+
     if (mode == 2) {
         int precision = ndigits <= 1 ? 0 : ndigits - 1;
         if (precision > DTOA_EXACT_PRECISION) precision = DTOA_EXACT_PRECISION;
@@ -78,13 +87,7 @@ ruby_zmij_dtoa(double value, int mode, int ndigits, int *decpt, int *sign, char 
             *decpt = 1;
         }
     }
-    length = (size_t)(out - first);
-    out = malloc(length + 1);
-    if (!out) rb_memerror();
-    memcpy(out, first, length);
-    out[length] = '\0';
-    if (rve) *rve = out + length;
-    return out;
+    return copy_digits(first, (size_t)(out - first), rve);
 }
 #else
 char *

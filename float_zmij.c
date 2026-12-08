@@ -2,6 +2,9 @@
 #include <float.h>
 
 #if SIZEOF_DOUBLE == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024 && FLT_RADIX == 2
+# include <math.h>
+# include "internal/bignum.h"
+# include "internal/util.h"
 /* The vendor translation unit defines its own uint128_t. */
 # undef uint128_t
 /* C99 headers need not define these C11 constants. */
@@ -16,6 +19,44 @@
 # endif
 # include "internal/zmij.h"
 # include "missing/zmij/zmij.c"
+
+/* Return NULL when the magnitude needs the general binary64 converter. */
+RUBY_FUNC_EXPORTED char *
+ruby_zmij_integer_digits(double magnitude, int max_digits, char buffer[17], int *decpt, char **end)
+{
+    if (sizeof(BDIGIT_DBL) < sizeof(uint64_t) ||
+        !(magnitude >= 1.0 && magnitude < (double)(UINT64_C(1) << DBL_MANT_DIG))) {
+        return NULL;
+    }
+    uint64_t integer = (uint64_t)magnitude;
+    if ((double)integer != magnitude) return NULL;
+
+    char *last = buffer + 17;
+    *decpt = (int)ruby_convert_to_decimals(last, integer);
+    char *first = last - *decpt;
+    while (last[-1] == '0') --last;
+
+    if (last - first > max_digits) {
+        char *cut = first + max_digits;
+        /* The last digit is nonzero, so a 5 followed by any digits exceeds a tie. */
+        bool round_up = *cut > '5' ||
+            (*cut == '5' && (cut + 1 < last || ((cut[-1] - '0') & 1)));
+        last = cut;
+        if (round_up) {
+            while (last > first && last[-1] == '9') --last;
+            if (last == first) {
+                *last++ = '1';
+                ++*decpt;
+            }
+            else {
+                ++last[-1];
+            }
+        }
+        while (last[-1] == '0') --last;
+    }
+    *end = last;
+    return first;
+}
 
 /* Return the shortest digit span for a finite binary64 in caller-owned storage. */
 RUBY_FUNC_EXPORTED char *
@@ -32,6 +73,9 @@ ruby_zmij_shortest_digits(double value, char buffer[17], int *decpt, int *sign, 
         *end = buffer + 1;
         return buffer;
     }
+
+    char *integer = ruby_zmij_integer_digits(fabs(value), 17, buffer, decpt, end);
+    if (integer) return integer;
 
     const zmij_data *data = &static_data;
     to_decimal_result dec = exponent

@@ -275,6 +275,20 @@ class TestFloat < Test::Unit::TestCase
     end
   end
 
+  def test_to_s_integral_values
+    [
+      [1200.0, "1200.0"],
+      [999_999_999_999_999.0, "999999999999999.0"],
+      [1_234_567_890_123_450.0, "1.23456789012345e+15"],
+      [(2**53 - 1).to_f, "9.007199254740991e+15"],
+      [(2**53).to_f, "9.007199254740992e+15"],
+      [100_000_000_000_000_016.0, "1.0000000000000002e+17"],
+    ].each do |value, expected|
+      assert_equal(expected, value.to_s)
+      assert_equal("-#{expected}", (-value).to_s)
+    end
+  end
+
   def test_coerce
     assert_equal(Float, 1.0.coerce(1).first.class)
   end

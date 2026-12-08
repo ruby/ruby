@@ -403,6 +403,23 @@ class TestSprintf < Test::Unit::TestCase
     assert_equal("7.64e-310", sprintf("%.2e", 7.645e-310))
   end
 
+  def test_float_integral_precision
+    [1200, 2**53 - 1, 2**53].each do |magnitude|
+      [magnitude, -magnitude].each do |integer|
+        assert_equal("#{integer}.00000000000000000000", sprintf("%.20f", integer.to_f))
+      end
+    end
+
+    assert_equal("-1.2e+03", sprintf("%.1e", -1250.0))
+    assert_equal("-1.4e+03", sprintf("%.1e", -1350.0))
+    assert_equal("-1.3e+03", sprintf("%.1e", -1251.0))
+    assert_equal("-1.00e+04", sprintf("%.2e", -10049.0))
+    assert_equal("-2.00e+04", sprintf("%.2e", -19950.0))
+    assert_equal("-1.00e+05", sprintf("%.2e", -99950.0))
+    assert_equal("-1e+02", sprintf("%.0e", -95.0))
+    assert_equal("-8e+01", sprintf("%.0e", -85.0))
+  end
+
   BSIZ = 120
 
   def test_skip
