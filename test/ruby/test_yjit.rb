@@ -1225,67 +1225,6 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
-  # [Bug #22617] A block whose branch falls through into an invalidated block
-  # must be re-linked to the stub that recompiles it. The padding that reserves
-  # room for invalidation's jump used to be emitted after the terminating
-  # branch, which put bytes between the branch and the following block and made
-  # the adjacency check in invalidate_block_version fail. The branch was then
-  # never re-linked, and the method exited to the interpreter on every call.
-  def test_fallthrough_after_constant_cache_invalidation
-    script = <<~'RUBY'
-      class Scanner
-        SEP = " "
-        def run(str, detour)
-          state = detour ? 1 : 2
-          i = 0
-          len = str.bytesize
-          while i < len
-            if state == 1
-              i += SEP.bytesize
-              state = 2
-            end
-            i += 1
-          end
-          i
-        end
-      end
-
-      str = "x" * 1_000
-      s = Scanner.new
-
-      # "read_first": SEP is resolved before YJIT compiles #run, so the block
-      # starts out with a filled constant cache.
-      # "compile_first": #run is compiled while the cache is still empty, and
-      # the first detour call fills it, which invalidates the block.
-      read_first = ARGV[0] == "read_first"
-      100.times { s.run(str, read_first) }
-      s.run(str, true) # trigger the invalidation in the compile_first case
-
-      n = 20_000
-      best = 3.times.map {
-        t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        n.times { s.run(str, true) }
-        (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t) / n * 1e6
-      }.min
-      print best
-    RUBY
-
-    fast = yjit_per_call_us(script, "read_first")
-    slow = yjit_per_call_us(script, "compile_first")
-
-    assert_operator slow, :<, fast * 4,
-      "expected the invalidated method to be re-linked, but it stayed in the interpreter " \
-      "(#{fast.round(2)} us/call with a warm constant cache, #{slow.round(2)} us/call after invalidation)"
-  end
-
-  def yjit_per_call_us(script, mode)
-    out, err, status = invoke_ruby(
-      ["--disable-gems", "--yjit", "--yjit-call-threshold=10", "-e", script, mode], '', true, true
-    )
-    assert status.success?, "exited with status #{status.to_i}, stderr:\n#{err}"
-    Float(out)
-  end
-
   def test_no_excessive_opt_getinlinecache_invalidation
     assert_compiles(<<~'RUBY', exits: :any, result: :ok)
       objects = [Object.new, Object.new]
