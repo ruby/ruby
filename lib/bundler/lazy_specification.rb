@@ -127,9 +127,10 @@ module Bundler
     #
 
     def satisfies?(dependency)
-      effective_requirement = dependency.requirement == Gem::Requirement.default ? Gem::Requirement.new(">= 0.A") : dependency.requirement
+      return false unless @name == dependency.name
 
-      @name == dependency.name && effective_requirement.satisfied_by?(Gem::Version.new(@version))
+      effective_requirement = dependency.requirement == Gem::Requirement.default ? Gem::Requirement.new(">= 0.A") : dependency.requirement
+      effective_requirement.satisfied_by?(Gem::Version.new(@version))
     end
 
     def to_lock
