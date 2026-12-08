@@ -410,7 +410,7 @@ typedef VALUE stack_type;
 
 static const rb_code_location_t NULL_LOC = { {0, -1}, {0, -1} };
 
-# define SHOW_BITSTACK(stack, name) (p->debug ? rb_parser_show_bitstack(p, stack, name, __LINE__) : (void)0)
+# define SHOW_BITSTACK(stack, name) (UNLIKELY(p->debug) ? rb_parser_show_bitstack(p, stack, name, __LINE__) : (void)0)
 # define BITSTACK_PUSH(stack, n) (((p->stack) = ((p->stack)<<1)|((n)&1)), SHOW_BITSTACK(p->stack, #stack"(push)"))
 # define BITSTACK_POP(stack)	 (((p->stack) = (p->stack) >> 1), SHOW_BITSTACK(p->stack, #stack"(pop)"))
 # define BITSTACK_SET_P(stack)	 (SHOW_BITSTACK(p->stack, #stack), (p->stack)&1)
@@ -650,7 +650,7 @@ static bool numparam_name(struct parser_params *p, ID id);
 static void
 after_shift(struct parser_params *p)
 {
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "after-shift: %+"PRIsVALUE"\n", p->s_value);
     }
     rb_ary_push(p->s_value_stack, p->s_value);
@@ -669,11 +669,11 @@ after_reduce(int len, struct parser_params *p)
 {
     for (int i = 0; i < len; i++) {
         VALUE tos = rb_ary_pop(p->s_value_stack);
-        if (p->debug) {
+        if (UNLIKELY(p->debug)) {
             rb_parser_printf(p, "after-reduce pop: %+"PRIsVALUE"\n", tos);
         }
     }
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "after-reduce push: %+"PRIsVALUE"\n", p->s_lvalue);
     }
     rb_ary_push(p->s_value_stack, p->s_lvalue);
@@ -683,7 +683,7 @@ after_reduce(int len, struct parser_params *p)
 static void
 after_shift_error_token(struct parser_params *p)
 {
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "after-shift-error-token:\n");
     }
     rb_ary_push(p->s_value_stack, Qnil);
@@ -694,7 +694,7 @@ after_pop_stack(int len, struct parser_params *p)
 {
     for (int i = 0; i < len; i++) {
         VALUE tos = rb_ary_pop(p->s_value_stack);
-        if (p->debug) {
+        if (UNLIKELY(p->debug)) {
             rb_parser_printf(p, "after-pop-stack pop: %+"PRIsVALUE"\n", tos);
         }
     }
@@ -817,7 +817,7 @@ static void flush_debug_buffer(struct parser_params *p, VALUE out, VALUE str);
 static void
 debug_end_expect_token_locations(struct parser_params *p, const char *name)
 {
-    if(p->debug) {
+    if (UNLIKELY(p->debug)) {
         VALUE mesg = rb_sprintf("%s: [", name);
         int i = 0;
         for (end_expect_token_locations_t *loc = p->end_expect_token_locations; loc; loc = loc->prev) {
@@ -1724,7 +1724,7 @@ endless_method_name(struct parser_params *p, ID mid, const YYLTYPE *loc)
 }
 
 #define debug_token_line(p, name, line) do { \
-        if (p->debug) { \
+        if (UNLIKELY(p->debug)) { \
             const char *const pcur = p->lex.pcur; \
             const char *const ptok = p->lex.ptok; \
             rb_parser_printf(p, name ":%d (%d: %"PRIdPTRDIFF"|%"PRIdPTRDIFF"|%"PRIdPTRDIFF")\n", \
@@ -6935,7 +6935,7 @@ parser_append_tokens(struct parser_params *p, rb_parser_string_t *str, enum yyto
     rb_parser_ary_push_ast_token(p, p->tokens, token);
     p->token_id++;
 
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_string_t *str_escaped = rb_parser_str_escape(p, str);
         rb_parser_printf(p, "Append tokens (line: %d) [%d, :%s, \"%s\", [%d, %d, %d, %d]]\n",
                             line, token->id, token->type_name, str_escaped->ptr,
@@ -7361,7 +7361,7 @@ vtable_alloc_gen(struct parser_params *p, int line, struct vtable *prev)
     tbl->tbl = ALLOC_N(ID, tbl->capa);
     tbl->prev = prev;
 #ifndef RIPPER
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "vtable_alloc:%d: %p\n", line, (void *)tbl);
     }
 #endif
@@ -7374,7 +7374,7 @@ vtable_free_gen(struct parser_params *p, int line, const char *name,
                 struct vtable *tbl)
 {
 #ifndef RIPPER
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "vtable_free:%d: %s(%p)\n", line, name, (void *)tbl);
     }
 #endif
@@ -7392,7 +7392,7 @@ vtable_add_gen(struct parser_params *p, int line, const char *name,
                struct vtable *tbl, ID id)
 {
 #ifndef RIPPER
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "vtable_add:%d: %s(%p), %s\n",
                          line, name, (void *)tbl, rb_id2name(id));
     }
@@ -7413,7 +7413,7 @@ static void
 vtable_pop_gen(struct parser_params *p, int line, const char *name,
                struct vtable *tbl, int n)
 {
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "vtable_pop:%d: %s(%p), %d\n",
                          line, name, (void *)tbl, n);
     }
@@ -10449,7 +10449,7 @@ parse_ident(struct parser_params *p, int c, int cmd_state)
         lineno = end_pos->lineno;
         column = end_pos->column;
 
-        if (p->debug) {
+        if (UNLIKELY(p->debug)) {
             rb_parser_printf(p, "enforce_keyword_end check. current: (%d, %d), peek: (%d, %d)\n",
                                 p->ruby_sourceline, beg_pos, lineno, column);
         }
@@ -10458,7 +10458,7 @@ parse_ident(struct parser_params *p, int c, int cmd_state)
             const struct kwtable *kw;
 
             if ((IS_lex_state(EXPR_DOT)) && (kw = rb_reserved_word(tok(p), toklen(p))) && (kw && kw->id[0] == keyword_end)) {
-                if (p->debug) rb_parser_printf(p, "enforce_keyword_end is enabled\n");
+                if (UNLIKELY(p->debug)) rb_parser_printf(p, "enforce_keyword_end is enabled\n");
                 enforce_keyword_end = 1;
             }
         }
@@ -13385,7 +13385,7 @@ id_is_var(struct parser_params *p, ID id)
 static inline enum lex_state_e
 parser_set_lex_state(struct parser_params *p, enum lex_state_e ls, int line)
 {
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         ls = rb_parser_trace_lex_state(p, p->lex.state, ls, line);
     }
     return p->lex.state = ls;
