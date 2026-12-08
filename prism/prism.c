@@ -4598,6 +4598,8 @@ pm_hash_elements_append(pm_parser_t *parser, pm_hash_elements_t *elements, pm_no
                     symbol_key = true;
                 }
                 break;
+            default:
+                break;
         }
     }
 
