@@ -1,4 +1,4 @@
-== \Regexps Based on Unicode Properties
+= \Regexps Based on Unicode Properties
 
 The properties shown here are those currently supported in Ruby.
 Older versions may not support all of these.
@@ -51,7 +51,7 @@ end
 
 map.each_value do |section| -%>
 
-=== <%=section%>
+== <%=section%>
 
 %   props_by_section[section].sort.each do |prop|
 - <%= [prop, aliases.key(prop)].compact.uniq.map { |v| "<tt>\\p{#{v}}</tt>" }.join(', ') %>
