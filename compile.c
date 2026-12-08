@@ -12932,7 +12932,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 24
+#define IBF_DEVEL_VERSION 25
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -13721,14 +13721,13 @@ ibf_dump_param_keyword(struct ibf_dump *dump, const rb_iseq_t *iseq)
     if (kw) {
         struct rb_iseq_param_keyword dump_kw = *kw;
         int dv_num = kw->num - kw->required_num;
-        ID *ids = kw->num > 0 ? ALLOCA_N(ID, kw->num) : NULL;
         VALUE *dvs = dv_num > 0 ? ALLOCA_N(VALUE, dv_num) : NULL;
         int i;
 
-        for (i=0; i<kw->num; i++) ids[i] = (ID)ibf_dump_id(dump, kw->table[i]);
         for (i=0; i<dv_num; i++) dvs[i] = (VALUE)ibf_dump_object(dump, kw->default_values[i]);
 
-        dump_kw.table = IBF_W(ids, ID, kw->num);
+        // The loader rebuilds the table from the local table.
+        dump_kw.table = NULL;
         dump_kw.default_values = IBF_W(dvs, VALUE, dv_num);
         IBF_W_ALIGN(struct rb_iseq_param_keyword);
         return ibf_dump_write(dump, &dump_kw, sizeof(struct rb_iseq_param_keyword) * 1);
