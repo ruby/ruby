@@ -1594,6 +1594,8 @@ rb_method_entry_make(VALUE klass, ID mid, VALUE defined_class, rb_method_visibil
             METHOD_ENTRY_FLAGS_SET(old_me, visi, FALSE);
             if (visi_changed || basic_cleared) {
                 rb_clear_method_cache(klass, mid);
+                /* Clearing the cache can replace the entry with a clone */
+                if (rb_id_table_lookup(mtbl, mid, &data)) old_me = (rb_method_entry_t *)data;
             }
             return old_me;
         }

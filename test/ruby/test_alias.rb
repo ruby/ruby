@@ -315,6 +315,25 @@ class TestAlias < Test::Unit::TestCase
     2.times { assert_equal(1, call.(o)) }
   end
 
+  def test_alias_same_definition_after_cache_clear
+    a = Class.new { def m = 1 }
+    b = Class.new(a)
+    c = Class.new(b)
+    b.define_method(:n, a.instance_method(:m))
+    b.send(:private, :n)
+    3.times { c.new.send(:n) }
+    b.alias_method :n, :m
+    assert_nil(b.instance_method(:n).super_method)
+
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      50.times { Object == Object }
+      Module.class_eval { alias_method :==, :equal? }
+      assert_nil(Object.method(:==).super_method)
+      assert_nil(Module.instance_method(:==).super_method)
+    end;
+  end
+
   def test_alias_memory_leak
     assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true)
     begin;
