@@ -423,6 +423,14 @@ require 'json/common'
 #   JSON.dump defaults +allow_nan+ to +false+ when +rfc8785+ is enabled.
 #   JSON::Fragment contents are inserted as is; the caller must ensure they are canonical.
 #
+#   With +rfc8785+, distinct integers can round to the same number.
+#   To preserve large integer identifiers exactly, pass them as decimal strings
+#   (see {RFC 8785, Appendix D}[https://www.rfc-editor.org/rfc/rfc8785.html#section-appendix.d]).
+#
+#     ids = [2**53, 2**53 + 1]
+#     JSON.generate(ids, rfc8785: true)             # => '[9007199254740992,9007199254740992]'
+#     JSON.generate(ids.map(&:to_s), rfc8785: true) # => '["9007199254740992","9007199254740993"]'
+#
 # In this example, +obj+ is used first to generate the shortest
 # \JSON data (no whitespace), then again with all formatting options
 # specified:
