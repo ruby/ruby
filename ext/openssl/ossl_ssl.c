@@ -2947,12 +2947,13 @@ bio_bread0(VALUE args_)
         args->ret = len;
     }
     else if (NIL_P(ret)) {
-#if OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)
+#if (OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)) || defined(OPENSSL_IS_AWSLC)
         /*
-         * Only needed for OpenSSL 3.x. OpenSSL 4.x will automatically handle
-         * it based on the return value of 0 in the BIO layer.
+         * Only needed for OpenSSL 3.x and AWS-LC. OpenSSL 4.x will
+         * automatically handle it based on the return value of 0 in the BIO
+         * layer.
          *
-         * OpenSSL 1.1.1, LibreSSL, and AWS-LC don't use BIO_eof().
+         * OpenSSL 1.1.1 and LibreSSL don't use BIO_eof().
          */
         BIO_set_flags(args->bio, BIO_FLAGS_IN_EOF);
 #endif
@@ -2987,7 +2988,7 @@ static long
 bio_ctrl(BIO *bio, int cmd, long larg, void *parg)
 {
     switch (cmd) {
-#if OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)
+#if (OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)) || defined(OPENSSL_IS_AWSLC)
       case BIO_CTRL_EOF:
         return BIO_test_flags(bio, BIO_FLAGS_IN_EOF) != 0;
 #endif
