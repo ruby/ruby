@@ -2692,6 +2692,36 @@ fn test_send_symbol_block_arg_with_refinements_activated_after_compile() {
 }
 
 #[test]
+fn test_send_symbol_block_arg_in_bmethod_with_refinements() {
+    assert_snapshot!(inspect("
+        module Doubling
+          refine(Integer) { def double = self * 2 }
+        end
+        class Integer
+          def double = :unrefined
+        end
+        def foo = yield 3
+        class Refined
+          using Doubling
+          define_method(:iseq) { foo(&:double) }
+          define_method(:cfunc) { [3].flat_map(&:double) }
+          define_method(:nested) { [[3]].map { |a| a.flat_map(&:double) } }
+          def self.call(other) = [other.iseq, other.cfunc]
+        end
+        class Unrefined
+          define_method(:iseq) { foo(&:double) }
+          define_method(:cfunc) { [3].flat_map(&:double) }
+        end
+        refined = Refined.new
+        unrefined = Unrefined.new
+        test = -> { [refined.iseq, refined.cfunc, refined.nested, unrefined.iseq, unrefined.cfunc, Refined.call(unrefined)] }
+        test.()
+        test.()
+        test.()
+    "), @"[6, [6], [[6]], :unrefined, [:unrefined], [:unrefined, [:unrefined]]]");
+}
+
+#[test]
 fn test_send_symbol_block_arg_to_proc_redefined_with_itself_keeps_proc_identity() {
     assert_snapshot!(inspect("
         SYMS = 200.times.map { |i| :\"evict_#{i}\" }
