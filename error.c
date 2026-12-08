@@ -538,78 +538,53 @@ rb_ec_defer_warnings_end(rb_execution_context_t *ec)
     ec->deferred_warnings.depth--;
 }
 
-static void
-warn_cstr(const char *file, int line, const char *msg)
+PRINTF_ARGS(static VALUE deferrable_warning_string(const char *file, int line, const char *fmt, ...), 3, 4);
+static VALUE
+deferrable_warning_string(const char *file, int line, const char *fmt, ...)
 {
-    if (file == NULL)
-        rb_warn("%s", msg);
-    else
-        rb_compile_warn(file, line, "%s", msg);
+    va_list args;
+    va_start(args, fmt);
+    VALUE str = file ? warn_vsprintf(NULL, file, line, fmt, args) : warning_string(0, fmt, args);
+    va_end(args);
+    return str;
 }
 
-/* Doesn't raise while the warnings are deferred. */
+/* Doesn't raise while the warnings are deferred, except NoMemoryError. */
 void
 rb_ec_warn_deferrable(rb_execution_context_t *ec, const char *file, int line, const char *msg)
 {
+    if (NIL_P(ruby_verbose)) return;
+
+    VALUE str = deferrable_warning_string(file, line, "%s", msg);
+
     if (ec->deferred_warnings.depth == 0) {
-        warn_cstr(file, line, msg);
+        rb_write_warning_str(str);
         return;
     }
-
-    size_t msg_size = strlen(msg) + 1;
-    size_t file_size = file ? strlen(file) + 1 : 0;
-    /* not xmalloc(), which raises */
-    char *buf = malloc(msg_size + file_size);
-    if (!buf) return;
-    memcpy(buf, msg, msg_size);
-    if (file) memcpy(buf + msg_size, file, file_size);
-
-    struct rb_deferred_warning warning = {buf, file ? buf + msg_size : NULL, line};
-    rb_darray_append_without_gc(&ec->deferred_warnings.list, warning);
-}
-
-static void
-deferred_warnings_free(rb_deferred_warnings_t list)
-{
-    struct rb_deferred_warning *warning;
-    rb_darray_foreach(list, i, warning) {
-        free(warning->msg);
+    if (!RTEST(ec->deferred_warnings.list)) {
+        ec->deferred_warnings.list = rb_ary_hidden_new(1);
     }
-    rb_darray_free_without_gc(list);
+    rb_ary_push(ec->deferred_warnings.list, str);
 }
 
 void
 rb_ec_emit_deferred_warnings(rb_execution_context_t *ec)
 {
-    rb_deferred_warnings_t list = ec->deferred_warnings.list;
-    if (!list) return;
+    VALUE list = ec->deferred_warnings.list;
+    if (!RTEST(list)) return;
 
-    /* copied first, as Warning.warn may raise or defer more warnings */
-    VALUE warnings = rb_ary_new_capa(rb_darray_size(list) * 3);
-    struct rb_deferred_warning *warning;
-    rb_darray_foreach(list, i, warning) {
-        rb_ary_push(warnings, rb_str_new_cstr(warning->msg));
-        rb_ary_push(warnings, warning->file ? rb_str_new_cstr(warning->file) : Qnil);
-        rb_ary_push(warnings, INT2NUM(warning->line));
+    /* Warning.warn may raise or defer more warnings */
+    ec->deferred_warnings.list = Qfalse;
+    for (long i = 0; i < RARRAY_LEN(list); i++) {
+        rb_write_warning_str(RARRAY_AREF(list, i));
     }
-    ec->deferred_warnings.list = NULL;
-    deferred_warnings_free(list);
-
-    for (long i = 0; i < RARRAY_LEN(warnings); i += 3) {
-        VALUE file = RARRAY_AREF(warnings, i + 1);
-        warn_cstr(NIL_P(file) ? NULL : RSTRING_PTR(file),
-                  NUM2INT(RARRAY_AREF(warnings, i + 2)),
-                  RSTRING_PTR(RARRAY_AREF(warnings, i)));
-    }
-    RB_GC_GUARD(warnings);
+    RB_GC_GUARD(list);
 }
 
 void
 rb_ec_discard_deferred_warnings(rb_execution_context_t *ec)
 {
-    rb_deferred_warnings_t list = ec->deferred_warnings.list;
-    ec->deferred_warnings.list = NULL;
-    deferred_warnings_free(list);
+    ec->deferred_warnings.list = Qfalse;
 }
 
 #if 0

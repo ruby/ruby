@@ -4190,6 +4190,7 @@ rb_execution_context_mark_ctx(const struct rb_gc_mark_ctx *ctx, const rb_executi
     rb_gc_mark_ctx(ctx, ec->local_storage_recursive_hash);
     rb_gc_mark_ctx(ctx, ec->local_storage_recursive_hash_for_trace);
     rb_gc_mark_ctx(ctx, ec->private_const_reference);
+    rb_gc_mark_ctx(ctx, ec->deferred_warnings.list);
 
     rb_gc_mark_movable_ctx(ctx, ec->storage);
 }
