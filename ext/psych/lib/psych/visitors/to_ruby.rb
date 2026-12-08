@@ -153,8 +153,13 @@ module Psych
         when nil
           register_empty(o)
         when '!omap', 'tag:yaml.org,2002:omap'
-          map = register(o, Psych::Omap.new)
+          map = register(o, class_loader.psych_omap.new)
           o.children.each { |a|
+            # An entry with a single child would be built twice, as key and
+            # as value, which is exponential when such entries are nested.
+            unless a.children&.length == 2
+              raise TypeError, "Invalid !omap entry: expected a single key/value pair"
+            end
             map[accept(a.children.first)] = accept a.children.last
           }
           map
