@@ -524,7 +524,7 @@ enum_size_over_p(VALUE obj, rb_len_t n)
  *
  *   (0..9).select {|element| element % 3 == 0 } # => [0, 3, 6, 9]
  *   a = {foo: 0, bar: 1, baz: 2}.select {|key, value| key.start_with?('b') }
- *   a # => {:bar=>1, :baz=>2}
+ *   a # => {bar: 1, baz: 2}
  *
  * With no block given, returns an Enumerator.
  *
