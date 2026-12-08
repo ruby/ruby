@@ -347,6 +347,8 @@ int ruby_vsnprintf(char *str, size_t n, char const *fmt, va_list ap);
  * ```
  *
  * Which fixes the problem.
+ *
+ * @{
  */
 
 /**
