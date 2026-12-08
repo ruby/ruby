@@ -13990,22 +13990,20 @@ mod hir_opt_tests {
           v5:BasicObject = LoadArg :self@0
           Jump bb3(v5)
         bb3(v8:BasicObject):
-          v39:NilClass = Const Value(nil)
+          v38:NilClass = Const Value(nil)
           v13:StaticSymbol[:to_s] = Const Value(VALUE(0x1000))
           PatchPoint RootBoxOnly
           PatchPoint MethodRedefined(Symbol@0x1008, to_proc@0x1010, cme:0x1018)
-          v30:CallableMethodEntry[VALUE(0x1018)] = Const Value(VALUE(0x1018))
-          v31:CUInt64 = LoadField v30, :RBASIC_FLAGS@0x1040
-          v32:CUInt64 = GuardAnyBitSet v31, METHOD_ENTRY_BASIC_FLAG=CUInt64(524288) recompile
-          v33:CPtr = GetCref
-          v34:RubyValue = LoadField v33, :refinements@0x1041
-          v35:NilClass = GuardBitEquals v34, Value(nil) recompile
-          PatchPoint MethodRedefined(Object@0x1048, foo@0x1050, cme:0x1058)
-          v37:ObjectSubclass[class_exact*:Object@VALUE(0x1048)] = GuardType v8, ObjectSubclass[class_exact*:Object@VALUE(0x1048)] recompile
-          v38:BasicObject = SendDirect v37, &v13, :foo (0x1080)
+          v31:CPtr = GetEP 0
+          v32:CPtr = GetCref v31
+          v33:RubyValue = LoadField v32, :refinements@0x1040
+          v34:NilClass = GuardBitEquals v33, Value(nil) recompile
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1048, foo@0x1050, cme:0x1058)
+          v36:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v8, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          v37:BasicObject = SendDirect v36, &v13, :foo (0x1080)
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v38
+          Return v37
         ");
     }
 
@@ -14069,18 +14067,16 @@ mod hir_opt_tests {
           v24:StaticSymbol = GuardType v10, StaticSymbol recompile
           PatchPoint RootBoxOnly
           PatchPoint MethodRedefined(Symbol@0x1008, to_proc@0x1010, cme:0x1018)
-          v28:CallableMethodEntry[VALUE(0x1018)] = Const Value(VALUE(0x1018))
-          v29:CUInt64 = LoadField v28, :RBASIC_FLAGS@0x1040
-          v30:CUInt64 = GuardAnyBitSet v29, METHOD_ENTRY_BASIC_FLAG=CUInt64(524288) recompile
-          v31:CPtr = GetCref
-          v32:RubyValue = LoadField v31, :refinements@0x1041
-          v33:NilClass = GuardBitEquals v32, Value(nil) recompile
-          PatchPoint MethodRedefined(Object@0x1048, foo@0x1050, cme:0x1058)
-          v35:ObjectSubclass[class_exact*:Object@VALUE(0x1048)] = GuardType v9, ObjectSubclass[class_exact*:Object@VALUE(0x1048)] recompile
-          v36:BasicObject = SendDirect v35, &v24, :foo (0x1080)
+          v29:CPtr = GetEP 0
+          v30:CPtr = GetCref v29
+          v31:RubyValue = LoadField v30, :refinements@0x1040
+          v32:NilClass = GuardBitEquals v31, Value(nil) recompile
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1048, foo@0x1050, cme:0x1058)
+          v34:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          v35:BasicObject = SendDirect v34, &v24, :foo (0x1080)
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v36
+          Return v35
         ");
     }
 
@@ -14137,18 +14133,16 @@ mod hir_opt_tests {
           PatchPoint NoSingletonClass(Array@0x1010)
           PatchPoint RootBoxOnly
           PatchPoint MethodRedefined(Symbol@0x1018, to_proc@0x1020, cme:0x1028)
-          v29:CallableMethodEntry[VALUE(0x1028)] = Const Value(VALUE(0x1028))
-          v30:CUInt64 = LoadField v29, :RBASIC_FLAGS@0x1050
-          v31:CUInt64 = GuardAnyBitSet v30, METHOD_ENTRY_BASIC_FLAG=CUInt64(524288) recompile
-          v32:CPtr = GetCref
-          v33:RubyValue = LoadField v32, :refinements@0x1051
-          v34:NilClass = GuardBitEquals v33, Value(nil) recompile
-          PatchPoint MethodRedefined(Array@0x1010, reject@0x1052, cme:0x1058)
-          v37:ArrayExact = GuardType v10, ArrayExact recompile
-          v38:BasicObject = CCallWithFrame v37, :Array#reject@0x1080, block=&v15
+          v30:CPtr = GetEP 0
+          v31:CPtr = GetCref v30
+          v32:RubyValue = LoadField v31, :refinements@0x1050
+          v33:NilClass = GuardBitEquals v32, Value(nil) recompile
+          PatchPoint MethodRedefined(Array@0x1010, reject@0x1051, cme:0x1058)
+          v36:ArrayExact = GuardType v10, ArrayExact recompile
+          v37:BasicObject = CCallWithFrame v36, :Array#reject@0x1080, block=&v15
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v38
+          Return v37
         ");
     }
 
@@ -14209,18 +14203,16 @@ mod hir_opt_tests {
           PatchPoint NoSingletonClass(Array@0x1010)
           PatchPoint RootBoxOnly
           PatchPoint MethodRedefined(Symbol@0x1018, to_proc@0x1020, cme:0x1028)
-          v29:CallableMethodEntry[VALUE(0x1028)] = Const Value(VALUE(0x1028))
-          v30:CUInt64 = LoadField v29, :RBASIC_FLAGS@0x1050
-          v31:CUInt64 = GuardAnyBitSet v30, METHOD_ENTRY_BASIC_FLAG=CUInt64(524288) recompile
-          v32:CPtr = GetCref
-          v33:RubyValue = LoadField v32, :refinements@0x1051
-          v34:NilClass = GuardBitEquals v33, Value(nil) recompile
-          PatchPoint MethodRedefined(Array@0x1010, sum@0x1052, cme:0x1058)
-          v37:ArrayExact = GuardType v10, ArrayExact recompile
-          v38:BasicObject = CCallVariadic v37, :Array#sum@0x1080, block=&v15
+          v30:CPtr = GetEP 0
+          v31:CPtr = GetCref v30
+          v32:RubyValue = LoadField v31, :refinements@0x1050
+          v33:NilClass = GuardBitEquals v32, Value(nil) recompile
+          PatchPoint MethodRedefined(Array@0x1010, sum@0x1051, cme:0x1058)
+          v36:ArrayExact = GuardType v10, ArrayExact recompile
+          v37:BasicObject = CCallVariadic v36, :Array#sum@0x1080, block=&v15
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v38
+          Return v37
         ");
     }
 
