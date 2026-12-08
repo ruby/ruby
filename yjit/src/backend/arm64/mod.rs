@@ -254,8 +254,8 @@ impl Assembler
                     if mem_disp_fits_bits(mem.disp) {
                         opnd
                     } else {
-                        let base = split_lea_operand(asm, opnd);
-                        Opnd::mem(64, base, 0)
+                        let base = split_lea_operand(asm, Opnd::Mem(Mem { num_bits: 64, ..mem }));
+                        Opnd::mem(mem.num_bits, base, 0)
                     }
                 },
                 _ => unreachable!("Can only split memory addresses.")
@@ -1537,6 +1537,51 @@ mod tests {
 
         // Assert that three instructions were written: MOVZ, ADD, LDUR, and STUR.
         assert_eq!(16, cb.get_write_pos());
+    }
+
+    #[test]
+    fn test_emit_load_16b_mem_disp_does_not_fit_into_load() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd = asm.load(Opnd::mem(16, SP, 264));
+        asm.store(Opnd::mem(16, SP, 0), opnd);
+        asm.compile_with_num_regs(&mut cb, 1);
+
+        assert_disasm!(cb, "ab2204916b014078ab020078", {"
+            0x0: add x11, x21, #0x108
+            0x4: ldurh w11, [x11]
+            0x8: sturh w11, [x21]
+        "});
+    }
+
+    #[test]
+    fn test_emit_load_32b_mem_disp_does_not_fit_into_load() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd = asm.load(Opnd::mem(32, SP, 264));
+        asm.store(Opnd::mem(32, SP, 0), opnd);
+        asm.compile_with_num_regs(&mut cb, 1);
+
+        assert_disasm!(cb, "ab2204916b0140b8ab0200b8", {"
+            0x0: add x11, x21, #0x108
+            0x4: ldur w11, [x11]
+            0x8: stur w11, [x21]
+        "});
+    }
+
+    #[test]
+    fn test_emit_load_64b_mem_disp_does_not_fit_into_load() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd = asm.load(Opnd::mem(64, SP, 264));
+        asm.store(Opnd::mem(64, SP, 0), opnd);
+        asm.compile_with_num_regs(&mut cb, 1);
+
+        assert_disasm!(cb, "ab2204916b0140f8ab0200f8", {"
+            0x0: add x11, x21, #0x108
+            0x4: ldur x11, [x11]
+            0x8: stur x11, [x21]
+        "});
     }
 
     #[test]

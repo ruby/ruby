@@ -5743,3 +5743,12 @@ assert_equal "true", %q{
   end
   test
 }
+
+# regression test for loading a narrow memory operand at a large stack displacement on arm64
+# [Bug #22736]
+assert_equal ':sym', %q{
+  # The static Symbol guard reads the low byte of the receiver, which is
+  # more than 255 bytes above SP after pushing 32 values without saving SP.
+  eval("def deep_receiver(sym) = [#{'nil, ' * 32}sym.itself].last")
+  deep_receiver(:sym).inspect
+}
