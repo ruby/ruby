@@ -13,12 +13,13 @@
 //! See [`FrameLayout`] for a diagram of a frame and where its EP and BP point.
 
 use std::mem::{offset_of, size_of};
-use std::ops::Range;
+use std::num::TryFromIntError;
+use std::ops::{Range, SubAssign};
 
 use crate::backend::lir::{CFP, Opnd, SP};
 use crate::cast::IntoUsize;
 use crate::cruby::{
-    IseqAccess, IseqPtr, SIZEOF_VALUE, SIZEOF_VALUE_I32, VALUE_BITS, VM_ENV_DATA_INDEX_FLAGS,
+    IseqAccess, IseqPtr, SIZEOF_VALUE, SIZEOF_VALUE_I32, VALUE, VALUE_BITS, VM_ENV_DATA_INDEX_FLAGS,
     VM_ENV_DATA_INDEX_ME_CREF, VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_SIZE, get_iseq_body_local_table_size,
     rb_control_frame_t, rb_get_iseq_flags_forwardable,
 };
@@ -37,18 +38,18 @@ pub enum EnvField {
 }
 
 impl EnvField {
-    /// Returns the field's index relative to EP.
-    fn index(self) -> i32 {
-        match self {
+    /// Returns the field's slot relative to EP.
+    fn slot(self) -> EPSlot {
+        EPSlot(match self {
             Self::MeCref => VM_ENV_DATA_INDEX_ME_CREF,
             Self::Specval => VM_ENV_DATA_INDEX_SPECVAL,
             Self::Flags => i32::try_from(VM_ENV_DATA_INDEX_FLAGS).unwrap(),
-        }
+        })
     }
 
     /// Returns the field's byte displacement from EP.
     pub fn disp(self) -> i32 {
-        slot_disp(self.index())
+        self.slot().disp()
     }
 }
 
@@ -57,24 +58,96 @@ impl EnvField {
 /// EP. This converts between EP-relative and BP-relative slot indexes.
 const EP_TO_BP_SLOTS: i32 = 1;
 
+/// Identifies a slot by its index relative to an EP, counted in `VALUE`s. Index 0 is the flags
+/// slot, and the other environment data fields and the locals have negative indexes.
+///
+/// This and [`BPSlot`] are types of their own so that neither can be passed for the other, or
+/// for a byte displacement. An `EPSlot` converts to an operand holding its index, which is what
+/// C functions that index an environment take, such as `rb_vm_env_write()`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EPSlot(i32);
+
+impl EPSlot {
+    /// Returns the slot's byte displacement from EP.
+    const fn disp(self) -> i32 {
+        slot_disp(self.0)
+    }
+
+    /// Returns the same slot relative to the frame's BP, while its environment is on the stack.
+    const fn to_bp(self) -> BPSlot {
+        BPSlot(self.0 - EP_TO_BP_SLOTS)
+    }
+}
+
+impl From<EPSlot> for Opnd {
+    fn from(slot: EPSlot) -> Self {
+        slot.0.into()
+    }
+}
+
+/// Identifies a VM stack slot by its index relative to BP, counted in `VALUE`s. Index 0 is the
+/// bottom of the frame's operand stack, and its environment and locals have negative indexes.
+///
+/// ZJIT keeps BP in its SP register, so [`sp_slot`] takes a `BPSlot`. A `usize` count of slots
+/// above BP converts to a `BPSlot`. A signed integer could be an EP-relative index or a byte
+/// displacement, so there's no conversion from `i32`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BPSlot(i32);
+
+impl BPSlot {
+    /// Returns the slot's byte displacement from BP.
+    const fn disp(self) -> i32 {
+        slot_disp(self.0)
+    }
+
+    /// Returns the same slot relative to the frame's EP, while its environment is on the stack.
+    const fn to_ep(self) -> EPSlot {
+        EPSlot(self.0 + EP_TO_BP_SLOTS)
+    }
+
+    /// Returns the slot's address in a frame whose BP is `bp`.
+    ///
+    /// # Safety
+    ///
+    /// The slot has to be within the VM stack that `bp` points into.
+    pub unsafe fn ptr_from(self, bp: *mut VALUE) -> *mut VALUE {
+        unsafe { bp.offset(isize::try_from(self.0).unwrap()) }
+    }
+}
+
+impl TryFrom<usize> for BPSlot {
+    type Error = TryFromIntError;
+
+    fn try_from(slots_above_bp: usize) -> Result<Self, Self::Error> {
+        i32::try_from(slots_above_bp).map(BPSlot)
+    }
+}
+
+impl SubAssign<usize> for BPSlot {
+    /// Moves down the VM stack by a count of slots.
+    fn sub_assign(&mut self, slots: usize) {
+        self.0 -= i32::try_from(slots).expect("VM stack slot count does not fit in i32");
+    }
+}
+
 /// Returns the slot index, relative to EP, of the local variable that's `ep_offset` slots below
 /// EP. The result is negative because locals sit below EP. This panics if the offset is too
 /// small to reach a local, since it would land on one of the environment data fields instead.
-pub fn ep_local_slot(ep_offset: i32) -> i32 {
+pub fn ep_local_slot(ep_offset: i32) -> EPSlot {
     assert!(ep_offset >= i32::try_from(VM_ENV_DATA_SIZE).unwrap(), "EP offset does not address a local");
-    -ep_offset
+    EPSlot(-ep_offset)
 }
 
 /// Returns the byte displacement from EP of the local variable that's `ep_offset` slots below EP.
 pub fn ep_local_disp(ep_offset: i32) -> i32 {
-    slot_disp(ep_local_slot(ep_offset))
+    ep_local_slot(ep_offset).disp()
 }
 
 /// Returns the byte displacement from BP of the local variable that's `ep_offset` slots below EP.
 /// This is only for frames whose EP hasn't escaped, which the `ep_escaped` checks in HIR
 /// construction guard. Once the environment is on the heap, the local has to be reached through EP.
 pub fn bp_local_disp(ep_offset: i32) -> i32 {
-    ep_local_disp(ep_offset) - slot_disp(EP_TO_BP_SLOTS)
+    ep_local_slot(ep_offset).to_bp().disp()
 }
 
 /// Returns the number of slots between the start of a frame's local table and its BP. That's
@@ -89,8 +162,8 @@ fn locals_to_bp_slots(local_table_size: usize) -> usize {
 
 /// Returns the slot index, relative to BP, of the start of a frame's local table. Unlike
 /// [`local_idx_to_bp_slot`], this has an answer for an ISEQ without any locals.
-pub fn locals_base_bp_slot(local_table_size: usize) -> i32 {
-    -i32::try_from(locals_to_bp_slots(local_table_size)).expect("local table does not fit in i32")
+pub fn locals_base_bp_slot(local_table_size: usize) -> BPSlot {
+    BPSlot(-i32::try_from(locals_to_bp_slots(local_table_size)).expect("local table does not fit in i32"))
 }
 
 /// Returns the slot index, relative to BP, of the local variable at `local_idx` in a frame whose
@@ -98,16 +171,17 @@ pub fn locals_base_bp_slot(local_table_size: usize) -> i32 {
 ///
 /// The function stub uses this to find the callee's locals. All it has to work from is the
 /// callee's ISEQ and its SP register.
-pub fn local_idx_to_bp_slot(local_table_size: usize, local_idx: usize) -> i32 {
+pub fn local_idx_to_bp_slot(local_table_size: usize, local_idx: usize) -> BPSlot {
     assert!(local_idx < local_table_size, "local {local_idx} is outside the {local_table_size} locals");
-    locals_base_bp_slot(local_table_size) + i32::try_from(local_idx).unwrap()
+    BPSlot(locals_base_bp_slot(local_table_size).0 + i32::try_from(local_idx).unwrap())
 }
 
 /// Returns a local's bytecode operand, measured in slots below EP rather than below BP. This is
 /// the inverse of [`ep_offset_to_local_idx`], which illustrates the layout.
 pub fn local_idx_to_ep_offset(iseq: IseqPtr, local_idx: usize) -> i32 {
     let size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
-    -local_idx_to_bp_slot(size, local_idx) - EP_TO_BP_SLOTS
+    // An EP offset counts slots below EP, so it's the EP-relative index negated.
+    -local_idx_to_bp_slot(size, local_idx).to_ep().0
 }
 
 /// Decodes a bytecode local operand against the ISEQ that owns the local table.
@@ -138,13 +212,14 @@ const fn struct_disp(bytes: usize) -> i32 {
     bytes as i32
 }
 
-/// Returns the VM stack slot `idx` VALUEs above the SP register as a memory operand. Slot 0 is the
-/// bottom of the current frame's operand stack, and negative indexes reach into its environment.
+/// Returns the VM stack slot at `slot` as a memory operand addressed from the SP register. `slot`
+/// is a [`BPSlot`] or an unsigned count of slots above the SP register. Slot 0 is the bottom of
+/// the current frame's operand stack, and negative indexes reach into its environment.
 ///
 /// Pass the result to `lea` when you want the address of the slot rather than its contents.
-pub fn sp_slot(idx: impl TryInto<i32>) -> Opnd {
-    let idx = idx.try_into().unwrap_or_else(|_| panic!("VM stack slot index does not fit in i32"));
-    Opnd::mem(VALUE_BITS, SP, slot_disp(idx))
+pub fn sp_slot(slot: impl TryInto<BPSlot>) -> Opnd {
+    let slot = slot.try_into().unwrap_or_else(|_| panic!("VM stack slot index does not fit in i32"));
+    Opnd::mem(VALUE_BITS, SP, slot.disp())
 }
 
 /// Addresses an `rb_control_frame_t` relative to the CFP register. Each accessor returns the
@@ -299,8 +374,10 @@ impl FrameLayout {
 
     /// Returns the operand for `field` in the new frame's environment.
     pub fn env_slot(self, field: EnvField) -> Opnd {
-        let bp = i32::try_from(self.sp_idx()).expect("frame layout does not fit in i32");
-        sp_slot(bp - EP_TO_BP_SLOTS + field.index())
+        // The field slot is relative to the callee's BP after `to_bp()`. `frame_bp` locates
+        // that BP relative to the caller's BP, which is still in the SP register.
+        let frame_bp = BPSlot::try_from(self.sp_idx()).expect("frame layout does not fit in i32");
+        sp_slot(BPSlot(frame_bp.0 + field.slot().to_bp().0))
     }
 
     /// Returns the flags slot, where the new frame's EP points. Pass it to `lea` to get `cfp->ep`.
