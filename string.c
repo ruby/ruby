@@ -4361,7 +4361,7 @@ rb_ascii8bit_appendable_encoding_index(rb_encoding *enc, unsigned int code)
 
 /*
  *  call-seq:
- *    prepend(*other_strings) -> new_string
+ *    prepend(*other_strings) -> self
  *
  *  Prefixes to +self+ the concatenation of the given +other_strings+; returns +self+:
  *
