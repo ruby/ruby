@@ -3,6 +3,11 @@ require 'test/unit'
 require 'tempfile'
 
 class TestException < Test::Unit::TestCase
+  def test_abstract_method_error
+    assert_equal(ScriptError, AbstractMethodError.superclass)
+    assert_kind_of(AbstractMethodError, AbstractMethodError.new)
+  end
+
   def test_exception_rescued
     begin
       raise "this must be handled"
