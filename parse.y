@@ -779,9 +779,9 @@ string_buffer_append(struct parser_params *p, rb_parser_string_t *str)
 {
     parser_string_buffer_t *buf = &p->lex.string_buffer;
 
-    if (buf->head->used >= buf->head->len) {
+    if (buf->last->used >= buf->last->len) {
         parser_string_buffer_elem_t *elem;
-        long n = buf->head->len * 2;
+        long n = buf->last->len * 2;
         const size_t size = offsetof(parser_string_buffer_elem_t, buf) + sizeof(rb_parser_string_t *) * n;
 
         elem = xmalloc(size);

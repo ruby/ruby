@@ -252,10 +252,9 @@ ast_newnode_in_bucket(rb_ast_t *ast, node_buffer_list_t *nb, size_t size, size_t
     padding = padding == alignment ? 0 : padding;
 
     if (nb->head->used + size + padding > nb->head->allocated) {
-        size_t n = nb->head->allocated * 2;
         node_buffer_elem_t *nbe;
-        nbe = rb_xmalloc_mul_add(n, sizeof(char *), offsetof(node_buffer_elem_t, buf));
-        init_node_buffer_elem(nbe, n, ruby_xmalloc);
+        nbe = rb_xmalloc_mul_add(nb->head->allocated, 2, offsetof(node_buffer_elem_t, buf));
+        init_node_buffer_elem(nbe, nb->head->allocated * 2, ruby_xmalloc);
         nbe->next = nb->head;
         nb->head = nbe;
         padding = 0; /* malloc returns aligned address then no need to add padding */
