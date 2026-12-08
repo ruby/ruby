@@ -2424,6 +2424,38 @@ class TestProc < Test::Unit::TestCase
     assert_equal(exp_lineno, lineno)
   end
 
+  def test_block_source_location_of_super
+    parent = Class.new do
+      def m(*, &block) = block.source_location[1]
+    end
+    c = Class.new(parent) do
+      def m(arg)
+        case arg
+        when :paren
+          expected = __LINE__ + 2
+          actual = super(1,
+                         2) do
+          end
+        when :zsuper
+          expected = __LINE__ + 2
+          actual = super \
+          do
+          end
+        when :command
+          expected = __LINE__ + 2
+          actual = super 1,
+                         2 do
+          end
+        end
+        [expected, actual]
+      end
+    end
+    o = c.new
+    assert_equal(*o.m(:paren))
+    assert_equal(*o.m(:zsuper))
+    assert_equal(*o.m(:command))
+  end
+
   def test_splat_without_respond_to
     def (obj = Object.new).respond_to?(m,*); false end
     [obj].each do |a, b|
