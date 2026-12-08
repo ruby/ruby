@@ -323,3 +323,133 @@ class TestNetHTTPSIdentityVerifyFailure < Test::Unit::TestCase
     assert_match(re_msg, ex.message)
   end
 end
+
+class TestNetHTTPSPQC < Test::Unit::TestCase
+  include TestNetHTTPUtils
+
+  HOST = 'localhost'
+  HOST_IP = '127.0.0.1'
+  GROUP = 'X25519MLKEM768'
+
+  CONFIG = {
+    'host' => HOST,
+    'proxy_host' => nil,
+    'proxy_port' => nil,
+    'ssl_enable' => true,
+  }
+
+  # ML-KEM and ML-DSA need OpenSSL 3.5 and the openssl gem 4.0, and a system
+  # crypto policy can still keep them out of the default configuration, so
+  # probe the same handshake on a loopback before relying on them.
+  def self.pqc_credentials
+    return @pqc_credentials if defined?(@pqc_credentials)
+    @pqc_credentials = begin
+      creds = issue_credentials
+      creds if pqc_handshake?(creds)
+    rescue OpenSSL::OpenSSLError, NoMethodError, TypeError, SystemCallError
+      nil
+    end
+  end
+
+  def self.issue_credentials
+    ca_key = OpenSSL::PKey.generate_key("ML-DSA-65")
+    ca_cert = issue_cert(1, "/CN=Ruby PQC Test CA", ca_key, nil, ca_key)
+    server_key = OpenSSL::PKey.generate_key("ML-DSA-65")
+    server_cert = issue_cert(2, "/CN=#{HOST}", server_key, ca_cert, ca_key)
+    client_key = OpenSSL::PKey.generate_key("ML-DSA-65")
+    client_cert = issue_cert(3, "/CN=client", client_key, ca_cert, ca_key)
+    store = OpenSSL::X509::Store.new.tap {|s| s.add_cert(ca_cert) }
+    {store: store, server_cert: server_cert, server_key: server_key,
+     client_cert: client_cert, client_key: client_key}
+  end
+
+  def self.issue_cert(serial, subject, key, issuer_cert, issuer_key)
+    cert = OpenSSL::X509::Certificate.new
+    cert.version = 2
+    cert.serial = serial
+    cert.subject = OpenSSL::X509::Name.parse(subject)
+    cert.issuer = issuer_cert ? issuer_cert.subject : cert.subject
+    cert.public_key = key
+    cert.not_before = Time.now - 60
+    cert.not_after = Time.now + 3600
+    ef = OpenSSL::X509::ExtensionFactory.new(issuer_cert || cert, cert)
+    if issuer_cert
+      cert.add_extension(ef.create_extension("subjectAltName", "DNS:#{HOST}"))
+    else
+      cert.add_extension(ef.create_extension("basicConstraints", "CA:TRUE", true))
+      cert.add_extension(ef.create_extension("keyUsage", "keyCertSign,cRLSign", true))
+    end
+    cert.sign(issuer_key, nil)
+    cert
+  end
+
+  def self.pqc_handshake?(creds)
+    sctx = OpenSSL::SSL::SSLContext.new
+    sctx.cert = creds[:server_cert]
+    sctx.key = creds[:server_key]
+    sctx.groups = GROUP
+    sctx.cert_store = creds[:store]
+    sctx.verify_mode = OpenSSL::SSL::VERIFY_PEER | OpenSSL::SSL::VERIFY_FAIL_IF_NO_PEER_CERT
+    cctx = OpenSSL::SSL::SSLContext.new
+    cctx.cert = creds[:client_cert]
+    cctx.key = creds[:client_key]
+    cctx.cert_store = creds[:store]
+    cctx.verify_mode = OpenSSL::SSL::VERIFY_PEER
+    TCPServer.open(HOST_IP, 0) do |tcp|
+      server = Thread.new do
+        sock = tcp.accept
+        OpenSSL::SSL::SSLSocket.new(sock, sctx).accept
+        true
+      rescue OpenSSL::OpenSSLError, SystemCallError
+        false
+      ensure
+        sock&.close
+      end
+      begin
+        sock = TCPSocket.new(HOST_IP, tcp.addr[1])
+        OpenSSL::SSL::SSLSocket.new(sock, cctx).connect
+        # TLS 1.3 finishes the client side before the server has checked the
+        # client certificate, so the server decides.
+        server.join(5)&.value
+      rescue OpenSSL::OpenSSLError, SystemCallError
+        false
+      ensure
+        sock&.close
+        server.kill unless server.join(5)
+      end
+    end
+  end
+
+  def setup
+    creds = self.class.pqc_credentials
+    omit "ML-KEM and ML-DSA are not negotiable in this environment" unless creds
+    CONFIG['ssl_certificate'] = creds[:server_cert]
+    CONFIG['ssl_private_key'] = creds[:server_key]
+    CONFIG['ssl_context_params'] = {
+      groups: GROUP,
+      cert_store: creds[:store],
+      verify_mode: OpenSSL::SSL::VERIFY_PEER | OpenSSL::SSL::VERIFY_FAIL_IF_NO_PEER_CERT,
+    }
+    super
+  end
+
+  def teardown
+    super if @server
+  end
+
+  def test_get
+    creds = self.class.pqc_credentials
+    http = Net::HTTP.new(HOST, config("port"))
+    http.use_ssl = true
+    http.cert_store = creds[:store]
+    http.cert = creds[:client_cert]
+    http.key = creds[:client_key]
+    http.start {
+      socket = http.instance_variable_get(:@socket).io
+      assert_equal(GROUP, socket.group)
+      assert_equal("mldsa65", socket.peer_sigalg)
+      assert_equal(creds[:server_cert].to_der, http.peer_cert.to_der)
+      assert_equal($test_net_http_data, http.get("/").body)
+    }
+  end
+end
