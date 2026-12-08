@@ -1285,9 +1285,6 @@ mod manual_defs {
     // IVAR_CACHE_INIT in shape.h
     pub const IVAR_CACHE_INIT: u64 = u64::MAX;
 
-    // IMEMO_FL_USER2, the flag METHOD_ENTRY_BASIC() in method.h tests
-    pub const METHOD_ENTRY_BASIC_FLAG: ruby_fl_type = RUBY_FL_USER7;
-
     // Constants from rb_cref_t in method.h
     pub const RUBY_OFFSET_CREF_REFINEMENTS: i32 = 8;
 }
@@ -1850,7 +1847,6 @@ pub(crate) mod ids {
         name: rb_mod_name
         name: RUBY_FL_FREEZE
         name: RUBY_ELTS_SHARED
-        name: METHOD_ENTRY_BASIC_FLAG
         name: U8
         name: u16
         name: U16

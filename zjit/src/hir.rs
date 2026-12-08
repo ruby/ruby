@@ -3314,6 +3314,15 @@ fn can_direct_invoke_block_iseq(iseq: IseqPtr, argc: usize) -> Result<(), SendFa
     Ok(())
 }
 
+/// Whether vm_caller_setup_arg_block() passes a Symbol block arg on unconverted, which it does
+/// while Symbol#to_proc is basic. [Function::assume_expected_cfunc] watches the same entry.
+fn symbol_to_proc_is_basic() -> bool {
+    unsafe {
+        rb_method_basic_definition_p(rb_cSymbol, ID!(to_proc)) != 0
+            && rb_zjit_cme_is_cfunc(rb_callable_method_entry(rb_cSymbol, ID!(to_proc)), rb_sym_to_proc as _)
+    }
+}
+
 impl Function {
     fn new(iseq: *const rb_iseq_t) -> Function {
         Function {
@@ -5283,7 +5292,7 @@ impl Function {
                                     let new_state = self.frame_state(state).with_replaced_args(&args, original_argc);
                                     send_frame_state = self.push_insn(block, Insn::Snapshot { state: Box::new(new_state) });
                                 } else if (statically_static_symbol || profiled_static_symbol)
-                                    && unsafe { rb_method_basic_definition_p(rb_cSymbol, ID!(to_proc)) } != 0
+                                    && symbol_to_proc_is_basic()
                                     && !invariants::non_root_box_created()
                                     && !self.policy.no_side_exits
                                     && !get_or_create_iseq_payload(self.frame_state(state).iseq).exited_for_block_arg_refinements
@@ -6754,20 +6763,9 @@ impl Function {
 
     fn gen_guards_for_symbol_block_arg(&mut self, block: BlockId, send_block: Option<BlockHandler>, state: InsnId) {
         if let Some(BlockHandler::BlockArgSymbol(_)) = send_block {
-            let cme = unsafe { rb_callable_method_entry(rb_cSymbol, ID!(to_proc)) };
             self.push_insn(block, Insn::PatchPoint { invariant: Invariant::RootBoxOnly, state });
-            self.push_insn(block, Insn::PatchPoint { invariant: Invariant::MethodRedefined { klass: unsafe { rb_cSymbol }, method: ID!(to_proc), cme }, state });
-            // Defining Symbol#to_proc with its own definition clears the flag without invalidating the entry
-            let cme = self.push_insn(block, Insn::Const { val: Const::Value(VALUE::from(cme)) });
-            let cme_flags = self.load_rbasic_flags(block, cme);
-            self.push_insn(block, Insn::GuardAnyBitSet {
-                val: cme_flags,
-                mask: Const::CUInt64(METHOD_ENTRY_BASIC_FLAG as u64),
-                mask_name: Some(ID!(METHOD_ENTRY_BASIC_FLAG)),
-                reason: Box::new(SideExitReason::UnhandledBlockArg),
-                state,
-                recompile: Some(Recompile),
-            });
+            let assumed = self.assume_expected_cfunc(block, unsafe { rb_cSymbol }, ID!(to_proc), rb_sym_to_proc as _, state);
+            assert!(assumed, "a basic Symbol#to_proc is rb_sym_to_proc");
             // With refinements in the caller's cref, vm_caller_setup_arg_block() makes a refined lambda
             let ep = self.get_ep(block, 0);
             let cref = self.push_insn(block, Insn::GetCref { ep });

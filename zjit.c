@@ -7,6 +7,7 @@
 #include "internal/class.h"
 #include "internal/fixnum.h"
 #include "internal/numeric.h"
+#include "internal/proc.h"
 #include "internal/gc.h"
 #include "internal/vm.h"
 #include "yjit.h"

@@ -1582,15 +1582,17 @@ rb_method_entry_make(VALUE klass, ID mid, VALUE defined_class, rb_method_visibil
 
         if (rb_method_definition_eq(old_def, def)) {
             /* The existing entry is reused, so a visibility change happens in
-             * place and ccs that still point at it must be invalidated. */
+             * place and ccs that still point at it must be invalidated. The
+             * entry also stops being basic, which JITs assume while it is valid. */
             bool visi_changed = METHOD_ENTRY_VISI(old_me) != visi;
+            bool basic_cleared = METHOD_ENTRY_BASIC(old_me);
             if (visi_changed) {
                 rb_vm_barrier();
                 rb_vm_check_redefinition_opt_method(old_me, klass, &warnings->performance);
             }
             old_def->no_redef_warning = TRUE;
             METHOD_ENTRY_FLAGS_SET(old_me, visi, FALSE);
-            if (visi_changed) {
+            if (visi_changed || basic_cleared) {
                 rb_clear_method_cache(klass, mid);
             }
             return old_me;
