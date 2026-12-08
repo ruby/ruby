@@ -465,7 +465,13 @@ w_float(double d, struct dump_arg *arg)
     }
     else {
         int decpt, sign, digs, len = 0;
-        char *e, *p = ruby_dtoa(d, 0, 0, &decpt, &sign, &e);
+        char *e, *p, *allocated = NULL;
+#if SIZEOF_DOUBLE == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024 && FLT_RADIX == 2
+        char scratch[17];
+        p = ruby_zmij_shortest_digits(d, scratch, &decpt, &sign, &e);
+#else
+        p = allocated = ruby_dtoa(d, 0, 0, &decpt, &sign, &e);
+#endif
         if (sign) buf[len++] = '-';
         digs = (int)(e - p);
         if (decpt < -3 || decpt > digs) {
@@ -494,7 +500,7 @@ w_float(double d, struct dump_arg *arg)
             memcpy(buf + len, p, digs);
             len += digs;
         }
-        free(p);
+        free(allocated);
         w_bytes(buf, len, arg);
     }
 }
