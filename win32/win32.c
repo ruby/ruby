@@ -4190,8 +4190,8 @@ sockaddr_eql(int af, const sockaddr_any *sock1, int len1, const sockaddr_any *so
       case AF_INET: {
         const struct sockaddr_in *s1 = &sock1->in;
         const struct sockaddr_in *s2 = &sock2->in;
-        if (len1 < sizeof(*s1)) return FALSE;
-        if (len2 < sizeof(*s2)) return FALSE;
+        if (len1 < (int)sizeof(*s1)) return FALSE;
+        if (len2 < (int)sizeof(*s2)) return FALSE;
         if (s1->sin_port != s2->sin_port) return FALSE;
         if (s1->sin_addr.s_addr != s2->sin_addr.s_addr) return FALSE;
         break;
@@ -4200,8 +4200,8 @@ sockaddr_eql(int af, const sockaddr_any *sock1, int len1, const sockaddr_any *so
       case AF_INET6: {
         const struct sockaddr_in6 *s1 = &sock1->in6;
         const struct sockaddr_in6 *s2 = &sock2->in6;
-        if (len1 < sizeof(*s1)) return FALSE;
-        if (len2 < sizeof(*s2)) return FALSE;
+        if (len1 < (int)sizeof(*s1)) return FALSE;
+        if (len2 < (int)sizeof(*s2)) return FALSE;
         if (s1->sin6_port != s2->sin6_port) return FALSE;
         if (memcmp(&s1->sin6_addr, &s2->sin6_addr, sizeof(s1->sin6_addr))) return FALSE;
         break;
