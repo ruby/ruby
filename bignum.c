@@ -1186,7 +1186,7 @@ bary_unpack_internal(BDIGIT *bdigits, size_t num_bdigits, const void *words, siz
                     zero_p = bary_2comp(dp, num_bdigits);
                     sign = zero_p ? -2 : -1;
                 }
-                else if (buf[src_size-1] >> (CHAR_BIT-1)) {
+                else if (src_size != 0 && buf[src_size-1] >> (CHAR_BIT-1)) {
                     memset((char*)dp + src_size, 0xff, dst_size - src_size);
                     bary_2comp(dp, num_bdigits);
                     sign = -1;
@@ -1233,7 +1233,7 @@ bary_unpack_internal(BDIGIT *bdigits, size_t num_bdigits, const void *words, siz
                     int zero_p = bary_2comp(dp, num_bdigits);
                     sign = zero_p ? -2 : -1;
                 }
-                else if (BDIGIT_MSB(de[-1])) {
+                else if (num_bdigits != 0 && BDIGIT_MSB(de[-1])) {
                     bary_2comp(dp, num_bdigits);
                     sign = -1;
                 }
