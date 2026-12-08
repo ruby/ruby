@@ -1714,10 +1714,30 @@ struct obj_traverse_callback_data {
 
 static int obj_traverse_i(VALUE obj, struct obj_traverse_data *data);
 
+static bool
+chain_c_only_p(const struct rb_ractor_error_chain *chain)
+{
+    return RB_VM_LOCKED_P() || (chain && chain->no_ruby);
+}
+
+static VALUE
+chain_safe_str(VALUE str, const struct rb_ractor_error_chain *chain)
+{
+    if (memchr(RSTRING_PTR(str), '\0', RSTRING_LEN(str))) return rb_str_escape(str);
+    if (!chain_c_only_p(chain) || rb_enc_str_asciionly_p(str)) return str;
+    return rb_str_escape(str);
+}
+
+static VALUE
+chain_class_name(VALUE obj, const struct rb_ractor_error_chain *chain)
+{
+    return chain_safe_str(rb_class_name(CLASS_OF(obj)), chain);
+}
+
 static VALUE
 chain_inspect_obj(VALUE obj, const struct rb_ractor_error_chain *chain)
 {
-    if (!RB_VM_LOCKED_P() && !(chain && chain->no_ruby)) {
+    if (!chain_c_only_p(chain)) {
         int state;
         VALUE str = rb_protect(rb_inspect, obj, &state);
         if (state) {
@@ -1730,9 +1750,9 @@ chain_inspect_obj(VALUE obj, const struct rb_ractor_error_chain *chain)
     if (RB_SYMBOL_P(obj)) {
         VALUE str = rb_sym2str(obj);
         if (!rb_str_symname_p(str)) {
-            str = rb_str_inspect(str);
+            str = rb_str_escape(str);
         }
-        return rb_sprintf(":%"PRIsVALUE, str);
+        return rb_sprintf(":%"PRIsVALUE, chain_safe_str(str, chain));
     }
     if (RB_FIXNUM_P(obj)) {
         return rb_fix2str(obj, 10);
@@ -1747,15 +1767,21 @@ chain_inspect_obj(VALUE obj, const struct rb_ractor_error_chain *chain)
         return rb_fstring_lit("false");
     }
     if (RB_TYPE_P(obj, T_STRING)) {
-        return rb_str_inspect(obj);
+        return chain_c_only_p(chain) ? rb_str_escape(obj) : rb_str_inspect(obj);
     }
-    return rb_any_to_s(obj);
+    return rb_sprintf("#<%"PRIsVALUE":%p>", chain_class_name(obj, chain), (void *)obj);
 }
 
 VALUE
 rb_ractor_error_chain_inspect(VALUE obj, const struct rb_ractor_error_chain *chain)
 {
     return chain_inspect_obj(obj, chain);
+}
+
+VALUE
+rb_ractor_error_chain_class_name(VALUE obj, const struct rb_ractor_error_chain *chain)
+{
+    return chain_class_name(obj, chain);
 }
 
 static int
@@ -1866,12 +1892,13 @@ obj_traverse_ivar_foreach_i(ID key, VALUE val, st_data_t ptr)
             if (name) {
                 rb_ractor_error_chain_append(d->data->chain,
                                              "\n  from %"PRIsVALUE" on an instance of %"PRIsVALUE,
-                                             name, rb_class_name(CLASS_OF(d->obj)));
+                                             chain_safe_str(name, d->data->chain),
+                                             chain_class_name(d->obj, d->data->chain));
             }
             else {
                 rb_ractor_error_chain_append(d->data->chain,
                                              "\n  from an instance of %"PRIsVALUE,
-                                             rb_class_name(CLASS_OF(d->obj)));
+                                             chain_class_name(d->obj, d->data->chain));
             }
         }
         d->stop = true;
@@ -1970,7 +1997,7 @@ obj_traverse_body(VALUE obj, struct obj_traverse_data *data)
                         rb_ractor_error_chain_append(data->chain,
                                                      "\n  from member %"PRIsVALUE" on an instance of %"PRIsVALUE"%s",
                                                      chain_inspect_obj(member_name, data->chain),
-                                                     rb_class_name(CLASS_OF(obj)),
+                                                     chain_class_name(obj, data->chain),
                                                      rb_obj_is_kind_of(obj, rb_cStruct) ? " (a Struct)" : "");
                     }
                     return 1;
