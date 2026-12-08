@@ -195,7 +195,7 @@ impl ZJITState {
             counters: Counters::default(),
             exit_counters: [0; VM_INSTRUCTION_SIZE as usize],
             send_fallback_counters: [0; VM_INSTRUCTION_SIZE as usize],
-            invariants: Invariants::default(),
+            invariants: Invariants::new(),
             assert_compiles: false,
             method_annotations,
             exit_trampoline,

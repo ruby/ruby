@@ -6763,9 +6763,9 @@ impl Function {
 
     fn gen_guards_for_symbol_block_arg(&mut self, block: BlockId, send_block: Option<BlockHandler>, state: InsnId) {
         if let Some(BlockHandler::BlockArgSymbol(_)) = send_block {
-            self.push_insn(block, Insn::PatchPoint { invariant: Invariant::RootBoxOnly, state });
-            let assumed = self.assume_expected_cfunc(block, unsafe { rb_cSymbol }, ID!(to_proc), rb_sym_to_proc as _, state);
-            assert!(assumed, "a basic Symbol#to_proc is rb_sym_to_proc");
+            let assumed = self.assume_root_box(block, state)
+                && self.assume_expected_cfunc(block, unsafe { rb_cSymbol }, ID!(to_proc), rb_sym_to_proc as _, state);
+            assert!(assumed, "checked before specializing the send");
             // With refinements in the caller's cref, vm_caller_setup_arg_block() makes a refined lambda
             let ep = self.get_ep(block, 0);
             let cref = self.push_insn(block, Insn::GetCref { ep });
