@@ -31,7 +31,12 @@ module Ruby::Prism
 
     # Ruby before ruby/ruby#19644 folded these characters by mistake, so it read
     # a name that starts with one of them as a constant.
-    CASE_FOLD_FIXED = { "ISO-8859-16" => [0xA4], "Windows-1250" => [0xD7], "Windows-1252" => [0xAF, 0xD7] }
+    CASE_FOLD_FIXED = {
+      "ISO-8859-16" => [0xA4],
+      "Windows-1250" => [0xD7],
+      "Windows-1252" => [0xAF, 0xD7],
+      "Windows-1253" => [0xB6]
+    }
 
     if !ENV["PRISM_BUILD_MINIMAL"]
       def test_case_fold_fixed_identifiers
