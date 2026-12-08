@@ -362,7 +362,18 @@ checked_insn(const void *elem)
     RUBY_ASSERT(IS_INSN(&iobj->link));
     return iobj;
 }
+
 #define IS_LABEL(link) ((link)->type == ISEQ_ELEMENT_LABEL)
+
+static inline LABEL *
+LABEL_OPERAND_AT(const void *iobj, int idx)
+{
+    RUBY_ASSERT(insn_op_type(INSN_OF(iobj), idx) == TS_OFFSET);
+    LABEL *lobj = (LABEL *)OPERAND_AT(iobj, idx);
+    RUBY_ASSERT(IS_LABEL(&lobj->link));
+    return lobj;
+}
+
 #define IS_ADJUST(link) ((link)->type == ISEQ_ELEMENT_ADJUST)
 #define IS_TRACE(link) ((link)->type == ISEQ_ELEMENT_TRACE)
 #define IS_INSN_ID(iobj, insn) (INSN_OF(iobj) == BIN(insn))
@@ -2599,7 +2610,7 @@ fix_sp_depth(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                      * entry jump, even when jump threading bypasses it. */
                     LINK_ELEMENT *prev = list->prev;
                     if (lobj->sp_from_jump && IS_INSN(prev) && IS_INSN_ID(prev, jump)) {
-                        sp = ((LABEL *)OPERAND_AT(prev, 0))->sp;
+                        sp = LABEL_OPERAND_AT(prev, 0)->sp;
                     }
                     lobj->sp = sp;
                 }
@@ -3215,7 +3226,7 @@ iseq_set_optargs_table(rb_iseq_t *iseq)
 static LINK_ELEMENT *
 get_destination_insn(INSN *iobj)
 {
-    LABEL *lobj = (LABEL *)OPERAND_AT(iobj, 0);
+    LABEL *lobj = LABEL_OPERAND_AT(iobj, 0);
     LINK_ELEMENT *list;
     rb_iseq_events_t events = 0;
 
@@ -3277,7 +3288,7 @@ get_prev_insn(INSN *iobj)
 static void
 unref_destination(INSN *iobj, int pos)
 {
-    LABEL *lobj = (LABEL *)OPERAND_AT(iobj, pos);
+    LABEL *lobj = LABEL_OPERAND_AT(iobj, pos);
     --lobj->refcnt;
     if (!lobj->refcnt) ELEM_REMOVE(&lobj->link);
 }
@@ -3285,13 +3296,12 @@ unref_destination(INSN *iobj, int pos)
 static bool
 replace_destination(INSN *dobj, INSN *nobj)
 {
-    VALUE n = OPERAND_AT(nobj, 0);
-    LABEL *dl = (LABEL *)OPERAND_AT(dobj, 0);
-    LABEL *nl = (LABEL *)n;
+    LABEL *nl = LABEL_OPERAND_AT(nobj, 0);
+    LABEL *dl = LABEL_OPERAND_AT(dobj, 0);
     if (dl == nl) return false;
     --dl->refcnt;
     ++nl->refcnt;
-    OPERAND_AT(dobj, 0) = n;
+    OPERAND_AT(dobj, 0) = (VALUE)nl;
     if (!dl->refcnt) ELEM_REMOVE(&dl->link);
     return true;
 }
@@ -3523,12 +3533,12 @@ optimize_checktype(rb_iseq_t *iseq, INSN *iobj)
     switch (INSN_OF(niobj)) {
       case BIN(branchif):
         if (OPERAND_AT(ciobj, 0) == type) {
-            dest = (LABEL *)OPERAND_AT(niobj, 0);
+            dest = LABEL_OPERAND_AT(niobj, 0);
         }
         break;
       case BIN(branchunless):
         if (OPERAND_AT(ciobj, 0) != type) {
-            dest = (LABEL *)OPERAND_AT(niobj, 0);
+            dest = LABEL_OPERAND_AT(niobj, 0);
         }
         break;
       default:
@@ -4186,7 +4196,7 @@ iseq_peephole_optimize(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_EL
             int n = FIX2INT(OPERAND_AT(iobj, 0)) + FIX2INT(OPERAND_AT(next, 0)) - 1;
             OPERAND_AT(iobj, 0) = INT2FIX(n);
             if (jump) {
-                LABEL *label = ((LABEL *)OPERAND_AT(jump, 0));
+                LABEL *label = LABEL_OPERAND_AT(jump, 0);
                 if (!--label->refcnt) {
                     ELEM_REMOVE(&label->link);
                 }
@@ -5109,7 +5119,7 @@ compile_logical(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *cond,
 
     if (LIST_INSN_SIZE_ONE(seq)) {
         INSN *insn = (INSN *)ELEM_FIRST_INSN(FIRST_ELEMENT(seq));
-        if (insn->insn_id == BIN(jump) && (LABEL *)(insn->operands[0]) == label)
+        if (IS_INSN(&insn->link) && IS_INSN_ID(insn, jump) && LABEL_OPERAND_AT(insn, 0) == label)
             return COMPILE_OK;
     }
     if (!label->refcnt) {
@@ -5195,8 +5205,8 @@ compile_branch_condition(rb_iseq_t *iseq, LINK_ANCHOR *ret, const NODE *cond,
 
             if (LIST_INSN_SIZE_ONE(cond_seq)) {
                 INSN *insn = (INSN *)ELEM_FIRST_INSN(FIRST_ELEMENT(cond_seq));
-                if (insn->insn_id == BIN(putobject)) {
-                    if (RTEST(insn->operands[0])) {
+                if (IS_INSN(&insn->link) && IS_INSN_ID(insn, putobject)) {
+                    if (RTEST(OPERAND_AT(insn, 0))) {
                         ADD_INSNL(ret, cond, jump, then_label);
                         // maybe unreachable
                         return COMPILE_OK;
@@ -7246,6 +7256,7 @@ compile_named_capture_assign(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE
         last = ret->last;
         NO_CHECK(COMPILE_POPPED(ret, "capture", RNODE_BLOCK(vars)->nd_head));
         last = last->next; /* putobject :var */
+        RUBY_ASSERT(IS_INSN_ID(last, putobject));
         cap = new_insn_send(iseq, nd_line(line_node), nd_node_id(line_node), idAREF, INT2FIX(1),
                             NULL, INT2FIX(0), NULL);
         ELEM_INSERT_PREV(last->next, (LINK_ELEMENT *)cap);
@@ -7275,6 +7286,7 @@ compile_named_capture_assign(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE
         last = ret->last;
         NO_CHECK(COMPILE_POPPED(ret, "capture", RNODE_BLOCK(vars)->nd_head));
         last = last->next; /* putobject :var */
+        RUBY_ASSERT(IS_INSN_ID(last, putobject));
         ((INSN*)last)->insn_id = BIN(putnil);
         ((INSN*)last)->operand_size = 0;
     }
