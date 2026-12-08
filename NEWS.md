@@ -370,6 +370,8 @@ They are still available on rubygems.org and can be installed with
   * 4.0.1 to [v4.1.0][bigdecimal-v4.1.0], [v4.1.1][bigdecimal-v4.1.1], [v4.1.2][bigdecimal-v4.1.2], [v4.1.3][bigdecimal-v4.1.3]
 * resolv-replace 0.2.0
   * 0.1.1 to [v0.2.0][resolv-replace-v0.2.0]
+* drb 2.3.0
+  * 2.2.3 to [v2.3.0][drb-v2.3.0]
 * nkf 0.3.0
   * 0.2.0 to [v0.3.0][nkf-v0.3.0]
 * syslog 0.4.0
@@ -1048,6 +1050,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [bigdecimal-v4.1.2]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.2
 [bigdecimal-v4.1.3]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.3
 [resolv-replace-v0.2.0]: https://github.com/ruby/resolv-replace/releases/tag/v0.2.0
+[drb-v2.3.0]: https://github.com/ruby/drb/releases/tag/v2.3.0
 [nkf-v0.3.0]: https://github.com/ruby/nkf/releases/tag/v0.3.0
 [syslog-v0.4.0]: https://github.com/ruby/syslog/releases/tag/v0.4.0
 [csv-v3.3.6]: https://github.com/ruby/csv/releases/tag/v3.3.6
