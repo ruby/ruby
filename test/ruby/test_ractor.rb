@@ -2845,6 +2845,21 @@ class TestRactor < Test::Unit::TestCase
     assert_match(/\n  from \x23<Proc:/, e2.detailed_message)
   end
 
+  def test_error_chain_escapes_nul_in_temporary_class_name
+    klass = Class.new
+    klass.set_temporary_name("a\0b")
+    obj = klass.new
+    obj.instance_variable_set(:@m, Mutex.new)
+    e = assert_unshareable([obj], exception: Ractor::Error)
+    assert_match(/from @m on an instance of a\\0b/, e.detailed_message)
+
+    e2 = assert_unshareable({ klass.new.freeze => Mutex.new }, exception: Ractor::Error)
+    assert_match(/from Hash value at key \x23<a\\0b:0x/, e2.detailed_message)
+
+    e3 = assert_unshareable(klass.new.instance_exec { -> {} })
+    assert_match(/from block's self \(an instance of a\\0b\)/, e3.detailed_message)
+  end
+
   def test_error_chain_handles_internal_ivar_ids
     err = NameError.new("msg", :x, receiver: Mutex.new)
     e = assert_unshareable([err], exception: Ractor::Error)
@@ -3027,6 +3042,41 @@ class TestRactor < Test::Unit::TestCase
                  e.detailed_message.lines[1..].map(&:chomp)
   end
 
+  def test_error_chain_escapes_mixed_encodings_across_ractors
+    assert_ractor(<<~'RUBY')
+      build_mixed = -> do
+        obj = Object.new
+        obj.instance_variable_set("@\u3042".to_sym, +"mutable")
+        obj.freeze
+        outer = Object.new
+        outer.instance_variable_set("@\xFF".b.to_sym, obj)
+        outer.freeze
+      end
+
+      MIXED = build_mixed.call
+      e = Ractor.new { MIXED rescue $! }.value
+      assert_kind_of Ractor::IsolationError, e
+      assert_include(e.detailed_message, "from @\\u3042 on an instance of Object\n  from @\\xFF on an instance of Object")
+
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |p|
+        klass = Class.new
+        obj = Object.new
+        obj.instance_variable_set("@\u3042".to_sym, +"mutable")
+        obj.freeze
+        outer = Object.new
+        outer.instance_variable_set("@\xFF".b.to_sym, obj)
+        klass.const_set(:MIXED, outer.freeze)
+        p.send(klass)
+        nil
+      end
+      klass = port.receive
+      r.join
+      e2 = assert_raise(Ractor::IsolationError) { klass::MIXED }
+      assert_include(e2.detailed_message, "from @\\u3042 on an instance of Object\n  from @\\xFF on an instance of Object")
+    RUBY
+  end
+
   def test_error_chain_from_live_ractor_never_calls_inspect
     assert_ractor(<<~'RUBY')
       $inspected = false
@@ -3152,6 +3202,7 @@ class TestRactor < Test::Unit::TestCase
         bad_key = Class.new { def inspect = raise("boom") }.new.freeze
         klass.const_set(:UNSHAREABLE, { target: [+"mutable"].freeze }.freeze)
         klass.const_set(:BAD_INSPECT, { bad_key => [+"mutable"].freeze }.freeze)
+        klass.const_set(:NUL_SYM, { :"a\0b" => [+"mutable"].freeze }.freeze)
         p.send(klass)
         nil
       end
@@ -3164,6 +3215,9 @@ class TestRactor < Test::Unit::TestCase
 
       e2 = assert_raise(Ractor::IsolationError) { klass::BAD_INSPECT }
       assert_match(/from Hash value at key \x23<\x23<Class:/, e2.detailed_message)
+
+      e3 = assert_raise(Ractor::IsolationError) { klass::NUL_SYM }
+      assert_match(/from Hash value at key :a\\0b/, e3.detailed_message)
     RUBY
   end
 
