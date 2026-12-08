@@ -1198,8 +1198,8 @@ pub enum Insn {
     /// Get the EP at the given level from the current CFP.
     GetEP { level: u32 },
 
-    /// Get the cref of the current CFP's EP, like vm_env_cref().
-    GetCref,
+    /// Get the cref for an EP, like vm_env_cref().
+    GetCref { ep: InsnId },
 
     /// Own a FrameState so that instructions can look up their dominating FrameState when
     /// generating deopt side-exits and frame reconstruction metadata. Does not directly generate
@@ -1437,7 +1437,6 @@ macro_rules! for_each_operand_impl {
             | Insn::LoadSP
             | Insn::LoadEC
             | Insn::GetEP { .. }
-            | Insn::GetCref
             | Insn::LoadSelf
             | Insn::BreakPoint | Insn::Unreachable
             | Insn::IncrCounter(_)
@@ -1774,6 +1773,9 @@ macro_rules! for_each_operand_impl {
             Insn::LoadField { recv, .. } => {
                 $visit_one!(*recv);
             }
+            Insn::GetCref { ep } => {
+                $visit_one!(*ep);
+            }
             Insn::StoreField { recv, val, .. }
             | Insn::WriteBarrier { recv, val } => {
                 $visit_one!(*recv);
@@ -1950,7 +1952,7 @@ impl Insn {
             Insn::LoadSP { .. } => effects::Empty,
             // GetEP reads from the current frame pointer (abstract_heaps::Frame) and also traverses previous frames too.
             Insn::GetEP { .. } => Effect::read_write(abstract_heaps::Memory, abstract_heaps::Empty),
-            Insn::GetCref => Effect::read_write(abstract_heaps::Memory, abstract_heaps::Empty),
+            Insn::GetCref { .. } => Effect::read_write(abstract_heaps::Memory, abstract_heaps::Empty),
             Insn::LoadSelf { .. } => Effect::read_write(abstract_heaps::Frame, abstract_heaps::Empty),
             Insn::LoadField { .. } => Effect::read_write(abstract_heaps::Memory, abstract_heaps::Empty),
             Insn::StoreField { .. } => Effect::read_write(abstract_heaps::Empty, abstract_heaps::Memory),
@@ -2601,7 +2603,7 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
             Insn::LoadEC => write!(f, "LoadEC"),
             Insn::LoadSP => write!(f, "LoadSP"),
             &Insn::GetEP { level } => write!(f, "GetEP {level}"),
-            Insn::GetCref => write!(f, "GetCref"),
+            Insn::GetCref { ep } => write!(f, "GetCref {ep}"),
             Insn::LoadSelf => write!(f, "LoadSelf"),
             &Insn::LoadField { recv, id, offset, return_type: _, num_bits: _ } => {
                 write!(f, "LoadField {recv}, :{id}@{:#x}", self.ptr_map.map_offset(offset))
@@ -4032,7 +4034,7 @@ impl Function {
             Insn::LoadSP => types::CPtr,
             Insn::LoadEC => types::CPtr,
             Insn::GetEP { .. } => types::CPtr,
-            Insn::GetCref => types::CPtr,
+            Insn::GetCref { .. } => types::CPtr,
             Insn::LoadSelf => if self.self_is_heap_object { types::HeapBasicObject } else { types::BasicObject },
             &Insn::LoadField { return_type, .. } => return_type,
             Insn::GetSpecialSymbol { .. } => types::StringExact.union(types::NilClass),
@@ -6767,7 +6769,8 @@ impl Function {
                 recompile: Some(Recompile),
             });
             // With refinements in the caller's cref, vm_caller_setup_arg_block() makes a refined lambda
-            let cref = self.push_insn(block, Insn::GetCref);
+            let ep = self.get_ep(block, 0);
+            let cref = self.push_insn(block, Insn::GetCref { ep });
             let refinements = self.load_field(block, cref, FieldName::refinements, RUBY_OFFSET_CREF_REFINEMENTS, types::RubyValue);
             self.push_insn(block, Insn::GuardBitEquals {
                 val: refinements,
@@ -8515,7 +8518,7 @@ impl Function {
             | Insn::LoadSP
             | Insn::LoadEC
             | Insn::GetEP { .. }
-            | Insn::GetCref
+            | Insn::GetCref { .. }
             | Insn::BreakPoint | Insn::Unreachable
             | Insn::LoadSelf
             | Insn::Snapshot { .. }
