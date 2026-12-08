@@ -1118,8 +1118,8 @@ pm_regexp_parse_hex_escape(pm_regexp_parser_t *parser) {
 }
 
 /**
- * A reference to a group, by its number or its name, as in \k<1>, \k<n>, \g<n>,
- * or the condition of (?(1)a|b).
+ * A reference to a group, by its number or its name, as in `\k<1>`, `\k<n>`,
+ * `\g<n>`, or the condition of (?(1)a|b).
  */
 typedef struct {
     /** The start of the number or name as it is written. */
@@ -1130,7 +1130,7 @@ typedef struct {
 
     /**
      * The number of the group, which is negative when it counts back from the
-     * reference, as in \k<-1>, or 0 when the group is named.
+     * reference, as in `\k<-1>`, or 0 when the group is named.
      */
     int32_t number;
 } pm_regexp_reference_t;
@@ -1982,7 +1982,7 @@ typedef struct {
     /** Where the class is in reading its values and ranges. */
     pm_regexp_class_state_t state;
 
-    /** Whether the last value is a set of characters, like \d. */
+    /** Whether the last value is a set of characters, like `\d`. */
     bool set;
 
     /** The last value, if it is a character. */
