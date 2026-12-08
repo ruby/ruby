@@ -240,11 +240,26 @@ module Gem
     spec = find_spec_for_exe name, exec_name, requirements
     Gem::LOADED_SPECS_MUTEX.synchronize do
       spec.activate
-      finish_resolve
+      finish_resolve unless name == "bundler" && bundler_activation_complete?
     end
     spec
   end
   private_class_method :find_and_activate_spec_for_exe
+
+  def self.bundler_activation_complete? # :nodoc:
+    return false if ENV["DEBUG_RESOLVER"] || !Gem::Specification.unresolved_deps.empty?
+
+    Gem.loaded_specs.each_value.all? do |loaded|
+      next false unless loaded.runtime_dependencies.empty?
+      next false if loaded.ignored?
+      next false unless loaded.required_ruby_version.satisfied_by?(Gem.ruby_version)
+      next false unless loaded.required_rubygems_version.satisfied_by?(Gem.rubygems_version)
+      next false unless Gem::Platform.installable?(loaded)
+
+      installed = Gem::Specification.find_all_by_name(loaded.name, "= #{loaded.version}")
+      installed.one? && installed.first.equal?(loaded)
+    end
+  end
 
   def self.find_spec_for_exe(name, exec_name, requirements)
     raise ArgumentError, "you must supply exec_name" unless exec_name
