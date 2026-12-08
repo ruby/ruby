@@ -1113,6 +1113,26 @@ class TestGemCommandsUpdateCommand < Gem::TestCase
     assert_includes captured, "setup.rb"
   end
 
+  def test_install_rubygems_fails_when_setup_fails
+    version = Gem::Version.new("99.0.0")
+    update_dir = File.join @tempdir, "gems", "rubygems-update-#{version}"
+    FileUtils.mkdir_p update_dir
+
+    spec = Struct.new(:version, :base_dir).new(version, @tempdir)
+
+    @cmd.define_singleton_method(:system) {|*| false }
+
+    e = assert_raise Gem::MockGemUi::TermError do
+      use_ui @ui do
+        @cmd.install_rubygems(spec)
+      end
+    end
+
+    assert_equal 1, e.exit_code
+    assert_equal "Installing RubyGems 99.0.0\n", @ui.output
+    assert_equal "ERROR:  RubyGems 99.0.0 could not be installed\n", @ui.error
+  end
+
   def test_update_rubygems_arguments
     @cmd.options[:system] = true
 

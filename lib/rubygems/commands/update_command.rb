@@ -257,20 +257,23 @@ command to remove old versions.
 
     update_dir = File.join spec.base_dir, "gems", "rubygems-update-#{version}"
 
-    Dir.chdir update_dir do
+    installed = Dir.chdir update_dir do
       say "Installing RubyGems #{version}" unless options[:silent]
 
-      installed = preparing_gem_layout_for(version) do
+      preparing_gem_layout_for(version) do
         # Gem.ruby is quoted if it contains whitespace, so split it into argv
         # elements to keep the quotes out of the spawned command.
         require "shellwords"
         system(*Shellwords.split(Gem.ruby), "--disable-gems", "setup.rb", *args)
       end
-
-      unless options[:silent]
-        say "RubyGems system software updated" if installed
-      end
     end
+
+    unless installed
+      alert_error "RubyGems #{version} could not be installed"
+      terminate_interaction 1
+    end
+
+    say "RubyGems system software updated" unless options[:silent]
   end
 
   def preparing_gem_layout_for(version)
