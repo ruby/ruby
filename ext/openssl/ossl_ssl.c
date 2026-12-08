@@ -3597,9 +3597,11 @@ Init_ossl_ssl(void)
 #endif
 
     /* SSL_OP_* flags for DTLS */
-#if 0
     rb_define_const(mSSL, "OP_NO_QUERY_MTU", UINT64T2NUM(SSL_OP_NO_QUERY_MTU));
+#ifdef SSL_OP_COOKIE_EXCHANGE /* missing in AWS-LC */
     rb_define_const(mSSL, "OP_COOKIE_EXCHANGE", UINT64T2NUM(SSL_OP_COOKIE_EXCHANGE));
+#endif
+#ifdef SSL_OP_CISCO_ANYCONNECT /* missing in AWS-LC */
     rb_define_const(mSSL, "OP_CISCO_ANYCONNECT", UINT64T2NUM(SSL_OP_CISCO_ANYCONNECT));
 #endif
 
