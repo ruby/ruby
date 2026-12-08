@@ -5132,7 +5132,7 @@ rb_str_rindex(VALUE str, VALUE sub, rb_len_t pos)
  *
  *    'foo'.rindex('f')       # => 0
  *    'foo'.rindex('o')       # => 2
- *    'foo'.rindex('oo'       # => 1
+ *    'foo'.rindex('oo')      # => 1
  *    'foo'.rindex('ooo')     # => nil
  *    'こんにちは'.rindex('ち') # => 3
  *
