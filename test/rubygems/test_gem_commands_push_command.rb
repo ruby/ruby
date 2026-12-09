@@ -1001,6 +1001,51 @@ class TestGemCommandsPushCommand < Gem::TestCase
     assert_match response, @ui.error
   end
 
+  def test_execute_to_disallowed_push_host_does_not_sign_in
+    host = "https://anotherprivategemserver.example"
+    push_host = "https://privategemserver.example"
+
+    @spec, @path = util_gem "freebird", "1.0.1" do |spec|
+      spec.metadata["allowed_push_host"] = push_host
+    end
+
+    Gem.configuration.rubygems_api_key = nil
+
+    @ui = Gem::MockGemUi.new "user@example.com\npassword\n"
+    @cmd.handle_options ["--host", host, @path]
+
+    assert_raise Gem::MockGemUi::TermError do
+      use_ui(@ui) { @cmd.execute }
+    end
+
+    assert_match "ERROR:  \"#{host}\" is not allowed by the gemspec, which only allows \"#{push_host}\"", @ui.error
+    refute_match "Username/email", @ui.output
+    assert_nil @fetcher.last_request
+  end
+
+  def test_execute_to_allowed_push_host_signs_in
+    @spec, @path = util_gem "freebird", "1.0.1" do |spec|
+      spec.metadata["allowed_push_host"] = @host
+    end
+
+    Gem.configuration.rubygems_api_key = nil
+
+    @response = "Successfully registered gem: freebird (1.0.1)"
+    @fetcher.data["#{@host}/api/v1/profile/me.yaml"] = HTTPResponseFactory.create(body: "mfa: disabled\n", code: 200, msg: "OK")
+    @fetcher.data["#{@host}/api/v1/api_key"] = HTTPResponseFactory.create(body: "PRIVKEY", code: 200, msg: "OK")
+    @fetcher.data["#{@host}/api/v1/gems"] = HTTPResponseFactory.create(body: @response, code: 200, msg: "OK")
+
+    @ui = Gem::MockGemUi.new "user@example.com\npassword\n"
+    @cmd.handle_options ["--host", @host, @path]
+
+    use_ui(@ui) { @cmd.execute }
+
+    assert_match "Username/email:", @ui.output
+    assert_match "Signed in with API key:", @ui.output
+    assert_match @response, @ui.output
+    assert_equal "PRIVKEY", @fetcher.last_request["Authorization"]
+  end
+
   def test_sending_gem_to_push_host_on_another_port
     [
       ["https://privategemserver.example", "https://privategemserver.example:8443"],

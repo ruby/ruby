@@ -111,15 +111,7 @@ module Gem::GemcutterUtilities
       terminate_interaction(ERROR_CODE)
     end
 
-    if allowed_push_host
-      allowed_host_uri = Gem::URI.parse(allowed_push_host)
-      host_uri         = Gem::URI.parse(self.host)
-
-      unless (host_uri.scheme == allowed_host_uri.scheme) && (host_uri.host == allowed_host_uri.host) && (host_uri.port == allowed_host_uri.port)
-        alert_error "#{self.host.inspect} is not allowed by the gemspec, which only allows #{allowed_push_host.inspect}"
-        terminate_interaction(ERROR_CODE)
-      end
-    end
+    verify_allowed_push_host(self.host, allowed_push_host) if allowed_push_host
 
     uri = Gem::URI.parse "#{self.host}/#{path}"
     response = request_with_otp(method, uri, &block)
@@ -292,6 +284,16 @@ module Gem::GemcutterUtilities
   end
 
   private
+
+  def verify_allowed_push_host(host, allowed_push_host)
+    allowed_host_uri = Gem::URI.parse(allowed_push_host)
+    host_uri         = Gem::URI.parse(host)
+
+    unless (host_uri.scheme == allowed_host_uri.scheme) && (host_uri.host == allowed_host_uri.host) && (host_uri.port == allowed_host_uri.port)
+      alert_error "#{host.inspect} is not allowed by the gemspec, which only allows #{allowed_push_host.inspect}"
+      terminate_interaction(ERROR_CODE)
+    end
+  end
 
   def request_with_otp(method, uri, &block)
     request_method = Gem::Net::HTTP.const_get method.to_s.capitalize
