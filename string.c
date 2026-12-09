@@ -98,6 +98,10 @@ VALUE rb_cSymbol;
  * 2:     STR_CHILLED (will be frozen in a future version)
  *            The string was allocated as a literal in a file without an explicit `frozen_string_literal` comment.
  *            It emits a deprecation warning when mutated for the first time.
+ * 3:     STR_READLOCK
+ *            The contents are being read while other Ruby code may run. Any
+ *            modification is prohibited, but the string can still be frozen
+ *            or shared, which does not change the contents.
  * 4:     STR_PRECOMPUTED_HASH
  *            The string is embedded and has its precomputed hashcode stored
  *            after the terminator.
@@ -128,6 +132,7 @@ VALUE rb_cSymbol;
  */
 
 #define RUBY_MAX_CHAR_LEN 16
+#define STR_READLOCK FL_USER3
 #define STR_PRECOMPUTED_HASH FL_USER4
 #define STR_SHARED_ROOT FL_USER5
 #define STR_BORROWED FL_USER6
@@ -453,13 +458,13 @@ rb_fstring(VALUE str)
         }
     }
 
-    if (!FL_TEST_RAW(str, FL_FREEZE | STR_NOFREE | STR_CHILLED))
+    if (!FL_TEST_RAW(str, FL_FREEZE | STR_NOFREE | STR_CHILLED | STR_READLOCK))
         rb_str_resize(str, RSTRING_LEN(str));
 
     fstr = register_fstring(str, false, false);
 
     if (!bare) {
-        str_replace_shared_without_enc(str, fstr);
+        if (!FL_TEST_RAW(str, STR_READLOCK)) str_replace_shared_without_enc(str, fstr);
         OBJ_FREEZE(str);
         return str;
     }
@@ -2779,14 +2784,14 @@ rb_str_format_m(VALUE str, VALUE arg)
 static inline void
 rb_check_lockedtmp(VALUE str)
 {
-    if (FL_TEST(str, STR_TMPLOCK)) {
+    if (FL_TEST(str, STR_TMPLOCK | STR_READLOCK)) {
         rb_raise(rb_eRuntimeError, "can't modify string; temporarily locked");
     }
 }
 
 // If none of these flags are set, we know we have an modifiable string.
 // If any is set, we need to do more detailed checks.
-#define STR_UNMODIFIABLE_MASK (FL_FREEZE | STR_TMPLOCK | STR_CHILLED)
+#define STR_UNMODIFIABLE_MASK (FL_FREEZE | STR_TMPLOCK | STR_READLOCK | STR_CHILLED)
 static inline void
 str_modifiable(VALUE str)
 {
@@ -3462,7 +3467,7 @@ rb_str_freeze(VALUE str)
     }
 
     if (OBJ_FROZEN(str)) return str;
-    rb_str_resize(str, RSTRING_LEN(str));
+    if (!FL_TEST_RAW(str, STR_READLOCK)) rb_str_resize(str, RSTRING_LEN(str));
     return rb_obj_freeze(str);
 }
 
@@ -3585,8 +3590,8 @@ VALUE
 rb_str_try_locktmp(VALUE str)
 {
     if (OBJ_FROZEN_RAW(str)) return Qfalse;
-    if (FL_TEST_RAW(str, STR_TMPLOCK)) return str_keep_buffer(str);
-    FL_SET_RAW(str, STR_TMPLOCK);
+    if (FL_TEST_RAW(str, STR_TMPLOCK | STR_READLOCK)) return str_keep_buffer(str);
+    FL_SET_RAW(str, STR_READLOCK);
     return Qtrue;
 }
 
@@ -3594,7 +3599,7 @@ void
 rb_str_try_unlocktmp(VALUE str, VALUE lock)
 {
     if (lock == Qtrue) {
-        FL_UNSET_RAW(str, STR_TMPLOCK);
+        FL_UNSET_RAW(str, STR_READLOCK);
     }
     else if (lock) {
         rb_str_tmp_frozen_release(str, lock);
