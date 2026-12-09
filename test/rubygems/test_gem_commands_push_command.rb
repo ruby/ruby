@@ -1088,6 +1088,27 @@ class TestGemCommandsPushCommand < Gem::TestCase
     end
   end
 
+  def test_sending_gem_to_allowed_push_host_with_another_case
+    [
+      ["https://privategemserver.example", "https://PrivateGemServer.Example"],
+      ["https://PrivateGemServer.Example", "https://privategemserver.example"],
+    ].each do |host, push_host|
+      @host = host
+      @ui = Gem::MockGemUi.new
+
+      @spec, @path = util_gem "freebird", "1.0.1" do |spec|
+        spec.metadata["allowed_push_host"] = push_host
+      end
+
+      @api_key = "PRIVKEY"
+      ENV["GEM_HOST_API_KEY"] = "PRIVKEY"
+
+      @response = "Successfully registered gem: freebird (1.0.1)"
+      @fetcher.data["#{@host}/api/v1/gems"] = HTTPResponseFactory.create(body: @response, code: 200, msg: "OK")
+      send_battery
+    end
+  end
+
   def test_sending_gem_to_allowed_push_host_with_another_path
     @host = "https://privategemserver.example"
 

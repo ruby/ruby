@@ -419,7 +419,8 @@ class Gem::Specification < Gem::BasicSpecification
   #
   # Set "allowed_push_host" to restrict <tt>gem push</tt> to a single gem
   # server. The push host must have the same scheme, host name and port, where
-  # an omitted port means the scheme's default. The path is not compared, so
+  # host names are compared case-insensitively and an omitted port means the
+  # scheme's default. The path is not compared, so
   # <tt>https://gems.example.com/private</tt> also allows pushing to
   # <tt>https://gems.example.com</tt>.
   #
