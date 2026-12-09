@@ -524,7 +524,7 @@ enum_size_over_p(VALUE obj, rb_len_t n)
  *
  *   (0..9).select {|element| element % 3 == 0 } # => [0, 3, 6, 9]
  *   a = {foo: 0, bar: 1, baz: 2}.select {|key, value| key.start_with?('b') }
- *   a # => {:bar=>1, :baz=>2}
+ *   a # => {bar: 1, baz: 2}
  *
  * With no block given, returns an Enumerator.
  *
@@ -777,13 +777,13 @@ enum_to_h_ii(RB_BLOCK_CALL_FUNC_ARGLIST(i, hash))
  *  returns a hash each of whose entries is the key-value pair
  *  formed from one of those arrays:
  *
- *    [[:foo, 0], [:bar, 1], [:baz, 2]].to_h # => {:foo=>0, :bar=>1, :baz=>2}
+ *    [[:foo, 0], [:bar, 1], [:baz, 2]].to_h # => {foo: 0, bar: 1, baz: 2}
  *
  *  When a block is given, the block is called with each element of +self+;
  *  the block should return a 2-element array which becomes a key-value pair
  *  in the returned hash:
  *
- *    (0..3).to_h {|i| [i, i ** 2]} # => {0=>0, 1=>1, 2=>4, 3=>9}
+ *    (0..3).to_h {|i| [i, i ** 2]} # => {0 => 0, 1 => 1, 2 => 4, 3 => 9}
  *
  *  Raises an exception if an element of +self+ is not a 2-element array,
  *  and a block is not passed.
@@ -2697,6 +2697,9 @@ enum_minmax(VALUE obj)
         if (!UNDEF_P(m->last))
             minmax_i_update(m->last, m->last, m);
     }
+    /* m points into memo, and the last update may trigger GC, calling the
+     * block or #<=>, before m is read. */
+    RB_GC_GUARD(memo);
     if (!UNDEF_P(m->min)) {
         return rb_assoc_new(m->min, m->max);
     }
@@ -4088,6 +4091,9 @@ slicebefore_i(RB_BLOCK_CALL_FUNC_ARGLIST(yielder, enumerator))
     memo = MEMO_FOR(struct slicebefore_arg, arg);
     if (!NIL_P(memo->prev_elts))
         rb_funcallv(memo->yielder, id_lshift, 1, &memo->prev_elts);
+    /* &memo->prev_elts points into arg, and the call may trigger GC before
+     * it reads the argument. */
+    RB_GC_GUARD(arg);
     return Qnil;
 }
 
@@ -4334,6 +4340,9 @@ sliceafter_i(RB_BLOCK_CALL_FUNC_ARGLIST(yielder, enumerator))
     memo = MEMO_FOR(struct sliceafter_arg, arg);
     if (!NIL_P(memo->prev_elts))
         rb_funcallv(memo->yielder, id_lshift, 1, &memo->prev_elts);
+    /* &memo->prev_elts points into arg, and the call may trigger GC before
+     * it reads the argument. */
+    RB_GC_GUARD(arg);
     return Qnil;
 }
 
@@ -4465,6 +4474,9 @@ slicewhen_i(RB_BLOCK_CALL_FUNC_ARGLIST(yielder, enumerator))
     memo = MEMO_FOR(struct slicewhen_arg, arg);
     if (!NIL_P(memo->prev_elts))
         rb_funcallv(memo->yielder, id_lshift, 1, &memo->prev_elts);
+    /* &memo->prev_elts points into arg, and the call may trigger GC before
+     * it reads the argument. */
+    RB_GC_GUARD(arg);
     return Qnil;
 }
 

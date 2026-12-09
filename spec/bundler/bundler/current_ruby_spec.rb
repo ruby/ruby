@@ -145,6 +145,10 @@ RSpec.describe Bundler::CurrentRuby do
     end
   end
 
+  it "defines no platform predicates with two version suffixes" do
+    expect(described_class.instance_methods(false).grep(/_\d+_\d+\?\z/)).to be_empty
+  end
+
   describe "Deprecated platform" do
     it "outputs an error and aborts when calling maglev?" do
       expect { Bundler.current_ruby.maglev? }.to raise_error(Bundler::RemovedError, /`CurrentRuby#maglev\?` was removed with no replacement./)

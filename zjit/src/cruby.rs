@@ -87,7 +87,7 @@ use std::convert::From;
 use std::ffi::{c_void, CString, CStr};
 use std::fmt::{Debug, Display, Formatter};
 use std::os::raw::{c_char, c_int, c_long, c_uint};
-use std::panic::{catch_unwind, UnwindSafe};
+use std::panic::{catch_unwind, AssertUnwindSafe, UnwindSafe};
 use std::ptr::NonNull;
 
 use crate::cast::IntoUsize;
@@ -354,9 +354,8 @@ pub fn iseq_supports_jit_entry(iseq: IseqPtr) -> bool {
 
 /// Index of the local variable that has a rest parameter if any
 pub fn iseq_rest_param_idx(params: &IseqParameters) -> Option<i32> {
-    // TODO(alan): replace with `params.rest_start`
     if params.flags.has_rest() != 0 {
-        Some(params.opt_num + params.lead_num)
+        Some(params.rest_start())
     } else {
         None
     }
@@ -850,6 +849,16 @@ impl IseqAccess for IseqPtr {
 }
 
 impl IseqParameters {
+    /// `rb_iseq_param_rest_start(const struct rb_iseq_constant_body *body)`.
+    pub fn rest_start(&self) -> i32 {
+        self.lead_num + self.opt_num
+    }
+
+    /// `rb_iseq_param_post_start(const struct rb_iseq_constant_body *body)`.
+    pub fn post_start(&self) -> i32 {
+        self.rest_start() + self.flags.has_rest() as i32
+    }
+
     /// The `opt_table` is a mapping where `opt_table[number_of_optional_parameters_filled]`
     /// gives the YARV entry point of ISeq as an index of the iseq_encoded array.
     /// This method gives over the table that additionally works when `opt_num==0`,
@@ -1004,34 +1013,8 @@ pub fn const_path_ids(const_path: rb_const_path_t) -> impl Iterator<Item = ID> {
         .take_while(|id| id.0 != 0)
 }
 
-impl rb_const_path_t {
-    pub fn bits(self) -> usize {
-        unsafe { self.packed }
-    }
-
-    pub fn absolute_p(self) -> bool {
-        unsafe { rb_jit_const_path_absolute_p(self) }
-    }
-}
-
-impl PartialEq for rb_const_path_t {
-    fn eq(&self, other: &Self) -> bool {
-        self.bits() == other.bits()
-    }
-}
-
-impl Eq for rb_const_path_t {}
-
-impl std::hash::Hash for rb_const_path_t {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.bits().hash(state)
-    }
-}
-
-impl Debug for rb_const_path_t {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "rb_const_path_t({:#x})", self.bits())
-    }
+pub fn const_path_absolute_p(const_path: rb_const_path_t) -> bool {
+    unsafe { rb_jit_const_path_absolute_p(const_path) }
 }
 
 pub fn iseq_name(iseq: IseqPtr) -> String {
@@ -1144,6 +1127,21 @@ pub fn with_vm_lock<F, R>(loc: SourceLocation, func: F) -> R
 where
     F: FnOnce() -> R + UnwindSafe,
 {
+    with_vm_lock_impl(loc, true, func)
+}
+
+/// Like [with_vm_lock], but leaves the GC enabled. `func` must not allocate on the Ruby heap.
+pub fn with_vm_lock_no_gc_disable<F, R>(loc: SourceLocation, func: F) -> R
+where
+    F: FnOnce() -> R + UnwindSafe,
+{
+    with_vm_lock_impl(loc, false, func)
+}
+
+fn with_vm_lock_impl<F, R>(loc: SourceLocation, disable_gc: bool, func: F) -> R
+where
+    F: FnOnce() -> R + UnwindSafe,
+{
     let file = loc.file.as_ptr();
     let line = loc.line;
     let mut recursive_lock_level: c_uint = 0;
@@ -1156,7 +1154,7 @@ where
     //   2. If we yield to the GC while compiling, it re-enters our mark and update functions.
     //      This breaks `&mut` exclusivity since mark functions derive fresh `&mut` from statics
     //      while there is a stack frame below it that has an overlapping `&mut`. That's UB.
-    let gc_disabled_pre_call = unsafe { rb_gc_disable() }.test();
+    let gc_disabled_pre_call = !disable_gc || unsafe { rb_gc_disable() }.test();
 
     let ret = match catch_unwind(func) {
         Ok(result) => result,
@@ -1182,6 +1180,68 @@ where
         }
         rb_jit_vm_unlock(&mut recursive_lock_level, file, line);
     };
+
+    ret
+}
+
+/// The VM lock held while running [with_vm_lock_lazy_barrier]'s closure.
+pub struct VmLock {
+    barrier: bool,
+    gc_was_disabled: bool,
+}
+
+impl VmLock {
+    /// Stop other Ractors so code can be patched and disable GC, as [with_vm_lock] does.
+    /// Releases the VM lock while waiting for them, so recheck anything read under it
+    /// before this call.
+    pub fn take_barrier(&mut self) {
+        if !self.barrier {
+            unsafe { rb_vm_barrier() };
+            self.gc_was_disabled = unsafe { rb_gc_disable() }.test();
+            self.barrier = true;
+        }
+    }
+}
+
+/// Acquire the VM lock without stopping other Ractors and run `func`. Enough to read or
+/// update [crate::invariants::Invariants], whose writers all hold the VM lock; `func` must
+/// call [VmLock::take_barrier] before patching code. GC stays enabled until then, so `func`
+/// must not allocate Ruby objects before it.
+pub fn with_vm_lock_lazy_barrier<F, R>(loc: SourceLocation, func: F) -> R
+where
+    F: FnOnce(&mut VmLock) -> R,
+{
+    let file = loc.file.as_ptr();
+    let line = loc.line;
+    let mut recursive_lock_level: c_uint = 0;
+
+    unsafe { rb_jit_vm_lock(&mut recursive_lock_level, file, line) };
+    let mut lock = VmLock { barrier: false, gc_was_disabled: false };
+
+    let ret = match catch_unwind(AssertUnwindSafe(|| func(&mut lock))) {
+        Ok(result) => result,
+        Err(_) => {
+            // Theoretically we can recover from some of these panics,
+            // but it's too late if the unwind reaches here.
+
+            let _ = catch_unwind(|| {
+                // IO functions can panic too.
+                eprintln!(
+                    "ZJIT panicked while holding VM lock acquired at {}:{}. Aborting...",
+                    loc.file.to_string_lossy(),
+                    line,
+                );
+            });
+            std::process::abort();
+        }
+    };
+
+    unsafe {
+        if lock.barrier && !lock.gc_was_disabled {
+            rb_gc_enable();
+        }
+        rb_jit_vm_unlock(&mut recursive_lock_level, file, line);
+    }
 
     ret
 }
@@ -1298,6 +1358,9 @@ mod manual_defs {
     // Constants from iseq_inline_constant_cache (IC) and iseq_inline_constant_cache_entry (ICE) in vm_core.h
     pub const RUBY_OFFSET_IC_ENTRY: i32 = 0;
     pub const RUBY_OFFSET_ICE_VALUE: i32 = 8;
+
+    // IVAR_CACHE_INIT in shape.h
+    pub const IVAR_CACHE_INIT: u64 = u64::MAX;
 }
 pub use manual_defs::*;
 
@@ -1604,8 +1667,24 @@ pub mod test_utils {
 pub use test_utils::*;
 
 /// Get class name from a class pointer. For anonymous classes, includes the
-/// superclass name for context (e.g. `#<Class(String):0x00007f...>`).
+/// superclass name for context (e.g. `#<Class(String):0x00007f...>`). For
+/// singleton classes, includes the attached object (e.g. `#<Class:Foo>`)
+/// instead of collapsing to `Class` like `rb_class2name` does.
 pub fn get_class_name(class: VALUE) -> String {
+    // For singleton classes, rb_class2name resolves through rb_class_real and
+    // would just say "Class". Mirror Ruby's inspect instead: #<Class:Foo> for the
+    // singleton class of a class/module, #<Class:#<Foo>> for that of an instance.
+    if class.is_singleton_class() {
+        let attached = unsafe { rb_class_attached_object(class) };
+        let attached_name = if unsafe { RB_TYPE_P(attached, RUBY_T_CLASS) || RB_TYPE_P(attached, RUBY_T_MODULE) } {
+            get_class_name(attached)
+        } else {
+            // rb_obj_class skips singleton classes; class_of() would return `class` and recurse forever.
+            format!("#<{}>", get_class_name(unsafe { rb_obj_class(attached) }))
+        };
+        return format!("#<Class:{attached_name}>");
+    }
+
     // type checks for rb_class2name()
     let name = if unsafe { RB_TYPE_P(class, RUBY_T_MODULE) || RB_TYPE_P(class, RUBY_T_CLASS) } {
         Some(class)
@@ -1684,6 +1763,42 @@ mod class_name_tests {
         with_rubyvm(|| {
             let name = get_class_name(eval("Module.new"));
             assert!(name.starts_with("#<Module:0x"), "got: {name}");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_class() {
+        with_rubyvm(|| {
+            assert_eq!(get_class_name(eval("String.singleton_class")), "#<Class:String>");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_module() {
+        with_rubyvm(|| {
+            assert_eq!(get_class_name(eval("Kernel.singleton_class")), "#<Class:Kernel>");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_singleton_class() {
+        with_rubyvm(|| {
+            assert_eq!(get_class_name(eval("String.singleton_class.singleton_class")), "#<Class:#<Class:String>>");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_instance() {
+        with_rubyvm(|| {
+            assert_eq!(get_class_name(eval("Object.new.singleton_class")), "#<Class:#<Object>>");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_anonymous_class() {
+        with_rubyvm(|| {
+            let name = get_class_name(eval("Class.new(String).singleton_class"));
+            assert!(name.starts_with("#<Class:#<Class(String):0x"), "got: {name}");
         });
     }
 

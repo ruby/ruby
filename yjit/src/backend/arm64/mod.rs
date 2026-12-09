@@ -254,8 +254,8 @@ impl Assembler
                     if mem_disp_fits_bits(mem.disp) {
                         opnd
                     } else {
-                        let base = split_lea_operand(asm, opnd);
-                        Opnd::mem(64, base, 0)
+                        let base = split_lea_operand(asm, Opnd::Mem(Mem { num_bits: 64, ..mem }));
+                        Opnd::mem(mem.num_bits, base, 0)
                     }
                 },
                 _ => unreachable!("Can only split memory addresses.")
@@ -618,6 +618,9 @@ impl Assembler
                         }
                     };
                 },
+                Insn::Lea { opnd, .. } => {
+                    split_lea_operand(asm, *opnd);
+                }
                 Insn::Mov { dest, src } => {
                     match (&dest, &src) {
                         // If we're attempting to load into a memory operand, then
@@ -1537,6 +1540,51 @@ mod tests {
     }
 
     #[test]
+    fn test_emit_load_16b_mem_disp_does_not_fit_into_load() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd = asm.load(Opnd::mem(16, SP, 264));
+        asm.store(Opnd::mem(16, SP, 0), opnd);
+        asm.compile_with_num_regs(&mut cb, 1);
+
+        assert_disasm!(cb, "ab2204916b014078ab020078", {"
+            0x0: add x11, x21, #0x108
+            0x4: ldurh w11, [x11]
+            0x8: sturh w11, [x21]
+        "});
+    }
+
+    #[test]
+    fn test_emit_load_32b_mem_disp_does_not_fit_into_load() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd = asm.load(Opnd::mem(32, SP, 264));
+        asm.store(Opnd::mem(32, SP, 0), opnd);
+        asm.compile_with_num_regs(&mut cb, 1);
+
+        assert_disasm!(cb, "ab2204916b0140b8ab0200b8", {"
+            0x0: add x11, x21, #0x108
+            0x4: ldur w11, [x11]
+            0x8: stur w11, [x21]
+        "});
+    }
+
+    #[test]
+    fn test_emit_load_64b_mem_disp_does_not_fit_into_load() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd = asm.load(Opnd::mem(64, SP, 264));
+        asm.store(Opnd::mem(64, SP, 0), opnd);
+        asm.compile_with_num_regs(&mut cb, 1);
+
+        assert_disasm!(cb, "ab2204916b0140f8ab0200f8", {"
+            0x0: add x11, x21, #0x108
+            0x4: ldur x11, [x11]
+            0x8: stur x11, [x21]
+        "});
+    }
+
+    #[test]
     fn test_emit_load_value_immediate() {
         let (mut asm, mut cb) = setup_asm();
 
@@ -1787,6 +1835,27 @@ mod tests {
                 "expected to disassemble to movk",
             )),
         }
+    }
+
+    #[test]
+    fn test_lea_with_large_displacement() {
+        let (mut asm, mut cb) = setup_asm();
+
+        // This is a regression test for [Bug #22546].
+        // To trigger the issue, the constant needs to
+        // unencodable in a single add instruction with a
+        // a shifted immediate, which is u12 with shifts.
+        let displacement = 0x10001;
+        let addr = asm.lea(Opnd::mem(64, SP, displacement));
+        asm.mov(EC, addr);
+        asm.compile_with_num_regs(&mut cb, 1);
+
+        assert_disasm!(cb, "2b0080d22b00a0f2ab020babf4030baa", "
+            0x0: mov x11, #1
+            0x4: movk x11, #1, lsl #16
+            0x8: adds x11, x21, x11
+            0xc: mov x20, x11
+        ");
     }
 
     #[test]

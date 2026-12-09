@@ -28,6 +28,24 @@ module Ruby::Prism
       assert_syntax_error_path "single.rb", error
     end
 
+    def test_stream_error_uses_the_original_parse_options
+      filepath = +"one.rb"
+      calls = 0
+      line = Object.new
+      line.define_singleton_method(:to_int) { calls += 1 }
+
+      stream = StringIO.new(")\n")
+      stream.define_singleton_method(:gets) do |limit|
+        filepath.upcase!
+        super(limit)
+      end
+
+      error = assert_raise(SyntaxError) { Ruby::Prism.parse_stream(stream, filepath: filepath, line: line, raise_error: :plain) }
+      assert_include error.message, "one.rb:1:"
+      assert_syntax_error_path "one.rb", error
+      assert_equal 1, calls
+    end
+
     def test_syntax_error_multiple
       error = assert_raise(SyntaxError) { Ruby::Prism.parse("foo = 1 +\n", raise_error: :plain, filepath: "test.rb") }
       assert_includes error.message, "syntax errors found"
@@ -50,6 +68,35 @@ module Ruby::Prism
       # The formatting is determined by whether or not $stderr is a terminal
       # and the NO_COLOR environment variable, so only assert that it raises.
       assert_raise(SyntaxError) { Ruby::Prism.parse("foo = 1 +\n", raise_error: true) }
+    end
+
+    def test_line_and_raise_error_callbacks_follow_keyword_order
+      original_stderr = $stderr
+      $stderr = StringIO.new
+      calls = []
+      number = 7
+      $stderr.define_singleton_method(:tty?) do
+        calls << :tty?
+        number = 9
+        false
+      end
+      line = Object.new
+      line.define_singleton_method(:to_int) do
+        calls << :to_int
+        number
+      end
+
+      result = Ruby::Prism.parse("1", line: line, raise_error: true)
+      assert_equal [:to_int, :tty?], calls
+      assert_equal 7, result.value.location.start_line
+
+      number = 7
+      calls.clear
+      result = Ruby::Prism.parse("1", raise_error: true, line: line)
+      assert_equal [:tty?, :to_int], calls
+      assert_equal 9, result.value.location.start_line
+    ensure
+      $stderr = original_stderr
     end
 
     def test_syntax_error_style

@@ -204,6 +204,71 @@ class TestGemRemoteFetcher < Gem::TestCase
     assert_equal @a1.cache_file, inst.download(@a1, "http://gems.example.com")
   end
 
+  def test_download_cached_with_matching_checksum
+    FileUtils.mv @a1_gem, @cache_dir
+    checksum = Digest::SHA256.file(@a1.cache_file).hexdigest
+
+    fetcher = Gem::RemoteFetcher.fetcher
+    def fetcher.fetch_path(uri, *rest)
+      raise "unexpected fetch of #{uri}"
+    end
+
+    assert_equal @a1.cache_file, fetcher.download(@a1, "http://gems.example.com", checksum: checksum)
+  end
+
+  def test_download_cached_with_other_checksum
+    a1_data = Gem.read_binary @a1_gem
+    File.binwrite @a1.cache_file, "a-1.gem from another source"
+
+    fetched = []
+    fetcher = Gem::RemoteFetcher.fetcher
+    fetcher.define_singleton_method(:fetch_path) do |uri, mtime = nil, *|
+      fetched << uri.to_s
+      mtime ? nil : a1_data # a server answering If-Modified-Since with 304
+    end
+
+    checksum = Digest::SHA256.hexdigest(a1_data)
+
+    assert_equal @a1.cache_file, fetcher.download(@a1, "http://gems.example.com", checksum: checksum)
+    assert_equal ["http://gems.example.com/gems/a-1.gem"], fetched
+    assert_equal a1_data, Gem.read_binary(@a1.cache_file)
+  end
+
+  def test_download_with_other_checksum
+    a1_data = Gem.read_binary @a1_gem
+
+    fetcher = Gem::RemoteFetcher.fetcher
+    fetcher.define_singleton_method(:fetch_path) {|*| a1_data }
+
+    e = assert_raise Gem::RemoteFetcher::FetchError do
+      fetcher.download(@a1, "http://gems.example.com", checksum: "0" * 64)
+    end
+
+    assert_equal "SHA256 checksum mismatch for a-1.gem (http://gems.example.com/gems/a-1.gem)", e.message
+    assert_path_not_exist @a1.cache_file
+  end
+
+  def test_download_cached_with_other_checksum_keeps_cache_on_failure
+    a1_data = Gem.read_binary @a1_gem
+    File.binwrite @a1.cache_file, "a-1.gem from another source"
+
+    fetcher = Gem::RemoteFetcher.fetcher
+    responses = [a1_data, Gem::RemoteFetcher::FetchError.new("connection reset", "http://gems.example.com/gems/a-1.gem")]
+    fetcher.define_singleton_method(:fetch_path) do |*|
+      response = responses.shift
+      raise response if response.is_a?(Exception)
+      response
+    end
+
+    2.times do
+      assert_raise Gem::RemoteFetcher::FetchError do
+        fetcher.download(@a1, "http://gems.example.com", checksum: "0" * 64)
+      end
+
+      assert_equal "a-1.gem from another source", Gem.read_binary(@a1.cache_file)
+    end
+  end
+
   def test_download_local
     omit "doesn't work if tempdir has +" if @tempdir.include?("+")
     FileUtils.mv @a1_gem, @tempdir

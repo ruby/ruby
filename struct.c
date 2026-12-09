@@ -68,6 +68,10 @@ struct_info_of(VALUE klass)
         VALUE info = RCLASS_STRUCT_INLINE_FIELD(klass);
         if (LIKELY(!NIL_P(info))) return RTYPEDDATA_GET_DATA(info);
     }
+    else if (RCLASS_SINGLETON_P(klass)) {
+        // A singleton class is made without the field.
+        return struct_info_of(rb_class_real(klass));
+    }
     return NULL;
 }
 
@@ -164,6 +168,11 @@ struct_set_members(VALUE klass, VALUE /* frozen hidden array */ members)
     RB_OBJ_WRITE(info_obj, &info->members, members);
     RB_OBJ_WRITE(info_obj, &info->back_members, back);
     info->keyword_init = Qnil;
+    /* Subclasses made in other Ractors inherit info_obj by pointer. keyword_init,
+     * the only later write, is always nil, true or false. */
+    if (!RB_OBJ_SHAREABLE_P(members)) RB_OBJ_SET_SHAREABLE(members);
+    if (!RB_OBJ_SHAREABLE_P(back)) RB_OBJ_SET_SHAREABLE(back);
+    RB_OBJ_SET_SHAREABLE(info_obj);
     RCLASS_SET_STRUCT_INLINE_FIELD(klass, info_obj);
 
     return members;

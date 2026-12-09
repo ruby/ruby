@@ -12,6 +12,7 @@ module Gem::GemcutterUtilities
   ERROR_CODE = 1
   API_SCOPES = [:index_rubygems, :push_rubygem, :yank_rubygem, :add_owner, :remove_owner, :access_webhooks].freeze
   EXCLUSIVELY_API_SCOPES = [:show_dashboard].freeze
+  GEM_SCOPE_COMPATIBLE_API_SCOPES = [:push_rubygem, :yank_rubygem, :add_owner, :remove_owner].freeze
 
   include Gem::Text
 
@@ -110,15 +111,7 @@ module Gem::GemcutterUtilities
       terminate_interaction(ERROR_CODE)
     end
 
-    if allowed_push_host
-      allowed_host_uri = Gem::URI.parse(allowed_push_host)
-      host_uri         = Gem::URI.parse(self.host)
-
-      unless (host_uri.scheme == allowed_host_uri.scheme) && (host_uri.host == allowed_host_uri.host)
-        alert_error "#{self.host.inspect} is not allowed by the gemspec, which only allows #{allowed_push_host.inspect}"
-        terminate_interaction(ERROR_CODE)
-      end
-    end
+    verify_allowed_push_host(self.host, allowed_push_host) if allowed_push_host
 
     uri = Gem::URI.parse "#{self.host}/#{path}"
     response = request_with_otp(method, uri, &block)
@@ -208,6 +201,9 @@ module Gem::GemcutterUtilities
 
     with_response response do |resp|
       say "Signed in with API key: #{key_name}."
+      if rubygem_name = all_params[:rubygem_name]
+        say "The API key can only be used for #{rubygem_name}. Run `gem signout` before working with other gems."
+      end
       set_api_key host, resp.body
     end
   end
@@ -288,6 +284,16 @@ module Gem::GemcutterUtilities
   end
 
   private
+
+  def verify_allowed_push_host(host, allowed_push_host)
+    allowed_host_uri = Gem::URI.parse(allowed_push_host)
+    host_uri         = Gem::URI.parse(host)
+
+    unless (host_uri.scheme == allowed_host_uri.scheme) && (host_uri.host&.downcase == allowed_host_uri.host&.downcase) && (host_uri.port == allowed_host_uri.port)
+      alert_error "#{host.inspect} is not allowed by the gemspec, which only allows #{allowed_push_host.inspect}"
+      terminate_interaction(ERROR_CODE)
+    end
+  end
 
   def request_with_otp(method, uri, &block)
     request_method = Gem::Net::HTTP.const_get method.to_s.capitalize
@@ -387,11 +393,30 @@ module Gem::GemcutterUtilities
           selected = ask_yes_no(s.to_s, false)
           scope_params[s] = true if selected
         end
+        scope_params.merge!(get_rubygem_scope_params(scope_params))
       end
       say "\n"
     end
 
     scope_params
+  end
+
+  def get_rubygem_scope_params(scope_params)
+    rubygem_scope_params = {}
+    return rubygem_scope_params if (GEM_SCOPE_COMPATIBLE_API_SCOPES & enabled_scopes(scope_params)).empty?
+
+    say "Enter the name of the gem you want to scope this key to."
+    rubygem_name = ask "Gem name [All gems]: "
+
+    unless rubygem_name.nil? || rubygem_name.empty?
+      rubygem_scope_params[:rubygem_name] = rubygem_name
+    end
+
+    rubygem_scope_params
+  end
+
+  def enabled_scopes(scope_params)
+    scope_params.select {|_, v| v }.keys
   end
 
   def default_host?

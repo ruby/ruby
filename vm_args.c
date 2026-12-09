@@ -68,10 +68,9 @@ args_extend(struct args_info *args, const int min_argc)
             rb_ary_push(args->rest, Qnil);
         }
     }
-    else {
-        for (i=args->argc; i<min_argc; i++) {
-            args->argv[args->argc++] = Qnil;
-        }
+    else if (args->argc < min_argc) {
+        vm_fill_nil(args->argv + args->argc, min_argc - args->argc);
+        args->argc = min_argc;
     }
 }
 
@@ -247,7 +246,6 @@ args_setup_opt_parameters(struct args_info *args, int opt_max, VALUE *locals)
         i = opt_max;
     }
     else {
-        int j;
         i = args->argc;
         args->argc = 0;
 
@@ -261,9 +259,7 @@ args_setup_opt_parameters(struct args_info *args, int opt_max, VALUE *locals)
         }
 
         /* initialize by nil */
-        for (j=i; j<opt_max; j++) {
-            locals[j] = Qnil;
-        }
+        vm_fill_nil(locals + i, opt_max - i);
     }
 
     return i;
@@ -362,9 +358,7 @@ args_setup_kw_extend_sp(rb_execution_context_t *const ec, VALUE *const end)
     if (sp >= end) return;
 
     CHECK_VM_STACK_OVERFLOW0(ec->cfp, sp, end - sp);
-    for (; sp < end; sp++) {
-        *sp = Qnil;
-    }
+    vm_fill_nil(sp, end - sp);
     ec->cfp->sp = end;
 }
 
@@ -636,14 +630,11 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
      * ^ locals                             ^ sp
      */
     if ((unsigned int)calling->argc < ISEQ_BODY(iseq)->param.size) {
-        /* Ensure the nil-fill below and the SP extension do not run into the
-         * control frame region, clobbering frames before the stack overflow
-         * check in vm_push_frame has a chance to raise SystemStackError. */
-        CHECK_VM_STACK_OVERFLOW0(ec->cfp, locals + calling->argc,
-                                 ISEQ_BODY(iseq)->param.size - calling->argc);
+        vm_fill_nil(locals + calling->argc, ISEQ_BODY(iseq)->param.size - calling->argc);
+        i = ISEQ_BODY(iseq)->param.size;
     }
-    for (i=calling->argc; i<ISEQ_BODY(iseq)->param.size; i++) {
-        locals[i] = Qnil;
+    else {
+        i = calling->argc;
     }
     ec->cfp->sp = &locals[i];
 
@@ -918,7 +909,7 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
     }
 
     if (ISEQ_BODY(iseq)->param.flags.has_post) {
-        args_setup_post_parameters(args, ISEQ_BODY(iseq)->param.post_num, locals + ISEQ_BODY(iseq)->param.post_start);
+        args_setup_post_parameters(args, ISEQ_BODY(iseq)->param.post_num, locals + rb_iseq_param_post_start(ISEQ_BODY(iseq)));
     }
 
     if (ISEQ_BODY(iseq)->param.flags.has_opt) {
@@ -928,12 +919,12 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
 
     if (ISEQ_BODY(iseq)->param.flags.has_rest) {
         if (UNLIKELY(ISEQ_BODY(iseq)->param.flags.anon_rest && args->argc == 0 && !args->rest && !ISEQ_BODY(iseq)->param.flags.has_post)) {
-            *(locals + ISEQ_BODY(iseq)->param.rest_start) = args->rest = rb_cArray_empty_frozen;
+            *(locals + rb_iseq_param_rest_start(ISEQ_BODY(iseq))) = args->rest = rb_cArray_empty_frozen;
             args->rest_index = 0;
         }
         else {
-            args_setup_rest_parameter(args, locals + ISEQ_BODY(iseq)->param.rest_start);
-            VALUE ary = *(locals + ISEQ_BODY(iseq)->param.rest_start);
+            args_setup_rest_parameter(args, locals + rb_iseq_param_rest_start(ISEQ_BODY(iseq)));
+            VALUE ary = *(locals + rb_iseq_param_rest_start(ISEQ_BODY(iseq)));
             rb_len_t index = RARRAY_LEN(ary);
             if (splat_flagged_keyword_hash &&
                 !ISEQ_BODY(iseq)->param.flags.ruby2_keywords &&
@@ -1240,7 +1231,7 @@ vm_caller_setup_fwd_args(const rb_execution_context_t *ec, rb_control_frame_t *r
 
     *adjusted_ci = VM_CI_ON_STACK(
             site_mid,
-            ((caller_flag & ~(VM_CALL_ARGS_SIMPLE | VM_CALL_FCALL | VM_CALL_SUPER)) |
+            ((caller_flag & ~(VM_CALL_ARGS_SIMPLE | VM_CALL_FCALL | VM_CALL_SUPER | VM_CALL_TAILCALL)) |
                 (site_flag & (VM_CALL_FCALL | VM_CALL_FORWARDING | VM_CALL_SUPER))),
             site_argc + caller_argc,
             kw

@@ -349,8 +349,10 @@ module Gem
       full_gem_path
     end
 
+    attr_writer :locked_platform
+
     def insecurely_materialized?
-      false
+      !@locked_platform.nil? && @locked_platform.to_s != platform.to_s
     end
 
     def groups

@@ -113,6 +113,25 @@ class TestRactor < Test::Unit::TestCase
 =end
   end
 
+  def test_const_path_tree_grown_in_non_main_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      r = Ractor.new do
+        5.times do |round|
+          iseqs = 1500.times.map { |i| RubyVM::InstructionSequence.compile("A#{round}::B::C#{i}") }
+          GC.start
+          50_000.times { Object.new }
+          iseqs.each_with_index do |iseq, i|
+            loaded = RubyVM::InstructionSequence.load_from_binary(iseq.to_binary)
+            insn = loaded.to_a.last.find { |insn| insn.is_a?(Array) && insn[0] == :opt_getconstant_path }
+            raise "round #{round}, path #{i}: #{insn.inspect}" unless insn[1] == [:"A#{round}", :B, :"C#{i}"]
+          end
+        end
+        :ok
+      end
+      assert_equal :ok, r.value
+    RUBY
+  end
+
   def test_shareable_proc_define_method_super_method_missing
     assert_ractor(<<~'RUBY', timeout: 30)
       iterations = 1_000_000
@@ -166,6 +185,36 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_super_to_attr_methods_from_ractors
+    assert_ractor(<<~'RUBY', timeout: 30)
+      iterations = 200_000
+
+      module SuperToAttrMethods
+        attr_reader :foo
+        attr_writer :bar
+      end
+
+      class SuperToAttrMethodsChild
+        include SuperToAttrMethods
+        def initialize = @foo = 1
+        def foo = super
+        def bar=(v)
+          super
+        end
+      end
+
+      4.times.map do
+        Ractor.new(iterations) do |iterations|
+          obj = SuperToAttrMethodsChild.new
+          iterations.times do |i|
+            obj.bar = i
+            raise "foo returned #{obj.foo.inspect}" unless obj.foo == 1
+          end
+        end
+      end.each(&:value)
+    RUBY
+  end
+
   def test_shareable_proc_argument_forward
     assert_ractor(<<~'RUBY')
       def foo(*a) = a
@@ -173,6 +222,203 @@ class TestRactor < Test::Unit::TestCase
 
       pr = bar(1, 2)
       assert_equal([1, 2], pr.call)
+    RUBY
+  end
+
+  # A cref created by instance_exec on an unshareable receiver is published to other
+  # Ractors through a method defined under it.  Another Ractor's cref may point at it
+  # after the method is gone, so the owner's local GC must not free it.
+  def test_cref_published_by_method_outlives_method
+    assert_ractor(<<~'RUBY', timeout: 60)
+      eval <<~'SETUP'
+        CrefPublishedByMethod = Class.new
+        Object.new.instance_exec do
+          CrefPublishedByMethod.class_eval do
+            def foo
+              x = Object.new
+              x.instance_exec { def self.bar = Module.nesting }
+              x
+            end
+          end
+        end
+        $inst = Ractor.make_shareable(CrefPublishedByMethod.new.freeze)
+      SETUP
+
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |pt|
+        obj = eval('Ractor.receive.__send__(:foo)')
+        pt << :ready
+        Ractor.receive
+        2000.times.map { obj.bar }.last
+      end
+      r << $inst
+      $inst = nil
+      port.receive
+
+      eval('CrefPublishedByMethod.remove_method(:foo)')
+      3.times { GC.start }
+      keep = []
+      400.times { keep << Array.new(20_000) { "aaaaaaaa".dup }; keep.shift if keep.size > 40 }
+      r << :go
+      assert_equal [], r.value
+    RUBY
+  end
+
+  # Same as above, with the cref published through an isolated Proc's env.
+  def test_cref_published_by_shareable_proc_outlives_proc
+    assert_ractor(<<~'RUBY', timeout: 60)
+      $pr = eval(<<~'SETUP')
+        Object.new.instance_exec do
+          Ractor.shareable_proc(self: nil) do
+            x = Object.new
+            x.instance_exec { def self.bar = Module.nesting }
+            x
+          end
+        end
+      SETUP
+
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |pt|
+        obj = eval('Ractor.receive.call')
+        pt << :ready
+        Ractor.receive
+        2000.times.map { obj.bar }.last
+      end
+      r << $pr
+      $pr = nil
+      port.receive
+
+      3.times { GC.start }
+      keep = []
+      400.times { keep << Array.new(20_000) { "aaaaaaaa".dup }; keep.shift if keep.size > 40 }
+      r << :go
+      assert_equal [], r.value
+    RUBY
+  end
+
+  # Proc#refined memoizes its recipe, which holds the crefs, in a VM-wide map.  When the
+  # map lives in another objspace, only the recipe keeps the crefs alive.
+  def test_cref_held_by_proc_refined_recipe_outlives_local_gc
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module RefinedInRactor
+        refine(String) { def hi = :hi }
+      end
+      Ractor.make_shareable(RefinedInRactor)
+
+      assert_equal :hi, Object.new.instance_exec { proc { "y".hi } }.refined(RefinedInRactor).call
+
+      r = Ractor.new do
+        once = eval('-> { Object.new.instance_exec { proc { "x".hi } }.refined(RefinedInRactor).call }')
+        first = once.()
+        keep = []
+        200.times { keep << Array.new(20_000) { "aaaaaaaa".dup }; keep.shift if keep.size > 20 }
+        keep = nil
+        Ractor.receive
+        3.times { GC.start }
+        [first, once.()]
+      end
+      r << :go
+      assert_equal [:hi, :hi], r.value
+    RUBY
+  end
+
+  # A Proc#refined made by one Ractor and called by another runs under the recipe's
+  # crefs, so they must have been made shareable.
+  def test_proc_refined_from_another_ractor_uses_shareable_crefs
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module RefinedAcrossRactors
+        refine(String) { def hi = :hi }
+      end
+      Ractor.make_shareable(RefinedAcrossRactors)
+      RefinedProc = Ractor.make_shareable(
+        Object.new.instance_exec { Ractor.shareable_proc { ["x".hi, Module.nesting] } }.refined(RefinedAcrossRactors))
+      3.times { GC.start }
+      r = Ractor.new { 100.times.map { RefinedProc.call }.last }
+      assert_equal [:hi, []], r.value
+    RUBY
+  end
+
+  # `using` inside a shareable Proc replaces the cref in its shared env.  Another Ractor's
+  # cref may point at the replaced one, so its owner's local GC must not free it.
+  def test_cref_replaced_by_using_in_shareable_proc_outlives_local_gc
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module UsingInRactor
+        refine(String) { def hi = :hi }
+      end
+      Ractor.make_shareable(UsingInRactor)
+      module UsingHolder; end
+
+      PR = eval(<<~'SETUP')
+        Object.new.instance_exec do
+          Ractor.shareable_proc(self: UsingHolder) do |u|
+            using UsingInRactor if u
+            Object.new.instance_exec { proc { Module.nesting } }
+          end
+        end
+      SETUP
+
+      eval('PR.(true)')
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |pt|
+        q = eval('PR.(false)')
+        pt << :ready
+        Ractor.receive
+        2000.times.map { q.call }.last
+      end
+      port.receive
+      eval('PR.(true)')
+      3.times { GC.start }
+      keep = []
+      400.times { keep << Array.new(20_000) { "aaaaaaaa".dup }; keep.shift if keep.size > 40 }
+      r << :go
+      assert_equal [], r.value
+    RUBY
+  end
+
+  # A cref inherits its parent's refinements table, so a Ractor running under a
+  # published cref puts the owner's table in its own crefs, and publishes it again
+  # if it defines a method there.
+  def test_refinements_of_published_cref_used_from_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module RefinedAcrossCrefs
+        refine(String) { def r = :refined }
+      end
+      module RefinedAcrossCrefs2
+        refine(String) { def r2 = :r2 }
+      end
+      Ractor.make_shareable(RefinedAcrossCrefs)
+      Ractor.make_shareable(RefinedAcrossCrefs2)
+
+      using RefinedAcrossCrefs
+      module CrefRefinementsHolder
+        def self.run = Object.new.instance_eval { "x".r }
+        def self.publish = Class.new.class_eval { def z = "x".r; new.z }
+      end
+      def cref_refinements_toplevel = "x".r
+      using RefinedAcrossCrefs2
+      def cref_refinements_toplevel2 = ["x".r, "x".r2]
+
+      r = Ractor.new do
+        [CrefRefinementsHolder.run, CrefRefinementsHolder.publish,
+         cref_refinements_toplevel, cref_refinements_toplevel2]
+      end
+      assert_equal [:refined, :refined, :refined, [:refined, :r2]], r.value
+      GC.start
+    RUBY
+  end
+
+  # A refine block's cref uses its module's activated refinements table, which later
+  # refine calls add to after methods under it have been published.
+  def test_refine_block_refinements_from_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module RefineBlockAcrossRactors
+        refine(String) { def a = b; def c = Object.new.instance_eval { "z".b } }
+        refine(String) { def b = :b }
+      end
+      Ractor.make_shareable(RefineBlockAcrossRactors)
+      using RefineBlockAcrossRactors
+      r = Ractor.new { ["x".a, "x".c, Class.new { def m = "y".a; self }.new.m] }
+      assert_equal [:b, :b, :b], r.value
     RUBY
   end
 
@@ -330,6 +576,24 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_class_variable_set_on_included_module_then_compact
+    # Under multi-Ractor, rb_cvar_set replaces the module's cvc_tbl with a dup.
+    # ICLASSes used to keep an unmarked alias to the old table, which compaction
+    # then dereferenced after the table was freed.
+    assert_ractor(<<~'RUBY')
+      modules = Array.new(1000) { Module.new }
+      modules.each { |m| m.class_variable_set(:@@a, 1) }
+      classes = modules.map { |m| Class.new { include m } }
+      modules.each { |m| m.class_variable_set(:@@b, 2) }
+
+      GC.start
+      Process.warmup
+      Process.warmup
+
+      assert_equal([1, 2], [classes.last.class_variable_get(:@@a), classes.last.class_variable_get(:@@b)])
+    RUBY
+  end
+
   # [Bug #22419] a deep-frozen class field is made shareable by its owner Ractor
   def test_read_frozen_class_fields_of_main
     assert_ractor(<<~'RUBY')
@@ -344,6 +608,25 @@ class TestRactor < Test::Unit::TestCase
       assert_equal [true, ["c"], true, ["v"]], r
       assert_predicate C::CONST, :frozen?
       assert Ractor.shareable?(C::CONST)
+    RUBY
+  end
+
+  def test_stream_closed_special_exception_in_non_main_ractor
+    assert_ractor(<<~'RUBY')
+      r = Ractor.new do
+        IO.pipe do |r, w|
+          th = Thread.new do
+            r.gets
+          rescue IOError => e
+            e
+          end
+          Thread.pass until th.stop?
+          r.close
+          e = th.value
+          [e.class, e.message, Ractor.shareable?(e.message)]
+        end
+      end
+      assert_equal [IOError, "stream closed in another thread", true], r.value
     RUBY
   end
 
@@ -1288,6 +1571,25 @@ class TestRactor < Test::Unit::TestCase
     assert_make_shareable(pr)
   end
 
+  def test_dup_of_complex_object_is_shareable
+    assert_separately([], __FILE__, __LINE__, <<-'RUBY')
+      class ManyShapes; end
+      class ManyShapesString < String; end
+
+      [ManyShapes, ManyShapesString].each do |klass|
+        # Exceed the shape variations of klass so that its instances have complex shapes.
+        # Use new ivar names for each class since existing shape transitions don't count.
+        10.times { |i| klass.new.instance_variable_set(:"@#{klass.name.downcase}#{i}", 1) }
+        obj = klass.new
+        obj.instance_variable_set(:@iv, 1)
+
+        # The fields of the copy must not be owned by obj, which stays unshareable
+        assert_true Ractor.shareable?(obj.dup.freeze)
+        GC.verify_internal_consistency
+      end
+    RUBY
+  end
+
   # [Bug #21775]
   def test_ifunc_proc_not_shareable
     h = Hash.new { self }
@@ -1924,6 +2226,39 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  # The courier hands the moved String's buffer to a String rebuilt by
+  # rb_str_new_owned with a capacity that already excludes the terminator of the
+  # moved String's encoding.  That String is allocated as ASCII-8BIT, so giving it
+  # an encoding with a longer terminator (UTF-16LE here) must not convert the
+  # capacity again: it would leave the capacity, and the size the buffer is freed
+  # with, one byte short of the allocation.
+  def test_move_string_with_multibyte_terminator
+    assert_ractor(<<~'RUBY', require: "objspace", timeout: 60)
+      def utf16_with_spare_capacity
+        str = String.new(capacity: 4096, encoding: Encoding::UTF_16LE)
+        str << "\u3042".encode(Encoding::UTF_16LE) * 10
+        str
+      end
+
+      # Not embedded and with spare capacity, so the buffer is handed over as it is.
+      r = Ractor.new { Ractor.receive }
+      r.send(utf16_with_spare_capacity, move: true)
+      moved = r.value
+
+      assert_equal utf16_with_spare_capacity, moved
+      assert_equal Encoding::UTF_16LE, moved.encoding
+      assert_equal ObjectSpace.memsize_of(utf16_with_spare_capacity),
+                   ObjectSpace.memsize_of(moved)
+
+      # An embedded String is copied into a courier buffer sized for its own
+      # terminator, which must not be converted either.
+      embedded = "\u3042".encode(Encoding::UTF_16LE) * 10
+      r = Ractor.new { Ractor.receive }
+      r.send(embedded, move: true)
+      assert_equal "\u3042".encode(Encoding::UTF_16LE) * 10, r.value
+    RUBY
+  end
+
   # String#dup of a frozen string shares the original's bytes, and for an embedded
   # string those bytes live in its slot.  Moving the original must leave that slot
   # alone: the sharer reads it for as long as it lives.
@@ -2350,6 +2685,75 @@ class TestRactor < Test::Unit::TestCase
         assert child_kept, 'an unshareable stored into a shareable mid-mark was collected'
         assert_equal [:payload], held
       end
+      GC.verify_internal_consistency
+    RUBY
+  end
+
+  def test_make_shareable_match_data_regexp
+    assert_ractor(<<~'RUBY')
+      class SubRegexp < Regexp; end
+
+      re = SubRegexp.new("f(o+)")
+      re.instance_variable_set(:@tag, +"mutable")
+      m = re.match("foobar")
+
+      assert_equal false, Ractor.shareable?(re)
+      assert_equal false, Ractor.shareable?(m)
+
+      m_copy = Ractor.make_shareable(m, copy: true)
+      assert_not_same m, m_copy
+      assert_not_same re, m_copy.regexp
+      assert_kind_of SubRegexp, m_copy.regexp
+      assert_equal true, Ractor.shareable?(m_copy)
+      assert_equal true, Ractor.shareable?(m_copy.regexp)
+      assert_equal true, Ractor.shareable?(m_copy.regexp.instance_variable_get(:@tag))
+      assert_equal false, Ractor.shareable?(re)
+      assert_equal false, Ractor.shareable?(re.instance_variable_get(:@tag))
+
+      re_copy = Ractor.make_shareable(re, copy: true)
+      assert_not_same re, re_copy
+      assert_kind_of SubRegexp, re_copy
+      assert_equal true, Ractor.shareable?(re_copy)
+      assert_equal "mutable", re_copy.instance_variable_get(:@tag)
+
+      re_base_ivar = Regexp.allocate
+      re_base_ivar.instance_variable_set(:@meta, [+"x"])
+      re_base_ivar.send(:initialize, "a+", timeout: 1.5)
+      re_base_ivar.freeze
+      assert_equal true, re_base_ivar.frozen?
+      assert_equal false, Ractor.shareable?(re_base_ivar)
+      m_timeout = re_base_ivar.match("aaa")
+      m_timeout_copy = Ractor.make_shareable(m_timeout, copy: true)
+      assert_in_delta 1.5, m_timeout_copy.regexp.timeout, 0.001
+      assert_equal true, Ractor.shareable?(m_timeout_copy.regexp)
+      assert_equal ["x"], m_timeout_copy.regexp.instance_variable_get(:@meta)
+      assert_equal false, Ractor.shareable?(re_base_ivar)
+
+      Ractor.make_shareable(m)
+      assert_equal true, Ractor.shareable?(m)
+      assert_equal true, Ractor.shareable?(m.regexp)
+      assert_equal true, Ractor.shareable?(re)
+      assert_equal true, Ractor.shareable?(re.instance_variable_get(:@tag))
+
+      val = Ractor.new(m, m_copy) do |shared_m, shared_copy|
+        [shared_m[1], shared_m.regexp.instance_variable_get(:@tag), shared_copy[1]]
+      end.value
+      assert_equal ["oo", "mutable", "oo"], val
+
+      sub_m = nil
+      "hello".sub("el") { sub_m = $~ }
+      sub_m.instance_variable_set(:@note, [+"sub"])
+      sub_m_copy = Ractor.make_shareable(sub_m, copy: true)
+      assert_equal false, Ractor.shareable?(sub_m)
+      Ractor.make_shareable(sub_m)
+      r_re, r_copy_re, r_copy_note = Ractor.new(sub_m, sub_m_copy) do |sm, smc|
+        reg = sm.regexp
+        creg = smc.regexp
+        [reg, creg, smc.instance_variable_get(:@note)]
+      end.value
+      assert_equal(/el/, r_re)
+      assert_equal(/el/, r_copy_re)
+      assert_equal ["sub"], r_copy_note
       GC.verify_internal_consistency
     RUBY
   end

@@ -770,15 +770,15 @@ static const char *received_signal;
 #endif
 
 #if defined(USE_SIGALTSTACK) || defined(_WIN32)
-# if !(defined(HAVE_UCONTEXT_H) && (defined __i386__ || defined __x86_64__ || defined __amd64__))
-# elif defined __HAIKU__
-#   define USE_UCONTEXT_REG 1
-# elif defined __linux__
-#   define USE_UCONTEXT_REG 1
-# elif defined __APPLE__
-#   define USE_UCONTEXT_REG 1
-# elif defined __FreeBSD__
-#   define USE_UCONTEXT_REG 1
+# if !defined(HAVE_UCONTEXT_H)
+# elif defined __i386__ || defined __x86_64__ || defined __amd64__
+#   if defined __HAIKU__ || defined __linux__ || defined __APPLE__ || defined __FreeBSD__
+#     define USE_UCONTEXT_REG 1
+#   endif
+# elif defined __aarch64__
+#   if defined __linux__ || defined __APPLE__
+#     define USE_UCONTEXT_REG 1
+#   endif
 # endif
 #if defined(HAVE_PTHREAD_SIGMASK)
 # define ruby_sigunmask pthread_sigmask
@@ -801,13 +801,18 @@ reset_sigmask(int sig)
 #endif
 }
 
+int ruby_stack_overflowed_p(const rb_thread_t *, const void *);
+
 # ifdef USE_UCONTEXT_REG
 static void
 check_stack_overflow(int sig, const uintptr_t addr, const ucontext_t *ctx)
 {
     const DEFINE_MCONTEXT_PTR(mctx, ctx);
 # if defined __linux__
-#   if defined REG_RSP
+#   if defined __aarch64__
+    const uintptr_t sp = mctx->sp;
+    const uintptr_t bp = mctx->regs[29]; /* frame pointer */
+#   elif defined REG_RSP
     const greg_t sp = mctx->gregs[REG_RSP];
     const greg_t bp = mctx->gregs[REG_RBP];
 #   else
@@ -816,7 +821,10 @@ check_stack_overflow(int sig, const uintptr_t addr, const ucontext_t *ctx)
 #   endif
 # elif defined __APPLE__
 #   define MCTX_SS_REG(reg) __ss.__##reg
-#   if defined(__LP64__)
+#   if defined __aarch64__
+    const uintptr_t sp = mctx->MCTX_SS_REG(sp);
+    const uintptr_t bp = mctx->MCTX_SS_REG(fp);
+#   elif defined(__LP64__)
     const uintptr_t sp = mctx->MCTX_SS_REG(rsp);
     const uintptr_t bp = mctx->MCTX_SS_REG(rbp);
 #   else
@@ -844,12 +852,18 @@ check_stack_overflow(int sig, const uintptr_t addr, const ucontext_t *ctx)
     const uintptr_t sp_page = (uintptr_t)sp / pagesize;
     const uintptr_t bp_page = (uintptr_t)bp / pagesize;
     const uintptr_t fault_page = addr / pagesize;
+    rb_execution_context_t *ec = rb_current_execution_context(false);
+    if (!ec) return;
 
-    /* SP in ucontext is not decremented yet when `push` failed, so
-     * the fault page can be the next. */
+    /* SP in ucontext is not decremented yet when `push` (or a pre-indexed
+     * store on aarch64) failed, so the fault page can be the next.
+     * Comparing with SP detects a stack overflow in a frame larger than the
+     * guard page, which can fault far below it.  Comparing with the stack
+     * bounds detects a fault in the guard page far below SP, as with stack
+     * probes ahead of SP for a large frame (e.g. ___chkstk_darwin). */
     if (sp_page == fault_page || sp_page == fault_page + 1 ||
-        (sp_page <= fault_page && fault_page <= bp_page)) {
-        rb_execution_context_t *ec = GET_EC();
+        (sp_page <= fault_page && fault_page <= bp_page) ||
+        ruby_stack_overflowed_p(rb_ec_thread_ptr(ec), (const void *)addr)) {
         ruby_stack_overflow_critical_level crit = rb_stack_overflow_signal;
         int uplevel = roomof(pagesize, sizeof(*ec->tag)) / 2; /* XXX: heuristic */
         while ((uintptr_t)ec->tag->buf / pagesize <= fault_page + 1) {
@@ -871,7 +885,6 @@ check_stack_overflow(int sig, const uintptr_t addr, const ucontext_t *ctx)
 static void
 check_stack_overflow(int sig, const void *addr)
 {
-    int ruby_stack_overflowed_p(const rb_thread_t *, const void *);
     rb_execution_context_t *ec = rb_current_execution_context(false);
     if (!ec) return;
     rb_thread_t *th = rb_ec_thread_ptr(ec);

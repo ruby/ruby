@@ -885,7 +885,7 @@ call_trace_func(rb_event_flag_t event, VALUE proc, VALUE self, ID id, VALUE klas
 
     argv[0] = eventname;
     argv[1] = filename;
-    argv[2] = INT2FIX(line);
+    argv[2] = INT2NUM(line);
     argv[3] = id ? ID2SYM(id) : Qnil;
     argv[4] = Qnil;
     if (self && (filename != Qnil) &&
@@ -1027,7 +1027,7 @@ VALUE
 rb_tracearg_lineno(rb_trace_arg_t *trace_arg)
 {
     fill_path_and_lineno(trace_arg);
-    return INT2FIX(trace_arg->lineno);
+    return INT2NUM(trace_arg->lineno);
 }
 VALUE
 rb_tracearg_path(rb_trace_arg_t *trace_arg)
@@ -1421,7 +1421,7 @@ rb_tracepoint_enable_for_target(VALUE tpval, VALUE target, VALUE target_line)
         }
 
         /* iseq */
-        n += rb_iseq_add_local_tracepoint_recursively(iseq, tp->events, tpval, line, target_bmethod);
+        n += rb_iseq_add_local_tracepoint_recursively(iseq, tp->events & ISEQ_TRACE_EVENTS, tpval, line, target_bmethod);
         if (n > 0) {
             rb_hash_aset(tp->local_target_set, (VALUE)iseq, Qtrue);
 

@@ -179,6 +179,9 @@ static VALUE
 enc_subseq(VALUE str, rb_len_t pos, rb_len_t len, rb_encoding *enc)
 {
     str = rb_str_subseq(str, pos, len);
+    /* rb_str_subseq keeps the valid coderange of the whole string, but pos
+     * is a byte offset and the piece may start or end inside a character. */
+    if (ENC_CODERANGE(str) == ENC_CODERANGE_VALID) ENC_CODERANGE_CLEAR(str);
     rb_enc_associate(str, enc);
     return str;
 }
@@ -1933,7 +1936,7 @@ strio_readline(int argc, VALUE *argv, VALUE self)
  * **Special Record Separators**
  *
  * Like some methods in class `IO`, StringIO.each honors two special record separators;
- * see {Special Line Separators}[https://docs.ruby-lang.org/en/master/IO.html#class-IO-label-Special+Line+Separator+Values].
+ * see {Special Line Separators}[rdoc-ref:IO@Special+Line+Separator+Values].
  *
  * ```ruby
  * strio = StringIO.new(TEXT)
@@ -1978,7 +1981,7 @@ strio_readline(int argc, VALUE *argv, VALUE self)
  * "Fifth line"
  * ```
  *
- * With no block given, returns a new {Enumerator}[https://docs.ruby-lang.org/en/master/Enumerator.html].
+ * With no block given, returns a new {Enumerator}[rdoc-ref:Enumerator].
  *
  *
  * Related: StringIO.each_byte, StringIO.each_char, StringIO.each_codepoint.

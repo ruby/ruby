@@ -1,0 +1,9 @@
+# shareable_constant_value: literal
+X = [*b] and X
+X = *b and X
+       ^~~ unexpected 'and', expecting end-of-input
+       ^~~ unexpected 'and', ignoring it
+A::X = 1, 2 or X
+            ^~ unexpected 'or', expecting end-of-input
+            ^~ unexpected 'or', ignoring it
+

@@ -324,32 +324,14 @@ typedef enum {
     /* a begin statement */
     PM_CONTEXT_BEGIN,
 
-    /* an ensure statement with an explicit begin */
-    PM_CONTEXT_BEGIN_ENSURE,
-
-    /* a rescue else statement with an explicit begin */
-    PM_CONTEXT_BEGIN_ELSE,
-
-    /* a rescue statement with an explicit begin */
-    PM_CONTEXT_BEGIN_RESCUE,
-
     /* expressions in block arguments using braces */
     PM_CONTEXT_BLOCK_BRACES,
 
     /* expressions in block arguments using do..end */
     PM_CONTEXT_BLOCK_KEYWORDS,
 
-    /* an ensure statement within a do..end block */
-    PM_CONTEXT_BLOCK_ENSURE,
-
-    /* a rescue else statement within a do..end block */
-    PM_CONTEXT_BLOCK_ELSE,
-
     /* expressions in block parameters `foo do |...| end ` */
     PM_CONTEXT_BLOCK_PARAMETERS,
-
-    /* a rescue statement within a do..end block */
-    PM_CONTEXT_BLOCK_RESCUE,
 
     /* a case when statements */
     PM_CONTEXT_CASE_WHEN,
@@ -360,26 +342,8 @@ typedef enum {
     /* a class declaration */
     PM_CONTEXT_CLASS,
 
-    /* an ensure statement within a class statement */
-    PM_CONTEXT_CLASS_ENSURE,
-
-    /* a rescue else statement within a class statement */
-    PM_CONTEXT_CLASS_ELSE,
-
-    /* a rescue statement within a class statement */
-    PM_CONTEXT_CLASS_RESCUE,
-
     /* a method definition */
     PM_CONTEXT_DEF,
-
-    /* an ensure statement within a method definition */
-    PM_CONTEXT_DEF_ENSURE,
-
-    /* a rescue else statement within a method definition */
-    PM_CONTEXT_DEF_ELSE,
-
-    /* a rescue statement within a method definition */
-    PM_CONTEXT_DEF_RESCUE,
 
     /* a method definition's parameters */
     PM_CONTEXT_DEF_PARAMS,
@@ -414,17 +378,8 @@ typedef enum {
     /* a lambda expression with do..end */
     PM_CONTEXT_LAMBDA_DO_END,
 
-    /* an ensure statement within a lambda expression */
-    PM_CONTEXT_LAMBDA_ENSURE,
-
-    /* a rescue else statement within a lambda expression */
-    PM_CONTEXT_LAMBDA_ELSE,
-
     /* expressions in lambda parameters */
     PM_CONTEXT_LAMBDA_PARAMETERS,
-
-    /* a rescue statement within a lambda expression */
-    PM_CONTEXT_LAMBDA_RESCUE,
 
     /* the predicate clause of a loop statement */
     PM_CONTEXT_LOOP_PREDICATE,
@@ -434,15 +389,6 @@ typedef enum {
 
     /* a module declaration */
     PM_CONTEXT_MODULE,
-
-    /* an ensure statement within a module statement */
-    PM_CONTEXT_MODULE_ENSURE,
-
-    /* a rescue else statement within a module statement */
-    PM_CONTEXT_MODULE_ELSE,
-
-    /* a rescue statement within a module statement */
-    PM_CONTEXT_MODULE_RESCUE,
 
     /* a multiple target expression */
     PM_CONTEXT_MULTI_TARGET,
@@ -459,23 +405,23 @@ typedef enum {
     /* a BEGIN block */
     PM_CONTEXT_PREEXE,
 
-    /* the exception list and assignment target of a rescue clause */
+    /* the exception expressions and assignment target of a rescue clause */
     PM_CONTEXT_RESCUE_HEADER,
+
+    /* the statements of a rescue clause */
+    PM_CONTEXT_RESCUE,
+
+    /* the else clause following a rescue */
+    PM_CONTEXT_RESCUE_ELSE,
+
+    /* the statements of an ensure clause */
+    PM_CONTEXT_ENSURE,
 
     /* a modifier rescue clause */
     PM_CONTEXT_RESCUE_MODIFIER,
 
     /* a singleton class definition */
     PM_CONTEXT_SCLASS,
-
-    /* an ensure statement with a singleton class */
-    PM_CONTEXT_SCLASS_ENSURE,
-
-    /* a rescue else statement with a singleton class */
-    PM_CONTEXT_SCLASS_ELSE,
-
-    /* a rescue statement with a singleton class */
-    PM_CONTEXT_SCLASS_RESCUE,
 
     /* a ternary expression */
     PM_CONTEXT_TERNARY,
@@ -493,17 +439,15 @@ typedef enum {
     PM_CONTEXT_MAXIMUM,
 } pm_context_t;
 
-/* This is a node in a linked list of contexts. */
-typedef struct pm_context_node {
-    /* The context that this node represents. */
+typedef struct {
     pm_context_t context;
 
-    /* A pointer to the previous context in the linked list. */
-    struct pm_context_node *prev;
+    /* Popping the outermost occurrence clears this context's membership bit. */
+    bool outermost;
 
-    /* One bit set per context in this list, including one for this node. */
-    uint64_t mask;
-} pm_context_node_t;
+    /* The body's clauses now supply the recovery delimiters for this frame. */
+    bool scope_only;
+} pm_context_frame_t;
 
 /* The type of shareable constant value that can be set. */
 typedef uint8_t pm_shareable_constant_value_t;
@@ -837,15 +781,13 @@ struct pm_parser_t {
      */
     pm_scope_t *free_scopes;
 
-    /* The current parsing context. */
-    pm_context_node_t *current_context;
+    /* Slot 0 holds PM_CONTEXT_NONE. The depth indexes the current frame. */
+    pm_context_frame_t *contexts;
+    uint32_t context_depth;
+    uint32_t context_capacity;
 
-    /*
-     * Context nodes that have been popped, kept for reuse by the next push.
-     * Context nodes are allocated from the scratch arena, so they are never
-     * freed individually.
-     */
-    pm_context_node_t *free_contexts;
+    /* One bit per context present anywhere on the stack. */
+    uint64_t context_mask;
 
     /*
      * The encoding functions for the current file is attached to the parser as
@@ -861,8 +803,8 @@ struct pm_parser_t {
     pm_encoding_changed_callback_t encoding_changed_callback;
 
     /*
-     * This pointer indicates where a comment must start if it is to be
-     * considered an encoding comment. NULL if the shebang has no terminating newline.
+     * Start of the source line that can contain an encoding comment, or NULL
+     * if there is no eligible line.
      */
     const uint8_t *encoding_comment_start;
 
@@ -948,7 +890,7 @@ struct pm_parser_t {
      */
     pm_regexp_offsets_t current_regexp_offsets;
 
-    /* Named captures from the regexp immediately before a pending =~. */
+    /* Named captures from a regexp that may be the receiver of =~. */
     const struct pm_regexp_match *regexp_match;
 
     /*
@@ -1126,6 +1068,11 @@ struct pm_parser_t {
 #endif
 };
 
+static PRISM_INLINE bool
+pm_parser_context_p(const pm_parser_t *parser, pm_context_t context) {
+    return parser->context_mask & ((uint64_t) 1 << context);
+}
+
 /*
  * Initialize a parser with the given start and end pointers.
  */
@@ -1138,6 +1085,10 @@ void pm_parser_init(pm_arena_t *arena, pm_parser_t *parser, const uint8_t *sourc
  * parser.
  */
 void pm_parser_cleanup(pm_parser_t *parser);
+
+/* A non-ASCII source character or byte escape fixes the literal to the source
+ * encoding. A preceding Unicode escape may already have fixed it to UTF-8. */
+void pm_parser_explicit_encoding_set(pm_parser_t *parser, uint32_t start, uint32_t length);
 
 /*
  * Returns true if the bytes between start and end spell a keyword, using the

@@ -844,6 +844,7 @@ pub extern "C" fn rb_zjit_stats(_ec: EcPtr, _self: VALUE, target_key: VALUE) -> 
     let code_region_bytes = ZJITState::get_code_block().mapped_region_size();
     set_stat_usize!(hash, "jit_frame_region_bytes", jit_frame_region_bytes);
     set_stat_usize!(hash, "jit_frame_count", ZJITState::get_jit_frames().len());
+    set_stat_usize!(hash, "jit_frame_iseq_count", ZJITState::get_jit_frame_iseqs().len());
     set_stat_usize!(hash, "code_region_bytes", code_region_bytes);
     set_stat_usize!(hash, "zjit_alloc_bytes", zjit_alloc_bytes());
     set_stat_usize!(hash, "total_mem_bytes", code_region_bytes + jit_frame_region_bytes + zjit_alloc_bytes());
@@ -998,10 +999,30 @@ pub fn zjit_alloc_bytes() -> usize {
 
 /// Record a Perfetto duration event spanning the execution of `func`.
 /// Uses Begin/End pairs so nested calls produce properly nested slices.
-pub fn trace_compile_phase<F, R>(name: &str, func: F) -> R where F: FnOnce() -> R {
+/// Dynamic names go through [`trace_compile_phase_with`] so they're only built when tracing.
+pub fn trace_compile_phase<R>(
+    name: &'static str,
+    func: impl FnOnce() -> R
+) -> R {
     if !get_option!(trace_compiles, /*default=*/false) {
         return func();
     }
+    record_compile_phase(name, func)
+}
+
+/// Like [`trace_compile_phase`], but only builds the name when tracing is enabled.
+pub fn trace_compile_phase_with<R>(
+    name: impl FnOnce() -> String,
+    func: impl FnOnce() -> R
+) -> R {
+    if !get_option!(trace_compiles, /*default=*/false) {
+        return func();
+    }
+    record_compile_phase(&name(), func)
+}
+
+/// Emit the Begin/End events for a compile phase. Callers check `trace_compiles` first.
+fn record_compile_phase<R>(name: &str, func: impl FnOnce() -> R) -> R {
     if let Some(tracer) = ZJITState::get_tracer() {
         let ts = tracer.elapsed_ns();
         tracer.write_duration_begin("compile", name, ts, &[]);

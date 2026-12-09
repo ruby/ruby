@@ -1715,6 +1715,29 @@ q.pop
     INPUT
   end
 
+  def test_deadlock_detected_after_rescue
+    assert_in_out_err([], <<-INPUT, %w[fatal fatal fatal fatal], [])
+      2.times do
+        begin
+          Thread::Queue.new.pop
+        rescue Exception => e
+          p e.class
+        end
+      end
+
+      2.times do
+        q = Thread::Queue.new
+        t = Thread.new { q.pop }
+        begin
+          t.join
+        rescue Exception => e
+          p e.class
+        end
+        t.kill.join
+      end
+    INPUT
+  end
+
   def test_unlock_locked_mutex_with_collected_fiber
     bug21342 = '[ruby-core:122121] [Bug #21342]'
     assert_ruby_status([], "#{<<~"begin;"}\n#{<<~'end;'}", bug21342)

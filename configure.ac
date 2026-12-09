@@ -102,7 +102,10 @@ AS_IF([test "${HAVE_BASERUBY:=no}" != no], [
     ])
     RUBY_APPEND_OPTION(BASERUBY, "--disable=gems")
     BASERUBY_VERSION=`$BASERUBY -v`
-    $BASERUBY -C "$srcdir" tool/downloader.rb -d tool -e gnu config.guess config.sub >&AS_MESSAGE_FD
+    # autoreconf before 2.70 does not install config.guess and config.sub
+    AS_IF([test ! -f "$srcdir/tool/config.guess" || test ! -f "$srcdir/tool/config.sub"], [
+        $BASERUBY -C "$srcdir" tool/downloader.rb -d tool -e gnu config.guess config.sub >&AS_MESSAGE_FD
+    ])
 ])
 AS_IF([test "$HAVE_BASERUBY" = no], [
     AS_IF([test "$cross_compiling" = yes], [AC_MSG_ERROR([executable host ruby is required for cross-compiling])])
@@ -943,7 +946,12 @@ AS_IF([test "$GCC" = yes], [
         )
         AC_MSG_RESULT(["$rb_cv_libunwind_broken_ra_signing"])
         AS_IF([test "x$rb_cv_libunwind_broken_ra_signing" = "xno"], [
-            AS_FOR(option, opt, [-mbranch-protection=pac-ret -msign-return-address=all], [
+            # OpenBSD enforces BTI, so code without BTI landing pads faults on an
+            # indirect branch. -mbranch-protection=standard adds BTI to pac-ret.
+            AS_CASE(["$target_os"],
+                [openbsd*], [branch_protection_options="-mbranch-protection=standard"],
+                [branch_protection_options="-mbranch-protection=pac-ret -msign-return-address=all"])
+            AS_FOR(option, opt, [$branch_protection_options], [
                 # Try these flags in the _prepended_ position - i.e. we want to try building a program
                 # with CFLAGS="-mbranch-protection=pac-ret $CFLAGS". If the builder has provided different
                 # branch protection flags in CFLAGS, we don't want to overwrite those. We just want to
@@ -1460,6 +1468,7 @@ AC_CHECK_HEADERS(setjmpex.h)
 AC_CHECK_HEADERS(stdalign.h)
 AC_CHECK_HEADERS(stdio.h)
 AC_CHECK_HEADERS(sys/attr.h)
+AC_CHECK_HEADERS(sys/auxv.h)
 AC_CHECK_HEADERS(sys/eventfd.h)
 AC_CHECK_HEADERS(sys/fcntl.h)
 AC_CHECK_HEADERS(sys/file.h)
@@ -2193,6 +2202,7 @@ AC_CHECK_FUNCS(fsync)
 AC_CHECK_FUNCS(ftruncate)
 AC_CHECK_FUNCS(ftruncate64)		# used for Win32 platform
 AC_CHECK_FUNCS(getattrlist)
+AC_CHECK_FUNCS(getauxval)
 AC_CHECK_FUNCS(getcwd)
 AC_CHECK_FUNCS(getegid)
 AC_CHECK_FUNCS(getentropy)
@@ -2243,6 +2253,7 @@ AC_CHECK_FUNCS(memalign)
 AC_CHECK_FUNCS(memset_s)
 AC_CHECK_FUNCS(writev)
 AC_CHECK_FUNCS(memmem)
+AC_CHECK_FUNCS(mkdirat)
 AC_CHECK_FUNCS(mkfifo)
 AC_CHECK_FUNCS(mknod)
 AC_CHECK_FUNCS(mktime)
@@ -2304,6 +2315,7 @@ AC_CHECK_FUNCS(truncate)
 AC_CHECK_FUNCS(truncate64)		# used for Win32
 AC_CHECK_FUNCS(tzset)
 AC_CHECK_FUNCS(umask)
+AC_CHECK_FUNCS(unlinkat)
 AC_CHECK_FUNCS(unsetenv)
 AC_CHECK_FUNCS(utimensat)
 AC_CHECK_FUNCS(utimes)
@@ -2518,7 +2530,7 @@ main()
    struct tm *tm;
 
    check(gmtime(&t), 69, 12, 31, 23, 59);
-   t = ~(time_t)0 << 31;
+   t = -(time_t)0x7fffffff - 1;
    check(gmtime(&t), 1, 12, 13, 20, 52);
    return 0;
 }
@@ -2618,6 +2630,13 @@ AS_IF([test "$ac_cv_func_setpgid:$ac_cv_func_setpgrp" = no:yes], [
   # https://lists.gnu.org/archive/html/bug-autoconf/2013-02/msg00002.html
   # "AC_FUNC_SETPGRP fails to work properly when cross-compiling"
 AC_FUNC_SETPGRP
+])
+
+AC_CHECK_MEMBERS([struct dirent.d_namlen], [], [], [
+#include <sys/types.h>
+#ifdef HAVE_DIRENT_H
+# include <dirent.h>
+#endif
 ])
 
 AS_IF([test x"$ac_cv_func_dirfd" = xno], [
@@ -3482,10 +3501,8 @@ done
 BTESTRUBY='$(MINIRUBY)'
 AS_IF([test x"$cross_compiling" = xyes], [
   test x"$MINIRUBY" = x && MINIRUBY="${RUBY-$BASERUBY} -I${ac_abs_builddir-.} "-r'$(arch)-fake'
-  XRUBY_LIBDIR=`${RUBY-$BASERUBY} -rrbconfig -e ['puts RbConfig::CONFIG["libdir"]']`
   XRUBY_RUBYLIBDIR=`${RUBY-$BASERUBY} -rrbconfig -e ['puts RbConfig::CONFIG["rubylibdir"]']`
   XRUBY_RUBYHDRDIR=`${RUBY-$BASERUBY} -rrbconfig -e ['puts RbConfig::CONFIG["rubyhdrdir"]']`
-  AC_SUBST(XRUBY_LIBDIR)
   AC_SUBST(XRUBY_RUBYLIBDIR)
   AC_SUBST(XRUBY_RUBYHDRDIR)
   PREP='$(arch)-fake.rb'

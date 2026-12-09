@@ -83,7 +83,11 @@ vm_exec_core(rb_execution_context_t *ec)
 #if OPT_TOKEN_THREADED_CODE || OPT_DIRECT_THREADED_CODE
 #include "vmtc.inc"
     if (UNLIKELY(ec == 0)) {
+#if OPT_DIRECT_THREADED_CODE
+        return (VALUE)insns_offset_table;
+#else
         return (VALUE)insns_address_table;
+#endif
     }
 #endif
     reg_cfp = ec->cfp;
@@ -101,11 +105,28 @@ vm_exec_core(rb_execution_context_t *ec)
     goto first;
 }
 
+#if OPT_DIRECT_THREADED_CODE
+const void **
+rb_vm_get_insns_address_table(void)
+{
+    static const void *encoded_insns[VM_INSTRUCTION_SIZE];
+
+    if (!encoded_insns[0]) {
+        const int *offsets = (const int *)vm_exec_core(0);
+        for (int i = 0; i < VM_INSTRUCTION_SIZE; i++) {
+            if (offsets[i] == 0) rb_bug("instruction %d handler is at the dispatch base", i);
+            encoded_insns[i] = (const void *)vm_insn_unpack_insn((VALUE)offsets[i]);
+        }
+    }
+    return encoded_insns;
+}
+#else
 const void **
 rb_vm_get_insns_address_table(void)
 {
     return (const void **)vm_exec_core(0);
 }
+#endif
 
 #else /* OPT_CALL_THREADED_CODE */
 

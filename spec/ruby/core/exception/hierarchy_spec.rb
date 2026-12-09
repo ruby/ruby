@@ -50,6 +50,10 @@ describe "Exception" do
       },
     }
 
+    ruby_version_is "4.1" do
+      hierarchy[Exception][ScriptError][AbstractMethodError] = nil
+    end
+
     traverse = -> parent_class, parent_subclass_hash {
       parent_subclass_hash.each do |child_class, child_subclass_hash|
         child_class.class.should == Class

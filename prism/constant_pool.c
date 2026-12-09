@@ -1,11 +1,13 @@
 #include "prism/internal/constant_pool.h"
 
 #include "prism/compiler/align.h"
+#include "prism/compiler/branch.h"
 #include "prism/compiler/force_inline.h"
 #include "prism/compiler/inline.h"
 #include "prism/internal/arena.h"
 #include "prism/internal/assert.h"
 #include "prism/internal/memequal.h"
+#include "prism/internal/overflow.h"
 
 #include <stdbool.h>
 
@@ -30,6 +32,9 @@ pm_constant_id_list_init(pm_arena_t *arena, pm_constant_id_list_t *list, uint32_
  */
 void
 pm_constant_id_list_append(pm_arena_t *arena, pm_constant_id_list_t *list, pm_constant_id_t id) {
+    if (PRISM_UNLIKELY(list->size == UINT32_MAX)) pm_overflow();
+    if (PRISM_UNLIKELY((size_t) list->size >= SIZE_MAX / sizeof(pm_constant_id_t))) pm_overflow();
+
     if (list->size == 0) {
         list->ids = PM_ARENA_ALLOC(arena, pm_constant_id_t);
         list->ids[list->size++] = id;
@@ -82,6 +87,8 @@ pm_constant_id_set_insert(pm_arena_t *arena, pm_constant_id_set_t *set, pm_const
      * An empty set has no slots at all, so this also builds the first table.
      */
     if (set->size >= (set->capacity / 4 * 3)) {
+        if (PRISM_UNLIKELY(set->capacity > SIZE_MAX / 2)) pm_overflow();
+
         size_t capacity = set->capacity == 0 ? 8 : set->capacity * 2;
         pm_constant_id_set_t grown = {
             .size = set->size,
@@ -173,6 +180,8 @@ pm_constant_pool_hash(const uint8_t *start, size_t length) {
  */
 static uint32_t
 next_power_of_two(uint32_t v) {
+    if (PRISM_UNLIKELY(v > (UINT32_C(1) << 30))) pm_overflow();
+
     // Avoid underflow in subtraction on next line.
     if (v == 0) {
         // 1 is the nearest power of 2 to 0 (2^0)
@@ -216,8 +225,13 @@ pm_constant_pool_bucket_match(const pm_constant_pool_t *pool, const pm_constant_
  */
 static PRISM_INLINE void
 pm_constant_pool_resize(pm_arena_t *arena, pm_constant_pool_t *pool) {
+    if (PRISM_UNLIKELY(pool->capacity >= (UINT32_C(1) << 30))) pm_overflow();
+
     uint32_t next_capacity = pool->capacity * 2;
     const uint32_t mask = next_capacity - 1;
+
+    if (PRISM_UNLIKELY(sizeof(pm_constant_pool_bucket_t) > SIZE_MAX / next_capacity)) pm_overflow();
+    if (PRISM_UNLIKELY(pm_constant_pool_constants_capacity(next_capacity) > SIZE_MAX / sizeof(pm_constant_t))) pm_overflow();
 
     /* The constants are indexed by id, which a resize does not change, so
      * they only need more room. They grow before the buckets are allocated,
@@ -276,7 +290,16 @@ pm_constant_pool_init(pm_arena_t *arena, pm_constant_pool_t *pool, uint32_t capa
 size_t
 pm_constant_pool_init_size(uint32_t capacity) {
     capacity = next_power_of_two(capacity);
-    return capacity * sizeof(pm_constant_pool_bucket_t) + pm_constant_pool_constants_capacity(capacity) * sizeof(pm_constant_t);
+
+    size_t constants_capacity = pm_constant_pool_constants_capacity(capacity);
+    if (PRISM_UNLIKELY(sizeof(pm_constant_pool_bucket_t) > SIZE_MAX / capacity)) pm_overflow();
+    if (PRISM_UNLIKELY(constants_capacity > SIZE_MAX / sizeof(pm_constant_t))) pm_overflow();
+
+    size_t buckets_size = (size_t) capacity * sizeof(pm_constant_pool_bucket_t);
+    size_t constants_size = constants_capacity * sizeof(pm_constant_t);
+    if (PRISM_UNLIKELY(buckets_size > SIZE_MAX - constants_size)) pm_overflow();
+
+    return buckets_size + constants_size;
 }
 
 /**

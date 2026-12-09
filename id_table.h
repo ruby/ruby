@@ -10,9 +10,9 @@ struct rb_id_table {
     int used;
     /* The table body is a single buffer laid out as:
      *
-     * [VALUE values[capa] | id_key_t keys[capa] | collision bitmap]
+     * [VALUE values[capa] | id_key_t keys[capa]]
      *
-     * where the collision bitmap uses one mark bit per slot. */
+     * where each key carries a collision mark in its low bit. */
     void *buf;
 };
 

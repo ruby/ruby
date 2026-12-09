@@ -65,6 +65,81 @@ RSpec.describe "bundle install with specific platforms" do
     end
   end
 
+  context "when the lockfile locks only to ruby and has checksums but none for the platform specific variant" do
+    before do
+      build_repo4 do
+        build_gem "sass-embedded", "1.72.0"
+
+        build_gem("sass-embedded", "1.72.0") do |s|
+          s.platform = "x86_64-darwin-15"
+        end
+      end
+
+      gemfile <<~G
+        source "https://gem.repo4"
+
+        gem "sass-embedded"
+      G
+
+      checksums = checksums_section do |c|
+        c.checksum gem_repo4, "sass-embedded", "1.72.0"
+      end
+
+      lockfile <<~L
+        GEM
+          remote: https://gem.repo4/
+          specs:
+            sass-embedded (1.72.0)
+
+        PLATFORMS
+          ruby
+
+        DEPENDENCIES
+          sass-embedded
+        #{checksums}
+        BUNDLED WITH
+          #{Bundler::VERSION}
+      L
+    end
+
+    it "does not install the variant in frozen mode, and does once the platform is added" do
+      simulate_platform "x86_64-darwin-15" do
+        original_lockfile = lockfile
+
+        bundle_config "frozen true"
+        bundle "install", raise_on_error: false
+
+        expect(last_command).to be_failure
+        expect(err).to include("Your lockfile has no checksum for sass-embedded-1.72.0-x86_64-darwin-15")
+        expect(err).to include("bundle lock --add-platform x86_64-darwin-15")
+        expect(out).not_to include("Fetching sass-embedded")
+        expect(Dir[default_bundle_path("gems", "sass-embedded-*").to_s]).to be_empty
+        expect(lockfile).to eq(original_lockfile)
+
+        bundle "lock --add-platform x86_64-darwin-15"
+        bundle "install"
+
+        expect(the_bundle).to include_gem("sass-embedded 1.72.0 x86_64-darwin-15")
+      end
+    end
+
+    it "does not install the variant from vendor/cache in frozen mode" do
+      simulate_platform "x86_64-darwin-15" do
+        original_lockfile = lockfile
+        FileUtils.mkdir_p bundled_app("vendor/cache")
+        FileUtils.cp gem_repo4("gems", "sass-embedded-1.72.0-x86_64-darwin-15.gem"), bundled_app("vendor/cache")
+
+        bundle_config "frozen true"
+        bundle "install --local", raise_on_error: false
+
+        expect(last_command).to be_failure
+        expect(err).to include("Your lockfile has no checksum for sass-embedded-1.72.0-x86_64-darwin-15")
+        expect(Dir[default_bundle_path("gems", "sass-embedded-*").to_s]).to be_empty
+        expect(lockfile).to eq(original_lockfile)
+      end
+    end
+  end
+
   it "understands that a non-platform specific gem in a old lockfile doesn't necessarily mean installing the non-specific variant" do
     simulate_platform "x86_64-darwin-15" do
       setup_multiplatform_gem

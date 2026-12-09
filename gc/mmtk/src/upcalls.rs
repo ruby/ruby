@@ -37,7 +37,7 @@ unsafe extern "C" {
     fn rb_mmtk_update_object_references(object: ObjectReference);
     fn rb_mmtk_call_gc_mark_children(object: ObjectReference);
     fn rb_mmtk_handle_weak_references(object: ObjectReference, moving: bool);
-    fn rb_mmtk_call_obj_free(object: ObjectReference);
+    fn rb_mmtk_call_obj_free(object: ObjectReference) -> bool;
     fn rb_mmtk_vm_live_bytes() -> usize;
     fn rb_mmtk_update_global_tables(tbl_idx: c_int, moving: bool);
     fn rb_mmtk_global_tables_count() -> c_int;
@@ -135,7 +135,7 @@ pub fn handle_weak_references(object: ObjectReference, moving: bool) {
 }
 
 #[inline]
-pub fn call_obj_free(object: ObjectReference) {
+pub fn call_obj_free(object: ObjectReference) -> bool {
     unsafe { rb_mmtk_call_obj_free(object) }
 }
 

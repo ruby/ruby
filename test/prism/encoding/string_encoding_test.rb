@@ -108,9 +108,28 @@ module Ruby::Prism
       end
     end
 
+    def test_adjacent_strings_with_literal_interpolation
+      [
+        '"\u3042""#{"\xcd"}"', '"#{"\u3042"}ascii" "\xCD"',
+        '"\u3042" "#{"ascii"}" "\xCD"', '"\u3042" "ascii#{"\xCD"}"'
+      ].each do |source|
+        errors = Ruby::Prism.parse(source, encoding: "ASCII-8BIT").errors
+        assert_equal ["string literal encodings differ (UTF-8 / ASCII-8BIT)"], errors.map(&:message), source
+      end
+
+      errors = Ruby::Prism.parse('"\xCD" "#{"\u3042"}"', encoding: "ASCII-8BIT").errors
+      assert_equal ["string literal encodings differ (ASCII-8BIT / UTF-8)"], errors.map(&:message)
+      assert_equal '#{"\u3042"}', errors.first.location.slice
+
+      ['"\u3042" "#{x}#{"\xCD"}"', '"\u3042" "#{"#{"\xCD"}"}"'].each do |source|
+        assert_predicate Ruby::Prism.parse(source, encoding: "ASCII-8BIT"), :success?, source
+      end
+    end
+
     def test_incompatible_encodings_in_string_interpolation
       [
         '"\u3042#{"\xD4"}"',
+        ':"\u3042#{"\xD4"}"',
         '"#{"\u3042"}#{"\xD4";}"',
         '"\u3042#{begin "\xD4" end}"',
         '/#{"\u3042#{"\xD4"}"}/',
@@ -123,6 +142,88 @@ module Ruby::Prism
       errors = Ruby::Prism.parse('"#{"\xD4"}\u3042"', encoding: "ASCII-8BIT").errors
       assert_equal ["string literal encodings differ (ASCII-8BIT / UTF-8)"], errors.map(&:message)
       assert_equal '\u3042', errors.first.location.slice
+    end
+
+    def test_encoding_of_adjacent_string_literals_inside_interpolation
+      [
+        ['"\xcd#{"\u3042"""}"', "ASCII-8BIT / UTF-8", '#{"\u3042"""}'],
+        ['"#{"" "ascii" "\u3042"}\xcd"', "UTF-8 / ASCII-8BIT", '\xcd'],
+        ['"\xcd#{"a" "b"}\u3042"', "ASCII-8BIT / UTF-8", '\u3042']
+      ].each do |source, encodings, location|
+        errors = Ruby::Prism.parse(source, encoding: "US-ASCII").errors
+        assert_equal ["string literal encodings differ (#{encodings})"], errors.map(&:message), source
+        assert_equal location, errors.first.location.slice
+      end
+
+      ['"\xcd#{"\u3042" "#{value}"}"', '"\xcd#{"" "#{"\u3042"}"}"', '"\xcd#{"ascii" "\xff"}"'].each do |source|
+        assert_predicate Ruby::Prism.parse(source, encoding: "US-ASCII"), :success?, source
+      end
+
+      source = '"\xcd#{"\u3042" "\xcd" "\u3042"}"'
+      errors = Ruby::Prism.parse(source, encoding: "US-ASCII").errors
+      assert_equal ['"\xcd"', '#{"\u3042" "\xcd" "\u3042"}'], errors.map { |error| error.location.slice }
+    end
+
+    def test_concatenation_encodings_survive_until_heredoc_dedent
+      first = '#{"\u3042" ""}'
+      middle = '#{"a" "b"}' * 32
+      last = '#{"" "\xcd"}'
+      source = "<<~H\n  #{first}#{middle}#{last}\nH\n"
+      errors = Ruby::Prism.parse(source, encoding: "US-ASCII").errors
+      assert_equal ["string literal encodings differ (UTF-8 / ASCII-8BIT)"], errors.map(&:message)
+      assert_equal last, errors.first.location.slice
+    end
+
+    def test_encoding_at_heredoc_interpolation
+      unicode = '#{?\u3042}'
+      raw = "\x9Da".b
+      encoding = ENV["PRISM_BUILD_MINIMAL"] ? "ASCII-8BIT" : "Windows-31J"
+
+      ["H", "-H", "`H`", "~H", "~`H`"].each do |opening|
+        source = "<<#{opening}\n  #{unicode}#{raw}\nH\n"
+        errors = Ruby::Prism.parse(source, encoding: encoding).errors
+        assert_equal ["string literal encodings differ (UTF-8 / #{encoding})"], errors.map(&:message), opening
+
+        source = "<<#{opening}\n  #{raw}\n  #{unicode}\nH\n"
+        result = Ruby::Prism.parse(source, encoding: encoding)
+        assert_equal ["string literal encodings differ (#{encoding} / UTF-8)"], result.errors.map(&:message), opening
+        assert_equal unicode, result.errors.first.location.slice
+        refute_predicate result.statement, :static_literal?
+
+        source = "<<#{opening}\n  #{unicode}\#{value}#{raw}\nH\n"
+        assert_predicate Ruby::Prism.parse(source, encoding: encoding), :success?, opening
+      end
+
+      assert_predicate Ruby::Prism.parse("<<~H\n  #{unicode}\n#{raw}\nH\n", encoding: encoding), :success?
+
+      ["~H", "~`H`"].each do |opening|
+        result = Ruby::Prism.parse("<<#{opening}\n#{unicode}#{raw}\nH\n", encoding: encoding)
+        assert_equal ["string literal encodings differ (UTF-8 / #{encoding})"], result.errors.map(&:message), opening
+        refute_predicate result.statement, :static_literal?
+      end
+
+      result = Ruby::Prism.parse("<<~H\n  #{raw}\n#{unicode}\nH\n", encoding: encoding)
+      assert_equal ["string literal encodings differ (#{encoding} / UTF-8)"], result.errors.map(&:message)
+      assert_equal unicode, result.errors.first.location.slice
+    end
+
+    def test_encoding_between_a_heredoc_and_an_adjacent_string
+      encoding = ENV["PRISM_BUILD_MINIMAL"] ? "ASCII-8BIT" : "Windows-31J"
+      unicode = '#{?\u3042}'
+      suffix = '"\xA2"'
+
+      [["H", unicode], ["-H", unicode], ["~H", unicode], ["~H", "  #{unicode}"]].each do |opening, body|
+        source = "<<#{opening}#{suffix}\n#{body}\nH\n"
+        result = Ruby::Prism.parse(source, encoding: encoding)
+        assert_equal ["string literal encodings differ (UTF-8 / #{encoding})"], result.errors.map(&:message), source
+        assert_equal suffix, result.errors.first.location.slice
+      end
+
+      source = "<<H#{suffix}\n#{unicode}\#{value}\nH\n"
+      assert_predicate Ruby::Prism.parse(source, encoding: encoding), :success?
+
+      source = "<<~H#{suffix}\n  #{unicode}\ntext\nH\n"
+      assert_predicate Ruby::Prism.parse(source, encoding: encoding), :success?
     end
 
     def test_interpolation_encoding_errors_in_source_order
@@ -219,10 +320,12 @@ module Ruby::Prism
           ["\"", "\""],
           ["`", "`"],
           ["/", "/"],
+          ["%w[", "]"],
+          ["%i[", "]"],
           ["<<'HERE'\n", "\nHERE"],
           ["<<-HERE\n", "\nHERE"]
         ].each do |opening, closing|
-          assert Ruby::Prism.parse_success?("# encoding: shift_jis\n'\\\x82\xA0'\n")
+          assert Ruby::Prism.parse_success?("# encoding: shift_jis\n#{opening}\\\x82\xA0#{closing}\n")
         end
       end
     end
@@ -276,6 +379,19 @@ module Ruby::Prism
           assert_predicate result, :success?
           assert_equal "\x81\n".b.force_encoding(encoding), result.statement.unescaped
           refute_predicate result.statement.unescaped, :valid_encoding?
+        end
+      end
+    end
+
+    def test_invalid_bytes_after_a_backslash_in_noninterpolating_literals
+      cases = { "UTF-8" => "\x80" }
+      cases.merge!("CESU-8" => "\x8D", "Windows-31J" => "\xFF") unless ENV["PRISM_BUILD_MINIMAL"]
+
+      cases.each do |encoding, byte|
+        ["'\\#{byte}'", "%q[\\#{byte}]", "%w[\\#{byte}]", "%i[\\#{byte}]", "%s[\\#{byte}]"].each do |literal|
+          errors = Ruby::Prism.parse("# encoding: #{encoding}\n#{literal}").errors
+          assert_equal [:invalid_multibyte_character], errors.map(&:type), literal.dump
+          assert_equal byte.b, errors.first.location.slice.b
         end
       end
     end

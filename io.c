@@ -2780,6 +2780,8 @@ io_fillbuf(rb_io_t *fptr)
     return 0;
 }
 
+static int io_readconv_pending_p(rb_io_t *fptr);
+
 /*
  *  call-seq:
  *    eof -> true or false
@@ -2831,7 +2833,11 @@ rb_io_eof(VALUE io)
         return RBOOL(eof(fptr->fd));
     }
 #endif
-    return RBOOL(io_fillbuf(fptr) < 0);
+    if (io_fillbuf(fptr) >= 0) return Qfalse;
+    /* The converter can still hold input it has consumed: UTF8-MAC keeps
+     * the last character in case a combining mark follows. */
+    if (fptr->readconv) return RBOOL(!io_readconv_pending_p(fptr));
+    return Qtrue;
 }
 
 /*
@@ -3430,6 +3436,13 @@ more_char(rb_io_t *fptr)
     if (v != MORE_CHAR_SUSPENDED && v != MORE_CHAR_FINISHED)
         rb_exc_raise(v);
     return v;
+}
+
+/* For eof?: whether a read would still return characters. */
+static int
+io_readconv_pending_p(rb_io_t *fptr)
+{
+    return more_char(fptr) != MORE_CHAR_FINISHED || READ_CHAR_PENDING(fptr);
 }
 
 static VALUE
@@ -10563,19 +10576,22 @@ argf_next_argv(VALUE argf)
                 }
                 RB_GC_GUARD(filename);
             }
-            if (ARGF.binmode) rb_io_ascii8bit_binmode(ARGF.current_file);
-            GetOpenFile(ARGF.current_file, fptr);
-            if (ARGF.encs.enc) {
-                fptr->encs = ARGF.encs;
-                clear_codeconv(fptr);
-            }
-            else {
-                fptr->encs.ecflags &= ~ECONV_NEWLINE_DECORATOR_MASK;
-                if (!ARGF.binmode) {
-                    fptr->encs.ecflags |= ECONV_DEFAULT_NEWLINE_DECORATOR;
+            /* "-" may be a $stdin that is not an IO */
+            if (RB_TYPE_P(ARGF.current_file, T_FILE)) {
+                if (ARGF.binmode) rb_io_ascii8bit_binmode(ARGF.current_file);
+                GetOpenFile(ARGF.current_file, fptr);
+                if (ARGF.encs.enc) {
+                    fptr->encs = ARGF.encs;
+                    clear_codeconv(fptr);
+                }
+                else {
+                    fptr->encs.ecflags &= ~ECONV_NEWLINE_DECORATOR_MASK;
+                    if (!ARGF.binmode) {
+                        fptr->encs.ecflags |= ECONV_DEFAULT_NEWLINE_DECORATOR;
 #ifdef TEXTMODE_NEWLINE_DECORATOR_ON_WRITE
-                    fptr->encs.ecflags |= TEXTMODE_NEWLINE_DECORATOR_ON_WRITE;
+                        fptr->encs.ecflags |= TEXTMODE_NEWLINE_DECORATOR_ON_WRITE;
 #endif
+                    }
                 }
             }
             ARGF.next_p = 0;
@@ -10981,13 +10997,17 @@ select_internal(VALUE read, VALUE write, VALUE except, struct timeval *tp, rb_fd
     if (!NIL_P(read)) {
         Check_Type(read, T_ARRAY);
         for (i=0; i<RARRAY_LEN(read); i++) {
-            GetOpenFile(rb_io_get_io(RARRAY_AREF(read, i)), fptr);
+            VALUE io = rb_io_get_io(RARRAY_AREF(read, i));
+            GetOpenFile(io, fptr);
             rb_fd_set(fptr->fd, &fds[0]);
             if (READ_DATA_PENDING(fptr) || READ_CHAR_PENDING(fptr)) { /* check for buffered data */
                 pending++;
                 rb_fd_set(fptr->fd, &fds[3]);
             }
             if (max < fptr->fd) max = fptr->fd;
+            /* io may be a new object from #to_io, referred to only from here,
+             * and rb_fd_set may trigger GC before fptr is read. */
+            RB_GC_GUARD(io);
         }
         if (pending) {		/* no blocking if there's buffered data */
             timerec.tv_sec = timerec.tv_usec = 0;
@@ -11005,6 +11025,7 @@ select_internal(VALUE read, VALUE write, VALUE except, struct timeval *tp, rb_fd
             GetOpenFile(write_io, fptr);
             rb_fd_set(fptr->fd, &fds[1]);
             if (max < fptr->fd) max = fptr->fd;
+            RB_GC_GUARD(write_io);
         }
         wp = &fds[1];
     }
@@ -11024,6 +11045,7 @@ select_internal(VALUE read, VALUE write, VALUE except, struct timeval *tp, rb_fd
                 rb_fd_set(fptr->fd, &fds[2]);
                 if (max < fptr->fd) max = fptr->fd;
             }
+            RB_GC_GUARD(write_io);
         }
         ep = &fds[2];
     }
@@ -12079,6 +12101,10 @@ io_encoding_set(rb_io_t *fptr, VALUE v1, VALUE v2, VALUE opt)
             tmp = rb_check_string_type(v1);
             if (!NIL_P(tmp) && rb_enc_asciicompat(enc = rb_enc_get(tmp))) {
                 parse_mode_enc(RSTRING_PTR(tmp), enc, &enc, &enc2, NULL);
+                /* tmp may be a new string converted from v1, and
+                 * parse_mode_enc may trigger GC (loading an encoding, or
+                 * warning about an unknown one) while reading it. */
+                RB_GC_GUARD(tmp);
                 SET_UNIVERSAL_NEWLINE_DECORATOR_IF_ENC2(enc2, ecflags);
             }
             else {
@@ -12312,6 +12338,10 @@ open_key_args(VALUE klass, int argc, VALUE *argv, VALUE opt, struct foreach_arg 
         n = RARRAY_LENINT(v);
         rb_check_arity(n, 0, 3); /* rb_io_open */
         rb_scan_args_kw(RB_SCAN_ARGS_LAST_HASH_KEYWORDS, n, RARRAY_CONST_PTR(v), "02:", &vmode, &vperm, &opt);
+        /* v may be a new array from #to_ary, referred to only from here, and
+         * rb_scan_args_kw may trigger GC, duplicating the keywords, before it
+         * reads the elements. */
+        RB_GC_GUARD(v);
     }
     arg->io = rb_io_open(klass, path, vmode, vperm, opt);
 }
@@ -12788,6 +12818,10 @@ rb_io_s_binwrite(int argc, VALUE *argv, VALUE io)
 struct copy_stream_struct {
     VALUE src;
     VALUE dst;
+    /* The IOs that src_fptr and dst_fptr belong to, which may be new objects
+     * from #to_io referred to only from here */
+    VALUE src_io;
+    VALUE dst_io;
     rb_off_t copy_length; /* (rb_off_t)-1 if not specified */
     rb_off_t src_offset; /* (rb_off_t)-1 if not specified */
 
@@ -13597,6 +13631,7 @@ copy_stream_body(VALUE arg)
             stp->src = src_io;
             stp->close_src = 1;
         }
+        stp->src_io = src_io;
         RB_IO_POINTER(src_io, stp->src_fptr);
         rb_io_check_byte_readable(stp->src_fptr);
 
@@ -13634,6 +13669,7 @@ copy_stream_body(VALUE arg)
             dst_io = GetWriteIO(dst_io);
             stp->dst = dst_io;
         }
+        stp->dst_io = dst_io;
         RB_IO_POINTER(dst_io, stp->dst_fptr);
         rb_io_check_writable(stp->dst_fptr);
 
@@ -14010,6 +14046,7 @@ argf_set_encoding(int argc, VALUE *argv, VALUE argf)
         rb_raise(rb_eArgError, "no stream to set encoding");
     }
     rb_io_set_encoding(argc, argv, ARGF.current_file);
+    if (!RB_TYPE_P(ARGF.current_file, T_FILE)) return argf;
     GetOpenFile(ARGF.current_file, fptr);
     ARGF.encs = fptr->encs;
     RB_OBJ_WRITTEN(argf, Qundef, ARGF.encs.ecopts);
@@ -14876,6 +14913,8 @@ static VALUE
 argf_closed(VALUE argf)
 {
     next_argv();
+    /* no file has been opened yet, e.g. the first one raised ENOENT */
+    if (NIL_P(ARGF.current_file)) return Qtrue;
     ARGF_FORWARD(0, 0);
     return rb_io_closed_p(ARGF.current_file);
 }
@@ -15858,7 +15897,7 @@ set_LAST_READ_LINE(VALUE val, ID _x, VALUE *_y)
  *  - #readchar: Returns the next character read from +self+;
  *    same as #getc, but raises an exception on end-of-stream.
  *  - #readline: Returns the next line read from +self+;
- *    same as #getline, but raises an exception of end-of-stream.
+ *    same as #gets, but raises an exception on end-of-stream.
  *  - #readlines: Returns an array of all lines read read from +self+.
  *  - #readpartial: Returns up to the given number of bytes from +self+.
  *

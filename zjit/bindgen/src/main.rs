@@ -225,6 +225,7 @@ fn main() {
         .allowlist_type("rb_callinfo")
         .allowlist_var("VM_ENV_DATA_INDEX_ME_CREF")
         .allowlist_var("rb_block_param_proxy")
+        .allowlist_var("rb_builtin_unset")
         .allowlist_function("rb_range_new")
         .allowlist_function("rb_intern")
         .allowlist_function("rb_intern2")
@@ -322,6 +323,7 @@ fn main() {
         .allowlist_type("vm_opt_newarray_send_type")
         .allowlist_type("rb_iseq_type")
         .allowlist_type("rb_event_flag_t")
+        .allowlist_type("rb_iseq_events_t")
         .allowlist_function("rb_object_shape_count")
         .allowlist_function("rb_iseq_(get|set|clear)_jit_payload")
         .allowlist_function("rb_iseq_pc_at_idx")
@@ -375,6 +377,8 @@ fn main() {
         .allowlist_function("rb_jit_const_path_absolute_p")
         .allowlist_function("rb_jit_vm_lock_then_barrier")
         .allowlist_function("rb_jit_vm_unlock")
+        .allowlist_function("rb_jit_vm_lock")
+        .allowlist_function("rb_jit_class_set_singleton_class_tracked")
         .allowlist_function("rb_jit_for_each_iseq")
         .allowlist_function("rb_iseq_reset_jit_func")
         .allowlist_function("rb_vm_barrier")
@@ -506,9 +510,9 @@ fn main() {
         // Avoid binding to stuff we don't use
         .blocklist_item("rb_thread_struct.*")
         .opaque_type("rb_thread_struct.*")
-        .blocklist_item("iseq_inline_storage_entry_.*")
-        .opaque_type("iseq_inline_storage_entry")
         .opaque_type("iseq_compile_data")
+        .blocklist_type("iseq_insn_info_.*")
+        .opaque_type("iseq_insn_info")
 
         // Finish the builder and generate the bindings.
         .generate()

@@ -15,6 +15,7 @@ end
 
 have_func("rb_gc_mark_movable", "ruby.h") # RUBY_VERSION >= 2.7
 have_const("RUBY_TYPED_EMBEDDABLE", "ruby.h") # RUBY_VERSION >= 3.3
+have_func("rb_ractor_make_shareable", "ruby/ractor.h") # RUBY_VERSION >= 3.0, not TruffleRuby
 
 # check if the declarations are exposed
 have_func(%[rb_int_positive_pow(0, 0)], "ruby/util.h") # RUBY_VERSION >= 3.1

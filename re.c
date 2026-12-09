@@ -686,6 +686,7 @@ reg_onig_raise_interrupt(void)
 static void
 reg_warn_now(const char *sourcefile, int sourceline, const char *msg)
 {
+    RBIMPL_ASSERT_OR_ASSUME(msg);
     if (sourcefile == NULL)
         rb_warn("%s", msg);
     else
@@ -1598,6 +1599,9 @@ match_regexp(VALUE match)
     if (NIL_P(regexp)) {
         VALUE str = rb_reg_nth_match(0, match);
         regexp = rb_reg_regcomp(rb_reg_quote(str));
+        if (RB_OBJ_SHAREABLE_P(match)) {
+            return regexp;
+        }
         RB_OBJ_WRITE(match, &RMATCH(match)->regexp, regexp);
     }
     return regexp;
@@ -3007,7 +3011,14 @@ match_ary_subseq(VALUE match, rb_len_t beg, rb_len_t len, VALUE result)
         rb_ary_push(result, rb_reg_nth_match((int)j, match));
     }
     if (beg + len > j) {
-        rb_ary_resize(result, RARRAY_LEN(result) + (beg + len) - j);
+        /* values_at passes a result that already has elements, so
+         * adding the padding to its length can overflow. */
+        const rb_len_t rest = beg + len - j;
+        if (rest > RB_LEN_MAX - RARRAY_LEN(result)) {
+            rb_raise(rb_eIndexError, "index %"PRIdLEN" too big",
+                     beg + len - 1);
+        }
+        rb_ary_resize(result, RARRAY_LEN(result) + rest);
     }
     return result;
 }
@@ -5113,15 +5124,15 @@ static VALUE reg_init_args(VALUE self, VALUE str, rb_encoding *enc, int flags);
  *  If +nil+ is passed as +timeout, it uses the timeout interval
  *  for the class, Regexp.timeout.
  *
- *  With argument +regexp+ given, returns a new regexp. The source,
- *  options, timeout are the same as +regexp+. +options+ and +n_flag+
- *  arguments are ineffective.  The timeout can be overridden by
- *  +timeout+ keyword.
+ *  With argument +regexp+ given, returns a new regexp. The source
+ *  and options are the same as +regexp+. +options+ and +n_flag+
+ *  arguments are ineffective. The timeout is not copied but can
+ *  be set by +timeout+ keyword.
  *
  *      options = Regexp::MULTILINE
  *      r = Regexp.new('foo', options, timeout: 1.1) # => /foo/m
  *      r2 = Regexp.new(r)                           # => /foo/m
- *      r2.timeout                                   # => 1.1
+ *      r2.timeout                                   # => nil
  *      r3 = Regexp.new(r, timeout: 3.14)            # => /foo/m
  *      r3.timeout                                   # => 3.14
  *
@@ -5559,7 +5570,7 @@ rb_reg_s_linear_time_p(int argc, VALUE *argv, VALUE self)
 }
 
 /* :nodoc: */
-static VALUE
+VALUE
 rb_reg_init_copy(VALUE copy, VALUE re)
 {
     if (!OBJ_INIT_COPY(copy, re)) return copy;

@@ -221,7 +221,20 @@ module Ruby::Prism
       flags.anybits?(NodeFlags::NEWLINE)
     end
 
-    # Returns true if the node has the static literal flag set.
+    # Returns whether the parser identified a static literal. The node type
+    # determines what the parser knows at parse time.
+    #
+    # * For an integer such as `1`, the value itself is known.
+    # * For an array or hash, the entries can be precomputed. Each evaluation
+    #   still creates a fresh container. For example, `[1]` has the flag and
+    #   `[[1]]` does not, because the inner array must also be fresh.
+    # * A range has the flag when both endpoints are integers, nil, or omitted.
+    #   A range used as an array element or hash entry keeps the container's
+    #   flag clear.
+    # * For an interpolated string, symbol, or regexp, the flag describes the
+    #   contents. For example, `:"a#{"b"}"` has the flag because its text is
+    #   known. Ruby interns the symbol at evaluation time, so the enclosing
+    #   array in `[:"a#{"b"}"]` has the flag clear.
     #
     #: () -> bool
     def static_literal?
@@ -414,7 +427,7 @@ module Ruby::Prism
 
     # Initialize a new <%= node.name %> node.
     #
-    #: (Source source, Integer node_id, Location location, Integer flags, <%= node.fields.map { |field| "#{field.rbs_class} #{field.name}" }.join(", ") %>) -> void
+    #: (Source source, Integer node_id, Location | Integer location, Integer flags, <%= node.fields.map { |field| "#{field.rbs_param_class} #{field.name}" }.join(", ") %>) -> void
     def initialize(<%= ["source", "node_id", "location", "flags", *node.fields.map(&:name)].join(", ") %>)
       @source = source
       @node_id = node_id
@@ -691,7 +704,8 @@ module Ruby::Prism
         (<%= field.name %>.length == other.<%= field.name %>.length) &&
         <%= field.name %>.zip(other.<%= field.name %>).all? { |left, right| left === right }<%= " &&" if index != fields.length - 1 %>
         <%- elsif field.is_a?(Ruby::Prism::Template::Flags) -%>
-        (flags === other.flags)<%= " &&" if index != fields.length - 1 %>
+        <%- public_flags_mask = (1 << (Ruby::Prism::Template::COMMON_FLAGS_COUNT + field.values.length)) - 1 -%>
+        ((flags & <%= public_flags_mask %>) == (other.flags & <%= public_flags_mask %>))<%= " &&" if index != fields.length - 1 %>
         <%- else -%>
         (<%= field.name %> === other.<%= field.name %>)<%= " &&" if index != fields.length - 1 %>
         <%- end -%>
@@ -717,8 +731,7 @@ module Ruby::Prism
     # through tracepoint when compiled.
     NEWLINE = 1
 
-    # A flag to indicate that the value that the node represents is a value that
-    # can be determined at parse-time.
+    # Marks a static literal according to its node type. See Node#static_literal?.
     STATIC_LITERAL = 2
   end
 end

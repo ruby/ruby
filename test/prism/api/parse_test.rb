@@ -93,6 +93,22 @@ module Ruby::Prism
       assert_equal filepath, Ruby::Prism.parse_statement("__FILE__", filepath: filepath).filepath
     end
 
+    def test_filepath_reflects_changes_during_option_conversion
+      filepath = +""
+      line = Object.new
+      line.define_singleton_method(:to_int) do
+        filepath << "test.rb"
+        7
+      end
+
+      [{ filepath: filepath, line: line }, { line: line, filepath: filepath }].each do |options|
+        filepath.clear
+        node = Ruby::Prism.parse_statement("__FILE__", **options)
+        assert_equal "test.rb", node.filepath
+        assert_equal 7, node.location.start_line
+      end
+    end
+
     def test_parse_takes_line
       line = 4
       result = Ruby::Prism.parse("def foo\n __FILE__\nend", line: line)
@@ -102,6 +118,86 @@ module Ruby::Prism
 
       result = Ruby::Prism.parse_lex("def foo\n __FILE__\nend", line: line)
       assert_equal line, result.value.first.location.start_line
+    end
+
+    def test_encoding_conversion_observes_earlier_options
+      name = +"US-ASCII"
+      calls = []
+      encoding = Object.new
+      encoding.define_singleton_method(:to_str) do
+        calls << :to_str
+        name
+      end
+      line = Object.new
+      line.define_singleton_method(:to_int) do
+        calls << :to_int
+        name.replace("UTF-8")
+        1
+      end
+
+      assert_equal Encoding::US_ASCII, Ruby::Prism.parse("1", encoding: encoding, line: line).source.source.encoding
+      assert_equal [:to_str, :to_int], calls
+
+      calls.clear
+      name.replace("US-ASCII")
+      assert_equal Encoding::UTF_8, Ruby::Prism.parse("1", line: line, encoding: encoding).source.source.encoding
+      assert_equal [:to_int, :to_str], calls
+    end
+
+    def test_unset_default_internal_encoding_name
+      default_internal = Encoding.default_internal
+      Encoding.default_internal = nil
+
+      error = assert_raise(ArgumentError) { Ruby::Prism.parse("1", encoding: "internal") }
+      assert_equal "unknown encoding name - internal", error.message
+    ensure
+      Encoding.default_internal = default_internal
+    end
+
+    def test_non_ascii_compatible_explicit_encoding
+      [Encoding::UTF_16LE, Encoding::UTF_32BE].each do |encoding|
+        [encoding, encoding.name].each do |option|
+          error = assert_raise(ArgumentError) { Ruby::Prism.parse("1".encode(encoding), encoding: option) }
+          assert_equal "invalid source encoding", error.message
+        end
+      end
+    end
+
+    def test_invalid_keyword_stops_option_conversion
+      calls = 0
+      line = Object.new
+      line.define_singleton_method(:to_int) { calls += 1 }
+
+      assert_raise(ArgumentError) { Ruby::Prism.parse("1", unknown: nil, line: line) }
+      assert_equal 0, calls
+      assert_raise(ArgumentError) { Ruby::Prism.parse("1", line: line, unknown: nil) }
+      assert_equal 1, calls
+    end
+
+    def test_positional_source_is_read_after_option_conversion
+      source = +"1"
+      line = Object.new
+      line.define_singleton_method(:to_int) do
+        source.replace("2")
+        1
+      end
+
+      assert_equal 2, Ruby::Prism.parse_statement(source, line: line).value
+    end
+
+    def test_line_conversion_checks_the_signed_32_bit_range
+      line = Object.new
+      line.define_singleton_method(:to_int) { 2**31 }
+      assert_raise(RangeError) { Ruby::Prism.parse("1", line: line) }
+      assert_raise(TypeError) { Ruby::Prism.parse("1", line: "7") }
+      assert_equal 1, Ruby::Prism.parse("1", line: nil).value.location.start_line
+    end
+
+    def test_file_options_are_checked_before_opening_the_file
+      Dir.mktmpdir do |dir|
+        missing = File.join(dir, "missing.rb")
+        assert_raise(TypeError) { Ruby::Prism.parse_file(missing, filepath: 42) }
+      end
     end
 
     def test_parse_takes_negative_lines
@@ -257,6 +353,7 @@ module Ruby::Prism
 
       assert Ruby::Prism.parse_success?("1 + 1", version: "4.0")
       assert Ruby::Prism.parse_success?("1 + 1", version: "4.0.0")
+      assert Ruby::Prism.parse_success?("1 + 1", version: "4.0.10")
 
       assert Ruby::Prism.parse_success?("1 + 1", version: "4.1")
       assert Ruby::Prism.parse_success?("1 + 1", version: "4.1.0")
@@ -267,9 +364,12 @@ module Ruby::Prism
       error = assert_raise(ArgumentError) { Ruby::Prism.parse("1 + 1", version: "latest2") }
       assert_equal "invalid version: latest2", error.message
 
-      assert_raise ArgumentError do
-        Ruby::Prism.parse("1 + 1", version: "3.3.a")
+      ["3.3.a", "4.0.", "4.0.a", "4.0.1a"].each do |version|
+        error = assert_raise(ArgumentError) { Ruby::Prism.parse("1 + 1", version: version) }
+        assert_equal "invalid version: #{version}", error.message
       end
+
+      assert_raise(ArgumentError) { Ruby::Prism.parse("1 + 1", version: "4.0.1\0") }
 
       # Not supported version (too old)
       assert_raise ArgumentError do

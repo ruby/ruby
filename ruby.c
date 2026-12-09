@@ -2826,6 +2826,10 @@ load_file_internal(VALUE argp_v)
                     opt->warning = 0;
                     moreswitches(p + 1, opt, 0);
                 }
+                /* str and p point into line, which is referred to only from
+                 * this frame, and warn_cr_in_shebang and moreswitches may
+                 * trigger GC while they are used. */
+                RB_GC_GUARD(line);
 
                 /* push back shebang for pragma may exist in next line */
                 rb_io_ungetbyte(f, rb_str_new2("!\n"));
@@ -3325,5 +3329,16 @@ ruby_sysinit(int *argc, char ***argv)
 #ifdef RUBY_ASAN_ENABLED
 RUBY_SYMBOL_EXPORT_BEGIN
 const char ruby_asan_default_options[] = "use_sigaltstack=0:detect_leaks=0";
+RUBY_SYMBOL_EXPORT_END
+#endif
+
+#ifdef RUBY_UBSAN_ENABLED
+RUBY_SYMBOL_EXPORT_BEGIN
+const char ruby_ubsan_default_options[] = "print_stacktrace=1:halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0"
+#ifdef __APPLE__
+    /* tests that replace PATH must not make the runtime warn that atos is missing */
+    ":external_symbolizer_path=/usr/bin/atos"
+#endif
+    ;
 RUBY_SYMBOL_EXPORT_END
 #endif

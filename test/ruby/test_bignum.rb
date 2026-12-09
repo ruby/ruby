@@ -212,6 +212,23 @@ class TestBignum < Test::Unit::TestCase
     end;
   end
 
+  def test_allocation_failure_of_digits
+    omit unless /linux/ =~ RUBY_PLATFORM
+    omit if 1.size < 8
+    omit if sanitizers&.asan_enabled?
+    omit "default GC only" unless GC.config[:implementation] == "default"
+    omit if GC::INTERNAL_CONSTANTS[:RB_BUG_INSTEAD_OF_RB_MEMERROR]
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      Process.setrlimit(:AS, 1 << 32)
+      a = Array.new(200_000) { "A" * 8 }
+      a.each_index { |i| a[i] = nil if i.odd? }
+      GC.start
+      assert_raise(NoMemoryError) { 1 << (2**35) }
+      GC.start
+    end;
+  end
+
   def test_to_s2
     assert_raise(ArgumentError) { T31P.to_s(37) }
     assert_equal("9" * 32768, (10**32768-1).to_s)
@@ -227,6 +244,17 @@ class TestBignum < Test::Unit::TestCase
     }
     assert_equal(1, assert_warning(/out of Float range/) {(2**50000).to_f}.infinite?)
     assert_equal(-1, assert_warning(/out of Float range/) {(-(2**50000)).to_f}.infinite?)
+  end
+
+  def test_to_f_rounding
+    # The rounding to the nearest even must happen once, not again after an extended
+    # precision sum (x87).  0x100000000000017ff drops the 12 bits 0x7ff, below the half (0x800);
+    # the next two are the half and above it.
+    assert_equal(Float("0x10000000000001000p+0"), 0x100000000000017ff.to_f)
+    assert_equal(Float("0x10000000000002000p+0"), 0x10000000000001800.to_f)
+    assert_equal(Float("0x10000000000002000p+0"), 0x10000000000001801.to_f)
+    assert_equal(Float("0x169383eed15b45000p+0"), 0x169383eed15b457ff.to_f)
+    assert_equal(Float("-0x1000000000000100000000000p+0"), -0x100000000000017ffffffffff.to_f)
   end
 
   def test_cmp
@@ -759,6 +787,21 @@ class TestBignum < Test::Unit::TestCase
     assert_equal(b, (b ** 2).fdiv(b))
     assert_send([@big.fdiv(0.0 / 0.0), :nan?])
     assert_in_delta(1E+300, (10**500).fdiv(1E+200), 1E+285)
+  end
+
+  def test_huge_fdiv_zero_and_infinity
+    huge = 2**1024
+    assert_equal(Float::INFINITY, huge.fdiv(0))
+    assert_equal(-Float::INFINITY, (-huge).fdiv(0))
+    assert_equal(Float::INFINITY, huge.fdiv(0.0))
+    assert_equal(-Float::INFINITY, huge.fdiv(-0.0))
+    assert_equal(-Float::INFINITY, (-huge).fdiv(0.0))
+
+    # 1 / signed zero checks the sign of the zero
+    assert_equal(Float::INFINITY, 1 / huge.fdiv(Float::INFINITY))
+    assert_equal(-Float::INFINITY, 1 / (-huge).fdiv(Float::INFINITY))
+    assert_equal(-Float::INFINITY, 1 / huge.fdiv(-Float::INFINITY))
+    assert_equal(-Float::INFINITY, 1 / (2**64).fdiv(-Float::INFINITY))
   end
 
   def test_obj_fdiv

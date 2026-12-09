@@ -93,6 +93,7 @@
 #include "gc/gc.h"
 #include "id_table.h"
 #include "internal.h"
+#include "const_path.h"
 #include "internal/class.h"
 #include "internal/compile.h"
 #include "internal/complex.h"
@@ -310,6 +311,7 @@ rb_gc_run_obj_finalizer(VALUE objid, rb_len_t count, VALUE (*callback)(rb_len_t 
         rb_control_frame_t *cfp;
         VALUE *sp;
         rb_len_t finished;
+        rb_len_t count;
     } saved;
 
     rb_execution_context_t * volatile ec = GET_EC();
@@ -322,6 +324,7 @@ rb_gc_run_obj_finalizer(VALUE objid, rb_len_t count, VALUE (*callback)(rb_len_t 
     saved.cfp = ec->cfp;
     saved.sp = ec->cfp->sp;
     saved.finished = 0;
+    saved.count = count;
     saved.final = Qundef;
 
     ASSERT_vm_unlocking();
@@ -339,7 +342,7 @@ rb_gc_run_obj_finalizer(VALUE objid, rb_len_t count, VALUE (*callback)(rb_len_t 
         }
     }
 
-    for (rb_len_t i = saved.finished; RESTORE_FINALIZER(), i < count; saved.finished = ++i) {
+    for (rb_len_t i = saved.finished; RESTORE_FINALIZER(), i < saved.count; saved.finished = ++i) {
         saved.final = callback(i, data);
         rb_check_funcall(saved.final, idCall, 1, &objid);
     }
@@ -413,6 +416,7 @@ rb_gc_shutdown_call_finalizer_p(VALUE obj)
         if (rb_ractor_p(obj)) return false;
         if (rb_obj_is_fstring_table(obj)) return false;
         if (rb_obj_is_symbol_table(obj)) return false;
+        if (rb_obj_is_const_path_tree(obj)) return false;
 
         return true;
 
@@ -1597,6 +1601,7 @@ rb_gc_imemo_needs_cleanup_p(VALUE obj)
       case imemo_callcache:
       case imemo_throw_data:
       case imemo_cvar_entry:
+      case imemo_once_storage:
         return false;
 
       case imemo_env:
@@ -1705,13 +1710,6 @@ static void
 io_fptr_finalize(void *fptr)
 {
     rb_io_fptr_finalize((struct rb_io *)fptr);
-}
-
-static inline void
-make_io_zombie(void *objspace, VALUE obj)
-{
-    rb_io_t *fptr = RFILE(obj)->fptr;
-    rb_gc_impl_make_zombie(objspace, obj, io_fptr_finalize, fptr);
 }
 
 static bool
@@ -1906,8 +1904,11 @@ rb_gc_obj_free(void *objspace, VALUE obj)
         break;
       case T_FILE:
         if (RFILE(obj)->fptr) {
-            bool closed = rb_io_fptr_finalize_closed(RFILE(obj)->fptr);
-            if (!closed) make_io_zombie(objspace, obj);
+            rb_io_t *fptr = RFILE(obj)->fptr;
+            bool closed = rb_io_fptr_finalize_closed(fptr);
+            if (!closed) {
+                rb_gc_impl_make_zombie(objspace, obj, io_fptr_finalize, fptr);
+            }
             RB_DEBUG_COUNTER_INC(obj_file_ptr);
             return closed;
         }
@@ -2018,9 +2019,13 @@ internal_object_p(VALUE obj)
 
             if (!RBASIC_CLASS(obj)) break;
             if (RCLASS_SINGLETON_P(obj)) {
+                if (RCLASS_ATTACHED_OBJECT(obj) == rb_block_param_proxy) return 1;
                 return rb_singleton_class_internal_p(obj);
             }
             return 0;
+          case T_OBJECT:
+            if (obj == rb_builtin_unset || obj == rb_block_param_proxy) return 1;
+            // fallthrough
           default:
             if (!RBASIC(obj)->klass) break;
             return 0;
@@ -3071,8 +3076,6 @@ gc_mark_and_pin_internal(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 static inline void
 gc_mark_maybe_internal(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 {
-    (void)VALGRIND_MAKE_MEM_DEFINED(&obj, sizeof(obj));
-
     RB_GC_MARK_OR_TRAVERSE(ctx, rb_gc_impl_mark_maybe, obj, obj, true);
 }
 
@@ -3117,8 +3120,6 @@ rb_gc_mark_and_pin_ctx(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 void
 rb_gc_mark_maybe(VALUE obj)
 {
-    (void)VALGRIND_MAKE_MEM_DEFINED(&obj, sizeof(obj));
-
     if (RB_SPECIAL_CONST_P(obj)) return;
 
     const struct rb_gc_mark_ctx ctx = gc_current_mark_ctx();
@@ -5173,7 +5174,6 @@ update_iclass_classext(rb_classext_t *ext, bool is_prime, VALUE box_value, void 
     update_m_tbl(objspace, RCLASSEXT_M_TBL(ext));
     update_m_tbl(objspace, RCLASSEXT_CALLABLE_M_TBL(ext));
     UPDATE_IF_MOVED(objspace, RCLASSEXT_CC_TBL(ext));
-    UPDATE_IF_MOVED(objspace, RCLASSEXT_CVC_TBL(ext));
     if (RCLASSEXT_SUBCLASSES(ext)) {
         UPDATE_IF_MOVED(objspace, RCLASSEXT_SUBCLASSES(ext));
     }

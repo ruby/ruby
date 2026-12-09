@@ -9,7 +9,7 @@ bundle-outdated(1) -- List installed gems with newer versions available
                         [--filter-strict | --strict]
                         [--update-strict]
                         [--parseable | --porcelain]
-                        [--group=GROUP]
+                        [--group=GROUP[ GROUP...]]
                         [--groups]
                         [--patch|--minor|--major]
                         [--filter-major]
@@ -45,8 +45,9 @@ are up to date, Bundler will exit with a status of 0. Otherwise, it will exit 1.
 * `--parseable`, `--porcelain`:
    Use minimal formatting for more parseable output.
 
-* `--group=GROUP`:
-  List gems from a specific group.
+* `--group=<list>`:
+  A space-separated list of groups of gems to list. Name gems before this
+  option, as in `bundle outdated rails --group default`.
 
 * `--groups`:
   List gems organized by groups.

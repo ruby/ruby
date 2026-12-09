@@ -51,6 +51,7 @@
 #include "ruby_assert.h"
 #include "shape.h"
 #include "vm_core.h"
+#include "builtin.h"
 #include "vm_sync.h"
 #include "zjit.h"
 #include "ruby/internal/attr/nonstring.h"
@@ -563,7 +564,7 @@ fstring_concurrent_set_create(VALUE str, void *data)
         }
     }
 
-    ENC_CODERANGE_SET(str, coderange);
+    if ((int)ENC_CODERANGE(str) != coderange) ENC_CODERANGE_SET(str, coderange);
     RBASIC(str)->flags |= RSTRING_FSTR;
     if (!RB_OBJ_SHAREABLE_P(str)) {
         RB_OBJ_SET_SHAREABLE(str);
@@ -973,11 +974,18 @@ rb_enc_str_coderange_scan(VALUE str, rb_encoding *enc)
     return enc_coderange_scan(str, enc);
 }
 
+static void
+str_memoize_coderange(VALUE str, int cr)
+{
+    RUBY_ASSERT(!RB_OBJ_SHAREABLE_P(str));
+    ENC_CODERANGE_SET(str, cr);
+}
+
 int
 rbimpl_enc_str_coderange_scan(VALUE str)
 {
     int cr = enc_coderange_scan(str, get_encoding(str));
-    ENC_CODERANGE_SET(str, cr);
+    str_memoize_coderange(str, cr);
     return cr;
 }
 
@@ -1228,20 +1236,42 @@ rb_str_new_static(const char *ptr, rb_len_t len)
     return str_new_static(rb_cString, ptr, len, 0);
 }
 
-/* Take an xmalloc'd buffer as the String's body without copying it; the String owns it
- * from here and frees it like any other heap string.  ptr must hold capa bytes plus the
- * terminator for encindex, which is what a Ractor courier's string node carries. */
+/* Take an xmalloc'd buffer as the String's body.  If capa fits in an embedded slot,
+ * copy the bytes into one with the same capacity (MMTk can embed arbitrarily large
+ * strings); otherwise the String takes ownership of the buffer.  ptr must hold capa
+ * bytes plus the terminator for encindex, which is what a Ractor courier's string
+ * node carries. */
 VALUE
 rb_str_new_owned(char *ptr, rb_len_t len, rb_len_t capa, int encindex)
 {
     RUBY_DTRACE_CREATE_HOOK(STRING, len);
-    VALUE str = str_alloc_heap(rb_cString);
-    RSTRING(str)->len = len;
-    RSTRING(str)->as.heap.ptr = ptr;
-    /* Freed by size (STR_HEAP_SIZE = capa + terminator), so capa must describe the
-     * allocation the caller made, not just the bytes in use. */
-    RSTRING(str)->as.heap.aux.capa = capa;
-    rb_enc_associate_index(str, encindex);
+    rb_encoding *enc = rb_enc_from_index(encindex);
+    int termlen = rb_enc_mbminlen(enc);
+
+    VALUE str;
+    if (STR_EMBEDDABLE_P(capa, termlen)) {
+        RUBY_ASSERT(capa >= len);
+
+        str = str_alloc_embed(rb_cString, capa + termlen);
+        if (len > 0) memcpy(RSTRING_PTR(str), ptr, len);
+        STR_SET_LEN(str, len);
+        TERM_FILL(RSTRING_PTR(str) + len, termlen);
+
+        ruby_xfree(ptr);
+    }
+    else {
+        str = str_alloc_heap(rb_cString);
+        RSTRING(str)->len = len;
+        RSTRING(str)->as.heap.ptr = ptr;
+        /* Freed by size (STR_HEAP_SIZE = capa + terminator), so capa must describe the
+        * allocation the caller made, not just the bytes in use. */
+        RSTRING(str)->as.heap.aux.capa = capa;
+    }
+
+    /* capa and the buffer already account for encindex's terminator, so set the
+     * encoding raw: rb_enc_associate_index would convert capa from the terminator
+     * length of the encoding str was allocated with (binary) and get it wrong. */
+    rb_enc_raw_set(str, enc);
     return str;
 }
 
@@ -2134,7 +2164,7 @@ rb_zjit_str_resurrect_fastpath(VALUE str, bool chilled, size_t *size_out,
 VALUE
 rb_str_with_debug_created_info(VALUE str, VALUE path, int line)
 {
-    VALUE debug_info = rb_ary_new_from_args(2, path, INT2FIX(line));
+    VALUE debug_info = rb_ary_new_from_args(2, path, INT2NUM(line));
     if (OBJ_FROZEN_RAW(str)) str = rb_str_dup(str);
     rb_ivar_set(str, id_debug_created_info, rb_ary_freeze(debug_info));
     FL_SET_RAW(str, STR_CHILLED);
@@ -2158,6 +2188,7 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
             rb_len_t len = 0;
             int termlen;
 
+            str_modifiable(str);
             if (capa < STR_BUF_MIN_SIZE) {
                 capa = STR_BUF_MIN_SIZE;
             }
@@ -2169,7 +2200,6 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
                 if (orig == str) orig = 0;
             }
             termlen = enc ? rb_enc_mbminlen(enc) : TERM_LEN(orig ? orig : str);
-            str_modifiable(str);
 
             const size_t size = (size_t)capa + termlen;
 
@@ -2225,23 +2255,12 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
 }
 
 static VALUE
-rb_str_init(rb_execution_context_t *ec, VALUE str, VALUE orig, VALUE venc, VALUE venc_unset, VALUE vcapa)
+rb_str_init(rb_execution_context_t *ec, VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
 {
-    if (!NIL_P(venc_unset)) {
-        venc = Qundef;
-    }
+    if (UNSET_P(orig)) orig = Qundef;
+    if (UNSET_P(venc)) venc = Qundef;
 
     return str_init(str, orig, venc, vcapa);
-}
-
-static VALUE
-rb_str_new_enc_capa(rb_execution_context_t *ec, VALUE str, VALUE venc, VALUE venc_unset, VALUE vcapa)
-{
-    if (!NIL_P(venc_unset)) {
-        venc = Qundef;
-    }
-
-    return str_init(str, Qundef, venc, vcapa);
 }
 
 VALUE
@@ -2467,7 +2486,7 @@ rb_enc_strlen_cr(const char *p, const char *e, rb_encoding *enc, int *cr)
                 p = e;
         }
     }
-    if (!*cr) *cr = ENC_CODERANGE_7BIT;
+    if (!*cr) *cr = ENC_CODERANGE_VALID;
     return c;
 }
 
@@ -2486,7 +2505,9 @@ str_strlen(VALUE str, rb_encoding *enc)
 
     if (cr == ENC_CODERANGE_UNKNOWN) {
         rb_len_t n = rb_enc_strlen_cr(p, e, enc, &cr);
-        if (cr) ENC_CODERANGE_SET(str, cr);
+        /* enc can be another encoding compatible with str's (rb_enc_check),
+         * and the coderange in that one isn't str's. */
+        if (cr && enc == STR_ENC_GET(str)) str_memoize_coderange(str, cr);
         return n;
     }
     else {
@@ -2568,6 +2589,16 @@ rb_str_empty(VALUE str)
     return RBOOL(RSTRING_LEN(str) == 0);
 }
 
+/* The coderange str contributes when its bytes are joined into a string in
+ * enc. An empty string contributes nothing, though in an encoding that is
+ * not ASCII compatible its own coderange is VALID, not 7BIT. */
+static inline int
+str_part_coderange(VALUE str, rb_encoding *enc)
+{
+    if (RSTRING_LEN(str) == 0 && STR_ENC_GET(str) != enc) return ENC_CODERANGE_7BIT;
+    return ENC_CODERANGE(str);
+}
+
 /*
  *  call-seq:
  *    self + other_string -> new_string
@@ -2604,7 +2635,8 @@ rb_str_plus(VALUE str1, VALUE str2)
     TERM_FILL(&ptr3[len1+len2], termlen);
 
     ENCODING_CODERANGE_SET(str3, rb_enc_to_index(enc),
-                           ENC_CODERANGE_AND(ENC_CODERANGE(str1), ENC_CODERANGE(str2)));
+                           ENC_CODERANGE_AND(str_part_coderange(str1, enc),
+                                             str_part_coderange(str2, enc)));
     RB_GC_GUARD(str1);
     RB_GC_GUARD(str2);
     return str3;
@@ -2844,6 +2876,7 @@ rb_str_modify_expand(VALUE str, rb_len_t expand)
 {
     RUBY_ASSERT(ruby_thread_has_gvl_p());
 
+    int independent = str_independent(str);
     int termlen = TERM_LEN(str);
     rb_len_t len = RSTRING_LEN(str);
 
@@ -2854,7 +2887,7 @@ rb_str_modify_expand(VALUE str, rb_len_t expand)
         rb_raise(rb_eArgError, "string size too big");
     }
 
-    if (!str_independent(str)) {
+    if (!independent) {
         str_make_independent_expand(str, len, expand, termlen);
     }
     else if (expand > 0) {
@@ -3300,11 +3333,6 @@ VALUE
 rb_str_subseq(VALUE str, rb_len_t beg, rb_len_t len)
 {
     VALUE str2 = str_subseq(str, beg, len);
-    if (len > 0 && ENC_CODERANGE(str) != ENC_CODERANGE_7BIT) {
-        str_enc_copy(str2, str);
-        ENC_CODERANGE_CLEAR(str2);
-        return str2;
-    }
     rb_enc_cr_str_copy_for_substr(str2, str);
     return str2;
 }
@@ -3490,7 +3518,7 @@ str_uplus(VALUE str)
  *
  * While its alias #dedup is better suited for chaining:
  *
- *   'foo'.dedup.gsub!('o')
+ *   'foo'.dedup.count('o')
  *
  * Related: see {Freezing/Unfreezing}[rdoc-ref:String@FreezingUnfreezing].
  */
@@ -3579,9 +3607,9 @@ rb_str_set_len(VALUE str, rb_len_t len)
     RUBY_ASSERT(ruby_thread_has_gvl_p());
 
     rb_len_t capa;
-    const int termlen = TERM_LEN(str);
 
     str_modifiable(str);
+    const int termlen = TERM_LEN(str);
     if (STR_SHARED_P(str)) {
         rb_raise(rb_eRuntimeError, "can't set length of shared string");
     }
@@ -3591,8 +3619,12 @@ rb_str_set_len(VALUE str, rb_len_t len)
 
     int cr = ENC_CODERANGE(str);
     if (len == 0) {
-        /* Empty string does not contain non-ASCII */
-        ENC_CODERANGE_SET(str, ENC_CODERANGE_7BIT);
+        if (rb_enc_str_asciicompat(str)) {
+            ENC_CODERANGE_SET(str, ENC_CODERANGE_7BIT);
+        }
+        else {
+            ENC_CODERANGE_SET(str, ENC_CODERANGE_VALID);
+        }
     }
     else if (cr == ENC_CODERANGE_UNKNOWN) {
         /* Leave unknown. */
@@ -4329,7 +4361,7 @@ rb_ascii8bit_appendable_encoding_index(rb_encoding *enc, unsigned int code)
 
 /*
  *  call-seq:
- *    prepend(*other_strings) -> new_string
+ *    prepend(*other_strings) -> self
  *
  *  Prefixes to +self+ the concatenation of the given +other_strings+; returns +self+:
  *
@@ -5100,7 +5132,7 @@ rb_str_rindex(VALUE str, VALUE sub, rb_len_t pos)
  *
  *    'foo'.rindex('f')       # => 0
  *    'foo'.rindex('o')       # => 2
- *    'foo'.rindex('oo'       # => 1
+ *    'foo'.rindex('oo')      # => 1
  *    'foo'.rindex('ooo')     # => nil
  *    'こんにちは'.rindex('ち') # => 3
  *
@@ -5302,7 +5334,7 @@ rb_str_byterindex(VALUE str, VALUE sub, rb_len_t pos)
  *    s.byterindex("\uFFFF", 3) # => 3
  *    s.byterindex("\uFFFF", 4) # Raises IndexError
  *    s.byterindex("\uFFFF", 5) # Raises IndexError
- *    s.byterindex("\uFFFF", 6) # => nil
+ *    s.byterindex("\uFFFF", 6) # => 3
  *
  *  Related: see {Querying}[rdoc-ref:String@Querying].
  */
@@ -5795,8 +5827,9 @@ str_succ(VALUE str)
             switch (neighbor) {
               case NEIGHBOR_FOUND:
                 MEMCPY(s, tmp, char, l);
+                /* "\x7F" becomes "\x80", so the copied 7BIT is stale. */
+                ENC_CODERANGE_CLEAR(str);
                 return str;
-                break;
               case NEIGHBOR_WRAPPED:
                 MEMCPY(s, tmp, char, l);
                 break;
@@ -6328,9 +6361,16 @@ rb_str_update_1(VALUE str, rb_len_t beg, rb_len_t len, VALUE val, rb_len_t vbeg,
         }
     }
 
-    if (ENC_CODERANGE(str) == ENC_CODERANGE_7BIT)
+    if (ENC_CODERANGE(str) != ENC_CODERANGE_7BIT)
+        cr = ENC_CODERANGE_UNKNOWN;
+    else if (vlen == 0)
+        cr = ENC_CODERANGE_7BIT;
+    else if (vlen == RSTRING_LEN(val) || ENC_CODERANGE(val) == ENC_CODERANGE_7BIT)
         cr = rb_enc_str_coderange(val);
     else
+        cr = coderange_scan(RSTRING_PTR(val) + vbeg, vlen, get_encoding(val));
+    /* broken bytes may form a valid character with the following bytes */
+    if (cr == ENC_CODERANGE_BROKEN)
         cr = ENC_CODERANGE_UNKNOWN;
 
     if (vlen != len) {
@@ -6363,7 +6403,6 @@ rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
     char *p, *e;
     rb_encoding *enc;
     int singlebyte = single_byte_optimizable(str);
-    int cr;
 
     if (len < 0) rb_raise(rb_eIndexError, "negative length %"PRIdLEN, len);
 
@@ -6392,9 +6431,6 @@ rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
     len = e - p;		/* physical length */
     rb_str_update_0(str, beg, len, val);
     rb_enc_associate(str, enc);
-    cr = ENC_CODERANGE_AND(ENC_CODERANGE(str), ENC_CODERANGE(val));
-    if (cr != ENC_CODERANGE_BROKEN)
-        ENC_CODERANGE_SET(str, cr);
 }
 
 static void
@@ -7501,10 +7537,43 @@ struct str_bit_offset {
     bool fits_index;
 };
 
+/*
+ * Whether a message can show an endpoint of a bit Range.  The endpoint may
+ * not have passed str_bit_offset_convert yet, so this accepts only what is
+ * short to inspect: nil, a Fixnum, or a Bignum in the uint64_t range.
+ */
+static bool
+str_bit_range_endpoint_shown_p(VALUE endpoint)
+{
+    if (NIL_P(endpoint) || FIXNUM_P(endpoint)) return true;
+    if (!RB_TYPE_P(endpoint, T_BIGNUM) || rb_int_negative_p(endpoint)) return false;
+    return rb_cmpint(rb_int_cmp(endpoint, ULL2NUM(UINT64_MAX)), endpoint, ULL2NUM(UINT64_MAX)) <= 0;
+}
+
+NORETURN(static void str_bit_range_out_of_string(VALUE range));
+
+static void
+str_bit_range_out_of_string(VALUE range)
+{
+    VALUE beg, end;
+    int excl;
+
+    rb_range_values(range, &beg, &end, &excl);
+    if (str_bit_range_endpoint_shown_p(beg) && str_bit_range_endpoint_shown_p(end)) {
+        rb_raise(rb_eIndexError, "bit range %+"PRIsVALUE" out of string", range);
+    }
+    rb_raise(rb_eIndexError, "bit range out of string");
+}
+
+/*
+ * range is the Range that holds index as an endpoint, or Qundef for a plain
+ * offset.  A message names what the caller gave: the Range or the offset.
+ */
 static inline struct str_bit_offset
-str_bit_offset_from_index(VALUE index)
+str_bit_offset_convert(VALUE index, VALUE range)
 {
     VALUE integer = rb_to_int(index);
+    const char *what = UNDEF_P(range) ? "offset" : "range";
     struct str_bit_offset offset;
 
     /*
@@ -7517,19 +7586,21 @@ str_bit_offset_from_index(VALUE index)
     if (FIXNUM_P(integer)) {
         offset.index_value = FIX2LONG(integer);
         if (offset.index_value < 0) {
-            rb_raise(rb_eIndexError, "bit index out of range");
+            if (!UNDEF_P(range)) str_bit_range_out_of_string(range);
+            rb_raise(rb_eIndexError, "bit offset %"PRIdLEN" out of string", offset.index_value);
         }
         offset.value = (uint64_t)offset.index_value;
         offset.fits_index = true;
         return offset;
     }
 
+    /* As Integer#chr does, do not expand a Bignum that is out of the uint64_t range into the message. */
     RUBY_ASSERT(RB_TYPE_P(integer, T_BIGNUM));
     if (rb_int_negative_p(integer)) {
-        rb_raise(rb_eIndexError, "bit index out of range");
+        rb_raise(rb_eIndexError, "bit %s out of string", what);
     }
     if (rb_cmpint(rb_int_cmp(integer, ULL2NUM(UINT64_MAX)), integer, ULL2NUM(UINT64_MAX)) > 0) {
-        rb_raise(rb_eArgError, "bit index out of representable range");
+        rb_raise(rb_eArgError, "bit %s out of representable range", what);
     }
 
     offset.value = (uint64_t)NUM2ULL(integer);
@@ -7544,6 +7615,12 @@ str_bit_offset_from_index(VALUE index)
     return offset;
 }
 
+static inline struct str_bit_offset
+str_bit_offset_from_index(VALUE index)
+{
+    return str_bit_offset_convert(index, Qundef);
+}
+
 /*
  * Bit lengths share the offset's representable range.
  * A negative length is an ArgumentError rather than an IndexError.
@@ -7556,7 +7633,7 @@ str_bit_length_from_index(VALUE index)
     if (FIXNUM_P(integer)) {
         rb_len_t value = FIX2LONG(integer);
         if (value < 0) {
-            rb_raise(rb_eArgError, "negative bit length");
+            rb_raise(rb_eArgError, "negative bit length %"PRIdLEN, value);
         }
         return (uint64_t)value;
     }
@@ -7607,13 +7684,13 @@ str_bit_range_to_offsets(VALUE range, struct str_bit_range *out)
      */
     rb_range_values(range, &beg_v, &end_v, &excl);
 
-    out->beg = NIL_P(beg_v) ? 0 : str_bit_offset_from_index(beg_v).value;
+    out->beg = NIL_P(beg_v) ? 0 : str_bit_offset_convert(beg_v, range).value;
     if (NIL_P(end_v)) {
         out->end_open = true;
         out->end_exclusive = 0;
     }
     else {
-        uint64_t end = str_bit_offset_from_index(end_v).value;
+        uint64_t end = str_bit_offset_convert(end_v, range).value;
         out->end_open = false;
         /*
          * The saturation loses one position only for an inclusive end of
@@ -8054,7 +8131,7 @@ str_mutate_single_bit(VALUE str, VALUE index, bool lsb_first, enum str_bit_mutat
     rb_check_frozen(str);
 
     if (str_bit_offset_out_of_range(RSTRING_LEN(str), offset.value)) {
-        rb_raise(rb_eIndexError, "bit index out of range");
+        rb_raise(rb_eIndexError, "bit offset %"PRIu64" out of string", offset.value);
     }
 
     rb_str_modify(str);
@@ -8113,13 +8190,16 @@ str_mutate_bit(int argc, VALUE *argv, VALUE str, enum str_bit_mutation mutation)
     uint64_t total_bits = str_bit_size(RSTRING_LEN(str));
     if (is_range) {
         if (!str_bit_range_resolve(&range, total_bits, &beg, &len) || len > total_bits - beg) {
-            rb_raise(rb_eIndexError, "bit range out of range");
+            str_bit_range_out_of_string(target);
         }
     }
     else {
         beg = offset.value;
-        if (beg > total_bits || len > total_bits - beg) {
-            rb_raise(rb_eIndexError, "bit range out of range");
+        if (beg > total_bits) {
+            rb_raise(rb_eIndexError, "bit offset %"PRIu64" out of string", beg);
+        }
+        if (len > total_bits - beg) {
+            rb_raise(rb_eIndexError, "bit offset %"PRIu64" with length %"PRIu64" out of string", beg, len);
         }
     }
 
@@ -8272,6 +8352,203 @@ static VALUE
 rb_str_bit_flip(int argc, VALUE *argv, VALUE str)
 {
     return str_mutate_bit(argc, argv, str, STR_BIT_FLIP);
+}
+
+/*
+ * Write the low len bits of the little-endian byte buffer buf into the
+ * logical bits [beg, beg+len) of ptr.  This is the inverse of
+ * str_bit_region_read: with lsb_first, the least significant bit of the
+ * value goes to the first bit of the region; with MSB-first numbering, the
+ * most significant of the len bits goes there.
+ *
+ * The caller has bounds-checked [beg, beg+len) and called rb_str_modify.
+ */
+static void
+str_bit_region_write(unsigned char *ptr, uint64_t beg, uint64_t len, bool lsb_first, const unsigned char *buf)
+{
+    uint64_t end = beg + len;
+    uint64_t pos = beg;
+
+    while (pos < end) {
+        rb_len_t byte_index = (rb_len_t)(pos / CHAR_BIT);
+        unsigned int lo = (unsigned int)(pos % CHAR_BIT);
+        unsigned int hi = ((end - 1) / CHAR_BIT == (uint64_t)byte_index) ? (unsigned int)((end - 1) % CHAR_BIT) : 7;
+        unsigned int n = hi - lo + 1;
+        unsigned int field = (1u << n) - 1;
+        /* The position in the value of the n bits for this byte, as in str_bit_region_read. */
+        uint64_t shift = lsb_first ? pos - beg : (end - 1) - (pos + n - 1);
+        size_t i = (size_t)(shift / CHAR_BIT);
+        unsigned int off = (unsigned int)(shift % CHAR_BIT);
+        unsigned int chunk = (unsigned int)buf[i] >> off;
+        /* The physical position of the least significant bit of the chunk. */
+        unsigned int phys = lsb_first ? lo : 7 - hi;
+
+        if (off + n > CHAR_BIT) chunk |= (unsigned int)buf[i + 1] << (CHAR_BIT - off);
+        chunk &= field;
+        ptr[byte_index] = (unsigned char)((ptr[byte_index] & ~(field << phys)) | (chunk << phys));
+        pos += n;
+    }
+}
+
+NORETURN(static void str_bit_value_out_of_range(VALUE value, uint64_t len));
+
+static void
+str_bit_value_out_of_range(VALUE value, uint64_t len)
+{
+    /* As Integer#chr does, do not expand a Bignum into the message. */
+    if (FIXNUM_P(value)) {
+        rb_raise(rb_eRangeError, "%ld out of %"PRIu64"-bit range", FIX2LONG(value), len);
+    }
+    else {
+        rb_raise(rb_eRangeError, "bignum out of %"PRIu64"-bit range", len);
+    }
+}
+
+/*
+ *  call-seq:
+ *    bit_put(offset, value, lsb_first: true) -> self
+ *    bit_put(offset, length, value, lsb_first: true) -> self
+ *    bit_put(range, value, lsb_first: true) -> self
+ *
+ *  Writes +value+, which must be +0+ or +1+, to the bit at zero-based bit
+ *  +offset+; returns +self+:
+ *
+ *    s = "\x00"
+ *    s.bit_put(1, 1) # => "\x02"
+ *    s.bit_put(1, 0) # => "\x00"
+ *
+ *  With +offset+ and +length+, writes the non-negative Integer +value+ into
+ *  the +length+ bits beginning at +offset+; with a Range, writes it into the
+ *  bits covered by +range+. The arguments before +value+ are those of
+ *  String#bit_get, which reads the same value back:
+ *
+ *    data = "\x00\x00"
+ *    data.bit_put(4, 8, 0xAF) # => "\xF0\x0A"
+ *    data.bit_get(4, 8)       # => 175
+ *    data = "\x00\x00"
+ *    data.bit_put(8.., 0xAA)  # => "\x00\xAA"
+ *
+ *  A negative Range endpoint does not count from the end of +self+. Use an
+ *  endless Range to write to the end:
+ *
+ *    data.bit_put(8..-1, 0xAA) # Raises IndexError
+ *
+ *  The bits outside the region do not change:
+ *
+ *    data = "\xFF\xFF"
+ *    data.bit_put(4, 8, 0) # => "\x0F\xF0"
+ *
+ *  The value must fit in the region. A value that needs more than +length+
+ *  bits raises +RangeError+ rather than being truncated, and so does a
+ *  negative value; +self+ does not change. Mask the value to write only its
+ *  low bits, or to write a negative value as two's complement:
+ *
+ *    data = "\x00"
+ *    data.bit_put(0, 4, 0x1F)       # Raises RangeError
+ *    data.bit_put(0, 4, 0x1F & 0xF) # => "\x0F"
+ *    data.bit_put(4, 4, -1 & 0xF)   # => "\xFF"
+ *
+ *  The entire region must lie within +self+; a region that extends beyond the
+ *  end raises +IndexError+ rather than being clamped, and +self+ is never
+ *  extended. An empty region accepts only the value +0+ and writes nothing,
+ *  but even an empty region raises +IndexError+ when it begins beyond the end
+ *  of +self+.
+ *
+ *  The value has no width limit; a region wider than 64 bits takes a Bignum.
+ *
+ *  By default, bits within each byte are numbered from least-significant to
+ *  most-significant, and the least significant bit of +value+ goes to the
+ *  first bit of the region. If +lsb_first+ is +false+, byte order is unchanged
+ *  but bits within each byte are numbered from most-significant to
+ *  least-significant, and the first bit of the region takes the most
+ *  significant of the +length+ bits of +value+. This is the order of RFC bit
+ *  diagrams and of other MSB-first packed formats:
+ *
+ *    s = "\x00"
+ *    s.bit_put(1, 1, lsb_first: false)             # => "\x40"
+ *    hdr = "\x00\x00\x00\x00"                      # a DNS header
+ *    hdr.bit_put(0, 16, 0x1234, lsb_first: false)  # => "\x12\x34\x00\x00"
+ *    hdr.bit_put(16, 16, 0x8180, lsb_first: false) # => "\x12\x34\x81\x80"
+ *
+ *  The value is written to the bytes of +self+ and is independent of string
+ *  encoding.
+ *  Raises +RangeError+ if +value+ is negative or does not fit in the region.
+ *  Raises +IndexError+ if +offset+ is out of range, or if any part of the
+ *  region lies outside +self+.
+ *  Raises +ArgumentError+ if +length+ is negative.
+ *  Raises +ArgumentError+ if a bit position is too large to be represented.
+ *  Raises +ArgumentError+ if +lsb_first+ is neither +true+ nor +false+.
+ *  Raises +FrozenError+ if +self+ is frozen, even when writing zero bits.
+ *
+ */
+static VALUE
+rb_str_bit_put(int argc, VALUE *argv, VALUE str)
+{
+    VALUE target, arg1, arg2, opts;
+    uint64_t beg = 0, len = 1;
+
+    /* Count positional arguments so that an explicit nil is not mistaken for an omitted one. */
+    int nargs = rb_scan_args(argc, argv, "21:", &target, &arg1, &arg2, &opts);
+    bool lsb_first = str_lsb_first_from_opts(opts);
+    VALUE value = (nargs == 3) ? arg2 : arg1;
+
+    /* Coerce everything before the length is read: to_int may resize self. */
+    bool is_range = rb_obj_is_kind_of(target, rb_cRange);
+    bool is_single = (nargs == 2 && !is_range);
+    struct str_bit_range range = {0};
+    if (is_range) {
+        if (nargs == 3) {
+            rb_raise(rb_eArgError, "bit length not allowed with a Range");
+        }
+        str_bit_range_to_offsets(target, &range);
+    }
+    else {
+        beg = str_bit_offset_from_index(target).value;
+        if (nargs == 3) len = str_bit_length_from_index(arg1);
+    }
+    value = rb_to_int(value);
+
+    /* Even a zero-length write requires a mutable receiver. */
+    rb_check_frozen(str);
+
+    /* The region rules of bit_set: no clamping, and never extend self. */
+    uint64_t total_bits = str_bit_size(RSTRING_LEN(str));
+    if (is_range) {
+        if (!str_bit_range_resolve(&range, total_bits, &beg, &len) || len > total_bits - beg) {
+            str_bit_range_out_of_string(target);
+        }
+    }
+    else if (beg > total_bits || (is_single && beg == total_bits)) {
+        rb_raise(rb_eIndexError, "bit offset %"PRIu64" out of string", beg);
+    }
+    else if (len > total_bits - beg) {
+        rb_raise(rb_eIndexError, "bit offset %"PRIu64" with length %"PRIu64" out of string", beg, len);
+    }
+
+    if (len == 0) {
+        if (value != INT2FIX(0)) str_bit_value_out_of_range(value, len);
+        return str;
+    }
+
+    /*
+     * Unpack the value into little-endian bytes.  Reject a value that does
+     * not fit before anything is written.
+     */
+    unsigned char word_buf[sizeof(uint64_t)];
+    VALUE tmp = 0;
+    size_t buf_len = (size_t)((len + CHAR_BIT - 1) / CHAR_BIT);
+    unsigned char *buf = buf_len <= sizeof(word_buf) ? word_buf : ALLOCV_N(unsigned char, tmp, buf_len);
+    int sign = rb_integer_pack(value, buf, buf_len, 1, 0, INTEGER_PACK_LSWORD_FIRST | INTEGER_PACK_NATIVE_BYTE_ORDER);
+    unsigned int top_bits = (unsigned int)(len % CHAR_BIT);
+    /* rb_integer_pack returns a negative sign for a negative value and +2 on overflow. */
+    if (sign < 0 || sign > 1 || (top_bits && (buf[buf_len - 1] >> top_bits))) {
+        str_bit_value_out_of_range(value, len);
+    }
+
+    rb_str_modify(str);
+    str_bit_region_write((unsigned char *)RSTRING_PTR(str), beg, len, lsb_first, buf);
+    ALLOCV_END(tmp);
+    return str;
 }
 
 static uint64_t
@@ -8430,6 +8707,148 @@ rb_str_bit_count(int argc, VALUE *argv, VALUE str)
     if (len > total_bits - beg) len = total_bits - beg;
     if (len == 0) return INT2FIX(0);
     return ULL2NUM(str_count_bits_region(ptr, beg, len, lsb_first));
+}
+
+/* The bit argument of bit_index: 0 or 1. */
+static int
+str_bit_arg(VALUE bit)
+{
+    VALUE integer = rb_to_int(bit);
+    if (integer == INT2FIX(0)) return 0;
+    if (integer == INT2FIX(1)) return 1;
+    /* As the offsets do, do not expand a Bignum into the message. */
+    if (!FIXNUM_P(integer)) {
+        rb_raise(rb_eArgError, "expected 0 or 1 as bit");
+    }
+    rb_raise(rb_eArgError, "expected 0 or 1 as bit: %ld", FIX2LONG(integer));
+    UNREACHABLE_RETURN(0);
+}
+
+/*
+ * The logical offset of the first bit of [beg, end) that equals bit, or
+ * UINT64_MAX when no bit of the window matches.  The caller keeps end
+ * within the string and beg below end.
+ */
+static uint64_t
+str_bit_index(const unsigned char *ptr, uint64_t beg, uint64_t end, int bit, bool lsb_first)
+{
+    unsigned char invert = bit ? 0 : 0xFF;
+    rb_len_t byte_index = (rb_len_t)(beg / CHAR_BIT);
+    rb_len_t last_byte = (rb_len_t)((end - 1) / CHAR_BIT);
+    unsigned int lo = (unsigned int)(beg % CHAR_BIT);
+    const uint64_t no_match = bit ? 0 : UINT64_MAX;
+
+    for (; byte_index <= last_byte; byte_index++, lo = 0) {
+        /*
+         * Skip the words that hold no matching bit.  All the bytes before
+         * last_byte are full bytes of the window.
+         */
+        while (lo == 0 && last_byte - byte_index >= (rb_len_t)sizeof(uint64_t)) {
+            uint64_t word;
+            memcpy(&word, ptr + byte_index, sizeof(word));
+            if (word != no_match) break;
+            byte_index += (rb_len_t)sizeof(word);
+        }
+        unsigned int hi = byte_index == last_byte ? (unsigned int)((end - 1) % CHAR_BIT) : 7;
+        unsigned char mask = str_bit_region_byte_mask(lo, hi, lsb_first);
+        unsigned int matching = (unsigned int)((ptr[byte_index] ^ invert) & mask);
+        if (matching == 0) continue;
+
+        /* lsb_first: the lowest physical bit is the lowest logical one.
+         * MSB-first: the highest physical bit is the lowest logical one. */
+        unsigned int logical = lsb_first ? (unsigned int)ntz_int32(matching)
+                                         : 7 - (31 - nlz_int32(matching));
+        return (uint64_t)byte_index * CHAR_BIT + logical;
+    }
+    return UINT64_MAX;
+}
+
+/*
+ *  call-seq:
+ *    bit_index(bit, offset = 0, lsb_first: true) -> integer or nil
+ *    bit_index(bit, offset, length, lsb_first: true) -> integer or nil
+ *    bit_index(bit, range, lsb_first: true) -> integer or nil
+ *
+ *  Returns the zero-based bit offset of the first bit in +self+ that is equal
+ *  to +bit+, or +nil+ if there is no such bit.
+ *
+ *  +bit+ is +0+ or +1+:
+ *
+ *    data = "\xF0"
+ *    data.bit_index(1)     # => 4
+ *    data.bit_index(0)     # => 0
+ *    "\x00".bit_index(1)   # => nil
+ *
+ *  With +offset+, the search begins at zero-based bit +offset+.
+ *  The returned offset is still counted from the start of +self+:
+ *
+ *    data.bit_index(1, 5)  # => 5
+ *    data.bit_index(0, 4)  # => nil
+ *    data.bit_index(1, 8)  # => nil
+ *
+ *  With +length+ or +range+, the search is limited to a window of bits, given as
+ *  for #bit_count. The search stops at the end of the window or at the end of
+ *  +self+, whichever comes first:
+ *
+ *    data.bit_index(1, 0, 4)   # => nil
+ *    data.bit_index(1, 0...4)  # => nil
+ *    data.bit_index(1, 4..)    # => 4
+ *    data.bit_index(1, 7, 100) # => 7
+ *
+ *  By default, bits within each byte are numbered from least-significant to
+ *  most-significant. If +lsb_first+ is +false+, byte order is unchanged but bits
+ *  within each byte are numbered from most-significant to least-significant:
+ *
+ *    "\xF0".bit_index(1, lsb_first: false) # => 0
+ *    "\xF0".bit_index(0, lsb_first: false) # => 4
+ *
+ *  The search is over the bytes of +self+ and is independent of string encoding.
+ *  Raises +IndexError+ if +offset+ or an endpoint of +range+ is negative.
+ *  Raises +ArgumentError+ if +length+ is negative.
+ *  Raises +ArgumentError+ if +offset+ or +length+ is too large to be represented.
+ *  Raises +ArgumentError+ if +bit+ is an Integer other than +0+ or +1+.
+ *  Raises +TypeError+ if +bit+ is not an Integer, such as +true+ or +false+.
+ *  Raises +ArgumentError+ if +lsb_first+ is neither +true+ nor +false+.
+ *
+ */
+static VALUE
+rb_str_bit_index(int argc, VALUE *argv, VALUE str)
+{
+    VALUE bit_v, index, length, opts;
+    uint64_t beg = 0, len = 0;
+
+    int nargs = rb_scan_args(argc, argv, "12:", &bit_v, &index, &length, &opts);
+    bool lsb_first = str_lsb_first_from_opts(opts);
+    int bit = str_bit_arg(bit_v);
+
+    /* Coerce before the length is read: to_int may resize self. */
+    bool is_range = nargs >= 2 && rb_obj_is_kind_of(index, rb_cRange);
+    struct str_bit_range range = {0};
+    if (is_range) {
+        if (nargs == 3) {
+            rb_raise(rb_eArgError, "bit length not allowed with a Range");
+        }
+        str_bit_range_to_offsets(index, &range);
+    }
+    else if (nargs >= 2) {
+        beg = str_bit_offset_from_index(index).value;
+        if (nargs == 3) len = str_bit_length_from_index(length);
+    }
+
+    uint64_t total_bits = str_bit_size(RSTRING_LEN(str));
+    if (is_range) {
+        if (!str_bit_range_resolve(&range, total_bits, &beg, &len)) return Qnil;
+    }
+    else {
+        if (beg >= total_bits) return Qnil;
+        if (nargs < 3) len = total_bits - beg;
+    }
+    /* Reads clamp: only the part of the window that exists is searched. */
+    if (len > total_bits - beg) len = total_bits - beg;
+    if (len == 0) return Qnil;
+
+    uint64_t found = str_bit_index((const unsigned char *)RSTRING_PTR(str), beg, beg + len, bit, lsb_first);
+    return found == UINT64_MAX ? Qnil : ULL2NUM(found);
 }
 
 static void
@@ -8963,7 +9382,6 @@ rb_str_bytesplice(int argc, VALUE *argv, VALUE str)
 {
     rb_len_t beg, len, vbeg, vlen;
     VALUE val;
-    int cr;
 
     rb_check_arity(argc, 2, 5);
     if (!(argc == 2 || argc == 3 || argc == 5)) {
@@ -9007,6 +9425,11 @@ rb_str_bytesplice(int argc, VALUE *argv, VALUE str)
     }
     str_check_beg_len(str, &beg, &len);
     str_check_beg_len(val, &vbeg, &vlen);
+    if (val == str && len != vlen) {
+        /* rb_str_update_1 moves the tail of str before reading val */
+        val = rb_enc_str_new(RSTRING_PTR(str) + vbeg, vlen, get_encoding(str));
+        vbeg = 0;
+    }
     str_modify_keep_cr(str);
 
     if (RB_UNLIKELY(ENCODING_GET_INLINED(str) != ENCODING_GET_INLINED(val))) {
@@ -9014,9 +9437,6 @@ rb_str_bytesplice(int argc, VALUE *argv, VALUE str)
     }
 
     rb_str_update_1(str, beg, len, val, vbeg, vlen);
-    cr = ENC_CODERANGE_AND(ENC_CODERANGE(str), ENC_CODERANGE(val));
-    if (cr != ENC_CODERANGE_BROKEN)
-        ENC_CODERANGE_SET(str, cr);
     return str;
 }
 
@@ -9977,8 +10397,8 @@ str_undump(VALUE str)
 
                 encname = s;
                 s = memchr(s, '"', s_end-s);
-                size = s - encname;
                 if (!s) goto invalid_format;
+                size = s - encname;
                 if (s_end - s != 2) goto invalid_format;
                 if (s[0] != '"' || s[1] != ')') goto invalid_format;
 
@@ -11585,7 +12005,9 @@ tr_setup_table(VALUE str, char stable[TR_TABLE_SIZE], int first,
     tr.p = RSTRING_PTR(str); tr.pend = tr.p + RSTRING_LEN(str);
     tr.gen = tr.now = tr.max = 0;
 
-    if (RSTRING_LEN(str) > 1 && rb_enc_ascget(tr.p, tr.pend, &l, enc) == '^') {
+    if (RSTRING_LEN(str) > 1 &&
+        rb_enc_ascget(tr.p, tr.pend, &l, enc) == '^' &&
+        tr.p + l < tr.pend) {
         cflag = 1;
         tr.p += l;
     }
@@ -12643,7 +13065,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
 {
     rb_encoding *enc;
     VALUE line, rs, orig = str, opts = Qnil, chomp = Qfalse;
-    const char *pend, *subptr, *subend, *rsptr, *hit, *adjusted;
+    const char *pend, *subptr, *subend, *rsptr, *hit, *adjusted, *search;
     rb_len_t pos, rslen;
     int rsnewline = 0;
 
@@ -12731,13 +13153,15 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
         rslen = RSTRING_LEN(rs);
     }
 
-    while (subptr < pend) {
-        pos = rb_memsearch(rsptr, rslen, subptr, pend - subptr, enc);
+    search = subptr;
+    while (search < pend) {
+        pos = rb_memsearch(rsptr, rslen, search, pend - search, enc);
         if (pos < 0) break;
-        hit = subptr + pos;
-        adjusted = rb_enc_right_char_head(subptr, hit, pend, enc);
+        hit = search + pos;
+        adjusted = rb_enc_right_char_head(search, hit, pend, enc);
         if (hit != adjusted) {
-            subptr = adjusted;
+            /* false hit inside a character: resume the search, keep the line start */
+            search = adjusted;
             continue;
         }
         subend = hit += rslen;
@@ -12754,7 +13178,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
             str_mod_check(str, ptr, len);
             str_mod_check(rs, rsptr, rslen);
         }
-        subptr = hit;
+        subptr = search = hit;
     }
 
     if (subptr < pend) {
@@ -12763,7 +13187,8 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
                 pend = chomp_newline(subptr, pend, enc);
             }
             else if (pend - subptr >= rslen &&
-                     memcmp(pend - rslen, rsptr, rslen) == 0) {
+                     memcmp(pend - rslen, rsptr, rslen) == 0 &&
+                     at_char_boundary(subptr, pend - rslen, pend, enc)) {
                 pend -= rslen;
             }
         }
@@ -14346,7 +14771,7 @@ rb_str_hex(VALUE str)
  *    (each in the range <tt>'0'..'7'</tt>);
  *    the string to be interpreted ends at the first character that does not represent an octal digit:
  *
- *      '7'.oct      @ => 7
+ *      '7'.oct      # => 7
  *      '11'.oct     # => 9
  *      '777'.oct    # => 511
  *      '0777'.oct   # => 511
@@ -14647,7 +15072,7 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
     const char *f = " ";
     rb_len_t n, size, llen, rlen, llen2 = 0, rlen2 = 0;
     VALUE pad;
-    int singlebyte = 1, cr;
+    int singlebyte = 1, cr, pad_whole;
     int termlen;
 
     rb_scan_args(argc, argv, "11", &w, &pad);
@@ -14664,13 +15089,24 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
             rb_raise(rb_eArgError, "zero width padding");
         }
     }
+    else if (!rb_enc_asciicompat(enc) && !rb_enc_dummy_p(enc)) {
+        /* The default " " is one byte; in UTF-16 or UTF-32 it needs encoding. */
+        int n = rb_enc_codelen(' ', enc);
+        pad = rb_enc_str_new(0, n, enc);
+        rb_enc_mbcput(' ', RSTRING_PTR(pad), enc);
+        f = RSTRING_PTR(pad);
+        flen = n;
+        singlebyte = 0;
+    }
     termlen = rb_enc_mbminlen(enc);
     len = str_strlen(str, enc); /* rb_enc_check */
     if (width < 0 || len >= width) return str_duplicate(rb_cString, str);
     n = width - len;
     llen = (jflag == 'l') ? 0 : ((jflag == 'r') ? n : n/2);
     rlen = n - llen;
-    cr = ENC_CODERANGE(str);
+    /* Only the start of pad may be used, which can leave out its non-ASCII part. */
+    pad_whole = llen / fclen + rlen / fclen > 0;
+    cr = str_part_coderange(str, enc);
     if (flen > 1) {
         llen2 = str_offset(f, f + flen, llen % fclen, enc, singlebyte);
         rlen2 = str_offset(f, f + flen, rlen % fclen, enc, singlebyte);
@@ -14719,8 +15155,11 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
     TERM_FILL(p, termlen);
     STR_SET_LEN(res, p-RSTRING_PTR(res));
 
-    if (argc == 2)
-        cr = ENC_CODERANGE_AND(cr, ENC_CODERANGE(pad));
+    if (argc == 2) {
+        int pad_cr = ENC_CODERANGE(pad);
+        if (pad_cr != ENC_CODERANGE_7BIT && !pad_whole) pad_cr = ENC_CODERANGE_UNKNOWN;
+        cr = ENC_CODERANGE_AND(cr, pad_cr);
+    }
     if (cr != ENC_CODERANGE_BROKEN)
         ENC_CODERANGE_SET(res, cr);
 
@@ -15639,7 +16078,7 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
         }
         if (NIL_P(buf)) {
             if (p == e) {
-                ENC_CODERANGE_SET(str, cr);
+                if (enc == STR_ENC_GET(str)) str_memoize_coderange(str, cr);
                 return Qnil;
             }
             buf = rb_str_buf_new(RSTRING_LEN(str));
@@ -15733,7 +16172,7 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
         }
         if (NIL_P(buf)) {
             if (p == e) {
-                ENC_CODERANGE_SET(str, ENC_CODERANGE_VALID);
+                if (enc == STR_ENC_GET(str)) str_memoize_coderange(str, ENC_CODERANGE_VALID);
                 return Qnil;
             }
             buf = rb_str_buf_new(RSTRING_LEN(str));
@@ -15754,9 +16193,10 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
         }
         cr = ENC_CODERANGE_VALID;
     }
-    /* rep points into repl, which may be a new string converted from the
-     * argument, and rb_str_buf_cat may trigger GC while resizing buf before
-     * copying from rep. */
+    /* repl may be a new string, converted from the argument (rep points into
+     * it) or returned by the block, and rb_str_buf_cat may trigger GC while
+     * resizing buf before copying from it. Guarding the variable keeps each
+     * value assigned to it on the stack until the next assignment. */
     RB_GC_GUARD(repl);
     rb_enc_associate(buf, enc);
     ENC_CODERANGE_SET(buf, cr);
@@ -16604,12 +17044,20 @@ rb_enc_interned_str(const char *ptr, rb_len_t len, rb_encoding *enc)
 VALUE
 rb_enc_literal_str(const char *ptr, rb_len_t len, rb_encoding *enc)
 {
+    return rb_enc_literal_str_cr(ptr, len, enc, ENC_CODERANGE_UNKNOWN);
+}
+
+VALUE
+rb_enc_literal_str_cr(const char *ptr, rb_len_t len, rb_encoding *enc, int cr)
+{
     if (enc != NULL && UNLIKELY(rb_enc_autoload_p(enc))) {
         rb_enc_autoload(enc);
     }
 
     struct RString fake_str = {RBASIC_INIT};
-    VALUE str = register_fstring(rb_setup_fake_str(&fake_str, ptr, len, enc), true, true);
+    VALUE str = rb_setup_fake_str(&fake_str, ptr, len, enc);
+    ENC_CODERANGE_SET(str, cr);
+    str = register_fstring(str, true, true);
     RUBY_ASSERT(RB_OBJ_SHAREABLE_P(str) && (rb_gc_verify_shareable(str), 1));
     return str;
 }
@@ -16696,7 +17144,9 @@ Init_String(void)
     rb_define_method(rb_cString, "bit_set", rb_str_bit_set, -1);
     rb_define_method(rb_cString, "bit_clear", rb_str_bit_clear, -1);
     rb_define_method(rb_cString, "bit_flip", rb_str_bit_flip, -1);
+    rb_define_method(rb_cString, "bit_put", rb_str_bit_put, -1);
     rb_define_method(rb_cString, "bit_count", rb_str_bit_count, -1);
+    rb_define_method(rb_cString, "bit_index", rb_str_bit_index, -1);
     rb_define_method(rb_cString, "bitwise_not", rb_str_bitwise_not, 0);
     rb_define_method(rb_cString, "bitwise_not!", rb_str_bitwise_not_bang, 0);
     rb_define_method(rb_cString, "bitwise_and", rb_str_bitwise_and, 1);

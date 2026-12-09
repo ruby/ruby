@@ -3,6 +3,15 @@ prelude: |
   BLOB = ("a" * 500).b.freeze
 
 benchmark:
+  new: |
+    String.new
+
+  new_copy: |
+    String.new(BLOB)
+
+  new_copy_encoding: |
+    String.new(BLOB, encoding: Encoding::UTF_8)
+
   new_empty: |
     "".b
 

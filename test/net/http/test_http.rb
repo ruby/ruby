@@ -134,6 +134,38 @@ class TestNetHTTP < Test::Unit::TestCase
     end
   end
 
+  def test_proxy_user_no_proxy
+    TestNetHTTPUtils.clean_http_proxy_env do
+      http = Net::HTTP.new 'hostname.example', nil, 'proxy.com', nil, 'user', 'pass', 'example'
+      assert_nil http.proxy_user
+      assert_nil http.proxy_pass
+
+      http = Net::HTTP.new 'hostname.other', nil, 'proxy.com', nil, 'user', 'pass', 'example'
+      assert_equal 'user', http.proxy_user
+      assert_equal 'pass', http.proxy_pass
+    end
+  end
+
+  def test_proxy_user_without_proxy
+    server = TCPServer.new('127.0.0.1', 0)
+    th = Thread.new do
+      sock = server.accept
+      head = +''
+      while (line = sock.gets) && line != "\r\n"
+        head << line
+      end
+      sock.write "HTTP/1.1 200 OK\r\nContent-Length: #{head.bytesize}\r\nConnection: close\r\n\r\n#{head}"
+      sock.close
+    end
+    TestNetHTTPUtils.clean_http_proxy_env do
+      http = Net::HTTP.new('127.0.0.1', server.addr[1], nil, nil, 'user', 'pass')
+      assert_not_match(/^Proxy-Authorization:/i, http.get('/').body)
+    end
+  ensure
+    th&.join
+    server&.close
+  end
+
   def test_proxy_from_env_ENV
     TestNetHTTPUtils.clean_http_proxy_env do
       ENV['http_proxy'] = 'http://proxy.example:8000'
@@ -967,6 +999,42 @@ __EOM__
     }
   end
 
+  def test_set_form_chunked_with_empty_file
+    require 'tempfile'
+    Tempfile.create('ruby-test') {|empty|
+      data = [
+        ['empty', empty, {filename: 'a'}],
+        ['string_io', StringIO.new(''), {filename: 'b'}],
+        ['after', 'value'],
+      ]
+      expected = <<"__EOM__".gsub(/\n/, "\r\n")
+--BOUNDARY
+Content-Disposition: form-data; name="empty"; filename="a"
+Content-Type: application/octet-stream
+
+
+--BOUNDARY
+Content-Disposition: form-data; name="string_io"; filename="b"
+Content-Type: application/octet-stream
+
+
+--BOUNDARY
+Content-Disposition: form-data; name="after"
+
+value
+--BOUNDARY--
+__EOM__
+      start {|http|
+        @server.mount('/', lambda {|req, res| res.body = req.body })
+        req = Net::HTTP::Post.new('/')
+        req['Transfer-Encoding'] = 'chunked'
+        req.set_form(data, 'multipart/form-data', boundary: 'BOUNDARY')
+        res = http.request req
+        assert_equal(expected, res.body)
+      }
+    }
+  end
+
   def test_set_form_multipart_crlf_injection
     build = ->(data, opt = {}) {
       req = Net::HTTP::Post.new('/')
@@ -1585,13 +1653,29 @@ class TestNetHTTPKeepAlive < Test::Unit::TestCase
     }
   end
 
+  def test_leaving_request_block_closes_connection
+    start {|http|
+      [
+        -> { http.request_get('/') { break } },
+        -> { catch(:done) { http.request_get('/') { throw :done } } },
+        -> { assert_raise(Interrupt) { http.request_get('/') { raise Interrupt } } },
+      ].each do |leave|
+        leave.call
+        assert_predicate http.instance_variable_get(:@socket), :closed?
+        res = http.get('/')
+        assert_kind_of Net::HTTPResponse, res
+      end
+    }
+  end
+
   def test_keep_alive_server_close
     def @server.run(sock)
       sock.close
     end
 
     start {|http|
-      assert_raise(EOFError, Errno::ECONNRESET, IOError) {
+      # Winsock may report the closed connection as ECONNABORTED.
+      assert_raise(EOFError, Errno::ECONNRESET, Errno::ECONNABORTED, IOError) {
         http.get('/')
       }
     }

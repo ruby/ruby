@@ -63,12 +63,14 @@ module Ruby::Prism
       "/\\xE9[a/", "/\\xC3\\d[a/", "/\\xE9(/", "/\\xFF[a/n", "/\\p{Hiragana}[a/", "/)\\p{Hiragana}/",
 
       # Literal fragments of a regular expression with interpolation.
+      '/#{"\xcd"} /n', '/#{"\xcd"}#{value}/n', '/#{"\xcd"} /e', '/#{"\xcd"} /s', '/#{"\xcd"} /u',
       "/\\xFF\#{1}/", "/a\#{1}\\xE3\\x81/", "/\\u{3042}\#{1}\\xE3\\x81\\x82/", "/é\#{1}/n", "/é\#{1}/e",
       "/\\xE3\#{1}\\x81\\x82/", "/\\M-a\#{1}/", "/\\xE3\#{\"\\x81\\x82\"}/", "/a # \\xFF\n\#{1}/x", "/a(?#\\xFF)\#{1}/",
 
       # Regular expressions whose interpolations are all strings, which are
       # validated as the content that they join to.
       "/\#{\"\\\\xFF\"}/", "/a\#{\"\\xE3\"}b/", "/\\xC3\#{\"\\\\xA9\"}/", "/\\M-a\#{\"b\"}/",
+      '/#{"\u{e9}"}/e', '/#{begin "\u{e9}" end}/s', '/#{"\xcd"}/n',
 
       # Strings in UTF-8 joined into a regular expression, which is binary in a
       # US-ASCII source.

@@ -1034,8 +1034,11 @@ class Resolv
           unless host == @host && port == @port
             raise RequestError.new("host/port don't match: #{host}:#{port}")
           end
-          id = DNS.allocate_request_id(@host, @port)
           request = msg.encode
+          if request.bytesize > 0xFFFF
+            raise ArgumentError, "message is too long (#{request.bytesize} bytes, max 65535)"
+          end
+          id = DNS.allocate_request_id(@host, @port)
           request[0,2] = [request.length, id].pack('nn')
           return @senders[[nil,id]] = Sender.new(request, data, @socks[0])
         end
@@ -1622,6 +1625,11 @@ class Resolv
       end
 
       def encode
+        [@question, @answer, @authority, @additional].each {|records|
+          if records.length > 0xFFFF
+            raise ArgumentError, "too many records (#{records.length}, max 65535)"
+          end
+        }
         return MessageEncoder.new {|msg|
           msg.put_pack('nnnnnn',
             @id,
@@ -1677,7 +1685,11 @@ class Resolv
           data_start = @data.length
           yield
           data_end = @data.length
-          @data[length_index, 2] = [data_end - data_start].pack("n")
+          length = data_end - data_start
+          if length > 0xFFFF
+            raise ArgumentError, "data is too long (#{length} bytes, max 65535)"
+          end
+          @data[length_index, 2] = [length].pack("n")
         end
 
         def put_string(d)

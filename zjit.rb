@@ -68,8 +68,8 @@ class << RubyVM::ZJIT
   end
 
   # The maximum amount of time `ZJIT` is allowed to spend compiling.
-  # When `total_compile_time_ns` goes over `max_compile_time_ns`, `YJIT`
-  # pause compilation until `max_compile_time_ns` is raised.
+  # When `total_compile_time_ns` goes over `max_compile_time_ns`, `ZJIT`
+  # pauses compilation until `max_compile_time_ns` is raised.
   # If set to `0`, there is no limit.
   # This is a best-effort functionality, there are situations in which `ZJIT` may
   # still compile even when paused.
@@ -79,7 +79,7 @@ class << RubyVM::ZJIT
     Primitive.rb_zjit_max_compile_time_ns_get
   end
 
-  # Set the maximum amount of time YJIT is allowed to spend compiling.
+  # Set the maximum amount of time ZJIT is allowed to spend compiling.
   def max_compile_time_ns=(max_compile_time_ns)
     Primitive.rb_zjit_max_compile_time_ns_set(max_compile_time_ns)
   end
@@ -171,6 +171,8 @@ class << RubyVM::ZJIT
       :compiled_iseq_count,
       :compiled_side_exit_count,
       :failed_iseq_count,
+      :jit_frame_count,
+      :jit_frame_iseq_count,
 
       :compile_time_ns,
       :compile_side_exit_time_ns,

@@ -3,12 +3,14 @@
 
 #include "prism/node.h"
 
+#include "prism/compiler/branch.h"
 #include "prism/compiler/force_inline.h"
 #include "prism/compiler/inline.h"
 
 #include "prism/arena.h"
 #include "prism/internal/assert.h"
 #include "prism/internal/encoding.h"
+#include "prism/internal/overflow.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -47,6 +49,8 @@ pm_statements_node_single_expression(const pm_statements_node_t *node) {
     return pm_statements_node_single_expression_p(node) ? node->body.nodes[0] : NULL;
 }
 
+pm_node_t *pm_statements_node_single_expression_unwrap(const pm_statements_node_t *statements);
+
 /* A string literal uses the source encoding unless an escape forced one. */
 static PRISM_INLINE const pm_encoding_t *
 pm_string_node_encoding(const pm_string_node_t *node, const pm_encoding_t *source_encoding) {
@@ -58,11 +62,24 @@ pm_string_node_encoding(const pm_string_node_t *node, const pm_encoding_t *sourc
 /*
  * Marks an interpolated string whose value is known while parsing. That is
  * true when every part is a string literal or another string with this flag,
- * whether or not the string is frozen. A regular expression or symbol that
- * interpolates the string uses it to decide whether it is a static literal.
+ * whether or not the string is frozen.
  * This flag is only used while parsing, so it is not exposed with the others.
  */
 static const pm_node_flags_t PM_INTERPOLATED_STRING_NODE_FLAGS_STATIC_VALUE = ((PM_INTERPOLATED_STRING_NODE_FLAGS_LAST - 1) << 1);
+
+/* Dedenting a heredoc folds interpolated string literals into its text. */
+static const pm_node_flags_t PM_INTERPOLATED_STRING_NODE_FLAGS_DEDENTED = ((PM_INTERPOLATED_STRING_NODE_FLAGS_LAST - 1) << 2);
+
+/* Adjacent plain strings contribute one encoding when interpolated. Store the
+ * result of checking their parts on the concatenation. Zero means it is unknown. */
+enum {
+    PM_STRING_CONCAT_ENCODING_ASCII_ONLY = (PM_INTERPOLATED_STRING_NODE_FLAGS_LAST - 1) << 3,
+    PM_STRING_CONCAT_ENCODING_SOURCE = (PM_INTERPOLATED_STRING_NODE_FLAGS_LAST - 1) << 4,
+    PM_STRING_CONCAT_ENCODING_UTF8 = (PM_INTERPOLATED_STRING_NODE_FLAGS_LAST - 1) << 5,
+    PM_STRING_CONCAT_ENCODING_BINARY = (PM_INTERPOLATED_STRING_NODE_FLAGS_LAST - 1) << 6,
+    PM_STRING_CONCAT_ENCODING_MASK = PM_STRING_CONCAT_ENCODING_ASCII_ONLY | PM_STRING_CONCAT_ENCODING_SOURCE |
+        PM_STRING_CONCAT_ENCODING_UTF8 | PM_STRING_CONCAT_ENCODING_BINARY
+};
 
 /*
  * A growable list of nodes for bookkeeping that never becomes part of the tree,
@@ -171,6 +188,7 @@ void pm_node_list_open_append_slow(pm_node_chunks_t *chunks, pm_node_list_t *lis
  */
 static PRISM_INLINE void
 pm_node_list_open_append(pm_node_chunks_t *chunks, pm_node_list_t *list, pm_node_t *node) {
+    if (PRISM_UNLIKELY(list->size == UINT32_MAX)) pm_overflow();
     if (((uintptr_t) list->nodes & PM_NODE_CHUNK_MASK) != 0) {
         *list->nodes++ = node;
         list->size++;

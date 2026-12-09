@@ -212,19 +212,17 @@ ossl_pkey_read_generic(BIO *bio, VALUE pass)
 
 /*
  *  call-seq:
- *     OpenSSL::PKey.read(string [, pwd ]) -> PKey
- *     OpenSSL::PKey.read(io [, pwd ]) -> PKey
+ *     OpenSSL::PKey.read(input [, pwd ]) -> PKey
+ *     OpenSSL::PKey.read(input) { pwd } -> PKey
  *
- * Reads a DER or PEM encoded string from _string_ or _io_ and returns an
- * instance of the appropriate PKey class.
+ * Reads a DER- or PEM-encoded private key, public key, or key parameters from
+ * _input_ and returns it as an OpenSSL::PKey::PKey or one of its subclasses.
  *
  * === Parameters
- * * _string_ is a DER- or PEM-encoded string containing an arbitrary private
- *   or public key.
- * * _io_ is an instance of IO containing a DER- or PEM-encoded
- *   arbitrary private or public key.
- * * _pwd_ is an optional password in case _string_ or _io_ is an encrypted
- *   PEM resource.
+ * * _input_ is a String or an IO object. If it is an IO object, its entire
+ *   content is read.
+ * * _pwd_ is the password for an encrypted private key. If neither _pwd_ nor
+ *   a block is provided, \OpenSSL may prompt for the password on the terminal.
  */
 static VALUE
 ossl_pkey_new_from_data(int argc, VALUE *argv, VALUE self)
@@ -280,6 +278,7 @@ pkey_ctx_apply_options(EVP_PKEY_CTX *ctx, VALUE options, int *state)
 struct pkey_blocking_generate_arg {
     EVP_PKEY_CTX *ctx;
     EVP_PKEY *pkey;
+    struct ossl_err_state es;
     int state;
     unsigned int yield: 1;
     unsigned int genparam: 1;
@@ -320,10 +319,15 @@ static int
 pkey_gen_cb(EVP_PKEY_CTX *ctx)
 {
     struct pkey_blocking_generate_arg *arg = EVP_PKEY_CTX_get_app_data(ctx);
+    struct ossl_err_state es;
     int state;
 
+    if (arg->state)
+        return 0;
     if (arg->yield) {
+        ossl_err_state_save(&es);
         rb_protect(pkey_gen_cb_yield, (VALUE)ctx, &state);
+        ossl_err_state_restore(&es);
         if (state) {
             arg->state = state;
             return 0;
@@ -331,7 +335,9 @@ pkey_gen_cb(EVP_PKEY_CTX *ctx)
     }
     if (arg->interrupted) {
         arg->interrupted = 0;
+        ossl_err_state_save(&es);
         state = (int)(VALUE)rb_thread_call_with_gvl(call_check_ints, NULL);
+        ossl_err_state_restore(&es);
         if (state) {
             arg->state = state;
             return 0;
@@ -351,12 +357,14 @@ static void *
 pkey_blocking_gen(void *ptr)
 {
     struct pkey_blocking_generate_arg *arg = ptr;
+    int ret;
 
-    if (arg->genparam && EVP_PKEY_paramgen(arg->ctx, &arg->pkey) <= 0)
-        return NULL;
-    if (!arg->genparam && EVP_PKEY_keygen(arg->ctx, &arg->pkey) <= 0)
-        return NULL;
-    return arg->pkey;
+    if (arg->genparam)
+        ret = EVP_PKEY_paramgen(arg->ctx, &arg->pkey);
+    else
+        ret = EVP_PKEY_keygen(arg->ctx, &arg->pkey);
+    ossl_err_state_save(&arg->es);
+    return (void *)(intptr_t)ret;
 }
 
 static VALUE
@@ -365,6 +373,7 @@ pkey_generate(int argc, VALUE *argv, VALUE self, int genparam)
     EVP_PKEY_CTX *ctx;
     VALUE alg, options;
     struct pkey_blocking_generate_arg gen_arg = { 0 };
+    void *ret;
     int state;
 
     rb_scan_args(argc, argv, "11", &alg, &options);
@@ -425,21 +434,24 @@ pkey_generate(int argc, VALUE *argv, VALUE self, int genparam)
     gen_arg.yield = rb_block_given_p();
     EVP_PKEY_CTX_set_app_data(ctx, &gen_arg);
     EVP_PKEY_CTX_set_cb(ctx, pkey_gen_cb);
-    if (gen_arg.yield)
-        pkey_blocking_gen(&gen_arg);
-    else
-        rb_thread_call_without_gvl(pkey_blocking_gen, &gen_arg,
-                                   pkey_blocking_gen_stop, &gen_arg);
-    EVP_PKEY_CTX_free(ctx);
-    if (!gen_arg.pkey) {
-        if (gen_arg.state) {
-            ossl_clear_error();
-            rb_jump_tag(gen_arg.state);
-        }
-        else {
-            ossl_raise(ePKeyError, genparam ? "EVP_PKEY_paramgen" : "EVP_PKEY_keygen");
-        }
+    if (gen_arg.yield) {
+        ret = pkey_blocking_gen(&gen_arg);
     }
+    else {
+        ret = ossl_nogvl(pkey_blocking_gen, &gen_arg, pkey_blocking_gen_stop,
+                         &gen_arg, &state);
+        if (state)
+            gen_arg.state = state;
+    }
+    ossl_err_state_restore(&gen_arg.es);
+    EVP_PKEY_CTX_free(ctx);
+    if (gen_arg.state) {
+        EVP_PKEY_free(gen_arg.pkey);
+        ossl_clear_error();
+        rb_jump_tag(gen_arg.state);
+    }
+    if ((int)(intptr_t)ret != 1)
+        ossl_raise(ePKeyError, genparam ? "EVP_PKEY_paramgen" : "EVP_PKEY_keygen");
 
     return ossl_pkey_wrap(gen_arg.pkey);
 }
@@ -598,10 +610,12 @@ ossl_pkey_alloc(VALUE klass)
 
 /*
  *  call-seq:
- *      PKeyClass.new -> self
+ *      PKey.new
  *
- * Because PKey is an abstract class, actually calling this method explicitly
- * will raise a NotImplementedError.
+ * OpenSSL::PKey::PKey cannot be instantiated directly.
+ *
+ * Use OpenSSL::PKey.read to load an existing key, or
+ * OpenSSL::PKey.generate_key to generate a new one.
  */
 static VALUE
 ossl_pkey_initialize(VALUE self)
@@ -1129,9 +1143,9 @@ ossl_pkey_raw_public_key(VALUE self)
  *
  * == Example
  *   x509 = OpenSSL::X509::Certificate.new(pem_encoded_certificate)
- *   rsa_key = OpenSSL::PKey::RSA.new(pem_encoded_private_key)
+ *   privkey = OpenSSL::PKey.read(pem_encoded_private_key)
  *
- *   rsa_key.compare?(x509.public_key) => true | false
+ *   privkey.compare?(x509.public_key) #=> true or false
  */
 static VALUE
 ossl_pkey_compare(VALUE self, VALUE other)
@@ -1889,14 +1903,10 @@ Init_ossl_pkey(void)
      * previously computed. The signature is valid if and only if the
      * decrypted signature is equal to this message digest.
      *
-     * The PKey module offers support for three popular public/private key
-     * algorithms:
-     * * RSA (OpenSSL::PKey::RSA)
-     * * DSA (OpenSSL::PKey::DSA)
-     * * Elliptic Curve Cryptography (OpenSSL::PKey::EC)
-     * Each of these implementations is in fact a sub-class of the abstract
-     * PKey class which offers the interface for supporting digital signatures
-     * in the form of PKey#sign and PKey#verify.
+     * All keys are represented by OpenSSL::PKey::PKey, which provides the
+     * operations common to all algorithms, such as PKey#sign and PKey#verify
+     * for digital signatures. Some algorithms have a subclass that provides
+     * algorithm-specific methods. See OpenSSL::PKey::PKey for the list.
      *
      * == Diffie-Hellman Key Exchange
      *
@@ -1916,7 +1926,7 @@ Init_ossl_pkey(void)
 
     /* Document-class: OpenSSL::PKey::PKeyError
      *
-     * Raised when errors occur during PKey#sign or PKey#verify.
+     * Raised when a PKey operation fails.
      *
      * Before version 4.0.0, OpenSSL::PKey::PKeyError had the following
      * subclasses. These subclasses have been removed and the constants are
@@ -1931,12 +1941,19 @@ Init_ossl_pkey(void)
 
     /* Document-class: OpenSSL::PKey::PKey
      *
-     * An abstract class that bundles signature creation (PKey#sign) and
-     * validation (PKey#verify) that is common to all implementations except
-     * OpenSSL::PKey::DH
-     * * OpenSSL::PKey::RSA
+     * Represents a private key, a public key, or key parameters of a public
+     * key algorithm.
+     *
+     * Keys of the following algorithms are instances of the corresponding
+     * subclass, which provides algorithm-specific methods:
+     *
+     * * OpenSSL::PKey::DH
      * * OpenSSL::PKey::DSA
      * * OpenSSL::PKey::EC
+     * * OpenSSL::PKey::RSA
+     *
+     * Keys of other algorithms, such as Ed25519 or ML-KEM, are direct
+     * instances of OpenSSL::PKey::PKey.
      */
     cPKey = rb_define_class_under(mPKey, "PKey", rb_cObject);
 

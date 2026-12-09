@@ -175,6 +175,22 @@ class OpenSSL::TestX509Store < OpenSSL::TestCase
     blk = proc { |preverify_ok, sctx| called = :block; preverify_ok }
     assert_equal(true, store.verify(ee1_cert, [ca2_cert], &blk))
     assert_equal(:block, called)
+
+    # verify_callback may be called with OpenSSL error queue entries, but
+    # they must not be visible to Ruby code
+    ee1_cert_bad_sig = (
+      asn1 = OpenSSL::ASN1.decode(ee1_cert.to_der)
+      asn1.value[2].value = "x"
+      OpenSSL::X509::Certificate.new(asn1.to_der)
+    )
+    store = OpenSSL::X509::Store.new
+    store.add_cert(ca1_cert)
+    ret = store.verify(ee1_cert_bad_sig, [ca2_cert]) do |preverify_ok, sctx|
+      assert_clean_thread
+      preverify_ok
+    end
+    assert_equal(false, ret)
+    assert_equal(OpenSSL::X509::V_ERR_CERT_SIGNATURE_FAILURE, store.error)
   end
 
   def test_verify_callback_warning_raises
@@ -431,6 +447,33 @@ class OpenSSL::TestX509Store < OpenSSL::TestCase
     store = OpenSSL::X509::Store.new
     ctx   = OpenSSL::X509::StoreContext.new(store, cert, [])
     assert_warning(/cleanup/) { ctx.cleanup }
+  end
+
+  def test_store_context_gc
+    assert_separately(["-ropenssl"], <<~"end;")
+      key = OpenSSL::PKey::EC.generate("prime256v1")
+      cert = OpenSSL::X509::Certificate.new
+      cert.version = 2
+      cert.serial = 1
+      cert.subject = cert.issuer = OpenSSL::X509::Name.parse("/CN=x")
+      cert.public_key = key
+      cert.not_before = Time.now - 10
+      cert.not_after = Time.now + 1000
+      cert.sign(key, "sha256")
+
+      wm = ObjectSpace::WeakMap.new
+      marker = Object.new
+      ctx = Thread.new {
+        store = OpenSSL::X509::Store.new
+        store.add_cert(cert)
+        wm[marker] = store
+        OpenSSL::X509::StoreContext.new(store, cert)
+      }.value
+
+      GC.start
+      assert_kind_of(OpenSSL::X509::Store, wm[marker])
+      assert_equal(true, ctx.verify)
+    end;
   end
 end
 

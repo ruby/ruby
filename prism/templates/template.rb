@@ -189,6 +189,11 @@ module Ruby::Prism
       def should_be_serialized?
         SERIALIZE_ONLY_SEMANTICS_FIELDS ? semantic_field? : true
       end
+
+      # The type the node's initializer takes for this field.
+      def rbs_param_class
+        rbs_class
+      end
     end
 
     # Some node fields can be specialized if they point to a specific kind of
@@ -438,6 +443,11 @@ module Ruby::Prism
         "Location"
       end
 
+      # Until it is read, the node holds the location packed into an integer.
+      def rbs_param_class
+        "Location | Integer"
+      end
+
       def call_seq_type
         "Location"
       end
@@ -459,6 +469,10 @@ module Ruby::Prism
 
       def rbs_class
         "Location?"
+      end
+
+      def rbs_param_class
+        "(Location | Integer)?"
       end
 
       def call_seq_type

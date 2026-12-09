@@ -373,8 +373,8 @@ impl<'a> JITState<'a> {
     }
 
     /// Assume that objects of a given class will have no singleton class.
-    /// Return true if there has been no such singleton class since boot
-    /// and we can safely invalidate it.
+    /// Return false if a singleton class of `klass` already invalidated code assuming this,
+    /// to avoid an invalidation loop.
     pub fn assume_no_singleton_class(&mut self, asm: &mut Assembler, klass: VALUE) -> bool {
         if jit_ensure_block_entry_exit(self, asm).is_none() {
             return false; // out of space, give up
@@ -1697,6 +1697,11 @@ fn gen_putspecialobject(
         let stack_top = asm.stack_push(Type::UnknownHeap);
         let frozen_core = unsafe { rb_mRubyVMFrozenCore };
         asm.mov(stack_top, frozen_core.into());
+        Some(KeepCompiling)
+    } else if object_type == VM_SPECIAL_OBJECT_UNSET.as_usize() {
+        let stack_top = asm.stack_push(Type::UnknownHeap);
+        let unset = unsafe { rb_builtin_unset };
+        asm.mov(stack_top, unset.into());
         Some(KeepCompiling)
     } else {
         // TODO: implement for VM_SPECIAL_OBJECT_CBASE and
@@ -10027,11 +10032,20 @@ fn gen_invokesuper_specialized(
         return jit.defer_compilation(asm);
     }
 
-    // Handle the last two branches of vm_caller_setup_arg_block
-    let block = if let Some(iseq) = jit.get_arg(1).as_optional_ptr() {
-        BlockHandler::BlockISeq(iseq)
+    let ci = unsafe { get_call_data_ci(cd) };
+    let ci_flags = unsafe { vm_ci_flag(ci) };
+    let block_arg = ci_flags & VM_CALL_ARGS_BLOCKARG != 0;
+
+    // Handle the branches of vm_caller_setup_arg_block
+    let block_override = if block_arg {
+        // gen_send_iseq() and gen_send_cfunc() will extract VM_CALL_ARGS_BLOCKARG.
+        None
+    } else if let Some(iseq) = jit.get_arg(1).as_optional_ptr() {
+        // A literal block, like `super {}`.
+        Some(BlockHandler::BlockISeq(iseq))
     } else {
-        BlockHandler::FindFromCurrentFrame
+        // An implicit block, like `super(0)`.
+        Some(BlockHandler::FindFromCurrentFrame)
     };
 
     // Fallback to dynamic dispatch if this callsite is megamorphic
@@ -10045,9 +10059,6 @@ fn gen_invokesuper_specialized(
         gen_counter_incr(jit, asm, Counter::invokesuper_no_me);
         return None;
     }
-
-    let ci = unsafe { get_call_data_ci(cd) };
-    let ci_flags = unsafe { vm_ci_flag(ci) };
 
     // Bail on ZSUPER inside a block method. They always raise.
     if ci_flags & VM_CALL_ZSUPER != 0 && VM_METHOD_TYPE_BMETHOD == unsafe { get_cme_def_type(me) } {
@@ -10069,6 +10080,11 @@ fn gen_invokesuper_specialized(
     }
     let comptime_superclass =
         unsafe { rb_class_get_superclass(RCLASS_ORIGIN(current_defined_class)) };
+    // BasicObject has no superclass.
+    if !comptime_superclass.test() {
+        gen_counter_incr(jit, asm, Counter::invokesuper_no_cme);
+        return None;
+    }
 
     // Don't JIT calls that aren't simple
     // Note, not using VM_CALL_ARGS_SIMPLE because sometimes we pass a block.
@@ -10091,7 +10107,8 @@ fn gen_invokesuper_specialized(
     // and so only have to do this once at compile time this is fine to always
     // check and side exit.
     let argc: i32 = unsafe { vm_ci_argc(ci) }.try_into().unwrap();
-    let comptime_recv = jit.peek_at_stack(&asm.ctx, argc as isize);
+    // The receiver is below the arguments and the block argument, if any.
+    let comptime_recv = jit.peek_at_stack(&asm.ctx, (argc + i32::from(block_arg)) as isize);
     if unsafe { rb_obj_is_kind_of(comptime_recv, current_defined_class) } == VALUE(0) {
         gen_counter_incr(jit, asm, Counter::invokesuper_defined_class_mismatch);
         return None;
@@ -10140,10 +10157,10 @@ fn gen_invokesuper_specialized(
         VM_METHOD_TYPE_ISEQ => {
             let iseq = unsafe { get_def_iseq_ptr((*cme).def) };
             let frame_type = VM_FRAME_MAGIC_METHOD | VM_ENV_FLAG_LOCAL;
-            perf_call! { gen_send_iseq(jit, asm, iseq, ci, frame_type, None, cme, Some(block), ci_flags, argc, None, false) }
+            perf_call! { gen_send_iseq(jit, asm, iseq, ci, frame_type, None, cme, block_override, ci_flags, argc, None, false) }
         }
         VM_METHOD_TYPE_CFUNC => {
-            perf_call! { gen_send_cfunc(jit, asm, ci, cme, Some(block), None, ci_flags, argc) }
+            perf_call! { gen_send_cfunc(jit, asm, ci, cme, block_override, None, ci_flags, argc) }
         }
         _ => unreachable!(),
     }

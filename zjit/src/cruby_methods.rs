@@ -262,6 +262,7 @@ pub fn init() -> Annotations {
     annotate!(rb_mKernel, "nil?", inline_kernel_nil_p);
     annotate!(rb_mKernel, "respond_to?", inline_kernel_respond_to_p);
     annotate!(rb_mKernel, "dup", inline_kernel_dup);
+    annotate!(rb_mKernel, "hash", types::Fixnum);
     annotate!(rb_cBasicObject, "==", inline_basic_object_eq, types::BoolExact, no_gc, leaf, elidable);
     annotate!(rb_cBasicObject, "!", inline_basic_object_not, types::BoolExact, no_gc, leaf, elidable);
     annotate!(rb_cBasicObject, "initialize", inline_basic_object_initialize);
@@ -485,20 +486,14 @@ fn inline_array_aset(fun: &mut hir::Function, block: hir::BlockId, recv: hir::In
         {
             let recv = fun.coerce_to(block, recv, types::ArrayExact, state);
             let index = fun.coerce_to(block, index, types::Fixnum, state);
+            // rb_ary_aset checks for a frozen receiver before it checks the index, but
+            // rb_ary_store checks the index first. Let the interpreter handle frozen
+            // receivers so the original call instruction determines which error is raised.
             fun.guard_not_frozen(block, recv, state);
-            fun.guard_not_shared(block, recv, state);
 
-            // Bounds check: unbox Fixnum index and guard 0 <= idx < length.
+            // rb_ary_store handles negative and out-of-bounds indices and the write barrier.
             let index = fun.push_insn(block, hir::Insn::UnboxFixnum { val: index });
-            let length = fun.push_insn(block, hir::Insn::ArrayLength { array: recv });
-            let index = fun.push_insn(block, hir::Insn::GuardLess { left: index, right: length, reason: Box::new(SideExitReason::GuardLess), state });
-            let index = fun.push_insn(block, hir::Insn::AdjustBounds { index, length });
-            let zero = fun.push_insn(block, hir::Insn::Const { val: hir::Const::CInt64(0) });
-            use crate::hir::SideExitReason;
-            let index = fun.push_insn(block, hir::Insn::GuardGreaterEq { left: index, right: zero, reason: Box::new(SideExitReason::GuardGreaterEq), state });
-
-            let _ = fun.push_insn(block, hir::Insn::ArrayAset { array: recv, index, val });
-            fun.write_barrier(block, recv, val);
+            fun.push_insn(block, hir::Insn::ArrayStore { array: recv, index, val, state });
             return Some(val);
         }
     }

@@ -60,8 +60,8 @@ class RubyVM::TraceInstruction
 
   private
 
-  @instances = (RubyVM::BareInstruction.all +
-                RubyVM::OperandsUnification.all +
+  @instances = (RubyVM::OperandsUnification.all +
+                RubyVM::BareInstruction.all +
                 RubyVM::InstructionsUnification.all).map {|i| new(i) }
 
   def self.all

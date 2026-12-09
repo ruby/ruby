@@ -64,8 +64,15 @@ when true
   end
   have_func("rb_prepend_module") # not exported by TruffleRuby
 
-  if find_executable("gperf") and vk_mk = (File.read("#$srcdir/win32_vk.mk") rescue nil)
-    $cleanfiles.concat(%w'win32_vk.inc win32_vk.chksum')
+  # win32_vk.inc is generated as ANSI-C by gperf 3.1 or later
+  if (gperf = find_executable("gperf")) and
+     /(\d+)\.(\d+)/ =~ IO.popen([gperf, "--version"], err: File::NULL, &:gets) and
+     ([$1.to_i, $2.to_i] <=> [3, 1]) >= 0 and
+     vk_mk = (File.read("#$srcdir/win32_vk.mk") rescue nil)
+    # Do not remove the pregenerated files when building in the source directory.
+    unless File.identical?($srcdir, ".")
+      $cleanfiles.concat(%w'win32_vk.inc win32_vk.chksum')
+    end
   end
 
   create_makefile("io/console") {|conf|

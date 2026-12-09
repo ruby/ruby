@@ -210,8 +210,6 @@ module Ruby::Prism # :nodoc:
 
       # Yields a PrismSource backed by the given string to the block.
       def self.with_string(string)
-        raise TypeError unless string.is_a?(String)
-
         length = string.bytesize
         # + 1 to never get an address of 0, which pm_parser_init() asserts
         FFI::MemoryPointer.new(:char, length + 1, false) do |pointer|
@@ -222,22 +220,22 @@ module Ruby::Prism # :nodoc:
         end
       end
 
-      # Yields a PrismSource to the given block, backed by a pm_source_t.
-      def self.with_file(filepath, options)
-        # File.path applies the same coercion and validation as the C
-        # extension's rb_get_path: it accepts to_path/to_str objects and
-        # rejects paths containing a NUL byte, which would otherwise truncate
-        # the path when it is handed to C as a NUL-terminated string.
-        filepath = File.path(filepath)
-        options[:filepath] = filepath
+      # Coerce the positional path and encode it for the filesystem.
+      def self.encode_filepath(filepath)
+        # File.path can return the caller's mutable string. String.new gives us
+        # a plain String whose path checks use the built-in methods and whose
+        # contents stay stable while we convert the keyword options.
+        filepath = String.new(File.path(filepath))
+        raise ArgumentError, "path name contains null byte" if filepath.include?("\0")
 
-        # On Windows and Mac, it's expected that filepaths will be encoded in
-        # UTF-8. If they are not, we need to convert them to UTF-8 before
-        # passing them into pm_source_mapped_new.
         if PLATFORM_EXPECTS_UTF8 && (encoding = filepath.encoding) != Encoding::ASCII_8BIT && encoding != Encoding::UTF_8
           filepath = filepath.encode(Encoding::UTF_8)
         end
+        filepath
+      end
 
+      # Yields a PrismSource to the given block, backed by a pm_source_t.
+      def self.with_file(filepath)
         FFI::MemoryPointer.new(:int) do |result_ptr|
           pm_source = LibRubyParser.pm_source_mapped_new(filepath, 0, result_ptr)
 
@@ -274,39 +272,39 @@ module Ruby::Prism # :nodoc:
   class << self
     # Mirror the Ruby::Prism.dump API by using the serialization API.
     def dump(source, **options)
-      LibRubyParser::PrismSource.with_string(source) { |string| dump_common(string, options) }
+      with_string_options(source, options) { |string, serialized| dump_common(string, serialized) }
     end
 
     # Mirror the Ruby::Prism.dump_file API by using the serialization API.
     def dump_file(filepath, **options)
-      LibRubyParser::PrismSource.with_file(filepath, options) { |string| dump_common(string, options) }
+      with_file_options(filepath, options) { |string, serialized| dump_common(string, serialized) }
     end
 
     # Mirror the Ruby::Prism.lex API by using the serialization API.
     def lex(code, **options)
-      LibRubyParser::PrismSource.with_string(code) { |string| lex_common(string, code, options) }
+      with_string_options(code, options) { |string, serialized| lex_common(string, code, serialized) }
     end
 
     # Mirror the Ruby::Prism.lex_file API by using the serialization API.
     def lex_file(filepath, **options)
-      LibRubyParser::PrismSource.with_file(filepath, options) { |string| lex_common(string, string.read, options) }
+      with_file_options(filepath, options) { |string, serialized| lex_common(string, string.read, serialized) }
     end
 
     # Mirror the Ruby::Prism.parse API by using the serialization API.
     def parse(code, **options)
-      LibRubyParser::PrismSource.with_string(code) { |string| parse_common(string, code, options) }
+      with_string_options(code, options) { |string, serialized| parse_common(string, code, serialized) }
     end
 
     # Mirror the Ruby::Prism.parse_file API by using the serialization API. This uses
     # native strings instead of Ruby strings because it allows us to use mmap
     # when it is available.
     def parse_file(filepath, **options)
-      LibRubyParser::PrismSource.with_file(filepath, options) { |string| parse_common(string, string.read, options) }
+      with_file_options(filepath, options) { |string, serialized| parse_common(string, string.read, serialized) }
     end
 
     # Mirror the Ruby::Prism.parse_stream API by using the serialization API.
     def parse_stream(stream, **options)
-      format_type = raise_error_format_type(options)
+      serialized = serialize_options(options)
 
       LibRubyParser::PrismBuffer.with do |buffer|
         # The largest number of bytes a single character can occupy in any
@@ -335,12 +333,12 @@ module Ruby::Prism # :nodoc:
 
         pm_source = LibRubyParser.pm_source_stream_new(nil, callback, eof_callback)
         begin
-          LibRubyParser.pm_serialize_parse_stream(buffer.pointer, pm_source, dump_options(options))
-          result = Ruby::Prism.load(source, buffer.read, options.fetch(:freeze, false))
+          LibRubyParser.pm_serialize_parse_stream(buffer.pointer, pm_source, serialized.bytes)
+          result = Ruby::Prism.load(source, buffer.read, serialized.freeze_result)
 
-          if format_type && result.failure?
+          if serialized.error_format && result.failure?
             LibRubyParser::PrismSource.with_string(source) do |string|
-              raise_error(string, options, format_type)
+              raise_error(string, serialized)
             end
           end
 
@@ -353,29 +351,29 @@ module Ruby::Prism # :nodoc:
 
     # Mirror the Ruby::Prism.parse_comments API by using the serialization API.
     def parse_comments(code, **options)
-      LibRubyParser::PrismSource.with_string(code) { |string| parse_comments_common(string, code, options) }
+      with_string_options(code, options) { |string, serialized| parse_comments_common(string, code, serialized) }
     end
 
     # Mirror the Ruby::Prism.parse_file_comments API by using the serialization
     # API. This uses native strings instead of Ruby strings because it allows us
     # to use mmap when it is available.
     def parse_file_comments(filepath, **options)
-      LibRubyParser::PrismSource.with_file(filepath, options) { |string| parse_comments_common(string, string.read, options) }
+      with_file_options(filepath, options) { |string, serialized| parse_comments_common(string, string.read, serialized) }
     end
 
     # Mirror the Ruby::Prism.parse_lex API by using the serialization API.
     def parse_lex(code, **options)
-      LibRubyParser::PrismSource.with_string(code) { |string| parse_lex_common(string, code, options) }
+      with_string_options(code, options) { |string, serialized| parse_lex_common(string, code, serialized) }
     end
 
     # Mirror the Ruby::Prism.parse_lex_file API by using the serialization API.
     def parse_lex_file(filepath, **options)
-      LibRubyParser::PrismSource.with_file(filepath, options) { |string| parse_lex_common(string, string.read, options) }
+      with_file_options(filepath, options) { |string, serialized| parse_lex_common(string, string.read, serialized) }
     end
 
     # Mirror the Ruby::Prism.parse_success? API by using the serialization API.
     def parse_success?(code, **options)
-      LibRubyParser::PrismSource.with_string(code) { |string| parse_file_success_common(string, options) }
+      with_string_options(code, options) { |string, serialized| parse_file_success_common(string, serialized) }
     end
 
     # Mirror the Ruby::Prism.parse_failure? API by using the serialization API.
@@ -385,7 +383,7 @@ module Ruby::Prism # :nodoc:
 
     # Mirror the Ruby::Prism.parse_file_success? API by using the serialization API.
     def parse_file_success?(filepath, **options)
-      LibRubyParser::PrismSource.with_file(filepath, options) { |string| parse_file_success_common(string, options) }
+      with_file_options(filepath, options) { |string, serialized| parse_file_success_common(string, serialized) }
     end
 
     # Mirror the Ruby::Prism.parse_file_failure? API by using the serialization API.
@@ -395,107 +393,100 @@ module Ruby::Prism # :nodoc:
 
     # Mirror the Ruby::Prism.profile API by using the serialization API.
     def profile(source, **options)
-      LibRubyParser::PrismSource.with_string(source) do |string|
-        if (format_type = raise_error_format_type(options))
-          raise_error(string, options, format_type)
-        end
-
-        LibRubyParser::PrismBuffer.with do |buffer|
-          LibRubyParser.pm_serialize_parse(buffer.pointer, string.pointer, string.length, dump_options(options))
-          nil
-        end
-      end
+      with_string_options(source, options) { |string, serialized| profile_common(string, serialized) }
     end
 
     # Mirror the Ruby::Prism.profile_file API by using the serialization API.
     def profile_file(filepath, **options)
-      LibRubyParser::PrismSource.with_file(filepath, options) do |string|
-        if (format_type = raise_error_format_type(options))
-          raise_error(string, options, format_type)
-        end
-
-        LibRubyParser::PrismBuffer.with do |buffer|
-          LibRubyParser.pm_serialize_parse(buffer.pointer, string.pointer, string.length, dump_options(options))
-          nil
-        end
-      end
+      with_file_options(filepath, options) { |string, serialized| profile_common(string, serialized) }
     end
 
     private
 
-    def dump_common(string, options) # :nodoc:
-      if (format_type = raise_error_format_type(options))
-        raise_error(string, options, format_type)
-      end
+    def with_string_options(source, options)
+      check_option_type(source, String)
+      serialized = serialize_options(options)
+      LibRubyParser::PrismSource.with_string(source) { |string| yield string, serialized }
+    end
+
+    def with_file_options(path, options)
+      filepath = LibRubyParser::PrismSource.encode_filepath(path)
+      serialized = serialize_options(options, filepath)
+      LibRubyParser::PrismSource.with_file(serialized.filepath) { |string| yield string, serialized }
+    end
+
+    def profile_common(string, serialized) # :nodoc:
+      raise_error(string, serialized) if serialized.error_format
 
       LibRubyParser::PrismBuffer.with do |buffer|
-        LibRubyParser.pm_serialize_parse(buffer.pointer, string.pointer, string.length, dump_options(options))
-
-        dumped = buffer.read
-        dumped.freeze if options.fetch(:freeze, false)
-
-        dumped
+        LibRubyParser.pm_serialize_parse(buffer.pointer, string.pointer, string.length, serialized.bytes)
+        nil
       end
     end
 
-    def lex_common(string, code, options) # :nodoc:
-      format_type = raise_error_format_type(options)
-
+    def serialize_parse(string, bytes)
       LibRubyParser::PrismBuffer.with do |buffer|
-        LibRubyParser.pm_serialize_lex(buffer.pointer, string.pointer, string.length, dump_options(options))
-        result = Serialize.load_lex(code, buffer.read, options.fetch(:freeze, false))
+        LibRubyParser.pm_serialize_parse(buffer.pointer, string.pointer, string.length, bytes)
+        buffer.read
+      end
+    end
 
-        raise_error(string, options, format_type) if format_type && result.failure?
+    def dump_common(string, serialized) # :nodoc:
+      raise_error(string, serialized) if serialized.error_format
+
+      dumped = serialize_parse(string, serialized.bytes)
+      dumped.freeze if serialized.freeze_result
+      dumped
+    end
+
+    def lex_common(string, code, serialized) # :nodoc:
+      LibRubyParser::PrismBuffer.with do |buffer|
+        LibRubyParser.pm_serialize_lex(buffer.pointer, string.pointer, string.length, serialized.bytes)
+        result = Serialize.load_lex(code, buffer.read, serialized.freeze_result)
+
+        raise_error(string, serialized) if serialized.error_format && result.failure?
         result
       end
     end
 
-    def parse_common(string, code, options) # :nodoc:
-      format_type = raise_error_format_type(options)
-      serialized = dump_common(string, options)
-      result = Serialize.load_parse(code, serialized, options.fetch(:freeze, false))
+    def parse_common(string, code, serialized) # :nodoc:
+      dumped = serialize_parse(string, serialized.bytes)
+      result = Serialize.load_parse(code, dumped, serialized.freeze_result)
 
-      raise_error(string, options, format_type) if format_type && result.failure?
+      raise_error(string, serialized) if serialized.error_format && result.failure?
       result
     end
 
-    def parse_comments_common(string, code, options) # :nodoc:
-      if (format_type = raise_error_format_type(options))
-        raise_error(string, options, format_type)
-      end
+    def parse_comments_common(string, code, serialized) # :nodoc:
+      raise_error(string, serialized) if serialized.error_format
 
       LibRubyParser::PrismBuffer.with do |buffer|
-        LibRubyParser.pm_serialize_parse_comments(buffer.pointer, string.pointer, string.length, dump_options(options))
-        Serialize.load_parse_comments(code, buffer.read, options.fetch(:freeze, false))
+        LibRubyParser.pm_serialize_parse_comments(buffer.pointer, string.pointer, string.length, serialized.bytes)
+        Serialize.load_parse_comments(code, buffer.read, serialized.freeze_result)
       end
     end
 
-    def parse_lex_common(string, code, options) # :nodoc:
-      format_type = raise_error_format_type(options)
-
+    def parse_lex_common(string, code, serialized) # :nodoc:
       LibRubyParser::PrismBuffer.with do |buffer|
-        LibRubyParser.pm_serialize_parse_lex(buffer.pointer, string.pointer, string.length, dump_options(options))
-        result = Serialize.load_parse_lex(code, buffer.read, options.fetch(:freeze, false))
+        LibRubyParser.pm_serialize_parse_lex(buffer.pointer, string.pointer, string.length, serialized.bytes)
+        result = Serialize.load_parse_lex(code, buffer.read, serialized.freeze_result)
 
-        raise_error(string, options, format_type) if format_type && result.failure?
+        raise_error(string, serialized) if serialized.error_format && result.failure?
         result
       end
     end
 
-    def parse_file_success_common(string, options) # :nodoc:
-      format_type = raise_error_format_type(options)
-      success = LibRubyParser.pm_serialize_parse_success_p(string.pointer, string.length, dump_options(options))
+    def parse_file_success_common(string, serialized) # :nodoc:
+      success = LibRubyParser.pm_serialize_parse_success_p(string.pointer, string.length, serialized.bytes)
 
-      raise_error(string, options, format_type) if format_type && !success
+      raise_error(string, serialized) if serialized.error_format && !success
       success
     end
 
-    # Extract the raise_error option from the given options hash and convert
-    # it into the format type that should be used when formatting errors, or
-    # nil if raising is disabled.
-    def raise_error_format_type(options) # :nodoc:
-      case (value = options.delete(:raise_error))
-      when nil, false
+    # Return the format for errors, or nil if raising is disabled.
+    def raise_error_format_type(value) # :nodoc:
+      case value
+      when nil
         nil
       when true
         # When given true, mirror the behavior of CRuby itself: color when
@@ -525,9 +516,9 @@ module Ruby::Prism # :nodoc:
     # Parse the given source and format any errors that are encountered into
     # an appropriate exception, then raise it. If the source parses without
     # any errors, then return nil.
-    def raise_error(string, options, format_type) # :nodoc:
+    def raise_error(string, serialized) # :nodoc:
       LibRubyParser::PrismBuffer.with do |buffer|
-        level = LibRubyParser.pm_serialize_parse_errors_format(buffer.pointer, string.pointer, string.length, dump_options(options), format_type)
+        level = LibRubyParser.pm_serialize_parse_errors_format(buffer.pointer, string.pointer, string.length, serialized.bytes, serialized.error_format)
         return if level == -1
 
         encoding_name, _, message = buffer.read.partition("\0")
@@ -535,7 +526,7 @@ module Ruby::Prism # :nodoc:
         case level
         when 0 # syntax
           error = SyntaxError.new(message.force_encoding(encoding_name))
-          error.instance_variable_set(:@path, options.fetch(:filepath, ""))
+          error.instance_variable_set(:@path, serialized.filepath)
           raise error
         when 1 # argument
           raise ArgumentError, message.force_encoding(encoding_name)
@@ -554,10 +545,7 @@ module Ruby::Prism # :nodoc:
     end
 
     # Return the value that should be dumped for the command_line option.
-    def dump_options_command_line(options)
-      command_line = options.fetch(:command_line, "")
-      raise ArgumentError, "command_line must be a string" unless command_line.is_a?(String)
-
+    def dump_options_command_line(command_line)
       command_line.each_char.inject(0) do |value, char|
         case char
         when "a" then value | 0b000001
@@ -606,111 +594,163 @@ module Ruby::Prism # :nodoc:
       end
     end
 
-    # The set of options that are understood by the parsing APIs. Note that
-    # raise_error is not listed here because it is deleted from the options
-    # hash by raise_error_format_type before the options are dumped.
-    DUMP_OPTIONS_KEYS = [:attach_comments, :command_line, :encoding, :filepath, :freeze, :frozen_string_literal, :line, :main_script, :partial_script, :scopes, :version].freeze
-    private_constant :DUMP_OPTIONS_KEYS
-
-    # Convert the given options into a serialized options string.
-    def dump_options(options)
-      unknown_keys = options.keys - DUMP_OPTIONS_KEYS
-      raise ArgumentError, "unknown keyword: #{unknown_keys.first}" unless unknown_keys.empty?
-
-      template = +""
-      values = []
-
-      template << "L"
-      if (filepath = options[:filepath])
-        values.push(filepath.bytesize, filepath.b)
-        template << "A*"
-      else
-        values << 0
+    def check_option_type(value, type)
+      unless type === value
+        actual = Kernel.instance_method(:class).bind_call(value)
+        raise TypeError, "wrong argument type #{actual} (expected #{type})"
       end
+      value
+    end
 
-      template << "l"
-      values << options.fetch(:line, 1)
+    def option_string_bytes(value)
+      String.instance_method(:b).bind_call(check_option_type(value, String))
+    end
 
-      template << "L"
-      if (encoding = options[:encoding])
-        name = encoding.is_a?(Encoding) ? encoding.name : encoding
-        values.push(name.bytesize, name.b)
-        template << "A*"
-      else
-        values << 0
-      end
-
-      template << "C"
-      values << (options.fetch(:frozen_string_literal, false) ? 1 : 0)
-
-      template << "C"
-      values << dump_options_command_line(options)
-
-      template << "C"
-      values << dump_options_version(options[:version])
-
-      template << "C"
-      values << (options[:encoding] == false ? 1 : 0)
-
-      template << "C"
-      values << (options.fetch(:main_script, false) ? 1 : 0)
-
-      template << "C"
-      values << (options.fetch(:partial_script, false) ? 1 : 0)
-
-      template << "C"
-      values << (options.fetch(:freeze, false) ? 1 : 0)
-
-      template << "C"
-      values << (options.fetch(:attach_comments, false) ? 1 : 0)
-
-      template << "L"
-      if (scopes = options[:scopes])
-        values << scopes.length
-
-        scopes.each do |scope|
-          locals = nil
-          forwarding = 0
-
-          case scope
-          when Array
-            locals = scope
-          when Scope
-            locals = scope.locals
-
-            scope.forwarding.each do |forward|
-              case forward
-              when :*     then forwarding |= 0x1
-              when :**    then forwarding |= 0x2
-              when :&     then forwarding |= 0x4
-              when :"..." then forwarding |= 0x8
-              else raise ArgumentError, "invalid forwarding value: #{forward}"
-              end
-            end
-          else
-            raise TypeError, "wrong argument type #{scope.class.inspect} (expected Array or Ruby::Prism::Scope)"
-          end
-
-          template << "L"
-          values << locals.length
-
-          template << "C"
-          values << forwarding
-
-          locals.each do |local|
-            name = local.name
-            template << "L"
-            values << name.bytesize
-
-            template << "A*"
-            values << name.b
-          end
+    def options_line(value)
+      line =
+        if Integer === value
+          value
+        elsif Integer.respond_to?(:try_convert)
+          Integer.try_convert(value)
+        elsif Kernel.instance_method(:respond_to?).bind_call(value, :to_int, true) # Ruby < 3.1
+          value.__send__(:to_int)
         end
-      else
-        values << 0
+
+      if nil.equal?(line)
+        actual = Kernel.instance_method(:class).bind_call(value)
+        raise TypeError, "no implicit conversion of #{actual} into Integer"
       end
 
-      values.pack(template)
+      check_option_type(line, Integer)
+      raise RangeError, "line number out of range: #{line}" unless (-2**31...2**31).cover?(line)
+
+      line
+    end
+
+    def dump_options_scopes(scopes)
+      scopes = Array.new(check_option_type(scopes, Array))
+      bytes = [scopes.length].pack("L")
+
+      scopes.each do |scope|
+        forwarding = 0
+
+        case scope
+        when Array
+          locals = scope
+        when Scope
+          locals = check_option_type(Scope.instance_method(:locals).bind_call(scope), Array)
+          names = check_option_type(Scope.instance_method(:forwarding).bind_call(scope), Array)
+
+          Array.new(names).each do |forward|
+            check_option_type(forward, Symbol)
+
+            case forward
+            when :*     then forwarding |= 0x1
+            when :**    then forwarding |= 0x2
+            when :&     then forwarding |= 0x4
+            when :"..." then forwarding |= 0x8
+            else raise ArgumentError, "invalid forwarding value: #{forward}"
+            end
+          end
+        else
+          raise TypeError, "wrong argument type #{scope.class} (expected Array or Ruby::Prism::Scope)"
+        end
+
+        locals = Array.new(locals)
+        bytes << [locals.length, forwarding].pack("LC")
+
+        locals.each do |local|
+          name = check_option_type(local, Symbol).to_s
+          bytes << [name.bytesize, name].pack("La*")
+        end
+      end
+
+      bytes
+    end
+
+    SerializedOptions = Struct.new(:bytes, :error_format, :filepath, :freeze_result)
+    private_constant :SerializedOptions
+
+    # Convert each option when it is visited, just as build_options_i does in
+    # the native extension. The wire format has its own fixed field order.
+    def serialize_options(options, filepath = nil)
+      line = 1
+      encoding = ""
+      encoding_locked = 0
+      frozen_string_literal = 0
+      command_line = 0
+      version = nil
+      main_script = 0
+      partial_script = 0
+      freeze_result = false
+      attach_comments = 0
+      scopes = nil
+      format_type = nil
+
+      options.each do |key, value|
+        case key
+        when :filepath
+          unless nil.equal?(value)
+            check_option_type(value, String)
+            filepath ||= value
+          end
+        when :line
+          line = options_line(value) unless nil.equal?(value)
+        when :encoding
+          if false.equal?(value)
+            encoding_locked = 1
+          elsif !nil.equal?(value)
+            encoding = Encoding.find(value)
+            raise ArgumentError, "unknown encoding name - #{value}" unless encoding
+            raise ArgumentError, "invalid source encoding" unless encoding.ascii_compatible?
+            encoding = encoding.name
+          end
+        when :frozen_string_literal
+          frozen_string_literal = value ? 1 : -1 unless nil.equal?(value)
+        when :command_line
+          command_line = dump_options_command_line(option_string_bytes(value)) unless nil.equal?(value)
+        when :version
+          version = dump_options_version(option_string_bytes(value)) unless nil.equal?(value)
+        when :scopes
+          scopes = dump_options_scopes(value) unless nil.equal?(value)
+        when :raise_error
+          format_type = raise_error_format_type(value)
+        when :main_script
+          main_script = value ? 1 : 0
+        when :partial_script
+          partial_script = value ? 1 : 0
+        when :freeze
+          freeze_result = value ? true : false
+        when :attach_comments
+          attach_comments = value ? 1 : 0
+        else
+          check_option_type(key, Symbol)
+          raise ArgumentError, "unknown keyword: #{key}"
+        end
+      end
+
+      # Option conversions may have changed the filepath. Snapshot it now with
+      # String.new so packing uses the built-in bytesize even if the caller's
+      # String subclass overrides it.
+      filepath = filepath ? String.new(filepath) : ""
+      bytes = [
+        filepath.bytesize,
+        filepath,
+        line,
+        encoding.bytesize,
+        encoding,
+        frozen_string_literal,
+        command_line,
+        version || dump_options_version(nil),
+        encoding_locked,
+        main_script,
+        partial_script,
+        freeze_result ? 1 : 0,
+        attach_comments
+      ].pack("L a* l L a* c C7")
+
+      bytes << (scopes || [0].pack("L"))
+      SerializedOptions.new(bytes, format_type, filepath, freeze_result)
     end
   end
 

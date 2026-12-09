@@ -89,6 +89,22 @@ pm_parser_encoding_us_ascii(const pm_parser_t *parser) {
     return parser->encoding == PM_ENCODING_US_ASCII_ENTRY;
 }
 
+void
+pm_parser_explicit_encoding_set(pm_parser_t *parser, uint32_t start, uint32_t length) {
+    if (parser->explicit_encoding != NULL && parser->explicit_encoding != parser->encoding) {
+        pm_diagnostic_list_append_slice(
+            &parser->metadata_arena,
+            &parser->error_list,
+            start,
+            length,
+            PM_ERR_MIXED_ENCODING,
+            pm_encoding_string(parser->encoding)
+        );
+    }
+
+    parser->explicit_encoding = parser->encoding;
+}
+
 /**
  * Returns the filepath that is being used to parse the source.
  */

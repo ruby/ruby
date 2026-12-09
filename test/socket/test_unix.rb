@@ -405,13 +405,29 @@ class TestSocket_UNIXSocket < Test::Unit::TestCase
   end
 
   def test_noname_recvfrom
-    if /mswin|mingw/ =~ RUBY_PLATFORM
-      omit "unnamed pipe is emulated on windows"
-    end
-
     UNIXSocket.pair do |s1, s2|
       s2.write("a")
       assert_equal(["a", ["AF_UNIX", ""]], s1.recvfrom(10))
+    end
+  end
+
+  def test_noname_recvfrom_sender_is_not_uninitialized
+    # A platform that reports no sender for a connected socket leaves the
+    # buffer alone; reading it anyway used to hand back kilobytes of stack.
+    # No sockaddr outgrows sockaddr_storage, so 128 bytes is a generous cap.
+    Socket.pair(Socket::AF_UNIX, Socket::SOCK_STREAM, 0) do |s1, s2|
+      s2.write("a")
+      _, sender = s1.recvfrom(10)
+      assert_operator(sender.to_sockaddr.bytesize, :<=, 128)
+    end
+  end
+
+  def test_noname_recvfrom_nonblock_sender_is_not_uninitialized
+    Socket.pair(Socket::AF_UNIX, Socket::SOCK_STREAM, 0) do |s1, s2|
+      s2.write("a")
+      IO.select [s1]
+      _, sender = s1.recvfrom_nonblock(10)
+      assert_operator(sender.to_sockaddr.bytesize, :<=, 128)
     end
   end
 
@@ -497,6 +513,18 @@ class TestSocket_UNIXSocket < Test::Unit::TestCase
   ensure
     s1.close if s1
     s2.close if s2
+  end
+
+  def test_stream_pair_sendmsg_recvmsg
+    UNIXSocket.pair(Socket::SOCK_STREAM) {|s1, s2|
+      assert_equal(4, s2.sendmsg("haha"))
+      assert_equal("ha", s1.recvmsg(2, Socket::MSG_PEEK)[0])
+      assert_equal("haha", s1.recvmsg(10)[0])
+
+      assert_equal(6, s2.sendmsg_nonblock("BBBBBB"))
+      IO.select([s1])
+      assert_equal("BBBBBB", s1.recvmsg_nonblock(10)[0])
+    }
   end
 
   def test_seqpacket_pair

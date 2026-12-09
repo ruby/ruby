@@ -58,12 +58,19 @@ Note: We're only listing outstanding class updates.
     * `Dir.glob` supports `***/` for recursive matching that follows
       directory symbolic links, stopping at links to ancestor directories.
       [[Feature #17548]]
+    * `Dir.mkdir` and `Dir.rmdir` accept a `parents:` keyword to make or
+      remove parent directories.  [[Feature #22312]]
 
 * ENV
 
     * `ENV.fetch_values` is added. It returns an array of values for the
       given names, raising `KeyError` for missing names unless a block is
       given. [[Feature #21781]]
+
+* File
+
+    * `File.unlink` and `File.delete` accept a `recursive:` keyword to
+      remove directories and their contents.  [[Feature #22312]]
 
 * Fiber::Scheduler
 
@@ -206,6 +213,10 @@ Note: We're only listing outstanding class updates.
       (with their `!` variants) handle whole strings. [[Feature #22118]]
     * `String#bit_get` also reads a bit region as an Integer with
       `offset, length` or a Range. [[Feature #22483]]
+    * `String#bit_put` is added. It writes an Integer into a bit region
+      and is the writer for `String#bit_get`. [[Feature #22549]]
+    * `String#bit_index` finds the next bit of a given value.
+      [[Feature #22482]]
     * `String#tr` now accept a Hash for multi-character replacement.
       [[Feature #22238]]
 
@@ -247,19 +258,23 @@ Note: We're only listing outstanding class updates.
       double-quoted text.  A line continuation on its own no longer produces
       an argument.
 
-### The following bundled gems are added.
+* Socket
 
+    * On mswin, hostname resolution runs in a dedicated thread as on the
+      pthread platforms.  `Addrinfo.getaddrinfo` now honors `timeout:`, and
+      `Timeout`, `Thread#kill` and `Thread#raise` can stop a thread waiting
+      for it.
 
 We only list stdlib changes that are notable feature changes.
 
 Other changes are listed in the following sections. We also listed release
-history from the previous bundled version that is Ruby 3.4.0 if it has GitHub
+history from the previous bundled version that is Ruby 4.0.0 if it has GitHub
 releases.
 
 ### The following bundled gems are promoted from default gems.
 
-* prism 2.1.0
-  * 1.7.0 to [v1.8.0][prism-v1.8.0], [v1.8.1][prism-v1.8.1], [v1.9.0][prism-v1.9.0], [v2.0.0.rc1][prism-v2.0.0.rc1], [v2.0.0.rc2][prism-v2.0.0.rc2], [v2.0.0][prism-v2.0.0], [v2.1.0][prism-v2.1.0]
+* prism 2.2.0
+  * 1.7.0 to [v1.8.0][prism-v1.8.0], [v1.8.1][prism-v1.8.1], [v1.9.0][prism-v1.9.0], [v2.0.0.rc1][prism-v2.0.0.rc1], [v2.0.0.rc2][prism-v2.0.0.rc2], [v2.0.0][prism-v2.0.0], [v2.1.0][prism-v2.1.0], [v2.2.0][prism-v2.2.0]
 * tsort 0.2.0
 * win32-registry 0.1.2
 
@@ -271,14 +286,12 @@ releases.
 They are still available on rubygems.org and can be installed with
 `gem install`.  [[Feature #21835]]
 
-### The following default gem is added.
-
 ### The following default gems are updated.
 
-* RubyGems 4.1.1
+* RubyGems 4.1.2
   * 4.0.3 to [v4.0.4][RubyGems-v4.0.4], [v4.0.5][RubyGems-v4.0.5], [v4.0.6][RubyGems-v4.0.6], [v4.0.7][RubyGems-v4.0.7], [v4.0.8][RubyGems-v4.0.8], [v4.0.9][RubyGems-v4.0.9], [v4.0.10][RubyGems-v4.0.10], [v4.0.11][RubyGems-v4.0.11], [v4.0.12][RubyGems-v4.0.12], [v4.0.13][RubyGems-v4.0.13], [v4.0.14][RubyGems-v4.0.14], [v4.0.15][RubyGems-v4.0.15], [v4.0.16][RubyGems-v4.0.16], [v4.0.17][RubyGems-v4.0.17], [v4.0.18][RubyGems-v4.0.18], [v4.0.19][RubyGems-v4.0.19], [v4.0.20][RubyGems-v4.0.20], [v4.0.21][RubyGems-v4.0.21], [v4.0.22][RubyGems-v4.0.22], [v4.0.23][RubyGems-v4.0.23], [v4.0.24][RubyGems-v4.0.24], [v4.0.25][RubyGems-v4.0.25], [v4.1.0.beta1][RubyGems-v4.1.0.beta1], [v4.1.0.beta2][RubyGems-v4.1.0.beta2], [v4.1.0.beta3][RubyGems-v4.1.0.beta3], [v4.1.0][RubyGems-v4.1.0], [v4.1.1][RubyGems-v4.1.1]
-* bundler 4.1.1
-  * 4.0.3 to [v4.0.4][bundler-v4.0.4], [v4.0.5][bundler-v4.0.5], [v4.0.6][bundler-v4.0.6], [v4.0.7][bundler-v4.0.7], [v4.0.8][bundler-v4.0.8], [v4.0.9][bundler-v4.0.9], [v4.0.10][bundler-v4.0.10], [v4.0.11][bundler-v4.0.11], [v4.0.12][bundler-v4.0.12], [v4.0.13][bundler-v4.0.13], [v4.0.14][bundler-v4.0.14], [v4.0.15][bundler-v4.0.15], [v4.0.16][bundler-v4.0.16], [v4.0.17][bundler-v4.0.17]
+* bundler 4.1.2
+  * 4.0.3 to [v4.0.4][bundler-v4.0.4], [v4.0.5][bundler-v4.0.5], [v4.0.6][bundler-v4.0.6], [v4.0.7][bundler-v4.0.7], [v4.0.8][bundler-v4.0.8], [v4.0.9][bundler-v4.0.9], [v4.0.10][bundler-v4.0.10], [v4.0.11][bundler-v4.0.11], [v4.0.12][bundler-v4.0.12], [v4.0.13][bundler-v4.0.13], [v4.0.14][bundler-v4.0.14], [v4.0.15][bundler-v4.0.15], [v4.0.16][bundler-v4.0.16], [v4.0.17][bundler-v4.0.17], [v4.0.18][bundler-v4.0.18], [v4.0.19][bundler-v4.0.19], [v4.0.20][bundler-v4.0.20], [v4.0.21][bundler-v4.0.21], [v4.0.22][bundler-v4.0.22], [v4.0.23][bundler-v4.0.23], [v4.0.24][bundler-v4.0.24], [v4.0.25][bundler-v4.0.25], [v4.1.0.beta1][bundler-v4.1.0.beta1], [v4.1.0.beta2][bundler-v4.1.0.beta2], [v4.1.0.beta3][bundler-v4.1.0.beta3], [v4.1.0][bundler-v4.1.0], [v4.1.1][bundler-v4.1.1]
 * date 3.6.0
   * 3.5.1 to [v3.6.0][date-v3.6.0]
 * delegate 0.7.0
@@ -298,7 +311,7 @@ They are still available on rubygems.org and can be installed with
 * ipaddr 1.3.1
   * 1.2.8 to [v1.2.9][ipaddr-v1.2.9], [v1.3.0][ipaddr-v1.3.0], [v1.3.1][ipaddr-v1.3.1]
 * json 3.2.0
-  * 2.18.0 to [v2.18.1][json-v2.18.1], [v2.18.2][json-v2.18.2], [v2.18.3][json-v2.18.3], [v2.19.0][json-v2.19.0], [v2.19.1][json-v2.19.1], [v2.19.2][json-v2.19.2], [v2.19.3][json-v2.19.3], [v2.19.4][json-v2.19.4], [v2.19.5][json-v2.19.5], [v2.19.6][json-v2.19.6], [v2.19.7][json-v2.19.7], [v2.19.8][json-v2.19.8], [v2.19.9][json-v2.19.9], [v2.20.0][json-v2.20.0], [v2.21.0][json-v2.21.0], [v2.21.2][json-v2.21.2], [v3.0.0.rc1][json-v3.0.0.rc1], [v3.0.0][json-v3.0.0], [v3.0.1][json-v3.0.1], [v3.0.2][json-v3.0.2], [v3.1.0][json-v3.1.0], [v3.2.0][json-v3.2.0]
+  * 2.18.0 to [v2.18.1][json-v2.18.1], [v2.18.2][json-v2.18.2], [v2.18.3][json-v2.18.3], [v2.18.4][json-v2.18.4], [v2.18.5][json-v2.18.5], [v2.19.0][json-v2.19.0], [v2.19.1][json-v2.19.1], [v2.19.2][json-v2.19.2], [v2.19.3][json-v2.19.3], [v2.19.4][json-v2.19.4], [v2.19.5][json-v2.19.5], [v2.19.6][json-v2.19.6], [v2.19.7][json-v2.19.7], [v2.19.8][json-v2.19.8], [v2.19.9][json-v2.19.9], [v2.20.0][json-v2.20.0], [v2.21.0][json-v2.21.0], [v2.21.2][json-v2.21.2], [v3.0.0.rc1][json-v3.0.0.rc1], [v3.0.0][json-v3.0.0], [v3.0.1][json-v3.0.1], [v3.0.2][json-v3.0.2], [v3.1.0][json-v3.1.0], [v3.2.0][json-v3.2.0]
 * net-http 0.10.0
   * 0.9.1 to [v0.10.0][net-http-v0.10.0]
 * net-protocol 0.4.0
@@ -311,7 +324,7 @@ They are still available on rubygems.org and can be installed with
   * 0.6.3 to [v0.6.4][pp-v0.6.4]
 * prettyprint 0.2.1
   * 0.2.0 to [v0.2.1][prettyprint-v0.2.1]
-* psych 5.5.0
+* psych 5.5.2
   * 5.3.1 to [v5.4.0][psych-v5.4.0], [v5.5.0][psych-v5.5.0]
 * resolv 0.8.1
   * 0.7.0 to [v0.7.1][resolv-v0.7.1], [v0.7.2][resolv-v0.7.2], [v0.8.0][resolv-v0.8.0], [v0.8.1][resolv-v0.8.1]
@@ -357,6 +370,8 @@ They are still available on rubygems.org and can be installed with
   * 4.0.1 to [v4.1.0][bigdecimal-v4.1.0], [v4.1.1][bigdecimal-v4.1.1], [v4.1.2][bigdecimal-v4.1.2], [v4.1.3][bigdecimal-v4.1.3]
 * resolv-replace 0.2.0
   * 0.1.1 to [v0.2.0][resolv-replace-v0.2.0]
+* drb 2.3.0
+  * 2.2.3 to [v2.3.0][drb-v2.3.0]
 * nkf 0.3.0
   * 0.2.0 to [v0.3.0][nkf-v0.3.0]
 * syslog 0.4.0
@@ -378,7 +393,11 @@ They are still available on rubygems.org and can be installed with
 
 ### RubyGems and Bundler
 
-Ruby 4.0 bundled RubyGems and Bundler version 4. see the following links for details.
+Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for details.
+
+* [What's New in RubyGems/Bundler 4.1 - RubyGems Blog](https://blog.rubygems.org/2026/11/16/whats-new-rubygems-bundler-4-1.html)
+* [4.1.0 Released - RubyGems Blog](https://blog.rubygems.org/2026/11/16/4.1.0-released.html)
+* [4.1.1 Released - RubyGems Blog](https://blog.rubygems.org/2026/11/25/4.1.1-released.html)
 
 ## Supported platforms
 
@@ -429,6 +448,9 @@ Ruby 4.0 bundled RubyGems and Bundler version 4. see the following links for det
 * Ruby built with MSVC now requires Windows 10 version 1809 (build 17763)
   or Windows Server 2019 or later.  Earlier Windows 10 releases and Windows
   Server 2016 are no longer supported.
+
+* Ruby built with MSVC for arm64 Windows is now built and tested in CI,
+  including `nmake check`.  [[Feature #21277]]
 
 * Ruby can now be built for mswin with clang-cl by
   `win32\configure.bat CC=clang-cl`.  This requires clang-cl 15 or later
@@ -482,15 +504,46 @@ Ruby 4.0 bundled RubyGems and Bundler version 4. see the following links for det
   Integer index within the range of Array indices.  An index past the `int`
   range used to raise `RangeError`. [[Feature #22400]]
 
+* On Windows, a script read from stdin, as in `ruby < script.rb`, now
+  defaults to UTF-8 as a script file does.  It used to default to the
+  locale encoding, such as Windows-31J on a CP932 console.
+
+* `File::Stat#dev` and `File::Stat#rdev` on Windows now hold the volume
+  serial number instead of the drive letter index, so two paths to one file
+  through `subst` or a UNC share get the same `dev` and `ino`, and
+  `File#stat` agrees with `File.stat`.
+
 ## Stdlib compatibility issues
 
 * prism is now a bundled gem.  Under Bundler, `require "prism"` needs prism
   in the Gemfile.  Use `Ruby::Prism` for the parser of the running
   interpreter.  [[Bug #22379]]
 
+* tsort and win32-registry are now bundled gems.  Under Bundler, add them to
+  the Gemfile to `require` them.  [[Feature #21442]] [[Bug #21855]]
+
 * `Etc.getlogin` on Windows now returns the login name determined when the
   process starts, from the `USER` or `USERNAME` environment variable or
   `GetUserName()`.  It used to follow later changes to `ENV['USER']`.
+
+* `Etc.uname` on Windows now reports the actual Windows version.  It used
+  to report 6.2.9200 on Windows 8.1 and later.  Its `:machine` is now
+  `"ARM64"` on arm64 Windows instead of `"unknown"`.
+
+* `Etc.nprocessors` on Windows now counts the logical processors of all
+  processor groups.  It used to return at most 64.
+
+* Net::HTTP
+
+    * `require "net/http"` no longer loads resolv.  Code that uses `Resolv`
+      has to `require "resolv"` itself.
+
+* Resolv
+
+    * On Windows other than Cygwin, the default configuration now comes from
+      the registry even when `/etc/resolv.conf` exists.  That path resolves
+      against the current drive there, so a stray `etc\resolv.conf` at the
+      drive root used to shadow the DNS settings of the system.
 
 * Socket
 
@@ -611,6 +664,10 @@ The following APIs, which have been deprecated for many years, are removed.
   boot, which reduces startup time.  `Process.warmup` loads them
   eagerly so that pre-forking servers keep their code in
   copy-on-write shared memory.  [[Feature #21951]]
+
+- On Windows, timed waits such as `sleep` use high-resolution waitable
+  timers.  `sleep(0.001)` used to take 15.6 ms on average, and now takes
+  about 1.5 ms, without raising the timer resolution of the whole process.
 
 ### Ractor
 
@@ -753,8 +810,17 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
   exceeds it, YJIT pauses compilation until the budget is raised, which
   spreads the warmup overhead over a longer period. [[Feature #22236]]
 
+## Miscellaneous changes
+
+* Official binary packages of Ruby built with MSVC (mswin) are published
+  for x64 and arm64 at https://cache.ruby-lang.org/pub/ruby/binaries/mswin64/,
+  along with daily builds of master.  They are listed in
+  https://cache.ruby-lang.org/pub/ruby/binaries/index.json.  See
+  doc/distribution/windows.md for their layout and names.  [[Misc #22180]]
+
 [Bug #18661]: https://bugs.ruby-lang.org/issues/18661
 [Bug #18947]: https://bugs.ruby-lang.org/issues/18947
+[Bug #21855]: https://bugs.ruby-lang.org/issues/21855
 [Bug #22273]: https://bugs.ruby-lang.org/issues/22273
 [Bug #22276]: https://bugs.ruby-lang.org/issues/22276
 [Bug #22379]: https://bugs.ruby-lang.org/issues/22379
@@ -765,7 +831,9 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #17548]: https://bugs.ruby-lang.org/issues/17548
 [Feature #18439]: https://bugs.ruby-lang.org/issues/18439
 [Feature #20163]: https://bugs.ruby-lang.org/issues/20163
+[Feature #21277]: https://bugs.ruby-lang.org/issues/21277
 [Feature #21390]: https://bugs.ruby-lang.org/issues/21390
+[Feature #21442]: https://bugs.ruby-lang.org/issues/21442
 [Feature #21768]: https://bugs.ruby-lang.org/issues/21768
 [Feature #21781]: https://bugs.ruby-lang.org/issues/21781
 [Feature #21785]: https://bugs.ruby-lang.org/issues/21785
@@ -791,12 +859,16 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22255]: https://bugs.ruby-lang.org/issues/22255
 [Feature #22297]: https://bugs.ruby-lang.org/issues/22297
 [Feature #22309]: https://bugs.ruby-lang.org/issues/22309
+[Feature #22312]: https://bugs.ruby-lang.org/issues/22312
 [Feature #22400]: https://bugs.ruby-lang.org/issues/22400
 [Feature #22408]: https://bugs.ruby-lang.org/issues/22408
 [Feature #22441]: https://bugs.ruby-lang.org/issues/22441
 [Feature #22444]: https://bugs.ruby-lang.org/issues/22444
+[Feature #22482]: https://bugs.ruby-lang.org/issues/22482
 [Feature #22483]: https://bugs.ruby-lang.org/issues/22483
 [Feature #22503]: https://bugs.ruby-lang.org/issues/22503
+[Feature #22549]: https://bugs.ruby-lang.org/issues/22549
+[Misc #22180]: https://bugs.ruby-lang.org/issues/22180
 [PR #17201]: https://github.com/ruby/ruby/pull/17201
 [PR #19333]: https://github.com/ruby/ruby/pull/19333
 [GH-psych #805]: https://github.com/ruby/psych/pull/805
@@ -807,47 +879,61 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [prism-v2.0.0.rc2]: https://github.com/ruby/prism/releases/tag/v2.0.0.rc2
 [prism-v2.0.0]: https://github.com/ruby/prism/releases/tag/v2.0.0
 [prism-v2.1.0]: https://github.com/ruby/prism/releases/tag/v2.1.0
-[RubyGems-v4.0.4]: https://github.com/rubygems/rubygems/releases/tag/v4.0.4
-[RubyGems-v4.0.5]: https://github.com/rubygems/rubygems/releases/tag/v4.0.5
-[RubyGems-v4.0.6]: https://github.com/rubygems/rubygems/releases/tag/v4.0.6
-[RubyGems-v4.0.7]: https://github.com/rubygems/rubygems/releases/tag/v4.0.7
-[RubyGems-v4.0.8]: https://github.com/rubygems/rubygems/releases/tag/v4.0.8
-[RubyGems-v4.0.9]: https://github.com/rubygems/rubygems/releases/tag/v4.0.9
-[RubyGems-v4.0.10]: https://github.com/rubygems/rubygems/releases/tag/v4.0.10
-[RubyGems-v4.0.11]: https://github.com/rubygems/rubygems/releases/tag/v4.0.11
-[RubyGems-v4.0.12]: https://github.com/rubygems/rubygems/releases/tag/v4.0.12
-[RubyGems-v4.0.13]: https://github.com/rubygems/rubygems/releases/tag/v4.0.13
-[RubyGems-v4.0.14]: https://github.com/rubygems/rubygems/releases/tag/v4.0.14
-[RubyGems-v4.0.15]: https://github.com/rubygems/rubygems/releases/tag/v4.0.15
-[RubyGems-v4.0.16]: https://github.com/rubygems/rubygems/releases/tag/v4.0.16
-[RubyGems-v4.0.17]: https://github.com/rubygems/rubygems/releases/tag/v4.0.17
-[RubyGems-v4.0.18]: https://github.com/rubygems/rubygems/releases/tag/v4.0.18
-[RubyGems-v4.0.19]: https://github.com/rubygems/rubygems/releases/tag/v4.0.19
-[RubyGems-v4.0.20]: https://github.com/rubygems/rubygems/releases/tag/v4.0.20
-[RubyGems-v4.0.21]: https://github.com/rubygems/rubygems/releases/tag/v4.0.21
-[RubyGems-v4.0.22]: https://github.com/rubygems/rubygems/releases/tag/v4.0.22
-[RubyGems-v4.0.23]: https://github.com/rubygems/rubygems/releases/tag/v4.0.23
-[RubyGems-v4.0.24]: https://github.com/rubygems/rubygems/releases/tag/v4.0.24
-[RubyGems-v4.0.25]: https://github.com/rubygems/rubygems/releases/tag/v4.0.25
-[RubyGems-v4.1.0.beta1]: https://github.com/rubygems/rubygems/releases/tag/v4.1.0.beta1
-[RubyGems-v4.1.0.beta2]: https://github.com/rubygems/rubygems/releases/tag/v4.1.0.beta2
-[RubyGems-v4.1.0.beta3]: https://github.com/rubygems/rubygems/releases/tag/v4.1.0.beta3
-[RubyGems-v4.1.0]: https://github.com/rubygems/rubygems/releases/tag/v4.1.0
-[RubyGems-v4.1.1]: https://github.com/rubygems/rubygems/releases/tag/v4.1.1
-[bundler-v4.0.4]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.4
-[bundler-v4.0.5]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.5
-[bundler-v4.0.6]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.6
-[bundler-v4.0.7]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.7
-[bundler-v4.0.8]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.8
-[bundler-v4.0.9]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.9
-[bundler-v4.0.10]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.10
-[bundler-v4.0.11]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.11
-[bundler-v4.0.12]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.12
-[bundler-v4.0.13]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.13
-[bundler-v4.0.14]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.14
-[bundler-v4.0.15]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.15
-[bundler-v4.0.16]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.16
-[bundler-v4.0.17]: https://github.com/rubygems/rubygems/releases/tag/bundler-v4.0.17
+[prism-v2.2.0]: https://github.com/ruby/prism/releases/tag/v2.2.0
+[RubyGems-v4.0.4]: https://github.com/ruby/rubygems/releases/tag/v4.0.4
+[RubyGems-v4.0.5]: https://github.com/ruby/rubygems/releases/tag/v4.0.5
+[RubyGems-v4.0.6]: https://github.com/ruby/rubygems/releases/tag/v4.0.6
+[RubyGems-v4.0.7]: https://github.com/ruby/rubygems/releases/tag/v4.0.7
+[RubyGems-v4.0.8]: https://github.com/ruby/rubygems/releases/tag/v4.0.8
+[RubyGems-v4.0.9]: https://github.com/ruby/rubygems/releases/tag/v4.0.9
+[RubyGems-v4.0.10]: https://github.com/ruby/rubygems/releases/tag/v4.0.10
+[RubyGems-v4.0.11]: https://github.com/ruby/rubygems/releases/tag/v4.0.11
+[RubyGems-v4.0.12]: https://github.com/ruby/rubygems/releases/tag/v4.0.12
+[RubyGems-v4.0.13]: https://github.com/ruby/rubygems/releases/tag/v4.0.13
+[RubyGems-v4.0.14]: https://github.com/ruby/rubygems/releases/tag/v4.0.14
+[RubyGems-v4.0.15]: https://github.com/ruby/rubygems/releases/tag/v4.0.15
+[RubyGems-v4.0.16]: https://github.com/ruby/rubygems/releases/tag/v4.0.16
+[RubyGems-v4.0.17]: https://github.com/ruby/rubygems/releases/tag/v4.0.17
+[RubyGems-v4.0.18]: https://github.com/ruby/rubygems/releases/tag/v4.0.18
+[RubyGems-v4.0.19]: https://github.com/ruby/rubygems/releases/tag/v4.0.19
+[RubyGems-v4.0.20]: https://github.com/ruby/rubygems/releases/tag/v4.0.20
+[RubyGems-v4.0.21]: https://github.com/ruby/rubygems/releases/tag/v4.0.21
+[RubyGems-v4.0.22]: https://github.com/ruby/rubygems/releases/tag/v4.0.22
+[RubyGems-v4.0.23]: https://github.com/ruby/rubygems/releases/tag/v4.0.23
+[RubyGems-v4.0.24]: https://github.com/ruby/rubygems/releases/tag/v4.0.24
+[RubyGems-v4.0.25]: https://github.com/ruby/rubygems/releases/tag/v4.0.25
+[RubyGems-v4.1.0.beta1]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta1
+[RubyGems-v4.1.0.beta2]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta2
+[RubyGems-v4.1.0.beta3]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta3
+[RubyGems-v4.1.0]: https://github.com/ruby/rubygems/releases/tag/v4.1.0
+[RubyGems-v4.1.1]: https://github.com/ruby/rubygems/releases/tag/v4.1.1
+[bundler-v4.0.4]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.4
+[bundler-v4.0.5]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.5
+[bundler-v4.0.6]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.6
+[bundler-v4.0.7]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.7
+[bundler-v4.0.8]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.8
+[bundler-v4.0.9]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.9
+[bundler-v4.0.10]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.10
+[bundler-v4.0.11]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.11
+[bundler-v4.0.12]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.12
+[bundler-v4.0.13]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.13
+[bundler-v4.0.14]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.14
+[bundler-v4.0.15]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.15
+[bundler-v4.0.16]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.16
+[bundler-v4.0.17]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.17
+[bundler-v4.0.18]: https://github.com/ruby/rubygems/releases/tag/v4.0.18
+[bundler-v4.0.19]: https://github.com/ruby/rubygems/releases/tag/v4.0.19
+[bundler-v4.0.20]: https://github.com/ruby/rubygems/releases/tag/v4.0.20
+[bundler-v4.0.21]: https://github.com/ruby/rubygems/releases/tag/v4.0.21
+[bundler-v4.0.22]: https://github.com/ruby/rubygems/releases/tag/v4.0.22
+[bundler-v4.0.23]: https://github.com/ruby/rubygems/releases/tag/v4.0.23
+[bundler-v4.0.24]: https://github.com/ruby/rubygems/releases/tag/v4.0.24
+[bundler-v4.0.25]: https://github.com/ruby/rubygems/releases/tag/v4.0.25
+[bundler-v4.1.0.beta1]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta1
+[bundler-v4.1.0.beta2]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta2
+[bundler-v4.1.0.beta3]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta3
+[bundler-v4.1.0]: https://github.com/ruby/rubygems/releases/tag/v4.1.0
+[bundler-v4.1.1]: https://github.com/ruby/rubygems/releases/tag/v4.1.1
 [date-v3.6.0]: https://github.com/ruby/date/releases/tag/v3.6.0
 [delegate-v0.7.0]: https://github.com/ruby/delegate/releases/tag/v0.7.0
 [digest-v3.3.0]: https://github.com/ruby/digest/releases/tag/v3.3.0
@@ -872,6 +958,8 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [json-v2.18.1]: https://github.com/ruby/json/releases/tag/v2.18.1
 [json-v2.18.2]: https://github.com/ruby/json/releases/tag/v2.18.2
 [json-v2.18.3]: https://github.com/ruby/json/releases/tag/v2.18.3
+[json-v2.18.4]: https://github.com/ruby/json/releases/tag/v2.18.4
+[json-v2.18.5]: https://github.com/ruby/json/releases/tag/v2.18.5
 [json-v2.19.0]: https://github.com/ruby/json/releases/tag/v2.19.0
 [json-v2.19.1]: https://github.com/ruby/json/releases/tag/v2.19.1
 [json-v2.19.2]: https://github.com/ruby/json/releases/tag/v2.19.2
@@ -963,6 +1051,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [bigdecimal-v4.1.2]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.2
 [bigdecimal-v4.1.3]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.3
 [resolv-replace-v0.2.0]: https://github.com/ruby/resolv-replace/releases/tag/v0.2.0
+[drb-v2.3.0]: https://github.com/ruby/drb/releases/tag/v2.3.0
 [nkf-v0.3.0]: https://github.com/ruby/nkf/releases/tag/v0.3.0
 [syslog-v0.4.0]: https://github.com/ruby/syslog/releases/tag/v0.4.0
 [csv-v3.3.6]: https://github.com/ruby/csv/releases/tag/v3.3.6

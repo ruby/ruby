@@ -169,6 +169,7 @@ static VALUE rb_inflate_addstr(VALUE, VALUE);
 static VALUE rb_inflate_sync(VALUE, VALUE);
 static VALUE rb_inflate_sync_point_p(VALUE);
 static VALUE rb_inflate_set_dictionary(VALUE, VALUE);
+static void inflate_set_dictionary(struct zstream*, VALUE);
 
 #if GZIP_SUPPORT
 struct gzfile;
@@ -1177,6 +1178,14 @@ zstream_run_func(struct zstream_run_args *args)
     return err;
 }
 
+static void
+zstream_check_not_in_progress(struct zstream *z)
+{
+    if (z->flags & ZSTREAM_IN_PROGRESS) {
+	rb_raise(cInProgressError, "zlib stream is in progress");
+    }
+}
+
 static VALUE
 zstream_run_try(VALUE value_arg)
 {
@@ -1253,7 +1262,7 @@ loop:
 		VALUE dicts = rb_ivar_get(self, id_dictionaries);
 		VALUE dict = rb_hash_aref(dicts, rb_uint2inum(z->stream.adler));
 		if (!NIL_P(dict)) {
-		    rb_inflate_set_dictionary(self, dict);
+		    inflate_set_dictionary(z, dict);
 		    if (z->stream.avail_in > 0) goto loop;
 		    /* the dictionary id was the last byte available; inflate()
 		     * would only report Z_BUF_ERROR now */
@@ -1306,9 +1315,7 @@ zstream_run(struct zstream *z, Bytef *src, rb_len_t len, int flush)
     };
 
     /* Cannot start zstream while it is in progress. */
-    if (z->flags & ZSTREAM_IN_PROGRESS) {
-	rb_raise(cInProgressError, "zlib stream is in progress");
-    }
+    zstream_check_not_in_progress(z);
 
     rb_ensure(zstream_run_try, (VALUE)&args, zstream_run_ensure, (VALUE)&args);
     if (args.jump_state)
@@ -1513,7 +1520,10 @@ get_zstream(VALUE obj)
 static VALUE
 rb_zstream_end(VALUE obj)
 {
-    zstream_end(get_zstream(obj));
+    struct zstream *z = get_zstream(obj);
+
+    zstream_check_not_in_progress(z);
+    zstream_end(z);
     return Qnil;
 }
 
@@ -1524,7 +1534,10 @@ rb_zstream_end(VALUE obj)
 static VALUE
 rb_zstream_reset(VALUE obj)
 {
-    zstream_reset(get_zstream(obj));
+    struct zstream *z = get_zstream(obj);
+
+    zstream_check_not_in_progress(z);
+    zstream_reset(z);
     return Qnil;
 }
 
@@ -1560,6 +1573,7 @@ rb_zstream_flush_next_in(VALUE obj)
     VALUE dst;
 
     TypedData_Get_Struct(obj, struct zstream, &zstream_data_type, z);
+    zstream_check_not_in_progress(z);
     dst = zstream_detach_input(z);
     return dst;
 }
@@ -1579,6 +1593,7 @@ rb_zstream_flush_next_out(VALUE obj)
     struct zstream *z;
 
     TypedData_Get_Struct(obj, struct zstream, &zstream_data_type, z);
+    zstream_check_not_in_progress(z);
 
     return zstream_detach_buffer(z);
 }
@@ -1609,6 +1624,7 @@ rb_zstream_set_avail_out(VALUE obj, VALUE size)
 
     if (len < 0) rb_raise(rb_eArgError, "negative size");
 
+    zstream_check_not_in_progress(z);
     zstream_expand_buffer_into(z, len);
     return size;
 }
@@ -1818,6 +1834,7 @@ rb_deflate_init_copy(VALUE self, VALUE orig)
     z2 = get_zstream(orig);
 
     if (z1 == z2) return self;
+    zstream_check_not_in_progress(z2);
     err = deflateCopy(&z1->stream, &z2->stream);
     if (err != Z_OK) {
 	raise_zlib_error(err, 0);
@@ -2029,6 +2046,7 @@ rb_deflate_params(VALUE obj, VALUE v_level, VALUE v_strategy)
 
     level = ARG_LEVEL(v_level);
     strategy = ARG_STRATEGY(v_strategy);
+    zstream_check_not_in_progress(z);
 
     if (NIL_P(z->buf) || z->stream.avail_out == 0) {
 	zstream_expand_buffer(z);
@@ -2074,6 +2092,7 @@ rb_deflate_set_dictionary(VALUE obj, VALUE dic)
     int err;
 
     StringValue(src);
+    zstream_check_not_in_progress(z);
     err = deflateSetDictionary(&z->stream,
 			       (Bytef*)RSTRING_PTR(src), RSTRING_LENINT(src));
     if (err != Z_OK) {
@@ -2440,6 +2459,7 @@ rb_inflate_sync(VALUE obj, VALUE src)
     struct zstream *z = get_zstream(obj);
 
     StringValue(src);
+    zstream_check_not_in_progress(z);
     return zstream_sync(z, (Bytef*)RSTRING_PTR(src), RSTRING_LEN(src));
 }
 
@@ -2456,6 +2476,7 @@ rb_inflate_sync_point_p(VALUE obj)
     struct zstream *z = get_zstream(obj);
     int err;
 
+    zstream_check_not_in_progress(z);
     err = inflateSyncPoint(&z->stream);
     if (err == 1) {
 	return Qtrue;
@@ -2478,6 +2499,17 @@ rb_inflate_set_dictionary(VALUE obj, VALUE dic)
 {
     struct zstream *z = get_zstream(obj);
     VALUE src = dic;
+
+    StringValue(src);
+    zstream_check_not_in_progress(z);
+    inflate_set_dictionary(z, src);
+
+    return dic;
+}
+
+static void
+inflate_set_dictionary(struct zstream *z, VALUE src)
+{
     int err;
 
     StringValue(src);
@@ -2486,8 +2518,6 @@ rb_inflate_set_dictionary(VALUE obj, VALUE dic)
     if (err != Z_OK) {
 	raise_zlib_error(err, z->stream.msg);
     }
-
-    return dic;
 }
 
 
@@ -3325,6 +3355,7 @@ get_gzfile(VALUE obj)
     if (!ZSTREAM_IS_READY(&gz->z)) {
 	rb_raise(cGzError, "closed gzip stream");
     }
+    zstream_check_not_in_progress(&gz->z);
     return gz;
 }
 
@@ -3672,6 +3703,7 @@ rb_gzfile_close(VALUE obj)
     if (!ZSTREAM_IS_READY(&gz->z)) {
         return Qnil;
     }
+    zstream_check_not_in_progress(&gz->z);
     io = gz->io;
     gzfile_close(gz, 1);
     return io;
@@ -4218,6 +4250,7 @@ rb_gzreader_unused(VALUE obj)
 {
     struct gzfile *gz;
     TypedData_Get_Struct(obj, struct gzfile, &gzfile_data_type, gz);
+    zstream_check_not_in_progress(&gz->z);
     return gzfile_reader_get_unused(gz);
 }
 

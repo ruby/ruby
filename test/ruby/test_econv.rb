@@ -474,6 +474,13 @@ class TestEncodingConverter < Test::Unit::TestCase
     check_ec("abc\xA4\xA2def",  "", :finished, *a)
   end
 
+  def test_after_output_with_replacement
+    ec = Encoding::Converter.new("UTF-8", "EUC-JP", Encoding::Converter::UNDEF_REPLACE)
+    check_ec("", "", :source_buffer_empty, dst = "", "\xE2\x82", ec, nil, nil, partial_input: true, after_output: true)
+    check_ec("?", "a", :after_output, dst, "\xACa", ec, nil, nil, after_output: true)
+    check_ec("?a", "", :finished, dst, "a", ec, nil, nil)
+  end
+
   def test_errinfo_invalid_euc_jp
     ec = Encoding::Converter.new("EUC-JP", "Shift_JIS")
     ec.primitive_convert("\xff", "", nil, 10)

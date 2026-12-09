@@ -55,11 +55,77 @@ module Ruby::Prism
       assert_equal "\\u3042", result.value.statements.body.first.targets.first.location.slice
     end
 
+    def test_named_capture_locals_when_a_unicode_escape_sets_the_regexp_encoding
+      source = '/(?<\ueee5>)(?<ascii>)(?<a\u3042>)\k<\ueee5>/ =~ ""'
+      self.class.each_encoding([Encoding::CESU_8, Encoding::ASCII_8BIT, Encoding::UTF_8]) do |encoding|
+        result = Ruby::Prism.parse(source, encoding: encoding)
+        assert_empty result.errors, encoding.name
+
+        expected = encoding == Encoding::UTF_8 ? [:"\uEEE5", :ascii, :aあ] : [:ascii]
+        assert_equal expected, result.value.locals, encoding.name
+        assert_equal expected, result.statement.targets.map(&:name), encoding.name
+      end
+    end
+
+    def test_non_ascii_named_capture_in_a_binary_regexp
+      source = '/(?<\xC3\xA9>)/n =~ ""'
+      binary = Ruby::Prism.parse(source, encoding: Encoding::ASCII_8BIT)
+      assert_empty binary.errors
+      assert_equal ["\xC3\xA9".b.to_sym], binary.value.locals
+
+      utf8 = Ruby::Prism.parse(source, encoding: Encoding::UTF_8)
+      assert_empty utf8.errors
+      assert_empty utf8.value.locals
+      assert_kind_of CallNode, utf8.statement
+    end
+
     def test_nested_matches_keep_their_own_captures
       result = Ruby::Prism.parse('/(?<outer>x)/ =~ (/(?<inner>y)/ =~ "y"); [outer, inner]')
       assert_empty result.errors
       assert_equal [:inner, :outer], result.value.locals
       assert_equal :outer, result.value.statements.body.first.targets.first.name
+    end
+
+    def test_named_captures_in_parenthesized_command_arguments
+      ["/(?<a>x)/", "/(?<a>x)/;", "begin begin /(?<a>x)/; end; end"].each do |body|
+        result = Ruby::Prism.parse("p (#{body}) =~ a; a")
+        assert_empty result.errors, body
+        assert_equal [:a], result.value.locals, body
+
+        command, read = result.value.statements.body
+        match = command.arguments.arguments.first
+        assert_kind_of MatchWriteNode, match
+        assert_equal "(#{body})", match.call.receiver.slice
+        assert_equal "a", match.targets.first.slice
+        assert_kind_of CallNode, match.call.arguments.arguments.first
+        assert_kind_of LocalVariableReadNode, read
+      end
+    end
+
+    def test_parenthesized_command_argument_with_a_regexp_split_by_a_heredoc
+      result = Ruby::Prism.parse(<<~'RUBY')
+        <<H; p (/(?<a>x)
+        H
+        y/) =~ "x\ny"; a
+      RUBY
+      assert_empty result.errors
+      assert_equal [:a], result.value.locals
+      assert_kind_of LocalVariableReadNode, result.value.statements.body.last
+    end
+
+    def test_grouped_receivers_that_do_not_bind_named_captures
+      regexp = "/(?<a>x)/"
+      [
+        "(#{regexp})", "begin #{regexp} end", "p ((#{regexp}))", "p (begin (#{regexp}) end)",
+        "p (#{regexp}).itself",
+        "p (;#{regexp})", "p (1; #{regexp})", "p (begin; #{regexp} end)",
+        "p (begin #{regexp}; rescue; end)", "p (begin #{regexp}; ensure; end)",
+        'p (/(?<a>#{x})/)'
+      ].each do |receiver|
+        result = Ruby::Prism.parse("#{receiver} =~ 'x'")
+        assert_empty result.errors, receiver
+        assert_empty result.value.locals, receiver
+      end
     end
 
     def test_named_captures_after_range_of_escapes
@@ -329,6 +395,27 @@ module Ruby::Prism
       assert_equal "\\x00a(", Ruby::Prism.parse_statement("/\\C-\\C-a(/").unescaped
     end
 
+    def test_crlf_in_braced_unicode_escape
+      assert_equal "\\u{E\r\n}", Ruby::Prism.parse_statement("/\\u{E\r\n}/").unescaped
+
+      result = Ruby::Prism.parse("%r!\\u{41\r\n42\r\n}\r\n!")
+      assert_empty result.errors
+      assert_equal "\\u{41\r\n42\n}\n", result.statement.unescaped
+      assert_equal 4, result.statement.closing_loc.start_line
+    end
+
+    def test_braced_unicode_escape_at_newline_delimiter
+      result = Ruby::Prism.parse("%r\n#\\u{E\r\nx")
+      assert_empty result.errors
+      assert_equal "#\\u{E\r", result.statement.unescaped
+      assert_equal "\r\nx", result.statement.closing_loc.slice
+
+      result = Ruby::Prism.parse("%r\n#\\u{E\\\n}\nx")
+      assert_empty result.errors
+      assert_equal "#\\u{E\\\n}", result.statement.unescaped
+      assert_equal 3, result.statement.closing_loc.start_line
+    end
+
     def test_malformed_unicode_list_does_not_close_brace_delimited_regexp
       ["\\u{s}", "\\u{41 z}", "\\u{z\\}z}"].each do |escape|
         source = "if false; %r{ #{escape} } + 1; end"
@@ -353,6 +440,20 @@ module Ruby::Prism
       end
     end
 
+    def test_unicode_list_across_a_pending_heredoc
+      result = Ruby::Prism.parse("<<H; /\\u{\nheredoc body\nH\ne}/")
+      assert_empty result.errors
+      assert_equal ["\\u{\n", "e}"], result.value.statements.body.last.parts.map(&:slice)
+      assert_empty Ruby::Prism.parse('<<H; /#{x}\\u{' + "\nH\ne}/").errors
+      assert_empty Ruby::Prism.parse("<<H; /# \\u{!\nH\na/x").errors
+
+      errors = Ruby::Prism.parse("<<H; /\\u{\nH\ng}/").errors
+      assert_equal ["invalid Unicode list: /\\u{\ng}/"], errors.map(&:message)
+
+      errors = Ruby::Prism.parse("<<H; /\\u{\nH\n" + '#{x}e}/').errors
+      assert_equal ["invalid Unicode list: /\\u{\n/"], errors.map(&:message)
+    end
+
     def test_malformed_hex_escape
       node = Ruby::Prism.parse_statement("/a\\xZb/")
       assert_kind_of RegularExpressionNode, node
@@ -366,6 +467,61 @@ module Ruby::Prism
     def test_static_interpolation_of_interpolated_string
       errors = Ruby::Prism.parse('/a#{"b#{"c"}"}(/').errors
       assert_equal ["end pattern with unmatched parenthesis: /abc(/"], errors.map(&:message)
+    end
+
+    def test_nested_interpolation_preprocesses_its_string_at_runtime
+      assert_empty Ruby::Prism.parse('/#{"a#{"\u{e9}"}"}/e').errors
+      assert_empty Ruby::Prism.parse(%q!/#{ "a#{'\p{Emoji}'}" }/n!).errors
+
+      source = '/#{"a#{"\u{e9}"}"}#{"\xcd"}/n'
+      assert_equal [:regexp_encoding_option_mismatch], Ruby::Prism.parse(source).errors.map(&:type)
+    end
+
+    def test_invalid_interpolated_regexp_in_unevaluated_code
+      assert_equal [:regexp_parse_error], Ruby::Prism.parse('if false; /#{"["}/; end').errors.map(&:type)
+      assert_equal [:invalid_multibyte_escape], Ruby::Prism.parse('defined? /\M- #@f/').errors.map(&:type)
+      assert_empty Ruby::Prism.parse('defined? /#{"["}#{value}/').errors
+    end
+
+    def test_encoding_option_on_interpolated_bytes
+      ['/#{"\xcd"} /n', 'defined? /#{"\xcd"}#{value}/n'].each do |source|
+        errors = Ruby::Prism.parse(source).errors
+        assert_equal ["regexp encoding option 'n' differs from source encoding 'UTF-8'"], errors.map(&:message), source
+        assert_equal '"\xcd"', errors.first.location.slice
+      end
+
+      assert_empty Ruby::Prism.parse('/#{"\x41"} /n').errors
+      assert_empty Ruby::Prism.parse('/#{"\xcd"} /n', encoding: Encoding::ASCII_8BIT).errors
+      assert_empty Ruby::Prism.parse('/\xcd#{value}/n').errors
+
+      errors = Ruby::Prism.parse('/#{"\xff"}#{value}#{"\xcd"}/n').errors
+      assert_equal [:regexp_encoding_option_mismatch] * 2, errors.map(&:type)
+      assert_equal ['"\xff"', '"\xcd"'], errors.map { |error| error.location.slice }
+    end
+
+    def test_sole_interpolated_string_supplies_regexp_encoding
+      %w[e s].each do |option|
+        assert_empty Ruby::Prism.parse('/#{"\u{e9}"}/' + option).errors
+        assert_empty Ruby::Prism.parse(%q!/#{'\p{Emoji}'}/! + option).errors
+        assert_equal [:regexp_encoding_option_mismatch], Ruby::Prism.parse('/a#{"\u{e9}"}/' + option).errors.map(&:type)
+      end
+
+      assert_equal [:regexp_non_escaped_mbc], Ruby::Prism.parse('/#{"\xcd"}/n').errors.map(&:type)
+      assert_empty Ruby::Prism.parse(%q!/#{'\xFF'}/n!).errors
+      assert_empty Ruby::Prism.parse(%q!/#{'\xFF'}/u!, encoding: Encoding::US_ASCII).errors
+    end
+
+    def test_plain_begin_in_regexp_interpolation
+      result = Ruby::Prism.parse('/#{begin begin "é" end end}/e')
+      assert_empty result.errors
+      assert_predicate result.statement, :static_literal?
+      assert_equal [:regexp_parse_error], Ruby::Prism.parse('/#{begin "[" end}/').errors.map(&:type)
+
+      ['begin; "[" end', 'begin f; "[" end', 'begin "[" ensure f end', 'begin "["; rescue; f; end'].each do |body|
+        result = Ruby::Prism.parse('/#{' + body + '}/')
+        assert_empty result.errors, body
+        refute_predicate result.statement, :static_literal?, body
+      end
     end
 
     def test_leading_semicolon_in_regexp_interpolation
@@ -417,6 +573,15 @@ module Ruby::Prism
 
       assert_equal ["target of repeat operator is not specified: /( # comment\n*)/x"], errors.map(&:message)
       assert_equal [2, 0], [errors.first.location.start_line, errors.first.location.start_column]
+    end
+
+    def test_repeat_after_extended_comment_with_bracket_in_capture_name
+      assert_empty Ruby::Prism.parse("/(?<a[>x) # comment\n*/x").errors
+      assert_empty Ruby::Prism.parse("/(?'a['x)(?x:y # comment\n+)/").errors
+
+      errors = Ruby::Prism.parse("/(?<a[>x)(?x: # comment\n+)/").errors
+      assert_equal [:regexp_parse_error], errors.map(&:type)
+      assert_equal "+", errors.first.location.slice
     end
 
     def test_regexp_recovery_limits_repeated_pattern_quotes

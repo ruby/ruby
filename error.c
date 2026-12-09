@@ -3536,6 +3536,13 @@ syserr_eqq(VALUE self, VALUE exc)
  */
 
 /*
+ *  Document-class: AbstractMethodError
+ *
+ *  Raised when an abstract method is called without being implemented
+ *  by a subclass.
+ */
+
+/*
  *  Document-class: NameError
  *
  *  Raised when a given name is invalid or undefined.
@@ -3825,6 +3832,7 @@ Init_Exception(void)
     rb_attr(rb_eLoadError, path, TRUE, FALSE, FALSE);
 
     rb_eNotImpError = rb_define_class("NotImplementedError", rb_eScriptError);
+    rb_define_class("AbstractMethodError", rb_eScriptError);
 
     rb_eNameError     = rb_define_class("NameError", rb_eStandardError);
     rb_define_method(rb_eNameError, "initialize", name_err_initialize, -1);

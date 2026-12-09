@@ -51,9 +51,11 @@ impl Profiler {
 }
 
 /// API called from zjit_* instruction. opcode is the bare (non-zjit_*) instruction.
+///
+/// The profiler must not allocate on the Ruby heap.
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_profile_insn(bare_opcode: u32, ec: EcPtr) {
-    with_vm_lock(src_loc!(), || {
+    with_vm_lock_no_gc_disable(src_loc!(), || {
         with_time_stat(profile_time_ns, || profile_insn(bare_opcode as ruby_vminsn_type, ec));
     });
 }
@@ -280,8 +282,7 @@ pub struct Flags(u32);
 impl Flags {
     const NONE: u32 = 0;
     const IS_IMMEDIATE: u32 = 1 << 0;
-    /// Object is embedded and the ivar index lands within the object
-    const IS_EMBEDDED: u32 = 1 << 1;
+    // 1 << 1 is unused. It was IS_EMBEDDED, which only duplicated the layout bits of the shape ID.
     /// Object is a T_OBJECT
     const IS_T_OBJECT: u32 = 1 << 2;
     /// Object is a struct with embedded fields
@@ -299,7 +300,6 @@ impl Flags {
 
     pub fn immediate() -> Self { Self(Self::IS_IMMEDIATE) }
     pub fn is_immediate(self) -> bool { (self.0 & Self::IS_IMMEDIATE) != 0 }
-    pub fn is_embedded(self) -> bool { (self.0 & Self::IS_EMBEDDED) != 0 }
     pub fn is_t_object(self) -> bool { (self.0 & Self::IS_T_OBJECT) != 0 }
     pub fn is_struct_embedded(self) -> bool { (self.0 & Self::IS_STRUCT_EMBEDDED) != 0 }
     pub fn is_object_profiling(self) -> bool { (self.0 & Self::IS_OBJECT_PROFILING) != 0 }
@@ -366,9 +366,6 @@ impl ProfiledType {
         }
         let mut flags = Flags::none();
         let shape = obj.shape_id_of();
-        if shape.layout() == ShapeLayout::RObject {
-            flags.0 |= Flags::IS_EMBEDDED;
-        }
         if obj.struct_embedded_p() {
             flags.0 |= Flags::IS_STRUCT_EMBEDDED;
         }

@@ -61,10 +61,10 @@ pm_regexp_offsets_record(pm_parser_t *parser, pm_regexp_offsets_t *offsets, uint
 PRISM_EXPORTED_FUNCTION pm_node_flags_t pm_regexp_parse(pm_parser_t *parser, pm_regular_expression_node_t *node, const pm_regexp_offsets_t *offsets);
 
 /*
- * Validate a regular expression with interpolation. One that is a static
- * literal is validated as the regular expression that its parts join to, with
- * errors reported at the node.
+ * Validate a regular expression with interpolation. If its value is known,
+ * validate the joined pattern and clear the static literal flag when each
+ * evaluation needs a fresh regexp.
  */
-void pm_regexp_parse_interpolated(pm_parser_t *parser, const pm_interpolated_regular_expression_node_t *node);
+void pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expression_node_t *node);
 
 #endif

@@ -171,6 +171,53 @@ module Psych
       assert_raise(Psych::SyntaxError) { Psych.safe_load("--- `") }
     end
 
+    def test_no_ivars_on_hash
+      yaml = "--- !ruby/hash-with-ivars\nelements: {a: 1}\nivars: {\"@x\": 1}\n"
+      assert_raise(Psych::DisallowedInstanceVariables) { Psych.safe_load(yaml) }
+      assert_equal 1, Psych.safe_load(yaml, permitted_classes: [Hash]).instance_variable_get(:@x)
+    end
+
+    def test_no_ivars_on_string
+      yaml = "--- !str\nstr: foo\n\"@x\": 1\n"
+      assert_raise(Psych::DisallowedInstanceVariables) { Psych.safe_load(yaml) }
+      assert_equal 1, Psych.safe_load(yaml, permitted_classes: [String]).instance_variable_get(:@x)
+    end
+
+    def test_no_ivars_on_class_named_by_str_value
+      klass = Class.new
+      Psych.const_set(:SafeLoadIvarProbe, klass)
+      yaml = "--- !str\nstr: !ruby/class Psych::SafeLoadIvarProbe\nx: 1\n"
+
+      assert_raise(TypeError) { Psych.safe_load(yaml, permitted_classes: [klass]) }
+      assert_raise(TypeError) { Psych.unsafe_load(yaml) }
+      assert_empty klass.instance_variables
+    ensure
+      Psych.send(:remove_const, :SafeLoadIvarProbe) if Psych.const_defined?(:SafeLoadIvarProbe, false)
+    end
+
+    def test_str_value_must_be_a_string
+      assert_raise(TypeError) { Psych.unsafe_load("--- !str\nstr: [a]\n") }
+      assert_raise(TypeError) { Psych.unsafe_load("--- !str\nstr: 1\n") }
+      assert_equal "1", Psych.unsafe_load("--- !str\nstr: '1'\n")
+    end
+
+    def test_ivars_on_permitted_array
+      yaml = "--- !ruby/array:Array\ninternal: [1]\nivars: {\"@x\": 1}\n"
+      assert_raise(Psych::DisallowedClass) { Psych.safe_load(yaml) }
+      assert_equal 1, Psych.safe_load(yaml, permitted_classes: [Array]).instance_variable_get(:@x)
+    end
+
+    def test_ivars_allowed_on_permitted_subclass
+      klass = Class.new(String)
+      Psych.const_set(:SafeLoadStringSubclass, klass)
+      yaml = "--- !ruby/string:Psych::SafeLoadStringSubclass\nstr: foo\nx: 1\n"
+      str = Psych.safe_load(yaml, permitted_classes: [klass])
+      assert_equal "foo", str
+      assert_equal 1, str.instance_variable_get(:@x)
+    ensure
+      Psych.send(:remove_const, :SafeLoadStringSubclass) if Psych.const_defined?(:SafeLoadStringSubclass, false)
+    end
+
     private
 
     def cycle object, permitted_classes: []

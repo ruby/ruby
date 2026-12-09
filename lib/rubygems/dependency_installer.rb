@@ -51,6 +51,12 @@ class Gem::DependencyInstaller
   attr_reader :cooldown_skipped
 
   ##
+  # Messages explaining why the last resolution installs an older version
+  # of the requested gem than the newest one available.
+
+  attr_reader :fallback_messages
+
+  ##
   # Creates a new installer instance.
   #
   # Options are:
@@ -99,6 +105,7 @@ class Gem::DependencyInstaller
     @install_plugin = options[:install_plugin]
     @cooldown = Gem::Cooldown.from_options options
     @cooldown_skipped = []
+    @fallback_messages = []
 
     # Indicates that we should not try to update any deps unless
     # we absolutely must.
@@ -203,7 +210,7 @@ class Gem::DependencyInstaller
     @installed_gems
   end
 
-  def resolve_dependencies(dep_or_name, version) # :nodoc:
+  def resolve_dependencies(dep_or_name, version, compact_indexes: {}) # :nodoc:
     request_set = Gem::RequestSet.new
     request_set.development         = @development
     request_set.development_shallow = @dev_shallow
@@ -211,7 +218,7 @@ class Gem::DependencyInstaller
     request_set.prerelease = @prerelease
     request_set.cooldown = @cooldown
 
-    installer_set = Gem::Resolver::InstallerSet.new @domain
+    installer_set = Gem::Resolver::InstallerSet.new @domain, compact_indexes: compact_indexes
     installer_set.ignore_installed = (@minimal_deps == false) || @only_install_dir
     installer_set.force = @force
 
@@ -245,6 +252,7 @@ class Gem::DependencyInstaller
     request_set.import [dependency]
 
     installer_set.add_always_install dependency
+    @fallback_messages = installer_set.fallback_messages
 
     request_set.always_install = installer_set.always_install
     request_set.remote = installer_set.consider_remote?

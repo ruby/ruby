@@ -336,10 +336,20 @@ rb_clear_constant_cache_for_id(ID id)
     VALUE lookup_result;
     rb_vm_t *vm = GET_VM();
 
-    if (rb_id_table_lookup(&vm->constant_cache, id, &lookup_result)) {
-        set_table *ics = (set_table *)lookup_result;
-        set_table_foreach(ics, rb_clear_constant_cache_for_id_i, (st_data_t) NULL);
-        ruby_vm_constant_cache_invalidations += ics->num_entries;
+    RB_VM_LOCKING() {
+        if (rb_id_table_lookup(&vm->constant_cache, id, &lookup_result)) {
+            set_table *ics = (set_table *)lookup_result;
+            set_table_foreach(ics, rb_clear_constant_cache_for_id_i, (st_data_t) NULL);
+            ruby_vm_constant_cache_invalidations += ics->num_entries;
+
+            // Every IC of the set is empty now and registers again on its next fill.
+            // Freeing the set saves us from walking over not yet refilled ICs on the next invalidation
+            // and help keep the set smaller as some ICs are only used at boot time.
+            if (id != vm->inserting_constant_cache_id) {
+                rb_id_table_delete(&vm->constant_cache, id);
+                set_free_table(ics);
+            }
+        }
     }
 
     rb_yjit_constant_state_changed(id);
@@ -785,6 +795,11 @@ static void
 cc_refinement_set_handle_weak_references(void *ptr, void *objspace)
 {
     struct cc_refinement_entries *e = ptr;
+
+    /* Other Ractors insert under the VM lock, which a local GC doesn't hold. The
+     * entries are shareable so a local GC frees none of them anyway. */
+    if (!rb_gc_during_global_gc_p() && !rb_gc_single_objspace_p()) return;
+
     size_t write = 0;
     for (size_t read = 0; read < e->len; read++) {
         if (rb_gc_handle_weak_references_alive_p(objspace, e->entries[read])) {
@@ -817,6 +832,8 @@ rb_cc_refinement_set_create(void)
     e->capa = 0;
 
     rb_gc_declare_weak_references(obj);
+    FL_SET_RAW(obj, FL_SHAREABLE);
+    rb_gc_obj_became_shareable(obj);
 
     return obj;
 }
@@ -1112,7 +1129,7 @@ rb_method_definition_set(const rb_method_entry_t *me, rb_method_definition_t *de
                     METHOD_ENTRY_BASIC_SET((rb_method_entry_t *)me, TRUE);
                 }
 
-                if (ISEQ_BODY(iseq)->mandatory_only_iseq) def->iseq_overload = 1;
+                if (ISEQ_MANDATORY_ONLY_ISEQ(iseq)) def->iseq_overload = 1;
 
                 if (0) vm_cref_dump("rb_method_definition_create", cref);
 
@@ -1123,6 +1140,7 @@ rb_method_definition_set(const rb_method_entry_t *me, rb_method_definition_t *de
                     method_cref = vm_cref_new_toplevel(GET_EC()); /* TODO: can we reuse? */
                 }
 
+                rb_vm_cref_make_shareable(method_cref);
                 RB_OBJ_WRITE(me, &def->body.iseq.cref, method_cref);
                 return;
             }
@@ -1144,7 +1162,7 @@ rb_method_definition_set(const rb_method_entry_t *me, rb_method_definition_t *de
                 cfp = rb_vm_get_ruby_level_next_cfp(ec, ec->cfp);
 
                 if (cfp && (line = rb_vm_get_sourceline(cfp))) {
-                    VALUE location = rb_ary_new3(2, rb_iseq_path(CFP_ISEQ(cfp)), INT2FIX(line));
+                    VALUE location = rb_ary_new3(2, rb_iseq_path(CFP_ISEQ(cfp)), INT2NUM(line));
                     rb_ary_freeze(location);
                     RB_OBJ_SET_SHAREABLE(location);
                     RB_OBJ_WRITE(me, &def->body.attr.location, location);
@@ -1762,7 +1780,7 @@ get_overloaded_cme(const rb_callable_method_entry_t *cme)
                                                       false);
 
         RB_OBJ_WRITE(me, &def->body.iseq.cref, cme->def->body.iseq.cref);
-        RB_OBJ_WRITE(me, &def->body.iseq.iseqptr, ISEQ_BODY(cme->def->body.iseq.iseqptr)->mandatory_only_iseq);
+        RB_OBJ_WRITE(me, &def->body.iseq.iseqptr, ISEQ_MANDATORY_ONLY_ISEQ(cme->def->body.iseq.iseqptr));
         RB_OBJ_WRITE(me, &def->original_module, cme->def->original_module);
 
         ASSERT_vm_locking();

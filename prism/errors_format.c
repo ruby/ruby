@@ -1,5 +1,6 @@
 #include "prism/errors_format.h"
 
+#include "prism/compiler/branch.h"
 #include "prism/internal/allocator.h"
 #include "prism/internal/assert.h"
 #include "prism/internal/buffer.h"
@@ -7,6 +8,7 @@
 #include "prism/internal/encoding.h"
 #include "prism/internal/line_offset_list.h"
 #include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 #include "prism/internal/parser.h"
 #include "prism/internal/stringy.h"
 
@@ -483,8 +485,8 @@ pm_errors_format(const pm_parser_t *parser, pm_buffer_t *buffer, pm_errors_forma
     size_t nerrors = parser->error_list.size;
     PRISM_ASSERT(nerrors > 0);
 
+    if (PRISM_UNLIKELY(nerrors > SIZE_MAX / sizeof(pm_rich_error_t))) pm_overflow();
     size_t rich_errors_size = nerrors * sizeof(pm_rich_error_t);
-    if (rich_errors_size / sizeof(pm_rich_error_t) != nerrors) PRISM_OOM();
 
     pm_rich_error_t *rich_errors = xmalloc(rich_errors_size);
     if (rich_errors == NULL) PRISM_OOM();

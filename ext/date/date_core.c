@@ -5,6 +5,19 @@
 #include "ruby.h"
 #include "ruby/encoding.h"
 #include "ruby/util.h"
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+# include "ruby/atomic.h"
+# include "ruby/ractor.h"
+# ifndef RUBY_ATOMIC_PTR_LOAD /* before Ruby 3.3 */
+#  define RUBY_ATOMIC_PTR_LOAD(var) (*(volatile VALUE *)&(var))
+# endif
+#else /* no Ractors before Ruby 3.0 */
+# define RUBY_ATOMIC_PTR_LOAD(var) (var)
+# define RUBY_ATOMIC_VALUE_CAS(var, oldval, newval) ((var) = (newval), (oldval))
+#endif
+#ifndef HAVE_RB_RACTOR_MAKE_SHAREABLE /* before Ruby 3.0, and TruffleRuby */
+# define rb_ractor_make_shareable(obj) rb_obj_freeze(obj)
+#endif
 
 #ifndef HAVE_RB_LEN_T
 typedef long rb_len_t;
@@ -3361,6 +3374,9 @@ old_to_new(VALUE ajd, VALUE of, VALUE sg,
 {
     VALUE jd, df, sf, of2, t;
 
+    if (RB_TYPE_P(ajd, T_FLOAT))
+	ajd = f_to_r(ajd);
+
     decode_day(f_add(ajd, half_days_in_day),
 	       &jd, &df, &sf);
     t = day_to_sec(of);
@@ -4098,6 +4114,16 @@ rt_rewrite_frags(VALUE hash)
     if (!NIL_P(seconds)) {
 	VALUE offset, d, h, min, s, fr;
 
+	fr = ref_hash("sec_fraction");
+	if (!NIL_P(fr) && RB_INTEGER_TYPE_P(seconds)) {
+	    /* "%s.%N": the fraction has the sign of the seconds,
+	       as in Time.strptime. */
+	    if (f_negative_p(seconds))
+		seconds = f_sub(seconds, fr);
+	    else
+		seconds = f_add(seconds, fr);
+	}
+
 	offset = ref_hash("offset");
 	if (!NIL_P(offset))
 	    seconds = f_add(seconds, offset);
@@ -4134,8 +4160,8 @@ rt_complete_frags(VALUE klass, VALUE hash)
     rb_len_t e;
     VALUE k, a, d;
 
-    if (NIL_P(tab)) {
-	tab = f_frozen_ary(11,
+    if (NIL_P((VALUE)RUBY_ATOMIC_PTR_LOAD(tab))) {
+	VALUE t = f_frozen_ary(11,
 			  f_frozen_ary(2,
 				      sym("time"),
 				      f_frozen_ary(3,
@@ -4224,7 +4250,9 @@ rt_complete_frags(VALUE klass, VALUE hash)
 						  sym("hour"),
 						  sym("min"),
 						  sym("sec"))));
-	rb_gc_register_mark_object(tab);
+	rb_ractor_make_shareable(t);
+	if (NIL_P(RUBY_ATOMIC_VALUE_CAS(tab, Qnil, t)))
+	    rb_gc_register_mark_object(t);
     }
 
     k = a = Qnil;
@@ -7191,8 +7219,8 @@ d_lite_eql_p(VALUE self, VALUE other)
 static VALUE
 d_lite_hash(VALUE self)
 {
-    st_index_t v, h[5];
-    VALUE nth;
+    st_index_t v, h[6];
+    VALUE nth, sf;
 
     get_d1(self);
     nth = m_nth(dat);
@@ -7207,7 +7235,15 @@ d_lite_hash(VALUE self)
 
     h[2] = m_jd(dat);
     h[3] = m_df(dat);
-    h[4] = m_sf(dat);
+    sf = m_sf(dat);
+
+    if (FIXNUM_P(sf)) {
+        h[4] = 0;
+        h[5] = (st_index_t)sf;
+    } else {
+        h[4] = 1;
+        h[5] = (st_index_t)FIX2LONG(rb_hash(sf));
+    }
 
     v = rb_memhash(h, sizeof(h));
     return ST2FIX(v);
@@ -7857,6 +7893,22 @@ d_lite_marshal_load(VALUE self, VALUE a)
 	    sf = RARRAY_AREF(a, 3);
 	    of = NUM2INT(RARRAY_AREF(a, 4));
 	    sg = NUM2DBL(RARRAY_AREF(a, 5));
+
+	    if (!RB_INTEGER_TYPE_P(nth))
+		rb_raise(rb_eTypeError, "invalid nth (expected an Integer)");
+	    if (jd < -1 || jd > CM_PERIOD + 38)
+		rb_raise(eDateError, "invalid jd");
+	    if (df < 0 || df >= DAY_IN_SECONDS)
+		rb_raise(eDateError, "invalid day fraction");
+	    if (!RB_INTEGER_TYPE_P(sf) && !RB_TYPE_P(sf, T_RATIONAL))
+		rb_raise(rb_eTypeError, "invalid second fraction (expected an Integer or Rational)");
+	    if (f_lt_p(sf, INT2FIX(0)) ||
+		f_ge_p(sf, INT2FIX(SECOND_IN_NANOSECONDS)))
+		rb_raise(eDateError, "invalid second fraction");
+	    if (of < -DAY_IN_SECONDS || of > DAY_IN_SECONDS)
+		rb_raise(eDateError, "invalid offset");
+	    if (!c_valid_start_p(sg))
+		rb_raise(eDateError, "invalid start");
 	}
 	break;
       default:

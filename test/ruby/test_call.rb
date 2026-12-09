@@ -1480,4 +1480,47 @@ class TestCall < Test::Unit::TestCase
     l = ->(b=1, *a, _, k: 1, **kw) do a.length end
     assert_equal (OVER_STACK_LEN - 2), yield_block(:a, *OVER_STACK_ARGV, &l)
   end
+
+  def test_call_params_at_stack_limit
+    assert_separately([], <<~'RUBY', timeout: 60)
+      # Parameter setup must raise SystemStackError before it writes the
+      # callee's locals over the control frames.
+      opts = (0...24).map { |i| "o#{i} = nil" }.join(", ")
+      kws = (0...24).map { |i| "k#{i}: nil" }.join(", ")
+      leads = (0...24).map { |i| "l#{i}" }.join(", ")
+      eval "def opt_only(n, #{opts}) n; end"
+      eval "def kw_only(n, #{kws}) n; end"
+      eval "def opt_kw(n, a = 1, b = 2, c = 3, d = 4, #{kws}) n; end"
+      eval "define_method(:bm_opt) { |n, #{opts}| n }"
+      def yield_n(n) = yield(n)
+
+      calls = [
+        # A splat call site is never cached, so every call takes the slow path.
+        "opt_only(*[n])",
+        "kw_only(n)", "kw_only(n, k0: 1)", "opt_kw(n)", "opt_kw(n, k0: 1)",
+        "yield_n(n) { |m, #{leads}| m }",
+        "yield_n([n]) { |m, #{leads}| m }",
+        "bm_opt(n)",
+      ]
+      calls.each_with_index do |call, i|
+        4.times do |pad|
+          # The frame size of the caller changes the distance to the limit.
+          deep = "deep_#{i}_#{pad}"
+          locals = (0...pad).map { |j| "_v#{j} = 0; " }.join
+          eval "def #{deep}(n, limit); #{locals}$depth = n; return #{deep}(n + 1, limit) if n < limit; #{call}; end"
+
+          begin
+            send(deep, 0, Float::INFINITY)
+          rescue SystemStackError
+          end
+          max = $depth
+
+          (max - 32..max).each do |limit|
+            assert_equal(limit, send(deep, 0, limit), call)
+          rescue SystemStackError
+          end
+        end
+      end
+    RUBY
+  end
 end

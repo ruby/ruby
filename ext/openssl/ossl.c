@@ -145,6 +145,29 @@ ossl_bin2hex(const unsigned char *in, char *out, size_t inlen)
     }
 }
 
+struct nogvl_args {
+    void *(*func)(void *);
+    void *data1;
+    rb_unblock_function_t *ubf;
+    void *data2;
+};
+
+static VALUE
+nogvl_i(VALUE args_)
+{
+    struct nogvl_args *args = (struct nogvl_args *)args_;
+    return (VALUE)rb_thread_call_without_gvl(args->func, args->data1,
+                                             args->ubf, args->data2);
+}
+
+void *
+ossl_nogvl(void *(*func)(void *), void *data1,
+           rb_unblock_function_t *ubf, void *data2, int *state)
+{
+    struct nogvl_args args = { func, data1, ubf, data2 };
+    return (void *)rb_protect(nogvl_i, (VALUE)&args, state);
+}
+
 static ID id_cb_state;
 
 int
@@ -445,6 +468,92 @@ ossl_clear_error(void)
     if (dOSSL == Qtrue)
         ossl_suppress(collect_errors_into, Qnil);
     ERR_clear_error();
+}
+
+void
+ossl_err_state_save(struct ossl_err_state *state)
+{
+#ifdef HAVE_OSSL_ERR_STATE_NEW
+    if (!ERR_peek_error()) {
+        state->err_state = NULL;
+        return;
+    }
+    state->err_state = OSSL_ERR_STATE_new();
+    if (!state->err_state) {
+        ERR_clear_error();
+        return;
+    }
+    OSSL_ERR_STATE_save(state->err_state);
+#else
+    size_t capa = sizeof(state->entries) / sizeof(state->entries[0]);
+    for (state->len = 0; state->len < capa; state->len++) {
+        struct ossl_err_state_entry *e = &state->entries[state->len];
+        const char *file, *data;
+        int flags;
+
+# ifdef HAVE_ERR_GET_ERROR_ALL
+        /*
+         * OpenSSL 3.x. file and func are dynamically allocated and owned by
+         * ERR_STATE, even after the entry is removed by ERR_get_error_all().
+         * See also https://github.com/openssl/openssl/pull/14213
+         */
+        const char *func;
+        e->code = ERR_get_error_all(&file, &e->line, &func, &data, &flags);
+        if (!e->code)
+            break;
+        e->file = OPENSSL_strdup(file);
+        e->func = OPENSSL_strdup(func);
+# else
+        /* OpenSSL 1.1.1, LibreSSL, and AWS-LC. file should be a C literal */
+        e->code = ERR_get_error_line_data(&file, &e->line, &data, &flags);
+        if (!e->code)
+            break;
+        e->file = (char *)file;
+        e->func = NULL;
+# endif
+        e->data = flags & ERR_TXT_STRING ? OPENSSL_strdup(data) : NULL;
+    }
+    /*
+     * As of writing (OpenSSL 3.1, LibreSSL 4.4, AWS-LC 5.15), the thread-local
+     * error queue can hold at most 16 entries, so the error queue should
+     * already be empty at this point. But clearing it here just in case.
+     */
+    if (ERR_peek_error())
+        ERR_clear_error();
+#endif
+}
+
+void
+ossl_err_state_restore(struct ossl_err_state *state)
+{
+    if (ERR_peek_error())
+        ERR_clear_error();
+
+#ifdef HAVE_OSSL_ERR_STATE_NEW
+    if (state->err_state) {
+        OSSL_ERR_STATE_restore(state->err_state);
+        OSSL_ERR_STATE_free(state->err_state);
+        state->err_state = NULL;
+    }
+#else
+    for (size_t i = 0; i < state->len; i++) {
+        struct ossl_err_state_entry *e = &state->entries[i];
+
+# ifdef HAVE_ERR_GET_ERROR_ALL
+        ERR_new();
+        ERR_set_debug(e->file, e->line, e->func);
+        ERR_set_error(ERR_GET_LIB(e->code), ERR_GET_REASON(e->code), NULL);
+        OPENSSL_free(e->file);
+        OPENSSL_free(e->func);
+# else
+        ERR_put_error(ERR_GET_LIB(e->code), ERR_GET_FUNC(e->code),
+                      ERR_GET_REASON(e->code), e->file, e->line);
+# endif
+        if (e->data)
+            ERR_set_error_data(e->data, ERR_TXT_MALLOCED | ERR_TXT_STRING);
+    }
+    state->len = 0;
+#endif
 }
 
 /*
@@ -1095,6 +1204,108 @@ ossl_crypto_fixed_length_secure_compare(VALUE dummy, VALUE str1, VALUE str2)
  *
  * If the server certificate is invalid or <tt>context.ca_file</tt> is not set
  * when verifying peers an OpenSSL::SSL::SSLError will be raised.
+ *
+ * === Post-Quantum Cryptography
+ *
+ * Post-quantum cryptography (PQC) secures electronic information against
+ * attacks by quantum computers. PQC is available in \OpenSSL >= 3.5.0.
+ *
+ * Two aspects of a TLS connection can use PQC algorithms:
+ *
+ * * Key exchange - ML-KEM specifying via OpenSSL::SSL::SSLContext#groups= and
+ *   getting via OpenSSL::SSL::SSLSocket#group.
+ * * Signature - ML-DSA specifying via
+ *   OpenSSL::SSL::SSLContext#sigalgs= and getting via
+ *   OpenSSL::SSL::SSLSocket#sigalg and OpenSSL::SSL::SSLSocket#peer_sigalg.
+ *
+ * ==== Multiple Key Exchanges (PQC and Classical) Server and Clients
+ *
+ * A server can be configured with both ML-KEM (PQC) and X25519 (classical) key
+ * exchange groups, so that it can serve both PQC-capable and classical clients.
+ * X25519MLKEM768 is a hybrid algorithm (X25519 + ML-KEM-768).
+ * \OpenSSL automatically selects the appropriate key exchange group based on
+ * the client's capabilities.
+ *
+ *   require 'socket'
+ *
+ *   context = OpenSSL::SSL::SSLContext.new
+ *   # Set the allowed TLS group with X25519MLKEM768 and X25519
+ *   context.groups = 'X25519MLKEM768:X25519'
+ *   context.add_certificate(cert, key)
+ *
+ *   tcp_server = TCPServer.new('localhost', 5000)
+ *
+ *   loop do
+ *     tcp_connection = tcp_server.accept
+ *     ssl_connection = OpenSSL::SSL::SSLSocket.new(tcp_connection, context)
+ *     ssl_connection.accept
+ *
+ *     p ssl_connection.group
+ *
+ *     ssl_connection.close
+ *     tcp_connection.close
+ *   end
+ *
+ * A client connecting with X25519MLKEM768 key exchange group to the server:
+ *
+ *   context.groups = 'X25519MLKEM768'
+ *   # After connecting:
+ *   p ssl_client.group # => "X25519MLKEM768"
+ *
+ * A client connecting with X25519 key exchange group to the server:
+ *
+ *   context.groups = 'X25519'
+ *   # After connecting:
+ *   p ssl_client.group # => "X25519"
+ *
+ * ==== Multiple Certificates (PQC and Classical) Server and Clients
+ *
+ * A server can be configured with both ML-DSA (PQC) and RSA (classical)
+ * certificates, so that it can serve both PQC-capable and classical clients.
+ * ML-DSA-65 is a variant of ML-DSA.
+ * \OpenSSL automatically selects the appropriate certificate based on the
+ * client's capabilities.
+ *
+ *   require 'socket'
+ *
+ *   # ML-DSA-65 server certificate and key
+ *   mldsa_cert = OpenSSL::X509::Certificate.new(File.read('mldsa65_server_cert.pem'))
+ *   mldsa_key = OpenSSL::PKey.read(File.read('mldsa65_server_key.pem'))
+ *   # RSA server certificate and key
+ *   rsa_cert = OpenSSL::X509::Certificate.new(File.read('rsa_server_cert.pem'))
+ *   rsa_key = OpenSSL::PKey.read(File.read('rsa_server_key.pem'))
+ *
+ *   context = OpenSSL::SSL::SSLContext.new
+ *   context.add_certificate(mldsa_cert, mldsa_key)
+ *   context.add_certificate(rsa_cert, rsa_key)
+ *
+ *   tcp_server = TCPServer.new('localhost', 5000)
+ *
+ *   loop do
+ *     tcp_connection = tcp_server.accept
+ *     ssl_connection = OpenSSL::SSL::SSLSocket.new(tcp_connection, context)
+ *     ssl_connection.accept
+ *
+ *     p ssl_connection.sigalg
+ *     p ssl_connection.peer_sigalg
+ *
+ *     ssl_connection.close
+ *     tcp_connection.close
+ *   end
+ *
+ * A client connecting with ML-DSA signature to the server:
+ *
+ *   context.sigalgs = 'mldsa65'
+ *   context.ca_file = 'mldsa65_ca_cert.pem'
+ *   # After connecting:
+ *   p ssl_client.peer_sigalg # => "mldsa65"
+ *
+ * A client connecting with RSA signature to the server:
+ *
+ *   context.sigalgs = 'rsa_pss_rsae_sha256'
+ *   context.ca_file = 'rsa_ca_cert.pem'
+ *   # After connecting:
+ *   p ssl_client.peer_sigalg # => "rsa_pss_rsae_sha256"
  *
  */
 void

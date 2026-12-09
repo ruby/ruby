@@ -42,7 +42,11 @@ rsock_raise_resolution_error_for_host(const char *reason, int error, VALUE host)
 {
 #ifdef EAI_SYSTEM
     int e;
-    if (error == EAI_SYSTEM && (e = errno) != 0)
+    if (error == EAI_SYSTEM && (e = errno) != 0
+#ifdef __OpenBSD__
+           && e != EINVAL
+#endif
+           )
         rb_syserr_fail(e, reason);
 #endif
 
@@ -136,8 +140,14 @@ recvfrom_blocking(void *data)
     ret = recvfrom(arg->fd, RSTRING_PTR(arg->str), arg->length,
                    arg->flags, &arg->buf.addr, &arg->alen);
 
-    if (ret != -1 && len0 < arg->alen)
-        arg->alen = len0;
+    /*
+     * No sockaddr comes near the size of the buffer, so a length still at the
+     * whole buffer means the platform reported no sender and left the buffer
+     * uninitialised: macOS does that for IP, Windows for AF_UNIX.  A longer
+     * length is a truncated address, equally unusable.
+     */
+    if (ret != -1 && arg->alen >= len0)
+        arg->alen = 0;
 
     return (VALUE)ret;
 }
@@ -234,6 +244,10 @@ rsock_s_recvfrom(VALUE socket, int argc, VALUE *argv, enum sock_recv_type from)
             rb_sys_fail("recvfrom(2)");
     }
 
+    /* With MSG_TRUNC, Linux returns the full datagram length, which can
+     * exceed the buffer. Only buflen bytes were written. */
+    if (slen > buflen) slen = buflen;
+
     /* Resize the string to the amount of data received */
     rb_str_set_len(str, slen);
     switch (from) {
@@ -245,7 +259,7 @@ rsock_s_recvfrom(VALUE socket, int argc, VALUE *argv, enum sock_recv_type from)
             rb_raise(rb_eTypeError, "sockaddr size differs - should not happen");
         }
 #endif
-        if (arg.alen && arg.alen != sizeof(arg.buf)) /* OSX doesn't return a from result for connection-oriented sockets */
+        if (arg.alen)
             return rb_assoc_new(str, rsock_ipaddr(&arg.buf.addr, arg.alen, fptr->mode & FMODE_NOREVLOOKUP));
         else
             return rb_assoc_new(str, Qnil);
@@ -297,8 +311,8 @@ rsock_s_recvfrom_nonblock(VALUE sock, VALUE len, VALUE flg, VALUE str,
 
     len0 = alen;
     slen = recvfrom(fd, RSTRING_PTR(str), buflen, flags, &buf.addr, &alen);
-    if (slen != -1 && len0 < alen)
-        alen = len0;
+    if (slen != -1 && alen >= len0) /* see recvfrom_blocking */
+        alen = 0;
 
     if (slen == 0 && !rsock_is_dgram(fptr)) {
         return Qnil;
@@ -317,6 +331,8 @@ rsock_s_recvfrom_nonblock(VALUE sock, VALUE len, VALUE flg, VALUE str,
         }
         rb_syserr_fail(e, "recvfrom(2)");
     }
+    /* With MSG_TRUNC, Linux returns the full datagram length. */
+    if (slen > buflen) slen = buflen;
     if (slen != RSTRING_LEN(str)) {
         rb_str_set_len(str, slen);
     }
@@ -325,7 +341,7 @@ rsock_s_recvfrom_nonblock(VALUE sock, VALUE len, VALUE flg, VALUE str,
         return str;
 
       case RECV_IP:
-        if (alen && alen != sizeof(buf)) /* connection-oriented socket may not return a from result */
+        if (alen)
             addr = rsock_ipaddr(&buf.addr, alen, fptr->mode & FMODE_NOREVLOOKUP);
         break;
 
@@ -527,7 +543,13 @@ wait_connectable(VALUE self, VALUE timeout, const struct sockaddr *sockaddr, int
      *
      * Note: rb_wait_for_single_fd already retries on EINTR/ERESTART
      */
-    VALUE result = rb_io_wait(self, RB_INT2NUM(RUBY_IO_READABLE|RUBY_IO_WRITABLE), timeout);
+    int events = RUBY_IO_READABLE|RUBY_IO_WRITABLE;
+#ifdef _WIN32
+    /* Winsock signals a failed connection in the exceptfds set only. */
+    events |= RUBY_IO_PRIORITY;
+#endif
+
+    VALUE result = rb_io_wait(self, RB_INT2NUM(events), timeout);
 
     if (result == Qfalse) {
         VALUE rai = rsock_addrinfo_new((struct sockaddr *)sockaddr, len, PF_UNSPEC, 0, 0, Qnil, Qnil);
@@ -596,8 +618,8 @@ socks_connect_blocking(void *data)
 }
 #endif
 
-int
-rsock_connect(VALUE self, const struct sockaddr *sockaddr, int len, int socks, VALUE timeout)
+static int
+connect_internal(VALUE self, const struct sockaddr *sockaddr, int len, int socks, VALUE timeout)
 {
     int descriptor = rb_io_descriptor(self);
     rb_blocking_function_t *func = connect_blocking;
@@ -625,6 +647,70 @@ rsock_connect(VALUE self, const struct sockaddr *sockaddr, int len, int socks, V
         }
     }
     return status;
+}
+
+#ifdef _WIN32
+struct connect_internal_arg {
+    VALUE self;
+    rb_io_t *fptr;
+    const struct sockaddr *sockaddr;
+    int len;
+    int socks;
+    VALUE timeout;
+};
+
+static VALUE
+connect_internal_call(VALUE value)
+{
+    struct connect_internal_arg *arg = (struct connect_internal_arg *)value;
+    return INT2FIX(connect_internal(arg->self, arg->sockaddr, arg->len, arg->socks, arg->timeout));
+}
+
+static VALUE
+connect_back_to_blocking(VALUE value)
+{
+    struct connect_internal_arg *arg = (struct connect_internal_arg *)value;
+    int save_errno = errno;
+
+    /* The caller reads errno right after a failed connect(2), and another
+     * thread may have closed the socket while the connection was pending. */
+    if (arg->fptr->fd >= 0) fcntl(arg->fptr->fd, F_SETFL, 0);
+    errno = save_errno;
+
+    return Qnil;
+}
+#endif
+
+int
+rsock_connect(VALUE self, const struct sockaddr *sockaddr, int len, int socks, VALUE timeout)
+{
+#ifdef _WIN32
+    if (NIL_P(timeout)) timeout = rb_io_timeout(self);
+
+    if (!NIL_P(timeout)) {
+        /*
+         * Sockets stay blocking on Windows (see rsock_make_fd_nonblock), so
+         * connect(2) does not return until Winsock gives up after its own
+         * timeout and wait_connectable, which applies the given one, is never
+         * reached.  Connect in non-blocking mode instead.  fcntl(2) has no
+         * F_GETFL here, so the socket is left blocking afterwards rather than
+         * put back to whatever it was.  [Bug #19609]
+         */
+        struct connect_internal_arg arg = {
+            .self = self,
+            .sockaddr = sockaddr,
+            .len = len,
+            .socks = socks,
+            .timeout = timeout,
+        };
+        RB_IO_POINTER(self, arg.fptr);
+        rb_io_set_nonblock(arg.fptr);
+
+        return FIX2INT(rb_ensure(connect_internal_call, (VALUE)&arg,
+                                 connect_back_to_blocking, (VALUE)&arg));
+    }
+#endif
+    return connect_internal(self, sockaddr, len, socks, timeout);
 }
 
 void

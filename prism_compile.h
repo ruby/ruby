@@ -147,6 +147,9 @@ typedef struct pm_scope_node {
     // The current coverage setting, passed down through the various scopes.
     int coverage_enabled;
 
+    // The effective frozen_string_literal setting for this source, inherited by child scopes.
+    int8_t frozen_string_literal;
+
     /**
      * This will only be set on the top-level scope node. It will contain all of
      * the instructions pertaining to BEGIN{} nodes.
@@ -176,6 +179,10 @@ typedef struct {
 
     /** The source backing the parse (file, string, or stream). */
     pm_source_t *source;
+
+    /** Ruby strings whose bytes Prism borrows until compilation finishes. */
+    VALUE source_string, frozen_source;
+    VALUE filepath, frozen_filepath;
 
     /** The resulting scope node that will hold the generated AST. */
     pm_scope_node_t node;

@@ -410,7 +410,7 @@ typedef VALUE stack_type;
 
 static const rb_code_location_t NULL_LOC = { {0, -1}, {0, -1} };
 
-# define SHOW_BITSTACK(stack, name) (p->debug ? rb_parser_show_bitstack(p, stack, name, __LINE__) : (void)0)
+# define SHOW_BITSTACK(stack, name) (UNLIKELY(p->debug) ? rb_parser_show_bitstack(p, stack, name, __LINE__) : (void)0)
 # define BITSTACK_PUSH(stack, n) (((p->stack) = ((p->stack)<<1)|((n)&1)), SHOW_BITSTACK(p->stack, #stack"(push)"))
 # define BITSTACK_POP(stack)	 (((p->stack) = (p->stack) >> 1), SHOW_BITSTACK(p->stack, #stack"(pop)"))
 # define BITSTACK_SET_P(stack)	 (SHOW_BITSTACK(p->stack, #stack), (p->stack)&1)
@@ -644,13 +644,13 @@ numparam_id_p(struct parser_params *p, ID id)
     unsigned int idx = NUMPARAM_ID_TO_IDX(id);
     return idx > 0 && idx <= NUMPARAM_MAX;
 }
-static void numparam_name(struct parser_params *p, ID id);
+static bool numparam_name(struct parser_params *p, ID id);
 
 #ifdef RIPPER
 static void
 after_shift(struct parser_params *p)
 {
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "after-shift: %+"PRIsVALUE"\n", p->s_value);
     }
     rb_ary_push(p->s_value_stack, p->s_value);
@@ -669,11 +669,11 @@ after_reduce(int len, struct parser_params *p)
 {
     for (int i = 0; i < len; i++) {
         VALUE tos = rb_ary_pop(p->s_value_stack);
-        if (p->debug) {
+        if (UNLIKELY(p->debug)) {
             rb_parser_printf(p, "after-reduce pop: %+"PRIsVALUE"\n", tos);
         }
     }
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "after-reduce push: %+"PRIsVALUE"\n", p->s_lvalue);
     }
     rb_ary_push(p->s_value_stack, p->s_lvalue);
@@ -683,7 +683,7 @@ after_reduce(int len, struct parser_params *p)
 static void
 after_shift_error_token(struct parser_params *p)
 {
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "after-shift-error-token:\n");
     }
     rb_ary_push(p->s_value_stack, Qnil);
@@ -694,7 +694,7 @@ after_pop_stack(int len, struct parser_params *p)
 {
     for (int i = 0; i < len; i++) {
         VALUE tos = rb_ary_pop(p->s_value_stack);
-        if (p->debug) {
+        if (UNLIKELY(p->debug)) {
             rb_parser_printf(p, "after-pop-stack pop: %+"PRIsVALUE"\n", tos);
         }
     }
@@ -779,9 +779,9 @@ string_buffer_append(struct parser_params *p, rb_parser_string_t *str)
 {
     parser_string_buffer_t *buf = &p->lex.string_buffer;
 
-    if (buf->head->used >= buf->head->len) {
+    if (buf->last->used >= buf->last->len) {
         parser_string_buffer_elem_t *elem;
-        long n = buf->head->len * 2;
+        long n = buf->last->len * 2;
         const size_t size = offsetof(parser_string_buffer_elem_t, buf) + sizeof(rb_parser_string_t *) * n;
 
         elem = xmalloc(size);
@@ -817,7 +817,7 @@ static void flush_debug_buffer(struct parser_params *p, VALUE out, VALUE str);
 static void
 debug_end_expect_token_locations(struct parser_params *p, const char *name)
 {
-    if(p->debug) {
+    if (UNLIKELY(p->debug)) {
         VALUE mesg = rb_sprintf("%s: [", name);
         int i = 0;
         for (end_expect_token_locations_t *loc = p->end_expect_token_locations; loc; loc = loc->prev) {
@@ -1053,9 +1053,9 @@ static int parser_yyerror0(struct parser_params*, const char*);
 #define yyerror(yylloc, p, msg) parser_yyerror(p, yylloc, msg)
 #define token_flush(ptr) ((ptr)->lex.ptok = (ptr)->lex.pcur)
 #define lex_goto_eol(p) ((p)->lex.pcur = (p)->lex.pend)
-#define lex_eol_p(p) lex_eol_n_p(p, 0)
+#define lex_eol_p(p) lex_eol_ptr_p(p, (p)->lex.pcur)
 #define lex_eol_n_p(p,n) lex_eol_ptr_n_p(p, (p)->lex.pcur, n)
-#define lex_eol_ptr_p(p,ptr) lex_eol_ptr_n_p(p,ptr,0)
+#define lex_eol_ptr_p(p,ptr) ((ptr) >= (p)->lex.pend)
 #define lex_eol_ptr_n_p(p,ptr,n) ((ptr)+(n) >= (p)->lex.pend)
 
 static enum yytokentype parser_variable_name_p(const struct parser_params *p);
@@ -1324,6 +1324,11 @@ parser_node_name(int node)
     }
 }
 
+struct numparam_save {
+    NODE *inner;
+    NODE *it;
+};
+
 /* This node is parse.y internal */
 struct RNode_DEF_TEMP {
     NODE node;
@@ -1335,7 +1340,8 @@ struct RNode_DEF_TEMP {
 
     struct {
         int max_numparam;
-        NODE *numparam_save;
+        struct numparam_save numparam_save;
+        rb_node_exits_t *exits;
         struct lex_context ctxt;
     } save;
 };
@@ -1575,8 +1581,8 @@ static int dvar_curr(struct parser_params*,ID);
 
 static int lvar_defined(struct parser_params*, ID);
 
-static NODE *numparam_push(struct parser_params *p);
-static void numparam_pop(struct parser_params *p, NODE *prev_inner);
+static struct numparam_save *numparam_push(struct parser_params *p);
+static void numparam_pop(struct parser_params *p, struct numparam_save *save);
 
 #define METHOD_NOT '!'
 
@@ -1703,8 +1709,9 @@ restore_defun(struct parser_params *p, rb_node_def_temp_t *temp)
     p->ctxt.in_rescue = ctxt.in_rescue;
     p->ctxt.cant_return = ctxt.cant_return;
     p->max_numparam = temp->save.max_numparam;
-    numparam_pop(p, temp->save.numparam_save);
+    numparam_pop(p, &temp->save.numparam_save);
     clear_block_exit(p, true);
+    restore_block_exit(p, temp->save.exits);
 }
 
 static void
@@ -1717,7 +1724,7 @@ endless_method_name(struct parser_params *p, ID mid, const YYLTYPE *loc)
 }
 
 #define debug_token_line(p, name, line) do { \
-        if (p->debug) { \
+        if (UNLIKELY(p->debug)) { \
             const char *const pcur = p->lex.pcur; \
             const char *const ptok = p->lex.ptok; \
             rb_parser_printf(p, name ":%d (%d: %"PRIdPTRDIFF"|%"PRIdPTRDIFF"|%"PRIdPTRDIFF")\n", \
@@ -2674,6 +2681,7 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
 %destructor {
     if (CASE_LABELS_ENABLED_P($$)) st_free_table($$);
 } <labels>
+%destructor { ruby_xfree($$); } <numparam_save>
 
 %lex-param {struct parser_params *p}
 %parse-param {struct parser_params *p}
@@ -2689,6 +2697,7 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
 
 %union {
     NODE *node;
+    struct numparam_save *numparam_save;
     rb_node_fcall_t *node_fcall;
     rb_node_args_t *node_args;
     rb_node_args_aux_t *node_args_aux;
@@ -2825,7 +2834,7 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
 %type <ctxt> p_in_kwarg p_alt_begin
 %type <tbl>  p_lparen p_lbracket p_pktbl p_pvtbl
 %type <num>  max_numparam
-%type <node> numparam
+%type <numparam_save> numparam
 %type <id>   it_id
 %token END_OF_INPUT 0	"end-of-input"
 %token <id> '.'
@@ -4574,11 +4583,20 @@ primary		: inline_primary
                 /*% ripper: case!($:expr, $:body) %*/
                 }
             | k_for[k_for] for_var[for_var] keyword_in[keyword_in]
-              {COND_PUSH(1);} expr_value[expr_value] do[do] {COND_POP();}
+                {
+                    COND_PUSH(1);
+                    /* the collection is evaluated outside the loop */
+                    restore_block_exit(p, $k_for);
+                }
+              expr_value[expr_value] do[do]
+                {
+                    COND_POP();
+                    $$ = allow_block_exit(p);
+                }[exits]<node_exits>
               compstmt(stmts)[compstmt]
               k_end[k_end]
                 {
-                    restore_block_exit(p, $k_for);
+                    restore_block_exit(p, $exits);
                     /*
                      *  for a, b, c in e
                      *  #=>
@@ -4641,8 +4659,9 @@ primary		: inline_primary
                     p->ctxt.shareable_constant_value = $k_class.shareable_constant_value;
                     p->ctxt.in_rescue = $k_class.in_rescue;
                 }
-            | k_class tLSHFT expr_value
+            | k_class tLSHFT {p->ctxt = $k_class;} expr_value
                 {
+                    p->ctxt.in_rescue = before_rescue;
                     begin_definition("", &@k_class, &@tLSHFT);
                 }
               term
@@ -5149,6 +5168,7 @@ lambda		: tLAMBDA[lpar]
                         }
                     /*% ripper: lambda!($:args, $:body) %*/
                         numparam_pop(p, $numparam);
+                        ruby_xfree($numparam);
                         dyna_pop(p, $dyna);
                     }
                 ;
@@ -5321,6 +5341,7 @@ brace_body	: {$$ = dyna_push(p);}[dyna]<vars>
                     /*% ripper: brace_block!($:args, $:compstmt) %*/
                         restore_block_exit(p, $allow_exits);
                         numparam_pop(p, $numparam);
+                        ruby_xfree($numparam);
                         dyna_pop(p, $dyna);
                     }
                 ;
@@ -5342,6 +5363,7 @@ do_body 	:   {
                         CMDARG_POP();
                         restore_block_exit(p, $allow_exits);
                         numparam_pop(p, $numparam);
+                        ruby_xfree($numparam);
                         dyna_pop(p, $dyna);
                     }
                 ;
@@ -6613,6 +6635,7 @@ singleton	: value_expr(singleton_expr)
                           case NODE_DXSTR:
                           case NODE_REGX:
                           case NODE_DREGX:
+                          case NODE_ONCE:
                           case NODE_SYM:
                           case NODE_LINE:
                           case NODE_FILE:
@@ -6921,7 +6944,7 @@ parser_append_tokens(struct parser_params *p, rb_parser_string_t *str, enum yyto
     rb_parser_ary_push_ast_token(p, p->tokens, token);
     p->token_id++;
 
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_string_t *str_escaped = rb_parser_str_escape(p, str);
         rb_parser_printf(p, "Append tokens (line: %d) [%d, :%s, \"%s\", [%d, %d, %d, %d]]\n",
                             line, token->id, token->type_name, str_escaped->ptr,
@@ -7347,7 +7370,7 @@ vtable_alloc_gen(struct parser_params *p, int line, struct vtable *prev)
     tbl->tbl = ALLOC_N(ID, tbl->capa);
     tbl->prev = prev;
 #ifndef RIPPER
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "vtable_alloc:%d: %p\n", line, (void *)tbl);
     }
 #endif
@@ -7360,7 +7383,7 @@ vtable_free_gen(struct parser_params *p, int line, const char *name,
                 struct vtable *tbl)
 {
 #ifndef RIPPER
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "vtable_free:%d: %s(%p)\n", line, name, (void *)tbl);
     }
 #endif
@@ -7378,7 +7401,7 @@ vtable_add_gen(struct parser_params *p, int line, const char *name,
                struct vtable *tbl, ID id)
 {
 #ifndef RIPPER
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "vtable_add:%d: %s(%p), %s\n",
                          line, name, (void *)tbl, rb_id2name(id));
     }
@@ -7399,7 +7422,7 @@ static void
 vtable_pop_gen(struct parser_params *p, int line, const char *name,
                struct vtable *tbl, int n)
 {
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "vtable_pop:%d: %s(%p), %d\n",
                          line, name, (void *)tbl, n);
     }
@@ -8302,6 +8325,7 @@ regx_options(struct parser_params *p)
             tokadd(p, c);
         }
     }
+    if (kopt & ARG_ENCODING_NONE) kcode = 0;
     options |= kopt;
     pushback(p, c);
     if (toklen(p)) {
@@ -9320,7 +9344,7 @@ parser_encode_length(struct parser_params *p, const char *name, long len)
 }
 
 static void
-parser_set_encode(struct parser_params *p, const char *name)
+parser_set_encode(struct parser_params *p, const char *name, long len)
 {
     rb_encoding *enc;
     VALUE excargs[3];
@@ -9333,6 +9357,7 @@ parser_set_encode(struct parser_params *p, const char *name)
       case 'f': case 'F': wrong = "filesystem"; break;
       case 'l': case 'L': wrong = "locale"; break;
     }
+    if (memchr(name, '\0', len)) goto unknown;
     if (wrong && STRCASECMP(name, wrong) == 0) goto unknown;
     idx = rb_enc_find_index(name);
     if (idx < 0) {
@@ -9374,30 +9399,36 @@ comment_at_top(struct parser_params *p)
 }
 
 typedef long (*rb_magic_comment_length_t)(struct parser_params *p, const char *name, long len);
-typedef void (*rb_magic_comment_setter_t)(struct parser_params *p, const char *name, const char *val);
+typedef void (*rb_magic_comment_setter_t)(struct parser_params *p, const char *name, const char *val, long len);
 
 static int parser_invalid_pragma_value(struct parser_params *p, const char *name, const char *val);
 
 static void
-magic_comment_encoding(struct parser_params *p, const char *name, const char *val)
+magic_comment_encoding(struct parser_params *p, const char *name, const char *val, long len)
 {
     if (!comment_at_top(p)) {
         return;
     }
-    parser_set_encode(p, val);
+    parser_set_encode(p, val, len);
 }
 
 static int
-parser_get_bool(struct parser_params *p, const char *name, const char *val)
+magic_comment_value_eq(const char *val, long len, const char *str)
+{
+    return len == (long)strlen(str) && STRNCASECMP(val, str, len) == 0;
+}
+
+static int
+parser_get_bool(struct parser_params *p, const char *name, const char *val, long len)
 {
     switch (*val) {
       case 't': case 'T':
-        if (STRCASECMP(val, "true") == 0) {
+        if (magic_comment_value_eq(val, len, "true")) {
             return TRUE;
         }
         break;
       case 'f': case 'F':
-        if (STRCASECMP(val, "false") == 0) {
+        if (magic_comment_value_eq(val, len, "false")) {
             return FALSE;
         }
         break;
@@ -9413,14 +9444,14 @@ parser_invalid_pragma_value(struct parser_params *p, const char *name, const cha
 }
 
 static void
-parser_set_token_info(struct parser_params *p, const char *name, const char *val)
+parser_set_token_info(struct parser_params *p, const char *name, const char *val, long len)
 {
-    int b = parser_get_bool(p, name, val);
+    int b = parser_get_bool(p, name, val, len);
     if (b >= 0) p->token_info_enabled = b;
 }
 
 static void
-parser_set_frozen_string_literal(struct parser_params *p, const char *name, const char *val)
+parser_set_frozen_string_literal(struct parser_params *p, const char *name, const char *val, long len)
 {
     int b;
 
@@ -9429,14 +9460,14 @@ parser_set_frozen_string_literal(struct parser_params *p, const char *name, cons
         return;
     }
 
-    b = parser_get_bool(p, name, val);
+    b = parser_get_bool(p, name, val, len);
     if (b < 0) return;
 
     p->frozen_string_literal = b;
 }
 
 static void
-parser_set_shareable_constant_value(struct parser_params *p, const char *name, const char *val)
+parser_set_shareable_constant_value(struct parser_params *p, const char *name, const char *val, long len)
 {
     for (const char *s = p->lex.pbeg, *e = p->lex.pcur; s < e; ++s) {
         if (*s == ' ' || *s == '\t') continue;
@@ -9447,23 +9478,23 @@ parser_set_shareable_constant_value(struct parser_params *p, const char *name, c
 
     switch (*val) {
       case 'n': case 'N':
-        if (STRCASECMP(val, "none") == 0) {
+        if (magic_comment_value_eq(val, len, "none")) {
             p->ctxt.shareable_constant_value = rb_parser_shareable_none;
             return;
         }
         break;
       case 'l': case 'L':
-        if (STRCASECMP(val, "literal") == 0) {
+        if (magic_comment_value_eq(val, len, "literal")) {
             p->ctxt.shareable_constant_value = rb_parser_shareable_literal;
             return;
         }
         break;
       case 'e': case 'E':
-        if (STRCASECMP(val, "experimental_copy") == 0) {
+        if (magic_comment_value_eq(val, len, "experimental_copy")) {
             p->ctxt.shareable_constant_value = rb_parser_shareable_copy;
             return;
         }
-        if (STRCASECMP(val, "experimental_everything") == 0) {
+        if (magic_comment_value_eq(val, len, "experimental_everything")) {
             p->ctxt.shareable_constant_value = rb_parser_shareable_everything;
             return;
         }
@@ -9474,9 +9505,9 @@ parser_set_shareable_constant_value(struct parser_params *p, const char *name, c
 
 # if WARN_PAST_SCOPE
 static void
-parser_set_past_scope(struct parser_params *p, const char *name, const char *val)
+parser_set_past_scope(struct parser_params *p, const char *name, const char *val, long len)
 {
-    int b = parser_get_bool(p, name, val);
+    int b = parser_get_bool(p, name, val, len);
     if (b >= 0) p->past_scope_enabled = b;
 }
 # endif
@@ -9617,19 +9648,21 @@ parser_magic_comment(struct parser_params *p, const char *str, long len)
         for (i = 0; i < n; ++i) {
             if (s[i] == '-') s[i] = '_';
         }
-        do {
-            if (STRNCASECMP(mc->name, s, n) == 0 && !mc->name[n]) {
-                n = vend - vbeg;
-                if (mc->length) {
-                    n = (*mc->length)(p, vbeg, n);
+        if (!memchr(s, '\0', n)) {
+            do {
+                if (STRNCASECMP(mc->name, s, n) == 0 && !mc->name[n]) {
+                    n = vend - vbeg;
+                    if (mc->length) {
+                        n = (*mc->length)(p, vbeg, n);
+                    }
+                    str_copy(val, vbeg, n);
+                    p->lex.ptok = tok_beg;
+                    p->lex.pcur = tok_end;
+                    (*mc->func)(p, mc->name, RSTRING_PTR(val), RSTRING_LEN(val));
+                    break;
                 }
-                str_copy(val, vbeg, n);
-                p->lex.ptok = tok_beg;
-                p->lex.pcur = tok_end;
-                (*mc->func)(p, mc->name, RSTRING_PTR(val));
-                break;
-            }
-        } while (++mc < magic_comments + numberof(magic_comments));
+            } while (++mc < magic_comments + numberof(magic_comments));
+        }
 #ifdef RIPPER
         str_copy(val, vbeg, vend - vbeg);
         dispatch2(magic_comment, name, val);
@@ -9681,7 +9714,7 @@ set_file_encoding(struct parser_params *p, const char *str, const char *send)
     s = rb_str_new(beg, parser_encode_length(p, beg, str - beg));
     p->lex.ptok = beg;
     p->lex.pcur = str;
-    parser_set_encode(p, RSTRING_PTR(s));
+    parser_set_encode(p, RSTRING_PTR(s), RSTRING_LEN(s));
     rb_str_resize(s, 0);
 }
 
@@ -9993,7 +10026,7 @@ parse_qmark(struct parser_params *p, int space_seen)
         compile_error(p, "incomplete character syntax");
         return 0;
     }
-    if (rb_enc_isspace(c, p->enc)) {
+    if (ISSPACE(c)) {
         if (!IS_ARG()) {
             int c2 = escaped_control_code(c);
             if (c2) {
@@ -10425,7 +10458,7 @@ parse_ident(struct parser_params *p, int c, int cmd_state)
         lineno = end_pos->lineno;
         column = end_pos->column;
 
-        if (p->debug) {
+        if (UNLIKELY(p->debug)) {
             rb_parser_printf(p, "enforce_keyword_end check. current: (%d, %d), peek: (%d, %d)\n",
                                 p->ruby_sourceline, beg_pos, lineno, column);
         }
@@ -10434,7 +10467,7 @@ parse_ident(struct parser_params *p, int c, int cmd_state)
             const struct kwtable *kw;
 
             if ((IS_lex_state(EXPR_DOT)) && (kw = rb_reserved_word(tok(p), toklen(p))) && (kw && kw->id[0] == keyword_end)) {
-                if (p->debug) rb_parser_printf(p, "enforce_keyword_end is enabled\n");
+                if (UNLIKELY(p->debug)) rb_parser_printf(p, "enforce_keyword_end is enabled\n");
                 enforce_keyword_end = 1;
             }
         }
@@ -12506,7 +12539,9 @@ static rb_node_def_temp_t *
 rb_node_def_temp_new(struct parser_params *p, const YYLTYPE *loc)
 {
     rb_node_def_temp_t *n = NODE_NEWNODE((enum node_type)NODE_DEF_TEMP, rb_node_def_temp_t, loc);
-    n->save.numparam_save = 0;
+    n->save.numparam_save.inner = 0;
+    n->save.numparam_save.it = 0;
+    n->save.exits = 0;
     n->save.max_numparam = 0;
     n->save.ctxt = p->ctxt;
     n->nd_def = 0;
@@ -12518,8 +12553,11 @@ rb_node_def_temp_new(struct parser_params *p, const YYLTYPE *loc)
 static rb_node_def_temp_t *
 def_head_save(struct parser_params *p, rb_node_def_temp_t *n)
 {
-    n->save.numparam_save = numparam_push(p);
+    struct numparam_save *save = numparam_push(p);
+    n->save.numparam_save = *save;
+    ruby_xfree(save);
     n->save.max_numparam = p->max_numparam;
+    n->save.exits = init_block_exit(p);
     return n;
 }
 
@@ -13356,7 +13394,7 @@ id_is_var(struct parser_params *p, ID id)
 static inline enum lex_state_e
 parser_set_lex_state(struct parser_params *p, enum lex_state_e ls, int line)
 {
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         ls = rb_parser_trace_lex_state(p, p->lex.state, ls, line);
     }
     return p->lex.state = ls;
@@ -13577,6 +13615,7 @@ assignable0(struct parser_params *p, ID id, const char **err)
                               NUMPARAM_ID_TO_IDX(id));
                 return -1;
             }
+            if (numparam_name(p, id)) return -1;
             if (dvar_curr(p, id)) return NODE_DASGN;
             if (dvar_defined(p, id)) return NODE_DASGN;
             if (local_id(p, id)) return NODE_LASGN;
@@ -15159,12 +15198,13 @@ local_tbl(struct parser_params *p)
     return tbl;
 }
 
-static void
+static bool
 numparam_name(struct parser_params *p, ID id)
 {
-    if (!NUMPARAM_ID_P(id)) return;
+    if (!NUMPARAM_ID_P(id)) return false;
     compile_error(p, "_%d is reserved for numbered parameter",
         NUMPARAM_ID_TO_IDX(id));
+    return true;
 }
 
 static void
@@ -15289,27 +15329,29 @@ new_args_forward_call(struct parser_params *p, NODE *leading, const YYLTYPE *loc
     return arg_blk_pass(args, block);
 }
 
-static NODE *
+static struct numparam_save *
 numparam_push(struct parser_params *p)
 {
     struct local_vars *local = p->lvtbl;
-    NODE *inner = local->numparam.inner;
+    struct numparam_save *save = ruby_xmalloc(sizeof(*save));
+    save->inner = local->numparam.inner;
+    save->it = local->it;
     if (!local->numparam.outer) {
         local->numparam.outer = local->numparam.current;
     }
     local->numparam.inner = 0;
     local->numparam.current = 0;
     local->it = 0;
-    return inner;
+    return save;
 }
 
 static void
-numparam_pop(struct parser_params *p, NODE *prev_inner)
+numparam_pop(struct parser_params *p, struct numparam_save *save)
 {
     struct local_vars *local = p->lvtbl;
-    if (prev_inner) {
+    if (save->inner) {
         /* prefer first one */
-        local->numparam.inner = prev_inner;
+        local->numparam.inner = save->inner;
     }
     else if (local->numparam.current) {
         /* current and inner are exclusive */
@@ -15324,7 +15366,7 @@ numparam_pop(struct parser_params *p, NODE *prev_inner)
         /* no numbered parameter */
         local->numparam.current = 0;
     }
-    local->it = 0;
+    local->it = save->it;
 }
 
 static const struct vtable *

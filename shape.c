@@ -400,15 +400,15 @@ rb_shape_each_shape_id(each_shape_callback callback, void *data)
     }
 }
 
+// No-alloc and read-only: does *not* create a (writable) box-local classext
+// for a class or module. Used in ZJIT's profiler, which must not allocate.
 RUBY_FUNC_EXPORTED shape_id_t
 rb_obj_shape_id(VALUE obj)
 {
-    if (RB_SPECIAL_CONST_P(obj)) {
-        rb_bug("rb_obj_shape_id: called on a special constant");
-    }
+    RUBY_ASSERT(!RB_SPECIAL_CONST_P(obj));
 
     if (BUILTIN_TYPE(obj) == T_CLASS || BUILTIN_TYPE(obj) == T_MODULE) {
-        VALUE fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(obj);
+        VALUE fields_obj = RCLASS_READABLE_FIELDS_OBJ(obj);
         shape_id_t base = ROOT_SHAPE_ID;
         if (fields_obj) {
             // Remove the layout and capacity from the fields object. We want to
@@ -1645,8 +1645,14 @@ Init_default_shapes(void)
 
 #ifdef HAVE_MMAP
     size_t shape_cache_mmap_size = rb_size_mul_or_raise(REDBLACK_CACHE_SIZE, sizeof(redblack_node_t), rb_eRuntimeError);
-    redblack_cache = (redblack_node_t *)mmap(NULL, shape_cache_mmap_size,
-                         PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    const char *shape_redblack_cache_env = getenv("RUBY_SHAPE_REDBLACK_CACHE");
+    if (shape_redblack_cache_env && strcmp("disable", shape_redblack_cache_env) == 0) {
+        redblack_cache = (redblack_node_t *)MAP_FAILED;
+    }
+    else {
+        redblack_cache = (redblack_node_t *)mmap(NULL, shape_cache_mmap_size,
+                             PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    }
     redblack_cache_size = 0;
 
     // If mmap fails, then give up on the redblack tree cache.
@@ -1667,6 +1673,8 @@ Init_default_shapes(void)
     // We can't use NULL, because then the GC would skip the mark/compact callbacks,
     // so instead we pass a fake non-NULL pointer that will never be dereferenced.
     shape_tree_obj = TypedData_Wrap_Struct(0, &shape_tree_type, (void *)1);
+    FL_SET_RAW(shape_tree_obj, FL_SHAREABLE);
+    rb_gc_obj_became_shareable(shape_tree_obj);
 
     // Root shape
     rb_shape_t *root = rb_shape_alloc_with_parent_offset(0, INVALID_SHAPE_ID);

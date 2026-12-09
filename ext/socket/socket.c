@@ -1112,6 +1112,7 @@ sock_s_getnameinfo(int argc, VALUE *argv, VALUE _)
             rb_raise(rb_eTypeError, "sockaddr length too big");
         }
         memcpy(&ss, RSTRING_PTR(sa), RSTRING_LEN(sa));
+        memset((char *)&ss + RSTRING_LEN(sa), 0, sizeof(ss) - RSTRING_LEN(sa));
         if (!VALIDATE_SOCKLEN(&ss.addr, RSTRING_LEN(sa))) {
             rb_raise(rb_eTypeError, "sockaddr size differs - should not happen");
         }
@@ -1252,6 +1253,13 @@ sock_s_unpack_sockaddr_in(VALUE self, VALUE addr)
         rb_raise(rb_eArgError, "not an AF_INET sockaddr");
 #endif
     }
+    if (RSTRING_LEN(addr) < (long)sizeof(struct sockaddr_in))
+        rb_raise(rb_eArgError, "too short sockaddr");
+#ifdef INET6
+    if (((struct sockaddr *)sockaddr)->sa_family == AF_INET6 &&
+        RSTRING_LEN(addr) < (long)sizeof(struct sockaddr_in6))
+        rb_raise(rb_eArgError, "too short sockaddr");
+#endif
     host = rsock_make_ipaddr((struct sockaddr*)sockaddr, RSTRING_SOCKLEN(addr));
     return rb_assoc_new(INT2NUM(ntohs(sockaddr->sin_port)), host);
 }

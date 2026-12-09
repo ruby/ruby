@@ -30,6 +30,38 @@ module Ruby::Prism
       assert_equal 5, tokens.length
     end
 
+    def test_carriage_return_before_crlf_in_call_chain
+      result = Ruby::Prism.lex("r\r\r\n.O")
+
+      assert_empty result.errors
+      assert_equal %i[IDENTIFIER IGNORED_NEWLINE DOT CONSTANT EOF], result.value.map(&:type)
+      assert_equal "\r\n", result.value[1].value
+    end
+
+    def test_modifier_after_symbol_in_undef_and_alias
+      {
+        "undef:f while:c" => :KEYWORD_WHILE_MODIFIER,
+        "undef f, :+ until:c" => :KEYWORD_UNTIL_MODIFIER,
+        "alias :new :old if:c" => :KEYWORD_IF_MODIFIER
+      }.each do |source, modifier|
+        result = Ruby::Prism.lex(source)
+        assert_empty result.errors, source
+        assert_include result.value.map(&:type), modifier, source
+      end
+    end
+
+    def test_forwarding_parameter_in_a_nested_method_definition
+      [
+        "def outer value = def inner...\nend, range = 1...2\nend",
+        "def outer(value: [def self.inner...; end, 1...2]); end"
+      ].each do |source|
+        result = Ruby::Prism.lex(source)
+        assert_empty result.errors, source
+        ellipses = result.value.select { |token| token.value == "..." }
+        assert_equal %i[UDOT_DOT_DOT DOT_DOT_DOT], ellipses.map(&:type), source
+      end
+    end
+
     def test_do_after_a_command_with_a_brace_block
       {
         "outer def f = super A::B() {} do end" => :KEYWORD_DO_BLOCK,
@@ -41,6 +73,13 @@ module Ruby::Prism
         tokens = Ruby::Prism.lex(source, version: "4.0").value
         assert_equal [expected], tokens.select { |token| token.value == "do" }.map(&:type), source
       end
+    end
+
+    def test_do_in_a_module_in_a_loop_condition
+      result = Ruby::Prism.lex("while module M work do end end do break end")
+      assert_empty result.errors
+      keywords = result.value.select { |token| token.value == "do" }
+      assert_equal %i[KEYWORD_DO KEYWORD_DO_LOOP], keywords.map(&:type)
     end
 
     def test_parse_lex_file
@@ -86,6 +125,27 @@ module Ruby::Prism
         assert_equal(token, token[0])
         assert(token[1])
         assert_equal(token, token.first)
+      end
+    end
+
+    def test_whitespace_after_question_mark
+      [" ", "\t", "\n", "\v", "\f", "\r"].each do |whitespace|
+        assert_include token_types("foo ?#{whitespace}1 : 2"), :QUESTION_MARK
+      end
+
+      encodings = [Encoding::ISO_8859_1, Encoding::KOI8_R, Encoding::Windows_1258, Encoding::ASCII_8BIT, Encoding::UTF_8]
+      self.class.each_encoding(encodings) do |encoding|
+        [0x85, 0x9A, 0xA0].each do |byte|
+          character = byte.chr.force_encoding(encoding)
+          source = "# coding: #{encoding.name}\n?#{character}"
+          result = Ruby::Prism.lex(source)
+          assert_include result.value.map(&:type), :CHARACTER_LITERAL, source.inspect
+          assert_equal character.valid_encoding?, result.success?, source.inspect
+        end
+      end
+
+      ["\u0085", "\u00A0"].each do |character|
+        assert_equal character, Ruby::Prism.parse("?#{character}").value.statements.body.first.unescaped
       end
     end
 

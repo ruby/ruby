@@ -18,6 +18,23 @@ stack_overflow(VALUE self)
 }
 
 static VALUE
+stack_overflow_with_large_frames(VALUE self)
+{
+    size_t i = 0;
+
+    while (1) {
+        // Like a frame larger than the guard page, touched at its lowest
+        // address first, so the fault can be far below the guard page:
+        volatile char *stack = alloca(64 * 1024);
+        stack[0] = (char)i;
+        stack[64 * 1024 - 1] = (char)i;
+        i++;
+    }
+
+    return Qnil;
+}
+
+static VALUE
 asan_p(VALUE klass)
 {
 #if defined(__SANITIZE_ADDRESS__) || __has_feature(address_sanitizer)
@@ -31,5 +48,6 @@ void
 Init_stack(VALUE klass)
 {
     rb_define_singleton_method(rb_cThread, "stack_overflow", stack_overflow, 0);
+    rb_define_singleton_method(rb_cThread, "stack_overflow_with_large_frames", stack_overflow_with_large_frames, 0);
     rb_define_singleton_method(rb_cThread, "asan?", asan_p, 0);
 }

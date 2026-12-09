@@ -855,6 +855,48 @@ class TestResolvDNS < Test::Unit::TestCase
     end
   end
 
+  def test_put_length16_allows_up_to_65535
+    data = "a" * 0xFFFF
+    encoded = Resolv::DNS::Message::MessageEncoder.new {|msg| msg.put_length16 { msg.put_bytes(data) } }.to_s
+    assert_equal([0xFFFF].pack("n") + data, encoded)
+  end
+
+  def test_put_length16_rejects_over_65535
+    assert_raise_with_message(ArgumentError, /data is too long/) do
+      Resolv::DNS::Message::MessageEncoder.new {|msg| msg.put_length16 { msg.put_bytes("a" * 0x10000) } }
+    end
+
+    txt = Resolv::DNS::Resource::IN::TXT.new(*["a" * 255] * 257)
+    m = Resolv::DNS::Message.new(0)
+    m.add_answer("example.com.", 3600, txt)
+    assert_raise_with_message(ArgumentError, /data is too long/) do
+      m.encode
+    end
+  end
+
+  def test_encode_rejects_too_many_records
+    m = Resolv::DNS::Message.new(0)
+    0x10000.times { m.add_question("example.com.", Resolv::DNS::Resource::IN::A) }
+    assert_raise_with_message(ArgumentError, /too many records/) do
+      m.encode
+    end
+  end
+
+  def test_tcp_sender_rejects_message_over_65535
+    server = TCPServer.new("127.0.0.1", 0)
+    requester = Resolv::DNS::Requester::TCP.new("127.0.0.1", server.addr[1])
+    txt = Resolv::DNS::Resource::IN::TXT.new(*["a" * 255] * 250)
+    m = Resolv::DNS::Message.new(0)
+    m.add_answer("example.com.", 3600, txt)
+    m.add_answer("example.com.", 3600, txt)
+    assert_raise_with_message(ArgumentError, /message is too long/) do
+      requester.sender(m, m)
+    end
+  ensure
+    requester&.close
+    server&.close
+  end
+
   def assert_no_fd_leak
     test = self
     dns = Resolv::DNS.singleton_class

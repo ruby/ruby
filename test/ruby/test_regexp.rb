@@ -765,6 +765,20 @@ class TestRegexp < Test::Unit::TestCase
     assert_raise(IndexError){ m.values_at(:foo) }
   end
 
+  def test_match_values_at_range_with_len_max_end
+    require "rbconfig/sizeof"
+    max = 2 ** (RbConfig::SIZEOF['rb_len_t'] * 8 - 1) - 1
+    m = /(.)(.)/.match("ab")
+
+    assert_raise(IndexError) { m.values_at(0..max) }
+    # The length of the result must not overflow when the range is not
+    # the first argument.
+    assert_raise(IndexError) { m.values_at(0, 0..max) }
+    assert_raise(IndexError) { m.values_at(0, 0...max) }
+    # Same with a result that is not embedded.
+    assert_raise(IndexError) { m.values_at(*([0] * 1000), 0..max) }
+  end
+
   def test_match_string
     m = /(?<x>b..)/.match("foobarbaz")
     assert_equal("foobarbaz", m.string)
@@ -1629,6 +1643,16 @@ class TestRegexp < Test::Unit::TestCase
       s = "\u{1F600}".encode(enc)
       assert_match(Regexp.new("\\x{1F600}".encode(enc)), s)
       assert_match(Regexp.new("[\\x{1F600}]".encode(enc)), s)
+    end
+  end
+
+  def test_lookahead_literal_before_empty_class
+    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |enc|
+      re = Regexp.new("(?=ab)[a&&b]{5}".encode(enc), Regexp::IGNORECASE)
+      assert_no_match(re, "xab".encode(enc))
+      re = Regexp.new("(?=abc)(?:[a&&b]{5}|a)".encode(enc), Regexp::IGNORECASE)
+      assert_equal(2, re =~ "xxABC".encode(enc))
+      assert_no_match(re, "xxABD".encode(enc))
     end
   end
 

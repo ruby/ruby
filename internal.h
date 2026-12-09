@@ -99,6 +99,17 @@ RUBY_SYMBOL_EXPORT_END
 #define RBOOL(v) ((v) ? Qtrue : Qfalse)
 #define RB_BIGNUM_TYPE_P(x) RB_TYPE_P((x), T_BIGNUM)
 
+static inline VALUE
+rb_id2sym_inline(ID id)
+{
+    const ID ID_STATIC_SYM = 0x1;
+    if (RB_LIKELY(id & ID_STATIC_SYM)) {
+        return ((VALUE)id << RUBY_SPECIAL_SHIFT) | RUBY_SYMBOL_FLAG;
+    }
+    return (rb_id2sym)(id);
+}
+#define rb_id2sym(id) rb_id2sym_inline(id)
+
 #ifndef __MINGW32__
 #undef memcpy
 #define memcpy ruby_nonempty_memcpy

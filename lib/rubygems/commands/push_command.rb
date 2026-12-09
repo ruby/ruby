@@ -85,6 +85,8 @@ The API key to send is resolved in this order: the GEM_HOST_API_KEY environment 
       options[:host]
     end
 
+    verify_allowed_push_host(@host, push_host) if push_host
+
     sign_in @host, scope: get_push_scope
 
     send_gem(gem_name)

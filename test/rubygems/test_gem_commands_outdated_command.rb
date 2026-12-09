@@ -76,6 +76,18 @@ class TestGemCommandsOutdatedCommand < Gem::TestCase
     Gem::SpecFetcher.fetcher = nil
   end
 
+  def test_execute_cooldown_skips_publish_times_when_up_to_date
+    util_setup_cooldown_repo "foo-0.1" => util_cooldown_time(1)
+    @cmd.options[:cooldown] = 7
+
+    use_ui @ui do
+      @cmd.execute
+    end
+
+    assert_empty @ui.output
+    assert_not_include @fetcher.paths, "#{@gem_repo}info/foo"
+  end
+
   def test_execute_cooldown_annotates_newer_version_within_period
     util_setup_cooldown_repo "foo-0.2" => util_cooldown_time(30),
                              "foo-0.3" => util_cooldown_time(1)

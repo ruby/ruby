@@ -200,16 +200,25 @@ entry_equal(const struct st_hash_type *type,
             ((entry_key == key) || (*type->compare)(key, entry_key) == 0);
 }
 
-/* As entry_equal, but also checks whether the table was rebuilt
-   during the comparison (i.e. #eql? mutated it). */
+/* As entry_equal, but also checks whether the table was rebuilt, or
+   an entry was added or deleted, during the comparison (i.e. #eql?
+   mutated it).  rebuilds_num alone is not enough because the whole
+   table can be replaced, e.g. by Hash#rehash.  entries_bound catches
+   a deletion of this entry hidden by an addition. */
 static inline void
 ptr_equal_check(const st_table *tab, const st_table_entry *entry,
                 st_hash_t hash_val, st_data_t key,
                 int *res, int *rebuilt_p)
 {
     unsigned int old_rebuilds_num = tab->rebuilds_num;
+    st_index_t old_entries_bound = tab->entries_bound;
+    st_index_t old_num_entries = tab->num_entries;
+    const st_table_entry *old_entries = tab->entries;
     *res = entry_equal(tab->type, entry->hash, entry->key, hash_val, key);
-    *rebuilt_p = old_rebuilds_num != tab->rebuilds_num;
+    *rebuilt_p = old_rebuilds_num != tab->rebuilds_num ||
+        old_entries_bound != tab->entries_bound ||
+        old_num_entries != tab->num_entries ||
+        old_entries != tab->entries;
 }
 
 #define DO_PTR_EQUAL_CHECK(tab, ptr, hash_val, key, res, rebuilt_p) \
@@ -1369,15 +1378,17 @@ st_insert2(st_table *tab, st_data_t key, st_data_t value,
 static st_table *
 st_replace_no_check(st_table *new_tab, st_table *old_tab)
 {
-    *new_tab = *old_tab;
     size_t memsize = get_allocated_entries(old_tab) * sizeof(st_table_entry);
     memsize += bins_size(old_tab);
-    new_tab->entries = (st_table_entry *) malloc(memsize);
+    memset(new_tab, 0, sizeof(*new_tab));
+    st_table_entry *entries = (st_table_entry *) malloc(memsize);
 #ifndef RUBY
-    if (new_tab->entries == NULL) {
+    if (entries == NULL) {
         return NULL;
     }
 #endif
+    *new_tab = *old_tab;
+    new_tab->entries = entries;
     MEMCPY(new_tab->entries, old_tab->entries, char, memsize);
 
     return new_tab;
@@ -1388,7 +1399,6 @@ st_replace_no_check(st_table *new_tab, st_table *old_tab)
 st_table *
 st_replace(st_table *new_tab, st_table *old_tab)
 {
-    RUBY_ASSERT(new_tab->entries == NULL);
     return st_replace_no_check(new_tab, old_tab);
 }
 
@@ -1508,6 +1518,7 @@ st_shift(st_table *tab, st_data_t *key, st_data_t *value)
     st_table_entry *entries, *curr_entry_ptr;
     st_index_t bin_ind;
 
+  restart:
     entries = tab->entries;
     bound = tab->entries_bound;
     for (i = tab->entries_start; i < bound; i++) {
@@ -1525,6 +1536,10 @@ st_shift(st_table *tab, st_data_t *key, st_data_t *value)
                     entries = tab->entries;
                     goto retry;
                 }
+                if (EXPECT(bin == UNDEFINED_ENTRY_IND, 0)) {
+                    /* #eql? called during the lookup deleted the entry */
+                    goto restart;
+                }
                 curr_entry_ptr = &entries[bin];
             }
             else {
@@ -1532,6 +1547,10 @@ st_shift(st_table *tab, st_data_t *key, st_data_t *value)
                 if (EXPECT(bin_ind == REBUILT_TABLE_BIN_IND, 0)) {
                     entries = tab->entries;
                     goto retry;
+                }
+                if (EXPECT(bin_ind == UNDEFINED_BIN_IND, 0)) {
+                    /* #eql? called during the lookup deleted the entry */
+                    goto restart;
                 }
                 curr_entry_ptr = &entries[get_bin(st_bins_ptr(tab), get_size_ind(tab), bin_ind)
                                           - ENTRY_BASE];
@@ -1675,7 +1694,7 @@ st_general_foreach(st_table *tab, st_foreach_check_callback_func *func, st_updat
             curr_entry_ptr->record = value;
         }
 
-        if (rebuilds_num != tab->rebuilds_num) {
+        if (rebuilds_num != tab->rebuilds_num || entries != tab->entries) {
         retry:
             entries = tab->entries;
             packed_p = !st_has_bins(tab);
@@ -1763,7 +1782,7 @@ st_foreach_with_hash(st_table *tab, st_foreach_with_hash_callback_func *func, st
         hash = curr_entry_ptr->hash;
         retval = (*func)(key, curr_entry_ptr->record, hash, arg);
 
-        if (rebuilds_num != tab->rebuilds_num) {
+        if (rebuilds_num != tab->rebuilds_num || entries != tab->entries) {
         retry:
             entries = tab->entries;
             packed_p = !st_has_bins(tab);
@@ -2507,9 +2526,13 @@ set_ptr_equal_check(const set_table *tab, const set_table_entry *entry,
 {
     unsigned int old_rebuilds_num = tab->rebuilds_num;
     st_index_t old_entries_bound = tab->entries_bound;
+    st_index_t old_num_entries = tab->num_entries;
+    const set_table_entry *old_entries = tab->entries;
     *res = entry_equal(tab->type, entry->hash, entry->key, hash_val, key);
     *rebuilt_p = old_rebuilds_num != tab->rebuilds_num ||
-        old_entries_bound != tab->entries_bound;
+        old_entries_bound != tab->entries_bound ||
+        old_num_entries != tab->num_entries ||
+        old_entries != tab->entries;
 }
 
 #define SET_DO_PTR_EQUAL_CHECK(tab, ptr, hash_val, key, res, rebuilt_p) \
@@ -3273,7 +3296,7 @@ set_general_foreach(set_table *tab, set_foreach_check_callback_func *func,
             curr_entry_ptr->key = key;
         }
 
-        if (rebuilds_num != tab->rebuilds_num) {
+        if (rebuilds_num != tab->rebuilds_num || entries != tab->entries) {
         retry:
             entries = tab->entries;
             packed_p = !set_has_bins(tab);

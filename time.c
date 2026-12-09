@@ -1413,6 +1413,7 @@ gmtimew(wideval_t timew, struct vtm *result)
     result->wday = tm.tm_wday;
     result->yday = tm.tm_yday+1;
     result->isdst = tm.tm_isdst;
+    result->zone = str_utc;
 
     return result;
 }
@@ -2382,7 +2383,7 @@ extract_vtm(VALUE time, VALUE orig_time, struct time_object *orig_tobj, VALUE su
 
 #define EXTRACT_VTM() do { \
         VALUE subsecx; \
-        vtm->year = obj2vint(AREF(year)); \
+        RB_OBJ_WRITE_UNALIGNED(orig_time, &vtm->year, obj2vint(AREF(year))); \
         vtm->mon = month_arg(AREF(mon)); \
         vtm->mday = obj2ubits(AREF(mday), 5); \
         vtm->hour = obj2ubits(AREF(hour), 5); \
@@ -2496,6 +2497,34 @@ find_timezone(VALUE time, VALUE zone)
     return rb_check_funcall_default(klass, id_find_timezone, 1, &zone, Qnil);
 }
 
+/* Normalize month-mday for months with fewer than 31 days.
+ * e.g. April 31 -> May 1, Feb 29 (non-leap) -> Mar 1 */
+static void
+vtm_normalize_month_mday(struct vtm *vtm)
+{
+    switch (vtm->mon) {
+      case 2:
+        {
+            /* this drops higher bits but it's not a problem to calc leap year */
+            unsigned int mday2 = leap_year_v_p(vtm->year) ? 29 : 28;
+            if (vtm->mday > mday2) {
+                vtm->mday -= mday2;
+                vtm->mon++;
+            }
+        }
+        break;
+      case 4:
+      case 6:
+      case 9:
+      case 11:
+        if (vtm->mday == 31) {
+            vtm->mon++;
+            vtm->mday = 1;
+        }
+        break;
+    }
+}
+
 /* Turn the special case 24:00:00 of already validated vtm into
  * 00:00:00 the next day */
 static void
@@ -2572,6 +2601,7 @@ time_init_vtm(VALUE time, struct vtm vtm, VALUE zone)
     }
 
     validate_vtm(&vtm);
+    vtm_normalize_month_mday(&vtm);
 
     time_modify(time);
     GetNewTimeval(time, tobj);
@@ -2926,6 +2956,9 @@ time_timespec(VALUE num, int interval)
     else if (RB_FLOAT_TYPE_P(num)) {
         double x = RFLOAT_VALUE(num);
         arg_range_check(x);
+        if (isnan(x)) {
+            rb_raise(rb_eRangeError, "%f out of Time range", x);
+        }
         {
             double f, d;
 
@@ -2941,10 +2974,10 @@ time_timespec(VALUE num, int interval)
                 t.tv_nsec = 1000000000 - t.tv_nsec;
                 f -= 1;
             }
-            t.tv_sec = (time_t)f;
-            if (f != t.tv_sec) {
+            if (!(f >= (double)TIMET_MIN && f < (double)TIMET_MAX + 1.0)) {
                 rb_raise(rb_eRangeError, "%f out of Time range", x);
             }
+            t.tv_sec = (time_t)f;
         }
     }
     else if (RB_BIGNUM_TYPE_P(num)) {
@@ -3259,28 +3292,7 @@ time_arg(int argc, const VALUE *argv, struct vtm *vtm)
         vtm->mday = obj2ubits(v[2], 5);
     }
 
-    /* normalize month-mday */
-    switch (vtm->mon) {
-      case 2:
-        {
-            /* this drops higher bits but it's not a problem to calc leap year */
-            unsigned int mday2 = leap_year_v_p(vtm->year) ? 29 : 28;
-            if (vtm->mday > mday2) {
-                vtm->mday -= mday2;
-                vtm->mon++;
-            }
-        }
-        break;
-      case 4:
-      case 6:
-      case 9:
-      case 11:
-        if (vtm->mday == 31) {
-            vtm->mon++;
-            vtm->mday = 1;
-        }
-        break;
-    }
+    vtm_normalize_month_mday(vtm);
 
     vtm->hour = NIL_P(v[3])?0:obj2ubits(v[3], 5);
 

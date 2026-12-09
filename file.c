@@ -84,6 +84,19 @@ int flock(int, int);
 # include <fcntl.h>
 #endif
 
+#ifndef USE_UNLINKAT_TREE
+#if !defined(_WIN32) && defined(HAVE_DIRENT_H) && \
+    defined(HAVE_OPENAT) && defined(HAVE_UNLINKAT) && \
+    defined(HAVE_FSTATAT) && defined(HAVE_FDOPENDIR) && defined(HAVE_DIRFD) && \
+    defined(O_DIRECTORY) && defined(O_NOFOLLOW) && defined(O_CLOEXEC) && \
+    defined(AT_SYMLINK_NOFOLLOW) && defined(AT_REMOVEDIR)
+# define USE_UNLINKAT_TREE 1
+#else
+# define USE_UNLINKAT_TREE 0
+#endif
+#endif
+
+
 #if defined(HAVE_SYS_TIME_H)
 # include <sys/time.h>
 #endif
@@ -134,6 +147,14 @@ typedef struct timespec stat_timestamp;
 /* utime may fail if time is out-of-range for the FS [ruby-dev:38277] */
 #if defined DOSISH || defined __CYGWIN__
 # define UTIME_EINVAL
+# define DOSISH_UNC
+# define DOSISH_DRIVE_LETTER
+# define FILE_ALT_SEPARATOR '\\'
+#endif
+#ifdef FILE_ALT_SEPARATOR
+# define isdirsep(x) ((x) == '/' || (x) == FILE_ALT_SEPARATOR)
+#else
+# define isdirsep(x) ((x) == '/')
 #endif
 
 /* Solaris 10 realpath(3) doesn't support File.realpath */
@@ -466,9 +487,10 @@ no_gvl_apply2files(void *ptr)
     struct apply_arg *aa = ptr;
 
     for (aa->i = 0; aa->i < aa->argc; aa->i++) {
-        if (aa->func(aa->fn[aa->i].ptr, aa->arg) < 0) {
-            aa->errnum = errno;
-            break;
+        int result = aa->func(aa->fn[aa->i].ptr, aa->arg);
+        if (result < 0) {
+            if (result == -1) aa->errnum = errno;
+            return (void *)(VALUE)result;
         }
     }
     return 0;
@@ -479,6 +501,9 @@ NORETURN(static void utime_failed(struct apply_arg *));
 static int utime_internal(const char *, void *);
 #endif
 
+/* Return the path on which FUNC stopped with a result below -1.
+ * Ordinary failures (-1) raise a system error; success returns the path count.
+ */
 static VALUE
 apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg)
 {
@@ -500,8 +525,8 @@ apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg)
         aa->fn[aa->i].path = path;
     }
 
-    IO_WITHOUT_GVL(no_gvl_apply2files, aa);
-    if (aa->errnum) {
+    int result = IO_WITHOUT_GVL_INT(no_gvl_apply2files, aa);
+    if (result == -1) {
 #ifdef UTIME_EINVAL
         if (func == utime_internal) {
             utime_failed(aa);
@@ -509,10 +534,11 @@ apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg)
 #endif
         rb_syserr_fail_path(aa->errnum, aa->fn[aa->i].path);
     }
+    VALUE value = result < 0 ? aa->fn[aa->i].path : LONG2FIX(argc);
     if (v) {
         ALLOCV_END(v);
     }
-    return LONG2FIX(argc);
+    return value;
 }
 
 static stat_timestamp stat_atimespec(const struct stat *st);
@@ -2929,8 +2955,8 @@ rb_file_sticky_p(VALUE obj, VALUE fname)
  *   File.identical?('README.md', 'LEGAL')       # => false
  *   File.identical?('README.md', 'nosuch')      # => false # Non-existent entry.
  *   # Links and File object.
- *   File.link('README.md', 'link')              # Symbolic link.
- *   File.symlink('README.md', 'symlink')        # Hard link.
+ *   File.link('README.md', 'link')              # Hard link.
+ *   File.symlink('README.md', 'symlink')        # Symbolic link.
  *   file = File.open('README.md', 'r')          # File object.
  *   File.identical?('README.md', 'link')        # => true
  *   File.identical?('README.md', 'symlink')     # => true
@@ -4413,12 +4439,520 @@ unlink_internal(const char *path, void *arg)
     return unlink(path);
 }
 
+#ifdef _WIN32
+static int
+unlink_recursive_internal(const char *path, void *arg)
+{
+    int ret = rb_w32_uunlink_recursive(path);
+    if (ret == -2) *(bool *)arg = true;
+    return ret;
+}
+#else
+#if USE_UNLINKAT_TREE
+struct unlink_tree_name {
+    struct unlink_tree_name *next;
+    char name[];
+};
+#else
+struct unlink_tree_name {
+    struct unlink_tree_name *next;
+    char path[];
+};
+#endif
+
+struct unlink_tree {
+#if USE_UNLINKAT_TREE
+    DIR *stream;
+#endif
+    struct unlink_tree_name *children;
+    bool eof;
+    DIR *dir;
+    struct unlink_tree *parent;
+    dev_t dev;
+    ino_t ino;
+    char name[];
+};
+
+#define UNLINK_TREE_BATCH_BYTES (8u << 20)
+
+static bool
+unlink_tree_identical(dev_t dev, ino_t ino, const struct stat *st)
+{
+    return dev == st->st_dev && ino == st->st_ino;
+}
+
+static void
+unlink_tree_free(struct unlink_tree *entry)
+{
+    if (entry->dir) closedir(entry->dir);
+#if USE_UNLINKAT_TREE
+    if (entry->stream) closedir(entry->stream);
+#endif
+    while (entry->children) {
+        struct unlink_tree_name *item = entry->children;
+        entry->children = item->next;
+        free(item);
+    }
+    free(entry);
+}
+
+#if USE_UNLINKAT_TREE
+/* Retain this many ancestors in addition to the current directory and base. */
+#define UNLINK_TREE_KEEP_PARENTS 8
+
+static int
+unlink_tree_fd(struct unlink_tree *entry)
+{
+    return dirfd(entry->stream ? entry->stream : entry->dir);
+}
+
+/* Read one batch, removing non-directories and empty directories as we go. */
+static int
+unlink_tree_read(struct unlink_tree *entry)
+{
+    struct unlink_tree_name **tail = &entry->children;
+    size_t bytes = 0;
+
+    if (!entry->stream) {
+        int fd = openat(dirfd(entry->dir), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd < 0) return -1;
+        entry->stream = fdopendir(fd);
+        if (!entry->stream) {
+            int e = errno;
+            close(fd);
+            errno = e;
+            return -1;
+        }
+    }
+
+    for (;;) {
+        errno = 0;
+        struct dirent *child = readdir(entry->stream);
+        if (!child) {
+            int e = errno;
+            if (closedir(entry->stream) < 0 && !e) e = errno;
+            entry->stream = NULL;
+            entry->eof = true;
+            if (e) {
+                errno = e;
+                return -1;
+            }
+            return 0;
+        }
+        const char *name = child->d_name;
+        size_t len = NAMLEN(child);
+        if (dirent_dot_p(child)) continue;
+
+        int base = unlink_tree_fd(entry);
+        if (unlinkat(base, name, 0) == 0) continue;
+
+        int e = errno;
+        struct stat st;
+        if (fstatat(base, name, &st, AT_SYMLINK_NOFOLLOW) < 0) return -1;
+        if (!S_ISDIR(st.st_mode)) {
+            errno = e;
+            return -1;
+        }
+        if (unlinkat(base, name, AT_REMOVEDIR) == 0) continue;
+
+        struct unlink_tree_name *item = malloc(sizeof(*item) + len + 1);
+        if (!item) {
+            errno = ENOMEM;
+            return -1;
+        }
+        item->next = NULL;
+        memcpy(item->name, name, len + 1);
+        *tail = item;
+        tail = &item->next;
+        bytes += len + 1 + 2 * sizeof(char *) + 24;
+        if (bytes >= UNLINK_TREE_BATCH_BYTES) return 0;
+    }
+}
+
+/* Reopen the original parent, refusing to ascend into a different directory. */
+static int
+unlink_tree_parent(struct unlink_tree *entry)
+{
+    struct unlink_tree *parent = entry->parent;
+    if (parent->dir || parent->stream) return 0;
+    int fd = openat(dirfd(entry->dir), "..",
+                    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    int e;
+    if (fstat(fd, &st) < 0) {
+        e = errno;
+    }
+    else if (!unlink_tree_identical(parent->dev, parent->ino, &st)) {
+        close(fd);
+        return -2;
+    }
+    else {
+        parent->dir = fdopendir(fd);
+        if (parent->dir) return 0;
+        e = errno;
+    }
+    close(fd);
+    errno = e;
+    return -1;
+}
+
+/* Remove a non-directory, or open a directory without following links.
+ * NAME is always a single component relative to an already opened parent.
+ */
+static int
+unlink_tree_enter(int base, const char *name, const struct stat *root,
+                  struct unlink_tree **stack)
+{
+    if (unlinkat(base, name, 0) == 0) return 0;
+    int e = errno;
+    if (e != EISDIR && e != EPERM) return -1;
+
+    struct stat before, after;
+    if (fstatat(base, name, &before, AT_SYMLINK_NOFOLLOW) < 0) return -1;
+    if (!S_ISDIR(before.st_mode)) {
+        errno = e;
+        return -1;
+    }
+    int fd = openat(base, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    if (fstat(fd, &after) < 0) {
+        e = errno;
+        goto close_fd;
+    }
+    if (!unlink_tree_identical(before.st_dev, before.st_ino, &after)) {
+        close(fd);
+        return -2;
+    }
+    if (unlink_tree_identical(root->st_dev, root->st_ino, &after)) {
+        e = EBUSY;
+        goto close_fd;
+    }
+
+    size_t size = strlen(name) + 1;
+    struct unlink_tree *entry = malloc(sizeof(*entry) + size);
+    if (!entry) {
+        e = ENOMEM;
+        goto close_fd;
+    }
+    memcpy(entry->name, name, size);
+    entry->dir = fdopendir(fd);
+    if (!entry->dir) {
+        e = errno;
+        free(entry);
+        goto close_fd;
+    }
+    entry->children = NULL;
+    entry->stream = NULL;
+    entry->eof = false;
+    entry->dev = after.st_dev;
+    entry->ino = after.st_ino;
+    entry->parent = *stack;
+    struct unlink_tree *ancestor = entry->parent;
+    for (int i = 0; ancestor && i < UNLINK_TREE_KEEP_PARENTS; i++) {
+        ancestor = ancestor->parent;
+    }
+    if (ancestor && ancestor->dir) {
+        int ret = closedir(ancestor->dir);
+        ancestor->dir = NULL;
+        if (ret < 0) {
+            e = errno;
+            unlink_tree_free(entry);
+            errno = e;
+            return -1;
+        }
+    }
+    *stack = entry;
+    return 0;
+
+  close_fd:
+    close(fd);
+    errno = e;
+    return -1;
+}
+
+/* Return 1 for a child, 0 at the end, -1 for an OS error, or -2 for a mismatch. */
+static int
+unlink_tree_next(struct unlink_tree **stack, const struct stat *root)
+{
+    while (!(*stack)->children) {
+        if ((*stack)->eof) return 0;
+        if (unlink_tree_read(*stack) < 0) return -1;
+    }
+    struct unlink_tree_name *child = (*stack)->children;
+    (*stack)->children = child->next;
+    int ret = unlink_tree_enter(unlink_tree_fd(*stack), child->name, root, stack);
+    int e = ret == -1 ? errno : 0;
+    free(child);
+    if (ret == -1) errno = e;
+    return ret < 0 ? ret : 1;
+}
+
+static int
+unlink_tree_leave(struct unlink_tree *entry, int base)
+{
+    if (entry->parent) {
+        int ret = unlink_tree_parent(entry);
+        if (ret < 0) return ret;
+    }
+    int parentfd = entry->parent ? unlink_tree_fd(entry->parent) : base;
+    struct stat st;
+    if (fstatat(parentfd, entry->name, &st, AT_SYMLINK_NOFOLLOW) < 0) return -1;
+    if (!unlink_tree_identical(entry->dev, entry->ino, &st)) {
+        return -2;
+    }
+    if (unlinkat(parentfd, entry->name, AT_REMOVEDIR) < 0) return -1;
+    int ret = closedir(entry->dir);
+    entry->dir = NULL;
+    return ret;
+}
+#else
+/* The fallback retains paths rather than directory descriptors. */
+static int
+unlink_tree_enter(const char *path, const struct stat *root, struct unlink_tree **stack)
+{
+    struct stat st;
+    if (lstat(path, &st) < 0) return -1;
+    if (!S_ISDIR(st.st_mode)) return unlink(path);
+    if (unlink_tree_identical(root->st_dev, root->st_ino, &st)) {
+        errno = EBUSY;
+        return -1;
+    }
+
+    DIR *dir = opendir(path);
+    if (!dir) return -1;
+    int e;
+    struct stat after;
+    if (lstat(path, &after) < 0) {
+        e = errno;
+        goto close_dir;
+    }
+    if (!S_ISDIR(after.st_mode) || !unlink_tree_identical(st.st_dev, st.st_ino, &after)) {
+        closedir(dir);
+        return -2;
+    }
+# if defined(HAVE_DIRFD) && !defined(_WIN32)
+    if (fstat(dirfd(dir), &after) < 0) {
+        e = errno;
+        goto close_dir;
+    }
+    if (!unlink_tree_identical(st.st_dev, st.st_ino, &after)) {
+        closedir(dir);
+        return -2;
+    }
+# endif
+    size_t size = strlen(path) + 1;
+    struct unlink_tree *entry = malloc(sizeof(*entry) + size);
+    if (!entry) {
+        e = ENOMEM;
+        goto close_dir;
+    }
+    memcpy(entry->name, path, size);
+    entry->dir = dir;
+    entry->children = NULL;
+    entry->eof = false;
+    entry->dev = st.st_dev;
+    entry->ino = st.st_ino;
+    entry->parent = *stack;
+    *stack = entry;
+    return 0;
+
+  close_dir:
+    closedir(dir);
+    errno = e;
+    return -1;
+}
+
+static int
+unlink_tree_next(struct unlink_tree **stack, const struct stat *root)
+{
+    struct unlink_tree *entry = *stack;
+    struct stat st;
+    if (lstat(entry->name, &st) < 0) return -1;
+    if (!S_ISDIR(st.st_mode) || !unlink_tree_identical(entry->dev, entry->ino, &st)) {
+        return -2;
+    }
+    while (!entry->children && !entry->eof) {
+        size_t bytes = 0;
+        struct unlink_tree_name **tail = &entry->children;
+        struct dirent *child;
+        while (1) {
+            errno = 0;
+            child = readdir(entry->dir);
+            if (!child) {
+                if (errno) return -1;
+                entry->eof = true;
+                break;
+            }
+            if (dirent_dot_p(child)) continue;
+            size_t namlen = NAMLEN(child);
+            size_t plen = strlen(entry->name);
+            char *path = malloc(plen + namlen + 2);
+            if (!path) {
+                errno = ENOMEM;
+                return -1;
+            }
+            memcpy(path, entry->name, plen);
+            path[plen] = '/';
+            memcpy(path + plen + 1, child->d_name, namlen + 1);
+
+            struct stat st;
+            if (lstat(path, &st) < 0) {
+                int e = errno;
+                free(path);
+                errno = e;
+                return -1;
+            }
+            if (!S_ISDIR(st.st_mode)) {
+                int ret = unlink(path);
+                int e = errno;
+                free(path);
+                if (ret < 0) {
+                    errno = e;
+                    return -1;
+                }
+                continue;
+            }
+            if (rmdir(path) == 0) {
+                free(path);
+                continue;
+            }
+            struct unlink_tree_name *item = malloc(sizeof(*item) + strlen(path) + 1);
+            if (!item) {
+                free(path);
+                errno = ENOMEM;
+                return -1;
+            }
+            item->next = NULL;
+            strcpy(item->path, path);
+            free(path);
+            *tail = item;
+            tail = &item->next;
+            bytes += strlen(item->path) + 1 + 2 * sizeof(char *) + 24;
+            if (bytes >= UNLINK_TREE_BATCH_BYTES) break;
+        }
+    }
+    if (!entry->children) return 0;
+    struct unlink_tree_name *child = entry->children;
+    entry->children = child->next;
+    int ret = unlink_tree_enter(child->path, root, stack);
+    int e = ret == -1 ? errno : 0;
+    free(child);
+    if (ret == -1) errno = e;
+    return ret < 0 ? ret : 1;
+}
+
+static int
+unlink_tree_leave(struct unlink_tree *entry, int base)
+{
+    (void)base;
+    int ret = closedir(entry->dir);
+    entry->dir = NULL;
+    if (ret < 0) return -1;
+    return rmdir(entry->name);
+}
+#endif
+
+static int
+unlink_recursive_internal(const char *path, void *arg)
+{
+    size_t len = strlen(path);
+    char *copy = (strdup)(path);
+    if (!copy) return -1;
+    char *end = copy + len;
+    char *prefix = rb_enc_path_skip_prefix_root(copy, end, rb_utf8_encoding());
+    while (end > prefix && isdirsep(end[-1])) --end;
+    *end = '\0';
+    int e = 0, base = -1, ret = 0;
+    struct unlink_tree *stack = NULL;
+    if (end == prefix) {
+        e = *path ? EBUSY : ENOENT;
+        goto done;
+    }
+    char *name = end;
+    while (name > prefix && !isdirsep(name[-1])) --name;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) {
+        e = EINVAL;
+        goto done;
+    }
+#if USE_UNLINKAT_TREE
+    const char *parent = ".";
+    if (name > copy) {
+        char *slash = name - 1;
+        *slash = '\0';
+        parent = slash == copy ? "/" : copy;
+    }
+    /* Resolve the caller's parent path once, then retain its directory FD. */
+    base = open(parent, O_CLOEXEC | O_DIRECTORY |
+# ifdef O_SEARCH
+                O_SEARCH
+# elif defined(O_PATH)
+                O_PATH
+# else
+                O_RDONLY
+# endif
+                );
+    if (base < 0) {
+        e = errno;
+        goto done;
+    }
+#endif
+    struct stat root;
+    if (stat("/", &root) < 0) {
+        e = errno;
+        goto done;
+    }
+#if USE_UNLINKAT_TREE
+    ret = unlink_tree_enter(base, name, &root, &stack);
+#else
+    ret = unlink_tree_enter(copy, &root, &stack);
+#endif
+    if (ret < 0) {
+        if (ret == -1) e = errno;
+        goto done;
+    }
+    while (stack) {
+        ret = unlink_tree_next(&stack, &root);
+        if (ret < 0) {
+            if (ret == -1) e = errno;
+            goto done;
+        }
+        if (ret > 0) continue;
+        ret = unlink_tree_leave(stack, base);
+        if (ret < 0) {
+            if (ret == -1) e = errno;
+            goto done;
+        }
+        struct unlink_tree *entry = stack;
+        stack = entry->parent;
+        unlink_tree_free(entry);
+    }
+
+  done:
+    while (stack) {
+        struct unlink_tree *entry = stack;
+        stack = entry->parent;
+        unlink_tree_free(entry);
+    }
+    if (base >= 0) close(base);
+    free(copy);
+    if (e) {
+        errno = e;
+        return -1;
+    }
+    if (ret == -2) *(bool *)arg = true;
+    return ret;
+}
+
+
+#endif
+
 /*
  *  :markup: markdown
  *
  *  call-seq:
- *    File.delete(*paths) -> integer
- *    File.unlink(*paths) -> integer
+ *    File.delete(*paths, recursive: false) -> integer
+ *    File.unlink(*paths, recursive: false) -> integer
  *
  *  Removes the entry ([hard link](rdoc-ref:file/hard_links.md)) at each path in `paths`;
  *  returns the count of removed entries:
@@ -4450,12 +4984,64 @@ unlink_internal(const char *path, void *arg)
  *
  *  Raises an exception on any error;
  *  some entries may have been deleted before the error occurs.
+ *
+ *  With `recursive: true`, also removes directories and their contents.
+ *  Returns the number of given paths, not the number of entries within them.
+ *  Symbolic links within a tree, or at a given path (even with trailing
+ *  slashes), are removed without following their targets.
+ *
+ *  ```ruby
+ *  Dir.mkdir('tree/subdir', parents: true)
+ *  File.write('tree/subdir/file', 'content')
+ *  File.unlink('tree', recursive: true) # => 1
+ *  ```
+ *
+ *  Where supported, recursive removal resolves the parent of each given path
+ *  once and uses directory descriptors to traverse its contents. A directory
+ *  that is moved during traversal may still have its contents removed through
+ *  its descriptor. A bounded number of ancestor descriptors are retained;
+ *  older ancestors are closed while their identities and pending entry names
+ *  remain in memory. Reopening a parent verifies its device and inode against
+ *  the saved identity and raises RuntimeError if they differ. Descriptor usage
+ *  is bounded independently of depth.
+ *  Concurrent changes can cause an exception after partial removal.
+ *  The root directory and paths ending in `.` or `..` are rejected.
+ *  On non-Windows platforms, mounted filesystems within a tree are traversed.
+ *
+ *  On Windows, directories are opened with sharing disabled and are removed
+ *  through their handles. Ancestor directories are also kept open; reparse
+ *  points in the ancestor path are rejected. A reparse point at or within
+ *  the removal target is removed without traversing it. Existing handles
+ *  that conflict with exclusive access cause a sharing violation.
+ *
+ *  Other platforms use path-based traversal, similar to FileUtils.remove_entry.
+ *  This fallback cannot prevent following a symbolic link substituted for a
+ *  directory during traversal. Avoid using it on trees that another process
+ *  can modify concurrently.
  */
 
 static VALUE
 rb_file_s_unlink(int argc, VALUE *argv, VALUE klass)
 {
-    return apply2files(unlink_internal, argc, argv, 0);
+    int (*func)(const char *, void *) = unlink_internal;
+    if (rb_keyword_given_p()) {
+        VALUE options = argv[--argc];
+        ID key = rb_intern("recursive");
+        VALUE recursive = rb_hash_lookup2(options, ID2SYM(key), Qundef);
+        if (rb_hash_size_num(options) > (UNDEF_P(recursive) ? 0 : 1)) {
+            rb_get_kwargs(options, &key, 0, 1, NULL);
+        }
+        if (!UNDEF_P(recursive) && rb_bool_expected(recursive, "recursive", TRUE)) {
+            func = unlink_recursive_internal;
+        }
+    }
+    bool changed = false;
+    VALUE result = apply2files(func, argc, argv, &changed);
+    if (changed) {
+        rb_raise(rb_eRuntimeError, "directory changed during recursive removal: %"PRIsVALUE,
+                 result);
+    }
+    return result;
 }
 
 struct rename_args {
@@ -4606,18 +5192,8 @@ rb_file_s_umask(int argc, VALUE *argv, VALUE _)
 #ifdef __CYGWIN__
 #undef DOSISH
 #endif
-#if defined __CYGWIN__ || defined DOSISH
-#define DOSISH_UNC
-#define DOSISH_DRIVE_LETTER
-#define FILE_ALT_SEPARATOR '\\'
-#endif
-#ifdef FILE_ALT_SEPARATOR
-#define isdirsep(x) ((x) == '/' || (x) == FILE_ALT_SEPARATOR)
-# ifdef DOSISH
+#ifdef DOSISH
 static const char file_alt_separator[] = {FILE_ALT_SEPARATOR, '\0'};
-# endif
-#else
-#define isdirsep(x) ((x) == '/')
 #endif
 
 #ifndef USE_NTFS
@@ -4658,7 +5234,9 @@ has_drive_letter(const char *buf)
     }
 }
 
-#ifndef _WIN32
+#ifdef _WIN32
+# define getcwdofdrv(drv) rb_w32_getcwdofdrv(drv)
+#else
 static VALUE
 getcwdofdrv(int drv)
 {
@@ -4686,6 +5264,7 @@ getcwdofdrv(int drv)
     }
     return drvcwd;
 }
+#endif /* _WIN32 */
 
 static inline int
 not_same_drive(VALUE path, int drive)
@@ -4699,7 +5278,6 @@ not_same_drive(VALUE path, int drive)
         return has_unc(p);
     }
 }
-#endif /* _WIN32 */
 #endif /* DOSISH_DRIVE_LETTER */
 
 static inline char *
@@ -4985,10 +5563,15 @@ rb_home_dir_of(VALUE user, VALUE result)
     }
 #endif
     copy_home_path(result, dir);
+#ifdef HAVE_PWD_H
+    /* dir points into dirname, and copy_home_path may trigger GC while
+     * resizing result before copying from dir. */
+    RB_GC_GUARD(dirname);
+#endif
     return result;
 }
 
-#ifndef _WIN32 /* this encompasses rb_file_expand_path_internal */
+#ifndef _WIN32 /* defined in win32/file.c */
 VALUE
 rb_default_home_dir(VALUE result)
 {
@@ -5051,6 +5634,7 @@ ospath_new(const char *ptr, rb_len_t len, rb_encoding *fsenc)
     return rb_enc_str_new(ptr, len, fsenc);
 #endif
 }
+#endif /* !_WIN32 */
 
 static char *
 append_fspath(VALUE result, VALUE fname, VALUE dirname, rb_encoding **enc, rb_encoding *fsenc)
@@ -5090,13 +5674,63 @@ append_fspath(VALUE result, VALUE fname, VALUE dirname, rb_encoding **enc, rb_en
     return buf + dirlen;
 }
 
+/*
+ * Returns the end of the root at the beginning of +path+.  The callers in
+ * rb_file_expand_path_generic use it for two purposes:
+ *
+ * - With +skip_separators+ true, to find the root of an absolute path,
+ *   which is copied to the result as is.
+ * - With +skip_separators+ false, to find the limit in the result above
+ *   which ".." cannot go.
+ *
+ * On Windows, both are the same, as in GetFullPathNameW: the device prefix
+ * ("\\?\" or "\\.\"), the UNC share ("//host/share"), or the drive
+ * letter ("C:").  +skip_separators+ is ignored, because the separators
+ * following the root must not be copied as is: "//host/share//a" is
+ * "//host/share/a".  rb_file_expand_path_generic collapses them later.
+ *
+ * On the other platforms, they differ, for compatibility:
+ *
+ * - With +skip_separators+ true, the root is the leading separators, so
+ *   "///a" is "///a".
+ * - With +skip_separators+ false, it is the prefix that skipprefix skips,
+ *   which is nothing except on Cygwin, so ".." can go up to the beginning
+ *   and "///a/.." is "/".
+ */
+static const char *
+expand_path_skip_prefix(const char *path, const char *end, bool skip_separators, bool mb_enc, rb_encoding *enc)
+{
+#ifdef _WIN32
+    if (end - path >= 3 && isdirsep(path[0]) && isdirsep(path[1]) &&
+        (path[2] == '?' || path[2] == '.') && (end - path == 3 || isdirsep(path[3]))) {
+        return path + 3;
+    }
+#else
+    if (skip_separators) {
+        while (path < end && isdirsep(*path)) path++;
+        return path;
+    }
+#endif
+    return skipprefix(path, end, mb_enc, enc);
+}
+
+/*
+ * Expands a path without platform-specific APIs.  On Windows,
+ * rb_file_expand_path_internal in win32/file.c normalizes paths with
+ * GetFullPathNameW instead, and uses this when GetFullPathNameW fails.
+ */
 VALUE
-rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_name, VALUE result)
+rb_file_expand_path_generic(VALUE fname, VALUE dname, int abs_mode, int long_name, VALUE result)
 {
     const char *s, *b, *fend;
-    char *buf, *p, *pend, *root;
+    char *buf, *p, *pend;
+    const char *root;
     size_t buflen, bdiff;
     rb_encoding *enc, *fsenc = rb_filesystem_encoding();
+#ifdef _WIN32
+    /* rb_dir_getwd_ospath and getcwdofdrv return UTF-8 strings */
+    fsenc = rb_utf8_encoding();
+#endif
 
     s = StringValuePtr(fname);
     fend = s + RSTRING_LEN(fname);
@@ -5228,11 +5862,13 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
 
         size_t len;
         b = s;
-        do s++; while (s < fend && isdirsep(*s));
+        s = expand_path_skip_prefix(s, fend, true, mb_enc, enc);
         len = s - b;
         p = buf + len;
         BUFCHECK(bdiff >= buflen);
-        memset(buf, '/', len);
+        for (size_t i = 0; i < len; i++) {
+            buf[i] = isdirsep(b[i]) ? '/' : b[i];
+        }
         rb_str_set_len(result, len);
         rb_enc_associate(result, fs_enc_check(result, fname));
     }
@@ -5247,7 +5883,7 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
     rb_str_set_len(result, p-buf+1);
     BUFCHECK(bdiff + 1 >= buflen);
     p[1] = 0;
-    root = skipprefix(buf, p+1, mb_enc, enc);
+    root = expand_path_skip_prefix(buf, p+1, false, mb_enc, enc);
 
     b = s;
     while (s < fend) {
@@ -5290,7 +5926,12 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
           case FILE_ALT_SEPARATOR:
 #endif
             if (s > b) {
-                WITH_ROOTDIFF(BUFCOPY(b, s-b));
+                const char *e = s;
+#if USE_NTFS
+                /* Windows drops a single trailing dot of a path element */
+                if (e[-1] == '.' && !(e - b >= 2 && e[-2] == '.')) e--;
+#endif
+                WITH_ROOTDIFF(BUFCOPY(b, e-b));
                 *p = '/';
             }
             b = ++s;
@@ -5318,6 +5959,18 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
         BUFCOPY(b, s-b);
         rb_str_set_len(result, p-buf);
     }
+#if USE_NTFS
+    /*
+     * Windows drops trailing dots and spaces unless the path ends with a
+     * separator, after resolving "." and "..".
+     */
+    if (!(fend > RSTRING_PTR(fname) && isdirsep(fend[-1]))) {
+        char *e = p;
+        const char *r = expand_path_skip_prefix(buf, p, false, mb_enc, enc);
+        while (p > r && istrailinggarbage(p[-1])) p--;
+        if (p < e && p > r && isdirsep(p[-1])) p--;
+    }
+#endif
     if (p == skiproot(buf, p + !!*p) - 1) p++;
 
     rb_str_set_len(result, p - buf);
@@ -5325,7 +5978,14 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
     ENC_CODERANGE_CLEAR(result);
     return result;
 }
-#endif /* !_WIN32 (this ifdef started above rb_default_home_dir) */
+
+#ifndef _WIN32
+VALUE
+rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_name, VALUE result)
+{
+    return rb_file_expand_path_generic(fname, dname, abs_mode, long_name, result);
+}
+#endif /* !_WIN32 */
 
 static VALUE
 str_shrink(VALUE str)
@@ -8342,31 +9002,31 @@ const char ruby_null_device[] =
  *
  *  These tables summarize:
  *
- *    Read/Write Modes for Existing File
+ *    ┌───────────────────────────────────────────────────────────────┐
+ *    │              Read/Write Modes for Existing File               │
+ *    ├──────┬───────────┬──────────┬──────────┬──────────┬───────────┤
+ *    │ R/W  │ Initial   │          │ Initial  │          │ Initial   │
+ *    │ Mode │ Truncate? │  Read    │ Read Pos │  Write   │ Write Pos │
+ *    ├──────┼───────────┼──────────┼──────────┼──────────┼───────────┤
+ *    │ 'r'  │    No     │ Anywhere │    0     │   Error  │     ─     │
+ *    │ 'w'  │    Yes    │   Error  │    -     │ Anywhere │     0     │
+ *    │ 'a'  │    No     │   Error  │    -     │ End only │    End    │
+ *    │ 'r+' │    No     │ Anywhere │    0     │ Anywhere │     0     │
+ *    │ 'w+' │    Yes    │ Anywhere │    0     │ Anywhere │     0     │
+ *    │ 'a+' │    No     │ Anywhere │   End    │ End only │    End    │
+ *    └──────┴───────────┴──────────┴──────────┴──────────┴───────────┘
  *
- *    |------|-----------|----------|----------|----------|-----------|
- *    | R/W  | Initial   |          | Initial  |          | Initial   |
- *    | Mode | Truncate? |  Read    | Read Pos |  Write   | Write Pos |
- *    |------|-----------|----------|----------|----------|-----------|
- *    | 'r'  |    No     | Anywhere |    0     |   Error  |     -     |
- *    | 'w'  |    Yes    |   Error  |    -     | Anywhere |     0     |
- *    | 'a'  |    No     |   Error  |    -     | End only |    End    |
- *    | 'r+' |    No     | Anywhere |    0     | Anywhere |     0     |
- *    | 'w+' |    Yes    | Anywhere |    0     | Anywhere |     0     |
- *    | 'a+' |    No     | Anywhere |   End    | End only |    End    |
- *    |------|-----------|----------|----------|----------|-----------|
- *
- *    Read/Write Modes for \File To Be Created
- *
- *    |------|----------|----------|----------|-----------|
- *    | R/W  |          | Initial  |          | Initial   |
- *    | Mode |  Read    | Read Pos |  Write   | Write Pos |
- *    |------|----------|----------|----------|-----------|
- *    | 'w'  |   Error  |    -     | Anywhere |     0     |
- *    | 'a'  |   Error  |    -     | End only |     0     |
- *    | 'w+' | Anywhere |    0     | Anywhere |     0     |
- *    | 'a+' | Anywhere |    0     | End only |    End    |
- *    |------|----------|----------|----------|-----------|
+ *    ┌───────────────────────────────────────────────────┐
+ *    │      Read/Write Modes for File To Be Created      │
+ *    ├──────┬──────────┬──────────┬──────────┬───────────┤
+ *    │ R/W  │          │ Initial  │          │ Initial   │
+ *    │ Mode │  Read    │ Read Pos │  Write   │ Write Pos │
+ *    ├──────┼──────────┼──────────┼──────────┼───────────┤
+ *    │ 'w'  │   Error  │    -     │ Anywhere │     0     │
+ *    │ 'a'  │   Error  │    -     │ End only │     0     │
+ *    │ 'w+' │ Anywhere │    0     │ Anywhere │     0     │
+ *    │ 'a+' │ Anywhere │    0     │ End only │    End    │
+ *    └──────┴──────────┴──────────┴──────────┴───────────┘
  *
  *  Note that modes <tt>'r'</tt> and <tt>'r+'</tt> are not allowed
  *  for a non-existent file (exception raised).
@@ -9204,22 +9864,26 @@ Init_File(void)
     /*
      * Document-module: File::Constants
      *
-     * Module +File::Constants+ defines file-related constants.
+     * :markup: markdown
+     *
+     * Module \File::Constants defines file-related constants.
      *
      * There are two families of constants here:
      *
-     * - Those having to do with {file access}[rdoc-ref:File::Constants@File+Access].
-     * - Those having to do with {filename globbing}[rdoc-ref:File::Constants@Filename+Globbing+Constants+-28File-3A-3AFNM_-2A-29].
+     * - Those having to do with [file access](rdoc-ref:File::Constants@File+Access).
+     * - Those having to do with [filename globbing](rdoc-ref:File::Constants@Filename+Globbing+Constants+-28File-3A-3AFNM_-2A-29).
      *
      * \File constants defined for the local process may be retrieved
      * with method File::Constants.constants:
      *
-     *   File::Constants.constants.take(5)
-     *   # => [:RDONLY, :WRONLY, :RDWR, :APPEND, :CREAT]
+     * ```
+     * File::Constants.constants.take(5)
+     * # => [:RDONLY, :WRONLY, :RDWR, :APPEND, :CREAT]
+     * ```
      *
-     * == \File Access
+     * ## \File Access
      *
-     * \File-access constants may be used with optional argument +mode+ in calls
+     * \File-access constants may be used with optional argument `mode` in calls
      * to the following methods:
      *
      * - File.new.
@@ -9234,7 +9898,7 @@ Init_File(void)
      * - StringIO.open.
      * - StringIO#reopen.
      *
-     * === Read/Write Access
+     * ### Read/Write Access
      *
      * Read-write access for a stream
      * may be specified by a file-access constant.
@@ -9246,34 +9910,40 @@ Init_File(void)
      * - File::RDONLY:
      *   Specifies the stream should be opened for reading only:
      *
+     *     ```
      *     filepath = '/tmp/t.tmp'
      *     f = File.new(filepath, File::RDONLY)
      *     f.write('Foo') # Raises IOError (not opened for writing).
+     *     ```
      *
      * - File::WRONLY:
      *   Specifies that the stream should be opened for writing only:
      *
+     *     ```
      *     f = File.new(filepath, File::WRONLY)
      *     f.read # Raises IOError (not opened for reading).
+     *     ```
      *
      * - File::RDWR:
      *   Specifies that the stream should be opened
      *   for both reading and writing:
      *
+     *     ```
      *     f = File.new(filepath, File::RDWR)
      *     f.write('Foo') # => 3
      *     f.rewind       # => 0
      *     f.read         # => "Foo"
+     *     ```
      *
-     * === \File Positioning
+     * ### \File Positioning
      *
      * - File::APPEND:
      *   Specifies that the stream should be opened
      *   in append mode.
      *
-     *   Before each write operation, the position is set to end-of-stream.
-     *   The modification of the position and the following write operation
-     *   are performed as a single atomic step.
+     *     Before each write operation, the position is set to end-of-stream.
+     *     The modification of the position and the following write operation
+     *     are performed as a single atomic step.
      *
      * - File::TRUNC:
      *   Specifies that the stream should be truncated
@@ -9282,40 +9952,40 @@ Init_File(void)
      *   it is to be truncated to position zero;
      *   its ctime and mtime are updated.
      *
-     * There is no effect on a FIFO special file or a terminal device.
-     * The effect on other file types is implementation-defined.
-     * The result of using File::TRUNC with File::RDONLY is undefined.
+     *     There is no effect on a FIFO special file or a terminal device.
+     *     The effect on other file types is implementation-defined.
+     *     The result of using File::TRUNC with File::RDONLY is undefined.
      *
-     * === Creating and Preserving
+     * ### Creating and Preserving
      *
      * - File::CREAT:
      *   Specifies that the stream should be created
      *   if it does not already exist.
      *
-     *   If the file exists:
+     *     If the file exists:
      *
      *     - Raise an exception if File::EXCL is also specified.
      *     - Otherwise, do nothing.
      *
-     *   If the file does not exist, then it is created.
-     *   Upon successful completion, the atime, ctime, and mtime of the file are updated,
-     *   and the ctime and mtime of the parent directory are updated.
+     *     If the file does not exist, then it is created.
+     *     Upon successful completion, the atime, ctime, and mtime of the file are updated,
+     *     and the ctime and mtime of the parent directory are updated.
      *
      * - File::EXCL:
      *   Specifies that the stream should not already exist;
      *   If flags File::CREAT and File::EXCL are both specified
      *   and the stream already exists, an exception is raised.
      *
-     *   The check for the existence and creation of the file is performed as an
-     *   atomic operation.
+     *     The check for the existence and creation of the file is performed as an
+     *     atomic operation.
      *
-     *   If both File::EXCL and File::CREAT are specified and the path names a symbolic link,
-     *   an exception is raised regardless of the contents of the symbolic link.
+     *     If both File::EXCL and File::CREAT are specified and the path names a symbolic link,
+     *     an exception is raised regardless of the contents of the symbolic link.
      *
-     *   If File::EXCL is specified and File::CREAT is not specified,
-     *   the result is undefined.
+     *     If File::EXCL is specified and File::CREAT is not specified,
+     *     the result is undefined.
      *
-     * === POSIX \File \Constants
+     * ### POSIX \File \Constants
      *
      * Some file-access constants are defined only on POSIX-compliant systems;
      * those are:
@@ -9367,33 +10037,33 @@ Init_File(void)
      *   Specifies that if the stream is a terminal device,
      *   that device does not become the controlling terminal for the process.
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
      * - File::DIRECT:
      *   Requests that cache effects of the I/O to and from the stream
      *   be minimized.
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
      * - File::NOATIME:
      *   Specifies that act of opening the stream
      *   should not modify its access time (atime).
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
      * - File::NOFOLLOW:
      *   Specifies that if path is a symbolic link,
      *   it should not be followed.
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
      * - File::TMPFILE:
      *   Specifies that the opened stream
      *   should be a new temporary file.
      *
-     *   Defined only for POSIX-compliant systems.
+     *     Defined only for POSIX-compliant systems.
      *
-     * === Other File-Access \Constants
+     * ### Other File-Access \Constants
      *
      * - File::NONBLOCK:
      *   When possible, the file is opened in nonblocking mode.
@@ -9407,13 +10077,13 @@ Init_File(void)
      *   Enables other processes to open the stream
      *   with delete access.
      *
-     *   Windows only.
+     *     Windows only.
      *
-     *   If the stream is opened for (local) delete access without File::SHARE_DELETE,
-     *   and another process attempts to open it with delete access,
-     *   the attempt fails and the stream is not opened for that process.
+     *     If the stream is opened for (local) delete access without File::SHARE_DELETE,
+     *     and another process attempts to open it with delete access,
+     *     the attempt fails and the stream is not opened for that process.
      *
-     * == Locking
+     * ## Locking
      *
      * Four file constants relate to stream locking;
      * see File#flock:
@@ -9433,9 +10103,9 @@ Init_File(void)
      * - File::LOCK_UN:
      *   Specifies that the stream is not to be locked.
      *
-     * == Filename Globbing \Constants (File::FNM_*)
+     * ## Filename Globbing \Constants (File::FNM_*)
      *
-     * Filename-globbing constants may be used with optional argument +flags+
+     * Filename-globbing constants may be used with optional argument `flags`
      * in calls to the following methods:
      *
      * - Dir.glob.
@@ -9452,45 +10122,47 @@ Init_File(void)
      *
      * - File::FNM_DOTMATCH:
      *   Makes the <tt>'*'</tt> pattern
-     *   match a filename starting with <tt>'.'</tt>.
+     *   match a filename starting with `'.'`.
      *
      * - File::FNM_EXTGLOB:
-     *   Enables pattern <tt>'{a,b}'</tt>,
+     *   Enables pattern `'{a,b}'`,
      *   which matches pattern '_a_' and pattern '_b_';
      *   behaves like
      *   a {regexp union}[rdoc-ref:Regexp.union]
-     *   (e.g., <tt>'(?:a|b)'</tt>):
+     *   (e.g., `'(?:a|b)'`):
      *
+     *     ```
      *     pattern = '{LEGAL,BSDL}'
      *     Dir.glob(pattern)      # => ["LEGAL", "BSDL"]
      *     Pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
      *     pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
+     *     ```
      *
      * - File::FNM_NOESCAPE:
-     *   Disables <tt>'\'</tt> escaping.
+     *   Disables `'\'` escaping.
      *
      * - File::FNM_PATHNAME:
-     *   Specifies that patterns <tt>'*'</tt> and <tt>'?'</tt>
+     *   Specifies that patterns `'*'` and `'?'`
      *   do not match the directory separator
      *   (the value of constant File::SEPARATOR).
      *
      * - File::FNM_SHORTNAME:
      *   Allows patterns to match short names if they exist.
      *
-     *   Windows only.
+     *     Windows only.
      *
      * - File::FNM_SYSCASE:
      *   Specifies that case sensitivity
      *   is the same as in the underlying operating system;
      *   effective for File.fnmatch, but not Dir.glob.
      *
-     * == Other \Constants
+     * ## Other \Constants
      *
      * - File::NULL:
      *   Contains the string value of the null device:
      *
-     *   - On a Unix-like OS, <tt>'/dev/null'</tt>.
-     *   - On Windows, <tt>'NUL'</tt>.
+     *   - On a Unix-like OS, `'/dev/null'`.
+     *   - On Windows, `'NUL'`.
      *
      */
     rb_mFConst = rb_define_module_under(rb_cFile, "Constants");

@@ -945,6 +945,40 @@ if defined? Zlib
       zd.finish
     end
 
+    def test_deflate_in_progress
+      zd = Zlib::Deflate.new
+      s = Random.new(0).bytes(100_000)
+      zd.deflate(s, Zlib::FINISH) do
+        assert_raise(Zlib::InProgressError) { zd.close }
+        assert_raise(Zlib::InProgressError) { zd.reset }
+        assert_raise(Zlib::InProgressError) { zd.flush_next_in }
+        assert_raise(Zlib::InProgressError) { zd.flush_next_out }
+        assert_raise(Zlib::InProgressError) { zd.avail_out = 10 }
+        assert_raise(Zlib::InProgressError) { zd.params(1, Zlib::DEFAULT_STRATEGY) }
+        assert_raise(Zlib::InProgressError) { zd.set_dictionary("foo") }
+        assert_raise(Zlib::InProgressError) { zd.dup }
+        break
+      end
+      zd.finish
+    end
+
+    def test_inflate_in_progress
+      zi = Zlib::Inflate.new
+      s = Zlib.deflate(Random.new(0).bytes(100_000))
+      zi.inflate(s) do
+        assert_raise(Zlib::InProgressError) { zi.close }
+        assert_raise(Zlib::InProgressError) { zi.reset }
+        assert_raise(Zlib::InProgressError) { zi.flush_next_in }
+        assert_raise(Zlib::InProgressError) { zi.flush_next_out }
+        assert_raise(Zlib::InProgressError) { zi.avail_out = 10 }
+        assert_raise(Zlib::InProgressError) { zi.sync("foo") }
+        assert_raise(Zlib::InProgressError) { zi.sync_point? }
+        assert_raise(Zlib::InProgressError) { zi.set_dictionary("foo") }
+        break
+      end
+      zi.close
+    end
+
     def test_recursive_inflate
       original_gc_stress = GC.stress
       GC.stress = true
@@ -1907,6 +1941,27 @@ if defined? Zlib
   end
 
   class TestZlibGzipWriter < Test::Unit::TestCase
+    def test_close_while_writing_in_another_thread
+      gz = Zlib::GzipWriter.new(StringIO.new(+""))
+      s = Random.new(0).bytes(1_000_000)
+      q = Thread::Queue.new
+      th = Thread.new do
+        gz.write(s)
+        q << true
+        10.times { gz.write(s) }
+      rescue Zlib::GzipFile::Error, Zlib::InProgressError
+      end
+      q.pop
+      begin
+        gz.close
+      rescue Zlib::InProgressError
+        Thread.pass
+        retry
+      end
+      th.join
+      assert_predicate(gz, :closed?)
+    end
+
     def test_invalid_new
       assert_raise(NoMethodError, "[ruby-dev:23228]") { Zlib::GzipWriter.new(nil).close }
       assert_raise(NoMethodError, "[ruby-dev:23344]") { Zlib::GzipWriter.new(true).close }

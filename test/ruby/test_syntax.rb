@@ -1929,6 +1929,11 @@ eom
     assert_valid_syntax('while def foo a = tap do end; end; break; end')
   end
 
+  def test_redo_in_modifier_loop_body_before_endless_method_condition
+    assert_valid_syntax('(redo) while (def f = 1)', parser: :*)
+    assert_syntax_error('def f; redo; end', /Invalid redo/, parser: :*)
+  end
+
   def test_classdef_in_cond
     assert_valid_syntax('while class Foo; tap do end; end; break; end')
     assert_valid_syntax('while class Foo a = tap do end; end; break; end')
@@ -1939,6 +1944,12 @@ eom
     assert_valid_syntax('until -> do tap do end end do end', parser: :*)
     assert_valid_syntax('for x in -> do tap do end end do end', parser: :*)
     assert_valid_syntax('while -> a = -> do tap do end end do end; break; end', parser: :*)
+  end
+
+  def test_numbered_parameter_after_nested_block_using_it
+    assert_syntax_error("tap { it; it = it; (m do end) ? it : _2 }",
+                        /numbered parameters are not allowed when 'it' is already used/,
+                        parser: :*)
   end
 
   def test_while_until_conditional_bug_22002
@@ -2040,6 +2051,9 @@ eom
     assert_valid_syntax("proc {def foo(_);end;_1}")
     assert_valid_syntax("p { [_1 **2] }")
     assert_valid_syntax("proc {_1;def foo();end;_1}")
+
+    assert_syntax_error('m do _9; ->{ /(?<_1>)/ =~ g } end', /_1 is reserved for numbered parameter/)
+    assert_syntax_error('->{ _9; ->(a, (b, _9)) do end }', /_9 is reserved for numbered parameter/)
   end
 
   def test_it

@@ -91,6 +91,39 @@ RSpec.describe "bundle fund" do
     expect(out).to_not include("myrack-obama")
   end
 
+  it "replaces control characters in the funding URI" do
+    build_repo2 do
+      build_gem "has_escaped_funding" do |s|
+        s.metadata = { "funding_uri" => "https://example.com/funding\e]52;c;Zm9v\a" }
+      end
+    end
+
+    install_gemfile <<-G
+      source "https://gem.repo2"
+      gem 'has_escaped_funding'
+    G
+
+    bundle "fund"
+
+    expect(out).to include("* has_escaped_funding (1.0)\n  Funding: https://example.com/funding.]52;c;Zm9v.")
+    expect(out).not_to include("\e")
+  end
+
+  it "prints a funding URI with invalid bytes", rubygems: ">= 3.6.0" do
+    build_git "foo" do |s|
+      s.metadata = { "funding_uri" => "https://example.com/foo\xE9" }
+    end
+
+    install_gemfile <<-G
+      source "https://gem.repo2"
+      gem "foo", :git => "#{lib_path("foo-1.0")}"
+    G
+
+    bundle "fund"
+
+    expect(out).to include("* foo (1.0)\n  Funding: https://example.com/foo\u{FFFD}")
+  end
+
   it "prints message if none of the gems have fund information" do
     install_gemfile <<-G
       source "https://gem.repo2"

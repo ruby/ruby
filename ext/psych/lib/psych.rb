@@ -296,6 +296,17 @@ module Psych
   #
   # Now the Date class can be loaded in addition to the classes listed above.
   #
+  # Instance variables are not restored on String or Hash objects unless
+  # String or Hash is listed in +permitted_classes+; otherwise a
+  # Psych::DisallowedInstanceVariables exception is raised.
+  #
+  # Permitting a class lets the YAML set arbitrary instance variables on
+  # instances of that class.  Each new instance variable name creates a
+  # symbol that is never garbage collected, so untrusted input loaded with
+  # +permitted_classes+ can grow memory without bound.  Validate untrusted
+  # YAML against a schema before loading it, for example with the
+  # yaml-schema gem (https://github.com/tenderlove/yaml-schema).
+  #
   # Aliases can be explicitly allowed by changing the +aliases+ keyword argument.
   # For example:
   #

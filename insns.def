@@ -362,7 +362,7 @@ putspecialobject
 (rb_num_t value_type)
 ()
 (VALUE val)
-// attr bool leaf = (value_type == VM_SPECIAL_OBJECT_VMCORE); /* others may raise when allocating singleton */
+// attr bool leaf = (value_type == VM_SPECIAL_OBJECT_VMCORE || value_type == VM_SPECIAL_OBJECT_UNSET); /* others may raise when allocating singleton */
 {
     enum vm_special_object_type type;
 
@@ -938,23 +938,20 @@ opt_new
     bool is_cfunc = cfunc_p(cme);
     if (is_cfunc && cfunc_equal(cme, rb_class_new_instance_pass_kw)) {
         RB_DEBUG_COUNTER_INC(opt_new_hit);
-        val = rb_obj_alloc(val);
+        val = rb_obj_alloc(val); // rb_obj_alloc will raise TypeError if `val` is a singleton class.
         TOPN(argc) = val;
         TOPN(argc + 1) = val;
     }
-    else if (is_cfunc && cfunc_equal(cme, rb_hash_s_new)) {
+    // But specialized allocator won't checkf or singleton class, so we must check.
+    else if (is_cfunc && cfunc_equal(cme, rb_hash_s_new) && !RCLASS_SINGLETON_P(val)) {
         RB_DEBUG_COUNTER_INC(opt_new_hit);
 
-        rb_len_t capa = 0;
         VALUE capacity = vm_call_get_kwarg(reg_cfp, cd, idCapacity);
-        if (FIXNUM_P(capacity)) {
-            capa = NUM2LEN(capacity);
-        }
-        val = rb_hash_alloc_capa(val, capa);
+        val = rb_hash_alloc_with_capacity_estimate(val, capacity);
         TOPN(argc) = val;
         TOPN(argc + 1) = val;
     }
-    else if (is_cfunc && cfunc_equal(cme, rb_str_s_new)) {
+    else if (is_cfunc && cfunc_equal(cme, rb_str_s_new) && !RCLASS_SINGLETON_P(val)) {
         VALUE capacity = Qundef, encoding = Qundef;
         if (!(vm_ci_flag(cd->ci) & VM_CALL_ARGS_SIMPLE)) {
             capacity = vm_call_get_kwarg(reg_cfp, cd, idCapacity);
@@ -1374,11 +1371,11 @@ branchnil_without_ints
 /* run iseq only once */
 DEFINE_INSN
 once
-(ISEQ iseq, ISE ise)
+(ISEQ iseq, VALUE once_storage)
 ()
 (VALUE val)
 {
-    val = vm_once_dispatch(ec, iseq, ise);
+    val = vm_once_dispatch(ec, iseq, once_storage);
 }
 
 /* case dispatcher, jump by table if possible */

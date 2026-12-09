@@ -4,7 +4,6 @@
 #include "prism/compiler/inline.h"
 #include "prism/compiler/unused.h"
 
-#include "prism/internal/assert.h"
 #include "prism/internal/bit.h"
 #include "prism/internal/diagnostic.h"
 #include "prism/internal/encoding.h"
@@ -44,34 +43,6 @@ pm_strpbrk_invalid_multibyte_char(pm_parser_t *parser, const uint8_t *source) {
         PM_ERR_INVALID_MULTIBYTE_CHAR,
         pm_encoding_string(parser->encoding)
     );
-}
-
-/**
- * Set the explicit encoding for the parser to the current encoding.
- */
-static PRISM_INLINE void
-pm_strpbrk_explicit_encoding_set(pm_parser_t *parser, uint32_t start, uint32_t length) {
-    if (parser->explicit_encoding != NULL) {
-        if (parser->explicit_encoding == parser->encoding) {
-            /* Okay, we already locked to this encoding. */
-        } else if (parser->explicit_encoding == PM_ENCODING_UTF_8_ENTRY) {
-            /* Not okay, we already found a Unicode escape sequence and this
-             * conflicts. */
-            pm_diagnostic_list_append_slice(
-                &parser->metadata_arena,
-                &parser->error_list,
-                start,
-                length,
-                PM_ERR_MIXED_ENCODING,
-                pm_encoding_string(parser->encoding)
-            );
-        } else {
-            /* Should not be anything else. */
-            PRISM_ASSERT(false && "unreachable");
-        }
-    }
-
-    parser->explicit_encoding = parser->encoding;
 }
 
 /**
@@ -354,7 +325,7 @@ pm_strpbrk_ascii_8bit(pm_parser_t *parser, const uint8_t *source, const uint8_t 
             return source + index;
         }
 
-        if (mode == PM_STRPBRK_STRING && source[index] >= 0x80) pm_strpbrk_explicit_encoding_set(parser, (uint32_t) (source + index - parser->start), 1);
+        if (mode == PM_STRPBRK_STRING && source[index] >= 0x80) pm_parser_explicit_encoding_set(parser, (uint32_t) (source + index - parser->start), 1);
         index++;
     }
 
@@ -377,7 +348,7 @@ pm_strpbrk_multi_byte(pm_parser_t *parser, const uint8_t *source, const uint8_t 
             index++;
         } else {
             size_t width = pm_encoding_char_width(encoding, source + index, (ptrdiff_t) (maximum - index));
-            if (mode == PM_STRPBRK_STRING) pm_strpbrk_explicit_encoding_set(parser, (uint32_t) (source + index - parser->start), (uint32_t) (width == 0 ? 1 : width));
+            if (mode == PM_STRPBRK_STRING) pm_parser_explicit_encoding_set(parser, (uint32_t) (source + index - parser->start), (uint32_t) (width == 0 ? 1 : width));
 
             if (width > 0) {
                 index += width;
@@ -422,7 +393,7 @@ pm_strpbrk_single_byte(pm_parser_t *parser, const uint8_t *source, const uint8_t
             index++;
         } else {
             size_t width = pm_encoding_char_width(encoding, source + index, (ptrdiff_t) (maximum - index));
-            if (mode == PM_STRPBRK_STRING) pm_strpbrk_explicit_encoding_set(parser, (uint32_t) (source + index - parser->start), (uint32_t) (width == 0 ? 1 : width));
+            if (mode == PM_STRPBRK_STRING) pm_parser_explicit_encoding_set(parser, (uint32_t) (source + index - parser->start), (uint32_t) (width == 0 ? 1 : width));
 
             if (width > 0) {
                 index += width;
