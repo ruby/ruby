@@ -552,6 +552,41 @@ class TestGemDependencyInstaller < Gem::TestCase
     assert_empty quick_gemspec_fetches
   end
 
+  def test_install_compact_index_api_refetches_cached_gem_with_other_checksum
+    _, other_gem = util_gem "a", 1 do |s|
+      s.summary = "a from another source"
+    end
+    other_data = Gem.read_binary other_gem
+
+    a1, a1_gem = util_gem "a", 1
+    File.binwrite File.join(@cache_dir, a1.file_name), other_data
+
+    util_setup_compact_index a1, checksums: { a1.original_name => Digest::SHA256.file(a1_gem).hexdigest }
+    add_to_fetcher a1, a1_gem
+    util_remote_fetcher_from_fake
+
+    inst = Gem::DependencyInstaller.new
+    inst.install "a"
+
+    assert_includes @fetcher.paths, "#{@gem_repo}gems/#{a1.file_name}"
+    assert_equal a1.summary, inst.installed_gems.first.summary
+    assert_equal Gem.read_binary(a1_gem), Gem.read_binary(File.join(@cache_dir, a1.file_name))
+  end
+
+  def test_install_compact_index_api_uses_cached_gem_with_matching_checksum
+    a1, a1_gem = util_gem "a", 1
+    FileUtils.cp a1_gem, @cache_dir
+
+    util_setup_compact_index a1, checksums: { a1.original_name => Digest::SHA256.file(a1_gem).hexdigest }
+    util_remote_fetcher_from_fake
+
+    inst = Gem::DependencyInstaller.new
+    inst.install "a"
+
+    assert_equal %w[a-1], inst.installed_gems.map(&:full_name)
+    refute_includes @fetcher.paths, "#{@gem_repo}gems/#{a1.file_name}"
+  end
+
   def test_install_local_subdir
     util_setup_gems
 
@@ -1225,5 +1260,19 @@ class TestGemDependencyInstaller < Gem::TestCase
     @d2, @d2_gem = util_gem "d", "2"
 
     util_setup_spec_fetcher(@d1, @d2)
+  end
+
+  # Gem::FakeFetcher#download always fetches, so the cache handling of
+  # Gem::RemoteFetcher#download needs a real fetcher answering from the fake.
+  def util_remote_fetcher_from_fake
+    fake = @fetcher
+    fetcher = Gem::RemoteFetcher.new
+    fetcher.define_singleton_method(:fetch_path) do |uri, mtime = nil, head = false|
+      fake.fetch_path uri, mtime, head
+    end
+    fetcher.define_singleton_method(:request) do |uri, request_class, last_modified = nil, &block|
+      fake.request uri, request_class, last_modified, &block
+    end
+    Gem::RemoteFetcher.fetcher = fetcher
   end
 end
