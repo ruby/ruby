@@ -2604,6 +2604,165 @@ static const char INFSTR[] = "Infinity";
 static const char NANSTR[] = "NaN";
 static const char ZEROSTR[] = "0";
 
+static int
+dtoa_decimal_exponent(double value, double mantissa, int exponent, int *needs_check)
+{
+    /* log(x)   ~=~ log(1.5) + (x-1.5)/1.5
+     * log10(x)  =  log(x) / log(10)
+     *      ~=~ log(1.5)/log(10) + (x-1.5)/(1.5*log(10))
+     * log10(value) = exponent*log(2)/log(10) + log10(mantissa)
+     *
+     * This suggests computing an approximation k to log10(d) by
+     *
+     * k = exponent*0.301029995663981
+     *  + ( (mantissa-1.5)*0.289529654602168 + 0.176091259055681 );
+     *
+     * We want k to be too large rather than too small.
+     * The error in the first-order Taylor series approximation
+     * is in our favor, so we just round up the constant enough
+     * to compensate for any error in the multiplication of
+     * exponent by 0.301029995663981; since |exponent| <= 1077,
+     * and 1077 * 0.30103 * 2^-52 ~=~ 7.2e-14,
+     * adding 1e-13 to the constant term more than suffices.
+     * Hence we adjust the constant term to 0.1760912590558.
+     * (We could get a more accurate k by invoking log10,
+     *  but this is probably not worthwhile.)
+     */
+    double ds = (mantissa - 1.5) * 0.289529654602168 + 0.1760912590558
+                + exponent * 0.301029995663981;
+    int k = (int)ds;
+    if (ds < 0. && ds != k)
+        k--;
+    *needs_check = 1;
+    if (k >= 0 && k <= Ten_pmax) {
+        if (value < tens[k])
+            k--;
+        *needs_check = 0;
+    }
+    return k;
+}
+
+static int
+dtoa_quick_scale(double_u *value, int *exponent, int k_check, int *digits, int ilim1, double_u *error)
+{
+    double_u d = *value, eps;
+    int k = *exponent, ilim = *digits;
+    int i = 0, j, j1, ieps = 2; /* conservative */
+    double ds;
+
+    if (k > 0) {
+        ds = tens[k&0xf];
+        j = k >> 4;
+        if (j & Bletch) {
+            /* prevent overflows */
+            j &= Bletch - 1;
+            dval(d) /= bigtens[n_bigtens-1];
+            ieps++;
+        }
+        for (; j; j >>= 1, i++)
+            if (j & 1) {
+                ieps++;
+                ds *= bigtens[i];
+            }
+        dval(d) /= ds;
+    }
+    else if ((j1 = -k) != 0) {
+        dval(d) *= tens[j1 & 0xf];
+        for (j = j1 >> 4; j; j >>= 1, i++)
+            if (j & 1) {
+                ieps++;
+                dval(d) *= bigtens[i];
+            }
+    }
+    if (k_check && dval(d) < 1. && ilim > 0) {
+        if (ilim1 <= 0)
+            return 0;
+        ilim = ilim1;
+        k--;
+        dval(d) *= 10.;
+        ieps++;
+    }
+    dval(eps) = ieps*dval(d) + 7.;
+    word0(eps) -= (P-1)*Exp_msk1;
+    *value = d;
+    *exponent = k;
+    *digits = ilim;
+    *error = eps;
+    return 1;
+}
+
+/* Generate the requested digits. A zero result marks the historical
+ * near-midpoint case, where dtoa treats the last digit as a tie. */
+static int
+dtoa_quick_precision(double_u d, double_u eps, int ilim, char **end)
+{
+    dval(eps) *= tens[ilim - 1];
+    for (int i = 1;; i++, dval(d) *= 10.) {
+        Long digit = (Long)dval(d);
+        if (!(dval(d) -= digit))
+            ilim = i;
+        *(*end)++ = '0' + (int)digit;
+        if (i == ilim) {
+            if (dval(d) > 0.5 + dval(eps)) return 1;
+            if (dval(d) < 0.5 - dval(eps)) return -1;
+            return 0;
+        }
+    }
+}
+
+#if SIZEOF_DOUBLE == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024 && FLT_RADIX == 2
+/* Called for finite magnitudes and sprintf's precision modes only. */
+static int
+dtoa_near_midpoint(double magnitude, int mode, int ndigits)
+{
+#if defined(Check_FLT_ROUNDS) || defined(SET_INEXACT) || defined(Sudden_Underflow)
+    /* These configurations depend on the floating-point environment. */
+    return 1;
+#else
+    if (magnitude == 0. || (mode == 2 && ndigits > Quick_max))
+        return 0;
+
+    int exponent, k_check;
+    double mantissa = frexp(magnitude, &exponent);
+    /* dtoa normalizes subnormals using the top 32 significand bits. */
+    if (magnitude < DBL_MIN)
+        mantissa = ldexp(floor(ldexp(mantissa, 32)), -32);
+    int k = dtoa_decimal_exponent(magnitude, 2 * mantissa, exponent - 1, &k_check);
+    int ilim;
+    if (mode == 3) {
+        if (ndigits <= -k - 1 || ndigits > Quick_max - k - 1)
+            return 0;
+        ilim = ndigits + k + 1;
+    }
+    else {
+        ilim = ndigits > 0 ? ndigits : 1;
+    }
+
+    double_u d, eps;
+    dval(d) = magnitude;
+    int ilim1 = mode == 3 ? ilim - 1 : ilim;
+    if (!dtoa_quick_scale(&d, &k, k_check, &ilim, ilim1, &eps))
+        return 0;
+    char digits[Quick_max], *end = digits;
+    return dtoa_quick_precision(d, eps, ilim, &end) == 0;
+#endif
+}
+
+/* Keep the original digits when sprintf can observe dtoa's handling of an
+ * approximate tie (Bug #22730). All other precision requests can use zmij. */
+char *
+ruby_dtoa_legacy_digits(double value, int mode, int ndigits, int *decpt, int *sign, char **rve)
+{
+    if (mode == 2 || (mode == 3 && ndigits >= 0)) {
+        if (!isfinite(value) || !dtoa_near_midpoint(fabs(value), mode, ndigits))
+            return NULL;
+    }
+    char *digits = dtoa(value, mode, ndigits, decpt, sign, rve);
+    if (!digits) rb_memerror();
+    return digits;
+}
+#endif
+
 /* dtoa for IEEE arithmetic (dmg): convert double to ASCII string.
  *
  * Inspired by "How to Print Floating-Point Numbers Accurately" by
@@ -2675,7 +2834,7 @@ dtoa(double d_, int mode, int ndigits, int *decpt, int *sign, char **rve)
         to hold the suppressed trailing zeros.
     */
 
-    int bbits, b2, b5, be, dig, i, ieps, ilim, ilim0, ilim1,
+    int bbits, b2, b5, be, dig, i, ilim, ilim0, ilim1,
         j, j1, k, k0, k_check, leftright, m2, m5, s2, s5,
         spec_case, try_quick, half = 0;
     Long L;
@@ -2764,28 +2923,6 @@ dtoa(double d_, int mode, int ndigits, int *decpt, int *sign, char **rve)
             dval(d2) /= 1 << j;
 #endif
 
-        /* log(x)   ~=~ log(1.5) + (x-1.5)/1.5
-         * log10(x)  =  log(x) / log(10)
-         *      ~=~ log(1.5)/log(10) + (x-1.5)/(1.5*log(10))
-         * log10(d) = (i-Bias)*log(2)/log(10) + log10(d2)
-         *
-         * This suggests computing an approximation k to log10(d) by
-         *
-         * k = (i - Bias)*0.301029995663981
-         *  + ( (d2-1.5)*0.289529654602168 + 0.176091259055681 );
-         *
-         * We want k to be too large rather than too small.
-         * The error in the first-order Taylor series approximation
-         * is in our favor, so we just round up the constant enough
-         * to compensate for any error in the multiplication of
-         * (i - Bias) by 0.301029995663981; since |i - Bias| <= 1077,
-         * and 1077 * 0.30103 * 2^-52 ~=~ 7.2e-14,
-         * adding 1e-13 to the constant term more than suffices.
-         * Hence we adjust the constant term to 0.1760912590558.
-         * (We could get a more accurate k by invoking log10,
-         *  but this is probably not worthwhile.)
-         */
-
         i -= Bias;
 #ifdef IBM
         i <<= 2;
@@ -2806,16 +2943,7 @@ dtoa(double d_, int mode, int ndigits, int *decpt, int *sign, char **rve)
         denorm = 1;
     }
 #endif
-    ds = (dval(d2)-1.5)*0.289529654602168 + 0.1760912590558 + i*0.301029995663981;
-    k = (int)ds;
-    if (ds < 0. && ds != k)
-        k--;    /* want k = floor(ds) */
-    k_check = 1;
-    if (k >= 0 && k <= Ten_pmax) {
-        if (dval(d) < tens[k])
-            k--;
-        k_check = 0;
-    }
+    k = dtoa_decimal_exponent(dval(d), dval(d2), i, &k_check);
     j = bbits - i - 1;
     if (j >= 0) {
         b2 = 0;
@@ -2894,45 +3022,11 @@ dtoa(double d_, int mode, int ndigits, int *decpt, int *sign, char **rve)
 
         /* Try to get by with floating-point arithmetic. */
 
-        i = 0;
         dval(d2) = dval(d);
         k0 = k;
         ilim0 = ilim;
-        ieps = 2; /* conservative */
-        if (k > 0) {
-            ds = tens[k&0xf];
-            j = k >> 4;
-            if (j & Bletch) {
-                /* prevent overflows */
-                j &= Bletch - 1;
-                dval(d) /= bigtens[n_bigtens-1];
-                ieps++;
-            }
-            for (; j; j >>= 1, i++)
-                if (j & 1) {
-                    ieps++;
-                    ds *= bigtens[i];
-                }
-            dval(d) /= ds;
-        }
-        else if ((j1 = -k) != 0) {
-            dval(d) *= tens[j1 & 0xf];
-            for (j = j1 >> 4; j; j >>= 1, i++)
-                if (j & 1) {
-                    ieps++;
-                    dval(d) *= bigtens[i];
-                }
-        }
-        if (k_check && dval(d) < 1. && ilim > 0) {
-            if (ilim1 <= 0)
-                goto fast_failed;
-            ilim = ilim1;
-            k--;
-            dval(d) *= 10.;
-            ieps++;
-        }
-        dval(eps) = ieps*dval(d) + 7.;
-        word0(eps) -= (P-1)*Exp_msk1;
+        if (!dtoa_quick_scale(&d, &k, k_check, &ilim, ilim1, &eps))
+            goto fast_failed;
         if (ilim == 0) {
             S = mhi = 0;
             dval(d) -= 5.;
@@ -2964,28 +3058,17 @@ dtoa(double d_, int mode, int ndigits, int *decpt, int *sign, char **rve)
         }
         else {
 #endif
-            /* Generate ilim digits, then fix them up. */
-            dval(eps) *= tens[ilim-1];
-            for (i = 1;; i++, dval(d) *= 10.) {
-                L = (Long)(dval(d));
-                if (!(dval(d) -= L))
-                    ilim = i;
-                *s++ = '0' + (int)L;
-                if (i == ilim) {
-                    if (dval(d) > 0.5 + dval(eps))
-                        goto bump_up;
-                    else if (dval(d) < 0.5 - dval(eps)) {
-                        while (*--s == '0') ;
-                        s++;
-                        goto ret1;
-                    }
-                    half = 1;
-                    if ((*(s-1) - '0') & 1) {
-                        goto bump_up;
-                    }
-                    break;
-                }
+            int direction = dtoa_quick_precision(d, eps, ilim, &s);
+            if (direction > 0)
+                goto bump_up;
+            if (direction < 0) {
+                while (*--s == '0') ;
+                s++;
+                goto ret1;
             }
+            half = 1;
+            if ((s[-1] - '0') & 1)
+                goto bump_up;
 #ifndef No_leftright
         }
 #endif

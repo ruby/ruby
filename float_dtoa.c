@@ -21,10 +21,9 @@ ruby_zmij_dtoa(double value, int mode, int ndigits, int *decpt, int *sign, char 
     int before_point = 0, exponent = 0, exponent_sign = 1;
     size_t length;
 
-    /* sprintf requests significant digits (mode 2) or fractional digits (mode 3). */
-    if ((mode != 2 && mode != 3) || (mode == 3 && ndigits < 0)) {
-        return ruby_dtoa(value, mode, ndigits, decpt, sign, rve);
-    }
+    /* Preserve dtoa's near-midpoint rounding, including trailing zeros in %g. */
+    char *legacy = ruby_dtoa_legacy_digits(value, mode, ndigits, decpt, sign, rve);
+    if (legacy) return legacy;
     *sign = signbit(value) ? 1 : 0;
     if (!isfinite(value)) {
         const char *special = isnan(value) ? "NaN" : "Infinity";

@@ -21,6 +21,8 @@ char *ruby_dtoa(double d_, int mode, int ndigits, int *decpt, int *sign, char **
 char *ruby_hdtoa(double d, const char *xdigs, int ndigits, int *decpt, int *sign, char **rve);
 
 RUBY_SYMBOL_EXPORT_BEGIN
+/* util.c: returns NULL when zmij can supply the precision digits. */
+char *ruby_dtoa_legacy_digits(double value, int mode, int ndigits, int *decpt, int *sign, char **rve);
 /* float_dtoa.c: the result has the same ownership and layout as ruby_dtoa(). */
 char *ruby_zmij_dtoa(double value, int mode, int ndigits, int *decpt, int *sign, char **rve);
 /* float_zmij.c: finite binary64, digits in [return value, *end). */
