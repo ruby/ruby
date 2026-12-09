@@ -5255,8 +5255,10 @@ gc_sweep_register_free_slot(rb_objspace_t *objspace, struct heap_page *page, str
     rb_asan_unpoison_object(p, false);
     /* A slot that was already free reads 0 here. Skipping the store keeps the sweep from
      * possibly dirtying a page */
-    (void)VALGRIND_MAKE_MEM_DEFINED(&((struct RBasic *)p)->flags, sizeof(VALUE));
-    if (((struct RBasic *)p)->flags) ((struct RBasic *)p)->flags = 0;
+    if (((struct RBasic *)p)->flags) {
+        (void)VALGRIND_MAKE_MEM_DEFINED(&((struct RBasic *)p)->flags, sizeof(VALUE));
+        ((struct RBasic *)p)->flags = 0;
+    }
 
     /* Keep a freed slot from carrying its old shareable and shref bits into the next
      * object born there; the actual clear happens per bitmap word at the end of
