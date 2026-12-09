@@ -11,7 +11,7 @@ power_assert        3.1.0   https://github.com/ruby/power_assert
 rake                13.4.2  https://github.com/ruby/rake
 test-unit           3.7.9   https://github.com/test-unit/test-unit
 rexml               3.4.4   https://github.com/ruby/rexml
-rss                 0.3.3   https://github.com/ruby/rss
+rss                 0.3.4   https://github.com/ruby/rss
 net-imap            0.6.8   https://github.com/ruby/net-imap
 net-smtp            0.5.2   https://github.com/ruby/net-smtp
 matrix              0.4.3   https://github.com/ruby/matrix
