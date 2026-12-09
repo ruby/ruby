@@ -58,7 +58,7 @@ Note: We're only listing outstanding class updates.
     * `Dir.glob` supports `***/` for recursive matching that follows
       directory symbolic links, stopping at links to ancestor directories.
       [[Feature #17548]]
-    * `Dir.mkdir` and `Dir.rmdir` accept a `recursive:` keyword to make or
+    * `Dir.mkdir` and `Dir.rmdir` accept a `parents:` keyword to make or
       remove parent directories.  [[Feature #22312]]
 
 * ENV
@@ -69,8 +69,8 @@ Note: We're only listing outstanding class updates.
 
 * File
 
-    * `File.unlink` and `File.delete` accept a `recursive:` keyword to remove
-      remove entries at the paths.  [[Feature #22312]]
+    * `File.unlink` and `File.delete` accept a `recursive:` keyword to
+      remove directories and their contents.  [[Feature #22312]]
 
 * Fiber::Scheduler
 
