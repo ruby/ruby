@@ -548,6 +548,25 @@ class TestZJITCLI < Test::Unit::TestCase
     RUBY
   end
 
+  def test_shift_in_pruned_block_does_not_abort
+    # [Bug #22648] After `K` becomes a constant, the type analysis proves the `a >> 1` arm
+    # unreachable, so it never types that block. Codegen used to compile it anyway and read the
+    # shift amount out of an untyped cell, aborting the process.
+    script = <<~RUBY
+      K = -1
+      def test(a)
+        return a if (1 != 1 || K != -1)
+        a >> 1
+      end
+      test(3); test(3)
+      Object.send(:remove_const, :K)
+      K = 32
+      test(3); test(3); test(3); test(3)
+    RUBY
+    out, err, status = eval_with_jit(script)
+    assert_success(out, err, status)
+  end
+
   private
 
   # Assert that every method call in `test_script` can be compiled by ZJIT
