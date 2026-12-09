@@ -745,6 +745,13 @@ pub fn set_mem_bytes(mem_bytes: usize) {
     unsafe { OPTIONS.as_mut().unwrap().mem_bytes = mem_bytes; }
 }
 
+/// Set --zjit-exec-mem-size for testing. It's used to force OOM in tests.
+#[cfg(test)]
+pub fn set_exec_mem_bytes(exec_mem_bytes: usize) {
+    rb_zjit_prepare_options();
+    unsafe { OPTIONS.as_mut().unwrap().exec_mem_bytes = exec_mem_bytes; }
+}
+
 /// Enable --zjit-stats for testing
 #[cfg(test)]
 pub fn enable_zjit_stats() {

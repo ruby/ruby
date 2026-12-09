@@ -7,7 +7,7 @@ use crate::cast::IntoUsize;
 use crate::codegen::max_iseq_versions;
 use crate::cruby::*;
 use crate::hir::{Insn, iseq_to_hir};
-use crate::options::{CallThreshold, disable_hir_opt, get_option, rb_zjit_prepare_options, set_call_threshold, set_inline_threshold, set_max_versions, set_mem_bytes, set_num_exits_until_invalidate};
+use crate::options::{CallThreshold, disable_hir_opt, get_option, rb_zjit_prepare_options, set_call_threshold, set_exec_mem_bytes, set_inline_threshold, set_max_versions, set_mem_bytes, set_num_exits_until_invalidate};
 use crate::payload::IseqVersion;
 use crate::hir::tests::hir_build_tests::assert_contains_opcode;
 use crate::payload::*;
@@ -2197,7 +2197,7 @@ fn test_no_ep_escape_patch_point_after_send_does_not_repeat_send() {
 
 #[test]
 fn test_function_stub_exit_initializes_block_param() {
-    set_mem_bytes(1024 * 1024);
+    set_exec_mem_bytes(1024 * 1024);
     set_inline_threshold(0);
     set_call_threshold(2);
     assert_snapshot!(inspect(r#"
@@ -2223,12 +2223,115 @@ fn test_function_stub_exit_initializes_block_param() {
     "#), @"true");
 }
 
+const NO_COMPILES_AFTER_OOM: &str = r#"
+    body = (0...100).map { |k| "u#{k} = #{k} + n" }.join("\n")
+    20.times do |i|
+      eval "def callee#{i}(n)\n#{body}\nu99\nend"
+      eval "def kaller#{i}(run) = run ? callee#{i}(1) : nil"
+    end
+    # Run each callee once while its kaller is profiled, then compile the kaller with a function
+    # stub for the callee, which stays uncompiled
+    20.times { |i| send(:"kaller#{i}", true); 3.times { send(:"kaller#{i}", false) } }
+
+    # Compile big methods until one of them doesn't compile
+    i = 0
+    loop do
+      compiled = RubyVM::ZJIT.stats[:compiled_iseq_count]
+      eval "def big#{i}(n)\n#{body}\nu99\nend"
+      3.times { send(:"big#{i}", 1) }
+      i += 1
+      break if RubyVM::ZJIT.stats[:compiled_iseq_count] == compiled || i == 5000
+    end
+    compiled = RubyVM::ZJIT.stats[:compiled_iseq_count]
+
+    results = 20.times.map { |i| 5.times.map { send(:"kaller#{i}", true) }.last }
+    5.times { |k| eval "def late#{k}(n)\n#{body}\nu99\nend"; 3.times { send(:"late#{k}", 1) } }
+    [i < 5000, RubyVM::ZJIT.stats[:compiled_iseq_count] - compiled, results.uniq]
+"#;
+
+#[test]
+fn test_no_compiles_after_exec_region_is_full() {
+    set_exec_mem_bytes(1024 * 1024);
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    assert_snapshot!(inspect(NO_COMPILES_AFTER_OOM), @"[true, 0, [100]]");
+    assert!(!unsafe { crate::state::rb_zjit_compiling_p });
+}
+
+#[test]
+fn test_no_compiles_after_mem_size_is_reached() {
+    set_mem_bytes(4 * 1024 * 1024);
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    assert_snapshot!(inspect(NO_COMPILES_AFTER_OOM), @"[true, 0, [100]]");
+    assert!(!unsafe { crate::state::rb_zjit_compiling_p });
+}
+
+#[test]
+fn test_no_stub_hit_compiles_after_mem_size_is_reached() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    eval(r#"
+        body = (0...100).map { |k| "u#{k} = #{k} + n" }.join("\n")
+        eval "def callee(n)\n#{body}\nu99\nend"
+        def kaller(run) = run ? callee(1) : nil
+        # Run callee once while kaller is profiled, then compile kaller with a function stub for
+        # callee, which stays uncompiled
+        kaller(true); kaller(false); kaller(false); kaller(false)
+    "#);
+    // Reach --zjit-mem-size, so that the first compile to notice it is a stub hit
+    set_mem_bytes(crate::stats::total_mem_bytes());
+    let compiled_iseq_count = || unsafe { *crate::stats::counter_ptr(crate::stats::Counter::compiled_iseq_count) };
+    let compiled = compiled_iseq_count();
+    assert_snapshot!(inspect("kaller(true); kaller(true); kaller(true); kaller(true); kaller(true)"), @"100");
+    assert_eq!(compiled, compiled_iseq_count(), "a stub hit compiled callee over --zjit-mem-size");
+}
+
+#[test]
+fn test_jit_frame_region_counts_toward_mem_size() {
+    set_call_threshold(2);
+    // Compile methods so that the JITFrame region maps some pages
+    eval("100.times { |i| eval \"def warm#{i} = #{i}; warm#{i}; warm#{i}\" }");
+    let Some(jit_frame_allocator) = crate::state::ZJITState::get_jit_frame_allocator() else {
+        // Without low address space (e.g. on macOS), JITFrames are on the Rust heap, which
+        // zjit_alloc_bytes() counts.
+        return;
+    };
+    let jit_frame_region_bytes = jit_frame_allocator.mapped_bytes();
+    assert!(jit_frame_region_bytes > 0, "no JITFrame region page was mapped");
+    // Leave room under --zjit-mem-size for everything but half of the JITFrame region
+    let code_region_bytes = crate::state::ZJITState::get_code_block().mapped_region_size();
+    set_mem_bytes(code_region_bytes + crate::stats::zjit_alloc_bytes() + jit_frame_region_bytes / 2);
+    assert!(!crate::state::can_start_compile(), "a compile can start over --zjit-mem-size");
+}
+
+#[test]
+fn test_compile_over_mem_size_by_temporary_memory_keeps_compiling() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    ensure_rubyvm();
+    // Leave less room under --zjit-mem-size than compiling big() allocates for its HIR and LIR,
+    // but more than the memory the compile keeps afterwards.
+    set_mem_bytes(crate::stats::total_mem_bytes() + 512 * 1024);
+    assert_snapshot!(inspect(r#"
+        body = (0...400).map { |k| "u#{k} = #{k} + n" }.join("\n")
+        eval "def big(n)\n#{body}\nu399\nend"
+        def small = 1
+        RubyVM::ZJIT.stats # compile RubyVM::ZJIT.stats at the next call, before big and small
+        compiled = RubyVM::ZJIT.stats[:compiled_iseq_count]
+        big(1); big(1); big(1)
+        small; small; small
+        RubyVM::ZJIT.stats[:compiled_iseq_count] - compiled
+    "#), @"2");
+    assert!(unsafe { crate::state::rb_zjit_compiling_p });
+}
+
 #[test]
 fn test_no_ep_escape_side_exit_restores_locals_while_oom() {
     // A regression test for stub compilation failures on OOM. At the time of writing, functions
     // patched by NoEPEscape is unsafe to enter (FrameState used without_locals() which doesn't
     // spill the entry state), so even under OOM, the re-stub after invalidation must succeed.
-    set_mem_bytes(2 * 1024 * 1024);
+    set_exec_mem_bytes(2 * 1024 * 1024);
     set_inline_threshold(0);
     set_call_threshold(2);
     assert_snapshot!(inspect(r#"

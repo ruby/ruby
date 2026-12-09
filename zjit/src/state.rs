@@ -9,7 +9,7 @@ use crate::invariants::Invariants;
 use crate::asm::CodeBlock;
 use crate::options::{get_option, rb_zjit_prepare_options};
 use crate::jit_frame::{JITFrame, JITFrameAllocator};
-use crate::stats::{Counters, InsnCounters, PerfettoTracer};
+use crate::stats::{Counters, InsnCounters, PerfettoTracer, total_mem_bytes};
 use crate::virtualmem::CodePtr;
 use std::sync::atomic::AtomicUsize;
 use std::collections::{HashMap, HashSet};
@@ -63,6 +63,22 @@ pub fn update_zjit_compiling() {
             }
         }
     }
+}
+
+/// Return whether a new compile may start. Once the code region is full or ZJIT's memory
+/// reaches --zjit-mem-size, stop compiling for good. This is checked before a compile starts, so
+/// that only the memory that finished compiles keep counts, not a compile's temporary memory.
+pub fn can_start_compile() -> bool {
+    let cb = ZJITState::get_code_block();
+    if !cb.has_dropped_bytes() && total_mem_bytes() >= get_option!(mem_bytes) {
+        cb.mark_full();
+    }
+    if cb.has_dropped_bytes() {
+        // Also stop the interpreter from incrementing ISEQ call counters
+        unsafe { rb_zjit_compiling_p = false; }
+        return false;
+    }
+    true
 }
 
 #[unsafe(no_mangle)]
@@ -177,7 +193,7 @@ impl ZJITState {
             use std::rc::Rc;
             use std::cell::RefCell;
 
-            let mem_block = VirtualMem::alloc(get_option!(exec_mem_bytes), Some(get_option!(mem_bytes)));
+            let mem_block = VirtualMem::alloc(get_option!(exec_mem_bytes));
             let mem_block = Rc::new(RefCell::new(mem_block));
 
             CodeBlock::new(mem_block.clone(), get_option_ref!(dump_disasm).is_some())
