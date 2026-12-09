@@ -562,11 +562,17 @@ impl Assembler {
                         asm.push_insn(insn);
                         asm_mov(asm, out, left, SCRATCH0_OPND);
                     }
-                    &mut Insn::Not { opnd, out } |
-                    &mut Insn::ByteSwap { opnd, out } |
-                    &mut Insn::LShift { opnd, out, .. } |
-                    &mut Insn::RShift { opnd, out, .. } |
-                    &mut Insn::URShift { opnd, out, .. } => {
+                    Insn::Not { opnd, out } |
+                    Insn::ByteSwap { opnd, out } |
+                    Insn::LShift { opnd, out, .. } |
+                    Insn::RShift { opnd, out, .. } |
+                    Insn::URShift { opnd, out, .. } => {
+                        if let Opnd::Mem(_) = opnd {
+                            let scratch = SCRATCH0_OPND.with_num_bits(opnd.rm_num_bits());
+                            asm.mov(scratch, lower_stack_membase(asm, *opnd));
+                            *opnd = scratch;
+                        }
+                        let (opnd, out) = (*opnd, lower_stack_membase(asm, *out));
                         asm.push_insn(insn);
                         asm_mov(asm, out, opnd, SCRATCH0_OPND);
                     }
@@ -623,7 +629,8 @@ impl Assembler {
                         }
                     }
                     Insn::Load { out, opnd } |
-                    Insn::LoadInto { dest: out, opnd } => {
+                    Insn::LoadInto { dest: out, opnd } |
+                    Insn::LoadSExt { out, opnd } => {
                         *opnd = split_stack_membase(asm, *opnd, SCRATCH0_OPND);
                         // Split stack membase on out before checking for memory write
                         *out = lower_stack_membase(asm, *out);
@@ -1734,6 +1741,50 @@ mod tests {
         0x6: bswap rdi
         ");
         assert_snapshot!(cb.hexdump(), @"488b3b4889ff480fcf");
+    }
+
+    #[test]
+    fn test_split_spilled_byteswap() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd_vreg = asm.load(1.into());
+        let out_vreg = asm.byteswap(opnd_vreg);
+        asm.mov(Opnd::mem(64, SP, 0), out_vreg);
+        asm.compile_with_num_regs(&mut cb, 0); // spill every VReg
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov r11d, 1
+        0x6: mov qword ptr [rbp - 8], r11
+        0xa: mov r11, qword ptr [rbp - 8]
+        0xe: mov qword ptr [rbp - 0x10], r11
+        0x12: mov r11, qword ptr [rbp - 0x10]
+        0x16: bswap r11
+        0x19: mov qword ptr [rbp - 0x18], r11
+        0x1d: mov r11, qword ptr [rbp - 0x18]
+        0x21: mov qword ptr [rbx], r11
+        ");
+        assert_snapshot!(cb.hexdump(), @"41bb010000004c895df84c8b5df84c895df04c8b5df0490fcb4c895de84c8b5de84c891b");
+    }
+
+    #[test]
+    fn test_split_spilled_load_sext() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let ptr_vreg = asm.load(1.into());
+        let out_vreg = asm.load_sext(Opnd::mem(32, ptr_vreg, 8));
+        asm.mov(Opnd::mem(64, SP, 0), out_vreg);
+        asm.compile_with_num_regs(&mut cb, 0); // spill every VReg
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov r11d, 1
+        0x6: mov qword ptr [rbp - 8], r11
+        0xa: mov r11, qword ptr [rbp - 8]
+        0xe: movsxd r11, dword ptr [r11 + 8]
+        0x12: mov qword ptr [rbp - 0x10], r11
+        0x16: mov r11, qword ptr [rbp - 0x10]
+        0x1a: mov qword ptr [rbx], r11
+        ");
+        assert_snapshot!(cb.hexdump(), @"41bb010000004c895df84c8b5df84d635b084c895df04c8b5df04c891b");
     }
 
     #[test]
