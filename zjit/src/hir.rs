@@ -3404,6 +3404,23 @@ impl Function {
         self.push_insn(block, Insn::InvokeBlockIseqDirect { iseq: block_iseq, captured, args, state })
     }
 
+    /// Load the block handler from `ep[VM_ENV_DATA_INDEX_SPECVAL]` of the LEP at `level` and extract
+    /// its tag bits. The untagged pointer is left to the caller since it is only meaningful once the
+    /// tag says this is an ISEQ block.
+    fn load_block_handler(&mut self, block: BlockId, level: u32) -> LoadedBlockHandler {
+        let ep = self.get_ep(block, level);
+        let block_handler = self.load_ep_env_field(block, ep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::CInt64);
+        let tag_mask = self.push_insn(block, Insn::Const { val: Const::CInt64(0x3) });
+        let tag = self.push_insn(block, Insn::IntAnd { left: block_handler, right: tag_mask });
+        LoadedBlockHandler { block_handler, tag, captured: None }
+    }
+
+    /// Get the `struct rb_captured_block *` of an ISEQ block handler, untagging it in `block` unless
+    /// that was already done.
+    fn captured_block(&mut self, block: BlockId, loaded: LoadedBlockHandler) -> InsnId {
+        loaded.captured.unwrap_or_else(|| self.untag_block_handler(block, loaded.block_handler))
+    }
+
     /// Dispatch `yield` to the profiled ISEQ blocks. If `monomorphic_iseq`, it guards on a single ISEQ
     /// and side-exit if it doesn't match. Otherwise, it also generates an ifunc handler and a fallback.
     fn dispatch_invoke_block_iseqs(
@@ -3413,25 +3430,23 @@ impl Function {
         block: BlockId,
         insn_idx: u32,
         level: u32,
+        loaded_block_handler: Option<LoadedBlockHandler>,
         cd: *const rb_call_data,
         flags: u32,
         args: Vec<InsnId>,
         state: InsnId,
     ) -> (BlockId, InsnId) {
         assert!(!iseqs.is_empty());
-        let ep = self.get_ep(block, level);
-        let block_handler = self.load_ep_env_field(block, ep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::CInt64);
-
+        let loaded = loaded_block_handler.unwrap_or_else(|| self.load_block_handler(block, level));
         // The handler must be an ISEQ block: VM_BH_ISEQ_BLOCK_P is `& 0x3 == 0x1`.
-        let tag_mask = self.push_insn(block, Insn::Const { val: Const::CInt64(0x3) });
-        let tag = self.push_insn(block, Insn::IntAnd { left: block_handler, right: tag_mask });
+        let tag = loaded.tag;
 
         // Monomorphic: guard the tag and the ISEQ, then invoke directly in-place.
         // No need for new HIR blocks.
         if iseqs.len() == 1 && monomorphic_iseq && !self.policy.no_side_exits {
             let block_iseq = iseqs[0];
             self.push_insn(block, Insn::GuardBitEquals { val: tag, expected: Const::CInt64(0x1), reason: Box::new(SideExitReason::InvokeBlockHandlerNotIseq), state, recompile: Some(Recompile) });
-            let captured = self.untag_block_handler(block, block_handler);
+            let captured = self.captured_block(block, loaded);
 
             // Guard captured->code.iseq is the profiled block iseq. The ISEQ is a GC object that
             // can be moved by compaction, so bake it in as a `Const::Value` rather than a raw
@@ -3457,7 +3472,7 @@ impl Function {
             if_false: BranchEdge { target: fallback_block, args: vec![] },
         });
 
-        let captured = self.untag_block_handler(dispatch_block, block_handler);
+        let captured = self.captured_block(dispatch_block, loaded);
         let captured_iseq = self.load_captured_code_iseq(dispatch_block, captured);
 
         let mut compare_block = dispatch_block;
@@ -3479,7 +3494,7 @@ impl Function {
         self.push_insn(compare_block, Insn::Jump(BranchEdge { target: fallback_block, args: vec![] }));
 
         let (fallback_block, fallback_result) = self.dispatch_invoke_block_fallback(
-            fallback_block, insn_idx, level, Some((block_handler, tag)), cd, flags, args, state, InvokeBlockPolymorphicMiss,
+            fallback_block, insn_idx, level, Some(loaded), cd, flags, args, state, InvokeBlockPolymorphicMiss,
         );
         self.push_insn(fallback_block, Insn::Jump(BranchEdge { target: join_block, args: vec![fallback_result] }));
 
@@ -3492,7 +3507,7 @@ impl Function {
         block: BlockId,
         insn_idx: u32,
         level: u32,
-        loaded_block_handler: Option<(InsnId, InsnId)>,
+        loaded_block_handler: Option<LoadedBlockHandler>,
         cd: *const rb_call_data,
         flags: u32,
         args: Vec<InsnId>,
@@ -3505,13 +3520,8 @@ impl Function {
         }
 
         // Load the block handler from the current frame's LEP.
-        let (block_handler, tag_bits) = loaded_block_handler.unwrap_or_else(|| {
-            let lep = self.get_ep(block, level);
-            let block_handler = self.load_ep_env_field(block, lep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::CInt64);
-            let tag_mask = self.push_insn(block, Insn::Const { val: Const::CInt64(0x3) });
-            let tag_bits = self.push_insn(block, Insn::IntAnd { left: block_handler, right: tag_mask });
-            (block_handler, tag_bits)
-        });
+        let LoadedBlockHandler { block_handler, tag: tag_bits, .. } =
+            loaded_block_handler.unwrap_or_else(|| self.load_block_handler(block, level));
 
         // Check the IFUNC tag: VM_BH_IFUNC_P is `& 0x3 == 0x3`
         let ifunc_tag = self.push_insn(block, Insn::Const { val: Const::CInt64(0x3) });
@@ -9306,15 +9316,33 @@ fn insn_idx_at_offset(idx: u32, offset: i64) -> u32 {
     ((idx as isize) + (offset as isize)) as u32
 }
 
+/// A block handler loaded from `ep[VM_ENV_DATA_INDEX_SPECVAL]`, along with values derived from it.
+#[derive(Clone, Copy)]
+struct LoadedBlockHandler {
+    block_handler: InsnId,
+    /// `block_handler & 0x3`, which identifies the kind of block handler.
+    tag: InsnId,
+    /// `block_handler & !0x3`, the `struct rb_captured_block *` for ISEQ and ifunc blocks, if
+    /// already computed. Only dereference it after checking the tag.
+    captured: Option<InsnId>,
+}
+
 struct BytecodeInfo {
     jump_targets: Vec<u32>,
+    /// Whether the ISEQ has a backward branch, i.e. a loop.
+    has_backward_branch: bool,
+    /// Whether the ISEQ has a `yield` (`invokeblock`).
+    has_invokeblock: bool,
 }
 
 fn compute_bytecode_info(iseq: *const rb_iseq_t, opt_table: &[u32]) -> BytecodeInfo {
     let iseq_size = unsafe { get_iseq_encoded_size(iseq) };
     let mut insn_idx = 0;
     let mut jump_targets: HashSet<u32> = opt_table.iter().copied().collect();
+    let mut has_backward_branch = false;
+    let mut has_invokeblock = false;
     while insn_idx < iseq_size {
+        let branch_insn_idx = insn_idx;
         // Get the current pc and opcode
         let pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
 
@@ -9334,8 +9362,11 @@ fn compute_bytecode_info(iseq: *const rb_iseq_t, opt_table: &[u32]) -> BytecodeI
             YARVINSN_branchunless | YARVINSN_jump | YARVINSN_branchif | YARVINSN_branchnil
             | YARVINSN_branchunless_without_ints | YARVINSN_jump_without_ints | YARVINSN_branchif_without_ints | YARVINSN_branchnil_without_ints => {
                 let offset = get_arg(pc, 0).as_i64();
-                jump_targets.insert(insn_idx_at_offset(insn_idx, offset));
+                let target = insn_idx_at_offset(insn_idx, offset);
+                has_backward_branch |= target <= branch_insn_idx;
+                jump_targets.insert(target);
             }
+            YARVINSN_invokeblock => has_invokeblock = true,
             YARVINSN_opt_new => {
                 let offset = get_arg(pc, 1).as_i64();
                 jump_targets.insert(insn_idx_at_offset(insn_idx, offset));
@@ -9350,7 +9381,7 @@ fn compute_bytecode_info(iseq: *const rb_iseq_t, opt_table: &[u32]) -> BytecodeI
     }
     let mut result = jump_targets.into_iter().collect::<Vec<_>>();
     result.sort();
-    BytecodeInfo { jump_targets: result }
+    BytecodeInfo { jump_targets: result, has_backward_branch, has_invokeblock }
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -9677,7 +9708,24 @@ fn add_iseq_to_hir(
     let seen_ep_escape = iseq_seen_ep_escape(iseq);
     let ep_escaped = ep_starts_escaped || seen_ep_escape;
 
-    let BytecodeInfo { jump_targets } = compute_bytecode_info(iseq, &jit_entry_insns);
+    let BytecodeInfo { jump_targets, has_backward_branch, has_invokeblock } = compute_bytecode_info(iseq, &jit_entry_insns);
+
+    // For methods that `yield` in a loop, load the block handler once at the start of the method body
+    // instead of on every iteration. The block handler in a method's EP is fixed for the lifetime of
+    // the frame; the only write to it is when the EP escapes, which replaces an ISEQ/ifunc block
+    // handler with a Proc wrapping the same block (see `vm_make_env_each`). The stale handler stays
+    // valid since it points into the caller's frame, which outlives this one, and the escape updates
+    // the captured block's EP in place. So reusing the pre-loaded value calls the same block.
+    //
+    // The load goes in the block for the last opt_table entry, where all optional parameters have
+    // been filled. Every entry flows into it, so it dominates the rest of the method body. A `yield`
+    // in an optional parameter's default value comes before it and loads the block handler as usual.
+    let body_start_insn_idx = *jit_entry_insns.last().unwrap();
+    let preload_block_handler = matches!(mode, AddIseqMode::Standalone)
+        && unsafe { rb_get_iseq_body_type(iseq) } == ISEQ_TYPE_METHOD
+        && has_backward_branch
+        && has_invokeblock;
+    let mut preloaded_block_handler: Option<LoadedBlockHandler> = None;
 
     let compile_jit_entries = matches!(mode, AddIseqMode::Standalone) && iseq_supports_jit_entry(iseq);
 
@@ -9765,6 +9813,13 @@ fn add_iseq_to_hir(
         // and we don't have a Snapshot handy, we can just iterate backward (at the earliest, to
         // the beginning of the block).
         fun.push_insn(block, Insn::Snapshot { state: Box::new(state.clone()) });
+        if preload_block_handler && insn_idx == body_start_insn_idx {
+            // Untagging is pure arithmetic, so do it up front too. Dereferencing the result is not
+            // safe until a tag check, so the load of `captured->code.iseq` stays at each `yield`.
+            let loaded = fun.load_block_handler(block, 0);
+            let captured = fun.untag_block_handler(block, loaded.block_handler);
+            preloaded_block_handler = Some(LoadedBlockHandler { captured: Some(captured), ..loaded });
+        }
         while insn_idx < iseq_size {
             state.insn_idx = insn_idx as usize;
             // Get the current pc and opcode
@@ -11091,11 +11146,14 @@ fn add_iseq_to_hir(
                         fun.push_insn(block, Insn::InvokeBlock { cd, args, state: exit_id, reason: fallback_reason })
                     } else {
                         let level = get_lvar_level(exit_state.iseq);
+                        // Only `yield`s in the method body are dominated by the pre-loaded block handler.
+                        let preloaded_block_handler = preloaded_block_handler
+                            .filter(|_| level == 0 && exit_state.insn_idx as u32 >= body_start_insn_idx);
                         let (continue_block, result) = if !direct_iseqs.is_empty() {
                             let monomorphic_iseq = block_handler_summary.as_ref().is_some_and(|summary| summary.is_monomorphic());
-                            fun.dispatch_invoke_block_iseqs(&direct_iseqs, monomorphic_iseq, block, insn_idx, level, cd, flags, args, exit_id)
+                            fun.dispatch_invoke_block_iseqs(&direct_iseqs, monomorphic_iseq, block, insn_idx, level, preloaded_block_handler, cd, flags, args, exit_id)
                         } else {
-                            fun.dispatch_invoke_block_fallback(block, insn_idx, level, None, cd, flags, args, exit_id, fallback_reason)
+                            fun.dispatch_invoke_block_fallback(block, insn_idx, level, preloaded_block_handler, cd, flags, args, exit_id, fallback_reason)
                         };
                         // Continue compilation from the block the dispatch ended in
                         block = continue_block;

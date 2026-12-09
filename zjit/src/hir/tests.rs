@@ -6581,64 +6581,66 @@ pub(crate) mod hir_build_tests {
           v6:NilClass = Const Value(nil)
           Jump bb3(v5, v6)
         bb3(v8:BasicObject, v9:NilClass):
-          v13:NilClass = Const Value(nil)
-          v15:TrueClass|NilClass = Defined yield, v13
-          v17:CBool = Test v15
-          v18:NilClass = RefineType v15, Falsy
-          CondBranch v17, bb9(), bb4(v8, v9)
+          v11:CPtr = GetEP 0
+          v12:CInt64 = LoadField v11, :VM_ENV_DATA_INDEX_SPECVAL@0x1000
+          v13:CInt64[3] = Const CInt64(3)
+          v14:CInt64 = IntAnd v12, v13
+          v15:CInt64[-4] = Const CInt64(-4)
+          v16:CInt64 = IntAnd v12, v15
+          v19:NilClass = Const Value(nil)
+          v21:TrueClass|NilClass = Defined yield, v19
+          v23:CBool = Test v21
+          v24:NilClass = RefineType v21, Falsy
+          CondBranch v23, bb9(), bb4(v8, v9)
         bb9():
-          v20:TrueClass = RefineType v15, Truthy
+          v26:TrueClass = RefineType v21, Truthy
           Jump bb6(v8, v9)
-        bb6(v35:BasicObject, v36:NilClass):
-          v40:Fixnum[0] = Const Value(0)
-          Jump bb8(v35, v40)
-        bb8(v53:BasicObject, v54:Fixnum):
-          v57:Array = RefineType v53, Array
-          v58:CInt64 = ArrayLength v57
-          v59:Fixnum = BoxFixnum v58
-          v60:BoolExact = FixnumGe v54, v59
+        bb6(v41:BasicObject, v42:NilClass):
+          v46:Fixnum[0] = Const Value(0)
+          Jump bb8(v41, v46)
+        bb8(v59:BasicObject, v60:Fixnum):
+          v63:Array = RefineType v59, Array
+          v64:CInt64 = ArrayLength v63
+          v65:Fixnum = BoxFixnum v64
+          v66:BoolExact = FixnumGe v60, v65
           PatchPoint NoEPEscape(each)
-          v64:CBool = Test v60
-          v65:FalseClass = RefineType v60, Falsy
-          CondBranch v64, bb11(), bb7(v53, v54)
+          v70:CBool = Test v66
+          v71:FalseClass = RefineType v66, Falsy
+          CondBranch v70, bb11(), bb7(v59, v60)
         bb11():
-          v67:TrueClass = RefineType v60, Truthy
-          v69:NilClass = Const Value(nil)
+          v73:TrueClass = RefineType v66, Truthy
+          v75:NilClass = Const Value(nil)
+          CheckInterrupts
+          Return v59
+        bb7(v83:BasicObject, v84:Fixnum):
+          v88:Array = RefineType v83, Array
+          v89:CInt64 = UnboxFixnum v84
+          v90:BasicObject = ArrayAref v88, v89
+          PatchPoint NoEPEscape(each)
+          v94:CInt64[3] = Const CInt64(3)
+          v95:CBool = IsBitEqual v14, v94
+          CondBranch v95, bb13(), bb14()
+        bb13():
+          v98:BasicObject = InvokeBlockIfunc v12, v90
+          Jump bb12(v98)
+        bb14():
+          v100:BasicObject = InvokeBlock v90 # SendFallbackReason: InvokeBlock: not yet specialized
+          Jump bb12(v100)
+        bb12(v96:BasicObject):
+          PatchPoint NoEPEscape(each)
+          v107:Fixnum[1] = Const Value(1)
+          v108:Fixnum = FixnumAdd v84, v107
+          PatchPoint NoEPEscape(each)
+          Jump bb8(v83, v108)
+        bb4(v29:BasicObject, v30:NilClass):
+          v34:CPtr = LoadSP
+          StoreField v34, :i@0x1001, v30
+          v37:BasicObject = InvokeBuiltin <inline_expr>, v29
+          PatchPoint NoEPEscape(each)
+          Jump bb5(v29, v30, v37)
+        bb5(v51:BasicObject, v52:NilClass, v53:BasicObject):
           CheckInterrupts
           Return v53
-        bb7(v77:BasicObject, v78:Fixnum):
-          v82:Array = RefineType v77, Array
-          v83:CInt64 = UnboxFixnum v78
-          v84:BasicObject = ArrayAref v82, v83
-          PatchPoint NoEPEscape(each)
-          v88:CPtr = GetEP 0
-          v89:CInt64 = LoadField v88, :VM_ENV_DATA_INDEX_SPECVAL@0x1000
-          v90:CInt64[3] = Const CInt64(3)
-          v91:CInt64 = IntAnd v89, v90
-          v92:CInt64[3] = Const CInt64(3)
-          v93:CBool = IsBitEqual v91, v92
-          CondBranch v93, bb13(), bb14()
-        bb13():
-          v96:BasicObject = InvokeBlockIfunc v89, v84
-          Jump bb12(v96)
-        bb14():
-          v98:BasicObject = InvokeBlock v84 # SendFallbackReason: InvokeBlock: not yet specialized
-          Jump bb12(v98)
-        bb12(v94:BasicObject):
-          PatchPoint NoEPEscape(each)
-          v105:Fixnum[1] = Const Value(1)
-          v106:Fixnum = FixnumAdd v78, v105
-          PatchPoint NoEPEscape(each)
-          Jump bb8(v77, v106)
-        bb4(v23:BasicObject, v24:NilClass):
-          v28:CPtr = LoadSP
-          StoreField v28, :i@0x1001, v24
-          v31:BasicObject = InvokeBuiltin <inline_expr>, v23
-          PatchPoint NoEPEscape(each)
-          Jump bb5(v23, v24, v31)
-        bb5(v45:BasicObject, v46:NilClass, v47:BasicObject):
-          CheckInterrupts
-          Return v47
         ");
     }
 
