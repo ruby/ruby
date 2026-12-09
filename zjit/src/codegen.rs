@@ -838,7 +838,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         Insn::BreakPoint => no_output!(asm.breakpoint()),
         Insn::Unreachable => no_output!(asm.abort()),
         &Insn::HashDup { val, state } => { gen_hash_dup(jit, asm, function, val, opnd!(val), &function.frame_state(state)) },
-        &Insn::HashAllocWithCapacityEstimate { capacity, state } => gen_hash_alloc_with_capacity_estimate(asm, opnd!(capacity), &function.frame_state(state)),
+        &Insn::HashAllocWithCapacityEstimate { capacity, state } => gen_hash_alloc_with_capacity_estimate(jit, asm, function, opnd!(capacity), &function.frame_state(state)),
         &Insn::HashAref { hash, key, state } => { gen_hash_aref(jit, asm, function, opnd!(hash), opnd!(key), &function.frame_state(state)) },
         &Insn::HashAset { hash, key, val, state } => { no_output!(gen_hash_aset(jit, asm, function, opnd!(hash), opnd!(key), opnd!(val), &function.frame_state(state))) },
         &Insn::ArrayPush { array, val, state } => { no_output!(gen_array_push(asm, opnd!(array), opnd!(val), &function.frame_state(state))) },
@@ -1431,11 +1431,35 @@ fn gen_check_interrupts(jit: &mut JITState, asm: &mut Assembler, function: &Func
     asm.jnz(jit, side_exit(jit, function, state, SideExitReason::Interrupt));
 }
 
-/// Allocate an empty Hash (or Hash subclass) instance, using `capacity` as a size hint.
-fn gen_hash_alloc_with_capacity_estimate(asm: &mut Assembler, capacity: Opnd, state: &FrameState) -> lir::Opnd {
+/// Allocate an empty Hash instance, using `capacity` as a size hint.
+fn gen_hash_alloc_with_capacity_estimate(jit: &mut JITState, asm: &mut Assembler, function: &Function, capacity: Opnd, state: &FrameState) -> lir::Opnd {
     // rb_hash_alloc_with_capacity_estimate only allocates; it doesn't call any Ruby methods.
     gen_prepare_leaf_call_with_gc(asm, state);
-    asm_ccall!(asm, rb_hash_alloc_with_capacity_estimate, Opnd::Value(unsafe { rb_cHash }), capacity)
+    let klass = unsafe { rb_cHash };
+    let slow_path = |asm: &mut Assembler| asm_ccall!(asm, rb_hash_alloc_with_capacity_estimate, Opnd::Value(klass), capacity);
+
+    // If the capacity is a known Fixnum and that capacity would result in an AR table, we know the
+    // slot size up front and can allocate inline, like gen_new_hash.
+    //
+    // Like rb_hash_alloc_with_capacity_estimate, the capacity just determines slot size; the hash
+    // starts out as an empty AR table. Hash#initialize then sets up an st_table for bigger
+    // capacities.
+    let Opnd::Value(capacity_val) = capacity else { return slow_path(asm) };
+    if !capacity_val.fixnum_p() {
+        return slow_path(asm);
+    }
+    let capa = capacity_val.as_fixnum().max(0) as usize;
+    if capa > RUBY_RHASH_AR_TABLE_MAX_SIZE as usize {
+        return slow_path(asm);
+    }
+    let mut flags = VALUE(0);
+    let alloc_size = unsafe { rb_zjit_hash_new_size(&mut flags, capa) };
+    gc_fastpath::gc_fastpath_new_obj(jit, asm, function, state, alloc_size, flags.into(), klass,
+        |asm, hash| {
+            asm.store(Opnd::mem(VALUE_BITS, hash, RUBY_OFFSET_RHASH_IFNONE), Qnil.into());
+            asm.store(Opnd::mem(VALUE_BITS, hash, RUBY_OFFSET_RHASH_AR_HINT), Opnd::UImm(0));
+        },
+        slow_path)
 }
 
 fn gen_hash_dup(
