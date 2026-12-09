@@ -758,11 +758,11 @@ rb_jit_reserve_addr_space(uint32_t mem_size)
         ? (cfunc_sample_addr - mem_size)
         : cfunc_sample_addr;
 # if defined(__aarch64__) || defined(_M_ARM64)
-    // On AArch64, 2MiB strides for the +/-128MiB range of BL.
+    // On AArch64, aim for the +/-128MiB range of BL.
     const uintptr_t probe_stride = 2 * 1024 * 1024;
     const int max_probe_trials = 32;
 # else
-    // On x86-64, 64MiB stride for the +/-2GiB range of near CALL,
+    // On x86-64, aim for the +/-2GiB range of near CALL,
     // balancing space probed and time spent probing.
     const uintptr_t probe_stride = 64 * 1024 * 1024;
     // Related to the stride. Any successful trial will be within INT32_MAX
