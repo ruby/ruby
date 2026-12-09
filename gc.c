@@ -5178,7 +5178,6 @@ update_iclass_classext(rb_classext_t *ext, bool is_prime, VALUE box_value, void 
     update_m_tbl(objspace, RCLASSEXT_M_TBL(ext));
     update_m_tbl(objspace, RCLASSEXT_CALLABLE_M_TBL(ext));
     UPDATE_IF_MOVED(objspace, RCLASSEXT_CC_TBL(ext));
-    UPDATE_IF_MOVED(objspace, RCLASSEXT_CVC_TBL(ext));
     if (RCLASSEXT_SUBCLASSES(ext)) {
         UPDATE_IF_MOVED(objspace, RCLASSEXT_SUBCLASSES(ext));
     }

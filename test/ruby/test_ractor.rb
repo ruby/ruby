@@ -349,6 +349,24 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_class_variable_set_on_included_module_then_compact
+    # Under multi-Ractor, rb_cvar_set replaces the module's cvc_tbl with a dup.
+    # ICLASSes used to keep an unmarked alias to the old table, which compaction
+    # then dereferenced after the table was freed.
+    assert_ractor(<<~'RUBY')
+      modules = Array.new(1000) { Module.new }
+      modules.each { |m| m.class_variable_set(:@@a, 1) }
+      classes = modules.map { |m| Class.new { include m } }
+      modules.each { |m| m.class_variable_set(:@@b, 2) }
+
+      GC.start
+      Process.warmup
+      Process.warmup
+
+      assert_equal([1, 2], [classes.last.class_variable_get(:@@a), classes.last.class_variable_get(:@@b)])
+    RUBY
+  end
+
   # [Bug #22419] a deep-frozen class field is made shareable by its owner Ractor
   def test_read_frozen_class_fields_of_main
     assert_ractor(<<~'RUBY')
