@@ -1328,6 +1328,15 @@ class TestYJIT < Test::Unit::TestCase
 
       return :did_compile1 if eval('compiled_iseq? { nil.to_i }')
 
+      RubyVM::YJIT.max_compile_time_ns = RubyVM::YJIT.total_compile_time_ns + 1_000_000_000
+      return :not_compiled3 unless eval('compiled_iseq? { nil.to_i }')
+
+      RubyVM::YJIT.max_compile_time_ns = 1
+      return :did_compile2 if eval('compiled_iseq? { nil.to_i }')
+
+      RubyVM::YJIT.max_compile_time_ns = 0
+      return :not_compiled4 unless eval('compiled_iseq? { nil.to_i }')
+
       :ok
     RUBY
   end
