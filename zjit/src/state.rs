@@ -68,6 +68,7 @@ pub fn update_zjit_compiling() {
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_update_max_compile_time_ns(max_compile_time_ns: u64) {
     unsafe { rb_zjit_max_compile_time_ns = max_compile_time_ns; }
+    update_zjit_compiling();
 }
 
 /// Global state needed for code generation
