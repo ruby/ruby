@@ -310,6 +310,36 @@ class TestISeq < Test::Unit::TestCase
     assert_predicate iseq.eval, :frozen?
   end
 
+  def test_frozen_string_literal_compile_options_override_default
+    Tempfile.create(%w[test_iseq .rb]) do |file|
+      file.write('"test"')
+      file.flush
+
+      original_options = RubyVM::InstructionSequence.compile_option
+      begin
+        [[false, true], [true, false]].each do |default, override|
+          RubyVM::InstructionSequence.compile_option = { frozen_string_literal: default }
+          options = { frozen_string_literal: override }
+
+          iseq = RubyVM::InstructionSequence.compile_prism('"test"')
+          assert_equal default, iseq.eval.frozen?
+
+          iseq = RubyVM::InstructionSequence.compile_prism('"test"', nil, nil, nil, options)
+          assert_equal override, iseq.eval.frozen?
+
+          iseq = RubyVM::InstructionSequence.compile_file_prism(file.path)
+          assert_equal default, iseq.eval.frozen?
+
+          iseq = RubyVM::InstructionSequence.compile_file_prism(file.path, options)
+          assert_equal override, iseq.eval.frozen?
+        end
+      ensure
+        RubyVM::InstructionSequence.compile_option = false
+        RubyVM::InstructionSequence.compile_option = original_options
+      end
+    end
+  end
+
   LINE_BEFORE_METHOD = __LINE__
   def method_test_line_trace
 
