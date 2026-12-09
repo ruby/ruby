@@ -1177,12 +1177,13 @@ vm_get_ev_const(rb_execution_context_t *ec, VALUE orig_klass, ID id, bool allow_
               search_continue:
                 if (rb_const_lookup_copy(klass, id, ce)) {
                     val = ce->value;
-                    struct rb_ractor_error_chain chain = { .str = Qnil };
                     // before the warning, which may run Ruby: only this stack holds val until the owner has it
-                    if (!is_defined && !UNDEF_P(val) && UNLIKELY(!rb_class_owned_p(klass)) &&
-                        !rb_class_field_shareable_p(klass, val, &chain)) {
-                        rb_const_warn_if_deprecated(ce, klass, id);
-                        rb_const_unshareable_error(klass, id, &chain);
+                    if (!is_defined && !UNDEF_P(val) && UNLIKELY(!rb_class_owned_p(klass))) {
+                        VALUE chain = Qnil;
+                        if (!rb_class_field_shareable_p(klass, val, &chain)) {
+                            rb_const_warn_if_deprecated(ce, klass, id);
+                            rb_const_unshareable_error(klass, id, chain);
+                        }
                     }
                     rb_const_warn_if_deprecated(ce, klass, id);
                     if (UNDEF_P(val)) {
@@ -1190,8 +1191,11 @@ vm_get_ev_const(rb_execution_context_t *ec, VALUE orig_klass, ID id, bool allow_
                         am = klass;
                         if (is_defined) return 1;
                         if (rb_autoloading_value(klass, id, &av, NULL)) {
-                            if (UNLIKELY(!rb_class_owned_p(klass)) && !rb_class_field_shareable_p(klass, av, &chain)) {
-                                rb_const_unshareable_error(klass, id, &chain);
+                            if (UNLIKELY(!rb_class_owned_p(klass))) {
+                                VALUE chain = Qnil;
+                                if (!rb_class_field_shareable_p(klass, av, &chain)) {
+                                    rb_const_unshareable_error(klass, id, chain);
+                                }
                             }
                             return av;
                         }
