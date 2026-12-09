@@ -5030,6 +5030,19 @@ gc_compact_finish(rb_objspace_t *objspace)
 # define GC_SWEEP_DOWNWARDS 0
 #endif
 
+struct gc_sweep_free_regions {
+    struct free_region *head;
+#if GC_SWEEP_DOWNWARDS
+    /* The region still growing downwards, whose header is written when it is closed. */
+    uintptr_t region_start;
+    uintptr_t region_end;
+    struct free_region *tail;
+#else
+    /* The end of head, written into its header when it is closed. */
+    uintptr_t head_end;
+#endif
+};
+
 struct gc_sweep_context {
     struct heap_page *page;
     int final_slots;
@@ -5043,13 +5056,7 @@ struct gc_sweep_context {
     const bool defer_thread_unsafe_local_sweep;
     bool trigger_thread_unsafe_sweep_postponed_job;
 
-    struct free_region *free_region;
-#if GC_SWEEP_DOWNWARDS
-    /* The region still growing downwards, whose header is written when it is closed. */
-    uintptr_t region_start;
-    uintptr_t region_end;
-    struct free_region *free_region_tail;
-#endif
+    struct gc_sweep_free_regions regions;
 };
 
 /* NOTE: We must free the root fiber during postmortem collection, otherwise another Ractor
@@ -5221,68 +5228,71 @@ gc_tdata_deferred_free_job(void *unused)
 
 #if GC_SWEEP_DOWNWARDS
 static inline void
-gc_sweep_close_free_region(struct gc_sweep_context *ctx)
+gc_sweep_close_free_region(struct gc_sweep_free_regions *regions)
 {
-    if (!ctx->region_start) return;
+    if (!regions->region_start) return;
 
-    struct free_region *region = (struct free_region *)ctx->region_start;
+    struct free_region *region = (struct free_region *)regions->region_start;
     rb_asan_unpoison_object((VALUE)region, false);
-    region->end = ctx->region_end;
+    region->end = regions->region_end;
     region->next = NULL;
     rb_asan_poison_object((VALUE)region);
 
     /* Regions close from the top of the page, so appending each one keeps the highest region
      * first, as the upward sweep leaves the list.  Only the order of the frees has to change,
      * and pushing would also reorder allocation, which made the NT heap fault in more pages. */
-    if (ctx->free_region_tail) {
-        rb_asan_unpoison_object((VALUE)ctx->free_region_tail, false);
-        ctx->free_region_tail->next = region;
-        rb_asan_poison_object((VALUE)ctx->free_region_tail);
+    if (regions->tail) {
+        rb_asan_unpoison_object((VALUE)regions->tail, false);
+        regions->tail->next = region;
+        rb_asan_poison_object((VALUE)regions->tail);
     }
     else {
-        ctx->free_region = region;
+        regions->head = region;
     }
-    ctx->free_region_tail = region;
+    regions->tail = region;
+}
+#else
+static inline void
+gc_sweep_close_free_region(struct gc_sweep_free_regions *regions)
+{
+    if (!regions->head) return;
+
+    rb_asan_unpoison_object((VALUE)regions->head, false);
+    regions->head->end = regions->head_end;
+    rb_asan_poison_object((VALUE)regions->head);
 }
 #endif
 
 static inline void
-gc_sweep_register_free_slot(rb_objspace_t *objspace, struct heap_page *page, struct gc_sweep_context *ctx, uintptr_t p, short slot_size)
+gc_sweep_register_free_slot(struct gc_sweep_free_regions *regions, uintptr_t p, short slot_size)
 {
     rb_asan_unpoison_object(p, false);
-    /* A slot that was already free reads 0 here. Skipping the store keeps the sweep from
-     * possibly dirtying a page */
-    if (((struct RBasic *)p)->flags) ((struct RBasic *)p)->flags = 0;
+    GC_ASSERT(BUILTIN_TYPE((VALUE)p) == T_NONE);
 
     /* Keep a freed slot from carrying its old shareable and shref bits into the next
      * object born there; the actual clear happens per bitmap word at the end of
      * gc_sweep_page rather than per slot. */
 
 #if GC_SWEEP_DOWNWARDS
-    if (RB_LIKELY(p + slot_size == ctx->region_start)) {
-        ctx->region_start = p;
+    if (RB_LIKELY(p + slot_size == regions->region_start)) {
+        regions->region_start = p;
     }
     else {
-        gc_sweep_close_free_region(ctx);
-        ctx->region_start = p;
-        ctx->region_end = p + slot_size;
+        gc_sweep_close_free_region(regions);
+        regions->region_start = p;
+        regions->region_end = p + slot_size;
     }
 #else
-    struct free_region *existing_region = ctx->free_region;
-    if (existing_region) rb_asan_unpoison_object((VALUE)existing_region, false);
-
-    if (RB_LIKELY(existing_region && p == existing_region->end)) {
-        existing_region->end = p + slot_size;
+    if (RB_LIKELY(p == regions->head_end)) {
+        regions->head_end = p + slot_size;
     }
     else {
+        gc_sweep_close_free_region(regions);
         struct free_region *free_region = (struct free_region *)p;
-        free_region->end = p + slot_size;
-        free_region->next = existing_region;
-
-        ctx->free_region = free_region;
+        free_region->next = regions->head;
+        regions->head = free_region;
+        regions->head_end = p + slot_size;
     }
-
-    if (existing_region) rb_asan_poison_object((VALUE)existing_region);
 #endif
     rb_asan_poison_object(p);
 }
@@ -5292,6 +5302,9 @@ gc_sweep_plane(rb_objspace_t *objspace, rb_heap_t *heap, uintptr_t p, bits_t bit
 {
     struct heap_page *sweep_page = ctx->page;
     short slot_size = sweep_page->slot_size;
+    /* Kept in locals so stores into the freed slots can't alias them. */
+    struct gc_sweep_free_regions regions = ctx->regions;
+    int freed_slots = 0, empty_slots = 0, final_slots = 0;
 
     do {
         VALUE vp = (VALUE)p;
@@ -5316,15 +5329,17 @@ gc_sweep_plane(rb_objspace_t *objspace, rb_heap_t *heap, uintptr_t p, bits_t bit
                     rb_bug("T_MOVED shouldn't be seen until compaction is finished");
                 }
                 gc_report(3, objspace, "page_sweep: %s is freed\n", rb_obj_info(vp));
-                ctx->empty_slots++;
-                gc_sweep_register_free_slot(objspace, sweep_page, ctx, p, slot_size);
+                empty_slots++;
+                RBASIC(vp)->flags = 0;
+                gc_sweep_register_free_slot(&regions, p, slot_size);
                 break;
               case T_ZOMBIE:
                 /* already counted */
                 break;
               case T_NONE:
-                ctx->empty_slots++; /* already freed */
-                gc_sweep_register_free_slot(objspace, sweep_page, ctx, p, slot_size);
+                /* Already freed, so flags is 0: storing it again would dirty never-used slots */
+                empty_slots++;
+                gc_sweep_register_free_slot(&regions, p, slot_size);
                 break;
 
               default:
@@ -5360,9 +5375,10 @@ gc_sweep_plane(rb_objspace_t *objspace, rb_heap_t *heap, uintptr_t p, bits_t bit
 
                 if (!rb_gc_obj_needs_cleanup_p(vp)) {
                     (void)VALGRIND_MAKE_MEM_UNDEFINED((void*)p, slot_size);
-                    gc_sweep_register_free_slot(objspace, sweep_page, ctx, p, slot_size);
+                    RBASIC(vp)->flags = 0;
+                    gc_sweep_register_free_slot(&regions, p, slot_size);
                     gc_report(3, objspace, "page_sweep: %s (fast path) is freed\n", rb_obj_info(vp));
-                    ctx->freed_slots++;
+                    freed_slots++;
                 }
                 else {
                     gc_report(2, objspace, "page_sweep: free %p\n", (void *)p);
@@ -5374,23 +5390,25 @@ gc_sweep_plane(rb_objspace_t *objspace, rb_heap_t *heap, uintptr_t p, bits_t bit
                         if (gc_defer_thread_unsafe_free(objspace, vp,
                                                         &ctx->trigger_thread_unsafe_sweep_postponed_job)) {
                             (void)VALGRIND_MAKE_MEM_UNDEFINED((void*)p, slot_size);
-                            gc_sweep_register_free_slot(objspace, sweep_page, ctx, p, slot_size);
-                            ctx->freed_slots++;
+                            RBASIC(vp)->flags = 0;
+                            gc_sweep_register_free_slot(&regions, p, slot_size);
+                            freed_slots++;
                         }
                         else {
-                            ctx->final_slots++;
+                            final_slots++;
                         }
                         break;
                     }
                     rb_gc_obj_free_vm_weak_references(vp);
                     if (gc_obj_free(objspace, vp)) {
                         (void)VALGRIND_MAKE_MEM_UNDEFINED((void*)p, slot_size);
-                        gc_sweep_register_free_slot(objspace, sweep_page, ctx, p, slot_size);
+                        RBASIC(vp)->flags = 0;
+                        gc_sweep_register_free_slot(&regions, p, slot_size);
                         gc_report(3, objspace, "page_sweep: %s is freed\n", rb_obj_info(vp));
-                        ctx->freed_slots++;
+                        freed_slots++;
                     }
                     else {
-                        ctx->final_slots++;
+                        final_slots++;
                     }
                 }
                 break;
@@ -5404,6 +5422,11 @@ gc_sweep_plane(rb_objspace_t *objspace, rb_heap_t *heap, uintptr_t p, bits_t bit
         bitset >>= 1;
 #endif
     } while (bitset);
+
+    ctx->regions = regions;
+    ctx->freed_slots += freed_slots;
+    ctx->empty_slots += empty_slots;
+    ctx->final_slots += final_slots;
 }
 
 static inline void
@@ -5428,11 +5451,7 @@ gc_sweep_page(rb_objspace_t *objspace, rb_heap_t *heap, struct gc_sweep_context 
     asan_unlock_freelist(sweep_page);
     sweep_page->free_region = NULL;
     asan_lock_freelist(sweep_page);
-    ctx->free_region = NULL;
-#if GC_SWEEP_DOWNWARDS
-    ctx->region_start = 0;
-    ctx->free_region_tail = NULL;
-#endif
+    ctx->regions = (struct gc_sweep_free_regions){0};
 
     p = (uintptr_t)sweep_page->start;
     bits = sweep_page->mark_bits;
@@ -5466,7 +5485,6 @@ gc_sweep_page(rb_objspace_t *objspace, rb_heap_t *heap, struct gc_sweep_context 
         }
         p -= BITS_BITLENGTH * slot_size;
     }
-    gc_sweep_close_free_region(ctx);
 #else
     for (int i = 0; i < bitmap_plane_count; i++) {
         bitset = ~bits[i];
@@ -5476,6 +5494,7 @@ gc_sweep_page(rb_objspace_t *objspace, rb_heap_t *heap, struct gc_sweep_context 
         p += BITS_BITLENGTH * slot_size;
     }
 #endif
+    gc_sweep_close_free_region(&ctx->regions);
 
     /* Bulk-clear the freed slots' shareable and shref bits before the freelist is
      * published, so a reused slot is clean.  Freed slots are exactly the unmarked ones,
@@ -5496,7 +5515,7 @@ gc_sweep_page(rb_objspace_t *objspace, rb_heap_t *heap, struct gc_sweep_context 
     }
 
     asan_unlock_freelist(sweep_page);
-    sweep_page->free_region = ctx->free_region;
+    sweep_page->free_region = ctx->regions.head;
     asan_lock_freelist(sweep_page);
 
     if (!heap->compact_cursor) {
