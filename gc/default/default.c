@@ -12684,13 +12684,9 @@ gc_profile_clear(VALUE _)
 static VALUE
 gc_profile_configure(int argc, VALUE *argv, VALUE _)
 {
-    static ID keywords[1] = {0};
+    ID keywords[1] = {rb_intern("max_records")};
     VALUE options, max_records;
     rb_objspace_t *objspace = rb_gc_get_objspace();
-
-    if (!keywords[0]) {
-        keywords[0] = rb_intern("max_records");
-    }
 
     rb_scan_args_kw(rb_keyword_given_p(), argc, argv, ":", &options);
     rb_get_kwargs(options, keywords, 0, 1, &max_records);
@@ -12820,17 +12816,12 @@ gc_profile_configure(int argc, VALUE *argv, VALUE _)
 static VALUE
 gc_profile_record_get(int argc, VALUE *argv, VALUE _)
 {
-    static ID keywords[2] = {0};
+    ID keywords[2] = {rb_intern("limit"), rb_intern("since")};
     VALUE prof, options, limit_value, since_value;
     VALUE gc_profile = rb_ary_new();
     size_t i, count, matching = 0, skip = 0, limit = SIZE_MAX, since = 0;
     bool use_since = false;
     rb_objspace_t *objspace = rb_gc_get_objspace();
-
-    if (!keywords[0]) {
-        keywords[0] = rb_intern("limit");
-        keywords[1] = rb_intern("since");
-    }
 
     rb_scan_args_kw(rb_keyword_given_p(), argc, argv, ":", &options);
     VALUE values[2] = {Qundef, Qundef};
