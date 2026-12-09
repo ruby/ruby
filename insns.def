@@ -938,11 +938,12 @@ opt_new
     bool is_cfunc = cfunc_p(cme);
     if (is_cfunc && cfunc_equal(cme, rb_class_new_instance_pass_kw)) {
         RB_DEBUG_COUNTER_INC(opt_new_hit);
-        val = rb_obj_alloc(val);
+        val = rb_obj_alloc(val); // rb_obj_alloc will raise TypeError if `val` is a singleton class.
         TOPN(argc) = val;
         TOPN(argc + 1) = val;
     }
-    else if (is_cfunc && cfunc_equal(cme, rb_hash_s_new)) {
+    // But specialized allocator won't checkf or singleton class, so we must check.
+    else if (is_cfunc && cfunc_equal(cme, rb_hash_s_new) && !RCLASS_SINGLETON_P(val)) {
         RB_DEBUG_COUNTER_INC(opt_new_hit);
 
         rb_len_t capa = 0;
@@ -954,7 +955,7 @@ opt_new
         TOPN(argc) = val;
         TOPN(argc + 1) = val;
     }
-    else if (is_cfunc && cfunc_equal(cme, rb_str_s_new)) {
+    else if (is_cfunc && cfunc_equal(cme, rb_str_s_new) && !RCLASS_SINGLETON_P(val)) {
         VALUE capacity = Qundef, encoding = Qundef;
         if (!(vm_ci_flag(cd->ci) & VM_CALL_ARGS_SIMPLE)) {
             capacity = vm_call_get_kwarg(reg_cfp, cd, idCapacity);

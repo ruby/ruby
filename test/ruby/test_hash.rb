@@ -1859,6 +1859,12 @@ class TestHash < Test::Unit::TestCase
     assert o.any_other_name(h, rec)
   end
 
+  def test_singleton_new
+    assert_raise TypeError do
+      @cls.new.singleton_class.new
+    end
+  end
+
   class TestSubHash < TestHash
     class SubHash < Hash
     end

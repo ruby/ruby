@@ -5727,6 +5727,12 @@ class TestString2 < TestString
     end
   end
 
+  def test_singleton_new
+    assert_raise TypeError do
+      @cls.new.singleton_class.new
+    end
+  end
+
   def test_wide_encoding_terminator_without_capacity
     all_assertions_foreach(nil, *WIDE_ENCODINGS) do |enc|
       [*1..32, 1000].each do |n|
