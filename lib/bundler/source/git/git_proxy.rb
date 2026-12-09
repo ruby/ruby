@@ -486,7 +486,9 @@ module Bundler
           raise GitNotInstalledError.new unless Bundler.git_present?
 
           require "shellwords"
-          URICredentialsFilter.credential_filtered_string("git #{command.shelljoin}", configured_uri)
+          # Redacted per argument, see #capture.
+          redacted = command.map {|arg| URICredentialsFilter.credential_filtered_string(arg, configured_uri) }
+          "git #{redacted.shelljoin}"
         end
 
         def run_command(*command, dir: nil)

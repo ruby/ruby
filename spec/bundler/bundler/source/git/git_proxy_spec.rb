@@ -170,6 +170,57 @@ RSpec.describe Bundler::Source::Git::GitProxy do
       end
     end
 
+    context "when the password contains characters that need shell escaping" do
+      let(:secret) { "s3cr3t%21" }
+      let(:warnings) { [] }
+
+      before do
+        allow(Bundler.ui).to receive(:warn) {|msg, *| warnings << msg }
+      end
+
+      it "redacts configured credentials from failed commands and retries" do
+        Bundler.settings.temporary("github.com" => "user:#{secret}") do
+          expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError) do |error|
+            expect(error.message).not_to include("s3cr3t")
+            expect(error.command).to include(redacted_uri)
+          end
+        end
+
+        expect(warnings).to include(a_string_starting_with("Retrying `git clone"))
+        expect(warnings.join).not_to include("s3cr3t")
+      end
+
+      context "when the URI itself embeds credentials" do
+        let(:uri) { credentialed_uri }
+
+        it "redacts them from failed commands and retries" do
+          expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError) do |error|
+            expect(error.message).not_to include("s3cr3t")
+            expect(error.command).to include(redacted_uri)
+          end
+
+          expect(warnings).to include(a_string_starting_with("Retrying `git clone"))
+          expect(warnings.join).not_to include("s3cr3t")
+        end
+      end
+
+      context "when the requested branch is missing" do
+        let(:branch) { "main" }
+
+        it "redacts them from the missing revision error" do
+          allow(Open3).to receive(:capture3).and_return(["", "warning: Remote branch main not found in upstream origin", fail_result])
+          allow(Open3).to receive(:capture3).with("git", "--version").and_return(["git version 2.49.0", "", clone_result])
+
+          Bundler.settings.temporary("github.com" => "user:#{secret}") do
+            expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::MissingGitRevisionError) do |error|
+              expect(error.message).not_to include("s3cr3t")
+              expect(error.message).to include(redacted_uri)
+            end
+          end
+        end
+      end
+    end
+
     context "when the URI itself embeds credentials" do
       let(:uri) { credentialed_uri }
 
