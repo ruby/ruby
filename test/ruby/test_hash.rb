@@ -1717,6 +1717,12 @@ class TestHash < Test::Unit::TestCase
     assert_equal(false, h2.compare_by_identity?)
   end
 
+  def test_transform_keys_bang_block_freezes_receiver
+    h = @cls[a: 1, b: 2]
+    assert_raise(FrozenError) { h.transform_keys! { |k| h.freeze; k.to_s } }
+    assert_equal({a: 1, b: 2}, h)
+  end
+
   def test_transform_keys_bang
     x = @cls[a: 1, b: 2, c: 3]
     y = x.transform_keys! {|k| :"#{k}!" }
