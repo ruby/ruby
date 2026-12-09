@@ -176,6 +176,7 @@ typedef struct timespec stat_timestamp;
 #include "internal/encoding.h"
 #include "internal/error.h"
 #include "internal/file.h"
+#include "internal/gc.h"
 #include "internal/io.h"
 #include "internal/load.h"
 #include "internal/object.h"
@@ -508,9 +509,11 @@ static VALUE
 apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg)
 {
     VALUE v;
-    const size_t size = sizeof(struct apply_filename);
-    const rb_len_t len = (rb_len_t)(offsetof(struct apply_arg, fn) + (size * argc));
-    struct apply_arg *aa = ALLOCV(v, len);
+    const size_t size = rb_size_mul_add_or_raise((size_t)argc,
+                                                 sizeof(struct apply_filename),
+                                                 offsetof(struct apply_arg, fn),
+                                                 rb_eArgError);
+    struct apply_arg *aa = ALLOCV(v, (rb_len_t)size);
 
     aa->errnum = 0;
     aa->argc = argc;
