@@ -4234,6 +4234,15 @@ impl Function {
         }
     }
 
+    /// The fixnum value `insn` is a constant of, read from the graph rather than the type cache.
+    /// `type_of` reads `insn_types`, which folds never refresh, but the value itself never moves.
+    pub fn const_fixnum(&self, insn: InsnId) -> Option<i64> {
+        match self.insns[self.chase_insn(insn)] {
+            Insn::Const { val: Const::Value(v) } => Type::from_value(v).fixnum_value(),
+            _ => None,
+        }
+    }
+
     /// Return the profiled type of the HIR instruction at the given Snapshot, if it is known to be
     /// monomorphic or skewed polymorphic. This historical type
     /// record is not a guarantee and must be checked with a GuardType or similar.

@@ -771,13 +771,17 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::FixnumLShift { left, right, state } => {
             // We only create FixnumLShift when we know the shift amount statically and it's in [0,
             // 63].
-            let shift_amount = function.type_of(right).fixnum_value().unwrap() as u64;
+            let shift_amount = function.const_fixnum(right)
+                .or_else(|| function.type_of(right).fixnum_value())
+                .expect("shift amount should be a constant") as u64;
             gen_fixnum_lshift(jit, asm, function, opnd!(left), shift_amount, &function.frame_state(state))
         }
         &Insn::FixnumRShift { left, right } => {
             // We only create FixnumRShift when we know the shift amount statically and it's in [0,
             // 63].
-            let shift_amount = function.type_of(right).fixnum_value().unwrap() as u64;
+            let shift_amount = function.const_fixnum(right)
+                .or_else(|| function.type_of(right).fixnum_value())
+                .expect("shift amount should be a constant") as u64;
             gen_fixnum_rshift(asm, opnd!(left), shift_amount)
         }
         &Insn::FixnumMod { left, right, state } => gen_fixnum_mod(jit, asm, function, opnd!(left), opnd!(right), &function.frame_state(state)),
