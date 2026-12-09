@@ -5519,6 +5519,79 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_multiple_yields() {
+        // In a method that yields in a loop, the block handler is loaded and untagged once at the
+        // start of the method body instead of on every iteration. Both yields in the loop check that
+        // same pre-loaded value, so the second yield's guards are redundant and get removed.
+        let result = eval("
+            def test(n)
+              i = 0
+              while i < n
+                yield i
+                yield i
+                i += 1
+              end
+            end
+            def run = test(2) { |x| x }
+            run; run
+        ");
+        assert_eq!(Qnil, result);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :n@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :n@1
+          Jump bb3(v7, v8)
+        bb3(v11:BasicObject, v12:BasicObject):
+          v126:NilClass = Const Value(nil)
+          v17:Fixnum[0] = Const Value(0)
+          Jump bb5(v17)
+        bb5(v24:Fixnum):
+          PatchPoint MethodRedefined(Integer@0x1008, <@0x1010, cme:0x1018)
+          v92:Fixnum = GuardType v12, Fixnum recompile
+          v93:BoolExact = FixnumLt v24, v92
+          CheckInterrupts
+          v33:CBool = Test v93
+          CondBranch v33, bb4(), bb6()
+        bb4():
+          v50:CPtr = GetEP 0
+          v51:CInt64 = LoadField v50, :VM_ENV_DATA_INDEX_SPECVAL@0x1040
+          v52:CInt64[3] = Const CInt64(3)
+          v53:CInt64 = IntAnd v51, v52
+          v54:CInt64[1] = GuardBitEquals v53, CInt64(1) recompile
+          v55:CInt64[-4] = Const CInt64(-4)
+          v56:CInt64 = IntAnd v51, v55
+          v57:Iseq = LoadField v56, :code_iseq@0x1041
+          v58:Iseq[VALUE(0x1048)] = GuardBitEquals v57, Value(VALUE(0x1048)) recompile
+          PatchPoint NoEPEscape(test)
+          v66:CPtr = GetEP 0
+          v67:CInt64 = LoadField v66, :VM_ENV_DATA_INDEX_SPECVAL@0x1040
+          v68:CInt64[3] = Const CInt64(3)
+          v69:CInt64 = IntAnd v67, v68
+          v70:CInt64[1] = GuardBitEquals v69, CInt64(1) recompile
+          v71:CInt64[-4] = Const CInt64(-4)
+          v72:CInt64 = IntAnd v67, v71
+          v73:Iseq = LoadField v72, :code_iseq@0x1041
+          v74:Iseq[VALUE(0x1048)] = GuardBitEquals v73, Value(VALUE(0x1048)) recompile
+          v82:Fixnum[1] = Const Value(1)
+          PatchPoint MethodRedefined(Integer@0x1008, +@0x1050, cme:0x1058)
+          v97:Fixnum = FixnumAdd v24, v82
+          Jump bb5(v97)
+        bb6():
+          v38:NilClass = Const Value(nil)
+          CheckInterrupts
+          Return v38
+        ");
+    }
+
+    #[test]
     fn test_yield_polymorphic_blocks_dispatch_directly() {
         // A yield site shared by multiple call sites (like Integer#times) profiles as
         // polymorphic. Instead of falling back to the generic InvokeBlock, dispatch on
