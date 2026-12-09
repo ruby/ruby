@@ -907,6 +907,9 @@ class TestRactor < Test::Unit::TestCase
       assert_copy Set[+"a", [+"b"], {+"c" => Set[+"d"]}]
       assert_copy Set[1].compare_by_identity
       assert_copy Class.new(Set)[1, 2]
+      # A copy drops the singleton class, like #dup, but must still find Set's entry.
+      assert_copy Set[1, 2].tap(&:singleton_class)
+      assert_copy Set[1, 2].extend(Comparable)
       assert_equal true, echo(Set[1].compare_by_identity).compare_by_identity?
       set = Set[Ractor::Port.new, Ractor::Port.new]   # Marshal cannot carry a Port
       assert_equal set.to_a, echo(set).to_a
