@@ -497,16 +497,12 @@ no_gvl_apply2files(void *ptr)
     return 0;
 }
 
-#ifdef UTIME_EINVAL
-NORETURN(static void utime_failed(struct apply_arg *));
-static int utime_internal(const char *, void *);
-#endif
-
 /* Return the path on which FUNC stopped with a result below -1.
  * Ordinary failures (-1) raise a system error; success returns the path count.
  */
 static VALUE
-apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg)
+apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg,
+            void (*failed)(int, VALUE, void *))
 {
     VALUE v;
     const size_t size = rb_size_mul_add_or_raise((size_t)argc,
@@ -529,19 +525,17 @@ apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg)
     }
 
     int result = IO_WITHOUT_GVL_INT(no_gvl_apply2files, aa);
-    if (result == -1) {
-#ifdef UTIME_EINVAL
-        if (func == utime_internal) {
-            utime_failed(aa);
-        }
-#endif
-        rb_syserr_fail_path(aa->errnum, aa->fn[aa->i].path);
+    if (result < 0) {
+        VALUE path = aa->fn[aa->i].path;
+        result = aa->errnum;
+        if (v) ALLOCV_END(v);
+        if (failed) failed(result, path, arg);
+        rb_syserr_fail_path(result, path);
     }
-    VALUE value = result < 0 ? aa->fn[aa->i].path : LONG2FIX(argc);
     if (v) {
         ALLOCV_END(v);
     }
-    return value;
+    return LONG2FIX(argc);
 }
 
 static stat_timestamp stat_atimespec(const struct stat *st);
@@ -3568,7 +3562,7 @@ rb_file_s_chmod(int argc, VALUE *argv, VALUE _)
     apply2args(1);
     mode = NUM2MODET(*argv++);
 
-    return apply2files(chmod_internal, argc, argv, &mode);
+    return apply2files(chmod_internal, argc, argv, &mode, NULL);
 }
 
 #ifdef HAVE_FCHMOD
@@ -3686,7 +3680,7 @@ rb_file_s_lchmod(int argc, VALUE *argv, VALUE _)
     apply2args(1);
     mode = NUM2MODET(*argv++);
 
-    return apply2files(lchmod_internal, argc, argv, &mode);
+    return apply2files(lchmod_internal, argc, argv, &mode, NULL);
 }
 #else
 #define rb_file_s_lchmod rb_f_notimplement
@@ -3776,7 +3770,7 @@ rb_file_s_chown(int argc, VALUE *argv, VALUE _)
     arg.owner = to_uid(*argv++);
     arg.group = to_gid(*argv++);
 
-    return apply2files(chown_internal, argc, argv, &arg);
+    return apply2files(chown_internal, argc, argv, &arg, NULL);
 }
 
 struct nogvl_chown_data {
@@ -3930,7 +3924,7 @@ rb_file_s_lchown(int argc, VALUE *argv, VALUE _)
     arg.owner = to_uid(*argv++);
     arg.group = to_gid(*argv++);
 
-    return apply2files(lchown_internal, argc, argv, &arg);
+    return apply2files(lchown_internal, argc, argv, &arg, NULL);
 }
 #else
 #define rb_file_s_lchown rb_f_notimplement
@@ -3943,14 +3937,10 @@ struct utime_args {
 };
 
 #ifdef UTIME_EINVAL
-NORETURN(static void utime_failed(struct apply_arg *));
-
 static void
-utime_failed(struct apply_arg *aa)
+utime_failed(int e, VALUE path, void *uarg)
 {
-    int e = aa->errnum;
-    VALUE path = aa->fn[aa->i].path;
-    struct utime_args *ua = aa->arg;
+    struct utime_args *ua = uarg;
 
     if (ua->tsp && e == EINVAL) {
         VALUE e[2], a = Qnil, m = Qnil;
@@ -3980,8 +3970,9 @@ utime_failed(struct apply_arg *aa)
             rb_exc_raise(rb_class_new_instance(2, e, rb_eSystemCallError));
         }
     }
-    rb_syserr_fail_path(e, path);
 }
+#else
+# define utime_failed NULL
 #endif /* UTIME_EINVAL */
 
 #if defined(HAVE_UTIMES)
@@ -4112,7 +4103,7 @@ utime_internal_i(int argc, VALUE *argv, int follow)
     }
     args.tsp = tsp;
 
-    return apply2files(utime_internal, argc, argv, &args);
+    return apply2files(utime_internal, argc, argv, &args, utime_failed);
 }
 
 /*
@@ -4946,9 +4937,16 @@ unlink_recursive_internal(const char *path, void *arg)
     if (ret == -2) *(bool *)arg = true;
     return ret;
 }
-
-
 #endif
+
+static void
+unlink_failed(int e, VALUE path, void *uarg)
+{
+    if (*(bool *)uarg) {
+        rb_raise(rb_eRuntimeError, "directory changed during recursive removal: %"PRIsVALUE,
+                 path);
+    }
+}
 
 /*
  *  :markup: markdown
@@ -5027,6 +5025,7 @@ static VALUE
 rb_file_s_unlink(int argc, VALUE *argv, VALUE klass)
 {
     int (*func)(const char *, void *) = unlink_internal;
+    void (*failed)(int, VALUE, void *) = 0;
     if (rb_keyword_given_p()) {
         VALUE options = argv[--argc];
         ID key = rb_intern("recursive");
@@ -5036,15 +5035,11 @@ rb_file_s_unlink(int argc, VALUE *argv, VALUE klass)
         }
         if (!UNDEF_P(recursive) && rb_bool_expected(recursive, "recursive", TRUE)) {
             func = unlink_recursive_internal;
+            failed = unlink_failed;
         }
     }
     bool changed = false;
-    VALUE result = apply2files(func, argc, argv, &changed);
-    if (changed) {
-        rb_raise(rb_eRuntimeError, "directory changed during recursive removal: %"PRIsVALUE,
-                 result);
-    }
-    return result;
+    return apply2files(func, argc, argv, &changed, failed);
 }
 
 struct rename_args {
