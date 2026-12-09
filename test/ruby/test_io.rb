@@ -1822,8 +1822,12 @@ class TestIO < Test::Unit::TestCase
         socket, peer = UNIXSocket.pair
         delays, delays_in = IO.pipe
         # The data must come from another process: no thread in this one runs
-        # while it compacts.
-        writer = fork { loop { sleep(delays.read(1).ord / 1000.0); peer.write('x') } }
+        # while it compacts.  The writer closes delays_in to see EOF and exit
+        # when this process dies, even without the ensure clause.
+        writer = fork do
+          delays_in.close
+          delays.each_byte {|ms| sleep(ms / 1000.0); peer.write('x') }
+        end
 
         buffers = Queue.new
         reader = Thread.new { loop { socket.readpartial(512, buffers.pop) } }
