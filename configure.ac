@@ -2934,16 +2934,6 @@ AS_IF([test "$THREAD_MODEL" = pthread], [
     AS_IF([test x"${rb_cv_tls_specifier}" != xnone],
         [AC_DEFINE_UNQUOTED(RB_THREAD_LOCAL_SPECIFIER, ${rb_cv_tls_specifier})]
     )
-    # With the default TLS model, every access to a thread-local in a shared
-    # libruby goes through __tls_get_addr(), which can allocate and free
-    # (to update the thread's DTV after a dlopen) and is therefore not
-    # async-signal-safe.  libruby is normally loaded at startup, so its
-    # thread-locals are in static TLS and can use the initial-exec model:
-    # a plain load at a fixed offset from the thread pointer.
-    # Only for libruby itself (XCFLAGS), not for extensions.
-    AS_IF([test x"${rb_cv_tls_specifier}" != xnone -a x"$rb_cv_binary_elf" = xyes], [
-        RUBY_TRY_CFLAGS(-ftls-model=initial-exec, [RUBY_APPEND_OPTION(XCFLAGS, -ftls-model=initial-exec)])
-    ])
 ])
 
 AS_IF([test x"$ac_cv_header_ucontext_h" = xno], [

@@ -360,7 +360,7 @@ get_native_thread_id(void)
 
 
 #ifdef RB_THREAD_LOCAL_SPECIFIER
-static RB_THREAD_LOCAL_SPECIFIER rb_thread_t *ruby_native_thread;
+static RB_THREAD_LOCAL_INITIAL_EXEC rb_thread_t *ruby_native_thread;
 #else
 static pthread_key_t ruby_native_thread_key;
 #endif
