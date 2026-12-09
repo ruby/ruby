@@ -67,7 +67,7 @@ pub fn update_zjit_compiling() {
 
 /// Return whether a new compile may start. Once the code region is full or ZJIT's memory
 /// reaches --zjit-mem-size, stop compiling for good. This is checked before a compile starts, so
-/// that only the memory that finished compiles keep counts, not a compile's temporary memory.
+/// that transient allocations that don't outlive a compile run don't consume the budget.
 pub fn can_start_compile() -> bool {
     let cb = ZJITState::get_code_block();
     if !cb.has_dropped_bytes() && total_mem_bytes() >= get_option!(mem_bytes) {
