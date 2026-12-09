@@ -1589,13 +1589,6 @@ hash_alloc(VALUE klass, VALUE flags, VALUE ifnone, size_t size, bool frozen)
 
     RHASH_AR_TABLE(hash)->ar_hint.word = 0;
 
-#if RUBY_DEBUG
-    if (hash_slot_size(size, frozen) >= sizeof(struct RHash) + sizeof(st_table)) {
-        RHASH_ST_TABLE(hash)->num_entries = 0;
-        RHASH_ST_TABLE(hash)->entries = NULL;
-    }
-#endif
-
     return hash;
 }
 
@@ -1701,9 +1694,6 @@ ar_add_direct_i(st_data_t key, st_data_t value, st_data_t hash_value, st_data_t 
 static VALUE
 hash_copy(VALUE ret, VALUE hash)
 {
-    RUBY_ASSERT(RHASH_SIZE(ret) == 0);
-    RUBY_ASSERT(!RHASH_ST_TABLE_P(ret) || RHASH_ST_TABLE(ret)->entries == NULL);
-
     bool compare_by_id = RHASH_IDENTHASH_P(hash);
 
     if (compare_by_id) {

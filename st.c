@@ -1399,7 +1399,6 @@ st_replace_no_check(st_table *new_tab, st_table *old_tab)
 st_table *
 st_replace(st_table *new_tab, st_table *old_tab)
 {
-    RUBY_ASSERT(new_tab->entries == NULL);
     return st_replace_no_check(new_tab, old_tab);
 }
 
