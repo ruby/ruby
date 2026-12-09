@@ -1,5 +1,6 @@
 require 'test/unit'
 require 'tempfile'
+require 'tmpdir'
 
 class TestISeq < Test::Unit::TestCase
   ISeq = RubyVM::InstructionSequence
@@ -1407,10 +1408,25 @@ class TestISeq < Test::Unit::TestCase
   def test_compile_prism_with_file
     Tempfile.create(%w"test_iseq .rb") do |f|
       f.puts "_name = 'Prism'; puts 'hello'"
-      f.close
+      f.flush
+      f.rewind
 
       assert_nothing_raised(TypeError) do
         RubyVM::InstructionSequence.compile_prism(f)
+      end
+    end
+  end
+
+  def test_compile_prism_reads_from_supplied_file
+    Dir.mktmpdir("test_iseq") do |directory|
+      path = File.join(directory, "source.rb")
+      File.write(path, "19")
+
+      File.open(path, File::RDONLY | File::BINARY | File::SHARE_DELETE) do |file|
+        File.rename(path, "#{path}.old")
+        File.write(path, "42")
+
+        assert_equal 19, RubyVM::InstructionSequence.compile_prism(file).eval
       end
     end
   end

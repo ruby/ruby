@@ -11435,10 +11435,10 @@ VALUE rb_io_gets_limit_internal(VALUE io, rb_len_t limit);
  * tell a line that is longer than the read buffer (keep reading) apart from the
  * final line of input with no trailing newline (stop). We ask the IO directly
  * rather than inferring EOF from a short read, which is unreliable once we
- * request fewer bytes than the buffer can hold (see pm_parse_stdin_fgets).
+ * request fewer bytes than the buffer can hold (see pm_parse_io_fgets).
  */
 static int
-pm_parse_stdin_eof(void *stream)
+pm_parse_io_eof(void *stream)
 {
     return RTEST(rb_io_eof((VALUE) stream));
 }
@@ -11459,7 +11459,7 @@ pm_parse_stdin_eof(void *stream)
  * bytes into `string` (including the terminating NUL byte).
  */
 static char *
-pm_parse_stdin_fgets(char *string, int size, void *stream)
+pm_parse_io_fgets(char *string, int size, void *stream)
 {
     RUBY_ASSERT(size > MAX_ENC_LEN);
 
@@ -11495,6 +11495,22 @@ pm_parse_stdin_fgets(char *string, int size, void *stream)
 
 #undef MAX_ENC_LEN
 
+/**
+ * Parse source from an open Ruby IO object without reopening its filepath.
+ */
+VALUE
+pm_parse_io(pm_parse_result_t *result, VALUE io, VALUE filepath, VALUE *script_lines)
+{
+    pm_filepath_set(result, filepath);
+    pm_options_version_for_current_ruby_set(result->options);
+    pm_options_stack_budget_init(result->options);
+
+    result->source = pm_source_stream_new((void *) io, pm_parse_io_fgets, pm_parse_io_eof);
+    pm_node_t *node = pm_parse_stream(&result->parser, result->arena, result->source, result->options);
+
+    return pm_parse_process(result, node, script_lines);
+}
+
 // We need access to this function when we're done parsing stdin.
 void rb_reset_argf_lineno(long n);
 
@@ -11509,7 +11525,7 @@ pm_parse_stdin(pm_parse_result_t *result)
     pm_options_frozen_string_literal_init(result->options);
     pm_options_stack_budget_init(result->options);
 
-    result->source = pm_source_stream_new((void *) rb_stdin, pm_parse_stdin_fgets, pm_parse_stdin_eof);
+    result->source = pm_source_stream_new((void *) rb_stdin, pm_parse_io_fgets, pm_parse_io_eof);
     pm_node_t *node = pm_parse_stream(&result->parser, result->arena, result->source, result->options);
 
     // When we're done parsing, we reset $. because we don't want the fact that
