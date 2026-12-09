@@ -1659,10 +1659,9 @@ pm_iseq_compile_with_option(VALUE src, VALUE file, VALUE realpath, VALUE line, V
     ln = NUM2INT(line);
     StringValueCStr(file);
 
-    bool parse_file = false;
+    bool parse_io = false;
     if (RB_TYPE_P(src, T_FILE)) {
-        parse_file = true;
-        src = rb_io_path(src);
+        parse_io = true;
     }
     else {
         src = StringValue(src);
@@ -1691,8 +1690,8 @@ pm_iseq_compile_with_option(VALUE src, VALUE file, VALUE realpath, VALUE line, V
     VALUE script_lines;
     VALUE error;
 
-    if (parse_file) {
-        error = pm_load_parse_file(&result, src, ruby_vm_keep_script_lines ? &script_lines : NULL);
+    if (parse_io) {
+        error = pm_parse_io(&result, src, file, ruby_vm_keep_script_lines ? &script_lines : NULL);
     }
     else {
         error = pm_parse_string(&result, src, file, ruby_vm_keep_script_lines ? &script_lines : NULL);
