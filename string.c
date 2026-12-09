@@ -6847,6 +6847,8 @@ rb_str_slice_bang(int argc, VALUE *argv, VALUE str)
 
   squash:
     if (len > 0) {
+        /* converting the index can freeze str */
+        str_modify_keep_cr(str);
         if (beg == 0) {
             rb_str_drop_bytes(str, len);
         }
