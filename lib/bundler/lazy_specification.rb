@@ -289,7 +289,8 @@ module Bundler
       if search
         validate_dependencies(search) if search.platform == platform
 
-        if search.instance_of?(RemoteSpecification) || search.instance_of?(EndpointSpecification)
+        if search.instance_of?(RemoteSpecification) || search.instance_of?(EndpointSpecification) ||
+           (search.instance_of?(Gem::Specification) && search.source.is_a?(Source::Rubygems))
           # A frozen fallback onto a variant the lockfile locks too, like the
           # ruby gem, installs a locked gem rather than an insecure one.
           search.locked_platform = locked_platforms&.include?(search.platform) ? search.platform : platform
