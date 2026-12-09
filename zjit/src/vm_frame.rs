@@ -12,6 +12,7 @@
 //!
 //! See [`FrameLayout`] for a diagram of a frame and where its EP and BP point.
 
+use std::fmt;
 use std::mem::{offset_of, size_of};
 use std::num::TryFromIntError;
 use std::ops::{Range, SubAssign};
@@ -23,6 +24,7 @@ use crate::cruby::{
     VM_ENV_DATA_INDEX_ME_CREF, VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_SIZE, get_iseq_body_local_table_size,
     rb_control_frame_t, rb_get_iseq_flags_forwardable,
 };
+use crate::hir::get_arg;
 
 /// Converts an index in VALUE slots into a byte displacement from a `VALUE *`.
 const fn slot_disp(idx: i32) -> i32 {
@@ -130,26 +132,6 @@ impl SubAssign<usize> for BPSlot {
     }
 }
 
-/// Returns the slot index, relative to EP, of the local variable that's `ep_offset` slots below
-/// EP. The result is negative because locals sit below EP. This panics if the offset is too
-/// small to reach a local, since it would land on one of the environment data fields instead.
-pub fn ep_local_slot(ep_offset: i32) -> EPSlot {
-    assert!(ep_offset >= i32::try_from(VM_ENV_DATA_SIZE).unwrap(), "EP offset does not address a local");
-    EPSlot(-ep_offset)
-}
-
-/// Returns the byte displacement from EP of the local variable that's `ep_offset` slots below EP.
-pub fn ep_local_disp(ep_offset: i32) -> i32 {
-    ep_local_slot(ep_offset).disp()
-}
-
-/// Returns the byte displacement from BP of the local variable that's `ep_offset` slots below EP.
-/// This is only for frames whose EP hasn't escaped, which the `ep_escaped` checks in HIR
-/// construction guard. Once the environment is on the heap, the local has to be reached through EP.
-pub fn bp_local_disp(ep_offset: i32) -> i32 {
-    ep_local_slot(ep_offset).to_bp().disp()
-}
-
 /// Returns the number of slots between the start of a frame's local table and its BP. That's
 /// the local table followed by the environment data.
 ///
@@ -173,33 +155,79 @@ fn local_idx_to_bp_slot(local_table_size: usize, local_idx: usize) -> BPSlot {
     BPSlot(locals_base_bp_slot(local_table_size).0 + i32::try_from(local_idx).unwrap())
 }
 
-/// Returns a local's bytecode operand, measured in slots below EP rather than below BP. This is
-/// the inverse of [`ep_offset_to_local_idx`], which illustrates the layout.
-pub fn local_idx_to_ep_offset(iseq: IseqPtr, local_idx: usize) -> i32 {
-    let size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
-    // An EP offset counts slots below EP, so it's the EP-relative index negated.
-    -local_idx_to_bp_slot(size, local_idx).to_ep().0
+/// The distance in `VALUE` slots from EP down to a local. Bytecode uses a positive offset
+/// where an environment access needs a negative index: operand 3 addresses `ep[-3]`.
+#[derive(Clone, Copy, Debug)]
+pub struct LocalEPOffset(u32);
+
+impl fmt::Display for LocalEPOffset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
-/// Decodes a bytecode local operand against the ISEQ that owns the local table.
-pub fn ep_offset_to_local_idx(iseq: IseqPtr, ep_offset: u32) -> usize {
-    // Layout illustration
-    // This is an array of VALUE
-    //                                           | VM_ENV_DATA_SIZE |
-    //                                           v                  v
-    // low addr <+-------+-------+-------+-------+----------+-------+
-    //           |local 0|local 1|  ...  |local n|   ....   | flags |
-    //           +-------+-------+-------+-------+----------+-------+
-    //           ^       ^                       ^          ^
-    //           +-------+---local_table_size----+          +--cfp->ep
-    //                   |                                  |
-    //                   +------------ep_offset-------------+
-    //
-    // See usages of local_var_name() from iseq.c for similar calculation.
+impl LocalEPOffset {
+    fn new(offset: u32) -> Self {
+        assert!(offset >= VM_ENV_DATA_SIZE, "EP offset does not address a local");
+        Self(offset)
+    }
 
-    let size = unsafe { get_iseq_body_local_table_size(iseq) };
-    let from_last = ep_offset.checked_sub(VM_ENV_DATA_SIZE).expect("EP offset does not address a local");
-    size.checked_sub(from_last + 1).expect("EP offset is below the local table").to_usize()
+    /// Decodes a bytecode operand. Panics if it doesn't fit in a `u32` or if it addresses
+    /// the environment data instead of a local.
+    pub fn from_operand(operand: VALUE) -> Self {
+        Self::new(operand.as_u32())
+    }
+
+    /// Decodes argument `arg_idx` of the YARV instruction at `pc`, like [`Self::from_operand`].
+    pub fn from_insn_arg(pc: *const VALUE, arg_idx: isize) -> Self {
+        Self::from_operand(get_arg(pc, arg_idx))
+    }
+
+    /// Returns the bytecode offset for `local_idx` in the ISEQ that owns the local.
+    pub fn from_local_idx(iseq: IseqPtr, local_idx: usize) -> Self {
+        let size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
+        let slot = local_idx_to_bp_slot(size, local_idx).to_ep();
+        // Bytecode counts slots down from EP, so the offset is the negative of the slot index.
+        Self::new(u32::try_from(-slot.0).expect("local slot is above EP"))
+    }
+
+    /// Returns the index in the owning ISEQ's local table. The last local is just below
+    /// the environment data, so each additional slot below EP moves one local toward index 0.
+    ///
+    /// ```text
+    ///                                           | VM_ENV_DATA_SIZE |
+    ///                                           v                  v
+    /// low addr <+-------+-------+-------+-------+----------+-------+
+    ///           |local 0|local 1|  ...  |local n|   ....   | flags |
+    ///           +-------+-------+-------+-------+----------+-------+
+    ///           ^       ^                       ^          ^
+    ///           +-------+---local_table_size----+          +--cfp->ep
+    ///                   |                                  |
+    ///                   +------------ep_offset-------------+
+    /// ```
+    ///
+    /// See `local_var_name()` and its callers in `iseq.c` for the interpreter's calculation.
+    pub fn to_local_idx(self, iseq: IseqPtr) -> usize {
+        let size = unsafe { get_iseq_body_local_table_size(iseq) };
+        let from_last = self.0 - VM_ENV_DATA_SIZE;
+        size.checked_sub(from_last + 1).expect("EP offset is below the local table").to_usize()
+    }
+
+    /// Returns the signed slot index relative to EP, as used by `rb_vm_env_write()`.
+    pub fn ep_slot(self) -> EPSlot {
+        EPSlot(-i32::try_from(self.0).expect("local EP offset does not fit in i32"))
+    }
+
+    /// Returns the local's byte displacement from EP.
+    pub fn ep_disp(self) -> i32 {
+        self.ep_slot().disp()
+    }
+
+    /// Returns the local's byte displacement from BP. HIR construction checks `ep_escaped`
+    /// before using BP because an escaped environment's locals are no longer on the VM stack.
+    pub fn bp_disp(self) -> i32 {
+        self.ep_slot().to_bp().disp()
+    }
 }
 
 /// Converts a struct size or field offset into a displacement. `try_from` isn't usable in a
@@ -303,9 +331,9 @@ impl EP {
         Opnd::mem(VALUE_BITS, self.0, EnvField::Flags.disp())
     }
 
-    /// Returns the operand for the local variable that's `ep_offset` slots below EP.
-    pub fn local(self, ep_offset: i32) -> Opnd {
-        Opnd::mem(VALUE_BITS, self.0, ep_local_disp(ep_offset))
+    /// Returns the operand for the local at the given bytecode offset.
+    pub fn local(self, ep_offset: LocalEPOffset) -> Opnd {
+        Opnd::mem(VALUE_BITS, self.0, ep_offset.ep_disp())
     }
 }
 
@@ -504,6 +532,21 @@ mod tests {
     #[should_panic(expected = "outside")]
     fn local_past_end_cannot_address_me_cref() {
         local_idx_to_bp_slot(2, 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "EP offset does not address a local")]
+    fn bytecode_local_cannot_address_env_data() {
+        LocalEPOffset::from_operand(VALUE(VM_ENV_DATA_SIZE.to_usize() - 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "EP offset is below the local table")]
+    fn bytecode_local_must_fit_its_iseq() {
+        eval("def zjit_local_offset_target(a); end");
+        let iseq = get_method_iseq("self", "zjit_local_offset_target");
+        let offset = LocalEPOffset::from_operand(VALUE(VM_ENV_DATA_SIZE.to_usize() + 1));
+        offset.to_local_idx(iseq);
     }
 
     #[test]
