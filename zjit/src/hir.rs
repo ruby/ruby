@@ -2994,6 +2994,7 @@ impl ResolvedInsnId {
     /// union-find). Assumes the operands are resolved through union-find already. Use
     /// [`Function::resolve`] to resolve operands before calling this.
     pub fn insn_mut(self, fun: &mut Function) -> &mut Insn {
+        fun.needs_type_inference = true;
         &mut fun.insns[self.0]
     }
 
@@ -3044,6 +3045,10 @@ pub struct Function {
     /// not count Snapshot, PatchPoint, etc.
     /// Currently updated by `infer_types` as a heuristic but that is not a guarantee.
     num_instructions: usize,
+    /// Set by every mutation of the graph (a new instruction, a merged id, a rewritten block list)
+    /// and cleared by `infer_types`. A pass that returns with this set has left `insn_types`
+    /// describing a graph that no longer exists, so the pipeline must re-infer types.
+    needs_type_inference: bool,
 }
 
 /// The kind of a value an ISEQ returns
@@ -3295,6 +3300,7 @@ impl Function {
             policy: CompilePolicy::new(iseq),
             insns: vec![],
             insn_types: vec![],
+            needs_type_inference: false,
             union_find: UnionFind::new().into(),
             blocks: vec![Block::default(), Block::default()],
             send_counters: HashMap::new(),
@@ -3314,6 +3320,7 @@ impl Function {
     // Add an instruction to the function without adding it to any block
     fn new_insn(&mut self, insn: Insn) -> InsnId {
         let id = InsnId::from(self.insns.len());
+        self.needs_type_inference = true;
         if insn.has_output() {
             self.insn_types.push(types::Any);
         } else {
@@ -3539,6 +3546,7 @@ impl Function {
     // Add an instruction to an SSA block
     fn push_insn_id(&mut self, block: BlockId, insn_id: InsnId) -> InsnId {
         self.blocks[block].insns.push(insn_id);
+        self.needs_type_inference = true;
         insn_id
     }
 
@@ -3834,6 +3842,7 @@ impl Function {
 
     /// Replace `insn` with the new instruction `replacement`, which will get appended to `insns`.
     fn make_equal_to(&mut self, insn: InsnId, replacement: InsnId) {
+        self.needs_type_inference = true;
         assert!(self.insns[insn].has_output(),
                 "Don't use make_equal_to for instruction with no output");
         assert!(self.insns[replacement].has_output(),
@@ -4059,9 +4068,21 @@ impl Function {
         }
     }
 
+    /// Re-infer types if a pass has mutated the graph since the last inference.
+    ///
+    /// Passes that read types call this on entry, so a mutation costs a reflow only when something
+    /// is about to look at the result.
+    fn refresh_types_if_stale(&mut self) {
+        if self.needs_type_inference {
+            crate::stats::trace_compile_phase("infer_types", || self.infer_types());
+        }
+    }
+
     fn infer_types(&mut self) {
         // Reset all types
         self.insn_types.fill(types::Empty);
+        // The table is recomputed below, so graph and table agree again once this returns.
+        self.needs_type_inference = false;
 
         // Fill entry parameter types
         self.copy_param_types();
@@ -5108,6 +5129,7 @@ impl Function {
     /// opens the door for inlining.
     /// Also try and inline constant caches, specialize object allocations, and more.
     fn type_specialize(&mut self) {
+        self.refresh_types_if_stale();
         let send_counters = std::mem::take(&mut self.send_counters);
         for block in self.reverse_post_order() {
             let old_insns = std::mem::take(&mut self.blocks[block].insns);
@@ -6070,7 +6092,6 @@ impl Function {
                 }
             }
         }
-        crate::stats::trace_compile_phase("infer_types", || self.infer_types());
     }
 
     /// Check whether a callee ISEQ can be inlined.
@@ -6157,6 +6178,7 @@ impl Function {
     /// Inline method calls by replacing eligible SendDirect instructions with the
     /// callee's HIR body. Returns true if any inlining occurred.
     fn inline_methods(&mut self) -> bool {
+        self.refresh_types_if_stale();
         // Bail early if inlining is disabled.
         if get_option!(inline_threshold) == 0 {
             return false;
@@ -6452,9 +6474,6 @@ impl Function {
             }
         }
 
-        if did_inline {
-            self.infer_types();
-        }
 
         did_inline
     }
@@ -6864,6 +6883,7 @@ impl Function {
     /// This produces a minimal SSA representation amenable to further optimizations.
     /// The implementation is inspired from algorithm 2 in <https://c9x.me/compile/bib/braun13cc.pdf>.
     fn remove_trivial_block_params(&mut self) {
+        self.refresh_types_if_stale();
         // Each block param is lifted to an abstract domain of ParamValues.
         // The lattice is simple. None is Bottom, Multiple is Top, and One is between both.
         // During analysis, all block params start with None.
@@ -7129,6 +7149,7 @@ impl Function {
     /// Inspired by Cranelift's aegraph canonicalize step
     /// (<https://cfallin.org/blog/2026/04/09/aegraph/>).
     fn canonicalize(&mut self) {
+        self.refresh_types_if_stale();
         // TODO(max): Don't make so many maps. Instead, use either undo-redo or dominator numbering
         // information for dominator tree.
         let mut rewrite_maps: Vec<Option<HashMap<InsnId, InsnId>>> = vec![None; self.blocks.len()];
@@ -7163,7 +7184,6 @@ impl Function {
             rewrite_maps[block] = Some(rewrite_map);
         }
 
-        crate::stats::trace_compile_phase("infer_types", || self.infer_types());
     }
 
     fn is_bit_equal(&self, left: InsnId, right: InsnId) -> bool {
@@ -7182,6 +7202,7 @@ impl Function {
     ///
     /// It can fold fixnum math, truthiness tests, and branches with constant conditionals.
     fn fold_constants(&mut self) {
+        self.refresh_types_if_stale();
         struct StaticSymbolLookup {
             key: VALUE,
             value: Option<VALUE>,
@@ -7702,7 +7723,6 @@ impl Function {
                 num_in_edges[target] += 1;
             }
         }
-        let mut changed = false;
         loop {
             let mut iter_changed = false;
             for block in self.reverse_post_order() {
@@ -7715,10 +7735,6 @@ impl Function {
                 }
             }
             if !iter_changed { break; }
-            changed = true;
-        }
-        if changed {
-            crate::stats::trace_compile_phase("infer_types", || self.infer_types());
         }
     }
 
@@ -8125,6 +8141,10 @@ impl Function {
                 let result = crate::stats::trace_compile_phase(stringify!($name), ||
                     crate::stats::with_time_stat(counter, || self.$name())
                 );
+                // A pass that changed the graph must leave the type table consistent before the next
+                // pass reads it. Running it here is what makes that a property of the pipeline rather
+                // than a rule each pass has to remember; passes that already reflow cleared the flag.
+                self.refresh_types_if_stale();
                 #[cfg(debug_assertions)] crate::stats::trace_compile_phase("validate", || self.assert_validates());
                 if should_dump {
                     passes.push(
@@ -8177,6 +8197,9 @@ impl Function {
                 break;
             }
         }
+
+        // Codegen reads types next, so leave the table consistent with the graph.
+        self.refresh_types_if_stale();
 
         if should_dump {
             let iseq_name = iseq_get_location(self.iseq, 0);
