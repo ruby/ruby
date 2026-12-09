@@ -5467,9 +5467,6 @@ vm_search_super_method(const rb_control_frame_t *reg_cfp, struct rb_call_data *c
             switch (cached_cme->def->type) {
               // vm_call_refined (search_refined_method) assumes cc->call is vm_call_super_method on invokesuper
               case VM_METHOD_TYPE_REFINED:
-              // cc->klass is superclass of receiver class. Checking cc->klass is not enough to invalidate IVC for the receiver class.
-              case VM_METHOD_TYPE_ATTRSET:
-              case VM_METHOD_TYPE_IVAR:
                 vm_cc_call_set(cc, vm_call_super_method); // invalidate fastpath
                 break;
               default:
