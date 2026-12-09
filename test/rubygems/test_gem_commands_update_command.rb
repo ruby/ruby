@@ -1229,6 +1229,38 @@ class TestGemCommandsUpdateCommand < Gem::TestCase
     assert_empty arguments
   end
 
+  def test_update_rubygems_arguments_env_shebang
+    @cmd.handle_options %w[--system --env-shebang]
+
+    assert_includes @cmd.update_rubygems_arguments, "--env-shebang"
+  end
+
+  def test_update_rubygems_arguments_env_shebang_from_config
+    orig_specific_extra_args = Gem::Command.specific_extra_args_hash.dup
+    Gem::Command.add_specific_extra_args "update", %w[--env-shebang]
+
+    @cmd.handle_options %w[--system]
+
+    assert_equal true, @cmd.options[:env_shebang]
+    arguments = @cmd.update_rubygems_arguments
+    refute_includes arguments, "--env-shebang"
+    refute_includes arguments, "--no-env-shebang"
+  ensure
+    Gem::Command.specific_extra_args_hash = orig_specific_extra_args
+  end
+
+  def test_update_rubygems_arguments_no_env_shebang_overrides_config
+    orig_specific_extra_args = Gem::Command.specific_extra_args_hash.dup
+    Gem::Command.add_specific_extra_args "update", %w[--env-shebang]
+
+    @cmd.handle_options %w[--system --no-env-shebang]
+
+    assert_equal false, @cmd.options[:env_shebang]
+    assert_includes @cmd.update_rubygems_arguments, "--no-env-shebang"
+  ensure
+    Gem::Command.specific_extra_args_hash = orig_specific_extra_args
+  end
+
   def test_explain
     spec_fetcher do |fetcher|
       fetcher.download "a", 2
