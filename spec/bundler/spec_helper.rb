@@ -126,21 +126,18 @@ RSpec.configure do |config|
     # Disable retry delays in tests to speed them up
     Bundler::Retry.default_base_delay = 0
 
-    # Simulate bundler has not yet been loaded
-    ENV.replace(ENV.to_hash.delete_if {|k, _v| k.start_with?(Bundler::EnvironmentPreserver::BUNDLER_PREFIX) })
+    # Simulate bundler has not yet been loaded, and keep any Bundler setting
+    # from the environment the suite was started in out of every example.
+    ENV.replace(ENV.to_hash.delete_if {|k, _v| k.start_with?(Bundler::EnvironmentPreserver::BUNDLER_PREFIX, "BUNDLE_") })
 
     ENV["BUNDLER_SPEC_RUN"] = "true"
-    ENV["BUNDLE_USER_CONFIG"] = ENV["BUNDLE_USER_CACHE"] = ENV["BUNDLE_USER_PLUGIN"] = nil
-    ENV["BUNDLE_APP_CONFIG"] = nil
-    ENV["BUNDLE_SILENCE_ROOT_WARNING"] = nil
     ENV["RUBYGEMS_GEMDEPS"] = nil
     ENV["XDG_CONFIG_HOME"] = nil
     ENV["XDG_CACHE_HOME"] = nil
     ENV["GEMRC"] = nil
-    # Left set, these point the suite at the real OS credential store, where
+    # Left set, this points the suite at the real OS credential store, where
     # specs that configure a host credential would write into the developer's
     # own keychain.
-    ENV["BUNDLE_CREDENTIAL_STORE"] = nil
     ENV["RUBYGEMS_CREDENTIAL_STORE"] = nil
 
     # Prevent tests from modifying the user's global git config.
