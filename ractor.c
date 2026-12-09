@@ -1752,12 +1752,8 @@ static VALUE
 chain_inspect_obj(VALUE obj, const struct rb_ractor_error_chain *chain)
 {
     if (!chain_c_only_p(chain)) {
-        int state;
-        VALUE str = rb_protect(rb_inspect, obj, &state);
-        if (state) {
-            rb_set_errinfo(Qnil);
-        }
-        else if (RB_TYPE_P(str, T_STRING)) {
+        VALUE str = rb_rescue(rb_inspect, obj, NULL, Qnil);
+        if (RB_TYPE_P(str, T_STRING)) {
             return chain_safe_str(str, chain);
         }
     }
