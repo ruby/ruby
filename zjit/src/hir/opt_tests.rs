@@ -10730,10 +10730,11 @@ mod hir_opt_tests {
           v5:BasicObject = LoadArg :self@0
           Jump bb3(v5)
         bb3(v8:BasicObject):
+          v36:NilClass = Const Value(nil)
+          v38:NilClass = Const Value(nil)
           v37:NilClass = Const Value(nil)
-          v19:NilClass = Const Value(nil)
           CheckInterrupts
-          Return v19
+          Return v38
         ");
     }
 
