@@ -623,6 +623,90 @@ ERROR:  Possible alternatives: non_existent_with_hint
     assert_equal "\ta-1.0 requires RubyGems version < 0. The current RubyGems version is #{Gem.rubygems_version}. Try 'gem update --system' to update RubyGems itself.", errs.shift
   end
 
+  def test_execute_required_ruby_version_fallback
+    util_setup_fallback_repo {|s| s.required_ruby_version = "= 1.4.6" }
+
+    @cmd.options[:args] = %w[a]
+
+    use_ui @ui do
+      assert_raise Gem::MockGemUi::SystemExitException, @ui.error do
+        @cmd.execute
+      end
+    end
+
+    assert_equal %w[a-1], @cmd.installed_specs.map(&:full_name)
+    assert_match "a-2 requires Ruby version = 1.4.6. The current ruby version is #{Gem.ruby_version}. Installing a-1 instead.\n", @ui.output
+  end
+
+  def test_execute_required_rubygems_version_fallback
+    util_setup_fallback_repo {|s| s.required_rubygems_version = "< 0" }
+
+    @cmd.options[:args] = %w[a]
+
+    use_ui @ui do
+      assert_raise Gem::MockGemUi::SystemExitException, @ui.error do
+        @cmd.execute
+      end
+    end
+
+    assert_equal %w[a-1], @cmd.installed_specs.map(&:full_name)
+    assert_match "a-2 requires RubyGems version < 0. The current RubyGems version is #{Gem.rubygems_version}. Try 'gem update --system' to update RubyGems itself. Installing a-1 instead.\n", @ui.output
+  end
+
+  def test_execute_required_ruby_version_fallback_explicit_version
+    util_setup_fallback_repo {|s| s.required_ruby_version = "= 1.4.6" }
+
+    @cmd.options[:args] = %w[a]
+    @cmd.options[:version] = Gem::Requirement.new("= 1")
+
+    use_ui @ui do
+      assert_raise Gem::MockGemUi::SystemExitException, @ui.error do
+        @cmd.execute
+      end
+    end
+
+    assert_equal %w[a-1], @cmd.installed_specs.map(&:full_name)
+    refute_match "instead", @ui.output
+  end
+
+  def test_execute_required_ruby_version_fallback_force
+    util_setup_fallback_repo {|s| s.required_ruby_version = "= 1.4.6" }
+
+    @cmd.options[:args] = %w[a]
+    @cmd.options[:force] = true
+
+    use_ui @ui do
+      assert_raise Gem::MockGemUi::SystemExitException, @ui.error do
+        @cmd.execute
+      end
+    end
+
+    assert_equal %w[a-2], @cmd.installed_specs.map(&:full_name)
+    refute_match "instead", @ui.output
+  end
+
+  def test_execute_newest_version_without_fallback
+    util_setup_fallback_repo
+
+    @cmd.options[:args] = %w[a]
+
+    use_ui @ui do
+      assert_raise Gem::MockGemUi::SystemExitException, @ui.error do
+        @cmd.execute
+      end
+    end
+
+    assert_equal %w[a-2], @cmd.installed_specs.map(&:full_name)
+    refute_match "instead", @ui.output
+  end
+
+  def util_setup_fallback_repo(&block)
+    spec_fetcher do |fetcher|
+      fetcher.download "a", 1
+      fetcher.download "a", 2, &block
+    end
+  end
+
   def test_execute_rdoc
     specs = spec_fetcher do |fetcher|
       fetcher.gem "a", 2

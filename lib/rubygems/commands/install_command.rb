@@ -202,6 +202,8 @@ You can use `i` command instead of `install`.
 
     request_set = dinst.resolve_dependencies name, req, compact_indexes: compact_indexes
 
+    dinst.fallback_messages.each {|message| say message }
+
     if options[:explain]
       say "Gems to install:"
 

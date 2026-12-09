@@ -51,6 +51,12 @@ class Gem::DependencyInstaller
   attr_reader :cooldown_skipped
 
   ##
+  # Messages explaining why the last resolution installs an older version
+  # of the requested gem than the newest one available.
+
+  attr_reader :fallback_messages
+
+  ##
   # Creates a new installer instance.
   #
   # Options are:
@@ -99,6 +105,7 @@ class Gem::DependencyInstaller
     @install_plugin = options[:install_plugin]
     @cooldown = Gem::Cooldown.from_options options
     @cooldown_skipped = []
+    @fallback_messages = []
 
     # Indicates that we should not try to update any deps unless
     # we absolutely must.
@@ -245,6 +252,7 @@ class Gem::DependencyInstaller
     request_set.import [dependency]
 
     installer_set.add_always_install dependency
+    @fallback_messages = installer_set.fallback_messages
 
     request_set.always_install = installer_set.always_install
     request_set.remote = installer_set.consider_remote?
