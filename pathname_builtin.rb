@@ -1337,7 +1337,7 @@ class Pathname    # * File *
   #   pn.write('bar')
   #   File.read(path) # => "bar"
   #
-  # If +offset+ in within the file content, the file is partly overwritten:
+  # If +offset+ is within the file content, the file is partly overwritten:
   #
   #   pn.write('foobarbaz')
   #   pn.write('BAR', 3)
