@@ -4573,6 +4573,9 @@ typedef struct {
 
     /** Whether any element is not an assoc with a literal symbol key. */
     bool non_symbol_keys;
+
+    /** Whether any element is an explicit key-value pair. */
+    bool contains_assoc;
 } pm_hash_elements_t;
 
 /**
@@ -4587,6 +4590,7 @@ pm_hash_elements_append(pm_parser_t *parser, pm_hash_elements_t *elements, pm_no
 
     bool symbol_key = false;
     if (PM_NODE_TYPE_P(element, PM_ASSOC_NODE)) {
+        elements->contains_assoc = true;
         const pm_node_t *key = ((const pm_assoc_node_t *) element)->key;
 
         switch (PM_NODE_TYPE(key)) {
@@ -5320,10 +5324,13 @@ pm_keyword_hash_node_create(pm_parser_t *parser, pm_hash_elements_t *elements) {
         end = PM_NODE_END(nodes->nodes[nodes->size - 1]);
     }
 
+    pm_node_flags_t flags = elements->non_symbol_keys ? 0 : PM_KEYWORD_HASH_NODE_FLAGS_SYMBOL_KEYS;
+    if (!elements->contains_assoc) flags |= PM_KEYWORD_HASH_NODE_FLAGS_CONTAINS_ONLY_SPLATS;
+
     return pm_keyword_hash_node_new(
         parser->arena,
         ++parser->node_id,
-        elements->non_symbol_keys ? 0 : PM_KEYWORD_HASH_NODE_FLAGS_SYMBOL_KEYS,
+        flags,
         PM_LOCATION_INIT_BOUNDS(start, end),
         *nodes
     );

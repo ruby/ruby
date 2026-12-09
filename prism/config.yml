@@ -1290,6 +1290,8 @@ flags:
     values:
       - name: SYMBOL_KEYS
         comment: "all entries are associations with literal symbol keys, including symbol text split by a heredoc"
+      - name: CONTAINS_ONLY_SPLATS
+        comment: "all entries are keyword splats"
     comment: Flags for keyword hash nodes.
   - name: LoopFlags
     values:
