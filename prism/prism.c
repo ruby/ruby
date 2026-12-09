@@ -16617,6 +16617,22 @@ parse_operator_symbol(pm_parser_t *parser, const pm_token_t *opening, pm_lex_sta
     return UP(symbol);
 }
 
+typedef enum {
+    PM_STRING_CONCAT_NEUTRAL,
+    PM_STRING_CONCAT_SIGNIFICANT,
+    PM_STRING_CONCAT_INVALID
+} pm_string_concat_result_t;
+
+typedef struct {
+    pm_node_list_t list;
+    const pm_encoding_t *encoding;
+    bool invalid_encoding;
+    bool dedent;
+} pm_string_parts_t;
+
+static PRISM_INLINE pm_string_concat_result_t pm_string_parts_append(pm_parser_t *parser, pm_string_parts_t *parts, pm_node_t *part);
+static pm_node_t *pm_string_parts_to_symbol(pm_parser_t *parser, const pm_token_t *opening, pm_string_parts_t *parts, const pm_token_t *closing);
+
 /**
  * Parse a symbol node. This function will get called immediately after finding
  * a symbol opening token. This handles parsing bare symbols and interpolated
@@ -16685,23 +16701,23 @@ parse_symbol(pm_parser_t *parser, pm_lex_state_t next_state, uint16_t depth) {
             return UP(pm_string_node_to_symbol_node(parser, (pm_string_node_t *) part, &opening, &parser->previous));
         }
 
-        pm_node_list_t parts = { 0 };
-        if (part) pm_node_list_open_append(&parser->node_chunks, &parts, part);
+        pm_string_parts_t parts = { 0 };
+        if (part) pm_string_parts_append(parser, &parts, part);
 
         while (!match2(parser, PM_TOKEN_STRING_END, PM_TOKEN_EOF)) {
             if ((part = parse_string_part(parser, (uint16_t) (depth + 1))) != NULL) {
-                pm_node_list_open_append(&parser->node_chunks, &parts, part);
+                pm_string_parts_append(parser, &parts, part);
             }
         }
 
         if (next_state != PM_LEX_STATE_NONE) lex_state_set(parser, next_state);
         if (match1(parser, PM_TOKEN_EOF)) {
             pm_parser_err_token(parser, &opening, PM_ERR_SYMBOL_TERM_INTERPOLATED);
-            return UP(pm_interpolated_symbol_node_create(parser, &opening, NULL, &parts, NULL));
+            return pm_string_parts_to_symbol(parser, &opening, &parts, NULL);
         }
 
         expect1(parser, PM_TOKEN_STRING_END, PM_ERR_SYMBOL_TERM_INTERPOLATED);
-        return UP(pm_interpolated_symbol_node_create(parser, &opening, &opening, &parts, &parser->previous));
+        return pm_string_parts_to_symbol(parser, &opening, &parts, &parser->previous);
     }
 
     pm_token_t content;
@@ -16961,12 +16977,6 @@ heredoc_dedent_discard_string_node(pm_parser_t *parser, pm_string_node_t *string
     return false;
 }
 
-typedef enum {
-    PM_STRING_CONCAT_NEUTRAL,
-    PM_STRING_CONCAT_SIGNIFICANT,
-    PM_STRING_CONCAT_INVALID
-} pm_string_concat_result_t;
-
 static bool
 pm_string_concat_literal_encoding(const pm_node_t *value, const pm_encoding_t *source_encoding, const pm_encoding_t **encoding) {
     if (value == NULL) {
@@ -17085,13 +17095,6 @@ parse_strings_empty_content(const uint8_t *location) {
     return (pm_token_t) { .type = PM_TOKEN_STRING_CONTENT, .start = location, .end = location };
 }
 
-typedef struct {
-    pm_node_list_t list;
-    const pm_encoding_t *encoding;
-    bool invalid_encoding;
-    bool dedent;
-} pm_string_parts_t;
-
 /* Check the join in source order and return the result for its first part. */
 static PRISM_INLINE pm_string_concat_result_t
 pm_string_parts_append_operand(pm_parser_t *parser, pm_string_parts_t *parts, pm_node_t *part, const pm_node_t *first, const pm_node_t *last) {
@@ -17138,8 +17141,10 @@ pm_string_parts_to_string(pm_parser_t *parser, const pm_token_t *opening, pm_str
 
 static pm_node_t *
 pm_string_parts_to_symbol(pm_parser_t *parser, const pm_token_t *opening, pm_string_parts_t *parts, const pm_token_t *closing) {
+    /* Only validate the joined bytes of a quoted symbol once it is closed. */
+    const pm_token_t *error_token = closing != NULL ? opening : NULL;
     /* A %I element has no opener of its own. Report errors on its last part. */
-    const pm_token_t *error_token = opening != NULL ? opening : &parser->previous;
+    if (opening == NULL) error_token = &parser->previous;
     pm_node_t *node = UP(pm_interpolated_symbol_node_create(parser, opening, error_token, &parts->list, closing));
     if (parts->invalid_encoding) pm_node_flag_unset(node, PM_NODE_FLAG_STATIC_LITERAL);
     return node;
