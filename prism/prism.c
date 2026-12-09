@@ -8863,7 +8863,7 @@ lex_interpolation(pm_parser_t *parser, const uint8_t *pound) {
     }
 
     // Now we'll check against the character that follows the #. If it
-    // constitutes valid interplation, we'll handle that, otherwise we'll return
+    // constitutes valid interpolation, we'll handle that, otherwise we'll return
     // 0.
     switch (pound[1]) {
         case '@': {
