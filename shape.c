@@ -403,12 +403,10 @@ rb_shape_each_shape_id(each_shape_callback callback, void *data)
 RUBY_FUNC_EXPORTED shape_id_t
 rb_obj_shape_id(VALUE obj)
 {
-    if (RB_SPECIAL_CONST_P(obj)) {
-        rb_bug("rb_obj_shape_id: called on a special constant");
-    }
+    RUBY_ASSERT(!RB_SPECIAL_CONST_P(obj));
 
     if (BUILTIN_TYPE(obj) == T_CLASS || BUILTIN_TYPE(obj) == T_MODULE) {
-        VALUE fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(obj);
+        VALUE fields_obj = RCLASS_READABLE_FIELDS_OBJ(obj);
         shape_id_t base = ROOT_SHAPE_ID;
         if (fields_obj) {
             // Remove the layout and capacity from the fields object. We want to
