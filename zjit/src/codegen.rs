@@ -6,7 +6,7 @@ mod gc_fastpath;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::ffi::{c_int, c_long, c_void};
+use std::ffi::{c_long, c_void};
 use std::slice;
 
 use crate::asm::LabelName;
@@ -31,7 +31,7 @@ use crate::hir::{BlockHandler, CCallVariadicData, CCallWithFrameData, CondBranch
 use crate::hir_type::{types, Type};
 use crate::options::{get_option, InlineDepth, DEFAULT_MAX_VERSIONS};
 use crate::cast::IntoUsize;
-use crate::vm_frame::{ArgumentLayout, BPSlot, ControlFrame, EP, EnvField, FrameLayout, ep_local_slot, locals_base_bp_slot, sp_slot};
+use crate::vm_frame::{ArgumentLayout, BPSlot, ControlFrame, EP, EnvField, FrameLayout, LocalEPOffset, locals_base_bp_slot, sp_slot};
 
 /// Maximum number of compiled versions per ISEQ.
 /// Configurable via --zjit-max-versions.
@@ -965,11 +965,10 @@ fn gen_unbox_fixnum(asm: &mut Assembler, val: Opnd) -> Opnd {
     asm.rshift(val, Opnd::UImm(1))
 }
 
-/// Set a local variable from a higher scope or the heap. `local_ep_offset` is in number of VALUEs.
-/// We generate this instruction with level=0 only when the local variable is on the heap, so we
-/// can't optimize the level=0 case using the SP register.
-fn gen_setlocal(asm: &mut Assembler, val: Opnd, val_type: Type, local_ep_offset: u32, level: u32) {
-    let local_ep_offset = c_int::try_from(local_ep_offset).unwrap_or_else(|_| panic!("Could not convert local_ep_offset {local_ep_offset} to i32"));
+/// Set a local variable from a higher scope or the heap. We generate this instruction with
+/// level=0 only when the local variable is on the heap, so we can't optimize the level=0
+/// case using the SP register.
+fn gen_setlocal(asm: &mut Assembler, val: Opnd, val_type: Type, ep_offset: LocalEPOffset, level: u32) {
     if level > 0 {
         gen_incr_counter(asm, Counter::vm_write_to_parent_iseq_local_count);
     }
@@ -978,12 +977,11 @@ fn gen_setlocal(asm: &mut Assembler, val: Opnd, val_type: Type, local_ep_offset:
     // When we've proved that we're writing an immediate,
     // we can skip the write barrier.
     if val_type.is_immediate() {
-        asm.mov(EP(ep).local(local_ep_offset), val);
+        asm.mov(EP(ep).local(ep_offset), val);
     } else {
         // We're potentially writing a reference to an IMEMO/env object,
         // so take care of the write barrier with a function.
-        let local_index = ep_local_slot(local_ep_offset);
-        asm_ccall!(asm, rb_vm_env_write, ep, local_index.into(), val);
+        asm_ccall!(asm, rb_vm_env_write, ep, ep_offset.ep_slot().into(), val);
     }
 }
 
@@ -995,7 +993,7 @@ fn gen_is_block_param_modified(asm: &mut Assembler, flags: Opnd) -> Opnd {
 
 /// Get the block parameter as a Proc, write it to the environment,
 /// and mark the flag as modified.
-fn gen_getblockparam(jit: &mut JITState, asm: &mut Assembler, function: &Function, ep_offset: u32, level: u32, state: &FrameState, known_symbol: bool) -> Opnd {
+fn gen_getblockparam(jit: &mut JITState, asm: &mut Assembler, function: &Function, ep_offset: LocalEPOffset, level: u32, state: &FrameState, known_symbol: bool) -> Opnd {
     unsafe extern "C" {
         fn rb_sym_to_proc(sym: VALUE) -> VALUE;
     }
@@ -1018,10 +1016,7 @@ fn gen_getblockparam(jit: &mut JITState, asm: &mut Assembler, function: &Functio
         asm_ccall!(asm, rb_vm_bh_to_procval, EC, block_handler)
     };
 
-    let local_ep_offset = c_int::try_from(ep_offset).unwrap_or_else(|_| {
-        panic!("Could not convert local_ep_offset {ep_offset} to i32")
-    });
-    let local = ep.local(local_ep_offset);
+    let local = ep.local(ep_offset);
     asm.mov(local, proc);
 
     let flags_val = asm.load(flags);

@@ -7,7 +7,7 @@
 #![allow(clippy::match_like_matches_macro)]
 use crate::{
     cast::IntoUsize, codegen::{max_iseq_versions, update_cref}, cruby::*, invariants::{self, iseq_seen_ep_escape}, json::Json, options::{DumpHIR, InlineDepth, debug, get_option}, payload::get_or_create_iseq_payload, profile::reset_profiles_remaining, state::{self, ZJITState},
-    vm_frame::{ArgumentLayout, EnvField, bp_local_disp, ep_local_disp, ep_offset_to_local_idx, local_idx_to_ep_offset},
+    vm_frame::{ArgumentLayout, EnvField, LocalEPOffset},
 };
 use std::{
     cell::RefCell, collections::{HashMap, HashSet, VecDeque}, ffi::{c_void, c_uint, c_int, CStr}, fmt::Display, ptr, slice::Iter,
@@ -1259,11 +1259,11 @@ pub enum Insn {
     /// Returns CBool (0/1).
     IsBlockParamModified { flags: InsnId },
     /// Get the block parameter as a Proc.
-    GetBlockParam { level: u32, ep_offset: u32, state: InsnId },
+    GetBlockParam { level: u32, ep_offset: LocalEPOffset, state: InsnId },
     /// Get the block parameter, which is known to be a symbol, as a Proc.
-    SymToProc { level: u32, ep_offset: u32, state: InsnId },
+    SymToProc { level: u32, ep_offset: LocalEPOffset, state: InsnId },
     /// Set a local variable in a higher scope or the heap
-    SetLocal { level: u32, ep_offset: u32, val: InsnId, state: InsnId },
+    SetLocal { level: u32, ep_offset: LocalEPOffset, val: InsnId, state: InsnId },
     GetSpecialSymbol { symbol_type: SpecialBackrefSymbol, state: InsnId },
     GetSpecialNumber { nth: u64, state: InsnId },
 
@@ -2211,12 +2211,12 @@ impl<'a> InsnPrinter<'a> {
     }
 }
 
-fn get_local_var_id(iseq: IseqPtr, level: u32, ep_offset: u32) -> ID {
+fn get_local_var_id(iseq: IseqPtr, level: u32, ep_offset: LocalEPOffset) -> ID {
     let mut current_iseq = iseq;
     for _ in 0..level {
         current_iseq = unsafe { rb_get_iseq_body_parent_iseq(current_iseq) };
     }
-    let local_idx = ep_offset_to_local_idx(current_iseq, ep_offset);
+    let local_idx = ep_offset.to_local_idx(current_iseq);
     unsafe { rb_zjit_local_id(current_iseq, local_idx.try_into().unwrap()) }
 }
 
@@ -2228,7 +2228,7 @@ fn get_local_var_id(iseq: IseqPtr, level: u32, ep_offset: u32) -> ID {
 ///   (When `Insn` is printed in a panic/debug message the `Display::fmt` method is called, which can't access an iseq.)
 ///
 /// This mimics local_var_name() from iseq.c.
-fn get_local_var_name_for_printer(iseq: Option<IseqPtr>, level: u32, ep_offset: u32) -> Option<String> {
+fn get_local_var_name_for_printer(iseq: Option<IseqPtr>, level: u32, ep_offset: LocalEPOffset) -> Option<String> {
     let id = get_local_var_id(iseq?, level, ep_offset);
 
     if id_is_empty(id) {
@@ -3317,8 +3317,8 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
                 return None;
             }
 
-            let ep_offset = unsafe { *rb_iseq_pc_at_idx(iseq, 1) }.as_u32();
-            let local_idx = ep_offset_to_local_idx(iseq, ep_offset);
+            let ep_offset = LocalEPOffset::from_operand(unsafe { *rb_iseq_pc_at_idx(iseq, 1) });
+            let local_idx = ep_offset.to_local_idx(iseq);
 
             // Only inline if the local is a parameter (not a method-defined local) as we are indexing args.
             let param_size = unsafe { rb_get_iseq_body_param_size(iseq) } as usize;
@@ -5138,28 +5138,22 @@ impl Function {
         self.push_insn(block, Insn::GuardNoBitsSet { val: flags, mask: Const::CUInt64(RSTRING_DEPENDANT_MASK as u64), mask_name: Some(ID!(STR_DEPENDANT_MASK)), reason: Box::new(SideExitReason::GuardStrIndependent), state });
     }
 
-    /// `iseq` is the ISEQ that `ep_offset` is relative to, which is the ISEQ that
-    /// produced the bytecode being translated. When `add_iseq_to_hir` runs for the
-    /// top-level compile that is `self.iseq`, but when it runs as part of inlining
-    /// it is the callee being inlined, not `self.iseq` (which is the outer caller).
-    /// Decoding the offset against the wrong ISEQ trips `ep_offset_to_local_idx`'s
-    /// `local_idx < local_table_size` assertion whenever the two ISEQs disagree on
-    /// `local_table_size`, so callers thread the active ISEQ through explicitly.
+    /// `iseq` is the ISEQ whose bytecode we're translating. During inlining that's the
+    /// callee, not `self.iseq`. Looking up a local name starts at that ISEQ and walks
+    /// `level` parents to find the local table that owns the offset.
+    /// Using the caller's table can name a different local or fail the bounds check in
+    /// `LocalEPOffset::to_local_idx` if the offset falls outside that table.
     fn get_local_from_ep(
         &mut self,
         block: BlockId,
         iseq: IseqPtr,
         ep: InsnId,
-        ep_offset: u32,
+        ep_offset: LocalEPOffset,
         level: u32,
         return_type: Type,
     ) -> InsnId {
         let local_id = get_local_var_id(iseq, level, ep_offset);
-        let ep_offset = i32::try_from(ep_offset)
-            .unwrap_or_else(|_| panic!("Could not convert ep_offset {ep_offset} to i32"));
-        let offset = ep_local_disp(ep_offset);
-
-        self.load_field(block, ep, local_id.into(), offset, return_type)
+        self.load_field(block, ep, local_id.into(), ep_offset.ep_disp(), return_type)
     }
 
     /// See `get_local_from_ep` for why `iseq` is threaded through explicitly rather
@@ -5169,15 +5163,11 @@ impl Function {
         block: BlockId,
         iseq: IseqPtr,
         sp: InsnId,
-        ep_offset: u32,
+        ep_offset: LocalEPOffset,
         return_type: Type,
     ) -> InsnId {
         let local_id = get_local_var_id(iseq, 0, ep_offset);
-        let ep_offset = i32::try_from(ep_offset)
-            .unwrap_or_else(|_| panic!("Could not convert ep_offset {ep_offset} to i32"));
-        let offset = bp_local_disp(ep_offset);
-
-        self.load_field(block, sp, local_id.into(), offset, return_type)
+        self.load_field(block, sp, local_id.into(), ep_offset.bp_disp(), return_type)
     }
 
     /// Try to inline a builtin call into HIR. When inlining fails and we really do emit the
@@ -7084,19 +7074,17 @@ impl Function {
 
         let mut base: Option<InsnId> = None;
         for local_idx in to_reload {
-            let ep_offset = local_idx_to_ep_offset(iseq, local_idx);
-            let ep_offset_u32 = u32::try_from(ep_offset)
-                .unwrap_or_else(|_| panic!("Could not convert ep_offset {ep_offset} to u32"));
+            let ep_offset = LocalEPOffset::from_local_idx(iseq, local_idx);
             let recv = *base.get_or_insert_with(|| {
                 let base_insn = if !ep_escaped { Insn::LoadSP } else { Insn::GetEP { level: 0 } };
                 self.push_insn(block, base_insn)
             });
             let val = if !ep_escaped {
-                self.get_local_from_sp(block, iseq, recv, ep_offset_u32, types::BasicObject)
+                self.get_local_from_sp(block, iseq, recv, ep_offset, types::BasicObject)
             } else {
-                self.get_local_from_ep(block, iseq, recv, ep_offset_u32, 0, types::BasicObject)
+                self.get_local_from_ep(block, iseq, recv, ep_offset, 0, types::BasicObject)
             };
-            state.setlocal(ep_offset_u32, val);
+            state.setlocal(ep_offset, val);
         }
     }
 
@@ -7117,13 +7105,13 @@ impl Function {
                     continue;
                 }
                 let val = state.locals[local_idx];
-                let ep_offset = local_idx_to_ep_offset(iseq, local_idx);
+                let ep_offset = LocalEPOffset::from_local_idx(iseq, local_idx);
                 let local_id = unsafe { rb_zjit_local_id(iseq, local_idx.try_into().unwrap()) };
                 let recv = *sp.get_or_insert_with(|| self.push_insn(block, Insn::LoadSP));
                 self.push_insn(block, Insn::StoreField {
                     recv,
                     id: local_id.into(),
-                    offset: bp_local_disp(ep_offset),
+                    offset: ep_offset.bp_disp(),
                     val,
                     num_bits: types::BasicObject.num_bits(),
                 });
@@ -9614,13 +9602,13 @@ impl FrameState {
         self.stack.get(idx).ok_or_else(|| ParseError::StackUnderflow(self.insn_idx)).copied()
     }
 
-    fn setlocal(&mut self, ep_offset: u32, opnd: InsnId) {
-        let idx = ep_offset_to_local_idx(self.iseq, ep_offset);
+    fn setlocal(&mut self, ep_offset: LocalEPOffset, opnd: InsnId) {
+        let idx = ep_offset.to_local_idx(self.iseq);
         self.locals[idx] = opnd;
     }
 
-    fn getlocal(&mut self, ep_offset: u32) -> InsnId {
-        let idx = ep_offset_to_local_idx(self.iseq, ep_offset);
+    fn getlocal(&mut self, ep_offset: LocalEPOffset) -> InsnId {
+        let idx = ep_offset.to_local_idx(self.iseq);
         self.locals[idx]
     }
 
@@ -9691,7 +9679,7 @@ fn iseq_any_throw(iseq: IseqPtr, pred: impl Fn(u32, u32) -> bool) -> bool {
 }
 
 /// Get YARV instruction argument
-fn get_arg(pc: *const VALUE, arg_idx: isize) -> VALUE {
+pub(crate) fn get_arg(pc: *const VALUE, arg_idx: isize) -> VALUE {
     unsafe { *(pc.offset(arg_idx + 1)) }
 }
 
@@ -10551,7 +10539,7 @@ fn add_iseq_to_hir(
                         fun.push_insn(block, Insn::SideExit { state: exit_id, reason: Box::new(SideExitReason::TooManyKeywordParameters), recompile: None });
                         break;
                     }
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = LocalEPOffset::from_insn_arg(pc, 0);
                     let index = get_arg(pc, 1).as_u64();
                     let index: u8 = index.try_into().map_err(|_| ParseError::MalformedIseq(insn_idx))?;
                     // Use FrameState to get kw_bits when possible, just like getlocal_WC_0.
@@ -10758,7 +10746,7 @@ fn add_iseq_to_hir(
                     break;  // Don't enqueue the next block as a successor
                 }
                 opcode @ (YARVINSN_getlocal | YARVINSN_getlocal_WC_0 | YARVINSN_getlocal_WC_1) => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = LocalEPOffset::from_insn_arg(pc, 0);
                     let level = match opcode {
                         YARVINSN_getlocal => get_arg(pc, 1).as_u32(),
                         YARVINSN_getlocal_WC_0 => 0,
@@ -10785,7 +10773,7 @@ fn add_iseq_to_hir(
                     }
                 }
                 opcode @ (YARVINSN_setlocal | YARVINSN_setlocal_WC_0 | YARVINSN_setlocal_WC_1) => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = LocalEPOffset::from_insn_arg(pc, 0);
                     let level = match opcode {
                         YARVINSN_setlocal => get_arg(pc, 1).as_u32(),
                         YARVINSN_setlocal_WC_0 => 0,
@@ -10808,7 +10796,7 @@ fn add_iseq_to_hir(
                     }
                 }
                 YARVINSN_setblockparam => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = LocalEPOffset::from_insn_arg(pc, 0);
                     let level = get_arg(pc, 1).as_u32();
                     let val = state.stack_pop()?;
                     fun.push_insn(block, Insn::SetLocal { val, ep_offset, level, state: exit_id });
@@ -10824,7 +10812,7 @@ fn add_iseq_to_hir(
                     fun.store_ep_env_field(block, ep, EnvField::Flags, modified);
                 }
                 YARVINSN_getblockparamproxy => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = LocalEPOffset::from_insn_arg(pc, 0);
                     let level = get_arg(pc, 1).as_u32();
                     let branch_insn_idx = exit_state.insn_idx as u32;
 
@@ -10945,7 +10933,7 @@ fn add_iseq_to_hir(
                     block = join_block;
                 }
                 YARVINSN_getblockparam => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = LocalEPOffset::from_insn_arg(pc, 0);
                     let level = get_arg(pc, 1).as_u32();
                     let branch_insn_idx = exit_state.insn_idx as u32;
 
@@ -11990,9 +11978,7 @@ fn compile_entry_state(fun: &mut Function) -> (InsnId, FrameState) {
     let mut base: Option<InsnId> = None;
     for local_idx in 0..num_locals(iseq) {
         if local_idx < param_size {
-            let ep_offset = local_idx_to_ep_offset(iseq, local_idx);
-            let ep_offset_u32 = u32::try_from(ep_offset)
-                .unwrap_or_else(|_| panic!("Could not convert ep_offset {ep_offset} to u32"));
+            let ep_offset = LocalEPOffset::from_local_idx(iseq, local_idx);
             let return_type = if Some(local_idx as i32) == rest_param_idx {
                 types::ArrayExact
             } else {
@@ -12002,9 +11988,9 @@ fn compile_entry_state(fun: &mut Function) -> (InsnId, FrameState) {
                 if use_sp { fun.load_sp(entry_block) } else { fun.get_ep(entry_block, 0) }
             });
             let val = if use_sp {
-                fun.get_local_from_sp(entry_block, iseq, recv, ep_offset_u32, return_type)
+                fun.get_local_from_sp(entry_block, iseq, recv, ep_offset, return_type)
             } else {
-                fun.get_local_from_ep(entry_block, iseq, recv, ep_offset_u32, 0, return_type)
+                fun.get_local_from_ep(entry_block, iseq, recv, ep_offset, 0, return_type)
             };
             entry_state.locals.push(val);
         } else {
@@ -12060,13 +12046,13 @@ fn compile_jit_entry_state(fun: &mut Function, jit_entry_block: BlockId, jit_ent
         // VM frame instead of FrameState. Direct JIT-to-JIT entry passes locals
         // as C arguments, so initialize the frame slots here before such reads.
         if seen_ep_escape {
-            let ep_offset = local_idx_to_ep_offset(iseq, local_idx);
+            let ep_offset = LocalEPOffset::from_local_idx(iseq, local_idx);
             let local_id = unsafe { rb_zjit_local_id(iseq, local_idx.try_into().unwrap()) };
             let ep = *ep.get_or_insert_with(|| fun.get_ep(jit_entry_block, 0));
             fun.push_insn(jit_entry_block, Insn::StoreField {
                 recv: ep,
                 id: local_id.into(),
-                offset: ep_local_disp(ep_offset),
+                offset: ep_offset.ep_disp(),
                 val: local,
                 num_bits: types::BasicObject.num_bits(),
             });
