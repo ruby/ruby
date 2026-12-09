@@ -745,25 +745,24 @@ rb_jit_align_ptr(uint8_t *ptr, uint32_t multiple)
 }
 #endif
 
-// Address space reservation. Memory pages are mapped on an as needed basis.
-// See the Rust mm module for details.
+// Address space reservation. Memory pages are mapped on an as-needed basis.
+// See virtualmem.rs for details.
 uint8_t *
 rb_jit_reserve_addr_space(uint32_t mem_size)
 {
 #ifdef JIT_PROBE_NEAR_TEXT
+    // Probe for an address range close to this function to improve
+    // odds of being in-range for a short call instruction.
     uint8_t *const cfunc_sample_addr = (void *)(uintptr_t)&rb_jit_reserve_addr_space;
     uint8_t *req_addr = ((uintptr_t)cfunc_sample_addr > mem_size)
         ? (cfunc_sample_addr - mem_size)
         : cfunc_sample_addr;
 # if defined(__aarch64__) || defined(_M_ARM64)
-    // AArch64 direct BL spans +/-128MiB. Stepping by 64MiB from cfunc_sample_addr
-    // with a 128MiB block lands ~59MiB below .text (outside BL range). Start just
-    // below .text with a 2MiB stride; if we miss the close-by range, fall back
-    // directly to an unhinted reservation.
+    // On AArch64, 2MiB strides for the +/-128MiB range of BL.
     const uintptr_t probe_stride = 2 * 1024 * 1024;
     const int max_probe_trials = 32;
 # else
-    // x86-64: Probing to be within 32-bit near call with 64MiB,
+    // On x86-64, 64MiB stride for the +/-2GiB range of near CALL,
     // balancing space probed and time spent probing.
     const uintptr_t probe_stride = 64 * 1024 * 1024;
     // Related to the stride. Any successful trial will be within INT32_MAX
@@ -778,8 +777,6 @@ rb_jit_reserve_addr_space(uint32_t mem_size)
     #if defined(MAP_FIXED_NOREPLACE) && defined(_SC_PAGESIZE)
         uint32_t const page_size = (uint32_t)sysconf(_SC_PAGESIZE);
 
-        // Probe for addresses close to this function using MAP_FIXED_NOREPLACE
-        // to improve odds of being in range for relative call instructions.
         for (int i = 0; i < max_probe_trials; i++) {
             // The address space on x86-64/A64 Linux tends to look like:
             //
