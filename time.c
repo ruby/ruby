@@ -1413,6 +1413,7 @@ gmtimew(wideval_t timew, struct vtm *result)
     result->wday = tm.tm_wday;
     result->yday = tm.tm_yday+1;
     result->isdst = tm.tm_isdst;
+    result->zone = str_utc;
 
     return result;
 }
