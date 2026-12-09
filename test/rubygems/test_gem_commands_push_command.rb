@@ -1363,6 +1363,7 @@ class TestGemCommandsPushCommand < Gem::TestCase
     assert_match "Enter your https://rubygems.example credentials.", @ui.output
     assert_match "Username/email:", @ui.output
     assert_match "Password:", @ui.output
+    refute_match "Gem name [All gems]:", @ui.output
     assert_match "Signed in with API key:", @ui.output
     assert_match response_success, @ui.output
     assert_equal "11111", @fetcher.last_request["OTP"]
