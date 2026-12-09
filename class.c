@@ -312,7 +312,6 @@ class_duplicate_iclass_classext(VALUE iclass, rb_classext_t *mod_ext, const rb_b
     }
 
     RCLASSEXT_CONST_TBL(ext) = RCLASSEXT_CONST_TBL(mod_ext);
-    RCLASSEXT_CVC_TBL(ext) = RCLASSEXT_CVC_TBL(mod_ext);
 
     // Those are cache and should be recreated when methods are called
     // RCLASSEXT_CALLABLE_M_TBL(ext) = NULL;
@@ -401,7 +400,7 @@ rb_class_duplicate_classext(rb_classext_t *orig, VALUE klass, const rb_box_t *bo
 
     if (dup_iclass) {
         /*
-         * ICLASS has the same m_tbl/const_tbl/cvc_tbl with the included module.
+         * ICLASS has the same m_tbl/const_tbl with the included module.
          * So the module's classext is copied, its tables should be also referred
          * by the ICLASS's classext for the box.
          *
@@ -1671,8 +1670,6 @@ rb_include_class_new(VALUE module, VALUE super)
         RCLASS_WRITE_CONST_TBL(module, rb_id_table_create(0), false);
         RCLASS_SET_CONST_TBL(klass, RCLASS_WRITABLE_CONST_TBL(module), true);
     }
-
-    RCLASS_SET_CVC_TBL(klass, RCLASS_WRITABLE_CVC_TBL(module));
 
     class_associate_super(klass, super, true);
     RBASIC_SET_CLASS(klass, module);
