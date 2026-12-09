@@ -144,6 +144,25 @@ module Ruby::Prism
       assert_equal [:to_int, :to_str], calls
     end
 
+    def test_unset_default_internal_encoding_name
+      default_internal = Encoding.default_internal
+      Encoding.default_internal = nil
+
+      error = assert_raise(ArgumentError) { Ruby::Prism.parse("1", encoding: "internal") }
+      assert_equal "unknown encoding name - internal", error.message
+    ensure
+      Encoding.default_internal = default_internal
+    end
+
+    def test_non_ascii_compatible_explicit_encoding
+      [Encoding::UTF_16LE, Encoding::UTF_32BE].each do |encoding|
+        [encoding, encoding.name].each do |option|
+          error = assert_raise(ArgumentError) { Ruby::Prism.parse("1".encode(encoding), encoding: option) }
+          assert_equal "invalid source encoding", error.message
+        end
+      end
+    end
+
     def test_invalid_keyword_stops_option_conversion
       calls = 0
       line = Object.new
@@ -334,6 +353,7 @@ module Ruby::Prism
 
       assert Ruby::Prism.parse_success?("1 + 1", version: "4.0")
       assert Ruby::Prism.parse_success?("1 + 1", version: "4.0.0")
+      assert Ruby::Prism.parse_success?("1 + 1", version: "4.0.10")
 
       assert Ruby::Prism.parse_success?("1 + 1", version: "4.1")
       assert Ruby::Prism.parse_success?("1 + 1", version: "4.1.0")
@@ -344,9 +364,12 @@ module Ruby::Prism
       error = assert_raise(ArgumentError) { Ruby::Prism.parse("1 + 1", version: "latest2") }
       assert_equal "invalid version: latest2", error.message
 
-      assert_raise ArgumentError do
-        Ruby::Prism.parse("1 + 1", version: "3.3.a")
+      ["3.3.a", "4.0.", "4.0.a", "4.0.1a"].each do |version|
+        error = assert_raise(ArgumentError) { Ruby::Prism.parse("1 + 1", version: version) }
+        assert_equal "invalid version: #{version}", error.message
       end
+
+      assert_raise(ArgumentError) { Ruby::Prism.parse("1 + 1", version: "4.0.1\0") }
 
       # Not supported version (too old)
       assert_raise ArgumentError do
