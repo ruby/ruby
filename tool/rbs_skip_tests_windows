@@ -59,6 +59,9 @@ test_dev_minor(FileStatInstanceTest)        # Returns `nil`
 test_rdev_major(FileStatInstanceTest)       # Returns `nil`
 test_rdev_minor(FileStatInstanceTest)       # Returns `nil`
 
+# NotImplementedError: nonblock?() function is unimplemented on this machine
+test_nonblock?(IONonblockTest)
+
 # ArgumentError: wrong number of arguments (given -403772944, expected 0+)
 test_curry(MethodInstanceTest)
 
