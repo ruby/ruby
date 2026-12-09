@@ -10889,12 +10889,15 @@ pm_iseq_compile_node(rb_iseq_t *iseq, pm_scope_node_t *node)
     return iseq_setup(iseq, ret);
 }
 
+static void pm_options_frozen_string_literal_init(pm_options_t *options);
+
 void
 pm_parse_result_init(pm_parse_result_t *result)
 {
     memset(result, 0, sizeof(pm_parse_result_t));
     result->arena = pm_arena_new();
     result->options = pm_options_new();
+    pm_options_frozen_string_literal_init(result->options);
     pm_options_line_set(result->options, 1);
 }
 
@@ -11186,7 +11189,6 @@ pm_load_file(pm_parse_result_t *result, VALUE filepath, bool load_error)
     result->source = pm_source_mapped_new(RSTRING_PTR(filepath), O_RDONLY | O_NONBLOCK, &init_result);
 
     if (init_result == PM_SOURCE_INIT_SUCCESS) {
-        pm_options_frozen_string_literal_init(result->options);
         return Qnil;
     }
 
@@ -11214,7 +11216,6 @@ pm_load_file(pm_parse_result_t *result, VALUE filepath, bool load_error)
         memcpy(source_data, RSTRING_PTR(contents), length);
         result->source = pm_source_owned_new(source_data, length);
 
-        pm_options_frozen_string_literal_init(result->options);
         return Qnil;
     }
 
@@ -11330,7 +11331,6 @@ pm_parse_string(pm_parse_result_t *result, VALUE source, VALUE filepath, VALUE *
         return rb_exc_new_cstr(rb_eArgError, "invalid source encoding");
     }
 
-    pm_options_frozen_string_literal_init(result->options);
     result->source_string = source;
     result->frozen_source = rb_str_tmp_frozen_acquire(source);
     result->source = pm_source_constant_new((const uint8_t *) RSTRING_PTR(result->frozen_source), (size_t) RSTRING_LEN(result->frozen_source));
@@ -11506,7 +11506,6 @@ void rb_reset_argf_lineno(long n);
 VALUE
 pm_parse_stdin(pm_parse_result_t *result)
 {
-    pm_options_frozen_string_literal_init(result->options);
     pm_options_stack_budget_init(result->options);
 
     result->source = pm_source_stream_new((void *) rb_stdin, pm_parse_stdin_fgets, pm_parse_stdin_eof);
