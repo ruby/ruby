@@ -185,6 +185,36 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_super_to_attr_methods_from_ractors
+    assert_ractor(<<~'RUBY', timeout: 30)
+      iterations = 200_000
+
+      module SuperToAttrMethods
+        attr_reader :foo
+        attr_writer :bar
+      end
+
+      class SuperToAttrMethodsChild
+        include SuperToAttrMethods
+        def initialize = @foo = 1
+        def foo = super
+        def bar=(v)
+          super
+        end
+      end
+
+      4.times.map do
+        Ractor.new(iterations) do |iterations|
+          obj = SuperToAttrMethodsChild.new
+          iterations.times do |i|
+            obj.bar = i
+            raise "foo returned #{obj.foo.inspect}" unless obj.foo == 1
+          end
+        end
+      end.each(&:value)
+    RUBY
+  end
+
   def test_shareable_proc_argument_forward
     assert_ractor(<<~'RUBY')
       def foo(*a) = a
