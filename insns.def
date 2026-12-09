@@ -945,12 +945,8 @@ opt_new
     else if (is_cfunc && cfunc_equal(cme, rb_hash_s_new)) {
         RB_DEBUG_COUNTER_INC(opt_new_hit);
 
-        rb_len_t capa = 0;
         VALUE capacity = vm_call_get_kwarg(reg_cfp, cd, idCapacity);
-        if (FIXNUM_P(capacity)) {
-            capa = NUM2LEN(capacity);
-        }
-        val = rb_hash_alloc_capa(val, capa);
+        val = rb_hash_alloc_with_capacity_estimate(val, capacity);
         TOPN(argc) = val;
         TOPN(argc + 1) = val;
     }
