@@ -1854,7 +1854,8 @@ class TestIO < Test::Unit::TestCase
           rescue Errno::ESRCH, Errno::ECHILD
           end
         end
-        (reader.kill; reader.join) if reader
+        # Joining would re-raise the reader's error over the assertion failure.
+        reader&.kill
         socket&.close
         peer&.close
         delays&.close
