@@ -2829,7 +2829,7 @@ class TestRactor < Test::Unit::TestCase
 
     nul_key = Class.new { def inspect = "a\0b" }.new.freeze
     e3 = assert_unshareable({ nul_key => Mutex.new }, exception: Ractor::Error)
-    assert_match(/from Hash value at key \x23<\x23<Class:/, e3.detailed_message)
+    assert_match(/from Hash value at key a\\0b$/, e3.detailed_message)
   end
 
   def test_error_chain_falls_back_when_proc_inspect_fails

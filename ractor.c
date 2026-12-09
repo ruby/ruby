@@ -1743,8 +1743,8 @@ chain_inspect_obj(VALUE obj, const struct rb_ractor_error_chain *chain)
         if (state) {
             rb_set_errinfo(Qnil);
         }
-        else if (RB_TYPE_P(str, T_STRING) && !memchr(RSTRING_PTR(str), '\0', RSTRING_LEN(str))) {
-            return str;
+        else if (RB_TYPE_P(str, T_STRING)) {
+            return chain_safe_str(str, chain);
         }
     }
     if (RB_SYMBOL_P(obj)) {
