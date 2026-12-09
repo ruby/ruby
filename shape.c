@@ -400,6 +400,8 @@ rb_shape_each_shape_id(each_shape_callback callback, void *data)
     }
 }
 
+// No-alloc and read-only: does *not* create a (writable) box-local classext
+// for a class or module. Used in ZJIT's profiler, which must not allocate.
 RUBY_FUNC_EXPORTED shape_id_t
 rb_obj_shape_id(VALUE obj)
 {
