@@ -308,7 +308,7 @@ module Bundler
       end
 
       def checkout
-        Bundler.ui.debug "  * Checking out revision: #{ref}"
+        Bundler.ui.debug ref ? "  * Checking out revision: #{ref}" : "  * Checking out revision"
         if use_app_cache? && !bare_repo?(app_cache_path)
           SharedHelpers.filesystem_access(install_path.dirname) do |p|
             FileUtils.mkdir_p(p)

@@ -124,6 +124,14 @@ RSpec.describe "bundle install with git sources" do
       expect(out).to include("Using foo 1.0 from #{lib_path("foo")}")
     end
 
+    it "ends the checkout message with a newline when verbose" do
+      build_git "foo"
+      gemfile base_gemfile
+
+      bundle "install --verbose"
+      expect(out).to match(/^  \* Checking out revision$/)
+    end
+
     it "caches the evaluated gemspec" do
       install_base_gemfile
       git = update_git "foo" do |s|
