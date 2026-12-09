@@ -3761,6 +3761,7 @@ rb_hash_transform_keys_bang(int argc, VALUE *argv, VALUE hash)
             }
             val = RARRAY_AREF(pairs, i+1);
             if (!hash_stlike_lookup(new_keys, key, NULL)) {
+                rb_hash_modify_check(hash); /* the block or #hash can freeze hash */
                 rb_hash_stlike_delete(hash, &key, NULL);
             }
             rb_hash_aset(hash, new_key, val);
