@@ -4974,8 +4974,8 @@ rb_ary_transpose(VALUE ary)
 VALUE
 rb_ary_replace(VALUE copy, VALUE orig)
 {
-    rb_ary_modify_check(copy);
     orig = to_ary(orig);
+    rb_ary_modify_check(copy); /* after to_ary, which can freeze copy */
     if (copy == orig) return copy;
 
     rb_ary_reset(copy);

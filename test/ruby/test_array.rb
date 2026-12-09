@@ -1607,7 +1607,15 @@ class TestArray < Test::Unit::TestCase
     assert_raise(FrozenError) { fa.replace(fa) }
     assert_raise(ArgumentError) { fa.replace() }
     assert_raise(TypeError) { a.replace(42) }
-    assert_raise(FrozenError) { fa.replace(42) }
+    assert_raise(TypeError) { fa.replace(42) }
+  end
+
+  def test_replace_to_ary_freezes_receiver
+    a = @cls[1, 2]
+    obj = Object.new
+    obj.define_singleton_method(:to_ary) { a.freeze; [3] }
+    assert_raise(FrozenError) { a.replace(obj) }
+    assert_equal(@cls[1, 2], a)
   end
 
   def test_replace_wb_variable_width_alloc
