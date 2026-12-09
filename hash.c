@@ -2606,6 +2606,7 @@ rb_hash_set_default_proc(VALUE hash, VALUE proc)
                  rb_obj_classname(proc));
     }
     proc = b;
+    rb_hash_modify_check(hash); /* to_proc can freeze hash */
     SET_PROC_DEFAULT(hash, proc);
     return proc;
 }

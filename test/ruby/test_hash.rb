@@ -974,6 +974,14 @@ class TestHash < Test::Unit::TestCase
     assert_nil(h.default_proc)
   end
 
+  def test_default_proc_set_to_proc_freezes_receiver
+    h = @cls[]
+    obj = Object.new
+    obj.define_singleton_method(:to_proc) { h.freeze; proc {} }
+    assert_raise(FrozenError) { h.default_proc = obj }
+    assert_nil(h.default_proc)
+  end
+
   def test_shift2
     h = @cls.new {|hh, k| :foo }
     h[1] = 2
