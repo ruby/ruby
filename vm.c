@@ -1577,11 +1577,7 @@ collect_outer_variable_names(ID id, VALUE val, void *ptr)
 static bool
 env_copy_check_shareable(VALUE procval, VALUE v, ID id, struct rb_ractor_error_chain *chain, VALUE *exception)
 {
-    struct rb_ractor_error_chain var_chain = { .str = Qnil, .visited = chain ? chain->visited : NULL };
-    if (!rb_ractor_shareable_p_chain(v, chain ? &var_chain : NULL)) {
-        if (chain && !var_chain.looped) {
-            rb_ractor_error_chain_splice(chain, &var_chain);
-        }
+    if (!rb_ractor_shareable_p_chain_nested(v, chain, NULL)) {
         VALUE name = rb_id2str(id);
         // Don't use inspect. It may be slow for a large object.
         VALUE msg = rb_sprintf("cannot make a shareable Proc because it can refer to"
@@ -1774,17 +1770,6 @@ proc_shared_outer_variables(struct rb_id_table *outer_variables, const char *mes
     return true;
 }
 
-VALUE
-rb_proc_ractor_make_shareable(VALUE self, VALUE replace_self)
-{
-    struct rb_ractor_error_chain chain = { .str = Qnil };
-    VALUE exception = Qfalse;
-    if (!rb_proc_ractor_make_shareable_continue(self, replace_self, &chain, &exception)) {
-        rb_ractor_raise_with_chain(exception, &chain);
-    }
-    return self;
-}
-
 bool
 rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb_ractor_error_chain *chain, VALUE *exception)
 {
@@ -1800,10 +1785,9 @@ rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb
         }
 
         VALUE block_self = vm_block_self(&proc->block);
-        struct rb_ractor_error_chain self_chain = { .str = Qnil, .visited = chain ? chain->visited : NULL };
-        if (!rb_ractor_shareable_p_chain(block_self, chain ? &self_chain : NULL)) {
-            if (chain && !self_chain.looped) {
-                rb_ractor_error_chain_splice(chain, &self_chain);
+        bool looped = false;
+        if (!rb_ractor_shareable_p_chain_nested(block_self, chain, &looped)) {
+            if (chain && !looped) {
                 rb_ractor_error_chain_append(chain, "\n  from block's self (an instance of %"PRIsVALUE")",
                                              rb_ractor_error_chain_class_name(block_self, chain));
             }
