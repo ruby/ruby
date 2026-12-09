@@ -463,16 +463,19 @@ fn gen_function(cb: &mut CodeBlock, iseq: IseqPtr, version: IseqVersionRef, func
 
         // Create all LIR basic blocks corresponding to HIR basic blocks
         for (rpo_idx, &block_id) in reverse_post_order.iter().enumerate() {
-            // Skip the entries superblock -- it's an internal CFG artifact
-            if block_id == function.entries_block { continue; }
+            // Skip the entries superblock -- it's an internal CFG artifact. Skip blocks the type
+            // analysis proved unreachable: they exist in the CFG but nothing can jump to them, and
+            // their type cells are Empty on purpose (`infer_types`).
+            if block_id == function.entries_block || !function.is_reachable(block_id) { continue; }
             let lir_block_id = asm.new_block(block_id, function.is_entry_block(block_id), rpo_idx);
             hir_to_lir[block_id] = Some(lir_block_id);
         }
 
         // Compile each basic block
         for &block_id in reverse_post_order.iter() {
-            // Skip the entries superblock -- it's an internal CFG artifact
-            if block_id == function.entries_block { continue; }
+            // Skip the entries superblock -- it's an internal CFG artifact, and any block the type
+            // analysis proved unreachable (see the LIR block creation loop above).
+            if block_id == function.entries_block || !function.is_reachable(block_id) { continue; }
             // Set the current block to the LIR block that corresponds to this
             // HIR block.
             let lir_block_id = hir_to_lir[block_id].unwrap();
@@ -522,8 +525,9 @@ fn gen_function(cb: &mut CodeBlock, iseq: IseqPtr, version: IseqVersionRef, func
                 let result = match &insn {
                     Insn::CondBranch { val, if_true, if_false } => {
                         let val_opnd = jit.get_opnd(*val);
-                        let true_target = hir_to_lir[if_true.target].unwrap();
-                        let false_target = hir_to_lir[if_false.target].unwrap();
+                        // `prune_unreachable_edges` rewrote every branch whose target was pruned.
+                        let true_target = hir_to_lir[if_true.target].expect("branch target should be reachable");
+                        let false_target = hir_to_lir[if_false.target].expect("branch target should be reachable");
 
                         let true_branch = lir::BranchEdge {
                             target: true_target,
@@ -546,14 +550,17 @@ fn gen_function(cb: &mut CodeBlock, iseq: IseqPtr, version: IseqVersionRef, func
                         let CondBranchHasTypeData { val, expected, if_true, if_false } = &**cond_branch;
                         let val_opnd = jit.get_opnd(*val);
                         let val_type = function.type_of(*val);
+                        // `prune_unreachable_edges` rewrote every branch whose target was pruned.
+                        let true_target = hir_to_lir[if_true.target].expect("branch target should be reachable");
+                        let false_target = hir_to_lir[if_false.target].expect("branch target should be reachable");
 
                         let true_branch = lir::BranchEdge {
-                            target: hir_to_lir[if_true.target].unwrap(),
+                            target: true_target,
                             args: if_true.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
                         };
 
                         let false_branch = lir::BranchEdge {
-                            target: hir_to_lir[if_false.target].unwrap(),
+                            target: false_target,
                             args: if_false.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
                         };
 
@@ -3918,6 +3925,8 @@ fn compile_iseq(iseq: IseqPtr) -> Result<Function, CompileError> {
     if !get_option!(disable_hir_opt) {
         trace_compile_phase("optimize", || function.optimize());
     }
+    // Codegen relies on these invariants even when HIR optimization is disabled.
+    function.finish_for_codegen();
     function.dump_hir();
     let non_final_version = get_or_create_iseq_payload(iseq).versions.len() + 1 < max_iseq_versions();
     if non_final_version {

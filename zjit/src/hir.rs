@@ -3049,6 +3049,9 @@ pub struct Function {
     /// and cleared by `infer_types`. A pass that returns with this set has left `insn_types`
     /// describing a graph that no longer exists, so the pipeline must re-infer types.
     needs_type_inference: bool,
+    /// Blocks the last `infer_types` believed reachable. Codegen compiles only these: the rest are
+    /// blocks the analysis proved impossible, whose type cells are `Empty` on purpose.
+    reachable_blocks: BlockSet,
 }
 
 /// The kind of a value an ISEQ returns
@@ -3301,6 +3304,7 @@ impl Function {
             insns: vec![],
             insn_types: vec![],
             needs_type_inference: false,
+            reachable_blocks: BlockSet::with_capacity(0),
             union_find: UnionFind::new().into(),
             blocks: vec![Block::default(), Block::default()],
             send_counters: HashMap::new(),
@@ -4078,6 +4082,53 @@ impl Function {
         }
     }
 
+    /// Rewrite a branch whose target the type analysis pruned into the branch that survives, so that
+    /// every terminator codegen sees names blocks that exist.
+    ///
+    /// A fold narrows types as it walks, and blocks are visited in RPO, so a fold can decide a branch
+    /// in a block it has already passed. That leaves a pruned target attached to a terminator even
+    /// once the pipeline has settled, which is the state codegen must not have to reason about.
+    fn prune_unreachable_edges(&mut self) {
+        for block in self.reverse_post_order() {
+            // Blocks the type analysis pruned cannot run and are never typed; skip them.
+            if !self.is_reachable(block) { continue; }
+            let Some(&terminator) = self.blocks[block].insns.last() else { continue };
+            let replacement = match self.resolve(terminator).insn(self) {
+                &Insn::CondBranch { ref if_true, ref if_false, .. } =>
+                    match (self.is_reachable(if_true.target), self.is_reachable(if_false.target)) {
+                        (true, true) => continue,
+                        (true, false) => Insn::Jump(if_true.clone()),
+                        (false, true) => Insn::Jump(if_false.clone()),
+                        (false, false) => Insn::Unreachable,
+                    },
+                Insn::CondBranchHasType(data) =>
+                    match (self.is_reachable(data.if_true.target), self.is_reachable(data.if_false.target)) {
+                        (true, true) => continue,
+                        (true, false) => Insn::Jump(data.if_true.clone()),
+                        (false, true) => Insn::Jump(data.if_false.clone()),
+                        // Both edges pruned means this value has type Bottom, which cannot exist;
+                        // lower the block to a trap rather than emitting a branch to nowhere.
+                        (false, false) => Insn::Unreachable,
+                    },
+                _ => continue,
+            };
+            let resolved = self.resolve(terminator);
+            *resolved.insn_mut(self) = replacement;
+        }
+    }
+
+    /// Leave the function ready for codegen: types consistent with the graph, and terminators that
+    /// only name blocks that exist.
+    ///
+    /// The caller runs this, not `optimize`, because HIR optimization can be disabled and codegen
+    /// depends on both invariants either way. Validating here is what covers the rewrite above:
+    /// every pass is validated on the way out, this last graph change was not.
+    pub fn finish_for_codegen(&mut self) {
+        self.refresh_types_if_stale();
+        self.prune_unreachable_edges();
+        #[cfg(debug_assertions)] self.assert_validates();
+    }
+
     fn infer_types(&mut self) {
         // Reset all types
         self.insn_types.fill(types::Empty);
@@ -4238,6 +4289,8 @@ impl Function {
                 break;
             }
         }
+
+        self.reachable_blocks = reachable;
     }
 
     /// Extract the original value out of guards and RefineType instructions. Because it drops
@@ -5132,6 +5185,8 @@ impl Function {
         self.refresh_types_if_stale();
         let send_counters = std::mem::take(&mut self.send_counters);
         for block in self.reverse_post_order() {
+            // Blocks the type analysis pruned cannot run and are never typed; skip them.
+            if !self.is_reachable(block) { continue; }
             let old_insns = std::mem::take(&mut self.blocks[block].insns);
             assert!(self.blocks[block].insns.is_empty());
             for insn_id in old_insns {
@@ -7943,6 +7998,10 @@ impl Function {
     }
 
     /// Return a traversal of the `Function`'s `BlockId`s in reverse post-order.
+    pub fn is_reachable(&self, block: BlockId) -> bool {
+        self.reachable_blocks.get(block)
+    }
+
     pub fn reverse_post_order(&self) -> Vec<BlockId> {
         let mut result = self.post_order_from(self.entries_block);
         result.reverse();
@@ -8811,7 +8870,9 @@ impl Function {
 
     /// Check that insn types match the expected types for each instruction.
     fn validate_types(&self) -> Result<(), ValidationError> {
+        // Pruned blocks are never compiled and are deliberately left untyped.
         for block_id in self.reverse_post_order() {
+            if !self.is_reachable(block_id) { continue; }
             for &insn_id in &self.blocks[block_id].insns {
                 self.validate_insn_type(insn_id)?;
             }
