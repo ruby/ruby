@@ -7715,6 +7715,606 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_opt_new_hash_with_default() {
+        eval("
+            def test = Hash.new(5)
+            test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1000, Hash)
+          v13:ClassSubclass[Hash@0x1008] = Const Value(VALUE(0x1008))
+          v15:Fixnum[5] = Const Value(5)
+          PatchPoint MethodRedefined(Hash@0x1008, new@0x1009, cme:0x1010)
+          PatchPoint MethodRedefined(#<Class:Hash>@0x1038, new@0x1009, cme:0x1010)
+          v55:BasicObject = CCallVariadic v13, :Hash.new@0x1040, v15
+          CheckInterrupts
+          Return v55
+        ");
+        assert_snapshot!(inspect("test[:missing]"), @"5");
+    }
+
+    #[test]
+    fn test_opt_new_hash_with_capacity_and_kw_splat() {
+        eval("
+            def test(kw) = Hash.new(capacity: 10, **kw)
+            test({})
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :kw@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :kw@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v14:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1008, Hash)
+          v17:ClassSubclass[Hash@0x1010] = Const Value(VALUE(0x1010))
+          PatchPoint NoEPEscape(test)
+          v21:ClassSubclass[VMFrozenCore] = Const Value(VALUE(0x1018))
+          v23:HashExact[VALUE(0x1020)] = Const Value(VALUE(0x1020))
+          PatchPoint MethodRedefined(#<Class:RubyVM::FrozenCore>@0x1028, core#hash_merge_kwd@0x1030, cme:0x1038)
+          v67:BasicObject = CCallWithFrame v21, :RubyVM::FrozenCore.core#hash_merge_kwd@0x1060, v23, v10
+          PatchPoint NoEPEscape(test)
+          PatchPoint MethodRedefined(Hash@0x1010, new@0x1061, cme:0x1068)
+          v48:BasicObject = Send v17, :new, v67 # SendFallbackReason: Complex argument passing
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v48
+        ");
+        assert_snapshot!(inspect("test({})"), @"{}");
+    }
+
+    #[test]
+    fn test_opt_new_hash_with_capacity() {
+        eval("
+            def test = Hash.new(capacity: 10)
+            test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1000, Hash)
+          v13:ClassSubclass[Hash@0x1008] = Const Value(VALUE(0x1008))
+          v15:Fixnum[10] = Const Value(10)
+          PatchPoint MethodRedefined(Hash@0x1008, new@0x1009, cme:0x1010)
+          v30:BasicObject = Send v13, :new, v15 # SendFallbackReason: Complex argument passing
+          CheckInterrupts
+          Return v30
+        ");
+        assert_snapshot!(inspect("test"), @"{}");
+    }
+
+    #[test]
+    fn test_opt_new_hash_with_non_constant_capacity() {
+        eval("
+            def test(n) = Hash.new(capacity: n)
+            test(10)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :n@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :n@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v14:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1008, Hash)
+          v17:ClassSubclass[Hash@0x1010] = Const Value(VALUE(0x1010))
+          PatchPoint NoEPEscape(test)
+          PatchPoint MethodRedefined(Hash@0x1010, new@0x1011, cme:0x1018)
+          v40:BasicObject = Send v17, :new, v10 # SendFallbackReason: Complex argument passing
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v40
+        ");
+        assert_snapshot!(inspect("[test(10), test(1.5), test(-1)]"), @"[{}, {}, {}]");
+    }
+
+    #[test]
+    fn test_opt_new_hash_with_non_fixnum_capacity() {
+        eval("
+            def test = Hash.new(capacity: 1.5)
+            test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1000, Hash)
+          v13:ClassSubclass[Hash@0x1008] = Const Value(VALUE(0x1008))
+          v15:Flonum[VALUE(0x1010)] = Const Value(VALUE(0x1010))
+          PatchPoint MethodRedefined(Hash@0x1008, new@0x1018, cme:0x1020)
+          v30:BasicObject = Send v13, :new, v15 # SendFallbackReason: Complex argument passing
+          CheckInterrupts
+          Return v30
+        ");
+        assert_snapshot!(inspect("test"), @"{}");
+    }
+
+    #[test]
+    fn test_opt_new_hash_with_capacity_and_default() {
+        eval("
+            def test = Hash.new(5, capacity: 10)
+            test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1000, Hash)
+          v13:ClassSubclass[Hash@0x1008] = Const Value(VALUE(0x1008))
+          v15:Fixnum[5] = Const Value(5)
+          v17:Fixnum[10] = Const Value(10)
+          PatchPoint MethodRedefined(Hash@0x1008, new@0x1009, cme:0x1010)
+          v33:BasicObject = Send v13, :new, v15, v17 # SendFallbackReason: Complex argument passing
+          CheckInterrupts
+          Return v33
+        ");
+        assert_snapshot!(inspect("test[:missing]"), @"5");
+    }
+
+    #[test]
+    fn test_opt_new_hash_with_capacity_kw_splat() {
+        eval("
+            def test(kw) = Hash.new(**kw)
+            test({capacity: 10})
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :kw@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :kw@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v14:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1008, Hash)
+          v17:ClassSubclass[Hash@0x1010] = Const Value(VALUE(0x1010))
+          PatchPoint NoEPEscape(test)
+          PatchPoint MethodRedefined(Hash@0x1010, new@0x1011, cme:0x1018)
+          v40:BasicObject = Send v17, :new, v10 # SendFallbackReason: Complex argument passing
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v40
+        ");
+    }
+
+    #[test]
+    fn test_opt_new_hash_subclass_with_capacity() {
+        eval("
+            class MyHash < Hash; end
+            def test = MyHash.new(capacity: 10)
+            test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1000, MyHash)
+          v13:ClassSubclass[MyHash@0x1008] = Const Value(VALUE(0x1008))
+          v15:Fixnum[10] = Const Value(10)
+          PatchPoint MethodRedefined(MyHash@0x1008, new@0x1009, cme:0x1010)
+          v30:BasicObject = Send v13, :new, v15 # SendFallbackReason: Complex argument passing
+          CheckInterrupts
+          Return v30
+        ");
+        assert_snapshot!(inspect("h = test; 20.times { |i| h[i] = i }; [h.class, h.size]"), @"[MyHash, 20]");
+    }
+
+    #[test]
+    fn test_opt_new_hash_subclass_with_capacity_custom_initialize() {
+        eval("
+            class MyHash < Hash
+              attr_reader :capa
+              def initialize(capacity:)
+                super(capacity:)
+                @capa = capacity
+              end
+            end
+            def test = MyHash.new(capacity: 10)
+            test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:9:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1000, MyHash)
+          v13:ClassSubclass[MyHash@0x1008] = Const Value(VALUE(0x1008))
+          v15:Fixnum[10] = Const Value(10)
+          PatchPoint MethodRedefined(MyHash@0x1008, new@0x1009, cme:0x1010)
+          v30:BasicObject = Send v13, :new, v15 # SendFallbackReason: Complex argument passing
+          CheckInterrupts
+          Return v30
+        ");
+        assert_snapshot!(inspect("h = test; [h.class, h.capa, h]"), @"[MyHash, 10, {}]");
+    }
+
+    #[test]
+    fn test_opt_new_hash_subclass_with_capacity_custom_new() {
+        eval("
+            class MyHash < Hash
+              def self.new(capacity:) = [:custom, capacity]
+            end
+            def test = MyHash.new(capacity: 10)
+            test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1000, MyHash)
+          v13:ClassSubclass[MyHash@0x1008] = Const Value(VALUE(0x1008))
+          v15:Fixnum[10] = Const Value(10)
+          PatchPoint MethodRedefined(MyHash@0x1008, new@0x1009, cme:0x1010)
+          PatchPoint MethodRedefined(#<Class:MyHash>@0x1038, new@0x1009, cme:0x1010)
+          v47:Fixnum[0] = Const Value(0)
+          PushInlineFrame :new, v13 (0x1040), num_args=2
+          v57:StaticSymbol[:custom] = Const Value(VALUE(0x1060))
+          v60:ArrayExact = NewArray v57, v15
+          PopInlineFrame
+          CheckInterrupts
+          Return v60
+        ");
+        assert_snapshot!(inspect("test"), @"[:custom, 10]");
+    }
+
+    #[test]
+    fn test_opt_new_hash_singleton_class_with_capacity() {
+        // #new resolves to rb_hash_s_new for singleton classes of Hash instances too, but those
+        // can't be instantiated, so we must not use the fast path. Rescue in case the call
+        // raises (which it should).
+        eval("
+            S = {}.singleton_class
+            def test = S.new(capacity: 10)
+            test rescue nil
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1000, S)
+          v13:ClassSubclass[#<Class:#<Hash>>@0x1008] = Const Value(VALUE(0x1008))
+          v15:Fixnum[10] = Const Value(10)
+          PatchPoint MethodRedefined(#<Class:#<Hash>>@0x1008, new@0x1009, cme:0x1010)
+          v30:BasicObject = Send v13, :new, v15 # SendFallbackReason: Complex argument passing
+          CheckInterrupts
+          Return v30
+        ");
+        assert_snapshot!(inspect("begin; test; rescue TypeError => e; e.message; end"), @r#""can't create instance of singleton class""#);
+    }
+
+    #[test]
+    fn test_opt_new_non_hash_with_capacity() {
+        eval("
+            class C
+              attr_reader :capa
+              def initialize(capacity:) = @capa = capacity
+            end
+            def test = C.new(capacity: 10)
+            test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:6:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1000, C)
+          v13:ClassSubclass[C@0x1008] = Const Value(VALUE(0x1008))
+          v15:Fixnum[10] = Const Value(10)
+          PatchPoint MethodRedefined(C@0x1008, new@0x1009, cme:0x1010)
+          v45:ObjectSubclass[class_exact:C] = ObjectAllocClass C:VALUE(0x1008)
+          PatchPoint NoSingletonClass(C@0x1008)
+          PatchPoint MethodRedefined(C@0x1008, initialize@0x1038, cme:0x1040)
+          v49:Fixnum[0] = Const Value(0)
+          PushInlineFrame :initialize, v45 (0x1068), num_args=2
+          v62:CShape = LoadField v45, :shape_id@0x1088
+          v63:CShape[0x1089] = GuardBitEquals v62, CShape(0x1089) recompile
+          StoreField v45, :@capa@0x108a, v15
+          v66:CShape[0x108b] = Const CShape(0x108b)
+          StoreField v45, :shape_id@0x1088, v66
+          PatchPoint NoEPEscape(initialize)
+          PopInlineFrame
+          CheckInterrupts
+          Return v45
+        ");
+        assert_snapshot!(inspect("test.capa"), @"10");
+    }
+
+    #[test]
+    fn test_opt_new_unknown_class_with_capacity() {
+        eval("
+            class MyHash < Hash; end
+            class C
+              attr_reader :capa
+              def initialize(capacity:) = @capa = capacity
+            end
+            class D
+              def self.new(capacity:) = [:custom, capacity]
+            end
+            def test(klass) = klass.new(capacity: 10)
+            test(Hash)
+            test(MyHash)
+            test(C)
+            test(D)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:10:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :klass@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :klass@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v14:NilClass = Const Value(nil)
+          v17:Fixnum[10] = Const Value(10)
+          v19:CBool = IsMethodCFunc v10, :new
+          CondBranch v19, bb6(), bb4()
+        bb6():
+          v21:HeapBasicObject = ObjectAlloc v10
+          PatchPoint NoEPEscape(test)
+          CondBranchHasType v21, ObjectSubclass[class_exact:C], bb9(), bb10()
+        bb9():
+          v28:ObjectSubclass[class_exact:C] = RefineType v21, ObjectSubclass[class_exact:C]
+          PatchPoint NoSingletonClass(C@0x1008)
+          PatchPoint MethodRedefined(C@0x1008, initialize@0x1010, cme:0x1018)
+          v80:Fixnum[0] = Const Value(0)
+          PushInlineFrame :initialize, v28 (0x1040), num_args=2
+          v104:CShape = LoadField v28, :shape_id@0x1060
+          v105:CShape[0x1061] = GuardBitEquals v104, CShape(0x1061) recompile
+          StoreField v28, :@capa@0x1062, v17
+          v108:CShape[0x1063] = Const CShape(0x1063)
+          StoreField v28, :shape_id@0x1060, v108
+          PatchPoint NoEPEscape(initialize)
+          PopInlineFrame
+          Jump bb7(v17)
+        bb10():
+          CondBranchHasType v21, HashExact, bb11(), bb8()
+        bb11():
+          v33:HashExact = RefineType v21, HashExact
+          PatchPoint NoSingletonClass(Hash@0x1068)
+          PatchPoint MethodRedefined(Hash@0x1068, initialize@0x1010, cme:0x1070)
+          v86:Fixnum[0] = Const Value(0)
+          PushInlineFrame :initialize, v33 (0x1098), num_args=2
+          v127:BasicObjectExact[VALUE(0x10b8)] = Const Value(VALUE(0x10b8))
+          v137:CPtr = LoadSP
+          StoreField v137, :ifnone@0x10c0, v127
+          StoreField v137, :capacity@0x10c1, v17
+          StoreField v137, :<empty>@0x1000, v86
+          v142:BasicObject = InvokeBuiltin rb_hash_init, v33, v127, v17
+          PatchPoint NoEPEscape(initialize)
+          PopInlineFrame
+          Jump bb7(v142)
+        bb8():
+          v36:BasicObject = Send v21, :initialize, v17 # SendFallbackReason: Send: polymorphic fallback
+          Jump bb7(v36)
+        bb7(v25:BasicObject):
+          PatchPoint NoEPEscape(test)
+          Jump bb5(v21, v25)
+        bb4():
+          CondBranchHasType v10, ClassSubclass[class_exact:#<Class:D>], bb14(), bb15()
+        bb14():
+          v52:ClassSubclass[class_exact:#<Class:D>] = RefineType v10, ClassSubclass[class_exact:#<Class:D>]
+          PatchPoint MethodRedefined(#<Class:D>@0x10c8, new@0x10d0, cme:0x10d8)
+          v91:Fixnum[0] = Const Value(0)
+          PushInlineFrame :new, v52 (0x1100), num_args=2
+          v167:StaticSymbol[:custom] = Const Value(VALUE(0x1120))
+          v170:ArrayExact = NewArray v167, v17
+          PopInlineFrame
+          Jump bb12(v170)
+        bb15():
+          CondBranchHasType v10, ClassSubclass[class_exact:#<Class:MyHash>], bb16(), bb13()
+        bb16():
+          v57:ClassSubclass[class_exact:#<Class:MyHash>] = RefineType v10, ClassSubclass[class_exact:#<Class:MyHash>]
+          v58:BasicObject = Send v57, :new, v17 # SendFallbackReason: Complex argument passing
+          Jump bb12(v58)
+        bb13():
+          v60:BasicObject = Send v10, :new, v17 # SendFallbackReason: Send: polymorphic fallback
+          Jump bb12(v60)
+        bb12(v49:BasicObject):
+          PatchPoint NoEPEscape(test)
+          Jump bb5(v49, v14)
+        bb5(v68:BasicObject, v69:BasicObject):
+          CheckInterrupts
+          Return v68
+        ");
+        assert_snapshot!(inspect("[test(Hash), test(MyHash).class, test(C).capa, test(D)]"), @"[{}, MyHash, 10, [:custom, 10]]");
+    }
+
+    #[test]
+    fn test_opt_new_unknown_class_with_non_constant_capacity() {
+        eval("
+            class MyHash < Hash; end
+            def test(klass, n) = klass.new(capacity: n)
+            test(Hash, 10)
+            test(MyHash, 1.5)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :klass@0x1000
+          v4:BasicObject = LoadField v2, :n@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :klass@1
+          v9:BasicObject = LoadArg :n@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          v17:NilClass = Const Value(nil)
+          v21:CBool = IsMethodCFunc v12, :new
+          CondBranch v21, bb6(), bb4()
+        bb6():
+          v23:HeapBasicObject = ObjectAlloc v12
+          PatchPoint NoEPEscape(test)
+          PatchPoint NoSingletonClass(Hash@0x1008)
+          PatchPoint MethodRedefined(Hash@0x1008, initialize@0x1010, cme:0x1018)
+          v59:HashExact = GuardType v23, HashExact recompile
+          v60:Fixnum[0] = Const Value(0)
+          PushInlineFrame :initialize, v59 (0x1040), num_args=2
+          v70:BasicObjectExact[VALUE(0x1060)] = Const Value(VALUE(0x1060))
+          v80:CPtr = LoadSP
+          StoreField v80, :ifnone@0x1068, v70
+          StoreField v80, :capacity@0x1000, v13
+          StoreField v80, :<empty>@0x1001, v60
+          v85:BasicObject = InvokeBuiltin rb_hash_init, v59, v70, v13
+          PatchPoint NoEPEscape(initialize)
+          PopInlineFrame
+          PatchPoint NoEPEscape(test)
+          Jump bb5(v59, v85)
+        bb4():
+          v40:BasicObject = Send v12, :new, v13 # SendFallbackReason: Complex argument passing
+          PatchPoint NoEPEscape(test)
+          Jump bb5(v40, v17)
+        bb5(v48:BasicObject, v49:BasicObject):
+          CheckInterrupts
+          Return v48
+        ");
+        assert_snapshot!(inspect("[test(Hash, 10), test(MyHash, 1.5).class, test(Hash, 1.5)]"), @"[{}, MyHash, {}]");
+    }
+
+    #[test]
+    fn test_opt_new_hash_subclass_with_capacity_not_last_keyword() {
+        eval("
+            class MyHash < Hash
+              attr_reader :extra
+              def initialize(capacity:, extra:)
+                super(capacity:)
+                @extra = extra
+              end
+            end
+            def test = MyHash.new(capacity: 10, extra: 20)
+            test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:9:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1000, MyHash)
+          v13:ClassSubclass[MyHash@0x1008] = Const Value(VALUE(0x1008))
+          v15:Fixnum[10] = Const Value(10)
+          v17:Fixnum[20] = Const Value(20)
+          PatchPoint MethodRedefined(MyHash@0x1008, new@0x1009, cme:0x1010)
+          v33:BasicObject = Send v13, :new, v15, v17 # SendFallbackReason: Complex argument passing
+          CheckInterrupts
+          Return v33
+        ");
+        assert_snapshot!(inspect("h = test; [h.class, h.extra]"), @"[MyHash, 20]");
+    }
+
+    #[test]
     fn test_opt_new_array() {
         eval("
             def test = Array.new 1
