@@ -13643,11 +13643,17 @@ get_cached_reg_grapheme_cluster(rb_encoding *enc)
     static regex_t *reg_grapheme_cluster_utf8 = NULL;
 
     if (encidx == rb_utf8_encindex()) {
-        if (!reg_grapheme_cluster_utf8) {
-            reg_grapheme_cluster_utf8 = get_reg_grapheme_cluster(enc);
+        regex_t *reg = RUBY_ATOMIC_PTR_LOAD(reg_grapheme_cluster_utf8);
+        if (!reg) {
+            reg = get_reg_grapheme_cluster(enc);
+            regex_t *prev = RUBY_ATOMIC_PTR_CAS(reg_grapheme_cluster_utf8, NULL, reg);
+            if (prev) {
+                onig_free(reg);
+                reg = prev;
+            }
         }
 
-        return reg_grapheme_cluster_utf8;
+        return reg;
     }
 
     return NULL;
