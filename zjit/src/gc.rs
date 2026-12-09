@@ -254,9 +254,11 @@ pub extern "C" fn rb_zjit_root_mark() {
     if !ZJITState::has_instance() {
         return;
     }
-    for &jit_frame in ZJITState::get_jit_frames().iter() {
-        unsafe { &*jit_frame }.mark();
-    }
+    with_time_stat(gc_time_ns, || {
+        for &jit_frame in ZJITState::get_jit_frames().iter() {
+            unsafe { &*jit_frame }.mark();
+        }
+    });
 }
 
 #[cfg(test)]
