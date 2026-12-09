@@ -2363,6 +2363,35 @@ fn test_stub_hit_keeps_gc_enabled_only_for_uncompilable_callees() {
 }
 
 #[test]
+fn test_constant_state_changed_disables_gc_only_to_patch() {
+    set_call_threshold(100);
+    assert_snapshot!(inspect(r#"
+        def lazy_sweep_pending?
+          10.times do
+            100_000.times { "x" * 20 }
+            GC.start(immediate_sweep: false)
+            return true if GC.latest_gc_info(:state) == :sweeping
+          end
+          false
+        end
+
+        Object.const_set(:HookTestPatched, 1)
+        def read_const = HookTestPatched
+        200.times { read_const }
+
+        # Disabling the GC would finish the lazy sweep, which leaves the GC state :none
+        pending = lazy_sweep_pending?
+        Object.const_set(:HookTestConst, 1)
+        nothing_to_patch = [pending, GC.latest_gc_info(:state)]
+
+        # Patching the code that reads the constant takes the barrier, which disables the GC
+        pending = lazy_sweep_pending?
+        Object.send(:remove_const, :HookTestPatched)
+        [nothing_to_patch, [pending, GC.latest_gc_info(:state)]]
+    "#), @"[[true, :sweeping], [true, :none]]");
+}
+
+#[test]
 fn test_no_ep_escape_side_exit_restores_locals_while_oom() {
     // A regression test for stub compilation failures on OOM. At the time of writing, functions
     // patched by NoEPEscape is unsafe to enter (FrameState used without_locals() which doesn't

@@ -388,7 +388,13 @@ pub extern "C" fn rb_zjit_constant_state_changed(id: ID) {
         return;
     }
 
-    with_vm_lock(src_loc!(), || {
+    // Most constants that change have no ZJIT code depending on them,
+    // so only stop every Ractor when there are patch points to invalidate.
+    with_vm_lock_lazy_barrier(src_loc!(), |lock| {
+        if !ZJITState::get_invariants().constant_state_patch_points.contains_key(&id) {
+            return;
+        }
+        lock.take_barrier();
         let invariants = ZJITState::get_invariants();
         if let Some(patch_points) = invariants.constant_state_patch_points.remove(&id) {
             let cb = ZJITState::get_code_block();
