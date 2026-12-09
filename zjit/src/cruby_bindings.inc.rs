@@ -2374,6 +2374,8 @@ unsafe extern "C" {
     pub fn rb_gvar_set(arg1: ID, arg2: VALUE) -> VALUE;
     pub fn rb_vm_barrier();
     pub fn rb_to_hash_type(obj: VALUE) -> VALUE;
+    pub fn rb_hash_alloc_with_capacity_estimate(klass: VALUE, capacity: VALUE) -> VALUE;
+    pub fn rb_hash_s_new(argc: ::std::os::raw::c_int, argv: *mut VALUE, klass: VALUE) -> VALUE;
     pub fn rb_hash_stlike_foreach(
         hash: VALUE,
         func: st_foreach_callback_func,

@@ -1893,6 +1893,7 @@ pub(crate) mod ids {
         name: eq                 content: b"=="
         name: string_eq          content: b"String#=="
         name: include_p          content: b"include?"
+        name: capacity
         name: to_ary
         name: to_s
         name: to_str

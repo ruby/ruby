@@ -838,6 +838,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         Insn::BreakPoint => no_output!(asm.breakpoint()),
         Insn::Unreachable => no_output!(asm.abort()),
         &Insn::HashDup { val, state } => { gen_hash_dup(jit, asm, function, val, opnd!(val), &function.frame_state(state)) },
+        &Insn::HashAllocWithCapacityEstimate { capacity, state } => gen_hash_alloc_with_capacity_estimate(asm, opnd!(capacity), &function.frame_state(state)),
         &Insn::HashAref { hash, key, state } => { gen_hash_aref(jit, asm, function, opnd!(hash), opnd!(key), &function.frame_state(state)) },
         &Insn::HashAset { hash, key, val, state } => { no_output!(gen_hash_aset(jit, asm, function, opnd!(hash), opnd!(key), opnd!(val), &function.frame_state(state))) },
         &Insn::ArrayPush { array, val, state } => { no_output!(gen_array_push(asm, opnd!(array), opnd!(val), &function.frame_state(state))) },
@@ -1428,6 +1429,13 @@ fn gen_check_interrupts(jit: &mut JITState, asm: &mut Assembler, function: &Func
     let interrupt_flag = asm.load(Opnd::mem(32, EC, RUBY_OFFSET_EC_INTERRUPT_FLAG));
     asm.test(interrupt_flag, interrupt_flag);
     asm.jnz(jit, side_exit(jit, function, state, SideExitReason::Interrupt));
+}
+
+/// Allocate an empty Hash (or Hash subclass) instance, using `capacity` as a size hint.
+fn gen_hash_alloc_with_capacity_estimate(asm: &mut Assembler, capacity: Opnd, state: &FrameState) -> lir::Opnd {
+    // rb_hash_alloc_with_capacity_estimate only allocates; it doesn't call any Ruby methods.
+    gen_prepare_leaf_call_with_gc(asm, state);
+    asm_ccall!(asm, rb_hash_alloc_with_capacity_estimate, Opnd::Value(unsafe { rb_cHash }), capacity)
 }
 
 fn gen_hash_dup(
