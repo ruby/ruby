@@ -442,6 +442,7 @@ pm_optimizable_range_item_p(const pm_node_t *node)
 }
 
 /** Raise a syntax error at the given source line. */
+RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 3, 0)
 static VALUE
 pm_raise_syntax_error(rb_iseq_t *iseq, int32_t line_number, const char *fmt, ...)
 {
