@@ -15612,6 +15612,10 @@ ibf_load_iseq(const struct ibf_load *load, const rb_iseq_t *index_iseq)
 static void
 ibf_load_setup_bytes(struct ibf_load *load, VALUE loader_obj, const char *bytes, size_t size)
 {
+    if (size < sizeof(struct ibf_header)) {
+        rb_raise(rb_eRuntimeError, "broken binary format");
+    }
+
     struct ibf_header *header = (struct ibf_header *)bytes;
     load->loader_obj = loader_obj;
     load->global_buffer.buff = bytes;
@@ -15656,10 +15660,6 @@ static void
 ibf_load_setup(struct ibf_load *load, VALUE loader_obj, VALUE str)
 {
     StringValue(str);
-
-    if (RSTRING_LENINT(str) < (int)sizeof(struct ibf_header)) {
-        rb_raise(rb_eRuntimeError, "broken binary format");
-    }
 
     if (USE_LAZY_LOAD) {
         str = rb_str_new(RSTRING_PTR(str), RSTRING_LEN(str));

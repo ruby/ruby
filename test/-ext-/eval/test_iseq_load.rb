@@ -15,6 +15,15 @@ class IseqLoadTest < Test::Unit::TestCase
     assert_equal iseq_eval(source, nil, nil), load_iseq_eval(source, nil, nil)
   end
 
+  def test_rb_iseq_load_from_binary_shorter_than_header
+    binary = iseq_to_binary(RubyVM::InstructionSequence.compile('1 + 1'))
+    [0, 4, 47].each do |len|
+      assert_raise_with_message(RuntimeError, "broken binary format", "length #{len}") do
+        rb_iseq_load_from_binary(binary.byteslice(0, len), nil, nil)
+      end
+    end
+  end
+
   private
 
   def iseq_eval(source, file, path)

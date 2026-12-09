@@ -1470,6 +1470,15 @@ class TestISeq < Test::Unit::TestCase
     end
   end
 
+  def test_load_from_binary_shorter_than_header
+    binary = iseq_to_binary(compile('1 + 1'))
+    [0, 4, 47].each do |len|
+      assert_raise_with_message(RuntimeError, "broken binary format", "length #{len}") do
+        RubyVM::InstructionSequence.load_from_binary(binary.byteslice(0, len))
+      end
+    end
+  end
+
   def test_while_in_until_condition
     assert_in_out_err(["--dump=i", "-e", "until while 1; end; end"]) do |stdout, stderr, status|
       assert_include(stdout.shift, "== disasm:")
