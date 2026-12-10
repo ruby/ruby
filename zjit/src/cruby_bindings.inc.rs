@@ -386,6 +386,7 @@ pub type rb_block_call_func = ::std::option::Option<
     ) -> VALUE,
 >;
 pub type rb_block_call_func_t = rb_block_call_func;
+pub type rb_atomic_t = ::std::os::raw::c_uint;
 pub const RUBY_ENC_CODERANGE_UNKNOWN: ruby_coderange_type = 0;
 pub const RUBY_ENC_CODERANGE_7BIT: ruby_coderange_type = 1048576;
 pub const RUBY_ENC_CODERANGE_VALID: ruby_coderange_type = 2097152;
@@ -452,7 +453,6 @@ pub type ruby_basic_operators = u32;
 pub const RSTRING_CHILLED: ruby_rstring_private_flags = 16384;
 pub type ruby_rstring_private_flags = u32;
 pub type rb_serial_t = ::std::os::raw::c_ulonglong;
-pub type rb_atomic_t = ::std::os::raw::c_uint;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Debug, Copy, Clone)]
