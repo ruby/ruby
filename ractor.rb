@@ -15,7 +15,7 @@
 #     a = []
 #     r = Ractor.new {puts "I am in Ractor! a=#{a}"}
 #     # fails immediately with
-#     # Ractor::IsolationError (cannot make a shareable Proc because it can refer unshareable object [] from variable 'a')
+#     # Ractor::IsolationError (cannot make a shareable Proc because it can refer to an unshareable instance of Array from variable 'a')
 #
 # The object must be explicitly shared:
 #     a = []
@@ -711,7 +711,7 @@ class Ractor
   #
   #     a = []
   #     Ractor.shareable_proc{ p a }
-  #     #=> cannot make a shareable Proc because it can refer unshareable object [] from variable 'a' (Ractor::IsolationError)
+  #     #=> cannot make a shareable Proc because it can refer to an unshareable instance of Array from variable 'a' (Ractor::IsolationError)
   #
   # The value of `self` in the Proc must be a shareable object.
   #

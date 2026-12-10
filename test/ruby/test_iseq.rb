@@ -239,7 +239,7 @@ class TestISeq < Test::Unit::TestCase
 
     obj = Object.new
     def obj.foo(*) Ractor.shareable_proc{super} end
-    assert_raise_with_message(Ractor::IsolationError, /cannot make a shareable Proc because it can refer unshareable object \[\]/) do
+    assert_raise_with_message(Ractor::IsolationError, /cannot make a shareable Proc because it can refer to an unshareable instance of Array/) do
       obj.foo(*[])
     end
   end

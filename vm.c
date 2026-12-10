@@ -1579,8 +1579,10 @@ env_copy_check_shareable(VALUE v, ID id)
 {
     if (!rb_ractor_shareable_p(v)) {
         VALUE name = rb_id2str(id);
-        VALUE msg = rb_sprintf("cannot make a shareable Proc because it can refer"
-                               " unshareable object %+" PRIsVALUE " from ", v);
+        // Don't use inspect. It may be slow for a large object.
+        VALUE msg = rb_sprintf("cannot make a shareable Proc because it can refer to"
+                               " an unshareable instance of %" PRIsVALUE " from ",
+                               rb_class_name(rb_obj_class(v)));
         if (name)
             rb_str_catf(msg, "variable '%" PRIsVALUE "'", name);
         else
