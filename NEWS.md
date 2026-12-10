@@ -236,6 +236,14 @@ Note: We're only listing outstanding class updates.
 
 ## Stdlib updates
 
+* OpenSSL
+
+    * `OpenSSL::PKey::PKey#encapsulate` and `OpenSSL::PKey::PKey#decapsulate`
+      are added for key encapsulation mechanisms.  With OpenSSL 3.5 or
+      later, they work with the post-quantum ML-KEM.  [[GH-openssl #1062]]
+    * `OpenSSL::HPKE` is added for Hybrid Public Key Encryption (RFC 9180).
+      It requires OpenSSL 3.2 or later.  [[GH-openssl #1061]]
+
 * Psych
 
     * An experimental libfyaml backend has been added.  It is only
@@ -251,6 +259,16 @@ Note: We're only listing outstanding class updates.
       `Method#syntax_tree` and others return its nodes.  Its API may change
       between Ruby minor versions; use the `prism` gem unless you need the
       parser of the running interpreter.  [[Bug #22379]]
+
+* RubyGems
+
+    * Gems can be signed with the post-quantum ML-DSA.  `gem cert --build`
+      creates an ML-DSA-65 key by default, or an RSA key when OpenSSL does
+      not support ML-DSA, and `gem cert -A` also accepts `ML-DSA-44` and
+      `ML-DSA-87`.  Installing such gems with `-P` requires OpenSSL 3.5 or
+      later.  [[GH-rubygems #9697]] [[GH-rubygems #10174]]
+    * RubyGems and Bundler accept an ML-DSA client certificate in
+      `ssl_client_cert`.  [[GH-rubygems #9615]] [[GH-rubygems #9637]]
 
 * Shellwords
 
@@ -875,7 +893,13 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Misc #22180]: https://bugs.ruby-lang.org/issues/22180
 [PR #17201]: https://github.com/ruby/ruby/pull/17201
 [PR #19333]: https://github.com/ruby/ruby/pull/19333
+[GH-openssl #1061]: https://github.com/ruby/openssl/pull/1061
+[GH-openssl #1062]: https://github.com/ruby/openssl/pull/1062
 [GH-psych #805]: https://github.com/ruby/psych/pull/805
+[GH-rubygems #9615]: https://github.com/ruby/rubygems/pull/9615
+[GH-rubygems #9637]: https://github.com/ruby/rubygems/pull/9637
+[GH-rubygems #9697]: https://github.com/ruby/rubygems/pull/9697
+[GH-rubygems #10174]: https://github.com/ruby/rubygems/pull/10174
 [prism-v1.8.0]: https://github.com/ruby/prism/releases/tag/v1.8.0
 [prism-v1.8.1]: https://github.com/ruby/prism/releases/tag/v1.8.1
 [prism-v1.9.0]: https://github.com/ruby/prism/releases/tag/v1.9.0
