@@ -6427,6 +6427,21 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         requireds_list = &parameters_node->requireds;
         keywords_list = &parameters_node->keywords;
         posts_list = &parameters_node->posts;
+
+        size_t param_size = requireds_list->size + optionals_list->size + posts_list->size;
+        if (parameters_node->rest) param_size++;
+        if (keywords_list->size) param_size += keywords_list->size + 1;
+        if (parameters_node->keyword_rest) {
+            // `...` after other parameters is expanded to *, ** and &.
+            param_size += PM_NODE_TYPE_P(parameters_node->keyword_rest, PM_FORWARDING_PARAMETER_NODE) ? 3 : 1;
+        }
+        if (parameters_node->block) param_size++;
+
+        if (param_size > ISEQ_PARAM_SIZE_MAX) {
+            COMPILE_ERROR(iseq, location.line, "too many parameters (%zu, maximum is %d)",
+                          param_size, ISEQ_PARAM_SIZE_MAX);
+            return;
+        }
     }
     else if (scope_node->parameters && (PM_NODE_TYPE_P(scope_node->parameters, PM_NUMBERED_PARAMETERS_NODE) || PM_NODE_TYPE_P(scope_node->parameters, PM_IT_PARAMETERS_NODE))) {
         body->param.opt_num = 0;
@@ -6741,11 +6756,6 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     //                                                   ^^^^^^^^
     // Keywords create an internal variable on the parse tree
     if (keywords_list && keywords_list->size) {
-        if (keywords_list->size > VM_CALL_KW_LEN_MAX) {
-            COMPILE_ERROR(iseq, node_location->line, "too many keyword parameters (%d, maximum is %d)",
-                          (int) keywords_list->size, (int) VM_CALL_KW_LEN_MAX);
-        }
-
         keyword = ZALLOC_N(struct rb_iseq_param_keyword, 1);
         keyword->num = (int) keywords_list->size;
 

@@ -1627,6 +1627,37 @@ class TestISeq < Test::Unit::TestCase
     end
   end
 
+  def test_too_many_parameters_rejected_at_compile_time
+    max = 65535
+    params = ->(n) { Array.new(n) {|i| "a#{i}" }.join(", ") }
+    kwparams = ->(n) { Array.new(n) {|i| "k#{i}:" }.join(", ") }
+
+    COMPILE_METHODS.each do |name|
+      compile = ISeq.method("compile_#{name}")
+      name = name.to_s
+
+      ok = compile.("def m(#{params.(max)}); end")
+      m = nil
+      ISeq.load_from_binary(ok.to_binary).each_child { m = _1 }
+      assert_equal(max, m.to_a[11][:lead_num], name)
+
+      assert_nothing_raised(SyntaxError, name) { compile.("def m(#{params.(max - 1)}, &b); end") }
+      assert_nothing_raised(SyntaxError, name) { compile.("def m(#{params.(max - 3)}, ...); end") }
+      assert_nothing_raised(SyntaxError, name) { compile.("def m(#{kwparams.(max - 1)}); end") }
+
+      [
+        "def m(#{params.(max + 1)}); end",
+        "def m(#{params.(max)}, &b); end",
+        "def m(#{params.(max - 2)}, ...); end",
+        "def m(#{kwparams.(max)}); end",
+        "proc { |#{params.(max + 1)}| }",
+      ].each do |src|
+        err = assert_raise(SyntaxError, name) { compile.(src) }
+        assert_match(/too many parameters/, err.message)
+      end
+    end
+  end
+
   def each_compiler(src)
     COMPILE_METHODS.each do |compile|
       yield ISeq.__send__("compile_#{compile}", src)

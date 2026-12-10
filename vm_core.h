@@ -523,6 +523,8 @@ struct rb_iseq_constant_body {
      *  size         = M+N+O+(*1)+K+(K?1)+(**1)+(&1) // parameter size.
      */
 
+#define ISEQ_PARAM_SIZE_MAX UINT16_MAX
+
     struct rb_iseq_parameters {
         struct {
             unsigned int has_lead   : 1;

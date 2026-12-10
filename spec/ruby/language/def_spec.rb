@@ -232,6 +232,26 @@ describe "An instance method with a default argument" do
   end
 end
 
+# [Feature #22667]
+describe "A method definition with many parameters" do
+  before :each do
+    @params = -> n { Array.new(n) { |i| "a#{i}" }.join(", ") }
+  end
+
+  it "accepts at least 65535 parameters" do
+    klass = Class.new
+    klass.class_eval "def m(#{@params.(65535)}) = [a0, a65534]"
+    klass.new.m(*Array.new(65535) { |i| i }).should == [0, 65534]
+    klass.instance_method(:m).arity.should == 65535
+  end
+
+  it "accepts at least 65534 parameters and a block parameter" do
+    klass = Class.new
+    klass.class_eval "def m(#{@params.(65534)}, &b) = [a0, a65533, b.call]"
+    klass.new.m(*Array.new(65534) { |i| i }) { :block }.should == [0, 65533, :block]
+  end
+end
+
 describe "A singleton method definition" do
   it "can be declared for a local variable" do
     a = Object.new
