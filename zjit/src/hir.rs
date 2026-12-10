@@ -6225,6 +6225,8 @@ impl Function {
         // The callee body blocks emitted by add_iseq_to_hir are deliberately
         // NOT enqueued: any Sends they contain are next-level work that only becomes
         // inlinable after a later type_specialize pass promotes them to SendDirect.
+        // The exception is a callee with a literal block that may throw, whose `yield`s
+        // inline the block in this pass. See inlined_block_throw_targets.
         let mut worklist: VecDeque<BlockId> = self.reverse_post_order().into_iter().collect();
 
         // Method frames inlined in this pass with a literal block that may throw, keyed by the
@@ -6328,8 +6330,9 @@ impl Function {
                 let continuation = self.new_block(call_state.insn_idx() as u32 + insn_len(call_state.get_opcode() as usize));
 
                 // Inlining works top-down: a method's own calls only become inlinable in a
-                // later fixed-point iteration. So, the call site's depth is known here. The
-                // callee sits one level deeper (caller_depth + 1).
+                // later fixed-point iteration, except for its `yield`s to a literal block that
+                // may throw (see the worklist above). So, the call site's depth is known here.
+                // The callee sits one level deeper (caller_depth + 1).
                 let caller_depth = self.frame_depth(state);
 
                 // The callee's perspective of the stack is with the receiver and arguments popped off.
@@ -9238,7 +9241,7 @@ pub struct FrameState {
     /// is depth 0; each level of inlining increments it by one. Codegen uses
     /// this to pick a distinct JITFrame slot per active inlined frame so that
     /// `cfp->jit_return` values do not alias across the shared native stack frame.
-    /// This value's upper bound is the `inline_max_iterations` value.
+    /// This value's upper bound is twice the `inline_max_iterations` value. See [InlineDepth].
     pub depth: InlineDepth,
 }
 
