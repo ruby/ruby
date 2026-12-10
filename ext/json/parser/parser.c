@@ -2104,7 +2104,7 @@ static void parser_config_init(JSON_ParserConfig *config, VALUE opts, VALUE self
  * Creates a new JSON::Ext::ParserConfig instance.
  *
  * Argument +opts+, if given, contains a \Hash of options for the parsing.
- * See {Parsing Options}[#module-JSON-label-Parsing+Options].
+ * See {Parsing Options}[rdoc-ref:JSON@Parsing+Options].
  *
  */
 static VALUE cParserConfig_initialize(VALUE self, VALUE opts)
@@ -2353,7 +2353,7 @@ static inline JSON_ResumableParser *cResumableParser_get(VALUE self)
  * Creates a new JSON::ResumableParser instance.
  *
  * Argument +opts+, if given, contains a \Hash of options for the parsing.
- * See {Parsing Options}[#module-JSON-label-Parsing+Options].
+ * See {Parsing Options}[rdoc-ref:JSON@Parsing+Options].
  *
  * A ResumableParser is able to parse partial documents and resume parsing later
  * when more of the document is provided:
