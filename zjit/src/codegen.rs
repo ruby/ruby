@@ -201,7 +201,7 @@ pub extern "C" fn rb_zjit_iseq_gen_entry_point(iseq: IseqPtr, ec: EcPtr, jit_exc
         update_self_is_heap_object(iseq, unsafe { get_ec_cfp(ec) });
 
         let cb = ZJITState::get_code_block();
-        let mut code_ptr = with_compile_time_stat(compile_time_ns, || gen_iseq_entry_point(cb, iseq, jit_exception));
+        let code_ptr = with_compile_time_stat(compile_time_ns, || gen_iseq_entry_point(cb, iseq, jit_exception));
 
         // If this compile ran out of executable memory, stop compiling so
         // that the interpreter stops incrementing ISEQ call counters. It is
@@ -211,18 +211,30 @@ pub extern "C" fn rb_zjit_iseq_gen_entry_point(iseq: IseqPtr, ec: EcPtr, jit_exc
             unsafe { rb_zjit_compiling_p = false; }
         }
 
-        if let Err(err) = &code_ptr {
-            // Assert that the ISEQ compiles if RubyVM::ZJIT.assert_compiles is enabled.
-            // We assert only `jit_exception: false` cases until we support exception handlers.
-            if ZJITState::assert_compiles_enabled() && !jit_exception {
-                let iseq_location = iseq_get_location(iseq, 0);
-                panic!("Failed to compile: {iseq_location}: {err:?}");
+        match &code_ptr {
+            Ok(_) if !jit_exception => {
+                let payload = get_iseq_payload_ptr(iseq);
+                if !payload.is_null() {
+                    // Clear any stale compile error from an earlier failed attempt.
+                    unsafe { (*payload).compile_error = None };
+                }
             }
+            Err(err) => {
+                // Assert that the ISEQ compiles if RubyVM::ZJIT.assert_compiles is enabled.
+                // We assert only `jit_exception: false` cases until we support exception handlers.
+                if ZJITState::assert_compiles_enabled() && !jit_exception {
+                    let iseq_location = iseq_get_location(iseq, 0);
+                    panic!("Failed to compile: {iseq_location}: {err:?}");
+                }
 
-            // For --zjit-stats, generate an entry that just increments exit_compilation_failure and exits
-            if get_option!(stats) {
-                code_ptr = gen_compile_error_counter(cb, err);
+                // For --zjit-stats, record the error counter on IseqPayload so zjit_compile()
+                // can count interpreter executions without polluting ISEQ_BODY(iseq)->jit_entry.
+                if get_option!(stats) && !jit_exception {
+                    let payload = get_or_create_iseq_payload(iseq);
+                    payload.compile_error = Some(exit_counter_for_compile_error(err));
+                }
             }
+            _ => {}
         }
 
         // Always mark the code region executable if asm.compile() has been used.
@@ -231,6 +243,22 @@ pub extern "C" fn rb_zjit_iseq_gen_entry_point(iseq: IseqPtr, ec: EcPtr, jit_exc
 
         code_ptr.map_or(std::ptr::null(), |ptr| ptr.raw_ptr(cb))
     })
+}
+
+/// Increment compile-error exit counters for an ISEQ that failed compilation under --zjit-stats
+/// Called from zjit_compile()
+#[unsafe(no_mangle)]
+pub extern "C" fn rb_zjit_count_compile_error(iseq: IseqPtr) {
+    with_vm_lock(src_loc!(), || {
+        let payload = get_iseq_payload_ptr(iseq);
+        if !payload.is_null() {
+            if let Some(counter) = unsafe { (*payload).compile_error } {
+                incr_counter!(side_exit_count);
+                incr_counter!(exit_compile_error);
+                incr_counter_by(counter, 1);
+            }
+        }
+    });
 }
 
 /// Compile an entry point for a given ISEQ
@@ -4531,22 +4559,6 @@ fn gen_load_fixnum(asm: &mut Assembler, ptr: Opnd, num_bytes: usize, byteswap: b
     // Tag the value
     let value = asm.lshift(value, Opnd::UImm(1));
     asm.or(value, Opnd::UImm(RUBY_FIXNUM_FLAG as u64))
-}
-
-/// Generate a JIT entry that just increments exit_compilation_failure and exits
-fn gen_compile_error_counter(cb: &mut CodeBlock, compile_error: &CompileError) -> Result<CodePtr, CompileError> {
-    let mut asm = Assembler::new();
-    asm.new_block_without_id("compile_error_counter");
-    // This entry returns to the interpreter without materialize_exit_trampoline
-    gen_count_side_exit(&mut asm);
-    gen_incr_exit_counter(&mut asm, exit_compile_error);
-    gen_incr_exit_counter(&mut asm, exit_counter_for_compile_error(compile_error));
-    asm.cret(Qundef.into());
-
-    asm.compile(cb).map(|(code_ptr, gc_offsets)| {
-        assert_eq!(0, gc_offsets.len());
-        code_ptr
-    })
 }
 
 /// Generate a JIT entry that just increments side_exit_count and exit_exception_handler and exits

@@ -67,6 +67,11 @@ pub static mut rb_zjit_profile_threshold: CallThreshold = DEFAULT_CALL_THRESHOLD
 #[allow(non_upper_case_globals)]
 pub static mut rb_zjit_call_threshold: CallThreshold = DEFAULT_CALL_THRESHOLD;
 
+/// Whether --zjit-stats is enabled, exposed to C for zjit_compile() in vm.c.
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static mut rb_zjit_stats_p: bool = false;
+
 /// ZJIT command-line options. This is set before rb_zjit_init() sets
 /// ZJITState so that we can query some options while loading builtins.
 pub static mut OPTIONS: Option<Options> = None;
@@ -505,11 +510,13 @@ fn parse_option(str_ptr: *const std::os::raw::c_char) -> Option<()> {
         ("stats-quiet", _) => {
             options.stats = true;
             options.print_stats = false;
+            unsafe { rb_zjit_stats_p = true; }
         }
 
         ("stats", "") => {
             options.stats = true;
             options.print_stats = true;
+            unsafe { rb_zjit_stats_p = true; }
         }
         ("stats", path) => {
             // Truncate the file if it exists
@@ -523,6 +530,7 @@ fn parse_option(str_ptr: *const std::os::raw::c_char) -> Option<()> {
             let canonical_path = std::fs::canonicalize(opt_val).unwrap_or_else(|_| opt_val.into());
             options.stats = true;
             options.print_stats_file = Some(canonical_path);
+            unsafe { rb_zjit_stats_p = true; }
         }
 
         ("trace-exits", exits) => {
@@ -749,7 +757,10 @@ pub fn set_mem_bytes(mem_bytes: usize) {
 #[cfg(test)]
 pub fn enable_zjit_stats() {
     rb_zjit_prepare_options();
-    unsafe { OPTIONS.as_mut() }.unwrap().stats = true;
+    unsafe {
+        OPTIONS.as_mut().unwrap().stats = true;
+        rb_zjit_stats_p = true;
+    }
 }
 
 /// Enable --zjit-disable-hir-opt for testing
