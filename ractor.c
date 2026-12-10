@@ -4207,14 +4207,20 @@ struct cross_ractor_require {
             VALUE module;
             ID name;
         } autoload;
+
+        struct {
+            VALUE fname;
+        } load;
     } as;
 
+    VALUE wrap;
     bool silent;
 };
 
 RUBY_REFERENCES(cross_ractor_require_refs) = {
     RUBY_REF_EDGE(struct cross_ractor_require, reader),
     RUBY_REF_EDGE(struct cross_ractor_require, as.require.feature),
+    RUBY_REF_EDGE(struct cross_ractor_require, wrap),
     RUBY_REF_END
 };
 
@@ -4377,6 +4383,74 @@ rb_ractor_require(VALUE feature, bool silent)
     crr->silent = silent;
 
     VALUE results = cross_ractor_require_on_main(crr_obj, crr, ractor_require_func);
+    VALUE exc = rb_ary_pop(results);
+    VALUE result = rb_ary_pop(results);
+
+    if (RTEST(exc)) {
+        rb_exc_raise(result);
+    }
+    else {
+        return result;
+    }
+}
+
+static VALUE
+load_entrypoint_body(VALUE crr_obj)
+{
+    struct cross_ractor_require *crr;
+    TypedData_Get_Struct(crr_obj, struct cross_ractor_require, &cross_ractor_require_data_type, crr);
+    return rb_load_entrypoint(crr->as.load.fname, crr->wrap);
+}
+
+static VALUE
+ractor_load_entrypoint_func(void *crr_obj)
+{
+    return ractor_require_protect((VALUE)crr_obj, load_entrypoint_body);
+}
+
+static VALUE
+load_body(VALUE crr_obj)
+{
+    struct cross_ractor_require *crr;
+    TypedData_Get_Struct(crr_obj, struct cross_ractor_require, &cross_ractor_require_data_type, crr);
+    rb_load(crr->as.load.fname, RTEST(crr->wrap));
+    return Qnil;
+}
+
+static VALUE
+ractor_load_func(void *crr_obj)
+{
+    return ractor_require_protect((VALUE)crr_obj, load_body);
+}
+
+VALUE
+rb_ractor_load(VALUE fname, VALUE wrap, bool entrypoint)
+{
+    ASSERT_vm_unlocking();
+
+    if (!RB_OBJ_SHAREABLE_P(fname)) {
+        fname = rb_fstring(rb_str_frozen_bare_string(fname));
+    }
+    if (RB_TYPE_P(wrap, T_MODULE)) {
+        if (RCLASS_OWNER_RACTOR_ID(wrap) != 0) {
+            rb_raise(rb_eRactorIsolationError, "Can not load into a module that was created by a non-main Ractor");
+        }
+    }
+    else {
+        wrap = RBOOL(RTEST(wrap));
+    }
+
+    struct cross_ractor_require *crr;
+    VALUE crr_obj = TypedData_Make_Struct(0, struct cross_ractor_require, &cross_ractor_require_data_type, crr);
+    RB_OBJ_SET_SHAREABLE(crr_obj);
+
+    RB_OBJ_WRITE(crr_obj, &crr->as.load.fname, fname);
+    RB_OBJ_WRITE(crr_obj, &crr->wrap, wrap);
+    crr->raised = false;
+    crr->silent = false;
+
+    rb_interrupt_exec_func_t *func = entrypoint ? ractor_load_entrypoint_func : ractor_load_func;
+    VALUE results = cross_ractor_require_on_main(crr_obj, crr, func);
     VALUE exc = rb_ary_pop(results);
     VALUE result = rb_ary_pop(results);
 

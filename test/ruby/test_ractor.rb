@@ -1383,6 +1383,120 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_load_from_ractor
+    assert_ractor(<<~'RUBY')
+      require "tmpdir"
+      require "pathname"
+      $load_count = 0
+      Dir.mktmpdir do |dir|
+        path = File.join(dir, "loaded.rb")
+        File.write(path, "$load_count = $load_count + 1; $load_on_main = (Ractor.current == Ractor.main)")
+        shareable_path = Ractor.make_shareable(path.dup)
+
+        res = Ractor.new(shareable_path) do |p|
+          [load(p), load(Pathname.new(p))]
+        end.value
+        assert_equal [true, true], res
+        assert_equal 2, $load_count
+        assert_equal true, $load_on_main
+
+        base = "test_load\u{3042 3044}".encode(Encoding::Windows_31J)
+        ospath = File.join(dir, base + ".rb")
+        File.open(ospath, "w+b") { |f| f.puts "$ospath_loaded = true" }
+        assert_equal true, Ractor.new(dir) { |d|
+          b = "test_load\u{3042 3044}".encode(Encoding::Windows_31J)
+          load(File.join(d, b + ".rb"))
+        }.value
+        assert_equal true, $ospath_loaded
+      end
+    RUBY
+  end
+
+  def test_load_wrap_from_ractor
+    assert_ractor(<<~'RUBY')
+      require "tempfile"
+      Tempfile.create(["load_wrap_from_ractor", ".rb"]) do |f|
+        f.write("def b; 1; end\nclass Foo; def c; 2; end; end\n")
+        f.close
+
+        assert_equal true, Ractor.new(f.path) { |path| load(path, true) }.value
+        refute defined?(::Foo)
+
+        main_mod = Module.new
+        assert_equal true, Ractor.new(f.path, main_mod) { |path, m| load(path, m) }.value
+        assert_equal [:b], main_mod.private_instance_methods(false)
+        assert_equal 2, main_mod::Foo.new.c
+
+        err = Ractor.new(f.path) do |path|
+          m = Module.new
+          begin
+            load(path, m)
+          rescue Ractor::IsolationError => e
+            [e.class, e.message]
+          end
+        end.value
+        assert_equal [Ractor::IsolationError, "Can not load into a module that was created by a non-main Ractor"], err
+      end
+    RUBY
+  end
+
+  def test_load_raises_from_ractor
+    assert_ractor(<<~'RUBY', timeout: 30)
+      require "tempfile"
+      err = Ractor.new do
+        load "/nonexistent_load_path_#{$$}.rb"
+      rescue LoadError => e
+        e.class
+      end.value
+      assert_equal LoadError, err
+
+      Tempfile.create(["load_raise_from_ractor", ".rb"]) do |f|
+        f.write("raise 'uh oh'")
+        f.close
+        err_msg = Ractor.new(f.path) do |path|
+          load path
+        rescue RuntimeError => e
+          e.message
+        end.value
+        assert_equal "uh oh", err_msg
+      end
+
+      Tempfile.create(["load_uncopyable_raise_from_ractor", ".rb"]) do |f|
+        f.write("e = RuntimeError.new('uh oh'); e.instance_variable_set(:@m, Mutex.new); raise e")
+        f.close
+        err_class = Ractor.new(f.path) do |path|
+          load path
+        rescue Exception => e
+          e.class
+        end.value
+        assert_equal Ractor::Error, err_class
+      end
+    RUBY
+  end
+
+  def test_load_protect_from_ractor
+    assert_ractor(<<~'RUBY', require: '-test-/load/protect')
+      require "tempfile"
+      err = Ractor.new do
+        Bug.load_protect("/nonexistent_load_protect_#{$$}.rb")
+      rescue LoadError => e
+        e.class
+      end.value
+      assert_equal LoadError, err
+
+      Tempfile.create(["load_protect_from_ractor", ".rb"]) do |f|
+        f.write("raise 'from load_protect'")
+        f.close
+        err_msg = Ractor.new(f.path) do |path|
+          Bug.load_protect(path)
+        rescue RuntimeError => e
+          e.message
+        end.value
+        assert_equal "from load_protect", err_msg
+      end
+    RUBY
+  end
+
   # Ex: Rubygems redefines require before single-ractor mode is cancelled. The redefined require
   # from a gem like rubygems should run in the main Ractor regardless of whether the gem is loaded
   # before or after single ractor mode is cancelled.
