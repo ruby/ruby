@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use crate::codegen::IseqCallRef;
 use crate::options::{get_option, NumExits};
-use crate::stats::CompileError;
+use crate::stats::{CompileError, Counter};
 use crate::{cruby::*, profile::IseqProfile, virtualmem::CodePtr};
 
 pub use crate::jit_frame::JITFrame;
@@ -29,6 +29,8 @@ pub struct IseqPayload {
     pub num_exits_until_invalidate: NumExits,
     /// Cached result of [`crate::codegen::iseq_may_write_block_code`].
     pub may_write_block_code: Option<bool>,
+    /// Counter for the last entry-point compile error under `--zjit-stats`.
+    pub compile_error: Option<Counter>,
 }
 
 impl IseqPayload {
@@ -40,6 +42,7 @@ impl IseqPayload {
             self_is_heap_object: false,
             num_exits_until_invalidate: get_option!(num_exits_until_invalidate),
             may_write_block_code: None,
+            compile_error: None,
         }
     }
 }
