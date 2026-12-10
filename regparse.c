@@ -5998,7 +5998,7 @@ create_node_from_array(int kind, Node **np, Node **node_array)
  *
  * Target          Array name          Index
  *
- *                 node_array          0 1 2 3 4 5 6 7 8 9 A B C D E F G H
+ *                 node_array          0 1 2 3 4 5 6 7 8 9 A B C D E F
  * top_alts        alts[5]             0 1 2 3 4*
  * alts+2          list[4]                   0 1 2 3*
  * list+1          core_alts[8]                  0 1 2 3 4 5 6 7*
@@ -6007,10 +6007,11 @@ create_node_from_array(int kind, Node **np, Node **node_array)
  * H_alt2+1        H_list2[3]                              0 1 2*
  * core_alts+4     XP_list[3]                              0 1 2*
  * XP_list+1       Ex_list[4]                                  0 1 2 3*
- * core_alts+5     CC_list[3]                                0 1 2*
- * CC_list+1       CC_inner_list[5]                              0 1 2 3 4*
+ * core_alts+5     LC_list[4]                                0 1 2 3*
+ * list+2          P_alts[3]                       0 1 2*
+ * P_alts+0        CE_list[4]                        0 1 2 3*
  */
-#define NODE_COMMON_SIZE 18
+#define NODE_COMMON_SIZE 16
 
 static int
 node_extended_grapheme_cluster(Node** np, ScanEnv* env)
@@ -6077,8 +6078,12 @@ node_extended_grapheme_cluster(Node** np, ScanEnv* env)
       /* core := hangul-syllable
        *       | ri-sequence
        *       | xpicto-sequence
-       *       | conjunctCluster
-       *       | [^Control CR LF] */
+       *       | core-linker-conjunct
+       *       | [^Control CR LF Extend ZWJ SpacingMark]
+       *       | postcore
+       *
+       * The last two are taken together as [^Control CR LF], and
+       * conjunct-extension in postcore as part of linker-conjunct. */
       {
         Node **core_alts = list + 2; /* size: 8 */
 
@@ -6148,43 +6153,17 @@ node_extended_grapheme_cluster(Node** np, ScanEnv* env)
           R_ERR(create_node_from_array(LIST, core_alts+4, XP_list));
         }
 
-        /* conjunctCluster := \p{InCB=Consonant} ([\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Linker} [\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Consonant})+ */
+        /* linker-conjunct := \p{InCB=Linker} \p{InCB=Extend}* \p{InCB=Consonant}
+         *
+         * This is core-linker-conjunct and conjunct-extension (via
+         * postcore) together, because [\p{InCB=Linker} - Extend] and
+         * [\p{InCB=Linker} & Extend] add up to \p{InCB=Linker}. */
         {
-          // \p{InCB=Consonant}
-          Node **CC_list = core_alts + 6; /* size: 3 */
-          R_ERR(create_property_node(CC_list+0, env, "InCB=Consonant"));
-
-          {
-            Node **CC_inner_list = CC_list + 2; /* size: 5 */
-            {
-              // [\p{InCB=Extend} \p{InCB=Linker}]*
-              R_ERR(create_property_node(CC_inner_list+0, env, "InCB=Extend"));
-              R_ERR(add_property_to_cc(NCCLASS(CC_inner_list[0]), "InCB=Linker", 0, env));
-              R_ERR(quantify_node(CC_inner_list+0, 0, REPEAT_INFINITE));
-            }
-
-            // \p{InCB=Linker}
-            R_ERR(create_property_node(CC_inner_list+1, env, "InCB=Linker"));
-
-            {
-              // [\p{InCB=Extend} \p{InCB=Linker}]*
-              R_ERR(create_property_node(CC_inner_list+2, env, "InCB=Extend"));
-              R_ERR(add_property_to_cc(NCCLASS(CC_inner_list[2]), "InCB=Linker", 0, env));
-              R_ERR(quantify_node(CC_inner_list+2, 0, REPEAT_INFINITE));
-            }
-
-            // \p{InCB=Consonant}
-            R_ERR(create_property_node(CC_inner_list+3, env, "InCB=Consonant"));
-
-            // ([\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Linker} [\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Consonant})
-            R_ERR(create_node_from_array(LIST, CC_list+1, CC_inner_list));
-
-            // (...)+
-            R_ERR(quantify_node(CC_list+1, 1, REPEAT_INFINITE));
-          }
-
-          // \p{InCB=Consonant} ([\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Linker} [\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Consonant})+
-          R_ERR(create_node_from_array(LIST, core_alts+5, CC_list));
+          Node **LC_list = core_alts + 6; /* size: 4 */
+          R_ERR(create_property_node(LC_list+0, env, "InCB=Linker"));
+          R_ERR(quantify_property_node(LC_list+1, env, "InCB=Extend", '*'));
+          R_ERR(create_property_node(LC_list+2, env, "InCB=Consonant"));
+          R_ERR(create_node_from_array(LIST, core_alts+5, LC_list));
         }
 
         /* [^Control CR LF] */
@@ -6222,11 +6201,33 @@ node_extended_grapheme_cluster(Node** np, ScanEnv* env)
         R_ERR(create_node_from_array(ALT, list+1, core_alts));
       }
 
-      /* postcore*; postcore = [Extend ZWJ SpacingMark] */
-      R_ERR(create_property_node(list+2, env, "Grapheme_Cluster_Break=Extend"));
-      cc = NCCLASS(list[2]);
-      R_ERR(add_property_to_cc(cc, "Grapheme_Cluster_Break=SpacingMark", 0, env));
-      R_ERR(add_code_range(&(cc->mbuf), env, 0x200D, 0x200D));
+      /* postcore*; postcore := conjunct-extension
+       *                     | [Extend ZWJ SpacingMark] */
+      {
+        Node **P_alts = list + 3; /* size: 3 */
+
+        /* conjunct-extension := [\p{InCB=Linker} & Extend] \p{InCB=Extend}* \p{InCB=Consonant} */
+        {
+          Node **CE_list = P_alts + 1; /* size: 4 */
+          R_ERR(create_property_node(CE_list+0, env, "InCB=Linker"));
+          /* CE_list[1] holds Extend only until the intersection is taken */
+          R_ERR(create_property_node(CE_list+1, env, "Grapheme_Cluster_Break=Extend"));
+          R_ERR(and_cclass(NCCLASS(CE_list[0]), NCCLASS(CE_list[1]), env));
+          onig_node_free(CE_list[1]);
+          CE_list[1] = NULL_NODE;
+          R_ERR(quantify_property_node(CE_list+1, env, "InCB=Extend", '*'));
+          R_ERR(create_property_node(CE_list+2, env, "InCB=Consonant"));
+          R_ERR(create_node_from_array(LIST, P_alts+0, CE_list));
+        }
+
+        /* [Extend ZWJ SpacingMark] */
+        R_ERR(create_property_node(P_alts+1, env, "Grapheme_Cluster_Break=Extend"));
+        cc = NCCLASS(P_alts[1]);
+        R_ERR(add_property_to_cc(cc, "Grapheme_Cluster_Break=SpacingMark", 0, env));
+        R_ERR(add_code_range(&(cc->mbuf), env, 0x200D, 0x200D));
+
+        R_ERR(create_node_from_array(ALT, list+2, P_alts));
+      }
       R_ERR(quantify_node(list+2, 0, REPEAT_INFINITE));
 
       R_ERR(create_node_from_array(LIST, alts+2, list));
