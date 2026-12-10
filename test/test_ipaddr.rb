@@ -631,6 +631,30 @@ class TC_Operator < Test::Unit::TestCase
     assert_equal(c.hash, b.hash)
   end
 
+  def test_new_ipaddr_from_frozen
+    a = IPAddr.new("192.168.1.0/24").freeze
+    assert_equal(IPAddr.new("192.168.1.1"), a.succ)
+    assert_equal(IPAddr.new("192.168.1.5"), a + 5)
+    assert_equal(IPAddr.new("192.168.0.255"), a - 1)
+    assert_equal(IPAddr.new("192.168.0.0/16"), a.mask(16))
+    assert_equal(16, a.mask(16).prefix)
+    assert_equal(IPAddr.new("192.0.0.0"), a & "255.0.0.0")
+    assert_equal(IPAddr.new("192.168.1.255"), a | "0.0.0.255")
+    assert_equal(IPAddr.new("63.87.254.255"), ~a)
+    assert_equal(IPAddr.new("129.80.2.0"), a << 1)
+    assert_equal(IPAddr.new("96.84.0.128"), a >> 1)
+    assert_equal(IPAddr.new("::ffff:192.168.1.0/120"), a.ipv4_mapped)
+    assert_warning(/obsolete/) {
+      assert_equal(IPAddr.new("::192.168.1.0/120"), a.ipv4_compat)
+    }
+    assert_not_predicate(a.succ, :frozen?)
+    assert_equal(IPAddr.new("192.168.1.0/24"), a)
+    assert_equal(24, a.prefix)
+
+    b = IPAddr.new("::ffff:192.168.1.2").freeze
+    assert_equal(IPAddr.new("192.168.1.2"), b.native)
+  end
+
   def test_loopback?
     assert_equal(true,  IPAddr.new('127.0.0.1').loopback?)
     assert_equal(true,  IPAddr.new('127.127.1.1').loopback?)

@@ -147,37 +147,37 @@ class IPAddr
 
   # Returns a new ipaddr built by bitwise AND.
   def &(other)
-    return self.clone.set(@addr & coerce_other(other).to_i)
+    return self.clone(freeze: false).set(@addr & coerce_other(other).to_i)
   end
 
   # Returns a new ipaddr built by bitwise OR.
   def |(other)
-    return self.clone.set(@addr | coerce_other(other).to_i)
+    return self.clone(freeze: false).set(@addr | coerce_other(other).to_i)
   end
 
   # Returns a new ipaddr built by bitwise right-shift.
   def >>(num)
-    return self.clone.set(@addr >> num)
+    return self.clone(freeze: false).set(@addr >> num)
   end
 
   # Returns a new ipaddr built by bitwise left shift.
   def <<(num)
-    return self.clone.set(addr_mask(@addr << num))
+    return self.clone(freeze: false).set(addr_mask(@addr << num))
   end
 
   # Returns a new ipaddr built by bitwise negation.
   def ~
-    return self.clone.set(addr_mask(~@addr))
+    return self.clone(freeze: false).set(addr_mask(~@addr))
   end
 
   # Returns a new ipaddr greater than the original address by offset
   def +(offset)
-    self.clone.set(@addr + offset, @family)
+    self.clone(freeze: false).set(@addr + offset, @family)
   end
 
   # Returns a new ipaddr less than the original address by offset
   def -(offset)
-    self.clone.set(@addr - offset, @family)
+    self.clone(freeze: false).set(@addr - offset, @family)
   end
 
   # Returns true if two ipaddrs are equal.
@@ -196,7 +196,7 @@ class IPAddr
   # Returns a new ipaddr built by masking IP address with the given
   # prefixlen/netmask. (e.g. 8, 64, "255.255.255.0", etc.)
   def mask(prefixlen)
-    return self.clone.mask!(prefixlen)
+    return self.clone(freeze: false).mask!(prefixlen)
   end
 
   # Returns true if the given ipaddr is in the range.
@@ -486,7 +486,7 @@ class IPAddr
     if !ipv4?
       raise InvalidAddressError, "not an IPv4 address: #{to_s}"
     end
-    clone = self.clone.set(@addr | 0xffff00000000, Socket::AF_INET6)
+    clone = self.clone(freeze: false).set(@addr | 0xffff00000000, Socket::AF_INET6)
     clone.instance_variable_set(:@mask_addr, @mask_addr | 0xffffffffffffffffffffffff00000000)
     clone
   end
@@ -498,7 +498,7 @@ class IPAddr
     if !ipv4?
       raise InvalidAddressError, "not an IPv4 address: #{to_s}"
     end
-    clone = self.clone.set(@addr, Socket::AF_INET6)
+    clone = self.clone(freeze: false).set(@addr, Socket::AF_INET6)
     clone.instance_variable_set(:@mask_addr, @mask_addr | 0xffffffffffffffffffffffff00000000)
     clone
   end
@@ -510,7 +510,7 @@ class IPAddr
     if !ipv4_mapped? && !_ipv4_compat?
       return self
     end
-    return self.clone.set(@addr & IN4MASK, Socket::AF_INET)
+    return self.clone(freeze: false).set(@addr & IN4MASK, Socket::AF_INET)
   end
 
   # Returns a string for DNS reverse lookup.  It returns a string in
@@ -544,7 +544,7 @@ class IPAddr
 
   # Returns the successor to the ipaddr.
   def succ
-    return self.clone.set(@addr + 1, @family)
+    return self.clone(freeze: false).set(@addr + 1, @family)
   end
 
   # Compares the ipaddr with another.
