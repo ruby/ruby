@@ -6142,8 +6142,9 @@ impl Function {
     }
 
     /// Decide whether an inlinable callee ISEQ is worth inlining into this
-    /// function based on heuristics.
-    fn should_inline(&self, callee_iseq: IseqPtr, cme: *const rb_callable_method_entry_t, insns_at_pass_start: usize) -> bool {
+    /// function based on heuristics. `throw_targets` is the result of
+    /// `inlined_block_throw_targets` for an inlined block, or None.
+    fn should_inline(&self, callee_iseq: IseqPtr, cme: *const rb_callable_method_entry_t, throw_targets: Option<&InlinedBlockThrowTargets>, insns_at_pass_start: usize) -> bool {
         let threshold = get_option!(inline_threshold);
         if threshold == 0 {
             return false;
@@ -6175,6 +6176,14 @@ impl Function {
         // their budget. `can_inline` still gates them on correctness.
         let builtin_attrs = unsafe { rb_jit_iseq_builtin_attrs(callee_iseq) };
         if builtin_attrs & BUILTIN_ATTR_ALWAYS_INLINE != 0 {
+            return true;
+        }
+
+        // Inlining a block whose non-local `return` can skip a `throw` saves an expensive
+        // interpreter re-entry, so skip the size and budget heuristics for it. This is
+        // bounded by the number of `yield`s to literal blocks in the methods inlined in this
+        // pass, since each of them inlines its own copy of the block.
+        if throw_targets.is_some() {
             return true;
         }
 
@@ -6280,11 +6289,7 @@ impl Function {
                 // Apply the cheap optimization heuristics (size, budget, denylist)
                 // before can_inline's more expensive elibility checks. This allows
                 // oversized callees to bail out early. Both guards must pass.
-                // Inlining a block whose non-local `return` can skip a `throw` saves an expensive
-                // interpreter re-entry, so skip the size and budget heuristics for it. This is
-                // bounded by the number of `yield`s to literal blocks in the methods inlined in this
-                // pass, since each of them inlines its own copy of the block.
-                if (throw_targets.is_none() && !self.should_inline(iseq, cme, insns_at_pass_start)) || !Self::can_inline(iseq) {
+                if !self.should_inline(iseq, cme, throw_targets.as_ref(), insns_at_pass_start) || !Self::can_inline(iseq) {
                     search_start = send_pos + 1;
                     continue;
                 }
