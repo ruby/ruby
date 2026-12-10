@@ -289,9 +289,9 @@ They are still available on rubygems.org and can be installed with
 ### The following default gems are updated.
 
 * RubyGems 4.1.2
-  * 4.0.3 to [v4.0.4][RubyGems-v4.0.4], [v4.0.5][RubyGems-v4.0.5], [v4.0.6][RubyGems-v4.0.6], [v4.0.7][RubyGems-v4.0.7], [v4.0.8][RubyGems-v4.0.8], [v4.0.9][RubyGems-v4.0.9], [v4.0.10][RubyGems-v4.0.10], [v4.0.11][RubyGems-v4.0.11], [v4.0.12][RubyGems-v4.0.12], [v4.0.13][RubyGems-v4.0.13], [v4.0.14][RubyGems-v4.0.14], [v4.0.15][RubyGems-v4.0.15], [v4.0.16][RubyGems-v4.0.16], [v4.0.17][RubyGems-v4.0.17], [v4.0.18][RubyGems-v4.0.18], [v4.0.19][RubyGems-v4.0.19], [v4.0.20][RubyGems-v4.0.20], [v4.0.21][RubyGems-v4.0.21], [v4.0.22][RubyGems-v4.0.22], [v4.0.23][RubyGems-v4.0.23], [v4.0.24][RubyGems-v4.0.24], [v4.0.25][RubyGems-v4.0.25], [v4.1.0.beta1][RubyGems-v4.1.0.beta1], [v4.1.0.beta2][RubyGems-v4.1.0.beta2], [v4.1.0.beta3][RubyGems-v4.1.0.beta3], [v4.1.0][RubyGems-v4.1.0], [v4.1.1][RubyGems-v4.1.1]
+  * 4.0.3 to [v4.0.4][RubyGems-v4.0.4], [v4.0.5][RubyGems-v4.0.5], [v4.0.6][RubyGems-v4.0.6], [v4.0.7][RubyGems-v4.0.7], [v4.0.8][RubyGems-v4.0.8], [v4.0.9][RubyGems-v4.0.9], [v4.0.10][RubyGems-v4.0.10], [v4.0.11][RubyGems-v4.0.11], [v4.0.12][RubyGems-v4.0.12], [v4.0.13][RubyGems-v4.0.13], [v4.0.14][RubyGems-v4.0.14], [v4.0.15][RubyGems-v4.0.15], [v4.0.16][RubyGems-v4.0.16], [v4.0.17][RubyGems-v4.0.17], [v4.0.18][RubyGems-v4.0.18], [v4.0.19][RubyGems-v4.0.19], [v4.0.20][RubyGems-v4.0.20], [v4.0.21][RubyGems-v4.0.21], [v4.0.22][RubyGems-v4.0.22], [v4.0.23][RubyGems-v4.0.23], [v4.0.24][RubyGems-v4.0.24], [v4.0.25][RubyGems-v4.0.25], [v4.1.0.beta1][RubyGems-v4.1.0.beta1], [v4.1.0.beta2][RubyGems-v4.1.0.beta2], [v4.1.0.beta3][RubyGems-v4.1.0.beta3], [v4.1.0][RubyGems-v4.1.0], [v4.1.1][RubyGems-v4.1.1], [v4.1.2][RubyGems-v4.1.2]
 * bundler 4.1.2
-  * 4.0.3 to [v4.0.4][bundler-v4.0.4], [v4.0.5][bundler-v4.0.5], [v4.0.6][bundler-v4.0.6], [v4.0.7][bundler-v4.0.7], [v4.0.8][bundler-v4.0.8], [v4.0.9][bundler-v4.0.9], [v4.0.10][bundler-v4.0.10], [v4.0.11][bundler-v4.0.11], [v4.0.12][bundler-v4.0.12], [v4.0.13][bundler-v4.0.13], [v4.0.14][bundler-v4.0.14], [v4.0.15][bundler-v4.0.15], [v4.0.16][bundler-v4.0.16], [v4.0.17][bundler-v4.0.17], [v4.0.18][bundler-v4.0.18], [v4.0.19][bundler-v4.0.19], [v4.0.20][bundler-v4.0.20], [v4.0.21][bundler-v4.0.21], [v4.0.22][bundler-v4.0.22], [v4.0.23][bundler-v4.0.23], [v4.0.24][bundler-v4.0.24], [v4.0.25][bundler-v4.0.25], [v4.1.0.beta1][bundler-v4.1.0.beta1], [v4.1.0.beta2][bundler-v4.1.0.beta2], [v4.1.0.beta3][bundler-v4.1.0.beta3], [v4.1.0][bundler-v4.1.0], [v4.1.1][bundler-v4.1.1]
+  * 4.0.3 to [v4.0.4][bundler-v4.0.4], [v4.0.5][bundler-v4.0.5], [v4.0.6][bundler-v4.0.6], [v4.0.7][bundler-v4.0.7], [v4.0.8][bundler-v4.0.8], [v4.0.9][bundler-v4.0.9], [v4.0.10][bundler-v4.0.10], [v4.0.11][bundler-v4.0.11], [v4.0.12][bundler-v4.0.12], [v4.0.13][bundler-v4.0.13], [v4.0.14][bundler-v4.0.14], [v4.0.15][bundler-v4.0.15], [v4.0.16][bundler-v4.0.16], [v4.0.17][bundler-v4.0.17], [v4.0.18][bundler-v4.0.18], [v4.0.19][bundler-v4.0.19], [v4.0.20][bundler-v4.0.20], [v4.0.21][bundler-v4.0.21], [v4.0.22][bundler-v4.0.22], [v4.0.23][bundler-v4.0.23], [v4.0.24][bundler-v4.0.24], [v4.0.25][bundler-v4.0.25], [v4.1.0.beta1][bundler-v4.1.0.beta1], [v4.1.0.beta2][bundler-v4.1.0.beta2], [v4.1.0.beta3][bundler-v4.1.0.beta3], [v4.1.0][bundler-v4.1.0], [v4.1.1][bundler-v4.1.1], [v4.1.2][bundler-v4.1.2]
 * date 3.6.0
   * 3.5.1 to [v3.6.0][date-v3.6.0]
 * delegate 0.7.0
@@ -325,7 +325,7 @@ They are still available on rubygems.org and can be installed with
 * prettyprint 0.2.1
   * 0.2.0 to [v0.2.1][prettyprint-v0.2.1]
 * psych 5.5.2
-  * 5.3.1 to [v5.4.0][psych-v5.4.0], [v5.5.0][psych-v5.5.0]
+  * 5.3.1 to [v5.4.0][psych-v5.4.0], [v5.5.0][psych-v5.5.0], [v5.5.1][psych-v5.5.1], [v5.5.2][psych-v5.5.2]
 * resolv 0.8.1
   * 0.7.0 to [v0.7.1][resolv-v0.7.1], [v0.7.2][resolv-v0.7.2], [v0.8.0][resolv-v0.8.0], [v0.8.1][resolv-v0.8.1]
 * shellwords 0.3.0
@@ -356,8 +356,10 @@ They are still available on rubygems.org and can be installed with
   * 13.3.1 to [v13.4.0][rake-v13.4.0], [v13.4.1][rake-v13.4.1], [v13.4.2][rake-v13.4.2]
 * test-unit 3.7.9
   * 3.7.5 to [3.7.6][test-unit-3.7.6], [3.7.7][test-unit-3.7.7], [3.7.8][test-unit-3.7.8], [3.7.9][test-unit-3.7.9]
-* rss 0.3.3
-  * 0.3.2 to [0.3.3][rss-0.3.3]
+* rexml 3.4.6
+  * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6]
+* rss 0.3.4
+  * 0.3.2 to [0.3.3][rss-0.3.3], [0.3.4][rss-0.3.4]
 * net-imap 0.6.8
   * 0.6.2 to [v0.6.3][net-imap-v0.6.3], [v0.6.4][net-imap-v0.6.4], [v0.6.4.1][net-imap-v0.6.4.1], [v0.6.5][net-imap-v0.6.5], [v0.6.6][net-imap-v0.6.6], [v0.6.7][net-imap-v0.6.7], [v0.6.8][net-imap-v0.6.8]
 * net-smtp 0.5.2
@@ -907,6 +909,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [RubyGems-v4.1.0.beta3]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta3
 [RubyGems-v4.1.0]: https://github.com/ruby/rubygems/releases/tag/v4.1.0
 [RubyGems-v4.1.1]: https://github.com/ruby/rubygems/releases/tag/v4.1.1
+[RubyGems-v4.1.2]: https://github.com/ruby/rubygems/releases/tag/v4.1.2
 [bundler-v4.0.4]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.4
 [bundler-v4.0.5]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.5
 [bundler-v4.0.6]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.6
@@ -934,6 +937,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [bundler-v4.1.0.beta3]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta3
 [bundler-v4.1.0]: https://github.com/ruby/rubygems/releases/tag/v4.1.0
 [bundler-v4.1.1]: https://github.com/ruby/rubygems/releases/tag/v4.1.1
+[bundler-v4.1.2]: https://github.com/ruby/rubygems/releases/tag/v4.1.2
 [date-v3.6.0]: https://github.com/ruby/date/releases/tag/v3.6.0
 [delegate-v0.7.0]: https://github.com/ruby/delegate/releases/tag/v0.7.0
 [digest-v3.3.0]: https://github.com/ruby/digest/releases/tag/v3.3.0
@@ -990,6 +994,8 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [prettyprint-v0.2.1]: https://github.com/ruby/prettyprint/releases/tag/v0.2.1
 [psych-v5.4.0]: https://github.com/ruby/psych/releases/tag/v5.4.0
 [psych-v5.5.0]: https://github.com/ruby/psych/releases/tag/v5.5.0
+[psych-v5.5.1]: https://github.com/ruby/psych/releases/tag/v5.5.1
+[psych-v5.5.2]: https://github.com/ruby/psych/releases/tag/v5.5.2
 [resolv-v0.7.1]: https://github.com/ruby/resolv/releases/tag/v0.7.1
 [resolv-v0.7.2]: https://github.com/ruby/resolv/releases/tag/v0.7.2
 [resolv-v0.8.0]: https://github.com/ruby/resolv/releases/tag/v0.8.0
@@ -1013,7 +1019,10 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [test-unit-3.7.7]: https://github.com/test-unit/test-unit/releases/tag/3.7.7
 [test-unit-3.7.8]: https://github.com/test-unit/test-unit/releases/tag/3.7.8
 [test-unit-3.7.9]: https://github.com/test-unit/test-unit/releases/tag/3.7.9
+[rexml-v3.4.5]: https://github.com/ruby/rexml/releases/tag/v3.4.5
+[rexml-v3.4.6]: https://github.com/ruby/rexml/releases/tag/v3.4.6
 [rss-0.3.3]: https://github.com/ruby/rss/releases/tag/0.3.3
+[rss-0.3.4]: https://github.com/ruby/rss/releases/tag/0.3.4
 [net-imap-v0.6.3]: https://github.com/ruby/net-imap/releases/tag/v0.6.3
 [net-imap-v0.6.4]: https://github.com/ruby/net-imap/releases/tag/v0.6.4
 [net-imap-v0.6.4.1]: https://github.com/ruby/net-imap/releases/tag/v0.6.4.1
