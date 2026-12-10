@@ -3403,6 +3403,16 @@ class TestString < Test::Unit::TestCase
     assert_equal(S("abc"), a)
   end
 
+  def test_strip_bang_with_chars_updates_coderange
+    {strip!: "あabcい", lstrip!: "あabc", rstrip!: "abcい"}.each do |m, s|
+      a = S(s)
+      a.ascii_only?
+      a.__send__(m, "あい")
+      assert_predicate(a, :ascii_only?, m)
+      assert_equal(S("abc").hash, a.hash, m)
+    end
+  end
+
   def test_lstrip_with_selectors
     assert_equal(S("abc+++"), S("---abc+++").lstrip("-"))
     assert_equal(S("abc---"), S("+++abc---").lstrip("+"))
