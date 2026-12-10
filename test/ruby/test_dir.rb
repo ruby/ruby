@@ -1256,4 +1256,13 @@ class TestDir < Test::Unit::TestCase
       end
     };
   end
+
+  def test_dir_each_gc_verify_internal_consistency
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      d = Dir.new(".")
+      5.times { GC.start }
+      Thread.new { d.each { GC.verify_internal_consistency; break } }.join
+    end;
+  end
 end

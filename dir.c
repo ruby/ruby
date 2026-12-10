@@ -651,7 +651,7 @@ dir_s_open(rb_execution_context_t *ec, VALUE klass, VALUE dirname, VALUE enc, VA
     dir_initialize(ec, dir, dirname, enc);
     if (RTEST(block)) {
         /* in block form, prevent from the other threads */
-        dp->using_thread = rb_thread_current();
+        RB_OBJ_WRITE(dir, &dp->using_thread, rb_thread_current());
     }
 
     return dir;
@@ -741,7 +741,10 @@ dir_using(VALUE dir, struct dir_data *dirp)
 {
     VALUE curr_thread = rb_thread_current();
     VALUE using_thread = RUBY_ATOMIC_VALUE_CAS(dirp->using_thread, 0, curr_thread);
-    if (UNLIKELY(using_thread && using_thread != curr_thread)) {
+    if (LIKELY(!using_thread)) {
+        RB_OBJ_WRITTEN(dir, Qfalse, curr_thread);
+    }
+    else if (UNLIKELY(using_thread != curr_thread)) {
         ID func_name = dirp->func_name;
         dirp->func_name = 0;
         if (func_name) {
@@ -779,6 +782,7 @@ dir_unuse(struct using_dir *u)
         rb_raise(rb_eIOError, "dir_unuse: %" PRIsVALUE " is used by %" PRIsVALUE,
                  dir, using_thread);
     }
+    RB_OBJ_WRITTEN(dir, curr_thread, prev_thread);
     return dir;
 }
 
