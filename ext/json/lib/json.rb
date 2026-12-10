@@ -122,8 +122,11 @@ require 'json/common'
 #
 # Option +max_nesting+ (\Integer) specifies the maximum nesting depth allowed;
 # defaults to +100+;
-# You can set it to +false+ to disable depth checking entirely, but that is dangerous
-# when parsing untrusted input.
+# You can set it to +false+ to disable depth checking entirely.
+#
+# *Unsafe with untrusted input* when set to +false+ or a very high value:
+# deeply nested objects can exhaust the stack in code that walks them recursively,
+# such as JSON.generate or Object#inspect.
 #
 # With the default, +100+:
 #   source = '[0, [1, [2, [3]]]]'
@@ -148,6 +151,9 @@ require 'json/common'
 #   # The last value is used.
 #   JSON.parse('{"a": 1, "a": 2}', allow_duplicate_key: true) # => {"a" => 2}
 #
+# *Unsafe with untrusted input* when set to +true+: the last value silently wins,
+# which can be used to smuggle values past other systems that read the first one.
+#
 # ---
 #
 # Option +allow_nan+ (boolean) specifies whether to allow
@@ -165,6 +171,10 @@ require 'json/common'
 #   source = '[NaN, Infinity, -Infinity]'
 #   ruby = JSON.parse(source, allow_nan: true)
 #   ruby # => [NaN, Infinity, -Infinity]
+#
+# *Potentially unsafe with untrusted input* when set to +true+: +NaN+ and +Infinity+
+# can break comparisons, arithmetic and validations, and application code is
+# responsible for handling them safely.
 #
 # ---
 #
@@ -245,6 +255,10 @@ require 'json/common'
 #   ruby = JSON.parse(source, object_class: OpenStruct)
 #   ruby # => #<OpenStruct a="foo", b=1.0, c=true, d=false, e=nil>
 #
+# *Potentially unsafe with untrusted input*: keys and values from the document are passed
+# to the given class, which is responsible for handling them safely.
+# For instance with \OpenStruct, keys can shadow existing methods.
+#
 # ---
 #
 # Option +array_class+ (\Class) specifies the Ruby class to be used
@@ -258,6 +272,31 @@ require 'json/common'
 # Use class \Set:
 #   ruby = JSON.parse(source, array_class: Set)
 #   ruby # => Set["foo", 1.0, true, false, nil]
+#
+# *Potentially unsafe with untrusted input*: values from the document are passed
+# to the given class, which is responsible for handling them safely.
+#
+# ---
+#
+# Option +decimal_class+ (\Class) specifies the Ruby class to be used
+# for \JSON numbers with a fractional part or an exponent;
+# defaults to \Float.
+#
+# With the default, \Float:
+#   JSON.parse('[1.5]') # => [1.5]
+# Use class \BigDecimal:
+#   JSON.parse('[1.5]', decimal_class: BigDecimal) # => [0.15e1]
+#
+# *Potentially unsafe with untrusted input*: numbers from the document are passed
+# to the given class, which is responsible for handling them safely. For instance with \BigDecimal,
+# huge exponents or digit counts can make later arithmetic or conversions extremely slow.
+#
+# ---
+#
+# Option +on_load+ (\Proc) is called with every parsed value, including object keys,
+# and its return value is used in place of the parsed value.
+#
+#   JSON.parse('{"a": [1]}', on_load: ->(v) { v.is_a?(Integer) ? v * 2 : v }) # => {"a" => [2]}
 #
 # === Generating \JSON
 #
@@ -355,6 +394,9 @@ require 'json/common'
 #   JSON.generate({foo: 1, "foo" => 2}, allow_duplicate_key: true)
 #   # => '{"foo":1,"foo":2}'
 #
+# *Unsafe with untrusted input* when set to +true+: parsers disagree on which
+# duplicate wins, which can be used to smuggle values past some of them.
+#
 # ---
 #
 # Option +max_nesting+ (\Integer) specifies the maximum nesting depth
@@ -374,15 +416,18 @@ require 'json/common'
 #   # Raises SystemStackError (stack level too deep):
 #   JSON.generate(obj, max_nesting: false)
 #
-# Setting +max_nesting+ to +false+ or a very large number can lead to a stack overflow
-# which may leave the process in an unrecoverable state.
-# It is highly discouraged.
+# *Unsafe with untrusted input* when set to +false+ or a very high value:
+# deeply nested objects can lead to a stack overflow which may leave the process
+# in an unrecoverable state.
 #
 # ===== Escaping Options
 #
-# Options +script_safe+ (boolean) specifies wether <tt>'\u2028'</tt>, <tt>'\u2029'</tt>
-# and <tt>'/'</tt> should be escaped as to make the JSON object safe to interpolate in script
-# tags.
+# Options +script_safe+ (boolean) specifies whether script tags (<tt><script</tt>, <tt></script</tt>)
+# and HTML comments (<tt><!--</tt>) should be escaped as to make the JSON object safe to interpolate
+# in script tags.
+#
+# When interpolating generated \JSON in a <tt><script></tt> tag, +script_safe+ must be
+# enabled, otherwise untrusted strings can close the tag.
 #
 # Options +ascii_only+ (boolean) specifies wether all characters outside the ASCII range
 # should be escaped.
