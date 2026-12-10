@@ -1194,7 +1194,7 @@ impl VmLock {
     /// Stop other Ractors so code can be patched and disable GC, as [with_vm_lock] does.
     /// Releases the VM lock while waiting for them, so recheck anything read under it
     /// before this call.
-    pub fn take_barrier(&mut self) {
+    pub fn barrier_and_disable_gc(&mut self) {
         if !self.barrier {
             unsafe { rb_vm_barrier() };
             self.gc_was_disabled = unsafe { rb_gc_disable() }.test();
@@ -1205,8 +1205,8 @@ impl VmLock {
 
 /// Acquire the VM lock without stopping other Ractors and run `func`. Enough to read or
 /// update [crate::invariants::Invariants], whose writers all hold the VM lock; `func` must
-/// call [VmLock::take_barrier] before patching code. GC stays enabled until then, so `func`
-/// must not allocate Ruby objects before it.
+/// call [VmLock::barrier_and_disable_gc] before patching code. GC stays enabled until then, so
+/// `func` must not allocate Ruby objects before it.
 pub fn with_vm_lock_lazy_barrier<F, R>(loc: SourceLocation, func: F) -> R
 where
     F: FnOnce(&mut VmLock) -> R,
