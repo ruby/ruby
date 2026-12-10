@@ -1658,7 +1658,7 @@ rb_refinement_setup(struct rb_refinements_data *data, VALUE module, VALUE klass)
         CONST_ID(id_defined_at, "__defined_at__");
         rb_ivar_set(refinement, id_defined_at, module);
         CONST_ID(id_using_iclasses, "__using_iclasses__");
-        rb_ivar_set(refinement, id_using_iclasses, rb_wmap_new_hidden());
+        rb_ivar_set(refinement, id_using_iclasses, rb_wmap_new_hidden_shareable());
         rb_hash_aset(refinements, klass, refinement);
         add_activated_refinement(activated_refinements, klass, refinement);
     }
