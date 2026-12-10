@@ -408,6 +408,19 @@ class TestSetTraceFunc < Test::Unit::TestCase
     assert_equal(42, (raise rescue 42), '[ruby-core:24118]')
   end
 
+  def test_raise_from_raise_hook_keeps_interrupts
+    tp = TracePoint.new(:raise) {|t| raise "inner" if t.raised_exception.message == "outer" }
+    assert_raise_with_message(RuntimeError, "inner") do
+      tp.enable { raise "outer" }
+    end
+
+    th = Thread.current
+    assert_raise_with_message(RuntimeError, "interrupt") do
+      Thread.new { Thread.pass until th.stop?; th.raise "interrupt" }
+      sleep 10
+    end
+  end
+
   def test_thread_trace
     events = {:set => [], :add => []}
     name = "#{self.class}\##{__method__}"
