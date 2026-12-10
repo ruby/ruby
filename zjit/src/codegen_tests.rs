@@ -2583,11 +2583,17 @@ fn test_constant_state_changed_disables_gc_only_to_patch() {
         Object.const_set(:HookTestConst, 1)
         nothing_to_patch = [pending, GC.latest_gc_info(:state)]
 
+        # A definition in a class that read_const can't see keeps its code
+        other = Module.new
+        pending = lazy_sweep_pending?
+        other.const_set(:HookTestPatched, 2)
+        all_kept = [pending, GC.latest_gc_info(:state)]
+
         # Patching the code that reads the constant takes the barrier, which disables the GC
         pending = lazy_sweep_pending?
         Object.send(:remove_const, :HookTestPatched)
-        [nothing_to_patch, [pending, GC.latest_gc_info(:state)]]
-    "#), @"[[true, :sweeping], [true, :none]]");
+        [nothing_to_patch, all_kept, [pending, GC.latest_gc_info(:state)]]
+    "#), @"[[true, :sweeping], [true, :sweeping], [true, :none]]");
 }
 
 #[test]
@@ -8130,6 +8136,375 @@ fn test_constant_path_invalidation() {
         result << test
         result
     "#), @r#"["Foo::C", "Foo::C", "Bar::C"]"#);
+}
+
+fn is_last_version_invalidated(iseq: IseqPtr) -> bool {
+    let payload = get_or_create_iseq_payload(iseq);
+    unsafe { payload.versions.last().unwrap().as_ref() }.is_invalidated()
+}
+
+#[test]
+fn test_constant_definition_outside_lexical_scope_keeps_code() {
+    eval("
+        module KeepA
+          class Base; end
+          def self.test = Base
+        end
+        KeepA.test
+        KeepA.test
+        module KeepB
+          class Base; end
+        end
+    ");
+    assert!(!is_last_version_invalidated(get_method_iseq("KeepA", "test")));
+    assert_snapshot!(assert_compiles("KeepA.test"), @"KeepA::Base");
+}
+
+#[test]
+fn test_constant_definition_outside_lexical_scope_keeps_code_after_compaction() {
+    // The cref may move. Both the patch points of the compiled code and the cref recorded for the
+    // ISEQ, which the next compile reads, must see the moved one.
+    eval("
+        module KeepCompactA
+          class Base; end
+          def self.test = Base
+        end
+        KeepCompactA.test
+        KeepCompactA.test
+        GC.verify_compaction_references(expand_heap: true, toward: :empty) if GC.respond_to?(:compact)
+        module KeepCompactB
+          class Base; end
+        end
+    ");
+    let iseq = get_method_iseq("KeepCompactA", "test");
+    assert!(!is_last_version_invalidated(iseq));
+    eval("
+        module KeepCompactA
+          remove_const(:Base)
+          class Base; end
+        end
+        KeepCompactA.test
+        KeepCompactA.test
+        module KeepCompactC
+          class Base; end
+        end
+    ");
+    assert_eq!(2, get_or_create_iseq_payload(iseq).versions.len());
+    assert!(!is_last_version_invalidated(iseq));
+    assert_snapshot!(assert_compiles("KeepCompactA.test"), @"KeepCompactA::Base");
+}
+
+#[test]
+fn test_constant_in_inlined_method_keeps_its_lexical_scope() {
+    // The caller and the inlined callee fold the same path `Base` in different lexical scopes, so
+    // their patch points must not be merged into the caller's.
+    eval("
+        class Base; end
+        module ScopeCallee
+          def self.callee = Base
+        end
+        module ScopeCaller
+          def self.test = [Base, ScopeCallee.callee]
+        end
+        ScopeCallee.callee
+        ScopeCallee.callee
+        ScopeCaller.test
+        ScopeCaller.test
+        module ScopeCallee
+          class Base; end
+        end
+    ");
+    assert_snapshot!(assert_compiles_allowing_exits("ScopeCaller.test.inspect"), @r#""[Base, ScopeCallee::Base]""#);
+}
+
+#[test]
+fn test_constant_in_inlined_method_not_compiled_yet_keeps_code() {
+    // `test` is compiled before `callee` is compiled on its own, so the lexical scope of the
+    // inlined `callee` comes from its method entry.
+    eval("
+        module InlineKeepA
+          class Base; end
+          def self.callee = Base
+        end
+        def inline_keep_test = InlineKeepA.callee
+        inline_keep_test
+        inline_keep_test
+    ");
+    let iseq = get_method_iseq("self", "inline_keep_test");
+    assert!(get_or_create_iseq_payload(get_method_iseq("InlineKeepA", "callee")).versions.is_empty());
+    assert_eq!(1, get_or_create_iseq_payload(iseq).versions.len());
+    eval("
+        module InlineKeepB
+          class Base; end
+        end
+    ");
+    assert!(!is_last_version_invalidated(iseq));
+    assert_snapshot!(assert_compiles("inline_keep_test"), @"InlineKeepA::Base");
+}
+
+#[test]
+fn test_constant_definition_in_lexical_scope_invalidates_code() {
+    eval("
+        X = :outer
+        module ShadowA
+          def self.test = X
+        end
+        ShadowA.test
+        ShadowA.test
+        module ShadowA
+          X = :inner
+        end
+    ");
+    assert!(is_last_version_invalidated(get_method_iseq("ShadowA", "test")));
+    assert_snapshot!(assert_compiles("ShadowA.test"), @":inner");
+}
+
+#[test]
+fn test_constant_definition_in_ancestor_invalidates_code() {
+    eval("
+        module ShadowMixin; end
+        class ShadowB
+          include ShadowMixin
+          def test = Y
+        end
+        Y = :outer
+        ShadowB.new.test
+        ShadowB.new.test
+        module ShadowMixin
+          Y = :mixin
+        end
+    ");
+    assert!(is_last_version_invalidated(get_instance_method_iseq("ShadowB", "test")));
+    assert_snapshot!(assert_compiles("ShadowB.new.test"), @":mixin");
+}
+
+#[test]
+fn test_constant_in_method_of_class_body_that_runs_again() {
+    // `module RebindM` makes a new module after remove_const, and both share the ISEQ of `value`
+    assert_snapshot!(inspect("
+        [:old, :new].map do |value|
+          module RebindM
+            def self.value = C
+          end
+          RebindM::C = value
+          RebindM.value
+          result = RebindM.value
+          Object.send(:remove_const, :RebindM)
+          result
+        end
+    "), @"[:old, :new]");
+}
+
+#[test]
+fn test_constant_kept_before_class_body_runs_again() {
+    // `class RebindFoo::Bar` reopens ::RebindFoo::Bar first, and RebindOuter::RebindFoo::Bar once
+    // it's defined. Its REBIND_C is outside of the first lexical scope of `value`.
+    assert_snapshot!(inspect("
+        class RebindFoo; class Bar; end; end
+        REBIND_C = :top
+        module RebindOuter
+          RESULT = 2.times.map do |i|
+            class RebindFoo::Bar
+              def self.value = REBIND_C
+            end
+            RebindFoo::Bar.value
+            result = RebindFoo::Bar.value
+            class RebindFoo; class Bar; REBIND_C = :inner; end; end if i == 0
+            result
+          end
+        end
+        RebindOuter::RESULT
+    "), @"[:top, :inner]");
+}
+
+#[test]
+fn test_constant_kept_with_dead_cref_before_class_body_runs_again() {
+    // The first DeadCrefM and its cref die after `m` is kept on DeadCrefK::DEAD_CREF_C. The same
+    // `module DeadCrefM` then runs with DeadCrefM naming DeadCrefK, where DEAD_CREF_C is :k.
+    assert_snapshot!(inspect(r#"
+        DEAD_CREF_C = :top
+        module DeadCrefK; end
+        DEAD_CREF_DEFINE = proc do
+          module DeadCrefM
+            def self.m = DEAD_CREF_C
+          end
+        end
+        # Run in a thread so that nothing on the main stack keeps the first DeadCrefM alive
+        Thread.new do
+          DEAD_CREF_DEFINE.call
+          # Each call is in its own eval so that no call site holds on to DeadCrefM
+          5.times { eval("DeadCrefM.m") }
+          DeadCrefK::DEAD_CREF_C = :k
+          Object.send(:remove_const, :DeadCrefM)
+        end.join
+        4.times { GC.start }
+        DeadCrefM = DeadCrefK
+        DEAD_CREF_DEFINE.call
+        DeadCrefK.m
+    "#), @":k");
+}
+
+#[test]
+fn test_constant_kept_when_unrelated_class_body_runs_again() {
+    // `kept` has survived a definition of Base, `fresh` hasn't. A class body that neither of
+    // them is in runs twice, which must not invalidate `kept` or take the cref of `fresh`.
+    eval("
+        module RebindKeepA
+          class Base; end
+          def self.kept = Base
+        end
+        RebindKeepA.kept
+        RebindKeepA.kept
+        module RebindKeepB
+          class Base; end
+        end
+        module RebindKeepA
+          def self.fresh = Base
+        end
+        RebindKeepA.fresh
+        RebindKeepA.fresh
+        2.times { class RebindKeepUnrelated; end }
+    ");
+    assert!(!is_last_version_invalidated(get_method_iseq("RebindKeepA", "kept")));
+    eval("
+        module RebindKeepC
+          class Base; end
+        end
+    ");
+    assert!(!is_last_version_invalidated(get_method_iseq("RebindKeepA", "kept")));
+    assert!(!is_last_version_invalidated(get_method_iseq("RebindKeepA", "fresh")));
+}
+
+#[test]
+fn test_constant_in_method_defined_again_under_class_eval() {
+    // The block with the `def` comes from two runs of the module body. The second one defines the
+    // method under class_eval, with an eval cref on top of the cref of the second module.
+    assert_snapshot!(inspect("
+        mods = 2.times.map do
+          module RebindEval
+            DEFINER = proc { def value = REBIND_EVAL_C }
+          end
+          mod = RebindEval
+          Object.send(:remove_const, :RebindEval)
+          mod
+        end
+        mods[0].const_set(:REBIND_EVAL_C, :first)
+        mods[0]::DEFINER.call
+        obj = Object.new.extend(mods[0])
+        obj.value
+        first = obj.value
+        host = Class.new
+        host.class_eval(&mods[1]::DEFINER)
+        mods[1].const_set(:REBIND_EVAL_C, :second)
+        [first, host.new.value]
+    "), @"[:first, :second]");
+}
+
+#[test]
+fn test_constant_in_method_defined_twice_before_compilation() {
+    // Both modules have a method with the ISEQ of `value`, which is compiled with the cref of the
+    // second one. REBIND_E of the first one is outside of that lexical scope.
+    assert_snapshot!(inspect("
+        REBIND_E = :top
+        mods = 2.times.map do
+          mod = Module.new
+          Object.const_set(:RebindTwice, mod)
+          module RebindTwice
+            def self.value = REBIND_E
+          end
+          Object.send(:remove_const, :RebindTwice)
+          mod
+        end
+        mods[1].value
+        mods[1].value
+        before = [mods[0].value, mods[1].value]
+        mods[0].const_set(:REBIND_E, :first)
+        [before, mods[0].value]
+    "), @"[[:top, :top], :first]");
+}
+
+#[test]
+fn test_instance_eval_cref_does_not_retain_receiver() {
+    // A block at the top level gets no recorded cref anyway, so make it in a method. Make the
+    // receivers in a thread so that nothing on the main stack keeps one of them alive.
+    eval("
+        def retain_block = proc { @x }
+        RetainBlock = retain_block
+        def make_receivers(wmap) = 20.times do
+          obj = Object.new
+          obj.instance_variable_set(:@x, 1)
+          wmap[obj] = true
+          obj.instance_eval(&RetainBlock)
+        end
+        RetainWMap = ObjectSpace::WeakMap.new
+        Thread.new { make_receivers(RetainWMap) }.join
+    ");
+    assert!(crate::state::ZJITState::get_invariants().iseq_cref(get_proc_iseq("RetainBlock")).is_none());
+    assert_snapshot!(inspect("4.times { GC.start }; RetainWMap.keys.size"), @"0");
+}
+
+#[test]
+fn test_singleton_cref_does_not_retain_receiver() {
+    // instance_eval with a string and `class << obj` push a cref that is not pushed by eval,
+    // and its class is the receiver's singleton class.
+    eval(r#"
+        def make_eval_receivers(wmap) = 20.times do
+          obj = Object.new
+          obj.instance_eval("def blah = 1")
+          obj.blah; obj.blah
+          wmap[obj] = true
+        end
+        def make_singleton_class_receivers(wmap) = 20.times do
+          obj = Object.new
+          class << obj
+            def blah = 1
+          end
+          obj.blah; obj.blah
+          wmap[obj] = true
+        end
+        SingletonCrefWMap = ObjectSpace::WeakMap.new
+        make_eval_receivers(SingletonCrefWMap)
+        make_singleton_class_receivers(SingletonCrefWMap)
+    "#);
+    // Conservative stack scanning may keep one of them alive by chance, e.g. through a register
+    // that holds a VALUE with its low byte overwritten. Retaining receivers keeps 20 of them.
+    assert_snapshot!(inspect("4.times { GC.start }; SingletonCrefWMap.keys.size < 5"), @"true");
+}
+
+#[test]
+fn test_recorded_cref_does_not_retain_module() {
+    // The ISEQ of `test` is compiled and never freed, and the cref recorded for it has the module
+    eval(r#"
+        def make_reloaded_modules(wmap) = 20.times do
+          eval("module ReloadedM; def self.test = 1; end; ReloadedM.test; ReloadedM.test")
+          wmap[Object.send(:remove_const, :ReloadedM)] = true
+        end
+        ReloadedWMap = ObjectSpace::WeakMap.new
+        make_reloaded_modules(ReloadedWMap)
+    "#);
+    // See test_singleton_cref_does_not_retain_receiver for the threshold
+    assert_snapshot!(inspect("4.times { GC.start }; ReloadedWMap.keys.size < 5"), @"true");
+}
+
+#[test]
+fn test_cref_freed_by_local_gc_of_another_ractor() {
+    // The cref of the class body in the Ractor is unshareable since no method is defined in it.
+    // The Ractor's local GC frees it without calling ZJIT's weak-reference handler, and the strings
+    // reuse its slot before the definition of LOCAL_GC_C checks the cref.
+    set_call_threshold(2);
+    assert_snapshot!(inspect(r#"
+        LOCAL_GC_C = 1
+        class LocalGCFoo; end
+        Ractor.new do
+          class LocalGCFoo
+            3.times { LOCAL_GC_C }
+          end
+          GC.start(global: false)
+          s = Array.new(1000) { "A" * 15 }
+          Class.new.const_set(:LOCAL_GC_C, 2)
+          :ok
+        end.value
+    "#), @":ok");
 }
 
 #[test]

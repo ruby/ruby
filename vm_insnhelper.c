@@ -6453,6 +6453,7 @@ vm_define_method(const rb_execution_context_t *ec, VALUE obj, ID id, VALUE iseqv
         rb_raise(rb_eTypeError, "no class/module to add method");
     }
 
+    rb_zjit_iseq_cref_bound((const rb_iseq_t *)iseqval);
     rb_add_method_iseq(klass, id, (const rb_iseq_t *)iseqval, cref, visi);
     // Set max_iv_count on klasses based on number of ivar sets that are in the initialize method
     if (id == idInitialize && RB_TYPE_P(klass, T_CLASS) &&

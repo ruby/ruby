@@ -26,6 +26,8 @@
 #include "internal/jit.h"
 #include "ractor_core.h"
 #include "shape.h"
+#include "eval_intern.h"
+#include "internal/object.h"
 
 #ifndef _WIN32
 #include <sys/mman.h>
@@ -433,6 +435,122 @@ rb_zjit_array_aref_with_adjusted_index(VALUE ary, rb_len_t index, VALUE *out)
     else {
         return false;
     }
+}
+
+rb_cref_t *rb_vm_get_cref(const VALUE *ep);
+
+// Return true if ZJIT records the lexical scope `cref`: it's shareable, and no scope in it is pushed
+// by eval, dynamic, or a singleton class
+static bool
+zjit_cref_recordable_p(const rb_cref_t *cref)
+{
+    // Another Ractor's local GC can free an unshareable cref without calling ZJIT's weak-reference
+    // handler, but a local mark with more than one objspace keeps shareable crefs alive. Method
+    // definitions make their crefs shareable (rb_vm_cref_make_shareable()), so few are rejected.
+    if (cref && !RB_OBJ_SHAREABLE_P((VALUE)cref)) return false;
+
+    for (const rb_cref_t *c = cref; c; c = CREF_NEXT(c)) {
+        // rb_zjit_cref_may_search_class_p() can't use a cref pushed by eval, and constants aren't
+        // folded under a dynamic cref. The class of a singleton cref (instance_eval with a string)
+        // is the receiver's singleton class, so its code only runs for that receiver.
+        if (CREF_PUSHED_BY_EVAL(c) || CREF_DYNAMIC(c) || CREF_SINGLETON(c)) return false;
+    }
+    return true;
+}
+
+// Return the lexical scope (cref) of an ISEQ frame, or NULL if ZJIT doesn't record it
+const rb_cref_t *
+rb_zjit_frame_cref(const rb_control_frame_t *cfp)
+{
+    const rb_cref_t *cref = rb_vm_get_cref(cfp->ep);
+    return zjit_cref_recordable_p(cref) ? cref : NULL;
+}
+
+// Return the lexical scope (cref) of the frames of an ISEQ method, or NULL if ZJIT doesn't record
+// it or `cme` is another type of method
+const rb_cref_t *
+rb_zjit_cme_cref(const rb_callable_method_entry_t *cme)
+{
+    if (cme->def->type != VM_METHOD_TYPE_ISEQ) return NULL;
+    const rb_cref_t *cref = cme->def->body.iseq.cref;
+    return zjit_cref_recordable_p(cref) ? cref : NULL;
+}
+
+// Called when defineclass or a method definition binds an ISEQ to a cref. If that happens twice,
+// e.g. `module M` runs again after remove_const(:M), the ISEQ has no single lexical scope anymore.
+// A cref that ZJIT doesn't record counts too: under an eval cref, e.g. a `def` in a class_eval
+// block, constants are looked up in the scopes below it.
+void
+rb_zjit_iseq_cref_bound(const rb_iseq_t *iseq)
+{
+    // A method ISEQ may not be loaded yet
+    struct rb_iseq_constant_body *body = ISEQ_BODY(rb_iseq_check(iseq));
+    // Two Ractors may bind the same ISEQ at once, and both must not see it unbound
+    RB_VM_LOCKING() {
+        switch (body->cref_binding) {
+          case ISEQ_CREF_UNBOUND:
+            body->cref_binding = ISEQ_CREF_BOUND;
+            break;
+          case ISEQ_CREF_BOUND:
+            body->cref_binding = ISEQ_CREF_REBOUND;
+            rb_zjit_iseq_cref_rebound(iseq);
+            break;
+          case ISEQ_CREF_REBOUND:
+            break;
+        }
+    }
+}
+
+// Return true if the cref of the ISEQ's frames comes from an ISEQ that was bound to a cref again.
+// A block gets its cref from the method or the class body that it's in.
+bool
+rb_zjit_iseq_cref_rebound_p(const rb_iseq_t *iseq)
+{
+    const rb_iseq_t *local_iseq = ISEQ_BODY(iseq)->local_iseq;
+    return ISEQ_BODY(local_iseq ? local_iseq : iseq)->cref_binding == ISEQ_CREF_REBOUND;
+}
+
+// Return true if a constant lookup in the lexical scope `cref` may search `klass`. It checks the
+// scopes and the ancestors that vm_get_ev_const() searches for a constant without a scope (`Foo`).
+// `cref` is one that zjit_cref_recordable_p() accepts, so no scope in it is pushed by eval.
+bool
+rb_zjit_cref_may_search_class_p(const rb_cref_t *cref, VALUE klass)
+{
+    // Ancestors are per box, and the code may run in another box than the current one
+    if (rb_box_available()) return true;
+
+    for (const rb_cref_t *c = cref; c; c = CREF_NEXT(c)) {
+        if (CREF_CLASS(c) == klass) return true;
+    }
+    VALUE cref_class = CREF_CLASS(cref);
+    if (!RB_TYPE_P(cref_class, T_CLASS) && !RB_TYPE_P(cref_class, T_MODULE)) return true;
+    if (rb_class_search_ancestor(cref_class, klass)) return true;
+    // A module falls back to Object (rb_const_search())
+    return RB_TYPE_P(cref_class, T_MODULE) && rb_class_search_ancestor(rb_cObject, klass);
+}
+
+void rb_zjit_handle_weak_references(void *objspace); // in Rust
+
+static void
+zjit_weak_references_handle(void *ptr, void *objspace)
+{
+    rb_zjit_handle_weak_references(objspace);
+}
+
+static const rb_data_type_t zjit_weak_references_type = {
+    "ZJIT/weak_references",
+    {NULL, NULL, NULL, NULL, zjit_weak_references_handle},
+    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED
+};
+
+// Make the object that declares ZJIT's weak references to the GC. After marking, the GC calls
+// rb_zjit_handle_weak_references() for it, which drops the references to dead objects.
+VALUE
+rb_zjit_weak_references_new(void)
+{
+    VALUE obj = TypedData_Wrap_Struct(0, &zjit_weak_references_type, NULL);
+    rb_gc_declare_weak_references(obj);
+    return obj;
 }
 
 VALUE rb_nil_to_s(VALUE obj);

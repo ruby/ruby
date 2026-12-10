@@ -1,14 +1,16 @@
 //! Code invalidation and patching for speculative optimizations.
 
-use std::{collections::{HashMap, HashSet}, mem};
+use std::{collections::{HashMap, HashSet}, ffi::c_void, mem, ptr::NonNull};
 
 use crate::{backend::lir::{Assembler, asm_comment}, cruby::{ID, IseqPtr, RedefinitionFlag, VALUE, iseq_name, rb_callable_method_entry_t, rb_gc_location, rb_jit_class_set_singleton_class_tracked, ruby_basic_operators, src_loc, with_vm_lock, with_vm_lock_lazy_barrier}, hir::Invariant, options::debug, state::{ZJITState, zjit_enabled_p, trace_invalidation}, virtualmem::CodePtr};
 use crate::payload::{IseqVersionRef, get_or_create_iseq_payload};
 use crate::codegen::invalidate_iseq_version;
 use crate::cruby::{rb_iseq_reset_jit_func, rb_jit_iseq_ep_escape_recorded_p, rb_jit_iseq_mark_ep_escape_recorded};
-use crate::cruby::{rb_const_path_t, const_path_ids};
-use crate::stats::with_time_stat;
+use crate::cruby::{rb_const_path_t, const_path_ids, const_path_absolute_p};
+use crate::stats::{Counter, incr_counter, incr_counter_by, with_time_stat};
 use crate::stats::Counter::invalidation_time_ns;
+use crate::cast::IntoU64;
+use crate::cruby::{Qfalse, rb_cref_t, rb_gc_handle_weak_references_alive_p, rb_get_iseq_body_local_iseq, rb_zjit_cref_may_search_class_p};
 use crate::gc::remove_gc_offsets;
 
 /// Write a jump to the side exit at each patch point taken by the caller
@@ -37,7 +39,12 @@ macro_rules! compile_patch_points {
                 let mut version = patch_point.version;
                 let iseq = unsafe { version.as_ref() }.iseq;
                 if !iseq.is_null() {
-                    invalidate_iseq_version($cb, iseq, &mut version);
+                    if invalidate_iseq_version($cb, iseq, &mut version) {
+                        incr_counter!(invalidation_count);
+                        if let Some(counter) = invalidation_counter!($cause) {
+                            incr_counter_by(counter, 1);
+                        }
+                    }
                     // Remember NoSingletonClass busts on the payload
                     if is_no_singleton_class!($cause) {
                         let payload = get_or_create_iseq_payload(iseq);
@@ -52,6 +59,13 @@ macro_rules! compile_patch_points {
 macro_rules! is_no_singleton_class {
     (NoSingletonClass) => { true };
     ($_:ident) => { false };
+}
+
+/// The counter for ISEQ versions invalidated by a specific cause, in addition to invalidation_count
+macro_rules! invalidation_counter {
+    (Const) => { Some(Counter::constant_invalidation_count) };
+    (CME) => { Some(Counter::method_invalidation_count) };
+    ($_:ident) => { None };
 }
 
 /// When a PatchPoint is invalidated, it generates a jump instruction from `from` to `to`.
@@ -76,6 +90,26 @@ impl PatchPoint {
     }
 }
 
+/// A patch point for a folded constant path (`Invariant::StableConstantNames`)
+#[derive(Debug, Eq, Hash, PartialEq)]
+struct ConstantPatchPoint {
+    patch_point: PatchPoint,
+    /// The lexical scope of the path if the constant is its first segment (`Foo` in `Foo::Bar`).
+    /// It's a weak reference, which [`Invariants::handle_weak_references`] drops when the cref dies.
+    cref: Option<NonNull<rb_cref_t>>,
+    /// Whether `cref` has kept this patch point on a change to the constant
+    kept: bool,
+}
+
+impl ConstantPatchPoint {
+    /// Return true if a change to the constant in `klass` can't change what the path resolves to
+    fn survives_change_in(&self, klass: VALUE) -> bool {
+        debug_assert_ne!(klass, Qfalse, "klass should be known");
+        let Some(cref) = self.cref else { return false };
+        !unsafe { rb_zjit_cref_may_search_class_p(cref.as_ptr(), klass) }
+    }
+}
+
 /// Used to track all of the various block references that contain assumptions
 /// about the state of the virtual machine.
 #[derive(Default)]
@@ -90,7 +124,12 @@ pub struct Invariants {
     cme_patch_points: HashMap<*const rb_callable_method_entry_t, HashSet<PatchPoint>>,
 
     /// Map from constant ID to patch points that assume the constant hasn't been redefined
-    constant_state_patch_points: HashMap<ID, HashSet<PatchPoint>>,
+    constant_state_patch_points: HashMap<ID, HashSet<ConstantPatchPoint>>,
+
+    /// Map from ISEQ to the lexical scope (`rb_cref_t`) of its frames, recorded at the first compile
+    /// trigger. It's not used once the ISEQ is bound to a cref again (`rb_zjit_iseq_cref_rebound_p()`).
+    /// It's a weak reference, which [`Invariants::handle_weak_references`] drops when the cref dies.
+    iseq_crefs: HashMap<IseqPtr, NonNull<rb_cref_t>>,
 
     /// Set of patch points that assume that the TracePoint is not enabled
     no_trace_point_patch_points: HashSet<PatchPoint>,
@@ -118,6 +157,8 @@ impl Invariants {
         self.update_no_ep_escape_iseq_patch_points();
         self.update_cme_patch_points();
         self.update_no_singleton_class_patch_points();
+        self.update_constant_state_patch_points();
+        self.update_iseq_crefs();
     }
 
     /// Forget an ISEQ when freeing it. We need to because a) if the address is reused, we'd be
@@ -128,6 +169,21 @@ impl Invariants {
         // generated code referencing the ISEQ are unreachable. We mark the ISEQs baked into
         // generated code.
         self.no_ep_escape_iseq_patch_points.remove(&iseq);
+        self.iseq_crefs.remove(&iseq);
+    }
+
+    /// Record the lexical scope of `iseq` if it's not known yet
+    pub fn record_iseq_cref(&mut self, iseq: IseqPtr, cref: NonNull<rb_cref_t>) {
+        self.iseq_crefs.entry(iseq).or_insert_with(|| {
+            // Like a WeakMap, remember the object so that a minor GC calls handle_weak_references() too
+            ZJITState::get_weak_references().write_barrier(cref.into());
+            cref
+        });
+    }
+
+    /// Return the lexical scope recorded for `iseq`, if any
+    pub fn iseq_cref(&self, iseq: IseqPtr) -> Option<NonNull<rb_cref_t>> {
+        self.iseq_crefs.get(&iseq).copied()
     }
 
     /// Forget a CME when freeing it. See [Self::forget_iseq] for reasoning.
@@ -172,6 +228,42 @@ impl Invariants {
             })
             .collect();
         self.no_singleton_class_patch_points = updated_no_singleton_class_patch_points;
+    }
+
+    /// Update crefs in Invariants::constant_state_patch_points. They are all alive since
+    /// handle_weak_references() has dropped the dead ones after marking.
+    fn update_constant_state_patch_points(&mut self) {
+        for patch_points in self.constant_state_patch_points.values_mut() {
+            *patch_points = mem::take(patch_points).into_iter().map(|patch_point| {
+                let cref = patch_point.cref.and_then(|cref| NonNull::new(unsafe { rb_gc_location(cref.into()) }.as_mut_ptr()));
+                ConstantPatchPoint { cref, ..patch_point }
+            }).collect();
+        }
+    }
+
+    /// Update ISEQs and crefs in Invariants::iseq_crefs. See update_constant_state_patch_points().
+    fn update_iseq_crefs(&mut self) {
+        self.iseq_crefs = mem::take(&mut self.iseq_crefs).into_iter().filter_map(|(iseq, cref)| {
+            let new_iseq = unsafe { rb_gc_location(iseq.into()) }.as_iseq();
+            let new_cref = NonNull::new(unsafe { rb_gc_location(cref.into()) }.as_mut_ptr())?;
+            Some((new_iseq, new_cref))
+        }).collect();
+    }
+
+    /// Drop the crefs in Invariants::iseq_crefs and Invariants::constant_state_patch_points that the
+    /// GC is going to free. A patch point without a cref is invalidated on any change to the constant.
+    pub fn handle_weak_references(&mut self, objspace: *mut c_void) {
+        self.iseq_crefs.retain(|_, cref| unsafe { rb_gc_handle_weak_references_alive_p(objspace, (*cref).into()) });
+        let dead = |patch_point: &ConstantPatchPoint| {
+            patch_point.cref.is_some_and(|cref| !unsafe { rb_gc_handle_weak_references_alive_p(objspace, cref.into()) })
+        };
+        for patch_points in self.constant_state_patch_points.values_mut() {
+            if patch_points.iter().any(dead) {
+                *patch_points = mem::take(patch_points).into_iter().map(|patch_point| {
+                    if dead(&patch_point) { ConstantPatchPoint { cref: None, ..patch_point } } else { patch_point }
+                }).collect();
+            }
+        }
     }
 }
 
@@ -319,18 +411,28 @@ pub fn track_cme_assumption(
 /// Track a patch point for each constant name in a constant path assumption.
 pub fn track_stable_constant_names_assumption(
     const_path: rb_const_path_t,
+    cref: Option<NonNull<rb_cref_t>>,
     patch_point_ptr: CodePtr,
     side_exit_ptr: CodePtr,
     version: IseqVersionRef,
 ) {
     let invariants = ZJITState::get_invariants();
 
-    for id in const_path_ids(const_path) {
-        invariants.constant_state_patch_points.entry(id).or_default().insert(PatchPoint::new(
-            patch_point_ptr,
-            side_exit_ptr,
-            version,
-        ));
+    // Only the first segment of a relative path (`Foo` in `Foo::Bar`) is looked up in the lexical
+    // scope `cref`. An absolute path (`::Foo`) starts at Object, and the other segments are looked up
+    // in what the previous one resolved to, so track them without `cref` to invalidate on any change.
+    let absolute = const_path_absolute_p(const_path);
+    for (idx, id) in const_path_ids(const_path).enumerate() {
+        let cref = if idx == 0 && !absolute { cref } else { None };
+        if let Some(cref) = cref {
+            // Like a WeakMap, remember the object so that a minor GC calls handle_weak_references() too
+            ZJITState::get_weak_references().write_barrier(cref.into());
+        }
+        invariants.constant_state_patch_points.entry(id).or_default().insert(ConstantPatchPoint {
+            patch_point: PatchPoint::new(patch_point_ptr, side_exit_ptr, version),
+            cref,
+            kept: false,
+        });
     }
 }
 
@@ -380,9 +482,10 @@ pub extern "C" fn rb_zjit_cme_invalidate(cme: *const rb_callable_method_entry_t)
     });
 }
 
-/// Called when a constant is redefined. Invalidates all JIT code that depends on the constant.
+/// Called when a constant is defined, removed, or changed in `klass` (Qfalse if unknown).
+/// Invalidates JIT code that depends on the constant unless it can't see `klass`.
 #[unsafe(no_mangle)]
-pub extern "C" fn rb_zjit_constant_state_changed(id: ID) {
+pub extern "C" fn rb_zjit_constant_state_changed(id: ID, klass: VALUE) {
     // If ZJIT isn't enabled, do nothing
     if !zjit_enabled_p() {
         return;
@@ -394,17 +497,90 @@ pub extern "C" fn rb_zjit_constant_state_changed(id: ID) {
         if !ZJITState::get_invariants().constant_state_patch_points.contains_key(&id) {
             return;
         }
-        lock.barrier_and_disable_gc();
+        // Stop other Ractors before reading ancestors, which `include` changes without the VM lock.
+        // Disable GC only when there's code to patch, since every patch point may be kept.
+        lock.barrier();
         let invariants = ZJITState::get_invariants();
         if let Some(patch_points) = invariants.constant_state_patch_points.remove(&id) {
+            // Keep the patch points whose path can't be affected by `klass`, e.g. `Base` in
+            // `module ActiveRecord` when `UserAgent::Browsers::Base` is defined.
+            let klass_is_known = klass != Qfalse;
+            let (kept, invalidated): (HashSet<_>, HashSet<_>) = patch_points.into_iter().partition(|patch_point| {
+                klass_is_known && patch_point.survives_change_in(klass)
+            });
+            incr_counter_by(Counter::constant_invalidation_kept, kept.len().as_u64());
+            if !kept.is_empty() {
+                let kept = kept.into_iter().map(|patch_point| ConstantPatchPoint { kept: true, ..patch_point }).collect();
+                invariants.constant_state_patch_points.insert(id, kept);
+            }
+            if invalidated.is_empty() {
+                return;
+            }
+            lock.barrier_and_disable_gc();
+
             let cb = ZJITState::get_code_block();
             debug!("Constant state changed: {id:?}: {}", id.contents_lossy());
 
-            // Invalidate all patch points for this constant ID
+            // Invalidate the other patch points for this constant ID
+            let patch_points = invalidated.into_iter().map(|patch_point| patch_point.patch_point);
             compile_patch_points!(cb, patch_points, Const, "Constant state changed: {id:?}: {}", id.contents_lossy());
 
             cb.mark_all_executable();
         }
+    });
+}
+
+/// Called when `iseq` is bound to a second cref (rb_zjit_iseq_cref_bound()). The crefs recorded for
+/// it and for the blocks in it are not the lexical scope of all their frames anymore, so the patch
+/// points with one of these crefs give up on it: invalidate the ones that the cref has kept on a
+/// change, and let any change invalidate the others. A class body and the methods defined in it
+/// share a cref, so this covers more patch points than the ones that came from `iseq`.
+#[unsafe(no_mangle)]
+pub extern "C" fn rb_zjit_iseq_cref_rebound(iseq: IseqPtr) {
+    // If ZJIT isn't enabled, do nothing
+    if !zjit_enabled_p() {
+        return;
+    }
+
+    with_vm_lock(src_loc!(), || {
+        incr_counter!(iseq_cref_rebound_count);
+        let invariants = ZJITState::get_invariants();
+        let mut crefs = HashSet::new();
+        invariants.iseq_crefs.retain(|&recorded_iseq, cref| {
+            let rebound = unsafe { rb_get_iseq_body_local_iseq(recorded_iseq) } == iseq;
+            if rebound {
+                crefs.insert(*cref);
+            }
+            !rebound
+        });
+
+        // A kept patch point whose cref has died (handle_weak_references()) may have come from the
+        // rebound ISEQ too, but without its cref there's no telling, so invalidate it as well.
+        let mut invalidated = vec![];
+        for patch_points in invariants.constant_state_patch_points.values_mut() {
+            *patch_points = mem::take(patch_points).into_iter().filter_map(|patch_point| {
+                let rebound = match patch_point.cref {
+                    Some(cref) => crefs.contains(&cref),
+                    None => patch_point.kept,
+                };
+                if !rebound {
+                    Some(patch_point)
+                } else if patch_point.kept {
+                    invalidated.push(patch_point.patch_point);
+                    None
+                } else {
+                    Some(ConstantPatchPoint { cref: None, ..patch_point })
+                }
+            }).collect();
+        }
+        if invalidated.is_empty() {
+            return;
+        }
+
+        let cb = ZJITState::get_code_block();
+        compile_patch_points!(cb, invalidated, Const, "An ISEQ is bound to another cref");
+
+        cb.mark_all_executable();
     });
 }
 
