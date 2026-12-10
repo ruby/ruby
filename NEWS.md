@@ -350,23 +350,25 @@ They are still available on rubygems.org and can be installed with
 ### The following bundled gems are updated.
 
 * minitest 6.1.0
-* power_assert 3.1.0
-  * 3.0.1 to [v3.1.0][power_assert-v3.1.0]
+* power_assert 3.1.1
+  * 3.0.1 to [v3.1.0][power_assert-v3.1.0], [v3.1.1][power_assert-v3.1.1]
 * rake 13.4.2
   * 13.3.1 to [v13.4.0][rake-v13.4.0], [v13.4.1][rake-v13.4.1], [v13.4.2][rake-v13.4.2]
 * test-unit 3.7.9
   * 3.7.5 to [3.7.6][test-unit-3.7.6], [3.7.7][test-unit-3.7.7], [3.7.8][test-unit-3.7.8], [3.7.9][test-unit-3.7.9]
-* rexml 3.4.6
-  * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6]
+* rexml 3.4.7
+  * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6], [v3.4.7][rexml-v3.4.7]
 * rss 0.3.4
   * 0.3.2 to [0.3.3][rss-0.3.3], [0.3.4][rss-0.3.4]
-* net-imap 0.6.8
-  * 0.6.2 to [v0.6.3][net-imap-v0.6.3], [v0.6.4][net-imap-v0.6.4], [v0.6.4.1][net-imap-v0.6.4.1], [v0.6.5][net-imap-v0.6.5], [v0.6.6][net-imap-v0.6.6], [v0.6.7][net-imap-v0.6.7], [v0.6.8][net-imap-v0.6.8]
+* net-imap 0.6.9
+  * 0.6.2 to [v0.6.3][net-imap-v0.6.3], [v0.6.4][net-imap-v0.6.4], [v0.6.4.1][net-imap-v0.6.4.1], [v0.6.5][net-imap-v0.6.5], [v0.6.6][net-imap-v0.6.6], [v0.6.7][net-imap-v0.6.7], [v0.6.8][net-imap-v0.6.8], [v0.6.9][net-imap-v0.6.9]
 * net-smtp 0.5.2
   * 0.5.1 to [v0.5.2][net-smtp-v0.5.2]
 * rbs 4.2.0
   * 3.10.0 to [v3.10.1][rbs-v3.10.1], [v3.10.2][rbs-v3.10.2], [v3.10.3][rbs-v3.10.3], [v3.10.4][rbs-v3.10.4], [v4.0.0.dev.1][rbs-v4.0.0.dev.1], [v4.0.0.dev.2][rbs-v4.0.0.dev.2], [v4.0.0.dev.3][rbs-v4.0.0.dev.3], [v4.0.0.dev.4][rbs-v4.0.0.dev.4], [v4.0.0.dev.5][rbs-v4.0.0.dev.5], [v4.0.0][rbs-v4.0.0], [v4.0.1.dev.1][rbs-v4.0.1.dev.1], [v4.0.1.dev.2][rbs-v4.0.1.dev.2], [v4.0.1][rbs-v4.0.1], [v4.0.2][rbs-v4.0.2], [v4.0.3][rbs-v4.0.3], [v4.1.0.pre.1][rbs-v4.1.0.pre.1], [v4.1.0.pre.2][rbs-v4.1.0.pre.2], [v4.1.0][rbs-v4.1.0], [v4.1.1.pre.1][rbs-v4.1.1.pre.1], [v4.1.1][rbs-v4.1.1], [v4.1.2][rbs-v4.1.2], [v4.1.3][rbs-v4.1.3], [v4.2.0.pre.1][rbs-v4.2.0.pre.1], [v4.2.0][rbs-v4.2.0]
 * typeprof 0.33.2
+* debug 1.11.2
+  * 1.11.1 to [v1.11.2][debug-v1.11.2]
 * mutex_m 0.3.0
 * bigdecimal 4.1.3
   * 4.0.1 to [v4.1.0][bigdecimal-v4.1.0], [v4.1.1][bigdecimal-v4.1.1], [v4.1.2][bigdecimal-v4.1.2], [v4.1.3][bigdecimal-v4.1.3]
@@ -1012,6 +1014,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [zlib-v3.2.4]: https://github.com/ruby/zlib/releases/tag/v3.2.4
 [zlib-v3.3.0]: https://github.com/ruby/zlib/releases/tag/v3.3.0
 [power_assert-v3.1.0]: https://github.com/ruby/power_assert/releases/tag/v3.1.0
+[power_assert-v3.1.1]: https://github.com/ruby/power_assert/releases/tag/v3.1.1
 [rake-v13.4.0]: https://github.com/ruby/rake/releases/tag/v13.4.0
 [rake-v13.4.1]: https://github.com/ruby/rake/releases/tag/v13.4.1
 [rake-v13.4.2]: https://github.com/ruby/rake/releases/tag/v13.4.2
@@ -1021,6 +1024,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [test-unit-3.7.9]: https://github.com/test-unit/test-unit/releases/tag/3.7.9
 [rexml-v3.4.5]: https://github.com/ruby/rexml/releases/tag/v3.4.5
 [rexml-v3.4.6]: https://github.com/ruby/rexml/releases/tag/v3.4.6
+[rexml-v3.4.7]: https://github.com/ruby/rexml/releases/tag/v3.4.7
 [rss-0.3.3]: https://github.com/ruby/rss/releases/tag/0.3.3
 [rss-0.3.4]: https://github.com/ruby/rss/releases/tag/0.3.4
 [net-imap-v0.6.3]: https://github.com/ruby/net-imap/releases/tag/v0.6.3
@@ -1030,6 +1034,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [net-imap-v0.6.6]: https://github.com/ruby/net-imap/releases/tag/v0.6.6
 [net-imap-v0.6.7]: https://github.com/ruby/net-imap/releases/tag/v0.6.7
 [net-imap-v0.6.8]: https://github.com/ruby/net-imap/releases/tag/v0.6.8
+[net-imap-v0.6.9]: https://github.com/ruby/net-imap/releases/tag/v0.6.9
 [net-smtp-v0.5.2]: https://github.com/ruby/net-smtp/releases/tag/v0.5.2
 [rbs-v3.10.1]: https://github.com/ruby/rbs/releases/tag/v3.10.1
 [rbs-v3.10.2]: https://github.com/ruby/rbs/releases/tag/v3.10.2
@@ -1055,6 +1060,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [rbs-v4.1.3]: https://github.com/ruby/rbs/releases/tag/v4.1.3
 [rbs-v4.2.0.pre.1]: https://github.com/ruby/rbs/releases/tag/v4.2.0.pre.1
 [rbs-v4.2.0]: https://github.com/ruby/rbs/releases/tag/v4.2.0
+[debug-v1.11.2]: https://github.com/ruby/debug/releases/tag/v1.11.2
 [bigdecimal-v4.1.0]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.0
 [bigdecimal-v4.1.1]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.1
 [bigdecimal-v4.1.2]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.2
