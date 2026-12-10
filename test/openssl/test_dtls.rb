@@ -317,6 +317,31 @@ class OpenSSL::TestDTLS < OpenSSL::SSLTestCase
     end
   end
 
+  def test_mtu
+    sctx = make_server_context
+    sctx.options |= OpenSSL::SSL::OP_NO_QUERY_MTU
+    # The largest datagram that the server sends in the handshake
+    max_sizes = [300, 1200].map do |mtu|
+      socketpair do |csock, ssock|
+        obj = make_io_like(ssock)
+        sizes = []
+        obj.define_singleton_method(:write_nonblock) { |str, **kwargs|
+          sizes << str.bytesize
+          super(str, **kwargs)
+        }
+        c = OpenSSL::SSL::DTLSSocket.new(csock)
+        s = OpenSSL::SSL::DTLSSocket.new(obj, sctx)
+        assert_raise(OpenSSL::SSL::SSLError) { s.mtu = 0 }
+        s.mtu = mtu
+        start_threads(proc { s.accept }) { c.connect }
+        sizes.max
+      end
+    end
+    assert_operator(max_sizes[0], :<=, 300)
+    assert_operator(max_sizes[1], :>, 300)
+    assert_operator(max_sizes[1], :<=, 1200)
+  end
+
   def test_connect_timeout
     timeout_error = defined?(IO::TimeoutError) ? IO::TimeoutError : IOError
 

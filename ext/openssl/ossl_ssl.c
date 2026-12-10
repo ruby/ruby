@@ -2829,6 +2829,31 @@ ossl_ssl_get_group(VALUE self)
 #ifdef OSSL_USE_DTLS
 /*
  * call-seq:
+ *    ssl.mtu = integer
+ *
+ * Sets the MTU for the connection. Handshake messages are sent in datagrams of
+ * at most this size in bytes, not including the IP and UDP headers.
+ * OpenSSL::SSL::OP_NO_QUERY_MTU must also be set in SSLContext#options, or
+ * \OpenSSL discards the value when the handshake starts.
+ *
+ * See also the man page SSL_set_mtu(3).
+ */
+static VALUE
+ossl_ssl_set_mtu(VALUE self, VALUE v)
+{
+    SSL *ssl;
+    long mtu;
+
+    GetSSL(self, ssl);
+    mtu = NUM2LONG(v);
+
+    if (!SSL_set_mtu(ssl, mtu))
+        ossl_raise(eSSLError, "SSL_set_mtu");
+    return v;
+}
+
+/*
+ * call-seq:
  *    ssl.event_timeout -> Float or nil
  *
  * Returns the number of seconds after which #handle_events should be called,
@@ -3608,6 +3633,7 @@ Init_ossl_ssl(void)
      * only processed while reading.
      */
     cDTLSSocket = rb_define_class_under(mSSL, "DTLSSocket", cSSLSocket);
+    rb_define_method(cDTLSSocket, "mtu=", ossl_ssl_set_mtu, 1);
     rb_define_method(cDTLSSocket, "event_timeout", ossl_ssl_get_event_timeout, 0);
     rb_define_method(cDTLSSocket, "handle_events", ossl_ssl_handle_events, 0);
 #endif /* OSSL_USE_DTLS */
