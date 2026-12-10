@@ -788,10 +788,10 @@ ossl_sslctx_setup(VALUE self)
     SSL_CTX *ctx;
     X509 *cert = NULL, *client_ca = NULL;
     EVP_PKEY *key = NULL;
-    char *ca_path = NULL, *ca_file = NULL;
+    const char *ca_path_cstr, *ca_file_cstr;
     int verify_mode;
     rb_len_t i;
-    VALUE val;
+    VALUE val, ca_file, ca_path;
 
     if(OBJ_FROZEN(self)) return Qnil;
     GetSSLCTX(self, ctx);
@@ -807,12 +807,37 @@ ossl_sslctx_setup(VALUE self)
     SSL_CTX_set_post_handshake_auth(ctx, 1);
 #endif
 
+    ca_file = rb_attr_get(self, id_i_ca_file);
+    ca_path = rb_attr_get(self, id_i_ca_path);
+
     val = rb_attr_get(self, id_i_cert_store);
     if (!NIL_P(val)) {
         X509_STORE *store = GetX509StorePtr(val); /* NO NEED TO DUP */
         SSL_CTX_set_cert_store(ctx, store);
         X509_STORE_up_ref(store);
+        if (!NIL_P(ca_file) || !NIL_P(ca_path)) {
+            rb_warn("setting ca_file or ca_path together with cert_store is"
+                    " deprecated; use OpenSSL::X509::Store#add_file or"
+                    " #add_path on the cert_store instead");
+        }
     }
+
+    if (!NIL_P(ca_file))
+        StringValue(ca_file);
+    if (!NIL_P(ca_path))
+        StringValue(ca_path);
+    ca_file_cstr = NIL_P(ca_file) ? NULL : StringValueCStr(ca_file);
+    ca_path_cstr = NIL_P(ca_path) ? NULL : StringValueCStr(ca_path);
+#ifdef HAVE_SSL_CTX_LOAD_VERIFY_FILE
+    if (ca_file_cstr && !SSL_CTX_load_verify_file(ctx, ca_file_cstr))
+        ossl_raise(eSSLError, "SSL_CTX_load_verify_file");
+    if (ca_path_cstr && !SSL_CTX_load_verify_dir(ctx, ca_path_cstr))
+        ossl_raise(eSSLError, "SSL_CTX_load_verify_dir");
+#else
+    if ((ca_file_cstr || ca_path_cstr) &&
+        !SSL_CTX_load_verify_locations(ctx, ca_file_cstr, ca_path_cstr))
+        ossl_raise(eSSLError, "SSL_CTX_load_verify_locations");
+#endif
 
     val = rb_attr_get(self, id_i_extra_chain_cert);
     if(!NIL_P(val)){
@@ -857,22 +882,6 @@ ossl_sslctx_setup(VALUE self)
             }
         }
     }
-
-    val = rb_attr_get(self, id_i_ca_file);
-    ca_file = NIL_P(val) ? NULL : StringValueCStr(val);
-    val = rb_attr_get(self, id_i_ca_path);
-    ca_path = NIL_P(val) ? NULL : StringValueCStr(val);
-#ifdef HAVE_SSL_CTX_LOAD_VERIFY_FILE
-    if (ca_file && !SSL_CTX_load_verify_file(ctx, ca_file))
-        ossl_raise(eSSLError, "SSL_CTX_load_verify_file");
-    if (ca_path && !SSL_CTX_load_verify_dir(ctx, ca_path))
-        ossl_raise(eSSLError, "SSL_CTX_load_verify_dir");
-#else
-    if (ca_file || ca_path) {
-        if (!SSL_CTX_load_verify_locations(ctx, ca_file, ca_path))
-            ossl_raise(eSSLError, "SSL_CTX_load_verify_locations");
-    }
-#endif
 
     val = rb_attr_get(self, id_i_verify_mode);
     verify_mode = NIL_P(val) ? SSL_VERIFY_NONE : NUM2INT(val);
@@ -3170,7 +3179,14 @@ Init_ossl_ssl(void)
     rb_attr(cSSLContext, rb_intern_const("client_ca"), 1, 1, Qfalse);
 
     /*
-     * The path to a file containing a PEM-format CA certificate
+     * The path to a file containing PEM-format CA certificates.
+     *
+     * This attribute is mutually exclusive with #cert_store. See also
+     * OpenSSL::X509::Store#add_file.
+     *
+     * Setting both is deprecated and will be rejected in a future version of
+     * Ruby/OpenSSL. Currently, the certificates are added to the supplied
+     * cert_store object.
      */
     rb_attr(cSSLContext, rb_intern_const("ca_file"), 1, 1, Qfalse);
 
@@ -3178,6 +3194,13 @@ Init_ossl_ssl(void)
      * The path to a directory containing CA certificates in PEM format.
      *
      * Files are looked up by subject's X509 name's hash value.
+     *
+     * This attribute is mutually exclusive with #cert_store. See also
+     * OpenSSL::X509::Store#add_path.
+     *
+     * Setting both is deprecated and will be rejected in a future version of
+     * Ruby/OpenSSL. Currently, the certificates are added to the supplied
+     * cert_store object.
      */
     rb_attr(cSSLContext, rb_intern_const("ca_path"), 1, 1, Qfalse);
 
