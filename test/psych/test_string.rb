@@ -252,7 +252,10 @@ string: &70121654388580 !ruby/string
       string.instance_variable_set(:@foo, "bar")
 
       dumped = Psych.dump(string)
-      assert_equal("--- !ruby/string\nstr: !binary |-\n  aGVsbG8ggCB3b3JsZCE=\nfoo: bar\n", dumped)
+      # libfyaml puts the document's tag on its own line
+      unless libfyaml?
+        assert_equal("--- !ruby/string\nstr: !binary |-\n  aGVsbG8ggCB3b3JsZCE=\nfoo: bar\n", dumped)
+      end
 
       loaded = Psych.unsafe_load(dumped)
       assert_equal("bar", loaded.instance_variable_get(:@foo))
