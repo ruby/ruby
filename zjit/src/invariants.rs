@@ -473,6 +473,7 @@ pub extern "C" fn rb_zjit_cme_invalidate(cme: *const rb_callable_method_entry_t)
         if let Some(patch_points) = invariants.cme_patch_points.remove(&cme) {
             let cb = ZJITState::get_code_block();
             debug!("CME is invalidated: {:?}", cme);
+            incr_counter!(invalidation_event_count_cme);
 
             // Invalidate all patch points for this CME
             compile_patch_points!(cb, patch_points, CME, "CME is invalidated: {:?}", cme);
