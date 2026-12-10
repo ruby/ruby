@@ -24,6 +24,7 @@
 #include "internal/io.h"
 #include "internal/load.h"
 #include "internal/marshal.h"
+#include "internal/proc.h"
 #include "internal/ractor.h"
 #include "internal/rational.h"
 #include "internal/re.h"
@@ -1751,16 +1752,10 @@ chain_class_name(VALUE obj, const struct rb_ractor_error_chain *chain)
 static VALUE
 chain_inspect_obj(VALUE obj, const struct rb_ractor_error_chain *chain)
 {
-    if (!chain_c_only_p(chain)) {
-        VALUE str = rb_rescue(rb_inspect, obj, NULL, Qnil);
-        if (RB_TYPE_P(str, T_STRING)) {
-            return chain_safe_str(str, chain);
-        }
-    }
     if (RB_SYMBOL_P(obj)) {
         VALUE str = rb_sym2str(obj);
         if (!rb_str_symname_p(str)) {
-            str = rb_str_escape(str);
+            return rb_sprintf(":\"%"PRIsVALUE"\"", rb_str_escape(str));
         }
         return rb_sprintf(":%"PRIsVALUE, chain_safe_str(str, chain));
     }
@@ -1777,7 +1772,18 @@ chain_inspect_obj(VALUE obj, const struct rb_ractor_error_chain *chain)
         return rb_fstring_lit("false");
     }
     if (RB_TYPE_P(obj, T_STRING)) {
-        return chain_c_only_p(chain) ? rb_str_escape(obj) : rb_str_inspect(obj);
+        return chain_c_only_p(chain) ? rb_sprintf("\"%"PRIsVALUE"\"", rb_str_escape(obj)) : chain_safe_str(rb_str_inspect(obj), chain);
+    }
+    if (RB_TYPE_P(obj, T_CLASS) || RB_TYPE_P(obj, T_MODULE)) {
+        return chain_safe_str(rb_class_name(obj), chain);
+    }
+    if (rb_obj_is_proc(obj)) {
+        const rb_proc_t *proc;
+        GetProcPtr(obj, proc);
+        if (vm_block_type(&proc->block) != block_type_symbol) {
+            VALUE str = rb_block_to_s(obj, &proc->block, proc->header.is_lambda ? " (lambda)" : NULL);
+            return chain_safe_str(str, chain);
+        }
     }
     return rb_sprintf("#<%"PRIsVALUE":%p>", chain_class_name(obj, chain), (void *)obj);
 }
