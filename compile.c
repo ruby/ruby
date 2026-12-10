@@ -726,6 +726,8 @@ generate_dummy_line_node(int lineno, int node_id)
 static void
 add_trace_branch_coverage(rb_iseq_t *iseq, LINK_ANCHOR *const seq, const rb_code_location_t *loc, int node_id, int branch_id, const char *type, VALUE branches)
 {
+    // The base is dropped when it starts at a nonpositive line, even if this branch starts later.
+    if (UNDEF_P(branches)) return;
     if (!branch_coverage_valid_p(iseq, loc->beg_pos.lineno)) return;
 
     /*
