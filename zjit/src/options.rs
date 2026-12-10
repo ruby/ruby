@@ -47,11 +47,12 @@ pub type InlineBudget = usize;
 /// Default --zjit-inline-max-iterations
 pub const DEFAULT_INLINE_MAX_ITERATIONS: InlineDepth = 10;
 /// Inlining nesting depth. Shared by `FrameState::depth` and the
-/// `inline_max_iterations` cap: the inliner adds at most one level per
-/// fixed-point iteration, so the maximum reachable depth equals
-/// `inline_max_iterations` and the two share this exact domain. A `usize`
-/// because depth is consumed as a JITFrame stack-slot index and as a term in
-/// native stack size computations, where every consumer is already `usize`.
+/// `inline_max_iterations` cap: the inliner adds at most two levels per
+/// fixed-point iteration (a method, and a literal block that may throw, inlined
+/// in the same iteration as the method that yields to it), so the maximum
+/// reachable depth is twice `inline_max_iterations`. A `usize` because depth is
+/// consumed as a JITFrame stack-slot index and as a term in native stack size
+/// computations, where every consumer is already `usize`.
 pub type InlineDepth = usize;
 
 /// Number of calls to start profiling YARV instructions.
