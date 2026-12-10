@@ -68,7 +68,7 @@ integer_digits(double magnitude, int max_digits, char buffer[17], int *decpt, ch
     return first;
 }
 
-RUBY_FUNC_EXPORTED char *
+char *
 ruby_zmij_integer_digits(double magnitude, int max_digits, char buffer[17], int *decpt, char **end)
 {
     return integer_digits(magnitude, max_digits, buffer, decpt, end, false);
@@ -81,7 +81,7 @@ ruby_zmij_sprintf_integer_digits(double magnitude, int max_digits, char buffer[1
 }
 
 /* Return the shortest digit span for a finite binary64 in caller-owned storage. */
-RUBY_FUNC_EXPORTED char *
+char *
 ruby_zmij_shortest_digits(double value, char buffer[17], int *decpt, int *sign, char **end)
 {
     uint64_t bits = double_to_bits(value);
