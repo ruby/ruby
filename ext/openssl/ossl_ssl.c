@@ -23,6 +23,11 @@
 # define OSSL_USE_DTLS
 #endif
 
+/* The "use_srtp" extension is only used by DTLS */
+#if defined(OSSL_USE_DTLS) && !defined(OPENSSL_NO_SRTP)
+# define OSSL_USE_SRTP
+#endif
+
 #ifdef _WIN32
 #  define TO_SOCKET(s) _get_osfhandle(s)
 #else
@@ -1405,6 +1410,38 @@ ossl_sslctx_set_groups(VALUE self, VALUE arg)
         ossl_raise(eSSLError, "SSL_CTX_set1_groups_list");
     return arg;
 }
+
+#ifdef OSSL_USE_SRTP
+/*
+ * call-seq:
+ *    ctx.srtp_profiles = "profile1:profile2:..."
+ *
+ * Sets the list of SRTP protection profiles for the "use_srtp" extension
+ * (RFC 5764) for this context. The list is only used by DTLS connections.
+ * The profile selected during the handshake is returned by
+ * DTLSSocket#srtp_profile.
+ *
+ * See also the man page SSL_CTX_set_tlsext_use_srtp(3).
+ *
+ * === Example
+ *   ctx = OpenSSL::SSL::SSLContext.dtls
+ *   ctx.srtp_profiles = "SRTP_AEAD_AES_128_GCM:SRTP_AES128_CM_SHA1_80"
+ */
+static VALUE
+ossl_sslctx_set_srtp_profiles(VALUE self, VALUE v)
+{
+    SSL_CTX *ctx;
+
+    rb_check_frozen(self);
+    GetSSLCTX(self, ctx);
+
+    /* returns 0 on success */
+    if (SSL_CTX_set_tlsext_use_srtp(ctx, StringValueCStr(v)))
+        ossl_raise(eSSLError, "SSL_CTX_set_tlsext_use_srtp");
+
+    return v;
+}
+#endif
 
 /*
  * call-seq:
@@ -2903,6 +2940,29 @@ ossl_ssl_handle_events(VALUE self)
         ossl_raise(eSSLError, "SSL_handle_events");
     return Qnil;
 }
+
+# ifdef OSSL_USE_SRTP
+/*
+ * call-seq:
+ *    ssl.srtp_profile -> String or nil
+ *
+ * Returns the name of the SRTP protection profile that was selected during
+ * the handshake, or +nil+ if no profile was selected.
+ *
+ * See also the man page SSL_get_selected_srtp_profile(3).
+ */
+static VALUE
+ossl_ssl_get_srtp_profile(VALUE self)
+{
+    SSL *ssl;
+    const SRTP_PROTECTION_PROFILE *profile;
+
+    GetSSL(self, ssl);
+    if (!(profile = SSL_get_selected_srtp_profile(ssl)))
+        return Qnil;
+    return rb_str_new_cstr(profile->name);
+}
+# endif
 #endif /* OSSL_USE_DTLS */
 
 /*
@@ -3473,6 +3533,9 @@ Init_ossl_ssl(void)
 #endif
     rb_define_method(cSSLContext, "groups=", ossl_sslctx_set_groups, 1);
     rb_define_alias(cSSLContext, "ecdh_curves=", "groups=");
+#ifdef OSSL_USE_SRTP
+    rb_define_method(cSSLContext, "srtp_profiles=", ossl_sslctx_set_srtp_profiles, 1);
+#endif
     rb_define_method(cSSLContext, "security_level", ossl_sslctx_get_security_level, 0);
     rb_define_method(cSSLContext, "security_level=", ossl_sslctx_set_security_level, 1);
 #ifdef SSL_MODE_SEND_FALLBACK_SCSV
@@ -3636,6 +3699,9 @@ Init_ossl_ssl(void)
     rb_define_method(cDTLSSocket, "mtu=", ossl_ssl_set_mtu, 1);
     rb_define_method(cDTLSSocket, "event_timeout", ossl_ssl_get_event_timeout, 0);
     rb_define_method(cDTLSSocket, "handle_events", ossl_ssl_handle_events, 0);
+# ifdef OSSL_USE_SRTP
+    rb_define_method(cDTLSSocket, "srtp_profile", ossl_ssl_get_srtp_profile, 0);
+# endif
 #endif /* OSSL_USE_DTLS */
 
     rb_define_const(mSSL, "VERIFY_NONE", INT2NUM(SSL_VERIFY_NONE));

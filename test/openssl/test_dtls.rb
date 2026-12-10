@@ -268,6 +268,32 @@ class OpenSSL::TestDTLS < OpenSSL::SSLTestCase
     end
   end
 
+  def test_srtp_profiles
+    unless OpenSSL::SSL::SSLContext.method_defined?(:srtp_profiles=)
+      omit "SRTP is disabled by a compile-time option"
+    end
+
+    cctx = OpenSSL::SSL::SSLContext.dtls
+    assert_raise(OpenSSL::SSL::SSLError) { cctx.srtp_profiles = "BOGUS" }
+    cctx.srtp_profiles = "SRTP_AES128_CM_SHA1_80"
+    sctx = make_server_context
+    sctx.srtp_profiles = "SRTP_AEAD_AES_128_GCM:SRTP_AES128_CM_SHA1_80"
+    socketpair do |csock, ssock|
+      dtls_pair(csock, ssock, cctx, sctx) do |c, s|
+        assert_equal("SRTP_AES128_CM_SHA1_80", c.srtp_profile)
+        assert_equal("SRTP_AES128_CM_SHA1_80", s.srtp_profile)
+      end
+    end
+
+    # The server is not configured for SRTP
+    socketpair do |csock, ssock|
+      dtls_pair(csock, ssock, cctx) do |c, s|
+        assert_nil(c.srtp_profile)
+        assert_nil(s.srtp_profile)
+      end
+    end
+  end
+
   def test_event_timeout
     socketpair do |csock, ssock|
       obj = make_io_like(ssock)
