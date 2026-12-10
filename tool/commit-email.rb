@@ -315,7 +315,7 @@ class << CommitEmail
   end
 
   def make_mail(to, from, info, viewer_uri:)
-    make_header(to, from, info) + make_body(info, viewer_uri: viewer_uri)
+    make_header(to, from, info) + "\n" + make_body(info, viewer_uri: viewer_uri)
   end
 end
 
