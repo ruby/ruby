@@ -1375,8 +1375,9 @@ st_insert2(st_table *tab, st_data_t key, st_data_t value,
     return 1;
 }
 
-static st_table *
-st_replace_no_check(st_table *new_tab, st_table *old_tab)
+/* Create a copy of old_tab into new_tab. */
+st_table *
+st_replace(st_table *new_tab, st_table *old_tab)
 {
     size_t memsize = get_allocated_entries(old_tab) * sizeof(st_table_entry);
     memsize += bins_size(old_tab);
@@ -1392,14 +1393,6 @@ st_replace_no_check(st_table *new_tab, st_table *old_tab)
     MEMCPY(new_tab->entries, old_tab->entries, char, memsize);
 
     return new_tab;
-}
-
-
-/* Create a copy of old_tab into new_tab. */
-st_table *
-st_replace(st_table *new_tab, st_table *old_tab)
-{
-    return st_replace_no_check(new_tab, old_tab);
 }
 
 /* Create and return a copy of table OLD_TAB.  */
