@@ -254,7 +254,7 @@ string: &70121654388580 !ruby/string
       dumped = Psych.dump(string)
       assert_equal("--- !ruby/string\nstr: !binary |-\n  aGVsbG8ggCB3b3JsZCE=\nfoo: bar\n", dumped)
 
-      loaded = Psych.load(dumped)
+      loaded = Psych.unsafe_load(dumped)
       assert_equal("bar", loaded.instance_variable_get(:@foo))
       assert_equal("hello \x80 world!".b, loaded)
     end
