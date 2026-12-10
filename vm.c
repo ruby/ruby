@@ -562,18 +562,27 @@ zjit_compile(rb_execution_context_t *ec)
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
     struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
 
-    if (body->jit_entry == NULL && rb_zjit_compiling_p) {
-        body->jit_entry_calls++;
+    if (body->jit_entry == NULL) {
+        if (rb_zjit_compiling_p) {
+            body->jit_entry_calls++;
 
-        // At profile-threshold, rewrite some of the YARV instructions
-        // to zjit_* instructions to profile these instructions.
-        if (body->jit_entry_calls == rb_zjit_profile_threshold) {
-            rb_zjit_profile_enable(iseq);
+            // At profile-threshold, rewrite some of the YARV instructions
+            // to zjit_* instructions to profile these instructions.
+            if (body->jit_entry_calls == rb_zjit_profile_threshold) {
+                rb_zjit_profile_enable(iseq);
+            }
+
+            // At call-threshold, compile the ISEQ with ZJIT.
+            if (body->jit_entry_calls == rb_zjit_call_threshold) {
+                rb_zjit_compile_iseq(iseq, ec, false);
+                if (body->jit_entry != NULL) {
+                    return body->jit_entry;
+                }
+            }
         }
 
-        // At call-threshold, compile the ISEQ with ZJIT.
-        if (body->jit_entry_calls == rb_zjit_call_threshold) {
-            rb_zjit_compile_iseq(iseq, ec, false);
+        if (rb_zjit_stats_p && body->jit_payload != NULL && body->jit_entry_calls >= rb_zjit_call_threshold) {
+            rb_zjit_count_compile_error(iseq);
         }
     }
     return body->jit_entry;

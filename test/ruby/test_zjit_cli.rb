@@ -413,6 +413,22 @@ class TestZJITCLI < Test::Unit::TestCase
     RUBY
   end
 
+  def test_compile_error_stats
+    assert_runs '[[1, 4, 4], [0, 3, 3]]', %q{
+      big = eval("->(a) { [#{Array.new(130, 'a').join(',')}].last }")
+      5.times { big.call(42) }
+      s1 = RubyVM::ZJIT.stats
+      r1 = [s1[:failed_iseq_count], s1[:exit_compile_error], s1[:compile_error_iseq_stack_too_large]]
+
+      RubyVM::ZJIT.reset_stats!
+      3.times { big.call(42) }
+      s2 = RubyVM::ZJIT.stats
+      r2 = [s2[:failed_iseq_count], s2[:exit_compile_error], s2[:compile_error_iseq_stack_too_large]]
+
+      [r1, r2]
+    }, call_threshold: 2, stats: true
+  end
+
   def test_exit_tracing
     # Smoke test: --zjit-trace-exits writes a Fuchsia trace (.fxt) file to /tmp
     assert_compiles('true', <<~RUBY, extra_args: ['--zjit-trace-exits'])
