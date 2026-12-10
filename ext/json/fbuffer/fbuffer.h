@@ -253,7 +253,9 @@ static VALUE fbuffer_finalize(FBuffer *fb)
 {
     if (fb->io) {
         fbuffer_flush(fb);
-        rb_io_flush(fb->io);
+        if (rb_respond_to(fb->io, rb_intern("flush"))) {
+            rb_io_flush(fb->io);
+        }
         return fb->io;
     } else {
         return rb_utf8_str_new(FBUFFER_PTR(fb), FBUFFER_LEN(fb));
