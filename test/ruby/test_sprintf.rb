@@ -402,6 +402,9 @@ class TestSprintf < Test::Unit::TestCase
     assert_equal("5.01", sprintf("%.2f", 5.014999999999996))
     assert_equal("99.7230", sprintf("%g", 99.72305))
     assert_equal("7.64e-310", sprintf("%.2e", 7.645e-310))
+    assert_equal("1.00e+03", sprintf("%.3g", 1005.0))
+    assert_equal("1.00e+15", sprintf("%.3g", 1_005_000_000_000_001.0))
+    assert_equal("1.02e+15", sprintf("%.3g", 1_014_999_999_999_999.0))
   end
 
   def test_float_integral_precision
@@ -419,6 +422,7 @@ class TestSprintf < Test::Unit::TestCase
     assert_equal("-1.00e+05", sprintf("%.2e", -99950.0))
     assert_equal("-1e+02", sprintf("%.0e", -95.0))
     assert_equal("-8e+01", sprintf("%.0e", -85.0))
+    assert_equal("9." + "0" * 1100, sprintf("%#.1100f", 9.0))
   end
 
   def assert_float_fixed(value, precision)

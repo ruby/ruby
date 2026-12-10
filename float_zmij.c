@@ -23,9 +23,9 @@
 # endif
 # include "missing/zmij/zmij.c"
 
-/* Return NULL when the magnitude needs the general binary64 converter. */
-RUBY_FUNC_EXPORTED char *
-ruby_zmij_integer_digits(double magnitude, int max_digits, char buffer[17], int *decpt, char **end)
+static inline char *
+integer_digits(double magnitude, int max_digits, char buffer[17], int *decpt, char **end,
+               bool check_midpoint)
 {
     if (sizeof(BDIGIT_DBL) < sizeof(uint64_t) ||
         !(magnitude >= 1.0 && magnitude < (double)(UINT64_C(1) << DBL_MANT_DIG))) {
@@ -41,6 +41,13 @@ ruby_zmij_integer_digits(double magnitude, int max_digits, char buffer[17], int 
 
     if (last - first > max_digits) {
         char *cut = first + max_digits;
+        /* dtoa can keep trailing zeros at a tie. With at most DBL_DIG - 1
+         * input digits, its quick-path error bound is below one integer unit,
+         * so only an exact midpoint needs its rounding. For larger integers
+         * even adjacent values can be inside the same midpoint window. */
+        if (check_midpoint && (*decpt >= DBL_DIG || (*cut == '5' && cut + 1 == last))) {
+            return NULL;
+        }
         /* The last digit is nonzero, so a 5 followed by any digits exceeds a tie. */
         bool round_up = *cut > '5' ||
             (*cut == '5' && (cut + 1 < last || ((cut[-1] - '0') & 1)));
@@ -59,6 +66,18 @@ ruby_zmij_integer_digits(double magnitude, int max_digits, char buffer[17], int 
     }
     *end = last;
     return first;
+}
+
+RUBY_FUNC_EXPORTED char *
+ruby_zmij_integer_digits(double magnitude, int max_digits, char buffer[17], int *decpt, char **end)
+{
+    return integer_digits(magnitude, max_digits, buffer, decpt, end, false);
+}
+
+char *
+ruby_zmij_sprintf_integer_digits(double magnitude, int max_digits, char buffer[17], int *decpt, char **end)
+{
+    return integer_digits(magnitude, max_digits, buffer, decpt, end, true);
 }
 
 /* Return the shortest digit span for a finite binary64 in caller-owned storage. */

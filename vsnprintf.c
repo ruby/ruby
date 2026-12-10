@@ -1227,7 +1227,7 @@ static char *
 cvt(double value, int ndigits, int flags, char *sign, int *decpt, int ch, int *length, char *buf)
 {
 	int mode, dsgn;
-	char *digits, *bp, *rve;
+	char *digits = NULL, *bp, *rve;
 
 	if (ch == 'f')
 		mode = 3;
@@ -1242,19 +1242,31 @@ cvt(double value, int ndigits, int flags, char *sign, int *decpt, int ch, int *l
 	} else {
 	    *sign = '\000';
 	}
-	if (ch == 'a' || ch =='A') {
-	    digits = BSD__hdtoa(value,
-		    ch == 'a' ? lower_hexdigits : upper_hexdigits,
-		    ndigits, decpt, &dsgn, &rve);
+	/* The integer span may start inside the first 17 bytes of buf.
+	 * Leave room after it for MAXFRACT places of zero padding. */
+#if defined(BSD__dtoa_integer) && MAXEXP >= 17
+	if (ch != 'a' && ch != 'A') {
+	    /* Fixed precision keeps every integer digit. */
+	    int max_digits = mode == 3 ? 17 : (ndigits > 0 ? ndigits : 1);
+	    digits = BSD__dtoa_integer(value, max_digits, buf, decpt, &rve);
 	}
-	else {
-	    digits = BSD__dtoa(value, mode, ndigits, decpt, &dsgn, &rve);
+#endif
+	if (!digits) {
+	    char *allocated;
+	    if (ch == 'a' || ch == 'A') {
+		allocated = BSD__hdtoa(value, ch == 'a' ? lower_hexdigits : upper_hexdigits,
+				       ndigits, decpt, &dsgn, &rve);
+	    }
+	    else {
+		allocated = BSD__dtoa(value, mode, ndigits, decpt, &dsgn, &rve);
+	    }
+	    size_t len = rve - allocated;
+	    buf[0] = 0; /* len may be 0 */
+	    memcpy(buf, allocated, len);
+	    free(allocated);
+	    digits = buf;
+	    rve = buf + len;
 	}
-	buf[0] = 0; /* rve - digits may be 0 */
-	memcpy(buf, digits, rve - digits);
-	rve = buf + (rve - digits);
-	free(digits);
-	digits = buf;
 	if (flags & ALT) {	/* Print trailing zeros */
 		bp = digits + ndigits;
 		if (ch == 'f') {

@@ -13,6 +13,7 @@
 
 #include "ruby/internal/config.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdarg.h>
 
@@ -28,6 +29,7 @@
 #include "internal/object.h"
 #include "internal/sanitizers.h"
 #include "internal/symbol.h"
+#include "internal/util.h"
 #include "ruby/encoding.h"
 #include "ruby/re.h"
 #include "ruby/util.h"
@@ -1037,6 +1039,11 @@ fmt_setup(char *buf, size_t size, int c, int flags, int width, int prec)
 #endif
 #define FLOATING_POINT 1
 #define BSD__dtoa ruby_zmij_dtoa
+/* dtoa_near_midpoint defers to dtoa on builds that observe the FP environment. */
+#if SIZEOF_DOUBLE == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024 && FLT_RADIX == 2 && \
+    !defined(Honor_FLT_ROUNDS) && !defined(Check_FLT_ROUNDS) && !defined(SET_INEXACT) && !defined(Sudden_Underflow)
+# define BSD__dtoa_integer ruby_zmij_sprintf_integer_digits
+#endif
 #define BSD__hdtoa ruby_hdtoa
 #ifdef RUBY_PRI_VALUE_MARK
 # define PRI_EXTRA_MARK RUBY_PRI_VALUE_MARK
