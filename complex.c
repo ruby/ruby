@@ -705,7 +705,7 @@ rb_dbl_complex_new_polar_pi(double abs, double ang)
  * Argument +arg+ is given in radians;
  * see {Polar Coordinates}[rdoc-ref:Complex@Polar+Coordinates]:
  *
- *   Complex.polar(3)        # => (3+0i)
+ *   Complex.polar(3)        # => (3+0.0i)
  *   Complex.polar(3, 2.0)   # => (-1.2484405096414273+2.727892280477045i)
  *   Complex.polar(-3, -2.0) # => (1.2484405096414273+2.727892280477045i)
  *
