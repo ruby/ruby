@@ -2362,6 +2362,8 @@ fn test_stub_hit_keeps_gc_enabled_only_for_uncompilable_callees() {
     "#), @"[true, true, [:sweeping, 1, :sweeping]]");
 }
 
+// This test depends on how the GC paces lazy sweeping, so it may go flaky when that changes.
+// It only checks a performance property, so feel free to remove it then.
 #[test]
 fn test_constant_state_changed_disables_gc_only_to_patch() {
     set_call_threshold(100);
