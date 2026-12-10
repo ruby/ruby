@@ -42,6 +42,11 @@ Note: We're only listing outstanding class updates.
       never called.
     * `RHASH_TBL` is deprecated.  [[Feature #22232]]
 
+* AbstractMethodError
+
+    * A new exception class, for calls to unimplemented abstract methods.
+      [[Feature #18915]]
+
 * Array
 
     * `Array#index`, `Array#find_index`, and `Array#rindex` accept an
@@ -852,6 +857,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #17056]: https://bugs.ruby-lang.org/issues/17056
 [Feature #17548]: https://bugs.ruby-lang.org/issues/17548
 [Feature #18439]: https://bugs.ruby-lang.org/issues/18439
+[Feature #18915]: https://bugs.ruby-lang.org/issues/18915
 [Feature #20163]: https://bugs.ruby-lang.org/issues/20163
 [Feature #21277]: https://bugs.ruby-lang.org/issues/21277
 [Feature #21390]: https://bugs.ruby-lang.org/issues/21390
