@@ -2244,6 +2244,8 @@ fn test_stub_hit_keeps_gc_enabled_only_for_uncompilable_callees() {
 
         # A stub hit on a callee that failed to compile keeps the GC enabled, so it doesn't finish
         # a lazy sweep. Leave garbage on every page so that a sweep step doesn't sweep them all.
+        # This depends on how the GC paces lazy sweeping and on when ZJIT profiles the interpreter.
+        # It only checks a performance property, so feel free to remove it if it goes flaky.
         keep = []
         200_000.times { |i| object = Object.new; keep << object if i.even? }
         def stub_hit_while_sweeping
