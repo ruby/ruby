@@ -358,8 +358,15 @@ static inline const uint8_t *
 rb_iseq_node_ids(const struct rb_iseq_constant_body *body, unsigned int *size)
 {
     if (!body->insns_info_packed) {
-        *size = body->insns_info.info->node_ids_size;
-        return rb_iseq_insn_info_node_ids(body->insns_info.info);
+        const struct iseq_insn_info *const info = body->insns_info.info;
+        if (info) {
+            *size = info->node_ids_size;
+            return rb_iseq_insn_info_node_ids(info);
+        }
+        else { /* an iseq without instructions has no insns_info */
+            *size = 0;
+            return (const uint8_t *)"";
+        }
     }
     if (rb_iseq_node_ids_inline_p(body)) {
         *size = body->node_ids_inline_size;
