@@ -365,7 +365,7 @@ pub extern "C" fn rb_zjit_cme_invalidate(cme: *const rb_callable_method_entry_t)
         if !ZJITState::get_invariants().cme_patch_points.contains_key(&cme) {
             return;
         }
-        lock.take_barrier();
+        lock.barrier_and_disable_gc();
         let invariants = ZJITState::get_invariants();
         // Get the CMD's jumps and remove the entry from the map as it has been invalidated
         if let Some(patch_points) = invariants.cme_patch_points.remove(&cme) {
@@ -388,7 +388,13 @@ pub extern "C" fn rb_zjit_constant_state_changed(id: ID) {
         return;
     }
 
-    with_vm_lock(src_loc!(), || {
+    // Most constants that change have no ZJIT code depending on them,
+    // so only stop every Ractor when there are patch points to invalidate.
+    with_vm_lock_lazy_barrier(src_loc!(), |lock| {
+        if !ZJITState::get_invariants().constant_state_patch_points.contains_key(&id) {
+            return;
+        }
+        lock.barrier_and_disable_gc();
         let invariants = ZJITState::get_invariants();
         if let Some(patch_points) = invariants.constant_state_patch_points.remove(&id) {
             let cb = ZJITState::get_code_block();
@@ -585,7 +591,7 @@ pub extern "C" fn rb_zjit_invalidate_no_singleton_class(klass: VALUE) {
         if !needs_barrier {
             return;
         }
-        lock.take_barrier();
+        lock.barrier_and_disable_gc();
         let invariants = ZJITState::get_invariants();
         match invariants.no_singleton_class_patch_points.get_mut(&klass) {
             Some(patch_points) => {
