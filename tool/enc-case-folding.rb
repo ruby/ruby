@@ -196,12 +196,12 @@ class CaseFolding
     # CaseUnfold_12 + CaseUnfold_12_Locale
     name = "CaseUnfold_12"
     data = print_table(dest, name, mapping_data, name=>unfold[1], "#{name}_Locale"=>unfold_locale[1])
-    dest.print lookup_hash(name, "CodePointList2", data)
+    dest.print lookup_hash(name, "CodePointList3", data)
 
     # CaseUnfold_13
     name = "CaseUnfold_13"
     data = print_table(dest, name, mapping_data, name=>unfold[2])
-    dest.print lookup_hash(name, "CodePointList2", data)
+    dest.print lookup_hash(name, "CodePointList3", data)
 
     # TitleCase
     dest.print mapping_data.specials_output

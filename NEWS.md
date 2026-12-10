@@ -222,6 +222,8 @@ Note: We're only listing outstanding class updates.
       and is the writer for `String#bit_get`. [[Feature #22549]]
     * `String#bit_index` finds the next bit of a given value.
       [[Feature #22482]]
+    * Update Unicode to Version 18.0.0 and Emoji Version 18.0.
+      [[Feature #22010]] (also applies to Regexp)
     * `String#tr` now accept a Hash for multi-character replacement.
       [[Feature #22238]]
 
@@ -873,6 +875,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #21932]: https://bugs.ruby-lang.org/issues/21932
 [Feature #21951]: https://bugs.ruby-lang.org/issues/21951
 [Feature #21981]: https://bugs.ruby-lang.org/issues/21981
+[Feature #22010]: https://bugs.ruby-lang.org/issues/22010
 [Feature #22097]: https://bugs.ruby-lang.org/issues/22097
 [Feature #22118]: https://bugs.ruby-lang.org/issues/22118
 [Feature #22135]: https://bugs.ruby-lang.org/issues/22135
