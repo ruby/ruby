@@ -66,6 +66,24 @@ module ProcSpecs
       end
     end
 
+    MY_MULTILINE_PARAMS_LAMBDA_LINE = __LINE__ + 2
+    def self.my_multiline_params_lambda
+      ->(
+        a = 1,
+        b = 2
+      ) do
+        a + b
+      end
+    end
+
+    MY_MULTILINE_PARAMS_BRACE_LAMBDA_LINE = __LINE__ + 2
+    def self.my_multiline_params_brace_lambda
+      ->(a,
+         b) {
+        a + b
+      }
+    end
+
     MY_MULTILINE_PROC_NEW_LINE = __LINE__ + 2
     def self.my_multiline_proc_new
       Proc.new do
