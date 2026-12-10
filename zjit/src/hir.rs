@@ -6280,7 +6280,8 @@ impl Function {
                 // oversized callees to bail out early. Both guards must pass.
                 // Inlining a block whose non-local `return` can skip a `throw` saves an expensive
                 // interpreter re-entry, so skip the size and budget heuristics for it. This is
-                // bounded by the number of literal blocks passed to the methods inlined in this pass.
+                // bounded by the number of `yield`s to literal blocks in the methods inlined in this
+                // pass, since each of them inlines its own copy of the block.
                 if (throw_targets.is_none() && !self.should_inline(iseq, cme, insns_at_pass_start)) || !Self::can_inline(iseq) {
                     search_start = send_pos + 1;
                     continue;
@@ -6569,6 +6570,11 @@ impl Function {
         // A `throw` fires b_return and return for the frames it unwinds, as their `leave` would.
         // A direct return fires nothing, so keep the `throw` when a TracePoint may listen for them.
         if [block_pop.iseq, yielder.pop.iseq, local_state.iseq].into_iter().any(|iseq| unsafe { rb_zjit_iseq_return_traced_p(iseq) }) {
+            return None;
+        }
+
+        // The block needs a `throw` that becomes a Return, or there is nothing to skip
+        if !iseq_any_throw(block_pop.iseq, |throw_state, epc| block_throw_becomes_return(block_pop.iseq, throw_state, epc)) {
             return None;
         }
         Some(InlinedBlockThrowTargets { block_pop, yielder_pop: yielder.pop })
@@ -9411,6 +9417,31 @@ impl Display for FrameStatePrinter<'_> {
     }
 }
 
+/// Return true if a `throw` in an inlined block, with `throw_state` and `epc` just past it, is a
+/// non-local `return` that becomes a Return when the block has [InlinedBlockThrowTargets].
+/// Unwinding the block frame must not run an ensure clause.
+fn block_throw_becomes_return(iseq: IseqPtr, throw_state: u32, epc: u32) -> bool {
+    throw_state & VM_THROW_STATE_MASK == RUBY_TAG_RETURN
+        && throw_state & VM_THROW_NO_ESCAPE_FLAG == 0
+        && !unsafe { rb_zjit_iseq_ensure_covers_p(iseq, epc) }
+}
+
+/// Return true if `pred` is true for a `throw` in `iseq`, given its throw state and the index just past it
+fn iseq_any_throw(iseq: IseqPtr, pred: impl Fn(u32, u32) -> bool) -> bool {
+    let encoded_size = unsafe { rb_iseq_encoded_size(iseq) };
+    let mut insn_idx: u32 = 0;
+    while insn_idx < encoded_size {
+        let pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
+        let opcode = unsafe { rb_iseq_bare_opcode_at_pc(iseq, pc) } as u32;
+        let next_idx = insn_idx + insn_len(opcode as usize);
+        if opcode == YARVINSN_throw && pred(get_arg(pc, 0).as_u32(), next_idx) {
+            return true;
+        }
+        insn_idx = next_idx;
+    }
+    false
+}
+
 /// Get YARV instruction argument
 fn get_arg(pc: *const VALUE, arg_idx: isize) -> VALUE {
     unsafe { *(pc.offset(arg_idx + 1)) }
@@ -10808,11 +10839,8 @@ fn add_iseq_to_hir(
                     // In an inlined block, turn a non-local `return` into a Return when the frames it
                     // unwinds are part of this function. See inlined_block_throw_targets.
                     if let AddIseqMode::Inlined { throw_targets: Some(targets), .. } = mode {
-                        let is_return = throw_state & VM_THROW_STATE_MASK == RUBY_TAG_RETURN;
-                        let no_escape = throw_state & VM_THROW_NO_ESCAPE_FLAG != 0;
-                        // Unwinding the block frame must not run an ensure clause. `insn_idx` is
-                        // already past the throw.
-                        if is_return && !no_escape && !unsafe { rb_zjit_iseq_ensure_covers_p(iseq, insn_idx) } {
+                        // `insn_idx` is already past the throw
+                        if block_throw_becomes_return(iseq, throw_state, insn_idx) {
                             incr_counter!(inline_throw_count);
                             fun.push_insn(block, targets.block_pop.insn());
                             fun.push_insn(block, targets.yielder_pop.insn());

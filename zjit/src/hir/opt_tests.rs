@@ -30432,6 +30432,103 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_inline_block_with_only_break_obeys_inline_threshold() {
+        // The `break` stays a `throw`, so the block gets no exception to the inline threshold
+        set_inline_threshold(5);
+        eval(r"
+            def yielder = yield
+            def test(x)
+              yielder do
+                y = x + 1
+                break y if y > 10
+                y
+              end
+            end
+            test(1)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:CPtr = LoadSP
+          StoreField v15, :x@0x1000, v10
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, yielder@0x1010, cme:0x1018)
+          v27:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          PushInlineFrame :yielder, v27 (0x1040), num_args=0, block=0x1060
+          v34:CPtr = GetEP 0
+          v35:CInt64 = LoadField v34, :VM_ENV_DATA_INDEX_SPECVAL@0x1080
+          v36:CInt64[-4] = Const CInt64(-4)
+          v37:CInt64 = IntAnd v35, v36
+          v38:BasicObject = InvokeBlockIseqDirect (0x1060), v37
+          PopInlineFrame
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v38
+        ");
+    }
+
+    #[test]
+    fn test_inline_block_return_in_ensure_obeys_inline_threshold() {
+        // The `return` runs the block's ensure clause, so it stays a `throw`, and the block gets no
+        // exception to the inline threshold
+        set_inline_threshold(5);
+        eval(r"
+            def yielder = yield
+            def test(x)
+              yielder do
+                begin
+                  return x if x
+                ensure
+                  x = 1
+                end
+              end
+            end
+            test(1)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:CPtr = LoadSP
+          StoreField v15, :x@0x1000, v10
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, yielder@0x1010, cme:0x1018)
+          v29:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          PushInlineFrame :yielder, v29 (0x1040), num_args=0, block=0x1060
+          v36:CPtr = GetEP 0
+          v37:CInt64 = LoadField v36, :VM_ENV_DATA_INDEX_SPECVAL@0x1080
+          v38:CInt64[-4] = Const CInt64(-4)
+          v39:CInt64 = IntAnd v37, v38
+          v40:BasicObject = InvokeBlockIseqDirect (0x1060), v39
+          PopInlineFrame
+          v19:CPtr = LoadSP
+          v20:BasicObject = LoadField v19, :x@0x1000
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v40
+        ");
+    }
+
+    #[test]
     fn test_inline_block_return_with_traced_return_stays_throw() {
         // A TracePoint has listened for b_return, so leaving the block frame has to fire it.
         eval(r"
