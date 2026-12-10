@@ -2199,6 +2199,7 @@ unsafe extern "C" {
     pub fn rb_gc_location(obj: VALUE) -> VALUE;
     pub fn rb_gc_enable() -> VALUE;
     pub fn rb_gc_disable() -> VALUE;
+    pub fn rb_gc_count() -> usize;
     pub fn rb_gc_register_mark_object(object: VALUE);
     pub fn rb_gc_writebarrier(old: VALUE, young: VALUE);
     pub fn rb_class_get_superclass(klass: VALUE) -> VALUE;

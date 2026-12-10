@@ -2327,6 +2327,42 @@ fn test_compile_over_mem_size_by_temporary_memory_keeps_compiling() {
 }
 
 #[test]
+fn test_stub_hit_keeps_gc_enabled_only_for_uncompilable_callees() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    assert_snapshot!(inspect(r#"
+        # Compile each kaller with a function stub for its callee, which stays uncompiled
+        bodies = ["n", "n", "::RubyVM::ZJIT.induce_compile_failure!; n"]
+        bodies.each_with_index do |body, i|
+          eval "def callee#{i}(n) = (#{body})\ndef kaller#{i}(run) = run ? callee#{i}(1) : nil"
+          send(:"kaller#{i}", true)
+          3.times { send(:"kaller#{i}", false) }
+        end
+
+        # Compiling a callee at its stub hit disables the GC, and then leaves it as it was
+        kaller0(true)
+        enabled = !GC.disable
+        kaller1(true)
+        disabled = GC.enable
+
+        # A stub hit on a callee that failed to compile keeps the GC enabled, so it doesn't finish
+        # a lazy sweep. Leave garbage on every page so that a sweep step doesn't sweep them all.
+        # This depends on how the GC paces lazy sweeping and on when ZJIT profiles the interpreter.
+        # It only checks a performance property, so feel free to remove it if it goes flaky.
+        keep = []
+        200_000.times { |i| object = Object.new; keep << object if i.even? }
+        def stub_hit_while_sweeping
+          count = GC.count
+          Object.new while GC.count == count
+          [GC.latest_gc_info(:state), kaller2(true), GC.latest_gc_info(:state)]
+        end
+        # Compile it, since profiling the interpreter also disables the GC
+        3.times { stub_hit_while_sweeping }
+        [enabled, disabled, stub_hit_while_sweeping]
+    "#), @"[true, true, [:sweeping, 1, :sweeping]]");
+}
+
+#[test]
 fn test_no_ep_escape_side_exit_restores_locals_while_oom() {
     // A regression test for stub compilation failures on OOM. At the time of writing, functions
     // patched by NoEPEscape is unsafe to enter (FrameState used without_locals() which doesn't
