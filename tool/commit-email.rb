@@ -195,7 +195,7 @@ class << CommitEmail
   end
 
   def sendmail(to, from, mail)
-    IO.popen([*SENDMAIL.shellsplit, to], 'w') do |f|
+    IO.popen([*SENDMAIL.shellsplit, '-i', to], 'w') do |f|
       f.print(mail)
     end
     unless $?.success?
