@@ -6565,6 +6565,12 @@ impl Function {
             || unsafe { rb_zjit_iseq_ensure_covers_p(local_state.iseq, call_epc) } {
             return None;
         }
+
+        // A `throw` fires b_return and return for the frames it unwinds, as their `leave` would.
+        // A direct return fires nothing, so keep the `throw` when a TracePoint may listen for them.
+        if [block_pop.iseq, yielder.pop.iseq, local_state.iseq].into_iter().any(|iseq| unsafe { rb_zjit_iseq_return_traced_p(iseq) }) {
+            return None;
+        }
         Some(InlinedBlockThrowTargets { block_pop, yielder_pop: yielder.pop })
     }
 

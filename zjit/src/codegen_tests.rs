@@ -1521,6 +1521,28 @@ fn test_inline_block_return_from_nested_block() {
 }
 
 #[test]
+fn test_inline_block_return_fires_return_events() {
+    // Once a TracePoint has listened for them, b_return and return fire for the frames that a
+    // `return` in an inlined block leaves, although nothing invalidates code when it's enabled again.
+    assert_snapshot!(inspect(r#"
+        events = []
+        tp = TracePoint.new(:b_return, :return) do |tp|
+          events << [tp.event, tp.method_id] if [:yielder, :test].include?(tp.method_id)
+        end
+        tp.enable
+        tp.disable
+        def yielder = yield
+        def test(x) = (yielder { return x * 2 }; :no)
+        test(3)
+        test(3)
+        tp.enable
+        result = test(3)
+        tp.disable
+        [result, events]
+    "#), @"[6, [[:b_return, :test], [:return, :yielder], [:return, :test]]]");
+}
+
+#[test]
 fn test_inline_block_return_from_bmethod() {
     // The frame that calls `each` is a bmethod frame, not the block's local frame. Its ISEQ is a
     // block, which may also be called as a proc, so the return stays a throw. It returns from the

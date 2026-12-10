@@ -378,6 +378,16 @@ rb_zjit_iseq_ensure_covers_p(const rb_iseq_t *iseq, unsigned int epc)
     return false;
 }
 
+// Return true if leaving a frame of `iseq` may have to fire a return or b_return event: a TracePoint
+// for one of them has been enabled since the ISEQ was made, or one is targeted at the ISEQ. The
+// interpreter fires them at `leave`, and for a `throw` when it unwinds the frame.
+bool
+rb_zjit_iseq_return_traced_p(const rb_iseq_t *iseq)
+{
+    return iseq->aux.exec.local_hooks_cnt > 0 ||
+        (iseq->aux.exec.global_trace_events & (RUBY_EVENT_RETURN | RUBY_EVENT_B_RETURN)) != 0;
+}
+
 bool rb_zjit_cme_is_cfunc(const rb_callable_method_entry_t *me, const void *func);
 
 const struct rb_callable_method_entry_struct *
