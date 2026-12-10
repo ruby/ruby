@@ -2836,7 +2836,7 @@ class TestRactor < Test::Unit::TestCase
     x = [+"mutable"].freeze
     pr = nil.instance_exec { -> { x } }
     def pr.inspect = raise "inspect boom"
-    e = assert_unshareable([pr], /\Acannot make a shareable Proc because it can refer unshareable object/)
+    e = assert_unshareable([pr], /\Acannot make a shareable Proc because it can refer to an unshareable instance of /)
     assert_match(/from variable 'x' captured by \x23<Proc:/, e.detailed_message)
 
     pr2 = nil.instance_exec { y = 1; cb = -> { y }; y = 2; cb }
@@ -3067,7 +3067,7 @@ class TestRactor < Test::Unit::TestCase
     obj = nil.instance_exec { -> { x } }
     10.times { obj = [obj] }
 
-    e = assert_unshareable(obj, /\Acannot make a shareable Proc because it can refer unshareable object/)
+    e = assert_unshareable(obj, /\Acannot make a shareable Proc because it can refer to an unshareable instance of /)
     lines = e.detailed_message.lines[1..].map(&:chomp)
     assert_equal (0...9).map { |i| "  from Hash value at key :l#{i}" }, lines[0, 9]
     assert_equal "  ... 8 levels...", lines[9]
@@ -3076,7 +3076,7 @@ class TestRactor < Test::Unit::TestCase
     x_short = nested_hash(5, +"mutable", freeze: true)
     obj_short = nil.instance_exec { -> { x_short } }
     15.times { obj_short = [obj_short] }
-    e_short = assert_unshareable(obj_short, /\Acannot make a shareable Proc because it can refer unshareable object/)
+    e_short = assert_unshareable(obj_short, /\Acannot make a shareable Proc because it can refer to an unshareable instance of /)
     lines_short = e_short.detailed_message.lines[1..].map(&:chomp)
     assert_equal (0...5).map { |i| "  from Hash value at key :l#{i}" }, lines_short[0, 5]
     assert_match(/\A  from variable 'x_short' captured by \x23<Proc:/, lines_short[5])
@@ -3087,7 +3087,7 @@ class TestRactor < Test::Unit::TestCase
     x_deep = nested_hash(20, +"mutable", freeze: true)
     obj_deep = nil.instance_exec { -> { x_deep } }
     3.times { obj_deep = [obj_deep] }
-    e_deep = assert_unshareable(obj_deep, /\Acannot make a shareable Proc because it can refer unshareable object/)
+    e_deep = assert_unshareable(obj_deep, /\Acannot make a shareable Proc because it can refer to an unshareable instance of /)
     lines_deep = e_deep.detailed_message.lines[1..].map(&:chomp)
     assert_equal (0...9).map { |i| "  from Hash value at key :l#{i}" }, lines_deep[0, 9]
     assert_equal "  ... 11 levels...", lines_deep[9]
