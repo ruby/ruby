@@ -477,6 +477,17 @@ rb_fstring(VALUE str)
         return str;
 
     bare = BARE_STRING_P(str);
+
+    if (RB_UNLIKELY(RB_OBJ_SHAREABLE_P(str))) {
+        if (!bare) return str;
+
+        VALUE copy = str_new(rb_cString, RSTRING_PTR(str), RSTRING_LEN(str));
+        rb_enc_copy(copy, str);
+        ENC_CODERANGE_SET(copy, ENC_CODERANGE(str));
+        OBJ_FREEZE(copy);
+        return register_fstring(copy, false, false);
+    }
+
     if (!bare) {
         if (STR_EMBED_P(str)) {
             OBJ_FREEZE(str);
