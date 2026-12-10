@@ -5,7 +5,6 @@
 
 use std::ptr::NonNull;
 use crate::cruby::*;
-use crate::stats::zjit_alloc_bytes;
 
 pub type VirtualMem = VirtualMemory<sys::SystemAllocator>;
 
@@ -24,9 +23,6 @@ pub struct VirtualMemory<A: Allocator> {
 
     /// Size of this virtual memory region in bytes.
     region_size_bytes: usize,
-
-    /// mapped_region_bytes + zjit_alloc_size may not increase beyond this limit.
-    memory_limit_bytes: Option<usize>,
 
     /// Number of bytes per "page", memory protection permission can only be controlled at this
     /// granularity.
@@ -108,7 +104,7 @@ use WriteError::*;
 
 impl VirtualMem {
     /// Allocate a VirtualMem insntace with a requested size
-    pub fn alloc(exec_mem_bytes: usize, mem_bytes: Option<usize>) -> Self {
+    pub fn alloc(exec_mem_bytes: usize) -> Self {
         let virt_block: *mut u8 = unsafe { rb_jit_reserve_addr_space(exec_mem_bytes as u32) };
 
         // Memory protection syscalls need page-aligned addresses, so check it here. Assuming
@@ -124,7 +120,7 @@ impl VirtualMem {
             "Start of virtual address block should be page-aligned",
         );
 
-        Self::new(sys::SystemAllocator {}, page_size, NonNull::new(virt_block).unwrap(), exec_mem_bytes, mem_bytes)
+        Self::new(sys::SystemAllocator {}, page_size, NonNull::new(virt_block).unwrap(), exec_mem_bytes)
     }
 
     /// Reserve `size` bytes of address space below `INT32_MAX` for JITFrame
@@ -132,7 +128,7 @@ impl VirtualMem {
         let virt_block = unsafe { rb_zjit_reserve_low_addr_space(size) } as *mut u8;
         let virt_block = NonNull::new(virt_block)?;
         let page_size = unsafe { rb_jit_get_page_size() };
-        Some(Self::new(sys::SystemAllocator {}, page_size, virt_block, size, None))
+        Some(Self::new(sys::SystemAllocator {}, page_size, virt_block, size))
     }
 }
 
@@ -143,7 +139,6 @@ impl<A: Allocator> VirtualMemory<A> {
         page_size: u32,
         virt_region_start: NonNull<u8>,
         region_size_bytes: usize,
-        memory_limit_bytes: Option<usize>,
     ) -> Self {
         assert_ne!(0, page_size);
         let page_size_bytes = page_size as usize;
@@ -151,7 +146,6 @@ impl<A: Allocator> VirtualMemory<A> {
         Self {
             region_start: virt_region_start,
             region_size_bytes,
-            memory_limit_bytes,
             page_size_bytes,
             mapped_region_bytes: 0,
             current_write_page: None,
@@ -203,12 +197,7 @@ impl<A: Allocator> VirtualMemory<A> {
             let mapped_region_end = start.wrapping_add(self.mapped_region_bytes);
             let whole_region_end = start.wrapping_add(self.region_size_bytes);
             let alloc = &mut self.allocator;
-
-            // Ignore zjit_alloc_size() if self.memory_limit_bytes is None for testing
-            let mut required_region_bytes = page_addr + page_size - start as usize;
-            if self.memory_limit_bytes.is_some() {
-                required_region_bytes += zjit_alloc_bytes();
-            }
+            let required_region_bytes = page_addr + page_size - start as usize;
 
             assert!((start..=whole_region_end).contains(&mapped_region_end));
 
@@ -221,8 +210,7 @@ impl<A: Allocator> VirtualMemory<A> {
                 }
 
                 self.current_write_page = Some(page_addr);
-            } else if (start..whole_region_end).contains(&raw) &&
-                    required_region_bytes < self.memory_limit_bytes.unwrap_or(self.region_size_bytes) {
+            } else if (start..whole_region_end).contains(&raw) && required_region_bytes < self.region_size_bytes {
                 // Writing to a brand new page
                 let mapped_region_end_addr = mapped_region_end as usize;
                 let alloc_size = page_addr - mapped_region_end_addr + page_size;
@@ -264,13 +252,6 @@ impl<A: Allocator> VirtualMemory<A> {
         unsafe { raw.write(byte) };
 
         Ok(())
-    }
-
-    /// Return true if write_byte() can allocate a new page
-    pub fn can_allocate(&self) -> bool {
-        let memory_usage_bytes = self.mapped_region_bytes + zjit_alloc_bytes();
-        let memory_limit_bytes = self.memory_limit_bytes.unwrap_or(self.region_size_bytes);
-        memory_usage_bytes + self.page_size_bytes < memory_limit_bytes
     }
 
     /// Make all the code in the region writable. Call this before bulk writes (e.g. GC
@@ -444,7 +425,6 @@ pub mod tests {
             PAGE_SIZE.try_into().unwrap(),
             NonNull::new(mem_start as *mut u8).unwrap(),
             mem_size,
-            None,
         )
     }
 
