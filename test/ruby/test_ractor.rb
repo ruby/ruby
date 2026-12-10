@@ -235,6 +235,19 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_shareable_proc_unshareable_outer_variable_message
+    assert_ractor(<<~'RUBY')
+      obj = Object.new
+      def obj.inspect = raise("must not be called")
+      e = assert_raise(Ractor::IsolationError) do
+        Ractor.shareable_proc { obj }
+      end
+      assert_equal("cannot make a shareable Proc because it can refer to" \
+                   " an unshareable instance of Object from variable 'obj'",
+                   e.message)
+    RUBY
+  end
+
   # A cref created by instance_exec on an unshareable receiver is published to other
   # Ractors through a method defined under it.  Another Ractor's cref may point at it
   # after the method is gone, so the owner's local GC must not free it.
@@ -1631,7 +1644,7 @@ class TestRactor < Test::Unit::TestCase
 
   def test_ractor_new_raises_isolation_error_if_unshareable_outer_variables_are_accessed
     assert_ractor(<<~'RUBY')
-      assert_raise_with_message(Ractor::IsolationError, /unshareable object \[\]/) do
+      assert_raise_with_message(Ractor::IsolationError, /unshareable instance of Array/) do
         list = []
         Ractor.new { list }
       end
