@@ -897,6 +897,13 @@ EXPECTED
     end;
   end
 
+  def test_unpack_M_invalid_escape_coderange
+    s = "ab=ZZ\xFF".b.unpack1("M")
+    assert_equal("ab=ZZ\xFF".b, s)
+    assert_not_predicate(s, :ascii_only?)
+    assert_predicate("ab=ZZ".b.unpack1("M"), :ascii_only?)
+  end
+
   def test_pack_with_buffer
     buf = String.new(capacity: 100)
 
