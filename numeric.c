@@ -150,6 +150,9 @@ round_half_even(double x, double s)
 {
     double u, v, us, vs, f, d, uf;
 
+    /* fmod(Infinity, 2.0) below would yield NaN */
+    if (!isfinite(x)) return x;
+
     v = modf(x, &u);
     us = u * s;
     vs = v * s;
