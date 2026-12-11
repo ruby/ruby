@@ -6561,7 +6561,8 @@ impl Function {
     /// * the block frame, which is about to be inlined
     /// * the method frame that yields to the block. It must have been inlined with the block as
     ///   its literal block in this `inline_methods` pass.
-    /// * the block's local frame, which called the method
+    /// * the block's parent frame, which called the method. It's the block's local frame if a
+    ///   `return` can skip the `throw`.
     ///
     /// Like vm_throw_start() and vm_exec_handle_exception(), a `return` pops the first two frames and
     /// returns from the local frame. This gives up when popping a frame would run an ensure clause.
@@ -6581,18 +6582,18 @@ impl Function {
         // `return` returns from the local frame if it's a method frame whose ensure clause doesn't
         // cover the call, which is where `return_block` starts. A local frame without a caller is
         // not an inlined frame, so it's the frame of the ISEQ that this function compiles.
-        let local_state = self.frame_state_ref(yielder.pop.state);
+        let parent_state = self.frame_state_ref(yielder.pop.state);
         let call_epc = self.blocks[yielder.return_block].insn_idx;
-        let can_return = local_state.caller().is_none()
-            && unsafe { rb_get_iseq_body_type(local_state.iseq) } == ISEQ_TYPE_METHOD
-            && !unsafe { rb_zjit_iseq_ensure_covers_p(local_state.iseq, call_epc) };
-        // `break` resumes the local frame after the call, unless the catch table makes it an orphan
-        let break_target = unsafe { rb_zjit_iseq_break_lands_p(local_state.iseq, block_pop.iseq, call_epc) }
+        let can_return = parent_state.caller().is_none()
+            && unsafe { rb_get_iseq_body_type(parent_state.iseq) } == ISEQ_TYPE_METHOD
+            && !unsafe { rb_zjit_iseq_ensure_covers_p(parent_state.iseq, call_epc) };
+        // `break` resumes the parent frame after the call, unless the catch table makes it an orphan
+        let break_target = unsafe { rb_zjit_iseq_break_lands_p(parent_state.iseq, block_pop.iseq, call_epc) }
             .then_some(yielder.return_block);
 
         // A `throw` fires b_return and return for the frames it unwinds, as their `leave` would.
         // A direct return fires nothing, so keep the `throw` when a TracePoint may listen for them.
-        if [block_pop.iseq, yielder.pop.iseq, local_state.iseq].into_iter().any(|iseq| unsafe { rb_zjit_iseq_return_traced_p(iseq) }) {
+        if [block_pop.iseq, yielder.pop.iseq, parent_state.iseq].into_iter().any(|iseq| unsafe { rb_zjit_iseq_return_traced_p(iseq) }) {
             return None;
         }
 
