@@ -18,6 +18,7 @@ module JSON
           if Hash === obj
             object = object_class.new
             obj.each { |k, v| object[k] = v }
+            object.freeze if obj.frozen?
             obj = object
           end
           on_load.nil? ? obj : on_load.call(obj)
@@ -29,6 +30,7 @@ module JSON
           if Array === obj
             array = array_class.new
             obj.each { |v| array << v }
+            array.freeze if obj.frozen?
             obj = array
           end
           on_load.nil? ? obj : on_load.call(obj)
