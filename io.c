@@ -6049,6 +6049,9 @@ rb_io_close(VALUE io)
 {
     rb_io_t *fptr = io_close_fptr(io);
     if (fptr) fptr_waitpid(fptr, 0);
+    /* io may be a new IO referred to only from the caller, and the IO is
+     * freed with fptr if GC runs while closing. */
+    RB_GC_GUARD(io);
     return Qnil;
 }
 
