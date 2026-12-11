@@ -534,6 +534,9 @@ void rb_zjit_handle_weak_references(void *objspace); // in Rust
 static void
 zjit_weak_references_handle(void *ptr, void *objspace)
 {
+    // If there are multiple Ractors, shareable weakref handling need to be skipped until global GC.
+    if (!rb_gc_during_global_gc_p() && !rb_gc_single_objspace_p()) return;
+
     rb_zjit_handle_weak_references(objspace);
 }
 
@@ -550,6 +553,8 @@ rb_zjit_weak_references_new(void)
 {
     VALUE obj = TypedData_Wrap_Struct(0, &zjit_weak_references_type, NULL);
     rb_gc_declare_weak_references(obj);
+    // The weakref values are all shareable, so this is okay.
+    RB_OBJ_SET_SHAREABLE(obj);
     return obj;
 }
 
