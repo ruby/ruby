@@ -26,6 +26,7 @@
 #include "internal/object.h"
 #include "internal/rational.h"
 #include "internal/string.h"
+#include "ruby/ractor.h"
 #include "ruby_assert.h"
 
 #define ZERO INT2FIX(0)
@@ -2815,7 +2816,7 @@ Init_Complex(void)
                     f_complex_new_bang2(rb_cComplex, ZERO, ONE));
 
 #if !USE_FLONUM
-    rb_vm_register_global_object(RFLOAT_0 = DBL2NUM(0.0));
+    rb_vm_register_global_object(RFLOAT_0 = RB_OBJ_SET_SHAREABLE(DBL2NUM(0.0)));
 #endif
 
     rb_provide("complex.so");	/* for backward compatibility */
