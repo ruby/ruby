@@ -298,8 +298,8 @@ releases.
 
 ### The following bundled gems are promoted from default gems.
 
-* prism 2.2.0
-  * 1.7.0 to [v1.8.0][prism-v1.8.0], [v1.8.1][prism-v1.8.1], [v1.9.0][prism-v1.9.0], [v2.0.0.rc1][prism-v2.0.0.rc1], [v2.0.0.rc2][prism-v2.0.0.rc2], [v2.0.0][prism-v2.0.0], [v2.1.0][prism-v2.1.0], [v2.2.0][prism-v2.2.0]
+* prism 2.3.0
+  * 1.7.0 to [v1.8.0][prism-v1.8.0], [v1.8.1][prism-v1.8.1], [v1.9.0][prism-v1.9.0], [v2.0.0.rc1][prism-v2.0.0.rc1], [v2.0.0.rc2][prism-v2.0.0.rc2], [v2.0.0][prism-v2.0.0], [v2.1.0][prism-v2.1.0], [v2.2.0][prism-v2.2.0], [v2.3.0][prism-v2.3.0]
 * tsort 0.2.0
 * win32-registry 0.1.2
 
@@ -920,6 +920,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [prism-v2.0.0]: https://github.com/ruby/prism/releases/tag/v2.0.0
 [prism-v2.1.0]: https://github.com/ruby/prism/releases/tag/v2.1.0
 [prism-v2.2.0]: https://github.com/ruby/prism/releases/tag/v2.2.0
+[prism-v2.3.0]: https://github.com/ruby/prism/releases/tag/v2.3.0
 [RubyGems-v4.0.4]: https://github.com/ruby/rubygems/releases/tag/v4.0.4
 [RubyGems-v4.0.5]: https://github.com/ruby/rubygems/releases/tag/v4.0.5
 [RubyGems-v4.0.6]: https://github.com/ruby/rubygems/releases/tag/v4.0.6
