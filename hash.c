@@ -6873,8 +6873,9 @@ env_rassoc(VALUE dmy, VALUE obj)
     obj = rb_check_string_type(obj);
     if (NIL_P(obj)) return Qnil;
 
-    VALUE result = Qnil;
+    VALUE name = Qnil;
 
+    rb_encoding *enc = env_encoding();
     ENV_LOCKING() {
         char **env = GET_ENVIRON(environ);
 
@@ -6884,7 +6885,7 @@ env_rassoc(VALUE dmy, VALUE obj)
             if (s++) {
                 rb_len_t len = strlen(s);
                 if (RSTRING_LEN(obj) == len && strncmp(s, RSTRING_PTR(obj), len) == 0) {
-                    result = rb_assoc_new(rb_str_new(p, s-p-1), obj);
+                    name = rb_str_new(p, s-p-1);
                     break;
                 }
             }
@@ -6893,7 +6894,8 @@ env_rassoc(VALUE dmy, VALUE obj)
         FREE_ENVIRON(environ);
     }
 
-    return result;
+    if (NIL_P(name)) return Qnil;
+    return rb_assoc_new(env_str_encode(name, enc), obj);
 }
 
 /*
