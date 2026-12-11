@@ -2380,6 +2380,23 @@ bary_mul_gmp(BDIGIT *zds, size_t zn, const BDIGIT *xds, size_t xn, const BDIGIT 
     mpz_clear(z);
 }
 
+struct big_mul_struct {
+    BDIGIT *zds;
+    size_t zn;
+    const BDIGIT *xds;
+    size_t xn;
+    const BDIGIT *yds;
+    size_t yn;
+};
+
+static void *
+bary_mul_gmp_nogvl(void *ptr)
+{
+    struct big_mul_struct *bms = ptr;
+    bary_mul_gmp(bms->zds, bms->zn, bms->xds, bms->xn, bms->yds, bms->yn);
+    return NULL;
+}
+
 VALUE
 rb_big_mul_gmp(VALUE x, VALUE y)
 {
@@ -2545,6 +2562,7 @@ bary_mul_karatsuba_branch(BDIGIT *zds, size_t zn, const BDIGIT *xds, size_t xn, 
   normal:
     if (xds == yds && xn == yn) {
         bary_sq_fast(zds, zn, xds, xn);
+        rb_thread_check_ints();
     }
     else {
         bary_short_mul(zds, zn, xds, xn, yds, yn);
@@ -2605,6 +2623,11 @@ bary_mul(BDIGIT *zds, size_t zn, const BDIGIT *xds, size_t xn, const BDIGIT *yds
     }
 
 #if USE_GMP
+    if (xn > 10000 && yn > 10000) {
+        struct big_mul_struct bms = { zds, zn, xds, xn, yds, yn };
+        rb_nogvl(bary_mul_gmp_nogvl, &bms, NULL, NULL, RB_NOGVL_OFFLOAD_SAFE);
+        return;
+    }
     bary_mul_gmp(zds, zn, xds, xn, yds, yn);
 #else
     bary_mul_toom3_start(zds, zn, xds, xn, yds, yn, NULL, 0);

@@ -761,6 +761,16 @@ class TestBignum < Test::Unit::TestCase
     end
   end
 
+  def test_interrupt_during_pow
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
+    begin;
+      require "timeout"
+      t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      assert_raise(Timeout::Error) { Timeout.timeout(0.1) { 10 ** 500_000_000 } }
+      assert_operator(Process.clock_gettime(Process::CLOCK_MONOTONIC) - t, :<, 10)
+    end;
+  end
+
   def test_too_big_to_s
     if Bug::Integer.fixnum?(big = 2**31-1)
       return
