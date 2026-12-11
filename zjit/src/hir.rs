@@ -1012,8 +1012,8 @@ impl InlineFramePop {
 }
 
 /// A method frame inlined with a literal block that may throw. If the block is inlined in the
-/// same `inline_methods` pass, a non-local `return` from the block can pop the frame without
-/// a `throw`.
+/// same `inline_methods` pass, a `break` or non-local `return` from the block can pop the frame
+/// without a `throw`.
 #[derive(Clone, Copy)]
 struct InlinedYielder {
     /// The literal block passed to the method
@@ -6538,7 +6538,7 @@ impl Function {
 
                 // The callee's `yield`s to a literal block are InvokeBlockIseqDirect already.
                 // If the block may throw, inline it in this pass, while the frames that its
-                // non-local `return` unwinds are known.
+                // `break` or non-local `return` unwinds are known.
                 if throwing_blockiseq.is_some() {
                     worklist.extend((pre_blocks_len..self.blocks.len()).map(BlockId::from).filter(|&b| b != continuation));
                 }
