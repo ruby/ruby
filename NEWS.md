@@ -319,7 +319,7 @@ They are still available on rubygems.org and can be installed with
   * 3.5.1 to [v3.6.0][date-v3.6.0]
 * delegate 0.7.0
   * 0.6.1 to [v0.7.0][delegate-v0.7.0]
-* digest 3.3.0
+* digest 3.3.1
   * 3.2.1 to [v3.3.0][digest-v3.3.0]
 * erb 6.1.0
   * 6.0.1 to [v6.0.1.1][erb-v6.0.1.1], [v6.0.2][erb-v6.0.2], [v6.0.3][erb-v6.0.3], [v6.0.4][erb-v6.0.4], [v6.0.5][erb-v6.0.5], [v6.0.6][erb-v6.0.6], [v6.0.7][erb-v6.0.7]
