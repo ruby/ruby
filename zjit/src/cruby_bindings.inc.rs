@@ -1279,6 +1279,23 @@ pub struct rb_iseq_parameters {
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
+pub union rb_iseq_param_word {
+    pub bits: u64,
+    pub packed: rb_iseq_param_word__bindgen_ty_1,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct rb_iseq_param_word__bindgen_ty_1 {
+    pub tag: u8,
+    pub flags: rb_iseq_param_flags,
+    pub lead_num: u8,
+    pub post_num: u8,
+    pub size: u8,
+    pub block_start: u8,
+    pub unused: u8,
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
 pub union rb_iseq_constant_body__bindgen_ty_1 {
     pub info: *const iseq_insn_info,
     pub node_ids: *const u8,
@@ -2107,7 +2124,7 @@ pub struct zjit_jit_frame {
 pub type rb_iseq_callback = ::std::option::Option<
     unsafe extern "C" fn(arg1: *const rb_iseq_t, arg2: *mut ::std::os::raw::c_void),
 >;
-pub const ISEQ_BODY_OFFSET_OUTER_VARIABLES: zjit_struct_offsets = 200;
+pub const ISEQ_BODY_OFFSET_OUTER_VARIABLES: zjit_struct_offsets = 168;
 pub const RUBY_OFFSET_THREAD_RACTOR: zjit_struct_offsets = 24;
 pub type zjit_struct_offsets = u32;
 #[repr(C)]

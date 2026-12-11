@@ -2816,10 +2816,9 @@ vm_call_iseq_setup_normal_0start(rb_execution_context_t *ec, rb_control_frame_t 
     return vm_call_iseq_setup_normal(ec, cfp, calling, vm_cc_cme(cc), 0, param, local);
 }
 
-bool
-rb_simple_iseq_p(const rb_iseq_t *iseq)
+static inline bool
+simple_param_flags_p(const struct rb_iseq_param_flags flags)
 {
-    const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
     return flags.has_opt == FALSE &&
            flags.has_rest == FALSE &&
            flags.has_post == FALSE &&
@@ -2829,6 +2828,12 @@ rb_simple_iseq_p(const rb_iseq_t *iseq)
            flags.forwardable == FALSE &&
            flags.has_block == FALSE &&
            flags.accepts_no_block == FALSE;
+}
+
+bool
+rb_simple_iseq_p(const rb_iseq_t *iseq)
+{
+    return simple_param_flags_p(iseq_param_flags(ISEQ_BODY(iseq)));
 }
 
 bool
@@ -4294,7 +4299,7 @@ vm_call_bmethod_body(rb_execution_context_t *ec, struct rb_calling_info *calling
     return val;
 }
 
-static int vm_callee_setup_block_arg(rb_execution_context_t *ec, struct rb_calling_info *calling, const struct rb_callinfo *ci, const rb_iseq_t *iseq, VALUE *argv, const enum arg_setup_type arg_setup_type);
+ALWAYS_INLINE(static int vm_callee_setup_block_arg(rb_execution_context_t *ec, struct rb_calling_info *calling, const struct rb_callinfo *ci, const rb_iseq_t *iseq, VALUE *argv, const enum arg_setup_type arg_setup_type));
 
 static VALUE
 vm_call_iseq_bmethod(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct rb_calling_info *calling)
@@ -5652,43 +5657,50 @@ vm_callee_setup_block_arg_arg0_check(VALUE *argv)
     return ary;
 }
 
+ALWAYS_INLINE(static int vm_callee_setup_simple_block_arg(rb_execution_context_t *ec, struct rb_calling_info *calling, const struct rb_callinfo *ci, const rb_iseq_t *iseq, VALUE *argv, const enum arg_setup_type arg_setup_type, const struct rb_iseq_param_flags flags, const int lead_num));
+static int
+vm_callee_setup_simple_block_arg(rb_execution_context_t *ec, struct rb_calling_info *calling, const struct rb_callinfo *ci, const rb_iseq_t *iseq, VALUE *argv, const enum arg_setup_type arg_setup_type,
+                                 const struct rb_iseq_param_flags flags, const int lead_num)
+{
+    rb_control_frame_t *cfp = ec->cfp;
+    VALUE arg0;
+
+    CALLER_SETUP_ARG(cfp, calling, ci, lead_num);
+
+    if (arg_setup_type == arg_setup_block &&
+        calling->argc == 1 &&
+        flags.has_lead &&
+        !flags.ambiguous_param0 &&
+        !NIL_P(arg0 = vm_callee_setup_block_arg_arg0_check(argv))) {
+        calling->argc = vm_callee_setup_block_arg_arg0_splat(iseq, argv, arg0);
+    }
+
+    if (calling->argc != lead_num) {
+        if (arg_setup_type == arg_setup_block) {
+            if (calling->argc < lead_num) {
+                vm_fill_nil(argv + calling->argc, lead_num - calling->argc);
+                calling->argc = lead_num; /* fill rest parameters */
+            }
+            else if (calling->argc > lead_num) {
+                calling->argc = lead_num; /* simply truncate arguments */
+            }
+        }
+        else {
+            argument_arity_error(ec, iseq, NULL, calling->argc, lead_num, lead_num);
+        }
+    }
+
+    return 0;
+}
+
 static int
 vm_callee_setup_block_arg(rb_execution_context_t *ec, struct rb_calling_info *calling, const struct rb_callinfo *ci, const rb_iseq_t *iseq, VALUE *argv, const enum arg_setup_type arg_setup_type)
 {
     vm_check_stack_overflow(ec->cfp, iseq, argv);
 
-    if (rb_simple_iseq_p(iseq)) {
-        rb_control_frame_t *cfp = ec->cfp;
-        VALUE arg0;
-        const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
-        const int lead_num = iseq_param_lead_num(ISEQ_BODY(iseq));
-
-        CALLER_SETUP_ARG(cfp, calling, ci, lead_num);
-
-        if (arg_setup_type == arg_setup_block &&
-            calling->argc == 1 &&
-            flags.has_lead &&
-            !flags.ambiguous_param0 &&
-            !NIL_P(arg0 = vm_callee_setup_block_arg_arg0_check(argv))) {
-            calling->argc = vm_callee_setup_block_arg_arg0_splat(iseq, argv, arg0);
-        }
-
-        if (calling->argc != lead_num) {
-            if (arg_setup_type == arg_setup_block) {
-                if (calling->argc < lead_num) {
-                    vm_fill_nil(argv + calling->argc, lead_num - calling->argc);
-                    calling->argc = lead_num; /* fill rest parameters */
-                }
-                else if (calling->argc > lead_num) {
-                    calling->argc = lead_num; /* simply truncate arguments */
-                }
-            }
-            else {
-                argument_arity_error(ec, iseq, NULL, calling->argc, lead_num, lead_num);
-            }
-        }
-
-        return 0;
+    const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
+    if (simple_param_flags_p(flags)) {
+        return vm_callee_setup_simple_block_arg(ec, calling, ci, iseq, argv, arg_setup_type, flags, iseq_param_lead_num(ISEQ_BODY(iseq)));
     }
     else {
         return setup_parameters_complex(ec, iseq, calling, ci, argv, arg_setup_type);
@@ -5714,6 +5726,7 @@ vm_yield_setup_args(rb_execution_context_t *ec, const rb_iseq_t *iseq, const int
 
 /* ruby iseq -> ruby block */
 
+ALWAYS_INLINE(static VALUE vm_invoke_iseq_block_with_cref(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, struct rb_calling_info *calling, const struct rb_callinfo *ci, bool is_lambda, VALUE block_handler, const rb_cref_t *cref));
 static VALUE
 vm_invoke_iseq_block_with_cref(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp,
                                struct rb_calling_info *calling, const struct rb_callinfo *ci,
@@ -5721,10 +5734,21 @@ vm_invoke_iseq_block_with_cref(rb_execution_context_t *ec, rb_control_frame_t *r
 {
     const struct rb_captured_block *captured = VM_BH_TO_ISEQ_BLOCK(block_handler);
     const rb_iseq_t *iseq = rb_iseq_check(captured->code.iseq);
-    const int arg_size = iseq_param_size(ISEQ_BODY(iseq));
+    const union rb_iseq_param_word param = ISEQ_BODY(iseq)->param;
     VALUE * const rsp = GET_SP() - calling->argc;
     VALUE * const argv = rsp;
-    int opt_pc = vm_callee_setup_block_arg(ec, calling, ci, iseq, argv, is_lambda ? arg_setup_method : arg_setup_block);
+    const enum arg_setup_type arg_setup_type = is_lambda ? arg_setup_method : arg_setup_block;
+    int arg_size, opt_pc;
+
+    if ((param.bits & 1) && simple_param_flags_p(param.packed.flags)) {
+        vm_check_stack_overflow(ec->cfp, iseq, argv);
+        arg_size = param.packed.size;
+        opt_pc = vm_callee_setup_simple_block_arg(ec, calling, ci, iseq, argv, arg_setup_type, param.packed.flags, param.packed.lead_num);
+    }
+    else {
+        arg_size = iseq_param_size(ISEQ_BODY(iseq));
+        opt_pc = vm_callee_setup_block_arg(ec, calling, ci, iseq, argv, arg_setup_type);
+    }
     int frame_flag = VM_FRAME_MAGIC_BLOCK | (is_lambda ? VM_FRAME_FLAG_LAMBDA : 0);
 
     SET_SP(rsp);

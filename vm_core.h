@@ -513,6 +513,7 @@ struct rb_iseq_param_flags {
     bool forwardable: 1;
     bool accepts_no_block: 1;
 };
+STATIC_ASSERT(sizeof_iseq_param_flags, sizeof(struct rb_iseq_param_flags) == sizeof(uint16_t));
 
 struct rb_iseq_param_keyword {
     int num;
@@ -551,6 +552,25 @@ struct rb_iseq_parameters {
     const struct rb_iseq_param_keyword *keyword;
 };
 
+union rb_iseq_param_word {
+    uint64_t bits;
+    struct {
+#ifndef WORDS_BIGENDIAN
+        uint8_t tag; /* Holds the lowest bit of bits, set only in this form. */
+#endif
+        struct rb_iseq_param_flags flags;
+        uint8_t lead_num;
+        uint8_t post_num;
+        uint8_t size;
+        uint8_t block_start;
+        uint8_t unused;
+#ifdef WORDS_BIGENDIAN
+        uint8_t tag;
+#endif
+    } packed;
+};
+STATIC_ASSERT(sizeof_iseq_param_word, sizeof(union rb_iseq_param_word) == sizeof(uint64_t));
+
 struct rb_iseq_constant_body {
     unsigned int iseq_size;
     unsigned int stack_max; /* for stack overflow check */
@@ -579,7 +599,7 @@ struct rb_iseq_constant_body {
      *  size         = M+N+O+(*1)+K+(K?1)+(**1)+(&1) // parameter size.
      */
 
-    struct rb_iseq_parameters param;
+    union rb_iseq_param_word param;
 
     rb_iseq_location_t location;
 
@@ -655,46 +675,58 @@ struct rb_iseq_constant_body {
 };
 
 #if defined(__linux__) || defined(__APPLE__)
-// It's best if `rb_iseq_constant_body` remains 256B or smaller, because
-// Ruby is very commonly used with jemalloc, and past 256B it uses 64B of spacing,
-// so going just 1B over 256 would increase memory usage by 64B per iseq.
-STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 256);
+// It's best if `rb_iseq_constant_body` remains 224B or smaller, because
+// Ruby is very commonly used with jemalloc, whose next size class is 256B,
+// so going just 1B over 224 would increase memory usage by 32B per iseq.
+STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 224);
 #endif
+
+static inline bool
+iseq_param_ext_p(const struct rb_iseq_constant_body *body)
+{
+    return !(body->param.bits & 1);
+}
+
+static inline struct rb_iseq_parameters *
+iseq_param_ext(const struct rb_iseq_constant_body *body)
+{
+    return (struct rb_iseq_parameters *)(uintptr_t)body->param.bits;
+}
 
 static inline struct rb_iseq_param_flags *
 iseq_param_flags_ptr(struct rb_iseq_constant_body *body)
 {
-    return &body->param.flags;
+    return iseq_param_ext_p(body) ? &iseq_param_ext(body)->flags : &body->param.packed.flags;
 }
 
 static inline struct rb_iseq_param_flags
 iseq_param_flags(const struct rb_iseq_constant_body *body)
 {
-    return body->param.flags;
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->flags : body->param.packed.flags;
 }
 
 static inline unsigned int
 iseq_param_size(const struct rb_iseq_constant_body *body)
 {
-    return body->param.size;
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->size : body->param.packed.size;
 }
 
 static inline int
 iseq_param_lead_num(const struct rb_iseq_constant_body *body)
 {
-    return body->param.lead_num;
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->lead_num : body->param.packed.lead_num;
 }
 
 static inline int
 iseq_param_opt_num(const struct rb_iseq_constant_body *body)
 {
-    return body->param.opt_num;
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->opt_num : 0;
 }
 
 static inline int
 iseq_param_post_num(const struct rb_iseq_constant_body *body)
 {
-    return body->param.post_num;
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->post_num : body->param.packed.post_num;
 }
 
 static inline int
@@ -712,24 +744,25 @@ iseq_param_post_start(const struct rb_iseq_constant_body *body)
 static inline int
 iseq_param_block_start(const struct rb_iseq_constant_body *body)
 {
-    return body->param.block_start;
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->block_start : body->param.packed.block_start;
 }
 
 static inline const VALUE *
 iseq_param_opt_table(const struct rb_iseq_constant_body *body)
 {
-    return body->param.opt_table;
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->opt_table : NULL;
 }
 
 static inline const struct rb_iseq_param_keyword *
 iseq_param_keyword(const struct rb_iseq_constant_body *body)
 {
-    return body->param.keyword;
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->keyword : NULL;
 }
 
 struct rb_iseq_parameters *rb_iseq_param_unpack(struct rb_iseq_constant_body *body);
 void rb_iseq_param_get(const struct rb_iseq_constant_body *body, struct rb_iseq_parameters *param);
 void rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_parameters *param);
+void rb_iseq_param_pack(struct rb_iseq_constant_body *body);
 
 /* T_IMEMO/iseq */
 /* typedef rb_iseq_t is in method.h */
