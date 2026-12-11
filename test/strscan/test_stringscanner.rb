@@ -962,6 +962,20 @@ module StringScannerTests
     assert_equal(11, s.pos)
   end
 
+  def test_string_pattern_in_the_middle_of_character
+    # "\x83\x5C" is one character in Shift_JIS and its second byte is "\\".
+    str = "a\x83\x5Cb\\c\x83\x5C".dup.force_encoding("Shift_JIS")
+    s = create_string_scanner(str)
+    assert_equal(5, s.exist?("\\"))
+    assert_equal(str.byteslice(0, 5), s.check_until("\\"))
+    assert_equal(5, s.search_full("\\", false, false))
+    assert_equal(5, s.skip_until("\\"))
+    assert_equal(5, s.pos)
+    assert_nil(s.exist?("\\"))
+    assert_nil(s.scan_until("\\"))
+    assert_equal(5, s.pos)
+  end
+
   def test_peek
     s = create_string_scanner("test string")
     assert_equal("test st", s.peek(7))

@@ -878,12 +878,22 @@ strscan_do_scan(VALUE self, VALUE pattern, int succptr, int getstr, int headonly
         }
         else {
             rb_encoding *enc = rb_enc_check(p->str, pattern);
-            rb_len_t pos = rb_memsearch(RSTRING_PTR(pattern), RSTRING_LEN(pattern),
-                                        CURPTR(p), S_RESTLEN(p), enc);
-            if (pos == -1) {
-                return Qnil;
+            const char *search = CURPTR(p);
+            rb_len_t pos, offset = 0;
+            for (;;) {
+                const char *head;
+                pos = rb_memsearch(RSTRING_PTR(pattern), RSTRING_LEN(pattern),
+                                   search, S_RESTLEN(p) - offset, enc);
+                if (pos == -1) {
+                    return Qnil;
+                }
+                head = rb_enc_right_char_head(search, search + pos, S_PEND(p), enc);
+                if (head == search + pos) break;
+                /* matched in the middle of a character */
+                offset += head - search;
+                search = head;
             }
-            set_registers(p, pos, RSTRING_LEN(pattern));
+            set_registers(p, offset + pos, RSTRING_LEN(pattern));
         }
     }
 
