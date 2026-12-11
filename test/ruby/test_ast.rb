@@ -594,6 +594,16 @@ class TestAst < Test::Unit::TestCase
     assert_equal(:LASGN, body.type)
   end
 
+  def test_scope_local_variables_of_regexp_named_capture_under_gc_stress
+    # Names not interned yet, so interning each of them allocates while the
+    # names of the Regexp made from the literal are walked.
+    names = (1..20).map {|i| "ast_named_capture_#{i}"}
+    src = "/#{names.map {|n| "(?<#{n}>.)?"}.join}/ =~ ''"
+    node = EnvUtil.under_gc_stress {RubyVM::AbstractSyntaxTree.parse(src)}
+    lv, = *node.children
+    assert_equal(names, lv.map(&:to_s))
+  end
+
   def test_call
     node = RubyVM::AbstractSyntaxTree.parse("nil.foo")
     _, _, body = *node.children
