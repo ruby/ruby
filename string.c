@@ -14287,6 +14287,7 @@ rb_str_lstrip_bang(int argc, VALUE *argv, VALUE str)
         memmove(start, start + loffset, len);
         STR_SET_LEN(str, len);
         TERM_FILL(start+len, rb_enc_mbminlen(enc));
+        if (argc > 0 && ENC_CODERANGE(str) != ENC_CODERANGE_7BIT) ENC_CODERANGE_CLEAR(str);
         return str;
     }
     return Qnil;
@@ -14440,6 +14441,7 @@ rb_str_rstrip_bang(int argc, VALUE *argv, VALUE str)
 
         STR_SET_LEN(str, len);
         TERM_FILL(start+len, rb_enc_mbminlen(enc));
+        if (argc > 0 && ENC_CODERANGE(str) != ENC_CODERANGE_7BIT) ENC_CODERANGE_CLEAR(str);
         return str;
     }
     return Qnil;
@@ -14551,6 +14553,7 @@ rb_str_strip_bang(int argc, VALUE *argv, VALUE str)
         }
         STR_SET_LEN(str, len);
         TERM_FILL(start+len, rb_enc_mbminlen(enc));
+        if (argc > 0 && ENC_CODERANGE(str) != ENC_CODERANGE_7BIT) ENC_CODERANGE_CLEAR(str);
         return str;
     }
     return Qnil;
