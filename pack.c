@@ -931,7 +931,8 @@ pack_pack(rb_execution_context_t *ec, VALUE ary, VALUE fmt, VALUE buffer)
     }
     switch (enc_info) {
       case 1:
-        ENCODING_CODERANGE_SET(res, rb_usascii_encindex(), ENC_CODERANGE_7BIT);
+        ENCODING_CODERANGE_SET(res, rb_usascii_encindex(),
+                               align_base ? ENC_CODERANGE_UNKNOWN : ENC_CODERANGE_7BIT);
         break;
       case 2:
         rb_enc_set_index(res, rb_utf8_encindex());
