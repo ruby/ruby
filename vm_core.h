@@ -403,7 +403,8 @@ enum lvar_state {
 };
 
 /* Lazily-allocated per-iseq variable data. NULL when unused (the common case:
- * no coverage, no script_lines, no flip-flops, no disassembly). */
+ * no coverage, no script_lines, no flip-flops, no disassembly, no catch table,
+ * no outer variables). Read through the NULL-safe accessors in iseq.h. */
 struct rb_iseq_variable {
     rb_snum_t flip_count;
     VALUE script_lines;
@@ -411,6 +412,10 @@ struct rb_iseq_variable {
     VALUE pc2branchindex;
     VALUE *original_iseq;
     const struct rb_iseq_struct *mandatory_only_iseq;
+
+    /* Set at compile/load time for few ISeqs: */
+    struct iseq_catch_table *catch_table;
+    struct rb_id_table *outer_variables;
 };
 
 typedef uint16_t rb_iseq_events_t;
@@ -606,9 +611,6 @@ struct rb_iseq_constant_body {
         uint8_t single[sizeof(uint8_t *)];
     } lvar_states;
 
-    /* catch table */
-    struct iseq_catch_table *catch_table;
-
     /* for child iseq */
     const struct rb_iseq_struct *parent_iseq;
     struct rb_iseq_struct *local_iseq; /* local_iseq->flip_cnt can be modified */
@@ -639,8 +641,6 @@ struct rb_iseq_constant_body {
         iseq_bits_t * list; /* Find references for GC */
         iseq_bits_t single;
     } mark_bits;
-
-    struct rb_id_table *outer_variables;
 
 #if USE_YJIT || USE_ZJIT
     // Number of calls on jit_exec()

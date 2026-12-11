@@ -4056,7 +4056,7 @@ pm_compile_call(rb_iseq_t *iseq, const pm_call_node_t *call_node, LINK_ANCHOR *c
         PUSH_SEND_R(ret, location, method_id, INT2FIX(orig_argc), block_iseq, INT2FIX(flags), kw_arg);
     }
 
-    if (block_iseq && ISEQ_BODY(block_iseq)->catch_table) {
+    if (block_iseq && ISEQ_CATCH_TABLE(block_iseq)) {
         pm_compile_retry_end_label(iseq, ret, retry_end_l);
         PUSH_CATCH_ENTRY(CATCH_TYPE_BREAK, start, retry_end_l, block_iseq, retry_end_l);
     }

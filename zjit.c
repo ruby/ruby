@@ -39,7 +39,6 @@ STATIC_ASSERT(pointer_tagging_scheme, USE_FLONUM);
 
 enum zjit_struct_offsets {
     ISEQ_BODY_OFFSET_PARAM = offsetof(struct rb_iseq_constant_body, param),
-    ISEQ_BODY_OFFSET_OUTER_VARIABLES = offsetof(struct rb_iseq_constant_body, outer_variables),
     RUBY_OFFSET_THREAD_RACTOR = offsetof(rb_thread_t, ractor),
 };
 
@@ -180,6 +179,13 @@ rb_zjit_iseq_set_jit_entry(const rb_iseq_t *iseq, void *code_ptr)
 }
 
 extern VALUE *rb_vm_base_ptr(struct rb_control_frame_struct *cfp);
+
+// The iseq's outer_variables table, or NULL when it has none.
+struct rb_id_table *
+rb_zjit_iseq_outer_variables(const rb_iseq_t *iseq)
+{
+    return ISEQ_OUTER_VARIABLES(iseq);
+}
 
 // Convert a given ISEQ's instructions to zjit_* instructions
 void
@@ -369,7 +375,7 @@ rb_zjit_local_id(const rb_iseq_t *iseq, unsigned idx)
 bool
 rb_zjit_iseq_ensure_covers_p(const rb_iseq_t *iseq, unsigned int epc)
 {
-    const struct iseq_catch_table *ct = ISEQ_BODY(iseq)->catch_table;
+    const struct iseq_catch_table *ct = ISEQ_CATCH_TABLE(iseq);
     if (!ct) return false;
     for (unsigned int i = 0; i < ct->size; i++) {
         const struct iseq_catch_table_entry *entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
