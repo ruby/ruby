@@ -1424,7 +1424,7 @@ fn test_inline_block_break_and_return_in_same_block() {
 #[test]
 fn test_inline_block_break_from_nested_block() {
     with_inlining(|| {
-        assert_snapshot!(assert_compiles_allowing_exits("
+        assert_snapshot!(assert_inlines_throw("
             def test(a)
               a.map do |row|
                 row.each { |x| break x if x > 1 }
@@ -1432,7 +1432,7 @@ fn test_inline_block_break_from_nested_block() {
             end
             test([[1, 2], [3]])
             test([[1, 2], [3]])
-        "), @"[2, 3]");
+        ", "test([[1, 2], [3]])"), @"[2, 3]");
     });
 }
 
@@ -11522,7 +11522,7 @@ fn test_inlined_method_with_block_break_across_inlined_boundary() {
     // A `break` from the literal block unwinds to the inlined callee's CFP,
     // where the callee's CATCH_TYPE_BREAK entry must match.
     with_inlining(|| {
-        assert_snapshot!(assert_inlines_allowing_exits("
+        assert_snapshot!(assert_inlines_throw("
             def callee(arr)
               arr.each do |x|
                 break 7 if x > 5
@@ -11532,7 +11532,7 @@ fn test_inlined_method_with_block_break_across_inlined_boundary() {
 
             test([1, 6, 99])
             test([1, 6, 99])
-        "), @"7");
+        ", "test([1, 6, 99])"), @"7");
     });
 }
 
