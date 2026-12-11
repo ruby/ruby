@@ -3195,6 +3195,13 @@ fn gen_block_series_body(
 
         let new_blockref = result.unwrap();
 
+        // A fallthrough block must start where the branch requesting it ends.
+        // invalidate_block_version relies on this to recognize fallthrough branches.
+        debug_assert!(
+            last_branch.end_addr.get() == unsafe { new_blockref.as_ref().start_addr },
+            "fallthrough block doesn't start where the branch ends"
+        );
+
         // Add the block version to the VersionMap for this ISEQ
         unsafe { add_block_version(new_blockref, cb) };
 
@@ -3962,6 +3969,13 @@ pub fn gen_branch(
 }
 
 pub fn gen_direct_jump(jit: &mut JITState, ctx: &Context, target0: BlockId, asm: &mut Assembler) {
+    // Pad before the branch, not after it. This branch can be a zero-byte
+    // fallthrough, and invalidate_block_version only recognizes it as such
+    // while it sits at the end of the block.
+    if jit.block_entry_exit.is_some() {
+        asm.pad_inval_patch();
+    }
+
     let branch = new_pending_branch(jit, BranchGenFn::JumpToTarget0(Cell::new(BranchShape::Default)));
     let maybe_block = find_block_version(target0, ctx);
 
