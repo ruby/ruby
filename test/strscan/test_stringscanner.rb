@@ -320,6 +320,29 @@ module StringScannerTests
     assert_equal("b", scanner.scan(b).encode(Encoding::UTF_8))
   end
 
+  def test_scan_at_non_character_boundary_broken
+    scanner = create_string_scanner("/\xFF".dup.force_encoding(Encoding::Shift_JIS))
+    scanner.pos = 1 # "\xFF" isn't a character
+    assert_raise(ArgumentError) {scanner.scan(/./)}
+    assert_raise(ArgumentError) {scanner.scan_until(/./)}
+  end
+
+  def test_scan_at_non_character_boundary_incompatible_regexp
+    scanner = create_string_scanner("ab".encode(Encoding::UTF_16BE))
+    scanner.pos = 1 # in the middle of "a"
+    assert_raise(Encoding::CompatibilityError) {scanner.scan(/./)}
+    assert_raise(Encoding::CompatibilityError) {scanner.scan_until(/./)}
+  end
+
+  def test_scan_at_non_character_boundary_incompatible_string
+    omit("not supported on TruffleRuby") if RUBY_ENGINE == "truffleruby"
+
+    scanner = create_string_scanner("ab".encode(Encoding::UTF_16BE))
+    scanner.pos = 1 # in the middle of "a"
+    assert_raise(Encoding::CompatibilityError) {scanner.scan("b")}
+    assert_raise(Encoding::CompatibilityError) {scanner.scan_until("b")}
+  end
+
   def test_scan_string
     s = create_string_scanner("stra strb\0strc")
     assert_equal('str', s.scan('str'))

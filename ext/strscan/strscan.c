@@ -802,6 +802,10 @@ strscan_match(regex_t *reg, VALUE str, struct re_registers *regs, void *args_ptr
 {
     struct strscanner *p = (struct strscanner *)args_ptr;
 
+    if (!curr_char_head_p(p)) {
+        return ONIG_MISMATCH;
+    }
+
     return onig_match(reg,
                       match_target(p),
                       (UChar* )(CURPTR(p) + S_RESTLEN(p)),
@@ -814,6 +818,10 @@ static OnigPosition
 strscan_search(regex_t *reg, VALUE str, struct re_registers *regs, void *args_ptr)
 {
     struct strscanner *p = (struct strscanner *)args_ptr;
+
+    if (!curr_char_head_p(p)) {
+        return ONIG_MISMATCH;
+    }
 
     return onig_search(reg,
                        match_target(p),
@@ -844,10 +852,6 @@ strscan_do_scan(VALUE self, VALUE pattern, int succptr, int getstr, int headonly
         return Qnil;
     }
 
-    if (!curr_char_head_p(p)) {
-        return Qnil;
-    }
-
     if (RB_TYPE_P(pattern, T_REGEXP)) {
         OnigPosition ret;
         RB_OBJ_WRITE(self, &p->regex, pattern);
@@ -870,6 +874,9 @@ strscan_do_scan(VALUE self, VALUE pattern, int succptr, int getstr, int headonly
 
         if (headonly) {
             strscan_enc_check(p->str, pattern);
+            if (!curr_char_head_p(p)) {
+                return Qnil;
+            }
 
             if (memcmp(CURPTR(p), RSTRING_PTR(pattern), RSTRING_LEN(pattern)) != 0) {
                 return Qnil;
@@ -880,6 +887,9 @@ strscan_do_scan(VALUE self, VALUE pattern, int succptr, int getstr, int headonly
             rb_encoding *enc = rb_enc_check(p->str, pattern);
             const char *search = CURPTR(p);
             rb_len_t pos, offset = 0;
+            if (!curr_char_head_p(p)) {
+                return Qnil;
+            }
             for (;;) {
                 const char *head;
                 pos = rb_memsearch(RSTRING_PTR(pattern), RSTRING_LEN(pattern),
