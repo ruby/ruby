@@ -11337,6 +11337,11 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
                 c = c0;
                 if (enc != e1) may_modify = 1;
             }
+            if (tlen <= 0) {
+                /* c is not a character of enc */
+                str_heap_free_ptr(buf, (size_t)max + termlen);
+                rb_raise(rb_eArgError, "invalid character in %s", rb_enc_name(enc));
+            }
             if ((offset = t - buf) + tlen > max) {
                 size_t MAYBE_UNUSED(old) = max + termlen;
                 max = offset + tlen + (send - s);
@@ -11417,6 +11422,11 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
             else {
                 c = c0;
                 if (enc != e1) may_modify = 1;
+            }
+            if (tlen <= 0) {
+                /* c is not a character of enc */
+                str_heap_free_ptr(buf, (size_t)max + termlen);
+                rb_raise(rb_eArgError, "invalid character in %s", rb_enc_name(enc));
             }
             if ((offset = t - buf) + tlen > max) {
                 size_t MAYBE_UNUSED(old) = max + termlen;

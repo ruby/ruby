@@ -1678,6 +1678,8 @@ pack_unpack_internal(VALUE str, VALUE fmt, VALUE ofs, enum unpack_mode mode)
                 rb_str_set_len(buf, ptr - RSTRING_PTR(buf));
                 rb_str_buf_cat(buf, ss, send-ss);
                 csum = ISASCII(csum) ? ENC_CODERANGE_7BIT : ENC_CODERANGE_VALID;
+                /* the raw tail after an invalid escape was not checked */
+                if (ss < send) csum = ENC_CODERANGE_UNKNOWN;
                 ENCODING_CODERANGE_SET(buf, rb_ascii8bit_encindex(), csum);
                 UNPACK_PUSH(buf);
             }
