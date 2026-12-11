@@ -205,8 +205,6 @@ iseq_param_free(struct rb_iseq_constant_body *body)
 
     struct rb_iseq_param_keyword *pkw = (struct rb_iseq_param_keyword *)param->keyword;
     if (pkw != NULL) {
-        if (pkw->table != &body->local_table[pkw->bits_start - pkw->num])
-            SIZED_FREE_N(pkw->table, pkw->required_num);
         if (pkw->default_values) {
             SIZED_FREE_N(pkw->default_values, pkw->num - pkw->required_num);
         }
@@ -3816,13 +3814,14 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
         if (flags.has_rest) rb_hash_aset(params, ID2SYM(rb_intern("rest")), Qtrue);
         if (flags.has_block) rb_hash_aset(params, ID2SYM(rb_intern("block_start")), INT2FIX(iseq_param_block_start(iseq_body)));
         if (flags.has_kw) {
+            const ID *keyword_table = iseq_param_keyword_table(iseq_body);
             VALUE keywords = rb_ary_new();
             int i, j;
             for (i=0; i<keyword->required_num; i++) {
-                rb_ary_push(keywords, ID2SYM(keyword->table[i]));
+                rb_ary_push(keywords, ID2SYM(keyword_table[i]));
             }
             for (j=0; i<keyword->num; i++, j++) {
-                VALUE key = rb_ary_new_from_args(1, ID2SYM(keyword->table[i]));
+                VALUE key = rb_ary_new_from_args(1, ID2SYM(keyword_table[i]));
                 if (!UNDEF_P(keyword->default_values[j])) {
                     rb_ary_push(key, keyword->default_values[j]);
                 }
@@ -4143,14 +4142,15 @@ rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc)
         rb_ary_push(args, a);
     }
     if (flags.has_kw) {
+        const ID *keyword_table = iseq_param_keyword_table(body);
         i = 0;
         if (keyword->required_num > 0) {
             ID keyreq;
             CONST_ID(keyreq, "keyreq");
             for (; i < keyword->required_num; i++) {
                 PARAM_TYPE(keyreq);
-                if (rb_id2str(keyword->table[i])) {
-                    rb_ary_push(a, ID2SYM(keyword->table[i]));
+                if (rb_id2str(keyword_table[i])) {
+                    rb_ary_push(a, ID2SYM(keyword_table[i]));
                 }
                 rb_ary_push(args, a);
             }
@@ -4158,8 +4158,8 @@ rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc)
         CONST_ID(key, "key");
         for (; i < keyword->num; i++) {
             PARAM_TYPE(key);
-            if (rb_id2str(keyword->table[i])) {
-                rb_ary_push(a, ID2SYM(keyword->table[i]));
+            if (rb_id2str(keyword_table[i])) {
+                rb_ary_push(a, ID2SYM(keyword_table[i]));
             }
             rb_ary_push(args, a);
         }

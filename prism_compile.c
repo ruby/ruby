@@ -7059,11 +7059,6 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
 
     scope_node->local_table_for_iseq_size = local_table_for_iseq->size;
 
-    if (keyword != NULL) {
-        size_t keyword_start_index = keyword->bits_start - keyword->num;
-        keyword->table = (ID *)&ISEQ_BODY(iseq)->local_table[keyword_start_index];
-    }
-
     local_table_for_iseq = NULL;
     if (idtmp) ALLOCV_END(idtmp);
 
@@ -8348,9 +8343,10 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
             PUSH_GETLOCAL(args, *location, idx, depth);
         }
 
+        const ID *keyword_table = iseq_param_keyword_table(local_body);
         int i = 0;
         for (; i < local_keyword->num; ++i) {
-            ID id = local_keyword->table[i];
+            ID id = keyword_table[i];
             int idx = local_size - get_local_var_idx(local_iseq, id);
 
             PUSH_INSN1(args, *location, putobject, ID2SYM(id));

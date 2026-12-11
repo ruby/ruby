@@ -481,6 +481,7 @@ fn main() {
         .allowlist_function("rb_get_iseq_flags_forwardable")
         .allowlist_function("rb_get_iseq_body_local_table_size")
         .allowlist_function("rb_get_iseq_body_param_keyword")
+        .allowlist_function("rb_get_iseq_body_param_keyword_table")
         .allowlist_function("rb_get_iseq_body_param_size")
         .allowlist_function("rb_get_iseq_body_param_lead_num")
         .allowlist_function("rb_get_iseq_body_param_opt_num")

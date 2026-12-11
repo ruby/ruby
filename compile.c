@@ -2102,7 +2102,6 @@ iseq_set_arguments_keywords(rb_iseq_t *iseq, LINK_ANCHOR *const optargs,
     keyword->bits_start = arg_size++;
     keyword->num = kw;
     keyword->required_num = rkw;
-    keyword->table = &body->local_table[keyword->bits_start - keyword->num];
 
     if (RNODE_DVAR(args->kw_rest_arg)->nd_vid != 0) {
         ID kw_id = ISEQ_BODY(iseq)->local_table[arg_size];
@@ -10535,8 +10534,9 @@ compile_super(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
                 ADD_INSN1(args, node, putspecialobject, INT2FIX(VM_SPECIAL_OBJECT_VMCORE));
                 ADD_GETLOCAL(args, node, idx, lvar_level);
             }
+            const ID *keyword_table = iseq_param_keyword_table(local_body);
             for (i = 0; i < local_kwd->num; ++i) {
-                ID id = local_kwd->table[i];
+                ID id = keyword_table[i];
                 int idx = local_size - get_local_var_idx(liseq, id);
                 ADD_INSN1(args, node, putobject, ID2SYM(id));
                 ADD_GETLOCAL(args, node, idx, lvar_level);
@@ -12694,7 +12694,6 @@ iseq_build_kw(rb_iseq_t *iseq, VALUE params, VALUE keywords)
   default_values: /* note: we intentionally preserve `i' from previous loop */
     default_len = len - i;
     if (default_len == 0) {
-        keyword->table = ids;
         return keyword;
     }
     else if (default_len < 0) {
@@ -12723,7 +12722,6 @@ iseq_build_kw(rb_iseq_t *iseq, VALUE params, VALUE keywords)
         RB_OBJ_WRITE(iseq, &dvs[j], default_val);
     }
 
-    keyword->table = ids;
     keyword->default_values = dvs;
 
     return keyword;
@@ -13790,8 +13788,6 @@ ibf_dump_param_keyword(struct ibf_dump *dump, const rb_iseq_t *iseq)
 
         for (i=0; i<dv_num; i++) dvs[i] = (VALUE)ibf_dump_object(dump, kw->default_values[i]);
 
-        // The loader rebuilds the table from the local table.
-        dump_kw.table = NULL;
         dump_kw.default_values = IBF_W(dvs, VALUE, dv_num);
         IBF_W_ALIGN(struct rb_iseq_param_keyword);
         return ibf_dump_write(dump, &dump_kw, sizeof(struct rb_iseq_param_keyword) * 1);
@@ -13813,9 +13809,6 @@ ibf_load_param_keyword(const struct ibf_load *load, ibf_offset_t param_keyword_o
         for (i=0; i<dv_num; i++) {
             dvs[i] = ibf_load_object(load, dvs[i]);
         }
-
-        // Will be set once the local table is loaded.
-        kw->table = NULL;
 
         kw->default_values = dvs;
         return kw;
@@ -14553,13 +14546,6 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     RB_OBJ_WRITE(iseq, &load_body->parent_iseq, parent_iseq);
     RB_OBJ_WRITE(iseq, &load_body->local_iseq, local_iseq);
     rb_iseq_mandatory_only_iseq_set(iseq, mandatory_only_iseq);
-
-    // This must be done after the local table is loaded.
-    if (iseq_param_keyword(load_body) != NULL) {
-        RUBY_ASSERT(load_body->local_table);
-        struct rb_iseq_param_keyword *keyword = (struct rb_iseq_param_keyword *) iseq_param_keyword(load_body);
-        keyword->table = &load_body->local_table[keyword->bits_start - keyword->num];
-    }
 
     ibf_load_code(load, iseq, bytecode_offset, bytecode_size, iseq_size, insns_info_body_offset);
 

@@ -1266,7 +1266,6 @@ pub struct rb_iseq_param_keyword {
     pub required_num: ::std::os::raw::c_int,
     pub bits_start: ::std::os::raw::c_int,
     pub rest_start: ::std::os::raw::c_int,
-    pub table: *const ID,
     pub default_values: *mut VALUE,
 }
 #[repr(C)]
@@ -2609,6 +2608,7 @@ unsafe extern "C" {
     pub fn rb_get_iseq_flags_accepts_no_kwarg(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_forwardable(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_body_param_keyword(iseq: *const rb_iseq_t) -> *const rb_iseq_param_keyword;
+    pub fn rb_get_iseq_body_param_keyword_table(iseq: *const rb_iseq_t) -> *const ID;
     pub fn rb_get_iseq_body_param_size(iseq: *const rb_iseq_t) -> ::std::os::raw::c_uint;
     pub fn rb_get_iseq_body_param_lead_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
     pub fn rb_get_iseq_body_param_opt_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
