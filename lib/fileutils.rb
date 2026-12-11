@@ -1398,29 +1398,20 @@ module FileUtils
     # freeze tree root
     euid = Process.euid
     dot_file = fullpath + "/."
-    begin
+    identical = begin
       File.open(dot_file) {|f|
-        unless fu_stat_identical_entry?(st, f.stat)
-          # symlink (TOC-to-TOU attack?)
-          File.unlink fullpath
-          return
-        end
+        next false unless fu_stat_identical_entry?(st, f.stat)
         f.chown euid, -1
         f.chmod 0700
       }
-    rescue Errno::EISDIR # JRuby in non-native mode can't open files as dirs
-      File.lstat(dot_file).tap {|fstat|
-        unless fu_stat_identical_entry?(st, fstat)
-          # symlink (TOC-to-TOU attack?)
-          File.unlink fullpath
-          return
-        end
+    rescue Errno::EISDIR # can't open files as dirs on some platforms
+      if fu_stat_identical_entry?(st, File.lstat(dot_file))
         File.chown euid, -1, dot_file
         File.chmod 0700, dot_file
-      }
+      end
     end
 
-    unless fu_stat_identical_entry?(st, File.lstat(fullpath))
+    unless identical and fu_stat_identical_entry?(st, File.lstat(fullpath))
       # TOC-to-TOU attack?
       File.unlink fullpath
       return
