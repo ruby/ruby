@@ -727,7 +727,7 @@ module Net   #:nodoc:
   class HTTP < Protocol
 
     # :stopdoc:
-    VERSION = "0.10.0"
+    VERSION = "0.11.0"
     HTTPVersion = '1.1'
     begin
       require 'zlib'
