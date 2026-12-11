@@ -6792,7 +6792,8 @@ rb_str_slice_bang(int argc, VALUE *argv, VALUE str)
         VALUE match = rb_backref_get();
         int num_regs = RMATCH_NREGS(match);
         int nth = 0;
-        if (argc > 1 && (nth = rb_reg_backref_number(match, argv[1])) < 0) {
+        VALUE backref = argc > 1 ? argv[1] : Qnil;
+        if (argc > 1 && (nth = rb_reg_backref_number(match, backref)) < 0) {
             if ((nth += num_regs) <= 0) return Qnil;
         }
         else if (nth >= num_regs) return Qnil;
@@ -6801,6 +6802,10 @@ rb_str_slice_bang(int argc, VALUE *argv, VALUE str)
         /* Converting the backref may have modified the string. */
         if (beg > RSTRING_LEN(str)) return Qnil;
         if (len > RSTRING_LEN(str) - beg) len = RSTRING_LEN(str) - beg;
+        if (argc > 1 && !FIXNUM_P(backref) && !SYMBOL_P(backref) && !RB_TYPE_P(backref, T_STRING)) {
+            result = str_enc_new(rb_cString, RSTRING_PTR(str)+beg, len, STR_ENC_GET(str));
+            goto squash;
+        }
         goto subseq;
     }
     else if (argc == 2) {
