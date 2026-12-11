@@ -336,6 +336,22 @@ module Ruby::Prism
       assert_kind_of Ruby::Prism::LocalVariableReadNode, Ruby::Prism.parse_statement("foo", attach_comments: true, scopes: [[:foo]])
     end
 
+    def test_unicode_constants_by_version
+      # Garay was added in Unicode 16, and Latin capital letter barred A in 18.
+      source = "\u{10D50} = 1\n\u{1DF40} = 2"
+      {
+        "3.3" => [LocalVariableWriteNode, LocalVariableWriteNode],
+        "3.4" => [LocalVariableWriteNode, LocalVariableWriteNode],
+        "4.0" => [ConstantWriteNode, LocalVariableWriteNode],
+        "4.1" => [ConstantWriteNode, ConstantWriteNode],
+        "latest" => [ConstantWriteNode, ConstantWriteNode]
+      }.each do |version, expected|
+        result = Ruby::Prism.parse(source, version: version)
+        assert_empty result.errors
+        assert_equal expected, result.value.statements.body.map(&:class), version
+      end
+    end
+
     def test_version
       assert Ruby::Prism.parse_success?("1 + 1", version: "3.3")
       assert Ruby::Prism.parse_success?("1 + 1", version: "3.3.0")
