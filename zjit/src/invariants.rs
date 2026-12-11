@@ -7,7 +7,7 @@ use crate::payload::{IseqVersionRef, get_or_create_iseq_payload};
 use crate::codegen::invalidate_iseq_version;
 use crate::cruby::{rb_iseq_reset_jit_func, rb_jit_iseq_ep_escape_recorded_p, rb_jit_iseq_mark_ep_escape_recorded};
 use crate::cruby::{rb_const_path_t, const_path_ids};
-use crate::stats::with_time_stat;
+use crate::stats::{incr_counter, with_time_stat};
 use crate::stats::Counter::invalidation_time_ns;
 use crate::gc::remove_gc_offsets;
 
@@ -371,6 +371,7 @@ pub extern "C" fn rb_zjit_cme_invalidate(cme: *const rb_callable_method_entry_t)
         if let Some(patch_points) = invariants.cme_patch_points.remove(&cme) {
             let cb = ZJITState::get_code_block();
             debug!("CME is invalidated: {:?}", cme);
+            incr_counter!(invalidation_event_count_cme);
 
             // Invalidate all patch points for this CME
             compile_patch_points!(cb, patch_points, CME, "CME is invalidated: {:?}", cme);

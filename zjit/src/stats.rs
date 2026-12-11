@@ -164,6 +164,7 @@ make_counters! {
         profile_time_ns,
         gc_time_ns,
         invalidation_time_ns,
+        invalidation_event_count_cme,
 
         compiled_side_exit_count,
         side_exit_count,
