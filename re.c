@@ -612,12 +612,15 @@ rb_reg_to_s(VALUE re)
 #ifdef ONIG_THREAD_LOCAL
 static ONIG_THREAD_LOCAL int reg_onig_depth;
 static ONIG_THREAD_LOCAL int reg_onig_interrupt_state;
-static ONIG_THREAD_LOCAL struct {
-    char *buf; /* the messages, each terminated by NUL */
+/* The kept warnings are on the heap, to keep libruby's TLS block small: on
+ * ELF the whole block is in static TLS (see RB_THREAD_LOCAL_INITIAL_EXEC). */
+struct reg_onig_warnings {
     size_t len, capa;
     const char *sourcefile;
     int sourceline;
-} reg_onig_warnings;
+    char buf[FLEX_ARY_LEN]; /* the messages, each terminated by NUL */
+};
+static ONIG_THREAD_LOCAL struct reg_onig_warnings *reg_onig_warnings;
 #endif
 
 static inline void
@@ -699,20 +702,23 @@ rb_reg_warn(const char *sourcefile, int sourceline, const char *msg)
 {
 #ifdef ONIG_THREAD_LOCAL
     if (reg_onig_depth > 0) {
+        struct reg_onig_warnings *w = reg_onig_warnings;
         size_t n = strlen(msg) + 1;
+        size_t len = w ? w->len : 0, capa = w ? w->capa : 0;
 
-        if (reg_onig_warnings.capa - reg_onig_warnings.len < n) {
-            size_t capa = reg_onig_warnings.capa * 2 + n;
+        if (capa - len < n) {
+            capa = capa * 2 + n;
             /* not ruby_xrealloc(), which raises */
-            char *buf = realloc(reg_onig_warnings.buf, capa);
-            if (!buf) return;
-            reg_onig_warnings.buf = buf;
-            reg_onig_warnings.capa = capa;
+            w = realloc(w, offsetof(struct reg_onig_warnings, buf) + capa);
+            if (!w) return;
+            w->len = len;
+            w->capa = capa;
+            reg_onig_warnings = w;
         }
-        memcpy(reg_onig_warnings.buf + reg_onig_warnings.len, msg, n);
-        reg_onig_warnings.len += n;
-        reg_onig_warnings.sourcefile = sourcefile;
-        reg_onig_warnings.sourceline = sourceline;
+        memcpy(w->buf + w->len, msg, n);
+        w->len += n;
+        w->sourcefile = sourcefile;
+        w->sourceline = sourceline;
         return;
     }
 #endif
@@ -724,19 +730,19 @@ static void
 reg_warn_kept(void)
 {
 #ifdef ONIG_THREAD_LOCAL
-    if (reg_onig_warnings.len == 0) return;
+    struct reg_onig_warnings *w = reg_onig_warnings;
+    if (!w) return;
 
-    const char *sourcefile = reg_onig_warnings.sourcefile;
-    int sourceline = reg_onig_warnings.sourceline;
+    const char *sourcefile = w->sourcefile;
+    int sourceline = w->sourceline;
     VALUE msgs = rb_ary_new();
-    const char *p = reg_onig_warnings.buf, *e = p + reg_onig_warnings.len;
+    const char *p = w->buf, *e = p + w->len;
 
     for (; p < e; p += strlen(p) + 1) {
         rb_ary_push(msgs, rb_str_new_cstr(p));
     }
-    free(reg_onig_warnings.buf);
-    reg_onig_warnings.buf = NULL;
-    reg_onig_warnings.len = reg_onig_warnings.capa = 0;
+    reg_onig_warnings = NULL;
+    free(w);
 
     for (long i = 0; i < RARRAY_LEN(msgs); i++) {
         reg_warn_now(sourcefile, sourceline, RSTRING_PTR(RARRAY_AREF(msgs, i)));
@@ -749,9 +755,8 @@ static void
 reg_warn_discard(void)
 {
 #ifdef ONIG_THREAD_LOCAL
-    free(reg_onig_warnings.buf);
-    reg_onig_warnings.buf = NULL;
-    reg_onig_warnings.len = reg_onig_warnings.capa = 0;
+    free(reg_onig_warnings);
+    reg_onig_warnings = NULL;
 #endif
 }
 

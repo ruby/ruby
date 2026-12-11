@@ -760,11 +760,11 @@ rb_ractor_t *ruby_single_main_ractor;
 bool ruby_vm_keep_script_lines;
 
 #ifdef RB_THREAD_LOCAL_SPECIFIER
-RB_THREAD_LOCAL_SPECIFIER rb_execution_context_t *ruby_current_ec;
+RB_THREAD_LOCAL_INITIAL_EXEC rb_execution_context_t *ruby_current_ec;
 RUBY_DEBUG_EXPORT_TLS(ruby_debug_current_ec, ruby_current_ec)
 
 #ifdef RUBY_NT_SERIAL
-RB_THREAD_LOCAL_SPECIFIER rb_atomic_t ruby_nt_serial;
+RB_THREAD_LOCAL_INITIAL_EXEC rb_atomic_t ruby_nt_serial;
 #endif
 
 // no-inline decl on vm_core.h
