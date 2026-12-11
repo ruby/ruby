@@ -11778,6 +11778,7 @@ tr_trans_pairs(VALUE str, VALUE pairs_val)
 
     rb_encoding *e1 = enc;
     int pairs_cr = cr;
+    bool has_non_ascii_key = false;
     for (size_t index = 0; index < pairs_count; index++) {
         struct tr_pair *pair = &pairs[index];
 
@@ -11788,8 +11789,16 @@ tr_trans_pairs(VALUE str, VALUE pairs_val)
             rb_raise(rb_eArgError, "keys must be of size 1"); // TODO: better error message
         }
 
+        if (rb_enc_str_coderange(pair->search) != ENC_CODERANGE_7BIT) {
+            has_non_ascii_key = true;
+        }
+
         e1 = rb_enc_check_multi_str(e1, &pairs_cr, pair->search);
         e1 = rb_enc_check_multi_str(e1, &pairs_cr, pair->replace);
+    }
+
+    if (cr == ENC_CODERANGE_VALID && has_non_ascii_key && rb_enc_asciicompat(e1)) {
+        cr = ENC_CODERANGE_UNKNOWN;
     }
 
     VALUE hash = 0;
@@ -11836,7 +11845,8 @@ tr_trans_pairs(VALUE str, VALUE pairs_val)
             checkpoint = search.s + clen;
             tr_trans_pairs_consume_match(&search);
 
-            if (cr == ENC_CODERANGE_7BIT && rb_enc_str_coderange(repl) != ENC_CODERANGE_7BIT) {
+            if (cr != ENC_CODERANGE_VALID && RSTRING_LEN(repl) > 0 &&
+                rb_enc_str_coderange(repl) != ENC_CODERANGE_7BIT) {
                 cr = ENC_CODERANGE_VALID;
             }
         }
@@ -11894,7 +11904,8 @@ tr_trans_pairs(VALUE str, VALUE pairs_val)
                 modify = true;
             }
 
-            if (cr == ENC_CODERANGE_7BIT && !NIL_P(replacement) &&
+            if (cr != ENC_CODERANGE_VALID && !NIL_P(replacement) &&
+                RSTRING_LEN(replacement) > 0 &&
                 rb_enc_str_coderange(replacement) != ENC_CODERANGE_7BIT) {
                 cr = ENC_CODERANGE_VALID;
             }
