@@ -4745,14 +4745,15 @@ class TestKeywordArgumentsSymProcRefinements < Test::Unit::TestCase
 
     over_def = "def m(" + Array.new(max + 1) {|i| "k#{i}:" }.join(", ") + "); end"
     err = assert_raise(SyntaxError) { RubyVM::InstructionSequence.compile(over_def) }
-    assert_match(/too many keyword parameters/, err.message)
+    assert_match(/too many parameters/, err.message)
 
     over_call = "m(" + Array.new(max + 1) {|i| "k#{i}: 0" }.join(", ") + ")"
     err = assert_raise(SyntaxError) { RubyVM::InstructionSequence.compile(over_call) }
     assert_match(/too many keyword arguments/, err.message)
 
-    # The maximum itself is still accepted.
-    ok_def = "def m(" + Array.new(max) {|i| "k#{i}:" }.join(", ") + "); end"
+    # The keyword bits take one more parameter slot, and the total
+    # number of parameters is limited to 65535 as well.
+    ok_def = "def m(" + Array.new(max - 1) {|i| "k#{i}:" }.join(", ") + "); end"
     assert_nothing_raised(SyntaxError) { RubyVM::InstructionSequence.compile(ok_def) }
   end
 

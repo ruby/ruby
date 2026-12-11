@@ -2084,10 +2084,6 @@ iseq_set_arguments_keywords(rb_iseq_t *iseq, LINK_ANCHOR *const optargs,
         }
         node = node->nd_next;
     }
-    if (kw > VM_CALL_KW_LEN_MAX) {
-        COMPILE_ERROR(ERROR_ARGS_AT(RNODE(args->kw_args)) "too many keyword parameters (%d, maximum is %d)",
-                      kw, (int)VM_CALL_KW_LEN_MAX);
-    }
     arg_size += kw;
     keyword->bits_start = arg_size++;
     keyword->num = kw;
@@ -2198,6 +2194,23 @@ iseq_set_arguments(rb_iseq_t *iseq, LINK_ANCHOR *const optargs, const NODE *cons
         int arg_size;
 
         EXPECT_NODE("iseq_set_arguments", node_args, NODE_ARGS, COMPILE_NG);
+
+        long kw_num = 0;
+        for (const rb_node_kw_arg_t *kw = args->kw_args; kw; kw = kw->nd_next) kw_num++;
+
+        long param_size = args->pre_args_num;
+        param_size += args->post_args_num;
+        for (const rb_node_opt_arg_t *opt = args->opt_args; opt; opt = opt->nd_next) param_size++;
+        if (kw_num) param_size += kw_num + 1;
+        if (args->rest_arg) param_size++;
+        if (args->kw_rest_arg && (!kw_num || RNODE_DVAR(args->kw_rest_arg)->nd_vid != 0)) param_size++;
+        if (args->block_arg) param_size++;
+
+        if (param_size > ISEQ_PARAM_SIZE_MAX) {
+            COMPILE_ERROR(ERROR_ARGS_AT(node_args) "too many parameters (%ld, maximum is %d)",
+                          param_size, ISEQ_PARAM_SIZE_MAX);
+            return COMPILE_NG;
+        }
 
         body->param.lead_num = arg_size = (int)args->pre_args_num;
         if (body->param.lead_num > 0) body->param.flags.has_lead = TRUE;
@@ -12647,6 +12660,22 @@ int_param(int *dst, VALUE param, VALUE sym)
     return FALSE;
 }
 
+static void
+check_param_size(VALUE sym, long val)
+{
+    if (val < 0 || val > ISEQ_PARAM_SIZE_MAX) {
+        rb_raise(rb_eArgError, "%+"PRIsVALUE" is out of range: %ld", sym, val);
+    }
+}
+
+static int
+param_size_param(int *dst, VALUE param, VALUE sym)
+{
+    if (!int_param(dst, param, sym)) return FALSE;
+    check_param_size(sym, *dst);
+    return TRUE;
+}
+
 static const struct rb_iseq_param_keyword *
 iseq_build_kw(rb_iseq_t *iseq, VALUE params, VALUE keywords)
 {
@@ -12656,13 +12685,18 @@ iseq_build_kw(rb_iseq_t *iseq, VALUE params, VALUE keywords)
     VALUE key, sym, default_val;
     VALUE *dvs;
     ID *ids;
+    int bits_start = 0;
+
+#define SYM(s) ID2SYM(rb_intern_const(#s))
+    check_param_size(SYM(keyword), len);
+    (void)param_size_param(&bits_start, params, SYM(kwbits));
+
     struct rb_iseq_param_keyword *keyword = ZALLOC(struct rb_iseq_param_keyword);
 
     ISEQ_BODY(iseq)->param.flags.has_kw = TRUE;
 
     keyword->num = len;
-#define SYM(s) ID2SYM(rb_intern_const(#s))
-    (void)int_param(&keyword->bits_start, params, SYM(kwbits));
+    keyword->bits_start = bits_start;
     i = keyword->bits_start - keyword->num;
     ids = (ID *)&ISEQ_BODY(iseq)->local_table[i];
 #undef SYM
@@ -12790,7 +12824,7 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
         }
     }
 
-#define INT_PARAM(F) int_param(&ISEQ_BODY(iseq)->param.F, params, SYM(F))
+#define INT_PARAM(F) param_size_param(&ISEQ_BODY(iseq)->param.F, params, SYM(F))
     if (INT_PARAM(lead_num)) {
         ISEQ_BODY(iseq)->param.flags.has_lead = TRUE;
     }
@@ -12806,6 +12840,7 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
         INT_PARAM(stack_max);
 #undef INT_PARAM
     }
+    check_param_size(SYM(arg_size), arg_size);
 
     VALUE source_hash = rb_hash_aref(misc, ID2SYM(rb_intern("source_hash")));
     if (!NIL_P(source_hash)) {
@@ -12820,6 +12855,7 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
 
     if (RB_TYPE_P(arg_opt_labels, T_ARRAY)) {
         len = RARRAY_LENINT(arg_opt_labels);
+        check_param_size(SYM(opt), len - 1);
         ISEQ_BODY(iseq)->param.flags.has_opt = !!(len - 1 >= 0);
 
         if (ISEQ_BODY(iseq)->param.flags.has_opt) {
@@ -12857,6 +12893,7 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
     }
 
     if (int_param(&i, params, SYM(kwrest))) {
+        check_param_size(SYM(kwrest), i);
         struct rb_iseq_param_keyword *keyword = (struct rb_iseq_param_keyword *)ISEQ_BODY(iseq)->param.keyword;
         if (keyword == NULL) {
             ISEQ_BODY(iseq)->param.keyword = keyword = ZALLOC(struct rb_iseq_param_keyword);
@@ -13377,6 +13414,16 @@ ibf_load_header_optional(const struct ibf_load *load, ibf_offset_t *reading_pos,
     VALUE set = *present & 1;
     *present >>= 1;
     return set ? ibf_load_small_value(load, reading_pos) : 0;
+}
+
+static unsigned int
+ibf_load_param_size(const struct ibf_load *load, ibf_offset_t *reading_pos, VALUE *present)
+{
+    VALUE val = ibf_load_header_optional(load, reading_pos, present);
+    if (val > ISEQ_PARAM_SIZE_MAX) {
+        rb_raise(rb_eRuntimeError, "broken binary format");
+    }
+    return (unsigned int)val;
 }
 
 static void
@@ -14374,11 +14421,11 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     const ibf_offset_t bytecode_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
     const ibf_offset_t bytecode_size = (ibf_offset_t)ibf_load_small_value(load, &reading_pos);
     const unsigned int param_flags = (unsigned int)ibf_load_header_optional(load, &reading_pos, &present);
-    const unsigned int param_size = (unsigned int)ibf_load_header_optional(load, &reading_pos, &present);
-    const int param_lead_num = (int)ibf_load_header_optional(load, &reading_pos, &present);
-    const int param_opt_num = (int)ibf_load_header_optional(load, &reading_pos, &present);
-    const int param_post_num = (int)ibf_load_header_optional(load, &reading_pos, &present);
-    const int param_block_start = (int)ibf_load_header_optional(load, &reading_pos, &present);
+    const unsigned int param_size = ibf_load_param_size(load, &reading_pos, &present);
+    const int param_lead_num = ibf_load_param_size(load, &reading_pos, &present);
+    const int param_opt_num = ibf_load_param_size(load, &reading_pos, &present);
+    const int param_post_num = ibf_load_param_size(load, &reading_pos, &present);
+    const int param_block_start = ibf_load_param_size(load, &reading_pos, &present);
     const ibf_offset_t param_opt_table_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
     const ibf_offset_t param_keyword_offset = (ibf_offset_t)ibf_load_header_optional(load, &reading_pos, &present);
     const VALUE location_pathobj_index = ibf_load_small_value(load, &reading_pos);
