@@ -1023,15 +1023,12 @@ static VALUE
 finish_iseq_build(rb_iseq_t *iseq)
 {
     struct iseq_compile_data *data = ISEQ_COMPILE_DATA(iseq);
-    const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
     VALUE err = data->err_info;
     ISEQ_COMPILE_DATA_CLEAR(iseq);
     compile_data_free(data);
 
     if (RTEST(err)) {
-        VALUE path = pathobj_path(body->location.pathobj);
         if (err == Qtrue) err = rb_exc_new_cstr(rb_eSyntaxError, "compile error");
-        rb_funcallv(err, rb_intern("set_backtrace"), 1, &path);
         rb_exc_raise(err);
     }
 

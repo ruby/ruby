@@ -1748,6 +1748,15 @@ eom
     assert_in_out_err(%w[-e redo], "", [], /^-e:1: |~ Invalid redo/)
   end
 
+  def test_compile_error_backtrace
+    line = __LINE__ + 1
+    e = assert_raise(SyntaxError) {eval("class C; yield; end")}
+    assert_match(/Invalid yield/, e.message)
+    loc = e.backtrace_locations&.first
+    assert_not_nil(loc)
+    assert_equal([__FILE__, line], [loc.path, loc.lineno])
+  end
+
   def test_keyword_not_parens
     assert_valid_syntax("not()")
   end
