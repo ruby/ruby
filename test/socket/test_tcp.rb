@@ -555,10 +555,46 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
     socket&.close
   end
 
+  def test_accept_interrupted_by_close
+    assert_interrupted_accept_closes_socket {|server, _| server.close }
+  end
+
+  def test_accept_interrupted_by_kill
+    assert_interrupted_accept_closes_socket {|_, accept_thread| accept_thread.kill }
+  end
+
   private
 
   def omit_unless_ipv6(reason = "IPv6 is not supported")
     omit reason unless defined?(Socket::AF_INET6)
+  end
+
+  def assert_interrupted_accept_closes_socket
+    30.times do
+      server = TCPServer.new("127.0.0.1", 0)
+      port = server.addr[1]
+      accept_thread = Thread.new do
+        Thread.handle_interrupt(Object => :on_blocking) { loop { server.accept.close } }
+      rescue IOError
+      end
+      # Linux can drop a connection with no reset when the handshake
+      # finishes while the listener closes. The client writes a byte
+      # so a dropped connection gets a reset.
+      client_threads = Array.new(4) do
+        Thread.new do
+          nil while TCPSocket.open("127.0.0.1", port, connect_timeout: 1) {|s| s.write("x"); s.wait_readable(10) }
+        rescue SystemCallError, IO::TimeoutError
+          true
+        end
+      end
+      sleep(rand * 0.005)
+      yield server, accept_thread
+      accept_thread.join
+      server.close
+      assert_equal([true] * 4, client_threads.map(&:value), "[Bug #22286]")
+    ensure
+      server&.close
+    end
   end
 
   # On success, wait for the accept thread to finish. If the test failed
