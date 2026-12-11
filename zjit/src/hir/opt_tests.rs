@@ -7657,6 +7657,171 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_fold_is_method_cfunc_with_known_class_to_false() {
+        eval("
+            class Factory
+              def new = 1
+            end
+            def test = Factory.allocate.new
+            test
+        ");
+        assert_contains_opcode("test", YARVINSN_opt_new);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          PatchPoint StableConstantNames(0x1000, Factory)
+          v11:ClassSubclass[Factory@0x1008] = Const Value(VALUE(0x1008))
+          PatchPoint MethodRedefined(Class@0x1010, allocate@0x1018, cme:0x1020)
+          v46:ObjectSubclass[class_exact:Factory] = ObjectAllocClass Factory:VALUE(0x1008)
+          v15:NilClass = Const Value(nil)
+          PatchPoint NoSingletonClass(Factory@0x1008)
+          PatchPoint MethodRedefined(Factory@0x1008, new@0x1048, cme:0x1050)
+          v53:Fixnum[1] = Const Value(1)
+          CheckInterrupts
+          Return v53
+        ");
+    }
+
+    #[test]
+    fn test_fold_is_method_cfunc_with_undefined_method_to_false() {
+        eval("
+            def test = [].new
+            test rescue nil
+        ");
+        assert_contains_opcode("test", YARVINSN_opt_new);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:ArrayExact = NewArray
+          v12:NilClass = Const Value(nil)
+          PatchPoint NoSingletonClass(Array@0x1000)
+          PatchPoint MethodRedefined(Array@0x1000, new@0x1008, cme:0x1010)
+          v27:BasicObject = Send v10, :new # SendFallbackReason: Send: unsupported method type Null
+          CheckInterrupts
+          Return v27
+        ");
+    }
+
+    #[test]
+    fn test_fold_is_method_cfunc_with_nil_to_false() {
+        eval("
+            def test = nil.new
+            test rescue nil
+        ");
+        assert_contains_opcode("test", YARVINSN_opt_new);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:NilClass = Const Value(nil)
+          v12:NilClass = Const Value(nil)
+          PatchPoint MethodRedefined(NilClass@0x1000, new@0x1008, cme:0x1010)
+          v26:BasicObject = Send v12, :new # SendFallbackReason: Send: unsupported method type Null
+          CheckInterrupts
+          Return v26
+        ");
+    }
+
+    #[test]
+    fn test_fold_is_method_cfunc_with_guarded_class_to_true() {
+        eval("
+            class C
+              def self.build = new
+            end
+            def test(klass) = klass.build
+            test(C)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :klass@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :klass@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint MethodRedefined(Class@0x1008, build@0x1010, cme:0x1018)
+          v24:ClassSubclass[class_exact*:Class@VALUE(0x1008)] = GuardType v10, ClassSubclass[class_exact*:Class@VALUE(0x1008)] recompile
+          PushInlineFrame :build, v24 (0x1040), num_args=0
+          v31:NilClass = Const Value(nil)
+          PatchPoint MethodRedefined(Class@0x1008, new@0x1060, cme:0x1068)
+          v36:HeapBasicObject = ObjectAlloc v24
+          PatchPoint NoSingletonClass(C@0x1090)
+          PatchPoint MethodRedefined(C@0x1090, initialize@0x1098, cme:0x10a0)
+          v66:ObjectSubclass[class_exact:C] = GuardType v36, ObjectSubclass[class_exact:C] recompile
+          PopInlineFrame
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v66
+        ");
+    }
+
+    #[test]
+    fn test_fold_is_method_cfunc_with_guarded_class_to_false() {
+        eval("
+            class C
+              def self.new = 1
+              def self.build = new
+            end
+            def test(klass) = klass.build
+            test(C)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:6:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :klass@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :klass@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint MethodRedefined(Class@0x1008, build@0x1010, cme:0x1018)
+          v24:ClassSubclass[class_exact*:Class@VALUE(0x1008)] = GuardType v10, ClassSubclass[class_exact*:Class@VALUE(0x1008)] recompile
+          PushInlineFrame :build, v24 (0x1040), num_args=0
+          v31:NilClass = Const Value(nil)
+          PatchPoint MethodRedefined(Class@0x1008, new@0x1060, cme:0x1068)
+          v65:Fixnum[1] = Const Value(1)
+          PopInlineFrame
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v65
+        ");
+    }
+
+    #[test]
     fn test_opt_new_basic_object() {
         eval("
             def test = BasicObject.new
