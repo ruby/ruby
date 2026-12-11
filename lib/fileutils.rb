@@ -1647,6 +1647,7 @@ module FileUtils
           copy_file s, d + File.basename(s)
         else
           mkdir_p File.expand_path('..', d)
+          File.open(d, File::WRONLY | File::CREAT | File::EXCL, 0600) {} if mode
           copy_file s, d
         end
         File.utime st.atime, st.mtime, d if preserve
