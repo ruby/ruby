@@ -2016,7 +2016,7 @@ pm_setup_args_core(const pm_arguments_node_t *arguments_node, const pm_node_t *b
               case PM_FORWARDING_ARGUMENTS_NODE: { // not counted in argc return value
                 iseq_set_use_block(ISEQ_BODY(iseq)->local_iseq);
 
-                if (ISEQ_BODY(ISEQ_BODY(iseq)->local_iseq)->param.flags.forwardable) {
+                if (iseq_param_flags(ISEQ_BODY(ISEQ_BODY(iseq)->local_iseq)).forwardable) {
                     *flags |= VM_CALL_FORWARDING;
 
                     pm_local_index_t mult_local = pm_lookup_local_index(iseq, scope_node, PM_CONSTANT_DOT3, 0);
@@ -6407,13 +6407,13 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
           }
           case PM_NUMBERED_PARAMETERS_NODE: {
             uint32_t maximum = ((const pm_numbered_parameters_node_t *) scope_node->parameters)->maximum;
-            body->param.lead_num = maximum;
-            body->param.flags.ambiguous_param0 = maximum == 1;
+            rb_iseq_param_unpack(body)->lead_num = maximum;
+            rb_iseq_param_unpack(body)->flags.ambiguous_param0 = maximum == 1;
             break;
           }
           case PM_IT_PARAMETERS_NODE:
-            body->param.lead_num = 1;
-            body->param.flags.ambiguous_param0 = true;
+            rb_iseq_param_unpack(body)->lead_num = 1;
+            rb_iseq_param_unpack(body)->flags.ambiguous_param0 = true;
             break;
           default:
             rb_bug("Unexpected node type for parameters: %s", pm_node_type(PM_NODE_TYPE(scope_node->parameters)));
@@ -6427,13 +6427,6 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         requireds_list = &parameters_node->requireds;
         keywords_list = &parameters_node->keywords;
         posts_list = &parameters_node->posts;
-    }
-    else if (scope_node->parameters && (PM_NODE_TYPE_P(scope_node->parameters, PM_NUMBERED_PARAMETERS_NODE) || PM_NODE_TYPE_P(scope_node->parameters, PM_IT_PARAMETERS_NODE))) {
-        body->param.opt_num = 0;
-    }
-    else {
-        body->param.lead_num = 0;
-        body->param.opt_num = 0;
     }
 
     //********STEP 1**********
@@ -6514,8 +6507,8 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
             if (PM_NODE_TYPE_P(parameters_node->keyword_rest, PM_FORWARDING_PARAMETER_NODE)) {
                 // Only optimize specifically methods like this: `foo(...)`
                 if (requireds_list->size == 0 && optionals_list->size == 0 && keywords_list->size == 0) {
-                    ISEQ_BODY(iseq)->param.flags.use_block = TRUE;
-                    ISEQ_BODY(iseq)->param.flags.forwardable = TRUE;
+                    rb_iseq_param_unpack(ISEQ_BODY(iseq))->flags.use_block = true;
+                    rb_iseq_param_unpack(ISEQ_BODY(iseq))->flags.forwardable = true;
                     table_size += 1;
                 }
                 else {
@@ -6633,8 +6626,8 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
             }
         }
 
-        body->param.lead_num = (int) requireds_list->size;
-        body->param.flags.has_lead = true;
+        rb_iseq_param_unpack(body)->lead_num = (int) requireds_list->size;
+        rb_iseq_param_unpack(body)->flags.has_lead = true;
     }
 
     if (scope_node->parameters != NULL && PM_NODE_TYPE_P(scope_node->parameters, PM_IT_PARAMETERS_NODE)) {
@@ -6644,8 +6637,8 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     // def foo(a, (b, *c, d), e = 1, *f, g, (h, *i, j), k:, l: 1, **m, &n)
     //                        ^^^^^
     if (optionals_list && optionals_list->size) {
-        body->param.opt_num = (int) optionals_list->size;
-        body->param.flags.has_opt = true;
+        rb_iseq_param_unpack(body)->opt_num = (int) optionals_list->size;
+        rb_iseq_param_unpack(body)->flags.has_opt = true;
 
         for (uint32_t i = 0; i < optionals_list->size; i++, local_index++) {
             pm_node_t * node = optionals_list->nodes[i];
@@ -6667,8 +6660,8 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         // If there's a trailing comma, we'll have an implicit rest node,
         // and we don't want it to impact the rest variables on param
         if (!(PM_NODE_TYPE_P(parameters_node->rest, PM_IMPLICIT_REST_NODE))) {
-            RUBY_ASSERT(rb_iseq_param_rest_start(body) == (int)local_index);
-            body->param.flags.has_rest = true;
+            RUBY_ASSERT(iseq_param_rest_start(body) == (int)local_index);
+            rb_iseq_param_unpack(body)->flags.has_rest = true;
 
             pm_constant_id_t name = ((const pm_rest_parameter_node_t *) parameters_node->rest)->name;
 
@@ -6686,7 +6679,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
             else {
                 // def foo(a, (b, *c, d), e = 1, *, g, (h, *i, j), k:, l: 1, **m, &n)
                 //                               ^
-                body->param.flags.anon_rest = true;
+                rb_iseq_param_unpack(body)->flags.anon_rest = true;
                 pm_insert_local_special(PM_CONSTANT_MULT, idMULT, local_index, &index_lookup_table, local_table_for_iseq);
             }
 
@@ -6697,9 +6690,9 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     // def foo(a, (b, *c, d), e = 1, *f, g, (h, *i, j), k:, l: 1, **m, &n)
     //                                   ^^^^^^^^^^^^^
     if (posts_list && posts_list->size) {
-        RUBY_ASSERT(rb_iseq_param_post_start(body) == (int)local_index);
-        body->param.post_num = (int) posts_list->size;
-        body->param.flags.has_post = true;
+        RUBY_ASSERT(iseq_param_post_start(body) == (int)local_index);
+        rb_iseq_param_unpack(body)->post_num = (int) posts_list->size;
+        rb_iseq_param_unpack(body)->flags.has_post = true;
 
         for (uint32_t i = 0; i < posts_list->size; i++, local_index++) {
             ID local;
@@ -6822,12 +6815,12 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         local_table_for_iseq->ids[local_index] = local;
         local_index++;
 
-        body->param.keyword = keyword;
-        body->param.flags.has_kw = true;
+        rb_iseq_param_unpack(body)->keyword = keyword;
+        rb_iseq_param_unpack(body)->flags.has_kw = true;
     }
 
     if (body->type == ISEQ_TYPE_BLOCK && local_index == 1 && requireds_list && requireds_list->size == 1 && !trailing_comma) {
-        body->param.flags.ambiguous_param0 = true;
+        rb_iseq_param_unpack(body)->flags.ambiguous_param0 = true;
     }
 
     if (parameters_node) {
@@ -6838,19 +6831,19 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
               case PM_NO_KEYWORDS_PARAMETER_NODE: {
                 // def foo(a, (b, *c, d), e = 1, *f, g, (h, *i, j), k:, l: 1, **nil, &n)
                 //                                                             ^^^^^
-                body->param.flags.accepts_no_kwarg = true;
+                rb_iseq_param_unpack(body)->flags.accepts_no_kwarg = true;
                 break;
               }
               case PM_KEYWORD_REST_PARAMETER_NODE: {
                 // def foo(a, (b, *c, d), e = 1, *f, g, (h, *i, j), k:, l: 1, **m, &n)
                 //                                                             ^^^
                 const pm_keyword_rest_parameter_node_t *kw_rest_node = (const pm_keyword_rest_parameter_node_t *) parameters_node->keyword_rest;
-                if (!body->param.flags.has_kw) {
-                    body->param.keyword = keyword = ZALLOC_N(struct rb_iseq_param_keyword, 1);
+                if (!iseq_param_flags(body).has_kw) {
+                    rb_iseq_param_unpack(body)->keyword = keyword = ZALLOC_N(struct rb_iseq_param_keyword, 1);
                 }
 
                 keyword->rest_start = local_index;
-                body->param.flags.has_kwrest = true;
+                rb_iseq_param_unpack(body)->flags.has_kwrest = true;
 
                 pm_constant_id_t constant_id = kw_rest_node->name;
                 if (constant_id) {
@@ -6863,7 +6856,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
                     }
                 }
                 else {
-                    body->param.flags.anon_kwrest = true;
+                    rb_iseq_param_unpack(body)->flags.anon_kwrest = true;
                     pm_insert_local_special(PM_CONSTANT_POW, idPow, local_index, &index_lookup_table, local_table_for_iseq);
                 }
 
@@ -6873,25 +6866,25 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
               case PM_FORWARDING_PARAMETER_NODE: {
                 // def foo(...)
                 //         ^^^
-                if (!ISEQ_BODY(iseq)->param.flags.forwardable) {
+                if (!iseq_param_flags(ISEQ_BODY(iseq)).forwardable) {
                     // Add the anonymous *
-                    RUBY_ASSERT(rb_iseq_param_rest_start(body) == (int)local_index);
-                    body->param.flags.has_rest = true;
-                    body->param.flags.anon_rest = true;
+                    RUBY_ASSERT(iseq_param_rest_start(body) == (int)local_index);
+                    rb_iseq_param_unpack(body)->flags.has_rest = true;
+                    rb_iseq_param_unpack(body)->flags.anon_rest = true;
                     pm_insert_local_special(PM_CONSTANT_MULT, idMULT, local_index++, &index_lookup_table, local_table_for_iseq);
 
                     // Add the anonymous **
-                    RUBY_ASSERT(!body->param.flags.has_kw);
-                    body->param.flags.has_kw = false;
-                    body->param.flags.has_kwrest = true;
-                    body->param.flags.anon_kwrest = true;
-                    body->param.keyword = keyword = ZALLOC_N(struct rb_iseq_param_keyword, 1);
+                    RUBY_ASSERT(!iseq_param_flags(body).has_kw);
+                    rb_iseq_param_unpack(body)->flags.has_kw = false;
+                    rb_iseq_param_unpack(body)->flags.has_kwrest = true;
+                    rb_iseq_param_unpack(body)->flags.anon_kwrest = true;
+                    rb_iseq_param_unpack(body)->keyword = keyword = ZALLOC_N(struct rb_iseq_param_keyword, 1);
                     keyword->rest_start = local_index;
                     pm_insert_local_special(PM_CONSTANT_POW, idPow, local_index++, &index_lookup_table, local_table_for_iseq);
 
                     // Add the anonymous &
-                    body->param.block_start = local_index;
-                    body->param.flags.has_block = true;
+                    rb_iseq_param_unpack(body)->block_start = local_index;
+                    rb_iseq_param_unpack(body)->flags.has_block = true;
                     pm_insert_local_special(PM_CONSTANT_AND, idAnd, local_index++, &index_lookup_table, local_table_for_iseq);
                 }
 
@@ -6909,8 +6902,8 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         if (parameters_node->block) {
             switch (PM_NODE_TYPE(parameters_node->block)) {
               case PM_BLOCK_PARAMETER_NODE: {
-                body->param.block_start = local_index;
-                body->param.flags.has_block = true;
+                rb_iseq_param_unpack(body)->block_start = local_index;
+                rb_iseq_param_unpack(body)->flags.has_block = true;
 
                 iseq_set_use_block(iseq);
 
@@ -6933,7 +6926,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
                 break;
               }
               case PM_NO_BLOCK_PARAMETER_NODE: {
-                body->param.flags.accepts_no_block = true;
+                rb_iseq_param_unpack(body)->flags.accepts_no_block = true;
                 break;
               }
               default:
@@ -6984,11 +6977,11 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     // Set any anonymous locals for the for node
     if (PM_NODE_TYPE_P(scope_node->ast_node, PM_FOR_NODE)) {
         if (PM_NODE_TYPE_P(((const pm_for_node_t *) scope_node->ast_node)->index, PM_LOCAL_VARIABLE_TARGET_NODE)) {
-            body->param.lead_num++;
+            rb_iseq_param_unpack(body)->lead_num++;
         }
         else {
-            RUBY_ASSERT(rb_iseq_param_rest_start(body) == (int)local_index);
-            body->param.flags.has_rest = true;
+            RUBY_ASSERT(iseq_param_rest_start(body) == (int)local_index);
+            rb_iseq_param_unpack(body)->flags.has_rest = true;
         }
 
         ID local = rb_make_temporary_id(local_index);
@@ -7006,14 +6999,14 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
             RUBY_ASSERT(constant_id && "parser should fill in any gaps in numbered parameters");
             pm_insert_local_index(constant_id, local_index, &index_lookup_table, local_table_for_iseq, scope_node);
         }
-        body->param.lead_num = maximum;
-        body->param.flags.has_lead = true;
+        rb_iseq_param_unpack(body)->lead_num = maximum;
+        rb_iseq_param_unpack(body)->flags.has_lead = true;
     }
 
     // Fill in the anonymous `it` parameter, if it exists
     if (scope_node->parameters && PM_NODE_TYPE_P(scope_node->parameters, PM_IT_PARAMETERS_NODE)) {
-        body->param.lead_num = 1;
-        body->param.flags.has_lead = true;
+        rb_iseq_param_unpack(body)->lead_num = 1;
+        rb_iseq_param_unpack(body)->flags.has_lead = true;
     }
 
     //********END OF STEP 3**********
@@ -7054,10 +7047,10 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     scope_node->index_lookup_table = index_lookup_table;
     iseq_calc_param_size(iseq);
 
-    if (ISEQ_BODY(iseq)->param.flags.forwardable) {
+    if (iseq_param_flags(ISEQ_BODY(iseq)).forwardable) {
         // We're treating `...` as a parameter so that frame
         // pushing won't clobber it.
-        ISEQ_BODY(iseq)->param.size += 1;
+        rb_iseq_param_unpack(ISEQ_BODY(iseq))->size += 1;
     }
 
     // FIXME: args?
@@ -7097,7 +7090,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         opt_table[optionals_list->size] = label;
         PUSH_LABEL(ret, label);
 
-        body->param.opt_table = (const VALUE *) opt_table;
+        rb_iseq_param_unpack(body)->opt_table = (const VALUE *) opt_table;
     }
 
     if (keywords_list && keywords_list->size) {
@@ -7119,7 +7112,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
                     LABEL *end_label = NEW_LABEL(location.line);
 
                     pm_local_index_t index = pm_lookup_local_index(iseq, scope_node, name, 0);
-                    int kw_bits_idx = table_size - body->param.keyword->bits_start;
+                    int kw_bits_idx = table_size - iseq_param_keyword(body)->bits_start;
                     PUSH_INSN2(ret, location, checkkeyword, INT2FIX(kw_bits_idx + VM_ENV_DATA_SIZE - 1), INT2FIX(optional_index));
                     PUSH_INSNL(ret, location, branchif, end_label);
                     PM_COMPILE(value);
@@ -7161,7 +7154,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
             const pm_node_t *post = posts_list->nodes[i];
 
             if (PM_NODE_TYPE_P(post, PM_MULTI_TARGET_NODE)) {
-                PUSH_GETLOCAL(ret, location, table_size - rb_iseq_param_post_start(body) - (int)i, 0);
+                PUSH_GETLOCAL(ret, location, table_size - iseq_param_post_start(body) - (int)i, 0);
                 pm_compile_destructured_param_writes(iseq, (const pm_multi_target_node_t *) post, ret, scope_node);
             }
         }
@@ -8273,8 +8266,9 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
 
     int argc = 0;
     int depth = get_lvar_level(iseq);
+    const struct rb_iseq_param_flags flags = iseq_param_flags(local_body);
 
-    if (ISEQ_BODY(ISEQ_BODY(iseq)->local_iseq)->param.flags.forwardable) {
+    if (flags.forwardable) {
         flag |= VM_CALL_FORWARDING;
         pm_local_index_t mult_local = pm_lookup_local_index(iseq, scope_node, PM_CONSTANT_DOT3, 0);
         PUSH_GETLOCAL(ret, *location, mult_local.index, mult_local.level);
@@ -8289,38 +8283,38 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
         return;
     }
 
-    if (local_body->param.flags.has_lead) {
+    if (flags.has_lead) {
         /* required arguments */
-        for (int i = 0; i < local_body->param.lead_num; i++) {
+        for (int i = 0; i < iseq_param_lead_num(local_body); i++) {
             int idx = local_body->local_table_size - i;
             PUSH_GETLOCAL(args, *location, idx, depth);
         }
-        argc += local_body->param.lead_num;
+        argc += iseq_param_lead_num(local_body);
     }
 
-    if (local_body->param.flags.has_opt) {
+    if (flags.has_opt) {
         /* optional arguments */
-        for (int j = 0; j < local_body->param.opt_num; j++) {
+        for (int j = 0; j < iseq_param_opt_num(local_body); j++) {
             int idx = local_body->local_table_size - (argc + j);
             PUSH_GETLOCAL(args, *location, idx, depth);
         }
-        argc += local_body->param.opt_num;
+        argc += iseq_param_opt_num(local_body);
     }
 
-    if (local_body->param.flags.has_rest) {
+    if (flags.has_rest) {
         /* rest argument */
-        int idx = local_body->local_table_size - rb_iseq_param_rest_start(local_body);
+        int idx = local_body->local_table_size - iseq_param_rest_start(local_body);
         PUSH_GETLOCAL(args, *location, idx, depth);
         PUSH_INSN1(args, *location, splatarray, Qfalse);
 
-        argc = rb_iseq_param_rest_start(local_body) + 1;
+        argc = iseq_param_rest_start(local_body) + 1;
         flag |= VM_CALL_ARGS_SPLAT;
     }
 
-    if (local_body->param.flags.has_post) {
+    if (flags.has_post) {
         /* post arguments */
-        int post_len = local_body->param.post_num;
-        int post_start = rb_iseq_param_post_start(local_body);
+        int post_len = iseq_param_post_num(local_body);
+        int post_start = iseq_param_post_start(local_body);
 
         int j = 0;
         for (; j < post_len; j++) {
@@ -8328,7 +8322,7 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
             PUSH_GETLOCAL(args, *location, idx, depth);
         }
 
-        if (local_body->param.flags.has_rest) {
+        if (flags.has_rest) {
             // argc remains unchanged from rest branch
             PUSH_INSN1(args, *location, newarray, INT2FIX(j));
             PUSH_INSN(args, *location, concatarray);
@@ -8338,8 +8332,8 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
         }
     }
 
-    const struct rb_iseq_param_keyword *const local_keyword = local_body->param.keyword;
-    if (local_body->param.flags.has_kw) {
+    const struct rb_iseq_param_keyword *const local_keyword = iseq_param_keyword(local_body);
+    if (flags.has_kw) {
         int local_size = local_body->local_table_size;
         argc++;
 
@@ -8347,7 +8341,7 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
         // it is never merged into in place. hash_merge_ptr converts it with
         // to_hash (nil being empty) and copies it into a hash allocated at its
         // final size.
-        if (local_body->param.flags.has_kwrest) {
+        if (flags.has_kwrest) {
             int idx = local_body->local_table_size - local_keyword->rest_start;
             RUBY_ASSERT(local_keyword->num > 0);
             PUSH_INSN1(args, *location, putspecialobject, INT2FIX(VM_SPECIAL_OBJECT_VMCORE));
@@ -8363,7 +8357,7 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
             PUSH_GETLOCAL(args, *location, idx, depth);
         }
 
-        if (local_body->param.flags.has_kwrest) {
+        if (flags.has_kwrest) {
             PUSH_SEND(args, *location, id_core_hash_merge_ptr, INT2FIX(i * 2 + 1));
         }
         else {
@@ -8371,7 +8365,7 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
         }
         flag |= VM_CALL_KW_SPLAT| VM_CALL_KW_SPLAT_MUT;
     }
-    else if (local_body->param.flags.has_kwrest) {
+    else if (flags.has_kwrest) {
         int idx = local_body->local_table_size - local_keyword->rest_start;
         PUSH_GETLOCAL(args, *location, idx, depth);
         argc++;
@@ -8885,7 +8879,7 @@ pm_compile_super_node(rb_iseq_t *iseq, const pm_super_node_t *node, const pm_nod
     }
 
     PUSH_SEQ(ret, args);
-    if (is_forwardable && ISEQ_BODY(ISEQ_BODY(iseq)->local_iseq)->param.flags.forwardable) {
+    if (is_forwardable && iseq_param_flags(ISEQ_BODY(ISEQ_BODY(iseq)->local_iseq)).forwardable) {
         flags |= VM_CALL_FORWARDING;
 
         {
@@ -10309,13 +10303,13 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
       case PM_NO_BLOCK_PARAMETER_NODE: {
         // def foo(&nil); end
         //         ^^^^
-        ISEQ_BODY(iseq)->param.flags.accepts_no_block = TRUE;
+        rb_iseq_param_unpack(ISEQ_BODY(iseq))->flags.accepts_no_block = true;
         return;
       }
       case PM_NO_KEYWORDS_PARAMETER_NODE: {
         // def foo(**nil); end
         //         ^^^^^
-        ISEQ_BODY(iseq)->param.flags.accepts_no_kwarg = TRUE;
+        rb_iseq_param_unpack(ISEQ_BODY(iseq))->flags.accepts_no_kwarg = true;
         return;
       }
       case PM_NUMBERED_REFERENCE_READ_NODE: {

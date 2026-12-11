@@ -590,7 +590,7 @@ vm_stack_dump_each(const rb_execution_context_t *ec, const rb_control_frame_t *c
 
     if (VM_FRAME_RUBYFRAME_P(cfp)) {
         const rb_iseq_t *iseq = CFP_ISEQ(cfp);
-        argc = ISEQ_BODY(iseq)->param.lead_num;
+        argc = iseq_param_lead_num(ISEQ_BODY(iseq));
         local_table_size = ISEQ_BODY(iseq)->local_table_size;
     }
 

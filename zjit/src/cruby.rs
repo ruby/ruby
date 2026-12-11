@@ -832,14 +832,14 @@ impl OuterVariables {
 
 /// Extension trait to enable method calls on [`IseqPtr`]
 pub trait IseqAccess {
-    unsafe fn params<'a>(self) -> &'a IseqParameters;
+    unsafe fn params(self) -> IseqParameters;
     unsafe fn outer_variables(self) -> OuterVariables;
 }
 
 impl IseqAccess for IseqPtr {
     /// Get a description of the ISEQ's signature. Analogous to `ISEQ_BODY(iseq)->param` in C.
-    unsafe fn params<'a>(self) -> &'a IseqParameters {
-        unsafe { &*((*self).body.byte_add(ISEQ_BODY_OFFSET_PARAM.to_usize()) as *const IseqParameters) }
+    unsafe fn params(self) -> IseqParameters {
+        unsafe { rb_zjit_iseq_params(self) }
     }
 
     /// The iseq's `outer_variables` table. See [`OuterVariables`].
@@ -850,12 +850,12 @@ impl IseqAccess for IseqPtr {
 }
 
 impl IseqParameters {
-    /// `rb_iseq_param_rest_start(const struct rb_iseq_constant_body *body)`.
+    /// `iseq_param_rest_start(const struct rb_iseq_constant_body *body)`.
     pub fn rest_start(&self) -> i32 {
         self.lead_num + self.opt_num
     }
 
-    /// `rb_iseq_param_post_start(const struct rb_iseq_constant_body *body)`.
+    /// `iseq_param_post_start(const struct rb_iseq_constant_body *body)`.
     pub fn post_start(&self) -> i32 {
         self.rest_start() + self.flags.has_rest() as i32
     }

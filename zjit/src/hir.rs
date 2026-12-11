@@ -4083,7 +4083,7 @@ impl Function {
         let iseq = self.iseq;
         let params = unsafe { iseq.params() };
         let param_size = params.size.to_usize();
-        let rest_param_idx = iseq_rest_param_idx(params);
+        let rest_param_idx = iseq_rest_param_idx(&params);
 
         self.param_types.push(types::BasicObject); // self
         for local_idx in 0..param_size {
@@ -11774,7 +11774,7 @@ fn compile_entry_state(fun: &mut Function) -> (InsnId, FrameState) {
     let iseq = fun.iseq;
     let params = unsafe { iseq.params() };
     let param_size = params.size.to_usize();
-    let rest_param_idx = iseq_rest_param_idx(params);
+    let rest_param_idx = iseq_rest_param_idx(&params);
 
     let self_param = fun.load_self(entry_block);
     let mut entry_state = FrameState::new(iseq);

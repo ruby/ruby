@@ -195,6 +195,23 @@ iseq_insn_info_index_size(const struct rb_iseq_constant_body *body)
     return body->insns_info_packed ? 0 : body->iseq_size;
 }
 
+static void
+iseq_param_free(struct rb_iseq_constant_body *body)
+{
+    struct rb_iseq_parameters *param = &body->param;
+    SIZED_FREE_N(param->opt_table, param->opt_num + 1);
+
+    struct rb_iseq_param_keyword *pkw = (struct rb_iseq_param_keyword *)param->keyword;
+    if (pkw != NULL) {
+        if (pkw->table != &body->local_table[pkw->bits_start - pkw->num])
+            SIZED_FREE_N(pkw->table, pkw->required_num);
+        if (pkw->default_values) {
+            SIZED_FREE_N(pkw->default_values, pkw->num - pkw->required_num);
+        }
+        SIZED_FREE(pkw);
+    }
+}
+
 void
 rb_iseq_free(const rb_iseq_t *iseq)
 {
@@ -220,7 +237,6 @@ rb_iseq_free(const rb_iseq_t *iseq)
         if (body->catch_table) {
             ruby_xfree_sized(body->catch_table, iseq_catch_table_bytes(body->catch_table->size));
         }
-        SIZED_FREE_N(body->param.opt_table, body->param.opt_num + 1);
         if (iseq_mark_bits_allocated_p(body)) {
             SIZED_FREE_N(body->mark_bits.list, ISEQ_MBITS_BUFLEN(body->iseq_size));
         }
@@ -228,15 +244,7 @@ rb_iseq_free(const rb_iseq_t *iseq)
         ISEQ_ORIGINAL_ISEQ_CLEAR(iseq);
         if (body->variable) xfree(body->variable);
 
-        struct rb_iseq_param_keyword *pkw = (struct rb_iseq_param_keyword *)body->param.keyword;
-        if (pkw != NULL) {
-            if (pkw->table != &body->local_table[pkw->bits_start - pkw->num])
-                SIZED_FREE_N(pkw->table, pkw->required_num);
-            if (pkw->default_values) {
-                SIZED_FREE_N(pkw->default_values, pkw->num - pkw->required_num);
-            }
-            SIZED_FREE(pkw);
-        }
+        iseq_param_free(body);
         if (LIKELY(body->local_table != rb_iseq_shared_exc_local_tbl)) {
             SIZED_FREE_N(body->local_table, body->local_table_size);
         }
@@ -456,8 +464,8 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
             }
         }
 
-        if (body->param.flags.has_kw && body->param.keyword != NULL) {
-            const struct rb_iseq_param_keyword *const keyword = body->param.keyword;
+        if (iseq_param_flags(body).has_kw && iseq_param_keyword(body) != NULL) {
+            const struct rb_iseq_param_keyword *const keyword = iseq_param_keyword(body);
 
             if (keyword->default_values != NULL) {
                 for (int j = 0, i = keyword->required_num; i < keyword->num; i++, j++) {
@@ -583,6 +591,18 @@ param_keyword_size(const struct rb_iseq_param_keyword *pkw)
     return size;
 }
 
+static size_t
+iseq_param_memsize(const struct rb_iseq_constant_body *body)
+{
+    const struct rb_iseq_parameters *param = &body->param;
+    size_t size = 0;
+    if (param->flags.has_opt) {
+        size += (param->opt_num + 1) * sizeof(VALUE);
+    }
+    size += param_keyword_size(param->keyword);
+    return size;
+}
+
 size_t
 rb_iseq_memsize(const rb_iseq_t *iseq)
 {
@@ -608,11 +628,7 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
             size += iseq_catch_table_bytes(body->catch_table->size);
         }
 
-        if (body->param.flags.has_opt) {
-            size += (body->param.opt_num + 1) * sizeof(VALUE);
-        }
-
-        size += param_keyword_size(body->param.keyword);
+        size += iseq_param_memsize(body);
 
         if (body->outer_variables) size += rb_id_table_memsize(body->outer_variables);
 
@@ -638,6 +654,24 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
     }
 
     return size;
+}
+
+void
+rb_iseq_param_get(const struct rb_iseq_constant_body *body, struct rb_iseq_parameters *param)
+{
+    *param = body->param;
+}
+
+void
+rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_parameters *param)
+{
+    body->param = *param;
+}
+
+struct rb_iseq_parameters *
+rb_iseq_param_unpack(struct rb_iseq_constant_body *body)
+{
+    return &body->param;
 }
 
 struct rb_iseq_constant_body *
@@ -722,7 +756,7 @@ iseq_location_setup(rb_iseq_t *iseq, VALUE name, VALUE path, VALUE realpath, int
     loc->first_lineno = first_lineno;
 
     if (ISEQ_BODY(iseq)->local_iseq == iseq && rb_streql_lit(name, "initialize")) {
-        ISEQ_BODY(iseq)->param.flags.use_block = 1;
+        iseq_param_flags_ptr(ISEQ_BODY(iseq))->use_block = true;
     }
 
     if (code_location) {
@@ -3169,20 +3203,21 @@ rb_iseq_disasm_recursive(const rb_iseq_t *iseq, VALUE indent)
 
     /* show local table information */
     if (body->local_table) {
-        const struct rb_iseq_param_keyword *const keyword = body->param.keyword;
+        const struct rb_iseq_param_keyword *const keyword = iseq_param_keyword(body);
+        const struct rb_iseq_param_flags flags = iseq_param_flags(body);
         rb_str_cat(str, indent_str, indent_len);
         rb_str_catf(str,
                     "local table (size: %d, argc: %d "
                     "[opts: %d, rest: %d, post: %d, block: %d, kw: %d@%d, kwrest: %d])\n",
                     body->local_table_size,
-                    body->param.lead_num,
-                    body->param.opt_num,
-                    body->param.flags.has_rest ? rb_iseq_param_rest_start(body) : -1,
-                    body->param.post_num,
-                    body->param.flags.has_block ? body->param.block_start : -1,
-                    body->param.flags.has_kw ? keyword->num : -1,
-                    body->param.flags.has_kw ? keyword->required_num : -1,
-                    body->param.flags.has_kwrest ? keyword->rest_start : -1);
+                    iseq_param_lead_num(body),
+                    iseq_param_opt_num(body),
+                    flags.has_rest ? iseq_param_rest_start(body) : -1,
+                    iseq_param_post_num(body),
+                    flags.has_block ? iseq_param_block_start(body) : -1,
+                    flags.has_kw ? keyword->num : -1,
+                    flags.has_kw ? keyword->required_num : -1,
+                    flags.has_kwrest ? keyword->rest_start : -1);
 
         for (i = body->local_table_size; i > 0;) {
             int li = body->local_table_size - --i - 1;
@@ -3192,22 +3227,22 @@ rb_iseq_disasm_recursive(const rb_iseq_t *iseq, VALUE indent)
             char opti[0x100];
 
             opti[0] = '\0';
-            if (body->param.flags.has_opt) {
-                int argc = body->param.lead_num;
-                int opts = body->param.opt_num;
+            if (flags.has_opt) {
+                int argc = iseq_param_lead_num(body);
+                int opts = iseq_param_opt_num(body);
                 if (li >= argc && li < argc + opts) {
                     snprintf(opti, sizeof(opti), "Opt=%"PRIdVALUE,
-                             body->param.opt_table[li - argc]);
+                             iseq_param_opt_table(body)[li - argc]);
                 }
             }
 
             snprintf(argi, sizeof(argi), "%s%s%s%s%s%s",	/* arg, opts, rest, post, kwrest, block */
-                     (body->param.lead_num > li) ? (body->param.flags.ambiguous_param0 ? "AmbiguousArg" : "Arg") : "",
+                     (iseq_param_lead_num(body) > li) ? (flags.ambiguous_param0 ? "AmbiguousArg" : "Arg") : "",
                      opti,
-                     (body->param.flags.has_rest && rb_iseq_param_rest_start(body) == li) ? (body->param.flags.anon_rest ? "AnonRest" : "Rest") : "",
-                     (body->param.flags.has_post && rb_iseq_param_post_start(body) <= li && li < rb_iseq_param_post_start(body) + body->param.post_num) ? "Post" : "",
-                     (body->param.flags.has_kwrest && keyword->rest_start == li) ? (body->param.flags.anon_kwrest ? "AnonKwrest" : "Kwrest") : "",
-                     (body->param.flags.has_block && body->param.block_start == li) ? "Block" : "");
+                     (flags.has_rest && iseq_param_rest_start(body) == li) ? (flags.anon_rest ? "AnonRest" : "Rest") : "",
+                     (flags.has_post && iseq_param_post_start(body) <= li && li < iseq_param_post_start(body) + iseq_param_post_num(body)) ? "Post" : "",
+                     (flags.has_kwrest && keyword->rest_start == li) ? (flags.anon_kwrest ? "AnonKwrest" : "Kwrest") : "",
+                     (flags.has_block && iseq_param_block_start(body) == li) ? "Block" : "");
 
             rb_str_cat(str, indent_str, indent_len);
             rb_str_catf(str, "[%2d] ", i + 1);
@@ -3687,26 +3722,27 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
 
     /* params */
     {
-        const struct rb_iseq_param_keyword *const keyword = iseq_body->param.keyword;
+        const struct rb_iseq_param_keyword *const keyword = iseq_param_keyword(iseq_body);
+        const struct rb_iseq_param_flags flags = iseq_param_flags(iseq_body);
         int j;
 
-        if (iseq_body->param.flags.has_opt) {
-            int len = iseq_body->param.opt_num + 1;
+        if (flags.has_opt) {
+            int len = iseq_param_opt_num(iseq_body) + 1;
             VALUE arg_opt_labels = rb_ary_new2(len);
 
             for (j = 0; j < len; j++) {
-                VALUE l = register_label(labels_table, iseq_body->param.opt_table[j]);
+                VALUE l = register_label(labels_table, iseq_param_opt_table(iseq_body)[j]);
                 rb_ary_push(arg_opt_labels, l);
             }
             rb_hash_aset(params, ID2SYM(rb_intern("opt")), arg_opt_labels);
         }
 
         /* commit */
-        if (iseq_body->param.flags.has_lead) rb_hash_aset(params, ID2SYM(rb_intern("lead_num")), INT2FIX(iseq_body->param.lead_num));
-        if (iseq_body->param.flags.has_post) rb_hash_aset(params, ID2SYM(rb_intern("post_num")), INT2FIX(iseq_body->param.post_num));
-        if (iseq_body->param.flags.has_rest) rb_hash_aset(params, ID2SYM(rb_intern("rest")), Qtrue);
-        if (iseq_body->param.flags.has_block) rb_hash_aset(params, ID2SYM(rb_intern("block_start")), INT2FIX(iseq_body->param.block_start));
-        if (iseq_body->param.flags.has_kw) {
+        if (flags.has_lead) rb_hash_aset(params, ID2SYM(rb_intern("lead_num")), INT2FIX(iseq_param_lead_num(iseq_body)));
+        if (flags.has_post) rb_hash_aset(params, ID2SYM(rb_intern("post_num")), INT2FIX(iseq_param_post_num(iseq_body)));
+        if (flags.has_rest) rb_hash_aset(params, ID2SYM(rb_intern("rest")), Qtrue);
+        if (flags.has_block) rb_hash_aset(params, ID2SYM(rb_intern("block_start")), INT2FIX(iseq_param_block_start(iseq_body)));
+        if (flags.has_kw) {
             VALUE keywords = rb_ary_new();
             int i, j;
             for (i=0; i<keyword->required_num; i++) {
@@ -3724,9 +3760,9 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
                          INT2FIX(keyword->bits_start));
             rb_hash_aset(params, ID2SYM(rb_intern("keyword")), keywords);
         }
-        if (iseq_body->param.flags.has_kwrest) rb_hash_aset(params, ID2SYM(rb_intern("kwrest")), INT2FIX(keyword->rest_start));
-        if (iseq_body->param.flags.ambiguous_param0) rb_hash_aset(params, ID2SYM(rb_intern("ambiguous_param0")), Qtrue);
-        if (iseq_body->param.flags.use_block) rb_hash_aset(params, ID2SYM(rb_intern("use_block")), Qtrue);
+        if (flags.has_kwrest) rb_hash_aset(params, ID2SYM(rb_intern("kwrest")), INT2FIX(keyword->rest_start));
+        if (flags.ambiguous_param0) rb_hash_aset(params, ID2SYM(rb_intern("ambiguous_param0")), Qtrue);
+        if (flags.use_block) rb_hash_aset(params, ID2SYM(rb_intern("use_block")), Qtrue);
     }
 
     /* body */
@@ -3929,7 +3965,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
     RB_GC_GUARD(nbody);
     RB_GC_GUARD(labels_wrapper);
 
-    rb_hash_aset(misc, ID2SYM(rb_intern("arg_size")), INT2FIX(iseq_body->param.size));
+    rb_hash_aset(misc, ID2SYM(rb_intern("arg_size")), INT2FIX(iseq_param_size(iseq_body)));
     rb_hash_aset(misc, ID2SYM(rb_intern("local_size")), INT2FIX(iseq_body->local_table_size));
     rb_hash_aset(misc, ID2SYM(rb_intern("stack_max")), INT2FIX(iseq_body->stack_max));
     rb_hash_aset(misc, ID2SYM(rb_intern("node_id")), INT2FIX(iseq_body->location.node_id));
@@ -3973,8 +4009,9 @@ rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc)
 {
     int i, r;
     const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-    const struct rb_iseq_param_keyword *const keyword = body->param.keyword;
-    VALUE a, args = rb_ary_new2(body->param.size);
+    const struct rb_iseq_param_keyword *const keyword = iseq_param_keyword(body);
+    const struct rb_iseq_param_flags flags = iseq_param_flags(body);
+    VALUE a, args = rb_ary_new2(iseq_param_size(body));
     ID req, opt, rest, block, key, keyrest;
 #define PARAM_TYPE(type) rb_ary_push(a = rb_ary_new2(2), ID2SYM(type))
 #define PARAM_ID(i) body->local_table[(i)]
@@ -3987,7 +4024,7 @@ rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc)
     CONST_ID(req, "req");
     CONST_ID(opt, "opt");
 
-    if (body->param.flags.forwardable) {
+    if (flags.forwardable) {
         // [[:rest, :*], [:keyrest, :**], [:block, :&]]
         CONST_ID(rest, "rest");
         CONST_ID(keyrest, "keyrest");
@@ -3998,41 +4035,41 @@ rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc)
     }
 
     if (is_proc) {
-        for (i = 0; i < body->param.lead_num; i++) {
+        for (i = 0; i < iseq_param_lead_num(body); i++) {
             rb_ary_push(args, PARAM(i, opt));
         }
     }
     else {
-        for (i = 0; i < body->param.lead_num; i++) {
+        for (i = 0; i < iseq_param_lead_num(body); i++) {
             rb_ary_push(args, PARAM(i, req));
         }
     }
-    r = body->param.lead_num + body->param.opt_num;
+    r = iseq_param_lead_num(body) + iseq_param_opt_num(body);
     for (; i < r; i++) {
         rb_ary_push(args, PARAM(i, opt));
     }
-    if (body->param.flags.has_rest) {
+    if (flags.has_rest) {
         CONST_ID(rest, "rest");
-        rb_ary_push(args, PARAM(rb_iseq_param_rest_start(body), rest));
+        rb_ary_push(args, PARAM(iseq_param_rest_start(body), rest));
     }
-    r = rb_iseq_param_post_start(body) + body->param.post_num;
+    r = iseq_param_post_start(body) + iseq_param_post_num(body);
     if (is_proc) {
-        for (i = rb_iseq_param_post_start(body); i < r; i++) {
+        for (i = iseq_param_post_start(body); i < r; i++) {
             rb_ary_push(args, PARAM(i, opt));
         }
     }
     else {
-        for (i = rb_iseq_param_post_start(body); i < r; i++) {
+        for (i = iseq_param_post_start(body); i < r; i++) {
             rb_ary_push(args, PARAM(i, req));
         }
     }
-    if (body->param.flags.accepts_no_kwarg) {
+    if (flags.accepts_no_kwarg) {
         ID nokey;
         CONST_ID(nokey, "nokey");
         PARAM_TYPE(nokey);
         rb_ary_push(args, a);
     }
-    if (body->param.flags.has_kw) {
+    if (flags.has_kw) {
         i = 0;
         if (keyword->required_num > 0) {
             ID keyreq;
@@ -4054,28 +4091,28 @@ rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc)
             rb_ary_push(args, a);
         }
     }
-    if (body->param.flags.has_kwrest || body->param.flags.ruby2_keywords) {
+    if (flags.has_kwrest || flags.ruby2_keywords) {
         ID param;
         CONST_ID(keyrest, "keyrest");
         PARAM_TYPE(keyrest);
-        if (body->param.flags.has_kwrest &&
+        if (flags.has_kwrest &&
             rb_id2str(param = PARAM_ID(keyword->rest_start))) {
             rb_ary_push(a, ID2SYM(param));
         }
-        else if (body->param.flags.ruby2_keywords) {
+        else if (flags.ruby2_keywords) {
             rb_ary_push(a, ID2SYM(idPow));
         }
         rb_ary_push(args, a);
     }
-    if (body->param.flags.accepts_no_block) {
+    if (flags.accepts_no_block) {
         ID noblock;
         CONST_ID(noblock, "noblock");
         PARAM_TYPE(noblock);
         rb_ary_push(args, a);
     }
-    else if (body->param.flags.has_block) {
+    else if (flags.has_block) {
         CONST_ID(block, "block");
-        rb_ary_push(args, PARAM(body->param.block_start, block));
+        rb_ary_push(args, PARAM(iseq_param_block_start(body), block));
     }
     return args;
 }

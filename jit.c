@@ -316,103 +316,103 @@ rb_get_iseq_body_type(const rb_iseq_t *iseq)
 bool
 rb_get_iseq_flags_has_lead(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_lead;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_lead;
 }
 
 bool
 rb_get_iseq_flags_has_opt(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_opt;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_opt;
 }
 
 bool
 rb_get_iseq_flags_has_kw(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_kw;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_kw;
 }
 
 bool
 rb_get_iseq_flags_has_post(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_post;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_post;
 }
 
 bool
 rb_get_iseq_flags_has_kwrest(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_kwrest;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_kwrest;
 }
 
 bool
 rb_get_iseq_flags_anon_kwrest(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.anon_kwrest;
+    return iseq_param_flags(ISEQ_BODY(iseq)).anon_kwrest;
 }
 
 bool
 rb_get_iseq_flags_has_rest(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_rest;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_rest;
 }
 
 bool
 rb_get_iseq_flags_ruby2_keywords(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.ruby2_keywords;
+    return iseq_param_flags(ISEQ_BODY(iseq)).ruby2_keywords;
 }
 
 bool
 rb_get_iseq_flags_has_block(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_block;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_block;
 }
 
 bool
 rb_get_iseq_flags_ambiguous_param0(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.ambiguous_param0;
+    return iseq_param_flags(ISEQ_BODY(iseq)).ambiguous_param0;
 }
 
 bool
 rb_get_iseq_flags_accepts_no_kwarg(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.accepts_no_kwarg;
+    return iseq_param_flags(ISEQ_BODY(iseq)).accepts_no_kwarg;
 }
 
 bool
 rb_get_iseq_flags_forwardable(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.forwardable;
+    return iseq_param_flags(ISEQ_BODY(iseq)).forwardable;
 }
 
 const struct rb_iseq_param_keyword *
 rb_get_iseq_body_param_keyword(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.keyword;
+    return iseq_param_keyword(ISEQ_BODY(iseq));
 }
 
 unsigned
 rb_get_iseq_body_param_size(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.size;
+    return iseq_param_size(ISEQ_BODY(iseq));
 }
 
 int
 rb_get_iseq_body_param_lead_num(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.lead_num;
+    return iseq_param_lead_num(ISEQ_BODY(iseq));
 }
 
 int
 rb_get_iseq_body_param_opt_num(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.opt_num;
+    return iseq_param_opt_num(ISEQ_BODY(iseq));
 }
 
 const VALUE *
 rb_get_iseq_body_param_opt_table(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.opt_table;
+    return iseq_param_opt_table(ISEQ_BODY(iseq));
 }
 
 struct rb_control_frame_struct *

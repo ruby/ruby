@@ -546,8 +546,8 @@ refinement_iseq_copy(VALUE recipe)
         if (refinement_recipe_eq(RARRAY_AREF(memo, REFINEMENT_MEMO_RECIPE), recipe)) {
             const rb_iseq_t *copied_iseq =
                 (const rb_iseq_t *)RARRAY_AREF(memo, REFINEMENT_MEMO_COPIED_ISEQ);
-            if (ISEQ_BODY(copied_iseq)->param.flags.ruby2_keywords ==
-                ISEQ_BODY(src_iseq)->param.flags.ruby2_keywords) {
+            if (iseq_param_flags(ISEQ_BODY(copied_iseq)).ruby2_keywords ==
+                iseq_param_flags(ISEQ_BODY(src_iseq)).ruby2_keywords) {
                 return copied_iseq;
             }
             rb_category_warn(
@@ -1026,8 +1026,8 @@ get_local_variable_ptr(const rb_env_t **envp, ID lid, bool search_outer)
             for (unsigned int i=0; i<local_table_size; i++) {
                 if (ISEQ_BODY(iseq)->local_table[i] == lid) {
                     if (ISEQ_BODY(iseq)->local_iseq == iseq &&
-                            ISEQ_BODY(iseq)->param.flags.has_block &&
-                            (unsigned int)ISEQ_BODY(iseq)->param.block_start == i) {
+                            iseq_param_flags(ISEQ_BODY(iseq)).has_block &&
+                            (unsigned int)iseq_param_block_start(ISEQ_BODY(iseq)) == i) {
                         const VALUE *ep = env->ep;
                         if (!VM_ENV_FLAGS(ep, VM_FRAME_FLAG_MODIFIED_BLOCK_PARAM)) {
                             RB_OBJ_WRITE(env, &env->env[i], rb_vm_bh_to_procval(GET_EC(), VM_ENV_BLOCK_HANDLER(ep)));
@@ -1833,11 +1833,12 @@ proc_arity(VALUE self)
 static inline int
 rb_iseq_min_max_arity(const rb_iseq_t *iseq, int *max)
 {
-    *max = ISEQ_BODY(iseq)->param.flags.has_rest == FALSE ?
-      ISEQ_BODY(iseq)->param.lead_num + ISEQ_BODY(iseq)->param.opt_num + ISEQ_BODY(iseq)->param.post_num +
-      (ISEQ_BODY(iseq)->param.flags.has_kw == TRUE || ISEQ_BODY(iseq)->param.flags.has_kwrest == TRUE || ISEQ_BODY(iseq)->param.flags.forwardable == TRUE)
+    const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
+    *max = flags.has_rest == FALSE ?
+      iseq_param_lead_num(ISEQ_BODY(iseq)) + iseq_param_opt_num(ISEQ_BODY(iseq)) + iseq_param_post_num(ISEQ_BODY(iseq)) +
+      (flags.has_kw == TRUE || flags.has_kwrest == TRUE || flags.forwardable == TRUE)
       : UNLIMITED_ARGUMENTS;
-    return ISEQ_BODY(iseq)->param.lead_num + ISEQ_BODY(iseq)->param.post_num + (ISEQ_BODY(iseq)->param.flags.has_kw && ISEQ_BODY(iseq)->param.keyword->required_num > 0);
+    return iseq_param_lead_num(ISEQ_BODY(iseq)) + iseq_param_post_num(ISEQ_BODY(iseq)) + (flags.has_kw && iseq_param_keyword(ISEQ_BODY(iseq))->required_num > 0);
 }
 
 static int
@@ -5015,30 +5016,32 @@ proc_ruby2_keywords(VALUE procval)
     }
 
     switch (proc->block.type) {
-      case block_type_iseq:
-        if (ISEQ_BODY(proc->block.as.captured.code.iseq)->param.flags.has_rest &&
-                !ISEQ_BODY(proc->block.as.captured.code.iseq)->param.flags.has_post &&
-                !ISEQ_BODY(proc->block.as.captured.code.iseq)->param.flags.has_kw &&
-                !ISEQ_BODY(proc->block.as.captured.code.iseq)->param.flags.has_kwrest) {
+      case block_type_iseq: {
+        const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(proc->block.as.captured.code.iseq));
+        if (flags.has_rest &&
+                !flags.has_post &&
+                !flags.has_kw &&
+                !flags.has_kwrest) {
             if (proc->header.is_refined) {
                 /* on a copy of this Proc's own: the block is shared with the
                  * source Proc until the first call, and the copy installed by
                  * it may be memoized and shared with sibling Procs */
                 const rb_iseq_t *copy =
                     rb_iseq_dup_with_independent_caches(proc->block.as.captured.code.iseq);
-                ISEQ_BODY(copy)->param.flags.ruby2_keywords = 1;
+                iseq_param_flags_ptr(ISEQ_BODY(copy))->ruby2_keywords = true;
                 RB_VM_LOCKING() {
                     RB_OBJ_WRITE(procval, &proc->block.as.captured.code.val, (VALUE)copy);
                 }
             }
             else {
-                ISEQ_BODY(proc->block.as.captured.code.iseq)->param.flags.ruby2_keywords = 1;
+                iseq_param_flags_ptr(ISEQ_BODY(proc->block.as.captured.code.iseq))->ruby2_keywords = true;
             }
         }
         else {
             rb_warn("Skipping set of ruby2_keywords flag for proc (proc accepts keywords or post arguments or proc does not accept argument splat)");
         }
         break;
+      }
       default:
         rb_warn("Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)");
         break;
