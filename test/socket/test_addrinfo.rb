@@ -68,6 +68,17 @@ class TestSocketAddrinfo < Test::Unit::TestCase
     end
   end
 
+  def test_addrinfo_tcp_port_out_of_range
+    assert_equal(65535, Addrinfo.tcp("127.0.0.1", 65535).ip_port)
+    ["127.0.0.1", "localhost"].each do |host|
+      [65536, 70000, "70000", "1099511627856", "9" * 30].each do |port|
+        assert_raise(Socket::ResolutionError, "#{host}:#{port}") do
+          Addrinfo.tcp(host, port)
+        end
+      end
+    end
+  end
+
   def test_addrinfo_udp
     ai = Addrinfo.udp("127.0.0.1", 80)
     assert_equal([80, "127.0.0.1"], Socket.unpack_sockaddr_in(ai))

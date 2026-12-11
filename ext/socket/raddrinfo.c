@@ -162,6 +162,20 @@ ruby_getaddrinfo__darwin(const char *nodename, const char *servname,
 #define getaddrinfo(node,serv,hints,res) ruby_getaddrinfo__darwin((node),(serv),(hints),(res))
 #endif
 
+static int
+ruby_getaddrinfo__port_range(const char *const nodename, const char *const servname,
+                             const struct addrinfo *const hints, struct addrinfo **const res)
+{
+    /* glibc truncates a numeric service to 16 bits instead of rejecting it */
+    if (servname && *servname && strspn(servname, "0123456789") == strlen(servname)) {
+        const unsigned long port = STRTOUL(servname, NULL, 10);
+        if (port > 65535) return EAI_SERVICE;
+    }
+    return getaddrinfo(nodename, servname, hints, res);
+}
+#undef getaddrinfo
+#define getaddrinfo(node,serv,hints,res) ruby_getaddrinfo__port_range((node),(serv),(hints),(res))
+
 #ifdef HAVE_INET_PTON
 static int
 parse_numeric_port(const char *service, int *portp)

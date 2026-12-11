@@ -60,6 +60,21 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
     assert_include e.message, "for \"#{client_addr}\" port #{client_port}"
   end
 
+  def test_port_out_of_range
+    TCPServer.open("localhost", 0) {|server|
+      port = server.addr[1] + 65536
+      assert_raise(Socket::ResolutionError) do
+        TCPSocket.open("localhost", port).close
+      end
+      assert_raise(Socket::ResolutionError) do
+        TCPSocket.open("localhost", port, fast_fallback: false).close
+      end
+    }
+    assert_raise(Socket::ResolutionError) do
+      TCPServer.open("127.0.0.1", 70000).close
+    end
+  end
+
   def test_initialize_resolv_timeout
     TCPServer.open("localhost", 0) do |svr|
       th = Thread.new {
