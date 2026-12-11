@@ -5097,11 +5097,14 @@ bool
 rb_class_field_shareable_p(VALUE klass, VALUE val, VALUE *chain_out)
 {
     if (RB_SPECIAL_CONST_P(val)) return true;
-    // the owner may be marking val's graph right now; see rb_obj_traverse
-    if (rbimpl_atomic_value_load(&RBASIC(val)->flags, RBIMPL_ATOMIC_ACQUIRE) & FL_SHAREABLE) return true;
-    if (!RB_OBJ_FROZEN_RAW(val)) return false;
-
     VM_ASSERT(!rb_class_owned_p(klass));
+    // the owner may be marking val's graph right now; see rb_obj_traverse
+    VALUE flags = rbimpl_atomic_value_load(&RBASIC(val)->flags, RBIMPL_ATOMIC_ACQUIRE);
+    if (flags & FL_SHAREABLE) return true;
+    // A class's fields_obj and constant/cvar holders are shareable, so val is a shref: the
+    // owner's local GC keeps it, or its tombstone, alive.
+    if (!(flags & FL_FREEZE)) return false;
+
     ASSERT_vm_unlocking();
 
     rb_ractor_t *const cr = GET_RACTOR();
