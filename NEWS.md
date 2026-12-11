@@ -349,7 +349,7 @@ They are still available on rubygems.org and can be installed with
   * 0.2.0 to [v0.2.1][prettyprint-v0.2.1]
 * psych 5.5.2
   * 5.3.1 to [v5.4.0][psych-v5.4.0], [v5.5.0][psych-v5.5.0], [v5.5.1][psych-v5.5.1], [v5.5.2][psych-v5.5.2]
-* resolv 0.8.1
+* resolv 0.8.2
   * 0.7.0 to [v0.7.1][resolv-v0.7.1], [v0.7.2][resolv-v0.7.2], [v0.8.0][resolv-v0.8.0], [v0.8.1][resolv-v0.8.1]
 * shellwords 0.3.0
   * 0.2.2 to [v0.3.0][shellwords-v0.3.0]
