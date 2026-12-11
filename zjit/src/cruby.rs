@@ -104,6 +104,7 @@ pub type RedefinitionFlag = u32;
 #[allow(dead_code)]
 #[allow(non_snake_case)] // bindgen names bitfield raw accessors like `type__raw`
 #[allow(clippy::all)] // warning meant to help with reading; not useful for generated code
+#[allow(unknown_lints, unnecessary_transmutes)] // bindgen converts bool bitfields with transmute
 mod autogened {
     use super::*;
     // Textually include output from rust-bindgen as suggested by its user guide.
@@ -354,7 +355,7 @@ pub fn iseq_supports_jit_entry(iseq: IseqPtr) -> bool {
 
 /// Index of the local variable that has a rest parameter if any
 pub fn iseq_rest_param_idx(params: &IseqParameters) -> Option<i32> {
-    if params.flags.has_rest() != 0 {
+    if params.flags.has_rest() {
         Some(params.rest_start())
     } else {
         None

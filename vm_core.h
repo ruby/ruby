@@ -496,22 +496,22 @@ vm_insn_unpack_prev_lineno_delta(VALUE slot)
 #endif
 
 struct rb_iseq_param_flags {
-    unsigned int has_lead   : 1;
-    unsigned int has_opt    : 1;
-    unsigned int has_rest   : 1;
-    unsigned int has_post   : 1;
-    unsigned int has_kw     : 1;
-    unsigned int has_kwrest : 1;
-    unsigned int has_block  : 1;
+    bool has_lead   : 1;
+    bool has_opt    : 1;
+    bool has_rest   : 1;
+    bool has_post   : 1;
+    bool has_kw     : 1;
+    bool has_kwrest : 1;
+    bool has_block  : 1;
 
-    unsigned int ambiguous_param0 : 1; /* {|a|} */
-    unsigned int accepts_no_kwarg : 1;
-    unsigned int ruby2_keywords: 1;
-    unsigned int anon_rest: 1;
-    unsigned int anon_kwrest: 1;
-    unsigned int use_block: 1;
-    unsigned int forwardable: 1;
-    unsigned int accepts_no_block: 1;
+    bool ambiguous_param0 : 1; /* {|a|} */
+    bool accepts_no_kwarg : 1;
+    bool ruby2_keywords: 1;
+    bool anon_rest: 1;
+    bool anon_kwrest: 1;
+    bool use_block: 1;
+    bool forwardable: 1;
+    bool accepts_no_block: 1;
 };
 
 struct rb_iseq_param_keyword {
