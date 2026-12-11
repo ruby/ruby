@@ -22,7 +22,7 @@ extern "C" {
 /**
  * The minor version of the Prism library as an int.
  */
-#define PRISM_VERSION_MINOR 2
+#define PRISM_VERSION_MINOR 3
 
 /**
  * The patch version of the Prism library as an int.
@@ -32,7 +32,7 @@ extern "C" {
 /**
  * The version of the Prism library as a constant string.
  */
-#define PRISM_VERSION "2.2.0"
+#define PRISM_VERSION "2.3.0"
 
 /**
  * Compatibility version for syntax tree structure and node ID assignment.
