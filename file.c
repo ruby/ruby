@@ -4449,7 +4449,7 @@ unlink_recursive_internal(const char *path, void *arg)
 }
 #else
 
-#ifdef STATX_MNT_ID
+#if USE_UNLINKAT_TREE && defined(STATX_MNT_ID)
 typedef struct statx unlink_statbuf_t;
 
 struct rb_file_id {
@@ -4496,7 +4496,7 @@ static bool
 stop_descending_p(bool multi_fs, const struct rb_file_id id, const unlink_statbuf_t *st)
 {
     if (multi_fs) return false;
-#ifdef STATX_MNT_ID
+#if USE_UNLINKAT_TREE && defined(STATX_MNT_ID)
     if (st->stx_mask & STATX_MNT_ID) {
         /* assume mnt_id is available on the same mount */
         if (!id.has_mnt_id) return true;
@@ -4541,7 +4541,7 @@ struct unlink_tree {
 static bool
 unlink_tree_identical(const struct rb_file_id id, const unlink_statbuf_t *st)
 {
-#ifdef STATX_MNT_ID
+#if USE_UNLINKAT_TREE && defined(STATX_MNT_ID)
     return id.dev[0] == st->stx_dev_major && id.dev[1] == st->stx_dev_minor &&
         id.ino == st->stx_ino;
 #else
@@ -4598,7 +4598,14 @@ unlink_tree_read(struct unlink_tree *entry)
         struct dirent *child = readdir(entry->stream);
         if (!child) {
             int e = errno;
-            if (closedir(entry->stream) < 0 && !e) e = errno;
+            if (!entry->dir) {
+                /* The directory descriptor was dropped to bound descriptor
+                 * usage; keep this stream so the entry retains a usable fd. */
+                entry->dir = entry->stream;
+            }
+            else if (closedir(entry->stream) < 0 && !e) {
+                e = errno;
+            }
             entry->stream = NULL;
             entry->eof = true;
             if (e) {
@@ -4783,7 +4790,7 @@ unlink_tree_enter(const char *path, const struct stat *root, struct unlink_tree 
     if (lstat(path, &st) < 0) return -1;
     if (!S_ISDIR(st.st_mode)) return unlink(path);
     if (*stack && stop_descending_p(multi_fs, (*stack)->id, &st)) return 0;
-    if (unlink_tree_identical(init_file_id(&root), &st)) {
+    if (unlink_tree_identical(init_file_id(root), &st)) {
         errno = EBUSY;
         return -1;
     }
@@ -4838,7 +4845,7 @@ unlink_tree_next(struct unlink_tree **stack, const struct stat *root, bool multi
     struct stat st;
     if (lstat(entry->name, &st) < 0) return -1;
     if (stop_descending_p(multi_fs, entry->id, &st)) return 0;
-    if (!S_ISDIR(st.st_mode) || !unlink_tree_identical(entry->dev, &st)) {
+    if (!S_ISDIR(st.st_mode) || !unlink_tree_identical(entry->id, &st)) {
         return -2;
     }
     while (!entry->children && !entry->eof) {
