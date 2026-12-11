@@ -17,6 +17,16 @@ describe "Array#partition" do
     ary.partition { |i| i / 3 == 0 }.should == [[0, 1, 2], [3, 4, 5]]
   end
 
+  ruby_version_is "4.1" do
+    it "returns in the left array values for which the pattern positional argument's #=== returns true" do
+      ary = ['0', 1, '2', 3, '4', 5]
+
+      ary.partition(Object).should == [ary, []]
+      ary.partition(nil).should == [[], ary]
+      ary.partition(String).should == [['0', '2', '4'], [1, 3, 5]]
+    end
+  end
+
   it "properly handles recursive arrays" do
     empty = ArraySpecs.empty_recursive_array
     empty.partition { true }.should == [[empty], []]

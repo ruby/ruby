@@ -62,6 +62,12 @@ rb_enum_values_pack(int argc, const VALUE *argv)
     i = rb_enum_values_pack(argc, argv); \
 } while (0)
 
+#define WARN_UNUSED_BLOCK(argc) do { \
+    if ((argc) > 0 && rb_block_given_p()) { \
+        rb_warn("given block not used"); \
+    } \
+} while (0)
+
 static VALUE
 enum_yield(int argc, VALUE ary)
 {
@@ -316,9 +322,7 @@ enum_count(int argc, VALUE *argv, VALUE obj)
     }
     else {
         rb_scan_args(argc, argv, "1", &item);
-        if (rb_block_given_p()) {
-            rb_warn("given block not used");
-        }
+        WARN_UNUSED_BLOCK(argc);
         func = count_i;
     }
 
@@ -466,9 +470,7 @@ enum_find_index(int argc, VALUE *argv, VALUE obj)
     }
     else {
         rb_scan_args(argc, argv, "1", &condition_value);
-        if (rb_block_given_p()) {
-            rb_warn("given block not used");
-        }
+        WARN_UNUSED_BLOCK(argc);
         func = find_index_i;
     }
 
@@ -1113,14 +1115,37 @@ partition_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, arys))
     return Qnil;
 }
 
+static VALUE
+partition_pattern_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, arys))
+{
+    struct MEMO *memo = MEMO_CAST(arys);
+    VALUE ary;
+    ENUM_WANT_SVALUE();
+
+    if (RTEST(rb_funcallv(memo->u3.value, id_eqq, 1, &i))) {
+        ary = memo->v1;
+    }
+    else {
+        ary = memo->v2;
+    }
+    rb_ary_push(ary, i);
+    return Qnil;
+}
+
 /*
  *  call-seq:
  *    partition {|element| ... } -> [true_array, false_array]
+ *    partition(pattern) -> [true_array, false_array]
  *    partition -> enumerator
  *
  *  With a block given, returns an array of two arrays:
  *
  *  - The first having those elements for which the block returns a truthy value.
+ *  - The other having all other elements.
+ *
+ *  With a pattern argument given, returns an array of two arrays:
+ *
+ *  - The first having those elements for which <tt>pattern === element</tt> is +true+.
  *  - The other having all other elements.
  *
  *  Examples:
@@ -1129,27 +1154,39 @@ partition_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, arys))
  *    p # => [[2, 4], [1, 3]]
  *    p = ('a'..'d').partition {|c| c < 'c' }
  *    p # => [["a", "b"], ["c", "d"]]
+ *    p = [1, "2", 3, "4"].partition(String)
+ *    p # => [["2", "4"], [1, 3]]
  *    h = {foo: 0, bar: 1, baz: 2, bat: 3}
  *    p = h.partition {|key, value| key.start_with?('b') }
  *    p # => [[[:bar, 1], [:baz, 2], [:bat, 3]], [[:foo, 0]]]
  *    p = h.partition {|key, value| value < 2 }
  *    p # => [[[:foo, 0], [:bar, 1]], [[:baz, 2], [:bat, 3]]]
  *
- *  With no block given, returns an Enumerator.
+ *  With no block or pattern given, returns an Enumerator.
  *
  *  Related: Enumerable#group_by.
  *
  */
 
 static VALUE
-enum_partition(VALUE obj)
+enum_partition(int argc, VALUE *argv, VALUE obj)
 {
     struct MEMO *memo;
 
-    RETURN_SIZED_ENUMERATOR(obj, 0, 0, enum_size);
+    rb_check_arity(argc, 0, 1);
 
-    memo = rb_imemo_memo_new(rb_ary_new(), rb_ary_new(), 0);
-    rb_block_call(obj, id_each, 0, 0, partition_i, (VALUE)memo);
+    if (argc == 0) {
+        RETURN_SIZED_ENUMERATOR(obj, 0, 0, enum_size);
+
+        memo = rb_imemo_memo_new(rb_ary_new(), rb_ary_new(), 0);
+        rb_block_call(obj, id_each, 0, 0, partition_i, (VALUE)memo);
+    }
+    else {
+        WARN_UNUSED_BLOCK(argc);
+
+        memo = rb_imemo_memo_new_value(rb_ary_new(), rb_ary_new(), argv[0]);
+        rb_block_call(obj, id_each, 0, 0, partition_pattern_i, (VALUE)memo);
+    }
 
     return rb_assoc_new(memo->v1, memo->v2);
 }
@@ -1798,12 +1835,6 @@ name##_eqq(RB_BLOCK_CALL_FUNC_ARGLIST(i, memo)) \
 \
 static VALUE \
 enum_##name##_func(VALUE result, struct MEMO *memo)
-
-#define WARN_UNUSED_BLOCK(argc) do { \
-    if ((argc) > 0 && rb_block_given_p()) { \
-        rb_warn("given block not used"); \
-    } \
-} while (0)
 
 DEFINE_ENUMFUNCS(all)
 {
@@ -5270,7 +5301,7 @@ Init_Enumerable(void)
     rb_define_method(rb_mEnumerable, "collect_concat", enum_flat_map, 0);
     rb_define_method(rb_mEnumerable, "inject", enum_inject, -1);
     rb_define_method(rb_mEnumerable, "reduce", enum_inject, -1);
-    rb_define_method(rb_mEnumerable, "partition", enum_partition, 0);
+    rb_define_method(rb_mEnumerable, "partition", enum_partition, -1);
     rb_define_method(rb_mEnumerable, "group_by", enum_group_by, 0);
     rb_define_method(rb_mEnumerable, "tally", enum_tally, -1);
     rb_define_method(rb_mEnumerable, "first", enum_first, -1);
