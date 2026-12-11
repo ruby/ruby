@@ -5519,6 +5519,70 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_multiple_yields() {
+        // In a method that yields in a loop, the block handler is loaded and untagged once at the
+        // start of the method body instead of on every iteration. Both yields in the loop check that
+        // same pre-loaded value, so the second yield's guards are redundant and get removed.
+        let result = eval("
+            def test(n)
+              i = 0
+              while i < n
+                yield i
+                yield i
+                i += 1
+              end
+            end
+            def run = test(2) { |x| x }
+            run; run
+        ");
+        assert_eq!(Qnil, result);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :n@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :n@1
+          Jump bb3(v7, v8)
+        bb3(v11:BasicObject, v12:BasicObject):
+          v120:NilClass = Const Value(nil)
+          v15:CPtr = GetEP 0
+          v16:CInt64 = LoadField v15, :VM_ENV_DATA_INDEX_SPECVAL@0x1001
+          v17:CInt64[3] = Const CInt64(3)
+          v18:CInt64 = IntAnd v16, v17
+          v19:CInt64[-4] = Const CInt64(-4)
+          v20:CInt64 = IntAnd v16, v19
+          v23:Fixnum[0] = Const Value(0)
+          Jump bb5(v23)
+        bb5(v30:Fixnum):
+          PatchPoint MethodRedefined(Integer@0x1008, <@0x1010, cme:0x1018)
+          v86:Fixnum = GuardType v12, Fixnum recompile
+          v87:BoolExact = FixnumLt v30, v86
+          CheckInterrupts
+          v39:CBool = Test v87
+          CondBranch v39, bb4(), bb6()
+        bb4():
+          v56:CInt64[1] = GuardBitEquals v18, CInt64(1) recompile
+          v57:Iseq = LoadField v20, :code_iseq@0x1040
+          v58:Iseq[VALUE(0x1048)] = GuardBitEquals v57, Value(VALUE(0x1048)) recompile
+          PatchPoint NoEPEscape(test)
+          v76:Fixnum[1] = Const Value(1)
+          PatchPoint MethodRedefined(Integer@0x1008, +@0x1050, cme:0x1058)
+          v91:Fixnum = FixnumAdd v30, v76
+          Jump bb5(v91)
+        bb6():
+          v44:NilClass = Const Value(nil)
+          CheckInterrupts
+          Return v44
+        ");
+    }
+
+    #[test]
     fn test_yield_polymorphic_blocks_dispatch_directly() {
         // A yield site shared by multiple call sites (like Integer#times) profiles as
         // polymorphic. Instead of falling back to the generic InvokeBlock, dispatch on
@@ -25428,48 +25492,48 @@ mod hir_opt_tests {
           Jump bb3(v5)
         bb3(v8:BasicObject):
           v124:NilClass = Const Value(nil)
-          v13:NilClass = Const Value(nil)
-          v15:TrueClass|NilClass = Defined yield, v13
-          v17:CBool = Test v15
-          CondBranch v17, bb9(), bb4()
+          v11:CPtr = GetEP 0
+          v12:CInt64 = LoadField v11, :VM_ENV_DATA_INDEX_SPECVAL@0x1000
+          v13:CInt64[3] = Const CInt64(3)
+          v14:CInt64 = IntAnd v12, v13
+          v15:CInt64[-4] = Const CInt64(-4)
+          v16:CInt64 = IntAnd v12, v15
+          v19:NilClass = Const Value(nil)
+          v21:TrueClass|NilClass = Defined yield, v19
+          v23:CBool = Test v21
+          CondBranch v23, bb9(), bb4()
         bb9():
-          v40:Fixnum[0] = Const Value(0)
-          Jump bb8(v40)
-        bb8(v54:Fixnum):
-          v57:Array = RefineType v8, Array
-          v58:CInt64 = ArrayLength v57
-          v59:Fixnum = BoxFixnum v58
-          v60:BoolExact = FixnumGe v54, v59
+          v46:Fixnum[0] = Const Value(0)
+          Jump bb8(v46)
+        bb8(v60:Fixnum):
+          v63:Array = RefineType v8, Array
+          v64:CInt64 = ArrayLength v63
+          v65:Fixnum = BoxFixnum v64
+          v66:BoolExact = FixnumGe v60, v65
           PatchPoint NoEPEscape(each)
-          v64:CBool = Test v60
-          CondBranch v64, bb11(), bb7()
+          v70:CBool = Test v66
+          CondBranch v70, bb11(), bb7()
         bb11():
           CheckInterrupts
           Return v8
         bb7():
-          v82:Array = RefineType v8, Array
-          v83:CInt64 = UnboxFixnum v54
-          v84:BasicObject = ArrayAref v82, v83
+          v88:Array = RefineType v8, Array
+          v89:CInt64 = UnboxFixnum v60
+          v90:BasicObject = ArrayAref v88, v89
           PatchPoint NoEPEscape(each)
-          v88:CPtr = GetEP 0
-          v89:CInt64 = LoadField v88, :VM_ENV_DATA_INDEX_SPECVAL@0x1000
-          v90:CInt64[3] = Const CInt64(3)
-          v91:CInt64 = IntAnd v89, v90
-          v92:CInt64[1] = GuardBitEquals v91, CInt64(1) recompile
-          v93:CInt64[-4] = Const CInt64(-4)
-          v94:CInt64 = IntAnd v89, v93
-          v95:Iseq = LoadField v94, :code_iseq@0x1001
+          v94:CInt64[1] = GuardBitEquals v14, CInt64(1) recompile
+          v95:Iseq = LoadField v16, :code_iseq@0x1001
           v96:Iseq[VALUE(0x1008)] = GuardBitEquals v95, Value(VALUE(0x1008)) recompile
           v103:Fixnum[1] = Const Value(1)
-          v104:Fixnum = FixnumAdd v54, v103
+          v104:Fixnum = FixnumAdd v60, v103
           Jump bb8(v104)
         bb4():
-          v28:CPtr = LoadSP
-          StoreField v28, :i@0x1010, v124
-          v31:BasicObject = InvokeBuiltin <inline_expr>, v8
+          v34:CPtr = LoadSP
+          StoreField v34, :i@0x1010, v124
+          v37:BasicObject = InvokeBuiltin <inline_expr>, v8
           PatchPoint NoEPEscape(each)
           CheckInterrupts
-          Return v31
+          Return v37
         ");
     }
 
