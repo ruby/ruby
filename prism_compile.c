@@ -8260,7 +8260,7 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
         pm_scope_node_t next_scope_node;
         pm_scope_node_init((const pm_node_t *) node->block, &next_scope_node, scope_node);
 
-        ISEQ_COMPILE_DATA(iseq)->current_block = block = NEW_CHILD_ISEQ(&next_scope_node, make_name_for_block(iseq), ISEQ_TYPE_BLOCK, location->line);
+        ISEQ_COMPILE_DATA(iseq)->current_block = block = NEW_CHILD_ISEQ(&next_scope_node, make_name_for_block(iseq), ISEQ_TYPE_BLOCK, pm_node_line_number_cached((const pm_node_t *) node->block, scope_node));
         pm_scope_node_destroy(&next_scope_node);
         RB_OBJ_WRITTEN(iseq, Qundef, (VALUE) block);
     }
@@ -8872,7 +8872,7 @@ pm_compile_super_node(rb_iseq_t *iseq, const pm_super_node_t *node, const pm_nod
         pm_scope_node_t next_scope_node;
         pm_scope_node_init(node->block, &next_scope_node, scope_node);
 
-        ISEQ_COMPILE_DATA(iseq)->current_block = current_block = NEW_CHILD_ISEQ(&next_scope_node, make_name_for_block(iseq), ISEQ_TYPE_BLOCK, location->line);
+        ISEQ_COMPILE_DATA(iseq)->current_block = current_block = NEW_CHILD_ISEQ(&next_scope_node, make_name_for_block(iseq), ISEQ_TYPE_BLOCK, pm_node_line_number_cached(node->block, scope_node));
         pm_scope_node_destroy(&next_scope_node);
     }
 

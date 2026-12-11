@@ -3626,7 +3626,6 @@ command		: fcall command_args       %prec tLOWEST
                         block_dup_check(p, $2, $3);
                         $1->nd_args = $2;
                         $$ = method_add_block(p, (NODE *)$1, $3, &@$);
-                        fixpos($$, RNODE($1));
                         nd_set_last_loc($1, @2.end_pos);
                     /*% ripper: method_add_block!(command!($:1, $:2), $:3) %*/
                     }
@@ -5224,7 +5223,6 @@ do_block	: k_do_block do_body k_end
 block_call	: command do_block
                     {
                         $$ = command_add_block(p, $1, $2, &@$);
-                        fixpos($$, $1);
                     /*% ripper: method_add_block!($:1, $:2) %*/
                     }
                 | block_call call_op2 operation2 opt_paren_args
@@ -12933,7 +12931,7 @@ new_command_qcall(struct parser_params* p, ID atype, NODE *recv, ID mid, NODE *a
     if (block) block_dup_check(p, args, block);
     ret = new_qcall(p, atype, recv, mid, args, op_loc, loc);
     if (block) ret = method_add_block(p, ret, block, loc);
-    fixpos(ret, recv);
+    else fixpos(ret, recv);
     return ret;
 }
 
