@@ -4721,7 +4721,13 @@ sum_iter_Kahan_Babuska(VALUE i, struct enum_sum_memo *memo)
     }
 
     double c = memo->c;
-    double t = f + x;
+    const double t = f + x;
+
+    if (isinf(t)) {
+        /* overflowed; the compensation would be -t and make f + c NaN */
+        memo->f = t;
+        return;
+    }
 
     if (fabs(f) >= fabs(x)) {
         c += ((f - t) + x);
