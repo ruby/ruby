@@ -844,20 +844,26 @@ impl IseqAccess for IseqPtr {
 
     /// The iseq's `outer_variables` table. See [`OuterVariables`].
     unsafe fn outer_variables(self) -> OuterVariables {
-        let field = unsafe { (*self).body.byte_add(ISEQ_BODY_OFFSET_OUTER_VARIABLES.to_usize()) } as *const *mut rb_id_table;
-        OuterVariables(NonNull::new(unsafe { *field }))
+        OuterVariables(NonNull::new(unsafe { rb_zjit_iseq_outer_variables(self) }))
     }
 }
 
 impl IseqParameters {
     /// `rb_iseq_param_rest_start(const struct rb_iseq_constant_body *body)`.
     pub fn rest_start(&self) -> i32 {
-        self.lead_num + self.opt_num
+        i32::from(self.lead_num) + i32::from(self.opt_num)
     }
 
     /// `rb_iseq_param_post_start(const struct rb_iseq_constant_body *body)`.
     pub fn post_start(&self) -> i32 {
         self.rest_start() + self.flags.has_rest() as i32
+    }
+
+    /// `rb_iseq_param_block_start(const struct rb_iseq_constant_body *body)`.
+    /// The block parameter comes last. Only meaningful when `flags.has_block()`.
+    pub fn block_start(&self) -> u32 {
+        debug_assert!(self.flags.has_block());
+        self.size - 1
     }
 
     /// The `opt_table` is a mapping where `opt_table[number_of_optional_parameters_filled]`
