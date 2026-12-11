@@ -391,6 +391,12 @@ rb_get_iseq_body_param_keyword(const rb_iseq_t *iseq)
     return iseq_param_keyword(ISEQ_BODY(iseq));
 }
 
+const ID *
+rb_get_iseq_body_param_keyword_table(const rb_iseq_t *iseq)
+{
+    return iseq_param_keyword_table(ISEQ_BODY(iseq));
+}
+
 unsigned
 rb_get_iseq_body_param_size(const rb_iseq_t *iseq)
 {

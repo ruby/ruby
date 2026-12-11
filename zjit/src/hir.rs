@@ -4574,7 +4574,7 @@ impl Function {
         }
 
         let callee_kw_required = unsafe { (*callee_keyword).required_num } as usize;
-        let callee_kw_table = unsafe { (*callee_keyword).table };
+        let callee_kw_table = unsafe { rb_get_iseq_body_param_keyword_table(iseq) };
         let default_values = unsafe { (*callee_keyword).default_values };
 
         // Caller can't provide more keywords than callee expects (no **kwrest support yet).

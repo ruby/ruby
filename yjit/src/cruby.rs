@@ -204,6 +204,7 @@ pub use rb_get_iseq_flags_ambiguous_param0 as get_iseq_flags_ambiguous_param0;
 pub use rb_get_iseq_flags_accepts_no_kwarg as get_iseq_flags_accepts_no_kwarg;
 pub use rb_get_iseq_body_local_table_size as get_iseq_body_local_table_size;
 pub use rb_get_iseq_body_param_keyword as get_iseq_body_param_keyword;
+pub use rb_get_iseq_body_param_keyword_table as get_iseq_body_param_keyword_table;
 pub use rb_get_iseq_body_param_size as get_iseq_body_param_size;
 pub use rb_get_iseq_body_param_lead_num as get_iseq_body_param_lead_num;
 pub use rb_get_iseq_body_param_opt_num as get_iseq_body_param_opt_num;

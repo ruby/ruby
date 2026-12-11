@@ -8493,7 +8493,7 @@ fn gen_iseq_kw_call_checks(
         let callee_kwargs = if keyword_num == 0 {
             &[]
         } else {
-            unsafe { slice::from_raw_parts((*keyword).table, keyword_num) }
+            unsafe { slice::from_raw_parts(get_iseq_body_param_keyword_table(iseq), keyword_num) }
         };
 
         // Here we're going to build up a list of the IDs that correspond to
@@ -8568,7 +8568,7 @@ fn gen_iseq_kw_call(
 
     // This is the list of keyword arguments that the callee specified
     // in its initial declaration.
-    let callee_kwargs = unsafe { (*keyword).table };
+    let callee_kwargs = unsafe { get_iseq_body_param_keyword_table(iseq) };
     let callee_kw_count_i32: i32 = unsafe { (*keyword).num };
     let callee_kw_count: usize = callee_kw_count_i32.try_into().unwrap();
     let keyword_required_num: usize = unsafe { (*keyword).required_num }.try_into().unwrap();

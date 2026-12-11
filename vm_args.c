@@ -368,7 +368,7 @@ args_setup_kw_parameters(rb_execution_context_t *const ec, const rb_iseq_t *cons
                          VALUE *const locals)
 {
     const struct rb_iseq_param_keyword *const kw_param = iseq_param_keyword(ISEQ_BODY(iseq));
-    const ID *acceptable_keywords = kw_param->table;
+    const ID *acceptable_keywords = iseq_param_keyword_table(ISEQ_BODY(iseq));
     const int req_key_num = kw_param->required_num;
     const int key_num = kw_param->num;
     const VALUE * const default_values = kw_param->default_values;
@@ -429,7 +429,7 @@ args_setup_kw_parameters_from_kwsplat(rb_execution_context_t *const ec, const rb
                          VALUE keyword_hash, VALUE *const locals, bool remove_hash_value)
 {
     const struct rb_iseq_param_keyword *const kw_param = iseq_param_keyword(ISEQ_BODY(iseq));
-    const ID *acceptable_keywords = kw_param->table;
+    const ID *acceptable_keywords = iseq_param_keyword_table(ISEQ_BODY(iseq));
     const int req_key_num = kw_param->required_num;
     const int key_num = kw_param->num;
     const VALUE * const default_values = kw_param->default_values;
@@ -1049,7 +1049,7 @@ argument_arity_error(rb_execution_context_t *ec, const rb_iseq_t *iseq, const rb
     VALUE exc = rb_arity_error_new(miss_argc, min_argc, max_argc);
     if (iseq_param_flags(ISEQ_BODY(iseq)).has_kw) {
         const struct rb_iseq_param_keyword *const kw = iseq_param_keyword(ISEQ_BODY(iseq));
-        const ID *keywords = kw->table;
+        const ID *keywords = iseq_param_keyword_table(ISEQ_BODY(iseq));
         int req_key_num = kw->required_num;
         if (req_key_num > 0) {
             static const char required[] = "; required keywords";

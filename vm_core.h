@@ -530,7 +530,6 @@ struct rb_iseq_param_keyword {
     int required_num;
     int bits_start;
     int rest_start;
-    const ID *table;
     VALUE *default_values;
 };
 
@@ -770,6 +769,13 @@ static inline const struct rb_iseq_param_keyword *
 iseq_param_keyword(const struct rb_iseq_constant_body *body)
 {
     return iseq_param_ext_p(body) ? iseq_param_ext(body)->keyword : NULL;
+}
+
+static inline const ID *
+iseq_param_keyword_table(const struct rb_iseq_constant_body *body)
+{
+    const struct rb_iseq_param_keyword *keyword = iseq_param_keyword(body);
+    return &body->local_table[keyword->bits_start - keyword->num];
 }
 
 struct rb_iseq_parameters *rb_iseq_param_unpack(struct rb_iseq_constant_body *body);
