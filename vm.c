@@ -1800,8 +1800,8 @@ rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb
 
         VALUE read_only_variables = Qfalse;
 
-        if (ISEQ_BODY(iseq)->outer_variables) {
-            if (!proc_shared_outer_variables(ISEQ_BODY(iseq)->outer_variables, "make a Proc shareable", &read_only_variables, exception)) {
+        if (ISEQ_OUTER_VARIABLES(iseq)) {
+            if (!proc_shared_outer_variables(ISEQ_OUTER_VARIABLES(iseq), "make a Proc shareable", &read_only_variables, exception)) {
                 if (chain) {
                     rb_ractor_error_chain_append(chain, "\n  from %"PRIsVALUE,
                                                  rb_ractor_error_chain_inspect(self, chain));
@@ -3359,7 +3359,7 @@ vm_exec_handle_exception(rb_execution_context_t *ec, enum ruby_tag_type state, V
                         THROW_DATA_STATE_SET(err, state = TAG_BREAK);
                     }
                     else {
-                        ct = ISEQ_BODY(CFP_ISEQ(cfp))->catch_table;
+                        ct = ISEQ_CATCH_TABLE(CFP_ISEQ(cfp));
                         if (ct) for (i = 0; i < ct->size; i++) {
                             entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
                             if (entry->start < epc && entry->end >= epc) {
@@ -3393,7 +3393,7 @@ vm_exec_handle_exception(rb_execution_context_t *ec, enum ruby_tag_type state, V
         }
 
         if (state == TAG_RAISE) {
-            ct = ISEQ_BODY(CFP_ISEQ(cfp))->catch_table;
+            ct = ISEQ_CATCH_TABLE(CFP_ISEQ(cfp));
             if (ct) for (i = 0; i < ct->size; i++) {
                 entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
                 if (entry->start < epc && entry->end >= epc) {
@@ -3409,7 +3409,7 @@ vm_exec_handle_exception(rb_execution_context_t *ec, enum ruby_tag_type state, V
             }
         }
         else if (state == TAG_RETRY) {
-            ct = ISEQ_BODY(CFP_ISEQ(cfp))->catch_table;
+            ct = ISEQ_CATCH_TABLE(CFP_ISEQ(cfp));
             if (ct) for (i = 0; i < ct->size; i++) {
                 entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
                 if (entry->start < epc && entry->end >= epc) {
@@ -3443,7 +3443,7 @@ vm_exec_handle_exception(rb_execution_context_t *ec, enum ruby_tag_type state, V
                 /* otherwise = dontcare */
             }[state];
 
-            ct = ISEQ_BODY(CFP_ISEQ(cfp))->catch_table;
+            ct = ISEQ_CATCH_TABLE(CFP_ISEQ(cfp));
             if (ct) for (i = 0; i < ct->size; i++) {
                 entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
 
@@ -3470,7 +3470,7 @@ vm_exec_handle_exception(rb_execution_context_t *ec, enum ruby_tag_type state, V
             }
         }
         else {
-            ct = ISEQ_BODY(CFP_ISEQ(cfp))->catch_table;
+            ct = ISEQ_CATCH_TABLE(CFP_ISEQ(cfp));
             if (ct) for (i = 0; i < ct->size; i++) {
                 entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
                 if (entry->start < epc && entry->end >= epc) {
