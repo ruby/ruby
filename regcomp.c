@@ -3394,6 +3394,7 @@ setup_subexp_call(Node* node, ScanEnv* env)
 #define IN_CALL         (1<<4)
 #define IN_RECCALL      (1<<5)
 #define IN_LOOK_BEHIND  (1<<6)
+#define IN_ATOMIC       (1<<7)
 
 /* divide different length alternatives in look-behind.
   (?<=A|B) ==> (?<=A)|(?<=B)
@@ -3451,7 +3452,7 @@ setup_look_behind(Node* node, regex_t* reg, ScanEnv* env)
 }
 
 static int
-next_setup(Node* node, Node* next_node, regex_t* reg)
+next_setup(Node* node, Node* next_node, regex_t* reg, int state)
 {
   int type;
 
@@ -3468,7 +3469,11 @@ next_setup(Node* node, Node* next_node, regex_t* reg)
       }
 #endif
       /* automatic possessification a*b ==> (?>a*)b */
-      if (qn->lower <= 1) {
+      if (qn->lower <= 1
+#ifdef USE_MATCH_CACHE
+          && (state & IN_ATOMIC) == 0
+#endif
+      ) {
         int ttype = NTYPE(qn->target);
         if (IS_NODE_TYPE_SIMPLE(ttype)) {
           Node *x, *y;
@@ -4011,7 +4016,7 @@ restart:
       do {
         r = setup_tree(NCAR(node), reg, state, env);
         if (IS_NOT_NULL(prev) && r == 0) {
-          r = next_setup(prev, NCAR(node), reg);
+          r = next_setup(prev, NCAR(node), reg, state);
         }
         prev = NCAR(node);
       } while (r == 0 && IS_NOT_NULL(node = NCDR(node)));
@@ -4200,7 +4205,7 @@ restart:
       case ENCLOSE_STOP_BACKTRACK:
         {
           Node* target = en->target;
-          r = setup_tree(target, reg, state, env);
+          r = setup_tree(target, reg, state | IN_ATOMIC, env);
           if (NTYPE(target) == NT_QTFR) {
             QtfrNode* tqn = NQTFR(target);
             if (IS_REPEAT_INFINITE(tqn->upper) && tqn->lower <= 1 &&
@@ -4240,10 +4245,10 @@ restart:
 
       switch (an->type) {
       case ANCHOR_PREC_READ:
-        r = setup_tree(an->target, reg, state, env);
+        r = setup_tree(an->target, reg, (state | IN_ATOMIC), env);
         break;
       case ANCHOR_PREC_READ_NOT:
-        r = setup_tree(an->target, reg, (state | IN_NOT), env);
+        r = setup_tree(an->target, reg, (state | IN_NOT | IN_ATOMIC), env);
         break;
 
 /* allowed node types in look-behind */
