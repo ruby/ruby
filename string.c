@@ -13712,10 +13712,11 @@ rb_str_each_grapheme_cluster_size(VALUE str, VALUE args, VALUE eobj)
     ptr = RSTRING_PTR(str);
     end = RSTRING_END(str);
 
+    OnigPosition len = 0;
     while (ptr < end) {
-        OnigPosition len = onig_match(reg_grapheme_cluster,
-                                      (const OnigUChar *)ptr, (const OnigUChar *)end,
-                                      (const OnigUChar *)ptr, NULL, 0);
+        len = onig_match(reg_grapheme_cluster,
+                         (const OnigUChar *)ptr, (const OnigUChar *)end,
+                         (const OnigUChar *)ptr, NULL, 0);
         if (len <= 0) break;
         grapheme_cluster_count++;
         ptr += len;
@@ -13723,6 +13724,9 @@ rb_str_each_grapheme_cluster_size(VALUE str, VALUE args, VALUE eobj)
 
     if (!cached_reg_grapheme_cluster) {
         onig_free(reg_grapheme_cluster);
+    }
+    if (len == ONIGERR_TIMEOUT) {
+        rb_raise(rb_eRegexpTimeoutError, "regexp match timeout");
     }
 
     RB_GC_GUARD(str);
@@ -13749,6 +13753,9 @@ enumerate_grapheme_clusters(VALUE v)
         OnigPosition len = onig_match(args->reg_grapheme_cluster,
                                       (const OnigUChar *)ptr, (const OnigUChar *)end,
                                       (const OnigUChar *)ptr, NULL, 0);
+        if (len == ONIGERR_TIMEOUT) {
+            rb_raise(rb_eRegexpTimeoutError, "regexp match timeout");
+        }
         if (len <= 0) break;
         ENUM_ELEM(args->ary, rb_str_subseq(str, ptr-ptr0, len));
         ptr += len;
