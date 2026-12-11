@@ -100,6 +100,10 @@ class TestRange < Test::Unit::TestCase
     assert_raise(RangeError) { (...1).min(3) }
 
     assert_raise(RangeError) { (0..).min {|a, b| a <=> b } }
+
+    assert_equal(1, (1..3).min(nil))
+    assert_equal(1, (1..).min(nil))
+    assert_equal(3, (1..3).min(nil) {|a, b| b <=> a })
   end
 
   def test_max
@@ -135,6 +139,10 @@ class TestRange < Test::Unit::TestCase
 
     assert_equal(Float::INFINITY, (1..Float::INFINITY).max)
     assert_nil((1..-Float::INFINITY).max)
+
+    assert_equal(3, (1..3).max(nil))
+    assert_equal(2, (..2).max(nil))
+    assert_equal(1, (1..3).max(nil) {|a, b| b <=> a })
   end
 
   def test_minmax
