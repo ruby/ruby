@@ -1286,11 +1286,10 @@ pub struct rb_iseq_param_keyword {
 #[derive(Debug, Copy, Clone)]
 pub struct rb_iseq_parameters {
     pub flags: rb_iseq_param_flags,
+    pub lead_num: u16,
     pub size: ::std::os::raw::c_uint,
-    pub lead_num: ::std::os::raw::c_int,
-    pub opt_num: ::std::os::raw::c_int,
-    pub post_num: ::std::os::raw::c_int,
-    pub block_start: ::std::os::raw::c_int,
+    pub opt_num: u16,
+    pub post_num: u16,
     pub opt_table: *const VALUE,
     pub keyword: *const rb_iseq_param_keyword,
 }

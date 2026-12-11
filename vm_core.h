@@ -565,15 +565,26 @@ struct rb_iseq_param_keyword {
     VALUE *default_values;
 };
 
+/* Upper bound of the number of leading, optional and post parameters of an
+ * ISeq, so that lead_num, opt_num and post_num, as well as the computed
+ * rest_start and post_start, fit in 16 bits. */
+#define ISEQ_PARAM_POSITIONAL_MAX (UINT16_MAX - 1)
+
 struct rb_iseq_parameters {
     struct rb_iseq_param_flags flags;
 
+    /* The positional parameter counts are 16-bit to keep the body small:
+     * compilers and loaders reject more than ISEQ_PARAM_POSITIONAL_MAX
+     * positional parameters. */
+    uint16_t lead_num;
+
+    /* Keyword parameters are not limited by ISEQ_PARAM_POSITIONAL_MAX. */
     unsigned int size;
 
-    int lead_num;
-    int opt_num;
-    int post_num;
-    int block_start;
+    uint16_t opt_num;
+    uint16_t post_num;
+    /* The block parameter, if any, is the last one, so its index
+     * (block_start) is size - 1. See rb_iseq_param_block_start(). */
 
     const VALUE *opt_table; /* (opt_num + 1) entries. */
     /* opt_num and opt_table:
@@ -617,8 +628,8 @@ struct rb_iseq_constant_body {
      *  post_num     = O
      *  keyword_num  = K
      *  keyword_bits = M+N+(*1)+O+K
-     *  block_start  = M+N+(*1)+O+K+(K?1)+(**1)
      *  size         = M+N+O+(*1)+K+(K?1)+(**1)+(&1) // parameter size.
+     *  block_start  = size-1 (the block parameter comes last) // rb_iseq_param_block_start()
      */
 
     struct rb_iseq_parameters param;
@@ -705,6 +716,14 @@ static inline int
 rb_iseq_param_post_start(const struct rb_iseq_constant_body *body)
 {
     return rb_iseq_param_rest_start(body) + body->param.flags.has_rest;
+}
+
+/* Index of the block parameter. Only meaningful when param.flags.has_block. */
+static inline unsigned int
+rb_iseq_param_block_start(const struct rb_iseq_constant_body *body)
+{
+    RUBY_ASSERT(body->param.flags.has_block);
+    return body->param.size - 1;
 }
 
 /* T_IMEMO/iseq */
