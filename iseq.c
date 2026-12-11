@@ -198,7 +198,9 @@ iseq_insn_info_index_size(const struct rb_iseq_constant_body *body)
 static void
 iseq_param_free(struct rb_iseq_constant_body *body)
 {
-    struct rb_iseq_parameters *param = &body->param;
+    if (!iseq_param_ext_p(body)) return;
+
+    struct rb_iseq_parameters *param = iseq_param_ext(body);
     SIZED_FREE_N(param->opt_table, param->opt_num + 1);
 
     struct rb_iseq_param_keyword *pkw = (struct rb_iseq_param_keyword *)param->keyword;
@@ -210,6 +212,7 @@ iseq_param_free(struct rb_iseq_constant_body *body)
         }
         SIZED_FREE(pkw);
     }
+    SIZED_FREE(param);
 }
 
 void
@@ -594,8 +597,10 @@ param_keyword_size(const struct rb_iseq_param_keyword *pkw)
 static size_t
 iseq_param_memsize(const struct rb_iseq_constant_body *body)
 {
-    const struct rb_iseq_parameters *param = &body->param;
-    size_t size = 0;
+    if (!iseq_param_ext_p(body)) return 0;
+
+    const struct rb_iseq_parameters *param = iseq_param_ext(body);
+    size_t size = sizeof(struct rb_iseq_parameters);
     if (param->flags.has_opt) {
         size += (param->opt_num + 1) * sizeof(VALUE);
     }
@@ -656,22 +661,87 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
     return size;
 }
 
+static bool
+iseq_param_packable_p(const struct rb_iseq_parameters *param)
+{
+    const struct rb_iseq_param_flags *flags = &param->flags;
+
+    if (flags->has_opt || flags->has_kw || flags->has_kwrest) return false;
+    if (param->opt_num || param->opt_table || param->keyword) return false;
+    if (param->lead_num < 0 || param->lead_num > UINT8_MAX) return false;
+    if (param->post_num < 0 || param->post_num > UINT8_MAX) return false;
+    if (param->block_start < 0 || param->block_start > UINT8_MAX) return false;
+    return param->size <= UINT8_MAX;
+}
+
 void
 rb_iseq_param_get(const struct rb_iseq_constant_body *body, struct rb_iseq_parameters *param)
 {
-    *param = body->param;
+    if (iseq_param_ext_p(body)) {
+        *param = *iseq_param_ext(body);
+        return;
+    }
+
+    *param = (struct rb_iseq_parameters) {
+        .flags = body->param.packed.flags,
+        .size = body->param.packed.size,
+        .lead_num = body->param.packed.lead_num,
+        .post_num = body->param.packed.post_num,
+        .block_start = body->param.packed.block_start,
+    };
+}
+
+static void
+iseq_param_set_ext(struct rb_iseq_constant_body *body, struct rb_iseq_parameters *ext)
+{
+    body->param.bits = (uintptr_t)ext;
+    RUBY_ASSERT(iseq_param_ext_p(body));
 }
 
 void
 rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_parameters *param)
 {
-    body->param = *param;
+    RUBY_ASSERT(!iseq_param_ext_p(body));
+
+    if (iseq_param_packable_p(param)) {
+        body->param = (union rb_iseq_param_word){ .packed = {
+            .tag = 1,
+            .flags = param->flags,
+            .lead_num = param->lead_num,
+            .post_num = param->post_num,
+            .size = param->size,
+            .block_start = param->block_start,
+        } };
+    }
+    else {
+        struct rb_iseq_parameters *ext = ALLOC(struct rb_iseq_parameters);
+        *ext = *param;
+        iseq_param_set_ext(body, ext);
+    }
 }
 
 struct rb_iseq_parameters *
 rb_iseq_param_unpack(struct rb_iseq_constant_body *body)
 {
-    return &body->param;
+    if (!iseq_param_ext_p(body)) {
+        struct rb_iseq_parameters *ext = ALLOC(struct rb_iseq_parameters);
+        rb_iseq_param_get(body, ext);
+        iseq_param_set_ext(body, ext);
+    }
+    return iseq_param_ext(body);
+}
+
+void
+rb_iseq_param_pack(struct rb_iseq_constant_body *body)
+{
+    if (!iseq_param_ext_p(body)) return;
+
+    struct rb_iseq_parameters *ext = iseq_param_ext(body);
+    if (!iseq_param_packable_p(ext)) return;
+
+    body->param = (union rb_iseq_param_word){ .packed.tag = 1 };
+    rb_iseq_param_set(body, ext);
+    SIZED_FREE(ext);
 }
 
 struct rb_iseq_constant_body *
@@ -679,6 +749,7 @@ rb_iseq_constant_body_alloc(void)
 {
     struct rb_iseq_constant_body *iseq_body;
     iseq_body = ZALLOC(struct rb_iseq_constant_body);
+    iseq_body->param = (union rb_iseq_param_word){ .packed.tag = 1 };
     return iseq_body;
 }
 
@@ -1068,6 +1139,8 @@ finish_iseq_build(rb_iseq_t *iseq)
         rb_funcallv(err, rb_intern("set_backtrace"), 1, &path);
         rb_exc_raise(err);
     }
+
+    rb_iseq_param_pack(ISEQ_BODY(iseq));
 
     RB_DEBUG_COUNTER_INC(iseq_num);
     RB_DEBUG_COUNTER_ADD(iseq_cd_num, ISEQ_BODY(iseq)->ci_size);
