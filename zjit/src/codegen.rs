@@ -184,7 +184,8 @@ fn update_self_is_heap_object(iseq: IseqPtr, cfp: CfpPtr) {
 
 /// Record the lexical scope (cref) of `iseq` if it's not known yet. Folded constant paths use it
 /// in [`crate::invariants::rb_zjit_constant_state_changed`]. `cref` is null if ZJIT doesn't record
-/// the scope: one pushed by eval, a dynamic one, or one with a singleton class.
+/// the scope: one that isn't shareable, one pushed by eval, a dynamic one, or one with a singleton
+/// class.
 /// Must be called while holding the VM lock.
 pub fn update_cref(iseq: IseqPtr, cref: *const rb_cref_t) {
     // A top-level ISEQ gets a new cref every time it's evaluated, e.g. with a wrapper module under
