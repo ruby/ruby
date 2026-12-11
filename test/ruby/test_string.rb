@@ -3965,6 +3965,10 @@ class TestString < Test::Unit::TestCase
     assert_equal(true, S("\u3041\u3041").tr("\u3041", "a").ascii_only?)
 
     assert_equal(S("XYC"), S("ABC").tr_s("A-AB", "XY"))
+
+    assert_equal(S("*"), S("あいう").tr_s("^a", "*"))
+    assert_equal(S("*a*"), S("あxいaう").tr_s("^a", "*"))
+    assert_equal(S("y"), S("あいう").tr_s("^a", "xy"))
   end
 
   def test_tr_s!
@@ -3979,6 +3983,10 @@ class TestString < Test::Unit::TestCase
     assert_equal(S("h*o"), a)
 
     assert_equal(S("XYC"), S("ABC").tr_s!("A-AB", "XY"))
+
+    a = S("あいa")
+    assert_equal(S("*a"), a.tr_s!("^a", "*"))
+    assert_equal(S("*a"), a)
   end
 
   def test_unpack
