@@ -2881,18 +2881,18 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     let params = unsafe { iseq.params() };
 
     use Counter::*;
-    let forwardable = 0 != params.flags.forwardable();
+    let forwardable = params.flags.forwardable();
     if forwardable && caller_args.flags & FORWARDABLE_CALLEE_BLOCKERS != 0
                                        { count_failure(complex_arg_pass_param_forwardable) }
-    if 0 != params.flags.has_kwrest()  { count_failure(complex_arg_pass_param_kwrest) }
+    if params.flags.has_kwrest()  { count_failure(complex_arg_pass_param_kwrest) }
 
     // If the caller passes a block (literal or &block), we need to fall back to the
     // interpreter for two cases it handles that we don't:
     // 1. Methods with &nil reject blocks with ArgumentError
     // 2. Methods that don't use blocks emit "unused block" warnings
-    if has_block && 0 != params.flags.accepts_no_block()
+    if has_block && params.flags.accepts_no_block()
                                        { count_failure(complex_arg_pass_accepts_no_block) }
-    if has_block && 0 == params.flags.use_block()
+    if has_block && !params.flags.use_block()
                                        { count_failure(complex_arg_pass_does_not_use_block) }
 
     if !complex_arg_counters.is_empty() {
@@ -2919,7 +2919,7 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     let kw_req_num = if keyword.is_null() { 0 } else { unsafe { (*keyword).required_num } };
     let kw_total_num = if keyword.is_null() { 0 } else { unsafe { (*keyword).num } };
     let caller_kw_count = caller_args.kwarg_count;
-    let has_rest = 0 != params.flags.has_rest();
+    let has_rest = params.flags.has_rest();
     let caller_positional = match caller_args.original.len().checked_sub(caller_kw_count) {
         Some(count) => count,
         None => {
@@ -2958,7 +2958,7 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     // dispatch for callee modes that need keyword-sensitive handling: **nil
     // rejection and ruby2_keywords flag preservation.
     if keywords_as_positional_hash
-        && (params.flags.accepts_no_kwarg() != 0 || params.flags.ruby2_keywords() != 0)
+        && (params.flags.accepts_no_kwarg() || params.flags.ruby2_keywords())
     {
         return Err(SendDirectFailure::with_counters(
             ComplexArgPass,
@@ -4292,7 +4292,7 @@ impl Function {
     fn build_send_direct_args(&self, caller_args: &CallerArguments, caller_splat: Option<CallerSplat>, iseq: IseqPtr, has_block: bool) -> Result<SendDirectCall, SendDirectFailure> {
         can_direct_send(iseq, caller_args, has_block, caller_splat)?;
         // A forwardable callee takes the caller's arguments as is.
-        if 0 != unsafe { iseq.params() }.flags.forwardable() {
+        if unsafe { iseq.params() }.flags.forwardable() {
             return Ok(SendDirectCall {
                 args: caller_args.original.iter().copied().map(SendDirectArg::Existing).collect(),
                 jit_entry_idx: 0,
@@ -4529,7 +4529,7 @@ impl Function {
                 return Err(SendDirectKeywordMismatch);
             }
 
-            if params.flags.accepts_no_kwarg() != 0 || params.flags.ruby2_keywords() != 0 {
+            if params.flags.accepts_no_kwarg() || params.flags.ruby2_keywords() {
                 // These callee modes need VM keyword setup even without a keyword table:
                 // **nil rejects keywords, and ruby2_keywords requires RHASH_PASS_AS_KEYWORDS.
                 return Err(SendDirectKeywordMismatch);
@@ -4692,7 +4692,7 @@ impl Function {
 
         // Methods without *rest still need the jit_entry_idx computed above,
         // but their positional args do not need repacking.
-        if params.flags.has_rest() == 0 {
+        if !params.flags.has_rest() {
             return Ok((args, jit_entry_idx));
         }
 
@@ -6124,8 +6124,8 @@ impl Function {
         // inliner for now. SendDirect argument emission normalizes rest params to a
         // packed Array, so the inliner can map that Array to the rest local.
         let params = unsafe { callee_iseq.params() };
-        if params.flags.forwardable() != 0
-            || params.flags.has_kwrest() != 0
+        if params.flags.forwardable()
+            || params.flags.has_kwrest()
         {
             incr_counter!(inline_reject_complex_params);
             return false;
@@ -6321,7 +6321,7 @@ impl Function {
                 let opt_num = callee_params.opt_num as usize;
                 let post_num = callee_params.post_num as usize;
                 let kw_num = callee_kw_num(iseq);
-                let rest_slots = usize::from(callee_params.flags.has_rest() != 0);
+                let rest_slots = usize::from(callee_params.flags.has_rest());
                 let passed_opt_num = jit_entry_idx as usize;
 
                 // Create the continuation block before translating the callee so it
@@ -6851,7 +6851,7 @@ impl Function {
         } else {
             // When not escaped, only reload syntactically visible local modifications
             let params = unsafe { iseq.params() };
-            let block_param_local_idx: Option<usize> = if params.flags.has_block() != 0 {
+            let block_param_local_idx: Option<usize> = if params.flags.has_block() {
                 params.block_start.try_into().ok()
             } else {
                 None
