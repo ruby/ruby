@@ -708,6 +708,16 @@ class TestResolvDNS < Test::Unit::TestCase
     end
   end
 
+  def test_name_create_rejects_empty_label
+    assert_nothing_raised { Resolv::DNS::Name.create(".") }
+    assert_nothing_raised { Resolv::DNS::Name.create("example.com.") }
+    ["example.com..attacker.test", ".example.com", "example.com.."].each do |name|
+      assert_raise_with_message(Resolv::ResolvError, /empty label/, name) do
+        Resolv::DNS::Name.create(name)
+      end
+    end
+  end
+
   def test_name_create_rejects_too_long_name
     # Five 63-octet labels total 321 encoded octets, over the 255 octet limit,
     # while each individual label is still valid.

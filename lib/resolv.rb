@@ -1360,9 +1360,11 @@ class Resolv
 
     module Label # :nodoc:
       def self.split(arg)
-        labels = []
-        arg.scan(/[^\.]+/) {labels << Str.new($&)}
-        return labels
+        labels = (arg.end_with?(".") ? arg.chop : arg).split(".", -1)
+        if labels.include?("")
+          raise ArgumentError.new("DNS name has an empty label: #{arg.inspect}")
+        end
+        return labels.map {|label| Str.new(label) }
       end
 
       class Str # :nodoc:
