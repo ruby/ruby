@@ -356,7 +356,7 @@ They are still available on rubygems.org and can be installed with
 * stringio 3.2.1.dev
 * strscan 3.1.9.dev
   * 3.1.6 to [v3.1.7][strscan-v3.1.7], [v3.1.8][strscan-v3.1.8]
-* syntax_suggest 3.0.0
+* syntax_suggest 3.1.0
 * tempfile 0.3.2
   * 0.3.1 to [v0.3.2][tempfile-v0.3.2]
 * time 0.5.0
