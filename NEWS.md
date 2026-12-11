@@ -365,6 +365,7 @@ They are still available on rubygems.org and can be installed with
   * 0.6.0 to [v0.6.1][timeout-v0.6.1]
 * tmpdir 0.3.2
   * 0.3.1 to [v0.3.2][tmpdir-v0.3.2]
+* un 0.4.0
 * uri 1.1.2
   * 1.1.1 to [v1.1.2][uri-v1.1.2]
 * zlib 3.3.0
