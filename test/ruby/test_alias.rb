@@ -315,6 +315,17 @@ class TestAlias < Test::Unit::TestCase
     2.times { assert_equal(1, call.(o)) }
   end
 
+  def test_realias_same_definition_after_cache_clear
+    a = Class.new(Class.new { def m = [:p] }) { def m = [:a, *super] }
+    b = Class.new(a)
+    c = Class.new(b)
+    b.define_method(:n, a.instance_method(:m))
+    b.send(:private, :n)
+    c.new.send(:n)
+    b.alias_method :n, :m
+    assert_equal([:a, :p], b.new.n)
+  end
+
   def test_alias_memory_leak
     assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true)
     begin;
