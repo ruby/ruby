@@ -1719,6 +1719,7 @@ struct obj_traverse_data {
     VALUE *exception; // exception raised trying to freeze an object
     VALUE post; // post-order list of objects so we can make them shareable in the correct order
     bool record_post;
+    bool traversing_zombie_p;
 };
 
 struct obj_traverse_callback_data {
@@ -1941,7 +1942,8 @@ obj_traverse_body(VALUE obj, struct obj_traverse_data *data)
         // already traversed
         return 0;
     }
-    RB_OBJ_WRITTEN(data->rec_hash, Qundef, obj);
+    // A zombie's obj may be unshareable and in another objspace, so skip the WB
+    if (!data->traversing_zombie_p) RB_OBJ_WRITTEN(data->rec_hash, Qundef, obj);
 
     if (rb_obj_shape_has_ivars(obj)) {
         struct obj_traverse_callback_data d = {
@@ -2071,7 +2073,15 @@ obj_traverse_body(VALUE obj, struct obj_traverse_data *data)
         rb_bug("unreachable");
     }
 
-    if (data->record_post) rb_ary_push(data->post, obj);
+    if (data->record_post) {
+        if (data->traversing_zombie_p) {
+            rb_ary_push(data->post, Qnil);
+            RARRAY_PTR_USE(data->post, ptr, ptr[RARRAY_LEN(data->post) - 1] = obj);
+        }
+        else {
+            rb_ary_push(data->post, obj);
+        }
+    }
 
     if (data->leave_func(obj) == traverse_stop) {
         return 1;
@@ -2098,6 +2108,7 @@ rb_obj_traverse(VALUE obj,
         .record_post = final_func != NULL,
         .chain = chain,
         .exception = exception,
+        .traversing_zombie_p = !RB_SPECIAL_CONST_P(obj) && zombie_writable_p(obj),
     };
 
     if (obj_traverse_i(obj, &data)) {
@@ -2458,7 +2469,10 @@ shareable_p_enter(VALUE obj, struct obj_traverse_data *data)
         return traverse_skip;
     }
     else if (rb_objspace_foreign_object_p(obj) && !zombie_writable_p(obj)) {
-        // making it shareable writes the owner's flags and page bitmaps; only the owner may
+        // Making it shareable writes the owner's flags and page bitmaps and only the owner may.
+        // Ractor A can call `Ractor.shareable?(obj)` on an `obj` that is in a zombie objspace.
+        // In that case, we may traverse the zombie's objspace under the VM lock to check and make
+        // it shareable if necessary.
         return traverse_stop;
     }
     else if (RB_OBJ_FROZEN_RAW(obj) &&
