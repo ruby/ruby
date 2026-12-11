@@ -664,6 +664,43 @@ class TC_Operator < Test::Unit::TestCase
     assert_equal(IPAddr.new("192.168.1.2"), b.native)
   end
 
+  def test_new_ipaddr_with_positional_initialize_clone
+    subclass = Class.new(IPAddr) do
+      attr_reader :cloned_from
+
+      private
+
+      def initialize_clone(original)
+        super
+        @cloned_from = original
+      end
+    end
+
+    a = subclass.new("192.0.2.1")
+    mapped = subclass.new("::ffff:192.0.2.1")
+    operations = [
+      [a, :succ],
+      [a, :+, 1],
+      [a, :-, 1],
+      [a, :mask, 24],
+      [a, :&, "255.255.255.0"],
+      [a, :|, "0.0.0.2"],
+      [a, :~],
+      [a, :<<, 1],
+      [a, :>>, 1],
+      [a, :ipv4_mapped],
+      [a, :ipv4_compat],
+      [mapped, :native],
+    ]
+    assert_warning(/obsolete/) {
+      operations.each do |original, operation, *args|
+        result = original.public_send(operation, *args)
+        assert_instance_of(subclass, result, operation.to_s)
+        assert_same(original, result.cloned_from, operation.to_s)
+      end
+    }
+  end
+
   def test_loopback?
     assert_equal(true,  IPAddr.new('127.0.0.1').loopback?)
     assert_equal(true,  IPAddr.new('127.127.1.1').loopback?)
