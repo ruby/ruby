@@ -2618,6 +2618,22 @@ top_define_method(int argc, VALUE *argv, VALUE obj)
     return rb_mod_define_method(argc, argv, rb_top_main_class("define_method"));
 }
 
+static VALUE
+method_copy(VALUE self)
+{
+    VALUE clone;
+    struct METHOD *orig, *data;
+
+    TypedData_Get_Struct(self, struct METHOD, &method_data_type, orig);
+    clone = TypedData_Make_Struct(CLASS_OF(self), struct METHOD, &method_data_type, data);
+    RB_OBJ_WRITE(clone, &data->recv, orig->recv);
+    RB_OBJ_WRITE(clone, &data->klass, orig->klass);
+    RB_OBJ_WRITE(clone, &data->iclass, orig->iclass);
+    RB_OBJ_WRITE(clone, &data->owner, orig->owner);
+    RB_OBJ_WRITE(clone, &data->me, rb_method_entry_clone(orig->me));
+    return clone;
+}
+
 /*
  *  call-seq:
  *    method.clone -> new_method
@@ -2638,36 +2654,14 @@ top_define_method(int argc, VALUE *argv, VALUE obj)
 static VALUE
 method_clone(VALUE self)
 {
-    VALUE clone;
-    struct METHOD *orig, *data;
-
-    TypedData_Get_Struct(self, struct METHOD, &method_data_type, orig);
-    clone = TypedData_Make_Struct(CLASS_OF(self), struct METHOD, &method_data_type, data);
-    rb_obj_clone_setup(self, clone, Qnil);
-    RB_OBJ_WRITE(clone, &data->recv, orig->recv);
-    RB_OBJ_WRITE(clone, &data->klass, orig->klass);
-    RB_OBJ_WRITE(clone, &data->iclass, orig->iclass);
-    RB_OBJ_WRITE(clone, &data->owner, orig->owner);
-    RB_OBJ_WRITE(clone, &data->me, rb_method_entry_clone(orig->me));
-    return clone;
+    return rb_obj_clone_setup(self, method_copy(self), Qnil);
 }
 
 /* :nodoc: */
 static VALUE
 method_dup(VALUE self)
 {
-    VALUE clone;
-    struct METHOD *orig, *data;
-
-    TypedData_Get_Struct(self, struct METHOD, &method_data_type, orig);
-    clone = TypedData_Make_Struct(CLASS_OF(self), struct METHOD, &method_data_type, data);
-    rb_obj_dup_setup(self, clone);
-    RB_OBJ_WRITE(clone, &data->recv, orig->recv);
-    RB_OBJ_WRITE(clone, &data->klass, orig->klass);
-    RB_OBJ_WRITE(clone, &data->iclass, orig->iclass);
-    RB_OBJ_WRITE(clone, &data->owner, orig->owner);
-    RB_OBJ_WRITE(clone, &data->me, rb_method_entry_clone(orig->me));
-    return clone;
+    return rb_obj_dup_setup(self, method_copy(self));
 }
 
 /*
