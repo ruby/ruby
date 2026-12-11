@@ -855,6 +855,48 @@ class TestIOBuffer < Test::Unit::TestCase
     refute_predicate buffer, :null?
   end
 
+  # Large enough to bypass the GC's per-thread batching of small sizes.
+  UNBATCHED_SIZE = 1024 * 1024
+
+  def assert_reported_to_gc(expected)
+    omit "default GC only" unless GC.config[:implementation] == "default"
+
+    GC.start
+    EnvUtil.without_gc do
+      # GC.stat reports no increase below zero, so a decrease needs room.
+      String.new(capacity: UNBATCHED_SIZE)
+      before = GC.stat(:malloc_increase_bytes)
+      yield
+      assert_in_delta expected, GC.stat(:malloc_increase_bytes) - before, UNBATCHED_SIZE / 2
+    end
+  end
+
+  def test_free_reports_to_gc
+    [IO::Buffer::INTERNAL, IO::Buffer::MAPPED].each do |flags|
+      assert_reported_to_gc(0) { IO::Buffer.new(UNBATCHED_SIZE, flags).free }
+    end
+  end
+
+  def test_resize_reports_to_gc
+    [IO::Buffer::INTERNAL, IO::Buffer::MAPPED].each do |flags|
+      assert_reported_to_gc(UNBATCHED_SIZE * 2) { IO::Buffer.new(UNBATCHED_SIZE, flags).resize(UNBATCHED_SIZE * 2) }
+    end
+  end
+
+  def test_file_mapped_reports_to_gc
+    Tempfile.create do |file|
+      file.truncate(UNBATCHED_SIZE)
+      {
+        IO::Buffer::SHARED => 0,
+        IO::Buffer::PRIVATE | IO::Buffer::READONLY => 0,
+        IO::Buffer::PRIVATE => UNBATCHED_SIZE,
+      }.each do |flags, expected|
+        assert_reported_to_gc(expected) { IO::Buffer.map(file, nil, 0, flags) }
+        assert_reported_to_gc(0) { IO::Buffer.map(file, nil, 0, flags).free }
+      end
+    end
+  end
+
   def test_free_frozen
     buffer = IO::Buffer.new(4)
     buffer.set_string("test")
