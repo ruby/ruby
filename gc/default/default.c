@@ -8598,11 +8598,16 @@ rb_gc_impl_writebarrier(void *objspace_ptr, VALUE a, VALUE b)
      * there).  Only b's owner stores this, on its own page: a plain store suffices. */
     if (RB_UNLIKELY(RB_FL_TEST_RAW(a, RUBY_FL_SHAREABLE)) &&
             !RB_FL_TEST_RAW(b, RUBY_FL_SHAREABLE)) {
+        GC_ASSERT(!gc_foreign_object_p(objspace, b));
         struct heap_page *bpage = GET_HEAP_PAGE(b);
         if (!_MARKED_IN_BITMAP(bpage->shref_bits, bpage, b)) {
             _MARK_IN_BITMAP(bpage->shref_bits, bpage, b);
             bpage->flags.has_shref_objects = TRUE;
         }
+    }
+    else {
+        GC_ASSERT((!gc_foreign_object_p(objspace, a)) || RB_FL_TEST_RAW(a, RUBY_FL_SHAREABLE));
+        GC_ASSERT((!gc_foreign_object_p(objspace, b)) || RB_FL_TEST_RAW(b, RUBY_FL_SHAREABLE));
     }
 
     if (!is_incremental_marking(objspace)) {
