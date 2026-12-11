@@ -570,8 +570,8 @@ struct rb_iseq_constant_body {
      *
      *  lead_num     = M
      *  opt_num      = N
-     *  rest_start   = M+N                          // rb_iseq_param_rest_start()
-     *  post_start   = M+N+(*1)                     // rb_iseq_param_post_start()
+     *  rest_start   = M+N                          // iseq_param_rest_start()
+     *  post_start   = M+N+(*1)                     // iseq_param_post_start()
      *  post_num     = O
      *  keyword_num  = K
      *  keyword_bits = M+N+(*1)+O+K
@@ -661,17 +661,75 @@ struct rb_iseq_constant_body {
 STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 256);
 #endif
 
-static inline int
-rb_iseq_param_rest_start(const struct rb_iseq_constant_body *body)
+static inline struct rb_iseq_param_flags *
+iseq_param_flags_ptr(struct rb_iseq_constant_body *body)
 {
-    return body->param.lead_num + body->param.opt_num;
+    return &body->param.flags;
+}
+
+static inline struct rb_iseq_param_flags
+iseq_param_flags(const struct rb_iseq_constant_body *body)
+{
+    return body->param.flags;
+}
+
+static inline unsigned int
+iseq_param_size(const struct rb_iseq_constant_body *body)
+{
+    return body->param.size;
 }
 
 static inline int
-rb_iseq_param_post_start(const struct rb_iseq_constant_body *body)
+iseq_param_lead_num(const struct rb_iseq_constant_body *body)
 {
-    return rb_iseq_param_rest_start(body) + body->param.flags.has_rest;
+    return body->param.lead_num;
 }
+
+static inline int
+iseq_param_opt_num(const struct rb_iseq_constant_body *body)
+{
+    return body->param.opt_num;
+}
+
+static inline int
+iseq_param_post_num(const struct rb_iseq_constant_body *body)
+{
+    return body->param.post_num;
+}
+
+static inline int
+iseq_param_rest_start(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_lead_num(body) + iseq_param_opt_num(body);
+}
+
+static inline int
+iseq_param_post_start(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_rest_start(body) + iseq_param_flags(body).has_rest;
+}
+
+static inline int
+iseq_param_block_start(const struct rb_iseq_constant_body *body)
+{
+    return body->param.block_start;
+}
+
+static inline const VALUE *
+iseq_param_opt_table(const struct rb_iseq_constant_body *body)
+{
+    return body->param.opt_table;
+}
+
+static inline const struct rb_iseq_param_keyword *
+iseq_param_keyword(const struct rb_iseq_constant_body *body)
+{
+    return body->param.keyword;
+}
+
+struct rb_iseq_parameters *rb_iseq_param_unpack(struct rb_iseq_constant_body *body);
+void rb_iseq_param_get(const struct rb_iseq_constant_body *body, struct rb_iseq_parameters *param);
+void rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_parameters *param);
 
 /* T_IMEMO/iseq */
 /* typedef rb_iseq_t is in method.h */

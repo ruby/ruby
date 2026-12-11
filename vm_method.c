@@ -1797,7 +1797,7 @@ rb_check_overloaded_cme(const rb_callable_method_entry_t *cme, const struct rb_c
     if (UNLIKELY(cme->def->iseq_overload) &&
         (vm_ci_flag(ci) & (VM_CALL_ARGS_SIMPLE)) &&
         (!(vm_ci_flag(ci) & VM_CALL_FORWARDING)) &&
-        (int)vm_ci_argc(ci) == ISEQ_BODY(method_entry_iseqptr(cme))->param.lead_num) {
+        (int)vm_ci_argc(ci) == iseq_param_lead_num(ISEQ_BODY(method_entry_iseqptr(cme)))) {
         VM_ASSERT(cme->def->type == VM_METHOD_TYPE_ISEQ, "type: %d", cme->def->type); // iseq_overload is marked only on ISEQ methods
 
         cme = get_overloaded_cme(cme);
@@ -3402,18 +3402,20 @@ rb_mod_ruby2_keywords(int argc, VALUE *argv, VALUE module)
 
         if (module == defined_class || origin_class == defined_class) {
             switch (me->def->type) {
-              case VM_METHOD_TYPE_ISEQ:
-                if (ISEQ_BODY(me->def->body.iseq.iseqptr)->param.flags.has_rest &&
-                        !ISEQ_BODY(me->def->body.iseq.iseqptr)->param.flags.has_post &&
-                        !ISEQ_BODY(me->def->body.iseq.iseqptr)->param.flags.has_kw &&
-                        !ISEQ_BODY(me->def->body.iseq.iseqptr)->param.flags.has_kwrest) {
-                    ISEQ_BODY(me->def->body.iseq.iseqptr)->param.flags.ruby2_keywords = 1;
+              case VM_METHOD_TYPE_ISEQ: {
+                const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(me->def->body.iseq.iseqptr));
+                if (flags.has_rest &&
+                        !flags.has_post &&
+                        !flags.has_kw &&
+                        !flags.has_kwrest) {
+                    iseq_param_flags_ptr(ISEQ_BODY(me->def->body.iseq.iseqptr))->ruby2_keywords = true;
                     rb_clear_method_cache(module, name);
                 }
                 else {
                     rb_warn("Skipping set of ruby2_keywords flag for %"PRIsVALUE" (method accepts keywords or post arguments or method does not accept argument splat)", QUOTE_ID(name));
                 }
                 break;
+              }
               case VM_METHOD_TYPE_BMETHOD: {
                 VALUE procval = me->def->body.bmethod.proc;
                 if (vm_block_handler_type(procval) == block_handler_type_proc) {
@@ -3423,11 +3425,12 @@ rb_mod_ruby2_keywords(int argc, VALUE *argv, VALUE module)
                 if (vm_block_handler_type(procval) == block_handler_type_iseq) {
                     const struct rb_captured_block *captured = VM_BH_TO_ISEQ_BLOCK(procval);
                     const rb_iseq_t *iseq = rb_iseq_check(captured->code.iseq);
-                    if (ISEQ_BODY(iseq)->param.flags.has_rest &&
-                            !ISEQ_BODY(iseq)->param.flags.has_post &&
-                            !ISEQ_BODY(iseq)->param.flags.has_kw &&
-                            !ISEQ_BODY(iseq)->param.flags.has_kwrest) {
-                        ISEQ_BODY(iseq)->param.flags.ruby2_keywords = 1;
+                    const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
+                    if (flags.has_rest &&
+                            !flags.has_post &&
+                            !flags.has_kw &&
+                            !flags.has_kwrest) {
+                        iseq_param_flags_ptr(ISEQ_BODY(iseq))->ruby2_keywords = true;
                         rb_clear_method_cache(module, name);
                     }
                     else {

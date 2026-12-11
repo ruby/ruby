@@ -2745,9 +2745,9 @@ vm_base_ptr(const rb_control_frame_t *cfp)
     if (CFP_ISEQ(cfp) && VM_FRAME_RUBYFRAME_P(cfp)) {
         VALUE *bp = prev_cfp->sp + ISEQ_BODY(CFP_ISEQ(cfp))->local_table_size + VM_ENV_DATA_SIZE;
 
-        if (ISEQ_BODY(CFP_ISEQ(cfp))->param.flags.forwardable && VM_ENV_LOCAL_P(cfp->ep)) {
+        if (iseq_param_flags(ISEQ_BODY(CFP_ISEQ(cfp))).forwardable && VM_ENV_LOCAL_P(cfp->ep)) {
             int lts = ISEQ_BODY(CFP_ISEQ(cfp))->local_table_size;
-            int params = ISEQ_BODY(CFP_ISEQ(cfp))->param.size;
+            int params = iseq_param_size(ISEQ_BODY(CFP_ISEQ(cfp)));
 
             CALL_INFO ci = (CALL_INFO)cfp->ep[-(VM_ENV_DATA_SIZE + (lts - params))]; // skip EP stuff, CI should be last local
             bp += vm_ci_argc(ci);
@@ -2799,7 +2799,7 @@ vm_call_iseq_setup_tailcall_0start(rb_execution_context_t *ec, rb_control_frame_
 
     const struct rb_callcache *cc = calling->cc;
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    unsigned int param = ISEQ_BODY(iseq)->param.size;
+    unsigned int param = iseq_param_size(ISEQ_BODY(iseq));
     unsigned int local = ISEQ_BODY(iseq)->local_table_size;
     return vm_call_iseq_setup_tailcall(ec, cfp, calling, 0, param, local);
 }
@@ -2811,7 +2811,7 @@ vm_call_iseq_setup_normal_0start(rb_execution_context_t *ec, rb_control_frame_t 
 
     const struct rb_callcache *cc = calling->cc;
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    int param = ISEQ_BODY(iseq)->param.size;
+    int param = iseq_param_size(ISEQ_BODY(iseq));
     int local = ISEQ_BODY(iseq)->local_table_size;
     return vm_call_iseq_setup_normal(ec, cfp, calling, vm_cc_cme(cc), 0, param, local);
 }
@@ -2819,47 +2819,50 @@ vm_call_iseq_setup_normal_0start(rb_execution_context_t *ec, rb_control_frame_t 
 bool
 rb_simple_iseq_p(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_opt == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.has_rest == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.has_post == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.has_kw == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.has_kwrest == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.accepts_no_kwarg == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.forwardable == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.has_block == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.accepts_no_block == FALSE;
+    const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
+    return flags.has_opt == FALSE &&
+           flags.has_rest == FALSE &&
+           flags.has_post == FALSE &&
+           flags.has_kw == FALSE &&
+           flags.has_kwrest == FALSE &&
+           flags.accepts_no_kwarg == FALSE &&
+           flags.forwardable == FALSE &&
+           flags.has_block == FALSE &&
+           flags.accepts_no_block == FALSE;
 }
 
 bool
 rb_iseq_only_optparam_p(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_opt == TRUE &&
-           ISEQ_BODY(iseq)->param.flags.has_rest == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.has_post == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.has_kw == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.has_kwrest == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.accepts_no_kwarg == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.forwardable == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.has_block == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.accepts_no_block == FALSE;
+    const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
+    return flags.has_opt == TRUE &&
+           flags.has_rest == FALSE &&
+           flags.has_post == FALSE &&
+           flags.has_kw == FALSE &&
+           flags.has_kwrest == FALSE &&
+           flags.accepts_no_kwarg == FALSE &&
+           flags.forwardable == FALSE &&
+           flags.has_block == FALSE &&
+           flags.accepts_no_block == FALSE;
 }
 
 static bool
 iseq_kwparam_fastpath_p(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_rest == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.has_post == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.has_kw == TRUE &&
-           ISEQ_BODY(iseq)->param.flags.has_kwrest == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.forwardable == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.has_block == FALSE &&
-           ISEQ_BODY(iseq)->param.flags.accepts_no_block == FALSE;
+    const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
+    return flags.has_rest == FALSE &&
+           flags.has_post == FALSE &&
+           flags.has_kw == TRUE &&
+           flags.has_kwrest == FALSE &&
+           flags.forwardable == FALSE &&
+           flags.has_block == FALSE &&
+           flags.accepts_no_block == FALSE;
 }
 
 bool
 rb_iseq_only_kwparam_p(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_opt == FALSE && iseq_kwparam_fastpath_p(iseq);
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_opt == FALSE && iseq_kwparam_fastpath_p(iseq);
 }
 
 #define ALLOW_HEAP_ARGV (-2)
@@ -3105,11 +3108,11 @@ vm_call_iseq_setup_normal_opt_start(rb_execution_context_t *ec, rb_control_frame
 {
     const struct rb_callcache *cc = calling->cc;
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    const int lead_num = ISEQ_BODY(iseq)->param.lead_num;
+    const int lead_num = iseq_param_lead_num(ISEQ_BODY(iseq));
     const int opt = calling->argc - lead_num;
-    const int opt_num = ISEQ_BODY(iseq)->param.opt_num;
-    const int opt_pc = (int)ISEQ_BODY(iseq)->param.opt_table[opt];
-    const int param = ISEQ_BODY(iseq)->param.size;
+    const int opt_num = iseq_param_opt_num(ISEQ_BODY(iseq));
+    const int opt_pc = (int)iseq_param_opt_table(ISEQ_BODY(iseq))[opt];
+    const int param = iseq_param_size(ISEQ_BODY(iseq));
     const int local = ISEQ_BODY(iseq)->local_table_size;
     const int delta = opt_num - opt;
 
@@ -3133,10 +3136,10 @@ vm_call_iseq_setup_tailcall_opt_start(rb_execution_context_t *ec, rb_control_fra
 {
     const struct rb_callcache *cc = calling->cc;
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    const int lead_num = ISEQ_BODY(iseq)->param.lead_num;
+    const int lead_num = iseq_param_lead_num(ISEQ_BODY(iseq));
     const int opt = calling->argc - lead_num;
-    const int opt_pc = (int)ISEQ_BODY(iseq)->param.opt_table[opt];
-    unsigned const int param = ISEQ_BODY(iseq)->param.size;
+    const int opt_pc = (int)iseq_param_opt_table(ISEQ_BODY(iseq))[opt];
+    unsigned const int param = iseq_param_size(ISEQ_BODY(iseq));
     unsigned const int local = ISEQ_BODY(iseq)->local_table_size;
 
     RB_DEBUG_COUNTER_INC(ccf_iseq_opt);
@@ -3164,11 +3167,11 @@ vm_call_iseq_forwardable(rb_execution_context_t *ec, rb_control_frame_t *cfp,
 {
     const struct rb_callcache *cc = calling->cc;
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    int param_size = ISEQ_BODY(iseq)->param.size;
+    int param_size = iseq_param_size(ISEQ_BODY(iseq));
     int local_size = ISEQ_BODY(iseq)->local_table_size;
 
     // Setting up local size and param size
-    VM_ASSERT(ISEQ_BODY(iseq)->param.flags.forwardable);
+    VM_ASSERT(iseq_param_flags(ISEQ_BODY(iseq)).forwardable);
 
     local_size = local_size + vm_ci_argc(calling->cd->ci);
     param_size = param_size + vm_ci_argc(calling->cd->ci);
@@ -3183,10 +3186,10 @@ vm_callee_setup_kw_opt(const rb_iseq_t *iseq, VALUE *argv, int given_opt)
 {
     const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
 
-    if (!body->param.flags.has_opt) return 0;
+    if (!iseq_param_flags(body).has_opt) return 0;
 
-    vm_fill_nil(argv + body->param.lead_num + given_opt, body->param.opt_num - given_opt);
-    return (int)body->param.opt_table[given_opt];
+    vm_fill_nil(argv + iseq_param_lead_num(body) + given_opt, iseq_param_opt_num(body) - given_opt);
+    return (int)iseq_param_opt_table(body)[given_opt];
 }
 
 static VALUE
@@ -3200,13 +3203,13 @@ vm_call_iseq_setup_kwparm_kwarg(rb_execution_context_t *ec, rb_control_frame_t *
     RB_DEBUG_COUNTER_INC(ccf_iseq_kw1);
 
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    const struct rb_iseq_param_keyword *kw_param = ISEQ_BODY(iseq)->param.keyword;
+    const struct rb_iseq_param_keyword *kw_param = iseq_param_keyword(ISEQ_BODY(iseq));
     const struct rb_callinfo_kwarg *kw_arg = vm_ci_kwarg(ci);
     const int ci_kw_len = kw_arg->keyword_len;
     const VALUE * const ci_keywords = kw_arg->keywords;
     VALUE *argv = cfp->sp - calling->argc;
     VALUE *const klocals = argv + kw_param->bits_start - kw_param->num;
-    const int lead_num = ISEQ_BODY(iseq)->param.lead_num;
+    const int lead_num = iseq_param_lead_num(ISEQ_BODY(iseq));
     const int given_opt = calling->argc - ci_kw_len - lead_num;
     VALUE * const ci_kws = ALLOCA_N(VALUE, ci_kw_len);
     MEMCPY(ci_kws, argv + lead_num + given_opt, VALUE, ci_kw_len);
@@ -3214,7 +3217,7 @@ vm_call_iseq_setup_kwparm_kwarg(rb_execution_context_t *ec, rb_control_frame_t *
     args_setup_kw_parameters(ec, iseq, vm_cc_cme(cc), ci_kws, ci_kw_len, ci_keywords, klocals);
     const int opt_pc = vm_callee_setup_kw_opt(iseq, argv, given_opt);
 
-    int param = ISEQ_BODY(iseq)->param.size;
+    int param = iseq_param_size(ISEQ_BODY(iseq));
     int local = ISEQ_BODY(iseq)->local_table_size;
     return vm_call_iseq_setup_normal(ec, cfp, calling, vm_cc_cme(cc), opt_pc, param, local);
 }
@@ -3230,7 +3233,7 @@ vm_call_iseq_setup_kwparm_nokwarg(rb_execution_context_t *ec, rb_control_frame_t
     RB_DEBUG_COUNTER_INC(ccf_iseq_kw2);
 
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    const struct rb_iseq_param_keyword *kw_param = ISEQ_BODY(iseq)->param.keyword;
+    const struct rb_iseq_param_keyword *kw_param = iseq_param_keyword(ISEQ_BODY(iseq));
     VALUE * const argv = cfp->sp - calling->argc;
     VALUE * const klocals = argv + kw_param->bits_start - kw_param->num;
 
@@ -3244,9 +3247,9 @@ vm_call_iseq_setup_kwparm_nokwarg(rb_execution_context_t *ec, rb_control_frame_t
     // NOTE:
     //   nobody check this value, but it should be cleared because it can
     //   points invalid VALUE (T_NONE objects, raw pointer and so on).
-    const int opt_pc = vm_callee_setup_kw_opt(iseq, argv, calling->argc - ISEQ_BODY(iseq)->param.lead_num);
+    const int opt_pc = vm_callee_setup_kw_opt(iseq, argv, calling->argc - iseq_param_lead_num(ISEQ_BODY(iseq)));
 
-    int param = ISEQ_BODY(iseq)->param.size;
+    int param = iseq_param_size(ISEQ_BODY(iseq));
     int local = ISEQ_BODY(iseq)->local_table_size;
     return vm_call_iseq_setup_normal(ec, cfp, calling, vm_cc_cme(cc), opt_pc, param, local);
 }
@@ -3341,7 +3344,7 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
 
     vm_check_stack_overflow(ec->cfp, iseq, argv);
 
-    if (UNLIKELY(!ISEQ_BODY(iseq)->param.flags.use_block &&
+    if (UNLIKELY(!iseq_param_flags(ISEQ_BODY(iseq)).use_block &&
                  calling->block_handler != VM_BLOCK_HANDLER_NONE &&
                  !(vm_ci_flag(calling->cd->ci) & (VM_CALL_OPT_SEND | VM_CALL_SUPER)))) {
         warn_unused_block(vm_cc_cme(cc), iseq, (void *)CFP_PC(ec->cfp));
@@ -3350,7 +3353,7 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
     if (LIKELY(!(vm_ci_flag(ci) & VM_CALL_KW_SPLAT))) {
         if (LIKELY(rb_simple_iseq_p(iseq))) {
             rb_control_frame_t *cfp = ec->cfp;
-            int lead_num = ISEQ_BODY(iseq)->param.lead_num;
+            int lead_num = iseq_param_lead_num(ISEQ_BODY(iseq));
             CALLER_SETUP_ARG(cfp, calling, ci, lead_num);
 
             if (calling->argc != lead_num) {
@@ -3377,8 +3380,8 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
         else if (rb_iseq_only_optparam_p(iseq)) {
             rb_control_frame_t *cfp = ec->cfp;
 
-            const int lead_num = ISEQ_BODY(iseq)->param.lead_num;
-            const int opt_num = ISEQ_BODY(iseq)->param.opt_num;
+            const int lead_num = iseq_param_lead_num(ISEQ_BODY(iseq));
+            const int opt_num = iseq_param_opt_num(ISEQ_BODY(iseq));
 
             CALLER_SETUP_ARG(cfp, calling, ci, lead_num + opt_num);
             const int argc = calling->argc;
@@ -3400,18 +3403,18 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
             }
 
             /* initialize opt vars for self-references */
-            VM_ASSERT((int)ISEQ_BODY(iseq)->param.size == lead_num + opt_num);
+            VM_ASSERT((int)iseq_param_size(ISEQ_BODY(iseq)) == lead_num + opt_num);
             vm_fill_nil(argv + argc, lead_num + opt_num - argc);
-            return (int)ISEQ_BODY(iseq)->param.opt_table[opt];
+            return (int)iseq_param_opt_table(ISEQ_BODY(iseq))[opt];
         }
         else if (iseq_kwparam_fastpath_p(iseq) && !IS_ARGS_SPLAT(ci)) {
-            const int lead_num = ISEQ_BODY(iseq)->param.lead_num;
+            const int lead_num = iseq_param_lead_num(ISEQ_BODY(iseq));
             const int argc = calling->argc;
-            const struct rb_iseq_param_keyword *kw_param = ISEQ_BODY(iseq)->param.keyword;
+            const struct rb_iseq_param_keyword *kw_param = iseq_param_keyword(ISEQ_BODY(iseq));
             const struct rb_callinfo_kwarg *kw_arg = (vm_ci_flag(ci) & VM_CALL_KWARG) ? vm_ci_kwarg(ci) : NULL;
             const int given_opt = argc - (kw_arg ? kw_arg->keyword_len : 0) - lead_num;
 
-            if (given_opt >= 0 && given_opt <= (int)ISEQ_BODY(iseq)->param.opt_num) {
+            if (given_opt >= 0 && given_opt <= (int)iseq_param_opt_num(ISEQ_BODY(iseq))) {
                 VALUE *const klocals = argv + kw_param->bits_start - kw_param->num;
 
                 if (kw_arg) {
@@ -3458,7 +3461,7 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
     //   => specval
     //   => type
     //
-    if (ISEQ_BODY(iseq)->param.flags.forwardable) {
+    if (iseq_param_flags(ISEQ_BODY(iseq)).forwardable) {
         bool can_fastpath = true;
 
         if ((vm_ci_flag(ci) & VM_CALL_FORWARDING)) {
@@ -3569,10 +3572,10 @@ vm_call_iseq_setup(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct r
 
     const struct rb_callcache *cc = calling->cc;
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    unsigned int param_size = ISEQ_BODY(iseq)->param.size;
+    unsigned int param_size = iseq_param_size(ISEQ_BODY(iseq));
     unsigned int local_size = ISEQ_BODY(iseq)->local_table_size;
 
-    RUBY_ASSERT(!ISEQ_BODY(iseq)->param.flags.forwardable);
+    RUBY_ASSERT(!iseq_param_flags(ISEQ_BODY(iseq)).forwardable);
 
     const int opt_pc = vm_callee_setup_arg(ec, calling, iseq, cfp->sp - calling->argc, param_size, local_size);
     return vm_call_iseq_setup_2(ec, cfp, calling, opt_pc, param_size, local_size);
@@ -3585,10 +3588,10 @@ vm_call_iseq_fwd_setup(rb_execution_context_t *ec, rb_control_frame_t *cfp, stru
 
     const struct rb_callcache *cc = calling->cc;
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    unsigned int param_size = ISEQ_BODY(iseq)->param.size;
+    unsigned int param_size = iseq_param_size(ISEQ_BODY(iseq));
     unsigned int local_size = ISEQ_BODY(iseq)->local_table_size;
 
-    RUBY_ASSERT(ISEQ_BODY(iseq)->param.flags.forwardable);
+    RUBY_ASSERT(iseq_param_flags(ISEQ_BODY(iseq)).forwardable);
 
     // Setting up local size and param size
     local_size = local_size + vm_ci_argc(calling->cd->ci);
@@ -4319,7 +4322,7 @@ vm_call_iseq_bmethod(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct
     const struct rb_captured_block *captured = &block->as.captured;
     const rb_iseq_t *iseq = rb_iseq_check(captured->code.iseq);
     VALUE * const argv = cfp->sp - calling->argc;
-    const int arg_size = ISEQ_BODY(iseq)->param.size;
+    const int arg_size = iseq_param_size(ISEQ_BODY(iseq));
 
     int opt_pc;
     if (vm_ci_flag(calling->cd->ci) & VM_CALL_ARGS_SIMPLE) {
@@ -5146,7 +5149,7 @@ vm_call_method_each_type(rb_execution_context_t *ec, rb_control_frame_t *cfp, st
 
     switch (cme->def->type) {
       case VM_METHOD_TYPE_ISEQ:
-        if (ISEQ_BODY(def_iseq_ptr(cme->def))->param.flags.forwardable) {
+        if (iseq_param_flags(ISEQ_BODY(def_iseq_ptr(cme->def))).forwardable) {
             CC_SET_FASTPATH(cc, vm_call_iseq_fwd_setup, TRUE);
             return vm_call_iseq_fwd_setup(ec, cfp, calling);
         }
@@ -5627,8 +5630,9 @@ vm_callee_setup_block_arg_arg0_splat(const rb_iseq_t *iseq, VALUE *argv, VALUE a
 {
     int i;
     rb_len_t len = RARRAY_LEN(ary);
+    const int lead_num = iseq_param_lead_num(ISEQ_BODY(iseq));
 
-    for (i=0; i<len && i<ISEQ_BODY(iseq)->param.lead_num; i++) {
+    for (i=0; i<len && i<lead_num; i++) {
         argv[i] = RARRAY_AREF(ary, i);
     }
 
@@ -5656,29 +5660,31 @@ vm_callee_setup_block_arg(rb_execution_context_t *ec, struct rb_calling_info *ca
     if (rb_simple_iseq_p(iseq)) {
         rb_control_frame_t *cfp = ec->cfp;
         VALUE arg0;
+        const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
+        const int lead_num = iseq_param_lead_num(ISEQ_BODY(iseq));
 
-        CALLER_SETUP_ARG(cfp, calling, ci, ISEQ_BODY(iseq)->param.lead_num);
+        CALLER_SETUP_ARG(cfp, calling, ci, lead_num);
 
         if (arg_setup_type == arg_setup_block &&
             calling->argc == 1 &&
-            ISEQ_BODY(iseq)->param.flags.has_lead &&
-            !ISEQ_BODY(iseq)->param.flags.ambiguous_param0 &&
+            flags.has_lead &&
+            !flags.ambiguous_param0 &&
             !NIL_P(arg0 = vm_callee_setup_block_arg_arg0_check(argv))) {
             calling->argc = vm_callee_setup_block_arg_arg0_splat(iseq, argv, arg0);
         }
 
-        if (calling->argc != ISEQ_BODY(iseq)->param.lead_num) {
+        if (calling->argc != lead_num) {
             if (arg_setup_type == arg_setup_block) {
-                if (calling->argc < ISEQ_BODY(iseq)->param.lead_num) {
-                    vm_fill_nil(argv + calling->argc, ISEQ_BODY(iseq)->param.lead_num - calling->argc);
-                    calling->argc = ISEQ_BODY(iseq)->param.lead_num; /* fill rest parameters */
+                if (calling->argc < lead_num) {
+                    vm_fill_nil(argv + calling->argc, lead_num - calling->argc);
+                    calling->argc = lead_num; /* fill rest parameters */
                 }
-                else if (calling->argc > ISEQ_BODY(iseq)->param.lead_num) {
-                    calling->argc = ISEQ_BODY(iseq)->param.lead_num; /* simply truncate arguments */
+                else if (calling->argc > lead_num) {
+                    calling->argc = lead_num; /* simply truncate arguments */
                 }
             }
             else {
-                argument_arity_error(ec, iseq, NULL, calling->argc, ISEQ_BODY(iseq)->param.lead_num, ISEQ_BODY(iseq)->param.lead_num);
+                argument_arity_error(ec, iseq, NULL, calling->argc, lead_num, lead_num);
             }
         }
 
@@ -5715,7 +5721,7 @@ vm_invoke_iseq_block_with_cref(rb_execution_context_t *ec, rb_control_frame_t *r
 {
     const struct rb_captured_block *captured = VM_BH_TO_ISEQ_BLOCK(block_handler);
     const rb_iseq_t *iseq = rb_iseq_check(captured->code.iseq);
-    const int arg_size = ISEQ_BODY(iseq)->param.size;
+    const int arg_size = iseq_param_size(ISEQ_BODY(iseq));
     VALUE * const rsp = GET_SP() - calling->argc;
     VALUE * const argv = rsp;
     int opt_pc = vm_callee_setup_block_arg(ec, calling, ci, iseq, argv, is_lambda ? arg_setup_method : arg_setup_block);

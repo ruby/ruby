@@ -36,7 +36,6 @@
 STATIC_ASSERT(pointer_tagging_scheme, USE_FLONUM);
 
 enum zjit_struct_offsets {
-    ISEQ_BODY_OFFSET_PARAM = offsetof(struct rb_iseq_constant_body, param),
     ISEQ_BODY_OFFSET_OUTER_VARIABLES = offsetof(struct rb_iseq_constant_body, outer_variables),
     RUBY_OFFSET_THREAD_RACTOR = offsetof(rb_thread_t, ractor),
 };
@@ -353,6 +352,14 @@ bool
 rb_zjit_insn_leaf(int insn, const VALUE *opes)
 {
     return insn_leaf(insn, opes);
+}
+
+struct rb_iseq_parameters
+rb_zjit_iseq_params(const rb_iseq_t *iseq)
+{
+    struct rb_iseq_parameters params;
+    rb_iseq_param_get(ISEQ_BODY(iseq), &params);
+    return params;
 }
 
 ID

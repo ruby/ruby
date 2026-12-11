@@ -1214,8 +1214,8 @@ vm_make_env_each(const rb_execution_context_t * const ec, rb_control_frame_t *co
     }
     else {
         local_size = ISEQ_BODY(iseq)->local_table_size;
-        if (ISEQ_BODY(iseq)->param.flags.forwardable && VM_ENV_LOCAL_P(cfp->ep)) {
-            int ci_offset = local_size - ISEQ_BODY(iseq)->param.size + VM_ENV_DATA_SIZE;
+        if (iseq_param_flags(ISEQ_BODY(iseq)).forwardable && VM_ENV_LOCAL_P(cfp->ep)) {
+            int ci_offset = local_size - iseq_param_size(ISEQ_BODY(iseq)) + VM_ENV_DATA_SIZE;
 
             CALL_INFO ci = (CALL_INFO)VM_CF_LEP(cfp)[-ci_offset];
             local_size += vm_ci_argc(ci);
@@ -1639,7 +1639,7 @@ env_copy(VALUE procval, const VALUE *src_ep, VALUE read_only_variables, struct r
     if (read_only_variables) {
         const struct rb_iseq_constant_body *body = ISEQ_BODY(src_env->iseq);
 
-        const bool forwardable = body->param.flags.forwardable && VM_ENV_LOCAL_P(src_ep);
+        const bool forwardable = iseq_param_flags(body).forwardable && VM_ENV_LOCAL_P(src_ep);
         const unsigned int local_offset =
             src_env->env_size - 1 /* envval */ - VM_ENV_DATA_SIZE - body->local_table_size;
         VM_ASSERT(src_env->env_size >= body->local_table_size + VM_ENV_DATA_SIZE + 1);
@@ -1672,7 +1672,7 @@ env_copy(VALUE procval, const VALUE *src_ep, VALUE read_only_variables, struct r
                     }
                     RB_OBJ_WRITE((VALUE)copied_env, &env_body[local_offset + j], v);
 
-                    if (forwardable && j == body->param.size - 1) {
+                    if (forwardable && j == iseq_param_size(body) - 1) {
                         for (unsigned int k = 0; k < local_offset; k++) {
                             VALUE arg = src_env->env[k];
                             if (!env_copy_check_shareable(procval, arg, id, chain, exception)) {
@@ -1952,7 +1952,7 @@ rb_binding_add_dynavars(VALUE bindval, rb_binding_t *bind, int dyncount, const I
 static inline void
 invoke_block(rb_execution_context_t *ec, const rb_iseq_t *iseq, VALUE self, const struct rb_captured_block *captured, const rb_cref_t *cref, VALUE type, int opt_pc)
 {
-    int arg_size = ISEQ_BODY(iseq)->param.size;
+    int arg_size = iseq_param_size(ISEQ_BODY(iseq));
 
     vm_push_frame(ec, iseq, type | VM_FRAME_FLAG_FINISH, self,
                   VM_GUARDED_PREV_EP(captured->ep),
@@ -1967,7 +1967,7 @@ static inline void
 invoke_bmethod(rb_execution_context_t *ec, const rb_iseq_t *iseq, VALUE self, const struct rb_captured_block *captured, const rb_callable_method_entry_t *me, VALUE type, int opt_pc)
 {
     /* bmethod call from outside the VM */
-    int arg_size = ISEQ_BODY(iseq)->param.size;
+    int arg_size = iseq_param_size(ISEQ_BODY(iseq));
 
     VM_ASSERT(me->def->type == VM_METHOD_TYPE_BMETHOD);
 
@@ -2023,8 +2023,8 @@ invoke_iseq_block_from_c(rb_execution_context_t *ec, const struct rb_captured_bl
 
     // A simple ISEQ given exactly its lead parameters needs no argument setup. A non-lambda block autosplats
     // a single argument for a parameter list like |a, |, so leave that case to vm_yield_setup_args().
-    if (flags == 0 && rb_simple_iseq_p(iseq) && argc == ISEQ_BODY(iseq)->param.lead_num &&
-        (is_lambda || argc != 1 || ISEQ_BODY(iseq)->param.flags.ambiguous_param0)) {
+    if (flags == 0 && rb_simple_iseq_p(iseq) && argc == iseq_param_lead_num(ISEQ_BODY(iseq)) &&
+        (is_lambda || argc != 1 || iseq_param_flags(ISEQ_BODY(iseq)).ambiguous_param0)) {
         opt_pc = 0;
     }
     else {

@@ -367,10 +367,11 @@ args_setup_kw_parameters(rb_execution_context_t *const ec, const rb_iseq_t *cons
                          VALUE *const passed_values, const int passed_keyword_len, const VALUE *const passed_keywords,
                          VALUE *const locals)
 {
-    const ID *acceptable_keywords = ISEQ_BODY(iseq)->param.keyword->table;
-    const int req_key_num = ISEQ_BODY(iseq)->param.keyword->required_num;
-    const int key_num = ISEQ_BODY(iseq)->param.keyword->num;
-    const VALUE * const default_values = ISEQ_BODY(iseq)->param.keyword->default_values;
+    const struct rb_iseq_param_keyword *const kw_param = iseq_param_keyword(ISEQ_BODY(iseq));
+    const ID *acceptable_keywords = kw_param->table;
+    const int req_key_num = kw_param->required_num;
+    const int key_num = kw_param->num;
+    const VALUE * const default_values = kw_param->default_values;
     VALUE missing = 0;
     int i, di, found = 0;
     int unspecified_bits = 0;
@@ -405,7 +406,7 @@ args_setup_kw_parameters(rb_execution_context_t *const ec, const rb_iseq_t *cons
         }
     }
 
-    if (ISEQ_BODY(iseq)->param.flags.has_kwrest) {
+    if (iseq_param_flags(ISEQ_BODY(iseq)).has_kwrest) {
         const int rest_hash_index = key_num + 1;
         locals[rest_hash_index] = make_rest_kw_hash(passed_keywords, passed_keyword_len, passed_values);
     }
@@ -427,10 +428,11 @@ static void
 args_setup_kw_parameters_from_kwsplat(rb_execution_context_t *const ec, const rb_iseq_t *const iseq, const rb_callable_method_entry_t *cme,
                          VALUE keyword_hash, VALUE *const locals, bool remove_hash_value)
 {
-    const ID *acceptable_keywords = ISEQ_BODY(iseq)->param.keyword->table;
-    const int req_key_num = ISEQ_BODY(iseq)->param.keyword->required_num;
-    const int key_num = ISEQ_BODY(iseq)->param.keyword->num;
-    const VALUE * const default_values = ISEQ_BODY(iseq)->param.keyword->default_values;
+    const struct rb_iseq_param_keyword *const kw_param = iseq_param_keyword(ISEQ_BODY(iseq));
+    const ID *acceptable_keywords = kw_param->table;
+    const int req_key_num = kw_param->required_num;
+    const int key_num = kw_param->num;
+    const VALUE * const default_values = kw_param->default_values;
     VALUE missing = 0;
     int i, di;
     int unspecified_bits = 0;
@@ -479,7 +481,7 @@ args_setup_kw_parameters_from_kwsplat(rb_execution_context_t *const ec, const rb
         }
     }
 
-    if (ISEQ_BODY(iseq)->param.flags.has_kwrest) {
+    if (iseq_param_flags(ISEQ_BODY(iseq)).has_kwrest) {
         const int rest_hash_index = key_num + 1;
         locals[rest_hash_index] = keyword_hash;
     }
@@ -528,32 +530,34 @@ args_setup_block_parameter(const rb_execution_context_t *ec, struct rb_calling_i
 static inline int
 ignore_keyword_hash_p(VALUE keyword_hash, const rb_iseq_t * const iseq, unsigned int * kw_flag, VALUE * converted_keyword_hash)
 {
+    const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
+
     if (keyword_hash == Qnil) {
         goto ignore;
     }
     else if (!RB_TYPE_P(keyword_hash, T_HASH)) {
         keyword_hash = rb_to_hash_type(keyword_hash);
     }
-    else if (UNLIKELY(ISEQ_BODY(iseq)->param.flags.anon_kwrest)) {
-        if (!ISEQ_BODY(iseq)->param.flags.has_kw) {
+    else if (UNLIKELY(flags.anon_kwrest)) {
+        if (!flags.has_kw) {
             *kw_flag |= VM_CALL_KW_SPLAT_MUT;
         }
     }
 
-    if (RHASH_EMPTY_P(keyword_hash) && !ISEQ_BODY(iseq)->param.flags.has_kwrest) {
+    if (RHASH_EMPTY_P(keyword_hash) && !flags.has_kwrest) {
         goto ignore;
     }
 
     if (!(*kw_flag & VM_CALL_KW_SPLAT_MUT) &&
-        (ISEQ_BODY(iseq)->param.flags.has_kwrest ||
-         ISEQ_BODY(iseq)->param.flags.ruby2_keywords)) {
+        (flags.has_kwrest ||
+         flags.ruby2_keywords)) {
         *kw_flag |= VM_CALL_KW_SPLAT_MUT;
         keyword_hash = rb_hash_dup(keyword_hash);
     }
     *converted_keyword_hash = keyword_hash;
 
-    if (!(ISEQ_BODY(iseq)->param.flags.has_kw) &&
-        !(ISEQ_BODY(iseq)->param.flags.has_kwrest) &&
+    if (!(flags.has_kw) &&
+        !(flags.has_kwrest) &&
         RHASH_EMPTY_P(keyword_hash)) {
       ignore:
         *kw_flag &= ~(VM_CALL_KW_SPLAT | VM_CALL_KW_SPLAT_MUT);
@@ -598,8 +602,9 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
                          const struct rb_callinfo *ci,
                          VALUE * const locals, const enum arg_setup_type arg_setup_type)
 {
-    const int min_argc = ISEQ_BODY(iseq)->param.lead_num + ISEQ_BODY(iseq)->param.post_num;
-    const int max_argc = (ISEQ_BODY(iseq)->param.flags.has_rest == FALSE) ? min_argc + ISEQ_BODY(iseq)->param.opt_num : UNLIMITED_ARGUMENTS;
+    const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
+    const int min_argc = iseq_param_lead_num(ISEQ_BODY(iseq)) + iseq_param_post_num(ISEQ_BODY(iseq));
+    const int max_argc = (flags.has_rest == FALSE) ? min_argc + iseq_param_opt_num(ISEQ_BODY(iseq)) : UNLIMITED_ARGUMENTS;
     int given_argc;
     unsigned int ci_flag = vm_ci_flag(ci);
     unsigned int kw_flag = ci_flag & (VM_CALL_KWARG | VM_CALL_KW_SPLAT | VM_CALL_KW_SPLAT_MUT);
@@ -620,18 +625,19 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
      *
      * [pushed values] [uninitialized values]
      * <- ci->argc -->
-     * <- ISEQ_BODY(iseq)->param.size------------>
+     * <- iseq_param_size(ISEQ_BODY(iseq))------------>
      * ^ locals        ^ sp
      *
      * =>
      * [pushed values] [initialized values  ]
      * <- ci->argc -->
-     * <- ISEQ_BODY(iseq)->param.size------------>
+     * <- iseq_param_size(ISEQ_BODY(iseq))------------>
      * ^ locals                             ^ sp
      */
-    if ((unsigned int)calling->argc < ISEQ_BODY(iseq)->param.size) {
-        vm_fill_nil(locals + calling->argc, ISEQ_BODY(iseq)->param.size - calling->argc);
-        i = ISEQ_BODY(iseq)->param.size;
+    const unsigned int param_size = iseq_param_size(ISEQ_BODY(iseq));
+    if ((unsigned int)calling->argc < param_size) {
+        vm_fill_nil(locals + calling->argc, param_size - calling->argc);
+        i = param_size;
     }
     else {
         i = calling->argc;
@@ -644,15 +650,15 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
     args->argv = locals;
     args->rest_dupped = ci_flag & VM_CALL_ARGS_SPLAT_MUT;
 
-    if (UNLIKELY(ISEQ_BODY(iseq)->param.flags.anon_rest)) {
+    if (UNLIKELY(flags.anon_rest)) {
         if ((ci_flag & VM_CALL_ARGS_SPLAT) &&
-                given_argc == ISEQ_BODY(iseq)->param.lead_num + (kw_flag ? 2 : 1) &&
-                !ISEQ_BODY(iseq)->param.flags.has_opt &&
-                !ISEQ_BODY(iseq)->param.flags.has_post &&
-                !ISEQ_BODY(iseq)->param.flags.ruby2_keywords) {
+                given_argc == iseq_param_lead_num(ISEQ_BODY(iseq)) + (kw_flag ? 2 : 1) &&
+                !flags.has_opt &&
+                !flags.has_post &&
+                !flags.ruby2_keywords) {
             if (kw_flag) {
-                if (ISEQ_BODY(iseq)->param.flags.has_kw ||
-                    ISEQ_BODY(iseq)->param.flags.has_kwrest) {
+                if (flags.has_kw ||
+                    flags.has_kwrest) {
                     args->rest_dupped = true;
                 }
                 else if (kw_flag & VM_CALL_KW_SPLAT) {
@@ -664,9 +670,9 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
                 }
 
             }
-            else if (!ISEQ_BODY(iseq)->param.flags.has_kw &&
-                    !ISEQ_BODY(iseq)->param.flags.has_kwrest &&
-                    !ISEQ_BODY(iseq)->param.flags.accepts_no_kwarg) {
+            else if (!flags.has_kw &&
+                    !flags.has_kwrest &&
+                    !flags.accepts_no_kwarg) {
                 args->rest_dupped = true;
             }
         }
@@ -675,7 +681,7 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
     if (kw_flag & VM_CALL_KWARG) {
         args->kw_arg = vm_ci_kwarg(ci);
 
-        if (ISEQ_BODY(iseq)->param.flags.has_kw) {
+        if (flags.has_kw) {
             int kw_len = args->kw_arg->keyword_len;
             /* copy kw_argv */
             args->kw_argv = ALLOCA_N(VALUE, kw_len);
@@ -703,16 +709,16 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
         if (ignore_keyword_hash_p(keyword_hash, iseq, &kw_flag, &converted_keyword_hash)) {
             keyword_hash = Qnil;
         }
-        else if (UNLIKELY(ISEQ_BODY(iseq)->param.flags.ruby2_keywords)) {
+        else if (UNLIKELY(flags.ruby2_keywords)) {
             converted_keyword_hash = check_kwrestarg(converted_keyword_hash, &kw_flag);
             flag_keyword_hash = converted_keyword_hash;
             arg_rest_dup(args);
             rb_ary_push(args->rest, converted_keyword_hash);
             keyword_hash = Qnil;
         }
-        else if (!ISEQ_BODY(iseq)->param.flags.has_kwrest && !ISEQ_BODY(iseq)->param.flags.has_kw) {
+        else if (!flags.has_kwrest && !flags.has_kw) {
             converted_keyword_hash = check_kwrestarg(converted_keyword_hash, &kw_flag);
-            if (ISEQ_BODY(iseq)->param.flags.has_rest) {
+            if (flags.has_rest) {
                 arg_rest_dup(args);
                 rb_ary_push(args->rest, converted_keyword_hash);
                 keyword_hash = Qnil;
@@ -758,7 +764,7 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
             if (RB_TYPE_P(rest_last, T_HASH) && FL_TEST_RAW(rest_last, RHASH_PASS_AS_KEYWORDS)) {
                 // def f(**kw); a = [..., kw]; g(*a)
                 splat_flagged_keyword_hash = rest_last;
-                if (!(RHASH_EMPTY_P(rest_last) || ISEQ_BODY(iseq)->param.flags.has_kw) || (ISEQ_BODY(iseq)->param.flags.has_kwrest)) {
+                if (!(RHASH_EMPTY_P(rest_last) || flags.has_kw) || (flags.has_kwrest)) {
                     rest_last = rb_hash_dup(rest_last);
                 }
                 kw_flag |= VM_CALL_KW_SPLAT | VM_CALL_KW_SPLAT_MUT;
@@ -767,12 +773,12 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
                 args->rest_dupped = false;
 
                 if (ignore_keyword_hash_p(rest_last, iseq, &kw_flag, &converted_keyword_hash)) {
-                    if (ISEQ_BODY(iseq)->param.flags.has_rest) {
+                    if (flags.has_rest) {
                         // Only duplicate/modify splat array if it will be used
                         arg_rest_dup(args);
                         rb_ary_pop(args->rest);
                     }
-                    else if (arg_setup_type == arg_setup_block && !ISEQ_BODY(iseq)->param.flags.has_kwrest) {
+                    else if (arg_setup_type == arg_setup_block && !flags.has_kwrest) {
                         // Avoid hash allocation for empty hashes
                         // Copy rest elements except empty keyword hash directly to VM stack
                         flatten_rest_args(ec, args, locals, &ci_flag);
@@ -781,12 +787,12 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
                     }
                     given_argc--;
                 }
-                else if (!ISEQ_BODY(iseq)->param.flags.has_rest) {
+                else if (!flags.has_rest) {
                     // Avoid duping rest when not necessary
                     // Copy rest elements and converted keyword hash directly to VM stack
                     flatten_rest_args(ec, args, locals, &ci_flag);
 
-                    if (ISEQ_BODY(iseq)->param.flags.has_kw || ISEQ_BODY(iseq)->param.flags.has_kwrest) {
+                    if (flags.has_kw || flags.has_kwrest) {
                         given_argc--;
                         keyword_hash = converted_keyword_hash;
                     }
@@ -804,10 +810,10 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
                         RARRAY_ASET(args->rest, len - 1, rest_last);
                     }
 
-                    if (ISEQ_BODY(iseq)->param.flags.ruby2_keywords && rest_last) {
+                    if (flags.ruby2_keywords && rest_last) {
                         flag_keyword_hash = rest_last;
                     }
-                    else if (ISEQ_BODY(iseq)->param.flags.has_kw || ISEQ_BODY(iseq)->param.flags.has_kwrest) {
+                    else if (flags.has_kw || flags.has_kwrest) {
                         arg_rest_dup(args);
                         rb_ary_pop(args->rest);
                         given_argc--;
@@ -828,7 +834,7 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
                 given_argc--;
             }
             else {
-                if (!(kw_flag & VM_CALL_KW_SPLAT_MUT) && !ISEQ_BODY(iseq)->param.flags.has_kw) {
+                if (!(kw_flag & VM_CALL_KW_SPLAT_MUT) && !flags.has_kw) {
                     converted_keyword_hash = rb_hash_dup(converted_keyword_hash);
                     kw_flag |= VM_CALL_KW_SPLAT_MUT;
                 }
@@ -838,10 +844,10 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
                     args->argv[args->argc-1] = last_arg;
                 }
 
-                if (ISEQ_BODY(iseq)->param.flags.ruby2_keywords) {
+                if (flags.ruby2_keywords) {
                     flag_keyword_hash = last_arg;
                 }
-                else if (ISEQ_BODY(iseq)->param.flags.has_kw || ISEQ_BODY(iseq)->param.flags.has_kwrest) {
+                else if (flags.has_kw || flags.has_kwrest) {
                     args->argc--;
                     given_argc--;
                     keyword_hash = last_arg;
@@ -855,7 +861,7 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
     }
 
   arg_splat_and_kw_splat_flattened:
-    if (kw_flag && ISEQ_BODY(iseq)->param.flags.accepts_no_kwarg) {
+    if (kw_flag && flags.accepts_no_kwarg) {
         rb_raise(rb_eArgError, "no keywords accepted");
     }
 
@@ -866,10 +872,10 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
         if (given_argc == 1 &&
             allow_autosplat &&
             !splat_flagged_keyword_hash &&
-            (min_argc > 0 || ISEQ_BODY(iseq)->param.opt_num > 1) &&
-            !ISEQ_BODY(iseq)->param.flags.ambiguous_param0 &&
-            !((ISEQ_BODY(iseq)->param.flags.has_kw ||
-               ISEQ_BODY(iseq)->param.flags.has_kwrest)
+            (min_argc > 0 || iseq_param_opt_num(ISEQ_BODY(iseq)) > 1) &&
+            !flags.ambiguous_param0 &&
+            !((flags.has_kw ||
+               flags.has_kwrest)
                && max_argc == 1) &&
             args_check_block_arg0(args)) {
             given_argc = RARRAY_LENINT(args->rest);
@@ -900,36 +906,37 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
         }
     }
 
-    if (ISEQ_BODY(iseq)->param.flags.has_lead) {
-        args_setup_lead_parameters(args, ISEQ_BODY(iseq)->param.lead_num, locals + 0);
+    if (flags.has_lead) {
+        args_setup_lead_parameters(args, iseq_param_lead_num(ISEQ_BODY(iseq)), locals + 0);
     }
 
-    if (ISEQ_BODY(iseq)->param.flags.has_rest || ISEQ_BODY(iseq)->param.flags.has_post){
+    if (flags.has_rest || flags.has_post){
         args_copy(args);
     }
 
-    if (ISEQ_BODY(iseq)->param.flags.has_post) {
-        args_setup_post_parameters(args, ISEQ_BODY(iseq)->param.post_num, locals + rb_iseq_param_post_start(ISEQ_BODY(iseq)));
+    if (flags.has_post) {
+        args_setup_post_parameters(args, iseq_param_post_num(ISEQ_BODY(iseq)), locals + iseq_param_post_start(ISEQ_BODY(iseq)));
     }
 
-    if (ISEQ_BODY(iseq)->param.flags.has_opt) {
-        int opt = args_setup_opt_parameters(args, ISEQ_BODY(iseq)->param.opt_num, locals + ISEQ_BODY(iseq)->param.lead_num);
-        opt_pc = (int)ISEQ_BODY(iseq)->param.opt_table[opt];
+    if (flags.has_opt) {
+        int opt = args_setup_opt_parameters(args, iseq_param_opt_num(ISEQ_BODY(iseq)), locals + iseq_param_lead_num(ISEQ_BODY(iseq)));
+        opt_pc = (int)iseq_param_opt_table(ISEQ_BODY(iseq))[opt];
     }
 
-    if (ISEQ_BODY(iseq)->param.flags.has_rest) {
-        if (UNLIKELY(ISEQ_BODY(iseq)->param.flags.anon_rest && args->argc == 0 && !args->rest && !ISEQ_BODY(iseq)->param.flags.has_post)) {
-            *(locals + rb_iseq_param_rest_start(ISEQ_BODY(iseq))) = args->rest = rb_cArray_empty_frozen;
+    if (flags.has_rest) {
+        VALUE *const rest_local = locals + iseq_param_rest_start(ISEQ_BODY(iseq));
+        if (UNLIKELY(flags.anon_rest && args->argc == 0 && !args->rest && !flags.has_post)) {
+            *rest_local = args->rest = rb_cArray_empty_frozen;
             args->rest_index = 0;
         }
         else {
-            args_setup_rest_parameter(args, locals + rb_iseq_param_rest_start(ISEQ_BODY(iseq)));
-            VALUE ary = *(locals + rb_iseq_param_rest_start(ISEQ_BODY(iseq)));
+            args_setup_rest_parameter(args, rest_local);
+            VALUE ary = *rest_local;
             rb_len_t index = RARRAY_LEN(ary);
             if (splat_flagged_keyword_hash &&
-                !ISEQ_BODY(iseq)->param.flags.ruby2_keywords &&
-                !ISEQ_BODY(iseq)->param.flags.has_kw &&
-                !ISEQ_BODY(iseq)->param.flags.has_kwrest &&
+                !flags.ruby2_keywords &&
+                !flags.has_kw &&
+                !flags.has_kwrest &&
                 index-- > 0 &&
                 RARRAY_AREF(ary, index) == splat_flagged_keyword_hash) {
                 ((struct RHash *)rest_last)->basic.flags &= ~RHASH_PASS_AS_KEYWORDS;
@@ -938,8 +945,8 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
         }
     }
 
-    if (ISEQ_BODY(iseq)->param.flags.has_kw) {
-        VALUE * const klocals = locals + ISEQ_BODY(iseq)->param.keyword->bits_start - ISEQ_BODY(iseq)->param.keyword->num;
+    if (flags.has_kw) {
+        VALUE * const klocals = locals + iseq_param_keyword(ISEQ_BODY(iseq))->bits_start - iseq_param_keyword(ISEQ_BODY(iseq))->num;
 
         if (args->kw_argv != NULL) {
             const struct rb_callinfo_kwarg *kw_arg = args->kw_arg;
@@ -947,7 +954,7 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
         }
         else if (!NIL_P(keyword_hash)) {
             bool remove_hash_value = false;
-            if (ISEQ_BODY(iseq)->param.flags.has_kwrest) {
+            if (flags.has_kwrest) {
                 keyword_hash = check_kwrestarg(keyword_hash, &kw_flag);
                 remove_hash_value = true;
             }
@@ -959,7 +966,7 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
                 VM_ASSERT(ci_flag & VM_CALL_ARGS_SPLAT);
                 VM_ASSERT(!(ci_flag & (VM_CALL_KWARG | VM_CALL_KW_SPLAT | VM_CALL_KW_SPLAT_MUT)));
                 VM_ASSERT(!kw_flag);
-                VM_ASSERT(!ISEQ_BODY(iseq)->param.flags.has_rest);
+                VM_ASSERT(!flags.has_rest);
                 VM_ASSERT(RARRAY_LENINT(args->rest) > 0);
                 VM_ASSERT(RB_TYPE_P(rest_last, T_HASH));
                 VM_ASSERT(FL_TEST_RAW(rest_last, RHASH_PASS_AS_KEYWORDS));
@@ -969,15 +976,15 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
             args_setup_kw_parameters(ec, iseq, cme, NULL, 0, NULL, klocals);
         }
     }
-    else if (ISEQ_BODY(iseq)->param.flags.has_kwrest) {
-        args_setup_kw_rest_parameter(keyword_hash, locals + ISEQ_BODY(iseq)->param.keyword->rest_start,
-            kw_flag, ISEQ_BODY(iseq)->param.flags.anon_kwrest);
+    else if (flags.has_kwrest) {
+        args_setup_kw_rest_parameter(keyword_hash, locals + iseq_param_keyword(ISEQ_BODY(iseq))->rest_start,
+            kw_flag, flags.anon_kwrest);
     }
     else if (!NIL_P(keyword_hash) && RHASH_SIZE(keyword_hash) > 0 && arg_setup_type == arg_setup_method) {
         argument_kw_error(ec, iseq, cme, "unknown", rb_hash_keys(keyword_hash));
     }
 
-    if (ISEQ_BODY(iseq)->param.flags.accepts_no_block) {
+    if (flags.accepts_no_block) {
         VALUE given_block;
         args_setup_block_parameter(ec, calling, &given_block);
         if (!NIL_P(given_block)) {
@@ -985,19 +992,19 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
             rb_exc_raise(set_error_backtrace(ec, iseq, cme, exc));
         }
     }
-    else if (ISEQ_BODY(iseq)->param.flags.has_block) {
+    else if (flags.has_block) {
         if (ISEQ_BODY(iseq)->local_iseq == iseq) {
             /* Do nothing */
         }
         else {
-            args_setup_block_parameter(ec, calling, locals + ISEQ_BODY(iseq)->param.block_start);
+            args_setup_block_parameter(ec, calling, locals + iseq_param_block_start(ISEQ_BODY(iseq)));
         }
     }
 
 #if 0
     {
         int i;
-        for (i=0; i<ISEQ_BODY(iseq)->param.size; i++) {
+        for (i=0; i<iseq_param_size(ISEQ_BODY(iseq)); i++) {
             ruby_debug_printf("local[%d] = %p\n", i, (void *)locals[i]);
         }
     }
@@ -1040,8 +1047,8 @@ static void
 argument_arity_error(rb_execution_context_t *ec, const rb_iseq_t *iseq, const rb_callable_method_entry_t *cme, const int miss_argc, const int min_argc, const int max_argc)
 {
     VALUE exc = rb_arity_error_new(miss_argc, min_argc, max_argc);
-    if (ISEQ_BODY(iseq)->param.flags.has_kw) {
-        const struct rb_iseq_param_keyword *const kw = ISEQ_BODY(iseq)->param.keyword;
+    if (iseq_param_flags(ISEQ_BODY(iseq)).has_kw) {
+        const struct rb_iseq_param_keyword *const kw = iseq_param_keyword(ISEQ_BODY(iseq));
         const ID *keywords = kw->table;
         int req_key_num = kw->required_num;
         if (req_key_num > 0) {
@@ -1200,7 +1207,7 @@ vm_caller_setup_fwd_args(const rb_execution_context_t *ec, rb_control_frame_t *r
     CALL_INFO site_ci = cd->ci;
     VALUE bh = Qundef;
 
-    RUBY_ASSERT(ISEQ_BODY(ISEQ_BODY(CFP_ISEQ(reg_cfp))->local_iseq)->param.flags.forwardable);
+    RUBY_ASSERT(iseq_param_flags(ISEQ_BODY(ISEQ_BODY(CFP_ISEQ(reg_cfp))->local_iseq)).forwardable);
     CALL_INFO caller_ci = (CALL_INFO)TOPN(0);
 
     unsigned int site_argc = vm_ci_argc(site_ci);
