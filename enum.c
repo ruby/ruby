@@ -4810,7 +4810,13 @@ int_range_sum(VALUE beg, VALUE end, int excl, VALUE init)
         a = rb_int_plus(rb_int_minus(end, beg), LONG2FIX(1));
         a = rb_int_mul(a, rb_int_plus(end, beg));
         a = rb_int_idiv(a, LONG2FIX(2));
-        return rb_int_plus(init, a);
+        if (RB_INTEGER_TYPE_P(init)) {
+            return rb_int_plus(init, a);
+        }
+        else {
+            /* rb_int_plus would coerce a non-Integer init into Float */
+            return rb_funcall(init, '+', 1, a);
+        }
     }
 
     return init;

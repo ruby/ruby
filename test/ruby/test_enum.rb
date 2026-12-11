@@ -1330,6 +1330,10 @@ class TestEnumerable < Test::Unit::TestCase
     assert_int_equal(5, (2..0).sum(5))
     assert_int_equal(2, (2..2).sum)
     assert_int_equal(42, (2...2).sum(42))
+    assert_rational_equal(11r, (1..4).sum(1r))
+    assert_rational_equal(7r, (1...4).sum(1r))
+    assert_complex_equal(11+1i, (1..4).sum(Complex(1, 1)))
+    assert_raise(TypeError) { (1..4).sum("") }
 
     not_a_range = Class.new do
       include Enumerable # Defines the `#sum` method
