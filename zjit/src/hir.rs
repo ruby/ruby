@@ -10876,7 +10876,7 @@ fn add_iseq_to_hir(
                                 // Pop the block frame and jump to the yielder's return block, which pops the
                                 // yielder frame as its `leave` would, with the `break` value as its result.
                                 incr_counter!(inline_throw_count);
-                                fun.push_insn(block, targets.block_pop.insn());
+                                fun.push_insn(block, targets.block_pop.insn()); // PopInlineFrame
                                 fun.push_insn(block, Insn::Jump(BranchEdge { target: break_target, args: vec![val] }));
                                 break;  // Don't enqueue the next block as a successor
                             }
@@ -10884,8 +10884,8 @@ fn add_iseq_to_hir(
                                 // Pop the block frame and the yielder frame, then return from the block's
                                 // local frame, which is the frame of the ISEQ that this function compiles.
                                 incr_counter!(inline_throw_count);
-                                fun.push_insn(block, targets.block_pop.insn());
-                                fun.push_insn(block, targets.yielder_pop.insn());
+                                fun.push_insn(block, targets.block_pop.insn()); // PopInlineFrame
+                                fun.push_insn(block, targets.yielder_pop.insn()); // PopInlineFrame
                                 fun.push_insn(block, Insn::Return { val });
                                 break;  // Don't enqueue the next block as a successor
                             }
