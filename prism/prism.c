@@ -76,6 +76,11 @@ pm_version(void) {
     return PRISM_VERSION;
 }
 
+uint32_t
+pm_ast_version(void) {
+    return PRISM_AST_VERSION;
+}
+
 /**
  * In heredocs, tabs automatically complete up to the next 8 spaces. This is
  * defined in CRuby as TAB_WIDTH.

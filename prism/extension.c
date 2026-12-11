@@ -1895,6 +1895,11 @@ Init_prism(void) {
      */
     rb_define_const(rb_cPrism, "VERSION", rb_str_freeze(rb_str_new_cstr(EXPECTED_PRISM_VERSION)));
 
+    /**
+     * The compatibility version for syntax tree structure and node ID assignment.
+     */
+    rb_define_const(rb_cPrism, "AST_VERSION", UINT2NUM(pm_ast_version()));
+
     rb_define_singleton_method(rb_cPrism, "lex", lex, -1);
     rb_define_singleton_method(rb_cPrism, "lex_file", lex_file, -1);
     rb_define_singleton_method(rb_cPrism, "parse", parse, -1);
