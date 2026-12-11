@@ -647,6 +647,15 @@ class TC_Operator < Test::Unit::TestCase
     assert_warning(/obsolete/) {
       assert_equal(IPAddr.new("::192.168.1.0/120"), a.ipv4_compat)
     }
+
+    a2 = IPAddr.new("192.168.0.1/16")
+    range = IPAddr.new("192.168.0.0")..IPAddr.new("192.168.255.255")
+    assert_equal(range, a2.freeze.to_range)
+
+    expected_error = defined?(FrozenError) ? FrozenError : RuntimeError
+    assert_raise(expected_error) { IPAddr.new("192.168.0.1/24").freeze.prefix = 16 }
+    assert_raise(expected_error) { IPAddr.new("::1").freeze.zone_id = "%eth0" }
+
     assert_not_predicate(a.succ, :frozen?)
     assert_equal(IPAddr.new("192.168.1.0/24"), a)
     assert_equal(24, a.prefix)
