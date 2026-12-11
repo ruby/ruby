@@ -96,6 +96,16 @@ pub extern "C" fn rb_zjit_klass_free(klass: VALUE) {
     invariants.forget_klass(klass);
 }
 
+/// GC callback after marking, for the object made by rb_zjit_weak_references_new().
+/// Drop the weak references to objects that the GC is going to free.
+#[unsafe(no_mangle)]
+pub extern "C" fn rb_zjit_handle_weak_references(objspace: *mut c_void) {
+    if !ZJITState::has_instance() {
+        return;
+    }
+    with_time_stat(gc_time_ns, || ZJITState::get_invariants().handle_weak_references(objspace));
+}
+
 /// GC callback for updating object references after all object moves
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_root_update_references() {

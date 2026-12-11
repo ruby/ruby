@@ -908,6 +908,12 @@ impl From<*const rb_callinfo> for VALUE {
     }
 }
 
+impl From<NonNull<rb_cref_t>> for VALUE {
+    fn from(cref: NonNull<rb_cref_t>) -> Self {
+        VALUE(cref.as_ptr() as usize)
+    }
+}
+
 impl From<&str> for VALUE {
     fn from(value: &str) -> Self {
         rust_str_to_ruby(value)
@@ -1188,18 +1194,29 @@ where
 /// The VM lock held while running [with_vm_lock_lazy_barrier]'s closure.
 pub struct VmLock {
     barrier: bool,
+    gc_disabled: bool,
     gc_was_disabled: bool,
 }
 
 impl VmLock {
-    /// Stop other Ractors so code can be patched and disable GC, as [with_vm_lock] does.
+    /// Stop other Ractors, e.g. to read classes that they may change without the VM lock.
     /// Releases the VM lock while waiting for them, so recheck anything read under it
     /// before this call.
-    pub fn barrier_and_disable_gc(&mut self) {
+    pub fn barrier(&mut self) {
         if !self.barrier {
             unsafe { rb_vm_barrier() };
-            self.gc_was_disabled = unsafe { rb_gc_disable() }.test();
             self.barrier = true;
+        }
+    }
+
+    /// Stop other Ractors so code can be patched and disable GC, as [with_vm_lock] does.
+    /// Disabling GC finishes lazy sweeping, so call [VmLock::barrier] instead when there may
+    /// be no code to patch.
+    pub fn barrier_and_disable_gc(&mut self) {
+        self.barrier();
+        if !self.gc_disabled {
+            self.gc_was_disabled = unsafe { rb_gc_disable() }.test();
+            self.gc_disabled = true;
         }
     }
 }
@@ -1217,7 +1234,7 @@ where
     let mut recursive_lock_level: c_uint = 0;
 
     unsafe { rb_jit_vm_lock(&mut recursive_lock_level, file, line) };
-    let mut lock = VmLock { barrier: false, gc_was_disabled: false };
+    let mut lock = VmLock { barrier: false, gc_disabled: false, gc_was_disabled: false };
 
     let ret = match catch_unwind(AssertUnwindSafe(|| func(&mut lock))) {
         Ok(result) => result,
@@ -1238,7 +1255,7 @@ where
     };
 
     unsafe {
-        if lock.barrier && !lock.gc_was_disabled {
+        if lock.gc_disabled && !lock.gc_was_disabled {
             rb_gc_enable();
         }
         rb_jit_vm_unlock(&mut recursive_lock_level, file, line);

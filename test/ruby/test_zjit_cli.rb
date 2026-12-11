@@ -339,6 +339,40 @@ class TestZJITCLI < Test::Unit::TestCase
     end
   end
 
+  def test_getconstant_path_in_wrapped_load
+    # load(path, true) evaluates top-level code under a wrapper module, so an ISEQ that is evaluated
+    # there too runs in two lexical scopes.
+    Dir.mktmpdir('wrapped_load') do |tmpdir|
+      wrapped_path = File.join(tmpdir, 'test_getconstant_path_in_wrapped_load.rb')
+      File.write(wrapped_path, 'X = :wrapped; $result = [ISEQ.eval, BLOCK_ISEQ.eval]')
+
+      assert_runs '[:wrapped, :wrapped]', %Q{
+        X = :top
+        ISEQ = RubyVM::InstructionSequence.compile("X")
+        BLOCK_ISEQ = RubyVM::InstructionSequence.compile("[1].map { X }.first")
+        5.times { ISEQ.eval; BLOCK_ISEQ.eval }
+        load #{File.realpath(wrapped_path).inspect}, true
+        $result
+      }, call_threshold: 2
+    end
+  end
+
+  def test_getconstant_path_with_box
+    # String has BoxS in its ancestors only in the main box. Array#each is defined in the root box,
+    # so the constant is removed while the root box is the current one.
+    assert_separately([{ 'RUBY_BOX' => '1' }, '--zjit-call-threshold=2'], <<~RUBY, ignore_stderr: true)
+      X = :top
+      module BoxS; end
+      class String; def test = X; end
+      String.include(BoxS)
+      BoxS.const_set(:X, :box)
+      assert_equal :box, "".test
+      assert_equal :box, "".test
+      [:X].each(&BoxS.method(:remove_const))
+      assert_equal :top, "".test
+    RUBY
+  end
+
   # tool/ruby_vm/views/*.erb relies on the zjit instructions a) being contiguous and
   # b) being reliably ordered after all the other instructions.
   def test_instruction_order

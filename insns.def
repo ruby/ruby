@@ -816,6 +816,7 @@ defineclass
     if (VM_DEFINECLASS_DYNAMIC_CREF_P(flags)) {
         CREF_DYNAMIC_SET(cref);
     }
+    rb_zjit_iseq_cref_bound(class_iseq);
 
     /* enter scope */
     vm_push_frame(ec, class_iseq, VM_FRAME_MAGIC_CLASS | VM_ENV_FLAG_LOCAL, klass,
