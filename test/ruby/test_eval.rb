@@ -259,6 +259,41 @@ class TestEval < Test::Unit::TestCase
     assert_equal(2, bar)
   end
 
+  module LazySingletonConst
+    Const = :lexical
+    class Receiver
+      Const = :receiver
+      OnlyInReceiver = :receiver
+    end
+    def self.lookup(o, name = "Const") = o.instance_eval(name)
+  end
+
+  def test_instance_eval_const_without_singleton_class
+    o = LazySingletonConst::Receiver.new
+    assert_equal(:lexical, LazySingletonConst.lookup(o))
+    assert_equal(:receiver, LazySingletonConst.lookup(o, "OnlyInReceiver"))
+    assert_equal("constant", LazySingletonConst.lookup(o, "defined?(Const)"))
+    o.singleton_class
+    assert_equal(:lexical, LazySingletonConst.lookup(o))
+    assert_equal(:receiver, LazySingletonConst.lookup(o, "OnlyInReceiver"))
+    assert_equal("constant", LazySingletonConst.lookup(o, "defined?(Const)"))
+  end
+
+  def test_instance_eval_const_special_const_receiver
+    assert_separately([], <<~RUBY)
+      class Integer; Const = :integer; end
+      class NilClass; Const = :nil; end
+      module M
+        Const = :lexical
+        def self.lookup(o) = o.instance_eval("Const")
+      end
+      # Integer has no singleton class
+      assert_equal(:lexical, M.lookup(1))
+      # NilClass is the singleton class of nil
+      assert_equal(:nil, M.lookup(nil))
+    RUBY
+  end
+
   def test_instance_exec_block_basic
     forall_TYPE do |o|
       assert_equal nil,   o.instance_exec { nil }

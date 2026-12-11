@@ -1166,6 +1166,10 @@ vm_get_ev_const(rb_execution_context_t *ec, VALUE orig_klass, ID id, bool allow_
             if (CREF_PUSHED_BY_EVAL(cref)) {
                 klass = Qnil;
             }
+            else if (CREF_SINGLETON(cref)) {
+                // Qnil (skipped) until created, as it has no constants yet
+                klass = rb_singleton_class_get(cref->klass_or_self);
+            }
             else {
                 klass = CREF_CLASS(cref);
             }
