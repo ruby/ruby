@@ -86,6 +86,22 @@ class TestIOTimeout < Test::Unit::TestCase
     end
   end
 
+  def test_timeout_readpartial_exception
+    with_pipe do |i, o|
+      i.timeout = 0.0001
+
+      assert_raise(IO::TimeoutError) {i.readpartial(10)}
+    end
+  end
+
+  def test_timeout_sysread_exception
+    with_pipe do |i, o|
+      i.timeout = 0.0001
+
+      assert_raise(IO::TimeoutError) {i.sysread(10)}
+    end
+  end
+
   def test_timeout_puts
     with_pipe do |i, o|
       i.timeout = 0.0001
