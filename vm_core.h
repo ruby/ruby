@@ -495,6 +495,62 @@ vm_insn_unpack_prev_lineno_delta(VALUE slot)
 }
 #endif
 
+struct rb_iseq_param_flags {
+    unsigned int has_lead   : 1;
+    unsigned int has_opt    : 1;
+    unsigned int has_rest   : 1;
+    unsigned int has_post   : 1;
+    unsigned int has_kw     : 1;
+    unsigned int has_kwrest : 1;
+    unsigned int has_block  : 1;
+
+    unsigned int ambiguous_param0 : 1; /* {|a|} */
+    unsigned int accepts_no_kwarg : 1;
+    unsigned int ruby2_keywords: 1;
+    unsigned int anon_rest: 1;
+    unsigned int anon_kwrest: 1;
+    unsigned int use_block: 1;
+    unsigned int forwardable: 1;
+    unsigned int accepts_no_block: 1;
+};
+
+struct rb_iseq_param_keyword {
+    int num;
+    int required_num;
+    int bits_start;
+    int rest_start;
+    const ID *table;
+    VALUE *default_values;
+};
+
+struct rb_iseq_parameters {
+    struct rb_iseq_param_flags flags;
+
+    unsigned int size;
+
+    int lead_num;
+    int opt_num;
+    int post_num;
+    int block_start;
+
+    const VALUE *opt_table; /* (opt_num + 1) entries. */
+    /* opt_num and opt_table:
+     *
+     * def foo o1=e1, o2=e2, ..., oN=eN
+     * #=>
+     *   # prologue code
+     *   A1: e1
+     *   A2: e2
+     *   ...
+     *   AN: eN
+     *   AL: body
+     * opt_num = N
+     * opt_table = [A1, A2, ..., AN, AL]
+     */
+
+    const struct rb_iseq_param_keyword *keyword;
+};
+
 struct rb_iseq_constant_body {
     unsigned int iseq_size;
     unsigned int stack_max; /* for stack overflow check */
@@ -523,57 +579,7 @@ struct rb_iseq_constant_body {
      *  size         = M+N+O+(*1)+K+(K?1)+(**1)+(&1) // parameter size.
      */
 
-    struct rb_iseq_parameters {
-        struct {
-            unsigned int has_lead   : 1;
-            unsigned int has_opt    : 1;
-            unsigned int has_rest   : 1;
-            unsigned int has_post   : 1;
-            unsigned int has_kw     : 1;
-            unsigned int has_kwrest : 1;
-            unsigned int has_block  : 1;
-
-            unsigned int ambiguous_param0 : 1; /* {|a|} */
-            unsigned int accepts_no_kwarg : 1;
-            unsigned int ruby2_keywords: 1;
-            unsigned int anon_rest: 1;
-            unsigned int anon_kwrest: 1;
-            unsigned int use_block: 1;
-            unsigned int forwardable: 1;
-            unsigned int accepts_no_block: 1;
-        } flags;
-
-        unsigned int size;
-
-        int lead_num;
-        int opt_num;
-        int post_num;
-        int block_start;
-
-        const VALUE *opt_table; /* (opt_num + 1) entries. */
-        /* opt_num and opt_table:
-         *
-         * def foo o1=e1, o2=e2, ..., oN=eN
-         * #=>
-         *   # prologue code
-         *   A1: e1
-         *   A2: e2
-         *   ...
-         *   AN: eN
-         *   AL: body
-         * opt_num = N
-         * opt_table = [A1, A2, ..., AN, AL]
-         */
-
-        const struct rb_iseq_param_keyword {
-            int num;
-            int required_num;
-            int bits_start;
-            int rest_start;
-            const ID *table;
-            VALUE *default_values;
-        } *keyword;
-    } param;
+    struct rb_iseq_parameters param;
 
     rb_iseq_location_t location;
 

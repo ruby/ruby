@@ -497,7 +497,7 @@ pub const BUILTIN_ATTR_ALWAYS_INLINE: rb_builtin_attr = 64;
 pub type rb_builtin_attr = u32;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword {
+pub struct rb_iseq_param_keyword {
     pub num: ::std::os::raw::c_int,
     pub required_num: ::std::os::raw::c_int,
     pub bits_start: ::std::os::raw::c_int,
@@ -1071,8 +1071,6 @@ pub type rb_iseq_callback = ::std::option::Option<
 >;
 pub const YJIT_ISEQ_TRANSLATED: yjit_bindgen_constants = 1048576;
 pub type yjit_bindgen_constants = u32;
-pub type rb_seq_param_keyword_struct =
-    rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword;
 pub const RSTRUCT_EMBED_LEN_MASK: ruby_rstruct_flags = 1040384;
 pub const RSTRUCT_EMBED_LEN_SHIFT: ruby_rstruct_flags = 13;
 pub type ruby_rstruct_flags = usize;
@@ -1092,8 +1090,6 @@ pub const RUBY_OFFSET_EC_INTERRUPT_MASK: jit_bindgen_constants = 36;
 pub const RUBY_OFFSET_EC_THREAD_PTR: jit_bindgen_constants = 48;
 pub const RUBY_OFFSET_EC_RACTOR_ID: jit_bindgen_constants = 64;
 pub type jit_bindgen_constants = u32;
-pub type rb_iseq_param_keyword_struct =
-    rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword;
 extern "C" {
     pub fn ruby_xfree(ptr: *mut ::std::os::raw::c_void);
     pub fn rb_singleton_class(obj: VALUE) -> VALUE;
@@ -1368,9 +1364,7 @@ extern "C" {
     pub fn rb_get_iseq_flags_ambiguous_param0(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_accepts_no_kwarg(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_forwardable(iseq: *const rb_iseq_t) -> bool;
-    pub fn rb_get_iseq_body_param_keyword(
-        iseq: *const rb_iseq_t,
-    ) -> *const rb_iseq_param_keyword_struct;
+    pub fn rb_get_iseq_body_param_keyword(iseq: *const rb_iseq_t) -> *const rb_iseq_param_keyword;
     pub fn rb_get_iseq_body_param_size(iseq: *const rb_iseq_t) -> ::std::os::raw::c_uint;
     pub fn rb_get_iseq_body_param_lead_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
     pub fn rb_get_iseq_body_param_opt_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;

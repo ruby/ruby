@@ -795,7 +795,7 @@ impl VALUE {
     }
 }
 
-pub type IseqParameters = rb_iseq_constant_body_rb_iseq_parameters;
+pub type IseqParameters = rb_iseq_parameters;
 
 /// How a block iseq refers to a variable in an enclosing scope, as recorded in
 /// `ISEQ_BODY(blockiseq)->outer_variables`. `compile.c` aggregates accesses from
