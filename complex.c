@@ -2453,6 +2453,9 @@ nucomp_convert(VALUE klass, VALUE a1, VALUE a2, int raise)
         else {
             if (!raise && !RB_INTEGER_TYPE_P(a2) && !RB_FLOAT_TYPE_P(a2) && !RB_TYPE_P(a2, T_RATIONAL))
                 return Qnil;
+            /* a numeric a1 is real here; a non-numeric one fails nucomp_real_check */
+            if (!raise && !k_numeric_p(a1))
+                return Qnil;
             argv2[1] = a2;
             argc = 2;
         }
