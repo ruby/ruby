@@ -1,6 +1,9 @@
 require_relative "version"
 
 module ErrorHighlight
+  autoload :PrismCompat, File.expand_path("prism_compat", __dir__)
+  private_constant :PrismCompat
+
   # Identify the code fragment where a given exception occurred.
   #
   # Options:
@@ -60,7 +63,7 @@ module ErrorHighlight
 
     else
       if (defined?(RubyVM::AbstractSyntaxTree::Node) && RubyVM::AbstractSyntaxTree::Node === obj) || # CRuby only
-         prism::Node === obj
+         PrismCompat::Prism::Node === obj
         Spotter.new(obj, **opts).spot
       else
         raise TypeError, "Exception is expected"
@@ -98,30 +101,16 @@ module ErrorHighlight
   # Accepts a Thread::Backtrace::Location object and returns a Prism::Node
   # corresponding to the backtrace location in the source code.
   def self.prism_find(location)
-    return nil if prism::VERSION < "1.0.0"
+    return unless PrismCompat.compatible?
 
     absolute_path = location.absolute_path
     return unless absolute_path
 
     node_id = RubyVM::AbstractSyntaxTree.node_id_for_backtrace_location(location)
-    prism.parse_file(absolute_path).value.breadth_first_search { |node| node.node_id == node_id }
+    PrismCompat::Prism.parse_file(absolute_path).value.breadth_first_search { |node| node.node_id == node_id }
   end
 
   private_class_method :prism_find
-
-  # Returns the prism module: Ruby::Prism, the parser built into the
-  # interpreter (Ruby 4.1+), whose nodes always correspond to the compiled
-  # code; or the prism gem on older Rubies.
-  def self.prism
-    if defined?(Ruby::Prism)
-      Ruby::Prism
-    else
-      require "prism"
-      ::Prism
-    end
-  end
-
-  private_class_method :prism
 
   class Spotter
     class NonAscii < Exception; end
