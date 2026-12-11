@@ -3923,6 +3923,39 @@ class TestString < Test::Unit::TestCase
     end
   end
 
+  def test_tr_hash_ascii_result_updates_coderange
+    # Replacing/deleting non-ASCII kept a stale VALID coderange, breaking Hash.
+    s = S("caf\u00e9").tr("\u00e9" => "e")
+    assert_equal(S("cafe"), s)
+    assert_predicate(s, :ascii_only?)
+    assert_equal("cafe".hash, s.hash)
+    assert_equal(1, {"cafe" => 1}[s])
+
+    s_bang = S("caf\u00e9")
+    s_bang.tr!("\u00e9" => "e")
+    assert_predicate(s_bang, :ascii_only?)
+    assert_equal(1, {"cafe" => 1}[s_bang])
+
+    s_simd = S("\u2028<" * 16).tr("\u2028" => "U", "<" => "L")
+    assert_equal(S("UL" * 16), s_simd)
+    assert_predicate(s_simd, :ascii_only?)
+    assert_equal(("UL" * 16).hash, s_simd.hash)
+
+    s_empty = S("\u00e9").tr("\u00e9" => "")
+    assert_equal(S(""), s_empty)
+    assert_predicate(s_empty, :ascii_only?)
+
+    s_u16_empty = S("a").tr("a" => "".encode("UTF-16BE"))
+    assert_equal(S(""), s_u16_empty)
+    assert_predicate(s_u16_empty, :ascii_only?)
+
+    %w[EUC-JP Shift_JIS].each do |enc|
+      key = "\u3042".encode(enc)
+      result = S(key).tr(key => "a".encode(enc))
+      assert_predicate(result, :ascii_only?, enc)
+    end
+  end
+
   def test_tr_hash_no_match_memory_leak
     assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true, samples: 2..100)
     begin;
