@@ -2715,11 +2715,29 @@ fn gen_dup_array_include(
 }
 
 fn gen_is_a(jit: &mut JITState, asm: &mut Assembler, obj: Opnd, class: Opnd) -> lir::Opnd {
-    let builtin_type = match class {
-        Opnd::Value(value) if value == unsafe { rb_cString } => Some(RUBY_T_STRING),
-        Opnd::Value(value) if value == unsafe { rb_cArray } => Some(RUBY_T_ARRAY),
-        Opnd::Value(value) if value == unsafe { rb_cHash } => Some(RUBY_T_HASH),
+    // nil, true, and false are the only instances of their classes.
+    let special_const = match class {
+        Opnd::Value(value) if value == unsafe { rb_cNilClass } => Some(Qnil),
+        Opnd::Value(value) if value == unsafe { rb_cTrueClass } => Some(Qtrue),
+        Opnd::Value(value) if value == unsafe { rb_cFalseClass } => Some(Qfalse),
         _ => None
+    };
+    if let Some(special_const) = special_const {
+        asm_comment!(asm, "IsA by matching {special_const:?}");
+        let val = asm.load_mem(obj);
+        asm.cmp(val, special_const.into());
+        return asm.csel_e(Qtrue.into(), Qfalse.into());
+    }
+
+    // Instances of these classes are the immediates matching (mask, flag), if any, and heap objects of the builtin type.
+    let (immediate, builtin_type) = match class {
+        Opnd::Value(value) if value == unsafe { rb_cString } => (None, Some(RUBY_T_STRING)),
+        Opnd::Value(value) if value == unsafe { rb_cArray } => (None, Some(RUBY_T_ARRAY)),
+        Opnd::Value(value) if value == unsafe { rb_cHash } => (None, Some(RUBY_T_HASH)),
+        Opnd::Value(value) if value == unsafe { rb_cInteger } => (Some((u64::from(RUBY_FIXNUM_FLAG), u64::from(RUBY_FIXNUM_FLAG))), Some(RUBY_T_BIGNUM)),
+        Opnd::Value(value) if value == unsafe { rb_cFloat } => (Some((u64::from(RUBY_FLONUM_MASK), u64::from(RUBY_FLONUM_FLAG))), Some(RUBY_T_FLOAT)),
+        Opnd::Value(value) if value == unsafe { rb_cSymbol } => (Some((0xff, u64::from(RUBY_SYMBOL_FLAG))), Some(RUBY_T_SYMBOL)),
+        _ => (None, None)
     };
 
     if let Some(builtin_type) = builtin_type {
@@ -2736,11 +2754,17 @@ fn gen_is_a(jit: &mut JITState, asm: &mut Assembler, obj: Opnd, class: Opnd) -> 
 
         let val = asm.load_mem(obj);
 
-        // Immediate -> definitely not String/Array/Hash
+        if let Some((mask, flag)) = immediate {
+            let masked = asm.and(val, Opnd::UImm(mask));
+            asm.cmp(masked, Opnd::UImm(flag));
+            asm.je(jit, result_edge(Qtrue.into()));
+        }
+
+        // Other immediates -> definitely not the class
         asm.test(val, Opnd::UImm(RUBY_IMMEDIATE_MASK as u64));
         asm.jnz(jit, result_edge(Qfalse.into()));
 
-        // Qfalse -> definitely not String/Array/Hash
+        // Qfalse -> definitely not the class
         asm.cmp(val, Qfalse.into());
         asm.je(jit, result_edge(Qfalse.into()));
 
