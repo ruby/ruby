@@ -1359,6 +1359,30 @@ class TestFileUtils < Test::Unit::TestCase
     }
   end
 
+  def test_install_mode_while_copying
+    return unless have_file_perm?
+    File.open('tmp/aaa', 'w') {|f| f.puts 'aaa' }
+    File.chmod 0644, 'tmp/aaa'
+    modes = []
+    IO.singleton_class.class_eval do
+      alias_method :__copy_stream_for_test, :copy_stream
+      define_method(:copy_stream) do |src, dst, *args|
+        modes << (File.stat(dst.path).mode & 0777)
+        __copy_stream_for_test(src, dst, *args)
+      end
+    end
+    begin
+      install 'tmp/aaa', 'tmp/bbb', mode: 0644
+    ensure
+      IO.singleton_class.class_eval do
+        alias_method :copy_stream, :__copy_stream_for_test
+        remove_method :__copy_stream_for_test
+      end
+    end
+    assert_equal [0600], modes
+    assert_filemode 0644, 'tmp/bbb', mask: 0777
+  end
+
   def test_install_symlink
     touch 'tmp/cptmp'
     # src==dest (2) symlink and its target
