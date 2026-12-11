@@ -672,26 +672,14 @@ pub struct iseq_insn_info {
     pub _bindgen_opaque_blob: [u32; 2usize],
 }
 #[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct rb_iseq_constant_body_rb_iseq_parameters {
-    pub flags: rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1,
-    pub size: ::std::os::raw::c_uint,
-    pub lead_num: ::std::os::raw::c_int,
-    pub opt_num: ::std::os::raw::c_int,
-    pub post_num: ::std::os::raw::c_int,
-    pub block_start: ::std::os::raw::c_int,
-    pub opt_table: *const VALUE,
-    pub keyword: *const rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword,
-}
-#[repr(C)]
 #[repr(align(4))]
 #[derive(Debug, Copy, Clone)]
-pub struct rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
+pub struct rb_iseq_param_flags {
     pub _bitfield_align_1: [u8; 0],
     pub _bitfield_1: __BindgenBitfieldUnit<[u8; 2usize]>,
     pub __bindgen_padding_0: u16,
 }
-impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
+impl rb_iseq_param_flags {
     #[inline]
     pub fn has_lead(&self) -> ::std::os::raw::c_uint {
         unsafe { ::std::mem::transmute(self._bitfield_1.get(0usize, 1u8) as u32) }
@@ -1271,13 +1259,25 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword {
+pub struct rb_iseq_param_keyword {
     pub num: ::std::os::raw::c_int,
     pub required_num: ::std::os::raw::c_int,
     pub bits_start: ::std::os::raw::c_int,
     pub rest_start: ::std::os::raw::c_int,
     pub table: *const ID,
     pub default_values: *mut VALUE,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct rb_iseq_parameters {
+    pub flags: rb_iseq_param_flags,
+    pub size: ::std::os::raw::c_uint,
+    pub lead_num: ::std::os::raw::c_int,
+    pub opt_num: ::std::os::raw::c_int,
+    pub post_num: ::std::os::raw::c_int,
+    pub block_start: ::std::os::raw::c_int,
+    pub opt_table: *const VALUE,
+    pub keyword: *const rb_iseq_param_keyword,
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -2139,8 +2139,6 @@ pub const RUBY_OFFSET_EC_THREAD_PTR: jit_bindgen_constants = 48;
 pub const RUBY_OFFSET_EC_RACTOR_ID: jit_bindgen_constants = 64;
 pub type jit_bindgen_constants = i32;
 pub const rb_invalid_shape_id: shape_id_t = 524287;
-pub type rb_iseq_param_keyword_struct =
-    rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword;
 pub const RB_GC_ZJIT_FASTPATH_DEFAULT: rb_gc_zjit_fastpath_kind = 1;
 pub const RB_GC_ZJIT_FASTPATH_MMTK: rb_gc_zjit_fastpath_kind = 2;
 pub type rb_gc_zjit_fastpath_kind = u32;
@@ -2577,9 +2575,7 @@ unsafe extern "C" {
     pub fn rb_get_iseq_flags_ambiguous_param0(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_accepts_no_kwarg(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_forwardable(iseq: *const rb_iseq_t) -> bool;
-    pub fn rb_get_iseq_body_param_keyword(
-        iseq: *const rb_iseq_t,
-    ) -> *const rb_iseq_param_keyword_struct;
+    pub fn rb_get_iseq_body_param_keyword(iseq: *const rb_iseq_t) -> *const rb_iseq_param_keyword;
     pub fn rb_get_iseq_body_param_size(iseq: *const rb_iseq_t) -> ::std::os::raw::c_uint;
     pub fn rb_get_iseq_body_param_lead_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
     pub fn rb_get_iseq_body_param_opt_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;

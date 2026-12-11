@@ -385,12 +385,7 @@ rb_get_iseq_flags_forwardable(const rb_iseq_t *iseq)
     return ISEQ_BODY(iseq)->param.flags.forwardable;
 }
 
-// This is defined only as a named struct inside rb_iseq_constant_body.
-// By giving it a separate typedef, we make it nameable by rust-bindgen.
-// Bindgen's temp/anon name isn't guaranteed stable.
-typedef struct rb_iseq_param_keyword rb_iseq_param_keyword_struct;
-
-const rb_iseq_param_keyword_struct *
+const struct rb_iseq_param_keyword *
 rb_get_iseq_body_param_keyword(const rb_iseq_t *iseq)
 {
     return ISEQ_BODY(iseq)->param.keyword;
