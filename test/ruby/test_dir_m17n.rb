@@ -252,6 +252,15 @@ class TestDir_M17N < Test::Unit::TestCase
     }
   end
 
+  def test_filename_ascii_to_ascii_incompatible_internal
+    with_tmpdir {|d|
+      File.open("plain", "w") {}
+      EnvUtil.with_default_internal(Encoding::UTF_16LE) do
+        assert_equal(["plain".encode(Encoding::UTF_16LE)], Dir.children(d))
+      end
+    }
+  end
+
   def test_error_nonascii
     bug6071 = '[ruby-dev:45279]'
     paths = ["\u{3042}".encode("sjis"), "\u{ff}".encode("iso-8859-1")]
