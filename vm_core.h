@@ -402,6 +402,26 @@ enum lvar_state {
     lvar_reassigned,
 };
 
+#if USE_YJIT || USE_ZJIT
+/* JIT state of an ISeq that the interpreter does not touch on its call path.
+ * Allocated by rb_iseq_jit_data_ensure() when a JIT first needs it, and
+ * reached through ISEQ_JIT_DATA(). jit_entry and jit_entry_calls stay in
+ * rb_iseq_constant_body since jit_exec() reads them on every call. */
+struct rb_iseq_jit_data {
+    // Function pointer for JIT code on jit_exec_exception()
+    rb_jit_func_t jit_exception;
+    void *jit_payload;
+    // Number of calls on jit_exec_exception()
+    unsigned int jit_exception_calls;
+    // Set once an EP escape of this iseq has been reported to the enabled JIT.
+    rb_atomic_t jit_ep_escape_recorded;
+#if USE_YJIT
+    // Used to estimate how frequently this ISEQ gets called
+    unsigned int yjit_calls_at_interv;
+#endif
+};
+#endif
+
 /* Lazily-allocated per-iseq variable data. NULL when unused (the common case:
  * no coverage, no script_lines, no flip-flops, no disassembly, no catch table,
  * no outer variables). Read through the NULL-safe accessors in iseq.h. */
@@ -416,6 +436,10 @@ struct rb_iseq_variable {
     /* Set at compile/load time for few ISeqs: */
     struct iseq_catch_table *catch_table;
     struct rb_id_table *outer_variables;
+
+#if USE_YJIT || USE_ZJIT
+    struct rb_iseq_jit_data *jit;
+#endif
 };
 
 typedef uint16_t rb_iseq_events_t;
@@ -615,8 +639,7 @@ struct rb_iseq_constant_body {
     rb_jit_func_t jit_entry;
     // Number of calls on jit_exec()
     unsigned int jit_entry_calls;
-    // Number of calls on jit_exec_exception()
-    unsigned int jit_exception_calls;
+    // The rest of the JIT state is in ISEQ_JIT_DATA().
 #endif
 
     /* End of the fields read when pushing a frame. */
@@ -664,19 +687,6 @@ struct rb_iseq_constant_body {
         iseq_bits_t * list; /* Find references for GC */
         iseq_bits_t single;
     } mark_bits;
-
-#if USE_YJIT || USE_ZJIT
-    // Function pointer for JIT code on jit_exec_exception()
-    rb_jit_func_t jit_exception;
-    void *jit_payload;
-    // Set once an EP escape of this iseq has been reported to the enabled JIT.
-    rb_atomic_t jit_ep_escape_recorded;
-#endif
-
-#if USE_YJIT
-    // Used to estimate how frequently this ISEQ gets called
-    unsigned int yjit_calls_at_interv;
-#endif
 
     // Hash of the source this iseq was compiled from, or 0 if it is
     // unavailable. A computed hash of 0 is remapped to another value, so
