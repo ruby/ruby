@@ -5397,7 +5397,7 @@ proc_ruby2_keywords(VALUE procval)
  *      # [1, 2, 3].each { |x| p it }
  *      #                        ^~ 'it' is not allowed when an ordinary parameter is defined
  *
- * But if a local name (variable or method) is available, it would be used:
+ * But if a local variable named +it+ is available, it would be used:
  *
  *      it = 5
  *      [1, 2, 3].each { |x| p it }
