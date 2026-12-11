@@ -512,7 +512,7 @@ rb_zjit_iseq_cref_bound(const rb_iseq_t *iseq)
 bool
 rb_zjit_iseq_cref_rebound_p(const rb_iseq_t *iseq)
 {
-    const rb_iseq_t *local_iseq = ISEQ_BODY(iseq)->local_iseq;
+    const rb_iseq_t *local_iseq = ISEQ_LOCAL_ISEQ(iseq);
     return ISEQ_BODY(local_iseq ? local_iseq : iseq)->cref_binding == ISEQ_CREF_REBOUND;
 }
 
