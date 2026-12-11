@@ -1025,7 +1025,7 @@ get_local_variable_ptr(const rb_env_t **envp, ID lid, bool search_outer)
             const unsigned int local_table_size = ISEQ_BODY(iseq)->local_table_size;
             for (unsigned int i=0; i<local_table_size; i++) {
                 if (ISEQ_BODY(iseq)->local_table[i] == lid) {
-                    if (ISEQ_BODY(iseq)->local_iseq == iseq &&
+                    if (ISEQ_LOCAL_ISEQ(iseq) == iseq &&
                             iseq_param_flags(ISEQ_BODY(iseq)).has_block &&
                             (unsigned int)iseq_param_block_start(ISEQ_BODY(iseq)) == i) {
                         const VALUE *ep = env->ep;
