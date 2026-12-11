@@ -2026,4 +2026,114 @@ class TestGc < Test::Unit::TestCase
       assert_operator worker_marked, :>=, retained
     RUBY
   end
+
+  # Stale shref bits keep overwritten graphs alive across local GCs. Before the
+  # shref-retained check, nothing counted them toward a global GC.
+  def test_shref_retained_garbage_triggers_global_gc
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'stress' if GC.stress
+    assert_ractor(<<~'RUBY', timeout: 120)
+      worker = Ractor.new do
+        holder = Class.new
+        before = GC.stat(:global_gc_count)
+        rounds = 0
+        while rounds < 100 && GC.stat(:global_gc_count) == before
+          100.times { holder.instance_variable_set(:@graph, Array.new(500) { +"x" }) }
+          GC.start(global: false)
+          rounds += 1
+        end
+        [GC.stat(:global_gc_count) - before, rounds]
+      end
+      globals, rounds = worker.value
+      assert_operator globals, :>, 0, "no global GC after #{rounds} rounds"
+    RUBY
+  end
+
+  def test_shref_retained_limit_disabled_by_nonpositive_min
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'stress' if GC.stress
+    %w[0 -1].each do |min|
+      assert_ractor(<<~'RUBY', args: [{"RUBY_GC_SHAREABLE_RETAINED_LIMIT_MIN" => min}, "-W0"], timeout: 120)
+        worker = Ractor.new do
+          holder = Class.new
+          before = GC.stat(:global_gc_count)
+          10.times do
+            100.times { holder.instance_variable_set(:@graph, Array.new(500) { +"x" }) }
+            GC.start(global: false)
+          end
+          GC.stat(:global_gc_count) - before
+        end
+        assert_equal 0, worker.value
+      RUBY
+    end
+  end
+
+  def test_shareable_objects_limit_min_is_tunable
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'stress' if GC.stress
+    assert_ractor(<<~'RUBY', args: [{"RUBY_GC_SHAREABLE_OBJECTS_LIMIT_MIN" => "20000"}, "-W0"], timeout: 120)
+      worker = Ractor.new do
+        before = GC.stat(:global_gc_count)
+        n = 0
+        while n < 1_000_000 && GC.stat(:global_gc_count) == before
+          Ractor.make_shareable(Object.new)
+          n += 1
+        end
+        n
+      end
+      assert_operator worker.value, :<, 65_536
+    RUBY
+  end
+
+  # A live graph reachable only through a shref (its shareable parent is held by
+  # another Ractor) is counted as retained by every local major. The limit must
+  # account for it, or each GC after a major would escalate to a global one.
+  def test_live_shref_retained_graph_does_not_repeat_global_gc
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'stress' if GC.stress
+    assert_ractor(<<~'RUBY', timeout: 120)
+      port = Ractor::Port.new
+      worker = Ractor.new(port) do |port|
+        klass = Class.new
+        klass.instance_variable_set(:@graph, Array.new(200_000) { +"x" })
+        port << klass
+        klass = nil
+        Ractor.receive
+
+        before = GC.stat.slice(:global_gc_count, :minor_gc_count)
+        10.times do
+          GC.start(global: false)
+          500_000.times { +"garbage" }
+        end
+        after = GC.stat.slice(:global_gc_count, :minor_gc_count)
+        [after[:global_gc_count] - before[:global_gc_count], after[:minor_gc_count] - before[:minor_gc_count]]
+      end
+      klass = port.receive
+      worker << :go
+      globals, minors = worker.value
+      assert_operator minors, :>=, 10, "too few allocation-driven GCs to check for repeated global GCs"
+      assert_operator globals, :<=, 1
+      assert_kind_of Class, klass
+    RUBY
+  end
+
+  # Shareable garbage triggers a global GC through the shareable-objects check alone;
+  # the shref-retained check does not count shareable objects.
+  def test_shareable_garbage_triggers_global_gc
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'stress' if GC.stress
+    assert_ractor(<<~'RUBY', timeout: 120)
+      worker = Ractor.new do
+        before = GC.stat(:global_gc_count)
+        n = 0
+        while n < 1_000_000 && GC.stat(:global_gc_count) == before
+          Ractor.make_shareable(Object.new)
+          n += 1
+        end
+        [GC.stat(:global_gc_count) - before, n]
+      end
+      globals, n = worker.value
+      assert_operator globals, :>, 0, "no global GC after #{n} shareable objects"
+    RUBY
+  end
 end
