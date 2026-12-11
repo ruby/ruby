@@ -325,11 +325,11 @@ They are still available on rubygems.org and can be installed with
   * 6.0.1 to [v6.0.1.1][erb-v6.0.1.1], [v6.0.2][erb-v6.0.2], [v6.0.3][erb-v6.0.3], [v6.0.4][erb-v6.0.4], [v6.0.5][erb-v6.0.5], [v6.0.6][erb-v6.0.6], [v6.0.7][erb-v6.0.7]
 * error_highlight 0.7.2
 * etc 1.5.1
-  * 1.4.6 to [v1.5.0][etc-v1.5.0]
+  * 1.4.6 to [v1.5.0][etc-v1.5.0], [v1.5.1][etc-v1.5.1]
 * fileutils 1.8.1
   * 1.8.0 to [v1.8.1][fileutils-v1.8.1]
 * io-console 0.9.6
-  * 0.8.2 to [v0.9.0][io-console-v0.9.0], [v0.9.1][io-console-v0.9.1], [v0.9.2][io-console-v0.9.2], [v0.9.3][io-console-v0.9.3], [v0.9.4][io-console-v0.9.4], [v0.9.5][io-console-v0.9.5]
+  * 0.8.2 to [v0.9.0][io-console-v0.9.0], [v0.9.1][io-console-v0.9.1], [v0.9.2][io-console-v0.9.2], [v0.9.3][io-console-v0.9.3], [v0.9.4][io-console-v0.9.4], [v0.9.5][io-console-v0.9.5], [v0.9.6][io-console-v0.9.6]
 * io-wait 999.999.999
 * ipaddr 1.3.1
   * 1.2.8 to [v1.2.9][ipaddr-v1.2.9], [v1.3.0][ipaddr-v1.3.0], [v1.3.1][ipaddr-v1.3.1]
@@ -369,7 +369,7 @@ They are still available on rubygems.org and can be installed with
 * uri 1.1.3
   * 1.1.1 to [v1.1.2][uri-v1.1.2]
 * zlib 3.3.1
-  * 3.2.2 to [v3.2.3][zlib-v3.2.3], [v3.2.4][zlib-v3.2.4], [v3.3.0][zlib-v3.3.0]
+  * 3.2.2 to [v3.2.3][zlib-v3.2.3], [v3.2.4][zlib-v3.2.4], [v3.3.0][zlib-v3.3.0], [v3.3.1][zlib-v3.3.1]
 
 ### The following bundled gems are updated.
 
@@ -378,7 +378,7 @@ They are still available on rubygems.org and can be installed with
   * 3.0.1 to [v3.1.0][power_assert-v3.1.0], [v3.1.1][power_assert-v3.1.1]
 * rake 13.4.2
   * 13.3.1 to [v13.4.0][rake-v13.4.0], [v13.4.1][rake-v13.4.1], [v13.4.2][rake-v13.4.2]
-* test-unit 3.7.9
+* test-unit 3.8.0
   * 3.7.5 to [3.7.6][test-unit-3.7.6], [3.7.7][test-unit-3.7.7], [3.7.8][test-unit-3.7.8], [3.7.9][test-unit-3.7.9]
 * rexml 3.4.7
   * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6], [v3.4.7][rexml-v3.4.7]
@@ -982,6 +982,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [erb-v6.0.6]: https://github.com/ruby/erb/releases/tag/v6.0.6
 [erb-v6.0.7]: https://github.com/ruby/erb/releases/tag/v6.0.7
 [etc-v1.5.0]: https://github.com/ruby/etc/releases/tag/v1.5.0
+[etc-v1.5.1]: https://github.com/ruby/etc/releases/tag/v1.5.1
 [fileutils-v1.8.1]: https://github.com/ruby/fileutils/releases/tag/v1.8.1
 [io-console-v0.9.0]: https://github.com/ruby/io-console/releases/tag/v0.9.0
 [io-console-v0.9.1]: https://github.com/ruby/io-console/releases/tag/v0.9.1
@@ -989,6 +990,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [io-console-v0.9.3]: https://github.com/ruby/io-console/releases/tag/v0.9.3
 [io-console-v0.9.4]: https://github.com/ruby/io-console/releases/tag/v0.9.4
 [io-console-v0.9.5]: https://github.com/ruby/io-console/releases/tag/v0.9.5
+[io-console-v0.9.6]: https://github.com/ruby/io-console/releases/tag/v0.9.6
 [ipaddr-v1.2.9]: https://github.com/ruby/ipaddr/releases/tag/v1.2.9
 [ipaddr-v1.3.0]: https://github.com/ruby/ipaddr/releases/tag/v1.3.0
 [ipaddr-v1.3.1]: https://github.com/ruby/ipaddr/releases/tag/v1.3.1
@@ -1044,6 +1046,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [zlib-v3.2.3]: https://github.com/ruby/zlib/releases/tag/v3.2.3
 [zlib-v3.2.4]: https://github.com/ruby/zlib/releases/tag/v3.2.4
 [zlib-v3.3.0]: https://github.com/ruby/zlib/releases/tag/v3.3.0
+[zlib-v3.3.1]: https://github.com/ruby/zlib/releases/tag/v3.3.1
 [power_assert-v3.1.0]: https://github.com/ruby/power_assert/releases/tag/v3.1.0
 [power_assert-v3.1.1]: https://github.com/ruby/power_assert/releases/tag/v3.1.1
 [rake-v13.4.0]: https://github.com/ruby/rake/releases/tag/v13.4.0
