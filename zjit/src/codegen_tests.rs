@@ -2550,6 +2550,7 @@ fn test_stub_hit_keeps_gc_enabled_only_for_uncompilable_callees() {
         200_000.times { |i| object = Object.new; keep << object if i.even? }
         def stub_hit_while_sweeping
           count = GC.count
+          # Freeze the object so that the allocation isn't elided
           Object.new.freeze while GC.count == count
           [GC.latest_gc_info(:state), kaller2(true), GC.latest_gc_info(:state)]
         end
