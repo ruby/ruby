@@ -634,6 +634,17 @@ struct rb_iseq_constant_body {
 
     struct rb_iseq_parameters param;
 
+    /* Read on every call by vm_push_frame() and jit_exec(): together with
+     * iseq_encoded, stack_max and param they are in the first 64 bytes. */
+    unsigned int local_table_size;
+#if USE_YJIT || USE_ZJIT
+    // Number of calls on jit_exec()
+    unsigned int jit_entry_calls;
+    // Function pointer for JIT code on jit_exec()
+    rb_jit_func_t jit_entry;
+    // The rest of the JIT state is in ISEQ_JIT_DATA().
+#endif
+
     rb_iseq_location_t location;
 
     union {
@@ -664,7 +675,12 @@ struct rb_iseq_constant_body {
 
     struct rb_iseq_variable *variable;
 
-    unsigned int local_table_size;
+    union {
+        iseq_bits_t * list; /* Find references for GC */
+        iseq_bits_t single;
+    } mark_bits;
+
+    /* The remaining 4-byte fields are packed together at the end. */
     unsigned int ic_size;     // Number of IC caches
     unsigned int ivc_size;    // Number of IVC caches
     unsigned int icvarc_size; // Number of ICVARC caches
@@ -683,27 +699,14 @@ struct rb_iseq_constant_body {
 #if USE_ZJIT
     BITFIELD(enum rb_iseq_cref_binding, cref_binding, 2);
 #endif
-
-    union {
-        iseq_bits_t * list; /* Find references for GC */
-        iseq_bits_t single;
-    } mark_bits;
-
-#if USE_YJIT || USE_ZJIT
-    // Number of calls on jit_exec()
-    unsigned int jit_entry_calls;
-    // Function pointer for JIT code on jit_exec()
-    rb_jit_func_t jit_entry;
-    // The rest of the JIT state is in ISEQ_JIT_DATA().
-#endif
-
 };
 
 #if defined(__linux__) || defined(__APPLE__)
 // It's best if `rb_iseq_constant_body` remains 256B or smaller, because
 // Ruby is very commonly used with jemalloc, and past 256B it uses 64B of spacing,
 // so going just 1B over 256 would increase memory usage by 64B per iseq.
-STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 256);
+// It is 200B on LP64 with YJIT or ZJIT; don't let it grow unnoticed.
+STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 200);
 #endif
 
 static inline int
