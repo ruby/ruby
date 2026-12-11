@@ -2112,6 +2112,7 @@ pub type rb_iseq_callback = ::std::option::Option<
 pub const ISEQ_BODY_OFFSET_PARAM: zjit_struct_offsets = 16;
 pub const ISEQ_BODY_OFFSET_OUTER_VARIABLES: zjit_struct_offsets = 200;
 pub const RUBY_OFFSET_THREAD_RACTOR: zjit_struct_offsets = 24;
+pub const RUBY_OFFSET_CREF_REFINEMENTS: zjit_struct_offsets = 8;
 pub type zjit_struct_offsets = u32;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -2351,6 +2352,7 @@ unsafe extern "C" {
         id: ID,
         klass: VALUE,
     ) -> shape_id_t;
+    pub static mut ruby_box_enabled: bool;
     pub fn rb_method_entry_at(obj: VALUE, id: ID) -> *const rb_method_entry_t;
     pub fn rb_callable_method_entry(klass: VALUE, id: ID) -> *const rb_callable_method_entry_t;
     pub fn rb_callable_method_entry_or_negative(
@@ -2395,6 +2397,7 @@ unsafe extern "C" {
     pub fn rb_float_div(x: VALUE, y: VALUE) -> VALUE;
     pub fn rb_flo_to_i(num: VALUE) -> VALUE;
     pub fn rb_fix_aref(fix: VALUE, idx: VALUE) -> VALUE;
+    pub fn rb_sym_to_proc(sym: VALUE) -> VALUE;
     pub fn rb_vm_insn_addr2opcode(addr: *const ::std::os::raw::c_void) -> ::std::os::raw::c_int;
     pub fn rb_iseq_line_no(iseq: *const rb_iseq_t, pos: usize) -> ::std::os::raw::c_int;
     pub fn rb_iseqw_to_iseq(iseqw: VALUE) -> *const rb_iseq_t;
@@ -2500,6 +2503,7 @@ unsafe extern "C" {
         cme: *const rb_callable_method_entry_t,
     ) -> bool;
     pub fn rb_vm_get_untagged_block_handler(reg_cfp: *mut rb_control_frame_t) -> VALUE;
+    pub fn rb_vm_get_cref(ep: *const VALUE) -> *mut rb_cref_t;
     pub fn rb_vm_once_done_value(once_storage: VALUE, result: *mut VALUE) -> bool;
     pub fn rb_zjit_array_aref_with_adjusted_index(
         ary: VALUE,
