@@ -10645,6 +10645,10 @@ rb_str_casemap(VALUE source, OnigCaseFoldType *flags, rb_encoding *enc)
     mapping_buffer_free(current_buffer);
 
     RB_GC_GUARD(buffer_anchor);
+    /* source_current points into source, which may be a new string
+     * referred to only from here, and allocating the buffers may trigger
+     * GC. */
+    RB_GC_GUARD(source);
 
     /*ENC_CODERANGE_SET(mapped, cr);*/
 
