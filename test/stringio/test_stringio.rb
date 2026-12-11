@@ -178,6 +178,15 @@ class TestStringIO < Test::Unit::TestCase
     end
   end
 
+  def test_read_from_inside_a_character_at_an_ascii_byte
+    # The second byte of this GB18030 character is "0".
+    str = "\u0080".encode("GB18030")
+    str.valid_encoding?
+    f = StringIO.new(str)
+    f.pos = 1
+    assert_not_predicate(f.read, :valid_encoding?)
+  end
+
   def test_gets_separator_inside_a_character
     # U+3042 is E3 81 82 in UTF-8, so "\x81" matches its second byte.
     str = "\u3042\u3042"

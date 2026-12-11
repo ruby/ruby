@@ -175,15 +175,44 @@ get_strio_for_read(VALUE self)
     return ptr;
 }
 
+/* Whether p is on a character boundary of a valid string from s to e.
+ * Only checks that need no backward scan are done, so this may return
+ * false for a character boundary. */
+static bool
+char_boundary_p(const char *s, const char *p, const char *e, rb_encoding *enc)
+{
+    if (p == s || p == e) return true;
+    if (rb_enc_mbmaxlen(enc) == 1) return true;
+    if (rb_enc_to_index(enc) == rb_utf8_encindex()) {
+	/* not a continuation byte */
+	return (*p & 0xC0) != 0x80;
+    }
+    if (rb_enc_asciicompat(enc)) {
+	/* In the ASCII-compatible encodings of Ruby, a byte below 0x30 is
+	 * always a single-byte character, and never a part of a multibyte
+	 * character. */
+	return (unsigned char)*p < 0x30 || (unsigned char)p[-1] < 0x30;
+    }
+    return false;
+}
+
 static VALUE
 enc_subseq(VALUE str, rb_len_t pos, rb_len_t len, rb_encoding *enc)
 {
-    str = rb_str_subseq(str, pos, len);
+    VALUE sub = rb_str_subseq(str, pos, len);
     /* rb_str_subseq keeps the valid coderange of the whole string, but pos
-     * is a byte offset and the piece may start or end inside a character. */
-    if (ENC_CODERANGE(str) == ENC_CODERANGE_VALID) ENC_CODERANGE_CLEAR(str);
-    rb_enc_associate(str, enc);
-    return str;
+     * is a byte offset and the piece may start or end inside a character.
+     * Keep it only when both ends are known to be on character
+     * boundaries. */
+    if (ENC_CODERANGE(sub) == ENC_CODERANGE_VALID) {
+	const char *s = RSTRING_PTR(str), *e = RSTRING_END(str);
+	if (!char_boundary_p(s, s + pos, e, enc) ||
+	    !char_boundary_p(s, s + pos + len, e, enc)) {
+	    ENC_CODERANGE_CLEAR(sub);
+	}
+    }
+    rb_enc_associate(sub, enc);
+    return sub;
 }
 
 static VALUE
