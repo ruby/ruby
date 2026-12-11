@@ -926,8 +926,12 @@ rb_enc_reg_raise(const char *s, rb_len_t len, rb_encoding *enc, int options, con
 static VALUE
 rb_reg_error_desc(VALUE str, int options, const char *err)
 {
-    return rb_enc_reg_error_desc(RSTRING_PTR(str), RSTRING_LEN(str),
-                                 rb_enc_get(str), options, err);
+    VALUE desc = rb_enc_reg_error_desc(RSTRING_PTR(str), RSTRING_LEN(str),
+                                       rb_enc_get(str), options, err);
+    /* str may be a new string referred to only from here, and
+     * rb_enc_reg_error_desc reads it after allocating the message. */
+    RB_GC_GUARD(str);
+    return desc;
 }
 
 NORETURN(static void rb_reg_raise_str(VALUE str, int options, const char *err));
