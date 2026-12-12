@@ -975,6 +975,14 @@ dummy
     end
   end
 
+  def test_keep_tokens_invalid_syntax
+    ["$-", "\\\t", "\\\f", "\\\r", "\\\v", "p ?あ\xE3"].each do |src|
+      assert_raise(SyntaxError, src.dump) do
+        RubyVM::AbstractSyntaxTree.parse(src, keep_tokens: true)
+      end
+    end
+  end
+
   def test_encoding_with_keep_script_lines
     # Stop a warning "possibly useless use of a literal in void context"
     verbose_bak, $VERBOSE = $VERBOSE, nil
