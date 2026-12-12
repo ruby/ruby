@@ -703,10 +703,10 @@ struct rb_iseq_constant_body {
 };
 
 #if defined(__linux__) || defined(__APPLE__)
-// It's best if `rb_iseq_constant_body` remains 224B or smaller, because
-// Ruby is very commonly used with jemalloc, whose next size class is 256B,
-// so going just 1B over 224 would increase memory usage by 32B per iseq.
-STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 224);
+// It's best if `rb_iseq_constant_body` remains 192B or smaller, because
+// Ruby is very commonly used with jemalloc, whose next size class is 224B,
+// so going just 1B over 192 would increase memory usage by 32B per iseq.
+STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 192);
 #endif
 
 static inline bool
