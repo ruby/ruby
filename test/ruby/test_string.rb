@@ -2377,10 +2377,19 @@ class TestString < Test::Unit::TestCase
 
   def test_each_line_modified_separator
     sep = S("x" * 1_000_000)
-    assert_raise_with_message(RuntimeError, /string modified/) do
+    assert_raise_with_message(RuntimeError, /temporarily locked/) do
       S("a#{sep}b#{sep}c").each_line(sep) do |x|
         sep.clear
       end
+    end
+
+    sep = S(",")
+    assert_raise_with_message(RuntimeError, /temporarily locked/) do
+      S("a,b,c").each_line(sep) {sep[0] = ";"}
+    end
+    sep = S(",")
+    assert_raise_with_message(RuntimeError, /temporarily locked/) do
+      S("a,b,c").each_line(sep) {sep.force_encoding(Encoding::BINARY)}
     end
   end
 
@@ -2556,6 +2565,43 @@ class TestString < Test::Unit::TestCase
       a.gsub!(/([aeiou])/, S('<\1>'))
       assert_equal(S("h<e>ll<o>"), a)
     end
+  end
+
+  def test_gsub_modify_string_in_block
+    [4, 1000].each do |n|
+      s = S("a" * n)
+      assert_raise_with_message(RuntimeError, /temporarily locked/) {s.gsub(/a/) {s[-1] = "b"; "x"}}
+      s = S("a" * n)
+      assert_raise_with_message(RuntimeError, /temporarily locked/) {s.gsub!(/a/) {s[-1] = "b"; "x"}}
+      s = S("a" * n)
+      assert_raise_with_message(RuntimeError, /temporarily locked/) {s.gsub("a") {s[-1] = "b"; "x"}}
+      s = S("a" * n)
+      h = Hash.new {s[-1] = "b"; "x"}
+      assert_raise_with_message(RuntimeError, /temporarily locked/) {s.gsub(/a/, h)}
+      s = S("a" * n)
+      assert_raise_with_message(RuntimeError, /temporarily locked/) {s.gsub(/a/) {s.force_encoding(Encoding::BINARY); "x"}}
+    end
+  end
+
+  def test_gsub_unlock_string_after_block
+    s = S("aaaa")
+    s.gsub(/a/) {"x"}
+    assert_equal("aaaab", s << "b")
+
+    s = S("aaaa")
+    assert_raise_with_message(RuntimeError, "error") {s.gsub(/a/) {raise "error"}}
+    assert_equal("aaaab", s << "b")
+
+    s = S("aaaa")
+    s.gsub(/a/) {break}
+    assert_equal("aaaab", s << "b")
+  end
+
+  def test_gsub_read_string_in_block
+    s = S("aaaa")
+    assert_equal("1111", s.gsub(/a/) {s.gsub(/a/, "b"); s.scan(/a/); {s => 1}[s].to_s})
+    s = S("aaaa")
+    assert_equal("xxxx", s.gsub(/a/) {s.freeze; "x"})
   end
 
   def test_sub_hash
@@ -2920,6 +2966,15 @@ class TestString < Test::Unit::TestCase
     assert_equal(%w[1 2 3], S("a1 a2 a3").scan(/a\K./))
   end
 
+  def test_scan_modify_string_in_block
+    [4, 1000].each do |n|
+      s = S("a" * n)
+      assert_raise_with_message(RuntimeError, /temporarily locked/) {s.scan(/a/) {s[-1] = "b"}}
+      s = S("a" * n)
+      assert_raise_with_message(RuntimeError, /temporarily locked/) {s.scan(/a/) {s.force_encoding(Encoding::BINARY)}}
+    end
+  end
+
   def test_scan_timeout
     re = Regexp.new('B{10}|(a|aa)+\\1Z', timeout: 0.01)
     s = S("x" * 15 + "B" * 10 + "a" * 5000)
@@ -3189,6 +3244,30 @@ class TestString < Test::Unit::TestCase
     }
   ensure
     EnvUtil.suppress_warning {$; = fs}
+  end
+
+  def test_split_modify_string_in_block
+    [4, 1000].each do |n|
+      [["a ", nil], ["a,", S(",")], ["a,", /,/], ["a", S("")]].each do |unit, sep|
+        s = S(unit * n)
+        assert_raise_with_message(RuntimeError, /temporarily locked/, sep.inspect) do
+          s.split(sep) {s[-1] = "b"}
+        end
+        s = S(unit * n)
+        assert_raise_with_message(RuntimeError, /temporarily locked/, sep.inspect) do
+          s.split(sep) {s.force_encoding(Encoding::BINARY)}
+        end
+      end
+    end
+
+    sep = S(",")
+    assert_raise_with_message(RuntimeError, /temporarily locked/) do
+      S("a,b,c").split(sep) {sep[0] = ";"}
+    end
+    sep = S(",")
+    assert_raise_with_message(RuntimeError, /temporarily locked/) do
+      S("a,b,c").split(sep) {sep.force_encoding(Encoding::BINARY)}
+    end
   end
 
   def test_fs
@@ -3585,6 +3664,9 @@ class TestString < Test::Unit::TestCase
     b = a.dup
     c = a.slice(1, 100)
     assert_equal("AABCDEFGHIJKLMNOPQRSTUVWXYZ012345678", b.sub!(c, b), bug16105)
+
+    a = S("aaaa")
+    assert_raise_with_message(RuntimeError, /temporarily locked/) {a.sub!(/a/) {a[-1] = "b"; "x"}}
   end
 
   def test_succ
