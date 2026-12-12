@@ -1126,11 +1126,12 @@ rb_method_definition_set(const rb_method_entry_t *me, rb_method_definition_t *de
           case VM_METHOD_TYPE_ISEQ:
             {
                 rb_method_iseq_t *iseq_body = (rb_method_iseq_t *)opts;
-                const rb_iseq_t *iseq = iseq_body->iseqptr;
+                const rb_iseq_t *iseq = rb_iseq_check(iseq_body->iseqptr);
                 rb_cref_t *method_cref, *cref = iseq_body->cref;
 
                 /* setup iseq first (before invoking GC) */
                 RB_OBJ_WRITE(me, &def->body.iseq.iseqptr, iseq);
+                def->body.iseq.body = ISEQ_BODY(iseq);
 
                 // Methods defined in `with_jit` should be considered METHOD_ENTRY_BASIC
                 if (rb_iseq_attr_p(iseq, BUILTIN_ATTR_C_TRACE)) {
@@ -1788,7 +1789,9 @@ get_overloaded_cme(const rb_callable_method_entry_t *cme)
                                                       false);
 
         RB_OBJ_WRITE(me, &def->body.iseq.cref, cme->def->body.iseq.cref);
-        RB_OBJ_WRITE(me, &def->body.iseq.iseqptr, ISEQ_MANDATORY_ONLY_ISEQ(cme->def->body.iseq.iseqptr));
+        const rb_iseq_t *iseq = rb_iseq_check(ISEQ_MANDATORY_ONLY_ISEQ(cme->def->body.iseq.iseqptr));
+        RB_OBJ_WRITE(me, &def->body.iseq.iseqptr, iseq);
+        def->body.iseq.body = ISEQ_BODY(iseq);
         RB_OBJ_WRITE(me, &def->original_module, cme->def->original_module);
 
         ASSERT_vm_locking();
@@ -1864,13 +1867,10 @@ rb_add_method(VALUE klass, ID mid, rb_method_type_t type, void *opts, rb_method_
 void
 rb_add_method_iseq(VALUE klass, ID mid, const rb_iseq_t *iseq, rb_cref_t *cref, rb_method_visibility_t visi)
 {
-    struct { /* should be same fields with rb_method_iseq_struct */
-        const rb_iseq_t *iseqptr;
-        rb_cref_t *cref;
-    } iseq_body;
-
-    iseq_body.iseqptr = iseq;
-    iseq_body.cref = cref;
+    rb_method_iseq_t iseq_body = {
+        .iseqptr = iseq,
+        .cref = cref,
+    };
 
     rb_add_method(klass, mid, VM_METHOD_TYPE_ISEQ, &iseq_body, visi);
 }

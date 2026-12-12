@@ -923,6 +923,14 @@ def_iseq_ptr(rb_method_definition_t *def)
     return rb_iseq_check(def->body.iseq.iseqptr);
 }
 
+static inline const struct rb_iseq_constant_body *
+def_iseq_body(const rb_method_definition_t *def)
+{
+    VM_ASSERT(def->type == VM_METHOD_TYPE_ISEQ);
+    VM_ASSERT(def->body.iseq.body == ISEQ_BODY(def->body.iseq.iseqptr));
+    return def->body.iseq.body;
+}
+
 enum ruby_special_exceptions {
     ruby_error_reenter,
     ruby_error_nomemory,

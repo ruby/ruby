@@ -142,7 +142,9 @@ typedef struct rb_iseq_struct rb_iseq_t;
 typedef struct rb_method_iseq_struct {
     const rb_iseq_t * iseqptr; /*!< iseq pointer, should be separated from iseqval */
     rb_cref_t * cref;          /*!< class reference, should be marked */
-} rb_method_iseq_t; /* check rb_add_method_iseq() when modify the fields */
+    /* ISEQ_BODY(iseqptr), so method calls don't need to load the iseq object */
+    const struct rb_iseq_constant_body *body;
+} rb_method_iseq_t;
 
 typedef VALUE (*rb_cfunc_t)(ANYARGS);
 typedef struct rb_method_cfunc_struct {
