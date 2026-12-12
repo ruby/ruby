@@ -8674,26 +8674,48 @@ rb_w32_uchmod(const char *path, int mode)
 }
 
 /* License: Ruby's */
+static DWORD
+chmod_handle(HANDLE file, int mode)
+{
+    FILE_BASIC_INFO current, info = {0};
+    if (!GetFileInformationByHandleEx(file, FileBasicInfo, &current, sizeof(current))) {
+        return GetLastError();
+    }
+
+    DWORD attr = current.FileAttributes & ~FILE_ATTRIBUTE_NORMAL;
+    if (mode & 0200)
+        attr &= ~FILE_ATTRIBUTE_READONLY;
+    else
+        attr |= FILE_ATTRIBUTE_READONLY;
+    /* Zero leaves the attributes unchanged. */
+    info.FileAttributes = attr ? attr : FILE_ATTRIBUTE_NORMAL;
+    if (!SetFileInformationByHandle(file, FileBasicInfo, &info, sizeof(info))) {
+        return GetLastError();
+    }
+    return ERROR_SUCCESS;
+}
+
+/* License: Ruby's */
 int
 fchmod(int fd, int mode)
 {
-    /* from winbase.h of the mingw-w64 runtime package. */
-    struct {
-        LARGE_INTEGER CreationTime;
-        LARGE_INTEGER LastAccessTime;
-        LARGE_INTEGER LastWriteTime;
-        LARGE_INTEGER ChangeTime;
-        DWORD         FileAttributes;
-    } info = {{{0}}, {{0}}, {{0}},}; /* fields with 0 are unchanged */
-    HANDLE h = (HANDLE)_get_osfhandle(fd);
-
-    info.FileAttributes = FILE_ATTRIBUTE_NORMAL;
-    if (!(mode & 0200)) info.FileAttributes |= FILE_ATTRIBUTE_READONLY;
-    if (!SetFileInformationByHandle(h, 0, &info, sizeof(info))) {
-        errno = map_errno(GetLastError());
-        return -1;
+    HANDLE file = (HANDLE)_get_osfhandle(fd);
+    DWORD error = chmod_handle(file, mode);
+    if (error == ERROR_ACCESS_DENIED) {
+        HANDLE attr_file = ReOpenFile(file, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+        if (attr_file == INVALID_HANDLE_VALUE) {
+            error = GetLastError();
+        }
+        else {
+            error = chmod_handle(attr_file, mode);
+            CloseHandle(attr_file);
+        }
     }
-    return 0;
+    if (error == ERROR_SUCCESS) return 0;
+    errno = map_errno(error);
+    return -1;
 }
 
 /* License: Ruby's */
