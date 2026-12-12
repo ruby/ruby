@@ -3320,12 +3320,6 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
             let ep_offset = LocalEPOffset::from_operand(unsafe { *rb_iseq_pc_at_idx(iseq, 1) });
             let local_idx = ep_offset.to_local_idx(iseq);
 
-            // Only inline if the local is a parameter (not a method-defined local) as we are indexing args.
-            let param_size = unsafe { rb_get_iseq_body_param_size(iseq) } as usize;
-            if local_idx >= param_size {
-                return None;
-            }
-
             if unsafe { rb_simple_iseq_p(iseq) } {
                 return Some(IseqReturn::LocalVariable(local_idx.try_into().unwrap()));
             }
@@ -5232,8 +5226,13 @@ impl Function {
         };
         match value {
             IseqReturn::LocalVariable(idx) => {
+                // A local that isn't a parameter has no argument to return, so leave the call alone.
+                let callee_args = ArgumentLayout::new(iseq, data.jit_entry_idx.to_usize());
+                let Some(arg) = callee_args.packed_arg(idx.to_usize(), args) else {
+                    return self.push_insn(block, insn);
+                };
                 self.count(block, Counter::inline_iseq_optimized_send_count);
-                args[idx as usize]
+                arg
             }
             IseqReturn::Value(value) => {
                 self.count(block, Counter::inline_iseq_optimized_send_count);
