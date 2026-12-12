@@ -833,6 +833,7 @@ impl OuterVariables {
 /// Extension trait to enable method calls on [`IseqPtr`]
 pub trait IseqAccess {
     unsafe fn params(self) -> IseqParameters;
+    unsafe fn opt_table_slice(self) -> &'static [VALUE];
     unsafe fn outer_variables(self) -> OuterVariables;
 }
 
@@ -840,6 +841,23 @@ impl IseqAccess for IseqPtr {
     /// Get a description of the ISEQ's signature. Analogous to `ISEQ_BODY(iseq)->param` in C.
     unsafe fn params(self) -> IseqParameters {
         unsafe { rb_zjit_iseq_params(self) }
+    }
+
+    /// The `opt_table` is a mapping where `opt_table[number_of_optional_parameters_filled]`
+    /// gives the YARV entry point of ISeq as an index of the iseq_encoded array.
+    /// This method gives over the table that additionally works when `opt_num==0`,
+    /// when the table is stored as `NULL` and implicit.
+    /// The table stores the indexes as raw VALUE integers; they are not tagged as fixnum.
+    /// The slice is only valid while the ISEQ is alive.
+    unsafe fn opt_table_slice(self) -> &'static [VALUE] {
+        let opt_num: usize = unsafe { rb_get_iseq_body_param_opt_num(self) }.try_into().expect("ISeq opt_num should always >=0");
+        if opt_num > 0 {
+            // The table has size=opt_num+1 because opt_table[opt_num] is valid (all optionals filled)
+            unsafe { std::slice::from_raw_parts(rb_get_iseq_body_param_opt_table(self), opt_num + 1) }
+        } else {
+            // The ISeq entry point is index 0 when there are no optional parameters
+            &[VALUE(0)]
+        }
     }
 
     /// The iseq's `outer_variables` table. See [`OuterVariables`].
@@ -858,22 +876,6 @@ impl IseqParameters {
     /// `iseq_param_post_start(const struct rb_iseq_constant_body *body)`.
     pub fn post_start(&self) -> i32 {
         self.rest_start() + self.flags.has_rest() as i32
-    }
-
-    /// The `opt_table` is a mapping where `opt_table[number_of_optional_parameters_filled]`
-    /// gives the YARV entry point of ISeq as an index of the iseq_encoded array.
-    /// This method gives over the table that additionally works when `opt_num==0`,
-    /// when the table is stored as `NULL` and implicit.
-    /// The table stores the indexes as raw VALUE integers; they are not tagged as fixnum.
-    pub fn opt_table_slice(&self) -> &[VALUE] {
-        let opt_num: usize = self.opt_num.try_into().expect("ISeq opt_num should always >=0");
-        if opt_num > 0 {
-            // The table has size=opt_num+1 because opt_table[opt_num] is valid (all optionals filled)
-            unsafe { std::slice::from_raw_parts(self.opt_table, opt_num + 1) }
-        } else {
-            // The ISeq entry point is index 0 when there are no optional parameters
-            &[VALUE(0)]
-        }
     }
 }
 

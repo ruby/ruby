@@ -9843,7 +9843,7 @@ fn add_iseq_to_hir(
         AddIseqMode::Standalone => 0,
         AddIseqMode::Inlined { jit_entry_idx, .. } => jit_entry_idx,
     };
-    let jit_entry_insns = unsafe { iseq.params() }.opt_table_slice()
+    let jit_entry_insns = unsafe { iseq.opt_table_slice() }
         .get(jit_entry_start..)
         .expect("JIT entry index must be within the callee opt table")
         .iter().copied().map(VALUE::as_u32).collect::<Vec<_>>();

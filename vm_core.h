@@ -542,21 +542,6 @@ struct rb_iseq_parameters {
     int opt_num;
     int post_num;
     int block_start;
-
-    const VALUE *opt_table; /* (opt_num + 1) entries. */
-    /* opt_num and opt_table:
-     *
-     * def foo o1=e1, o2=e2, ..., oN=eN
-     * #=>
-     *   # prologue code
-     *   A1: e1
-     *   A2: e2
-     *   ...
-     *   AN: eN
-     *   AL: body
-     * opt_num = N
-     * opt_table = [A1, A2, ..., AN, AL]
-     */
 };
 
 /* Allocated instead of rb_iseq_parameters when has_kw or has_kwrest is set. */
@@ -576,7 +561,7 @@ union rb_iseq_param_word {
         uint8_t post_num;
         uint8_t size;
         uint8_t block_start;
-        uint8_t unused;
+        uint8_t opt_num;
 #ifdef WORDS_BIGENDIAN
         uint8_t tag;
 #endif
@@ -587,7 +572,7 @@ STATIC_ASSERT(sizeof_iseq_param_word, sizeof(union rb_iseq_param_word) == sizeof
 struct rb_iseq_constant_body {
     unsigned int iseq_size;
     unsigned int stack_max; /* for stack overflow check */
-    VALUE *iseq_encoded; /* encoded iseq (insn addr and operands) */
+    VALUE *iseq_encoded; /* preceded by the `opt_table`, see iseq_param_opt_table() */
 
     /**
      * parameter information
@@ -736,7 +721,7 @@ iseq_param_lead_num(const struct rb_iseq_constant_body *body)
 static inline int
 iseq_param_opt_num(const struct rb_iseq_constant_body *body)
 {
-    return iseq_param_ext_p(body) ? iseq_param_ext(body)->opt_num : 0;
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->opt_num : body->param.packed.opt_num;
 }
 
 static inline int
@@ -763,10 +748,34 @@ iseq_param_block_start(const struct rb_iseq_constant_body *body)
     return iseq_param_ext_p(body) ? iseq_param_ext(body)->block_start : body->param.packed.block_start;
 }
 
+/* Number of VALUE slots allocated before iseq_encoded for the opt_table. */
+static inline unsigned int
+iseq_opt_table_size(const struct rb_iseq_constant_body *body)
+{
+    int opt_num = iseq_param_opt_num(body);
+    return opt_num > 0 ? opt_num + 1 : 0;
+}
+
+/*
+ * def foo o1=e1, o2=e2, ..., oN=eN
+ * #=>
+ *   # prologue code
+ *   A1: e1
+ *   A2: e2
+ *   ...
+ *   AN: eN
+ *   AL: body
+ * opt_num = N
+ * opt_table = [A1, A2, ..., AN, AL]
+ *
+ * The table is stored right before iseq_encoded, in the same allocation, so
+ * that it shares cache lines with the prologue it points into.
+ */
 static inline const VALUE *
 iseq_param_opt_table(const struct rb_iseq_constant_body *body)
 {
-    return iseq_param_ext_p(body) ? iseq_param_ext(body)->opt_table : NULL;
+    unsigned int size = iseq_opt_table_size(body);
+    return size ? body->iseq_encoded - size : NULL;
 }
 
 static inline const struct rb_iseq_param_keyword *
