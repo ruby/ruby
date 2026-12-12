@@ -9940,25 +9940,27 @@ Init_File(void)
      *
      * ### \File Positioning
      *
-     * - File::APPEND:
-     *   Specifies that the stream should be opened
-     *   in append mode.
+     * #### \File::APPEND
      *
-     *     Before each write operation, the position is set to end-of-stream.
-     *     The modification of the position and the following write operation
-     *     are performed as a single atomic step.
+     * Specifies that the stream should be opened
+     * in append mode.
      *
-     * - File::TRUNC:
-     *   Specifies that the stream should be truncated
-     *   at its beginning.
-     *   If the file exists and is successfully opened for writing,
-     *   it is to be truncated to position zero;
-     *   its ctime and mtime are updated.
+     * Before each write operation, the position is set to end-of-stream.
+     * The modification of the position and the following write operation
+     * are performed as a single atomic step.
      *
-     *     There is no effect on a FIFO special file or a terminal device.
-     *     The effect on other file types is implementation-defined.
-     *     The result of using File::TRUNC
-     *     with [File::RDONLY][RDONLY] is undefined.
+     * #### \File::TRUNC
+     *
+     * Specifies that the stream should be truncated
+     * at its beginning.
+     * if the file exists and is successfully opened for writing,
+     * it is to be truncated to position zero;
+     * its ctime and mtime are updated.
+     *
+     * There is no effect on a FIFO special file or a terminal device.
+     * The effect on other file types is implementation-defined.
+     * The result of using \File::TRUNC
+     * with [File::RDONLY][RDONLY] is undefined.
      *
      * ### Creating and Preserving
      *
@@ -10168,18 +10170,16 @@ Init_File(void)
      *   - On a Unix-like OS, `'/dev/null'`.
      *   - On Windows, `'NUL'`.
      *
-     * [RDONLY]: #module-file-constants-filerdonly
-     *
      */
     rb_mFConst = rb_define_module_under(rb_cFile, "Constants");
     rb_include_module(rb_cIO, rb_mFConst);
-    /* See {File::RDONLY}[Constants.html#module-file-constants-filerdonly]. */
+    /* See {File::RDONLY}[rdoc-ref:File::Constants@File::RDONLY]. */
     rb_define_const(rb_mFConst, "RDONLY", INT2FIX(O_RDONLY));
-    /* See {File::WRONLY}[Constants.html#module-file-constants-filewronly]. */
+    /* See {File::WRONLY}[rdoc-ref:File::Constants@File::WRONLY]. */
     rb_define_const(rb_mFConst, "WRONLY", INT2FIX(O_WRONLY));
-    /* See {File::RDWR}[Constants.html#module-file-constants-filerdwr]. */
+    /* See {File::RDWR}[rdoc-ref:File::Constants@File::RDWR]. */
     rb_define_const(rb_mFConst, "RDWR", INT2FIX(O_RDWR));
-    /* {File::APPEND}[rdoc-ref:File::Constants@File-3A-3AAPPEND] */
+    /* See {File::APPEND}[rdoc-ref:File::Constants@File::APPEND]. */
     rb_define_const(rb_mFConst, "APPEND", INT2FIX(O_APPEND));
     /* {File::CREAT}[rdoc-ref:File::Constants@File-3A-3ACREAT] */
     rb_define_const(rb_mFConst, "CREAT", INT2FIX(O_CREAT));
@@ -10192,7 +10192,7 @@ Init_File(void)
     /* {File::NONBLOCK}[rdoc-ref:File::Constants@File-3A-3ANONBLOCK] */
     rb_define_const(rb_mFConst, "NONBLOCK", INT2FIX(O_NONBLOCK));
 #endif
-    /* {File::TRUNC}[rdoc-ref:File::Constants@File-3A-3ATRUNC] */
+    /* See {File::TRUNC}[rdoc-ref:File::Constants@File::TRUNC]. */
     rb_define_const(rb_mFConst, "TRUNC", INT2FIX(O_TRUNC));
 #ifdef O_NOCTTY
     /* {File::NOCTTY}[rdoc-ref:File::Constants@File-3A-3ANOCTTY] */
