@@ -603,6 +603,11 @@ ruby_each_words(const char *str, void (*func)(const char*, int, void*), void *ar
     }
 }
 
+#if SIZEOF_DOUBLE == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024 && FLT_RADIX == 2 && !defined(INFNAN_CHECK) && !(defined(__arm__) && !defined(__VFP_FP__))
+# define USE_USCALE_STRTOD 1
+# include "missing/strtod_uscale.c"
+#endif
+
 #undef strtod
 #define strtod ruby_strtod
 #undef dtoa

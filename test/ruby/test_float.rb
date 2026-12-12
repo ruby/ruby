@@ -194,6 +194,25 @@ class TestFloat < Test::Unit::TestCase
     assert_equal(1.0, x, ->{"%a" % x})
   end
 
+  def test_strtod_hex_rounding
+    # Digits beyond the 53 bits of a double round to nearest, ties to even
+    assert_equal(1.0, Float("0x1.00000000000008p0"))
+    assert_equal(1.0.next_float.next_float, Float("0x1.00000000000018p0"))
+    assert_equal(1.0.next_float, Float("0x1.0000000000000801p0"))
+
+    # Subnormals round to a multiple of 2**-1074
+    assert_equal(1.0e-323, Float("0x1.8p-1074"))
+    assert_equal(5.0e-324, Float("0x1.7ffffffffffffffp-1074"))
+    assert_equal(0.0, Float("0x1p-1075"))
+    assert_equal(5.0e-324, Float("0x1.0000000000000000001p-1075"))
+
+    # Rounding up past Float::MAX gives Infinity
+    assert_equal(Float::MAX, Float("0x1.fffffffffffff7ffp1023"))
+    suppress_warning do
+      assert_equal(Float::INFINITY, Float("0x1.fffffffffffff8p1023"))
+    end
+  end
+
   def test_divmod
     assert_equal([2, 3.5], 11.5.divmod(4))
     assert_equal([-3, -0.5], 11.5.divmod(-4))
@@ -237,17 +256,55 @@ class TestFloat < Test::Unit::TestCase
 
   def test_to_s
     inf = Float::INFINITY
-    assert_equal("Infinity", inf.to_s)
-    assert_equal("-Infinity", (-inf).to_s)
-    assert_equal("NaN", (inf / inf).to_s)
-
-    assert_equal("1.0e+18", 1000_00000_00000_00000.0.to_s)
+    nan = inf / inf
+    [
+      [0.0, "0.0"],
+      [-0.0, "-0.0"],
+      [0.1, "0.1"],
+      [-1.25, "-1.25"],
+      [1.0, "1.0"],
+      [1e-5, "1.0e-05"],
+      [1e-4, "0.0001"],
+      [1e14, "100000000000000.0"],
+      [1e15, "1.0e+15"],
+      [-1e15, "-1.0e+15"],
+      [1e15.next_float, "1000000000000000.1"],
+      [1e16, "1.0e+16"],
+      [1000_00000_00000_00000.0, "1.0e+18"],
+      [1e23, "1.0e+23"],
+      [0.0.next_float, "5.0e-324"],
+      [Float::MIN.prev_float, "2.225073858507201e-308"],
+      [Float::MIN, "2.2250738585072014e-308"],
+      [Float::MAX, "1.7976931348623157e+308"],
+      [inf, "Infinity"],
+      [-inf, "-Infinity"],
+      [nan, "NaN"],
+      [-nan, "NaN"],
+    ].each do |value, expected|
+      result = value.to_s
+      assert_equal(expected, result)
+      assert_equal(Encoding::US_ASCII, result.encoding, expected)
+    end
 
     bug3273 = '[ruby-core:30145]'
     [0.21611564636388508, 0.56].each do |f|
       s = f.to_s
       assert_equal(f, s.to_f, bug3273)
       assert_not_equal(f, s.chop.to_f, bug3273)
+    end
+  end
+
+  def test_to_s_integral_values
+    [
+      [1200.0, "1200.0"],
+      [999_999_999_999_999.0, "999999999999999.0"],
+      [1_234_567_890_123_450.0, "1.23456789012345e+15"],
+      [(2**53 - 1).to_f, "9.007199254740991e+15"],
+      [(2**53).to_f, "9.007199254740992e+15"],
+      [100_000_000_000_000_016.0, "1.0000000000000002e+17"],
+    ].each do |value, expected|
+      assert_equal(expected, value.to_s)
+      assert_equal("-#{expected}", (-value).to_s)
     end
   end
 
@@ -1030,6 +1087,18 @@ class TestFloat < Test::Unit::TestCase
     assert_separately([], <<-'end;')
     assert_in_epsilon(10.0, ("1."+"1"*300000).to_f*9)
     end;
+  end
+
+  def test_long_string_near_halfway
+    half = "1.00000000000000011102230246251565404236316680908203125"
+    assert_equal(1.0, half.to_f)
+    assert_equal(1.0.next_float, (half + "0" * 100 + "1").to_f)
+    assert_equal(1.0, (half.chop + "4" + "9" * 100).to_f)
+
+    s = "3.179055727000825029147945418644926530610754277533400014735521263865692904491273797560040256249009e-309"
+    assert_equal(Float("0x0.249366c01b64ep-1022"), s.to_f)
+    s = "2.99999999999999998719917748635423793361865272445272834465941888720419586130379556976117853012572218835789144762170661736741918720000000000000000000000001e+175"
+    assert_equal(Float("0x1.e52e52f6da42ap+582"), s.to_f)
   end
 
   def test_next_float

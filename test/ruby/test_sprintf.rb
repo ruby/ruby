@@ -1,6 +1,7 @@
 # frozen_string_literal: false
 require 'test/unit'
 require 'rbconfig/sizeof'
+require_relative '../lib/float_precision'
 
 class TestSprintf < Test::Unit::TestCase
   def test_positional
@@ -379,12 +380,95 @@ class TestSprintf < Test::Unit::TestCase
     assert_equal("5.02", sprintf("%.2f",5.015))
     assert_equal("5.02", sprintf("%.2f",5.025))
     assert_equal("5.04", sprintf("%.2f",5.035))
+    assert_equal("2.68", sprintf("%.2f", 2.675))
+    assert_equal("5.02", sprintf("%.3g", 5.015))
+    assert_equal("1.2e+00", sprintf("%.1e", 1.25))
+    assert_equal("1.8", sprintf("%.1f", 1.75))
+    assert_equal("0.00", sprintf("%.2f", 0.001))
+    assert_equal("-0.00", sprintf("%.2f", -0.0))
+    assert_equal("0.10000000000000000555", sprintf("%.20f", 0.1))
+
     bug12889 = '[ruby-core:77864] [Bug #12889]'
     assert_equal("1234567892", sprintf("%.0f", 1234567891.99999))
     assert_equal("1234567892", sprintf("%.0f", 1234567892.49999))
     assert_equal("1234567892", sprintf("%.0f", 1234567892.50000))
     assert_equal("1234567894", sprintf("%.0f", 1234567893.50000))
     assert_equal("1234567892", sprintf("%.0f", 1234567892.00000), bug12889)
+  end
+
+  def test_float_near_midpoint_rounding
+    omit "requires binary64" unless Float::RADIX == 2 && Float::MANT_DIG == 53 && Float::MAX_EXP == 1024
+    assert_equal("5.02", sprintf("%.2f", 5.015.prev_float))
+    assert_equal("5.01", sprintf("%.2f", 5.014999999999996))
+    assert_equal("99.7230", sprintf("%g", 99.72305))
+    assert_equal("7.64e-310", sprintf("%.2e", 7.645e-310))
+    assert_equal("1.00e+03", sprintf("%.3g", 1005.0))
+    assert_equal("1.00e+15", sprintf("%.3g", 1_005_000_000_000_001.0))
+    assert_equal("1.02e+15", sprintf("%.3g", 1_014_999_999_999_999.0))
+  end
+
+  def test_float_integral_precision
+    [1200, 2**53 - 1, 2**53].each do |magnitude|
+      [magnitude, -magnitude].each do |integer|
+        assert_equal("#{integer}.00000000000000000000", sprintf("%.20f", integer.to_f))
+      end
+    end
+
+    assert_equal("-1.2e+03", sprintf("%.1e", -1250.0))
+    assert_equal("-1.4e+03", sprintf("%.1e", -1350.0))
+    assert_equal("-1.3e+03", sprintf("%.1e", -1251.0))
+    assert_equal("-1.00e+04", sprintf("%.2e", -10049.0))
+    assert_equal("-2.00e+04", sprintf("%.2e", -19950.0))
+    assert_equal("-1.00e+05", sprintf("%.2e", -99950.0))
+    assert_equal("-1e+02", sprintf("%.0e", -95.0))
+    assert_equal("-8e+01", sprintf("%.0e", -85.0))
+    assert_equal("9." + "0" * 1100, sprintf("%#.1100f", 9.0))
+  end
+
+  def assert_float_fixed(value, precision)
+    rounded = (value.to_r.abs * 10**precision).round(half: :even)
+    expected = rounded.to_s.rjust(precision + 1, "0")
+    expected.insert(expected.length - precision, ".") if precision > 0
+    expected.prepend("-") if value.negative? || (value.zero? && (1.0 / value).negative?)
+    assert_equal(expected, sprintf("%.*f", precision, value), [value, precision].inspect)
+  end
+
+  def test_float_fixed_zero_rounding
+    [0, 1, 2, 6, 50, 100, 307, 308, 322, 323].each do |precision|
+      boundary = Rational(1, 2 * 10**precision).to_f
+      values = [boundary.prev_float, boundary, boundary.next_float,
+                1e-100, 0.0, 0.0.next_float, Float::MIN.prev_float, Float::MIN]
+      (values + values.map {|value| -value}).each do |value|
+        assert_float_fixed(value, precision)
+      end
+    end
+  end
+
+  def test_float_fixed_exact_precision
+    values = [0.0, -0.0, 1.0, -1.0, 1.25, -1.25, 0.1, -0.1,
+              Float::MAX, Float::MIN, Float::MIN.prev_float,
+              0.0.next_float, 0.0.next_float * 2]
+    [0, 1, 2, 6, 17, 18, 50, 54, 55, 56, 1000, 1026].each do |precision|
+      values.each {|value| assert_float_fixed(value, precision)}
+    end
+    # sprintf pads beyond 1026 places on binary64. These values terminate before then.
+    [0.1, -0.1, Float::MIN].each {|value| assert_float_fixed(value, 2000)}
+  end
+
+  def test_float_significant_precision
+    omit "requires binary64" unless Float::RADIX == 2 && Float::MANT_DIG == 53 && Float::MAX_EXP == 1024
+
+    value = Float("-0x1.3fbcd022f62cdp+2")
+    assert_equal("-4.9958992330000002723977559071499854326248168945312e+00", sprintf("%.49e", value))
+
+    FloatPrecision.each_rounding_boundary do |value, precision|
+      coefficient, exponent = FloatPrecision.exact_digits(value, precision)
+      digits = coefficient.to_s
+      sign = value.negative? ? "-" : ""
+      exponent_field = "%+03d" % (exponent + precision - 1)
+      expected = "#{sign}#{digits[0]}.#{digits[1..]}e#{exponent_field}"
+      assert_equal(expected, sprintf("%.*e", precision - 1, value), [value, precision].inspect)
+    end
   end
 
   BSIZ = 120

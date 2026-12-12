@@ -162,6 +162,8 @@ COMMONOBJS    = \
 		error.$(OBJEXT) \
 		eval.$(OBJEXT) \
 		file.$(OBJEXT) \
+		float_dtoa.$(OBJEXT) \
+		float_zmij.$(OBJEXT) \
 		gc.$(OBJEXT) \
 		hash.$(OBJEXT) \
 		imemo.$(OBJEXT) \
