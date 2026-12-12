@@ -2318,6 +2318,19 @@ class TestString < Test::Unit::TestCase
     end
   end
 
+  def test_grapheme_clusters_timeout
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      Regexp.timeout = 0.000001
+      ["UTF-8", "UTF-16LE"].each do |enc|
+        s = ("ab" + "a" + "\u0308" * 1_000_000).encode(enc)
+        assert_raise(Regexp::TimeoutError) { s.grapheme_clusters }
+        assert_raise(Regexp::TimeoutError) { s.each_grapheme_cluster {} }
+        assert_raise(Regexp::TimeoutError) { s.each_grapheme_cluster.size }
+      end
+    end;
+  end
+
   def test_byteslice_grapheme_clusters
     string = "안녕"
     assert_equal(["안"], string.byteslice(0,4).grapheme_clusters)
