@@ -389,6 +389,22 @@ class TestDateStrptime < Test::Unit::TestCase
 		 [d.year, d.mon, d.mday, d.hour, d.min, d.sec, d.sec_fraction])
   end
 
+  def test_strptime__signed_cwyear
+    assert_equal({:cwyear=>-1}, Date._strptime('-1', '%G'))
+    assert_equal({:cwyear=>-2001, :cweek=>5, :cwday=>7},
+		 Date._strptime('-2001-W05-7', '%G-W%V-%u'))
+    assert_equal({:cwyear=>12345, :cweek=>5, :cwday=>7},
+		 Date._strptime('+12345-W05-7', '%G-W%V-%u'))
+
+    (Date.new(-2,12,20)..Date.new(1,1,10)).each do |d|
+      ['%G %V %u', '%G-W%V-%u', '%G%V%u'].each do |fmt|
+	s = d.strftime(fmt)
+	d2 = Date.strptime(s, fmt)
+	assert_equal(d, d2, [fmt, d.to_s, d2.to_s].inspect)
+      end
+    end
+  end
+
   def test_strptime__seconds_with_fraction
     d = DateTime.strptime('1.5', '%s.%N')
     assert_equal([1970, 1, 1, 0, 0, 1, 1.to_r/2],
