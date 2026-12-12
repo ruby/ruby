@@ -13140,8 +13140,10 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
 
     if (rs == rb_default_rs)
         enc = rb_enc_get(str);
-    else
+    else {
         enc = rb_enc_check(str, rs);
+        mustnot_broken(rs);
+    }
 
     if (rslen == 0) {
         /* paragraph mode */

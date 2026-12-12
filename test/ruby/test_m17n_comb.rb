@@ -866,6 +866,9 @@ class TestM17NComb < Test::Unit::TestCase
       if !s1.ascii_only? && !s2.ascii_only? && s1.encoding != s2.encoding
         assert_raise(Encoding::CompatibilityError) { s1.each_line(s2) {} }
         next
+      elsif !s1.empty? && !s2.valid_encoding?
+        assert_raise(ArgumentError) { s1.each_line(s2) {} }
+        next
       end
       lines = []
       enccall(s1, :each_line, s2) {|line|
