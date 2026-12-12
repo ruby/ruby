@@ -4754,14 +4754,11 @@ AC_CONFIG_FILES(Makefile:template/Makefile.in, [
         done
 	sed '/^MISSING/s/\$U\././g;/^VCS *=/s#@VCS@#'"$VCS"'#;/^VCSUP *=/s#@VCSUP@#'"$VCSUP"'#' Makefile
 	echo; test x"$EXEEXT" = x || echo 'miniruby: miniruby$(EXEEXT)'
-	AS_IF([test "x$X_DEPENDENCIES_DIR" = x.deps -a "x$HAVE_BASERUBY" = xyes], [
+	AS_IF([test "x$X_DEPENDENCIES_DIR" = x.deps], [
 	    AC_MSG_NOTICE([generating build dependencies])
 	    ${MAKE-make} -f "$srcdir/depend" BASERUBY="$BASERUBY" \
 		srcdir="$srcdir" update-dependencies >&AS_MESSAGE_FD ||
 		AC_MSG_ERROR([failed to generate build dependencies])
-	    dependency_dir="$ac_pwd/.deps"
-	], [
-	    dependency_dir=.
 	])
 	AS_IF([test "$gnumake" != yes], [
 	    # extract NMake-style include list
@@ -4769,9 +4766,9 @@ AC_CONFIG_FILES(Makefile:template/Makefile.in, [
 	    echo common_mk_includes "@S|@*" # generate the macro assignment
 	    shift
 	    common_mk_includes="`echo \"@S|@*\" | sed \
-	        -e "s|\\\$(DEPENDENCIES_DIR)|$dependency_dir|g" \
-	        -e 's|\$(srcdir)|.|g'`"
-	    (PWD= cd ${srcdir} && sed -f tool/prereq.status common.mk ${common_mk_includes})
+	        -e 's|\$(DEPENDENCIES_DIR)|'"$X_DEPENDENCIES_DIR|g" \
+	        -e 's|\$(srcdir)|'"$srcdir|g"`"
+	    sed -f ${srcdir}/tool/prereq.status ${srcdir}/common.mk ${common_mk_includes}
             AS_IF([test "$YJIT_SUPPORT" = yes], [
                 cat ${srcdir}/yjit/not_gmake.mk
                 echo ['$(MKFILES): ${srcdir}/yjit/not_gmake.mk']

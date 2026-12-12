@@ -2115,6 +2115,7 @@ help: PHONY
 
 $(CROSS_COMPILING:yes=)builtin.$(OBJEXT): {$(VPATH)}mini_builtin.c
 $(CROSS_COMPILING:yes=)builtin.$(OBJEXT): {$(VPATH)}miniprelude.c
+builtin.$(OBJEXT): {$(VPATH)}builtin_binary.rbbin
 
 !include $(srcdir)/prism/srcs.mk
 !include $(DEPENDENCIES_DIR)/depend
