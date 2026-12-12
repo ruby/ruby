@@ -10340,6 +10340,95 @@ fn test_is_a_hash_subclass() {
 }
 
 #[test]
+fn test_is_a_integer_special_case() {
+    assert_snapshot!(inspect("
+        def test(x)
+          Integer === x
+        end
+        test(1)
+        [test(1), test(2**70), test(-(2**70)), test(1.5), test(nil), test(:a), test('1')]
+    "), @"[true, true, true, false, false, false, false]");
+}
+
+#[test]
+fn test_is_a_float_special_case() {
+    assert_snapshot!(inspect("
+        def test(x)
+          Float === x
+        end
+        test(1.5)
+        [test(1.5), test(3.0e-320), test(1e300), test(-0.0), test(0.0), test(Float::NAN), test(1), test(nil), test(:a), test([])]
+    "), @"[true, true, true, true, true, true, false, false, false, false]");
+}
+
+#[test]
+fn test_is_a_symbol_special_case() {
+    assert_snapshot!(inspect(r#"
+        def test(x)
+          Symbol === x
+        end
+        test(:a)
+        [test(:a), test("dyn#{1}".to_sym), test(1), test(1.5), test(nil), test("a")]
+    "#), @"[true, true, false, false, false, false]");
+}
+
+#[test]
+fn test_is_a_nil_true_false() {
+    assert_snapshot!(inspect("
+        def test(x)
+          [NilClass === x, TrueClass === x, FalseClass === x]
+        end
+        test(nil)
+        [test(nil), test(true), test(false), test(0), test(Object.new)]
+    "), @"[[true, false, false], [false, true, false], [false, false, true], [false, false, false], [false, false, false]]");
+}
+
+#[test]
+fn test_is_a_immediate_classes_other_receivers() {
+    assert_snapshot!(inspect(r#"
+        def test(x)
+          [Integer === x, Float === x, Symbol === x, NilClass === x, TrueClass === x, FalseClass === x]
+        end
+        o = Object.new
+        def o.foo = 1
+        s = "str"
+        s.singleton_class
+        test(1)
+        [test(o), test(s), test(BasicObject.new), test(Integer), test(1r), test(nil)]
+    "#), @"[[false, false, false, false, false, false], [false, false, false, false, false, false], [false, false, false, false, false, false], [false, false, false, false, false, false], [false, false, false, false, false, false], [false, false, false, true, false, false]]");
+}
+
+#[test]
+fn test_is_a_immediate_classes_refined() {
+    assert_snapshot!(inspect("
+        module IsARefine
+          refine(Integer) { def is_a?(klass) = :refined }
+          refine(Float.singleton_class) { def ===(other) = :refined }
+        end
+        using IsARefine
+        def test(x) = [x.is_a?(Integer), Float === x]
+        test(1)
+        [test(1), test(1.5)]
+    "), @"[[:refined, :refined], [false, :refined]]");
+}
+
+#[test]
+fn test_is_a_immediate_classes_redefined() {
+    assert_snapshot!(inspect("
+        def test(x) = [Integer === x, x.is_a?(Symbol)]
+        test(1)
+        before = test(1)
+        class << Integer
+          def ===(other) = :redefined
+        end
+        class Integer
+          def is_a?(klass) = :redefined
+        end
+        [before, test(1)]
+    "), @"[[true, false], [:redefined, :redefined]]");
+}
+
+#[test]
 fn test_is_a_normal_case() {
     assert_snapshot!(inspect(r#"
         class MyClass
