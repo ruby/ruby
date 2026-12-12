@@ -183,7 +183,7 @@ typedef struct {
   int lower;
   int upper;
   int greedy;
-  int target_empty_info;
+  int target_empty_info; /* empty-loop check to emit, if any */
   struct _Node* head_exact;
   struct _Node* next_head_exact;
   int is_referred;     /* include called node. don't eliminate even if {0} */
