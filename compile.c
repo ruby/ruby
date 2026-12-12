@@ -2234,7 +2234,7 @@ iseq_set_arguments(rb_iseq_t *iseq, LINK_ANCHOR *const optargs, const NODE *cons
             const rb_node_opt_arg_t *node = args->opt_args;
             LABEL *label;
             VALUE labels = rb_ary_hidden_new(1);
-            VALUE *opt_table;
+            LABEL **opt_labels;
             int i = 0, j;
 
             while (node) {
@@ -2251,17 +2251,15 @@ iseq_set_arguments(rb_iseq_t *iseq, LINK_ANCHOR *const optargs, const NODE *cons
             rb_ary_push(labels, (VALUE)label | 1);
             ADD_LABEL(optargs, label);
 
-            opt_table = ALLOC_N(VALUE, i+1);
-
-            MEMCPY(opt_table, RARRAY_CONST_PTR(labels), VALUE, i+1);
+            opt_labels = compile_data_alloc2_type(iseq, LABEL *, i+1);
             for (j = 0; j < i+1; j++) {
-                opt_table[j] &= ~1;
+                opt_labels[j] = (LABEL *)(RARRAY_AREF(labels, j) & ~1);
             }
             rb_ary_clear(labels);
 
             param->flags.has_opt = true;
             param->opt_num = i;
-            param->opt_table = opt_table;
+            ISEQ_COMPILE_DATA(iseq)->opt_labels = opt_labels;
             arg_size += i;
         }
 
@@ -2535,7 +2533,7 @@ get_cvar_ic_value(rb_iseq_t *iseq,ID id)
     dump_disasm_list_with_cursor(FIRST_ELEMENT(anchor), list, dest)
 
 #define BADINSN_ERROR \
-    (SIZED_FREE_N(generated_iseq, generated_iseq_size), \
+    (rb_iseq_encoded_free(ISEQ_BODY(iseq), generated_iseq, generated_iseq_size), \
      BADINSN_DUMP(anchor, list, NULL), \
      COMPILE_ERROR)
 
@@ -2850,7 +2848,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
 
     /* make instruction sequence */
     const int generated_iseq_size = code_index;
-    generated_iseq = ALLOC_N(VALUE, code_index);
+    generated_iseq = rb_iseq_encoded_alloc(body, code_index, false);
 
     VALUE insns_info_buf;
     insns_info = ALLOCV_N(struct iseq_insn_info_entry, insns_info_buf, insn_num);
@@ -3075,7 +3073,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                     }
                     else if (diff < 0) {
                         int label_no = adjust->label ? adjust->label->label_no : -1;
-                        SIZED_FREE_N(generated_iseq, generated_iseq_size);
+                        rb_iseq_encoded_free(body, generated_iseq, generated_iseq_size);
                         if (ISEQ_MBITS_BUFLEN(code_size) > 1) {
                             SIZED_FREE_N(mark_offset_bits, ISEQ_MBITS_BUFLEN(code_index));
                         }
@@ -3227,13 +3225,12 @@ iseq_set_exception_table(rb_iseq_t *iseq)
 static int
 iseq_set_optargs_table(rb_iseq_t *iseq)
 {
-    int i;
+    unsigned int size = iseq_opt_table_size(ISEQ_BODY(iseq));
     VALUE *opt_table = (VALUE *)iseq_param_opt_table(ISEQ_BODY(iseq));
+    LABEL **opt_labels = ISEQ_COMPILE_DATA(iseq)->opt_labels;
 
-    if (iseq_param_flags(ISEQ_BODY(iseq)).has_opt) {
-        for (i = 0; i < iseq_param_opt_num(ISEQ_BODY(iseq)) + 1; i++) {
-            opt_table[i] = label_get_position((LABEL *)opt_table[i]);
-        }
+    for (unsigned int i = 0; i < size; i++) {
+        opt_table[i] = label_get_position(opt_labels[i]);
     }
     return COMPILE_OK;
 }
@@ -12836,19 +12833,18 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
 
     if (RB_TYPE_P(arg_opt_labels, T_ARRAY)) {
         len = RARRAY_LENINT(arg_opt_labels);
-        param->flags.has_opt = !!(len - 1 >= 0);
+        param->flags.has_opt = len > 1;
 
         if (iseq_param_flags(ISEQ_BODY(iseq)).has_opt) {
-            VALUE *opt_table = ALLOC_N(VALUE, len);
+            LABEL **opt_labels = compile_data_alloc2_type(iseq, LABEL *, len);
 
             for (i = 0; i < len; i++) {
                 VALUE ent = RARRAY_AREF(arg_opt_labels, i);
-                LABEL *label = register_label(iseq, labels_table, ent);
-                opt_table[i] = (VALUE)label;
+                opt_labels[i] = register_label(iseq, labels_table, ent);
             }
 
             param->opt_num = len - 1;
-            param->opt_table = opt_table;
+            ISEQ_COMPILE_DATA(iseq)->opt_labels = opt_labels;
         }
     }
     else if (!NIL_P(arg_opt_labels)) {
@@ -13607,9 +13603,9 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
     VALUE iseqv = (VALUE)iseq;
     unsigned int code_index;
     ibf_offset_t reading_pos = bytecode_offset;
-    VALUE *code = ZALLOC_N(VALUE, iseq_size);
-
     struct rb_iseq_constant_body *load_body = ISEQ_BODY(iseq);
+    VALUE *code = rb_iseq_encoded_alloc(load_body, iseq_size, true);
+
     struct rb_call_data *cd_entries = load_body->call_data;
 
     load_body->iseq_encoded = code;
@@ -13762,16 +13758,12 @@ ibf_dump_param_opt_table(struct ibf_dump *dump, const rb_iseq_t *iseq)
     }
 }
 
-static VALUE *
-ibf_load_param_opt_table(const struct ibf_load *load, ibf_offset_t opt_table_offset, int opt_num)
+static void
+ibf_load_param_opt_table(const struct ibf_load *load, struct rb_iseq_constant_body *body, ibf_offset_t opt_table_offset)
 {
-    if (opt_num > 0) {
-        VALUE *table = ALLOC_N(VALUE, opt_num+1);
-        MEMCPY(table, load->current_buffer->buff + opt_table_offset, VALUE, opt_num+1);
-        return table;
-    }
-    else {
-        return NULL;
+    unsigned int size = iseq_opt_table_size(body);
+    if (size) {
+        MEMCPY((VALUE *)iseq_param_opt_table(body), load->current_buffer->buff + opt_table_offset, VALUE, size);
     }
 }
 
@@ -14528,7 +14520,6 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
                                       ibf_load_ci_entries(load, ci_entries_offset, ci_size, &load_body->call_data);
     load_body->outer_variables      = ibf_load_outer_variables(load, outer_variables_offset);
                                       ibf_load_ic_entries(load, ic_entries_offset, load_body);
-    param.opt_table                 = ibf_load_param_opt_table(load, param_opt_table_offset, param_opt_num);
     struct rb_iseq_param_keyword param_keyword = {0};
                                       ibf_load_param_keyword(load, param_keyword_offset, &param_keyword);
     rb_iseq_param_set(load_body, &param, &param_keyword);
@@ -14545,6 +14536,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     rb_iseq_mandatory_only_iseq_set(iseq, mandatory_only_iseq);
 
     ibf_load_code(load, iseq, bytecode_offset, bytecode_size, iseq_size, insns_info_body_offset);
+    ibf_load_param_opt_table(load, load_body, param_opt_table_offset);
 
     rb_iseq_translate_threaded_code(iseq);
 

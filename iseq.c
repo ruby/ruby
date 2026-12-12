@@ -201,14 +201,29 @@ iseq_param_ext_size(bool keyword)
     return keyword ? sizeof(struct rb_iseq_parameters_and_keyword) : sizeof(struct rb_iseq_parameters);
 }
 
+VALUE *
+rb_iseq_encoded_alloc(const struct rb_iseq_constant_body *body, unsigned int iseq_size, bool zero)
+{
+    unsigned int opt_table_size = iseq_opt_table_size(body);
+    VALUE *buf = zero ? ZALLOC_N(VALUE, opt_table_size + iseq_size) : ALLOC_N(VALUE, opt_table_size + iseq_size);
+    return buf + opt_table_size;
+}
+
+void
+rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encoded, unsigned int iseq_size)
+{
+    if (!iseq_encoded) return;
+
+    unsigned int opt_table_size = iseq_opt_table_size(body);
+    SIZED_FREE_N(iseq_encoded - opt_table_size, opt_table_size + iseq_size);
+}
+
 static void
 iseq_param_free(struct rb_iseq_constant_body *body)
 {
     if (!iseq_param_ext_p(body)) return;
 
     struct rb_iseq_parameters *param = iseq_param_ext(body);
-    SIZED_FREE_N(param->opt_table, param->opt_num + 1);
-
     const struct rb_iseq_param_keyword *pkw = iseq_param_keyword(body);
     if (pkw != NULL && pkw->default_values) {
         SIZED_FREE_N(pkw->default_values, pkw->num - pkw->required_num);
@@ -234,7 +249,7 @@ rb_iseq_free(const rb_iseq_t *iseq)
 #if USE_ZJIT
         if (rb_zjit_enabled_p) rb_zjit_iseq_free(iseq);
 #endif
-        SIZED_FREE_N(body->iseq_encoded, body->iseq_size);
+        rb_iseq_encoded_free(body, body->iseq_encoded, body->iseq_size);
         iseq_insn_info_free(body);
         ruby_xfree_sized(body->is_entries, ISEQ_IS_BYTESIZE(body));
         SIZED_FREE_N(body->call_data, body->ci_size);
@@ -599,12 +614,8 @@ iseq_param_memsize(const struct rb_iseq_constant_body *body)
 {
     if (!iseq_param_ext_p(body)) return 0;
 
-    const struct rb_iseq_parameters *param = iseq_param_ext(body);
     const struct rb_iseq_param_keyword *pkw = iseq_param_keyword(body);
     size_t size = iseq_param_ext_size(pkw != NULL);
-    if (param->flags.has_opt) {
-        size += (param->opt_num + 1) * sizeof(VALUE);
-    }
     size += param_keyword_size(pkw);
     return size;
 }
@@ -621,7 +632,7 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
     if (ISEQ_EXECUTABLE_P(iseq) && body) {
         size += sizeof(struct rb_iseq_constant_body);
         if (body->variable) size += sizeof(struct rb_iseq_variable);
-        size += body->iseq_size * sizeof(VALUE);
+        size += (iseq_opt_table_size(body) + body->iseq_size) * sizeof(VALUE);
         size += iseq_insn_info_memsize(body);
         size += body->local_table_size * sizeof(ID); // body->local_table
         if (!ISEQ_LVAR_STATES_EMBED_P(body->local_table_size) && body->lvar_states.list) {
@@ -667,8 +678,8 @@ iseq_param_packable_p(const struct rb_iseq_parameters *param)
 {
     const struct rb_iseq_param_flags *flags = &param->flags;
 
-    if (flags->has_opt || flags->has_kw || flags->has_kwrest) return false;
-    if (param->opt_num || param->opt_table) return false;
+    if (flags->has_kw || flags->has_kwrest) return false;
+    if (param->opt_num < 0 || param->opt_num > UINT8_MAX) return false;
     if (param->lead_num < 0 || param->lead_num > UINT8_MAX) return false;
     if (param->post_num < 0 || param->post_num > UINT8_MAX) return false;
     if (param->block_start < 0 || param->block_start > UINT8_MAX) return false;
@@ -687,6 +698,7 @@ rb_iseq_param_get(const struct rb_iseq_constant_body *body, struct rb_iseq_param
         .flags = body->param.packed.flags,
         .size = body->param.packed.size,
         .lead_num = body->param.packed.lead_num,
+        .opt_num = body->param.packed.opt_num,
         .post_num = body->param.packed.post_num,
         .block_start = body->param.packed.block_start,
     };
@@ -714,6 +726,7 @@ rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_param
             .post_num = param->post_num,
             .size = param->size,
             .block_start = param->block_start,
+            .opt_num = param->opt_num,
         } };
     }
     else if (param->flags.has_kw || param->flags.has_kwrest) {

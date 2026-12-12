@@ -7067,7 +7067,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     //********STEP 5************
     // Goal: compile anything that needed to be compiled
     if (optionals_list && optionals_list->size) {
-        LABEL **opt_table = (LABEL **) ALLOC_N(VALUE, optionals_list->size + 1);
+        LABEL **opt_table = compile_data_alloc2_type(iseq, LABEL *, optionals_list->size + 1);
         LABEL *label;
 
         // TODO: Should we make an api for NEW_LABEL where you can pass
@@ -7087,7 +7087,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         opt_table[optionals_list->size] = label;
         PUSH_LABEL(ret, label);
 
-        rb_iseq_param_unpack(body)->opt_table = (const VALUE *) opt_table;
+        ISEQ_COMPILE_DATA(iseq)->opt_labels = opt_table;
     }
 
     if (keywords_list && keywords_list->size) {

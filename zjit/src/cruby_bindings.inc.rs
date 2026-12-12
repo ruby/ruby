@@ -1277,7 +1277,6 @@ pub struct rb_iseq_parameters {
     pub opt_num: ::std::os::raw::c_int,
     pub post_num: ::std::os::raw::c_int,
     pub block_start: ::std::os::raw::c_int,
-    pub opt_table: *const VALUE,
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -1294,7 +1293,7 @@ pub struct rb_iseq_param_word__bindgen_ty_1 {
     pub post_num: u8,
     pub size: u8,
     pub block_start: u8,
-    pub unused: u8,
+    pub opt_num: u8,
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -2047,7 +2046,7 @@ pub type ruby_vminsn_type = u32;
 #[repr(align(8))]
 #[derive(Debug, Copy, Clone)]
 pub struct iseq_compile_data {
-    pub _bindgen_opaque_blob: [u64; 24usize],
+    pub _bindgen_opaque_blob: [u64; 25usize],
 }
 #[repr(C)]
 #[derive(Copy, Clone)]

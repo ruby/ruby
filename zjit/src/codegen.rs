@@ -2944,11 +2944,10 @@ fn gen_object_alloc_class(jit: &mut JITState, asm: &mut Assembler, function: &Fu
 /// JIT call entries use `opt_table[jit_entry_idx]`; the interpreter entry uses
 /// `opt_table.last()` for the fall-through path where all optionals are filled.
 fn entry_pc(iseq: IseqPtr, jit_entry_idx: Option<usize>) -> *const VALUE {
-    let params = unsafe { iseq.params() };
-    let opt_table = params.opt_table_slice();
+    let opt_table = unsafe { iseq.opt_table_slice() };
     let entry_idx = jit_entry_idx.unwrap_or_else(|| opt_table.len() - 1);
     let entry_insn_idx = opt_table.get(entry_idx)
-        .unwrap_or_else(|| panic!("entry_pc: opt_table out of bounds. {params:#?}, entry_idx={entry_idx}"))
+        .unwrap_or_else(|| panic!("entry_pc: opt_table out of bounds. {opt_table:?}, entry_idx={entry_idx}"))
         .as_u32();
     unsafe { rb_iseq_pc_at_idx(iseq, entry_insn_idx) }
 }
@@ -4053,10 +4052,10 @@ c_callable! {
             unsafe { Rc::increment_strong_count(iseq_call_ptr as *const IseqCall); }
             let iseq_call = unsafe { Rc::from_raw(iseq_call_ptr as *const IseqCall) };
             let iseq = iseq_call.iseq.get();
-            let params = unsafe { iseq.params() };
+            let opt_table = unsafe { iseq.opt_table_slice() };
             let entry_idx = iseq_call.jit_entry_idx.to_usize();
-            let entry_insn_idx = params.opt_table_slice().get(entry_idx)
-                .unwrap_or_else(|| panic!("function_stub: opt_table out of bounds. {params:#?}, entry_idx={entry_idx}"))
+            let entry_insn_idx = opt_table.get(entry_idx)
+                .unwrap_or_else(|| panic!("function_stub: opt_table out of bounds. {opt_table:?}, entry_idx={entry_idx}"))
                 .as_u32();
             // gen_push_frame() doesn't set PC, ISEQ, or block_code, so we need to set them before exit.
             // function_stub_hit_body() may allocate and call gc_validate_pc(), so we always set PC and ISEQ.
@@ -4670,7 +4669,7 @@ impl Assembler {
 
 /// Store info about a JIT entry point
 pub struct JITEntry {
-    /// Index that corresponds to an entry in [crate::cruby::IseqParameters::opt_table_slice]
+    /// Index that corresponds to an entry in [crate::cruby::IseqAccess::opt_table_slice]
     jit_entry_idx: usize,
     /// Position where the entry point starts
     start_addr: Cell<Option<CodePtr>>,
@@ -4693,7 +4692,7 @@ pub struct IseqCall {
     /// Callee ISEQ that start_addr jumps to
     pub iseq: Cell<IseqPtr>,
 
-    /// Index that corresponds to an entry in [crate::cruby::IseqParameters::opt_table_slice]
+    /// Index that corresponds to an entry in [crate::cruby::IseqAccess::opt_table_slice]
     jit_entry_idx: u16,
 
     /// Argument count passing to the HIR function
