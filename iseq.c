@@ -3787,47 +3787,19 @@ static const rb_data_type_t label_wrapper = {
     0, 0, RUBY_TYPED_THREAD_SAFE_FREE
 };
 
-#define DECL_ID(name) \
-  static ID id_##name
-
-#define INIT_ID(name) \
-  id_##name = rb_intern(#name)
-
-static VALUE
+static ID
 iseq_type_id(enum rb_iseq_type type)
 {
-    DECL_ID(top);
-    DECL_ID(method);
-    DECL_ID(block);
-    DECL_ID(class);
-    DECL_ID(rescue);
-    DECL_ID(ensure);
-    DECL_ID(eval);
-    DECL_ID(main);
-    DECL_ID(plain);
-
-    if (id_top == 0) {
-        INIT_ID(top);
-        INIT_ID(method);
-        INIT_ID(block);
-        INIT_ID(class);
-        INIT_ID(rescue);
-        INIT_ID(ensure);
-        INIT_ID(eval);
-        INIT_ID(main);
-        INIT_ID(plain);
-    }
-
     switch (type) {
-      case ISEQ_TYPE_TOP:    return id_top;
-      case ISEQ_TYPE_METHOD: return id_method;
-      case ISEQ_TYPE_BLOCK:  return id_block;
-      case ISEQ_TYPE_CLASS:  return id_class;
-      case ISEQ_TYPE_RESCUE: return id_rescue;
-      case ISEQ_TYPE_ENSURE: return id_ensure;
-      case ISEQ_TYPE_EVAL:   return id_eval;
-      case ISEQ_TYPE_MAIN:   return id_main;
-      case ISEQ_TYPE_PLAIN:  return id_plain;
+      case ISEQ_TYPE_TOP:    return rb_intern("top");
+      case ISEQ_TYPE_METHOD: return rb_intern("method");
+      case ISEQ_TYPE_BLOCK:  return rb_intern("block");
+      case ISEQ_TYPE_CLASS:  return rb_intern("class");
+      case ISEQ_TYPE_RESCUE: return rb_intern("rescue");
+      case ISEQ_TYPE_ENSURE: return rb_intern("ensure");
+      case ISEQ_TYPE_EVAL:   return rb_intern("eval");
+      case ISEQ_TYPE_MAIN:   return rb_intern("main");
+      case ISEQ_TYPE_PLAIN:  return rb_intern("plain");
     };
 
     rb_bug("unsupported iseq type: %d", (int)type);
