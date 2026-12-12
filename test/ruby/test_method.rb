@@ -497,6 +497,60 @@ class TestMethod < Test::Unit::TestCase
     end
   end
 
+  def test_initialize_clone_accesses_method_data
+    o = Object.new
+    def o.foo; :foo; end
+
+    seen = nil
+    m = o.method(:foo)
+    m.define_singleton_method(:initialize_clone) do |orig|
+      seen = [name, owner, receiver, call]
+      super(orig)
+    end
+    cloned = m.clone
+    assert_equal([:foo, o.singleton_class, o, :foo], seen)
+    assert_equal(:foo, cloned.call)
+
+    seen_um = nil
+    um = o.singleton_class.instance_method(:foo)
+    um.define_singleton_method(:initialize_clone) do |orig|
+      seen_um = [name, owner]
+      super(orig)
+    end
+    cloned_um = um.clone
+    assert_equal([:foo, o.singleton_class], seen_um)
+    assert_equal(:foo, cloned_um.bind_call(o))
+  end
+
+  def test_initialize_dup_accesses_method_data
+    assert_separately([], <<~'RUBY')
+      o = Object.new
+      def o.foo; :foo; end
+
+      seen = nil
+      Method.prepend(Module.new do
+        define_method(:initialize_dup) do |orig|
+          seen = [name, owner, receiver, call]
+          super(orig)
+        end
+      end)
+      duped = o.method(:foo).dup
+      assert_equal([:foo, o.singleton_class, o, :foo], seen)
+      assert_equal(:foo, duped.call)
+
+      seen_um = nil
+      UnboundMethod.prepend(Module.new do
+        define_method(:initialize_dup) do |orig|
+          seen_um = [name, owner]
+          super(orig)
+        end
+      end)
+      duped_um = o.singleton_class.instance_method(:foo).dup
+      assert_equal([:foo, o.singleton_class], seen_um)
+      assert_equal(:foo, duped_um.bind_call(o))
+    RUBY
+  end
+
   def test_inspect
     o = Object.new
     def o.foo; end; line_no = __LINE__
