@@ -84,26 +84,29 @@ pm_node_list_free(pm_node_list_t *list) {
     }
 }
 
-PRISM_EXPORTED_FUNCTION void
-pm_node_destroy(pm_parser_t *parser, pm_node_t *node);
-
 /**
- * Destroy the nodes that are contained within the given node list.
+ * Once a node is queued for destruction, its source location is no longer
+ * needed. Use the start pointer to link pending nodes so cleanup needs
+ * neither recursion nor additional allocations.
  */
 static void
-pm_node_list_destroy(pm_parser_t *parser, pm_node_list_t *list) {
+pm_node_destroy_push(pm_node_t **pending, pm_node_t *node) {
+    node->location.start = (const uint8_t *) *pending;
+    *pending = node;
+}
+
+static void
+pm_node_list_destroy(pm_node_t **pending, pm_node_list_t *list) {
     pm_node_t *node;
-    PM_NODE_LIST_FOREACH(list, index, node) pm_node_destroy(parser, node);
+    PM_NODE_LIST_FOREACH(list, index, node) pm_node_destroy_push(pending, node);
     pm_node_list_free(list);
 }
 
 /**
- * Deallocate the space for a pm_node_t. Similarly to pm_node_alloc, we're not
- * using the parser argument, but it's there to allow for the future possibility
- * of pre-allocating larger memory pools.
+ * Free this node's owned storage and queue its children for destruction.
  */
-PRISM_EXPORTED_FUNCTION void
-pm_node_destroy(pm_parser_t *parser, pm_node_t *node) {
+static void
+pm_node_destroy_one(pm_node_t **pending, pm_node_t *node) {
     switch (PM_NODE_TYPE(node)) {
         <%- nodes.each do |node| -%>
 #line <%= __LINE__ + 1 %> "prism/templates/src/<%= File.basename(__FILE__) %>"
@@ -115,15 +118,15 @@ pm_node_destroy(pm_parser_t *parser, pm_node_t *node) {
             <%- case field -%>
             <%- when Prism::Template::LocationField, Prism::Template::OptionalLocationField, Prism::Template::UInt8Field, Prism::Template::UInt32Field, Prism::Template::ConstantField, Prism::Template::OptionalConstantField, Prism::Template::DoubleField -%>
             <%- when Prism::Template::NodeField -%>
-            pm_node_destroy(parser, (pm_node_t *)cast-><%= field.name %>);
+            pm_node_destroy_push(pending, (pm_node_t *)cast-><%= field.name %>);
             <%- when Prism::Template::OptionalNodeField -%>
             if (cast-><%= field.name %> != NULL) {
-                pm_node_destroy(parser, (pm_node_t *)cast-><%= field.name %>);
+                pm_node_destroy_push(pending, (pm_node_t *)cast-><%= field.name %>);
             }
             <%- when Prism::Template::StringField -%>
             pm_string_free(&cast-><%= field.name %>);
             <%- when Prism::Template::NodeListField -%>
-            pm_node_list_destroy(parser, &cast-><%= field.name %>);
+            pm_node_list_destroy(pending, &cast-><%= field.name %>);
             <%- when Prism::Template::ConstantListField -%>
             pm_constant_id_list_free(&cast-><%= field.name %>);
             <%- when Prism::Template::IntegerField -%>
@@ -141,6 +144,17 @@ pm_node_destroy(pm_parser_t *parser, pm_node_t *node) {
             break;
     }
     xfree(node);
+}
+
+PRISM_EXPORTED_FUNCTION void
+pm_node_destroy(pm_parser_t *parser, pm_node_t *node) {
+    (void) parser;
+    node->location.start = NULL;
+    while (node != NULL) {
+        pm_node_t *pending = (pm_node_t *) node->location.start;
+        pm_node_destroy_one(&pending, node);
+        node = pending;
+    }
 }
 
 /**
