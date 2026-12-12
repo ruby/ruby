@@ -1504,8 +1504,7 @@ class Pathname    # * File *
   #  See {Filesystem Modes}[rdoc-ref:file/filesystem_modes.md]
   #  and especially {Setting a Mode}[rdoc-ref:file/filesystem_modes.md@Setting+a+Mode].
   #
-  #  These examples use
-  #  a {helper method}[rdoc-ref:file/filesystem_modes.md@Helper+Method], `mode`,
+  #  These examples use a helper method, `mode`,
   #  that displays a mode both in octal digits and in characters:
   #
   # ```ruby
