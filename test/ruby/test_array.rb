@@ -3523,6 +3523,16 @@ class TestArray < Test::Unit::TestCase
     assert_raise(RuntimeError) {ary.shuffle!(random: gen)}
   end
 
+  def test_shuffle_random_freeze
+    ary = [1, 2, 3, 4, 5]
+    gen = random_generator do
+      ary.freeze
+      0
+    end
+    assert_raise(FrozenError) {ary.shuffle!(random: gen)}
+    assert_equal([1, 2, 3, 4, 5], ary)
+  end
+
   def test_shuffle_random_zero
     zero = Struct.new(:to_int).new(0)
     gen_to_int = random_generator {|max| zero}
