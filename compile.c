@@ -2074,18 +2074,15 @@ iseq_calc_param_size(rb_iseq_t *iseq)
 
 static int
 iseq_set_arguments_keywords(rb_iseq_t *iseq, LINK_ANCHOR *const optargs,
-                            const struct rb_args_info *args, int arg_size)
+                            const struct rb_args_info *args, int arg_size,
+                            struct rb_iseq_param_keyword *keyword)
 {
     const rb_node_kw_arg_t *node = args->kw_args;
     struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
     struct rb_iseq_parameters *const param = rb_iseq_param_unpack(body);
-    struct rb_iseq_param_keyword *keyword;
     const VALUE default_values = rb_ary_hidden_new(1);
     const VALUE complex_mark = rb_str_tmp_new(0);
     int kw = 0, rkw = 0, i;
-
-    param->flags.has_kw = true;
-    param->keyword = keyword = ZALLOC_N(struct rb_iseq_param_keyword, 1);
 
     while (node) {
         kw++;
@@ -2200,8 +2197,16 @@ iseq_set_arguments(rb_iseq_t *iseq, LINK_ANCHOR *const optargs, const NODE *cons
 
     if (node_args) {
         struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-        struct rb_iseq_parameters *const param = rb_iseq_param_unpack(body);
         const struct rb_args_info *const args = &RNODE_ARGS(node_args)->nd_ainfo;
+        bool optimized_forward = (args->forwarding && args->pre_args_num == 0 && !args->opt_args);
+        struct rb_iseq_param_keyword *keyword = NULL;
+        if (args->kw_args) {
+            keyword = rb_iseq_param_add_keyword(body, false);
+        }
+        else if (args->kw_rest_arg && !optimized_forward) {
+            keyword = rb_iseq_param_add_keyword(body, true);
+        }
+        struct rb_iseq_parameters *const param = rb_iseq_param_unpack(body);
         ID rest_id = 0;
         int last_comma = 0;
         ID block_id = 0;
@@ -2219,8 +2224,6 @@ iseq_set_arguments(rb_iseq_t *iseq, LINK_ANCHOR *const optargs, const NODE *cons
             rest_id = 0;
         }
         block_id = args->block_arg;
-
-        bool optimized_forward = (args->forwarding && args->pre_args_num == 0 && !args->opt_args);
 
         if (optimized_forward) {
             rest_id = 0;
@@ -2277,14 +2280,11 @@ iseq_set_arguments(rb_iseq_t *iseq, LINK_ANCHOR *const optargs, const NODE *cons
         }
 
         if (args->kw_args) {
-            arg_size = iseq_set_arguments_keywords(iseq, optargs, args, arg_size);
+            arg_size = iseq_set_arguments_keywords(iseq, optargs, args, arg_size, keyword);
         }
         else if (args->kw_rest_arg && !optimized_forward) {
             ID kw_id = ISEQ_BODY(iseq)->local_table[arg_size];
-            struct rb_iseq_param_keyword *keyword = ZALLOC_N(struct rb_iseq_param_keyword, 1);
             keyword->rest_start = arg_size++;
-            param->keyword = keyword;
-            param->flags.has_kwrest = true;
 
             static ID anon_kwrest = 0;
             if (!anon_kwrest) anon_kwrest = rb_intern("**");
@@ -12660,8 +12660,8 @@ int_param(int *dst, VALUE param, VALUE sym)
     return FALSE;
 }
 
-static const struct rb_iseq_param_keyword *
-iseq_build_kw(rb_iseq_t *iseq, VALUE params, VALUE keywords)
+static void
+iseq_build_kw(rb_iseq_t *iseq, VALUE params, VALUE keywords, struct rb_iseq_param_keyword *keyword)
 {
     int i, j;
     int len = RARRAY_LENINT(keywords);
@@ -12669,9 +12669,6 @@ iseq_build_kw(rb_iseq_t *iseq, VALUE params, VALUE keywords)
     VALUE key, sym, default_val;
     VALUE *dvs;
     ID *ids;
-    struct rb_iseq_param_keyword *keyword = ZALLOC(struct rb_iseq_param_keyword);
-
-    rb_iseq_param_unpack(ISEQ_BODY(iseq))->flags.has_kw = true;
 
     keyword->num = len;
 #define SYM(s) ID2SYM(rb_intern_const(#s))
@@ -12694,7 +12691,7 @@ iseq_build_kw(rb_iseq_t *iseq, VALUE params, VALUE keywords)
   default_values: /* note: we intentionally preserve `i' from previous loop */
     default_len = len - i;
     if (default_len == 0) {
-        return keyword;
+        return;
     }
     else if (default_len < 0) {
         UNREACHABLE;
@@ -12723,8 +12720,6 @@ iseq_build_kw(rb_iseq_t *iseq, VALUE params, VALUE keywords)
     }
 
     keyword->default_values = dvs;
-
-    return keyword;
 }
 
 static void
@@ -12801,6 +12796,15 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
         }
     }
 
+    int kwrest_start;
+    bool has_kwrest = int_param(&kwrest_start, params, SYM(kwrest));
+    struct rb_iseq_param_keyword *keyword = NULL;
+    if (RB_TYPE_P(keywords, T_ARRAY)) {
+        keyword = rb_iseq_param_add_keyword(ISEQ_BODY(iseq), false);
+    }
+    else if (has_kwrest) {
+        keyword = rb_iseq_param_add_keyword(ISEQ_BODY(iseq), true);
+    }
     struct rb_iseq_parameters *const param = rb_iseq_param_unpack(ISEQ_BODY(iseq));
 #define INT_PARAM(F) int_param(&param->F, params, SYM(F))
     if (INT_PARAM(lead_num)) {
@@ -12853,7 +12857,7 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
     }
 
     if (RB_TYPE_P(keywords, T_ARRAY)) {
-        param->keyword = iseq_build_kw(iseq, params, keywords);
+        iseq_build_kw(iseq, params, keywords, keyword);
     }
     else if (!NIL_P(keywords)) {
         rb_raise(rb_eTypeError, ":keywords param is not an array: %+"PRIsVALUE,
@@ -12868,12 +12872,8 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
         param->flags.use_block = true;
     }
 
-    if (int_param(&i, params, SYM(kwrest))) {
-        struct rb_iseq_param_keyword *keyword = (struct rb_iseq_param_keyword *)iseq_param_keyword(ISEQ_BODY(iseq));
-        if (keyword == NULL) {
-            param->keyword = keyword = ZALLOC(struct rb_iseq_param_keyword);
-        }
-        keyword->rest_start = i;
+    if (has_kwrest) {
+        keyword->rest_start = kwrest_start;
         param->flags.has_kwrest = true;
     }
 #undef SYM
@@ -13797,11 +13797,11 @@ ibf_dump_param_keyword(struct ibf_dump *dump, const rb_iseq_t *iseq)
     }
 }
 
-static const struct rb_iseq_param_keyword *
-ibf_load_param_keyword(const struct ibf_load *load, ibf_offset_t param_keyword_offset)
+static void
+ibf_load_param_keyword(const struct ibf_load *load, ibf_offset_t param_keyword_offset, struct rb_iseq_param_keyword *kw)
 {
     if (param_keyword_offset) {
-        struct rb_iseq_param_keyword *kw = IBF_R(param_keyword_offset, struct rb_iseq_param_keyword, 1);
+        memcpy(kw, load->current_buffer->buff + param_keyword_offset, sizeof(*kw));
         int dv_num = kw->num - kw->required_num;
         VALUE *dvs = dv_num ? IBF_R(kw->default_values, VALUE, dv_num) : NULL;
 
@@ -13811,10 +13811,6 @@ ibf_load_param_keyword(const struct ibf_load *load, ibf_offset_t param_keyword_o
         }
 
         kw->default_values = dvs;
-        return kw;
-    }
-    else {
-        return NULL;
     }
 }
 
@@ -14533,8 +14529,9 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     load_body->outer_variables      = ibf_load_outer_variables(load, outer_variables_offset);
                                       ibf_load_ic_entries(load, ic_entries_offset, load_body);
     param.opt_table                 = ibf_load_param_opt_table(load, param_opt_table_offset, param_opt_num);
-    param.keyword                   = ibf_load_param_keyword(load, param_keyword_offset);
-    rb_iseq_param_set(load_body, &param);
+    struct rb_iseq_param_keyword param_keyword = {0};
+                                      ibf_load_param_keyword(load, param_keyword_offset, &param_keyword);
+    rb_iseq_param_set(load_body, &param, &param_keyword);
     load_body->local_table          = ibf_load_local_table(load, local_table_offset, local_table_size);
     ibf_load_lvar_states(load, load_body, lvar_states_offset, local_table_size, load_body->local_table);
     ibf_load_catch_table(load, catch_table_offset, catch_table_size, iseq);

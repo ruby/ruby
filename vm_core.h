@@ -557,8 +557,12 @@ struct rb_iseq_parameters {
      * opt_num = N
      * opt_table = [A1, A2, ..., AN, AL]
      */
+};
 
-    const struct rb_iseq_param_keyword *keyword;
+/* Allocated instead of rb_iseq_parameters when has_kw or has_kwrest is set. */
+struct rb_iseq_parameters_and_keyword {
+    struct rb_iseq_parameters param;
+    struct rb_iseq_param_keyword keyword;
 };
 
 union rb_iseq_param_word {
@@ -768,7 +772,9 @@ iseq_param_opt_table(const struct rb_iseq_constant_body *body)
 static inline const struct rb_iseq_param_keyword *
 iseq_param_keyword(const struct rb_iseq_constant_body *body)
 {
-    return iseq_param_ext_p(body) ? iseq_param_ext(body)->keyword : NULL;
+    struct rb_iseq_param_flags flags = iseq_param_flags(body);
+    if (!flags.has_kw && !flags.has_kwrest) return NULL;
+    return &((struct rb_iseq_parameters_and_keyword *)iseq_param_ext(body))->keyword;
 }
 
 static inline const ID *
@@ -780,7 +786,8 @@ iseq_param_keyword_table(const struct rb_iseq_constant_body *body)
 
 struct rb_iseq_parameters *rb_iseq_param_unpack(struct rb_iseq_constant_body *body);
 void rb_iseq_param_get(const struct rb_iseq_constant_body *body, struct rb_iseq_parameters *param);
-void rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_parameters *param);
+void rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_parameters *param, const struct rb_iseq_param_keyword *keyword);
+struct rb_iseq_param_keyword *rb_iseq_param_add_keyword(struct rb_iseq_constant_body *body, bool rest);
 void rb_iseq_param_pack(struct rb_iseq_constant_body *body);
 
 /* T_IMEMO/iseq */

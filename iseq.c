@@ -195,6 +195,12 @@ iseq_insn_info_index_size(const struct rb_iseq_constant_body *body)
     return body->insns_info_packed ? 0 : body->iseq_size;
 }
 
+static size_t
+iseq_param_ext_size(bool keyword)
+{
+    return keyword ? sizeof(struct rb_iseq_parameters_and_keyword) : sizeof(struct rb_iseq_parameters);
+}
+
 static void
 iseq_param_free(struct rb_iseq_constant_body *body)
 {
@@ -203,14 +209,11 @@ iseq_param_free(struct rb_iseq_constant_body *body)
     struct rb_iseq_parameters *param = iseq_param_ext(body);
     SIZED_FREE_N(param->opt_table, param->opt_num + 1);
 
-    struct rb_iseq_param_keyword *pkw = (struct rb_iseq_param_keyword *)param->keyword;
-    if (pkw != NULL) {
-        if (pkw->default_values) {
-            SIZED_FREE_N(pkw->default_values, pkw->num - pkw->required_num);
-        }
-        SIZED_FREE(pkw);
+    const struct rb_iseq_param_keyword *pkw = iseq_param_keyword(body);
+    if (pkw != NULL && pkw->default_values) {
+        SIZED_FREE_N(pkw->default_values, pkw->num - pkw->required_num);
     }
-    SIZED_FREE(param);
+    ruby_xfree_sized(param, iseq_param_ext_size(pkw != NULL));
 }
 
 void
@@ -586,7 +589,6 @@ param_keyword_size(const struct rb_iseq_param_keyword *pkw)
 
     if (!pkw) return size;
 
-    size += sizeof(struct rb_iseq_param_keyword);
     size += sizeof(VALUE) * (pkw->num - pkw->required_num);
 
     return size;
@@ -598,11 +600,12 @@ iseq_param_memsize(const struct rb_iseq_constant_body *body)
     if (!iseq_param_ext_p(body)) return 0;
 
     const struct rb_iseq_parameters *param = iseq_param_ext(body);
-    size_t size = sizeof(struct rb_iseq_parameters);
+    const struct rb_iseq_param_keyword *pkw = iseq_param_keyword(body);
+    size_t size = iseq_param_ext_size(pkw != NULL);
     if (param->flags.has_opt) {
         size += (param->opt_num + 1) * sizeof(VALUE);
     }
-    size += param_keyword_size(param->keyword);
+    size += param_keyword_size(pkw);
     return size;
 }
 
@@ -665,7 +668,7 @@ iseq_param_packable_p(const struct rb_iseq_parameters *param)
     const struct rb_iseq_param_flags *flags = &param->flags;
 
     if (flags->has_opt || flags->has_kw || flags->has_kwrest) return false;
-    if (param->opt_num || param->opt_table || param->keyword) return false;
+    if (param->opt_num || param->opt_table) return false;
     if (param->lead_num < 0 || param->lead_num > UINT8_MAX) return false;
     if (param->post_num < 0 || param->post_num > UINT8_MAX) return false;
     if (param->block_start < 0 || param->block_start > UINT8_MAX) return false;
@@ -696,8 +699,10 @@ iseq_param_set_ext(struct rb_iseq_constant_body *body, struct rb_iseq_parameters
     RUBY_ASSERT(iseq_param_ext_p(body));
 }
 
+/* keyword is only read when param has has_kw or has_kwrest. */
 void
-rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_parameters *param)
+rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_parameters *param,
+                  const struct rb_iseq_param_keyword *keyword)
 {
     RUBY_ASSERT(!iseq_param_ext_p(body));
 
@@ -710,6 +715,12 @@ rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_param
             .size = param->size,
             .block_start = param->block_start,
         } };
+    }
+    else if (param->flags.has_kw || param->flags.has_kwrest) {
+        struct rb_iseq_parameters_and_keyword *ext = ALLOC(struct rb_iseq_parameters_and_keyword);
+        ext->param = *param;
+        ext->keyword = *keyword;
+        iseq_param_set_ext(body, &ext->param);
     }
     else {
         struct rb_iseq_parameters *ext = ALLOC(struct rb_iseq_parameters);
@@ -729,6 +740,26 @@ rb_iseq_param_unpack(struct rb_iseq_constant_body *body)
     return iseq_param_ext(body);
 }
 
+/* Must come before any rb_iseq_param_unpack() on body, so that the keyword
+ * parameters are allocated along with the others. */
+struct rb_iseq_param_keyword *
+rb_iseq_param_add_keyword(struct rb_iseq_constant_body *body, bool rest)
+{
+    RUBY_ASSERT_ALWAYS(!iseq_param_ext_p(body));
+
+    struct rb_iseq_parameters_and_keyword *ext = ALLOC(struct rb_iseq_parameters_and_keyword);
+    rb_iseq_param_get(body, &ext->param);
+    if (rest) {
+        ext->param.flags.has_kwrest = true;
+    }
+    else {
+        ext->param.flags.has_kw = true;
+    }
+    ext->keyword = (struct rb_iseq_param_keyword){0};
+    iseq_param_set_ext(body, &ext->param);
+    return &ext->keyword;
+}
+
 void
 rb_iseq_param_pack(struct rb_iseq_constant_body *body)
 {
@@ -738,7 +769,7 @@ rb_iseq_param_pack(struct rb_iseq_constant_body *body)
     if (!iseq_param_packable_p(ext)) return;
 
     body->param = (union rb_iseq_param_word){ .packed.tag = 1 };
-    rb_iseq_param_set(body, ext);
+    rb_iseq_param_set(body, ext, NULL);
     SIZED_FREE(ext);
 }
 
