@@ -3472,11 +3472,14 @@ io_shift_cbuf(rb_io_t *fptr, int len, VALUE *strp)
     return str;
 }
 
+/* Makes *str a buffer to read len bytes into from its head: a new string
+ * if it is nil, otherwise expanded as needed.  Its length is not changed
+ * to len; the caller sets it to the bytes it has read. */
 static int
 io_setstrbuf(VALUE *str, rb_len_t len)
 {
     if (NIL_P(*str)) {
-        *str = rb_str_new(0, len);
+        *str = rb_str_buf_new(len);
         return TRUE;
     }
     else {
