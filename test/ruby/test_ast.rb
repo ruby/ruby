@@ -251,6 +251,7 @@ class TestAst < Test::Unit::TestCase
       assert_parse("until true; #{code}; end")
       assert_parse("begin #{code}; end while false")
       assert_parse("begin #{code}; end until true")
+      assert_parse("begin #{code} if ready; next while running; end until done")
       assert_parse("->{#{code}}")
       assert_parse("->{class X; #{code}; end}")
       assert_parse("for _ in []; #{code}; end")
@@ -259,9 +260,11 @@ class TestAst < Test::Unit::TestCase
       assert_parse("->{for _ in (xs or #{code}); end}")
       assert_invalid_parse(msg, "#{code}")
       assert_invalid_parse(msg, "def m; #{code}; end")
+      assert_invalid_parse(msg, "def m; #{code} if false; nil while false; end")
       assert_invalid_parse(msg, "begin; #{code}; end")
       assert_invalid_parse(msg, "BEGIN {#{code}}")
       assert_invalid_parse(msg, "END {#{code}}")
+      assert_invalid_parse(msg, "END {#{code}; nil until true}")
       assert_invalid_parse(msg, "for _ in (xs or #{code}); end")
 
       assert_parse("!defined?(#{code})")
@@ -273,6 +276,24 @@ class TestAst < Test::Unit::TestCase
       assert_parse("def m; defined? #{code}; end")
       assert_parse("!begin; defined? #{code}; end")
     end
+  end
+
+  def test_invalid_exits_before_loop_modifier
+    assert_invalid_parse(/Invalid break.*Invalid next/m, "def m; break if a; next if b; redo while c; end")
+    assert_invalid_parse(/Invalid break/, "def m; if x or break; next while y; end; end")
+    assert_parse("begin (x, (y, z)) = a; break if x; nil while y; end until z")
+
+    assert_invalid_parse(/Invalid break/, <<~'RUBY')
+      def m
+        s = <<~EOS; nil while false
+          #{break if ready}
+        EOS
+      end
+    RUBY
+  end
+
+  def test_deeply_parenthesized_statement
+    assert_parse("(" * 5_000 + "0" + ")" * 5_000)
   end
 
   def test_invalid_retry
