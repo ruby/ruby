@@ -192,9 +192,29 @@ class TestStringIO < Test::Unit::TestCase
     str = "\u3042\u3042"
     str.valid_encoding?
     lines = StringIO.new(str).each_line("\x81".b.force_encoding("UTF-8")).to_a
-    assert_equal(["\xE3\x81".b, "\x82\xE3\x81".b, "\x82".b], lines.map(&:b))
-    lines.each do |line|
-      assert_not_predicate(line, :valid_encoding?, line.dump)
+    assert_equal([str], lines)
+    assert_predicate(lines[0], :valid_encoding?)
+  end
+
+  def test_gets_separator_inside_a_double_byte_character
+    # "\x83\x5C" is one character in Shift_JIS whose second byte is "\\".
+    c = "\x83\x5C".force_encoding("Shift_JIS")
+    str = "a#{c}b\\c#{c}"
+    assert_equal(["a#{c}b\\", "c#{c}"], StringIO.new(str).each_line("\\").to_a)
+    assert_equal(["a#{c}b", "c#{c}"], StringIO.new(str).each_line("\\", chomp: true).to_a)
+    assert_equal(["a#{c}Zb\\Z", "c"], StringIO.new("a#{c}Zb\\Zc").each_line("\\Z").to_a)
+    long = "x" * 1024
+    assert_equal(["#{long}#{c}Zb\\Z", "c"], StringIO.new("#{long}#{c}Zb\\Zc").each_line("\\Z").to_a)
+  end
+
+  def test_gets_utf_16_newline_across_characters
+    # "\u0A41\u4E00" contains "\n" across the two characters in UTF-16LE
+    # and UTF-32LE (41 0A 00 4E), and "\u4E00\u0A41" in UTF-16BE and
+    # UTF-32BE (4E 00 0A 41).
+    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |name|
+      lines = ["x\u0A41\u4E00\u0A41y\n", "z"].map {|line| line.encode(name)}
+      assert_equal(lines, StringIO.new(lines.join).each_line.to_a, name)
+      assert_equal(lines, StringIO.new(lines.join).readlines, name)
     end
   end
 
