@@ -3794,11 +3794,13 @@ econv_equal(VALUE self, VALUE other)
         return Qfalse;
     if (ec1->flags != ec2->flags) return Qfalse;
     if (ec1->replacement_enc != ec2->replacement_enc &&
-        strcmp(ec1->replacement_enc, ec2->replacement_enc))
+        (!ec1->replacement_enc || !ec2->replacement_enc ||
+         strcmp(ec1->replacement_enc, ec2->replacement_enc)))
         return Qfalse;
     if (ec1->replacement_len != ec2->replacement_len) return Qfalse;
     if (ec1->replacement_str != ec2->replacement_str &&
-        memcmp(ec1->replacement_str, ec2->replacement_str, ec2->replacement_len))
+        (!ec1->replacement_str || !ec2->replacement_str ||
+         memcmp(ec1->replacement_str, ec2->replacement_str, ec2->replacement_len)))
         return Qfalse;
 
     if (ec1->num_trans != ec2->num_trans) return Qfalse;

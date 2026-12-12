@@ -978,4 +978,23 @@ class TestEncodingConverter < Test::Unit::TestCase
     assert_equal("", src)
     assert_equal("abc" * 100, dst)
   end
+
+  def test_equal_with_replacement
+    ec1 = Encoding::Converter.new("UTF-8", "EUC-JP")
+    ec2 = Encoding::Converter.new("UTF-8", "EUC-JP")
+    ec2.replacement = "?"
+    refute_equal(ec1, ec2)
+    refute_equal(ec2, ec1)
+
+    ec3 = Encoding::Converter.new("UTF-8", "EUC-JP")
+    ec3.replacement = ""
+    refute_equal(ec1, ec3)
+    refute_equal(ec3, ec1)
+
+    ec1.replacement = "?"
+    assert_equal(ec1, ec2)
+
+    ec2.replacement = "!"
+    refute_equal(ec1, ec2)
+  end
 end
