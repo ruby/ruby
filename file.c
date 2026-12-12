@@ -9871,7 +9871,7 @@ Init_File(void)
      * There are two families of constants here:
      *
      * - Those having to do with [file access](rdoc-ref:File::Constants@File+Access).
-     * - Those having to do with [filename globbing](rdoc-ref:File::Constants@Filename+Globbing+Constants+-28File-3A-3AFNM_-2A-29).
+     * - Those having to do with [filename globbing](rdoc-ref:File::Constants@Filename+Globbing+Constants+-28File::FNM_-2A-29).
      *
      * \File constants defined for the local process may be retrieved
      * with method File::Constants.constants:
@@ -10068,43 +10068,50 @@ Init_File(void)
      *
      * ### Other File-Access \Constants
      *
-     * - File::NONBLOCK:
-     *   When possible, the file is opened in nonblocking mode.
-     *   Neither the open operation nor any subsequent I/O operations on
-     *   the file will cause the calling process to wait.
+     * #### \File::NONBLOCK
      *
-     * - File::BINARY:
-     *   Specifies that the stream is to be accessed in binary mode.
+     * When possible, the file is opened in nonblocking mode.
+     * Neither the open operation nor any subsequent I/O operations on
+     * the file will cause the calling process to wait.
      *
-     * - File::SHARE_DELETE:
-     *   Enables other processes to open the stream
-     *   with delete access.
+     * #### \File::BINARY
      *
-     *     Windows only.
+     * Specifies that the stream is to be accessed in binary mode.
      *
-     *     If the stream is opened for (local) delete access without File::SHARE_DELETE,
-     *     and another process attempts to open it with delete access,
-     *     the attempt fails and the stream is not opened for that process.
+     * #### \File::SHARE_DELETE
+     *
+     * Enables other processes to open the stream
+     * with delete access.
+     *
+     * Windows only.
+     *
+     * If the stream is opened for (local) delete access without File::SHARE_DELETE,
+     * and another process attempts to open it with delete access,
+     * the attempt fails and the stream is not opened for that process.
      *
      * ## Locking
      *
      * Four file constants relate to stream locking;
      * see File#flock:
      *
-     * - File::LOCK_EX:
-     *   Specifies an exclusive lock;
-     *   only one process a a time may lock the stream.
+     * ### \File::LOCK_EX
      *
-     * - File::LOCK_NB:
-     *   Specifies non-blocking locking for the stream;
-     *   may be combined with File::LOCK_EX or File::LOCK_SH.
+     * Specifies an exclusive lock;
+     * only one process a a time may lock the stream.
      *
-     * - File::LOCK_SH:
-     *   Specifies that multiple processes may lock
-     *   the stream at the same time.
+     * ### \File::LOCK_NB
      *
-     * - File::LOCK_UN:
-     *   Specifies that the stream is not to be locked.
+     * Specifies non-blocking locking for the stream;
+     * may be combined with File::LOCK_EX or File::LOCK_SH.
+     *
+     * ### \File::LOCK_SH
+     *
+     * Specifies that multiple processes may lock
+     * the stream at the same time.
+     *
+     * ### \File::LOCK_UN
+     *
+     * Specifies that the stream is not to be locked.
      *
      * ## Filename Globbing \Constants (File::FNM_*)
      *
@@ -10119,53 +10126,61 @@ Init_File(void)
      *
      * The constants are:
      *
-     * - File::FNM_CASEFOLD:
-     *   Makes patterns case insensitive
-     *   for File.fnmatch (but not Dir.glob).
+     * ### \File::FNM_CASEFOLD
      *
-     * - File::FNM_DOTMATCH:
-     *   Makes the <tt>'*'</tt> pattern
-     *   match a filename starting with `'.'`.
+     * Makes patterns case insensitive
+     * for File.fnmatch (but not Dir.glob).
      *
-     * - File::FNM_EXTGLOB:
-     *   Enables pattern `'{a,b}'`,
-     *   which matches pattern '_a_' and pattern '_b_';
-     *   behaves like
-     *   a {regexp union}[rdoc-ref:Regexp.union]
-     *   (e.g., `'(?:a|b)'`):
+     * ### \File::FNM_DOTMATCH
      *
-     *     ```
-     *     pattern = '{LEGAL,BSDL}'
-     *     Dir.glob(pattern)      # => ["LEGAL", "BSDL"]
-     *     Pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
-     *     pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
-     *     ```
+     * Makes the <tt>'*'</tt> pattern
+     * match a filename starting with `'.'`.
      *
-     * - File::FNM_NOESCAPE:
-     *   Disables `'\'` escaping.
+     * ### \File::FNM_EXTGLOB
      *
-     * - File::FNM_PATHNAME:
-     *   Specifies that patterns `'*'` and `'?'`
-     *   do not match the directory separator
-     *   (the value of constant File::SEPARATOR).
+     * Enables pattern `'{a,b}'`,
+     * which matches pattern '_a_' and pattern '_b_';
+     * behaves like
+     * a {regexp union}[rdoc-ref:Regexp.union]
+     * (e.g., `'(?:a|b)'`):
      *
-     * - File::FNM_SHORTNAME:
-     *   Allows patterns to match short names if they exist.
+     * ```
+     * pattern = '{LEGAL,BSDL}'
+     * Dir.glob(pattern)      # => ["LEGAL", "BSDL"]
+     * Pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
+     * pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
+     * ```
      *
-     *     Windows only.
+     * ### \File::FNM_NOESCAPE
      *
-     * - File::FNM_SYSCASE:
-     *   Specifies that case sensitivity
-     *   is the same as in the underlying operating system;
-     *   effective for File.fnmatch, but not Dir.glob.
+     * Disables `'\'` escaping.
+     *
+     * ### \File::FNM_PATHNAME
+     *
+     * Specifies that patterns `'*'` and `'?'`
+     * do not match the directory separator
+     * (the value of constant File::SEPARATOR).
+     *
+     * ### \File::FNM_SHORTNAME
+     *
+     * Allows patterns to match short names if they exist.
+     *
+     * Windows only.
+     *
+     * ### \File::FNM_SYSCASE
+     *
+     * Specifies that case sensitivity
+     * is the same as in the underlying operating system;
+     * effective for File.fnmatch, but not Dir.glob.
      *
      * ## Other \Constants
      *
-     * - File::NULL:
-     *   Contains the string value of the null device:
+     * ### \File::NULL
      *
-     *   - On a Unix-like OS, `'/dev/null'`.
-     *   - On Windows, `'NUL'`.
+     * Contains the string value of the null device:
+     *
+     * - On a Unix-like OS, `'/dev/null'`.
+     * - On Windows, `'NUL'`.
      *
      * [File::APPEND]:  #module-file-constants-fileappend
      * [File::CREAT]:  #module-file-constants-filecreat
@@ -10189,15 +10204,15 @@ Init_File(void)
     rb_define_const(rb_mFConst, "RDWR", INT2FIX(O_RDWR));
     /* See {File::APPEND}[rdoc-ref:File::Constants@File::APPEND]. */
     rb_define_const(rb_mFConst, "APPEND", INT2FIX(O_APPEND));
-    /* See {File::CREAT}[rdoc-ref:File::Constants@File::CREAT] */
+    /* See {File::CREAT}[rdoc-ref:File::Constants@File::CREAT]. */
     rb_define_const(rb_mFConst, "CREAT", INT2FIX(O_CREAT));
-    /* See {File::EXCL}[rdoc-ref:File::Constants@File::EXCL] */
+    /* See {File::EXCL}[rdoc-ref:File::Constants@File::EXCL]. */
     rb_define_const(rb_mFConst, "EXCL", INT2FIX(O_EXCL));
 #if defined(O_NDELAY) || defined(O_NONBLOCK)
 # ifndef O_NONBLOCK
 #   define O_NONBLOCK O_NDELAY
 # endif
-    /* {File::NONBLOCK}[rdoc-ref:File::Constants@File-3A-3ANONBLOCK] */
+    /* See {File::NONBLOCK}[rdoc-ref:File::Constants@File::NONBLOCK]. */
     rb_define_const(rb_mFConst, "NONBLOCK", INT2FIX(O_NONBLOCK));
 #endif
     /* See {File::TRUNC}[rdoc-ref:File::Constants@File::TRUNC]. */
@@ -10209,12 +10224,12 @@ Init_File(void)
 #ifndef O_BINARY
 # define  O_BINARY 0
 #endif
-    /* {File::BINARY}[rdoc-ref:File::Constants@File-3A-3ABINARY] */
+    /* See {File::BINARY}[rdoc-ref:File::Constants@File::BINARY]. */
     rb_define_const(rb_mFConst, "BINARY", INT2FIX(O_BINARY));
 #ifndef O_SHARE_DELETE
 # define O_SHARE_DELETE 0
 #endif
-    /* {File::SHARE_DELETE}[rdoc-ref:File::Constants@File-3A-3ASHARE_DELETE] */
+    /* See {File::SHARE_DELETE}[rdoc-ref:File::Constants@File::SHARE_DELETE]. */
     rb_define_const(rb_mFConst, "SHARE_DELETE", INT2FIX(O_SHARE_DELETE));
 #ifdef O_SYNC
     /* See {File::SYNC}[rdoc-ref:File::Constants@File::SYNC]. */
@@ -10245,16 +10260,16 @@ Init_File(void)
     rb_define_const(rb_mFConst, "TMPFILE", INT2FIX(O_TMPFILE));
 #endif
 
-    /* {File::LOCK_SH}[rdoc-ref:File::Constants@File-3A-3ALOCK_SH] */
+    /* See {File::LOCK_SH}[rdoc-ref:File::Constants@File::LOCK_SH]. */
     rb_define_const(rb_mFConst, "LOCK_SH", INT2FIX(LOCK_SH));
-    /* {File::LOCK_EX}[rdoc-ref:File::Constants@File-3A-3ALOCK_EX] */
+    /* See {File::LOCK_EX}[rdoc-ref:File::Constants@File::LOCK_EX]. */
     rb_define_const(rb_mFConst, "LOCK_EX", INT2FIX(LOCK_EX));
-    /* {File::LOCK_UN}[rdoc-ref:File::Constants@File-3A-3ALOCK_UN] */
+    /* See {File::LOCK_UN}[rdoc-ref:File::Constants@File::LOCK_UN]. */
     rb_define_const(rb_mFConst, "LOCK_UN", INT2FIX(LOCK_UN));
-    /* {File::LOCK_NB}[rdoc-ref:File::Constants@File-3A-3ALOCK_NB] */
+    /* See {File::LOCK_NB}[rdoc-ref:File::Constants@File::LOCK_NB]. */
     rb_define_const(rb_mFConst, "LOCK_NB", INT2FIX(LOCK_NB));
 
-    /* {File::NULL}[rdoc-ref:File::Constants@File-3A-3ANULL] */
+    /* See {File::NULL}[rdoc-ref:File::Constants@File::NULL]. */
     rb_define_const(rb_mFConst, "NULL", rb_fstring_cstr(ruby_null_device));
 
     rb_define_global_function("test", rb_f_test, -1);
