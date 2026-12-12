@@ -457,7 +457,9 @@ struct ruby_parser {
     rb_parser_t *parser_params;
     enum lex_type type;
     union {
-        struct lex_pointer_string lex_str;
+        struct {
+            VALUE str;
+        } lex_str;
         struct {
             VALUE file;
         } lex_io;
@@ -599,31 +601,12 @@ rb_parser_keep_tokens(VALUE vparser)
     rb_ruby_parser_keep_tokens(parser->parser_params);
 }
 
-rb_parser_string_t *
-rb_parser_lex_get_str(struct parser_params *p, struct lex_pointer_string *ptr_str)
-{
-    char *beg, *end, *start;
-    rb_len_t len;
-    VALUE s = ptr_str->str;
-
-    beg = RSTRING_PTR(s);
-    len = RSTRING_LEN(s);
-    start = beg;
-    if (ptr_str->ptr) {
-        if (len == ptr_str->ptr) return 0;
-        beg += ptr_str->ptr;
-        len -= ptr_str->ptr;
-    }
-    end = memchr(beg, '\n', len);
-    if (end) len = ++end - beg;
-    ptr_str->ptr += len;
-    return rb_str_to_parser_string(p, rb_str_subseq(s, beg - start, len));
-}
-
 static rb_parser_string_t *
-lex_get_str(struct parser_params *p, rb_parser_input_data input, int line_count)
+lex_line_new(struct parser_params *p, VALUE str)
 {
-    return rb_parser_lex_get_str(p, (struct lex_pointer_string *)input);
+    rb_parser_string_t *line = rb_parser_lex_line_new(p, RSTRING_PTR(str), RSTRING_LEN(str), rb_enc_get(str));
+    RB_GC_GUARD(str);
+    return line;
 }
 
 static void parser_aset_script_lines_for(VALUE path, rb_parser_ary_t *lines);
@@ -643,9 +626,11 @@ parser_compile_string0(struct ruby_parser *parser, VALUE fname, VALUE s, int lin
 
     parser->type = lex_type_str;
     parser->data.lex_str.str = str;
-    parser->data.lex_str.ptr = 0;
+    /* The source string is frozen and pinned by parser_mark().  Lines are
+     * cut out of it, so no gets function is needed. */
+    rb_parser_set_lex_buffer(parser->parser_params, RSTRING_PTR(str), RSTRING_LEN(str), rb_enc_get(str));
 
-    return parser_compile(parser->parser_params, lex_get_str, fname, (rb_parser_input_data)&parser->data, line);
+    return parser_compile(parser->parser_params, NULL, fname, (rb_parser_input_data)str, line);
 }
 
 static rb_encoding *
@@ -679,7 +664,7 @@ lex_io_gets(struct parser_params *p, rb_parser_input_data input, int line_count)
     VALUE io = (VALUE)input;
     VALUE line = rb_io_gets_internal(io);
     if (NIL_P(line)) return 0;
-    return rb_str_to_parser_string(p, line);
+    return lex_line_new(p, line);
 }
 
 static rb_parser_string_t *
@@ -692,7 +677,7 @@ lex_gets_array(struct parser_params *p, rb_parser_input_data data, int index)
         if (!rb_enc_asciicompat(rb_enc_get(str))) {
             rb_raise(rb_eArgError, "invalid source encoding");
         }
-        return rb_str_to_parser_string(p, str);
+        return lex_line_new(p, str);
     }
     else {
         return 0;

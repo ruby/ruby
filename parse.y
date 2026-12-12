@@ -492,6 +492,23 @@ typedef struct parser_string_buffer {
     parser_string_buffer_elem_t *last;
 } parser_string_buffer_t;
 
+/* Source lines live as long as the parser, so they are bump-allocated in
+ * chunks instead of being allocated and freed one by one.  buf holds
+ * records of different sizes: an rb_parser_string_t, followed by the
+ * contents of the line if they are copied, padded so that the next record
+ * is aligned for rb_parser_string_t.  capa and used are in bytes. */
+typedef struct parser_line_arena_chunk {
+    struct parser_line_arena_chunk *next;
+    size_t capa;
+    size_t used;
+    char buf[FLEX_ARY_LEN];
+} parser_line_arena_chunk_t;
+
+/* A chunk from xmalloc() is aligned for any type, so the first record is
+ * aligned if buf is. */
+STATIC_ASSERT(line_arena_buf_aligned,
+              offsetof(parser_line_arena_chunk_t, buf) % RUBY_ALIGNOF(rb_parser_string_t) == 0);
+
 #define AFTER_HEREDOC_WITHOUT_TERMINATOR ((rb_parser_string_t *)1)
 
 /*
@@ -512,6 +529,12 @@ struct parser_params {
         rb_parser_lex_gets_func *gets;
         rb_parser_input_data input;
         parser_string_buffer_t string_buffer;
+        parser_line_arena_chunk_t *line_arena;
+        /* The whole source, when it is given as a buffer */
+        const char *buf_beg;
+        const char *buf_cur;
+        const char *buf_end;
+        rb_encoding *buf_enc;
         rb_parser_string_t *lastline;
         rb_parser_string_t *nextline;
         const char *pbeg;
@@ -795,6 +818,18 @@ string_buffer_append(struct parser_params *p, rb_parser_string_t *str)
 }
 
 static void
+line_arena_free(struct parser_params *p)
+{
+    parser_line_arena_chunk_t *chunk = p->lex.line_arena;
+    while (chunk) {
+        parser_line_arena_chunk_t *next_chunk = chunk->next;
+        xfree(chunk);
+        chunk = next_chunk;
+    }
+    p->lex.line_arena = NULL;
+}
+
+static void
 string_buffer_free(struct parser_params *p)
 {
     parser_string_buffer_elem_t *elem = p->lex.string_buffer.head;
@@ -809,6 +844,71 @@ string_buffer_free(struct parser_params *p)
         xfree(elem);
         elem = next_elem;
     }
+
+    line_arena_free(p);
+}
+
+#ifdef RIPPER
+#define rb_parser_lex_line_new ripper_lex_line_new
+#define rb_parser_set_lex_buffer ripper_set_lex_buffer
+#endif
+
+#define LINE_ARENA_MIN_SIZE 512
+#define LINE_ARENA_MAX_SIZE (64 * 1024)
+
+static rb_parser_string_t *
+lex_line_alloc(struct parser_params *p, long len)
+{
+    parser_line_arena_chunk_t *chunk = p->lex.line_arena;
+    const size_t align = RUBY_ALIGNOF(rb_parser_string_t);
+    size_t size = sizeof(rb_parser_string_t) + (size_t)len;
+    size = (size + align - 1) / align * align;
+
+    if (!chunk || chunk->capa - chunk->used < size) {
+        size_t capa = chunk ? chunk->capa * 2 : LINE_ARENA_MIN_SIZE;
+        if (capa > LINE_ARENA_MAX_SIZE) capa = LINE_ARENA_MAX_SIZE;
+        if (capa < size) capa = size;
+        chunk = xmalloc(offsetof(parser_line_arena_chunk_t, buf) + capa);
+        chunk->capa = capa;
+        chunk->used = 0;
+        chunk->next = p->lex.line_arena;
+        p->lex.line_arena = chunk;
+    }
+
+    rb_parser_string_t *str = (rb_parser_string_t *)(chunk->buf + chunk->used);
+    chunk->used += size;
+    str->in_arena = true;
+    return str;
+}
+
+/* Creates a source line for rb_parser_lex_gets_func.  The line is owned
+ * by the parser and freed at the end of parsing. */
+rb_parser_string_t *
+rb_parser_lex_line_new(struct parser_params *p, const char *ptr, long len, rb_encoding *enc)
+{
+    rb_parser_string_t *str = lex_line_alloc(p, len + 1);
+    str->ptr = (char *)(str + 1);
+    MEMCPY(str->ptr, ptr, char, len);
+    str->ptr[len] = '\0';
+    str->len = len;
+    str->enc = enc;
+    str->coderange = RB_PARSER_ENC_CODERANGE_UNKNOWN;
+    return str;
+}
+
+/* Like rb_parser_lex_line_new, but the line refers to PTR, which must be
+ * kept alive and unchanged while the parser lives.  The line must end
+ * with a newline, so that scanning a token never goes beyond the line. */
+static rb_parser_string_t *
+lex_line_borrow(struct parser_params *p, const char *ptr, long len, rb_encoding *enc)
+{
+    RUBY_ASSERT(len > 0 && ptr[len-1] == '\n');
+    rb_parser_string_t *str = lex_line_alloc(p, 0);
+    str->ptr = (char *)ptr;
+    str->len = len;
+    str->enc = enc;
+    str->coderange = RB_PARSER_ENC_CODERANGE_UNKNOWN;
+    return str;
 }
 
 #ifndef RIPPER
@@ -7553,6 +7653,13 @@ yycompile(struct parser_params *p, VALUE fname, int line)
         local_pop(p);
     }
 
+    /* The source lines are no longer needed; free them now instead of
+     * when the parser is collected, so that the memory is reused for the
+     * next file. */
+    p->lex.lastline = p->lex.nextline = 0;
+    p->lex.buf_beg = p->lex.buf_cur = p->lex.buf_end = 0;
+    line_arena_free(p);
+
     return ast;
 }
 #endif /* !RIPPER */
@@ -7570,13 +7677,44 @@ must_be_ascii_compatible(struct parser_params *p, rb_parser_string_t *s)
 static rb_parser_string_t *
 lex_getline(struct parser_params *p)
 {
-    rb_parser_string_t *line = (*p->lex.gets)(p, p->lex.input, p->line_count);
+    rb_parser_string_t *line;
+    if (p->lex.buf_end) {
+        /* Cut out the next line from the buffer directly. */
+        const char *beg = p->lex.buf_cur;
+        /* At the end, unless the source is empty: an empty source is read
+         * as an empty line. */
+        if (beg == p->lex.buf_end && beg != p->lex.buf_beg) return 0;
+        const char *nl = memchr(beg, '\n', p->lex.buf_end - beg);
+        if (nl) {
+            long len = nl + 1 - beg;
+            line = lex_line_borrow(p, beg, len, p->lex.buf_enc);
+            p->lex.buf_cur = nl + 1;
+        }
+        else {
+            line = rb_parser_lex_line_new(p, beg, p->lex.buf_end - beg, p->lex.buf_enc);
+            p->lex.buf_cur = p->lex.buf_end;
+        }
+    }
+    else {
+        line = (*p->lex.gets)(p, p->lex.input, p->line_count);
+    }
     if (!line) return 0;
     p->line_count++;
     rb_source_hash_update(&p->source_hash, (const uint8_t *)line->ptr, (size_t)line->len);
-    string_buffer_append(p, line);
+    if (!line->in_arena) string_buffer_append(p, line);
     must_be_ascii_compatible(p, line);
     return line;
+}
+
+/* Gives the whole source as a buffer, which must be kept alive and
+ * unchanged while the parser lives.  Lines are cut out of it instead of
+ * being read by the gets function. */
+void
+rb_parser_set_lex_buffer(rb_parser_t *p, const char *ptr, long len, rb_encoding *enc)
+{
+    p->lex.buf_beg = p->lex.buf_cur = ptr;
+    p->lex.buf_end = ptr + len;
+    p->lex.buf_enc = enc;
 }
 
 #ifndef RIPPER
@@ -16006,6 +16144,7 @@ rb_ruby_parser_ripper_initialize(rb_parser_t *p, rb_parser_lex_gets_func *gets, 
 {
     p->lex.gets = gets;
     p->lex.input = input;
+    p->lex.buf_beg = p->lex.buf_cur = p->lex.buf_end = 0;
     p->eofp = 0;
     p->ruby_sourcefile_string = sourcefile_string;
     p->ruby_sourcefile = sourcefile;
