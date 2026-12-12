@@ -16,6 +16,8 @@ module Psych
         DATA_INITIALIZE = Data.instance_method(:initialize)
       end
 
+      MERGE_LIMIT = 1_000_000
+
       def self.create(symbolize_names: false, freeze: false, strict_integer: false, parse_symbols: true)
         class_loader = ClassLoader.new
         scanner      = ScalarScanner.new class_loader, strict_integer: strict_integer, parse_symbols: parse_symbols
@@ -33,6 +35,7 @@ module Psych
         @class_loader = class_loader
         @symbolize_names = symbolize_names
         @freeze = freeze
+        @merged_count = 0
       end
 
       def accept target
@@ -413,7 +416,7 @@ module Psych
             case v
             when Nodes::Alias, Nodes::Mapping
               begin
-                hash.merge! val
+                merge_hash hash, val
               rescue TypeError
                 hash[key] = val
               end
@@ -421,9 +424,9 @@ module Psych
               begin
                 h = {}
                 val.reverse_each do |value|
-                  h.merge! value
+                  merge_hash h, value
                 end
-                hash.merge! h
+                merge_hash hash, h
               rescue TypeError
                 hash[key] = val
               end
@@ -442,6 +445,16 @@ module Psych
 
         }
         hash
+      end
+
+      def merge_hash hash, other
+        if other.is_a?(Hash)
+          @merged_count += other.size
+          if @merged_count > MERGE_LIMIT
+            raise MergeLimitExceeded
+          end
+        end
+        hash.merge! other
       end
 
       def merge_key? node
