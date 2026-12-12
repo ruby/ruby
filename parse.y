@@ -559,6 +559,8 @@ struct parser_params {
 
     struct {
         rb_parser_string_t *token;
+        bool active;
+        bool ends_with_newline;
         int beg_line;
         int beg_col;
         int end_line;
@@ -2031,12 +2033,6 @@ parser_memhash(const void *ptr, rb_len_t len)
 #define PARSER_STRING_GETMEM(str, ptrvar, lenvar) \
     ((ptrvar) = str->ptr,                            \
      (lenvar) = str->len)
-
-static inline int
-parser_string_char_at_end(struct parser_params *p, rb_parser_string_t *str, int when_empty)
-{
-    return PARSER_STRING_LEN(str) > 0 ? (unsigned char)PARSER_STRING_END(str)[-1] : when_empty;
-}
 
 static rb_parser_string_t *
 rb_parser_string_new(rb_parser_t *p, const char *ptr, rb_len_t len)
@@ -6845,7 +6841,12 @@ do { \
 # define yylval_id() (yylval.id)
 
 #define set_yylval_noname() set_yylval_id(keyword_nil)
-#define has_delayed_token(p) (p->delayed.token != NULL)
+#define has_delayed_token(p) (p->delayed.active)
+#ifdef RIPPER
+#define delayed_token_text_p(p) 1
+#else
+#define delayed_token_text_p(p) ((p)->keep_tokens)
+#endif
 
 #ifndef RIPPER
 #define literal_flush(p, ptr) ((p)->lex.ptok = (ptr))
@@ -6960,7 +6961,7 @@ parser_append_tokens(struct parser_params *p, rb_parser_string_t *str, enum yyto
 }
 
 static void
-parser_dispatch_scan_event(struct parser_params *p, enum yytokentype t, int line)
+parser_dispatch_scan_event_slow(struct parser_params *p, enum yytokentype t, int line)
 {
     debug_token_line(p, "parser_dispatch_scan_event", line);
 
@@ -6974,6 +6975,24 @@ parser_dispatch_scan_event(struct parser_params *p, enum yytokentype t, int line
     }
 
     token_flush(p);
+}
+
+static inline void
+parser_dispatch_scan_event(struct parser_params *p, enum yytokentype t, int line)
+{
+    if (UNLIKELY(p->debug || p->keep_tokens)) {
+        parser_dispatch_scan_event_slow(p, t, line);
+        return;
+    }
+
+    const char *const pcur = p->lex.pcur, *const ptok = p->lex.ptok;
+    if (pcur <= ptok) return;
+
+    YYLTYPE *yylloc = p->yylloc;
+    yylloc->beg_pos.lineno = yylloc->end_pos.lineno = p->ruby_sourceline;
+    yylloc->beg_pos.column = parser_column(ptok - p->lex.pbeg);
+    yylloc->end_pos.column = parser_column(pcur - p->lex.pbeg);
+    p->lex.ptok = pcur;
 }
 
 #define dispatch_delayed_token(p, t) parser_dispatch_delayed_token(p, t, __LINE__)
@@ -6990,11 +7009,9 @@ parser_dispatch_delayed_token(struct parser_params *p, enum yytokentype t, int l
         /* p->delayed.token is freed by rb_parser_tokens_free */
         parser_append_tokens(p, p->delayed.token, t, line);
     }
-    else {
-        rb_parser_string_free(p, p->delayed.token);
-    }
 
     p->delayed.token = NULL;
+    p->delayed.active = false;
 }
 #else
 #define literal_flush(p, ptr) ((void)(ptr))
@@ -7041,6 +7058,7 @@ ripper_dispatch_delayed_token(struct parser_params *p, enum yytokentype t)
     s_value = ripper_dispatch1(p, ripper_token2eventid(t), str);
     set_parser_s_value(s_value);
     p->delayed.token = NULL;
+    p->delayed.active = false;
     p->ruby_sourceline = saved_line;
     p->lex.ptok = saved_tokp;
 }
@@ -7662,7 +7680,11 @@ new_heredoc(struct parser_params *p)
 #define peekc(p) peekc_n(p, 0)
 #define peekc_n(p,n) (lex_eol_n_p(p, n) ? -1 : (unsigned char)(p)->lex.pcur[n])
 
-#define add_delayed_token(p, tok, end) parser_add_delayed_token(p, tok, end, __LINE__)
+#define add_delayed_token(p, tok, end) do { \
+        const char *add_delayed_token_tok = (tok), *add_delayed_token_end = (end); \
+        if (UNLIKELY((p)->debug) || add_delayed_token_tok < add_delayed_token_end) \
+            parser_add_delayed_token(p, add_delayed_token_tok, add_delayed_token_end, __LINE__); \
+    } while (0)
 static void
 parser_add_delayed_token(struct parser_params *p, const char *tok, const char *end, int line)
 {
@@ -7670,7 +7692,7 @@ parser_add_delayed_token(struct parser_params *p, const char *tok, const char *e
 
     if (tok < end) {
         if (has_delayed_token(p)) {
-            bool next_line = parser_string_char_at_end(p, p->delayed.token, 0) == '\n';
+            bool next_line = p->delayed.ends_with_newline;
             int end_line = (next_line ? 1 : 0) + p->delayed.end_line;
             int end_col = (next_line ? 0 : p->delayed.end_col);
             if (end_line != p->ruby_sourceline || end_col != tok - p->lex.pbeg) {
@@ -7678,12 +7700,18 @@ parser_add_delayed_token(struct parser_params *p, const char *tok, const char *e
             }
         }
         if (!has_delayed_token(p)) {
-            p->delayed.token = rb_parser_string_new(p, 0, 0);
-            rb_parser_enc_associate(p, p->delayed.token, p->enc);
+            p->delayed.active = true;
+            if (delayed_token_text_p(p)) {
+                p->delayed.token = rb_parser_string_new(p, 0, 0);
+                rb_parser_enc_associate(p, p->delayed.token, p->enc);
+            }
             p->delayed.beg_line = p->ruby_sourceline;
             p->delayed.beg_col = rb_len2int(tok - p->lex.pbeg);
         }
-        parser_str_cat(p->delayed.token, tok, end - tok);
+        if (p->delayed.token) {
+            parser_str_cat(p->delayed.token, tok, end - tok);
+        }
+        p->delayed.ends_with_newline = end[-1] == '\n';
         p->delayed.end_line = p->ruby_sourceline;
         p->delayed.end_col = rb_len2int(end - p->lex.pbeg);
         p->lex.ptok = end;
@@ -8588,7 +8616,10 @@ flush_string_content(struct parser_params *p, rb_encoding *enc, size_t back)
     if (has_delayed_token(p)) {
         ptrdiff_t len = p->lex.pcur - p->lex.ptok;
         if (len > 0) {
-            rb_parser_enc_str_buf_cat(p, p->delayed.token, p->lex.ptok, len, enc);
+            if (p->delayed.token) {
+                rb_parser_enc_str_buf_cat(p, p->delayed.token, p->lex.ptok, len, enc);
+            }
+            p->delayed.ends_with_newline = p->lex.pcur[-1] == '\n';
             p->delayed.end_line = p->ruby_sourceline;
             p->delayed.end_col = rb_len2int(p->lex.pcur - p->lex.pbeg);
         }
@@ -9138,6 +9169,7 @@ here_document(struct parser_params *p, rb_strterm_heredoc_t *here)
                     }
                 }
                 rb_parser_enc_str_buf_cat(p, p->delayed.token, p->lex.ptok, len, enc);
+                p->delayed.ends_with_newline = p->lex.pcur[-1] == '\n';
             }
             dispatch_delayed_token(p, tSTRING_CONTENT);
         }
@@ -15752,6 +15784,7 @@ parser_initialize(struct parser_params *p)
     string_buffer_init(p);
     p->node_id = 0;
     p->delayed.token = NULL;
+    p->delayed.active = false;
     p->frozen_string_literal = -1; /* not specified */
     rb_source_hash_init(&p->source_hash);
 #ifndef RIPPER
