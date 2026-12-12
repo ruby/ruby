@@ -181,7 +181,7 @@ module Psych
 
         case o.tag
         when /^!ruby\/struct:?(.*)?$/
-          klass = resolve_class($1) if $1
+          klass = resolve_subclass($1, Struct) if $1
 
           if klass
             s = register(o, klass.allocate)
