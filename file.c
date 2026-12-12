@@ -9959,8 +9959,8 @@ Init_File(void)
      *
      * There is no effect on a FIFO special file or a terminal device.
      * The effect on other file types is implementation-defined.
-     * The result of using \File::TRUNC
-     * with [File::RDONLY][RDONLY] is undefined.
+     * The result of using [File::TRUNC]
+     * with [File::RDONLY] is undefined.
      *
      * ### Creating and Preserving
      *
@@ -10169,6 +10169,12 @@ Init_File(void)
      *
      *   - On a Unix-like OS, `'/dev/null'`.
      *   - On Windows, `'NUL'`.
+     *
+     * [File::APPEND]:  #module-file-constants-fileappend
+     * [File::RDONLY]:  #module-file-constants-filerdonly
+     * [File::RDWR]:    #module-file-constants-filerdwr
+     * [File::TRUNC]:   #module-file-constants-filetrunc
+     * [File::WRONLY]:  #module-file-constants-filewronly
      *
      */
     rb_mFConst = rb_define_module_under(rb_cFile, "Constants");
