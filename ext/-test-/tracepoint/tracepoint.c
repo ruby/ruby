@@ -1,5 +1,6 @@
 #include "ruby/ruby.h"
 #include "ruby/debug.h"
+#include "ruby/atomic.h"
 
 VALUE tp_mBug;
 
@@ -78,6 +79,35 @@ tracepoint_track_objspace_events(VALUE self)
     return result;
 }
 
+static rb_atomic_t gc_enter_count, gc_exit_count;
+
+static void
+tracepoint_count_gc_enter_exit_i(VALUE tpval, void *data)
+{
+    rb_trace_arg_t *tparg = rb_tracearg_from_tracepoint(tpval);
+    /* Can run on other Ractors' threads, for their GCs */
+    if (rb_tracearg_event_flag(tparg) == RUBY_INTERNAL_EVENT_GC_ENTER) {
+        RUBY_ATOMIC_INC(gc_enter_count);
+    }
+    else {
+        RUBY_ATOMIC_INC(gc_exit_count);
+    }
+}
+
+static VALUE
+tracepoint_count_gc_enter_exit(VALUE self)
+{
+    VALUE tpval = rb_tracepoint_new(0, RUBY_INTERNAL_EVENT_GC_ENTER | RUBY_INTERNAL_EVENT_GC_EXIT,
+                                    tracepoint_count_gc_enter_exit_i, NULL);
+    RUBY_ATOMIC_SET(gc_enter_count, 0);
+    RUBY_ATOMIC_SET(gc_exit_count, 0);
+
+    rb_tracepoint_enable(tpval);
+    rb_ensure(rb_yield, Qundef, rb_tracepoint_disable, tpval);
+
+    return rb_assoc_new(UINT2NUM(RUBY_ATOMIC_LOAD(gc_enter_count)), UINT2NUM(RUBY_ATOMIC_LOAD(gc_exit_count)));
+}
+
 static VALUE
 tracepoint_specify_normal_and_internal_events(VALUE self)
 {
@@ -94,5 +124,6 @@ Init_tracepoint(void)
     tp_mBug = rb_define_module("Bug"); // GC root
     Init_gc_hook(tp_mBug);
     rb_define_module_function(tp_mBug, "tracepoint_track_objspace_events", tracepoint_track_objspace_events, 0);
+    rb_define_module_function(tp_mBug, "tracepoint_count_gc_enter_exit", tracepoint_count_gc_enter_exit, 0);
     rb_define_module_function(tp_mBug, "tracepoint_specify_normal_and_internal_events", tracepoint_specify_normal_and_internal_events, 0);
 }

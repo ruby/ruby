@@ -55,6 +55,18 @@ class TestTracepointObj < Test::Unit::TestCase
     assert_operator stat2[:count] - stat1[:count] - 1, :<=, gc_end_sweep_count
   end
 
+  def test_gc_events_of_other_ractors
+    # GC event hooks are VM-wide, like NEWOBJ: they fire for the local GCs of every Ractor
+    omit 'Ractor-local GC and GC_ENTER/GC_EXIT events are specific to the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~'RUBY', require: '-test-/tracepoint')
+      enter, exit = Bug.tracepoint_count_gc_enter_exit do
+        Ractor.new { 10.times { GC.start(global: false) } }.join
+      end
+      assert_operator enter, :>=, 10
+      assert_equal enter, exit
+    RUBY
+  end
+
   def test_tracepoint_specify_normal_and_internal_events
     assert_raise(TypeError){ Bug.tracepoint_specify_normal_and_internal_events }
   end

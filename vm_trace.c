@@ -134,6 +134,16 @@ static bool clear_attr_ccs_needed(rb_event_flag_t prev_events, rb_event_flag_t n
     return enable_c_call || enable_c_return;
 }
 
+// Lock only with a current Ractor.  ec is NULL in MMTk's hook-list free; a global
+// GC's sweep frees dead Ractors' hook lists with GET_RACTOR() == NULL (locking =
+// NULL deref, and the barrier already excludes); in VM destruct's free-at-exit walk
+// the thread structs are freed first (GET_RACTOR() = UAF) and it is single-threaded.
+static bool
+hook_list_vm_lockable_p(void)
+{
+    return rb_current_execution_context(false) && !ruby_vm_during_cleanup && GET_RACTOR() != NULL;
+}
+
 /* If the events are internal events (e.g. gc hooks), it updates them globally for all ractors. Otherwise
  * they are ractor local. You cannot listen to internal events through set_trace_func or TracePoint.
  * Some ractor-local tracepoint events cause global level iseq changes, so are still called `global events`.
@@ -141,14 +151,8 @@ static bool clear_attr_ccs_needed(rb_event_flag_t prev_events, rb_event_flag_t n
 static void
 update_global_event_hooks(rb_hook_list_t *list, rb_event_flag_t prev_events, rb_event_flag_t new_events, int change_iseq_events, int change_c_events)
 {
-    rb_execution_context_t *ec = rb_current_execution_context(false);
     unsigned int lev;
-
-    // Lock only with a current Ractor.  ec is NULL in MMTk's hook-list free; a global
-    // GC's sweep frees dead Ractors' hook lists with GET_RACTOR() == NULL (locking =
-    // NULL deref, and the barrier already excludes); in VM destruct's free-at-exit walk
-    // the thread structs are freed first (GET_RACTOR() = UAF) and it is single-threaded.
-    const bool vm_locked_here = ec && !ruby_vm_during_cleanup && GET_RACTOR() != NULL;
+    const bool vm_locked_here = hook_list_vm_lockable_p();
     if (vm_locked_here) {
         RB_VM_LOCK_ENTER_LEV(&lev);
         rb_vm_barrier();
@@ -266,18 +270,20 @@ hook_list_connect(rb_hook_list_t *list, rb_event_hook_t *hook, int global_p)
 static void
 connect_non_targeted_event_hook(const rb_execution_context_t *ec, rb_event_hook_t *hook)
 {
-    rb_hook_list_t *list;
-
     /* internal events are VM-global, non-internal are ractor-local */
     VM_ASSERT(!(hook->events & RUBY_INTERNAL_EVENT_OBJSPACE_MASK) || !(hook->events & ~RUBY_INTERNAL_EVENT_OBJSPACE_MASK));
 
     if (hook->events & RUBY_INTERNAL_EVENT_OBJSPACE_MASK) {
-        list = rb_vm_global_hooks(ec);
+        // Every Ractor's GC walks the VM-global list, under the VM lock.
+        unsigned int lev;
+        const bool vm_locked_here = hook_list_vm_lockable_p();
+        if (vm_locked_here) RB_VM_LOCK_ENTER_LEV(&lev);
+        hook_list_connect(rb_vm_global_hooks(ec), hook, TRUE);
+        if (vm_locked_here) RB_VM_LOCK_LEAVE_LEV(&lev);
     }
     else {
-        list = rb_ec_ractor_hooks(ec);
+        hook_list_connect(rb_ec_ractor_hooks(ec), hook, TRUE);
     }
-    hook_list_connect(list, hook, TRUE);
 }
 
 static void
@@ -427,7 +433,13 @@ remove_event_hook(const rb_execution_context_t *ec, const rb_thread_t *filter_th
     int ret = 0;
 
     ret += remove_event_hook_from_list(rb_ec_ractor_hooks(ec), filter_th, func, data);
+
+    // Every Ractor's GC walks the VM-global list, under the VM lock.
+    unsigned int lev;
+    const bool vm_locked_here = hook_list_vm_lockable_p();
+    if (vm_locked_here) RB_VM_LOCK_ENTER_LEV(&lev);
     ret += remove_event_hook_from_list(rb_vm_global_hooks(ec), filter_th, func, data);
+    if (vm_locked_here) RB_VM_LOCK_LEAVE_LEV(&lev);
 
     return ret;
 }

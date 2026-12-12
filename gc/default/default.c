@@ -1607,12 +1607,23 @@ static int garbage_collect(rb_objspace_t *, unsigned int reason);
 static int  gc_start(rb_objspace_t *objspace, unsigned int reason);
 static void gc_rest(rb_objspace_t *objspace);
 
-/* GC cycle events (ENTER, EXIT, START, END_MARK, END_SWEEP) fire only if the objspace's
- * own Ractor enabled them, so a concurrent local GC never walks the VM-global hook list
- * while another Ractor mutates it.  NEWOBJ and FREEOBJ were already restricted. */
+/* GC cycle events (ENTER, EXIT, START, END_MARK, END_SWEEP) are VM-wide like NEWOBJ: a hook
+ * fires for the collections of every Ractor's objspace, whichever Ractor enabled it.  The
+ * hooks are dispatched under the VM lock, so concurrent local GCs never walk the VM-global
+ * hook list at the same time, nor while a Ractor adds or removes a hook (vm_trace.c mutates
+ * the list under the VM lock).  The no-barrier lock is safe to take inside the GC (see
+ * gc_enter).  FREEOBJ alone stays gated per objspace, by hook_events. */
+static void
+gc_event_hook_body(rb_event_flag_t event)
+{
+    unsigned int lev = RB_GC_VM_LOCK_NO_BARRIER();
+    rb_gc_event_hook(0, event);
+    RB_GC_VM_UNLOCK_NO_BARRIER(lev);
+}
+
 #define gc_event_hook(objspace, event) do { \
-    if (RB_UNLIKELY((objspace)->hook_events & (event))) { \
-        rb_gc_event_hook(0, (event)); \
+    if (RB_UNLIKELY(rb_gc_event_hook_required_p(event))) { \
+        gc_event_hook_body(event); \
     } \
 } while (0)
 
@@ -5729,9 +5740,13 @@ gc_sweep_start(rb_objspace_t *objspace)
     if (RB_UNLIKELY(objspace->hook_events & RUBY_INTERNAL_EVENT_FREEOBJ)) {
         /* FREEOBJ is never enabled outside the main objspace
          * (rb_objspace_set_event_hook), so this hook, which runs user callbacks,
-         * cannot fire during a non-main Ractor's lock-free local sweep. */
+         * cannot fire during a non-main Ractor's lock-free local sweep.  The VM lock
+         * serializes walking the VM-global hook list with the GC cycle events another
+         * Ractor dispatches (gc_event_hook) and with hook additions and removals. */
         GC_ASSERT(objspace == global_objspace->main_objspace);
+        unsigned int lev = RB_GC_VM_LOCK_NO_BARRIER();
         gc_sweep_freeobj_hooks(objspace);
+        RB_GC_VM_UNLOCK_NO_BARRIER(lev);
     }
 
 #if GC_CAN_COMPILE_COMPACTION
