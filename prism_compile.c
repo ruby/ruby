@@ -6421,6 +6421,9 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     }
 
     struct rb_iseq_param_keyword *keyword = NULL;
+    // Copied after the local table once it is allocated.
+    VALUE kw_default_values = Qfalse;
+    VALUE kw_complex_mark = Qfalse;
 
     if (parameters_node) {
         optionals_list = &parameters_node->optionals;
@@ -6755,6 +6758,8 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
 
         const VALUE default_values = rb_ary_hidden_new(1);
         const VALUE complex_mark = rb_str_tmp_new(0);
+        kw_default_values = default_values;
+        kw_complex_mark = complex_mark;
 
         for (uint32_t i = 0; i < keywords_list->size; i++) {
             pm_node_t *keyword_parameter_node = keywords_list->nodes[i];
@@ -6806,18 +6811,6 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
                 local_index++;
             }
 
-        }
-
-        if (RARRAY_LEN(default_values)) {
-            VALUE *dvs = ALLOC_N(VALUE, RARRAY_LEN(default_values));
-
-            for (int i = 0; i < RARRAY_LEN(default_values); i++) {
-                VALUE dv = RARRAY_AREF(default_values, i);
-                if (dv == complex_mark) dv = Qundef;
-                RB_OBJ_WRITE(iseq, &dvs[i], dv);
-            }
-
-            keyword->default_values = dvs;
         }
 
         // Hidden local for keyword arguments
@@ -7057,6 +7050,18 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
 
     // FIXME: args?
     iseq_set_local_table(iseq, local_table_for_iseq, 0);
+
+    if (kw_default_values && RARRAY_LEN(kw_default_values)) {
+        VALUE *dvs = iseq_param_kw_default_values(ISEQ_BODY(iseq));
+
+        for (long i = 0; i < RARRAY_LEN(kw_default_values); i++) {
+            VALUE dv = RARRAY_AREF(kw_default_values, i);
+            if (dv == kw_complex_mark) dv = Qundef;
+            RB_OBJ_WRITE(iseq, &dvs[i], dv);
+        }
+    }
+    RB_GC_GUARD(kw_default_values);
+    RB_GC_GUARD(kw_complex_mark);
     iseq_set_parameters_lvar_state(iseq);
 
     scope_node->local_table_for_iseq_size = local_table_for_iseq->size;

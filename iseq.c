@@ -218,17 +218,45 @@ rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encod
     SIZED_FREE_N(iseq_encoded - opt_table_size, opt_table_size + iseq_size);
 }
 
+ID *
+rb_iseq_local_table_alloc(unsigned int size, unsigned int kw_default_values_size)
+{
+    VALUE *buf = ALLOC_N(VALUE, size + kw_default_values_size);
+    /* Zeroed, as they are marked as soon as the keyword parameters are set. */
+    MEMZERO(buf + size, VALUE, kw_default_values_size);
+    return (ID *)buf;
+}
+
+/* Must be called before the keyword parameters are set, if the local
+ * table was allocated without room for their default values. */
+void
+rb_iseq_local_table_reserve_kw_default_values(struct rb_iseq_constant_body *body, unsigned int kw_default_values_size)
+{
+    RUBY_ASSERT(iseq_kw_default_values_size(body) == 0);
+    if (kw_default_values_size == 0) return;
+
+    unsigned int size = body->local_table_size;
+    VALUE *buf = (VALUE *)body->local_table;
+    SIZED_REALLOC_N(buf, VALUE, size + kw_default_values_size, size);
+    MEMZERO(buf + size, VALUE, kw_default_values_size);
+    body->local_table = (ID *)buf;
+}
+
+static void
+iseq_local_table_free(const struct rb_iseq_constant_body *body)
+{
+    if (LIKELY(body->local_table != rb_iseq_shared_exc_local_tbl)) {
+        SIZED_FREE_N(body->local_table, body->local_table_size + iseq_kw_default_values_size(body));
+    }
+}
+
 static void
 iseq_param_free(struct rb_iseq_constant_body *body)
 {
     if (!iseq_param_ext_p(body)) return;
 
     struct rb_iseq_parameters *param = iseq_param_ext(body);
-    const struct rb_iseq_param_keyword *pkw = iseq_param_keyword(body);
-    if (pkw != NULL && pkw->default_values) {
-        SIZED_FREE_N(pkw->default_values, pkw->num - pkw->required_num);
-    }
-    ruby_xfree_sized(param, iseq_param_ext_size(pkw != NULL));
+    ruby_xfree_sized(param, iseq_param_ext_size(iseq_param_keyword(body) != NULL));
 }
 
 void
@@ -263,10 +291,8 @@ rb_iseq_free(const rb_iseq_t *iseq)
         ISEQ_ORIGINAL_ISEQ_CLEAR(iseq);
         if (body->variable) xfree(body->variable);
 
+        iseq_local_table_free(body);
         iseq_param_free(body);
-        if (LIKELY(body->local_table != rb_iseq_shared_exc_local_tbl)) {
-            SIZED_FREE_N(body->local_table, body->local_table_size);
-        }
         if (!ISEQ_LVAR_STATES_EMBED_P(body->local_table_size)) {
             SIZED_FREE_N(body->lvar_states.list, ISEQ_LVAR_STATES_BUFLEN(body->local_table_size));
         }
@@ -483,13 +509,12 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
             }
         }
 
-        if (iseq_param_flags(body).has_kw && iseq_param_keyword(body) != NULL) {
-            const struct rb_iseq_param_keyword *const keyword = iseq_param_keyword(body);
-
-            if (keyword->default_values != NULL) {
-                for (int j = 0, i = keyword->required_num; i < keyword->num; i++, j++) {
-                    rb_gc_mark_and_move_ctx(ctx, &keyword->default_values[j]);
-                }
+        /* Prism sets the keyword parameters before allocating the local table. */
+        if (body->local_table) {
+            VALUE *default_values = iseq_param_kw_default_values(body);
+            unsigned int size = iseq_kw_default_values_size(body);
+            for (unsigned int i = 0; i < size; i++) {
+                rb_gc_mark_and_move_ctx(ctx, &default_values[i]);
             }
         }
 
@@ -598,26 +623,11 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
 }
 
 static size_t
-param_keyword_size(const struct rb_iseq_param_keyword *pkw)
-{
-    size_t size = 0;
-
-    if (!pkw) return size;
-
-    size += sizeof(VALUE) * (pkw->num - pkw->required_num);
-
-    return size;
-}
-
-static size_t
 iseq_param_memsize(const struct rb_iseq_constant_body *body)
 {
     if (!iseq_param_ext_p(body)) return 0;
 
-    const struct rb_iseq_param_keyword *pkw = iseq_param_keyword(body);
-    size_t size = iseq_param_ext_size(pkw != NULL);
-    size += param_keyword_size(pkw);
-    return size;
+    return iseq_param_ext_size(iseq_param_keyword(body) != NULL);
 }
 
 size_t
@@ -635,6 +645,7 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
         size += (iseq_opt_table_size(body) + body->iseq_size) * sizeof(VALUE);
         size += iseq_insn_info_memsize(body);
         size += body->local_table_size * sizeof(ID); // body->local_table
+        size += iseq_kw_default_values_size(body) * sizeof(VALUE);
         if (!ISEQ_LVAR_STATES_EMBED_P(body->local_table_size) && body->lvar_states.list) {
             size += ISEQ_LVAR_STATES_BUFLEN(body->local_table_size) * sizeof(uint8_t);
         }
