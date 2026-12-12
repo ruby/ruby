@@ -12,7 +12,10 @@ def main
   $defs << '-DRIPPER_DEBUG' if $debug
   $VPATH << '$(topdir)' << '$(top_srcdir)'
   $INCFLAGS << ' -I$(topdir) -I$(top_srcdir)'
-  create_makefile 'ripper'
+  lrama = Dir.glob("tool/lrama/{exe/lrama,lib/**/*.rb,lib/lrama/grammar/stdlib.y,template/bison/*}", base: $top_srcdir).sort
+  create_makefile("ripper") {|conf|
+    conf << "LRAMA_SRCS = #{lrama.map {|f| "$(top_srcdir)/#{f}"}.join(" \\\n\t")}\n"
+  }
 end
 
 main
