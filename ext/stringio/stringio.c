@@ -1120,7 +1120,13 @@ strio_getc(VALUE self)
 	return Qnil;
     }
     p = RSTRING_PTR(str)+pos;
-    len = rb_enc_mbclen(p, RSTRING_END(str), enc);
+    len = rb_enc_precise_mbclen(p, RSTRING_END(str), enc);
+    if (MBCLEN_NEEDMORE_P(len)) {
+	len = (int)(RSTRING_END(str) - p);
+    }
+    else if (MBCLEN_INVALID_P(len)) {
+	len = 1;
+    }
     ptr->pos += len;
     return enc_subseq(str, pos, len, enc);
 }
