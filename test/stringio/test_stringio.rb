@@ -1407,6 +1407,15 @@ class TestStringIO < Test::Unit::TestCase
     f.freeze
     assert_raise(FrozenError) {f.send(:initialize_copy, StringIO.new("world"))}
     assert_equal("hello", f.string)
+    # Like Object#initialize_copy, copying from itself does nothing.
+    assert_same(f, f.send(:initialize_copy, f))
+  end
+
+  def test_dup_and_clone_frozen
+    f = StringIO.new("hello")
+    f.freeze
+    assert_equal(["hello", false], [f.dup.string, f.dup.frozen?])
+    assert_equal(["hello", true], [f.clone.string, f.clone.frozen?])
   end
 
   def test_write_null_device_with_encoding
