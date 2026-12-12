@@ -9917,24 +9917,26 @@ Init_File(void)
      * f.write('Foo') # Raises IOError (not opened for writing).
      * ```
      *
-     * - File::WRONLY:
-     *   Specifies that the stream should be opened for writing only:
+     * #### \File::WRONLY
      *
-     *     ```
-     *     f = File.new(filepath, File::WRONLY)
-     *     f.read # Raises IOError (not opened for reading).
-     *     ```
+     * Specifies that the stream should be opened for writing only:
      *
-     * - File::RDWR:
-     *   Specifies that the stream should be opened
-     *   for both reading and writing:
+     * ```
+     * f = File.new(filepath, File::WRONLY)
+     * f.read # Raises IOError (not opened for reading).
+     * ```
      *
-     *     ```
-     *     f = File.new(filepath, File::RDWR)
-     *     f.write('Foo') # => 3
-     *     f.rewind       # => 0
-     *     f.read         # => "Foo"
-     *     ```
+     * #### \File::RDWR
+     *
+     * Specifies that the stream should be opened
+     * for both reading and writing:
+     *
+     * ```
+     * f = File.new(filepath, File::RDWR)
+     * f.write('Foo') # => 3
+     * f.rewind       # => 0
+     * f.read         # => "Foo"
+     * ```
      *
      * ### \File Positioning
      *
@@ -10173,9 +10175,9 @@ Init_File(void)
     rb_include_module(rb_cIO, rb_mFConst);
     /* See {File::RDONLY}[Constants.html#module-file-constants-filerdonly]. */
     rb_define_const(rb_mFConst, "RDONLY", INT2FIX(O_RDONLY));
-    /* {File::WRONLY}[rdoc-ref:File::Constants@File-3A-3AWRONLY] */
+    /* See {File::WRONLY}[Constants.html#module-file-constants-filewronly]. */
     rb_define_const(rb_mFConst, "WRONLY", INT2FIX(O_WRONLY));
-    /* {File::RDWR}[rdoc-ref:File::Constants@File-3A-3ARDWR] */
+    /* See {File::RDWR}[Constants.html#module-file-constants-filerdwr]. */
     rb_define_const(rb_mFConst, "RDWR", INT2FIX(O_RDWR));
     /* {File::APPEND}[rdoc-ref:File::Constants@File-3A-3AAPPEND] */
     rb_define_const(rb_mFConst, "APPEND", INT2FIX(O_APPEND));
