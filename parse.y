@@ -8988,7 +8988,7 @@ whole_match_p(struct parser_params *p, const char *eos, long len, int indent)
         if (--ptr > beg && ptr[-1] == '\r') --ptr;
         if (ptr - beg < len) return FALSE;
     }
-    if (strncmp(eos, ptr -= len, len)) return FALSE;
+    if (memcmp(eos, ptr -= len, len)) return FALSE;
     if (indent) {
         while (beg < ptr && ISSPACE(*beg)) beg++;
     }
