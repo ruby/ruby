@@ -653,6 +653,7 @@ pub enum SideExitReason {
     GuardGreaterEq,
     GuardIOBufferReadable,
     GuardSuperMethodEntry,
+    GuardSuperSelfIsA,
     PatchPoint(Invariant),
     CalleeSideExit,
     Interrupt,
@@ -5819,6 +5820,39 @@ impl Function {
                         };
                     }
                     &Insn::InvokeSuper { recv, cd, blockiseq, state, .. } => {
+                        // Restatement of method_entry_iseqptr().
+                        fn method_entry_iseqptr(me: *const rb_callable_method_entry_t) -> IseqPtr {
+                            if unsafe { get_cme_def_type(me) } == VM_METHOD_TYPE_ISEQ {
+                                unsafe { get_def_iseq_ptr((*me).def) }
+                            } else {
+                                std::ptr::null()
+                            }
+                        }
+
+                        // Restatement of vm_super_check_self(), returning the class that `self`
+                        // must be an instance of to run `super_cme`, if any. A method from a
+                        // class assumes `self` is an instance of the class. For methods from a
+                        // module, accept what UnboundMethod#bind accepts: any object, except that
+                        // a method from a refinement of a class needs an instance of the refined
+                        // class.
+                        fn super_check_self_class(super_cme: *const rb_callable_method_entry_t) -> Option<VALUE> {
+                            // A refined method entry is not yet a concrete call destination.
+                            // We don't specialize calls to those, and rb_vm_invokesuper()
+                            // checks once it is resolved.
+                            if unsafe { get_cme_def_type(super_cme) } == VM_METHOD_TYPE_REFINED {
+                                return None;
+                            }
+                            let mut owner = unsafe { (*super_cme).owner };
+                            if owner.builtin_type() == RUBY_T_MODULE && owner.builtin_flags() & RMODULE_IS_REFINEMENT.to_usize() != 0 {
+                                owner = unsafe { rb_refinement_module_get_refined_class(owner) };
+                            }
+                            if !owner.special_const_p() && owner.builtin_type() == RUBY_T_CLASS {
+                                Some(owner)
+                            } else {
+                                None
+                            }
+                        }
+
                         // Helper to emit common guards for super call optimization.
                         fn emit_super_call_guards(
                             fun: &mut Function,
@@ -5828,6 +5862,8 @@ impl Function {
                             mid: ID,
                             state: InsnId,
                             local_iseq: IseqPtr,
+                            recv: InsnId,
+                            self_check_classes: [Option<VALUE>; 2],
                         ) {
                             fun.push_insn(block, Insn::PatchPoint {
                                 invariant: Invariant::MethodRedefined {
@@ -5848,6 +5884,15 @@ impl Function {
                             let method_entry = fun.load_field(block, lep, FieldName::VM_ENV_DATA_INDEX_ME_CREF, SIZEOF_VALUE_I32 * VM_ENV_DATA_INDEX_ME_CREF, types::RubyValue);
                             // Guard that it matches the expected CME
                             fun.push_insn(block, Insn::GuardBitEquals { val: method_entry, expected: Const::Value(current_cme.into()), reason: Box::new(SideExitReason::GuardSuperMethodEntry), state, recompile: None });
+
+                            // The is-a checks on `self` from vm_search_super_method(). The
+                            // interpreter raises on failure. These fold away when the type of
+                            // `self` already satisfies the check.
+                            for klass in self_check_classes.into_iter().flatten() {
+                                let class = fun.push_insn(block, Insn::Const { val: Const::Value(klass) });
+                                let is_a = fun.push_insn(block, Insn::IsA { val: recv, class });
+                                fun.push_insn(block, Insn::GuardBitEquals { val: is_a, expected: Const::Value(Qtrue), reason: Box::new(SideExitReason::GuardSuperSelfIsA), state, recompile: None });
+                            }
 
                             let block_handler = fun.load_field(block, lep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, SIZEOF_VALUE_I32 * VM_ENV_DATA_INDEX_SPECVAL, types::RubyValue);
                             fun.push_insn(block, Insn::GuardBitEquals {
@@ -5921,6 +5966,18 @@ impl Function {
                         let current_defined_class = unsafe { (*current_cme).defined_class };
                         let mid = unsafe { get_def_original_id((*current_cme).def) };
 
+                        // The check before the search in vm_search_super_method(): outside the
+                        // body of a method from a class, `self` could be anything, so is-a
+                        // check it against the class.
+                        let defined_class_type = current_defined_class.builtin_type();
+                        let pre_search_check_class = if defined_class_type == RUBY_T_CLASS
+                            && frame_state_iseq != method_entry_iseqptr(current_cme)
+                        {
+                            Some(current_defined_class)
+                        } else {
+                            None
+                        };
+
                         // The superclass of a refinement's iclass can be another refinement activated by the caller.
                         if unsafe { rb_zjit_iclass_for_refinement_p(current_defined_class) } {
                             self.push_insn_id(block, insn_id);
@@ -5953,6 +6010,15 @@ impl Function {
                             def_type = unsafe { get_cme_def_type(super_cme) };
                         }
 
+                        // The check after the search in vm_search_super_method(): when `super`
+                        // from a module, is-a check `self` based on where the `super` lands.
+                        let landing_check_class = if defined_class_type == RUBY_T_ICLASS {
+                            super_check_self_class(lookup_cme)
+                        } else {
+                            None
+                        };
+                        let self_check_classes = [pre_search_check_class, landing_check_class];
+
                         let args = match resolved.insn(self) {
                             Insn::InvokeSuper { args, .. } => args.to_vec(),
                             _ => unreachable!("expected InvokeSuper insn"),
@@ -5969,7 +6035,7 @@ impl Function {
                                 self.push_insn_id(block, insn_id); continue;
                             };
 
-                            emit_super_call_guards(self, block, lookup_cme, current_cme, mid, state, frame_state_iseq);
+                            emit_super_call_guards(self, block, lookup_cme, current_cme, mid, state, frame_state_iseq, recv, self_check_classes);
 
                             let SendDirectArgs { state: send_state, args: send_args, jit_entry_idx } =
                                 self.emit_send_direct_args(block, call, &args, state, state);
@@ -6007,7 +6073,7 @@ impl Function {
                                         self.set_dynamic_send_reason(insn_id, ArgcParamMismatch);
                                         continue;
                                     }
-                                    emit_super_call_guards(self, block, lookup_cme, current_cme, mid, state, frame_state_iseq);
+                                    emit_super_call_guards(self, block, lookup_cme, current_cme, mid, state, frame_state_iseq, recv, self_check_classes);
 
                                     // Try inlining the cfunc into HIR
                                     let tmp_block = self.new_block(u32::MAX);
@@ -6057,7 +6123,7 @@ impl Function {
 
                                 // Variadic C function: func(int argc, VALUE *argv, VALUE recv)
                                 -1 => {
-                                    emit_super_call_guards(self, block, lookup_cme, current_cme, mid, state, frame_state_iseq);
+                                    emit_super_call_guards(self, block, lookup_cme, current_cme, mid, state, frame_state_iseq, recv, self_check_classes);
 
                                     // Try inlining the cfunc into HIR
                                     let tmp_block = self.new_block(u32::MAX);

@@ -10101,18 +10101,9 @@ fn gen_invokesuper_specialized(
         return None;
     }
 
-    // Ensure we haven't rebound this method onto an incompatible class.
-    // In the interpreter we try to avoid making this check by performing some
-    // cheaper calculations first, but since we specialize on the method entry
-    // and so only have to do this once at compile time this is fine to always
-    // check and side exit.
     let argc: i32 = unsafe { vm_ci_argc(ci) }.try_into().unwrap();
     // The receiver is below the arguments and the block argument, if any.
     let comptime_recv = jit.peek_at_stack(&asm.ctx, (argc + i32::from(block_arg)) as isize);
-    if unsafe { rb_obj_is_kind_of(comptime_recv, current_defined_class) } == VALUE(0) {
-        gen_counter_incr(jit, asm, Counter::invokesuper_defined_class_mismatch);
-        return None;
-    }
 
     // Don't compile `super` on objects with singleton class to avoid retaining the receiver.
     if VALUE(0) != unsafe { FL_TEST(comptime_recv.class_of(), VALUE(RUBY_FL_SINGLETON as usize)) } {
@@ -10135,6 +10126,43 @@ fn gen_invokesuper_specialized(
         return None;
     }
 
+    // The is-a check on `self` from vm_search_super_method().
+    // Knowing the method surrounding super and the landing
+    // method, whether a check is needed and the right hand
+    // side of the is-a are known at compile time.
+    let self_check_class = if current_defined_class.builtin_type() == RUBY_T_CLASS {
+        let in_method_body = VM_METHOD_TYPE_ISEQ == unsafe { get_cme_def_type(me) }
+            && jit.iseq == unsafe { get_def_iseq_ptr((*me).def) };
+        if in_method_body {
+            // `self` is the receiver of the method from a class.
+            None
+        } else {
+            // In a block. `self` could be anything.
+            Some(current_defined_class)
+        }
+    } else {
+        // `super` from a module. The requirement comes from where it lands.
+        let owner = unsafe { (*cme).owner };
+        if owner.builtin_type() == RUBY_T_CLASS {
+            Some(owner)
+        } else if unsafe { FL_TEST_RAW(owner, VALUE(RMODULE_IS_REFINEMENT.as_usize())) } != VALUE(0) {
+            // Because we reject `super` landing in refinement methods above,
+            // this part of the is-a check is not expected to be reached.
+            gen_counter_incr(jit, asm, Counter::invokesuper_refinement);
+            return None;
+        } else {
+            // Methods from a module run with any `self`.
+            None
+        }
+    };
+    if let Some(klass) = self_check_class {
+        // Let the interpreter raise.
+        if !unsafe { rb_obj_is_kind_of(comptime_recv, klass) }.test() {
+            gen_counter_incr(jit, asm, Counter::invokesuper_defined_class_mismatch);
+            return None;
+        }
+    }
+
     let cme_opnd = gen_get_running_cme_or_sentinal(jit, asm);
     asm.cmp(cme_opnd, VALUE::from(me).into());
     jit_chain_guard(
@@ -10144,6 +10172,16 @@ fn gen_invokesuper_specialized(
         SEND_MAX_DEPTH,
         Counter::guard_invokesuper_me_changed,
     );
+
+    if let Some(klass) = self_check_class {
+        // rb_obj_is_kind_of() can't raise, allocate, or call Ruby methods
+        // given a class on the right hand side.
+        asm_comment!(asm, "guard self is_a for super");
+        let self_opnd = Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SELF);
+        let is_a = asm.ccall(rb_obj_is_kind_of as *const u8, vec![self_opnd, klass.into()]);
+        asm.cmp(is_a, Qfalse.into());
+        asm.je(Target::side_exit(Counter::guard_invokesuper_self_not_kind_of));
+    }
 
     // We need to assume that both our current method entry and the super
     // method entry we invoke remain stable

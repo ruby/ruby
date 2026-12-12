@@ -103,6 +103,35 @@ vm_call0_cc(rb_execution_context_t *ec, VALUE recv, ID id, int argc, const VALUE
     return vm_call0_body(ec, &calling, use_argv);
 }
 
+// rb_vm_call0() for rb_call_super(). The only difference is VM_CALL_SUPER on
+// the call info, so that further down we can tell the call is a `super`.
+VALUE
+rb_vm_super_call0(rb_execution_context_t *ec, VALUE recv, ID id, int argc, const VALUE *argv, const rb_callable_method_entry_t *cme, int kw_splat)
+{
+    const struct rb_callcache cc = VM_CC_ON_STACK(Qundef, vm_call_general, {{ 0 }}, cme);
+    int flags = VM_CALL_SUPER | (kw_splat ? VM_CALL_KW_SPLAT : 0);
+    VALUE *use_argv = (VALUE *)argv;
+    VALUE av[2];
+
+    if (UNLIKELY(cme->def->type == VM_METHOD_TYPE_ISEQ && argc > VM_ARGC_STACK_MAX)) {
+        use_argv = vm_argv_ruby_array(av, argv, &flags, &argc, kw_splat);
+    }
+
+    struct rb_calling_info calling = {
+        .cd = &(struct rb_call_data) {
+            .ci = &VM_CI_ON_STACK(id, flags, argc, NULL),
+            .cc = NULL,
+        },
+        .cc = &cc,
+        .block_handler = vm_passed_block_handler(ec),
+        .recv = recv,
+        .argc = argc,
+        .kw_splat = kw_splat,
+    };
+
+    return vm_call0_body(ec, &calling, use_argv);
+}
+
 static VALUE
 vm_call0_cme(rb_execution_context_t *ec, struct rb_calling_info *calling, const VALUE *argv, const rb_callable_method_entry_t *cme)
 {
@@ -121,6 +150,11 @@ vm_call0_super(rb_execution_context_t *ec, struct rb_calling_info *calling, cons
 
         if (cme) {
             RUBY_VM_CHECK_INTS(ec);
+            // Same as vm_call_zsuper(): we are forwarding to the next method,
+            // and for a `super`, `self` was not checked against it.
+            if (vm_ci_flag(calling->cd->ci) & VM_CALL_SUPER) {
+                vm_super_check_self(calling->recv, cme);
+            }
             return vm_call0_cme(ec, calling, argv, cme);
         }
     }
@@ -267,6 +301,11 @@ vm_call0_body(rb_execution_context_t *ec, struct rb_calling_info *calling, const
 
             if (cme->def->body.refined.orig_me) {
                 const rb_callable_method_entry_t *orig_cme = refined_method_callable_without_refinement(cme);
+                // Like in vm_call0_super(), for a `super`, `self` was not
+                // checked against the method we forward to.
+                if (vm_ci_flag(calling->cd->ci) & VM_CALL_SUPER) {
+                    vm_super_check_self(calling->recv, orig_cme);
+                }
                 return vm_call0_cme(ec, calling, argv, orig_cme);
             }
 
@@ -364,7 +403,11 @@ vm_call_super(rb_execution_context_t *ec, int argc, const VALUE *argv, int kw_sp
     if (!me) {
         return method_missing(ec, recv, id, argc, argv, MISSING_SUPER, kw_splat);
     }
-    return rb_vm_call_kw(ec, recv, id, argc, argv, me, kw_splat);
+    // The counterpart of the check in vm_search_super_method(), for `super`
+    // from a method written in C. A method from a module could be running
+    // with any `self`, so check `self` against where we land.
+    vm_super_check_self(recv, me);
+    return rb_vm_super_call0(ec, recv, id, argc, argv, me, kw_splat);
 }
 
 VALUE
