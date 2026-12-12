@@ -234,6 +234,7 @@ mark_dump_arg(void *ptr)
     if (p->has_data) rb_mark_set(&p->data);
     if (p->has_compat_tbl) rb_mark_hash(&p->compat_tbl);
     if (p->has_userdefs) rb_mark_set(&p->userdefs);
+    if (p->has_encodings) rb_mark_tbl(&p->encodings);
     rb_gc_mark(p->str);
 }
 
