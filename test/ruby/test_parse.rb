@@ -1786,6 +1786,26 @@ x = __ENCODING__
     assert_ractor_shareable(a[0])
   end
 
+  def test_shareable_constant_value_after_endless_def
+    a, b, c = eval_separately(<<~'end;')
+      def foo = 1
+      # shareable_constant_value: literal
+      A = []
+      def self.bar = 2
+      # shareable_constant_value: none
+      B = []
+      def baz = (
+        # shareable_constant_value: literal
+        3
+      )
+      C = []
+      [A, B, C]
+    end;
+    assert_ractor_shareable(a)
+    assert_not_ractor_shareable(b)
+    assert_not_ractor_shareable(c)
+  end
+
   def test_shareable_constant_value_hash_with_keyword_splat
     a, b, c = eval_separately("#{<<~"begin;"}\n#{<<~'end;'}")
     begin;

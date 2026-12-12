@@ -614,6 +614,7 @@ struct parser_params {
 #endif
     /* compile_option */
     signed int frozen_string_literal:2; /* -1: not specified, 0: false, 1: true */
+    signed int pending_shareable_constant_value:3; /* -1: not specified */
 
     unsigned int command_start:1;
     unsigned int eofp: 1;
@@ -9698,23 +9699,23 @@ parser_set_shareable_constant_value(struct parser_params *p, const char *name, c
     switch (*val) {
       case 'n': case 'N':
         if (magic_comment_value_eq(val, len, "none")) {
-            p->ctxt.shareable_constant_value = rb_parser_shareable_none;
+            p->pending_shareable_constant_value = rb_parser_shareable_none;
             return;
         }
         break;
       case 'l': case 'L':
         if (magic_comment_value_eq(val, len, "literal")) {
-            p->ctxt.shareable_constant_value = rb_parser_shareable_literal;
+            p->pending_shareable_constant_value = rb_parser_shareable_literal;
             return;
         }
         break;
       case 'e': case 'E':
         if (magic_comment_value_eq(val, len, "experimental_copy")) {
-            p->ctxt.shareable_constant_value = rb_parser_shareable_copy;
+            p->pending_shareable_constant_value = rb_parser_shareable_copy;
             return;
         }
         if (magic_comment_value_eq(val, len, "experimental_everything")) {
-            p->ctxt.shareable_constant_value = rb_parser_shareable_everything;
+            p->pending_shareable_constant_value = rb_parser_shareable_everything;
             return;
         }
         break;
@@ -11516,6 +11517,12 @@ yylex(YYSTYPE *lval, YYLTYPE *yylloc, struct parser_params *p)
     p->yylloc = yylloc;
 
     t = parser_yylex(p);
+
+    /* Newline lookahead can read a directive before an endless def's scope is closed. */
+    if (UNLIKELY(p->pending_shareable_constant_value >= 0) && t != '\n') {
+        p->ctxt.shareable_constant_value = p->pending_shareable_constant_value;
+        p->pending_shareable_constant_value = -1;
+    }
 
     if (has_delayed_token(p))
         dispatch_delayed_token(p, t);
@@ -15988,6 +15995,7 @@ parser_initialize(struct parser_params *p)
     p->node_id = 0;
     p->delayed.token = NULL;
     p->frozen_string_literal = -1; /* not specified */
+    p->pending_shareable_constant_value = -1;
     rb_source_hash_init(&p->source_hash);
 #ifndef RIPPER
     p->error_buffer = Qfalse;
