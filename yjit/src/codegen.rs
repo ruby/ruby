@@ -2845,7 +2845,7 @@ fn gen_checkkeyword(
 ) -> Option<CodegenStatus> {
     // When a keyword is unspecified past index 32, a hash will be used
     // instead. This can only happen in iseqs taking more than 32 keywords.
-    if unsafe { (*get_iseq_body_param_keyword(jit.iseq)).num >= VM_KW_SPECIFIED_BITS_MAX.try_into().unwrap() } {
+    if unsafe { get_iseq_body_param_kw_num(jit.iseq) >= VM_KW_SPECIFIED_BITS_MAX.try_into().unwrap() } {
         return None;
     }
 
@@ -8469,11 +8469,8 @@ fn gen_iseq_kw_call_checks(
     has_kwrest: bool,
     caller_kw_num: i32
 ) -> Option<()> {
-    // This struct represents the metadata about the callee-specified
-    // keyword parameters.
-    let keyword = unsafe { get_iseq_body_param_keyword(iseq) };
-    let keyword_num: usize = unsafe { (*keyword).num }.try_into().unwrap();
-    let keyword_required_num: usize = unsafe { (*keyword).required_num }.try_into().unwrap();
+    let keyword_num: usize = unsafe { get_iseq_body_param_kw_num(iseq) }.try_into().unwrap();
+    let keyword_required_num: usize = unsafe { get_iseq_body_param_kw_required_num(iseq) }.try_into().unwrap();
 
     let mut required_kwargs_filled = 0;
 
@@ -8560,18 +8557,15 @@ fn gen_iseq_kw_call(
     let caller_keyword_len: usize = caller_keyword_len_i32.try_into().unwrap();
     let anon_kwrest = unsafe { rb_get_iseq_flags_anon_kwrest(iseq) && !get_iseq_flags_has_kw(iseq) };
 
-    // This struct represents the metadata about the callee-specified
-    // keyword parameters.
-    let keyword = unsafe { get_iseq_body_param_keyword(iseq) };
-
     asm_comment!(asm, "keyword args");
 
     // This is the list of keyword arguments that the callee specified
     // in its initial declaration.
     let callee_kwargs = unsafe { get_iseq_body_param_keyword_table(iseq) };
-    let callee_kw_count_i32: i32 = unsafe { (*keyword).num };
+    let callee_kw_count_i32: i32 = unsafe { get_iseq_body_param_kw_num(iseq) };
     let callee_kw_count: usize = callee_kw_count_i32.try_into().unwrap();
-    let keyword_required_num: usize = unsafe { (*keyword).required_num }.try_into().unwrap();
+    let keyword_required_num: usize = unsafe { get_iseq_body_param_kw_required_num(iseq) }.try_into().unwrap();
+    let default_values = unsafe { get_iseq_body_param_kw_default_values(iseq) };
 
     // Here we're going to build up a list of the IDs that correspond to
     // the caller-specified keyword arguments. If they're not in the
@@ -8736,7 +8730,7 @@ fn gen_iseq_kw_call(
     for kwarg_idx in keyword_required_num..callee_kw_count {
         if kwargs_order[kwarg_idx] != unsafe { callee_kwargs.add(kwarg_idx).read() } {
             let default_param_idx = kwarg_idx - keyword_required_num;
-            let mut default_value = unsafe { (*keyword).default_values.add(default_param_idx).read() };
+            let mut default_value = unsafe { default_values.add(default_param_idx).read() };
 
             if default_value == Qundef {
                 // Qundef means that this value is not constant and must be

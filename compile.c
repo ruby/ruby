@@ -2045,10 +2045,10 @@ iseq_calc_param_size(rb_iseq_t *iseq)
             size = iseq_param_block_start(body) + 1;
         }
         else if (flags.has_kwrest) {
-            size = iseq_param_keyword(body)->rest_start + 1;
+            size = iseq_param_kw_rest_start(body) + 1;
         }
         else if (flags.has_kw) {
-            size = iseq_param_keyword(body)->bits_start + 1;
+            size = iseq_param_kw_bits_start(body) + 1;
         }
         else if (flags.has_post) {
             size = iseq_param_post_start(body) + iseq_param_post_num(body);
@@ -10454,7 +10454,6 @@ compile_super(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
         int i;
         const rb_iseq_t *liseq = body->local_iseq;
         const struct rb_iseq_constant_body *const local_body = ISEQ_BODY(liseq);
-        const struct rb_iseq_param_keyword *const local_kwd = iseq_param_keyword(local_body);
         const struct rb_iseq_param_flags flags = iseq_param_flags(local_body);
         int lvar_level = get_lvar_level(iseq);
 
@@ -10526,13 +10525,13 @@ compile_super(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
              * converts it with to_hash (nil being empty) and copies it into
              * a hash allocated at its final size. */
             if (flags.has_kwrest) {
-                int idx = local_body->local_table_size - local_kwd->rest_start;
-                RUBY_ASSERT(local_kwd->num > 0);
+                int idx = local_body->local_table_size - iseq_param_kw_rest_start(local_body);
+                RUBY_ASSERT(iseq_param_kw_num(local_body) > 0);
                 ADD_INSN1(args, node, putspecialobject, INT2FIX(VM_SPECIAL_OBJECT_VMCORE));
                 ADD_GETLOCAL(args, node, idx, lvar_level);
             }
             const ID *keyword_table = iseq_param_keyword_table(local_body);
-            for (i = 0; i < local_kwd->num; ++i) {
+            for (i = 0; i < iseq_param_kw_num(local_body); ++i) {
                 ID id = keyword_table[i];
                 int idx = local_size - get_local_var_idx(liseq, id);
                 ADD_INSN1(args, node, putobject, ID2SYM(id));
@@ -10547,7 +10546,7 @@ compile_super(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
             flag |= VM_CALL_KW_SPLAT| VM_CALL_KW_SPLAT_MUT;
         }
         else if (flags.has_kwrest) {
-            int idx = local_body->local_table_size - local_kwd->rest_start;
+            int idx = local_body->local_table_size - iseq_param_kw_rest_start(local_body);
             ADD_GETLOCAL(args, node, idx, lvar_level);
             argc++;
             flag |= VM_CALL_KW_SPLAT;
@@ -10814,8 +10813,8 @@ compile_kw_arg(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, 
          *   kw = default_value
          * end
          */
-        int kw_bits_idx = body->local_table_size - iseq_param_keyword(body)->bits_start;
-        int keyword_idx = iseq_param_keyword(body)->num - iseq_param_keyword(body)->required_num;
+        int kw_bits_idx = body->local_table_size - iseq_param_kw_bits_start(body);
+        int keyword_idx = iseq_param_kw_num(body) - iseq_param_kw_required_num(body);
         for (const rb_node_kw_arg_t *kwarg = RNODE_KW_ARG(node); kwarg; kwarg = kwarg->nd_next) {
             if (get_nd_value(kwarg->nd_body) != NODE_SPECIAL_REQUIRED_KEYWORD) {
                 keyword_idx--;

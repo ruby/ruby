@@ -1838,7 +1838,7 @@ rb_iseq_min_max_arity(const rb_iseq_t *iseq, int *max)
       iseq_param_lead_num(ISEQ_BODY(iseq)) + iseq_param_opt_num(ISEQ_BODY(iseq)) + iseq_param_post_num(ISEQ_BODY(iseq)) +
       (flags.has_kw == TRUE || flags.has_kwrest == TRUE || flags.forwardable == TRUE)
       : UNLIMITED_ARGUMENTS;
-    return iseq_param_lead_num(ISEQ_BODY(iseq)) + iseq_param_post_num(ISEQ_BODY(iseq)) + (flags.has_kw && iseq_param_keyword(ISEQ_BODY(iseq))->required_num > 0);
+    return iseq_param_lead_num(ISEQ_BODY(iseq)) + iseq_param_post_num(ISEQ_BODY(iseq)) + (flags.has_kw && iseq_param_kw_required_num(ISEQ_BODY(iseq)) > 0);
 }
 
 static int

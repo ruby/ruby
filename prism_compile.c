@@ -7109,7 +7109,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
                     LABEL *end_label = NEW_LABEL(location.line);
 
                     pm_local_index_t index = pm_lookup_local_index(iseq, scope_node, name, 0);
-                    int kw_bits_idx = table_size - iseq_param_keyword(body)->bits_start;
+                    int kw_bits_idx = table_size - iseq_param_kw_bits_start(body);
                     PUSH_INSN2(ret, location, checkkeyword, INT2FIX(kw_bits_idx + VM_ENV_DATA_SIZE - 1), INT2FIX(optional_index));
                     PUSH_INSNL(ret, location, branchif, end_label);
                     PM_COMPILE(value);
@@ -8329,7 +8329,6 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
         }
     }
 
-    const struct rb_iseq_param_keyword *const local_keyword = iseq_param_keyword(local_body);
     if (flags.has_kw) {
         int local_size = local_body->local_table_size;
         argc++;
@@ -8339,15 +8338,15 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
         // to_hash (nil being empty) and copies it into a hash allocated at its
         // final size.
         if (flags.has_kwrest) {
-            int idx = local_body->local_table_size - local_keyword->rest_start;
-            RUBY_ASSERT(local_keyword->num > 0);
+            int idx = local_body->local_table_size - iseq_param_kw_rest_start(local_body);
+            RUBY_ASSERT(iseq_param_kw_num(local_body) > 0);
             PUSH_INSN1(args, *location, putspecialobject, INT2FIX(VM_SPECIAL_OBJECT_VMCORE));
             PUSH_GETLOCAL(args, *location, idx, depth);
         }
 
         const ID *keyword_table = iseq_param_keyword_table(local_body);
         int i = 0;
-        for (; i < local_keyword->num; ++i) {
+        for (; i < iseq_param_kw_num(local_body); ++i) {
             ID id = keyword_table[i];
             int idx = local_size - get_local_var_idx(local_iseq, id);
 
@@ -8364,7 +8363,7 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
         flag |= VM_CALL_KW_SPLAT| VM_CALL_KW_SPLAT_MUT;
     }
     else if (flags.has_kwrest) {
-        int idx = local_body->local_table_size - local_keyword->rest_start;
+        int idx = local_body->local_table_size - iseq_param_kw_rest_start(local_body);
         PUSH_GETLOCAL(args, *location, idx, depth);
         argc++;
         flag |= VM_CALL_KW_SPLAT;

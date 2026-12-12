@@ -385,10 +385,28 @@ rb_get_iseq_flags_forwardable(const rb_iseq_t *iseq)
     return iseq_param_flags(ISEQ_BODY(iseq)).forwardable;
 }
 
-const struct rb_iseq_param_keyword *
-rb_get_iseq_body_param_keyword(const rb_iseq_t *iseq)
+int
+rb_get_iseq_body_param_kw_num(const rb_iseq_t *iseq)
 {
-    return iseq_param_keyword(ISEQ_BODY(iseq));
+    return iseq_param_kw_num(ISEQ_BODY(iseq));
+}
+
+int
+rb_get_iseq_body_param_kw_required_num(const rb_iseq_t *iseq)
+{
+    return iseq_param_kw_required_num(ISEQ_BODY(iseq));
+}
+
+int
+rb_get_iseq_body_param_kw_bits_start(const rb_iseq_t *iseq)
+{
+    return iseq_param_kw_bits_start(ISEQ_BODY(iseq));
+}
+
+const VALUE *
+rb_get_iseq_body_param_kw_default_values(const rb_iseq_t *iseq)
+{
+    return iseq_param_kw_default_values(ISEQ_BODY(iseq));
 }
 
 const ID *

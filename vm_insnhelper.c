@@ -3208,12 +3208,11 @@ vm_call_iseq_setup_kwparm_kwarg(rb_execution_context_t *ec, rb_control_frame_t *
     RB_DEBUG_COUNTER_INC(ccf_iseq_kw1);
 
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    const struct rb_iseq_param_keyword *kw_param = iseq_param_keyword(ISEQ_BODY(iseq));
     const struct rb_callinfo_kwarg *kw_arg = vm_ci_kwarg(ci);
     const int ci_kw_len = kw_arg->keyword_len;
     const VALUE * const ci_keywords = kw_arg->keywords;
     VALUE *argv = cfp->sp - calling->argc;
-    VALUE *const klocals = argv + kw_param->bits_start - kw_param->num;
+    VALUE *const klocals = argv + iseq_param_kw_bits_start(ISEQ_BODY(iseq)) - iseq_param_kw_num(ISEQ_BODY(iseq));
     const int lead_num = iseq_param_lead_num(ISEQ_BODY(iseq));
     const int given_opt = calling->argc - ci_kw_len - lead_num;
     VALUE * const ci_kws = ALLOCA_N(VALUE, ci_kw_len);
@@ -3238,15 +3237,16 @@ vm_call_iseq_setup_kwparm_nokwarg(rb_execution_context_t *ec, rb_control_frame_t
     RB_DEBUG_COUNTER_INC(ccf_iseq_kw2);
 
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    const struct rb_iseq_param_keyword *kw_param = iseq_param_keyword(ISEQ_BODY(iseq));
+    const int kw_num = iseq_param_kw_num(ISEQ_BODY(iseq));
+    const VALUE *const default_values = iseq_param_kw_default_values(ISEQ_BODY(iseq));
     VALUE * const argv = cfp->sp - calling->argc;
-    VALUE * const klocals = argv + kw_param->bits_start - kw_param->num;
+    VALUE * const klocals = argv + iseq_param_kw_bits_start(ISEQ_BODY(iseq)) - kw_num;
 
     vm_check_stack_overflow(cfp, iseq, argv);
 
     int i;
-    for (i=0; i<kw_param->num; i++) {
-        klocals[i] = kw_param->default_values[i];
+    for (i=0; i<kw_num; i++) {
+        klocals[i] = default_values[i];
     }
     klocals[i] = INT2FIX(0); // kw specify flag
     // NOTE:
@@ -3415,12 +3415,12 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
         else if (iseq_kwparam_fastpath_p(iseq) && !IS_ARGS_SPLAT(ci)) {
             const int lead_num = iseq_param_lead_num(ISEQ_BODY(iseq));
             const int argc = calling->argc;
-            const struct rb_iseq_param_keyword *kw_param = iseq_param_keyword(ISEQ_BODY(iseq));
+            const int kw_num = iseq_param_kw_num(ISEQ_BODY(iseq));
             const struct rb_callinfo_kwarg *kw_arg = (vm_ci_flag(ci) & VM_CALL_KWARG) ? vm_ci_kwarg(ci) : NULL;
             const int given_opt = argc - (kw_arg ? kw_arg->keyword_len : 0) - lead_num;
 
             if (given_opt >= 0 && given_opt <= (int)iseq_param_opt_num(ISEQ_BODY(iseq))) {
-                VALUE *const klocals = argv + kw_param->bits_start - kw_param->num;
+                VALUE *const klocals = argv + iseq_param_kw_bits_start(ISEQ_BODY(iseq)) - kw_num;
 
                 if (kw_arg) {
                     const int ci_kw_len = kw_arg->keyword_len;
@@ -3436,7 +3436,7 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
                 else {
                     args_setup_kw_parameters(ec, iseq, vm_cc_cme(cc), NULL, 0, NULL, klocals);
 
-                    if (klocals[kw_param->num] == INT2FIX(0)) {
+                    if (klocals[kw_num] == INT2FIX(0)) {
                         /* copy from default_values */
                         CC_SET_FASTPATH(cc, vm_call_iseq_setup_kwparm_nokwarg,
                                         vm_call_cacheable(ci, cc));

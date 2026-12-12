@@ -3318,7 +3318,6 @@ rb_iseq_disasm_recursive(const rb_iseq_t *iseq, VALUE indent)
 
     /* show local table information */
     if (body->local_table) {
-        const struct rb_iseq_param_keyword *const keyword = iseq_param_keyword(body);
         const struct rb_iseq_param_flags flags = iseq_param_flags(body);
         rb_str_cat(str, indent_str, indent_len);
         rb_str_catf(str,
@@ -3330,9 +3329,9 @@ rb_iseq_disasm_recursive(const rb_iseq_t *iseq, VALUE indent)
                     flags.has_rest ? iseq_param_rest_start(body) : -1,
                     iseq_param_post_num(body),
                     flags.has_block ? iseq_param_block_start(body) : -1,
-                    flags.has_kw ? keyword->num : -1,
-                    flags.has_kw ? keyword->required_num : -1,
-                    flags.has_kwrest ? keyword->rest_start : -1);
+                    flags.has_kw ? iseq_param_kw_num(body) : -1,
+                    flags.has_kw ? iseq_param_kw_required_num(body) : -1,
+                    flags.has_kwrest ? iseq_param_kw_rest_start(body) : -1);
 
         for (i = body->local_table_size; i > 0;) {
             int li = body->local_table_size - --i - 1;
@@ -3356,7 +3355,7 @@ rb_iseq_disasm_recursive(const rb_iseq_t *iseq, VALUE indent)
                      opti,
                      (flags.has_rest && iseq_param_rest_start(body) == li) ? (flags.anon_rest ? "AnonRest" : "Rest") : "",
                      (flags.has_post && iseq_param_post_start(body) <= li && li < iseq_param_post_start(body) + iseq_param_post_num(body)) ? "Post" : "",
-                     (flags.has_kwrest && keyword->rest_start == li) ? (flags.anon_kwrest ? "AnonKwrest" : "Kwrest") : "",
+                     (flags.has_kwrest && iseq_param_kw_rest_start(body) == li) ? (flags.anon_kwrest ? "AnonKwrest" : "Kwrest") : "",
                      (flags.has_block && iseq_param_block_start(body) == li) ? "Block" : "");
 
             rb_str_cat(str, indent_str, indent_len);
@@ -3837,7 +3836,6 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
 
     /* params */
     {
-        const struct rb_iseq_param_keyword *const keyword = iseq_param_keyword(iseq_body);
         const struct rb_iseq_param_flags flags = iseq_param_flags(iseq_body);
         int j;
 
@@ -3859,24 +3857,25 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
         if (flags.has_block) rb_hash_aset(params, ID2SYM(rb_intern("block_start")), INT2FIX(iseq_param_block_start(iseq_body)));
         if (flags.has_kw) {
             const ID *keyword_table = iseq_param_keyword_table(iseq_body);
+            const VALUE *default_values = iseq_param_kw_default_values(iseq_body);
             VALUE keywords = rb_ary_new();
             int i, j;
-            for (i=0; i<keyword->required_num; i++) {
+            for (i=0; i<iseq_param_kw_required_num(iseq_body); i++) {
                 rb_ary_push(keywords, ID2SYM(keyword_table[i]));
             }
-            for (j=0; i<keyword->num; i++, j++) {
+            for (j=0; i<iseq_param_kw_num(iseq_body); i++, j++) {
                 VALUE key = rb_ary_new_from_args(1, ID2SYM(keyword_table[i]));
-                if (!UNDEF_P(keyword->default_values[j])) {
-                    rb_ary_push(key, keyword->default_values[j]);
+                if (!UNDEF_P(default_values[j])) {
+                    rb_ary_push(key, default_values[j]);
                 }
                 rb_ary_push(keywords, key);
             }
 
             rb_hash_aset(params, ID2SYM(rb_intern("kwbits")),
-                         INT2FIX(keyword->bits_start));
+                         INT2FIX(iseq_param_kw_bits_start(iseq_body)));
             rb_hash_aset(params, ID2SYM(rb_intern("keyword")), keywords);
         }
-        if (flags.has_kwrest) rb_hash_aset(params, ID2SYM(rb_intern("kwrest")), INT2FIX(keyword->rest_start));
+        if (flags.has_kwrest) rb_hash_aset(params, ID2SYM(rb_intern("kwrest")), INT2FIX(iseq_param_kw_rest_start(iseq_body)));
         if (flags.ambiguous_param0) rb_hash_aset(params, ID2SYM(rb_intern("ambiguous_param0")), Qtrue);
         if (flags.use_block) rb_hash_aset(params, ID2SYM(rb_intern("use_block")), Qtrue);
     }
@@ -4125,7 +4124,6 @@ rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc)
 {
     int i, r;
     const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-    const struct rb_iseq_param_keyword *const keyword = iseq_param_keyword(body);
     const struct rb_iseq_param_flags flags = iseq_param_flags(body);
     VALUE a, args = rb_ary_new2(iseq_param_size(body));
     ID req, opt, rest, block, key, keyrest;
@@ -4188,10 +4186,10 @@ rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc)
     if (flags.has_kw) {
         const ID *keyword_table = iseq_param_keyword_table(body);
         i = 0;
-        if (keyword->required_num > 0) {
+        if (iseq_param_kw_required_num(body) > 0) {
             ID keyreq;
             CONST_ID(keyreq, "keyreq");
-            for (; i < keyword->required_num; i++) {
+            for (; i < iseq_param_kw_required_num(body); i++) {
                 PARAM_TYPE(keyreq);
                 if (rb_id2str(keyword_table[i])) {
                     rb_ary_push(a, ID2SYM(keyword_table[i]));
@@ -4200,7 +4198,7 @@ rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc)
             }
         }
         CONST_ID(key, "key");
-        for (; i < keyword->num; i++) {
+        for (; i < iseq_param_kw_num(body); i++) {
             PARAM_TYPE(key);
             if (rb_id2str(keyword_table[i])) {
                 rb_ary_push(a, ID2SYM(keyword_table[i]));
@@ -4213,7 +4211,7 @@ rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc)
         CONST_ID(keyrest, "keyrest");
         PARAM_TYPE(keyrest);
         if (flags.has_kwrest &&
-            rb_id2str(param = PARAM_ID(keyword->rest_start))) {
+            rb_id2str(param = PARAM_ID(iseq_param_kw_rest_start(body)))) {
             rb_ary_push(a, ID2SYM(param));
         }
         else if (flags.ruby2_keywords) {
