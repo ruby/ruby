@@ -2742,6 +2742,22 @@ dedup_const_path_ics(struct ic_site *sites, unsigned int count)
 /**
   ruby insn object list -> raw instruction sequence
  */
+static void
+iseq_check_insn_lines(const rb_iseq_t *iseq, const struct iseq_insn_info_entry *entries, unsigned int size)
+{
+#if RUBY_DEBUG
+    const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
+    for (unsigned int i = 0; i < size; i++) {
+        // The compilers should never emit an instruction before first_lineno.
+        if (entries[i].line_no < body->location.first_lineno) {
+            rb_bug("iseq_check_insn_lines: %s@%s:%d has an instruction on line %d. Compiler bug?",
+                   RSTRING_PTR(body->location.label), RSTRING_PTR(rb_iseq_path(iseq)),
+                   body->location.first_lineno, entries[i].line_no);
+        }
+    }
+#endif
+}
+
 static int
 iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
 {
@@ -3104,6 +3120,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
         }
     }
 
+    iseq_check_insn_lines(iseq, insns_info, insns_info_index);
     rb_iseq_insn_info_setup(body, insns_info, positions, insns_info_index, node_ids, node_ids_size);
     ALLOCV_END(node_ids_buf);
     ALLOCV_END(insns_info_buf);
@@ -12452,7 +12469,8 @@ iseq_build_from_ary_body(rb_iseq_t *iseq, LINK_ANCHOR *const anchor,
     rb_len_t i, len = RARRAY_LEN(body);
     struct st_table *labels_table = RTYPEDDATA_DATA(labels_wrapper);
     int j;
-    int line_no = 0, node_id = -1, insn_idx = 0;
+    const int first_lineno = ISEQ_BODY(iseq)->location.first_lineno;
+    int line_no = first_lineno, node_id = -1, insn_idx = 0;
     int ret = COMPILE_OK;
 
     /*
@@ -12479,6 +12497,7 @@ iseq_build_from_ary_body(rb_iseq_t *iseq, LINK_ANCHOR *const anchor,
         }
         else if (RB_INTEGER_TYPE_P(obj)) {
             line_no = NUM2INT(obj);
+            RUBY_ASSERT(line_no >= first_lineno);
         }
         else if (RB_TYPE_P(obj, T_ARRAY)) {
             VALUE *argv = 0;

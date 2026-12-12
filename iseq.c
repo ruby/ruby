@@ -3002,8 +3002,7 @@ rb_iseq_disasm_insn(VALUE ret, const VALUE *code, size_t pos,
 
     {
         int line_no = iseq_insn_info_at(iseq, pos).line_no;
-        int prev = pos == 0 ? 0 : rb_iseq_previous_lineno(iseq, pos);
-        if (line_no && line_no != prev) {
+        if (pos == 0 || line_no != rb_iseq_previous_lineno(iseq, pos)) {
             rb_len_t slen = RSTRING_LEN(str);
             slen = (slen > 70) ? 0 : (70 - slen);
             str = rb_str_catf(str, "%*s(%4d)", (int)slen, "", line_no);
@@ -3905,7 +3904,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
             int line = info.line_no;
             rb_iseq_events_t events = info.events;
 
-            if (line > 0 && last_line != line) {
+            if (first_insn_info || last_line != line) {
                 rb_ary_push(body, INT2NUM(line));
                 last_line = line;
             }
