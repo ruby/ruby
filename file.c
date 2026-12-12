@@ -10041,35 +10041,30 @@ Init_File(void)
      *
      * #### Other POSIX-Compliant \Constants
      *
-     * - File::NOCTTY:
-     *   Specifies that if the stream is a terminal device,
-     *   that device does not become the controlling terminal for the process.
+     * ##### \File::NOCTTY
      *
-     *     Defined only for POSIX-compliant systems.
+     * Specifies that if the stream is a terminal device,
+     * that device does not become the controlling terminal for the process.
      *
-     * - File::DIRECT:
-     *   Requests that cache effects of the I/O to and from the stream
-     *   be minimized.
+     * ##### \File::DIRECT
      *
-     *     Defined only for POSIX-compliant systems.
+     * Requests that cache effects of the I/O to and from the stream
+     * be minimized.
      *
-     * - File::NOATIME:
-     *   Specifies that act of opening the stream
-     *   should not modify its access time (atime).
+     * ##### \File::NOATIME
      *
-     *     Defined only for POSIX-compliant systems.
+     * Specifies that act of opening the stream
+     * should not modify its access time (atime).
      *
-     * - File::NOFOLLOW:
-     *   Specifies that if path is a symbolic link,
-     *   it should not be followed.
+     * ##### \File::NOFOLLOW
      *
-     *     Defined only for POSIX-compliant systems.
+     * Specifies that if path is a symbolic link,
+     * it should not be followed.
      *
-     * - File::TMPFILE:
-     *   Specifies that the opened stream
-     *   should be a new temporary file.
+     * ##### \File::TMPFILE
      *
-     *     Defined only for POSIX-compliant systems.
+     * Specifies that the opened stream
+     * should be a new temporary file.
      *
      * ### Other File-Access \Constants
      *
@@ -10208,7 +10203,7 @@ Init_File(void)
     /* See {File::TRUNC}[rdoc-ref:File::Constants@File::TRUNC]. */
     rb_define_const(rb_mFConst, "TRUNC", INT2FIX(O_TRUNC));
 #ifdef O_NOCTTY
-    /* {File::NOCTTY}[rdoc-ref:File::Constants@File-3A-3ANOCTTY] */
+    /* See {File::NOCTTY}[rdoc-ref:File::Constants@File::NOCTTY]. */
     rb_define_const(rb_mFConst, "NOCTTY", INT2FIX(O_NOCTTY));
 #endif
 #ifndef O_BINARY
@@ -10234,19 +10229,19 @@ Init_File(void)
     rb_define_const(rb_mFConst, "RSYNC", INT2FIX(O_RSYNC));
 #endif
 #ifdef O_NOFOLLOW
-    /* {File::NOFOLLOW}[rdoc-ref:File::Constants@File-3A-3ANOFOLLOW] */
+    /* See {File::NOFOLLOW}[rdoc-ref:File::Constants@File::NOFOLLOW]. */
     rb_define_const(rb_mFConst, "NOFOLLOW", INT2FIX(O_NOFOLLOW)); /* FreeBSD, Linux */
 #endif
 #ifdef O_NOATIME
-    /* {File::NOATIME}[rdoc-ref:File::Constants@File-3A-3ANOATIME] */
+    /* See {File::NOATIME}[rdoc-ref:File::Constants@File::NOATIME]. */
     rb_define_const(rb_mFConst, "NOATIME", INT2FIX(O_NOATIME)); /* Linux */
 #endif
 #ifdef O_DIRECT
-    /* {File::DIRECT}[rdoc-ref:File::Constants@File-3A-3ADIRECT] */
+    /* See {File::DIRECT}[rdoc-ref:File::Constants@File::DIRECT]. */
     rb_define_const(rb_mFConst, "DIRECT", INT2FIX(O_DIRECT));
 #endif
 #ifdef O_TMPFILE
-    /* {File::TMPFILE}[rdoc-ref:File::Constants@File-3A-3ATMPFILE] */
+    /* See {File::TMPFILE}[rdoc-ref:File::Constants@File::TMPFILE]. */
     rb_define_const(rb_mFConst, "TMPFILE", INT2FIX(O_TMPFILE));
 #endif
 
