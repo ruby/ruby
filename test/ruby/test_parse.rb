@@ -1786,6 +1786,14 @@ x = __ENCODING__
     assert_ractor_shareable(a[0])
   end
 
+  def test_shareable_constant_value_empty_array
+    # A debug build checks the shareable flag when emitting putobject.
+    assert_ruby_status(%w[--parser=parse.y], <<~'RUBY')
+      # shareable_constant_value: literal
+      A = []
+    RUBY
+  end
+
   def test_shareable_constant_value_after_endless_def
     a, b, c = eval_separately(<<~'end;')
       def foo = 1
