@@ -9964,80 +9964,82 @@ Init_File(void)
      *
      * ### Creating and Preserving
      *
-     * - File::CREAT:
-     *   Specifies that the stream should be created
-     *   if it does not already exist.
+     * #### F\ile::CREAT
      *
-     *     If the file exists:
+     * Specifies that the stream should be created
+     * if it does not already exist.
      *
-     *     - Raise an exception if File::EXCL is also specified.
-     *     - Otherwise, do nothing.
+     * If the file exists:
      *
-     *     If the file does not exist, then it is created.
-     *     Upon successful completion, the atime, ctime, and mtime of the file are updated,
-     *     and the ctime and mtime of the parent directory are updated.
+     * - Raises an exception if [File::EXCL] is also specified.
+     * - Otherwise, does nothing.
      *
-     * - File::EXCL:
-     *   Specifies that the stream should not already exist;
-     *   If flags File::CREAT and File::EXCL are both specified
-     *   and the stream already exists, an exception is raised.
+     * If the file does not exist, then it is created.
+     * Upon successful completion, the atime, ctime, and mtime of the file are updated,
+     * and the ctime and mtime of the parent directory are updated.
      *
-     *     The check for the existence and creation of the file is performed as an
-     *     atomic operation.
+     * #### \File::EXCL
      *
-     *     If both File::EXCL and File::CREAT are specified and the path names a symbolic link,
-     *     an exception is raised regardless of the contents of the symbolic link.
+     * Specifies that the stream should not already exist;
+     * If flags [File::CREAT] and [File::EXCL] are both specified
+     * and the stream already exists, an exception is raised.
      *
-     *     If File::EXCL is specified and File::CREAT is not specified,
-     *     the result is undefined.
+     * The check for the existence and creation of the file is performed as an
+     * atomic operation.
+     *
+     * If both [File::EXCL] and [File::CREAT] are specified and the path names a symbolic link,
+     * an exception is raised regardless of the contents of the symbolic link.
+     *
+     * If [File::EXCL] is specified and [File::CREAT] is not specified,
+     * the result is undefined.
      *
      * ### POSIX \File \Constants
      *
-     * Some file-access constants are defined only on POSIX-compliant systems;
-     * those are:
+     * Some file-access constants are defined only on POSIX-compliant systems.
      *
-     * - File::SYNC.
-     * - File::DSYNC.
-     * - File::RSYNC.
-     * - File::DIRECT.
-     * - File::NOATIME.
-     * - File::NOCTTY.
-     * - File::NOFOLLOW.
-     * - File::TMPFILE.
+     * #### \Constants for POSIX Synchronization
      *
-     * - File::SYNC, File::RSYNC, and File::DSYNC:
-     *   Specify synchronization of I/O operations with the underlying file system.
+     * \Constants [File::SYNC], [File::RSYNC], and [File::DSYNC]:
+     * Specify synchronization of I/O operations with the underlying file system.
      *
-     *   These flags are valid only for POSIX-compliant systems.
+     * Note that the behavior of these flags may vary slightly
+     * depending on the operating system and filesystem being used.
      *
-     *   - File::SYNC specifies that all write operations (both data and metadata)
-     *     are immediately to be flushed to the underlying storage device.
-     *     This means that the data is written to the storage device,
-     *     and the file's metadata (e.g., file size, timestamps, permissions)
-     *     are also synchronized.
-     *     This guarantees that data is safely stored on the storage medium
-     *     before returning control to the calling program.
-     *     This flag can have a significant impact on performance
-     *     since it requires synchronous writes, which can be slower
-     *     compared to asynchronous writes.
+     * Additionally, using these flags can have an impact on performance
+     * due to the synchronous nature of the I/O operations,
+     * so they should be used judiciously,
+     * especially in performance-critical applications.
      *
-     *   - File::RSYNC specifies that any read operations on the file will not return
-     *     until all outstanding write operations
-     *     (those that have been issued but not completed) are also synchronized.
-     *     This is useful when you want to read the most up-to-date data,
-     *     which may still be in the process of being written.
+     * ##### \File::SYNC
      *
-     *   - File::DSYNC specifies that all _data_ write operations
-     *     are immediately to be flushed to the underlying storage device;
-     *     this differs from File::SYNC, which requires that _metadata_
-     *     also be synchronized.
+     * Specifies that all write operations (both data and metadata)
+     * are immediately to be flushed to the underlying storage device.
+     * This means that the data is written to the storage device,
+     * and the file's metadata (e.g., file size, timestamps, permissions)
+     * are also synchronized.
      *
-     *   Note that the behavior of these flags may vary slightly
-     *   depending on the operating system and filesystem being used.
-     *   Additionally, using these flags can have an impact on performance
-     *   due to the synchronous nature of the I/O operations,
-     *   so they should be used judiciously,
-     *   especially in performance-critical applications.
+     * This guarantees that data is safely stored on the storage medium
+     * before returning control to the calling program.
+     * This flag can have a significant impact on performance
+     * since it requires synchronous writes, which can be slower
+     * compared to asynchronous writes.
+     *
+     * ##### \File::RSYNC
+     *
+     * Specifies that any read operations on the file will not return
+     * until all outstanding write operations
+     * (those that have been issued but not completed) are also synchronized.
+     * This is useful when you want to read the most up-to-date data,
+     * which may still be in the process of being written.
+     *
+     * ##### \File::DSYNC
+     *
+     * Specifies that all _data_ write operations
+     * are immediately to be flushed to the underlying storage device;
+     * this differs from File::SYNC, which requires that _metadata_
+     * also be synchronized.
+     *
+     * #### Other POSIX-Compliant \Constants
      *
      * - File::NOCTTY:
      *   Specifies that if the stream is a terminal device,
@@ -10171,8 +10173,13 @@ Init_File(void)
      *   - On Windows, `'NUL'`.
      *
      * [File::APPEND]:  #module-file-constants-fileappend
+     * [File::CREAT]:  #module-file-constants-filecreat
+     * [File::DSYNC]:   #module-file-constants-filedsync
+     * [File::EXCL]:  #module-file-constants-fileexcl
      * [File::RDONLY]:  #module-file-constants-filerdonly
      * [File::RDWR]:    #module-file-constants-filerdwr
+     * [File::RSYNC]:   #module-file-constants-filersync
+     * [File::SYNC]:   #module-file-constants-filesync
      * [File::TRUNC]:   #module-file-constants-filetrunc
      * [File::WRONLY]:  #module-file-constants-filewronly
      *
@@ -10187,9 +10194,9 @@ Init_File(void)
     rb_define_const(rb_mFConst, "RDWR", INT2FIX(O_RDWR));
     /* See {File::APPEND}[rdoc-ref:File::Constants@File::APPEND]. */
     rb_define_const(rb_mFConst, "APPEND", INT2FIX(O_APPEND));
-    /* {File::CREAT}[rdoc-ref:File::Constants@File-3A-3ACREAT] */
+    /* See {File::CREAT}[rdoc-ref:File::Constants@File::CREAT] */
     rb_define_const(rb_mFConst, "CREAT", INT2FIX(O_CREAT));
-    /* {File::EXCL}[rdoc-ref:File::Constants@File-3A-3AEXCL] */
+    /* See {File::EXCL}[rdoc-ref:File::Constants@File::EXCL] */
     rb_define_const(rb_mFConst, "EXCL", INT2FIX(O_EXCL));
 #if defined(O_NDELAY) || defined(O_NONBLOCK)
 # ifndef O_NONBLOCK
@@ -10215,15 +10222,15 @@ Init_File(void)
     /* {File::SHARE_DELETE}[rdoc-ref:File::Constants@File-3A-3ASHARE_DELETE] */
     rb_define_const(rb_mFConst, "SHARE_DELETE", INT2FIX(O_SHARE_DELETE));
 #ifdef O_SYNC
-    /* {File::SYNC}[rdoc-ref:File::Constants@File-3A-3ASYNC-2C+File-3A-3ARSYNC-2C+and+File-3A-3ADSYNC] */
+    /* See {File::SYNC}[rdoc-ref:File::Constants@File::SYNC]. */
     rb_define_const(rb_mFConst, "SYNC", INT2FIX(O_SYNC));
 #endif
 #ifdef O_DSYNC
-    /* {File::DSYNC}[rdoc-ref:File::Constants@File-3A-3ASYNC-2C+File-3A-3ARSYNC-2C+and+File-3A-3ADSYNC] */
+    /* See {File::DSYNC}[rdoc-ref:File::Constants@File::DSYNC]. */
     rb_define_const(rb_mFConst, "DSYNC", INT2FIX(O_DSYNC));
 #endif
 #ifdef O_RSYNC
-    /* {File::RSYNC}[rdoc-ref:File::Constants@File-3A-3ASYNC-2C+File-3A-3ARSYNC-2C+and+File-3A-3ADSYNC] */
+    /* See {File::RSYNC}[rdoc-ref:File::Constants@File::RSYNC]. */
     rb_define_const(rb_mFConst, "RSYNC", INT2FIX(O_RSYNC));
 #endif
 #ifdef O_NOFOLLOW
