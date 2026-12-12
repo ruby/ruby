@@ -603,6 +603,56 @@ ruby_each_words(const char *str, void (*func)(const char*, int, void*), void *ar
     }
 }
 
+double
+ruby_scan_float(const char *str, ssize_t len, size_t *retlen)
+{
+    const char *p = str, *end, *mark;
+    char stackbuf[128], *buf = stackbuf;
+    size_t n;
+    int saved_errno;
+    double d;
+
+    if (len < 0) len = strlen(str);
+    end = str + len;
+
+    if (p < end && (*p == '+' || *p == '-')) p++;
+    mark = p;
+    while (p < end && ISDIGIT(*p)) p++;
+    if (p == mark) {
+        *retlen = 0;
+        return 0.0;
+    }
+
+    if (p + 1 < end && p[0] == '.' && ISDIGIT(p[1])) {
+        p += 2;
+        while (p < end && ISDIGIT(*p)) p++;
+    }
+
+    if (p < end && (*p == 'e' || *p == 'E')) {
+        mark = p++;
+        if (p < end && (*p == '+' || *p == '-')) p++;
+        if (p < end && ISDIGIT(*p)) {
+            while (p < end && ISDIGIT(*p)) p++;
+        }
+        else {
+            p = mark;
+        }
+    }
+
+    /* ruby_strtod() reads up to the NUL terminator */
+    *retlen = n = p - str;
+    if (n >= sizeof(stackbuf)) buf = ALLOC_N(char, n + 1);
+    memcpy(buf, str, n);
+    buf[n] = '\0';
+
+    saved_errno = errno;
+    d = ruby_strtod(buf, NULL);
+    errno = saved_errno;
+
+    if (buf != stackbuf) xfree(buf);
+    return d;
+}
+
 #undef strtod
 #define strtod ruby_strtod
 #undef dtoa

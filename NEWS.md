@@ -619,6 +619,18 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 
   [[Feature #21861]]
 
+### Float parsing and formatting
+
+* Functions to parse and format floats without going through Ruby objects
+  are added. [[Feature #22744]]
+
+  - `ruby_scan_float(const char *str, ssize_t len, size_t *retlen)` parses a
+    decimal number from a buffer that doesn't need to be NUL terminated,
+    like `ruby_scan_digits()` does for integers.
+  - `ruby_format_float(double value, char *buf, size_t size)` writes the
+    `Float#to_s` representation into a buffer of `RUBY_FLOAT_FORMAT_MAXLEN`
+    bytes, without a terminating NUL.
+
 ### Ractor-scoped GC address registration
 
 * `rb_gc_register_address` and `rb_global_variable` now register the address
@@ -902,6 +914,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22483]: https://bugs.ruby-lang.org/issues/22483
 [Feature #22503]: https://bugs.ruby-lang.org/issues/22503
 [Feature #22549]: https://bugs.ruby-lang.org/issues/22549
+[Feature #22744]: https://bugs.ruby-lang.org/issues/22744
 [Misc #22180]: https://bugs.ruby-lang.org/issues/22180
 [PR #17201]: https://github.com/ruby/ruby/pull/17201
 [PR #19333]: https://github.com/ruby/ruby/pull/19333
