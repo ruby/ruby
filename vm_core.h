@@ -530,7 +530,6 @@ struct rb_iseq_param_keyword {
     int required_num;
     int bits_start;
     int rest_start;
-    VALUE *default_values;
 };
 
 struct rb_iseq_parameters {
@@ -601,7 +600,7 @@ struct rb_iseq_constant_body {
 
     union rb_iseq_param_word param;
 
-    const ID *local_table;		/* must free */
+    const ID *local_table;		/* must free, followed by the keyword default values, see iseq_param_kw_default_values() */
 
 #if USE_YJIT || USE_ZJIT
     // Function pointer for JIT code on jit_exec()
@@ -822,12 +821,23 @@ iseq_param_kw_rest_start(const struct rb_iseq_constant_body *body)
     return iseq_param_keyword(body)->rest_start;
 }
 
-/* (kw_num - kw_required_num) entries, Qundef for non-literal defaults. */
+static inline unsigned int
+iseq_kw_default_values_size(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_kw_num(body) - iseq_param_kw_required_num(body);
+}
+
+/*
+ * (kw_num - kw_required_num) entries, Qundef for non-literal defaults.
+ *
+ * They are stored right after the local table, in the same allocation, next
+ * to the keyword names they go with, see iseq_param_keyword_table().
+ */
 static inline VALUE *
 iseq_param_kw_default_values(const struct rb_iseq_constant_body *body)
 {
-    const struct rb_iseq_param_keyword *keyword = iseq_param_keyword(body);
-    return keyword ? keyword->default_values : NULL;
+    unsigned int size = iseq_kw_default_values_size(body);
+    return size ? (VALUE *)(body->local_table + body->local_table_size) : NULL;
 }
 
 static inline const ID *

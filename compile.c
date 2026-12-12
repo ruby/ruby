@@ -2096,6 +2096,7 @@ iseq_set_arguments_keywords(rb_iseq_t *iseq, LINK_ANCHOR *const optargs,
                       kw, (int)VM_CALL_KW_LEN_MAX);
     }
     arg_size += kw;
+    rb_iseq_local_table_reserve_kw_default_values(body, kw - rkw);
     keyword->bits_start = arg_size++;
     keyword->num = kw;
     keyword->required_num = rkw;
@@ -2160,7 +2161,7 @@ iseq_set_arguments_keywords(rb_iseq_t *iseq, LINK_ANCHOR *const optargs,
     }
 
     if (RARRAY_LEN(default_values)) {
-        VALUE *dvs = ALLOC_N(VALUE, RARRAY_LEN(default_values));
+        VALUE *dvs = iseq_param_kw_default_values(body);
 
         for (i = 0; i < RARRAY_LEN(default_values); i++) {
             VALUE dv = RARRAY_AREF(default_values, i);
@@ -2168,8 +2169,6 @@ iseq_set_arguments_keywords(rb_iseq_t *iseq, LINK_ANCHOR *const optargs,
             if (!SPECIAL_CONST_P(dv)) rb_ractor_make_shareable(dv);
             RB_OBJ_WRITE(iseq, &dvs[i], dv);
         }
-
-        keyword->default_values = dvs;
     }
     return arg_size;
 }
@@ -2356,8 +2355,10 @@ iseq_set_local_table(rb_iseq_t *iseq, const rb_ast_id_table_t *tbl, const NODE *
         }
     }
 
+    ISEQ_BODY(iseq)->local_table_size = size;
+
     if (size > 0) {
-        ID *ids = ALLOC_N(ID, size);
+        ID *ids = rb_iseq_local_table_alloc(size, iseq_kw_default_values_size(ISEQ_BODY(iseq)));
         MEMCPY(ids, tbl->ids + offset, ID, size);
         ISEQ_BODY(iseq)->local_table = ids;
 
@@ -2369,7 +2370,6 @@ iseq_set_local_table(rb_iseq_t *iseq, const rb_ast_id_table_t *tbl, const NODE *
             ISEQ_BODY(iseq)->lvar_states.list = ZALLOC_N(uint8_t, ISEQ_LVAR_STATES_BUFLEN(size));
         }
     }
-    ISEQ_BODY(iseq)->local_table_size = size;
 
     debugs("iseq_set_local_table: %u\n", ISEQ_BODY(iseq)->local_table_size);
     return COMPILE_OK;
@@ -12661,12 +12661,18 @@ iseq_build_kw(rb_iseq_t *iseq, VALUE params, VALUE keywords, struct rb_iseq_para
 {
     int i, j;
     int len = RARRAY_LENINT(keywords);
-    int default_len;
+    int required_num = 0;
     VALUE key, sym, default_val;
     VALUE *dvs;
     ID *ids;
 
+    while (required_num < len && SYMBOL_P(RARRAY_AREF(keywords, required_num))) {
+        required_num++;
+    }
+    rb_iseq_local_table_reserve_kw_default_values(ISEQ_BODY(iseq), len - required_num);
     keyword->num = len;
+    keyword->required_num = required_num;
+
 #define SYM(s) ID2SYM(rb_intern_const(#s))
     (void)int_param(&keyword->bits_start, params, SYM(kwbits));
     i = keyword->bits_start - keyword->num;
@@ -12674,26 +12680,11 @@ iseq_build_kw(rb_iseq_t *iseq, VALUE params, VALUE keywords, struct rb_iseq_para
 #undef SYM
 
     /* required args */
-    for (i = 0; i < len; i++) {
-        VALUE val = RARRAY_AREF(keywords, i);
-
-        if (!SYMBOL_P(val)) {
-            goto default_values;
-        }
-        ids[i] = SYM2ID(val);
-        keyword->required_num++;
+    for (i = 0; i < required_num; i++) {
+        ids[i] = SYM2ID(RARRAY_AREF(keywords, i));
     }
 
-  default_values: /* note: we intentionally preserve `i' from previous loop */
-    default_len = len - i;
-    if (default_len == 0) {
-        return;
-    }
-    else if (default_len < 0) {
-        UNREACHABLE;
-    }
-
-    dvs = ALLOC_N(VALUE, (unsigned int)default_len);
+    dvs = iseq_param_kw_default_values(ISEQ_BODY(iseq));
 
     for (j = 0; i < len; i++, j++) {
         key = RARRAY_AREF(keywords, i);
@@ -12714,8 +12705,6 @@ iseq_build_kw(rb_iseq_t *iseq, VALUE params, VALUE keywords, struct rb_iseq_para
         ids[i] = SYM2ID(sym);
         RB_OBJ_WRITE(iseq, &dvs[j], default_val);
     }
-
-    keyword->default_values = dvs;
 }
 
 static void
@@ -12767,7 +12756,7 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
 {
 #define SYM(s) ID2SYM(rb_intern_const(#s))
     int i, len;
-    unsigned int arg_size, local_size, stack_max;
+    unsigned int arg_size, stack_max;
     ID *tbl;
     struct st_table *labels_table = st_init_numtable();
     VALUE labels_wrapper = TypedData_Wrap_Struct(0, &labels_wrapper_type, labels_table);
@@ -12814,7 +12803,6 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
 #define INT_PARAM(F) F = (int_param(&x, misc, SYM(F)) ? (unsigned int)x : 0)
         int x;
         INT_PARAM(arg_size);
-        INT_PARAM(local_size);
         INT_PARAM(stack_max);
 #undef INT_PARAM
     }
@@ -12881,7 +12869,6 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
     iseq_build_from_ary_body(iseq, anchor, body, node_ids, labels_wrapper);
 
     param->size = arg_size;
-    ISEQ_BODY(iseq)->local_table_size = local_size;
     ISEQ_BODY(iseq)->stack_max = stack_max;
 }
 
@@ -13769,19 +13756,21 @@ ibf_load_param_opt_table(const struct ibf_load *load, struct rb_iseq_constant_bo
 static ibf_offset_t
 ibf_dump_param_keyword(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
-    const struct rb_iseq_param_keyword *kw = iseq_param_keyword(ISEQ_BODY(iseq));
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    const struct rb_iseq_param_keyword *kw = iseq_param_keyword(body);
 
     if (kw) {
-        struct rb_iseq_param_keyword dump_kw = *kw;
-        int dv_num = kw->num - kw->required_num;
+        unsigned int dv_num = iseq_kw_default_values_size(body);
+        const VALUE *default_values = iseq_param_kw_default_values(body);
         VALUE *dvs = dv_num > 0 ? ALLOCA_N(VALUE, dv_num) : NULL;
-        int i;
 
-        for (i=0; i<dv_num; i++) dvs[i] = (VALUE)ibf_dump_object(dump, kw->default_values[i]);
+        for (unsigned int i = 0; i < dv_num; i++) dvs[i] = (VALUE)ibf_dump_object(dump, default_values[i]);
 
-        dump_kw.default_values = IBF_W(dvs, VALUE, dv_num);
-        IBF_W_ALIGN(struct rb_iseq_param_keyword);
-        return ibf_dump_write(dump, &dump_kw, sizeof(struct rb_iseq_param_keyword) * 1);
+        /* The default values follow the keyword parameters. */
+        IBF_W_ALIGN(VALUE);
+        ibf_offset_t offset = ibf_dump_write(dump, kw, sizeof(struct rb_iseq_param_keyword));
+        if (dv_num) IBF_WP(dvs, VALUE, dv_num);
+        return offset;
     }
     else {
         return 0;
@@ -13793,15 +13782,21 @@ ibf_load_param_keyword(const struct ibf_load *load, ibf_offset_t param_keyword_o
 {
     if (param_keyword_offset) {
         memcpy(kw, load->current_buffer->buff + param_keyword_offset, sizeof(*kw));
-        int dv_num = kw->num - kw->required_num;
-        VALUE *dvs = dv_num ? IBF_R(kw->default_values, VALUE, dv_num) : NULL;
+    }
+}
 
-        int i;
-        for (i=0; i<dv_num; i++) {
-            dvs[i] = ibf_load_object(load, dvs[i]);
-        }
+static void
+ibf_load_param_kw_default_values(const struct ibf_load *load, const rb_iseq_t *iseq, ibf_offset_t param_keyword_offset)
+{
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    unsigned int dv_num = iseq_kw_default_values_size(body);
+    VALUE *default_values = iseq_param_kw_default_values(body);
+    ibf_offset_t pos = param_keyword_offset + sizeof(struct rb_iseq_param_keyword);
 
-        kw->default_values = dvs;
+    for (unsigned int i = 0; i < dv_num; i++) {
+        VALUE index;
+        memcpy(&index, ibf_load_ptr(load, &pos, sizeof(index)), sizeof(index));
+        RB_OBJ_WRITE(iseq, &default_values[i], ibf_load_object(load, index));
     }
 }
 
@@ -13838,10 +13833,10 @@ ibf_dump_local_table(struct ibf_dump *dump, const rb_iseq_t *iseq)
 }
 
 static const ID *
-ibf_load_local_table(const struct ibf_load *load, ibf_offset_t local_table_offset, int size)
+ibf_load_local_table(const struct ibf_load *load, ibf_offset_t local_table_offset, int size, unsigned int kw_default_values_size)
 {
     if (size > 0) {
-        ID *table = ALLOC_N(ID, size);
+        ID *table = rb_iseq_local_table_alloc(size, kw_default_values_size);
         ibf_offset_t reading_pos = local_table_offset;
         int i;
 
@@ -13849,7 +13844,7 @@ ibf_load_local_table(const struct ibf_load *load, ibf_offset_t local_table_offse
             table[i] = ibf_load_id(load, ibf_load_small_value(load, &reading_pos));
         }
 
-        if (size == 1 && table[0] == idERROR_INFO) {
+        if (size == 1 && table[0] == idERROR_INFO && kw_default_values_size == 0) {
             ruby_xfree_sized(table, sizeof(ID) * size);
             return rb_iseq_shared_exc_local_tbl;
         }
@@ -14522,7 +14517,8 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     struct rb_iseq_param_keyword param_keyword = {0};
                                       ibf_load_param_keyword(load, param_keyword_offset, &param_keyword);
     rb_iseq_param_set(load_body, &param, &param_keyword);
-    load_body->local_table          = ibf_load_local_table(load, local_table_offset, local_table_size);
+    load_body->local_table          = ibf_load_local_table(load, local_table_offset, local_table_size, iseq_kw_default_values_size(load_body));
+    ibf_load_param_kw_default_values(load, iseq, param_keyword_offset);
     ibf_load_lvar_states(load, load_body, lvar_states_offset, local_table_size, load_body->local_table);
     ibf_load_catch_table(load, catch_table_offset, catch_table_size, iseq);
 
