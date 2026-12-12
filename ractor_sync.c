@@ -792,9 +792,19 @@ ractor_monitor_port(rb_execution_context_t *ec, VALUE self, const struct ractor_
     return !terminated;
 }
 
+static void
+ractor_monitor_check_port(VALUE port)
+{
+    if (!ractor_port_p(port)) {
+        rb_raise(rb_eTypeError, "wrong argument type %"PRIsVALUE" (expected Ractor::Port)",
+                 rb_obj_class(port));
+    }
+}
+
 static VALUE
 ractor_monitor(rb_execution_context_t *ec, VALUE self, VALUE port)
 {
+    ractor_monitor_check_port(port);
     const struct ractor_port *rp = RACTOR_PORT_PTR(port);
     const bool registered = ractor_monitor_port(ec, self, rp);
     /* rp points into port, which is embedded and may be referenced only from here */
@@ -821,6 +831,7 @@ ractor_alive_p(rb_execution_context_t *ec, VALUE self)
 static VALUE
 ractor_unmonitor(rb_execution_context_t *ec, VALUE self, VALUE port)
 {
+    ractor_monitor_check_port(port);
     rb_ractor_t *r = RACTOR_PTR(self);
     const struct ractor_port *rp = RACTOR_PORT_PTR(port);
 
@@ -1051,9 +1062,7 @@ ractor_value(rb_execution_context_t *ec, VALUE self)
         /* The value is returned by reference: inherit the dead Ractor's objspace first,
          * making it our own object (containment without a copy).  Wait for
          * ractor_terminated: a monitor-port wakeup arrives before the dying thread
-         * finishes teardown (vm_remove_ractor still touches the objspace).
-         * Under valgrind this spin can livelock, starving the dying thread, unless
-         * --fair-sched=yes is given. */
+         * finishes teardown (vm_remove_ractor still touches the objspace). */
         while (!rb_ractor_status_p(r, ractor_terminated)) {
             rb_thread_schedule();
         }

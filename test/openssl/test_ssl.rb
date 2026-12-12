@@ -970,7 +970,9 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
         ctx.verify_mode = OpenSSL::SSL::VERIFY_PEER
         ctx.cert_store = store
         ctx.ca_file = f.path
-        ctx.setup
+        assert_warning(/cert_store.*#add_file/) {
+          ctx.setup
+        }
         ctx
       }
       assert_nothing_raised {

@@ -260,6 +260,16 @@ class TestTimeTZ < Test::Unit::TestCase
     }
   end if has_right_tz
 
+  def test_right_utc_fixoff_old_time
+    with_tz("right/UTC") {
+      assert_separately([], <<~'end;')
+        times = Array.new(100) { |i| Time.new(2026, 12, 8, 10, 0, i % 60, "+09:00") }
+        4.times { GC.start }
+        assert_equal([10] * times.size, times.map { |t| t.to_s; t.hour })
+      end;
+    }
+  end if has_right_tz
+
   def test_right_america_los_angeles
     with_tz(tz="right/America/Los_Angeles") {
       assert_time_constructor(tz, "2008-12-31 15:59:59 -0800", :local, [2008,12,31,15,59,59])

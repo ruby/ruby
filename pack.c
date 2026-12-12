@@ -953,6 +953,7 @@ static const char uu_table[] =
 "`!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_";
 static const char b64_table[] =
 "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static signed char b64_xtable[256];
 
 static void
 encodes(VALUE str, const char *s0, rb_len_t len, int type, int tail_lf)
@@ -1583,18 +1584,6 @@ pack_unpack_internal(VALUE str, VALUE fmt, VALUE ofs, enum unpack_mode mode)
                 VALUE buf = rb_str_new(0, (send - s + 3) / 4 * 3); /* +3 is for skipping paddings */
                 char *ptr = RSTRING_PTR(buf);
                 int a = -1,b = -1,c = 0,d = 0;
-                static signed char b64_xtable[256];
-
-                if (b64_xtable['/'] <= 0) {
-                    int i;
-
-                    for (i = 0; i < 256; i++) {
-                        b64_xtable[i] = -1;
-                    }
-                    for (i = 0; i < 64; i++) {
-                        b64_xtable[(unsigned char)b64_table[i]] = (char)i;
-                    }
-                }
                 if (len == 0) {
                     while (s < send) {
                         a = b = c = d = -1;
@@ -1937,5 +1926,12 @@ utf8_to_uv(const char *p, rb_len_t *lenp)
 void
 Init_pack(void)
 {
+    for (int i = 0; i < 256; i++) {
+        b64_xtable[i] = -1;
+    }
+    for (int i = 0; i < 64; i++) {
+        b64_xtable[(unsigned char)b64_table[i]] = (char)i;
+    }
+
     id_associated = rb_make_internal_id();
 }

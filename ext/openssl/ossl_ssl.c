@@ -18,6 +18,11 @@
 # define OSSL_USE_NEXTPROTONEG
 #endif
 
+/* SSLContext.dtls and DTLSSocket need SSL_get_event_timeout() (OpenSSL 3.2) */
+#if defined(HAVE_SSL_GET_EVENT_TIMEOUT) && !defined(OPENSSL_NO_DTLS)
+# define OSSL_USE_DTLS
+#endif
+
 #ifdef _WIN32
 #  define TO_SOCKET(s) _get_osfhandle(s)
 #else
@@ -32,6 +37,9 @@ VALUE mSSL;
 static VALUE eSSLError;
 static VALUE cSSLContext;
 VALUE cSSLSocket;
+#ifdef OSSL_USE_DTLS
+static VALUE cDTLSSocket;
+#endif
 
 static VALUE eSSLErrorWaitReadable;
 static VALUE eSSLErrorWaitWritable;
@@ -91,7 +99,7 @@ static const rb_data_type_t ossl_sslctx_type = {
 };
 
 static VALUE
-ossl_sslctx_s_alloc(VALUE klass)
+sslctx_alloc(VALUE klass, const SSL_METHOD *method)
 {
     SSL_CTX *ctx;
     long mode = 0 |
@@ -101,7 +109,7 @@ ossl_sslctx_s_alloc(VALUE klass)
     VALUE obj;
 
     obj = TypedData_Wrap_Struct(klass, &ossl_sslctx_type, 0);
-    ctx = SSL_CTX_new(TLS_method());
+    ctx = SSL_CTX_new(method);
     if (!ctx) {
         ossl_raise(eSSLError, "SSL_CTX_new");
     }
@@ -113,6 +121,33 @@ ossl_sslctx_s_alloc(VALUE klass)
 
     return obj;
 }
+
+static VALUE
+ossl_sslctx_s_alloc(VALUE klass)
+{
+    return sslctx_alloc(klass, TLS_method());
+}
+
+#ifdef OSSL_USE_DTLS
+/*
+ * call-seq:
+ *    SSLContext.dtls -> ctx
+ *
+ * Creates a new SSLContext for DTLS, for use with DTLSSocket.
+ *
+ * #min_version= and #max_version= take the DTLS versions, such as
+ * OpenSSL::SSL::DTLS1_2_VERSION or +:DTLS1_2+.
+ */
+static VALUE
+ossl_sslctx_s_dtls(VALUE klass)
+{
+    /* The SSL_METHOD is given to SSL_CTX_new(), so this cannot use .new */
+    VALUE obj = sslctx_alloc(klass, DTLS_method());
+
+    rb_obj_call_init(obj, 0, NULL);
+    return obj;
+}
+#endif
 
 static void ssl_unset_fd_if_closed(const SSL *ssl);
 
@@ -753,10 +788,10 @@ ossl_sslctx_setup(VALUE self)
     SSL_CTX *ctx;
     X509 *cert = NULL, *client_ca = NULL;
     EVP_PKEY *key = NULL;
-    char *ca_path = NULL, *ca_file = NULL;
+    const char *ca_path_cstr, *ca_file_cstr;
     int verify_mode;
     rb_len_t i;
-    VALUE val;
+    VALUE val, ca_file, ca_path;
 
     if(OBJ_FROZEN(self)) return Qnil;
     GetSSLCTX(self, ctx);
@@ -772,12 +807,37 @@ ossl_sslctx_setup(VALUE self)
     SSL_CTX_set_post_handshake_auth(ctx, 1);
 #endif
 
+    ca_file = rb_attr_get(self, id_i_ca_file);
+    ca_path = rb_attr_get(self, id_i_ca_path);
+
     val = rb_attr_get(self, id_i_cert_store);
     if (!NIL_P(val)) {
         X509_STORE *store = GetX509StorePtr(val); /* NO NEED TO DUP */
         SSL_CTX_set_cert_store(ctx, store);
         X509_STORE_up_ref(store);
+        if (!NIL_P(ca_file) || !NIL_P(ca_path)) {
+            rb_warn("setting ca_file or ca_path together with cert_store is"
+                    " deprecated; use OpenSSL::X509::Store#add_file or"
+                    " #add_path on the cert_store instead");
+        }
     }
+
+    if (!NIL_P(ca_file))
+        StringValue(ca_file);
+    if (!NIL_P(ca_path))
+        StringValue(ca_path);
+    ca_file_cstr = NIL_P(ca_file) ? NULL : StringValueCStr(ca_file);
+    ca_path_cstr = NIL_P(ca_path) ? NULL : StringValueCStr(ca_path);
+#ifdef HAVE_SSL_CTX_LOAD_VERIFY_FILE
+    if (ca_file_cstr && !SSL_CTX_load_verify_file(ctx, ca_file_cstr))
+        ossl_raise(eSSLError, "SSL_CTX_load_verify_file");
+    if (ca_path_cstr && !SSL_CTX_load_verify_dir(ctx, ca_path_cstr))
+        ossl_raise(eSSLError, "SSL_CTX_load_verify_dir");
+#else
+    if ((ca_file_cstr || ca_path_cstr) &&
+        !SSL_CTX_load_verify_locations(ctx, ca_file_cstr, ca_path_cstr))
+        ossl_raise(eSSLError, "SSL_CTX_load_verify_locations");
+#endif
 
     val = rb_attr_get(self, id_i_extra_chain_cert);
     if(!NIL_P(val)){
@@ -822,22 +882,6 @@ ossl_sslctx_setup(VALUE self)
             }
         }
     }
-
-    val = rb_attr_get(self, id_i_ca_file);
-    ca_file = NIL_P(val) ? NULL : StringValueCStr(val);
-    val = rb_attr_get(self, id_i_ca_path);
-    ca_path = NIL_P(val) ? NULL : StringValueCStr(val);
-#ifdef HAVE_SSL_CTX_LOAD_VERIFY_FILE
-    if (ca_file && !SSL_CTX_load_verify_file(ctx, ca_file))
-        ossl_raise(eSSLError, "SSL_CTX_load_verify_file");
-    if (ca_path && !SSL_CTX_load_verify_dir(ctx, ca_path))
-        ossl_raise(eSSLError, "SSL_CTX_load_verify_dir");
-#else
-    if (ca_file || ca_path) {
-        if (!SSL_CTX_load_verify_locations(ctx, ca_file, ca_path))
-            ossl_raise(eSSLError, "SSL_CTX_load_verify_locations");
-    }
-#endif
 
     val = rb_attr_get(self, id_i_verify_mode);
     verify_mode = NIL_P(val) ? SSL_VERIFY_NONE : NUM2INT(val);
@@ -942,6 +986,11 @@ parse_proto_version(VALUE str)
         { "TLS1_1", TLS1_1_VERSION },
         { "TLS1_2", TLS1_2_VERSION },
         { "TLS1_3", TLS1_3_VERSION },
+        { "DTLS1", DTLS1_VERSION },
+        { "DTLS1_2", DTLS1_2_VERSION },
+#ifdef DTLS1_3_VERSION /* OpenSSL 4.1 */
+        { "DTLS1_3", DTLS1_3_VERSION },
+#endif
     };
 
     if (NIL_P(str))
@@ -2777,6 +2826,60 @@ ossl_ssl_get_group(VALUE self)
 }
 #endif
 
+#ifdef OSSL_USE_DTLS
+/*
+ * call-seq:
+ *    ssl.event_timeout -> Float or nil
+ *
+ * Returns the number of seconds after which #handle_events should be called,
+ * or +nil+ if no timer is running.
+ *
+ * See also the man page SSL_get_event_timeout(3).
+ */
+static VALUE
+ossl_ssl_get_event_timeout(VALUE self)
+{
+    SSL *ssl;
+    struct timeval tv;
+    int is_infinite;
+
+    GetSSL(self, ssl);
+    if (!SSL_get_event_timeout(ssl, &tv, &is_infinite))
+        ossl_raise(eSSLError, "SSL_get_event_timeout");
+    if (is_infinite)
+        return Qnil;
+    return DBL2NUM((double)tv.tv_sec + (double)tv.tv_usec / 1000000.0);
+}
+
+/*
+ * call-seq:
+ *    ssl.handle_events -> nil
+ *
+ * Calls SSL_handle_events() once. If the timer reported by #event_timeout
+ * has expired, the messages that the peer has not answered are sent again.
+ *
+ * This method does not block. SSLError is raised if SSL_handle_events()
+ * fails, for example when the peer has not answered after a number of
+ * retransmissions.
+ *
+ * See also the man page SSL_handle_events(3).
+ */
+static VALUE
+ossl_ssl_handle_events(VALUE self)
+{
+    SSL *ssl;
+    int ret;
+
+    GetSSL(self, ssl);
+    ssl_call_begin(self);
+    ret = SSL_handle_events(ssl);
+    ssl_call_end(self);
+    if (!ret)
+        ossl_raise(eSSLError, "SSL_handle_events");
+    return Qnil;
+}
+#endif /* OSSL_USE_DTLS */
+
 /*
  * ossl_ssl_bio_meth
  */
@@ -2947,12 +3050,13 @@ bio_bread0(VALUE args_)
         args->ret = len;
     }
     else if (NIL_P(ret)) {
-#if OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)
+#if (OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)) || defined(OPENSSL_IS_AWSLC)
         /*
-         * Only needed for OpenSSL 3.x. OpenSSL 4.x will automatically handle
-         * it based on the return value of 0 in the BIO layer.
+         * Only needed for OpenSSL 3.x and AWS-LC. OpenSSL 4.x will
+         * automatically handle it based on the return value of 0 in the BIO
+         * layer.
          *
-         * OpenSSL 1.1.1, LibreSSL, and AWS-LC don't use BIO_eof().
+         * OpenSSL 1.1.1 and LibreSSL don't use BIO_eof().
          */
         BIO_set_flags(args->bio, BIO_FLAGS_IN_EOF);
 #endif
@@ -2987,7 +3091,7 @@ static long
 bio_ctrl(BIO *bio, int cmd, long larg, void *parg)
 {
     switch (cmd) {
-#if OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)
+#if (OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)) || defined(OPENSSL_IS_AWSLC)
       case BIO_CTRL_EOF:
         return BIO_test_flags(bio, BIO_FLAGS_IN_EOF) != 0;
 #endif
@@ -3049,6 +3153,9 @@ Init_ossl_ssl(void)
     cSSLContext = rb_define_class_under(mSSL, "SSLContext", rb_cObject);
     rb_define_alloc_func(cSSLContext, ossl_sslctx_s_alloc);
     rb_undef_method(cSSLContext, "initialize_copy");
+#ifdef OSSL_USE_DTLS
+    rb_define_singleton_method(cSSLContext, "dtls", ossl_sslctx_s_dtls, 0);
+#endif
 
     /*
      * Context certificate
@@ -3072,7 +3179,14 @@ Init_ossl_ssl(void)
     rb_attr(cSSLContext, rb_intern_const("client_ca"), 1, 1, Qfalse);
 
     /*
-     * The path to a file containing a PEM-format CA certificate
+     * The path to a file containing PEM-format CA certificates.
+     *
+     * This attribute is mutually exclusive with #cert_store. See also
+     * OpenSSL::X509::Store#add_file.
+     *
+     * Setting both is deprecated and will be rejected in a future version of
+     * Ruby/OpenSSL. Currently, the certificates are added to the supplied
+     * cert_store object.
      */
     rb_attr(cSSLContext, rb_intern_const("ca_file"), 1, 1, Qfalse);
 
@@ -3080,6 +3194,13 @@ Init_ossl_ssl(void)
      * The path to a directory containing CA certificates in PEM format.
      *
      * Files are looked up by subject's X509 name's hash value.
+     *
+     * This attribute is mutually exclusive with #cert_store. See also
+     * OpenSSL::X509::Store#add_path.
+     *
+     * Setting both is deprecated and will be rejected in a future version of
+     * Ruby/OpenSSL. Currently, the certificates are added to the supplied
+     * cert_store object.
      */
     rb_attr(cSSLContext, rb_intern_const("ca_path"), 1, 1, Qfalse);
 
@@ -3443,6 +3564,54 @@ Init_ossl_ssl(void)
     rb_define_method(cSSLSocket, "group", ossl_ssl_get_group, 0);
 #endif
 
+#ifdef OSSL_USE_DTLS
+    /*
+     * Document-class: OpenSSL::SSL::DTLSSocket
+     *
+     * An SSLSocket for DTLS. A DTLSSocket is the connection with one peer,
+     * and uses a context from SSLContext.dtls, which DTLSSocket.new creates
+     * if none is given. The underlying socket, typically a UDPSocket, must
+     * be connected to the peer, also for #accept.
+     *
+     *   ctx = OpenSSL::SSL::SSLContext.dtls
+     *   udp = UDPSocket.new
+     *   udp.connect("192.0.2.1", 4433)
+     *   ssl = OpenSSL::SSL::DTLSSocket.new(udp, ctx)
+     *   ssl.connect
+     *   ssl.syswrite("ping")
+     *   ssl.sysread(2048) #=> "pong"
+     *
+     * DTLSSocket and SSLContext.dtls require \OpenSSL 3.2 or later with DTLS
+     * enabled.
+     *
+     * == Retransmission
+     *
+     * The blocking methods call #handle_events while they wait for the
+     * underlying socket. A program that uses the non-blocking methods must
+     * call #handle_events when #event_timeout seconds have passed, also
+     * after the handshake:
+     *
+     *   loop do
+     *     case ssl.connect_nonblock(exception: false)
+     *     when :wait_readable
+     *       udp.wait_readable(ssl.event_timeout)
+     *     when :wait_writable
+     *       udp.wait_writable(ssl.event_timeout)
+     *     else
+     *       break
+     *     end
+     *     ssl.handle_events
+     *   end
+     *
+     * With DTLS 1.3, read from the DTLSSocket regularly even when no data is
+     * expected: the peer's acknowledgments and NewSessionTicket messages are
+     * only processed while reading.
+     */
+    cDTLSSocket = rb_define_class_under(mSSL, "DTLSSocket", cSSLSocket);
+    rb_define_method(cDTLSSocket, "event_timeout", ossl_ssl_get_event_timeout, 0);
+    rb_define_method(cDTLSSocket, "handle_events", ossl_ssl_handle_events, 0);
+#endif /* OSSL_USE_DTLS */
+
     rb_define_const(mSSL, "VERIFY_NONE", INT2NUM(SSL_VERIFY_NONE));
     rb_define_const(mSSL, "VERIFY_PEER", INT2NUM(SSL_VERIFY_PEER));
     rb_define_const(mSSL, "VERIFY_FAIL_IF_NO_PEER_CERT", INT2NUM(SSL_VERIFY_FAIL_IF_NO_PEER_CERT));
@@ -3530,9 +3699,11 @@ Init_ossl_ssl(void)
 #endif
 
     /* SSL_OP_* flags for DTLS */
-#if 0
     rb_define_const(mSSL, "OP_NO_QUERY_MTU", UINT64T2NUM(SSL_OP_NO_QUERY_MTU));
+#ifdef SSL_OP_COOKIE_EXCHANGE /* missing in AWS-LC */
     rb_define_const(mSSL, "OP_COOKIE_EXCHANGE", UINT64T2NUM(SSL_OP_COOKIE_EXCHANGE));
+#endif
+#ifdef SSL_OP_CISCO_ANYCONNECT /* missing in AWS-LC */
     rb_define_const(mSSL, "OP_CISCO_ANYCONNECT", UINT64T2NUM(SSL_OP_CISCO_ANYCONNECT));
 #endif
 
@@ -3588,6 +3759,14 @@ Init_ossl_ssl(void)
     rb_define_const(mSSL, "TLS1_2_VERSION", INT2NUM(TLS1_2_VERSION));
     /* TLS 1.3 */
     rb_define_const(mSSL, "TLS1_3_VERSION", INT2NUM(TLS1_3_VERSION));
+    /* DTLS 1.0 */
+    rb_define_const(mSSL, "DTLS1_VERSION", INT2NUM(DTLS1_VERSION));
+    /* DTLS 1.2 */
+    rb_define_const(mSSL, "DTLS1_2_VERSION", INT2NUM(DTLS1_2_VERSION));
+#ifdef DTLS1_3_VERSION /* OpenSSL 4.1 */
+    /* DTLS 1.3 */
+    rb_define_const(mSSL, "DTLS1_3_VERSION", INT2NUM(DTLS1_3_VERSION));
+#endif
 
     sym_wait_readable = ID2SYM(rb_intern_const("wait_readable"));
     sym_wait_writable = ID2SYM(rb_intern_const("wait_writable"));

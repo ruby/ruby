@@ -226,11 +226,13 @@ module Bundler
     #   to be updated or true if all gems should be updated
     # @param lockfile [Pathname] Path to Gemfile.lock
     # @return [Bundler::Definition]
-    def definition(unlock = nil, lockfile = default_lockfile)
+    def definition(unlock = nil, lockfile = :default)
       @definition = nil if unlock
       @definition ||= begin
         configure
-        Definition.build(default_gemfile, lockfile, unlock)
+        gemfile = default_gemfile
+        lockfile = SharedHelpers.default_lockfile(gemfile) if lockfile == :default
+        Definition.build(gemfile, lockfile, unlock)
       end
     end
 

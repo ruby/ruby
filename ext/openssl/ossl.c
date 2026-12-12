@@ -1273,7 +1273,7 @@ ossl_crypto_fixed_length_secure_compare(VALUE dummy, VALUE str1, VALUE str2)
  *   mldsa_key = OpenSSL::PKey.read(File.read('mldsa65_server_key.pem'))
  *   # RSA server certificate and key
  *   rsa_cert = OpenSSL::X509::Certificate.new(File.read('rsa_server_cert.pem'))
- *   rsa_key = OpenSSL::PKey::RSA.new(File.read('rsa_server_key.pem'))
+ *   rsa_key = OpenSSL::PKey.read(File.read('rsa_server_key.pem'))
  *
  *   context = OpenSSL::SSL::SSLContext.new
  *   context.add_certificate(mldsa_cert, mldsa_key)

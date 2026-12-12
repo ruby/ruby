@@ -3077,6 +3077,14 @@ class TestString < Test::Unit::TestCase
     assert_nil(s.slice!(/l+$/, obj))
   end
 
+  def test_slice_bang_to_int_freezes_receiver
+    s = S("abc")
+    obj = Object.new
+    obj.define_singleton_method(:to_int) { s.freeze; 1 }
+    assert_raise(FrozenError) { s.slice!(obj) }
+    assert_equal(S("abc"), s)
+  end
+
   def test_slice_bang_middle_updates_coderange
     # Removing bytes after the start kept the receiver's old coderange, so an
     # ASCII-only result was not eql?-consistent with its hash.
@@ -5724,6 +5732,12 @@ class TestString2 < TestString
       s = S2.new(encoded, encoding: "UTF-8", capacity: 207)
       s << "y" * 207
       assert_equal(size + 207, s.bytesize, enc.name)
+    end
+  end
+
+  def test_singleton_new
+    assert_raise TypeError do
+      @cls.new.singleton_class.new
     end
   end
 

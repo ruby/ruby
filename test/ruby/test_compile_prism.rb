@@ -341,6 +341,21 @@ module Prism
       assert_prism_eval("::CPWN = 1")
     end
 
+    def test_shareable_constant_interpolated_string
+      %w[literal experimental_copy experimental_everything].each do |mode|
+        source = "# shareable_constant_value: #{mode}\n" + <<~'RUBY'
+          scope = Module.new
+          value = 1
+          scope::A = "v#{value}"
+          scope::B = "v#{value}"
+          scope
+        RUBY
+        scope = RubyVM::InstructionSequence.compile_prism(source).eval
+        assert Ractor.shareable?(scope::A), mode
+        assert_equal mode == "literal", scope::A.equal?(scope::B), mode
+      end
+    end
+
     def test_ConstantPathAndWriteNode
       assert_prism_eval("Prism::CPAWN = 1; Prism::CPAWN &&= 2")
       assert_prism_eval("Prism::CPAWN &&= 1")
@@ -583,6 +598,53 @@ module Prism
       assert_prism_eval('"foo #{to_s} baz"')
     end
 
+    def test_string_result_in_interpolation
+      [
+        'flag ? "x" : "y"',
+        'flag ? "x" : value',
+        'flag ? begin "x" end : "y"',
+        'if flag then __FILE__ elsif value then "x" else "y" end',
+        'unless flag then "x" else "y" end',
+        '"x" && "y" || __FILE__',
+        'begin __FILE__ end',
+        '; __FILE__',
+      ].each do |expression|
+        compare_instruction_sequences('"prefix#{' + expression + '}suffix"')
+      end
+    end
+
+    def test_literal_content_in_interpolation
+      parts = 'a#{""}#{begin "b" end}#{"c" "d"}#{; ""}#{value}z'
+      [
+        %("#{parts}"), %(:"#{parts}"), "%x[#{parts}]", "/#{parts}/",
+        "%W[#{parts}]", "%I[#{parts}]", "if /#{parts}/ then 1 end"
+      ].each do |literal|
+        compare_instruction_sequences("value = 1; #{literal}")
+      end
+    end
+
+    def test_adjacent_interpolated_strings
+      compare_instruction_sequences('"left#{value}" "#{"middle"}" "#{value}right"')
+      compare_instruction_sequences('"#{value}" ""')
+    end
+
+    def test_single_interpolation_in_symbol_and_command
+      compare_instruction_sequences(':"#{value}"')
+      compare_instruction_sequences('%I[#{value}]')
+      compare_instruction_sequences('%x[#{value}]')
+    end
+
+    def test_folded_symbol_encoding
+      source = "# coding: binary\n" + ':"\xff#{""}\u30cd"'
+      message = %r{string literal encodings differ \(ASCII-8BIT / UTF-8\)}
+      assert_raise_with_message(SyntaxError, message) { RubyVM::InstructionSequence.compile_parsey(source) }
+      assert_raise_with_message(SyntaxError, message) { RubyVM::InstructionSequence.compile_prism(source) }
+
+      source = "# coding: binary\n" + ':"\xff#{; ""}\u30cd"'
+      iseq = RubyVM::InstructionSequence.compile_prism(source)
+      assert_raise(Encoding::CompatibilityError) { iseq.eval }
+    end
+
     def test_EmbeddedVariableNode
       assert_prism_eval('class Prism::TestCompilePrism; @pit = 1; "#@pit"; end')
       assert_prism_eval('class Prism::TestCompilePrism; @@pit = 1; "#@@pit"; end')
@@ -603,6 +665,25 @@ module Prism
       assert_prism_eval('a = "abc".dup.force_encoding("US-ASCII"); /#{a}/u.encoding')
       assert_prism_eval('a = "abc".dup.force_encoding("US-ASCII"); /#{a}#{a}/u.encoding')
       assert_prism_eval('a = "abc".dup.force_encoding("US-ASCII"); /#{a} z/u.encoding')
+    end
+
+    def test_folded_regexp_interpolation
+      compare_instruction_sequences('/p#{begin "x" end}q/')
+      compare_instruction_sequences('if /#{"x"}/o then :match end')
+      compare_instruction_sequences(<<~'RUBY')
+        /#{value}#{
+          "x"
+        }suffix/
+      RUBY
+    end
+
+    def test_regexp_escape_split_by_heredoc
+      compare_instruction_sequences(<<~'RUBY')
+        [<<TEXT, /\u{41
+        heredoc body
+        TEXT
+        42}#{value}/]
+      RUBY
     end
 
     def test_InterpolatedStringNode
@@ -682,6 +763,15 @@ module Prism
       assert_prism_eval(<<~RUBY)
         def self.`(command) = command * 2
         `echo \#{"100"}`
+      RUBY
+    end
+
+    def test_literal_content_in_command_heredoc
+      assert_prism_eval(<<~'RUBY')
+        def self.`(command) = [command, command.frozen?]
+        <<~`COMMAND`
+          echo#{""}
+        COMMAND
       RUBY
     end
 

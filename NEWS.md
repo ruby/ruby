@@ -42,6 +42,11 @@ Note: We're only listing outstanding class updates.
       never called.
     * `RHASH_TBL` is deprecated.  [[Feature #22232]]
 
+* AbstractMethodError
+
+    * A new exception class, for calls to unimplemented abstract methods.
+      [[Feature #18915]]
+
 * Array
 
     * `Array#index`, `Array#find_index`, and `Array#rindex` accept an
@@ -58,7 +63,7 @@ Note: We're only listing outstanding class updates.
     * `Dir.glob` supports `***/` for recursive matching that follows
       directory symbolic links, stopping at links to ancestor directories.
       [[Feature #17548]]
-    * `Dir.mkdir` and `Dir.rmdir` accept a `recursive:` keyword to make or
+    * `Dir.mkdir` and `Dir.rmdir` accept a `parents:` keyword to make or
       remove parent directories.  [[Feature #22312]]
 
 * ENV
@@ -69,8 +74,8 @@ Note: We're only listing outstanding class updates.
 
 * File
 
-    * `File.unlink` and `File.delete` accept a `recursive:` keyword to remove
-      remove entries at the paths.  [[Feature #22312]]
+    * `File.unlink` and `File.delete` accept a `recursive:` keyword to
+      remove directories and their contents.  [[Feature #22312]]
 
 * Fiber::Scheduler
 
@@ -217,6 +222,8 @@ Note: We're only listing outstanding class updates.
       and is the writer for `String#bit_get`. [[Feature #22549]]
     * `String#bit_index` finds the next bit of a given value.
       [[Feature #22482]]
+    * Update Unicode to Version 18.0.0 and Emoji Version 18.0.
+      [[Feature #22010]] (also applies to Regexp)
     * `String#tr` now accept a Hash for multi-character replacement.
       [[Feature #22238]]
 
@@ -236,6 +243,14 @@ Note: We're only listing outstanding class updates.
 
 ## Stdlib updates
 
+* OpenSSL
+
+    * `OpenSSL::PKey::PKey#encapsulate` and `OpenSSL::PKey::PKey#decapsulate`
+      are added for key encapsulation mechanisms.  With OpenSSL 3.5 or
+      later, they work with the post-quantum ML-KEM.  [[GH-openssl #1062]]
+    * `OpenSSL::HPKE` is added for Hybrid Public Key Encryption (RFC 9180).
+      It requires OpenSSL 3.2 or later.  [[GH-openssl #1061]]
+
 * Psych
 
     * An experimental libfyaml backend has been added.  It is only
@@ -251,6 +266,16 @@ Note: We're only listing outstanding class updates.
       `Method#syntax_tree` and others return its nodes.  Its API may change
       between Ruby minor versions; use the `prism` gem unless you need the
       parser of the running interpreter.  [[Bug #22379]]
+
+* RubyGems
+
+    * Gems can be signed with the post-quantum ML-DSA.  `gem cert --build`
+      creates an ML-DSA-65 key by default, or an RSA key when OpenSSL does
+      not support ML-DSA, and `gem cert -A` also accepts `ML-DSA-44` and
+      `ML-DSA-87`.  Installing such gems with `-P` requires OpenSSL 3.5 or
+      later.  [[GH-rubygems #9697]] [[GH-rubygems #10174]]
+    * RubyGems and Bundler accept an ML-DSA client certificate in
+      `ssl_client_cert`.  [[GH-rubygems #9615]] [[GH-rubygems #9637]]
 
 * Shellwords
 
@@ -273,8 +298,8 @@ releases.
 
 ### The following bundled gems are promoted from default gems.
 
-* prism 2.1.0
-  * 1.7.0 to [v1.8.0][prism-v1.8.0], [v1.8.1][prism-v1.8.1], [v1.9.0][prism-v1.9.0], [v2.0.0.rc1][prism-v2.0.0.rc1], [v2.0.0.rc2][prism-v2.0.0.rc2], [v2.0.0][prism-v2.0.0], [v2.1.0][prism-v2.1.0]
+* prism 2.3.0
+  * 1.7.0 to [v1.8.0][prism-v1.8.0], [v1.8.1][prism-v1.8.1], [v1.9.0][prism-v1.9.0], [v2.0.0.rc1][prism-v2.0.0.rc1], [v2.0.0.rc2][prism-v2.0.0.rc2], [v2.0.0][prism-v2.0.0], [v2.1.0][prism-v2.1.0], [v2.2.0][prism-v2.2.0], [v2.3.0][prism-v2.3.0]
 * tsort 0.2.0
 * win32-registry 0.1.2
 
@@ -288,32 +313,32 @@ They are still available on rubygems.org and can be installed with
 
 ### The following default gems are updated.
 
-* RubyGems 4.1.1
-  * 4.0.3 to [v4.0.4][RubyGems-v4.0.4], [v4.0.5][RubyGems-v4.0.5], [v4.0.6][RubyGems-v4.0.6], [v4.0.7][RubyGems-v4.0.7], [v4.0.8][RubyGems-v4.0.8], [v4.0.9][RubyGems-v4.0.9], [v4.0.10][RubyGems-v4.0.10], [v4.0.11][RubyGems-v4.0.11], [v4.0.12][RubyGems-v4.0.12], [v4.0.13][RubyGems-v4.0.13], [v4.0.14][RubyGems-v4.0.14], [v4.0.15][RubyGems-v4.0.15], [v4.0.16][RubyGems-v4.0.16], [v4.0.17][RubyGems-v4.0.17], [v4.0.18][RubyGems-v4.0.18], [v4.0.19][RubyGems-v4.0.19], [v4.0.20][RubyGems-v4.0.20], [v4.0.21][RubyGems-v4.0.21], [v4.0.22][RubyGems-v4.0.22], [v4.0.23][RubyGems-v4.0.23], [v4.0.24][RubyGems-v4.0.24], [v4.0.25][RubyGems-v4.0.25], [v4.1.0.beta1][RubyGems-v4.1.0.beta1], [v4.1.0.beta2][RubyGems-v4.1.0.beta2], [v4.1.0.beta3][RubyGems-v4.1.0.beta3], [v4.1.0][RubyGems-v4.1.0], [v4.1.1][RubyGems-v4.1.1]
-* bundler 4.1.1
-  * 4.0.3 to [v4.0.4][bundler-v4.0.4], [v4.0.5][bundler-v4.0.5], [v4.0.6][bundler-v4.0.6], [v4.0.7][bundler-v4.0.7], [v4.0.8][bundler-v4.0.8], [v4.0.9][bundler-v4.0.9], [v4.0.10][bundler-v4.0.10], [v4.0.11][bundler-v4.0.11], [v4.0.12][bundler-v4.0.12], [v4.0.13][bundler-v4.0.13], [v4.0.14][bundler-v4.0.14], [v4.0.15][bundler-v4.0.15], [v4.0.16][bundler-v4.0.16], [v4.0.17][bundler-v4.0.17], [v4.0.18][bundler-v4.0.18], [v4.0.19][bundler-v4.0.19], [v4.0.20][bundler-v4.0.20], [v4.0.21][bundler-v4.0.21], [v4.0.22][bundler-v4.0.22], [v4.0.23][bundler-v4.0.23], [v4.0.24][bundler-v4.0.24], [v4.0.25][bundler-v4.0.25], [v4.1.0.beta1][bundler-v4.1.0.beta1], [v4.1.0.beta2][bundler-v4.1.0.beta2], [v4.1.0.beta3][bundler-v4.1.0.beta3], [v4.1.0][bundler-v4.1.0], [v4.1.1][bundler-v4.1.1]
-* date 3.6.0
-  * 3.5.1 to [v3.6.0][date-v3.6.0]
+* RubyGems 4.1.2
+  * 4.0.3 to [v4.0.4][RubyGems-v4.0.4], [v4.0.5][RubyGems-v4.0.5], [v4.0.6][RubyGems-v4.0.6], [v4.0.7][RubyGems-v4.0.7], [v4.0.8][RubyGems-v4.0.8], [v4.0.9][RubyGems-v4.0.9], [v4.0.10][RubyGems-v4.0.10], [v4.0.11][RubyGems-v4.0.11], [v4.0.12][RubyGems-v4.0.12], [v4.0.13][RubyGems-v4.0.13], [v4.0.14][RubyGems-v4.0.14], [v4.0.15][RubyGems-v4.0.15], [v4.0.16][RubyGems-v4.0.16], [v4.0.17][RubyGems-v4.0.17], [v4.0.18][RubyGems-v4.0.18], [v4.0.19][RubyGems-v4.0.19], [v4.0.20][RubyGems-v4.0.20], [v4.0.21][RubyGems-v4.0.21], [v4.0.22][RubyGems-v4.0.22], [v4.0.23][RubyGems-v4.0.23], [v4.0.24][RubyGems-v4.0.24], [v4.0.25][RubyGems-v4.0.25], [v4.1.0.beta1][RubyGems-v4.1.0.beta1], [v4.1.0.beta2][RubyGems-v4.1.0.beta2], [v4.1.0.beta3][RubyGems-v4.1.0.beta3], [v4.1.0][RubyGems-v4.1.0], [v4.1.1][RubyGems-v4.1.1], [v4.1.2][RubyGems-v4.1.2]
+* bundler 4.1.2
+  * 4.0.3 to [v4.0.4][bundler-v4.0.4], [v4.0.5][bundler-v4.0.5], [v4.0.6][bundler-v4.0.6], [v4.0.7][bundler-v4.0.7], [v4.0.8][bundler-v4.0.8], [v4.0.9][bundler-v4.0.9], [v4.0.10][bundler-v4.0.10], [v4.0.11][bundler-v4.0.11], [v4.0.12][bundler-v4.0.12], [v4.0.13][bundler-v4.0.13], [v4.0.14][bundler-v4.0.14], [v4.0.15][bundler-v4.0.15], [v4.0.16][bundler-v4.0.16], [v4.0.17][bundler-v4.0.17], [v4.0.18][bundler-v4.0.18], [v4.0.19][bundler-v4.0.19], [v4.0.20][bundler-v4.0.20], [v4.0.21][bundler-v4.0.21], [v4.0.22][bundler-v4.0.22], [v4.0.23][bundler-v4.0.23], [v4.0.24][bundler-v4.0.24], [v4.0.25][bundler-v4.0.25], [v4.1.0.beta1][bundler-v4.1.0.beta1], [v4.1.0.beta2][bundler-v4.1.0.beta2], [v4.1.0.beta3][bundler-v4.1.0.beta3], [v4.1.0][bundler-v4.1.0], [v4.1.1][bundler-v4.1.1], [v4.1.2][bundler-v4.1.2]
+* date 3.7.0
+  * 3.5.1 to [v3.6.0][date-v3.6.0], [v3.7.0][date-v3.7.0]
 * delegate 0.7.0
   * 0.6.1 to [v0.7.0][delegate-v0.7.0]
-* digest 3.3.0
-  * 3.2.1 to [v3.3.0][digest-v3.3.0]
+* digest 3.3.1
+  * 3.2.1 to [v3.3.0][digest-v3.3.0], [v3.3.1][digest-v3.3.1]
 * erb 6.1.0
   * 6.0.1 to [v6.0.1.1][erb-v6.0.1.1], [v6.0.2][erb-v6.0.2], [v6.0.3][erb-v6.0.3], [v6.0.4][erb-v6.0.4], [v6.0.5][erb-v6.0.5], [v6.0.6][erb-v6.0.6], [v6.0.7][erb-v6.0.7]
 * error_highlight 0.7.2
-* etc 1.5.0
-  * 1.4.6 to [v1.5.0][etc-v1.5.0]
+* etc 1.5.1
+  * 1.4.6 to [v1.5.0][etc-v1.5.0], [v1.5.1][etc-v1.5.1]
 * fileutils 1.8.1
   * 1.8.0 to [v1.8.1][fileutils-v1.8.1]
-* io-console 0.9.5
-  * 0.8.2 to [v0.9.0][io-console-v0.9.0], [v0.9.1][io-console-v0.9.1], [v0.9.2][io-console-v0.9.2], [v0.9.3][io-console-v0.9.3], [v0.9.4][io-console-v0.9.4], [v0.9.5][io-console-v0.9.5]
+* io-console 0.9.6
+  * 0.8.2 to [v0.9.0][io-console-v0.9.0], [v0.9.1][io-console-v0.9.1], [v0.9.2][io-console-v0.9.2], [v0.9.3][io-console-v0.9.3], [v0.9.4][io-console-v0.9.4], [v0.9.5][io-console-v0.9.5], [v0.9.6][io-console-v0.9.6]
 * io-wait 999.999.999
 * ipaddr 1.3.1
   * 1.2.8 to [v1.2.9][ipaddr-v1.2.9], [v1.3.0][ipaddr-v1.3.0], [v1.3.1][ipaddr-v1.3.1]
 * json 3.2.0
   * 2.18.0 to [v2.18.1][json-v2.18.1], [v2.18.2][json-v2.18.2], [v2.18.3][json-v2.18.3], [v2.18.4][json-v2.18.4], [v2.18.5][json-v2.18.5], [v2.19.0][json-v2.19.0], [v2.19.1][json-v2.19.1], [v2.19.2][json-v2.19.2], [v2.19.3][json-v2.19.3], [v2.19.4][json-v2.19.4], [v2.19.5][json-v2.19.5], [v2.19.6][json-v2.19.6], [v2.19.7][json-v2.19.7], [v2.19.8][json-v2.19.8], [v2.19.9][json-v2.19.9], [v2.20.0][json-v2.20.0], [v2.21.0][json-v2.21.0], [v2.21.2][json-v2.21.2], [v3.0.0.rc1][json-v3.0.0.rc1], [v3.0.0][json-v3.0.0], [v3.0.1][json-v3.0.1], [v3.0.2][json-v3.0.2], [v3.1.0][json-v3.1.0], [v3.2.0][json-v3.2.0]
-* net-http 0.10.0
-  * 0.9.1 to [v0.10.0][net-http-v0.10.0]
+* net-http 0.11.0
+  * 0.9.1 to [v0.10.0][net-http-v0.10.0], [v0.11.0][net-http-v0.11.0]
 * net-protocol 0.4.0
   * 0.2.2 to [v0.3.0][net-protocol-v0.3.0], [v0.4.0][net-protocol-v0.4.0]
 * open3 0.3.1
@@ -324,16 +349,17 @@ They are still available on rubygems.org and can be installed with
   * 0.6.3 to [v0.6.4][pp-v0.6.4]
 * prettyprint 0.2.1
   * 0.2.0 to [v0.2.1][prettyprint-v0.2.1]
-* psych 5.5.2
-  * 5.3.1 to [v5.4.0][psych-v5.4.0], [v5.5.0][psych-v5.5.0]
-* resolv 0.8.1
-  * 0.7.0 to [v0.7.1][resolv-v0.7.1], [v0.7.2][resolv-v0.7.2], [v0.8.0][resolv-v0.8.0], [v0.8.1][resolv-v0.8.1]
+* psych 5.5.3
+  * 5.3.1 to [v5.4.0][psych-v5.4.0], [v5.5.0][psych-v5.5.0], [v5.5.1][psych-v5.5.1], [v5.5.2][psych-v5.5.2], [v5.5.3][psych-v5.5.3]
+* resolv 0.8.2
+  * 0.7.0 to [v0.7.1][resolv-v0.7.1], [v0.7.2][resolv-v0.7.2], [v0.8.0][resolv-v0.8.0], [v0.8.1][resolv-v0.8.1], [v0.8.2][resolv-v0.8.2]
 * shellwords 0.3.0
   * 0.2.2 to [v0.3.0][shellwords-v0.3.0]
 * stringio 3.2.1.dev
 * strscan 3.1.9.dev
   * 3.1.6 to [v3.1.7][strscan-v3.1.7], [v3.1.8][strscan-v3.1.8]
-* syntax_suggest 3.0.0
+* syntax_suggest 3.1.0
+  * 2.0.2 to [v3.1.0][syntax_suggest-v3.1.0]
 * tempfile 0.3.2
   * 0.3.1 to [v0.3.2][tempfile-v0.3.2]
 * time 0.5.0
@@ -342,34 +368,42 @@ They are still available on rubygems.org and can be installed with
   * 0.6.0 to [v0.6.1][timeout-v0.6.1]
 * tmpdir 0.3.2
   * 0.3.1 to [v0.3.2][tmpdir-v0.3.2]
-* uri 1.1.2
-  * 1.1.1 to [v1.1.2][uri-v1.1.2]
-* zlib 3.3.0
-  * 3.2.2 to [v3.2.3][zlib-v3.2.3], [v3.2.4][zlib-v3.2.4], [v3.3.0][zlib-v3.3.0]
+* un 0.4.0
+  * 0.3.0 to [v0.4.0][un-v0.4.0]
+* uri 1.1.3
+  * 1.1.1 to [v1.1.2][uri-v1.1.2], [v1.1.3][uri-v1.1.3]
+* zlib 3.3.1
+  * 3.2.2 to [v3.2.3][zlib-v3.2.3], [v3.2.4][zlib-v3.2.4], [v3.3.0][zlib-v3.3.0], [v3.3.1][zlib-v3.3.1]
 
 ### The following bundled gems are updated.
 
 * minitest 6.1.0
-* power_assert 3.1.0
-  * 3.0.1 to [v3.1.0][power_assert-v3.1.0]
+* power_assert 3.1.1
+  * 3.0.1 to [v3.1.0][power_assert-v3.1.0], [v3.1.1][power_assert-v3.1.1]
 * rake 13.4.2
   * 13.3.1 to [v13.4.0][rake-v13.4.0], [v13.4.1][rake-v13.4.1], [v13.4.2][rake-v13.4.2]
-* test-unit 3.7.9
-  * 3.7.5 to [3.7.6][test-unit-3.7.6], [3.7.7][test-unit-3.7.7], [3.7.8][test-unit-3.7.8], [3.7.9][test-unit-3.7.9]
-* rss 0.3.3
-  * 0.3.2 to [0.3.3][rss-0.3.3]
-* net-imap 0.6.8
-  * 0.6.2 to [v0.6.3][net-imap-v0.6.3], [v0.6.4][net-imap-v0.6.4], [v0.6.4.1][net-imap-v0.6.4.1], [v0.6.5][net-imap-v0.6.5], [v0.6.6][net-imap-v0.6.6], [v0.6.7][net-imap-v0.6.7], [v0.6.8][net-imap-v0.6.8]
+* test-unit 3.8.0
+  * 3.7.5 to [3.7.6][test-unit-3.7.6], [3.7.7][test-unit-3.7.7], [3.7.8][test-unit-3.7.8], [3.7.9][test-unit-3.7.9], [3.8.0][test-unit-3.8.0]
+* rexml 3.4.7
+  * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6], [v3.4.7][rexml-v3.4.7]
+* rss 0.3.4
+  * 0.3.2 to [0.3.3][rss-0.3.3], [0.3.4][rss-0.3.4]
+* net-imap 0.6.9
+  * 0.6.2 to [v0.6.3][net-imap-v0.6.3], [v0.6.4][net-imap-v0.6.4], [v0.6.4.1][net-imap-v0.6.4.1], [v0.6.5][net-imap-v0.6.5], [v0.6.6][net-imap-v0.6.6], [v0.6.7][net-imap-v0.6.7], [v0.6.8][net-imap-v0.6.8], [v0.6.9][net-imap-v0.6.9]
 * net-smtp 0.5.2
   * 0.5.1 to [v0.5.2][net-smtp-v0.5.2]
 * rbs 4.2.0
   * 3.10.0 to [v3.10.1][rbs-v3.10.1], [v3.10.2][rbs-v3.10.2], [v3.10.3][rbs-v3.10.3], [v3.10.4][rbs-v3.10.4], [v4.0.0.dev.1][rbs-v4.0.0.dev.1], [v4.0.0.dev.2][rbs-v4.0.0.dev.2], [v4.0.0.dev.3][rbs-v4.0.0.dev.3], [v4.0.0.dev.4][rbs-v4.0.0.dev.4], [v4.0.0.dev.5][rbs-v4.0.0.dev.5], [v4.0.0][rbs-v4.0.0], [v4.0.1.dev.1][rbs-v4.0.1.dev.1], [v4.0.1.dev.2][rbs-v4.0.1.dev.2], [v4.0.1][rbs-v4.0.1], [v4.0.2][rbs-v4.0.2], [v4.0.3][rbs-v4.0.3], [v4.1.0.pre.1][rbs-v4.1.0.pre.1], [v4.1.0.pre.2][rbs-v4.1.0.pre.2], [v4.1.0][rbs-v4.1.0], [v4.1.1.pre.1][rbs-v4.1.1.pre.1], [v4.1.1][rbs-v4.1.1], [v4.1.2][rbs-v4.1.2], [v4.1.3][rbs-v4.1.3], [v4.2.0.pre.1][rbs-v4.2.0.pre.1], [v4.2.0][rbs-v4.2.0]
 * typeprof 0.33.2
+* debug 1.11.2
+  * 1.11.1 to [v1.11.2][debug-v1.11.2]
 * mutex_m 0.3.0
 * bigdecimal 4.1.3
   * 4.0.1 to [v4.1.0][bigdecimal-v4.1.0], [v4.1.1][bigdecimal-v4.1.1], [v4.1.2][bigdecimal-v4.1.2], [v4.1.3][bigdecimal-v4.1.3]
 * resolv-replace 0.2.0
   * 0.1.1 to [v0.2.0][resolv-replace-v0.2.0]
+* drb 2.3.0
+  * 2.2.3 to [v2.3.0][drb-v2.3.0]
 * nkf 0.3.0
   * 0.2.0 to [v0.3.0][nkf-v0.3.0]
 * syslog 0.4.0
@@ -828,6 +862,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #17056]: https://bugs.ruby-lang.org/issues/17056
 [Feature #17548]: https://bugs.ruby-lang.org/issues/17548
 [Feature #18439]: https://bugs.ruby-lang.org/issues/18439
+[Feature #18915]: https://bugs.ruby-lang.org/issues/18915
 [Feature #20163]: https://bugs.ruby-lang.org/issues/20163
 [Feature #21277]: https://bugs.ruby-lang.org/issues/21277
 [Feature #21390]: https://bugs.ruby-lang.org/issues/21390
@@ -842,6 +877,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #21932]: https://bugs.ruby-lang.org/issues/21932
 [Feature #21951]: https://bugs.ruby-lang.org/issues/21951
 [Feature #21981]: https://bugs.ruby-lang.org/issues/21981
+[Feature #22010]: https://bugs.ruby-lang.org/issues/22010
 [Feature #22097]: https://bugs.ruby-lang.org/issues/22097
 [Feature #22118]: https://bugs.ruby-lang.org/issues/22118
 [Feature #22135]: https://bugs.ruby-lang.org/issues/22135
@@ -869,7 +905,13 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Misc #22180]: https://bugs.ruby-lang.org/issues/22180
 [PR #17201]: https://github.com/ruby/ruby/pull/17201
 [PR #19333]: https://github.com/ruby/ruby/pull/19333
+[GH-openssl #1061]: https://github.com/ruby/openssl/pull/1061
+[GH-openssl #1062]: https://github.com/ruby/openssl/pull/1062
 [GH-psych #805]: https://github.com/ruby/psych/pull/805
+[GH-rubygems #9615]: https://github.com/ruby/rubygems/pull/9615
+[GH-rubygems #9637]: https://github.com/ruby/rubygems/pull/9637
+[GH-rubygems #9697]: https://github.com/ruby/rubygems/pull/9697
+[GH-rubygems #10174]: https://github.com/ruby/rubygems/pull/10174
 [prism-v1.8.0]: https://github.com/ruby/prism/releases/tag/v1.8.0
 [prism-v1.8.1]: https://github.com/ruby/prism/releases/tag/v1.8.1
 [prism-v1.9.0]: https://github.com/ruby/prism/releases/tag/v1.9.0
@@ -877,6 +919,8 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [prism-v2.0.0.rc2]: https://github.com/ruby/prism/releases/tag/v2.0.0.rc2
 [prism-v2.0.0]: https://github.com/ruby/prism/releases/tag/v2.0.0
 [prism-v2.1.0]: https://github.com/ruby/prism/releases/tag/v2.1.0
+[prism-v2.2.0]: https://github.com/ruby/prism/releases/tag/v2.2.0
+[prism-v2.3.0]: https://github.com/ruby/prism/releases/tag/v2.3.0
 [RubyGems-v4.0.4]: https://github.com/ruby/rubygems/releases/tag/v4.0.4
 [RubyGems-v4.0.5]: https://github.com/ruby/rubygems/releases/tag/v4.0.5
 [RubyGems-v4.0.6]: https://github.com/ruby/rubygems/releases/tag/v4.0.6
@@ -904,6 +948,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [RubyGems-v4.1.0.beta3]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta3
 [RubyGems-v4.1.0]: https://github.com/ruby/rubygems/releases/tag/v4.1.0
 [RubyGems-v4.1.1]: https://github.com/ruby/rubygems/releases/tag/v4.1.1
+[RubyGems-v4.1.2]: https://github.com/ruby/rubygems/releases/tag/v4.1.2
 [bundler-v4.0.4]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.4
 [bundler-v4.0.5]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.5
 [bundler-v4.0.6]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.6
@@ -931,9 +976,12 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [bundler-v4.1.0.beta3]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta3
 [bundler-v4.1.0]: https://github.com/ruby/rubygems/releases/tag/v4.1.0
 [bundler-v4.1.1]: https://github.com/ruby/rubygems/releases/tag/v4.1.1
+[bundler-v4.1.2]: https://github.com/ruby/rubygems/releases/tag/v4.1.2
 [date-v3.6.0]: https://github.com/ruby/date/releases/tag/v3.6.0
+[date-v3.7.0]: https://github.com/ruby/date/releases/tag/v3.7.0
 [delegate-v0.7.0]: https://github.com/ruby/delegate/releases/tag/v0.7.0
 [digest-v3.3.0]: https://github.com/ruby/digest/releases/tag/v3.3.0
+[digest-v3.3.1]: https://github.com/ruby/digest/releases/tag/v3.3.1
 [erb-v6.0.1.1]: https://github.com/ruby/erb/releases/tag/v6.0.1.1
 [erb-v6.0.2]: https://github.com/ruby/erb/releases/tag/v6.0.2
 [erb-v6.0.3]: https://github.com/ruby/erb/releases/tag/v6.0.3
@@ -942,6 +990,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [erb-v6.0.6]: https://github.com/ruby/erb/releases/tag/v6.0.6
 [erb-v6.0.7]: https://github.com/ruby/erb/releases/tag/v6.0.7
 [etc-v1.5.0]: https://github.com/ruby/etc/releases/tag/v1.5.0
+[etc-v1.5.1]: https://github.com/ruby/etc/releases/tag/v1.5.1
 [fileutils-v1.8.1]: https://github.com/ruby/fileutils/releases/tag/v1.8.1
 [io-console-v0.9.0]: https://github.com/ruby/io-console/releases/tag/v0.9.0
 [io-console-v0.9.1]: https://github.com/ruby/io-console/releases/tag/v0.9.1
@@ -949,6 +998,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [io-console-v0.9.3]: https://github.com/ruby/io-console/releases/tag/v0.9.3
 [io-console-v0.9.4]: https://github.com/ruby/io-console/releases/tag/v0.9.4
 [io-console-v0.9.5]: https://github.com/ruby/io-console/releases/tag/v0.9.5
+[io-console-v0.9.6]: https://github.com/ruby/io-console/releases/tag/v0.9.6
 [ipaddr-v1.2.9]: https://github.com/ruby/ipaddr/releases/tag/v1.2.9
 [ipaddr-v1.3.0]: https://github.com/ruby/ipaddr/releases/tag/v1.3.0
 [ipaddr-v1.3.1]: https://github.com/ruby/ipaddr/releases/tag/v1.3.1
@@ -977,6 +1027,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [json-v3.1.0]: https://github.com/ruby/json/releases/tag/v3.1.0
 [json-v3.2.0]: https://github.com/ruby/json/releases/tag/v3.2.0
 [net-http-v0.10.0]: https://github.com/ruby/net-http/releases/tag/v0.10.0
+[net-http-v0.11.0]: https://github.com/ruby/net-http/releases/tag/v0.11.0
 [net-protocol-v0.3.0]: https://github.com/ruby/net-protocol/releases/tag/v0.3.0
 [net-protocol-v0.4.0]: https://github.com/ruby/net-protocol/releases/tag/v0.4.0
 [open3-v0.3.0]: https://github.com/ruby/open3/releases/tag/v0.3.0
@@ -987,22 +1038,31 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [prettyprint-v0.2.1]: https://github.com/ruby/prettyprint/releases/tag/v0.2.1
 [psych-v5.4.0]: https://github.com/ruby/psych/releases/tag/v5.4.0
 [psych-v5.5.0]: https://github.com/ruby/psych/releases/tag/v5.5.0
+[psych-v5.5.1]: https://github.com/ruby/psych/releases/tag/v5.5.1
+[psych-v5.5.2]: https://github.com/ruby/psych/releases/tag/v5.5.2
+[psych-v5.5.3]: https://github.com/ruby/psych/releases/tag/v5.5.3
 [resolv-v0.7.1]: https://github.com/ruby/resolv/releases/tag/v0.7.1
 [resolv-v0.7.2]: https://github.com/ruby/resolv/releases/tag/v0.7.2
 [resolv-v0.8.0]: https://github.com/ruby/resolv/releases/tag/v0.8.0
 [resolv-v0.8.1]: https://github.com/ruby/resolv/releases/tag/v0.8.1
+[resolv-v0.8.2]: https://github.com/ruby/resolv/releases/tag/v0.8.2
 [shellwords-v0.3.0]: https://github.com/ruby/shellwords/releases/tag/v0.3.0
 [strscan-v3.1.7]: https://github.com/ruby/strscan/releases/tag/v3.1.7
 [strscan-v3.1.8]: https://github.com/ruby/strscan/releases/tag/v3.1.8
+[syntax_suggest-v3.1.0]: https://github.com/ruby/syntax_suggest/releases/tag/v3.1.0
 [tempfile-v0.3.2]: https://github.com/ruby/tempfile/releases/tag/v0.3.2
 [time-v0.5.0]: https://github.com/ruby/time/releases/tag/v0.5.0
 [timeout-v0.6.1]: https://github.com/ruby/timeout/releases/tag/v0.6.1
 [tmpdir-v0.3.2]: https://github.com/ruby/tmpdir/releases/tag/v0.3.2
+[un-v0.4.0]: https://github.com/ruby/un/releases/tag/v0.4.0
 [uri-v1.1.2]: https://github.com/ruby/uri/releases/tag/v1.1.2
+[uri-v1.1.3]: https://github.com/ruby/uri/releases/tag/v1.1.3
 [zlib-v3.2.3]: https://github.com/ruby/zlib/releases/tag/v3.2.3
 [zlib-v3.2.4]: https://github.com/ruby/zlib/releases/tag/v3.2.4
 [zlib-v3.3.0]: https://github.com/ruby/zlib/releases/tag/v3.3.0
+[zlib-v3.3.1]: https://github.com/ruby/zlib/releases/tag/v3.3.1
 [power_assert-v3.1.0]: https://github.com/ruby/power_assert/releases/tag/v3.1.0
+[power_assert-v3.1.1]: https://github.com/ruby/power_assert/releases/tag/v3.1.1
 [rake-v13.4.0]: https://github.com/ruby/rake/releases/tag/v13.4.0
 [rake-v13.4.1]: https://github.com/ruby/rake/releases/tag/v13.4.1
 [rake-v13.4.2]: https://github.com/ruby/rake/releases/tag/v13.4.2
@@ -1010,7 +1070,12 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [test-unit-3.7.7]: https://github.com/test-unit/test-unit/releases/tag/3.7.7
 [test-unit-3.7.8]: https://github.com/test-unit/test-unit/releases/tag/3.7.8
 [test-unit-3.7.9]: https://github.com/test-unit/test-unit/releases/tag/3.7.9
+[test-unit-3.8.0]: https://github.com/test-unit/test-unit/releases/tag/3.8.0
+[rexml-v3.4.5]: https://github.com/ruby/rexml/releases/tag/v3.4.5
+[rexml-v3.4.6]: https://github.com/ruby/rexml/releases/tag/v3.4.6
+[rexml-v3.4.7]: https://github.com/ruby/rexml/releases/tag/v3.4.7
 [rss-0.3.3]: https://github.com/ruby/rss/releases/tag/0.3.3
+[rss-0.3.4]: https://github.com/ruby/rss/releases/tag/0.3.4
 [net-imap-v0.6.3]: https://github.com/ruby/net-imap/releases/tag/v0.6.3
 [net-imap-v0.6.4]: https://github.com/ruby/net-imap/releases/tag/v0.6.4
 [net-imap-v0.6.4.1]: https://github.com/ruby/net-imap/releases/tag/v0.6.4.1
@@ -1018,6 +1083,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [net-imap-v0.6.6]: https://github.com/ruby/net-imap/releases/tag/v0.6.6
 [net-imap-v0.6.7]: https://github.com/ruby/net-imap/releases/tag/v0.6.7
 [net-imap-v0.6.8]: https://github.com/ruby/net-imap/releases/tag/v0.6.8
+[net-imap-v0.6.9]: https://github.com/ruby/net-imap/releases/tag/v0.6.9
 [net-smtp-v0.5.2]: https://github.com/ruby/net-smtp/releases/tag/v0.5.2
 [rbs-v3.10.1]: https://github.com/ruby/rbs/releases/tag/v3.10.1
 [rbs-v3.10.2]: https://github.com/ruby/rbs/releases/tag/v3.10.2
@@ -1043,11 +1109,13 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [rbs-v4.1.3]: https://github.com/ruby/rbs/releases/tag/v4.1.3
 [rbs-v4.2.0.pre.1]: https://github.com/ruby/rbs/releases/tag/v4.2.0.pre.1
 [rbs-v4.2.0]: https://github.com/ruby/rbs/releases/tag/v4.2.0
+[debug-v1.11.2]: https://github.com/ruby/debug/releases/tag/v1.11.2
 [bigdecimal-v4.1.0]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.0
 [bigdecimal-v4.1.1]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.1
 [bigdecimal-v4.1.2]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.2
 [bigdecimal-v4.1.3]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.3
 [resolv-replace-v0.2.0]: https://github.com/ruby/resolv-replace/releases/tag/v0.2.0
+[drb-v2.3.0]: https://github.com/ruby/drb/releases/tag/v2.3.0
 [nkf-v0.3.0]: https://github.com/ruby/nkf/releases/tag/v0.3.0
 [syslog-v0.4.0]: https://github.com/ruby/syslog/releases/tag/v0.4.0
 [csv-v3.3.6]: https://github.com/ruby/csv/releases/tag/v3.3.6

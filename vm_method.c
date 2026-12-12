@@ -330,8 +330,10 @@ rb_clear_constant_cache_for_id_i(st_data_t ic, st_data_t arg)
     return ST_CONTINUE;
 }
 
+// Clear the inline constant caches for `id`. `klass` is the class or module where the constant
+// was defined, removed, or changed, or Qfalse if unknown.
 void
-rb_clear_constant_cache_for_id(ID id)
+rb_clear_constant_cache_for_id_in(ID id, VALUE klass)
 {
     VALUE lookup_result;
     rb_vm_t *vm = GET_VM();
@@ -353,7 +355,13 @@ rb_clear_constant_cache_for_id(ID id)
     }
 
     rb_yjit_constant_state_changed(id);
-    rb_zjit_constant_state_changed(id);
+    rb_zjit_constant_state_changed(id, klass);
+}
+
+void
+rb_clear_constant_cache_for_id(ID id)
+{
+    rb_clear_constant_cache_for_id_in(id, Qfalse);
 }
 
 static void
@@ -1140,6 +1148,7 @@ rb_method_definition_set(const rb_method_entry_t *me, rb_method_definition_t *de
                     method_cref = vm_cref_new_toplevel(GET_EC()); /* TODO: can we reuse? */
                 }
 
+                rb_vm_cref_make_shareable(method_cref);
                 RB_OBJ_WRITE(me, &def->body.iseq.cref, method_cref);
                 return;
             }

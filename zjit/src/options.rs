@@ -47,11 +47,12 @@ pub type InlineBudget = usize;
 /// Default --zjit-inline-max-iterations
 pub const DEFAULT_INLINE_MAX_ITERATIONS: InlineDepth = 10;
 /// Inlining nesting depth. Shared by `FrameState::depth` and the
-/// `inline_max_iterations` cap: the inliner adds at most one level per
-/// fixed-point iteration, so the maximum reachable depth equals
-/// `inline_max_iterations` and the two share this exact domain. A `usize`
-/// because depth is consumed as a JITFrame stack-slot index and as a term in
-/// native stack size computations, where every consumer is already `usize`.
+/// `inline_max_iterations` cap: the inliner adds at most two levels per
+/// fixed-point iteration (a method, and a literal block that may throw, inlined
+/// in the same iteration as the method that yields to it), so the maximum
+/// reachable depth is twice `inline_max_iterations`. A `usize` because depth is
+/// consumed as a JITFrame stack-slot index and as a term in native stack size
+/// computations, where every consumer is already `usize`.
 pub type InlineDepth = usize;
 
 /// Number of calls to start profiling YARV instructions.
@@ -743,6 +744,13 @@ pub fn set_num_profiles(num_profiles: NumProfiles) {
 pub fn set_mem_bytes(mem_bytes: usize) {
     rb_zjit_prepare_options();
     unsafe { OPTIONS.as_mut().unwrap().mem_bytes = mem_bytes; }
+}
+
+/// Set --zjit-exec-mem-size for testing. It's used to force OOM in tests.
+#[cfg(test)]
+pub fn set_exec_mem_bytes(exec_mem_bytes: usize) {
+    rb_zjit_prepare_options();
+    unsafe { OPTIONS.as_mut().unwrap().exec_mem_bytes = exec_mem_bytes; }
 }
 
 /// Enable --zjit-stats for testing

@@ -100,5 +100,5 @@ assert_equal 'ok', %q{
   rescue NotImplementedError
   end
   :ok
-}, '[Bug #20670]'
+}, '[Bug #20670]' unless ENV["RUBYCI_OPENBSD"] == "1"
 

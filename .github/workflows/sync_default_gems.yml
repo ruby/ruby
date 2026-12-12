@@ -1,7 +1,7 @@
 name: Sync default gems
 
 env:
-  DEFAULT_GEM_SYNC_ENABLED: true
+  DEFAULT_GEM_SYNC_ENABLED: false
 
 on:
   workflow_dispatch:

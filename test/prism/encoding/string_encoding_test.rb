@@ -129,6 +129,7 @@ module Ruby::Prism
     def test_incompatible_encodings_in_string_interpolation
       [
         '"\u3042#{"\xD4"}"',
+        ':"\u3042#{"\xD4"}"',
         '"#{"\u3042"}#{"\xD4";}"',
         '"\u3042#{begin "\xD4" end}"',
         '/#{"\u3042#{"\xD4"}"}/',

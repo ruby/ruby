@@ -14,7 +14,8 @@ module Bundler
     ALL_RUBY_VERSIONS = [*18..27, *30..34, *40..41].freeze
     KNOWN_MINOR_VERSIONS = ALL_RUBY_VERSIONS.map {|v| v.digits.reverse.join(".") }.freeze
     KNOWN_MAJOR_VERSIONS = ALL_RUBY_VERSIONS.map {|v| v.digits.last.to_s }.uniq.freeze
-    PLATFORM_MAP = {
+
+    platforms = {
       ruby: [Gem::Platform::RUBY, CurrentRuby::ALL_RUBY_VERSIONS],
       mri: [Gem::Platform::RUBY, CurrentRuby::ALL_RUBY_VERSIONS],
       rbx: [Gem::Platform::RUBY],
@@ -26,7 +27,8 @@ module Bundler
       mswin64: [Gem::Platform::MSWIN64, CurrentRuby::ALL_RUBY_VERSIONS - [18]],
       mingw: [Gem::Platform::UNIVERSAL_MINGW, CurrentRuby::ALL_RUBY_VERSIONS],
       x64_mingw: [Gem::Platform::UNIVERSAL_MINGW, CurrentRuby::ALL_RUBY_VERSIONS - [18, 19]],
-    }.each_with_object({}) do |(platform, spec), hash|
+    }
+    PLATFORM_MAP = platforms.each_with_object({}) do |(platform, spec), hash|
       hash[platform] = spec[0]
       spec[1]&.each {|version| hash[:"#{platform}_#{version}"] = spec[0] }
     end.freeze
@@ -74,7 +76,7 @@ module Bundler
         RUBY_VERSION.start_with?("#{version}.")
       end
 
-      PLATFORM_MAP.keys.each do |platform|
+      platforms.each_key do |platform|
         define_method(:"#{platform}_#{trimmed_version}?") do
           send(:"#{platform}?") && send(:"on_#{trimmed_version}?")
         end

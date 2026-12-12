@@ -47,6 +47,13 @@ eoyml
       assert_equal expected, doc
     end
 
+    def test_quoted_string
+      expected = { "a" => "x", "<<" => { "a" => "y" } }
+      assert_equal expected, Psych.load("a: x\n'<<': { a: y }\n")
+      assert_equal expected, Psych.load("a: x\n\"<<\": { a: y }\n")
+      assert_equal expected, Psych.load('{"a": "x", "<<": {"a": "y"}}')
+    end
+
     def test_mergekey_with_object
       s = <<-eoyml
 foo: &foo

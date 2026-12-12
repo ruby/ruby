@@ -73,6 +73,16 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_monitor_non_port
+    assert_ractor(<<~'RUBY')
+      r = Ractor.current
+      [Object.new, nil, 1, r].each do |obj|
+        assert_raise(TypeError) { r.monitor(obj) }
+        assert_raise(TypeError) { r.unmonitor(obj) }
+      end
+    RUBY
+  end
+
   def test_shareability_of_iseq_proc
     assert_raise Ractor::IsolationError do
       foo = []
@@ -185,6 +195,36 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_super_to_attr_methods_from_ractors
+    assert_ractor(<<~'RUBY', timeout: 30)
+      iterations = 200_000
+
+      module SuperToAttrMethods
+        attr_reader :foo
+        attr_writer :bar
+      end
+
+      class SuperToAttrMethodsChild
+        include SuperToAttrMethods
+        def initialize = @foo = 1
+        def foo = super
+        def bar=(v)
+          super
+        end
+      end
+
+      4.times.map do
+        Ractor.new(iterations) do |iterations|
+          obj = SuperToAttrMethodsChild.new
+          iterations.times do |i|
+            obj.bar = i
+            raise "foo returned #{obj.foo.inspect}" unless obj.foo == 1
+          end
+        end
+      end.each(&:value)
+    RUBY
+  end
+
   def test_shareable_proc_argument_forward
     assert_ractor(<<~'RUBY')
       def foo(*a) = a
@@ -192,6 +232,216 @@ class TestRactor < Test::Unit::TestCase
 
       pr = bar(1, 2)
       assert_equal([1, 2], pr.call)
+    RUBY
+  end
+
+  def test_shareable_proc_unshareable_outer_variable_message
+    assert_ractor(<<~'RUBY')
+      obj = Object.new
+      def obj.inspect = raise("must not be called")
+      e = assert_raise(Ractor::IsolationError) do
+        Ractor.shareable_proc { obj }
+      end
+      assert_equal("cannot make a shareable Proc because it can refer to" \
+                   " an unshareable instance of Object from variable 'obj'",
+                   e.message)
+    RUBY
+  end
+
+  # A cref created by instance_exec on an unshareable receiver is published to other
+  # Ractors through a method defined under it.  Another Ractor's cref may point at it
+  # after the method is gone, so the owner's local GC must not free it.
+  def test_cref_published_by_method_outlives_method
+    assert_ractor(<<~'RUBY', timeout: 60)
+      eval <<~'SETUP'
+        CrefPublishedByMethod = Class.new
+        Object.new.instance_exec do
+          CrefPublishedByMethod.class_eval do
+            def foo
+              x = Object.new
+              x.instance_exec { def self.bar = Module.nesting }
+              x
+            end
+          end
+        end
+        $inst = Ractor.make_shareable(CrefPublishedByMethod.new.freeze)
+      SETUP
+
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |pt|
+        obj = eval('Ractor.receive.__send__(:foo)')
+        pt << :ready
+        Ractor.receive
+        2000.times.map { obj.bar }.last
+      end
+      r << $inst
+      $inst = nil
+      port.receive
+
+      eval('CrefPublishedByMethod.remove_method(:foo)')
+      3.times { GC.start }
+      keep = []
+      400.times { keep << Array.new(20_000) { "aaaaaaaa".dup }; keep.shift if keep.size > 40 }
+      r << :go
+      assert_equal [], r.value
+    RUBY
+  end
+
+  # Same as above, with the cref published through an isolated Proc's env.
+  def test_cref_published_by_shareable_proc_outlives_proc
+    assert_ractor(<<~'RUBY', timeout: 60)
+      $pr = eval(<<~'SETUP')
+        Object.new.instance_exec do
+          Ractor.shareable_proc(self: nil) do
+            x = Object.new
+            x.instance_exec { def self.bar = Module.nesting }
+            x
+          end
+        end
+      SETUP
+
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |pt|
+        obj = eval('Ractor.receive.call')
+        pt << :ready
+        Ractor.receive
+        2000.times.map { obj.bar }.last
+      end
+      r << $pr
+      $pr = nil
+      port.receive
+
+      3.times { GC.start }
+      keep = []
+      400.times { keep << Array.new(20_000) { "aaaaaaaa".dup }; keep.shift if keep.size > 40 }
+      r << :go
+      assert_equal [], r.value
+    RUBY
+  end
+
+  # Proc#refined memoizes its recipe, which holds the crefs, in a VM-wide map.  When the
+  # map lives in another objspace, only the recipe keeps the crefs alive.
+  def test_cref_held_by_proc_refined_recipe_outlives_local_gc
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module RefinedInRactor
+        refine(String) { def hi = :hi }
+      end
+      Ractor.make_shareable(RefinedInRactor)
+
+      assert_equal :hi, Object.new.instance_exec { proc { "y".hi } }.refined(RefinedInRactor).call
+
+      r = Ractor.new do
+        once = eval('-> { Object.new.instance_exec { proc { "x".hi } }.refined(RefinedInRactor).call }')
+        first = once.()
+        keep = []
+        200.times { keep << Array.new(20_000) { "aaaaaaaa".dup }; keep.shift if keep.size > 20 }
+        keep = nil
+        Ractor.receive
+        3.times { GC.start }
+        [first, once.()]
+      end
+      r << :go
+      assert_equal [:hi, :hi], r.value
+    RUBY
+  end
+
+  # A Proc#refined made by one Ractor and called by another runs under the recipe's
+  # crefs, so they must have been made shareable.
+  def test_proc_refined_from_another_ractor_uses_shareable_crefs
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module RefinedAcrossRactors
+        refine(String) { def hi = :hi }
+      end
+      Ractor.make_shareable(RefinedAcrossRactors)
+      RefinedProc = Ractor.make_shareable(
+        Object.new.instance_exec { Ractor.shareable_proc { ["x".hi, Module.nesting] } }.refined(RefinedAcrossRactors))
+      3.times { GC.start }
+      r = Ractor.new { 100.times.map { RefinedProc.call }.last }
+      assert_equal [:hi, []], r.value
+    RUBY
+  end
+
+  # `using` inside a shareable Proc replaces the cref in its shared env.  Another Ractor's
+  # cref may point at the replaced one, so its owner's local GC must not free it.
+  def test_cref_replaced_by_using_in_shareable_proc_outlives_local_gc
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module UsingInRactor
+        refine(String) { def hi = :hi }
+      end
+      Ractor.make_shareable(UsingInRactor)
+      module UsingHolder; end
+
+      PR = eval(<<~'SETUP')
+        Object.new.instance_exec do
+          Ractor.shareable_proc(self: UsingHolder) do |u|
+            using UsingInRactor if u
+            Object.new.instance_exec { proc { Module.nesting } }
+          end
+        end
+      SETUP
+
+      eval('PR.(true)')
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |pt|
+        q = eval('PR.(false)')
+        pt << :ready
+        Ractor.receive
+        2000.times.map { q.call }.last
+      end
+      port.receive
+      eval('PR.(true)')
+      3.times { GC.start }
+      keep = []
+      400.times { keep << Array.new(20_000) { "aaaaaaaa".dup }; keep.shift if keep.size > 40 }
+      r << :go
+      assert_equal [], r.value
+    RUBY
+  end
+
+  # A cref inherits its parent's refinements table, so a Ractor running under a
+  # published cref puts the owner's table in its own crefs, and publishes it again
+  # if it defines a method there.
+  def test_refinements_of_published_cref_used_from_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module RefinedAcrossCrefs
+        refine(String) { def r = :refined }
+      end
+      module RefinedAcrossCrefs2
+        refine(String) { def r2 = :r2 }
+      end
+      Ractor.make_shareable(RefinedAcrossCrefs)
+      Ractor.make_shareable(RefinedAcrossCrefs2)
+
+      using RefinedAcrossCrefs
+      module CrefRefinementsHolder
+        def self.run = Object.new.instance_eval { "x".r }
+        def self.publish = Class.new.class_eval { def z = "x".r; new.z }
+      end
+      def cref_refinements_toplevel = "x".r
+      using RefinedAcrossCrefs2
+      def cref_refinements_toplevel2 = ["x".r, "x".r2]
+
+      r = Ractor.new do
+        [CrefRefinementsHolder.run, CrefRefinementsHolder.publish,
+         cref_refinements_toplevel, cref_refinements_toplevel2]
+      end
+      assert_equal [:refined, :refined, :refined, [:refined, :r2]], r.value
+      GC.start
+    RUBY
+  end
+
+  # A refine block's cref uses its module's activated refinements table, which later
+  # refine calls add to after methods under it have been published.
+  def test_refine_block_refinements_from_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module RefineBlockAcrossRactors
+        refine(String) { def a = b; def c = Object.new.instance_eval { "z".b } }
+        refine(String) { def b = :b }
+      end
+      Ractor.make_shareable(RefineBlockAcrossRactors)
+      using RefineBlockAcrossRactors
+      r = Ractor.new { ["x".a, "x".c, Class.new { def m = "y".a; self }.new.m] }
+      assert_equal [:b, :b, :b], r.value
     RUBY
   end
 
@@ -346,6 +596,24 @@ class TestRactor < Test::Unit::TestCase
       10.times { |i| Foo.class_variable_set(:"@@bar#{i}", i) }
 
       assert_equal(Foo.foo, 1)
+    RUBY
+  end
+
+  def test_class_variable_set_on_included_module_then_compact
+    # Under multi-Ractor, rb_cvar_set replaces the module's cvc_tbl with a dup.
+    # ICLASSes used to keep an unmarked alias to the old table, which compaction
+    # then dereferenced after the table was freed.
+    assert_ractor(<<~'RUBY')
+      modules = Array.new(1000) { Module.new }
+      modules.each { |m| m.class_variable_set(:@@a, 1) }
+      classes = modules.map { |m| Class.new { include m } }
+      modules.each { |m| m.class_variable_set(:@@b, 2) }
+
+      GC.start
+      Process.warmup
+      Process.warmup
+
+      assert_equal([1, 2], [classes.last.class_variable_get(:@@a), classes.last.class_variable_get(:@@b)])
     RUBY
   end
 
@@ -639,6 +907,9 @@ class TestRactor < Test::Unit::TestCase
       assert_copy Set[+"a", [+"b"], {+"c" => Set[+"d"]}]
       assert_copy Set[1].compare_by_identity
       assert_copy Class.new(Set)[1, 2]
+      # A copy drops the singleton class, like #dup, but must still find Set's entry.
+      assert_copy Set[1, 2].tap(&:singleton_class)
+      assert_copy Set[1, 2].extend(Comparable)
       assert_equal true, echo(Set[1].compare_by_identity).compare_by_identity?
       set = Set[Ractor::Port.new, Ractor::Port.new]   # Marshal cannot carry a Port
       assert_equal set.to_a, echo(set).to_a
@@ -1376,7 +1647,7 @@ class TestRactor < Test::Unit::TestCase
 
   def test_ractor_new_raises_isolation_error_if_unshareable_outer_variables_are_accessed
     assert_ractor(<<~'RUBY')
-      assert_raise_with_message(Ractor::IsolationError, /unshareable object \[\]/) do
+      assert_raise_with_message(Ractor::IsolationError, /unshareable instance of Array/) do
         list = []
         Ractor.new { list }
       end
@@ -1938,7 +2209,22 @@ class TestRactor < Test::Unit::TestCase
   # An exception out of the walk's callback longjmps through the mark function.  The mark
   # redirect has to be restored on the way out: if it leaks, the next real GC hands its
   # marking to obj_traverse instead of marking, and the heap is corrupted.
-  def test_make_shareable_data_child_freeze_can_raise
+  # A StandardError from #freeze is rescued inside the callback, so raise one that isn't.
+  def test_make_shareable_data_child_freeze_raise_exception
+    raiser = Class.new do
+      def freeze
+        raise Exception, "boom"
+      end
+    end
+    10.times do
+      set = Set.new([raiser.new])
+      assert_raise_with_message(Exception, "boom") { Ractor.make_shareable(set) }
+      refute Ractor.shareable?(set), "despite raising, the Set became shareable"
+    end
+    GC.start
+  end
+
+  def test_make_shareable_data_child_freeze_raise_runtime_error
     raiser = Class.new do
       def freeze
         raise "boom"
@@ -1946,25 +2232,14 @@ class TestRactor < Test::Unit::TestCase
     end
     10.times do
       set = Set.new([raiser.new])
-      assert_raise_with_message(RuntimeError, "boom") { Ractor.make_shareable(set) }
+      e = assert_raise_with_message(Ractor::Error, /raised calling #freeze/) { Ractor.make_shareable(set) }
+      assert_instance_of RuntimeError, e.cause
+      assert_equal "boom", e.cause.message
       refute Ractor.shareable?(set), "despite raising, the Set became shareable"
     end
     GC.start
   end
 
-  def assert_make_shareable(obj)
-    refute Ractor.shareable?(obj), "object was already shareable"
-    Ractor.make_shareable(obj)
-    assert Ractor.shareable?(obj), "object didn't become shareable"
-  end
-
-  def assert_unshareable(obj, msg=nil, exception: Ractor::IsolationError)
-    refute Ractor.shareable?(obj), "object is already shareable"
-    assert_raise_with_message(exception, msg) do
-      Ractor.make_shareable(obj)
-    end
-    refute Ractor.shareable?(obj), "despite raising, object became shareable"
-  end
   # $~ can hold the MatchData that a move hollows out in place.  The husk keeps
   # the old RMatch body, so a later match must allocate instead of reusing it
   # (a reused husk stays frozen and keeps its Ractor::MovedObject shape).
@@ -2511,5 +2786,593 @@ class TestRactor < Test::Unit::TestCase
       assert_equal ["sub"], r_copy_note
       GC.verify_internal_consistency
     RUBY
+  end
+
+  def test_error_includes_ivar
+    obj = Class.new do
+      def initialize
+        @unshareable = -> {}
+      end
+    end.new
+    assert_unshareable(obj, detailed_message: /from @unshareable on an instance of #<Class:/)
+  end
+
+  def test_error_includes_array_index
+    assert_unshareable([0, -> {}], detailed_message: /from Array element at index 1/)
+  end
+
+  def test_error_includes_hash_key_and_value
+    assert_unshareable({ unshareable: -> {} }, detailed_message: /from Hash value at key :unshareable/)
+  end
+
+  def test_error_includes_hash_unshareable_key
+    assert_unshareable({ -> {} => true }, detailed_message: /from Hash key \x23<Proc:0x[[:xdigit:]]+ #{Regexp.quote(__FILE__)}:#{__LINE__}/)
+  end
+
+  def test_shareable_p_does_not_call_inspect_on_hash_key
+    no_inspect_key = Class.new { undef_method :inspect }.new.freeze
+    refute Ractor.shareable?({ no_inspect_key => +"mutable" }.freeze)
+
+    bad_inspect_key = Class.new do
+      def inspect = raise "should not inspect"
+    end.new.freeze
+    refute Ractor.shareable?({ bad_inspect_key => +"mutable" }.freeze)
+  end
+
+  def test_error_chain_falls_back_when_hash_key_inspect_fails
+    bad_key = Class.new do
+      def inspect = raise "inspect boom"
+    end.new.freeze
+    e = assert_unshareable({ bad_key => Mutex.new }, exception: Ractor::Error)
+    assert_match(/from Hash value at key \x23<\x23<Class:/, e.detailed_message)
+
+    no_inspect_key = Class.new { undef_method :inspect }.new.freeze
+    e2 = assert_unshareable({ no_inspect_key => Mutex.new }, exception: Ractor::Error)
+    assert_match(/from Hash value at key \x23<\x23<Class:/, e2.detailed_message)
+
+    e3 = assert_unshareable({ String => Mutex.new }, exception: Ractor::Error)
+    assert_match(/from Hash value at key String$/, e3.detailed_message)
+  end
+
+  def test_error_chain_falls_back_when_proc_inspect_fails
+    x = [+"mutable"].freeze
+    pr = nil.instance_exec { -> { x } }
+    def pr.inspect = raise "inspect boom"
+    e = assert_unshareable([pr], /\Acannot make a shareable Proc because it can refer to an unshareable instance of /)
+    assert_match(/from variable 'x' captured by \x23<Proc:/, e.detailed_message)
+
+    pr2 = nil.instance_exec { y = 1; cb = -> { y }; y = 2; cb }
+    def pr2.inspect = raise "inspect boom"
+    e2 = assert_unshareable([pr2], /'y' may be reassigned/)
+    assert_match(/\n  from \x23<Proc:/, e2.detailed_message)
+  end
+
+  def test_error_chain_escapes_nul_in_temporary_class_name
+    klass = Class.new
+    klass.set_temporary_name("a\0b")
+    obj = klass.new
+    obj.instance_variable_set(:@m, Mutex.new)
+    e = assert_unshareable([obj], exception: Ractor::Error)
+    assert_match(/from @m on an instance of a\\0b/, e.detailed_message)
+
+    e2 = assert_unshareable({ klass.new.freeze => Mutex.new }, exception: Ractor::Error)
+    assert_match(/from Hash value at key \x23<a\\0b:0x/, e2.detailed_message)
+
+    e3 = assert_unshareable(klass.new.instance_exec { -> {} })
+    assert_match(/from block's self \(an instance of a\\0b\)/, e3.detailed_message)
+  end
+
+  def test_error_chain_handles_internal_ivar_ids
+    err = NameError.new("msg", :x, receiver: Mutex.new)
+    e = assert_unshareable([err], exception: Ractor::Error)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_equal "  from an instance of NameError", lines[0]
+    assert_equal "  from Array element at index 0", lines[1]
+  end
+
+  def test_error_includes_hash_default_proc
+    h = Hash.new {}
+    assert_unshareable(h, detailed_message: /from Hash default proc/)
+  end
+
+  # The message must name the unshareable default value, not the Hash we were
+  # asked to make shareable (whose #inspect does not even show the default).
+  def test_error_includes_hash_default_value
+    h = Hash.new(Mutex.new)
+    assert_unshareable(h, /\Acan not make shareable object for #<Thread::Mutex:/,
+                       detailed_message: /from Hash default value/, exception: Ractor::Error)
+  end
+
+  # Traversal must stop at the first unshareable object: walking the remaining
+  # siblings appends a second chain, reports the wrong object, and freezes
+  # objects that were never reported.
+  def test_error_chain_stops_at_first_failure
+    a = [-> {}]
+    b = [-> {}]
+    e = assert_unshareable(Set.new([a, b]), /\AProc's self is not shareable/)
+    assert_equal 1, e.detailed_message.scan("from Array element at index 0").size
+    assert_equal 1, [a, b].count(&:frozen?)
+  end
+
+  S = Struct.new(:member)
+  def test_error_includes_struct_member
+    s = S.new(-> {})
+    assert_unshareable(s, detailed_message: /from member :member on an instance of TestRactor::S \(a Struct\)/)
+  end
+
+  D = Data.define(:member)
+  def test_error_includes_data_member
+    d = D.new(-> {})
+    e = assert_unshareable(d, detailed_message: /from member :member on an instance of TestRactor::D$/)
+    refute_match(/\(a Struct\)/, e.detailed_message)
+  end
+
+  def test_error_includes_captured_outer_variable_chain
+    pr = nil.instance_exec do
+      x = [+"mutable"].freeze
+      -> { x }
+    end
+    e = assert_unshareable([pr], /\Acannot make a shareable Proc because it can refer to an unshareable instance of /)
+    refute_match(/\n  from /, e.message)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_equal "  from Array element at index 0", lines[0]
+    assert_match(/\A  from variable 'x' captured by \x23<Proc:/, lines[1])
+    assert_equal "  from Array element at index 0", lines[2]
+  end
+
+  def test_error_chain_does_not_repeat_cycle_through_captured_outer_variable
+    app = Object.new
+    cb = nil.instance_exec { -> { app } }
+    app.instance_variable_set(:@cb, cb)
+
+    e = assert_unshareable([app], /\Acannot make a shareable Proc because it can refer to an unshareable instance of /)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_equal 3, lines.size
+    assert_match(/\A  from variable 'app' captured by \x23<Proc:/, lines[0])
+    assert_equal "  from @cb on an instance of Object", lines[1]
+    assert_equal "  from Array element at index 0", lines[2]
+  end
+
+  def test_error_includes_reassigned_outer_variable_proc_chain
+    pr = nil.instance_exec do
+      x = 1
+      cb = -> { x }
+      x = 2
+      cb
+    end
+    e = assert_unshareable([pr], /'x' may be reassigned/)
+    refute_match(/\n  from /, e.message)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_match(/\A  from \x23<Proc:/, lines[0])
+    assert_equal "  from Array element at index 0", lines[1]
+  end
+
+  def test_shareable_proc_error_puts_chain_in_detailed_message_only
+    self_arg = [+"mutable"].freeze
+    e1 = assert_raise(Ractor::IsolationError) do
+      Ractor.shareable_proc(self: self_arg) {}
+    end
+    refute_match(/\n  from /, e1.message)
+    assert_match(/from Array element at index 0/, e1.detailed_message)
+
+    captured = [+"mutable"].freeze
+    e2 = assert_raise(Ractor::IsolationError) do
+      Ractor.shareable_proc { captured }
+    end
+    refute_match(/\n  from /, e2.message)
+    assert_match(/from Array element at index 0\n  from variable 'captured' captured by \x23<Proc:/, e2.detailed_message)
+  end
+
+  def test_error_includes_block_self
+    pr = -> {}
+    assert_unshareable(pr, detailed_message: /from block's self \(an instance of #{self.class.name}\)/)
+  end
+
+  def test_error_splices_block_self_chain
+    pr = [+"mutable"].freeze.instance_exec { -> {} }
+    e = assert_unshareable([pr])
+    assert_equal ["  from Array element at index 0",
+                  "  from block's self (an instance of Array)",
+                  "  from Array element at index 0"],
+                 e.detailed_message.lines[1..].map(&:chomp)
+  end
+
+  def test_error_includes_outer_variable_and_yield_proc_chains
+    mutating = nil.instance_exec do
+      x = 1
+      -> { x = 2 }
+    end
+    e = assert_unshareable([mutating], /accesses outer variables \(x\)/)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_match(/\A  from \x23<Proc:/, lines[0])
+    assert_equal "  from Array element at index 0", lines[1]
+
+    yielding = Object.new.instance_eval do
+      def make_yielding = nil.instance_exec { proc { yield } }
+      make_yielding
+    end
+    e2 = assert_unshareable([yielding], /uses 'yield'/)
+    lines2 = e2.detailed_message.lines[1..].map(&:chomp)
+    assert_match(/\A  from \x23<Proc:/, lines2[0])
+    assert_equal "  from Array element at index 0", lines2[1]
+  end
+
+  def test_error_includes_forwarded_arguments_chain
+    holder = Object.new
+    def holder.capture(...)
+      nil.instance_exec { -> { call_target(...) } }
+    end
+    pr = holder.capture([+"mutable"].freeze)
+    e = assert_unshareable([pr], /\Acannot make a shareable Proc because it can refer to an unshareable instance of /)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_equal "  from Array element at index 0", lines[0]
+    assert_match(/\A  from variable '\.\.\.' captured by \x23<Proc:/, lines[1])
+    assert_equal "  from Array element at index 0", lines[2]
+  end
+
+  class SelfRef
+    def initialize
+      @ivar = Hash.new { |h, k| h[k] = [] } # the default proc holds self
+    end
+  end
+
+  # The proc's self is checked by a nested traversal, which walks the same
+  # references the enclosing one did. Its chain must not be repeated.
+  def test_error_chain_does_not_repeat_cycle_through_block_self
+    e = assert_unshareable(SelfRef.new)
+    assert_equal ["  from Hash default proc",
+                  "  from @ivar on an instance of TestRactor::SelfRef"],
+                 e.detailed_message.lines[1..].map(&:chomp)
+  end
+
+  class SelfHolder
+    def initialize(other)
+      @other = other
+    end
+  end
+
+  # Same, but the proc's self is not itself on the enclosing path: the nested
+  # traversal only loops back once it reaches @other.
+  def test_error_chain_does_not_repeat_cycle_reached_from_block_self
+    outer = Object.new
+    holder = SelfHolder.new(outer).freeze
+    outer.instance_variable_set(:@pr, holder.instance_eval { -> {} })
+
+    e = assert_unshareable([outer])
+    assert_equal ["  from @pr on an instance of Object",
+                  "  from Array element at index 0"],
+                 e.detailed_message.lines[1..].map(&:chomp)
+  end
+
+  def test_error_chain_elides_middle_of_long_chain
+    e = assert_unshareable(nested_hash(100, Mutex.new), exception: Ractor::Error)
+    expected = (0...9).map { |i| "  from Hash value at key :l#{i}" } +
+               ["  ... 87 levels..."] +
+               (96...100).map { |i| "  from Hash value at key :l#{i}" }
+    assert_equal expected, e.detailed_message.lines[1..].map(&:chomp)
+  end
+
+  def test_error_chain_elides_only_past_threshold
+    e = assert_unshareable(nested_hash(18, Mutex.new), exception: Ractor::Error)
+    assert_equal (0...18).map { |i| "  from Hash value at key :l#{i}" },
+                 e.detailed_message.lines[1..].map(&:chomp)
+
+    e = assert_unshareable(nested_hash(19, Mutex.new), exception: Ractor::Error)
+    expected = (0...9).map { |i| "  from Hash value at key :l#{i}" } +
+               ["  ... 6 levels..."] +
+               (15...19).map { |i| "  from Hash value at key :l#{i}" }
+    assert_equal expected, e.detailed_message.lines[1..].map(&:chomp)
+  end
+
+  def test_error_chain_elides_across_captured_outer_variable
+    x = nested_hash(10, +"mutable", freeze: true)
+    obj = nil.instance_exec { -> { x } }
+    10.times { obj = [obj] }
+
+    e = assert_unshareable(obj, /\Acannot make a shareable Proc because it can refer to an unshareable instance of /)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_equal (0...9).map { |i| "  from Hash value at key :l#{i}" }, lines[0, 9]
+    assert_equal "  ... 8 levels...", lines[9]
+    assert_equal ["  from Array element at index 0"] * 4, lines[10..]
+
+    x_short = nested_hash(5, +"mutable", freeze: true)
+    obj_short = nil.instance_exec { -> { x_short } }
+    15.times { obj_short = [obj_short] }
+    e_short = assert_unshareable(obj_short, /\Acannot make a shareable Proc because it can refer to an unshareable instance of /)
+    lines_short = e_short.detailed_message.lines[1..].map(&:chomp)
+    assert_equal (0...5).map { |i| "  from Hash value at key :l#{i}" }, lines_short[0, 5]
+    assert_match(/\A  from variable 'x_short' captured by \x23<Proc:/, lines_short[5])
+    assert_equal ["  from Array element at index 0"] * 3, lines_short[6, 3]
+    assert_equal "  ... 8 levels...", lines_short[9]
+    assert_equal ["  from Array element at index 0"] * 4, lines_short[10..]
+
+    x_deep = nested_hash(20, +"mutable", freeze: true)
+    obj_deep = nil.instance_exec { -> { x_deep } }
+    3.times { obj_deep = [obj_deep] }
+    e_deep = assert_unshareable(obj_deep, /\Acannot make a shareable Proc because it can refer to an unshareable instance of /)
+    lines_deep = e_deep.detailed_message.lines[1..].map(&:chomp)
+    assert_equal (0...9).map { |i| "  from Hash value at key :l#{i}" }, lines_deep[0, 9]
+    assert_equal "  ... 11 levels...", lines_deep[9]
+    assert_match(/\A  from variable 'x_deep' captured by \x23<Proc:/, lines_deep[10])
+    assert_equal ["  from Array element at index 0"] * 3, lines_deep[11..]
+  end
+
+  def test_error_chain_from_other_ractor_is_elided
+    assert_ractor(<<~'RUBY')
+      DEEP_UNSHAREABLE = 30.times.inject(+"mutable") { |obj, i| { "l#{i}": obj }.freeze }
+      e = Ractor.new { DEEP_UNSHAREABLE rescue $! }.value
+      assert_kind_of Ractor::IsolationError, e
+      refute_match(/\n  from /, e.message)
+      lines = e.detailed_message.lines[1..].map(&:chomp)
+      assert_equal 14, lines.size
+      assert_equal "  from Hash value at key :l0", lines[0]
+      assert_equal "  ... 17 levels...", lines[9]
+      assert_equal "  from Hash value at key :l29", lines[13]
+    RUBY
+  end
+
+  def test_error_chain_with_mixed_encodings_in_same_ractor
+    obj = Object.new
+    obj.instance_variable_set("@\u3042".to_sym, Mutex.new)
+    9.times { |i| obj = { i => obj } }
+    outer = Object.new
+    outer.instance_variable_set("@\xFF".b.to_sym, obj)
+
+    e = assert_unshareable(outer, exception: Ractor::Error)
+    message = e.detailed_message
+    assert_predicate message, :valid_encoding?
+    assert_include message, "from @\u3042 on an instance of Object"
+    assert_include message, "from Hash value at key 8\n  from @"
+    assert_equal 12, message.lines.size
+  end
+
+  def test_error_chain_with_mixed_encodings_in_buffered_tail
+    assert_ractor(<<~'RUBY')
+      build_mixed = -> do
+        obj = Object.new
+        obj.instance_variable_set("@\u3042".to_sym, +"mutable")
+        obj.freeze
+        9.times { |i| obj = { i => obj }.freeze }
+        outer = Object.new
+        outer.instance_variable_set("@\xFF".b.to_sym, obj)
+        outer.freeze
+      end
+
+      MIXED = build_mixed.call
+      e = Ractor.new { MIXED rescue $! }.value
+      assert_kind_of Ractor::IsolationError, e
+      assert_include(e.detailed_message, "from @\\u3042 on an instance of Object")
+      assert_include(e.detailed_message, "from Hash value at key 8\n  from @\\xFF on an instance of Object")
+
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |p|
+        klass = Class.new
+        obj = Object.new
+        obj.instance_variable_set("@\u3042".to_sym, +"mutable")
+        obj.freeze
+        9.times { |i| obj = { i => obj }.freeze }
+        outer = Object.new
+        outer.instance_variable_set("@\xFF".b.to_sym, obj)
+        klass.const_set(:MIXED, outer.freeze)
+        p.send(klass)
+        nil
+      end
+      klass = port.receive
+      r.join
+      e2 = assert_raise(Ractor::IsolationError) { klass::MIXED }
+      assert_include(e2.detailed_message, "from @\\u3042 on an instance of Object")
+      assert_include(e2.detailed_message, "from Hash value at key 8\n  from @\\xFF on an instance of Object")
+    RUBY
+  end
+
+  def test_error_chain_escapes_mixed_encodings_across_ractors
+    assert_ractor(<<~'RUBY')
+      build_mixed = -> do
+        obj = Object.new
+        obj.instance_variable_set("@\u3042".to_sym, +"mutable")
+        obj.freeze
+        outer = Object.new
+        outer.instance_variable_set("@\xFF".b.to_sym, obj)
+        outer.freeze
+      end
+
+      MIXED = build_mixed.call
+      e = Ractor.new { MIXED rescue $! }.value
+      assert_kind_of Ractor::IsolationError, e
+      assert_include(e.detailed_message, "from @\\u3042 on an instance of Object\n  from @\\xFF on an instance of Object")
+
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |p|
+        klass = Class.new
+        obj = Object.new
+        obj.instance_variable_set("@\u3042".to_sym, +"mutable")
+        obj.freeze
+        outer = Object.new
+        outer.instance_variable_set("@\xFF".b.to_sym, obj)
+        klass.const_set(:MIXED, outer.freeze)
+        p.send(klass)
+        nil
+      end
+      klass = port.receive
+      r.join
+      e2 = assert_raise(Ractor::IsolationError) { klass::MIXED }
+      assert_include(e2.detailed_message, "from @\\u3042 on an instance of Object\n  from @\\xFF on an instance of Object")
+    RUBY
+  end
+
+  def test_error_chain_from_live_ractor_never_calls_inspect
+    assert_ractor(<<~'RUBY')
+      $inspected = false
+      key = Class.new { def inspect = ($inspected = true; "key") }.new.freeze
+      LIVE_INSPECT = { key => [+"mutable"].freeze }.freeze
+
+      e = Ractor.new { LIVE_INSPECT rescue $! }.value
+      assert_kind_of Ractor::IsolationError, e
+      assert_match(/from Hash value at key \x23<\x23<Class:/, e.detailed_message)
+      refute $inspected
+    RUBY
+  end
+
+  def test_error_wraps_freeze_error_with_reraisable_cause
+    obj = Class.new { undef_method :freeze }.new
+    e = assert_unshareable(obj, /raised calling \x23freeze/, exception: Ractor::Error)
+    inner = assert_raise(NoMethodError) { raise e.cause }
+    assert_same e.cause, inner
+    assert_nil inner.cause
+  end
+
+  def test_error_wraps_freeze_error
+    obj = Class.new do
+      undef_method :freeze
+    end.new
+    e = assert_unshareable({ target: obj }, /raised calling \x23freeze/,
+                           detailed_message: /from Hash value at key :target/, exception: Ractor::Error)
+    assert_equal NoMethodError, e.cause.class
+    assert_equal :freeze, e.cause.name
+
+    non_freezing = Class.new do
+      def freeze = self
+    end.new
+    assert_unshareable({ target: non_freezing }, /\x23freeze does not freeze object correctly/,
+                       detailed_message: /from Hash value at key :target/, exception: Ractor::Error)
+  end
+
+  def test_ractor_error_detailed_message_options_and_nil_chain
+    e = Ractor::Error.new("boom")
+    assert_equal "boom (Ractor::Error)", e.detailed_message(highlight: false)
+    assert_match(/boom/, e.detailed_message(highlight: true))
+  end
+
+  def test_error_for_module_instance_variable
+    assert_ractor(<<~'RUBY')
+      h = Hash.new {}.freeze
+      mod = Module.new do
+        attr_reader :unshareable
+        @unshareable = h
+      end
+      mod.extend(mod)
+      e = Ractor.new(mod) do |mod|
+        mod.unshareable
+      rescue
+        $!
+      end.value
+      assert_kind_of Ractor::IsolationError, e
+      refute_match(/from Hash default proc/, e.message)
+      assert_match(/from Hash default proc/, e.detailed_message)
+    RUBY
+  end
+
+  def test_error_for_class_variable
+    assert_ractor(<<~'RUBY')
+      module ModuleWithUnshareableClassVariable
+        def self.unshareable = @@unshareable
+        @@unshareable = Hash.new {}.freeze
+      end
+      e = Ractor.new do
+        ModuleWithUnshareableClassVariable.unshareable
+      rescue
+        $!
+      end.value
+      assert_kind_of Ractor::IsolationError, e
+      refute_match(/from Hash default proc/, e.message)
+      assert_match(/from Hash default proc/, e.detailed_message)
+    RUBY
+  end
+
+  def test_error_for_module_constant
+    assert_ractor(<<~'RUBY')
+      module ModuleWithUnshareableConstant
+        UNSHAREABLE = Hash.new {}.freeze
+      end
+
+      e = Ractor.new do
+        ModuleWithUnshareableConstant::UNSHAREABLE
+      rescue
+        $!
+      end.value
+      assert_kind_of(Ractor::IsolationError, e)
+      refute_match(/from Hash default proc/, e.message)
+      assert_match(/from Hash default proc/, e.detailed_message)
+    RUBY
+  end
+
+  def test_error_for_autoload_constant
+    assert_ractor(<<~'RUBY')
+      require "tmpdir"
+      Dir.mktmpdir do |dir|
+        path = File.join(dir, "unshareable_auto.rb")
+        File.write(path, "ModuleWithAutoload::UNSHAREABLE = { target: [+\"mutable\"].freeze }.freeze\n")
+        module ModuleWithAutoload
+        end
+        ModuleWithAutoload.autoload(:UNSHAREABLE, path)
+        e = Ractor.new do
+          ModuleWithAutoload::UNSHAREABLE
+        rescue
+          $!
+        end.value
+        assert_kind_of(Ractor::IsolationError, e)
+        refute_match(/from Array element/, e.message)
+        assert_match(/from Array element at index 0\n  from Hash value at key :target/, e.detailed_message)
+      end
+    RUBY
+  end
+
+  def test_error_for_zombie_ractor_class_constant
+    assert_ractor(<<~'RUBY')
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |p|
+        klass = Class.new
+        bad_key = Class.new { def inspect = raise("boom") }.new.freeze
+        klass.const_set(:UNSHAREABLE, { target: [+"mutable"].freeze }.freeze)
+        klass.const_set(:BAD_INSPECT, { bad_key => [+"mutable"].freeze }.freeze)
+        klass.const_set(:NUL_SYM, { :"a\0b" => [+"mutable"].freeze }.freeze)
+        klass.const_set(:DEEP, 25.times.inject(+"mutable") { |obj, i| { "l#{i}": obj }.freeze })
+        p.send(klass)
+        nil
+      end
+      klass = port.receive
+      r.join
+
+      e = assert_raise(Ractor::IsolationError) { klass::UNSHAREABLE }
+      refute_match(/from Array element/, e.message)
+      assert_match(/from Array element at index 0\n  from Hash value at key :target/, e.detailed_message)
+
+      e2 = assert_raise(Ractor::IsolationError) { klass::BAD_INSPECT }
+      assert_match(/from Hash value at key \x23<\x23<Class:/, e2.detailed_message)
+
+      e3 = assert_raise(Ractor::IsolationError) { klass::NUL_SYM }
+      assert_match(/from Hash value at key :"a\\0b"/, e3.detailed_message)
+
+      e4 = assert_raise(Ractor::IsolationError) { klass::DEEP }
+      lines = e4.detailed_message.lines[1..].map(&:chomp)
+      assert_equal 14, lines.size
+      assert_equal "  ... 12 levels...", lines[9]
+    RUBY
+  end
+
+  private
+
+  def assert_make_shareable(obj)
+    refute Ractor.shareable?(obj), "object was already shareable"
+    Ractor.make_shareable(obj)
+    assert Ractor.shareable?(obj), "object didn't become shareable"
+  end
+
+  def assert_unshareable(obj, msg=//, detailed_message: nil, exception: Ractor::IsolationError)
+    refute Ractor.shareable?(obj), "object is already shareable"
+    e = assert_raise_with_message(exception, msg) do
+      Ractor.make_shareable(obj)
+    end
+    refute_match(/\n  from /, e.message)
+    assert_match(detailed_message, e.detailed_message) if detailed_message
+    refute Ractor.shareable?(obj), "despite raising, object became shareable"
+    e
+  end
+
+  def nested_hash(depth, leaf, freeze: false)
+    depth.times.inject(leaf) do |obj, i|
+      h = { "l#{i}": obj }
+      freeze ? h.freeze : h
+    end
   end
 end

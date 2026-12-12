@@ -8265,6 +8265,7 @@ struct wunlink_tree_child {
 
 struct wunlink_tree {
     HANDLE handle;
+    HANDLE delete_handle;
     WCHAR *path;
     struct wunlink_tree *parent;
     struct wunlink_tree_child *children;
@@ -8272,7 +8273,9 @@ struct wunlink_tree {
     BYTE *buffer;
     DWORD offset;
     DWORD attributes;
+    DWORD delete_attributes;
     BY_HANDLE_FILE_INFORMATION info;
+    BY_HANDLE_FILE_INFORMATION delete_info;
     BOOL eof;
     BOOL remove;
 };
@@ -8282,7 +8285,7 @@ struct wunlink_tree {
 /* Keep each path component open without read, write or delete sharing. */
 static int
 wunlink_tree_enter(WCHAR *path, BOOL remove, const BY_HANDLE_FILE_INFORMATION *expected,
-                   struct wunlink_tree **stack)
+                   BOOL multi_fs, struct wunlink_tree **stack)
 {
     DWORD attributes = GetFileAttributesW(path);
     if (attributes == INVALID_FILE_ATTRIBUTES) {
@@ -8325,15 +8328,57 @@ wunlink_tree_enter(WCHAR *path, BOOL remove, const BY_HANDLE_FILE_INFORMATION *e
         e = ENOTDIR;
         goto close_handle;
     }
+    HANDLE delete_handle = NULL;
+    DWORD delete_attributes = attributes;
+    BY_HANDLE_FILE_INFORMATION delete_info = info;
+    if (multi_fs && remove &&
+        (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ==
+            (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+        FILE_ATTRIBUTE_TAG_INFO tag_info;
+        if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag_info, sizeof(tag_info))) {
+            e = map_errno(GetLastError());
+            goto close_handle;
+        }
+        if (tag_info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) {
+            HANDLE target = CreateFileW(path, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY, 0, NULL, OPEN_EXISTING,
+                                        FILE_FLAG_BACKUP_SEMANTICS, NULL);
+            if (target == INVALID_HANDLE_VALUE) {
+                e = map_errno(GetLastError());
+                goto close_handle;
+            }
+            BY_HANDLE_FILE_INFORMATION target_info;
+            if (!GetFileInformationByHandle(target, &target_info)) {
+                e = map_errno(GetLastError());
+                CloseHandle(target);
+                goto close_handle;
+            }
+            if (!(target_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                (target_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                e = ENOTDIR;
+                CloseHandle(target);
+                goto close_handle;
+            }
+            delete_handle = handle;
+            delete_attributes = attributes;
+            delete_info = info;
+            handle = target;
+            info = target_info;
+            attributes = target_info.dwFileAttributes;
+        }
+    }
     struct wunlink_tree *entry = calloc(1, sizeof(*entry));
     if (!entry) {
         e = ENOMEM;
+        if (delete_handle) CloseHandle(delete_handle);
         goto close_handle;
     }
     entry->handle = handle;
+    entry->delete_handle = delete_handle;
     entry->path = path;
     entry->attributes = attributes;
+    entry->delete_attributes = delete_attributes;
     entry->info = info;
+    entry->delete_info = delete_info;
     entry->remove = remove;
     entry->parent = *stack;
     entry->children_tail = &entry->children;
@@ -8350,18 +8395,20 @@ static BOOL
 wunlink_tree_delete(struct wunlink_tree *entry)
 {
     FILE_BASIC_INFO basic = {0};
-    BOOL readonly = (entry->attributes & FILE_ATTRIBUTE_READONLY) != 0;
+    HANDLE handle = entry->delete_handle ? entry->delete_handle : entry->handle;
+    DWORD attributes = entry->delete_handle ? entry->delete_attributes : entry->attributes;
+    BOOL readonly = (attributes & FILE_ATTRIBUTE_READONLY) != 0;
     if (readonly) {
-        basic.FileAttributes = entry->attributes & ~FILE_ATTRIBUTE_READONLY;
+        basic.FileAttributes = attributes & ~FILE_ATTRIBUTE_READONLY;
         if (!basic.FileAttributes) basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
-        if (!SetFileInformationByHandle(entry->handle, FileBasicInfo, &basic, sizeof(basic))) return FALSE;
+        if (!SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic))) return FALSE;
     }
     FILE_DISPOSITION_INFO disposition = {TRUE};
-    if (SetFileInformationByHandle(entry->handle, FileDispositionInfo, &disposition, sizeof(disposition))) return TRUE;
+    if (SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition))) return TRUE;
     DWORD error = GetLastError();
     if (readonly) {
-        basic.FileAttributes = entry->attributes;
-        SetFileInformationByHandle(entry->handle, FileBasicInfo, &basic, sizeof(basic));
+        basic.FileAttributes = attributes;
+        SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic));
     }
     SetLastError(error);
     return FALSE;
@@ -8393,7 +8440,7 @@ wunlink_tree_root(WCHAR *path)
 }
 
 int
-rb_w32_uunlink_recursive(const char *path)
+rb_w32_uunlink_recursive(const char *path, bool multi_fs)
 {
     size_t len = strlen(path);
     const char *end = path + len;
@@ -8452,7 +8499,7 @@ rb_w32_uunlink_recursive(const char *path)
         }
         memcpy(part, full, n * sizeof(WCHAR));
         part[n] = L'\0';
-        ret = wunlink_tree_enter(part, !*p, NULL, &stack);
+        ret = wunlink_tree_enter(part, !*p, NULL, multi_fs, &stack);
         if (ret < 0) {
             if (ret == -1) e = errno;
             free(part);
@@ -8499,7 +8546,7 @@ rb_w32_uunlink_recursive(const char *path)
                 childpath[plen] = L'\\';
                 memcpy(childpath + plen + 1, child->FileName, child->FileNameLength);
                 childpath[plen + n + 1] = L'\0';
-                ret = wunlink_tree_enter(childpath, TRUE, NULL, &stack);
+                ret = wunlink_tree_enter(childpath, TRUE, NULL, multi_fs, &stack);
                 if (ret < 0) {
                     if (ret == -1) e = errno;
                     free(childpath);
@@ -8515,6 +8562,7 @@ rb_w32_uunlink_recursive(const char *path)
                     }
                     stack = child_entry->parent;
                     if (!CloseHandle(child_entry->handle)) e = map_errno(GetLastError());
+                    if (child_entry->delete_handle && !CloseHandle(child_entry->delete_handle)) e = map_errno(GetLastError());
                     free(child_entry->buffer);
                     free(child_entry->path);
                     free(child_entry);
@@ -8524,6 +8572,7 @@ rb_w32_uunlink_recursive(const char *path)
                 if (wunlink_tree_delete(child_entry)) {
                     stack = child_entry->parent;
                     if (!CloseHandle(child_entry->handle)) e = map_errno(GetLastError());
+                    if (child_entry->delete_handle && !CloseHandle(child_entry->delete_handle)) e = map_errno(GetLastError());
                     free(child_entry->buffer);
                     free(child_entry->path);
                     free(child_entry);
@@ -8542,7 +8591,7 @@ rb_w32_uunlink_recursive(const char *path)
                 }
                 queued->next = NULL;
                 queued->path = child_entry->path;
-                queued->info = child_entry->info;
+                queued->info = child_entry->delete_handle ? child_entry->delete_info : child_entry->info;
                 *entry->children_tail = queued;
                 entry->children_tail = &queued->next;
                 size_t child_bytes = (wcslen(queued->path) + 1) * sizeof(WCHAR) + sizeof(*queued) + 24;
@@ -8558,7 +8607,7 @@ rb_w32_uunlink_recursive(const char *path)
                 entry->children = queued->next;
                 if (!entry->children) entry->children_tail = &entry->children;
                 WCHAR *childpath = queued->path;
-                ret = wunlink_tree_enter(childpath, TRUE, &queued->info, &stack);
+                ret = wunlink_tree_enter(childpath, TRUE, &queued->info, multi_fs, &stack);
                 if (ret < 0) {
                     if (ret == -1) e = errno;
                     free(childpath);
@@ -8578,6 +8627,7 @@ rb_w32_uunlink_recursive(const char *path)
         }
         stack = entry->parent;
         if (!CloseHandle(entry->handle)) e = map_errno(GetLastError());
+        if (entry->delete_handle && !CloseHandle(entry->delete_handle)) e = map_errno(GetLastError());
         free(entry->buffer);
         free(entry->path);
         free(entry);
@@ -8589,6 +8639,7 @@ rb_w32_uunlink_recursive(const char *path)
         struct wunlink_tree *entry = stack;
         stack = entry->parent;
         CloseHandle(entry->handle);
+        if (entry->delete_handle) CloseHandle(entry->delete_handle);
         free(entry->buffer);
         free(entry->path);
         while (entry->children) {

@@ -7,7 +7,7 @@ use crate::cast::IntoUsize;
 use crate::codegen::max_iseq_versions;
 use crate::cruby::*;
 use crate::hir::{Insn, iseq_to_hir};
-use crate::options::{CallThreshold, disable_hir_opt, get_option, rb_zjit_prepare_options, set_call_threshold, set_inline_threshold, set_max_versions, set_mem_bytes, set_num_exits_until_invalidate};
+use crate::options::{CallThreshold, disable_hir_opt, get_option, rb_zjit_prepare_options, set_call_threshold, set_exec_mem_bytes, set_inline_threshold, set_max_versions, set_mem_bytes, set_num_exits_until_invalidate};
 use crate::payload::IseqVersion;
 use crate::hir::tests::hir_build_tests::assert_contains_opcode;
 use crate::payload::*;
@@ -78,6 +78,22 @@ fn assert_inlines_block(program: &str) -> String {
     let result = assert_compiles(program);
     assert!(counters.inline_block_count > inline_count_before,
         "expected the program to inline at least one block, but inline_block_count did not increase");
+    result
+}
+
+/// Run `warmup`, which must compile at least one `throw` in an inlined block into a jump.
+/// Then run `program` like `assert_compiles` and assert that it executes no `throw` instruction.
+#[track_caller]
+fn assert_inlines_throw(warmup: &str, program: &str) -> String {
+    ensure_rubyvm(); // ZJITState is not available until the VM is booted
+    let counters = crate::state::ZJITState::get_counters();
+    let inline_throw_count_before = counters.inline_throw_count;
+    eval(warmup);
+    assert!(counters.inline_throw_count > inline_throw_count_before,
+        "expected the warmup to compile a throw into a jump, but inline_throw_count did not increase");
+    let throw_count_before = counters.throw_count;
+    let result = assert_compiles(program);
+    assert_eq!(counters.throw_count, throw_count_before, "Program executed a throw instruction");
     result
 }
 
@@ -982,6 +998,19 @@ fn test_getblockparamproxy_proc() {
 }
 
 #[test]
+fn test_getblockparamproxy_dynamic_symbol() {
+    eval(r#"
+        # String#to_sym makes a dynamic symbol, which is a heap object unlike a static symbol.
+        SYM = "zjit_dynamic_symbol_method".to_sym
+        Integer.define_method(SYM) { self + 1 }
+        def test(x, &block) = block.call(x)
+        test(1, &SYM)
+    "#);
+    assert_contains_opcode("test", YARVINSN_getblockparamproxy);
+    assert_snapshot!(inspect("test(2, &SYM)"), @"3");
+}
+
+#[test]
 fn test_getblockparamproxy_polymorphic_none_and_iseq_and_proc() {
     set_call_threshold(4);
     eval("
@@ -1362,18 +1391,305 @@ fn test_inline_block_defined_yield_checks_method_block() {
 }
 
 #[test]
-fn test_inline_block_skips_block_with_break() {
-    // can_direct_invoke_block_iseq rejects blocks that may throw, so a block with `break`
-    // is not inlined. Make sure it still works.
+fn test_inline_block_break_jumps_to_caller() {
     with_inlining(|| {
-        let counters = crate::state::ZJITState::get_counters();
-        let inline_count_before = counters.inline_block_count;
-        assert_snapshot!(assert_compiles_allowing_exits("
+        assert_snapshot!(assert_inlines_throw("
             def test(a) = a.each { |x| break x * 10 if x == 2 }
             test([1, 2, 3])
             test([1, 2, 3])
-        "), @"20");
-        assert_eq!(counters.inline_block_count, inline_count_before, "expected the block with `break` not to be inlined");
+        ", "test([1, 2, 3])"), @"20");
+        assert_snapshot!(assert_compiles("test([1, 3])"), @"[1, 3]");
+    });
+}
+
+#[test]
+fn test_inline_block_break_and_return_in_same_block() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_throw("
+            def test(a)
+              r = a.each do |x|
+                return :ret if x == :r
+                break :brk if x == :b
+              end
+              [r]
+            end
+            test([:b])
+            test([:r])
+        ", "test([:b])"), @"[:brk]");
+        assert_snapshot!(assert_compiles("test([:r])"), @":ret");
+        assert_snapshot!(assert_compiles("test([:x])"), @"[[:x]]");
+    });
+}
+
+#[test]
+fn test_inline_block_break_from_nested_block() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_throw("
+            def test(a)
+              a.map do |row|
+                row.each { |x| break x if x > 1 }
+              end
+            end
+            test([[1, 2], [3]])
+            test([[1, 2], [3]])
+        ", "test([[1, 2], [3]])"), @"[2, 3]");
+    });
+}
+
+#[test]
+fn test_inline_block_return_from_local_method() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_throw("
+            def test(a, key)
+              a.each do |h|
+                v = h[key]
+                return v if v
+              end
+              nil
+            end
+            A = [{}, { a: 1 }]
+            test(A, :a)
+            test(A, :a)
+        ", "test(A, :a)"), @"1");
+        assert_snapshot!(assert_compiles("test(A, :b)"), @"nil");
+    });
+}
+
+#[test]
+fn test_inline_large_block_with_return() {
+    // The block is larger than the inline threshold, but it's inlined since its `return`
+    // can skip a `throw`.
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_throw("
+            def test(a)
+              a.each do |x|
+                y = x + 1; y = y + 1; y = y + 1; y = y + 1; y = y + 1; y = y + 1
+                return y if y > 7
+              end
+            end
+            test([1, 2])
+            test([1, 2])
+        ", "test([1, 2])"), @"8");
+    });
+}
+
+#[test]
+fn test_inline_large_block_with_break() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_throw("
+            def test(a)
+              a.each do |x|
+                y = x + 1; y = y + 1; y = y + 1; y = y + 1; y = y + 1; y = y + 1
+                break y if y > 7
+              end
+            end
+            test([1, 2])
+            test([1, 2])
+        ", "test([1, 2])"), @"8");
+    });
+}
+
+#[test]
+fn test_inline_block_return_runs_block_ensure() {
+    // The ensure clause in the block covers the return, so the return stays a throw.
+    with_inlining(|| {
+        eval("
+            def test(a, log)
+              a.each do |x|
+                begin
+                  return x
+                ensure
+                  log << x
+                end
+              end
+            end
+            test([1], [])
+            test([1], [])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("log = []; [test([1], log), log]"), @"[1, [1]]");
+    });
+}
+
+#[test]
+fn test_inline_block_throw_next_to_jump_runs_block_ensure() {
+    with_inlining(|| {
+        eval("
+            def test(a, log)
+              r = a.each do |x|
+                return :first if x == 0
+                begin
+                  break x if x == 1
+                  return x
+                ensure
+                  log << x
+                end
+              end
+              [r]
+            end
+            test([1], [])
+            test([2], [])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("log = []; [test([1], log), test([2], log), log]"), @"[[1], 2, [1, 2]]");
+    });
+}
+
+#[test]
+fn test_inline_block_return_runs_yielder_ensure() {
+    // The ensure clause in the method that yields must run, so the return stays a throw.
+    with_inlining(|| {
+        eval("
+            def yielder(log)
+              yield
+            ensure
+              log << :ensure
+            end
+            def test(log) = yielder(log) { return 1 }
+            test([])
+            test([])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("log = []; [test(log), log]"), @"[1, [:ensure]]");
+    });
+}
+
+#[test]
+fn test_inline_block_return_runs_local_method_ensure() {
+    // The ensure clause in the local method must run, so the return stays a throw.
+    with_inlining(|| {
+        eval("
+            def test(a, log)
+              begin
+                a.each { |x| return x if x == 2 }
+                nil
+              ensure
+                log << :ensure
+              end
+            end
+            test([1, 2], [])
+            test([1, 2], [])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("log = []; [test([1, 2], log), log]"), @"[2, [:ensure]]");
+    });
+}
+
+#[test]
+fn test_inline_block_return_from_nested_block() {
+    // The inner block's local frame is `test`, but the frame that calls the inner `each` is the
+    // outer block frame, so the return stays a throw.
+    with_inlining(|| {
+        eval("
+            def test(a)
+              a.each do |x|
+                a.each { |y| return [x, y] if y == 2 }
+              end
+              nil
+            end
+            test([1, 2])
+            test([1, 2])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("[test([1, 2]), test([1])]"), @"[[1, 2], nil]");
+    });
+}
+
+#[test]
+fn test_inline_block_break_fires_return_events() {
+    assert_snapshot!(inspect(r#"
+        events = []
+        tp = TracePoint.new(:b_return, :return) do |tp|
+          events << [tp.event, tp.method_id] if [:yielder, :test].include?(tp.method_id)
+        end
+        tp.enable
+        tp.disable
+        def yielder = (yield; :no)
+        def test(x) = [yielder { break x * 2 }, :after]
+        test(3)
+        test(3)
+        tp.enable
+        result = test(3)
+        tp.disable
+        [result, events]
+    "#), @"[[6, :after], [[:b_return, :test], [:return, :yielder], [:return, :test]]]");
+}
+
+#[test]
+fn test_inline_block_break_fires_return_event_targeted_at_yielder() {
+    assert_snapshot!(inspect(r#"
+        events = []
+        tp = TracePoint.new(:return) { |tp| events << tp.method_id }
+        def yielder = (yield; :no)
+        def test(x) = [yielder { break x * 2 }, :after]
+        tp.enable(target: method(:yielder))
+        test(3)
+        test(3)
+        result = test(3)
+        tp.disable
+        [result, events]
+    "#), @"[[6, :after], [:yielder, :yielder, :yielder]]");
+}
+
+#[test]
+fn test_inline_block_return_fires_return_events() {
+    // Once a TracePoint has listened for them, b_return and return fire for the frames that a
+    // `return` in an inlined block leaves, although nothing invalidates code when it's enabled again.
+    assert_snapshot!(inspect(r#"
+        events = []
+        tp = TracePoint.new(:b_return, :return) do |tp|
+          events << [tp.event, tp.method_id] if [:yielder, :test].include?(tp.method_id)
+        end
+        tp.enable
+        tp.disable
+        def yielder = yield
+        def test(x) = (yielder { return x * 2 }; :no)
+        test(3)
+        test(3)
+        tp.enable
+        result = test(3)
+        tp.disable
+        [result, events]
+    "#), @"[6, [[:b_return, :test], [:return, :yielder], [:return, :test]]]");
+}
+
+#[test]
+fn test_inline_block_return_from_bmethod() {
+    // The frame that calls `each` is a bmethod frame, not the block's local frame. Its ISEQ is a
+    // block, which may also be called as a proc, so the return stays a throw. It returns from the
+    // bmethod, not from `test`.
+    with_inlining(|| {
+        eval("
+            define_method(:bmethod) do |a|
+              a.each { |x| return x if x == 2 }
+              nil
+            end
+            def test(a) = [bmethod(a), 3]
+            test([1, 2])
+            test([1, 2])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("[bmethod([1, 2]), test([1, 2]), test([1])]"), @"[2, [2, 3], [nil, 3]]");
+    });
+}
+
+#[test]
+fn test_yield_to_throwing_block_not_inlined() {
+    // The literal block can't be inlined since its EP escapes, so the yield calls the
+    // block's JIT code, which throws. m3 runs in the interpreter at the depth of the block
+    // frame, so the block frame's cfp->_iseq is m3's ISEQ when the `break` throws.
+    with_inlining(|| {
+        assert_snapshot!(assert_compiles_allowing_exits("
+            def foo = yield
+            def test(x)
+              foo do
+                l = -> { x }
+                break l.call + 1 if x > 0
+                0
+              end
+            end
+            test(1)
+            test(1)
+            def m1 = m2
+            def m2 = m3
+            def m3 = 1
+            m1
+            [test(1), test(-10)]
+        "), @"[2, 0]");
     });
 }
 
@@ -2184,7 +2500,7 @@ fn test_no_ep_escape_patch_point_after_send_does_not_repeat_send() {
 
 #[test]
 fn test_function_stub_exit_initializes_block_param() {
-    set_mem_bytes(1024 * 1024);
+    set_exec_mem_bytes(1024 * 1024);
     set_inline_threshold(0);
     set_call_threshold(2);
     assert_snapshot!(inspect(r#"
@@ -2210,12 +2526,189 @@ fn test_function_stub_exit_initializes_block_param() {
     "#), @"true");
 }
 
+const NO_COMPILES_AFTER_OOM: &str = r#"
+    body = (0...100).map { |k| "u#{k} = #{k} + n" }.join("\n")
+    20.times do |i|
+      eval "def callee#{i}(n)\n#{body}\nu99\nend"
+      eval "def kaller#{i}(run) = run ? callee#{i}(1) : nil"
+    end
+    # Run each callee once while its kaller is profiled, then compile the kaller with a function
+    # stub for the callee, which stays uncompiled
+    20.times { |i| send(:"kaller#{i}", true); 3.times { send(:"kaller#{i}", false) } }
+
+    # Compile big methods until one of them doesn't compile
+    i = 0
+    loop do
+      compiled = RubyVM::ZJIT.stats[:compiled_iseq_count]
+      eval "def big#{i}(n)\n#{body}\nu99\nend"
+      3.times { send(:"big#{i}", 1) }
+      i += 1
+      break if RubyVM::ZJIT.stats[:compiled_iseq_count] == compiled || i == 5000
+    end
+    compiled = RubyVM::ZJIT.stats[:compiled_iseq_count]
+
+    results = 20.times.map { |i| 5.times.map { send(:"kaller#{i}", true) }.last }
+    5.times { |k| eval "def late#{k}(n)\n#{body}\nu99\nend"; 3.times { send(:"late#{k}", 1) } }
+    [i < 5000, RubyVM::ZJIT.stats[:compiled_iseq_count] - compiled, results.uniq]
+"#;
+
+#[test]
+fn test_no_compiles_after_exec_region_is_full() {
+    set_exec_mem_bytes(1024 * 1024);
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    assert_snapshot!(inspect(NO_COMPILES_AFTER_OOM), @"[true, 0, [100]]");
+    assert!(!unsafe { crate::state::rb_zjit_compiling_p });
+}
+
+#[test]
+fn test_no_compiles_after_mem_size_is_reached() {
+    set_mem_bytes(4 * 1024 * 1024);
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    assert_snapshot!(inspect(NO_COMPILES_AFTER_OOM), @"[true, 0, [100]]");
+    assert!(!unsafe { crate::state::rb_zjit_compiling_p });
+}
+
+#[test]
+fn test_no_stub_hit_compiles_after_mem_size_is_reached() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    eval(r#"
+        body = (0...100).map { |k| "u#{k} = #{k} + n" }.join("\n")
+        eval "def callee(n)\n#{body}\nu99\nend"
+        def kaller(run) = run ? callee(1) : nil
+        # Run callee once while kaller is profiled, then compile kaller with a function stub for
+        # callee, which stays uncompiled
+        kaller(true); kaller(false); kaller(false); kaller(false)
+    "#);
+    // Reach --zjit-mem-size, so that the first compile to notice it is a stub hit
+    set_mem_bytes(crate::stats::total_mem_bytes());
+    let compiled_iseq_count = || unsafe { *crate::stats::counter_ptr(crate::stats::Counter::compiled_iseq_count) };
+    let compiled = compiled_iseq_count();
+    assert_snapshot!(inspect("kaller(true); kaller(true); kaller(true); kaller(true); kaller(true)"), @"100");
+    assert_eq!(compiled, compiled_iseq_count(), "a stub hit compiled callee over --zjit-mem-size");
+}
+
+#[test]
+fn test_jit_frame_region_counts_toward_mem_size() {
+    set_call_threshold(2);
+    // Compile methods so that the JITFrame region maps some pages
+    eval("100.times { |i| eval \"def warm#{i} = #{i}; warm#{i}; warm#{i}\" }");
+    let Some(jit_frame_allocator) = crate::state::ZJITState::get_jit_frame_allocator() else {
+        // Without low address space (e.g. on macOS), JITFrames are on the Rust heap, which
+        // zjit_alloc_bytes() counts.
+        return;
+    };
+    let jit_frame_region_bytes = jit_frame_allocator.mapped_bytes();
+    assert!(jit_frame_region_bytes > 0, "no JITFrame region page was mapped");
+    // Leave room under --zjit-mem-size for everything but half of the JITFrame region
+    let code_region_bytes = crate::state::ZJITState::get_code_block().mapped_region_size();
+    set_mem_bytes(code_region_bytes + crate::stats::zjit_alloc_bytes() + jit_frame_region_bytes / 2);
+    assert!(!crate::state::can_start_compile(), "a compile can start over --zjit-mem-size");
+}
+
+#[test]
+fn test_compile_over_mem_size_by_temporary_memory_keeps_compiling() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    ensure_rubyvm();
+    // Leave less room under --zjit-mem-size than compiling big() allocates for its HIR and LIR,
+    // but more than the memory the compile keeps afterwards.
+    set_mem_bytes(crate::stats::total_mem_bytes() + 512 * 1024);
+    assert_snapshot!(inspect(r#"
+        body = (0...400).map { |k| "u#{k} = #{k} + n" }.join("\n")
+        eval "def big(n)\n#{body}\nu399\nend"
+        def small = 1
+        RubyVM::ZJIT.stats # compile RubyVM::ZJIT.stats at the next call, before big and small
+        compiled = RubyVM::ZJIT.stats[:compiled_iseq_count]
+        big(1); big(1); big(1)
+        small; small; small
+        RubyVM::ZJIT.stats[:compiled_iseq_count] - compiled
+    "#), @"2");
+    assert!(unsafe { crate::state::rb_zjit_compiling_p });
+}
+
+#[test]
+fn test_stub_hit_keeps_gc_enabled_only_for_uncompilable_callees() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    assert_snapshot!(inspect(r#"
+        # Compile each kaller with a function stub for its callee, which stays uncompiled
+        bodies = ["n", "n", "::RubyVM::ZJIT.induce_compile_failure!; n"]
+        bodies.each_with_index do |body, i|
+          eval "def callee#{i}(n) = (#{body})\ndef kaller#{i}(run) = run ? callee#{i}(1) : nil"
+          send(:"kaller#{i}", true)
+          3.times { send(:"kaller#{i}", false) }
+        end
+
+        # Compiling a callee at its stub hit disables the GC, and then leaves it as it was
+        kaller0(true)
+        enabled = !GC.disable
+        kaller1(true)
+        disabled = GC.enable
+
+        # A stub hit on a callee that failed to compile keeps the GC enabled, so it doesn't finish
+        # a lazy sweep. Leave garbage on every page so that a sweep step doesn't sweep them all.
+        # This depends on how the GC paces lazy sweeping and on when ZJIT profiles the interpreter.
+        # It only checks a performance property, so feel free to remove it if it goes flaky.
+        keep = []
+        200_000.times { |i| object = Object.new; keep << object if i.even? }
+        def stub_hit_while_sweeping
+          count = GC.count
+          # Freeze the object so that the allocation isn't elided
+          Object.new.freeze while GC.count == count
+          [GC.latest_gc_info(:state), kaller2(true), GC.latest_gc_info(:state)]
+        end
+        # Compile it, since profiling the interpreter also disables the GC
+        3.times { stub_hit_while_sweeping }
+        [enabled, disabled, stub_hit_while_sweeping]
+    "#), @"[true, true, [:sweeping, 1, :sweeping]]");
+}
+
+// This test depends on how the GC paces lazy sweeping, so it may go flaky when that changes.
+// It only checks a performance property, so feel free to remove it then.
+#[test]
+fn test_constant_state_changed_disables_gc_only_to_patch() {
+    set_call_threshold(100);
+    assert_snapshot!(inspect(r#"
+        def lazy_sweep_pending?
+          10.times do
+            100_000.times { "x" * 20 }
+            GC.start(immediate_sweep: false)
+            return true if GC.latest_gc_info(:state) == :sweeping
+          end
+          false
+        end
+
+        Object.const_set(:HookTestPatched, 1)
+        def read_const = HookTestPatched
+        200.times { read_const }
+
+        # Disabling the GC would finish the lazy sweep, which leaves the GC state :none
+        pending = lazy_sweep_pending?
+        Object.const_set(:HookTestConst, 1)
+        nothing_to_patch = [pending, GC.latest_gc_info(:state)]
+
+        # A definition in a class that read_const can't see keeps its code
+        other = Module.new
+        pending = lazy_sweep_pending?
+        other.const_set(:HookTestPatched, 2)
+        all_kept = [pending, GC.latest_gc_info(:state)]
+
+        # Patching the code that reads the constant takes the barrier, which disables the GC
+        pending = lazy_sweep_pending?
+        Object.send(:remove_const, :HookTestPatched)
+        [nothing_to_patch, all_kept, [pending, GC.latest_gc_info(:state)]]
+    "#), @"[[true, :sweeping], [true, :sweeping], [true, :none]]");
+}
+
 #[test]
 fn test_no_ep_escape_side_exit_restores_locals_while_oom() {
     // A regression test for stub compilation failures on OOM. At the time of writing, functions
     // patched by NoEPEscape is unsafe to enter (FrameState used without_locals() which doesn't
     // spill the entry state), so even under OOM, the re-stub after invalidation must succeed.
-    set_mem_bytes(2 * 1024 * 1024);
+    set_exec_mem_bytes(2 * 1024 * 1024);
     set_inline_threshold(0);
     set_call_threshold(2);
     assert_snapshot!(inspect(r#"
@@ -7752,6 +8245,375 @@ fn test_constant_path_invalidation() {
     "#), @r#"["Foo::C", "Foo::C", "Bar::C"]"#);
 }
 
+fn is_last_version_invalidated(iseq: IseqPtr) -> bool {
+    let payload = get_or_create_iseq_payload(iseq);
+    unsafe { payload.versions.last().unwrap().as_ref() }.is_invalidated()
+}
+
+#[test]
+fn test_constant_definition_outside_lexical_scope_keeps_code() {
+    eval("
+        module KeepA
+          class Base; end
+          def self.test = Base
+        end
+        KeepA.test
+        KeepA.test
+        module KeepB
+          class Base; end
+        end
+    ");
+    assert!(!is_last_version_invalidated(get_method_iseq("KeepA", "test")));
+    assert_snapshot!(assert_compiles("KeepA.test"), @"KeepA::Base");
+}
+
+#[test]
+fn test_constant_definition_outside_lexical_scope_keeps_code_after_compaction() {
+    // The cref may move. Both the patch points of the compiled code and the cref recorded for the
+    // ISEQ, which the next compile reads, must see the moved one.
+    eval("
+        module KeepCompactA
+          class Base; end
+          def self.test = Base
+        end
+        KeepCompactA.test
+        KeepCompactA.test
+        GC.verify_compaction_references(expand_heap: true, toward: :empty) if GC.respond_to?(:compact)
+        module KeepCompactB
+          class Base; end
+        end
+    ");
+    let iseq = get_method_iseq("KeepCompactA", "test");
+    assert!(!is_last_version_invalidated(iseq));
+    eval("
+        module KeepCompactA
+          remove_const(:Base)
+          class Base; end
+        end
+        KeepCompactA.test
+        KeepCompactA.test
+        module KeepCompactC
+          class Base; end
+        end
+    ");
+    assert_eq!(2, get_or_create_iseq_payload(iseq).versions.len());
+    assert!(!is_last_version_invalidated(iseq));
+    assert_snapshot!(assert_compiles("KeepCompactA.test"), @"KeepCompactA::Base");
+}
+
+#[test]
+fn test_constant_in_inlined_method_keeps_its_lexical_scope() {
+    // The caller and the inlined callee fold the same path `Base` in different lexical scopes, so
+    // their patch points must not be merged into the caller's.
+    eval("
+        class Base; end
+        module ScopeCallee
+          def self.callee = Base
+        end
+        module ScopeCaller
+          def self.test = [Base, ScopeCallee.callee]
+        end
+        ScopeCallee.callee
+        ScopeCallee.callee
+        ScopeCaller.test
+        ScopeCaller.test
+        module ScopeCallee
+          class Base; end
+        end
+    ");
+    assert_snapshot!(assert_compiles_allowing_exits("ScopeCaller.test.inspect"), @r#""[Base, ScopeCallee::Base]""#);
+}
+
+#[test]
+fn test_constant_in_inlined_method_not_compiled_yet_keeps_code() {
+    // `test` is compiled before `callee` is compiled on its own, so the lexical scope of the
+    // inlined `callee` comes from its method entry.
+    eval("
+        module InlineKeepA
+          class Base; end
+          def self.callee = Base
+        end
+        def inline_keep_test = InlineKeepA.callee
+        inline_keep_test
+        inline_keep_test
+    ");
+    let iseq = get_method_iseq("self", "inline_keep_test");
+    assert!(get_or_create_iseq_payload(get_method_iseq("InlineKeepA", "callee")).versions.is_empty());
+    assert_eq!(1, get_or_create_iseq_payload(iseq).versions.len());
+    eval("
+        module InlineKeepB
+          class Base; end
+        end
+    ");
+    assert!(!is_last_version_invalidated(iseq));
+    assert_snapshot!(assert_compiles("inline_keep_test"), @"InlineKeepA::Base");
+}
+
+#[test]
+fn test_constant_definition_in_lexical_scope_invalidates_code() {
+    eval("
+        X = :outer
+        module ShadowA
+          def self.test = X
+        end
+        ShadowA.test
+        ShadowA.test
+        module ShadowA
+          X = :inner
+        end
+    ");
+    assert!(is_last_version_invalidated(get_method_iseq("ShadowA", "test")));
+    assert_snapshot!(assert_compiles("ShadowA.test"), @":inner");
+}
+
+#[test]
+fn test_constant_definition_in_ancestor_invalidates_code() {
+    eval("
+        module ShadowMixin; end
+        class ShadowB
+          include ShadowMixin
+          def test = Y
+        end
+        Y = :outer
+        ShadowB.new.test
+        ShadowB.new.test
+        module ShadowMixin
+          Y = :mixin
+        end
+    ");
+    assert!(is_last_version_invalidated(get_instance_method_iseq("ShadowB", "test")));
+    assert_snapshot!(assert_compiles("ShadowB.new.test"), @":mixin");
+}
+
+#[test]
+fn test_constant_in_method_of_class_body_that_runs_again() {
+    // `module RebindM` makes a new module after remove_const, and both share the ISEQ of `value`
+    assert_snapshot!(inspect("
+        [:old, :new].map do |value|
+          module RebindM
+            def self.value = C
+          end
+          RebindM::C = value
+          RebindM.value
+          result = RebindM.value
+          Object.send(:remove_const, :RebindM)
+          result
+        end
+    "), @"[:old, :new]");
+}
+
+#[test]
+fn test_constant_kept_before_class_body_runs_again() {
+    // `class RebindFoo::Bar` reopens ::RebindFoo::Bar first, and RebindOuter::RebindFoo::Bar once
+    // it's defined. Its REBIND_C is outside of the first lexical scope of `value`.
+    assert_snapshot!(inspect("
+        class RebindFoo; class Bar; end; end
+        REBIND_C = :top
+        module RebindOuter
+          RESULT = 2.times.map do |i|
+            class RebindFoo::Bar
+              def self.value = REBIND_C
+            end
+            RebindFoo::Bar.value
+            result = RebindFoo::Bar.value
+            class RebindFoo; class Bar; REBIND_C = :inner; end; end if i == 0
+            result
+          end
+        end
+        RebindOuter::RESULT
+    "), @"[:top, :inner]");
+}
+
+#[test]
+fn test_constant_kept_with_dead_cref_before_class_body_runs_again() {
+    // The first DeadCrefM and its cref die after `m` is kept on DeadCrefK::DEAD_CREF_C. The same
+    // `module DeadCrefM` then runs with DeadCrefM naming DeadCrefK, where DEAD_CREF_C is :k.
+    assert_snapshot!(inspect(r#"
+        DEAD_CREF_C = :top
+        module DeadCrefK; end
+        DEAD_CREF_DEFINE = proc do
+          module DeadCrefM
+            def self.m = DEAD_CREF_C
+          end
+        end
+        # Run in a thread so that nothing on the main stack keeps the first DeadCrefM alive
+        Thread.new do
+          DEAD_CREF_DEFINE.call
+          # Each call is in its own eval so that no call site holds on to DeadCrefM
+          5.times { eval("DeadCrefM.m") }
+          DeadCrefK::DEAD_CREF_C = :k
+          Object.send(:remove_const, :DeadCrefM)
+        end.join
+        4.times { GC.start }
+        DeadCrefM = DeadCrefK
+        DEAD_CREF_DEFINE.call
+        DeadCrefK.m
+    "#), @":k");
+}
+
+#[test]
+fn test_constant_kept_when_unrelated_class_body_runs_again() {
+    // `kept` has survived a definition of Base, `fresh` hasn't. A class body that neither of
+    // them is in runs twice, which must not invalidate `kept` or take the cref of `fresh`.
+    eval("
+        module RebindKeepA
+          class Base; end
+          def self.kept = Base
+        end
+        RebindKeepA.kept
+        RebindKeepA.kept
+        module RebindKeepB
+          class Base; end
+        end
+        module RebindKeepA
+          def self.fresh = Base
+        end
+        RebindKeepA.fresh
+        RebindKeepA.fresh
+        2.times { class RebindKeepUnrelated; end }
+    ");
+    assert!(!is_last_version_invalidated(get_method_iseq("RebindKeepA", "kept")));
+    eval("
+        module RebindKeepC
+          class Base; end
+        end
+    ");
+    assert!(!is_last_version_invalidated(get_method_iseq("RebindKeepA", "kept")));
+    assert!(!is_last_version_invalidated(get_method_iseq("RebindKeepA", "fresh")));
+}
+
+#[test]
+fn test_constant_in_method_defined_again_under_class_eval() {
+    // The block with the `def` comes from two runs of the module body. The second one defines the
+    // method under class_eval, with an eval cref on top of the cref of the second module.
+    assert_snapshot!(inspect("
+        mods = 2.times.map do
+          module RebindEval
+            DEFINER = proc { def value = REBIND_EVAL_C }
+          end
+          mod = RebindEval
+          Object.send(:remove_const, :RebindEval)
+          mod
+        end
+        mods[0].const_set(:REBIND_EVAL_C, :first)
+        mods[0]::DEFINER.call
+        obj = Object.new.extend(mods[0])
+        obj.value
+        first = obj.value
+        host = Class.new
+        host.class_eval(&mods[1]::DEFINER)
+        mods[1].const_set(:REBIND_EVAL_C, :second)
+        [first, host.new.value]
+    "), @"[:first, :second]");
+}
+
+#[test]
+fn test_constant_in_method_defined_twice_before_compilation() {
+    // Both modules have a method with the ISEQ of `value`, which is compiled with the cref of the
+    // second one. REBIND_E of the first one is outside of that lexical scope.
+    assert_snapshot!(inspect("
+        REBIND_E = :top
+        mods = 2.times.map do
+          mod = Module.new
+          Object.const_set(:RebindTwice, mod)
+          module RebindTwice
+            def self.value = REBIND_E
+          end
+          Object.send(:remove_const, :RebindTwice)
+          mod
+        end
+        mods[1].value
+        mods[1].value
+        before = [mods[0].value, mods[1].value]
+        mods[0].const_set(:REBIND_E, :first)
+        [before, mods[0].value]
+    "), @"[[:top, :top], :first]");
+}
+
+#[test]
+fn test_instance_eval_cref_does_not_retain_receiver() {
+    // A block at the top level gets no recorded cref anyway, so make it in a method. Make the
+    // receivers in a thread so that nothing on the main stack keeps one of them alive.
+    eval("
+        def retain_block = proc { @x }
+        RetainBlock = retain_block
+        def make_receivers(wmap) = 20.times do
+          obj = Object.new
+          obj.instance_variable_set(:@x, 1)
+          wmap[obj] = true
+          obj.instance_eval(&RetainBlock)
+        end
+        RetainWMap = ObjectSpace::WeakMap.new
+        Thread.new { make_receivers(RetainWMap) }.join
+    ");
+    assert!(crate::state::ZJITState::get_invariants().iseq_cref(get_proc_iseq("RetainBlock")).is_none());
+    assert_snapshot!(inspect("4.times { GC.start }; RetainWMap.keys.size"), @"0");
+}
+
+#[test]
+fn test_singleton_cref_does_not_retain_receiver() {
+    // instance_eval with a string and `class << obj` push a cref that is not pushed by eval,
+    // and its class is the receiver's singleton class.
+    eval(r#"
+        def make_eval_receivers(wmap) = 20.times do
+          obj = Object.new
+          obj.instance_eval("def blah = 1")
+          obj.blah; obj.blah
+          wmap[obj] = true
+        end
+        def make_singleton_class_receivers(wmap) = 20.times do
+          obj = Object.new
+          class << obj
+            def blah = 1
+          end
+          obj.blah; obj.blah
+          wmap[obj] = true
+        end
+        SingletonCrefWMap = ObjectSpace::WeakMap.new
+        make_eval_receivers(SingletonCrefWMap)
+        make_singleton_class_receivers(SingletonCrefWMap)
+    "#);
+    // Conservative stack scanning may keep one of them alive by chance, e.g. through a register
+    // that holds a VALUE with its low byte overwritten. Retaining receivers keeps 20 of them.
+    assert_snapshot!(inspect("4.times { GC.start }; SingletonCrefWMap.keys.size < 5"), @"true");
+}
+
+#[test]
+fn test_recorded_cref_does_not_retain_module() {
+    // The ISEQ of `test` is compiled and never freed, and the cref recorded for it has the module
+    eval(r#"
+        def make_reloaded_modules(wmap) = 20.times do
+          eval("module ReloadedM; def self.test = 1; end; ReloadedM.test; ReloadedM.test")
+          wmap[Object.send(:remove_const, :ReloadedM)] = true
+        end
+        ReloadedWMap = ObjectSpace::WeakMap.new
+        make_reloaded_modules(ReloadedWMap)
+    "#);
+    // See test_singleton_cref_does_not_retain_receiver for the threshold
+    assert_snapshot!(inspect("4.times { GC.start }; ReloadedWMap.keys.size < 5"), @"true");
+}
+
+#[test]
+fn test_cref_freed_by_local_gc_of_another_ractor() {
+    // The cref of the class body in the Ractor is unshareable since no method is defined in it.
+    // The Ractor's local GC frees it without calling ZJIT's weak-reference handler, and the strings
+    // reuse its slot before the definition of LOCAL_GC_C checks the cref.
+    set_call_threshold(2);
+    assert_snapshot!(inspect(r#"
+        LOCAL_GC_C = 1
+        class LocalGCFoo; end
+        Ractor.new do
+          class LocalGCFoo
+            3.times { LOCAL_GC_C }
+          end
+          GC.start(global: false)
+          s = Array.new(1000) { "A" * 15 }
+          Class.new.const_set(:LOCAL_GC_C, 2)
+          :ok
+        end.value
+    "#), @":ok");
+}
+
 #[test]
 fn test_dupn() {
     eval("
@@ -9380,6 +10242,57 @@ fn test_singleton_class_invalidation_optimized_variadic_ccall() {
     "), @"[1, 1000]");
 }
 
+// After a singleton class invalidates call_foo's patch points, a second singleton class of the
+// same class goes through the early return in rb_zjit_invalidate_no_singleton_class. It must still
+// dispatch correctly, and recompiled call_foo must not assume no singleton classes again.
+#[test]
+fn test_singleton_class_invalidation_then_second_singleton() {
+    assert_snapshot!(inspect("
+        class NoSingletonTwice
+          def foo = 1
+        end
+        def call_foo(obj) = obj.foo
+        a = NoSingletonTwice.new
+        b = NoSingletonTwice.new
+        c = NoSingletonTwice.new
+        result = []
+        3.times { result << call_foo(a) }
+        def a.foo = 2
+        result << call_foo(a)
+        def b.foo = 3
+        result << call_foo(b)
+        # c is made outside the block: NoSingletonTwice.new inside it would send #initialize, and
+        # that never-invalidated block iseq would track NoSingletonTwice again.
+        3.times { result << call_foo(c) }
+        result
+    "), @"[1, 1, 1, 2, 3, 1, 1, 1]");
+    assert!(crate::invariants::has_singleton_class_of(eval("NoSingletonTwice")));
+}
+
+// Only iseqs that were themselves invalidated stop assuming no singleton classes. second()
+// still makes the assumption after first() was invalidated, so tracking must turn
+// jit_singleton_class_tracked back on or def b.foo never invalidates second().
+#[test]
+fn test_singleton_class_invalidation_retracks_for_other_iseq() {
+    assert_snapshot!(inspect("
+        class NoSingletonRetrack
+          def foo = 1
+        end
+        def first(obj) = obj.foo
+        def second(obj) = obj.foo
+        result = []
+        3.times { result << first(NoSingletonRetrack.new) }
+        a = NoSingletonRetrack.new
+        def a.foo = 2
+        result << first(a)
+        3.times { result << second(NoSingletonRetrack.new) }
+        b = NoSingletonRetrack.new
+        def b.foo = 3
+        result << second(b)
+        result
+    "), @"[1, 1, 1, 2, 1, 1, 1, 3]");
+}
+
 #[test]
 fn test_is_a_string_special_case() {
     assert_snapshot!(inspect(r#"
@@ -10609,7 +11522,7 @@ fn test_inlined_method_with_block_break_across_inlined_boundary() {
     // A `break` from the literal block unwinds to the inlined callee's CFP,
     // where the callee's CATCH_TYPE_BREAK entry must match.
     with_inlining(|| {
-        assert_snapshot!(assert_inlines_allowing_exits("
+        assert_snapshot!(assert_inlines_throw("
             def callee(arr)
               arr.each do |x|
                 break 7 if x > 5
@@ -10619,7 +11532,7 @@ fn test_inlined_method_with_block_break_across_inlined_boundary() {
 
             test([1, 6, 99])
             test([1, 6, 99])
-        "), @"7");
+        ", "test([1, 6, 99])"), @"7");
     });
 }
 

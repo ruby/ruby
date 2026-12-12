@@ -506,6 +506,9 @@ refinement_recipe_new(const rb_cref_t *base_cref, const rb_cref_t *cref,
                       long argc, const VALUE *mods)
 {
     rb_len_t inherited = refinement_recipe_modc(src_recipe);
+    /* the recipe is memoized VM-wide, so its crefs must outlive this Ractor's local GC */
+    rb_vm_cref_make_shareable(base_cref);
+    rb_vm_cref_make_shareable(cref);
     VALUE recipe = rb_ary_hidden_new(REFINEMENT_RECIPE_MODS + inherited + argc);
     rb_ary_push(recipe, (VALUE)base_cref);
     rb_ary_push(recipe, (VALUE)cref);
@@ -2809,7 +2812,7 @@ method_unbind(VALUE obj)
     RB_OBJ_WRITE(method, &data->recv, Qundef);
     RB_OBJ_WRITE(method, &data->klass, Qundef);
     RB_OBJ_WRITE(method, &data->iclass, orig->iclass);
-    RB_OBJ_WRITE(method, &data->owner, orig->me->owner);
+    RB_OBJ_WRITE(method, &data->owner, orig->owner);
     RB_OBJ_WRITE(method, &data->me, rb_method_entry_clone(orig->me));
 
     return method;
@@ -4165,7 +4168,14 @@ method_inspect(VALUE method)
 
     if (UNDEF_P(data->recv)) {
         // UnboundMethod
-        rb_str_buf_append(str, rb_inspect(defined_class));
+        VALUE owner = data->owner;
+        if (RB_TYPE_P(owner, T_ICLASS)) {
+            owner = RBASIC_CLASS(owner);
+        }
+        rb_str_buf_append(str, rb_inspect(owner));
+        if (defined_class != owner) {
+            rb_str_catf(str, "(% "PRIsVALUE")", defined_class);
+        }
     }
     else if (RCLASS_SINGLETON_P(mklass)) {
         VALUE v = RCLASS_ATTACHED_OBJECT(mklass);

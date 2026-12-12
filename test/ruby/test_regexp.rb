@@ -2849,6 +2849,16 @@ class TestRegexp < Test::Unit::TestCase
     end;
   end
 
+  def test_match_cache_possessive_in_atomic
+    assert_send [Regexp, :linear_time?, /(?>a*b)c/]
+    assert_send [Regexp, :linear_time?, /(?=a*b)/]
+    assert_send [Regexp, :linear_time?, /(?!a*b)/]
+    pre = ->(n) {"1" + "a" * n}
+    assert_linear_performance([10, 3000], pre: pre) do |s|
+      assert_match(/\A(?>a*b|.)*(?>a*b|.)*\d/, s)
+    end
+  end
+
   def test_match_cache_positive_look_ahead
     assert_separately([], "#{<<-"begin;"}\n#{<<-'end;'}", timeout: 30)
       timeout = #{ EnvUtil.apply_timeout_scale(10).inspect }

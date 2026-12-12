@@ -890,6 +890,28 @@ method_entry_cref(const rb_callable_method_entry_t *me)
     }
 }
 
+#if VM_CHECK_MODE > 0
+/* A cref is shareable only once it has been published to other Ractors, so one we reach
+ * from here must be either shareable or our own.  An unshareable cref of another
+ * Ractor means some path published it without rb_vm_cref_make_shareable(). */
+static const rb_cref_t *
+vm_check_cref_reachable(const rb_cref_t *cref)
+{
+    for (const rb_cref_t *c = cref; c && c != (void *)1; c = c->next) {
+        if (RB_OBJ_SHAREABLE_P((VALUE)c)) {
+            for (const rb_cref_t *n = c->next; n && n != (void *)1; n = n->next) {
+                if (!RB_OBJ_SHAREABLE_P((VALUE)n)) rb_bug("shareable cref %p has an unshareable next %p", (void *)c, (void *)n);
+            }
+            break;
+        }
+        if (rb_gc_obj_foreign_p((VALUE)c)) rb_bug("reached another Ractor's unshareable cref %p", (void *)c);
+    }
+    return cref;
+}
+#else
+#define vm_check_cref_reachable(cref) (cref)
+#endif
+
 #if VM_CHECK_MODE == 0
 PUREFUNC(static rb_cref_t *check_cref(VALUE, int));
 #endif
@@ -904,9 +926,9 @@ check_cref(VALUE obj, int can_be_svar)
 
     switch (imemo_type(obj)) {
       case imemo_ment:
-        return method_entry_cref((rb_callable_method_entry_t *)obj);
+        return (rb_cref_t *)vm_check_cref_reachable(method_entry_cref((rb_callable_method_entry_t *)obj));
       case imemo_cref:
-        return (rb_cref_t *)obj;
+        return (rb_cref_t *)vm_check_cref_reachable((rb_cref_t *)obj);
       case imemo_svar:
         if (can_be_svar) {
             return check_cref(((struct vm_svar *)obj)->cref_or_me, FALSE);
@@ -969,6 +991,7 @@ cref_replace_with_duplicated_cref_each_frame(const VALUE *vptr, int can_be_svar,
           case imemo_cref:
             cref = (rb_cref_t *)v;
             new_cref = rb_vm_cref_dup(cref);
+            if (parent && RB_OBJ_SHAREABLE_P(parent)) rb_vm_cref_make_shareable(new_cref);
             if (parent) {
                 RB_OBJ_WRITE(parent, vptr, new_cref);
             }
@@ -1155,10 +1178,12 @@ vm_get_ev_const(rb_execution_context_t *ec, VALUE orig_klass, ID id, bool allow_
                 if (rb_const_lookup_copy(klass, id, ce)) {
                     val = ce->value;
                     // before the warning, which may run Ruby: only this stack holds val until the owner has it
-                    if (!is_defined && !UNDEF_P(val) && UNLIKELY(!rb_class_owned_p(klass)) &&
-                        !rb_class_field_shareable_p(klass, val)) {
-                        rb_const_warn_if_deprecated(ce, klass, id);
-                        rb_const_unshareable_error(klass, id);
+                    if (!is_defined && !UNDEF_P(val) && UNLIKELY(!rb_class_owned_p(klass))) {
+                        VALUE chain = Qnil;
+                        if (!rb_class_field_shareable_p(klass, val, &chain)) {
+                            rb_const_warn_if_deprecated(ce, klass, id);
+                            rb_const_unshareable_error(klass, id, chain);
+                        }
                     }
                     rb_const_warn_if_deprecated(ce, klass, id);
                     if (UNDEF_P(val)) {
@@ -1166,8 +1191,11 @@ vm_get_ev_const(rb_execution_context_t *ec, VALUE orig_klass, ID id, bool allow_
                         am = klass;
                         if (is_defined) return 1;
                         if (rb_autoloading_value(klass, id, &av, NULL)) {
-                            if (UNLIKELY(!rb_class_owned_p(klass)) && !rb_class_field_shareable_p(klass, av)) {
-                                rb_const_unshareable_error(klass, id);
+                            if (UNLIKELY(!rb_class_owned_p(klass))) {
+                                VALUE chain = Qnil;
+                                if (!rb_class_field_shareable_p(klass, av, &chain)) {
+                                    rb_const_unshareable_error(klass, id, chain);
+                                }
                             }
                             return av;
                         }
@@ -1722,7 +1750,7 @@ vm_throw_start(const rb_execution_context_t *ec, rb_control_frame_t *const reg_c
     else if (state == TAG_BREAK) {
         int is_orphan = 1;
         const VALUE *ep = GET_EP();
-        const rb_iseq_t *base_iseq = GET_ISEQ();
+        const rb_iseq_t *base_iseq = CFP_ISEQ(reg_cfp); // reg_cfp may be a ZJIT frame with a stale _iseq
         escape_cfp = reg_cfp;
 
         while (ISEQ_BODY(base_iseq)->type != ISEQ_TYPE_BLOCK) {
@@ -5444,9 +5472,6 @@ vm_search_super_method(const rb_control_frame_t *reg_cfp, struct rb_call_data *c
             switch (cached_cme->def->type) {
               // vm_call_refined (search_refined_method) assumes cc->call is vm_call_super_method on invokesuper
               case VM_METHOD_TYPE_REFINED:
-              // cc->klass is superclass of receiver class. Checking cc->klass is not enough to invalidate IVC for the receiver class.
-              case VM_METHOD_TYPE_ATTRSET:
-              case VM_METHOD_TYPE_IVAR:
                 vm_cc_call_set(cc, vm_call_super_method); // invalidate fastpath
                 break;
               default:
@@ -6428,6 +6453,7 @@ vm_define_method(const rb_execution_context_t *ec, VALUE obj, ID id, VALUE iseqv
         rb_raise(rb_eTypeError, "no class/module to add method");
     }
 
+    rb_zjit_iseq_cref_bound((const rb_iseq_t *)iseqval);
     rb_add_method_iseq(klass, id, (const rb_iseq_t *)iseqval, cref, visi);
     // Set max_iv_count on klasses based on number of ivar sets that are in the initialize method
     if (id == idInitialize && RB_TYPE_P(klass, T_CLASS) &&

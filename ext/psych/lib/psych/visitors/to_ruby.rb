@@ -406,7 +406,7 @@ module Psych
           key = accept(k)
           val = accept(v)
 
-          if key == '<<' && k.tag != "tag:yaml.org,2002:str"
+          if key == '<<' && k.tag != "tag:yaml.org,2002:str" && !k.quoted
             case v
             when Nodes::Alias, Nodes::Mapping
               begin

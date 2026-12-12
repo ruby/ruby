@@ -71,6 +71,35 @@ class TestGemSource < Gem::TestCase
     assert_kind_of Gem::Resolver::IndexSet, set
   end
 
+  def test_download_without_checksum_keyword
+    calls = []
+    fetcher = Object.new
+    fetcher.define_singleton_method(:download) do |spec, source_uri, install_dir = Gem.dir|
+      calls << [spec.full_name, source_uri, install_dir]
+      "downloaded"
+    end
+    Gem::RemoteFetcher.fetcher = fetcher
+
+    spec = @specs["a-1"]
+
+    assert_equal "downloaded", @source.download(spec, @tempdir)
+    assert_equal [["a-1", @gem_repo, @tempdir]], calls
+  end
+
+  def test_download_with_checksum
+    calls = []
+    fetcher = Object.new
+    fetcher.define_singleton_method(:download) do |spec, _source_uri, _install_dir = Gem.dir, checksum: nil|
+      calls << [spec.full_name, checksum]
+      "downloaded"
+    end
+    Gem::RemoteFetcher.fetcher = fetcher
+
+    @source.download(@specs["a-1"], @tempdir, checksum: "0" * 64)
+
+    assert_equal [["a-1", "0" * 64]], calls
+  end
+
   def test_fetch_spec
     a1 = @specs["a-1"]
 

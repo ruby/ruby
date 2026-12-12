@@ -766,10 +766,10 @@ module JSON
       end
     end
 
-    unless anIO.nil?
+    unless anIO.nil? || anIO.respond_to?(:write)
       if anIO.respond_to?(:to_io)
         anIO = anIO.to_io
-      elsif _deprecated_limit.nil? && !anIO.respond_to?(:write)
+      elsif _deprecated_limit.nil?
         anIO, _deprecated_limit = nil, anIO
       end
     end

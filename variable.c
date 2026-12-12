@@ -1291,10 +1291,8 @@ cvar_set_ractor_check(VALUE klass, ID id)
 static void
 cvar_read_ractor_check(VALUE klass, ID id, VALUE val)
 {
-    if (UNLIKELY(!rb_class_owned_p(klass)) && !rb_class_field_shareable_p(klass, val)) {
-        rb_raise(rb_eRactorIsolationError,
-                 "can not read non-shareable class variable %"PRIsVALUE" of %"PRIsVALUE", which was created by another Ractor",
-                 rb_id2str(id), klass);
+    if (UNLIKELY(!rb_class_owned_p(klass))) {
+        rb_ractor_check_cvar_read(klass, id, val);
     }
 }
 
@@ -1637,16 +1635,8 @@ rb_ivar_lookup(VALUE obj, ID id, VALUE undef)
         val = rb_imemo_fields_ptr(fields_obj)[index];
     }
 
-    if (is_class && val != undef && rb_is_instance_id(id)) {
-        if (UNLIKELY(!rb_class_owned_p(obj)) && !rb_class_field_shareable_p(obj, val)) {
-            rb_raise(
-                rb_eRactorIsolationError,
-                "can not get unshareable values from instance variables of classes/modules "
-                "created by another Ractor (%"PRIsVALUE" from %"PRIsVALUE")",
-                rb_id2str(id),
-                rb_class_path(obj)
-            );
-        }
+    if (is_class && val != undef && rb_is_instance_id(id) && UNLIKELY(!rb_class_owned_p(obj))) {
+        rb_ractor_check_class_ivar_read(obj, id, val);
     }
 
     return val;
@@ -1675,14 +1665,8 @@ rb_ivar_get_at(VALUE obj, attr_index_t index, ID id)
             VALUE fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(obj);
             VALUE val = rb_imemo_fields_ptr(fields_obj)[index];
 
-            if (UNLIKELY(!rb_class_owned_p(obj)) && !rb_class_field_shareable_p(obj, val)) {
-                rb_raise(
-                    rb_eRactorIsolationError,
-                    "can not get unshareable values from instance variables of classes/modules "
-                    "created by another Ractor (%"PRIsVALUE" from %"PRIsVALUE")",
-                    rb_id2str(id),
-                    rb_class_path(obj)
-                );
+            if (UNLIKELY(!rb_class_owned_p(obj))) {
+                rb_ractor_check_class_ivar_read(obj, id, val);
             }
 
             return val;
@@ -3419,9 +3403,11 @@ rb_const_warn_if_deprecated(const rb_const_entry_t *ce, VALUE klass, ID id)
 }
 
 void
-rb_const_unshareable_error(VALUE klass, ID id)
+rb_const_unshareable_error(VALUE klass, ID id, VALUE chain)
 {
-    rb_raise(rb_eRactorIsolationError, "can not access non-shareable objects in constant %"PRIsVALUE"::%"PRIsVALUE" of a class/module created by another Ractor.", rb_class_path(klass), rb_id2str(id));
+    rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain,
+            "can not access non-shareable objects in constant %"PRIsVALUE"::%"PRIsVALUE" of a class/module created by another Ractor.",
+            rb_class_path(klass), rb_id2str(id));
 }
 
 static VALUE
@@ -3468,9 +3454,12 @@ rb_const_search_from(VALUE klass, ID id, int exclude, int recurse, int visibilit
             }
             value = ce->value;
             // before the warning, which may run Ruby: only this stack holds value until the owner has it
-            if (!UNDEF_P(value) && UNLIKELY(!rb_class_owned_p(tmp)) && !rb_class_field_shareable_p(tmp, value)) {
-                rb_const_warn_if_deprecated(ce, tmp, id);
-                rb_const_unshareable_error(tmp, id);
+            if (!UNDEF_P(value) && UNLIKELY(!rb_class_owned_p(tmp))) {
+                VALUE chain = Qnil;
+                if (!rb_class_field_shareable_p(tmp, value, &chain)) {
+                    rb_const_warn_if_deprecated(ce, tmp, id);
+                    rb_const_unshareable_error(tmp, id, chain);
+                }
             }
             rb_const_warn_if_deprecated(ce, tmp, id);
             if (UNDEF_P(value)) {
@@ -3480,8 +3469,11 @@ rb_const_search_from(VALUE klass, ID id, int exclude, int recurse, int visibilit
                 ac = autoloading_const_entry(tmp, id);
                 if (ac) {
                     if (found_in) { *found_in = tmp; }
-                    if (UNLIKELY(!rb_class_owned_p(tmp)) && !rb_class_field_shareable_p(tmp, ac->value)) {
-                        rb_const_unshareable_error(tmp, id);
+                    if (UNLIKELY(!rb_class_owned_p(tmp))) {
+                        VALUE chain = Qnil;
+                        if (!rb_class_field_shareable_p(tmp, ac->value, &chain)) {
+                            rb_const_unshareable_error(tmp, id, chain);
+                        }
                     }
                     return ac->value;
                 }
@@ -3670,7 +3662,7 @@ rb_const_remove(VALUE mod, ID id)
     }
 
     rb_const_warn_if_deprecated(ce, mod, id);
-    rb_clear_constant_cache_for_id(id);
+    rb_clear_constant_cache_for_id_in(id, mod);
 
     val = ce->value;
 
@@ -3958,7 +3950,7 @@ const_set(VALUE klass, ID id, VALUE val)
         if (!tbl) {
             tbl = rb_id_table_create(0);
             RCLASS_WRITE_CONST_TBL(klass, tbl, false);
-            rb_clear_constant_cache_for_id(id);
+            rb_clear_constant_cache_for_id_in(id, klass);
             ce = ZALLOC(rb_const_entry_t);
             rb_id_table_insert(tbl, id, (VALUE)ce);
             setup_const_entry(ce, klass, val, CONST_PUBLIC);
@@ -4051,7 +4043,7 @@ const_tbl_update(struct autoload_const *ac, int autoload_force, struct const_war
             VALUE autoload_const_value = autoload_const_value_for_named_constant(klass, id, &ac);
 
             if (!autoload_force && autoload_const_value) {
-                rb_clear_constant_cache_for_id(id);
+                rb_clear_constant_cache_for_id_in(id, klass);
 
                 RB_OBJ_WRITE(autoload_const_value, &ac->value, val);
                 RB_OBJ_WRITE(autoload_const_value, &ac->file, rb_source_location(&ac->line));
@@ -4075,12 +4067,12 @@ const_tbl_update(struct autoload_const *ac, int autoload_force, struct const_war
             warning->file = ce->u.file;
             warning->line = ce->line;
         }
-        rb_clear_constant_cache_for_id(id);
+        rb_clear_constant_cache_for_id_in(id, klass);
         setup_const_entry(ce, klass, val, visibility);
     }
     else {
         tbl = RCLASS_WRITABLE_CONST_TBL(klass);
-        rb_clear_constant_cache_for_id(id);
+        rb_clear_constant_cache_for_id_in(id, klass);
 
         ce = ZALLOC(rb_const_entry_t);
         rb_id_table_insert(tbl, id, (VALUE)ce);
@@ -4148,7 +4140,7 @@ set_const_visibility(VALUE mod, int argc, const VALUE *argv,
                     ac->flag |= flag;
                 }
             }
-            rb_clear_constant_cache_for_id(id);
+            rb_clear_constant_cache_for_id_in(id, mod);
         }
         else {
             undefined_constant(mod, ID2SYM(id));

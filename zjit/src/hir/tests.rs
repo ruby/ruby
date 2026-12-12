@@ -5525,90 +5525,101 @@ pub(crate) mod hir_build_tests {
           v15:NilClass = Const Value(nil)
           Jump bb3(v10, v11, v12, v13, v14, v15)
         bb3(v17:BasicObject, v18:BasicObject, v19:BasicObject, v20:BasicObject, v21:BasicObject, v22:NilClass):
-          v26:CPtr = LoadSP
-          StoreField v26, :name@0x1000, v18
-          StoreField v26, :encoding@0x1001, v19
-          StoreField v26, :<empty>@0x1002, v20
-          StoreField v26, :block@0x1003, v21
-          StoreField v26, :dir@0x1004, v22
-          v33:BasicObject = InvokeBuiltin dir_s_open, v17, v18, v19
-          PatchPoint NoEPEscape(open)
-          v41:CPtr = GetEP 0
-          v42:CUInt64 = LoadField v41, :VM_ENV_DATA_INDEX_FLAGS@0x1005
-          v43:CBool = IsBlockParamModified v42
-          CondBranch v43, bb6(), bb7()
+          v29:CPtr = GetEP 0
+          v30:CUInt64 = LoadField v29, :VM_ENV_DATA_INDEX_FLAGS@0x1004
+          v31:CBool = IsBlockParamModified v30
+          CondBranch v31, bb5(), bb6()
+        bb5():
+          v33:BasicObject = LoadField v29, :block@0x1005
+          Jump bb7(v33)
         bb6():
-          v45:BasicObject = LoadField v41, :block@0x1004
-          Jump bb8(v45, v45)
-        bb7():
-          v47:CInt64 = LoadField v41, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
-          v48:CInt64[1] = Const CInt64(1)
-          v49:CInt64 = IntAnd v47, v48
-          v50:CBool = IsBitEqual v49, v48
-          CondBranch v50, bb9(), bb10()
+          v35:BasicObject = GetBlockParam :block, l0, EP@4
+          Jump bb7(v35)
+        bb7(v28:BasicObject):
+          v38:CPtr = LoadSP
+          StoreField v38, :name@0x1000, v18
+          StoreField v38, :encoding@0x1001, v19
+          StoreField v38, :<empty>@0x1002, v20
+          StoreField v38, :block@0x1003, v28
+          StoreField v38, :dir@0x1005, v22
+          v45:BasicObject = InvokeBuiltin dir_s_open, v17, v18, v19, v28
+          PatchPoint NoEPEscape(open)
+          v53:CPtr = GetEP 0
+          v54:CUInt64 = LoadField v53, :VM_ENV_DATA_INDEX_FLAGS@0x1004
+          v55:CBool = IsBlockParamModified v54
+          CondBranch v55, bb9(), bb10()
         bb9():
-          v52:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
-          Jump bb8(v52, v21)
+          v57:BasicObject = LoadField v53, :block@0x1005
+          Jump bb11(v57, v57)
         bb10():
-          v54:CInt64[0] = Const CInt64(0)
-          v55:CBool = IsBitEqual v47, v54
-          CondBranch v55, bb11(), bb12()
-        bb11():
-          v57:NilClass = Const Value(nil)
-          Jump bb8(v57, v21)
+          v59:CInt64 = LoadField v53, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
+          v60:CInt64[1] = Const CInt64(1)
+          v61:CInt64 = IntAnd v59, v60
+          v62:CBool = IsBitEqual v61, v60
+          CondBranch v62, bb12(), bb13()
         bb12():
-          v59:CInt64[255] = Const CInt64(255)
-          v60:CInt64 = IntAnd v47, v59
-          v61:CInt64[12] = Const CInt64(12)
-          v62:CBool = IsBitEqual v60, v61
-          CondBranch v62, bb13(), bb14()
-        bb14():
-          v64:CUInt64 = LoadField v47, :RBASIC_FLAGS@0x1005
-          v65:CUInt64[31] = Const CUInt64(31)
-          v66:CInt64 = IntAnd v64, v65
-          v67:CUInt64[20] = Const CUInt64(20)
-          v68:CBool = IsBitEqual v66, v67
-          CondBranch v68, bb13(), bb15()
+          v64:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          Jump bb11(v64, v28)
         bb13():
-          v70:BasicObject = SymToProc :block, l0, EP@4
-          Jump bb8(v70, v70)
+          v66:CInt64[0] = Const CInt64(0)
+          v67:CBool = IsBitEqual v59, v66
+          CondBranch v67, bb14(), bb15()
+        bb14():
+          v69:NilClass = Const Value(nil)
+          Jump bb11(v69, v28)
         bb15():
-          v72:BasicObject = LoadField v41, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
-          Jump bb8(v72, v21)
-        bb8(v39:BasicObject, v40:BasicObject):
-          v75:CBool = Test v39
-          v76:Falsy = RefineType v39, Falsy
-          CondBranch v75, bb16(), bb4(v17, v18, v19, v20, v40, v33)
+          v71:CInt64[255] = Const CInt64(255)
+          v72:CInt64 = IntAnd v59, v71
+          v73:CInt64[12] = Const CInt64(12)
+          v74:CBool = IsBitEqual v72, v73
+          CondBranch v74, bb16(), bb17()
+        bb17():
+          v76:CUInt64 = LoadField v59, :RBASIC_FLAGS@0x1004
+          v77:CUInt64[31] = Const CUInt64(31)
+          v78:CInt64 = IntAnd v76, v77
+          v79:CUInt64[20] = Const CUInt64(20)
+          v80:CBool = IsBitEqual v78, v79
+          CondBranch v80, bb16(), bb18()
         bb16():
-          v78:Truthy = RefineType v39, Truthy
-          v82:CPtr = GetEP 0
-          v83:CInt64 = LoadField v82, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
-          v84:CInt64[3] = Const CInt64(3)
-          v85:CInt64 = IntAnd v83, v84
-          v86:CInt64[3] = Const CInt64(3)
-          v87:CBool = IsBitEqual v85, v86
-          CondBranch v87, bb18(), bb19()
+          v82:BasicObject = SymToProc :block, l0, EP@4
+          Jump bb11(v82, v82)
         bb18():
-          v90:BasicObject = InvokeBlockIfunc v83, v33
-          Jump bb17(v90)
+          v84:BasicObject = LoadField v53, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
+          Jump bb11(v84, v28)
+        bb11(v51:BasicObject, v52:BasicObject):
+          v87:CBool = Test v51
+          v88:Falsy = RefineType v51, Falsy
+          CondBranch v87, bb19(), bb4(v17, v18, v19, v20, v52, v45)
         bb19():
-          v92:BasicObject = InvokeBlock v33 # SendFallbackReason: InvokeBlock: not yet specialized
-          Jump bb17(v92)
-        bb17(v88:BasicObject):
+          v90:Truthy = RefineType v51, Truthy
+          v94:CPtr = GetEP 0
+          v95:CInt64 = LoadField v94, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
+          v96:CInt64[3] = Const CInt64(3)
+          v97:CInt64 = IntAnd v95, v96
+          v98:CInt64[3] = Const CInt64(3)
+          v99:CBool = IsBitEqual v97, v98
+          CondBranch v99, bb21(), bb22()
+        bb21():
+          v102:BasicObject = InvokeBlockIfunc v95, v45
+          Jump bb20(v102)
+        bb22():
+          v104:BasicObject = InvokeBlock v45 # SendFallbackReason: InvokeBlock: not yet specialized
+          Jump bb20(v104)
+        bb20(v100:BasicObject):
           PatchPoint NoEPEscape(open)
-          v98:CPtr = LoadSP
-          StoreField v98, :name@0x1000, v18
-          StoreField v98, :encoding@0x1001, v19
-          StoreField v98, :<empty>@0x1002, v20
-          StoreField v98, :block@0x1003, v40
-          StoreField v98, :dir@0x1004, v33
-          v105:BasicObject = InvokeBuiltin dir_s_close, v17, v33
+          v110:CPtr = LoadSP
+          StoreField v110, :name@0x1000, v18
+          StoreField v110, :encoding@0x1001, v19
+          StoreField v110, :<empty>@0x1002, v20
+          StoreField v110, :block@0x1003, v52
+          StoreField v110, :dir@0x1005, v45
+          v117:BasicObject = InvokeBuiltin dir_s_close, v17, v45
           PatchPoint NoEPEscape(open)
           CheckInterrupts
-          Return v88
-        bb4(v113:BasicObject, v114:BasicObject, v115:BasicObject, v116:BasicObject, v117:BasicObject, v118:BasicObject):
+          Return v100
+        bb4(v125:BasicObject, v126:BasicObject, v127:BasicObject, v128:BasicObject, v129:BasicObject, v130:BasicObject):
           CheckInterrupts
-          Return v118
+          Return v130
         ");
     }
 

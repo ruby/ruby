@@ -117,6 +117,8 @@ module OpenSSL
       # If an argument is given, #ssl_version= is called with the value. Note
       # that this form is deprecated. New applications should use #min_version=
       # and #max_version= as necessary.
+      #
+      # For DTLS contexts, use SSLContext.dtls instead.
       def initialize(version = nil)
         self.ssl_version = version if version
         self.verify_mode = OpenSSL::SSL::VERIFY_NONE
@@ -693,6 +695,54 @@ module OpenSSL
           end
         end
       end
+    end
+
+    if defined?(DTLSSocket)
+    class DTLSSocket
+      def initialize(io, context = SSLContext.dtls, **kwargs)
+        super
+      end
+
+      # Works as SSLSocket#blocking, but also wakes up when #event_timeout
+      # expires, and calls #handle_events before retrying.
+      #
+      # _timeout_ applies to the whole operation and is not extended by a
+      # retransmission. A wait can end without progress, when the timer
+      # expires or a datagram that DTLS discards arrives, so the deadline is
+      # checked after each wait.
+      private def blocking(timeout = self.timeout)
+        if timeout
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+        end
+
+        while true
+          ret = yield
+          if :wait_readable != ret && :wait_writable != ret
+            return ret
+          end
+
+          wait = event_timeout
+          if deadline
+            now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            remaining = [0, deadline - now].max
+            wait = remaining if !wait || remaining < wait
+          end
+          if :wait_readable == ret
+            io.wait_readable(wait)
+          else
+            io.wait_writable(wait)
+          end
+
+          if deadline
+            now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            now < deadline or raise IO_TimeoutError,
+              "Timed out while waiting to become " \
+              "#{:wait_readable == ret ? "readable" : "writable"}!"
+          end
+          handle_events
+        end
+      end
+    end
     end
 
     ##

@@ -236,6 +236,18 @@ static RB_THREAD_LOCAL_SPECIFIER int malloc_increase_local;
 #define USE_MALLOC_INCREASE_LOCAL 0
 #endif
 
+#if defined(RB_THREAD_LOCAL_SPECIFIER)
+# define GC_THREAD_LOCAL RB_THREAD_LOCAL_SPECIFIER
+#elif defined(_MSC_VER)
+# define GC_THREAD_LOCAL __declspec(thread)
+#elif defined(_WIN32) && defined(__GNUC__)
+# define GC_THREAD_LOCAL __thread
+#endif
+
+#ifdef GC_THREAD_LOCAL
+static GC_THREAD_LOCAL bool gc_in_gc_local;
+#endif
+
 #ifndef GC_CAN_COMPILE_COMPACTION
 #if defined(__wasi__) /* WebAssembly doesn't support signals */
 # define GC_CAN_COMPILE_COMPACTION 0
@@ -590,12 +602,6 @@ typedef rbimpl_atomic_uint64_t gc_counter_t;
 struct gc_malloc_bytes {
     gc_counter_t malloc;
     gc_counter_t free;
-
-    /* Baselines the increase is measured from: malloc snapshotted at GC start
-     * (gc_reset_malloc_info), free re-snapshotted at gc_sweep_finish so the
-     * sweep's own frees never count. */
-    gc_counter_t malloc_at_last_gc;
-    gc_counter_t free_at_last_gc;
 };
 
 /* -- Deferred free of non-thread-safe T_DATA --
@@ -644,9 +650,9 @@ struct gc_process_stat_total {
 typedef struct rb_objspace {
     struct {
         struct gc_malloc_bytes counters;
+        size_t increase;
 #if RGENGC_ESTIMATE_OLDMALLOC
         size_t oldmalloc_increase;
-        gc_counter_t freed_in_gc;
 #endif
 #ifdef MALLOC_COUNTERS_NEED_LOCK
         rb_nativethread_lock_t lock;
@@ -1364,7 +1370,7 @@ RVALUE_AGE_SET(VALUE obj, int age)
 }
 
 #define malloc_limit		objspace->malloc_params.limit
-#define malloc_increase 	gc_malloc_counters_increase_unsigned(objspace, &objspace->malloc_counters.counters)
+#define malloc_increase 	gc_malloc_increase_load(objspace)
 #define malloc_allocated_size 	objspace->malloc_params.allocated_size
 
 #ifdef MALLOC_COUNTERS_NEED_LOCK
@@ -1395,16 +1401,6 @@ gc_counter_load_relaxed(const gc_counter_t *p)
 #endif
 }
 
-static inline gc_counter_t
-gc_counter_load_acquire(const gc_counter_t *p)
-{
-#ifdef MALLOC_COUNTERS_NEED_LOCK
-    return *p;
-#else
-    return rbimpl_atomic_u64_load_acquire(p);
-#endif
-}
-
 static inline void
 gc_counter_store_release(gc_counter_t *p, gc_counter_t v)
 {
@@ -1415,58 +1411,10 @@ gc_counter_store_release(gc_counter_t *p, gc_counter_t v)
 #endif
 }
 
-static inline int64_t
-gc_malloc_counters_increase(rb_objspace_t *objspace, const struct gc_malloc_bytes *c)
-{
-    MALLOC_COUNTERS_LOCK(objspace);
-    gc_counter_t malloc_at = gc_counter_load_acquire(&c->malloc_at_last_gc);
-    gc_counter_t free_at   = gc_counter_load_acquire(&c->free_at_last_gc);
-    gc_counter_t malloc_now = gc_counter_load_relaxed(&c->malloc);
-    gc_counter_t free_now   = gc_counter_load_relaxed(&c->free);
-    MALLOC_COUNTERS_UNLOCK(objspace);
-
-    gc_counter_t malloc_delta = malloc_now - malloc_at;
-    gc_counter_t free_delta   = free_now   - free_at;
-
-    if (malloc_delta >= free_delta) {
-        return (int64_t)(malloc_delta - free_delta);
-    }
-    else {
-        return -(int64_t)(free_delta - malloc_delta);
-    }
-}
-
 static inline size_t
-gc_malloc_counters_increase_unsigned(rb_objspace_t *objspace, const struct gc_malloc_bytes *c)
+gc_malloc_increase_load(rb_objspace_t *objspace)
 {
-    int64_t inc = gc_malloc_counters_increase(objspace, c);
-    if (inc <= 0) return 0;
-#if SIZEOF_SIZE_T < 8
-    if ((uint64_t)inc > SIZE_MAX) return SIZE_MAX;
-#endif
-    return (size_t)inc;
-}
-
-/* Frees done while sweeping are the GC's own work, not the mutator's: advance
- * free_at_last_gc past them so they cannot pay for the next cycle's allocation.
- * malloc_at_last_gc stays at gc_reset_malloc_info's snapshot (GC start). */
-static inline void
-gc_malloc_counters_snapshot_free_at_last_gc(rb_objspace_t *objspace, struct gc_malloc_bytes *c)
-{
-    MALLOC_COUNTERS_LOCK(objspace);
-    gc_counter_store_release(&c->free_at_last_gc, gc_counter_load_relaxed(&c->free));
-    MALLOC_COUNTERS_UNLOCK(objspace);
-}
-
-static inline void
-gc_malloc_counters_snapshot(rb_objspace_t *objspace, struct gc_malloc_bytes *c)
-{
-    MALLOC_COUNTERS_LOCK(objspace);
-    gc_counter_t malloc_now = gc_counter_load_relaxed(&c->malloc);
-    gc_counter_t free_now   = gc_counter_load_relaxed(&c->free);
-    gc_counter_store_release(&c->malloc_at_last_gc, malloc_now);
-    gc_counter_store_release(&c->free_at_last_gc,   free_now);
-    MALLOC_COUNTERS_UNLOCK(objspace);
+    return rbimpl_atomic_size_load(&objspace->malloc_counters.increase, RBIMPL_ATOMIC_RELAXED);
 }
 
 #if RGENGC_ESTIMATE_OLDMALLOC
@@ -1476,6 +1424,26 @@ gc_oldmalloc_increase_load(rb_objspace_t *objspace)
     return rbimpl_atomic_size_load(&objspace->malloc_counters.oldmalloc_increase, RBIMPL_ATOMIC_RELAXED);
 }
 #endif
+
+static inline bool
+gc_in_gc_thread_p(const rb_objspace_t *objspace)
+{
+#ifdef GC_THREAD_LOCAL
+    return gc_in_gc_local;
+#else
+    return objspace->flags.during_gc;
+#endif
+}
+
+static inline void
+gc_in_gc_local_set(bool v)
+{
+#ifdef GC_THREAD_LOCAL
+    gc_in_gc_local = v;
+#else
+    (void)v;
+#endif
+}
 
 #define heap_pages_lomem	objspace->heap_pages.range[0]
 #define heap_pages_himem	objspace->heap_pages.range[1]
@@ -1699,6 +1667,7 @@ PRINTF_ARGS(static void gc_report_body(int level, rb_objspace_t *objspace, const
 
 static void gc_finalize_deferred(void *dmy);
 static void gc_tdata_unsafe_drain_objspaces(rb_objspace_t **objspaces, size_t n);
+static void malloc_increase_local_flush(rb_objspace_t *objspace);
 
 #if USE_TICK_T
 
@@ -3099,9 +3068,6 @@ heap_add_page(rb_objspace_t *objspace, rb_heap_t *heap, struct heap_page *page)
      * and writing it anyway would fault in the whole thing */
     if (!page->flags.body_zeroed) {
         memset((void *)start, 0, slots_end - start);
-    }
-    else {
-        (void)VALGRIND_MAKE_MEM_DEFINED((void *)start, slots_end - start);
     }
     page->flags.body_zeroed = FALSE;
 
@@ -5033,6 +4999,19 @@ gc_compact_finish(rb_objspace_t *objspace)
 # define GC_SWEEP_DOWNWARDS 0
 #endif
 
+struct gc_sweep_free_regions {
+    struct free_region *head;
+#if GC_SWEEP_DOWNWARDS
+    /* The region still growing downwards, whose header is written when it is closed. */
+    uintptr_t region_start;
+    uintptr_t region_end;
+    struct free_region *tail;
+#else
+    /* The end of head, written into its header when it is closed. */
+    uintptr_t head_end;
+#endif
+};
+
 struct gc_sweep_context {
     struct heap_page *page;
     int final_slots;
@@ -5046,13 +5025,7 @@ struct gc_sweep_context {
     const bool defer_thread_unsafe_local_sweep;
     bool trigger_thread_unsafe_sweep_postponed_job;
 
-    struct free_region *free_region;
-#if GC_SWEEP_DOWNWARDS
-    /* The region still growing downwards, whose header is written when it is closed. */
-    uintptr_t region_start;
-    uintptr_t region_end;
-    struct free_region *free_region_tail;
-#endif
+    struct gc_sweep_free_regions regions;
 };
 
 /* NOTE: We must free the root fiber during postmortem collection, otherwise another Ractor
@@ -5197,14 +5170,23 @@ gc_tdata_unsafe_drain(void)
      * and rb_gc_get_ec() reads only the current objspace's vm_context.ec. */
     rb_objspace_t *objspace = rb_gc_get_objspace();
     unsigned int saved_during_gc = gc_during_gc_get(objspace);
+    bool saved_in_gc = gc_in_gc_thread_p(objspace);
     dont_gc_on();
     rb_gc_initialize_vm_context(&objspace->vm_context);
+    if (!saved_in_gc) {
+        malloc_increase_local_flush(objspace);
+        gc_in_gc_local_set(true);
+    }
     gc_during_gc_set(objspace, TRUE);
 
     gc_tdata_unsafe_drain_objspaces(global_objspace->global_gc.objspaces,
                                     global_objspace->global_gc.n_objspaces);
 
     gc_during_gc_set(objspace, saved_during_gc);
+    if (!saved_in_gc) {
+        malloc_increase_local_flush(objspace);
+        gc_in_gc_local_set(false);
+    }
     dont_gc_off();
 
     RB_GC_VM_UNLOCK(lev);
@@ -5224,69 +5206,71 @@ gc_tdata_deferred_free_job(void *unused)
 
 #if GC_SWEEP_DOWNWARDS
 static inline void
-gc_sweep_close_free_region(struct gc_sweep_context *ctx)
+gc_sweep_close_free_region(struct gc_sweep_free_regions *regions)
 {
-    if (!ctx->region_start) return;
+    if (!regions->region_start) return;
 
-    struct free_region *region = (struct free_region *)ctx->region_start;
+    struct free_region *region = (struct free_region *)regions->region_start;
     rb_asan_unpoison_object((VALUE)region, false);
-    region->end = ctx->region_end;
+    region->end = regions->region_end;
     region->next = NULL;
     rb_asan_poison_object((VALUE)region);
 
     /* Regions close from the top of the page, so appending each one keeps the highest region
      * first, as the upward sweep leaves the list.  Only the order of the frees has to change,
      * and pushing would also reorder allocation, which made the NT heap fault in more pages. */
-    if (ctx->free_region_tail) {
-        rb_asan_unpoison_object((VALUE)ctx->free_region_tail, false);
-        ctx->free_region_tail->next = region;
-        rb_asan_poison_object((VALUE)ctx->free_region_tail);
+    if (regions->tail) {
+        rb_asan_unpoison_object((VALUE)regions->tail, false);
+        regions->tail->next = region;
+        rb_asan_poison_object((VALUE)regions->tail);
     }
     else {
-        ctx->free_region = region;
+        regions->head = region;
     }
-    ctx->free_region_tail = region;
+    regions->tail = region;
+}
+#else
+static inline void
+gc_sweep_close_free_region(struct gc_sweep_free_regions *regions)
+{
+    if (!regions->head) return;
+
+    rb_asan_unpoison_object((VALUE)regions->head, false);
+    regions->head->end = regions->head_end;
+    rb_asan_poison_object((VALUE)regions->head);
 }
 #endif
 
 static inline void
-gc_sweep_register_free_slot(rb_objspace_t *objspace, struct heap_page *page, struct gc_sweep_context *ctx, uintptr_t p, short slot_size)
+gc_sweep_register_free_slot(struct gc_sweep_free_regions *regions, uintptr_t p, short slot_size)
 {
     rb_asan_unpoison_object(p, false);
-    /* A slot that was already free reads 0 here. Skipping the store keeps the sweep from
-     * possibly dirtying a page */
-    (void)VALGRIND_MAKE_MEM_DEFINED(&((struct RBasic *)p)->flags, sizeof(VALUE));
-    if (((struct RBasic *)p)->flags) ((struct RBasic *)p)->flags = 0;
+    GC_ASSERT(BUILTIN_TYPE((VALUE)p) == T_NONE);
 
     /* Keep a freed slot from carrying its old shareable and shref bits into the next
      * object born there; the actual clear happens per bitmap word at the end of
      * gc_sweep_page rather than per slot. */
 
 #if GC_SWEEP_DOWNWARDS
-    if (RB_LIKELY(p + slot_size == ctx->region_start)) {
-        ctx->region_start = p;
+    if (RB_LIKELY(p + slot_size == regions->region_start)) {
+        regions->region_start = p;
     }
     else {
-        gc_sweep_close_free_region(ctx);
-        ctx->region_start = p;
-        ctx->region_end = p + slot_size;
+        gc_sweep_close_free_region(regions);
+        regions->region_start = p;
+        regions->region_end = p + slot_size;
     }
 #else
-    struct free_region *existing_region = ctx->free_region;
-    if (existing_region) rb_asan_unpoison_object((VALUE)existing_region, false);
-
-    if (RB_LIKELY(existing_region && p == existing_region->end)) {
-        existing_region->end = p + slot_size;
+    if (RB_LIKELY(p == regions->head_end)) {
+        regions->head_end = p + slot_size;
     }
     else {
+        gc_sweep_close_free_region(regions);
         struct free_region *free_region = (struct free_region *)p;
-        free_region->end = p + slot_size;
-        free_region->next = existing_region;
-
-        ctx->free_region = free_region;
+        free_region->next = regions->head;
+        regions->head = free_region;
+        regions->head_end = p + slot_size;
     }
-
-    if (existing_region) rb_asan_poison_object((VALUE)existing_region);
 #endif
     rb_asan_poison_object(p);
 }
@@ -5296,6 +5280,9 @@ gc_sweep_plane(rb_objspace_t *objspace, rb_heap_t *heap, uintptr_t p, bits_t bit
 {
     struct heap_page *sweep_page = ctx->page;
     short slot_size = sweep_page->slot_size;
+    /* Kept in locals so stores into the freed slots can't alias them. */
+    struct gc_sweep_free_regions regions = ctx->regions;
+    int freed_slots = 0, empty_slots = 0, final_slots = 0;
 
     do {
         VALUE vp = (VALUE)p;
@@ -5320,15 +5307,17 @@ gc_sweep_plane(rb_objspace_t *objspace, rb_heap_t *heap, uintptr_t p, bits_t bit
                     rb_bug("T_MOVED shouldn't be seen until compaction is finished");
                 }
                 gc_report(3, objspace, "page_sweep: %s is freed\n", rb_obj_info(vp));
-                ctx->empty_slots++;
-                gc_sweep_register_free_slot(objspace, sweep_page, ctx, p, slot_size);
+                empty_slots++;
+                RBASIC(vp)->flags = 0;
+                gc_sweep_register_free_slot(&regions, p, slot_size);
                 break;
               case T_ZOMBIE:
                 /* already counted */
                 break;
               case T_NONE:
-                ctx->empty_slots++; /* already freed */
-                gc_sweep_register_free_slot(objspace, sweep_page, ctx, p, slot_size);
+                /* Already freed, so flags is 0: storing it again would dirty never-used slots */
+                empty_slots++;
+                gc_sweep_register_free_slot(&regions, p, slot_size);
                 break;
 
               default:
@@ -5364,9 +5353,10 @@ gc_sweep_plane(rb_objspace_t *objspace, rb_heap_t *heap, uintptr_t p, bits_t bit
 
                 if (!rb_gc_obj_needs_cleanup_p(vp)) {
                     (void)VALGRIND_MAKE_MEM_UNDEFINED((void*)p, slot_size);
-                    gc_sweep_register_free_slot(objspace, sweep_page, ctx, p, slot_size);
+                    RBASIC(vp)->flags = 0;
+                    gc_sweep_register_free_slot(&regions, p, slot_size);
                     gc_report(3, objspace, "page_sweep: %s (fast path) is freed\n", rb_obj_info(vp));
-                    ctx->freed_slots++;
+                    freed_slots++;
                 }
                 else {
                     gc_report(2, objspace, "page_sweep: free %p\n", (void *)p);
@@ -5378,23 +5368,25 @@ gc_sweep_plane(rb_objspace_t *objspace, rb_heap_t *heap, uintptr_t p, bits_t bit
                         if (gc_defer_thread_unsafe_free(objspace, vp,
                                                         &ctx->trigger_thread_unsafe_sweep_postponed_job)) {
                             (void)VALGRIND_MAKE_MEM_UNDEFINED((void*)p, slot_size);
-                            gc_sweep_register_free_slot(objspace, sweep_page, ctx, p, slot_size);
-                            ctx->freed_slots++;
+                            RBASIC(vp)->flags = 0;
+                            gc_sweep_register_free_slot(&regions, p, slot_size);
+                            freed_slots++;
                         }
                         else {
-                            ctx->final_slots++;
+                            final_slots++;
                         }
                         break;
                     }
                     rb_gc_obj_free_vm_weak_references(vp);
                     if (gc_obj_free(objspace, vp)) {
                         (void)VALGRIND_MAKE_MEM_UNDEFINED((void*)p, slot_size);
-                        gc_sweep_register_free_slot(objspace, sweep_page, ctx, p, slot_size);
+                        RBASIC(vp)->flags = 0;
+                        gc_sweep_register_free_slot(&regions, p, slot_size);
                         gc_report(3, objspace, "page_sweep: %s is freed\n", rb_obj_info(vp));
-                        ctx->freed_slots++;
+                        freed_slots++;
                     }
                     else {
-                        ctx->final_slots++;
+                        final_slots++;
                     }
                 }
                 break;
@@ -5408,6 +5400,11 @@ gc_sweep_plane(rb_objspace_t *objspace, rb_heap_t *heap, uintptr_t p, bits_t bit
         bitset >>= 1;
 #endif
     } while (bitset);
+
+    ctx->regions = regions;
+    ctx->freed_slots += freed_slots;
+    ctx->empty_slots += empty_slots;
+    ctx->final_slots += final_slots;
 }
 
 static inline void
@@ -5432,11 +5429,7 @@ gc_sweep_page(rb_objspace_t *objspace, rb_heap_t *heap, struct gc_sweep_context 
     asan_unlock_freelist(sweep_page);
     sweep_page->free_region = NULL;
     asan_lock_freelist(sweep_page);
-    ctx->free_region = NULL;
-#if GC_SWEEP_DOWNWARDS
-    ctx->region_start = 0;
-    ctx->free_region_tail = NULL;
-#endif
+    ctx->regions = (struct gc_sweep_free_regions){0};
 
     p = (uintptr_t)sweep_page->start;
     bits = sweep_page->mark_bits;
@@ -5470,7 +5463,6 @@ gc_sweep_page(rb_objspace_t *objspace, rb_heap_t *heap, struct gc_sweep_context 
         }
         p -= BITS_BITLENGTH * slot_size;
     }
-    gc_sweep_close_free_region(ctx);
 #else
     for (int i = 0; i < bitmap_plane_count; i++) {
         bitset = ~bits[i];
@@ -5480,6 +5472,7 @@ gc_sweep_page(rb_objspace_t *objspace, rb_heap_t *heap, struct gc_sweep_context 
         p += BITS_BITLENGTH * slot_size;
     }
 #endif
+    gc_sweep_close_free_region(&ctx->regions);
 
     /* Bulk-clear the freed slots' shareable and shref bits before the freelist is
      * published, so a reused slot is clean.  Freed slots are exactly the unmarked ones,
@@ -5500,7 +5493,7 @@ gc_sweep_page(rb_objspace_t *objspace, rb_heap_t *heap, struct gc_sweep_context 
     }
 
     asan_unlock_freelist(sweep_page);
-    sweep_page->free_region = ctx->free_region;
+    sweep_page->free_region = ctx->regions.head;
     asan_lock_freelist(sweep_page);
 
     if (!heap->compact_cursor) {
@@ -5820,22 +5813,10 @@ static void
 gc_check_oldmalloc(rb_objspace_t *objspace)
 {
     size_t oldmalloc_increase = gc_oldmalloc_increase_load(objspace);
-    MALLOC_COUNTERS_LOCK(objspace);
-    gc_counter_t malloc_at = gc_counter_load_acquire(&objspace->malloc_counters.counters.malloc_at_last_gc);
-    gc_counter_t free_at   = gc_counter_load_acquire(&objspace->malloc_counters.counters.free_at_last_gc);
-    gc_counter_t malloc_now = gc_counter_load_relaxed(&objspace->malloc_counters.counters.malloc);
-    gc_counter_t free_now   = gc_counter_load_relaxed(&objspace->malloc_counters.counters.free);
-    gc_counter_t gc_freed   = gc_counter_load_relaxed(&objspace->malloc_counters.freed_in_gc);
-    MALLOC_COUNTERS_UNLOCK(objspace);
+    size_t unswept = gc_malloc_increase_load(objspace);
 
-    gc_counter_t freed = free_now - free_at;
-    gc_counter_t mutator_freed = freed > gc_freed ? freed - gc_freed : 0;
-    gc_counter_t allocated = malloc_now - malloc_at;
-    gc_counter_t unswept = allocated > mutator_freed ? allocated - mutator_freed : 0;
-
-    if ((gc_counter_t)oldmalloc_increase <= unswept) return;
-    oldmalloc_increase -= (size_t)unswept;
-
+    if (oldmalloc_increase <= unswept) return;
+    oldmalloc_increase -= unswept;
     if (oldmalloc_increase > objspace->rgengc.oldmalloc_increase_limit) {
         gc_needs_major_flags |= GPR_FLAG_MAJOR_BY_OLDMALLOC;
         objspace->rgengc.oldmalloc_increase_limit =
@@ -5886,10 +5867,6 @@ gc_sweep_finish(rb_objspace_t *objspace)
             objspace->rincgc.pooled_slots = 0;
         }
     }
-
-    /* Not before: while sweeping is in progress its frees must keep reducing
-     * malloc_increase (objspace_malloc_increase_body sweeps and retries on it). */
-    gc_malloc_counters_snapshot_free_at_last_gc(objspace, &objspace->malloc_counters.counters);
 
     /* Leftovers from an earlier multi-Ractor phase: no later sweep can rediscover them
      * (their slots are gone), and with one Ractor left the drain's barrier has nothing
@@ -6056,26 +6033,6 @@ gc_sweep_continue(rb_objspace_t *objspace, rb_heap_t *sweep_heap)
     }
 
     gc_sweeping_exit(objspace);
-}
-
-static void
-gc_sweep_step_for_malloc(rb_objspace_t *objspace)
-{
-    GC_ASSERT(is_lazy_sweeping(objspace));
-
-    unsigned int lock_lev;
-    gc_enter(objspace, gc_enter_event_continue, &lock_lev);
-
-    gc_sweeping_enter(objspace);
-
-    for (int i = 0; i < HEAP_COUNT; i++) {
-        rb_heap_t *heap = &heaps[i];
-        gc_sweep_step(objspace, heap);
-    }
-
-    gc_sweeping_exit(objspace);
-
-    gc_exit(objspace, gc_enter_event_continue, &lock_lev);
 }
 
 static bool gc_global_pointer_to_heap_p(const void *ptr);
@@ -6683,6 +6640,8 @@ rb_gc_impl_mark_maybe(void *objspace_ptr, VALUE obj)
 {
     rb_objspace_t *objspace = objspace_ptr;
 
+    (void)VALGRIND_MAKE_MEM_DEFINED(&obj, sizeof(obj));
+
     if (RB_UNLIKELY(objspace->flags.during_global_gc)
             ? gc_global_pointer_to_heap_p((void *)obj)
             : is_pointer_to_heap(objspace, (void *)obj)) {
@@ -6782,7 +6741,7 @@ gc_mark_children(rb_objspace_t *objspace, VALUE obj)
 
 /**
  * incremental: 0 -> not incremental (do all)
- * incremental: n -> mark at most `n' objects
+ * incremental: n -> mark at most `n` objects
  */
 static inline int
 gc_mark_stacked_objects(rb_objspace_t *objspace, int incremental, size_t count)
@@ -7068,14 +7027,12 @@ gc_marks_check(rb_objspace_t *objspace, st_foreach_callback_func *checker_func, 
 {
     MALLOC_COUNTERS_LOCK(objspace);
     struct gc_malloc_bytes saved_malloc = {
-        .malloc            = gc_counter_load_relaxed(&objspace->malloc_counters.counters.malloc),
-        .free              = gc_counter_load_relaxed(&objspace->malloc_counters.counters.free),
-        .malloc_at_last_gc = gc_counter_load_relaxed(&objspace->malloc_counters.counters.malloc_at_last_gc),
-        .free_at_last_gc   = gc_counter_load_relaxed(&objspace->malloc_counters.counters.free_at_last_gc),
+        .malloc = gc_counter_load_relaxed(&objspace->malloc_counters.counters.malloc),
+        .free   = gc_counter_load_relaxed(&objspace->malloc_counters.counters.free),
     };
+    size_t saved_increase = gc_malloc_increase_load(objspace);
 #if RGENGC_ESTIMATE_OLDMALLOC
     size_t saved_oldmalloc_increase = gc_oldmalloc_increase_load(objspace);
-    gc_counter_t saved_freed_in_gc = gc_counter_load_relaxed(&objspace->malloc_counters.freed_in_gc);
 #endif
     MALLOC_COUNTERS_UNLOCK(objspace);
     VALUE already_disabled = rb_objspace_gc_disable(objspace);
@@ -7098,13 +7055,11 @@ gc_marks_check(rb_objspace_t *objspace, st_foreach_callback_func *checker_func, 
 
     if (already_disabled == Qfalse) rb_objspace_gc_enable(objspace);
     MALLOC_COUNTERS_LOCK(objspace);
-    gc_counter_store_release(&objspace->malloc_counters.counters.malloc,            saved_malloc.malloc);
-    gc_counter_store_release(&objspace->malloc_counters.counters.free,              saved_malloc.free);
-    gc_counter_store_release(&objspace->malloc_counters.counters.malloc_at_last_gc, saved_malloc.malloc_at_last_gc);
-    gc_counter_store_release(&objspace->malloc_counters.counters.free_at_last_gc,   saved_malloc.free_at_last_gc);
+    gc_counter_store_release(&objspace->malloc_counters.counters.malloc, saved_malloc.malloc);
+    gc_counter_store_release(&objspace->malloc_counters.counters.free,   saved_malloc.free);
+    RUBY_ATOMIC_SIZE_EXCHANGE(objspace->malloc_counters.increase, saved_increase);
 #if RGENGC_ESTIMATE_OLDMALLOC
     RUBY_ATOMIC_SIZE_EXCHANGE(objspace->malloc_counters.oldmalloc_increase, saved_oldmalloc_increase);
-    gc_counter_store_release(&objspace->malloc_counters.freed_in_gc, saved_freed_in_gc);
 #endif
     MALLOC_COUNTERS_UNLOCK(objspace);
 }
@@ -8943,17 +8898,14 @@ ready_to_gc(rb_objspace_t *objspace)
 static void
 gc_reset_malloc_info(rb_objspace_t *objspace, bool full_mark)
 {
+    malloc_increase_local_flush(objspace);
     gc_prof_set_malloc_info(objspace);
     {
-        int64_t inc = gc_malloc_counters_increase(objspace, &objspace->malloc_counters.counters);
-        gc_malloc_counters_snapshot(objspace, &objspace->malloc_counters.counters);
+        size_t inc = RUBY_ATOMIC_SIZE_EXCHANGE(objspace->malloc_counters.increase, 0);
         size_t old_limit = malloc_limit;
 
-        /* A net-negative `inc` (more freed than malloc'd since last GC) is
-         * treated the same as "allocated less than malloc_limit".
-         * This matches what we were doing pre-monotonic counters, but is it right? */
-        if (inc > 0 && (size_t)inc > malloc_limit) {
-            malloc_limit = (size_t)((size_t)inc * gc_params.malloc_limit_growth_factor);
+        if (inc > malloc_limit) {
+            malloc_limit = (size_t)(inc * gc_params.malloc_limit_growth_factor);
             if (malloc_limit > gc_params.malloc_limit_max) {
                 malloc_limit = gc_params.malloc_limit_max;
             }
@@ -8979,9 +8931,6 @@ gc_reset_malloc_info(rb_objspace_t *objspace, bool full_mark)
 
     /* reset oldmalloc info */
 #if RGENGC_ESTIMATE_OLDMALLOC
-    MALLOC_COUNTERS_LOCK(objspace);
-    gc_counter_store_release(&objspace->malloc_counters.freed_in_gc, 0);
-    MALLOC_COUNTERS_UNLOCK(objspace);
     if (full_mark) {
         RUBY_ATOMIC_SIZE_EXCHANGE(objspace->malloc_counters.oldmalloc_increase, 0);
 
@@ -9466,6 +9415,8 @@ gc_enter(rb_objspace_t *objspace, enum gc_enter_event event, unsigned int *lock_
     if (RB_UNLIKELY(during_gc != 0)) rb_bug("during_gc != 0");
     if (RGENGC_CHECK_MODE >= 3) gc_verify_internal_consistency(objspace);
 
+    malloc_increase_local_flush(objspace);
+    gc_in_gc_local_set(true);
     during_gc = TRUE;
     RUBY_DEBUG_LOG("%s (%s)",gc_enter_event_cstr(event), gc_current_status(objspace));
     gc_report(1, objspace, "gc_enter: %s [%s]\n", gc_enter_event_cstr(event), gc_current_status(objspace));
@@ -9503,6 +9454,8 @@ gc_exit(rb_objspace_t *objspace, enum gc_enter_event event, unsigned int *lock_l
     gc_record(objspace, 1, gc_enter_event_cstr(event));
     RUBY_DEBUG_LOG("%s (%s)", gc_enter_event_cstr(event), gc_current_status(objspace));
     gc_report(1, objspace, "gc_exit: %s [%s]\n", gc_enter_event_cstr(event), gc_current_status(objspace));
+    malloc_increase_local_flush(objspace);
+    gc_in_gc_local_set(false);
     during_gc = FALSE;
     gc_process_stat_publish(objspace);
 
@@ -9877,9 +9830,6 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
         global_objspace->global_gc.objspaces[i]->flags.during_global_gc = TRUE;
     }
 
-    /* A global GC collects every objspace, so each needs the malloc-counter reset the
-     * driver got in gc_start_record; without it, gc_sweep_finish advancing free_at_last_gc
-     * (step 9) would leave their malloc_increase overstated by everything swept here. */
     for (size_t i = 0; i < global_objspace->global_gc.n_objspaces; i++) {
         rb_objspace_t *const os = global_objspace->global_gc.objspaces[i];
         if (os != driver) {
@@ -10447,20 +10397,15 @@ objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src)
      */
     dst->rgengc.need_major_gc |= GPR_FLAG_MAJOR_BY_FORCE;
 
-    /* src's outstanding malloc pressure moves with the xmalloc'd buffers.  Later frees are
-     * charged to dst, so without this transfer dst underestimates its own heap and delays
-     * GCs.  dst is live, so take its counter lock where gc_counter_add is not atomic. */
     {
-        int64_t inc = gc_malloc_counters_increase(src, &src->malloc_counters.counters);
+        size_t inc = gc_malloc_increase_load(src);
 #if RGENGC_ESTIMATE_OLDMALLOC
         size_t oldmalloc_increase = gc_oldmalloc_increase_load(src);
 #endif
-        MALLOC_COUNTERS_LOCK(dst);
-        if (inc > 0) gc_counter_add(&dst->malloc_counters.counters.malloc, (size_t)inc);
+        if (inc > 0) RUBY_ATOMIC_SIZE_ADD(dst->malloc_counters.increase, inc);
 #if RGENGC_ESTIMATE_OLDMALLOC
         if (oldmalloc_increase > 0) RUBY_ATOMIC_SIZE_ADD(dst->malloc_counters.oldmalloc_increase, oldmalloc_increase);
 #endif
-        MALLOC_COUNTERS_UNLOCK(dst);
     }
 
     {
@@ -11317,7 +11262,6 @@ ns_to_ms(uint64_t ns)
     return ns / (1000 * 1000);
 }
 
-static void malloc_increase_local_flush(rb_objspace_t *objspace);
 
 static void
 gc_process_stat_accumulate_i(void *objspace_ptr, void *data)
@@ -11431,8 +11375,10 @@ rb_gc_impl_stat(void *objspace_ptr, VALUE hash_or_sym)
     SET(sweeping_time, (size_t)ns_to_ms(objspace->profile.sweeping_time_ns));
 
     {
+        MALLOC_COUNTERS_LOCK(objspace);
         uint64_t total_malloc = (uint64_t)gc_counter_load_relaxed(&objspace->malloc_counters.counters.malloc);
         uint64_t total_free   = (uint64_t)gc_counter_load_relaxed(&objspace->malloc_counters.counters.free);
+        MALLOC_COUNTERS_UNLOCK(objspace);
         SET64(total_malloc_bytes, total_malloc);
         SET64(total_free_bytes, total_free);
     }
@@ -11444,7 +11390,7 @@ rb_gc_impl_stat(void *objspace_ptr, VALUE hash_or_sym)
     SET(heap_eden_pages, heap_eden_total_pages(objspace));
     SET(total_allocated_pages, objspace->heap_pages.allocated_pages);
     SET(total_freed_pages, objspace->heap_pages.freed_pages);
-    SET(malloc_increase_bytes, gc_malloc_counters_increase_unsigned(objspace, &objspace->malloc_counters.counters));
+    SET(malloc_increase_bytes, gc_malloc_increase_load(objspace));
     SET(malloc_increase_bytes_limit, malloc_limit);
     SET(minor_gc_count, objspace->profile.minor_gc_count);
     SET(major_gc_count, objspace->profile.major_gc_count);
@@ -11913,20 +11859,23 @@ malloc_increase_commit(rb_objspace_t *objspace, size_t new_size, size_t old_size
         size_t delta = new_size - old_size;
         MALLOC_COUNTERS_LOCK(objspace);
         gc_counter_add(&objspace->malloc_counters.counters.malloc, delta);
+        MALLOC_COUNTERS_UNLOCK(objspace);
+        RUBY_ATOMIC_SIZE_ADD(objspace->malloc_counters.increase, delta);
 #if RGENGC_ESTIMATE_OLDMALLOC
         RUBY_ATOMIC_SIZE_ADD(objspace->malloc_counters.oldmalloc_increase, delta);
 #endif
-        MALLOC_COUNTERS_UNLOCK(objspace);
     }
     else if (old_size > new_size) {
         size_t delta = old_size - new_size;
         MALLOC_COUNTERS_LOCK(objspace);
         gc_counter_add(&objspace->malloc_counters.counters.free, delta);
+        MALLOC_COUNTERS_UNLOCK(objspace);
+        if (!gc_in_gc_thread_p(objspace)) {
+            atomic_sub_nounderflow(&objspace->malloc_counters.increase, delta);
+        }
 #if RGENGC_ESTIMATE_OLDMALLOC
-        if (during_gc) gc_counter_add(&objspace->malloc_counters.freed_in_gc, delta);
         atomic_sub_nounderflow(&objspace->malloc_counters.oldmalloc_increase, delta);
 #endif
-        MALLOC_COUNTERS_UNLOCK(objspace);
     }
 }
 
@@ -11986,12 +11935,7 @@ objspace_malloc_increase_body(rb_objspace_t *objspace, void *mem, size_t new_siz
 #endif
 
     if (type == MEMOP_TYPE_MALLOC && gc_allowed) {
-      retry:
         if (malloc_increase > malloc_limit && ruby_native_thread_p() && !dont_gc_val() && !rb_gc_gc_disabled_global_p()) {
-            if (ruby_thread_has_gvl_p() && is_lazy_sweeping(objspace)) {
-                gc_sweep_step_for_malloc(objspace); /* sweeping frees may reduce malloc_increase */
-                goto retry;
-            }
             garbage_collect_with_gvl(objspace, GPR_FLAG_MALLOC);
         }
     }

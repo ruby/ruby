@@ -1,5 +1,6 @@
 require 'test/unit'
 require 'tempfile'
+require 'tmpdir'
 
 class TestISeq < Test::Unit::TestCase
   ISeq = RubyVM::InstructionSequence
@@ -238,7 +239,7 @@ class TestISeq < Test::Unit::TestCase
 
     obj = Object.new
     def obj.foo(*) Ractor.shareable_proc{super} end
-    assert_raise_with_message(Ractor::IsolationError, /cannot make a shareable Proc because it can refer unshareable object \[\]/) do
+    assert_raise_with_message(Ractor::IsolationError, /cannot make a shareable Proc because it can refer to an unshareable instance of Array/) do
       obj.foo(*[])
     end
   end
@@ -308,6 +309,36 @@ class TestISeq < Test::Unit::TestCase
 
     iseq = RubyVM::InstructionSequence.compile("'test'", nil, nil, nil, { frozen_string_literal: true })
     assert_predicate iseq.eval, :frozen?
+  end
+
+  def test_frozen_string_literal_compile_options_override_default
+    Tempfile.create(%w[test_iseq .rb]) do |file|
+      file.write('"test"')
+      file.flush
+
+      original_options = RubyVM::InstructionSequence.compile_option
+      begin
+        [[false, true], [true, false]].each do |default, override|
+          RubyVM::InstructionSequence.compile_option = { frozen_string_literal: default }
+          options = { frozen_string_literal: override }
+
+          iseq = RubyVM::InstructionSequence.compile_prism('"test"')
+          assert_equal default, iseq.eval.frozen?
+
+          iseq = RubyVM::InstructionSequence.compile_prism('"test"', nil, nil, nil, options)
+          assert_equal override, iseq.eval.frozen?
+
+          iseq = RubyVM::InstructionSequence.compile_file_prism(file.path)
+          assert_equal default, iseq.eval.frozen?
+
+          iseq = RubyVM::InstructionSequence.compile_file_prism(file.path, options)
+          assert_equal override, iseq.eval.frozen?
+        end
+      ensure
+        RubyVM::InstructionSequence.compile_option = false
+        RubyVM::InstructionSequence.compile_option = original_options
+      end
+    end
   end
 
   LINE_BEFORE_METHOD = __LINE__
@@ -1239,6 +1270,14 @@ class TestISeq < Test::Unit::TestCase
     RUBY
   end
 
+  def test_lambda_parameters_lines_not_before_first_lineno
+    assert_lines_not_before_first_lineno(<<~RUBY, "block in <compiled>" => 1)
+      ->(a = 1,
+         b: 2) {
+      }
+    RUBY
+  end
+
   def assert_lines_not_before_first_lineno(source, expected_first_linenos)
     each_compiler(source) do |iseq|
       first_linenos = {}
@@ -1250,6 +1289,27 @@ class TestISeq < Test::Unit::TestCase
         i.each_child { |child| iseqs << child }
       end
       assert_equal(expected_first_linenos, first_linenos.slice(*expected_first_linenos.keys))
+    end
+  end
+
+  def test_retry_at_threaded_rescue_entry
+    source = <<~'RUBY'
+      matched = true
+      attempts = 0
+      [:left, :right, (case when matched; begin; if true
+        attempts += 1
+        raise if attempts == 1
+        :done
+      end
+      rescue
+        retry
+      end; end), attempts]
+    RUBY
+    each_compiler(source) do |iseq|
+      # retry only restores the PC, so execution alone cannot detect a bad depth.
+      retry_entry = iseq.to_a[12].find { |type, *| type == :retry }
+      assert_equal(2, retry_entry.last)
+      assert_equal([:left, :right, :done, 2], iseq.eval)
     end
   end
 
@@ -1407,10 +1467,25 @@ class TestISeq < Test::Unit::TestCase
   def test_compile_prism_with_file
     Tempfile.create(%w"test_iseq .rb") do |f|
       f.puts "_name = 'Prism'; puts 'hello'"
-      f.close
+      f.flush
+      f.rewind
 
       assert_nothing_raised(TypeError) do
         RubyVM::InstructionSequence.compile_prism(f)
+      end
+    end
+  end
+
+  def test_compile_prism_reads_from_supplied_file
+    Dir.mktmpdir("test_iseq") do |directory|
+      path = File.join(directory, "source.rb")
+      File.write(path, "19")
+
+      File.open(path, File::RDONLY | File::BINARY | File::SHARE_DELETE) do |file|
+        File.rename(path, "#{path}.old")
+        File.write(path, "42")
+
+        assert_equal 19, RubyVM::InstructionSequence.compile_prism(file).eval
       end
     end
   end
@@ -1467,6 +1542,15 @@ class TestISeq < Test::Unit::TestCase
     assert_raise(TypeError) do
       var_0 = 0
       RubyVM::InstructionSequence.load_from_binary(var_0)
+    end
+  end
+
+  def test_load_from_binary_shorter_than_header
+    binary = iseq_to_binary(compile('1 + 1'))
+    [0, 4, 47].each do |len|
+      assert_raise_with_message(RuntimeError, "broken binary format", "length #{len}") do
+        RubyVM::InstructionSequence.load_from_binary(binary.byteslice(0, len))
+      end
     end
   end
 

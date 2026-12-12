@@ -154,7 +154,14 @@ module Bundler
 
         original_path = path
         path = Pathname.new(path)
-        path = path.expand_path(Bundler.root) unless path.relative?
+        begin
+          # An empty value would expand to Bundler.root itself
+          path = path.expand_path(Bundler.root) unless path.to_s.empty?
+        rescue ArgumentError => e
+          Bundler.ui.debug(e)
+          raise GitError, "Cannot use local override for #{name} at #{path} because #{e.message}. Run " \
+            "`bundle config unset local.#{override_for(original_path)}` to remove the local override"
+        end
 
         unless branch || Bundler.settings[:disable_local_branch_check]
           raise GitError, "Cannot use local override for #{name} at #{path} because " \
@@ -301,7 +308,7 @@ module Bundler
       end
 
       def checkout
-        Bundler.ui.debug "  * Checking out revision: #{ref}"
+        Bundler.ui.debug ref ? "  * Checking out revision: #{ref}" : "  * Checking out revision"
         if use_app_cache? && !bare_repo?(app_cache_path)
           SharedHelpers.filesystem_access(install_path.dirname) do |p|
             FileUtils.mkdir_p(p)

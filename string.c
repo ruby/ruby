@@ -160,7 +160,7 @@ VALUE rb_cSymbol;
 #define RESIZE_CAPA_TERM(str,capacity,termlen) do {\
     if (STR_EMBED_P(str)) {\
         if (str_embed_capa(str) < capacity + termlen) {\
-            char *const tmp = ALLOC_N(char, (size_t)(capacity) + (termlen));\
+            char *const tmp = str_heap_alloc_buffer(capacity, termlen);\
             const rb_len_t tlen = RSTRING_LEN(str);\
             memcpy(tmp, RSTRING_PTR(str), str_embed_capa(str));\
             RSTRING(str)->as.heap.ptr = tmp;\
@@ -171,9 +171,7 @@ VALUE rb_cSymbol;
     }\
     else {\
         RUBY_ASSERT(!FL_TEST((str), STR_SHARED)); \
-        SIZED_REALLOC_N(RSTRING(str)->as.heap.ptr, char, \
-                        (size_t)(capacity) + (termlen), STR_HEAP_SIZE(str)); \
-        RSTRING(str)->as.heap.aux.capa = (capacity);\
+        str_heap_realloc(str, capacity, termlen);\
     }\
 } while (0)
 
@@ -193,6 +191,44 @@ VALUE rb_cSymbol;
 #define STR_HEAP_PTR(str)  (RSTRING(str)->as.heap.ptr)
 #define STR_HEAP_SIZE(str) ((size_t)RSTRING(str)->as.heap.aux.capa + TERM_LEN(str))
 /* TODO: include the terminator size in capa. */
+
+static char *
+str_heap_alloc_buffer(size_t capa, size_t termlen)
+{
+    return rb_xmalloc_mul_add_mul(sizeof(char), capa, sizeof(char), termlen);
+}
+
+static char *
+str_heap_calloc_buffer(size_t capa, size_t termlen)
+{
+    return rb_xcalloc_mul_add_mul(sizeof(char), capa, sizeof(char), termlen);
+}
+
+static void *
+str_heap_realloc_ptr(void *ptr, size_t new_size, size_t old_size)
+{
+    return ruby_xrealloc_sized(ptr, new_size, old_size);
+}
+
+static void
+str_heap_free_ptr(const void *ptr, size_t size)
+{
+    ruby_xfree_sized((void *)ptr, size);
+}
+
+static void
+str_heap_free(VALUE str)
+{
+    str_heap_free_ptr(STR_HEAP_PTR(str), STR_HEAP_SIZE(str));
+}
+
+static void
+str_heap_realloc(VALUE str, size_t capa, size_t termlen)
+{
+    RUBY_ASSERT(!OBJ_FROZEN(str));
+    STR_HEAP_PTR(str) = str_heap_realloc_ptr(STR_HEAP_PTR(str), (size_t)capa + termlen, STR_HEAP_SIZE(str));
+    RSTRING(str)->as.heap.aux.capa = capa;
+}
 
 #define STR_ENC_GET(str) get_encoding(str)
 
@@ -336,7 +372,7 @@ rb_str_make_embedded(VALUE str)
 
     /* `String#delete!` can leave an empty string with a heap buffer.
      * Free it even when there's nothing to copy. */
-    SIZED_FREE_N(buf, old_capa);
+    str_heap_free_ptr(buf, old_capa);
 
     TERM_FILL(RSTRING(str)->as.embed.ary + len, termlen);
 }
@@ -441,6 +477,17 @@ rb_fstring(VALUE str)
         return str;
 
     bare = BARE_STRING_P(str);
+
+    if (RB_UNLIKELY(RB_OBJ_SHAREABLE_P(str))) {
+        if (!bare) return str;
+
+        VALUE copy = str_new(rb_cString, RSTRING_PTR(str), RSTRING_LEN(str));
+        rb_enc_copy(copy, str);
+        ENC_CODERANGE_SET(copy, ENC_CODERANGE(str));
+        OBJ_FREEZE(copy);
+        return register_fstring(copy, false, false);
+    }
+
     if (!bare) {
         if (STR_EMBED_P(str)) {
             OBJ_FREEZE(str);
@@ -1121,11 +1168,7 @@ str_enc_new(VALUE klass, const char *ptr, rb_len_t len, rb_encoding *enc)
     else {
         str = str_alloc_heap(klass);
         RSTRING(str)->as.heap.aux.capa = len;
-        /* :FIXME: @shyouhei guesses `len + termlen` is guaranteed to never
-         * integer overflow.  If we can STATIC_ASSERT that, the following
-         * mul_add_mul can be reverted to a simple ALLOC_N. */
-        RSTRING(str)->as.heap.ptr =
-            rb_xmalloc_mul_add_mul(sizeof(char), len, sizeof(char), termlen);
+        RSTRING(str)->as.heap.ptr = str_heap_alloc_buffer(len, termlen);
     }
 
     rb_enc_raw_set(str, enc);
@@ -1257,7 +1300,7 @@ rb_str_new_owned(char *ptr, rb_len_t len, rb_len_t capa, int encindex)
         STR_SET_LEN(str, len);
         TERM_FILL(RSTRING_PTR(str) + len, termlen);
 
-        ruby_xfree(ptr);
+        str_heap_free_ptr(ptr, (size_t)capa + termlen);
     }
     else {
         str = str_alloc_heap(rb_cString);
@@ -1565,7 +1608,7 @@ str_replace_shared_without_enc(VALUE str2, VALUE str)
             }
             char *ptr2 = STR_HEAP_PTR(str2);
             if (ptr2 != ptr) {
-                SIZED_FREE_N(ptr2, STR_HEAP_SIZE(str2));
+                str_heap_free_ptr(ptr2, STR_HEAP_SIZE(str2));
             }
         }
         FL_SET(str2, STR_NOEMBED);
@@ -1645,7 +1688,7 @@ rb_str_no_gvl_safe_acquire(VALUE orig)
      * embedded, so we want to create a copy. If the string is a shared root
      * then it must be embedded, so we want to create a copy. */
     if (STR_EMBED_P(orig) || FL_TEST_RAW(orig, STR_SHARED | STR_SHARED_ROOT | RSTRING_FSTR)) {
-        RSTRING(str)->as.heap.ptr = rb_xmalloc_mul_add_mul(sizeof(char), capa, sizeof(char), TERM_LEN(orig));
+        RSTRING(str)->as.heap.ptr = str_heap_alloc_buffer(capa, TERM_LEN(orig));
         memcpy(RSTRING(str)->as.heap.ptr, RSTRING_PTR(orig), capa);
     }
     else {
@@ -1824,7 +1867,7 @@ rb_str_buf_new(rb_len_t capa)
     VALUE str = str_alloc_heap(rb_cString);
 
     RSTRING(str)->as.heap.aux.capa = capa;
-    RSTRING(str)->as.heap.ptr = ALLOC_N(char, (size_t)capa + 1);
+    RSTRING(str)->as.heap.ptr = str_heap_alloc_buffer(capa, 1);
     RSTRING(str)->as.heap.ptr[0] = '\0';
 
     return str;
@@ -1860,7 +1903,7 @@ rb_str_free(VALUE str)
     }
     else {
         RB_DEBUG_COUNTER_INC(obj_str_ptr);
-        SIZED_FREE_N(STR_HEAP_PTR(str), STR_HEAP_SIZE(str));
+        str_heap_free(str);
     }
 }
 
@@ -1915,7 +1958,7 @@ str_shared_replace(VALUE str, VALUE str2)
             rb_len_t len = RSTRING_LEN(str2);
             RUBY_ASSERT(len + termlen <= str_embed_capa(str2));
 
-            char *new_ptr = ALLOC_N(char, len + termlen);
+            char *new_ptr = str_heap_alloc_buffer(len, termlen);
             memcpy(new_ptr, RSTRING(str2)->as.embed.ary, len + termlen);
             RSTRING(str2)->as.heap.ptr = new_ptr;
             STR_SET_LEN(str2, len);
@@ -2209,7 +2252,7 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
             else if (STR_EMBED_P(str) || FL_TEST(str, STR_SHARED|STR_NOFREE)) {
                 const char *const old_ptr = RSTRING_PTR(str);
                 const size_t osize = RSTRING_LEN(str) + TERM_LEN(str);
-                char *new_ptr = ALLOC_N(char, size);
+                char *new_ptr = str_heap_alloc_buffer(capa, termlen);
                 if (STR_EMBED_P(str)) RUBY_ASSERT((rb_len_t)osize <= str_embed_capa(str));
                 memcpy(new_ptr, old_ptr, osize < size ? osize : size);
                 FL_UNSET_RAW(str, STR_SHARED|STR_NOFREE);
@@ -2218,9 +2261,7 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
                 FL_SET(str, STR_NOEMBED);
             }
             else if (STR_HEAP_SIZE(str) != (size_t)capa + termlen) {
-                SIZED_REALLOC_N(RSTRING(str)->as.heap.ptr, char,
-                        (size_t)capa + termlen, STR_HEAP_SIZE(str));
-                RSTRING(str)->as.heap.aux.capa = capa;
+                str_heap_realloc(str, capa, termlen);
             }
             STR_SET_LEN(str, len);
             char *buf = RSTRING_PTR(str);
@@ -2713,7 +2754,7 @@ rb_str_times(VALUE str, VALUE times)
         else {
             str2 = str_alloc_heap(rb_cString);
             RSTRING(str2)->as.heap.aux.capa = len;
-            RSTRING(str2)->as.heap.ptr = ZALLOC_N(char, (size_t)len + 1);
+            RSTRING(str2)->as.heap.ptr = str_heap_calloc_buffer(len, 1);
         }
         STR_SET_LEN(str2, len);
         rb_enc_copy(str2, str);
@@ -2847,13 +2888,13 @@ str_make_independent_expand(VALUE str, rb_len_t len, rb_len_t expand, const int 
         return;
     }
 
-    ptr = ALLOC_N(char, (size_t)capa + termlen);
+    ptr = str_heap_alloc_buffer(capa, termlen);
     oldptr = RSTRING_PTR(str);
     if (oldptr) {
         memcpy(ptr, oldptr, len);
     }
     if (FL_TEST_RAW(str, STR_NOEMBED|STR_NOFREE|STR_SHARED) == STR_NOEMBED) {
-        SIZED_FREE_N(oldptr, STR_HEAP_SIZE(str));
+        str_heap_free_ptr(oldptr, STR_HEAP_SIZE(str));
     }
     STR_SET_NOEMBED(str);
     FL_UNSET(str, STR_SHARED|STR_NOFREE);
@@ -2912,7 +2953,7 @@ str_discard(VALUE str)
 {
     str_modifiable(str);
     if (!STR_EMBED_P(str) && !FL_TEST(str, STR_SHARED|STR_NOFREE)) {
-        SIZED_FREE_N(STR_HEAP_PTR(str), STR_HEAP_SIZE(str));
+        str_heap_free(str);
         RSTRING(str)->as.heap.ptr = 0;
         STR_SET_LEN(str, 0);
     }
@@ -3693,7 +3734,7 @@ rb_str_resize(VALUE str, rb_len_t len)
             TERM_FILL(RSTRING(str)->as.embed.ary + len, termlen);
             STR_SET_LEN(str, len);
             if (independent) {
-                SIZED_FREE_N(ptr, capa + termlen);
+                str_heap_free_ptr(ptr, (size_t)capa + termlen);
             }
             return str;
         }
@@ -3703,9 +3744,7 @@ rb_str_resize(VALUE str, rb_len_t len)
         }
         else if ((capa = RSTRING(str)->as.heap.aux.capa) < len ||
                  (capa - len) > (len < 1024 ? len : 1024)) {
-            SIZED_REALLOC_N(RSTRING(str)->as.heap.ptr, char,
-                            (size_t)len + termlen, STR_HEAP_SIZE(str));
-            RSTRING(str)->as.heap.aux.capa = len;
+            str_heap_realloc(str, len, termlen);
         }
         else if (len == slen) return str;
         STR_SET_LEN(str, len);
@@ -4361,7 +4400,7 @@ rb_ascii8bit_appendable_encoding_index(rb_encoding *enc, unsigned int code)
 
 /*
  *  call-seq:
- *    prepend(*other_strings) -> new_string
+ *    prepend(*other_strings) -> self
  *
  *  Prefixes to +self+ the concatenation of the given +other_strings+; returns +self+:
  *
@@ -6316,7 +6355,7 @@ rb_str_drop_bytes(VALUE str, rb_len_t len)
         ptr = RSTRING(str)->as.embed.ary;
         memmove(ptr, oldptr + len, nlen);
         if (fl == STR_NOEMBED) {
-            SIZED_FREE_N(oldptr, old_capa);
+            str_heap_free_ptr(oldptr, old_capa);
         }
     }
     else {
@@ -6847,6 +6886,8 @@ rb_str_slice_bang(int argc, VALUE *argv, VALUE str)
 
   squash:
     if (len > 0) {
+        /* converting the index can freeze str */
+        str_modify_keep_cr(str);
         if (beg == 0) {
             rb_str_drop_bytes(str, len);
         }
@@ -11247,14 +11288,14 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
         int clen, tlen;
         rb_len_t offset, max = RSTRING_LEN(str);
         unsigned int save = -1;
-        unsigned char *buf = ALLOC_N(unsigned char, max + termlen), *t = buf;
+        unsigned char *buf = (unsigned char *)str_heap_alloc_buffer(max, termlen), *t = buf;
 
         while (s < send) {
             int may_modify = 0;
 
             int r = rb_enc_precise_mbclen((char *)s, (char *)send, e1);
             if (!MBCLEN_CHARFOUND_P(r)) {
-                SIZED_FREE_N(buf, max + termlen);
+                str_heap_free_ptr(buf, (size_t)max + termlen);
                 rb_raise(rb_eArgError, "invalid byte sequence in %s", rb_enc_name(e1));
             }
             clen = MBCLEN_CHARFOUND_LEN(r);
@@ -11295,7 +11336,7 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
             if ((offset = t - buf) + tlen > max) {
                 size_t MAYBE_UNUSED(old) = max + termlen;
                 max = offset + tlen + (send - s);
-                SIZED_REALLOC_N(buf, unsigned char, max + termlen, old);
+                buf = str_heap_realloc_ptr(buf, (size_t)max + termlen, old);
                 t = buf + offset;
             }
             rb_enc_mbcput(c, t, enc);
@@ -11306,7 +11347,7 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
             t += tlen;
         }
         if (!STR_EMBED_P(str)) {
-            SIZED_FREE_N(STR_HEAP_PTR(str), STR_HEAP_SIZE(str));
+            str_heap_free(str);
         }
         TERM_FILL((char *)t, termlen);
         RSTRING(str)->as.heap.ptr = (char *)buf;
@@ -11335,14 +11376,14 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
     else {
         int clen, tlen;
         rb_len_t offset, max = (rb_len_t)((send - s) * 1.2);
-        unsigned char *buf = ALLOC_N(unsigned char, max + termlen), *t = buf;
+        unsigned char *buf = (unsigned char *)str_heap_alloc_buffer(max, termlen), *t = buf;
 
         while (s < send) {
             int may_modify = 0;
 
             int r = rb_enc_precise_mbclen((char *)s, (char *)send, e1);
             if (!MBCLEN_CHARFOUND_P(r)) {
-                SIZED_FREE_N(buf, max + termlen);
+                str_heap_free_ptr(buf, (size_t)max + termlen);
                 rb_raise(rb_eArgError, "invalid byte sequence in %s", rb_enc_name(e1));
             }
             clen = MBCLEN_CHARFOUND_LEN(r);
@@ -11376,7 +11417,7 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
             if ((offset = t - buf) + tlen > max) {
                 size_t MAYBE_UNUSED(old) = max + termlen;
                 max = offset + tlen + (rb_len_t)((send - s) * 1.2);
-                SIZED_REALLOC_N(buf, unsigned char, max + termlen, old);
+                buf = str_heap_realloc_ptr(buf, (size_t)max + termlen, old);
                 t = buf + offset;
             }
 
@@ -11389,7 +11430,7 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
             t += tlen;
         }
         if (!STR_EMBED_P(str)) {
-            SIZED_FREE_N(STR_HEAP_PTR(str), STR_HEAP_SIZE(str));
+            str_heap_free(str);
         }
         TERM_FILL((char *)t, termlen);
         RSTRING(str)->as.heap.ptr = (char *)buf;
@@ -11434,7 +11475,7 @@ tr_buffer_ensure_capa(struct tr_buffer *buffer, size_t extra_capa)
         while (new_capa < required_capa) {
             new_capa = (size_t)(new_capa * 1.2);
         }
-        SIZED_REALLOC_N(buffer->buf, unsigned char, new_capa, buffer->capa);
+        buffer->buf = str_heap_realloc_ptr(buffer->buf, new_capa, buffer->capa);
         buffer->ptr = buffer->buf + offset;
         buffer->capa = new_capa;
     }
@@ -11467,7 +11508,7 @@ static inline void
 tr_buffer_free(struct tr_buffer *buffer)
 {
     if (buffer->buf) {
-        SIZED_FREE_N(buffer->buf, buffer->capa);
+        str_heap_free_ptr(buffer->buf, buffer->capa);
     }
 }
 
@@ -11870,7 +11911,7 @@ tr_trans_pairs(VALUE str, VALUE pairs_val)
     }
 
     if (!STR_EMBED_P(str)) {
-        SIZED_FREE_N(STR_HEAP_PTR(str), STR_HEAP_SIZE(str));
+        str_heap_free(str);
     }
     tr_buffer_ensure_capa(&buffer, termlen);
     TERM_FILL((char *)buffer.ptr, termlen);
@@ -13643,11 +13684,17 @@ get_cached_reg_grapheme_cluster(rb_encoding *enc)
     static regex_t *reg_grapheme_cluster_utf8 = NULL;
 
     if (encidx == rb_utf8_encindex()) {
-        if (!reg_grapheme_cluster_utf8) {
-            reg_grapheme_cluster_utf8 = get_reg_grapheme_cluster(enc);
+        regex_t *reg = RUBY_ATOMIC_PTR_LOAD(reg_grapheme_cluster_utf8);
+        if (!reg) {
+            reg = get_reg_grapheme_cluster(enc);
+            regex_t *prev = RUBY_ATOMIC_PTR_CAS(reg_grapheme_cluster_utf8, NULL, reg);
+            if (prev) {
+                onig_free(reg);
+                reg = prev;
+            }
         }
 
-        return reg_grapheme_cluster_utf8;
+        return reg;
     }
 
     return NULL;
@@ -15072,7 +15119,7 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
     const char *f = " ";
     rb_len_t n, size, llen, rlen, llen2 = 0, rlen2 = 0;
     VALUE pad;
-    int singlebyte = 1, cr;
+    int singlebyte = 1, cr, pad_whole;
     int termlen;
 
     rb_scan_args(argc, argv, "11", &w, &pad);
@@ -15089,12 +15136,23 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
             rb_raise(rb_eArgError, "zero width padding");
         }
     }
+    else if (!rb_enc_asciicompat(enc) && !rb_enc_dummy_p(enc)) {
+        /* The default " " is one byte; in UTF-16 or UTF-32 it needs encoding. */
+        int n = rb_enc_codelen(' ', enc);
+        pad = rb_enc_str_new(0, n, enc);
+        rb_enc_mbcput(' ', RSTRING_PTR(pad), enc);
+        f = RSTRING_PTR(pad);
+        flen = n;
+        singlebyte = 0;
+    }
     termlen = rb_enc_mbminlen(enc);
     len = str_strlen(str, enc); /* rb_enc_check */
     if (width < 0 || len >= width) return str_duplicate(rb_cString, str);
     n = width - len;
     llen = (jflag == 'l') ? 0 : ((jflag == 'r') ? n : n/2);
     rlen = n - llen;
+    /* Only the start of pad may be used, which can leave out its non-ASCII part. */
+    pad_whole = llen / fclen + rlen / fclen > 0;
     cr = str_part_coderange(str, enc);
     if (flen > 1) {
         llen2 = str_offset(f, f + flen, llen % fclen, enc, singlebyte);
@@ -15144,8 +15202,11 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
     TERM_FILL(p, termlen);
     STR_SET_LEN(res, p-RSTRING_PTR(res));
 
-    if (argc == 2)
-        cr = ENC_CODERANGE_AND(cr, ENC_CODERANGE(pad));
+    if (argc == 2) {
+        int pad_cr = ENC_CODERANGE(pad);
+        if (pad_cr != ENC_CODERANGE_7BIT && !pad_whole) pad_cr = ENC_CODERANGE_UNKNOWN;
+        cr = ENC_CODERANGE_AND(cr, pad_cr);
+    }
     if (cr != ENC_CODERANGE_BROKEN)
         ENC_CODERANGE_SET(res, cr);
 

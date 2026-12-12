@@ -1216,4 +1216,53 @@ class TestDir < Test::Unit::TestCase
     end
     assert_empty(Dir.glob(args))
   end
+
+  def test_dir_read_close_race
+    assert_separately(["-", @root], "#{<<-"{#"}\n#{<<-'};'}")
+    {#
+      q1 = Thread::Queue.new
+      q2 = Thread::Queue.new
+
+      10.times do
+        d = Dir.open(ARGV[0])
+
+        readers = (0...16).map do
+          Thread.new do
+            Thread.current.abort_on_exception = false
+            Thread.current.report_on_exception = false
+            q2.push(q1.pop)
+            1000.times { d.read or d.rewind }
+          rescue IOError, SystemCallError
+            # IOError or SystemCallError expected when Dir is closed
+          end
+        end
+
+        readers.each {q1.push(true)}
+        readers.each {q2.pop}
+        1000.times do
+          d.close
+          d.pos
+        rescue IOError
+        rescue SystemCallError
+          break
+        else
+        end
+      ensure
+        readers.each {|r| r.kill.join }
+        d.close
+
+        # If we reach here without crash, the race is handled safely
+        assert true, "Dir concurrent access handled without crash"
+      end
+    };
+  end
+
+  def test_dir_each_gc_verify_internal_consistency
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      d = Dir.new(".")
+      5.times { GC.start }
+      Thread.new { d.each { GC.verify_internal_consistency; break } }.join
+    end;
+  end
 end

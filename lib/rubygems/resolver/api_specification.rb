@@ -20,6 +20,8 @@ class Gem::Resolver::APISpecification < Gem::Resolver::Specification
     @@cache[cache_key] = super
   end
 
+  attr_reader :checksum # :nodoc:
+
   ##
   # Creates an APISpecification for the given +set+ from the Compact Index API
   # +api_data+.
@@ -39,6 +41,7 @@ class Gem::Resolver::APISpecification < Gem::Resolver::Specification
     @required_ruby_version = Gem::Requirement.new(api_data.dig(:requirements, :ruby)).freeze
     @required_rubygems_version = Gem::Requirement.new(api_data.dig(:requirements, :rubygems)).freeze
     @created_at = parse_created_at(api_data.dig(:requirements, :created_at))&.freeze
+    @checksum = parse_checksum(api_data.dig(:requirements, :checksum))
     assign_platform(api_data)
   end
 
@@ -114,6 +117,14 @@ class Gem::Resolver::APISpecification < Gem::Resolver::Specification
     @set.source
   end
 
+  def download(options) # :nodoc:
+    dir = options[:install_dir] || Gem.dir
+
+    Gem.ensure_gem_subdirectories dir
+
+    source.download spec, dir, checksum: @checksum
+  end
+
   private
 
   def assign_platform(api_data)
@@ -142,5 +153,21 @@ class Gem::Resolver::APISpecification < Gem::Resolver::Specification
     value = value.first if value.is_a?(Array)
 
     Gem::Cooldown.parse_created_at(value)
+  end
+
+  # The SHA256 comes as hex, or as base64 from rubygems-generate_index. Any
+  # other value is ignored as if the source published no checksum.
+
+  def parse_checksum(value)
+    value = value.first if value.is_a?(Array)
+    return unless value
+
+    if value.match?(/\A\h{64}\z/)
+      value.downcase.freeze
+    elsif value.match?(%r{\A[-\w+/]{43}=\z})
+      value.tr("-_", "+/").unpack1("m0").unpack1("H*").freeze
+    end
+  rescue ArgumentError
+    nil
   end
 end

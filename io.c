@@ -3001,10 +3001,11 @@ rb_io_fdatasync(VALUE io)
  *
  *  Returns the integer file descriptor for the stream:
  *
- *    $stdin.fileno             # => 0
- *    $stdout.fileno            # => 1
- *    $stderr.fileno            # => 2
- *    File.open('t.txt').fileno # => 10
+ *    $stdin.fileno           # => 0
+ *    $stdout.fileno          # => 1
+ *    $stderr.fileno          # => 2
+ *    f = File.open('t.txt')
+ *    f.fileno                # => 10
  *    f.close
  *
  */

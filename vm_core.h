@@ -495,6 +495,72 @@ vm_insn_unpack_prev_lineno_delta(VALUE slot)
 }
 #endif
 
+#if USE_ZJIT
+// Whether defineclass or a method definition has bound a class body or a method iseq to a cref.
+// An iseq that is bound again, e.g. a class body that runs twice, has no single lexical scope.
+enum rb_iseq_cref_binding {
+    ISEQ_CREF_UNBOUND,
+    ISEQ_CREF_BOUND,
+    ISEQ_CREF_REBOUND,
+};
+#endif
+
+struct rb_iseq_param_flags {
+    bool has_lead   : 1;
+    bool has_opt    : 1;
+    bool has_rest   : 1;
+    bool has_post   : 1;
+    bool has_kw     : 1;
+    bool has_kwrest : 1;
+    bool has_block  : 1;
+
+    bool ambiguous_param0 : 1; /* {|a|} */
+    bool accepts_no_kwarg : 1;
+    bool ruby2_keywords: 1;
+    bool anon_rest: 1;
+    bool anon_kwrest: 1;
+    bool use_block: 1;
+    bool forwardable: 1;
+    bool accepts_no_block: 1;
+};
+
+struct rb_iseq_param_keyword {
+    int num;
+    int required_num;
+    int bits_start;
+    int rest_start;
+    const ID *table;
+    VALUE *default_values;
+};
+
+struct rb_iseq_parameters {
+    struct rb_iseq_param_flags flags;
+
+    unsigned int size;
+
+    int lead_num;
+    int opt_num;
+    int post_num;
+    int block_start;
+
+    const VALUE *opt_table; /* (opt_num + 1) entries. */
+    /* opt_num and opt_table:
+     *
+     * def foo o1=e1, o2=e2, ..., oN=eN
+     * #=>
+     *   # prologue code
+     *   A1: e1
+     *   A2: e2
+     *   ...
+     *   AN: eN
+     *   AL: body
+     * opt_num = N
+     * opt_table = [A1, A2, ..., AN, AL]
+     */
+
+    const struct rb_iseq_param_keyword *keyword;
+};
+
 struct rb_iseq_constant_body {
     unsigned int iseq_size;
     unsigned int stack_max; /* for stack overflow check */
@@ -523,57 +589,7 @@ struct rb_iseq_constant_body {
      *  size         = M+N+O+(*1)+K+(K?1)+(**1)+(&1) // parameter size.
      */
 
-    struct rb_iseq_parameters {
-        struct {
-            unsigned int has_lead   : 1;
-            unsigned int has_opt    : 1;
-            unsigned int has_rest   : 1;
-            unsigned int has_post   : 1;
-            unsigned int has_kw     : 1;
-            unsigned int has_kwrest : 1;
-            unsigned int has_block  : 1;
-
-            unsigned int ambiguous_param0 : 1; /* {|a|} */
-            unsigned int accepts_no_kwarg : 1;
-            unsigned int ruby2_keywords: 1;
-            unsigned int anon_rest: 1;
-            unsigned int anon_kwrest: 1;
-            unsigned int use_block: 1;
-            unsigned int forwardable: 1;
-            unsigned int accepts_no_block: 1;
-        } flags;
-
-        unsigned int size;
-
-        int lead_num;
-        int opt_num;
-        int post_num;
-        int block_start;
-
-        const VALUE *opt_table; /* (opt_num + 1) entries. */
-        /* opt_num and opt_table:
-         *
-         * def foo o1=e1, o2=e2, ..., oN=eN
-         * #=>
-         *   # prologue code
-         *   A1: e1
-         *   A2: e2
-         *   ...
-         *   AN: eN
-         *   AL: body
-         * opt_num = N
-         * opt_table = [A1, A2, ..., AN, AL]
-         */
-
-        const struct rb_iseq_param_keyword {
-            int num;
-            int required_num;
-            int bits_start;
-            int rest_start;
-            const ID *table;
-            VALUE *default_values;
-        } *keyword;
-    } param;
+    struct rb_iseq_parameters param;
 
     rb_iseq_location_t location;
 
@@ -615,6 +631,9 @@ struct rb_iseq_constant_body {
     bool no_realpath : 1; // location.pathobj names no real file (ex: during eval)
     bool insns_info_packed : 1; // lines and events are in iseq_encoded, see VM_INSN_INLINE_INFO
     unsigned char node_ids_inline_size : 4; // 0 when the node id stream is out of line
+#if USE_ZJIT
+    BITFIELD(enum rb_iseq_cref_binding, cref_binding, 2);
+#endif
 
     union {
         iseq_bits_t * list; /* Find references for GC */
@@ -1465,6 +1484,9 @@ const rb_cref_t *rb_proc_refinements_cref_for_call(VALUE procval);
 RUBY_SYMBOL_EXPORT_BEGIN
 VALUE rb_proc_ractor_make_shareable(VALUE proc, VALUE replace_self);
 RUBY_SYMBOL_EXPORT_END
+
+struct rb_ractor_error_chain;
+bool rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb_ractor_error_chain *chain, VALUE *exception);
 
 typedef struct {
     VALUE flags; /* imemo header */

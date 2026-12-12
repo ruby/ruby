@@ -160,7 +160,7 @@ pm_options_version_parse(const char *version, size_t length, pm_options_version_
         return false;
     }
 
-    if (length >= 4 && is_number(version + 4, length - 4)) {
+    if (length > 4 && is_number(version + 4, length - 4)) {
         if (pm_memequal(version, "3.3.", 4)) {
             *result = PM_OPTIONS_VERSION_CRUBY_3_3;
             return true;

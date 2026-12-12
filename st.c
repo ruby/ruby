@@ -203,17 +203,20 @@ entry_equal(const struct st_hash_type *type,
 /* As entry_equal, but also checks whether the table was rebuilt, or
    an entry was added or deleted, during the comparison (i.e. #eql?
    mutated it).  rebuilds_num alone is not enough because the whole
-   table can be replaced, e.g. by Hash#rehash. */
+   table can be replaced, e.g. by Hash#rehash.  entries_bound catches
+   a deletion of this entry hidden by an addition. */
 static inline void
 ptr_equal_check(const st_table *tab, const st_table_entry *entry,
                 st_hash_t hash_val, st_data_t key,
                 int *res, int *rebuilt_p)
 {
     unsigned int old_rebuilds_num = tab->rebuilds_num;
+    st_index_t old_entries_bound = tab->entries_bound;
     st_index_t old_num_entries = tab->num_entries;
     const st_table_entry *old_entries = tab->entries;
     *res = entry_equal(tab->type, entry->hash, entry->key, hash_val, key);
     *rebuilt_p = old_rebuilds_num != tab->rebuilds_num ||
+        old_entries_bound != tab->entries_bound ||
         old_num_entries != tab->num_entries ||
         old_entries != tab->entries;
 }
@@ -1372,8 +1375,9 @@ st_insert2(st_table *tab, st_data_t key, st_data_t value,
     return 1;
 }
 
-static st_table *
-st_replace_no_check(st_table *new_tab, st_table *old_tab)
+/* Create a copy of old_tab into new_tab. */
+st_table *
+st_replace(st_table *new_tab, st_table *old_tab)
 {
     size_t memsize = get_allocated_entries(old_tab) * sizeof(st_table_entry);
     memsize += bins_size(old_tab);
@@ -1389,15 +1393,6 @@ st_replace_no_check(st_table *new_tab, st_table *old_tab)
     MEMCPY(new_tab->entries, old_tab->entries, char, memsize);
 
     return new_tab;
-}
-
-
-/* Create a copy of old_tab into new_tab. */
-st_table *
-st_replace(st_table *new_tab, st_table *old_tab)
-{
-    RUBY_ASSERT(new_tab->entries == NULL);
-    return st_replace_no_check(new_tab, old_tab);
 }
 
 /* Create and return a copy of table OLD_TAB.  */

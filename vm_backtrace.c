@@ -27,6 +27,7 @@
 
 static VALUE rb_cBacktrace;
 static VALUE rb_cBacktraceLocation;
+static VALUE cfunc_str;
 
 static VALUE
 id2str(ID id)
@@ -1776,6 +1777,9 @@ backtrace_no_allocator(VALUE klass)
 void
 Init_vm_backtrace(void)
 {
+    cfunc_str = rb_fstring_lit("<cfunc>");
+    rb_vm_register_global_object(cfunc_str);
+
     /*
      *  An internal representation of the backtrace. The user will never interact with
      *  objects of this class directly, but class methods can be used to get backtrace
@@ -2257,11 +2261,6 @@ VALUE
 rb_profile_frame_absolute_path(VALUE frame)
 {
     if (cframe(frame)) {
-        static VALUE cfunc_str = Qfalse;
-        if (!cfunc_str) {
-            cfunc_str = rb_str_new_literal("<cfunc>");
-            rb_vm_register_global_object(cfunc_str);
-        }
         return cfunc_str;
     }
     const rb_iseq_t *iseq = frame2iseq(frame);

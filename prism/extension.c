@@ -252,7 +252,11 @@ build_options_i(VALUE key, VALUE value, VALUE argument) {
             if (value == Qfalse) {
                 pm_options_encoding_locked_set(options, true);
             } else {
-                const char *name = rb_enc_name(rb_to_encoding(value));
+                rb_encoding *encoding = rb_to_encoding(value);
+                if (encoding == NULL) rb_raise(rb_eArgError, "unknown encoding name - %" PRIsVALUE, value);
+                if (!rb_enc_asciicompat(encoding)) rb_raise(rb_eArgError, "invalid source encoding");
+
+                const char *name = rb_enc_name(encoding);
                 pm_options_encoding_set(options, name, strlen(name));
             }
         }
@@ -1890,6 +1894,11 @@ Init_prism(void) {
      * The version of the prism library.
      */
     rb_define_const(rb_cPrism, "VERSION", rb_str_freeze(rb_str_new_cstr(EXPECTED_PRISM_VERSION)));
+
+    /**
+     * The compatibility version for syntax tree structure and node ID assignment.
+     */
+    rb_define_const(rb_cPrism, "AST_VERSION", UINT2NUM(pm_ast_version()));
 
     rb_define_singleton_method(rb_cPrism, "lex", lex, -1);
     rb_define_singleton_method(rb_cPrism, "lex_file", lex_file, -1);

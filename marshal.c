@@ -163,7 +163,8 @@ bool
 rb_marshal_compat_lookup(VALUE klass, VALUE (**dumper)(VALUE), VALUE (**loader)(VALUE, VALUE))
 {
     st_data_t data;
-    rb_alloc_func_t allocator = RCLASS_SINGLETON_P(klass) ? 0 : rb_get_alloc_func(klass);
+    /* singleton classes have no allocator; use the one of the real class */
+    rb_alloc_func_t allocator = rb_get_alloc_func(rb_class_real(klass));
     if (!allocator || !st_lookup(compat_allocator_tbl, (st_data_t)allocator, &data)) return false;
     marshal_compat_t *compat = (marshal_compat_t *)data;
     if (!compat->dumper || !compat->loader) return false;
@@ -972,15 +973,10 @@ w_object(VALUE obj, struct dump_arg *arg, int limit)
 
         hasiv = has_ivars(obj, (encname = encoding_name(obj, arg)), &ivobj);
         {
-            st_data_t compat_data;
-            VALUE klass = CLASS_OF(obj);
-            rb_alloc_func_t allocator = RCLASS_SINGLETON_P(klass) ? 0 : rb_get_alloc_func(klass);
-            if (allocator && st_lookup(compat_allocator_tbl,
-                          (st_data_t)allocator,
-                          &compat_data)) {
-                marshal_compat_t *compat = (marshal_compat_t*)compat_data;
+            VALUE (*dumper)(VALUE);
+            if (rb_marshal_compat_lookup(CLASS_OF(obj), &dumper, NULL)) {
                 VALUE real_obj = obj;
-                obj = compat->dumper(real_obj);
+                obj = dumper(real_obj);
                 if (!arg->has_compat_tbl) {
                     rb_init_existing_identtable_with_size(&arg->compat_tbl, 1);
                     arg->has_compat_tbl = true;
