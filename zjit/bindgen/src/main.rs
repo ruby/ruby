@@ -147,6 +147,8 @@ fn main() {
         .allowlist_type("ruby_encoding_consts")
         .allowlist_function("rb_hash_new")
         .allowlist_function("rb_hash_new_capa")
+        .allowlist_function("rb_hash_alloc_with_capacity_estimate")
+        .allowlist_function("rb_hash_s_new")
         .allowlist_function("rb_hash_resurrect")
         .allowlist_function("rb_hash_stlike_foreach")
         .allowlist_function("rb_to_hash_type")

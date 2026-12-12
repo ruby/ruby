@@ -1149,6 +1149,11 @@ pub enum Insn {
     HashAref { hash: InsnId, key: InsnId, state: InsnId },
     HashAset { hash: InsnId, key: InsnId, val: InsnId, state: InsnId },
     HashDup { val: InsnId, state: InsnId },
+    /// Allocate an empty `Hash` without calling `#initialize` on it. If `capacity` is a
+    /// non-negative Fixnum, it is used as a size hint; otherwise it's ignored. Calls
+    /// `rb_hash_alloc_with_capacity_estimate`. This requires that `Hash.new` resolves to
+    /// `rb_hash_s_new` (for example via `IsMethodCfunc`).
+    HashAllocWithCapacityEstimate { capacity: InsnId, state: InsnId },
 
     /// Allocate an instance of the `val` object without calling `#initialize` on it.
     /// This can:
@@ -1699,6 +1704,10 @@ macro_rules! for_each_operand_impl {
                 $visit_one!(*index);
                 $visit_one!(*length);
             }
+            Insn::HashAllocWithCapacityEstimate { capacity, state } => {
+                $visit_one!(*capacity);
+                $visit_one!(*state);
+            }
             Insn::HashAref { hash, key, state } => {
                 $visit_one!(*hash);
                 $visit_one!(*key);
@@ -1954,6 +1963,7 @@ impl Insn {
             Insn::HashAref { .. } => effects::Any,
             Insn::HashAset { .. } => effects::Any,
             Insn::HashDup { .. } => allocates,
+            Insn::HashAllocWithCapacityEstimate { .. } => allocates,
             Insn::ObjectAlloc { .. } => effects::Any,
             Insn::ObjectAllocClass { .. } => allocates,
             Insn::Test { .. } => effects::Empty,
@@ -2318,6 +2328,7 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
             }
             Insn::ArrayDup { val, .. } => { write!(f, "ArrayDup {val}") }
             Insn::HashDup { val, .. } => { write!(f, "HashDup {val}") }
+            Insn::HashAllocWithCapacityEstimate { capacity, .. } => { write!(f, "HashAllocWithCapacityEstimate {capacity}") }
             Insn::HashAref { hash, key, .. } => { write!(f, "HashAref {hash}, {key}")}
             Insn::HashAset { hash, key, val, .. } => { write!(f, "HashAset {hash}, {key}, {val}")}
             Insn::ObjectAlloc { val, .. } => { write!(f, "ObjectAlloc {val}") }
@@ -3972,6 +3983,7 @@ impl Function {
             Insn::HashAref { .. } => types::BasicObject,
             Insn::NewHash { .. } => types::HashExact,
             Insn::HashDup { .. } => types::HashExact,
+            Insn::HashAllocWithCapacityEstimate { .. } => types::HashExact,
             Insn::NewRange { .. } => types::RangeExact,
             Insn::NewRangeFixnum { .. } => types::RangeExact,
             Insn::ObjectAlloc { .. } => types::HeapBasicObject,
@@ -8780,6 +8792,7 @@ impl Function {
             Insn::HashAref { hash, .. }
             | Insn::HashAset { hash, .. } => self.assert_subtype(insn_id, hash, types::HashExact),
             Insn::HashDup { val, .. } => self.assert_subtype(insn_id, val, types::HashExact),
+            Insn::HashAllocWithCapacityEstimate { capacity, .. } => self.assert_subtype(insn_id, capacity, types::BasicObject),
             // Other
             Insn::ObjectAllocClass { class, .. } => {
                 if !class_has_leaf_allocator(class) {
@@ -10509,32 +10522,85 @@ fn add_iseq_to_hir(
                     let cd: *const rb_call_data = get_arg(pc, 0).as_ptr();
                     let dst = get_arg(pc, 1).as_i64();
 
-                    // Check if #new resolves to rb_class_new_instance_pass_kw.
-                    // TODO: Guard on a profiled class and add a patch point for #new redefinition
                     let argc = crate::profile::num_arguments_on_stack(cd);
                     let ci = unsafe { (*cd).ci };
                     let flags = unsafe { rb_vm_ci_flag(ci) };
                     assert_eq!(flags & VM_CALL_ARGS_BLOCKARG, 0);
                     let val = state.stack_topn(argc)?;
-                    let test_id = fun.push_insn(block, Insn::IsMethodCfunc { val, cd, cfunc: rb_class_new_instance_pass_kw as *const u8, state: exit_id });
 
                     // Jump to the fallback block if it's not the expected function.
                     // Skip CheckInterrupts since the #new call will do it very soon anyway.
                     let target_idx = insn_idx_at_offset(insn_idx, dst);
                     let target = insn_idx_to_block[&target_idx];
-                    let fall_through = fun.new_block(insn_idx);
-                    fun.push_insn(block, Insn::CondBranch {
-                        val: test_id,
-                        if_true: BranchEdge { target: fall_through, args: vec![] },
-                        if_false: BranchEdge { target, args: state.as_args(self_param) }
-                    });
-                    block = fall_through;
                     queue.push_back((state.locals.len(), state.stack_size(), target, target_idx));
 
-                    // Move on to the fast path
-                    let insn_id = fun.push_insn(block, Insn::ObjectAlloc { val, state: exit_id });
-                    state.stack_setn(argc, insn_id);
-                    state.stack_setn(argc + 1, insn_id);
+                    // If the call site passes a static `capacity:` keyword, find the stack slot holding
+                    // the capacity value for Hash.new(capacity: n).
+                    let kwarg = unsafe { rb_vm_ci_kwarg(ci) };
+                    let kw_len = if kwarg.is_null() { 0 } else { (unsafe { get_cikw_keyword_len(kwarg) }) as usize };
+                    let capacity_slot = (0..kw_len)
+                        .find(|&i| unsafe { rb_sym2id(get_cikw_keywords_idx(kwarg, i as i32)) } == ID!(capacity))
+                        .map(|i| state.stack_topn(kw_len - i - 1))
+                        .transpose()?;
+
+                    // Mirror the interpreter's opt_new for Hash.new: if the receiver is Hash and Hash.new
+                    // is rb_hash_s_new, allocate with rb_hash_alloc_with_capacity_estimate, which uses the
+                    // capacity keyword as a size hint (0 if it's missing), then fall through to the
+                    // #initialize send. Skip this if there's a keyword splat, since it might contain
+                    // the capacity.
+                    //
+                    // Only do this for Hash itself. rb_hash_s_new is defined on #<Class:Hash>, so #new
+                    // also resolves to it for Hash subclasses and for singleton classes of Hash
+                    // instances. If we want to support subclasses here, we will have to check that the
+                    // class is not a singleton class, since those can't be instantiated.
+                    let hash_alloc_block = fun.new_block(insn_idx);
+                    let method_id = unsafe { rb_vm_ci_mid(ci) };
+                    let hash_fast_path = flags & VM_CALL_KW_SPLAT == 0
+                        && fun.assume_expected_cfunc(hash_alloc_block, unsafe { rb_cHash }.class_of(), method_id, rb_hash_s_new as *mut c_void, exit_id);
+
+                    // Check if #new resolves to rb_class_new_instance_pass_kw. Do this before the Hash
+                    // check: it gets folded during type specialization for a known receiver, which
+                    // keeps the type of the allocated object precise.
+                    // TODO: Guard on a profiled class and add a patch point for #new redefinition
+                    let test_id = fun.push_insn(block, Insn::IsMethodCfunc { val, cd, cfunc: rb_class_new_instance_pass_kw as *const u8, state: exit_id });
+                    let obj_alloc_block = fun.new_block(insn_idx);
+                    let not_obj_alloc_target = if hash_fast_path {
+                        BranchEdge { target: fun.new_block(insn_idx), args: vec![] }
+                    } else {
+                        BranchEdge { target, args: state.as_args(self_param) }
+                    };
+                    let check_hash_block = not_obj_alloc_target.target;
+                    fun.push_insn(block, Insn::CondBranch {
+                        val: test_id,
+                        if_true: BranchEdge { target: obj_alloc_block, args: vec![] },
+                        if_false: not_obj_alloc_target,
+                    });
+                    block = obj_alloc_block;
+                    let mut obj = fun.push_insn(block, Insn::ObjectAlloc { val, state: exit_id });
+
+                    if hash_fast_path {
+                        let join_block = fun.new_block(insn_idx);
+                        fun.push_insn(block, Insn::Jump(BranchEdge { target: join_block, args: vec![obj] }));
+
+                        // check_hash_block
+                        let hash_class = fun.push_insn(check_hash_block, Insn::Const { val: Const::Value(unsafe { rb_cHash }) });
+                        let is_hash = fun.push_insn(check_hash_block, Insn::IsBitEqual { left: val, right: hash_class });
+                        fun.push_insn(check_hash_block, Insn::CondBranch {
+                            val: is_hash,
+                            if_true: BranchEdge { target: hash_alloc_block, args: vec![] },
+                            if_false: BranchEdge { target, args: state.as_args(self_param) }
+                        });
+
+                        // hash_alloc_block
+                        let capacity = capacity_slot.unwrap_or_else(|| fun.push_insn(hash_alloc_block, Insn::Const { val: Const::Value(VALUE::fixnum_from_usize(0)) }));
+                        let hash = fun.push_insn(hash_alloc_block, Insn::HashAllocWithCapacityEstimate { capacity, state: exit_id });
+                        fun.push_insn(hash_alloc_block, Insn::Jump(BranchEdge { target: join_block, args: vec![hash] }));
+
+                        block = join_block;
+                        obj = fun.push_insn(block, Insn::Param);
+                    }
+                    state.stack_setn(argc, obj);
+                    state.stack_setn(argc + 1, obj);
                 }
                 YARVINSN_jump | YARVINSN_jump_without_ints => {
                     let offset = get_arg(pc, 0).as_i64();

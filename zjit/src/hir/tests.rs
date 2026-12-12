@@ -3242,18 +3242,29 @@ pub(crate) mod hir_build_tests {
         bb3(v6:BasicObject):
           v10:NilClass = Const Value(nil)
           v12:BasicObject = GetConstantPath 0x1000
-          v14:CBool = IsMethodCFunc v12, :new
-          CondBranch v14, bb6(), bb4(v6, v10, v12)
+          v16:CBool = IsMethodCFunc v12, :new
+          CondBranch v16, bb7(), bb8()
+        bb7():
+          v18:HeapBasicObject = ObjectAlloc v12
+          Jump bb9(v18)
+        bb8():
+          v20:ClassSubclass[Hash@0x1010] = Const Value(VALUE(0x1010))
+          v21:CBool = IsBitEqual v12, v20
+          CondBranch v21, bb6(), bb4(v6, v10, v12)
         bb6():
-          v16:HeapBasicObject = ObjectAlloc v12
-          v18:BasicObject = Send v16, :initialize # SendFallbackReason: Uncategorized(opt_send_without_block)
-          Jump bb5(v6, v16, v18)
-        bb4(v21:BasicObject, v22:NilClass, v23:BasicObject):
-          v26:BasicObject = Send v23, :new # SendFallbackReason: Uncategorized(opt_send_without_block)
-          Jump bb5(v21, v26, v22)
-        bb5(v29:BasicObject, v30:BasicObject, v31:BasicObject):
+          PatchPoint MethodRedefined(#<Class:Hash>@0x1018, new@0x1020, cme:0x1028)
+          v23:Fixnum[0] = Const Value(0)
+          v24:HashExact = HashAllocWithCapacityEstimate v23
+          Jump bb9(v24)
+        bb9(v26:HeapBasicObject):
+          v28:BasicObject = Send v26, :initialize # SendFallbackReason: Uncategorized(opt_send_without_block)
+          Jump bb5(v6, v26, v28)
+        bb4(v31:BasicObject, v32:NilClass, v33:BasicObject):
+          v36:BasicObject = Send v33, :new # SendFallbackReason: Uncategorized(opt_send_without_block)
+          Jump bb5(v31, v36, v32)
+        bb5(v39:BasicObject, v40:BasicObject, v41:BasicObject):
           CheckInterrupts
-          Return v30
+          Return v40
         ");
     }
 
