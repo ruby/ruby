@@ -306,6 +306,7 @@ enum rescue_context {
     before_rescue,
     after_rescue,
     after_else,
+    after_else_in_rescue,
     after_ensure,
 };
 
@@ -317,7 +318,8 @@ struct lex_context {
     unsigned int in_class: 1;
     unsigned int has_trailing_semicolon: 1;
     BITFIELD(enum rb_parser_shareability, shareable_constant_value, 2);
-    BITFIELD(enum rescue_context, in_rescue, 2);
+    BITFIELD(enum rescue_context, in_rescue, 3);
+    unsigned int rescue_block_nest: 16; /* blocks between retry and its rescue */
     unsigned int cant_return: 1;
     unsigned int in_alt_pattern: 1;
     unsigned int capture_in_pattern: 1;
@@ -1694,9 +1696,38 @@ static void restore_block_exit(struct parser_params *p, rb_node_exits_t *exits);
 static void clear_block_exit(struct parser_params *p, bool error);
 
 static void
-next_rescue_context(struct lex_context *next, const struct lex_context *outer, enum rescue_context def)
+enter_rescue(struct parser_params *p)
 {
-    next->in_rescue = outer->in_rescue == after_rescue ? after_rescue : def;
+    p->ctxt.in_rescue = after_rescue;
+    p->ctxt.rescue_block_nest = 0;
+}
+
+static void
+restore_rescue(struct parser_params *p, struct lex_context ctxt)
+{
+    p->ctxt.in_rescue = ctxt.in_rescue;
+    p->ctxt.rescue_block_nest = ctxt.rescue_block_nest;
+}
+
+static bool
+retry_allowed(const struct lex_context *ctxt)
+{
+    return !ctxt->rescue_block_nest &&
+        (ctxt->in_rescue == after_rescue || ctxt->in_rescue == after_else_in_rescue);
+}
+
+static rb_node_exits_t *
+enter_block(struct parser_params *p)
+{
+    p->ctxt.rescue_block_nest++;
+    return allow_block_exit(p);
+}
+
+static void
+leave_block(struct parser_params *p, rb_node_exits_t *exits)
+{
+    p->ctxt.rescue_block_nest--;
+    restore_block_exit(p, exits);
 }
 
 static void
@@ -2792,7 +2823,7 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
 %type <node> words symbols symbol_list qwords qsymbols word_list qword_list qsym_list word
 %type <node> literal numeric simple_numeric ssym dsym symbol cpath
 %type <node_def_temp> defn_head defs_head k_def
-%type <node_exits> block_open k_while k_until k_for allow_exits
+%type <node_exits> block_open k_while k_until k_for allow_exits block_exits
 %type <node> top_stmts top_stmt begin_block endless_arg endless_command
 %type <node> bodystmt stmts stmt_or_begin stmt expr arg ternary primary
 %type <node> command command_call command_call_value method_call
@@ -2830,7 +2861,7 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
 %type <id>   f_kwrest f_label f_arg_asgn call_op call_op2 reswords relop dot_or_colon
 %type <id>   p_kwrest p_kwnorest p_any_kwrest p_kw_label
 %type <id>   f_no_kwarg f_any_kwrest args_forward excessed_comma nonlocal_var def_name
-%type <ctxt> lex_ctxt begin_defined k_class k_module k_END k_rescue k_ensure after_rescue
+%type <ctxt> lex_ctxt begin_defined k_class k_module k_END after_rescue
 %type <ctxt> p_in_kwarg p_alt_begin
 %type <tbl>  p_lparen p_lbracket p_pktbl p_pvtbl
 %type <num>  max_numparam
@@ -3268,25 +3299,23 @@ bodystmt	: compstmt(stmts)[body]
                   k_else
                     {
                         if (!$opt_rescue) yyerror1(&@k_else, "else without rescue is useless");
-                        next_rescue_context(&p->ctxt, &$ctxt, after_else);
+                        /* An else can retry an enclosing rescue in the same scope. */
+                        restore_rescue(p, $ctxt);
+                        p->ctxt.in_rescue = retry_allowed(&$ctxt) ? after_else_in_rescue : after_else;
                     }
                   compstmt(stmts)[elsebody]
-                    {
-                        next_rescue_context(&p->ctxt, &$ctxt, after_ensure);
-                    }
                   opt_ensure
                     {
+                        restore_rescue(p, $ctxt);
                         $$ = new_bodystmt(p, $body, $opt_rescue, $elsebody, $opt_ensure, &@$);
                     /*% ripper: bodystmt!($:body, $:opt_rescue, $:elsebody, $:opt_ensure) %*/
                     }
                 | compstmt(stmts)[body]
                   lex_ctxt[ctxt]
                   opt_rescue
-                    {
-                        next_rescue_context(&p->ctxt, &$ctxt, after_ensure);
-                    }
                   opt_ensure
                     {
+                        restore_rescue(p, $ctxt);
                         $$ = new_bodystmt(p, $body, $opt_rescue, 0, $opt_ensure, &@$);
                     /*% ripper: bodystmt!($:body, $:opt_rescue, Qnil, $:opt_ensure) %*/
                     }
@@ -3321,6 +3350,7 @@ stmt_or_begin	: stmt
                 ;
 
 allow_exits	: {$$ = allow_block_exit(p);};
+block_exits	: {$$ = enter_block(p);};
 
 k_END		: keyword_END lex_ctxt
                     {
@@ -3402,7 +3432,7 @@ stmt		: keyword_alias[kw] fitem[new] {SET_LEX_STATE(EXPR_FNAME|EXPR_FITEM);} fit
                     }
                 | stmt[body] modifier_rescue[mod] after_rescue[ctxt] stmt[resbody]
                     {
-                        p->ctxt.in_rescue = $ctxt.in_rescue;
+                        restore_rescue(p, $ctxt);
                         NODE *resq;
                         YYLTYPE loc = code_loc_gen(&@mod, &@resbody);
                         resq = NEW_RESBODY(0, 0, remove_begin($resbody), 0, &loc);
@@ -3431,7 +3461,7 @@ stmt		: keyword_alias[kw] fitem[new] {SET_LEX_STATE(EXPR_FNAME|EXPR_FITEM);} fit
                 | mlhs[lhs] '=' lex_ctxt[lex_ctxt] mrhs_arg[mrhs_arg] modifier_rescue[modifier_rescue]
                   after_rescue[after_rescue] stmt[resbody]
                     {
-                        p->ctxt.in_rescue = $after_rescue.in_rescue;
+                        restore_rescue(p, $after_rescue);
                         YYLTYPE loc = code_loc_gen(&@modifier_rescue, &@resbody);
                         $resbody = NEW_RESBODY(0, 0, remove_begin($resbody), 0, &loc);
                         loc.beg_pos = @mrhs_arg.beg_pos;
@@ -3460,7 +3490,7 @@ command_asgn	: asgn(command_rhs)
 endless_command : command
                 | endless_command modifier_rescue after_rescue arg
                     {
-                        p->ctxt.in_rescue = $3.in_rescue;
+                        restore_rescue(p, $3);
                         $$ = rescued_expr(p, $1, $4, &@1, &@2, &@4);
                     /*% ripper: rescue_mod!($:1, $:4) %*/
                     }
@@ -3474,7 +3504,7 @@ endless_command : command
 command_rhs	: command_call_value   %prec tOP_ASGN
                 | command_call_value modifier_rescue after_rescue stmt
                     {
-                        p->ctxt.in_rescue = $3.in_rescue;
+                        restore_rescue(p, $3);
                         YYLTYPE loc = code_loc_gen(&@2, &@4);
                         $$ = NEW_RESCUE($1, NEW_RESBODY(0, 0, remove_begin($4), 0, &loc), 0, &@$);
                     /*% ripper: rescue_mod!($:1, $:4) %*/
@@ -4110,7 +4140,7 @@ ternary		: arg '?' arg '\n'? ':' arg
 endless_arg	: arg %prec modifier_rescue
                 | endless_arg modifier_rescue after_rescue arg
                     {
-                        p->ctxt.in_rescue = $3.in_rescue;
+                        restore_rescue(p, $3);
                         $$ = rescued_expr(p, $1, $4, &@1, &@2, &@4);
                     /*% ripper: rescue_mod!($:1, $:4) %*/
                     }
@@ -4155,7 +4185,7 @@ begin_defined	: lex_ctxt
 
 after_rescue	: lex_ctxt
                     {
-                        p->ctxt.in_rescue = after_rescue;
+                        enter_rescue(p);
                         $$ = $1;
                     }
                 ;
@@ -4184,7 +4214,7 @@ arg_rhs 	: arg   %prec tOP_ASGN
                     }
                 | arg modifier_rescue after_rescue arg
                     {
-                        p->ctxt.in_rescue = $3.in_rescue;
+                        restore_rescue(p, $3);
                         value_expr(p, $1);
                         $$ = rescued_expr(p, $1, $4, &@1, &@2, &@4);
                     /*% ripper: rescue_mod!($:1, $:4) %*/
@@ -4591,17 +4621,17 @@ primary		: inline_primary
                 {
                     COND_PUSH(1);
                     /* the collection is evaluated outside the loop */
-                    restore_block_exit(p, $k_for);
+                    leave_block(p, $k_for);
                 }
               expr_value[expr_value] do[do]
                 {
                     COND_POP();
-                    $$ = allow_block_exit(p);
+                    $$ = enter_block(p);
                 }[exits]<node_exits>
               compstmt(stmts)[compstmt]
               k_end[k_end]
                 {
-                    restore_block_exit(p, $exits);
+                    leave_block(p, $exits);
                     /*
                      *  for a, b, c in e
                      *  #=>
@@ -4750,10 +4780,11 @@ primary		: inline_primary
                 }
             | keyword_retry[kw]
                 {
-                    if (!p->ctxt.in_defined) {
+                    if (!p->ctxt.in_defined && !retry_allowed(&p->ctxt)) {
                         switch (p->ctxt.in_rescue) {
+                          case after_rescue:
                           case before_rescue: yyerror1(&@kw, "Invalid retry without rescue"); break;
-                          case after_rescue: /* ok */ break;
+                          case after_else_in_rescue:
                           case after_else: yyerror1(&@kw, "Invalid retry after else"); break;
                           case after_ensure: yyerror1(&@kw, "Invalid retry after ensure"); break;
                         }
@@ -4821,9 +4852,9 @@ k_case		: keyword_case
                     }
                 ;
 
-k_for		: keyword_for[kw] allow_exits
+k_for		: keyword_for[kw] block_exits
                     {
-                        $$ = $allow_exits;
+                        $$ = $block_exits;
                         token_info_push(p, "for", &@$);
                         push_end_expect_token_locations(p, &@kw.beg_pos);
                     }
@@ -4872,15 +4903,14 @@ k_do_block	: keyword_do_block
 k_rescue	: keyword_rescue
                     {
                         token_info_warn(p, "rescue", p->token_info, 1, &@$);
-                        $$ = p->ctxt;
-                        p->ctxt.in_rescue = after_rescue;
+                        enter_rescue(p);
                     }
                 ;
 
 k_ensure	: keyword_ensure
                     {
                         token_info_warn(p, "ensure", p->token_info, 1, &@$);
-                        $$ = p->ctxt;
+                        p->ctxt.in_rescue = after_ensure;
                     }
                 ;
 
@@ -5148,7 +5178,7 @@ lambda		: tLAMBDA[lpar]
                         token_info_push(p, "->", &@lpar);
                         $$ = dyna_push(p);
                     }[dyna]<vars>
-                  max_numparam numparam it_id allow_exits
+                  max_numparam numparam it_id block_exits
                   f_larglist[args]
                     {
                         CMDARG_PUSH(0);
@@ -5160,7 +5190,7 @@ lambda		: tLAMBDA[lpar]
                         p->lex.lpar_beg = $lpar;
                         p->max_numparam = $max_numparam;
                         p->it_id = $it_id;
-                        restore_block_exit(p, $allow_exits);
+                        leave_block(p, $block_exits);
                         CMDARG_POP();
                         $args = args_with_numbered(p, $args, max_numparam, it_id);
                         {
@@ -5334,7 +5364,7 @@ brace_block	: '{' brace_body '}'
                 ;
 
 brace_body	: {$$ = dyna_push(p);}[dyna]<vars>
-                  max_numparam numparam it_id allow_exits
+                  max_numparam numparam it_id block_exits
                   opt_block_param_def[args] compstmt(stmts)
                     {
                         int max_numparam = p->max_numparam;
@@ -5344,7 +5374,7 @@ brace_body	: {$$ = dyna_push(p);}[dyna]<vars>
                         $args = args_with_numbered(p, $args, max_numparam, it_id);
                         $$ = NEW_ITER($args, $compstmt, &@$);
                     /*% ripper: brace_block!($:args, $:compstmt) %*/
-                        restore_block_exit(p, $allow_exits);
+                        leave_block(p, $block_exits);
                         numparam_pop(p, $numparam);
                         ruby_xfree($numparam);
                         dyna_pop(p, $dyna);
@@ -5355,7 +5385,7 @@ do_body 	:   {
                         $$ = dyna_push(p);
                         CMDARG_PUSH(0);
                     }[dyna]<vars>
-                  max_numparam numparam it_id allow_exits
+                  max_numparam numparam it_id block_exits
                   opt_block_param_def[args] bodystmt
                     {
                         int max_numparam = p->max_numparam;
@@ -5366,7 +5396,7 @@ do_body 	:   {
                         $$ = NEW_ITER($args, $bodystmt, &@$);
                     /*% ripper: do_block!($:args, $:bodystmt) %*/
                         CMDARG_POP();
-                        restore_block_exit(p, $allow_exits);
+                        leave_block(p, $block_exits);
                         numparam_pop(p, $numparam);
                         ruby_xfree($numparam);
                         dyna_pop(p, $dyna);
@@ -5926,7 +5956,6 @@ exc_var		: tASSOC lhs
 
 opt_ensure	: k_ensure stmts terms?
                     {
-                        p->ctxt.in_rescue = $1.in_rescue;
                         $$ = $2;
                         void_expr(p, void_stmts(p, $$));
                     /*% ripper: ensure!($:2) %*/
