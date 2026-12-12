@@ -2925,7 +2925,7 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     let lead_num = params.lead_num;
     let opt_num = params.opt_num;
     let post_num = params.post_num;
-    let keyword = params.keyword;
+    let keyword = unsafe { rb_get_iseq_body_param_keyword(iseq) };
     let kw_req_num = if keyword.is_null() { 0 } else { unsafe { (*keyword).required_num } };
     let kw_total_num = if keyword.is_null() { 0 } else { unsafe { (*keyword).num } };
     let caller_kw_count = caller_args.kwarg_count;

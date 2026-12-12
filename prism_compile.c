@@ -6427,6 +6427,18 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         requireds_list = &parameters_node->requireds;
         keywords_list = &parameters_node->keywords;
         posts_list = &parameters_node->posts;
+
+        const pm_node_t *keyword_rest = parameters_node->keyword_rest;
+        if (keywords_list->size) {
+            keyword = rb_iseq_param_add_keyword(body, false);
+        }
+        else if (keyword_rest && PM_NODE_TYPE_P(keyword_rest, PM_KEYWORD_REST_PARAMETER_NODE)) {
+            keyword = rb_iseq_param_add_keyword(body, true);
+        }
+        else if (keyword_rest && PM_NODE_TYPE_P(keyword_rest, PM_FORWARDING_PARAMETER_NODE) &&
+                 (requireds_list->size || optionals_list->size)) {
+            keyword = rb_iseq_param_add_keyword(body, true);
+        }
     }
 
     //********STEP 1**********
@@ -6739,7 +6751,6 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
                           (int) keywords_list->size, (int) VM_CALL_KW_LEN_MAX);
         }
 
-        keyword = ZALLOC_N(struct rb_iseq_param_keyword, 1);
         keyword->num = (int) keywords_list->size;
 
         const VALUE default_values = rb_ary_hidden_new(1);
@@ -6814,9 +6825,6 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         ID local = rb_make_temporary_id(local_index);
         local_table_for_iseq->ids[local_index] = local;
         local_index++;
-
-        rb_iseq_param_unpack(body)->keyword = keyword;
-        rb_iseq_param_unpack(body)->flags.has_kw = true;
     }
 
     if (body->type == ISEQ_TYPE_BLOCK && local_index == 1 && requireds_list && requireds_list->size == 1 && !trailing_comma) {
@@ -6838,10 +6846,6 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
                 // def foo(a, (b, *c, d), e = 1, *f, g, (h, *i, j), k:, l: 1, **m, &n)
                 //                                                             ^^^
                 const pm_keyword_rest_parameter_node_t *kw_rest_node = (const pm_keyword_rest_parameter_node_t *) parameters_node->keyword_rest;
-                if (!iseq_param_flags(body).has_kw) {
-                    rb_iseq_param_unpack(body)->keyword = keyword = ZALLOC_N(struct rb_iseq_param_keyword, 1);
-                }
-
                 keyword->rest_start = local_index;
                 rb_iseq_param_unpack(body)->flags.has_kwrest = true;
 
@@ -6876,9 +6880,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
                     // Add the anonymous **
                     RUBY_ASSERT(!iseq_param_flags(body).has_kw);
                     rb_iseq_param_unpack(body)->flags.has_kw = false;
-                    rb_iseq_param_unpack(body)->flags.has_kwrest = true;
                     rb_iseq_param_unpack(body)->flags.anon_kwrest = true;
-                    rb_iseq_param_unpack(body)->keyword = keyword = ZALLOC_N(struct rb_iseq_param_keyword, 1);
                     keyword->rest_start = local_index;
                     pm_insert_local_special(PM_CONSTANT_POW, idPow, local_index++, &index_lookup_table, local_table_for_iseq);
 
