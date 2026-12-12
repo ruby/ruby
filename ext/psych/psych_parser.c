@@ -299,6 +299,7 @@ static VALUE parse_body(VALUE ptr)
     } else {
         StringValue(yaml);
         yaml = transcode_string(yaml, &parser_encoding);
+        yaml = rb_str_new_frozen(yaml);
         yaml_parser_set_encoding(parser, parser_encoding);
         yaml_parser_set_input_string(
                 parser,
@@ -535,6 +536,7 @@ static VALUE parse_body(VALUE ptr)
         if (state) rb_jump_tag(state);
     }
 
+    RB_GC_GUARD(yaml);
     return self;
 }
 
