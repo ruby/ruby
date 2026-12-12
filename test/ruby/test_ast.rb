@@ -286,6 +286,25 @@ class TestAst < Test::Unit::TestCase
     assert_parse("nil rescue retry")
     assert_invalid_parse(msg, "END {retry}")
     assert_invalid_parse(msg, "begin rescue; END {retry}; end")
+    assert_invalid_parse(msg, "begin rescue; proc { retry if false }; end")
+    assert_invalid_parse(msg, "begin rescue; proc do retry end; end")
+    assert_invalid_parse(msg, "begin rescue; -> { retry }; end")
+    assert_invalid_parse(msg, "nil rescue proc { |x = (retry if false)| x }")
+    assert_invalid_parse(msg, "nil rescue ->(x = (retry if false)) { x }")
+    assert_invalid_parse(/Invalid retry without rescue/, "begin rescue; proc { begin; 1; end; retry if false }; end")
+    assert_invalid_parse(/Invalid retry after else/, "begin rescue; else; proc { retry }; end")
+    assert_invalid_parse(/Invalid retry after else/, "begin rescue; begin rescue; else; proc { retry }; end; end")
+    assert_invalid_parse(/Invalid retry after ensure/, "begin ensure; -> { retry }; end")
+    assert_invalid_parse(/Invalid retry without rescue/, "begin rescue; proc { nil rescue retry; retry }; end")
+    assert_parse("begin rescue; proc { defined?(retry) }; retry; end")
+    assert_parse("begin rescue; proc { begin rescue; retry; end }; retry; end")
+    assert_parse("begin rescue; proc do; rescue; retry; end; retry; end")
+    assert_parse("begin rescue; -> do; rescue; retry; end; retry; end")
+    assert_invalid_parse(/Invalid retry without rescue/, "begin rescue; for _ in []; retry if false; end; end")
+    assert_invalid_parse(/Invalid retry without rescue/, "begin rescue; for a[(x or retry)] in []; end; end")
+    assert_parse("begin rescue; for _ in (xs or retry); end; end")
+    assert_parse("begin rescue; for _ in []; begin rescue; retry; end; end; retry; end")
+    assert_invalid_parse(/Invalid retry after ensure/, "begin rescue; begin ensure; retry if false; end; end")
 
     assert_parse("!defined?(retry)")
     assert_parse("def m; defined?(retry); end")
@@ -318,11 +337,19 @@ class TestAst < Test::Unit::TestCase
           else
             retry
           ensure
-            retry
+            begin
+            rescue
+              retry
+            end
           end
         end
       end
     end;
+  end
+
+  def test_nested_blocks
+    assert_parse("-> { " * 1_000 + "0" + " }" * 1_000)
+    assert_parse("proc { " * 1_200 + "0" + " }" * 1_200)
   end
 
   def test_invalid_yield
