@@ -217,12 +217,11 @@ vm_call0_body(rb_execution_context_t *ec, struct rb_calling_info *calling, const
                 *reg_cfp->sp++ = argv[i];
             }
 
-            const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-            const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+            const struct rb_iseq_constant_body *body = def_iseq_body(vm_cc_cme(cc)->def);
             const struct rb_iseq_param_flags flags = iseq_param_flags(body);
             // A simple ISEQ given exactly its lead parameters needs no argument setup.
             // vm_callee_setup_arg() warns about an unused block, so leave that case to it.
-            if (rb_simple_iseq_p(iseq) && calling->argc == iseq_param_lead_num(body) &&
+            if (simple_param_flags_p(flags) && calling->argc == iseq_param_lead_num(body) &&
                 !(vm_ci_flag(ci) & (VM_CALL_ARGS_SPLAT | VM_CALL_KW_SPLAT | VM_CALL_KWARG)) &&
                 !calling->kw_splat &&
                 (calling->block_handler == VM_BLOCK_HANDLER_NONE || flags.use_block)) {
