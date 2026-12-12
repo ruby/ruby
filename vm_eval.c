@@ -1741,7 +1741,13 @@ pm_eval_make_iseq(VALUE src, VALUE fname, int line,
     }
 
     if (!UNDEF_P(fname)) {
-        if (!NIL_P(fname)) fname = rb_fstring(fname);
+        if (!NIL_P(fname)) {
+            fname = rb_fstring(fname);
+            if (!rb_enc_asciicompat(rb_enc_get(src))) {
+                rb_raise(rb_eArgError, "invalid source encoding");
+            }
+            StringValueCStr(fname);
+        }
     }
     else {
         fname = get_eval_default_path();
