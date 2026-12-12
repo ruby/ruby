@@ -293,10 +293,13 @@ class TestStringIO < Test::Unit::TestCase
     assert_equal("a", StringIO.new("a\r\nb").gets(chomp: true))
     assert_equal("abc", StringIO.new("abc\r\n\r\ndef\r\n").gets(chomp: true))
     assert_equal("abc\r\n\r\ndef\r\n", StringIO.new("abc\r\n\r\ndef\r\n").gets(nil, chomp: true))
-    assert_equal("abc", StringIO.new("abc\r\n\r\ndef\r\n").gets("", chomp: true))
+    # Like IO, "\r\n" isn't a newline in paragraph mode.
     stringio = StringIO.new("abc\r\n\r\ndef\r\n")
-    assert_equal("abc", stringio.gets("", chomp: true))
-    assert_equal("def\r\n", stringio.gets("", chomp: true))
+    assert_equal("abc\r\n\r\ndef\r\n", stringio.gets("", chomp: true))
+    assert_nil(stringio.gets("", chomp: true))
+    stringio = StringIO.new("abc\r\n\ndef")
+    assert_equal("abc\r", stringio.gets("", chomp: true))
+    assert_equal("def", stringio.gets("", chomp: true))
   end
 
   def test_readlines
@@ -804,10 +807,10 @@ class TestStringIO < Test::Unit::TestCase
     f.rewind
     assert_equal(["foo\nbar", "baz\n"], f.each("", chomp: true).to_a)
 
-    f = StringIO.new("foo\r\nbar\r\n\r\n\r\nbaz\r\n")
-    assert_equal(["foo\r\nbar\r\n\r\n", "baz\r\n"], f.each("").to_a)
+    f = StringIO.new("foo\r\n\r\nbar\r\n\n\nbaz\r\n")
+    assert_equal(["foo\r\n\r\nbar\r\n\n", "baz\r\n"], f.each("").to_a)
     f.rewind
-    assert_equal(["foo\r\nbar", "baz\r\n"], f.each("", chomp: true).to_a)
+    assert_equal(["foo\r\n\r\nbar\r", "baz\r\n"], f.each("", chomp: true).to_a)
 
     f = StringIO.new("abc\n\ndef\n")
     assert_equal(["ab", "c\n", "\nd", "ef", "\n"], f.each(nil, 2, chomp: true).to_a)

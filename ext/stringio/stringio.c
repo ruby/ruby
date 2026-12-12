@@ -1592,10 +1592,10 @@ strio_getline(struct getline_arg *arg, struct StringIO *ptr)
 	str = strio_substr(ptr, ptr->pos, e - s - w, enc);
     }
     else if ((n = RSTRING_LEN(str)) == 0) {
-	const char *paragraph_end = NULL, *line_end;
+	/* like IO, only "\n\n" separates paragraphs, and "\r\n" isn't a
+	 * newline here */
 	p = s;
-	while (p[(p + 1 < e) && (*p == '\r') && 0] == '\n') {
-	    p += *p == '\r';
+	while (*p == '\n') {
 	    if (++p == e) {
 		ptr->pos = e - RSTRING_PTR(ptr->string);
 		return Qnil;
@@ -1604,24 +1604,19 @@ strio_getline(struct getline_arg *arg, struct StringIO *ptr)
 	s = p;
 	/* like IO, the limit counts from the first non-newline character */
 	e = getline_limit_end(ptr, s, e, limit);
-	while ((p = memchr(p, '\n', e - p)) && (p != e)) {
-	    p++;
-	    if (!((p < e && *p == '\n') ||
-		  (p + 1 < e && *p == '\r' && *(p+1) == '\n'))) {
-		continue;
+	while ((p = memchr(p, '\n', e - p)) && ++p < e) {
+	    if (*p == '\n') {
+		/* like IO, return the paragraph with only one empty line */
+		e = p + 1;
+		w = arg->chomp ? 2 : 0;
+		break;
 	    }
-	    paragraph_end = p - ((*(p-2) == '\r') ? 2 : 1);
-	    /* like IO, return the paragraph with only one empty line */
-	    e = p + ((*p == '\r') ? 2 : 1);
-	    break;
 	}
-	line_end = (arg->chomp && paragraph_end) ? paragraph_end : e;
+	str = strio_substr(ptr, s - RSTRING_PTR(ptr->string), e - s - w, enc);
 	/* like IO, skip the following empty lines, even past the limit */
-	while ((e < end && *e == '\n') ||
-	       (e + 1 < end && *e == '\r' && *(e+1) == '\n')) {
-	    e += (*e == '\r') ? 2 : 1;
+	while (e < end && *e == '\n') {
+	    e++;
 	}
-	str = strio_substr(ptr, s - RSTRING_PTR(ptr->string), line_end - s, enc);
     }
     else if (n == 1) {
 	if ((p = memchr(s, RSTRING_PTR(str)[0], e - s)) != 0) {
