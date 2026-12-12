@@ -2519,6 +2519,12 @@ class TestRegexp < Test::Unit::TestCase
     assert_nil($1)
   end
 
+  def test_absent_with_backref # [Bug #22747]
+    assert_equal("baba", "baba"[/((?~a))a\1a/])
+    assert_equal("b", "b"[/(?=((?~a)))\1\z/])
+    assert_equal("aba", "aba"[/((?~a))\1\g<1>\g<1>\g<1>\g<1>a\g<1>a/])
+  end
+
   def test_backref_ignorecase_at_end_of_string
     assert_no_match(/(k\0)\1/i, "k\0\u212a")
     assert_match(/(k)\1/i, "k\u212a")
