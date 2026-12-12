@@ -9907,14 +9907,15 @@ Init_File(void)
      *
      * Any combination of the constants in this section may be specified.
      *
-     * - File::RDONLY:
-     *   Specifies the stream should be opened for reading only:
+     * #### \File::RDONLY
      *
-     *     ```
-     *     filepath = '/tmp/t.tmp'
-     *     f = File.new(filepath, File::RDONLY)
-     *     f.write('Foo') # Raises IOError (not opened for writing).
-     *     ```
+     * Specifies the stream should be opened for reading only:
+     *
+     * ```
+     * filepath = '/tmp/t.tmp'
+     * f = File.new(filepath, File::RDONLY)
+     * f.write('Foo') # Raises IOError (not opened for writing).
+     * ```
      *
      * - File::WRONLY:
      *   Specifies that the stream should be opened for writing only:
@@ -9954,7 +9955,8 @@ Init_File(void)
      *
      *     There is no effect on a FIFO special file or a terminal device.
      *     The effect on other file types is implementation-defined.
-     *     The result of using File::TRUNC with File::RDONLY is undefined.
+     *     The result of using File::TRUNC
+     *     with [File::RDONLY][RDONLY] is undefined.
      *
      * ### Creating and Preserving
      *
@@ -10164,10 +10166,12 @@ Init_File(void)
      *   - On a Unix-like OS, `'/dev/null'`.
      *   - On Windows, `'NUL'`.
      *
+     * [RDONLY]: #module-file-constants-filerdonly
+     *
      */
     rb_mFConst = rb_define_module_under(rb_cFile, "Constants");
     rb_include_module(rb_cIO, rb_mFConst);
-    /* {File::RDONLY}[rdoc-ref:File::Constants@File-3A-3ARDONLY] */
+    /* See {File::RDONLY}[Constants.html#module-file-constants-filerdonly]. */
     rb_define_const(rb_mFConst, "RDONLY", INT2FIX(O_RDONLY));
     /* {File::WRONLY}[rdoc-ref:File::Constants@File-3A-3AWRONLY] */
     rb_define_const(rb_mFConst, "WRONLY", INT2FIX(O_WRONLY));
