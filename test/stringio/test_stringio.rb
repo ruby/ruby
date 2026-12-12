@@ -832,6 +832,23 @@ class TestStringIO < Test::Unit::TestCase
     assert_equal(["ab", "c\n", "\nd", "ef", "\n"], f.each(nil, 2, chomp: true).to_a)
   end
 
+  def test_each_line_without_block_on_closed_stream
+    f = StringIO.new("a\nb\n")
+    f.close
+    enum = f.each_line
+    assert_raise(IOError) {enum.next}
+  end
+
+  def test_getline_methods_convert_arguments_before_readable_check
+    f = StringIO.new("a\nb\n")
+    f.close
+    c = Object.new
+    c.define_singleton_method(:to_str) {raise TypeError, "converted"}
+    assert_raise_with_message(TypeError, "converted") {f.gets(c)}
+    assert_raise_with_message(TypeError, "converted") {f.readlines(c)}
+    assert_raise_with_message(TypeError, "converted") {f.each_line(c) {}}
+  end
+
   def test_putc
     s = ""
     f = StringIO.new(s, "w")
