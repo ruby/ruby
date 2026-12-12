@@ -1261,15 +1261,6 @@ impl rb_iseq_param_flags {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct rb_iseq_param_keyword {
-    pub num: ::std::os::raw::c_int,
-    pub required_num: ::std::os::raw::c_int,
-    pub bits_start: ::std::os::raw::c_int,
-    pub rest_start: ::std::os::raw::c_int,
-    pub default_values: *mut VALUE,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct rb_iseq_parameters {
     pub flags: rb_iseq_param_flags,
     pub size: ::std::os::raw::c_uint,
@@ -2605,7 +2596,10 @@ unsafe extern "C" {
     pub fn rb_get_iseq_flags_ambiguous_param0(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_accepts_no_kwarg(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_forwardable(iseq: *const rb_iseq_t) -> bool;
-    pub fn rb_get_iseq_body_param_keyword(iseq: *const rb_iseq_t) -> *const rb_iseq_param_keyword;
+    pub fn rb_get_iseq_body_param_kw_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
+    pub fn rb_get_iseq_body_param_kw_required_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
+    pub fn rb_get_iseq_body_param_kw_bits_start(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
+    pub fn rb_get_iseq_body_param_kw_default_values(iseq: *const rb_iseq_t) -> *const VALUE;
     pub fn rb_get_iseq_body_param_keyword_table(iseq: *const rb_iseq_t) -> *const ID;
     pub fn rb_get_iseq_body_param_size(iseq: *const rb_iseq_t) -> ::std::os::raw::c_uint;
     pub fn rb_get_iseq_body_param_lead_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;

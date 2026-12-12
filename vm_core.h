@@ -793,11 +793,47 @@ iseq_param_keyword(const struct rb_iseq_constant_body *body)
     return &((struct rb_iseq_parameters_and_keyword *)iseq_param_ext(body))->keyword;
 }
 
+/* 0 when the iseq has no keyword parameters, even with has_kwrest. */
+static inline int
+iseq_param_kw_num(const struct rb_iseq_constant_body *body)
+{
+    const struct rb_iseq_param_keyword *keyword = iseq_param_keyword(body);
+    return keyword ? keyword->num : 0;
+}
+
+static inline int
+iseq_param_kw_required_num(const struct rb_iseq_constant_body *body)
+{
+    const struct rb_iseq_param_keyword *keyword = iseq_param_keyword(body);
+    return keyword ? keyword->required_num : 0;
+}
+
+/* Only meaningful with has_kw. */
+static inline int
+iseq_param_kw_bits_start(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_keyword(body)->bits_start;
+}
+
+/* Only meaningful with has_kwrest. */
+static inline int
+iseq_param_kw_rest_start(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_keyword(body)->rest_start;
+}
+
+/* (kw_num - kw_required_num) entries, Qundef for non-literal defaults. */
+static inline VALUE *
+iseq_param_kw_default_values(const struct rb_iseq_constant_body *body)
+{
+    const struct rb_iseq_param_keyword *keyword = iseq_param_keyword(body);
+    return keyword ? keyword->default_values : NULL;
+}
+
 static inline const ID *
 iseq_param_keyword_table(const struct rb_iseq_constant_body *body)
 {
-    const struct rb_iseq_param_keyword *keyword = iseq_param_keyword(body);
-    return &body->local_table[keyword->bits_start - keyword->num];
+    return &body->local_table[iseq_param_kw_bits_start(body) - iseq_param_kw_num(body)];
 }
 
 struct rb_iseq_parameters *rb_iseq_param_unpack(struct rb_iseq_constant_body *body);

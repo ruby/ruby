@@ -2925,9 +2925,8 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     let lead_num = params.lead_num;
     let opt_num = params.opt_num;
     let post_num = params.post_num;
-    let keyword = unsafe { rb_get_iseq_body_param_keyword(iseq) };
-    let kw_req_num = if keyword.is_null() { 0 } else { unsafe { (*keyword).required_num } };
-    let kw_total_num = if keyword.is_null() { 0 } else { unsafe { (*keyword).num } };
+    let kw_req_num = unsafe { rb_get_iseq_body_param_kw_required_num(iseq) };
+    let kw_total_num = unsafe { rb_get_iseq_body_param_kw_num(iseq) };
     let caller_kw_count = caller_args.kwarg_count;
     let has_rest = params.flags.has_rest();
     let caller_positional = match caller_args.original.len().checked_sub(caller_kw_count) {
@@ -2946,7 +2945,7 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     // Match vm_args.c's setup_parameters_complex via args_kw_argv_to_hash:
     // keywords passed to a method with no keyword parameters can become one
     // positional hash before the argument count check.
-    let keywords_as_positional_hash = caller_kw_count != 0 && keyword.is_null();
+    let keywords_as_positional_hash = caller_kw_count != 0 && !params.flags.has_kw() && !params.flags.has_kwrest();
     let effective_positional = caller_positional + usize::from(keywords_as_positional_hash);
     let caller_positional_i32 = match c_int::try_from(effective_positional) {
         Ok(argc) => argc,
@@ -4525,14 +4524,13 @@ impl Function {
         iseq: IseqPtr,
     ) -> Result<(Vec<SendDirectArg>, u32), SendFallbackReason> {
         let kwarg = caller_args.kwarg;
-        let callee_keyword = unsafe { rb_get_iseq_body_param_keyword(iseq) };
-        if callee_keyword.is_null() {
+        let params = unsafe { iseq.params() };
+        if !params.flags.has_kw() && !params.flags.has_kwrest() {
             if kwarg.is_null() {
                 // Neither caller nor callee have keywords - nothing to do
                 return Ok((args, 0));
             }
 
-            let params = unsafe { iseq.params() };
             if caller_args.flags & VM_CALL_KW_SPLAT != 0 {
                 // Caller **kw is one runtime Hash, not explicit keyword slots, so
                 // there is no static key/value list to repack here.
@@ -4565,7 +4563,7 @@ impl Function {
 
         // kwarg may be null if caller passes no keywords but callee has optional keywords
         let caller_kw_count = if kwarg.is_null() { 0 } else { (unsafe { get_cikw_keyword_len(kwarg) }) as usize };
-        let callee_kw_count = unsafe { (*callee_keyword).num } as usize;
+        let callee_kw_count = unsafe { rb_get_iseq_body_param_kw_num(iseq) } as usize;
 
         // When there are 31+ keywords, CRuby uses a hash instead of a fixnum bitmask
         // for kw_bits. Fall back to VM dispatch for this rare case.
@@ -4573,9 +4571,9 @@ impl Function {
             return Err(SendDirectTooManyKeywords);
         }
 
-        let callee_kw_required = unsafe { (*callee_keyword).required_num } as usize;
+        let callee_kw_required = unsafe { rb_get_iseq_body_param_kw_required_num(iseq) } as usize;
         let callee_kw_table = unsafe { rb_get_iseq_body_param_keyword_table(iseq) };
-        let default_values = unsafe { (*callee_keyword).default_values };
+        let default_values = unsafe { rb_get_iseq_body_param_kw_default_values(iseq) };
 
         // Caller can't provide more keywords than callee expects (no **kwrest support yet).
         if caller_kw_count > callee_kw_count {
@@ -9553,12 +9551,7 @@ fn num_locals(iseq: *const rb_iseq_t) -> usize {
 /// callee does not accept any keywords.
 fn callee_kw_num(iseq: *const rb_iseq_t) -> usize {
     if unsafe { rb_get_iseq_flags_has_kw(iseq) } {
-        let keyword = unsafe { rb_get_iseq_body_param_keyword(iseq) };
-        if keyword.is_null() {
-            0
-        } else {
-            unsafe { (*keyword).num as usize }
-        }
+        unsafe { rb_get_iseq_body_param_kw_num(iseq) as usize }
     } else {
         0
     }
@@ -9571,12 +9564,7 @@ fn callee_kw_bits_local_idx(iseq: *const rb_iseq_t) -> Option<usize> {
         return None;
     }
 
-    let keyword = unsafe { rb_get_iseq_body_param_keyword(iseq) };
-    if keyword.is_null() {
-        return None;
-    }
-
-    Some(unsafe { (*keyword).bits_start } as usize)
+    Some(unsafe { rb_get_iseq_body_param_kw_bits_start(iseq) } as usize)
 }
 
 /// If we can't handle the type of send (yet), bail out.
@@ -10337,7 +10325,7 @@ fn add_iseq_to_hir(
                     // When a keyword is unspecified past index 32, a hash will be used instead.
                     // This can only happen in iseqs taking more than 32 keywords.
                     // In this case, we side exit to the interpreter.
-                    if unsafe {(*rb_get_iseq_body_param_keyword(iseq)).num >= VM_KW_SPECIFIED_BITS_MAX.try_into().unwrap()} {
+                    if unsafe { rb_get_iseq_body_param_kw_num(iseq) >= VM_KW_SPECIFIED_BITS_MAX.try_into().unwrap() } {
                         fun.push_insn(block, Insn::SideExit { state: exit_id, reason: Box::new(SideExitReason::TooManyKeywordParameters), recompile: None });
                         break;
                     }
