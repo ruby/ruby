@@ -406,7 +406,7 @@ module Psych
           key = accept(k)
           val = accept(v)
 
-          if key == '<<' && k.tag != "tag:yaml.org,2002:str" && !k.quoted
+          if key == '<<' && merge_key?(k)
             case v
             when Nodes::Alias, Nodes::Mapping
               begin
@@ -439,6 +439,11 @@ module Psych
 
         }
         hash
+      end
+
+      def merge_key? node
+        node.is_a?(Nodes::Scalar) && !node.quoted &&
+          (node.tag.nil? || node.tag == "tag:yaml.org,2002:merge")
       end
 
       if RUBY_VERSION < '2.7'
