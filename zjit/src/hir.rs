@@ -3323,6 +3323,10 @@ fn can_direct_invoke_block(flags: u32) -> bool {
 /// non-local return) unless `allow_throw`. Anything else falls back to the generic
 /// `invokeblock` dispatch, with the returned reason attached to the fallback instruction.
 fn can_direct_invoke_block_iseq(iseq: IseqPtr, argc: usize, allow_throw: bool) -> Result<(), SendFallbackReason> {
+    // A profile keeps a block ISEQ alive but not its code, which the GC frees once nothing can run it
+    if unsafe { get_iseq_encoded_size(iseq) } == 0 {
+        return Err(InvokeBlockNotSpecialized);
+    }
     if !unsafe { rb_simple_iseq_p(iseq) } {
         return Err(InvokeBlockNotSpecialized);
     }

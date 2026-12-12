@@ -1,6 +1,7 @@
 # frozen_string_literal: false
 require 'test/unit'
 require 'tmpdir'
+require_relative '../lib/jit_support'
 
 # The executable parts of an iseq with child iseqs live in a separate
 # code object that is only kept alive by things that can run the code
@@ -153,6 +154,27 @@ class TestISeqCodeGC < Test::Unit::TestCase
       eval("class CodeGCStress; P = proc { [1].map { _1 + 1 } }; def m = P.call; end")
       GC.stress = false
       assert_equal [2], CodeGCStress.new.m
+    RUBY
+  end
+
+  def test_zjit_skips_profiled_block_without_code
+    omit 'ZJIT is not supported' unless JITSupport.zjit_supported?
+    omit 'MMTk has no old/young check, so an iseq always marks its code' unless GC.config[:implementation] == 'default'
+    # The yielder's profile keeps the class body's non-leaf blocks, whose code is freed after GC
+    assert_separately(%w[--zjit --zjit-call-threshold=2 --zjit-num-profiles=1], <<~'RUBY')
+      def code_gc_yielder(x) = yield(x)
+      eval(<<~CODE)
+        class CodeGCZJIT
+          code_gc_yielder(:a) { |c| [c].map { |x| x } }
+          code_gc_yielder(:b) { |c| [c].map { |x| x.to_s } }
+        end
+      CODE
+      4.times { GC.start }
+      def code_gc_replayable?(list)
+        code_gc_yielder(list) { |_k, v| return false if v.respond_to?(:read) }
+        true
+      end
+      assert_equal true, 20.times.all? { code_gc_replayable?([1, 2]) }
     RUBY
   end
 end
