@@ -2744,17 +2744,15 @@ fptr_wait_readable(rb_io_t *fptr)
     return result;
 }
 
-static int
-io_fillbuf(rb_io_t *fptr)
+static VALUE
+io_fillbuf_locked(VALUE arg)
 {
+    rb_io_t *fptr = (rb_io_t *)arg;
     ssize_t r;
 
-    if (fptr->rbuf.ptr == NULL) {
-        fptr->rbuf.off = 0;
-        fptr->rbuf.len = 0;
-        fptr->rbuf.capa = IO_RBUF_CAPA_FOR(fptr);
-        fptr->rbuf.ptr = ALLOC_N(char, fptr->rbuf.capa);
-    }
+    /* The IO may have been closed, or the buffer filled by another thread,
+     * while this one was waiting for read_lock. */
+    rb_io_check_closed(fptr);
     if (fptr->rbuf.len == 0) {
       retry:
         r = rb_io_read_memory(fptr, fptr->rbuf.ptr, fptr->rbuf.capa);
@@ -2775,9 +2773,32 @@ io_fillbuf(rb_io_t *fptr)
         fptr->rbuf.off = 0;
         fptr->rbuf.len = (int)r; /* r should be <= rbuf_capa */
         if (r == 0)
-            return -1; /* EOF */
+            return INT2FIX(-1); /* EOF */
     }
-    return 0;
+    return INT2FIX(0);
+}
+
+static int
+io_fillbuf(rb_io_t *fptr)
+{
+    if (fptr->rbuf.ptr == NULL) {
+        fptr->rbuf.off = 0;
+        fptr->rbuf.len = 0;
+        fptr->rbuf.capa = IO_RBUF_CAPA_FOR(fptr);
+        fptr->rbuf.ptr = ALLOC_N(char, fptr->rbuf.capa);
+    }
+    if (fptr->rbuf.len > 0) return 0;
+
+    /* The read below releases the GVL, so without the lock another thread
+     * could find the buffer empty too and read into it at the same time. */
+    if (NIL_P(fptr->read_lock)) {
+        fptr->read_lock = rb_mutex_new();
+        rb_mutex_allow_trap(fptr->read_lock, 1);
+    }
+    if (rb_mutex_owned_p(fptr->read_lock)) {
+        return FIX2INT(io_fillbuf_locked((VALUE)fptr));
+    }
+    return FIX2INT(rb_mutex_synchronize(fptr->read_lock, io_fillbuf_locked, (VALUE)fptr));
 }
 
 static int io_readconv_pending_p(rb_io_t *fptr);
@@ -5952,6 +5973,7 @@ rb_io_fptr_cleanup_all(rb_io_t *fptr)
     if (0 <= fptr->fd)
         rb_io_fptr_cleanup(fptr, TRUE);
     fptr->write_lock = Qnil;
+    fptr->read_lock = Qnil;
     free_io_buffer(&fptr->rbuf);
     free_io_buffer(&fptr->wbuf);
     clear_codeconv(fptr);
@@ -9742,6 +9764,7 @@ rb_io_fptr_new(void)
     fp->encs.ecflags = 0;
     fp->encs.ecopts = Qnil;
     fp->write_lock = Qnil;
+    fp->read_lock = Qnil;
     fp->timeout = Qnil;
     ccan_list_head_init(&fp->blocking_operations);
     fp->closing_ec = NULL;

@@ -3444,6 +3444,7 @@ courier_capture(struct courier_build *b, VALUE obj)
         fptr->writeconv_asciicompat = Qnil;
         fptr->timeout = Qnil;
         fptr->write_lock = Qnil;
+        fptr->read_lock = Qnil;
         fptr->wakeup_mutex = Qnil;
         fptr->tied_io_for_writing = 0;  /* io.c tests it as a C boolean, so 0 rather than Qnil */
         b->c->nodes[id].kind = COURIER_KIND_IO;
@@ -3957,7 +3958,7 @@ rb_ractor_courier_materialize(struct rb_ractor_courier *c)
             break;
           case COURIER_KIND_IO: {
             /* Write the rebuilt VALUE members back into fptr (capture detached them).
-             * write_lock and wakeup_mutex stay nil; io.c recreates them lazily. */
+             * write_lock, read_lock and wakeup_mutex stay nil; io.c recreates them lazily. */
             struct rb_io *fptr = RFILE(shell)->fptr;
             RB_OBJ_WRITE(shell, &fptr->pathv, courier_child(c, shells, n->u.io.pathv_id));
             RB_OBJ_WRITE(shell, &fptr->encs.ecopts, courier_child(c, shells, n->u.io.ecopts_id));
