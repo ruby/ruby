@@ -62,6 +62,10 @@ static void succ_index_table_fill(struct succ_index_table *sd, int max_pos, cons
 static int succ_index_lookup(const struct succ_index_table *sd, int x);
 static void iseq_insn_info_free(const struct rb_iseq_constant_body *body);
 static size_t iseq_insn_info_memsize(const struct rb_iseq_constant_body *body);
+static size_t iseq_packed_bytes(const struct rb_iseq_constant_body *body);
+static size_t iseq_node_ids_bytes(const struct rb_iseq_constant_body *body);
+static size_t iseq_inline_storage_bytes(const struct rb_iseq_constant_body *body);
+static void iseq_free_inline_storage(struct rb_iseq_constant_body *body);
 
 #define hidden_obj_p(obj) (!SPECIAL_CONST_P(obj) && !RBASIC(obj)->klass)
 
@@ -213,33 +217,43 @@ rb_iseq_free(const rb_iseq_t *iseq)
 #if USE_ZJIT
         if (rb_zjit_enabled_p) rb_zjit_iseq_free(iseq);
 #endif
-        SIZED_FREE_N(body->iseq_encoded, body->iseq_size);
-        iseq_insn_info_free(body);
-        ruby_xfree_sized(body->is_entries, ISEQ_IS_BYTESIZE(body));
-        SIZED_FREE_N(body->call_data, body->ci_size);
-        if (body->catch_table) {
-            ruby_xfree_sized(body->catch_table, iseq_catch_table_bytes(body->catch_table->size));
+        if (FL_TEST_RAW((VALUE)iseq, ISEQ_PACKED)) {
+            if (FL_TEST_RAW((VALUE)iseq, ISEQ_NOT_LOADED_YET)) {
+                ruby_xfree(body->iseq_encoded); /* load failed part way: iseq_packed_bytes() can't be trusted */
+            }
+            else {
+                ruby_xfree_sized(body->iseq_encoded, iseq_packed_bytes(body));
+            }
         }
-        SIZED_FREE_N(body->param.opt_table, body->param.opt_num + 1);
-        if (iseq_mark_bits_allocated_p(body)) {
-            SIZED_FREE_N(body->mark_bits.list, ISEQ_MBITS_BUFLEN(body->iseq_size));
+        else {
+            SIZED_FREE_N(body->iseq_encoded, body->iseq_size);
+            iseq_insn_info_free(body);
+            if (body->catch_table) {
+                ruby_xfree_sized(body->catch_table, iseq_catch_table_bytes(body->catch_table->size));
+            }
+            SIZED_FREE_N(body->param.opt_table, body->param.opt_num + 1);
+            if (iseq_mark_bits_allocated_p(body)) {
+                SIZED_FREE_N(body->mark_bits.list, ISEQ_MBITS_BUFLEN(body->iseq_size));
+            }
+
+            struct rb_iseq_param_keyword *pkw = (struct rb_iseq_param_keyword *)body->param.keyword;
+            if (pkw != NULL) {
+                if (pkw->table != &body->local_table[pkw->bits_start - pkw->num])
+                    SIZED_FREE_N(pkw->table, pkw->required_num);
+                if (pkw->default_values) {
+                    SIZED_FREE_N(pkw->default_values, pkw->num - pkw->required_num);
+                }
+                SIZED_FREE(pkw);
+            }
+            if (LIKELY(body->local_table != rb_iseq_shared_exc_local_tbl)) {
+                SIZED_FREE_N(body->local_table, body->local_table_size);
+            }
         }
+        iseq_free_inline_storage(body);
 
         ISEQ_ORIGINAL_ISEQ_CLEAR(iseq);
         if (body->variable) xfree(body->variable);
 
-        struct rb_iseq_param_keyword *pkw = (struct rb_iseq_param_keyword *)body->param.keyword;
-        if (pkw != NULL) {
-            if (pkw->table != &body->local_table[pkw->bits_start - pkw->num])
-                SIZED_FREE_N(pkw->table, pkw->required_num);
-            if (pkw->default_values) {
-                SIZED_FREE_N(pkw->default_values, pkw->num - pkw->required_num);
-            }
-            SIZED_FREE(pkw);
-        }
-        if (LIKELY(body->local_table != rb_iseq_shared_exc_local_tbl)) {
-            SIZED_FREE_N(body->local_table, body->local_table_size);
-        }
         if (!ISEQ_LVAR_STATES_EMBED_P(body->local_table_size)) {
             SIZED_FREE_N(body->lvar_states.list, ISEQ_LVAR_STATES_BUFLEN(body->local_table_size));
         }
@@ -595,32 +609,35 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
     if (ISEQ_EXECUTABLE_P(iseq) && body) {
         size += sizeof(struct rb_iseq_constant_body);
         if (body->variable) size += sizeof(struct rb_iseq_variable);
-        size += body->iseq_size * sizeof(VALUE);
-        size += iseq_insn_info_memsize(body);
-        size += body->local_table_size * sizeof(ID); // body->local_table
+        if (FL_TEST_RAW((VALUE)iseq, ISEQ_PACKED)) {
+            size += iseq_packed_bytes(body);
+        }
+        else {
+            size += body->iseq_size * sizeof(VALUE);
+            size += iseq_insn_info_memsize(body);
+            size += body->local_table_size * sizeof(ID); // body->local_table
+            if (iseq_mark_bits_allocated_p(body)) {
+                size += ISEQ_MBITS_BUFLEN(body->iseq_size) * ISEQ_MBITS_SIZE;
+            }
+            if (body->catch_table) {
+                size += iseq_catch_table_bytes(body->catch_table->size);
+            }
+
+            if (body->param.flags.has_opt) {
+                size += (body->param.opt_num + 1) * sizeof(VALUE);
+            }
+
+            size += param_keyword_size(body->param.keyword);
+        }
         if (!ISEQ_LVAR_STATES_EMBED_P(body->local_table_size) && body->lvar_states.list) {
             size += ISEQ_LVAR_STATES_BUFLEN(body->local_table_size) * sizeof(uint8_t);
         }
-        if (iseq_mark_bits_allocated_p(body)) {
-            size += ISEQ_MBITS_BUFLEN(body->iseq_size) * ISEQ_MBITS_SIZE;
-        }
-        if (body->catch_table) {
-            size += iseq_catch_table_bytes(body->catch_table->size);
-        }
-
-        if (body->param.flags.has_opt) {
-            size += (body->param.opt_num + 1) * sizeof(VALUE);
-        }
-
-        size += param_keyword_size(body->param.keyword);
 
         if (body->outer_variables) size += rb_id_table_memsize(body->outer_variables);
 
-        /* body->is_entries */
-        size += ISEQ_IS_BYTESIZE(body);
+        /* body->is_entries and body->call_data */
+        size += iseq_inline_storage_bytes(body);
 
-        /* body->call_data */
-        size += body->ci_size * sizeof(struct rb_call_data);
         // TODO: should we count imemo_callinfo?
     }
 
@@ -915,8 +932,31 @@ iseq_insn_info_pack(struct rb_iseq_constant_body *body, const struct iseq_insn_i
 #endif
 }
 
+static size_t
+iseq_node_ids_prefix(uint8_t prefix[5], unsigned int node_ids_size)
+{
+    size_t prefix_len = 0;
+    unsigned int len = node_ids_size;
+    do {
+        uint8_t byte = len & 0x7f;
+        len >>= 7;
+        prefix[prefix_len++] = len ? (byte | 0x80) : byte;
+    } while (len);
+    return prefix_len;
+}
+
+/* Bytes iseq_node_ids_store() needs out of line for a packed iseq; 0 when inline. */
+size_t
+rb_iseq_node_ids_stored_bytes(unsigned int node_ids_size)
+{
+    if (node_ids_size <= ISEQ_NODE_IDS_INLINE_MAX) return 0;
+    uint8_t prefix[5];
+    return iseq_node_ids_prefix(prefix, node_ids_size) + node_ids_size;
+}
+
+/* dst, when given, is rb_iseq_node_ids_stored_bytes(node_ids_size) long. */
 static void
-iseq_node_ids_store(struct rb_iseq_constant_body *body, const uint8_t *node_ids, unsigned int node_ids_size)
+iseq_node_ids_store(struct rb_iseq_constant_body *body, const uint8_t *node_ids, unsigned int node_ids_size, uint8_t *dst)
 {
     STATIC_ASSERT(node_ids_inline_size_bits, ISEQ_NODE_IDS_INLINE_MAX < 16);
     if (node_ids_size <= ISEQ_NODE_IDS_INLINE_MAX) {
@@ -928,29 +968,293 @@ iseq_node_ids_store(struct rb_iseq_constant_body *body, const uint8_t *node_ids,
     body->node_ids_inline_size = 0;
 
     uint8_t prefix[5];
-    size_t prefix_len = 0;
-    unsigned int len = node_ids_size;
-    do {
-        uint8_t byte = len & 0x7f;
-        len >>= 7;
-        prefix[prefix_len++] = len ? (byte | 0x80) : byte;
-    } while (len);
+    size_t prefix_len = iseq_node_ids_prefix(prefix, node_ids_size);
 
-    uint8_t *buf = ruby_xmalloc(prefix_len + node_ids_size);
+    uint8_t *buf = dst ? dst : ruby_xmalloc(prefix_len + node_ids_size);
     MEMCPY(buf, prefix, uint8_t, prefix_len);
     MEMCPY(buf + prefix_len, node_ids, uint8_t, node_ids_size);
     body->insns_info.node_ids = buf;
 }
 
+/*
+ * An ISeq's arrays are allocated one by one while it is compiled or loaded.
+ * Once the ISeq is complete, they are regrouped into two blocks, split by
+ * how they are used at run time so that forked processes keep sharing the
+ * pages of the first one:
+ *
+ * - the inline storage block (is_entries followed by call_data), written by
+ *   the inline caches. rb_iseq_alloc_inline_storage() allocates it as one
+ *   block from the start, so that the IVC/ICVARC/IC and call data pointers
+ *   embedded as operands in iseq_encoded never have to be moved.
+ *
+ * - the "read-only" block made by rb_iseq_pack_body(): everything that is
+ *   no longer written once compilation finishes, other than for GC reference
+ *   updating and instruction rewrites for tracing/JIT profiling. Nothing
+ *   outside of the ISeq body points into these arrays at that point, so they
+ *   can be moved with only keyword->table to fix up.
+ *
+ * lvar_states.list stays separate: eval writes it after compilation and it
+ * is only allocated for ISeqs with more than 32 locals. outer_variables,
+ * the rb_iseq_variable struct and the original iseq copy also stay separate
+ * as they are allocated or resized lazily.
+ */
+
+#define ISEQ_PACK_ALIGN(n) (((n) + sizeof(VALUE) - 1) & ~(sizeof(VALUE) - 1))
+
+static size_t
+iseq_inline_storage_bytes(const struct rb_iseq_constant_body *body)
+{
+    return ISEQ_IS_BYTESIZE(body) + body->ci_size * sizeof(struct rb_call_data);
+}
+
+void
+rb_iseq_alloc_inline_storage(struct rb_iseq_constant_body *body)
+{
+    const size_t is_bytes = ISEQ_IS_BYTESIZE(body);
+    const size_t bytes = iseq_inline_storage_bytes(body);
+    char *buf = bytes ? ZALLOC_N(char, bytes) : NULL;
+
+    body->is_entries = ISEQ_IS_SIZE(body) ? buf : NULL;
+    body->call_data = body->ci_size ? (struct rb_call_data *)(buf + is_bytes) : NULL;
+}
+
+static void
+iseq_free_inline_storage(struct rb_iseq_constant_body *body)
+{
+    /* is_entries may be missing after a compile error. */
+    void *buf = body->is_entries ? (void *)body->is_entries : (void *)body->call_data;
+    if (buf) ruby_xfree_sized(buf, iseq_inline_storage_bytes(body));
+}
+
+struct iseq_pack_cursor {
+    char *dst;     /* NULL when only measuring */
+    size_t size;
+    /* pieces inside [keep, keep + keep_size) belong to an old block and are not freed one by one */
+    const char *keep;
+    size_t keep_size;
+};
+
+/* Account for one piece and, when copying, move it and free the original.
+ * Returns the new location, or NULL for an empty piece. */
+static void *
+iseq_pack_piece(struct iseq_pack_cursor *c, const void *src, size_t bytes)
+{
+    void *p = NULL;
+    if (!src) return NULL;
+    if (bytes) {
+        if (c->dst) {
+            p = c->dst + c->size;
+            memcpy(p, src, bytes);
+        }
+        c->size += ISEQ_PACK_ALIGN(bytes);
+    }
+    if (c->dst && !((const char *)src >= c->keep && (const char *)src < c->keep + c->keep_size)) {
+        ruby_xfree_sized((void *)src, bytes);
+    }
+    return p;
+}
+
+static bool
+iseq_has_own_local_table_p(const struct rb_iseq_constant_body *body)
+{
+    return body->local_table && body->local_table != rb_iseq_shared_exc_local_tbl;
+}
+
+/* Walk the pieces of the read-only block in layout order. With c->dst
+ * set, move them into c->dst and update the body; otherwise only sum up
+ * their sizes, which must give the same result before and after packing. */
+static void
+iseq_pack_walk(struct rb_iseq_constant_body *body, struct iseq_pack_cursor *c)
+{
+    const bool copy = c->dst != NULL;
+    void *p;
+
+    p = iseq_pack_piece(c, body->iseq_encoded, body->iseq_size * sizeof(VALUE));
+    if (copy) body->iseq_encoded = p;
+
+    const ID *old_local_table = body->local_table;
+    if (iseq_has_own_local_table_p(body)) {
+        p = iseq_pack_piece(c, body->local_table, body->local_table_size * sizeof(ID));
+        if (copy) body->local_table = p;
+    }
+
+    if (iseq_mark_bits_allocated_p(body)) {
+        p = iseq_pack_piece(c, body->mark_bits.list, ISEQ_MBITS_BUFLEN(body->iseq_size) * ISEQ_MBITS_SIZE);
+        if (copy) body->mark_bits.list = p;
+    }
+
+    if (body->param.opt_table) {
+        p = iseq_pack_piece(c, body->param.opt_table, (body->param.opt_num + 1) * sizeof(VALUE));
+        if (copy) body->param.opt_table = p;
+    }
+
+    if (body->param.keyword) {
+        struct rb_iseq_param_keyword *kw =
+            iseq_pack_piece(c, body->param.keyword, sizeof(struct rb_iseq_param_keyword));
+        if (copy) {
+            body->param.keyword = kw;
+            /* table points into local_table (checked by rb_iseq_pack_body) */
+            if (kw->table) kw->table = body->local_table + (kw->table - old_local_table);
+        }
+        kw = (struct rb_iseq_param_keyword *)body->param.keyword;
+        p = iseq_pack_piece(c, kw->default_values, (kw->num - kw->required_num) * sizeof(VALUE));
+        if (copy) kw->default_values = p;
+    }
+
+    if (body->catch_table) {
+        p = iseq_pack_piece(c, body->catch_table, iseq_catch_table_bytes(body->catch_table->size));
+        if (copy) body->catch_table = p;
+    }
+
+    if (body->insns_info_packed) {
+        if (!rb_iseq_node_ids_inline_p(body)) {
+            p = iseq_pack_piece(c, body->insns_info.node_ids, iseq_node_ids_bytes(body));
+            if (copy) body->insns_info.node_ids = p;
+        }
+    }
+    else if (body->insns_info.info) {
+        const struct iseq_insn_info *info = body->insns_info.info;
+        p = iseq_pack_piece(c, info, iseq_insn_info_bytes(info->size, info->node_ids_size, iseq_insn_info_index_size(body)));
+        if (copy) body->insns_info.info = p;
+    }
+}
+
+/* Size of the read-only block of a packed iseq. Its first piece is always
+ * iseq_encoded. */
+static size_t
+iseq_packed_bytes(const struct rb_iseq_constant_body *body)
+{
+    struct iseq_pack_cursor c = { 0 };
+    iseq_pack_walk((struct rb_iseq_constant_body *)body, &c);
+    return c.size;
+}
+
+void
+rb_iseq_pack_body(rb_iseq_t *iseq)
+{
+    struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
+
+    if (FL_TEST_RAW((VALUE)iseq, ISEQ_PACKED)) return;
+    if (!body->iseq_encoded || body->iseq_size == 0) return;
+
+    const struct rb_iseq_param_keyword *kw = body->param.keyword;
+    if (kw && kw->table &&
+        !(iseq_has_own_local_table_p(body) &&
+          kw->table >= body->local_table &&
+          kw->table + kw->num <= body->local_table + body->local_table_size)) {
+        return;
+    }
+
+    struct iseq_pack_cursor c = { 0 };
+    iseq_pack_walk(body, &c);
+
+    /* May trigger GC: the body must stay consistent until the walk below,
+     * which does not allocate. */
+    c.dst = ALLOC_N(char, c.size);
+    c.size = 0;
+    iseq_pack_walk(body, &c);
+
+    struct iseq_compile_data *data = ISEQ_COMPILE_DATA(iseq);
+    if (data) {
+        data->iseq_encoded = (VALUE *)body->iseq_encoded;
+        if (!data->is_single_mark_bit && data->mark_bits.list) {
+            data->mark_bits.list = body->mark_bits.list;
+        }
+    }
+
+    FL_SET_RAW((VALUE)iseq, ISEQ_PACKED);
+}
+
+/* Carve out one piece of a block allocated by rb_iseq_alloc_packed(), in iseq_pack_walk() order. */
+static void *
+iseq_carve_piece(char *buf, size_t *pos, size_t bytes)
+{
+    if (!bytes) return NULL;
+    void *p = buf + *pos;
+    *pos += ISEQ_PACK_ALIGN(bytes);
+    return p;
+}
+
+/*
+ * Allocate the zeroed read-only block up front and point the body's arrays
+ * into it, for the binary loader to fill in place. Sets catch_table->size
+ * and keyword->default_values, and returns where the node ids go (NULL when
+ * they fit inline). The ISeq is ISEQ_PACKED from here on; *total receives
+ * the block size for rb_iseq_finish_packed_load().
+ */
+uint8_t *
+rb_iseq_alloc_packed(rb_iseq_t *iseq, const struct rb_iseq_pack_sizes *s, size_t *total)
+{
+    struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
+    const size_t sizes[] = {
+        body->iseq_size * sizeof(VALUE),
+        s->own_local_table ? body->local_table_size * sizeof(ID) : 0,
+        s->mark_bits ? ISEQ_MBITS_BUFLEN(body->iseq_size) * ISEQ_MBITS_SIZE : 0,
+        body->param.opt_num > 0 ? (body->param.opt_num + 1) * sizeof(VALUE) : 0,
+        s->keyword ? sizeof(struct rb_iseq_param_keyword) : 0,
+        s->keyword ? s->keyword_default_num * sizeof(VALUE) : 0,
+        s->catch_table_size ? iseq_catch_table_bytes(s->catch_table_size) : 0,
+        s->node_ids_bytes,
+    };
+    size_t bytes = 0;
+    for (size_t i = 0; i < numberof(sizes); i++) bytes += ISEQ_PACK_ALIGN(sizes[i]);
+
+    char *buf = ZALLOC_N(char, bytes);
+    size_t pos = 0, i = 0;
+
+    body->iseq_encoded = iseq_carve_piece(buf, &pos, sizes[i++]);
+    ID *local_table = iseq_carve_piece(buf, &pos, sizes[i++]);
+    if (s->own_local_table) body->local_table = local_table;
+    iseq_bits_t *mark_bits = iseq_carve_piece(buf, &pos, sizes[i++]);
+    if (ISEQ_MBITS_BUFLEN(body->iseq_size) > 1) body->mark_bits.list = mark_bits;
+    body->param.opt_table = iseq_carve_piece(buf, &pos, sizes[i++]);
+    struct rb_iseq_param_keyword *kw = iseq_carve_piece(buf, &pos, sizes[i++]);
+    VALUE *default_values = iseq_carve_piece(buf, &pos, sizes[i++]);
+    if (kw) kw->default_values = default_values;
+    body->param.keyword = kw;
+    body->catch_table = iseq_carve_piece(buf, &pos, sizes[i++]);
+    if (body->catch_table) body->catch_table->size = s->catch_table_size;
+    uint8_t *node_ids = iseq_carve_piece(buf, &pos, sizes[i++]);
+    RUBY_ASSERT(i == numberof(sizes) && pos == bytes);
+
+    FL_SET_RAW((VALUE)iseq, ISEQ_PACKED);
+    *total = bytes;
+    return node_ids;
+}
+
+/*
+ * Called once a rb_iseq_alloc_packed() ISeq is fully loaded. Its block was
+ * sized for line info packed into iseq_encoded; in the rare case it could
+ * not be, rb_iseq_insn_info_setup() allocated it separately, so build a new
+ * block that holds it.
+ */
+void
+rb_iseq_finish_packed_load(rb_iseq_t *iseq, size_t total)
+{
+    struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
+    if (body->insns_info_packed) {
+        RUBY_ASSERT(iseq_packed_bytes(body) == total);
+        return;
+    }
+
+    char *old = (char *)body->iseq_encoded;
+    struct iseq_pack_cursor c = { .keep = old, .keep_size = total };
+    iseq_pack_walk(body, &c);
+    c.dst = ALLOC_N(char, c.size);
+    c.size = 0;
+    iseq_pack_walk(body, &c);
+    ruby_xfree_sized(old, total);
+}
+
 void
 rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_insn_info_entry *entries,
                         const unsigned int *positions, unsigned int size,
-                        const uint8_t *node_ids, unsigned int node_ids_size)
+                        const uint8_t *node_ids, unsigned int node_ids_size, uint8_t *node_ids_dst)
 {
     RUBY_ASSERT(node_ids_size > 0);
     body->insns_info_packed = iseq_insn_info_pack(body, entries, positions, size);
     if (body->insns_info_packed) {
-        iseq_node_ids_store(body, node_ids, node_ids_size);
+        iseq_node_ids_store(body, node_ids, node_ids_size, node_ids_dst);
         return;
     }
 
