@@ -2004,6 +2004,17 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_many_keywords
+    # More keyword parameters than fit in the packed parameter word.
+    assert_compiles(<<~'RUBY', exits: :any, result: [[127, {}], [127, {x: 1}], [255, 2], [:o, :x]])
+      eval("def req(#{Array.new(128) {|i| "r#{i}:" }.join(", ")}, **kw) = [r127, kw]")
+      eval("def opt(#{Array.new(256) {|i| "o#{i}: #{i}" }.join(", ")}, o256: 1.succ) = [o255, o256]")
+      def use(kw) = [req(**kw), req(**kw, x: 1), opt, opt(o255: :o, o256: :x)]
+
+      use(Array.new(128) {|i| [:"r#{i}", i] }.to_h)
+    RUBY
+  end
+
   def test_kw_splat_nil
     assert_compiles(<<~'RUBY', result: %i[ok ok], no_send_fallbacks: true)
       def id(x) = x

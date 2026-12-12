@@ -2176,6 +2176,29 @@ class TestMethod < Test::Unit::TestCase
     end
   end
 
+  # More parameters than fit in the packed parameter word.
+  def test_many_lead_parameters
+    params = Array.new(256) {|i| "a#{i}" }.join(", ")
+    singleton_class.class_eval("def many_lead(#{params}, &b) [a0, a255, b&.call] end")
+    args = Array.new(256) {|i| i }
+
+    assert_equal([0, 255, nil], many_lead(*args))
+    assert_equal([0, 255, :blk], many_lead(*args) { :blk })
+    assert_raise_with_message(ArgumentError, /given 257, expected 256/) { many_lead(*args, 256) }
+    assert_equal(256, method(:many_lead).arity)
+  end
+
+  def test_many_optional_parameters
+    params = Array.new(256) {|i| "o#{i} = #{i}" }.join(", ")
+    singleton_class.class_eval("def many_opt(a, #{params}, *r, z) [a, o0, o255, r, z] end")
+    args = Array.new(260) {|i| i }
+
+    assert_equal([1, 0, 255, [], 2], many_opt(1, 2))
+    assert_equal([1, :x, 255, [], 2], many_opt(1, :x, 2))
+    assert_equal([0, 1, 256, [257, 258], 259], many_opt(*args))
+    assert_equal(-3, method(:many_opt).arity)
+  end
+
   def test_unbound_method_ractor_shareable
     assert Ractor.shareable?(BasicObject.instance_method(:equal?).freeze)
   end

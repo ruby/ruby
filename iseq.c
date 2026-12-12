@@ -256,7 +256,7 @@ iseq_param_free(struct rb_iseq_constant_body *body)
     if (!iseq_param_ext_p(body)) return;
 
     struct rb_iseq_parameters *param = iseq_param_ext(body);
-    ruby_xfree_sized(param, iseq_param_ext_size(iseq_param_keyword(body) != NULL));
+    ruby_xfree_sized(param, iseq_param_ext_size(iseq_param_ext_keyword(body) != NULL));
 }
 
 void
@@ -627,7 +627,7 @@ iseq_param_memsize(const struct rb_iseq_constant_body *body)
 {
     if (!iseq_param_ext_p(body)) return 0;
 
-    return iseq_param_ext_size(iseq_param_keyword(body) != NULL);
+    return iseq_param_ext_size(iseq_param_ext_keyword(body) != NULL);
 }
 
 size_t
@@ -684,17 +684,28 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
     return size;
 }
 
+#define ISEQ_PARAM_PACKED_KW_REQUIRED_MAX (UINT8_MAX >> 1)
+
 static bool
-iseq_param_packable_p(const struct rb_iseq_parameters *param)
+iseq_param_packable_p(const struct rb_iseq_parameters *param, const struct rb_iseq_param_keyword *keyword)
 {
     const struct rb_iseq_param_flags *flags = &param->flags;
 
-    if (flags->has_kw || flags->has_kwrest) return false;
     if (param->opt_num < 0 || param->opt_num > UINT8_MAX) return false;
     if (param->lead_num < 0 || param->lead_num > UINT8_MAX) return false;
     if (param->post_num < 0 || param->post_num > UINT8_MAX) return false;
-    if (param->block_start < 0 || param->block_start > UINT8_MAX) return false;
-    return param->size <= UINT8_MAX;
+    if (param->size > UINT8_MAX) return false;
+    if (flags->has_block && param->block_start != (int)param->size - 1) return false;
+
+    if (flags->has_kw || flags->has_kwrest) {
+        int kw_start = param->lead_num + param->opt_num + flags->has_rest + param->post_num;
+
+        if (keyword->num < 0 || keyword->num > UINT8_MAX) return false;
+        if (keyword->required_num < 0 || keyword->required_num > ISEQ_PARAM_PACKED_KW_REQUIRED_MAX) return false;
+        if (flags->has_kw && keyword->bits_start != kw_start + keyword->num) return false;
+        if (flags->has_kwrest && keyword->rest_start != kw_start + (flags->has_kw ? keyword->num + 1 : 0)) return false;
+    }
+    return true;
 }
 
 void
@@ -711,7 +722,19 @@ rb_iseq_param_get(const struct rb_iseq_constant_body *body, struct rb_iseq_param
         .lead_num = body->param.packed.lead_num,
         .opt_num = body->param.packed.opt_num,
         .post_num = body->param.packed.post_num,
-        .block_start = body->param.packed.block_start,
+        .block_start = iseq_param_block_start(body),
+    };
+}
+
+void
+rb_iseq_param_get_keyword(const struct rb_iseq_constant_body *body, struct rb_iseq_param_keyword *keyword)
+{
+    struct rb_iseq_param_flags flags = iseq_param_flags(body);
+    *keyword = (struct rb_iseq_param_keyword) {
+        .num = iseq_param_kw_num(body),
+        .required_num = iseq_param_kw_required_num(body),
+        .bits_start = flags.has_kw ? iseq_param_kw_bits_start(body) : 0,
+        .rest_start = flags.has_kwrest ? iseq_param_kw_rest_start(body) : 0,
     };
 }
 
@@ -729,18 +752,23 @@ rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_param
 {
     RUBY_ASSERT(!iseq_param_ext_p(body));
 
-    if (iseq_param_packable_p(param)) {
+    bool has_keyword = param->flags.has_kw || param->flags.has_kwrest;
+
+    if (iseq_param_packable_p(param, keyword)) {
+        int kw_num = has_keyword ? keyword->num : 0;
+        int kw_required_num = has_keyword ? keyword->required_num : 0;
+
         body->param = (union rb_iseq_param_word){ .packed = {
-            .tag = 1,
+            .tag = 1 | (kw_required_num << 1),
             .flags = param->flags,
             .lead_num = param->lead_num,
             .post_num = param->post_num,
             .size = param->size,
-            .block_start = param->block_start,
+            .kw_num = kw_num,
             .opt_num = param->opt_num,
         } };
     }
-    else if (param->flags.has_kw || param->flags.has_kwrest) {
+    else if (has_keyword) {
         struct rb_iseq_parameters_and_keyword *ext = ALLOC(struct rb_iseq_parameters_and_keyword);
         ext->param = *param;
         ext->keyword = *keyword;
@@ -757,9 +785,18 @@ struct rb_iseq_parameters *
 rb_iseq_param_unpack(struct rb_iseq_constant_body *body)
 {
     if (!iseq_param_ext_p(body)) {
-        struct rb_iseq_parameters *ext = ALLOC(struct rb_iseq_parameters);
-        rb_iseq_param_get(body, ext);
-        iseq_param_set_ext(body, ext);
+        struct rb_iseq_param_flags flags = iseq_param_flags(body);
+        if (flags.has_kw || flags.has_kwrest) {
+            struct rb_iseq_parameters_and_keyword *ext = ALLOC(struct rb_iseq_parameters_and_keyword);
+            rb_iseq_param_get(body, &ext->param);
+            rb_iseq_param_get_keyword(body, &ext->keyword);
+            iseq_param_set_ext(body, &ext->param);
+        }
+        else {
+            struct rb_iseq_parameters *ext = ALLOC(struct rb_iseq_parameters);
+            rb_iseq_param_get(body, ext);
+            iseq_param_set_ext(body, ext);
+        }
     }
     return iseq_param_ext(body);
 }
@@ -790,11 +827,12 @@ rb_iseq_param_pack(struct rb_iseq_constant_body *body)
     if (!iseq_param_ext_p(body)) return;
 
     struct rb_iseq_parameters *ext = iseq_param_ext(body);
-    if (!iseq_param_packable_p(ext)) return;
+    const struct rb_iseq_param_keyword *keyword = iseq_param_ext_keyword(body);
+    if (!iseq_param_packable_p(ext, keyword)) return;
 
     body->param = (union rb_iseq_param_word){ .packed.tag = 1 };
-    rb_iseq_param_set(body, ext, NULL);
-    SIZED_FREE(ext);
+    rb_iseq_param_set(body, ext, keyword);
+    ruby_xfree_sized(ext, iseq_param_ext_size(keyword != NULL));
 }
 
 struct rb_iseq_constant_body *

@@ -923,6 +923,18 @@ class TestISeq < Test::Unit::TestCase
     assert_iseq_to_binary("@x ||= (1..2)")
   end
 
+  def test_to_binary_with_many_keywords
+    # More keyword parameters than fit in the packed parameter word.
+    req = Array.new(128) {|i| "r#{i}:" }.join(", ")
+    opt = Array.new(128) {|i| "o#{i}: #{i}" }.join(", ")
+    code = "Class.new { def m(#{req}, #{opt}, o128: [], **kw) [r127, o127, o128, kw] end }"
+    iseq = assert_iseq_to_binary(code)
+    kw = Array.new(128) {|i| [:"r#{i}", i] }.to_h
+
+    assert_equal([127, 127, [], {}], iseq.eval.new.m(**kw))
+    assert_equal([127, :a, :b, {x: 1}], iseq.eval.new.m(**kw, o127: :a, o128: :b, x: 1))
+  end
+
   def test_to_binary_pattern_matching
     code = "case foo; in []; end"
     iseq = compile(code)
