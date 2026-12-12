@@ -11,6 +11,7 @@
 #include "id.h"
 #include "id_table.h"           /* for struct rb_id_table */
 #include "internal/box.h"
+#include "internal/object.h"
 #include "internal/serial.h"    /* for rb_serial_t */
 #include "ractor_core.h"        /* for rb_ractor_main_p */
 #include "internal/static_assert.h"
@@ -391,10 +392,10 @@ RCLASS_SET_PRIME_CLASSEXT_WRITABLE(VALUE klass, bool writable)
     VM_ASSERT(klass != 0, "klass should be a valid object");
     VM_ASSERT_BOXABLE_TYPE(klass);
     if (writable) {
-        FL_SET_RAW(klass, RCLASS_PRIME_CLASSEXT_WRITABLE);
+        rb_obj_flags_update_atomic(klass, RCLASS_PRIME_CLASSEXT_WRITABLE, 0);
     }
     else {
-        FL_UNSET_RAW(klass, RCLASS_PRIME_CLASSEXT_WRITABLE);
+        rb_obj_flags_update_atomic(klass, 0, RCLASS_PRIME_CLASSEXT_WRITABLE);
     }
 }
 

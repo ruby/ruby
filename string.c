@@ -182,7 +182,7 @@ VALUE rb_cSymbol;
         RB_OBJ_WRITE((str), &RSTRING(str)->as.heap.aux.shared, (shared_str)); \
         FL_SET((str), STR_SHARED); \
         rb_gc_register_pinning_obj(str); \
-        FL_SET((shared_str), STR_SHARED_ROOT); \
+        if (!FL_TEST_RAW((shared_str), STR_SHARED_ROOT)) FL_SET((shared_str), STR_SHARED_ROOT); \
         if (RBASIC_CLASS((shared_str)) == 0) /* for CoW-friendliness */ \
             FL_SET_RAW((shared_str), STR_BORROWED); \
     } \
@@ -275,6 +275,14 @@ bool
 rb_str_embedded_shared_root_p(VALUE str)
 {
     return STR_EMBED_P(str) && FL_TEST(str, STR_SHARED_ROOT);
+}
+
+void
+rb_str_mark_shared_root(VALUE str)
+{
+    if (!STR_SHARED_P(str)) {
+        FL_SET_RAW(str, STR_SHARED_ROOT);
+    }
 }
 
 static inline size_t
@@ -611,8 +619,8 @@ fstring_concurrent_set_create(VALUE str, void *data)
         }
     }
 
-    if ((int)ENC_CODERANGE(str) != coderange) ENC_CODERANGE_SET(str, coderange);
-    RBASIC(str)->flags |= RSTRING_FSTR;
+    if (!RB_OBJ_SHAREABLE_P(str) && (int)ENC_CODERANGE(str) != coderange) ENC_CODERANGE_SET(str, coderange);
+    rb_obj_flags_update_atomic(str, RSTRING_FSTR, 0);
     if (!RB_OBJ_SHAREABLE_P(str)) {
         RB_OBJ_SET_SHAREABLE(str);
     }

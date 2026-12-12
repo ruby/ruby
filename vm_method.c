@@ -1922,7 +1922,7 @@ rb_define_alloc_func(VALUE klass, VALUE (*func)(VALUE))
         rb_raise(rb_eTypeError, "can't define an allocator for a singleton class");
     }
     RCLASS_SET_ALLOCATOR(klass, func);
-    FL_SET_RAW(klass, RCLASS_ALLOCATOR_DEFINED);
+    rb_obj_flags_update_atomic(klass, RCLASS_ALLOCATOR_DEFINED, 0);
     rb_class_foreach_subclass(klass, propagate_alloc_func, (VALUE)func);
 }
 
@@ -1931,7 +1931,7 @@ rb_undef_alloc_func(VALUE klass)
 {
     Check_Type(klass, T_CLASS);
     RCLASS_SET_ALLOCATOR(klass, UNDEF_ALLOC_FUNC);
-    FL_SET_RAW(klass, RCLASS_ALLOCATOR_DEFINED);
+    rb_obj_flags_update_atomic(klass, RCLASS_ALLOCATOR_DEFINED, 0);
     rb_class_foreach_subclass(klass, propagate_alloc_func, (VALUE)UNDEF_ALLOC_FUNC);
 }
 
