@@ -261,6 +261,22 @@ class TestStringIO < Test::Unit::TestCase
     end
   end
 
+  def test_getc_at_truncated_char
+    # The last character is truncated: only 2 bytes of a 3-byte UTF-8
+    # character remain.  IO#getc returns the remaining bytes of the
+    # incomplete character together, not one byte at a time.
+    stringio = StringIO.new("a\xE3\x81".dup.force_encoding(Encoding::UTF_8))
+    assert_equal("a", stringio.getc)
+    assert_equal("\xE3\x81".dup.force_encoding(Encoding::UTF_8), stringio.getc)
+    assert_nil(stringio.getc)
+  end
+
+  def test_readchar_at_truncated_char
+    stringio = StringIO.new("\xE3\x81".dup.force_encoding(Encoding::UTF_8))
+    assert_equal("\xE3\x81".dup.force_encoding(Encoding::UTF_8), stringio.readchar)
+    assert_raise(EOFError) { stringio.readchar }
+  end
+
   def test_gets_chomp
     assert_equal(nil, StringIO.new("").gets(chomp: true))
     assert_equal("", StringIO.new("\n").gets(chomp: true))
