@@ -19,6 +19,7 @@
 #include "internal.h"
 #include "internal/array.h"
 #include "internal/bits.h"
+#include "internal/gc.h"
 #include "internal/numeric.h"
 #include "internal/string.h"
 #include "internal/symbol.h"
@@ -126,6 +127,72 @@ static unsigned long utf8_to_uv(const char*,rb_len_t*);
 
 static ID id_associated;
 
+struct pack_associates {
+    size_t len;
+    size_t capa;
+    VALUE *entries;
+};
+
+static void
+pack_associates_mark(void *ptr)
+{
+    const struct pack_associates *data = ptr;
+    for (size_t i = 0; i < data->len; i++) {
+        rb_gc_mark(data->entries[i]);
+    }
+}
+
+static void
+pack_associates_free(void *ptr)
+{
+    struct pack_associates *data = ptr;
+    if (data->entries) {
+        SIZED_FREE_N(data->entries, data->capa);
+    }
+}
+
+static size_t
+pack_associates_memsize(const void *ptr)
+{
+    const struct pack_associates *data = ptr;
+    return data->capa * sizeof(VALUE);
+}
+
+static const rb_data_type_t pack_associates_type = {
+    .wrap_struct_name = "pack/associates",
+    .function = {
+        .dmark = pack_associates_mark,
+        .dfree = pack_associates_free,
+        .dsize = pack_associates_memsize,
+    },
+    .flags = RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_EMBEDDABLE | RUBY_TYPED_FROZEN_SHAREABLE,
+};
+
+static VALUE
+pack_associates_new(void)
+{
+    struct pack_associates *data;
+    return TypedData_Make_Struct(rb_cObject, struct pack_associates, &pack_associates_type, data);
+}
+
+static void
+pack_associates_push(VALUE obj, VALUE str)
+{
+    struct pack_associates *data;
+    TypedData_Get_Struct(obj, struct pack_associates, &pack_associates_type, data);
+    if (data->len == data->capa) {
+        size_t new_capa = data->capa ? data->capa * 2 : 1;
+        if (data->entries) {
+            SIZED_REALLOC_N(data->entries, VALUE, new_capa, data->capa);
+        }
+        else {
+            data->entries = ALLOC_N(VALUE, new_capa);
+        }
+        data->capa = new_capa;
+    }
+    RB_OBJ_WRITE(obj, &data->entries[data->len++], str);
+}
+
 static void
 str_associate(VALUE str, VALUE add)
 {
@@ -145,10 +212,10 @@ str_associated(VALUE str)
 static VALUE
 associated_pointer(VALUE associates, const char *t)
 {
-    const VALUE *p = RARRAY_CONST_PTR(associates);
-    const VALUE *pend = p + RARRAY_LEN(associates);
-    for (; p < pend; p++) {
-        VALUE tmp = *p;
+    const struct pack_associates *data;
+    TypedData_Get_Struct(associates, struct pack_associates, &pack_associates_type, data);
+    for (size_t i = 0; i < data->len; i++) {
+        VALUE tmp = data->entries[i];
         if (RB_TYPE_P(tmp, T_STRING) && RSTRING_PTR(tmp) == t) return tmp;
     }
     rb_raise(rb_eArgError, "non associated pointer");
@@ -874,12 +941,14 @@ pack_pack(rb_execution_context_t *ec, VALUE ary, VALUE fmt, VALUE buffer)
                 from = NEXTFROM;
                 if (!NIL_P(from)) {
                     STR_FROM(from);
-                    t = RSTRING_PTR(from);
                 }
                 if (!associates) {
-                    associates = rb_ary_new();
+                    associates = pack_associates_new();
                 }
-                rb_ary_push(associates, from);
+                if (!NIL_P(from)) {
+                    pack_associates_push(associates, from);
+                    t = RSTRING_PTR(from);
+                }
                 rb_str_buf_cat(res, (char*)&t, sizeof(char*));
             }
             break;
@@ -927,6 +996,7 @@ pack_pack(rb_execution_context_t *ec, VALUE ary, VALUE fmt, VALUE buffer)
     }
 
     if (associates) {
+        OBJ_FREEZE(associates);
         str_associate(res, associates);
     }
     switch (enc_info) {
