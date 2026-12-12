@@ -3985,6 +3985,12 @@ io_read(int argc, VALUE *argv, VALUE io)
     return str;
 }
 
+VALUE
+rb_io_read_all(VALUE io)
+{
+    return io_read(0, NULL, io);
+}
+
 static void
 rscheck(const char *rsptr, rb_len_t rslen, VALUE rs)
 {

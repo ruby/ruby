@@ -143,6 +143,7 @@ struct rb_io {
 void ruby_set_inplace_mode(const char *);
 void rb_stdio_set_default_encoding(void);
 VALUE rb_io_flush_raw(VALUE, int);
+VALUE rb_io_read_all(VALUE io);
 size_t rb_io_memsize(const rb_io_t *);
 int rb_stderr_tty_p(void);
 VALUE rb_io_popen(VALUE pname, VALUE pmode, VALUE env, VALUE opt);
