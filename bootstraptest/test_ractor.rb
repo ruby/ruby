@@ -2311,6 +2311,15 @@ assert_match /\Atest_ractor\.rb:1:\s+warning:\s+Ractor API is experimental/, %q{
   eval("Ractor.new{}.value", nil, "test_ractor.rb", 1)
 }, frozen_string_literal: false
 
+# experimental warning is only shown with $VERBOSE
+assert_equal '', %q{
+  Warning[:experimental] = true
+  $VERBOSE = false
+  STDERR.reopen(STDOUT)
+  Ractor.new{}.value
+  nil
+}
+
 # check moved object
 assert_equal 'ok', %q{
   r = Ractor.new do
