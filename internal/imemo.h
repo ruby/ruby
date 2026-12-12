@@ -47,6 +47,7 @@ enum imemo_type {
     imemo_subclasses     = 14,
     imemo_cdhash         = 15,
     imemo_once_storage   = 16,
+    imemo_iseq_code      = 17, /*!< liveness of an iseq's executable parts */
 };
 
 /* CREF (Class REFerence) is defined in method.h */
