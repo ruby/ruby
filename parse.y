@@ -555,6 +555,7 @@ struct parser_params {
     token_info *token_info;
     st_table *case_labels;
     rb_node_exits_t *exits;
+    int stack_depth;
 
     VALUE debug_buffer;
     VALUE debug_output;
@@ -648,27 +649,37 @@ numparam_id_p(struct parser_params *p, ID id)
 }
 static bool numparam_name(struct parser_params *p, ID id);
 
-#ifdef RIPPER
+static void reduce_block_exits(struct parser_params *p);
+
 static void
 after_shift(struct parser_params *p)
 {
+    p->stack_depth++;
+#ifdef RIPPER
     if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "after-shift: %+"PRIsVALUE"\n", p->s_value);
     }
     rb_ary_push(p->s_value_stack, p->s_value);
     p->s_value = Qnil;
+#endif
 }
 
 static void
 before_reduce(int len, struct parser_params *p)
 {
+    p->stack_depth -= len;
+    if (UNLIKELY(p->exits && p->exits->nd_chain)) reduce_block_exits(p);
+#ifdef RIPPER
     // Initialize $$ with $1.
     if (len) p->s_lvalue = rb_ary_entry(p->s_value_stack, -len);
+#endif
 }
 
 static void
 after_reduce(int len, struct parser_params *p)
 {
+    p->stack_depth++;
+#ifdef RIPPER
     for (int i = 0; i < len; i++) {
         VALUE tos = rb_ary_pop(p->s_value_stack);
         if (UNLIKELY(p->debug)) {
@@ -680,53 +691,34 @@ after_reduce(int len, struct parser_params *p)
     }
     rb_ary_push(p->s_value_stack, p->s_lvalue);
     p->s_lvalue = Qnil;
+#endif
 }
 
 static void
 after_shift_error_token(struct parser_params *p)
 {
+    p->stack_depth++;
+#ifdef RIPPER
     if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "after-shift-error-token:\n");
     }
     rb_ary_push(p->s_value_stack, Qnil);
+#endif
 }
 
 static void
 after_pop_stack(int len, struct parser_params *p)
 {
+    p->stack_depth -= len;
+#ifdef RIPPER
     for (int i = 0; i < len; i++) {
         VALUE tos = rb_ary_pop(p->s_value_stack);
         if (UNLIKELY(p->debug)) {
             rb_parser_printf(p, "after-pop-stack pop: %+"PRIsVALUE"\n", tos);
         }
     }
-}
-#else
-static void
-after_shift(struct parser_params *p)
-{
-}
-
-static void
-before_reduce(int len, struct parser_params *p)
-{
-}
-
-static void
-after_reduce(int len, struct parser_params *p)
-{
-}
-
-static void
-after_shift_error_token(struct parser_params *p)
-{
-}
-
-static void
-after_pop_stack(int len, struct parser_params *p)
-{
-}
 #endif
+}
 
 #define intern_cstr(n,l,en) rb_intern3(n,l,en)
 
@@ -1842,6 +1834,41 @@ PRINTF_ARGS(static void parser_compile_error(struct parser_params*, const rb_cod
 
 #define RNODE_EXITS(node) ((rb_node_exits_t*)(node))
 
+/* Group exits by parser stack depth since heredocs can reverse source order. */
+struct block_exits {
+    rb_node_exits_t list;
+    struct block_exits *outer;
+    int depth;
+};
+
+static struct block_exits *
+push_block_exits(struct parser_params *p, struct block_exits *outer)
+{
+    struct block_exits *exits = NODE_NEW_INTERNAL(NODE_EXITS, struct block_exits);
+    exits->list.nd_chain = 0;
+    exits->list.nd_stts = RNODE(exits);
+    exits->outer = outer;
+    p->exits = &exits->list;
+    return exits;
+}
+
+static void
+reduce_block_exits(struct parser_params *p)
+{
+    struct block_exits *exits = (struct block_exits *)p->exits;
+    if (exits->depth <= p->stack_depth) return;
+
+    /* All exits in the reduced symbols now belong to a single symbol. */
+    while (exits->outer && exits->outer->depth >= p->stack_depth) {
+        struct block_exits *outer = exits->outer;
+        RNODE_EXITS(outer->list.nd_stts)->nd_chain = exits->list.nd_chain;
+        outer->list.nd_stts = exits->list.nd_stts;
+        exits = outer;
+    }
+    exits->depth = p->stack_depth;
+    p->exits = &exits->list;
+}
+
 static NODE *
 add_block_exit(struct parser_params *p, NODE *node)
 {
@@ -1855,12 +1882,14 @@ add_block_exit(struct parser_params *p, NODE *node)
         compile_error(p, "add_block_exit: unexpected node: %s", parser_node_name(nd_type(node)));
         return node;
     }
-    if (!p->ctxt.in_defined) {
-        rb_node_exits_t *exits = p->exits;
-        if (exits) {
-            RNODE_EXITS(exits->nd_stts)->nd_chain = node;
-            exits->nd_stts = node;
+    if (!p->ctxt.in_defined && p->exits) {
+        struct block_exits *exits = (struct block_exits *)p->exits;
+        if (exits->list.nd_chain && exits->depth < p->stack_depth) {
+            exits = push_block_exits(p, exits);
         }
+        exits->depth = p->stack_depth;
+        RNODE_EXITS(exits->list.nd_stts)->nd_chain = node;
+        exits->list.nd_stts = node;
     }
     return node;
 }
@@ -1869,10 +1898,7 @@ static rb_node_exits_t *
 init_block_exit(struct parser_params *p)
 {
     rb_node_exits_t *old = p->exits;
-    rb_node_exits_t *exits = NODE_NEW_INTERNAL(NODE_EXITS, rb_node_exits_t);
-    exits->nd_chain = 0;
-    exits->nd_stts = RNODE(exits);
-    p->exits = exits;
+    push_block_exits(p, 0);
     return old;
 }
 
@@ -1894,8 +1920,17 @@ static void
 clear_block_exit(struct parser_params *p, bool error)
 {
     rb_node_exits_t *exits = p->exits;
-    if (!exits) return;
-    if (error) {
+    if (!exits || !exits->nd_chain) return;
+    if (!error) {
+        /* A loop modifier can only clear exits in the current reduction. */
+        struct block_exits *group = (struct block_exits *)exits;
+        if (group->depth < p->stack_depth) return;
+        if (group->outer) {
+            p->exits = &group->outer->list;
+            return;
+        }
+    }
+    else {
         for (NODE *e = RNODE(exits); (e = RNODE_EXITS(e)->nd_chain) != 0; ) {
             switch (nd_type(e)) {
               case NODE_BREAK:
@@ -2718,6 +2753,9 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
 %parse-param {struct parser_params *p}
 %initial-action
 {
+    /* Ripper::Lexer can parse again after releasing the previous AST. */
+    p->exits = 0;
+    p->stack_depth = 0;
     RUBY_SET_YYLLOC_OF_NONE(@$);
 };
 %after-shift after_shift
@@ -15840,7 +15878,6 @@ parser_initialize(struct parser_params *p)
     p->debug_buffer = Qnil;
     p->debug_output = rb_ractor_stdout();
     p->enc = rb_utf8_encoding();
-    p->exits = 0;
 }
 
 #ifdef RIPPER
