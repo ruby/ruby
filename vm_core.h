@@ -543,7 +543,8 @@ struct rb_iseq_parameters {
     int block_start;
 };
 
-/* Allocated instead of rb_iseq_parameters when has_kw or has_kwrest is set. */
+/* Allocated instead of rb_iseq_parameters when has_kw or has_kwrest is set
+ * and the parameters don't fit in union rb_iseq_param_word. */
 struct rb_iseq_parameters_and_keyword {
     struct rb_iseq_parameters param;
     struct rb_iseq_param_keyword keyword;
@@ -553,13 +554,15 @@ union rb_iseq_param_word {
     uint64_t bits;
     struct {
 #ifndef WORDS_BIGENDIAN
-        uint8_t tag; /* Holds the lowest bit of bits, set only in this form. */
+        /* Holds the lowest bit of bits, set only in this form, and the keyword
+         * required_num in the 7 other bits. */
+        uint8_t tag;
 #endif
         struct rb_iseq_param_flags flags;
         uint8_t lead_num;
         uint8_t post_num;
         uint8_t size;
-        uint8_t block_start;
+        uint8_t kw_num;
         uint8_t opt_num;
 #ifdef WORDS_BIGENDIAN
         uint8_t tag;
@@ -751,7 +754,9 @@ iseq_param_post_start(const struct rb_iseq_constant_body *body)
 static inline int
 iseq_param_block_start(const struct rb_iseq_constant_body *body)
 {
-    return iseq_param_ext_p(body) ? iseq_param_ext(body)->block_start : body->param.packed.block_start;
+    if (iseq_param_ext_p(body)) return iseq_param_ext(body)->block_start;
+    /* The block parameter is always the last one. */
+    return body->param.packed.flags.has_block ? body->param.packed.size - 1 : 0;
 }
 
 /* Number of VALUE slots allocated before iseq_encoded for the opt_table. */
@@ -784,10 +789,12 @@ iseq_param_opt_table(const struct rb_iseq_constant_body *body)
     return size ? body->iseq_encoded - size : NULL;
 }
 
+/* NULL unless the keyword parameters are stored out of line. */
 static inline const struct rb_iseq_param_keyword *
-iseq_param_keyword(const struct rb_iseq_constant_body *body)
+iseq_param_ext_keyword(const struct rb_iseq_constant_body *body)
 {
-    struct rb_iseq_param_flags flags = iseq_param_flags(body);
+    if (!iseq_param_ext_p(body)) return NULL;
+    struct rb_iseq_param_flags flags = iseq_param_ext(body)->flags;
     if (!flags.has_kw && !flags.has_kwrest) return NULL;
     return &((struct rb_iseq_parameters_and_keyword *)iseq_param_ext(body))->keyword;
 }
@@ -796,14 +803,16 @@ iseq_param_keyword(const struct rb_iseq_constant_body *body)
 static inline int
 iseq_param_kw_num(const struct rb_iseq_constant_body *body)
 {
-    const struct rb_iseq_param_keyword *keyword = iseq_param_keyword(body);
+    if (!iseq_param_ext_p(body)) return body->param.packed.kw_num;
+    const struct rb_iseq_param_keyword *keyword = iseq_param_ext_keyword(body);
     return keyword ? keyword->num : 0;
 }
 
 static inline int
 iseq_param_kw_required_num(const struct rb_iseq_constant_body *body)
 {
-    const struct rb_iseq_param_keyword *keyword = iseq_param_keyword(body);
+    if (!iseq_param_ext_p(body)) return body->param.packed.tag >> 1;
+    const struct rb_iseq_param_keyword *keyword = iseq_param_ext_keyword(body);
     return keyword ? keyword->required_num : 0;
 }
 
@@ -811,14 +820,17 @@ iseq_param_kw_required_num(const struct rb_iseq_constant_body *body)
 static inline int
 iseq_param_kw_bits_start(const struct rb_iseq_constant_body *body)
 {
-    return iseq_param_keyword(body)->bits_start;
+    if (iseq_param_ext_p(body)) return iseq_param_ext_keyword(body)->bits_start;
+    return iseq_param_post_start(body) + body->param.packed.post_num + body->param.packed.kw_num;
 }
 
 /* Only meaningful with has_kwrest. */
 static inline int
 iseq_param_kw_rest_start(const struct rb_iseq_constant_body *body)
 {
-    return iseq_param_keyword(body)->rest_start;
+    if (iseq_param_ext_p(body)) return iseq_param_ext_keyword(body)->rest_start;
+    int start = iseq_param_post_start(body) + body->param.packed.post_num;
+    return body->param.packed.flags.has_kw ? start + body->param.packed.kw_num + 1 : start;
 }
 
 static inline unsigned int
@@ -848,6 +860,7 @@ iseq_param_keyword_table(const struct rb_iseq_constant_body *body)
 
 struct rb_iseq_parameters *rb_iseq_param_unpack(struct rb_iseq_constant_body *body);
 void rb_iseq_param_get(const struct rb_iseq_constant_body *body, struct rb_iseq_parameters *param);
+void rb_iseq_param_get_keyword(const struct rb_iseq_constant_body *body, struct rb_iseq_param_keyword *keyword);
 void rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_parameters *param, const struct rb_iseq_param_keyword *keyword);
 struct rb_iseq_param_keyword *rb_iseq_param_add_keyword(struct rb_iseq_constant_body *body, bool rest);
 void rb_iseq_param_pack(struct rb_iseq_constant_body *body);

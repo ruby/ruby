@@ -1283,7 +1283,7 @@ pub struct rb_iseq_param_word__bindgen_ty_1 {
     pub lead_num: u8,
     pub post_num: u8,
     pub size: u8,
-    pub block_start: u8,
+    pub kw_num: u8,
     pub opt_num: u8,
 }
 #[repr(C)]

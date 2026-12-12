@@ -4756,6 +4756,36 @@ class TestKeywordArgumentsSymProcRefinements < Test::Unit::TestCase
     assert_nothing_raised(SyntaxError) { RubyVM::InstructionSequence.compile(ok_def) }
   end
 
+  # More keyword parameters than fit in the packed parameter word.
+  def test_many_required_keywords
+    params = Array.new(128) {|i| "k#{i}:" }.join(", ")
+    singleton_class.class_eval("def many_required(#{params}) [k0, k127] end")
+    kw = Array.new(128) {|i| [:"k#{i}", i] }.to_h
+
+    assert_equal([0, 127], many_required(**kw))
+    assert_raise_with_message(ArgumentError, "missing keyword: :k127") { many_required(**kw.except(:k127)) }
+    assert_raise_with_message(ArgumentError, "unknown keyword: :x") { many_required(**kw, x: 1) }
+    assert_equal([:keyreq, :k127], method(:many_required).parameters.last)
+  end
+
+  def test_many_optional_keywords
+    params = Array.new(256) {|i| "k#{i}: #{i}" }.join(", ")
+    singleton_class.class_eval("def many_optional(#{params}, k256: two) [k0, k255, k256] end")
+
+    assert_equal([0, 255, 2], many_optional)
+    assert_equal([:a, 255, 2], many_optional(k0: :a))
+    assert_equal([0, :b, :c], many_optional(k255: :b, k256: :c))
+    assert_equal([:key, :k256], method(:many_optional).parameters.last)
+  end
+
+  def test_many_keywords_with_kwrest_and_block
+    params = Array.new(256) {|i| "k#{i}: #{i}" }.join(", ")
+    singleton_class.class_eval("def many_with_kwrest(a, r:, #{params}, **kw, &b) [a, r, k255, kw, b&.call] end")
+
+    assert_equal([1, 2, 255, {}, nil], many_with_kwrest(1, r: 2))
+    assert_equal([1, 2, :x, {z: 3}, :blk], many_with_kwrest(1, r: 2, k255: :x, z: 3) { :blk })
+  end
+
   private def one
     1
   end

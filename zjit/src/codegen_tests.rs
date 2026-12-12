@@ -670,6 +670,19 @@ fn test_kwargs_with_max_direct_send_arg_count() {
 }
 
 #[test]
+fn test_many_kwargs() {
+    // More keyword parameters than fit in the packed parameter word
+    assert_snapshot!(inspect(r#"
+        eval("def req(#{Array.new(128) {|i| "r#{i}:" }.join(", ")}, **kw) = [r127, kw]")
+        eval("def opt(#{Array.new(256) {|i| "o#{i}: #{i}" }.join(", ")}, o256: 1.succ) = [o255, o256]")
+        def test(kw) = [req(**kw), req(**kw, x: 1), opt, opt(o255: :o, o256: :x)]
+
+        kw = Array.new(128) {|i| [:"r#{i}", i] }.to_h
+        4.times.map { test(kw) }.uniq
+    "#), @"[[[127, {}], [127, {x: 1}], [255, 2], [:o, :x]]]");
+}
+
+#[test]
 fn test_forwardable_callee_positional_args() {
     assert_snapshot!(inspect("
         def target(a, b) = a + b

@@ -13757,9 +13757,11 @@ static ibf_offset_t
 ibf_dump_param_keyword(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
     const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
-    const struct rb_iseq_param_keyword *kw = iseq_param_keyword(body);
+    const struct rb_iseq_param_flags flags = iseq_param_flags(body);
 
-    if (kw) {
+    if (flags.has_kw || flags.has_kwrest) {
+        struct rb_iseq_param_keyword kw;
+        rb_iseq_param_get_keyword(body, &kw);
         unsigned int dv_num = iseq_kw_default_values_size(body);
         const VALUE *default_values = iseq_param_kw_default_values(body);
         VALUE *dvs = dv_num > 0 ? ALLOCA_N(VALUE, dv_num) : NULL;
@@ -13768,7 +13770,7 @@ ibf_dump_param_keyword(struct ibf_dump *dump, const rb_iseq_t *iseq)
 
         /* The default values follow the keyword parameters. */
         IBF_W_ALIGN(VALUE);
-        ibf_offset_t offset = ibf_dump_write(dump, kw, sizeof(struct rb_iseq_param_keyword));
+        ibf_offset_t offset = ibf_dump_write(dump, &kw, sizeof(struct rb_iseq_param_keyword));
         if (dv_num) IBF_WP(dvs, VALUE, dv_num);
         return offset;
     }
