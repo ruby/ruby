@@ -11083,6 +11083,10 @@ pub fn yjit_reg_method_codegen_fns() {
         reg_method_codegen(rb_cTrueClass, "===", jit_rb_case_equal);
         reg_method_codegen(rb_cFalseClass, "===", jit_rb_case_equal);
 
+        reg_method_codegen(rb_cNilClass, "==", jit_rb_obj_equal);
+        reg_method_codegen(rb_cTrueClass, "==", jit_rb_obj_equal);
+        reg_method_codegen(rb_cFalseClass, "==", jit_rb_obj_equal);
+
         reg_method_codegen(rb_cArray, "empty?", jit_rb_ary_empty_p);
         reg_method_codegen(rb_cArray, "length", jit_rb_ary_length);
         reg_method_codegen(rb_cArray, "size", jit_rb_ary_length);
