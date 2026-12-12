@@ -1673,6 +1673,9 @@ cont_init(rb_context_t *cont, rb_thread_t *th)
     cont->saved_ec.local_storage = NULL;
     cont->saved_ec.local_storage_recursive_hash = Qnil;
     cont->saved_ec.local_storage_recursive_hash_for_trace = Qnil;
+    cont->saved_ec.deferred_warnings.depth = 0;
+    cont->saved_ec.deferred_warnings.list = Qfalse;
+    cont->saved_ec.reg_onig_ctx = NULL;
     cont_init_jit_cont(cont);
 }
 

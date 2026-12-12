@@ -1219,6 +1219,15 @@ struct rb_execution_context_struct {
         VALUE fields_obj;
     } gen_fields_cache;
 
+    /* see rb_ec_defer_warnings_begin() */
+    struct {
+        int depth;
+        VALUE list; /* hidden Array of formatted warnings, or Qfalse */
+    } deferred_warnings;
+
+    /* the innermost match running on this ec (re.c) */
+    struct rb_reg_onig_ctx *reg_onig_ctx;
+
     /* for GC */
     struct {
         VALUE *stack_start;

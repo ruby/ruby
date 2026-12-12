@@ -520,6 +520,73 @@ rb_warning_string(const char *fmt, ...)
     return mesg;
 }
 
+/*
+ * For C code that must not be left by a non-local exit (Warning.warn may
+ * raise): between begin and end, rb_ec_warn_deferrable() keeps the warnings
+ * on the ec until rb_ec_emit_deferred_warnings() or discard.
+ */
+void
+rb_ec_defer_warnings_begin(rb_execution_context_t *ec)
+{
+    ec->deferred_warnings.depth++;
+}
+
+void
+rb_ec_defer_warnings_end(rb_execution_context_t *ec)
+{
+    RUBY_ASSERT(ec->deferred_warnings.depth > 0);
+    ec->deferred_warnings.depth--;
+}
+
+PRINTF_ARGS(static VALUE deferrable_warning_string(const char *file, int line, const char *fmt, ...), 3, 4);
+static VALUE
+deferrable_warning_string(const char *file, int line, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    VALUE str = file ? warn_vsprintf(NULL, file, line, fmt, args) : warning_string(0, fmt, args);
+    va_end(args);
+    return str;
+}
+
+/* Doesn't raise while the warnings are deferred, except NoMemoryError. */
+void
+rb_ec_warn_deferrable(rb_execution_context_t *ec, const char *file, int line, const char *msg)
+{
+    if (NIL_P(ruby_verbose)) return;
+
+    VALUE str = deferrable_warning_string(file, line, "%s", msg);
+
+    if (ec->deferred_warnings.depth == 0) {
+        rb_write_warning_str(str);
+        return;
+    }
+    if (!RTEST(ec->deferred_warnings.list)) {
+        ec->deferred_warnings.list = rb_ary_hidden_new(1);
+    }
+    rb_ary_push(ec->deferred_warnings.list, str);
+}
+
+void
+rb_ec_emit_deferred_warnings(rb_execution_context_t *ec)
+{
+    VALUE list = ec->deferred_warnings.list;
+    if (!RTEST(list)) return;
+
+    /* Warning.warn may raise or defer more warnings */
+    ec->deferred_warnings.list = Qfalse;
+    for (long i = 0; i < RARRAY_LEN(list); i++) {
+        rb_write_warning_str(RARRAY_AREF(list, i));
+    }
+    RB_GC_GUARD(list);
+}
+
+void
+rb_ec_discard_deferred_warnings(rb_execution_context_t *ec)
+{
+    ec->deferred_warnings.list = Qfalse;
+}
+
 #if 0
 void
 rb_enc_warning(rb_encoding *enc, const char *fmt, ...)
