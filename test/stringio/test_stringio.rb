@@ -1304,6 +1304,47 @@ class TestStringIO < Test::Unit::TestCase
     assert_predicate(s.string, :ascii_only?)
   end
 
+  def test_coderange_after_ungetc
+    s = StringIO.new("1234")
+    assert_predicate(s.string, :ascii_only?)
+    s.pos = 2
+    s.ungetc("\u{3c6}")
+    assert_not_predicate(s.string, :ascii_only?)
+    assert_equal(["\u{3c6}", "3", "4"], s.string.chars)
+
+    s = StringIO.new("1234")
+    assert_predicate(s.string, :ascii_only?)
+    s.pos = 2
+    s.ungetc(0x3c6)
+    assert_not_predicate(s.string, :ascii_only?)
+
+    s = StringIO.new("\u{3c6 3c6}")
+    assert_predicate(s.string, :valid_encoding?)
+    s.pos = 1
+    s.ungetc("a")
+    assert_not_predicate(s.string, :valid_encoding?)
+  end
+
+  def test_coderange_after_ungetbyte
+    s = StringIO.new("1234")
+    assert_predicate(s.string, :ascii_only?)
+    s.pos = 2
+    s.ungetbyte("\u{3c6}")
+    assert_not_predicate(s.string, :ascii_only?)
+
+    s = StringIO.new("1234")
+    assert_predicate(s.string, :ascii_only?)
+    s.pos = 1
+    s.ungetbyte(0xff)
+    assert_not_predicate(s.string, :valid_encoding?)
+
+    s = StringIO.new("\u{3c6 3c6}")
+    assert_predicate(s.string, :valid_encoding?)
+    s.pos = 1
+    s.ungetbyte(0x61)
+    assert_not_predicate(s.string, :valid_encoding?)
+  end
+
   def test_coderange_after_read_into_buffer
     s = StringIO.new("01234567890".b)
 
