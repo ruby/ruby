@@ -630,7 +630,6 @@ pub struct rb_iseq_location_struct {
     pub code_location: rb_code_location_t,
 }
 pub type rb_iseq_location_t = rb_iseq_location_struct;
-pub type iseq_bits_t = usize;
 pub const ISEQ_TYPE_TOP: rb_iseq_type = 0;
 pub const ISEQ_TYPE_METHOD: rb_iseq_type = 1;
 pub const ISEQ_TYPE_BLOCK: rb_iseq_type = 2;
@@ -1294,12 +1293,6 @@ pub union rb_iseq_constant_body__bindgen_ty_1 {
 pub union rb_iseq_constant_body__bindgen_ty_2 {
     pub list: *mut u8,
     pub single: [u8; 8usize],
-}
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union rb_iseq_constant_body__bindgen_ty_3 {
-    pub list: *mut iseq_bits_t,
-    pub single: iseq_bits_t,
 }
 #[repr(C)]
 pub struct rb_iseq_struct {
@@ -2033,23 +2026,17 @@ pub type ruby_vminsn_type = u32;
 #[repr(align(8))]
 #[derive(Debug, Copy, Clone)]
 pub struct iseq_compile_data {
-    pub _bindgen_opaque_blob: [u64; 27usize],
-}
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union iseq_compile_data__bindgen_ty_1 {
-    pub list: *mut iseq_bits_t,
-    pub single: iseq_bits_t,
+    pub _bindgen_opaque_blob: [u64; 25usize],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct iseq_compile_data__bindgen_ty_2 {
+pub struct iseq_compile_data__bindgen_ty_1 {
     pub storage_head: *mut iseq_compile_data_storage,
     pub storage_current: *mut iseq_compile_data_storage,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct iseq_compile_data__bindgen_ty_3 {
+pub struct iseq_compile_data__bindgen_ty_2 {
     pub storage_head: *mut iseq_compile_data_storage,
     pub storage_current: *mut iseq_compile_data_storage,
 }
