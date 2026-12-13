@@ -1456,6 +1456,12 @@ class TestStringIO < Test::Unit::TestCase
     end;
   end
 
+  def test_set_string_conversion_error
+    stringio = StringIO.new("hello")
+    assert_raise(TypeError) {stringio.string = Object.new}
+    assert_equal([false, false], [stringio.closed_read?, stringio.closed_write?])
+  end
+
   def test_new_during_mode_conversion
     mode = Object.new
     mode.define_singleton_method(:to_str) {StringIO.new("", "a"); "r"}
