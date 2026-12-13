@@ -832,6 +832,13 @@ class TestStringIO < Test::Unit::TestCase
     assert_equal(["ab", "c\n", "\nd", "ef", "\n"], f.each(nil, 2, chomp: true).to_a)
   end
 
+  def test_close_in_each_line_block
+    f = StringIO.new("a\nb\n")
+    lines = []
+    assert_raise(IOError) {f.each_line {|l| lines << l; f.close}}
+    assert_equal(["a\n"], lines)
+  end
+
   def test_each_line_without_block_on_closed_stream
     f = StringIO.new("a\nb\n")
     f.close
