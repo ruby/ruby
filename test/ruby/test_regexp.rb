@@ -1046,6 +1046,14 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal(/\/foo/, Regexp.new('/foo'), bug5484)
   end
 
+  def test_hash_of_copies
+    re = /abc/i
+    [re.dup, re.clone, Regexp.new(re), Regexp.new("abc", Regexp::IGNORECASE)].each do |copy|
+      assert_equal(re.hash, copy.hash)
+      assert_equal(1, {re => 1}[copy])
+    end
+  end
+
   def test_match
     assert_nil(//.match(nil))
     assert_equal("abc", /.../.match(:abc)[0])
@@ -1182,6 +1190,7 @@ class TestRegexp < Test::Unit::TestCase
   rescue LoadError
   else
     assert_equal(/^[0-9]/, Bug::Regexp.new_binary("^[0-9]"))
+    assert_equal(/^[0-9]/.hash, Bug::Regexp.new_binary("^[0-9]").hash)
   end
 
   def test_match_encodings
