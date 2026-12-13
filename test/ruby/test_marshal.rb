@@ -1093,6 +1093,31 @@ class TestMarshal < Test::Unit::TestCase
     _test_hash_compared_by_identity(Hash.new(true))
   end
 
+  def test_dump_object_destruction_array
+    obj = Array.new(5000) {|i| "v#{i}" * 20}
+    writer = DestructingWriter.new(obj)
+    assert_raise(RuntimeError) {Marshal.dump(obj, writer)}
+  end
+
+  def test_dump_object_destruction_hash
+    obj = {}
+    5000.times { |i| obj[i] = "v#{i}" * 20 }
+    writer = DestructingWriter.new(obj)
+    assert_raise(RuntimeError) {Marshal.dump(obj, writer)}
+  end
+
+  DestructingWriter = Struct.new(:object, :buffer) do
+    def write(s)
+      (self.buffer ||= +'') << s
+      destruction
+      s.bytesize
+    end
+
+    def destruction
+      self.object.clear if object.size > 1 # after header/type/size
+    end
+  end
+
   class TestMarshalFreeze < Test::Unit::TestCase
     include MarshalTestLib
 
