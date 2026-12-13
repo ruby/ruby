@@ -610,7 +610,6 @@ strio_set_string(VALUE self, VALUE string)
     struct StringIO *ptr = StringIO(self);
 
     rb_io_taint_check(self);
-    ptr->flags &= ~FMODE_READWRITE;
     StringValue(string);
     ptr->flags = readonly_string_p(string) ? FMODE_READABLE : FMODE_READWRITE;
     ptr->pos = 0;
