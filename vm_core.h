@@ -632,10 +632,6 @@ struct rb_iseq_constant_body {
     /* catch table */
     struct iseq_catch_table *catch_table;
 
-    /* for child iseq */
-    const struct rb_iseq_struct *parent_iseq;
-    struct rb_iseq_struct *local_iseq; /* local_iseq->flip_cnt can be modified */
-
     void *is_entries; /* [ TS_IVC | TS_ICVARC | TS_IC ], see ISEQ_IS_IVC_ENTRIES() */
     struct rb_call_data *call_data; //struct rb_call_data calls[ci_size];
 
@@ -658,6 +654,7 @@ struct rb_iseq_constant_body {
 #if USE_ZJIT
     BITFIELD(enum rb_iseq_cref_binding, cref_binding, 2);
 #endif
+    bool has_parent : 1; // allocated as a struct rb_iseq_body_and_parent_link
 
     union {
         iseq_bits_t * list; /* Find references for GC */
@@ -689,6 +686,24 @@ struct rb_iseq_constant_body {
 // so going just 1B over 224 would increase memory usage by 32B per iseq.
 STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 224);
 #endif
+
+struct rb_iseq_parent_link {
+    const struct rb_iseq_struct *parent_iseq;
+    struct rb_iseq_struct *local_iseq; /* local_iseq->flip_cnt can be modified */
+};
+
+/* Allocated instead of rb_iseq_constant_body for iseqs that have a parent,
+ * so that the bodies of methods and top-level iseqs stay smaller. */
+struct rb_iseq_body_and_parent_link {
+    struct rb_iseq_constant_body body;
+    struct rb_iseq_parent_link parent_link;
+};
+
+static inline size_t
+rb_iseq_constant_body_size(bool has_parent)
+{
+    return has_parent ? sizeof(struct rb_iseq_body_and_parent_link) : sizeof(struct rb_iseq_constant_body);
+}
 
 static inline bool
 iseq_param_ext_p(const struct rb_iseq_constant_body *body)
@@ -888,16 +903,25 @@ struct rb_iseq_struct {
 
 #define ISEQ_BODY(iseq) ((iseq)->body)
 
+static inline struct rb_iseq_parent_link *
+ISEQ_PARENT_LINK(const struct rb_iseq_constant_body *body)
+{
+    VM_ASSERT(body->has_parent);
+    return &((struct rb_iseq_body_and_parent_link *)body)->parent_link;
+}
+
 static inline const rb_iseq_t *
 ISEQ_PARENT(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->parent_iseq;
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    return body->has_parent ? ISEQ_PARENT_LINK(body)->parent_iseq : NULL;
 }
 
 static inline rb_iseq_t *
 ISEQ_LOCAL(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->local_iseq;
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    return body->has_parent ? ISEQ_PARENT_LINK(body)->local_iseq : (rb_iseq_t *)iseq;
 }
 
 #if !defined(USE_LAZY_LOAD) || !(USE_LAZY_LOAD+0)

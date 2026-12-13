@@ -12978,6 +12978,7 @@ struct ibf_load {
     VALUE pathobj_index;
     VALUE dummy_frame_iseq;
     struct ibf_load_buffer *current_buffer;
+    bool root_has_parent; /* the root's parent is not in the dump */
 };
 
 struct pinned_list {
@@ -14219,8 +14220,7 @@ ibf_load_location_str(const struct ibf_load *load, VALUE str_index)
 static void
 ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
 {
-    struct rb_iseq_constant_body *load_body = ISEQ_BODY(iseq) = rb_iseq_constant_body_alloc();
-
+    const int iseq_index = iseq->aux.loader.index;
     ibf_offset_t reading_pos = offset;
 
 #if IBF_ISEQ_ENABLE_LOCAL_BUFFER
@@ -14294,6 +14294,9 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     const unsigned int stack_max = (unsigned int)ibf_load_small_value(load, &reading_pos);
     const unsigned int builtin_attrs = (unsigned int)ibf_load_header_optional(load, &reading_pos, &present);
     const bool prism = (bool)ibf_load_small_value(load, &reading_pos);
+
+    const bool has_parent = parent_iseq_index != -1 || (iseq_index == 0 && load->root_has_parent);
+    struct rb_iseq_constant_body *load_body = ISEQ_BODY(iseq) = rb_iseq_constant_body_alloc(has_parent);
 
     // setup fname and dummy frame
     if (load->pathobj && load->pathobj_index == location_pathobj_index) {
@@ -14418,8 +14421,14 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     const rb_iseq_t *local_iseq = ibf_load_iseq(load, (const rb_iseq_t *)(VALUE)local_iseq_index);
     const rb_iseq_t *mandatory_only_iseq = ibf_load_iseq(load, (const rb_iseq_t *)(VALUE)mandatory_only_iseq_index);
 
-    RB_OBJ_WRITE(iseq, &load_body->parent_iseq, parent_iseq);
-    RB_OBJ_WRITE(iseq, &load_body->local_iseq, local_iseq);
+    if (has_parent) {
+        struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(load_body);
+        RB_OBJ_WRITE(iseq, &link->parent_iseq, parent_iseq);
+        RB_OBJ_WRITE(iseq, &link->local_iseq, local_iseq);
+    }
+    else {
+        RUBY_ASSERT(local_iseq == iseq);
+    }
     rb_iseq_mandatory_only_iseq_set(iseq, mandatory_only_iseq);
 
     ibf_load_code(load, iseq, bytecode_offset, bytecode_size, iseq_size, insns_info_body_offset);
@@ -15691,6 +15700,7 @@ rb_iseq_dup_with_independent_caches(const rb_iseq_t *src_root)
     ibf_load_setup(load, loader_obj, str);
     IBF_LOAD_ALLOC_OBJ_OFFSETS(load, obj_offsets);
     ibf_load_object_offsets(load, obj_offsets);
+    load->root_has_parent = ISEQ_BODY(src_root)->has_parent;
 
     /* What the loader could not reconstruct is the same for every iseq in
      * the subtree: the only absent parent is the top's, every absent
@@ -15710,7 +15720,9 @@ rb_iseq_dup_with_independent_caches(const rb_iseq_t *src_root)
         FL_SET((VALUE)copy, ISEQ_REFINED_COPY);
 
         struct rb_iseq_constant_body *cb = ISEQ_BODY(copy);
-        if (!cb->local_iseq) RB_OBJ_WRITE(copy, &cb->local_iseq, sb->local_iseq);
+        if (cb->has_parent && !ISEQ_PARENT_LINK(cb)->local_iseq) {
+            RB_OBJ_WRITE(copy, &ISEQ_PARENT_LINK(cb)->local_iseq, ISEQ_LOCAL(src_root));
+        }
         RB_OBJ_WRITE(copy, &cb->location.pathobj, sb->location.pathobj);
         cb->no_realpath = sb->no_realpath;
         VALUE sl = ISEQ_SCRIPT_LINES(src_root);
@@ -15722,7 +15734,7 @@ rb_iseq_dup_with_independent_caches(const rb_iseq_t *src_root)
         }
 
         if (i == 0) {
-            RB_OBJ_WRITE(copy, &cb->parent_iseq, sb->parent_iseq);
+            if (cb->has_parent) RB_OBJ_WRITE(copy, &ISEQ_PARENT_LINK(cb)->parent_iseq, ISEQ_PARENT(src_root));
             result = copy;
         }
 
