@@ -1644,9 +1644,9 @@ set_catch_except_p(rb_iseq_t *iseq)
 {
     RUBY_ASSERT(ISEQ_COMPILE_DATA(iseq));
     ISEQ_COMPILE_DATA(iseq)->catch_except_p = true;
-    if (ISEQ_BODY(iseq)->parent_iseq != NULL) {
-        if (ISEQ_COMPILE_DATA(ISEQ_BODY(iseq)->parent_iseq)) {
-          set_catch_except_p((rb_iseq_t *) ISEQ_BODY(iseq)->parent_iseq);
+    if (ISEQ_PARENT(iseq) != NULL) {
+        if (ISEQ_COMPILE_DATA(ISEQ_PARENT(iseq))) {
+          set_catch_except_p((rb_iseq_t *) ISEQ_PARENT(iseq));
         }
     }
 }
@@ -1819,9 +1819,9 @@ static int
 get_lvar_level(const rb_iseq_t *iseq)
 {
     int lev = 0;
-    while (iseq != ISEQ_BODY(iseq)->local_iseq) {
+    while (iseq != ISEQ_LOCAL(iseq)) {
         lev++;
-        iseq = ISEQ_BODY(iseq)->parent_iseq;
+        iseq = ISEQ_PARENT(iseq);
     }
     return lev;
 }
@@ -1842,7 +1842,7 @@ get_dyna_var_idx_at_raw(const rb_iseq_t *iseq, ID id)
 static int
 get_local_var_idx(const rb_iseq_t *iseq, ID id)
 {
-    int idx = get_dyna_var_idx_at_raw(ISEQ_BODY(iseq)->local_iseq, id);
+    int idx = get_dyna_var_idx_at_raw(ISEQ_LOCAL(iseq), id);
 
     if (idx < 0) {
         COMPILE_ERROR(iseq, ISEQ_LAST_LINE(iseq),
@@ -1863,7 +1863,7 @@ get_dyna_var_idx(const rb_iseq_t *iseq, ID id, int *level, int *ls)
         if (idx >= 0) {
             break;
         }
-        iseq = ISEQ_BODY(iseq)->parent_iseq;
+        iseq = ISEQ_PARENT(iseq);
         lv++;
     }
 
@@ -1882,11 +1882,11 @@ iseq_local_block_param_p(const rb_iseq_t *iseq, unsigned int idx, unsigned int l
 {
     const struct rb_iseq_constant_body *body;
     while (level > 0) {
-        iseq = ISEQ_BODY(iseq)->parent_iseq;
+        iseq = ISEQ_PARENT(iseq);
         level--;
     }
     body = ISEQ_BODY(iseq);
-    if (body->local_iseq == iseq && /* local variables */
+    if (ISEQ_LOCAL(iseq) == iseq && /* local variables */
         iseq_param_flags(body).has_block &&
         body->local_table_size - iseq_param_block_start(body) == idx) {
         return TRUE;
@@ -1927,7 +1927,7 @@ access_outer_variables(const rb_iseq_t *iseq, int level, ID id)
 
     for (int i=0; i<level && ISEQ_COMPILE_DATA(iseq); i++) {
         ISEQ_BODY(iseq)->accesses_outer_variables = true;
-        iseq = ISEQ_BODY(iseq)->parent_iseq;
+        iseq = ISEQ_PARENT(iseq);
     }
 }
 
@@ -1935,7 +1935,7 @@ static ID
 iseq_lvar_id(const rb_iseq_t *iseq, int idx, int level)
 {
     for (int i=0; i<level; i++) {
-        iseq = ISEQ_BODY(iseq)->parent_iseq;
+        iseq = ISEQ_PARENT(iseq);
     }
 
     ID id = ISEQ_BODY(iseq)->local_table[ISEQ_BODY(iseq)->local_table_size - idx];
@@ -1947,7 +1947,7 @@ static void
 update_lvar_state(const rb_iseq_t *iseq, int level, int idx)
 {
     for (int i=0; i<level; i++) {
-        iseq = ISEQ_BODY(iseq)->parent_iseq;
+        iseq = ISEQ_PARENT(iseq);
     }
 
     uint8_t *states = iseq_lvar_states(ISEQ_BODY(iseq));
@@ -5070,7 +5070,7 @@ compile_flip_flop(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const nod
 {
     const int line = nd_line(node);
     LABEL *lend = NEW_LABEL(line);
-    rb_num_t cnt = ISEQ_FLIP_CNT_INCREMENT(ISEQ_BODY(iseq)->local_iseq)
+    rb_num_t cnt = ISEQ_FLIP_CNT_INCREMENT(ISEQ_LOCAL(iseq))
         + VM_SVAR_FLIPFLOP_START;
     VALUE key = INT2FIX(cnt);
 
@@ -6657,7 +6657,7 @@ defined_expr0(rb_iseq_t *iseq, LINK_ANCHOR *const ret,
         ADD_INSN(ret, line_node, putnil);
         ADD_INSN3(ret, line_node, defined, INT2FIX(DEFINED_YIELD), 0,
                   PUSH_VAL(DEFINED_YIELD));
-        iseq_set_use_block(ISEQ_BODY(iseq)->local_iseq);
+        iseq_set_use_block(ISEQ_LOCAL(iseq));
         return;
 
       case NODE_BACK_REF:
@@ -6773,12 +6773,12 @@ make_name_for_block(const rb_iseq_t *orig_iseq)
     int level = 1;
     const rb_iseq_t *iseq = orig_iseq;
 
-    if (ISEQ_BODY(orig_iseq)->parent_iseq != 0) {
-        while (ISEQ_BODY(orig_iseq)->local_iseq != iseq) {
+    if (ISEQ_PARENT(orig_iseq) != 0) {
+        while (ISEQ_LOCAL(orig_iseq) != iseq) {
             if (ISEQ_BODY(iseq)->type == ISEQ_TYPE_BLOCK) {
                 level++;
             }
-            iseq = ISEQ_BODY(iseq)->parent_iseq;
+            iseq = ISEQ_PARENT(iseq);
         }
     }
 
@@ -7167,8 +7167,8 @@ setup_args(rb_iseq_t *iseq, LINK_ANCHOR *const args, const NODE *argn,
         DECL_ANCHOR(arg_block);
         INIT_ANCHOR(arg_block);
 
-        if (RNODE_BLOCK_PASS(argn)->forwarding && iseq_param_flags(ISEQ_BODY(ISEQ_BODY(iseq)->local_iseq)).forwardable) {
-            int idx = ISEQ_BODY(ISEQ_BODY(iseq)->local_iseq)->local_table_size;// - get_local_var_idx(iseq, idDot3);
+        if (RNODE_BLOCK_PASS(argn)->forwarding && iseq_param_flags(ISEQ_BODY(ISEQ_LOCAL(iseq))).forwardable) {
+            int idx = ISEQ_BODY(ISEQ_LOCAL(iseq))->local_table_size;// - get_local_var_idx(iseq, idDot3);
 
             RUBY_ASSERT(nd_type_p(RNODE_BLOCK_PASS(argn)->nd_head, NODE_ARGSPUSH));
             const NODE * arg_node =
@@ -7220,7 +7220,7 @@ build_postexe_iseq(rb_iseq_t *iseq, LINK_ANCHOR *ret, const void *ptr)
     const NODE *body = ptr;
     int line = nd_line(body);
     VALUE argc = INT2FIX(0);
-    const rb_iseq_t *block = NEW_CHILD_ISEQ(body, make_name_for_block(ISEQ_BODY(iseq)->parent_iseq), ISEQ_TYPE_BLOCK, line);
+    const rb_iseq_t *block = NEW_CHILD_ISEQ(body, make_name_for_block(ISEQ_PARENT(iseq)), ISEQ_TYPE_BLOCK, line);
 
     ADD_INSN1(ret, body, putspecialobject, INT2FIX(VM_SPECIAL_OBJECT_VMCORE));
     ADD_CALL_WITH_BLOCK(ret, body, id_core_set_postexe, argc, block);
@@ -8200,9 +8200,8 @@ iseq_compile_pattern_each(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *c
         ADD_INSNL(ret, line_node, jump, unmatched);
         break;
       case NODE_LASGN: {
-        struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
         ID id = RNODE_LASGN(node)->nd_vid;
-        int idx = ISEQ_BODY(body->local_iseq)->local_table_size - get_local_var_idx(iseq, id);
+        int idx = ISEQ_BODY(ISEQ_LOCAL(iseq))->local_table_size - get_local_var_idx(iseq, id);
 
         if (in_alt_pattern) {
             const char *name = rb_id2name(id);
@@ -8944,7 +8943,7 @@ compile_break(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
                 return COMPILE_NG;
             }
             else {
-                ip = ISEQ_BODY(ip)->parent_iseq;
+                ip = ISEQ_PARENT(ip);
                 continue;
             }
 
@@ -9017,7 +9016,7 @@ compile_next(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
                 return COMPILE_NG;
             }
 
-            ip = ISEQ_BODY(ip)->parent_iseq;
+            ip = ISEQ_PARENT(ip);
         }
         if (ip != 0) {
             CHECK(COMPILE(ret, "next val", RNODE_NEXT(node)->nd_stts));
@@ -9086,7 +9085,7 @@ compile_redo(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
                 return COMPILE_NG;
             }
 
-            ip = ISEQ_BODY(ip)->parent_iseq;
+            ip = ISEQ_PARENT(ip);
         }
         if (ip != 0) {
             ADD_INSN(ret, line_node, putnil);
@@ -9312,7 +9311,7 @@ compile_return(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, 
         LABEL *splabel = 0;
 
         while (t == ISEQ_TYPE_RESCUE || t == ISEQ_TYPE_ENSURE) {
-            if (!(is = ISEQ_BODY(is)->parent_iseq)) break;
+            if (!(is = ISEQ_PARENT(is))) break;
             t = ISEQ_BODY(is)->type;
         }
         switch (t) {
@@ -9401,7 +9400,7 @@ compile_evstr(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
 static void
 compile_lvar(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *line_node, ID id)
 {
-    int idx = ISEQ_BODY(ISEQ_BODY(iseq)->local_iseq)->local_table_size - get_local_var_idx(iseq, id);
+    int idx = ISEQ_BODY(ISEQ_LOCAL(iseq))->local_table_size - get_local_var_idx(iseq, id);
 
     debugs("id: %s idx: %d\n", rb_id2name(id), idx);
     ADD_GETLOCAL(ret, line_node, idx, get_lvar_level(iseq));
@@ -10411,7 +10410,6 @@ compile_op_log(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, 
 static int
 compile_super(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, int popped, const enum node_type type)
 {
-    struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
     DECL_ANCHOR(args);
     int argc;
     unsigned int flag = 0;
@@ -10437,7 +10435,7 @@ compile_super(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
     else {
         /* NODE_ZSUPER */
         int i;
-        const rb_iseq_t *liseq = body->local_iseq;
+        const rb_iseq_t *liseq = ISEQ_LOCAL(iseq);
         const struct rb_iseq_constant_body *const local_body = ISEQ_BODY(liseq);
         const struct rb_iseq_param_flags flags = iseq_param_flags(local_body);
         int lvar_level = get_lvar_level(iseq);
@@ -10539,7 +10537,7 @@ compile_super(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
     }
 
     if (use_block && parent_block == NULL) {
-        iseq_set_use_block(ISEQ_BODY(iseq)->local_iseq);
+        iseq_set_use_block(ISEQ_LOCAL(iseq));
     }
 
     flag |= VM_CALL_SUPER | VM_CALL_FCALL;
@@ -10572,7 +10570,7 @@ compile_yield(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
 
     INIT_ANCHOR(args);
 
-    switch (ISEQ_BODY(ISEQ_BODY(iseq)->local_iseq)->type) {
+    switch (ISEQ_BODY(ISEQ_LOCAL(iseq))->type) {
       case ISEQ_TYPE_TOP:
       case ISEQ_TYPE_MAIN:
       case ISEQ_TYPE_CLASS:
@@ -10591,7 +10589,7 @@ compile_yield(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
 
     ADD_SEQ(ret, args);
     ADD_INSN1(ret, node, invokeblock, new_callinfo(iseq, 0, FIX2INT(argc), flag, keywords, FALSE));
-    iseq_set_use_block(ISEQ_BODY(iseq)->local_iseq);
+    iseq_set_use_block(ISEQ_LOCAL(iseq));
 
     if (popped) {
         ADD_INSN(ret, node, pop);
@@ -10599,8 +10597,8 @@ compile_yield(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
 
     int level = 0;
     const rb_iseq_t *tmp_iseq = iseq;
-    for (; tmp_iseq != ISEQ_BODY(iseq)->local_iseq; level++ ) {
-        tmp_iseq = ISEQ_BODY(tmp_iseq)->parent_iseq;
+    for (; tmp_iseq != ISEQ_LOCAL(iseq); level++ ) {
+        tmp_iseq = ISEQ_PARENT(tmp_iseq);
     }
     if (level > 0) access_outer_variables(iseq, level, rb_intern("yield"));
 
@@ -10754,7 +10752,7 @@ compile_errinfo(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node,
                 if (ISEQ_BODY(ip)->type == ISEQ_TYPE_RESCUE) {
                     break;
                 }
-                ip = ISEQ_BODY(ip)->parent_iseq;
+                ip = ISEQ_PARENT(ip);
                 level++;
             }
             if (ip) {
@@ -11371,7 +11369,7 @@ iseq_compile_each0(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const no
 
       case NODE_LASGN:{
         ID id = RNODE_LASGN(node)->nd_vid;
-        int idx = ISEQ_BODY(body->local_iseq)->local_table_size - get_local_var_idx(iseq, id);
+        int idx = ISEQ_BODY(ISEQ_LOCAL(iseq))->local_table_size - get_local_var_idx(iseq, id);
 
         debugs("lvar: %s idx: %d\n", rb_id2name(id), idx);
         CHECK(COMPILE(ret, "rvalue", RNODE_LASGN(node)->nd_value));
@@ -12877,7 +12875,7 @@ rb_dvar_defined(ID id, const rb_iseq_t *iseq)
                     return 1;
                 }
             }
-            iseq = body->parent_iseq;
+            iseq = ISEQ_PARENT(iseq);
             body = ISEQ_BODY(iseq);
         }
     }
@@ -12889,7 +12887,7 @@ rb_local_defined(ID id, const rb_iseq_t *iseq)
 {
     if (iseq) {
         unsigned int i;
-        const struct rb_iseq_constant_body *const body = ISEQ_BODY(ISEQ_BODY(iseq)->local_iseq);
+        const struct rb_iseq_constant_body *const body = ISEQ_BODY(ISEQ_LOCAL(iseq));
 
         for (i=0; i<body->local_table_size; i++) {
             if (body->local_table[i] == id) {
@@ -14099,8 +14097,8 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     const unsigned int catch_table_size =   body->catch_table ? body->catch_table->size : 0;
     const ibf_offset_t catch_table_offset = ibf_dump_catch_table(dump, iseq);
     /* a NULL parent (persisted root) and references outside a Proc#refined subtree dump come out absent (-1) */
-    const int parent_iseq_index =           ibf_table_lookup(dump->iseq_table, (st_data_t)ISEQ_BODY(iseq)->parent_iseq);
-    const int local_iseq_index =            ibf_table_lookup(dump->iseq_table, (st_data_t)ISEQ_BODY(iseq)->local_iseq);
+    const int parent_iseq_index =           ibf_table_lookup(dump->iseq_table, (st_data_t)ISEQ_PARENT(iseq));
+    const int local_iseq_index =            ibf_table_lookup(dump->iseq_table, (st_data_t)ISEQ_LOCAL(iseq));
     const int mandatory_only_iseq_index =   ibf_dump_iseq(dump, ISEQ_MANDATORY_ONLY_ISEQ(iseq));
     const ibf_offset_t ci_entries_offset =  ibf_dump_ci_entries(dump, iseq);
     const ibf_offset_t ic_entries_offset = ibf_dump_ic_entries(dump, iseq);
@@ -15392,8 +15390,8 @@ rb_iseq_ibf_dump(const rb_iseq_t *iseq, VALUE opt)
     VALUE dump_obj;
     VALUE str;
 
-    if (ISEQ_BODY(iseq)->parent_iseq != NULL ||
-        ISEQ_BODY(iseq)->local_iseq != iseq) {
+    if (ISEQ_PARENT(iseq) != NULL ||
+        ISEQ_LOCAL(iseq) != iseq) {
         rb_raise(rb_eRuntimeError, "should be top of iseq");
     }
     if (RTEST(ISEQ_COVERAGE(iseq))) {

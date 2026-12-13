@@ -241,12 +241,12 @@ retry:
       case ISEQ_TYPE_PLAIN: {
         int level = 0;
         const rb_iseq_t *orig_iseq = iseq;
-        if (ISEQ_BODY(orig_iseq)->parent_iseq != 0) {
-            while (ISEQ_BODY(orig_iseq)->local_iseq != iseq) {
+        if (ISEQ_PARENT(orig_iseq) != 0) {
+            while (ISEQ_LOCAL(orig_iseq) != iseq) {
                 if (ISEQ_BODY(iseq)->type == ISEQ_TYPE_BLOCK) {
                     level++;
                 }
-                iseq = ISEQ_BODY(iseq)->parent_iseq;
+                iseq = ISEQ_PARENT(iseq);
             }
         }
         if (level <= 1) {
@@ -259,7 +259,7 @@ retry:
       case ISEQ_TYPE_RESCUE:
       case ISEQ_TYPE_ENSURE:
       case ISEQ_TYPE_EVAL:
-        iseq = ISEQ_BODY(iseq)->parent_iseq;
+        iseq = ISEQ_PARENT(iseq);
         goto retry;
       default:
         rb_bug("calculate_iseq_label: unreachable");
@@ -525,7 +525,7 @@ iseq_from_e_script_p(const rb_iseq_t *iseq, VALUE path, uint64_t source_hash)
     if (!matches) return false;
 
     const rb_iseq_t *source_iseq = iseq;
-    for (; source_iseq; source_iseq = ISEQ_BODY(source_iseq)->parent_iseq) {
+    for (; source_iseq; source_iseq = ISEQ_PARENT(source_iseq)) {
         if (ISEQ_BODY(source_iseq)->type == ISEQ_TYPE_EVAL) return false;
         if (ISEQ_BODY(source_iseq)->type == ISEQ_TYPE_MAIN) return true;
     }
@@ -559,8 +559,8 @@ location_source_first_lineno(const rb_iseq_t *iseq, VALUE script_lines)
 {
     const rb_iseq_t *source_iseq = iseq;
 
-    while (ISEQ_BODY(source_iseq)->parent_iseq) {
-        const rb_iseq_t *parent = ISEQ_BODY(source_iseq)->parent_iseq;
+    while (ISEQ_PARENT(source_iseq)) {
+        const rb_iseq_t *parent = ISEQ_PARENT(source_iseq);
         if (ISEQ_SCRIPT_LINES(parent) != script_lines) break;
         source_iseq = parent;
     }
