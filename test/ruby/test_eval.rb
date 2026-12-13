@@ -73,6 +73,19 @@ class TestEval < Test::Unit::TestCase
     }
   end
 
+  def test_eval_binding_stops_at_module_scope
+    bind = Module.new.module_eval(<<~'RUBY')
+      _outer = :outer
+      module Nested
+        _inner = :inner
+        :block.then { |value| binding }
+      end
+    RUBY
+
+    assert_nil(bind.eval("defined?(_outer)"))
+    assert_equal([:inner, :block], bind.eval("[_inner, value]"))
+  end
+
   def test_module_eval_string_basic
     c = self.class
     assert_equal nil,   c.module_eval("nil")
