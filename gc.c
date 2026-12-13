@@ -1539,6 +1539,7 @@ rb_gc_handle_weak_references_alive_p(void *objspace, VALUE obj)
 
 void rb_iseq_handle_weak_references(rb_iseq_t *iseq, void *objspace);
 void rb_iseq_handle_env_weak_references(rb_env_t *env, void *objspace);
+void rb_iseq_stop_weak_references(VALUE obj);
 
 void
 rb_gc_handle_weak_references(void *objspace, VALUE obj)
@@ -5050,6 +5051,9 @@ rb_gc_prepare_heap_process_object(VALUE obj)
         // Precompute the string coderange. This both save time for when it will be
         // eventually needed, and avoid mutating heap pages after a potential fork.
         rb_enc_str_coderange(obj);
+        break;
+      case T_IMEMO:
+        rb_iseq_stop_weak_references(obj);
         break;
       default:
         break;
