@@ -1009,7 +1009,7 @@ flo_to_s(VALUE flt)
         *p++ = 'e';
         *p++ = decpt > 0 ? '+' : '-';
         if (exponent >= 100) {
-            char *end = buf + sizeof(buf);
+            char *end = buf + numberof(buf);
             size_t len = ruby_convert_to_decimals(end, exponent / 100);
             memmove(p, end - len, len);
             p += len;
