@@ -1753,11 +1753,12 @@ pm_eval_make_iseq(VALUE src, VALUE fname, int line,
     pm_options_line_set(result.options, line);
     result.node.coverage_enabled = coverage_enabled;
 
-    // Count scopes, one for each parent iseq, plus one for our local scope.
+    // Count the scopes visible from this binding, including its local frame.
     // Also total the byte lengths of every local name so that they can all be
     // copied into a single buffer.
     int scopes_count = 0;
     size_t names_size = 0;
+    const VALUE *ep = vm_block_ep(base_block);
 
     do {
         scopes_count++;
@@ -1767,6 +1768,8 @@ pm_eval_make_iseq(VALUE src, VALUE fname, int line,
             ID local = ISEQ_BODY(iseq)->local_table[local_index];
             if (rb_is_local_id(local)) names_size += RSTRING_LEN(rb_id2str(local));
         }
+        if (VM_ENV_LOCAL_P(ep)) break;
+        ep = VM_ENV_PREV_EP(ep);
     } while ((iseq = ISEQ_PARENT(iseq)));
     pm_options_scopes_init(result.options, scopes_count + 1);
 
