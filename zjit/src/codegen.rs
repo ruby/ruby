@@ -722,7 +722,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         Insn::StringCoderange { string, cached } => gen_string_coderange(jit, asm, opnd!(string), opnd!(cached)),
         &Insn::StringGetbyte { string, index } => gen_string_getbyte(asm, opnd!(string), opnd!(index)),
         Insn::StringByteslice { string, beg, len, state } => gen_string_byteslice(asm, opnd!(string), opnd!(beg), opnd!(len), &function.frame_state(*state)),
-        Insn::StringSetbyteFixnum { string, index, value } => gen_string_setbyte_fixnum(asm, opnd!(string), opnd!(index), opnd!(value)),
+        Insn::StringSetbyteFixnum { string, index, value, state } => gen_string_setbyte_fixnum(jit, asm, function, opnd!(string), opnd!(index), opnd!(value), &function.frame_state(*state)),
         Insn::StringAppend { recv, other, state } => gen_string_append(jit, asm, function, opnd!(recv), opnd!(other), &function.frame_state(*state)),
         Insn::StringAppendCodepoint { recv, other, state } => gen_string_append_codepoint(jit, asm, function, opnd!(recv), opnd!(other), &function.frame_state(*state)),
         Insn::StringEqual { left, right } => gen_string_equal(asm, opnd!(left), opnd!(right)),
@@ -4542,8 +4542,10 @@ fn gen_string_byteslice(asm: &mut Assembler, string: Opnd, beg: Opnd, len: Opnd,
     asm_ccall!(asm, rb_str_byte_substr, string, beg, len)
 }
 
-fn gen_string_setbyte_fixnum(asm: &mut Assembler, string: Opnd, index: Opnd, value: Opnd) -> Opnd {
-    // rb_str_setbyte is not leaf, but we guard types and index ranges in HIR
+fn gen_string_setbyte_fixnum(jit: &mut JITState, asm: &mut Assembler, function: &Function, string: Opnd, index: Opnd, value: Opnd, state: &FrameState) -> Opnd {
+    // rb_str_setbyte calls str_independent (str_modifiable/str_make_independent),
+    // which can warn on chilled literals, allocate/GC on shared strings, or raise on tmp-locked strings.
+    gen_prepare_non_leaf_call(jit, asm, function, state);
     asm_ccall!(asm, rb_str_setbyte, string, index, value)
 }
 

@@ -12109,3 +12109,20 @@ fn test_regression_stub_frame_block_code_cleared_for_gc() {
     let caller_version = unsafe { caller_payload.versions.last().unwrap().as_ref() };
     assert_eq!(1, caller_version.outgoing.len(), "expected a JIT-to-JIT function stub");
 }
+
+#[test]
+fn test_string_setbyte_chilled_literal_warning() {
+    assert_snapshot!(inspect(r#"
+        Warning[:deprecated] = true
+        def set_b(s)
+          s.setbyte(0, 66)
+        end
+        def wrapper(s)
+          set_b(s)
+        end
+        s0 = String.new("hello")
+        wrapper(s0)
+        wrapper(s0)
+        Fiber.new { wrapper("hello") }.resume
+    "#), @"66");
+}

@@ -1091,7 +1091,7 @@ pub enum Insn {
     StringGetbyte { string: InsnId, index: InsnId },
     /// Call rb_str_byte_substr with known-Fixnum beg/len
     StringByteslice { string: InsnId, beg: InsnId, len: InsnId, state: InsnId },
-    StringSetbyteFixnum { string: InsnId, index: InsnId, value: InsnId },
+    StringSetbyteFixnum { string: InsnId, index: InsnId, value: InsnId, state: InsnId },
     StringAppend { recv: InsnId, other: InsnId, state: InsnId },
     StringAppendCodepoint { recv: InsnId, other: InsnId, state: InsnId },
     StringEqual { left: InsnId, right: InsnId },
@@ -1554,10 +1554,11 @@ macro_rules! for_each_operand_impl {
                 $visit_one!(*len);
                 $visit_one!(*state);
             }
-            Insn::StringSetbyteFixnum { string, index, value } => {
+            Insn::StringSetbyteFixnum { string, index, value, state } => {
                 $visit_one!(*string);
                 $visit_one!(*index);
                 $visit_one!(*value);
+                $visit_one!(*state);
             }
             Insn::StringAppend { recv, other, state }
             | Insn::StringAppendCodepoint { recv, other, state } => {
@@ -8927,7 +8928,7 @@ impl Function {
                 self.assert_subtype(insn_id, beg, types::Fixnum)?;
                 self.assert_subtype(insn_id, len, types::Fixnum)
             },
-            Insn::StringSetbyteFixnum { string, index, value } => {
+            Insn::StringSetbyteFixnum { string, index, value, .. } => {
                 self.assert_subtype(insn_id, string, types::String)?;
                 self.assert_subtype(insn_id, index, types::Fixnum)?;
                 self.assert_subtype(insn_id, value, types::Fixnum)

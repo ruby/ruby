@@ -691,7 +691,7 @@ fn inline_string_setbyte(fun: &mut hir::Function, block: hir::BlockId, recv: hir
         let _ = fun.push_insn(block, hir::Insn::GuardGreaterEq { left: unboxed_index, right: zero, reason: Box::new(SideExitReason::GuardGreaterEq), state });
         // We know that all String are HeapObject, so no need to insert a GuardType(HeapObject).
         fun.guard_not_frozen(block, recv, state);
-        let _ = fun.push_insn(block, hir::Insn::StringSetbyteFixnum { string: recv, index, value });
+        let _ = fun.push_insn(block, hir::Insn::StringSetbyteFixnum { string: recv, index, value, state });
         // String#setbyte returns the fixnum provided as its `value` argument back to the caller.
         Some(value)
     } else {
