@@ -3351,6 +3351,12 @@ rb_autoload_load(VALUE module, ID name)
     // This confirms whether autoloading is required or not:
     if (autoload_const_value == Qfalse) return autoload_const_value;
 
+    // Re-lookup ce: autoload_load_needed() may have run Ruby code or switched threads.
+    ce = rb_const_lookup(module, name);
+    if (!ce || !UNDEF_P(ce->value) || autoload_entry(module, name) != autoload_const_value) {
+        return Qfalse;
+    }
+
     arguments.flag = ce->flag & (CONST_DEPRECATED | CONST_VISIBILITY_MASK);
 
     // Only one thread will enter here at a time:
