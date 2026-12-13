@@ -1468,6 +1468,29 @@ class TestISeq < Test::Unit::TestCase
     RUBY
   end
 
+  def test_return_value_preserves_stack_in_rescue
+    ["return yield(:a, :b) rescue :fallback",
+     "begin; return yield(:a, :b); rescue; :fallback; end"].each do |expression|
+      source = <<~RUBY
+        Class.new do
+          def run(prefix)
+            [prefix, (#{expression})]
+          end
+        end.new
+      RUBY
+
+      run = compile(source).eval.method(:run)
+      # The array element must stay live while both arguments to yield are on the stack.
+      assert_operator(ISeq.of(run).to_a[4][:stack_max], :>=, 3, expression)
+      assert_equal([:a, :b], run.call(:prefix) { |a, b| [a, b] })
+    end
+  end
+
+  def test_top_level_return_with_rescue_modifier
+    assert_equal(12, compile('return Integer("12") rescue :fallback').eval)
+    assert_equal(:fallback, compile('return Integer("x") rescue :fallback').eval)
+  end
+
   def test_return_in_argument_with_rescue_and_ensure
     source = <<~RUBY
       runner = Class.new do
