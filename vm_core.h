@@ -888,6 +888,18 @@ struct rb_iseq_struct {
 
 #define ISEQ_BODY(iseq) ((iseq)->body)
 
+static inline const rb_iseq_t *
+ISEQ_PARENT(const rb_iseq_t *iseq)
+{
+    return ISEQ_BODY(iseq)->parent_iseq;
+}
+
+static inline rb_iseq_t *
+ISEQ_LOCAL(const rb_iseq_t *iseq)
+{
+    return ISEQ_BODY(iseq)->local_iseq;
+}
+
 #if !defined(USE_LAZY_LOAD) || !(USE_LAZY_LOAD+0)
 #define USE_LAZY_LOAD 0
 #endif

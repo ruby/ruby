@@ -1767,7 +1767,7 @@ pm_eval_make_iseq(VALUE src, VALUE fname, int line,
             ID local = ISEQ_BODY(iseq)->local_table[local_index];
             if (rb_is_local_id(local)) names_size += RSTRING_LEN(rb_id2str(local));
         }
-    } while ((iseq = ISEQ_BODY(iseq)->parent_iseq));
+    } while ((iseq = ISEQ_PARENT(iseq)));
     pm_options_scopes_init(result.options, scopes_count + 1);
 
     // Walk over the scope tree, adding known locals at the correct depths. The
@@ -1832,7 +1832,7 @@ pm_eval_make_iseq(VALUE src, VALUE fname, int line,
         }
 
         pm_options_scope_forwarding_set(options_scope, forwarding);
-        iseq = ISEQ_BODY(iseq)->parent_iseq;
+        iseq = ISEQ_PARENT(iseq);
 
         /* We need to GC guard the iseq because the code above malloc memory
          * which could trigger a GC. Since we only use ISEQ_BODY, the compiler
@@ -1911,7 +1911,7 @@ pm_eval_make_iseq(VALUE src, VALUE fname, int line,
 
         node->previous = parent_scope;
         node = parent_scope;
-        iseq = ISEQ_BODY(iseq)->parent_iseq;
+        iseq = ISEQ_PARENT(iseq);
     }
 
     if (names_buffer) SIZED_FREE_N(names_buffer, names_size);

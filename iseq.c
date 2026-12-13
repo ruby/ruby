@@ -921,7 +921,7 @@ iseq_location_setup(rb_iseq_t *iseq, VALUE name, VALUE path, VALUE realpath, int
     RB_OBJ_WRITE(iseq, &loc->label, name);
     loc->first_lineno = first_lineno;
 
-    if (ISEQ_BODY(iseq)->local_iseq == iseq && rb_streql_lit(name, "initialize")) {
+    if (ISEQ_LOCAL(iseq) == iseq && rb_streql_lit(name, "initialize")) {
         iseq_param_flags_ptr(ISEQ_BODY(iseq))->use_block = true;
     }
 
@@ -953,7 +953,7 @@ set_relation(rb_iseq_t *iseq, const rb_iseq_t *piseq)
         body->local_iseq = iseq;
     }
     else if (piseq) {
-        RB_OBJ_WRITE(iseq, &body->local_iseq, ISEQ_BODY(piseq)->local_iseq);
+        RB_OBJ_WRITE(iseq, &body->local_iseq, ISEQ_LOCAL(piseq));
     }
 
     if (piseq) {
@@ -1955,7 +1955,7 @@ VALUE
 rb_iseq_base_label(const rb_iseq_t *iseq)
 {
     const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
-    const rb_iseq_t *local_iseq = body->local_iseq;
+    const rb_iseq_t *local_iseq = ISEQ_LOCAL(iseq);
 
     if (local_iseq == NULL || local_iseq == iseq) {
         return body->location.label;
@@ -1974,7 +1974,7 @@ rb_iseq_first_lineno(const rb_iseq_t *iseq)
 VALUE
 rb_iseq_method_name(const rb_iseq_t *iseq)
 {
-    struct rb_iseq_constant_body *const body = ISEQ_BODY(ISEQ_BODY(iseq)->local_iseq);
+    struct rb_iseq_constant_body *const body = ISEQ_BODY(ISEQ_LOCAL(iseq));
 
     if (body->type == ISEQ_TYPE_METHOD) {
         return body->location.label;
@@ -2932,7 +2932,7 @@ local_var_name(const rb_iseq_t *diseq, VALUE level, VALUE op)
     int idx;
 
     for (i = 0; i < level; i++) {
-        diseq = ISEQ_BODY(diseq)->parent_iseq;
+        diseq = ISEQ_PARENT(diseq);
     }
     idx = ISEQ_BODY(diseq)->local_table_size - (int)op - 1;
     lid = ISEQ_BODY(diseq)->local_table[idx];
@@ -3539,7 +3539,7 @@ collect_outer_variables(const rb_iseq_t *iseq, unsigned int depth, struct rb_id_
             level = 1;
             break;
           case BIN(invokeblock):
-            for (const rb_iseq_t *p = iseq; p != body->local_iseq; p = ISEQ_BODY(p)->parent_iseq) level++;
+            for (const rb_iseq_t *p = iseq; p != ISEQ_LOCAL(iseq); p = ISEQ_PARENT(p)) level++;
             if (level > depth) outer_variables_add(tbl, rb_intern("yield"), true);
             level = 0;
             break;
@@ -3559,7 +3559,7 @@ collect_outer_variables(const rb_iseq_t *iseq, unsigned int depth, struct rb_id_
 
         if (level > depth) {
             const rb_iseq_t *target = iseq;
-            for (unsigned int i = 0; i < level; i++) target = ISEQ_BODY(target)->parent_iseq;
+            for (unsigned int i = 0; i < level; i++) target = ISEQ_PARENT(target);
             const struct rb_iseq_constant_body *tbody = ISEQ_BODY(target);
             unsigned int idx = (unsigned int)code[pos + 1] - (VM_ENV_DATA_SIZE - 1);
             outer_variables_add(tbl, tbody->local_table[tbody->local_table_size - idx], write);

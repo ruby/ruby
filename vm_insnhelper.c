@@ -1760,7 +1760,7 @@ vm_throw_start(const rb_execution_context_t *ec, rb_control_frame_t *const reg_c
             }
             else {
                 ep = VM_ENV_PREV_EP(ep);
-                base_iseq = ISEQ_BODY(base_iseq)->parent_iseq;
+                base_iseq = ISEQ_PARENT(base_iseq);
                 escape_cfp = rb_vm_search_cf_from_ep(ec, escape_cfp, ep);
                 VM_ASSERT(CFP_ISEQ(escape_cfp) == base_iseq);
             }
@@ -1883,7 +1883,7 @@ vm_throw_start(const rb_execution_context_t *ec, rb_control_frame_t *const reg_c
                         const rb_iseq_t *is = CFP_ISEQ(escape_cfp);
                         enum rb_iseq_type t = ISEQ_BODY(is)->type;
                         while (t == ISEQ_TYPE_RESCUE || t == ISEQ_TYPE_ENSURE || t == ISEQ_TYPE_EVAL) {
-                            if (!(is = ISEQ_BODY(is)->parent_iseq)) break;
+                            if (!(is = ISEQ_PARENT(is))) break;
                             t = ISEQ_BODY(is)->type;
                         }
                         toplevel = t == ISEQ_TYPE_TOP || t == ISEQ_TYPE_MAIN;
@@ -4794,7 +4794,7 @@ current_method_entry(const rb_execution_context_t *ec, rb_control_frame_t *cfp)
     rb_control_frame_t *top_cfp = cfp;
 
     if (CFP_ISEQ(cfp) && !VM_FRAME_BMETHOD_P(cfp) && ISEQ_BODY(CFP_ISEQ(cfp))->type == ISEQ_TYPE_BLOCK) {
-        const rb_iseq_t *local_iseq = ISEQ_BODY(CFP_ISEQ(cfp))->local_iseq;
+        const rb_iseq_t *local_iseq = ISEQ_LOCAL(CFP_ISEQ(cfp));
 
         do {
             cfp = RUBY_VM_PREVIOUS_CONTROL_FRAME(cfp);
