@@ -241,6 +241,9 @@ retry:
       case ISEQ_TYPE_PLAIN: {
         int level = 0;
         const rb_iseq_t *orig_iseq = iseq;
+        if (ISEQ_LOCAL(orig_iseq) == rb_iseq_freed_root) {
+            return ISEQ_BODY(orig_iseq)->location.label;
+        }
         if (ISEQ_PARENT(orig_iseq) != 0) {
             while (ISEQ_LOCAL(orig_iseq) != iseq) {
                 if (ISEQ_BODY(iseq)->type == ISEQ_TYPE_BLOCK) {
@@ -259,6 +262,9 @@ retry:
       case ISEQ_TYPE_RESCUE:
       case ISEQ_TYPE_ENSURE:
       case ISEQ_TYPE_EVAL:
+        if (ISEQ_PARENT(iseq) == rb_iseq_freed_root) {
+            return ISEQ_BODY(iseq)->location.label;
+        }
         iseq = ISEQ_PARENT(iseq);
         goto retry;
       default:

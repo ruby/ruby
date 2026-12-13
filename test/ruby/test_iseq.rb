@@ -632,6 +632,33 @@ class TestISeq < Test::Unit::TestCase
     assert_equal(1, labels.uniq.size)
   end if (!defined?(Coverage) || !Coverage.running?)
 
+  def test_freed_class_body_ancestor
+    assert_separately([], <<-'end;', timeout: 30)
+      eval <<-EOS, nil, "freed.rb", 1
+        class FreedBody
+          P = proc { [caller_locations(0, 1)[0].label, caller_locations(0, 1)[0].base_label] }
+          N = proc { proc { caller_locations(0, 1)[0].label }.call }
+          E = proc { class_eval "def self.made = proc { caller_locations(0, 1)[0].label }.call"; made }
+          B = proc { binding }
+          module Inner
+            Q = proc { (undefined_local rescue $!).local_variables }
+          end
+        end
+      EOS
+      4.times { GC.start(full_mark: true, immediate_sweep: true) }
+      GC.compact if GC.respond_to?(:compact)
+      GC.start
+
+      assert_equal(["block in <class:FreedBody>", "<class:FreedBody>"], FreedBody::P.call)
+      assert_equal("block (2 levels) in <class:FreedBody>", FreedBody::N.call)
+      assert_equal("block in FreedBody.made", FreedBody::E.call)
+      assert_equal("block (2 levels) in <class:FreedBody>",
+                   FreedBody::B.call.eval("proc { caller_locations(0, 1)[0].label }").call)
+      assert_equal(3, FreedBody::B.call.eval("1 + 2"))
+      assert_equal([], FreedBody::Inner::Q.call)
+    end;
+  end
+
   def test_parent_iseq_mark
     assert_separately([], <<-'end;', timeout: 20)
       ->{

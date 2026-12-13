@@ -2066,10 +2066,13 @@ VM_ENV_ENVVAL_PTR(const VALUE *ep)
     return (const rb_env_t *)VM_ENV_ENVVAL(ep);
 }
 
+void rb_iseq_declare_weak_holder(VALUE holder, const rb_iseq_t *ancestor);
+
 static inline const rb_env_t *
 vm_env_new(VALUE *env_ep, VALUE *env_body, unsigned int env_size, const rb_iseq_t *iseq)
 {
     rb_env_t *env = IMEMO_NEW(rb_env_t, imemo_env, (VALUE)iseq);
+    rb_iseq_declare_weak_holder((VALUE)env, iseq);
     env->ep = env_ep;
     env->env = env_body;
     env->env_size = env_size;

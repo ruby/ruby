@@ -182,6 +182,10 @@ STATIC_ASSERT(iseq_trace_events_fit_in_iseq_events_t, (rb_iseq_events_t)ISEQ_TRA
 /* set on every iseq of a subtree copied for Proc#refined */
 #define ISEQ_REFINED_COPY     IMEMO_FL_USER4
 
+/* TOP or class body without locals or script lines, referenced weakly by the
+ * iseqs and envs under it once built */
+#define ISEQ_WEAKLY_REFERENCED FL_USER12
+
 #define ISEQ_EXECUTABLE_P(iseq) (FL_TEST_RAW(((VALUE)iseq), ISEQ_NOT_LOADED_YET | ISEQ_USE_COMPILE_DATA) == 0)
 
 struct iseq_compile_data {
@@ -315,6 +319,10 @@ int rb_iseq_from_eval_p(const rb_iseq_t *iseq);
 VALUE rb_iseq_type(const rb_iseq_t *iseq);
 VALUE rb_iseq_label(const rb_iseq_t *iseq);
 VALUE rb_iseq_base_label(const rb_iseq_t *iseq);
+extern rb_iseq_t *rb_iseq_freed_root;
+VALUE rb_iseq_freed_local_label(const rb_iseq_t *iseq);
+void rb_iseq_check_weakly_referenced(rb_iseq_t *iseq);
+void rb_iseq_declare_weak_iseq_holder(rb_iseq_t *iseq);
 VALUE rb_iseq_first_lineno(const rb_iseq_t *iseq);
 VALUE rb_iseq_method_name(const rb_iseq_t *iseq);
 void rb_iseq_code_location(const rb_iseq_t *iseq, int *first_lineno, int *first_column, int *last_lineno, int *last_column);
