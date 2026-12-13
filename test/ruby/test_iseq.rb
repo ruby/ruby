@@ -1075,8 +1075,8 @@ class TestISeq < Test::Unit::TestCase
     assert_equal [9], lines, '[Bug #14702]'
   end
 
-  def assert_tracepoint_after_failed_binary_load(jit_option)
-    assert_separately([jit_option], <<~'RUBY')
+  def assert_after_failed_binary_load(args, after)
+    assert_separately(args, <<~'RUBY' + after)
       bin = RubyVM::InstructionSequence.compile("1 + 1").to_binary
       size = bin.unpack1("L", offset: 12)
       iseq_list_offset = bin.unpack1("L", offset: 28)
@@ -1090,18 +1090,21 @@ class TestISeq < Test::Unit::TestCase
       assert_raise_with_message(RuntimeError, "invalid byte sequence") do
         RubyVM::InstructionSequence.load_from_binary(bin)
       end
-      TracePoint.new(:line) {}.enable {}
     RUBY
   end
 
   def test_yjit_tracepoint_after_failed_binary_load
     omit "YJIT not built" unless defined?(RubyVM::YJIT)
-    assert_tracepoint_after_failed_binary_load("--yjit")
+    assert_after_failed_binary_load(["--yjit"], "TracePoint.new(:line) {}.enable {}\n")
   end
 
   def test_zjit_tracepoint_after_failed_binary_load
     omit "ZJIT not built" unless defined?(RubyVM::ZJIT)
-    assert_tracepoint_after_failed_binary_load("--zjit")
+    assert_after_failed_binary_load(["--zjit"], "TracePoint.new(:line) {}.enable {}\n")
+  end
+
+  def test_coverage_result_after_failed_binary_load
+    assert_after_failed_binary_load(["-rcoverage"], "Coverage.start\nCoverage.result\n")
   end
 
   def test_to_binary_b_call_tracepoint
