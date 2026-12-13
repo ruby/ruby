@@ -484,6 +484,22 @@ class TestFileUtils < Test::Unit::TestCase
     assert_equal 'SLdest', File.readlink('tmp/cpr_dest2/symlink')
   end if have_symlink?
 
+  def test_cp_r_into_self_through_symlink
+    mkdir 'tmp/src'
+    ln_s 'src', 'tmp/alias'
+
+    # Bound the recursion if the copy creates the destination inside src.
+    guard = TracePoint.new(:c_call) do |event|
+      if event.method_id == :mkdir && File.directory?('tmp/src/nested')
+        raise 'recursive copy'
+      end
+    end
+    assert_raise(ArgumentError) do
+      guard.enable { cp_r 'tmp/src', 'tmp/alias/nested' }
+    end
+    assert_file_not_exist 'tmp/src/nested'
+  end if have_symlink?
+
   def test_cp_r_symlink_preserve
     mkdir 'tmp/cross'
     mkdir 'tmp/cross/a'
