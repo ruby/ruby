@@ -5864,6 +5864,18 @@ when_vals(rb_iseq_t *iseq, LINK_ANCHOR *const cond_seq, const NODE *vals,
 }
 
 static int
+when_splat_array(rb_iseq_t *iseq, LINK_ANCHOR *const cond_seq, const NODE *ary,
+                 const NODE *line_node, LABEL *l1)
+{
+    ADD_INSN (cond_seq, line_node, dup);
+    CHECK(COMPILE(cond_seq, "when splat", ary));
+    ADD_INSN1(cond_seq, line_node, splatarray, Qfalse);
+    ADD_INSN1(cond_seq, line_node, checkmatch, INT2FIX(VM_CHECKMATCH_TYPE_CASE | VM_CHECKMATCH_ARRAY));
+    ADD_INSNL(cond_seq, line_node, branchif, l1);
+    return COMPILE_OK;
+}
+
+static int
 when_splat_vals(rb_iseq_t *iseq, LINK_ANCHOR *const cond_seq, const NODE *vals,
                 LABEL *l1, int only_special_literals, VALUE literals)
 {
@@ -5875,16 +5887,20 @@ when_splat_vals(rb_iseq_t *iseq, LINK_ANCHOR *const cond_seq, const NODE *vals,
             return COMPILE_NG;
         break;
       case NODE_SPLAT:
-        ADD_INSN (cond_seq, line_node, dup);
-        CHECK(COMPILE(cond_seq, "when splat", RNODE_SPLAT(vals)->nd_head));
-        ADD_INSN1(cond_seq, line_node, splatarray, Qfalse);
-        ADD_INSN1(cond_seq, line_node, checkmatch, INT2FIX(VM_CHECKMATCH_TYPE_CASE | VM_CHECKMATCH_ARRAY));
-        ADD_INSNL(cond_seq, line_node, branchif, l1);
+        CHECK(when_splat_array(iseq, cond_seq, RNODE_SPLAT(vals)->nd_head, line_node, l1));
         break;
-      case NODE_ARGSCAT:
+      case NODE_ARGSCAT: {
+        const NODE *body = RNODE_ARGSCAT(vals)->nd_body;
         CHECK(when_splat_vals(iseq, cond_seq, RNODE_ARGSCAT(vals)->nd_head, l1, only_special_literals, literals));
-        CHECK(when_splat_vals(iseq, cond_seq, RNODE_ARGSCAT(vals)->nd_body, l1, only_special_literals, literals));
+        if (nd_type_p(body, NODE_LIST)) {
+            CHECK(when_splat_vals(iseq, cond_seq, body, l1, only_special_literals, literals));
+        }
+        else {
+            const NODE *ary = nd_type_p(body, NODE_SPLAT) ? RNODE_SPLAT(body)->nd_head : body;
+            CHECK(when_splat_array(iseq, cond_seq, ary, body, l1));
+        }
         break;
+      }
       case NODE_ARGSPUSH:
         CHECK(when_splat_vals(iseq, cond_seq, RNODE_ARGSPUSH(vals)->nd_head, l1, only_special_literals, literals));
         ADD_INSN (cond_seq, line_node, dup);
@@ -5893,12 +5909,7 @@ when_splat_vals(rb_iseq_t *iseq, LINK_ANCHOR *const cond_seq, const NODE *vals,
         ADD_INSNL(cond_seq, line_node, branchif, l1);
         break;
       default:
-        ADD_INSN (cond_seq, line_node, dup);
-        CHECK(COMPILE(cond_seq, "when val", vals));
-        ADD_INSN1(cond_seq, line_node, splatarray, Qfalse);
-        ADD_INSN1(cond_seq, line_node, checkmatch, INT2FIX(VM_CHECKMATCH_TYPE_CASE | VM_CHECKMATCH_ARRAY));
-        ADD_INSNL(cond_seq, line_node, branchif, l1);
-        break;
+        UNKNOWN_NODE("when_splat_vals", vals, COMPILE_NG);
     }
     return COMPILE_OK;
 }
