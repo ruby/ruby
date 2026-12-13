@@ -2456,13 +2456,22 @@ class TestRactor < Test::Unit::TestCase
       # (test_first_ractor_new_settles_creator_mid_mark covers the other side.)  The local
       # disable rules out a collection started behind the assertion's back by the malloc
       # accounting of Ractor creation; unlike GC.disable it leaves the cycle running.
-      slots_before = GC.stat(:total_allocated_objects)
-      state_after_new = without_local_gc do
-        Ractor.new { Ractor.receive }
-        GC.latest_gc_info(:state)
+      # Page exhaustion in that window also advances the mark, and finishes it in one step
+      # when few pages were pooled.  That depends on the heap layout, so retry from a new
+      # mark: Ractor creation settling the mark would still fail every attempt.
+      attempts = 0
+      while true
+        attempts += 1
+        slots_before = GC.stat(:total_allocated_objects)
+        state_after_new = without_local_gc do
+          Ractor.new { Ractor.receive }
+          GC.latest_gc_info(:state)
+        end
+        creator_slots = GC.stat(:total_allocated_objects) - slots_before
+        break if state_after_new == :marking || attempts == 3
+        assert_equal :marking, start_local_incremental_major
       end
-      creator_slots = GC.stat(:total_allocated_objects) - slots_before
-      assert_equal :marking, state_after_new
+      assert_equal :marking, state_after_new, "after #{attempts} attempts"
       # Incremental marking still advances on page exhaustion inside that window, so the
       # assertion also needs Ractor creation to cost its creator far less than draining a
       # mark (~5_000 slots; measured 13).  Fail on the premise if that ever changes.
