@@ -736,6 +736,42 @@ p Foo::Bar
     end
   end
 
+  def test_autoload_removed_during_loaded_features_check
+    assert_separately([], <<~'RUBY')
+      m = Module.new
+      m.autoload(:A, "/nonexistent_autoload_uaf_test.rb")
+      removed = false
+      evil = Object.new
+      evil.define_singleton_method(:to_str) do
+        unless removed
+          removed = true
+          m.send(:remove_const, :A)
+        end
+        "/unrelated_feature.rb"
+      end
+      $LOADED_FEATURES << evil
+      assert_raise(NameError) { m::A }
+
+      # Re-registering a different autoload during #to_str must not load the removed one.
+      m2 = Module.new
+      m2.autoload(:B, "/nonexistent_old_autoload_target.rb")
+      swapped = false
+      evil2 = Object.new
+      evil2.define_singleton_method(:to_str) do
+        unless swapped
+          swapped = true
+          m2.send(:remove_const, :B)
+          m2.autoload(:B, "/nonexistent_new_autoload_target.rb")
+        end
+        "/unrelated_feature2.rb"
+      end
+      $LOADED_FEATURES << evil2
+      assert_raise(NameError) { m2::B }
+      err = assert_raise(LoadError) { m2::B }
+      assert_include(err.message, "/nonexistent_new_autoload_target.rb")
+    RUBY
+  end
+
   private
 
   def assert_separately(*args, **kwargs)
