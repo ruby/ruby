@@ -1673,8 +1673,12 @@ rb_str_tmp_frozen_acquire(VALUE orig)
 VALUE
 rb_str_no_gvl_safe_acquire(VALUE orig)
 {
-    if (OBJ_FROZEN_RAW(orig) && !STR_EMBED_P(orig)) return orig;
-    if (STR_SHARED_P(orig) && !STR_EMBED_P(RSTRING(orig)->as.heap.aux.shared)) return rb_str_tmp_frozen_acquire(orig);
+    bool embedded_root = STR_SHARED_P(orig) && STR_EMBED_P(RSTRING(orig)->as.heap.aux.shared);
+
+    if (OBJ_FROZEN_RAW(orig) && !STR_EMBED_P(orig) && !embedded_root) return orig;
+    if (STR_SHARED_P(orig) && !embedded_root && !STR_EMBEDDABLE_P(RSTRING_LEN(orig), 1)) {
+        return rb_str_tmp_frozen_acquire(orig);
+    }
 
     VALUE str = str_alloc_heap(0);
     OBJ_FREEZE(str);
