@@ -3883,10 +3883,12 @@ retry:;
 }
 
 /**
- * Compile a call node into the given iseq.
+ * Compile a call with its receiver on the stack, leaving the method's return
+ * value on top. For an assignment expression, the caller can reserve a slot
+ * below the receiver to preserve the assigned value.
  */
 static void
-pm_compile_call(rb_iseq_t *iseq, const pm_call_node_t *call_node, LINK_ANCHOR *const ret, bool popped, pm_scope_node_t *scope_node, ID method_id, LABEL *start)
+pm_compile_call(rb_iseq_t *iseq, const pm_call_node_t *call_node, LINK_ANCHOR *const ret, bool keep_assigned_value, pm_scope_node_t *scope_node, ID method_id, LABEL *start)
 {
     const pm_location_t *message_loc = &call_node->message_loc;
     if (message_loc->length == 0) message_loc = &call_node->base.location;
@@ -3981,7 +3983,7 @@ pm_compile_call(rb_iseq_t *iseq, const pm_call_node_t *call_node, LINK_ANCHOR *c
         flags |= VM_CALL_FCALL;
     }
 
-    if (!popped && PM_NODE_FLAG_P(call_node, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE)) {
+    if (keep_assigned_value) {
         if (flags & VM_CALL_ARGS_BLOCKARG) {
             PUSH_INSN1(ret, location, topn, INT2FIX(1));
             if (flags & VM_CALL_ARGS_SPLAT) {
@@ -4068,11 +4070,6 @@ pm_compile_call(rb_iseq_t *iseq, const pm_call_node_t *call_node, LINK_ANCHOR *c
         PUSH_LABEL(ret, end_label);
     }
 
-    if (PM_NODE_FLAG_P(call_node, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE) && !popped) {
-        PUSH_INSN(ret, location, pop);
-    }
-
-    if (popped) PUSH_INSN(ret, location, pop);
     ISEQ_COMPILE_DATA(iseq)->current_block = previous_block;
 }
 
@@ -4679,7 +4676,8 @@ pm_compile_defined_expr0(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_l
                 const pm_call_node_t *receiver = (const pm_call_node_t *) cast->receiver;
                 ID method_id = pm_constant_id_lookup(scope_node, receiver->name);
 
-                pm_compile_call(iseq, receiver, ret, popped, scope_node, method_id, NULL);
+                // The next lookup uses the method's return value, including for a setter.
+                pm_compile_call(iseq, receiver, ret, false, scope_node, method_id, NULL);
             }
             else {
                 pm_compile_defined_expr0(iseq, cast->receiver, node_location, ret, popped, scope_node, true, lfinish, false);
@@ -7693,7 +7691,8 @@ pm_compile_call_node(rb_iseq_t *iseq, const pm_call_node_t *node, LINK_ANCHOR *c
       }
     }
 
-    if (PM_NODE_FLAG_P(node, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE) && !popped) {
+    bool keep_assigned_value = !popped && PM_NODE_FLAG_P(node, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE);
+    if (keep_assigned_value) {
         PUSH_INSN(ret, location, putnil);
     }
 
@@ -7718,7 +7717,8 @@ pm_compile_call_node(rb_iseq_t *iseq, const pm_call_node_t *node, LINK_ANCHOR *c
         }
     }
 
-    pm_compile_call(iseq, node, ret, popped, scope_node, method_id, start);
+    pm_compile_call(iseq, node, ret, keep_assigned_value, scope_node, method_id, start);
+    if (popped || keep_assigned_value) PUSH_INSN(ret, location, pop);
     return;
 }
 
