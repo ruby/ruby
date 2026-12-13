@@ -2462,11 +2462,7 @@ module FileUtils
     end
 
     def descendant_directory?(descendant, ascendant)
-      if File::FNM_SYSCASE.nonzero?
-        File.expand_path(File.dirname(descendant)).casecmp(File.expand_path(ascendant)) == 0
-      else
-        File.expand_path(File.dirname(descendant)) == File.expand_path(ascendant)
-      end
+      File.identical?(File.dirname(descendant), ascendant)
     end
   end   # class Entry_
 
