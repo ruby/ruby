@@ -1685,6 +1685,18 @@ dummy
       assert_locations(node.children[-1].children[1].children[0].children[1].locations, [[1, 16, 1, 22], [1, 16, 1, 17]])
     end
 
+    def test_splat_concat_locations
+      node = ast_parse("f(*[a: 1], 2, *[3])")
+      args = node.children.last.children[1]
+      assert_locations(args.locations, [[1, 2, 1, 18]])
+      assert_locations(args.children.last.locations, [[1, 11, 1, 18]])
+
+      node = ast_parse("f(*[a: 1], *[2], *[3])")
+      args = node.children.last.children[1]
+      assert_locations(args.locations, [[1, 2, 1, 21]])
+      assert_locations(args.children.last.locations, [[1, 12, 1, 21]])
+    end
+
     def test_super_locations
       node = ast_parse("super 1")
       assert_locations(node.children[-1].locations, [[1, 0, 1, 7], [1, 0, 1, 5], nil, nil])

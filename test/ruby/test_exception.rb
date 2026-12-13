@@ -690,6 +690,25 @@ end.join
     end
   end
 
+  def test_rescue_splat_short_circuit
+    result = begin
+      raise TypeError
+    rescue TypeError, *[a: raise("late")]
+      :rescued
+    end
+    assert_equal(:rescued, result)
+  end
+
+  def test_rescue_splat_evaluates_the_whole_array
+    classes = []
+    log = []
+    begin
+      raise TypeError
+    rescue *classes, *[TypeError, log << :inner], log << :outer
+    end
+    assert_equal([:inner], log)
+  end
+
   def m
     m(&->{return 0})
     42

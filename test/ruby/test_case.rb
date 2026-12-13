@@ -78,6 +78,34 @@ class TestCase < Test::Unit::TestCase
     end
   end
 
+  def test_when_splat_short_circuit
+    assert_equal(:hit, (case; when true, *[a: raise("late")] then :hit; end))
+    assert_equal(:hit, (case; when *[a: 1], raise("late") then :hit; end))
+    assert_equal(:hit, (case 1; when 1, *[a: raise("late")] then :hit; end))
+  end
+
+  def test_when_splat_evaluates_the_whole_array
+    values = []
+    log = []
+    case
+    when *values, *[true, log << :inner], log << :outer
+    end
+    assert_equal([:inner], log)
+
+    log.clear
+    case 1
+    when 0, *[1, log << :inner], log << :outer
+    end
+    assert_equal([:inner], log)
+  end
+
+  def test_array_after_when_splat_is_one_condition
+    empty = []
+    assert_equal(:hit, (case; when *empty, [*empty] then :hit; end))
+    assert_equal(:hit, (case []; when *empty, [*empty] then :hit; end))
+    assert_nil(case 1; when *empty, [1] then :hit; end)
+  end
+
   def test_deoptimization
     assert_in_out_err(['-e', <<-EOS], '', %w[42], [])
       class Symbol; undef ===; def ===(o); p 42; true; end; end; case :foo; when :foo; end
