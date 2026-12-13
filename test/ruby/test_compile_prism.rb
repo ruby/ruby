@@ -94,6 +94,11 @@ module Prism
 
     Z = 1
 
+    def test_defined_with_writer_as_receiver
+      compare_instruction_sequences("target = nil; defined?(not target.value = 1)")
+      compare_instruction_sequences("target = nil; defined?(not target[0] = 1)")
+    end
+
     def test_DefinedNode
       assert_prism_eval("defined? nil")
       assert_prism_eval("defined? self")
