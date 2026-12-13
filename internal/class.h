@@ -228,7 +228,7 @@ static inline void RCLASSEXT_SET_INCLUDER(rb_classext_t *ext, VALUE klass, VALUE
 
 // Superclasses can't be changed after initialization
 #define RCLASS_SUPERCLASS_DEPTH(c) (RCLASS_EXT_PRIME(c)->superclass_depth)
-#define RCLASS_SUPERCLASSES(c) (RCLASS_EXT_PRIME(c)->superclasses)
+#define RCLASS_SUPERCLASSES(c) ((VALUE *)rbimpl_atomic_ptr_load((void **)&RCLASS_EXT_PRIME(c)->superclasses, RBIMPL_ATOMIC_ACQUIRE))
 #define RCLASS_SUPERCLASSES_WITH_SELF_P(c) (RCLASS_EXT_PRIME(c)->superclasses_with_self)
 
 // Ruby Box doesn't make changes on these refined_class/attached_object/includer
@@ -757,8 +757,9 @@ RCLASS_WRITE_SUPERCLASSES(VALUE klass, size_t depth, VALUE *superclasses, bool w
 
     rb_classext_t *ext = RCLASS_EXT_PRIME(klass);
     RCLASSEXT_SUPERCLASS_DEPTH(ext) = depth;
-    RCLASSEXT_SUPERCLASSES(ext) = superclasses;
     RCLASSEXT_SUPERCLASSES_WITH_SELF(ext) = with_self;
+    // Another Ractor may read the array as soon as it sees the pointer.
+    rbimpl_atomic_ptr_store((volatile void **)&RCLASSEXT_SUPERCLASSES(ext), superclasses, RBIMPL_ATOMIC_RELEASE);
 }
 
 static inline void

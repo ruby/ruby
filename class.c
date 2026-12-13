@@ -826,12 +826,16 @@ rb_class_update_superclasses(VALUE klass)
     }
 
     super_depth = RCLASS_SUPERCLASS_DEPTH(super);
-    if (RCLASS_SUPERCLASSES_WITH_SELF_P(super)) {
-        superclasses = RCLASS_SUPERCLASSES(super);
-    }
-    else {
-        superclasses = class_superclasses_including_self(super);
-        RCLASS_WRITE_SUPERCLASSES(super, super_depth, superclasses, true);
+    // super may already be visible to other Ractors, which can also be
+    // replacing its array here.
+    RB_VM_LOCKING() {
+        if (RCLASS_SUPERCLASSES_WITH_SELF_P(super)) {
+            superclasses = RCLASS_SUPERCLASSES(super);
+        }
+        else {
+            superclasses = class_superclasses_including_self(super);
+            RCLASS_WRITE_SUPERCLASSES(super, super_depth, superclasses, true);
+        }
     }
 
     size_t depth = super_depth == RCLASS_MAX_SUPERCLASS_DEPTH ? super_depth : super_depth + 1;
