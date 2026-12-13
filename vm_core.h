@@ -581,7 +581,7 @@ STATIC_ASSERT(sizeof_iseq_param_word, sizeof(union rb_iseq_param_word) == sizeof
 struct rb_iseq_constant_body {
     /* Fields read when pushing a frame for this iseq come first, so that a
      * call touches a single cache line of the body. */
-    VALUE *iseq_encoded; /* preceded by the `opt_table`, see iseq_param_opt_table() */
+    VALUE *iseq_encoded; /* preceded by the `opt_table`, see iseq_param_opt_table(), and followed by the mark bits, see ISEQ_MARK_BITS() */
     unsigned int stack_max; /* for stack overflow check */
     unsigned int local_table_size;
 
@@ -654,6 +654,7 @@ struct rb_iseq_constant_body {
     bool accesses_outer_variables : 1; // see rb_iseq_outer_variables()
     unsigned char node_ids_inline_size : 4; // 0 when the node id stream is out of line
     bool has_parent : 1; // allocated as a struct rb_iseq_body_and_parent_link
+    bool has_mark_bits : 1; // see ISEQ_MARK_BITS()
 
     /* Read with iseq_body_iseq_size() and friends. If any size doesn't fit, all of them are
      * in the tail of variable instead. */
@@ -664,10 +665,10 @@ struct rb_iseq_constant_body {
     unsigned int icvarc_size_packed : ISEQ_ICVARC_SIZE_BITS;
     unsigned int ci_size_packed : ISEQ_CI_SIZE_BITS;
 
-    union {
-        iseq_bits_t * list; /* Find references for GC */
-        iseq_bits_t single;
-    } mark_bits;
+    // Hash of the source this iseq was compiled from, or 0 if it is
+    // unavailable. A computed hash of 0 is remapped to another value, so
+    // 0 never denotes a real hash.
+    uint64_t source_hash;
 
 #if USE_YJIT || USE_ZJIT
     // Function pointer for JIT code on jit_exec_exception()
@@ -681,21 +682,12 @@ struct rb_iseq_constant_body {
     // Used to estimate how frequently this ISEQ gets called
     unsigned int yjit_calls_at_interv;
 #endif
-
-    // Hash of the source this iseq was compiled from, or 0 if it is
-    // unavailable. A computed hash of 0 is remapped to another value, so
-    // 0 never denotes a real hash.
-    uint64_t source_hash;
 };
 
 #if defined(__linux__) || defined(__APPLE__)
-// It's best if `rb_iseq_constant_body` remains 224B or smaller, because
-// Ruby is very commonly used with jemalloc, whose next size class is 256B,
-// so going just 1B over 224 would increase memory usage by 32B per iseq.
-STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 224);
-// The flag bits and the ISEQ_*_BITS sizes must fit in the one word between variable and mark_bits.
+// The flag bits and the ISEQ_*_BITS sizes must fit in the one word between variable and source_hash.
 STATIC_ASSERT(iseq_body_flags_and_sizes,
-              offsetof(struct rb_iseq_constant_body, mark_bits) ==
+              offsetof(struct rb_iseq_constant_body, source_hash) ==
               offsetof(struct rb_iseq_constant_body, variable) + sizeof(void *) + sizeof(uint64_t));
 #endif
 
@@ -710,6 +702,12 @@ struct rb_iseq_body_and_parent_link {
     struct rb_iseq_constant_body body;
     struct rb_iseq_parent_link parent_link;
 };
+
+#if defined(__linux__) || defined(__APPLE__)
+// Ruby is very commonly used with jemalloc, whose size classes go 192B then 224B:
+// bodies with a parent link are the larger allocation, keep them at 192B or less.
+STATIC_ASSERT(sizeof_iseq_body_and_parent_link, sizeof(struct rb_iseq_body_and_parent_link) <= 192);
+#endif
 
 static inline size_t
 rb_iseq_constant_body_size(bool has_parent)

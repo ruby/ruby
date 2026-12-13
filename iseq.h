@@ -25,6 +25,12 @@ RUBY_EXTERN const int ruby_api_version[];
 #define ISEQ_MBITS_SET_P(buf, i) ((buf[(i) / ISEQ_MBITS_BITLENGTH] >> ((i) % ISEQ_MBITS_BITLENGTH)) & 0x1)
 #define ISEQ_MBITS_BUFLEN(size) roomof(size, ISEQ_MBITS_BITLENGTH)
 
+static inline iseq_bits_t *
+ISEQ_MARK_BITS(const struct rb_iseq_constant_body *body)
+{
+    return body->has_mark_bits ? (iseq_bits_t *)(body->iseq_encoded + iseq_body_iseq_size(body)) : NULL;
+}
+
 #define ISEQ_LVAR_STATE_BITS 2
 #define ISEQ_LVAR_STATES_PER_BYTE (CHAR_BIT / ISEQ_LVAR_STATE_BITS)
 #define ISEQ_LVAR_STATES_BUFLEN(size) roomof(size, ISEQ_LVAR_STATES_PER_BYTE)
@@ -198,13 +204,7 @@ struct iseq_compile_data {
 
     /* Mirror fields from ISEQ_BODY so they are accessible during iseq setup */
     unsigned int iseq_size;
-    VALUE *iseq_encoded; /* half-encoded iseq (insn addr and operands) */
-    bool is_single_mark_bit; /* identifies whether mark bits are single or a list */
-
-    union {
-        iseq_bits_t * list; /* Find references for GC */
-        iseq_bits_t single;
-    } mark_bits;
+    VALUE *iseq_encoded; /* half-encoded iseq (insn addr and operands), NULL unless it has mark bits */
 
     /* GC is not needed */
     struct iseq_label_data *start_label;
@@ -301,8 +301,8 @@ RUBY_SYMBOL_EXPORT_BEGIN
 VALUE rb_iseq_compile_node(rb_iseq_t *iseq, const NODE *node);
 VALUE rb_iseq_compile_callback(rb_iseq_t *iseq, const struct rb_iseq_new_with_callback_callback_func * ifunc);
 VALUE *rb_iseq_original_iseq(const rb_iseq_t *iseq);
-VALUE *rb_iseq_encoded_alloc(const struct rb_iseq_constant_body *body, unsigned int iseq_size, bool zero);
-void rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encoded, unsigned int iseq_size);
+VALUE *rb_iseq_encoded_alloc(const struct rb_iseq_constant_body *body, unsigned int iseq_size, bool mark_bits);
+void rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encoded, unsigned int iseq_size, bool mark_bits);
 ID *rb_iseq_local_table_alloc(unsigned int size, unsigned int kw_default_values_size);
 void rb_iseq_local_table_reserve_kw_default_values(struct rb_iseq_constant_body *body, unsigned int kw_default_values_size);
 void rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc,

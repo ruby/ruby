@@ -192,12 +192,6 @@ rb_iseq_local_hooks(const rb_iseq_t *iseq, rb_ractor_t *r, bool create)
     return hook_list;
 }
 
-static bool
-iseq_mark_bits_allocated_p(const struct rb_iseq_constant_body *body)
-{
-    return ISEQ_MBITS_BUFLEN(iseq_body_iseq_size(body)) > 1 && body->mark_bits.list;
-}
-
 static inline unsigned int
 iseq_insn_info_index_size(const struct rb_iseq_constant_body *body)
 {
@@ -210,21 +204,31 @@ iseq_param_ext_size(bool keyword)
     return keyword ? sizeof(struct rb_iseq_parameters_and_keyword) : sizeof(struct rb_iseq_parameters);
 }
 
+STATIC_ASSERT(iseq_bits_fit_in_value, sizeof(iseq_bits_t) == sizeof(VALUE));
+
+static size_t
+iseq_encoded_alloc_size(const struct rb_iseq_constant_body *body, unsigned int iseq_size, bool mark_bits)
+{
+    return iseq_opt_table_size(body) + iseq_size + (mark_bits ? ISEQ_MBITS_BUFLEN(iseq_size) : 0);
+}
+
+/* Only the mark bits are zeroed: the GC reads an instruction slot only once
+ * its bit is set, and nothing else reads them before the iseq is executable. */
 VALUE *
-rb_iseq_encoded_alloc(const struct rb_iseq_constant_body *body, unsigned int iseq_size, bool zero)
+rb_iseq_encoded_alloc(const struct rb_iseq_constant_body *body, unsigned int iseq_size, bool mark_bits)
 {
     unsigned int opt_table_size = iseq_opt_table_size(body);
-    VALUE *buf = zero ? ZALLOC_N(VALUE, opt_table_size + iseq_size) : ALLOC_N(VALUE, opt_table_size + iseq_size);
-    return buf + opt_table_size;
+    VALUE *iseq_encoded = ALLOC_N(VALUE, iseq_encoded_alloc_size(body, iseq_size, mark_bits)) + opt_table_size;
+    if (mark_bits) MEMZERO(iseq_encoded + iseq_size, iseq_bits_t, ISEQ_MBITS_BUFLEN(iseq_size));
+    return iseq_encoded;
 }
 
 void
-rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encoded, unsigned int iseq_size)
+rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encoded, unsigned int iseq_size, bool mark_bits)
 {
     if (!iseq_encoded) return;
 
-    unsigned int opt_table_size = iseq_opt_table_size(body);
-    SIZED_FREE_N(iseq_encoded - opt_table_size, opt_table_size + iseq_size);
+    SIZED_FREE_N(iseq_encoded - iseq_opt_table_size(body), iseq_encoded_alloc_size(body, iseq_size, mark_bits));
 }
 
 ID *
@@ -286,15 +290,12 @@ rb_iseq_free(const rb_iseq_t *iseq)
 #if USE_ZJIT
         if (rb_zjit_enabled_p) rb_zjit_iseq_free(iseq);
 #endif
-        rb_iseq_encoded_free(body, body->iseq_encoded, iseq_body_iseq_size(body));
+        rb_iseq_encoded_free(body, body->iseq_encoded, iseq_body_iseq_size(body), body->has_mark_bits);
         iseq_insn_info_free(body);
         ruby_xfree_sized(body->is_entries, ISEQ_IS_BYTESIZE(body));
         SIZED_FREE_N(body->call_data, iseq_body_ci_size(body));
         if (body->catch_table) {
             ruby_xfree_sized(body->catch_table, iseq_catch_table_bytes(body->catch_table->size));
-        }
-        if (iseq_mark_bits_allocated_p(body)) {
-            SIZED_FREE_N(body->mark_bits.list, ISEQ_MBITS_BUFLEN(iseq_body_iseq_size(body)));
         }
 
         ISEQ_ORIGINAL_ISEQ_CLEAR(iseq);
@@ -488,16 +489,11 @@ rb_iseq_mark_and_move_each_compile_data_value(const struct rb_gc_mark_ctx *ctx, 
     size = compile_data->iseq_size;
     code = compile_data->iseq_encoded;
 
-    // Embedded VALUEs
-    if (compile_data->mark_bits.list) {
-        if(compile_data->is_single_mark_bit) {
-            iseq_scan_bits(ctx, 0, compile_data->mark_bits.single, code, original_iseq);
-        }
-        else {
-            for (unsigned int i = 0; i < ISEQ_MBITS_BUFLEN(size); i++) {
-                iseq_bits_t bits = compile_data->mark_bits.list[i];
-                iseq_scan_bits(ctx, i, bits, code, original_iseq);
-            }
+    // Embedded VALUEs, followed by their mark bits until iseq_set_sequence() hands them to the body
+    if (code) {
+        const iseq_bits_t *mark_bits = (iseq_bits_t *)(code + size);
+        for (unsigned int i = 0; i < ISEQ_MBITS_BUFLEN(size); i++) {
+            iseq_scan_bits(ctx, i, mark_bits[i], code, original_iseq);
         }
     }
 }
@@ -531,15 +527,10 @@ rb_iseq_mark_and_move_each_body_value(const struct rb_gc_mark_ctx *ctx, const rb
     }
 
     // Embedded VALUEs
-    if (body->mark_bits.list) {
-        if (ISEQ_MBITS_BUFLEN(size) == 1) {
-            iseq_scan_bits(ctx, 0, body->mark_bits.single, code, original_iseq);
-        }
-        else {
-            for (unsigned int i = 0; i < ISEQ_MBITS_BUFLEN(size); i++) {
-                iseq_bits_t bits = body->mark_bits.list[i];
-                iseq_scan_bits(ctx, i, bits, code, original_iseq);
-            }
+    const iseq_bits_t *mark_bits = ISEQ_MARK_BITS(body);
+    if (mark_bits) {
+        for (unsigned int i = 0; i < ISEQ_MBITS_BUFLEN(size); i++) {
+            iseq_scan_bits(ctx, i, mark_bits[i], code, original_iseq);
         }
     }
 }
@@ -856,15 +847,12 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
         size += rb_iseq_constant_body_size(body->has_parent);
         if (body->sizes_overflowed) size += sizeof(struct rb_iseq_variable_with_sizes);
         else if (body->variable) size += sizeof(struct rb_iseq_variable);
-        size += (iseq_opt_table_size(body) + iseq_body_iseq_size(body)) * sizeof(VALUE);
+        size += iseq_encoded_alloc_size(body, iseq_body_iseq_size(body), body->has_mark_bits) * sizeof(VALUE);
         size += iseq_insn_info_memsize(body);
         size += body->local_table_size * sizeof(ID); // body->local_table
         size += iseq_kw_default_values_size(body) * sizeof(VALUE);
         if (!ISEQ_LVAR_STATES_EMBED_P(body->local_table_size) && body->lvar_states.list) {
             size += ISEQ_LVAR_STATES_BUFLEN(body->local_table_size) * sizeof(uint8_t);
-        }
-        if (iseq_mark_bits_allocated_p(body)) {
-            size += ISEQ_MBITS_BUFLEN(iseq_body_iseq_size(body)) * ISEQ_MBITS_SIZE;
         }
         if (body->catch_table) {
             size += iseq_catch_table_bytes(body->catch_table->size);

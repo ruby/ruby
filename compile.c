@@ -2519,9 +2519,34 @@ get_cvar_ic_value(rb_iseq_t *iseq,ID id)
     dump_disasm_list_with_cursor(FIRST_ELEMENT(anchor), list, dest)
 
 #define BADINSN_ERROR \
-    (rb_iseq_encoded_free(ISEQ_BODY(iseq), generated_iseq, generated_iseq_size), \
+    (iseq_set_sequence_free(iseq, generated_iseq, generated_iseq_size, need_mark_bits), \
      BADINSN_DUMP(anchor, list, NULL), \
      COMPILE_ERROR)
+
+static void
+iseq_set_sequence_free(rb_iseq_t *iseq, VALUE *generated_iseq, unsigned int size, bool mark_bits)
+{
+    ISEQ_COMPILE_DATA(iseq)->iseq_encoded = NULL;
+    rb_iseq_encoded_free(ISEQ_BODY(iseq), generated_iseq, size, mark_bits);
+}
+
+/* Must match the operands iseq_set_sequence() sets a mark bit for. */
+static bool
+insn_has_markable_operand(const INSN *iobj)
+{
+    const char *types = insn_op_types(iobj->insn_id);
+    for (int j = 0; types[j]; j++) {
+        switch (types[j]) {
+          case TS_CDHASH:
+            return true;
+          case TS_ISEQ:
+          case TS_VALUE:
+            if (!SPECIAL_CONST_P(OPERAND_AT(iobj, j))) return true;
+            break;
+        }
+    }
+    return false;
+}
 
 static int
 fix_sp_depth(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
@@ -2746,6 +2771,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     long data = 0;
 
     int insn_num, code_index, insns_info_index, sp = 0;
+    bool need_mark_bits = false;
     VALUE ic_site_buf = 0;
     unsigned int ic_site_count = 0, ic_site_cursor = 0;
     struct ic_site *ic_sites = ALLOCV_N(struct ic_site, ic_site_buf, ISEQ_COMPILE_DATA(iseq)->ic_size);
@@ -2763,6 +2789,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                 /* update sp */
                 sp = calc_sp_depth(sp, iobj);
                 insn_num++;
+                if (!need_mark_bits) need_mark_bits = insn_has_markable_operand(iobj);
                 if (iobj->insn_id == BIN(opt_getconstant_path)) {
                     if (UNLIKELY(ic_site_count >= ISEQ_COMPILE_DATA(iseq)->ic_size)) {
                         COMPILE_ERROR(iseq, iobj->insn_info.line_no,
@@ -2834,7 +2861,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
 
     /* make instruction sequence */
     const int generated_iseq_size = code_index;
-    generated_iseq = rb_iseq_encoded_alloc(body, code_index, false);
+    generated_iseq = rb_iseq_encoded_alloc(body, code_index, need_mark_bits);
 
     VALUE insns_info_buf;
     insns_info = ALLOCV_N(struct iseq_insn_info_entry, insns_info_buf, insn_num);
@@ -2862,28 +2889,10 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     }
     ISEQ_COMPILE_DATA(iseq)->ci_index = 0;
 
-    // Calculate the bitmask buffer size.
-    // Round the generated_iseq size up to the nearest multiple
-    // of the number of bits in an unsigned long.
+    iseq_bits_t *mark_offset_bits = need_mark_bits ? (iseq_bits_t *)(generated_iseq + generated_iseq_size) : NULL;
 
-    // Allocate enough room for the bitmask list
-    iseq_bits_t * mark_offset_bits;
-    int code_size = code_index;
-
-    bool needs_bitmap = false;
-
-    const size_t mark_offset_bits_size = ISEQ_MBITS_BUFLEN(code_index);
-    if (mark_offset_bits_size == 1) {
-        mark_offset_bits = &ISEQ_COMPILE_DATA(iseq)->mark_bits.single;
-        ISEQ_COMPILE_DATA(iseq)->is_single_mark_bit = true;
-    }
-    else {
-        mark_offset_bits = ZALLOC_N(iseq_bits_t, mark_offset_bits_size);
-        ISEQ_COMPILE_DATA(iseq)->mark_bits.list = mark_offset_bits;
-        ISEQ_COMPILE_DATA(iseq)->is_single_mark_bit = false;
-    }
-
-    ISEQ_COMPILE_DATA(iseq)->iseq_encoded = (void *)generated_iseq;
+    /* Without mark bits there is nothing for the GC to see. */
+    ISEQ_COMPILE_DATA(iseq)->iseq_encoded = need_mark_bits ? generated_iseq : NULL;
     ISEQ_COMPILE_DATA(iseq)->iseq_size = code_index;
 
     list = FIRST_ELEMENT(anchor);
@@ -2931,7 +2940,6 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                             generated_iseq[code_index + 1 + j] = map;
                             ISEQ_MBITS_SET(mark_offset_bits, code_index + 1 + j);
                             RB_OBJ_WRITTEN(iseq, Qundef, map);
-                            needs_bitmap = true;
                             break;
                         }
                       case TS_LINDEX:
@@ -2947,7 +2955,6 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                             if (!SPECIAL_CONST_P(v)) {
                                 RB_OBJ_WRITTEN(iseq, Qundef, v);
                                 ISEQ_MBITS_SET(mark_offset_bits, code_index + 1 + j);
-                                needs_bitmap = true;
                             }
                             break;
                         }
@@ -3061,10 +3068,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                     }
                     else if (diff < 0) {
                         int label_no = adjust->label ? adjust->label->label_no : -1;
-                        rb_iseq_encoded_free(body, generated_iseq, generated_iseq_size);
-                        if (ISEQ_MBITS_BUFLEN(code_size) > 1) {
-                            SIZED_FREE_N(mark_offset_bits, ISEQ_MBITS_BUFLEN(code_index));
-                        }
+                        iseq_set_sequence_free(iseq, generated_iseq, generated_iseq_size, need_mark_bits);
                         debug_list(anchor, list);
                         COMPILE_ERROR(iseq, adjust->line_no,
                                       "iseq_set_sequence: adjust bug to %d %d < %d",
@@ -3081,23 +3085,12 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
         list = list->next;
     }
 
+    RUBY_ASSERT(code_index == generated_iseq_size);
+    ISEQ_COMPILE_DATA(iseq)->iseq_encoded = NULL;
     body->iseq_encoded = (void *)generated_iseq;
     rb_iseq_set_iseq_size(iseq, code_index);
+    body->has_mark_bits = need_mark_bits;
     body->stack_max = stack_max;
-
-    if (ISEQ_COMPILE_DATA(iseq)->is_single_mark_bit) {
-        body->mark_bits.single = ISEQ_COMPILE_DATA(iseq)->mark_bits.single;
-    }
-    else {
-        if (needs_bitmap) {
-            body->mark_bits.list = mark_offset_bits;
-        }
-        else {
-            body->mark_bits.list = NULL;
-            ISEQ_COMPILE_DATA(iseq)->mark_bits.list = NULL;
-            SIZED_FREE_N(mark_offset_bits, mark_offset_bits_size);
-        }
-    }
 
     rb_iseq_insn_info_setup(body, insns_info, positions, insns_info_index, node_ids, node_ids_size);
     ALLOCV_END(node_ids_buf);
@@ -12886,7 +12879,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 27
+#define IBF_DEVEL_VERSION 28
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -13539,31 +13532,30 @@ ibf_load_insns_info(const struct ibf_load *load, struct rb_iseq_constant_body *b
     rb_iseq_insn_info_setup(body, info->entries, info->positions, info->size, node_ids, node_ids_size);
 }
 
+static void
+ibf_load_set_mark_bit(iseq_bits_t *mark_bits, unsigned int code_index)
+{
+    if (!mark_bits) rb_raise(rb_eRuntimeError, "operand needs marking but the iseq has no mark bits");
+    ISEQ_MBITS_SET(mark_bits, code_index);
+}
+
 static VALUE *
 ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecode_offset, ibf_offset_t bytecode_size, unsigned int iseq_size,
-              ibf_offset_t insns_info_body_offset)
+              bool has_mark_bits, ibf_offset_t insns_info_body_offset)
 {
     VALUE iseqv = (VALUE)iseq;
     unsigned int code_index;
     ibf_offset_t reading_pos = bytecode_offset;
     struct rb_iseq_constant_body *load_body = ISEQ_BODY(iseq);
-    VALUE *code = rb_iseq_encoded_alloc(load_body, iseq_size, true);
+    VALUE *code = rb_iseq_encoded_alloc(load_body, iseq_size, has_mark_bits);
 
     struct rb_call_data *cd_entries = load_body->call_data;
 
     load_body->iseq_encoded = code;
     rb_iseq_set_iseq_size(iseq, iseq_size);
+    load_body->has_mark_bits = has_mark_bits;
 
-    iseq_bits_t * mark_offset_bits;
-    if (ISEQ_MBITS_BUFLEN(iseq_size) == 1) {
-        load_body->mark_bits.single = 0;
-        mark_offset_bits = &load_body->mark_bits.single;
-    }
-    else {
-        load_body->mark_bits.list = ZALLOC_N(iseq_bits_t, ISEQ_MBITS_BUFLEN(iseq_size));
-        mark_offset_bits = load_body->mark_bits.list;
-    }
-    bool needs_bitmap = false;
+    iseq_bits_t *mark_offset_bits = ISEQ_MARK_BITS(load_body);
 
     VALUE entries_buf, positions_buf;
     struct ibf_insn_info_builder insns_info = {
@@ -13590,8 +13582,7 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
                     code[code_index] = v;
                     if (!SPECIAL_CONST_P(v)) {
                         RB_OBJ_WRITTEN(iseqv, Qundef, v);
-                        ISEQ_MBITS_SET(mark_offset_bits, code_index);
-                        needs_bitmap = true;
+                        ibf_load_set_mark_bit(mark_offset_bits, code_index);
                     }
                     break;
                 }
@@ -13606,9 +13597,8 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
                     pinned_list_store(load->current_buffer->obj_list, (long)op, v);
 
                     code[code_index] = v;
-                    ISEQ_MBITS_SET(mark_offset_bits, code_index);
+                    ibf_load_set_mark_bit(mark_offset_bits, code_index);
                     RB_OBJ_WRITTEN(iseqv, Qundef, v);
-                    needs_bitmap = true;
                     break;
                 }
               case TS_ISEQ:
@@ -13618,8 +13608,7 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
                     code[code_index] = v;
                     if (!SPECIAL_CONST_P(v)) {
                         RB_OBJ_WRITTEN(iseqv, Qundef, v);
-                        ISEQ_MBITS_SET(mark_offset_bits, code_index);
-                        needs_bitmap = true;
+                        ibf_load_set_mark_bit(mark_offset_bits, code_index);
                     }
                     break;
                 }
@@ -13670,11 +13659,6 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
         if (insn_len(insn) != op_index+1) {
             rb_raise(rb_eRuntimeError, "operand size mismatch");
         }
-    }
-
-    if (!needs_bitmap) {
-        SIZED_FREE_N(load_body->mark_bits.list, ISEQ_MBITS_BUFLEN(iseq_size));
-        load_body->mark_bits.list = NULL;
     }
 
     RUBY_ASSERT(code_index == iseq_size);
@@ -14116,6 +14100,7 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     ibf_dump_header_field(&header, iseq_body_iseq_size(body));
     ibf_dump_header_field(&header, IBF_BODY_OFFSET(bytecode_offset));
     ibf_dump_header_field(&header, bytecode_size);
+    ibf_dump_header_optional(&header, body->has_mark_bits);
     ibf_dump_header_optional(&header, param_flags);
     ibf_dump_header_optional(&header, iseq_param_size(body));
     ibf_dump_header_optional(&header, iseq_param_lead_num(body));
@@ -14228,6 +14213,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     const unsigned int iseq_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
     const ibf_offset_t bytecode_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
     const ibf_offset_t bytecode_size = (ibf_offset_t)ibf_load_small_value(load, &reading_pos);
+    const bool has_mark_bits = (bool)ibf_load_header_optional(load, &reading_pos, &present);
     const unsigned int param_flags = (unsigned int)ibf_load_header_optional(load, &reading_pos, &present);
     const unsigned int param_size = (unsigned int)ibf_load_header_optional(load, &reading_pos, &present);
     const int param_lead_num = (int)ibf_load_header_optional(load, &reading_pos, &present);
@@ -14403,7 +14389,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     }
     rb_iseq_mandatory_only_iseq_set(iseq, mandatory_only_iseq);
 
-    ibf_load_code(load, iseq, bytecode_offset, bytecode_size, iseq_size, insns_info_body_offset);
+    ibf_load_code(load, iseq, bytecode_offset, bytecode_size, iseq_size, has_mark_bits, insns_info_body_offset);
     ibf_load_param_opt_table(load, load_body, param_opt_table_offset);
 
     rb_iseq_translate_threaded_code(iseq);
