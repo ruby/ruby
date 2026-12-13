@@ -558,12 +558,27 @@ w_unique(VALUE s, struct dump_arg *arg)
 
 static void w_object(VALUE,struct dump_arg*,int);
 
-static int
-hash_each(VALUE key, VALUE value, VALUE v)
+struct w_hash_arg {
+    struct dump_call_arg *arg;
+    size_t len;
+};
+
+static void
+w_hash_size_check(VALUE hash, size_t len)
 {
-    struct dump_call_arg *arg = (void *)v;
+    if (rb_hash_size_num(hash) != len) {
+        rb_raise(rb_eRuntimeError, "hash modified during dump");
+    }
+}
+
+static int
+w_hash_each(VALUE key, VALUE value, VALUE v)
+{
+    struct w_hash_arg *harg = (void *)v;
+    struct dump_call_arg *arg = harg->arg;
     w_object(key, arg->arg, arg->limit);
     w_object(value, arg->arg, arg->limit);
+    w_hash_size_check(arg->obj, harg->len);
     return ST_CONTINUE;
 }
 
@@ -1099,8 +1114,12 @@ w_object(VALUE obj, struct dump_arg *arg, int limit)
             else {
                 w_byte(TYPE_HASH_DEF, arg);
             }
-            w_long(rb_hash_size_num(obj), arg);
-            rb_hash_foreach(obj, hash_each, (st_data_t)&c_arg);
+            {
+                struct w_hash_arg harg = {&c_arg, rb_hash_size_num(obj)};
+                w_long(harg.len, arg);
+                w_hash_size_check(obj, harg.len);
+                rb_hash_foreach(obj, w_hash_each, (st_data_t)&harg);
+            }
             if (!NIL_P(RHASH_IFNONE(obj))) {
                 w_object(RHASH_IFNONE(obj), arg, limit);
             }
