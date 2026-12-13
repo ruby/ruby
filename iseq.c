@@ -2012,7 +2012,8 @@ remove_coverage_i(void *vstart, void *vend, size_t stride, void *data)
         void *ptr = rb_asan_poisoned_object_p(v);
         rb_asan_unpoison_object(v, false);
 
-        if (rb_obj_is_iseq(v)) {
+        // A failed ibf load can leave an iseq without a body.
+        if (rb_obj_is_iseq(v) && !FL_TEST_RAW(v, ISEQ_NOT_LOADED_YET)) {
             rb_iseq_t *iseq = (rb_iseq_t *)v;
             if (ISEQ_VARIABLE(iseq)) {
                 ISEQ_COVERAGE_SET(iseq, Qnil);
