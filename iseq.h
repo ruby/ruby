@@ -477,6 +477,7 @@ VALUE rb_iseq_defined_string(enum defined_type type);
 VALUE rb_iseq_local_variables(const rb_iseq_t *iseq);
 
 attr_index_t rb_estimate_iv_count(VALUE klass, const rb_iseq_t * initialize_iseq);
+struct rb_id_table rb_iseq_outer_variables(const rb_iseq_t *iseq);
 
 void rb_free_encoded_insn_data(void);
 

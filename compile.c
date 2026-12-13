@@ -1912,7 +1912,7 @@ iseq_block_param_id_p(const rb_iseq_t *iseq, ID id, int *pidx, int *plevel)
 }
 
 static void
-access_outer_variables(const rb_iseq_t *iseq, int level, ID id, bool write)
+access_outer_variables(const rb_iseq_t *iseq, int level, ID id)
 {
     int isolated_depth = ISEQ_COMPILE_DATA(iseq)->isolated_depth;
 
@@ -1925,23 +1925,8 @@ access_outer_variables(const rb_iseq_t *iseq, int level, ID id, bool write)
         }
     }
 
-    for (int i=0; i<level; i++) {
-        VALUE val;
-        struct rb_id_table *ovs = ISEQ_BODY(iseq)->outer_variables;
-
-        if (!ovs) {
-            ovs = ISEQ_BODY(iseq)->outer_variables = rb_id_table_create(0);
-        }
-
-        if (rb_id_table_lookup(ISEQ_BODY(iseq)->outer_variables, id, &val)) {
-            if (write && !val) {
-                rb_id_table_insert(ISEQ_BODY(iseq)->outer_variables, id, Qtrue);
-            }
-        }
-        else {
-            rb_id_table_insert(ISEQ_BODY(iseq)->outer_variables, id, RBOOL(write));
-        }
-
+    for (int i=0; i<level && ISEQ_COMPILE_DATA(iseq); i++) {
+        ISEQ_BODY(iseq)->accesses_outer_variables = true;
         iseq = ISEQ_BODY(iseq)->parent_iseq;
     }
 }
@@ -2009,7 +1994,7 @@ iseq_add_getlocal(rb_iseq_t *iseq, LINK_ANCHOR *const seq, const NODE *const lin
     else {
         ADD_INSN2(seq, line_node, getlocal, INT2FIX((idx) + VM_ENV_DATA_SIZE - 1), INT2FIX(level));
     }
-    if (level > 0) access_outer_variables(iseq, level, iseq_lvar_id(iseq, idx, level), Qfalse);
+    if (level > 0) access_outer_variables(iseq, level, iseq_lvar_id(iseq, idx, level));
 }
 
 static void
@@ -2022,7 +2007,7 @@ iseq_add_setlocal(rb_iseq_t *iseq, LINK_ANCHOR *const seq, const NODE *const lin
         ADD_INSN2(seq, line_node, setlocal, INT2FIX((idx) + VM_ENV_DATA_SIZE - 1), INT2FIX(level));
     }
     update_lvar_state(iseq, level, idx);
-    if (level > 0) access_outer_variables(iseq, level, iseq_lvar_id(iseq, idx, level), Qtrue);
+    if (level > 0) access_outer_variables(iseq, level, iseq_lvar_id(iseq, idx, level));
 }
 
 
@@ -10617,7 +10602,7 @@ compile_yield(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
     for (; tmp_iseq != ISEQ_BODY(iseq)->local_iseq; level++ ) {
         tmp_iseq = ISEQ_BODY(tmp_iseq)->parent_iseq;
     }
-    if (level > 0) access_outer_variables(iseq, level, rb_intern("yield"), true);
+    if (level > 0) access_outer_variables(iseq, level, rb_intern("yield"));
 
     return COMPILE_OK;
 }
@@ -12930,7 +12915,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 26
+#define IBF_DEVEL_VERSION 27
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -13988,75 +13973,6 @@ ibf_dump_ci_entries(struct ibf_dump *dump, const rb_iseq_t *iseq)
     return offset;
 }
 
-struct outer_variable_pair {
-    ID id;
-    VALUE name;
-    VALUE val;
-};
-
-struct outer_variable_list {
-    size_t num;
-    struct outer_variable_pair pairs[1];
-};
-
-static enum rb_id_table_iterator_result
-store_outer_variable(ID id, VALUE val, void *dump)
-{
-    struct outer_variable_list *ovlist = dump;
-    struct outer_variable_pair *pair = &ovlist->pairs[ovlist->num++];
-    pair->id = id;
-    pair->name = rb_id2str(id);
-    pair->val = val;
-    return ID_TABLE_CONTINUE;
-}
-
-static int
-outer_variable_cmp(const void *a, const void *b, void *arg)
-{
-    const struct outer_variable_pair *ap = (const struct outer_variable_pair *)a;
-    const struct outer_variable_pair *bp = (const struct outer_variable_pair *)b;
-
-    if (!ap->name) {
-        return -1;
-    }
-    else if (!bp->name) {
-        return 1;
-    }
-
-    return rb_str_cmp(ap->name, bp->name);
-}
-
-static ibf_offset_t
-ibf_dump_outer_variables(struct ibf_dump *dump, const rb_iseq_t *iseq)
-{
-    struct rb_id_table * ovs = ISEQ_BODY(iseq)->outer_variables;
-
-    ibf_offset_t offset = ibf_dump_pos(dump);
-
-    size_t size = ovs ? rb_id_table_size(ovs) : 0;
-    ibf_dump_write_small_value(dump, (VALUE)size);
-    if (size > 0) {
-        VALUE buff;
-        size_t buffsize =
-            rb_size_mul_add_or_raise(sizeof(struct outer_variable_pair), size,
-                                     offsetof(struct outer_variable_list, pairs),
-                                     rb_eArgError);
-        struct outer_variable_list *ovlist = RB_ALLOCV(buff, buffsize);
-        ovlist->num = 0;
-        rb_id_table_foreach(ovs, store_outer_variable, ovlist);
-        ruby_qsort(ovlist->pairs, size, sizeof(struct outer_variable_pair), outer_variable_cmp, NULL);
-        for (size_t i = 0; i < size; ++i) {
-            ID id = ovlist->pairs[i].id;
-            ID val = ovlist->pairs[i].val;
-            ibf_dump_write_small_value(dump, ibf_dump_id(dump, id));
-            ibf_dump_write_small_value(dump, val);
-        }
-        ALLOCV_END(buff);
-    }
-
-    return offset;
-}
-
 static ibf_offset_t
 ibf_dump_ic_entries(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
@@ -14137,29 +14053,6 @@ ibf_load_ci_entries(const struct ibf_load *load,
     }
 }
 
-static struct rb_id_table *
-ibf_load_outer_variables(const struct ibf_load * load, ibf_offset_t outer_variables_offset)
-{
-    ibf_offset_t reading_pos = outer_variables_offset;
-
-    struct rb_id_table *tbl = NULL;
-
-    size_t table_size = (size_t)ibf_load_small_value(load, &reading_pos);
-
-    if (table_size > 0) {
-        tbl = rb_id_table_create(table_size);
-    }
-
-    for (size_t i = 0; i < table_size; i++) {
-        ID key = ibf_load_id(load, (ID)ibf_load_small_value(load, &reading_pos));
-        VALUE value = ibf_load_small_value(load, &reading_pos);
-        if (!key) key = rb_make_temporary_id(i);
-        rb_id_table_insert(tbl, key, value);
-    }
-
-    return tbl;
-}
-
 static VALUE
 ibf_dump_location_label(struct ibf_dump *dump, const struct rb_iseq_constant_body *body)
 {
@@ -14210,7 +14103,6 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     const int local_iseq_index =            ibf_table_lookup(dump->iseq_table, (st_data_t)ISEQ_BODY(iseq)->local_iseq);
     const int mandatory_only_iseq_index =   ibf_dump_iseq(dump, ISEQ_MANDATORY_ONLY_ISEQ(iseq));
     const ibf_offset_t ci_entries_offset =  ibf_dump_ci_entries(dump, iseq);
-    const ibf_offset_t outer_variables_offset = ibf_dump_outer_variables(dump, iseq);
     const ibf_offset_t ic_entries_offset = ibf_dump_ic_entries(dump, iseq);
 
 #if IBF_ISEQ_ENABLE_LOCAL_BUFFER
@@ -14278,7 +14170,7 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     ibf_dump_header_field(&header, (VALUE)local_iseq_index + 1);
     ibf_dump_header_optional(&header, (VALUE)mandatory_only_iseq_index + 1);
     ibf_dump_header_field(&header, IBF_BODY_OFFSET(ci_entries_offset));
-    ibf_dump_header_field(&header, IBF_BODY_OFFSET(outer_variables_offset));
+    ibf_dump_header_optional(&header, body->accesses_outer_variables);
     ibf_dump_header_optional(&header, ISEQ_FLIP_CNT(iseq));
     ibf_dump_header_optional(&header, body->local_table_size);
     ibf_dump_header_optional(&header, body->ivc_size);
@@ -14391,7 +14283,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     const int local_iseq_index = (int)ibf_load_small_value_nullable(load, &reading_pos);
     const int mandatory_only_iseq_index = (int)ibf_load_header_optional(load, &reading_pos, &present) - 1;
     const ibf_offset_t ci_entries_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
-    const ibf_offset_t outer_variables_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_small_value(load, &reading_pos));
+    const bool accesses_outer_variables = ibf_load_header_optional(load, &reading_pos, &present);
     const rb_snum_t variable_flip_count = (rb_snum_t)ibf_load_header_optional(load, &reading_pos, &present);
     const unsigned int local_table_size = (unsigned int)ibf_load_header_optional(load, &reading_pos, &present);
 
@@ -14514,7 +14406,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
         load_body->is_entries       = NULL;
     }
                                       ibf_load_ci_entries(load, ci_entries_offset, ci_size, &load_body->call_data);
-    load_body->outer_variables      = ibf_load_outer_variables(load, outer_variables_offset);
+    load_body->accesses_outer_variables = accesses_outer_variables;
                                       ibf_load_ic_entries(load, ic_entries_offset, load_body);
     struct rb_iseq_param_keyword param_keyword = {0};
                                       ibf_load_param_keyword(load, param_keyword_offset, &param_keyword);

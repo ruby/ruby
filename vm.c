@@ -1562,7 +1562,7 @@ collect_outer_variable_names(ID id, VALUE val, void *ptr)
     }
     else {
         VALUE *store;
-        if (val == Qtrue /* write */) {
+        if (val /* write */) {
             store = &data->ary;
         }
         else {
@@ -1739,6 +1739,7 @@ proc_shared_outer_variables(struct rb_id_table *outer_variables, const char *mes
         .yield = false,
     };
     rb_id_table_foreach(outer_variables, collect_outer_variable_names, (void *)&data);
+    rb_id_table_free_items(outer_variables);
 
     if (data.ary != Qfalse) {
         VALUE str = rb_sprintf("can not %s because it accesses outer variables", message);
@@ -1800,8 +1801,9 @@ rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb
 
         VALUE read_only_variables = Qfalse;
 
-        if (ISEQ_BODY(iseq)->outer_variables) {
-            if (!proc_shared_outer_variables(ISEQ_BODY(iseq)->outer_variables, "make a Proc shareable", &read_only_variables, exception)) {
+        struct rb_id_table outer_variables = rb_iseq_outer_variables(iseq);
+        if (outer_variables.num > 0) {
+            if (!proc_shared_outer_variables(&outer_variables, "make a Proc shareable", &read_only_variables, exception)) {
                 if (chain) {
                     rb_ractor_error_chain_append(chain, "\n  from %"PRIsVALUE,
                                                  rb_ractor_error_chain_inspect(self, chain));

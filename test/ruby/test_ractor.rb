@@ -248,6 +248,26 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_shareable_proc_outer_variable_access_messages
+    a = b = 1
+    obj = Object.new
+    def obj.yield_in_block = Ractor.shareable_proc { proc { yield } }
+    def obj.write_and_yield(x) = Ractor.shareable_proc { [1].each { x = yield } }
+    accesses = "can not make a Proc shareable because it accesses outer variables"
+
+    assert_raise_with_message(Ractor::IsolationError, "#{accesses} (a).") { Ractor.shareable_proc { proc { a = 2 } } }
+    assert_raise_with_message(Ractor::IsolationError, "#{accesses} (a).") { Ractor.shareable_proc { b; proc { proc { a += 1 } } } }
+    assert_raise_with_message(Ractor::IsolationError, "#{accesses} (a).") { Ractor.shareable_proc { begin; raise; rescue; a = 2; end } }
+    assert_raise_with_message(Ractor::IsolationError, "#{accesses} (a).") { Ractor.shareable_proc { begin; ensure; a = 2; end } }
+    assert_raise_with_message(Ractor::IsolationError, "can not make a Proc shareable because it uses 'yield'.") { obj.yield_in_block {} }
+    assert_raise_with_message(Ractor::IsolationError, "#{accesses} (x) and uses 'yield'.") { obj.write_and_yield(1) {} }
+  end
+
+  def test_shareable_proc_nested_outer_variable_read
+    a = b = 1
+    assert_equal(2, Ractor.shareable_proc { proc { a + b }.call }.call)
+  end
+
   # A cref created by instance_exec on an unshareable receiver is published to other
   # Ractors through a method defined under it.  Another Ractor's cref may point at it
   # after the method is gone, so the owner's local GC must not free it.

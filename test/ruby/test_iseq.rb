@@ -1470,6 +1470,16 @@ class TestISeq < Test::Unit::TestCase
     assert_in_out_err([], "if []; else; a => [*, 42, *]; end")
   end
 
+  def test_serialize_outer_variable_access
+    iseq = RubyVM::InstructionSequence.compile(<<~'RUBY')
+      a = b = 1
+      [-> { Ractor.shareable_proc { proc { a } } }, -> { Ractor.shareable_proc { proc { b = 2 } } }]
+    RUBY
+    reader, writer = RubyVM::InstructionSequence.load_from_binary(iseq_to_binary(iseq)).eval
+    assert_predicate(reader.call, :frozen?)
+    assert_raise_with_message(Ractor::IsolationError, /accesses outer variables \(b\)/) { writer.call }
+  end
+
   def test_serialize_anonymous_outer_variables
     iseq = RubyVM::InstructionSequence.compile(<<~'RUBY')
       obj = Object.new

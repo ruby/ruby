@@ -653,6 +653,7 @@ struct rb_iseq_constant_body {
     bool prism : 1; // ISEQ was generated from prism compiler
     bool no_realpath : 1; // location.pathobj names no real file (ex: during eval)
     bool insns_info_packed : 1; // lines and events are in iseq_encoded, see VM_INSN_INLINE_INFO
+    bool accesses_outer_variables : 1; // see rb_iseq_outer_variables()
     unsigned char node_ids_inline_size : 4; // 0 when the node id stream is out of line
 #if USE_ZJIT
     BITFIELD(enum rb_iseq_cref_binding, cref_binding, 2);
@@ -662,8 +663,6 @@ struct rb_iseq_constant_body {
         iseq_bits_t * list; /* Find references for GC */
         iseq_bits_t single;
     } mark_bits;
-
-    struct rb_id_table *outer_variables;
 
 #if USE_YJIT || USE_ZJIT
     // Function pointer for JIT code on jit_exec_exception()

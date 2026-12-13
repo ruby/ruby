@@ -90,7 +90,7 @@ pm_iseq_add_getlocal(rb_iseq_t *iseq, LINK_ANCHOR *const seq, int line, int node
     else {
         ADD_ELEM(seq, (LINK_ELEMENT *) new_insn_body(iseq, line, node_id, BIN(getlocal), 2, INT2FIX((idx) + VM_ENV_DATA_SIZE - 1), INT2FIX(level)));
     }
-    if (level > 0) access_outer_variables(iseq, level, iseq_lvar_id(iseq, idx, level), Qfalse);
+    if (level > 0) access_outer_variables(iseq, level, iseq_lvar_id(iseq, idx, level));
 }
 
 static void
@@ -103,7 +103,7 @@ pm_iseq_add_setlocal(rb_iseq_t *iseq, LINK_ANCHOR *const seq, int line, int node
         ADD_ELEM(seq, (LINK_ELEMENT *) new_insn_body(iseq, line, node_id, BIN(setlocal), 2, INT2FIX((idx) + VM_ENV_DATA_SIZE - 1), INT2FIX(level)));
     }
     update_lvar_state(iseq, level, idx);
-    if (level > 0) access_outer_variables(iseq, level, iseq_lvar_id(iseq, idx, level), Qtrue);
+    if (level > 0) access_outer_variables(iseq, level, iseq_lvar_id(iseq, idx, level));
 }
 
 #define PUSH_GETLOCAL(seq, location, idx, level) \
@@ -8935,7 +8935,7 @@ pm_compile_yield_node(rb_iseq_t *iseq, const pm_yield_node_t *node, const pm_nod
         tmp_iseq = ISEQ_BODY(tmp_iseq)->parent_iseq;
     }
 
-    if (level > 0) access_outer_variables(iseq, level, rb_intern("yield"), true);
+    if (level > 0) access_outer_variables(iseq, level, rb_intern("yield"));
 }
 
 static void

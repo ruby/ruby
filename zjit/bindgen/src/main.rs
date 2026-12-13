@@ -345,6 +345,8 @@ fn main() {
         .allowlist_function("rb_zjit_local_id")
         .allowlist_function("rb_zjit_iseq_params")
         .allowlist_function("rb_id_table_lookup")
+        .allowlist_function("rb_id_table_free_items")
+        .allowlist_function("rb_iseq_outer_variables")
         .allowlist_function("rb_set_cfp_(pc|sp)")
         .allowlist_function("rb_c_method_tracing_currently_enabled")
         .allowlist_function("rb_zjit_method_tracing_currently_enabled")

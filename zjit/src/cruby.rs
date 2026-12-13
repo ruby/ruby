@@ -798,10 +798,9 @@ impl VALUE {
 
 pub type IseqParameters = rb_iseq_parameters;
 
-/// How a block iseq refers to a variable in an enclosing scope, as recorded in
-/// `ISEQ_BODY(blockiseq)->outer_variables`. `compile.c` aggregates accesses from
-/// nested blocks up the chain, and the same table backs `Ractor.shareable_proc`'s
-/// isolation checks.
+/// How a block iseq refers to a variable in an enclosing scope, as found by
+/// `rb_iseq_outer_variables()`, which also looks into nested blocks and backs
+/// `Ractor.shareable_proc`'s isolation checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OuterLocalAccess {
     /// The variable is read but never assigned to.
@@ -810,23 +809,29 @@ pub enum OuterLocalAccess {
     ReadWrite,
 }
 
-/// Wrapper over an iseq's `outer_variables` table, which describes
+/// Table returned by `rb_iseq_outer_variables()`, which describes
 /// how a block iseq refers to a variable in an enclosing scope.
-#[derive(Clone, Copy)]
-pub struct OuterVariables(Option<NonNull<rb_id_table>>);
+pub struct OuterVariables(rb_id_table);
+
+impl Drop for OuterVariables {
+    fn drop(&mut self) {
+        unsafe { rb_id_table_free_items(&mut self.0) };
+    }
+}
 
 impl OuterVariables {
     /// Look up how the enclosing-scope local `id` is accessed by the iseq (or any
     /// iseq nested within it). Returns `None` when the variable isn't referenced.
-    pub fn local_access(self, id: ID) -> Option<OuterLocalAccess> {
-        let table = self.0?;
-        let mut write = Qfalse;
+    pub fn local_access(&self, id: ID) -> Option<OuterLocalAccess> {
+        let mut write = VALUE(0);
+        // rb_id_table_lookup() takes a mutable pointer but doesn't write through it.
+        let table = (&raw const self.0).cast_mut();
         // Non-zero return means there's a table entry, i.e. the variable is referenced.
-        if unsafe { rb_id_table_lookup(table.as_ptr(), id, &mut write) } == 0 {
+        if unsafe { rb_id_table_lookup(table, id, &mut write) } == 0 {
             return None;
         }
-        // Truthy means write
-        Some(if write.test() { OuterLocalAccess::ReadWrite } else { OuterLocalAccess::ReadOnly })
+        // Non-zero means write
+        Some(if write != VALUE(0) { OuterLocalAccess::ReadWrite } else { OuterLocalAccess::ReadOnly })
     }
 }
 
@@ -860,10 +865,9 @@ impl IseqAccess for IseqPtr {
         }
     }
 
-    /// The iseq's `outer_variables` table. See [`OuterVariables`].
+    /// Scan the iseq and its children for outer variable accesses. See [`OuterVariables`].
     unsafe fn outer_variables(self) -> OuterVariables {
-        let field = unsafe { (*self).body.byte_add(ISEQ_BODY_OFFSET_OUTER_VARIABLES.to_usize()) } as *const *mut rb_id_table;
-        OuterVariables(NonNull::new(unsafe { *field }))
+        OuterVariables(unsafe { rb_iseq_outer_variables(self) })
     }
 }
 

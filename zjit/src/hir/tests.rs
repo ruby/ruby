@@ -2592,8 +2592,8 @@ pub(crate) mod hir_build_tests {
         ");
         assert_contains_opcode("test", YARVINSN_send);
         // `a` is assigned only from a block nested inside the block argument, but the
-        // outer block's outer_variables table still records that write (the compiler
-        // aggregates writes up the nesting chain), so `a` is reloaded while the
+        // outer block's outer variables still include that write (the scan
+        // looks into nested blocks), so `a` is reloaded while the
         // untouched `b` keeps its SSA value.
         assert_snapshot!(hir_string("test"), @"
         fn test@<compiled>:4:

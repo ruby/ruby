@@ -305,7 +305,6 @@ rb_iseq_free(const rb_iseq_t *iseq)
         }
 
         compile_data_free(ISEQ_COMPILE_DATA(iseq));
-        if (body->outer_variables) rb_id_table_free(body->outer_variables);
         SIZED_FREE(body);
     }
 
@@ -664,8 +663,6 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
         }
 
         size += iseq_param_memsize(body);
-
-        if (body->outer_variables) size += rb_id_table_memsize(body->outer_variables);
 
         /* body->is_entries */
         size += ISEQ_IS_BYTESIZE(body);
@@ -3493,6 +3490,92 @@ rb_estimate_iv_count(VALUE klass, const rb_iseq_t * initialize_iseq)
     }
 
     return (attr_index_t)count;
+}
+
+static void
+outer_variables_add(struct rb_id_table *tbl, ID id, bool write)
+{
+    VALUE val;
+
+    if (!rb_id_table_lookup(tbl, id, &val) || (write && !val)) {
+        rb_id_table_insert(tbl, id, write);
+    }
+}
+
+static void
+collect_outer_variables(const rb_iseq_t *iseq, unsigned int depth, struct rb_id_table *tbl)
+{
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    const VALUE *code = body->iseq_encoded;
+    bool translated = FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED);
+
+    if (body->catch_table) {
+        for (unsigned int i = 0; i < body->catch_table->size; i++) {
+            const struct iseq_catch_table_entry *entry =
+                UNALIGNED_MEMBER_PTR(body->catch_table, entries[i]);
+            if (entry->iseq) collect_outer_variables(entry->iseq, depth + 1, tbl);
+        }
+    }
+
+    for (unsigned int pos = 0; pos < body->iseq_size;) {
+        int insn = translated ? rb_vm_insn_decode(code[pos]) : (int)vm_insn_unpack_insn(code[pos]);
+        unsigned int level = 0;
+        bool write = false;
+
+        switch (insn) {
+          case BIN(setlocal):
+          case BIN(setblockparam):
+            write = true;
+            /* fall through */
+          case BIN(getlocal):
+          case BIN(getblockparam):
+          case BIN(getblockparamproxy):
+            level = (unsigned int)code[pos + 2];
+            break;
+          case BIN(setlocal_WC_1):
+            write = true;
+            /* fall through */
+          case BIN(getlocal_WC_1):
+            level = 1;
+            break;
+          case BIN(invokeblock):
+            for (const rb_iseq_t *p = iseq; p != body->local_iseq; p = ISEQ_BODY(p)->parent_iseq) level++;
+            if (level > depth) outer_variables_add(tbl, rb_intern("yield"), true);
+            level = 0;
+            break;
+          default: {
+            const char *types = insn_op_types(insn);
+            for (int j = 0; types[j]; j++) {
+                const rb_iseq_t *child = (const rb_iseq_t *)code[pos + j + 1];
+                // Locals of a method or class body never reach past it.
+                if (types[j] == TS_ISEQ && child &&
+                    ISEQ_BODY(child)->type != ISEQ_TYPE_METHOD &&
+                    ISEQ_BODY(child)->type != ISEQ_TYPE_CLASS) {
+                    collect_outer_variables(child, depth + 1, tbl);
+                }
+            }
+          }
+        }
+
+        if (level > depth) {
+            const rb_iseq_t *target = iseq;
+            for (unsigned int i = 0; i < level; i++) target = ISEQ_BODY(target)->parent_iseq;
+            const struct rb_iseq_constant_body *tbody = ISEQ_BODY(target);
+            unsigned int idx = (unsigned int)code[pos + 1] - (VM_ENV_DATA_SIZE - 1);
+            outer_variables_add(tbl, tbody->local_table[tbody->local_table_size - idx], write);
+        }
+
+        pos += insn_len(insn);
+    }
+}
+
+struct rb_id_table
+rb_iseq_outer_variables(const rb_iseq_t *iseq)
+{
+    struct rb_id_table tbl;
+    rb_id_table_init(&tbl, 0);
+    if (ISEQ_BODY(iseq)->accesses_outer_variables) collect_outer_variables(iseq, 0, &tbl);
+    return tbl;
 }
 
 /*
