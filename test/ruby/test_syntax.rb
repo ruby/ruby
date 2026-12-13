@@ -363,6 +363,13 @@ class TestSyntax < Test::Unit::TestCase
     assert_equal([[5], h], m.call(5, *[**{}], **h), bug22706)
     assert_equal([[5, 1, h], {}], m.call(5, *[1, **h]), bug22706)
 
+    assert_equal([[h], {}], m.call(*[a: 1]), bug22706)
+    assert_equal([[], {}], m.call(*[**{}]), bug22706)
+    assert_equal([[h, [{b: 2}]], {}], m.call(*[a: 1], [b: 2]), bug22706)
+    assert_equal([[5, h, []], {}], m.call(5, *[**h], [**{}]), bug22706)
+    assert_equal([[1, [h]], {}], m.call(*a, [**h]), bug22706)
+    assert_equal([[h, [h]], {b: 2}], m.call(*[**h], [a: 1], b: 2), bug22706)
+
     assert_equal([5, 8], [5, *[**{}], 8], bug22706)
     assert_equal([5, 1, 8], [5, *[1, **{}], 8], bug22706)
 
@@ -376,6 +383,9 @@ class TestSyntax < Test::Unit::TestCase
     assert_equal(:rescued, (begin; raise TypeError; rescue *[**{}], TypeError; :rescued; end), bug22706)
 
     assert_equal([[5, h], {}], m[5, *[**h]], bug22706)
+    assert_equal([[h, [h]], {}], m[*[a: 1], [a: 1]], bug22706)
+    m[*[a: 1], [a: 1]] += [8]
+    assert_equal([[h, [h], [[h, [h]], {}, 8]], {}], m.set, bug22706)
     m[5, *[**{}]] = 8
     assert_equal([[5, 8], {}], m.set, bug22706)
     m[5, *[**h]] = 8
