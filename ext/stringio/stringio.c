@@ -2008,17 +2008,18 @@ static VALUE
 strio_each(int argc, VALUE *argv, VALUE self)
 {
     VALUE line;
-    struct StringIO *ptr;
     struct getline_arg arg;
 
     RETURN_ENUMERATOR(self, argc, argv);
 
-    ptr = prepare_getline_args(self, &arg, argc, argv);
+    prepare_getline_args(self, &arg, argc, argv);
     if (arg.limit == 0) {
 	rb_raise(rb_eArgError, "invalid limit: 0 for each_line");
     }
 
-    while (!NIL_P(line = strio_getline(&arg, ptr))) {
+    /* Check readability for each line, since the block may close or
+     * reopen this stream. */
+    while (!NIL_P(line = strio_getline(&arg, readable(self)))) {
 	rb_yield(line);
     }
     return self;
