@@ -6838,8 +6838,9 @@ can_add_ensure_iseq(const rb_iseq_t *iseq)
 static bool
 can_inline_return(const rb_iseq_t *iseq, enum rb_iseq_type type)
 {
-    return type == ISEQ_TYPE_METHOD &&
-        ((!ISEQ_COMPILE_DATA(iseq)->in_rescue && !ISEQ_COMPILE_DATA(iseq)->redo_label) || !has_ensure_iseq(iseq));
+    /* If the return value raises, rescue can resume with the pending operands. */
+    return type == ISEQ_TYPE_METHOD && !ISEQ_COMPILE_DATA(iseq)->in_rescue &&
+        (!ISEQ_COMPILE_DATA(iseq)->redo_label || !has_ensure_iseq(iseq));
 }
 
 static void

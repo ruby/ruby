@@ -5635,6 +5635,15 @@ pm_compile_for_node_index(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *c
 }
 
 static void
+pm_compile_rescue_expression(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, pm_scope_node_t *scope_node)
+{
+    bool prev_in_rescue = ISEQ_COMPILE_DATA(iseq)->in_rescue;
+    ISEQ_COMPILE_DATA(iseq)->in_rescue = true;
+    PM_COMPILE_NOT_POPPED(node);
+    ISEQ_COMPILE_DATA(iseq)->in_rescue = prev_in_rescue;
+}
+
+static void
 pm_compile_rescue(rb_iseq_t *iseq, const pm_begin_node_t *cast, const pm_node_location_t *node_location, LINK_ANCHOR *const ret, bool popped, pm_scope_node_t *scope_node)
 {
     LABEL *lstart = NEW_LABEL(node_location->line);
@@ -5657,18 +5666,14 @@ pm_compile_rescue(rb_iseq_t *iseq, const pm_begin_node_t *cast, const pm_node_lo
     lend->rescued = LABEL_RESCUE_END;
     PUSH_LABEL(ret, lstart);
 
-    bool prev_in_rescue = ISEQ_COMPILE_DATA(iseq)->in_rescue;
-    ISEQ_COMPILE_DATA(iseq)->in_rescue = true;
-
     if (cast->statements != NULL) {
-        PM_COMPILE_NOT_POPPED((const pm_node_t *) cast->statements);
+        pm_compile_rescue_expression(iseq, (const pm_node_t *) cast->statements, ret, scope_node);
     }
     else {
         const pm_node_location_t location = PM_NODE_START_LOCATION(cast->rescue_clause);
         PUSH_INSN(ret, location, putnil);
     }
 
-    ISEQ_COMPILE_DATA(iseq)->in_rescue = prev_in_rescue;
     PUSH_LABEL(ret, lend);
 
     if (cast->else_clause != NULL) {
@@ -10513,7 +10518,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         lend->rescued = LABEL_RESCUE_END;
 
         PUSH_LABEL(ret, lstart);
-        PM_COMPILE_NOT_POPPED(cast->expression);
+        pm_compile_rescue_expression(iseq, cast->expression, ret, scope_node);
         PUSH_LABEL(ret, lend);
 
         PUSH_INSN(ret, location, nop);
