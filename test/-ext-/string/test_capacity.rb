@@ -87,6 +87,20 @@ class Test_StringCapacity < Test::Unit::TestCase
     assert_equal(capacity, capa(s))
   end
 
+  def test_no_gvl_safe_acquire_embeddable_shared_string
+    # A short string sharing the buffer of a long one.
+    s = ("a" * 10_000)[-300, 300]
+
+    refute(Bug::String.no_gvl_safe_acquire_embedded?(s))
+  end
+
+  def test_no_gvl_safe_acquire_frozen_string_with_embedded_root
+    # A frozen string sharing the buffer of an embedded one.
+    s = ("a" * 300).dup.freeze
+
+    refute(Bug::String.no_gvl_safe_acquire_embedded?(s))
+  end
+
   def test_encode_bang_capacity_with_multibyte_terminator
     s = smallest_slot_utf16le_string
     assert(Bug::String.cstr_embedded?(s))
