@@ -725,7 +725,9 @@ for_each_iseq_i(void *vstart, void *vend, size_t stride, void *data)
         void *ptr = rb_asan_poisoned_object_p(v);
         rb_asan_unpoison_object(v, false);
 
-        if (rb_obj_is_iseq(v)) {
+        // A failed ibf load can leave an iseq without a body, and one still being
+        // built has no JIT state to visit.
+        if (rb_obj_is_iseq(v) && ISEQ_EXECUTABLE_P(v)) {
             rb_iseq_t *iseq = (rb_iseq_t *)v;
             callback_data->callback(iseq, callback_data->data);
         }
