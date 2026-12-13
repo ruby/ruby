@@ -1674,6 +1674,15 @@ dummy
 
       node = ast_parse("case a; when *1, 2; end")
       assert_locations(node.children[-1].children[1].children[0].children[0].locations, [[1, 13, 1, 15], [1, 13, 1, 14]])
+
+      node = ast_parse("f(1, *[**h])")
+      assert_locations(node.children[-1].children[1].children[1].locations, [[1, 5, 1, 11], [1, 5, 1, 6]])
+
+      node = ast_parse("a = 1, *[**h]")
+      assert_locations(node.children[-1].children[1].children[1].locations, [[1, 7, 1, 13], [1, 7, 1, 8]])
+
+      node = ast_parse("case a; when 1, *[**h]; end")
+      assert_locations(node.children[-1].children[1].children[0].children[1].locations, [[1, 16, 1, 22], [1, 16, 1, 17]])
     end
 
     def test_super_locations
