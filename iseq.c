@@ -305,7 +305,7 @@ rb_iseq_free(const rb_iseq_t *iseq)
         }
 
         compile_data_free(ISEQ_COMPILE_DATA(iseq));
-        SIZED_FREE(body);
+        ruby_xfree_sized(body, rb_iseq_constant_body_size(body->has_parent));
     }
 
     RUBY_FREE_LEAVE("iseq");
@@ -482,8 +482,11 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
         }
         rb_gc_mark_and_move_ctx(ctx, &body->location.label);
         rb_gc_mark_and_move_ctx(ctx, &body->location.pathobj);
-        if (body->local_iseq) rb_gc_mark_and_move_ptr_ctx(ctx, &body->local_iseq);
-        if (body->parent_iseq) rb_gc_mark_and_move_ptr_ctx(ctx, &body->parent_iseq);
+        if (body->has_parent) {
+            struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(body);
+            if (link->local_iseq) rb_gc_mark_and_move_ptr_ctx(ctx, &link->local_iseq);
+            if (link->parent_iseq) rb_gc_mark_and_move_ptr_ctx(ctx, &link->parent_iseq);
+        }
 
         if (body->call_data) {
             struct rb_call_data *cds = body->call_data;
@@ -646,7 +649,7 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
     /* TODO: should we count original_iseq? */
 
     if (ISEQ_EXECUTABLE_P(iseq) && body) {
-        size += sizeof(struct rb_iseq_constant_body);
+        size += rb_iseq_constant_body_size(body->has_parent);
         if (body->variable) size += sizeof(struct rb_iseq_variable);
         size += (iseq_opt_table_size(body) + body->iseq_size) * sizeof(VALUE);
         size += iseq_insn_info_memsize(body);
@@ -840,19 +843,19 @@ rb_iseq_param_pack(struct rb_iseq_constant_body *body)
 }
 
 struct rb_iseq_constant_body *
-rb_iseq_constant_body_alloc(void)
+rb_iseq_constant_body_alloc(bool has_parent)
 {
-    struct rb_iseq_constant_body *iseq_body;
-    iseq_body = ZALLOC(struct rb_iseq_constant_body);
+    struct rb_iseq_constant_body *iseq_body = ruby_xcalloc(1, rb_iseq_constant_body_size(has_parent));
+    iseq_body->has_parent = has_parent;
     iseq_body->param = (union rb_iseq_param_word){ .packed.tag = 1 };
     return iseq_body;
 }
 
 static rb_iseq_t *
-iseq_alloc(void)
+iseq_alloc(const rb_iseq_t *parent)
 {
     rb_iseq_t *iseq = iseq_imemo_alloc();
-    ISEQ_BODY(iseq) = rb_iseq_constant_body_alloc();
+    ISEQ_BODY(iseq) = rb_iseq_constant_body_alloc(parent != NULL);
     return iseq;
 }
 
@@ -898,7 +901,7 @@ rb_iseq_pathobj_set(const rb_iseq_t *iseq, VALUE path, VALUE realpath)
 rb_iseq_t *
 rb_iseq_alloc_with_dummy_path(VALUE fname)
 {
-    rb_iseq_t *dummy_iseq = iseq_alloc();
+    rb_iseq_t *dummy_iseq = iseq_alloc(NULL);
 
     ISEQ_BODY(dummy_iseq)->type = ISEQ_TYPE_TOP;
 
@@ -945,23 +948,18 @@ set_relation(rb_iseq_t *iseq, const rb_iseq_t *piseq)
     struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
     const VALUE type = body->type;
 
-    /* set class nest stack */
-    if (type == ISEQ_TYPE_TOP) {
-        body->local_iseq = iseq;
-    }
-    else if (type == ISEQ_TYPE_METHOD || type == ISEQ_TYPE_CLASS) {
-        body->local_iseq = iseq;
-    }
-    else if (piseq) {
-        RB_OBJ_WRITE(iseq, &body->local_iseq, ISEQ_LOCAL(piseq));
-    }
+    RUBY_ASSERT(body->has_parent == (piseq != NULL));
+    if (!piseq) return;
 
-    if (piseq) {
-        RB_OBJ_WRITE(iseq, &body->parent_iseq, piseq);
-    }
+    struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(body);
+    RB_OBJ_WRITE(iseq, &link->parent_iseq, piseq);
 
-    if (type == ISEQ_TYPE_MAIN) {
-        body->local_iseq = iseq;
+    if (type == ISEQ_TYPE_TOP || type == ISEQ_TYPE_METHOD ||
+        type == ISEQ_TYPE_CLASS || type == ISEQ_TYPE_MAIN) {
+        link->local_iseq = iseq;
+    }
+    else {
+        RB_OBJ_WRITE(iseq, &link->local_iseq, ISEQ_LOCAL(piseq));
     }
 }
 
@@ -1497,7 +1495,7 @@ rb_iseq_new_with_opt(VALUE ast_value, VALUE name, VALUE path, VALUE realpath,
     rb_ast_body_t *body = ast ? &ast->body : NULL;
     const NODE *node = body ? body->root : 0;
     /* TODO: argument check */
-    rb_iseq_t *iseq = iseq_alloc();
+    rb_iseq_t *iseq = iseq_alloc(parent);
     rb_compile_option_t new_opt;
 
     if (!option) option = &COMPILE_OPTION_DEFAULT;
@@ -1541,7 +1539,7 @@ pm_iseq_build(pm_scope_node_t *node, VALUE name, VALUE path, VALUE realpath,
               int first_lineno, const rb_iseq_t *parent, int isolated_depth,
               enum rb_iseq_type type, const rb_compile_option_t *option)
 {
-    rb_iseq_t *iseq = iseq_alloc();
+    rb_iseq_t *iseq = iseq_alloc(parent);
     ISEQ_BODY(iseq)->prism = true;
 
     ISEQ_BODY(iseq)->source_hash = node->source_hash;
@@ -1632,7 +1630,7 @@ rb_iseq_new_with_callback(
     enum rb_iseq_type type, const rb_compile_option_t *option)
 {
     /* TODO: argument check */
-    rb_iseq_t *iseq = iseq_alloc();
+    rb_iseq_t *iseq = iseq_alloc(parent);
 
     if (!option) option = &COMPILE_OPTION_DEFAULT;
     prepare_iseq_build(iseq, name, path, realpath, first_lineno, NULL, -1, parent, 0, type, Qnil, option);
@@ -1707,7 +1705,7 @@ iseq_type_from_sym(VALUE type)
 static VALUE
 iseq_load(VALUE data, const rb_iseq_t *parent, VALUE opt)
 {
-    rb_iseq_t *iseq = iseq_alloc();
+    rb_iseq_t *iseq = iseq_alloc(parent);
 
     VALUE magic, version1, version2, format_type, misc;
     VALUE name, path, realpath, code_location, node_id;
@@ -1743,8 +1741,6 @@ iseq_load(VALUE data, const rb_iseq_t *parent, VALUE opt)
     params      = CHECK_HASH(rb_ary_entry(data, i++));
     exception   = CHECK_ARRAY(rb_ary_entry(data, i++));
     body        = CHECK_ARRAY(rb_ary_entry(data, i++));
-
-    ISEQ_BODY(iseq)->local_iseq = iseq;
 
     iseq_type = iseq_type_from_sym(type);
     if (iseq_type == (enum rb_iseq_type)-1) {
