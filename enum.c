@@ -3026,17 +3026,17 @@ each_with_index_i(RB_BLOCK_CALL_FUNC_ARGLIST(_, index))
  *
  *    h = {}
  *    (1..4).each_with_index {|element, i| h[element] = i } # => 1..4
- *    h # => {1=>0, 2=>1, 3=>2, 4=>3}
+ *    h # => {1 => 0, 2 => 1, 3 => 2, 4 => 3}
  *
  *    h = {}
  *    %w[a b c d].each_with_index {|element, i| h[element] = i }
  *    # => ["a", "b", "c", "d"]
- *    h # => {"a"=>0, "b"=>1, "c"=>2, "d"=>3}
+ *    h # => {"a" => 0, "b" => 1, "c" => 2, "d" => 3}
  *
  *    a = []
  *    h = {foo: 0, bar: 1, baz: 2}
  *    h.each_with_index {|element, i| a.push([i, element]) }
- *    # => {:foo=>0, :bar=>1, :baz=>2}
+ *    # => {foo: 0, bar: 1, baz: 2}
  *    a # => [[0, [:foo, 0]], [1, [:bar, 1]], [2, [:baz, 2]]]
  *
  *  With no block given, returns an Enumerator.
