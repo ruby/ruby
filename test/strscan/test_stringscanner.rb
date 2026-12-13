@@ -320,6 +320,16 @@ module StringScannerTests
     assert_equal("b", scanner.scan(b).encode(Encoding::UTF_8))
   end
 
+  def test_scan_at_non_character_boundary_utf8
+    omit("not supported on TruffleRuby") if RUBY_ENGINE == "truffleruby"
+
+    # GH-237: Accepted only for backward compatibility. We want to
+    # return nil like other encodings in the future.
+    scanner = create_string_scanner("あ")
+    scanner.get_byte # in the middle of "あ"
+    assert_equal("\x81\x82".b, scanner.scan(/.+/).b)
+  end
+
   def test_scan_at_non_character_boundary_broken
     scanner = create_string_scanner("/\xFF".dup.force_encoding(Encoding::Shift_JIS))
     scanner.pos = 1 # "\xFF" isn't a character

@@ -704,6 +704,15 @@ curr_char_head_p(struct strscanner *p)
     const char *curr = CURPTR(p);
 
     if (curr == pbeg) return true;
+    /*
+     * Workaround only for backward compatibility (GH-237). The result
+     * of matching from the middle of a character is undefined, so we
+     * want to remove this and return nil for UTF-8 too in the future.
+     *
+     * This is safe for UTF-8: Onigmo treats each continuation byte as
+     * a 1-byte invalid character, so it never reads past the end.
+     */
+    if (RB_ENCODING_GET(p->str) == utf8_encindex) return true;
     return rb_enc_left_char_head(pbeg, curr, S_PEND(p),
                                  rb_enc_get(p->str)) == curr;
 }
