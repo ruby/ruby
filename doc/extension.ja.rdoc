@@ -791,7 +791,7 @@ Rubyの識別子として有効である必要はありません．
   さもなくばRubyは実行時にクラッシュする可能性があります．
 
   ライトバリアについては{世代別
-  {GC}[extension_ja_rdoc.html#appendix-d-gc]
+  GC}[extension_ja_rdoc.html#appendix-d-gc]
   も参照してください．
 
 +RUBY_TYPED_FROZEN_SHAREABLE+ ::
