@@ -73,8 +73,6 @@
  * 2:    RCLASS_PRIME_CLASSEXT_WRITABLE
  *           This module's prime classext is the only classext and writable from any boxes.
  *           If unset, the prime classext is writable only from the root box.
- * 3:    RCLASS_IS_INITIALIZED
- *           Module has been initialized.
  * 4:    RCLASS_BOXABLE
  *           Is a builtin class that may be boxed. It larger than a normal class.
  * 5:    RMODULE_IS_REFINEMENT
@@ -1000,17 +998,9 @@ static bool ensure_origin(VALUE klass);
 void
 rb_class_set_initialized(VALUE klass)
 {
-    RUBY_ASSERT(RB_TYPE_P(klass, T_CLASS) || RB_TYPE_P(klass, T_MODULE));
+    RUBY_ASSERT(RB_TYPE_P(klass, T_CLASS));
     rb_obj_flags_update_atomic(klass, RCLASS_IS_INITIALIZED, 0);
     /* no more re-initialization */
-}
-
-void
-rb_module_check_initializable(VALUE mod)
-{
-    if (RCLASS_INITIALIZED_P(mod)) {
-        rb_raise(rb_eTypeError, "already initialized module");
-    }
 }
 
 // the copy would carry the owner's field values, which only the owner may read
@@ -1097,15 +1087,8 @@ rb_mod_init_copy(VALUE clone, VALUE orig)
     /* Only class or module is valid here, but other classes may enter here and
      * only hit an exception on the OBJ_INIT_COPY checks
      */
-    switch (BUILTIN_TYPE(clone)) {
-      case T_CLASS:
+    if (RB_TYPE_P(clone, T_CLASS)) {
         class_init_copy_check(clone, orig);
-        break;
-      case T_MODULE:
-        rb_module_check_initializable(clone);
-        break;
-      default:
-        break;
     }
     if (!OBJ_INIT_COPY(clone, orig)) return clone;
 
@@ -1114,7 +1097,7 @@ rb_mod_init_copy(VALUE clone, VALUE orig)
 
     init_copy_owner_check(orig);
 
-    if (RCLASS_INITIALIZED_P(orig)) {
+    if (RB_TYPE_P(clone, T_CLASS) && RCLASS_INITIALIZED_P(orig)) {
         rb_class_set_initialized(clone);
     }
 
@@ -1719,7 +1702,6 @@ ensure_includable(VALUE klass, VALUE module)
 {
     rb_class_modify_check(klass);
     Check_Type(module, T_MODULE);
-    rb_class_set_initialized(module);
     if (!NIL_P(rb_refinement_module_get_refined_class(module))) {
         rb_raise(rb_eArgError, "refinement module is not allowed");
     }

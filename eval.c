@@ -448,10 +448,6 @@ rb_class_modify_check(VALUE klass)
     if (SPECIAL_CONST_P(klass)) {
         Check_Type(klass, T_CLASS);
     }
-    if (RB_TYPE_P(klass, T_MODULE)) {
-        // TODO: shouldn't this only happen in a few places?
-        rb_class_set_initialized(klass);
-    }
     if (OBJ_FROZEN(klass)) {
         if (RCLASS_SINGLETON_P(klass)) {
             klass = RCLASS_ATTACHED_OBJECT(klass);
