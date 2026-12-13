@@ -1383,6 +1383,42 @@ class TestISeq < Test::Unit::TestCase
     RUBY
   end
 
+  def test_short_circuited_return_in_ensure_does_not_cover_preceding_code
+    assert_in_out_err(["--parser=parse.y"], <<~'RUBY', ["pre", "0"], success: true)
+      $ensure_runs = 0
+      def m
+        raise 'pre'
+        begin
+          if false && (return if foo); end
+        ensure
+          $ensure_runs += 1
+        end
+      end
+      begin
+        m
+      rescue => e
+        puts e.message
+      end
+      puts $ensure_runs
+    RUBY
+  end
+
+  def test_short_circuited_return_in_ensure_with_live_exit
+    assert_in_out_err(["--parser=parse.y"], <<~'RUBY', [":ok", "1"], success: true)
+      $ensure_runs = 0
+      def m
+        begin
+          if false && (return if foo); end
+          return :ok
+        ensure
+          $ensure_runs += 1
+        end
+      end
+      p m
+      p $ensure_runs
+    RUBY
+  end
+
   def test_return_in_argument_with_rescue_and_ensure
     source = <<~RUBY
       runner = Class.new do
