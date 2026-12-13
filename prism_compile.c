@@ -1356,8 +1356,8 @@ pm_compile_loop(rb_iseq_t *iseq, const pm_node_location_t *node_location, pm_nod
     LABEL *prev_end_label = ISEQ_COMPILE_DATA(iseq)->end_label;
     LABEL *prev_redo_label = ISEQ_COMPILE_DATA(iseq)->redo_label;
 
-    LABEL *next_label = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL(location.line); /* next  */
-    LABEL *redo_label = ISEQ_COMPILE_DATA(iseq)->redo_label = NEW_LABEL(location.line);  /* redo  */
+    LABEL *next_label = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL_WITH_BACKEDGE(location.line); /* next  */
+    LABEL *redo_label = ISEQ_COMPILE_DATA(iseq)->redo_label = NEW_LABEL_WITH_BACKEDGE(location.line);  /* redo  */
     LABEL *break_label = ISEQ_COMPILE_DATA(iseq)->end_label = NEW_LABEL(location.line);  /* break */
     LABEL *end_label = NEW_LABEL(location.line);
     LABEL *adjust_label = NEW_LABEL(location.line);
@@ -2964,7 +2964,7 @@ pm_compile_pattern(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t
         PUSH_INSNL(ret, location, branchunless, match_failed_label);
 
         {
-            LABEL *while_begin_label = NEW_LABEL(location.line);
+            LABEL *while_begin_label = NEW_LABEL_WITH_BACKEDGE(location.line);
             LABEL *next_loop_label = NEW_LABEL(location.line);
             LABEL *find_succeeded_label = NEW_LABEL(location.line);
             LABEL *find_failed_label = NEW_LABEL(location.line);
@@ -7172,7 +7172,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
             pm_compile_for_node_index(iseq, ((const pm_for_node_t *) scope_node->ast_node)->index, ret, scope_node);
         }
 
-        LABEL *start = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL(0);
+        LABEL *start = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL_WITH_BACKEDGE(0);
         LABEL *end = ISEQ_COMPILE_DATA(iseq)->end_label = NEW_LABEL(0);
         const pm_node_location_t block_location = { .line = body->location.first_lineno, .node_id = scope_node->ast_node->node_id };
 

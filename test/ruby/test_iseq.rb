@@ -1555,6 +1555,17 @@ class TestISeq < Test::Unit::TestCase
     assert_in_out_err([], "if []; else; a => [*, 42, *]; end")
   end
 
+  def test_unreachable_nested_find_pattern_keeps_its_input
+    iseq = compile(<<~RUBY)
+      emit(file, line, column, message, true || (rows in [*, [*, ^(needle), *], *]))
+    RUBY
+
+    # The optimizer may drop the entire match. If it keeps the inner loop,
+    # it must also keep the call that supplies the outer loop's input.
+    calls = iseq.to_a.last.grep(Array).filter_map { |_, operand| operand[:mid] if Hash === operand }
+    assert_not_include(calls.take_while { |mid| mid != :rows }, :needle)
+  end
+
   def test_serialize_outer_variable_access
     iseq = RubyVM::InstructionSequence.compile(<<~'RUBY')
       a = b = 1
