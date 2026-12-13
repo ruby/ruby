@@ -1,0 +1,6 @@
+exclude(:test_method_ast, "modifies a class/module created by another ractor")
+exclude(:test_proc_ast, "modifies a class/module created by another ractor")
+exclude(:test_returns_nil_when_source_is_modified, "modifies a class/module created by another ractor")
+exclude(:test_ignores_the_data_section, "modifies a class/module created by another ractor")
+exclude(:test_source_hash_survives_binary_round_trip, "modifies a class/module created by another ractor")
+exclude(:test_backtrace_location_syntax_tree, "modifies a class/module created by another ractor")

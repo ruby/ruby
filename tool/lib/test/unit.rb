@@ -172,8 +172,10 @@ module Test
         opts = option_parser
         setup_options(opts, options)
         opts.parse!(args)
+        @option_parser = nil if EnvUtil.tests_with_ractors?
         orig_args -= args
         args = @init_hook.call(args, options) if @init_hook
+        @init_hook = nil if EnvUtil.tests_with_ractors?
         non_options(args, options)
         @run_options = orig_args
 
@@ -824,11 +826,22 @@ module Test
       end
 
       def _run_suites suites, type
+        if EnvUtil.tests_with_ractors?
+          Ractor.make_shareable(RbConfig::CONFIG)
+          Ractor.make_shareable(RbConfig::MAKEFILE_CONFIG)
+        end
         _prepare_run(suites, type)
         @interrupt = nil
         result = []
         if @options[:parallel]
           _run_parallel suites, type, result
+        elsif EnvUtil.split_tests_across_ractors?
+          GC.start
+          begin
+            result.concat _run_suites_split_across_ractors(suites, type)
+          rescue Interrupt => e
+            @interrupt = e
+          end
         else
           GC.start
           suites.each {|suite|
@@ -1378,6 +1391,11 @@ module Test
       end
 
       def _run_suite(suite, type)
+        _apply_excludes(suite)
+        super
+      end
+
+      def _apply_excludes(suite)
         if ex = ExcludedMethods.load(@options[:excludes], suite.name)
           ex.exclude_from(suite)
         end
@@ -1513,6 +1531,9 @@ module Test
 
       attr_accessor :info_signal
 
+      TESTCASE_COPYABLE_IVARS = Ractor.make_shareable({:@_assertions => true, :@__passed__ => true, :@__name__ => true})
+      RUNNER_COPYABLE_IVARS = Ractor.make_shareable({:@report => true, :@failures => true, :@errors => true, :@skips => true, :@assertion_count => true, :@test_count => true})
+
       ##
       # Lazy accessor for options.
 
@@ -1521,7 +1542,6 @@ module Test
       end
 
       @@installed_at_exit ||= false
-      @@out = $stdout
       @@after_tests = []
       @@current_repeat_count = 0
 
@@ -1535,20 +1555,50 @@ module Test
         @@after_tests << block
       end
 
+      if EnvUtil.tests_with_ractors?
+        OUT = 1
+        def self.output
+          case OUT
+          when 1
+            $stdout
+          when 2
+            $stderr
+          else
+            raise "Not supported"
+          end
+        end
+
+        ##
+        # Sets Test::Unit::Runner to write output to +stream+.  $stdout is the default
+        # output. NOTE: if not $stdout or $stderr, may not be ractor safe!
+
+        def self.output= stream
+          saved_verbose = $VERBOSE
+          begin
+            $VERBOSE = nil
+            fd_num = stream.to_i
+            if [1,2].include?(fd_num)
+              const_set(:OUT, fd_num)
+            else
+              raise ArgumentError, "Must give stdout or stderr (fd 1 or 2), got fd=#{fd_num}"
+            end
+          ensure
+            $VERBOSE = saved_verbose
+          end
+        end
+      else
+        @@out = $stdout
+        def self.output
+          @@out
+        end
+        def self.output=(out)
+          @@out = out
+        end
+      end
+
       ##
       # Returns the stream to use for output.
 
-      def self.output
-        @@out
-      end
-
-      ##
-      # Sets Test::Unit::Runner to write output to +stream+.  $stdout is the default
-      # output
-
-      def self.output= stream
-        @@out = stream
-      end
 
       ##
       # Tells Test::Unit::Runner to delegate to +runner+, an instance of a
@@ -1659,15 +1709,7 @@ module Test
         header = "#{type}_suite_header"
         puts send(header, suite) if respond_to? header
 
-        filter = options[:filter]
-
-        all_test_methods = suite.send "#{type}_methods"
-        if filter
-          all_test_methods.select! {|method|
-            filter === "#{suite}##{method}"
-          }
-        end
-        all_test_methods = @order.sort_by_name(all_test_methods)
+        all_test_methods = _suite_test_methods(suite, type)
 
         leakchecker = LeakChecker.new
         if ENV["LEAK_CHECKER_TRACE_OBJECT_ALLOCATION"]
@@ -1675,9 +1717,11 @@ module Test
           trace = true
         end
 
+        run_tests_inside_ractors_num = EnvUtil::RUBY_TESTS_WITH_RACTORS
+        _forbid_concurrent_gc_stress if run_tests_inside_ractors_num > 1
+        tests_run = 0
         assertions = all_test_methods.map { |method|
-
-          inst = suite.new method
+          inst = suite.new method.to_s
           _start_method(inst)
           inst._assertions = 0
 
@@ -1688,8 +1732,65 @@ module Test
             if trace
               ObjectSpace.trace_object_allocations {inst.run self}
             else
-              inst.run self
+              if run_tests_inside_ractors_num > 0
+                old_report = self.report
+                old_failures = self.failures
+                old_errors = self.errors
+                old_skips = self.skips
+                old_assertion_count = self.assertion_count
+                old_test_count = self.test_count
+                self.report = []
+                self.failures = 0
+                self.errors = 0
+                self.skips = 0
+                self.assertion_count = 0
+                self.test_count = 0
+                ractor_runner = _runner_for_ractor
+                rs = run_tests_inside_ractors_num.times.map do
+                  Ractor.new(inst, ractor_runner) do |instance, runner|
+                    res = instance.run runner
+                    testcase_copyable_ivars = TESTCASE_COPYABLE_IVARS
+                    runner_copyable_ivars = RUNNER_COPYABLE_IVARS
+                    instance.instance_variables.each do |ivar|
+                      unless testcase_copyable_ivars[ivar]
+                        instance.remove_instance_variable(ivar)
+                      end
+                    end
+                    runner.instance_variables.each do |ivar|
+                      unless runner_copyable_ivars[ivar]
+                        runner.remove_instance_variable(ivar)
+                      end
+                    end
+                    [instance, runner, res]
+                  end
+                end
+                ractor_results = []
+                while rs.any?
+                  r, obj = Ractor.select(*rs)
+                  inst, runner, res = *obj
+                  ractor_results << [res, inst, runner]
+                  rs.delete(r)
+                end
+                # ractors done
+                self.report = old_report
+                self.failures = old_failures
+                self.errors = old_errors
+                self.skips = old_skips
+                self.assertion_count = old_assertion_count
+                self.test_count = old_test_count
+                res = +""
+                ractor_results.each do |(res0, inst, runner)|
+                  res << res0
+                  _merge_results_from_ractor(inst, runner)
+                end
+                inst._assertions = self.assertion_count - old_assertion_count
+                res
+              else
+                inst.run self
+              end
             end
+
+          tests_run += 1
 
           print "%.2f s = " % (Time.now - start_time) if @verbose
           print result
@@ -1716,6 +1817,147 @@ module Test
           inst._assertions
         }
         return assertions.size, assertions.inject(0) { |sum, n| sum + n }
+      end
+
+      def __init_runner(runner)
+      end
+
+      def _apply_excludes(suite)
+      end
+
+      def _suite_test_methods(suite, type)
+        filter = options[:filter]
+        methods = suite.send "#{type}_methods"
+        if filter
+          methods.select! {|method|
+            filter === "#{suite}##{method}"
+          }
+        end
+        @order.sort_by_name(methods)
+      end
+
+      def _forbid_concurrent_gc_stress
+        def GC.stress=(val)
+          raise "Cannot call GC.stress=(val) concurrently (it might not be set back properly after teardown)"
+        end
+      end
+
+      # Each worker ractor runs one test method at a time, taking the next one
+      # from the main ractor when done, so different tests run in parallel.
+      def _run_suites_split_across_ractors(suites, type)
+        jobs = suites.flat_map {|suite|
+          _apply_excludes(suite)
+          _suite_test_methods(suite, type).map {|method| [suite, method.to_s]}
+        }
+        return [] if jobs.empty?
+
+        _forbid_concurrent_gc_stress if EnvUtil.multiple_ractors?
+        port = Ractor::Port.new
+        ractor_runner = _runner_for_ractor
+        workers = []
+        running = {}
+        job_log = _open_ractor_job_log
+        dispatch = proc do |id|
+          if (job = jobs.shift)
+            running[id] = job
+            if job_log
+              suite, method = job
+              file, line = suite.instance_method(method).source_location
+              job_log.puts "#{Process.pid} start #{id} #{suite}##{method} #{file}:#{line}"
+            end
+            workers[id].send(job)
+          else
+            workers[id].send(nil)
+          end
+        end
+        start_worker = proc do |id|
+          workers[id] = _new_test_worker_ractor(id, port, ractor_runner)
+          dispatch.(id)
+        end
+        [EnvUtil::RUBY_TESTS_WITH_RACTORS, jobs.size].min.times(&start_worker)
+
+        counts = Hash.new {|h, suite| h[suite] = [0, 0]}
+        until running.empty?
+          id, status, *data = port.receive
+          suite, method = running.delete(id)
+          job_log&.puts "#{Process.pid} #{status} #{id} #{suite}##{method}"
+          if status == :done
+            result, assertions, report, failures, errors, skips = data
+            self.report.concat(report)
+            self.failures += failures
+            self.errors += errors
+            self.skips += skips
+            self.assertion_count += assertions
+          else
+            self.report << "Error:\n#{suite}##{method}:\nworker ractor died: #{data.first}"
+            self.errors += 1
+            result = "E"
+            assertions = 0
+            start_worker.(id)
+          end
+          print "#{suite}##{method} = " if @verbose
+          print result
+          puts if @verbose
+          $stdout.flush
+          counts[suite][0] += 1
+          counts[suite][1] += assertions
+          dispatch.(id) if status == :done
+        end
+        workers.each(&:join)
+        counts.values
+      ensure
+        job_log&.close
+      end
+
+      # Each line is written before the test starts, so that the tests
+      # running at a crash are the ones with no "done" line.
+      def _open_ractor_job_log
+        return unless (path = ENV["RUBY_TESTS_RACTOR_LOG"])
+        log = File.open(path, "a")
+        log.sync = true
+        log
+      end
+
+      def _new_test_worker_ractor(id, port, runner)
+        Ractor.new(id, port, runner) do |id, port, runner|
+          while (job = Ractor.receive)
+            suite, method = job
+            runner.report = []
+            runner.failures = runner.errors = runner.skips = 0
+            inst = suite.new(method)
+            inst._assertions = 0
+            result = inst.run(runner)
+            port << [id, :done, result, inst._assertions, runner.report,
+                     runner.failures, runner.errors, runner.skips]
+          end
+        rescue Exception => e
+          port << [id, :died, "#{e.class}: #{e.message}"]
+        end
+      end
+
+      # IOs can't be copied into a Ractor: @output wraps one and @failed_output is one.
+      RUNNER_UNCOPYABLE_IVARS = %i[@output @failed_output].freeze
+
+      def _runner_for_ractor
+        runner = dup
+        RUNNER_UNCOPYABLE_IVARS.each do |ivar|
+          runner.remove_instance_variable(ivar) if runner.instance_variable_defined?(ivar)
+        end
+        if (opts = runner.instance_variable_get(:@options))
+          opts = opts.dup
+          opts.delete(:failed_output)
+          runner.instance_variable_set(:@options, opts)
+        end
+        runner
+      end
+
+      def _merge_results_from_ractor(inst, runner_cpy)
+        self.report += runner_cpy.report
+        self.failures += runner_cpy.failures
+        self.errors += runner_cpy.errors
+        self.skips += runner_cpy.skips
+        self.assertion_count += inst._assertions
+        self.test_count += runner_cpy.test_count
       end
 
       def _start_method(inst)
@@ -1755,8 +1997,10 @@ module Test
         @report = []
         @errors = @failures = @skips = 0
         @verbose = false
-        @mutex = Thread::Mutex.new
-        @info_signal = Signal.list['INFO']
+        unless EnvUtil.tests_with_ractors?
+          @mutex = Thread::Mutex.new
+          @info_signal = Signal.list['INFO']
+        end
         @repeat_count = nil
       end
 
@@ -1784,6 +2028,16 @@ module Test
         self.options.merge! args
 
         puts "Run options: #{help}"
+        ractors_num = EnvUtil::RUBY_TESTS_WITH_RACTORS
+        if ractors_num > 0
+          if EnvUtil.split_tests_across_ractors?
+            puts "\nNOTE: Running tests inside ractors (test methods split among #{ractors_num} " \
+              "ractor#{ractors_num > 1 ? 's' : ''})"
+          else
+            puts "\nNOTE: Running tests inside ractors (each test method inside #{ractors_num} " \
+              "ractor#{ractors_num > 1 ? 's' : ''})"
+          end
+        end
 
         self.class.plugins.each do |plugin|
           send plugin
