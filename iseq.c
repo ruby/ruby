@@ -465,6 +465,87 @@ cc_is_active(const struct rb_callcache *cc)
     return vm_cc_valid(cc) && !METHOD_ENTRY_INVALIDATED(vm_cc_cme(cc));
 }
 
+rb_iseq_t *rb_iseq_freed_root;
+
+/* A TOP or class body without locals is referenced weakly by the iseqs and envs
+ * under it: once it has run, nothing needs more than its type and empty local
+ * table, which rb_iseq_freed_root stands in for after it is freed. */
+void
+rb_iseq_mark_and_move_ancestor(const struct rb_gc_mark_ctx *ctx, VALUE holder, rb_iseq_t **ptr, bool reference_updating)
+{
+    if (!*ptr) return;
+    if (!reference_updating && FL_TEST_RAW(holder, RUBY_FL_WEAK_REFERENCE)) {
+        RUBY_ASSERT(FL_TEST_RAW((VALUE)*ptr, ISEQ_WEAKLY_REFERENCED));
+        return;
+    }
+    rb_gc_mark_and_move_ptr_ctx(ctx, ptr);
+}
+
+// Set before any child is created, so that every holder can be declared at birth.
+void
+rb_iseq_check_weakly_referenced(rb_iseq_t *iseq)
+{
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    if ((body->type == ISEQ_TYPE_TOP || body->type == ISEQ_TYPE_CLASS) &&
+            body->local_table_size == 0 && NIL_P(ISEQ_SCRIPT_LINES(iseq))) {
+        FL_SET_RAW((VALUE)iseq, ISEQ_WEAKLY_REFERENCED);
+    }
+    else {
+        FL_UNSET_RAW((VALUE)iseq, ISEQ_WEAKLY_REFERENCED);
+    }
+}
+
+void
+rb_iseq_declare_weak_holder(VALUE holder, const rb_iseq_t *ancestor)
+{
+    if (ancestor && (VALUE)ancestor != holder && FL_TEST_RAW((VALUE)ancestor, ISEQ_WEAKLY_REFERENCED)) {
+        rb_gc_declare_weak_references(holder);
+    }
+}
+
+// A class body is its own local iseq: its weak ancestor is the enclosing body.
+void
+rb_iseq_declare_weak_iseq_holder(rb_iseq_t *iseq)
+{
+    const struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(ISEQ_BODY(iseq));
+    rb_iseq_declare_weak_holder((VALUE)iseq, link->local_iseq != iseq ? link->local_iseq : link->parent_iseq);
+}
+
+static bool
+handle_weak_ancestor(void *objspace, rb_iseq_t **ptr)
+{
+    if (!*ptr) return false;
+    if (!rb_gc_handle_weak_references_alive_p(objspace, (VALUE)*ptr)) {
+        *ptr = rb_iseq_freed_root;
+        return false;
+    }
+    return FL_TEST_RAW((VALUE)*ptr, ISEQ_WEAKLY_REFERENCED);
+}
+
+// Once every ancestor is freed, the holder only points at the immortal
+// rb_iseq_freed_root and no longer needs to be processed on each GC.
+void
+rb_iseq_handle_env_weak_references(rb_env_t *env, void *objspace)
+{
+    if (!handle_weak_ancestor(objspace, &env->iseq)) {
+        FL_UNSET_RAW((VALUE)env, RUBY_FL_WEAK_REFERENCE);
+    }
+}
+
+void
+rb_iseq_handle_weak_references(rb_iseq_t *iseq, void *objspace)
+{
+    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    bool weak = false;
+
+    if (body && body->has_parent) {
+        struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(body);
+        if (link->local_iseq != iseq) weak |= handle_weak_ancestor(objspace, &link->local_iseq);
+        weak |= handle_weak_ancestor(objspace, (rb_iseq_t **)&link->parent_iseq);
+    }
+    if (!weak) FL_UNSET_RAW((VALUE)iseq, RUBY_FL_WEAK_REFERENCE);
+}
+
 void
 rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool reference_updating)
 {
@@ -484,8 +565,21 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
         rb_gc_mark_and_move_ctx(ctx, &body->location.pathobj);
         if (body->has_parent) {
             struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(body);
-            if (link->local_iseq) rb_gc_mark_and_move_ptr_ctx(ctx, &link->local_iseq);
-            if (link->parent_iseq) rb_gc_mark_and_move_ptr_ctx(ctx, &link->parent_iseq);
+            rb_iseq_t **parent = (rb_iseq_t **)&link->parent_iseq;
+            if (link->local_iseq == iseq) {
+                rb_gc_mark_and_move_ptr_ctx(ctx, &link->local_iseq);
+                rb_iseq_mark_and_move_ancestor(ctx, (VALUE)iseq, parent, reference_updating);
+            }
+            else {
+                // A parent other than the local iseq is a block, never a weak ancestor.
+                if (*parent == link->local_iseq) {
+                    rb_iseq_mark_and_move_ancestor(ctx, (VALUE)iseq, parent, reference_updating);
+                }
+                else if (*parent) {
+                    rb_gc_mark_and_move_ptr_ctx(ctx, parent);
+                }
+                rb_iseq_mark_and_move_ancestor(ctx, (VALUE)iseq, &link->local_iseq, reference_updating);
+            }
         }
 
         if (body->call_data) {
@@ -961,6 +1055,7 @@ set_relation(rb_iseq_t *iseq, const rb_iseq_t *piseq)
     else {
         RB_OBJ_WRITE(iseq, &link->local_iseq, ISEQ_LOCAL(piseq));
     }
+    rb_iseq_declare_weak_iseq_holder(iseq);
 }
 
 static struct iseq_compile_data_storage *
@@ -1212,6 +1307,7 @@ void
 rb_iseq_init_trace(rb_iseq_t *iseq)
 {
     iseq->aux.exec.global_trace_events = 0;
+
     if (ruby_vm_event_enabled_global_flags & ISEQ_TRACE_EVENTS) {
         rb_iseq_trace_set(iseq, ruby_vm_event_enabled_global_flags & ISEQ_TRACE_EVENTS);
     }
@@ -1947,6 +2043,26 @@ rb_iseq_label(const rb_iseq_t *iseq)
     return ISEQ_BODY(iseq)->location.label;
 }
 
+/* The label of a freed local root, recovered from the "block in <class:Foo>" style
+ * label the compiler gave the nearest block, rescue or ensure under it. */
+VALUE
+rb_iseq_freed_local_label(const rb_iseq_t *iseq)
+{
+    for (; iseq && iseq != rb_iseq_freed_root; iseq = ISEQ_PARENT(iseq)) {
+        VALUE label = ISEQ_BODY(iseq)->location.label;
+        if (!RB_TYPE_P(label, T_STRING)) continue;
+        const char *ptr = RSTRING_PTR(label);
+        const char *in = strstr(ptr, " in ");
+        if (in) {
+            in += 4;
+            VALUE base_label = rb_fstring_new(in, RSTRING_LEN(label) - (in - ptr));
+            RB_GC_GUARD(label);
+            return base_label;
+        }
+    }
+    return ISEQ_BODY(rb_iseq_freed_root)->location.label;
+}
+
 VALUE
 rb_iseq_base_label(const rb_iseq_t *iseq)
 {
@@ -1955,6 +2071,9 @@ rb_iseq_base_label(const rb_iseq_t *iseq)
 
     if (local_iseq == NULL || local_iseq == iseq) {
         return body->location.label;
+    }
+    else if (local_iseq == rb_iseq_freed_root) {
+        return rb_iseq_freed_local_label(iseq);
     }
     else {
         return ISEQ_BODY(rb_iseq_check(local_iseq))->location.label;
@@ -5151,4 +5270,11 @@ Init_ISeq(void)
 
     rb_undef_method(CLASS_OF(rb_cISeq), "translate");
     rb_undef_method(CLASS_OF(rb_cISeq), "load_iseq");
+
+    rb_iseq_t *freed_root = rb_iseq_alloc_with_dummy_path(rb_fstring_lit("<top (freed)>"));
+#if USE_ZJIT
+    ISEQ_BODY(freed_root)->cref_binding = ISEQ_CREF_REBOUND;
+#endif
+    rb_vm_register_global_object((VALUE)freed_root);
+    rb_iseq_freed_root = freed_root;
 }

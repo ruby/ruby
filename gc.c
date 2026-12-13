@@ -1537,6 +1537,9 @@ rb_gc_handle_weak_references_alive_p(void *objspace, VALUE obj)
     return gc_weak_reference_alive_p(objspace, obj);
 }
 
+void rb_iseq_handle_weak_references(rb_iseq_t *iseq, void *objspace);
+void rb_iseq_handle_env_weak_references(rb_env_t *env, void *objspace);
+
 void
 rb_gc_handle_weak_references(void *objspace, VALUE obj)
 {
@@ -1568,6 +1571,12 @@ rb_gc_handle_weak_references(void *objspace, VALUE obj)
             }
             break;
           }
+          case imemo_iseq:
+            rb_iseq_handle_weak_references((rb_iseq_t *)obj, objspace);
+            break;
+          case imemo_env:
+            rb_iseq_handle_env_weak_references((rb_env_t *)obj, objspace);
+            break;
           case imemo_subclasses: {
             struct rb_subclasses *subs = (struct rb_subclasses *)obj;
             VALUE *entries = rb_imemo_subclasses_entries(obj);
