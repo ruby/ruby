@@ -1075,6 +1075,35 @@ class TestISeq < Test::Unit::TestCase
     assert_equal [9], lines, '[Bug #14702]'
   end
 
+  def assert_tracepoint_after_failed_binary_load(jit_option)
+    assert_separately([jit_option], <<~'RUBY')
+      bin = RubyVM::InstructionSequence.compile("1 + 1").to_binary
+      size = bin.unpack1("L", offset: 12)
+      iseq_list_offset = bin.unpack1("L", offset: 28)
+      # Point the top iseq at a truncated small value so its load raises before
+      # allocating the body.
+      bin << "\0"
+      bin[12, 4] = [size + 1].pack("L")
+      bin[iseq_list_offset, 4] = [size].pack("L")
+
+      GC.disable
+      assert_raise_with_message(RuntimeError, "invalid byte sequence") do
+        RubyVM::InstructionSequence.load_from_binary(bin)
+      end
+      TracePoint.new(:line) {}.enable {}
+    RUBY
+  end
+
+  def test_yjit_tracepoint_after_failed_binary_load
+    omit "YJIT not built" unless defined?(RubyVM::YJIT)
+    assert_tracepoint_after_failed_binary_load("--yjit")
+  end
+
+  def test_zjit_tracepoint_after_failed_binary_load
+    omit "ZJIT not built" unless defined?(RubyVM::ZJIT)
+    assert_tracepoint_after_failed_binary_load("--zjit")
+  end
+
   def test_to_binary_b_call_tracepoint
     filename = "#{File.basename(__FILE__)}_#{__LINE__}"
     lines = collect_from_binary_tracepoint_lines(:b_call, filename)
