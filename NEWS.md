@@ -852,6 +852,10 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
         workers << restart(r) if status == :aborted
       end
 
+* `Ractor.new` no longer prints the "Ractor API is experimental" warning.
+  The Ractor API is still experimental and may change in future versions.
+  [[Feature #22732]]
+
 ### M:N thread scheduler
 
 * The scheduler scales with the number of waiters and of Ractors, where it
@@ -1038,6 +1042,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22503]: https://bugs.ruby-lang.org/issues/22503
 [Feature #22549]: https://bugs.ruby-lang.org/issues/22549
 [Feature #22726]: https://bugs.ruby-lang.org/issues/22726
+[Feature #22732]: https://bugs.ruby-lang.org/issues/22732
 [Misc #22180]: https://bugs.ruby-lang.org/issues/22180
 [PR #17201]: https://github.com/ruby/ruby/pull/17201
 [PR #19333]: https://github.com/ruby/ruby/pull/19333
