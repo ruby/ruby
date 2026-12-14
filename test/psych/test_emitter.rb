@@ -155,5 +155,50 @@ module Psych
       @emitter.start_document(version, tags, 0)
       assert(true)
     end
+
+    def test_style_converted_before_strings
+      omit 'libyaml backend only' unless libyaml?
+
+      value = "a" * 4096
+      tag = "!#{"t" * 4096}"
+      style = Object.new
+      style.define_singleton_method(:to_int) do
+        value.replace("b" * 8192)
+        tag.replace("!#{"u" * 8192}")
+        GC.start
+        1
+      end
+
+      @emitter.start_stream Psych::Nodes::Stream::UTF8
+      @emitter.start_document [], [], true
+      @emitter.start_sequence nil, tag, false, style
+      @emitter.start_mapping nil, tag, false, style
+      @emitter.scalar value, nil, nil, true, false, style
+      @emitter.scalar value, nil, nil, true, false, style
+      @emitter.end_mapping
+      @emitter.end_sequence
+      @emitter.end_document true
+      @emitter.end_stream
+
+      assert_equal 2, @out.string.scan("!#{"u" * 8192}").size
+      assert_equal 2, @out.string.scan("b" * 8192).size
+    end
+
+    def test_version_directive_converted_before_tags
+      version = []
+      handle = Object.new
+      handle.define_singleton_method(:to_str) do
+        version.replace([1, 1])
+        "!a!"
+      end
+
+      @emitter.start_stream Psych::Nodes::Stream::UTF8
+      @emitter.start_document version, [[handle, "tag:a.example,2000:"]], false
+      @emitter.scalar "x", nil, nil, true, false, 1
+      @emitter.end_document true
+      @emitter.end_stream
+
+      assert_not_include @out.string, "%YAML"
+    end
   end
 end
