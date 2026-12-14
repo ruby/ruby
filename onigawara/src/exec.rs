@@ -94,7 +94,7 @@ enum MatchCache {
 /// | repeat        | pcode      | count  |           |       | id    |
 /// | repeat_inc    | si         |        |           |       |       |
 /// | mem           |            | pstr   | start     | end   | mem   |
-/// | null_check    |            | pstr   |           |       | id    |
+/// | null_check    | previous   | pstr   |           |       | id    |
 /// | call_frame    | ret_addr   |        |           |       |       |
 /// | absent_pos    | abs_pstr   | end    |           |       |       |
 /// | cache point   | index      |        |           |       | mask  |
@@ -102,7 +102,6 @@ enum MatchCache {
 struct Stk {
     typ: u32,
     num: i32,
-    null_check: isize,
     w: [isize; 4],
 }
 
@@ -649,6 +648,7 @@ struct Vm<'a, 'm, 'c> {
     pop_level: i32,
     msa: &'m mut MatchArg<'c>,
     stk: &'m mut Vec<Stk>,
+    null_check: usize,
     repeat_stk: &'m mut Vec<isize>,
     mem_start_stk: &'m mut Vec<isize>,
     mem_end_stk: &'m mut Vec<isize>,
@@ -980,11 +980,7 @@ impl Vm<'_, '_, '_> {
         if self.stk.len() == self.stk.capacity() {
             self.grow()?;
         }
-        let null_check = match self.stk.last() {
-            Some(l) => l.null_check,
-            None => 0,
-        };
-        self.stk.push(Stk { typ, num, null_check, w });
+        self.stk.push(Stk { typ, num, w });
         Ok(())
     }
 
@@ -1018,11 +1014,9 @@ impl Vm<'_, '_, '_> {
     }
 
     fn push_null_check(&mut self, typ: u32, cnum: i32, s: Pos) -> VmResult<()> {
-        if self.stk.len() == self.stk.capacity() {
-            self.grow()?;
-        }
-        let idx = self.top();
-        self.stk.push(Stk { typ, num: cnum, null_check: idx, w: [0, s, 0, 0] });
+        let index = self.stk.len();
+        self.push(typ, cnum, [self.null_check as isize, s, 0, 0])?;
+        self.null_check = index;
         Ok(())
     }
 
@@ -1044,7 +1038,12 @@ impl Vm<'_, '_, '_> {
 
     #[inline]
     fn pop_entry(&mut self) -> Stk {
-        self.stk.pop().expect("match stack underflow")
+        let e = self.stk.pop().expect("match stack underflow");
+        // A lookaround or atomic group may have changed the tag to STK_VOID.
+        if self.stk.len() == self.null_check {
+            self.null_check = e.w[0] as usize;
+        }
+        e
     }
 
     /// `STACK_POP` on a failure: the words of the entry that stopped the
@@ -1186,8 +1185,7 @@ impl Vm<'_, '_, '_> {
 
     /// `STACK_NULL_CHECK*`
     fn stack_null_check(&self, id: i32, s: Pos, rec: bool, memst: bool) -> NullCheck {
-        let top_nc = self.stk.last().expect("match stack underflow").null_check;
-        let mut k = top_nc as usize + 1;
+        let mut k = self.null_check + 1;
         let mut level = 0;
         loop {
             k -= 1;
@@ -1537,6 +1535,7 @@ impl Vm<'_, '_, '_> {
         let mut best_len: isize = ONIG_MISMATCH as isize;
 
         self.stk.clear();
+        self.null_check = 0;
         if self.stk.capacity() < INIT_MATCH_STACK_SIZE {
             self.stk.try_reserve(INIT_MATCH_STACK_SIZE).map_err(|_| ONIGERR_MEMORY as isize)?;
         }
@@ -2577,6 +2576,7 @@ impl<'a, 'm, 'c> Vm<'a, 'm, 'c> {
             num_mem: reg.num_mem,
             pop_level: reg.stack_pop_level,
             stk: stack,
+            null_check: 0,
             repeat_stk,
             mem_start_stk,
             mem_end_stk,
@@ -2595,7 +2595,12 @@ impl<'a, 'm, 'c> Vm<'a, 'm, 'c> {
     }
 }
 
+#[inline]
 fn refill(v: &mut Vec<isize>, n: usize) {
+    if n == 1 && v.len() == 1 {
+        v[0] = INVALID_STACK_INDEX;
+        return;
+    }
     v.clear();
     v.resize(n, INVALID_STACK_INDEX);
 }
