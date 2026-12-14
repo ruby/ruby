@@ -79,8 +79,7 @@ const STK_MASK_MEM_END_OR_MARK: u32 = 0x8000; /* MEM_END or MEM_END_MARK */
 enum MatchCache {
     /// The program is not looked at yet.
     Uninit,
-    /// The program has this many cache opcodes. The cache is set up when
-    /// the failures reach this many per byte of the subject.
+    /// Number of cache opcodes, used to scale the failure threshold.
     Counted(i64),
     Enabled,
     Disabled,
@@ -186,13 +185,14 @@ pub struct MatchArg<'c> {
     check: &'c mut dyn FnMut() -> i32,
     match_cache: MatchCache,
     num_fails: i64,
+    cache_threshold: i64,
     match_cache_table: MatchCacheTable<'c>,
     /// A chunk of the sparse table could not be allocated.
     match_cache_error: bool,
 }
 
 impl<'c> MatchArg<'c> {
-    fn new(options: u32, gpos: Pos, check: &'c mut dyn FnMut() -> i32) -> Self {
+    fn new(options: u32, gpos: Pos, len: usize, check: &'c mut dyn FnMut() -> i32) -> Self {
         MatchArg {
             options,
             gpos,
@@ -202,6 +202,10 @@ impl<'c> MatchArg<'c> {
             check,
             match_cache: MatchCache::Uninit,
             num_fails: 0,
+            // A flat cache needs a bit per position per point. Amortize
+            // its allocation over a failure per byte, keeping short
+            // searches off the cache until a full interrupt interval.
+            cache_threshold: len.div_ceil(8).max(128).min(len) as i64,
             match_cache_table: MatchCacheTable::default(),
             match_cache_error: false,
         }
@@ -1455,7 +1459,11 @@ impl Vm<'_, '_, '_> {
         let msa = &mut *self.msa;
         match msa.match_cache {
             MatchCache::Enabled | MatchCache::Disabled => return Ok(()),
-            MatchCache::Uninit if msa.num_fails + 1 < self.sb.len() as i64 => {
+            MatchCache::Counted(n) if msa.num_fails + 1 < msa.cache_threshold.saturating_mul(n) => {
+                msa.num_fails += 1;
+                return Ok(());
+            }
+            MatchCache::Uninit if msa.num_fails + 1 < msa.cache_threshold => {
                 msa.num_fails += 1;
                 return Ok(());
             }
@@ -1467,12 +1475,12 @@ impl Vm<'_, '_, '_> {
     #[inline(never)]
     fn count_fail_for_match_cache(&mut self) -> VmResult<()> {
         let msa = &mut *self.msa;
-        let len = i64::try_from(self.sb.len()).unwrap_or(i64::MAX);
+        let threshold = msa.cache_threshold;
         let prog = Prog { reg: self.reg, p: &self.reg.program };
         let num_cache_opcodes = match msa.match_cache {
             MatchCache::Uninit => {
                 msa.num_fails += 1;
-                if msa.num_fails < len {
+                if msa.num_fails < threshold {
                     return Ok(());
                 }
                 match self.reg.cache_plan.get().map_or_else(|| prog.count_num_cache_opcodes(), |plan| Ok(plan.ops.len() as i64)) {
@@ -1493,7 +1501,7 @@ impl Vm<'_, '_, '_> {
             }
             MatchCache::Enabled | MatchCache::Disabled => return Ok(()),
         };
-        if msa.num_fails < len.saturating_mul(num_cache_opcodes) {
+        if msa.num_fails < threshold.saturating_mul(num_cache_opcodes) {
             return Ok(());
         }
 
@@ -2182,6 +2190,22 @@ impl Vm<'_, '_, '_> {
                     OP_PUSH => {
                         let addr = self.get_reladdr(&mut p);
                         let target = Self::jump_target(p, addr);
+                        // Two single-byte alternatives rejoin with exactly the
+                        // same state. Retrying the second cannot change a failure.
+                        if addr == 2 + SIZE_OP_JUMP as i32
+                            && self.prog.u8(p) == OP_EXACT1 && self.prog.u8(p + 2) == OP_JUMP
+                            && self.prog.i32(p + 3) == 2 && self.prog.u8(target) == OP_EXACT1
+                        {
+                            data_ensure!('op, 1);
+                            let c = self.ch(s);
+                            if c != self.prog.u8(p + 1) && c != self.prog.u8(target + 1) {
+                                break 'op Flow::Fail;
+                            }
+                            self.check_interrupt()?;
+                            p = target + 2;
+                            s += 1;
+                            break 'op Flow::Next;
+                        }
                         if let Some((x, operands)) = self.char_loop(pbegin, p) {
                             let n = self.consume_run(x, operands, &mut s, &mut sprev);
                             // The JUMPs taken, then the step that fails and
@@ -3385,6 +3409,18 @@ pub fn search(
     };
     let mut range = usize::try_from(range).map_or(0, |r| r.min(end));
 
+    // Bound the extra scan before the VM's first interrupt check.
+    // A long subject may already match on the first line.
+    const MAX_PREFILTER_BYTES: usize = 64 * 1024;
+    if let Some(filter) = &reg.line_filter {
+        if start == 0 && end <= MAX_PREFILTER_BYTES && sb.is_ascii() && !sb.contains(&b'\n')
+            && (end < filter.min || (filter.step > 1 && (end - filter.min) % filter.step != 0)
+                || sb.iter().rev().any(|&c| !filter.bytes.at(u32::from(c))))
+        {
+            return mismatch(reg, &mut region);
+        }
+    }
+
     // Stay below the VM's interrupt interval, including loop exits.
     if let Some(steps) = &reg.predicate {
         if region.is_none() && option == 0 && start == 0 && range == end && end + steps.len() < 128 {
@@ -3488,7 +3524,7 @@ pub fn search(
         /* empty string */
         if reg.threshold_len == 0 {
             return with_spare(|work| {
-                let mut msa = MatchArg::new(option, 0, check);
+                let mut msa = MatchArg::new(option, 0, end, check);
                 let r = try_match_at(&mut Vm::new(reg, sb, &mut msa, work), 0, None, &mut region);
                 finish_result(reg, r, &msa, &mut region)
             });
@@ -3505,7 +3541,7 @@ pub fn search(
     }
 
     with_spare(|work| {
-        let mut msa = MatchArg::new(option, global_pos, check);
+        let mut msa = MatchArg::new(option, global_pos, end, check);
         if let Some(bits) = bits.filter(|bits| {
             reg.cache_plan.get().and_then(|plan| plan.num_bits(end))
                 .is_some_and(|n| bits.len() == n.div_ceil(8) + 1)
@@ -3779,7 +3815,7 @@ pub fn match_at_pos(
     };
     let prev = reg.enc.get_prev_char_head(sb, 0, at, sb.len());
     with_spare(|work| {
-        let mut msa = MatchArg::new(option, pos(at), check);
+        let mut msa = MatchArg::new(option, pos(at), sb.len(), check);
         match Vm::new(reg, sb, &mut msa, work).match_at(at, prev, &mut region) {
             Ok(len) => len.unwrap_or(ONIG_MISMATCH as isize),
             Err(e) => e,

@@ -100,6 +100,7 @@ impl<'a> MatchCacheTable<'a> {
         Ok(MatchCacheTable(Repr::Flat(zeroed(num_bits.div_ceil(8) + 1)?)))
     }
 
+    #[inline]
     pub(crate) fn test(&self, bit: i64) -> bool {
         match &self.0 {
             Repr::Borrowed(buf) => bits_test(buf, bit as usize),
@@ -115,6 +116,7 @@ impl<'a> MatchCacheTable<'a> {
         }
     }
 
+    #[inline]
     pub(crate) fn set(&mut self, bit: i64) -> Result<(), NoMemory> {
         let chunks = match &mut self.0 {
             Repr::Borrowed(buf) => {
@@ -127,6 +129,11 @@ impl<'a> MatchCacheTable<'a> {
             }
             Repr::Sparse(chunks) => chunks,
         };
+        Self::set_sparse(chunks, bit)
+    }
+
+    #[inline(never)]
+    fn set_sparse(chunks: &mut HashMap<i64, Chunk, BuildHasherDefault<KeyHasher>>, bit: i64) -> Result<(), NoMemory> {
         let key = bit >> CHUNK_BITS;
         let low = (bit & ((1 << CHUNK_BITS) - 1)) as u16;
         if !chunks.contains_key(&key) {

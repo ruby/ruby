@@ -2901,6 +2901,25 @@ class TestRegexp < Test::Unit::TestCase
     end;
   end
 
+  def test_anchored_alternatives_and_captures
+    re = /^(ab|c|c)*$/
+    assert_equal(["abc", "c"], re.match("abc").to_a)
+    assert_equal(["cab", "ab"], re.match("!\ncab\n!").to_a)
+    assert_equal(["", nil], re.match("").to_a)
+    assert_not_match(re, "ab!ab")
+    assert_match(/^(ab|c)*$/i, "AbC")
+    assert_match(/^(?:a|b)*\Z/, "abba\n")
+    assert_equal("b", /\A(a|b)*\1\z/.match("abb")[1])
+    assert_not_match(/\A(a|aa)*\z/, "a" * 512 + "!" + "a")
+    assert_not_match(/\A(aa|aaaa)*\z/, "a" * 513)
+    assert_match(/\A(?:ab|c[de])*\z/, "abcd")
+    assert_match(/\A(?:ab|cde)*\z/, "abcde")
+    assert_match(/^(?:abc|abcdef)*$/, "a\nabcabc\nb")
+    assert_match(/\A(?:abc|abcdef)*(?:de){0,3}\z/, "abcde")
+    assert_match(/\A(?=a)(?:a{3}|a{6})*\z/, "a" * 9)
+    assert_not_match(/\A(?:abc|abcdef)*\z/, "abcab")
+  end
+
   def test_match_cache_in_scan_and_gsub
     str = "a" * 256
     re = /(?<=a)(?:a|a)*b|(a)/

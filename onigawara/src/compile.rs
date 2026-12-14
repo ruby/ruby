@@ -133,6 +133,7 @@ pub struct Regex {
     /// Offset of X in a program matching just X+, or zero.
     pub(crate) char_plus: usize,
     pub(crate) predicate: Option<Box<[crate::exec::PredicateStep]>>,
+    pub(crate) line_filter: Option<Box<LineFilter>>,
     pub(crate) reads_captures: bool,
     pub(crate) depends_on_start: bool,
     pub num_mem: i32,
@@ -223,7 +224,7 @@ pub fn compile(
         loop_pushes: spare.loop_pushes,
     };
     let r = match c.run(pr.root) {
-        Ok(()) => Ok(c.finish()),
+        Ok(root) => Ok(c.finish(root)),
         Err(code) => Err(CompileError { code, par: c.env.error.take() }),
     };
     c.keep_spare();
@@ -275,7 +276,22 @@ impl Default for OptResult {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct LineFilter {
+    pub(crate) bytes: BitSet,
+    pub(crate) min: usize,
+    pub(crate) step: usize,
+}
+
+fn gcd(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
 struct Compiler {
+
     depends_on_start: bool,
     reads_captures: bool,
     ast: Ast,
@@ -311,7 +327,7 @@ impl Compiler {
         self.opt_pool.pop().unwrap_or_else(|| Box::new(NodeOptInfo::new()))
     }
 
-    fn run(&mut self, root: NodeId) -> R<()> {
+    fn run(&mut self, root: NodeId) -> R<NodeId> {
         let mut root = root;
         if self.env.num_named > 0
             && SYNTAX_RUBY.bv(ONIG_SYN_CAPTURE_ONLY_NAMED_GROUP)
@@ -353,7 +369,7 @@ impl Compiler {
         if self.env.num_call > 0 {
             self.unset_addr_list_fix()?;
         }
-        Ok(())
+        Ok(root)
     }
 
     /// Keeps the vectors for the next compilation, except what the few
@@ -376,7 +392,77 @@ impl Compiler {
         }));
     }
 
-    fn finish(&mut self) -> Regex {
+    // A match bounded at both ends must consume the entire line. Even
+    // with no mandatory literal, a byte outside this union rules it out.
+    fn line_filter(&self, root: NodeId) -> Option<Box<LineFilter>> {
+        if self.opt.optimize != ONIG_OPTIMIZE_NONE || !self.enc.is_single_byte()
+            || !self.enc.is_ascii_compatible() || self.ast.ntype(root) != NT_LIST
+            || !matches!(self.p[0], OP_BEGIN_BUF | OP_BEGIN_LINE)
+        {
+            return None;
+        }
+        let mut tail = root;
+        while let Some(next) = self.ast.cdr(tail) {
+            tail = next;
+        }
+        let last = self.ast.car(tail);
+        if self.ast.ntype(last) != NT_ANCHOR
+            || !matches!(self.ast.anchor(last).typ, ANCHOR_END_BUF | ANCHOR_END_LINE | ANCHOR_SEMI_END_BUF)
+        {
+            return None;
+        }
+        let mut bytes = BitSet::default();
+        let (min, step) = self.line_lengths(root, &mut bytes)?;
+        Some(Box::new(LineFilter { bytes, min, step }))
+    }
+
+    // Every match consumes min + k * step bytes. A step of zero means
+    // fixed width. Unknown constructs disable both rejection tests.
+    fn line_lengths(&self, id: NodeId, bytes: &mut BitSet) -> Option<(usize, usize)> {
+        self.check_stack().ok()?;
+        match &self.ast.nodes[id] {
+            Node::Str(sn) if !sn.is_ambig() => {
+                for &c in sn.s.iter() {
+                    bytes.set(u32::from(c));
+                }
+                Some((sn.s.len(), 0))
+            }
+            Node::CClass(cc) if !cc.is_not() && cc.mbuf.is_none() => {
+                bytes.or(&cc.bs);
+                Some((1, 0))
+            }
+            Node::Anchor(_) => Some((0, 0)),
+            Node::Enclose(en) if matches!(en.typ, ENCLOSE_MEMORY | ENCLOSE_OPTION | ENCLOSE_STOP_BACKTRACK) => {
+                self.line_lengths(en.target?, bytes)
+            }
+            Node::Qtfr(q) => {
+                let (min, step) = self.line_lengths(q.target?, bytes)?;
+                let step = if q.lower == q.upper { step } else { gcd(step, min) };
+                Some((min.checked_mul(usize::try_from(q.lower).ok()?)?, step))
+            }
+            Node::List { .. } | Node::Alt { .. } => {
+                let alt = self.ast.ntype(id) == NT_ALT;
+                let (mut min, mut step) = self.line_lengths(self.ast.car(id), bytes)?;
+                let mut tail = id;
+                while let Some(next) = self.ast.cdr(tail) {
+                    let (n, d) = self.line_lengths(self.ast.car(next), bytes)?;
+                    step = gcd(step, d);
+                    if alt {
+                        step = gcd(step, min.abs_diff(n));
+                        min = min.min(n);
+                    } else {
+                        min = min.checked_add(n)?;
+                    }
+                    tail = next;
+                }
+                Some((min, step))
+            }
+            _ => None,
+        }
+    }
+
+    fn finish(&mut self, root: NodeId) -> Regex {
+        let line_filter = self.line_filter(root);
         let stack_pop_level = if self.num_repeat != 0 || self.bt_mem_end != 0 {
             STACK_POP_LEVEL_ALL
         } else if self.bt_mem_start != 0 {
@@ -406,6 +492,7 @@ impl Compiler {
         }
         let mut reg = Regex {
             predicate: None,
+            line_filter,
             program,
             cache_plan: std::sync::OnceLock::new(),
             char_loops,
