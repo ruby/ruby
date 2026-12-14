@@ -687,6 +687,10 @@ w_obj_each(ID id, VALUE value, st_data_t a)
         }
         return ST_CONTINUE;
     }
+    if (!ivarg->num_ivar) {
+        rb_raise(rb_eRuntimeError, "instance variable added to %"PRIsVALUE" during dump",
+                 CLASS_OF(arg->obj));
+    }
     --ivarg->num_ivar;
     w_symbol(ID2SYM(id), arg->arg);
     w_object(value, arg->arg, arg->limit);
@@ -789,6 +793,10 @@ w_ivar_each(VALUE obj, st_index_t num, struct dump_call_arg *arg)
     struct w_ivar_arg ivarg = {arg, num};
     if (!num) return;
     rb_ivar_foreach_buffered(obj, w_obj_each, (st_data_t)&ivarg);
+    if (ivarg.num_ivar) {
+        rb_raise(rb_eRuntimeError, "instance variable removed from %"PRIsVALUE" during dump",
+                 CLASS_OF(obj));
+    }
 }
 
 static void
@@ -1090,6 +1098,9 @@ w_object(VALUE obj, struct dump_arg *arg, int limit)
                 rb_len_t i, len = RARRAY_LEN(obj);
 
                 w_long(len, arg);
+                if (len != RARRAY_LEN(obj)) {
+                    rb_raise(rb_eRuntimeError, "array modified during dump");
+                }
                 for (i=0; i<RARRAY_LEN(obj); i++) {
                     w_object(RARRAY_AREF(obj, i), arg, limit);
                     if (len != RARRAY_LEN(obj)) {

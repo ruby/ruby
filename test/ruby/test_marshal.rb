@@ -1106,6 +1106,28 @@ class TestMarshal < Test::Unit::TestCase
     assert_raise(RuntimeError) {Marshal.dump(obj, writer)}
   end
 
+  def test_dump_instance_variable_removed_during_dump
+    obj = []
+    obj.instance_variable_set(:@a, 1)
+    obj.instance_variable_set(:@b, 2)
+    obj << IvarModifyingDump.new(obj, ->(o) {o.remove_instance_variable(:@b)})
+    assert_raise(RuntimeError) {Marshal.dump(obj)}
+  end
+
+  def test_dump_instance_variable_added_during_dump
+    obj = []
+    obj.instance_variable_set(:@a, 1)
+    obj << IvarModifyingDump.new(obj, ->(o) {o.instance_variable_set(:@b, 2)})
+    assert_raise(RuntimeError) {Marshal.dump(obj)}
+  end
+
+  IvarModifyingDump = Struct.new(:object, :modify) do
+    def marshal_dump
+      modify.call(object)
+      nil
+    end
+  end
+
   DestructingWriter = Struct.new(:object, :buffer) do
     def write(s)
       (self.buffer ||= +'') << s
