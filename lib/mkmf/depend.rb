@@ -676,7 +676,7 @@ class MakeMakefile::Depend
           "$(top_srcdir)/#{file}"
         when %r[\Ainclude/\Kruby(?:/ruby|/version)?\.h\z]
           "$(hdrdir)/#$&"
-        when %r[\A(?:internal|prism)\/]
+        when %r[\A(?:internal|prism|naraku)\/]
           "$(top_srcdir)/#{file}"
         when %r[\Accan/]
           "$(CCAN_DIR)/#$'"
@@ -732,6 +732,7 @@ class MakeMakefile::Depend
         @root,
         File.join(@root, "include"),
         File.join(@root, "prism"),
+        File.join(@root, "naraku/include"),
         File.dirname(src),
       ],
       macros: macros,

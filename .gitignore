@@ -162,6 +162,7 @@ lcov*.info
 /enc/*.exp
 /enc/*.lib
 /enc/jis/props.h
+/enc/naraku
 /enc/unicode/data
 
 # /coroutine/
