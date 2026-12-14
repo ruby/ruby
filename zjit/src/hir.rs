@@ -649,6 +649,7 @@ pub enum SideExitReason {
     ExpandArray,
     GuardNotFrozen,
     GuardNotShared,
+    GuardStrIndependent,
     GuardLess,
     GuardGreaterEq,
     GuardIOBufferReadable,
@@ -1091,7 +1092,7 @@ pub enum Insn {
     StringGetbyte { string: InsnId, index: InsnId },
     /// Call rb_str_byte_substr with known-Fixnum beg/len
     StringByteslice { string: InsnId, beg: InsnId, len: InsnId, state: InsnId },
-    StringSetbyteFixnum { string: InsnId, index: InsnId, value: InsnId, state: InsnId },
+    StringSetbyteFixnum { string: InsnId, index: InsnId, value: InsnId },
     StringAppend { recv: InsnId, other: InsnId, state: InsnId },
     StringAppendCodepoint { recv: InsnId, other: InsnId, state: InsnId },
     StringEqual { left: InsnId, right: InsnId },
@@ -1554,11 +1555,10 @@ macro_rules! for_each_operand_impl {
                 $visit_one!(*len);
                 $visit_one!(*state);
             }
-            Insn::StringSetbyteFixnum { string, index, value, state } => {
+            Insn::StringSetbyteFixnum { string, index, value } => {
                 $visit_one!(*string);
                 $visit_one!(*index);
                 $visit_one!(*value);
-                $visit_one!(*state);
             }
             Insn::StringAppend { recv, other, state }
             | Insn::StringAppendCodepoint { recv, other, state } => {
@@ -5024,6 +5024,12 @@ impl Function {
     pub fn guard_not_shared(&mut self, block: BlockId, recv: InsnId, state: InsnId) {
         let flags = self.load_rbasic_flags(block, recv);
         self.push_insn(block, Insn::GuardNoBitsSet { val: flags, mask: Const::CUInt64(RUBY_ELTS_SHARED as u64), mask_name: Some(ID!(RUBY_ELTS_SHARED)), reason: Box::new(SideExitReason::GuardNotShared), state });
+    }
+
+    /// Guard that the string is not frozen, chilled, tmp-locked, or shared, so that modifying it doesn't warn, raise, or allocate.
+    pub fn guard_str_independent(&mut self, block: BlockId, recv: InsnId, state: InsnId) {
+        let flags = self.load_rbasic_flags(block, recv);
+        self.push_insn(block, Insn::GuardNoBitsSet { val: flags, mask: Const::CUInt64(STR_DEPENDANT_MASK), mask_name: Some(ID!(STR_DEPENDANT_MASK)), reason: Box::new(SideExitReason::GuardStrIndependent), state });
     }
 
     /// `iseq` is the ISEQ that `ep_offset` is relative to, which is the ISEQ that
@@ -8928,7 +8934,7 @@ impl Function {
                 self.assert_subtype(insn_id, beg, types::Fixnum)?;
                 self.assert_subtype(insn_id, len, types::Fixnum)
             },
-            Insn::StringSetbyteFixnum { string, index, value, .. } => {
+            Insn::StringSetbyteFixnum { string, index, value } => {
                 self.assert_subtype(insn_id, string, types::String)?;
                 self.assert_subtype(insn_id, index, types::Fixnum)?;
                 self.assert_subtype(insn_id, value, types::Fixnum)
