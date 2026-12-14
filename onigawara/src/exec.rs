@@ -105,6 +105,46 @@ struct Stk {
     w: [isize; 4],
 }
 
+/// Immutable bytecode offsets only. The bits describing an input belong
+/// to the search, never to the compiled regexp.
+#[derive(Clone, Debug)]
+pub(crate) struct CachePlan {
+    ops: Vec<CacheOpcode>,
+    points: i64,
+    index: Vec<u16>,
+}
+
+impl CachePlan {
+    fn new(ops: Vec<CacheOpcode>, points: i64, len: usize) -> Self {
+        // A long literal or character class can make the program much
+        // larger than the set of cache points. Keep binary search then.
+        let mut index = Vec::new();
+        if ops.len() <= u16::MAX as usize && len <= ops.len() * 32 && index.try_reserve_exact(len).is_ok() {
+            index.resize(len, u16::MAX);
+            for (i, op) in ops.iter().enumerate() {
+                index[op.addr] = i as u16;
+            }
+        }
+        Self { ops, points, index }
+    }
+
+    fn num_bits(&self, len: usize) -> Option<usize> {
+        usize::try_from(self.points).ok()?.checked_mul(len + 1).filter(|&n| n < isize::MAX as usize)
+    }
+
+    fn lookup(&self, p: usize) -> Option<&CacheOpcode> {
+        if self.index.is_empty() {
+            self.ops.binary_search_by_key(&p, |op| op.addr).ok().map(|i| &self.ops[i])
+        } else {
+            self.ops.get(usize::from(self.index[p]))
+        }
+    }
+
+    pub(crate) fn memsize(&self) -> usize {
+        size_of::<Self>() + self.ops.capacity() * size_of::<CacheOpcode>() + self.index.capacity() * size_of::<u16>()
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct CacheOpcode {
     addr: usize,
@@ -146,8 +186,6 @@ pub struct MatchArg<'c> {
     check: &'c mut dyn FnMut() -> i32,
     match_cache: MatchCache,
     num_fails: i64,
-    cache_opcodes: Vec<CacheOpcode>,
-    num_cache_points: i64,
     match_cache_table: MatchCacheTable,
     /// A chunk of the sparse table could not be allocated.
     match_cache_error: bool,
@@ -164,8 +202,6 @@ impl<'c> MatchArg<'c> {
             check,
             match_cache: MatchCache::Uninit,
             num_fails: 0,
-            cache_opcodes: Vec::new(),
-            num_cache_points: 0,
             match_cache_table: MatchCacheTable::default(),
             match_cache_error: false,
         }
@@ -649,6 +685,7 @@ struct Vm<'a, 'm, 'c> {
     msa: &'m mut MatchArg<'c>,
     stk: &'m mut Vec<Stk>,
     null_check: usize,
+    cache_plan: Option<&'a CachePlan>,
     repeat_stk: &'m mut Vec<isize>,
     mem_start_stk: &'m mut Vec<isize>,
     mem_end_stk: &'m mut Vec<isize>,
@@ -1354,49 +1391,26 @@ impl Vm<'_, '_, '_> {
 
     // -- match cache --
 
-    fn find_cache_point(&self, p: usize) -> Option<(i64, usize)> {
-        let ops = &self.msa.cache_opcodes;
-        let num = ops.len() as i64;
-        let op = self.prog.u8(p);
-        let is_inc = op == OP_REPEAT_INC || op == OP_REPEAT_INC_NG;
-
-        // bsearch_cache_opcodes
-        let (mut l, mut r, mut m) = (0i64, num - 1, 0i64);
-        while l <= r {
-            m = (l + r) / 2;
-            let a = ops[m as usize].addr;
-            if a == p {
-                break;
-            }
-            if a < p {
-                l = m + 1;
-            } else {
-                r = m - 1;
-            }
-        }
-        if !(0 <= m && m < num && ops[m as usize].addr == p) {
-            return None;
-        }
-        let co = &ops[m as usize];
+    fn cache_point(&self, p: usize, co: &CacheOpcode) -> i64 {
         let cache_point = co.cache_point;
         let Some(outer_repeat_mem) = co.outer_repeat_mem else {
-            return Some((cache_point, m as usize));
+            return cache_point;
         };
         let at = co.num_cache_points_at_outer_repeat;
         let inr = co.num_cache_points_in_outer_repeat;
         let inc = co.num_cache_points_of_outer_repeat_inc;
         let range = self.reg.repeat_range[outer_repeat_mem as usize];
         let stkp = &self.stk[self.repeat_stk[outer_repeat_mem as usize] as usize];
+        let is_inc = matches!(self.prog.u8(p), OP_REPEAT_INC | OP_REPEAT_INC_NG);
         let count = if is_inc { stkp.w[1] - 1 } else { stkp.w[1] } as i64;
         let (lower, upper) = (range.lower as i64, range.upper as i64);
-        let v = if count < lower {
+        if count < lower {
             at + inr * count + cache_point
         } else if upper == 0x7fffffff {
             at + inr * (lower - if is_inc { 1 } else { 0 }) + if is_inc { 0 } else { inc } + cache_point
         } else {
             at + inr * (lower - 1) + (inr + inc) * (count - lower + 1) + cache_point
-        };
-        Some((v, m as usize))
+        }
     }
 
     #[inline]
@@ -1409,14 +1423,14 @@ impl Vm<'_, '_, '_> {
 
     #[inline(never)]
     fn check_enabled_match_cache(&mut self, pbegin: usize, s: Pos) -> VmResult<CacheCheck> {
-        if let Some((cache_point, idx)) = self.find_cache_point(pbegin) {
-            let mcp = self.msa.num_cache_points * s as i64 + cache_point;
+        let plan = self.cache_plan.expect("enabled cache has a plan");
+        if let Some(co) = plan.lookup(pbegin) {
+            let mcp = plan.points * s as i64 + self.cache_point(pbegin, co);
             if self.msa.match_cache_error {
                 return Err(ONIGERR_MEMORY as isize);
             }
             let table = &self.msa.match_cache_table;
             if table.test(mcp) {
-                let co = self.msa.cache_opcodes[idx];
                 return Ok(if co.lookaround_nesting == 0 {
                     CacheCheck::Fail
                 } else if co.lookaround_nesting < 0 {
@@ -1462,7 +1476,7 @@ impl Vm<'_, '_, '_> {
                 if msa.num_fails < len {
                     return Ok(());
                 }
-                match prog.count_num_cache_opcodes() {
+                match self.reg.cache_plan.get().map_or_else(|| prog.count_num_cache_opcodes(), |plan| Ok(plan.ops.len() as i64)) {
                     Ok(0) | Err(NoCache::Impossible | NoCache::TooManyPoints) => {
                         msa.match_cache = MatchCache::Disabled;
                         return Ok(());
@@ -1484,24 +1498,24 @@ impl Vm<'_, '_, '_> {
             return Ok(());
         }
 
-        let mut ops = Vec::new();
-        ops.try_reserve(usize::try_from(num_cache_opcodes).unwrap_or(0)).map_err(|_| ONIGERR_MEMORY as isize)?;
-        msa.num_cache_points = match prog.init_cache_opcodes(&mut ops) {
-            Ok(n) => n,
-            Err(NoCache::TooManyPoints) => {
-                msa.match_cache = MatchCache::Disabled;
-                return Ok(());
-            }
-            Err(NoCache::Impossible) => return Err(ONIGERR_UNEXPECTED_BYTECODE as isize),
-            Err(NoCache::Malformed) => return Err(ONIGERR_UNDEFINED_BYTECODE as isize),
+        let plan = if let Some(plan) = self.reg.cache_plan.get() {
+            plan
+        } else {
+            let mut ops = Vec::new();
+            ops.try_reserve_exact(num_cache_opcodes as usize).map_err(|_| ONIGERR_MEMORY as isize)?;
+            let points = match prog.init_cache_opcodes(&mut ops) {
+                Ok(n) => n,
+                Err(NoCache::TooManyPoints) => {
+                    msa.match_cache = MatchCache::Disabled;
+                    return Ok(());
+                }
+                Err(NoCache::Impossible) => return Err(ONIGERR_UNEXPECTED_BYTECODE as isize),
+                Err(NoCache::Malformed) => return Err(ONIGERR_UNDEFINED_BYTECODE as isize),
+            };
+            self.reg.cache_plan.get_or_init(|| Box::new(CachePlan::new(ops, points, prog.p.len())))
         };
-        msa.cache_opcodes = ops;
-
-        let points = usize::try_from(msa.num_cache_points)
-            .ok()
-            .and_then(|n| n.checked_mul(self.sb.len() + 1))
-            .filter(|&n| n < isize::MAX as usize)
-            .ok_or(ONIGERR_MEMORY as isize)?;
+        self.cache_plan = Some(plan);
+        let points = plan.num_bits(self.sb.len()).ok_or(ONIGERR_MEMORY as isize)?;
         msa.match_cache_table = MatchCacheTable::new(points).map_err(|_| ONIGERR_MEMORY as isize)?;
         msa.match_cache = MatchCache::Enabled;
         Ok(())
@@ -2577,6 +2591,7 @@ impl<'a, 'm, 'c> Vm<'a, 'm, 'c> {
             pop_level: reg.stack_pop_level,
             stk: stack,
             null_check: 0,
+            cache_plan: None,
             repeat_stk,
             mem_start_stk,
             mem_end_stk,

@@ -126,6 +126,7 @@ pub struct RepeatRange {
 #[derive(Clone, Debug)]
 pub struct Regex {
     pub program: Vec<u8>,
+    pub(crate) cache_plan: std::sync::OnceLock<Box<crate::exec::CachePlan>>,
     /// A bit per offset of `program`, set at the OP_PUSH of each loop that
     /// `exec::is_char_loop` accepts. Not part of `regex_t`.
     pub char_loops: Vec<u64>,
@@ -405,6 +406,7 @@ impl Compiler {
         }
         Regex {
             program,
+            cache_plan: std::sync::OnceLock::new(),
             char_loops,
             char_plus,
             num_mem: self.num_mem,
