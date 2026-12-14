@@ -32,5 +32,7 @@ benchmark:
   compile: patterns.each { |p| Regexp.new(p) }
   lookaround: text.scan(/(?<=a )\w+(?= g)/)
   match_cache: cached =~ /^(a|a)*$/
+  compile_class: 100.times { Regexp.new("[\\p{Greek}\\p{Han}\\p{Ll}]+") }
+  compile_literal: 100.times { Regexp.new("abcdef" * 100) }
 
 loop_count: 5

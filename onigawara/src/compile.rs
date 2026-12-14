@@ -2081,22 +2081,10 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn compile_string_raw_node(&mut self, node: NodeId) -> R<()> {
-        let s = self.ast.str(node).s.clone();
-        if s.is_empty() {
-            return Ok(());
-        }
-        self.add_compile_string(&s, 1, false)
-    }
-
-    /// The `BBuf` layout of a code range list: the count, then the pairs.
-    fn code_ranges_bytes(m: &CodeRanges) -> Vec<u8> {
-        let mut b = Vec::with_capacity(4 + m.len() * 8);
-        b.extend_from_slice(&(m.len() as u32).to_ne_bytes());
-        for &(from, to) in m {
-            b.extend_from_slice(&from.to_ne_bytes());
-            b.extend_from_slice(&to.to_ne_bytes());
-        }
-        b
+        let s = std::mem::take(&mut self.ast.str_mut(node).s);
+        let result = if s.is_empty() { Ok(()) } else { self.add_compile_string(&s, 1, false) };
+        self.ast.str_mut(node).s = s;
+        result
     }
 
     fn compile_length_cclass_node(&self, node: NodeId) -> i64 {
@@ -2113,24 +2101,29 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn compile_cclass_node(&mut self, node: NodeId) -> R<()> {
-        let cc = self.ast.cclass(node).clone();
-        match &cc.mbuf {
-            None => {
-                self.add_opcode(if cc.is_not() { OP_CCLASS_NOT } else { OP_CCLASS })?;
-                self.add_bitset(&cc.bs)
-            }
-            Some(m) => {
-                let mb = Self::code_ranges_bytes(m);
-                if self.enc.min_len() > 1 || cc.bs.is_empty() {
-                    self.add_opcode(if cc.is_not() { OP_CCLASS_MB_NOT } else { OP_CCLASS_MB })?;
-                } else {
-                    self.add_opcode(if cc.is_not() { OP_CCLASS_MIX_NOT } else { OP_CCLASS_MIX })?;
-                    self.add_bitset(&cc.bs)?;
-                }
-                self.add_length(mb.len() as i64)?;
-                self.add_bytes(&mb)
-            }
+        let cc = self.ast.cclass(node);
+        let bs = cc.bs;
+        let neg = cc.is_not();
+        let Some(ranges) = &cc.mbuf else {
+            self.add_opcode(if neg { OP_CCLASS_NOT } else { OP_CCLASS })?;
+            return self.add_bitset(&bs);
+        };
+        let len = 4 + ranges.len() * 8;
+        if self.enc.min_len() > 1 || bs.is_empty() {
+            self.add_opcode(if neg { OP_CCLASS_MB_NOT } else { OP_CCLASS_MB })?;
+        } else {
+            self.add_opcode(if neg { OP_CCLASS_MIX_NOT } else { OP_CCLASS_MIX })?;
+            self.add_bitset(&bs)?;
         }
+        self.add_length(len as i64)?;
+        self.p.try_reserve(len).map_err(|_| ONIGERR_MEMORY)?;
+        let ranges = self.ast.cclass(node).mbuf.as_ref().unwrap();
+        self.p.extend_from_slice(&(ranges.len() as u32).to_ne_bytes());
+        for &(from, to) in ranges {
+            self.p.extend_from_slice(&from.to_ne_bytes());
+            self.p.extend_from_slice(&to.to_ne_bytes());
+        }
+        Ok(())
     }
 
     fn entry_repeat_range(&mut self, id: i32, lower: i32, upper: i32) {

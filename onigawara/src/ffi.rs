@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int};
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::compile::{self, Regex};
 use crate::enc::{self, Enc, OnigEncodingType};
@@ -100,10 +100,6 @@ pub extern "C" fn rb_onigawara_set_parse_depth_limit(depth: u32) -> c_int {
 /// The engine's handle, `rb_onigawara_t` in C.
 pub struct Handle {
     pub primary: Arc<Regex>,
-    pub source: Vec<u8>,
-    pub options: u32,
-    /// Compiled for other encodings of the subject string; see re_engine.c.
-    pub variants: Mutex<Vec<(Enc, Arc<Regex>)>>,
 }
 
 pub const RB_REGEXP_WARN_ENABLED: c_int = 1;
@@ -215,12 +211,7 @@ pub unsafe extern "C" fn rb_onigawara_compile(
     });
     let code = match compiled {
         Ok(regex) => {
-            *out = Box::into_raw(Box::new(Handle {
-                primary: Arc::new(regex),
-                source: source.to_vec(),
-                options,
-                variants: Mutex::new(Vec::new()),
-            }));
+            *out = Box::into_raw(Box::new(Handle { primary: Arc::new(regex) }));
             0
         }
         Err(code) => code,
@@ -375,12 +366,7 @@ pub unsafe extern "C" fn rb_onigawara_name_find(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rb_onigawara_copy(h: *const Handle) -> *mut Handle {
     let h = unsafe { &*h };
-    Box::into_raw(Box::new(Handle {
-        primary: Arc::clone(&h.primary),
-        source: h.source.clone(),
-        options: h.options,
-        variants: Mutex::new(Vec::new()),
-    }))
+    Box::into_raw(Box::new(Handle { primary: Arc::clone(&h.primary) }))
 }
 
 /// Memory owned by the handle, for ObjectSpace.memsize_of. A copy shares
@@ -391,7 +377,6 @@ pub unsafe extern "C" fn rb_onigawara_memsize(h: *const Handle) -> usize {
     let r = &h.primary;
     std::mem::size_of::<Handle>()
         + std::mem::size_of::<Regex>()
-        + h.source.capacity()
         + r.program.capacity()
         + r.char_loops.capacity() * std::mem::size_of::<u64>()
         + r.repeat_range.capacity() * std::mem::size_of::<crate::compile::RepeatRange>()
