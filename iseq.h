@@ -128,7 +128,7 @@ ISEQ_BODY_VARIABLE_MANDATORY_ONLY_ISEQ(const rb_iseq_t *iseq)
     return v ? v->mandatory_only_iseq : NULL;
 }
 
-static inline unsigned char
+static inline unsigned int
 ISEQ_BODY_VARIABLE_REGEXP_FEATURE_SET(const rb_iseq_t *iseq)
 {
     struct rb_iseq_variable *v = ISEQ_BODY_VARIABLE(iseq);

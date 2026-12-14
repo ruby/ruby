@@ -1320,10 +1320,10 @@ x = __ENCODING__
   def test_unclosed_unicode_escape_at_eol_bug_19750
     assert_separately([], "#{<<-"begin;"}\n#{<<~'end;'}")
     begin;
-      assert_syntax_error("/\\u", /too short escape sequence/)
+      assert_syntax_error("/\\u", /too short escape sequence|incomplete Unicode escape sequence/)
       assert_syntax_error("/\\u{", /unterminated regexp meets end of file/)
-      assert_syntax_error("/\\u{\\n", /invalid Unicode list/)
-      assert_syntax_error("/a#\\u{\\n/", /invalid Unicode list/)
+      assert_syntax_error("/\\u{\\n", /invalid Unicode list|invalid hexadecimal digit in escape sequence/)
+      assert_syntax_error("/a#\\u{\\n/", /invalid Unicode list|invalid hexadecimal digit in escape sequence/)
       re = eval("/a#\\u{\n$/x")
       assert_match(re, 'a')
       assert_not_match(re, 'a#')
@@ -1456,12 +1456,16 @@ x = __ENCODING__
   end
 
   def test_invalid_character_regexp_error
-    assert_syntax_error('/#{"\xcd"}/', /invalid multibyte character/)
+    assert_syntax_error('/#{"\xcd"}/', /invalid multibyte character|invalid byte sequence/)
   end
 
   def test_regexp_multiple_encoding_options
     assert_valid_syntax("# coding: binary\n" '/ #{"\xcd"}/sn', parser: :*)
-    assert_syntax_error("# coding: binary\n" '/ #{"\xcd"}/ns', /differs from source encoding/, parser: :*)
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_valid_syntax("# coding: binary\n" '/ #{"\xcd"}/ns', parser: :*)
+    else
+      assert_syntax_error("# coding: binary\n" '/ #{"\xcd"}/ns', /differs from source encoding/, parser: :*)
+    end
   end
 
   def test_lparenarg

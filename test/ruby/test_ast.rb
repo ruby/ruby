@@ -206,6 +206,16 @@ class TestAst < Test::Unit::TestCase
     end
   end
 
+  def test_invalid_property_name_in_regexp
+    assert_raise_with_message(SyntaxError, /invalid character property name/) do
+      RubyVM::AbstractSyntaxTree.parse("/\\p{Foo}/").children.last.children
+    end
+    assert_raise_with_message(SyntaxError, /invalid character property name/) do
+      RubyVM::AbstractSyntaxTree.parse("if /\\p{Foo}/; end").children.last.children.first.children
+    end
+    assert_nil($!)
+  end
+
   def test_parse_file_raises_syntax_error
     Tempfile.create(%w"test_ast .rb") do |f|
       f.puts "end"

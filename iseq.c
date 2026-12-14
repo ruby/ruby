@@ -1253,7 +1253,7 @@ prepare_iseq_build(rb_iseq_t *iseq,
     ISEQ_COMPILE_DATA(iseq)->ivar_cache_table = NULL;
     /* Few files have the magic comment, so the body does not keep it. */
     if (option->regexp_feature_set) {
-        rb_iseq_variable_ensure(iseq)->regexp_feature_set = (unsigned char)option->regexp_feature_set;
+        rb_iseq_variable_ensure(iseq)->regexp_feature_set = option->regexp_feature_set;
     }
     ISEQ_COMPILE_DATA(iseq)->builtin_function_table = GET_VM()->builtin_function_table;
 

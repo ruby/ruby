@@ -683,12 +683,24 @@ module Prism
     end
 
     def test_regexp_escape_split_by_heredoc
-      compare_instruction_sequences(<<~'RUBY')
-        [<<TEXT, /\u{41
-        heredoc body
-        TEXT
-        42}#{value}/]
-      RUBY
+      if Ruby::REGEXP_ENGINE == "naraku"
+        # Naraku, which prism checks regexps with, does not take a newline in \u{...}.
+        assert_raise(SyntaxError) do
+          RubyVM::InstructionSequence.compile_prism(<<~'RUBY')
+            [<<TEXT, /\u{41
+            heredoc body
+            TEXT
+            42}#{value}/]
+          RUBY
+        end
+      else
+        compare_instruction_sequences(<<~'RUBY')
+          [<<TEXT, /\u{41
+          heredoc body
+          TEXT
+          42}#{value}/]
+        RUBY
+      end
     end
 
     def test_InterpolatedStringNode
