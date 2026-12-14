@@ -2287,7 +2287,7 @@ class Gem::Specification < Gem::BasicSpecification
 
   def ruby_code(obj)
     case obj
-    when String             then obj.dump + ".freeze"
+    when String             then obj.dump
     when Array              then "[" + obj.map {|x| ruby_code x }.join(", ") + "]"
     when Hash               then
       seg = obj.keys.sort.map {|k| "#{k.to_s.dump} => #{obj[k].to_s.dump}" }
@@ -2424,7 +2424,7 @@ class Gem::Specification < Gem::BasicSpecification
     content_addressed = Gem::ContentAddress.content_addressed?(self)
     gem_suffix = content_addressed ? content_address : platform
     result = []
-    result << "# -*- encoding: utf-8 -*-"
+    result << "# frozen_string_literal: true"
     result << "#{Gem::StubSpecification::PREFIX}#{name} #{version} #{gem_suffix} #{raw_require_paths.join("\0")}"
     result << "#{Gem::StubSpecification::PREFIX}#{extensions.join "\0"}" unless
       extensions.empty?
