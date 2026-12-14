@@ -3979,6 +3979,13 @@ pub fn gen_direct_jump(jit: &mut JITState, ctx: &Context, target0: BlockId, asm:
         BranchTarget::Block(blockref)
     } else {
         // The branch is effectively empty (a noop)
+
+        // Optimization: If we need to pad the block so it's large enough for invalidation, pad
+        // before the zero-width fallthrough branch, pushing the branch to the end of the block,
+        // allowing the branch to expand in case the continuation block is invalidated.
+        if jit.block_entry_exit.is_some() {
+            asm.pad_inval_patch();
+        }
         asm_comment!(asm, "gen_direct_jmp: fallthrough");
         asm.mark_branch_start(&branch);
         asm.mark_branch_end(&branch);
