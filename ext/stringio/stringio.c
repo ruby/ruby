@@ -236,6 +236,7 @@ typedef char strio_flags_check[(STRIO_READABLE/FMODE_READABLE == STRIO_WRITABLE/
 #define WRITABLE(strio) STRIO_MODE_SET_P(strio, WRITABLE)
 
 static VALUE sym_exception;
+static VALUE sym_SET, sym_CUR, sym_END;
 
 static struct StringIO*
 readable(VALUE strio)
@@ -955,6 +956,15 @@ strio_rewind(VALUE self)
     return INT2FIX(0);
 }
 
+static long
+interpret_seek_whence(VALUE whence)
+{
+    if (NIL_P(whence) || whence == sym_SET) return 0;
+    if (whence == sym_CUR) return 1;
+    if (whence == sym_END) return 2;
+    return NUM2LONG(whence);
+}
+
 /*
  * call-seq:
  *   seek(offset, whence = SEEK_SET) -> 0
@@ -975,7 +985,7 @@ strio_seek(int argc, VALUE *argv, VALUE self)
     if (CLOSED(self)) {
 	rb_raise(rb_eIOError, "closed stream");
     }
-    switch (NIL_P(whence) ? 0 : NUM2LONG(whence)) {
+    switch (interpret_seek_whence(whence)) {
       case 0:
 	offset = 0;
 	break;
@@ -3572,4 +3582,7 @@ Init_stringio(void)
     }
 
     sym_exception = ID2SYM(rb_intern("exception"));
+    sym_SET = ID2SYM(rb_intern("SET"));
+    sym_CUR = ID2SYM(rb_intern("CUR"));
+    sym_END = ID2SYM(rb_intern("END"));
 }
