@@ -3741,6 +3741,9 @@ fn delete_empty_defer_block(branch: &Branch, new_block: &Block, target_ctx: Cont
     if target_ctx.is_deferred() &&
         target_blockid == housing_block.get_blockid() &&
         housing_block.outgoing.len() == 1 &&
+        // We are only changing metadata here, so to keep it accurate,
+        // the new block must happen to sit exactly where the empty block is.
+        housing_block.start_addr == new_block.start_addr &&
         {
             // The block is empty when iseq_range is one instruction long.
             let range = &housing_block.iseq_range;
