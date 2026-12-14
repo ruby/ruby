@@ -197,6 +197,19 @@ STATIC_ASSERT(iseq_trace_events_fit_in_iseq_events_t, (rb_iseq_events_t)ISEQ_TRA
 
 #define ISEQ_EXECUTABLE_P(iseq) (FL_TEST_RAW(((VALUE)iseq), ISEQ_NOT_LOADED_YET | ISEQ_USE_COMPILE_DATA) == 0)
 
+#if USE_YJIT || USE_ZJIT
+/* set once an EP escape of this iseq has been reported to the enabled JIT */
+#define ISEQ_JIT_EP_ESCAPE_RECORDED IMEMO_FL_USER0
+#endif
+
+#if USE_ZJIT
+/* defineclass or a method definition bound this iseq to a cref; REBOUND when
+ * it happened again, e.g. a class body that runs twice, so it has no single
+ * lexical scope */
+#define ISEQ_CREF_BOUND       IMEMO_FL_USER5
+#define ISEQ_CREF_REBOUND     IMEMO_FL_USER6
+#endif
+
 struct iseq_compile_data {
     /* GC is needed */
     const VALUE err_info;

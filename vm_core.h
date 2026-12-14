@@ -502,16 +502,6 @@ vm_insn_unpack_prev_lineno_delta(VALUE slot)
 }
 #endif
 
-#if USE_YJIT || USE_ZJIT
-// Bits of rb_iseq_constant_body::jit_flags. They are only ever set, with atomic operations.
-// An EP escape of this iseq has been reported to the enabled JIT.
-#define ISEQ_JIT_EP_ESCAPE_RECORDED 0x1
-// Whether defineclass or a method definition has bound a class body or a method iseq to a cref.
-// An iseq that is bound again, e.g. a class body that runs twice, has no single lexical scope.
-#define ISEQ_JIT_CREF_BOUND         0x2
-#define ISEQ_JIT_CREF_REBOUND       0x4
-#endif
-
 struct rb_iseq_param_flags {
     bool has_lead   : 1;
     bool has_opt    : 1;
@@ -674,8 +664,6 @@ struct rb_iseq_constant_body {
     // Function pointer for JIT code on jit_exec_exception()
     rb_jit_func_t jit_exception;
     void *jit_payload;
-    // ISEQ_JIT_* bits, set at run time while other Ractors may read them.
-    rb_atomic_t jit_flags;
 #endif
 
 #if USE_YJIT
