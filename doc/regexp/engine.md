@@ -47,6 +47,7 @@ through `Bug::Regexp.compile_info`. Matching is compared by fuzzing, and
 performance by a set of workloads:
 
     ruby tool/regexp-fuzz.rb --ruby=./ruby --seeds=1..8 --count=5000 [--encodings]
+    ruby tool/regexp-fuzz.rb --ruby=./ruby --backrefs --encodings
     benchmark-driver benchmark/regexp_engine.yml \
       -e 'onigmo::./ruby --regexp-engine=onigmo' -e 'onigawara::./ruby --regexp-engine=onigawara'
 

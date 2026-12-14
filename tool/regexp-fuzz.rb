@@ -53,6 +53,31 @@ module RegexpFuzz
     enc == Encoding::ASCII_8BIT ? s.b : s.encode(enc)
   end
 
+  # Exercise successful and failed references to groups sharing a name.
+  # https://gist.github.com/jaynetics/44acfb5c9dbe9d45c6f7a483d020f57c/4cbcd4a50a6db0ffc0d5b3899194bfd39d290562
+  def backrefs(encodings)
+    subjects = (0..6).flat_map { |n| %w[a b].repeated_permutation(n).map(&:join) }
+    subjects += %w[abA abB abaAb abbBb]
+    (encodings ? ENCODINGS : ["UTF-8"]).each do |name|
+      enc = Encoding.find(name)
+      strings = subjects.map { |s| convert(s, enc) }
+      %w[a ab a?].product(%w[b ba b?], %w[\\k<x> \\k<x+0> (?i:\\k<x>)]).each do |a, b, ref|
+        left = "(?<x>#{a})"
+        right = "(?<x>#{b})"
+        ["#{left}#{right}#{ref}", "(?:#{left}|#{right}){1,3}#{ref}", "#{left}#{right}(?:#{ref}){1,3}b"].each do |body|
+          re = Regexp.new(convert("\\A#{body}\\z", enc))
+          puts "#{name} #{body} #{re.named_captures.inspect} #{Regexp.linear_time?(re)}"
+          key = re.names.first
+          strings.each do |s|
+            m = re.match(s)
+            capture = m && [m[key], m.offset(key), m.byteoffset(key)]
+            p [name, body, s, re.match?(s), show(m), capture, s.scan(re), s.index(re), s.rindex(re)]
+          end
+        end
+      end
+    end
+  end
+
   # Runs in the child ruby: prints one line per pattern.
   def worker(seed, count, encodings)
     rng = Random.new(seed)
@@ -118,7 +143,11 @@ module RegexpFuzz
 end
 
 if ARGV.first == "--worker"
-  RegexpFuzz.worker(Integer(ARGV[1]), Integer(ARGV[2]), ARGV.include?("--encodings"))
+  if ARGV[1] == "backrefs"
+    RegexpFuzz.backrefs(ARGV.include?("--encodings"))
+  else
+    RegexpFuzz.worker(Integer(ARGV[1]), Integer(ARGV[2]), ARGV.include?("--encodings"))
+  end
   exit
 end
 
@@ -126,10 +155,13 @@ ruby = [RbConfig.ruby]
 seeds = 1..4
 count = 2000
 encodings = false
+backrefs = false
 OptionParser.new do |o|
   o.on("--ruby=CMD", "ruby to test (may include options)") { |v| ruby = v.split }
   o.on("--seeds=RANGE", "for example 1..8") { |v| a, b = v.split("..").map { Integer(_1) }; seeds = a..(b || a) }
   o.on("--count=N", Integer) { |v| count = v }
+  o.on("--backrefs", "run the fixed named backreference matrix instead of random seeds") { backrefs = true }
   o.on("--encodings", "patterns and subjects in seven encodings") { encodings = true }
 end.parse!
+seeds = ["backrefs"] if backrefs
 RegexpFuzz.driver(ruby, seeds, count, encodings)

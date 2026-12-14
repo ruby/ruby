@@ -356,6 +356,29 @@ class TestRegexp < Test::Unit::TestCase
     assert_raise(IndexError) {Regexp.last_match(:_id)}
   end
 
+  def test_multiplexed_backref_at_current_level
+    plain = /\A(?<part>p)(?<part>q)\k<part>\z/
+    level = /\A(?<part>p)(?<part>q)\k<part+0>\z/
+    assert_equal("q", plain.match("pqp")[:part])
+    assert_match(plain, "pqq")
+    assert_not_match(level, "pqp")
+    assert_match(level, "pqq")
+  end
+
+  def test_multiplexed_backref_after_success
+    # A later failure does not retry a shorter capture for the same name.
+    re = /\A(?<part>p)(?<part>pp)\k<part>p\z/
+    assert_match(re, "pppppp")
+    assert_not_match(re, "ppppp")
+  end
+
+  def test_recursive_conditional_backref
+    re = /\A(?<pair>(?<letter>[pq])\g<pair>(?(<letter>)\k<letter+0>|!)|-)\z/
+    assert_match(re, "pq-qp")
+    assert_not_match(re, "pq-pq")
+    assert_match(re, "pqq-qqp")
+  end
+
   def test_named_capture_with_nul
     bug9902 = '[ruby-dev:48275] [Bug #9902]'
 
