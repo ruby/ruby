@@ -863,6 +863,56 @@ impl Vm<'_, '_, '_> {
         if op == OP_EXACT1 { self.prog.u8(p) == c } else { self.bitset_at(p, c) }
     }
 
+    #[inline(always)]
+    fn consume_run(&self, x: u8, operands: usize, s: &mut Pos, sprev: &mut Pos) -> usize {
+        let mut n = 0;
+        if let Some(want) = self.byte_class(x) {
+            // Avoid a call per character for single-byte encodings.
+            while *s < self.end && self.byte_matches(x, operands, self.ch(*s)) == want {
+                *sprev = *s;
+                *s += 1;
+                n += 1;
+            }
+        } else {
+            while let Some(next) = self.char_step(x, operands, *s) {
+                *sprev = *s;
+                *s = next;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// X+ has no captures or alternatives. Search for the first X and
+    /// consume its run without setting up a stack at each position.
+    #[inline(never)]
+    fn search_char_plus(&mut self, mut s: usize, range: usize, region: &mut Option<Region<'_>>) -> VmResult<Option<usize>> {
+        let x = self.reg.char_plus;
+        let op = self.prog.u8(x);
+        let p = x + 1;
+        while s < range {
+            if self.reg.optimize == ONIG_OPTIMIZE_MAP {
+                let Some(at) = map_search(self.reg, self.sb, s, range) else {
+                    return Ok(None);
+                };
+                s = at;
+            }
+            if let Some(mut end) = self.char_step(op, p, pos(s)) {
+                let mut prev = pos(s);
+                let count = self.consume_run(op, p, &mut end, &mut prev);
+                self.count_checks(count + 1)?;
+                if let Some(r) = region {
+                    r.beg[0] = pos(s);
+                    r.end[0] = end;
+                }
+                return Ok(Some(s));
+            }
+            self.check_interrupt()?;
+            s += self.enc.enclen(self.sb, s, self.sb.len());
+        }
+        Ok(None)
+    }
+
     /// For OP_PUSH at `push` whose operand ends at `x`: the instruction of
     /// its one-character loop and the start of its operands, unless the
     /// match cache needs the states it pushes.
@@ -2109,22 +2159,7 @@ impl Vm<'_, '_, '_> {
                         let addr = self.get_reladdr(&mut p);
                         let target = Self::jump_target(p, addr);
                         if let Some((x, operands)) = self.char_loop(pbegin, p) {
-                            let mut n = 0;
-                            if let Some(want) = self.byte_class(x) {
-                                // One byte per character, compared here
-                                // rather than with a call per character.
-                                while s < self.end && self.byte_matches(x, operands, self.ch(s)) == want {
-                                    sprev = s;
-                                    s += 1;
-                                    n += 1;
-                                }
-                            } else {
-                                while let Some(next) = self.char_step(x, operands, s) {
-                                    sprev = s;
-                                    s = next;
-                                    n += 1;
-                                }
-                            }
+                            let n = self.consume_run(x, operands, &mut s, &mut sprev);
                             // The JUMPs taken, then the step that fails and
                             // pops the last state.
                             self.count_checks(n)?;
@@ -2483,6 +2518,20 @@ pub(crate) fn is_char_loop(program: &[u8], push: usize, find_condition: bool) ->
         && program[jump] == OP_JUMP
         && Vm::jump_target(target, prog.i32(jump + 1)) == push
         && Vm::jump_target(x, prog.i32(push + 1)) == target
+}
+
+/// Given a verified character loop, recognize the two ways the compiler
+/// emits X+: a copy of X before the loop, or a jump into its body.
+pub(crate) fn is_char_plus(program: &[u8], push: usize) -> bool {
+    let prog = Reader { p: program };
+    let x = push + SIZE_OP_PUSH as usize;
+    let end = Vm::jump_target(x, prog.i32(push + 1));
+    if prog.u8(end) != OP_END {
+        return false;
+    }
+    let body = &program[x..end - SIZE_OP_JUMP as usize];
+    program[..push] == *body
+        || (push == SIZE_OP_JUMP as usize && prog.u8(0) == OP_JUMP && prog.i32(1) == SIZE_OP_PUSH as i32)
 }
 
 /// The memory numbers in a backref operand.
@@ -3367,6 +3416,9 @@ fn search_body(
 
     if range > start {
         /* forward search */
+        if reg.char_plus != 0 {
+            return vm.search_char_plus(start, range, region);
+        }
         prev = enc.get_prev_char_head(sb, 0, s, end);
 
         if reg.optimize != ONIG_OPTIMIZE_NONE {

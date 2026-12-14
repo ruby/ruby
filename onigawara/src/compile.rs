@@ -129,6 +129,8 @@ pub struct Regex {
     /// A bit per offset of `program`, set at the OP_PUSH of each loop that
     /// `exec::is_char_loop` accepts. Not part of `regex_t`.
     pub char_loops: Vec<u64>,
+    /// Offset of X in a program matching just X+, or zero.
+    pub(crate) char_plus: usize,
     pub num_mem: i32,
     pub num_repeat: i32,
     pub num_null_check: i32,
@@ -389,15 +391,22 @@ impl Compiler {
         let mut program = std::mem::take(&mut self.p);
         program.shrink_to_fit();
         let mut char_loops = Vec::new();
+        let mut char_plus = 0;
         for &at in &self.loop_pushes {
             if crate::exec::is_char_loop(&program, at, is_find_condition(self.options)) {
                 char_loops.resize(char_loops.len().max(at / 64 + 1), 0u64);
                 char_loops[at / 64] |= 1 << (at % 64);
+                if matches!(self.opt.optimize, ONIG_OPTIMIZE_NONE | ONIG_OPTIMIZE_MAP)
+                    && crate::exec::is_char_plus(&program, at)
+                {
+                    char_plus = at + SIZE_OP_PUSH as usize;
+                }
             }
         }
         Regex {
             program,
             char_loops,
+            char_plus,
             num_mem: self.num_mem,
             num_repeat: self.num_repeat,
             num_null_check: self.num_null_check,

@@ -2336,6 +2336,16 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal(["\u65e5"], "\u3042\u65e5".scan(/(?<=\u3042)\p{Han}/u))
   end
 
+  def test_search_character_runs
+    assert_equal(%w[123 45], "\u3042123\u304245".scan(/\d+/))
+    assert_equal(["\u65e5\u672c", "\u8a9e"], "a\u65e5\u672c\u3042\u8a9e".scan(/\p{Han}+/u))
+    assert_equal([1, 3], /[^a]+/.match("a\u3042\u3044a").offset(0))
+    assert_equal([3, 4], /\d+/.match("a123", 3).offset(0))
+    assert_equal(["abb"], "abb".scan(/[ab]b*/))
+    assert_equal([["abc"]], "abc".scan(/(\w+)/))
+    assert_equal(["aa", ""], "aa".scan(/a*/))
+  end
+
   def test_ss_in_look_behind
     assert_match_at("(?i:ss)", "ss", [[0, 2]])
     assert_match_at("(?i:ss)", "Ss", [[0, 2]])
