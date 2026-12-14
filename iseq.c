@@ -756,7 +756,8 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
          * compile/invalidate). Iseqs are born shareable, so a multi-Ractor local GC
          * never traverses them. */
         const bool jit_payload_lock_p = rb_gc_multi_objspace_p();
-        bool jit_payload_p = body->jit_payload != NULL;
+        void *jit_payload = body->jit_payload;
+        bool jit_payload_p = jit_payload != NULL;
 #endif
         if (reference_updating) {
 #if USE_YJIT || USE_ZJIT
@@ -767,7 +768,7 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
                         if (rb_yjit_enabled_p) rb_yjit_iseq_update_references(iseq);
 # endif
 # if USE_ZJIT
-                        if (rb_zjit_enabled_p) rb_zjit_iseq_update_references(body->jit_payload);
+                        if (rb_zjit_enabled_p) rb_zjit_iseq_update_references(jit_payload);
 # endif
                     }
                 }
@@ -776,7 +777,7 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
                     if (rb_yjit_enabled_p) rb_yjit_iseq_update_references(iseq);
 # endif
 # if USE_ZJIT
-                    if (rb_zjit_enabled_p) rb_zjit_iseq_update_references(body->jit_payload);
+                    if (rb_zjit_enabled_p) rb_zjit_iseq_update_references(jit_payload);
 # endif
                 }
             }
@@ -790,19 +791,19 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
                     if (jit_payload_lock_p) {
                         RB_VM_LOCKING_NO_BARRIER() {
 # if USE_YJIT
-                            if (rb_yjit_enabled_p) rb_yjit_iseq_mark(body->jit_payload);
+                            if (rb_yjit_enabled_p) rb_yjit_iseq_mark(jit_payload);
 # endif
 # if USE_ZJIT
-                            if (rb_zjit_enabled_p) rb_zjit_iseq_mark(body->jit_payload);
+                            if (rb_zjit_enabled_p) rb_zjit_iseq_mark(jit_payload);
 # endif
                         }
                     }
                     else {
 # if USE_YJIT
-                        if (rb_yjit_enabled_p) rb_yjit_iseq_mark(body->jit_payload);
+                        if (rb_yjit_enabled_p) rb_yjit_iseq_mark(jit_payload);
 # endif
 # if USE_ZJIT
-                        if (rb_zjit_enabled_p) rb_zjit_iseq_mark(body->jit_payload);
+                        if (rb_zjit_enabled_p) rb_zjit_iseq_mark(jit_payload);
 # endif
                     }
                 }

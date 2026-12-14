@@ -710,6 +710,12 @@ rb_iseq_reset_jit_func(const rb_iseq_t *iseq)
     ISEQ_BODY(iseq)->jit_exception_calls = 0;
 }
 
+unsigned int
+rb_jit_iseq_entry_calls(const rb_iseq_t *iseq)
+{
+    return ISEQ_BODY(iseq)->jit_entry_calls;
+}
+
 // Callback data for rb_jit_for_each_iseq
 struct iseq_callback_data {
     rb_iseq_callback callback;
