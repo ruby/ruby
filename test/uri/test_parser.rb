@@ -90,6 +90,14 @@ class URI::TestParser < Test::Unit::TestCase
     assert_raise(URI::InvalidURIError) do
       URI.parse("foo@example:foo")
     end
+
+    assert_equal([nil, nil, nil, nil, nil, "/foo//bar", nil, nil, nil], URI.split("/foo//bar"))
+    assert_raise(URI::InvalidURIError) do
+      URI.parse("//foo@bar@example.net/baz")
+    end
+    assert_raise(URI::InvalidURIError) do
+      URI.parse("//example.net:foo/bar")
+    end
   end
 
   def test_rfc2822_parse_relative_uri

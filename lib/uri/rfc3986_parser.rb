@@ -61,7 +61,7 @@ module URI
           (?::(?<port>\d*+))?
         )
         (?<path-abempty>(?:/\g<seg>*+)?)
-      | (?<path-absolute>/\g<seg>*+)
+      | (?<path-absolute>/((?!/)\g<seg>++)?)
       | (?<path-noscheme>#{SEG_NC}++(?:/\g<seg>*+)?)
       | (?<path-empty>)
       )
