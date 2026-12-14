@@ -4084,16 +4084,16 @@ rb_ractor_courier_mark(const struct rb_gc_mark_ctx *ctx, struct rb_ractor_courie
     }
 }
 
-/* The message copy traversal never calls #clone or #initialize_clone.  Core container
- * types get a native shallow copy here (the traversal then rewrites the children inside
- * the copy); any other unshareable type falls back to a full Marshal round trip. */
+/* The make_shareable copy traversal never calls #clone or #initialize_clone.  Core
+ * container types get a native shallow copy here (the traversal then rewrites the
+ * children inside the copy); any other unshareable type falls back to the copy courier. */
 static VALUE
 ractor_native_shallow_copy(VALUE obj)
 {
     VALUE copy;
 
-    /* An object with a singleton class cannot be copied natively; fall back to Marshal
-     * so it reports a proper error. */
+    /* An object with a singleton class cannot be copied natively; fall back to the
+     * courier, which drops the singleton class as a send does. */
     VALUE klass = RBASIC_CLASS(obj);
     if (klass == 0 || FL_TEST_RAW(klass, FL_SINGLETON)) {
         return Qundef;
@@ -4187,7 +4187,7 @@ copy_leave(VALUE obj, struct obj_traverse_replace_data *data)
 }
 
 /* Native deep copy of obj's graph.  Returns Qundef when it contains a type the native
- * copier does not support, and the caller falls back to Marshal. */
+ * copier does not support, and the caller falls back to the copy courier. */
 static VALUE
 ractor_copy_native_try(VALUE obj)
 {
@@ -4195,15 +4195,16 @@ ractor_copy_native_try(VALUE obj)
 }
 
 /* Deep copy within one objspace (Ractor.make_shareable(obj, copy: true)): native first,
- * then a whole-graph Marshal round trip. */
+ * then the copy courier a send uses: it also carries the types with a dump hook (Set,
+ * Time, ...) and, unlike Marshal, keeps shareable objects such as a shareable Proc by
+ * reference. */
 static VALUE
 ractor_copy(VALUE obj)
 {
     VALUE copy = ractor_copy_native_try(obj);
     if (UNDEF_P(copy)) {
-        copy = rb_marshal_load(rb_rescue2(ractor_marshal_dump_body, obj,
-                                          ractor_marshal_dump_rescue, obj,
-                                          rb_eTypeError, (VALUE)0));
+        /* The basket roots the courier while it is built and materialized. */
+        copy = ractor_basket_accept(ractor_basket_new(GET_EC(), obj, basket_type_copy, false));
     }
     return copy;
 }

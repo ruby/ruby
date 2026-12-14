@@ -2817,6 +2817,24 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_make_shareable_copy_keeps_shareable_objects_by_reference
+    # Set and Time have no native copy, so the copy goes through the courier, which
+    # must keep the shareable Proc beside them by reference instead of dumping it.
+    assert_ractor(<<~'RUBY')
+      pr = Ractor.shareable_proc { :pr }
+      set = Set[1]
+      time = Time.at(0)
+      copy = Ractor.make_shareable([set, time, pr], copy: true)
+      assert_equal [Set[1], Time.at(0), pr], copy
+      assert_same pr, copy[2]
+      assert_not_same set, copy[0]
+      assert_not_same time, copy[1]
+      assert_equal true, Ractor.shareable?(copy)
+      assert_equal false, Ractor.shareable?(set)
+      assert_equal false, Ractor.shareable?(time)
+    RUBY
+  end
+
   def test_error_includes_ivar
     obj = Class.new do
       def initialize
