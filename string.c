@@ -435,15 +435,39 @@ BARE_STRING_P(VALUE str)
     return RBASIC_CLASS(str) == rb_cString && !rb_obj_shape_has_ivars(str);
 }
 
+// Set in a string hash when the encoding was mixed in, so the fstring table can
+// derive a coderange-independent hash from rb_str_hash or a precomputed hash.
+#define STR_HASH_ENCODING_MIXED ((st_index_t)1 << (sizeof(st_index_t) * CHAR_BIT - 1))
+
+static inline st_index_t
+str_mix_encoding_hash(st_index_t h, int e)
+{
+    return rb_hash_end(rb_hash_uint32(h, (uint32_t)e)) | STR_HASH_ENCODING_MIXED;
+}
+
+static inline st_index_t
+str_bytes_hash(VALUE str)
+{
+    return rb_memhash((const void *)RSTRING_PTR(str), RSTRING_LEN(str)) & ~STR_HASH_ENCODING_MIXED;
+}
+
 static inline st_index_t
 str_do_hash(VALUE str)
 {
-    st_index_t h = rb_memhash((const void *)RSTRING_PTR(str), RSTRING_LEN(str));
+    st_index_t h = str_bytes_hash(str);
     int e = RSTRING_LEN(str) ? ENCODING_GET(str) : 0;
     if (e && !is_ascii_string(str)) {
-        h = rb_hash_end(rb_hash_uint32(h, (uint32_t)e));
+        h = str_mix_encoding_hash(h, e);
     }
     return h;
+}
+
+static inline st_index_t
+str_precomputed_hash(VALUE str)
+{
+    st_index_t hash;
+    memcpy(&hash, RSTRING_END(str) + TERM_LEN(str), sizeof(hash));
+    return hash;
 }
 
 static VALUE
@@ -518,21 +542,25 @@ static VALUE fstring_table_obj;
 static VALUE
 fstring_concurrent_set_hash(VALUE str)
 {
-#ifdef PRECOMPUTED_FAKESTR_HASH
+    // Always mix in the encoding, whatever the coderange: the hash must stay stable
+    // even if a bug changes an fstring's coderange, or the GC fails to delete it.
     st_index_t h;
+#ifdef PRECOMPUTED_FAKESTR_HASH
     if (FL_TEST_RAW(str, STR_FAKESTR)) {
         // register_fstring precomputes the hash and stores it in capa for fake strings
         h = (st_index_t)RSTRING(str)->as.heap.aux.capa;
     }
-    else {
-        h = rb_str_hash(str);
-    }
-    // rb_str_hash doesn't include the encoding for ascii only strings, so
-    // we add it to avoid common collisions between `:sym.name` (ASCII) and `"sym"` (UTF-8)
-    return (VALUE)rb_hash_end(rb_hash_uint32(h, (uint32_t)ENCODING_GET_INLINED(str)));
-#else
-    return (VALUE)rb_str_hash(str);
+    else
 #endif
+    if (FL_TEST_RAW(str, STR_PRECOMPUTED_HASH)) {
+        h = str_precomputed_hash(str);
+    }
+    else {
+        return (VALUE)str_mix_encoding_hash(str_bytes_hash(str), ENCODING_GET(str));
+    }
+
+    if (h & STR_HASH_ENCODING_MIXED) return (VALUE)h;
+    return (VALUE)str_mix_encoding_hash(h, ENCODING_GET(str));
 }
 
 static bool
@@ -4439,9 +4467,7 @@ st_index_t
 rb_str_hash(VALUE str)
 {
     if (FL_TEST_RAW(str, STR_PRECOMPUTED_HASH)) {
-        st_index_t precomputed_hash;
-        memcpy(&precomputed_hash, RSTRING_END(str) + TERM_LEN(str), sizeof(precomputed_hash));
-
+        st_index_t precomputed_hash = str_precomputed_hash(str);
         RUBY_ASSERT(precomputed_hash == str_do_hash(str));
         return precomputed_hash;
     }
