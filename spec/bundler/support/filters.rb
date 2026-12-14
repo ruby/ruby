@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "path"
+require Spec::Path.rubygems_test_dir.join("pqc_utilities")
+
 class RequirementChecker < Proc
   def self.against(provided)
     new do |required|
@@ -36,6 +39,8 @@ RSpec.configure do |config|
   config.filter_run_excluding truffleruby_only: RUBY_ENGINE != "truffleruby"
   config.filter_run_excluding man: Gem.win_platform?
   config.filter_run_excluding mri_only: RUBY_ENGINE != "ruby"
+  config.filter_run_excluding ml_dsa: !Gem::PQCUtilities.support_ml_dsa_key_load?
+  config.filter_run_excluding no_ml_dsa: Gem::PQCUtilities.support_ml_dsa_key_load?
 
   config.filter_run_when_matching :focus unless ENV["CI"]
 
