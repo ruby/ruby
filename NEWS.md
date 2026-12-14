@@ -245,6 +245,12 @@ Note: We're only listing outstanding class updates.
       Subclasses of `Regexp` are not frozen for compatibility.
       [[Feature #8948]]
 
+* Ruby
+
+    * `Ruby::REGEXP_ENGINE` is added.  It is the name of the regular
+      expression engine, `"onigmo"`, or `"naraku"` when Ruby is built
+      with `--with-naraku`.
+
 * RubyVM::InstructionSequence
 
     * `RubyVM::InstructionSequence.load_from_binary` accepts optional `file`
