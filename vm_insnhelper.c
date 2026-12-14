@@ -2043,9 +2043,8 @@ static VALUE vm_call_general(rb_execution_context_t *ec, rb_control_frame_t *reg
 static VALUE vm_mtbl_dump(VALUE klass, ID target_mid);
 
 static struct rb_class_cc_entries *
-vm_ccs_create(VALUE klass, VALUE cc_tbl, ID mid, const rb_callable_method_entry_t *cme)
+vm_ccs_create(VALUE klass, VALUE cc_tbl, ID mid, const rb_callable_method_entry_t *cme, int initial_capa)
 {
-    int initial_capa = 2;
     struct rb_class_cc_entries *ccs = ruby_xmalloc(vm_ccs_alloc_size(initial_capa));
 #if VM_CHECK_MODE > 0
     ccs->debug_sig = ~(VALUE)ccs;
@@ -2068,8 +2067,7 @@ vm_ccs_push(VALUE cc_tbl, ID mid, struct rb_class_cc_entries *ccs, const struct 
     }
 
     if (UNLIKELY(ccs->len == ccs->capa)) {
-        RUBY_ASSERT(ccs->capa > 0);
-        ccs->capa *= 2;
+        ccs->capa = ccs->capa ? ccs->capa * 2 : 1;
         ccs = ruby_xrealloc(ccs, vm_ccs_alloc_size(ccs->capa));
 #if VM_CHECK_MODE > 0
         ccs->debug_sig = ~(VALUE)ccs;
@@ -2205,8 +2203,8 @@ vm_populate_cc(VALUE klass, const struct rb_callinfo * const ci, ID mid)
             ccs = (struct rb_class_cc_entries *)ccs_obj;
         }
         else {
-            // TODO: required?
-            ccs = vm_ccs_create(klass, cc_tbl, mid, cme);
+            // Most methods are only called with one argc/flag shape per class.
+            ccs = vm_ccs_create(klass, cc_tbl, mid, cme, 1);
         }
     }
 
