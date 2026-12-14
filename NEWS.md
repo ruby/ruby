@@ -32,16 +32,6 @@ Note that each entry is kept to a minimum, see links for details.
 
 Note: We're only listing outstanding class updates.
 
-* C API
-
-    * `RB_NOGVL_PENDING_INTR_FAIL` is added as a flag for `rb_nogvl`.
-      `rb_nogvl` does not enter the blocking region (and does not call the
-      given function), returning `0`, if the current thread has pending
-      interrupts, including interrupts masked by `Thread.handle_interrupt`.
-      As with the existing skip path, `errno` is `0` because the function was
-      never called.
-    * `RHASH_TBL` is deprecated.  [[Feature #22232]]
-
 * AbstractMethodError
 
     * A new exception class, for calls to unimplemented abstract methods.
@@ -240,6 +230,7 @@ Note: We're only listing outstanding class updates.
 
     * `Thread::Backtrace::Location#source_range` is added. It returns a
       `Ruby::SourceRange` for the Ruby expression associated with the frame.
+      [[Feature #22212]]
 
 ## Stdlib updates
 
@@ -265,7 +256,7 @@ Note: We're only listing outstanding class updates.
       independent of the prism gem.  It is autoloaded.
       `Method#syntax_tree` and others return its nodes.  Its API may change
       between Ruby minor versions; use the `prism` gem unless you need the
-      parser of the running interpreter.  [[Bug #22379]]
+      parser of the running interpreter.  [[Feature #22379]]
 
 * RubyGems
 
@@ -500,7 +491,7 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   with `ruby_xfree`, crashes.  [[Feature #22503]]
 
 * Ruby on macOS now requires Mac OS X 10.6 or later.  Mac OS X 10.5 and
-  PowerPC Macs are no longer supported.
+  PowerPC Macs are no longer supported.  [[Feature #22402]]
 
 ## Compatibility issues
 
@@ -549,7 +540,7 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 
 * prism is now a bundled gem.  Under Bundler, `require "prism"` needs prism
   in the Gemfile.  Use `Ruby::Prism` for the parser of the running
-  interpreter.  [[Bug #22379]]
+  interpreter.  [[Feature #22379]]
 
 * tsort and win32-registry are now bundled gems.  Under Bundler, add them to
   the Gemfile to `require` them.  [[Feature #21442]] [[Bug #21855]]
@@ -598,6 +589,15 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
       with the matching `Errno::*::Errno` instead. [[Bug #18661]]
 
 ## C API updates
+
+* `RB_NOGVL_PENDING_INTR_FAIL` is added as a flag for `rb_nogvl`.
+  `rb_nogvl` does not enter the blocking region (and does not call the
+  given function), returning `0`, if the current thread has pending
+  interrupts, including interrupts masked by `Thread.handle_interrupt`.
+  As with the existing skip path, `errno` is `0` because the function was
+  never called.  [[Feature #22138]]
+
+* `RHASH_TBL` is deprecated.  [[Feature #22232]]
 
 ### Embedded TypedData
 
@@ -855,7 +855,6 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Bug #21855]: https://bugs.ruby-lang.org/issues/21855
 [Bug #22273]: https://bugs.ruby-lang.org/issues/22273
 [Bug #22276]: https://bugs.ruby-lang.org/issues/22276
-[Bug #22379]: https://bugs.ruby-lang.org/issues/22379
 [Feature #8948]: https://bugs.ruby-lang.org/issues/8948
 [Feature #9779]: https://bugs.ruby-lang.org/issues/9779
 [Feature #15330]: https://bugs.ruby-lang.org/issues/15330
@@ -863,6 +862,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #17548]: https://bugs.ruby-lang.org/issues/17548
 [Feature #18439]: https://bugs.ruby-lang.org/issues/18439
 [Feature #18915]: https://bugs.ruby-lang.org/issues/18915
+[Feature #19333]: https://bugs.ruby-lang.org/issues/19333
 [Feature #20163]: https://bugs.ruby-lang.org/issues/20163
 [Feature #21277]: https://bugs.ruby-lang.org/issues/21277
 [Feature #21390]: https://bugs.ruby-lang.org/issues/21390
@@ -882,19 +882,24 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22118]: https://bugs.ruby-lang.org/issues/22118
 [Feature #22135]: https://bugs.ruby-lang.org/issues/22135
 [Feature #22137]: https://bugs.ruby-lang.org/issues/22137
+[Feature #22138]: https://bugs.ruby-lang.org/issues/22138
 [Feature #22139]: https://bugs.ruby-lang.org/issues/22139
 [Feature #22175]: https://bugs.ruby-lang.org/issues/22175
 [Feature #22185]: https://bugs.ruby-lang.org/issues/22185
 [Feature #22205]: https://bugs.ruby-lang.org/issues/22205
+[Feature #22212]: https://bugs.ruby-lang.org/issues/22212
 [Feature #22226]: https://bugs.ruby-lang.org/issues/22226
 [Feature #22232]: https://bugs.ruby-lang.org/issues/22232
 [Feature #22236]: https://bugs.ruby-lang.org/issues/22236
 [Feature #22238]: https://bugs.ruby-lang.org/issues/22238
 [Feature #22255]: https://bugs.ruby-lang.org/issues/22255
+[Feature #22277]: https://bugs.ruby-lang.org/issues/22277
 [Feature #22297]: https://bugs.ruby-lang.org/issues/22297
 [Feature #22309]: https://bugs.ruby-lang.org/issues/22309
 [Feature #22312]: https://bugs.ruby-lang.org/issues/22312
+[Feature #22379]: https://bugs.ruby-lang.org/issues/22379
 [Feature #22400]: https://bugs.ruby-lang.org/issues/22400
+[Feature #22402]: https://bugs.ruby-lang.org/issues/22402
 [Feature #22408]: https://bugs.ruby-lang.org/issues/22408
 [Feature #22441]: https://bugs.ruby-lang.org/issues/22441
 [Feature #22444]: https://bugs.ruby-lang.org/issues/22444
