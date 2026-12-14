@@ -54,7 +54,8 @@ Note: We're only listing outstanding class updates.
       directory symbolic links, stopping at links to ancestor directories.
       [[Feature #17548]]
     * `Dir.mkdir` and `Dir.rmdir` accept a `parents:` keyword to make or
-      remove parent directories.  [[Feature #22312]]
+      remove parent directories.  This feature is still experimental.
+      [[Feature #22312]]
 
 * ENV
 
@@ -65,7 +66,8 @@ Note: We're only listing outstanding class updates.
 * File
 
     * `File.unlink` and `File.delete` accept a `recursive:` keyword to
-      remove directories and their contents.  [[Feature #22312]]
+      remove directories and their contents.  This feature is still
+      experimental.  [[Feature #22312]]
 
 * Fiber::Scheduler
 

@@ -5071,6 +5071,10 @@ unlink_failed(int e, VALUE path, void *uarg)
  *  Raises an exception on any error;
  *  some entries may have been deleted before the error occurs.
  *
+ *  ----
+ *
+ *  The following features are currently experimental and subject to change.
+ *
  *  With `recursive: true`, also removes directories and their contents.
  *  Returns the number of given paths, not the number of entries within them.
  *  Symbolic links within a tree, or at a given path (even with trailing
@@ -5104,6 +5108,8 @@ unlink_failed(int e, VALUE path, void *uarg)
  *  This fallback cannot prevent following a symbolic link substituted for a
  *  directory during traversal. Avoid using it on trees that another process
  *  can modify concurrently.
+ *
+ *  ----
  */
 
 static VALUE

@@ -258,6 +258,10 @@ class Dir
   #   Dir.rmdir('bar')
   #   Dir.rmdir('baz')
   #
+  # ----
+  #
+  # The following feature is currently experimental and subject to change.
+  #
   # If +parents+ is +true+, creates missing parent directories and returns 0
   # if +dirpath+ is already a directory. An existing file raises an error.
   # The +permissions+ argument applies only to the final directory;
@@ -270,6 +274,8 @@ class Dir
   #   Dir.mkdir('zot/foo/bar')                  # Raises Errno::ENOENT
   #   Dir.mkdir('zot/foo/bar', parents: true)   # => 0
   #   Dir.exist?('zot/foo/bar')                 # => true
+  #
+  # ----
   #
   # See {File Permissions}[rdoc-ref:File@File+Permissions].
   # Argument +permissions+ is ignored on Windows.
@@ -294,6 +300,10 @@ class Dir
   # ```
   #
   # Raises an exception if the directory is not empty.
+  #
+  # ----
+  #
+  # The following features are currently experimental and subject to change.
   #
   # If `parents` is `true`, also removes successive empty parent directories:
   #
