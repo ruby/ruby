@@ -757,7 +757,7 @@ class IPAddr
 
   private
 
-  def clone_for_update
+  def clone_for_update # :nodoc:
     # Passing freeze: also passes the keyword to initialize_clone.
     frozen? ? self.clone(freeze: false) : self.clone
   end
