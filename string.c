@@ -2295,6 +2295,9 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
             else if (STR_HEAP_SIZE(str) != (size_t)capa + termlen) {
                 str_heap_realloc(str, capa, termlen);
             }
+            if (!STR_EMBED_P(str)) {
+                RSTRING(str)->as.heap.aux.capa = capa;
+            }
             STR_SET_LEN(str, len);
             char *buf = RSTRING_PTR(str);
             TERM_FILL(buf + len, termlen);
