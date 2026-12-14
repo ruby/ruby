@@ -512,6 +512,25 @@ class TestResolvDNS < Test::Unit::TestCase
     }
   end
 
+  def test_request_id_not_leaked_with_non_ascii_name
+    with_udp("127.0.0.1", 0) {|u1|
+      with_udp("127.0.0.1", 0) {|u2|
+        servers = [u1, u2].map {|u| _, port, _, host = u.addr; [host, port] }
+        [servers[0, 1], servers].each {|nameserver_port|
+          10.times {
+            Resolv::DNS.open(:nameserver_port => nameserver_port, :search => [], :ndots => 1) {|dns|
+              dns.timeouts = 0.01
+              dns.getresources("caf\u00e9.example.org", Resolv::DNS::Resource::IN::A)
+            }
+          }
+          nameserver_port.each {|key|
+            assert_nil(Resolv::DNS::RequestID[key])
+          }
+        }
+      }
+    }
+  end
+
   def test_no_server
     omit if /mswin/ =~ RUBY_PLATFORM && ENV.key?('GITHUB_ACTIONS') # not working from the beginning
     u = UDPSocket.new
