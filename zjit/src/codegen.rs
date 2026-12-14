@@ -2729,14 +2729,14 @@ fn gen_is_a(jit: &mut JITState, asm: &mut Assembler, obj: Opnd, class: Opnd) -> 
         return asm.csel_e(Qtrue.into(), Qfalse.into());
     }
 
-    // Instances of these classes are the immediates matching (mask, flag), if any, and heap objects of the builtin type.
+    // Instances of these classes are the immediates of the type, if any, and heap objects of the builtin type.
     let (immediate, builtin_type) = match class {
         Opnd::Value(value) if value == unsafe { rb_cString } => (None, Some(RUBY_T_STRING)),
         Opnd::Value(value) if value == unsafe { rb_cArray } => (None, Some(RUBY_T_ARRAY)),
         Opnd::Value(value) if value == unsafe { rb_cHash } => (None, Some(RUBY_T_HASH)),
-        Opnd::Value(value) if value == unsafe { rb_cInteger } => (Some((u64::from(RUBY_FIXNUM_FLAG), u64::from(RUBY_FIXNUM_FLAG))), Some(RUBY_T_BIGNUM)),
-        Opnd::Value(value) if value == unsafe { rb_cFloat } => (Some((u64::from(RUBY_FLONUM_MASK), u64::from(RUBY_FLONUM_FLAG))), Some(RUBY_T_FLOAT)),
-        Opnd::Value(value) if value == unsafe { rb_cSymbol } => (Some((0xff, u64::from(RUBY_SYMBOL_FLAG))), Some(RUBY_T_SYMBOL)),
+        Opnd::Value(value) if value == unsafe { rb_cInteger } => (Some(types::Fixnum), Some(RUBY_T_BIGNUM)),
+        Opnd::Value(value) if value == unsafe { rb_cFloat } => (Some(types::Flonum), Some(RUBY_T_FLOAT)),
+        Opnd::Value(value) if value == unsafe { rb_cSymbol } => (Some(types::StaticSymbol), Some(RUBY_T_SYMBOL)),
         _ => (None, None)
     };
 
@@ -2754,10 +2754,19 @@ fn gen_is_a(jit: &mut JITState, asm: &mut Assembler, obj: Opnd, class: Opnd) -> 
 
         let val = asm.load_mem(obj);
 
-        if let Some((mask, flag)) = immediate {
-            let masked = asm.and(val, Opnd::UImm(mask));
-            asm.cmp(masked, Opnd::UImm(flag));
-            asm.je(jit, result_edge(Qtrue.into()));
+        // Same checks as gen_guard_type
+        if let Some(immediate) = immediate {
+            if immediate.is_subtype(types::Fixnum) {
+                asm.test(val, Opnd::UImm(RUBY_FIXNUM_FLAG as u64));
+                asm.jnz(jit, result_edge(Qtrue.into()));
+            } else if immediate.is_subtype(types::Flonum) {
+                let masked = asm.and(val, Opnd::UImm(RUBY_FLONUM_MASK as u64));
+                asm.cmp(masked, Opnd::UImm(RUBY_FLONUM_FLAG as u64));
+                asm.je(jit, result_edge(Qtrue.into()));
+            } else {
+                asm.cmp(val.with_num_bits(8), Opnd::UImm(RUBY_SYMBOL_FLAG as u64));
+                asm.je(jit, result_edge(Qtrue.into()));
+            }
         }
 
         // Other immediates -> definitely not the class
