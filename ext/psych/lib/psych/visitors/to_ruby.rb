@@ -210,7 +210,8 @@ module Psych
           end
 
         when /^!ruby\/data(-with-ivars)?(?::(.*))?$/
-          data = register(o, resolve_class($2).allocate) if $2
+          klass = resolve_subclass($2, ::Data)
+          data = register(o, klass.allocate) if klass
           members = {}
 
           if $1 # data-with-ivars
@@ -304,7 +305,7 @@ module Psych
         when /^!ruby\/exception:?(.*)?$/
           h = Hash[*o.children.map { |c| accept c }]
 
-          e = build_exception((resolve_class($1) || class_loader.exception),
+          e = build_exception((resolve_subclass($1, ::Exception) || class_loader.exception),
                               h.delete('message'))
 
           e.set_backtrace h.delete('backtrace') if h.key? 'backtrace'
