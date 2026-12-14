@@ -84,6 +84,18 @@ EOT
     assert_match(rb, utf8_to_utf32("\u3042a\u3042a", "utf-32be"))
   end
 
+  def test_char_property
+    %w[utf-32le utf-32be].each do |e|
+      r = Regexp.new('\A\p{Han}+\p{Hiragana}\p{L}\P{L}\p{^Lu}\p{Alpha}[[:alpha:]]\s\z'.encode(e))
+      assert_equal(Encoding.find(e), r.encoding)
+      assert_match(r, "\u6f22\u5b57\u306e\u30661aBc ".encode(e))
+      assert_no_match(r, "\u6f22\u5b57\u306e\u30661ABc ".encode(e))
+      assert_match(Regexp.new('\A\p{ white_space }\z'.encode(e)), " ".encode(e))
+      assert_raise(RegexpError) { Regexp.new('\p{NoSuchProperty}'.encode(e)) }
+      assert_raise(RegexpError) { Regexp.new("\\p{H\u00e4n}".encode(e)) }
+    end
+  end
+
   def test_code_to_mbc
     sl = "a\0\0\0".force_encoding("utf-32le")
     sb = "\0\0\0a".force_encoding("utf-32be")

@@ -10,6 +10,8 @@ In String:
 - String#casecmp?
 - String#downcase
 - String#downcase!
+- String#foldcase
+- String#foldcase!
 - String#swapcase
 - String#swapcase!
 - String#upcase
@@ -21,6 +23,7 @@ In Symbol:
 - Symbol#casecmp
 - Symbol#casecmp?
 - Symbol#downcase
+- Symbol#foldcase
 - Symbol#swapcase
 - Symbol#upcase
 
@@ -62,9 +65,10 @@ See String#unicode_normalize.
 
 == Case Mappings
 
-Except for +casecmp+ and +casecmp?+,
+Except for +casecmp+,
 each of the case-mapping methods listed above
-accepts an optional argument, <tt>mapping</tt>.
+accepts an optional argument, <tt>mapping</tt>
+(+casecmp?+ after the object to compare, as +foldcase+ does).
 
 The argument is one of:
 
@@ -91,7 +95,7 @@ The argument is one of:
     s.downcase(:turkic) # => "türkıye" # No dot above.
 
 - +:fold+ (available only for String#downcase, String#downcase!,
-  and Symbol#downcase).
+  and Symbol#downcase; deprecated, use String#foldcase instead).
   Unicode case folding,
   which is more far-reaching than Unicode case mapping.
 
@@ -104,3 +108,36 @@ The argument is one of:
     s.downcase        # => "ﬄ"
     s.upcase          # => "FFL"
     s.downcase(:fold) # => "ffl"
+
+- +:unicode_consistent+: in an encoding that is not Unicode,
+  the case mapping of the characters mapped to Unicode,
+  instead of that of the encoding (only ASCII in Shift_JIS, for example).
+  A result that the encoding cannot represent is mapped as without
+  the conditions of the context or the language, then without the full mapping,
+  and otherwise the character is not changed.
+
+    s = "ａｂｃ".encode('Shift_JIS') # Fullwidth "abc".
+    s.upcase                      # => "ａｂｃ"
+    s.upcase(:unicode_consistent) # => "ＡＢＣ"
+
+Of +:ascii+, +:turkic+, and +:lithuanian+, only one applies;
+when more than one is given, the last one is used.
++:fold+ and +:unicode_consistent+ may be given with any of them:
+
+  'i'.upcase(:turkic, :ascii)   # => "I"
+  'I'.foldcase(:ascii, :turkic) # => "ı"
+
+== Case Folding
+
+String#foldcase, String#foldcase!, and Symbol#foldcase
+use Unicode case folding (the same as <tt>downcase(:fold)</tt>),
+which is for comparing strings without regard to case.
+Its result is not always lowercase:
+
+  s = "ꭰ"      # => "ꭰ" # Cherokee small letter A.
+  s.downcase        # => "ꭰ"
+  s.foldcase        # => "Ꭰ" # Cherokee letter A.
+
+They accept the mappings above except +:fold+:
+
+  'I'.foldcase(:turkic) # => "ı"

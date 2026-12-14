@@ -307,10 +307,14 @@ enc_isascii(OnigCodePoint c, parser_encoding *enc)
 static OnigCodePoint
 enc_mbc_to_codepoint(const char *p, const char *e, parser_encoding *enc)
 {
+#ifdef USE_NARAKU
+    return rb_enc_mbc_to_codepoint(p, e, enc);
+#else
     const OnigUChar *up = RBIMPL_CAST((const OnigUChar *)p);
     const OnigUChar *ue = RBIMPL_CAST((const OnigUChar *)e);
 
     return ONIGENC_MBC_TO_CODE((rb_encoding *)enc, up, ue);
+#endif
 }
 
 extern VALUE rb_eArgError;

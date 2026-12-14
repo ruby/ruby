@@ -31,6 +31,7 @@
 #include "internal/compilers.h"
 #include "internal/concurrent_set.h"
 #include "internal/encoding.h"
+#include "internal/enumerator.h"
 #include "internal/error.h"
 #include "internal/gc.h"
 #include "internal/hash.h"
@@ -42,6 +43,7 @@
 #include "internal/simd.h"
 #include "internal/string.h"
 #include "internal/transcode.h"
+#include "internal/vm.h"
 #include "probes.h"
 #include "ruby/encoding.h"
 #include "ruby/re.h"
@@ -55,6 +57,23 @@
 #include "vm_sync.h"
 #include "zjit.h"
 #include "ruby/internal/attr/nonstring.h"
+
+#ifdef USE_NARAKU
+#include "internal/naraku_re.h"
+#include <naraku/encoding.h>
+/* The bytes between the checks of the interrupts in the scans of the grapheme
+ * clusters by Naraku: about the interval of the checks in a match of a regexp
+ * (every 128 steps of the matcher), so that another thread runs and an
+ * interrupt stops the scan of a long string as it did with \X. */
+#define NARAKU_GRAPHEME_INTERRUPT_BYTES 1024
+
+static bool
+enc_allowed_reverse_match_p(rb_encoding *enc, unsigned char byte)
+{
+    nk_scheme_t scheme = enc->naraku_encoding->scheme;
+    return (nk_scheme_info(scheme)->flags & NK_SCHEME_FLAG_SELF_SYNC) || !nk_scheme_can_be_non_first_byte(scheme, byte);
+}
+#endif
 
 #if defined HAVE_CRYPT_R
 # if defined HAVE_CRYPT_H
@@ -408,7 +427,7 @@ rb_debug_rstring_null_ptr(const char *func)
 }
 
 /* symbols for [up|down|swap]case/capitalize options */
-static VALUE sym_ascii, sym_turkic, sym_lithuanian, sym_fold;
+static VALUE sym_ascii, sym_turkic, sym_lithuanian, sym_fold, sym_unicode_consistent;
 
 static rb_encoding *
 get_encoding(VALUE str)
@@ -4732,7 +4751,7 @@ rb_str_cmp_m(VALUE str1, VALUE str2)
 }
 
 static VALUE str_casecmp(VALUE str1, VALUE str2);
-static VALUE str_casecmp_p(VALUE str1, VALUE str2);
+static VALUE str_casecmp_p(VALUE str1, VALUE str2, int optc, VALUE *optv);
 
 /*
  *  call-seq:
@@ -4829,10 +4848,15 @@ str_casecmp(VALUE str1, VALUE str2)
 
 /*
  *  call-seq:
- *    casecmp?(other_string) -> true, false, or nil
+ *    casecmp?(other_string, *mapping) -> true, false, or nil
  *
  *  Returns +true+ if +self+ and +other_string+ are equal after
  *  Unicode case folding, +false+ if unequal, +nil+ if incomparable.
+ *
+ *  The case folding is that of String#foldcase with the given +mapping+:
+ *
+ *    'I'.casecmp?('ı')          # => false
+ *    'I'.casecmp?('ı', :turkic) # => true
  *
  *  See {Case Mapping}[rdoc-ref:case_mapping.rdoc].
  *
@@ -4850,45 +4874,10 @@ str_casecmp(VALUE str1, VALUE str2)
  */
 
 static VALUE
-rb_str_casecmp_p(VALUE str1, VALUE str2)
+rb_str_casecmp_p(int argc, VALUE *argv, VALUE str1)
 {
-    VALUE s = rb_check_string_type(str2);
-    if (NIL_P(s)) {
-        return Qnil;
-    }
-    return str_casecmp_p(str1, s);
-}
-
-static VALUE
-str_casecmp_p(VALUE str1, VALUE str2)
-{
-    rb_encoding *enc;
-    VALUE folded_str1, folded_str2;
-    VALUE fold_opt = sym_fold;
-
-    enc = rb_enc_compatible(str1, str2);
-    if (!enc) {
-        return Qnil;
-    }
-
-    if (is_ascii_string(str1) && is_ascii_string(str2)) {
-        if (RSTRING_LEN(str1) != RSTRING_LEN(str2)) return Qfalse;
-        const char *p1 = RSTRING_PTR(str1), *p1end = RSTRING_END(str1);
-        const char *p2 = RSTRING_PTR(str2);
-        while (p1 < p1end) {
-            if (*p1 != *p2 && TOLOWER((unsigned char)*p1) != TOLOWER((unsigned char)*p2)) {
-                return Qfalse;
-            }
-            p1++;
-            p2++;
-        }
-        return Qtrue;
-    }
-
-    folded_str1 = rb_str_downcase(1, &fold_opt, str1);
-    folded_str2 = rb_str_downcase(1, &fold_opt, str2);
-
-    return rb_str_eql(folded_str1, folded_str2);
+    rb_check_arity(argc, 1, UNLIMITED_ARGUMENTS);
+    return str_casecmp_p(str1, rb_check_string_type(argv[0]), argc - 1, argv + 1);
 }
 
 static rb_len_t
@@ -10576,52 +10565,120 @@ str_true_enc(VALUE str)
     return enc;
 }
 
-static OnigCaseFoldType
-check_case_options(int argc, VALUE *argv, OnigCaseFoldType flags)
+/* The operation of a case mapping. */
+enum str_case_operation {
+    STR_CASE_UPCASE,
+    STR_CASE_DOWNCASE,
+    STR_CASE_CAPITALIZE,
+    STR_CASE_SWAPCASE,
+    STR_CASE_FOLD /* foldcase, downcase(:fold) */
+};
+
+/* The tailoring of a case mapping. */
+enum str_case_tailoring {
+    STR_CASE_TAILORING_NONE,
+    STR_CASE_TAILORING_ASCII,     /* :ascii */
+    STR_CASE_TAILORING_TURKIC,    /* :turkic */
+    STR_CASE_TAILORING_LITHUANIAN /* :lithuanian */
+};
+
+#ifdef USE_NARAKU
+/* Whether unicode_consistent changes the results in `enc`: false in the Unicode encodings. */
+static inline bool
+str_enc_unicode_consistent_matters_p(rb_encoding *enc)
 {
-    if (argc==0)
-        return flags;
-    if (argc>2)
-        rb_raise(rb_eArgError, "too many options");
-    if (argv[0]==sym_turkic) {
-        flags |= ONIGENC_CASE_FOLD_TURKISH_AZERI;
-        if (argc==2) {
-            if (argv[1]==sym_lithuanian)
-                flags |= ONIGENC_CASE_FOLD_LITHUANIAN;
-            else
-                rb_raise(rb_eArgError, "invalid second option");
-        }
-    }
-    else if (argv[0]==sym_lithuanian) {
-        flags |= ONIGENC_CASE_FOLD_LITHUANIAN;
-        if (argc==2) {
-            if (argv[1]==sym_turkic)
-                flags |= ONIGENC_CASE_FOLD_TURKISH_AZERI;
-            else
-                rb_raise(rb_eArgError, "invalid second option");
-        }
-    }
-    else if (argc>1)
-        rb_raise(rb_eArgError, "too many options");
-    else if (argv[0]==sym_ascii)
-        flags |= ONIGENC_CASE_ASCII_ONLY;
-    else if (argv[0]==sym_fold) {
-        if ((flags & (ONIGENC_CASE_UPCASE|ONIGENC_CASE_DOWNCASE)) == ONIGENC_CASE_DOWNCASE)
-            flags ^= ONIGENC_CASE_FOLD|ONIGENC_CASE_DOWNCASE;
-        else
-            rb_raise(rb_eArgError, "option :fold only allowed for downcasing");
-    }
-    else
-        rb_raise(rb_eArgError, "invalid option");
-    return flags;
+    const nk_encoding_t *nk = enc->naraku_encoding;
+    return nk && nk->compat_charset != nk->consistent_charset;
+}
+#endif
+
+/* Whether the magic comment regexp_feature_set of the file of the caller turns on unicode_consistent, looked up only when it matters in `enc`. */
+static bool
+str_caller_unicode_consistent_p(rb_encoding *enc)
+{
+#ifdef USE_NARAKU
+    return str_enc_unicode_consistent_matters_p(enc) &&
+           (rb_caller_regexp_feature_set() & RB_REG_FEATURE_UNICODE_CONSISTENT) != 0;
+#else
+    return false;
+#endif
 }
 
-static inline bool
-case_option_single_p(OnigCaseFoldType flags, rb_encoding *enc, VALUE str)
+/* The options of String#upcase, #downcase, #capitalize and #swapcase. */
+struct str_case_options {
+    enum str_case_operation operation;
+    enum str_case_tailoring tailoring;
+    bool unicode_consistent; /* :unicode_consistent, which Onigmo ignores */
+};
+
+/* Writes to `out` rather than returns, as GCC builds a returned struct with narrow stores and loads it whole, which fails the store forwarding. */
+NOINLINE(static void check_case_options_given(int argc, VALUE *argv, enum str_case_operation operation, struct str_case_options *out));
+static void
+check_case_options_given(int argc, VALUE *argv, enum str_case_operation operation, struct str_case_options *out)
 {
-    if ((flags & ONIGENC_CASE_ASCII_ONLY) && (enc==rb_utf8_encoding() || rb_enc_mbmaxlen(enc) == 1))
+    struct str_case_options opts = {operation, STR_CASE_TAILORING_NONE, false};
+
+    for (int i = 0; i < argc; i++) {
+        VALUE option = argv[i];
+        if (option==sym_ascii)
+            opts.tailoring = STR_CASE_TAILORING_ASCII;
+        else if (option==sym_turkic)
+            opts.tailoring = STR_CASE_TAILORING_TURKIC;
+        else if (option==sym_lithuanian)
+            opts.tailoring = STR_CASE_TAILORING_LITHUANIAN;
+        else if (option==sym_fold) {
+            if (operation != STR_CASE_DOWNCASE)
+                rb_raise(rb_eArgError, "option :fold only allowed for downcasing");
+            opts.operation = STR_CASE_FOLD;
+        }
+        else if (option==sym_unicode_consistent)
+            opts.unicode_consistent = true;
+        else
+            rb_raise(rb_eArgError, "invalid option");
+    }
+    /* The category, off by default, is tested first because rb_warn_deprecated looks up $VERBOSE of the Ractor before it. */
+    if (operation == STR_CASE_DOWNCASE && opts.operation == STR_CASE_FOLD &&
+        rb_warning_category_enabled_p(RB_WARN_CATEGORY_DEPRECATED))
+        rb_warn_deprecated("downcase(:fold)", "foldcase");
+    *out = opts;
+}
+
+static inline struct str_case_options
+check_case_options(int argc, VALUE *argv, enum str_case_operation operation)
+{
+    struct str_case_options opts = {operation, STR_CASE_TAILORING_NONE, false};
+    if (argc > 0) check_case_options_given(argc, argv, operation, &opts);
+    return opts;
+}
+
+#ifndef USE_NARAKU
+/* The flags of the case mapping of Onigmo for `opts`. */
+static OnigCaseFoldType
+case_options_onig_flags(const struct str_case_options *opts)
+{
+    static const OnigCaseFoldType operations[] = {
+        [STR_CASE_UPCASE] = ONIGENC_CASE_UPCASE,
+        [STR_CASE_DOWNCASE] = ONIGENC_CASE_DOWNCASE,
+        [STR_CASE_CAPITALIZE] = ONIGENC_CASE_UPCASE | ONIGENC_CASE_TITLECASE,
+        [STR_CASE_SWAPCASE] = ONIGENC_CASE_UPCASE | ONIGENC_CASE_DOWNCASE,
+        [STR_CASE_FOLD] = ONIGENC_CASE_FOLD,
+    };
+    static const OnigCaseFoldType tailorings[] = {
+        [STR_CASE_TAILORING_NONE] = 0,
+        [STR_CASE_TAILORING_ASCII] = ONIGENC_CASE_ASCII_ONLY,
+        [STR_CASE_TAILORING_TURKIC] = ONIGENC_CASE_FOLD_TURKISH_AZERI,
+        [STR_CASE_TAILORING_LITHUANIAN] = ONIGENC_CASE_FOLD_LITHUANIAN,
+    };
+    return operations[opts->operation] | tailorings[opts->tailoring];
+}
+#endif
+
+static inline bool
+case_option_single_p(const struct str_case_options *opts, rb_encoding *enc, VALUE str)
+{
+    if (opts->tailoring == STR_CASE_TAILORING_ASCII && (enc==rb_utf8_encoding() || rb_enc_mbmaxlen(enc) == 1))
         return true;
-    return !(flags & ONIGENC_CASE_FOLD_TURKISH_AZERI) &&
+    return opts->tailoring != STR_CASE_TAILORING_TURKIC &&
            (ENC_CODERANGE(str) == ENC_CODERANGE_7BIT || rb_is_ascii8bit_enc(enc));
 }
 
@@ -10631,6 +10688,82 @@ case_option_single_p(OnigCaseFoldType flags, rb_encoding *enc, VALUE str)
 # define CASEMAP_DEBUG 0
 #endif
 
+#ifdef USE_NARAKU
+/*
+ * Maps the case of `source` into a new string. Sets `*modified` (unless NULL)
+ * whether some character was changed.
+ */
+static VALUE
+rb_str_casemap(VALUE source, const struct str_case_options *opts, bool *modified, rb_encoding *enc)
+{
+    static const nk_case_map_op_t operations[] = {
+        [STR_CASE_UPCASE] = NK_CASE_MAP_UPCASE,
+        [STR_CASE_DOWNCASE] = NK_CASE_MAP_DOWNCASE,
+        [STR_CASE_CAPITALIZE] = NK_CASE_MAP_CAPITALIZE,
+        [STR_CASE_SWAPCASE] = NK_CASE_MAP_SWAPCASE,
+        [STR_CASE_FOLD] = NK_CASE_MAP_FOLD,
+    };
+    static const nk_case_map_locale_t locales[] = {
+        [STR_CASE_TAILORING_NONE] = NK_CASE_MAP_LOCALE_NONE,
+        [STR_CASE_TAILORING_ASCII] = NK_CASE_MAP_LOCALE_ASCII,
+        [STR_CASE_TAILORING_TURKIC] = NK_CASE_MAP_LOCALE_TURKIC,
+        [STR_CASE_TAILORING_LITHUANIAN] = NK_CASE_MAP_LOCALE_LITHUANIAN,
+    };
+    const nk_encoding_t *nk = enc->naraku_encoding;
+    nk_case_map_op_t op = operations[opts->operation];
+    nk_case_map_locale_t locale = locales[opts->tailoring];
+    nk_charset_mode_t mode = opts->unicode_consistent || str_caller_unicode_consistent_p(enc) ? NK_CHARSET_CONSISTENT : NK_CHARSET_COMPAT;
+    nk_case_map_state_t state = NK_CASE_MAP_STATE_INIT;
+    size_t length = (size_t)RSTRING_LEN(source), read = 0, written = 0, capa, buffer_count = 1;
+    bool changed = false;
+    VALUE target;
+
+    if (modified) *modified = false;
+    if (length == 0) return str_duplicate(rb_cString, source);
+    if (length > INT_MAX - CASE_MAPPING_ADDITIONAL_LENGTH)
+        rb_raise(rb_eArgError, "string size too big");
+
+    target = str_enc_new(rb_cString, 0, length + CASE_MAPPING_ADDITIONAL_LENGTH, enc);
+    for (;;) {
+        /* The pointers are taken again after an expansion, which may run GC. */
+        nk_case_map_t r = nk_encoding_case_map(nk, mode, op, locale, &state,
+                                               (const uint8_t *)RSTRING_PTR(source) + read, length - read,
+                                               (uint8_t *)RSTRING_PTR(target) + written,
+                                               (size_t)rb_str_capacity(target) - written);
+        read += r.read;
+        written += r.written;
+        changed |= r.modified;
+        if (r.error != NK_SUCCESS) rb_raise(rb_eArgError, "input string invalid");
+        if (read == length) break;
+        /* Expand by the rest times the number of the buffers, to converge quickly (as below). */
+        rb_str_set_len(target, (rb_len_t)written);
+        if (length - read > (size_t)(INT_MAX - CASE_MAPPING_ADDITIONAL_LENGTH) / ++buffer_count)
+            capa = INT_MAX;
+        else
+            capa = (length - read) * buffer_count + CASE_MAPPING_ADDITIONAL_LENGTH;
+        rb_str_modify_expand(target, (rb_len_t)capa);
+    }
+    rb_str_set_len(target, (rb_len_t)written);
+    if (modified) *modified = changed;
+    return target;
+}
+
+/*
+ * Maps the case of the ASCII characters of `source` into `target` of the same
+ * length (or `source` itself), and returns whether some character was changed.
+ */
+static bool
+rb_str_ascii_casemap(VALUE source, VALUE target, const struct str_case_options *opts, rb_encoding *enc)
+{
+    bool modified;
+    VALUE mapped = rb_str_casemap(source, opts, &modified, enc);
+
+    RUBY_ASSERT(RSTRING_LEN(mapped) == RSTRING_LEN(target));
+    memcpy(RSTRING_PTR(target), RSTRING_PTR(mapped), RSTRING_LEN(mapped));
+    rb_enc_associate_index(target, ENCODING_GET(source));
+    return modified;
+}
+#else
 struct mapping_buffer;
 typedef struct mapping_buffer {
     size_t capa;
@@ -10657,10 +10790,15 @@ static const rb_data_type_t mapping_buffer_type = {
     0, 0, RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED
 };
 
+/*
+ * Maps the case of `source` into a new string. Sets `*modified` (unless NULL)
+ * whether some character was changed.
+ */
 static VALUE
-rb_str_casemap(VALUE source, OnigCaseFoldType *flags, rb_encoding *enc)
+rb_str_casemap(VALUE source, const struct str_case_options *opts, bool *modified, rb_encoding *enc)
 {
     VALUE target;
+    OnigCaseFoldType flags = case_options_onig_flags(opts);
 
     const OnigUChar *source_current, *source_end;
     rb_len_t target_length = 0;
@@ -10670,6 +10808,7 @@ rb_str_casemap(VALUE source, OnigCaseFoldType *flags, rb_encoding *enc)
     size_t buffer_count = 0;
     int buffer_length_or_invalid;
 
+    if (modified) *modified = false;
     if (RSTRING_LEN(source) == 0) return str_duplicate(rb_cString, source);
     if (RSTRING_LEN(source) > INT_MAX - CASE_MAPPING_ADDITIONAL_LENGTH)
         rb_raise(rb_eArgError, "string size too big");
@@ -10694,7 +10833,7 @@ rb_str_casemap(VALUE source, OnigCaseFoldType *flags, rb_encoding *enc)
         pre_buffer = &current_buffer->next;
         current_buffer->next = NULL;
         current_buffer->capa = capa;
-        buffer_length_or_invalid = enc->case_map(flags,
+        buffer_length_or_invalid = enc->case_map(&flags,
                                    &source_current, source_end,
                                    current_buffer->space,
                                    current_buffer->space+current_buffer->capa,
@@ -10736,18 +10875,24 @@ rb_str_casemap(VALUE source, OnigCaseFoldType *flags, rb_encoding *enc)
 
     /*ENC_CODERANGE_SET(mapped, cr);*/
 
+    if (modified) *modified = (flags & ONIGENC_CASE_MODIFIED) != 0;
     return target;
 }
 
-static VALUE
-rb_str_ascii_casemap(VALUE source, VALUE target, OnigCaseFoldType *flags, rb_encoding *enc)
+/*
+ * Maps the case of the ASCII characters of `source` into `target` of the same
+ * length (or `source` itself), and returns whether some character was changed.
+ */
+static bool
+rb_str_ascii_casemap(VALUE source, VALUE target, const struct str_case_options *opts, rb_encoding *enc)
 {
     const OnigUChar *source_current, *source_end;
     OnigUChar *target_current, *target_end;
     rb_len_t old_length = RSTRING_LEN(source);
     int length_or_invalid;
+    OnigCaseFoldType flags = case_options_onig_flags(opts);
 
-    if (old_length == 0) return Qnil;
+    if (old_length == 0) return false;
 
     source_current = (OnigUChar*)RSTRING_PTR(source);
     source_end = (OnigUChar*)RSTRING_END(source);
@@ -10760,7 +10905,7 @@ rb_str_ascii_casemap(VALUE source, VALUE target, OnigCaseFoldType *flags, rb_enc
         target_end = (OnigUChar*)RSTRING_END(target);
     }
 
-    length_or_invalid = onigenc_ascii_only_case_map(flags,
+    length_or_invalid = onigenc_ascii_only_case_map(&flags,
                                &source_current, source_end,
                                target_current, target_end, enc);
     /* length_or_invalid cannot tell an overflowed length from an invalid
@@ -10776,8 +10921,9 @@ rb_str_ascii_casemap(VALUE source, VALUE target, OnigCaseFoldType *flags, rb_enc
 
     rb_enc_associate_index(target, ENCODING_GET(source));
 
-    return target;
+    return (flags & ONIGENC_CASE_MODIFIED) != 0;
 }
+#endif
 
 static bool
 upcase_single(VALUE str)
@@ -10813,21 +10959,19 @@ static VALUE
 rb_str_upcase_bang(int argc, VALUE *argv, VALUE str)
 {
     rb_encoding *enc;
-    OnigCaseFoldType flags = ONIGENC_CASE_UPCASE;
+    struct str_case_options opts = check_case_options(argc, argv, STR_CASE_UPCASE);
+    bool modified;
 
-    flags = check_case_options(argc, argv, flags);
     str_modify_keep_cr(str);
     enc = str_true_enc(str);
-    if (case_option_single_p(flags, enc, str)) {
-        if (upcase_single(str))
-            flags |= ONIGENC_CASE_MODIFIED;
-    }
-    else if (flags&ONIGENC_CASE_ASCII_ONLY)
-        rb_str_ascii_casemap(str, str, &flags, enc);
+    if (case_option_single_p(&opts, enc, str))
+        modified = upcase_single(str);
+    else if (opts.tailoring == STR_CASE_TAILORING_ASCII)
+        modified = rb_str_ascii_casemap(str, str, &opts, enc);
     else
-        str_shared_replace(str, rb_str_casemap(str, &flags, enc));
+        str_shared_replace(str, rb_str_casemap(str, &opts, &modified, enc));
 
-    if (ONIGENC_CASE_MODIFIED&flags) return str;
+    if (modified) return str;
     return Qnil;
 }
 
@@ -10869,22 +11013,21 @@ static VALUE
 rb_str_upcase(int argc, VALUE *argv, VALUE str)
 {
     rb_encoding *enc;
-    OnigCaseFoldType flags = ONIGENC_CASE_UPCASE;
+    struct str_case_options opts = check_case_options(argc, argv, STR_CASE_UPCASE);
     VALUE ret;
 
-    flags = check_case_options(argc, argv, flags);
     enc = str_true_enc(str);
-    if (case_option_single_p(flags, enc, str)) {
+    if (case_option_single_p(&opts, enc, str)) {
         ret = rb_str_new(RSTRING_PTR(str), RSTRING_LEN(str));
         str_enc_copy_direct(ret, str);
         upcase_single(ret);
     }
-    else if (flags&ONIGENC_CASE_ASCII_ONLY) {
+    else if (opts.tailoring == STR_CASE_TAILORING_ASCII) {
         ret = rb_str_new(0, RSTRING_LEN(str));
-        rb_str_ascii_casemap(str, ret, &flags, enc);
+        rb_str_ascii_casemap(str, ret, &opts, enc);
     }
     else {
-        ret = rb_str_casemap(str, &flags, enc);
+        ret = rb_str_casemap(str, &opts, NULL, enc);
     }
 
     return ret;
@@ -10909,6 +11052,60 @@ downcase_single(VALUE str)
     return modified;
 }
 
+/* `operation` is STR_CASE_DOWNCASE for String#downcase! or STR_CASE_FOLD for String#foldcase!. */
+static VALUE
+str_downcase_bang(int argc, VALUE *argv, VALUE str, enum str_case_operation operation)
+{
+    rb_encoding *enc;
+    struct str_case_options opts = check_case_options(argc, argv, operation);
+    bool modified;
+
+    str_modify_keep_cr(str);
+    enc = str_true_enc(str);
+    if (case_option_single_p(&opts, enc, str))
+        modified = downcase_single(str);
+    else if (opts.tailoring == STR_CASE_TAILORING_ASCII)
+        modified = rb_str_ascii_casemap(str, str, &opts, enc);
+    else
+        str_shared_replace(str, rb_str_casemap(str, &opts, &modified, enc));
+
+    if (modified) return str;
+    return Qnil;
+}
+
+/* String#downcase or String#foldcase by `opts->operation`. */
+ALWAYS_INLINE(static VALUE str_downcase_with_options(VALUE str, const struct str_case_options *opts));
+static VALUE
+str_downcase_with_options(VALUE str, const struct str_case_options *opts)
+{
+    rb_encoding *enc;
+    VALUE ret;
+
+    enc = str_true_enc(str);
+    if (case_option_single_p(opts, enc, str)) {
+        ret = rb_str_new(RSTRING_PTR(str), RSTRING_LEN(str));
+        str_enc_copy_direct(ret, str);
+        downcase_single(ret);
+    }
+    else if (opts->tailoring == STR_CASE_TAILORING_ASCII) {
+        ret = rb_str_new(0, RSTRING_LEN(str));
+        rb_str_ascii_casemap(str, ret, opts, enc);
+    }
+    else {
+        ret = rb_str_casemap(str, opts, NULL, enc);
+    }
+
+    return ret;
+}
+
+/* `operation` is STR_CASE_DOWNCASE for String#downcase or STR_CASE_FOLD for String#foldcase. */
+static VALUE
+str_downcase(int argc, VALUE *argv, VALUE str, enum str_case_operation operation)
+{
+    struct str_case_options opts = check_case_options(argc, argv, operation);
+    return str_downcase_with_options(str, &opts);
+}
+
 /*
  *  call-seq:
  *    downcase!(mapping) -> self or nil
@@ -10924,23 +11121,7 @@ downcase_single(VALUE str)
 static VALUE
 rb_str_downcase_bang(int argc, VALUE *argv, VALUE str)
 {
-    rb_encoding *enc;
-    OnigCaseFoldType flags = ONIGENC_CASE_DOWNCASE;
-
-    flags = check_case_options(argc, argv, flags);
-    str_modify_keep_cr(str);
-    enc = str_true_enc(str);
-    if (case_option_single_p(flags, enc, str)) {
-        if (downcase_single(str))
-            flags |= ONIGENC_CASE_MODIFIED;
-    }
-    else if (flags&ONIGENC_CASE_ASCII_ONLY)
-        rb_str_ascii_casemap(str, str, &flags, enc);
-    else
-        str_shared_replace(str, rb_str_casemap(str, &flags, enc));
-
-    if (ONIGENC_CASE_MODIFIED&flags) return str;
-    return Qnil;
+    return str_downcase_bang(argc, argv, str, STR_CASE_DOWNCASE);
 }
 
 
@@ -10964,7 +11145,7 @@ rb_str_downcase_bang(int argc, VALUE *argv, VALUE str)
  *    s.downcase == s # => true
  *
  *  The casing is affected by the given +mapping+,
- *  which may be +:ascii+, +:fold+, or +:turkic+;
+ *  which may be +:ascii+, +:fold+ (deprecated; use String#foldcase), or +:turkic+;
  *  see {Case Mappings}[rdoc-ref:case_mapping.rdoc@Case+Mappings].
  *
  *  Related: see {Converting to New String}[rdoc-ref:String@Converting+to+New+String].
@@ -10974,26 +11155,78 @@ rb_str_downcase_bang(int argc, VALUE *argv, VALUE str)
 static VALUE
 rb_str_downcase(int argc, VALUE *argv, VALUE str)
 {
-    rb_encoding *enc;
-    OnigCaseFoldType flags = ONIGENC_CASE_DOWNCASE;
-    VALUE ret;
+    return str_downcase(argc, argv, str, STR_CASE_DOWNCASE);
+}
 
-    flags = check_case_options(argc, argv, flags);
-    enc = str_true_enc(str);
-    if (case_option_single_p(flags, enc, str)) {
-        ret = rb_str_new(RSTRING_PTR(str), RSTRING_LEN(str));
-        str_enc_copy_direct(ret, str);
-        downcase_single(ret);
-    }
-    else if (flags&ONIGENC_CASE_ASCII_ONLY) {
-        ret = rb_str_new(0, RSTRING_LEN(str));
-        rb_str_ascii_casemap(str, ret, &flags, enc);
-    }
-    else {
-        ret = rb_str_casemap(str, &flags, enc);
+/*
+ *  call-seq:
+ *    foldcase!(mapping) -> self or nil
+ *
+ *  Like String#foldcase, except that:
+ *
+ *  - Changes character casings in +self+ (not in a copy of +self+).
+ *  - Returns +self+ if any changes are made, +nil+ otherwise.
+ *
+ *  Related: See {Modifying}[rdoc-ref:String@Modifying].
+ */
+
+static VALUE
+rb_str_foldcase_bang(int argc, VALUE *argv, VALUE str)
+{
+    return str_downcase_bang(argc, argv, str, STR_CASE_FOLD);
+}
+
+/*
+ *  call-seq:
+ *    foldcase(mapping) -> new_string
+ *
+ *  Returns a new string containing the case-folded characters in +self+,
+ *  for comparing strings without regard to case:
+ *
+ *    'HELLO'.foldcase  # => "hello"
+ *    'Straße'.foldcase # => "strasse"
+ *    'ꭰ'.foldcase      # => "Ꭰ"       # Cherokee folds to uppercase.
+ *
+ *  The case folding is affected by the given +mapping+,
+ *  which may be +:ascii+, +:turkic+, +:lithuanian+, or +:unicode_consistent+;
+ *  see {Case Mappings}[rdoc-ref:case_mapping.rdoc@Case+Mappings].
+ *
+ *  Related: see {Converting to New String}[rdoc-ref:String@Converting+to+New+String].
+ *
+ */
+
+static VALUE
+rb_str_foldcase(int argc, VALUE *argv, VALUE str)
+{
+    return str_downcase(argc, argv, str, STR_CASE_FOLD);
+}
+
+/* String#casecmp? with the options `optv[0..optc)` of foldcase; nil for `str2` nil. */
+static VALUE
+str_casecmp_p(VALUE str1, VALUE str2, int optc, VALUE *optv)
+{
+    struct str_case_options opts = check_case_options(optc, optv, STR_CASE_FOLD);
+
+    if (NIL_P(str2) || !rb_enc_compatible(str1, str2)) {
+        return Qnil;
     }
 
-    return ret;
+    /* The Turkic case folding changes I to a letter that is not ASCII. */
+    if (opts.tailoring != STR_CASE_TAILORING_TURKIC && is_ascii_string(str1) && is_ascii_string(str2)) {
+        if (RSTRING_LEN(str1) != RSTRING_LEN(str2)) return Qfalse;
+        const char *p1 = RSTRING_PTR(str1), *p1end = RSTRING_END(str1);
+        const char *p2 = RSTRING_PTR(str2);
+        while (p1 < p1end) {
+            if (*p1 != *p2 && TOLOWER((unsigned char)*p1) != TOLOWER((unsigned char)*p2)) {
+                return Qfalse;
+            }
+            p1++;
+            p2++;
+        }
+        return Qtrue;
+    }
+
+    return rb_str_eql(str_downcase_with_options(str1, &opts), str_downcase_with_options(str2, &opts));
 }
 
 static bool
@@ -11040,22 +11273,20 @@ static VALUE
 rb_str_capitalize_bang(int argc, VALUE *argv, VALUE str)
 {
     rb_encoding *enc;
-    OnigCaseFoldType flags = ONIGENC_CASE_UPCASE | ONIGENC_CASE_TITLECASE;
+    struct str_case_options opts = check_case_options(argc, argv, STR_CASE_CAPITALIZE);
+    bool modified;
 
-    flags = check_case_options(argc, argv, flags);
     str_modify_keep_cr(str);
     enc = str_true_enc(str);
     if (RSTRING_LEN(str) == 0 || !RSTRING_PTR(str)) return Qnil;
-    if (case_option_single_p(flags, enc, str)) {
-        if (capitalize_single(str))
-            flags |= ONIGENC_CASE_MODIFIED;
-    }
-    else if (flags&ONIGENC_CASE_ASCII_ONLY)
-        rb_str_ascii_casemap(str, str, &flags, enc);
+    if (case_option_single_p(&opts, enc, str))
+        modified = capitalize_single(str);
+    else if (opts.tailoring == STR_CASE_TAILORING_ASCII)
+        modified = rb_str_ascii_casemap(str, str, &opts, enc);
     else
-        str_shared_replace(str, rb_str_casemap(str, &flags, enc));
+        str_shared_replace(str, rb_str_casemap(str, &opts, &modified, enc));
 
-    if (ONIGENC_CASE_MODIFIED&flags) return str;
+    if (modified) return str;
     return Qnil;
 }
 
@@ -11097,23 +11328,22 @@ static VALUE
 rb_str_capitalize(int argc, VALUE *argv, VALUE str)
 {
     rb_encoding *enc;
-    OnigCaseFoldType flags = ONIGENC_CASE_UPCASE | ONIGENC_CASE_TITLECASE;
+    struct str_case_options opts = check_case_options(argc, argv, STR_CASE_CAPITALIZE);
     VALUE ret;
 
-    flags = check_case_options(argc, argv, flags);
     enc = str_true_enc(str);
     if (RSTRING_LEN(str) == 0 || !RSTRING_PTR(str)) return str;
-    if (case_option_single_p(flags, enc, str)) {
+    if (case_option_single_p(&opts, enc, str)) {
         ret = rb_str_new(RSTRING_PTR(str), RSTRING_LEN(str));
         str_enc_copy_direct(ret, str);
         capitalize_single(ret);
     }
-    else if (flags&ONIGENC_CASE_ASCII_ONLY) {
+    else if (opts.tailoring == STR_CASE_TAILORING_ASCII) {
         ret = rb_str_new(0, RSTRING_LEN(str));
-        rb_str_ascii_casemap(str, ret, &flags, enc);
+        rb_str_ascii_casemap(str, ret, &opts, enc);
     }
     else {
-        ret = rb_str_casemap(str, &flags, enc);
+        ret = rb_str_casemap(str, &opts, NULL, enc);
     }
     return ret;
 }
@@ -11135,17 +11365,17 @@ static VALUE
 rb_str_swapcase_bang(int argc, VALUE *argv, VALUE str)
 {
     rb_encoding *enc;
-    OnigCaseFoldType flags = ONIGENC_CASE_UPCASE | ONIGENC_CASE_DOWNCASE;
+    struct str_case_options opts = check_case_options(argc, argv, STR_CASE_SWAPCASE);
+    bool modified;
 
-    flags = check_case_options(argc, argv, flags);
     str_modify_keep_cr(str);
     enc = str_true_enc(str);
-    if (flags&ONIGENC_CASE_ASCII_ONLY)
-        rb_str_ascii_casemap(str, str, &flags, enc);
+    if (opts.tailoring == STR_CASE_TAILORING_ASCII)
+        modified = rb_str_ascii_casemap(str, str, &opts, enc);
     else
-        str_shared_replace(str, rb_str_casemap(str, &flags, enc));
+        str_shared_replace(str, rb_str_casemap(str, &opts, &modified, enc));
 
-    if (ONIGENC_CASE_MODIFIED&flags) return str;
+    if (modified) return str;
     return Qnil;
 }
 
@@ -11192,18 +11422,17 @@ static VALUE
 rb_str_swapcase(int argc, VALUE *argv, VALUE str)
 {
     rb_encoding *enc;
-    OnigCaseFoldType flags = ONIGENC_CASE_UPCASE | ONIGENC_CASE_DOWNCASE;
+    struct str_case_options opts = check_case_options(argc, argv, STR_CASE_SWAPCASE);
     VALUE ret;
 
-    flags = check_case_options(argc, argv, flags);
     enc = str_true_enc(str);
     if (RSTRING_LEN(str) == 0 || !RSTRING_PTR(str)) return str_duplicate(rb_cString, str);
-    if (flags&ONIGENC_CASE_ASCII_ONLY) {
+    if (opts.tailoring == STR_CASE_TAILORING_ASCII) {
         ret = rb_str_new(0, RSTRING_LEN(str));
-        rb_str_ascii_casemap(str, ret, &flags, enc);
+        rb_str_ascii_casemap(str, ret, &opts, enc);
     }
     else {
-        ret = rb_str_casemap(str, &flags, enc);
+        ret = rb_str_casemap(str, &opts, NULL, enc);
     }
     return ret;
 }
@@ -11255,7 +11484,11 @@ trnext(struct tr *t, rb_encoding *enc)
             return t->now;
         }
         else {
+#ifdef USE_NARAKU
+            while (rb_enc_code_to_mbclen(++t->now, enc) <= 0) {
+#else
             while (ONIGENC_CODE_TO_MBCLEN(enc, ++t->now) <= 0) {
+#endif
                 if (t->now == t->max) {
                     t->gen = 0;
                     goto nextpart;
@@ -12677,7 +12910,11 @@ rb_str_count(int argc, VALUE *argv, VALUE str)
         const char *ptstr;
         if (RSTRING_LEN(tstr) == 1 && rb_enc_asciicompat(enc) &&
             (ptstr = RSTRING_PTR(tstr),
+#ifdef USE_NARAKU
+             enc_allowed_reverse_match_p(enc, (unsigned char)*ptstr)) &&
+#else
              ONIGENC_IS_ALLOWED_REVERSE_MATCH(enc, (const unsigned char *)ptstr, (const unsigned char *)ptstr+1)) &&
+#endif
             !is_broken_string(str)) {
             int clen;
             unsigned char c = rb_enc_codepoint_len(ptstr, ptstr+1, &clen, enc);
@@ -13809,12 +14046,71 @@ get_cached_reg_grapheme_cluster(rb_encoding *enc)
     return NULL;
 }
 
+/*
+ * The keyword argument unicode_consistent: in `opts` (nil for none), which
+ * Onigmo ignores, or the magic comment of the caller without it. `opts` is not
+ * modified, as an enumerator keeps it.
+ */
+static bool
+str_unicode_consistent_from_opts(VALUE opts, rb_encoding *enc)
+{
+    static ID keywords[1];
+
+    if (NIL_P(opts)) return str_caller_unicode_consistent_p(enc);
+    if (!keywords[0]) {
+        keywords[0] = rb_intern_const("unicode_consistent");
+    }
+    rb_get_kwargs(opts, keywords, 0, 1, NULL);
+    VALUE value = rb_hash_lookup2(opts, ID2SYM(keywords[0]), Qundef);
+    if (UNDEF_P(value)) return str_caller_unicode_consistent_p(enc);
+    return rb_bool_expected(value, "unicode_consistent", TRUE);
+}
+
 static VALUE
 rb_str_each_grapheme_cluster_size(VALUE str, VALUE args, VALUE eobj)
 {
     size_t grapheme_cluster_count = 0;
     rb_encoding *enc = get_encoding(str);
     const char *ptr, *end;
+    VALUE opts = Qnil;
+
+    if (RTEST(args)) {
+        rb_scan_args_kw(RB_SCAN_ARGS_LAST_HASH_KEYWORDS, RARRAY_LENINT(args), RARRAY_CONST_PTR(args), "0:", &opts);
+    }
+
+#ifdef USE_NARAKU
+    /* The boundaries of the grapheme clusters by Naraku, without a regexp:
+     * as \X (CR LF or one character in a non-Unicode encoding). */
+    const nk_encoding_t *nk = enc->naraku_encoding;
+    nk_charset_mode_t mode = str_unicode_consistent_from_opts(opts, enc) ? NK_CHARSET_CONSISTENT : NK_CHARSET_COMPAT;
+    if (nk && !rb_enc_unicode_p(enc) && mode == NK_CHARSET_COMPAT) {
+        /* Naraku counts the characters and the pairs CR LF without a scan of
+         * the clusters, as fast as the length: no interrupt check. A string
+         * known to be ASCII has a character per byte, as in US-ASCII, so
+         * that only the pairs CR LF are counted. */
+        if (ENC_CODERANGE(str) == ENC_CODERANGE_7BIT) nk = &nk_encoding_us_ascii;
+        return SIZET2NUM(nk_encoding_grapheme_count(nk, NK_CHARSET_COMPAT, (const uint8_t *)RSTRING_PTR(str), RSTRING_LEN(str)));
+    }
+    if (nk) {
+        /* the interrupt checks may run other threads that modify str */
+        str = rb_str_new_frozen(str);
+        const uint8_t *p = (const uint8_t *)RSTRING_PTR(str);
+        size_t n = RSTRING_LEN(str);
+        nk_grapheme_state_t state = NK_GRAPHEME_STATE_INIT;
+        size_t check_at = NARAKU_GRAPHEME_INTERRUPT_BYTES;
+        for (size_t i = 0; i < n; grapheme_cluster_count++) {
+            i += nk_encoding_grapheme_next_inline(nk, mode, &state, p + i, n - i);
+            if (i >= check_at) {
+                rb_thread_check_ints();
+                check_at = i + NARAKU_GRAPHEME_INTERRUPT_BYTES;
+            }
+        }
+        RB_GC_GUARD(str);
+        return SIZET2NUM(grapheme_cluster_count);
+    }
+#else
+    str_unicode_consistent_from_opts(opts, enc);
+#endif
 
     if (!rb_enc_unicode_p(enc)) {
         return rb_str_length(str);
@@ -13885,10 +14181,38 @@ free_reg_grapheme_cluster(VALUE reg_grapheme_cluster)
 }
 
 static VALUE
-rb_str_enumerate_grapheme_clusters(VALUE str, VALUE ary)
+rb_str_enumerate_grapheme_clusters(VALUE str, VALUE ary, VALUE opts)
 {
     VALUE orig = str;
     rb_encoding *enc = get_encoding(str);
+
+#ifdef USE_NARAKU
+    /* The boundaries of the grapheme clusters by Naraku, without a regexp:
+     * as \X (CR LF or one character in a non-Unicode encoding). */
+    const nk_encoding_t *nk = enc->naraku_encoding;
+    nk_charset_mode_t mode = str_unicode_consistent_from_opts(opts, enc) ? NK_CHARSET_CONSISTENT : NK_CHARSET_COMPAT;
+    if (nk) {
+        /* the block and the interrupt checks may modify str */
+        str = rb_str_new_frozen(str);
+        const uint8_t *p = (const uint8_t *)RSTRING_PTR(str);
+        size_t n = RSTRING_LEN(str);
+        nk_grapheme_state_t state = NK_GRAPHEME_STATE_INIT;
+        size_t check_at = NARAKU_GRAPHEME_INTERRUPT_BYTES;
+        for (size_t i = 0; i < n;) {
+            size_t len = nk_encoding_grapheme_next_inline(nk, mode, &state, p + i, n - i);
+            ENUM_ELEM(ary, rb_str_subseq(str, i, len));
+            i += len;
+            if (i >= check_at) {
+                rb_thread_check_ints();
+                check_at = i + NARAKU_GRAPHEME_INTERRUPT_BYTES;
+            }
+        }
+        RB_GC_GUARD(str);
+        return ary ? ary : orig;
+    }
+#else
+    str_unicode_consistent_from_opts(opts, enc);
+#endif
 
     if (!rb_enc_unicode_p(enc)) {
         return rb_str_enumerate_chars(str, ary);
@@ -13924,8 +14248,8 @@ rb_str_enumerate_grapheme_clusters(VALUE str, VALUE ary)
 
 /*
  *  call-seq:
- *    each_grapheme_cluster {|grapheme_cluster| ... } -> self
- *    each_grapheme_cluster             -> enumerator
+ *    each_grapheme_cluster(unicode_consistent: false) {|grapheme_cluster| ... } -> self
+ *    each_grapheme_cluster(unicode_consistent: false)                          -> enumerator
  *
  *  With a block given, calls the given block with each successive grapheme cluster from +self+
  *  (see {Unicode Grapheme Cluster Boundaries}[https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundaries]);
@@ -13945,20 +14269,33 @@ rb_str_enumerate_grapheme_clusters(VALUE str, VALUE ary)
  *
  *  With no block given, returns an enumerator.
  *
+ *  For +unicode_consistent+, see String#grapheme_clusters.
+ *
  *  Related: see {Iterating}[rdoc-ref:String@Iterating].
  *
  */
 
 static VALUE
-rb_str_each_grapheme_cluster(VALUE str)
+rb_str_each_grapheme_cluster(int argc, VALUE *argv, VALUE str)
 {
-    RETURN_SIZED_ENUMERATOR(str, 0, 0, rb_str_each_grapheme_cluster_size);
-    return rb_str_enumerate_grapheme_clusters(str, 0);
+    VALUE opts;
+    rb_encoding *enc = get_encoding(str);
+
+    rb_scan_args(argc, argv, "0:", &opts);
+    str_unicode_consistent_from_opts(opts, enc);
+    if (!rb_block_given_p()) {
+        VALUE enumerator = SIZED_ENUMERATOR_KW(str, argc, argv, rb_str_each_grapheme_cluster_size, rb_keyword_given_p());
+#ifdef USE_NARAKU
+        rb_enumerator_set_regexp_feature_set(enumerator, str_enc_unicode_consistent_matters_p(enc) ? rb_caller_regexp_feature_set() : 0);
+#endif
+        return enumerator;
+    }
+    return rb_str_enumerate_grapheme_clusters(str, 0, opts);
 }
 
 /*
  *  call-seq:
- *    grapheme_clusters -> array_of_grapheme_clusters
+ *    grapheme_clusters(unicode_consistent: false) -> array_of_grapheme_clusters
  *
  *  Returns an array of the grapheme clusters in +self+
  *  (see {Unicode Grapheme Cluster Boundaries}[https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundaries]):
@@ -13978,15 +14315,26 @@ rb_str_each_grapheme_cluster(VALUE str)
  *    s.chars                         # => ["a", "̈"]       # Two characters.
  *    s.chars.map {|char| char.ord }  # => [97, 776]       # Their values.
  *
+ *  In an encoding that is not Unicode, a grapheme cluster is CR LF or one character;
+ *  with <tt>unicode_consistent: true</tt>, the boundaries are those of the characters
+ *  mapped to Unicode:
+ *
+ *    s = "ｶﾞ".encode('Shift_JIS') # Halfwidth "ｶ" and the voiced sound mark.
+ *    s.grapheme_clusters.size                           # => 2
+ *    s.grapheme_clusters(unicode_consistent: true).size # => 1
+ *
  *  Related: see {Converting to Non-String}[rdoc-ref:String@Converting+to+Non-String].
  *
  */
 
 static VALUE
-rb_str_grapheme_clusters(VALUE str)
+rb_str_grapheme_clusters(int argc, VALUE *argv, VALUE str)
 {
+    VALUE opts;
+
+    rb_scan_args(argc, argv, "0:", &opts);
     VALUE ary = WANTARRAY("grapheme_clusters", rb_str_strlen(str));
-    return rb_str_enumerate_grapheme_clusters(str, ary);
+    return rb_str_enumerate_grapheme_clusters(str, ary, opts);
 }
 
 static rb_len_t
@@ -16419,6 +16767,158 @@ str_scrub_bang(int argc, VALUE *argv, VALUE str)
     return str;
 }
 
+#ifdef USE_NARAKU
+/* The normalization by Naraku, without lib/unicode_normalize: the scan by the
+ * quick check of the UCD copies a text that is already normalized. */
+
+/* The form and the mode of the arguments of unicode_normalize and so on
+ * (`*form_valid` is false for an unknown form, whose error comes after the
+ * encoding's). */
+static VALUE
+str_normalize_args(int argc, VALUE *argv, rb_encoding *enc, nk_normalization_form_t *form, bool *form_valid, nk_charset_mode_t *mode)
+{
+    VALUE form_value = Qnil, opts;
+    int positional = rb_scan_args(argc, argv, "01:", &form_value, &opts);
+    *mode = str_unicode_consistent_from_opts(opts, enc) ? NK_CHARSET_CONSISTENT : NK_CHARSET_COMPAT;
+    *form_valid = true;
+    if (positional == 0) {
+        *form = NK_NORMALIZATION_NFC;
+    }
+    else if (form_value == ID2SYM(rb_intern("nfc"))) {
+        *form = NK_NORMALIZATION_NFC;
+    }
+    else if (form_value == ID2SYM(rb_intern("nfd"))) {
+        *form = NK_NORMALIZATION_NFD;
+    }
+    else if (form_value == ID2SYM(rb_intern("nfkc"))) {
+        *form = NK_NORMALIZATION_NFKC;
+    }
+    else if (form_value == ID2SYM(rb_intern("nfkd"))) {
+        *form = NK_NORMALIZATION_NFKD;
+    }
+    else {
+        *form = NK_NORMALIZATION_NFC;
+        *form_valid = false;
+    }
+    return form_value;
+}
+
+/* Raises the error of the normalization of str: Encoding::CompatibilityError
+ * for an encoding without the normalization, and ArgumentError
+ * for an invalid byte sequence (in every encoding, as for UTF-8 before). */
+NORETURN(static void str_normalize_raise(nk_error_t err, rb_encoding *enc));
+static void
+str_normalize_raise(nk_error_t err, rb_encoding *enc)
+{
+    if (err == NK_ERR_UNSUPPORTED_ENCODING) {
+        rb_raise(rb_eEncCompatError, "Unicode Normalization not appropriate for %s", rb_enc_name(enc));
+    }
+    if (err == NK_ERR_INVALID_BYTE_SEQUENCE) {
+        rb_raise(rb_eArgError, "invalid byte sequence in %s", rb_enc_name(enc));
+    }
+    rb_raise(rb_eRuntimeError, "Unicode Normalization failed: %s", (const char *)nk_error_message(err));
+}
+
+/* The Naraku encoding of str: Encoding::CompatibilityError for an encoding
+ * that Naraku does not have (the dummy ones) or that has no normalization.
+ * With an unknown form, ArgumentError after that check, except for US-ASCII,
+ * which is as it is (as before). Returns NULL when str is as it is. */
+static const nk_encoding_t *
+str_normalize_encoding(VALUE str, rb_encoding *enc, nk_charset_mode_t mode, bool form_valid, VALUE form_value)
+{
+    const nk_encoding_t *nk = enc->naraku_encoding;
+    if (!nk) {
+        str_normalize_raise(NK_ERR_UNSUPPORTED_ENCODING, enc);
+    }
+    bool normalized;
+    nk_error_t err = nk_encoding_is_normalized(nk, mode, NK_NORMALIZATION_NFC, (const uint8_t *)"", 0, &normalized);
+    if (err != NK_SUCCESS) {
+        str_normalize_raise(err, enc);
+    }
+    if (!form_valid) {
+        if (nk->scheme == NK_SCHEME_US_ASCII) {
+            return NULL;
+        }
+        rb_raise(rb_eArgError, "Invalid normalization form %"PRIsVALUE".", form_value);
+    }
+    /* A string of known 7-bit ASCII is in every form (the ASCII characters
+     * of an ASCII-compatible encoding are ASCII). */
+    if (ENC_CODERANGE(str) == ENC_CODERANGE_7BIT && rb_enc_asciicompat(enc)) {
+        return NULL;
+    }
+    return nk;
+}
+
+/* Whether str is in the form (str as it is: NULL from str_normalize_encoding).
+ * Naraku reads str only up to the first piece that the normalization changes;
+ * an invalid byte sequence after it is an error by the coderange of str, which
+ * the string keeps, without another scan of the rest by Naraku. */
+static bool
+str_normalized_p(VALUE str, const nk_encoding_t *nk, nk_charset_mode_t mode, nk_normalization_form_t form, rb_encoding *enc)
+{
+    if (!nk) return true;
+    size_t n = RSTRING_LEN(str), span = 0;
+    nk_error_t err = nk_encoding_normalized_span(nk, mode, form, (const uint8_t *)RSTRING_PTR(str), n, &span);
+    RB_GC_GUARD(str);
+    if (err != NK_SUCCESS) {
+        str_normalize_raise(err, enc);
+    }
+    if (span == n) return true;
+    if (rb_enc_str_coderange(str) == ENC_CODERANGE_BROKEN) {
+        str_normalize_raise(NK_ERR_INVALID_BYTE_SEQUENCE, enc);
+    }
+    return false;
+}
+
+/* The normalization of str (not normalized) as a new string. The output grows
+ * whenever Naraku stops before the end of the input. */
+static VALUE
+str_normalize_new(VALUE str, const nk_encoding_t *nk, nk_charset_mode_t mode, nk_normalization_form_t form, rb_encoding *enc)
+{
+    size_t n = RSTRING_LEN(str);
+    size_t cap = n + n / 4 + 16;
+    VALUE out = rb_str_new(NULL, (long)cap);
+    size_t read = 0, written = 0;
+    for (;;) {
+        nk_normalize_t r = nk_encoding_normalize(nk, mode, form, (const uint8_t *)RSTRING_PTR(str) + read, n - read,
+                                                 (uint8_t *)RSTRING_PTR(out) + written, cap - written);
+        read += r.read;
+        written += r.written;
+        if (r.error != NK_SUCCESS) {
+            str_normalize_raise(r.error, enc);
+        }
+        if (read == n) break;
+        if (cap > LONG_MAX / 2) rb_raise(rb_eArgError, "string size too big");
+        cap *= 2;
+        rb_str_resize(out, (long)cap);
+    }
+    RB_GC_GUARD(str);
+    rb_str_resize(out, (long)written);
+    rb_enc_associate(out, enc);
+    return out;
+}
+
+static VALUE
+str_unicode_normalize(int argc, VALUE *argv, VALUE str, bool bang)
+{
+    nk_normalization_form_t form;
+    bool form_valid;
+    nk_charset_mode_t mode;
+    rb_encoding *enc = STR_ENC_GET(str);
+    VALUE form_value = str_normalize_args(argc, argv, enc, &form, &form_valid, &mode);
+    const nk_encoding_t *nk = str_normalize_encoding(str, enc, mode, form_valid, form_value);
+    if (str_normalized_p(str, nk, mode, form, enc)) {
+        if (bang) {
+            rb_check_frozen(str);
+            return str;
+        }
+        return str_duplicate(rb_cString, str);
+    }
+    VALUE normalized = str_normalize_new(str, nk, mode, form, enc);
+    return bang ? rb_str_replace(str, normalized) : normalized;
+}
+
+#else
 static ID id_normalize;
 static ID id_normalized_p;
 static VALUE mUnicodeNormalize;
@@ -16427,20 +16927,23 @@ static VALUE
 unicode_normalize_common(int argc, VALUE *argv, VALUE str, ID id)
 {
     static int UnicodeNormalizeRequired = 0;
-    VALUE argv2[2];
+    VALUE argv2[2], opts;
+    int positional = rb_scan_args(argc, argv, "01:", &argv2[1], &opts);
 
+    str_unicode_consistent_from_opts(opts, STR_ENC_GET(str));
     if (!UnicodeNormalizeRequired) {
         rb_require("unicode_normalize/normalize.rb");
         UnicodeNormalizeRequired = 1;
     }
     argv2[0] = str;
-    if (rb_check_arity(argc, 0, 1)) argv2[1] = argv[0];
-    return rb_funcallv(mUnicodeNormalize, id, argc+1, argv2);
+    return rb_funcallv(mUnicodeNormalize, id, positional+1, argv2);
 }
+
+#endif
 
 /*
  *  call-seq:
- *    unicode_normalize(form = :nfc) -> string
+ *    unicode_normalize(form = :nfc, unicode_consistent: false) -> string
  *
  *  Returns a copy of +self+ with
  *  {Unicode normalization}[https://unicode.org/reports/tr15] applied.
@@ -16464,6 +16967,14 @@ unicode_normalize_common(int argc, VALUE *argv, VALUE str, ID id)
  *  - <tt>Encoding::UCS_2BE</tt>.
  *  - <tt>Encoding::UCS_4BE</tt>.
  *
+ *  With <tt>unicode_consistent: true</tt>, a string in any other encoding
+ *  is normalized through its characters mapped to Unicode,
+ *  except the parts whose results the encoding cannot represent,
+ *  which are not changed:
+ *
+ *    s = "ｶﾞ".encode('Shift_JIS') # Halfwidth "ｶﾞ".
+ *    s.unicode_normalize(:nfkc, unicode_consistent: true) == "ガ".encode('Shift_JIS') # => true
+ *
  *  Examples:
  *
  *    "a\u0300".unicode_normalize       # => "à"  # Lowercase 'a' with grave accens.
@@ -16475,12 +16986,16 @@ unicode_normalize_common(int argc, VALUE *argv, VALUE str, ID id)
 static VALUE
 rb_str_unicode_normalize(int argc, VALUE *argv, VALUE str)
 {
+#ifdef USE_NARAKU
+    return str_unicode_normalize(argc, argv, str, false);
+#else
     return unicode_normalize_common(argc, argv, str, id_normalize);
+#endif
 }
 
 /*
  *  call-seq:
- *    unicode_normalize!(form = :nfc) -> self
+ *    unicode_normalize!(form = :nfc, unicode_consistent: false) -> self
  *
  *  Like String#unicode_normalize, except that the normalization
  *  is performed on +self+ (not on a copy of +self+).
@@ -16491,11 +17006,15 @@ rb_str_unicode_normalize(int argc, VALUE *argv, VALUE str)
 static VALUE
 rb_str_unicode_normalize_bang(int argc, VALUE *argv, VALUE str)
 {
+#ifdef USE_NARAKU
+    return str_unicode_normalize(argc, argv, str, true);
+#else
     return rb_str_replace(str, unicode_normalize_common(argc, argv, str, id_normalize));
+#endif
 }
 
 /*  call-seq:
- *   unicode_normalized?(form = :nfc) -> true or false
+ *   unicode_normalized?(form = :nfc, unicode_consistent: false) -> true or false
  *
  *  Returns whether +self+ is in the given +form+ of Unicode normalization;
  *  see String#unicode_normalize.
@@ -16520,7 +17039,17 @@ rb_str_unicode_normalize_bang(int argc, VALUE *argv, VALUE str)
 static VALUE
 rb_str_unicode_normalized_p(int argc, VALUE *argv, VALUE str)
 {
+#ifdef USE_NARAKU
+    nk_normalization_form_t form;
+    bool form_valid;
+    nk_charset_mode_t mode;
+    rb_encoding *enc = STR_ENC_GET(str);
+    VALUE form_value = str_normalize_args(argc, argv, enc, &form, &form_valid, &mode);
+    const nk_encoding_t *nk = str_normalize_encoding(str, enc, mode, form_valid, form_value);
+    return RBOOL(str_normalized_p(str, nk, mode, form, enc));
+#else
     return unicode_normalize_common(argc, argv, str, id_normalized_p);
+#endif
 }
 
 /**********************************************************************
@@ -16881,10 +17410,10 @@ sym_casecmp(VALUE sym, VALUE other)
 
 /*
  *  call-seq:
- *    casecmp?(object) -> true, false, or nil
+ *    casecmp?(object, *mapping) -> true, false, or nil
  *
- *  Returns +true+ if +self+ and +object+ are equal after Unicode case folding,
- *  otherwise +false+:
+ *  Returns +true+ if +self+ and +object+ are equal after Unicode case folding
+ *  (that of Symbol#foldcase with the given +mapping+), otherwise +false+:
  *
  *    lower = :abc
  *    upper = :ABC
@@ -16913,12 +17442,11 @@ sym_casecmp(VALUE sym, VALUE other)
  */
 
 static VALUE
-sym_casecmp_p(VALUE sym, VALUE other)
+sym_casecmp_p(int argc, VALUE *argv, VALUE sym)
 {
-    if (!SYMBOL_P(other)) {
-        return Qnil;
-    }
-    return str_casecmp_p(rb_sym2str(sym), rb_sym2str(other));
+    rb_check_arity(argc, 1, UNLIMITED_ARGUMENTS);
+    VALUE other = SYMBOL_P(argv[0]) ? rb_sym2str(argv[0]) : Qnil;
+    return str_casecmp_p(rb_sym2str(sym), other, argc - 1, argv + 1);
 }
 
 /*
@@ -17032,6 +17560,22 @@ static VALUE
 sym_downcase(int argc, VALUE *argv, VALUE sym)
 {
     return rb_str_intern(rb_str_downcase(argc, argv, rb_sym2str(sym)));
+}
+
+/*
+ *  call-seq:
+ *    foldcase(mapping) -> symbol
+ *
+ *  Equivalent to <tt>sym.to_s.foldcase.to_sym</tt>.
+ *
+ *  See String#foldcase.
+ *
+ */
+
+static VALUE
+sym_foldcase(int argc, VALUE *argv, VALUE sym)
+{
+    return rb_str_intern(rb_str_foldcase(argc, argv, rb_sym2str(sym)));
 }
 
 /*
@@ -17269,7 +17813,7 @@ Init_String(void)
     rb_define_method(rb_cString, "eql?", rb_str_eql, 1);
     rb_define_method(rb_cString, "hash", rb_str_hash_m, 0);
     rb_define_method(rb_cString, "casecmp", rb_str_casecmp, 1);
-    rb_define_method(rb_cString, "casecmp?", rb_str_casecmp_p, 1);
+    rb_define_method(rb_cString, "casecmp?", rb_str_casecmp_p, -1);
     rb_define_method(rb_cString, "+", rb_str_plus, 1);
     rb_define_method(rb_cString, "*", rb_str_times, 1);
     rb_define_method(rb_cString, "%", rb_str_format_m, 1);
@@ -17334,16 +17878,19 @@ Init_String(void)
     sym_turkic     = ID2SYM(rb_intern_const("turkic"));
     sym_lithuanian = ID2SYM(rb_intern_const("lithuanian"));
     sym_fold       = ID2SYM(rb_intern_const("fold"));
+    sym_unicode_consistent = ID2SYM(rb_intern_const("unicode_consistent"));
 
     rb_define_method(rb_cString, "upcase", rb_str_upcase, -1);
     rb_define_method(rb_cString, "downcase", rb_str_downcase, -1);
     rb_define_method(rb_cString, "capitalize", rb_str_capitalize, -1);
     rb_define_method(rb_cString, "swapcase", rb_str_swapcase, -1);
+    rb_define_method(rb_cString, "foldcase", rb_str_foldcase, -1);
 
     rb_define_method(rb_cString, "upcase!", rb_str_upcase_bang, -1);
     rb_define_method(rb_cString, "downcase!", rb_str_downcase_bang, -1);
     rb_define_method(rb_cString, "capitalize!", rb_str_capitalize_bang, -1);
     rb_define_method(rb_cString, "swapcase!", rb_str_swapcase_bang, -1);
+    rb_define_method(rb_cString, "foldcase!", rb_str_foldcase_bang, -1);
 
     rb_define_method(rb_cString, "hex", rb_str_hex, 0);
     rb_define_method(rb_cString, "oct", rb_str_oct, 0);
@@ -17352,7 +17899,7 @@ Init_String(void)
     rb_define_method(rb_cString, "bytes", rb_str_bytes, 0);
     rb_define_method(rb_cString, "chars", rb_str_chars, 0);
     rb_define_method(rb_cString, "codepoints", rb_str_codepoints, 0);
-    rb_define_method(rb_cString, "grapheme_clusters", rb_str_grapheme_clusters, 0);
+    rb_define_method(rb_cString, "grapheme_clusters", rb_str_grapheme_clusters, -1);
     rb_define_method(rb_cString, "reverse", rb_str_reverse, 0);
     rb_define_method(rb_cString, "reverse!", rb_str_reverse_bang, 0);
     rb_define_method(rb_cString, "concat", rb_str_concat_multi, -1);
@@ -17409,7 +17956,7 @@ Init_String(void)
     rb_define_method(rb_cString, "each_byte", rb_str_each_byte, 0);
     rb_define_method(rb_cString, "each_char", rb_str_each_char, 0);
     rb_define_method(rb_cString, "each_codepoint", rb_str_each_codepoint, 0);
-    rb_define_method(rb_cString, "each_grapheme_cluster", rb_str_each_grapheme_cluster, 0);
+    rb_define_method(rb_cString, "each_grapheme_cluster", rb_str_each_grapheme_cluster, -1);
 
     rb_define_method(rb_cString, "sum", rb_str_sum, -1);
 
@@ -17423,10 +17970,12 @@ Init_String(void)
     rb_define_method(rb_cString, "force_encoding", rb_str_force_encoding, 1);
     rb_define_method(rb_cString, "b", rb_str_b, 0);
 
+#ifndef USE_NARAKU
     /* define UnicodeNormalize module here so that we don't have to look it up */
     mUnicodeNormalize          = rb_define_module("UnicodeNormalize");
     id_normalize               = rb_intern_const("normalize");
     id_normalized_p            = rb_intern_const("normalized?");
+#endif
 
     rb_define_method(rb_cString, "unicode_normalize", rb_str_unicode_normalize, -1);
     rb_define_method(rb_cString, "unicode_normalize!", rb_str_unicode_normalize_bang, -1);
@@ -17452,7 +18001,7 @@ Init_String(void)
 
     rb_define_method(rb_cSymbol, "<=>", sym_cmp, 1);
     rb_define_method(rb_cSymbol, "casecmp", sym_casecmp, 1);
-    rb_define_method(rb_cSymbol, "casecmp?", sym_casecmp_p, 1);
+    rb_define_method(rb_cSymbol, "casecmp?", sym_casecmp_p, -1);
     rb_define_method(rb_cSymbol, "=~", sym_match, 1);
 
     rb_define_method(rb_cSymbol, "[]", sym_aref, -1);
@@ -17466,6 +18015,7 @@ Init_String(void)
     rb_define_method(rb_cSymbol, "downcase", sym_downcase, -1);
     rb_define_method(rb_cSymbol, "capitalize", sym_capitalize, -1);
     rb_define_method(rb_cSymbol, "swapcase", sym_swapcase, -1);
+    rb_define_method(rb_cSymbol, "foldcase", sym_foldcase, -1);
 
     rb_define_method(rb_cSymbol, "start_with?", sym_start_with, -1);
     rb_define_method(rb_cSymbol, "end_with?", sym_end_with, -1);

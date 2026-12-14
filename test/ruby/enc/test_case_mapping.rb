@@ -26,6 +26,16 @@ class TestCaseMappingPreliminary < Test::Unit::TestCase
     assert_nil   temp.downcase!(*flags)
   end
 
+  def check_foldcase_properties(expected, start, *flags)
+    assert_equal expected, start.foldcase(*flags)
+    temp = start.dup
+    assert_equal expected, temp.foldcase!(*flags) unless expected==temp
+    assert_equal nil, temp.foldcase!(*flags) if expected==temp
+    assert_equal expected, expected.foldcase(*flags)
+    temp = expected.dup
+    assert_nil   temp.foldcase!(*flags)
+  end
+
   def check_capitalize_properties(expected, start, *flags)
     assert_equal expected, start.capitalize(*flags)
     temp = start.dup
@@ -69,7 +79,7 @@ class TestCaseMappingPreliminary < Test::Unit::TestCase
 
     assert_equal Encoding::ASCII_8BIT, bytes.encoding
     assert_equal downcase_expected, bytes.downcase
-    assert_equal downcase_expected, bytes.downcase(:fold)
+    assert_equal downcase_expected, bytes.foldcase
     assert_equal upcase_expected, bytes.upcase
 
     downcased = bytes.dup
@@ -77,7 +87,7 @@ class TestCaseMappingPreliminary < Test::Unit::TestCase
     assert_equal downcase_expected, downcased
 
     folded = bytes.dup
-    assert_same folded, folded.downcase!(:fold)
+    assert_same folded, folded.foldcase!
     assert_equal downcase_expected, folded
 
     upcased = bytes.dup
@@ -158,8 +168,8 @@ class TestCaseMappingPreliminary < Test::Unit::TestCase
     check_downcase_properties   "\uab70\uab71\uab72\uab73\uab74\uab75\uab76\uab77\uab78\uab79", 'ᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩ'
     check_upcase_properties     'ᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩ', "\uab70\uab71\uab72\uab73\uab74\uab75\uab76\uab77\uab78\uab79"
     check_capitalize_suffixes   "\uab70\uab71\uab72\uab73\uab74\uab75\uab76\uab77\uab78\uab79", 'ᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩ'
-    assert_equal                'ᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩ', 'ᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩ'.downcase(:fold)
-    assert_equal                'ᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩ', "\uab70\uab71\uab72\uab73\uab74\uab75\uab76\uab77\uab78\uab79".downcase(:fold)
+    assert_equal                'ᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩ', 'ᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩ'.foldcase
+    assert_equal                'ᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩ', "\uab70\uab71\uab72\uab73\uab74\uab75\uab76\uab77\uab78\uab79".foldcase
   end
 
   def test_titlecase
@@ -201,10 +211,10 @@ class TestCaseMappingPreliminary < Test::Unit::TestCase
   end
 
   def test_fold_option
-    check_downcase_properties   'ss', 'ß', :fold
-    check_downcase_properties   'fifl', 'ﬁﬂ', :fold
-    check_downcase_properties   'σ', 'ς', :fold
-    check_downcase_properties   'μ', 'µ', :fold # MICRO SIGN -> Greek mu
+    check_foldcase_properties   'ss', 'ß'
+    check_foldcase_properties   'fifl', 'ﬁﬂ'
+    check_foldcase_properties   'σ', 'ς'
+    check_foldcase_properties   'μ', 'µ' # MICRO SIGN -> Greek mu
   end
 
   def test_turcic
@@ -283,7 +293,7 @@ class TestCaseMappingPreliminary < Test::Unit::TestCase
       (1..64).each do |n|
         s = ("\xDF".b * n).force_encoding(enc)
         assert_equal "SS" * n, s.upcase, "#{name} upcase #{n}"
-        assert_equal "ss" * n, s.downcase(:fold), "#{name} fold #{n}"
+        assert_equal "ss" * n, s.foldcase, "#{name} foldcase #{n}"
         assert_equal "SS" * n, s.swapcase, "#{name} swapcase #{n}"
         assert_equal ("Ss" + "\xDF".b * (n - 1)).force_encoding(enc), s.capitalize, "#{name} capitalize #{n}"
         assert_equal "SS" * n, ("a".b + "\xDF".b * n).force_encoding(enc).upcase[1..], "#{name} upcase a+#{n}"
@@ -295,6 +305,70 @@ class TestCaseMappingPreliminary < Test::Unit::TestCase
   def test_shift_jis_upcase_ascii
     s = ("a".."z").map {|c| "\x89#{c}"}.join("").force_encoding("Shift_JIS")
     assert_equal s, s.upcase(:ascii)
+  end
+
+  def test_unicode_consistent
+    sjis = "ａｂｃ".encode("Shift_JIS")
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_equal "ＡＢＣ".encode("Shift_JIS"), sjis.upcase(:unicode_consistent)
+      assert_equal "Ａｂｃ".encode("Shift_JIS"), sjis.capitalize(:unicode_consistent)
+      assert_equal "σασ σασ".encode("Shift_JIS"), "ΣΑΣ ΣΑΣ".encode("Shift_JIS").downcase(:unicode_consistent)
+      assert_equal "İ".encode("EUC-JP"), "i".encode("EUC-JP").upcase(:unicode_consistent, :turkic)
+      assert_equal "ＡＢＣ".encode("Shift_JIS").to_sym, sjis.to_sym.upcase(:unicode_consistent)
+      s = sjis.dup
+      assert_same s, s.upcase!(:unicode_consistent)
+      assert_equal "ＡＢＣ".encode("Shift_JIS"), s
+      assert_nil s.upcase!(:unicode_consistent)
+    else
+      assert_equal sjis, sjis.upcase(:unicode_consistent)
+      assert_equal "I".encode("EUC-JP"), "i".encode("EUC-JP").upcase(:unicode_consistent, :turkic)
+    end
+    assert_equal sjis, sjis.upcase(:unicode_consistent, :ascii)
+    assert_equal "STRASSE", "Straße".upcase(:unicode_consistent)
+  end
+
+  def test_casecmp_p_unicode_consistent
+    lower = "ａｂｃ".encode("Shift_JIS")
+    upper = "ＡＢＣ".encode("Shift_JIS")
+    assert_equal false, lower.casecmp?(upper)
+    assert_equal false, lower.casecmp?(upper, :unicode_consistent, :ascii)
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_equal true, lower.casecmp?(upper, :unicode_consistent)
+      assert_equal true, lower.to_sym.casecmp?(upper.to_sym, :unicode_consistent)
+      assert_equal true, "I".encode("EUC-JP").casecmp?("ı".encode("EUC-JP"), :turkic, :unicode_consistent)
+    else
+      assert_equal false, lower.casecmp?(upper, :unicode_consistent)
+    end
+  end
+
+  def test_foldcase
+    assert_equal 'hello', 'HELLO'.foldcase
+    assert_equal 'strasse', 'Straße'.foldcase
+    assert_equal 'fifl', 'ﬁﬂ'.foldcase
+    assert_equal 'σ', 'ς'.foldcase
+    assert_equal 'ᎠᎡᎢ', "ꭰꭱꭲ".foldcase
+    assert_equal 'ı', 'I'.foldcase(:turkic)
+    assert_equal 'i', 'İ'.foldcase(:turkic)
+    assert_equal 'İs', 'İS'.foldcase(:ascii)
+    assert_equal 'ss', 'ß'.foldcase(:lithuanian)
+    assert_equal 'ı', 'I'.foldcase(:ascii, :turkic)
+    assert_equal 'iß', 'Iß'.foldcase(:turkic, :ascii)
+    assert_equal 'ss', 'ß'.foldcase(:unicode_consistent)
+    assert_equal :strasse, :Straße.foldcase
+    assert_equal :ıö, :Iö.foldcase(:turkic)
+
+    s = +'Straße'
+    assert_same s, s.foldcase!
+    assert_equal 'strasse', s
+    assert_nil s.foldcase!
+
+    sjis = "ＡＢＣ".encode("Shift_JIS")
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_equal "ａｂｃ".encode("Shift_JIS"), sjis.foldcase(:unicode_consistent)
+      assert_equal "ı".encode("EUC-JP"), "I".encode("EUC-JP").foldcase(:turkic, :unicode_consistent)
+    else
+      assert_equal sjis, sjis.foldcase(:unicode_consistent)
+    end
   end
 
   def no_longer_a_test_buffer_allocations
