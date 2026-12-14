@@ -222,6 +222,66 @@ double ruby_strtod(const char *str, char **endptr);
 /** @alias{ruby_strtod} */
 #define strtod(s,e) ruby_strtod((s),(e))
 
+RBIMPL_ATTR_NONNULL(())
+/**
+ * Scans a decimal floating point number at the start of `str`.  Scanning stops
+ * at the  first byte that cannot  be part of  a number.  The result  is locale
+ * independent:  the  decimal  separator is always `.`.  `str` is read as ASCII
+ * bytes:  text  in  an  ASCII-incompatible  encoding,  such as UTF-16, must be
+ * converted  first.  The  accepted  syntax  is  an  optional  sign, digits, an
+ * optional fraction, and an optional exponent:
+ *
+ * ```
+ * [+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?
+ * ```
+ *
+ * @param[in]  str     String to scan.
+ * @param[in]  len     Length of `str`, or -1 if it is `NUL`-terminated.
+ * @param[out] retlen  Set to the  number of bytes scanned, or 0  if `str` does
+ *                     not start with a number.
+ * @return     The scanned number,  rounded to the nearest `double`,  or 0.0 if
+ *             nothing was scanned.
+ * @note       To detect  a failure, check `retlen`,  not the return  value, as
+ *             `"0"` also  scans as  0.0.  `retlen`  is 0  when `str`  does not
+ *             start with  a number, and  less than  `len` when bytes  are left
+ *             after the number.
+ * @note       Unless `len` is -1, `str` does  not need to be `NUL`-terminated,
+ *             and no byte past `str + len` is read.
+ * @note       Leading  spaces, underscores,  hexadecimal  notation, `inf`  and
+ *             `nan` are rejected.
+ * @note       Returns infinity for numbers too large  for a `double`, and zero
+ *             for numbers too small.  Unlike  ruby_strtod(), this does not set
+ *             `errno`.
+ */
+double ruby_scan_float(const char *str, ssize_t len, size_t *retlen);
+
+/**
+ * Size of a buffer large enough to hold any output of ruby_format_float(), as
+ * in `"-2.2250738585072014e-308"`.
+ */
+#define RUBY_FLOAT_FORMAT_MAXLEN (1 + 17 + 1 + 5)
+
+RBIMPL_ATTR_NONNULL((2))
+/**
+ * Formats `value` the same way as  `Float#to_s`: the shortest digits that scan
+ * back to  `value`, as in  `"1.5"` or `"0.0001"`.   Very large and  very small
+ * numbers use an exponent,  written with a lowercase `e`, a  sign and at least
+ * two digits,  as in  `"1.0e+20"` or `"1.0e-05"`.   Infinities are  written as
+ * `"Infinity"` and  `"-Infinity"`, and NaN as  `"NaN"`.  The result  is locale
+ * independent:  the  decimal  separator  is  always  `.`.  The output is plain
+ * ASCII, so it is valid as is in any ASCII-compatible encoding.
+ *
+ * @param[in]  value      Number to format.
+ * @param[out] buf        Buffer to write to.
+ * @param[in]  size       Number of bytes available in  `buf`.  It should be at
+ *                        least  ::RUBY_FLOAT_FORMAT_MAXLEN,  which  is  always
+ *                        enough.
+ * @retval     0          `buf` is too small.  Nothing was written.
+ * @retval     otherwise  The number of bytes written to `buf`.
+ * @note       No terminating `NUL` is written.
+ */
+size_t ruby_format_float(double value, char *buf, size_t size);
+
 RBIMPL_ATTR_NONNULL((2))
 /**
  * Scans the  passed string, with calling  the callback function every  time it

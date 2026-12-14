@@ -100,6 +100,26 @@ static VALUE util_spec_ruby_strtod(VALUE self, VALUE string) {
   return rb_ary_new_from_args(2, rb_float_new(value), endptr ? rb_str_new2(endptr) : Qnil);
 }
 
+#ifdef RUBY_VERSION_IS_4_1
+static VALUE util_spec_ruby_scan_float(VALUE self, VALUE string, VALUE len) {
+  size_t retlen = 42;
+  double value = ruby_scan_float(RSTRING_PTR(string), NUM2SSIZET(len), &retlen);
+  return rb_ary_new_from_args(2, rb_float_new(value), SIZET2NUM(retlen));
+}
+
+static VALUE util_spec_ruby_format_float(VALUE self, VALUE value, VALUE size) {
+  char buf[RUBY_FLOAT_FORMAT_MAXLEN + 1];
+  size_t len;
+
+  if (NUM2SIZET(size) > RUBY_FLOAT_FORMAT_MAXLEN) {
+    rb_raise(rb_eArgError, "size larger than RUBY_FLOAT_FORMAT_MAXLEN");
+  }
+  memset(buf, '*', sizeof(buf));
+  len = ruby_format_float(NUM2DBL(value), buf, NUM2SIZET(size));
+  return rb_ary_new_from_args(2, SIZET2NUM(len), rb_str_new(buf, sizeof(buf)));
+}
+#endif
+
 void Init_util_spec(void) {
   VALUE cls = rb_define_class("CApiUtilSpecs", rb_cObject);
   rb_define_method(cls, "rb_scan_args", util_spec_rb_scan_args, 4);
@@ -110,6 +130,11 @@ void Init_util_spec(void) {
   rb_define_method(cls, "rb_sourceline", util_spec_rb_sourceline, 0);
   rb_define_method(cls, "strtod", util_spec_strtod, 1);
   rb_define_method(cls, "ruby_strtod", util_spec_ruby_strtod, 1);
+#ifdef RUBY_VERSION_IS_4_1
+  rb_define_method(cls, "ruby_scan_float", util_spec_ruby_scan_float, 2);
+  rb_define_method(cls, "ruby_format_float", util_spec_ruby_format_float, 2);
+  rb_define_const(cls, "RUBY_FLOAT_FORMAT_MAXLEN", INT2NUM(RUBY_FLOAT_FORMAT_MAXLEN));
+#endif
 }
 
 #ifdef __cplusplus

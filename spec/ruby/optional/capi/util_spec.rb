@@ -311,4 +311,161 @@ describe "C-API Util function" do
     end
   end
 
+  ruby_version_is "4.1" do
+    describe "ruby_scan_float" do
+      it "converts the start of a string to a double and returns the number of bytes scanned" do
+        @o.ruby_scan_float("14.25test", 9).should == [14.25, 5]
+      end
+
+      it "accepts a sign and an exponent" do
+        @o.ruby_scan_float("-1.5e3", 6).should == [-1500.0, 6]
+        @o.ruby_scan_float("+2E-2", 5).should == [0.02, 5]
+        @o.ruby_scan_float("-125.0E-4", 9).should == [-0.0125, 9]
+      end
+
+      it "accepts leading zeros" do
+        @o.ruby_scan_float("007", 3).should == [7.0, 3]
+      end
+
+      it "stops before trailing spaces" do
+        @o.ruby_scan_float("1 ", 2).should == [1.0, 1]
+      end
+
+      it "scans numbers longer than 128 bytes" do
+        @o.ruby_scan_float("1" + "0" * 200, 201).should == [1e200, 201]
+        @o.ruby_scan_float("0." + "0" * 300 + "1", 303).should == [1e-301, 303]
+      end
+
+      it "stops before a point or an exponent that is not followed by digits" do
+        @o.ruby_scan_float("1.", 2).should == [1.0, 1]
+        @o.ruby_scan_float("1.e5", 4).should == [1.0, 1]
+        @o.ruby_scan_float("1e", 2).should == [1.0, 1]
+        @o.ruby_scan_float("1e+", 3).should == [1.0, 1]
+      end
+
+      it "does not read past the given length" do
+        @o.ruby_scan_float("1.25", 3).should == [1.2, 3]
+        @o.ruby_scan_float("1e5", 2).should == [1.0, 1]
+      end
+
+      it "reads up to the NUL terminator when the length is -1" do
+        @o.ruby_scan_float("1.25", -1).should == [1.25, 4]
+        @o.ruby_scan_float("12x", -1).should == [12.0, 2]
+        @o.ruby_scan_float("", -1).should == [0.0, 0]
+      end
+
+      it "returns 0.0 and scans 0 bytes when the string does not start with a number" do
+        @o.ruby_scan_float("", 0).should == [0.0, 0]
+        @o.ruby_scan_float("test", 4).should == [0.0, 0]
+        @o.ruby_scan_float("-", 1).should == [0.0, 0]
+        @o.ruby_scan_float("+", 1).should == [0.0, 0]
+        @o.ruby_scan_float(".5", 2).should == [0.0, 0]
+        @o.ruby_scan_float("-.5", 3).should == [0.0, 0]
+        @o.ruby_scan_float("e5", 2).should == [0.0, 0]
+        @o.ruby_scan_float(" 1", 2).should == [0.0, 0]
+        @o.ruby_scan_float("\x001", 2).should == [0.0, 0]
+        @o.ruby_scan_float("Infinity", 8).should == [0.0, 0]
+        @o.ruby_scan_float("inf", 3).should == [0.0, 0]
+        @o.ruby_scan_float("NaN", 3).should == [0.0, 0]
+        @o.ruby_scan_float("nan", 3).should == [0.0, 0]
+        @o.ruby_scan_float("_1", 2).should == [0.0, 0]
+      end
+
+      it "scans 0 bytes when the length is 0" do
+        @o.ruby_scan_float("1", 0).should == [0.0, 0]
+      end
+
+      it "returns 0.0 and scans the bytes for a zero" do
+        @o.ruby_scan_float("0", 1).should == [0.0, 1]
+        @o.ruby_scan_float("0.0", 3).should == [0.0, 3]
+      end
+
+      it "returns a negative zero" do
+        value, len = @o.ruby_scan_float("-0.0", 4)
+        len.should == 4
+        (1 / value).should == -Float::INFINITY
+      end
+
+      it "does not accept underscores or hexadecimal notation" do
+        @o.ruby_scan_float("1_000", 5).should == [1.0, 1]
+        @o.ruby_scan_float("0x10", 4).should == [0.0, 1]
+      end
+
+      it "returns an infinity for a number too large for a double" do
+        @o.ruby_scan_float("1e400", 5).should == [Float::INFINITY, 5]
+        @o.ruby_scan_float("-1e400", 6).should == [-Float::INFINITY, 6]
+        @o.ruby_scan_float("1e99999999999999", 15).should == [Float::INFINITY, 15]
+      end
+
+      it "returns zero for a number too small for a double" do
+        @o.ruby_scan_float("1e-400", 6).should == [0.0, 6]
+      end
+
+      it "scans the output of Float#to_s back to the same Float" do
+        @o.ruby_scan_float("0.1", 3).should == [0.1, 3]
+        @o.ruby_scan_float("0.3333333333333333", 18).should == [1.0 / 3, 18]
+        @o.ruby_scan_float("1.0e+20", 7).should == [1e20, 7]
+        @o.ruby_scan_float("1.0e-05", 7).should == [1e-5, 7]
+        @o.ruby_scan_float("1.7976931348623157e+308", 23).should == [Float::MAX, 23]
+        @o.ruby_scan_float("2.2250738585072014e-308", 23).should == [Float::MIN, 23]
+        @o.ruby_scan_float("5.0e-324", 8).should == [5e-324, 8]
+      end
+    end
+
+    describe "ruby_format_float" do
+      before :each do
+        @maxlen = CApiUtilSpecs::RUBY_FLOAT_FORMAT_MAXLEN
+      end
+
+      it "writes the same representation as Float#to_s and returns its length" do
+        @o.ruby_format_float(0.0, @maxlen).should == [3, "0.0".ljust(@maxlen + 1, "*")]
+        @o.ruby_format_float(-0.0, @maxlen).should == [4, "-0.0".ljust(@maxlen + 1, "*")]
+        @o.ruby_format_float(1.5, @maxlen).should == [3, "1.5".ljust(@maxlen + 1, "*")]
+        @o.ruby_format_float(-1.5, @maxlen).should == [4, "-1.5".ljust(@maxlen + 1, "*")]
+        @o.ruby_format_float(0.1, @maxlen).should == [3, "0.1".ljust(@maxlen + 1, "*")]
+        @o.ruby_format_float(100.0, @maxlen).should == [5, "100.0".ljust(@maxlen + 1, "*")]
+        @o.ruby_format_float(0.0001, @maxlen).should == [6, "0.0001".ljust(@maxlen + 1, "*")]
+        @o.ruby_format_float(1.0 / 3, @maxlen).should == [18, "0.3333333333333333".ljust(@maxlen + 1, "*")]
+        @o.ruby_format_float(1e15, @maxlen).should == [7, "1.0e+15".ljust(@maxlen + 1, "*")]
+        @o.ruby_format_float(1234567890123456.8, @maxlen).should == [18, "1234567890123456.8".ljust(@maxlen + 1, "*")]
+        @o.ruby_format_float(Float::MAX, @maxlen).should == [23, "1.7976931348623157e+308".ljust(@maxlen + 1, "*")]
+        @o.ruby_format_float(Float::MIN, @maxlen).should == [23, "2.2250738585072014e-308".ljust(@maxlen + 1, "*")]
+        @o.ruby_format_float(5e-324, @maxlen).should == [8, "5.0e-324".ljust(@maxlen + 1, "*")]
+      end
+
+      it "writes exponents with a lowercase e, a sign and at least two digits" do
+        @o.ruby_format_float(1e20, @maxlen)[1].should.start_with?("1.0e+20*")
+        @o.ruby_format_float(1e-5, @maxlen)[1].should.start_with?("1.0e-05*")
+        @o.ruby_format_float(1e100, @maxlen)[1].should.start_with?("1.0e+100*")
+      end
+
+      it "writes infinities and NaN" do
+        @o.ruby_format_float(Float::INFINITY, @maxlen)[1].should.start_with?("Infinity*")
+        @o.ruby_format_float(-Float::INFINITY, @maxlen)[1].should.start_with?("-Infinity*")
+        @o.ruby_format_float(Float::NAN, @maxlen)[1].should.start_with?("NaN*")
+        @o.ruby_format_float(-Float::NAN, @maxlen)[1].should.start_with?("NaN*")
+      end
+
+      it "does not write a terminating NUL" do
+        len, buf = @o.ruby_format_float(1.5, @maxlen)
+        buf.should == "1.5" + "*" * (buf.bytesize - len)
+      end
+
+      it "fits the longest representation in RUBY_FLOAT_FORMAT_MAXLEN bytes" do
+        len, buf = @o.ruby_format_float(-2.2250738585072014e-308, @maxlen)
+        len.should == @maxlen
+        buf[0, len].should == "-2.2250738585072014e-308"
+      end
+
+      it "writes the representation when the size is just large enough" do
+        @o.ruby_format_float(1.5, 3).should == [3, "1.5" + "*" * (@maxlen - 2)]
+      end
+
+      it "returns 0 and writes nothing when the size is too small" do
+        @o.ruby_format_float(1.5, 2).should == [0, "*" * (@maxlen + 1)]
+        @o.ruby_format_float(1.5, 0).should == [0, "*" * (@maxlen + 1)]
+        @o.ruby_format_float(-2.2250738585072014e-308, @maxlen - 1).should == [0, "*" * (@maxlen + 1)]
+      end
+    end
+  end
 end

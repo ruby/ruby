@@ -929,12 +929,6 @@ rb_float_new_in_heap(double d)
 }
 
 /*
- * The longest Float#to_s is a sign, 17 significant digits, a point and an
- * exponent, as in "-2.2250738585072014e-308".
- */
-#define FLO_TO_S_MAX_LEN (1 + 17 + 1 + 5)
-
-/*
  *  call-seq:
  *    to_s -> string
  *
@@ -958,18 +952,28 @@ rb_float_new_in_heap(double d)
 static VALUE
 flo_to_s(VALUE flt)
 {
-    char buf[FLO_TO_S_MAX_LEN], *p = buf;
-    char *digits, *e;
-    double value = RFLOAT_VALUE(flt);
+    VALUE str = rb_usascii_str_new(NULL, RUBY_FLOAT_FORMAT_MAXLEN);
+    size_t len = ruby_format_float(RFLOAT_VALUE(flt), RSTRING_PTR(str), RUBY_FLOAT_FORMAT_MAXLEN);
+    rb_str_set_len(str, len);
+    return str;
+}
+
+static size_t
+format_float(double value, char *buf)
+{
+    char *digits, *e, *p = buf;
     int sign, decpt, digs;
 
     if (isinf(value)) {
         static const char minf[] = "-Infinity";
         const int pos = (value > 0); /* skip "-" */
-        return rb_usascii_str_new(minf+pos, strlen(minf)-pos);
+        memcpy(buf, minf + pos, sizeof(minf) - 1 - pos);
+        return sizeof(minf) - 1 - pos;
     }
-    else if (isnan(value))
-        return rb_usascii_str_new2("NaN");
+    else if (isnan(value)) {
+        memcpy(buf, "NaN", 3);
+        return 3;
+    }
 
     digits = ruby_dtoa(value, 0, 0, &decpt, &sign, &e);
     digs = (int)(e - digits);
@@ -1020,7 +1024,21 @@ flo_to_s(VALUE flt)
         *p++ = (char)('0' + exponent % 10);
     }
     free(digits);
-    return rb_usascii_str_new(buf, p - buf);
+    return p - buf;
+}
+
+size_t
+ruby_format_float(double value, char *buf, size_t size)
+{
+    char tmp[RUBY_FLOAT_FORMAT_MAXLEN];
+    size_t len;
+
+    if (size >= RUBY_FLOAT_FORMAT_MAXLEN) return format_float(value, buf);
+
+    len = format_float(value, tmp);
+    if (len > size) return 0;
+    memcpy(buf, tmp, len);
+    return len;
 }
 
 /*
