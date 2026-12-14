@@ -122,6 +122,20 @@ Note: We're only listing outstanding class updates.
       for a local major collection.
     * Global compaction no longer counts overlapping CPU intervals in scalar GC
       timing statistics. Profiler wall-time intervals are unchanged.
+    * `GC.stat` reports new keys `:total_malloc_bytes`, `:total_free_bytes`
+      and `:collectible_wb_unprotected_objects`.  `:heap_allocatable_slots`
+      was replaced by `:heap_allocatable_bytes`.
+    * The default GC has 12 size pools instead of 5, as reported by
+      `GC.stat_heap`.
+    * `GC.latest_gc_info(:retained_weak_references_count)` was removed.
+      [[Feature #21084]]
+
+* GC::Profiler
+
+    * `GC::Profiler.configure(max_records:)` is added.  The records are kept
+      up to 4096 by default.
+    * `GC::Profiler.raw_data` accepts `limit:` and `since:` keywords, and
+      reports wall-clock times.
 
 * Hash
 
@@ -206,6 +220,9 @@ Note: We're only listing outstanding class updates.
 
     * `Ractor#alive?` is added. It returns `false` once the ractor has
       terminated. [[Feature #22441]]
+
+    * Non-main Ractors can read class variables with shareable values.
+      [[Feature #21942]]
 
 * Range
 
@@ -577,6 +594,24 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   shareable, but almost all of its methods raise `FrozenError` and it can
   still refer to unshareable objects through the members of `rb_io_t`.
 
+* Ractor
+
+    * `Ractor.new` and `Ractor.shareable_proc` raise
+      `Ractor::IsolationError` instead of `ArgumentError` for an
+      unshareable outer variable.  [[Bug #21551]]
+    * A new Ractor no longer inherits the fiber storage and the
+      `Thread.handle_interrupt` state of the creating thread.
+    * `Ractor.new(&method(:foo))` raises `RuntimeError`.
+    * `Ractor.select` raises `Ractor::ClosedError` if any of the ports is
+      closed.
+    * Copying a class or module owned by another Ractor raises
+      `Ractor::IsolationError`.
+
+* GC tuning environment variables were renamed.
+  `RUBY_GC_HEAP_INIT_SLOTS` and `RUBY_GC_HEAP_<n>_INIT_SLOTS` are replaced by
+  `RUBY_GC_HEAP_INIT_BYTES`, and `RUBY_GC_HEAP_GROWTH_MAX_SLOTS` by
+  `RUBY_GC_HEAP_GROWTH_MAX_BYTES`.  The old names are ignored.
+
 * `Random.urandom` now raises `RangeError` for every size too large for a
   String, as `Random#bytes` does.  A size that still fit in an `unsigned long`
   used to raise `ArgumentError`. [[Feature #22400]]
@@ -811,6 +846,9 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
   shareable-object growth, reclaiming dead Ractors' heaps).  Allocation-heavy
   Ractor programs now scale like forked processes.
 
+* `RUBY_GC_RACTOR_HEAP_INIT_BYTES` is added to configure the initial heap
+  size of non-main Ractors.
+
 * `GC.start(global: false)` can be used when multiple Ractors are running to force
    a Ractor-local GC. By default, `GC.start` runs a global GC (all Ractors) like
    before. This can also be triggered with `GC.start(global: true)`. The `global`
@@ -958,6 +996,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 
 [Bug #18661]: https://bugs.ruby-lang.org/issues/18661
 [Bug #18947]: https://bugs.ruby-lang.org/issues/18947
+[Bug #21551]: https://bugs.ruby-lang.org/issues/21551
 [Bug #21669]: https://bugs.ruby-lang.org/issues/21669
 [Bug #21855]: https://bugs.ruby-lang.org/issues/21855
 [Bug #21994]: https://bugs.ruby-lang.org/issues/21994
@@ -978,6 +1017,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #19333]: https://bugs.ruby-lang.org/issues/19333
 [Feature #19979]: https://bugs.ruby-lang.org/issues/19979
 [Feature #20163]: https://bugs.ruby-lang.org/issues/20163
+[Feature #21084]: https://bugs.ruby-lang.org/issues/21084
 [Feature #21277]: https://bugs.ruby-lang.org/issues/21277
 [Feature #21390]: https://bugs.ruby-lang.org/issues/21390
 [Feature #21442]: https://bugs.ruby-lang.org/issues/21442
@@ -995,6 +1035,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #21853]: https://bugs.ruby-lang.org/issues/21853
 [Feature #21861]: https://bugs.ruby-lang.org/issues/21861
 [Feature #21932]: https://bugs.ruby-lang.org/issues/21932
+[Feature #21942]: https://bugs.ruby-lang.org/issues/21942
 [Feature #21951]: https://bugs.ruby-lang.org/issues/21951
 [Feature #21979]: https://bugs.ruby-lang.org/issues/21979
 [Feature #21981]: https://bugs.ruby-lang.org/issues/21981
