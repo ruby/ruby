@@ -127,6 +127,9 @@ void rb_iseq_coverage_set(rb_iseq_t *iseq, VALUE cov);
 void rb_iseq_pc2branchindex_set(rb_iseq_t *iseq, VALUE h);
 rb_snum_t rb_iseq_flip_cnt_increment(const rb_iseq_t *iseq);
 void rb_iseq_mandatory_only_iseq_set(rb_iseq_t *iseq, const rb_iseq_t *mandatory_only_iseq);
+void rb_iseq_set_iseq_size(rb_iseq_t *iseq, unsigned int iseq_size);
+void rb_iseq_set_cache_sizes(rb_iseq_t *iseq, unsigned int ic_size, unsigned int ivc_size,
+                             unsigned int icvarc_size, unsigned int ci_size);
 
 /* Short macros for reading variable fields. */
 #define ISEQ_VARIABLE(iseq)           ISEQ_BODY_VARIABLE(iseq)
@@ -156,7 +159,7 @@ ISEQ_ORIGINAL_ISEQ_CLEAR(const rb_iseq_t *iseq)
         VALUE *ptr = v->original_iseq;
         if (ptr) {
             v->original_iseq = NULL;
-            SIZED_FREE_N(ptr, ISEQ_BODY(iseq)->iseq_size);
+            SIZED_FREE_N(ptr, iseq_body_iseq_size(ISEQ_BODY(iseq)));
         }
     }
 }
@@ -225,6 +228,11 @@ struct iseq_compile_data {
     int node_level;
     int isolated_depth;
     unsigned int ci_index;
+    /* Counted while compiling, then set with rb_iseq_set_cache_sizes() */
+    unsigned int ic_size;
+    unsigned int ivc_size;
+    unsigned int icvarc_size;
+    unsigned int ci_size;
     const rb_compile_option_t *option;
     struct rb_id_table *ivar_cache_table;
     const struct rb_builtin_function *builtin_function_table;

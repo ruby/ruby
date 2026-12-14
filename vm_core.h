@@ -348,21 +348,6 @@ pathobj_realpath(VALUE pathobj, bool no_realpath)
 /* Forward declarations */
 typedef uintptr_t iseq_bits_t;
 
-#define ISEQ_IS_SIZE(body) (body->ic_size + body->ivc_size + body->icvarc_size)
-
-/* [ TS_IVC | TS_IC | TS_ICVARC ], each kind packed at its own entry size.
- * IVC goes first as it is the only kind that may need 8B alignment on 32-bit.
- * ICVARC goes last as it is rare: no other kind's offset depends on its count. */
-#define ISEQ_IS_IVC_ENTRIES(body) ((struct iseq_inline_iv_cache_entry *)(body)->is_entries)
-#define ISEQ_IS_IC_ENTRIES(body) \
-    ((struct iseq_inline_constant_cache *)(ISEQ_IS_IVC_ENTRIES(body) + (body)->ivc_size))
-#define ISEQ_IS_ICVARC_ENTRIES(body) \
-    ((struct iseq_inline_cvar_cache_entry *)(ISEQ_IS_IC_ENTRIES(body) + (body)->ic_size))
-#define ISEQ_IS_BYTESIZE(body) \
-    ((body)->ivc_size * sizeof(struct iseq_inline_iv_cache_entry) + \
-     (body)->ic_size * sizeof(struct iseq_inline_constant_cache) + \
-     (body)->icvarc_size * sizeof(struct iseq_inline_cvar_cache_entry))
-
 /* instruction sequence type */
 enum rb_iseq_type {
     ISEQ_TYPE_TOP,
@@ -702,6 +687,51 @@ rb_iseq_constant_body_size(bool has_parent)
 {
     return has_parent ? sizeof(struct rb_iseq_body_and_parent_link) : sizeof(struct rb_iseq_constant_body);
 }
+
+static inline unsigned int
+iseq_body_iseq_size(const struct rb_iseq_constant_body *body)
+{
+    return body->iseq_size;
+}
+
+static inline unsigned int
+iseq_body_ic_size(const struct rb_iseq_constant_body *body)
+{
+    return body->ic_size;
+}
+
+static inline unsigned int
+iseq_body_ivc_size(const struct rb_iseq_constant_body *body)
+{
+    return body->ivc_size;
+}
+
+static inline unsigned int
+iseq_body_icvarc_size(const struct rb_iseq_constant_body *body)
+{
+    return body->icvarc_size;
+}
+
+static inline unsigned int
+iseq_body_ci_size(const struct rb_iseq_constant_body *body)
+{
+    return body->ci_size;
+}
+
+#define ISEQ_IS_SIZE(body) (iseq_body_ic_size(body) + iseq_body_ivc_size(body) + iseq_body_icvarc_size(body))
+
+/* [ TS_IVC | TS_IC | TS_ICVARC ], each kind packed at its own entry size.
+ * IVC goes first as it is the only kind that may need 8B alignment on 32-bit.
+ * ICVARC goes last as it is rare: no other kind's offset depends on its count. */
+#define ISEQ_IS_IVC_ENTRIES(body) ((struct iseq_inline_iv_cache_entry *)(body)->is_entries)
+#define ISEQ_IS_IC_ENTRIES(body) \
+    ((struct iseq_inline_constant_cache *)(ISEQ_IS_IVC_ENTRIES(body) + iseq_body_ivc_size(body)))
+#define ISEQ_IS_ICVARC_ENTRIES(body) \
+    ((struct iseq_inline_cvar_cache_entry *)(ISEQ_IS_IC_ENTRIES(body) + iseq_body_ic_size(body)))
+#define ISEQ_IS_BYTESIZE(body) \
+    (iseq_body_ivc_size(body) * sizeof(struct iseq_inline_iv_cache_entry) + \
+     iseq_body_ic_size(body) * sizeof(struct iseq_inline_constant_cache) + \
+     iseq_body_icvarc_size(body) * sizeof(struct iseq_inline_cvar_cache_entry))
 
 static inline bool
 iseq_param_ext_p(const struct rb_iseq_constant_body *body)

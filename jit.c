@@ -72,7 +72,7 @@ const shape_id_t rb_invalid_shape_id = INVALID_SHAPE_ID;
 unsigned int
 rb_iseq_encoded_size(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->iseq_size;
+    return iseq_body_iseq_size(ISEQ_BODY(iseq));
 }
 
 // Get the PC for a given index in an iseq
@@ -80,7 +80,7 @@ VALUE *
 rb_iseq_pc_at_idx(const rb_iseq_t *iseq, uint32_t insn_idx)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
-    RUBY_ASSERT_ALWAYS(insn_idx < ISEQ_BODY(iseq)->iseq_size);
+    RUBY_ASSERT_ALWAYS(insn_idx < iseq_body_iseq_size(ISEQ_BODY(iseq)));
     VALUE *encoded = ISEQ_BODY(iseq)->iseq_encoded;
     VALUE *pc = &encoded[insn_idx];
     return pc;

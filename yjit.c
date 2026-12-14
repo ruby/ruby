@@ -211,7 +211,7 @@ static bool
 invokebuiltin_delegate_leave_p(const rb_iseq_t *iseq)
 {
     int insn1 = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[0]);
-    if ((int)ISEQ_BODY(iseq)->iseq_size != insn_len(insn1) + insn_len(BIN(leave))) {
+    if ((int)iseq_body_iseq_size(ISEQ_BODY(iseq)) != insn_len(insn1) + insn_len(BIN(leave))) {
         return false;
     }
     int insn2 = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_len(insn1)]);

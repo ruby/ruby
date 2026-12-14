@@ -240,7 +240,7 @@ static unsigned int
 previous_insn_index(const rb_iseq_t *iseq, const VALUE *pc)
 {
     unsigned int pos = 0;
-    while (pos < ISEQ_BODY(iseq)->iseq_size) {
+    while (pos < iseq_body_iseq_size(ISEQ_BODY(iseq))) {
         int opcode = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[pos]);
         unsigned int next_pos = pos + insn_len(opcode);
         if (ISEQ_BODY(iseq)->iseq_encoded + next_pos == pc) {
@@ -2361,7 +2361,7 @@ static bool
 vm_cd_owned_by_iseq_p(const struct rb_call_data *cd, const rb_iseq_t *iseq)
 {
     const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
-    return cd >= body->call_data && cd < body->call_data + body->ci_size;
+    return cd >= body->call_data && cd < body->call_data + iseq_body_ci_size(body);
 }
 #endif
 
@@ -7077,7 +7077,7 @@ vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VAL
         // Multiple `opt_getconstant_path` instructions may share the same IC,
         // we must call `rb_yjit_constant_ic_update` for each of them.
         const VALUE *encoded = ISEQ_BODY(iseq)->iseq_encoded;
-        unsigned int size = ISEQ_BODY(iseq)->iseq_size;
+        unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq));
         for (unsigned int pos = 0; pos < size;) {
             int insn = rb_vm_insn_decode(encoded[pos]);
             if (insn == BIN(opt_getconstant_path) && (IC)encoded[pos + 1] == ic) {

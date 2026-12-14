@@ -5782,7 +5782,7 @@ pm_compile_constant_read(rb_iseq_t *iseq, VALUE name, const pm_location_t *name_
     const pm_node_location_t location = PM_LOCATION_START_LOCATION(name_loc, node_id);
 
     if (ISEQ_COMPILE_DATA(iseq)->option->inline_const_cache) {
-        ISEQ_BODY(iseq)->ic_size++;
+        ISEQ_COMPILE_DATA(iseq)->ic_size++;
         ID id = SYM2ID(name);
         PUSH_INSN1(ret, location, opt_getconstant_path, (VALUE)rb_const_path_from_ids(false, &id, 1));
     }
@@ -9343,7 +9343,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         rb_const_path_t const_path;
 
         if (ISEQ_COMPILE_DATA(iseq)->option->inline_const_cache && ((const_path = pm_parse_constant_path(node, scope_node)) != 0)) {
-            ISEQ_BODY(iseq)->ic_size++;
+            ISEQ_COMPILE_DATA(iseq)->ic_size++;
             PUSH_INSN1(ret, location, opt_getconstant_path, (VALUE)const_path);
         }
         else {
