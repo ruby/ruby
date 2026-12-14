@@ -1174,8 +1174,15 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
     assert_equal(true,  OpenSSL::SSL.verify_hostname("www.example.com", "*.example.com"))
     assert_equal(false, OpenSSL::SSL.verify_hostname("www.subdomain.example.com", "*.example.com"))
     assert_equal(false, OpenSSL::SSL.verify_hostname("www.example.com", ".example.com"))
+    assert_equal(false, OpenSSL::SSL.verify_hostname(".example.com", ".example.com"))
+    assert_equal(false, OpenSSL::SSL.verify_hostname("foo..example.com", "*..example.com"))
     assert_equal(false, OpenSSL::SSL.verify_hostname("example.com", "example.com."))
+    assert_equal(false, OpenSSL::SSL.verify_hostname("example.com..", "example.com."))
+    assert_equal(false, OpenSSL::SSL.verify_hostname("example.com..", "example.com"))
     assert_equal(true,  OpenSSL::SSL.verify_hostname("example.com.", "example.com"))
+    assert_equal(false, OpenSSL::SSL.verify_hostname("a..", "*."))
+    assert_equal(false, OpenSSL::SSL.verify_hostname(".", ""))
+    assert_equal(false, OpenSSL::SSL.verify_hostname("", ""))
   end
 
   def test_verify_wildcard
