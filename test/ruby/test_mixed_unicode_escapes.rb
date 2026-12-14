@@ -18,8 +18,9 @@ class TestMixedUnicodeEscape < Test::Unit::TestCase
     assert_raise(SyntaxError) { eval %q("\u{1234}é")}
 
     # also should not work for Regexp
-    assert_raise(RegexpError) { eval %q(/\u{1234}#{nil}é/)}
-    assert_raise(RegexpError) { eval %q(/é#{nil}\u1234/)}
+    regexp_error = Ruby::REGEXP_ENGINE == "naraku" ? SyntaxError : RegexpError
+    assert_raise(regexp_error) { eval %q(/\u{1234}#{nil}é/)}
+    assert_raise(regexp_error) { eval %q(/é#{nil}\u1234/)}
 
     # String interpolation turns into an expression and we get
     # a different kind of error, but we still can't mix these

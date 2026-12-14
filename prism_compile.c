@@ -526,22 +526,46 @@ pm_literal_string_part(rb_iseq_t *iseq, const pm_node_t *part, pm_scope_node_t *
     return pm_literal_string_concat(iseq, &((const pm_interpolated_string_node_t *) part)->parts, scope_node);
 }
 
-/* A regexp fragment is preprocessed after its literal string parts have folded.
+/* With Naraku, the escapes of bytes do not make the text written in a regexp
+ * ASCII-8BIT, as Naraku decides the encoding from the pattern. */
+static VALUE
+pm_regexp_literal_part(rb_iseq_t *iseq, const pm_node_t *part, pm_scope_node_t *scope_node)
+{
+#ifdef USE_NARAKU
+    if (PM_NODE_TYPE_P(part, PM_STRING_NODE)) {
+        const pm_string_t *unescaped = &((const pm_string_node_t *) part)->unescaped;
+        rb_encoding *encoding = PM_NODE_FLAG_P(part, PM_STRING_FLAGS_FORCED_UTF8_ENCODING) ? rb_utf8_encoding() : scope_node->encoding;
+        return rb_enc_str_new((const char *) pm_string_source(unescaped), pm_string_length(unescaped), encoding);
+    }
+#endif
+    return pm_literal_string_part(iseq, part, scope_node);
+}
+
+/* A regexp fragment is its literal string parts folded together.
  * A sole literal is compiled as a whole regexp, with its own encoding. */
 static VALUE
 pm_regexp_fragment(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_list_t *parts, uint32_t *index, rb_encoding *explicit_encoding)
 {
     uint32_t first = *index;
     const pm_node_t *node = parts->nodes[first];
-    VALUE string = pm_literal_string_part(iseq, node, scope_node);
+    VALUE string = pm_regexp_literal_part(iseq, node, scope_node);
 
     // A pending heredoc can split a regexp fragment in the middle of an escape.
     if (PM_NODE_TYPE_P(node, PM_STRING_NODE)) {
         while (*index + 1 < parts->size && PM_NODE_TYPE_P(parts->nodes[*index + 1], PM_STRING_NODE)) {
             ++*index;
-            rb_str_concat(string, pm_literal_string_part(iseq, parts->nodes[*index], scope_node));
+            rb_str_concat(string, pm_regexp_literal_part(iseq, parts->nodes[*index], scope_node));
         }
     }
+#ifdef USE_NARAKU
+    // The value of an interpolation keeps the encoding of its string, as
+    // parse.y gives it.
+    if (PM_NODE_TYPE_P(node, PM_EMBEDDED_STATEMENTS_NODE)) return string;
+
+    if (explicit_encoding != NULL) {
+        rb_enc_associate(string, explicit_encoding);
+    }
+#else
     bool whole_regexp = first == 0 && *index + 1 == parts->size;
     if (whole_regexp && PM_NODE_TYPE_P(node, PM_EMBEDDED_STATEMENTS_NODE)) return string;
 
@@ -556,6 +580,7 @@ pm_regexp_fragment(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_l
         VALUE error = rb_reg_check_preprocess(string);
         if (!NIL_P(error)) pm_raise_syntax_error(iseq, pm_node_line_number_cached(node, scope_node), "%" PRIsVALUE, rb_obj_as_string(error));
     }
+#endif
     return string;
 }
 
@@ -623,7 +648,11 @@ parse_regexp_flags(const pm_node_t *node)
 static rb_encoding *
 parse_regexp_encoding(const pm_scope_node_t *scope_node, const pm_node_t *node)
 {
+#ifdef USE_NARAKU
+    if (PM_NODE_FLAG_P(node, PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT)) {
+#else
     if (PM_NODE_FLAG_P(node, PM_REGULAR_EXPRESSION_FLAGS_FORCED_BINARY_ENCODING) || PM_NODE_FLAG_P(node, PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT)) {
+#endif
         return rb_ascii8bit_encoding();
     }
     else if (PM_NODE_FLAG_P(node, PM_REGULAR_EXPRESSION_FLAGS_UTF_8)) {
@@ -646,7 +675,8 @@ parse_regexp(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t *node
     VALUE errinfo = rb_errinfo();
 
     int32_t line_number = pm_node_line_number_cached(node, scope_node);
-    VALUE regexp = rb_reg_compile(string, parse_regexp_flags(node), (const char *) pm_string_source(pm_parser_filepath(scope_node->parser)), line_number);
+    VALUE regexp = rb_reg_compile_with_feature_set(string, parse_regexp_flags(node), ISEQ_COMPILE_DATA(iseq)->option->regexp_feature_set,
+                                                   (const char *) pm_string_source(pm_parser_filepath(scope_node->parser)), line_number);
 
     if (NIL_P(regexp)) {
         VALUE message = rb_attr_get(rb_errinfo(), idMesg);
@@ -670,6 +700,20 @@ parse_regexp_literal(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node
     return parse_regexp(iseq, scope_node, node, string);
 }
 
+#ifdef USE_NARAKU
+/* With the encoding option e, s or u, a regexp whose first part is not
+ * written text starts from an empty string of that encoding, as parse.y
+ * gives it. */
+static VALUE
+pm_regexp_option_prefix(const pm_node_list_t *parts, rb_encoding *regexp_encoding)
+{
+    if (regexp_encoding == NULL || regexp_encoding == rb_ascii8bit_encoding() || PM_NODE_TYPE_P(parts->nodes[0], PM_STRING_NODE)) {
+        return Qnil;
+    }
+    return rb_enc_str_new(NULL, 0, regexp_encoding);
+}
+#endif
+
 static inline VALUE
 parse_regexp_concat(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t *node, const pm_node_list_t *parts)
 {
@@ -677,8 +721,13 @@ parse_regexp_concat(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_
     // compiled as one regexp before the peephole optimizer runs.
     RUBY_ASSERT(parts->size > 0);
     uint32_t index = 0;
-    VALUE string = pm_regexp_fragment(iseq, scope_node, parts, &index, parse_regexp_encoding(scope_node, node));
+    rb_encoding *regexp_encoding = parse_regexp_encoding(scope_node, node);
+    VALUE string = pm_regexp_fragment(iseq, scope_node, parts, &index, regexp_encoding);
     RUBY_ASSERT(index + 1 == parts->size);
+#ifdef USE_NARAKU
+    VALUE prefix = pm_regexp_option_prefix(parts, regexp_encoding);
+    if (!NIL_P(prefix)) string = rb_str_buf_append(prefix, string);
+#endif
     return parse_regexp(iseq, scope_node, node, string);
 }
 
@@ -814,9 +863,11 @@ pm_compile_string_fragments(rb_iseq_t *iseq, const pm_node_list_t *parts, LINK_A
             if (regexp_encoding != NULL) {
                 encoding = regexp_encoding;
             }
+#ifndef USE_NARAKU
             else if (regexp && pm_parser_encoding_us_ascii(scope_node->parser)) {
                 encoding = rb_ascii8bit_encoding();
             }
+#endif
 
             fragments->string = rb_enc_str_new(NULL, 0, encoding);
             fragments->location = location;
@@ -840,6 +891,44 @@ pm_compile_string_fragments(rb_iseq_t *iseq, const pm_node_list_t *parts, LINK_A
     }
 }
 
+#ifdef USE_NARAKU
+static bool
+pm_constant_path_p(const pm_node_t *node)
+{
+    while (PM_NODE_TYPE_P(node, PM_CONSTANT_PATH_NODE)) {
+        node = ((const pm_constant_path_node_t *) node)->parent;
+        if (node == NULL) return true;
+    }
+    return PM_NODE_TYPE_P(node, PM_CONSTANT_READ_NODE);
+}
+
+/* Whether the parts interpolate only constants and literals. */
+static bool
+pm_constant_interpolation_p(const pm_node_list_t *parts)
+{
+    for (size_t index = 0; index < parts->size; index++) {
+        const pm_node_t *part = parts->nodes[index];
+        switch (PM_NODE_TYPE(part)) {
+          case PM_STRING_NODE:
+            break;
+          case PM_INTERPOLATED_STRING_NODE:
+            if (!pm_constant_interpolation_p(&((const pm_interpolated_string_node_t *) part)->parts)) return false;
+            break;
+          case PM_EMBEDDED_STATEMENTS_NODE: {
+            const pm_statements_node_t *statements = ((const pm_embedded_statements_node_t *) part)->statements;
+            if (statements == NULL || statements->body.size != 1 || !pm_constant_path_p(statements->body.nodes[0])) {
+                if (!pm_literal_interpolation_p(part)) return false;
+            }
+            break;
+          }
+          default:
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 static void
 pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_list_t *parts, const pm_node_location_t *node_location, LINK_ANCHOR *const ret, pm_scope_node_t *scope_node)
 {
@@ -860,6 +949,9 @@ pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_t *node, const pm_no
     }
 
     pm_string_fragments_t fragments = { .string = Qnil, .location = *node_location };
+#ifdef USE_NARAKU
+    if (regexp) fragments.string = pm_regexp_option_prefix(parts, regexp_encoding);
+#endif
     pm_compile_string_fragments(iseq, parts, ret, scope_node, &fragments, leading_string, regexp, regexp_encoding);
 
     if (fragments.stack_size == 0 && NIL_P(fragments.string)) {
@@ -879,7 +971,11 @@ pm_interpolated_node_compile(rb_iseq_t *iseq, const pm_node_t *node, const pm_no
     }
 
     if (regexp) {
-        PUSH_INSN2(ret, *node_location, toregexp, INT2FIX(parse_regexp_flags(node) & 0xFF), INT2FIX(fragments.stack_size));
+        int options = parse_regexp_flags(node) & 0xFF;
+#ifdef USE_NARAKU
+        if (pm_constant_interpolation_p(parts)) options |= RB_REG_CONSTANT_INTERPOLATION;
+#endif
+        PUSH_INSN2(ret, *node_location, toregexp, INT2FIX(options), INT2FIX(fragments.stack_size));
     }
     else if (dynamic) {
         PUSH_INSN1(ret, *node_location, concatstrings, INT2FIX(fragments.stack_size));
@@ -10895,6 +10991,36 @@ pm_parse_result_init(pm_parse_result_t *result)
     result->options = pm_options_new();
     pm_options_frozen_string_literal_init(result->options);
     pm_options_line_set(result->options, 1);
+}
+
+unsigned int
+pm_parser_reg_feature_set(const pm_parser_t *parser)
+{
+#ifdef USE_NARAKU
+    static const struct {
+        pm_regexp_feature_t prism;
+        enum rb_reg_feature ruby;
+    } features[] = {
+        {PM_REGEXP_FEATURE_CLASS_SETS, RB_REG_FEATURE_CLASS_SETS},
+        {PM_REGEXP_FEATURE_STRING_ESCAPES, RB_REG_FEATURE_STRING_ESCAPES},
+        {PM_REGEXP_FEATURE_UNICODE_CONSISTENT, RB_REG_FEATURE_UNICODE_CONSISTENT},
+        {PM_REGEXP_FEATURE_STRICT_ESCAPES, RB_REG_FEATURE_STRICT_ESCAPES},
+        {PM_REGEXP_FEATURE_GRAPHEME_CLUSTER_BOUNDARIES, RB_REG_FEATURE_GRAPHEME_CLUSTER_BOUNDARIES},
+        {PM_REGEXP_FEATURE_STRICT_ASSERTION_QUANTIFIERS, RB_REG_FEATURE_STRICT_ASSERTION_QUANTIFIERS},
+        {PM_REGEXP_FEATURE_CHARACTER_NAMES, RB_REG_FEATURE_CHARACTER_NAMES},
+        {PM_REGEXP_FEATURE_POSSESSIVE_INTERVALS, RB_REG_FEATURE_POSSESSIVE_INTERVALS},
+        {PM_REGEXP_FEATURE_STRICT_CLASS_RANGES, RB_REG_FEATURE_STRICT_CLASS_RANGES},
+    };
+    uint32_t prism_features = pm_parser_regexp_feature_set(parser);
+    unsigned int feature_set = 0;
+
+    for (size_t i = 0; i < numberof(features); i++) {
+        if (prism_features & features[i].prism) feature_set |= features[i].ruby;
+    }
+    return feature_set;
+#else
+    return 0;
+#endif
 }
 
 /**

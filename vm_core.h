@@ -397,7 +397,7 @@ struct rb_iseq_variable {
     VALUE pc2branchindex;
     VALUE *original_iseq;
     const struct rb_iseq_struct *mandatory_only_iseq;
-    unsigned char regexp_feature_set; // the switches of the magic comment of the regexps
+    unsigned int regexp_feature_set; // the switches of the magic comment of the regexps
 };
 
 #define ISEQ_SIZE_BITS        13
