@@ -37,6 +37,13 @@ class URI::TestGeneric < Test::Unit::TestCase
     assert_equal "http://h:8080/rel_path", uri.to_s
     uri.host = nil
     assert_equal "http::8080/rel_path", uri.to_s
+
+    assert_equal "////example.net/foo", URI("////example.net/foo").to_s
+    assert_equal "////example.net/foo", URI("//://example.net/foo").to_s
+    assert_equal "////example.net/foo", URI::Generic.build(path: "//example.net/foo").to_s
+    uri = URI("http://example.com//example.net/foo")
+    uri.host = nil
+    assert_equal "http:////example.net/foo", uri.to_s
   end
 
   def test_parse
@@ -323,6 +330,11 @@ class URI::TestGeneric < Test::Unit::TestCase
     u0 = URI.parse('http://other@example.net')
     u1 = u.merge('//other@example.net')
     assert_equal(u0, u1)
+
+    u = URI.parse('http://example.com/a/b')
+    assert_equal('http:////example.net/foo', u.merge('//:80//example.net/foo').to_s)
+    assert_equal('http://:8080//example.net/foo', u.merge('//:8080//example.net/foo').to_s)
+    assert_equal('http://example.com/foo', URI.join('http://example.com/', '//', 'foo').to_s)
   end
 
   def test_route

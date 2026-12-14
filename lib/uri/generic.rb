@@ -1374,7 +1374,7 @@ module URI
       if @opaque
         str << @opaque
       else
-        if @host || %w[file postgres].include?(@scheme)
+        if @host || %w[file postgres].include?(@scheme) || @path&.start_with?('//')
           str << '//'
         end
         if self.userinfo
