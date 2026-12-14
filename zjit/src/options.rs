@@ -22,7 +22,7 @@ pub const DEFAULT_MAX_VERSIONS: usize = 4;
 const DEFAULT_NUM_PROFILES: NumProfiles = 5;
 pub type NumProfiles = u16;
 
-/// Default --zjit-num-exits-until-invalidate
+/// Minimum default --zjit-num-exits-until-invalidate. See num_exits_until_invalidate().
 const DEFAULT_NUM_EXITS_UNTIL_INVALIDATE: NumExits = 5;
 pub type NumExits = u32;
 
@@ -86,7 +86,7 @@ pub struct Options {
     pub num_profiles: NumProfiles,
 
     /// Number of recompile exits before invalidating the current version. See `exit_recompile`.
-    pub num_exits_until_invalidate: NumExits,
+    pub num_exits_until_invalidate: Option<NumExits>,
 
     /// Enable ZJIT statistics
     pub stats: bool,
@@ -213,7 +213,7 @@ impl Default for Options {
             exec_mem_bytes: 64 * 1024 * 1024,
             mem_bytes: 128 * 1024 * 1024,
             num_profiles: DEFAULT_NUM_PROFILES,
-            num_exits_until_invalidate: DEFAULT_NUM_EXITS_UNTIL_INVALIDATE,
+            num_exits_until_invalidate: None,
             stats: false,
             print_stats: false,
             print_stats_file: None,
@@ -465,7 +465,7 @@ fn parse_option(str_ptr: *const std::os::raw::c_char) -> Option<()> {
         },
 
         ("num-exits-until-invalidate", _) => match opt_val.parse() {
-            Ok(n) => options.num_exits_until_invalidate = n,
+            Ok(n) => options.num_exits_until_invalidate = Some(n),
             Err(_) => return None,
         },
 
@@ -714,7 +714,15 @@ pub fn set_call_threshold(call_threshold: CallThreshold) {
 #[cfg(test)]
 pub fn set_num_exits_until_invalidate(num_exits_until_invalidate: NumExits) {
     rb_zjit_prepare_options();
-    unsafe { OPTIONS.as_mut().unwrap().num_exits_until_invalidate = num_exits_until_invalidate; }
+    unsafe { OPTIONS.as_mut().unwrap().num_exits_until_invalidate = Some(num_exits_until_invalidate); }
+}
+
+/// Number of recompile exits before invalidating a version. See `exit_recompile`.
+pub fn num_exits_until_invalidate() -> NumExits {
+    // By default, recompile only after as many exits as --zjit-call-threshold (at least 5), so code
+    // that runs in a burst and goes cold keeps its version instead of filling the code region.
+    get_option!(num_exits_until_invalidate)
+        .unwrap_or_else(|| unsafe { rb_zjit_call_threshold }.max(DEFAULT_NUM_EXITS_UNTIL_INVALIDATE))
 }
 
 /// Update --zjit-max-versions for testing
