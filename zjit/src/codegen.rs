@@ -2717,13 +2717,13 @@ fn gen_dup_array_include(
 fn gen_is_a(jit: &mut JITState, asm: &mut Assembler, obj: Opnd, class: Opnd) -> lir::Opnd {
     // nil, true, and false are the only instances of their classes.
     let special_const = match class {
-        Opnd::Value(value) if value == unsafe { rb_cNilClass } => Some(Qnil),
-        Opnd::Value(value) if value == unsafe { rb_cTrueClass } => Some(Qtrue),
-        Opnd::Value(value) if value == unsafe { rb_cFalseClass } => Some(Qfalse),
+        Opnd::Value(value) if value == unsafe { rb_cNilClass } => Some((Qnil, "nil")),
+        Opnd::Value(value) if value == unsafe { rb_cTrueClass } => Some((Qtrue, "true")),
+        Opnd::Value(value) if value == unsafe { rb_cFalseClass } => Some((Qfalse, "false")),
         _ => None
     };
-    if let Some(special_const) = special_const {
-        asm_comment!(asm, "IsA by matching {special_const:?}");
+    if let Some((special_const, name)) = special_const {
+        asm_comment!(asm, "IsA by matching {name}");
         let val = asm.load_mem(obj);
         asm.cmp(val, special_const.into());
         return asm.csel_e(Qtrue.into(), Qfalse.into());
