@@ -5295,7 +5295,7 @@ Init_ISeq(void)
 
     rb_iseq_t *freed_root = rb_iseq_alloc_with_dummy_path(rb_fstring_lit("<top (freed)>"));
 #if USE_ZJIT
-    ISEQ_BODY(freed_root)->cref_binding = ISEQ_CREF_REBOUND;
+    ISEQ_BODY(freed_root)->jit_flags = ISEQ_JIT_CREF_BOUND | ISEQ_JIT_CREF_REBOUND;
 #endif
     rb_vm_register_global_object((VALUE)freed_root);
     rb_iseq_freed_root = freed_root;
