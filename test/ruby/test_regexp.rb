@@ -11,6 +11,12 @@ class TestRegexp < Test::Unit::TestCase
     $VERBOSE = @verbose
   end
 
+  def test_regexp_engine
+    use_naraku = RbConfig::CONFIG["USE_NARAKU"] == "yes"
+    assert_equal(use_naraku ? "naraku" : "onigmo", Ruby::REGEXP_ENGINE)
+    assert_predicate(Ruby::REGEXP_ENGINE, :frozen?)
+  end
+
   def test_has_NOENCODING
     assert Regexp::NOENCODING
     re = //n
