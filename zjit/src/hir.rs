@@ -649,6 +649,7 @@ pub enum SideExitReason {
     ExpandArray,
     GuardNotFrozen,
     GuardNotShared,
+    GuardStrIndependent,
     GuardLess,
     GuardGreaterEq,
     GuardIOBufferReadable,
@@ -5023,6 +5024,12 @@ impl Function {
     pub fn guard_not_shared(&mut self, block: BlockId, recv: InsnId, state: InsnId) {
         let flags = self.load_rbasic_flags(block, recv);
         self.push_insn(block, Insn::GuardNoBitsSet { val: flags, mask: Const::CUInt64(RUBY_ELTS_SHARED as u64), mask_name: Some(ID!(RUBY_ELTS_SHARED)), reason: Box::new(SideExitReason::GuardNotShared), state });
+    }
+
+    /// Guard that the string is not frozen, chilled, tmp-locked, or shared, so that modifying it doesn't warn, raise, or allocate.
+    pub fn guard_str_independent(&mut self, block: BlockId, recv: InsnId, state: InsnId) {
+        let flags = self.load_rbasic_flags(block, recv);
+        self.push_insn(block, Insn::GuardNoBitsSet { val: flags, mask: Const::CUInt64(STR_DEPENDANT_MASK), mask_name: Some(ID!(STR_DEPENDANT_MASK)), reason: Box::new(SideExitReason::GuardStrIndependent), state });
     }
 
     /// `iseq` is the ISEQ that `ep_offset` is relative to, which is the ISEQ that

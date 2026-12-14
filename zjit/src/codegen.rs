@@ -4576,7 +4576,7 @@ fn gen_string_byteslice(asm: &mut Assembler, string: Opnd, beg: Opnd, len: Opnd,
 }
 
 fn gen_string_setbyte_fixnum(asm: &mut Assembler, string: Opnd, index: Opnd, value: Opnd) -> Opnd {
-    // rb_str_setbyte is not leaf, but we guard types and index ranges in HIR
+    // rb_str_setbyte is not leaf, but we guard types, index ranges, and string flags in HIR
     asm_ccall!(asm, rb_str_setbyte, string, index, value)
 }
 
