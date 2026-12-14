@@ -39,6 +39,9 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
  * @retval     false      It isn't.
  * @retval     true       It is.
  */
+#ifdef USE_NARAKU
+bool rb_enc_is_newline(const char *p, const char *e, rb_encoding *enc);
+#else
 static inline bool
 rb_enc_is_newline(const char *p,  const char *e, rb_encoding *enc)
 {
@@ -47,6 +50,7 @@ rb_enc_is_newline(const char *p,  const char *e, rb_encoding *enc)
 
     return ONIGENC_IS_MBC_NEWLINE(enc, up, ue);
 }
+#endif
 
 /**
  * Queries if the passed  code point is of passed character  type in the passed
@@ -59,11 +63,15 @@ rb_enc_is_newline(const char *p,  const char *e, rb_encoding *enc)
  * @retval     true       `c` is of `t` in `enc`.
  * @retval     false      Otherwise.
  */
+#ifdef USE_NARAKU
+bool rb_enc_isctype(OnigCodePoint c, OnigCtype t, rb_encoding *enc);
+#else
 static inline bool
 rb_enc_isctype(OnigCodePoint c, OnigCtype t, rb_encoding *enc)
 {
     return ONIGENC_IS_CODE_CTYPE(enc, c, t);
 }
+#endif
 
 /**
  * Identical to rb_isascii(), except it additionally takes an encoding.
@@ -95,7 +103,11 @@ rb_enc_isascii(OnigCodePoint c, rb_encoding *enc)
 static inline bool
 rb_enc_isalpha(OnigCodePoint c, rb_encoding *enc)
 {
+#ifdef USE_NARAKU
+    return rb_enc_isctype(c, ONIGENC_CTYPE_ALPHA, enc);
+#else
     return ONIGENC_IS_CODE_ALPHA(enc, c);
+#endif
 }
 
 /**
@@ -109,7 +121,11 @@ rb_enc_isalpha(OnigCodePoint c, rb_encoding *enc)
 static inline bool
 rb_enc_islower(OnigCodePoint c, rb_encoding *enc)
 {
+#ifdef USE_NARAKU
+    return rb_enc_isctype(c, ONIGENC_CTYPE_LOWER, enc);
+#else
     return ONIGENC_IS_CODE_LOWER(enc, c);
+#endif
 }
 
 /**
@@ -123,7 +139,11 @@ rb_enc_islower(OnigCodePoint c, rb_encoding *enc)
 static inline bool
 rb_enc_isupper(OnigCodePoint c, rb_encoding *enc)
 {
+#ifdef USE_NARAKU
+    return rb_enc_isctype(c, ONIGENC_CTYPE_UPPER, enc);
+#else
     return ONIGENC_IS_CODE_UPPER(enc, c);
+#endif
 }
 
 /**
@@ -137,7 +157,11 @@ rb_enc_isupper(OnigCodePoint c, rb_encoding *enc)
 static inline bool
 rb_enc_iscntrl(OnigCodePoint c, rb_encoding *enc)
 {
+#ifdef USE_NARAKU
+    return rb_enc_isctype(c, ONIGENC_CTYPE_CNTRL, enc);
+#else
     return ONIGENC_IS_CODE_CNTRL(enc, c);
+#endif
 }
 
 /**
@@ -151,7 +175,11 @@ rb_enc_iscntrl(OnigCodePoint c, rb_encoding *enc)
 static inline bool
 rb_enc_ispunct(OnigCodePoint c, rb_encoding *enc)
 {
+#ifdef USE_NARAKU
+    return rb_enc_isctype(c, ONIGENC_CTYPE_PUNCT, enc);
+#else
     return ONIGENC_IS_CODE_PUNCT(enc, c);
+#endif
 }
 
 /**
@@ -165,7 +193,11 @@ rb_enc_ispunct(OnigCodePoint c, rb_encoding *enc)
 static inline bool
 rb_enc_isalnum(OnigCodePoint c, rb_encoding *enc)
 {
+#ifdef USE_NARAKU
+    return rb_enc_isctype(c, ONIGENC_CTYPE_ALNUM, enc);
+#else
     return ONIGENC_IS_CODE_ALNUM(enc, c);
+#endif
 }
 
 /**
@@ -179,7 +211,11 @@ rb_enc_isalnum(OnigCodePoint c, rb_encoding *enc)
 static inline bool
 rb_enc_isprint(OnigCodePoint c, rb_encoding *enc)
 {
+#ifdef USE_NARAKU
+    return rb_enc_isctype(c, ONIGENC_CTYPE_PRINT, enc);
+#else
     return ONIGENC_IS_CODE_PRINT(enc, c);
+#endif
 }
 
 /**
@@ -193,7 +229,11 @@ rb_enc_isprint(OnigCodePoint c, rb_encoding *enc)
 static inline bool
 rb_enc_isspace(OnigCodePoint c, rb_encoding *enc)
 {
+#ifdef USE_NARAKU
+    return rb_enc_isctype(c, ONIGENC_CTYPE_SPACE, enc);
+#else
     return ONIGENC_IS_CODE_SPACE(enc, c);
+#endif
 }
 
 /**
@@ -207,7 +247,11 @@ rb_enc_isspace(OnigCodePoint c, rb_encoding *enc)
 static inline bool
 rb_enc_isdigit(OnigCodePoint c, rb_encoding *enc)
 {
+#ifdef USE_NARAKU
+    return rb_enc_isctype(c, ONIGENC_CTYPE_DIGIT, enc);
+#else
     return ONIGENC_IS_CODE_DIGIT(enc, c);
+#endif
 }
 
 RBIMPL_ATTR_CONST()
