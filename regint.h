@@ -1029,8 +1029,10 @@ void rb_reg_warn(const char *sourcefile, int sourceline, const char *msg);
 #  define RB_REG_ONIGAWARA_P(reg) ((reg)->reserved1 != NULL)
 int rb_reg_onigawara_compile_hook(regex_t *reg, const UChar *pattern, const UChar *pattern_end,
                              OnigErrorInfo *einfo, const char *sourcefile, int sourceline, int *result);
+struct rb_reg_search_cache;
 OnigPosition rb_reg_onigawara_search(regex_t *reg, const UChar *str, const UChar *end, const UChar *global_pos,
-                                const UChar *start, const UChar *range, OnigRegion *region, OnigOptionType option);
+                                const UChar *start, const UChar *range, OnigRegion *region, OnigOptionType option,
+                                struct rb_reg_search_cache *cache);
 OnigPosition rb_reg_onigawara_match(regex_t *reg, const UChar *str, const UChar *end, const UChar *at,
                                OnigRegion *region, OnigOptionType option);
 void rb_reg_onigawara_free_body(regex_t *reg);

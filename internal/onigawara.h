@@ -13,7 +13,7 @@
 #include "ruby/onigmo.h"
 
 /* Must match onigawara::ffi::ABI_VERSION. */
-#define RB_ONIGAWARA_ABI_VERSION 4
+#define RB_ONIGAWARA_ABI_VERSION 5
 
 #define RB_REGEXP_WARN_ENABLED 1
 #define RB_REGEXP_WARN_VERBOSE 2
@@ -102,7 +102,8 @@ typedef int rb_onigawara_check_func(void *data);
 OnigPosition rb_onigawara_search(const rb_onigawara_t *h, const unsigned char *str, size_t len,
                                    ptrdiff_t gpos, ptrdiff_t start, ptrdiff_t range,
                                    OnigPosition *beg, OnigPosition *end, int num_regs, uint32_t option,
-                                   rb_onigawara_check_func *check, void *data);
+                                   rb_onigawara_check_func *check, void *data,
+                                   unsigned char *bits, size_t *size);
 OnigPosition rb_onigawara_match(const rb_onigawara_t *h, const unsigned char *str, size_t len,
                                   ptrdiff_t at, OnigPosition *beg, OnigPosition *end, int num_regs,
                                   uint32_t option, rb_onigawara_check_func *check, void *data);

@@ -6995,7 +6995,8 @@ get_pat_quoted(VALUE pat, int check)
 }
 
 static rb_len_t
-rb_pat_search0(VALUE pat, VALUE str, rb_len_t pos, int set_backref_str, VALUE *match)
+rb_pat_search0(VALUE pat, VALUE str, rb_len_t pos, int set_backref_str, VALUE *match,
+               struct rb_reg_search_cache *cache)
 {
     if (BUILTIN_TYPE(pat) == T_STRING) {
         pos = rb_str_byteindex(str, pat, pos);
@@ -7014,14 +7015,14 @@ rb_pat_search0(VALUE pat, VALUE str, rb_len_t pos, int set_backref_str, VALUE *m
         return pos;
     }
     else {
-        return rb_reg_search0(pat, str, pos, 0, set_backref_str, match);
+        return rb_reg_search0(pat, str, pos, 0, set_backref_str, match, cache);
     }
 }
 
 static rb_len_t
 rb_pat_search(VALUE pat, VALUE str, rb_len_t pos, int set_backref_str)
 {
-    return rb_pat_search0(pat, str, pos, set_backref_str, NULL);
+    return rb_pat_search0(pat, str, pos, set_backref_str, NULL, NULL);
 }
 
 
@@ -7233,7 +7234,8 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
     }
 
     pat = get_pat_quoted(argv[0], 1);
-    beg = rb_pat_search0(pat, str, 0, need_backref_str, &match);
+    struct rb_reg_search_cache cache = {0};
+    beg = rb_pat_search0(pat, str, 0, need_backref_str, &match, &cache);
 
     if (beg < 0) {
         if (bang) return Qnil;	/* no match, no substitution */
@@ -7323,7 +7325,7 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
         if (mode != FAST_MAP && mode != STR) {
             match = Qnil;
         }
-        beg = rb_pat_search0(pat, str, offset, need_backref_str, &match);
+        beg = rb_pat_search0(pat, str, offset, need_backref_str, &match, &cache);
 
         RB_GC_GUARD(match);
     } while (beg >= 0);
@@ -7331,7 +7333,7 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
     if (RSTRING_LEN(str) > offset) {
         rb_enc_str_buf_cat(dest, cp, RSTRING_LEN(str) - offset, str_enc);
     }
-    rb_pat_search0(pat, str, last, 1, &match);
+    rb_pat_search0(pat, str, last, 1, &match, NULL);
     if (bang) {
         str_shared_replace(str, dest);
     }
@@ -14657,10 +14659,11 @@ rb_str_strip(int argc, VALUE *argv, VALUE str)
 }
 
 static VALUE
-scan_once(VALUE str, VALUE pat, rb_len_t *start, int set_backref_str)
+scan_once(VALUE str, VALUE pat, rb_len_t *start, int set_backref_str,
+          struct rb_reg_search_cache *cache)
 {
     VALUE result = Qnil;
-    rb_len_t end, pos = rb_pat_search(pat, str, *start, set_backref_str);
+    rb_len_t end, pos = rb_pat_search0(pat, str, *start, set_backref_str, NULL, cache);
     if (pos >= 0) {
         VALUE match = Qnil;
         if (BUILTIN_TYPE(pat) == T_STRING) {
@@ -14757,6 +14760,7 @@ scan_once(VALUE str, VALUE pat, rb_len_t *start, int set_backref_str)
 static VALUE
 rb_str_scan(VALUE str, VALUE pat)
 {
+    struct rb_reg_search_cache cache = {0};
     VALUE result;
     rb_len_t start = 0;
     rb_len_t last = -1, prev = 0;
@@ -14769,7 +14773,7 @@ rb_str_scan(VALUE str, VALUE pat)
         VALUE ary = rb_ary_new();
         int set_backref_str = 1;
 
-        while (!NIL_P(result = scan_once(str, pat, &start, set_backref_str))) {
+        while (!NIL_P(result = scan_once(str, pat, &start, set_backref_str, &cache))) {
             set_backref_str = 0;
             last = prev;
             prev = start;
@@ -14780,7 +14784,7 @@ rb_str_scan(VALUE str, VALUE pat)
         return ary;
     }
 
-    while (!NIL_P(result = scan_once(str, pat, &start, 1))) {
+    while (!NIL_P(result = scan_once(str, pat, &start, 1, &cache))) {
         last = prev;
         prev = start;
         rb_yield(result);

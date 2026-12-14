@@ -2601,6 +2601,7 @@ rb_reg_adjust_startpos(VALUE re, VALUE str, rb_len_t pos, int reverse)
 }
 
 struct reg_onig_search_args {
+    struct rb_reg_search_cache *cache;
     rb_len_t pos;
     rb_len_t range;
 };
@@ -2613,6 +2614,22 @@ reg_onig_search(regex_t *reg, VALUE str, struct re_registers *regs, void *args_p
     rb_len_t len;
     RSTRING_GETMEM(str, ptr, len);
 
+#if USE_ONIGAWARA
+    struct rb_reg_search_cache *cache = args->cache;
+    if (cache && RB_REG_ONIGAWARA_P(reg)) {
+        /* A frozen copy keeps the original buffer alive across Ruby callbacks. */
+        if (cache->bits && (cache->reg != reg || RSTRING_LEN(cache->subject) != len ||
+                            (RSTRING_PTR(cache->subject) != ptr &&
+                             (len > 128 || memcmp(RSTRING_PTR(cache->subject), ptr, len) != 0)))) {
+            MEMZERO(cache, struct rb_reg_search_cache, 1);
+        }
+        cache->reg = reg;
+        const UChar *base = (const UChar *)ptr;
+        const UChar *start = base + args->pos;
+        return rb_reg_onigawara_search(reg, base, base + len, start, start, base + args->range,
+                                  regs, ONIG_OPTION_NONE, cache);
+    }
+#endif
     return onig_search(
         reg,
         (UChar *)ptr,
@@ -2625,7 +2642,8 @@ reg_onig_search(regex_t *reg, VALUE str, struct re_registers *regs, void *args_p
 
 /* returns byte offset */
 static rb_len_t
-rb_reg_search_set_match(VALUE re, VALUE str, rb_len_t pos, int reverse, int set_backref_str, VALUE *set_match)
+rb_reg_search_set_match(VALUE re, VALUE str, rb_len_t pos, int reverse, int set_backref_str, VALUE *set_match,
+                        struct rb_reg_search_cache *cache)
 {
     rb_len_t len = RSTRING_LEN(str);
     if (pos > len || pos < 0) {
@@ -2636,6 +2654,7 @@ rb_reg_search_set_match(VALUE re, VALUE str, rb_len_t pos, int reverse, int set_
     struct reg_onig_search_args args = {
         .pos = pos,
         .range = reverse ? 0 : len,
+        .cache = cache,
     };
 
     rb_reg_check(re);
@@ -2683,19 +2702,27 @@ rb_reg_search_set_match(VALUE re, VALUE str, rb_len_t pos, int reverse, int set_
     rb_backref_set(match);
     if (set_match) *set_match = match;
 
+#if USE_ONIGAWARA
+    if (cache && cache->size && !cache->bits) {
+        cache->subject = set_backref_str ? RMATCH(match)->str : rb_str_new_frozen(str);
+        cache->bits = rb_str_tmp_new((rb_len_t)cache->size);
+        memset(RSTRING_PTR(cache->bits), 0, cache->size);
+    }
+#endif
     return result;
 }
 
 rb_len_t
-rb_reg_search0(VALUE re, VALUE str, rb_len_t pos, int reverse, int set_backref_str, VALUE *match)
+rb_reg_search0(VALUE re, VALUE str, rb_len_t pos, int reverse, int set_backref_str, VALUE *match,
+               struct rb_reg_search_cache *cache)
 {
-    return rb_reg_search_set_match(re, str, pos, reverse, set_backref_str, match);
+    return rb_reg_search_set_match(re, str, pos, reverse, set_backref_str, match, cache);
 }
 
 rb_len_t
 rb_reg_search(VALUE re, VALUE str, rb_len_t pos, int reverse)
 {
-    return rb_reg_search_set_match(re, str, pos, reverse, 1, NULL);
+    return rb_reg_search_set_match(re, str, pos, reverse, 1, NULL, NULL);
 }
 
 static OnigPosition
@@ -4819,7 +4846,7 @@ reg_match_pos(VALUE re, VALUE *strp, rb_len_t pos, VALUE* set_match)
         }
         pos = rb_str_offset(str, pos);
     }
-    return rb_reg_search_set_match(re, str, pos, 0, 1, set_match);
+    return rb_reg_search_set_match(re, str, pos, 0, 1, set_match, NULL);
 }
 
 /*

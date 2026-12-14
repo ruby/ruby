@@ -49,14 +49,15 @@ impl Hasher for KeyHasher {
     }
 }
 
-enum Repr {
+enum Repr<'a> {
+    Borrowed(&'a mut [u8]),
     Flat(Vec<u8>),
     Sparse(HashMap<i64, Chunk, BuildHasherDefault<KeyHasher>>),
 }
 
-pub(crate) struct MatchCacheTable(Repr);
+pub(crate) struct MatchCacheTable<'a>(Repr<'a>);
 
-impl Default for MatchCacheTable {
+impl Default for MatchCacheTable<'_> {
     fn default() -> Self {
         MatchCacheTable(Repr::Flat(Vec::new()))
     }
@@ -77,7 +78,19 @@ fn zeroed(len: usize) -> Result<Vec<u8>, NoMemory> {
     Ok(v)
 }
 
-impl MatchCacheTable {
+impl<'a> MatchCacheTable<'a> {
+    pub(crate) fn borrow(bits: &'a mut [u8]) -> Self {
+        Self(Repr::Borrowed(bits))
+    }
+
+    pub(crate) fn flat_len(&self) -> usize {
+        match &self.0 {
+            Repr::Flat(buf) => buf.len(),
+            Repr::Borrowed(buf) => buf.len(),
+            Repr::Sparse(_) => 0,
+        }
+    }
+
     /// `match_cache_table_new`: the table for `num_bits` bits, and one more
     /// for the second bit of the last point.
     pub(crate) fn new(num_bits: usize) -> Result<Self, NoMemory> {
@@ -89,6 +102,7 @@ impl MatchCacheTable {
 
     pub(crate) fn test(&self, bit: i64) -> bool {
         match &self.0 {
+            Repr::Borrowed(buf) => bits_test(buf, bit as usize),
             Repr::Flat(buf) => bits_test(buf, bit as usize),
             Repr::Sparse(chunks) => {
                 let low = (bit & ((1 << CHUNK_BITS) - 1)) as u16;
@@ -103,6 +117,10 @@ impl MatchCacheTable {
 
     pub(crate) fn set(&mut self, bit: i64) -> Result<(), NoMemory> {
         let chunks = match &mut self.0 {
+            Repr::Borrowed(buf) => {
+                bits_set(buf, bit as usize);
+                return Ok(());
+            }
             Repr::Flat(buf) => {
                 bits_set(buf, bit as usize);
                 return Ok(());

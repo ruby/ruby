@@ -22,7 +22,7 @@ use crate::parser::{self, Warner};
 
 /// Version of the interface between this crate and `re_engine.c`. The C side
 /// refuses to use the engine when its own copy of the number differs.
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_onigawara_abi_version() -> u32 {
@@ -411,6 +411,8 @@ unsafe fn region<'a>(beg: *mut isize, end: *mut isize, num_regs: c_int) -> Optio
 
 /// `onig_search_gpos`. Positions are offsets into `str`; `beg`/`end` hold at
 /// least `num_mem + 1` registers or are NULL.
+/// A non-null size points to the requested cache length. If supplied,
+/// bits is exclusively borrowed for that many bytes for this call only.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn rb_onigawara_search(
@@ -426,8 +428,13 @@ pub unsafe extern "C" fn rb_onigawara_search(
     option: u32,
     check: Option<CheckFunc>,
     data: *mut std::ffi::c_void,
+    bits: *mut u8,
+    size: *mut usize,
 ) -> isize {
     let h = unsafe { &*h };
+    let size = unsafe { size.as_mut() };
+    let bits = size.as_deref().filter(|_| !bits.is_null())
+        .map(|&len| unsafe { std::slice::from_raw_parts_mut(bits, len) });
     let sb = unsafe { subject(str, len) };
     let region = unsafe { region(beg, end, num_regs) };
     if region.as_ref().is_some_and(|r| r.beg.len() < h.primary.num_mem as usize + 1) {
@@ -438,7 +445,7 @@ pub unsafe extern "C" fn rb_onigawara_search(
         None => 0,
     };
     guard(RB_REGEXP_PANICKED as isize, move || {
-        crate::exec::search(&h.primary, sb, gpos, start, range, region, option, &mut checker)
+        crate::exec::search(&h.primary, sb, gpos, start, range, region, option, &mut checker, bits, size)
     })
 }
 

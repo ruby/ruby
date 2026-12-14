@@ -13,6 +13,8 @@ prelude: |
   backtrack = "ab" * 200
   repeated = "a" * text.bytesize
   cached = "a" * 5000 + "b"
+  memo = "a" * 2000
+  re = /(?<=a)(?:a|a)*b|a/
 
 benchmark:
   exact_bm: text =~ /needle/
@@ -32,6 +34,8 @@ benchmark:
   compile: patterns.each { |p| Regexp.new(p) }
   lookaround: text.scan(/(?<=a )\w+(?= g)/)
   match_cache: cached =~ /^(a|a)*$/
+  scan_memo: memo.scan(re)
+  gsub_memo: memo.gsub(re, "x")
   compile_class: 100.times { Regexp.new("[\\p{Greek}\\p{Han}\\p{Ll}]+") }
   compile_literal: 100.times { Regexp.new("abcdef" * 100) }
 

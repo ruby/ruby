@@ -5155,15 +5155,15 @@ onig_search_gpos(regex_t* reg, const UChar* str, const UChar* end,
      (uintptr_t )str, str, end - str, start - str, range - str);
 #endif
 
+#if USE_ONIGAWARA
+  if (RB_REG_ONIGAWARA_P(reg))
+    return rb_reg_onigawara_search(reg, str, end, global_pos, start, range, region, option, NULL);
+#endif
+
   if (region) {
     r = onig_region_resize_clear(region, reg->num_mem + 1);
     if (r) goto finish_no_msa;
   }
-
-#if USE_ONIGAWARA
-  if (RB_REG_ONIGAWARA_P(reg))
-    return rb_reg_onigawara_search(reg, str, end, global_pos, start, range, region, option);
-#endif
 
   if (start > end || start < str) goto mismatch_no_msa;
 

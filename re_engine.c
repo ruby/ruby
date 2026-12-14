@@ -175,13 +175,24 @@ onigawara_result(OnigPosition r, struct onigawara_check_data *d)
 
 OnigPosition
 rb_reg_onigawara_search(regex_t *reg, const UChar *str, const UChar *end, const UChar *global_pos,
-                   const UChar *start, const UChar *range, OnigRegion *region, OnigOptionType option)
+                   const UChar *start, const UChar *range, OnigRegion *region, OnigOptionType option,
+                   struct rb_reg_search_cache *cache)
 {
+    if (region) {
+        int r = onig_region_resize(region, reg->num_mem + 1);
+        if (r) return r;
+        onig_region_clear(region);
+    }
+    VALUE bits = cache ? cache->bits : 0;
+    if (bits) cache->size = (size_t)RSTRING_LEN(bits);
     struct onigawara_check_data d = { reg, 0, 0 };
     OnigPosition r = rb_onigawara_search(ONIGAWARA_HANDLE(reg), str, end - str,
                                            global_pos - str, start - str, range - str,
                                            region ? region->beg : NULL, region ? region->end : NULL,
-                                           region ? region->num_regs : 0, option, onigawara_check, &d);
+                                           region ? region->num_regs : 0, option, onigawara_check, &d,
+                                           bits ? (unsigned char *)RSTRING_PTR(bits) : NULL,
+                                           cache ? &cache->size : NULL);
+    RB_GC_GUARD(bits);
     return onigawara_result(r, &d);
 }
 

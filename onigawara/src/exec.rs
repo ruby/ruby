@@ -186,7 +186,7 @@ pub struct MatchArg<'c> {
     check: &'c mut dyn FnMut() -> i32,
     match_cache: MatchCache,
     num_fails: i64,
-    match_cache_table: MatchCacheTable,
+    match_cache_table: MatchCacheTable<'c>,
     /// A chunk of the sparse table could not be allocated.
     match_cache_error: bool,
 }
@@ -2591,7 +2591,7 @@ impl<'a, 'm, 'c> Vm<'a, 'm, 'c> {
             pop_level: reg.stack_pop_level,
             stk: stack,
             null_check: 0,
-            cache_plan: None,
+            cache_plan: reg.cache_plan.get().map(Box::as_ref),
             repeat_stk,
             mem_start_stk,
             mem_end_stk,
@@ -3232,6 +3232,8 @@ pub fn search(
     mut region: Option<Region<'_>>,
     option: u32,
     check: &mut dyn FnMut() -> i32,
+    bits: Option<&mut [u8]>,
+    size: Option<&mut usize>,
 ) -> SearchResult {
     let enc = reg.enc;
     let end = sb.len();
@@ -3354,7 +3356,23 @@ pub fn search(
 
     with_spare(|work| {
         let mut msa = MatchArg::new(option, global_pos, check);
+        if let Some(bits) = bits.filter(|bits| {
+            reg.cache_plan.get().and_then(|plan| plan.num_bits(end))
+                .is_some_and(|n| bits.len() == n.div_ceil(8) + 1)
+        }) {
+            msa.match_cache_table = MatchCacheTable::borrow(bits);
+            msa.match_cache = MatchCache::Enabled;
+        }
         let r = search_body(reg, sb, start, range, &mut msa, work, &mut region);
+        // Ask for a Ruby-owned buffer only after a search actually needed
+        // memoization. Nested cache points can encode more than failure.
+        if let Some(size) = size.filter(|s| **s == 0) {
+            if matches!(r, Ok(Some(_))) && msa.match_cache == MatchCache::Enabled && !reg.depends_on_start
+                && reg.cache_plan.get().is_some_and(|p| p.ops.iter().all(|op| op.lookaround_nesting == 0))
+            {
+                *size = msa.match_cache_table.flat_len();
+            }
+        }
         finish_result(reg, r, &msa, &mut region)
     })
 }

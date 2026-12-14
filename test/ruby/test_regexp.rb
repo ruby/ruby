@@ -2853,6 +2853,32 @@ class TestRegexp < Test::Unit::TestCase
     end;
   end
 
+  def test_match_cache_in_scan_and_gsub
+    str = "a" * 256
+    re = /(?<=a)(?:a|a)*b|(a)/
+    assert_equal([["a"]] * str.size, str.scan(re))
+    assert_equal([255, 256], $~.offset(1))
+    assert_equal("x" * str.size, str.gsub(re, "x"))
+    assert_equal([255, 256], $~.offset(1))
+    assert_equal(str, str.gsub(re) {
+      captured = $1
+      assert_equal([["a"], [nil]], "aab".scan(re))
+      assert_nil($1)
+      captured
+    })
+    assert_raise(RuntimeError) { str.scan(re) { raise "stop" if $~.begin(0) == 10 } }
+    assert_equal([["a"], [nil]], (str + "b").scan(re))
+  end
+
+  def test_match_cache_search_start
+    str = "a" * 128
+    re = /(?:a|a)*b|\Ga/
+    assert_equal(["a"] * str.size, str.scan(re))
+    assert_equal("x" * str.size, str.gsub(re, "x"))
+    assert_equal(["a"] * (str.size - 1), str.scan(/(?:a|a)*b|(?<=a)\Ka/))
+    assert_equal([""] * str.size, str.scan(/(?:a|a)*b|(?=a)/))
+  end
+
   def test_match_cache_exponential
     assert_separately([], "#{<<-"begin;"}\n#{<<-'end;'}")
       timeout = #{ EnvUtil.apply_timeout_scale(10).inspect }
