@@ -10518,6 +10518,32 @@ fn test_max_iseq_versions() {
 }
 
 #[test]
+fn test_keep_version_invalidated_after_code_region_is_full() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    eval("
+        TEST = 1
+        def test = TEST
+        test; test
+    ");
+    // Reach --zjit-mem-size, so that the next compile finds the code region full
+    set_mem_bytes(crate::stats::total_mem_bytes());
+    eval("
+        def other = 1
+        other; other
+
+        Object.send(:remove_const, :TEST)
+        TEST = 2
+    ");
+    assert!(crate::state::ZJITState::get_code_block().has_dropped_bytes());
+
+    let payload = get_or_create_iseq_payload(get_method_iseq("self", "test"));
+    assert_eq!(payload.versions.len(), 1);
+    assert!(matches!(unsafe { payload.versions.last().unwrap().as_ref() }.status, IseqStatus::Compiled(_)));
+    assert_snapshot!(inspect("[test, test]"), @"[2, 2]");
+}
+
+#[test]
 fn test_optional_arguments_side_exit() {
     assert_snapshot!(inspect("
         def test(a = (def foo = nil)) = a
