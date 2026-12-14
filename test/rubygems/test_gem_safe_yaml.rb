@@ -1301,6 +1301,39 @@ class TestGemSafeYAML < Gem::TestCase
     assert_equal expected, yaml_load(yaml)
   end
 
+  def test_load_multiline_single_quoted_scalar_closed_at_line_start
+    yaml = <<~YAML
+      ---
+      description: ! '
+
+        In showing
+
+      '
+      summary: 'natto
+
+      '
+      cert_chain:
+      - ! '-----BEGIN CERTIFICATE-----
+
+      '
+      metadata:
+        note: 'nested
+
+      '
+      other: 1
+    YAML
+
+    expected = {
+      "description" => "\nIn showing\n",
+      "summary" => "natto\n",
+      "cert_chain" => ["-----BEGIN CERTIFICATE-----\n"],
+      "metadata" => { "note" => "nested\n" },
+      "other" => 1,
+    }
+    assert_equal expected, Psych.safe_load(yaml)
+    assert_equal expected, yaml_load(yaml)
+  end
+
   def test_load_multiline_quoted_scalar_in_linear_time
     pre = ->(n) { "description: '#{"word\n  " * n}end'\n" }
     assert_linear_performance([1_000, 10_000, 100_000], rehearsal: 10, pre: pre) do |yaml|

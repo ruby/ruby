@@ -350,7 +350,9 @@ module Gem
       def fold_quoted_lines(val, indent)
         open = OPEN_QUOTED_RE.match(val)
         breaks = +""
-        while open && @lines.any? && (BLANK_RE.match?(@lines[0]) || current_indent > indent)
+        # Old Psych wrote the closing quote of a scalar ending with a line
+        # break at column 0, whatever the indentation of its key.
+        while open && @lines.any? && (BLANK_RE.match?(@lines[0]) || current_indent > indent || @lines[0] == val[0])
           line = @lines.shift.strip
           next breaks << "\n" if line.empty?
 
