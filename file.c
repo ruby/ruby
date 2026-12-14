@@ -9964,7 +9964,7 @@ Init_File(void)
      *
      * ### Creating and Preserving
      *
-     * #### F\ile::CREAT
+     * #### \File::CREAT
      *
      * Specifies that the stream should be created
      * if it does not already exist.
