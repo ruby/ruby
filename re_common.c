@@ -27,6 +27,7 @@
 #include "internal/object.h"
 #include "internal/ractor.h"
 #include "internal/variable.h"
+#include "internal/vm.h"
 #include "ruby/atomic.h"
 #include "ruby/encoding.h"
 #include "ruby/re.h"
@@ -58,22 +59,58 @@
 
 #define MATCH_BUSY FL_USER0
 
-VALUE rb_eRegexpError, rb_eRegexpTimeoutError;
+VALUE rb_eRegexpError, rb_eRegexpTimeoutError, rb_eRegexpMemoryLimitError;
 
 typedef char onig_errmsg_buffer[ONIG_MAX_ERROR_MESSAGE_LEN];
 #define errcpy(err, msg) strlcpy((err), (msg), ONIG_MAX_ERROR_MESSAGE_LEN)
 
 /* Defined by re.c and naraku_re.c, which include this file. */
 static rb_hrtime_t *reg_timelimit(VALUE re);
-static bool reg_compiles_p(const char *ptr, rb_len_t len, rb_encoding *enc, int options);
+struct reg_init_args;
+/* Sets the resource options of re, which is not compiled yet, to those of args but the timeout. */
+static void reg_set_resources(VALUE re, const struct reg_init_args *args);
+static void reg_copy_resources(VALUE copy, VALUE orig);
+/* The resource options of re that the engine has. */
+static VALUE reg_pattern_limits_hash(VALUE re);
+static VALUE reg_match_limits_hash(VALUE re);
+static VALUE reg_match_options_hash(VALUE re);
+static bool reg_no_backtrack_p(VALUE re);
+static bool reg_must_be_memoizable_p(VALUE re);
+/* The switches of the magic comment regexp_feature_set that re is compiled with; set before compiling it. */
+static unsigned int reg_feature_set(VALUE re);
+static void reg_set_feature_set(VALUE re, unsigned int feature_set);
+/* The switches as the names joined by commas, or nil for none, and back. */
+static VALUE reg_feature_set_names(unsigned int feature_set);
+static unsigned int reg_feature_set_of_names(VALUE names);
+static bool reg_compiles_p(const char *ptr, rb_len_t len, rb_encoding *enc, int options, unsigned int feature_set);
+/* Where a regexp comes from, which decides when an error of its program raises. */
+enum reg_origin {
+    /* Made from a string at run time, or from a regexp literal that interpolates more than constants, which raises
+     * it when it is made, and has the first program of the single-walk compile if it takes the pattern. */
+    REG_ORIGIN_NEW,
+    /* Restored from a regexp made before, which raises it when it matches as the regexp did. */
+    REG_ORIGIN_RESTORED,
+    /* A literal, which raises it when it matches, and may share the pattern and the program with the regexps of
+     * the same literal. */
+    REG_ORIGIN_LITERAL,
+    /* Made from a regexp literal that interpolates only constants, which raises it as REG_ORIGIN_NEW does, and may
+     * share the pattern and the program with the regexps made from the same source. */
+    REG_ORIGIN_CONSTANT_INTERPOLATION,
+};
 static int rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
-                             int options, onig_errmsg_buffer err,
+                             int options, enum reg_origin origin, onig_errmsg_buffer err,
                              const char *sourcefile, int sourceline);
-static VALUE reg_copy(VALUE copy, VALUE orig);
+static VALUE reg_copy(VALUE copy, VALUE orig, unsigned int feature_set);
+/* Sets the source of reg initialized with str, which is in enc. */
+static void reg_set_source(VALUE reg, VALUE str, rb_encoding *enc);
 static rb_encoding *rb_reg_prepare_enc(VALUE re, VALUE str, int warn);
-/* Returns ONIG_MISMATCH or where the match was tried; regs may be NULL. */
-static OnigPosition reg_search(VALUE re, VALUE str, rb_len_t pos, int reverse, struct re_registers *regs);
-static OnigPosition reg_match_head(VALUE re, VALUE str, struct re_registers *regs);
+static bool reg_search_exists(VALUE re, VALUE str, rb_len_t pos);
+/* These read str from byte offset beg as the whole string; pos, the result and
+ * regs count from there.  They return ONIG_MISMATCH or where the match was
+ * tried; regs may be NULL. */
+static OnigPosition reg_search(VALUE re, VALUE str, rb_len_t beg, rb_len_t pos, int reverse, struct re_registers *regs);
+static OnigPosition reg_match_at(VALUE re, VALUE str, rb_len_t beg, rb_len_t pos, struct re_registers *regs);
+static bool reg_linear_time_p(VALUE re);
 static void reg_engine_init(void);
 
 #if 'a' == 97   /* it's ascii */
@@ -820,7 +857,7 @@ rb_reg_str_with_term(VALUE re, int term)
         if (*ptr == ':' && ptr[len-1] == ')') {
             ++ptr;
             len -= 2;
-            err = !reg_compiles_p((const char *)ptr, len, enc, options);
+            err = !reg_compiles_p((const char *)ptr, len, enc, options, reg_feature_set(re));
         }
         if (err) {
             options = RREGEXP_PTR(re)->options;
@@ -999,12 +1036,17 @@ rb_reg_options_m(VALUE re)
     return INT2NUM(options);
 }
 
+struct reg_names_data {
+    VALUE ary;
+    rb_encoding *enc;
+};
+
 static int
 reg_names_iter(const OnigUChar *name, const OnigUChar *name_end,
           int back_num, int *back_refs, OnigRegex regex, void *arg)
 {
-    VALUE ary = (VALUE)arg;
-    rb_ary_push(ary, rb_enc_str_new((const char *)name, name_end-name, regex->enc));
+    struct reg_names_data *data = arg;
+    rb_ary_push(data->ary, rb_enc_str_new((const char *)name, name_end-name, data->enc));
     return 0;
 }
 
@@ -1027,7 +1069,8 @@ rb_reg_names(VALUE re)
     VALUE ary;
     rb_reg_check(re);
     ary = rb_ary_new_capa(onig_number_of_names(RREGEXP_PTR(re)));
-    onig_foreach_name(RREGEXP_PTR(re), reg_names_iter, (void*)ary);
+    struct reg_names_data data = { ary, rb_enc_get(re) };
+    onig_foreach_name(RREGEXP_PTR(re), reg_names_iter, &data);
     return ary;
 }
 
@@ -2289,6 +2332,38 @@ rb_reg_adjust_startpos(VALUE re, VALUE str, rb_len_t pos, int reverse)
     return pos;
 }
 
+/* Sets $~ and *set_match (if set_match) to the match in regs unless result is ONIG_MISMATCH, and $~ to nil otherwise. */
+static void
+reg_set_match(VALUE re, VALUE str, OnigPosition result, const struct re_registers *regs,
+              int set_backref_str, VALUE *set_match)
+{
+    if (result == ONIG_MISMATCH) {
+        rb_backref_set(Qnil);
+        return;
+    }
+
+    VALUE existing = (set_match && !NIL_P(*set_match)) ? *set_match : rb_backref_get();
+    VALUE match = match_alloc_or_reuse(existing, regs->num_regs);
+
+    match_set_regs(match, regs->num_regs, regs->beg, regs->end);
+
+    if (set_backref_str) {
+        RB_OBJ_WRITE(match, &RMATCH(match)->str, rb_str_new4(str));
+        rb_obj_reveal(match, rb_cMatch);
+    }
+    else if (!RMATCH(match)->str) {
+        /* Note that a MatchData object with RMATCH(match)->str == 0 is incomplete!
+         * We need to hide the object from ObjectSpace.each_object.
+         * https://bugs.ruby-lang.org/issues/19159
+         */
+        rb_obj_hide(match);
+    }
+
+    RB_OBJ_WRITE(match, &RMATCH(match)->regexp, re);
+    rb_backref_set(match);
+    if (set_match) *set_match = match;
+}
+
 /* returns byte offset */
 static rb_len_t
 rb_reg_search_set_match(VALUE re, VALUE str, rb_len_t pos, int reverse, int set_backref_str, VALUE *set_match)
@@ -2314,36 +2389,10 @@ rb_reg_search_set_match(VALUE re, VALUE str, rb_len_t pos, int reverse, int set_
         .end = buf + cap,
     };
 
-    OnigPosition result = reg_search(re, str, pos, reverse, &regs);
+    OnigPosition result = reg_search(re, str, 0, pos, reverse, &regs);
 
-    if (result == ONIG_MISMATCH) {
-        ALLOCV_END(regs_buf);
-        rb_backref_set(Qnil);
-        return ONIG_MISMATCH;
-    }
-
-    VALUE existing = (set_match && !NIL_P(*set_match)) ? *set_match : rb_backref_get();
-    VALUE match = match_alloc_or_reuse(existing, regs.num_regs);
-
-    match_set_regs(match, regs.num_regs, regs.beg, regs.end);
+    reg_set_match(re, str, result, &regs, set_backref_str, set_match);
     ALLOCV_END(regs_buf);
-
-    if (set_backref_str) {
-        RB_OBJ_WRITE(match, &RMATCH(match)->str, rb_str_new4(str));
-        rb_obj_reveal(match, rb_cMatch);
-    }
-    else if (!RMATCH(match)->str) {
-        /* Note that a MatchData object with RMATCH(match)->str == 0 is incomplete!
-         * We need to hide the object from ObjectSpace.each_object.
-         * https://bugs.ruby-lang.org/issues/19159
-         */
-        rb_obj_hide(match);
-    }
-
-    RB_OBJ_WRITE(match, &RMATCH(match)->regexp, re);
-    rb_backref_set(match);
-    if (set_match) *set_match = match;
-
     return result;
 }
 
@@ -2375,7 +2424,7 @@ rb_reg_start_with_p(VALUE re, VALUE str)
         .end = buf + cap,
     };
 
-    if (reg_match_head(re, str, &regs) == ONIG_MISMATCH) {
+    if (reg_match_at(re, str, 0, 0, &regs) == ONIG_MISMATCH) {
         ALLOCV_END(regs_buf);
         rb_backref_set(Qnil);
         return false;
@@ -3012,6 +3061,7 @@ struct named_captures_data {
     VALUE hash;
     VALUE match;
     int symbolize;
+    rb_encoding *enc;
 };
 
 static int
@@ -3022,7 +3072,7 @@ match_named_captures_iter(const OnigUChar *name, const OnigUChar *name_end,
     VALUE hash = data->hash;
     VALUE match = data->match;
 
-    VALUE key = rb_enc_str_new((const char *)name, name_end-name, regex->enc);
+    VALUE key = rb_enc_str_new((const char *)name, name_end-name, data->enc);
 
     if (data->symbolize) {
         key = rb_str_intern(key);
@@ -3112,7 +3162,7 @@ match_named_captures(int argc, VALUE *argv, VALUE match)
     }
 
     hash = rb_hash_new();
-    struct named_captures_data data = { hash, match, symbolize_names };
+    struct named_captures_data data = { hash, match, symbolize_names, rb_enc_get(RMATCH(match)->regexp) };
 
     onig_foreach_name(RREGEXP_PTR(RMATCH(match)->regexp), match_named_captures_iter, &data);
 
@@ -3174,7 +3224,7 @@ match_deconstruct_keys(VALUE match, VALUE keys)
     if (NIL_P(keys)) {
         h = rb_hash_new_capa(onig_number_of_names(RREGEXP_PTR(RMATCH(match)->regexp)));
 
-        struct named_captures_data data = { h, match, 1 };
+        struct named_captures_data data = { h, match, 1, rb_enc_get(RMATCH(match)->regexp) };
 
         onig_foreach_name(RREGEXP_PTR(RMATCH(match)->regexp), match_named_captures_iter, &data);
 
@@ -3933,64 +3983,6 @@ rb_reg_check_preprocess(VALUE str)
     return Qnil;
 }
 
-static VALUE
-rb_reg_preprocess_dregexp(VALUE ary, int options)
-{
-    rb_encoding *fixed_enc = 0;
-    rb_encoding *regexp_enc = 0;
-    onig_errmsg_buffer err = "";
-    int i;
-    VALUE result = 0;
-    rb_encoding *ascii8bit = rb_ascii8bit_encoding();
-
-    if (RARRAY_LEN(ary) == 0) {
-        rb_raise(rb_eArgError, "no arguments given");
-    }
-
-    for (i = 0; i < RARRAY_LEN(ary); i++) {
-        VALUE str = RARRAY_AREF(ary, i);
-        VALUE buf;
-        char *p, *end;
-        rb_encoding *src_enc;
-
-        src_enc = rb_enc_get(str);
-        if (options & ARG_ENCODING_NONE &&
-                src_enc != ascii8bit) {
-            if (rb_enc_str_coderange(str) != ENC_CODERANGE_7BIT)
-                rb_raise(rb_eRegexpError, "/.../n has a non escaped non ASCII character in non ASCII-8BIT script");
-            else
-                src_enc = ascii8bit;
-        }
-
-        StringValue(str);
-        p = RSTRING_PTR(str);
-        end = p + RSTRING_LEN(str);
-
-        buf = rb_reg_preprocess(p, end, src_enc, &fixed_enc, err, options);
-
-        if (NIL_P(buf))
-            rb_raise(rb_eArgError, "%s", err);
-
-        if (fixed_enc != 0) {
-            if (regexp_enc != 0 && regexp_enc != fixed_enc) {
-                rb_raise(rb_eRegexpError, "encoding mismatch in dynamic regexp : %s and %s",
-                         rb_enc_name(regexp_enc), rb_enc_name(fixed_enc));
-            }
-            regexp_enc = fixed_enc;
-        }
-
-        if (!result)
-            result = rb_str_new3(str);
-        else
-            rb_str_buf_append(result, str);
-    }
-    if (regexp_enc) {
-        rb_enc_associate(result, regexp_enc);
-    }
-
-    return result;
-}
-
 static void
 rb_reg_initialize_check(VALUE obj)
 {
@@ -4000,21 +3992,8 @@ rb_reg_initialize_check(VALUE obj)
     }
 }
 
-static void
-reg_set_source(VALUE reg, VALUE str, rb_encoding *enc)
-{
-    rb_encoding *regenc = rb_enc_get(reg);
-
-    if (regenc != enc) {
-        VALUE dup = rb_str_dup(str);
-        str = rb_enc_associate(dup, enc = regenc);
-    }
-    str = rb_fstring(str);
-    RB_OBJ_WRITE(reg, &RREGEXP(reg)->src, str);
-}
-
 static int
-rb_reg_initialize_str(VALUE obj, VALUE str, int options, onig_errmsg_buffer err,
+rb_reg_initialize_str(VALUE obj, VALUE str, int options, enum reg_origin origin, onig_errmsg_buffer err,
         const char *sourcefile, int sourceline)
 {
     int ret;
@@ -4030,7 +4009,7 @@ rb_reg_initialize_str(VALUE obj, VALUE str, int options, onig_errmsg_buffer err,
         }
     }
     ret = rb_reg_initialize(obj, RSTRING_PTR(str), RSTRING_LEN(str), enc,
-                            options, err, sourcefile, sourceline);
+                            options, origin, err, sourcefile, sourceline);
     if (ret == 0) reg_set_source(obj, str, str_enc);
     return ret;
 }
@@ -4052,7 +4031,7 @@ rb_reg_init_str(VALUE re, VALUE s, int options)
 {
     onig_errmsg_buffer err = "";
 
-    if (rb_reg_initialize_str(re, s, options, err, NULL, 0) != 0) {
+    if (rb_reg_initialize_str(re, s, options, REG_ORIGIN_NEW, err, NULL, 0) != 0) {
         rb_reg_raise_str(s, options, err);
     }
 
@@ -4065,7 +4044,7 @@ rb_reg_init_str_enc(VALUE re, VALUE s, rb_encoding *enc, int options)
     onig_errmsg_buffer err = "";
 
     if (rb_reg_initialize(re, RSTRING_PTR(s), RSTRING_LEN(s),
-                          enc, options, err, NULL, 0) != 0) {
+                          enc, options, REG_ORIGIN_NEW, err, NULL, 0) != 0) {
         rb_reg_raise_str(s, options, err);
     }
     reg_set_source(re, s, enc);
@@ -4073,13 +4052,12 @@ rb_reg_init_str_enc(VALUE re, VALUE s, rb_encoding *enc, int options)
     return re;
 }
 
-VALUE
-rb_reg_new_from_values(rb_len_t cnt, const VALUE *elements, int opt)
+static VALUE
+reg_new_str_with_feature_set(VALUE s, int options, unsigned int feature_set)
 {
-    const VALUE ary = rb_ary_tmp_new_from_values(0, cnt, elements);
-    VALUE val = rb_reg_new_str(rb_reg_preprocess_dregexp(ary, opt), opt);
-    rb_ary_clear(ary);
-    return val;
+    VALUE re = rb_reg_alloc();
+    reg_set_feature_set(re, feature_set);
+    return rb_reg_init_str(re, s, options);
 }
 
 VALUE
@@ -4088,7 +4066,7 @@ rb_enc_reg_new(const char *s, rb_len_t len, rb_encoding *enc, int options)
     VALUE re = rb_reg_alloc();
     onig_errmsg_buffer err = "";
 
-    if (rb_reg_initialize(re, s, len, enc, options, err, NULL, 0) != 0) {
+    if (rb_reg_initialize(re, s, len, enc, options, REG_ORIGIN_NEW, err, NULL, 0) != 0) {
         rb_enc_reg_raise(s, len, enc, options, err);
     }
     RB_OBJ_WRITE(re, &RREGEXP(re)->src, rb_fstring(rb_enc_str_new(s, len, enc)));
@@ -4105,11 +4083,18 @@ rb_reg_new(const char *s, rb_len_t len, int options)
 VALUE
 rb_reg_compile(VALUE str, int options, const char *sourcefile, int sourceline)
 {
+    return rb_reg_compile_with_feature_set(str, options, 0, sourcefile, sourceline);
+}
+
+VALUE
+rb_reg_compile_with_feature_set(VALUE str, int options, unsigned int feature_set, const char *sourcefile, int sourceline)
+{
     VALUE re = rb_reg_alloc();
     onig_errmsg_buffer err = "";
 
+    reg_set_feature_set(re, feature_set);
     if (!str) str = rb_str_new(0,0);
-    if (rb_reg_initialize_str(re, str, options, err, sourcefile, sourceline) != 0) {
+    if (rb_reg_initialize_str(re, str, options, REG_ORIGIN_LITERAL, err, sourcefile, sourceline) != 0) {
         rb_set_errinfo(rb_reg_error_desc(str, options, err));
         return Qnil;
     }
@@ -4121,17 +4106,51 @@ static VALUE reg_cache;
 VALUE
 rb_reg_regcomp(VALUE str)
 {
+    unsigned int feature_set = rb_caller_regexp_feature_set();
+
     if (rb_ractor_main_p()) {
         if (reg_cache && RREGEXP_SRC_LEN(reg_cache) == RSTRING_LEN(str)
             && ENCODING_GET(reg_cache) == ENCODING_GET(str)
+            && reg_feature_set(reg_cache) == feature_set
             && memcmp(RREGEXP_SRC_PTR(reg_cache), RSTRING_PTR(str), RSTRING_LEN(str)) == 0)
             return reg_cache;
 
-        return reg_cache = rb_reg_new_str(str, 0);
+        return reg_cache = reg_new_str_with_feature_set(str, 0, feature_set);
     }
     else {
-        return rb_reg_new_str(str, 0);
+        return reg_new_str_with_feature_set(str, 0, feature_set);
     }
+}
+
+unsigned int
+rb_reg_feature_set(VALUE re)
+{
+    return reg_feature_set(re);
+}
+
+VALUE
+rb_reg_feature_set_names(VALUE re)
+{
+    return reg_feature_set_names(reg_feature_set(re));
+}
+
+/* Restores re, whose feature set and other settings are set, from the source and the options of a regexp. */
+static VALUE
+reg_restore(VALUE re, VALUE s, int options)
+{
+    onig_errmsg_buffer err = "";
+
+    if (rb_reg_initialize_str(re, s, options, REG_ORIGIN_RESTORED, err, NULL, 0) != 0) {
+        rb_reg_raise_str(s, options, err);
+    }
+    return re;
+}
+
+VALUE
+rb_reg_init_str_with_feature_set_names(VALUE re, VALUE s, int options, VALUE names)
+{
+    reg_set_feature_set(re, reg_feature_set_of_names(names));
+    return reg_restore(re, s, options);
 }
 
 static st_index_t reg_hash(VALUE re);
@@ -4159,6 +4178,7 @@ reg_hash(VALUE re)
 
     rb_reg_check(re);
     hashval = RREGEXP_PTR(re)->options;
+    hashval = rb_hash_uint(hashval, reg_feature_set(re));
     hashval = rb_hash_uint(hashval, rb_memhash(RREGEXP_SRC_PTR(re), RREGEXP_SRC_LEN(re)));
     return rb_hash_end(hashval);
 }
@@ -4191,6 +4211,7 @@ rb_reg_equal(VALUE re1, VALUE re2)
 
     if (FL_TEST(re1, KCODE_FIXED) != FL_TEST(re2, KCODE_FIXED)) return Qfalse;
     if (RREGEXP_PTR(re1)->options != RREGEXP_PTR(re2)->options) return Qfalse;
+    if (reg_feature_set(re1) != reg_feature_set(re2)) return Qfalse;
     if (RREGEXP_SRC_LEN(re1) != RREGEXP_SRC_LEN(re2)) return Qfalse;
     if (ENCODING_GET(re1) != ENCODING_GET(re2)) return Qfalse;
 
@@ -4640,7 +4661,7 @@ rb_reg_match_p(VALUE re, VALUE str, rb_len_t pos)
         }
     }
 
-    return reg_search(re, str, pos, 0, NULL) == ONIG_MISMATCH ? Qfalse : Qtrue;
+    return RBOOL(reg_search_exists(re, str, pos));
 }
 
 /*
@@ -4681,17 +4702,23 @@ set_timeout(rb_hrtime_t *hrt, VALUE timeout)
 struct reg_init_args {
     VALUE str;
     VALUE timeout;
+    /* A Hash or nil, and true, false or nil. */
+    VALUE pattern_limits, match_limits, match_options;
+    VALUE no_backtrack, must_be_memoizable;
+    /* true, false or Qundef. */
+    VALUE unicode_consistent;
     rb_encoding *enc;
     int flags;
 };
 
 static VALUE reg_extract_args(int argc, VALUE *argv, struct reg_init_args *args);
 static VALUE reg_init_args(VALUE self, VALUE str, rb_encoding *enc, int flags);
+static unsigned int reg_args_feature_set(const struct reg_init_args *args, unsigned int feature_set);
 
 /*
  *  call-seq:
- *    Regexp.new(string, options = 0, timeout: nil) -> regexp
- *    Regexp.new(regexp, timeout: nil) -> regexp
+ *    Regexp.new(string, options = 0, timeout: nil, unicode_consistent: false, **resources) -> regexp
+ *    Regexp.new(regexp, timeout: nil, unicode_consistent: false, **resources) -> regexp
  *
  *  With argument +string+ given, returns a new regexp with the given string
  *  and options:
@@ -4731,10 +4758,32 @@ static VALUE reg_init_args(VALUE self, VALUE str, rb_encoding *enc, int flags);
  *  If +nil+ is passed as +timeout, it uses the timeout interval
  *  for the class, Regexp.timeout.
  *
+ *  If optional keyword argument +unicode_consistent+ is +true+, the pattern
+ *  is parsed as if it began with <tt>(*unicode_consistent)</tt>, if the
+ *  engine has it.  If it is not given, the magic comment +regexp_feature_set+
+ *  of the caller decides it, or +regexp+ does.
+ *
+ *  Optional keyword arguments +resources+ limit the resources that the
+ *  regexp takes.  An engine ignores those it does not have, and the keys
+ *  of a hash that it does not know:
+ *
+ *  - +pattern_limits+: a hash of the limits of parsing and compiling the
+ *    pattern and of the caches of its programs, such as
+ *    <tt>max_interval_bound:</tt>.
+ *  - +match_limits+: a hash of the limits of a matching, such as
+ *    <tt>max_memo_table_size:</tt>, in bytes.  A matching over a limit of
+ *    its memory raises Regexp::MemoryLimitError.
+ *  - +match_options+: a hash of the options of a matching, such as
+ *    <tt>memo_table: :auto</tt>.
+ *  - +no_backtrack+: if +true+, a pattern that needs backtracking raises
+ *    RegexpError.
+ *  - +must_be_memoizable+: if +true+, a pattern that cannot be matched in
+ *    linear time raises RegexpError.
+ *
  *  With argument +regexp+ given, returns a new regexp. The source
  *  and options are the same as +regexp+. +options+ and +n_flag+
- *  arguments are ineffective. The timeout is not copied but can
- *  be set by +timeout+ keyword.
+ *  arguments are ineffective. The timeout and the other resources
+ *  are not copied but can be set by the keyword arguments.
  *
  *      options = Regexp::MULTILINE
  *      r = Regexp.new('foo', options, timeout: 1.1) # => /foo/m
@@ -4751,11 +4800,13 @@ rb_reg_initialize_m(int argc, VALUE *argv, VALUE self)
     struct reg_init_args args;
     VALUE re = reg_extract_args(argc, argv, &args);
 
+    reg_set_resources(self, &args);
     if (NIL_P(re)) {
+        reg_set_feature_set(self, reg_args_feature_set(&args, rb_caller_regexp_feature_set()));
         reg_init_args(self, args.str, args.enc, args.flags);
     }
     else {
-        reg_copy(self, re);
+        reg_copy(self, re, reg_args_feature_set(&args, reg_feature_set(re)));
     }
 
     set_timeout(reg_timelimit(self), args.timeout);
@@ -4776,14 +4827,30 @@ reg_extract_args(int argc, VALUE *argv, struct reg_init_args *args)
 
     rb_scan_args(argc, argv, "11:", &src, &opts, &kwargs);
 
-    args->timeout = Qnil;
+    VALUE values[7] = {Qnil, Qnil, Qnil, Qnil, Qnil, Qnil, Qundef};
     if (!NIL_P(kwargs)) {
-        static ID keywords[1];
+        static ID keywords[7];
         if (!keywords[0]) {
             keywords[0] = rb_intern_const("timeout");
+            keywords[1] = rb_intern_const("pattern_limits");
+            keywords[2] = rb_intern_const("match_limits");
+            keywords[3] = rb_intern_const("match_options");
+            keywords[4] = rb_intern_const("no_backtrack");
+            keywords[5] = rb_intern_const("must_be_memoizable");
+            keywords[6] = rb_intern_const("unicode_consistent");
         }
-        rb_get_kwargs(kwargs, keywords, 0, 1, &args->timeout);
+        rb_get_kwargs(kwargs, keywords, 0, 7, values);
+        for (int i = 0; i < 6; i++) {
+            if (UNDEF_P(values[i])) values[i] = Qnil;
+        }
     }
+    args->timeout = values[0];
+    args->pattern_limits = NIL_P(values[1]) ? Qnil : rb_to_hash_type(values[1]);
+    args->match_limits = NIL_P(values[2]) ? Qnil : rb_to_hash_type(values[2]);
+    args->match_options = NIL_P(values[3]) ? Qnil : rb_to_hash_type(values[3]);
+    args->no_backtrack = NIL_P(values[4]) ? Qnil : RBOOL(rb_bool_expected(values[4], "no_backtrack", TRUE));
+    args->must_be_memoizable = NIL_P(values[5]) ? Qnil : RBOOL(rb_bool_expected(values[5], "must_be_memoizable", TRUE));
+    args->unicode_consistent = UNDEF_P(values[6]) ? Qundef : RBOOL(rb_bool_expected(values[6], "unicode_consistent", TRUE));
 
     if (RB_TYPE_P(src, T_REGEXP)) {
         re = src;
@@ -4809,6 +4876,15 @@ reg_extract_args(int argc, VALUE *argv, struct reg_init_args *args)
     args->enc = enc;
     args->flags = flags;
     return re;
+}
+
+/* feature_set with the switch unicode_consistent of the keyword argument, if it is given. */
+static unsigned int
+reg_args_feature_set(const struct reg_init_args *args, unsigned int feature_set)
+{
+    if (UNDEF_P(args->unicode_consistent)) return feature_set;
+    feature_set &= ~RB_REG_FEATURE_UNICODE_CONSISTENT;
+    return RTEST(args->unicode_consistent) ? feature_set | RB_REG_FEATURE_UNICODE_CONSISTENT : feature_set;
 }
 
 static VALUE
@@ -5001,7 +5077,7 @@ rb_reg_s_union(VALUE self, VALUE args0)
         else {
             VALUE quoted;
             quoted = rb_reg_s_quote(Qnil, arg);
-            return rb_reg_new_str(quoted, 0);
+            return reg_new_str_with_feature_set(quoted, 0, rb_caller_regexp_feature_set());
         }
     }
     else {
@@ -5152,6 +5228,8 @@ rb_reg_s_union_m(VALUE self, VALUE args)
  *
  *    Regexp.linear_time?(/re/) # => true
  *
+ *  This method is deprecated.
+ *
  *  Note that this is a property of the ruby interpreter, not of the argument
  *  regular expression.  Identical regexp can or cannot run in linear time
  *  depending on your ruby binary.  Neither forward nor backward compatibility
@@ -5166,14 +5244,19 @@ rb_reg_s_union_m(VALUE self, VALUE args)
 static VALUE
 rb_reg_s_linear_time_p(int argc, VALUE *argv, VALUE self)
 {
+    rb_warn_deprecated("Regexp.linear_time?", NULL);
+
     struct reg_init_args args;
     VALUE re = reg_extract_args(argc, argv, &args);
 
     if (NIL_P(re)) {
-        re = reg_init_args(rb_reg_alloc(), args.str, args.enc, args.flags);
+        re = rb_reg_alloc();
+        reg_set_resources(re, &args);
+        reg_set_feature_set(re, reg_args_feature_set(&args, rb_caller_regexp_feature_set()));
+        reg_init_args(re, args.str, args.enc, args.flags);
     }
 
-    return RBOOL(onig_check_linear_time(RREGEXP_PTR(re)));
+    return RBOOL(reg_linear_time_p(re));
 }
 
 /* :nodoc: */
@@ -5182,7 +5265,8 @@ rb_reg_init_copy(VALUE copy, VALUE re)
 {
     if (!OBJ_INIT_COPY(copy, re)) return copy;
     rb_reg_check(re);
-    return reg_copy(copy, re);
+    reg_copy_resources(copy, re);
+    return reg_copy(copy, re, reg_feature_set(re));
 }
 
 static VALUE
@@ -5484,6 +5568,98 @@ rb_reg_timeout_get(VALUE re)
 }
 
 /*
+ *  call-seq:
+ *     rxp.pattern_limits -> hash
+ *
+ *  Returns the limits of parsing and compiling the pattern and of the caches
+ *  of its programs that the engine has, as the keyword argument
+ *  +pattern_limits+ of Regexp.new gives them.
+ */
+
+static VALUE
+rb_reg_pattern_limits(VALUE re)
+{
+    rb_reg_check(re);
+    return reg_pattern_limits_hash(re);
+}
+
+/*
+ *  call-seq:
+ *     rxp.match_limits -> hash
+ *
+ *  Returns the limits of a matching that the engine has, as the keyword
+ *  argument +match_limits+ of Regexp.new gives them.
+ */
+
+static VALUE
+rb_reg_match_limits(VALUE re)
+{
+    rb_reg_check(re);
+    return reg_match_limits_hash(re);
+}
+
+/*
+ *  call-seq:
+ *     rxp.match_options -> hash
+ *
+ *  Returns the options of a matching that the engine has, as the keyword
+ *  argument +match_options+ of Regexp.new gives them.
+ */
+
+static VALUE
+rb_reg_match_options(VALUE re)
+{
+    rb_reg_check(re);
+    return reg_match_options_hash(re);
+}
+
+/*
+ *  call-seq:
+ *     rxp.no_backtrack -> true or false
+ *
+ *  Returns whether the keyword argument +no_backtrack+ of Regexp.new was
+ *  +true+, if the engine has it.
+ */
+
+static VALUE
+rb_reg_no_backtrack(VALUE re)
+{
+    rb_reg_check(re);
+    return RBOOL(reg_no_backtrack_p(re));
+}
+
+/*
+ *  call-seq:
+ *     rxp.must_be_memoizable -> true or false
+ *
+ *  Returns whether the keyword argument +must_be_memoizable+ of Regexp.new
+ *  was +true+, if the engine has it.
+ */
+
+static VALUE
+rb_reg_must_be_memoizable(VALUE re)
+{
+    rb_reg_check(re);
+    return RBOOL(reg_must_be_memoizable_p(re));
+}
+
+/*
+ *  call-seq:
+ *     rxp.unicode_consistent -> true or false
+ *
+ *  Returns whether the pattern is parsed with +unicode_consistent+, by the
+ *  keyword argument of Regexp.new or by the magic comment, if the engine
+ *  has it.
+ */
+
+static VALUE
+rb_reg_unicode_consistent(VALUE re)
+{
+    rb_reg_check(re);
+    return RBOOL(reg_feature_set(re) & RB_REG_FEATURE_UNICODE_CONSISTENT);
+}
+
+/*
  *  Document-class: RegexpError
  *
  *  Raised when given an invalid regexp expression.
@@ -5557,9 +5733,17 @@ Init_Regexp(void)
     rb_define_method(rb_cRegexp, "names", rb_reg_names, 0);
     rb_define_method(rb_cRegexp, "named_captures", rb_reg_named_captures, 0);
     rb_define_method(rb_cRegexp, "timeout", rb_reg_timeout_get, 0);
+    rb_define_method(rb_cRegexp, "pattern_limits", rb_reg_pattern_limits, 0);
+    rb_define_method(rb_cRegexp, "match_limits", rb_reg_match_limits, 0);
+    rb_define_method(rb_cRegexp, "match_options", rb_reg_match_options, 0);
+    rb_define_method(rb_cRegexp, "no_backtrack", rb_reg_no_backtrack, 0);
+    rb_define_method(rb_cRegexp, "must_be_memoizable", rb_reg_must_be_memoizable, 0);
+    rb_define_method(rb_cRegexp, "unicode_consistent", rb_reg_unicode_consistent, 0);
 
     /* Raised when regexp matching timed out. */
     rb_eRegexpTimeoutError = rb_define_class_under(rb_cRegexp, "TimeoutError", rb_eRegexpError);
+    /* Raised when regexp matching used more memory than its limit. */
+    rb_eRegexpMemoryLimitError = rb_define_class_under(rb_cRegexp, "MemoryLimitError", rb_eRegexpError);
     rb_define_singleton_method(rb_cRegexp, "timeout", rb_reg_s_timeout_get, 0);
     rb_define_singleton_method(rb_cRegexp, "timeout=", rb_reg_s_timeout_set, 1);
 

@@ -1878,14 +1878,7 @@ rb_gc_obj_free(void *objspace, VALUE obj)
         break;
       case T_REGEXP:
         if (FL_TEST_RAW(obj, RREGEXP_INITIALIZED)) {
-            onig_free_body(RREGEXP_PTR(obj));
-            struct rb_regexp_variant *variant = RREGEXP(obj)->variants;
-            while (variant) {
-                struct rb_regexp_variant *next = variant->next;
-                onig_free_body(&variant->reg);
-                SIZED_FREE(variant);
-                variant = next;
-            }
+            rb_reg_free(obj);
             RB_DEBUG_COUNTER_INC(obj_regexp_ptr);
         }
         break;

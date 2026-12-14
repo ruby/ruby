@@ -442,6 +442,7 @@ rb_reg_onig_match(VALUE re, VALUE str,
 }
 
 struct reg_onig_search_args {
+    rb_len_t beg;
     rb_len_t pos;
     rb_len_t range;
 };
@@ -453,6 +454,8 @@ reg_onig_search(regex_t *reg, VALUE str, struct re_registers *regs, void *args_p
     const char *ptr;
     rb_len_t len;
     RSTRING_GETMEM(str, ptr, len);
+    ptr += args->beg;
+    len -= args->beg;
 
     return onig_search(
         reg,
@@ -465,24 +468,27 @@ reg_onig_search(regex_t *reg, VALUE str, struct re_registers *regs, void *args_p
 }
 
 static OnigPosition
-reg_onig_match(regex_t *reg, VALUE str, struct re_registers *regs, void *_)
+reg_onig_match(regex_t *reg, VALUE str, struct re_registers *regs, void *args_ptr)
 {
+    struct reg_onig_search_args *args = (struct reg_onig_search_args *)args_ptr;
     const char *ptr;
     rb_len_t len;
     RSTRING_GETMEM(str, ptr, len);
+    ptr += args->beg;
+    len -= args->beg;
 
     return onig_match(
         reg,
         (UChar *)ptr,
         (UChar *)(ptr + len),
-        (UChar *)ptr,
+        (UChar *)(ptr + args->pos),
         regs,
         ONIG_OPTION_NONE);
 }
 
 static int
 rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
-                  int options, onig_errmsg_buffer err,
+                  int options, enum reg_origin origin, onig_errmsg_buffer err,
                   const char *sourcefile, int sourceline)
 {
     struct RRegexp *re = RREGEXP(obj);
@@ -548,6 +554,19 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
     return 0;
 }
 
+static void
+reg_set_source(VALUE reg, VALUE str, rb_encoding *enc)
+{
+    rb_encoding *regenc = rb_enc_get(reg);
+
+    if (regenc != enc) {
+        VALUE dup = rb_str_dup(str);
+        str = rb_enc_associate(dup, enc = regenc);
+    }
+    str = rb_fstring(str);
+    RB_OBJ_WRITE(reg, &RREGEXP(reg)->src, str);
+}
+
 VALUE
 rb_reg_s_alloc(VALUE klass)
 {
@@ -561,7 +580,7 @@ rb_reg_s_alloc(VALUE klass)
 }
 
 static VALUE
-reg_copy(VALUE copy, VALUE orig)
+reg_copy(VALUE copy, VALUE orig, unsigned int feature_set)
 {
     int r;
     rb_reg_initialize_check(copy);
@@ -630,8 +649,90 @@ reg_timelimit(VALUE re)
     return &RREGEXP_PTR(re)->timelimit;
 }
 
+/* Onigmo has no resource option but the timeout. */
+static void
+reg_set_resources(VALUE re, const struct reg_init_args *args)
+{
+}
+
+static void
+reg_copy_resources(VALUE copy, VALUE orig)
+{
+}
+
+static VALUE
+reg_pattern_limits_hash(VALUE re)
+{
+    return rb_hash_new();
+}
+
+static VALUE
+reg_match_limits_hash(VALUE re)
+{
+    return rb_hash_new();
+}
+
+static VALUE
+reg_match_options_hash(VALUE re)
+{
+    return rb_hash_new();
+}
+
 static bool
-reg_compiles_p(const char *ptr, rb_len_t len, rb_encoding *enc, int options)
+reg_no_backtrack_p(VALUE re)
+{
+    return false;
+}
+
+static bool
+reg_must_be_memoizable_p(VALUE re)
+{
+    return false;
+}
+
+/* Onigmo ignores the magic comment regexp_feature_set. */
+static unsigned int
+reg_feature_set(VALUE re)
+{
+    return 0;
+}
+
+static void
+reg_set_feature_set(VALUE re, unsigned int feature_set)
+{
+}
+
+static VALUE
+reg_feature_set_names(unsigned int feature_set)
+{
+    return Qnil;
+}
+
+static unsigned int
+reg_feature_set_of_names(VALUE names)
+{
+    return 0;
+}
+
+struct rb_reg_settings *
+rb_reg_settings_dump(VALUE re)
+{
+    return NULL;
+}
+
+void
+rb_reg_settings_free(struct rb_reg_settings *settings)
+{
+}
+
+VALUE
+rb_reg_init_str_with_settings(VALUE re, VALUE s, int options, const struct rb_reg_settings *settings)
+{
+    return reg_restore(re, s, options);
+}
+
+static bool
+reg_compiles_p(const char *ptr, rb_len_t len, rb_encoding *enc, int options, unsigned int feature_set)
 {
     Regexp *rp;
     VALUE verbose = ruby_verbose;
@@ -657,20 +758,38 @@ reg_compiles_p(const char *ptr, rb_len_t len, rb_encoding *enc, int options)
 }
 
 static OnigPosition
-reg_search(VALUE re, VALUE str, rb_len_t pos, int reverse, struct re_registers *regs)
+reg_search(VALUE re, VALUE str, rb_len_t beg, rb_len_t pos, int reverse, struct re_registers *regs)
 {
     struct reg_onig_search_args args = {
+        .beg = beg,
         .pos = pos,
-        .range = reverse ? 0 : RSTRING_LEN(str),
+        .range = reverse ? 0 : RSTRING_LEN(str) - beg,
     };
 
     return rb_reg_onig_match(re, str, reg_onig_search, &args, regs);
 }
 
-static OnigPosition
-reg_match_head(VALUE re, VALUE str, struct re_registers *regs)
+static bool
+reg_search_exists(VALUE re, VALUE str, rb_len_t pos)
 {
-    return rb_reg_onig_match(re, str, reg_onig_match, NULL, regs);
+    return reg_search(re, str, 0, pos, 0, NULL) != ONIG_MISMATCH;
+}
+
+static OnigPosition
+reg_match_at(VALUE re, VALUE str, rb_len_t beg, rb_len_t pos, struct re_registers *regs)
+{
+    struct reg_onig_search_args args = {
+        .beg = beg,
+        .pos = pos,
+    };
+
+    return rb_reg_onig_match(re, str, reg_onig_match, &args, regs) == ONIG_MISMATCH ? ONIG_MISMATCH : pos;
+}
+
+static bool
+reg_linear_time_p(VALUE re)
+{
+    return onig_check_linear_time(RREGEXP_PTR(re));
 }
 
 size_t
@@ -685,10 +804,90 @@ rb_reg_memsize(VALUE re)
     return size;
 }
 
+void
+rb_reg_free(VALUE re)
+{
+    onig_free_body(RREGEXP_PTR(re));
+    struct rb_regexp_variant *variant = RREGEXP(re)->variants;
+    while (variant) {
+        struct rb_regexp_variant *next = variant->next;
+        onig_free_body(&variant->reg);
+        SIZED_FREE(variant);
+        variant = next;
+    }
+}
+
 static void
 reg_engine_init(void)
 {
     onigenc_set_default_encoding(ONIG_ENCODING_ASCII);
     onig_set_warn_func(re_warn);
     onig_set_verb_warn_func(re_warn);
+}
+
+static VALUE
+rb_reg_preprocess_dregexp(VALUE ary, int options)
+{
+    rb_encoding *fixed_enc = 0;
+    rb_encoding *regexp_enc = 0;
+    onig_errmsg_buffer err = "";
+    int i;
+    VALUE result = 0;
+    rb_encoding *ascii8bit = rb_ascii8bit_encoding();
+
+    if (RARRAY_LEN(ary) == 0) {
+        rb_raise(rb_eArgError, "no arguments given");
+    }
+
+    for (i = 0; i < RARRAY_LEN(ary); i++) {
+        VALUE str = RARRAY_AREF(ary, i);
+        VALUE buf;
+        char *p, *end;
+        rb_encoding *src_enc;
+
+        src_enc = rb_enc_get(str);
+        if (options & ARG_ENCODING_NONE &&
+                src_enc != ascii8bit) {
+            if (rb_enc_str_coderange(str) != ENC_CODERANGE_7BIT)
+                rb_raise(rb_eRegexpError, "/.../n has a non escaped non ASCII character in non ASCII-8BIT script");
+            else
+                src_enc = ascii8bit;
+        }
+
+        StringValue(str);
+        p = RSTRING_PTR(str);
+        end = p + RSTRING_LEN(str);
+
+        buf = rb_reg_preprocess(p, end, src_enc, &fixed_enc, err, options);
+
+        if (NIL_P(buf))
+            rb_raise(rb_eArgError, "%s", err);
+
+        if (fixed_enc != 0) {
+            if (regexp_enc != 0 && regexp_enc != fixed_enc) {
+                rb_raise(rb_eRegexpError, "encoding mismatch in dynamic regexp : %s and %s",
+                         rb_enc_name(regexp_enc), rb_enc_name(fixed_enc));
+            }
+            regexp_enc = fixed_enc;
+        }
+
+        if (!result)
+            result = rb_str_new3(str);
+        else
+            rb_str_buf_append(result, str);
+    }
+    if (regexp_enc) {
+        rb_enc_associate(result, regexp_enc);
+    }
+
+    return result;
+}
+
+VALUE
+rb_reg_new_from_values(rb_len_t cnt, const VALUE *elements, int opt)
+{
+    const VALUE ary = rb_ary_tmp_new_from_values(0, cnt, elements);
+    VALUE val = reg_new_str_with_feature_set(rb_reg_preprocess_dregexp(ary, opt), opt, rb_caller_regexp_feature_set());
+    rb_ary_clear(ary);
+    return val;
 }

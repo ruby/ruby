@@ -128,6 +128,13 @@ ISEQ_BODY_VARIABLE_MANDATORY_ONLY_ISEQ(const rb_iseq_t *iseq)
     return v ? v->mandatory_only_iseq : NULL;
 }
 
+static inline unsigned char
+ISEQ_BODY_VARIABLE_REGEXP_FEATURE_SET(const rb_iseq_t *iseq)
+{
+    struct rb_iseq_variable *v = ISEQ_BODY_VARIABLE(iseq);
+    return v ? v->regexp_feature_set : 0;
+}
+
 /* Write accessors (lazily allocate variable as needed). */
 void rb_iseq_coverage_set(rb_iseq_t *iseq, VALUE cov);
 void rb_iseq_pc2branchindex_set(rb_iseq_t *iseq, VALUE h);
@@ -139,6 +146,7 @@ void rb_iseq_set_cache_sizes(rb_iseq_t *iseq, unsigned int ic_size, unsigned int
 
 /* Short macros for reading variable fields. */
 #define ISEQ_VARIABLE(iseq)           ISEQ_BODY_VARIABLE(iseq)
+#define ISEQ_REGEXP_FEATURE_SET(iseq) ISEQ_BODY_VARIABLE_REGEXP_FEATURE_SET(iseq)
 #define ISEQ_SCRIPT_LINES(iseq)       ISEQ_BODY_VARIABLE_SCRIPT_LINES(iseq)
 #define ISEQ_COVERAGE(iseq)           ISEQ_BODY_VARIABLE_COVERAGE(iseq)
 #define ISEQ_COVERAGE_SET(iseq, cov)  rb_iseq_coverage_set(iseq, cov)
@@ -396,6 +404,7 @@ struct rb_compile_option_struct {
     unsigned int debug_frozen_string_literal: 1;
     unsigned int coverage_enabled: 1;
     int debug_level;
+    unsigned int regexp_feature_set;
 };
 
 void rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_insn_info_entry *entries,
