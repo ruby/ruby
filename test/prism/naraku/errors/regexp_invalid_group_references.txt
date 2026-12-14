@@ -1,0 +1,18 @@
+/(?<n>a)\k<>/
+        ^~~~ empty group name: /(?<n>a)\k<>/
+/(?<n>a)\k<n-x>/
+        ^~~~~~~ undefined group: /(?<n>a)\k<n-x>/
+/(a)\k<1a>/
+       ^~ invalid group name: /(a)\k<1a>/
+/(a)\k<0>/
+       ^ invalid group number: /(a)\k<0>/
+/(a)\g<1-x>/
+       ^~~ invalid group name: /(a)\g<1-x>/
+/(a)\g<->/
+       ^ invalid group name: /(a)\g<->/
+/(?<n>a)\k<n+99999999999>/
+             ^~~~~~~~~~~ capture depth is too large: /(?<n>a)\k<n+99999999999>/
+/(?<n>a)(?(<n>b)/
+        ^~~~~~~~ unterminated group: /(?<n>a)(?(<n>b)/
+          ^~~~~ invalid condition of conditional group: /(?<n>a)(?(<n>b)/
+

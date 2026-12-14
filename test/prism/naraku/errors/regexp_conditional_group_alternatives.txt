@@ -1,0 +1,5 @@
+/(a)(?(1)b|c|d)/
+            ^ too many branches in conditional group: /(a)(?(1)b|c|d)/
+/(a)(?(1)||)/
+          ^ too many branches in conditional group: /(a)(?(1)||)/
+

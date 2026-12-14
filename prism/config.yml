@@ -657,6 +657,9 @@ warnings:
   - name: IGNORED_FROZEN_STRING_LITERAL
     level: verbose
     message: "'frozen_string_literal' is ignored after any tokens"
+  - name: IGNORED_REGEXP_FEATURE_SET
+    level: verbose
+    message: "'regexp_feature_set' is ignored after any tokens"
   - name: INDENTATION_MISMATCH
     level: verbose
     message: "mismatched indentations at '{slice}' with '{slice}' at {line}"

@@ -1,0 +1,5 @@
+!/(/ =~ a
+  ^ unterminated group: /(/
+1 + /(/ =~ a
+     ^ unterminated group: /(/
+

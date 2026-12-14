@@ -1,0 +1,7 @@
+/(?#a/
+ ^~~ unterminated group: /(?#a/
+/(?#a\nb/
+ ^~~ unterminated group: /(?#a\nb/
+/(?#a\)/
+ ^~~ unterminated group: /(?#a\)/
+

@@ -1,0 +1,15 @@
+/(?(?i))/
+   ^~ invalid condition of conditional group: /(?(?i))/
+/(?(a)b)/
+   ^~ invalid condition of conditional group: /(?(a)b)/
+/(?(/
+ ^~~ unterminated group: /(?(/
+/(a)(?(1x)b)/
+      ^~~ invalid condition of conditional group: /(a)(?(1x)b)/
+/(a)(?(0)b)/
+       ^ invalid group number: /(a)(?(0)b)/
+/(a)(?(1-)b)/
+      ^~~ invalid condition of conditional group: /(a)(?(1-)b)/
+/(a)(?(99999999999)b)/
+       ^~~~~~~~~~~ capture number is too large: /(a)(?(99999999999)b)/
+

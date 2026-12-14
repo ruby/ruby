@@ -1,0 +1,9 @@
+/|*/
+  ^ nothing to repeat: /|*/
+/(|*)/
+   ^ nothing to repeat: /(|*)/
+/a||+/
+    ^ nothing to repeat: /a||+/
+/|{3}/
+  ^~~ nothing to repeat: /|{3}/
+

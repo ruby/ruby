@@ -1,0 +1,10 @@
+/\p{}/
+ ^~~~ empty character property name: /\p{}/
+/\p{^}/
+ ^~~~~ empty character property name: /\p{^}/
+/\p{Alpha/
+ ^~~ unterminated character property: /\p{Alpha/
+/[\p{Alpha]/
+  ^~~ unterminated character property: /[\p{Alpha]/
+/\p{Al(pha}/
+
