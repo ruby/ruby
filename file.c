@@ -9953,7 +9953,7 @@ Init_File(void)
      *
      * Specifies that the stream should be truncated
      * at its beginning.
-     * if the file exists and is successfully opened for writing,
+     * If the file exists and is successfully opened for writing,
      * it is to be truncated to position zero;
      * its ctime and mtime are updated.
      *
