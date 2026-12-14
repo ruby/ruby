@@ -118,9 +118,88 @@ def target_transcoders
   return atrans, trans
 end
 
+# The encoding libraries built with Naraku (configure --with-naraku), by
+# naraku/sources.mk: a library for the base of each Naraku encoding that
+# Ruby has, named as load_encoding names the library of the base, with the
+# sources of the encoding and of its structure of the API of Onigmo.
+# Returns the libraries, the sources of Naraku of each library, the headers
+# of Naraku that each source includes, and the structures that each library
+# registers by the names of their encodings in Ruby.
+def naraku_encoding_libraries(naraku_dir)
+  vars = {}
+  names = {}
+  text = File.read(File.join(naraku_dir, "sources.mk"))
+  text.scan(/^# (\S+)\nNARAKU_ENCODING_(\w+)_SOURCES/) {|name, nk| names[nk] = name}
+  text.gsub(/\\\n/, " ").scan(/^(\w+)[ \t]*=(.*)$/) {|name, value| vars[name] = value.split}
+  ruby_names = Dir.glob("*.[ch]", base: $srcdir).flat_map do |fn|
+    src = File.read(File.join($srcdir, fn))
+    src.scan(/^OnigEncodingDefine\(\w+,\s*\w+\)\s*=\s*\{[^"]*"([^"]+)"/).flatten +
+      src.scan(/^ENC_REPLICATE\(\s*"([^"]+)"/).flatten
+  end
+  ruby_names = ruby_names.to_h {|n| [n.upcase, n]}
+  libname = proc {|nk| names.fetch(nk).downcase.gsub(/[^a-z0-9]/, "_")}
+  builtin = %w[ascii_8bit us_ascii utf_8]
+  encodings = Hash.new {|h, k| h[k] = []}
+  sources = Hash.new {|h, k| h[k] = []}
+  vars.fetch("NARAKU_ENCODINGS").each do |nk|
+    name = ruby_names[names.fetch(nk).upcase] or next
+    base = vars.fetch("NARAKU_ENCODING_#{nk}_BASE").first
+    next if builtin.include?(nk)
+    raise "#{name}: the base #{base} is builtin" if builtin.include?(base)
+    lib = libname[base]
+    onigmo = vars.fetch("NARAKU_ENCODING_#{nk}_ONIGMO_SOURCES")
+    struct = onigmo.map {|src| File.read(File.join(naraku_dir, src))}.join[/^const OnigEncodingType (\w+) =/, 1]
+    encodings[lib] << [name, struct]
+    sources[lib] |= vars.fetch("NARAKU_ENCODING_#{nk}_SOURCES") + onigmo
+  end
+  include_dir = File.join(naraku_dir, "include")
+  includes = Hash.new do |h, path|
+    h[path] = []
+    h[path] = File.read(path).scan(/^\s*#\s*include\s+<(naraku[\/_][^>]+)>/).flatten.flat_map do |n|
+      [n, *h[File.join(include_dir, n)]]
+    end.uniq
+  end
+  headers = sources.values.flatten.uniq.to_h do |src|
+    [src, includes[File.join(naraku_dir, src)].map {|n| "include/#{n}"}.sort]
+  end
+  return encodings.keys.sort_by(&ALPHANUMERIC_ORDER), sources, headers, encodings
+end
+
+# Writes the source of an encoding library built with Naraku, whose Init_
+# function registers its encodings.
+def write_naraku_encoding_library(lib, encodings)
+  src = +<<~C
+    #include "ruby/ruby.h"
+    #include <naraku_onigmo.h>
+
+    int rb_enc_register(const char *name, OnigEncoding encoding);
+  C
+  encodings.each {|_, onigmo| src << "extern const OnigEncodingType #{onigmo};\n"}
+  src << <<~C
+
+    void
+    Init_#{lib}(void)
+    {
+  C
+  encodings.each {|name, onigmo| src << "    rb_enc_register(\"#{name}\", &#{onigmo});\n"}
+  src << "}\n"
+  require "output"
+  require "fileutils"
+  FileUtils.mkdir_p("enc/naraku")
+  Output.new(path: "enc/naraku/#{lib}.c", ifchange: true).write(src)
+end
+
 # Constants that "depend" needs.
 MODULE_TYPE = module_type
-ENCS, ENC_DEPS = target_encodings
+if CONFIG["USE_NARAKU"] == "yes"
+  libs, NARAKU_ENC_SOURCES, NARAKU_HEADERS, encodings = naraku_encoding_libraries(File.join(dir, "naraku"))
+  libs.each {|lib| write_naraku_encoding_library(lib, encodings[lib])}
+  NARAKU_ENC_LIBS = libs
+  ENCS, ENC_DEPS = ["encdb", *libs], Hash.new {[]}
+else
+  NARAKU_ENC_LIBS, NARAKU_ENC_SOURCES, NARAKU_HEADERS = [], {}, {}
+  ENCS, ENC_DEPS = target_encodings
+end
 ATRANS, TRANS = target_transcoders
 
 depend = File.join(Dir.pwd, ".deps/enc/depend")

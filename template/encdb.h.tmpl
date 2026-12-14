@@ -29,6 +29,7 @@ encodings = %w[ASCII-8BIT UTF-8 US-ASCII] # BUILTIN_ENCODINGS.keys is not availa
 count = encodings.size
 defs = {}
 encdirs = ARGV.dup
+naraku = encdirs.find {|a| a.start_with?("--naraku=")} and encdirs.delete(naraku)
 encdirs << 'enc' if encdirs.empty?
 files = {}
 encdirs.each do |encdir|
@@ -79,6 +80,22 @@ encdirs.each do |encdir|
         end
       end
     end
+  end
+end
+if naraku
+  # With Naraku, an encoding whose base in naraku/sources.mk is itself has a
+  # library of its own (enc/make_encmake.rb), so it is declared to be loaded
+  # from it, instead of being a replica or having another base.
+  vars = {}
+  names = {}
+  text = File.read(naraku.delete_prefix("--naraku="))
+  text.scan(/^# (\S+)\nNARAKU_ENCODING_(\w+)_SOURCES/) {|name, nk| names[nk] = name}
+  text.gsub(/\\\n/, " ").scan(/^(\w+)[ \t]*=(.*)$/) {|name, value| vars[name] = value.split}
+  own = vars["NARAKU_ENCODINGS"].select {|nk| vars["NARAKU_ENCODING_#{nk}_BASE"] == [nk]}.map {|nk| names[nk].upcase}
+  lines.reject! do |line|
+    next false unless /^ENC_(REPLICATE|SET_BASE)\("([^"]+)"/ =~ line and own.include?($2.upcase)
+    encodings << $2 if $1 == "REPLICATE"
+    true
   end
 end
 -%>
