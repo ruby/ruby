@@ -138,6 +138,13 @@ Note: We're only listing outstanding class updates.
     * `MatchData#integer_at` is added.  It converts the matched substring to
       integer and return the result.  [[Feature #21932]]
 
+* Method, UnboundMethod, Proc
+
+    * `Method#source_range`, `UnboundMethod#source_range` and
+      `Proc#source_range` are added.  [[Feature #21998]]
+    * `Method#syntax_tree`, `UnboundMethod#syntax_tree` and
+      `Proc#syntax_tree` are added.  [[Feature #21795]]
+
 * Module
 
     * `Module#descendants` is added.  It returns an array of classes and
@@ -231,6 +238,7 @@ Note: We're only listing outstanding class updates.
     * `Thread::Backtrace::Location#source_range` is added. It returns a
       `Ruby::SourceRange` for the Ruby expression associated with the frame.
       [[Feature #22212]]
+    * `Thread::Backtrace::Location#syntax_tree` is added.  [[Feature #21795]]
 
 ## Stdlib updates
 
@@ -870,6 +878,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #21768]: https://bugs.ruby-lang.org/issues/21768
 [Feature #21781]: https://bugs.ruby-lang.org/issues/21781
 [Feature #21785]: https://bugs.ruby-lang.org/issues/21785
+[Feature #21795]: https://bugs.ruby-lang.org/issues/21795
 [Feature #21796]: https://bugs.ruby-lang.org/issues/21796
 [Feature #21835]: https://bugs.ruby-lang.org/issues/21835
 [Feature #21853]: https://bugs.ruby-lang.org/issues/21853
@@ -877,6 +886,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #21932]: https://bugs.ruby-lang.org/issues/21932
 [Feature #21951]: https://bugs.ruby-lang.org/issues/21951
 [Feature #21981]: https://bugs.ruby-lang.org/issues/21981
+[Feature #21998]: https://bugs.ruby-lang.org/issues/21998
 [Feature #22010]: https://bugs.ruby-lang.org/issues/22010
 [Feature #22097]: https://bugs.ruby-lang.org/issues/22097
 [Feature #22118]: https://bugs.ruby-lang.org/issues/22118
