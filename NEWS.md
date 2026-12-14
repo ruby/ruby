@@ -189,6 +189,7 @@ Note: We're only listing outstanding class updates.
       receiver but with the refinements activated by the given modules
       in effect inside its body, without affecting the original `Proc`.
       [[Feature #22097]]
+      It can be called with no arguments and chained.  [[Feature #22213]]
     * `Proc#ruby2_keywords` is deprecated and will be removed in Ruby 4.4.
       [[Feature #22205]]
 
@@ -1011,6 +1012,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22185]: https://bugs.ruby-lang.org/issues/22185
 [Feature #22205]: https://bugs.ruby-lang.org/issues/22205
 [Feature #22212]: https://bugs.ruby-lang.org/issues/22212
+[Feature #22213]: https://bugs.ruby-lang.org/issues/22213
 [Feature #22222]: https://bugs.ruby-lang.org/issues/22222
 [Feature #22226]: https://bugs.ruby-lang.org/issues/22226
 [Feature #22232]: https://bugs.ruby-lang.org/issues/22232
