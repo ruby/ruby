@@ -303,6 +303,14 @@ mentioned below.
     Copyright (C) 2001-2002:: International Business Machines
                               Corporation and others.  All Rights Reserved.
 
+[naraku]
+
+  These files are imported from Naraku (https://github.com/makenowjust/naraku)
+  and licensed under the BSD license in naraku/LICENSE.  The notices of the
+  works and the data that they are derived from, including the Unicode
+  Character Database and the mapping tables of the charsets, are in
+  naraku/COPYRIGHT.
+
 
 [configure]
 
