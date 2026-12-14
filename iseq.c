@@ -427,17 +427,17 @@ rb_iseq_mark_and_move_each_body_value(const struct rb_gc_mark_ctx *ctx, const rb
 
     if (body->is_entries) {
         // IVC entries hold no references
-        ICVARC icvarcs = ISEQ_IS_ICVARC_ENTRIES(body);
-        for (unsigned int i = 0; i < body->icvarc_size; i++) {
-            if (icvarcs[i].entry) {
-                rb_gc_mark_and_move_ctx(ctx, (VALUE *)&icvarcs[i].entry);
-            }
-        }
-
         IC ics = ISEQ_IS_IC_ENTRIES(body);
         for (unsigned int i = 0; i < body->ic_size; i++) {
             if (ics[i].entry) {
                 rb_gc_mark_and_move_ptr_ctx(ctx, &ics[i].entry);
+            }
+        }
+
+        ICVARC icvarcs = ISEQ_IS_ICVARC_ENTRIES(body);
+        for (unsigned int i = 0; i < body->icvarc_size; i++) {
+            if (icvarcs[i].entry) {
+                rb_gc_mark_and_move_ctx(ctx, (VALUE *)&icvarcs[i].entry);
             }
         }
     }

@@ -350,17 +350,18 @@ typedef uintptr_t iseq_bits_t;
 
 #define ISEQ_IS_SIZE(body) (body->ic_size + body->ivc_size + body->icvarc_size)
 
-/* [ TS_IVC | TS_ICVARC | TS_IC ], each kind packed at its own entry size.
- * IVC goes first as it is the only kind that may need 8B alignment on 32-bit. */
+/* [ TS_IVC | TS_IC | TS_ICVARC ], each kind packed at its own entry size.
+ * IVC goes first as it is the only kind that may need 8B alignment on 32-bit.
+ * ICVARC goes last as it is rare: no other kind's offset depends on its count. */
 #define ISEQ_IS_IVC_ENTRIES(body) ((struct iseq_inline_iv_cache_entry *)(body)->is_entries)
-#define ISEQ_IS_ICVARC_ENTRIES(body) \
-    ((struct iseq_inline_cvar_cache_entry *)(ISEQ_IS_IVC_ENTRIES(body) + (body)->ivc_size))
 #define ISEQ_IS_IC_ENTRIES(body) \
-    ((struct iseq_inline_constant_cache *)(ISEQ_IS_ICVARC_ENTRIES(body) + (body)->icvarc_size))
+    ((struct iseq_inline_constant_cache *)(ISEQ_IS_IVC_ENTRIES(body) + (body)->ivc_size))
+#define ISEQ_IS_ICVARC_ENTRIES(body) \
+    ((struct iseq_inline_cvar_cache_entry *)(ISEQ_IS_IC_ENTRIES(body) + (body)->ic_size))
 #define ISEQ_IS_BYTESIZE(body) \
     ((body)->ivc_size * sizeof(struct iseq_inline_iv_cache_entry) + \
-     (body)->icvarc_size * sizeof(struct iseq_inline_cvar_cache_entry) + \
-     (body)->ic_size * sizeof(struct iseq_inline_constant_cache))
+     (body)->ic_size * sizeof(struct iseq_inline_constant_cache) + \
+     (body)->icvarc_size * sizeof(struct iseq_inline_cvar_cache_entry))
 
 /* instruction sequence type */
 enum rb_iseq_type {
@@ -632,7 +633,7 @@ struct rb_iseq_constant_body {
     /* catch table */
     struct iseq_catch_table *catch_table;
 
-    void *is_entries; /* [ TS_IVC | TS_ICVARC | TS_IC ], see ISEQ_IS_IVC_ENTRIES() */
+    void *is_entries; /* [ TS_IVC | TS_IC | TS_ICVARC ], see ISEQ_IS_IVC_ENTRIES() */
     struct rb_call_data *call_data; //struct rb_call_data calls[ci_size];
 
     struct rb_iseq_variable *variable;
