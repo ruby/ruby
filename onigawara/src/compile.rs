@@ -132,6 +132,8 @@ pub struct Regex {
     pub char_loops: Vec<u64>,
     /// Offset of X in a program matching just X+, or zero.
     pub(crate) char_plus: usize,
+    pub(crate) predicate: Option<Box<[crate::exec::PredicateStep]>>,
+    pub(crate) reads_captures: bool,
     pub(crate) depends_on_start: bool,
     pub num_mem: i32,
     pub num_repeat: i32,
@@ -198,6 +200,7 @@ pub fn compile(
     let pr = parse_make_tree(pattern, option, case_fold_flag, enc, stack_limit, spare.parse, warner)
         .map_err(|(code, par)| CompileError { code, par })?;
     let mut c = Compiler {
+        reads_captures: false,
         depends_on_start: false,
         num_mem: pr.env.num_mem,
         ast: pr.ast,
@@ -274,6 +277,7 @@ impl Default for OptResult {
 
 struct Compiler {
     depends_on_start: bool,
+    reads_captures: bool,
     ast: Ast,
     env: ScanEnv,
     names: NameTable,
@@ -407,11 +411,13 @@ impl Compiler {
                 }
             }
         }
-        Regex {
+        let mut reg = Regex {
+            predicate: None,
             program,
             cache_plan: std::sync::OnceLock::new(),
             char_loops,
             char_plus,
+            reads_captures: self.reads_captures,
             depends_on_start: self.depends_on_start,
             num_mem: self.num_mem,
             num_repeat: self.num_repeat,
@@ -437,7 +443,9 @@ impl Compiler {
             map: self.opt.map,
             dmin: self.opt.dmin,
             dmax: self.opt.dmax,
-        }
+        };
+        reg.predicate = crate::exec::predicate_steps(&reg);
+        reg
     }
 
 // ---- small accessors ----
@@ -1911,7 +1919,10 @@ fn check_stack(&self) -> R<()> {
         if self.p.len() > MAX_COMPILED_PROGRAM_SIZE {
             return Err(ONIGERR_TOO_BIG_COMPILED_PROGRAM);
         }
+        // The empty-loop check may compare captures from adjacent iterations.
         self.depends_on_start |= matches!(op, OP_BEGIN_POSITION | OP_KEEP);
+        self.reads_captures |= matches!(op, OP_BACKREF1..=OP_BACKREF_WITH_LEVEL | OP_CONDITION | OP_CALL
+            | OP_NULL_CHECK_END_MEMST | OP_NULL_CHECK_END_MEMST_PUSH);
         self.add_bytes(&[op])
     }
 

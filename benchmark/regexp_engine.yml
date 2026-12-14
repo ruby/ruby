@@ -34,6 +34,8 @@ benchmark:
   compile: patterns.each { |p| Regexp.new(p) }
   lookaround: text.scan(/(?<=a )\w+(?= g)/)
   match_cache: cached =~ /^(a|a)*$/
+  predicate: phones.each { |s| s.match?(/\A(\d+)-(\d+)\z/) }
+  match_capture: phones.each { |s| s.match(/\A(\d+)-(\d+)\z/) }
   scan_memo: memo.scan(re)
   gsub_memo: memo.gsub(re, "x")
   compile_class: 100.times { Regexp.new("[\\p{Greek}\\p{Han}\\p{Ll}]+") }

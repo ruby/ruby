@@ -795,8 +795,7 @@ impl Vm<'_, '_, '_> {
 
     #[inline]
     fn bitset_at(&self, p: usize, c: u8) -> bool {
-        let w = self.prog.u32(p + (c as usize / 32) * 4);
-        w & (1u32 << (c as u32 % 32)) != 0
+        self.prog.bitset_at(p, c)
     }
 
     /// `onig_is_in_code_range` over the `BBuf` layout of the operand `ranges`.
@@ -1540,7 +1539,7 @@ impl Vm<'_, '_, '_> {
     /// `match_at`: match data(str - end) from position (sstart).
     /// if sstart == str then set sprev to NULL.
     /// Returns the length of the match, if any.
-    fn run(&mut self, sstart: Pos, sprev_in: Pos, region: &mut Option<Region<'_>>) -> VmResult<Option<isize>> {
+    fn run<const PREDICATE: bool>(&mut self, sstart: Pos, sprev_in: Pos, region: &mut Option<Region<'_>>) -> VmResult<Option<isize>> {
         let option = self.option;
         let mut p: usize = 0;
         let mut s: Pos = sstart;
@@ -1604,6 +1603,9 @@ impl Vm<'_, '_, '_> {
                 match op {
                     OP_END => {
                         let n = s - sstart;
+                        if PREDICATE {
+                            return Ok(Some(n));
+                        }
                         let mut record = n > best_len;
                         if record && is_find_longest(option) {
                             if n > self.msa.best_len {
@@ -2018,6 +2020,11 @@ impl Vm<'_, '_, '_> {
                         Flow::Jump
                     }
 
+                    OP_MEMORY_START..=OP_MEMORY_END_REC if PREDICATE => {
+                        p += SIZE_MEMNUM as usize;
+                        Flow::Jump
+                    }
+
                     OP_MEMORY_START_PUSH => {
                         let mem = self.get_memnum(&mut p);
                         self.push_mem_start(mem, s)?;
@@ -2064,6 +2071,10 @@ impl Vm<'_, '_, '_> {
                             if bit_status_at(self.reg.bt_mem_start, mem) { k as isize } else { self.stk[k].w[1] };
                         self.push(STK_MEM_END_MARK, mem, [0; 4])?;
                         Flow::Jump
+                    }
+
+                    OP_BACKREF1..=OP_BACKREF_WITH_LEVEL | OP_CONDITION | OP_CALL if PREDICATE => {
+                        unreachable!("predicate program reads captures")
                     }
 
                     OP_BACKREF1 | OP_BACKREF2 | OP_BACKREFN | OP_BACKREFN_IC => {
@@ -2547,6 +2558,135 @@ pub(crate) fn is_char_plus(program: &[u8], push: usize) -> bool {
         || (push == SIZE_OP_JUMP as usize && prog.u8(0) == OP_JUMP && prog.i32(1) == SIZE_OP_PUSH as i32)
 }
 
+impl Reader<'_> {
+    #[inline]
+    fn bitset_at(self, p: usize, c: u8) -> bool {
+        let w = self.u32(p + (c as usize / 32) * 4);
+        w & (1u32 << (c as u32 % 32)) != 0
+    }
+}
+
+// Straight-line, fully anchored byte patterns need neither a VM stack
+// nor capture registers. Operands remain in the immutable program.
+#[derive(Clone, Debug)]
+pub(crate) enum PredicateStep {
+    Literal(usize, usize),
+    Class { at: usize, count: usize },
+    Run { at: usize, peek: Option<u8> },
+}
+
+pub(crate) fn predicate_steps(reg: &Regex) -> Option<Box<[PredicateStep]>> {
+    if reg.program.first() != Some(&OP_BEGIN_BUF) || !reg.enc.is_single_byte()
+        || reg.reads_captures || is_find_condition(reg.options)
+    {
+        return None;
+    }
+    let prog = Reader { p: &reg.program };
+    let mut steps = Vec::new();
+    let mut p = 1;
+    while steps.len() < 64 {
+        let op = prog.u8(p);
+        p += 1;
+        match op {
+            OP_END_BUF if prog.u8(p) == OP_END => return Some(steps.into_boxed_slice()),
+            OP_MEMORY_START..=OP_MEMORY_END_REC => p += SIZE_MEMNUM as usize,
+            OP_PUSH_STOP_BT | OP_POP_STOP_BT => {}
+            OP_EXACT1..=OP_EXACT5 | OP_EXACTN => {
+                let n = if op == OP_EXACTN {
+                    p += 4;
+                    usize::try_from(prog.i32(p - 4)).ok()?
+                } else {
+                    usize::from(op - OP_EXACT1 + 1)
+                };
+                steps.push(PredicateStep::Literal(p, n));
+                p += n;
+            }
+            OP_CCLASS | OP_CCLASS_NOT => {
+                steps.push(PredicateStep::Class { at: p, count: 1 });
+                p += SIZE_BITSET as usize;
+            }
+            OP_REPEAT => {
+                let id = prog.i16(p);
+                let range = reg.repeat_range.get(usize::try_from(id).ok()?)?;
+                let target = Vm::jump_target(p + 6, prog.i32(p + 2));
+                p += 6;
+                let inc = p + 1 + SIZE_BITSET as usize;
+                if range.lower != range.upper || range.lower < 1
+                    || !matches!(prog.u8(p), OP_CCLASS | OP_CCLASS_NOT)
+                    || target != inc + SIZE_OP_REPEAT_INC as usize
+                    || prog.u8(inc) != OP_REPEAT_INC || prog.i16(inc + 1) != id
+                {
+                    return None;
+                }
+                steps.push(PredicateStep::Class { at: p + 1, count: range.lower as usize });
+                p = target;
+            }
+            OP_PUSH | OP_PUSH_IF_PEEK_NEXT => {
+                let push = p - 1;
+                let peek = (op == OP_PUSH_IF_PEEK_NEXT).then(|| prog.u8(p + 4));
+                let x = p + 4 + usize::from(peek.is_some());
+                let target = Vm::jump_target(x, prog.i32(p));
+                let jump = x + 1 + SIZE_BITSET as usize;
+                if !matches!(prog.u8(x), OP_CCLASS | OP_CCLASS_NOT)
+                    || target != jump + SIZE_OP_JUMP as usize || prog.u8(jump) != OP_JUMP
+                    || Vm::jump_target(target, prog.i32(jump + 1)) != push
+                {
+                    return None;
+                }
+                // Only one exit can succeed, either at the first delimiter
+                // outside the class or at the end of the subject.
+                if let Some(c) = peek {
+                    if prog.bitset_at(x + 1, c) == (prog.u8(x) == OP_CCLASS) {
+                        return None;
+                    }
+                } else {
+                    let mut tail = target;
+                    while matches!(prog.u8(tail), OP_MEMORY_END | OP_MEMORY_END_PUSH) {
+                        tail += SIZE_OP_MEMORY_END as usize;
+                    }
+                    if prog.u8(tail) != OP_END_BUF {
+                        return None;
+                    }
+                }
+                steps.push(PredicateStep::Run { at: x + 1, peek });
+                p = target;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn test_predicate(reg: &Regex, steps: &[PredicateStep], mut input: &[u8]) -> bool {
+    let prog = Reader { p: &reg.program };
+    for step in steps {
+        match *step {
+            PredicateStep::Literal(at, n) => {
+                let Some(rest) = input.strip_prefix(prog.bytes(at, n)) else { return false };
+                input = rest;
+            }
+            PredicateStep::Class { at, count } => {
+                let Some((prefix, rest)) = input.split_at_checked(count) else { return false };
+                let want = prog.u8(at - 1) == OP_CCLASS;
+                if prefix.iter().any(|&c| prog.bitset_at(at, c) != want) {
+                    return false;
+                }
+                input = rest;
+            }
+            PredicateStep::Run { at, peek } => {
+                let want = prog.u8(at - 1) == OP_CCLASS;
+                while input.first().is_some_and(|&c| prog.bitset_at(at, c) == want) {
+                    input = &input[1..];
+                }
+                if peek.is_some() && input.first().copied() != peek {
+                    return false;
+                }
+            }
+        }
+    }
+    input.is_empty()
+}
+
 /// The memory numbers in a backref operand.
 fn memnums(mems: &[u8]) -> impl Iterator<Item = i32> + '_ {
     mems.chunks_exact(2).map(|m| i32::from(i16::from_ne_bytes([m[0], m[1]])))
@@ -2603,10 +2743,13 @@ impl<'a, 'm, 'c> Vm<'a, 'm, 'c> {
     fn match_at(&mut self, sstart: usize, sprev: Option<usize>, region: &mut Option<Region<'_>>) -> VmResult<Option<isize>> {
         let n_mem = self.reg.num_mem as usize + 1; /* ADD_NUMMEM: #0 is the whole pattern for \g<0> */
         refill(self.repeat_stk, self.reg.num_repeat as usize);
+        if region.is_none() && !self.reg.reads_captures && !is_find_condition(self.option) {
+            return self.run::<true>(pos(sstart), sprev.map_or(NULL_POS, pos), region);
+        }
         refill(self.mem_start_stk, n_mem);
         refill(self.mem_end_stk, n_mem);
         let _ = self.plen;
-        self.run(pos(sstart), sprev.map_or(NULL_POS, pos), region)
+        self.run::<false>(pos(sstart), sprev.map_or(NULL_POS, pos), region)
     }
 }
 
@@ -3241,6 +3384,13 @@ pub fn search(
         return ONIG_MISMATCH as isize;
     };
     let mut range = usize::try_from(range).map_or(0, |r| r.min(end));
+
+    // Stay below the VM's interrupt interval, including loop exits.
+    if let Some(steps) = &reg.predicate {
+        if region.is_none() && option == 0 && start == 0 && range == end && end + steps.len() < 128 {
+            return if test_predicate(reg, steps, sb) { 0 } else { ONIG_MISMATCH as isize };
+        }
+    }
 
     /* anchor optimize: resume search range */
     if reg.anchor != 0 && end > 0 {

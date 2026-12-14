@@ -1084,6 +1084,24 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_match_p_with_captures
+    patterns = [
+      /\A([a-z]+)-(\d{3})\z/, /\A([^0-9]*)[0-9]+\z/, /\A([a-z]*)a\z/,
+      /\A([a-z]*+)a\z/, /\A(a?)(?(1)b|a)\z/, /\A(a+)\1\z/,
+      /\A(?<letter>[a-z])\g<letter>\z/, /\A((a?)*)*\z/,
+      /\A(?:(a?)|b)*c\z/, /\A(\u3042+)-(\d+)\z/u,
+    ]
+    ["", "a", "aa", "ab", "abc", "aaa", "abc-123", "-123", "abc-12", "abc-1234",
+     "a" * 128, "\u3042-12"].each do |str|
+      patterns.each do |re|
+        expected = re.match(str)
+        assert_equal(!expected.nil?, re.match?(str), [re, str].inspect)
+        assert_same(expected, $~)
+        assert_equal(false, re.match?(str, 1))
+      end
+    end
+  end
+
   def test_match_p
     /backref/ =~ 'backref'
     # must match here, but not in a separate method, e.g., assert_send,
