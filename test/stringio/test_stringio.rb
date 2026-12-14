@@ -659,6 +659,17 @@ class TestStringIO < Test::Unit::TestCase
     f.close unless f.closed?
   end
 
+  def test_seek_symbol_whence
+    stringio = StringIO.new("1234")
+    stringio.seek(1, :SET)
+    assert_equal(1, stringio.pos)
+    stringio.seek(1, :CUR)
+    assert_equal(2, stringio.pos)
+    stringio.seek(-1, :END)
+    assert_equal(3, stringio.pos)
+    assert_raise(TypeError) {stringio.seek(0, :UNKNOWN)}
+  end
+
   def test_each_byte
     f = StringIO.new("1234")
     a = []
