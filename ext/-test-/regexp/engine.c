@@ -1,13 +1,12 @@
-/* Compares the compiled form of a pattern between Onigmo and the Rust
- * engine. Both engines receive the same bytes; Ruby's own preprocessing of
+/* Compares the compiled form of a pattern between Onigmo and Onigawara. Both engines receive the same bytes; Ruby's own preprocessing of
  * Regexp sources is not involved. */
 
 #include "ruby/ruby.h"
 #include "ruby/encoding.h"
 #include "ruby/onigmo.h"
 #include "internal/re.h"
-#if USE_RUST_REGEXP
-# include "internal/regexp_rust.h"
+#if USE_ONIGAWARA
+# include "internal/onigawara.h"
 #endif
 
 struct compiled_info {
@@ -108,35 +107,35 @@ compile_onigmo(VALUE src, unsigned int options, rb_encoding *enc)
     return h;
 }
 
-#if USE_RUST_REGEXP
+#if USE_ONIGAWARA
 static VALUE
-compile_rust(VALUE src, unsigned int options, rb_encoding *enc)
+compile_onigawara(VALUE src, unsigned int options, rb_encoding *enc)
 {
     static int inited;
     if (!inited) {
-        rb_regexp_rust_init(ONIG_ENCODING_ASCII);
+        rb_onigawara_init(ONIG_ENCODING_ASCII);
         inited = 1;
     }
-    rb_regexp_rust_t *h;
+    rb_onigawara_t *h;
     struct rb_regexp_compile_result res;
     int flags = RB_REGEXP_WARN_ENABLED | (RTEST(ruby_verbose) ? RB_REGEXP_WARN_VERBOSE : 0);
-    int r = rb_regexp_rust_compile((const unsigned char *)RSTRING_PTR(src), RSTRING_LEN(src),
+    int r = rb_onigawara_compile((const unsigned char *)RSTRING_PTR(src), RSTRING_LEN(src),
                                    options, enc, flags, 0, &h, &res);
     /* Emitted only after the engine returned: rb_warn may raise. */
     for (size_t i = 0; i < res.warnings_len; i += strlen((char *)res.warnings + i) + 1) {
         rb_warn("%s", (char *)res.warnings + i);
     }
-    rb_regexp_rust_free_bytes(res.warnings, res.warnings_len);
+    rb_onigawara_free_bytes(res.warnings, res.warnings_len);
     if (r == RB_REGEXP_PANICKED) {
         char msg[256];
-        rb_regexp_rust_take_panic_message(msg, sizeof(msg));
+        rb_onigawara_take_panic_message(msg, sizeof(msg));
         rb_raise(rb_eRegexpError, "[BUG] regexp engine panic: %s", msg);
     }
     if (r) {
         return rb_ary_new_from_args(3, ID2SYM(rb_intern("error")), INT2NUM(r), rb_str_new_cstr((char *)res.message));
     }
-    struct rb_regexp_rust_info ri;
-    rb_regexp_rust_info(h, &ri);
+    struct rb_onigawara_info ri;
+    rb_onigawara_info(h, &ri);
     struct compiled_info ci = {
         ri.num_mem, ri.num_repeat, ri.num_null_check, ri.num_call,
         ri.capture_history, ri.bt_mem_start, ri.bt_mem_end,
@@ -147,19 +146,19 @@ compile_rust(VALUE src, unsigned int options, rb_encoding *enc)
         ri.repeat_range, ri.repeat_range_len,
     };
     VALUE names = rb_ary_new();
-    size_t n = rb_regexp_rust_name_count(h);
+    size_t n = rb_onigawara_name_count(h);
     for (size_t i = 0; i < n; i++) {
         const unsigned char *name;
         size_t len;
         int ngroups;
         const int *groups;
-        rb_regexp_rust_name_at(h, i, &name, &len, &ngroups, &groups);
+        rb_onigawara_name_at(h, i, &name, &len, &ngroups, &groups);
         VALUE g = rb_ary_new();
         for (int j = 0; j < ngroups; j++) rb_ary_push(g, INT2NUM(groups[j]));
         rb_ary_push(names, rb_assoc_new(rb_str_new((const char *)name, (long)len), g));
     }
     VALUE hash = info_to_hash(&ci, names);
-    rb_regexp_rust_free(h);
+    rb_onigawara_free(h);
     return hash;
 }
 #endif
@@ -181,23 +180,23 @@ bug_reg_compile_info(int argc, VALUE *argv, VALUE self)
     if (engine == ID2SYM(rb_intern("onigmo"))) {
         return compile_onigmo(src, options, enc);
     }
-#if USE_RUST_REGEXP
-    if (engine == ID2SYM(rb_intern("rust"))) {
-        return compile_rust(src, options, enc);
+#if USE_ONIGAWARA
+    if (engine == ID2SYM(rb_intern("onigawara"))) {
+        return compile_onigawara(src, options, enc);
     }
 #endif
     rb_raise(rb_eArgError, "unknown or unavailable regexp engine: %"PRIsVALUE, engine);
 }
 
 static VALUE
-bug_reg_rust_available_p(VALUE self)
+bug_reg_onigawara_available_p(VALUE self)
 {
-    return USE_RUST_REGEXP ? Qtrue : Qfalse;
+    return USE_ONIGAWARA ? Qtrue : Qfalse;
 }
 
 void
 Init_engine(VALUE klass)
 {
     rb_define_singleton_method(klass, "compile_info", bug_reg_compile_info, -1);
-    rb_define_singleton_method(klass, "rust_available?", bug_reg_rust_available_p, 0);
+    rb_define_singleton_method(klass, "onigawara_available?", bug_reg_onigawara_available_p, 0);
 }

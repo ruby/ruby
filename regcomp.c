@@ -5688,9 +5688,9 @@ print_optimize_info(FILE* f, regex_t* reg)
 extern void
 onig_free_body(regex_t* reg)
 {
-#if USE_RUST_REGEXP
-  if (IS_NOT_NULL(reg) && RB_REG_RUST_P(reg)) {
-    rb_reg_rust_free_body(reg);
+#if USE_ONIGAWARA
+  if (IS_NOT_NULL(reg) && RB_REG_ONIGAWARA_P(reg)) {
+    rb_reg_onigawara_free_body(reg);
     return;
   }
 #endif
@@ -5728,9 +5728,9 @@ dup_copy(const void *ptr, size_t size)
 extern int
 onig_reg_copy_body(regex_t* nreg, regex_t* oreg)
 {
-#if USE_RUST_REGEXP
-  if (IS_NOT_NULL(oreg) && RB_REG_RUST_P(oreg))
-    return rb_reg_rust_copy_body(nreg, oreg);
+#if USE_ONIGAWARA
+  if (IS_NOT_NULL(oreg) && RB_REG_ONIGAWARA_P(oreg))
+    return rb_reg_onigawara_copy_body(nreg, oreg);
 #endif
   if (IS_NOT_NULL(oreg)) {
     *nreg = *oreg;
@@ -5800,8 +5800,8 @@ onig_memsize(const regex_t *reg)
 {
     size_t size = sizeof(regex_t);
     if (IS_NULL(reg)) return 0;
-#if USE_RUST_REGEXP
-    if (RB_REG_RUST_P(reg)) return rb_reg_rust_memsize(reg);
+#if USE_ONIGAWARA
+    if (RB_REG_ONIGAWARA_P(reg)) return rb_reg_onigawara_memsize(reg);
 #endif
     if (IS_NOT_NULL(reg->p))                size += reg->alloc;
     if (IS_NOT_NULL(reg->exact))            size += reg->exact_end - reg->exact;
@@ -5877,8 +5877,8 @@ onig_compile(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
     einfo->par_end = (UChar* )NULL;
   }
 
-#if USE_RUST_REGEXP
-  if (rb_reg_rust_compile_hook(reg, pattern, pattern_end, einfo, sourcefile, sourceline, &r))
+#if USE_ONIGAWARA
+  if (rb_reg_onigawara_compile_hook(reg, pattern, pattern_end, einfo, sourcefile, sourceline, &r))
     return r;
 #endif
 

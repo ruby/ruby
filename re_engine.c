@@ -1,5 +1,4 @@
-// Glue between Regexp (re.c) and the regexp engines: Onigmo and the Rust
-// engine in regexp/. Selecting the engine and calling into Rust happen here.
+// Glue between Regexp (re.c) and the regexp engines: Onigmo and Onigawara. Selecting the engine and calling into Rust happen here.
 
 #include "internal.h"
 #include "internal/re.h"
@@ -8,8 +7,8 @@
 # define RB_DEFAULT_REGEXP_ENGINE RB_REGEXP_ENGINE_ONIGMO
 #endif
 
-#if USE_RUST_REGEXP
-# include "internal/regexp_rust.h"
+#if USE_ONIGAWARA
+# include "internal/onigawara.h"
 #endif
 
 static rb_regexp_engine_t default_engine = RB_DEFAULT_REGEXP_ENGINE;
@@ -27,13 +26,13 @@ rb_reg_default_engine_set(rb_regexp_engine_t engine)
     switch (engine) {
       case RB_REGEXP_ENGINE_ONIGMO:
         break;
-      case RB_REGEXP_ENGINE_RUST:
-#if USE_RUST_REGEXP
-        if (rb_regexp_rust_abi_version() != RB_REGEXP_RUST_ABI_VERSION) {
+      case RB_REGEXP_ENGINE_ONIGAWARA:
+#if USE_ONIGAWARA
+        if (rb_onigawara_abi_version() != RB_ONIGAWARA_ABI_VERSION) {
             rb_bug("regexp engine ABI mismatch: %u != %u",
-                   rb_regexp_rust_abi_version(), RB_REGEXP_RUST_ABI_VERSION);
+                   rb_onigawara_abi_version(), RB_ONIGAWARA_ABI_VERSION);
         }
-        rb_regexp_rust_init(ONIG_ENCODING_ASCII);
+        rb_onigawara_init(ONIG_ENCODING_ASCII);
         break;
 #else
         return false;
@@ -45,20 +44,20 @@ rb_reg_default_engine_set(rb_regexp_engine_t engine)
     return true;
 }
 
-#if USE_RUST_REGEXP
+#if USE_ONIGAWARA
 #include "hrtime.h"
 #include "regint.h"
 #include "vm_core.h"
 
-#define RUST_HANDLE(reg) ((rb_regexp_rust_t *)(reg)->reserved1)
+#define ONIGAWARA_HANDLE(reg) ((rb_onigawara_t *)(reg)->reserved1)
 
-NORETURN(static void rust_panicked(void));
+NORETURN(static void onigawara_panicked(void));
 
 static void
-rust_panicked(void)
+onigawara_panicked(void)
 {
     char msg[256] = "";
-    rb_regexp_rust_take_panic_message(msg, sizeof(msg));
+    rb_onigawara_take_panic_message(msg, sizeof(msg));
 #if RUBY_DEBUG
     rb_bug("regexp engine panic: %s", msg);
 #else
@@ -81,7 +80,7 @@ emit_warnings(unsigned char *warnings, size_t len, const char *sourcefile, int s
  * Ruby's own overflow handling. 0 disables the check.
  */
 static uintptr_t
-rust_stack_limit(void)
+onigawara_stack_limit(void)
 {
 #if defined(STACK_GROW_DIRECTION) && STACK_GROW_DIRECTION < 0
     const rb_execution_context_t *ec = GET_EC();
@@ -98,26 +97,26 @@ rust_stack_limit(void)
 }
 
 /*
- * Called at the top of onig_compile_ruby. Compiles with the Rust engine when
+ * Called at the top of onig_compile_ruby. Compiles with Onigawara when
  * it is the default and the pattern uses the Ruby syntax and case folding,
  * filling the regex_t header. Returns false to let Onigmo compile.
  */
 int
-rb_reg_rust_compile_hook(regex_t *reg, const UChar *pattern, const UChar *pattern_end,
+rb_reg_onigawara_compile_hook(regex_t *reg, const UChar *pattern, const UChar *pattern_end,
                          OnigErrorInfo *einfo, const char *sourcefile, int sourceline, int *result)
 {
-    if (!rb_reg_rust_engine_p()) return 0;
+    if (!rb_reg_onigawara_engine_p()) return 0;
     if (reg->syntax != ONIG_SYNTAX_RUBY || reg->case_fold_flag != ONIGENC_CASE_FOLD_DEFAULT) return 0;
 
-    rb_regexp_rust_t *h;
+    rb_onigawara_t *h;
     struct rb_regexp_compile_result res;
     int flags = RB_REGEXP_WARN_ENABLED | (RTEST(ruby_verbose) ? RB_REGEXP_WARN_VERBOSE : 0);
-    int r = rb_regexp_rust_compile(pattern, pattern_end - pattern, reg->options, reg->enc, flags,
-                                   rust_stack_limit(), &h, &res);
+    int r = rb_onigawara_compile(pattern, pattern_end - pattern, reg->options, reg->enc, flags,
+                                   onigawara_stack_limit(), &h, &res);
 
     if (r == 0) {
-        struct rb_regexp_rust_header hd;
-        rb_regexp_rust_header(h, &hd);
+        struct rb_onigawara_header hd;
+        rb_onigawara_header(h, &hd);
         reg->options = hd.options;
         reg->num_mem = hd.num_mem;
         reg->case_fold_flag = hd.case_fold_flag;
@@ -134,13 +133,13 @@ rb_reg_rust_compile_hook(regex_t *reg, const UChar *pattern, const UChar *patter
         unsigned char *w = res.warnings;
         size_t wl = res.warnings_len;
         VALUE buf = rb_str_new((const char *)w, (long)wl);
-        rb_regexp_rust_free_bytes(w, wl);
+        rb_onigawara_free_bytes(w, wl);
         emit_warnings((unsigned char *)RSTRING_PTR(buf), wl, sourcefile, sourceline);
         RB_GC_GUARD(buf);
     }
     if (r == RB_REGEXP_PANICKED || r == RB_REGEXP_STACK_OVERFLOW) {
-        rb_reg_rust_leave();
-        if (r == RB_REGEXP_PANICKED) rust_panicked();
+        rb_reg_onigawara_leave();
+        if (r == RB_REGEXP_PANICKED) onigawara_panicked();
         rb_raise(rb_eSysStackError, "stack level too deep");
     }
 
@@ -148,98 +147,98 @@ rb_reg_rust_compile_hook(regex_t *reg, const UChar *pattern, const UChar *patter
     return 1;
 }
 
-struct rust_check_data {
+struct onigawara_check_data {
     regex_t *reg;
     rb_hrtime_t end_time;
     int state;
 };
 
-/* CHECK_INTERRUPT_IN_MATCH_AT for the Rust engine: never longjmps. */
+/* CHECK_INTERRUPT_IN_MATCH_AT for Onigawara: never longjmps. */
 static int
-rust_check(void *data)
+onigawara_check(void *data)
 {
-    struct rust_check_data *d = data;
+    struct onigawara_check_data *d = data;
     if (rb_reg_timeout_p(d->reg, &d->end_time)) return ONIGERR_TIMEOUT;
-    d->state = rb_reg_rust_check_ints();
+    d->state = rb_reg_onigawara_check_ints();
     return d->state ? RB_REGEXP_INTERRUPTED : 0;
 }
 
-/* The Rust engine has returned; now it is safe to longjmp. */
+/* Onigawara has returned; now it is safe to longjmp. */
 static OnigPosition
-rust_result(OnigPosition r, struct rust_check_data *d)
+onigawara_result(OnigPosition r, struct onigawara_check_data *d)
 {
-    if (r == RB_REGEXP_INTERRUPTED) return rb_reg_rust_interrupted(d->state);
-    if (r == RB_REGEXP_PANICKED) rust_panicked();
+    if (r == RB_REGEXP_INTERRUPTED) return rb_reg_onigawara_interrupted(d->state);
+    if (r == RB_REGEXP_PANICKED) onigawara_panicked();
     return r;
 }
 
 OnigPosition
-rb_reg_rust_search(regex_t *reg, const UChar *str, const UChar *end, const UChar *global_pos,
+rb_reg_onigawara_search(regex_t *reg, const UChar *str, const UChar *end, const UChar *global_pos,
                    const UChar *start, const UChar *range, OnigRegion *region, OnigOptionType option)
 {
-    struct rust_check_data d = { reg, 0, 0 };
-    OnigPosition r = rb_regexp_rust_search(RUST_HANDLE(reg), str, end - str,
+    struct onigawara_check_data d = { reg, 0, 0 };
+    OnigPosition r = rb_onigawara_search(ONIGAWARA_HANDLE(reg), str, end - str,
                                            global_pos - str, start - str, range - str,
                                            region ? region->beg : NULL, region ? region->end : NULL,
-                                           region ? region->num_regs : 0, option, rust_check, &d);
-    return rust_result(r, &d);
+                                           region ? region->num_regs : 0, option, onigawara_check, &d);
+    return onigawara_result(r, &d);
 }
 
 OnigPosition
-rb_reg_rust_match(regex_t *reg, const UChar *str, const UChar *end, const UChar *at,
+rb_reg_onigawara_match(regex_t *reg, const UChar *str, const UChar *end, const UChar *at,
                   OnigRegion *region, OnigOptionType option)
 {
-    struct rust_check_data d = { reg, 0, 0 };
-    OnigPosition r = rb_regexp_rust_match(RUST_HANDLE(reg), str, end - str, at - str,
+    struct onigawara_check_data d = { reg, 0, 0 };
+    OnigPosition r = rb_onigawara_match(ONIGAWARA_HANDLE(reg), str, end - str, at - str,
                                           region ? region->beg : NULL, region ? region->end : NULL,
-                                          region ? region->num_regs : 0, option, rust_check, &d);
-    return rust_result(r, &d);
+                                          region ? region->num_regs : 0, option, onigawara_check, &d);
+    return onigawara_result(r, &d);
 }
 
 void
-rb_reg_rust_free_body(regex_t *reg)
+rb_reg_onigawara_free_body(regex_t *reg)
 {
-    rb_regexp_rust_free(RUST_HANDLE(reg));
+    rb_onigawara_free(ONIGAWARA_HANDLE(reg));
     reg->reserved1 = NULL;
 }
 
 size_t
-rb_reg_rust_memsize(const regex_t *reg)
+rb_reg_onigawara_memsize(const regex_t *reg)
 {
-    return sizeof(regex_t) + rb_regexp_rust_memsize(RUST_HANDLE(reg));
+    return sizeof(regex_t) + rb_onigawara_memsize(ONIGAWARA_HANDLE(reg));
 }
 
 int
-rb_reg_rust_copy_body(regex_t *nreg, const regex_t *oreg)
+rb_reg_onigawara_copy_body(regex_t *nreg, const regex_t *oreg)
 {
     *nreg = *oreg;
-    nreg->reserved1 = (int *)rb_regexp_rust_copy(RUST_HANDLE(oreg));
+    nreg->reserved1 = (int *)rb_onigawara_copy(ONIGAWARA_HANDLE(oreg));
     return 0;
 }
 
 int
-rb_reg_rust_linear_time_p(const regex_t *reg)
+rb_reg_onigawara_linear_time_p(const regex_t *reg)
 {
-    return rb_regexp_rust_linear_time_p(RUST_HANDLE(reg));
+    return rb_onigawara_linear_time_p(ONIGAWARA_HANDLE(reg));
 }
 
 int
-rb_reg_rust_number_of_names(const regex_t *reg)
+rb_reg_onigawara_number_of_names(const regex_t *reg)
 {
-    return (int)rb_regexp_rust_name_count(RUST_HANDLE(reg));
+    return (int)rb_onigawara_name_count(ONIGAWARA_HANDLE(reg));
 }
 
 int
-rb_reg_rust_foreach_name(regex_t *reg, int (*func)(const UChar *, const UChar *, int, int *, regex_t *, void *),
+rb_reg_onigawara_foreach_name(regex_t *reg, int (*func)(const UChar *, const UChar *, int, int *, regex_t *, void *),
                          void *arg)
 {
-    size_t n = rb_regexp_rust_name_count(RUST_HANDLE(reg));
+    size_t n = rb_onigawara_name_count(ONIGAWARA_HANDLE(reg));
     for (size_t i = 0; i < n; i++) {
         const unsigned char *name;
         size_t len;
         int ngroups;
         const int *groups;
-        if (!rb_regexp_rust_name_at(RUST_HANDLE(reg), i, &name, &len, &ngroups, &groups)) break;
+        if (!rb_onigawara_name_at(ONIGAWARA_HANDLE(reg), i, &name, &len, &ngroups, &groups)) break;
         int r = func(name, name + len, ngroups, (int *)groups, reg, arg);
         if (r != 0) return r;
     }
@@ -247,10 +246,10 @@ rb_reg_rust_foreach_name(regex_t *reg, int (*func)(const UChar *, const UChar *,
 }
 
 int
-rb_reg_rust_name_to_group_numbers(regex_t *reg, const UChar *name, const UChar *name_end, int **nums)
+rb_reg_onigawara_name_to_group_numbers(regex_t *reg, const UChar *name, const UChar *name_end, int **nums)
 {
     const int *groups;
-    int n = rb_regexp_rust_name_find(RUST_HANDLE(reg), name, name_end - name, &groups);
+    int n = rb_onigawara_name_find(ONIGAWARA_HANDLE(reg), name, name_end - name, &groups);
     if (n == 0) return ONIGERR_UNDEFINED_NAME_REFERENCE;
     *nums = (int *)groups;
     return n;

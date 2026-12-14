@@ -1,4 +1,4 @@
-name: Rust regexp
+name: Onigawara
 on:
   push:
     paths-ignore:
@@ -47,10 +47,10 @@ jobs:
       - run: rustup install 1.85.0 --profile minimal --component clippy
 
       - run: RUST_BACKTRACE=1 cargo +1.85.0 test
-        working-directory: regexp
+        working-directory: onigawara
 
       - run: cargo +1.85.0 clippy --all-targets -- -D warnings
-        working-directory: regexp
+        working-directory: onigawara
 
   make:
     strategy:
@@ -58,18 +58,18 @@ jobs:
         include:
           # The engine as the only Rust crate, built by rustc alone
           - test_task: check
-            configure: "--disable-yjit --disable-zjit --enable-rust-regexp RUSTC='rustc +1.85.0'"
+            configure: "--disable-yjit --disable-zjit --enable-onigawara RUSTC='rustc +1.85.0'"
             remove_cargo: true
           # Combined with YJIT and ZJIT into one static library
           - test_task: check
-            configure: "--enable-yjit --enable-zjit --enable-rust-regexp RUSTC='rustc +1.85.0'"
+            configure: "--enable-yjit --enable-zjit --enable-onigawara RUSTC='rustc +1.85.0'"
             remove_cargo: true
-          # The Rust engine compiles every Regexp
+          # Onigawara compiles every Regexp
           - test_task: check
-            configure: '--disable-yjit --disable-zjit --enable-rust-regexp=dev --with-regexp-engine=rust'
-            run_opts: '--regexp-engine=rust'
-            specopts: '-T --regexp-engine=rust'
-            excludes: '../src/test/.excludes-regexp-rust'
+            configure: '--disable-yjit --disable-zjit --enable-onigawara=dev --with-regexp-engine=onigawara'
+            run_opts: '--regexp-engine=onigawara'
+            specopts: '-T --regexp-engine=onigawara'
+            excludes: '../src/test/.excludes-onigawara'
       fail-fast: false
 
     env:
@@ -120,8 +120,8 @@ jobs:
 
       - run: make
 
-      - name: Check that the Rust engine is selectable
-        run: ./miniruby --regexp-engine=rust -v | grep '+RUST_REGEXP'
+      - name: Check that Onigawara is selectable
+        run: ./miniruby --regexp-engine=onigawara -v | grep '+ONIGAWARA'
 
       - name: make ${{ matrix.test_task }}
         run: make -s ${{ matrix.test_task }} RUN_OPTS="$RUN_OPTS" SPECOPTS="$SPECOPTS"

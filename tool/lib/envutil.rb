@@ -326,7 +326,7 @@ module EnvUtil
 
   def current_regexp_engine
     features = RUBY_DESCRIPTION[%r{\)\K [-+*/%._0-9a-zA-Z\[\] ]*(?=\[[-+*/%._0-9a-zA-Z]+\]\z)}]
-    features&.split&.include?("+RUST_REGEXP") ? "rust" : "onigmo"
+    features&.split&.include?("+ONIGAWARA") ? "onigawara" : "onigmo"
   end
   module_function :current_regexp_engine
 

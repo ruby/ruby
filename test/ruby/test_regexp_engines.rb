@@ -1,7 +1,7 @@
 # frozen_string_literal: false
 require 'test/unit'
 
-# Compares the Rust regexp engine with Onigmo on patterns taken from the
+# Compares Onigawara with Onigmo on patterns taken from the
 # regexp tests themselves.
 class TestRegexpEngines < Test::Unit::TestCase
   SOURCES = %w[
@@ -19,7 +19,7 @@ class TestRegexpEngines < Test::Unit::TestCase
 
   def setup
     require '-test-/regexp'
-    omit "the Rust regexp engine is not built" unless Bug::Regexp.rust_available?
+    omit "Onigawara is not built" unless Bug::Regexp.onigawara_available?
   end
 
   def self.patterns
@@ -41,14 +41,14 @@ class TestRegexpEngines < Test::Unit::TestCase
 
   def compile_both(src, opts)
     onigmo = Bug::Regexp.compile_info(:onigmo, src, opts)
-    rust = Bug::Regexp.compile_info(:rust, src, opts)
-    if onigmo.is_a?(Hash) && rust.is_a?(Hash)
+    onigawara = Bug::Regexp.compile_info(:onigawara, src, opts)
+    if onigmo.is_a?(Hash) && onigawara.is_a?(Hash)
       ignored = MAP_OPTIMIZATIONS.include?(onigmo[:optimize]) ? [] : [:map]
       # Onigmo sets the distances only along with an optimization.
       ignored += [:dmin, :dmax] if onigmo[:optimize] == 0
-      ignored.each { |k| onigmo.delete(k); rust.delete(k) }
+      ignored.each { |k| onigmo.delete(k); onigawara.delete(k) }
     end
-    [onigmo, rust]
+    [onigmo, onigawara]
   end
 
   def rejected_by_ruby?(src, opts)
@@ -65,8 +65,8 @@ class TestRegexpEngines < Test::Unit::TestCase
       ENCODINGS.each do |enc|
         src = enc.ascii_compatible? ? content.b.force_encoding(enc) : (content.encode(enc) rescue next)
         next if rejected_by_ruby?(src, opts)
-        onigmo, rust = compile_both(src, opts)
-        diffs << [content, opts, enc, onigmo, rust] unless onigmo == rust
+        onigmo, onigawara = compile_both(src, opts)
+        diffs << [content, opts, enc, onigmo, onigawara] unless onigmo == onigawara
       end
     end
     assert_empty(diffs.first(5).map { |c, o, e, x, y|
@@ -82,8 +82,8 @@ class TestRegexpEngines < Test::Unit::TestCase
       "(", ")", "[", "a{2,1}", "(?<n>a)\\k<m>", "(?<=a*)", "\\g<x>", "(?<a>\\g<a>)",
       "[b-a]", "(?<n>a)(b)\\1", "\\p{Foo}", "a{100001}", "(?",
     ].each do |pat|
-      onigmo, rust = compile_both(pat.dup.force_encoding("UTF-8"), 0)
-      assert_equal(onigmo, rust, pat)
+      onigmo, onigawara = compile_both(pat.dup.force_encoding("UTF-8"), 0)
+      assert_equal(onigmo, onigawara, pat)
     end
   end
 
@@ -98,7 +98,7 @@ class TestRegexpEngines < Test::Unit::TestCase
     ["[aa]", "[a-z&&a-z]", "a**", "\\y", "[\\w-a]"].each do |pat|
       src = pat.dup.force_encoding("UTF-8")
       warning_of = ->(engine) { EnvUtil.verbose_warning { Bug::Regexp.compile_info(engine, src) } }
-      assert_equal(warning_of[:onigmo], warning_of[:rust], pat)
+      assert_equal(warning_of[:onigmo], warning_of[:onigawara], pat)
     end
   end
 end

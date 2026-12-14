@@ -1,4 +1,4 @@
-//! Regular expression engine for CRuby, ported from Onigmo.
+//! Onigawara, a regular expression engine for CRuby derived from Onigmo.
 //!
 //! The parser, compiler and matcher live here. The encoding layer
 //! (`OnigEncodingType` and `enc/*.c`) stays in C and is reached through its

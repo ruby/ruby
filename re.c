@@ -670,12 +670,12 @@ rb_reg_check_ints(void)
     return 0;
 }
 
-#if USE_RUST_REGEXP
-/* rb_reg_check_ints() for the Rust engine (re_engine.c), which must not be
+#if USE_ONIGAWARA
+/* rb_reg_check_ints() for Onigawara (re_engine.c), which must not be
  * jumped out of even outside rb_reg_onig_match.  Returns the state of an
- * interrupt that raised, for rb_reg_rust_interrupted(). */
+ * interrupt that raised, for rb_reg_onigawara_interrupted(). */
 int
-rb_reg_rust_check_ints(void)
+rb_reg_onigawara_check_ints(void)
 {
     int state = 0;
 
@@ -691,11 +691,11 @@ rb_reg_rust_check_ints(void)
     return state;
 }
 
-/* Raises the interrupt rb_reg_rust_check_ints() caught, once the Rust engine
+/* Raises the interrupt rb_reg_onigawara_check_ints() caught, once Onigawara
  * has returned: through rb_reg_onig_match when the match runs there, which
  * unlocks the string first. */
 OnigPosition
-rb_reg_rust_interrupted(int state)
+rb_reg_onigawara_interrupted(int state)
 {
 #ifdef ONIG_THREAD_LOCAL
     if (reg_onig_depth > 0) {
@@ -792,11 +792,11 @@ reg_warn_discard(void)
 #endif
 }
 
-#if USE_RUST_REGEXP
-/* Called by the Rust engine right before it raises in the compile hook,
+#if USE_ONIGAWARA
+/* Called by Onigawara right before it raises in the compile hook,
  * which skips the reg_onig_end() of the caller. */
 void
-rb_reg_rust_leave(void)
+rb_reg_onigawara_leave(void)
 {
 #ifdef ONIG_THREAD_LOCAL
     if (reg_onig_depth > 0) reg_onig_depth--;

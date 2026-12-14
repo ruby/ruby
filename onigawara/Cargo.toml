@@ -2,7 +2,7 @@
 # become part of every Ruby build, so it has to build with rustc alone.
 
 [package]
-name = "regexp"
+name = "onigawara"
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.85.0" # Minimally supported rust version

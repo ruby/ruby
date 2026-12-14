@@ -8,7 +8,7 @@
 RUST_CRATE_NAMES = $(strip \
 	$(if $(filter-out no,$(YJIT_SUPPORT)),YJIT) \
 	$(if $(filter-out no,$(ZJIT_SUPPORT)),ZJIT) \
-	$(if $(filter-out no,$(RUST_REGEXP_SUPPORT)),regexp))
+	$(if $(filter-out no,$(ONIGAWARA_SUPPORT)),onigawara))
 
 ifneq ($(JIT_CARGO_SUPPORT),no)
 

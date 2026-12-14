@@ -1,4 +1,4 @@
-//! Functions exported to C. Every symbol is named `rb_regexp_rust_*` because
+//! Functions exported to C. Every symbol is named `rb_onigawara_*` because
 //! the partial link of the Rust static library keeps only `rb_*` globals.
 //!
 //! No Ruby code runs while Rust frames are on the stack: warnings are
@@ -7,7 +7,7 @@
 //! through Rust.
 
 #![allow(unsafe_code)]
-// The contract of each export is documented in internal/regexp_rust.h.
+// The contract of each export is documented in internal/onigawara.h.
 #![allow(clippy::missing_safety_doc)]
 
 use std::cell::RefCell;
@@ -25,7 +25,7 @@ use crate::parser::{self, Warner};
 pub const ABI_VERSION: u32 = 3;
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rb_regexp_rust_abi_version() -> u32 {
+pub extern "C" fn rb_onigawara_abi_version() -> u32 {
     ABI_VERSION
 }
 
@@ -34,7 +34,7 @@ thread_local! {
 }
 
 /// Runs `f`, turning a panic into `on_panic` and remembering its message
-/// for `rb_regexp_rust_take_panic_message`. Unwinding out of an
+/// for `rb_onigawara_take_panic_message`. Unwinding out of an
 /// `extern "C"` function aborts the process, so every export goes through
 /// here.
 fn guard<T>(on_panic: T, f: impl FnOnce() -> T) -> T {
@@ -57,7 +57,7 @@ fn guard<T>(on_panic: T, f: impl FnOnce() -> T) -> T {
 /// Copies the message of the last panic on this thread into `buf` as a
 /// NUL-terminated string and clears it. Returns 0 when there was none.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_take_panic_message(buf: *mut c_char, len: usize) -> c_int {
+pub unsafe extern "C" fn rb_onigawara_take_panic_message(buf: *mut c_char, len: usize) -> c_int {
     let msg = PANIC_MESSAGE.with(|m| m.borrow_mut().take());
     match msg {
         Some(msg) if len > 0 && !buf.is_null() => {
@@ -76,24 +76,24 @@ pub unsafe extern "C" fn rb_regexp_rust_take_panic_message(buf: *mut c_char, len
 /// Registers `OnigEncodingASCII`, used to resolve the property names of
 /// `\X` the same way regparse.c does.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_init(ascii: *const OnigEncodingType) {
+pub unsafe extern "C" fn rb_onigawara_init(ascii: *const OnigEncodingType) {
     if !ascii.is_null() {
         enc::set_ascii(unsafe { Enc::from_ptr(ascii) });
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rb_regexp_rust_get_parse_depth_limit() -> u32 {
+pub extern "C" fn rb_onigawara_get_parse_depth_limit() -> u32 {
     parser::get_parse_depth_limit()
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rb_regexp_rust_set_parse_depth_limit(depth: u32) -> c_int {
+pub extern "C" fn rb_onigawara_set_parse_depth_limit(depth: u32) -> c_int {
     parser::set_parse_depth_limit(depth);
     0
 }
 
-/// The engine's handle, `rb_regexp_rust_t` in C.
+/// The engine's handle, `rb_onigawara_t` in C.
 pub struct Handle {
     pub primary: Arc<Regex>,
     pub source: Vec<u8>,
@@ -112,7 +112,7 @@ pub struct CompileResult {
     /// `onig_errmsg_buffer`, NUL-terminated.
     pub message: [u8; ONIG_MAX_ERROR_MESSAGE_LEN],
     /// Warning messages, each terminated by NUL. Free with
-    /// `rb_regexp_rust_free_bytes`.
+    /// `rb_onigawara_free_bytes`.
     pub warnings: *mut u8,
     pub warnings_len: usize,
     /// Where the `%n` argument of the message lies in the pattern, for
@@ -150,7 +150,7 @@ fn leak_bytes(v: Vec<u8>) -> (*mut u8, usize) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_free_bytes(ptr: *mut u8, len: usize) {
+pub unsafe extern "C" fn rb_onigawara_free_bytes(ptr: *mut u8, len: usize) {
     if !ptr.is_null() {
         drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) });
     }
@@ -168,7 +168,7 @@ fn write_message(dst: &mut [u8; ONIG_MAX_ERROR_MESSAGE_LEN], msg: &[u8]) -> usiz
 /// (`onig_new` with `ONIG_SYNTAX_RUBY`). Returns 0 and sets `*out`, or
 /// returns an error code and fills `res->message`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_compile(
+pub unsafe extern "C" fn rb_onigawara_compile(
     pat: *const u8,
     len: usize,
     options: u32,
@@ -229,7 +229,7 @@ pub unsafe extern "C" fn rb_regexp_rust_compile(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_free(h: *mut Handle) {
+pub unsafe extern "C" fn rb_onigawara_free(h: *mut Handle) {
     if !h.is_null() {
         // Dropping only frees memory, so this cannot panic in practice.
         drop(unsafe { Box::from_raw(h) });
@@ -237,7 +237,7 @@ pub unsafe extern "C" fn rb_regexp_rust_free(h: *mut Handle) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_num_mem(h: *const Handle) -> c_int {
+pub unsafe extern "C" fn rb_onigawara_num_mem(h: *const Handle) -> c_int {
     let h = unsafe { &*h };
     h.primary.num_mem
 }
@@ -245,12 +245,12 @@ pub unsafe extern "C" fn rb_regexp_rust_num_mem(h: *const Handle) -> c_int {
 /// Formats an error code the way `onig_error_code_to_str` does, for codes
 /// raised outside compilation (match errors).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_error_str(buf: *mut u8, code: c_int) -> c_int {
+pub unsafe extern "C" fn rb_onigawara_error_str(buf: *mut u8, code: c_int) -> c_int {
     let buf = unsafe { &mut *(buf as *mut [u8; ONIG_MAX_ERROR_MESSAGE_LEN]) };
     guard(RB_REGEXP_PANICKED, || write_message(buf, &error_code_to_str(code, None)) as c_int)
 }
 
-/// `struct rb_regexp_rust_info`: the compiled form, for comparing the two
+/// `struct rb_onigawara_info`: the compiled form, for comparing the two
 /// engines in tests. Pointers stay valid while the handle lives.
 #[repr(C)]
 pub struct Info {
@@ -282,7 +282,7 @@ pub struct Info {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_info(h: *const Handle, info: *mut Info) {
+pub unsafe extern "C" fn rb_onigawara_info(h: *const Handle, info: *mut Info) {
     let r: &Regex = unsafe { &(*h).primary };
     let info = unsafe { &mut *info };
     *info = Info {
@@ -313,11 +313,11 @@ pub unsafe extern "C" fn rb_regexp_rust_info(h: *const Handle, info: *mut Info) 
     };
 }
 
-/// The number of named groups. With `rb_regexp_rust_name_at` this lets C
+/// The number of named groups. With `rb_onigawara_name_at` this lets C
 /// walk the names itself: a callback that builds Ruby objects could raise
 /// and unwind through Rust.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_name_count(h: *const Handle) -> usize {
+pub unsafe extern "C" fn rb_onigawara_name_count(h: *const Handle) -> usize {
     let h = unsafe { &*h };
     h.primary.names.len()
 }
@@ -325,7 +325,7 @@ pub unsafe extern "C" fn rb_regexp_rust_name_count(h: *const Handle) -> usize {
 /// The `i`-th named group in definition order. Pointers stay valid while
 /// the handle lives. Returns 0 when `i` is out of range.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_name_at(
+pub unsafe extern "C" fn rb_onigawara_name_at(
     h: *const Handle,
     i: usize,
     name: *mut *const u8,
@@ -351,7 +351,7 @@ pub unsafe extern "C" fn rb_regexp_rust_name_at(
 /// Finds `name` among the named groups. Returns the number of groups and
 /// points `*groups` at them (valid while the handle lives), or 0.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_name_find(
+pub unsafe extern "C" fn rb_onigawara_name_find(
     h: *const Handle,
     name: *const u8,
     name_len: usize,
@@ -369,7 +369,7 @@ pub unsafe extern "C" fn rb_regexp_rust_name_find(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_copy(h: *const Handle) -> *mut Handle {
+pub unsafe extern "C" fn rb_onigawara_copy(h: *const Handle) -> *mut Handle {
     let h = unsafe { &*h };
     Box::into_raw(Box::new(Handle {
         primary: Arc::clone(&h.primary),
@@ -382,7 +382,7 @@ pub unsafe extern "C" fn rb_regexp_rust_copy(h: *const Handle) -> *mut Handle {
 /// Memory owned by the handle, for ObjectSpace.memsize_of. A copy shares
 /// the compiled program and counts it too.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_memsize(h: *const Handle) -> usize {
+pub unsafe extern "C" fn rb_onigawara_memsize(h: *const Handle) -> usize {
     let h = unsafe { &*h };
     let r = &h.primary;
     std::mem::size_of::<Handle>()
@@ -394,7 +394,7 @@ pub unsafe extern "C" fn rb_regexp_rust_memsize(h: *const Handle) -> usize {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_linear_time_p(h: *const Handle) -> c_int {
+pub unsafe extern "C" fn rb_onigawara_linear_time_p(h: *const Handle) -> c_int {
     let h = unsafe { &*h };
     guard(0, || crate::exec::check_linear_time(&h.primary) as c_int)
 }
@@ -422,7 +422,7 @@ unsafe fn region<'a>(beg: *mut isize, end: *mut isize, num_regs: c_int) -> Optio
 /// least `num_mem + 1` registers or are NULL.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn rb_regexp_rust_search(
+pub unsafe extern "C" fn rb_onigawara_search(
     h: *const Handle,
     str: *const u8,
     len: usize,
@@ -454,7 +454,7 @@ pub unsafe extern "C" fn rb_regexp_rust_search(
 /// `onig_match`: returns the length of the match at `at`.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn rb_regexp_rust_match(
+pub unsafe extern "C" fn rb_onigawara_match(
     h: *const Handle,
     str: *const u8,
     len: usize,
@@ -493,7 +493,7 @@ pub struct Header {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rb_regexp_rust_header(h: *const Handle, out: *mut Header) {
+pub unsafe extern "C" fn rb_onigawara_header(h: *const Handle, out: *mut Header) {
     let h = unsafe { &*h };
     unsafe {
         *out = Header { options: h.primary.options, num_mem: h.primary.num_mem, case_fold_flag: h.primary.case_fold_flag };
