@@ -671,10 +671,6 @@ pub type rb_iseq_events_t = u16;
 pub struct iseq_insn_info {
     pub _bindgen_opaque_blob: [u32; 2usize],
 }
-pub const ISEQ_CREF_UNBOUND: rb_iseq_cref_binding = 0;
-pub const ISEQ_CREF_BOUND: rb_iseq_cref_binding = 1;
-pub const ISEQ_CREF_REBOUND: rb_iseq_cref_binding = 2;
-pub type rb_iseq_cref_binding = u32;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct rb_iseq_param_flags {

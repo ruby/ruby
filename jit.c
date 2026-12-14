@@ -249,14 +249,14 @@ rb_jit_iseq_builtin_attrs(const rb_iseq_t *iseq)
 void
 rb_jit_iseq_mark_ep_escape_recorded(const rb_iseq_t *iseq)
 {
-    rbimpl_atomic_store(&ISEQ_BODY(iseq)->jit_ep_escape_recorded, 1, RBIMPL_ATOMIC_RELAXED);
+    rbimpl_atomic_or(&ISEQ_BODY(iseq)->jit_flags, ISEQ_JIT_EP_ESCAPE_RECORDED, RBIMPL_ATOMIC_RELAXED);
 }
 
 // Whether an EP escape of this iseq has been reported to the enabled JIT.
 bool
 rb_jit_iseq_ep_escape_recorded_p(const rb_iseq_t *iseq)
 {
-    return rbimpl_atomic_load(&ISEQ_BODY(iseq)->jit_ep_escape_recorded, RBIMPL_ATOMIC_RELAXED) != 0;
+    return rbimpl_atomic_load(&ISEQ_BODY(iseq)->jit_flags, RBIMPL_ATOMIC_RELAXED) & ISEQ_JIT_EP_ESCAPE_RECORDED;
 }
 
 int

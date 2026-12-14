@@ -510,16 +510,13 @@ rb_zjit_iseq_cref_bound(const rb_iseq_t *iseq)
     struct rb_iseq_constant_body *body = ISEQ_BODY(rb_iseq_check(iseq));
     // Two Ractors may bind the same ISEQ at once, and both must not see it unbound
     RB_VM_LOCKING() {
-        switch (body->cref_binding) {
-          case ISEQ_CREF_UNBOUND:
-            body->cref_binding = ISEQ_CREF_BOUND;
-            break;
-          case ISEQ_CREF_BOUND:
-            body->cref_binding = ISEQ_CREF_REBOUND;
+        rb_atomic_t flags = rbimpl_atomic_load(&body->jit_flags, RBIMPL_ATOMIC_RELAXED);
+        if (!(flags & ISEQ_JIT_CREF_BOUND)) {
+            rbimpl_atomic_or(&body->jit_flags, ISEQ_JIT_CREF_BOUND, RBIMPL_ATOMIC_RELAXED);
+        }
+        else if (!(flags & ISEQ_JIT_CREF_REBOUND)) {
+            rbimpl_atomic_or(&body->jit_flags, ISEQ_JIT_CREF_REBOUND, RBIMPL_ATOMIC_RELAXED);
             rb_zjit_iseq_cref_rebound(iseq);
-            break;
-          case ISEQ_CREF_REBOUND:
-            break;
         }
     }
 }
@@ -530,7 +527,7 @@ bool
 rb_zjit_iseq_cref_rebound_p(const rb_iseq_t *iseq)
 {
     const rb_iseq_t *local_iseq = ISEQ_LOCAL(iseq);
-    return ISEQ_BODY(local_iseq ? local_iseq : iseq)->cref_binding == ISEQ_CREF_REBOUND;
+    return rbimpl_atomic_load(&ISEQ_BODY(local_iseq ? local_iseq : iseq)->jit_flags, RBIMPL_ATOMIC_RELAXED) & ISEQ_JIT_CREF_REBOUND;
 }
 
 // Return true if a constant lookup in the lexical scope `cref` may search `klass`. It checks the

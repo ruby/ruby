@@ -496,14 +496,14 @@ vm_insn_unpack_prev_lineno_delta(VALUE slot)
 }
 #endif
 
-#if USE_ZJIT
+#if USE_YJIT || USE_ZJIT
+// Bits of rb_iseq_constant_body::jit_flags. They are only ever set, with atomic operations.
+// An EP escape of this iseq has been reported to the enabled JIT.
+#define ISEQ_JIT_EP_ESCAPE_RECORDED 0x1
 // Whether defineclass or a method definition has bound a class body or a method iseq to a cref.
 // An iseq that is bound again, e.g. a class body that runs twice, has no single lexical scope.
-enum rb_iseq_cref_binding {
-    ISEQ_CREF_UNBOUND,
-    ISEQ_CREF_BOUND,
-    ISEQ_CREF_REBOUND,
-};
+#define ISEQ_JIT_CREF_BOUND         0x2
+#define ISEQ_JIT_CREF_REBOUND       0x4
 #endif
 
 struct rb_iseq_param_flags {
@@ -652,9 +652,6 @@ struct rb_iseq_constant_body {
     bool insns_info_packed : 1; // lines and events are in iseq_encoded, see VM_INSN_INLINE_INFO
     bool accesses_outer_variables : 1; // see rb_iseq_outer_variables()
     unsigned char node_ids_inline_size : 4; // 0 when the node id stream is out of line
-#if USE_ZJIT
-    BITFIELD(enum rb_iseq_cref_binding, cref_binding, 2);
-#endif
     bool has_parent : 1; // allocated as a struct rb_iseq_body_and_parent_link
 
     union {
@@ -666,8 +663,8 @@ struct rb_iseq_constant_body {
     // Function pointer for JIT code on jit_exec_exception()
     rb_jit_func_t jit_exception;
     void *jit_payload;
-    // Set once an EP escape of this iseq has been reported to the enabled JIT.
-    rb_atomic_t jit_ep_escape_recorded;
+    // ISEQ_JIT_* bits, set at run time while other Ractors may read them.
+    rb_atomic_t jit_flags;
 #endif
 
 #if USE_YJIT

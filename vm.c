@@ -1230,7 +1230,7 @@ vm_make_env_each(const rb_execution_context_t * const ec, rb_control_frame_t *co
         // below leaves the on-stack ep in a state that is unsafe to GC.
         // Once the enabled JIT has recorded this iseq's escape, the invalidations
         // are no longer useful and can slow down Ractors.
-        if (!rbimpl_atomic_load(&ISEQ_BODY(iseq)->jit_ep_escape_recorded, RBIMPL_ATOMIC_RELAXED)) {
+        if (!(rbimpl_atomic_load(&ISEQ_BODY(iseq)->jit_flags, RBIMPL_ATOMIC_RELAXED) & ISEQ_JIT_EP_ESCAPE_RECORDED)) {
             if (rb_yjit_enabled_p) rb_yjit_invalidate_ep_is_bp(iseq);
             if (rb_zjit_enabled_p) rb_zjit_invalidate_no_ep_escape(iseq);
         }
