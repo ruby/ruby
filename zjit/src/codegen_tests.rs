@@ -278,6 +278,28 @@ fn test_recompile_exit_waits_for_exit_budget() {
 }
 
 #[test]
+fn test_recompile_exit_budget_follows_call_threshold() {
+    set_call_threshold(40);
+    eval("
+        def recompile_exit_threshold(a, b) = a + b
+        40.times { recompile_exit_threshold(1, 2) }
+    ");
+
+    let iseq = get_method_iseq("self", "recompile_exit_threshold");
+    for _ in 0..39 {
+        eval("recompile_exit_threshold(1.5, 2.5)");
+        let payload = get_or_create_iseq_payload(iseq);
+        assert_eq!(1, payload.versions.len());
+        assert!(!unsafe { payload.versions.last().unwrap().as_ref() }.is_invalidated());
+    }
+
+    eval("recompile_exit_threshold(1.5, 2.5)");
+    let payload = get_or_create_iseq_payload(iseq);
+    assert_eq!(1, payload.versions.len());
+    assert!(unsafe { payload.versions.last().unwrap().as_ref() }.is_invalidated());
+}
+
+#[test]
 fn test_function_stub_reprofiles_after_invalidation() {
     rb_zjit_prepare_options();
     set_inline_threshold(0);
