@@ -661,6 +661,9 @@ class Resolv
       id = nil
       RequestIDMutex.synchronize {
         h = (RequestID[[host, port]] ||= {})
+        if h.size > 0xffff
+          raise ResolvError, "no request ID is available for #{host}:#{port}"
+        end
         begin
           id = random(0x0000..0xffff)
         end while h[id]

@@ -531,6 +531,16 @@ class TestResolvDNS < Test::Unit::TestCase
     }
   end
 
+  def test_allocate_request_id_when_exhausted
+    key = ["192.0.2.1", 53]
+    Resolv::DNS::RequestID[key] = (0..0xffff).map {|id| [id, true] }.to_h
+    Timeout.timeout(5) {
+      assert_raise(Resolv::ResolvError) { Resolv::DNS.allocate_request_id(*key) }
+    }
+  ensure
+    Resolv::DNS::RequestID.delete(key)
+  end
+
   def test_no_server
     omit if /mswin/ =~ RUBY_PLATFORM && ENV.key?('GITHUB_ACTIONS') # not working from the beginning
     u = UDPSocket.new
