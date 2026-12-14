@@ -2949,7 +2949,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                             }
                             break;
                         }
-                      /* [ TS_IVC | TS_ICVARC | TS_IC ] */
+                      /* [ TS_IVC | TS_IC | TS_ICVARC ] */
                       case TS_IC: /* inline cache: constants */
                         {
                             const struct ic_site *site = &ic_sites[ic_site_cursor++];
