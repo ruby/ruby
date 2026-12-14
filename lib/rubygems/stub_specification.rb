@@ -116,7 +116,7 @@ class Gem::StubSpecification < Gem::BasicSpecification
         saved_lineno = $.
 
         Gem.open_file loaded_from, OPEN_MODE do |file|
-          file.readline # discard encoding line
+          file.readline # discard the magic comment line
           stubline = file.readline
           if stubline.start_with?(PREFIX)
             line = file.readline
