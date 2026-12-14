@@ -670,6 +670,13 @@ class TestStringIO < Test::Unit::TestCase
     assert_raise(TypeError) {stringio.seek(0, :UNKNOWN)}
   end
 
+  def test_seek_closed_after_whence_conversion
+    stringio = StringIO.new("1234")
+    stringio.close
+    assert_raise(TypeError) {stringio.seek(0, Object.new)}
+    assert_raise(IOError) {stringio.seek(0, :SET)}
+  end
+
   def test_each_byte
     f = StringIO.new("1234")
     a = []

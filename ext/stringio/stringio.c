@@ -979,13 +979,16 @@ strio_seek(int argc, VALUE *argv, VALUE self)
     VALUE whence;
     struct StringIO *ptr = StringIO(self);
     rb_len_t amount, offset;
+    long w;
 
     rb_scan_args(argc, argv, "11", NULL, &whence);
     amount = NUM2LEN(argv[0]);
+    w = interpret_seek_whence(whence);
+    /* Check the closed state after the conversions above, as IO does. */
     if (CLOSED(self)) {
 	rb_raise(rb_eIOError, "closed stream");
     }
-    switch (interpret_seek_whence(whence)) {
+    switch (w) {
       case 0:
 	offset = 0;
 	break;
