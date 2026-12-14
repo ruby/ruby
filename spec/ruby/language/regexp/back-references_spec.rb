@@ -124,26 +124,58 @@ describe "Regexps with back-references" do
     -> { Regexp.new("(a)(?<a>a)\\k<1>") }.should.raise(RegexpError)
   end
 
-  it "treats + or - as the beginning of a level specifier in \\k<> backreferences and (?(...)...|...) conditional backreferences" do
-    -> { Regexp.new("(?<a+>a)\\k<a+>") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a+b>a)\\k<a+b>") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a+1>a)\\k<a+1>") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a->a)\\k<a->") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a-b>a)\\k<a-b>") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a-1>a)\\k<a-1>") }.should.raise(RegexpError)
+  regexp_engine_is_not :naraku do
+    it "treats + or - as the beginning of a level specifier in \\k<> backreferences and (?(...)...|...) conditional backreferences" do
+      -> { Regexp.new("(?<a+>a)\\k<a+>") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a+b>a)\\k<a+b>") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a+1>a)\\k<a+1>") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a->a)\\k<a->") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a-b>a)\\k<a-b>") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a-1>a)\\k<a-1>") }.should.raise(RegexpError)
 
-    -> { Regexp.new("(?<a+>a)(?(<a+>)a|b)") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a+b>a)(?(<a+b>)a|b)") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a+1>a)(?(<a+1>)a|b)") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a->a)(?(<a->)a|b)") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a-b>a)(?(<a-b>)a|b)") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a-1>a)(?(<a-1>)a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a+>a)(?(<a+>)a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a+b>a)(?(<a+b>)a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a+1>a)(?(<a+1>)a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a->a)(?(<a->)a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a-b>a)(?(<a-b>)a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a-1>a)(?(<a-1>)a|b)") }.should.raise(RegexpError)
 
-    -> { Regexp.new("(?<a+>a)(?('a+')a|b)") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a+b>a)(?('a+b')a|b)") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a+1>a)(?('a+1')a|b)") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a->a)(?('a-')a|b)") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a-b>a)(?('a-b')a|b)") }.should.raise(RegexpError)
-    -> { Regexp.new("(?<a-1>a)(?('a-1')a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a+>a)(?('a+')a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a+b>a)(?('a+b')a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a+1>a)(?('a+1')a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a->a)(?('a-')a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a-b>a)(?('a-b')a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a-1>a)(?('a-1')a|b)") }.should.raise(RegexpError)
+    end
+  end
+
+  regexp_engine_is :naraku do
+    it "treats + or - followed by digits as a level specifier in \\k<> backreferences and (?(...)...|...) conditional backreferences" do
+      -> { Regexp.new("(?<a+1>a)\\k<a+1>") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a-1>a)\\k<a-1>") }.should.raise(RegexpError)
+
+      -> { Regexp.new("(?<a+1>a)(?(<a+1>)a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a-1>a)(?(<a-1>)a|b)") }.should.raise(RegexpError)
+
+      -> { Regexp.new("(?<a+1>a)(?('a+1')a|b)") }.should.raise(RegexpError)
+      -> { Regexp.new("(?<a-1>a)(?('a-1')a|b)") }.should.raise(RegexpError)
+    end
+
+    it "reads + or - without digits after it as a part of the name in \\k<> backreferences and (?(...)...|...) conditional backreferences" do
+      Regexp.new("(?<a+>a)\\k<a+>").match("aa").to_a.should == ["aa", "a"]
+      Regexp.new("(?<a+b>a)\\k<a+b>").match("aa").to_a.should == ["aa", "a"]
+      Regexp.new("(?<a->a)\\k<a->").match("aa").to_a.should == ["aa", "a"]
+      Regexp.new("(?<a-b>a)\\k<a-b>").match("aa").to_a.should == ["aa", "a"]
+
+      Regexp.new("(?<a+>a)(?(<a+>)a|b)").match("aa").to_a.should == ["aa", "a"]
+      Regexp.new("(?<a+b>a)(?(<a+b>)a|b)").match("aa").to_a.should == ["aa", "a"]
+      Regexp.new("(?<a->a)(?(<a->)a|b)").match("aa").to_a.should == ["aa", "a"]
+      Regexp.new("(?<a-b>a)(?(<a-b>)a|b)").match("aa").to_a.should == ["aa", "a"]
+
+      Regexp.new("(?<a+>a)(?('a+')a|b)").match("aa").to_a.should == ["aa", "a"]
+      Regexp.new("(?<a+b>a)(?('a+b')a|b)").match("aa").to_a.should == ["aa", "a"]
+      Regexp.new("(?<a->a)(?('a-')a|b)").match("aa").to_a.should == ["aa", "a"]
+      Regexp.new("(?<a-b>a)(?('a-b')a|b)").match("aa").to_a.should == ["aa", "a"]
+    end
   end
 end

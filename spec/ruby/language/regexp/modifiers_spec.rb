@@ -15,9 +15,18 @@ describe "Regexps with modifiers" do
     /\d +/x.match("abc123").to_a.should == ["123"] # Quantifiers can be separated from the expression they apply to
   end
 
-  it "ends a comment in extended syntax at a newline, even when the newline is preceded by a backslash" do
-    Regexp.new("(a) # comment \\\n(b)", Regexp::EXTENDED).match("ab").to_a.should == ["ab", "a", "b"]
-    Regexp.new("(x # comment \\\n)", Regexp::EXTENDED).match("x").to_a.should == ["x", "x"]
+  regexp_engine_is_not :naraku do
+    it "ends a comment in extended syntax at a newline, even when the newline is preceded by a backslash" do
+      Regexp.new("(a) # comment \\\n(b)", Regexp::EXTENDED).match("ab").to_a.should == ["ab", "a", "b"]
+      Regexp.new("(x # comment \\\n)", Regexp::EXTENDED).match("x").to_a.should == ["x", "x"]
+    end
+  end
+
+  regexp_engine_is :naraku do
+    it "continues a comment in extended syntax after a backslash and a newline" do
+      Regexp.new("(a) # comment \\\n(b)", Regexp::EXTENDED).match("ab").to_a.should == ["a", "a"]
+      -> { Regexp.new("(x # comment \\\n)", Regexp::EXTENDED) }.should.raise(RegexpError)
+    end
   end
 
   it "supports /o (once)" do

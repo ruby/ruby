@@ -24,7 +24,7 @@ describe "Regexp.timeout" do
     Regexp.timeout = 3 # This should be ignored
     Regexp.timeout.should == 3
 
-    re = Regexp.new("^a*b?a*$", timeout: 0.001)
+    re = Regexp.new("^(a*)a*\\1$", timeout: 0.001)
 
     -> {
       re =~ "a" * 1000000 + "x"

@@ -47,12 +47,21 @@ describe "String#capitalize" do
       "iSa".capitalize(:turkic).should == "İsa"
     end
 
-    it "allows Lithuanian as an extra option" do
-      "iSa".capitalize(:turkic, :lithuanian).should == "İsa"
+    ruby_version_is ""..."4.1" do
+      it "allows Lithuanian as an extra option" do
+        "iSa".capitalize(:turkic, :lithuanian).should == "İsa"
+      end
+
+      it "does not allow any other additional option" do
+        -> { "iSa".capitalize(:turkic, :ascii) }.should.raise(ArgumentError)
+      end
     end
 
-    it "does not allow any other additional option" do
-      -> { "iSa".capitalize(:turkic, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        "iSa".capitalize(:turkic, :lithuanian).should == "Isa"
+        "iSa".capitalize(:turkic, :ascii).should == "Isa"
+      end
     end
   end
 
@@ -65,8 +74,16 @@ describe "String#capitalize" do
       "iß".capitalize(:lithuanian, :turkic).should == "İß"
     end
 
-    it "does not allow any other additional option" do
-      -> { "iß".capitalize(:lithuanian, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is ""..."4.1" do
+      it "does not allow any other additional option" do
+        -> { "iß".capitalize(:lithuanian, :ascii) }.should.raise(ArgumentError)
+      end
+    end
+
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        "iß".capitalize(:lithuanian, :ascii).should == "Iß"
+      end
     end
   end
 
@@ -152,14 +169,27 @@ describe "String#capitalize!" do
       a.should == "İsa"
     end
 
-    it "allows Lithuanian as an extra option" do
-      a = +"iSa"
-      a.capitalize!(:turkic, :lithuanian)
-      a.should == "İsa"
+    ruby_version_is ""..."4.1" do
+      it "allows Lithuanian as an extra option" do
+        a = +"iSa"
+        a.capitalize!(:turkic, :lithuanian)
+        a.should == "İsa"
+      end
+
+      it "does not allow any other additional option" do
+        -> { a = "iSa"; a.capitalize!(:turkic, :ascii) }.should.raise(ArgumentError)
+      end
     end
 
-    it "does not allow any other additional option" do
-      -> { a = "iSa"; a.capitalize!(:turkic, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        a = +"iSa"
+        a.capitalize!(:turkic, :lithuanian)
+        a.should == "Isa"
+        a = +"iSa"
+        a.capitalize!(:turkic, :ascii)
+        a.should == "Isa"
+      end
     end
   end
 
@@ -176,8 +206,18 @@ describe "String#capitalize!" do
       a.should == "İß"
     end
 
-    it "does not allow any other additional option" do
-      -> { a = "iß"; a.capitalize!(:lithuanian, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is ""..."4.1" do
+      it "does not allow any other additional option" do
+        -> { a = "iß"; a.capitalize!(:lithuanian, :ascii) }.should.raise(ArgumentError)
+      end
+    end
+
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        a = +"iß"
+        a.capitalize!(:lithuanian, :ascii)
+        a.should == "Iß"
+      end
     end
   end
 

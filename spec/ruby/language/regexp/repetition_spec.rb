@@ -37,7 +37,7 @@ describe "Regexps with repetition" do
   it "does not treat {m,n}+ as possessive" do
     -> {
       @regexp = eval "/foo(A{0,1}+)Abar/"
-    }.should complain(/nested repeat operator/)
+    }.should complain(/nested (?:repeat operator|quantifier)/)
     @regexp.match("fooAAAbar").to_a.should == ["fooAAAbar", "AA"]
   end
 
