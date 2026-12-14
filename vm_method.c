@@ -2025,6 +2025,10 @@ prepare_callable_method_entry(VALUE defined_class, ID id, const rb_method_entry_
         if (me->defined_class == 0) {
             RB_DEBUG_COUNTER_INC(mc_cme_complement);
             VM_ASSERT_TYPE2(defined_class, T_ICLASS, T_MODULE);
+            // Every Ractor reads and fills the callable method table.  The caller
+            // must also hold the lock across the search which found me, so that
+            // me can't be invalidated before its complement is cached.
+            ASSERT_vm_locking();
 
             mtbl = RCLASS_WRITABLE_CALLABLE_M_TBL(defined_class);
             if (mtbl && rb_id_table_lookup(mtbl, id, &cme_data)) {
@@ -2302,8 +2306,11 @@ callable_method_entry_refinements0(VALUE klass, ID id, VALUE *defined_class_ptr,
     }
     else {
         VALUE defined_class, *dcp = defined_class_ptr ? defined_class_ptr : &defined_class;
-        const rb_method_entry_t *me = method_entry_resolve_refinement(klass, id, with_refinements, dcp);
-        return prepare_callable_method_entry(*dcp, id, me, TRUE);
+        RB_VM_LOCKING() {
+            const rb_method_entry_t *me = method_entry_resolve_refinement(klass, id, with_refinements, dcp);
+            cme = prepare_callable_method_entry(*dcp, id, me, TRUE);
+        }
+        return cme;
     }
 }
 
@@ -2335,9 +2342,7 @@ rb_method_entry_without_refinements(VALUE klass, ID id, VALUE *defined_class_ptr
 const rb_callable_method_entry_t *
 rb_callable_method_entry_without_refinements(VALUE klass, ID id, VALUE *defined_class_ptr)
 {
-    VALUE defined_class, *dcp = defined_class_ptr ? defined_class_ptr : &defined_class;
-    const rb_method_entry_t *me = method_entry_resolve_refinement(klass, id, FALSE, dcp);
-    return prepare_callable_method_entry(*dcp, id, me, TRUE);
+    return callable_method_entry_without_refinements(klass, id, defined_class_ptr);
 }
 
 static const rb_method_entry_t *
