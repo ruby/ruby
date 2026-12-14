@@ -408,6 +408,27 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
     end
   end
 
+  def test_ssl_call_reentry
+    start_server do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      obj = make_io_like(sock)
+      ssl = OpenSSL::SSL::SSLSocket.new(obj)
+      ssl.connect
+      ssl.puts("abc")
+      exc = nil
+      obj.define_singleton_method(:read_nonblock) { |*args, **kwargs|
+        ssl.ssl_shutdown rescue exc = $!
+        super(*args, **kwargs)
+      }
+      assert_equal("abc\n", ssl.gets)
+      assert_instance_of(OpenSSL::SSL::SSLError, exc)
+      assert_match(/SSL call reentered/, exc.message)
+    ensure
+      ssl&.close
+      sock&.close
+    end
+  end
+
   def test_socket_open
     start_server { |port|
       begin

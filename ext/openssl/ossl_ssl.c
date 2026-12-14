@@ -34,6 +34,8 @@
 #  define TO_SOCKET(s) (s)
 #endif
 
+#define OSSL_FL_IN_USE FL_USER0
+
 #define GetSSLCTX(obj, ctx) do { \
     TypedData_Get_Struct((obj), SSL_CTX, &ossl_sslctx_type, (ctx)); \
 } while (0)
@@ -2050,6 +2052,10 @@ ssl_call_begin(VALUE self)
     if (RB_TYPE_P(io, T_FILE))
         (void)rb_io_descriptor(io);
     ossl_cb_state_begin();
+
+    if (RB_FL_TEST(self, OSSL_FL_IN_USE))
+        ossl_raise(eSSLError, "SSL call reentered");
+    RB_FL_SET(self, OSSL_FL_IN_USE);
 }
 
 static int
@@ -2062,6 +2068,8 @@ ssl_call_end(VALUE self)
 #else
     saved_errno = errno;
 #endif
+
+    RB_FL_UNSET(self, OSSL_FL_IN_USE);
 
     state = ossl_cb_state_end();
     if (state) {
@@ -2281,7 +2289,12 @@ ossl_ssl_write(VALUE self, VALUE str)
     ssl_call_begin(self);
     int frozen = RB_OBJ_FROZEN(str);
     if (!frozen) {
-        rb_str_locktmp(str);
+        int state;
+        rb_protect(rb_str_locktmp, str, &state);
+        if (state) {
+            ssl_call_end(self);
+            rb_jump_tag(state);
+        }
     }
     int nwritten = SSL_write(ssl, RSTRING_PTR(str), num);
     if (!frozen) {
