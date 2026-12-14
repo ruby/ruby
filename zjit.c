@@ -187,7 +187,7 @@ rb_zjit_profile_enable(const rb_iseq_t *iseq)
     const void *const *insn_table = rb_vm_get_insns_address_table();
 
     unsigned int insn_idx = 0;
-    while (insn_idx < ISEQ_BODY(iseq)->iseq_size) {
+    while (insn_idx < iseq_body_iseq_size(ISEQ_BODY(iseq))) {
         int insn = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_idx]);
         int zjit_insn = vm_bare_insn_to_zjit_insn(insn);
         if (insn != zjit_insn) {
@@ -225,7 +225,7 @@ rb_zjit_profile_disable(const rb_iseq_t *iseq)
     const void *const *insn_table = rb_vm_get_insns_address_table();
 
     unsigned int insn_idx = 0;
-    while (insn_idx < ISEQ_BODY(iseq)->iseq_size) {
+    while (insn_idx < iseq_body_iseq_size(ISEQ_BODY(iseq))) {
         int insn = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_idx]);
         int bare_insn = vm_zjit_insn_to_bare_insn(insn);
         if (insn != bare_insn) {

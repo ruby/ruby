@@ -1157,7 +1157,7 @@ gc_validate_pc(VALUE obj)
     const rb_control_frame_t *cfp = ec->cfp;
     if (cfp && VM_FRAME_RUBYFRAME_P(cfp) && CFP_PC(cfp)) {
         const VALUE *iseq_encoded = ISEQ_BODY(CFP_ISEQ(cfp))->iseq_encoded;
-        const VALUE *iseq_encoded_end = iseq_encoded + ISEQ_BODY(CFP_ISEQ(cfp))->iseq_size;
+        const VALUE *iseq_encoded_end = iseq_encoded + iseq_body_iseq_size(ISEQ_BODY(CFP_ISEQ(cfp)));
         RUBY_ASSERT(CFP_PC(cfp) >= iseq_encoded, "PC not set when allocating, breaking tracing");
         RUBY_ASSERT(CFP_PC(cfp) <= iseq_encoded_end, "PC not set when allocating, breaking tracing");
     }
