@@ -93,6 +93,7 @@ File.foreach("#{gem_dir}/bundled_gems") do |line|
   test_command = [ruby, *run_opts, "-C", "#{gem_dir}/src/#{gem}", rake, "test"]
   first_timeout = 600 # 10min
   env_rubylib = rubylib
+  job_env = {}
 
   toplib = gem
   unless File.exist?("#{gem_dir}/src/#{gem}/lib/#{toplib}.rb")
@@ -157,6 +158,14 @@ File.foreach("#{gem_dir}/bundled_gems") do |line|
     next unless $?.success?
     env_rubylib = [libs.split("\n"), rubylib].join(File::PATH_SEPARATOR)
 
+    # The debug tests time out after RUBY_DEBUG_TIMEOUT_SEC (10 by default)
+    # and ignore RUBY_TEST_TIMEOUT_SCALE.  Stay under the 60 seconds that
+    # each test is limited to as a whole.
+    scale = ENV["RUBY_TEST_TIMEOUT_SCALE"].to_f
+    if scale > 1 && !ENV.key?("RUBY_DEBUG_TIMEOUT_SEC")
+      job_env["RUBY_DEBUG_TIMEOUT_SEC"] = [10 * scale, 50].min.to_i.to_s
+    end
+
   when "test-unit"
     test_command = [ruby, *run_opts, "-C", "#{gem_dir}/src/#{gem}", "test/run.rb"]
 
@@ -175,6 +184,7 @@ File.foreach("#{gem_dir}/bundled_gems") do |line|
     test_command: test_command,
     first_timeout: first_timeout,
     rubylib: env_rubylib,
+    env: job_env,
   }
 end
 
@@ -248,7 +258,7 @@ threads = nprocs.times.map do
       start_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
       rd, wr = IO.pipe
-      env = { "RUBYLIB" => job[:rubylib] }
+      env = { "RUBYLIB" => job[:rubylib], **job[:env] }
       pid = Process.spawn(env, *job[:test_command], spawn_group => true, [:out, :err] => wr)
       wr.close
       running_pids << pid
