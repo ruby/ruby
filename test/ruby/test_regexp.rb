@@ -1793,6 +1793,13 @@ class TestRegexp < Test::Unit::TestCase
     assert_raise(RegexpError) { Regexp.new(cc.encode("UTF-16LE"), Regexp::IGNORECASE) }
   end
 
+  def test_unicode_range_merging
+    re = /[\u0400-\u0410\u0420-\u042F\u0411-\u041F\u0380-\u038F]+/
+    assert_equal(["\u038F\u0400\u0418\u042F"], "\u0390\u038F\u0400\u0418\u042F\u0430".scan(re))
+    assert_equal(["\u03B1\u6F22z"], "0\u03B1\u6F22z1".scan(/[\p{Greek}\p{Han}\p{Ll}]+/u))
+    assert_match(/[\u03B1-\u03C9]+/i, "\u03A9")
+  end
+
   def test_char_class_intersection_error_no_memory_leak
     assert_no_memory_leak([], "#{<<~'begin;'}", "#{<<~'end;'}", rss: true, samples: 2..100)
       chars = (0...3000).map {|i| (0x4e00 + 2 * i).chr("UTF-8") }.join

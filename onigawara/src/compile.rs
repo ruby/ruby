@@ -308,13 +308,7 @@ struct Compiler {
 
 impl Compiler {
     fn take_opt(&mut self) -> Box<NodeOptInfo> {
-        match self.opt_pool.pop() {
-            Some(mut opt) => {
-                opt.clear();
-                opt
-            }
-            None => Box::new(NodeOptInfo::new()),
-        }
+        self.opt_pool.pop().unwrap_or_else(|| Box::new(NodeOptInfo::new()))
     }
 
     fn run(&mut self, root: NodeId) -> R<()> {
@@ -349,7 +343,6 @@ impl Compiler {
             self.bt_mem_end = self.env.bt_mem_end | self.capture_history;
         }
 
-        self.opt = OptResult::default();
         self.set_optimize_info_from_tree(root)?;
 
         // The program is allocated once, for the tree and OP_END.
@@ -2071,6 +2064,9 @@ fn check_stack(&self) -> R<()> {
             return 0;
         }
         let ambig = sn.is_ambig();
+        if self.enc.is_single_byte() {
+            return Self::add_compile_string_length(1, sn.s.len(), ambig);
+        }
         StringRuns::new(self.enc, &sn.s, ambig)
             .map(|(_, mb_len, blen)| Self::add_compile_string_length(mb_len, blen, ambig))
             .sum()
@@ -2785,12 +2781,7 @@ fn check_stack(&self) -> R<()> {
                 if cc.mbuf.is_some() || cc.is_not() {
                     opt.len.set(enc.min_len(), enc.max_len());
                 } else {
-                    for i in 0..SINGLE_BYTE_SIZE {
-                        let z = cc.bs.at(i);
-                        if (z && !cc.is_not()) || (!z && cc.is_not()) {
-                            opt.map.add_char(i as u8, enc);
-                        }
-                    }
+                    opt.map.add_set(&cc.bs, enc);
                     opt.len.set(1, 1);
                 }
             }
@@ -3075,7 +3066,9 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn set_optimize_map_info(&mut self, m: &OptMapInfo) {
-        self.opt.map = m.map;
+        for (i, entry) in self.opt.map.iter_mut().enumerate() {
+            *entry = u8::from(m.map.at(i as u32));
+        }
         self.opt.optimize = ONIG_OPTIMIZE_MAP;
         self.opt.dmin = m.mmd.min;
         self.opt.dmax = m.mmd.max;
@@ -3371,6 +3364,10 @@ impl Iterator for StringRuns<'_> {
             return None;
         }
         let start = self.p;
+        if self.enc.is_single_byte() {
+            self.p = end;
+            return Some((start, 1, end - start));
+        }
         let char_len = self.enc.enclen(self.s, start, end);
         let mut p = start + char_len;
         while p < end {
@@ -3563,18 +3560,29 @@ struct OptMapInfo {
     anc: OptAncInfo,
     /// weighted value
     value: i32,
-    map: [u8; ONIG_CHAR_TABLE_SIZE],
+    map: BitSet,
 }
 
 impl OptMapInfo {
     fn new() -> Self {
-        OptMapInfo { mmd: MinMaxLen::default(), anc: OptAncInfo::default(), value: 0, map: [0; ONIG_CHAR_TABLE_SIZE] }
+        OptMapInfo { mmd: MinMaxLen::default(), anc: OptAncInfo::default(), value: 0, map: BitSet::default() }
     }
 
     fn add_char(&mut self, c: u8, enc: Enc) {
-        if self.map[c as usize] == 0 {
-            self.map[c as usize] = 1;
+        if !self.map.at(u32::from(c)) {
+            self.map.set(u32::from(c));
             self.value += map_position_value(enc, c as usize);
+        }
+    }
+
+    fn add_set(&mut self, set: &BitSet, enc: Enc) {
+        for (i, (word, &bits)) in self.map.0.iter_mut().zip(&set.0).enumerate() {
+            let mut new = bits & !*word;
+            *word |= bits;
+            while new != 0 {
+                self.value += map_position_value(enc, i * BITS_IN_ROOM + new.trailing_zeros() as usize);
+                new &= new - 1;
+            }
         }
     }
 
@@ -3619,16 +3627,7 @@ impl OptMapInfo {
             return;
         }
         self.mmd.alt_merge(&add.mmd);
-        let mut val = 0;
-        for i in 0..ONIG_CHAR_TABLE_SIZE {
-            if add.map[i] != 0 {
-                self.map[i] = 1;
-            }
-            if self.map[i] != 0 {
-                val += map_position_value(enc, i);
-            }
-        }
-        self.value = val;
+        self.add_set(&add.map, enc);
         self.anc.alt_merge(&add.anc);
     }
 }

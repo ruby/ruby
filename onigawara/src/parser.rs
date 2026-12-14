@@ -610,25 +610,31 @@ impl Parser<'_> {
         }
         let data = pbuf.get_or_insert_with(Vec::new);
 
+        // Unicode property tables arrive in order. Most ranges can be
+        // appended without searching or moving the existing ranges.
+        if data.last().is_none_or(|&(_, end)| end.saturating_add(1) < from) {
+            if data.len() == ONIG_MAX_MULTI_BYTE_RANGES_NUM {
+                return Err(ONIGERR_TOO_MANY_MULTI_BYTE_RANGES);
+            }
+            data.push((from, to));
+            return Ok(());
+        }
         let low = data.partition_point(|&(_, t)| t.saturating_add(1) < from);
-        let high = low + data[low..].partition_point(|&(f, _)| f <= to.saturating_add(1));
+        if data[low].0 > to.saturating_add(1) {
+            if data.len() == ONIG_MAX_MULTI_BYTE_RANGES_NUM {
+                return Err(ONIGERR_TOO_MANY_MULTI_BYTE_RANGES);
+            }
+            data.insert(low, (from, to));
+            return Ok(());
+        }
+        let high = low + 1 + data[low + 1..].partition_point(|&(f, _)| f <= to.saturating_add(1));
         /* data[(low-1)].to << from <= data[low].from
          * data[(high-1)].to <= to << data[high].from */
 
-        if data.len() + 1 - (high - low) > ONIG_MAX_MULTI_BYTE_RANGES_NUM {
-            return Err(ONIGERR_TOO_MANY_MULTI_BYTE_RANGES);
-        }
-
-        let mut dup = false;
-        if high != low {
-            if checkdup && from <= data[low].1 && (data[low].0 <= from || data[low].1 <= to) {
-                dup = true;
-            }
-            from = from.min(data[low].0);
-            to = to.max(data[high - 1].1);
-        }
-        data.splice(low..high, std::iter::once((from, to)));
-        if dup {
+        let (first, last) = data[low];
+        data[low] = (from.min(first), to.max(data[high - 1].1));
+        data.drain(low + 1..high);
+        if checkdup && from <= last && (first <= from || last <= to) {
             self.cc_dup_warn();
         }
         Ok(())
@@ -2307,12 +2313,12 @@ impl Parser<'_> {
             cc.set_not();
         }
         let ignorecase = is_ignorecase(self.env.option);
-        let mut np = self.ast.add(Node::CClass(cc.clone()));
         if ignorecase && ctype != CTYPE_ASCII {
             /* regparse.c passes the class itself as the ASCII class */
-            np = self.cclass_case_fold(np, cc, AscCc::Same)?;
+            self.cclass_case_fold(cc, AscCc::Same)
+        } else {
+            Ok(self.ast.add(Node::CClass(cc)))
         }
-        Ok(np)
     }
 
     fn next_state_class(
@@ -3125,8 +3131,7 @@ impl Parser<'_> {
         code < 0x80
     }
 
-    /// `cclass_case_fold`: `np` holds `cc`. Returns the new top node.
-    fn cclass_case_fold(&mut self, np: NodeId, cc: CClass, asc_cc: AscCc) -> R<NodeId> {
+    fn cclass_case_fold(&mut self, cc: CClass, asc_cc: AscCc) -> R<NodeId> {
         let enc = self.enc;
         let mut cc = cc;
         let mut alts: Vec<NodeId> = Vec::new();
@@ -3151,7 +3156,7 @@ impl Parser<'_> {
         if r != 0 {
             return Err(r);
         }
-        *self.ast.cclass_mut(np) = cc;
+        let np = self.ast.add(Node::CClass(cc));
         if alts.is_empty() {
             return Ok(np);
         }
@@ -3524,10 +3529,7 @@ impl Parser<'_> {
                 }
                 _ => return Err(ONIGERR_PARSER_BUG),
             },
-            Tk::CharProperty => {
-                let t = tok.clone();
-                (self.parse_char_property(&t, src)?, Next::ReEntry)
-            }
+            Tk::CharProperty => (self.parse_char_property(tok, src)?, Next::ReEntry),
             Tk::CcOpen => {
                 let (cc, asc_cc) = self.parse_char_class(tok, src)?;
                 if let Some(code) = is_onechar_cclass(&cc) {
@@ -3536,15 +3538,14 @@ impl Parser<'_> {
                     let r = self.string_loop(np, tok, src)?;
                     (np, Next::Repeat(r))
                 } else {
-                    let np = self.ast.add(Node::CClass(cc.clone()));
                     let np = if is_ignorecase(self.env.option) {
                         let asc = match &asc_cc {
                             Some(a) => AscCc::Other(a),
                             None => AscCc::None,
                         };
-                        self.cclass_case_fold(np, cc, asc)?
+                        self.cclass_case_fold(cc, asc)?
                     } else {
-                        np
+                        self.ast.add(Node::CClass(cc))
                     };
                     (np, Next::ReEntry)
                 }
