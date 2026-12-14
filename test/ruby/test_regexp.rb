@@ -379,6 +379,25 @@ class TestRegexp < Test::Unit::TestCase
     assert_match(re, "pqq-qqp")
   end
 
+  def test_capture_boundaries_in_byte_runs
+    re = /(?<left>[a-z]+)-(?<right>[0-9]+)/
+    [1, 2, 115, 120, 127, 128, 256].each do |n|
+      word = "a" * n
+      digits = "9" * n
+      str = "x!#{word}-#{digits}."
+      m = re.match(str, 1)
+      assert_equal([word, digits], m.captures)
+      assert_equal([2, 2 + n], m.byteoffset(:left))
+      assert_equal([3 + n, 3 + 2 * n], m.byteoffset(:right))
+      assert_equal(2, str.rindex(re, 2))
+      assert_match(/\A([a-z]+)-([0-9]+)\z/, "#{word}-#{digits}")
+      assert_not_match(/\A([a-z]+)-([0-9]+)\z/, "#{word}-#{digits}.")
+      assert_equal(["x", "y"], "x,#{' ' * n}y".split(/,\s*/))
+    end
+    assert_equal(["cd", "42"], re.match("ab-!cd-42").captures)
+    assert_equal(["abc", "c"], /\A([a-z]+)([a-z])\z/.match("abcc").captures)
+  end
+
   def test_named_capture_with_nul
     bug9902 = '[ruby-dev:48275] [Bug #9902]'
 

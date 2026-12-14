@@ -379,7 +379,7 @@ pub unsafe extern "C" fn rb_onigawara_memsize(h: *const Handle) -> usize {
         + std::mem::size_of::<Regex>()
         + r.program.capacity()
         + r.line_filter.as_deref().map_or(0, std::mem::size_of_val)
-        + r.predicate.as_deref().map_or(0, std::mem::size_of_val)
+        + r.byte_steps.as_deref().map_or(0, std::mem::size_of_val)
         + r.cache_plan.get().map_or(0, |plan| plan.memsize())
         + r.char_loops.capacity() * std::mem::size_of::<u64>()
         + r.repeat_range.capacity() * std::mem::size_of::<crate::compile::RepeatRange>()

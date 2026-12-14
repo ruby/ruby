@@ -2590,30 +2590,42 @@ impl Reader<'_> {
     }
 }
 
-// Straight-line, fully anchored byte patterns need neither a VM stack
-// nor capture registers. Operands remain in the immutable program.
+// Straight-line byte patterns need no VM stack. With no backtracking,
+// capture boundaries can be written directly to the region.
 #[derive(Clone, Debug)]
-pub(crate) enum PredicateStep {
+pub(crate) enum ByteStep {
+    Capture { group: usize, end: bool },
+    End,
     Literal(usize, usize),
     Class { at: usize, count: usize },
     Run { at: usize, peek: Option<u8> },
 }
 
-pub(crate) fn predicate_steps(reg: &Regex) -> Option<Box<[PredicateStep]>> {
-    if reg.program.first() != Some(&OP_BEGIN_BUF) || !reg.enc.is_single_byte()
-        || reg.reads_captures || is_find_condition(reg.options)
+pub(crate) fn byte_steps(reg: &Regex) -> Option<Box<[ByteStep]>> {
+    let anchored = reg.program.first() == Some(&OP_BEGIN_BUF);
+    if !reg.enc.is_single_byte() || reg.reads_captures || is_find_condition(reg.options)
+        || (!anchored && reg.num_mem == 0 && (reg.char_loops.is_empty() || reg.program[0] != OP_EXACT1))
     {
         return None;
     }
     let prog = Reader { p: &reg.program };
     let mut steps = Vec::new();
-    let mut p = 1;
+    let mut p = usize::from(anchored);
     while steps.len() < 64 {
         let op = prog.u8(p);
         p += 1;
         match op {
-            OP_END_BUF if prog.u8(p) == OP_END => return Some(steps.into_boxed_slice()),
-            OP_MEMORY_START..=OP_MEMORY_END_REC => p += SIZE_MEMNUM as usize,
+            OP_END => return Some(steps.into_boxed_slice()),
+            OP_END_BUF if prog.u8(p) == OP_END => {
+                steps.push(ByteStep::End);
+                return Some(steps.into_boxed_slice());
+            }
+            OP_MEMORY_START | OP_MEMORY_START_PUSH | OP_MEMORY_END | OP_MEMORY_END_PUSH => {
+                let group = usize::try_from(prog.i16(p)).ok()?;
+                let end = matches!(op, OP_MEMORY_END | OP_MEMORY_END_PUSH);
+                steps.push(ByteStep::Capture { group, end });
+                p += SIZE_MEMNUM as usize;
+            }
             OP_PUSH_STOP_BT | OP_POP_STOP_BT => {}
             OP_EXACT1..=OP_EXACT5 | OP_EXACTN => {
                 let n = if op == OP_EXACTN {
@@ -2622,11 +2634,11 @@ pub(crate) fn predicate_steps(reg: &Regex) -> Option<Box<[PredicateStep]>> {
                 } else {
                     usize::from(op - OP_EXACT1 + 1)
                 };
-                steps.push(PredicateStep::Literal(p, n));
+                steps.push(ByteStep::Literal(p, n));
                 p += n;
             }
             OP_CCLASS | OP_CCLASS_NOT => {
-                steps.push(PredicateStep::Class { at: p, count: 1 });
+                steps.push(ByteStep::Class { at: p, count: 1 });
                 p += SIZE_BITSET as usize;
             }
             OP_REPEAT => {
@@ -2642,7 +2654,7 @@ pub(crate) fn predicate_steps(reg: &Regex) -> Option<Box<[PredicateStep]>> {
                 {
                     return None;
                 }
-                steps.push(PredicateStep::Class { at: p + 1, count: range.lower as usize });
+                steps.push(ByteStep::Class { at: p + 1, count: range.lower as usize });
                 p = target;
             }
             OP_PUSH | OP_PUSH_IF_PEEK_NEXT => {
@@ -2657,8 +2669,8 @@ pub(crate) fn predicate_steps(reg: &Regex) -> Option<Box<[PredicateStep]>> {
                 {
                     return None;
                 }
-                // Only one exit can succeed, either at the first delimiter
-                // outside the class or at the end of the subject.
+                // The first delimiter cannot be consumed by the class.
+                // A trailing greedy run never needs to give characters back.
                 if let Some(c) = peek {
                     if prog.bitset_at(x + 1, c) == (prog.u8(x) == OP_CCLASS) {
                         return None;
@@ -2668,11 +2680,11 @@ pub(crate) fn predicate_steps(reg: &Regex) -> Option<Box<[PredicateStep]>> {
                     while matches!(prog.u8(tail), OP_MEMORY_END | OP_MEMORY_END_PUSH) {
                         tail += SIZE_OP_MEMORY_END as usize;
                     }
-                    if prog.u8(tail) != OP_END_BUF {
+                    if !matches!(prog.u8(tail), OP_END_BUF | OP_END) {
                         return None;
                     }
                 }
-                steps.push(PredicateStep::Run { at: x + 1, peek });
+                steps.push(ByteStep::Run { at: x + 1, peek });
                 p = target;
             }
             _ => return None,
@@ -2681,34 +2693,49 @@ pub(crate) fn predicate_steps(reg: &Regex) -> Option<Box<[PredicateStep]>> {
     None
 }
 
-fn test_predicate(reg: &Regex, steps: &[PredicateStep], mut input: &[u8]) -> bool {
+fn match_bytes(
+    reg: &Regex, steps: &[ByteStep], sb: &[u8], start: usize, region: &mut Option<Region<'_>>,
+) -> Option<usize> {
     let prog = Reader { p: &reg.program };
+    let mut input = &sb[start..];
     for step in steps {
         match *step {
-            PredicateStep::Literal(at, n) => {
-                let Some(rest) = input.strip_prefix(prog.bytes(at, n)) else { return false };
-                input = rest;
+            ByteStep::Capture { group, end } => {
+                if let Some(r) = region {
+                    let offsets = if end { &mut r.end } else { &mut r.beg };
+                    offsets[group] = pos(sb.len() - input.len());
+                }
             }
-            PredicateStep::Class { at, count } => {
-                let Some((prefix, rest)) = input.split_at_checked(count) else { return false };
+            ByteStep::End if !input.is_empty() => return None,
+            ByteStep::End => {}
+            ByteStep::Literal(at, n) => {
+                input = input.strip_prefix(prog.bytes(at, n))?;
+            }
+            ByteStep::Class { at, count } => {
+                let (prefix, rest) = input.split_at_checked(count)?;
                 let want = prog.u8(at - 1) == OP_CCLASS;
                 if prefix.iter().any(|&c| prog.bitset_at(at, c) != want) {
-                    return false;
+                    return None;
                 }
                 input = rest;
             }
-            PredicateStep::Run { at, peek } => {
+            ByteStep::Run { at, peek } => {
                 let want = prog.u8(at - 1) == OP_CCLASS;
                 while input.first().is_some_and(|&c| prog.bitset_at(at, c) == want) {
                     input = &input[1..];
                 }
                 if peek.is_some() && input.first().copied() != peek {
-                    return false;
+                    return None;
                 }
             }
         }
     }
-    input.is_empty()
+    let end = sb.len() - input.len();
+    if let Some(r) = region {
+        r.beg[0] = pos(start);
+        r.end[0] = pos(end);
+    }
+    Some(end)
 }
 
 /// The memory numbers in a backref operand.
@@ -3421,10 +3448,51 @@ pub fn search(
         }
     }
 
-    // Stay below the VM's interrupt interval, including loop exits.
-    if let Some(steps) = &reg.predicate {
-        if region.is_none() && option == 0 && start == 0 && range == end && end + steps.len() < 128 {
-            return if test_predicate(reg, steps, sb) { 0 } else { ONIG_MISMATCH as isize };
+    // For a single-byte class or word repeated by itself the search
+    // map is exact. It gives both ends of the run without a VM frame.
+    if reg.char_plus != 0 && start < range && reg.optimize == ONIG_OPTIMIZE_MAP && enc.is_single_byte()
+        && matches!(reg.program[reg.char_plus], OP_CCLASS | OP_WORD | OP_NOT_WORD | OP_ASCII_WORD | OP_NOT_ASCII_WORD)
+    {
+        let Some(at) = map_search(reg, sb, start, range) else {
+            return mismatch(reg, &mut region);
+        };
+        let n = sb[at..].iter().position(|&b| reg.map[usize::from(b)] == 0).unwrap_or(end - at);
+        if n >= 128 {
+            let result = check();
+            if result != 0 {
+                return result as isize;
+            }
+        }
+        if let Some(r) = region {
+            r.beg[0] = pos(at);
+            r.end[0] = pos(at + n);
+        }
+        return pos(at);
+    }
+
+    if let Some(steps) = &reg.byte_steps {
+        let anchored = reg.program[0] == OP_BEGIN_BUF;
+        if option == 0 && range == end && (!anchored || start == 0) {
+            // Limit speculative work to one interrupt interval. If a run
+            // reaches the edge of the window the VM must see the rest.
+            let limit = end.min(start.saturating_add(127 - steps.len()));
+            let at = if !anchored && reg.program[0] == OP_EXACT1 {
+                sb[start..limit].iter().position(|&c| c == reg.program[1]).map(|i| start + i)
+            } else {
+                Some(start)
+            };
+            if let Some(at) = at {
+                if match_bytes(reg, steps, &sb[..limit], at, &mut region).is_some_and(|e| e < limit || limit == end)
+                {
+                    return pos(at);
+                }
+                if let Some(r) = &mut region {
+                    r.clear();
+                }
+                if anchored && limit == end {
+                    return ONIG_MISMATCH as isize;
+                }
+            }
         }
     }
 

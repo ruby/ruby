@@ -132,7 +132,7 @@ pub struct Regex {
     pub char_loops: Vec<u64>,
     /// Offset of X in a program matching just X+, or zero.
     pub(crate) char_plus: usize,
-    pub(crate) predicate: Option<Box<[crate::exec::PredicateStep]>>,
+    pub(crate) byte_steps: Option<Box<[crate::exec::ByteStep]>>,
     pub(crate) line_filter: Option<Box<LineFilter>>,
     pub(crate) reads_captures: bool,
     pub(crate) depends_on_start: bool,
@@ -491,7 +491,7 @@ impl Compiler {
             }
         }
         let mut reg = Regex {
-            predicate: None,
+            byte_steps: None,
             line_filter,
             program,
             cache_plan: std::sync::OnceLock::new(),
@@ -524,7 +524,7 @@ impl Compiler {
             dmin: self.opt.dmin,
             dmax: self.opt.dmax,
         };
-        reg.predicate = crate::exec::predicate_steps(&reg);
+        reg.byte_steps = crate::exec::byte_steps(&reg);
         reg
     }
 
