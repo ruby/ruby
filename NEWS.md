@@ -16,6 +16,12 @@ Note that each entry is kept to a minimum, see links for details.
   original class, consistent with inheritance and mixins.
   [[Feature #21981]]
 
+* A trailing comma is allowed in method parameters, as in
+  `def foo(a, b,)`.  [[Feature #19107]]
+
+* `def foo(&nil)` declares that the method accepts no block.
+  [[Feature #19979]]
+
 * `alias` and `Module#alias_method` in a module emit a deprecation warning
   when the original method is not a method of the module or its ancestors
   and is only found through the fallback to `Object`. The fallback will be
@@ -27,6 +33,8 @@ Note that each entry is kept to a minimum, see links for details.
   be removed in Ruby 4.3, and alias lookup will start at the origin
   class (after prepended modules).
   [[Bug #22273]]
+
+* The "ambiguous `/`" warning for `foo /x/` was removed.  [[Bug #21994]]
 
 ## Core classes updates
 
@@ -54,8 +62,12 @@ Note: We're only listing outstanding class updates.
       directory symbolic links, stopping at links to ancestor directories.
       [[Feature #17548]]
     * `Dir.mkdir` and `Dir.rmdir` accept a `parents:` keyword to make or
-      remove parent directories.  This feature is still experimental.
+      remove parent directories, and `Dir.rmdir` also accepts an
+      `ignore_non_empty:` keyword.  These features are still experimental.
       [[Feature #22312]]
+    * `Dir.mkdir` accepts a `perm:` keyword.  [[Feature #22312]]
+    * `Dir.scan` and `Dir#scan` are added.  They return the entry names
+      with their file types.  [[Feature #21800]]
 
 * ENV
 
@@ -63,11 +75,17 @@ Note: We're only listing outstanding class updates.
       given names, raising `KeyError` for missing names unless a block is
       given. [[Feature #21781]]
 
+* Enumerator::Lazy
+
+    * `Enumerator::Lazy#tap_each` is added.  [[Feature #21520]]
+
 * File
 
     * `File.unlink` and `File.delete` accept a `recursive:` keyword to
-      remove directories and their contents.  This feature is still
-      experimental.  [[Feature #22312]]
+      remove directories and their contents.  By default they do not cross
+      file system boundaries; pass `one_file_system: false` to do so.
+      This feature is still experimental.
+      [[Feature #22312]] [[Feature #22726]]
 
 * Fiber::Scheduler
 
@@ -200,6 +218,11 @@ Note: We're only listing outstanding class updates.
       Subclasses of `Regexp` are not frozen for compatibility.
       [[Feature #8948]]
 
+* RubyVM::InstructionSequence
+
+    * `RubyVM::InstructionSequence.load_from_binary` accepts optional `file`
+      and `path` arguments.  [[Feature #17593]] [[Feature #22395]]
+
 * Set
 
     * A deprecated behavior, `Set#to_set`, `Range#to_set`, and
@@ -215,11 +238,15 @@ Note: We're only listing outstanding class updates.
     * `String#unpack` and `String#unpack1` accept new formats `x!` and
       `@!` to align the current offset to a byte boundary or to the ABI
       alignment of another directive. [[Feature #22185]]
+    * `String#unpack` and `String#unpack1` accept a negative `offset:`.
+      [[Feature #21979]]
     * Basic bit operations are added. `String#bit_get`, `String#bit_set?`,
       `String#bit_set`, `String#bit_clear`, `String#bit_flip` and
       `String#bit_count` handle individual bits, and `String#bitwise_not`,
       `String#bitwise_and`, `String#bitwise_or`, `String#bitwise_xor`
       (with their `!` variants) handle whole strings. [[Feature #22118]]
+    * `String#bit_set`, `String#bit_clear`, `String#bit_flip` and
+      `String#bit_count` accept a bit region.  [[Feature #22279]]
     * `String#bit_get` also reads a bit region as an Integer with
       `offset, length` or a Range. [[Feature #22483]]
     * `String#bit_put` is added. It writes an Integer into a bit region
@@ -239,6 +266,11 @@ Note: We're only listing outstanding class updates.
 
     * Assigning `nil` with `Thread#thread_variable_set` now deletes the
       thread-local variable. [[Feature #19333]]
+
+* Thread::Monitor
+
+    * `Monitor` is now a core class, `Thread::Monitor`, available without
+      `require "monitor"`.  [[Feature #21788]]
 
 * Thread::Backtrace::Location
 
@@ -517,6 +549,10 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 
 ## Compatibility issues
 
+* More void value expressions are rejected as a SyntaxError, such as
+  `x = begin; return; 1; end` and a `case` whose branches all `return`.
+  [[Bug #21669]]
+
 * A class or module can now be modified only by the Ractor which created it,
   its *owner*.  Defining, removing or undefining methods, `alias`, changing
   visibility, `include`/`prepend`, `Module#refine`, defining or removing
@@ -591,6 +627,10 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
     * `require "net/http"` no longer loads resolv.  Code that uses `Resolv`
       has to `require "resolv"` itself.
 
+* ObjectSpace
+
+    * `ObjectSpace.count_nodes` was removed.
+
 * Resolv
 
     * On Windows other than Cygwin, the default configuration now comes from
@@ -599,6 +639,11 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
       drive root used to shadow the DNS settings of the system.
 
 * Socket
+
+    * `Socket.gethostbyname`, `Socket.gethostbyaddr` and
+      `TCPSocket.gethostbyname` were removed.  [[Feature #17944]]
+
+    * `Addrinfo#to_s` is deprecated.  Use `Addrinfo#to_sockaddr` instead.
 
     * `TCPSocket.new` now connects through Happy Eyeballs Version 2 on
       Windows as well, so a host that answers with both an IPv6 and an IPv4
@@ -627,7 +672,24 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   As with the existing skip path, `errno` is `0` because the function was
   never called.  [[Feature #22138]]
 
-* `RHASH_TBL` is deprecated.  [[Feature #22232]]
+* The following APIs are added.
+
+    * `RUBY_TYPED_THREAD_SAFE_FREE` [[Feature #22067]]
+    * `rb_iseq_load_from_binary` [[Feature #22222]]
+    * `rb_process_status_for` [[Feature #21704]]
+    * `rb_mod_descendants` [[Feature #9779]]
+    * `rb_int_parse_cstr` and `RB_INT_PARSE_*`
+    * `rb_str_no_gvl_safe_acquire` and `rb_str_no_gvl_safe_release`
+    * `rb_gc_update_moved`
+    * `rb_io_buffer_advance`, `rb_io_buffer_new_locked` and other
+      `IO::Buffer` functions, and `RUBY_IO_BUFFER_MAP_ALIGNMENT`
+
+* The following APIs are deprecated.
+
+    * `RHASH_TBL` [[Feature #22232]]
+    * `struct RData`; use the `TypedData` API instead
+    * `rb_class_path_cached`; use `rb_mod_name`
+    * `rb_freeze_singleton_class`
 
 ### Embedded TypedData
 
@@ -672,8 +734,9 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 
 * `rb_len_t` and `rb_ulen_t` are added as the types of the lengths and indices
   of String, Array and MatchData, with `LEN2NUM`, `NUM2LEN`, `ULEN2NUM`,
-  `rb_len2int`, `PRIdLEN` and its siblings, `RB_LEN_MAX`, `RB_LEN_MIN`,
-  `RB_ULEN_MAX`, `SIZEOF_RB_LEN_T` and `HAVE_RB_LEN_T`.
+  `NUM2ULEN`, `FIX2LEN`, `LEN2FIX`, `FIX2ULEN`, `rb_len2int`, `PRIdLEN` and
+  its siblings, `RB_LEN_MAX`, `RB_LEN_MIN`, `RB_ULEN_MAX`, `SIZEOF_RB_LEN_T`
+  and `HAVE_RB_LEN_T`.
   `RbConfig::SIZEOF["rb_len_t"]` gives its size to an extconf.rb.  They are
   `long`, except on 64-bit mswin, where they are 64 bits.  The C API that
   carries such lengths, such as `RSTRING_LEN` and `rb_range_beg_len`, uses
@@ -715,6 +778,13 @@ The following APIs, which have been deprecated for many years, are removed.
 * taintedness/trustedness enums/macros,
 * `rb_gc_force_recycle` function,
 * `rb_iterate` function,
+* `rb_clear_constant_cache` function,
+* `rb_complex_polar` function (use `rb_complex_new_polar`),
+* `rb_clone_setup` and `rb_dup_setup` functions, and `CLONESETUP` and
+  `DUPSETUP` macros,
+* `RUBY_FL_DUPPED` flag,
+* `RSTRUCT_PTR` macro,
+* `rb_mul_size_overflow` function,
 * and some functions and constants for internal use.
 
 ## Implementation improvements
@@ -874,6 +944,12 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 
 ## Miscellaneous changes
 
+* New environment variables: `RUBY_SHARED_FIBER_POOL_MINIMUM_COUNT`,
+  `RUBY_SHARED_FIBER_POOL_MAXIMUM_COUNT` and `RUBY_SHAPE_REDBLACK_CACHE`
+  [[Feature #22466]].
+
+* The default of `RUBY_MAX_CPU` is now the number of CPUs instead of 8.
+
 * Official binary packages of Ruby built with MSVC (mswin) are published
   for x64 and arm64 at https://cache.ruby-lang.org/pub/ruby/binaries/mswin64/,
   along with daily builds of master.  They are listed in
@@ -882,7 +958,9 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 
 [Bug #18661]: https://bugs.ruby-lang.org/issues/18661
 [Bug #18947]: https://bugs.ruby-lang.org/issues/18947
+[Bug #21669]: https://bugs.ruby-lang.org/issues/21669
 [Bug #21855]: https://bugs.ruby-lang.org/issues/21855
+[Bug #21994]: https://bugs.ruby-lang.org/issues/21994
 [Bug #22250]: https://bugs.ruby-lang.org/issues/22250
 [Bug #22273]: https://bugs.ruby-lang.org/issues/22273
 [Bug #22276]: https://bugs.ruby-lang.org/issues/22276
@@ -892,27 +970,37 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #15330]: https://bugs.ruby-lang.org/issues/15330
 [Feature #17056]: https://bugs.ruby-lang.org/issues/17056
 [Feature #17548]: https://bugs.ruby-lang.org/issues/17548
+[Feature #17593]: https://bugs.ruby-lang.org/issues/17593
+[Feature #17944]: https://bugs.ruby-lang.org/issues/17944
 [Feature #18439]: https://bugs.ruby-lang.org/issues/18439
 [Feature #18915]: https://bugs.ruby-lang.org/issues/18915
+[Feature #19107]: https://bugs.ruby-lang.org/issues/19107
 [Feature #19333]: https://bugs.ruby-lang.org/issues/19333
+[Feature #19979]: https://bugs.ruby-lang.org/issues/19979
 [Feature #20163]: https://bugs.ruby-lang.org/issues/20163
 [Feature #21277]: https://bugs.ruby-lang.org/issues/21277
 [Feature #21390]: https://bugs.ruby-lang.org/issues/21390
 [Feature #21442]: https://bugs.ruby-lang.org/issues/21442
+[Feature #21520]: https://bugs.ruby-lang.org/issues/21520
 [Feature #21700]: https://bugs.ruby-lang.org/issues/21700
+[Feature #21704]: https://bugs.ruby-lang.org/issues/21704
 [Feature #21768]: https://bugs.ruby-lang.org/issues/21768
 [Feature #21781]: https://bugs.ruby-lang.org/issues/21781
 [Feature #21785]: https://bugs.ruby-lang.org/issues/21785
+[Feature #21788]: https://bugs.ruby-lang.org/issues/21788
 [Feature #21795]: https://bugs.ruby-lang.org/issues/21795
 [Feature #21796]: https://bugs.ruby-lang.org/issues/21796
+[Feature #21800]: https://bugs.ruby-lang.org/issues/21800
 [Feature #21835]: https://bugs.ruby-lang.org/issues/21835
 [Feature #21853]: https://bugs.ruby-lang.org/issues/21853
 [Feature #21861]: https://bugs.ruby-lang.org/issues/21861
 [Feature #21932]: https://bugs.ruby-lang.org/issues/21932
 [Feature #21951]: https://bugs.ruby-lang.org/issues/21951
+[Feature #21979]: https://bugs.ruby-lang.org/issues/21979
 [Feature #21981]: https://bugs.ruby-lang.org/issues/21981
 [Feature #21998]: https://bugs.ruby-lang.org/issues/21998
 [Feature #22010]: https://bugs.ruby-lang.org/issues/22010
+[Feature #22067]: https://bugs.ruby-lang.org/issues/22067
 [Feature #22097]: https://bugs.ruby-lang.org/issues/22097
 [Feature #22118]: https://bugs.ruby-lang.org/issues/22118
 [Feature #22135]: https://bugs.ruby-lang.org/issues/22135
@@ -923,26 +1011,31 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22185]: https://bugs.ruby-lang.org/issues/22185
 [Feature #22205]: https://bugs.ruby-lang.org/issues/22205
 [Feature #22212]: https://bugs.ruby-lang.org/issues/22212
+[Feature #22222]: https://bugs.ruby-lang.org/issues/22222
 [Feature #22226]: https://bugs.ruby-lang.org/issues/22226
 [Feature #22232]: https://bugs.ruby-lang.org/issues/22232
 [Feature #22236]: https://bugs.ruby-lang.org/issues/22236
 [Feature #22238]: https://bugs.ruby-lang.org/issues/22238
 [Feature #22255]: https://bugs.ruby-lang.org/issues/22255
 [Feature #22277]: https://bugs.ruby-lang.org/issues/22277
+[Feature #22279]: https://bugs.ruby-lang.org/issues/22279
 [Feature #22297]: https://bugs.ruby-lang.org/issues/22297
 [Feature #22309]: https://bugs.ruby-lang.org/issues/22309
 [Feature #22312]: https://bugs.ruby-lang.org/issues/22312
 [Feature #22376]: https://bugs.ruby-lang.org/issues/22376
 [Feature #22379]: https://bugs.ruby-lang.org/issues/22379
+[Feature #22395]: https://bugs.ruby-lang.org/issues/22395
 [Feature #22400]: https://bugs.ruby-lang.org/issues/22400
 [Feature #22402]: https://bugs.ruby-lang.org/issues/22402
 [Feature #22408]: https://bugs.ruby-lang.org/issues/22408
 [Feature #22441]: https://bugs.ruby-lang.org/issues/22441
 [Feature #22444]: https://bugs.ruby-lang.org/issues/22444
+[Feature #22466]: https://bugs.ruby-lang.org/issues/22466
 [Feature #22482]: https://bugs.ruby-lang.org/issues/22482
 [Feature #22483]: https://bugs.ruby-lang.org/issues/22483
 [Feature #22503]: https://bugs.ruby-lang.org/issues/22503
 [Feature #22549]: https://bugs.ruby-lang.org/issues/22549
+[Feature #22726]: https://bugs.ruby-lang.org/issues/22726
 [Misc #22180]: https://bugs.ruby-lang.org/issues/22180
 [PR #17201]: https://github.com/ruby/ruby/pull/17201
 [PR #19333]: https://github.com/ruby/ruby/pull/19333
