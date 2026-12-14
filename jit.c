@@ -245,18 +245,19 @@ rb_jit_iseq_builtin_attrs(const rb_iseq_t *iseq)
     return ISEQ_BODY(iseq)->builtin_attrs;
 }
 
-// Relaxed memory ordering, but called by the JIT with VM lock and barrier.
+// Called by the JIT with VM lock and barrier, so no other Ractor writes the flags.
 void
 rb_jit_iseq_mark_ep_escape_recorded(const rb_iseq_t *iseq)
 {
-    rbimpl_atomic_or(&ISEQ_BODY(iseq)->jit_flags, ISEQ_JIT_EP_ESCAPE_RECORDED, RBIMPL_ATOMIC_RELAXED);
+    ASSERT_vm_locking();
+    FL_SET_RAW((VALUE)iseq, ISEQ_JIT_EP_ESCAPE_RECORDED);
 }
 
 // Whether an EP escape of this iseq has been reported to the enabled JIT.
 bool
 rb_jit_iseq_ep_escape_recorded_p(const rb_iseq_t *iseq)
 {
-    return rbimpl_atomic_load(&ISEQ_BODY(iseq)->jit_flags, RBIMPL_ATOMIC_RELAXED) & ISEQ_JIT_EP_ESCAPE_RECORDED;
+    return FL_TEST_RAW((VALUE)iseq, ISEQ_JIT_EP_ESCAPE_RECORDED);
 }
 
 int
