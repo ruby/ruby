@@ -545,6 +545,11 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 * tsort and win32-registry are now bundled gems.  Under Bundler, add them to
   the Gemfile to `require` them.  [[Feature #21442]] [[Bug #21855]]
 
+* Coverage
+
+    * The arrays used as keys in the branch and method coverage results are
+      now frozen.  [[Bug #22250]]
+
 * `Etc.getlogin` on Windows now returns the login name determined when the
   process starts, from the `USER` or `USERNAME` environment variable or
   `GetUserName()`.  It used to follow later changes to `ENV['USER']`.
@@ -853,6 +858,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Bug #18661]: https://bugs.ruby-lang.org/issues/18661
 [Bug #18947]: https://bugs.ruby-lang.org/issues/18947
 [Bug #21855]: https://bugs.ruby-lang.org/issues/21855
+[Bug #22250]: https://bugs.ruby-lang.org/issues/22250
 [Bug #22273]: https://bugs.ruby-lang.org/issues/22273
 [Bug #22276]: https://bugs.ruby-lang.org/issues/22276
 [Feature #8948]: https://bugs.ruby-lang.org/issues/8948
