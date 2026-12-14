@@ -18,6 +18,10 @@
 
 #undef strchr	/* avoid AIX weirdness */
 
+#ifndef HAVE_RB_INT_POSITIVE_POW
+RUBY_EXTERN VALUE rb_int_positive_pow(long x, unsigned long y);
+#endif
+
 #define range(low, item, hi)	(item)
 
 #define add(x,y) (rb_funcall((x), '+', 1, (y)))
@@ -285,19 +289,8 @@ date_strftime_with_tmx(char *s, const size_t maxsize, const char *format,
 
 	    {
 		VALUE subsec = tmx_sec_fraction;
-		int ww;
-		long n;
 
-		ww = precision;
-		while (9 <= ww) {
-		    subsec = mul(subsec, INT2FIX(1000000000));
-		    ww -= 9;
-		}
-		n = 1;
-		for (; 0 < ww; ww--)
-		    n *= 10;
-		if (n != 1)
-		    subsec = mul(subsec, INT2FIX(n));
+		subsec = mul(subsec, rb_int_positive_pow(10, precision));
 		subsec = div(subsec, INT2FIX(1));
 
 		if (FIXNUM_P(subsec)) {
