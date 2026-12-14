@@ -281,6 +281,12 @@ Note: We're only listing outstanding class updates.
       `Timeout`, `Thread#kill` and `Thread#raise` can stop a thread waiting
       for it.
 
+    * When Ruby is built with `--disable-ipv6`, hostname resolution now
+      returns IPv4 addresses only, and `Socket.ip_address_list` no longer
+      includes IPv6 addresses.  Operations that specify an IPv6 address, such
+      as `TCPSocket.new("::1", port)`, now fail with
+      `Socket::ResolutionError`.  [[Bug #22545]]
+
 We only list stdlib changes that are notable feature changes.
 
 Other changes are listed in the following sections. We also listed release
@@ -864,6 +870,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Bug #22250]: https://bugs.ruby-lang.org/issues/22250
 [Bug #22273]: https://bugs.ruby-lang.org/issues/22273
 [Bug #22276]: https://bugs.ruby-lang.org/issues/22276
+[Bug #22545]: https://bugs.ruby-lang.org/issues/22545
 [Feature #8948]: https://bugs.ruby-lang.org/issues/8948
 [Feature #9779]: https://bugs.ruby-lang.org/issues/9779
 [Feature #15330]: https://bugs.ruby-lang.org/issues/15330
