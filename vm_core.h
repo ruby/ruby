@@ -399,6 +399,27 @@ struct rb_iseq_variable {
     const struct rb_iseq_struct *mandatory_only_iseq;
 };
 
+#define ISEQ_SIZE_BITS        13
+#define ISEQ_IC_SIZE_BITS     7
+#define ISEQ_IVC_SIZE_BITS    7
+#define ISEQ_ICVARC_SIZE_BITS 3
+#define ISEQ_CI_SIZE_BITS     9
+
+/* Exact values of the rb_iseq_constant_body sizes when one doesn't fit inline. */
+struct rb_iseq_sizes {
+    unsigned int iseq_size;
+    unsigned int ic_size;
+    unsigned int ivc_size;
+    unsigned int icvarc_size;
+    unsigned int ci_size;
+};
+
+/* body->variable is allocated as this when body->sizes_overflowed is set. */
+struct rb_iseq_variable_with_sizes {
+    struct rb_iseq_variable variable;
+    struct rb_iseq_sizes sizes;
+};
+
 typedef uint16_t rb_iseq_events_t;
 
 struct iseq_insn_info_entry {
@@ -623,21 +644,25 @@ struct rb_iseq_constant_body {
 
     struct rb_iseq_variable *variable;
 
-    unsigned int iseq_size;
-    unsigned int ic_size;     // Number of IC caches
-    unsigned int ivc_size;    // Number of IVC caches
-    unsigned int icvarc_size; // Number of ICVARC caches
-    unsigned int ci_size;
-
-    BITFIELD(enum rb_iseq_type, type, 8);
-    unsigned char builtin_attrs; // Union of rb_builtin_attr
-
+    BITFIELD(enum rb_iseq_type, type, 5);
     bool prism : 1; // ISEQ was generated from prism compiler
     bool no_realpath : 1; // location.pathobj names no real file (ex: during eval)
     bool insns_info_packed : 1; // lines and events are in iseq_encoded, see VM_INSN_INLINE_INFO
+
+    unsigned char builtin_attrs; // Union of rb_builtin_attr
+
     bool accesses_outer_variables : 1; // see rb_iseq_outer_variables()
     unsigned char node_ids_inline_size : 4; // 0 when the node id stream is out of line
     bool has_parent : 1; // allocated as a struct rb_iseq_body_and_parent_link
+
+    /* Read with iseq_body_iseq_size() and friends. If any size doesn't fit, all of them are
+     * in the tail of variable instead. */
+    bool sizes_overflowed : 1;
+    unsigned int ic_size_packed : ISEQ_IC_SIZE_BITS;
+    unsigned int iseq_size_packed : ISEQ_SIZE_BITS;
+    unsigned int ivc_size_packed : ISEQ_IVC_SIZE_BITS;
+    unsigned int icvarc_size_packed : ISEQ_ICVARC_SIZE_BITS;
+    unsigned int ci_size_packed : ISEQ_CI_SIZE_BITS;
 
     union {
         iseq_bits_t * list; /* Find references for GC */
@@ -668,6 +693,10 @@ struct rb_iseq_constant_body {
 // Ruby is very commonly used with jemalloc, whose next size class is 256B,
 // so going just 1B over 224 would increase memory usage by 32B per iseq.
 STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 224);
+// The flag bits and the ISEQ_*_BITS sizes must fit in the one word between variable and mark_bits.
+STATIC_ASSERT(iseq_body_flags_and_sizes,
+              offsetof(struct rb_iseq_constant_body, mark_bits) ==
+              offsetof(struct rb_iseq_constant_body, variable) + sizeof(void *) + sizeof(uint64_t));
 #endif
 
 struct rb_iseq_parent_link {
@@ -688,34 +717,40 @@ rb_iseq_constant_body_size(bool has_parent)
     return has_parent ? sizeof(struct rb_iseq_body_and_parent_link) : sizeof(struct rb_iseq_constant_body);
 }
 
+static inline const struct rb_iseq_sizes *
+iseq_body_overflowed_sizes(const struct rb_iseq_constant_body *body)
+{
+    return &((const struct rb_iseq_variable_with_sizes *)body->variable)->sizes;
+}
+
 static inline unsigned int
 iseq_body_iseq_size(const struct rb_iseq_constant_body *body)
 {
-    return body->iseq_size;
+    return LIKELY(!body->sizes_overflowed) ? body->iseq_size_packed : iseq_body_overflowed_sizes(body)->iseq_size;
 }
 
 static inline unsigned int
 iseq_body_ic_size(const struct rb_iseq_constant_body *body)
 {
-    return body->ic_size;
+    return LIKELY(!body->sizes_overflowed) ? body->ic_size_packed : iseq_body_overflowed_sizes(body)->ic_size;
 }
 
 static inline unsigned int
 iseq_body_ivc_size(const struct rb_iseq_constant_body *body)
 {
-    return body->ivc_size;
+    return LIKELY(!body->sizes_overflowed) ? body->ivc_size_packed : iseq_body_overflowed_sizes(body)->ivc_size;
 }
 
 static inline unsigned int
 iseq_body_icvarc_size(const struct rb_iseq_constant_body *body)
 {
-    return body->icvarc_size;
+    return LIKELY(!body->sizes_overflowed) ? body->icvarc_size_packed : iseq_body_overflowed_sizes(body)->icvarc_size;
 }
 
 static inline unsigned int
 iseq_body_ci_size(const struct rb_iseq_constant_body *body)
 {
-    return body->ci_size;
+    return LIKELY(!body->sizes_overflowed) ? body->ci_size_packed : iseq_body_overflowed_sizes(body)->ci_size;
 }
 
 #define ISEQ_IS_SIZE(body) (iseq_body_ic_size(body) + iseq_body_ivc_size(body) + iseq_body_icvarc_size(body))

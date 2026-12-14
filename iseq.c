@@ -298,7 +298,12 @@ rb_iseq_free(const rb_iseq_t *iseq)
         }
 
         ISEQ_ORIGINAL_ISEQ_CLEAR(iseq);
-        if (body->variable) xfree(body->variable);
+        if (body->sizes_overflowed) {
+            ruby_xfree_sized(body->variable, sizeof(struct rb_iseq_variable_with_sizes));
+        }
+        else if (body->variable) {
+            SIZED_FREE(body->variable);
+        }
 
         iseq_local_table_free(body);
         iseq_param_free(body);
@@ -313,6 +318,12 @@ rb_iseq_free(const rb_iseq_t *iseq)
     RUBY_FREE_LEAVE("iseq");
 }
 
+static void
+iseq_variable_init(struct rb_iseq_variable *v)
+{
+    *v = (struct rb_iseq_variable){ .script_lines = Qnil };
+}
+
 /* CAS-publish the out-of-lined variable struct: concurrent callers (e.g. two
  * dumpers hitting rb_iseq_original_iseq on a shared iseq) can each build a
  * copy, mirroring the original_iseq CAS in compile.c. */
@@ -322,35 +333,91 @@ rb_iseq_variable_ensure(rb_iseq_t *iseq)
     struct rb_iseq_variable *v = ISEQ_VARIABLE(iseq);
     if (v) return v;
     v = ALLOC(struct rb_iseq_variable);
-    v->flip_count = 0;
-    v->script_lines = Qnil;
-    v->coverage = Qfalse;
-    v->pc2branchindex = Qfalse;
-    v->original_iseq = NULL;
-    v->mandatory_only_iseq = NULL;
+    iseq_variable_init(v);
     struct rb_iseq_variable *prev = ATOMIC_PTR_CAS(ISEQ_BODY(iseq)->variable, NULL, v);
     if (prev) {
-        xfree(v);
+        SIZED_FREE(v);
         v = prev;
     }
     return v;
 }
 
+/* Sizes are only set while building, before the iseq is shared, so the variable can move. */
+static struct rb_iseq_sizes *
+iseq_overflowed_sizes_ensure(rb_iseq_t *iseq)
+{
+    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    struct rb_iseq_variable_with_sizes *vc = (struct rb_iseq_variable_with_sizes *)body->variable;
+    if (!body->sizes_overflowed) {
+        if (body->variable) {
+            vc = ruby_xrealloc_sized(body->variable, sizeof(struct rb_iseq_variable_with_sizes),
+                                     sizeof(struct rb_iseq_variable));
+        }
+        else {
+            vc = ALLOC(struct rb_iseq_variable_with_sizes);
+            iseq_variable_init(&vc->variable);
+        }
+        body->variable = &vc->variable;
+        body->sizes_overflowed = true;
+    }
+    return &vc->sizes;
+}
+
+#define ISEQ_SIZE_FITS(n, bits) ((n) < (1U << (bits)))
+
+static void
+iseq_set_sizes(rb_iseq_t *iseq, const struct rb_iseq_sizes *c)
+{
+    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+
+    if (!body->sizes_overflowed &&
+        ISEQ_SIZE_FITS(c->iseq_size, ISEQ_SIZE_BITS) &&
+        ISEQ_SIZE_FITS(c->ic_size, ISEQ_IC_SIZE_BITS) &&
+        ISEQ_SIZE_FITS(c->ivc_size, ISEQ_IVC_SIZE_BITS) &&
+        ISEQ_SIZE_FITS(c->icvarc_size, ISEQ_ICVARC_SIZE_BITS) &&
+        ISEQ_SIZE_FITS(c->ci_size, ISEQ_CI_SIZE_BITS)) {
+        body->iseq_size_packed = c->iseq_size;
+        body->ic_size_packed = c->ic_size;
+        body->ivc_size_packed = c->ivc_size;
+        body->icvarc_size_packed = c->icvarc_size;
+        body->ci_size_packed = c->ci_size;
+    }
+    else {
+        *iseq_overflowed_sizes_ensure(iseq) = *c;
+    }
+}
+
+static struct rb_iseq_sizes
+iseq_sizes(const struct rb_iseq_constant_body *body)
+{
+    struct rb_iseq_sizes c = {
+        .iseq_size = iseq_body_iseq_size(body),
+        .ic_size = iseq_body_ic_size(body),
+        .ivc_size = iseq_body_ivc_size(body),
+        .icvarc_size = iseq_body_icvarc_size(body),
+        .ci_size = iseq_body_ci_size(body),
+    };
+    return c;
+}
+
 void
 rb_iseq_set_iseq_size(rb_iseq_t *iseq, unsigned int iseq_size)
 {
-    ISEQ_BODY(iseq)->iseq_size = iseq_size;
+    struct rb_iseq_sizes c = iseq_sizes(ISEQ_BODY(iseq));
+    c.iseq_size = iseq_size;
+    iseq_set_sizes(iseq, &c);
 }
 
 void
 rb_iseq_set_cache_sizes(rb_iseq_t *iseq, unsigned int ic_size, unsigned int ivc_size,
                         unsigned int icvarc_size, unsigned int ci_size)
 {
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
-    body->ic_size = ic_size;
-    body->ivc_size = ivc_size;
-    body->icvarc_size = icvarc_size;
-    body->ci_size = ci_size;
+    struct rb_iseq_sizes c = iseq_sizes(ISEQ_BODY(iseq));
+    c.ic_size = ic_size;
+    c.ivc_size = ivc_size;
+    c.icvarc_size = icvarc_size;
+    c.ci_size = ci_size;
+    iseq_set_sizes(iseq, &c);
 }
 
 void
@@ -787,7 +854,8 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
 
     if (ISEQ_EXECUTABLE_P(iseq) && body) {
         size += rb_iseq_constant_body_size(body->has_parent);
-        if (body->variable) size += sizeof(struct rb_iseq_variable);
+        if (body->sizes_overflowed) size += sizeof(struct rb_iseq_variable_with_sizes);
+        else if (body->variable) size += sizeof(struct rb_iseq_variable);
         size += (iseq_opt_table_size(body) + iseq_body_iseq_size(body)) * sizeof(VALUE);
         size += iseq_insn_info_memsize(body);
         size += body->local_table_size * sizeof(ID); // body->local_table
