@@ -154,6 +154,20 @@ OnigPosition rb_reg_onig_match(VALUE re, VALUE str,
                                void *args, struct re_registers *regs);
 
 /**
+ * Matches `re` only at `pos` of `str`, which it reads from the byte offset
+ * `beg` as the whole string, and sets `regs` (if not NULL) to the match.
+ * Returns `pos`, or -1 without a match; `pos` and the offsets in `regs` count
+ * from `beg`, and `$~` is not changed.
+ */
+rb_len_t rb_reg_match_at(VALUE re, VALUE str, rb_len_t beg, rb_len_t pos, struct re_registers *regs);
+
+/**
+ * Searches `str` from `pos` for the first match of `re` as rb_reg_match_at()
+ * matches at `pos`, and returns where the match was tried, or -1.
+ */
+rb_len_t rb_reg_search_from(VALUE re, VALUE str, rb_len_t beg, rb_len_t pos, struct re_registers *regs);
+
+/**
  * Duplicates a match data.  This  is roughly the same as `onig_region_copy()`,
  * except it tries to GC when there is not enough memory.
  *

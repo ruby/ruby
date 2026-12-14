@@ -2408,6 +2408,29 @@ rb_reg_search(VALUE re, VALUE str, rb_len_t pos, int reverse)
     return rb_reg_search_set_match(re, str, pos, reverse, 1, NULL);
 }
 
+static bool
+reg_range_p(VALUE str, rb_len_t beg, rb_len_t pos)
+{
+    rb_len_t len = RSTRING_LEN(str);
+    return 0 <= beg && beg <= len && 0 <= pos && pos <= len - beg;
+}
+
+rb_len_t
+rb_reg_match_at(VALUE re, VALUE str, rb_len_t beg, rb_len_t pos, struct re_registers *regs)
+{
+    if (!reg_range_p(str, beg, pos)) return -1;
+    rb_reg_check(re);
+    return reg_match_at(re, str, beg, pos, regs);
+}
+
+rb_len_t
+rb_reg_search_from(VALUE re, VALUE str, rb_len_t beg, rb_len_t pos, struct re_registers *regs)
+{
+    if (!reg_range_p(str, beg, pos)) return -1;
+    rb_reg_check(re);
+    return reg_search(re, str, beg, pos, 0, regs);
+}
+
 bool
 rb_reg_start_with_p(VALUE re, VALUE str)
 {
