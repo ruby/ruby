@@ -593,6 +593,7 @@ rb_zlib_crc_table(VALUE obj)
 struct zstream {
     unsigned long flags;
     VALUE buf;
+    rb_len_t buf_head;     /* bytes at the start of buf that were already read */
     VALUE input;
     VALUE mutex;
     z_stream stream;
@@ -618,7 +619,8 @@ struct zstream {
 #define ZSTREAM_IS_FINISHED(z) ((z)->flags & ZSTREAM_FLAG_FINISHED)
 #define ZSTREAM_IS_CLOSING(z)  ((z)->flags & ZSTREAM_FLAG_CLOSING)
 #define ZSTREAM_IS_GZFILE(z)   ((z)->flags & ZSTREAM_FLAG_GZFILE)
-#define ZSTREAM_BUF_FILLED(z)  (NIL_P((z)->buf) ? 0 : RSTRING_LEN((z)->buf))
+#define ZSTREAM_BUF_FILLED(z)  (NIL_P((z)->buf) ? 0 : RSTRING_LEN((z)->buf) - (z)->buf_head)
+#define ZSTREAM_BUF_PTR(z)     (RSTRING_PTR((z)->buf) + (z)->buf_head)
 
 #define ZSTREAM_REUSE_BUFFER_P(z)     ((z)->flags & ZSTREAM_REUSE_BUFFER)
 
@@ -673,6 +675,7 @@ zstream_init(struct zstream *z, const struct zstream_funcs *func)
 {
     z->flags = 0;
     z->buf = Qnil;
+    z->buf_head = 0;
     z->input = Qnil;
     z->mutex = rb_mutex_new();
     z->stream.zalloc = zlib_mem_alloc;
@@ -764,7 +767,7 @@ zstream_expand_buffer_protect(struct zstream *z)
 static int
 zstream_expand_buffer_non_stream(struct zstream *z)
 {
-    rb_len_t inc, len = ZSTREAM_BUF_FILLED(z);
+    rb_len_t inc, len = RSTRING_LEN(z->buf);
 
     if (rb_str_capacity(z->buf) - len >= ZSTREAM_AVAIL_OUT_STEP_MAX) {
 	z->stream.avail_out = ZSTREAM_AVAIL_OUT_STEP_MAX;
@@ -796,7 +799,7 @@ zstream_append_buffer(struct zstream *z, const Bytef *src, rb_len_t len)
 	return;
     }
 
-    if ((rb_len_t)rb_str_capacity(z->buf) < ZSTREAM_BUF_FILLED(z) + len) {
+    if ((rb_len_t)rb_str_capacity(z->buf) < RSTRING_LEN(z->buf) + len) {
 	rb_str_modify_expand(z->buf, len);
 	z->stream.avail_out = 0;
     }
@@ -815,6 +818,21 @@ zstream_append_buffer(struct zstream *z, const Bytef *src, rb_len_t len)
 #define zstream_append_buffer2(z,v) \
     zstream_append_buffer((z),(Bytef*)RSTRING_PTR(v),RSTRING_LEN(v))
 
+static void
+zstream_compact_buffer(struct zstream *z)
+{
+    char *bufptr;
+    rb_len_t filled;
+
+    if (z->buf_head == 0) return;
+    bufptr = RSTRING_PTR(z->buf);
+    filled = ZSTREAM_BUF_FILLED(z);
+    memmove(bufptr, bufptr + z->buf_head, filled);
+    rb_str_set_len(z->buf, filled);
+    z->buf_head = 0;
+    z->stream.next_out = (Bytef*)RSTRING_END(z->buf);
+}
+
 static VALUE
 zstream_detach_buffer(struct zstream *z)
 {
@@ -831,6 +849,7 @@ zstream_detach_buffer(struct zstream *z)
 	dst = rb_str_new(0, 0);
     }
     else {
+	zstream_compact_buffer(z);
 	dst = z->buf;
         if (!ZSTREAM_REUSE_BUFFER_P(z)) {
 	    rb_obj_reveal(dst, rb_cString);
@@ -861,16 +880,17 @@ zstream_shift_buffer(struct zstream *z, rb_len_t len, VALUE dst)
                 rb_block_given_p())) {
             return zstream_detach_buffer(z);
         } else {
-            bufptr = RSTRING_PTR(z->buf);
+            bufptr = ZSTREAM_BUF_PTR(z);
             rb_str_resize(dst, buflen);
             /* dst may still share its memory with other strings, and
              * its coderange describes the old contents */
             rb_str_modify(dst);
             memcpy(RSTRING_PTR(dst), bufptr, buflen);
         }
-        buflen = 0;
+        rb_str_set_len(z->buf, 0);
+        z->buf_head = 0;
     } else {
-        bufptr = RSTRING_PTR(z->buf);
+        bufptr = ZSTREAM_BUF_PTR(z);
         if (NIL_P(dst)) {
             dst = rb_str_new(bufptr, len);
         } else {
@@ -878,12 +898,16 @@ zstream_shift_buffer(struct zstream *z, rb_len_t len, VALUE dst)
             rb_str_modify(dst);
             memcpy(RSTRING_PTR(dst), bufptr, len);
         }
-        buflen -= len;
+        z->buf_head += len;
+        /* moving the rest down on every shift makes reading a large buffer
+         * line by line quadratic, so wait until more has been read than
+         * is left */
+        if (z->buf_head >= buflen - len) {
+            zstream_compact_buffer(z);
+        }
     }
-    memmove(bufptr, bufptr + len, buflen);
-    rb_str_set_len(z->buf, buflen);
     z->stream.next_out = (Bytef*)RSTRING_END(z->buf);
-    buflen = (rb_len_t)rb_str_capacity(z->buf) - ZSTREAM_BUF_FILLED(z);
+    buflen = (rb_len_t)rb_str_capacity(z->buf) - RSTRING_LEN(z->buf);
     if (buflen > ZSTREAM_AVAIL_OUT_STEP_MAX) {
 	buflen = ZSTREAM_AVAIL_OUT_STEP_MAX;
     }
@@ -898,6 +922,12 @@ zstream_buffer_ungets(struct zstream *z, const Bytef *b, rb_ulen_t len)
     char *bufptr;
     rb_len_t filled;
 
+    if (z->buf_head > 0 && (rb_len_t)len <= z->buf_head) {
+        z->buf_head -= len;
+        memcpy(ZSTREAM_BUF_PTR(z), b, len);
+        return;
+    }
+    zstream_compact_buffer(z);
     zstream_expand_buffer_into(z, len);
 
     RSTRING_GETMEM(z->buf, bufptr, filled);
@@ -1021,6 +1051,7 @@ zstream_reset(struct zstream *z)
     }
     z->flags = ZSTREAM_FLAG_READY;
     z->buf = Qnil;
+    z->buf_head = 0;
     z->stream.next_out = 0;
     z->stream.avail_out = 0;
     zstream_reset_input(z);
@@ -1130,7 +1161,7 @@ zstream_run_func(struct zstream_run_args *args)
         }
         err = (int)(VALUE)rb_ensure(zstream_run_once_begin, (VALUE)args, zstream_run_once_ensure, (VALUE)args);
 
-        rb_str_set_len(z->buf, ZSTREAM_BUF_FILLED(z) + (n - z->stream.avail_out));
+        rb_str_set_len(z->buf, RSTRING_LEN(z->buf) + (n - z->stream.avail_out));
 
         if (err == Z_STREAM_END) {
             z->flags &= ~ZSTREAM_FLAG_IN_STREAM;
@@ -3224,7 +3255,7 @@ gzfile_read_all(struct gzfile *gz, VALUE dst)
 static VALUE
 gzfile_getc(struct gzfile *gz)
 {
-    VALUE buf, dst = 0;
+    VALUE dst = 0;
     int len;
 
     len = rb_enc_mbmaxlen(GZFILE_RAW_ENC(gz));
@@ -3243,7 +3274,7 @@ gzfile_getc(struct gzfile *gz)
 	unsigned char *ds, *dp, *de;
 	VALUE cbuf = rb_enc_str_new(0, GZFILE_CBUF_CAPA, gz->enc);
 
-        ss = sp = (const unsigned char*)RSTRING_PTR(gz->z.buf);
+        ss = sp = (const unsigned char*)ZSTREAM_BUF_PTR(&gz->z);
         se = sp + ZSTREAM_BUF_FILLED(&gz->z);
         ds = dp = (unsigned char *)RSTRING_PTR(cbuf);
         de = (unsigned char *)ds + GZFILE_CBUF_CAPA;
@@ -3255,8 +3286,7 @@ gzfile_getc(struct gzfile *gz)
 	return cbuf;
     }
     else {
-	buf = gz->z.buf;
-	len = rb_enc_mbclen(RSTRING_PTR(buf), RSTRING_END(buf), GZFILE_RAW_ENC(gz));
+	len = rb_enc_mbclen(ZSTREAM_BUF_PTR(&gz->z), RSTRING_END(gz->z.buf), GZFILE_RAW_ENC(gz));
 	dst = gzfile_read(gz, len, Qnil);
 	if (NIL_P(dst)) return dst;
 	return gzfile_newstr(gz, dst);
@@ -4464,7 +4494,7 @@ gzreader_skip_linebreaks(struct gzfile *gz)
 	gzfile_read_more(gz, Qnil);
     }
     n = 0;
-    p = RSTRING_PTR(gz->z.buf);
+    p = ZSTREAM_BUF_PTR(&gz->z);
 
     while (n++, *(p++) == '\n') {
 	if (n >= ZSTREAM_BUF_FILLED(&gz->z)) {
@@ -4476,7 +4506,7 @@ gzreader_skip_linebreaks(struct gzfile *gz)
 		gzfile_read_more(gz, Qnil);
 	    }
 	    n = 0;
-	    p = RSTRING_PTR(gz->z.buf);
+	    p = ZSTREAM_BUF_PTR(&gz->z);
 	}
     }
 
@@ -4494,7 +4524,7 @@ rscheck(const char *rsptr, rb_len_t rslen, VALUE rs)
 static rb_len_t
 gzreader_charboundary(struct gzfile *gz, rb_len_t n)
 {
-    char *s = RSTRING_PTR(gz->z.buf);
+    char *s = ZSTREAM_BUF_PTR(&gz->z);
     char *e = s + ZSTREAM_BUF_FILLED(&gz->z);
     rb_encoding *enc = GZFILE_RAW_ENC(gz);
     char *p = rb_enc_left_char_head(s, s + n - 1, e, enc);
@@ -4601,7 +4631,7 @@ gzreader_gets(int argc, VALUE *argv, VALUE obj)
 	gzfile_read_more(gz, Qnil);
     }
 
-    p = RSTRING_PTR(gz->z.buf);
+    p = ZSTREAM_BUF_PTR(&gz->z);
     n = rslen;
     for (;;) {
 	rb_len_t filled;
@@ -4612,7 +4642,7 @@ gzreader_gets(int argc, VALUE *argv, VALUE obj)
 	if (n > ZSTREAM_BUF_FILLED(&gz->z)) {
 	    if (ZSTREAM_IS_FINISHED(&gz->z)) break;
 	    gzfile_read_more(gz, Qnil);
-	    p = RSTRING_PTR(gz->z.buf) + n - rslen;
+	    p = ZSTREAM_BUF_PTR(&gz->z) + n - rslen;
 	}
 	if (!rspara) rscheck(rsptr, rslen, rs);
 	filled = ZSTREAM_BUF_FILLED(&gz->z);
@@ -4629,7 +4659,7 @@ gzreader_gets(int argc, VALUE *argv, VALUE obj)
 	    n += (rb_len_t)(res - p);
 	    p = res;
 	    if (maxlen > 1 &&
-		rb_enc_left_char_head(RSTRING_PTR(gz->z.buf), p, RSTRING_PTR(gz->z.buf) + ZSTREAM_BUF_FILLED(&gz->z),
+		rb_enc_left_char_head(ZSTREAM_BUF_PTR(&gz->z), p, ZSTREAM_BUF_PTR(&gz->z) + ZSTREAM_BUF_FILLED(&gz->z),
 				      GZFILE_RAW_ENC(gz)) != p) {
 		/* the match starts inside a multibyte character: keep searching */
 		p++, n++;
