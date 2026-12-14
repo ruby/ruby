@@ -1,0 +1,15 @@
+/(a)\2/
+    ^~ undefined group: /(a)\2/
+/(?<n>a)\1/
+        ^~ group number in a pattern with named groups: /(?<n>a)\1/
+/(a)\k<2>/
+    ^~~~~ undefined group: /(a)\k<2>/
+/(a)(?(2)b)/
+    ^~~~~~~ undefined group: /(a)(?(2)b)/
+/(a)\g<2>/
+    ^~~~~ undefined group: /(a)\g<2>/
+/\g<n>/
+ ^~~~~ undefined group: /\g<n>/
+/(?<n>a)(?<n>b)\g<n>/
+               ^~~~~ call of a name of more than one group: /(?<n>a)(?<n>b)\g<n>/
+

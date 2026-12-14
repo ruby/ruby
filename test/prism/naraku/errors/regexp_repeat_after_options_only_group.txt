@@ -1,0 +1,11 @@
+/(?x)+/
+     ^ nothing to repeat: /(?x)+/
+/a(?i)*/
+      ^ nothing to repeat: /a(?i)*/
+/(?-x){3}/
+      ^~~ nothing to repeat: /(?-x){3}/
+/(?i-m)?/
+       ^ nothing to repeat: /(?i-m)?/
+/(?x) +/
+      ^ nothing to repeat: /(?x) +/
+

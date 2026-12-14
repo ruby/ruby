@@ -1,0 +1,9 @@
+/(?i:*)/
+     ^ nothing to repeat: /(?i:*)/
+/(?i-m:+)/
+       ^ nothing to repeat: /(?i-m:+)/
+/(?-i:?)/
+      ^ nothing to repeat: /(?-i:?)/
+/(?i:{3})/
+     ^~~ nothing to repeat: /(?i:{3})/
+

@@ -1,0 +1,15 @@
+/( *)/x
+   ^ nothing to repeat: /( *)/x
+/ */x
+  ^ nothing to repeat: / */x
+/(a| *)/x
+     ^ nothing to repeat: /(a| *)/x
+/( ?:a)/x
+   ^ nothing to repeat: /( ?:a)/x
+/( {3})/x
+   ^~~ nothing to repeat: /( {3})/x
+/(?x: *)/
+      ^ nothing to repeat: /(?x: *)/
+/(?x)( *)/
+       ^ nothing to repeat: /(?x)( *)/
+

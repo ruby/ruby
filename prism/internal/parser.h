@@ -972,6 +972,15 @@ struct pm_parser_t {
      */
     int8_t frozen_string_literal;
 
+#ifdef PRISM_BUILD_NARAKU
+    /*
+     * The switches of the patterns of regular expressions that the
+     * regexp_feature_set magic comment turns on, as the bits of
+     * pm_regexp_feature_t.
+     */
+    uint32_t regexp_feature_set;
+#endif
+
     /*
      * Whether or not we are parsing an eval string. This impacts whether or not
      * we should evaluate if block exits/yields are valid.
