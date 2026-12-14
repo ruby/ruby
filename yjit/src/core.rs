@@ -3473,12 +3473,6 @@ fn regenerate_branch(cb: &mut CodeBlock, branch: &Branch) {
         branch.get_target_address(1).map(|addr| Target::CodePtr(addr)),
     );
 
-    // If the entire block is the branch and the block could be invalidated,
-    // we need to pad to ensure there is room for invalidation patching.
-    if branch.start_addr == block.start_addr && branch_terminates_block && block.entry_exit.is_some() {
-        asm.pad_inval_patch();
-    }
-
     // Rewrite the branch
     let old_write_pos = cb.get_write_pos();
     let old_dropped_bytes = cb.has_dropped_bytes();
@@ -3640,8 +3634,16 @@ fn branch_stub_hit_body(branch_ptr: *const c_void, target_idx: u32, ec: EcPtr) -
     if block.is_none() {
         let branch_old_shape = branch.gen_fn.get_shape();
 
-        // If the new block can be generated right after the branch (at cb->write_pos)
-        if cb.get_write_ptr() == branch.end_addr.get() {
+        // If the write pointer sits right after the branch, attempt
+        // shrinking one side of the branch to be a fallthrough.
+        if cb.get_write_ptr() == branch.end_addr.get() && {
+                // SAFETY: No cell mutation here.
+                let housing_block = unsafe { branch.block.get().as_ref() };
+                let code_size_except_branch = housing_block.code_size().saturating_sub(branch.code_size());
+                // Don't shrink the branch if that may leave the block too small for invalidation.
+                housing_block.entry_exit.is_none() || code_size_except_branch >= cb.jmp_ptr_bytes()
+            }
+        {
             // This branch should be terminating its block
             assert!(branch.end_addr == unsafe { branch.block.get().as_ref() }.end_addr);
 

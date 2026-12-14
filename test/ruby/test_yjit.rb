@@ -2333,6 +2333,46 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_invalidate_block_shrunk_by_fallthrough
+    # [Bug #22617]
+    # --yjit-stats masks this bug due to layout change.
+    assert_ruby_status(%w[--disable-all --yjit-call-threshold=2], <<~RUBY)
+      # This is a regression test; the following commentary
+      # is about what happened on a buggy version on x86-64.
+      A = 1
+
+      def run(x, switch)
+        binding if switch == :escape
+        (if switch
+           x #  true-arm: getlocal x; jump
+         else
+           x # false-arm: getlocal x
+         end) + A       # opt_getconstant_path; opt_plus
+      end
+
+      3.times { run(1, true) }
+      run(1, false)
+      # At this point, we have for machine code:
+      #            +--------------------------------------------+
+      #            v                                            ^
+      # true-arm   opt_getconstant_path  ...  leave  [false-arm jump]
+
+      Object.send(:remove_const, :A)
+      def Object.const_missing(_) = 2
+      # The block for opt_getconstant_path was invalidated, and the false-arm
+      # jump now targets a stub.
+
+      run(1, false)
+      # The false-arm jump shrunk to zero bytes because it sits where the write
+      # cursor was when its stub was hit. The false-arm block is now too small
+      # to house a jump for invalidation.
+
+      run(1, :escape) # invalidate the false-arm block, inducing a panic
+
+      raise "wrong result" unless run(1, false) == 3
+    RUBY
+  end
+
   # make_singleton_class() only calls into YJIT once YJIT has assumed String instances have
   # no singleton class, so a singleton class made before that must not disable the assumption.
   def test_singleton_class_before_assumption_does_not_disable_it
