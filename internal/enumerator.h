@@ -10,6 +10,11 @@
  */
 #include "ruby/ruby.h"          /* for VALUE */
 #include "ruby/intern.h"        /* for rb_enumerator_size_func */
+#include <stdbool.h>
+
+/* enumerator.c */
+void rb_enumerator_set_regexp_feature_set(VALUE obj, unsigned int feature_set);
+bool rb_enumerator_regexp_feature_set(VALUE obj, unsigned int *feature_set);
 
 RUBY_SYMBOL_EXPORT_BEGIN
 /* enumerator.c (export) */

@@ -7010,6 +7010,78 @@ rb_pat_search(VALUE pat, VALUE str, rb_len_t pos, int set_backref_str)
     return rb_pat_search0(pat, str, pos, set_backref_str, NULL);
 }
 
+/* Where the successive searches of a pattern go on. */
+struct pat_successive {
+    /* Where the caller searches a string pattern next, or anything first. */
+    rb_len_t start;
+#ifdef USE_NARAKU
+    struct rb_reg_successive_matches reg;
+    struct rb_reg_match_series series;
+#endif
+};
+
+#ifdef USE_NARAKU
+static VALUE
+pat_successive_destroy(VALUE succ)
+{
+    rb_reg_match_series_destroy(&((struct pat_successive *)succ)->series);
+    return Qnil;
+}
+#endif
+
+/* Runs body with args, whose succ is zeroed, for the successive searches of pat. */
+static VALUE
+pat_successive_run(VALUE pat, VALUE (*body)(VALUE), void *args, struct pat_successive *succ)
+{
+#ifdef USE_NARAKU
+    /* The successive matches of a regexp may be left by a non-local exit of the block or of an error. */
+    if (RB_TYPE_P(pat, T_REGEXP)) {
+        return rb_ensure(body, (VALUE)args, pat_successive_destroy, (VALUE)succ);
+    }
+#endif
+    return body((VALUE)args);
+}
+
+static void
+pat_successive_init(struct pat_successive *succ, rb_len_t start)
+{
+    succ->start = start;
+#ifdef USE_NARAKU
+    rb_reg_successive_matches_init(&succ->reg, start);
+#endif
+}
+
+#ifdef USE_NARAKU
+/* Naraku takes the successive matches of a regexp by its rules, which ignore succ->start after the first. */
+# define PAT_START_BY_CALLER(pat) (BUILTIN_TYPE(pat) == T_STRING)
+#else
+# define PAT_START_BY_CALLER(pat) 1
+#endif
+
+static rb_len_t
+rb_pat_search_next(VALUE pat, VALUE str, struct pat_successive *succ, int set_backref_str, VALUE *match)
+{
+#ifdef USE_NARAKU
+    if (!PAT_START_BY_CALLER(pat)) {
+        return rb_reg_search_next(pat, str, &succ->reg, &succ->series, set_backref_str, match);
+    }
+#endif
+    return rb_pat_search0(pat, str, succ->start, set_backref_str, match);
+}
+
+/* Sets $~ to the last of the successive matches, searching for it again from last for a string or with Onigmo. */
+static void
+pat_set_last_match(VALUE pat, VALUE str, struct pat_successive *succ, rb_len_t last, VALUE *match)
+{
+#ifdef USE_NARAKU
+    if (!PAT_START_BY_CALLER(pat)) {
+        rb_reg_set_last_match(pat, str, &succ->series, match);
+        return;
+    }
+#endif
+    rb_pat_search0(pat, str, last, 1, match);
+}
+
 
 /*
  *  call-seq:
@@ -7183,9 +7255,22 @@ rb_str_sub(int argc, VALUE *argv, VALUE str)
     return str;
 }
 
+struct str_gsub_args {
+    int argc;
+    VALUE *argv;
+    VALUE str;
+    int bang;
+    struct pat_successive succ;
+};
+
 static VALUE
-str_gsub(int argc, VALUE *argv, VALUE str, int bang)
+str_gsub_body(VALUE args)
 {
+    int argc = ((struct str_gsub_args *)args)->argc;
+    VALUE *argv = ((struct str_gsub_args *)args)->argv;
+    VALUE str = ((struct str_gsub_args *)args)->str;
+    int bang = ((struct str_gsub_args *)args)->bang;
+    struct pat_successive *succ = &((struct str_gsub_args *)args)->succ;
     VALUE pat, val = Qnil, repl, match0 = Qnil, dest, hash = Qnil, match = Qnil;
     rb_len_t beg, beg0, end0;
     rb_len_t offset, blen, slen, len, last;
@@ -7219,7 +7304,8 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
     }
 
     pat = get_pat_quoted(argv[0], 1);
-    beg = rb_pat_search0(pat, str, 0, need_backref_str, &match);
+    pat_successive_init(succ, 0);
+    beg = rb_pat_search_next(pat, str, succ, need_backref_str, &match);
 
     if (beg < 0) {
         if (bang) return Qnil;	/* no match, no substitution */
@@ -7299,7 +7385,7 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
 
         last = offset;
         offset = end0;
-        if (beg0 == end0) {
+        if (beg0 == end0 && PAT_START_BY_CALLER(pat)) {
             /*
              * Always consume at least one character of the input string
              * in order to prevent infinite loops.
@@ -7316,7 +7402,8 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
         if (mode != FAST_MAP && mode != STR) {
             match = Qnil;
         }
-        beg = rb_pat_search0(pat, str, offset, need_backref_str, &match);
+        succ->start = offset;
+        beg = rb_pat_search_next(pat, str, succ, need_backref_str, &match);
 
         RB_GC_GUARD(match);
     } while (beg >= 0);
@@ -7324,7 +7411,7 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
     if (RSTRING_LEN(str) > offset) {
         rb_enc_str_buf_cat(dest, cp, RSTRING_LEN(str) - offset, str_enc);
     }
-    rb_pat_search0(pat, str, last, 1, &match);
+    pat_set_last_match(pat, str, succ, last, &match);
     if (bang) {
         str_shared_replace(str, dest);
     }
@@ -7333,6 +7420,13 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
     }
 
     return str;
+}
+
+static VALUE
+str_gsub(int argc, VALUE *argv, VALUE str, int bang)
+{
+    struct str_gsub_args args = {argc, argv, str, bang};
+    return pat_successive_run(argc > 0 ? argv[0] : Qnil, str_gsub_body, &args, &args.succ);
 }
 
 
@@ -13008,6 +13102,15 @@ literal_split_pattern(VALUE spat, split_type_t default_type)
     return default_type;
 }
 
+struct str_split_args {
+    int argc;
+    VALUE *argv;
+    VALUE str;
+    struct pat_successive succ;
+};
+
+static VALUE str_split_body(VALUE args);
+
 /*
  *  call-seq:
  *    split(field_sep = $;, limit = 0) -> array_of_substrings
@@ -13120,6 +13223,19 @@ literal_split_pattern(VALUE spat, split_type_t default_type)
 static VALUE
 rb_str_split_m(int argc, VALUE *argv, VALUE str)
 {
+    struct str_split_args args = {argc, argv, str};
+    return pat_successive_run(argc > 0 && !NIL_P(argv[0]) ? argv[0] : rb_fs, str_split_body, &args, &args.succ);
+}
+
+static VALUE
+str_split_body(VALUE args)
+{
+    int argc = ((struct str_split_args *)args)->argc;
+    VALUE *argv = ((struct str_split_args *)args)->argv;
+    VALUE str = ((struct str_split_args *)args)->str;
+#ifdef USE_NARAKU
+    struct pat_successive *succ = &((struct str_split_args *)args)->succ;
+#endif
     rb_encoding *enc;
     VALUE spat;
     VALUE limit;
@@ -13294,14 +13410,36 @@ rb_str_split_m(int argc, VALUE *argv, VALUE str)
     }
     else {
         if (result) result = rb_ary_new();
-        rb_len_t len = RSTRING_LEN(str);
-        rb_len_t start = beg;
         int idx;
-        int last_null = 0;
         VALUE match = 0;
         /* Search the frozen copy made by the first match, so that every
          * following match does not copy an embedded str again. */
         VALUE search = str;
+
+#ifdef USE_NARAKU
+        struct rb_reg_successive_matches matches;
+        rb_reg_successive_matches_init(&matches, beg);
+        for (; rb_reg_search_next(spat, search, &matches, &succ->series, 1, NULL) >= 0;
+             (match ? (rb_match_unbusy(match), rb_backref_set(match)) : (void)0)) {
+            match = rb_backref_get();
+            search = RMATCH(match)->str;
+            if (!result) rb_match_busy(match);
+            end = RMATCH_BEG(match, 0);
+            /* An empty match where the last field ends splits nothing. */
+            if (end == beg && end == RMATCH_END(match, 0)) continue;
+            SPLIT_STR(beg, end-beg);
+            beg = RMATCH_END(match, 0);
+
+            for (idx = 1; idx < RMATCH_NREGS(match); idx++) {
+                if (RMATCH_BEG(match, idx) == -1) continue;
+                SPLIT_STR(RMATCH_BEG(match, idx), RMATCH_END(match, idx) - RMATCH_BEG(match, idx));
+            }
+            if (!NIL_P(limit) && lim <= ++i) break;
+        }
+#else
+        rb_len_t len = RSTRING_LEN(str);
+        rb_len_t start = beg;
+        int last_null = 0;
 
         for (; rb_reg_search(spat, search, start, 0) >= 0;
              (match ? (rb_match_unbusy(match), rb_backref_set(match)) : (void)0)) {
@@ -13339,6 +13477,7 @@ rb_str_split_m(int argc, VALUE *argv, VALUE str)
             }
             if (!NIL_P(limit) && lim <= ++i) break;
         }
+#endif
         if (match) rb_match_unbusy(match);
     }
     if (RSTRING_LEN(str) > 0 && (!NIL_P(limit) || RSTRING_LEN(str) > beg || lim < 0)) {
@@ -15021,10 +15160,11 @@ rb_str_strip(int argc, VALUE *argv, VALUE str)
 }
 
 static VALUE
-scan_once(VALUE str, VALUE pat, rb_len_t *start, int set_backref_str)
+scan_once(VALUE str, VALUE pat, struct pat_successive *succ, int set_backref_str)
 {
     VALUE result = Qnil;
-    rb_len_t end, pos = rb_pat_search(pat, str, *start, set_backref_str);
+    rb_len_t *start = &succ->start;
+    rb_len_t end, pos = rb_pat_search_next(pat, str, succ, set_backref_str, NULL);
     if (pos >= 0) {
         VALUE match = Qnil;
         if (BUILTIN_TYPE(pat) == T_STRING) {
@@ -15075,6 +15215,14 @@ scan_once(VALUE str, VALUE pat, rb_len_t *start, int set_backref_str)
 }
 
 
+struct str_scan_args {
+    VALUE str;
+    VALUE pat;
+    struct pat_successive succ;
+};
+
+static VALUE str_scan_body(VALUE args);
+
 /*
  *  call-seq:
  *    scan(pattern) -> array_of_results
@@ -15121,36 +15269,46 @@ scan_once(VALUE str, VALUE pat, rb_len_t *start, int set_backref_str)
 static VALUE
 rb_str_scan(VALUE str, VALUE pat)
 {
+    struct str_scan_args args = {str, pat};
+    return pat_successive_run(pat, str_scan_body, &args, &args.succ);
+}
+
+static VALUE
+str_scan_body(VALUE args)
+{
+    VALUE str = ((struct str_scan_args *)args)->str;
+    VALUE pat = ((struct str_scan_args *)args)->pat;
+    struct pat_successive *succ = &((struct str_scan_args *)args)->succ;
     VALUE result;
-    rb_len_t start = 0;
     rb_len_t last = -1, prev = 0;
     const char *p = RSTRING_PTR(str);
     rb_len_t len = RSTRING_LEN(str);
 
     pat = get_pat_quoted(pat, 1);
     mustnot_broken(str);
+    pat_successive_init(succ, 0);
     if (!rb_block_given_p()) {
         VALUE ary = rb_ary_new();
         int set_backref_str = 1;
 
-        while (!NIL_P(result = scan_once(str, pat, &start, set_backref_str))) {
+        while (!NIL_P(result = scan_once(str, pat, succ, set_backref_str))) {
             set_backref_str = 0;
             last = prev;
-            prev = start;
+            prev = succ->start;
             rb_ary_push(ary, result);
         }
-        if (last >= 0) rb_pat_search(pat, str, last, 1);
+        if (last >= 0) pat_set_last_match(pat, str, succ, last, NULL);
         else rb_backref_set(Qnil);
         return ary;
     }
 
-    while (!NIL_P(result = scan_once(str, pat, &start, 1))) {
+    while (!NIL_P(result = scan_once(str, pat, succ, 1))) {
         last = prev;
-        prev = start;
+        prev = succ->start;
         rb_yield(result);
         str_mod_check(str, p, len);
     }
-    if (last >= 0) rb_pat_search(pat, str, last, 1);
+    if (last >= 0) pat_set_last_match(pat, str, succ, last, NULL);
     return str;
 }
 

@@ -36,6 +36,7 @@
 #include "internal/struct.h"
 #include "internal/symbol.h"
 #include "internal/util.h"
+#include "internal/variable.h"
 #include "internal/vm.h"
 #include "ruby/io.h"
 #include "ruby/ruby.h"
@@ -103,7 +104,7 @@ shortlen(size_t len, BDIGIT *ds)
 static ID s_dump, s_load, s_mdump, s_mload;
 static ID s_dump_data, s_load_data, s_call;
 static ID s_getbyte, s_read, s_write, s_binmode;
-static ID s_encoding_short, s_ruby2_keywords_flag;
+static ID s_encoding_short, s_ruby2_keywords_flag, s_regexp_feature_set;
 #define s_encoding_long rb_id_encoding()
 
 #define name_s_dump	"_dump"
@@ -120,6 +121,7 @@ static ID s_encoding_short, s_ruby2_keywords_flag;
 #define name_s_encoding_short "E"
 #define name_s_encoding_long "encoding"
 #define name_s_ruby2_keywords_flag "K"
+#define name_s_regexp_feature_set "regexp_feature_set"
 
 typedef struct {
     VALUE newclass;
@@ -771,6 +773,9 @@ has_ivars(VALUE obj, VALUE encname, VALUE *ivobj)
       case T_CLASS:
       case T_MODULE:
         break; /* counted elsewhere */
+      case T_REGEXP:
+        if (!NIL_P(rb_reg_feature_set_names(obj))) ++num;
+        goto generic;
       case T_HASH:
         if (rb_hash_ruby2_keywords_p(obj)) ++num;
         /* fall through */
@@ -806,6 +811,16 @@ w_ivar(st_index_t num, VALUE ivobj, VALUE encname, struct dump_call_arg *arg)
         w_symbol(ID2SYM(s_ruby2_keywords_flag), arg->arg);
         w_object(Qtrue, arg->arg, limit);
         num--;
+    }
+    if (RB_TYPE_P(ivobj, T_REGEXP)) {
+        VALUE names = rb_reg_feature_set_names(ivobj);
+        if (!NIL_P(names)) {
+            int limit = arg->limit;
+            if (limit >= 0) ++limit;
+            w_symbol(ID2SYM(s_regexp_feature_set), arg->arg);
+            w_object(names, arg->arg, limit);
+            num--;
+        }
     }
     if (!UNDEF_P(ivobj) && num) {
         w_ivar_each(ivobj, num, arg);
@@ -2196,7 +2211,8 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE klass, VALUE ex
             else if (!RTEST(rb_class_inherited_p(klass, rb_cRegexp))) {
                 goto format_error;
             }
-            VALUE regexp = rb_reg_init_str(rb_reg_s_alloc(klass), str, options);
+            VALUE names = rb_attr_delete(str, s_regexp_feature_set);
+            VALUE regexp = rb_reg_init_str_with_feature_set_names(rb_reg_s_alloc(klass), str, options, names);
             r_copy_ivar(regexp, str);
 
             v = r_entry0(regexp, idx, arg);
@@ -2689,6 +2705,7 @@ Init_marshal(void)
     set_id(s_binmode);
     set_id(s_encoding_short);
     set_id(s_ruby2_keywords_flag);
+    set_id(s_regexp_feature_set);
 
     rb_define_module_function(rb_mMarshal, "dump", marshal_dump, -1);
 

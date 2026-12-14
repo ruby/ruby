@@ -53,6 +53,8 @@ void rb_vm_each_stack_value(void *ptr, void (*cb)(VALUE, void*), void *ctx);
 PUREFUNC(VALUE rb_vm_top_self(void));
 const void **rb_vm_get_insns_address_table(void);
 VALUE rb_source_location(int *pline);
+/* The switches of the regexps that the magic comment regexp_feature_set of the file of the caller turns on, skipping the frames of C and <internal:> and taking those that an enumerator keeps from where it was made. */
+unsigned int rb_caller_regexp_feature_set(void);
 const char *rb_source_location_cstr(int *pline);
 void rb_vm_pop_cfunc_frame(void);
 void rb_vm_check_redefinition_by_prepend(VALUE klass);

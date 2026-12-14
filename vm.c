@@ -18,6 +18,7 @@
 #include "internal/cont.h"
 #include "internal/error.h"
 #include "internal/encoding.h"
+#include "internal/enumerator.h"
 #include "internal/eval.h"
 #include "internal/gc.h"
 #include "internal/inits.h"
@@ -2355,6 +2356,32 @@ rb_source_location(int *pline)
         if (pline) *pline = 0;
         return Qnil;
     }
+}
+
+static bool
+iseq_internal_p(const rb_iseq_t *iseq)
+{
+    static const char prefix[] = "<internal:";
+    VALUE path = rb_iseq_path(iseq);
+    return RSTRING_LEN(path) >= (long)sizeof(prefix) - 1 && memcmp(RSTRING_PTR(path), prefix, sizeof(prefix) - 1) == 0;
+}
+
+unsigned int
+rb_caller_regexp_feature_set(void)
+{
+    const rb_execution_context_t *ec = GET_EC();
+    unsigned int feature_set;
+
+    for (const rb_control_frame_t *cfp = ec->cfp; !RUBY_VM_CONTROL_FRAME_STACK_OVERFLOW_P(ec, cfp); cfp = RUBY_VM_PREVIOUS_CONTROL_FRAME(cfp)) {
+        if (VM_FRAME_RUBYFRAME_P(cfp)) {
+            const rb_iseq_t *iseq = CFP_ISEQ(cfp);
+            if (!iseq_internal_p(iseq)) return ISEQ_REGEXP_FEATURE_SET(iseq);
+        }
+        else if (VM_FRAME_TYPE(cfp) == VM_FRAME_MAGIC_CFUNC && rb_enumerator_regexp_feature_set(cfp->self, &feature_set)) {
+            return feature_set;
+        }
+    }
+    return 0;
 }
 
 const char *
