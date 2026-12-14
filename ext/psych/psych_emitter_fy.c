@@ -38,6 +38,14 @@ static int emitter_output(struct fy_emitter *emit, enum fy_emitter_write_type ty
     return len;
 }
 
+static void mark(void *ptr)
+{
+    psych_fy_emitter_t *e = (psych_fy_emitter_t *)ptr;
+    if (e->cfg.userdata) {
+        rb_gc_mark((VALUE)e->cfg.userdata);
+    }
+}
+
 static void dealloc(void *ptr)
 {
     psych_fy_emitter_t *e = (psych_fy_emitter_t *)ptr;
@@ -49,7 +57,7 @@ static void dealloc(void *ptr)
 
 static const rb_data_type_t psych_emitter_type = {
     "Psych/emitter",
-    {0, dealloc, 0,},
+    {mark, dealloc, 0,},
     0, 0,
 #ifdef RUBY_TYPED_FREE_IMMEDIATELY
     RUBY_TYPED_FREE_IMMEDIATELY,

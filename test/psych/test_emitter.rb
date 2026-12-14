@@ -200,5 +200,21 @@ module Psych
 
       assert_not_include @out.string, "%YAML"
     end
+
+    def test_emitter_survives_compaction
+      omit "compaction is not supported" unless GC.respond_to?(:verify_compaction_references)
+
+      emitters = 1.times.map { Psych::Emitter.new(@out) }
+      GC.verify_compaction_references(expand_heap: true, toward: :empty)
+
+      emitter = emitters.first
+      emitter.start_stream Psych::Nodes::Stream::UTF8
+      emitter.start_document [], [], true
+      emitter.scalar "hello", nil, nil, true, false, Nodes::Scalar::ANY
+      emitter.end_document true
+      emitter.end_stream
+
+      assert_equal "hello\n", @out.string
+    end
   end
 end
