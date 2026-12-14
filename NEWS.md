@@ -536,6 +536,9 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   through `subst` or a UNC share get the same `dev` and `ino`, and
   `File#stat` agrees with `File.stat`.
 
+* `Class.allocate` now raises `TypeError`.  `Class#initialize` was removed,
+  and `Class.new` is now a singleton method of `Class`.  [[Feature #22376]]
+
 ## Stdlib compatibility issues
 
 * prism is now a bundled gem.  Under Bundler, `require "prism"` needs prism
@@ -897,6 +900,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22297]: https://bugs.ruby-lang.org/issues/22297
 [Feature #22309]: https://bugs.ruby-lang.org/issues/22309
 [Feature #22312]: https://bugs.ruby-lang.org/issues/22312
+[Feature #22376]: https://bugs.ruby-lang.org/issues/22376
 [Feature #22379]: https://bugs.ruby-lang.org/issues/22379
 [Feature #22400]: https://bugs.ruby-lang.org/issues/22400
 [Feature #22402]: https://bugs.ruby-lang.org/issues/22402
