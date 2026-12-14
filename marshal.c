@@ -560,6 +560,7 @@ static void w_object(VALUE,struct dump_arg*,int);
 
 struct w_hash_arg {
     struct dump_call_arg *arg;
+    VALUE hash;
     size_t len;
 };
 
@@ -578,7 +579,7 @@ w_hash_each(VALUE key, VALUE value, VALUE v)
     struct dump_call_arg *arg = harg->arg;
     w_object(key, arg->arg, arg->limit);
     w_object(value, arg->arg, arg->limit);
-    w_hash_size_check(arg->obj, harg->len);
+    w_hash_size_check(harg->hash, harg->len);
     return ST_CONTINUE;
 }
 
@@ -1115,7 +1116,7 @@ w_object(VALUE obj, struct dump_arg *arg, int limit)
                 w_byte(TYPE_HASH_DEF, arg);
             }
             {
-                struct w_hash_arg harg = {&c_arg, rb_hash_size_num(obj)};
+                struct w_hash_arg harg = {&c_arg, obj, rb_hash_size_num(obj)};
                 w_long(harg.len, arg);
                 w_hash_size_check(obj, harg.len);
                 rb_hash_foreach(obj, w_hash_each, (st_data_t)&harg);
