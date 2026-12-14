@@ -2306,6 +2306,36 @@ class TestRegexp < Test::Unit::TestCase
     assert_match_at('(?i) *TOOKY', 'Mozilla/5.0 (Linux; Android 4.0.3; TOOKY', [[34, 40]])   # Issue #120
   end
 
+  def test_literal_search_across_blocks
+    [0, 1, 31, 62, 63, 64, 65, 127, 128, 129].each do |n|
+      ["x", "aba", "aaabaaa", "\u65e5\u672c\u8a9e", "\0x\0"].each do |word|
+        re = Regexp.new(word)
+        text = "a" * n + word + "a" * 130 + word + "a" * n
+        last = n + word.size + 130
+        assert_equal(n, text.index(re))
+        assert_equal(last, text.index(re, n + 1))
+        assert_equal(last, text.rindex(re))
+        assert_equal(n, text.rindex(re, last - 1))
+      end
+      text = "a" * n + "FoX" + "a" * 130
+      assert_equal(n, text.index(/fox/i))
+      assert_nil(text.index(/fox/i, n + 1))
+    end
+    assert_equal(130, ("abc" + "a" * 127 + "aBc").index(/abc/i, 1))
+    assert_equal(75, ("@bc" * 25 + "\x60BC").index(/\x60bc/i))
+    assert_equal(70, ("\u3042" * 70 + "\u212aelvin").index(/kelvin/i))
+  end
+
+  def test_search_after_literal_lookbehind
+    text = "ab!ab123 ab45"
+    assert_equal(%w[123 45], text.scan(/(?<=ab)\d+/))
+    assert_equal(11, text.index(/(?<=ab)\d+/, 6))
+    assert_equal(%w[1 2], "\u3042prefix1prefix2".scan(/(?<=prefix)\d/))
+    assert_equal(["a"], "aaa".scan(/(?<=aa)[ab]/))
+    assert_nil("ab".index(/(?<=ab)\w/))
+    assert_equal(["\u65e5"], "\u3042\u65e5".scan(/(?<=\u3042)\p{Han}/u))
+  end
+
   def test_ss_in_look_behind
     assert_match_at("(?i:ss)", "ss", [[0, 2]])
     assert_match_at("(?i:ss)", "Ss", [[0, 2]])

@@ -11,11 +11,14 @@ prelude: |
   phones = Array.new(20_000) { |i| format("%03d-%04d", i % 1000, i % 10000) }
   patterns = Array.new(500) { |i| "w#{i}(?:x|y)+\\d{#{i % 5 + 1}}" }
   backtrack = "ab" * 200
+  repeated = "a" * text.bytesize
   cached = "a" * 5000 + "b"
 
 benchmark:
   exact_bm: text =~ /needle/
   exact_found_late: late =~ /needle/
+  exact_reverse: text.rindex(/needle/)
+  exact_repeated_ends: repeated =~ /aaaabaaa/
   map_search: text =~ /[qxz]q/
   ignorecase: text =~ /hello world/i
   ignorecase_utf8: utext =~ /hello world/i

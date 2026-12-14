@@ -2569,45 +2569,81 @@ fn zero_bytes(v: u64) -> u64 {
     !(((v & !HI) + !HI) | v | !HI)
 }
 
-/// The first `p` in `start..end` where `target`, of two bytes or more,
-/// occurs in `hay`, testing its first and last bytes at eight positions at a
-/// time. The last candidate must leave room for `target`.
+const BLOCK: usize = 64;
+
+/// Pick a second byte different from the first when possible, so a run
+/// of that first byte does not pass the filter at every position.
 #[inline]
-fn find_str(hay: &[u8], target: &[u8], start: usize, end: usize) -> Option<usize> {
-    let last = target.len() - 1;
-    let first = LO * u64::from(target[0]);
-    let tail = LO * u64::from(target[last]);
-    let mut p = start;
-    while p + 8 <= end {
-        let mut m = zero_bytes(load8(hay, p) ^ first) & zero_bytes(load8(hay, p + last) ^ tail);
-        while m != 0 {
-            let at = p + (m.trailing_zeros() / 8) as usize;
-            if hay[at + 1..at + last] == target[1..last] {
-                return Some(at);
-            }
-            m &= m - 1;
-        }
-        p += 8;
-    }
-    (p..end).find(|&at| hay[at..at + target.len()] == *target)
+fn pair_offset(target: &[u8]) -> usize {
+    target.iter().rposition(|&b| b != target[0]).unwrap_or(target.len() - 1)
 }
 
-/// The first `b` in `hay`, reading eight bytes at a time.
+/// A fixed trip count and bitwise operations let LLVM compare a whole
+/// block of candidate positions using vector instructions.
 #[inline]
-fn find_byte(hay: &[u8], b: u8) -> Option<usize> {
-    let pattern = LO * u64::from(b);
-    let mut chunks = hay.chunks_exact(8);
-    let mut at = 0;
-    for c in &mut chunks {
-        let v = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) ^ pattern;
-        // The lowest set bit marks the first zero byte of v.
-        let zero = v.wrapping_sub(LO) & !v & HI;
-        if zero != 0 {
-            return Some(at + (zero.trailing_zeros() / 8) as usize);
-        }
-        at += 8;
+fn has_pair<const FOLD: bool>(hay: &[u8], at: usize, target: &[u8], offset: usize) -> bool {
+    let a = &hay[at..at + BLOCK];
+    let b = &hay[at + offset..at + offset + BLOCK];
+    // Setting bit 5 also conflates some punctuation. The caller verifies
+    // every candidate, including those false positives.
+    let mask = if FOLD { 0x20 } else { 0 };
+    let mut any = false;
+    for i in 0..BLOCK {
+        any |= ((a[i] | mask) == (target[0] | mask)) & ((b[i] | mask) == (target[offset] | mask));
     }
-    chunks.remainder().iter().position(|&x| x == b).map(|i| at + i)
+    any
+}
+
+/// Every position in start..end has room for the whole target.
+#[inline]
+fn find_str<const BACKWARD: bool>(hay: &[u8], target: &[u8], mut start: usize, mut end: usize) -> Option<usize> {
+    let offset = if end >= start + BLOCK { pair_offset(target) } else { target.len() - 1 };
+    let first = LO * u64::from(target[0]);
+    let second = LO * u64::from(target[offset]);
+    while end >= start + 8 {
+        let size = if end >= start + BLOCK { BLOCK } else { 8 };
+        let at = if BACKWARD { end - size } else { start };
+        if size == 8 || has_pair::<false>(hay, at, target, offset) {
+            // Recover the exact candidate positions a word at a time.
+            for i in (0..size).step_by(8) {
+                let p = if BACKWARD { end - i - 8 } else { start + i };
+                let mut m = zero_bytes(load8(hay, p) ^ first) & zero_bytes(load8(hay, p + offset) ^ second);
+                while m != 0 {
+                    let bit = if BACKWARD { 63 - m.leading_zeros() } else { m.trailing_zeros() };
+                    let candidate = p + (bit / 8) as usize;
+                    if hay[candidate + 1..candidate + target.len()] == target[1..] {
+                        return Some(candidate);
+                    }
+                    m &= !(1 << bit);
+                }
+            }
+        }
+        if BACKWARD {
+            end -= size;
+        } else {
+            start += size;
+        }
+    }
+    let matches = |&at: &usize| hay[at] == target[0] && hay[at + 1..at + target.len()] == target[1..];
+    if BACKWARD { (start..end).rfind(matches) } else { (start..end).find(matches) }
+}
+
+#[test]
+fn literal_search_ranges() {
+    let mut text = [b'a'; 160];
+    for i in [1, 7, 8, 63, 64, 68, 127, 130, 159] {
+        text[i] = b'b';
+    }
+    for target in [b"a".as_slice(), b"b", b"aba", b"aaaabaaa", b"abb", b"abc", b"aaa"] {
+        let windows = text.windows(target.len());
+        for end in 0..=windows.len() {
+            for start in 0..=end {
+                let matches = |&i: &usize| &text[i..i + target.len()] == target;
+                assert_eq!(find_str::<false>(&text, target, start, end), (start..end).find(matches));
+                assert_eq!(find_str::<true>(&text, target, start, end), (start..end).rfind(matches));
+            }
+        }
+    }
 }
 
 #[inline(never)]
@@ -2616,14 +2652,7 @@ fn slow_search(enc: Enc, target: &[u8], sb: &[u8], text: usize, text_end: usize,
     let end = (text_end + 1).saturating_sub(tlen).min(text_range);
     let mut s = text;
     if enc.is_self_synchronizing() {
-        while s < end {
-            s += find_byte(&sb[s..end], target[0])?;
-            if sb[s + 1..s + tlen] == target[1..] {
-                return Some(s);
-            }
-            s += 1;
-        }
-        return None;
+        return find_str::<false>(sb, target, text, end);
     }
     let fixed = enc.min_len() == enc.max_len();
     while s < end {
@@ -2730,6 +2759,9 @@ fn slow_search_backward(
     text_start: usize,
 ) -> Option<usize> {
     let mut s = backward_search_start(enc, target, sb, adjust_text, text_end, text_start)?;
+    if enc.is_self_synchronizing() {
+        return find_str::<true>(sb, target, text, s + 1);
+    }
     while s >= text {
         if sb[s] == target[0] && sb[s + 1..s + target.len()] == target[1..] {
             return Some(s);
@@ -2797,7 +2829,7 @@ fn bm_search_notrev(
 /// to be found without regard to character heads.
 fn bm_search(target: &[u8], sb: &[u8], text: usize, text_end: usize, text_range: usize) -> Option<usize> {
     let end = text_range.min((text_end + 1).saturating_sub(target.len()));
-    find_str(sb, target, text, end)
+    find_str::<false>(sb, target, text, end)
 }
 
 /// Sunday's quick search applied to a multibyte string (ignore case)
@@ -2845,8 +2877,20 @@ fn bm_search_ic(
     let tlen1 = target.len() - 1;
     let end = (text_range + tlen1).min(text_end);
     let mut s = text + tlen1;
+    // set_bm_skip rejects folds that change length. Only use ASCII
+    // comparisons if no variant put a non-ASCII byte in the skip table.
+    let filter = end >= s + BLOCK && reg.enc.is_ascii_compatible() && target.is_ascii()
+        && reg.map[128..].iter().all(|&n| usize::from(n) > target.len());
+    let mut next = s;
     while s < end {
         let p = s - tlen1;
+        if filter && s >= next && end - s >= BLOCK {
+            next = s + BLOCK;
+            if !has_pair::<true>(sb, p, target, tlen1) {
+                s = next;
+                continue;
+            }
+        }
         if str_lower_case_match(reg.enc, reg.case_fold_flag, target, sb, p, s + 1) {
             return Some(p);
         }
@@ -2858,14 +2902,43 @@ fn bm_search_ic(
     None
 }
 
-fn map_search(
-    enc: Enc,
-    map: &[u8; ONIG_CHAR_TABLE_SIZE],
-    sb: &[u8],
-    text: usize,
-    text_range: usize,
-    text_end: usize,
-) -> Option<usize> {
+/// A leading positive lookbehind containing a single exact instruction
+/// constrains the bytes immediately before every possible start.
+#[inline(never)]
+fn literal_lookbehind(reg: &Regex) -> Option<&[u8]> {
+    if reg.dmax != 0 || reg.program[0] != OP_LOOK_BEHIND || !reg.enc.is_self_synchronizing() {
+        return None;
+    }
+    let prog = Reader { p: &reg.program };
+    let x = SIZE_OP_LOOK_BEHIND as usize;
+    let n = usize::try_from(prog.i32(1)).ok()?;
+    let bytes = match prog.u8(x) {
+        op @ OP_EXACT1..=OP_EXACT5 if n == usize::from(op - OP_EXACT1) + 1 => prog.bytes(x + 1, n),
+        OP_EXACTN if n > 0 && prog.i32(x + 1) == prog.i32(1) => prog.bytes(x + 5, n),
+        _ => return None,
+    };
+    (reg.enc.is_single_byte() || bytes.is_ascii()).then_some(bytes)
+}
+
+#[inline(always)]
+fn map_search(reg: &Regex, sb: &[u8], text: usize, text_range: usize) -> Option<usize> {
+    let enc = reg.enc;
+    let map = &reg.map;
+    let text_end = sb.len();
+    if reg.anchor & ANCHOR_LOOK_BEHIND != 0 {
+        if let Some(prefix) = literal_lookbehind(reg) {
+            let n = prefix.len();
+            let mut from = text.saturating_sub(n);
+            let limit = text_range.checked_sub(n)?;
+            loop {
+                let at = find_str::<false>(sb, prefix, from, limit)?;
+                if map[usize::from(sb[at + n])] != 0 {
+                    return Some(at + n);
+                }
+                from = at + 1;
+            }
+        }
+    }
     if enc.is_single_byte() {
         let found = sb.get(text..text_range)?.iter().position(|&b| map[usize::from(b)] != 0);
         return found.map(|i| text + i);
@@ -2905,6 +2978,22 @@ struct SearchRange {
     low_prev: Option<usize>,
 }
 
+#[inline]
+fn forward_search(reg: &Regex, sb: &[u8], p: usize, range: usize) -> Option<usize> {
+    let enc = reg.enc;
+    let end = sb.len();
+    match reg.optimize {
+        ONIG_OPTIMIZE_EXACT => slow_search(enc, &reg.exact, sb, p, end, range),
+        ONIG_OPTIMIZE_EXACT_IC => slow_search_ic(enc, reg.case_fold_flag, &reg.exact, sb, p, end, range),
+        ONIG_OPTIMIZE_EXACT_BM => bm_search(&reg.exact, sb, p, end, range),
+        ONIG_OPTIMIZE_EXACT_BM_NOT_REV => bm_search_notrev(reg, &reg.exact, sb, p, end, range),
+        ONIG_OPTIMIZE_EXACT_BM_IC => bm_search_ic(reg, &reg.exact, sb, p, end, range),
+        ONIG_OPTIMIZE_EXACT_BM_NOT_REV_IC => bm_search_notrev_ic(reg, &reg.exact, sb, p, end, range),
+        ONIG_OPTIMIZE_MAP => map_search(reg, sb, p, range),
+        _ => None,
+    }
+}
+
 fn forward_search_range(reg: &Regex, sb: &[u8], s: usize, range: usize, want_low_prev: bool) -> Option<SearchRange> {
     let enc = reg.enc;
     let end = sb.len();
@@ -2931,17 +3020,7 @@ fn forward_search_range(reg: &Regex, sb: &[u8], s: usize, range: usize, want_low
 
     loop {
         // retry:
-        let found = match reg.optimize {
-            ONIG_OPTIMIZE_EXACT => slow_search(enc, &reg.exact, sb, p, end, range),
-            ONIG_OPTIMIZE_EXACT_IC => slow_search_ic(enc, reg.case_fold_flag, &reg.exact, sb, p, end, range),
-            ONIG_OPTIMIZE_EXACT_BM => bm_search(&reg.exact, sb, p, end, range),
-            ONIG_OPTIMIZE_EXACT_BM_NOT_REV => bm_search_notrev(reg, &reg.exact, sb, p, end, range),
-            ONIG_OPTIMIZE_EXACT_BM_IC => bm_search_ic(reg, &reg.exact, sb, p, end, range),
-            ONIG_OPTIMIZE_EXACT_BM_NOT_REV_IC => bm_search_notrev_ic(reg, &reg.exact, sb, p, end, range),
-            ONIG_OPTIMIZE_MAP => map_search(enc, &reg.map, sb, p, range, end),
-            _ => None,
-        };
-        p = found?;
+        p = forward_search(reg, sb, p, range)?;
         if p >= range {
             return None;
         }
@@ -3301,6 +3380,23 @@ fn search_body(
                 return Ok(None);
             }
 
+            // With a fixed prefix the search result is the only possible
+            // start. There is no window to expand or adjust.
+            if reg.dmax == 0 && reg.sub_anchor == 0 {
+                while let Some(at) = forward_search(reg, sb, s, range) {
+                    if at > s {
+                        prev = enc.get_prev_char_head(sb, s, at, end);
+                        s = at;
+                    }
+                    try_match!();
+                    prev = Some(s);
+                    s += enc.enclen(sb, s, end);
+                    if s >= range {
+                        break;
+                    }
+                }
+                return Ok(None);
+            }
             if reg.dmax != INF {
                 loop {
                     let Some(sr) = forward_search_range(reg, sb, s, sch_range, true) else {
