@@ -325,7 +325,7 @@ They are still available on rubygems.org and can be installed with
   * 3.2.1 to [v3.3.0][digest-v3.3.0], [v3.3.1][digest-v3.3.1]
 * erb 6.1.0
   * 6.0.1 to [v6.0.1.1][erb-v6.0.1.1], [v6.0.2][erb-v6.0.2], [v6.0.3][erb-v6.0.3], [v6.0.4][erb-v6.0.4], [v6.0.5][erb-v6.0.5], [v6.0.6][erb-v6.0.6], [v6.0.7][erb-v6.0.7]
-* error_highlight 0.7.2
+* error_highlight 0.7.3
 * etc 1.5.1
   * 1.4.6 to [v1.5.0][etc-v1.5.0], [v1.5.1][etc-v1.5.1]
 * fileutils 1.8.1
@@ -333,7 +333,7 @@ They are still available on rubygems.org and can be installed with
 * io-console 0.9.6
   * 0.8.2 to [v0.9.0][io-console-v0.9.0], [v0.9.1][io-console-v0.9.1], [v0.9.2][io-console-v0.9.2], [v0.9.3][io-console-v0.9.3], [v0.9.4][io-console-v0.9.4], [v0.9.5][io-console-v0.9.5], [v0.9.6][io-console-v0.9.6]
 * io-wait 999.999.999
-* ipaddr 1.3.1
+* ipaddr 1.3.2
   * 1.2.8 to [v1.2.9][ipaddr-v1.2.9], [v1.3.0][ipaddr-v1.3.0], [v1.3.1][ipaddr-v1.3.1]
 * json 3.3.0
   * 2.18.0 to [v2.18.1][json-v2.18.1], [v2.18.2][json-v2.18.2], [v2.18.3][json-v2.18.3], [v2.18.4][json-v2.18.4], [v2.18.5][json-v2.18.5], [v2.19.0][json-v2.19.0], [v2.19.1][json-v2.19.1], [v2.19.2][json-v2.19.2], [v2.19.3][json-v2.19.3], [v2.19.4][json-v2.19.4], [v2.19.5][json-v2.19.5], [v2.19.6][json-v2.19.6], [v2.19.7][json-v2.19.7], [v2.19.8][json-v2.19.8], [v2.19.9][json-v2.19.9], [v2.20.0][json-v2.20.0], [v2.21.0][json-v2.21.0], [v2.21.2][json-v2.21.2], [v3.0.0.rc1][json-v3.0.0.rc1], [v3.0.0][json-v3.0.0], [v3.0.1][json-v3.0.1], [v3.0.2][json-v3.0.2], [v3.1.0][json-v3.1.0], [v3.2.0][json-v3.2.0]
@@ -349,7 +349,7 @@ They are still available on rubygems.org and can be installed with
   * 0.6.3 to [v0.6.4][pp-v0.6.4]
 * prettyprint 0.2.1
   * 0.2.0 to [v0.2.1][prettyprint-v0.2.1]
-* psych 5.5.3
+* psych 5.5.4
   * 5.3.1 to [v5.4.0][psych-v5.4.0], [v5.5.0][psych-v5.5.0], [v5.5.1][psych-v5.5.1], [v5.5.2][psych-v5.5.2], [v5.5.3][psych-v5.5.3]
 * resolv 0.8.2
   * 0.7.0 to [v0.7.1][resolv-v0.7.1], [v0.7.2][resolv-v0.7.2], [v0.8.0][resolv-v0.8.0], [v0.8.1][resolv-v0.8.1], [v0.8.2][resolv-v0.8.2]
