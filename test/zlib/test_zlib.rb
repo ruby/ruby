@@ -1421,6 +1421,39 @@ if defined? Zlib
       assert_empty data.delete("A"), data
     end
 
+    def test_read_rest_after_gets
+      rest = "b" * 10000
+      gz = Zlib.gzip("a\n" + rest)
+
+      r = Zlib::GzipReader.new(StringIO.new(gz))
+      r.gets
+      assert_equal(rest, r.read(20000, "".b))
+
+      r = Zlib::GzipReader.new(StringIO.new(gz))
+      r.gets
+      assert_equal(rest, r.readpartial(20000, "".b))
+
+      r = Zlib::GzipReader.new(StringIO.new(gz))
+      r.gets
+      r.ungetc("")
+      assert_equal(rest, r.read)
+    end
+
+    def test_ungetc_after_gets
+      rest = "b" * 10000
+      gz = Zlib.gzip("a\n" + rest)
+
+      r = Zlib::GzipReader.new(StringIO.new(gz))
+      r.gets
+      r.ungetc("xy")
+      assert_equal("xy" + rest, r.read)
+
+      r = Zlib::GzipReader.new(StringIO.new(gz))
+      r.gets
+      r.ungetc("xyz")
+      assert_equal("xyz" + rest, r.read)
+    end
+
     def test_open
       Tempfile.create("test_zlib_gzip_reader_open") {|t|
         t.close
