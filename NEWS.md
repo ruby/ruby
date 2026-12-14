@@ -126,6 +126,11 @@ Note: We're only listing outstanding class updates.
       now use the same `(offset, length)` argument order and single-operation
       semantics.
 
+    * `IO::Buffer#advance`, `IO::Buffer#bit_count`, `IO::Buffer#source` and
+      `IO::Buffer::MAP_ALIGNMENT` are added.  [[Feature #21700]]
+
+    * `IO::Buffer::LOCKED` was removed.
+
 * Kernel
 
     * `Kernel#autoload_relative` and `Module#autoload_relative` are added.
@@ -894,6 +899,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #21277]: https://bugs.ruby-lang.org/issues/21277
 [Feature #21390]: https://bugs.ruby-lang.org/issues/21390
 [Feature #21442]: https://bugs.ruby-lang.org/issues/21442
+[Feature #21700]: https://bugs.ruby-lang.org/issues/21700
 [Feature #21768]: https://bugs.ruby-lang.org/issues/21768
 [Feature #21781]: https://bugs.ruby-lang.org/issues/21781
 [Feature #21785]: https://bugs.ruby-lang.org/issues/21785
