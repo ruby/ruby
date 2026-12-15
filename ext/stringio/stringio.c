@@ -2093,14 +2093,16 @@ strio_write_m(int argc, VALUE *argv, VALUE self)
 static rb_len_t
 strio_write(VALUE self, VALUE str)
 {
-    struct StringIO *ptr = writable(self);
+    struct StringIO *ptr;
     rb_len_t len, olen;
     rb_encoding *enc, *enc2;
     rb_encoding *const ascii8bit = rb_ascii8bit_encoding();
     rb_encoding *usascii = 0;
 
+    /* Convert the argument before checking writability, as IO does. */
     if (!RB_TYPE_P(str, T_STRING))
 	str = rb_obj_as_string(str);
+    ptr = writable(self);
     if (NIL_P(ptr->string)) return 0;
     enc = get_enc(ptr);
     enc2 = rb_enc_get(str);
@@ -2252,19 +2254,20 @@ strio_write(VALUE self, VALUE str)
 static VALUE
 strio_putc(VALUE self, VALUE ch)
 {
-    struct StringIO *ptr = writable(self);
+    struct StringIO *ptr;
     VALUE str;
 
-    check_modifiable(ptr);
+    /* Convert the argument before checking writability, as IO does. */
     if (RB_TYPE_P(ch, T_STRING)) {
-	if (NIL_P(ptr->string)) return ch;
 	str = rb_str_substr(ch, 0, 1);
     }
     else {
 	char c = NUM2CHR(ch);
-	if (NIL_P(ptr->string)) return ch;
 	str = rb_str_new(&c, 1);
     }
+    ptr = writable(self);
+    check_modifiable(ptr);
+    if (NIL_P(ptr->string)) return ch;
     strio_write(self, str);
     return ch;
 }
