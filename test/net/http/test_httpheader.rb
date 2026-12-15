@@ -287,6 +287,18 @@ class HTTPHeaderTest < Test::Unit::TestCase
     end
   end
 
+  def test_each_capitalized_with_trailing_hyphens
+    @c['transfer-encoding-'] = 'a'
+    @c['-'] = 'b'
+    @c['--'] = 'c'
+    assert_equal [['Transfer-Encoding-', 'a'], ['-', 'b'], ['--', 'c']], @c.each_capitalized.to_a
+  end
+
+  def test_each_capitalized_with_non_ascii
+    @c["\u017fet-cookie"] = 'a'
+    assert_equal [["\u017fet-Cookie", 'a']], @c.each_capitalized.to_a
+  end
+
   def test_key?
     @c['My-Header'] = 'test'
     assert_equal true, @c.key?('My-Header')

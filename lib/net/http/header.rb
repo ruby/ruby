@@ -509,7 +509,7 @@ module Net::HTTPHeader
   alias canonical_each each_capitalized
 
   def capitalize(name)  # :nodoc:
-    name.to_s.split('-'.freeze).map {|s| s.capitalize }.join('-'.freeze)
+    name.to_s.split('-'.freeze, -1).map {|s| s.capitalize(:ascii) }.join('-'.freeze)
   end
   private :capitalize
 
