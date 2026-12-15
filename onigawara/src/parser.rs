@@ -1037,6 +1037,9 @@ impl Parser<'_> {
         if by_name {
             state |= NST_NAME_REF;
         }
+        if is_ignorecase(self.env.option) && self.env.enc.max_len() != self.env.enc.min_len() {
+            state |= NST_FOLD_VARLEN;
+        }
         if exist_level {
             state |= NST_NEST_LEVEL;
         }

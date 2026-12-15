@@ -42,6 +42,7 @@ pub const NST_NAME_REF: i32 = 1 << 11;
 pub const NST_IN_REPEAT: i32 = 1 << 12;
 pub const NST_NEST_LEVEL: i32 = 1 << 13;
 pub const NST_BY_NUMBER: i32 = 1 << 14;
+pub const NST_FOLD_VARLEN: i32 = 1 << 15;
 
 // EncloseNode type
 pub const ENCLOSE_MEMORY: i32 = 1 << 0;

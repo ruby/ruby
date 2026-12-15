@@ -838,6 +838,9 @@ impl Compiler {
                         min = tmin;
                     }
                 }
+                if self.ast.bref(node).state & NST_FOLD_VARLEN != 0 {
+                    min = min.min(self.enc.min_len());
+                }
             }
             NT_CALL => {
                 let t = self.target(node)?;
@@ -936,6 +939,9 @@ impl Compiler {
                     if max < tmax {
                         max = tmax;
                     }
+                }
+                if self.ast.bref(node).state & NST_FOLD_VARLEN != 0 {
+                    max = distance_multiply(max, self.enc.max_len() as i32);
                 }
             }
             NT_CALL => {
@@ -1715,7 +1721,11 @@ impl Compiler {
             let items = &items[..n];
             let len = self.enc.enclen(&s, p, end);
 
-            let varlen = items.iter().any(|it| usize::try_from(it.byte_len) != Ok(len) || it.code_len != 1);
+            let varlen = items.iter().any(|it| {
+                usize::try_from(it.byte_len) != Ok(len)
+                    || it.code_len != 1
+                    || usize::try_from(self.enc.code_to_mbclen(it.code[0])) != Ok(len)
+            });
             if n == 0 || !varlen || is_in_look_behind {
                 let sn = match snode {
                     Some(sn) => sn,
@@ -2865,18 +2875,18 @@ impl Compiler {
                     }
                     opt.len.set(slen, slen);
                 } else {
-                    let max = if sn.is_dont_get_opt_info() {
+                    let (min, max) = if sn.is_dont_get_opt_info() {
                         let n = enc.strlen(&sn.s, 0, slen);
-                        enc.max_len().saturating_mul(n)
+                        (enc.min_len().saturating_mul(n), enc.max_len().saturating_mul(n))
                     } else {
                         opt.exb.concat_str(&sn.s, enc);
                         opt.exb.ignore_case = 1;
                         if slen > 0 {
                             opt.map.add_char_amb(&sn.s, enc, self.case_fold_flag)?;
                         }
-                        slen
+                        (slen, slen)
                     };
-                    opt.len.set(slen, max);
+                    opt.len.set(min, max);
                 }
                 if opt.exb.bytes().len() == slen {
                     opt.exb.reach_end = true;
@@ -2972,6 +2982,10 @@ impl Compiler {
                         if max < tmax {
                             max = tmax;
                         }
+                    }
+                    if self.ast.bref(node).state & NST_FOLD_VARLEN != 0 {
+                        min = min.min(self.enc.min_len());
+                        max = distance_multiply(max, self.enc.max_len() as i32);
                     }
                     opt.len.set(min, max);
                 }

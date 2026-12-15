@@ -1389,13 +1389,13 @@ impl Vm<'_, '_, '_> {
     /// Matches the captured text `pstart..pend` at `s`, folding case when
     /// `ignore_case`. Returns where the match ends.
     fn match_capture(&self, pstart: Pos, pend: Pos, s: Pos, ignore_case: bool) -> Option<Pos> {
+        if ignore_case {
+            return self.string_cmp_ic(pstart, pend, s);
+        }
         let cap = self.sb.get(usize::try_from(pstart).ok()?..usize::try_from(pend).ok()?)?;
         let start = usize::try_from(s).ok()?;
         let end = start.checked_add(cap.len())?;
         let candidate = self.sb.get(start..end)?;
-        if ignore_case {
-            return self.string_cmp_ic(pstart, pend, s);
-        }
         (candidate == cap).then_some(pos(end))
     }
 
