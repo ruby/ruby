@@ -7,7 +7,14 @@
 
 #ifndef HAVE_RB_LEN_T
 typedef long rb_len_t;
+#endif
+#ifndef FIX2LEN
+# define FIX2LEN FIX2LONG
+#endif
+#ifndef LEN2NUM
 # define LEN2NUM LONG2NUM
+#endif
+#ifndef PRIdLEN
 # define PRIdLEN "ld"
 #endif
 
@@ -197,6 +204,15 @@ static inline void raise_argument_error_on_unknown_keywords(VALUE unknown_keywor
             rb_raise(rb_eArgError, "unknown keywords: %" PRIsVALUE, keywords);
         }
     }
+}
+
+static inline size_t json_num2size(VALUE num, const char *name)
+{
+    int value = NUM2INT(num);
+    if (RB_UNLIKELY(value < 0)) {
+        rb_raise(rb_eArgError, "%s must be >= 0 (got %d)", name, value);
+    }
+    return (size_t)value;
 }
 
 #endif // _JSON_H_

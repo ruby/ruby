@@ -31,62 +31,51 @@ static VALUE ossl_x509stctx_new(X509_STORE_CTX *);
 
 struct ossl_verify_cb_args {
     VALUE proc;
-    VALUE preverify_ok;
+    int preverify_ok;
+    X509_STORE_CTX *ctx;
     VALUE store_ctx;
 };
-
-static VALUE
-ossl_x509stctx_new_i(VALUE arg)
-{
-    return ossl_x509stctx_new((X509_STORE_CTX *)arg);
-}
 
 static VALUE
 call_verify_cb_proc(VALUE arg)
 {
     struct ossl_verify_cb_args *args = (struct ossl_verify_cb_args *)arg;
+    args->store_ctx = ossl_x509stctx_new(args->ctx);
     return rb_funcall(args->proc, rb_intern("call"), 2,
-                      args->preverify_ok, args->store_ctx);
+                      args->preverify_ok ? Qtrue : Qfalse, args->store_ctx);
 }
 
 int
 ossl_verify_cb_call(VALUE proc, int ok, X509_STORE_CTX *ctx)
 {
-    VALUE rctx, ret;
-    struct ossl_verify_cb_args args;
+    VALUE ret;
+    struct ossl_verify_cb_args args = { proc, ok, ctx, Qnil };
+    struct ossl_err_state es;
     int state;
 
+    if (ossl_cb_state_get())
+        goto err;
     if (NIL_P(proc))
         return ok;
 
-    ret = Qfalse;
-    rctx = rb_protect(ossl_x509stctx_new_i, (VALUE)ctx, &state);
+    ossl_err_state_save(&es);
+    ret = rb_protect(call_verify_cb_proc, (VALUE)&args, &state);
+    ossl_err_state_restore(&es);
+    if (!NIL_P(args.store_ctx))
+        RTYPEDDATA_DATA(args.store_ctx) = NULL;
     if (state) {
-        rb_set_errinfo(Qnil);
-        rb_warn("StoreContext initialization failure");
-    }
-    else {
-        args.proc = proc;
-        args.preverify_ok = ok ? Qtrue : Qfalse;
-        args.store_ctx = rctx;
-        ret = rb_protect(call_verify_cb_proc, (VALUE)&args, &state);
-        if (state) {
-            rb_set_errinfo(Qnil);
-            rb_warn("exception in verify_callback is ignored");
-        }
-        RTYPEDDATA_DATA(rctx) = NULL;
+        ossl_cb_state_set(state);
+        goto err;
     }
     if (ret == Qtrue) {
         X509_STORE_CTX_set_error(ctx, X509_V_OK);
-        ok = 1;
-    }
-    else {
-        if (X509_STORE_CTX_get_error(ctx) == X509_V_OK)
-            X509_STORE_CTX_set_error(ctx, X509_V_ERR_CERT_REJECTED);
-        ok = 0;
+        return 1;
     }
 
-    return ok;
+  err:
+    if (X509_STORE_CTX_get_error(ctx) == X509_V_OK)
+        X509_STORE_CTX_set_error(ctx, X509_V_ERR_CERT_REJECTED);
+    return 0;
 }
 
 /*
@@ -95,6 +84,7 @@ ossl_verify_cb_call(VALUE proc, int ok, X509_STORE_CTX *ctx)
 static VALUE cX509Store;
 static VALUE cX509StoreContext;
 static VALUE eX509StoreError;
+static ID id_store;
 
 static void
 ossl_x509store_mark(void *ptr)
@@ -342,7 +332,9 @@ ossl_x509store_set_purpose(VALUE self, VALUE purpose)
     int p = NUM2INT(purpose);
 
     GetX509Store(self, store);
-    X509_STORE_set_purpose(store, p);
+    if (!X509_STORE_set_purpose(store, p)) {
+        ossl_raise(eX509StoreError, "X509_STORE_set_purpose");
+    }
 
     return purpose;
 }
@@ -366,7 +358,9 @@ ossl_x509store_set_trust(VALUE self, VALUE trust)
     int t = NUM2INT(trust);
 
     GetX509Store(self, store);
-    X509_STORE_set_trust(store, t);
+    if (!X509_STORE_set_trust(store, t)) {
+        ossl_raise(eX509StoreError, "X509_STORE_set_trust");
+    }
 
     return trust;
 }
@@ -391,7 +385,7 @@ ossl_x509store_set_time(VALUE self, VALUE time)
 
     GetX509Store(self, store);
     param = X509_STORE_get0_param(store);
-    X509_VERIFY_PARAM_set_time(param, NUM2LONG(rb_Integer(time)));
+    X509_VERIFY_PARAM_set_time(param, NUM2TIMET(rb_Integer(time)));
     return time;
 }
 
@@ -553,6 +547,7 @@ ossl_x509store_verify(int argc, VALUE *argv, VALUE self)
     rb_iv_set(self, "@error", ossl_x509stctx_get_err(ctx));
     rb_iv_set(self, "@error_string", ossl_x509stctx_get_err_string(ctx));
     rb_iv_set(self, "@chain", ossl_x509stctx_get_chain(ctx));
+    RB_GC_GUARD(ctx);
 
     return result;
 }
@@ -655,6 +650,7 @@ ossl_x509stctx_initialize(int argc, VALUE *argv, VALUE self)
         sk_X509_pop_free(x509s, X509_free);
         ossl_raise(eX509StoreError, "X509_STORE_CTX_init");
     }
+    rb_ivar_set(self, id_store, store);
     rb_iv_set(self, "@verify_callback", rb_iv_get(store, "@verify_callback"));
     rb_iv_set(self, "@cert", cert);
 
@@ -673,6 +669,7 @@ static VALUE
 ossl_x509stctx_verify(VALUE self)
 {
     X509_STORE_CTX *ctx;
+    int ret, state;
 
     GetX509StCtx(self, ctx);
     VALUE cb = rb_iv_get(self, "@verify_callback");
@@ -680,7 +677,14 @@ ossl_x509stctx_verify(VALUE self)
         ossl_raise(eX509StoreError, "X509_STORE_CTX_set_ex_data");
     RB_OBJ_WRITTEN(self, Qundef, cb);
 
-    switch (X509_verify_cert(ctx)) {
+    ossl_cb_state_begin();
+    ret = X509_verify_cert(ctx);
+    state = ossl_cb_state_end();
+    if (state) {
+        ossl_clear_error();
+        rb_jump_tag(state);
+    }
+    switch (ret) {
       case 1:
         return Qtrue;
       case 0:
@@ -914,7 +918,9 @@ ossl_x509stctx_set_purpose(VALUE self, VALUE purpose)
     int p = NUM2INT(purpose);
 
     GetX509StCtx(self, store);
-    X509_STORE_CTX_set_purpose(store, p);
+    if (!X509_STORE_CTX_set_purpose(store, p)) {
+        ossl_raise(eX509StoreError, "X509_STORE_CTX_set_purpose");
+    }
 
     return purpose;
 }
@@ -935,7 +941,9 @@ ossl_x509stctx_set_trust(VALUE self, VALUE trust)
     int t = NUM2INT(trust);
 
     GetX509StCtx(self, store);
-    X509_STORE_CTX_set_trust(store, t);
+    if (!X509_STORE_CTX_set_trust(store, t)) {
+        ossl_raise(eX509StoreError, "X509_STORE_CTX_set_trust");
+    }
 
     return trust;
 }
@@ -952,9 +960,9 @@ static VALUE
 ossl_x509stctx_set_time(VALUE self, VALUE time)
 {
     X509_STORE_CTX *store;
-    long t;
+    time_t t;
 
-    t = NUM2LONG(rb_Integer(time));
+    t = NUM2TIMET(rb_Integer(time));
     GetX509StCtx(self, store);
     X509_STORE_CTX_set_time(store, 0, t);
 
@@ -1026,7 +1034,8 @@ Init_ossl_x509store(void)
      * The callback can use StoreContext#error= to change the error code as
      * needed. The callback must return either true or false.
      *
-     * NOTE: any exception raised within the callback will be ignored.
+     * Exceptions raised within the callback propagate to the caller of the
+     * verification method.
      *
      * See also the man page X509_STORE_CTX_set_verify_cb(3).
      */
@@ -1090,4 +1099,6 @@ Init_ossl_x509store(void)
     rb_define_method(cX509StoreContext, "purpose=", ossl_x509stctx_set_purpose, 1);
     rb_define_method(cX509StoreContext, "trust=", ossl_x509stctx_set_trust, 1);
     rb_define_method(cX509StoreContext, "time=", ossl_x509stctx_set_time, 1);
+
+    id_store = rb_intern_const("store");
 }

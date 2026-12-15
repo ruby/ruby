@@ -1883,6 +1883,42 @@ assert_equal '[:ok, "Proc\'s self is not shareable:"]', %q{
   end
 }
 
+assert_equal 'true', %q{
+  class Foo
+    def initialize
+      @ivar = Hash.new { |h, k| h[k] = [] }
+    end
+  end
+  Bar = Data.define(:foo)
+
+  chain_ok = begin
+    Ractor.make_shareable(Bar.new(Foo.new))
+    false
+  rescue Ractor::Error => e
+    !e.message.include?("\n  from ") &&
+      e.detailed_message.lines[1..].map(&:chomp) == [
+        "  from Hash default proc",
+        "  from @ivar on an instance of Foo",
+        "  from member :foo on an instance of Bar",
+      ]
+  end
+
+  class NoFreeze
+    undef_method :freeze
+  end
+
+  freeze_ok = begin
+    Ractor.make_shareable([NoFreeze.new])
+    false
+  rescue Ractor::Error => e
+    e.cause.class == NoMethodError &&
+      e.cause.name == :freeze &&
+      e.detailed_message.include?("  from Array element at index 0")
+  end
+
+  chain_ok && freeze_ok
+}
+
 # Ractor.make_shareable(Method/UnboundMethod)
 assert_equal 'true', %q{
   # raise because receiver is unshareable
@@ -2267,13 +2303,6 @@ assert_equal 'true', %q{
 
   true
 }
-
-# check experimental warning
-assert_match /\Atest_ractor\.rb:1:\s+warning:\s+Ractor API is experimental/, %q{
-  Warning[:experimental] = $VERBOSE = true
-  STDERR.reopen(STDOUT)
-  eval("Ractor.new{}.value", nil, "test_ractor.rb", 1)
-}, frozen_string_literal: false
 
 # check moved object
 assert_equal 'ok', %q{
@@ -2827,6 +2856,38 @@ rescue NotImplementedError
 end
 }
 
+# A main Ractor thread waiting in Port#receive across fork must not leave
+# its waiter behind for a Ractor sending in the child
+assert_equal 'ok', %q{
+begin
+  port = Ractor::Port.new
+  th = Thread.new { port.receive }
+  Thread.pass until th.stop?
+  pid = fork {
+    q = Ractor::Port.new
+    t = Thread.new { q.receive }
+    Thread.pass until t.stop?
+    Ractor.new(q) { |q| q << :ok }.join
+    exit!(t.value == :ok)
+  }
+  status = nil
+  600.times { # 30s: generous for slow builds, but don't hang the suite
+    _, status = Process.waitpid2(pid, Process::WNOHANG)
+    break if status
+    sleep 0.05
+  }
+  unless status
+    Process.kill(:KILL, pid) # it may hang
+    _, status = Process.waitpid2(pid)
+  end
+  port << nil
+  th.join
+  status.success? ? "ok" : status
+rescue NotImplementedError
+  :ok
+end
+}
+
 # Creating classes inside of Ractors
 # [Bug #18119]
 assert_equal 'ok', %q{
@@ -2869,7 +2930,7 @@ assert_equal 'ok', %q{
 
 ## Ractor#monitor
 
-# monitor port returns [ractor, :exited] when the monitering Ractor terminated.
+# monitor port returns [ractor, :exited] when the monitoring Ractor terminated.
 assert_equal 'true', %q{
   r = Ractor.new do
     Ractor.main << :ok1
@@ -2904,7 +2965,7 @@ assert_equal 'false', %q{
   r.monitor Ractor::Port.new
 }
 
-# monitor port returns [ractor, :aborted] when the monitering Ractor is aborted.
+# monitor port returns [ractor, :aborted] when the monitoring Ractor is aborted.
 assert_equal 'true', %q{
   r = Ractor.new do
     Ractor.main << :ok1
@@ -3426,3 +3487,146 @@ assert_equal 'false', %q{
   }
   rs.map(&:value).any?
 }
+
+# A missing method's negative cache entry is used without the VM lock and
+# must be dropped once the method is defined
+assert_equal '[[:mm, :mm, :defined], [:mm, :mm, :defined]]', %q{
+  class MMNegCache
+    def method_missing(name, *) = name == :foo ? :mm : super
+  end
+
+  rs = 2.times.map {
+    Ractor.new {
+      obj = MMNegCache.new
+      a = obj.foo
+      b = obj.foo
+      Ractor.main << :ready
+      Ractor.receive
+      [a, b, obj.foo]
+    }
+  }
+  2.times { Ractor.receive }
+  MMNegCache.class_eval { def foo = :defined }
+  rs.each { it << :go }
+  rs.map(&:value)
+}
+
+# A Ractor must not fill a constant cache with a value it looked up before a
+# concurrent redefinition.
+assert_equal 'ok', <<~'RUBY'
+  $VERBOSE = nil
+  module StaleIC
+    V = 0
+  end
+
+  rs = 4.times.map do
+    Ractor.new do
+      epoch = 1
+      reads = 0
+      loop do
+        v = StaleIC::V
+        # A Ractor that never blocks keeps its native thread, so with more readers than
+        # RUBY_MAX_CPU (the CPU count by default) the others would never run.
+        sleep 0.001 if (reads += 1) % 1000 == 0
+        break if v == :stop
+        if v == -epoch
+          Ractor.main << epoch
+          epoch += 1
+        end
+      end
+    end
+  end
+
+  reports = Queue.new
+  Thread.new { loop { reports << Ractor.receive } }
+
+  result = :ok
+  epoch = 0
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+  while result == :ok && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+    epoch += 1
+    100.times { |i| StaleIC.const_set(:V, i) }
+    StaleIC.const_set(:V, -epoch)
+    rs.size.times do
+      unless reports.pop(timeout: 5)
+        result = "a Ractor never saw V = #{-epoch}"
+        break
+      end
+    end
+  end
+  StaleIC.const_set(:V, :stop)
+  rs.each(&:join)
+  result
+RUBY
+
+# Constant cache tracking and invalidation are race free
+assert_equal 'ok', <<~'RUBY'
+  $VERBOSE = nil
+  module ClearIC
+    CUR = 0
+    X0 = 1
+  end
+
+  rs = 4.times.map do
+    Ractor.new do
+      # const_get skips the inline cache: a Ractor can still fill it with a CUR read
+      # before the last const_set, and the loop would never see -1.
+      while (cur = ClearIC.const_get(:CUR)) >= 0
+        # Eval keeps creating new IC, which end up tracked in `vm->constant_cache`.
+        eval(%Q{
+          begin
+            ClearIC::X#{cur}
+          rescue NameError
+          end
+        })
+      end
+    end
+  end
+
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+  r = 0
+  while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+    name = :"X#{r}"
+    50.times do
+      ClearIC.send(:remove_const, name)
+      ClearIC.const_set(name, 1)
+    end
+    r += 1
+    ClearIC.const_set(:"X#{r}", 1)
+    ClearIC.const_set(:CUR, r)
+  end
+  ClearIC.const_set(:CUR, -1)
+  rs.each(&:join)
+  :ok
+RUBY
+
+# Complemented method entries for a module's methods are cached in the iclass's
+# callable method table, which every Ractor fills, so the method_missing and
+# refined method lookups must take the VM lock too.
+assert_equal '[true, true, true, true, true, true]', <<~'RUBY'
+  module CMTblM
+    def method_missing(name, *) = :mm
+    100.times { |i| class_eval "def m#{i} = #{i}" }
+  end
+  module CMTblR
+    refine(CMTblM) { def m0 = -1 }
+  end
+  module CMTblCalls
+    class_eval "def self.present(o) = [#{100.times.map { |i| "o.m#{i}" }.join(", ")}]"
+    class_eval "def self.missing(o) = [#{20.times.map { |i| "o.nope#{i}" }.join(", ")}]"
+  end
+  classes = Ractor.make_shareable(Array.new(1000) { Class.new { include CMTblM } })
+  rs = 6.times.map do |k|
+    Ractor.new(classes, k) do |classes, k|
+      classes.all? do |c|
+        o = c.new
+        case k % 3
+        when 0 then CMTblCalls.present(o) == (0...100).to_a
+        when 1 then CMTblCalls.missing(o).all?(:mm)
+        when 2 then o.m0 == 0
+        end
+      end
+    end
+  end
+  rs.map(&:value)
+RUBY

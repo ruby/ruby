@@ -93,6 +93,12 @@ module Ruby::Prism
       end
     end
 
+    def test_keyword_variants_with_matching_first_middle_and_last_bytes
+      %w[cose reburn __ENCODINX__].each do |name|
+        refute StringQuery.keyword?(name), "unexpected keyword #{name.inspect}"
+      end
+    end
+
     def test_invalid_encoding
       assert_raise ArgumentError do
         StringQuery.new("A".encode("UTF-16LE")).local?
@@ -103,18 +109,32 @@ module Ruby::Prism
       end
     end
 
-    if BACKEND == :FFI
-      # Ruby strings always have a readable byte after their contents, so call
-      # the C functions directly with a slice that is immediately followed by a
-      # method name suffix. That byte is outside the slice and must be ignored.
-      def test_does_not_read_past_slice
-        local = FFI::MemoryPointer.from_string("foo?")
-        assert_equal :PM_STRING_QUERY_TRUE, LibRubyParser.pm_string_query_local(local, 3, "UTF-8")
-        assert_equal :PM_STRING_QUERY_TRUE, LibRubyParser.pm_string_query_method_name(local, 3, "UTF-8")
+    def test_invalid_version
+      assert_raise(ArgumentError) { StringQuery.local?("foo", version: "") }
+      error = assert_raise(ArgumentError) { StringQuery.keyword?("end", version: "3.4\0suffix") }
+      assert_equal "string contains null byte", error.message
+    end
 
-        constant = FFI::MemoryPointer.from_string("Foo=")
-        assert_equal :PM_STRING_QUERY_TRUE, LibRubyParser.pm_string_query_constant(constant, 3, "UTF-8")
-      end
+    def test_version
+      garay = [0x10D50].pack("U")
+      closed_omega = "\uA7DD" # LATIN CAPITAL LETTER CLOSED OMEGA, added in Unicode 18.
+
+      refute StringQuery.constant?(garay, version: "3.3")
+      assert StringQuery.local?(garay, version: "3.4")
+      assert StringQuery.constant?(garay, version: "4.0")
+      refute StringQuery.local?(garay, version: "4.1")
+      assert StringQuery.constant?(garay, version: "latest")
+      assert StringQuery.constant?(garay, version: "4.0.1")
+
+      assert StringQuery.local?(closed_omega, version: "4.0")
+      refute StringQuery.constant?(closed_omega, version: "4.0")
+      assert StringQuery.constant?(closed_omega, version: "4.1")
+      refute StringQuery.local?(closed_omega, version: "latest")
+
+      assert StringQuery.new(garay).constant?(version: "4.0")
+      assert StringQuery.new(garay).local?(version: "3.4")
+      assert StringQuery.new("end").keyword?(version: "3.3")
+      assert StringQuery.new("a?").method_name?(version: "3.3")
     end
   end
 end

@@ -90,6 +90,12 @@ static ID id_instance_variables_to_inspect;
 /*! \endcond */
 
 
+/**
+ * Hide `obj` from `ObjectSpace`.
+ *
+ * \param[in] The `obj` to hide
+ * \return The now-hidden object
+ **/
 VALUE
 rb_obj_hide(VALUE obj)
 {
@@ -337,7 +343,7 @@ rb_obj_copy_ivar(VALUE dest, VALUE obj)
 
     shape_id_t dest_shape_id = rb_shape_rebuild(initial_shape_id, src_shape_id);
     if (UNLIKELY(rb_shape_complex_p(dest_shape_id))) {
-        rb_obj_replace_fields(dest, rb_obj_complex_fields_build(obj));
+        rb_obj_replace_fields(dest, rb_obj_complex_fields_build(dest, obj));
         return;
     }
 
@@ -2121,7 +2127,7 @@ static VALUE rb_mod_initialize_exec(VALUE module);
  *  The block may define methods and constants for the module:
  *
  *    MyModule = Module.new do |m|
- *      MY_CONSTANT = "#{MyModule} constant value"
+ *      m.const_set(:MY_CONSTANT, "constant value")
  *      def self.method1 = "#{MyModule} first method (singleton)"
  *      def method2 =      "#{MyModule} Second method (instance)"
  *    end
@@ -2135,7 +2141,7 @@ static VALUE rb_mod_initialize_exec(VALUE module);
  *    foo = Foo.new
  *    foo.method2      # => "MyModule Second method (instance)"
  *    foo.speak
- *    # => "MyModule constant value"
+ *    # => "constant value"
  *
  */
 
@@ -2215,7 +2221,7 @@ rb_class_s_new(int argc, VALUE *argv, VALUE self)
         rb_check_inheritable(super);
         RUBY_ASSERT(RCLASS_INITIALIZED_P(super));
     }
-    klass = rb_class_s_alloc(self);
+    klass = rb_class_alloc_with_struct_inline_field_of(super);
     rb_class_set_super(klass, super);
     RCLASS_SET_MAX_IV_COUNT(klass, RCLASS_MAX_IV_COUNT(super));
     RCLASS_SET_ALLOCATOR(klass, RCLASS_ALLOCATOR(super));
@@ -2231,7 +2237,7 @@ rb_class_s_new(int argc, VALUE *argv, VALUE self)
 static VALUE
 rb_class_dup(VALUE self)
 {
-    VALUE dup = rb_class_s_alloc(rb_obj_class(self));
+    VALUE dup = rb_class_alloc_with_struct_inline_field_of(self);
     return rb_obj_dup_setup(self, dup);
 }
 
@@ -2240,7 +2246,7 @@ static VALUE
 rb_class_clone(int argc, VALUE *argv, VALUE self)
 {
     VALUE kwfreeze = rb_get_freeze_opt(argc, argv);
-    VALUE clone = rb_class_s_alloc(rb_obj_class(self));
+    VALUE clone = rb_class_alloc_with_struct_inline_field_of(self);
     return rb_obj_clone_setup(self, clone, kwfreeze);
 }
 

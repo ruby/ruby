@@ -87,6 +87,19 @@ RSpec.describe "bundle install with git sources" do
       expect(the_bundle).to include_gems("foo 1.0")
     end
 
+    it "shows the git commands it runs when verbose" do
+      build_git "foo"
+      gemfile base_gemfile
+
+      bundle "install --verbose"
+      expect(out).to match(/^Running `git .*clone --bare /)
+    end
+
+    it "does not show the git commands it runs when not verbose" do
+      install_base_gemfile
+      expect(out).not_to include("Running `git")
+    end
+
     it "caches the git repo" do
       install_base_gemfile
       expect(Dir["#{default_cache_path}/git/foo-1.0-*"]).to have_attributes size: 1
@@ -109,6 +122,14 @@ RSpec.describe "bundle install with git sources" do
       bundle "install --verbose"
       expect(err).to be_empty
       expect(out).to include("Using foo 1.0 from #{lib_path("foo")}")
+    end
+
+    it "ends the checkout message with a newline when verbose" do
+      build_git "foo"
+      gemfile base_gemfile
+
+      bundle "install --verbose"
+      expect(out).to match(/^  \* Checking out revision$/)
     end
 
     it "caches the evaluated gemspec" do

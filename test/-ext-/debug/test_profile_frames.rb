@@ -151,6 +151,7 @@ class TestProfileFrames < Test::Unit::TestCase
         assert_equal(m.source_location[1], first_lineno, err_msg)
       end
     }
+    assert_predicate(frames[0][1], :frozen?)
   end
 
   def test_profile_thread_frames

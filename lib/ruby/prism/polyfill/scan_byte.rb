@@ -6,6 +6,7 @@ require "strscan"
 if !(StringScanner.method_defined?(:scan_byte))
   StringScanner.include(
     Module.new {
+      # @implements StringScanner
       def scan_byte # :nodoc:
         get_byte&.b&.ord
       end

@@ -459,6 +459,7 @@ rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
                 GETASTER(prec);
                 if (prec < 0) {	/* ignore negative precision */
                     flags &= ~FPREC;
+                    prec = -1;
                 }
                 p++;
                 goto retry;
@@ -859,6 +860,10 @@ rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
                     zero = prec;
                 }
                 val = rb_int2str(num, 10);
+                if (ADD_OVERFLOW_LEN_P((rb_len_t)prec, 3) ||
+                    ADD_OVERFLOW_LEN_P(RSTRING_LEN(val), 2 + zero)) {
+                    rb_raise(rb_eArgError, "precision too big");
+                }
                 len = RSTRING_LEN(val) + zero;
                 if (prec >= len) len = prec + 1; /* integer part 0 */
                 if (sign || (flags&FSPACE)) ++len;

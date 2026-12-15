@@ -486,7 +486,9 @@ module Bundler
           raise GitNotInstalledError.new unless Bundler.git_present?
 
           require "shellwords"
-          URICredentialsFilter.credential_filtered_string("git #{command.shelljoin}", configured_uri)
+          # Redacted per argument, see #capture.
+          redacted = command.map {|arg| URICredentialsFilter.credential_filtered_string(arg, configured_uri) }
+          "git #{redacted.shelljoin}"
         end
 
         def run_command(*command, dir: nil)
@@ -504,7 +506,14 @@ module Bundler
         def capture(cmd, dir, ignore_err: false)
           SharedHelpers.with_clean_git_env do
             require "open3"
-            out, err, status = Open3.capture3(*capture3_args_for(cmd, dir))
+            args = capture3_args_for(cmd, dir)
+            Bundler.ui.debug do
+              require "shellwords"
+              # Redact before joining, since shell escaping can hide a password from the filter.
+              redacted = args.map {|arg| URICredentialsFilter.credential_filtered_string(arg, configured_uri) }
+              "Running `#{redacted.shelljoin}`"
+            end
+            out, err, status = Open3.capture3(*args)
 
             filtered_out = URICredentialsFilter.credential_filtered_string(out, configured_uri)
             return [filtered_out, status] if ignore_err

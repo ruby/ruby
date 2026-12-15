@@ -461,7 +461,7 @@ module Net   #:nodoc:
   #
   # First, what's elsewhere. Class Net::HTTP:
   #
-  # - Inherits from {class Object}[rdoc-ref:Object#class-object-whats-here].
+  # - Inherits from {class Object}[https://docs.ruby-lang.org/en/master/Object.html#class-object-whats-here].
   #
   # This is a categorized summary of methods and attributes.
   #
@@ -650,9 +650,9 @@ module Net   #:nodoc:
   # - {:extra_chain_cert=}[rdoc-ref:Net::HTTP#extra_chain_cert=]:
   #   Sets the extra X509 certificates to be added to the certificate chain.
   # - {:key}[rdoc-ref:Net::HTTP#key]:
-  #   Returns the OpenSSL::PKey::RSA or OpenSSL::PKey::DSA object.
+  #   Returns the client certificate's private key (OpenSSL::PKey::PKey).
   # - {:key=}[rdoc-ref:Net::HTTP#key=]:
-  #   Sets the OpenSSL::PKey::RSA or OpenSSL::PKey::DSA object.
+  #   Sets the client certificate's private key (OpenSSL::PKey::PKey).
   # - {:max_version}[rdoc-ref:Net::HTTP#max_version]:
   #   Returns the maximum SSL version.
   # - {:max_version=}[rdoc-ref:Net::HTTP#max_version=]:
@@ -727,7 +727,7 @@ module Net   #:nodoc:
   class HTTP < Protocol
 
     # :stopdoc:
-    VERSION = "0.10.0"
+    VERSION = "0.11.0"
     HTTPVersion = '1.1'
     begin
       require 'zlib'
@@ -1116,6 +1116,8 @@ module Net   #:nodoc:
         if p_addr && p_no_proxy && !URI::Generic.use_proxy?(address, address, port, p_no_proxy)
           p_addr = nil
           p_port = nil
+          p_user = nil
+          p_pass = nil
         end
         http.proxy_address = p_addr
         http.proxy_port    = p_port || default_port
@@ -1389,6 +1391,11 @@ module Net   #:nodoc:
     # Timeout::Error.
     # The initial value is 1.
     #
+    # A request whose body comes from an IO, set through
+    # Net::HTTPGenericRequest#body_stream= or as a value given to
+    # Net::HTTPHeader#set_form, is not retried: the first attempt may have read
+    # from the IO, so a retry would send only what is left.
+    #
     # Argument +retries+ must be a non-negative numeric value:
     #
     #   http = Net::HTTP.new(hostname)
@@ -1583,7 +1590,7 @@ module Net   #:nodoc:
     # See {OpenSSL::SSL::SSLContext#add_certificate}[rdoc-ref:OpenSSL::SSL::SSLContext#add_certificate].
     attr_accessor :extra_chain_cert
 
-    # Sets or returns the OpenSSL::PKey::RSA or OpenSSL::PKey::DSA object.
+    # Sets or returns the client certificate's private key (OpenSSL::PKey::PKey).
     attr_accessor :key
 
     # Sets or returns the SSL timeout seconds.
@@ -2484,7 +2491,7 @@ module Net   #:nodoc:
           return request(req, body, &block)
         }
       end
-      if proxy_user()
+      if proxy? && proxy_user()
         req.proxy_basic_auth proxy_user(), proxy_pass() unless use_ssl?
       end
       req.set_body_internal body
@@ -2515,11 +2522,14 @@ module Net   #:nodoc:
 
     def transport_request(req)
       count = 0
+      finished = false
       begin
+        body_sent = false
         begin_transport req
         res = catch(:response) {
           begin
             req.exec @socket, @curr_http_version, edit_path(req.path)
+            body_sent = true
           rescue Errno::EPIPE
             # Failure when writing full request, but we can probably
             # still read the received response.
@@ -2555,23 +2565,25 @@ module Net   #:nodoc:
              # avoid a dependency on OpenSSL
              defined?(OpenSSL::SSL) ? OpenSSL::SSL::SSLError : IOError,
              Timeout::Error => exception
-        if count < max_retries && IDEMPOTENT_METHODS_.include?(req.method)
+        if count < max_retries && IDEMPOTENT_METHODS_.include?(req.method) && req.body_replayable?
           count += 1
           @socket.close if @socket
           debug "Conn close because of error #{exception}, and retry"
           retry
         end
         debug "Conn close because of error #{exception}"
-        @socket.close if @socket
         raise
       end
 
+      @socket.close unless body_sent
       end_transport req, res
+      finished = true
       res
     rescue => exception
       debug "Conn close because of error #{exception}"
-      @socket.close if @socket
       raise exception
+    ensure
+      @socket.close if !finished && @socket && !@socket.closed?
     end
 
     def begin_transport(req)

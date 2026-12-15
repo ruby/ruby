@@ -533,6 +533,25 @@ EOT
     }
   end
 
+  def test_eof_with_char_held_by_converter
+    with_tmpdir {
+      # UTF8-MAC holds the last character until it knows no combining
+      # mark follows.
+      generate_file('tmp', "ab")
+      open("tmp", "r:utf8-mac:utf-8") {|f|
+        assert_equal("a", f.getc)
+        assert_not_predicate(f, :eof?)
+        assert_equal("b", f.getc)
+        assert_predicate(f, :eof?)
+      }
+      open("tmp", "r:utf8-mac:utf-8") {|f|
+        chars = []
+        chars << f.readchar until f.eof?
+        assert_equal(%w[a b], chars)
+      }
+    }
+  end
+
   def test_getc_newlineconv
     with_tmpdir {
       src = "\u3042"
@@ -2255,6 +2274,17 @@ EOT
       assert_warn(/Unsupported encoding/) {
         open(IO::NULL, encoding: "bom|utf-" + "x" * 10000) {}
       }
+    end;
+  end
+
+  def test_bom_mode_flag_short_encoding_opt
+    # A BOM flag carried in from the mode string must not make a shorter
+    # encoding: option underflow the name length in parse_mode_enc.
+    assert_normal_exit("#{<<~"begin;"}\n#{<<~'end;'}", "must not overflow parse_mode_enc")
+    begin;
+      File.open(IO::NULL, "r:BOM|UTF-8", encoding: "ab:cd") rescue nil
+      File.open(IO::NULL, "r:BOM|UTF-8", encoding: "a:b") rescue nil
+      File.open(IO::NULL, "r:BOM|UTF-8", encoding: "x:y") rescue nil
     end;
   end
 

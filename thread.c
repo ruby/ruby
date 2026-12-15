@@ -467,8 +467,9 @@ rb_threadptr_unlock_all_locking_mutexes(rb_thread_t *th)
 {
     while (th->keeping_mutexes) {
         rb_mutex_t *mutex = th->keeping_mutexes;
-        th->keeping_mutexes = mutex->next_mutex;
 
+        // rb_mutex_unlock_th unlinks the mutex from th->keeping_mutexes and
+        // clears its next_mutex so a later owner doesn't inherit our list.
         // rb_warn("mutex #<%p> was not unlocked by thread #<%p>", (void *)mutex, (void*)th);
         VM_ASSERT(mutex->ec_serial);
         const char *error_message = rb_mutex_unlock_th(mutex, th, 0);
@@ -3989,9 +3990,7 @@ rb_thread_setname(VALUE thread, VALUE name)
     target_th->name = name;
     if (threadptr_initialized(target_th) && target_th->has_dedicated_nt &&
         target_th->status != THREAD_KILLED) {
-        // 0 until the new thread records it; thread_do_start names it then
-        rb_nativethread_id_t thread_id = ACCESS_ONCE(rb_nativethread_id_t, target_th->nt->thread_id);
-        if (thread_id) native_set_another_thread_name(thread_id, name);
+        native_set_another_thread_name(ACCESS_ONCE(rb_nativethread_id_t, target_th->nt->thread_id), name);
     }
     return name;
 }
@@ -6265,7 +6264,6 @@ rb_check_deadlock(rb_ractor_t *r)
         argv[0] = rb_eFatal;
         argv[1] = rb_str_new2("No live threads left. Deadlock?");
         debug_deadlock_check(r, argv[1]);
-        rb_ractor_sleeper_threads_dec(GET_RACTOR());
         rb_threadptr_raise(r->threads.main, 2, argv);
     }
 }
@@ -6282,10 +6280,10 @@ update_line_coverage(VALUE data, const rb_trace_arg_t *trace_arg)
             VM_ASSERT(line >= 0);
             long count;
             VALUE num;
-            void rb_iseq_clear_event_flags(const rb_iseq_t *iseq, size_t pos, rb_event_flag_t reset);
+            void rb_iseq_clear_event_flags(const rb_iseq_t *iseq, size_t start, rb_iseq_events_t reset);
             if (GET_VM()->coverage_mode & COVERAGE_TARGET_ONESHOT_LINES) {
-                rb_iseq_clear_event_flags(CFP_ISEQ(cfp), CFP_PC(cfp) - ISEQ_BODY(CFP_ISEQ(cfp))->iseq_encoded - 1, RUBY_EVENT_COVERAGE_LINE);
-                rb_ary_push(lines, LONG2FIX(line + 1));
+                rb_iseq_clear_event_flags(CFP_ISEQ(cfp), FIX2LONG(trace_arg->data), RUBY_EVENT_COVERAGE_LINE);
+                rb_ary_push(lines, LONG2NUM(line + 1));
                 return;
             }
             if (line >= RARRAY_LEN(lines)) { /* no longer tracked */
@@ -6325,41 +6323,43 @@ const rb_method_entry_t *
 rb_resolve_me_location(const rb_method_entry_t *me, VALUE resolved_location[5])
 {
     VALUE path, beg_pos_lineno, beg_pos_column, end_pos_lineno, end_pos_column;
+    const rb_method_definition_t *def;
 
     if (!me->def) return NULL; // negative cme
 
   retry:
-    switch (me->def->type) {
+    def = rb_method_entry_def_acquire(me);
+    switch (def->type) {
       case VM_METHOD_TYPE_ISEQ: {
-        const rb_iseq_t *iseq = me->def->body.iseq.iseqptr;
+        const rb_iseq_t *iseq = def->body.iseq.iseqptr;
         rb_iseq_location_t *loc = &ISEQ_BODY(iseq)->location;
         path = rb_iseq_path(iseq);
-        beg_pos_lineno = INT2FIX(loc->code_location.beg_pos.lineno);
-        beg_pos_column = INT2FIX(loc->code_location.beg_pos.column);
-        end_pos_lineno = INT2FIX(loc->code_location.end_pos.lineno);
-        end_pos_column = INT2FIX(loc->code_location.end_pos.column);
+        beg_pos_lineno = INT2NUM(loc->code_location.beg_pos.lineno);
+        beg_pos_column = INT2NUM(loc->code_location.beg_pos.column);
+        end_pos_lineno = INT2NUM(loc->code_location.end_pos.lineno);
+        end_pos_column = INT2NUM(loc->code_location.end_pos.column);
         break;
       }
       case VM_METHOD_TYPE_BMETHOD: {
-        const rb_iseq_t *iseq = rb_proc_get_iseq(me->def->body.bmethod.proc, 0);
+        const rb_iseq_t *iseq = rb_proc_get_iseq(def->body.bmethod.proc, 0);
         if (iseq) {
             rb_iseq_location_t *loc;
             rb_iseq_check(iseq);
             path = rb_iseq_path(iseq);
             loc = &ISEQ_BODY(iseq)->location;
-            beg_pos_lineno = INT2FIX(loc->code_location.beg_pos.lineno);
-            beg_pos_column = INT2FIX(loc->code_location.beg_pos.column);
-            end_pos_lineno = INT2FIX(loc->code_location.end_pos.lineno);
-            end_pos_column = INT2FIX(loc->code_location.end_pos.column);
+            beg_pos_lineno = INT2NUM(loc->code_location.beg_pos.lineno);
+            beg_pos_column = INT2NUM(loc->code_location.beg_pos.column);
+            end_pos_lineno = INT2NUM(loc->code_location.end_pos.lineno);
+            end_pos_column = INT2NUM(loc->code_location.end_pos.column);
             break;
         }
         return NULL;
       }
       case VM_METHOD_TYPE_ALIAS:
-        me = me->def->body.alias.original_me;
+        me = rb_method_alias_original_me(def);
         goto retry;
       case VM_METHOD_TYPE_REFINED:
-        me = me->def->body.refined.orig_me;
+        me = def->body.refined.orig_me;
         if (!me) return NULL;
         goto retry;
       default:
@@ -6643,7 +6643,7 @@ rb_internal_thread_specific_key_create(void)
     if (specific_key_count == 0 && vm->ractor.cnt > 1) {
         rb_raise(rb_eThreadError, "The first rb_internal_thread_specific_key_create() is called with multiple ractors");
     }
-    else if (specific_key_count > RB_INTERNAL_THREAD_SPECIFIC_KEY_MAX) {
+    else if (specific_key_count >= RB_INTERNAL_THREAD_SPECIFIC_KEY_MAX) {
         rb_raise(rb_eThreadError, "rb_internal_thread_specific_key_create() is called more than %d times", RB_INTERNAL_THREAD_SPECIFIC_KEY_MAX);
     }
     else {

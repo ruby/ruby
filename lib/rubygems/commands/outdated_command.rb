@@ -54,7 +54,7 @@ update the gems with the update or install commands.
     fetcher = Gem::SpecFetcher.fetcher
 
     Gem::Specification.latest_specs(true).each do |local_spec|
-      dependency = Gem::Dependency.new local_spec.name, ">= #{local_spec.version}"
+      dependency = Gem::Dependency.new local_spec.name, "> #{local_spec.version}"
 
       # The :latest index carries only the newest version of each gem,
       # which leaves nothing to fall back to when the cooldown excludes
@@ -65,11 +65,8 @@ update the gems with the update or install commands.
       selectable, embargoed = partition_by_cooldown remotes
 
       candidate = selectable.max
-      candidate = nil unless candidate && local_spec.version < candidate
-
       pending = embargoed.max
-      pending = nil unless pending && local_spec.version < pending &&
-                           (candidate.nil? || candidate < pending)
+      pending = nil if pending && candidate && pending <= candidate
 
       next unless candidate || pending
 

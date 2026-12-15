@@ -184,7 +184,7 @@ module SyncDefaultGems
       ["test/mmtk", "test/mmtk"],
     ]),
     open3: lib("ruby/open3", gemspec_in_subdir: true).tap {
-      it.exclude << "lib/open3/jruby_windows.rb"
+      it.exclude << "lib/open3/*jruby*.rb"
     },
     openssl: repo("ruby/openssl", [
       ["ext/openssl", "ext/openssl"],
@@ -242,7 +242,7 @@ module SyncDefaultGems
       ["ext/win32/resolv/lib/resolv.rb", "ext/win32/lib/win32/resolv.rb"],
       ["ext/win32/resolv", "ext/win32/resolv"],
     ]),
-    rubygems: repo("ruby/rubygems", [
+    rubygems: repo(["ruby/rubygems", "4.1"], [
       ["lib/rubygems.rb", "lib/rubygems.rb"],
       ["lib/rubygems", "lib/rubygems"],
       ["test/rubygems", "test/rubygems"],
@@ -357,19 +357,21 @@ module SyncDefaultGems
 
   def replace_rdoc_ref(file)
     src = File.binread(file)
-    changed = false
-    changed |= src.gsub!(%r[\[\Khttps://docs\.ruby-lang\.org/en/master(?:/doc)?/(([A-Z]\w+(?:/[A-Z]\w+)*)|\w+_rdoc)\.html(\#\S+)?(?=\])]) do
-      name, mod, label = $1, $2, $3
+    dst = src.gsub(%r[\[\Khttps://docs\.ruby-lang\.org/en/master(?:/doc)?/(([A-Z]\w+(?:/[A-Z]\w+)*)|\w+_rdoc)\.html(\#\S+)?(?=\])]) do
+      url, name, mod, label = $&, $1, $2, $3
       mod &&= mod.gsub('/', '::')
-      if label && (m = label.match(/\A\#(?:(?:method|attribute)-([ci])|(?:(?:class|module)-#{mod}-)?label)-(.+)\z/))
+      if label
+        # Keep the URL when the anchor is not one of the forms rdoc-ref can express,
+        # such as the heading ids of newer RDoc (`#class-object-whats-here`).
+        m = label.match(/\A\#(?:(?:method|attribute)-([ci])|(?:(?:class|module)-#{mod}-)?label)-(.+)\z/) or next url
         scope, label = m[1], m[2]
         scope = scope ? scope.tr('ci', '.#') : '@'
         label.gsub!(/-(\h\h)/) {$1.to_i(16).chr(Encoding::ASCII_8BIT)}
       end
       "rdoc-ref:#{mod || name.chomp("_rdoc") + ".rdoc"}#{scope}#{label}"
     end
-    changed or return false
-    File.binwrite(file, src)
+    return false if dst == src
+    File.binwrite(file, dst)
     return true
   end
 

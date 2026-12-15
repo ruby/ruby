@@ -74,11 +74,37 @@ module OpenSSL
       DEFAULT_CERT_STORE = OpenSSL::X509::Store.new # :nodoc:
       DEFAULT_CERT_STORE.set_default_paths
 
-      # A callback invoked at connect time to distinguish between multiple
-      # server names.
+      # A callback invoked during the server-side handshake when the client
+      # sends the Server Name Indication (SNI) extension.
       #
-      # The callback is invoked with an SSLSocket and a server name.  The
-      # callback must return an SSLContext for the server name or nil.
+      # The callback is invoked with an SSLSocket and the server name requested
+      # by the client as a String.
+      #
+      # A typical use case is to select the appropriate server certificate.
+      # The callback can use SSLSocket#add_certificate to add certificates and
+      # their corresponding private keys. It should return +nil+ to continue
+      # the handshake and notify the client that the server name is accepted.
+      #
+      # Alternatively, the callback can return an SSLContext to switch the
+      # context used for the connection. However, doing so is discouraged
+      # because the underlying \OpenSSL API SSL_set_SSL_CTX() has complex and
+      # inconsistent semantics.
+      #
+      # See also the man page SSL_CTX_set_tlsext_servername_callback(3).
+      #
+      # === Example
+      #   ctx = OpenSSL::SSL::SSLContext.new
+      #   ctx.servername_cb = proc do |ssl_socket, server_name|
+      #     if server_name == "example.com"
+      #       cert = OpenSSL::X509::Certificate.new(File.read("cert.pem"))
+      #       privkey = OpenSSL::PKey.read(File.read("cert_privkey.pem"))
+      #       ssl_socket.add_certificate(cert, privkey)
+      #     else
+      #       # Aborts the handshake with an "unrecognized_name" alert.
+      #       raise "unknown SNI hostname: #{server_name}"
+      #     end
+      #     nil
+      #   end
       attr_accessor :servername_cb
 
       # call-seq:
@@ -91,6 +117,8 @@ module OpenSSL
       # If an argument is given, #ssl_version= is called with the value. Note
       # that this form is deprecated. New applications should use #min_version=
       # and #max_version= as necessary.
+      #
+      # For DTLS contexts, use SSLContext.dtls instead.
       def initialize(version = nil)
         self.ssl_version = version if version
         self.verify_mode = OpenSSL::SSL::VERIFY_NONE
@@ -243,39 +271,26 @@ module OpenSSL
       def wait_writable(*args)
         to_io.wait_writable(*args)
       end
-
-      if IO.method_defined?(:timeout)
-        def timeout
-          to_io.timeout
-        end
-
-        def timeout=(value)
-          to_io.timeout=(value)
-        end
-      else
-        def timeout
-          nil
-        end
-
-        def timeout=(value)
-          raise NotImplementedError,
-            "IO#timeout= is not available on this Ruby version"
-        end
-      end
     end
 
     def verify_certificate_identity(cert, hostname)
       should_verify_common_name = true
       cert.extensions.each{|ext|
         next if ext.oid != "subjectAltName"
-        ostr = OpenSSL::ASN1.decode(ext.to_der).value.last
-        sequence = OpenSSL::ASN1.decode(ostr.value)
+        sequence = OpenSSL::ASN1.decode(ext.value_der)
+        unless sequence.is_a?(OpenSSL::ASN1::Sequence) &&
+            sequence.value.is_a?(Array)
+          return false
+        end
         sequence.value.each{|san|
+          return false unless san.tag_class == :CONTEXT_SPECIFIC
           case san.tag
           when 2 # dNSName in GeneralName (RFC5280)
+            return false unless san.value.is_a?(String)
             should_verify_common_name = false
             return true if verify_hostname(hostname, san.value)
           when 7 # iPAddress in GeneralName (RFC5280)
+            return false unless san.value.is_a?(String)
             should_verify_common_name = false
             if san.value.size == 4 || san.value.size == 16
               begin
@@ -294,6 +309,10 @@ module OpenSSL
         }
       end
       return false
+    rescue OpenSSL::OpenSSLError
+      # Malformed DER encoding, or extensions or subject contain an OID that
+      # is too long for OpenSSL to process
+      return false
     end
     module_function :verify_certificate_identity
 
@@ -304,13 +323,13 @@ module OpenSSL
 
       # See RFC 6125, section 6.4.1
       # Matching is case-insensitive.
-      san_parts = san.downcase.split(".")
-
-      # TODO: this behavior should probably be more strict
-      return san == hostname if san_parts.size < 2
+      san_parts = san.downcase.split(".", -1)
 
       # Matching is case-insensitive.
-      host_parts = hostname.downcase.split(".")
+      host_parts = hostname.downcase.delete_suffix(".").split(".", -1)
+
+      # TODO: this behavior should probably be more strict
+      return san_parts == host_parts if san_parts.size < 2
 
       # RFC 6125, section 6.4.3, subitem 2.
       # If the wildcard character is the only character of the left-most
@@ -354,10 +373,6 @@ module OpenSSL
 
       attr_reader :hostname
 
-      # The underlying IO object.
-      attr_reader :io
-      alias :to_io :io
-
       # The SSLContext object used in this connection.
       attr_reader :context
 
@@ -368,19 +383,43 @@ module OpenSSL
       # call-seq:
       #    ssl.sysclose => nil
       #
-      # Sends "close notify" to the peer and tries to shut down the SSL
+      # Tries to send "close notify" to the peer and shut down the SSL/TLS
       # connection gracefully.
+      #
+      # If the underlying socket is not writable, the alert may not be sent,
+      # because #sysclose cannot block. See #ssl_shutdown if you need strict
+      # guarantees.
       #
       # If sync_close is set to +true+, the underlying IO is also closed.
       def sysclose
         return if closed?
-        stop
+        ssl_shutdown
+        nil
+      rescue SystemCallError, OpenSSL::SSL::SSLError
+      ensure
         io.close if sync_close
       end
 
       # Ruby 3.2
       IO_TimeoutError = defined?(IO::TimeoutError) ? IO::TimeoutError : IOError
       private_constant :IO_TimeoutError
+
+      def timeout
+        io = self.io
+        unless io.respond_to?(:timeout)
+          return nil
+        end
+        io.timeout
+      end
+
+      def timeout=(value)
+        io = self.io
+        unless io.respond_to?(:timeout=)
+          raise NotImplementedError,
+            "IO#timeout= is not available on this Ruby version"
+        end
+        io.timeout = value
+      end
 
       private def blocking(timeout = self.timeout)
         if timeout
@@ -438,10 +477,10 @@ module OpenSSL
       #   begin
       #     ssl.connect_nonblock
       #   rescue IO::WaitReadable
-      #     IO.select([s2])
+      #     ssl.wait_readable
       #     retry
       #   rescue IO::WaitWritable
-      #     IO.select(nil, [s2])
+      #     ssl.wait_writable
       #     retry
       #   end
       #
@@ -476,10 +515,10 @@ module OpenSSL
       #   begin
       #     ssl.accept_nonblock
       #   rescue IO::WaitReadable
-      #     IO.select([s2])
+      #     ssl.wait_readable
       #     retry
       #   rescue IO::WaitWritable
-      #     IO.select(nil, [s2])
+      #     ssl.wait_writable
       #     retry
       #   end
       #
@@ -597,8 +636,24 @@ module OpenSSL
       # Therefore, on TLS 1.2, this method will cause the connection to be
       # completely shut down. On TLS 1.3, the connection will remain open for
       # reading only.
+      #
+      # If the underlying socket is not writable, the alert may not be sent,
+      # because #close_write cannot block. See #ssl_shutdown if you need strict
+      # guarantees.
       def close_write
-        stop
+        ssl_shutdown
+        nil
+      rescue SystemCallError, OpenSSL::SSL::SSLError
+      end
+
+      # This has always been a private method, but we keep it for one release
+      # cycle because removing it appears to break some gems.
+      #
+      # Please instead use #close_write or #ssl_shutdown.
+      private def stop
+        warn "OpenSSL::SSL::SSLSocket#stop is deprecated; use " \
+          "#close_write or #ssl_shutdown instead"
+        close_write
       end
 
       private
@@ -607,18 +662,6 @@ module OpenSSL
         ctx = OpenSSL::SSL::SSLContext.new
         ctx.ciphers = "aNULL"
         ctx.ciphers.include?(cipher)
-      end
-
-      def client_cert_cb
-        @context.client_cert_cb
-      end
-
-      def session_new_cb
-        @context.session_new_cb
-      end
-
-      def session_get_cb
-        @context.session_get_cb
       end
 
       class << self
@@ -652,6 +695,54 @@ module OpenSSL
           end
         end
       end
+    end
+
+    if defined?(DTLSSocket)
+    class DTLSSocket
+      def initialize(io, context = SSLContext.dtls, **kwargs)
+        super
+      end
+
+      # Works as SSLSocket#blocking, but also wakes up when #event_timeout
+      # expires, and calls #handle_events before retrying.
+      #
+      # _timeout_ applies to the whole operation and is not extended by a
+      # retransmission. A wait can end without progress, when the timer
+      # expires or a datagram that DTLS discards arrives, so the deadline is
+      # checked after each wait.
+      private def blocking(timeout = self.timeout)
+        if timeout
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+        end
+
+        while true
+          ret = yield
+          if :wait_readable != ret && :wait_writable != ret
+            return ret
+          end
+
+          wait = event_timeout
+          if deadline
+            now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            remaining = [0, deadline - now].max
+            wait = remaining if !wait || remaining < wait
+          end
+          if :wait_readable == ret
+            io.wait_readable(wait)
+          else
+            io.wait_writable(wait)
+          end
+
+          if deadline
+            now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            now < deadline or raise IO_TimeoutError,
+              "Timed out while waiting to become " \
+              "#{:wait_readable == ret ? "readable" : "writable"}!"
+          end
+          handle_events
+        end
+      end
+    end
     end
 
     ##

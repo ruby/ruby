@@ -6,7 +6,7 @@
 #![allow(clippy::if_same_then_else)]
 #![allow(clippy::match_like_matches_macro)]
 use crate::{
-    cast::IntoUsize, codegen::max_iseq_versions, cruby::*, invariants::{self, iseq_seen_ep_escape}, json::Json, options::{DumpHIR, InlineDepth, debug, get_option}, payload::get_or_create_iseq_payload, profile::reset_profiles_remaining, state::{self, ZJITState},
+    cast::IntoUsize, codegen::{max_iseq_versions, update_cref}, cruby::*, invariants::{self, iseq_seen_ep_escape}, json::Json, options::{DumpHIR, InlineDepth, debug, get_option}, payload::get_or_create_iseq_payload, profile::reset_profiles_remaining, state::{self, ZJITState},
 };
 use std::{
     cell::RefCell, collections::{HashMap, HashSet, VecDeque}, ffi::{c_void, c_uint, c_int, CStr}, fmt::Display, ptr, slice::Iter,
@@ -135,6 +135,8 @@ impl std::fmt::Display for BlockId {
 
 type InsnSet = BitSet<InsnId>;
 type BlockSet = BitSet<BlockId>;
+/// A bit for each local in a frame, matched by local table index.
+pub type LocalSet = BitSet<usize>;
 
 fn write_vec<T: std::fmt::Display>(f: &mut std::fmt::Formatter, objs: &Vec<T>) -> std::fmt::Result {
     write!(f, "[")?;
@@ -212,10 +214,15 @@ pub enum Invariant {
         /// The callable method entry that we want to track
         cme: *const rb_callable_method_entry_t,
     },
-    /// A list of constant expression path segments that must have not been written to for the
+    /// A constant path whose segments must have not been written to for the
     /// following code to be valid.
     StableConstantNames {
-        idlist: *const ID,
+        const_path: rb_const_path_t,
+        /// The lexical scope (`rb_cref_t`) of the path, if known. A constant defined in a class
+        /// that this scope doesn't search can't change what the first segment resolves to.
+        /// `const_path` is interned, so this also keeps remove_redundant_patch_points() from
+        /// merging the same path in different lexical scopes, e.g. `Base` in an inlined method.
+        cref: Option<ptr::NonNull<rb_cref_t>>,
     },
     /// TracePoint is not enabled. If TracePoint is enabled, this is invalidated.
     NoTracePoint,
@@ -254,6 +261,7 @@ pub enum SpecialObjectType {
     VMCore = 1,
     CBase = 2,
     ConstBase = 3,
+    Unset = 4,
 }
 
 impl From<u32> for SpecialObjectType {
@@ -262,6 +270,7 @@ impl From<u32> for SpecialObjectType {
             VM_SPECIAL_OBJECT_VMCORE => SpecialObjectType::VMCore,
             VM_SPECIAL_OBJECT_CBASE => SpecialObjectType::CBase,
             VM_SPECIAL_OBJECT_CONST_BASE => SpecialObjectType::ConstBase,
+            VM_SPECIAL_OBJECT_UNSET => SpecialObjectType::Unset,
             _ => panic!("Invalid special object type: {value}"),
         }
     }
@@ -279,6 +288,7 @@ impl std::fmt::Display for SpecialObjectType {
             SpecialObjectType::VMCore => write!(f, "VMCore"),
             SpecialObjectType::CBase => write!(f, "CBase"),
             SpecialObjectType::ConstBase => write!(f, "ConstBase"),
+            SpecialObjectType::Unset => write!(f, "Unset"),
         }
     }
 }
@@ -350,18 +360,13 @@ impl<'a> std::fmt::Display for InvariantPrinter<'a> {
                     self.ptr_map.map_ptr(cme)
                 )
             }
-            Invariant::StableConstantNames { idlist } => {
-                write!(f, "StableConstantNames({:p}, ", self.ptr_map.map_ptr(idlist))?;
-                let mut idx = 0;
-                let mut sep = "";
-                loop {
-                    let id = unsafe { *idlist.wrapping_add(idx) };
-                    if id.0 == 0 {
-                        break;
-                    }
+            Invariant::StableConstantNames { const_path, .. } => {
+                let word = ptr::without_provenance::<u64>(const_path);
+                write!(f, "StableConstantNames({:p}, ", self.ptr_map.map_ptr(word))?;
+                let mut sep = if const_path_absolute_p(const_path) { "::" } else { "" };
+                for id in const_path_ids(const_path) {
                     write!(f, "{sep}{}", id.contents_lossy())?;
                     sep = "::";
-                    idx += 1;
                 }
                 write!(f, ")")
             }
@@ -644,6 +649,7 @@ pub enum SideExitReason {
     ExpandArray,
     GuardNotFrozen,
     GuardNotShared,
+    GuardStrIndependent,
     GuardLess,
     GuardGreaterEq,
     GuardIOBufferReadable,
@@ -814,6 +820,8 @@ pub enum SendFallbackReason {
     SuperFromBlock,
     /// The profiled super class cannot be found.
     SuperClassNotFound,
+    /// The `super` call is in a refined method, whose superclass depends on the caller's refinements.
+    SuperFromRefinement,
     /// The `super` call uses a complex argument pattern that the optimizer does not support.
     SuperComplexArgsPass,
     /// The cached target of a `super` call could not be found.
@@ -871,6 +879,7 @@ impl Display for SendFallbackReason {
             SuperFromBlock => write!(f, "super: call from within a block"),
             SuperCallWithBlock => write!(f, "super: call made with a block"),
             SuperClassNotFound => write!(f, "super: profiled class cannot be found"),
+            SuperFromRefinement => write!(f, "super: call from a refined method"),
             SuperComplexArgsPass => write!(f, "super: complex argument passing to `super` call"),
             SuperNoProfiles => write!(f, "super: no profile data available"),
             SuperNotOptimizedMethodType(method_type) => write!(f, "super: unsupported target method type {:?}", method_type),
@@ -911,6 +920,7 @@ pub enum FieldName {
     VM_ENV_DATA_INDEX_FLAGS,
     RBASIC_FLAGS,
     code_iseq,
+    captured_self,
     shape_id,
     as_heap,
     fields_obj,
@@ -961,13 +971,75 @@ pub struct SendDirectData {
     pub cme: *const rb_callable_method_entry_t,
     pub iseq: IseqPtr,
     pub args: Vec<InsnId>,
-    pub kw_bits: u32,
     pub jit_entry_idx: u16,
     pub block: Option<BlockHandler>,
     /// Frame state with the callee's normalized arguments; don't exit with it
     pub state: InsnId,
     /// Snapshot of the original send, for exits that re-execute it in the interpreter
     pub exit_state: InsnId,
+}
+
+/// A call being inlined: a `send` with its receiver, or an `invokeblock` with its captured block
+#[derive(Clone, Copy)]
+enum InlineCall {
+    /// A [`Insn::SendDirect`]
+    Send {
+        /// The receiver, below the arguments on the stack
+        recv: InsnId,
+    },
+    /// An [`Insn::InvokeBlockIseqDirect`]. `invokeblock` has no receiver on the stack, and the block's self is `captured->self`.
+    InvokeBlock {
+        /// The `struct rb_captured_block *`, which is a pointer to the middle of a previous `rb_control_frame_t`.
+        captured: InsnId,
+    },
+}
+
+/// Operands of an [`Insn::PopInlineFrame`]
+#[derive(Clone, Copy)]
+struct InlineFramePop {
+    /// ISEQ of the frame to pop
+    iseq: IseqPtr,
+    /// Number of arguments that the caller passed to the frame
+    argc: usize,
+    /// FrameState of the caller at the call that pushed the frame. The caller's SP is restored
+    /// from its stack size and `argc`.
+    state: InsnId,
+}
+
+impl InlineFramePop {
+    fn insn(self) -> Insn {
+        Insn::PopInlineFrame { iseq: self.iseq, argc: self.argc, state: self.state }
+    }
+}
+
+/// A method frame inlined with a literal block that may throw. If the block is inlined in the
+/// same `inline_methods` pass, a `break` or non-local `return` from the block can pop the frame
+/// without a `throw`.
+#[derive(Clone, Copy)]
+struct InlinedYielder {
+    /// The literal block passed to the method
+    blockiseq: IseqPtr,
+    /// Block the method's `leave` jumps to. It takes the return value as its parameter,
+    /// pops the method frame, and continues in the caller after the call.
+    return_block: BlockId,
+    /// Operands for a PopInlineFrame that pops the method frame
+    pop: InlineFramePop,
+}
+
+/// How a `break` or non-local `return` from an inlined block can skip unwinding frames with
+/// a `throw`
+#[derive(Clone, Copy)]
+struct InlinedBlockThrowTargets {
+    /// Pops the inlined block frame
+    block_pop: InlineFramePop,
+    /// Pops the method frame that yielded to the block. Then the `return` returns from this
+    /// function, since the block's local frame is the frame of the ISEQ that it compiles.
+    yielder_pop: InlineFramePop,
+    /// For `break`: the return block of the method frame that yielded to the block. It takes
+    /// the break value as the return value of the method and pops the method frame.
+    break_target: Option<BlockId>,
+    /// Whether a non-local `return` can pop the frames and return from this function
+    can_return: bool,
 }
 
 /// Payload of [`Insn::CondBranchHasType`]. Boxed in the enum to keep `Insn` small.
@@ -1021,8 +1093,7 @@ pub enum Insn {
     /// Call rb_str_byte_substr with known-Fixnum beg/len
     StringByteslice { string: InsnId, beg: InsnId, len: InsnId, state: InsnId },
     StringSetbyteFixnum { string: InsnId, index: InsnId, value: InsnId },
-    /// Append `other` to `recv`. HIR loads both flags for load reuse. Codegen XORs the flags.
-    StringAppend { recv: InsnId, other: InsnId, recv_flags: InsnId, other_flags: InsnId, state: InsnId },
+    StringAppend { recv: InsnId, other: InsnId, state: InsnId },
     StringAppendCodepoint { recv: InsnId, other: InsnId, state: InsnId },
     StringEqual { left: InsnId, right: InsnId },
 
@@ -1066,7 +1137,9 @@ pub enum Insn {
     /// adjusted to index 2, so any negative `index` is definitely considered out-of-bounds).
     /// `index` but may be out-of-bounds, in which case it returns `nil`.
     ArrayArefChecked { array: InsnId, index: InsnId, length: InsnId  },
-    ArrayAset { array: InsnId, index: InsnId, val: InsnId },
+    // ArrayStore lowers to a C function call (rb_ary_store) which can do lots
+    // more. It can raise, it fires a write barrier, and it can allocate.
+    ArrayStore { array: InsnId, index: InsnId, val: InsnId, state: InsnId },
     ArrayPop { array: InsnId, state: InsnId },
     /// Return the length of the array as a C `long` ([`types::CInt64`])
     ArrayLength { array: InsnId },
@@ -1185,6 +1258,10 @@ pub enum Insn {
     /// if_false otherwise.
     CondBranchHasType(Box<CondBranchHasTypeData>),
 
+    /// Conditional branch on Ruby truthiness: branch to if_true if val is neither nil nor false
+    /// and to if_false otherwise.
+    CondBranchTest { val: InsnId, if_true: BranchEdge, if_false: BranchEdge },
+
     /// Call a C function without pushing a frame
     /// `name` and `owner` are for printing purposes only
     CCall { cfunc: *const u8, recv: InsnId, args: Vec<InsnId>, name: ID, owner: VALUE, return_type: Type, elidable: bool },
@@ -1251,7 +1328,6 @@ pub enum Insn {
         recv: InsnId,
         args: Vec<InsnId>,
         state: InsnId,
-        kw_splat: bool,
     },
     /// Fast-path `yield`: the enclosing frame's block is a known ISEQ block, so push its frame
     /// inline and jump straight to its JIT entry. `iseq` is the comptime-known block iseq; the
@@ -1269,7 +1345,7 @@ pub enum Insn {
     /// Optimized ISEQ call
     SendDirect(Box<SendDirectData>),
 
-    /// Push a lighter weight frame used for inlined methods.
+    /// Push a lighter weight frame used for inlined methods and blocks.
     PushInlineFrame {
         iseq: IseqPtr,
         cme: *const rb_callable_method_entry_t,
@@ -1280,9 +1356,12 @@ pub enum Insn {
         state: InsnId,
         /// Snapshot of the original send, for exits that re-execute it in the interpreter
         exit_state: InsnId,
+        /// For an inlined block, the `ep` of `struct rb_captured_block *` becomes the
+        /// new frame's parent EP. Then, `cme` is null and `recv` is `captured->self`.
+        captured: Option<InsnId>,
     },
 
-    /// Pop a lighter weight frame used for inlined methods.
+    /// Pop a lighter weight frame used for inlined methods and blocks.
     PopInlineFrame {
         iseq: IseqPtr,
         argc: usize,
@@ -1485,14 +1564,8 @@ macro_rules! for_each_operand_impl {
                 $visit_one!(*index);
                 $visit_one!(*value);
             }
-            Insn::StringAppend { recv, other, recv_flags, other_flags, state } => {
-                $visit_one!(*recv);
-                $visit_one!(*other);
-                $visit_one!(*recv_flags);
-                $visit_one!(*other_flags);
-                $visit_one!(*state);
-            }
-            Insn::StringAppendCodepoint { recv, other, state } => {
+            Insn::StringAppend { recv, other, state }
+            | Insn::StringAppendCodepoint { recv, other, state } => {
                 $visit_one!(*recv);
                 $visit_one!(*other);
                 $visit_one!(*state);
@@ -1599,6 +1672,11 @@ macro_rules! for_each_operand_impl {
                 $visit_many!(insn.if_true.args);
                 $visit_many!(insn.if_false.args);
             }
+            Insn::CondBranchTest { val, if_true: BranchEdge { args: true_args, .. }, if_false: BranchEdge { args: false_args, .. } } => {
+                $visit_one!(*val);
+                $visit_many!(true_args);
+                $visit_many!(false_args);
+            }
             Insn::ArrayDup { val, state }
             | Insn::Throw { val, state, .. }
             | Insn::HashDup { val, state } => {
@@ -1614,10 +1692,11 @@ macro_rules! for_each_operand_impl {
                 $visit_one!(*index);
                 $visit_one!(*length);
             }
-            Insn::ArrayAset { array, index, val } => {
+            Insn::ArrayStore { array, index, val, state } => {
                 $visit_one!(*array);
                 $visit_one!(*index);
                 $visit_one!(*val);
+                $visit_one!(*state);
             }
             Insn::ArrayPop { array, state } => {
                 $visit_one!(*array);
@@ -1651,13 +1730,16 @@ macro_rules! for_each_operand_impl {
                 $visit_many!(args);
                 $visit_one!(*state);
             }
-            Insn::PushInlineFrame { recv, state, exit_state, block, .. } => {
+            Insn::PushInlineFrame { recv, state, exit_state, block, captured, .. } => {
                 $visit_one!(*recv);
                 if let Some(BlockHandler::BlockArgProc(id)) = &$($mut)? *block {
                     $visit_one!(*id);
                 }
                 $visit_one!(*state);
                 $visit_one!(*exit_state);
+                if let Some(captured) = &$($mut)? *captured {
+                    $visit_one!(*captured);
+                }
             }
             // SendDirect/CCallWithFrame/CCallVariadic carry their operands behind a Box,
             // which stable Rust can't destructure in a pattern. visit_one takes a place, so
@@ -1768,13 +1850,14 @@ impl Insn {
             Insn::Comment { .. }
             | Insn::Jump(_)
             | Insn::Entries { .. }
-            | Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::EntryPoint { .. } | Insn::Return { .. }
+            | Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::CondBranchTest { .. }
+            | Insn::EntryPoint { .. } | Insn::Return { .. }
             | Insn::PatchPoint { .. } | Insn::SetIvar { .. } | Insn::SetClassVar { .. } | Insn::ArrayExtend { .. }
             | Insn::ArrayPush { .. } | Insn::SideExit { .. } | Insn::SetGlobal { .. }
             | Insn::SetLocal { .. } | Insn::Throw { .. } | Insn::IncrCounter(_) | Insn::IncrCounterPtr { .. }
             | Insn::CheckInterrupts { .. } | Insn::BreakPoint | Insn::Unreachable
             | Insn::StoreField { .. } | Insn::WriteBarrier { .. } | Insn::HashAset { .. }
-            | Insn::ArrayAset { .. }
+            | Insn::ArrayStore { .. }
             | Insn::PushInlineFrame { .. } | Insn::PopInlineFrame { .. } => false,
             _ => true,
         }
@@ -1783,7 +1866,8 @@ impl Insn {
     /// Return true if the instruction ends a basic block and false otherwise.
     pub fn is_terminator(&self) -> bool {
         match self {
-            Insn::Unreachable | Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::Jump(_) | Insn::Entries { .. } | Insn::Return { .. } | Insn::SideExit { .. } | Insn::Throw { .. } => true,
+            Insn::Unreachable | Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::CondBranchTest { .. }
+            | Insn::Jump(_) | Insn::Entries { .. } | Insn::Return { .. } | Insn::SideExit { .. } | Insn::Throw { .. } => true,
             _ => false,
         }
     }
@@ -1791,7 +1875,8 @@ impl Insn {
     /// Return true if the instruction is a jump (has successor blocks in the CFG).
     pub fn is_jump(&self) -> bool {
         match self {
-            Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::Jump(_) | Insn::Entries { .. } => true,
+            Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::CondBranchTest { .. }
+            | Insn::Jump(_) | Insn::Entries { .. } => true,
             _ => false,
         }
     }
@@ -1875,7 +1960,7 @@ impl Insn {
             Insn::ArrayPush { .. } => effects::Any,
             Insn::ArrayAref { ..  } => Effect::read_write(abstract_heaps::Memory, abstract_heaps::Empty),
             Insn::ArrayArefChecked { ..  } => Effect::read_write(abstract_heaps::Memory, abstract_heaps::Empty),
-            Insn::ArrayAset { .. } => effects::Any,
+            Insn::ArrayStore { .. } => effects::Any,
             Insn::ArrayPop { ..  } => effects::Any,
             Insn::ArrayLength { .. } => Effect::write(abstract_heaps::Empty),
             Insn::AdjustBounds { .. } => effects::Empty,
@@ -1934,6 +2019,7 @@ impl Insn {
                     if insn.expected.is_subtype(types::Immediate) { abstract_heaps::Empty } else { abstract_heaps::Memory },
                     abstract_heaps::Control
                 ),
+            Insn::CondBranchTest { .. } => Effect::read_write(abstract_heaps::Empty, abstract_heaps::Control),
             Insn::CCall { elidable, .. } => {
                 if *elidable {
                     Effect::write(abstract_heaps::Allocator)
@@ -2181,8 +2267,8 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
             Insn::ArrayArefChecked { array, index, length } => {
                 write!(f, "ArrayArefChecked {array}, {index}, {length}")
             }
-            Insn::ArrayAset { array, index, val, ..} => {
-                write!(f, "ArrayAset {array}, {index}, {val}")
+            Insn::ArrayStore { array, index, val, .. } => {
+                write!(f, "ArrayStore {array}, {index}, {val}")
             }
             Insn::ArrayPop { array, .. } => {
                 write!(f, "ArrayPop {array}")
@@ -2271,8 +2357,8 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
             Insn::StringSetbyteFixnum { string, index, value, .. } => {
                 write!(f, "StringSetbyteFixnum {string}, {index}, {value}")
             }
-            Insn::StringAppend { recv, other, recv_flags, other_flags, .. } => {
-                write!(f, "StringAppend {recv}, {other}, recv_flags: {recv_flags}, other_flags: {other_flags}")
+            Insn::StringAppend { recv, other, .. } => {
+                write!(f, "StringAppend {recv}, {other}")
             }
             Insn::StringAppendCodepoint { recv, other, .. } => {
                 write!(f, "StringAppendCodepoint {recv}, {other}")
@@ -2313,6 +2399,7 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
             Insn::FixnumAref { recv, index } => write!(f, "FixnumAref {recv}, {index}"),
             Insn::Jump(target) => { write!(f, "Jump {target}") }
             Insn::CondBranch { val, if_true, if_false } => { write!(f, "CondBranch {val}, {if_true}, {if_false}") },
+            Insn::CondBranchTest { val, if_true, if_false } => { write!(f, "CondBranchTest {val}, {if_true}, {if_false}") },
             Insn::CondBranchHasType(insn) => {
                 let CondBranchHasTypeData { val, expected, if_true, if_false } = &**insn;
                 write!(f, "CondBranchHasType {val}, {}, {if_true}, {if_false}", expected.print(self.ptr_map))
@@ -2331,9 +2418,14 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
                 write_separated!(f, ", ", ", ", args);
                 Ok(())
             }
-            Insn::PushInlineFrame { recv, iseq, cme, num_args, block, .. } => {
-                let method_name = unsafe { (**cme).called_id };
-                write!(f, "PushInlineFrame :{method_name}, {recv} ({:?})", self.ptr_map.map_ptr(*iseq))?;
+            Insn::PushInlineFrame { recv, iseq, cme, num_args, block, captured, .. } => {
+                if let Some(captured) = captured {
+                    write!(f, "PushInlineFrame <block>, {recv} ({:?})", self.ptr_map.map_ptr(*iseq))?;
+                    write!(f, ", captured={captured}")?;
+                } else {
+                    let method_name = unsafe { (**cme).called_id };
+                    write!(f, "PushInlineFrame :{method_name}, {recv} ({:?})", self.ptr_map.map_ptr(*iseq))?;
+                }
                 write!(f, ", num_args={num_args}")?;
                 if let Some(block) = block {
                     write!(f, ", block={}", self.block_handler(block))?;
@@ -2390,12 +2482,9 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
                 write_separated!(f, ", ", ", ", args);
                 Ok(())
             }
-            Insn::InvokeProc { recv, args, kw_splat, .. } => {
+            Insn::InvokeProc { recv, args, .. } => {
                 write!(f, "InvokeProc {recv}")?;
                 write_separated!(f, ", ", ", ", args);
-                if *kw_splat {
-                    write!(f, ", kw_splat")?;
-                }
                 Ok(())
             }
             Insn::InvokeBlockIseqDirect { iseq, captured, args, .. } => {
@@ -2817,18 +2906,18 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     let params = unsafe { iseq.params() };
 
     use Counter::*;
-    let forwardable = 0 != params.flags.forwardable();
+    let forwardable = params.flags.forwardable();
     if forwardable && caller_args.flags & FORWARDABLE_CALLEE_BLOCKERS != 0
                                        { count_failure(complex_arg_pass_param_forwardable) }
-    if 0 != params.flags.has_kwrest()  { count_failure(complex_arg_pass_param_kwrest) }
+    if params.flags.has_kwrest()  { count_failure(complex_arg_pass_param_kwrest) }
 
     // If the caller passes a block (literal or &block), we need to fall back to the
     // interpreter for two cases it handles that we don't:
     // 1. Methods with &nil reject blocks with ArgumentError
     // 2. Methods that don't use blocks emit "unused block" warnings
-    if has_block && 0 != params.flags.accepts_no_block()
+    if has_block && params.flags.accepts_no_block()
                                        { count_failure(complex_arg_pass_accepts_no_block) }
-    if has_block && 0 == params.flags.use_block()
+    if has_block && !params.flags.use_block()
                                        { count_failure(complex_arg_pass_does_not_use_block) }
 
     if !complex_arg_counters.is_empty() {
@@ -2851,11 +2940,10 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     let lead_num = params.lead_num;
     let opt_num = params.opt_num;
     let post_num = params.post_num;
-    let keyword = params.keyword;
-    let kw_req_num = if keyword.is_null() { 0 } else { unsafe { (*keyword).required_num } };
-    let kw_total_num = if keyword.is_null() { 0 } else { unsafe { (*keyword).num } };
+    let kw_req_num = unsafe { rb_get_iseq_body_param_kw_required_num(iseq) };
+    let kw_total_num = unsafe { rb_get_iseq_body_param_kw_num(iseq) };
     let caller_kw_count = caller_args.kwarg_count;
-    let has_rest = 0 != params.flags.has_rest();
+    let has_rest = params.flags.has_rest();
     let caller_positional = match caller_args.original.len().checked_sub(caller_kw_count) {
         Some(count) => count,
         None => {
@@ -2872,7 +2960,7 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     // Match vm_args.c's setup_parameters_complex via args_kw_argv_to_hash:
     // keywords passed to a method with no keyword parameters can become one
     // positional hash before the argument count check.
-    let keywords_as_positional_hash = caller_kw_count != 0 && keyword.is_null();
+    let keywords_as_positional_hash = caller_kw_count != 0 && !params.flags.has_kw() && !params.flags.has_kwrest();
     let effective_positional = caller_positional + usize::from(keywords_as_positional_hash);
     let caller_positional_i32 = match c_int::try_from(effective_positional) {
         Ok(argc) => argc,
@@ -2894,7 +2982,7 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     // dispatch for callee modes that need keyword-sensitive handling: **nil
     // rejection and ruby2_keywords flag preservation.
     if keywords_as_positional_hash
-        && (params.flags.accepts_no_kwarg() != 0 || params.flags.ruby2_keywords() != 0)
+        && (params.flags.accepts_no_kwarg() || params.flags.ruby2_keywords())
     {
         return Err(SendDirectFailure::with_counters(
             ComplexArgPass,
@@ -3038,7 +3126,6 @@ enum IseqReturn {
 struct SendDirectArgs {
     state: InsnId,
     args: Vec<InsnId>,
-    kw_bits: u32,
     jit_entry_idx: u16,
 }
 
@@ -3112,8 +3199,6 @@ enum SendDirectArg {
 struct SendDirectCall {
     /// Argument slots in the shape expected by SendDirect.
     args: Vec<SendDirectArg>,
-    /// Optional keyword slots omitted by the caller.
-    kw_bits: u32,
     /// Optional positional entry selected from the caller's argument count.
     jit_entry_idx: u16,
 }
@@ -3249,9 +3334,9 @@ fn can_direct_invoke_block(flags: u32) -> bool {
 /// Ok if `yield` with `argc` positional args can dispatch by inlining the block ISEQ
 /// frame. The block must take the simple callee-setup path (`rb_simple_iseq_p`)
 /// with an exact arity match, avoid arg0 auto-splat, and contain no `throw` (break /
-/// non-local return). Anything else falls back to the generic `invokeblock` dispatch,
-/// with the returned reason attached to the fallback instruction.
-fn can_direct_invoke_block_iseq(iseq: IseqPtr, argc: usize) -> Result<(), SendFallbackReason> {
+/// non-local return) unless `allow_throw`. Anything else falls back to the generic
+/// `invokeblock` dispatch, with the returned reason attached to the fallback instruction.
+fn can_direct_invoke_block_iseq(iseq: IseqPtr, argc: usize, allow_throw: bool) -> Result<(), SendFallbackReason> {
     if !unsafe { rb_simple_iseq_p(iseq) } {
         return Err(InvokeBlockNotSpecialized);
     }
@@ -3262,7 +3347,7 @@ fn can_direct_invoke_block_iseq(iseq: IseqPtr, argc: usize) -> Result<(), SendFa
     if argc == 1 && !unsafe { rb_get_iseq_flags_ambiguous_param0(iseq) } {
         return Err(InvokeBlockNotSpecialized);
     }
-    if crate::codegen::block_iseq_may_throw(iseq) {
+    if !allow_throw && crate::codegen::block_iseq_may_throw(iseq) {
         return Err(InvokeBlockNotSpecialized);
     }
     Ok(())
@@ -3586,6 +3671,10 @@ impl Function {
         matches!(self.find_ref(insn_id), Insn::SendDirect(..))
     }
 
+    fn is_invoke_block_iseq_direct(&self, insn_id: InsnId) -> bool {
+        matches!(self.find_ref(insn_id), Insn::InvokeBlockIseqDirect { .. })
+    }
+
     fn new_block(&mut self, insn_idx: u32) -> BlockId {
         let id = BlockId::from(self.blocks.len());
         let block = Block {
@@ -3616,6 +3705,7 @@ impl Function {
         let (first, second, rest): (Option<BlockId>, Option<BlockId>, &[BlockId]) = match terminator {
             Insn::CondBranch { if_true, if_false, .. } => (Some(if_true.target), Some(if_false.target), &[]),
             Insn::CondBranchHasType(insn) => (Some(insn.if_true.target), Some(insn.if_false.target), &[]),
+            Insn::CondBranchTest { if_true, if_false, .. } => (Some(if_true.target), Some(if_false.target), &[]),
             Insn::Jump(edge) => (Some(edge.target), None, &[]),
             Insn::Entries { targets } => (None, None, targets.as_slice()),
 
@@ -3837,12 +3927,13 @@ impl Function {
             Insn::LoadArg { val_type, .. } => *val_type,
             Insn::SetGlobal { .. } | Insn::Jump(_) | Insn::Entries { .. } | Insn::EntryPoint { .. }
             | Insn::Comment { .. }
-            | Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::Return { .. } | Insn::Throw { .. }
+            | Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::CondBranchTest { .. }
+            | Insn::Return { .. } | Insn::Throw { .. }
             | Insn::PatchPoint { .. } | Insn::SetIvar { .. } | Insn::SetClassVar { .. } | Insn::ArrayExtend { .. }
             | Insn::ArrayPush { .. } | Insn::SideExit { .. } | Insn::SetLocal { .. }
             | Insn::IncrCounter(_) | Insn::IncrCounterPtr { .. }
             | Insn::CheckInterrupts { .. } | Insn::BreakPoint | Insn::Unreachable
-            | Insn::StoreField { .. } | Insn::WriteBarrier { .. } | Insn::HashAset { .. } | Insn::ArrayAset { .. }
+            | Insn::StoreField { .. } | Insn::WriteBarrier { .. } | Insn::HashAset { .. } | Insn::ArrayStore { .. }
             | Insn::PushInlineFrame { .. } | Insn::PopInlineFrame { .. } =>
                 panic!("Cannot infer type of instruction with no output: {}. See Insn::has_output().", self.insns[insn]),
             Insn::Const { val: Const::Value(val) } => Type::from_value(*val),
@@ -3966,7 +4057,12 @@ impl Function {
             Insn::GetConstant { .. } => types::BasicObject,
             Insn::GetConstantPath { .. } => types::BasicObject,
             Insn::IsBlockGiven { .. } => types::BoolExact,
-            Insn::FixnumBitCheck { .. } => types::BoolExact,
+            Insn::FixnumBitCheck { val, index } => match self.type_of(*val).fixnum_value() {
+                // Known kw_bits, e.g. from an inlined call site with keyword arguments. Like
+                // checkkeyword, true iff bit `index` is clear.
+                Some(bits) => Type::from_value(if (bits >> index) & 1 == 0 { Qtrue } else { Qfalse }),
+                None => types::BoolExact,
+            },
             Insn::ArrayMax { .. } => types::BasicObject,
             Insn::ArrayMin { .. } => types::BasicObject,
             Insn::ArrayInclude { .. } => types::BoolExact,
@@ -4003,7 +4099,7 @@ impl Function {
         let iseq = self.iseq;
         let params = unsafe { iseq.params() };
         let param_size = params.size.to_usize();
-        let rest_param_idx = iseq_rest_param_idx(params);
+        let rest_param_idx = iseq_rest_param_idx(&params);
 
         self.param_types.push(types::BasicObject); // self
         for local_idx in 0..param_size {
@@ -4094,31 +4190,32 @@ impl Function {
                     if self.insns[insn_id].counts_against_inlining_budget() {
                         num_instructions += 1;
                     }
+                    // Mark an edge reachable and flow the edge's arg types into the target's params.
+                    macro_rules! mark_reachable {
+                        ($edge:expr) => {{
+                            let edge = $edge;
+                            reachable.insert(edge.target);
+                            // Snapshot arg types before any param updates so phi-style
+                            // updates happen in parallel (the args of a self-loop may name
+                            // params of `target` itself).
+                            let arg_types: Vec<Type> = edge.args.iter().map(|a| self.type_of(*a)).collect();
+                            for (idx, arg_type) in arg_types.into_iter().enumerate() {
+                                let param = self.blocks[edge.target].params[idx];
+                                changed |= set_type!(param, self.type_of(param).union(arg_type));
+                            }
+                            traversed_back_edge |= rpo_order[edge.target] <= rpo_index;
+                        }};
+                    }
                     // Instructions without output, including branch instructions, can't be targets
                     // of make_equal_to, so we don't need find() here.
                     let insn_type = match &self.insns[insn_id] {
                         Insn::CondBranch { val, if_true, if_false } => {
                             assert!(!self.type_of(*val).bit_equal(types::Empty));
                             if self.type_of(*val).could_be(Type::from_cbool(true)) {
-                                reachable.insert(if_true.target);
-                                // Snapshot arg types before any param updates so phi-style
-                                // updates happen in parallel (the args of a self-loop may name
-                                // params of `target` itself).
-                                let arg_types: Vec<Type> = if_true.args.iter().map(|a| self.type_of(*a)).collect();
-                                for (idx, arg_type) in arg_types.into_iter().enumerate() {
-                                    let param = self.blocks[if_true.target].params[idx];
-                                    changed |= set_type!(param, self.type_of(param).union(arg_type));
-                                }
-                                traversed_back_edge |= rpo_order[if_true.target] <= rpo_index;
+                                mark_reachable!(if_true);
                             }
                             if self.type_of(*val).could_be(Type::from_cbool(false)) {
-                                reachable.insert(if_false.target);
-                                let arg_types: Vec<Type> = if_false.args.iter().map(|a| self.type_of(*a)).collect();
-                                for (idx, arg_type) in arg_types.into_iter().enumerate() {
-                                    let param = self.blocks[if_false.target].params[idx];
-                                    changed |= set_type!(param, self.type_of(param).union(arg_type));
-                                }
-                                traversed_back_edge |= rpo_order[if_false.target] <= rpo_index;
+                                mark_reachable!(if_false);
                             }
                             continue;
                         }
@@ -4144,22 +4241,20 @@ impl Function {
                             // * if v could be a T, then if_true is reachable
                             // * (not else!) if v is not a T, then if_false is reachable
                             if val_type.could_be(*expected) {
-                                reachable.insert(if_true.target);
-                                let arg_types: Vec<Type> = if_true.args.iter().map(|a| self.type_of(*a)).collect();
-                                for (idx, arg_type) in arg_types.into_iter().enumerate() {
-                                    let param = self.blocks[if_true.target].params[idx];
-                                    changed |= set_type!(param, self.type_of(param).union(arg_type));
-                                }
-                                traversed_back_edge |= rpo_order[if_true.target] <= rpo_index;
+                                mark_reachable!(if_true);
                             }
                             if !val_type.is_subtype(*expected) {
-                                reachable.insert(if_false.target);
-                                let arg_types: Vec<Type> = if_false.args.iter().map(|a| self.type_of(*a)).collect();
-                                for (idx, arg_type) in arg_types.into_iter().enumerate() {
-                                    let param = self.blocks[if_false.target].params[idx];
-                                    changed |= set_type!(param, self.type_of(param).union(arg_type));
-                                }
-                                traversed_back_edge |= rpo_order[if_false.target] <= rpo_index;
+                                mark_reachable!(if_false);
+                            }
+                            continue;
+                        }
+                        Insn::CondBranchTest { val, if_true, if_false } => {
+                            let val_type = self.type_of(*val);
+                            if val_type.could_be(types::Truthy) {
+                                mark_reachable!(if_true);
+                            }
+                            if val_type.could_be(types::Falsy) {
+                                mark_reachable!(if_false);
                             }
                             continue;
                         }
@@ -4222,22 +4317,26 @@ impl Function {
     fn build_send_direct_args(&self, caller_args: &CallerArguments, caller_splat: Option<CallerSplat>, iseq: IseqPtr, has_block: bool) -> Result<SendDirectCall, SendDirectFailure> {
         can_direct_send(iseq, caller_args, has_block, caller_splat)?;
         // A forwardable callee takes the caller's arguments as is.
-        if 0 != unsafe { iseq.params() }.flags.forwardable() {
+        if unsafe { iseq.params() }.flags.forwardable() {
             return Ok(SendDirectCall {
                 args: caller_args.original.iter().copied().map(SendDirectArg::Existing).collect(),
-                kw_bits: 0,
                 jit_entry_idx: 0,
             });
         }
         let args = Self::expand_caller_splat_args(caller_args, caller_splat);
         let (args, kw_bits) = Self::plan_send_direct_keyword_arguments(args, caller_args, iseq)
             .map_err(SendDirectFailure::new)?;
-        let (args, jit_entry_idx) = Self::plan_send_direct_rest_parameter(args, iseq)
+        let (mut args, jit_entry_idx) = Self::plan_send_direct_rest_parameter(args, iseq)
             .map_err(SendDirectFailure::new)?;
+        // The hidden kw_bits local sits right after the keyword locals, so pass it
+        // as an ordinary argument. The callee's JIT entry takes it like any other
+        // parameter, and the arguments map 1:1 onto the callee's parameter locals.
+        if callee_kw_bits_local_idx(iseq).is_some() {
+            args.push(SendDirectArg::Constant(VALUE::fixnum_from_usize(kw_bits.to_usize())));
+        }
 
         Ok(SendDirectCall {
             args,
-            kw_bits,
             jit_entry_idx,
         })
     }
@@ -4265,7 +4364,6 @@ impl Function {
         SendDirectArgs {
             state: send_state,
             args,
-            kw_bits: call.kw_bits,
             jit_entry_idx: call.jit_entry_idx,
         }
     }
@@ -4442,21 +4540,20 @@ impl Function {
         iseq: IseqPtr,
     ) -> Result<(Vec<SendDirectArg>, u32), SendFallbackReason> {
         let kwarg = caller_args.kwarg;
-        let callee_keyword = unsafe { rb_get_iseq_body_param_keyword(iseq) };
-        if callee_keyword.is_null() {
+        let params = unsafe { iseq.params() };
+        if !params.flags.has_kw() && !params.flags.has_kwrest() {
             if kwarg.is_null() {
                 // Neither caller nor callee have keywords - nothing to do
                 return Ok((args, 0));
             }
 
-            let params = unsafe { iseq.params() };
             if caller_args.flags & VM_CALL_KW_SPLAT != 0 {
                 // Caller **kw is one runtime Hash, not explicit keyword slots, so
                 // there is no static key/value list to repack here.
                 return Err(SendDirectKeywordMismatch);
             }
 
-            if params.flags.accepts_no_kwarg() != 0 || params.flags.ruby2_keywords() != 0 {
+            if params.flags.accepts_no_kwarg() || params.flags.ruby2_keywords() {
                 // These callee modes need VM keyword setup even without a keyword table:
                 // **nil rejects keywords, and ruby2_keywords requires RHASH_PASS_AS_KEYWORDS.
                 return Err(SendDirectKeywordMismatch);
@@ -4482,7 +4579,7 @@ impl Function {
 
         // kwarg may be null if caller passes no keywords but callee has optional keywords
         let caller_kw_count = if kwarg.is_null() { 0 } else { (unsafe { get_cikw_keyword_len(kwarg) }) as usize };
-        let callee_kw_count = unsafe { (*callee_keyword).num } as usize;
+        let callee_kw_count = unsafe { rb_get_iseq_body_param_kw_num(iseq) } as usize;
 
         // When there are 31+ keywords, CRuby uses a hash instead of a fixnum bitmask
         // for kw_bits. Fall back to VM dispatch for this rare case.
@@ -4490,9 +4587,9 @@ impl Function {
             return Err(SendDirectTooManyKeywords);
         }
 
-        let callee_kw_required = unsafe { (*callee_keyword).required_num } as usize;
-        let callee_kw_table = unsafe { (*callee_keyword).table };
-        let default_values = unsafe { (*callee_keyword).default_values };
+        let callee_kw_required = unsafe { rb_get_iseq_body_param_kw_required_num(iseq) } as usize;
+        let callee_kw_table = unsafe { rb_get_iseq_body_param_keyword_table(iseq) };
+        let default_values = unsafe { rb_get_iseq_body_param_kw_default_values(iseq) };
 
         // Caller can't provide more keywords than callee expects (no **kwrest support yet).
         if caller_kw_count > callee_kw_count {
@@ -4619,7 +4716,7 @@ impl Function {
 
         // Methods without *rest still need the jit_entry_idx computed above,
         // but their positional args do not need repacking.
-        if params.flags.has_rest() == 0 {
+        if !params.flags.has_rest() {
             return Ok((args, jit_entry_idx));
         }
 
@@ -4682,7 +4779,9 @@ impl Function {
         let recv = self.chase_insn(recv);
         for (entry_insn, entry_type_summary) in entries {
             if self.chase_insn(*entry_insn) == recv {
-                if entry_type_summary.is_polymorphic() || entry_type_summary.is_skewed_polymorphic() {
+                // Don't split a send by receiver types that resolve methods by the same class
+                if (entry_type_summary.is_polymorphic() || entry_type_summary.is_skewed_polymorphic())
+                    && Self::single_class_ignoring_slot_size(entry_type_summary.buckets()).is_none() {
                     return Some(entry_type_summary.clone());
                 }
                 return None;
@@ -4766,6 +4865,13 @@ impl Function {
 
         for (entry_insn, entry_type_summary) in entries {
             if self.chase_insn(*entry_insn) == recv {
+                // Method lookup depends only on the class. Strings, Arrays, and Hashes of one class can be profiled
+                // as different types when their slot sizes differ, but we don't need to split them.
+                if entry_type_summary.is_polymorphic() || entry_type_summary.is_skewed_polymorphic() {
+                    if let Some(profiled_type) = Self::single_class_ignoring_slot_size(entry_type_summary.buckets()) {
+                        return ReceiverTypeResolution::Monomorphic { profiled_type };
+                    }
+                }
                 if entry_type_summary.is_monomorphic() {
                     let profiled_type = entry_type_summary.bucket(0);
                     return ReceiverTypeResolution::Monomorphic { profiled_type };
@@ -4784,6 +4890,19 @@ impl Function {
         }
 
         ReceiverTypeResolution::NoProfile
+    }
+
+    /// If every profiled type is a String, Array, or Hash of the same class and flags, differing
+    /// only in its shape ID (which depends on the slot size), return the first one.
+    fn single_class_ignoring_slot_size(buckets: &[ProfiledType]) -> Option<ProfiledType> {
+        let mut types = buckets.iter().filter(|profiled_type| !profiled_type.is_empty());
+        let first = *types.next()?;
+        if first.flags().is_immediate() || first.flags().is_t_object()
+            || !Type::from_profiled_type(first).is_subtype(types::String.union(types::Array).union(types::Hash)) {
+            return None;
+        }
+        types.all(|other| other.class() == first.class() && other.flags() == first.flags())
+            .then_some(first)
     }
 
     pub fn assume_expected_cfunc(&mut self, block: BlockId, class: VALUE, method_id: ID, cfunc: *mut c_void, state: InsnId) -> bool {
@@ -4922,6 +5041,12 @@ impl Function {
         self.push_insn(block, Insn::GuardNoBitsSet { val: flags, mask: Const::CUInt64(RUBY_ELTS_SHARED as u64), mask_name: Some(ID!(RUBY_ELTS_SHARED)), reason: Box::new(SideExitReason::GuardNotShared), state });
     }
 
+    /// Guard that the string is not frozen, chilled, tmp-locked, or shared, so that modifying it doesn't warn, raise, or allocate.
+    pub fn guard_str_independent(&mut self, block: BlockId, recv: InsnId, state: InsnId) {
+        let flags = self.load_rbasic_flags(block, recv);
+        self.push_insn(block, Insn::GuardNoBitsSet { val: flags, mask: Const::CUInt64(STR_DEPENDANT_MASK), mask_name: Some(ID!(STR_DEPENDANT_MASK)), reason: Box::new(SideExitReason::GuardStrIndependent), state });
+    }
+
     /// `iseq` is the ISEQ that `ep_offset` is relative to, which is the ISEQ that
     /// produced the bytecode being translated. When `add_iseq_to_hir` runs for the
     /// top-level compile that is `self.iseq`, but when it runs as part of inlining
@@ -4964,8 +5089,11 @@ impl Function {
         self.load_field(block, sp, local_id.into(), offset, return_type)
     }
 
-    fn try_inline_invoke_builtin(&mut self, block: BlockId, insn: Insn) -> InsnId {
-        let Insn::InvokeBuiltin { bf, recv, ref args, state, .. } = insn else {
+    /// Try to inline a builtin call into HIR. When inlining fails and we really do emit the
+    /// `InvokeBuiltin`, we also emit spills for locals so `Primitive.cexpr!` and friends can read
+    /// all Ruby locals as C locals.
+    fn try_inline_invoke_builtin(&mut self, block: BlockId, mut insn: Insn) -> InsnId {
+        let Insn::InvokeBuiltin { bf, recv, ref args, state, leaf, .. } = insn else {
             panic!("try_inline_invoke_builtin called with non-InvokeBuiltin instruction");
         };
         let props = ZJITState::get_method_annotations().get_builtin_properties(bf).unwrap_or_default();
@@ -4984,7 +5112,18 @@ impl Function {
             self.remove_block(tmp_block);
             return replacement;
         }
-        return self.push_insn(block, insn);
+        // We're really calling the builtin, so put the locals it can read in memory.
+        if !leaf {
+            let pre_call_state = self.frame_state(state);
+            let mut all_locals = LocalSet::with_capacity(pre_call_state.locals.len());
+            all_locals.insert_all();
+            let ep_escaped = iseq_ep_escaped(pre_call_state.iseq);
+            if let Some(spilled_state) = self.spill_locals(block, &pre_call_state, all_locals, ep_escaped) {
+                let Insn::InvokeBuiltin { state, .. } = &mut insn else { unreachable!() };
+                *state = spilled_state;
+            }
+        }
+        self.push_insn(block, insn)
     }
 
     /// Try trivially inlining the method. If we can't, emit a SendDirect instruction instead and
@@ -5257,9 +5396,9 @@ impl Function {
                                 self.insn_types[recv] = self.infer_type(recv);
                             }
 
-                            let SendDirectArgs { state: send_state, args: send_args, kw_bits, jit_entry_idx } =
+                            let SendDirectArgs { state: send_state, args: send_args, jit_entry_idx } =
                                 self.emit_send_direct_args(block, call, &args, send_frame_state, state);
-                            let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, kw_bits, jit_entry_idx, state: send_state, exit_state: state, block: send_block })));
+                            let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: send_block })));
                             self.make_equal_to(insn_id, replacement);
                         } else if !has_block && def_type == VM_METHOD_TYPE_BMETHOD {
                             let procv = unsafe { rb_get_def_bmethod_proc((*cme).def) };
@@ -5298,9 +5437,9 @@ impl Function {
                                 recv = self.guard_type_recompile(block, recv, Type::from_profiled_type(profiled_type), state, Recompile);
                             }
 
-                            let SendDirectArgs { state: send_state, args: send_args, kw_bits, jit_entry_idx } =
+                            let SendDirectArgs { state: send_state, args: send_args, jit_entry_idx } =
                                 self.emit_send_direct_args(block, call, &args, send_frame_state, state);
-                            let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, kw_bits, jit_entry_idx, state: send_state, exit_state: state, block: None })));
+                            let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: None })));
                             self.make_equal_to(insn_id, replacement);
                         } else if !has_block && def_type == VM_METHOD_TYPE_IVAR && args.is_empty() {
                             // Check singleton class assumption first, before emitting other patchpoints
@@ -5329,6 +5468,13 @@ impl Function {
                                 self.make_equal_to(insn_id, getivar);
                             }
                         } else if let (false, VM_METHOD_TYPE_ATTRSET, &[val]) = (has_block, def_type, args.as_slice()) {
+                            // With a keyword argument, the operand is the keyword's value, but the
+                            // method has to receive a Hash of the keywords.
+                            if flags & VM_CALL_KWARG != 0 {
+                                self.count_complex_call_features(block, insn_id, flags, state);
+                                self.set_dynamic_send_reason(insn_id, ComplexArgPass);
+                                self.push_insn_id(block, insn_id); continue;
+                            }
                             self.push_insn(block, Insn::PatchPoint { invariant: Invariant::MethodRedefined { klass, method: mid, cme: lookup_cme }, state });
                             let id = unsafe { get_cme_def_body_attr_id(cme) };
                             if let Some(profiled_type) = profiled_type {
@@ -5350,7 +5496,9 @@ impl Function {
                             let opt_type: OptimizedMethodType = unsafe { get_cme_def_body_optimized_type(cme) }.into();
                             match (opt_type, args.as_slice()) {
                                 (OptimizedMethodType::Call, _) => {
-                                    if flags & (VM_CALL_ARGS_SPLAT | VM_CALL_KWARG) != 0 {
+                                    // rb_optimized_call doesn't drop a nil or empty keyword splat or convert it
+                                    // to a Hash as the interpreter does, so keyword splats take the generic send.
+                                    if flags & (VM_CALL_ARGS_SPLAT | VM_CALL_KWARG | VM_CALL_KW_SPLAT) != 0 {
                                         self.count_complex_call_features(block, insn_id, flags, state);
                                         self.set_dynamic_send_reason(insn_id, ComplexArgPass);
                                         self.push_insn_id(block, insn_id); continue;
@@ -5364,12 +5512,12 @@ impl Function {
                                     if let Some(profiled_type) = profiled_type {
                                         recv = self.guard_type_recompile(block, recv, Type::from_profiled_type(profiled_type), state, Recompile);
                                     }
-                                    let kw_splat = flags & VM_CALL_KW_SPLAT != 0;
-                                    let invoke_proc = self.push_insn(block, Insn::InvokeProc { recv, args: args.clone(), state, kw_splat });
+                                    let invoke_proc = self.push_insn(block, Insn::InvokeProc { recv, args: args.clone(), state });
                                     self.make_equal_to(insn_id, invoke_proc);
                                 }
                                 (OptimizedMethodType::StructAref, &[]) | (OptimizedMethodType::StructAset, &[_]) => {
-                                    if unspecializable_call_type(flags) {
+                                    // A keyword argument is passed to the setter as a Hash, as for attr_writer
+                                    if unspecializable_call_type(flags) || flags & VM_CALL_KWARG != 0 {
                                         self.count_complex_call_features(block, insn_id, flags, state);
                                         self.set_dynamic_send_reason(insn_id, ComplexArgPass);
                                         self.push_insn_id(block, insn_id); continue;
@@ -5793,9 +5941,17 @@ impl Function {
                         let current_defined_class = unsafe { (*current_cme).defined_class };
                         let mid = unsafe { get_def_original_id((*current_cme).def) };
 
+                        // The superclass of a refinement's iclass can be another refinement activated by the caller.
+                        if unsafe { rb_zjit_iclass_for_refinement_p(current_defined_class) } {
+                            self.push_insn_id(block, insn_id);
+                            self.set_dynamic_send_reason(insn_id, SuperFromRefinement);
+                            continue;
+                        }
+
                         // Compute superclass: RCLASS_SUPER(RCLASS_ORIGIN(defined_class))
                         let superclass = unsafe { rb_class_get_superclass(RCLASS_ORIGIN(current_defined_class)) };
-                        if superclass.nil_p() {
+                        // RCLASS_SUPER() is 0 for BasicObject.
+                        if !superclass.test() {
                             self.push_insn_id(block, insn_id);
                             self.set_dynamic_send_reason(insn_id, SuperClassNotFound);
                             continue;
@@ -5835,7 +5991,7 @@ impl Function {
 
                             emit_super_call_guards(self, block, lookup_cme, current_cme, mid, state, frame_state_iseq);
 
-                            let SendDirectArgs { state: send_state, args: send_args, kw_bits, jit_entry_idx } =
+                            let SendDirectArgs { state: send_state, args: send_args, jit_entry_idx } =
                                 self.emit_send_direct_args(block, call, &args, state, state);
                             // Use SendDirect with the super method's CME and ISEQ.
                             let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData {
@@ -5844,7 +6000,6 @@ impl Function {
                                 cme: super_cme,
                                 iseq: super_iseq,
                                 args: send_args,
-                                kw_bits,
                                 jit_entry_idx,
                                 state: send_state,
                                 exit_state: state,
@@ -5999,8 +6154,8 @@ impl Function {
         // inliner for now. SendDirect argument emission normalizes rest params to a
         // packed Array, so the inliner can map that Array to the rest local.
         let params = unsafe { callee_iseq.params() };
-        if params.flags.forwardable() != 0
-            || params.flags.has_kwrest() != 0
+        if params.flags.forwardable()
+            || params.flags.has_kwrest()
         {
             incr_counter!(inline_reject_complex_params);
             return false;
@@ -6008,7 +6163,7 @@ impl Function {
 
         // Reject callees whose environment pointer can escape (e.g., via binding).
         // TODO (nirvdrum 2026-04-15) The interaction between inlined frames and EP escape hasn't been verified.
-        if iseq_ep_starts_escaped(callee_iseq) || iseq_seen_ep_escape(callee_iseq) {
+        if iseq_ep_escaped(callee_iseq) {
             incr_counter!(inline_reject_ep_escapes);
             return false;
         }
@@ -6017,8 +6172,9 @@ impl Function {
     }
 
     /// Decide whether an inlinable callee ISEQ is worth inlining into this
-    /// function based on heuristics.
-    fn should_inline(&self, callee_iseq: IseqPtr, cme: *const rb_callable_method_entry_t) -> bool {
+    /// function based on heuristics. `throw_targets` is the result of
+    /// `inlined_block_throw_targets` for an inlined block, or None.
+    fn should_inline(&self, callee_iseq: IseqPtr, cme: *const rb_callable_method_entry_t, throw_targets: Option<&InlinedBlockThrowTargets>, insns_at_pass_start: usize) -> bool {
         let threshold = get_option!(inline_threshold);
         if threshold == 0 {
             return false;
@@ -6029,8 +6185,8 @@ impl Function {
         // problem methods without committing to a heuristic. Anonymous code paths
         // (blocks, procs without a stable method binding) can't be expressed in this
         // format, so they aren't matched and fall through to the rest of the checks.
-        // Unsafe deref of `cme` is safe here because `inline_methods` only calls
-        // `should_inline` for `SendDirect` instructions, which carry a non-null cme.
+        // `cme` is null for an inlined block (see `try_inline_block`), so this skips the
+        // denylist for blocks. Otherwise it comes from a `SendDirect` and is safe to deref.
         if !cme.is_null() {
             let deny = unsafe { crate::options::OPTIONS.as_ref() }.map(|o| &o.inline_deny);
             if deny.is_some_and(|d| !d.is_empty()) {
@@ -6053,11 +6209,19 @@ impl Function {
             return true;
         }
 
+        // Inlining a block whose `break` or `return` can skip a `throw` saves an expensive
+        // interpreter re-entry, so skip the size and budget heuristics for it. This is
+        // bounded by the number of `yield`s to literal blocks in the methods inlined in this
+        // pass, since each of them inlines its own copy of the block.
+        if throw_targets.is_some() {
+            return true;
+        }
+
         // Per-caller cumulative budget. Once that count crosses the budget, every further callee
         // is rejected and the optimization fixed-point loop reaches its terminal iteration. See
         // `Options::inline_budget` for the full unit/semantics caveat.
         let budget = get_option!(inline_budget);
-        if budget != INLINE_BUDGET_UNLIMITED && self.num_instructions > budget {
+        if budget != INLINE_BUDGET_UNLIMITED && (insns_at_pass_start > budget || self.num_instructions > budget) {
             incr_counter!(inline_reject_budget_exceeded);
             return false;
         }
@@ -6080,6 +6244,12 @@ impl Function {
             return false;
         }
 
+        // Make sure we sample `self.insns.len()` at the beginning of the pass. `should_inline`
+        // checks it against the inlining budget so that every SendDirect that exists at the start
+        // of the pass is judged by the size of the caller. If we checked only `num_instructions`,
+        // callers would inline several times more and could exhaust the code region (e.g. 30k_ifelse).
+        // TODO: Check only `num_instructions` with a lower `inline_budget` and remove this.
+        let insns_at_pass_start = self.insns.len();
 
         let mut did_inline = false;
 
@@ -6094,7 +6264,13 @@ impl Function {
         // The callee body blocks emitted by add_iseq_to_hir are deliberately
         // NOT enqueued: any Sends they contain are next-level work that only becomes
         // inlinable after a later type_specialize pass promotes them to SendDirect.
+        // The exception is a callee with a literal block that may throw, whose `yield`s
+        // inline the block in this pass. See inlined_block_throw_targets.
         let mut worklist: VecDeque<BlockId> = self.reverse_post_order().into_iter().collect();
+
+        // Method frames inlined in this pass with a literal block that may throw, keyed by the
+        // caller Snapshot that FrameStates in the frame point to. See inlined_block_throw_targets.
+        let mut yielders: HashMap<InsnId, InlinedYielder> = HashMap::new();
 
         while let Some(block) = worklist.pop_front() {
             // Walk this block looking for an inlinable SendDirect. Under the
@@ -6110,7 +6286,7 @@ impl Function {
             let mut search_start = 0;
             loop {
                 let Some(offset) = self.blocks[block].insns[search_start..].iter()
-                    .position(|&id| self.is_send_direct(id))
+                    .position(|&id| self.is_send_direct(id) || self.is_invoke_block_iseq_direct(id))
                 else {
                     break;
                 };
@@ -6118,21 +6294,32 @@ impl Function {
 
                 let send_insn_id = self.blocks[block].insns[send_pos];
                 let send = self.resolve(send_insn_id);
-                let Insn::SendDirect(data) = send.insn(self)
-                else {
-                    unreachable!("position {send_insn_id} is not a SendDirect");
+                let (inline_call, cme, iseq, jit_entry_idx, call_block, state, exit_state, args_len) = match send.insn(self) {
+                    Insn::SendDirect(data) => {
+                        let SendDirectData { recv, cme, iseq, jit_entry_idx, block, state, exit_state, .. } = **data;
+                        (InlineCall::Send { recv }, cme, iseq, jit_entry_idx, block, state, exit_state, data.args.len())
+                    }
+                    // `can_direct_invoke_block_iseq` only accepts blocks with lead parameters, so it uses
+                    // JIT entry 0 (no optional arguments). A stack overflow exists with `state` to rerun the `yield`.
+                    &Insn::InvokeBlockIseqDirect { iseq, captured, ref args, state } =>
+                        (InlineCall::InvokeBlock { captured }, ptr::null(), iseq, 0, None, state, state, args.len()),
+                    _ => unreachable!("position {send_insn_id} is not a SendDirect or InvokeBlockIseqDirect"),
                 };
-                let SendDirectData { recv, cme, iseq, kw_bits, jit_entry_idx, block: call_block, state, exit_state, .. } = **data;
-                let args_len = data.args.len();
                 // TODO(max): If we accept BlockArg here, we need to change the folding of Defined
                 // in HIR construction for the defined opcode to check the send flags of the method
                 // being inlined, too.
                 assert!(!matches!(call_block, Some(BlockHandler::BlockArg)), "BlockArg in SendDirect");
 
+                // For an inlined block, find where its `break` and non-local `return` can go.
+                let throw_targets = match inline_call {
+                    InlineCall::Send { .. } => None,
+                    InlineCall::InvokeBlock { .. } => self.inlined_block_throw_targets(&yielders, InlineFramePop { iseq, argc: args_len, state }),
+                };
+
                 // Apply the cheap optimization heuristics (size, budget, denylist)
                 // before can_inline's more expensive elibility checks. This allows
                 // oversized callees to bail out early. Both guards must pass.
-                if !self.should_inline(iseq, cme) || !Self::can_inline(iseq) {
+                if !self.should_inline(iseq, cme, throw_targets.as_ref(), insns_at_pass_start) || !Self::can_inline(iseq) {
                     search_start = send_pos + 1;
                     continue;
                 }
@@ -6164,7 +6351,7 @@ impl Function {
                 let opt_num = callee_params.opt_num as usize;
                 let post_num = callee_params.post_num as usize;
                 let kw_num = callee_kw_num(iseq);
-                let rest_slots = usize::from(callee_params.flags.has_rest() != 0);
+                let rest_slots = usize::from(callee_params.flags.has_rest());
                 let passed_opt_num = jit_entry_idx as usize;
 
                 // Create the continuation block before translating the callee so it
@@ -6178,12 +6365,15 @@ impl Function {
                 let continuation = self.new_block(call_state.insn_idx() as u32 + insn_len(call_state.get_opcode() as usize));
 
                 // Inlining works top-down: a method's own calls only become inlinable in a
-                // later fixed-point iteration. So, the call site's depth is known here. The
-                // callee sits one level deeper (caller_depth + 1).
+                // later fixed-point iteration, except for its `yield`s to a literal block that
+                // may throw (see the worklist above). So, the call site's depth is known here.
+                // The callee sits one level deeper (caller_depth + 1).
                 let caller_depth = self.frame_depth(state);
 
                 // The callee's perspective of the stack is with the receiver and arguments popped off.
-                let caller_stack_size = call_state.stack_size() - args_len - 1; // -1 for receiver
+                // Unlike a method call, `yield` has no receiver on the stack.
+                let recv_slots = usize::from(matches!(inline_call, InlineCall::Send { .. }));
+                let caller_stack_size = call_state.stack_size() - args_len - recv_slots;
                 let post_send_caller = self.new_insn(Insn::Snapshot { state: Box::new(call_state.with_stack_size(caller_stack_size)) });
                 let mode = AddIseqMode::Inlined {
                     return_block: continuation,
@@ -6191,7 +6381,13 @@ impl Function {
                     depth: caller_depth + 1,
                     jit_entry_idx: passed_opt_num,
                     block: call_block,
+                    throw_targets,
                 };
+                // The callee records its lexical scope when it's compiled on its own, which may not
+                // have happened yet. The frames of an ISEQ method have the cref of the method entry.
+                if !cme.is_null() {
+                    update_cref(iseq, unsafe { rb_zjit_cme_cref(cme) });
+                }
                 let add_result = match add_iseq_to_hir(self, iseq, mode) {
                     Ok(r) => r,
                     Err(_) => {
@@ -6208,12 +6404,24 @@ impl Function {
                 self.num_instructions += self.insns.len() - pre_insns_len;
 
                 // Past the point of no return: commit the inlining.
-                incr_counter!(inline_method_count);
+                match inline_call {
+                    InlineCall::Send { .. } => incr_counter!(inline_method_count),
+                    InlineCall::InvokeBlock { .. } => incr_counter!(inline_block_count),
+                }
                 did_inline = true;
+                let throwing_blockiseq = match call_block {
+                    Some(BlockHandler::BlockIseq(blockiseq)) if crate::codegen::block_iseq_may_throw(blockiseq) => Some(blockiseq),
+                    _ => None,
+                };
+                if let Some(blockiseq) = throwing_blockiseq {
+                    let pop = InlineFramePop { iseq, argc: args_len, state };
+                    yielders.insert(post_send_caller, InlinedYielder { blockiseq, return_block: continuation, pop });
+                }
 
                 let args = match send.insn(self) {
                     Insn::SendDirect(data) => data.args.to_vec(),
-                    _ => unreachable!("position {send_insn_id} is not a SendDirect"),
+                    Insn::InvokeBlockIseqDirect { args, .. } => args.clone(),
+                    _ => unreachable!("position {send_insn_id} is not a SendDirect or InvokeBlockIseqDirect"),
                 };
 
                 // Split the original block at the SendDirect's position. Pre-Send
@@ -6226,11 +6434,12 @@ impl Function {
                 // pre-Send body, before the PushLightweightFrame and Jump we add
                 // last).
                 let tail = self.blocks[block].insns.split_off(send_pos);
-                debug_assert!(self.is_send_direct(tail[0]));
+                debug_assert!(self.is_send_direct(tail[0]) || self.is_invoke_block_iseq_direct(tail[0]));
 
                 let omitted_opt_num = opt_num - passed_opt_num;
-                let positional_kw_end = lead_num + opt_num + rest_slots + post_num + kw_num;
-                let kw_bits_local_idx = callee_kw_bits_local_idx(iseq);
+                // SendDirect passes the hidden kw_bits local as the argument after the keywords.
+                let kw_bits_slots = usize::from(callee_kw_bits_local_idx(iseq).is_some());
+                let param_args_end = lead_num + opt_num + rest_slots + post_num + kw_num + kw_bits_slots;
                 let callee_entry_body_block = add_result.body_entry_block
                     .expect("inlined compilation always produces a body entry block");
 
@@ -6246,23 +6455,26 @@ impl Function {
                 //     (lead_num..lead_num + passed_opt_num) take args in order.
                 //   * unfilled optional locals (lead_num + passed_opt_num..lead_num + opt_num)
                 //     are nil-initialized; the body's default-init code overwrites them.
-                //   * post-required and keyword locals
-                //     (lead_num + opt_num..lead_num + opt_num + post_num + kw_num) take the
-                //     trailing args, but their position in the local table leaves a gap
-                //     of (opt_num - passed_opt_num) above the args' compact layout, so we
+                //   * post-required, keyword, and hidden kw_bits locals
+                //     (lead_num + opt_num..param_args_end) take the trailing args, but
+                //     their position in the local table leaves a gap of
+                //     (opt_num - passed_opt_num) above the args' compact layout, so we
                 //     shift the arg index down by that amount. Keyword args follow this
                 //     same arithmetic because SendDirect argument planning already
                 //     reordered them into callee table order with defaults filled in.
-                //   * the hidden kw_bits storage local (when the callee has keywords) is
-                //     aliased to the SendDirect's compile-time kw_bits value as a fixnum
-                //     constant. `checkkeyword` lowers to `FixnumBitCheck` against this
-                //     constant, and FrameState materialization on a side exit writes the
-                //     same value back to the runtime frame so a resuming interpreter sees
-                //     the correct bitmask.
+                //     The kw_bits arg is a fixnum constant, so `checkkeyword` in the
+                //     inlined body lowers to a `FixnumBitCheck` against a constant.
                 //   * any remaining non-parameter locals are nil-initialized.
                 let callee_body_params: Vec<InsnId> = self.blocks[callee_entry_body_block].params.clone();
 
-                // First param is self.
+                // First param is self. A block's self is the self captured when the block was created.
+                let recv = match inline_call {
+                    InlineCall::Send { recv } => recv,
+                    InlineCall::InvokeBlock { captured } => {
+                        let offset: i32 = std::mem::offset_of!(rb_captured_block, self_).try_into().unwrap();
+                        self.load_field(block, captured, FieldName::captured_self, offset, types::BasicObject)
+                    }
+                };
                 if !callee_body_params.is_empty() {
                     self.make_equal_to(callee_body_params[0], recv);
                 }
@@ -6277,20 +6489,11 @@ impl Function {
                         // Unfilled optional: nil-initialized; default-init code will overwrite.
                         let nil = self.push_insn(block, Insn::Const { val: Const::Value(Qnil) });
                         self.make_equal_to(param_id, nil);
-                    } else if i < positional_kw_end {
-                        // Post-required or keyword local: the arg sits compactly after
-                        // the filled optionals, so shift the arg index down by the gap
+                    } else if i < param_args_end {
+                        // Post-required, keyword, or kw_bits local: the arg sits compactly
+                        // after the filled optionals, so shift the arg index down by the gap
                         // of unfilled optionals between the optional and post regions.
                         self.make_equal_to(param_id, args[i - omitted_opt_num]);
-                    } else if Some(i) == kw_bits_local_idx {
-                        // Hidden kw_bits slot: alias to the SendDirect's compile-time
-                        // value as a fixnum, the same encoding the interpreter uses for
-                        // this hidden local. checkkeyword's FixnumBitCheck will read
-                        // this constant directly inside the inlined body.
-                        let bits_const = self.push_insn(block, Insn::Const {
-                            val: Const::Value(VALUE::fixnum_from_usize(kw_bits as usize)),
-                        });
-                        self.make_equal_to(param_id, bits_const);
                     } else if i < num_locals {
                         // Non-parameter local: nil-initialized.
                         let nil = self.push_insn(block, Insn::Const { val: Const::Value(Qnil) });
@@ -6329,10 +6532,11 @@ impl Function {
                 self.push_insn_id(block, post_send_caller);
 
                 // Insert PushLightweightFrame and jump to callee body entry.
+                let captured = if let InlineCall::InvokeBlock { captured } = inline_call { Some(captured) } else { None };
                 self.push_insn(block, Insn::PushInlineFrame {
-                    iseq, cme, recv, num_args: args.len().try_into().unwrap(), block: call_block, state, exit_state,
+                    iseq, cme, recv, num_args: args.len().try_into().unwrap(), block: call_block, state, exit_state, captured,
                 });
-                self.count(block, Counter::inline_iseq_optimized_send_count);
+                self.count(block, if captured.is_some() { Counter::inline_block_optimized_send_count } else { Counter::inline_iseq_optimized_send_count });
                 self.push_insn(block, Insn::Jump(BranchEdge {
                     target: callee_entry_body_block,
                     args: vec![],
@@ -6352,6 +6556,13 @@ impl Function {
                 // single inline_methods call.
                 worklist.push_back(continuation);
 
+                // The callee's `yield`s to a literal block are InvokeBlockIseqDirect already.
+                // If the block may throw, inline it in this pass, while the frames that its
+                // `break` or non-local `return` unwinds are known.
+                if throwing_blockiseq.is_some() {
+                    worklist.extend((pre_blocks_len..self.blocks.len()).map(BlockId::from).filter(|&b| b != continuation));
+                }
+
                 // Done with this block: the rest of it is in `continuation`.
                 break;
             }
@@ -6362,6 +6573,60 @@ impl Function {
         }
 
         did_inline
+    }
+
+    /// Find where a `break` or non-local `return` from an inlined block can go without a `throw`.
+    /// It involves three control frames (`rb_control_frame_t`, not native frames):
+    ///
+    /// * the block frame, which is about to be inlined
+    /// * the method frame that yields to the block. It must have been inlined with the block as
+    ///   its literal block in this `inline_methods` pass.
+    /// * the block's parent frame, which called the method. It's the block's local frame if a
+    ///   `return` can skip the `throw`.
+    ///
+    /// Like vm_throw_start() and vm_exec_handle_exception(), a `return` pops the first two frames and
+    /// returns from the local frame. This gives up when popping a frame would run an ensure clause.
+    fn inlined_block_throw_targets(&self, yielders: &HashMap<InsnId, InlinedYielder>, block_pop: InlineFramePop) -> Option<InlinedBlockThrowTargets> {
+        // The `yield` must be in the method frame. If it were in a block in the method,
+        // the caller of `yield_state` would be the caller Snapshot of the block's frame.
+        let yield_state = self.frame_state_ref(block_pop.state);
+        let yielder = yielders.get(&yield_state.caller()?)?;
+        if yielder.blockiseq != block_pop.iseq {
+            return None;
+        }
+        let yield_epc = u32::try_from(yield_state.insn_idx()).unwrap() + insn_len(YARVINSN_invokeblock.to_usize());
+        if unsafe { rb_zjit_iseq_ensure_covers_p(yielder.pop.iseq, yield_epc) } {
+            return None;
+        }
+
+        // `return` returns from the local frame if it's a method frame whose ensure clause doesn't
+        // cover the call, which is where `return_block` starts. A local frame without a caller is
+        // not an inlined frame, so it's the frame of the ISEQ that this function compiles.
+        let parent_state = self.frame_state_ref(yielder.pop.state);
+        let call_epc = self.blocks[yielder.return_block].insn_idx;
+        let can_return = parent_state.caller().is_none()
+            && unsafe { rb_get_iseq_body_type(parent_state.iseq) } == ISEQ_TYPE_METHOD
+            && !unsafe { rb_zjit_iseq_ensure_covers_p(parent_state.iseq, call_epc) };
+        // `break` resumes the parent frame after the call, unless the catch table makes it an orphan
+        let break_target = unsafe { rb_zjit_iseq_break_lands_p(parent_state.iseq, block_pop.iseq, call_epc) }
+            .then_some(yielder.return_block);
+
+        // A `throw` fires b_return and return for the frames it unwinds, as their `leave` would.
+        // A direct return fires nothing, so keep the `throw` when a TracePoint may listen for them.
+        if [block_pop.iseq, yielder.pop.iseq, parent_state.iseq].into_iter().any(|iseq| unsafe { rb_zjit_iseq_return_traced_p(iseq) }) {
+            return None;
+        }
+
+        // The block needs a `throw` that becomes a jump or a Return, or there is nothing to skip
+        let throw_has_target = |throw_state: u32| match throw_state & VM_THROW_STATE_MASK {
+            RUBY_TAG_BREAK => break_target.is_some(),
+            RUBY_TAG_RETURN => can_return,
+            _ => false,
+        };
+        if !iseq_any_throw(block_pop.iseq, |throw_state, epc| throw_has_target(throw_state) && block_throw_unwinds(block_pop.iseq, throw_state, epc)) {
+            return None;
+        }
+        Some(InlinedBlockThrowTargets { block_pop, yielder_pop: yielder.pop, break_target, can_return })
     }
 
     fn load_shape(&mut self, block: BlockId, recv: InsnId) -> InsnId {
@@ -6603,9 +6868,9 @@ impl Function {
     fn gen_post_send_no_ep_escape_patch_point(&mut self, block: BlockId, state: &FrameState, insn_idx: u32) {
         let iseq = state.iseq;
         let mut reload_state = state.clone();
-        reload_state.insn_idx = insn_idx as usize;
+        reload_state.insn_idx = insn_idx.to_usize();
         reload_state.pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
-        let reload_exit_id = self.push_insn(block, Insn::Snapshot { state: Box::new(reload_state.without_locals()) });
+        let reload_exit_id = self.push_insn(block, Insn::Snapshot { state: Box::new(reload_state) });
         self.push_insn(block, Insn::PatchPoint { invariant: Invariant::NoEPEscape(iseq), state: reload_exit_id });
     }
 
@@ -6627,7 +6892,7 @@ impl Function {
         } else {
             // When not escaped, only reload syntactically visible local modifications
             let params = unsafe { iseq.params() };
-            let block_param_local_idx: Option<usize> = if params.flags.has_block() != 0 {
+            let block_param_local_idx: Option<usize> = if params.flags.has_block() {
                 params.block_start.try_into().ok()
             } else {
                 None
@@ -6663,6 +6928,40 @@ impl Function {
             };
             state.setlocal(ep_offset_u32, val);
         }
+    }
+
+    /// Before a call that may observe this frame, put the locals in `spilled` into frame memory
+    /// and return the `Snapshot` that the call should use as its deopt state. Returns `None` when
+    /// there is nothing to spill, so callers keep the snapshot they already have.
+    ///
+    /// Locals put in memory end up in the set [`field@FrameState::spilled_locals`].
+    fn spill_locals(&mut self, block: BlockId, state: &FrameState, spilled: LocalSet, ep_escaped: bool) -> Option<InsnId> {
+        if spilled.is_empty() {
+            return None;
+        }
+        if !ep_escaped {
+            let iseq = state.iseq;
+            let mut sp: Option<InsnId> = None;
+            for local_idx in 0..state.locals.len() {
+                if !spilled.get(local_idx) {
+                    continue;
+                }
+                let val = state.locals[local_idx];
+                let ep_offset = local_idx_to_ep_offset(iseq, local_idx);
+                let local_id = unsafe { rb_zjit_local_id(iseq, local_idx.try_into().unwrap()) };
+                let recv = *sp.get_or_insert_with(|| self.push_insn(block, Insn::LoadSP));
+                self.push_insn(block, Insn::StoreField {
+                    recv,
+                    id: local_id.into(),
+                    offset: -(SIZEOF_VALUE_I32 * (ep_offset + 1)),
+                    val,
+                    num_bits: types::BasicObject.num_bits(),
+                });
+            }
+        }
+        let mut spilled_state = state.clone();
+        spilled_state.spilled_locals = spilled;
+        Some(self.push_insn(block, Insn::Snapshot { state: Box::new(spilled_state) }))
     }
 
     fn count_not_inlined_cfunc(&mut self, block: BlockId, cme: *const rb_callable_method_entry_t) {
@@ -6780,6 +7079,7 @@ impl Function {
                     Insn::Jump(edge) => [Some(edge), None],
                     Insn::CondBranch { if_true, if_false, .. } => [Some(if_true), Some(if_false)],
                     Insn::CondBranchHasType(insn) => [Some($($borrow)+ insn.if_true), Some($($borrow)+ insn.if_false)],
+                    Insn::CondBranchTest { if_true, if_false, .. } => [Some(if_true), Some(if_false)],
                     _ => [None, None],
                 }.into_iter().flatten()
             };
@@ -6947,15 +7247,6 @@ impl Function {
                         }
                         insn_id
                     }
-                    &Insn::ArrayAset { .. } => {
-                        // TODO: Model this better using separate effects. Aset doesn't change the
-                        // array's flags, but the current effects system lumps flags in with other
-                        // memory writes, so we manually exclude the flags from invalidation for
-                        // now.
-                        let offset = RUBY_OFFSET_RBASIC_FLAGS;
-                        compile_time_heap.retain(|(_, off), _| *off == offset);
-                        insn_id
-                    }
                     &Insn::WriteBarrier { .. } | &Insn::StringCoderange { .. } => {
                         // Both operations may update object flags. We must invalidate cached flag
                         // bits loads until the effect system can model individual fields.
@@ -7058,6 +7349,18 @@ impl Function {
         false
     }
 
+    /// Return true if we can know statically that `left != right`. Return `false` otherwise (if we
+    /// either know they are equal or we don't know).
+    fn is_bit_not_equal(&self, left: InsnId, right: InsnId) -> bool {
+        let left_type = self.type_of(left);
+        let right_type = self.type_of(right);
+        // Don't consider primitive integer width fiddliness for now; only consider Ruby objects.
+        if !left_type.is_subtype(types::RubyValue) || !right_type.is_subtype(types::RubyValue) {
+            return false;
+        }
+        !left_type.could_be(right_type)
+    }
+
     /// Use type information left by `infer_types` to fold away operations that can be evaluated at compile-time.
     ///
     /// It can fold fixnum math, truthiness tests, and branches with constant conditionals.
@@ -7132,8 +7435,12 @@ impl Function {
                         match recv_type.ruby_object() {
                             Some(recv_obj) if recv_obj.is_frozen() => {
                                 let recv_ptr: *const u32 = recv_obj.as_ptr();
-                                let val = unsafe { recv_ptr.byte_add(offset).read() };
-                                self.new_insn(Insn::Const { val: Const::CShape(ShapeId(val)) })
+                                let shape = ShapeId(unsafe { recv_ptr.byte_add(offset).read() });
+                                if unsafe { rb_jit_frozen_obj_ivar_layout_stable_p(recv_obj) } {
+                                    self.new_insn(Insn::Const { val: Const::CShape(shape) })
+                                } else {
+                                    insn_id
+                                }
                             }
                             _ => insn_id,
                         }
@@ -7231,6 +7538,9 @@ impl Function {
                     }
                     &Insn::IsBitEqual { left, right } if self.is_bit_equal(left, right) => {
                         self.new_insn(Insn::Const { val: Const::CBool(true) })
+                    }
+                    &Insn::IsBitEqual { left, right } if self.is_bit_not_equal(left, right) => {
+                        self.new_insn(Insn::Const { val: Const::CBool(false) })
                     }
                     &Insn::FixnumAdd { left, right, .. } => {
                         match (self.type_of(left).fixnum_value(), self.type_of(right).fixnum_value()) {
@@ -7384,9 +7694,11 @@ impl Function {
                         if self.type_of(array).ruby_object_known()
                             && self.type_of(index).is_subtype(types::CInt64) => {
                         let array_obj = self.type_of(array).ruby_object().unwrap();
-                        let mut val = VALUE(0);
+                        let mut val = Qnil;
                         match (array_obj.is_frozen(), self.type_of(index).cint64_value()) {
-                            (true, Some(index)) if unsafe { rb_zjit_array_aref_with_adjusted_index(array_obj, index, &mut val) } => {
+                            (true, Some(index)) => {
+                                // Leaves val as nil when the index is out of bounds.
+                                unsafe { rb_zjit_array_aref_with_adjusted_index(array_obj, index, &mut val); };
                                 self.new_insn(Insn::Const { val: Const::Value(val) })
                             }
                             _ => insn_id,
@@ -7405,14 +7717,27 @@ impl Function {
                             _ => insn_id,
                         }
                     }
-                    &Insn::AdjustBounds { index, .. } => {
+                    &Insn::AdjustBounds { index, length } => {
                         // If index is known nonnegative, then we don't need to adjust bounds.
                         if self.type_of(index).known_nonnegative() {
                             self.make_equal_to(insn_id, index);
                             // Don't bother re-inferring the type of index; we already know it.
                             continue;
                         } else {
-                            insn_id
+                            // index is negative or unknown.
+                            let index_value = self.type_of(index).cint64_value();
+                            let length_value = self.type_of(length).cint64_value();
+                            match (index_value, length_value) {
+                                (Some(index_value), Some(length_value)) => {
+                                    // Neither overflow or underflow is possible. index_value must
+                                    // be negative to reach here, and length_value must be zero or
+                                    // positive. The result of adding them will always be in the
+                                    // range [index_value, length_value), so the result stays within
+                                    // bounds.
+                                    self.new_insn(Insn::Const { val: Const::CInt64(index_value + length_value) })
+                                }
+                                _ => insn_id
+                            }
                         }
                     }
                     &Insn::Test { val } if self.type_of(val).is_known_falsy() => {
@@ -7470,6 +7795,24 @@ impl Function {
                     }
                     Insn::CondBranchHasType(insn) if !self.type_of(insn.val).could_be(insn.expected) => {
                         self.new_insn(Insn::Jump(insn.if_false.clone()))
+                    }
+                    Insn::CondBranchTest { val, .. } if self.type_of(*val).is_subtype(types::Empty) => {
+                        self.new_insn(Insn::Unreachable)
+                    }
+                    &Insn::CondBranchTest { val, ref if_true, .. } if self.type_of(val).is_known_truthy() => {
+                        self.new_insn(Insn::Jump(if_true.clone()))
+                    }
+                    &Insn::CondBranchTest { val, ref if_false, .. } if !self.type_of(val).could_be(types::Truthy) => {
+                        self.new_insn(Insn::Jump(if_false.clone()))
+                    }
+                    &Insn::CondBranchTest { val, ref if_true, ref if_false } => {
+                        // Testing a boxed CBool is the same as branching on the CBool itself.
+                        let (if_true, if_false) = (if_true.clone(), if_false.clone());
+                        if let &Insn::BoxBool { val: bool_val } = self.resolve(val).insn(self) {
+                            self.new_insn(Insn::CondBranch { val: bool_val, if_true, if_false })
+                        } else {
+                            insn_id
+                        }
                     }
                     _ => insn_id,
                 };
@@ -8114,6 +8457,10 @@ impl Function {
                         check_edge(block_id, &insn.if_true)?;
                         check_edge(block_id, &insn.if_false)?;
                     }
+                    Insn::CondBranchTest { if_true, if_false, .. } => {
+                        check_edge(block_id, if_true)?;
+                        check_edge(block_id, if_false)?;
+                    }
                     _ => {}
                 }
 
@@ -8209,6 +8556,10 @@ impl Function {
                     Insn::CondBranchHasType(insn) => {
                         propagate(insn.if_true.target)?;
                         propagate(insn.if_false.target)?;
+                    }
+                    Insn::CondBranchTest { if_true, if_false, .. } => {
+                        propagate(if_true.target)?;
+                        propagate(if_false.target)?;
                     }
                     Insn::Entries { targets } => {
                         for &target in targets {
@@ -8430,11 +8781,9 @@ impl Function {
             // Instructions with String operands
             Insn::StringCopy { val, .. } => self.assert_subtype(insn_id, val, types::StringExact),
             Insn::StringIntern { val, .. } => self.assert_subtype(insn_id, val, types::String),
-            Insn::StringAppend { recv, other, recv_flags, other_flags, .. } => {
+            Insn::StringAppend { recv, other, .. } => {
                 self.assert_subtype(insn_id, recv, types::StringExact)?;
-                self.assert_subtype(insn_id, other, types::String)?;
-                self.assert_subtype(insn_id, recv_flags, types::CUInt64)?;
-                self.assert_subtype(insn_id, other_flags, types::CUInt64)
+                self.assert_subtype(insn_id, other, types::String)
             }
             Insn::StringAppendCodepoint { recv, other, .. } => {
                 self.assert_subtype(insn_id, recv, types::StringExact)?;
@@ -8465,9 +8814,10 @@ impl Function {
                 self.assert_subtype(insn_id, index, types::CInt64)?;
                 self.assert_subtype(insn_id, length, types::CInt64)
             }
-            Insn::ArrayAset { array, index, .. } => {
-                self.assert_subtype(insn_id, array, types::ArrayExact)?;
-                self.assert_subtype(insn_id, index, types::CInt64)
+            Insn::ArrayStore { array, index, val, .. } => {
+                self.assert_subtype(insn_id, array, types::Array)?;
+                self.assert_subtype(insn_id, index, types::CInt64)?;
+                self.assert_subtype(insn_id, val, types::BasicObject)
             }
             Insn::AdjustBounds { index, length } => {
                 self.assert_subtype(insn_id, index, types::CInt64)?;
@@ -8640,6 +8990,7 @@ impl Function {
             }
             Insn::RefineType { .. } => Ok(()),
             Insn::CondBranchHasType(ref insn) => self.assert_subtype(insn_id, insn.val, types::BasicObject),
+            Insn::CondBranchTest { val, .. } => self.assert_subtype(insn_id, val, types::BasicObject),
             Insn::IsBlockParamModified { flags } => self.assert_subtype(insn_id, flags, types::CUInt64),
             // Frame instructions have no output to validate; their operands
             // are validated by the recv+args group (PushLightweightFrame)
@@ -8886,6 +9237,57 @@ impl<'a> std::fmt::Display for FunctionPrinter<'a> {
     }
 }
 
+/// Whether we have to assume `iseq`'s EP is shared with other frames, either because it starts
+/// out escaped or because it has escaped at some point. Locals of such a frame live in EP memory
+/// rather than only in HIR values.
+fn iseq_ep_escaped(iseq: IseqPtr) -> bool {
+    iseq_ep_starts_escaped(iseq) || iseq_seen_ep_escape(iseq)
+}
+
+/// Put the locals that `blockiseq` can access into frame memory before a with-block call, and
+/// return the `Snapshot` that call should use as its deopt state. `exit_id` is returned unchanged
+/// when there is nothing to spill, including when `blockiseq` is null (no literal block).
+fn spill_locals_for_block(
+    fun: &mut Function,
+    profiles: &mut ProfileOracle,
+    block: BlockId,
+    blockiseq: IseqPtr,
+    exit_state: &FrameState,
+    exit_id: InsnId,
+    ep_escaped: bool,
+) -> InsnId {
+    // Local variables of `iseq` that the block `blockiseq` (or any iseq nested within
+    // the block) syntactically read or write.
+    fn block_accessed_local_set(iseq: IseqPtr, blockiseq: IseqPtr, num_locals: usize, ep_escaped: bool) -> LocalSet {
+        let mut accessed = LocalSet::with_capacity(num_locals);
+        if ep_escaped {
+            accessed.insert_all();
+            return accessed;
+        }
+        let outer_variables = unsafe { blockiseq.outer_variables() };
+        for local_idx in 0..num_locals {
+            let id = unsafe { rb_zjit_local_id(iseq, local_idx.try_into().unwrap()) };
+            if outer_variables.local_access(id).is_some() {
+                accessed.insert(local_idx);
+            }
+        }
+        accessed
+    }
+
+    if blockiseq.is_null() {
+        return exit_id;
+    }
+    let spilled = block_accessed_local_set(exit_state.iseq, blockiseq, exit_state.locals.len(), ep_escaped);
+    if let Some(snapshot) = fun.spill_locals(block, exit_state, spilled, ep_escaped) {
+        // Profiles are keyed by `Snapshot`, and only `exit_id` gets entries from `profile_stack()`.
+        // Copy them over so the call can still specialize on its profiled receiver and arguments.
+        profiles.copy_entries(exit_id, snapshot);
+        snapshot
+    } else {
+        exit_id
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FrameState {
     pub iseq: IseqPtr,
@@ -8894,7 +9296,13 @@ pub struct FrameState {
     pub pc: *const VALUE,
 
     stack: Vec<InsnId>,
+
+    /// Values for local variables in `rb_iseq_constant_body::local_table` order.
     locals: Vec<InsnId>,
+    /// The subset of locals that are already in frame memory prior to a safepoint, established by
+    /// [`Function::spill_locals`]. Predominantly used for with-block sends for locals
+    /// syntactically accessed within the block.
+    spilled_locals: LocalSet,
 
     /// `InsnId` of the caller's post-send `Snapshot` for inlined frames; `None`
     /// for non-inlined frames. Stored as an instruction reference rather than
@@ -8907,7 +9315,7 @@ pub struct FrameState {
     /// is depth 0; each level of inlining increments it by one. Codegen uses
     /// this to pick a distinct JITFrame slot per active inlined frame so that
     /// `cfp->jit_return` values do not alias across the shared native stack frame.
-    /// This value's upper bound is the `inline_max_iterations` value.
+    /// This value's upper bound is twice the `inline_max_iterations` value. See [InlineDepth].
     pub depth: InlineDepth,
 }
 
@@ -8915,13 +9323,6 @@ impl FrameState {
     /// Get the YARV instruction index for the current instruction
     pub fn insn_idx(&self) -> YarvInsnIdx {
         self.insn_idx
-    }
-
-    /// Return itself without locals. Useful for side-exiting without spilling locals.
-    fn without_locals(&self) -> Self {
-        let mut state = self.clone();
-        state.locals.clear();
-        state
     }
 
     /// Return itself without stack. Used by leaf calls with GC to reset SP to the base pointer.
@@ -8970,7 +9371,7 @@ pub struct FrameStatePrinter<'a> {
 
 impl FrameState {
     fn new(iseq: IseqPtr) -> FrameState {
-        FrameState { iseq, pc: std::ptr::null::<VALUE>(), insn_idx: 0, stack: vec![], locals: vec![], caller: None, depth: 0 }
+        FrameState { iseq, pc: std::ptr::null::<VALUE>(), insn_idx: 0, stack: vec![], locals: vec![], caller: None, depth: 0, spilled_locals: LocalSet::with_capacity(0) }
     }
 
     /// Construct a `FrameState` for an inlined callee. `caller` is the `InsnId`
@@ -8996,6 +9397,10 @@ impl FrameState {
     /// Iterate over all local variables
     pub fn locals(&self) -> Iter<'_, InsnId> {
         self.locals.iter()
+    }
+
+    pub fn spilled_locals(&self) -> &LocalSet {
+        &self.spilled_locals
     }
 
     /// Push a stack operand
@@ -9089,6 +9494,30 @@ impl Display for FrameStatePrinter<'_> {
     }
 }
 
+/// Return true if a `throw` in an inlined block, with `throw_state` and `epc` just past it, can
+/// become a jump or a Return when the block has [InlinedBlockThrowTargets] for its tag.
+/// Unwinding the block frame must not run an ensure clause.
+fn block_throw_unwinds(iseq: IseqPtr, throw_state: u32, epc: u32) -> bool {
+    throw_state & VM_THROW_NO_ESCAPE_FLAG == 0
+        && !unsafe { rb_zjit_iseq_ensure_covers_p(iseq, epc) }
+}
+
+/// Return true if `pred` is true for a `throw` in `iseq`, given its throw state and the index just past it
+fn iseq_any_throw(iseq: IseqPtr, pred: impl Fn(u32, u32) -> bool) -> bool {
+    let encoded_size = unsafe { rb_iseq_encoded_size(iseq) };
+    let mut insn_idx: u32 = 0;
+    while insn_idx < encoded_size {
+        let pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
+        let opcode = unsafe { rb_iseq_bare_opcode_at_pc(iseq, pc) } as u32;
+        let next_idx = insn_idx + insn_len(opcode as usize);
+        if opcode == YARVINSN_throw && pred(get_arg(pc, 0).as_u32(), next_idx) {
+            return true;
+        }
+        insn_idx = next_idx;
+    }
+    false
+}
+
 /// Get YARV instruction argument
 fn get_arg(pc: *const VALUE, arg_idx: isize) -> VALUE {
     unsafe { *(pc.offset(arg_idx + 1)) }
@@ -9172,12 +9601,7 @@ fn num_locals(iseq: *const rb_iseq_t) -> usize {
 /// callee does not accept any keywords.
 fn callee_kw_num(iseq: *const rb_iseq_t) -> usize {
     if unsafe { rb_get_iseq_flags_has_kw(iseq) } {
-        let keyword = unsafe { rb_get_iseq_body_param_keyword(iseq) };
-        if keyword.is_null() {
-            0
-        } else {
-            unsafe { (*keyword).num as usize }
-        }
+        unsafe { rb_get_iseq_body_param_kw_num(iseq) as usize }
     } else {
         0
     }
@@ -9190,12 +9614,7 @@ fn callee_kw_bits_local_idx(iseq: *const rb_iseq_t) -> Option<usize> {
         return None;
     }
 
-    let keyword = unsafe { rb_get_iseq_body_param_keyword(iseq) };
-    if keyword.is_null() {
-        return None;
-    }
-
-    Some(unsafe { (*keyword).bits_start } as usize)
+    Some(unsafe { rb_get_iseq_body_param_kw_bits_start(iseq) } as usize)
 }
 
 /// If we can't handle the type of send (yet), bail out.
@@ -9275,6 +9694,14 @@ impl ProfileOracle {
         for (snapshot, entries) in &callee.types {
             self.types.entry(*snapshot).or_default().extend(entries.iter().cloned());
         }
+    }
+
+    /// Copy every profile entry recorded for the `src` Snapshot to the `dst` Snapshot. Used when
+    /// an instruction gets a fresh Snapshot for reasons unrelated to profiling, e.g. to carry a
+    /// spilled-local set (see `spill_locals_for_block`).
+    fn copy_entries(&mut self, src: InsnId, dst: InsnId) {
+        let Some(entries) = self.types.get(&src).cloned() else { return };
+        self.types.entry(dst).or_default().extend(entries);
     }
 
     /// Copy the profile entries recorded for the `src` Snapshot to the `dst` Snapshot, excluding
@@ -9361,6 +9788,8 @@ enum AddIseqMode {
         jit_entry_idx: usize,
         /// The block the caller passed to this frame, if any.
         block: Option<BlockHandler>,
+        /// For an inlined block, where `break` and non-local `return` can go.
+        throw_targets: Option<InlinedBlockThrowTargets>,
     },
 }
 
@@ -9423,6 +9852,8 @@ fn add_iseq_to_hir(
     mode: AddIseqMode,
 ) -> Result<AddIseqResult, ParseError> {
     let payload = get_or_create_iseq_payload(iseq);
+    // An ISEQ that is bound to a cref again may run with another cref than the recorded one
+    let cref = ZJITState::get_invariants().iseq_cref(iseq).filter(|_| !unsafe { rb_zjit_iseq_cref_rebound_p(iseq) });
     let mut profiles = ProfileOracle::new();
 
     // Build the initial FrameState for a block being translated. In inlined
@@ -9450,7 +9881,7 @@ fn add_iseq_to_hir(
         AddIseqMode::Standalone => 0,
         AddIseqMode::Inlined { jit_entry_idx, .. } => jit_entry_idx,
     };
-    let jit_entry_insns = unsafe { iseq.params() }.opt_table_slice()
+    let jit_entry_insns = unsafe { iseq.opt_table_slice() }
         .get(jit_entry_start..)
         .expect("JIT entry index must be within the callee opt table")
         .iter().copied().map(VALUE::as_u32).collect::<Vec<_>>();
@@ -9572,7 +10003,7 @@ fn add_iseq_to_hir(
             // We add NoTracePoint patch points before every instruction that could be affected by TracePoint.
             // This ensures that if TracePoint is enabled, we can exit the generated code as fast as possible.
             unsafe extern "C" {
-                fn rb_iseq_event_flags(iseq: IseqPtr, pos: usize) -> rb_event_flag_t;
+                fn rb_iseq_events(iseq: IseqPtr, pos: usize) -> rb_iseq_events_t;
             }
             let exit_id = fun.push_insn(block, Insn::Snapshot { state: Box::new(exit_state.clone()) });
 
@@ -9587,38 +10018,14 @@ fn add_iseq_to_hir(
             } else if opcode == YARVINSN_definedivar || opcode == YARVINSN_trace_definedivar {
                 profiles.profile_self(exit_id, &exit_state, self_param);
             } else if opcode == YARVINSN_invokeblock || opcode == YARVINSN_trace_invokeblock {
-                if get_option!(stats) {
-                    let iseq_insn_idx = exit_state.insn_idx;
-                    if let Some(operand_types) = payload.profile.get_operand_types(iseq_insn_idx) {
-                        if let [self_type_distribution] = &operand_types[..] {
-                            let summary = TypeDistributionSummary::new(&self_type_distribution);
-                            if summary.is_monomorphic() {
-                                let profiled_type = summary.bucket(0);
-                                if unsafe { rb_IMEMO_TYPE_P(profiled_type.class(), imemo_iseq) == 1 } {
-                                    fun.count(block, Counter::invokeblock_handler_monomorphic_iseq);
-                                } else if profiled_type.flags().is_ifunc_block_handler() {
-                                    fun.count(block, Counter::invokeblock_handler_monomorphic_ifunc);
-                                } else {
-                                    fun.count(block, Counter::invokeblock_handler_monomorphic_other);
-                                }
-                            } else if summary.is_skewed_polymorphic() || summary.is_polymorphic() {
-                                fun.count(block, Counter::invokeblock_handler_polymorphic);
-                            } else if summary.is_skewed_megamorphic() || summary.is_megamorphic() {
-                                fun.count(block, Counter::invokeblock_handler_megamorphic);
-                            } else {
-                                fun.count(block, Counter::invokeblock_handler_no_profiles);
-                            }
-                        } else {
-                            fun.count(block, Counter::invokeblock_handler_no_profiles);
-                        }
-                    }
-                }
-            }
-            else {
+                // Do nothing
+            } else if opcode == YARVINSN_getblockparamproxy || opcode == YARVINSN_trace_getblockparamproxy {
+                // Do nothing
+            } else {
                 profiles.profile_stack(exit_id, &exit_state);
             }
 
-            if unsafe { rb_iseq_event_flags(iseq, insn_idx as usize) } != 0 {
+            if unsafe { rb_iseq_events(iseq, insn_idx as usize) } != 0 {
                 fun.push_insn(block, Insn::PatchPoint { invariant: Invariant::NoTracePoint, state: exit_id });
             }
 
@@ -9637,6 +10044,8 @@ fn add_iseq_to_hir(
                     let value_type = SpecialObjectType::from(get_arg(pc, 0).as_u32());
                     let insn = if value_type == SpecialObjectType::VMCore {
                         Insn::Const { val: Const::Value(unsafe { rb_mRubyVMFrozenCore }) }
+                    } else if value_type == SpecialObjectType::Unset {
+                        Insn::Const { val: Const::Value(unsafe { rb_builtin_unset }) }
                     } else {
                         Insn::PutSpecialObject { value_type, state: exit_id }
                     };
@@ -9852,9 +10261,11 @@ fn add_iseq_to_hir(
                         // Similar to gen_is_block_given
                         Insn::Const { val: Const::Value(Qnil) }
                     } else {
-                        if op_type == DEFINED_YIELD && matches!(mode, AddIseqMode::Inlined { .. }) {
+                        if op_type == DEFINED_YIELD && local_iseq == iseq && matches!(mode, AddIseqMode::Inlined { .. }) {
                             // If we are inlining a method that has a block (literal blockiseq or
                             // a &proc argument), we can fold Defined(DEFINED_YIELD).
+                            // This doesn't apply to inlined blocks (local_iseq != iseq), whose `yield` goes to the
+                            // block of the enclosing method frame instead of a block passed to the inlined frame.
                             let has_block = matches!(mode, AddIseqMode::Inlined { block: Some(_), .. });
                             if has_block {
                                 Insn::Const { val: Const::Value(pushval) }
@@ -9964,7 +10375,7 @@ fn add_iseq_to_hir(
                     // When a keyword is unspecified past index 32, a hash will be used instead.
                     // This can only happen in iseqs taking more than 32 keywords.
                     // In this case, we side exit to the interpreter.
-                    if unsafe {(*rb_get_iseq_body_param_keyword(iseq)).num >= VM_KW_SPECIFIED_BITS_MAX.try_into().unwrap()} {
+                    if unsafe { rb_get_iseq_body_param_kw_num(iseq) >= VM_KW_SPECIFIED_BITS_MAX.try_into().unwrap() } {
                         fun.push_insn(block, Insn::SideExit { state: exit_id, reason: Box::new(SideExitReason::TooManyKeywordParameters), recompile: None });
                         break;
                     }
@@ -9996,7 +10407,7 @@ fn add_iseq_to_hir(
                 }
                 YARVINSN_opt_getconstant_path => {
                     let ic: *const iseq_inline_constant_cache = get_arg(pc, 0).as_ptr();
-                    let idlist: *const ID = unsafe { (*ic).segments };
+                    let const_path = unsafe { (*ic).const_path };
                     let ice = unsafe { (*ic).entry };
                     let can_fold = !ice.is_null()
                         && unsafe { (*ice).ic_cref }.is_null()
@@ -10004,7 +10415,7 @@ fn add_iseq_to_hir(
                     let result = if can_fold {
                         // Invalidate output code on any constant writes associated with constants
                         // referenced after the PatchPoint.
-                        fun.push_insn(block, Insn::PatchPoint { invariant: Invariant::StableConstantNames { idlist }, state: exit_id });
+                        fun.push_insn(block, Insn::PatchPoint { invariant: Invariant::StableConstantNames { const_path, cref }, state: exit_id });
                         fun.push_insn(block, Insn::Const { val: Const::Value(unsafe { (*ice).value }) })
                     } else {
                         fun.push_insn(block, Insn::GetConstantPath { ic, state: exit_id })
@@ -10013,17 +10424,11 @@ fn add_iseq_to_hir(
 
                     // Check for `::RubyVM::ZJIT` for directives
                     unsafe {
-                        let mut current_segment = (*ic).segments;
-                        let mut segments = [ID(0); 4 /* expected segment length */];
-                        for segment in segments.iter_mut() {
-                            *segment = current_segment.read();
-                            if *segment == ID(0) {
-                                break;
-                            }
-                            current_segment = current_segment.add(1);
+                        let mut segments = [ID(0); 3 /* expected segment length */];
+                        for (segment, id) in segments.iter_mut().zip(const_path_ids(const_path)) {
+                            *segment = id;
                         }
-                        if [ID!(NULL), ID!(RubyVM), ID!(ZJIT), ID(0)] == segments {
-                            debug_assert_ne!(ID!(NULL), ID(0));
+                        if const_path_absolute_p(const_path) && [ID!(RubyVM), ID!(ZJIT), ID(0)] == segments {
                             let ruby_vm_mod = rb_const_lookup(rb_cObject, ID!(RubyVM));
                             if !ruby_vm_mod.is_null() && (*ruby_vm_mod).value == rb_cRubyVM {
                                 let zjit_module = VALUE(state::ZJIT_MODULE.load(Ordering::Relaxed));
@@ -10037,11 +10442,10 @@ fn add_iseq_to_hir(
                 }
                 YARVINSN_once => {
                     let iseq: *const rb_iseq_t = get_arg(pc, 0).as_ptr();
-                    let ise: *mut iseq_inline_storage_entry = get_arg(pc, 1).as_mut_ptr();
+                    let once_storage: VALUE = get_arg(pc, 1);
                     debug_assert!(!iseq.is_null());
-                    debug_assert!(!ise.is_null());
                     let mut value = Qnil;
-                    if unsafe { rb_vm_once_done_value(ise, &mut value) } {
+                    if unsafe { rb_vm_once_done_value(once_storage, &mut value) } {
                         let val = fun.push_insn(block, Insn::Const { val: Const::Value(value) });
                         state.stack_push(val);
                     } else {
@@ -10055,7 +10459,6 @@ fn add_iseq_to_hir(
                         fun.push_insn(block, Insn::CheckInterrupts { state: exit_id });
                     }
                     let val = state.stack_pop()?;
-                    let test_id = fun.push_insn(block, Insn::Test { val });
                     let target_idx = insn_idx_at_offset(insn_idx, offset);
                     let target = insn_idx_to_block[&target_idx];
                     let nil_false_type = types::Falsy;
@@ -10064,8 +10467,8 @@ fn add_iseq_to_hir(
                     iffalse_state.replace(val, nil_false);
                     let fall_through = fun.new_block(insn_idx);
 
-                    fun.push_insn(block, Insn::CondBranch {
-                        val: test_id,
+                    fun.push_insn(block, Insn::CondBranchTest {
+                        val,
                         if_true: BranchEdge { target: fall_through, args: vec![] },
                         if_false: BranchEdge { target, args: iffalse_state.as_args(self_param) }
                     });
@@ -10083,7 +10486,6 @@ fn add_iseq_to_hir(
                         fun.push_insn(block, Insn::CheckInterrupts { state: exit_id });
                     }
                     let val = state.stack_pop()?;
-                    let test_id = fun.push_insn(block, Insn::Test { val });
                     let target_idx = insn_idx_at_offset(insn_idx, offset);
                     let target = insn_idx_to_block[&target_idx];
                     let not_nil_false_type = types::Truthy;
@@ -10093,8 +10495,8 @@ fn add_iseq_to_hir(
 
                     let fall_through = fun.new_block(insn_idx);
 
-                    fun.push_insn(block, Insn::CondBranch {
-                        val: test_id,
+                    fun.push_insn(block, Insn::CondBranchTest {
+                        val,
                         if_true: BranchEdge { target, args: iftrue_state.as_args(self_param) },
                         if_false: BranchEdge { target: fall_through, args: vec![] }
                     });
@@ -10450,29 +10852,6 @@ fn add_iseq_to_hir(
                         n -= 1;
                     }
                 }
-                YARVINSN_opt_neq => {
-                    // NB: opt_neq has two cd; get_arg(0) is for eq and get_arg(1) is for neq
-                    let cd: *const rb_call_data = get_arg(pc, 1).as_ptr();
-                    let call_info = unsafe { (*cd).ci };
-                    let flags = unsafe { rb_vm_ci_flag(call_info) };
-                    if let Err(call_type) = unhandled_call_type(flags) {
-                        // Can't handle the call type; side-exit into the interpreter
-                        fun.push_insn(block, Insn::SideExit { state: exit_id, reason: Box::new(SideExitReason::UnhandledCallType(call_type)), recompile: None });
-                        break;  // End the block
-                    }
-                    let argc = crate::profile::num_arguments_on_stack(cd);
-                    assert_eq!(flags & VM_CALL_ARGS_BLOCKARG, 0);
-
-                    // Side-exit send fallbacks while tracing to avoid FLAG_FINISH breaking throw TAG_RETURN semantics
-                    if unsafe { rb_zjit_iseq_tracing_currently_enabled() } {
-                        fun.push_insn(block, Insn::SideExit { state: exit_id, reason: Box::new(SideExitReason::SendWhileTracing), recompile: None });
-                        break;
-                    }
-                    let args = state.stack_pop_n(argc)?;
-                    let recv = state.stack_pop()?;
-                    let send = fun.push_insn(block, Insn::Send { recv, cd, block: None, args, caller_splat_length: None, state: exit_id, reason: Uncategorized(opcode.into()) });
-                    state.stack_push(send);
-                }
                 YARVINSN_opt_hash_freeze => {
                     let klass = HASH_REDEFINED_OP_FLAG;
                     let bop = BOP_FREEZE;
@@ -10521,7 +10900,35 @@ fn add_iseq_to_hir(
                     break;  // Don't enqueue the next block as a successor
                 }
                 YARVINSN_throw => {
-                    fun.push_insn(block, Insn::Throw { throw_state: get_arg(pc, 0).as_u32(), val: state.stack_pop()?, state: exit_id });
+                    let throw_state = get_arg(pc, 0).as_u32();
+                    let val = state.stack_pop()?;
+                    // In an inlined block, turn a `throw` into a jump or a Return if the frames it
+                    // unwinds are part of this function. See inlined_block_throw_targets.
+                    if let AddIseqMode::Inlined { throw_targets: Some(targets), .. } = mode {
+                        // `insn_idx` is already past the throw
+                        let can_unwind = block_throw_unwinds(iseq, throw_state, insn_idx);
+                        match (throw_state & VM_THROW_STATE_MASK, targets.break_target) {
+                            (RUBY_TAG_BREAK, Some(break_target)) if can_unwind => {
+                                // Pop the block frame and jump to the yielder's return block, which pops the
+                                // yielder frame as its `leave` would, with the `break` value as its result.
+                                incr_counter!(inline_throw_count);
+                                fun.push_insn(block, targets.block_pop.insn()); // PopInlineFrame
+                                fun.push_insn(block, Insn::Jump(BranchEdge { target: break_target, args: vec![val] }));
+                                break;  // Don't enqueue the next block as a successor
+                            }
+                            (RUBY_TAG_RETURN, _) if targets.can_return && can_unwind => {
+                                // Pop the block frame and the yielder frame, then return from the block's
+                                // local frame, which is the frame of the ISEQ that this function compiles.
+                                incr_counter!(inline_throw_count);
+                                fun.push_insn(block, targets.block_pop.insn()); // PopInlineFrame
+                                fun.push_insn(block, targets.yielder_pop.insn()); // PopInlineFrame
+                                fun.push_insn(block, Insn::Return { val });
+                                break;  // Don't enqueue the next block as a successor
+                            }
+                            _ => {}
+                        }
+                    }
+                    fun.push_insn(block, Insn::Throw { throw_state, val, state: exit_id });
                     break;  // Don't enqueue the next block as a successor
                 }
 
@@ -10536,6 +10943,7 @@ fn add_iseq_to_hir(
                 YARVINSN_opt_div |
                 YARVINSN_opt_mod |
                 YARVINSN_opt_eq |
+                YARVINSN_opt_neq |
                 YARVINSN_opt_lt |
                 YARVINSN_opt_le |
                 YARVINSN_opt_gt |
@@ -10552,7 +10960,9 @@ fn add_iseq_to_hir(
                 YARVINSN_opt_not |
                 YARVINSN_opt_regexpmatch2 |
                 YARVINSN_opt_send_without_block => {
-                    let cd: *const rb_call_data = get_arg(pc, 0).as_ptr();
+                    // NB: opt_neq has two cd; get_arg(0) is for eq and get_arg(1) is for neq
+                    let cd_idx = if opcode == YARVINSN_opt_neq { 1 } else { 0 };
+                    let cd: *const rb_call_data = get_arg(pc, cd_idx).as_ptr();
                     let call_info = unsafe { (*cd).ci };
                     let flags = unsafe { rb_vm_ci_flag(call_info) };
                     if let Err(call_type) = unhandled_call_type(flags) {
@@ -10701,6 +11111,8 @@ fn add_iseq_to_hir(
                     };
                     let lengths = fun.caller_splat_lengths(call_info, recv, exit_id, &profiles);
                     let caller_splat_length = if lengths.len() == 1 { Some(lengths[0]) } else { None };
+                    // Spill once for all arms in the polymorphic dispatch tree
+                    let send_state = spill_locals_for_block(fun, &mut profiles, block, blockiseq, &exit_state, exit_id, ep_escaped);
                     if let Some(summary) = fun.polymorphic_summary(&profiles, recv, exit_id) {
                         let join_block = fun.new_block(insn_idx);
                         let join_param = fun.push_insn(join_block, Insn::Param);
@@ -10718,7 +11130,7 @@ fn add_iseq_to_hir(
                             // reusing exit_id so type specialization resolves the receiver from
                             // its refined, exact type instead of the polymorphic profile that is
                             // keyed at exit_id.
-                            let snapshot = fun.push_insn(iftrue_block, Insn::Snapshot { state: Box::new(exit_state.clone()) });
+                            let snapshot = fun.push_insn(iftrue_block, Insn::Snapshot { state: Box::new(fun.frame_state(send_state)) });
                             // Keep the other operands' profile entries visible at the fresh
                             // Snapshot so the specialized send can still see argument profiles
                             // (e.g. Array#[] needs a Fixnum-profiled index to be inlined). The
@@ -10736,14 +11148,14 @@ fn add_iseq_to_hir(
                         }
                         // In the fallthrough case, do a generic interpreter send and then join.
                         let reason = SendPolymorphicFallback;
-                        let send = fun.push_insn(block, Insn::Send { recv, cd, block: block_handler, args, caller_splat_length, state: exit_id, reason });
+                        let send = fun.push_insn(block, Insn::Send { recv, cd, block: block_handler, args, caller_splat_length, state: send_state, reason });
                         fun.push_insn(block, Insn::Jump(BranchEdge { target: join_block, args: vec![send] }));
                         state.stack_push(join_param);
                         // Continue compilation from the join block at the next instruction.
                         block = join_block;
                     } else {
                         // Maybe monomorphic; handled in type_specialize
-                        let send = fun.push_insn(block, Insn::Send { recv, cd, block: block_handler, args, caller_splat_length, state: exit_id, reason: Uncategorized(opcode.into()) });
+                        let send = fun.push_insn(block, Insn::Send { recv, cd, block: block_handler, args, caller_splat_length, state: send_state, reason: Uncategorized(opcode.into()) });
                         state.stack_push(send);
                     }
 
@@ -10772,7 +11184,9 @@ fn add_iseq_to_hir(
 
                     let args = state.stack_pop_n(argc as usize + usize::from(forwarding))?;
                     let recv = state.stack_pop()?;
-                    let send_forward = fun.push_insn(block, Insn::SendForward { recv, cd, blockiseq, args, state: exit_id, reason: SendForwardNotSpecialized });
+                    // Put locals accessed by the block into frame memory before the call.
+                    let send_state = spill_locals_for_block(fun, &mut profiles, block, blockiseq, &exit_state, exit_id, ep_escaped);
+                    let send_forward = fun.push_insn(block, Insn::SendForward { recv, cd, blockiseq, args, state: send_state, reason: SendForwardNotSpecialized });
                     state.stack_push(send_forward);
 
                     if !blockiseq.is_null() {
@@ -10797,7 +11211,9 @@ fn add_iseq_to_hir(
                     let args = state.stack_pop_n(crate::profile::num_arguments_on_stack(cd))?;
                     let recv = state.stack_pop()?;
                     let blockiseq: IseqPtr = get_arg(pc, 1).as_ptr();
-                    let result = fun.push_insn(block, Insn::InvokeSuper { recv, cd, blockiseq, args, state: exit_id, reason: Uncategorized(opcode.into()) });
+                    // Put locals accessed by the block into frame memory before the call.
+                    let send_state = spill_locals_for_block(fun, &mut profiles, block, blockiseq, &exit_state, exit_id, ep_escaped);
+                    let result = fun.push_insn(block, Insn::InvokeSuper { recv, cd, blockiseq, args, state: send_state, reason: Uncategorized(opcode.into()) });
                     state.stack_push(result);
 
                     if !blockiseq.is_null() {
@@ -10824,7 +11240,9 @@ fn add_iseq_to_hir(
                     let argc = unsafe { vm_ci_argc((*cd).ci) };
                     let args = state.stack_pop_n(argc as usize + usize::from(forwarding))?;
                     let recv = state.stack_pop()?;
-                    let result = fun.push_insn(block, Insn::InvokeSuperForward { recv, cd, blockiseq, args, state: exit_id, reason: InvokeSuperForwardNotSpecialized });
+                    // Put locals accessed by the block into frame memory before the call.
+                    let send_state = spill_locals_for_block(fun, &mut profiles, block, blockiseq, &exit_state, exit_id, ep_escaped);
+                    let result = fun.push_insn(block, Insn::InvokeSuperForward { recv, cd, blockiseq, args, state: send_state, reason: InvokeSuperForwardNotSpecialized });
                     state.stack_push(result);
 
                     if !blockiseq.is_null() {
@@ -10876,7 +11294,7 @@ fn add_iseq_to_hir(
                                 let obj = profiled_type.class();
                                 if unsafe { rb_IMEMO_TYPE_P(obj, imemo_iseq) == 1 } {
                                     let iseq = obj.as_iseq();
-                                    match can_direct_invoke_block_iseq(iseq, args.len()) {
+                                    match can_direct_invoke_block_iseq(iseq, args.len(), false) {
                                         // Push an ISEQ that can be dispatched directly, deduplicating direct_iseqs.
                                         Ok(()) => if !direct_iseqs.contains(&iseq) {
                                             direct_iseqs.push(iseq);
@@ -10890,14 +11308,16 @@ fn add_iseq_to_hir(
 
                     let inlined_known_block = if let AddIseqMode::Inlined { block: Some(BlockHandler::BlockIseq(bi)), .. } = mode {
                         if can_direct_invoke_block(flags)
-                            // Only methods are inlined today, so exit_state.iseq is always a method iseq and this is
+                            // `blockiseq` is only set for inlined methods, so exit_state.iseq is a method iseq and this is
                             // always 0. That matters because the emit below is guard-free and bakes in both level 0
                             // and *this* frame's block (bi) — sound only when the yield resolves to this exact frame.
-                            // TODO: if block iseqs become inlinable, a yield here could resolve to an ancestor frame
-                            // (level > 0). To stay guard-free we'd bake in get_lvar_level(...) as the level and fetch
+                            // Inlined blocks don't set `blockiseq` since their yield resolves to an ancestor frame (level > 0).
+                            // TODO: To stay guard-free there, we'd bake in get_lvar_level(...) as the level and fetch
                             // that ancestor's blockiseq from the inline caller chain instead of bi.
                             && get_lvar_level(exit_state.iseq) == 0 {
-                            match can_direct_invoke_block_iseq(bi, args.len()) {
+                            // Allow a literal block that may `throw`. Its `break` and non-local `return` unwind the
+                            // frames like the interpreter, and the iterations that don't throw skip the generic dispatch.
+                            match can_direct_invoke_block_iseq(bi, args.len(), true) {
                                 Ok(()) => Some(bi),
                                 Err(reason) => {
                                     fallback_reason = reason;
@@ -11123,7 +11543,7 @@ fn add_iseq_to_hir(
                         if profiled_type.is_string() {
                             // TODO(max): Do we need PatchPoint? We are checking T_STRING-ness.
                             fun.push_insn(block, Insn::PatchPoint { invariant: Invariant::NoSingletonClass { klass: profiled_type.class() }, state: exit_id });
-                            fun.push_insn(block, Insn::GuardType { val: recv, guard_type: types::String, state: exit_id, recompile: None })
+                            fun.guard_type_recompile(block, recv, types::String, exit_id, Recompile)
                         } else if let Some(str) = fun.try_objtostring_cfunc(block, recv, profiled_type, cd, exit_id) {
                             str
                         } else {
@@ -11132,7 +11552,7 @@ fn add_iseq_to_hir(
                         }
                     } else {
                         let iftrue_block = fun.new_block(insn_idx);
-                        let iffalse_block = fun.new_block(insn_idx);
+                        let mut iffalse_block = fun.new_block(insn_idx);
                         let join_block = fun.new_block(insn_idx);
                         fun.push_insn(block, Insn::CondBranchHasType(Box::new(CondBranchHasTypeData {
                             val: recv,
@@ -11143,6 +11563,26 @@ fn add_iseq_to_hir(
                         // true block
                         let refined = fun.push_insn(iftrue_block, Insn::RefineType { val: recv, new_type: types::String });
                         fun.push_insn(iftrue_block, Insn::Jump(BranchEdge { target: join_block, args: vec![refined] }));
+                        if let Some(summary) = fun.polymorphic_summary(&profiles, recv, exit_id) {
+                            for (expected, buckets) in polymorphic_arms(&summary) {
+                                if buckets[0].is_string() {
+                                    continue;
+                                }
+                                let arm_block = fun.new_block(insn_idx);
+                                let refined = fun.push_insn(arm_block, Insn::RefineType { val: recv, new_type: expected });
+                                if let Some(str) = fun.try_objtostring_cfunc(arm_block, refined, buckets[0], cd, exit_id) {
+                                    let next_block = fun.new_block(insn_idx);
+                                    fun.push_insn(iffalse_block, Insn::CondBranchHasType(Box::new(CondBranchHasTypeData {
+                                        val: recv,
+                                        expected,
+                                        if_true: BranchEdge { target: arm_block, args: vec![] },
+                                        if_false: BranchEdge { target: next_block, args: vec![] }
+                                    })));
+                                    fun.push_insn(arm_block, Insn::Jump(BranchEdge { target: join_block, args: vec![str] }));
+                                    iffalse_block = next_block;
+                                }
+                            }
+                        }
                         // false block
                         let refined = fun.push_insn(iffalse_block, Insn::RefineType { val: recv, new_type: types::NotString });
                         let send = fun.push_insn(iffalse_block, Insn::Send { recv: refined, cd, block: None, args: vec![], caller_splat_length: None, state: exit_id, reason: ObjToStringNotString });
@@ -11370,7 +11810,7 @@ fn compile_entry_state(fun: &mut Function) -> (InsnId, FrameState) {
     let iseq = fun.iseq;
     let params = unsafe { iseq.params() };
     let param_size = params.size.to_usize();
-    let rest_param_idx = iseq_rest_param_idx(params);
+    let rest_param_idx = iseq_rest_param_idx(&params);
 
     let self_param = fun.load_self(entry_block);
     let mut entry_state = FrameState::new(iseq);
@@ -11432,18 +11872,6 @@ fn compile_jit_entry_state(fun: &mut Function, jit_entry_block: BlockId, jit_ent
     // don't compile JIT entries for ISEQ_TYPE_MAIN/ISEQ_TYPE_EVAL.
     let seen_ep_escape = iseq_seen_ep_escape(iseq);
 
-    // If the iseq has keyword parameters, the keyword bits local will be appended to the local table.
-    let kw_bits_idx: Option<usize> = if unsafe { rb_get_iseq_flags_has_kw(iseq) } {
-        let keyword = unsafe { rb_get_iseq_body_param_keyword(iseq) };
-        if !keyword.is_null() {
-            Some(unsafe { (*keyword).bits_start } as usize)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
     let mut arg_idx: u32 = 0;
     // For `def` methods on classes that can only produce heap (non-immediate)
     // instances, `self` is a HeapBasicObject. See `iseq_self_is_heap_object`.
@@ -11456,23 +11884,6 @@ fn compile_jit_entry_state(fun: &mut Function, jit_entry_block: BlockId, jit_ent
         let local = if (lead_num + passed_opt_num..lead_num + opt_num).contains(&local_idx) {
             // Omitted optionals are locals, so they start as nils before their code run
             fun.push_insn(jit_entry_block, Insn::Const { val: Const::Value(Qnil) })
-        } else if Some(local_idx) == kw_bits_idx {
-            // Read the kw_bits value written by the caller to the callee frame.
-            // This tells us which optional keywords were NOT provided and need their defaults evaluated.
-            // Note: The caller writes kw_bits to memory via gen_send_iseq_direct but does NOT pass it
-            // as a C argument, so we must read it from EP memory rather than Param.
-            let ep_offset = local_idx_to_ep_offset(iseq, local_idx);
-            let ep_offset_u32 = u32::try_from(ep_offset)
-                .unwrap_or_else(|_| panic!("Could not convert ep_offset {ep_offset} to u32"));
-            let ep = *ep.get_or_insert_with(|| fun.get_ep(jit_entry_block, 0));
-            fun.get_local_from_ep(
-                jit_entry_block,
-                iseq,
-                ep,
-                ep_offset_u32,
-                0,
-                types::BasicObject,
-            )
         } else if local_idx < param_size {
             let id = unsafe { rb_zjit_local_id(iseq, local_idx.try_into().unwrap()) };
             let local = fun.push_insn(jit_entry_block, Insn::LoadArg { idx: arg_idx, id: id.into(), val_type: types::BasicObject });

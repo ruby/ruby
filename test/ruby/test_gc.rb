@@ -370,6 +370,101 @@ class TestGc < Test::Unit::TestCase
     RUBY
   end
 
+  def test_frees_do_not_delay_the_next_malloc_gc
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'stress' if GC.stress
+
+    env = {
+      "RUBY_GC_MALLOC_LIMIT" => "16777216",
+      "RUBY_GC_MALLOC_LIMIT_MAX" => "16777216",
+    }
+    assert_separately([env, "-W0"], __FILE__, __LINE__, <<~'RUBY', timeout: 60)
+      buffers = Array.new(64) { "x" * (1 << 20) }
+      GC.start
+      buffers.each(&:clear)
+      count = GC.count
+      64.times { "y" * (1 << 20) }
+      assert_operator GC.count - count, :>=, 2
+    RUBY
+  end
+
+  def test_unfinished_lazy_sweep_does_not_delay_the_next_malloc_gc
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'stress' if GC.stress
+    omit 'needs lazy sweep' unless GC::OPTS.include?('GC_ENABLE_LAZY_SWEEP')
+
+    env = {
+      "RUBY_GC_MALLOC_LIMIT" => "16777216",
+      "RUBY_GC_MALLOC_LIMIT_MAX" => "16777216",
+    }
+    assert_separately([env, "-W0"], __FILE__, __LINE__, <<~'RUBY', timeout: 60)
+      strings = Array.new(20_000) { String.new(capacity: 4096) }
+      kept = strings.each_slice(2).map(&:first)
+      strings = nil
+      GC.start
+      count = GC.count
+      256.times { String.new(capacity: 1 << 20) << "x" }
+      assert_operator GC.count - count, :>=, 12
+      assert_equal 10_000, kept.length
+    RUBY
+  end
+
+  def test_freed_buffers_do_not_count_as_malloc_increase
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'stress' if GC.stress
+    omit 'needs lazy sweep' unless GC::OPTS.include?('GC_ENABLE_LAZY_SWEEP')
+
+    env = {
+      "RUBY_GC_MALLOC_LIMIT" => "16777216",
+      "RUBY_GC_MALLOC_LIMIT_MAX" => "16777216",
+    }
+    assert_separately([env, "-W0"], __FILE__, __LINE__, <<~'RUBY', timeout: 60)
+      objects = Array.new(400_000) { Object.new }
+      kept = objects.each_slice(2).map(&:first)
+      objects = nil
+      GC.start
+      GC::Profiler.enable
+      10_000.times do |i|
+        String.new(capacity: 1 << 20).clear
+        50.times { [i] }
+      end
+      malloc_gcs = GC::Profiler.raw_data.count { |row| row[:GC_FLAGS][:gc_by] == :malloc }
+      GC::Profiler.disable
+      assert_equal 0, malloc_gcs
+      assert_equal 200_000, kept.length
+    RUBY
+  end
+
+  def test_frees_during_lazy_sweep_do_not_cancel_later_allocations
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'stress' if GC.stress
+    omit 'needs lazy sweep' unless GC::OPTS.include?('GC_ENABLE_LAZY_SWEEP')
+
+    env = {
+      "RUBY_GC_MALLOC_LIMIT" => "16777216",
+      "RUBY_GC_MALLOC_LIMIT_MAX" => "16777216",
+    }
+    assert_separately([env, "-W0"], __FILE__, __LINE__, <<~'RUBY', timeout: 60)
+      buffers = Array.new(64) { "x" * (1 << 20) }
+      GC.start
+      kept = []
+      200_000.times { |i| object = Object.new; kept << object if i.even? }
+      count = GC.count
+      1_000_000.times do
+        Object.new
+        break if GC.count != count && GC.latest_gc_info(:state) == :sweeping
+      end
+      assert_equal :sweeping, GC.latest_gc_info(:state)
+
+      buffers.each(&:clear)
+      count = GC.count
+      big = "y" * (48 << 20)
+      assert_operator GC.count - count, :>=, 1
+      assert_equal 48 << 20, big.bytesize
+      assert_equal 100_000, kept.length
+    RUBY
+  end
+
   def test_stat_heap
     omit 'stress' if GC.stress
 
@@ -476,6 +571,34 @@ class TestGc < Test::Unit::TestCase
       stat = GC.stat(process: true)
       assert_operator stat[:page_pool_discarded_pages], :<=, stat[:page_pool_total_pages]
       assert_operator stat[:page_pool_arenas], :>=, 0 # arenas is always 0 if doesn't have mmap
+    RUBY
+  end
+
+  def test_page_pool_reclaim_during_minor_gc
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'needs the mmap page pool' if GC.stat(:page_pool_arenas, process: true) == 0
+
+    # Reclaim used to run only after majors, so with majors disabled pages freed
+    # by minors were never madvised or unmapped.
+    assert_separately(["-W0"], __FILE__, __LINE__, <<~RUBY, timeout: 60)
+      GC.config(rgengc_allow_full_mark: false)
+
+      before = {}
+      GC.disable
+      ary = 600_000.times.map { "x" * 40 }
+      ary = nil
+      GC.stat(before, process: true)
+      GC.enable
+
+      # Only one: it sets need_major_by, and an explicit GC.start re-allows majors.
+      GC.start(full_mark: false, immediate_sweep: true)
+      after = GC.stat(process: true)
+
+      assert_equal before[:major_gc_count], after[:major_gc_count]
+      assert(after[:page_pool_discarded_pages] > before[:page_pool_discarded_pages] ||
+             after[:page_pool_arenas_freed] > before[:page_pool_arenas_freed],
+             "the minor GC did not reclaim pool pages: before=\#{before.slice(:page_pool_discarded_pages, :page_pool_arenas_freed)} " \\
+             "after=\#{after.slice(:page_pool_discarded_pages, :page_pool_arenas_freed)}")
     RUBY
   end
 
@@ -1084,6 +1207,20 @@ class TestGc < Test::Unit::TestCase
 
   def test_gc_stress_at_startup
     assert_in_out_err([{"RUBY_DEBUG"=>"gc_stress"}], '', [], [], '[Bug #15784]', success: true, timeout: 120)
+  end
+
+  def test_gc_stress_converts_objects_to_true
+    stress = nil
+    original_gc_stress = GC.stress
+
+    begin
+      GC.stress = Object.new
+      stress = GC.stress
+    ensure
+      GC.stress = original_gc_stress
+    end
+
+    assert_equal(true, stress)
   end
 
   def test_gc_disabled_start

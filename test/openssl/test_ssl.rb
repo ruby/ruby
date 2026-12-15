@@ -4,17 +4,6 @@ require_relative "utils"
 if defined?(OpenSSL::SSL)
 
 class OpenSSL::TestSSL < OpenSSL::SSLTestCase
-  def test_bad_socket
-    bad_socket = Struct.new(:sync).new
-    assert_raise TypeError do
-      socket = OpenSSL::SSL::SSLSocket.new bad_socket
-      # if the socket is not a T_FILE, `connect` will segv because it tries
-      # to get the underlying file descriptor but the API it calls assumes
-      # the object type is T_FILE
-      socket.connect
-    end
-  end
-
   def test_ctx_setup
     ctx = OpenSSL::SSL::SSLContext.new
     assert_equal true, ctx.setup
@@ -188,42 +177,48 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
 
   def test_connect_timeout
     timeout_error = defined?(IO::TimeoutError) ? IO::TimeoutError : IOError
-    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    # The server answers ClientHello but never finishes the handshake
     server_proc = proc do |sock|
-      # TLS 1.2 handshake takes 2 round trips
       ctx = make_server_context
       ctx.max_version = OpenSSL::SSL::TLS1_2_VERSION
       ssl = OpenSSL::SSL::SSLSocket.new(sock, ctx)
+      sock.wait_readable
+      assert_equal(:wait_readable, ssl.accept_nonblock(exception: false))
+      sock.read
+    rescue OpenSSL::SSL::SSLError, SystemCallError
+    end
+    start_server_proc(server_proc) do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      sock.setsockopt(:TCP, :NODELAY, 1)
+      ssl = OpenSSL::SSL::SSLSocket.new(sock)
+      assert_raise(timeout_error) { ssl.connect(timeout: 0.1) }
+    ensure
+      sock&.close
+    end
 
+    # TLS 1.2 handshake takes 2 round trips, each delayed by the server
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    server_proc = proc do |sock|
+      ctx = make_server_context
+      ctx.max_version = OpenSSL::SSL::TLS1_2_VERSION
+      ssl = OpenSSL::SSL::SSLSocket.new(sock, ctx)
       sleep 0.05
       assert_equal(:wait_readable, ssl.accept_nonblock(exception: false))
       sleep 0.15
-      assert_same(ssl, ssl.accept_nonblock(exception: false))
-
+      ssl.accept
       readwrite_loop(ssl)
     rescue OpenSSL::SSL::SSLError, SystemCallError
     end
     start_server_proc(server_proc) do |port|
-      th = []
-      th << Thread.new do
-        sock = TCPSocket.new("127.0.0.1", port)
-        sock.setsockopt(:TCP, :NODELAY, 1)
-        ssl = OpenSSL::SSL::SSLSocket.new(sock)
-        assert_raise(timeout_error) { ssl.connect(timeout: 0.1) }
-      ensure
-        sock.close
-      end
-      th << Thread.new do
-        sock = TCPSocket.new("127.0.0.1", port)
-        sock.setsockopt(:TCP, :NODELAY, 1)
-        ssl = OpenSSL::SSL::SSLSocket.new(sock)
-        ssl.connect(timeout: 1)
-        taken = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
-        assert_operator(taken, :>=, 0.2)
-      ensure
-        sock.close
-      end
-      assert_join_threads(th)
+      sock = TCPSocket.new("127.0.0.1", port)
+      sock.setsockopt(:TCP, :NODELAY, 1)
+      ssl = OpenSSL::SSL::SSLSocket.new(sock)
+      ssl.connect(timeout: 1)
+      taken = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
+      assert_operator(taken, :>=, 0.2)
+    ensure
+      sock&.close
     end
   end
 
@@ -234,6 +229,200 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
       ssl.connect
       ssl.puts("abc")
       assert_equal("abc\n", ssl.gets)
+    ensure
+      ssl&.close
+      sock&.close
+    end
+  end
+
+  private def make_io_like(sock)
+    klass = Class.new
+    required = %i[
+      read_nonblock
+      write_nonblock
+      wait_readable
+      wait_writable
+      close
+      closed?
+    ]
+    required.each do |name|
+      klass.define_method(name) { |*args, **kwargs|
+        sock.__send__(__method__, *args, **kwargs)
+      }
+    end
+    klass.new
+  end
+
+  def test_io_like
+    start_server do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      obj = make_io_like(sock)
+
+      ssl = OpenSSL::SSL::SSLSocket.new(obj)
+      assert_same(obj, ssl.to_io)
+
+      ssl.connect
+      ssl.puts("abc"); assert_equal("abc\n", ssl.gets)
+    ensure
+      ssl&.close
+      sock&.close
+    end
+  end
+
+  def test_io_like_nested
+    server_proc = proc do |sock|
+      ssl = OpenSSL::SSL::SSLSocket.new(sock, make_server_context)
+      ssl.accept
+
+      nested = OpenSSL::SSL::SSLSocket.new(ssl, make_server_context)
+      nested.accept
+
+      readwrite_loop(nested)
+      ssl.close
+    end
+    start_server_proc(server_proc) do |port|
+      server_connect(port) do |ssl|
+        nested = OpenSSL::SSL::SSLSocket.new(ssl)
+        nested.connect
+        nested.puts("abc"); assert_equal("abc\n", nested.gets)
+        nested.close
+      end
+    end
+  end
+
+  def test_io_like_eof_without_close_notify
+    unless openssl?(3, 0, 0) || aws_lc?
+      omit "OpenSSL 1.1.1 and LibreSSL do not distinguish unexpected EOF"
+    end
+
+    server_proc = proc do |sock|
+      ssl = OpenSSL::SSL::SSLSocket.new(sock, make_server_context).accept
+      ssl.puts(ssl.gets)
+      sock.close_write
+    end
+    start_server_proc(server_proc) do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      obj = make_io_like(sock)
+      ssl = OpenSSL::SSL::SSLSocket.new(obj)
+      ssl.connect
+      ssl.puts("abc")
+      assert_equal("abc\n", ssl.gets)
+      assert_raise(OpenSSL::SSL::SSLError) { ssl.sysread(1) }
+    ensure
+      ssl&.close
+      sock&.close
+    end
+  end
+
+  def test_io_like_write_nonblock_exception
+    start_server(ignore_listener_error: true) do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      obj = make_io_like(sock)
+
+      # SSLSocket#connect calls write_nonblock at least twice: to write
+      # ClientHello and Finished. Let's raise an exception in the 2nd call.
+      called = 0
+      obj.define_singleton_method(:write_nonblock) { |*args, **kwargs|
+        raise "foo" if (called += 1) == 2
+        sock.write_nonblock(*args, **kwargs)
+      }
+
+      ssl = OpenSSL::SSL::SSLSocket.new(obj)
+      assert_raise_with_message(RuntimeError, "foo") { ssl.connect }
+    ensure
+      ssl&.close
+      sock&.close
+    end
+  end
+
+  def test_io_like_cb_exc
+    server_proc = proc do |sock|
+      obj = make_io_like(sock)
+      ctx = OpenSSL::SSL::SSLContext.new
+      ctx.servername_cb = -> ssl { raise "in servername_cb" }
+      ssl = OpenSSL::SSL::SSLSocket.new(obj, ctx)
+      assert_raise_with_message(RuntimeError, "in servername_cb") { ssl.accept }
+    end
+    start_server_proc(server_proc) do |port|
+      assert_raise_with_message(OpenSSL::SSL::SSLError, /unrecognized.name/i) {
+        server_connect(port, hostname: "localhost")
+      }
+    end
+  end
+
+  def test_io_like_cb_exc_write_exc
+    # If SSLContext#servername_cb fails, it must send the "unrecognized_name"
+    # alert. If another error occurs while writing the alert to the underlying
+    # socket, the original exception from the servername_cb is suppressed and
+    # the new exception is raised.
+    server_proc = proc do |sock|
+      called = []
+      obj = make_io_like(sock)
+      obj.define_singleton_method(:write_nonblock) { |*args, **kwargs|
+        called << :write_nonblock
+        raise "write_nonblock"
+      }
+      ctx = make_server_context
+      ctx.servername_cb = -> ssl {
+        called << :servername_cb
+        raise "servername_cb"
+      }
+      ssl = OpenSSL::SSL::SSLSocket.new(obj, ctx)
+      assert_raise_with_message(RuntimeError, "write_nonblock") { ssl.accept }
+      assert_equal([:servername_cb, :write_nonblock], called)
+    ensure
+      sock.close_write
+    end
+    start_server_proc(server_proc) do |port|
+      assert_raise(OpenSSL::SSL::SSLError) {
+        server_connect(port, hostname: "localhost")
+      }
+    end
+  end
+
+  def test_io_like_cb_throw_write_skipped
+    # If the pending jump is not a StandardError, we do not attempt to write to
+    # the underlying socket to avoid suppressing important jumps.
+    server_proc = proc do |sock|
+      called = []
+      obj = make_io_like(sock)
+      obj.define_singleton_method(:write_nonblock) { |*args, **kwargs|
+        called << :write_nonblock
+        raise "write_nonblock"
+      }
+      ctx = make_server_context
+      ctx.servername_cb = -> ssl {
+        called << :servername_cb
+        throw :servername_cb
+      }
+      ssl = OpenSSL::SSL::SSLSocket.new(obj, ctx)
+      assert_throw(:servername_cb) { ssl.accept }
+      assert_equal([:servername_cb], called)
+    ensure
+      sock.close_write
+    end
+    start_server_proc(server_proc) do |port|
+      assert_raise(OpenSSL::SSL::SSLError) {
+        server_connect(port, hostname: "localhost")
+      }
+    end
+  end
+
+  def test_ssl_call_reentry
+    start_server do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      obj = make_io_like(sock)
+      ssl = OpenSSL::SSL::SSLSocket.new(obj)
+      ssl.connect
+      ssl.puts("abc")
+      exc = nil
+      obj.define_singleton_method(:read_nonblock) { |*args, **kwargs|
+        ssl.ssl_shutdown rescue exc = $!
+        super(*args, **kwargs)
+      }
+      assert_equal("abc\n", ssl.gets)
+      assert_instance_of(OpenSSL::SSL::SSLError, exc)
+      assert_match(/SSL call reentered/, exc.message)
     ensure
       ssl&.close
       sock&.close
@@ -303,6 +492,59 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
         ssl.puts "abc"; assert_equal "abc\n", ssl.gets
       }
     end
+
+    # Extra certificates from an earlier call are not sent
+    sctx = OpenSSL::SSL::SSLContext.new
+    sctx.add_certificate(@svr_cert, @svr_key, [@ca_cert])
+    sctx.add_certificate(@cli_cert, @cli_key)
+
+    start_server(sctx) do |port|
+      server_connect(port) { |ssl|
+        assert_equal [@cli_cert], ssl.peer_cert_chain
+
+        ssl.puts "abc"; assert_equal "abc\n", ssl.gets
+      }
+    end
+  end
+
+  def test_socket_add_certificate
+    server_proc = -> sock {
+      ssl = OpenSSL::SSL::SSLSocket.new(sock, OpenSSL::SSL::SSLContext.new)
+      ssl.add_certificate(@svr_cert, @svr_key, [@ca_cert])
+      ssl.accept
+      readwrite_loop(ssl)
+    }
+    start_server_proc(server_proc) { |port|
+      server_connect(port) { |ssl|
+        assert_equal [@svr_cert.subject, @ca_cert.subject],
+          ssl.peer_cert_chain.map(&:subject)
+
+        ssl.puts "abc"; assert_equal "abc\n", ssl.gets
+      }
+    }
+
+    # Extra certificates copied from the SSLContext are not sent
+    server_proc = -> sock {
+      ctx = OpenSSL::SSL::SSLContext.new
+      ctx.add_certificate(@svr_cert, @svr_key, [@ca_cert])
+      ssl = OpenSSL::SSL::SSLSocket.new(sock, ctx)
+      ssl.add_certificate(@cli_cert, @cli_key)
+      ssl.accept
+      readwrite_loop(ssl)
+    }
+    start_server_proc(server_proc) { |port|
+      server_connect(port) { |ssl|
+        assert_equal [@cli_cert], ssl.peer_cert_chain
+
+        ssl.puts "abc"; assert_equal "abc\n", ssl.gets
+      }
+    }
+
+    # Invalid
+    IO.pipe { |r, _w|
+      ssl = OpenSSL::SSL::SSLSocket.new(r)
+      assert_raise(ArgumentError) { ssl.add_certificate(@svr_cert, @cli_key) }
+    }
   end
 
   def test_add_certificate_multiple_certs
@@ -565,20 +807,34 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
     }
   end
 
-  def test_client_cert_cb_ignore_error
+  def test_client_cert_cb_error
+    omit "LibreSSL doesn't support client_cert_cb in TLS 1.3" if libressl?
+
     sctx = make_server_context
     sctx.verify_mode =
       OpenSSL::SSL::VERIFY_PEER|OpenSSL::SSL::VERIFY_FAIL_IF_NO_PEER_CERT
-
     start_server(sctx, ignore_listener_error: true) do |port|
+      # Bad return value
       ctx = OpenSSL::SSL::SSLContext.new
       ctx.client_cert_cb = -> ssl {
-        raise "exception in client_cert_cb must be suppressed"
+        assert_kind_of(OpenSSL::SSL::SSLSocket, ssl)
+        [@cli_cert, OpenSSL::PKey.read(@cli_key.public_to_der)]
       }
-      # 1. Exception in client_cert_cb is suppressed
-      # 2. No client certificate will be sent to the server
-      # 3. SSL_VERIFY_FAIL_IF_NO_PEER_CERT causes the handshake to fail
-      assert_raise(OpenSSL::SSL::SSLError) {
+      assert_raise_with_message(ArgumentError, /private key/) {
+        server_connect(port, ctx) { raise "unreachable" }
+      }
+
+      # Exception in callback
+      ctx = OpenSSL::SSL::SSLContext.new
+      ctx.client_cert_cb = -> ssl { raise "in client_cert_cb" }
+      assert_raise_with_message(RuntimeError, /in client_cert_cb/) {
+        server_connect(port, ctx) { raise "unreachable" }
+      }
+
+      # nil return, rejected due to OpenSSL::SSL::VERIFY_FAIL_IF_NO_PEER_CERT
+      ctx = OpenSSL::SSL::SSLContext.new
+      ctx.client_cert_cb = -> ssl { nil }
+      assert_raise_with_message(OpenSSL::SSL::SSLError, /alert number 116/) {
         server_connect(port, ctx) { |ssl| ssl.puts("abc"); ssl.gets }
       }
     end
@@ -695,22 +951,25 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
     }
   end
 
-  def test_exception_in_verify_callback_is_ignored
+  def test_exception_in_verify_callback
     start_server(ignore_listener_error: true) { |port|
       sock = TCPSocket.new("127.0.0.1", port)
       ctx = OpenSSL::SSL::SSLContext.new
       ctx.verify_mode = OpenSSL::SSL::VERIFY_PEER
+      ctx.cert_store = OpenSSL::X509::Store.new.add_cert(@ca_cert)
+      called = []
       ctx.verify_callback = Proc.new do |preverify_ok, store_ctx|
         store_ctx.error = OpenSSL::X509::V_OK
-        raise RuntimeError
+        called << store_ctx.current_cert
+        raise "in verify_callback"
       end
       ssl = OpenSSL::SSL::SSLSocket.new(sock, ctx)
       ssl.sync_close = true
       begin
-        EnvUtil.suppress_warning do
-          # SSLError, not RuntimeError
-          assert_raise(OpenSSL::SSL::SSLError) { ssl.connect }
-        end
+        assert_raise_with_message(RuntimeError, "in verify_callback") {
+          ssl.connect
+        }
+        assert_equal([@ca_cert], called)
         assert_equal(OpenSSL::X509::V_ERR_CERT_REJECTED, ssl.verify_result)
       ensure
         ssl.close
@@ -732,7 +991,9 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
         ctx.verify_mode = OpenSSL::SSL::VERIFY_PEER
         ctx.cert_store = store
         ctx.ca_file = f.path
-        ctx.setup
+        assert_warning(/cert_store.*#add_file/) {
+          ctx.setup
+        }
         ctx
       }
       assert_nothing_raised {
@@ -893,12 +1154,28 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
       assert_equal(true,  OpenSSL::SSL.verify_certificate_identity(cert, '0013:0000:0000:0000:0000:0000:0000:0017'))
       assert_equal(false,  OpenSSL::SSL.verify_certificate_identity(cert, '1313:0000:0000:0000:0000:0000:0000:0017'))
     end
+
+    # Malformed SANs
+    cert = OpenSSL::X509::Certificate.new
+    bad_gn = OpenSSL::ASN1::ASN1Data.new(
+      [OpenSSL::ASN1::IA5String("a.example")], 2, :CONTEXT_SPECIFIC,
+    )
+    san = OpenSSL::ASN1::Sequence([bad_gn])
+    cert.add_extension(OpenSSL::X509::Extension.new("subjectAltName", san))
+    assert_false(OpenSSL::SSL.verify_certificate_identity(cert, "a.example"))
+
+    cert = OpenSSL::X509::Certificate.new
+    bad_san = "\x01\x02xx"
+    cert.add_extension(OpenSSL::X509::Extension.new("subjectAltName", bad_san))
+    assert_false(OpenSSL::SSL.verify_certificate_identity(cert, "a.example"))
   end
 
   def test_verify_hostname
     assert_equal(true,  OpenSSL::SSL.verify_hostname("www.example.com", "*.example.com"))
     assert_equal(false, OpenSSL::SSL.verify_hostname("www.subdomain.example.com", "*.example.com"))
     assert_equal(false, OpenSSL::SSL.verify_hostname("www.example.com", ".example.com"))
+    assert_equal(false, OpenSSL::SSL.verify_hostname("example.com", "example.com."))
+    assert_equal(true,  OpenSSL::SSL.verify_hostname("example.com.", "example.com"))
   end
 
   def test_verify_wildcard
@@ -1159,6 +1436,29 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
         ssl&.close
         sock.close
       end
+    end
+  end
+
+  def test_servername_cb_add_certificate
+    called = []
+    sctx = OpenSSL::SSL::SSLContext.new
+    sctx.add_certificate(@svr_cert, @svr_key, [@ca_cert])
+    sctx.servername_cb = proc do |ssl, servername|
+      called << servername
+      ssl.add_certificate(@cli_cert, @cli_key)
+      nil
+    end
+    start_server(sctx) do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      ssl = OpenSSL::SSL::SSLSocket.new(sock)
+      ssl.hostname = "example.org"
+      ssl.connect
+      assert_equal([@cli_cert], ssl.peer_cert_chain)
+      assert_equal(["example.org"], called)
+      ssl.puts("abc"); ssl.gets
+    ensure
+      ssl&.close
+      sock&.close
     end
   end
 
@@ -1497,6 +1797,9 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
       assert_raise(ArgumentError) {
         ctx.min_version = :bogus
       }
+      assert_raise(ArgumentError) {
+        ctx.min_version = "TLS"
+      }
     }
   end
 
@@ -1725,6 +2028,26 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
         ssl.puts "abc"; assert_equal "abc\n", ssl.gets
       }
     }
+
+    client_can_close = Thread::Queue.new
+    server_proc = proc do |sock|
+      sctx = make_server_context
+      sctx.renegotiation_cb = -> ssl { raise "in renegotiation_cb" }
+      ssl = OpenSSL::SSL::SSLSocket.new(sock, sctx)
+      assert_raise_with_message(RuntimeError, "in renegotiation_cb") {
+        ssl.accept
+      }
+    ensure
+      client_can_close.close
+    end
+    start_server_proc(server_proc) do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      ssl = OpenSSL::SSL::SSLSocket.new(sock)
+      ssl.connect_nonblock(exception: false)
+      client_can_close.pop
+    ensure
+      sock.close
+    end
   end
 
   def test_alpn_protocol_selection_ary
@@ -1844,7 +2167,7 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
   end
 
   def test_close_after_socket_close
-    # The client closes the TCP socket without SSLSocket#stop
+    # The client closes the TCP socket without calling SSLSocket#close
     sctx = make_server_context
     if defined?(OpenSSL::SSL::OP_IGNORE_UNEXPECTED_EOF)
       sctx.options |= OpenSSL::SSL::OP_IGNORE_UNEXPECTED_EOF
@@ -1860,6 +2183,56 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
         ssl.close
       end
     }
+  end
+
+  def test_callback_close_underlying
+    omit "LibreSSL does not call session_new_cb in TLS 1.3" if libressl?
+
+    server_proc = proc do |sock|
+      ssl = OpenSSL::SSL::SSLSocket.new(sock, make_server_context).accept
+      readwrite_loop(ssl)
+    rescue SystemCallError, OpenSSL::SSL::SSLError
+    end
+    start_server_proc(server_proc) do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      sock2 = TCPSocket.for_fd(sock.fileno)
+      sock2.autoclose = false
+      ctx = OpenSSL::SSL::SSLContext.new
+      ctx.session_cache_mode = OpenSSL::SSL::SSLContext::SESSION_CACHE_CLIENT
+      ctx.session_new_cb = proc do |ssl, session|
+        sock2.close
+      end
+      ssl = OpenSSL::SSL::SSLSocket.new(sock2, ctx)
+      ssl.connect
+      ssl.puts("abc")
+      assert_raise(Errno::EBADF, Errno::ENOTSOCK) { ssl.gets }
+      assert_raise(IOError) { ssl.puts("abc") }
+    ensure
+      sock&.close
+    end
+  end
+
+  def test_ssl_shutdown
+    server_can_close = Thread::Queue.new
+    server_proc = proc do |sock|
+      ssl = OpenSSL::SSL::SSLSocket.new(sock, make_server_context).accept
+      str = ssl.gets
+      ssl.puts(str)
+      assert_predicate(ssl, :eof?)
+      server_can_close.pop
+      assert_equal(1, ssl.ssl_shutdown)
+    end
+    start_server_proc(server_proc) do |port|
+      server_connect(port) do |ssl|
+        ssl.puts("abc")
+        assert_equal(0, ssl.ssl_shutdown)
+        assert_equal("abc\n", ssl.gets)
+        assert_equal(:wait_readable, ssl.ssl_shutdown)
+        server_can_close.close
+        ssl.wait_readable
+        assert_equal(1, ssl.ssl_shutdown)
+      end
+    end
   end
 
   def test_sync_close_without_connect
@@ -2481,10 +2854,11 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
 
   private
 
-  def server_connect(port, ctx = nil)
+  def server_connect(port, ctx = nil, hostname: nil)
     sock = TCPSocket.new("127.0.0.1", port)
     ssl = ctx ? OpenSSL::SSL::SSLSocket.new(sock, ctx) : OpenSSL::SSL::SSLSocket.new(sock)
     ssl.sync_close = true
+    ssl.hostname = hostname if hostname
     ssl.connect
     yield ssl if block_given?
   ensure

@@ -204,11 +204,6 @@ rb_full_cfunc_return(rb_execution_context_t *ec, VALUE return_value)
     ec->cfp->sp++;
 }
 
-// This is defined only as a named struct inside rb_iseq_constant_body.
-// By giving it a separate typedef, we make it nameable by rust-bindgen.
-// Bindgen's temp/anon name isn't guaranteed stable.
-typedef struct rb_iseq_param_keyword rb_seq_param_keyword_struct;
-
 ID rb_get_symbol_id(VALUE namep);
 
 // If true, the iseq has only opt_invokebuiltin_delegate(_leave) and leave insns.
@@ -216,7 +211,7 @@ static bool
 invokebuiltin_delegate_leave_p(const rb_iseq_t *iseq)
 {
     int insn1 = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[0]);
-    if ((int)ISEQ_BODY(iseq)->iseq_size != insn_len(insn1) + insn_len(BIN(leave))) {
+    if ((int)iseq_body_iseq_size(ISEQ_BODY(iseq)) != insn_len(insn1) + insn_len(BIN(leave))) {
         return false;
     }
     int insn2 = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_len(insn1)]);
@@ -304,7 +299,7 @@ rb_yjit_dump_iseq_loc(const rb_iseq_t *iseq, uint32_t insn_idx)
     rb_len_t len;
     VALUE path = rb_iseq_path(iseq);
     RSTRING_GETMEM(path, ptr, len);
-    fprintf(stderr, "%s %.*s:%u\n", __func__, (int)len, ptr, rb_iseq_line_no(iseq, insn_idx));
+    fprintf(stderr, "%s %.*s:%d\n", __func__, (int)len, ptr, rb_iseq_line_no(iseq, insn_idx));
 }
 
 // Get the number of digits required to print an integer

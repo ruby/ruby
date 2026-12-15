@@ -4195,6 +4195,42 @@ class TestKeywordArguments < Test::Unit::TestCase
     end
   end
 
+  def test_kwrest_overwritten_zsuper_with_keyword
+    bug22527 = '[Bug #22527]'
+
+    base = Class.new do
+      def m(*a, **k) = k
+    end
+
+    klass = Class.new(base) do
+      def m(k: 1, **r)
+        r = yield
+        super
+      end
+    end
+
+    obj = klass.new
+    assert_equal({k: 1}, obj.m { nil }, bug22527)
+    assert_equal({k: 1}, obj.m { nil }, bug22527)
+
+    assert_equal({a: 2, k: 1}, obj.m { {a: 2}.freeze })
+    assert_equal({k: 1}, obj.m { {k: 2} })
+
+    result = obj.m { Class.new(Hash)[a: 2].tap { _1.default = 5 } }
+    assert_instance_of(Hash, result)
+    assert_nil(result.default)
+
+    shared = {a: 2}
+    to_hash = Object.new
+    to_hash.define_singleton_method(:to_hash) { shared }
+    assert_equal({a: 2, k: 1}, obj.m { to_hash })
+    assert_equal({a: 2}, shared)
+
+    assert_raise_with_message(TypeError, /no implicit conversion of Integer into Hash/) do
+      obj.m { 1 }
+    end
+  end
+
   def test_non_keyword_hash_subclass
     bug12884 = '[ruby-core:77813] [Bug #12884]'
     klass = EnvUtil.labeled_class("Child", Hash)
@@ -4312,6 +4348,36 @@ class TestKeywordArguments < Test::Unit::TestCase
       GC.stress = false
 
       assert_equal(["k1", "k1"], results, "[Bug #22500]")
+    RUBY
+  end
+
+  def test_kwargs_fastpath_at_stack_limit
+    assert_separately([], <<~'RUBY', timeout: 60)
+      # The keyword fast paths must raise SystemStackError before they
+      # write parameters over the control frames.
+      kws = (0...24).map { |i| "k#{i}: nil" }.join(", ")
+      eval "def kw_only(n, #{kws}) n; end"
+      eval "def opt_kw(n, a = 1, b = 2, c = 3, d = 4, #{kws}) n; end"
+
+      ["kw_only(n)", "kw_only(n, k0: 1)", "opt_kw(n)", "opt_kw(n, k0: 1)"].each_with_index do |call, i|
+        4.times do |pad|
+          # The frame size of the caller changes the distance to the limit.
+          deep = "deep_#{i}_#{pad}"
+          locals = (0...pad).map { |j| "_v#{j} = 0; " }.join
+          eval "def #{deep}(n, limit); #{locals}$depth = n; return #{deep}(n + 1, limit) if n < limit; #{call}; end"
+
+          begin
+            send(deep, 0, Float::INFINITY)
+          rescue SystemStackError
+          end
+          max = $depth
+
+          (max - 32..max).each do |limit|
+            assert_equal(limit, send(deep, 0, limit))
+          rescue SystemStackError
+          end
+        end
+      end
     RUBY
   end
 
@@ -4688,6 +4754,36 @@ class TestKeywordArgumentsSymProcRefinements < Test::Unit::TestCase
     # The maximum itself is still accepted.
     ok_def = "def m(" + Array.new(max) {|i| "k#{i}:" }.join(", ") + "); end"
     assert_nothing_raised(SyntaxError) { RubyVM::InstructionSequence.compile(ok_def) }
+  end
+
+  # More keyword parameters than fit in the packed parameter word.
+  def test_many_required_keywords
+    params = Array.new(128) {|i| "k#{i}:" }.join(", ")
+    singleton_class.class_eval("def many_required(#{params}) [k0, k127] end")
+    kw = Array.new(128) {|i| [:"k#{i}", i] }.to_h
+
+    assert_equal([0, 127], many_required(**kw))
+    assert_raise_with_message(ArgumentError, "missing keyword: :k127") { many_required(**kw.except(:k127)) }
+    assert_raise_with_message(ArgumentError, "unknown keyword: :x") { many_required(**kw, x: 1) }
+    assert_equal([:keyreq, :k127], method(:many_required).parameters.last)
+  end
+
+  def test_many_optional_keywords
+    params = Array.new(256) {|i| "k#{i}: #{i}" }.join(", ")
+    singleton_class.class_eval("def many_optional(#{params}, k256: two) [k0, k255, k256] end")
+
+    assert_equal([0, 255, 2], many_optional)
+    assert_equal([:a, 255, 2], many_optional(k0: :a))
+    assert_equal([0, :b, :c], many_optional(k255: :b, k256: :c))
+    assert_equal([:key, :k256], method(:many_optional).parameters.last)
+  end
+
+  def test_many_keywords_with_kwrest_and_block
+    params = Array.new(256) {|i| "k#{i}: #{i}" }.join(", ")
+    singleton_class.class_eval("def many_with_kwrest(a, r:, #{params}, **kw, &b) [a, r, k255, kw, b&.call] end")
+
+    assert_equal([1, 2, 255, {}, nil], many_with_kwrest(1, r: 2))
+    assert_equal([1, 2, :x, {z: 3}, :blk], many_with_kwrest(1, r: 2, k255: :x, z: 3) { :blk })
   end
 
   private def one

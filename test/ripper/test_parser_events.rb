@@ -933,6 +933,12 @@ class TestRipper::ParserEvents < Test::Unit::TestCase
     assert_equal [:on_magic_comment, "bug_5753", "ruby-dev:44984"], thru_magic_comment
   end
 
+  def test_magic_comment_with_nul
+    thru_magic_comment = false
+    parse("# coding\0x: sjis\n", :on_magic_comment) {|*x|thru_magic_comment = x}
+    assert_equal [:on_magic_comment, "coding\0x", "sjis"], thru_magic_comment
+  end
+
   def test_method_add_block
     thru_method_add_block = false
     parse('a {}', :on_method_add_block) {thru_method_add_block = true}

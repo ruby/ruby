@@ -6,10 +6,10 @@
 #include "prism/internal/diagnostic.h"
 #include "prism/internal/encoding.h"
 #include "prism/internal/magic_comments.h"
+#include "prism/internal/memchr.h"
 #include "prism/internal/xxh3.h"
 
 #include <stdlib.h>
-#include <string.h>
 
 /**
  * Register a callback that will be called whenever prism changes the encoding
@@ -78,7 +78,7 @@ pm_parser_encoding_name(const pm_parser_t *parser) {
  */
 size_t
 pm_parser_encoding_char_width(const pm_parser_t *parser, const uint8_t *start, ptrdiff_t remaining) {
-    return parser->encoding->char_width(start, remaining);
+    return pm_encoding_char_width(parser->encoding, start, remaining);
 }
 
 /**
@@ -87,6 +87,22 @@ pm_parser_encoding_char_width(const pm_parser_t *parser, const uint8_t *start, p
 bool
 pm_parser_encoding_us_ascii(const pm_parser_t *parser) {
     return parser->encoding == PM_ENCODING_US_ASCII_ENTRY;
+}
+
+void
+pm_parser_explicit_encoding_set(pm_parser_t *parser, uint32_t start, uint32_t length) {
+    if (parser->explicit_encoding != NULL && parser->explicit_encoding != parser->encoding) {
+        pm_diagnostic_list_append_slice(
+            &parser->metadata_arena,
+            &parser->error_list,
+            start,
+            length,
+            PM_ERR_MIXED_ENCODING,
+            pm_encoding_string(parser->encoding)
+        );
+    }
+
+    parser->explicit_encoding = parser->encoding;
 }
 
 /**
@@ -154,9 +170,8 @@ uint64_t
 pm_parser_checksum(const pm_parser_t *parser) {
     const uint8_t *end = parser->end;
 
-    if (parser->data_loc.length != 0) {
-        const uint8_t *cursor = parser->start + parser->data_loc.start;
-        const uint8_t *newline = memchr(cursor, '\n', (size_t) (end - cursor));
+    if (parser->source_end != end) {
+        const uint8_t *newline = pm_memchr(parser->source_end, '\n', (size_t) (end - parser->source_end));
         if (newline != NULL) end = newline + 1;
     }
 

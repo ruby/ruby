@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "rubygems/text"
 require_relative "worker"
 require_relative "installer/parallel_installer"
 require_relative "installer/standalone"
@@ -7,6 +8,8 @@ require_relative "installer/gem_installer"
 
 module Bundler
   class Installer
+    include Gem::Text
+
     attr_reader :post_install_messages, :definition
 
     # Begins the installation process for Bundler.
@@ -80,6 +83,7 @@ module Bundler
           ensure_specs_are_compatible!
           load_plugins
         end
+        warn_on_default_gem_downgrades
         install(options)
 
         Gem::Specification.reset # invalidate gem specification cache so that installed gems are immediately available
@@ -213,7 +217,7 @@ module Bundler
       @definition.release_resolution_memory! if specs.none? {|s| s.default_gem? && s.source.is_a?(Source::Rubygems) }
       spec_installations = ParallelInstaller.call(self, specs, jobs, standalone, force, local: local)
       spec_installations.each do |installation|
-        post_install_messages[installation.name] = installation.post_install_message if installation.has_post_install_message?
+        post_install_messages[installation.name] = clean_text(installation.post_install_message.scrub) if installation.has_post_install_message?
       end
     end
 
@@ -256,6 +260,24 @@ module Bundler
       message + "\n\nThe lockfile only includes the #{spec.platform} variant of #{spec.name}. " \
         "If a compatible Ruby variant is available, run `bundle install` outside of frozen/deployment mode " \
         "to add it to the lockfile as a fallback, then commit the updated #{SharedHelpers.relative_lockfile_path}."
+    end
+
+    def warn_on_default_gem_downgrades
+      default_gems = Bundler.rubygems.default_stubs.to_h {|spec| [spec.name, spec] }
+      downgrades = @definition.specs.sort_by(&:name).filter_map do |spec|
+        # The specs always include the running Bundler, which the Gemfile does not choose.
+        next if spec.name == "bundler"
+        default_spec = default_gems[spec.name]
+        next unless default_spec && spec.version < default_spec.version
+        [spec, default_spec]
+      end
+      return if downgrades.empty?
+
+      message = "Your bundle downgrades the following default gems shipped with #{Bundler::RubyVersion.system}:\n"
+      downgrades.each do |spec, default_spec|
+        message += "  * #{spec.name} #{spec.version} (default: #{default_spec.version})\n"
+      end
+      Bundler.ui.warn message.chomp
     end
 
     def lock

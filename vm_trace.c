@@ -545,7 +545,8 @@ exec_hooks_protected(rb_execution_context_t *ec_arg, rb_hook_list_t *list_arg, c
 
     exec_hooks_postcheck(ec, list);
 
-    if (raised) {
+    /* on a jump, the caller rethrows it past rb_longjmp() that would clear the flag */
+    if (raised && state == TAG_NONE) {
         rb_ec_set_raised(ec);
     }
 
@@ -885,7 +886,7 @@ call_trace_func(rb_event_flag_t event, VALUE proc, VALUE self, ID id, VALUE klas
 
     argv[0] = eventname;
     argv[1] = filename;
-    argv[2] = INT2FIX(line);
+    argv[2] = INT2NUM(line);
     argv[3] = id ? ID2SYM(id) : Qnil;
     argv[4] = Qnil;
     if (self && (filename != Qnil) &&
@@ -1027,7 +1028,7 @@ VALUE
 rb_tracearg_lineno(rb_trace_arg_t *trace_arg)
 {
     fill_path_and_lineno(trace_arg);
-    return INT2FIX(trace_arg->lineno);
+    return INT2NUM(trace_arg->lineno);
 }
 VALUE
 rb_tracearg_path(rb_trace_arg_t *trace_arg)
@@ -1421,7 +1422,7 @@ rb_tracepoint_enable_for_target(VALUE tpval, VALUE target, VALUE target_line)
         }
 
         /* iseq */
-        n += rb_iseq_add_local_tracepoint_recursively(iseq, tp->events, tpval, line, target_bmethod);
+        n += rb_iseq_add_local_tracepoint_recursively(iseq, tp->events & ISEQ_TRACE_EVENTS, tpval, line, target_bmethod);
         if (n > 0) {
             rb_hash_aset(tp->local_target_set, (VALUE)iseq, Qtrue);
 
@@ -1924,9 +1925,10 @@ rb_postponed_job_trigger_for_ractor(unsigned int h, VALUE running_ractor)
 
     RUBY_ATOMIC_OR(r->postponed_job_triggered_bits, (((rb_atomic_t)1UL) << h));
 
-    /* The racy running_ec read is benign: whichever of the target's threads
-     * checks interrupts first drains the whole per-Ractor mask. */
-    rb_execution_context_t *target_ec = r->threads.running_ec;
+    /* Read after the OR: a thread taking the GVL publishes running_ec, then reads the
+     * mask (rb_ractor_thread_switch), so one of us flags it.  Whichever of the target's
+     * threads checks interrupts first drains the whole per-Ractor mask. */
+    rb_execution_context_t *target_ec = RUBY_ATOMIC_PTR_LOAD(r->threads.running_ec);
     if (target_ec == NULL && r->threads.main) {
         target_ec = r->threads.main->ec;
     }

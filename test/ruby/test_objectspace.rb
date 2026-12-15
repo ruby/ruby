@@ -138,6 +138,21 @@ class TestObjectSpace < Test::Unit::TestCase
     end;
   end
 
+  def test_finalizers_after_exception_in_finalizer
+    assert_in_out_err([], "#{<<~"begin;"}\n#{<<~'end;'}", %w(c1 c2 c3), /finalizing c1.*finalizing c2/m)
+    begin;
+      c1 = proc { puts "c1"; raise "finalizing c1" }
+      c2 = proc { puts "c2"; raise "finalizing c2" }
+      c3 = proc { puts "c3" }
+      tap do
+        obj = Object.new
+        ObjectSpace.define_finalizer(obj, c1)
+        ObjectSpace.define_finalizer(obj, c2)
+        ObjectSpace.define_finalizer(obj, c3)
+      end
+    end;
+  end
+
   def test_finalizer_thread_raise
     EnvUtil.without_gc do
       fzer = proc do |id|
@@ -234,6 +249,23 @@ class TestObjectSpace < Test::Unit::TestCase
     meta = klass.singleton_class
     assert_kind_of(meta, sclass)
     assert_include(ObjectSpace.each_object(meta).to_a, sclass)
+  end
+
+  def test_each_object_skips_block_param_proxy
+    assert_separately([], <<-End)
+      def m(&b) = b.call
+      assert_equal(1, m { 1 })
+
+      proxy_methods = [:===, :[], :call, :yield]
+
+      leaked = ObjectSpace.each_object(Object).select { |o| o.singleton_methods.sort == proxy_methods }
+      assert_empty(leaked)
+
+      leaked = ObjectSpace.each_object(Class).select { |k| k.singleton_class? && k.instance_methods(false).sort == proxy_methods }
+      assert_empty(leaked)
+
+      assert_equal(2, m { 2 })
+    End
   end
 
   def test_each_object_with_allocation

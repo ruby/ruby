@@ -1144,7 +1144,7 @@ bary_unpack_internal(BDIGIT *bdigits, size_t num_bdigits, const void *words, siz
     dp = bdigits;
     de = dp + num_bdigits;
 
-    if (!(flags & INTEGER_PACK_FORCE_GENERIC_IMPLEMENTATION)) {
+    if (!(flags & INTEGER_PACK_FORCE_GENERIC_IMPLEMENTATION) && numwords != 0) {
         if (nails == 0 && numwords == 1) {
             int need_swap = wordsize != 1 &&
                 (flags & INTEGER_PACK_BYTEORDER_MASK) != INTEGER_PACK_NATIVE_BYTE_ORDER &&
@@ -2380,6 +2380,23 @@ bary_mul_gmp(BDIGIT *zds, size_t zn, const BDIGIT *xds, size_t xn, const BDIGIT 
     mpz_clear(z);
 }
 
+struct big_mul_struct {
+    BDIGIT *zds;
+    size_t zn;
+    const BDIGIT *xds;
+    size_t xn;
+    const BDIGIT *yds;
+    size_t yn;
+};
+
+static void *
+bary_mul_gmp_nogvl(void *ptr)
+{
+    struct big_mul_struct *bms = ptr;
+    bary_mul_gmp(bms->zds, bms->zn, bms->xds, bms->xn, bms->yds, bms->yn);
+    return NULL;
+}
+
 VALUE
 rb_big_mul_gmp(VALUE x, VALUE y)
 {
@@ -2545,6 +2562,7 @@ bary_mul_karatsuba_branch(BDIGIT *zds, size_t zn, const BDIGIT *xds, size_t xn, 
   normal:
     if (xds == yds && xn == yn) {
         bary_sq_fast(zds, zn, xds, xn);
+        rb_thread_check_ints();
     }
     else {
         bary_short_mul(zds, zn, xds, xn, yds, yn);
@@ -2605,6 +2623,11 @@ bary_mul(BDIGIT *zds, size_t zn, const BDIGIT *xds, size_t xn, const BDIGIT *yds
     }
 
 #if USE_GMP
+    if (xn > 10000 && yn > 10000) {
+        struct big_mul_struct bms = { zds, zn, xds, xn, yds, yn };
+        rb_nogvl(bary_mul_gmp_nogvl, &bms, NULL, NULL, RB_NOGVL_OFFLOAD_SAFE);
+        return;
+    }
     bary_mul_gmp(zds, zn, xds, xn, yds, yn);
 #else
     bary_mul_toom3_start(zds, zn, xds, xn, yds, yn, NULL, 0);
@@ -3094,6 +3117,8 @@ bignew_1(VALUE klass, size_t len, int sign)
     else {
         NEWOBJ_OF(big, struct RBignum, klass, T_BIGNUM, sizeof(struct RBignum));
         bigv = (VALUE)big;
+        big->as.heap.digits = NULL;
+        big->as.heap.len = 0;
         BIGNUM_SET_SIGN(bigv, sign);
         big->as.heap.digits = ALLOC_N(BDIGIT, len);
         big->as.heap.len = len;
@@ -3229,7 +3254,6 @@ bigfixize(VALUE x)
     }
 
   return_big:
-    rb_big_resize(x, n);
     return x;
 }
 
@@ -3238,6 +3262,7 @@ bignorm(VALUE x)
 {
     if (RB_BIGNUM_TYPE_P(x)) {
         x = bigfixize(x);
+        if (!FIXNUM_P(x)) bigtrunc(x);
     }
     return x;
 }
@@ -5365,20 +5390,23 @@ big2dbl(VALUE x)
                 d = ds[i] + BIGRAD*d;
             }
             dl = ds[i];
-            if (bits && (dl & ((BDIGIT)1 << (bits %= BITSPERDIG)))) {
-                int carry = (dl & ~(BDIGMAX << bits)) != 0;
-                if (!carry) {
-                    while (i-- > 0) {
-                        carry = ds[i] != 0;
-                        if (carry) break;
+            if (bits) {
+                BDIGIT mask, bit;
+                int carry = 0;
+                bits %= BITSPERDIG;
+                mask = BDIGMAX << bits;
+                bit = (BDIGIT)1 << bits;
+                if (dl & bit) {
+                    carry = (dl & ~mask) != 0;
+                    if (!carry) {
+                        while (i-- > 0) {
+                            carry = ds[i] != 0;
+                            if (carry) break;
+                        }
                     }
                 }
+                dl &= mask;
                 if (carry) {
-                    BDIGIT mask = BDIGMAX;
-                    BDIGIT bit = 1;
-                    mask <<= bits;
-                    bit <<= bits;
-                    dl &= mask;
                     dl += bit;
                     dl = BIGLO(dl);
                     if (!dl) d += 1;
@@ -5611,7 +5639,7 @@ VALUE
 rb_big_eq(VALUE x, VALUE y)
 {
     if (FIXNUM_P(y)) {
-        return RBOOL(bignorm(x) == y);
+        return RBOOL(bigfixize(x) == y);
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
     }
@@ -6303,7 +6331,7 @@ rb_big_fdiv_double(VALUE x, VALUE y)
     dx = big2dbl(x);
     if (FIXNUM_P(y)) {
         dy = (double)FIX2LONG(y);
-        if (isinf(dx))
+        if (isinf(dx) && dy != 0.0)
             return big_fdiv_int(x, rb_int2big(FIX2LONG(y)));
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
@@ -6313,7 +6341,10 @@ rb_big_fdiv_double(VALUE x, VALUE y)
         dy = RFLOAT_VALUE(y);
         if (isnan(dy))
             return dy;
-        if (isinf(dx))
+        /* x is finite, so x / +-Inf is a signed zero, not Inf / Inf */
+        if (isinf(dy))
+            return (BIGNUM_SIGN(x) ? 1.0 : -1.0) / dy;
+        if (isinf(dx) && dy != 0.0)
             return big_fdiv_float(x, y);
     }
     else {
@@ -6340,7 +6371,7 @@ rb_big_pow(VALUE x, VALUE y)
         }
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
-        y = bignorm(y);
+        y = bigfixize(y);
         if (FIXNUM_P(y))
             goto again;
         rb_raise(rb_eArgError, "exponent is too large");
@@ -7239,7 +7270,7 @@ rb_int_powm(int const argc, VALUE * const argv, VALUE const num)
             rb_raise(rb_eTypeError, "Integer#pow() 2nd argument not allowed unless all arguments are integers");
         }
 
-        if (rb_int_zero_p(a) && !rb_int_zero_p(b)) {
+        if (rb_int_zero_p(a) && !rb_int_zero_p(b) && !rb_int_zero_p(m)) {
             /* shortcut; 0**x => 0 except for x == 0 */
             return INT2FIX(0);
         }

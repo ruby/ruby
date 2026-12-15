@@ -242,4 +242,25 @@ class TestSocket_BasicSocket < Test::Unit::TestCase
       assert_equal "hello", csock.read(5)
     end
   end
+
+  def test_recv_chilled_buffer_encoding_changed_by_warning
+    assert_separately(["-rsocket"], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      Warning[:deprecated] = true
+      $buf = eval('""')
+      Warning.singleton_class.prepend(Module.new {
+        def warn(*)
+          $buf.force_encoding(Encoding::UTF_32BE)
+          nil
+        end
+      })
+      r = UDPSocket.new
+      r.bind("127.0.0.1", 0)
+      s = UDPSocket.new
+      s.send("D" * 4096, 0, "127.0.0.1", r.addr[1])
+      r.recv(4096, 0, $buf)
+      assert_equal(Encoding::UTF_32BE, $buf.encoding)
+      assert_equal(4096, $buf.bytesize)
+    end;
+  end
 end if defined?(BasicSocket)

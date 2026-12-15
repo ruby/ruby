@@ -553,7 +553,8 @@ class Thread
     # Enters exclusive section and executes the block.  Leaves the exclusive
     # section automatically when the block exits.  See example under
     # +MonitorMixin+.
-    def synchronize(&)
+    def synchronize
+      Primitive.attr! :use_block
       Primitive.rb_monitor_synchronize
     end
 

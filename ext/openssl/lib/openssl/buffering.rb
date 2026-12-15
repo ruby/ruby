@@ -57,7 +57,7 @@ module OpenSSL::Buffering
     super
     @eof = false
     @rbuffer = String.new
-    @sync = @io.sync
+    @sync = io.respond_to?(:sync) ? io.sync : true
   end
 
   #
@@ -168,10 +168,10 @@ module OpenSSL::Buffering
   #   begin
   #     result = ssl.read_nonblock(maxlen)
   #   rescue IO::WaitReadable
-  #     IO.select([io])
+  #     ssl.wait_readable
   #     retry
   #   rescue IO::WaitWritable
-  #     IO.select(nil, [io])
+  #     ssl.wait_writable
   #     retry
   #   end
   #
@@ -482,10 +482,10 @@ module OpenSSL::Buffering
   #   begin
   #     result = ssl.write_nonblock(str)
   #   rescue IO::WaitReadable
-  #     IO.select([io])
+  #     ssl.wait_readable
   #     retry
   #   rescue IO::WaitWritable
-  #     IO.select(nil, [io])
+  #     ssl.wait_writable
   #     retry
   #   end
   #

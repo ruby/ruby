@@ -1715,6 +1715,29 @@ q.pop
     INPUT
   end
 
+  def test_deadlock_detected_after_rescue
+    assert_in_out_err([], <<-INPUT, %w[fatal fatal fatal fatal], [])
+      2.times do
+        begin
+          Thread::Queue.new.pop
+        rescue Exception => e
+          p e.class
+        end
+      end
+
+      2.times do
+        q = Thread::Queue.new
+        t = Thread.new { q.pop }
+        begin
+          t.join
+        rescue Exception => e
+          p e.class
+        end
+        t.kill.join
+      end
+    INPUT
+  end
+
   def test_unlock_locked_mutex_with_collected_fiber
     bug21342 = '[ruby-core:122121] [Bug #21342]'
     assert_ruby_status([], "#{<<~"begin;"}\n#{<<~'end;'}", bug21342)
@@ -1749,6 +1772,24 @@ q.pop
         MUTEXES.clear
         GC.start
       end
+    end;
+  end
+
+  def test_mutexes_unlocked_at_thread_exit_dont_link_to_each_other
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      m1 = Thread::Mutex.new
+      m2 = Thread::Mutex.new
+      Thread.new { m1.lock; m2.lock }.join
+
+      q = Thread::Queue.new
+      Thread.new { m1.lock; q << :locked; sleep }
+      q.pop
+
+      # Exiting while holding only m2 must not also release m1
+      Thread.new { m2.lock }.join
+      assert_predicate m1, :locked?
+      assert_not_predicate m2, :locked?
     end;
   end
 

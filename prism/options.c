@@ -1,10 +1,13 @@
 #include "prism/internal/options.h"
 
+#include "prism/compiler/branch.h"
 #include "prism/compiler/inline.h"
 
 #include "prism/internal/allocator.h"
 #include "prism/internal/char.h"
+#include "prism/internal/memequal.h"
 #include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 #include "prism/internal/stringy.h"
 
 #include <stdlib.h>
@@ -69,16 +72,16 @@ pm_options_filepath(const pm_options_t *options) {
  * Set the filepath option on the given options struct.
  */
 void
-pm_options_filepath_set(pm_options_t *options, const char *filepath) {
-    pm_string_init(&options->filepath, (const uint8_t *) filepath, strlen(filepath));
+pm_options_filepath_set(pm_options_t *options, const char *filepath, size_t length) {
+    pm_string_init(&options->filepath, (const uint8_t *) filepath, length);
 }
 
 /**
  * Set the encoding option on the given options struct.
  */
 void
-pm_options_encoding_set(pm_options_t *options, const char *encoding) {
-    pm_string_init(&options->encoding, (const uint8_t *) encoding, strlen(encoding));
+pm_options_encoding_set(pm_options_t *options, const char *encoding, size_t length) {
+    pm_string_init(&options->encoding, (const uint8_t *) encoding, length);
 }
 
 /**
@@ -122,71 +125,90 @@ is_number(const char *string, size_t length) {
 }
 
 /**
- * Set the version option on the given options struct by parsing the given
- * string. If the string contains an invalid option, this returns false.
- * Otherwise, it returns true.
+ * Read the version of Ruby that the given string names, such as "3.4", "4.0.1",
+ * or "latest", into the given version. NULL names the latest version. Returns
+ * false, leaving the version alone, if prism does not support the version.
  */
 bool
-pm_options_version_set(pm_options_t *options, const char *version, size_t length) {
+pm_options_version_parse(const char *version, size_t length, pm_options_version_t *result) {
     if (version == NULL) {
-        options->version = PM_OPTIONS_VERSION_LATEST;
+        *result = PM_OPTIONS_VERSION_LATEST;
         return true;
     }
 
     if (length == 3) {
-        if (memcmp(version, "3.3", 3) == 0) {
-            options->version = PM_OPTIONS_VERSION_CRUBY_3_3;
+        if (pm_memequal(version, "3.3", 3)) {
+            *result = PM_OPTIONS_VERSION_CRUBY_3_3;
             return true;
         }
 
-        if (memcmp(version, "3.4", 3) == 0) {
-            options->version = PM_OPTIONS_VERSION_CRUBY_3_4;
+        if (pm_memequal(version, "3.4", 3)) {
+            *result = PM_OPTIONS_VERSION_CRUBY_3_4;
             return true;
         }
 
-        if (memcmp(version, "3.5", 3) == 0 || memcmp(version, "4.0", 3) == 0) {
-            options->version = PM_OPTIONS_VERSION_CRUBY_4_0;
+        if (pm_memequal(version, "3.5", 3) || pm_memequal(version, "4.0", 3)) {
+            *result = PM_OPTIONS_VERSION_CRUBY_4_0;
             return true;
         }
 
-        if (memcmp(version, "4.1", 3) == 0) {
-            options->version = PM_OPTIONS_VERSION_CRUBY_4_1;
+        if (pm_memequal(version, "4.1", 3)) {
+            *result = PM_OPTIONS_VERSION_CRUBY_4_1;
             return true;
         }
 
         return false;
     }
 
-    if (length >= 4 && is_number(version + 4, length - 4)) {
-        if (memcmp(version, "3.3.", 4) == 0) {
-            options->version = PM_OPTIONS_VERSION_CRUBY_3_3;
+    if (length > 4 && is_number(version + 4, length - 4)) {
+        if (pm_memequal(version, "3.3.", 4)) {
+            *result = PM_OPTIONS_VERSION_CRUBY_3_3;
             return true;
         }
 
-        if (memcmp(version, "3.4.", 4) == 0) {
-            options->version = PM_OPTIONS_VERSION_CRUBY_3_4;
+        if (pm_memequal(version, "3.4.", 4)) {
+            *result = PM_OPTIONS_VERSION_CRUBY_3_4;
             return true;
         }
 
-        if (memcmp(version, "3.5.", 4) == 0 || memcmp(version, "4.0.", 4) == 0) {
-            options->version = PM_OPTIONS_VERSION_CRUBY_4_0;
+        if (pm_memequal(version, "3.5.", 4) || pm_memequal(version, "4.0.", 4)) {
+            *result = PM_OPTIONS_VERSION_CRUBY_4_0;
             return true;
         }
 
-        if (memcmp(version, "4.1.", 4) == 0) {
-            options->version = PM_OPTIONS_VERSION_CRUBY_4_1;
+        if (pm_memequal(version, "4.1.", 4)) {
+            *result = PM_OPTIONS_VERSION_CRUBY_4_1;
             return true;
         }
     }
 
     if (length == 6) {
-        if (memcmp(version, "latest", 6) == 0) {
-            options->version = PM_OPTIONS_VERSION_LATEST;
+        if (pm_memequal(version, "latest", 6)) {
+            *result = PM_OPTIONS_VERSION_LATEST;
             return true;
         }
     }
 
     return false;
+}
+
+/**
+ * Set the version option on the given options struct by parsing the given
+ * string. If the string contains an invalid option, this returns false.
+ * Otherwise, it returns true.
+ */
+bool
+pm_options_version_set(pm_options_t *options, const char *version, size_t length) {
+    return pm_options_version_parse(version, length, &options->version);
+}
+
+/**
+ * Check whether prism supports the given version of Ruby.
+ */
+bool
+pm_options_version_supported_p(const char *version, size_t length) {
+    pm_options_version_t result;
+    return pm_options_version_parse(version, length, &result);
 }
 
 /**
@@ -290,9 +312,14 @@ pm_options_stack_budget_set(pm_options_t *options, size_t stack_budget) {
  */
 bool
 pm_options_scopes_init(pm_options_t *options, size_t scopes_count) {
+    if (PRISM_UNLIKELY(scopes_count > SIZE_MAX / sizeof(pm_options_scope_t))) return false;
+
+    pm_options_scope_t *scopes = xcalloc(scopes_count, sizeof(pm_options_scope_t));
+    if (scopes == NULL) return false;
+
     options->scopes_count = scopes_count;
-    options->scopes = xcalloc(scopes_count, sizeof(pm_options_scope_t));
-    return options->scopes != NULL;
+    options->scopes = scopes;
+    return true;
 }
 
 /**
@@ -319,10 +346,14 @@ pm_options_scope_mut(pm_options_t *options, size_t index) {
  */
 void
 pm_options_scope_init(pm_options_scope_t *scope, size_t locals_count) {
+    if (PRISM_UNLIKELY(locals_count > SIZE_MAX / sizeof(pm_string_t))) pm_overflow();
+
+    pm_string_t *locals = xcalloc(locals_count, sizeof(pm_string_t));
+    if (locals == NULL) PRISM_OOM();
+
     scope->locals_count = locals_count;
-    scope->locals = xcalloc(locals_count, sizeof(pm_string_t));
+    scope->locals = locals;
     scope->forwarding = PM_OPTIONS_SCOPE_FORWARDING_NONE;
-    if (scope->locals == NULL) PRISM_OOM();
 }
 
 /**

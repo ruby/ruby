@@ -372,7 +372,7 @@ rb_mmtk_handle_weak_references(MMTk_ObjectReference mmtk_object, bool moving)
     marking_parent_object = 0;
 }
 
-RB_MMTK_UPCALL void
+RB_MMTK_UPCALL bool
 rb_mmtk_call_obj_free(MMTk_ObjectReference object)
 {
     VALUE obj = (VALUE)object;
@@ -384,13 +384,18 @@ rb_mmtk_call_obj_free(MMTk_ObjectReference object)
         pthread_mutex_unlock(&objspace->event_hook_mutex);
     }
 
+    bool rv = false;
+
     if (RB_UNLIKELY(rb_gc_obj_needs_cleanup_p(obj))) {
+        rv = true;
         rb_gc_obj_free(objspace, obj);
     }
 
 #ifdef MMTK_DEBUG
     memset((void *)obj, 0, rb_gc_impl_obj_slot_size(obj));
 #endif
+
+    return rv;
 }
 
 RB_MMTK_UPCALL size_t
@@ -751,6 +756,41 @@ rb_gc_impl_zjit_writebarrier_required_offset(void)
     return -1;
 }
 
+/*
+ *  call-seq:
+ *      GC::MMTk.harness_begin
+ *
+ *  A hook to be called before a benchmark begins.
+ *
+ *  MMTk will do necessary preparations (such as triggering a full-heap GC)
+ *  and start collecting statistic data, such as the number of GC triggered,
+ *  time spent in GC, time spent in mutator, etc.
+ */
+static VALUE
+rb_mmtk_harness_begin(VALUE _)
+{
+    mmtk_harness_begin(rb_gc_get_ractor_newobj_cache());
+
+    return Qnil;
+}
+
+/*
+ *  call-seq:
+ *      GC::MMTk.harness_end
+ *
+ *  A hook to be called after a benchmark ends.
+ *
+ *  When this method is called, MMTk will stop collecting statistic data and
+ *  print out the data already collected.
+ */
+VALUE
+rb_mmtk_harness_end(VALUE _)
+{
+    mmtk_harness_end();
+
+    return Qnil;
+}
+
 void
 rb_gc_impl_init(void)
 {
@@ -771,6 +811,10 @@ rb_gc_impl_init(void)
     rb_define_singleton_method(rb_mGC, "auto_compact=", rb_f_notimplement, 1);
     rb_define_singleton_method(rb_mGC, "latest_compact_info", rb_f_notimplement, 0);
     rb_define_singleton_method(rb_mGC, "verify_compaction_references", rb_f_notimplement, -1);
+
+    VALUE rb_mMMTk = rb_define_module_under(rb_mGC, "MMTk");
+    rb_define_singleton_method(rb_mMMTk, "harness_begin", rb_mmtk_harness_begin, 0);
+    rb_define_singleton_method(rb_mMMTk, "harness_end", rb_mmtk_harness_end, 0);
 }
 
 int
@@ -924,22 +968,78 @@ rb_mmtk_alloc_fast_path(struct objspace *objspace, struct MMTk_ractor_cache *rac
     }
 }
 
+/* Copied from internal/imemo.h */
+enum imemo_type {
+    imemo_env            =  0,
+    imemo_cref           =  1, /*!< class reference */
+    imemo_svar           =  2, /*!< special variable */
+    imemo_throw_data     =  3,
+    imemo_ifunc          =  4, /*!< iterator function */
+    imemo_memo           =  5,
+    imemo_ment           =  6,
+    imemo_iseq           =  7,
+    imemo_tmpbuf         =  8,
+    imemo_cvar_entry     =  9,
+    imemo_callinfo       = 10,
+    imemo_callcache      = 11,
+    imemo_constcache     = 12,
+    imemo_fields         = 13,
+    imemo_subclasses     = 14,
+    imemo_cdhash         = 15,
+    imemo_once_storage   = 16,
+};
+
+#define IMEMO_MASK (FL_USER0 | FL_USER1 | FL_USER2 | FL_USER3 | FL_USER4)
+
+static inline enum imemo_type
+imemo_type(VALUE imemo)
+{
+    return (RBASIC(imemo)->flags & IMEMO_MASK) >> FL_USHIFT;
+}
+
 static bool
 obj_can_parallel_free_p(VALUE obj)
 {
     switch (RB_BUILTIN_TYPE(obj)) {
       case T_ARRAY:
       case T_BIGNUM:
-      case T_COMPLEX:
-      case T_FLOAT:
+      case T_FILE:
       case T_HASH:
-      case T_OBJECT:
-      case T_RATIONAL:
+      case T_ICLASS:
+      case T_MATCH:
       case T_REGEXP:
       case T_STRING:
       case T_STRUCT:
-      case T_SYMBOL:
         return true;
+      case T_IMEMO: {
+        switch (imemo_type(obj)) {
+          case imemo_callinfo:
+          case imemo_cdhash:
+          case imemo_env:
+          case imemo_fields:
+          case imemo_subclasses:
+          case imemo_tmpbuf:
+            return true;
+          case imemo_constcache:
+          case imemo_cref:
+          case imemo_ifunc:
+          case imemo_memo:
+          case imemo_svar:
+          case imemo_callcache:
+          case imemo_throw_data:
+          case imemo_cvar_entry:
+          case imemo_once_storage:
+            rb_bug("obj_can_parallel_free_p: imemo does not need obj_free");
+          default:
+            return false;
+        }
+      }
+      case T_FLOAT:
+      case T_RATIONAL:
+      case T_COMPLEX:
+      case T_OBJECT:
+      case T_SYMBOL:
+        rb_bug("obj_can_parallel_free_p: type does not need obj_free");
       default:
         return false;
     }
@@ -953,7 +1053,25 @@ obj_need_obj_free_p(VALUE obj)
       case T_RATIONAL:
       case T_COMPLEX:
       case T_OBJECT:
+      case T_SYMBOL:
         return false;
+      case T_IMEMO: {
+        switch (imemo_type(obj)) {
+          case imemo_constcache:
+          case imemo_cref:
+          case imemo_ifunc:
+          case imemo_memo:
+          case imemo_svar:
+          case imemo_callcache:
+          case imemo_throw_data:
+          case imemo_cvar_entry:
+          case imemo_once_storage:
+            return false;
+          default:
+            return true;
+        }
+      }
+
       default:
         return true;
     }
@@ -1847,6 +1965,17 @@ rb_gc_impl_obj_foreign_p(void *objspace_ptr, VALUE obj)
 {
     /* With a single objspace every object is our own. */
     return false;
+}
+
+void
+rb_gc_impl_objspace_set_ractor(void *objspace_ptr, void *ractor)
+{
+}
+
+void *
+rb_gc_impl_obj_ractor(void *objspace_ptr, VALUE obj)
+{
+    return NULL; // nobody to ask: every object is the caller's own
 }
 
 bool

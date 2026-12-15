@@ -17,12 +17,11 @@ typedef struct JSON_Generator_StateStruct {
     VALUE array_nl;
     VALUE as_json;
 
-    long max_nesting;
-    long depth;
-    long buffer_initial_length;
+    size_t max_nesting;
+    size_t depth;
+    size_t buffer_initial_length;
 
     bool allow_duplicate_key;
-    bool as_json_single_arg;
     bool allow_nan;
     bool ascii_only;
     bool script_safe;
@@ -56,10 +55,15 @@ struct generate_json_data {
     JSON_Generator_State *state;
     VALUE obj;
     generator_func func;
-    long depth;
+    size_t depth;
 };
 
+#if defined(HAVE_SIMD) && defined(HAVE_SIMD_SSE2)
 static SIMD_Implementation simd_impl;
+# define init_simd_impl() (simd_impl = find_simd_implementation())
+#else
+# define init_simd_impl() (void)0
+#endif
 
 static VALUE cState_from_state_s(VALUE self, VALUE opts);
 static VALUE cState_partial_generate(VALUE self, VALUE obj, generator_func, VALUE io);
@@ -99,8 +103,11 @@ NORETURN(static void) raise_generator_error(VALUE invalid_object, const char *fm
 
 // 0 - single byte char that don't need to be escaped.
 // (x | 8) - char that needs to be escaped.
-static const unsigned char CHAR_LENGTH_MASK = 7;
-static const unsigned char ESCAPE_MASK = 8;
+#define CHAR_LENGTH_MASK    7
+#define ESCAPE_MASK         8
+#define HTML_ESCAPE_MASK   16
+#define ESCAPE_LEN_1        9 // ESCAPE_MASK | 1
+#define HTML_ESCAPE_LEN_1  25 // HTML_ESCAPE_MASK | ESCAPE_LEN_1
 
 typedef struct _search_state {
     const char *ptr;
@@ -149,6 +156,84 @@ static const unsigned char escape_table_basic[256] = {
      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
+
+static const unsigned char script_safe_escape_table[256] = {
+    // ASCII Control Characters
+     9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
+     9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
+    // ASCII Characters
+     0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // '"'
+     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,25, 0, 0, 0, // '<'
+     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, // '\\'
+     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    // Continuation byte
+     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    // First byte of a  2-byte code point
+     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    // First byte of a 3-byte code point
+     3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    //First byte of a 4+ byte code point
+     4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 9, 9,
+};
+
+static const unsigned char ascii_only_escape_table[256] = {
+    // ASCII Control Characters
+     9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
+     9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
+    // ASCII Characters
+     0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // '"'
+     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, // '\\'
+     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    // Continuation byte
+     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    // First byte of a  2-byte code point
+     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    // First byte of a 3-byte code point
+     3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    //First byte of a 4+ byte code point
+     4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 9, 9,
+};
+
+static inline bool unsafe_html_tag_p(const char *ptr, const char *end)
+{
+    size_t remaining = end - ptr;
+
+    if (remaining < 4) return false;
+    if (memcmp(ptr, "<!--", 4) == 0) return true;
+
+    union { uint64_t num; char bytes[8]; } chunk;
+    if (remaining >= 8) {
+        memcpy(chunk.bytes, ptr, 8);
+    }
+    else if (remaining == 7) {
+        chunk.num = 0;
+        memcpy(chunk.bytes, ptr, 7);
+    }
+    else {
+        return false;
+    }
+
+    chunk.num |= 0x2020202020202020;
+
+    if (memcmp(chunk.bytes, "</script", 8) == 0) return true;
+
+    chunk.bytes[7] = 0;
+
+    return memcmp(chunk.bytes, "<script\0", 8) == 0;
+}
 
 static inline unsigned char search_escape_basic(search_state *search)
 {
@@ -199,8 +284,7 @@ ALWAYS_INLINE(static) void escape_UTF8_char_basic(search_state *search)
  *
  * - If out_ascii_only: non-ASCII characters (>0x7F)
  *
- * - If script_safe: forwardslash (/), line separator (U+2028), and
- *   paragraph separator (U+2029)
+ * - If script_safe: script tags (`<script`, `</script`) and HTML comments (`<!--`).
  *
  * Everything else (should be UTF-8) is just passed through and
  * appended to the result.
@@ -244,7 +328,9 @@ static inline void escape_UTF8_char(search_state *search, unsigned char ch_len)
 {
     const unsigned char ch = (unsigned char)*search->ptr;
     switch (ch_len) {
-        case 1: {
+        case ESCAPE_LEN_1: {
+            search_flush(search);
+
             switch (ch) {
                 case '"':  fbuffer_append(search->buffer, "\\\"", 2); break;
                 case '\\': fbuffer_append(search->buffer, "\\\\", 2); break;
@@ -265,21 +351,23 @@ static inline void escape_UTF8_char(search_state *search, unsigned char ch_len)
             }
             break;
         }
-        case 3: {
-            if (search->ptr[2] & 1) {
-                fbuffer_append(search->buffer, "\\u2029", 6);
+        case HTML_ESCAPE_LEN_1: {
+            if (unsafe_html_tag_p(search->ptr, search->end)) {
+                search_flush(search);
+                fbuffer_append(search->buffer, "\\u003c", 6);
             } else {
-                fbuffer_append(search->buffer, "\\u2028", 6);
+                search->ptr++;
+                return; // no escape needed, resume search without updating cursor.
             }
             break;
         }
     }
-    search->cursor = (search->ptr += ch_len);
+    search->cursor = (search->ptr += (ch_len & CHAR_LENGTH_MASK));
 }
 
 #ifdef HAVE_SIMD
 
-ALWAYS_INLINE(static) char *copy_remaining_bytes(search_state *search, unsigned long vec_len, unsigned long len)
+ALWAYS_INLINE(static) char *copy_remaining_bytes(search_state *search, size_t vec_len, size_t len)
 {
     RBIMPL_ASSERT_OR_ASSUME(len < vec_len);
 
@@ -391,7 +479,7 @@ static inline unsigned char search_escape_basic_neon(search_state *search)
     }
 
     // There are fewer than 16 bytes left.
-    unsigned long remaining = (search->end - search->ptr);
+    size_t remaining = (search->end - search->ptr);
     if (remaining >= SIMD_MINIMUM_THRESHOLD) {
         char *s = copy_remaining_bytes(search, sizeof(uint8x16_t), remaining);
 
@@ -474,7 +562,7 @@ ALWAYS_INLINE(static) TARGET_SSE2 unsigned char search_escape_basic_sse2(search_
     }
 
     // There are fewer than 16 bytes left.
-    unsigned long remaining = (search->end - search->ptr);
+    size_t remaining = (search->end - search->ptr);
     if (remaining >= SIMD_MINIMUM_THRESHOLD) {
         char *s = copy_remaining_bytes(search, sizeof(__m128i), remaining);
 
@@ -507,31 +595,6 @@ ALWAYS_INLINE(static) TARGET_SSE2 unsigned char search_escape_basic_sse2(search_
 
 #endif /* HAVE_SIMD */
 
-static const unsigned char script_safe_escape_table[256] = {
-    // ASCII Control Characters
-     9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
-     9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
-    // ASCII Characters
-     0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, // '"' and '/'
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, // '\\'
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    // Continuation byte
-     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    // First byte of a 2-byte code point
-     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-    // First byte of a 3-byte code point
-     3, 3,11, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, // 0xE2 is the start of \u2028 and \u2029
-    //First byte of a 4+ byte code point
-     4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 9, 9,
-};
-
 static inline unsigned char search_script_safe_escape(search_state *search)
 {
     while (search->ptr < search->end) {
@@ -540,16 +603,9 @@ static inline unsigned char search_script_safe_escape(search_state *search)
 
         if (RB_UNLIKELY(ch_len)) {
             if (ch_len & ESCAPE_MASK) {
-                if (RB_UNLIKELY(ch_len == 11)) {
-                    const unsigned char *uptr = (const unsigned char *)search->ptr;
-                    if (!(uptr[1] == 0x80 && (uptr[2] >> 1) == 0x54)) {
-                        search->ptr += 3;
-                        continue;
-                    }
-                }
-                search_flush(search);
-                return ch_len & CHAR_LENGTH_MASK;
-            } else {
+                return ch_len;
+            }
+            else {
                 search->ptr += ch_len;
             }
         } else {
@@ -568,31 +624,6 @@ static void convert_UTF8_to_script_safe_JSON(search_state *search)
     }
 }
 
-static const unsigned char ascii_only_escape_table[256] = {
-    // ASCII Control Characters
-     9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
-     9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
-    // ASCII Characters
-     0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // '"'
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, // '\\'
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    // Continuation byte
-     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    // First byte of a  2-byte code point
-     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-    // First byte of a 3-byte code point
-     3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-    //First byte of a 4+ byte code point
-     4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 9, 9,
-};
-
 static inline unsigned char search_ascii_only_escape(search_state *search, const unsigned char escape_table[256])
 {
     while (search->ptr < search->end) {
@@ -600,8 +631,7 @@ static inline unsigned char search_ascii_only_escape(search_state *search, const
         unsigned char ch_len = escape_table[ch];
 
         if (RB_UNLIKELY(ch_len)) {
-            search_flush(search);
-            return ch_len & CHAR_LENGTH_MASK;
+            return ch_len;
         } else {
             search->ptr++;
         }
@@ -614,7 +644,9 @@ static inline void full_escape_UTF8_char(search_state *search, unsigned char ch_
 {
     const unsigned char ch = (unsigned char)*search->ptr;
     switch (ch_len) {
-        case 1: {
+        case ESCAPE_LEN_1: {
+            search_flush(search);
+
             switch (ch) {
                 case '"':  fbuffer_append(search->buffer, "\\\"", 2); break;
                 case '\\': fbuffer_append(search->buffer, "\\\\", 2); break;
@@ -635,7 +667,19 @@ static inline void full_escape_UTF8_char(search_state *search, unsigned char ch_
             }
             break;
         }
+        case HTML_ESCAPE_LEN_1: {
+            if (unsafe_html_tag_p(search->ptr, search->end)) {
+                search_flush(search);
+                fbuffer_append(search->buffer, "\\u003c", 6);
+            } else {
+                search->ptr++;
+                return; // no escape needed, resume search without updating cursor.
+            }
+            break;
+        }
         default: {
+            search_flush(search);
+
             const char *hexdig = "0123456789abcdef";
             char scratch[12] = { '\\', 'u', 0, 0, 0, 0, '\\', 'u' };
 
@@ -685,7 +729,7 @@ static inline void full_escape_UTF8_char(search_state *search, unsigned char ch_
             break;
         }
     }
-    search->cursor = (search->ptr += ch_len);
+    search->cursor = (search->ptr += (ch_len & CHAR_LENGTH_MASK));
 }
 
 static void convert_UTF8_to_ASCII_only_JSON(search_state *search, const unsigned char escape_table[256])
@@ -968,7 +1012,7 @@ json_object_i(VALUE key, VALUE val, VALUE _arg)
     FBuffer *buffer = data->buffer;
     JSON_Generator_State *state = data->state;
 
-    long depth = data->depth;
+    size_t depth = data->depth;
     int key_type = rb_type(key);
 
     if (arg->first) {
@@ -981,9 +1025,9 @@ json_object_i(VALUE key, VALUE val, VALUE _arg)
 
     if (RB_UNLIKELY(data->state->object_nl)) {
         fbuffer_append_str(buffer, data->state->object_nl);
-    }
-    if (RB_UNLIKELY(data->state->indent)) {
-        fbuffer_append_str_repeat(buffer, data->state->indent, depth);
+        if (data->state->indent) {
+            fbuffer_append_str_repeat(buffer, data->state->indent, depth);
+        }
     }
 
     VALUE key_to_s;
@@ -1042,11 +1086,11 @@ json_object_i(VALUE key, VALUE val, VALUE _arg)
     return ST_CONTINUE;
 }
 
-static inline long increase_depth(struct generate_json_data *data)
+static inline size_t increase_depth(struct generate_json_data *data)
 {
     JSON_Generator_State *state = data->state;
     if (RB_UNLIKELY(data->depth >= state->max_nesting && state->max_nesting)) {
-        rb_raise(eNestingError, "nesting of %ld is too deep. Did you try to serialize objects with circular references?", data->depth + 1);
+        rb_raise(eNestingError, "nesting of %"PRIuSIZE" is too deep. Did you try to serialize objects with circular references?", data->depth + 1);
     }
     return ++data->depth;
 }
@@ -1062,7 +1106,7 @@ static void generate_json_object(FBuffer *buffer, struct generate_json_data *dat
         Check_Type(obj, T_HASH);
     }
 
-    long depth = increase_depth(data);
+    size_t depth = increase_depth(data);
 
     if (RHASH_SIZE(obj) == 0) {
         fbuffer_append(buffer, "{}", 2);
@@ -1082,7 +1126,7 @@ static void generate_json_object(FBuffer *buffer, struct generate_json_data *dat
     depth = --data->depth;
     if (RB_UNLIKELY(data->state->object_nl)) {
         fbuffer_append_str(buffer, data->state->object_nl);
-        if (RB_UNLIKELY(data->state->indent)) {
+        if (data->state->indent) {
             fbuffer_append_str_repeat(buffer, data->state->indent, depth);
         }
     }
@@ -1091,7 +1135,7 @@ static void generate_json_object(FBuffer *buffer, struct generate_json_data *dat
 
 static void generate_json_array(FBuffer *buffer, struct generate_json_data *data, VALUE obj)
 {
-    long depth = increase_depth(data);
+    size_t depth = increase_depth(data);
 
     if (RARRAY_LEN(obj) == 0) {
         fbuffer_append(buffer, "[]", 2);
@@ -1106,7 +1150,7 @@ static void generate_json_array(FBuffer *buffer, struct generate_json_data *data
             fbuffer_append_char(buffer, ',');
             if (RB_UNLIKELY(data->state->array_nl)) fbuffer_append_str(buffer, data->state->array_nl);
         }
-        if (RB_UNLIKELY(data->state->indent)) {
+        if (RB_UNLIKELY(data->state->array_nl && data->state->indent)) {
             fbuffer_append_str_repeat(buffer, data->state->indent, depth);
         }
         generate_json(buffer, data, RARRAY_AREF(obj, i));
@@ -1114,7 +1158,7 @@ static void generate_json_array(FBuffer *buffer, struct generate_json_data *data
     data->depth = --depth;
     if (RB_UNLIKELY(data->state->array_nl)) {
         fbuffer_append_str(buffer, data->state->array_nl);
-        if (RB_UNLIKELY(data->state->indent)) {
+        if (data->state->indent) {
             fbuffer_append_str_repeat(buffer, data->state->indent, depth);
         }
     }
@@ -1161,7 +1205,7 @@ static void generate_json_fixnum(FBuffer *buffer, struct generate_json_data *dat
         generate_json_rfc8785_number(buffer, obj);
         return;
     }
-    fbuffer_append_long(buffer, FIX2LONG(obj));
+    fbuffer_append_len(buffer, FIX2LEN(obj));
 }
 
 static void generate_json_bignum(FBuffer *buffer, struct generate_json_data *data, VALUE obj)
@@ -1413,6 +1457,7 @@ static VALUE cState_init_copy(VALUE obj, VALUE orig)
 {
     JSON_Generator_State *objState, *origState;
 
+    rb_check_frozen(obj);
     if (obj == orig) return obj;
     GET_STATE_TO(obj, objState);
     GET_STATE_TO(orig, origState);
@@ -1616,7 +1661,9 @@ static VALUE cState_as_json_set(VALUE self, VALUE as_json)
 {
     rb_check_frozen(self);
     GET_STATE(self);
-    RB_OBJ_WRITE(self, &state->as_json, as_json_config(as_json));
+    VALUE proc = as_json_config(as_json);
+    rb_check_frozen(self);
+    RB_OBJ_WRITE(self, &state->as_json, proc);
     return Qnil;
 }
 
@@ -1641,26 +1688,17 @@ static VALUE cState_check_circular_p(VALUE self)
 static VALUE cState_max_nesting(VALUE self)
 {
     GET_STATE(self);
-    return LONG2FIX(state->max_nesting);
+    return SIZET2NUM(state->max_nesting);
 }
 
-static long long_config(VALUE num)
+static size_t max_nesting_config(VALUE num)
 {
-    return RTEST(num) ? NUM2LONG(num) : 0;
+    return RTEST(num) ? json_num2size(num, "max_nesting") : 0;
 }
 
-// depth must never be negative; reject early with a clear error.
-static long depth_config(VALUE num)
+static size_t depth_config(VALUE num)
 {
-    if (!RTEST(num)) return 0;
-    long d = NUM2LONG(num);
-    if (RB_UNLIKELY(d < 0)) {
-        rb_raise(rb_eArgError, "depth must be >= 0 (got %ld)", d);
-    }
-    if (RB_UNLIKELY(d > INT_MAX)) {
-        rb_raise(rb_eArgError, "depth is too large (got %ld)", d);
-    }
-    return d;
+    return RTEST(num) ? json_num2size(num, "depth") : 0;
 }
 
 /*
@@ -1673,14 +1711,16 @@ static VALUE cState_max_nesting_set(VALUE self, VALUE depth)
 {
     rb_check_frozen(self);
     GET_STATE(self);
-    state->max_nesting = long_config(depth);
+    size_t value = max_nesting_config(depth);
+    rb_check_frozen(self);
+    state->max_nesting = value;
     return Qnil;
 }
 
 /*
  * call-seq: script_safe
  *
- * If this boolean is true, the forward slashes will be escaped in
+ * If this boolean is true, script tags and HTML comments will be escaped in
  * the json output.
  */
 static VALUE cState_script_safe(VALUE self)
@@ -1692,7 +1732,7 @@ static VALUE cState_script_safe(VALUE self)
 /*
  * call-seq: script_safe=(enable)
  *
- * This sets whether or not the forward slashes will be escaped in
+ * This sets whether or not script tags and HTML comments will be escaped in
  * the json output.
  */
 static VALUE cState_script_safe_set(VALUE self, VALUE enable)
@@ -1899,7 +1939,7 @@ static VALUE cState_allow_duplicate_key_p(VALUE self)
 static VALUE cState_depth(VALUE self)
 {
     GET_STATE(self);
-    return LONG2FIX(state->depth);
+    return SIZET2NUM(state->depth);
 }
 
 /*
@@ -1911,7 +1951,9 @@ static VALUE cState_depth_set(VALUE self, VALUE depth)
 {
     rb_check_frozen(self);
     GET_STATE(self);
-    state->depth = depth_config(depth);
+    size_t value = depth_config(depth);
+    rb_check_frozen(self);
+    state->depth = value;
     return Qnil;
 }
 
@@ -1923,15 +1965,15 @@ static VALUE cState_depth_set(VALUE self, VALUE depth)
 static VALUE cState_buffer_initial_length(VALUE self)
 {
     GET_STATE(self);
-    return LONG2FIX(state->buffer_initial_length);
+    return SIZET2NUM(state->buffer_initial_length);
 }
 
 static void buffer_initial_length_set(JSON_Generator_State *state, VALUE buffer_initial_length)
 {
     Check_Type(buffer_initial_length, T_FIXNUM);
-    long initial_length = FIX2LONG(buffer_initial_length);
+    ssize_t initial_length = NUM2SSIZET(buffer_initial_length);
     if (initial_length > 0) {
-        state->buffer_initial_length = initial_length;
+        state->buffer_initial_length = (size_t)initial_length;
     }
 }
 
@@ -1964,6 +2006,13 @@ static inline void state_write_value(struct configure_state_data *data, VALUE *f
     }
 }
 
+// Option conversions can call user code (`to_proc`, `to_int`) which may
+// freeze the receiver, so recheck right before writing.
+static inline void configure_check_frozen(struct configure_state_data *data)
+{
+    if (RTEST(data->vstate)) rb_check_frozen(data->vstate);
+}
+
 static int configure_state_i(VALUE key, VALUE val, VALUE _arg)
 {
     struct configure_state_data *data = (struct configure_state_data *)_arg;
@@ -1974,10 +2023,18 @@ static int configure_state_i(VALUE key, VALUE val, VALUE _arg)
     else if (key == sym_space_before)          { state_write_value(data, &state->space_before, string_config(val)); }
     else if (key == sym_object_nl)             { state_write_value(data, &state->object_nl, string_config(val)); }
     else if (key == sym_array_nl)              { state_write_value(data, &state->array_nl, string_config(val)); }
-    else if (key == sym_max_nesting)           { state->max_nesting = long_config(val); }
+    else if (key == sym_max_nesting)           {
+        size_t max_nesting = max_nesting_config(val);
+        configure_check_frozen(data);
+        state->max_nesting = max_nesting;
+    }
     else if (key == sym_allow_nan)             { state->allow_nan = RTEST(val); }
     else if (key == sym_ascii_only)            { state->ascii_only = RTEST(val); }
-    else if (key == sym_depth)                 { state->depth = depth_config(val); }
+    else if (key == sym_depth)                 {
+        size_t depth = depth_config(val);
+        configure_check_frozen(data);
+        state->depth = depth;
+    }
     else if (key == sym_buffer_initial_length) { buffer_initial_length_set(state, val); }
     else if (key == sym_script_safe)           { state->script_safe = RTEST(val); }
     else if (key == sym_strict)                { state->strict = RTEST(val); }
@@ -1985,7 +2042,7 @@ static int configure_state_i(VALUE key, VALUE val, VALUE _arg)
     else if (key == sym_rfc8785)               { state->rfc8785 = RTEST(val); }
     else if (key == sym_as_json)               {
         VALUE proc = RTEST(val) ? as_json_config(val) : Qfalse;
-        state->as_json_single_arg = proc && rb_proc_arity(proc) == 1;
+        configure_check_frozen(data);
         state_write_value(data, &state->as_json, proc);
     }
     else if (key == sym_sort_keys)             {
@@ -2171,5 +2228,5 @@ void Init_generator(void)
 
     rb_require("json/ext/generator/state");
 
-    simd_impl = find_simd_implementation();
+    init_simd_impl();
 }

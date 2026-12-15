@@ -280,6 +280,35 @@ lib/foo.rb
     assert_equal "", @ui.error
   end
 
+  def test_execute_control_characters_in_file_name
+    pend "Windows does not allow control characters in file names" if Gem.win_platform?
+
+    @cmd.options[:args] = %w[foo]
+
+    spec = quick_gem "foo", 2
+    write_file File.join("gems", spec.full_name, "lib", "\e[2J\e]0;title\a\rok\n.rb")
+
+    use_ui @ui do
+      @cmd.execute
+    end
+
+    expected = File.join(@gemhome, "gems", spec.full_name, "lib", ".[2J.]0;title..ok..rb")
+    assert_equal "#{expected}\n", @ui.output
+    assert_equal "", @ui.error
+  end
+
+  def test_show_files_invalid_encoding
+    @cmd.options[:prefix] = false
+
+    use_ui @ui do
+      File.stub(:directory?, false) do
+        @cmd.show_files [[@tempdir, "lib/\xFF\xC2\x9B2J\e[2J.rb".dup.force_encoding(Encoding::UTF_8)]]
+      end
+    end
+
+    assert_equal "lib/\u{FFFD}.2J.[2J.rb\n", @ui.output
+  end
+
   def test_execute_default_gem
     default_gem_spec = new_default_spec("default", "2.0.0.0",
                                         nil, "default/gem.rb")

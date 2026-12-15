@@ -15,9 +15,23 @@
 #ifndef HAVE_RB_LEN_T
 typedef long rb_len_t;
 typedef unsigned long rb_ulen_t;
+#endif
+#ifndef SIZEOF_RB_LEN_T
 # define SIZEOF_RB_LEN_T SIZEOF_LONG
+#endif
+#ifndef LEN2NUM
 # define LEN2NUM LONG2NUM
+#endif
+#ifndef ULEN2NUM
+# define ULEN2NUM ULONG2NUM
+#endif
+#ifndef NUM2LEN
 # define NUM2LEN NUM2LONG
+#endif
+#ifndef NUM2ULEN
+# define NUM2ULEN NUM2ULONG
+#endif
+#ifndef PRIdLEN
 # define PRIdLEN "ld"
 #endif
 
@@ -34,7 +48,7 @@ typedef unsigned long rb_ulen_t;
 # define VALGRIND_MAKE_MEM_UNDEFINED(p, n) 0
 #endif
 
-#define RUBY_ZLIB_VERSION "3.2.4"
+#define RUBY_ZLIB_VERSION "3.3.1"
 
 #ifndef RB_PASS_CALLED_KEYWORDS
 # define rb_class_new_instance_kw(argc, argv, klass, kw_splat) rb_class_new_instance(argc, argv, klass)
@@ -155,6 +169,7 @@ static VALUE rb_inflate_addstr(VALUE, VALUE);
 static VALUE rb_inflate_sync(VALUE, VALUE);
 static VALUE rb_inflate_sync_point_p(VALUE);
 static VALUE rb_inflate_set_dictionary(VALUE, VALUE);
+static void inflate_set_dictionary(struct zstream*, VALUE);
 
 #if GZIP_SUPPORT
 struct gzfile;
@@ -532,8 +547,15 @@ rb_zlib_crc32(int argc, VALUE *argv, VALUE klass)
 static VALUE
 rb_zlib_crc32_combine(VALUE klass, VALUE crc1, VALUE crc2, VALUE len2)
 {
-    return ULONG2NUM(
-	crc32_combine(NUM2ULONG(crc1), NUM2ULONG(crc2), NUM2LONG(len2)));
+    z_off_t len = (z_off_t)NUM2ULEN(len2);
+
+    /* zlib 1.3.1 loops forever on a negative length. NUM2ULEN wraps a
+     * negative len2, which stays positive when z_off_t is the wider type. */
+    if (len < 0 || RTEST(rb_funcall(len2, '<', 1, INT2FIX(0)))) {
+	rb_raise(rb_eArgError, "negative length");
+    }
+    return ULEN2NUM(
+	crc32_combine(NUM2ULONG(crc1), NUM2ULONG(crc2), len));
 }
 #else
 #define rb_zlib_crc32_combine rb_f_notimplement
@@ -841,6 +863,9 @@ zstream_shift_buffer(struct zstream *z, rb_len_t len, VALUE dst)
         } else {
             bufptr = RSTRING_PTR(z->buf);
             rb_str_resize(dst, buflen);
+            /* dst may still share its memory with other strings, and
+             * its coderange describes the old contents */
+            rb_str_modify(dst);
             memcpy(RSTRING_PTR(dst), bufptr, buflen);
         }
         buflen = 0;
@@ -850,6 +875,7 @@ zstream_shift_buffer(struct zstream *z, rb_len_t len, VALUE dst)
             dst = rb_str_new(bufptr, len);
         } else {
             rb_str_resize(dst, len);
+            rb_str_modify(dst);
             memcpy(RSTRING_PTR(dst), bufptr, len);
         }
         buflen -= len;
@@ -1063,9 +1089,6 @@ static VALUE
 zstream_run_once_begin(VALUE _arguments)
 {
     struct zstream_run_args *arguments = (struct zstream_run_args *)_arguments;
-    struct zstream *z = arguments->z;
-
-    rb_str_locktmp(z->buf);
 
 #ifndef RB_NOGVL_UBF_ASYNC_SAFE
     return (VALUE)rb_thread_call_without_gvl(zstream_run_once, (void *)arguments, zstream_unblock_func, (void *)arguments);
@@ -1096,6 +1119,15 @@ zstream_run_func(struct zstream_run_args *args)
     while (!args->interrupt) {
         n = z->stream.avail_out;
 
+        /* lock outside rb_ensure, so that a lock held by someone else is not
+           released when rb_str_locktmp fails, and raise the failure after
+           zstream_run_try has put back the pending input */
+        rb_protect(rb_str_locktmp, z->buf, &state);
+        if (state) {
+            err = Z_OK;
+            args->jump_state = state;
+            break;
+        }
         err = (int)(VALUE)rb_ensure(zstream_run_once_begin, (VALUE)args, zstream_run_once_ensure, (VALUE)args);
 
         rb_str_set_len(z->buf, ZSTREAM_BUF_FILLED(z) + (n - z->stream.avail_out));
@@ -1146,6 +1178,14 @@ zstream_run_func(struct zstream_run_args *args)
     return err;
 }
 
+static void
+zstream_check_not_in_progress(struct zstream *z)
+{
+    if (z->flags & ZSTREAM_IN_PROGRESS) {
+	rb_raise(cInProgressError, "zlib stream is in progress");
+    }
+}
+
 static VALUE
 zstream_run_try(VALUE value_arg)
 {
@@ -1158,10 +1198,6 @@ zstream_run_try(VALUE value_arg)
     int err;
     VALUE old_input = Qnil;
 
-    /* Cannot start zstream while it is in progress. */
-    if (z->flags & ZSTREAM_IN_PROGRESS) {
-	rb_raise(cInProgressError, "zlib stream is in progress");
-    }
     z->flags |= ZSTREAM_IN_PROGRESS;
 
     if (ZSTREAM_REUSE_BUFFER_P(z)) {
@@ -1170,12 +1206,19 @@ zstream_run_try(VALUE value_arg)
 	z->stream.avail_out = 0;
     }
 
-    if (NIL_P(z->input) && len == 0) {
+    zstream_append_input(z, src, len);
+
+    /* expanding the buffer may yield the pending output, and the block
+       may exit there, so keep the input in `z->input' until then. */
+    if (z->stream.avail_out == 0) {
+	zstream_expand_buffer(z);
+    }
+
+    if (NIL_P(z->input)) {
 	z->stream.next_in = (Bytef*)"";
 	z->stream.avail_in = 0;
     }
     else {
-	zstream_append_input(z, src, len);
 	/* keep reference to `z->input' so as not to be garbage collected
 	   after zstream_reset_input() and prevent `z->stream.next_in'
 	   from dangling. */
@@ -1184,10 +1227,6 @@ zstream_run_try(VALUE value_arg)
 	z->stream.next_in = (Bytef*)RSTRING_PTR(old_input);
 	z->stream.avail_in = MAX_UINT(RSTRING_LEN(old_input));
 	args->rest_in = RSTRING_LEN(old_input) - z->stream.avail_in;
-    }
-
-    if (z->stream.avail_out == 0) {
-	zstream_expand_buffer(z);
     }
 
 loop:
@@ -1226,18 +1265,28 @@ loop:
 		VALUE dicts = rb_ivar_get(self, id_dictionaries);
 		VALUE dict = rb_hash_aref(dicts, rb_uint2inum(z->stream.adler));
 		if (!NIL_P(dict)) {
-		    rb_inflate_set_dictionary(self, dict);
-		    goto loop;
+		    inflate_set_dictionary(z, dict);
+		    if (z->stream.avail_in > 0) goto loop;
+		    /* the dictionary id was the last byte available; inflate()
+		     * would only report Z_BUF_ERROR now */
+		    err = Z_OK;
 		}
 	    }
 	}
-	raise_zlib_error(err, z->stream.msg);
+	if (err != Z_OK) {
+	    z->stream.next_in = Z_NULL;
+	    z->stream.avail_in = 0;
+	    raise_zlib_error(err, z->stream.msg);
+	}
     }
 
     zstream_append_input(z, z->stream.next_in, z->stream.avail_in + args->rest_in);
     if (!NIL_P(old_input)) {
 	rb_str_resize(old_input, 0);
     }
+    /* the rest is in z->input now; do not leave next_in in old_input */
+    z->stream.next_in = Z_NULL;
+    z->stream.avail_in = 0;
 
     return Qnil;
 }
@@ -1267,6 +1316,9 @@ zstream_run(struct zstream *z, Bytef *src, rb_len_t len, int flush)
         .jump_state = 0,
         .stream_output = !ZSTREAM_IS_GZFILE(z) && rb_block_given_p(),
     };
+
+    /* Cannot start zstream while it is in progress. */
+    zstream_check_not_in_progress(z);
 
     rb_ensure(zstream_run_try, (VALUE)&args, zstream_run_ensure, (VALUE)&args);
     if (args.jump_state)
@@ -1471,7 +1523,10 @@ get_zstream(VALUE obj)
 static VALUE
 rb_zstream_end(VALUE obj)
 {
-    zstream_end(get_zstream(obj));
+    struct zstream *z = get_zstream(obj);
+
+    zstream_check_not_in_progress(z);
+    zstream_end(z);
     return Qnil;
 }
 
@@ -1482,7 +1537,10 @@ rb_zstream_end(VALUE obj)
 static VALUE
 rb_zstream_reset(VALUE obj)
 {
-    zstream_reset(get_zstream(obj));
+    struct zstream *z = get_zstream(obj);
+
+    zstream_check_not_in_progress(z);
+    zstream_reset(z);
     return Qnil;
 }
 
@@ -1518,6 +1576,7 @@ rb_zstream_flush_next_in(VALUE obj)
     VALUE dst;
 
     TypedData_Get_Struct(obj, struct zstream, &zstream_data_type, z);
+    zstream_check_not_in_progress(z);
     dst = zstream_detach_input(z);
     return dst;
 }
@@ -1537,6 +1596,7 @@ rb_zstream_flush_next_out(VALUE obj)
     struct zstream *z;
 
     TypedData_Get_Struct(obj, struct zstream, &zstream_data_type, z);
+    zstream_check_not_in_progress(z);
 
     return zstream_detach_buffer(z);
 }
@@ -1563,8 +1623,12 @@ static VALUE
 rb_zstream_set_avail_out(VALUE obj, VALUE size)
 {
     struct zstream *z = get_zstream(obj);
+    int len = FIX2INT(size);
 
-    zstream_expand_buffer_into(z, FIX2INT(size));
+    if (len < 0) rb_raise(rb_eArgError, "negative size");
+
+    zstream_check_not_in_progress(z);
+    zstream_expand_buffer_into(z, len);
     return size;
 }
 
@@ -1773,12 +1837,19 @@ rb_deflate_init_copy(VALUE self, VALUE orig)
     z2 = get_zstream(orig);
 
     if (z1 == z2) return self;
+    zstream_check_not_in_progress(z2);
     err = deflateCopy(&z1->stream, &z2->stream);
     if (err != Z_OK) {
 	raise_zlib_error(err, 0);
     }
     z1->input = NIL_P(z2->input) ? Qnil : rb_str_dup(z2->input);
-    z1->buf   = NIL_P(z2->buf)   ? Qnil : rb_str_dup(z2->buf);
+    z1->buf = Qnil;
+    if (!NIL_P(z2->buf)) {
+	/* next_out was copied from orig; point it into our own buffer */
+	z1->buf = rb_obj_hide(rb_str_new(RSTRING_PTR(z2->buf), RSTRING_LEN(z2->buf)));
+	z1->stream.next_out = (Bytef*)RSTRING_END(z1->buf);
+	z1->stream.avail_out = 0;
+    }
     z1->flags = z2->flags;
 
     return self;
@@ -1978,13 +2049,17 @@ rb_deflate_params(VALUE obj, VALUE v_level, VALUE v_strategy)
 
     level = ARG_LEVEL(v_level);
     strategy = ARG_STRATEGY(v_strategy);
+    zstream_check_not_in_progress(z);
 
+    if (NIL_P(z->buf) || z->stream.avail_out == 0) {
+	zstream_expand_buffer(z);
+    }
     n = z->stream.avail_out;
     err = deflateParams(&z->stream, level, strategy);
     filled = n - z->stream.avail_out;
     while (err == Z_BUF_ERROR) {
-	rb_warning("deflateParams() returned Z_BUF_ERROR");
 	rb_str_set_len(z->buf, RSTRING_LEN(z->buf) + filled);
+	rb_warning("deflateParams() returned Z_BUF_ERROR");
 	zstream_expand_buffer(z);
 	n = z->stream.avail_out;
 	err = deflateParams(&z->stream, level, strategy);
@@ -2020,6 +2095,7 @@ rb_deflate_set_dictionary(VALUE obj, VALUE dic)
     int err;
 
     StringValue(src);
+    zstream_check_not_in_progress(z);
     err = deflateSetDictionary(&z->stream,
 			       (Bytef*)RSTRING_PTR(src), RSTRING_LENINT(src));
     if (err != Z_OK) {
@@ -2176,7 +2252,8 @@ do_inflate(struct zstream *z, VALUE src)
 	return;
     }
     StringValue(src);
-    if (RSTRING_LEN(src) > 0 || z->stream.avail_in > 0) { /* prevent Z_BUF_ERROR */
+    if (RSTRING_LEN(src) > 0 ||
+	(!NIL_P(z->input) && RSTRING_LEN(z->input) > 0)) { /* prevent Z_BUF_ERROR */
 	zstream_run(z, (Bytef*)RSTRING_PTR(src), RSTRING_LEN(src), Z_SYNC_FLUSH);
     }
 }
@@ -2234,7 +2311,7 @@ rb_inflate_inflate_body(VALUE _arguments)
                 rb_str_modify_expand(buffer, len);
             }
             rb_str_set_len(buffer, 0);
-            if (ZSTREAM_REUSE_BUFFER_P(z) && !NIL_P(z->buf) && RSTRING_LEN(z->buf) > 0) {
+            if (!NIL_P(z->buf) && RSTRING_LEN(z->buf) > 0) {
                 /* carry over the output pending in the previous buffer */
                 rb_str_buf_cat(buffer, RSTRING_PTR(z->buf), RSTRING_LEN(z->buf));
             }
@@ -2263,7 +2340,7 @@ rb_inflate_inflate_body(VALUE _arguments)
 	    StringValue(src);
 	    zstream_append_buffer2(z, src);
 	    if (ZSTREAM_REUSE_BUFFER_P(z)) {
-                dst = rb_str_resize(buffer, 0);
+                dst = zstream_detach_buffer(z);
             } else {
                 dst = rb_str_new(0, 0);
             }
@@ -2385,6 +2462,7 @@ rb_inflate_sync(VALUE obj, VALUE src)
     struct zstream *z = get_zstream(obj);
 
     StringValue(src);
+    zstream_check_not_in_progress(z);
     return zstream_sync(z, (Bytef*)RSTRING_PTR(src), RSTRING_LEN(src));
 }
 
@@ -2401,6 +2479,7 @@ rb_inflate_sync_point_p(VALUE obj)
     struct zstream *z = get_zstream(obj);
     int err;
 
+    zstream_check_not_in_progress(z);
     err = inflateSyncPoint(&z->stream);
     if (err == 1) {
 	return Qtrue;
@@ -2423,6 +2502,17 @@ rb_inflate_set_dictionary(VALUE obj, VALUE dic)
 {
     struct zstream *z = get_zstream(obj);
     VALUE src = dic;
+
+    StringValue(src);
+    zstream_check_not_in_progress(z);
+    inflate_set_dictionary(z, src);
+
+    return dic;
+}
+
+static void
+inflate_set_dictionary(struct zstream *z, VALUE src)
+{
     int err;
 
     StringValue(src);
@@ -2431,8 +2521,6 @@ rb_inflate_set_dictionary(VALUE obj, VALUE dic)
     if (err != Z_OK) {
 	raise_zlib_error(err, z->stream.msg);
     }
-
-    return dic;
 }
 
 
@@ -2519,6 +2607,9 @@ struct gzfile {
 
 #define GZFILE_READ_SIZE  2048
 
+/* the encoding of the data before conversion */
+#define GZFILE_RAW_ENC(gz) ((gz)->enc2 ? (gz)->enc2 : (gz)->enc)
+
 enum { read_raw_arg_len, read_raw_arg_buf, read_raw_arg__count};
 struct read_raw_arg {
     VALUE io;
@@ -2553,6 +2644,9 @@ gzfile_free(void *p)
 	    finalizer_warn("Zlib::GzipWriter object must be closed explicitly.");
 	}
 	zstream_finalize(z);
+    }
+    if (gz->ec) {
+	rb_econv_close(gz->ec);
     }
     xfree(gz);
 }
@@ -3096,6 +3190,9 @@ gzfile_readpartial(struct gzfile *gz, rb_len_t len, VALUE outbuf)
 static VALUE
 gzfile_read_all(struct gzfile *gz, VALUE dst)
 {
+    VALUE str;
+
+    if (!NIL_P(dst)) rb_str_modify(dst);
     while (!ZSTREAM_IS_FINISHED(&gz->z)) {
 	gzfile_read_more(gz, dst);
     }
@@ -3105,15 +3202,18 @@ gzfile_read_all(struct gzfile *gz, VALUE dst)
 	}
         if (!NIL_P(dst)) {
             rb_str_resize(dst, 0);
+            rb_enc_associate(dst, gz->enc);
             return dst;
         }
-	return rb_str_new(0, 0);
+	return rb_enc_str_new(0, 0, gz->enc);
     }
 
-    dst = zstream_detach_buffer(&gz->z);
-    if (NIL_P(dst)) return dst;
-    gzfile_calc_crc(gz, dst);
-    return gzfile_newstr(gz, dst);
+    str = zstream_detach_buffer(&gz->z);
+    if (NIL_P(str)) return str;
+    gzfile_calc_crc(gz, str);
+    str = gzfile_newstr(gz, str);
+    if (NIL_P(dst)) return str;
+    return rb_str_replace(dst, str);
 }
 
 static VALUE
@@ -3122,7 +3222,7 @@ gzfile_getc(struct gzfile *gz)
     VALUE buf, dst = 0;
     int len;
 
-    len = rb_enc_mbmaxlen(gz->enc);
+    len = rb_enc_mbmaxlen(GZFILE_RAW_ENC(gz));
     while (!ZSTREAM_IS_FINISHED(&gz->z) && ZSTREAM_BUF_FILLED(&gz->z) < len) {
 	gzfile_read_more(gz, Qnil);
     }
@@ -3151,7 +3251,7 @@ gzfile_getc(struct gzfile *gz)
     }
     else {
 	buf = gz->z.buf;
-	len = rb_enc_mbclen(RSTRING_PTR(buf), RSTRING_END(buf), gz->enc);
+	len = rb_enc_mbclen(RSTRING_PTR(buf), RSTRING_END(buf), GZFILE_RAW_ENC(gz));
 	dst = gzfile_read(gz, len, Qnil);
 	if (NIL_P(dst)) return dst;
 	return gzfile_newstr(gz, dst);
@@ -3258,6 +3358,7 @@ get_gzfile(VALUE obj)
     if (!ZSTREAM_IS_READY(&gz->z)) {
 	rb_raise(cGzError, "closed gzip stream");
     }
+    zstream_check_not_in_progress(&gz->z);
     return gz;
 }
 
@@ -3605,6 +3706,7 @@ rb_gzfile_close(VALUE obj)
     if (!ZSTREAM_IS_READY(&gz->z)) {
         return Qnil;
     }
+    zstream_check_not_in_progress(&gz->z);
     io = gz->io;
     gzfile_close(gz, 1);
     return io;
@@ -4052,7 +4154,7 @@ rb_gzreader_s_zcat(int argc, VALUE *argv, VALUE klass)
     io = argv[0];
 
     do {
-        obj = rb_funcallv(klass, rb_intern("new"), argc, argv);
+        obj = rb_funcallv_kw(klass, rb_intern("new"), argc, argv, RB_PASS_CALLED_KEYWORDS);
         if (rb_block_given_p()) {
            rb_gzreader_each(0, 0, obj);
         }
@@ -4062,6 +4164,7 @@ rb_gzreader_s_zcat(int argc, VALUE *argv, VALUE klass)
             }
             tmpbuf = gzfile_read_all(get_gzfile(obj), Qnil);
             rb_str_cat(buf, RSTRING_PTR(tmpbuf), RSTRING_LEN(tmpbuf));
+            RB_GC_GUARD(tmpbuf);
         }
 
         rb_gzreader_read(0, 0, obj);
@@ -4150,6 +4253,7 @@ rb_gzreader_unused(VALUE obj)
 {
     struct gzfile *gz;
     TypedData_Get_Struct(obj, struct gzfile, &gzfile_data_type, gz);
+    zstream_check_not_in_progress(&gz->z);
     return gzfile_reader_get_unused(gz);
 }
 
@@ -4166,6 +4270,8 @@ rb_gzreader_read(int argc, VALUE *argv, VALUE obj)
     rb_len_t len;
 
     rb_scan_args(argc, argv, "02", &vlen, &outbuf);
+    if (!NIL_P(outbuf))
+        Check_Type(outbuf, T_STRING);
     if (NIL_P(vlen)) {
 	return gzfile_read_all(gz, outbuf);
     }
@@ -4376,7 +4482,7 @@ gzreader_skip_linebreaks(struct gzfile *gz)
 static void
 rscheck(const char *rsptr, rb_len_t rslen, VALUE rs)
 {
-    if (RSTRING_PTR(rs) != rsptr && RSTRING_LEN(rs) != rslen)
+    if (RSTRING_PTR(rs) != rsptr || RSTRING_LEN(rs) != rslen)
 	rb_raise(rb_eRuntimeError, "rs modified");
 }
 
@@ -4385,12 +4491,15 @@ gzreader_charboundary(struct gzfile *gz, rb_len_t n)
 {
     char *s = RSTRING_PTR(gz->z.buf);
     char *e = s + ZSTREAM_BUF_FILLED(&gz->z);
-    char *p = rb_enc_left_char_head(s, s + n - 1, e, gz->enc);
+    rb_encoding *enc = GZFILE_RAW_ENC(gz);
+    char *p = rb_enc_left_char_head(s, s + n - 1, e, enc);
     rb_len_t l = p - s;
     if (l < n) {
-	int n_bytes = rb_enc_precise_mbclen(p, e, gz->enc);
+	int n_bytes = rb_enc_precise_mbclen(p, e, enc);
 	if (MBCLEN_NEEDMORE_P(n_bytes)) {
-	    if ((l = gzfile_fill(gz, n + MBCLEN_NEEDMORE_LEN(n_bytes), Qnil)) > 0) {
+	    /* the character needs MBCLEN_NEEDMORE_LEN bytes beyond the END of the
+	     * buffer, which may lie past n */
+	    if ((l = gzfile_fill(gz, ZSTREAM_BUF_FILLED(&gz->z) + MBCLEN_NEEDMORE_LEN(n_bytes), Qnil)) > 0) {
 		return l;
 	    }
 	}
@@ -4411,8 +4520,7 @@ gzreader_gets(int argc, VALUE *argv, VALUE obj)
     char *p, *res;
     rb_len_t rslen, n, limit = -1;
     int rspara;
-    rb_encoding *enc = gz->enc;
-    int maxlen = rb_enc_mbmaxlen(enc);
+    int maxlen = rb_enc_mbmaxlen(GZFILE_RAW_ENC(gz));
 
     if (argc == 0) {
 	rs = rb_rs;
@@ -4479,10 +4587,11 @@ gzreader_gets(int argc, VALUE *argv, VALUE obj)
 	gzreader_skip_linebreaks(gz);
     }
 
-    while (ZSTREAM_BUF_FILLED(&gz->z) < rslen) {
+    rb_len_t minlen = (limit > 0 && limit < rslen) ? limit : rslen;
+    while (ZSTREAM_BUF_FILLED(&gz->z) < minlen) {
 	if (ZSTREAM_IS_FINISHED(&gz->z)) {
 	    if (ZSTREAM_BUF_FILLED(&gz->z) > 0) gz->lineno++;
-	    return gzfile_read(gz, rslen, Qnil);
+	    return gzfile_read(gz, minlen, Qnil);
 	}
 	gzfile_read_more(gz, Qnil);
     }
@@ -4491,6 +4600,10 @@ gzreader_gets(int argc, VALUE *argv, VALUE obj)
     n = rslen;
     for (;;) {
 	rb_len_t filled;
+	if (limit > 0 && limit < rslen) {
+	    n = limit;
+	    break;
+	}
 	if (n > ZSTREAM_BUF_FILLED(&gz->z)) {
 	    if (ZSTREAM_IS_FINISHED(&gz->z)) break;
 	    gzfile_read_more(gz, Qnil);
@@ -4510,6 +4623,13 @@ gzreader_gets(int argc, VALUE *argv, VALUE obj)
 	else {
 	    n += (rb_len_t)(res - p);
 	    p = res;
+	    if (maxlen > 1 &&
+		rb_enc_left_char_head(RSTRING_PTR(gz->z.buf), p, RSTRING_PTR(gz->z.buf) + ZSTREAM_BUF_FILLED(&gz->z),
+				      GZFILE_RAW_ENC(gz)) != p) {
+		/* the match starts inside a multibyte character: keep searching */
+		p++, n++;
+		continue;
+	    }
 	    if (rslen == 1 || memcmp(p, rsptr, rslen) == 0) break;
 	    p++, n++;
 	}
@@ -4564,6 +4684,25 @@ rb_gzreader_readline(int argc, VALUE *argv, VALUE obj)
 }
 
 /*
+ * IO#each_line and IO#readlines reject a zero limit: gets(..., 0) returns ""
+ * without consuming anything, so a loop over it would never terminate.
+ */
+static void
+gzreader_check_limit(int argc, VALUE *argv, const char *name)
+{
+    VALUE rs, lim;
+
+    if (argc == 0) return;
+    rb_scan_args(argc, argv, "11", &rs, &lim);
+    if (NIL_P(lim) && !NIL_P(rs) && NIL_P(rb_check_string_type(rs))) {
+	lim = rs;
+    }
+    if (!NIL_P(lim) && NUM2LEN(lim) == 0) {
+	rb_raise(rb_eArgError, "invalid limit: 0 for %s", name);
+    }
+}
+
+/*
  * Document-method: Zlib::GzipReader#each
  *
  * See Zlib::GzipReader documentation for a description.
@@ -4573,8 +4712,9 @@ rb_gzreader_each(int argc, VALUE *argv, VALUE obj)
 {
     VALUE str;
 
-    RETURN_ENUMERATOR(obj, 0, 0);
+    RETURN_ENUMERATOR(obj, argc, argv);
 
+    gzreader_check_limit(argc, argv, "each_line");
     while (!NIL_P(str = gzreader_gets(argc, argv, obj))) {
 	rb_yield(str);
     }
@@ -4590,6 +4730,7 @@ static VALUE
 rb_gzreader_readlines(int argc, VALUE *argv, VALUE obj)
 {
     VALUE str, dst;
+    gzreader_check_limit(argc, argv, "readlines");
     dst = rb_ary_new();
     while (!NIL_P(str = gzreader_gets(argc, argv, obj))) {
 	rb_ary_push(dst, str);
@@ -4605,7 +4746,10 @@ rb_gzreader_readlines(int argc, VALUE *argv, VALUE obj)
 static VALUE
 rb_gzreader_external_encoding(VALUE self)
 {
-    return rb_enc_from_encoding(get_gzfile(self)->enc);
+    struct gzfile *gz = get_gzfile(self);
+    /* with a conversion set up, enc is the internal encoding and enc2 the
+     * external one (same convention as rb_io_extract_encoding_option) */
+    return rb_enc_from_encoding(gz->enc2 ? gz->enc2 : gz->enc);
 }
 
 static VALUE
@@ -4796,7 +4940,7 @@ Init_zlib(void)
 
     mZlib = rb_define_module("Zlib");
 
-    id_dictionaries = rb_intern("@dictionaries");
+    id_dictionaries = rb_intern("dictionaries");
 
     cZError = rb_define_class_under(mZlib, "Error", rb_eStandardError);
     cStreamEnd    = rb_define_class_under(mZlib, "StreamEnd", cZError);
@@ -4868,6 +5012,7 @@ Init_zlib(void)
     cDeflate = rb_define_class_under(mZlib, "Deflate", cZStream);
     rb_define_singleton_method(cDeflate, "deflate", rb_deflate_s_deflate, -1);
     rb_define_singleton_method(mZlib, "deflate", rb_deflate_s_deflate, -1);
+    rb_define_alias(rb_singleton_class(mZlib), "dump", "deflate");
     rb_define_alloc_func(cDeflate, rb_deflate_s_allocate);
     rb_define_method(cDeflate, "initialize", rb_deflate_initialize, -1);
     rb_define_method(cDeflate, "initialize_copy", rb_deflate_init_copy, 1);
@@ -4880,6 +5025,7 @@ Init_zlib(void)
     cInflate = rb_define_class_under(mZlib, "Inflate", cZStream);
     rb_define_singleton_method(cInflate, "inflate", rb_inflate_s_inflate, 1);
     rb_define_singleton_method(mZlib, "inflate", rb_inflate_s_inflate, 1);
+    rb_define_alias(rb_singleton_class(mZlib), "load", "inflate");
     rb_define_alloc_func(cInflate, rb_inflate_s_allocate);
     rb_define_method(cInflate, "initialize", rb_inflate_initialize, -1);
     rb_define_method(cInflate, "add_dictionary", rb_inflate_add_dictionary, 1);

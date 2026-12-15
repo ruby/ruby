@@ -46,6 +46,7 @@ enum imemo_type {
     imemo_fields         = 13,
     imemo_subclasses     = 14,
     imemo_cdhash         = 15,
+    imemo_once_storage   = 16,
 };
 
 /* CREF (Class REFerence) is defined in method.h */
@@ -105,6 +106,13 @@ struct rb_imemo_tmpbuf_struct {
 struct rb_imemo_cdhash {
     VALUE flags;
     st_table tbl;
+};
+
+/*! Storage for the `once` instruction (see vm_once_dispatch). */
+struct rb_imemo_once_storage {
+    VALUE flags;
+    const VALUE value;
+    struct rb_thread_struct *running_thread;
 };
 
 /* Set on imemo_memo when u3 holds a VALUE that GC must mark.
@@ -239,6 +247,7 @@ MEMO_V2_SET(struct MEMO *m, VALUE v)
 }
 
 VALUE rb_imemo_cdhash_new(size_t size, const struct st_hash_type *type);
+VALUE rb_imemo_once_storage_new(void);
 
 static inline st_table *
 rb_imemo_cdhash_tbl(VALUE obj)

@@ -41,7 +41,7 @@ require 'socket'
 
 class IPAddr
   # The version string
-  VERSION = "1.3.0"
+  VERSION = "1.3.2"
 
   # 32 bit mask for IPv4
   IN4MASK = 0xffffffff
@@ -127,39 +127,57 @@ class IPAddr
     end
   end
 
+  # Returns the netmask in string format for the given prefix length and
+  # address family.
+  #
+  #   IPAddr.netmask(24, Socket::AF_INET)  # => "255.255.255.0"
+  #   IPAddr.netmask(64, Socket::AF_INET6) # => "ffff:ffff:ffff:ffff:0000:0000:0000:0000"
+  #
+  # +prefix+ must be an Integer in the range 0..32 for IPv4 or 0..128 for IPv6.
+  # +family+ must be specified as either Socket::AF_INET (IPv4) or
+  # Socket::AF_INET6 (IPv6), although it is a positional argument with a
+  # default value of Socket::AF_UNSPEC.
+  def self.netmask(prefix, family = Socket::AF_UNSPEC)
+    unless prefix.is_a?(Integer)
+      raise InvalidPrefixError, "prefix must be an integer"
+    end
+
+    new(0, family).mask(prefix).netmask
+  end
+
   # Returns a new ipaddr built by bitwise AND.
   def &(other)
-    return self.clone.set(@addr & coerce_other(other).to_i)
+    return clone_for_update.set(@addr & coerce_other(other).to_i)
   end
 
   # Returns a new ipaddr built by bitwise OR.
   def |(other)
-    return self.clone.set(@addr | coerce_other(other).to_i)
+    return clone_for_update.set(@addr | coerce_other(other).to_i)
   end
 
   # Returns a new ipaddr built by bitwise right-shift.
   def >>(num)
-    return self.clone.set(@addr >> num)
+    return clone_for_update.set(@addr >> num)
   end
 
   # Returns a new ipaddr built by bitwise left shift.
   def <<(num)
-    return self.clone.set(addr_mask(@addr << num))
+    return clone_for_update.set(addr_mask(@addr << num))
   end
 
   # Returns a new ipaddr built by bitwise negation.
   def ~
-    return self.clone.set(addr_mask(~@addr))
+    return clone_for_update.set(addr_mask(~@addr))
   end
 
   # Returns a new ipaddr greater than the original address by offset
   def +(offset)
-    self.clone.set(@addr + offset, @family)
+    clone_for_update.set(@addr + offset, @family)
   end
 
   # Returns a new ipaddr less than the original address by offset
   def -(offset)
-    self.clone.set(@addr - offset, @family)
+    clone_for_update.set(@addr - offset, @family)
   end
 
   # Returns true if two ipaddrs are equal.
@@ -178,7 +196,7 @@ class IPAddr
   # Returns a new ipaddr built by masking IP address with the given
   # prefixlen/netmask. (e.g. 8, 64, "255.255.255.0", etc.)
   def mask(prefixlen)
-    return self.clone.mask!(prefixlen)
+    return clone_for_update.mask!(prefixlen)
   end
 
   # Returns true if the given ipaddr is in the range.
@@ -389,6 +407,22 @@ class IPAddr
 
   alias link_local_unicast? link_local?
 
+  # Returns true if the ipaddr is an unspecified address.  The IPv4
+  # address 0.0.0.0 and the IPv6 address :: are unspecified.  Unspecified
+  # IPv4 addresses in the IPv4-mapped IPv6 address range are also
+  # considered unspecified.
+  def unspecified?
+    case @family
+    when Socket::AF_INET
+      @addr == 0 && prefix == 32 # 0.0.0.0
+    when Socket::AF_INET6
+      @addr == 0 && prefix == 128 || # ::
+        (@addr >> 32 == 0xffff && (@addr & IN4MASK) == 0) && prefix == 128 # ::ffff:0.0.0.0
+    else
+      raise AddressFamilyError, "unsupported address family"
+    end
+  end
+
   # Returns true if the ipaddr is a multicast address. IPv4
   # addresses in 224.0.0.0/4 and IPv6 multicast addresses
   # in ff00::/8 are considered multicast. Multicast IPv4 addresses in the
@@ -452,7 +486,7 @@ class IPAddr
     if !ipv4?
       raise InvalidAddressError, "not an IPv4 address: #{to_s}"
     end
-    clone = self.clone.set(@addr | 0xffff00000000, Socket::AF_INET6)
+    clone = clone_for_update.set(@addr | 0xffff00000000, Socket::AF_INET6)
     clone.instance_variable_set(:@mask_addr, @mask_addr | 0xffffffffffffffffffffffff00000000)
     clone
   end
@@ -464,7 +498,7 @@ class IPAddr
     if !ipv4?
       raise InvalidAddressError, "not an IPv4 address: #{to_s}"
     end
-    clone = self.clone.set(@addr, Socket::AF_INET6)
+    clone = clone_for_update.set(@addr, Socket::AF_INET6)
     clone.instance_variable_set(:@mask_addr, @mask_addr | 0xffffffffffffffffffffffff00000000)
     clone
   end
@@ -476,7 +510,7 @@ class IPAddr
     if !ipv4_mapped? && !_ipv4_compat?
       return self
     end
-    return self.clone.set(@addr & IN4MASK, Socket::AF_INET)
+    return clone_for_update.set(@addr & IN4MASK, Socket::AF_INET)
   end
 
   # Returns a string for DNS reverse lookup.  It returns a string in
@@ -510,7 +544,7 @@ class IPAddr
 
   # Returns the successor to the ipaddr.
   def succ
-    return self.clone.set(@addr + 1, @family)
+    return clone_for_update.set(@addr + 1, @family)
   end
 
   # Compares the ipaddr with another.
@@ -667,6 +701,8 @@ class IPAddr
       @family = family[0]
       if @family == Socket::AF_INET
         @mask_addr &= IN4MASK
+        # zone IDs only exist for IPv6 addresses
+        @zone_id = nil
       end
     end
     return self
@@ -677,10 +713,12 @@ class IPAddr
     case mask
     when String
       case mask
-      when /\A(0|[1-9]+\d*)\z/
+      when /\A(0|[1-9]\d*)\z/
         prefixlen = mask.to_i
       when /\A\d+\z/
         raise InvalidPrefixError, "leading zeros in prefix"
+      when %r{[/%]}
+        raise InvalidAddressError, "invalid mask #{mask}"
       else
         m = IPAddr.new(mask)
         if m.family != @family
@@ -718,6 +756,11 @@ class IPAddr
   end
 
   private
+
+  def clone_for_update # :nodoc:
+    # Passing freeze: also passes the keyword to initialize_clone.
+    frozen? ? self.clone(freeze: false) : self.clone
+  end
 
   # Creates a new ipaddr object either from a human readable IP
   # address representation in string, or from a packed in_addr value
@@ -833,7 +876,7 @@ class IPAddr
       right = ''
     when RE_IPV6ADDRLIKE_COMPRESSED
       if $4
-        left.count(':') <= 6 or raise InvalidAddressError, "invalid address: #{left}"
+        left.count(':') <= ($1.empty? ? 7 : 6) or raise InvalidAddressError, "invalid address: #{left}"
         addr = in_addr($~[4,4])
         left = $1
         right = $3 + '0:0'
@@ -850,9 +893,6 @@ class IPAddr
     l = left.split(':')
     r = right.split(':')
     rest = 8 - l.size - r.size
-    if rest < 0
-      return nil
-    end
     (l + Array.new(rest, '0') + r).inject(0) { |i, s|
       i << 16 | s.hex
     } | addr

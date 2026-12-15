@@ -189,6 +189,7 @@ RUBY_ATTR_MALLOC void *ruby_mimcalloc(size_t num, size_t size);
 void ruby_mimfree(void *ptr);
 void rb_gc_prepare_heap(void);
 VALUE rb_wmap_new_hidden(void);
+VALUE rb_wmap_new_hidden_shareable(void);
 VALUE rb_wmap_lookup(VALUE wmap, VALUE key);
 void rb_wmap_aset(VALUE wmap, VALUE key, VALUE val);
 void rb_objspace_set_event_hook(const rb_event_flag_t event);
@@ -261,6 +262,10 @@ void rb_gc_initial_stress_set(VALUE flag);
 void rb_gc_before_fork(void);
 void rb_gc_after_fork(rb_pid_t pid);
 
+/* Helpers for object movement generic over pointer types. These only write
+ * when *ptr is moved, optimizing for running under CoW. Objects that are
+ * SPECIAL_CONST_P() never move, so these can be used with readonly memory
+ * holding special constants. */
 #define rb_gc_mark_and_move_ptr(ptr) do { \
     VALUE _obj = (VALUE)*(ptr); \
     rb_gc_mark_and_move(&_obj); \
@@ -286,6 +291,7 @@ void rb_gc_after_fork(rb_pid_t pid);
 } while (0)
 
 void rb_objspace_reachable_objects_from_local(VALUE obj, void (func)(VALUE, void *), void *data);
+void rb_objspace_reachable_objects_from_locked(VALUE obj, void (func)(VALUE, void *), void *data);
 
 #if USE_MODULAR_GC
 RUBY_SYMBOL_EXPORT_BEGIN
@@ -376,6 +382,11 @@ size_t rb_ec_stack_remaining(struct rb_execution_context_struct *ec);
 void rb_gc_obj_became_shareable(VALUE obj);
 bool rb_gc_multi_objspace_p(void);
 bool rb_gc_obj_foreign_p(VALUE obj);
+void rb_gc_objspace_set_ractor(void *objspace, struct rb_ractor_struct *r);
+struct rb_ractor_struct *rb_gc_obj_ractor(VALUE obj);
+bool rb_gc_obj_in_zombie_objspace_p(VALUE obj); // under the VM lock
+bool rb_gc_obj_live_in_zombie_objspace_p(VALUE obj); // under the VM lock
+bool rb_gc_obj_in_objspace_p(void *objspace, VALUE obj);
 void *rb_gc_objspace_alloc(void);
 void rb_gc_objspace_retire_gc(void);
 /* Build an object, or suppress GC, in a named objspace rather than the current

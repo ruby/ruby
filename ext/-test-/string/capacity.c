@@ -33,6 +33,16 @@ bug_str_no_gvl_safe_acquire_release(VALUE klass, VALUE str)
     return str;
 }
 
+static VALUE
+bug_str_no_gvl_safe_acquire_embedded_p(VALUE klass, VALUE str)
+{
+    VALUE tmp = rb_str_no_gvl_safe_acquire(str);
+    bool embedded = STR_EMBED_P(tmp) ||
+        (STR_SHARED_P(tmp) && STR_EMBED_P(RSTRING(tmp)->as.heap.aux.shared));
+    rb_str_no_gvl_safe_release(str, tmp);
+    return embedded ? Qtrue : Qfalse;
+}
+
 void
 Init_string_capacity(VALUE klass)
 {
@@ -40,4 +50,5 @@ Init_string_capacity(VALUE klass)
     rb_define_singleton_method(klass, "rb_str_new_shared", bug_str_new_shared, 1);
     rb_define_singleton_method(klass, "tmp_frozen_acquire_release", bug_str_tmp_frozen_acquire_release, 1);
     rb_define_singleton_method(klass, "no_gvl_safe_acquire_release", bug_str_no_gvl_safe_acquire_release, 1);
+    rb_define_singleton_method(klass, "no_gvl_safe_acquire_embedded?", bug_str_no_gvl_safe_acquire_embedded_p, 1);
 }

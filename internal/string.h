@@ -73,6 +73,8 @@ VALUE rb_str_quote_unprintable(VALUE);
 char *rb_str_fill_terminator(VALUE str, const int termlen);
 void rb_str_change_terminator_length(VALUE str, const int oldtermlen, const int termlen);
 VALUE rb_str_locktmp_ensure(VALUE str, VALUE (*func)(VALUE), VALUE arg);
+VALUE rb_str_try_locktmp(VALUE str);
+void rb_str_try_unlocktmp(VALUE str, VALUE lock);
 VALUE rb_str_chomp_string(VALUE str, VALUE chomp);
 VALUE rb_external_str_with_enc(VALUE str, rb_encoding *eenc);
 VALUE rb_str_cat_conv_enc_opts(VALUE newstr, rb_len_t ofs, const char *ptr, rb_len_t len,
@@ -94,12 +96,14 @@ VALUE rb_str_upto_each(VALUE, VALUE, int, int (*each)(VALUE, VALUE), VALUE);
 size_t rb_str_size_as_embedded(VALUE);
 bool rb_str_reembeddable_p(VALUE);
 bool rb_str_embedded_shared_root_p(VALUE);
+void rb_str_mark_shared_root(VALUE);
 VALUE rb_str_upto_endless_each(VALUE, int (*each)(VALUE, VALUE), VALUE);
 VALUE rb_str_with_debug_created_info(VALUE, VALUE, int);
 VALUE rb_chilled_str_with_debug_created_info(VALUE, VALUE, int);
 VALUE rb_str_frozen_bare_string(VALUE);
 const char *rb_str_null_check(VALUE);
 VALUE rb_str_casecmp(VALUE str1, VALUE str2);
+VALUE rb_str_s_new(int argc, VALUE *argv, VALUE klass);
 
 /* error.c */
 void rb_warn_unchilled_literal(VALUE str);
@@ -124,6 +128,7 @@ void rb_gc_free_fstring(VALUE obj);
 bool rb_obj_is_fstring_table(VALUE obj);
 void Init_fstring_table();
 VALUE rb_obj_as_string_result(VALUE str, VALUE obj);
+VALUE rb_str_alloc_enc_capa(VALUE klass, VALUE encoding, VALUE capacity);
 VALUE rb_str_opt_plus(VALUE x, VALUE y);
 VALUE rb_str_new_owned(char *ptr, rb_len_t len, rb_len_t capa, int encindex);
 VALUE rb_str_concat_literals(size_t num, const VALUE *strary);
@@ -132,6 +137,7 @@ VALUE rb_str_eql(VALUE str1, VALUE str2);
 VALUE rb_id_quote_unprintable(ID);
 VALUE rb_sym_proc_call(ID mid, int argc, const VALUE *argv, int kw_splat, VALUE passed_proc);
 VALUE rb_enc_literal_str(const char *ptr, rb_len_t len, rb_encoding *enc);
+VALUE rb_enc_literal_str_cr(const char *ptr, rb_len_t len, rb_encoding *enc, int cr);
 
 struct rb_execution_context_struct;
 VALUE rb_ec_str_resurrect(struct rb_execution_context_struct *ec, VALUE str, bool chilled);

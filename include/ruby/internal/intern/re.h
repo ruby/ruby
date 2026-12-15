@@ -127,7 +127,7 @@ VALUE rb_reg_last_match(VALUE md);
  * The portion of the original string before the given match.
  *
  * @param[in]  md  An instance of ::rb_cMatch.
- * @return     Its "prematch".  This is perl's ``$```.
+ * @return     Its "prematch".  This is Perl's @c $\`.
  */
 VALUE rb_reg_match_pre(VALUE md);
 

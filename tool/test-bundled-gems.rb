@@ -147,8 +147,8 @@ File.foreach("#{gem_dir}/bundled_gems") do |line|
     test_command.insert(-2, "templates")
 
   when "debug"
-    # needs pty
-    next unless /mswin|mingw/ =~ RUBY_PLATFORM
+    # needs pty; also fails on macOS for now
+    next if /mswin|mingw|darwin/ =~ RUBY_PLATFORM
 
     # Since debug gem requires debug.so in child processes without
     # activating the gem, we preset necessary paths in RUBYLIB

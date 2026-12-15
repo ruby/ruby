@@ -44,7 +44,8 @@ pub extern "C" fn rb_zjit_iseq_update_references(payload: *mut c_void) {
     with_time_stat(gc_time_ns, || iseq_update_references(payload));
 }
 
-/// GC callback for finalizing an ISEQ
+/// GC callback for finalizing an ISEQ. ISEQs are shareable, so sweeping one only happens during
+/// global GC or when there's 1 Ractor running so it doesn't have to be protected by a lock.
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_iseq_free(iseq: IseqPtr) {
     if !ZJITState::has_instance() {
@@ -73,7 +74,8 @@ pub extern "C" fn rb_zjit_iseq_free(iseq: IseqPtr) {
     drop(payload);
 }
 
-/// GC callback for finalizing a CME
+/// GC callback for finalizing a CME. CMEs are shareable, so sweeping one only happens during
+/// global GC or when there's 1 Ractor running so it doesn't have to be protected by a lock.
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_cme_free(cme: *const rb_callable_method_entry_struct) {
     if !ZJITState::has_instance() {
@@ -83,7 +85,8 @@ pub extern "C" fn rb_zjit_cme_free(cme: *const rb_callable_method_entry_struct) 
     invariants.forget_cme(cme);
 }
 
-/// GC callback for finalizing a class
+/// GC callback for finalizing a class. Classes are shareable, so sweeping one only happens during
+/// global GC or when there's 1 Ractor running so it doesn't have to be protected by a lock.
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_klass_free(klass: VALUE) {
     if !ZJITState::has_instance() {
@@ -91,6 +94,16 @@ pub extern "C" fn rb_zjit_klass_free(klass: VALUE) {
     }
     let invariants = ZJITState::get_invariants();
     invariants.forget_klass(klass);
+}
+
+/// GC callback after marking, for the object made by rb_zjit_weak_references_new().
+/// Drop the weak references to objects that the GC is going to free.
+#[unsafe(no_mangle)]
+pub extern "C" fn rb_zjit_handle_weak_references(objspace: *mut c_void) {
+    if !ZJITState::has_instance() {
+        return;
+    }
+    with_time_stat(gc_time_ns, || ZJITState::get_invariants().handle_weak_references(objspace));
 }
 
 /// GC callback for updating object references after all object moves
@@ -106,9 +119,15 @@ pub extern "C" fn rb_zjit_root_update_references() {
     // rb_execution_context_update only updates JITFrames currently on the stack,
     // but JITFrames not on the stack also need their iseq pointers updated
     // because the JIT code will reuse them on the next call.
+    // SAFETY: Only pointers to mutable memory from allocator(s) make it into the list.
     for &jit_frame in ZJITState::get_jit_frames().iter() {
         unsafe { &mut *jit_frame }.update_references();
     }
+    // The set is keyed by address, so rebuild it with the new addresses
+    let jit_frame_iseqs = ZJITState::get_jit_frame_iseqs();
+    *jit_frame_iseqs = jit_frame_iseqs.iter()
+        .map(|&iseq| unsafe { rb_gc_location(VALUE::from(iseq)) }.as_iseq())
+        .collect();
 }
 
 fn iseq_mark(payload: &IseqPayload) {
@@ -250,9 +269,13 @@ pub extern "C" fn rb_zjit_root_mark() {
     if !ZJITState::has_instance() {
         return;
     }
-    for &jit_frame in ZJITState::get_jit_frames().iter() {
-        unsafe { &*jit_frame }.mark();
-    }
+    // There are far fewer distinct ISEQs than JITFrames, so mark the ISEQs without
+    // loading every JITFrame.
+    with_time_stat(gc_time_ns, || {
+        for &iseq in ZJITState::get_jit_frame_iseqs().iter() {
+            unsafe { rb_gc_mark_movable(VALUE::from(iseq)); }
+        }
+    });
 }
 
 #[cfg(test)]

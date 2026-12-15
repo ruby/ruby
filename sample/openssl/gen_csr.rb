@@ -29,7 +29,7 @@ else
   puts
   puts "Writing #{keyout}..."
   File.open(keyout, "w", 0400) do |f|
-    f << keypair.to_pem
+    f << keypair.private_to_pem
   end
 end
 

@@ -60,6 +60,21 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
     assert_include e.message, "for \"#{client_addr}\" port #{client_port}"
   end
 
+  def test_port_out_of_range
+    TCPServer.open("localhost", 0) {|server|
+      port = server.addr[1] + 65536
+      assert_raise(Socket::ResolutionError) do
+        TCPSocket.open("localhost", port).close
+      end
+      assert_raise(Socket::ResolutionError) do
+        TCPSocket.open("localhost", port, fast_fallback: false).close
+      end
+    }
+    assert_raise(Socket::ResolutionError) do
+      TCPServer.open("127.0.0.1", 70000).close
+    end
+  end
+
   def test_initialize_resolv_timeout
     TCPServer.open("localhost", 0) do |svr|
       th = Thread.new {
@@ -75,13 +90,14 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   end
 
   def test_tcp_initialize_resolv_timeout
-    omit_unless_fast_fallback
-
     server = TCPServer.new("127.0.0.1", 0)
     port = server.connect_address.ip_port
     server.close
 
-    assert_raise(IO::TimeoutError) do
+    # Without IPv6, only IPv4 is resolved and test_mode_settings are not
+    # applied, so the connection to the closed port is refused immediately.
+    expected = defined?(Socket::AF_INET6) ? IO::TimeoutError : Errno::ECONNREFUSED
+    assert_raise(expected) do
       TCPSocket.new(
         "localhost",
         port,
@@ -93,13 +109,14 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   end
 
   def test_tcp_initialize_open_timeout
-    omit_unless_fast_fallback
-
     server = TCPServer.new("127.0.0.1", 0)
     port = server.connect_address.ip_port
     server.close
 
-    assert_raise(IO::TimeoutError) do
+    # Without IPv6, only IPv4 is resolved and test_mode_settings are not
+    # applied, so the connection to the closed port is refused immediately.
+    expected = defined?(Socket::AF_INET6) ? IO::TimeoutError : Errno::ECONNREFUSED
+    assert_raise(expected) do
       TCPSocket.new(
         "localhost",
         port,
@@ -128,6 +145,32 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   def test_initialize_connect_timeout
     assert_raise(IO::TimeoutError, Errno::ENETUNREACH, Errno::EACCES) do
       TCPSocket.new("192.0.2.1", 80, connect_timeout: 0)
+    end
+  end
+
+  def test_initialize_connect_timeout_is_not_left_to_the_system
+    # Windows used to connect(2) in blocking mode, which returns only after
+    # Winsock's own ~21s timeout.  [Bug #19609]
+    # Which error an unroutable address produces depends on the network, so
+    # assert on the time taken rather than on the exception.
+    started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    error = nil
+    begin
+      TCPSocket.new("192.0.2.1", 80, connect_timeout: 0.5).close
+    rescue IO::TimeoutError, SystemCallError => error
+    end
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at
+    assert_operator elapsed, :<, 10, "connect_timeout was ignored"
+    assert_operator elapsed, :>=, 0.4 if IO::TimeoutError === error
+  end
+
+  def test_initialize_connection_refused
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.connect_address.ip_port
+    server.close
+
+    assert_raise(Errno::ECONNREFUSED) do
+      TCPSocket.new("127.0.0.1", port, connect_timeout: 10)
     end
   end
 
@@ -198,7 +241,7 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   end
 
   def test_initialize_v6_hostname_resolved_earlier
-    omit_unless_fast_fallback
+    omit_unless_ipv6
 
     begin
       # Verify that "localhost" can be resolved to an IPv6 address
@@ -227,8 +270,6 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   end
 
   def test_initialize_v4_hostname_resolved_earlier
-    omit_unless_fast_fallback
-
     server = TCPServer.new("127.0.0.1", 0)
     port = server.addr[1]
 
@@ -271,7 +312,7 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   end
 
   def test_initialize_v6_hostname_resolved_in_resolution_delay
-    omit_unless_fast_fallback
+    omit_unless_ipv6
 
     begin
       # Verify that "localhost" can be resolved to an IPv6 address
@@ -305,8 +346,6 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   end
 
   def test_initialize_v6_hostname_resolved_earlier_and_v6_server_is_not_listening
-    omit_unless_fast_fallback
-
     ipv4_address = "127.0.0.1"
     server = Socket.new(Socket::AF_INET, :STREAM)
     server.bind(Socket.pack_sockaddr_in(0, ipv4_address))
@@ -333,8 +372,6 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   end
 
   def test_initialize_v6_hostname_resolved_later_and_v6_server_is_not_listening
-    omit_unless_fast_fallback
-
     server = Socket.new(Socket::AF_INET, :STREAM)
     server.bind(Socket.pack_sockaddr_in(0, "127.0.0.1"))
     port = server.connect_address.ip_port
@@ -360,8 +397,6 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   end
 
   def test_initialize_v6_hostname_resolution_failed_and_v4_hostname_resolution_is_success
-    omit_unless_fast_fallback
-
     server = TCPServer.new("127.0.0.1", 0)
     port = server.addr[1]
 
@@ -404,8 +439,8 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   end
 
   def test_initialize_resolv_timeout_with_connection_failure
-    omit_unless_fast_fallback
-    if RUBY_PLATFORM =~ /mswin|cygwin/
+    omit_unless_ipv6
+    if RUBY_PLATFORM =~ /mswin|mingw|cygwin/
       omit "Windows reports a refused loopback connection two seconds after " \
            "connect(2), so the IPv6 attempt is still in flight when " \
            "resolv_timeout expires"
@@ -432,7 +467,7 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   end
 
   def test_initialize_with_hostname_resolution_failure_after_connection_failure
-    omit_unless_fast_fallback
+    omit_unless_ipv6
 
     begin
       server = TCPServer.new("::1", 0)
@@ -454,8 +489,6 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   end
 
   def test_initialize_with_connection_failure_after_hostname_resolution_failure
-    omit_unless_fast_fallback
-
     server = TCPServer.new("127.0.0.1", 0)
     port = server.connect_address.ip_port
     server.close
@@ -471,6 +504,7 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   end
 
   def test_initialize_v4_hostname_resolution_failure_after_v6_address_family_error
+    omit_unless_ipv6 "test_mode_settings only take effect when resolving both IPv6 and IPv4"
     return if RUBY_PLATFORM =~ /mswin|mingw|cygwin/
     omit "EAI_ADDRFAMILY is not defined" unless defined?(Socket::EAI_ADDRFAMILY)
 
@@ -486,6 +520,7 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
   end
 
   def test_initialize_v6_connected_socket_with_v6_address
+    omit_unless_ipv6
     begin
       server = TCPServer.new("::1", 0)
     rescue Errno::EADDRNOTAVAIL # IPv6 is not supported
@@ -537,8 +572,8 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
 
   private
 
-  def omit_unless_fast_fallback
-    omit "TCPSocket.new does not provide Happy Eyeballs Version 2 on MinGW" if RUBY_PLATFORM =~ /mingw/
+  def omit_unless_ipv6(reason = "IPv6 is not supported")
+    omit reason unless defined?(Socket::AF_INET6)
   end
 
   # On success, wait for the accept thread to finish. If the test failed

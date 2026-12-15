@@ -1157,10 +1157,10 @@ ast_node_all_tokens(rb_execution_context_t *ec, VALUE self)
         parser_token = parser_tokens->data[i];
         str = rb_str_new(parser_token->str->ptr, parser_token->str->len);
         loc = rb_ary_new_from_args(4,
-            INT2FIX(parser_token->loc.beg_pos.lineno),
-            INT2FIX(parser_token->loc.beg_pos.column),
-            INT2FIX(parser_token->loc.end_pos.lineno),
-            INT2FIX(parser_token->loc.end_pos.column)
+            INT2NUM(parser_token->loc.beg_pos.lineno),
+            INT2NUM(parser_token->loc.beg_pos.column),
+            INT2NUM(parser_token->loc.end_pos.lineno),
+            INT2NUM(parser_token->loc.end_pos.column)
         );
         token = rb_ary_new_from_args(4, INT2FIX(parser_token->id), ID2SYM(rb_intern(parser_token->type_name)), str, loc);
         rb_ary_push(all_tokens, token);

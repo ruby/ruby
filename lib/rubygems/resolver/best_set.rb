@@ -10,10 +10,11 @@ class Gem::Resolver::BestSet < Gem::Resolver::ComposedSet
   # Creates a BestSet for the given +sources+ or Gem::sources if none are
   # specified.  +sources+ must be a Gem::SourceList.
 
-  def initialize(sources = Gem.sources)
+  def initialize(sources = Gem.sources, compact_indexes: {})
     super()
 
     @sources = sources
+    @compact_indexes = compact_indexes
   end
 
   ##
@@ -21,7 +22,7 @@ class Gem::Resolver::BestSet < Gem::Resolver::ComposedSet
 
   def pick_sets # :nodoc:
     @sources.each_source do |source|
-      @sets << source.dependency_resolver_set(@prerelease)
+      @sets << source.dependency_resolver_set(@prerelease, compact_indexes: @compact_indexes)
     end
   end
 

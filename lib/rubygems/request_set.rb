@@ -234,6 +234,15 @@ class Gem::RequestSet
 
     gem_deps_api = load_gemdeps gemdeps, options[:without_groups], true
 
+    # A git gem is cloned but never installed, so the result is either a
+    # same-named gem from the remote or nothing usable at all.
+    git_gems = @git_set.repositories.keys & @dependencies.map(&:name)
+    unless git_gems.empty?
+      raise Gem::OperationNotSupportedError,
+            "#{gemdeps} uses git sources for #{git_gems.join(", ")}, " \
+            "which `gem install -g` does not support. Use `bundle install` instead."
+    end
+
     resolve
 
     if options[:explain]
@@ -533,9 +542,7 @@ class Gem::RequestSet
     node.spec.dependencies.each do |dep|
       next if dep.type == :development && !@development
 
-      match = @requests.find do |r|
-        dep.match?(r.spec.name, r.spec.version, r.spec.is_a?(Gem::Resolver::InstalledSpecification) || @prerelease)
-      end
+      match = @requests.find {|r| dep.matches_spec?(r.spec) }
 
       unless match
         next if dep.type == :development && @development_shallow

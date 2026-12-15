@@ -524,7 +524,7 @@ enum_size_over_p(VALUE obj, rb_len_t n)
  *
  *   (0..9).select {|element| element % 3 == 0 } # => [0, 3, 6, 9]
  *   a = {foo: 0, bar: 1, baz: 2}.select {|key, value| key.start_with?('b') }
- *   a # => {:bar=>1, :baz=>2}
+ *   a # => {bar: 1, baz: 2}
  *
  * With no block given, returns an Enumerator.
  *
@@ -777,13 +777,13 @@ enum_to_h_ii(RB_BLOCK_CALL_FUNC_ARGLIST(i, hash))
  *  returns a hash each of whose entries is the key-value pair
  *  formed from one of those arrays:
  *
- *    [[:foo, 0], [:bar, 1], [:baz, 2]].to_h # => {:foo=>0, :bar=>1, :baz=>2}
+ *    [[:foo, 0], [:bar, 1], [:baz, 2]].to_h # => {foo: 0, bar: 1, baz: 2}
  *
  *  When a block is given, the block is called with each element of +self+;
  *  the block should return a 2-element array which becomes a key-value pair
  *  in the returned hash:
  *
- *    (0..3).to_h {|i| [i, i ** 2]} # => {0=>0, 1=>1, 2=>4, 3=>9}
+ *    (0..3).to_h {|i| [i, i ** 2]} # => {0 => 0, 1 => 1, 2 => 4, 3 => 9}
  *
  *  Raises an exception if an element of +self+ is not a 2-element array,
  *  and a block is not passed.
@@ -1951,19 +1951,29 @@ struct nmin_data {
     rb_len_t n;
     rb_len_t bufmax;
     rb_len_t curlen;
+    rb_len_t mod_count; /* number of times buf was modified */
     int (*cmpfunc)(const void *, const void *, void *);
     int rev: 1; /* max if 1 */
     int by: 1; /* min_by if 1 */
+    unsigned int finished: 1; /* #each has returned */
 };
+
+NORETURN(static void nmin_reentered(struct nmin_data *data));
+
+static void
+nmin_reentered(struct nmin_data *data)
+{
+    rb_raise(rb_eRuntimeError, "%s%s reentered",
+             data->rev ? "max" : "min",
+             data->by ? "_by" : "");
+}
 
 static int
 cmpint_reenter_check(struct nmin_data *data, VALUE cmp, VALUE a, VALUE b)
 {
     int val = rb_cmpint(cmp, a, b);
     if (RBASIC(data->buf)->klass) {
-        rb_raise(rb_eRuntimeError, "%s%s reentered",
-                 data->rev ? "max" : "min",
-                 data->by ? "_by" : "");
+        nmin_reentered(data);
     }
     return val;
 }
@@ -1999,6 +2009,7 @@ nmin_filter(struct nmin_data *data)
     rb_len_t store_index;
 
     rb_len_t i, j;
+    rb_len_t mod_count = data->mod_count;
 
     if (data->curlen <= data->n)
         return;
@@ -2031,6 +2042,10 @@ nmin_filter(struct nmin_data *data)
         i = left;
         while (i <= right-num_pivots) {
             int c = data->cmpfunc(GETPTR(i), GETPTR(pivot_index), data);
+            /* The comparison may have called the block, which #each can
+             * retain, and the block modifies buf: beg would be stale. */
+            if (data->mod_count != mod_count)
+                nmin_reentered(data);
             if (data->rev)
                 c = -c;
             if (c == 0) {
@@ -2067,6 +2082,7 @@ nmin_filter(struct nmin_data *data)
 
     data->limit = RARRAY_AREF(data->buf, store_index*eltsize); /* the last pivot */
     data->curlen = data->n;
+    data->mod_count++;
     rb_ary_resize(data->buf, data->n * eltsize);
 }
 
@@ -2088,6 +2104,10 @@ nmin_i_ary(VALUE i, struct nmin_data *data, int argc)
             return Qnil;
     }
 
+    if (data->finished)
+        return Qnil;
+
+    data->mod_count++;
     if (data->by)
         rb_ary_push(data->buf, cmpv);
     rb_ary_push(data->buf, i);
@@ -2124,6 +2144,7 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
         rb_raise(rb_eArgError, "too big size");
     data.bufmax = data.n * 4;
     data.curlen = 0;
+    data.mod_count = 0;
     data.buf = rb_ary_hidden_new(data.bufmax * (by ? 2 : 1));
     data.limit = Qundef;
     data.cmpfunc = by ? nmin_cmp :
@@ -2131,6 +2152,7 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
                    nmin_cmp;
     data.rev = rev;
     data.by = by;
+    data.finished = 0;
 
     VALUE memo;
     struct nmin_data *m = &data;
@@ -2146,18 +2168,17 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
     else {
         rb_block_call(obj, id_each, 0, 0, nmin_i, memo);
     }
-    if (m != &data) data = *m;
-    RB_GC_GUARD(memo);
 
-    nmin_filter(&data);
-    result = data.buf;
+    m->finished = 1;
+    result = m->buf;
+    nmin_filter(m);
     if (by) {
         rb_len_t i;
         RARRAY_PTR_USE(result, ptr, {
             ruby_qsort(ptr,
                        RARRAY_LEN(result)/2,
                        sizeof(VALUE)*2,
-                       data.cmpfunc, (void *)&data);
+                       m->cmpfunc, (void *)m);
             for (i=1; i<RARRAY_LEN(result); i+=2) {
                 ptr[i/2] = ptr[i];
             }
@@ -2167,13 +2188,14 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
     else {
         RARRAY_PTR_USE(result, ptr, {
             ruby_qsort(ptr, RARRAY_LEN(result), sizeof(VALUE),
-                       data.cmpfunc, (void *)&data);
+                       m->cmpfunc, (void *)m);
         });
     }
     if (rev) {
         rb_ary_reverse(result);
     }
     RBASIC_SET_CLASS(result, rb_cArray);
+    RB_GC_GUARD(memo);
     return result;
 
 }
@@ -2697,6 +2719,9 @@ enum_minmax(VALUE obj)
         if (!UNDEF_P(m->last))
             minmax_i_update(m->last, m->last, m);
     }
+    /* m points into memo, and the last update may trigger GC, calling the
+     * block or #<=>, before m is read. */
+    RB_GC_GUARD(memo);
     if (!UNDEF_P(m->min)) {
         return rb_assoc_new(m->min, m->max);
     }
@@ -3023,17 +3048,17 @@ each_with_index_i(RB_BLOCK_CALL_FUNC_ARGLIST(_, index))
  *
  *    h = {}
  *    (1..4).each_with_index {|element, i| h[element] = i } # => 1..4
- *    h # => {1=>0, 2=>1, 3=>2, 4=>3}
+ *    h # => {1 => 0, 2 => 1, 3 => 2, 4 => 3}
  *
  *    h = {}
  *    %w[a b c d].each_with_index {|element, i| h[element] = i }
  *    # => ["a", "b", "c", "d"]
- *    h # => {"a"=>0, "b"=>1, "c"=>2, "d"=>3}
+ *    h # => {"a" => 0, "b" => 1, "c" => 2, "d" => 3}
  *
  *    a = []
  *    h = {foo: 0, bar: 1, baz: 2}
  *    h.each_with_index {|element, i| a.push([i, element]) }
- *    # => {:foo=>0, :bar=>1, :baz=>2}
+ *    # => {foo: 0, bar: 1, baz: 2}
  *    a # => [[0, [:foo, 0]], [1, [:bar, 1]], [2, [:baz, 2]]]
  *
  *  With no block given, returns an Enumerator.
@@ -4088,6 +4113,9 @@ slicebefore_i(RB_BLOCK_CALL_FUNC_ARGLIST(yielder, enumerator))
     memo = MEMO_FOR(struct slicebefore_arg, arg);
     if (!NIL_P(memo->prev_elts))
         rb_funcallv(memo->yielder, id_lshift, 1, &memo->prev_elts);
+    /* &memo->prev_elts points into arg, and the call may trigger GC before
+     * it reads the argument. */
+    RB_GC_GUARD(arg);
     return Qnil;
 }
 
@@ -4334,6 +4362,9 @@ sliceafter_i(RB_BLOCK_CALL_FUNC_ARGLIST(yielder, enumerator))
     memo = MEMO_FOR(struct sliceafter_arg, arg);
     if (!NIL_P(memo->prev_elts))
         rb_funcallv(memo->yielder, id_lshift, 1, &memo->prev_elts);
+    /* &memo->prev_elts points into arg, and the call may trigger GC before
+     * it reads the argument. */
+    RB_GC_GUARD(arg);
     return Qnil;
 }
 
@@ -4465,6 +4496,9 @@ slicewhen_i(RB_BLOCK_CALL_FUNC_ARGLIST(yielder, enumerator))
     memo = MEMO_FOR(struct slicewhen_arg, arg);
     if (!NIL_P(memo->prev_elts))
         rb_funcallv(memo->yielder, id_lshift, 1, &memo->prev_elts);
+    /* &memo->prev_elts points into arg, and the call may trigger GC before
+     * it reads the argument. */
+    RB_GC_GUARD(arg);
     return Qnil;
 }
 

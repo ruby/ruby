@@ -19,6 +19,7 @@
 #include "internal/enum.h"
 #include "internal/gc.h"
 #include "internal/hash.h"
+#include "internal/imemo.h"
 #include "internal/numeric.h"
 #include "internal/object.h"
 #include "internal/proc.h"
@@ -65,9 +66,6 @@ VALUE rb_cArray_empty_frozen;
  *                they cannot be modified. Not updating the reference count
  *                improves copy-on-write performance. Their reference count is
  *                assumed to be infinity.
- * 14:  RARRAY_PTR_IN_USE_FLAG
- *          The buffer of the array is in use. This is only used during
- *          debugging.
  * 19:  RARRAY_FAKEARY
  *            The array is not allocated or managed by the garbage collector.
  *            Typically, the array object header (struct RString) is temporarily
@@ -297,23 +295,6 @@ ary_verify_(VALUE ary, const char *file, int line)
 #else
 #define ary_verify(ary) ((void)0)
 #endif
-
-VALUE *
-rb_ary_ptr_use_start(VALUE ary)
-{
-#if ARRAY_DEBUG
-    FL_SET_RAW(ary, RARRAY_PTR_IN_USE_FLAG);
-#endif
-    return (VALUE *)RARRAY_CONST_PTR(ary);
-}
-
-void
-rb_ary_ptr_use_end(VALUE ary)
-{
-#if ARRAY_DEBUG
-    FL_UNSET_RAW(ary, RARRAY_PTR_IN_USE_FLAG);
-#endif
-}
 
 void
 rb_mem_clear(VALUE *mem, rb_len_t size)
@@ -1516,6 +1497,7 @@ rb_ary_pop_m(int argc, VALUE *argv, VALUE ary)
 
     rb_ary_modify_check(ary);
     result = ary_take_first_or_last(argc, argv, ary, ARY_TAKE_LAST);
+    rb_ary_modify_check(ary);
     ARY_INCREASE_LEN(ary, -RARRAY_LEN(result));
     ary_verify(ary);
     return result;
@@ -2225,14 +2207,26 @@ rb_ary_rfind(int argc, VALUE *argv, VALUE ary)
     return Qnil;
 }
 
+static VALUE
+offset_option(VALUE opts)
+{
+    static ID keywords[1];
+    VALUE initpos;
+    if (!keywords[0]) {
+        keywords[0] = rb_intern_const("offset");
+    }
+    rb_get_kwargs(opts, keywords, 0, 1, &initpos);
+    return initpos;
+}
+
 /*
  *  call-seq:
- *    find_index(object) -> integer or nil
+ *    find_index(object, offset: 0) -> integer or nil
  *    find_index {|element| ... } -> integer or nil
- *    find_index -> new_enumerator
- *    index(object) -> integer or nil
+ *    find_index(offset: 0) -> new_enumerator
+ *    index(object, offset: 0) -> integer or nil
  *    index {|element| ... } -> integer or nil
- *    index -> new_enumerator
+ *    index(offset: 0) -> new_enumerator
  *
  *  Returns the zero-based integer index of a specified element, or +nil+.
  *
@@ -2254,6 +2248,20 @@ rb_ary_rfind(int argc, VALUE *argv, VALUE ary)
  *
  *  Returns +nil+ if the block never returns a truthy value.
  *
+ *  When +offset+ is non-negative, begins the search at position +offset+;
+ *  the returned index is relative to the beginning of +self+:
+ *
+ *    a = [:foo, 'bar', 2, 'bar']
+ *    a.index('bar', offset: 1) # => 1
+ *    a.index('bar', offset: 2) # => 3
+ *    a.index('bar', offset: 4) # => nil
+ *
+ *  With negative integer argument +offset+, selects the search position by counting backward
+ *  from the end of +self+:
+ *
+ *    a = [:foo, 'bar', 2, 'bar']
+ *    a.index('bar', offset: -2) # => 3
+ *
  *  With neither an argument nor a block given, returns a new Enumerator.
  *
  *  Related: see {Methods for Querying}[rdoc-ref:Array@Methods+for+Querying].
@@ -2262,25 +2270,27 @@ rb_ary_rfind(int argc, VALUE *argv, VALUE ary)
 static VALUE
 rb_ary_index(int argc, VALUE *argv, VALUE ary)
 {
-    VALUE val;
-    rb_len_t i;
+    VALUE val, opts = Qnil;
+    rb_len_t i, pos = 0;
 
-    if (argc == 0) {
-        RETURN_ENUMERATOR(ary, 0, 0);
-        for (i=0; i<RARRAY_LEN(ary); i++) {
-            if (RTEST(rb_yield(RARRAY_AREF(ary, i)))) {
-                return LEN2NUM(i);
-            }
-        }
-        return Qnil;
+    int nargc = rb_scan_args(argc, argv, "01:", &val, &opts);
+    if (nargc == 0) {
+        RETURN_ENUMERATOR(ary, argc, argv);
     }
-    rb_check_arity(argc, 0, 1);
-    val = argv[0];
-    if (rb_block_given_p())
+    else if (rb_block_given_p()) {
         rb_warn("given block not used");
-    for (i=0; i<RARRAY_LEN(ary); i++) {
+    }
+    if (!NIL_P(opts)) {
+        VALUE initpos = offset_option(opts);
+        if (!UNDEF_P(initpos)) {
+            pos = NUM2LEN(initpos);
+            if (pos < 0 && (pos += RARRAY_LEN(ary)) < 0)
+                return Qnil;
+        }
+    }
+    for (i=pos; i<RARRAY_LEN(ary); i++) {
         VALUE e = RARRAY_AREF(ary, i);
-        if (rb_equal(e, val)) {
+        if (nargc == 0 ? RTEST(rb_yield(e)) : rb_equal(e, val)) {
             return LEN2NUM(i);
         }
     }
@@ -2289,9 +2299,9 @@ rb_ary_index(int argc, VALUE *argv, VALUE ary)
 
 /*
  *  call-seq:
- *    rindex(object) -> integer or nil
+ *    rindex(object, offset: nil) -> integer or nil
  *    rindex {|element| ... } -> integer or nil
- *    rindex -> new_enumerator
+ *    rindex(offset: nil) -> new_enumerator
  *
  *  Returns the index of the last element for which <tt>object == element</tt>.
  *
@@ -2310,6 +2320,24 @@ rb_ary_index(int argc, VALUE *argv, VALUE ary)
  *
  *  Returns +nil+ if the block never returns a truthy value.
  *
+ *  When +offset+ is non-negative, begins the search backward at position +offset+;
+ *  the returned index is relative to the beginning of +self+:
+ *
+ *    a = [:foo, 'bar', 2, 'bar']
+ *    a.rindex('bar', offset: 3) # => 3
+ *    a.rindex('bar', offset: 2) # => 1
+ *    a.rindex('bar', offset: 0) # => nil
+ *    a.rindex('bar', offset: 10) # => 3
+ *
+ *  With negative integer argument +offset+,
+ *  selects the search position by counting backward from the end of +self+:
+ *
+ *    a = [:foo, 'bar', 2, 'bar']
+ *    a.rindex('bar', offset: -1) # => 3
+ *    a.rindex('bar', offset: -2) # => 1
+ *    a.rindex('bar', offset: -3) # => 1
+ *    a.rindex('bar', offset: -4) # => nil
+ *
  *  When neither an argument nor a block is given, returns a new Enumerator.
  *
  *  Related: see {Methods for Querying}[rdoc-ref:Array@Methods+for+Querying].
@@ -2318,27 +2346,29 @@ rb_ary_index(int argc, VALUE *argv, VALUE ary)
 static VALUE
 rb_ary_rindex(int argc, VALUE *argv, VALUE ary)
 {
-    VALUE val;
-    rb_len_t i = RARRAY_LEN(ary), len;
+    VALUE val, opts = Qnil;
+    rb_len_t i = RARRAY_LEN(ary) - 1;
 
-    if (argc == 0) {
-        RETURN_ENUMERATOR(ary, 0, 0);
-        while (i--) {
-            if (RTEST(rb_yield(RARRAY_AREF(ary, i))))
-                return LEN2NUM(i);
-            if (i > (len = RARRAY_LEN(ary))) {
-                i = len;
-            }
-        }
-        return Qnil;
+    int nargc = rb_scan_args(argc, argv, "01:", &val, &opts);
+    if (nargc == 0) {
+        RETURN_ENUMERATOR(ary, argc, argv);
     }
-    rb_check_arity(argc, 0, 1);
-    val = argv[0];
-    if (rb_block_given_p())
+    else if (rb_block_given_p()) {
         rb_warn("given block not used");
-    while (i--) {
+    }
+    if (!NIL_P(opts)) {
+        VALUE offset_arg = offset_option(opts);
+        if (!UNDEF_P(offset_arg)) {
+            rb_len_t offset = NUM2LEN(offset_arg);
+            /* to_int may have resized the array */
+            i = RARRAY_LEN(ary) - 1;
+            if (offset < 0 && (offset += RARRAY_LEN(ary)) < 0) return Qnil;
+            if (offset < i) i = offset;
+        }
+    }
+    for (; i >= 0; i--) {
         VALUE e = RARRAY_AREF(ary, i);
-        if (rb_equal(e, val)) {
+        if (nargc == 0 ? RTEST(rb_yield(e)) : rb_equal(e, val)) {
             return LEN2NUM(i);
         }
         if (i > RARRAY_LEN(ary)) {
@@ -2787,13 +2817,19 @@ rb_builtin_ary_at(rb_execution_context_t *ec, VALUE self, VALUE index)
 VALUE
 rb_builtin_fixnum_inc(rb_execution_context_t *ec, VALUE self, VALUE num)
 {
-    return LONG2FIX(FIX2LEN(num) + 1);
+    return LEN2FIX(FIX2LEN(num) + 1);
 }
 
 VALUE
 rb_builtin_ary_first(rb_execution_context_t *ec, VALUE self)
 {
     return ary_first(self);
+}
+
+VALUE
+rb_builtin_ary_last(rb_execution_context_t *ec, VALUE self)
+{
+    return ary_last(self);
 }
 
 // Push a value onto an array and return the value.
@@ -3102,10 +3138,12 @@ ary_join_fast(VALUE ary, VALUE sep)
     }
 
     /* One pass: confirm the shared encoding, measure the length, merge code ranges. */
+    if (sep_len > 0 && n - 1 > (RB_LEN_MAX - 1) / sep_len) return Qundef;
     rb_len_t len = 1 + sep_len * (n - 1);
     for (rb_len_t i = 0; i < n; i++) {
         VALUE s = RARRAY_AREF(ary, i);
         if (!RB_TYPE_P(s, T_STRING) || ENCODING_GET(s) != encidx) return Qundef;
+        if (RSTRING_LEN(s) > RB_LEN_MAX - len) return Qundef;
         len += RSTRING_LEN(s);
         cr = ENC_CODERANGE_AND(cr, rb_enc_str_coderange(s));
     }
@@ -3647,6 +3685,17 @@ rb_ary_sort_bang(VALUE ary)
             ary_memcpy(ary, 0, ARY_EMBED_LEN(tmp), ARY_EMBED_PTR(tmp));
             ARY_SET_LEN(ary, ARY_EMBED_LEN(tmp));
         }
+        else if (ARY_SHARED_ROOT_REFCNT(tmp) > 1) {
+            RUBY_ASSERT(!ARY_SHARED_P(ary));
+            if (len > ARY_CAPA(ary)) {
+                ary_resize_capa(ary, len);
+            }
+            ary_memcpy(ary, 0, len, ARY_HEAP_PTR(tmp));
+            ARY_SET_LEN(ary, len);
+            FL_UNSET(tmp, RARRAY_SHARED_ROOT_FLAG);
+            ARY_SET_CAPA(tmp, RARRAY_LEN(tmp));
+            OBJ_FREEZE(tmp);
+        }
         else {
             if (!ARY_EMBED_P(ary) && ARY_HEAP_PTR(ary) == ARY_HEAP_PTR(tmp)) {
                 FL_UNSET_SHARED(ary);
@@ -3667,6 +3716,7 @@ rb_ary_sort_bang(VALUE ary)
                 ARY_SET_PTR(ary, ARY_HEAP_PTR(tmp));
                 ARY_SET_HEAP_LEN(ary, len);
                 ARY_SET_CAPA(ary, ARY_HEAP_LEN(tmp));
+                rb_gc_writebarrier_remember(ary);
             }
             /* tmp was lost ownership for the ptr */
             FL_SET_EMBED(tmp);
@@ -3937,8 +3987,16 @@ rb_get_values_at(VALUE obj, rb_len_t olen, int argc, const VALUE *argv, VALUE (*
             for (j = beg; j < end; j++) {
                 rb_ary_push(result, (*func)(obj, j));
             }
-            if (beg + len > j)
-                rb_ary_resize(result, RARRAY_LEN(result) + (beg + len) - j);
+            if (beg + len > j) {
+                /* beg + len does not exceed RB_LEN_MAX, but adding it
+                 * to the length of the result can overflow. */
+                const rb_len_t rest = beg + len - j;
+                if (rest > ARY_MAX_SIZE - RARRAY_LEN(result)) {
+                    rb_raise(rb_eIndexError, "index %"PRIdLEN" too big",
+                             beg + len - 1);
+                }
+                rb_ary_resize(result, RARRAY_LEN(result) + rest);
+            }
             continue;
         }
         rb_ary_push(result, (*func)(obj, NUM2LEN(argv[i])));
@@ -4413,7 +4471,7 @@ ary_slice_bang_by_rb_ary_splice(VALUE ary, rb_len_t pos, rb_len_t len)
     else if (orig_len < pos) {
         return Qnil;
     }
-    if (orig_len < pos + len) {
+    if (len > orig_len - pos) {
         len = orig_len - pos;
     }
     if (len == 0) {
@@ -4679,10 +4737,10 @@ rb_ary_delete_if(VALUE ary)
 static VALUE
 take_i(RB_BLOCK_CALL_FUNC_ARGLIST(val, cbarg))
 {
-    VALUE *args = (VALUE *)cbarg;
+    struct MEMO *memo = MEMO_CAST(cbarg);
     if (argc > 1) val = rb_ary_new4(argc, argv);
-    rb_ary_push(args[0], val);
-    if (--args[1] == 0) rb_iter_break();
+    rb_ary_push(memo->v1, val);
+    if (--memo->u3.cnt == 0) rb_iter_break();
     return Qnil;
 }
 
@@ -4690,15 +4748,16 @@ static VALUE
 take_items(VALUE obj, rb_len_t n)
 {
     VALUE result = rb_check_array_type(obj);
-    VALUE args[2];
+    VALUE memo;
 
     if (n == 0) return result;
     if (!NIL_P(result)) return rb_ary_subseq(result, 0, n);
     result = rb_ary_new2(n);
-    args[0] = result; args[1] = (VALUE)n;
-    if (UNDEF_P(rb_check_block_call(obj, idEach, 0, 0, take_i, (VALUE)args)))
+    memo = (VALUE)rb_imemo_memo_new(result, Qnil, n);
+    if (UNDEF_P(rb_check_block_call(obj, idEach, 0, 0, take_i, memo)))
         rb_raise(rb_eTypeError, "wrong argument type %"PRIsVALUE" (must respond to :each)",
                  rb_obj_class(obj));
+    RB_GC_GUARD(memo);
     return result;
 }
 
@@ -5223,6 +5282,7 @@ rb_ary_fill(int argc, VALUE *argv, VALUE ary)
         for (i=beg; i<end; i++) {
             v = rb_yield(LEN2NUM(i));
             if (i>=RARRAY_LEN(ary)) break;
+            rb_ary_modify(ary);
             ARY_SET(ary, i, v);
         }
     }
@@ -7690,7 +7750,7 @@ rb_ary_repeated_combination_size(VALUE ary, VALUE args, VALUE eobj)
  *
  *  If a positive integer argument +size+ is given,
  *  calls the block with each +size+-tuple repeated combination of the elements of +self+.
- *  The number of combinations is <tt>(size+1)(size+2)/2</tt>.
+ *  The number of combinations is <tt>(self.size+size-1)!/(size!*(self.size-1)!)</tt>.
  *
  *  Examples:
  *

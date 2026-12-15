@@ -45,7 +45,11 @@ module Ruby::Prism
         source.force_encoding(Encoding::UTF_8)
 
         if source.valid_encoding?
-          new(source, start_line, offsets, comments, comment_attachments, comment_ranges, checksum)
+          # The characters of the source are read as UTF-8 so that locations
+          # count them, but the source itself is still binary.
+          result = new(source, start_line, offsets, comments, comment_attachments, comment_ranges, checksum)
+          result.replace_encoding(Encoding::BINARY)
+          result
         else
           # This is an extremely niche use case where the file is marked as
           # binary, contains multi-byte characters, and those characters are not
@@ -111,6 +115,7 @@ module Ruby::Prism
       @comments = comments
       @comment_attachments = comment_attachments
       @comment_ranges = comment_ranges
+      @encoding = source.encoding
     end
 
     # Replace the value of start_line with the given value.
@@ -125,6 +130,13 @@ module Ruby::Prism
     #: (Integer checksum) -> void
     def replace_checksum(checksum)
       @checksum = checksum
+    end
+
+    # Replace the value of encoding with the given value.
+    #
+    #: (Encoding encoding) -> void
+    def replace_encoding(encoding)
+      @encoding = encoding
     end
 
     # Replace the value of offsets with the given value.
@@ -149,11 +161,7 @@ module Ruby::Prism
 
     # Returns the encoding of the source code, which is set by parameters to the
     # parser or by the encoding magic comment.
-    #
-    #: () -> Encoding
-    def encoding
-      source.encoding
-    end
+    attr_reader :encoding #: Encoding
 
     # Returns the lines of the source code as an array of strings.
     #
@@ -194,7 +202,7 @@ module Ruby::Prism
     #
     #: (Integer byte_offset) -> Integer
     def line_start(byte_offset)
-      offsets[find_line(byte_offset)]
+      offsets.fetch(find_line(byte_offset))
     end
 
     # Returns the byte offset of the end of the line corresponding to the given
@@ -527,7 +535,7 @@ module Ruby::Prism
 
     # The offset from the start of the file in code units of the given encoding.
     #
-    #: (Encoding encoding) -> Integer
+    #: (?Encoding encoding) -> Integer
     def start_code_units_offset(encoding = Encoding::UTF_16LE)
       source.code_units_offset(start_offset, encoding)
     end
@@ -557,7 +565,7 @@ module Ruby::Prism
 
     # The offset from the start of the file in code units of the given encoding.
     #
-    #: (Encoding encoding) -> Integer
+    #: (?Encoding encoding) -> Integer
     def end_code_units_offset(encoding = Encoding::UTF_16LE)
       source.code_units_offset(end_offset, encoding)
     end
@@ -1041,7 +1049,7 @@ module Ruby::Prism
     #
     #: () -> void
     def mark_newlines!
-      value.accept(Newlines.new(source.offsets.size)) # steep:ignore
+      value.accept(Newlines.new(source.offsets.size))
     end
 
     # Returns a string representation of the syntax tree with the errors
@@ -1189,7 +1197,7 @@ module Ruby::Prism
     # Backwards compatibility for Ruby::Prism.lex/Ruby::Prism.lex_file/Ruby::Prism.parse_lex
     # when they returned a 2-element array.
 
-    #: (Integer index) -> Token | Integer
+    #: (Integer index) -> (Token | Integer)
     def [](index) # :nodoc:
       return self if index == 0
       return @state if index == 1

@@ -18,5 +18,13 @@ module Ruby::Prism
       complex_source_2 = "class Something; @var = something.else { _2 }; end"
       refute_operator Ruby::Prism.parse_statement(complex_source_1), :===, Ruby::Prism.parse_statement(complex_source_2)
     end
+
+    def test_equality_ignores_cached_concatenation_encoding
+      source = '"a" "b"'
+      utf8 = Ruby::Prism.parse_statement(source, encoding: "UTF-8")
+      ascii = Ruby::Prism.parse_statement(source, encoding: "US-ASCII")
+
+      assert_operator utf8, :===, ascii
+    end
   end
 end

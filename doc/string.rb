@@ -187,7 +187,7 @@
 # - #+@: Returns a string that is not frozen: +self+ if not frozen;
 #   +self.dup+ otherwise.
 # - #-@ (aliased as #dedup): Returns a string that is frozen: +self+ if already frozen;
-#   +self.freeze+ otherwise.
+#   a frozen copy of +self+ otherwise.
 # - #freeze: Freezes +self+ if not already frozen; returns +self+.
 #
 # === Querying

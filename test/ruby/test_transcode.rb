@@ -2369,6 +2369,14 @@ class TestTranscode < Test::Unit::TestCase
                  "#{bug} coderange should not have side effects")
   end
 
+  def test_scrub_encode_with_other_encoding_keeps_coderange
+    [[Encoding::EUC_JP, "\xA4\xA2"], [Encoding::UTF_16LE, "\xFF\xFE"]].each do |enc, bytes|
+      s = bytes.b.force_encoding(Encoding::UTF_8)
+      s.encode(enc, enc, invalid: :replace)
+      assert_not_predicate(s, :valid_encoding?, "scrubbing as #{enc} must not cache a coderange on a UTF-8 string")
+    end
+  end
+
   def test_newline_options
     bug11324 = '[ruby-core:69841] [Bug #11324]'
     usascii = Encoding::US_ASCII
@@ -2385,6 +2393,33 @@ class TestTranscode < Test::Unit::TestCase
     assert_equal("A\r\nB\r\r\nC", s.encode(usascii, newline: :crlf))
     assert_equal("A\nB\nC", s.encode(usascii, lf_newline: true))
     assert_equal("A\nB\nC", s.encode(usascii, newline: :lf))
+  end
+
+  def test_newline_option_with_invalid_non_ascii_compatible
+    s = "\xE1\x0D\xCA\x36\xA9".b
+    assert_equal("\u{E10D CA36 FFFD}".encode("UTF-32BE"),
+                 s.encode("UTF-32BE", "UTF-16BE", invalid: :replace, universal_newline: true))
+    assert_equal("\u{E10D CA36 FFFD}".encode("UTF-16LE"),
+                 s.encode("UTF-16LE", "UTF-16BE", invalid: :replace, lf_newline: true))
+    assert_raise_with_message(Encoding::InvalidByteSequenceError, /UTF-16BE/) {
+      s.encode("UTF-32BE", "UTF-16BE", universal_newline: true)
+    }
+    s = "<\0>\0\0\xD8".b
+    assert_raise_with_message(Encoding::InvalidByteSequenceError, /UTF-16LE/) {
+      s.encode("UTF-16LE", "UTF-16LE", xml: :text)
+    }
+    assert_equal("&lt;&gt;\uFFFD".encode("UTF-16LE"),
+                 s.encode("UTF-16LE", "UTF-16LE", xml: :text, invalid: :replace))
+  end
+
+  def test_newline_option_with_invalid_replace
+    s = "\xE1\r\xC3".force_encoding("UTF-8")
+    assert_equal("\uFFFD\n\uFFFD".encode("UTF-16LE"),
+                 s.encode("UTF-16LE", invalid: :replace, universal_newline: true))
+    assert_equal("\uFFFD\n\uFFFD".encode("UTF-32BE"),
+                 s.encode("UTF-32BE", invalid: :replace, lf_newline: true))
+    assert_equal("a\uFFFD\nb\uFFFD".encode("UTF-16LE"),
+                 "a\xE1\r\nb\xC3".force_encoding("UTF-8").encode("UTF-16LE", invalid: :replace, universal_newline: true))
   end
 
   def test_ractor_lazy_load_encoding
@@ -2471,6 +2506,26 @@ class TestTranscode < Test::Unit::TestCase
       end
       assert_empty rs
     end;
+  end
+
+  def test_decorator_only_coderange
+    [{universal_newline: true}, {crlf_newline: true}, {xml: :text}].each do |kw|
+      broken = "a\xFF\r\n&".force_encoding("UTF-8")
+      assert_not_predicate(broken.encode("UTF-8", **kw), :valid_encoding?, kw)
+      assert_not_predicate(broken.dup.encode!("UTF-8", **kw), :valid_encoding?, kw)
+      assert_not_predicate(broken.b.encode("UTF-8", "UTF-8", **kw), :valid_encoding?, kw)
+
+      valid = "a\u3042\r\n&"
+      assert_predicate(valid, :valid_encoding?)
+      str = valid.encode("UTF-8", **kw)
+      assert_predicate(str, :valid_encoding?, kw)
+      assert_not_predicate(str, :ascii_only?, kw)
+      str = valid.b.encode("UTF-8", "UTF-8", **kw)
+      assert_predicate(str, :valid_encoding?, kw)
+      assert_not_predicate(str, :ascii_only?, kw)
+
+      assert_predicate("a\r\n&".encode("UTF-8", **kw), :ascii_only?, kw)
+    end
   end
 
   private

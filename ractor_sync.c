@@ -72,30 +72,8 @@ RACTOR_PORT_PTR(VALUE self)
     return RTYPEDDATA_GET_DATA(self);
 }
 
-// r is NULL between Ractor::Port.allocate and ractor_port_init()
-static struct ractor_port *
-ractor_port_ptr_check(VALUE self)
-{
-    struct ractor_port *rp = RACTOR_PORT_PTR(self);
-
-    if (UNLIKELY(rp->r == NULL)) {
-        rb_raise(rb_eTypeError, "uninitialized %"PRIsVALUE, rb_obj_class(self));
-    }
-
-    return rp;
-}
-
 static VALUE
-ractor_port_alloc(VALUE klass)
-{
-    struct ractor_port *rp;
-    VALUE rpv = TypedData_Make_Struct(klass, struct ractor_port, &ractor_port_data_type, rp);
-    rb_obj_freeze(rpv);
-    return rpv;
-}
-
-static VALUE
-ractor_port_init(VALUE rpv, rb_ractor_t *r)
+ractor_port_new_of(VALUE klass, rb_ractor_t *r)
 {
     // Child threads can still run ensure blocks and report exceptions after
     // ractor_notify_exit has freed the ports.
@@ -103,7 +81,8 @@ ractor_port_init(VALUE rpv, rb_ractor_t *r)
         rb_raise(rb_eRactorClosedError, "The ractor has terminated");
     }
 
-    struct ractor_port *rp = RACTOR_PORT_PTR(rpv);
+    struct ractor_port *rp;
+    VALUE rpv = TypedData_Make_Struct(klass, struct ractor_port, &ractor_port_data_type, rp);
 
     rp->r = r;
     RB_OBJ_WRITTEN(rpv, Qundef, r->pub.self);
@@ -123,30 +102,15 @@ ractor_port_init(VALUE rpv, rb_ractor_t *r)
  *  Returns a new Ractor::Port object.
  */
 static VALUE
-ractor_port_initialize(VALUE self)
+ractor_port_s_new(VALUE klass)
 {
-    return ractor_port_init(self, GET_RACTOR());
-}
-
-/* :nodoc: */
-static VALUE
-ractor_port_initialize_copy(VALUE self, VALUE orig)
-{
-    struct ractor_port *dst = RACTOR_PORT_PTR(self); // uninitialized by definition
-    struct ractor_port *src = ractor_port_ptr_check(orig);
-    dst->r = src->r;
-    RB_OBJ_WRITTEN(self, Qundef, dst->r->pub.self);
-    dst->id_ = ractor_port_id(src);
-
-    return self;
+    return ractor_port_new_of(klass, GET_RACTOR());
 }
 
 static VALUE
 ractor_port_new(rb_ractor_t *r)
 {
-    VALUE rpv = ractor_port_alloc(rb_cRactorPort);
-    ractor_port_init(rpv, r);
-    return rpv;
+    return ractor_port_new_of(rb_cRactorPort, r);
 }
 
 static bool
@@ -160,7 +124,7 @@ static const rb_hrtime_t *ractor_timeout_deadline(VALUE timeout, rb_hrtime_t *st
 static VALUE
 ractor_port_receive(rb_execution_context_t *ec, VALUE self, VALUE timeout)
 {
-    const struct ractor_port *rp = ractor_port_ptr_check(self);
+    const struct ractor_port *rp = RACTOR_PORT_PTR(self);
 
     if (rp->r != rb_ec_ractor_ptr(ec)) {
         rb_raise(rb_eRactorError, "only allowed from the creator Ractor of this port");
@@ -179,7 +143,7 @@ ractor_port_receive(rb_execution_context_t *ec, VALUE self, VALUE timeout)
 static VALUE
 ractor_port_send(rb_execution_context_t *ec, VALUE self, VALUE obj, VALUE move)
 {
-    const struct ractor_port *rp = ractor_port_ptr_check(self);
+    const struct ractor_port *rp = RACTOR_PORT_PTR(self);
     ractor_send(ec, rp, obj, RTEST(move));
     RB_GC_GUARD(self);
     return self;
@@ -191,7 +155,7 @@ static bool ractor_close_port(rb_execution_context_t *ec, rb_ractor_t *r, const 
 static VALUE
 ractor_port_closed_p(rb_execution_context_t *ec, VALUE self)
 {
-    const struct ractor_port *rp = ractor_port_ptr_check(self);
+    const struct ractor_port *rp = RACTOR_PORT_PTR(self);
     rb_ractor_t *r = rp->r;
     bool closed;
 
@@ -218,7 +182,7 @@ ractor_port_closed_p(rb_execution_context_t *ec, VALUE self)
 static VALUE
 ractor_port_close(rb_execution_context_t *ec, VALUE self)
 {
-    const struct ractor_port *rp = ractor_port_ptr_check(self);
+    const struct ractor_port *rp = RACTOR_PORT_PTR(self);
     rb_ractor_t *cr = rb_ec_ractor_ptr(ec);
 
     if (cr != rp->r) {
@@ -734,6 +698,9 @@ ractor_free_all_ports(rb_ractor_t *cr)
 {
     if (cr->sync.ports) {
         st_foreach(cr->sync.ports, ractor_free_all_ports_i, (st_data_t)cr);
+        // the kept reply port goes with them: nothing may mark it once the postmortem GC frees it
+        cr->sync.reply_port = Qfalse;
+        cr->sync.reply_port_busy = false;
         st_free_table(cr->sync.ports);
         cr->sync.ports = NULL;
     }
@@ -745,9 +712,18 @@ ractor_free_all_ports(rb_ractor_t *cr)
 }
 
 #if defined(HAVE_WORKING_FORK)
+// Only the forking thread survives a fork, and the waiters of the other
+// threads are on their (now dead) machine stacks, so drop them.
+static void
+ractor_sync_atfork(rb_ractor_t *r)
+{
+    ccan_list_head_init(&r->sync.waiters);
+}
+
 static void
 ractor_sync_terminate_atfork(rb_vm_t *vm, rb_ractor_t *r)
 {
+    ractor_sync_atfork(r);
     ractor_free_all_ports(r);
     r->sync.legacy = Qnil;
 }
@@ -787,12 +763,12 @@ ractor_exit_token(const rb_ractor_t *r)
     }
 }
 
-static VALUE
-ractor_monitor(rb_execution_context_t *ec, VALUE self, VALUE port)
+// false if self had terminated already: the exit token was sent to rp at once
+static bool
+ractor_monitor_port(rb_execution_context_t *ec, VALUE self, const struct ractor_port *rp)
 {
     rb_ractor_t *r = RACTOR_PTR(self);
     bool terminated = false;
-    const struct ractor_port *rp = ractor_port_ptr_check(port);
     struct ractor_monitor *rm = ALLOC(struct ractor_monitor);
     rm->port = *rp; // copy port information
 
@@ -813,10 +789,27 @@ ractor_monitor(rb_execution_context_t *ec, VALUE self, VALUE port)
         SIZED_FREE(rm);
         ractor_send_basket(ec, rp, ractor_basket_new_exit(self, ractor_exit_token(r)), false);
     }
+    return !terminated;
+}
+
+static void
+ractor_monitor_check_port(VALUE port)
+{
+    if (!ractor_port_p(port)) {
+        rb_raise(rb_eTypeError, "wrong argument type %"PRIsVALUE" (expected Ractor::Port)",
+                 rb_obj_class(port));
+    }
+}
+
+static VALUE
+ractor_monitor(rb_execution_context_t *ec, VALUE self, VALUE port)
+{
+    ractor_monitor_check_port(port);
+    const struct ractor_port *rp = RACTOR_PORT_PTR(port);
+    const bool registered = ractor_monitor_port(ec, self, rp);
     /* rp points into port, which is embedded and may be referenced only from here */
     RB_GC_GUARD(port);
-
-    return terminated ? Qfalse : Qtrue;
+    return RBOOL(registered);
 }
 
 static VALUE
@@ -838,8 +831,9 @@ ractor_alive_p(rb_execution_context_t *ec, VALUE self)
 static VALUE
 ractor_unmonitor(rb_execution_context_t *ec, VALUE self, VALUE port)
 {
+    ractor_monitor_check_port(port);
     rb_ractor_t *r = RACTOR_PTR(self);
-    const struct ractor_port *rp = ractor_port_ptr_check(port);
+    const struct ractor_port *rp = RACTOR_PORT_PTR(port);
 
     RACTOR_LOCK(r);
     {
@@ -922,6 +916,7 @@ ractor_sync_mark(const struct rb_gc_mark_ctx *ctx, rb_ractor_t *r)
     VM_ASSERT(world_stopped || r == rb_current_ractor_raw(false));
 
     rb_gc_mark_ctx(ctx, r->sync.default_port_value);
+    rb_gc_mark_ctx(ctx, r->sync.reply_port);
 
     /* Until the value is absorbed this is its only reliable root (Qundef while the
      * Ractor still runs); after Ractor#value returns it, the Ruby side roots it. */
@@ -1011,6 +1006,7 @@ ractor_sync_init(rb_ractor_t *r)
     /* ractor_setup_default_port creates it only after the Ractor joins
      * vm->ractor.set, so a global GC cannot free the rootless port in between. */
     r->sync.default_port_value = Qfalse;
+    r->sync.reply_port = Qfalse;
 
     // legacy
     r->sync.legacy = Qundef;
@@ -1669,6 +1665,134 @@ ractor_send0(rb_execution_context_t *ec, const struct ractor_port *rp, VALUE obj
     return rp->r->pub.self;
 }
 
+/* Reply ports: a Ractor waiting for an internal request's answer makes a Ractor::Port and
+ * hands (Ractor, port id) to the replier, which sends a basket the waiter built beforehand,
+ * so the reply cannot fail and never touches the object.  The wait closes the port when it
+ * ends, so a late reply is dropped at the send. */
+
+// built by the waiter, as building it may raise
+static struct ractor_basket *
+ractor_reply_basket_new(void)
+{
+    struct ractor_basket *b = ractor_basket_alloc();
+    b->type = basket_type_ref;
+    b->p.v = Qtrue;
+    return b;
+}
+
+// does not raise: dropped if the waiter has gone (closed its port, or its Ractor terminated)
+static void
+ractor_reply_send(rb_execution_context_t *ec, rb_ractor_t *r, st_data_t id, struct ractor_basket *b)
+{
+    const struct ractor_port rp = { r, id };
+    ractor_send_basket(ec, &rp, b, false);
+}
+
+/* The one message the port can get, or Qundef if this Ractor's ports were freed meanwhile
+ * (it is terminating): the reply is dropped. */
+static VALUE
+ractor_reply_port_receive(rb_execution_context_t *ec, VALUE port)
+{
+    rb_ractor_t *const cr = rb_ec_ractor_ptr(ec);
+    const struct ractor_port *const rp = RACTOR_PORT_PTR(port);
+    while (ractor_get_queue(cr, ractor_port_id(rp), false)) {
+        const VALUE v = ractor_try_receive(ec, cr, rp);
+        if (!UNDEF_P(v)) return v;
+        ractor_wait_receive(ec, cr, NULL);
+    }
+    return Qundef;
+}
+
+// a copy of obj, as Ractor::Port#send; dropped like ractor_reply_send if the waiter has gone
+static void
+ractor_reply_send_value(rb_execution_context_t *ec, rb_ractor_t *r, st_data_t id, VALUE obj)
+{
+    const struct ractor_port rp = { r, id };
+    ractor_send0(ec, &rp, obj, Qfalse, false);
+}
+
+static void
+ractor_reply_port_close(rb_execution_context_t *ec, VALUE port)
+{
+    rb_ractor_t *const cr = rb_ec_ractor_ptr(ec);
+    if (!cr->sync.ports) return; // terminating: freed already
+    const struct ractor_port *const rp = RACTOR_PORT_PTR(port);
+    ractor_close_port(ec, cr, rp);
+    // close keeps a port while it holds messages: drop a reply that came meanwhile
+    while (ractor_get_queue(cr, ractor_port_id(rp), false) && !UNDEF_P(ractor_try_receive(ec, cr, rp)));
+}
+
+// the Ractor's own reply port if no other wait uses it, else a port of this wait's own
+static VALUE
+ractor_reply_port_acquire(rb_ractor_t *cr)
+{
+    if (cr->sync.reply_port_busy) return ractor_port_new(cr);
+    if (!RTEST(cr->sync.reply_port)) cr->sync.reply_port = ractor_port_new(cr);
+    cr->sync.reply_port_busy = true;
+    return cr->sync.reply_port;
+}
+
+// pending: the reply may still come, so the port is closed rather than kept
+static void
+ractor_reply_port_release(rb_execution_context_t *ec, rb_ractor_t *cr, VALUE port, bool pending)
+{
+    if (port != cr->sync.reply_port) {
+        ractor_reply_port_close(ec, port);
+    }
+    else {
+        cr->sync.reply_port_busy = false;
+        if (pending) {
+            cr->sync.reply_port = Qfalse;
+            ractor_reply_port_close(ec, port);
+        }
+    }
+}
+
+#if defined(HAVE_WORKING_FORK)
+// its holder was a thread the child does not have
+static void
+ractor_reply_port_atfork(rb_ractor_t *r)
+{
+    r->sync.reply_port = Qfalse;
+    r->sync.reply_port_busy = false;
+}
+#endif
+
+struct ractor_join_wait {
+    VALUE port;
+    VALUE token; // Qundef until received
+};
+
+static VALUE
+ractor_join_wait_body(VALUE arg)
+{
+    struct ractor_join_wait *const w = (struct ractor_join_wait *)arg;
+    w->token = ractor_reply_port_receive(GET_EC(), w->port);
+    return Qnil;
+}
+
+static VALUE
+ractor_join_wait_release(VALUE arg)
+{
+    struct ractor_join_wait *const w = (struct ractor_join_wait *)arg;
+    rb_execution_context_t *const ec = GET_EC();
+    ractor_reply_port_release(ec, rb_ec_ractor_ptr(ec), w->port, UNDEF_P(w->token));
+    return Qnil;
+}
+
+// Ractor#join: waits for self to terminate on this Ractor's reply port
+static VALUE
+ractor_join(rb_execution_context_t *ec, VALUE self)
+{
+    rb_ractor_t *const cr = rb_ec_ractor_ptr(ec);
+    struct ractor_join_wait w = { ractor_reply_port_acquire(cr), Qundef };
+    ractor_monitor_port(ec, self, RACTOR_PORT_PTR(w.port));
+    rb_ensure(ractor_join_wait_body, (VALUE)&w, ractor_join_wait_release, (VALUE)&w);
+    if (UNDEF_P(w.token)) rb_raise(rb_eRactorClosedError, "The ractor has terminated");
+    if (RARRAY_AREF(w.token, 1) == ID2SYM(idAborted)) ractor_value(ec, self); // raises the remote exception
+    return self;
+}
+
 static VALUE
 ractor_send(rb_execution_context_t *ec, const struct ractor_port *rp, VALUE obj, VALUE move)
 {
@@ -1679,7 +1803,6 @@ ractor_send(rb_execution_context_t *ec, const struct ractor_port *rp, VALUE obj,
 
 struct ractor_selector {
     struct st_table *ports; // rpv -> rp
-
 };
 
 static int
@@ -1752,10 +1875,10 @@ ractor_selector_create(VALUE klass)
 
 /*
  * call-seq:
- *   add(ractor) -> ractor
+ *   add(port) -> ractor
  *
- * Adds _ractor_ to +self+.  Raises an exception if _ractor_ is already added.
- * Returns _ractor_.
+ * Adds _port_ to +self+.  Raises an exception if _port_ is already added.
+ * Returns +self+.
  */
 static VALUE
 ractor_selector_add(VALUE selv, VALUE rpv)
@@ -1765,7 +1888,11 @@ ractor_selector_add(VALUE selv, VALUE rpv)
     }
 
     struct ractor_selector *s = RACTOR_SELECTOR_PTR(selv);
-    const struct ractor_port *rp = ractor_port_ptr_check(rpv);
+    const struct ractor_port *rp = RACTOR_PORT_PTR(rpv);
+
+    if (rp->r != GET_RACTOR()) {
+        rb_raise(rb_eRactorError, "only allowed from the creating ractor");
+    }
 
     if (st_lookup(s->ports, (st_data_t)rpv, NULL)) {
         rb_raise(rb_eArgError, "already added");
@@ -1780,10 +1907,10 @@ ractor_selector_add(VALUE selv, VALUE rpv)
 // Ractor::Selector#remove(r)
 
 /* call-seq:
- *   remove(ractor) -> ractor
+ *   remove(port) -> ractor
  *
- * Removes _ractor_ from +self+.  Raises an exception if _ractor_ is not added.
- * Returns the removed _ractor_.
+ * Removes _port_ from +self+.  Raises an exception if _port_ is not added.
+ * Returns +self+.
  */
 static VALUE
 ractor_selector_remove(VALUE selv, VALUE rpv)
@@ -1809,7 +1936,7 @@ ractor_selector_remove(VALUE selv, VALUE rpv)
  * call-seq:
  *   clear -> self
  *
- * Removes all ractors from +self+.  Raises +self+.
+ * Removes all ractors from +self+.  Returns +self+.
  */
 static VALUE
 ractor_selector_clear(VALUE selv)
@@ -1834,31 +1961,47 @@ ractor_selector_empty_p(VALUE selv)
 
 // Ractor::Selector#wait
 
-struct ractor_selector_wait_data {
+struct ractor_selector_scan_data {
     rb_ractor_t *cr;
-    rb_execution_context_t *ec;
-    bool found;
-    VALUE v;
+    const struct ractor_port *rp;
     VALUE rpv;
 };
 
 static int
-ractor_selector_wait_i(st_data_t key, st_data_t val, st_data_t data)
+ractor_selector_scan_i(st_data_t key, st_data_t val, st_data_t data)
 {
-    struct ractor_selector_wait_data *p = (struct ractor_selector_wait_data *)data;
+    struct ractor_selector_scan_data *p = (struct ractor_selector_scan_data *)data;
     const struct ractor_port *rp = (const struct ractor_port *)val;
+    struct ractor_queue *rq = ractor_get_queue(p->cr, ractor_port_id(rp), false);
 
-    VALUE v = ractor_try_receive(p->ec, p->cr, rp);
+    if (rq == NULL) {
+        rb_raise(rb_eRactorClosedError, "The port was already closed");
+    }
 
-    if (v != Qundef) {
-        p->found = true;
-        p->v = v;
+    if (p->rp == NULL && !ractor_queue_empty_p(p->cr, rq)) {
+        p->rp = rp;
         p->rpv = (VALUE)key;
-        return ST_STOP;
     }
-    else {
-        return ST_CONTINUE;
+
+    return ST_CONTINUE;
+}
+
+static VALUE
+ractor_selector_try_receive(rb_execution_context_t *ec, rb_ractor_t *cr, struct ractor_selector *s)
+{
+    struct ractor_selector_scan_data data = {
+        .cr = cr,
+    };
+
+    st_foreach(s->ports, ractor_selector_scan_i, (st_data_t)&data);
+
+    if (data.rp == NULL) {
+        return Qnil;
     }
+
+    VALUE v = ractor_try_receive(ec, cr, data.rp);
+    VM_ASSERT(!UNDEF_P(v));
+    return rb_ary_new_from_args(2, data.rpv, v);
 }
 
 static VALUE
@@ -1867,33 +2010,27 @@ ractor_selector__wait(rb_execution_context_t *ec, VALUE selector, const rb_hrtim
     rb_ractor_t *cr = rb_ec_ractor_ptr(ec);
     struct ractor_selector *s = RACTOR_SELECTOR_PTR(selector);
 
-    struct ractor_selector_wait_data data = {
-        .ec = ec,
-        .cr = cr,
-        .found = false,
-    };
-
     while (1) {
-        st_foreach(s->ports, ractor_selector_wait_i, (st_data_t)&data);
+        VALUE result = ractor_selector_try_receive(ec, cr, s);
 
-        if (data.found) {
-            return rb_ary_new_from_args(2, data.rpv, data.v);
+        if (!NIL_P(result)) {
+            return result;
         }
         else if (!ractor_wait_receive(ec, cr, end)) {
             return Qnil;
         }
         else if (ractor_deadline_passed_p(end)) {
-            st_foreach(s->ports, ractor_selector_wait_i, (st_data_t)&data);
-            return data.found ? rb_ary_new_from_args(2, data.rpv, data.v) : Qnil;
+            return ractor_selector_try_receive(ec, cr, s);
         }
     }
 }
 
 /*
  * call-seq:
- *  wait(receive: false, yield_value: undef, move: false) -> [ractor, value]
+ *  wait -> [ractor, value]
  *
- * Waits until any ractor in _selector_ can be active.
+ * Blocks until one of the added ports receives a message.  Returns the
+ * port and the received object.
  */
 static VALUE
 ractor_selector_wait(VALUE selector)
@@ -1959,9 +2096,8 @@ static void
 Init_RactorPort(void)
 {
     rb_cRactorPort = rb_define_class_under(rb_cRactor, "Port", rb_cObject);
-    rb_define_alloc_func(rb_cRactorPort, ractor_port_alloc);
-    rb_define_method(rb_cRactorPort, "initialize", ractor_port_initialize, 0);
-    rb_define_method(rb_cRactorPort, "initialize_copy", ractor_port_initialize_copy, 1);
+    rb_undef_alloc_func(rb_cRactorPort);
+    rb_define_singleton_method(rb_cRactorPort, "new", ractor_port_s_new, 0);
 
 #if USE_RACTOR_SELECTOR
     rb_init_ractor_selector();

@@ -18,11 +18,23 @@
 # define OSSL_USE_NEXTPROTONEG
 #endif
 
+/* SSLContext.dtls and DTLSSocket need SSL_get_event_timeout() (OpenSSL 3.2) */
+#if defined(HAVE_SSL_GET_EVENT_TIMEOUT) && !defined(OPENSSL_NO_DTLS)
+# define OSSL_USE_DTLS
+#endif
+
+/* The "use_srtp" extension is only used by DTLS */
+#if defined(OSSL_USE_DTLS) && !defined(OPENSSL_NO_SRTP)
+# define OSSL_USE_SRTP
+#endif
+
 #ifdef _WIN32
 #  define TO_SOCKET(s) _get_osfhandle(s)
 #else
 #  define TO_SOCKET(s) (s)
 #endif
+
+#define OSSL_FL_IN_USE FL_USER0
 
 #define GetSSLCTX(obj, ctx) do { \
     TypedData_Get_Struct((obj), SSL_CTX, &ossl_sslctx_type, (ctx)); \
@@ -32,12 +44,15 @@ VALUE mSSL;
 static VALUE eSSLError;
 static VALUE cSSLContext;
 VALUE cSSLSocket;
+#ifdef OSSL_USE_DTLS
+static VALUE cDTLSSocket;
+#endif
 
 static VALUE eSSLErrorWaitReadable;
 static VALUE eSSLErrorWaitWritable;
 
-static ID id_call, ID_callback_state, id_npn_protocols_encoded, id_each,
-          id_original_context;
+static ID id_call, id_npn_protocols_encoded, id_each, id_original_context,
+          id_io, id_read_nonblock, id_write_nonblock, id_bio_rbuf, id_bio_wbuf;
 static VALUE sym_wait_readable, sym_wait_writable;
 
 static ID id_i_cert_store, id_i_ca_file, id_i_ca_path, id_i_verify_mode,
@@ -48,10 +63,13 @@ static ID id_i_cert_store, id_i_ca_file, id_i_ca_path, id_i_verify_mode,
           id_i_session_remove_cb, id_i_npn_select_cb, id_i_npn_protocols,
           id_i_alpn_select_cb, id_i_alpn_protocols, id_i_servername_cb,
           id_i_verify_hostname, id_i_keylog_cb, id_i_tmp_dh_callback;
-static ID id_i_io, id_i_context, id_i_hostname, id_i_sync_close;
+static ID id_i_context, id_i_hostname, id_i_sync_close;
 
 static int ossl_ssl_ex_ptr_idx;
 static int ossl_sslctx_ex_ptr_idx;
+
+static BIO_METHOD *ossl_ssl_bio_meth;
+static VALUE nonblock_kwargs;
 
 static void
 ossl_sslctx_mark(void *ptr)
@@ -88,7 +106,7 @@ static const rb_data_type_t ossl_sslctx_type = {
 };
 
 static VALUE
-ossl_sslctx_s_alloc(VALUE klass)
+sslctx_alloc(VALUE klass, const SSL_METHOD *method)
 {
     SSL_CTX *ctx;
     long mode = 0 |
@@ -98,7 +116,7 @@ ossl_sslctx_s_alloc(VALUE klass)
     VALUE obj;
 
     obj = TypedData_Wrap_Struct(klass, &ossl_sslctx_type, 0);
-    ctx = SSL_CTX_new(TLS_method());
+    ctx = SSL_CTX_new(method);
     if (!ctx) {
         ossl_raise(eSSLError, "SSL_CTX_new");
     }
@@ -112,37 +130,111 @@ ossl_sslctx_s_alloc(VALUE klass)
 }
 
 static VALUE
-ossl_call_client_cert_cb(VALUE obj)
+ossl_sslctx_s_alloc(VALUE klass)
 {
-    VALUE ctx_obj, cb, ary, cert, key;
+    return sslctx_alloc(klass, TLS_method());
+}
 
+#ifdef OSSL_USE_DTLS
+/*
+ * call-seq:
+ *    SSLContext.dtls -> ctx
+ *
+ * Creates a new SSLContext for DTLS, for use with DTLSSocket.
+ *
+ * #min_version= and #max_version= take the DTLS versions, such as
+ * OpenSSL::SSL::DTLS1_2_VERSION or +:DTLS1_2+.
+ */
+static VALUE
+ossl_sslctx_s_dtls(VALUE klass)
+{
+    /* The SSL_METHOD is given to SSL_CTX_new(), so this cannot use .new */
+    VALUE obj = sslctx_alloc(klass, DTLS_method());
+
+    rb_obj_call_init(obj, 0, NULL);
+    return obj;
+}
+#endif
+
+static void ssl_unset_fd_if_closed(const SSL *ssl);
+
+static int
+ssl_cb_call(const SSL *ssl, VALUE (*func)(VALUE args), VALUE args, VALUE *ret)
+{
+    struct ossl_err_state es;
+    int state;
+
+    if (ossl_cb_state_get()) {
+        *ret = Qnil;
+        return 0;
+    }
+    ossl_err_state_save(&es);
+    *ret = rb_protect(func, args, &state);
+    ssl_unset_fd_if_closed(ssl);
+    ossl_err_state_restore(&es);
+    if (state) {
+        ossl_cb_state_set(state);
+        return 0;
+    }
+    return 1;
+}
+
+struct client_cert_cb_args {
+    SSL *ssl;
+    X509 **x509;
+    EVP_PKEY **pkey;
+};
+
+static VALUE
+ossl_call_client_cert_cb(VALUE args_)
+{
+    struct client_cert_cb_args *args = (struct client_cert_cb_args *)args_;
+    VALUE obj, ctx_obj, cb, ary, cert, key;
+    X509 *x509;
+    EVP_PKEY *pkey;
+
+    obj = (VALUE)SSL_get_ex_data(args->ssl, ossl_ssl_ex_ptr_idx);
     ctx_obj = rb_attr_get(obj, id_i_context);
     cb = rb_attr_get(ctx_obj, id_i_client_cert_cb);
     if (NIL_P(cb))
         return Qnil;
 
-    ary = rb_funcallv(cb, id_call, 1, &obj);
-    Check_Type(ary, T_ARRAY);
-    GetX509CertPtr(cert = rb_ary_entry(ary, 0));
-    GetPrivPKeyPtr(key = rb_ary_entry(ary, 1));
+    ary = rb_funcall(cb, id_call, 1, obj);
+    if (NIL_P(ary))
+        return Qnil;
+    ary = rb_check_array_type(ary);
+    if (NIL_P(ary) || RARRAY_LEN(ary) != 2) {
+        rb_raise(rb_eTypeError,
+                 "client_cert_cb must return either nil or [cert, key]");
+    }
 
-    return rb_ary_new3(2, cert, key);
+    x509 = GetX509CertPtr(cert = rb_ary_entry(ary, 0));
+    pkey = GetPrivPKeyPtr(key = rb_ary_entry(ary, 1));
+    if (!X509_check_private_key(x509, pkey))
+        ossl_raise(eSSLError, "X509_check_private_key");
+    if (!X509_up_ref(x509))
+        ossl_raise(eSSLError, "X509_up_ref");
+    if (!EVP_PKEY_up_ref(pkey)) {
+        X509_free(x509);
+        ossl_raise(eSSLError, "EVP_PKEY_up_ref");
+    }
+    RB_GC_GUARD(cert);
+    RB_GC_GUARD(key);
+
+    *args->x509 = x509;
+    *args->pkey = pkey;
+    return Qtrue;
 }
 
 static int
 ossl_client_cert_cb(SSL *ssl, X509 **x509, EVP_PKEY **pkey)
 {
-    VALUE obj, ret;
+    struct client_cert_cb_args args = { ssl, x509, pkey };
+    VALUE ret;
 
-    obj = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
-    ret = rb_protect(ossl_call_client_cert_cb, obj, NULL);
-    if (NIL_P(ret))
-        return 0;
-
-    *x509 = DupX509CertPtr(RARRAY_AREF(ret, 0));
-    *pkey = DupPKeyPtr(RARRAY_AREF(ret, 1));
-
-    return 1;
+    if (!ssl_cb_call(ssl, ossl_call_client_cert_cb, (VALUE)&args, &ret))
+        return -1;
+    return RTEST(ret);
 }
 
 #if !defined(OPENSSL_NO_DH)
@@ -177,14 +269,12 @@ ossl_call_tmp_dh_callback(VALUE arg)
 static DH *
 ossl_tmp_dh_callback(SSL *ssl, int is_export, int keylength)
 {
-    int state;
     VALUE rb_ssl = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
     struct tmp_dh_callback_args args = {rb_ssl, is_export, keylength};
-    VALUE ret = rb_protect(ossl_call_tmp_dh_callback, (VALUE)&args, &state);
-    if (state) {
-        rb_ivar_set(rb_ssl, ID_callback_state, INT2NUM(state));
+    VALUE ret;
+
+    if (!ssl_cb_call(ssl, ossl_call_tmp_dh_callback, (VALUE)&args, &ret))
         return NULL;
-    }
     return (DH *)ret;
 }
 #endif /* OPENSSL_NO_DH */
@@ -215,7 +305,7 @@ ossl_ssl_verify_callback(int preverify_ok, X509_STORE_CTX *ctx)
 {
     VALUE cb, ssl_obj, sslctx_obj, verify_hostname, ret;
     SSL *ssl;
-    int status;
+    int ok;
 
     ssl = X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx());
     ssl_obj = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
@@ -225,103 +315,106 @@ ossl_ssl_verify_callback(int preverify_ok, X509_STORE_CTX *ctx)
 
     if (preverify_ok && RTEST(verify_hostname) && !SSL_is_server(ssl) &&
         !X509_STORE_CTX_get_error_depth(ctx)) {
-        ret = rb_protect(call_verify_certificate_identity, (VALUE)ctx, &status);
-        if (status) {
-            rb_ivar_set(ssl_obj, ID_callback_state, INT2NUM(status));
+        if (!ssl_cb_call(ssl, call_verify_certificate_identity, (VALUE)ctx,
+                         &ret))
             return 0;
-        }
         if (ret != Qtrue) {
             preverify_ok = 0;
             X509_STORE_CTX_set_error(ctx, X509_V_ERR_HOSTNAME_MISMATCH);
         }
     }
 
-    return ossl_verify_cb_call(cb, preverify_ok, ctx);
+    ok = ossl_verify_cb_call(cb, preverify_ok, ctx);
+    ssl_unset_fd_if_closed(ssl);
+    return ok;
 }
 
+struct sess_get_cb_args {
+    SSL *ssl;
+    const unsigned char *data;
+    int len;
+};
+
 static VALUE
-ossl_call_session_get_cb(VALUE ary)
+ossl_call_session_get_cb(VALUE args_)
 {
-    VALUE ssl_obj, cb;
+    struct sess_get_cb_args *args = (struct sess_get_cb_args *)args_;
+    VALUE ssl_obj, sslctx_obj, cb, session_id, ret;
+    SSL_SESSION *sess;
 
-    Check_Type(ary, T_ARRAY);
-    ssl_obj = rb_ary_entry(ary, 0);
+    ssl_obj = (VALUE)SSL_get_ex_data(args->ssl, ossl_ssl_ex_ptr_idx);
+    sslctx_obj = rb_attr_get(ssl_obj, id_i_context);
+    cb = rb_attr_get(sslctx_obj, id_i_session_get_cb);
+    if (NIL_P(cb))
+        return (VALUE)NULL;
 
-    cb = rb_funcall(ssl_obj, rb_intern("session_get_cb"), 0);
-    if (NIL_P(cb)) return Qnil;
+    session_id = rb_str_new((const char *)args->data, args->len);
+    ret = rb_funcall(cb, id_call, 1, rb_assoc_new(ssl_obj, session_id));
+    if (NIL_P(ret))
+        return (VALUE)NULL;
+    // XXX: Should we raise if ret is not a Session?
+    if (!rb_obj_is_instance_of(ret, cSSLSession))
+        return (VALUE)NULL;
 
-    return rb_funcallv(cb, id_call, 1, &ary);
+    GetSSLSession(ret, sess);
+    return (VALUE)sess;
 }
 
 static SSL_SESSION *
 ossl_sslctx_session_get_cb(SSL *ssl, const unsigned char *buf, int len, int *copy)
 {
-    VALUE ary, ssl_obj, ret_obj;
-    SSL_SESSION *sess;
-    int state = 0;
+    struct sess_get_cb_args args = { ssl, buf, len };
+    VALUE ret;
 
     OSSL_Debug("SSL SESSION get callback entered");
-    ssl_obj = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
-    ary = rb_ary_new2(2);
-    rb_ary_push(ary, ssl_obj);
-    rb_ary_push(ary, rb_str_new((const char *)buf, len));
-
-    ret_obj = rb_protect(ossl_call_session_get_cb, ary, &state);
-    if (state) {
-        rb_ivar_set(ssl_obj, ID_callback_state, INT2NUM(state));
+    if (!ssl_cb_call(ssl, ossl_call_session_get_cb, (VALUE)&args, &ret))
         return NULL;
-    }
-    if (!rb_obj_is_instance_of(ret_obj, cSSLSession))
+    if (!ret)
         return NULL;
-
-    GetSSLSession(ret_obj, sess);
     *copy = 1;
-
-    return sess;
+    return (SSL_SESSION *)ret;
 }
 
+struct sess_new_cb_args {
+    SSL *ssl;
+    SSL_SESSION *sess;
+};
+
 static VALUE
-ossl_call_session_new_cb(VALUE ary)
+ossl_call_session_new_cb(VALUE args_)
 {
-    VALUE ssl_obj, cb;
+    struct sess_new_cb_args *args = (struct sess_new_cb_args *)args_;
+    VALUE ssl_obj, sslctx_obj, cb, sess_obj;
 
-    Check_Type(ary, T_ARRAY);
-    ssl_obj = rb_ary_entry(ary, 0);
-
-    cb = rb_funcall(ssl_obj, rb_intern("session_new_cb"), 0);
+    ssl_obj = (VALUE)SSL_get_ex_data(args->ssl, ossl_ssl_ex_ptr_idx);
+    sslctx_obj = rb_attr_get(ssl_obj, id_i_context);
+    cb = rb_attr_get(sslctx_obj, id_i_session_new_cb);
     if (NIL_P(cb)) return Qnil;
 
-    return rb_funcallv(cb, id_call, 1, &ary);
+    sess_obj = rb_obj_alloc(cSSLSession);
+    if (!SSL_SESSION_up_ref(args->sess))
+        ossl_raise(eSSLError, "SSL_SESSION_up_ref");
+    RTYPEDDATA_DATA(sess_obj) = args->sess;
+
+    rb_funcall(cb, id_call, 1, rb_assoc_new(ssl_obj, sess_obj));
+    return Qnil;
 }
 
 /* return 1 normal.  return 0 removes the session */
 static int
 ossl_sslctx_session_new_cb(SSL *ssl, SSL_SESSION *sess)
 {
-    VALUE ary, ssl_obj, sess_obj;
-    int state = 0;
+    struct sess_new_cb_args args = { ssl, sess };
+    VALUE ret;
 
     OSSL_Debug("SSL SESSION new callback entered");
-
-    ssl_obj = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
-    sess_obj = rb_obj_alloc(cSSLSession);
-    SSL_SESSION_up_ref(sess);
-    DATA_PTR(sess_obj) = sess;
-
-    ary = rb_ary_new2(2);
-    rb_ary_push(ary, ssl_obj);
-    rb_ary_push(ary, sess_obj);
-
-    rb_protect(ossl_call_session_new_cb, ary, &state);
-    if (state) {
-        rb_ivar_set(ssl_obj, ID_callback_state, INT2NUM(state));
-    }
+    (void)ssl_cb_call(ssl, ossl_call_session_new_cb, (VALUE)&args, &ret);
 
     /*
      * return 0 which means to OpenSSL that the session is still
      * valid (since we created Ruby Session object) and was not freed by us
-     * with SSL_SESSION_free(). Call SSLContext#remove_session(sess) in
-     * session_get_cb block if you don't want OpenSSL to cache the session
+     * with SSL_SESSION_free(). Call SSLContext#session_remove(sess) in
+     * session_new_cb block if you don't want OpenSSL to cache the session
      * internally.
      */
     return 0;
@@ -358,9 +451,8 @@ ossl_call_keylog_cb(VALUE args_v)
 static void
 ossl_sslctx_keylog_cb(const SSL *ssl, const char *line)
 {
-    VALUE ssl_obj;
+    VALUE ssl_obj, ret;
     struct ossl_call_keylog_cb_args args;
-    int state = 0;
 
     OSSL_Debug("SSL keylog callback entered");
 
@@ -368,32 +460,39 @@ ossl_sslctx_keylog_cb(const SSL *ssl, const char *line)
     args.ssl_obj = ssl_obj;
     args.line = line;
 
-    rb_protect(ossl_call_keylog_cb, (VALUE)&args, &state);
-    if (state) {
-        rb_ivar_set(ssl_obj, ID_callback_state, INT2NUM(state));
-    }
+    (void)ssl_cb_call(ssl, ossl_call_keylog_cb, (VALUE)&args, &ret);
 }
 #endif
 
+struct sess_remove_cb_args {
+    SSL_CTX *ctx;
+    SSL_SESSION *sess;
+};
+
 static VALUE
-ossl_call_session_remove_cb(VALUE ary)
+ossl_call_session_remove_cb(VALUE args_)
 {
-    VALUE sslctx_obj, cb;
+    struct sess_remove_cb_args *args = (struct sess_remove_cb_args *)args_;
+    VALUE sslctx_obj, cb, sess_obj;
 
-    Check_Type(ary, T_ARRAY);
-    sslctx_obj = rb_ary_entry(ary, 0);
-
+    sslctx_obj = (VALUE)SSL_CTX_get_ex_data(args->ctx, ossl_sslctx_ex_ptr_idx);
     cb = rb_attr_get(sslctx_obj, id_i_session_remove_cb);
     if (NIL_P(cb)) return Qnil;
 
-    return rb_funcallv(cb, id_call, 1, &ary);
+    sess_obj = rb_obj_alloc(cSSLSession);
+    if (!SSL_SESSION_up_ref(args->sess))
+        ossl_raise(eSSLError, "SSL_SESSION_up_ref");
+    RTYPEDDATA_DATA(sess_obj) = args->sess;
+
+    rb_funcall(cb, id_call, 1, rb_assoc_new(sslctx_obj, sess_obj));
+    return Qnil;
 }
 
 static void
 ossl_sslctx_session_remove_cb(SSL_CTX *ctx, SSL_SESSION *sess)
 {
-    VALUE ary, sslctx_obj, sess_obj;
-    int state = 0;
+    struct sess_remove_cb_args args = { ctx, sess };
+    struct ossl_err_state es;
 
     /*
      * This callback is also called for all sessions in the internal store
@@ -403,24 +502,9 @@ ossl_sslctx_session_remove_cb(SSL_CTX *ctx, SSL_SESSION *sess)
         return;
 
     OSSL_Debug("SSL SESSION remove callback entered");
-
-    sslctx_obj = (VALUE)SSL_CTX_get_ex_data(ctx, ossl_sslctx_ex_ptr_idx);
-    sess_obj = rb_obj_alloc(cSSLSession);
-    SSL_SESSION_up_ref(sess);
-    DATA_PTR(sess_obj) = sess;
-
-    ary = rb_ary_new2(2);
-    rb_ary_push(ary, sslctx_obj);
-    rb_ary_push(ary, sess_obj);
-
-    rb_protect(ossl_call_session_remove_cb, ary, &state);
-    if (state) {
-/*
-  the SSL_CTX is frozen, nowhere to save state.
-  there is no common accessor method to check it either.
-        rb_ivar_set(sslctx_obj, ID_callback_state, INT2NUM(state));
-*/
-    }
+    ossl_err_state_save(&es);
+    ossl_suppress(ossl_call_session_remove_cb, (VALUE)&args);
+    ossl_err_state_restore(&es);
 }
 
 static VALUE
@@ -473,29 +557,43 @@ ossl_call_servername_cb(VALUE arg)
 static int
 ssl_servername_cb(SSL *ssl, int *ad, void *arg)
 {
-    int state;
+    VALUE ret;
 
-    rb_protect(ossl_call_servername_cb, (VALUE)ssl, &state);
-    if (state) {
-        VALUE ssl_obj = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
-        rb_ivar_set(ssl_obj, ID_callback_state, INT2NUM(state));
+    if (!ssl_cb_call(ssl, ossl_call_servername_cb, (VALUE)ssl, &ret))
         return SSL_TLSEXT_ERR_ALERT_FATAL;
-    }
 
     return SSL_TLSEXT_ERR_OK;
 }
 
-static void
-ssl_renegotiation_cb(const SSL *ssl)
+struct info_cb_args {
+    const SSL *ssl;
+    int where;
+    int val;
+};
+
+static VALUE
+call_renegotiation_cb(VALUE args_)
 {
-    VALUE ssl_obj, sslctx_obj, cb;
+    struct info_cb_args *args = (struct info_cb_args *)args_;
+    VALUE ssl_obj = (VALUE)SSL_get_ex_data(args->ssl, ossl_ssl_ex_ptr_idx);
+    VALUE sslctx_obj = rb_attr_get(ssl_obj, id_i_context);
+    VALUE cb = rb_attr_get(sslctx_obj, id_i_renegotiation_cb);
+    if (NIL_P(cb))
+        return Qnil;
 
-    ssl_obj = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
-    sslctx_obj = rb_attr_get(ssl_obj, id_i_context);
-    cb = rb_attr_get(sslctx_obj, id_i_renegotiation_cb);
-    if (NIL_P(cb)) return;
+    return rb_funcall(cb, id_call, 1, ssl_obj);
+}
 
-    rb_funcallv(cb, id_call, 1, &ssl_obj);
+/* This function may serve as the entry point to support further callbacks. */
+static void
+ssl_info_cb(const SSL *ssl, int where, int val)
+{
+    struct info_cb_args args = { ssl, where, val };
+    VALUE ret;
+
+    if (where & SSL_CB_HANDSHAKE_START && SSL_is_server(ssl)) {
+        (void)ssl_cb_call(ssl, call_renegotiation_cb, (VALUE)&args, &ret);
+    }
 }
 
 static VALUE
@@ -559,20 +657,14 @@ ssl_npn_select_cb_common(SSL *ssl, VALUE cb, const unsigned char **out,
                          unsigned int inlen)
 {
     VALUE selected;
-    int status;
     struct npn_select_cb_common_args args;
 
     args.cb = cb;
     args.in = in;
     args.inlen = inlen;
 
-    selected = rb_protect(npn_select_cb_common_i, (VALUE)&args, &status);
-    if (status) {
-        VALUE ssl_obj = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
-
-        rb_ivar_set(ssl_obj, ID_callback_state, INT2NUM(status));
+    if (!ssl_cb_call(ssl, npn_select_cb_common_i, (VALUE)&args, &selected))
         return SSL_TLSEXT_ERR_ALERT_FATAL;
-    }
 
     *out = (unsigned char *)RSTRING_PTR(selected);
     *outlen = (unsigned char)RSTRING_LEN(selected);
@@ -626,17 +718,6 @@ ssl_alpn_select_cb(SSL *ssl, const unsigned char **out, unsigned char *outlen,
     cb = rb_attr_get(sslctx_obj, id_i_alpn_select_cb);
 
     return ssl_npn_select_cb_common(ssl, cb, out, outlen, in, inlen);
-}
-
-/* This function may serve as the entry point to support further callbacks. */
-static void
-ssl_info_cb(const SSL *ssl, int where, int val)
-{
-    int is_server = SSL_is_server((SSL *)ssl);
-
-    if (is_server && where & SSL_CB_HANDSHAKE_START) {
-        ssl_renegotiation_cb(ssl);
-    }
 }
 
 /*
@@ -714,10 +795,10 @@ ossl_sslctx_setup(VALUE self)
     SSL_CTX *ctx;
     X509 *cert = NULL, *client_ca = NULL;
     EVP_PKEY *key = NULL;
-    char *ca_path = NULL, *ca_file = NULL;
+    const char *ca_path_cstr, *ca_file_cstr;
     int verify_mode;
     rb_len_t i;
-    VALUE val;
+    VALUE val, ca_file, ca_path;
 
     if(OBJ_FROZEN(self)) return Qnil;
     GetSSLCTX(self, ctx);
@@ -733,12 +814,37 @@ ossl_sslctx_setup(VALUE self)
     SSL_CTX_set_post_handshake_auth(ctx, 1);
 #endif
 
+    ca_file = rb_attr_get(self, id_i_ca_file);
+    ca_path = rb_attr_get(self, id_i_ca_path);
+
     val = rb_attr_get(self, id_i_cert_store);
     if (!NIL_P(val)) {
         X509_STORE *store = GetX509StorePtr(val); /* NO NEED TO DUP */
         SSL_CTX_set_cert_store(ctx, store);
         X509_STORE_up_ref(store);
+        if (!NIL_P(ca_file) || !NIL_P(ca_path)) {
+            rb_warn("setting ca_file or ca_path together with cert_store is"
+                    " deprecated; use OpenSSL::X509::Store#add_file or"
+                    " #add_path on the cert_store instead");
+        }
     }
+
+    if (!NIL_P(ca_file))
+        StringValue(ca_file);
+    if (!NIL_P(ca_path))
+        StringValue(ca_path);
+    ca_file_cstr = NIL_P(ca_file) ? NULL : StringValueCStr(ca_file);
+    ca_path_cstr = NIL_P(ca_path) ? NULL : StringValueCStr(ca_path);
+#ifdef HAVE_SSL_CTX_LOAD_VERIFY_FILE
+    if (ca_file_cstr && !SSL_CTX_load_verify_file(ctx, ca_file_cstr))
+        ossl_raise(eSSLError, "SSL_CTX_load_verify_file");
+    if (ca_path_cstr && !SSL_CTX_load_verify_dir(ctx, ca_path_cstr))
+        ossl_raise(eSSLError, "SSL_CTX_load_verify_dir");
+#else
+    if ((ca_file_cstr || ca_path_cstr) &&
+        !SSL_CTX_load_verify_locations(ctx, ca_file_cstr, ca_path_cstr))
+        ossl_raise(eSSLError, "SSL_CTX_load_verify_locations");
+#endif
 
     val = rb_attr_get(self, id_i_extra_chain_cert);
     if(!NIL_P(val)){
@@ -784,22 +890,6 @@ ossl_sslctx_setup(VALUE self)
         }
     }
 
-    val = rb_attr_get(self, id_i_ca_file);
-    ca_file = NIL_P(val) ? NULL : StringValueCStr(val);
-    val = rb_attr_get(self, id_i_ca_path);
-    ca_path = NIL_P(val) ? NULL : StringValueCStr(val);
-#ifdef HAVE_SSL_CTX_LOAD_VERIFY_FILE
-    if (ca_file && !SSL_CTX_load_verify_file(ctx, ca_file))
-        ossl_raise(eSSLError, "SSL_CTX_load_verify_file");
-    if (ca_path && !SSL_CTX_load_verify_dir(ctx, ca_path))
-        ossl_raise(eSSLError, "SSL_CTX_load_verify_dir");
-#else
-    if (ca_file || ca_path) {
-        if (!SSL_CTX_load_verify_locations(ctx, ca_file, ca_path))
-            ossl_raise(eSSLError, "SSL_CTX_load_verify_locations");
-    }
-#endif
-
     val = rb_attr_get(self, id_i_verify_mode);
     verify_mode = NIL_P(val) ? SSL_VERIFY_NONE : NUM2INT(val);
     SSL_CTX_set_verify(ctx, verify_mode, ossl_ssl_verify_callback);
@@ -811,6 +901,9 @@ ossl_sslctx_setup(VALUE self)
 
     val = rb_attr_get(self, id_i_verify_depth);
     if(!NIL_P(val)) SSL_CTX_set_verify_depth(ctx, NUM2INT(val));
+
+    if (!NIL_P(rb_attr_get(self, id_i_renegotiation_cb)))
+        SSL_CTX_set_info_callback(ctx, ssl_info_cb);
 
 #ifdef OSSL_USE_NEXTPROTONEG
     val = rb_attr_get(self, id_i_npn_protocols);
@@ -900,6 +993,11 @@ parse_proto_version(VALUE str)
         { "TLS1_1", TLS1_1_VERSION },
         { "TLS1_2", TLS1_2_VERSION },
         { "TLS1_3", TLS1_3_VERSION },
+        { "DTLS1", DTLS1_VERSION },
+        { "DTLS1_2", DTLS1_2_VERSION },
+#ifdef DTLS1_3_VERSION /* OpenSSL 4.1 */
+        { "DTLS1_3", DTLS1_3_VERSION },
+#endif
     };
 
     if (NIL_P(str))
@@ -911,7 +1009,8 @@ parse_proto_version(VALUE str)
         str = rb_sym2str(str);
     StringValue(str);
     for (i = 0; i < numberof(map); i++)
-        if (!strncmp(map[i].name, RSTRING_PTR(str), RSTRING_LEN(str)))
+        if ((size_t)RSTRING_LEN(str) == strlen(map[i].name) &&
+            memcmp(map[i].name, RSTRING_PTR(str), RSTRING_LEN(str)) == 0)
             return map[i].version;
     rb_raise(rb_eArgError, "unrecognized version %+"PRIsVALUE, str);
 }
@@ -1168,7 +1267,11 @@ ossl_sslctx_set_ciphersuites(VALUE self, VALUE v)
  * determine the set of shared signature algorithms. OpenSSL will pick the most
  * appropriate one from it.
  *
- * See also #client_sigalgs= for the client authentication equivalent.
+ * See also the man page SSL_CTX_set1_sigalgs_list(3), and #client_sigalgs= for
+ * the client authentication equivalent.
+ *
+ * === Example
+ *   ctx.sigalgs = "ECDSA+SHA256:RSA+SHA256"
  */
 static VALUE
 ossl_sslctx_set_sigalgs(VALUE self, VALUE v)
@@ -1196,7 +1299,8 @@ ossl_sslctx_set_sigalgs(VALUE self, VALUE v)
  * For a TLS server, the list is sent to the client as part of the
  * CertificateRequest message.
  *
- * See also #sigalgs= for the server authentication equivalent.
+ * See also the man page SSL_CTX_set1_client_sigalgs_list(3), and #sigalgs= for
+ * the server authentication equivalent.
  */
 static VALUE
 ossl_sslctx_set_client_sigalgs(VALUE self, VALUE v)
@@ -1309,6 +1413,38 @@ ossl_sslctx_set_groups(VALUE self, VALUE arg)
     return arg;
 }
 
+#ifdef OSSL_USE_SRTP
+/*
+ * call-seq:
+ *    ctx.srtp_profiles = "profile1:profile2:..."
+ *
+ * Sets the list of SRTP protection profiles for the "use_srtp" extension
+ * (RFC 5764) for this context. The list is only used by DTLS connections.
+ * The profile selected during the handshake is returned by
+ * DTLSSocket#srtp_profile.
+ *
+ * See also the man page SSL_CTX_set_tlsext_use_srtp(3).
+ *
+ * === Example
+ *   ctx = OpenSSL::SSL::SSLContext.dtls
+ *   ctx.srtp_profiles = "SRTP_AEAD_AES_128_GCM:SRTP_AES128_CM_SHA1_80"
+ */
+static VALUE
+ossl_sslctx_set_srtp_profiles(VALUE self, VALUE v)
+{
+    SSL_CTX *ctx;
+
+    rb_check_frozen(self);
+    GetSSLCTX(self, ctx);
+
+    /* returns 0 on success */
+    if (SSL_CTX_set_tlsext_use_srtp(ctx, StringValueCStr(v)))
+        ossl_raise(eSSLError, "SSL_CTX_set_tlsext_use_srtp");
+
+    return v;
+}
+#endif
+
 /*
  * call-seq:
  *    ctx.security_level -> Integer
@@ -1379,6 +1515,26 @@ ossl_sslctx_enable_fallback_scsv(VALUE self)
 }
 #endif
 
+static void
+get_cert_and_key(VALUE cert, VALUE key, X509 **x509, EVP_PKEY **pkey)
+{
+    EVP_PKEY *pub_pkey;
+
+    *x509 = GetX509CertPtr(cert);
+    *pkey = GetPrivPKeyPtr(key);
+
+    /*
+     * The reference counter is bumped, and decremented immediately.
+     * X509_get0_pubkey() is only available in OpenSSL >= 1.1.0.
+     */
+    pub_pkey = X509_get_pubkey(*x509);
+    EVP_PKEY_free(pub_pkey);
+    if (!pub_pkey)
+        rb_raise(rb_eArgError, "certificate does not contain public key");
+    if (EVP_PKEY_eq(pub_pkey, *pkey) != 1)
+        rb_raise(rb_eArgError, "public key mismatch");
+}
+
 /*
  * call-seq:
  *    ctx.add_certificate(certificate, pkey [, extra_certs]) -> self
@@ -1389,6 +1545,10 @@ ossl_sslctx_enable_fallback_scsv(VALUE self)
  * Multiple certificates with different public key type can be added by
  * repeated calls of this method, and OpenSSL will choose the most appropriate
  * certificate during the handshake.
+ *
+ * If a certificate with the same public key type was already added, the
+ * earlier certificate and its extra certificates are replaced. If
+ * _extra_certs_ is omitted, the earlier extra certificates are discarded.
  *
  * #cert=, #key=, and #extra_chain_cert= are old accessor methods for setting
  * certificate and internally call this method.
@@ -1421,24 +1581,12 @@ ossl_sslctx_add_certificate(int argc, VALUE *argv, VALUE self)
     SSL_CTX *ctx;
     X509 *x509;
     STACK_OF(X509) *extra_chain = NULL;
-    EVP_PKEY *pkey, *pub_pkey;
+    EVP_PKEY *pkey;
 
     GetSSLCTX(self, ctx);
     rb_scan_args(argc, argv, "21", &cert, &key, &extra_chain_ary);
     rb_check_frozen(self);
-    x509 = GetX509CertPtr(cert);
-    pkey = GetPrivPKeyPtr(key);
-
-    /*
-     * The reference counter is bumped, and decremented immediately.
-     * X509_get0_pubkey() is only available in OpenSSL >= 1.1.0.
-     */
-    pub_pkey = X509_get_pubkey(x509);
-    EVP_PKEY_free(pub_pkey);
-    if (!pub_pkey)
-        rb_raise(rb_eArgError, "certificate does not contain public key");
-    if (EVP_PKEY_eq(pub_pkey, pkey) != 1)
-        rb_raise(rb_eArgError, "public key mismatch");
+    get_cert_and_key(cert, key, &x509, &pkey);
 
     if (argc >= 3)
         extra_chain = ossl_x509_ary2sk(extra_chain_ary);
@@ -1451,9 +1599,47 @@ ossl_sslctx_add_certificate(int argc, VALUE *argv, VALUE self)
         sk_X509_pop_free(extra_chain, X509_free);
         ossl_raise(eSSLError, "SSL_CTX_use_PrivateKey");
     }
-    if (extra_chain && !SSL_CTX_set0_chain(ctx, extra_chain)) {
+    if (!SSL_CTX_set0_chain(ctx, extra_chain)) {
         sk_X509_pop_free(extra_chain, X509_free);
         ossl_raise(eSSLError, "SSL_CTX_set0_chain");
+    }
+    return self;
+}
+
+/*
+ * call-seq:
+ *    ssl.add_certificate(certificate, pkey [, extra_certs]) -> self
+ *
+ * Adds a certificate to this connection only. See
+ * SSLContext#add_certificate for details.
+ */
+static VALUE
+ossl_ssl_add_certificate(int argc, VALUE *argv, VALUE self)
+{
+    VALUE cert, key, extra_chain_ary;
+    SSL *ssl;
+    X509 *x509;
+    STACK_OF(X509) *extra_chain = NULL;
+    EVP_PKEY *pkey;
+
+    GetSSL(self, ssl);
+    rb_scan_args(argc, argv, "21", &cert, &key, &extra_chain_ary);
+    get_cert_and_key(cert, key, &x509, &pkey);
+
+    if (argc >= 3)
+        extra_chain = ossl_x509_ary2sk(extra_chain_ary);
+
+    if (!SSL_use_certificate(ssl, x509)) {
+        sk_X509_pop_free(extra_chain, X509_free);
+        ossl_raise(eSSLError, "SSL_use_certificate");
+    }
+    if (!SSL_use_PrivateKey(ssl, pkey)) {
+        sk_X509_pop_free(extra_chain, X509_free);
+        ossl_raise(eSSLError, "SSL_use_PrivateKey");
+    }
+    if (!SSL_set0_chain(ssl, extra_chain)) {
+        sk_X509_pop_free(extra_chain, X509_free);
+        ossl_raise(eSSLError, "SSL_set0_chain");
     }
     return self;
 }
@@ -1634,12 +1820,16 @@ ossl_sslctx_flush_sessions(int argc, VALUE *argv, VALUE self)
     if (NIL_P(arg1)) {
         tm = time(0);
     } else if (rb_obj_is_instance_of(arg1, rb_cTime)) {
-        tm = NUM2LONG(rb_funcall(arg1, rb_intern("to_i"), 0));
+        tm = NUM2TIMET(rb_funcall(arg1, rb_intern("to_i"), 0));
     } else {
         ossl_raise(rb_eArgError, "arg must be Time or nil");
     }
 
+#ifdef HAVE_SSL_CTX_FLUSH_SESSIONS_EX
+    SSL_CTX_flush_sessions_ex(ctx, tm);
+#else
     SSL_CTX_flush_sessions(ctx, (long)tm);
+#endif
 
     return self;
 }
@@ -1694,36 +1884,17 @@ ossl_ssl_s_alloc(VALUE klass)
     return TypedData_Wrap_Struct(klass, &ossl_ssl_type, NULL);
 }
 
-static VALUE
-peer_ip_address(VALUE io)
-{
-    VALUE remote_address = rb_funcall(io, rb_intern("remote_address"), 0);
-
-    return rb_funcall(remote_address, rb_intern("inspect_sockaddr"), 0);
-}
-
-static VALUE
-fallback_peer_ip_address(VALUE self, VALUE exc)
-{
-    return rb_str_new_cstr("(null)");
-}
-
-static VALUE
-peeraddr_ip_str(VALUE self)
-{
-    VALUE io = rb_attr_get(self, id_i_io);
-    return rb_rescue2(peer_ip_address, io, fallback_peer_ip_address, Qnil,
-                      rb_eSystemCallError, (VALUE)0);
-}
-
 /*
  * call-seq:
  *    SSLSocket.new(io) => aSSLSocket
  *    SSLSocket.new(io, ctx) => aSSLSocket
  *    SSLSocket.new(io, ctx, sync_close:) => aSSLSocket
  *
- * Creates a new SSL socket from _io_ which must be a real IO object (not an
- * IO-like object that responds to read/write).
+ * Creates a new SSL socket from the underlying socket _io_ and the SSLContext
+ * _ctx_.
+ *
+ * _io_ is typically a TCPSocket or Socket from the socket library, but can be
+ * any object that behaves like an IO object. See below for details.
  *
  * If _ctx_ is provided the SSL Sockets initial params will be taken from
  * the context.
@@ -1736,6 +1907,20 @@ peeraddr_ip_str(VALUE self)
  *
  * This method will freeze the SSLContext if one is provided;
  * however, session management is still allowed in the frozen SSLContext.
+ *
+ * == Using an \IO-like object as the underlying socket
+ *
+ * As of version 4.1, _io_ must respond to at least the following methods,
+ * which must behave in the same way as the methods of IO with the same name:
+ *
+ * - <tt>write_nonblock(string, exception: false)</tt>
+ * - <tt>read_nonblock(maxlen, buffer, exception: false)</tt>
+ * - <tt>wait_readable(timeout)</tt>
+ * - <tt>wait_writable(timeout)</tt>
+ * - <tt>close</tt>
+ * - <tt>closed?</tt>
+ *
+ * Future versions may require _io_ to respond to more methods of IO.
  */
 static VALUE
 ossl_ssl_initialize(int argc, VALUE *argv, VALUE self)
@@ -1766,8 +1951,7 @@ ossl_ssl_initialize(int argc, VALUE *argv, VALUE self)
     rb_ivar_set(self, id_original_context, v_ctx);
     ossl_sslctx_setup(v_ctx);
 
-    Check_Type(io, T_FILE);
-    rb_ivar_set(self, id_i_io, io);
+    rb_ivar_set(self, id_io, io);
 
     ssl = SSL_new(ctx);
     if (!ssl)
@@ -1776,11 +1960,23 @@ ossl_ssl_initialize(int argc, VALUE *argv, VALUE self)
 
     if (!SSL_set_ex_data(ssl, ossl_ssl_ex_ptr_idx, (void *)self))
         ossl_raise(eSSLError, "SSL_set_ex_data");
-    SSL_set_info_callback(ssl, ssl_info_cb);
 
     rb_call_super(0, NULL);
 
     return self;
+}
+
+/*
+ * call-seq:
+ *    ssl.io -> io
+ *    ssl.to_io -> io
+ *
+ * Returns the underlying IO object.
+ */
+static VALUE
+ossl_ssl_get_io(VALUE self)
+{
+    return rb_attr_get(self, id_io);
 }
 
 #ifndef HAVE_RB_IO_DESCRIPTOR
@@ -1794,60 +1990,131 @@ io_descriptor_fallback(VALUE io)
 #define rb_io_descriptor io_descriptor_fallback
 #endif
 
+static BIO *ossl_ssl_bio_setup(SSL *ssl);
+
 static VALUE
 ossl_ssl_setup(VALUE self)
 {
     VALUE io;
     SSL *ssl;
-    rb_io_t *fptr;
 
     GetSSL(self, ssl);
     if (ssl_started(ssl))
         return Qtrue;
 
-    io = rb_attr_get(self, id_i_io);
-    GetOpenFile(io, fptr);
-    rb_io_check_readable(fptr);
-    rb_io_check_writable(fptr);
-    rb_io_set_nonblock(fptr);
-    if (!SSL_set_fd(ssl, TO_SOCKET(rb_io_descriptor(io))))
-        ossl_raise(eSSLError, "SSL_set_fd");
+    io = ossl_ssl_get_io(self);
+    if (RB_TYPE_P(io, T_FILE)) {
+        rb_io_t *fptr;
+        GetOpenFile(io, fptr);
+        rb_io_check_readable(fptr);
+        rb_io_check_writable(fptr);
+        rb_io_set_nonblock(fptr);
+        if (!SSL_set_fd(ssl, TO_SOCKET(rb_io_descriptor(io))))
+            ossl_raise(eSSLError, "SSL_set_fd");
+    }
+    else {
+        rb_ivar_set(self, id_bio_rbuf, rb_str_buf_new(0));
+        rb_ivar_set(self, id_bio_wbuf, rb_str_buf_new(0));
+
+        BIO *bio = ossl_ssl_bio_setup(ssl);
+        SSL_set_bio(ssl, bio, bio);
+    }
 
     return Qtrue;
 }
 
-static int
-errno_mapped(void)
+#ifndef HAVE_RB_IO_CLOSED_P
+static VALUE
+rb_io_closed_p(VALUE io)
 {
-#ifdef _WIN32
-    return rb_w32_map_errno(WSAGetLastError());
-#else
-    return errno;
+    return RFILE(io)->fptr->fd < 0 ? Qtrue : Qfalse;
+}
 #endif
+
+static void
+ssl_unset_fd_if_closed(const SSL *ssl)
+{
+    VALUE self = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
+    VALUE io = ossl_ssl_get_io(self);
+
+    if (!RB_TYPE_P(io, T_FILE))
+        return;
+    if (RTEST(rb_io_closed_p(io))) {
+        BIO *bio = SSL_get_rbio(ssl);
+        BIO_set_fd(bio, -1, BIO_NOCLOSE);
+    }
+}
+
+static void
+ssl_call_begin(VALUE self)
+{
+    VALUE io = ossl_ssl_get_io(self);
+    if (RB_TYPE_P(io, T_FILE))
+        (void)rb_io_descriptor(io);
+    ossl_cb_state_begin();
+
+    if (RB_FL_TEST(self, OSSL_FL_IN_USE))
+        ossl_raise(eSSLError, "SSL call reentered");
+    RB_FL_SET(self, OSSL_FL_IN_USE);
+}
+
+static int
+ssl_call_end(VALUE self)
+{
+    int saved_errno, state;
+
+#ifdef _WIN32
+    saved_errno = rb_w32_map_errno(WSAGetLastError());
+#else
+    saved_errno = errno;
+#endif
+
+    RB_FL_UNSET(self, OSSL_FL_IN_USE);
+
+    state = ossl_cb_state_end();
+    if (state) {
+        /* must cleanup OpenSSL error stack before re-raising */
+        ossl_clear_error();
+        rb_jump_tag(state);
+    }
+
+    return saved_errno;
+}
+
+static VALUE
+peer_ip_address(VALUE io)
+{
+    VALUE remote_address = rb_funcall(io, rb_intern("remote_address"), 0);
+
+    return rb_funcall(remote_address, rb_intern("inspect_sockaddr"), 0);
+}
+
+static VALUE
+fallback_peer_ip_address(VALUE self, VALUE exc)
+{
+    return rb_str_new_cstr("(null)");
+}
+
+static VALUE
+peeraddr_ip_str(VALUE self)
+{
+    VALUE io = ossl_ssl_get_io(self);
+    return rb_rescue(peer_ip_address, io, fallback_peer_ip_address, Qnil);
 }
 
 static VALUE
 ossl_start_ssl(VALUE self, int (*func)(SSL *), const char *funcname)
 {
     SSL *ssl;
-    VALUE cb_state;
-
-    rb_ivar_set(self, ID_callback_state, Qnil);
 
     GetSSL(self, ssl);
 
 #ifdef __APPLE__
   retry:;
 #endif
+    ssl_call_begin(self);
     int ret = func(ssl);
-    int saved_errno = errno_mapped();
-
-    cb_state = rb_attr_get(self, ID_callback_state);
-    if (!NIL_P(cb_state)) {
-        /* must cleanup OpenSSL error stack before re-raising */
-        ossl_clear_error();
-        rb_jump_tag(NUM2INT(cb_state));
-    }
+    int saved_errno = ssl_call_end(self);
 
     int code = SSL_get_error(ssl, ret);
     switch (code) {
@@ -1941,7 +2208,6 @@ ossl_ssl_read(VALUE self, VALUE len, VALUE str)
 {
     SSL *ssl;
     int ilen;
-    VALUE cb_state;
 
     GetSSL(self, ssl);
     if (!ssl_started(ssl))
@@ -1961,17 +2227,11 @@ ossl_ssl_read(VALUE self, VALUE len, VALUE str)
         return str;
     }
 
+    ssl_call_begin(self);
     rb_str_locktmp(str);
     int nread = SSL_read(ssl, RSTRING_PTR(str), ilen);
     rb_str_unlocktmp(str);
-    int saved_errno = errno_mapped();
-
-    cb_state = rb_attr_get(self, ID_callback_state);
-    if (!NIL_P(cb_state)) {
-        rb_ivar_set(self, ID_callback_state, Qnil);
-        ossl_clear_error();
-        rb_jump_tag(NUM2INT(cb_state));
-    }
+    int saved_errno = ssl_call_end(self);
 
     switch (SSL_get_error(ssl, nread)) {
       case SSL_ERROR_NONE:
@@ -2012,7 +2272,6 @@ static VALUE
 ossl_ssl_write(VALUE self, VALUE str)
 {
     SSL *ssl;
-    VALUE cb_state;
 
     GetSSL(self, ssl);
     if (!ssl_started(ssl))
@@ -2027,22 +2286,21 @@ ossl_ssl_write(VALUE self, VALUE str)
 #ifdef __APPLE__
   retry:;
 #endif
+    ssl_call_begin(self);
     int frozen = RB_OBJ_FROZEN(str);
     if (!frozen) {
-        rb_str_locktmp(str);
+        int state;
+        rb_protect(rb_str_locktmp, str, &state);
+        if (state) {
+            ssl_call_end(self);
+            rb_jump_tag(state);
+        }
     }
     int nwritten = SSL_write(ssl, RSTRING_PTR(str), num);
     if (!frozen) {
         rb_str_unlocktmp(str);
     }
-    int saved_errno = errno_mapped();
-
-    cb_state = rb_attr_get(self, ID_callback_state);
-    if (!NIL_P(cb_state)) {
-        rb_ivar_set(self, ID_callback_state, Qnil);
-        ossl_clear_error();
-        rb_jump_tag(NUM2INT(cb_state));
-    }
+    int saved_errno = ssl_call_end(self);
 
     switch (SSL_get_error(ssl, nwritten)) {
       case SSL_ERROR_NONE:
@@ -2074,34 +2332,59 @@ ossl_ssl_write(VALUE self, VALUE str)
 
 /*
  * call-seq:
- *    ssl.stop => nil
+ *    ssl.ssl_shutdown -> 0, 1, :wait_readable, or :wait_writable
  *
- * Sends "close notify" to the peer and tries to shut down the SSL connection
- * gracefully.
+ * Calls SSL_shutdown() once. This is a low-level method used by #close and
+ * #close_write.
+ *
+ * This method works in two steps. First, it sends a close_notify alert to the
+ * peer and returns 0 or 1 on success. A return value of 0 indicates that the
+ * alert has been sent, but not received, and a return value of 1 indicates
+ * that the alert has been sent and received.
+ *
+ * When called again, it attempts to receive a close_notify alert from the peer
+ * and returns 1 on success.
+ *
+ * This method does not block. If the underlying socket is not ready,
+ * +:wait_readable+ or +:wait_writable+ is returned. If an unrecoverable error
+ * occurs, SSLError or SystemCallError is raised.
+ *
+ * Most users should use this method only to send the alert. The peer's alert
+ * can be received by reading from the socket until it reaches EOF.
+ *
+ * See also the man page SSL_shutdown(3).
  */
 static VALUE
-ossl_ssl_stop(VALUE self)
+ossl_ssl_shutdown(VALUE self)
 {
     SSL *ssl;
-    int ret;
+    int ret, saved_errno;
 
     GetSSL(self, ssl);
     if (!ssl_started(ssl))
-        return Qnil;
-    ret = SSL_shutdown(ssl);
-    if (ret == 1) /* Have already received close_notify */
-        return Qnil;
-    if (ret == 0) /* Sent close_notify, but we don't wait for reply */
-        return Qnil;
+        rb_raise(eSSLError, "SSL session is not started yet");
 
-    /*
-     * XXX: Something happened. Possibly it failed because the underlying socket
-     * is not writable/readable, since it is in non-blocking mode. We should do
-     * some proper error handling using SSL_get_error() and maybe retry, but we
-     * can't block here. Give up for now.
-     */
-    ossl_clear_error();
-    return Qnil;
+    ssl_call_begin(self);
+    ret = SSL_shutdown(ssl);
+    saved_errno = ssl_call_end(self);
+
+    if (ret >= 0)
+        return INT2FIX(ret);
+
+    switch (SSL_get_error(ssl, ret)) {
+      case SSL_ERROR_WANT_WRITE:
+        return sym_wait_writable;
+      case SSL_ERROR_WANT_READ:
+        return sym_wait_readable;
+      case SSL_ERROR_SYSCALL:
+        if (saved_errno) {
+            ossl_clear_error();
+            rb_exc_raise(rb_syserr_new(saved_errno, "SSL_shutdown"));
+        }
+        /* fallthrough */
+      default:
+        ossl_raise(eSSLError, "SSL_shutdown");
+    }
 }
 
 /*
@@ -2593,6 +2876,330 @@ ossl_ssl_get_group(VALUE self)
 }
 #endif
 
+#ifdef OSSL_USE_DTLS
+/*
+ * call-seq:
+ *    ssl.mtu = integer
+ *
+ * Sets the MTU for the connection. Handshake messages are sent in datagrams of
+ * at most this size in bytes, not including the IP and UDP headers.
+ * OpenSSL::SSL::OP_NO_QUERY_MTU must also be set in SSLContext#options, or
+ * \OpenSSL discards the value when the handshake starts.
+ *
+ * See also the man page SSL_set_mtu(3).
+ */
+static VALUE
+ossl_ssl_set_mtu(VALUE self, VALUE v)
+{
+    SSL *ssl;
+    long mtu;
+
+    GetSSL(self, ssl);
+    mtu = NUM2LONG(v);
+
+    if (!SSL_set_mtu(ssl, mtu))
+        ossl_raise(eSSLError, "SSL_set_mtu");
+    return v;
+}
+
+/*
+ * call-seq:
+ *    ssl.event_timeout -> Float or nil
+ *
+ * Returns the number of seconds after which #handle_events should be called,
+ * or +nil+ if no timer is running.
+ *
+ * See also the man page SSL_get_event_timeout(3).
+ */
+static VALUE
+ossl_ssl_get_event_timeout(VALUE self)
+{
+    SSL *ssl;
+    struct timeval tv;
+    int is_infinite;
+
+    GetSSL(self, ssl);
+    if (!SSL_get_event_timeout(ssl, &tv, &is_infinite))
+        ossl_raise(eSSLError, "SSL_get_event_timeout");
+    if (is_infinite)
+        return Qnil;
+    return DBL2NUM((double)tv.tv_sec + (double)tv.tv_usec / 1000000.0);
+}
+
+/*
+ * call-seq:
+ *    ssl.handle_events -> nil
+ *
+ * Calls SSL_handle_events() once. If the timer reported by #event_timeout
+ * has expired, the messages that the peer has not answered are sent again.
+ *
+ * This method does not block. SSLError is raised if SSL_handle_events()
+ * fails, for example when the peer has not answered after a number of
+ * retransmissions.
+ *
+ * See also the man page SSL_handle_events(3).
+ */
+static VALUE
+ossl_ssl_handle_events(VALUE self)
+{
+    SSL *ssl;
+    int ret;
+
+    GetSSL(self, ssl);
+    ssl_call_begin(self);
+    ret = SSL_handle_events(ssl);
+    ssl_call_end(self);
+    if (!ret)
+        ossl_raise(eSSLError, "SSL_handle_events");
+    return Qnil;
+}
+
+# ifdef OSSL_USE_SRTP
+/*
+ * call-seq:
+ *    ssl.srtp_profile -> String or nil
+ *
+ * Returns the name of the SRTP protection profile that was selected during
+ * the handshake, or +nil+ if no profile was selected.
+ *
+ * See also the man page SSL_get_selected_srtp_profile(3).
+ */
+static VALUE
+ossl_ssl_get_srtp_profile(VALUE self)
+{
+    SSL *ssl;
+    const SRTP_PROTECTION_PROFILE *profile;
+
+    GetSSL(self, ssl);
+    if (!(profile = SSL_get_selected_srtp_profile(ssl)))
+        return Qnil;
+    return rb_str_new_cstr(profile->name);
+}
+# endif
+#endif /* OSSL_USE_DTLS */
+
+/*
+ * ossl_ssl_bio_meth
+ */
+static BIO *
+ossl_ssl_bio_setup(SSL *ssl)
+{
+    BIO *bio = BIO_new(ossl_ssl_bio_meth);
+    if (!bio)
+        ossl_raise(eOSSLError, "BIO_new");
+
+    BIO_set_data(bio, ssl);
+    BIO_set_init(bio, 1);
+    return bio;
+}
+
+struct bio_call_args {
+    int state_orig;
+    VALUE (*func)(VALUE);
+    VALUE args;
+};
+
+static VALUE
+bio_call_jump(VALUE args_)
+{
+    struct bio_call_args *args = (void *)args_;
+    rb_jump_tag(args->state_orig);
+}
+
+static VALUE
+bio_call_rescue(VALUE args_, VALUE exc)
+{
+    struct bio_call_args *args = (void *)args_;
+    return args->func(args->args);
+}
+
+static VALUE
+bio_call_pending(VALUE args_)
+{
+    return rb_rescue(bio_call_jump, args_, bio_call_rescue, args_);
+}
+
+/*
+ * BIO functions may be called by OpenSSL when something has already gone
+ * wrong, such as when a Ruby callback registered to SSLContext raised an
+ * exception or was interrupted by Thread#kill.
+ *
+ * Here, we execute func(args) when a jump is already pending, but only if it
+ * is an ordinary StandardError, because we don't want to swallow a fatal like
+ * Thread#kill.
+ */
+static int
+bio_call(VALUE (*func)(VALUE), VALUE args)
+{
+    struct ossl_err_state es;
+    int state, state_orig = ossl_cb_state_get();
+
+    ossl_err_state_save(&es);
+    if (!state_orig) {
+        rb_protect(func, args, &state);
+        if (state)
+            ossl_cb_state_set(state);
+    }
+    else {
+        struct bio_call_args pargs = { state_orig, func, args };
+        ossl_cb_state_end();
+        ossl_cb_state_begin();
+        rb_protect(bio_call_pending, (VALUE)&pargs, &state);
+        ossl_cb_state_set(state ? state : state_orig);
+    }
+    ossl_err_state_restore(&es);
+
+    errno = 0;
+#ifdef _WIN32
+    WSASetLastError(0);
+#endif
+    return !state;
+}
+
+struct bwrite_args {
+    BIO *bio;
+    const char *data;
+    int dlen;
+    int ret;
+};
+
+static VALUE
+bio_bwrite0(VALUE args_)
+{
+    struct bwrite_args *args = (void *)args_;
+    SSL *ssl;
+    VALUE self, io, buf, fargs[2], ret;
+
+    ssl = BIO_get_data(args->bio);
+    self = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
+    io = ossl_ssl_get_io(self);
+
+    buf = rb_attr_get(self, id_bio_wbuf);
+    if ((rb_len_t)rb_str_capacity(buf) >= args->dlen)
+        rb_str_modify(buf);
+    else
+        rb_str_modify_expand(buf, args->dlen - RSTRING_LEN(buf));
+    memcpy(RSTRING_PTR(buf), args->data, args->dlen);
+    rb_str_set_len(buf, args->dlen);
+
+    fargs[0] = buf;
+    fargs[1] = nonblock_kwargs;
+    ret = rb_funcallv_kw(io, id_write_nonblock, 2, fargs, RB_PASS_KEYWORDS);
+
+    if (RB_INTEGER_TYPE_P(ret)) {
+        int len = NUM2INT(ret);
+        if (len < 0 || len > args->dlen)
+            rb_raise(rb_eTypeError, "write_nonblock wrote too much data");
+        args->ret = len;
+    }
+    else if (ret == sym_wait_readable) {
+        BIO_set_retry_read(args->bio);
+        args->ret = -1;
+    }
+    else if (ret == sym_wait_writable) {
+        BIO_set_retry_write(args->bio);
+        args->ret = -1;
+    }
+    else {
+        rb_raise(rb_eTypeError, "write_nonblock must return an Integer, "
+                 ":wait_readable, or :wait_writable");
+    }
+    return Qnil;
+}
+
+static int
+bio_bwrite(BIO *bio, const char *data, int dlen)
+{
+    struct bwrite_args args = { bio, data, dlen, -1 };
+    BIO_clear_retry_flags(bio);
+    if (bio_call(bio_bwrite0, (VALUE)&args))
+        return args.ret;
+    return -1;
+}
+
+struct bread_args {
+    BIO *bio;
+    char *data;
+    int dlen;
+    int ret;
+};
+
+static VALUE
+bio_bread0(VALUE args_)
+{
+    struct bread_args *args = (void *)args_;
+    SSL *ssl;
+    VALUE self, io, fargs[3], ret;
+
+    ssl = BIO_get_data(args->bio);
+    self = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
+    io = ossl_ssl_get_io(self);
+
+    fargs[0] = INT2NUM(args->dlen);
+    fargs[1] = rb_attr_get(self, id_bio_rbuf);
+    fargs[2] = nonblock_kwargs;
+    ret = rb_funcallv_kw(io, id_read_nonblock, 3, fargs, RB_PASS_KEYWORDS);
+
+    if (RB_TYPE_P(ret, T_STRING)) {
+        int len = RSTRING_LENINT(ret);
+        if (len > args->dlen)
+            rb_raise(rb_eTypeError, "read_nonblock returned too much data");
+        memcpy(args->data, RSTRING_PTR(ret), len);
+        args->ret = len;
+    }
+    else if (NIL_P(ret)) {
+#if (OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)) || defined(OPENSSL_IS_AWSLC)
+        /*
+         * Only needed for OpenSSL 3.x and AWS-LC. OpenSSL 4.x will
+         * automatically handle it based on the return value of 0 in the BIO
+         * layer.
+         *
+         * OpenSSL 1.1.1 and LibreSSL don't use BIO_eof().
+         */
+        BIO_set_flags(args->bio, BIO_FLAGS_IN_EOF);
+#endif
+        args->ret = 0;
+    }
+    else if (ret == sym_wait_readable) {
+        BIO_set_retry_read(args->bio);
+        args->ret = -1;
+    }
+    else if (ret == sym_wait_writable) {
+        BIO_set_retry_write(args->bio);
+        args->ret = -1;
+    }
+    else {
+        rb_raise(rb_eTypeError, "read_nonblock must return a String, nil, "
+                 ":wait_readable, or :wait_writable");
+    }
+    return Qnil;
+}
+
+static int
+bio_bread(BIO *bio, char *data, int dlen)
+{
+    struct bread_args args = { bio, data, dlen, -1 };
+    BIO_clear_retry_flags(bio);
+    if (bio_call(bio_bread0, (VALUE)&args))
+        return args.ret;
+    return -1;
+}
+
+static long
+bio_ctrl(BIO *bio, int cmd, long larg, void *parg)
+{
+    switch (cmd) {
+#if (OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)) || defined(OPENSSL_IS_AWSLC)
+      case BIO_CTRL_EOF:
+        return BIO_test_flags(bio, BIO_FLAGS_IN_EOF) != 0;
+#endif
+      case BIO_CTRL_FLUSH:
+        return 1;
+      default:
+        return 0;
+    }
+}
+
 #endif /* !defined(OPENSSL_NO_SOCK) */
 
 void
@@ -2604,9 +3211,6 @@ Init_ossl_ssl(void)
 #endif
 
 #ifndef OPENSSL_NO_SOCK
-    id_call = rb_intern_const("call");
-    ID_callback_state = rb_intern_const("callback_state");
-
     ossl_ssl_ex_ptr_idx = SSL_get_ex_new_index(0, (void *)"ossl_ssl_ex_ptr_idx", 0, 0, 0);
     if (ossl_ssl_ex_ptr_idx < 0)
         ossl_raise(rb_eRuntimeError, "SSL_get_ex_new_index");
@@ -2647,6 +3251,9 @@ Init_ossl_ssl(void)
     cSSLContext = rb_define_class_under(mSSL, "SSLContext", rb_cObject);
     rb_define_alloc_func(cSSLContext, ossl_sslctx_s_alloc);
     rb_undef_method(cSSLContext, "initialize_copy");
+#ifdef OSSL_USE_DTLS
+    rb_define_singleton_method(cSSLContext, "dtls", ossl_sslctx_s_dtls, 0);
+#endif
 
     /*
      * Context certificate
@@ -2670,7 +3277,14 @@ Init_ossl_ssl(void)
     rb_attr(cSSLContext, rb_intern_const("client_ca"), 1, 1, Qfalse);
 
     /*
-     * The path to a file containing a PEM-format CA certificate
+     * The path to a file containing PEM-format CA certificates.
+     *
+     * This attribute is mutually exclusive with #cert_store. See also
+     * OpenSSL::X509::Store#add_file.
+     *
+     * Setting both is deprecated and will be rejected in a future version of
+     * Ruby/OpenSSL. Currently, the certificates are added to the supplied
+     * cert_store object.
      */
     rb_attr(cSSLContext, rb_intern_const("ca_file"), 1, 1, Qfalse);
 
@@ -2678,6 +3292,13 @@ Init_ossl_ssl(void)
      * The path to a directory containing CA certificates in PEM format.
      *
      * Files are looked up by subject's X509 name's hash value.
+     *
+     * This attribute is mutually exclusive with #cert_store. See also
+     * OpenSSL::X509::Store#add_path.
+     *
+     * Setting both is deprecated and will be rejected in a future version of
+     * Ruby/OpenSSL. Currently, the certificates are added to the supplied
+     * cert_store object.
      */
     rb_attr(cSSLContext, rb_intern_const("ca_path"), 1, 1, Qfalse);
 
@@ -2742,11 +3363,11 @@ Init_ossl_ssl(void)
 
     /*
      * A callback invoked when a client certificate is requested by a server
-     * and no certificate has been set.
+     * and no certificate has been set (see #add_certificate).
      *
-     * The callback is invoked with a Session and must return an Array
-     * containing an OpenSSL::X509::Certificate and an OpenSSL::PKey.  If any
-     * other value is returned the handshake is suspended.
+     * The callback is invoked with the SSLSocket, and must return a
+     * two-element Array of an OpenSSL::X509::Certificate and the corresponding
+     * private key OpenSSL::PKey::PKey, or nil to send no certificate.
      */
     rb_attr(cSSLContext, rb_intern_const("client_cert_cb"), 1, 1, Qfalse);
 
@@ -2925,6 +3546,9 @@ Init_ossl_ssl(void)
 #endif
     rb_define_method(cSSLContext, "groups=", ossl_sslctx_set_groups, 1);
     rb_define_alias(cSSLContext, "ecdh_curves=", "groups=");
+#ifdef OSSL_USE_SRTP
+    rb_define_method(cSSLContext, "srtp_profiles=", ossl_sslctx_set_srtp_profiles, 1);
+#endif
     rb_define_method(cSSLContext, "security_level", ossl_sslctx_get_security_level, 0);
     rb_define_method(cSSLContext, "security_level=", ossl_sslctx_set_security_level, 1);
 #ifdef SSL_MODE_SEND_FALLBACK_SCSV
@@ -3000,12 +3624,14 @@ Init_ossl_ssl(void)
     rb_define_alloc_func(cSSLSocket, ossl_ssl_s_alloc);
     rb_define_method(cSSLSocket, "initialize", ossl_ssl_initialize, -1);
     rb_undef_method(cSSLSocket, "initialize_copy");
+    rb_define_method(cSSLSocket, "io", ossl_ssl_get_io, 0);
+    rb_define_alias(cSSLSocket, "to_io", "io");
     rb_define_private_method(cSSLSocket, "ssl_connect", ossl_ssl_connect, 0);
     rb_define_private_method(cSSLSocket, "ssl_accept", ossl_ssl_accept, 0);
     rb_define_private_method(cSSLSocket, "string_new_capacity", ossl_ssl_string_new_capacity, 1);
     rb_define_private_method(cSSLSocket, "ssl_read", ossl_ssl_read, 2);
     rb_define_private_method(cSSLSocket, "ssl_write", ossl_ssl_write, 1);
-    rb_define_private_method(cSSLSocket, "stop",   ossl_ssl_stop, 0);
+    rb_define_method(cSSLSocket, "ssl_shutdown", ossl_ssl_shutdown, 0);
     rb_define_method(cSSLSocket, "cert",       ossl_ssl_get_cert, 0);
     rb_define_method(cSSLSocket, "peer_cert",  ossl_ssl_get_peer_cert, 0);
     rb_define_method(cSSLSocket, "peer_cert_chain", ossl_ssl_get_peer_cert_chain, 0);
@@ -3022,6 +3648,7 @@ Init_ossl_ssl(void)
     rb_define_method(cSSLSocket, "hostname=", ossl_ssl_set_hostname, 1);
     rb_define_method(cSSLSocket, "min_version=", ossl_ssl_set_min_version, 1);
     rb_define_method(cSSLSocket, "max_version=", ossl_ssl_set_max_version, 1);
+    rb_define_method(cSSLSocket, "add_certificate", ossl_ssl_add_certificate, -1);
     rb_define_method(cSSLSocket, "finished_message", ossl_ssl_get_finished, 0);
     rb_define_method(cSSLSocket, "peer_finished_message", ossl_ssl_get_peer_finished, 0);
     rb_define_method(cSSLSocket, "tmp_key", ossl_ssl_tmp_key, 0);
@@ -3037,6 +3664,58 @@ Init_ossl_ssl(void)
 #ifdef HAVE_SSL_GET0_GROUP_NAME
     rb_define_method(cSSLSocket, "group", ossl_ssl_get_group, 0);
 #endif
+
+#ifdef OSSL_USE_DTLS
+    /*
+     * Document-class: OpenSSL::SSL::DTLSSocket
+     *
+     * An SSLSocket for DTLS. A DTLSSocket is the connection with one peer,
+     * and uses a context from SSLContext.dtls, which DTLSSocket.new creates
+     * if none is given. The underlying socket, typically a UDPSocket, must
+     * be connected to the peer, also for #accept.
+     *
+     *   ctx = OpenSSL::SSL::SSLContext.dtls
+     *   udp = UDPSocket.new
+     *   udp.connect("192.0.2.1", 4433)
+     *   ssl = OpenSSL::SSL::DTLSSocket.new(udp, ctx)
+     *   ssl.connect
+     *   ssl.syswrite("ping")
+     *   ssl.sysread(2048) #=> "pong"
+     *
+     * DTLSSocket and SSLContext.dtls require \OpenSSL 3.2 or later with DTLS
+     * enabled.
+     *
+     * == Retransmission
+     *
+     * The blocking methods call #handle_events while they wait for the
+     * underlying socket. A program that uses the non-blocking methods must
+     * call #handle_events when #event_timeout seconds have passed, also
+     * after the handshake:
+     *
+     *   loop do
+     *     case ssl.connect_nonblock(exception: false)
+     *     when :wait_readable
+     *       udp.wait_readable(ssl.event_timeout)
+     *     when :wait_writable
+     *       udp.wait_writable(ssl.event_timeout)
+     *     else
+     *       break
+     *     end
+     *     ssl.handle_events
+     *   end
+     *
+     * With DTLS 1.3, read from the DTLSSocket regularly even when no data is
+     * expected: the peer's acknowledgments and NewSessionTicket messages are
+     * only processed while reading.
+     */
+    cDTLSSocket = rb_define_class_under(mSSL, "DTLSSocket", cSSLSocket);
+    rb_define_method(cDTLSSocket, "mtu=", ossl_ssl_set_mtu, 1);
+    rb_define_method(cDTLSSocket, "event_timeout", ossl_ssl_get_event_timeout, 0);
+    rb_define_method(cDTLSSocket, "handle_events", ossl_ssl_handle_events, 0);
+# ifdef OSSL_USE_SRTP
+    rb_define_method(cDTLSSocket, "srtp_profile", ossl_ssl_get_srtp_profile, 0);
+# endif
+#endif /* OSSL_USE_DTLS */
 
     rb_define_const(mSSL, "VERIFY_NONE", INT2NUM(SSL_VERIFY_NONE));
     rb_define_const(mSSL, "VERIFY_PEER", INT2NUM(SSL_VERIFY_PEER));
@@ -3125,9 +3804,11 @@ Init_ossl_ssl(void)
 #endif
 
     /* SSL_OP_* flags for DTLS */
-#if 0
     rb_define_const(mSSL, "OP_NO_QUERY_MTU", UINT64T2NUM(SSL_OP_NO_QUERY_MTU));
+#ifdef SSL_OP_COOKIE_EXCHANGE /* missing in AWS-LC */
     rb_define_const(mSSL, "OP_COOKIE_EXCHANGE", UINT64T2NUM(SSL_OP_COOKIE_EXCHANGE));
+#endif
+#ifdef SSL_OP_CISCO_ANYCONNECT /* missing in AWS-LC */
     rb_define_const(mSSL, "OP_CISCO_ANYCONNECT", UINT64T2NUM(SSL_OP_CISCO_ANYCONNECT));
 #endif
 
@@ -3183,13 +3864,27 @@ Init_ossl_ssl(void)
     rb_define_const(mSSL, "TLS1_2_VERSION", INT2NUM(TLS1_2_VERSION));
     /* TLS 1.3 */
     rb_define_const(mSSL, "TLS1_3_VERSION", INT2NUM(TLS1_3_VERSION));
+    /* DTLS 1.0 */
+    rb_define_const(mSSL, "DTLS1_VERSION", INT2NUM(DTLS1_VERSION));
+    /* DTLS 1.2 */
+    rb_define_const(mSSL, "DTLS1_2_VERSION", INT2NUM(DTLS1_2_VERSION));
+#ifdef DTLS1_3_VERSION /* OpenSSL 4.1 */
+    /* DTLS 1.3 */
+    rb_define_const(mSSL, "DTLS1_3_VERSION", INT2NUM(DTLS1_3_VERSION));
+#endif
 
     sym_wait_readable = ID2SYM(rb_intern_const("wait_readable"));
     sym_wait_writable = ID2SYM(rb_intern_const("wait_writable"));
 
+    id_call = rb_intern_const("call");
     id_npn_protocols_encoded = rb_intern_const("npn_protocols_encoded");
     id_each = rb_intern_const("each");
     id_original_context = rb_intern_const("original_context");
+    id_io = rb_intern_const("io");
+    id_read_nonblock = rb_intern_const("read_nonblock");
+    id_write_nonblock = rb_intern_const("write_nonblock");
+    id_bio_rbuf = rb_intern_const("bio_rbuf");
+    id_bio_wbuf = rb_intern_const("bio_wbuf");
 
 #define DefIVarID(name) do \
     id_i_##name = rb_intern_const("@"#name); while (0)
@@ -3220,9 +3915,28 @@ Init_ossl_ssl(void)
     DefIVarID(keylog_cb);
     DefIVarID(tmp_dh_callback);
 
-    DefIVarID(io);
     DefIVarID(context);
     DefIVarID(hostname);
     DefIVarID(sync_close);
+
+    int bio_index = BIO_get_new_index();
+    if (bio_index < 0)
+        rb_raise(rb_eRuntimeError, "BIO_get_new_index");
+    ossl_ssl_bio_meth = BIO_meth_new(BIO_TYPE_SOURCE_SINK | bio_index,
+                                     "Ruby IO-like object");
+    if (!ossl_ssl_bio_meth)
+        rb_raise(rb_eRuntimeError, "BIO_meth_new");
+    if (!BIO_meth_set_write(ossl_ssl_bio_meth, bio_bwrite) ||
+        !BIO_meth_set_read(ossl_ssl_bio_meth, bio_bread) ||
+        !BIO_meth_set_ctrl(ossl_ssl_bio_meth, bio_ctrl)) {
+        BIO_meth_free(ossl_ssl_bio_meth);
+        ossl_ssl_bio_meth = NULL;
+        rb_raise(rb_eRuntimeError, "BIO_meth_set_*");
+    }
+
+    nonblock_kwargs = rb_hash_new();
+    rb_hash_aset(nonblock_kwargs, ID2SYM(rb_intern_const("exception")), Qfalse);
+    rb_obj_freeze(nonblock_kwargs);
+    rb_global_variable(&nonblock_kwargs);
 #endif /* !defined(OPENSSL_NO_SOCK) */
 }

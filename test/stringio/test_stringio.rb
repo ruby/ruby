@@ -75,6 +75,19 @@ class TestStringIO < Test::Unit::TestCase
     assert_predicate io, :eof?
   end
 
+  def test_each_null
+    io = StringIO.new(nil)
+    assert_equal([], io.each_line.to_a)
+    assert_equal([], io.readlines)
+    assert_equal([], io.each_byte.to_a)
+    assert_equal([], io.each_codepoint.to_a)
+  end
+
+  def test_binmode_null
+    io = StringIO.new(nil)
+    assert_same(io, io.binmode)
+  end
+
   def test_pread_null
     io = StringIO.new(nil)
     assert_raise(EOFError) { io.pread(1, 0) }
@@ -143,12 +156,76 @@ class TestStringIO < Test::Unit::TestCase
     assert_string("", Encoding::UTF_8, StringIO.new("foo").gets(0))
   end
 
+  def test_read_from_inside_a_character
+    [
+      "\u00e9\u00e9",
+      "\u65e5\u672c".encode("Shift_JIS"),
+      "\u65e5\u672c".encode("EUC-JP"),
+      "\u65e5\u672c".encode("UTF-16LE"),
+      "a\x95\x5Cb".force_encoding("Shift_JIS"),
+    ].each do |str|
+      str.valid_encoding?
+      [:gets, :getc, :read].each do |m|
+        f = StringIO.new(str)
+        f.read(1)
+        s = f.public_send(m)
+        assert_equal(str.byteslice(1, s.bytesize).b, s.b)
+        # Shift_JIS 93 FA 96 7B without its first byte is FA 96 7B, which
+        # is valid, so compare with a fresh scan of the same bytes.
+        fresh = s.b.force_encoding(s.encoding).valid_encoding?
+        assert_equal(fresh, s.valid_encoding?, "#{str.encoding} #{m}")
+      end
+    end
+  end
+
+  def test_gets_separator_inside_a_character
+    # U+3042 is E3 81 82 in UTF-8, so "\x81" matches its second byte.
+    str = "\u3042\u3042"
+    str.valid_encoding?
+    lines = StringIO.new(str).each_line("\x81".b.force_encoding("UTF-8")).to_a
+    assert_equal(["\xE3\x81".b, "\x82\xE3\x81".b, "\x82".b], lines.map(&:b))
+    lines.each do |line|
+      assert_not_predicate(line, :valid_encoding?, line.dump)
+    end
+  end
+
+  def test_gets_keeps_ascii_only
+    f = StringIO.new("a\nb\u00e9")
+    f.string.valid_encoding?
+    assert_predicate(f.gets, :ascii_only?)
+    assert_predicate(f.gets, :valid_encoding?)
+  end
+
   def test_gets_utf_16
     stringio = StringIO.new("line1\nline2\nline3\n".encode("utf-16le"))
     assert_equal("line1\n".encode("utf-16le"), stringio.gets)
     assert_equal("line2\n".encode("utf-16le"), stringio.gets)
     assert_equal("line3\n".encode("utf-16le"), stringio.gets)
     assert_nil(stringio.gets)
+  end
+
+  def test_gets_limit_in_truncated_fixed_width_char
+    # 6 bytes: one UTF-32 code unit and a truncated one.  The limit
+    # falls inside the truncated unit, and the line must stop at the
+    # end of the string, not beyond it.
+    stringio = StringIO.new("abcdef".b.freeze)
+    stringio.set_encoding(Encoding::UTF_32LE)
+    assert_equal("abcdef".b, stringio.gets(5).b)
+    assert_equal(6, stringio.pos)
+    assert_nil(stringio.gets(5))
+  end
+
+  def test_gets_limit_around_truncated_char
+    # The limit is at the start of or inside the truncated last character.
+    [
+      ["\xE3\x81", Encoding::UTF_8, 1, 2],
+      ["ab", Encoding::UTF_32LE, 1, 2],
+      ["abc", Encoding::UTF_16LE, 2, 2],
+    ].each do |string, encoding, limit, pos|
+      stringio = StringIO.new(string.dup.force_encoding(encoding))
+      stringio.gets(limit)
+      assert_equal(pos, stringio.pos, encoding.name)
+    end
   end
 
   def test_gets_chomp
@@ -495,6 +572,12 @@ class TestStringIO < Test::Unit::TestCase
     assert_nothing_raised { f.pos }
   end
 
+  def test_pos_to_int
+    f = StringIO.new("foo")
+    f.pos = 1.0
+    assert_equal(1, f.pos)
+  end
+
   def test_reopen
     f = StringIO.new("foo\nbar\nbaz\n")
     assert_equal("foo\n", f.gets)
@@ -752,6 +835,10 @@ class TestStringIO < Test::Unit::TestCase
     s = "0123456789"
     assert_same(s, f.read(nil, s))
     assert_equal("\u3042\u3044", s)
+    # at EOF
+    s = "buf".b
+    assert_same(s, f.read(0, s))
+    assert_equal("", s)
 
     bug13806 = '[ruby-core:82349] [Bug #13806]'
     assert_string("", Encoding::UTF_8, f.read, bug13806)
@@ -847,8 +934,8 @@ class TestStringIO < Test::Unit::TestCase
     assert_equal "".b, StringIO.new("").pread(0, 0)
 
     buf = "stale".b
-    assert_equal "stale".b, StringIO.new("").pread(0, 0, buf)
-    assert_equal "stale".b, buf
+    assert_same buf, StringIO.new("").pread(0, 0, buf)
+    assert_equal "".b, buf
 
     assert_nothing_raised { StringIO.new("pread").freeze.pread(3, 0)}
   end
@@ -891,6 +978,41 @@ class TestStringIO < Test::Unit::TestCase
 
       expected_pos += 1
     end
+  end
+
+  def test_getc_broken_multibyte
+    # A character the remaining bytes cannot complete yields one byte, and never
+    # reads or seeks past the end of the string.
+    truncated = "x\u3042".byteslice(0, 2)
+    s = StringIO.new(truncated)
+    assert_equal("x", s.getc)
+    assert_equal("\xE3".b, s.getc.b)
+    assert_equal(2, s.pos)
+    assert_nil(s.getc)
+
+    # The same holds starting inside a complete character.
+    s = StringIO.new("\u3042")
+    s.pos = 1
+    assert_equal("\x81".b, s.getc.b)
+    assert_equal(2, s.pos)
+
+    # A whole character is still returned whole.
+    s = StringIO.new("\u3042")
+    assert_equal("\u3042", s.getc)
+    assert_equal(3, s.pos)
+
+    # A string that shares a backing buffer with a longer one must be measured at
+    # its own offset, not the buffer's start.
+    s = StringIO.new("\u3042\u3044\u3046".byteslice(1, 3))
+    assert_equal("\x81".b, s.getc.b)
+    assert_equal(1, s.pos)
+  end
+
+  def test_each_codepoint_broken_multibyte
+    # A string that shares a backing buffer with a longer one must not
+    # read the buffer past its own end.
+    s = StringIO.new("\u3042\u3044".byteslice(0, 2))
+    assert_raise(ArgumentError) {s.each_codepoint {}}
   end
 
   def test_ungetc_padding
@@ -1204,6 +1326,65 @@ class TestStringIO < Test::Unit::TestCase
     f.freeze
     f2 = f.dup
     assert_not_predicate(f2, :frozen?)
+  end
+
+  def test_set_string_via_dup_with_gc
+    omit "This is for the write barrier of CRuby" unless RUBY_ENGINE == "ruby"
+    assert_separately(%w[-rstringio], "#{<<-"begin;"}\n#{<<-"end;"}")
+    begin;
+      io = StringIO.new("old".dup)
+      4.times {GC.start} # Promote io to the old generation
+      io.dup.string = "new" * 100
+      GC.verify_internal_consistency
+    end;
+  end
+
+  def test_new_during_mode_conversion
+    mode = Object.new
+    mode.define_singleton_method(:to_str) {StringIO.new("", "a"); "r"}
+    assert_predicate(StringIO.new("".dup, mode), :closed_write?)
+  end
+
+  def test_reopen_freeze_during_argument_conversion
+    f = StringIO.new("hello")
+    c = Object.new
+    c.define_singleton_method(:to_str) {f.freeze; "new"}
+    assert_raise(FrozenError) {f.reopen(c, "r")}
+    assert_equal(["hello", false], [f.string, f.closed_write?])
+  end
+
+  def test_initialize_frozen
+    f = StringIO.new("hello")
+    f.freeze
+    assert_raise(FrozenError) {f.send(:initialize, "new")}
+    assert_equal("hello", f.string)
+  end
+
+  def test_reopen_freeze_during_to_strio
+    f = StringIO.new("hello")
+    g = StringIO.new("world")
+    c = Object.new
+    c.define_singleton_method(:to_strio) {f.freeze; g}
+    assert_raise(FrozenError) {f.reopen(c)}
+    assert_equal("hello", f.string)
+  end
+
+  def test_initialize_copy_frozen
+    f = StringIO.new("hello")
+    f.freeze
+    assert_raise(FrozenError) {f.send(:initialize_copy, StringIO.new("world"))}
+    assert_equal("hello", f.string)
+  end
+
+  def test_write_null_device_with_encoding
+    f = StringIO.new(nil, external_encoding: "UTF-8")
+    assert_equal(0, f.write("abc"))
+    assert_nil(f.string)
+  end
+
+  def test_set_encoding_by_bom_null_device
+    assert_nil(StringIO.new(nil).set_encoding_by_bom)
+    assert_nil(StringIO.new(nil, "r:BOM|UTF-8").string)
   end
 
   private

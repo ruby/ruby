@@ -28,6 +28,9 @@
 #ifdef HAVE_SYS_PRCTL_H
 #include <sys/prctl.h>
 #endif
+#ifdef HAVE_SYS_AUXV_H
+#include <sys/auxv.h>
+#endif
 #if defined(HAVE_SYS_TIME_H)
 #include <sys/time.h>
 #endif
@@ -556,9 +559,10 @@ get_stack(void **addr, size_t *size)
     {int err = (expr); if (err) return err;}
 #ifdef HAVE_PTHREAD_GETATTR_NP /* Linux */
     pthread_attr_t attr;
-    size_t guard = 0;
     STACK_GROW_DIR_DETECTION;
     CHECK_ERR(pthread_getattr_np(pthread_self(), &attr));
+    /* The reported stack does not include the guard area, so don't subtract it.
+     * Otherwise ruby_stack_overflowed_p() would not detect a fault in the guard page. */
 # ifdef HAVE_PTHREAD_ATTR_GETSTACK
     CHECK_ERR(pthread_attr_getstack(&attr, addr, size));
     STACK_DIR_UPPER((void)0, (void)(*addr = (char *)*addr + *size));
@@ -566,12 +570,6 @@ get_stack(void **addr, size_t *size)
     CHECK_ERR(pthread_attr_getstackaddr(&attr, addr));
     CHECK_ERR(pthread_attr_getstacksize(&attr, size));
 # endif
-# ifdef HAVE_PTHREAD_ATTR_GETGUARDSIZE
-    CHECK_ERR(pthread_attr_getguardsize(&attr, &guard));
-# else
-    guard = RB_THREAD_PAGE_SIZE;
-# endif
-    *size -= guard;
     pthread_attr_destroy(&attr);
 #elif defined HAVE_PTHREAD_ATTR_GET_NP /* FreeBSD, DragonFly BSD, NetBSD */
     pthread_attr_t attr;
@@ -627,6 +625,18 @@ get_stack(void **addr, size_t *size)
 }
 #endif
 
+// An id not recorded yet is all zero (ZALLOC or a static)
+static bool
+native_thread_id_set_p(rb_nativethread_id_t id)
+{
+#ifdef NON_SCALAR_THREAD_ID
+    static const rb_nativethread_id_t unset;
+    return memcmp(&id, &unset, sizeof(id)) != 0;
+#else
+    return id != 0;
+#endif
+}
+
 static struct {
     rb_nativethread_id_t id;
     size_t stack_maxsize;
@@ -657,6 +667,23 @@ native_main_thread_atfork(void)
 
 #ifdef STACK_END_ADDRESS
 extern void *STACK_END_ADDRESS;
+#endif
+
+#if defined(__linux__) && !MAINSTACKADDR_AVAILABLE && defined(HAVE_GETRLIMIT) && defined(HAVE_GETAUXVAL) && defined(AT_EXECFN)
+# define USE_MAIN_STACK_MAPPING_END 1
+/* Returns the end of the main thread stack mapping, or 0 if unknown.
+ * Linux copies the executable file name (AT_EXECFN) to the top of that mapping, followed by a NULL pointer. */
+static uintptr_t
+linux_main_stack_mapping_end(void)
+{
+    const char *execfn = (const char *)getauxval(AT_EXECFN);
+    uintptr_t end;
+
+    if (!execfn) return 0;
+    end = (uintptr_t)execfn + strlen(execfn) + 1 + sizeof(void *);
+    if (end % RB_THREAD_PAGE_SIZE != 0) return 0; /* not the expected layout */
+    return end;
+}
 #endif
 
 static void
@@ -708,6 +735,17 @@ native_thread_init_main_thread_stack(void *addr)
         }
         else {
             space = (size_t)addr - ((size_t)((char *)addr - size) / RB_THREAD_PAGE_SIZE + 1) * RB_THREAD_PAGE_SIZE;
+#ifdef USE_MAIN_STACK_MAPPING_END
+            /* The kernel limits the stack size from the end of the stack mapping, which is above addr by the
+             * size of the arguments, the environment and the auxiliary vector. Without this, the stack limit
+             * would be too low by that size, and a fault at the actual end of the stack would not be detected
+             * as a stack overflow by ruby_stack_overflowed_p(). */
+            uintptr_t mapping_end = linux_main_stack_mapping_end();
+            if (mapping_end > (uintptr_t)addr && size < mapping_end) {
+                uintptr_t limit = (mapping_end - size + RB_THREAD_PAGE_SIZE - 1) / RB_THREAD_PAGE_SIZE * RB_THREAD_PAGE_SIZE;
+                if (limit < (uintptr_t)addr) space = (uintptr_t)addr - limit;
+            }
+#endif
         }
         native_main_thread.stack_maxsize = space;
 #endif
@@ -751,7 +789,7 @@ native_thread_init_stack(rb_thread_t *th, void *local_in_parent_frame)
     th->ec->machine.asan_fake_stack_handle = asan_get_thread_fake_stack_handle();
 #endif
 
-    if (!native_main_thread.id) {
+    if (!native_thread_id_set_p(native_main_thread.id)) {
         /* This thread is the first thread, must be the main thread -
          * configure the native_main_thread object */
         native_thread_init_main_thread_stack(local_in_parent_frame);
@@ -1101,6 +1139,8 @@ native_set_another_thread_name(rb_nativethread_id_t thread_id, VALUE name)
 #if defined SET_ANOTHER_THREAD_NAME || defined SET_CURRENT_THREAD_NAME
     char buf[THREAD_NAME_MAX];
     const char *s = "";
+    // not recorded until the thread starts; thread_do_start names it then
+    if (!native_thread_id_set_p(thread_id)) return;
 # if !defined SET_ANOTHER_THREAD_NAME
     if (!pthread_equal(pthread_self(), thread_id)) return;
 # endif
@@ -1349,32 +1389,12 @@ native_reset_timer_thread(void)
 int
 ruby_stack_overflowed_p(const rb_thread_t *th, const void *addr)
 {
-    void *base;
-    size_t size;
-    const size_t water_mark = RB_THREAD_PAGE_SIZE;
     STACK_GROW_DIR_DETECTION;
-
-    if (th) {
-        size = th->ec->machine.stack_maxsize;
-        base = (char *)th->ec->machine.stack_start - STACK_DIR_UPPER(0, size);
-    }
-#ifdef STACKADDR_AVAILABLE
-    else if (get_stack(&base, &size) == 0) {
-# ifdef __APPLE__
-        // th is NULL in this branch; ask about the calling thread itself.
-        if (pthread_equal(pthread_self(), native_main_thread.id)) {
-            struct rlimit rlim;
-            if (getrlimit(RLIMIT_STACK, &rlim) == 0 && rlim.rlim_cur > size) {
-                size = (size_t)rlim.rlim_cur;
-            }
-        }
-# endif
-        base = (char *)base + STACK_DIR_UPPER(+size, -size);
-    }
-#endif
-    else {
-        return 0;
-    }
+    /* Called from the SIGSEGV handler, so only use the stack bounds recorded
+     * in th: get_stack() is not async-signal-safe. */
+    size_t size = th->ec->machine.stack_maxsize;
+    void *base = (char *)th->ec->machine.stack_start - STACK_DIR_UPPER(0, size);
+    const size_t water_mark = RB_THREAD_PAGE_SIZE;
 
     if (size > water_mark) size = water_mark;
     if (IS_STACK_DIR_UPPER()) {
@@ -1456,9 +1476,11 @@ ruby_ppoll(struct pollfd *fds, nfds_t nfds,
 // fork read-write lock (only for pthread)
 static pthread_rwlock_t rb_thread_fork_rw_lock = PTHREAD_RWLOCK_INITIALIZER;
 
+#ifndef NON_SCALAR_THREAD_ID
 // the registered thread waiting to be joined, or NULL; no pthread_t is 0
 static void *last_exiting_thread;
 STATIC_ASSERT(pthread_t_fits_in_pointer, sizeof(pthread_t) <= sizeof(void *));
+#endif
 
 void
 rb_thread_release_fork_lock(void)
@@ -1490,6 +1512,7 @@ rb_thread_prevent_fork(void *(*func)(void *), void *data)
     return result;
 }
 
+#ifndef NON_SCALAR_THREAD_ID
 static void
 thread_register_exiting(void *thread)
 {
@@ -1501,13 +1524,19 @@ thread_register_exiting(void *thread)
         }
     }
 }
+#endif
 
 // Called within rb_thread_prevent_fork() by a joinable thread just before it
 // exits.  The thread it replaces in the slot has usually exited by then.
 void
 rb_thread_register_exiting(void)
 {
+#ifdef NON_SCALAR_THREAD_ID
+    // last_exiting_thread cannot hold a non-scalar pthread_t; nobody joins it
+    pthread_detach(pthread_self());
+#else
     thread_register_exiting((void *)(uintptr_t)pthread_self());
+#endif
 }
 
 void
@@ -1521,7 +1550,9 @@ rb_thread_acquire_fork_lock(void)
     // A registered thread may still be exiting, and glibc's thread exit takes
     // the resolver configuration lock, which fork does not reset.  None can
     // register while this lock is held.
+#ifndef NON_SCALAR_THREAD_ID
     thread_register_exiting(NULL);
+#endif
 }
 
 // thread internal event hooks (only for pthread)

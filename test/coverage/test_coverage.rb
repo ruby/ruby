@@ -377,6 +377,25 @@ class TestCoverage < Test::Unit::TestCase
     end;
   end
 
+  def test_eval_branches_nonpositive_lineno
+    %w[prism parse.y].each do |parser|
+      assert_in_out_err(["--parser=#{parser}", *ARGV], <<-"end;", ["[[:if, 0, 3, 0, 5, 3]]"], [], parser)
+        Coverage.start(eval: true, branches: true)
+
+        eval(<<~RUBY, TOPLEVEL_BINDING, "test.rb", 0)
+          x = 1; case x
+          in Integer if x
+          end
+          if x
+            x
+          end
+        RUBY
+
+        p Coverage.result["test.rb"][:branches].keys
+      end;
+    end
+  end
+
   def test_coverage_supported
     assert Coverage.supported?(:lines)
     assert Coverage.supported?(:oneshot_lines)
@@ -1038,6 +1057,22 @@ class TestCoverage < Test::Unit::TestCase
         end
 
         assert_equal([0, 0, 0, nil, 0, nil, nil], Coverage.line_stub("test.rb"))
+      }
+    }
+  end
+
+  def test_line_stub_does_not_emit_warnings
+    Dir.mktmpdir {|tmp|
+      Dir.chdir(tmp) {
+        File.open("test.rb", "w") do |f|
+          f.puts "def foo"
+          f.puts "  x = 1"
+          f.puts "  nil if (y = 2)"
+          f.puts "  true"
+          f.puts "end"
+        end
+
+        assert_in_out_err(%w[-W2 -rcoverage], "p Coverage.line_stub('test.rb')", ["[0, 0, 0, 0, nil]"], [])
       }
     }
   end

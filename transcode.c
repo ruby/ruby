@@ -1393,7 +1393,7 @@ rb_econv_convert0(rb_econv_t *ec,
         (flags & ECONV_AFTER_OUTPUT) &&
         *input_ptr != input_stop) {
         input_stop = *input_ptr;
-        res = rb_trans_conv(ec, input_ptr, input_stop, output_ptr, output_stop, flags, &result_position);
+        res = rb_trans_conv(ec, input_ptr, input_stop, output_ptr, output_stop, flags|ECONV_PARTIAL_INPUT, &result_position);
         if (res == econv_source_buffer_empty)
             res = econv_after_output;
     }
@@ -1624,6 +1624,15 @@ allocate_converted_string(const char *sname, const char *dname,
     return NULL;
 }
 
+/* Inserts ptr[0, len] at start, before the data in [start, *end_p). */
+static void
+insert_before(unsigned char *start, unsigned char **end_p, const unsigned char *ptr, size_t len)
+{
+    MEMMOVE(start + len, start, unsigned char, *end_p - start);
+    memcpy(start, ptr, len);
+    *end_p += len;
+}
+
 /* result: 0:success -1:failure */
 int
 rb_econv_insert_output(rb_econv_t *ec,
@@ -1722,12 +1731,21 @@ rb_econv_insert_output(rb_econv_t *ec,
         }
     }
 
-    memcpy(*data_end_p, insert_str, insert_len);
-    *data_end_p += insert_len;
     if (tc && tc->transcoder->asciicompat_type == asciicompat_encoder) {
-        memcpy(*data_end_p, TRANSCODING_READBUF(tc)+tc->recognized_len, tc->readagain_len);
-        *data_end_p += tc->readagain_len;
+        /*
+         * The last transcoder encodes into an ASCII-incompatible encoding,
+         * so str goes to its input instead of the output of the converter.
+         * The input still in the buffer comes after the bytes that caused
+         * this insertion, so put str and the bytes that the transcoder
+         * reads again before it, not after.
+         */
+        insert_before(*data_start_p, data_end_p, TRANSCODING_READBUF(tc)+tc->recognized_len, tc->readagain_len);
+        insert_before(*data_start_p, data_end_p, insert_str, insert_len);
         tc->readagain_len = 0;
+    }
+    else {
+        memcpy(*data_end_p, insert_str, insert_len);
+        *data_end_p += insert_len;
     }
 
     if (insert_str != str && insert_str != insert_buf)
@@ -2244,6 +2262,8 @@ more_output_buffer(
         unsigned char **out_stop_ptr)
 {
     size_t len = (*out_pos - *out_start_ptr);
+    if (len > (size_t)(RB_LEN_MAX / 2 - max_output))
+        rb_raise(rb_eArgError, "string size too big");
     size_t new_len = (len + max_output) * 2;
     *out_start_ptr = resize_destination(destination, len, new_len);
     *out_pos = *out_start_ptr + len;
@@ -2824,6 +2844,7 @@ str_transcode0(int argc, VALUE *argv, VALUE *self, int ecflags, VALUE ecopts)
     const char *sname, *dname;
     int dencidx;
     int explicitly_invalid_replace = TRUE;
+    int decorator_only = FALSE;
 
     rb_check_arity(argc, 0, 2);
 
@@ -2873,13 +2894,16 @@ str_transcode0(int argc, VALUE *argv, VALUE *self, int ecflags, VALUE ecopts)
     else {
         if (senc && denc && !rb_enc_asciicompat(senc) && !rb_enc_asciicompat(denc)) {
             rb_encoding *utf8 = rb_utf8_encoding();
-            str = rb_str_conv_enc(str, senc, utf8);
+            str = rb_enc_associate(rb_str_dup(str), senc);
+            str = rb_str_encode(str, rb_enc_from_encoding(utf8),
+                                ecflags & ECONV_ERROR_HANDLER_MASK, ecopts);
             senc = utf8;
             sname = "UTF-8";
         }
         if (encoding_equal(sname, dname)) {
             sname = "";
             dname = "";
+            decorator_only = TRUE;
         }
     }
 
@@ -2896,6 +2920,20 @@ str_transcode0(int argc, VALUE *argv, VALUE *self, int ecflags, VALUE ecopts)
     buf = (unsigned char *)RSTRING_PTR(dest);
     *bp = '\0';
     rb_str_set_len(dest, bp - buf);
+
+    if (decorator_only && senc) {
+        /* No transcoder ran, so invalid bytes were passed through
+         * unchecked.  The decorators only add and remove ASCII bytes, which
+         * are never part of a multibyte character in an ASCII compatible
+         * encoding, so the result is exactly as valid as the source. */
+        rb_enc_associate(dest, senc);
+        if (rb_enc_get(str) == senc) {
+            ENC_CODERANGE_SET(dest, rb_enc_str_coderange(str));
+        }
+        else {
+            rb_enc_str_coderange(dest);
+        }
+    }
 
     /* set encoding */
     if (!denc) {
@@ -2929,7 +2967,12 @@ str_encode_associate(VALUE str, int encidx)
 
     rb_enc_associate_index(str, encidx);
 
-    /* transcoded string never be broken. */
+    /* str_transcode0 sets the coderange of output that didn't come from a
+     * transcoder. */
+    if (ENC_CODERANGE(str) != ENC_CODERANGE_UNKNOWN) return str;
+
+    /* A transcoder never produces broken strings, so only check for
+     * non-ASCII bytes. */
     if (rb_enc_asciicompat(rb_enc_from_index(encidx))) {
         rb_str_coderange_scan_restartable(RSTRING_PTR(str), RSTRING_END(str), 0, &cr);
     }
@@ -3923,6 +3966,9 @@ econv_primitive_convert(int argc, VALUE *argv, VALUE self)
     if (!NIL_P(input))
         StringValue(input);
     rb_str_modify(output);
+    if (input == output) {
+        rb_raise(rb_eArgError, "cannot convert into the source string");
+    }
 
     if (NIL_P(output_bytesize_v)) {
         output_bytesize = rb_str_capacity(output);

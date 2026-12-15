@@ -330,6 +330,25 @@ class TestData < Test::Unit::TestCase
     assert_predicate(test.dup, :frozen?)
   end
 
+  def test_dup_and_clone_of_class
+    klass = Data.define(:foo, :bar)
+    [klass.dup, klass.clone, Class.new(klass).dup].each do |copy|
+      assert_equal([:foo, :bar], copy.members)
+      test = copy.new(foo: 1, bar: 2)
+      assert_equal(1, test.foo)
+      assert_equal({foo: 1, bar: 2}, test.to_h)
+    end
+  end
+
+  def test_singleton_class
+    klass = Data.define(:foo)
+    sc = klass.new(foo: 1).singleton_class
+    assert_equal([:foo], sc.members)
+    assert_raise(TypeError) { sc.new(1) }
+    assert_raise(TypeError) { sc.new(foo: 1) }
+    assert_raise(TypeError) { sc.new }
+  end
+
   Klass = Data.define(:foo, :bar)
 
   def test_marshal

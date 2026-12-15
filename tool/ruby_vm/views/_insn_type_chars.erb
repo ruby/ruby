@@ -12,21 +12,32 @@ enum ruby_insn_type_chars {
 % end
 };
 
-static inline union iseq_inline_storage_entry *
-ISEQ_IS_ENTRY_START(const struct rb_iseq_constant_body *body, char op_type)
+static inline void *
+ISEQ_IS_ENTRY(const struct rb_iseq_constant_body *body, char op_type, unsigned int index)
 {
-    unsigned int relative_ic_offset = 0;
     switch (op_type) {
-      case TS_IC:
-        relative_ic_offset += body->ise_size;
-      case TS_ISE:
-        relative_ic_offset += body->icvarc_size;
-      case TS_ICVARC:
-        relative_ic_offset += body->ivc_size;
       case TS_IVC:
-        break;
+        return &ISEQ_IS_IVC_ENTRIES(body)[index];
+      case TS_ICVARC:
+        return &ISEQ_IS_ICVARC_ENTRIES(body)[index];
+      case TS_IC:
+        return &ISEQ_IS_IC_ENTRIES(body)[index];
       default:
         rb_bug("Wrong op type");
     }
-    return &body->is_entries[relative_ic_offset];
+}
+
+static inline unsigned int
+ISEQ_IS_ENTRY_INDEX(const struct rb_iseq_constant_body *body, char op_type, const void *entry)
+{
+    switch (op_type) {
+      case TS_IVC:
+        return (unsigned int)((const struct iseq_inline_iv_cache_entry *)entry - ISEQ_IS_IVC_ENTRIES(body));
+      case TS_ICVARC:
+        return (unsigned int)((const struct iseq_inline_cvar_cache_entry *)entry - ISEQ_IS_ICVARC_ENTRIES(body));
+      case TS_IC:
+        return (unsigned int)((const struct iseq_inline_constant_cache *)entry - ISEQ_IS_IC_ENTRIES(body));
+      default:
+        rb_bug("Wrong op type");
+    }
 }

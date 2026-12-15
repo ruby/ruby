@@ -93,9 +93,6 @@ race:after_fork_ruby
 race_top:objspace_each_exec
 race_top:objspace_each_objects_ensure
 
-# Non-atomic lazy initialized static variable
-race_top:rbimpl_intern_const
-
 # Setting def->aliased bitfield non-atomically
 race_top:method_definition_addref
 

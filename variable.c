@@ -29,6 +29,7 @@
 #include "internal/hash.h"
 #include "internal/object.h"
 #include "internal/gc.h"
+#include "internal/ractor.h"
 #include "internal/re.h"
 #include "internal/string.h"
 #include "internal/struct.h"
@@ -58,11 +59,6 @@ static struct rb_id_table *rb_global_tbl;
 // feature (file path) => struct autoload_data
 static VALUE autoload_features;
 
-// This mutex is used to protect autoloading state. We use a global mutex which
-// is held until a per-feature mutex can be created. This ensures there are no
-// race conditions relating to autoload state.
-static VALUE autoload_mutex;
-
 static void check_before_mod_set(VALUE, ID, VALUE, const char *);
 static void setup_const_entry(rb_const_entry_t *, VALUE, VALUE, rb_const_flag_t);
 static VALUE rb_const_search(VALUE klass, ID id, int exclude, int recurse, int visibility, VALUE *found_in);
@@ -89,10 +85,6 @@ Init_var_tables(void)
 {
     rb_global_tbl = rb_id_table_create(0);
     generic_fields_tbl_ = st_init_numtable();
-
-    autoload_mutex = rb_mutex_new();
-    rb_obj_hide(autoload_mutex);
-    rb_vm_register_global_object(autoload_mutex);
 
     autoload_features = rb_ident_hash_new();
     rb_obj_hide(autoload_features);
@@ -1299,10 +1291,8 @@ cvar_set_ractor_check(VALUE klass, ID id)
 static void
 cvar_read_ractor_check(VALUE klass, ID id, VALUE val)
 {
-    if (UNLIKELY(!rb_class_owned_p(klass)) && !rb_ractor_shareable_p(val)) {
-        rb_raise(rb_eRactorIsolationError,
-                 "can not read non-shareable class variable %"PRIsVALUE" of %"PRIsVALUE", which was created by another Ractor",
-                 rb_id2str(id), klass);
+    if (UNLIKELY(!rb_class_owned_p(klass))) {
+        rb_ractor_check_cvar_read(klass, id, val);
     }
 }
 
@@ -1399,11 +1389,9 @@ obj_use_generic_fields_tbl_p(VALUE obj)
     }
 }
 
-VALUE
-rb_obj_fields(VALUE obj, ID field_name)
+static VALUE
+obj_fields_get(VALUE obj)
 {
-    ivar_ractor_assert(obj, field_name);
-
     switch (BUILTIN_TYPE(obj)) {
       case T_IMEMO:
         RUBY_ASSERT(IMEMO_TYPE_P(obj, imemo_fields));
@@ -1417,7 +1405,7 @@ rb_obj_fields(VALUE obj, ID field_name)
         return RCLASS_WRITABLE_FIELDS_OBJ(obj);
 
       case T_DATA:
-        return rbimpl_atomic_value_load(&RTYPEDDATA(obj)->fields_obj, RBIMPL_ATOMIC_RELAXED);
+        return rbimpl_atomic_value_load(&RTYPEDDATA(obj)->fields_obj, RBIMPL_ATOMIC_ACQUIRE);
 
       case T_STRUCT:
         return RSTRUCT_FIELDS_OBJ(obj);
@@ -1442,6 +1430,22 @@ rb_obj_fields(VALUE obj, ID field_name)
             return fields_obj;
         }
     }
+}
+
+VALUE
+rb_obj_fields(VALUE obj, ID field_name)
+{
+    ivar_ractor_assert(obj, field_name);
+    return obj_fields_get(obj);
+}
+
+static VALUE
+obj_fields(VALUE obj, shape_id_t shape_id)
+{
+#if RUBY_DEBUG
+    ivar_ractor_assert(obj, RSHAPE_EDGE_NAME(shape_id));
+#endif
+    return obj_fields_get(obj);
 }
 
 void
@@ -1485,6 +1489,28 @@ rb_free_generic_ivar(VALUE obj)
             }
         }
         RBASIC_SET_SHAPE_ID(obj, ROOT_SHAPE_ID);
+    }
+}
+
+static void
+obj_set_shape_id(VALUE obj, shape_id_t shape_id)
+{
+    if (RB_OBJ_SHAREABLE_P(obj)) {
+        RBASIC_SET_SHAPE_ID_ATOMIC(obj, shape_id);
+    }
+    else {
+        RBASIC_SET_SHAPE_ID(obj, shape_id);
+    }
+}
+
+static void
+obj_set_full_shape_id(VALUE obj, shape_id_t shape_id)
+{
+    if (RB_OBJ_SHAREABLE_P(obj)) {
+        RBASIC_SET_FULL_SHAPE_ID_ATOMIC(obj, shape_id);
+    }
+    else {
+        RBASIC_SET_FULL_SHAPE_ID(obj, shape_id);
     }
 }
 
@@ -1552,10 +1578,10 @@ rb_obj_set_fields(VALUE obj, VALUE fields_obj, ID field_name, VALUE original_fie
     }
 
     if (type == T_OBJECT) {
-        RBASIC_SET_SHAPE_ID_WITH_LAYOUT(obj, RBASIC_SHAPE_ID(fields_obj), SHAPE_ID_LAYOUT_EXTENDED);
+        obj_set_full_shape_id(obj, rb_shape_id_with_layout(RBASIC_SHAPE_ID(obj), RBASIC_SHAPE_ID(fields_obj), SHAPE_ID_LAYOUT_EXTENDED));
     }
     else {
-        RBASIC_SET_SHAPE_ID(obj, RBASIC_SHAPE_ID(fields_obj));
+        obj_set_shape_id(obj, RBASIC_SHAPE_ID(fields_obj));
     }
 }
 
@@ -1598,7 +1624,7 @@ rb_obj_field_get(VALUE obj, shape_id_t target_shape_id)
 {
     RUBY_ASSERT(!SPECIAL_CONST_P(obj));
 
-    return rb_imemo_fields_field_get(rb_obj_fields(obj, RSHAPE_EDGE_NAME(target_shape_id)), target_shape_id);
+    return rb_imemo_fields_field_get(obj_fields(obj, target_shape_id), target_shape_id);
 }
 
 VALUE
@@ -1631,16 +1657,8 @@ rb_ivar_lookup(VALUE obj, ID id, VALUE undef)
         val = rb_imemo_fields_ptr(fields_obj)[index];
     }
 
-    if (is_class && val != undef && rb_is_instance_id(id)) {
-        if (UNLIKELY(!rb_class_owned_p(obj)) && !rb_ractor_shareable_p(val)) {
-            rb_raise(
-                rb_eRactorIsolationError,
-                "can not get unshareable values from instance variables of classes/modules "
-                "created by another Ractor (%"PRIsVALUE" from %"PRIsVALUE")",
-                rb_id2str(id),
-                rb_class_path(obj)
-            );
-        }
+    if (is_class && val != undef && rb_is_instance_id(id) && UNLIKELY(!rb_class_owned_p(obj))) {
+        rb_ractor_check_class_ivar_read(obj, id, val);
     }
 
     return val;
@@ -1669,14 +1687,8 @@ rb_ivar_get_at(VALUE obj, attr_index_t index, ID id)
             VALUE fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(obj);
             VALUE val = rb_imemo_fields_ptr(fields_obj)[index];
 
-            if (UNLIKELY(!rb_class_owned_p(obj)) && !rb_ractor_shareable_p(val)) {
-                rb_raise(
-                    rb_eRactorIsolationError,
-                    "can not get unshareable values from instance variables of classes/modules "
-                    "created by another Ractor (%"PRIsVALUE" from %"PRIsVALUE")",
-                    rb_id2str(id),
-                    rb_class_path(obj)
-                );
+            if (UNLIKELY(!rb_class_owned_p(obj))) {
+                rb_ractor_check_class_ivar_read(obj, id, val);
             }
 
             return val;
@@ -1715,7 +1727,7 @@ rb_obj_convert_too_complex(VALUE obj, VALUE fields_obj, shape_id_t shape_id)
     shape_id = rb_shape_transition_complex(shape_id);
     VALUE new_fields_obj = imemo_fields_evacutate_to_complex(obj, fields_obj, shape_id, 1);
     ROBJECT_SET_EXTENDED(obj, new_fields_obj);
-    RBASIC_SET_SHAPE_ID_WITH_LAYOUT(obj, shape_id, SHAPE_ID_LAYOUT_EXTENDED);
+    obj_set_full_shape_id(obj, rb_shape_id_with_layout(RBASIC_SHAPE_ID(obj), shape_id, SHAPE_ID_LAYOUT_EXTENDED));
     return shape_id;
 }
 
@@ -1822,6 +1834,9 @@ rb_ivar_delete(VALUE obj, ID id, VALUE undef)
             RBASIC_SET_SHAPE_ID_WITH_LAYOUT(obj, next_shape_id, SHAPE_ID_LAYOUT_EXTENDED);
         }
     }
+    else if (type == T_CLASS || type == T_MODULE) {
+        RBASIC_SET_SHAPE_ID_ATOMIC(obj, next_shape_id);
+    }
     else {
         RBASIC_SET_SHAPE_ID(obj, next_shape_id);
     }
@@ -1889,10 +1904,11 @@ imemo_fields_evacutate_to_complex(VALUE owner, VALUE source, shape_id_t shape_id
     return imemo_fields_complex_from_obj(owner, source, shape_id, false, extra_capa);
 }
 
+// Build a complex fields imemo for `owner` from the ivars of `obj`
 VALUE
-rb_obj_complex_fields_build(VALUE obj)
+rb_obj_complex_fields_build(VALUE owner, VALUE obj)
 {
-    return imemo_fields_complex_from_obj(obj, obj, ROOT_COMPLEX_SHAPE_ID, true, 0);
+    return imemo_fields_complex_from_obj(owner, obj, ROOT_COMPLEX_SHAPE_ID, true, 0);
 }
 
 static VALUE
@@ -2027,9 +2043,9 @@ obj_field_set(VALUE obj, shape_id_t target_shape_id, ID field_name, VALUE val)
         st_insert(rb_imemo_fields_complex_tbl(fields_obj), (st_data_t)field_name, (st_data_t)val);
         RB_OBJ_WRITTEN(fields_obj, Qundef, val);
 
-        RBASIC_SET_SHAPE_ID(obj, target_shape_id);
+        obj_set_shape_id(obj, target_shape_id);
         if (obj != fields_obj) {
-            RBASIC_SET_SHAPE_ID(fields_obj, target_shape_id);
+            obj_set_shape_id(fields_obj, target_shape_id);
         }
 
         return ATTR_INDEX_NOT_SET;
@@ -2048,15 +2064,15 @@ obj_field_set(VALUE obj, shape_id_t target_shape_id, ID field_name, VALUE val)
         if (UNLIKELY(index >= RSHAPE_CAPACITY(current_shape_id))) {
             fields_obj = imemo_fields_copy_append(obj, fields_obj, current_shape_id, target_shape_id, val);
             ROBJECT_SET_EXTENDED(obj, fields_obj);
-            RBASIC_SET_FULL_SHAPE_ID(obj, rb_shape_transition_layout(target_shape_id, SHAPE_ID_LAYOUT_EXTENDED));
+            obj_set_full_shape_id(obj, rb_shape_transition_layout(target_shape_id, SHAPE_ID_LAYOUT_EXTENDED));
         }
         else {
             RB_OBJ_WRITE(fields_obj, &rb_imemo_fields_ptr(fields_obj)[index], val);
-            RBASIC_SET_SHAPE_ID(obj, target_shape_id);
+            obj_set_shape_id(obj, target_shape_id);
         }
 
         if (obj != fields_obj) {
-            RBASIC_SET_SHAPE_ID(fields_obj, target_shape_id);
+            obj_set_shape_id(fields_obj, target_shape_id);
         }
 
         return index;
@@ -2106,7 +2122,11 @@ void
 rb_obj_freeze_inline(VALUE x)
 {
     if (RB_FL_ABLE(x)) {
-        RB_FL_SET_RAW(x, RUBY_FL_FREEZE);
+        unsigned int lev = 0;
+        bool locked = RB_OBJ_SHAREABLE_P(x) && rb_multi_ractor_p();
+        if (locked) RB_VM_LOCK_ENTER_LEV(&lev);
+
+        rb_obj_flags_update_atomic(x, RUBY_FL_FREEZE, 0);
         if (TYPE(x) == T_STRING) {
             RB_FL_UNSET_RAW(x, FL_USER2); // STR_CHILLED
         }
@@ -2116,14 +2136,26 @@ rb_obj_freeze_inline(VALUE x)
         switch (BUILTIN_TYPE(x)) {
           case T_CLASS:
           case T_MODULE:
-            rb_obj_freeze_inline(RCLASS_WRITABLE_ENSURE_FIELDS_OBJ(x));
+            {
+                VALUE fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(x);
+                if (fields_obj) {
+                    rb_obj_freeze_inline(fields_obj);
+                }
+                else {
+                    fields_obj = rb_imemo_fields_new(x, ROOT_SHAPE_ID, true);
+                    rb_obj_freeze_inline(fields_obj);
+                    RCLASS_WRITABLE_SET_FIELDS_OBJ(x, fields_obj);
+                }
+            }
             // FIXME: How to do multi-shape?
-            RBASIC_SET_SHAPE_ID(x, shape_id);
+            RBASIC_SET_SHAPE_ID_ATOMIC(x, shape_id);
             break;
           default:
-            RBASIC_SET_SHAPE_ID(x, shape_id);
+            RBASIC_SET_SHAPE_ID_ATOMIC(x, shape_id);
             break;
         }
+
+        if (locked) RB_VM_LOCK_LEAVE_LEV(&lev);
 
         if (RBASIC_CLASS(x) && RCLASS_SINGLETON_P(RBASIC_CLASS(x))) {
             rb_freeze_singleton_class(x);
@@ -2372,7 +2404,7 @@ rb_copy_generic_ivar(VALUE dest, VALUE obj)
         shape_id_t dest_shape_id = rb_shape_rebuild(initial_shape_id, src_shape_id);
 
         if (UNLIKELY(rb_shape_complex_p(dest_shape_id))) {
-            rb_obj_replace_fields(dest, rb_obj_complex_fields_build(obj));
+            rb_obj_replace_fields(dest, rb_obj_complex_fields_build(dest, obj));
             return;
         }
 
@@ -2838,17 +2870,9 @@ autoload_entry(VALUE mod, ID id)
 static void const_set(VALUE klass, ID id, VALUE val);
 static void const_added(VALUE klass, ID const_name);
 
-struct autoload_arguments {
-    VALUE module;
-    ID name;
-    VALUE feature;
-    VALUE box_value;
-};
-
 static VALUE
 autoload_feature_lookup_or_create(VALUE feature, struct autoload_data **autoload_data_pointer)
 {
-    RUBY_ASSERT_MUTEX_OWNED(autoload_mutex);
     RUBY_ASSERT_CRITICAL_SECTION_ENTER();
 
     VALUE autoload_data_value = rb_hash_aref(autoload_features, feature);
@@ -2872,43 +2896,6 @@ autoload_feature_lookup_or_create(VALUE feature, struct autoload_data **autoload
     return autoload_data_value;
 }
 
-static VALUE
-autoload_synchronized(VALUE _arguments)
-{
-    struct autoload_arguments *arguments = (struct autoload_arguments *)_arguments;
-
-    rb_const_entry_t *constant_entry = rb_const_lookup(arguments->module, arguments->name);
-    if (constant_entry && !UNDEF_P(constant_entry->value)) {
-        return Qfalse;
-    }
-
-    // Reset any state associated with any previous constant:
-    const_set(arguments->module, arguments->name, Qundef);
-    constant_entry = rb_const_lookup(arguments->module, arguments->name);
-
-    // Ensure the string is uniqued since we use an identity lookup:
-    VALUE feature = rb_fstring(arguments->feature);
-
-    struct autoload_data *autoload_data;
-    VALUE autoload_data_value = autoload_feature_lookup_or_create(feature, &autoload_data);
-
-    {
-        struct autoload_const *autoload_const;
-        VALUE autoload_const_value = TypedData_Make_Struct(0, struct autoload_const, &autoload_const_type, autoload_const);
-        RB_OBJ_WRITE(autoload_const_value, &autoload_const->box_value, arguments->box_value);
-        RB_OBJ_WRITE(autoload_const_value, &autoload_const->module, arguments->module);
-        RB_OBJ_WRITE(autoload_const_value, &autoload_const->autoload_call_file, constant_entry->u.file);
-        autoload_const->name = arguments->name;
-        autoload_const->value = Qundef;
-        autoload_const->flag = CONST_PUBLIC;
-        RB_OBJ_WRITE(autoload_const_value, &autoload_const->autoload_data_value, autoload_data_value);
-        ccan_list_add_tail(&autoload_data->constants, &autoload_const->cnode);
-        RB_OBJ_WRITE(arguments->module, &constant_entry->u.autoload_const, autoload_const_value);
-    }
-
-    return Qtrue;
-}
-
 void
 rb_autoload_str(VALUE module, ID name, VALUE feature)
 {
@@ -2926,18 +2913,34 @@ rb_autoload_str(VALUE module, ID name, VALUE feature)
         rb_raise(rb_eArgError, "empty feature name");
     }
 
-    struct autoload_arguments arguments = {
-        .module = module,
-        .name = name,
-        .feature = feature,
-        .box_value = current_box_value,
-    };
-
-    VALUE result = rb_mutex_synchronize(autoload_mutex, autoload_synchronized, (VALUE)&arguments);
-
-    if (result == Qtrue) {
-        const_added(module, name);
+    rb_const_entry_t *constant_entry = rb_const_lookup(module, name);
+    if (constant_entry && !UNDEF_P(constant_entry->value)) {
+        return;
     }
+
+    // Reset any state associated with any previous constant:
+    const_set(module, name, Qundef);
+    constant_entry = rb_const_lookup(module, name);
+
+    // Ensure the string is uniqued since we use an identity lookup:
+    feature = rb_fstring(feature);
+
+    struct autoload_data *autoload_data;
+    VALUE autoload_data_value = autoload_feature_lookup_or_create(feature, &autoload_data);
+
+    struct autoload_const *autoload_const;
+    VALUE autoload_const_value = TypedData_Make_Struct(0, struct autoload_const, &autoload_const_type, autoload_const);
+    RB_OBJ_WRITE(autoload_const_value, &autoload_const->box_value, current_box_value);
+    RB_OBJ_WRITE(autoload_const_value, &autoload_const->module, module);
+    RB_OBJ_WRITE(autoload_const_value, &autoload_const->autoload_call_file, constant_entry->u.file);
+    autoload_const->name = name;
+    autoload_const->value = Qundef;
+    autoload_const->flag = CONST_PUBLIC;
+    RB_OBJ_WRITE(autoload_const_value, &autoload_const->autoload_data_value, autoload_data_value);
+    ccan_list_add_tail(&autoload_data->constants, &autoload_const->cnode);
+    RB_OBJ_WRITE(module, &constant_entry->u.autoload_const, autoload_const_value);
+
+    const_added(module, name);
 }
 
 static void
@@ -2985,6 +2988,17 @@ check_autoload_required(VALUE mod, ID id, const char **loadingpath)
 
     VALUE feature = autoload_data->feature;
 
+    loading = RSTRING_PTR(feature);
+
+    /*
+     * If the feature is not provided yet, autoload it.  Note that
+     * rb_feature_provided may switch threads, so whether somebody else is
+     * autoloading must be checked after this.
+     */
+    if (!rb_feature_provided(loading, &loading)) {
+        return autoload_const_value;
+    }
+
     /*
      * if somebody else is autoloading, we MUST wait for them, since
      * rb_provide_feature can provide a feature before autoload_const_set
@@ -2992,12 +3006,6 @@ check_autoload_required(VALUE mod, ID id, const char **loadingpath)
      * the other thread.
      */
     if (autoload_by_someone_else(autoload_data)) {
-        return autoload_const_value;
-    }
-
-    loading = RSTRING_PTR(feature);
-
-    if (!rb_feature_provided(loading, &loading)) {
         return autoload_const_value;
     }
 
@@ -3165,13 +3173,19 @@ autoload_load_needed(VALUE _arguments)
         return Qfalse;
     }
 
+    // Another thread must not create the mutex between the check and the creation:
+    RUBY_ASSERT_CRITICAL_SECTION_ENTER();
+
     if (NIL_P(autoload_data->mutex)) {
         RB_OBJ_WRITE(autoload_const->autoload_data_value, &autoload_data->mutex, rb_mutex_new());
         autoload_data->fork_gen = GET_VM()->fork_gen;
     }
     else if (rb_mutex_owned_p(autoload_data->mutex)) {
+        RUBY_ASSERT_CRITICAL_SECTION_LEAVE();
         return Qfalse;
     }
+
+    RUBY_ASSERT_CRITICAL_SECTION_LEAVE();
 
     arguments->mutex = autoload_data->mutex;
     arguments->autoload_const = autoload_const;
@@ -3213,7 +3227,7 @@ autoload_require_and_apply(VALUE receiver, VALUE _arguments)
 
     VALUE result = rb_funcall(receiver, rb_intern("require"), 1, arguments->autoload_data->feature);
     if (RTEST(result)) {
-        return rb_mutex_synchronize(autoload_mutex, autoload_apply_constants, _arguments);
+        return autoload_apply_constants(_arguments);
     }
     return result;
 }
@@ -3360,7 +3374,7 @@ rb_autoload_load(VALUE module, ID name)
     struct autoload_load_arguments arguments = {.module = module, .name = name, .mutex = Qnil};
 
     // Figure out whether we can autoload the named constant:
-    VALUE autoload_const_value = rb_mutex_synchronize(autoload_mutex, autoload_load_needed, (VALUE)&arguments);
+    VALUE autoload_const_value = autoload_load_needed((VALUE)&arguments);
 
     // This confirms whether autoloading is required or not:
     if (autoload_const_value == Qfalse) return autoload_const_value;
@@ -3416,18 +3430,21 @@ rb_const_warn_if_deprecated(const rb_const_entry_t *ce, VALUE klass, ID id)
     }
 }
 
+void
+rb_const_unshareable_error(VALUE klass, ID id, VALUE chain)
+{
+    rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain,
+            "can not access non-shareable objects in constant %"PRIsVALUE"::%"PRIsVALUE" of a class/module created by another Ractor.",
+            rb_class_path(klass), rb_id2str(id));
+}
+
 static VALUE
 rb_const_get_0(VALUE klass, ID id, int exclude, int recurse, int visibility)
 {
     VALUE found_in;
     VALUE c = rb_const_search(klass, id, exclude, recurse, visibility, &found_in);
     if (!UNDEF_P(c)) {
-        if (UNLIKELY(!rb_class_owned_p(found_in))) {
-            if (!rb_ractor_shareable_p(c)) {
-                rb_raise(rb_eRactorIsolationError, "can not access non-shareable objects in constant %"PRIsVALUE"::%"PRIsVALUE" of a class/module created by another Ractor.", rb_class_path(found_in), rb_id2str(id));
-            }
-        }
-        return c;
+        return c; // rb_const_search_from checked a foreign class's value
     }
     return rb_const_missing(klass, ID2SYM(id));
 }
@@ -3463,8 +3480,16 @@ rb_const_search_from(VALUE klass, ID id, int exclude, int recurse, int visibilit
                 GET_EC()->private_const_reference = tmp;
                 return Qundef;
             }
-            rb_const_warn_if_deprecated(ce, tmp, id);
             value = ce->value;
+            // before the warning, which may run Ruby: only this stack holds value until the owner has it
+            if (!UNDEF_P(value) && UNLIKELY(!rb_class_owned_p(tmp))) {
+                VALUE chain = Qnil;
+                if (!rb_class_field_shareable_p(tmp, value, &chain)) {
+                    rb_const_warn_if_deprecated(ce, tmp, id);
+                    rb_const_unshareable_error(tmp, id, chain);
+                }
+            }
+            rb_const_warn_if_deprecated(ce, tmp, id);
             if (UNDEF_P(value)) {
                 struct autoload_const *ac;
                 if (am == tmp) break;
@@ -3472,6 +3497,12 @@ rb_const_search_from(VALUE klass, ID id, int exclude, int recurse, int visibilit
                 ac = autoloading_const_entry(tmp, id);
                 if (ac) {
                     if (found_in) { *found_in = tmp; }
+                    if (UNLIKELY(!rb_class_owned_p(tmp))) {
+                        VALUE chain = Qnil;
+                        if (!rb_class_field_shareable_p(tmp, ac->value, &chain)) {
+                            rb_const_unshareable_error(tmp, id, chain);
+                        }
+                    }
                     return ac->value;
                 }
                 rb_autoload_load(tmp, id);
@@ -3659,7 +3690,7 @@ rb_const_remove(VALUE mod, ID id)
     }
 
     rb_const_warn_if_deprecated(ce, mod, id);
-    rb_clear_constant_cache_for_id(id);
+    rb_clear_constant_cache_for_id_in(id, mod);
 
     val = ce->value;
 
@@ -3947,7 +3978,7 @@ const_set(VALUE klass, ID id, VALUE val)
         if (!tbl) {
             tbl = rb_id_table_create(0);
             RCLASS_WRITE_CONST_TBL(klass, tbl, false);
-            rb_clear_constant_cache_for_id(id);
+            rb_clear_constant_cache_for_id_in(id, klass);
             ce = ZALLOC(rb_const_entry_t);
             rb_id_table_insert(tbl, id, (VALUE)ce);
             setup_const_entry(ce, klass, val, CONST_PUBLIC);
@@ -4040,7 +4071,7 @@ const_tbl_update(struct autoload_const *ac, int autoload_force, struct const_war
             VALUE autoload_const_value = autoload_const_value_for_named_constant(klass, id, &ac);
 
             if (!autoload_force && autoload_const_value) {
-                rb_clear_constant_cache_for_id(id);
+                rb_clear_constant_cache_for_id_in(id, klass);
 
                 RB_OBJ_WRITE(autoload_const_value, &ac->value, val);
                 RB_OBJ_WRITE(autoload_const_value, &ac->file, rb_source_location(&ac->line));
@@ -4064,12 +4095,12 @@ const_tbl_update(struct autoload_const *ac, int autoload_force, struct const_war
             warning->file = ce->u.file;
             warning->line = ce->line;
         }
-        rb_clear_constant_cache_for_id(id);
+        rb_clear_constant_cache_for_id_in(id, klass);
         setup_const_entry(ce, klass, val, visibility);
     }
     else {
         tbl = RCLASS_WRITABLE_CONST_TBL(klass);
-        rb_clear_constant_cache_for_id(id);
+        rb_clear_constant_cache_for_id_in(id, klass);
 
         ce = ZALLOC(rb_const_entry_t);
         rb_id_table_insert(tbl, id, (VALUE)ce);
@@ -4137,7 +4168,7 @@ set_const_visibility(VALUE mod, int argc, const VALUE *argv,
                     ac->flag |= flag;
                 }
             }
-            rb_clear_constant_cache_for_id(id);
+            rb_clear_constant_cache_for_id_in(id, mod);
         }
         else {
             undefined_constant(mod, ID2SYM(id));
@@ -4257,15 +4288,21 @@ cvar_front_klass(VALUE klass)
 }
 
 static void
+cvar_overtaken_check(VALUE front, VALUE target, ID id)
+{
+    if (front && target != front && original_module(front) != original_module(target)) {
+        rb_raise(rb_eRuntimeError,
+                 "class variable % "PRIsVALUE" of %"PRIsVALUE" is overtaken by %"PRIsVALUE"",
+                   ID2SYM(id), rb_class_name(original_module(front)),
+                   rb_class_name(original_module(target)));
+    }
+}
+
+// the clean-up after cvar_overtaken_check
+static void
 cvar_overtaken(VALUE front, VALUE target, ID id)
 {
     if (front && target != front) {
-        if (original_module(front) != original_module(target)) {
-            rb_raise(rb_eRuntimeError,
-                     "class variable % "PRIsVALUE" of %"PRIsVALUE" is overtaken by %"PRIsVALUE"",
-                       ID2SYM(id), rb_class_name(original_module(front)),
-                       rb_class_name(original_module(target)));
-        }
         if (BUILTIN_TYPE(front) == T_CLASS && rb_class_owned_p(front)) {
             // only clean-up, and reachable from reads: never write a foreign class
             rb_ivar_delete(front, id, Qundef);
@@ -4307,6 +4344,7 @@ rb_cvar_set(VALUE klass, ID id, VALUE val)
     tmp = klass;
     CVAR_LOOKUP(0, {if (!front) front = klass; target = klass;});
     if (target) {
+        cvar_overtaken_check(front, target, id);
         cvar_overtaken(front, target, id);
     }
     else {
@@ -4370,12 +4408,11 @@ rb_cvar_find(VALUE klass, ID id, VALUE *front)
         rb_name_err_raise("uninitialized class variable %1$s in %2$s",
                           klass, ID2SYM(id));
     }
+    cvar_overtaken_check(*front, target, id);
+    // before the clean-up in cvar_overtaken, which may GC: only this stack holds value until the owner has it
+    cvar_read_ractor_check(RB_TYPE_P(target, T_ICLASS) ? RBASIC(target)->klass : target, id, value);
     cvar_overtaken(*front, target, id);
-    if (RB_TYPE_P(target, T_ICLASS)) {
-        target = RBASIC(target)->klass;
-    }
-    cvar_read_ractor_check(target, id, value);
-    return (VALUE)value;
+    return value;
 }
 
 VALUE
@@ -4556,6 +4593,7 @@ rb_mod_remove_cvar(VALUE mod, VALUE name)
     cvar_set_ractor_check(mod, id);
     val = rb_ivar_delete(mod, id, Qundef);
     if (!UNDEF_P(val)) {
+        ruby_vm_global_cvar_state++;
         return (VALUE)val;
     }
     if (rb_cvar_defined(mod, id)) {
@@ -4629,7 +4667,7 @@ class_fields_ivar_set(VALUE klass, VALUE fields_obj, ID id, VALUE val, bool conc
 
         if (new_ivar) {
             RUBY_ASSERT(rb_shape_layout(next_shape_id) == SHAPE_ID_LAYOUT_ROBJECT);
-            RBASIC_SET_SHAPE_ID(fields_obj, next_shape_id);
+            RBASIC_SET_SHAPE_ID_ATOMIC(fields_obj, next_shape_id);
         }
     }
 
@@ -4678,7 +4716,7 @@ class_ivar_set(VALUE obj, ID id, VALUE val, bool *new_ivar)
     // TODO: What should we set as the T_CLASS shape_id?
     // In most case we can replicate the single `fields_obj` shape
     // but in namespaced case? Perhaps INVALID_SHAPE_ID?
-    RBASIC_SET_SHAPE_ID(obj, RBASIC_SHAPE_ID(new_fields_obj));
+    RBASIC_SET_SHAPE_ID_ATOMIC(obj, RBASIC_SHAPE_ID(new_fields_obj));
     return index;
 }
 

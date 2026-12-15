@@ -34,32 +34,19 @@
  *
  * @{
  */
-#define RUBY_EVENT_NONE      0x0000 /**< No events. */
-#define RUBY_EVENT_LINE      0x0001 /**< Encountered a new line. */
-#define RUBY_EVENT_CLASS     0x0002 /**< Encountered a new class. */
-#define RUBY_EVENT_END       0x0004 /**< Encountered an end of a class clause. */
-#define RUBY_EVENT_CALL      0x0008 /**< A method, written in Ruby, is called. */
-#define RUBY_EVENT_RETURN    0x0010 /**< Encountered a `return` statement. */
-#define RUBY_EVENT_C_CALL    0x0020 /**< A method, written in C, is called. */
-#define RUBY_EVENT_C_RETURN  0x0040 /**< Return from a method, written in C. */
-#define RUBY_EVENT_RAISE     0x0080 /**< Encountered a `raise` statement. */
-#define RUBY_EVENT_ALL       0x00ff /**< Bitmask of traditional events. */
-
-/** @} */
-
-/**
- * @name TracePoint extended events
- *
- * @{
- */
-#define RUBY_EVENT_B_CALL            0x0100 /**< Encountered an `yield` statement. */
-#define RUBY_EVENT_B_RETURN          0x0200 /**< Encountered a `next` statement. */
-#define RUBY_EVENT_THREAD_BEGIN      0x0400 /**< Encountered a new thread. */
-#define RUBY_EVENT_THREAD_END        0x0800 /**< Encountered an end of a thread. */
-#define RUBY_EVENT_FIBER_SWITCH      0x1000 /**< Encountered a `Fiber#yield`. */
-#define RUBY_EVENT_SCRIPT_COMPILED   0x2000 /**< Encountered an `eval`. */
-#define RUBY_EVENT_RESCUE            0x4000 /**< Encountered a `rescue` statement. */
-#define RUBY_EVENT_TRACEPOINT_ALL    0xffff /**< Bitmask of extended events. */
+#define RUBY_EVENT_NONE      0          /**< No events. */
+#define RUBY_EVENT_LINE      (1U <<  0) /**< Encountered a new line. */
+#define RUBY_EVENT_CLASS     (1U <<  1) /**< Encountered a new class. */
+#define RUBY_EVENT_END       (1U <<  2) /**< Encountered an end of a class clause. */
+#define RUBY_EVENT_CALL      (1U <<  3) /**< A method, written in Ruby, is called. */
+#define RUBY_EVENT_RETURN    (1U <<  4) /**< Encountered a `return` statement. */
+#define RUBY_EVENT_C_CALL    (1U <<  5) /**< A method, written in C, is called. */
+#define RUBY_EVENT_C_RETURN  (1U <<  6) /**< Return from a method, written in C. */
+#define RUBY_EVENT_RAISE     (1U << 16) /**< Encountered a `raise` statement. */
+/** Bitmask of traditional events. */
+#define RUBY_EVENT_ALL (RUBY_EVENT_LINE | RUBY_EVENT_CLASS | RUBY_EVENT_END | \
+                        RUBY_EVENT_CALL | RUBY_EVENT_RETURN | RUBY_EVENT_C_CALL | \
+                        RUBY_EVENT_C_RETURN | RUBY_EVENT_RAISE)
 
 /** @} */
 
@@ -74,7 +61,23 @@
  *
  * @{
  */
-#define RUBY_EVENT_RESERVED_FOR_INTERNAL_USE 0x030000 /**< Opaque bits. */
+#define RUBY_EVENT_RESERVED_FOR_INTERNAL_USE ((1U << 10) | (1U << 11)) /**< Opaque bits. */
+
+/** @} */
+
+/**
+ * @name TracePoint extended events
+ *
+ * @{
+ */
+#define RUBY_EVENT_B_CALL          (1U <<  8) /**< Encountered an `yield` statement. */
+#define RUBY_EVENT_B_RETURN        (1U <<  9) /**< Encountered a `next` statement. */
+#define RUBY_EVENT_RESCUE          (1U << 14) /**< Encountered a `rescue` statement. */
+#define RUBY_EVENT_THREAD_BEGIN    (1U << 17) /**< Encountered a new thread. */
+#define RUBY_EVENT_THREAD_END      (1U << 18) /**< Encountered an end of a thread. */
+#define RUBY_EVENT_FIBER_SWITCH    (1U << 19) /**< Encountered a `Fiber#yield`. */
+#define RUBY_EVENT_SCRIPT_COMPILED (1U << 20) /**< Encountered an `eval`. */
+#define RUBY_EVENT_TRACEPOINT_ALL  (((1U << 21) - 1) & ~RUBY_EVENT_RESERVED_FOR_INTERNAL_USE)
 
 /** @} */
 
@@ -87,18 +90,22 @@
  *
  * @{
  */
-#define RUBY_INTERNAL_EVENT_SWITCH          0x040000 /**< Thread switched. */
-#define RUBY_EVENT_SWITCH                   0x040000 /**< @old{RUBY_INTERNAL_EVENT_SWITCH} */
-                                         /* 0x080000 */
-#define RUBY_INTERNAL_EVENT_NEWOBJ          0x100000 /**< Object allocated. */
-#define RUBY_INTERNAL_EVENT_FREEOBJ         0x200000 /**< Object swept. */
-#define RUBY_INTERNAL_EVENT_GC_START        0x400000 /**< GC started. */
-#define RUBY_INTERNAL_EVENT_GC_END_MARK     0x800000 /**< GC ended mark phase. */
-#define RUBY_INTERNAL_EVENT_GC_END_SWEEP   0x1000000 /**< GC ended sweep phase. */
-#define RUBY_INTERNAL_EVENT_GC_ENTER       0x2000000 /**< `gc_enter()` is called. */
-#define RUBY_INTERNAL_EVENT_GC_EXIT        0x4000000 /**< `gc_exit()` is called. */
-#define RUBY_INTERNAL_EVENT_OBJSPACE_MASK  0x7f00000 /**< Bitmask of GC events. */
-#define RUBY_INTERNAL_EVENT_MASK          0xffff0000 /**< Bitmask of internal events. */
+#define RUBY_INTERNAL_EVENT_SWITCH        (1U << 21) /**< Thread switched. */
+#define RUBY_EVENT_SWITCH                 (1U << 21) /**< @old{RUBY_INTERNAL_EVENT_SWITCH} */
+#define RUBY_INTERNAL_EVENT_NEWOBJ        (1U << 22) /**< Object allocated. */
+#define RUBY_INTERNAL_EVENT_FREEOBJ       (1U << 23) /**< Object swept. */
+#define RUBY_INTERNAL_EVENT_GC_START      (1U << 24) /**< GC started. */
+#define RUBY_INTERNAL_EVENT_GC_END_MARK   (1U << 25) /**< GC ended mark phase. */
+#define RUBY_INTERNAL_EVENT_GC_END_SWEEP  (1U << 26) /**< GC ended sweep phase. */
+#define RUBY_INTERNAL_EVENT_GC_ENTER      (1U << 27) /**< `gc_enter()` is called. */
+#define RUBY_INTERNAL_EVENT_GC_EXIT       (1U << 28) /**< `gc_exit()` is called. */
+/** Bitmask of GC events. */
+#define RUBY_INTERNAL_EVENT_OBJSPACE_MASK \
+    (RUBY_INTERNAL_EVENT_NEWOBJ | RUBY_INTERNAL_EVENT_FREEOBJ | \
+     RUBY_INTERNAL_EVENT_GC_START | RUBY_INTERNAL_EVENT_GC_END_MARK | \
+     RUBY_INTERNAL_EVENT_GC_END_SWEEP | RUBY_INTERNAL_EVENT_GC_ENTER | \
+     RUBY_INTERNAL_EVENT_GC_EXIT)
+#define RUBY_INTERNAL_EVENT_MASK          (~0U << 21) /**< Bitmask of internal events. */
 
 /** @} */
 

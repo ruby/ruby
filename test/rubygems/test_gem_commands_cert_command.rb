@@ -12,6 +12,10 @@ if Gem.java_platform?
 end
 
 class TestGemCommandsCertCommand < Gem::TestCase
+  ML_DSA_TRUST_POLICY_NOTE = "INFO:  Installing gems signed with this key " \
+                             "under a trust policy (-P) needs RubyGems 4.1 " \
+                             "or later and OpenSSL 3.5 or later."
+
   def setup
     super
 
@@ -90,9 +94,84 @@ Added '/CN=alternate/DC=example'
   end
 
   def test_execute_build
+    omit_unless_support_ml_dsa_key
+    omit_unless_support_ml_dsa_cert
+
     passphrase = "Foo bar"
 
     @cmd.handle_options %W[--build nobody@example.com]
+
+    @build_ui = Gem::MockGemUi.new "#{passphrase}\n#{passphrase}"
+
+    use_ui @build_ui do
+      @cmd.execute
+    end
+
+    output = @build_ui.output.squeeze("\n").split "\n"
+
+    assert_equal "Passphrase for your Private Key:  ",
+                 output.shift
+    assert_equal "Please repeat the passphrase for your Private Key:  ",
+                 output.shift
+    assert_equal "Certificate: #{File.join @tempdir, "gem-public_cert.pem"}",
+                 output.shift
+    assert_equal "Private Key: #{File.join @tempdir, "gem-private_key.pem"}",
+                 output.shift
+
+    assert_equal "Don't forget to move the key file to somewhere private!",
+                 output.shift
+    assert_equal ML_DSA_TRUST_POLICY_NOTE, output.shift
+
+    assert_empty output
+    assert_empty @build_ui.error
+
+    assert_path_exist File.join(@tempdir, "gem-private_key.pem")
+
+    cert_path = File.join(@tempdir, "gem-public_cert.pem")
+    assert_path_exist cert_path
+    cert = OpenSSL::X509::Certificate.new(File.read(cert_path))
+    assert_equal "ML-DSA-65",
+                 Gem::PQCUtilities.key_algorithm_name(cert.public_key)
+  end
+
+  def test_execute_build_without_default_key_algorithm_support
+    passphrase = "Foo bar"
+
+    @cmd.handle_options %W[--build nobody@example.com]
+
+    @build_ui = Gem::MockGemUi.new "#{passphrase}\n#{passphrase}"
+
+    create_key = Gem::Security.method(:create_key)
+    unsupported = lambda do |algorithm|
+      raise Gem::Security::Exception, "#{algorithm} is unsupported." if
+        algorithm == Gem::Security::DEFAULT_KEY_ALGORITHM
+      create_key.call(algorithm)
+    end
+
+    Gem::Security.stub(:create_key, unsupported) do
+      use_ui @build_ui do
+        @cmd.execute
+      end
+    end
+
+    assert_equal "WARNING:  #{Gem::Security::DEFAULT_KEY_ALGORITHM} is " \
+                 "unsupported. Falling back to " \
+                 "#{Gem::Security::DEFAULT_FALLBACK_KEY_ALGORITHM}. " \
+                 "Use --key-algorithm to choose the algorithm.\n",
+                 @build_ui.error
+
+    assert_path_exist File.join(@tempdir, "gem-private_key.pem")
+
+    cert_path = File.join(@tempdir, "gem-public_cert.pem")
+    assert_path_exist cert_path
+    cert = OpenSSL::X509::Certificate.new(File.read(cert_path))
+    assert cert.public_key.is_a? OpenSSL::PKey::RSA
+  end
+
+  def test_execute_build_key_algorithm_rsa_key
+    passphrase = "Foo bar"
+
+    @cmd.handle_options %W[--build nobody@example.com --key-algorithm rsa]
 
     @build_ui = Gem::MockGemUi.new "#{passphrase}\n#{passphrase}"
 
@@ -118,7 +197,11 @@ Added '/CN=alternate/DC=example'
     assert_empty @build_ui.error
 
     assert_path_exist File.join(@tempdir, "gem-private_key.pem")
-    assert_path_exist File.join(@tempdir, "gem-public_cert.pem")
+
+    cert_path = File.join(@tempdir, "gem-public_cert.pem")
+    assert_path_exist cert_path
+    cert = OpenSSL::X509::Certificate.new(File.read(cert_path))
+    assert cert.public_key.is_a? OpenSSL::PKey::RSA
   end
 
   def test_execute_build_key_algorithm_ec_key
@@ -184,6 +267,7 @@ Added '/CN=alternate/DC=example'
 
     assert_equal "Don't forget to move the key file to somewhere private!",
                  output.shift
+    assert_equal ML_DSA_TRUST_POLICY_NOTE, output.shift
 
     assert_empty output
     assert_empty @build_ui.error
@@ -219,6 +303,28 @@ Added '/CN=alternate/DC=example'
     end
   end
 
+  def test_execute_build_key_algorithm_ml_dsa_65_key_without_cert_support
+    omit_unless_support_ml_dsa_key
+    omit_if_support_ml_dsa_cert
+
+    passphrase = "Foo bar"
+
+    @cmd.handle_options %W[--build nobody@example.com --key-algorithm ml-dsa-65]
+
+    @build_ui = Gem::MockGemUi.new "#{passphrase}\n#{passphrase}"
+
+    use_ui @build_ui do
+      e = assert_raise Gem::Security::Exception do
+        @cmd.execute
+      end
+
+      assert_match(/^certificate signing failed:/, e.message)
+    end
+
+    assert_path_not_exist File.join(@tempdir, "gem-private_key.pem")
+    assert_path_not_exist File.join(@tempdir, "gem-public_cert.pem")
+  end
+
   def test_execute_build_bad_email_address
     passphrase = "Foo bar"
     email = "nobody@"
@@ -245,6 +351,7 @@ Added '/CN=alternate/DC=example'
 
     @cmd.handle_options %W[
       --build nobody@example.com
+      --key-algorithm rsa
       --days 26
     ]
 

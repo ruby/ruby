@@ -217,7 +217,17 @@ vm_call0_body(rb_execution_context_t *ec, struct rb_calling_info *calling, const
                 *reg_cfp->sp++ = argv[i];
             }
 
-            if (ISEQ_BODY(def_iseq_ptr(vm_cc_cme(cc)->def))->param.flags.forwardable) {
+            const struct rb_iseq_constant_body *body = def_iseq_body(vm_cc_cme(cc)->def);
+            const struct rb_iseq_param_flags flags = iseq_param_flags(body);
+            // A simple ISEQ given exactly its lead parameters needs no argument setup.
+            // vm_callee_setup_arg() warns about an unused block, so leave that case to it.
+            if (simple_param_flags_p(flags) && calling->argc == iseq_param_lead_num(body) &&
+                !(vm_ci_flag(ci) & (VM_CALL_ARGS_SPLAT | VM_CALL_KW_SPLAT | VM_CALL_KWARG)) &&
+                !calling->kw_splat &&
+                (calling->block_handler == VM_BLOCK_HANDLER_NONE || flags.use_block)) {
+                vm_call_iseq_setup_2(ec, reg_cfp, calling, 0, iseq_param_size(body), body->local_table_size);
+            }
+            else if (flags.forwardable) {
                 vm_call_iseq_fwd_setup(ec, reg_cfp, calling);
             }
             else {
@@ -308,6 +318,9 @@ vm_call0_body(rb_execution_context_t *ec, struct rb_calling_info *calling, const
                                 vm_call_opt_struct_aset0(ec, calling, argv[0]),
                                 (void)0);
             goto success;
+          case OPTIMIZED_METHOD_TYPE_BLOCK_CALL:
+            // Only reachable when rb_block_param_proxy leaks, which has no frame to take the block from.
+            rb_vm_localjump_error("no block given (yield)", Qnil, 0);
           default:
             rb_bug("vm_call0: unsupported optimized method type (%d)", vm_cc_cme(cc)->def->body.optimized.type);
         }
@@ -1092,6 +1105,7 @@ rb_funcallv_scope(VALUE recv, ID mid, int argc, const VALUE *argv, call_type sco
     if (LIKELY(cc) &&
         LIKELY(rb_method_call_status(ec, vm_cc_cme(cc), scope, self) == MISSING_NONE)) {
         // fastpath
+        stack_check(ec);
         return vm_call0_cc(ec, recv, mid, argc, argv, cc, false);
     }
     else {
@@ -1255,17 +1269,9 @@ send_internal(int argc, const VALUE *argv, VALUE recv, call_type scope)
 {
     ID id;
     VALUE vid;
-    VALUE self;
     VALUE ret, vargv = 0;
     rb_execution_context_t *ec = GET_EC();
     int public = scope == CALL_PUBLIC || scope == CALL_PUBLIC_KW;
-
-    if (public) {
-        self = Qundef;
-    }
-    else {
-        self = RUBY_VM_PREVIOUS_CONTROL_FRAME(ec->cfp)->self;
-    }
 
     if (argc == 0) {
         rb_raise(rb_eArgError, "no method name given");
@@ -1304,7 +1310,7 @@ send_internal(int argc, const VALUE *argv, VALUE recv, call_type scope)
         argv++; argc--;
     }
     PASS_PASSED_BLOCK_HANDLER_EC(ec);
-    ret = rb_call0(ec, recv, id, argc, argv, scope, self);
+    ret = rb_call0(ec, recv, id, argc, argv, scope, Qundef);
     ALLOCV_END(vargv);
     return ret;
 }
@@ -1683,7 +1689,7 @@ rb_each(VALUE obj)
     return rb_call(obj, idEach, 0, 0, CALL_FCALL);
 }
 
-static VALUE eval_default_path = Qfalse;
+static VALUE eval_default_path;
 
 #define EVAL_LOCATION_MARK "eval at "
 #define EVAL_LOCATION_MARK_LEN (int)rb_strlen_lit(EVAL_LOCATION_MARK)
@@ -1698,10 +1704,6 @@ get_eval_default_path(void)
                                      location_path, location_lineno));
     }
 
-    if (!eval_default_path) {
-        eval_default_path = rb_fstring_lit("(eval)");
-        rb_vm_register_global_object(eval_default_path);
-    }
     return eval_default_path;
 }
 
@@ -1751,11 +1753,12 @@ pm_eval_make_iseq(VALUE src, VALUE fname, int line,
     pm_options_line_set(result.options, line);
     result.node.coverage_enabled = coverage_enabled;
 
-    // Count scopes, one for each parent iseq, plus one for our local scope.
+    // Count the scopes visible from this binding, including its local frame.
     // Also total the byte lengths of every local name so that they can all be
     // copied into a single buffer.
     int scopes_count = 0;
     size_t names_size = 0;
+    const VALUE *ep = vm_block_ep(base_block);
 
     do {
         scopes_count++;
@@ -1765,7 +1768,9 @@ pm_eval_make_iseq(VALUE src, VALUE fname, int line,
             ID local = ISEQ_BODY(iseq)->local_table[local_index];
             if (rb_is_local_id(local)) names_size += RSTRING_LEN(rb_id2str(local));
         }
-    } while ((iseq = ISEQ_BODY(iseq)->parent_iseq));
+        if (VM_ENV_LOCAL_P(ep)) break;
+        ep = VM_ENV_PREV_EP(ep);
+    } while ((iseq = ISEQ_PARENT(iseq)));
     pm_options_scopes_init(result.options, scopes_count + 1);
 
     // Walk over the scope tree, adding known locals at the correct depths. The
@@ -1830,7 +1835,7 @@ pm_eval_make_iseq(VALUE src, VALUE fname, int line,
         }
 
         pm_options_scope_forwarding_set(options_scope, forwarding);
-        iseq = ISEQ_BODY(iseq)->parent_iseq;
+        iseq = ISEQ_PARENT(iseq);
 
         /* We need to GC guard the iseq because the code above malloc memory
          * which could trigger a GC. Since we only use ISEQ_BODY, the compiler
@@ -1868,7 +1873,7 @@ pm_eval_make_iseq(VALUE src, VALUE fname, int line,
         int locals_count = ISEQ_BODY(iseq)->local_table_size;
         pm_index_lookup_table_init_heap(&parent_scope->index_lookup_table, (int) pm_parser_constants_size(result.parser));
         parent_scope->local_table_for_iseq_size = locals_count;
-        pm_constant_id_list_init(&parent_scope->locals);
+        pm_constant_id_list_init(result.arena, &parent_scope->locals, locals_count);
 
         for (int local_index = 0; local_index < locals_count; local_index++) {
             const pm_string_t *scope_local = pm_options_scope_local(options_scope, local_index);
@@ -1904,12 +1909,12 @@ pm_eval_make_iseq(VALUE src, VALUE fname, int line,
                 pm_index_lookup_table_insert(&parent_scope->index_lookup_table, constant_id, local_index);
             }
 
-            pm_constant_id_list_append(result.arena, &parent_scope->locals, constant_id);
+            parent_scope->locals.ids[local_index] = constant_id;
         }
 
         node->previous = parent_scope;
         node = parent_scope;
-        iseq = ISEQ_BODY(iseq)->parent_iseq;
+        iseq = ISEQ_PARENT(iseq);
     }
 
     if (names_buffer) SIZED_FREE_N(names_buffer, names_size);
@@ -2013,14 +2018,19 @@ eval_string_with_cref(VALUE self, VALUE src, rb_cref_t *cref, VALUE file, int li
         rb_raise(rb_eRuntimeError, "Can't eval on top of Fiber or Thread");
     }
 
+    // ZJIT needs to be notified about dynamic local variable access not
+    // known at compile-time this eval is an instance of. Usually dynamic
+    // access, like with Binding, escape the environment first, but eval
+    // does not and instead works by having the existing environment parent
+    // the dynamically created eval environment.
+    //   Induce an environment escape when using ZJIT for notification.
+    // TODO(alan): Add a VM_ENV_FLAG_DIRTY and remove this excess env escape.
+    if (rb_zjit_enabled_p) vm_make_env_object(ec, cfp);
+
     block.as.captured = *VM_CFP_TO_CAPTURED_BLOCK(cfp);
     block.as.captured.self = self;
     block.as.captured.code.iseq = CFP_ISEQ(cfp);
     block.type = block_type_iseq;
-
-    // EP is not escaped to the heap here, but captured and reused by another frame.
-    // ZJIT's locals are incompatible with it unlike YJIT's, so invalidate the ISEQ for ZJIT.
-    if (rb_zjit_enabled_p) rb_zjit_invalidate_no_ep_escape(CFP_ISEQ(cfp));
 
     iseq = eval_make_iseq(src, file, line, &block);
     if (!iseq) {
@@ -2964,6 +2974,9 @@ rb_current_ifunc(void)
 void
 Init_vm_eval(void)
 {
+    eval_default_path = rb_fstring_lit("(eval)");
+    rb_vm_register_global_object(eval_default_path);
+
     rb_define_global_function("eval", rb_f_eval, -1);
     rb_define_global_function("local_variables", rb_f_local_variables, 0);
     rb_define_global_function("iterator?", rb_f_iterator_p, 0);

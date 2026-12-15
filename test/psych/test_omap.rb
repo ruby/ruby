@@ -55,7 +55,7 @@ module Psych
 
     def test_load
       list = [["a", "b"], ["c", "d"]]
-      map = Psych.load(<<-eoyml)
+      map = Psych.load(<<-eoyml, permitted_classes: [Psych::Omap])
 --- !omap
 - a: b
 - c: d
@@ -66,12 +66,45 @@ module Psych
     # NOTE: This test will not work with Syck
     def test_load_shorthand
       list = [["a", "b"], ["c", "d"]]
-      map = Psych.load(<<-eoyml)
+      map = Psych.load(<<-eoyml, permitted_classes: [Psych::Omap])
 --- !!omap
 - a: b
 - c: d
       eoyml
       assert_equal list, map.to_a
+    end
+
+    def test_load_flow_pairs
+      map = Psych.load("--- !!omap [[a, b], [c, d]]", permitted_classes: [Psych::Omap])
+      assert_equal [%w{a b}, %w{c d}], map.to_a
+    end
+
+    def test_sequence_requires_permitted_class
+      yaml = "--- !!omap\n- a: b\n"
+      assert_raise(Psych::DisallowedClass) { Psych.safe_load(yaml) }
+      assert_raise(Psych::DisallowedClass) { Psych.load(yaml) }
+      assert_kind_of Psych::Omap, Psych.safe_load(yaml, permitted_classes: [Psych::Omap])
+      assert_kind_of Psych::Omap, Psych.unsafe_load(yaml)
+    end
+
+    def test_entry_must_be_a_single_pair
+      [
+        "--- !!omap [a]",
+        "--- !!omap [[]]",
+        "--- !!omap [[a]]",
+        "--- !!omap [[a, b, c]]",
+        "--- !!omap\n- {a: b, c: d}\n",
+      ].each do |yaml|
+        assert_raise(TypeError) { Psych.unsafe_load(yaml) }
+        assert_raise(TypeError) { Psych.safe_load(yaml, permitted_classes: [Psych::Omap]) }
+      end
+    end
+
+    def test_nested_single_element_entries_are_not_expanded
+      depth = 64
+      yaml = "--- " + ("!!omap [[" * depth) + "a" + ("]]" * depth) + "\n"
+      assert_raise(TypeError) { Psych.safe_load(yaml, permitted_classes: [Psych::Omap]) }
+      assert_raise(TypeError) { Psych.unsafe_load(yaml) }
     end
   end
 end

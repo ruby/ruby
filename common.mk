@@ -23,7 +23,7 @@ enable_shared = $(ENABLE_SHARED:no=)
 yes_git = $(HAVE_GIT:no=)
 no_git = $(HAVE_GIT:yes=)
 
-UNICODE_VERSION = 17.0.0
+UNICODE_VERSION = 18.0.0
 UNICODE_EMOJI_VERSION_0 = $(UNICODE_VERSION)///
 UNICODE_EMOJI_VERSION_1 = $(UNICODE_EMOJI_VERSION_0:.0///=)
 UNICODE_EMOJI_VERSION = $(UNICODE_EMOJI_VERSION_1:///=)
@@ -111,6 +111,7 @@ LIBPRISM_OBJS = \
 		prism/json.$(OBJEXT) \
 		prism/line_offset_list.$(OBJEXT) \
 		prism/list.$(OBJEXT) \
+		prism/memequal.$(OBJEXT) \
 		prism/memchr.$(OBJEXT) \
 		prism/node.$(OBJEXT) \
 		prism/options.$(OBJEXT) \
@@ -149,6 +150,7 @@ COMMONOBJS    = \
 		compile.$(OBJEXT) \
 		complex.$(OBJEXT) \
 		concurrent_set.$(OBJEXT) \
+		const_path.$(OBJEXT) \
 		cont.$(OBJEXT) \
 		debug.$(OBJEXT) \
 		debug_counter.$(OBJEXT) \
@@ -1153,6 +1155,7 @@ miniprelude.$(OBJEXT): {$(VPATH)}miniprelude.c
 compile.$(OBJEXT): {$(VPATH)}optunifs.inc
 
 win32/win32.$(OBJEXT): {$(VPATH)}win32/win32.c {$(VPATH)}win32/file.h \
+  {$(VPATH)}internal/file.h \
   {$(VPATH)}dln.h {$(VPATH)}dln_find.c {$(VPATH)}encindex.h \
   {$(VPATH)}internal.h {$(VPATH)}util.h $(RUBY_H_INCLUDES) \
   {$(VPATH)}vm.h $(PLATFORM_D)
@@ -2112,6 +2115,7 @@ help: PHONY
 
 $(CROSS_COMPILING:yes=)builtin.$(OBJEXT): {$(VPATH)}mini_builtin.c
 $(CROSS_COMPILING:yes=)builtin.$(OBJEXT): {$(VPATH)}miniprelude.c
+builtin.$(OBJEXT): {$(VPATH)}builtin_binary.rbbin
 
 !include $(srcdir)/prism/srcs.mk
 !include $(DEPENDENCIES_DIR)/depend

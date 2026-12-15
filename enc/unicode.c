@@ -87,18 +87,13 @@ typedef struct {
 } CaseUnfold_11_Type;
 
 typedef struct {
-  int n;
-  OnigCodePoint code[2];
-} CodePointList2;
-
-typedef struct {
   OnigCodePoint  from[2];
-  CodePointList2 to;
+  CodePointList3 to;
 } CaseUnfold_12_Type;
 
 typedef struct {
   OnigCodePoint  from[3];
-  CodePointList2 to;
+  CodePointList3 to;
 } CaseUnfold_13_Type;
 
 static inline int
@@ -457,8 +452,7 @@ onigenc_unicode_get_case_fold_codes_by_str(OnigEncoding enc,
 {
   int n, i, j, k, len;
   OnigCodePoint code, codes[3];
-  const CodePointList3 *to, *z3;
-  const CodePointList2 *z2;
+  const CodePointList3 *to, *z2, *z3;
 
   n = 0;
 

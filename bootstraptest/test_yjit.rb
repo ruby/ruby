@@ -2372,6 +2372,24 @@ assert_equal '[:B, [:B, :m]]', %q{
   ins.bar
 }
 
+# invokesuper in a method of BasicObject, which has no superclass
+assert_equal '[NoMethodError, NoMethodError]', %q{
+  class BasicObject
+    def no_super = super()
+    def no_super_in_block = [1].each { super() }
+  end
+
+  def test(name)
+    Object.new.send(name)
+  rescue NoMethodError => e
+    e.class
+  end
+
+  test(:no_super)
+  test(:no_super_in_block)
+  [test(:no_super), test(:no_super_in_block)]
+}
+
 # invokesuper changed ancestor
 assert_equal '[:A, [:M, :B]]', %q{
   class B
@@ -5707,4 +5725,30 @@ assert_equal "ok", %q{
   eval(source)
   many_locals
   "ok"
+}
+
+# regression test for loading locals in method with many locals
+# [Bug #22546]
+assert_equal "true", %q{
+  # Randomly pick a local count with the lower bound
+  # from the bug report and an arbitrary upperbound
+  # to limit test time.
+  LOCAL_COUNT = rand(0x1000..10_000)
+  range = (1..LOCAL_COUNT)
+  body = range.map { |n| "v#{n} = initial + #{n};" }.join
+  eval("def many_locals(initial)\n#{body}\n [v1, v#{LOCAL_COUNT}] end")
+
+  def test
+    many_locals(LOCAL_COUNT) == [LOCAL_COUNT + 1, LOCAL_COUNT + LOCAL_COUNT]
+  end
+  test
+}
+
+# regression test for loading a narrow memory operand at a large stack displacement on arm64
+# [Bug #22736]
+assert_equal ':sym', %q{
+  # The static Symbol guard reads the low byte of the receiver, which is
+  # more than 255 bytes above SP after pushing 32 values without saving SP.
+  eval("def deep_receiver(sym) = [#{'nil, ' * 32}sym.itself].last")
+  deep_receiver(:sym).inspect
 }

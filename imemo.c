@@ -9,6 +9,7 @@
 
 size_t rb_iseq_memsize(const rb_iseq_t *iseq);
 void rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool reference_updating);
+void rb_iseq_mark_and_move_ancestor(const struct rb_gc_mark_ctx *ctx, VALUE holder, rb_iseq_t **ptr, bool reference_updating);
 void rb_iseq_free(const rb_iseq_t *iseq);
 
 ID
@@ -54,6 +55,7 @@ rb_imemo_name(enum imemo_type type)
         IMEMO_NAME(fields);
         IMEMO_NAME(subclasses);
         IMEMO_NAME(cdhash);
+        IMEMO_NAME(once_storage);
 #undef IMEMO_NAME
     }
     rb_bug("unreachable");
@@ -149,6 +151,15 @@ rb_imemo_cdhash_new(size_t size, const struct st_hash_type *type)
     memo->tbl.num_entries = 0;
     st_init_existing_table_with_size(&memo->tbl, type, size);
     return (VALUE)memo;
+}
+
+VALUE
+rb_imemo_once_storage_new(void)
+{
+    struct rb_imemo_once_storage *once_storage = SHAREABLE_IMEMO_NEW(struct rb_imemo_once_storage, imemo_once_storage, 0);
+    *((VALUE *)&once_storage->value) = Qnil;
+    once_storage->running_thread = NULL;
+    return (VALUE)once_storage;
 }
 
 static VALUE
@@ -329,6 +340,8 @@ rb_imemo_memsize(VALUE obj)
         size += st_memsize(rb_imemo_cdhash_tbl(obj)) - sizeof(st_table);
 
         break;
+      case imemo_once_storage:
+        break;
       default:
         rb_bug("unreachable");
     }
@@ -451,17 +464,9 @@ rb_imemo_mark_and_move(const struct rb_gc_mark_ctx *ctx, VALUE obj, bool referen
       case imemo_cref: {
         rb_cref_t *cref = (rb_cref_t *)obj;
 
-        if (!rb_gc_checking_shareable_ctx(ctx)) {
-            // cref->klass_or_self can be unshareable, but no way to access it from other ractors
-            rb_gc_mark_and_move_ctx(ctx, &cref->klass_or_self);
-        }
-
+        rb_gc_mark_and_move_ctx(ctx, &cref->klass_or_self);
         rb_gc_mark_and_move_ptr_ctx(ctx, &cref->next);
-
-        // TODO: Ractor and refeinements are not resolved yet
-        if (!rb_gc_checking_shareable_ctx(ctx)) {
-            rb_gc_mark_and_move_ctx(ctx, &cref->refinements);
-        }
+        rb_gc_mark_and_move_ctx(ctx, &cref->refinements);
 
         break;
       }
@@ -477,7 +482,7 @@ rb_imemo_mark_and_move(const struct rb_gc_mark_ctx *ctx, VALUE obj, bool referen
                 rb_gc_mark_and_move_ctx(ctx, (VALUE *)&env->env[i]);
             }
 
-            rb_gc_mark_and_move_ptr_ctx(ctx, &env->iseq);
+            rb_iseq_mark_and_move_ancestor(ctx, obj, &env->iseq, reference_updating);
 
             if (VM_ENV_LOCAL_P(env->ep) && VM_ENV_BOXED_P(env->ep)) {
                 const rb_box_t *box = VM_ENV_BOX(env->ep);
@@ -603,6 +608,9 @@ rb_imemo_mark_and_move(const struct rb_gc_mark_ctx *ctx, VALUE obj, bool referen
         }
         break;
       }
+      case imemo_once_storage:
+        rb_gc_mark_and_move_ctx(ctx, (VALUE *)&((struct rb_imemo_once_storage *)obj)->value);
+        break;
       default:
         rb_bug("unreachable");
     }
@@ -718,6 +726,10 @@ rb_imemo_free(VALUE obj)
       case imemo_cdhash:
         st_free_embedded_table(rb_imemo_cdhash_tbl(obj));
         RB_DEBUG_COUNTER_INC(obj_imemo_cdhash);
+
+        break;
+      case imemo_once_storage:
+        RB_DEBUG_COUNTER_INC(obj_imemo_once_storage);
 
         break;
       default:

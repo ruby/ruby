@@ -351,6 +351,13 @@ class TestClass < Test::Unit::TestCase
   def test_invalid_return_from_class_definition
     assert_syntax_error("class C; return; end", /Invalid return/)
     assert_syntax_error("class << Object; return; end", /Invalid return/)
+    assert_syntax_error("module M; return; end", /Invalid return/)
+    assert_syntax_error("class C; def f; end; return; end", /Invalid return/)
+    assert_syntax_error("class << Object; def f; end; return; end", /Invalid return/)
+    assert_syntax_error("module M; def f; end; return; end", /Invalid return/)
+    assert_syntax_error("class C; def self.f; end; return; end", /Invalid return/)
+    assert_syntax_error("class << Object; def self.f; end; return; end", /Invalid return/)
+    assert_syntax_error("module M; def self.f; end; return; end", /Invalid return/)
   end
 
   def test_invalid_yield_from_class_definition
@@ -579,6 +586,43 @@ class TestClass < Test::Unit::TestCase
     assert_empty(clone.singleton_class.instance_methods(false))
     assert_empty(o.singleton_class.singleton_class.instance_methods(false))
     assert_empty(clone.singleton_class.singleton_class.instance_methods(false))
+  end
+
+  def test_clone_singleton_class_with_prepended_module
+    # [Bug #22612]
+    mod = Module.new do
+      def foo = [:mod, super]
+      def bar = [:mod, super]
+    end
+    klass = Class.new do
+      def foo = :klass
+      def bar = :klass
+    end
+
+    o = klass.new
+    o.singleton_class.prepend(mod)
+    def o.foo; [:singleton, self]; end
+    clone = o.clone
+
+    # The clone has its own copy of the prepended chain
+    # and does not run methods of the original's singleton class.
+    clone_singleton = clone.singleton_class
+    assert_equal([mod, clone_singleton, klass], clone_singleton.ancestors.first(3))
+    assert_equal([:mod, [:singleton, clone]], clone.foo)
+    assert_equal([:mod, [:singleton, o]], o.foo)
+    assert_equal([:mod, :klass], clone.bar)
+
+    def o.bar; :original_only; end
+    assert_equal([:mod, :original_only], o.bar)
+    assert_equal([:mod, :klass], clone.bar)
+
+    # Same for singleton classes of classes
+    klass.singleton_class.prepend(mod)
+    def klass.foo; [:singleton, self]; end
+    klass_clone = klass.clone
+    assert_equal([:mod, [:singleton, klass_clone]], klass_clone.foo)
+    def klass.foo; :original_only; end
+    assert_equal([:mod, [:singleton, klass_clone]], klass_clone.foo)
   end
 
   def test_clone_when_singleton_class_of_singleton_class_exists

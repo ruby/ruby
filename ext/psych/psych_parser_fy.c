@@ -333,6 +333,7 @@ static VALUE parse_body(VALUE ptr)
     } else {
         StringValue(yaml);
         yaml = transcode_string(yaml);
+        yaml = rb_str_new_frozen(yaml);
         if (fy_parser_set_string(parser->fyp,
                     RSTRING_PTR(yaml), (size_t)RSTRING_LEN(yaml)) != 0) {
             rb_raise(rb_eRuntimeError, "could not set libfyaml input");

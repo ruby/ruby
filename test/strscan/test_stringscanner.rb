@@ -320,6 +320,39 @@ module StringScannerTests
     assert_equal("b", scanner.scan(b).encode(Encoding::UTF_8))
   end
 
+  def test_scan_at_non_character_boundary_utf8
+    omit("not supported on TruffleRuby") if RUBY_ENGINE == "truffleruby"
+
+    # GH-237: Accepted only for backward compatibility. We want to
+    # return nil like other encodings in the future.
+    scanner = create_string_scanner("あ")
+    scanner.get_byte # in the middle of "あ"
+    assert_equal("\x81\x82".b, scanner.scan(/.+/).b)
+  end
+
+  def test_scan_at_non_character_boundary_broken
+    scanner = create_string_scanner("/\xFF".dup.force_encoding(Encoding::Shift_JIS))
+    scanner.pos = 1 # "\xFF" isn't a character
+    assert_raise(ArgumentError) {scanner.scan(/./)}
+    assert_raise(ArgumentError) {scanner.scan_until(/./)}
+  end
+
+  def test_scan_at_non_character_boundary_incompatible_regexp
+    scanner = create_string_scanner("ab".encode(Encoding::UTF_16BE))
+    scanner.pos = 1 # in the middle of "a"
+    assert_raise(Encoding::CompatibilityError) {scanner.scan(/./)}
+    assert_raise(Encoding::CompatibilityError) {scanner.scan_until(/./)}
+  end
+
+  def test_scan_at_non_character_boundary_incompatible_string
+    omit("not supported on TruffleRuby") if RUBY_ENGINE == "truffleruby"
+
+    scanner = create_string_scanner("ab".encode(Encoding::UTF_16BE))
+    scanner.pos = 1 # in the middle of "a"
+    assert_raise(Encoding::CompatibilityError) {scanner.scan("b")}
+    assert_raise(Encoding::CompatibilityError) {scanner.scan_until("b")}
+  end
+
   def test_scan_string
     s = create_string_scanner("stra strb\0strc")
     assert_equal('str', s.scan('str'))
@@ -960,6 +993,20 @@ module StringScannerTests
     assert_equal(8, s.pos)
     assert_equal("Baz", s.search_full("az", true, true))
     assert_equal(11, s.pos)
+  end
+
+  def test_string_pattern_in_the_middle_of_character
+    # "\x83\x5C" is one character in Shift_JIS and its second byte is "\\".
+    str = "a\x83\x5Cb\\c\x83\x5C".dup.force_encoding("Shift_JIS")
+    s = create_string_scanner(str)
+    assert_equal(5, s.exist?("\\"))
+    assert_equal(str.byteslice(0, 5), s.check_until("\\"))
+    assert_equal(5, s.search_full("\\", false, false))
+    assert_equal(5, s.skip_until("\\"))
+    assert_equal(5, s.pos)
+    assert_nil(s.exist?("\\"))
+    assert_nil(s.scan_until("\\"))
+    assert_equal(5, s.pos)
   end
 
   def test_peek

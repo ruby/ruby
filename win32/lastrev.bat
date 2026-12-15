@@ -8,15 +8,19 @@ if not defined gitdir (set "gitdir=.")
 set "head=HEAD"
 set "width=10"
 set "date_type=cd"
+set "limit=20"
+set "prefix=RUBY"
 goto :optloop
 
 :usage
     for %%I in (
         "usage: %progname% [options] [working-directory [head]]"
         "options:"
-        "  -g, --git=git-command         specify the git command[%git%]"
-        "  -d, --date=author|committer   specify date type"
-        "  -w, --width=width             abbreviation width [default=%width%]"
+        "  -g, --git=git-command         specify the git command (%git%)"
+        "  -d, --date=author|committer   specify date type (committer)"
+        "  -w, --width=width             abbreviation width (%width%)"
+        "  -l, --limit=NUM               limit branch name length (%limit%)"
+        "  -p, --prefix=PREFIX           use PREFIX as the symbol prefix (%prefix%)"
     ) do echo.%%~I
     exit %1
 :die
@@ -24,7 +28,7 @@ goto :optloop
     call :usage 1 1>&2
 
 :optloop
-set "opt=%1"
+set "opt=%~1"
 if not defined opt (goto :optend)
 if not "%opt:~0,1%" == "-" (goto :optend)
 if "%opt%" == "--" (shift /1 & goto :optend)
@@ -40,17 +44,19 @@ if "%opt%" == "--" (shift /1 & goto :optend)
             if not defined optarg (
                 call :die "Missing argument for %opt%"
             )
+            set "optarg=%~1"
             if "%optarg:~0,1%" == "-" (set optarg=) else (shift)
-            goto :eachopt
         :have_optarg
             if "%opt%" == "-g" (set "opt=--git" & goto :eachopt)
             if "%opt%" == "-d" (set "opt=--date" & goto :eachopt)
             if "%opt%" == "-w" (set "opt=--width" & goto :eachopt)
+            if "%opt%" == "-l" (set "opt=--limit" & goto :eachopt)
+            if "%opt%" == "-p" (set "opt=--prefix" & goto :eachopt)
             if "%opt%" == "-h" (set "opt=--help" & goto :eachopt)
             call :die "Unknown option %opt"
         ::-
     :eachopt
-    if defined optarg goto :havearg
+    if defined optarg (for %%I in ("%optarg%") do (set "optarg=%%~I") & goto :havearg)
         set "optarg=%1"
         if "%optarg:~0,1%" == "-" (set "optarg=") else (shift)
     :havearg
@@ -67,6 +73,14 @@ if "%opt%" == "--" (shift /1 & goto :optend)
         set /a "width=%optarg%"
         goto :optloop
     )
+    if "%opt%" == "--limit" (
+        set /a "limit=%optarg%"
+        goto :optloop
+    )
+    if "%opt%" == "--prefix" (
+        set "prefix=%optarg%"
+        goto :optloop
+    )
     if "%opt%" == "--debug" (
         set "PROMPT=$E[94m+$E[m$S"
         echo on
@@ -81,8 +95,8 @@ if "%opt%" == "--" (shift /1 & goto :optend)
 
 if not defined git goto :EOF
 
-if not "%1" == "" (set "gitdir=%1")
-if not "%2" == "" (set "head=%2")
+if not "%1" == "" (set "gitdir=%~1")
+if not "%2" == "" (set "head=%~2")
 
 set TZ=UTC
 
@@ -92,8 +106,19 @@ set TZ=UTC
 if not defined branch (
    set "branch=%head%"
 )
+(for /f "usebackq" %%I in (
+    `%git% -C "%gitdir%" log -1 --no-show-signature "--format=%%<(%limit%,trunc)%%S" "%branch%"`
+) do set branch=%%I) 2> nul
+if not defined branch (
+   set "branch=%head%"
+)
 
-for /f "usebackq tokens=1-6" %%A in (
+(for /f "usebackq tokens=*" %%I in (
+    `%git% -C "%gitdir%" log -1 --no-show-signature "--format=%%s" "%head%@{upstream}..%head%"`
+) do set "title=%%I") 2> nul
+if defined title (set title=%title:"=\"%)
+
+(for /f "usebackq tokens=1-6" %%A in (
     `%git% -C "%gitdir%" log -1 --no-show-signature "--abbrev=%width%" ^
      "--date=format-local:%%FT%%TZ %%Y %%m %%d" "--format=%%h %%H %%%date_type%" "%head%" --`
 ) do (
@@ -103,16 +128,17 @@ for /f "usebackq tokens=1-6" %%A in (
     set yy=%%D
     set /a mm=1%%E %% 100
     set /a dd=1%%F %% 100
-)
+)) 2> nul
 
 if "%rev%" == "" goto :EOF
 
-echo #define RUBY_REVISION "%rev%"
-echo #define RUBY_FULL_REVISION "%full%"
-echo #define RUBY_BRANCH_NAME "%branch%"
-echo #define RUBY_RELEASE_DATETIME "%dt%"
-echo #define RUBY_RELEASE_YEAR %yy%
-echo #define RUBY_RELEASE_MONTH %mm%
-echo #define RUBY_RELEASE_DAY %dd%
+echo #define %prefix%_REVISION "%rev%"
+echo #define %prefix%_FULL_REVISION "%full%"
+echo #define %prefix%_BRANCH_NAME "%branch%"
+if defined title echo #define %prefix%_LAST_COMMIT_TITLE "%title%\n"
+echo #define %prefix%_RELEASE_DATETIME "%dt%"
+echo #define %prefix%_RELEASE_YEAR %yy%
+echo #define %prefix%_RELEASE_MONTH %mm%
+echo #define %prefix%_RELEASE_DAY %dd%
 
 @endlocal

@@ -6,15 +6,15 @@ use std::mem::take;
 use std::rc::Rc;
 use crate::bitset::BitSet;
 use crate::perf;
-use crate::cruby::{IseqPtr, RUBY_OFFSET_CFP_ISEQ, RUBY_OFFSET_CFP_JIT_RETURN, RUBY_OFFSET_CFP_PC, RUBY_OFFSET_CFP_SP, SIZEOF_VALUE_I32, VALUE, vm_stack_canary, zjit_jit_frame, local_size_and_idx_to_ep_offset};
-use crate::asm::LabelName;
+use crate::cruby::{IseqPtr, RUBY_OFFSET_CFP_SP, SIZEOF_VALUE_I32, VALUE, vm_stack_canary, zjit_jit_frame};
 use crate::hir::{Invariant, SideExitReason};
 use crate::hir;
 use crate::options::{TraceExits, get_option};
 use crate::payload::IseqVersionRef;
+use crate::jit_frame::PendingJITFrame;
 use crate::stats::{exit_counter_ptr, exit_counter_ptr_for_opcode, side_exit_counter, CompileError};
 use crate::virtualmem::CodePtr;
-use crate::asm::{CodeBlock, Label};
+use crate::asm::{CodeBlock, Label, LabelName};
 use crate::state::{ZJITState, rb_zjit_record_exit_stack};
 use crate::cast::IntoUsize;
 
@@ -629,15 +629,21 @@ pub enum BlockHandler {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SideExit {
     pub pc: Opnd,
-    pub stack: Vec<Opnd>,
-    pub locals: Vec<Opnd>,
+    pub vm_stack_size: usize,
     pub iseq: IseqPtr,
-    /// Stack map for older inlined frames that are not written directly by this
-    /// side exit. The current frame's stack and locals are still handled by
-    /// `stack` and `locals` above.
-    pub stack_map: Option<StackMap>,
+    /// Stack map for the top-most frame and any inlined frames below.
+    pub stack_map: SideExitStackMap,
     /// If set, the side exit will invalidate the compiled ISEQ for recompilation.
     pub recompile: Option<SideExitRecompile>,
+}
+
+/// A version of [StackMap] that instead uses [PendingJITFrame] to delay allocating an address for the
+/// `JITFrame` until after side-exit deduplication.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct SideExitStackMap {
+    pub stack: Vec<StackMapEntry>,
+    pub frame_depth: usize,
+    pub jit_frame: PendingJITFrame,
 }
 
 /// Metadata for the recompile callback on side exit.
@@ -946,8 +952,10 @@ pub enum Insn {
     /// distance from it in turn.
     ///
     /// Zero-width whenever there is already enough room, which is the common
-    /// case.
-    PatchPointPad,
+    /// case. The label is this patch point's side exit, which decides whether
+    /// it can share the preceding patch point's address instead; see
+    /// [`patch_point_shares_address`].
+    PatchPointPad(Label),
 
     /// Space reserved at a boundary that a preceding PatchPoint's invalidation
     /// jump must not cross: the start of a non-entry block, the start of a side
@@ -994,13 +1002,10 @@ macro_rules! target_for_each_operand_impl {
     ($self:expr, $visit_one:ident, $visit_many:ident, $reborrow:ident) => {
         match $self {
             Target::SideExit(data) => {
-                visit_many!(data.exit.stack);
-                visit_many!(data.exit.locals);
-                if let Some(StackMap { stack, .. }) = $reborrow!(data.exit.stack_map) {
-                    for entry in stack {
-                        if let StackMapEntry::Opnd(opnd) = entry {
-                            visit_one!(opnd);
-                        }
+                let SideExitStackMap { stack, .. } = $reborrow!(data.exit.stack_map);
+                for entry in stack {
+                    if let StackMapEntry::Opnd(opnd) = entry {
+                        visit_one!(opnd);
                     }
                 }
             }
@@ -1050,7 +1055,7 @@ macro_rules! for_each_operand_impl {
             Insn::Breakpoint | Insn::Abort |
             Insn::Comment(_) |
             Insn::CPop { .. } |
-            Insn::PatchPointPad |
+            Insn::PatchPointPad(_) |
             Insn::PosMarker(_) |
             Insn::PosMarkerAtBlockEnd(_) => {},
 
@@ -1241,7 +1246,7 @@ impl Insn {
             Insn::Not { .. } => "Not",
             Insn::Or { .. } => "Or",
             Insn::PatchPoint(..) => "PatchPoint",
-            Insn::PatchPointPad => "PatchPointPad",
+            Insn::PatchPointPad(_) => "PatchPointPad",
             Insn::PosMarker(_) => "PosMarker",
             Insn::PosMarkerAtBlockEnd(_) => "PosMarkerAtBlockEnd",
             Insn::RShift { .. } => "RShift",
@@ -1778,7 +1783,8 @@ impl StackState {
 }
 
 /// Stack map to materialize Ruby stack slots from JIT-kept values.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+/// Friend to keep in sync: [SideExitStackMap].
+#[derive(Clone, Debug)]
 pub struct StackMap {
     /// Ruby stack slots to reconstruct if this frame is materialized.
     stack: Vec<StackMapEntry>,
@@ -1798,6 +1804,7 @@ impl StackMap {
 
 /// Entry in a JITFrame stack map. These are opcodes for zjit_materialize_frames(),
 /// which walks them in order moving a write cursor down the VM stack.
+// TODO(alan): In documentation pass, centralize the mapping for these with corresponding C tag macros.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum StackMapEntry {
     /// Immediate Ruby VALUE or VReg to materialize.
@@ -1809,6 +1816,14 @@ pub enum StackMapEntry {
     /// the first entry by gen_prepare_non_leaf_call(); see
     /// [crate::jit_frame::StackMapWriter::base_ptr].
     BasePtr { slot_index: u32, stack_size: u32 },
+    /// Move the write cursor past the frame's env data (me/cref, specval, flags),
+    /// which already lives in VM stack memory, and start the frame's locals area.
+    SkipVmEnvData,
+    /// Boundary between two control frames that one stack map describes, emitted
+    /// by `build_stack_map()` between an inlined callee and its caller. Moves the
+    /// cursor past the callee's receiver slot if `receiver`, and resets the cursor
+    /// to be not in the locals area. An inlined block has no receiver slot.
+    PrevFrame { receiver: bool },
 }
 
 /// Initial capacity for asm.insns vector
@@ -2690,6 +2705,8 @@ impl Assembler
                                 StackMapEntry::Opnd(Opnd::UImm(value)) => writer.imm(VALUE(value.to_usize())),
                                 StackMapEntry::Skip(size) => writer.skip(size),
                                 StackMapEntry::BasePtr { slot_index, stack_size } => writer.base_ptr(slot_index, stack_size),
+                                StackMapEntry::SkipVmEnvData => writer.skip_vm_env_data(),
+                                StackMapEntry::PrevFrame { receiver } => writer.prev_frame(receiver),
                                 StackMapEntry::Opnd(Opnd::VReg { idx: vreg, .. }) => {
                                     let vreg_stack_index = match intervals[vreg].assigned.get().expect("StackMap VReg should have an allocation") {
                                         Allocation::Reg(_) => {
@@ -2808,10 +2825,16 @@ impl Assembler
                             new_ids.push(None);
                         }
                     } else {
-                        if call_result_live {
+                        // When no pop writes C_RET, the result can be moved after the pops directly.
+                        let result_reg = if survivor_regs.contains(&C_RET_OPND) {
+                            Opnd::Reg(SCRATCH_REG)
+                        } else {
+                            C_RET_OPND
+                        };
+                        if call_result_live && result_reg != C_RET_OPND {
                             // Save CCall result to scratch immediately, before pops
                             // can clobber either C_RET or the output register.
-                            new_insns.push(Insn::Mov { dest: Opnd::Reg(SCRATCH_REG), src: C_RET_OPND });
+                            new_insns.push(Insn::Mov { dest: result_reg, src: C_RET_OPND });
                             new_ids.push(None);
                         }
 
@@ -2828,7 +2851,7 @@ impl Assembler
                         if call_result_live {
                             // Move result from scratch to output AFTER all pops.
                             let out = Self::rewritten_opnd(out, intervals, alloc_regs);
-                            new_insns.push(Insn::Mov { dest: out, src: Opnd::Reg(SCRATCH_REG) });
+                            new_insns.push(Insn::Mov { dest: out, src: result_reg });
                             new_ids.push(None);
                         }
                     }
@@ -2860,11 +2883,7 @@ impl Assembler
         let Target::SideExit(data) = target else {
             return 0;
         };
-        let Some(StackMap { stack, .. }) = &data.exit.stack_map else {
-            return 0;
-        };
-
-        stack.iter().filter(|entry| match entry {
+        data.exit.stack_map.stack.iter().filter(|entry| match entry {
             StackMapEntry::Opnd(Opnd::Value(value)) => !value.special_const_p(),
             StackMapEntry::Opnd(Opnd::UImm(value)) => !VALUE(*value as usize).special_const_p(),
             StackMapEntry::Opnd(Opnd::VReg { idx, .. }) => {
@@ -2948,15 +2967,7 @@ impl Assembler
         #[cfg(feature = "disasm")]
         let start_addr = cb.get_write_ptr();
         let alloc_regs = Self::get_alloc_regs();
-        let had_dropped_bytes = cb.has_dropped_bytes();
-        let ret = self.compile_with_regs(cb, alloc_regs).inspect_err(|err| {
-            // If we use too much memory to compile the Assembler, it would set cb.dropped_bytes = true.
-            // To avoid failing future compilation by cb.has_dropped_bytes(), attempt to reset dropped_bytes with
-            // the current zjit_alloc_bytes() which may be decreased after self is dropped in compile_with_regs().
-            if *err == CompileError::OutOfMemory && !had_dropped_bytes {
-                cb.update_dropped_bytes();
-            }
-        });
+        let ret = self.compile_with_regs(cb, alloc_regs);
 
         #[cfg(feature = "disasm")]
         if let Some(dump_disasm) = crate::options::get_option_ref!(dump_disasm).filter(|_| ret.is_ok()) {
@@ -3001,10 +3012,9 @@ impl Assembler
             asm.stack_state.stack_map_index_for_spill(stack_idx, frame_depth)
         }
 
-        fn compile_exit_stack_map(asm: &mut Assembler, stack_map: &StackMap) {
-            let StackMap { stack, jit_frame, frame_depth } = stack_map;
-            let jit_frame = *jit_frame;
-            let mut writer = unsafe { &*jit_frame }.stack_map_writer();
+        fn compile_exit_stack_map(asm: &mut Assembler, stack_map: &SideExitStackMap) {
+            let SideExitStackMap { stack, frame_depth, jit_frame } = stack_map;
+            let mut writer = jit_frame.stack_map_writer();
 
             let mut capture_idx = 0;
             for stack_entry in stack.iter() {
@@ -3016,6 +3026,11 @@ impl Assembler
                         }
                     }
                     StackMapEntry::Skip(size) => writer.skip(size),
+                    StackMapEntry::BasePtr { .. } => {
+                        unreachable!("no BasePtr stackmap code in side-exit for now");
+                    }
+                    StackMapEntry::SkipVmEnvData => writer.skip_vm_env_data(),
+                    StackMapEntry::PrevFrame { receiver } => writer.prev_frame(receiver),
                     StackMapEntry::Opnd(Opnd::Mem(Mem { base: MemBase::Stack { stack_idx, .. }, disp, .. })) => {
                         assert_eq!(disp, 0, "StackMap stack slot should not have a displacement");
                         writer.vreg(asm.stack_state.stack_map_index_for_spill(stack_idx.to_usize(), *frame_depth));
@@ -3023,10 +3038,10 @@ impl Assembler
                     StackMapEntry::Opnd(opnd @ Opnd::Reg(_)) => {
                         writer.vreg(capture_stack_map_opnd(asm, opnd, &mut capture_idx, *frame_depth));
                     }
-                    _ => unreachable!("unexpected entry in SideExit StackMap: {stack_entry:?}"),
+                    StackMapEntry::Opnd(_) => unreachable!("unexpected entry in SideExit StackMap: {stack_entry:?}"),
                 }
             }
-            unsafe { &mut *jit_frame.cast_mut() }.set_stack_map(writer);
+            let jit_frame = jit_frame.alloc(writer);
 
             assert!(capture_idx <= asm.stack_state.num_side_exit_stack_map_slots);
             asm_comment!(asm, "install side-exit JITFrame for caller depth {}", frame_depth);
@@ -3034,43 +3049,20 @@ impl Assembler
             asm.store(jit_frame_slot, Opnd::const_ptr(jit_frame));
         }
 
-        /// Restore VM state (cfp->pc, cfp->sp, stack, locals) for the side exit.
+        /// Restore VM state for the side exit.
         fn compile_exit_save_state(asm: &mut Assembler, exit: &SideExit) {
-            let SideExit { pc, stack, locals, iseq, stack_map, .. } = exit;
+            let SideExit { vm_stack_size, stack_map, .. } = exit;
 
             // Side exit blocks are not part of the CFG at the moment,
             // so we need to manually ensure that patchpoints get padded
             // so that nobody stomps on us
             asm.boundary_pad();
 
-            asm_comment!(asm, "save cfp->pc");
-            asm.store(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_PC), *pc);
-
+            // TODO(alan): Use the stack map to handle cfp->sp
             asm_comment!(asm, "save cfp->sp");
-            asm.lea_into(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SP), Opnd::mem(64, SP, stack.len() as i32 * SIZEOF_VALUE_I32));
+            asm.lea_into(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SP), Opnd::mem(64, SP, *vm_stack_size as i32 * SIZEOF_VALUE_I32));
 
-            asm_comment!(asm, "save cfp->iseq");
-            asm.store(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_ISEQ), VALUE::from(*iseq).into());
-
-            // cfp->block_code and cfp->jit_return are cleared by the materialize_exit trampoline
-
-            if !stack.is_empty() {
-                asm_comment!(asm, "write stack slots: {}", join_opnds(&stack, ", "));
-                for (idx, &opnd) in stack.iter().enumerate() {
-                    asm.store(Opnd::mem(64, SP, idx as i32 * SIZEOF_VALUE_I32), opnd);
-                }
-            }
-
-            if !locals.is_empty() {
-                asm_comment!(asm, "write locals: {}", join_opnds(&locals, ", "));
-                for (idx, &opnd) in locals.iter().enumerate() {
-                    asm.store(Opnd::mem(64, SP, (-local_size_and_idx_to_ep_offset(locals.len(), idx) - 1) * SIZEOF_VALUE_I32), opnd);
-                }
-            }
-
-            if let Some(stack_map) = stack_map {
-                compile_exit_stack_map(asm, stack_map);
-            }
+            compile_exit_stack_map(asm, stack_map);
         }
 
         /// Tear down the JIT frame and return to the interpreter.
@@ -3098,13 +3090,6 @@ impl Assembler
             // ccall doesn't clobber caller-saved registers
             // holding stack/local operands.
             compile_exit_save_state(asm, exit);
-            if trace_reason.is_some() || exit.recompile.is_some() {
-                // Clear cfp->jit_return to prepare for a C call. Normally, cfp->jit_return
-                // is cleared by the materialize_exit trampoline, but if we're about to
-                // make a C call, we need to clear any stale JITFrame.
-                asm_comment!(asm, "clear cfp->jit_return");
-                asm.store(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_JIT_RETURN), 0.into());
-            }
             if let Some(reason) = trace_reason {
                 // Leak a CString with the reason so it's available at runtime
                 let reason_cstr = std::ffi::CString::new(reason.to_string())
@@ -3465,6 +3450,29 @@ impl Assembler
 
         live_in
     }
+}
+
+/// A patch point that a backend has emitted.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct PatchPointSite {
+    /// Where invalidation writes its jump.
+    pub pos: usize,
+    /// Where that jump goes.
+    pub side_exit: Label,
+}
+
+/// Whether a patch point at `write_pos` can share the address of
+/// `last_patch_point` instead of being padded away from it. That's safe when
+/// both have the same side exit, since invalidating either one writes the same
+/// jump there. Consecutive HIR PatchPoints often have the same FrameState, and
+/// so the same side exit.
+///
+/// Side exits only compare equal when `compile_exits` gives both patch points
+/// the same label. With `--zjit-stats`, in test builds, or when
+/// `--zjit-trace-exits` traces the exit, each patch point gets its own counted
+/// exit, so none of them share an address.
+pub fn patch_point_shares_address(last_patch_point: Option<PatchPointSite>, write_pos: usize, side_exit: Label) -> bool {
+    last_patch_point == Some(PatchPointSite { pos: write_pos, side_exit })
 }
 
 /// Return a result of fmt::Display for Assembler without escape sequence
@@ -4127,7 +4135,7 @@ impl Assembler {
 
     #[must_use]
     pub fn load_sext(&mut self, opnd: Opnd) -> Opnd {
-        let out = self.new_vreg(Opnd::match_num_bits(&[opnd]));
+        let out = self.new_vreg(64);
         self.push_insn(Insn::LoadSExt { opnd, out });
         out
     }
@@ -4162,8 +4170,8 @@ impl Assembler {
         self.push_insn(Insn::PatchPoint(Box::new(PatchPointData { target, invariant, version })));
     }
 
-    pub fn patch_point_pad(&mut self) {
-        self.push_insn(Insn::PatchPointPad);
+    pub fn patch_point_pad(&mut self, side_exit: Label) {
+        self.push_insn(Insn::PatchPointPad(side_exit));
     }
 
     pub fn boundary_pad(&mut self) {
@@ -4273,32 +4281,35 @@ impl Assembler {
     }
 
     /// This is used for trampolines that don't allow scratch registers.
-    /// Linearizes all blocks into a single giant block.
-    pub fn resolve_parallel_mov_pass(self) -> Assembler {
-        let mut asm_local = Assembler::new_with_asm_without_blocks(&self);
+    /// Works on each block in place. The caller is responsible for calling
+    /// [`Self::linearize`] afterwards.
+    pub fn resolve_parallel_mov_pass(&mut self) {
+        for block in self.basic_blocks.iter_mut() {
+            // Rebuild the block without redundant moves
+            let insns = take(&mut block.insns);
+            block.insn_ids.clear();
 
-        // Create one giant block to linearize everything into
-        asm_local.new_block_without_id("linearized");
-
-        // Get linearized instructions with branch parameters expanded into ParallelMov
-        let linearized_insns = self.linearize_instructions();
-
-        // TODO: Aaron, this could be better. We don't need to do this, FIXME
-        // Process each linearized instruction
-        for insn in linearized_insns {
-            match insn {
-                Insn::Mov { dest, src } => {
-                    if src != dest {
-                        asm_local.push_insn(insn);
-                    }
-                },
-                _ => {
-                    asm_local.push_insn(insn);
+            for insn in insns {
+                match insn {
+                    Insn::Mov { dest, src } if src == dest => {}
+                    _ => block.push_insn(insn),
                 }
             }
         }
+    }
 
-        asm_local
+    /// Linearize all blocks into a single giant block
+    pub fn linearize(self) -> Assembler {
+        let mut asm = Assembler::new_with_asm_without_blocks(&self);
+
+        // Create one giant block to linearize everything into
+        asm.new_block_without_id("linearized");
+
+        for insn in self.linearize_instructions() {
+            asm.push_insn(insn);
+        }
+
+        asm
     }
 }
 
@@ -5319,5 +5330,57 @@ mod tests {
             }
         });
         assert!(has_stack_opnd, "v0 should be rewritten to a Stack memory operand");
+    }
+
+    #[test]
+    fn test_compile_exits_deduplicates_side_exits_that_restore_the_same_state() {
+        use crate::backend::current::ALLOC_REGS;
+        use crate::cruby::rb_iseq_pc_at_idx;
+        use crate::cruby::test_utils::{compile_to_iseq, with_rubyvm};
+
+        let iseq = compile_to_iseq("nil");
+
+        let (num_side_exits, num_jit_frames) = with_rubyvm(|| {
+            crate::options::rb_zjit_prepare_options(); // Allow `get_option!` in Assembler.
+            let mut asm = Assembler::new();
+            let bb0 = asm.new_block(hir::BlockId(0), true, 0);
+            asm.set_current_block(bb0);
+
+            let side_exit_at = |insn_idx: u32| {
+                let pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
+                Target::SideExit(Box::new(SideExitTarget {
+                    reason: SideExitReason::Interrupt,
+                    exit: SideExit {
+                        pc: Opnd::const_ptr(pc),
+                        iseq,
+                        vm_stack_size: 0,
+                        stack_map: SideExitStackMap {
+                            stack: vec![],
+                            frame_depth: 0,
+                            jit_frame: PendingJITFrame::new_iseq(pc, iseq),
+                        },
+                        recompile: None,
+                    },
+                }))
+            };
+
+            // The first two side exits restore the same state, so they share exit code. The third
+            // one restores a different PC, so it needs exit code of its own.
+            let opnd = Opnd::Reg(ALLOC_REGS[0]);
+            asm.push_insn(Insn::Joz(opnd, side_exit_at(0)));
+            asm.push_insn(Insn::Joz(opnd, side_exit_at(0)));
+            asm.push_insn(Insn::Joz(opnd, side_exit_at(1)));
+
+            let jit_frames_before = ZJITState::get_jit_frames().len();
+            let num_side_exits = asm.compile_exits().iter().filter(|insn| {
+                matches!(insn, Insn::Label(Target::Label(label)) if asm.label_names[label.0] == LabelName::Static("side_exit"))
+            }).count();
+
+            (num_side_exits, ZJITState::get_jit_frames().len() - jit_frames_before)
+        });
+
+        assert_eq!(2, num_side_exits);
+        // Only a side exit whose code gets compiled allocates a JITFrame.
+        assert_eq!(2, num_jit_frames);
     }
 }

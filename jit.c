@@ -72,7 +72,7 @@ const shape_id_t rb_invalid_shape_id = INVALID_SHAPE_ID;
 unsigned int
 rb_iseq_encoded_size(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->iseq_size;
+    return iseq_body_iseq_size(ISEQ_BODY(iseq));
 }
 
 // Get the PC for a given index in an iseq
@@ -80,7 +80,7 @@ VALUE *
 rb_iseq_pc_at_idx(const rb_iseq_t *iseq, uint32_t insn_idx)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
-    RUBY_ASSERT_ALWAYS(insn_idx < ISEQ_BODY(iseq)->iseq_size);
+    RUBY_ASSERT_ALWAYS(insn_idx < iseq_body_iseq_size(ISEQ_BODY(iseq)));
     VALUE *encoded = ISEQ_BODY(iseq)->iseq_encoded;
     VALUE *pc = &encoded[insn_idx];
     return pc;
@@ -249,14 +249,14 @@ rb_jit_iseq_builtin_attrs(const rb_iseq_t *iseq)
 void
 rb_jit_iseq_mark_ep_escape_recorded(const rb_iseq_t *iseq)
 {
-    rbimpl_atomic_store(&ISEQ_BODY(iseq)->jit_ep_escape_recorded, 1, RBIMPL_ATOMIC_RELAXED);
+    rbimpl_atomic_or(&ISEQ_BODY(iseq)->jit_flags, ISEQ_JIT_EP_ESCAPE_RECORDED, RBIMPL_ATOMIC_RELAXED);
 }
 
 // Whether an EP escape of this iseq has been reported to the enabled JIT.
 bool
 rb_jit_iseq_ep_escape_recorded_p(const rb_iseq_t *iseq)
 {
-    return rbimpl_atomic_load(&ISEQ_BODY(iseq)->jit_ep_escape_recorded, RBIMPL_ATOMIC_RELAXED) != 0;
+    return rbimpl_atomic_load(&ISEQ_BODY(iseq)->jit_flags, RBIMPL_ATOMIC_RELAXED) & ISEQ_JIT_EP_ESCAPE_RECORDED;
 }
 
 int
@@ -280,13 +280,13 @@ rb_get_def_iseq_ptr(rb_method_definition_t *def)
 const rb_iseq_t *
 rb_get_iseq_body_local_iseq(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->local_iseq;
+    return ISEQ_LOCAL(iseq);
 }
 
 const rb_iseq_t *
 rb_get_iseq_body_parent_iseq(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->parent_iseq;
+    return ISEQ_PARENT(iseq);
 }
 
 unsigned int
@@ -316,108 +316,127 @@ rb_get_iseq_body_type(const rb_iseq_t *iseq)
 bool
 rb_get_iseq_flags_has_lead(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_lead;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_lead;
 }
 
 bool
 rb_get_iseq_flags_has_opt(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_opt;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_opt;
 }
 
 bool
 rb_get_iseq_flags_has_kw(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_kw;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_kw;
 }
 
 bool
 rb_get_iseq_flags_has_post(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_post;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_post;
 }
 
 bool
 rb_get_iseq_flags_has_kwrest(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_kwrest;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_kwrest;
 }
 
 bool
 rb_get_iseq_flags_anon_kwrest(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.anon_kwrest;
+    return iseq_param_flags(ISEQ_BODY(iseq)).anon_kwrest;
 }
 
 bool
 rb_get_iseq_flags_has_rest(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_rest;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_rest;
 }
 
 bool
 rb_get_iseq_flags_ruby2_keywords(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.ruby2_keywords;
+    return iseq_param_flags(ISEQ_BODY(iseq)).ruby2_keywords;
 }
 
 bool
 rb_get_iseq_flags_has_block(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.has_block;
+    return iseq_param_flags(ISEQ_BODY(iseq)).has_block;
 }
 
 bool
 rb_get_iseq_flags_ambiguous_param0(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.ambiguous_param0;
+    return iseq_param_flags(ISEQ_BODY(iseq)).ambiguous_param0;
 }
 
 bool
 rb_get_iseq_flags_accepts_no_kwarg(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.accepts_no_kwarg;
+    return iseq_param_flags(ISEQ_BODY(iseq)).accepts_no_kwarg;
 }
 
 bool
 rb_get_iseq_flags_forwardable(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.flags.forwardable;
+    return iseq_param_flags(ISEQ_BODY(iseq)).forwardable;
 }
 
-// This is defined only as a named struct inside rb_iseq_constant_body.
-// By giving it a separate typedef, we make it nameable by rust-bindgen.
-// Bindgen's temp/anon name isn't guaranteed stable.
-typedef struct rb_iseq_param_keyword rb_iseq_param_keyword_struct;
-
-const rb_iseq_param_keyword_struct *
-rb_get_iseq_body_param_keyword(const rb_iseq_t *iseq)
+int
+rb_get_iseq_body_param_kw_num(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.keyword;
+    return iseq_param_kw_num(ISEQ_BODY(iseq));
+}
+
+int
+rb_get_iseq_body_param_kw_required_num(const rb_iseq_t *iseq)
+{
+    return iseq_param_kw_required_num(ISEQ_BODY(iseq));
+}
+
+int
+rb_get_iseq_body_param_kw_bits_start(const rb_iseq_t *iseq)
+{
+    return iseq_param_kw_bits_start(ISEQ_BODY(iseq));
+}
+
+const VALUE *
+rb_get_iseq_body_param_kw_default_values(const rb_iseq_t *iseq)
+{
+    return iseq_param_kw_default_values(ISEQ_BODY(iseq));
+}
+
+const ID *
+rb_get_iseq_body_param_keyword_table(const rb_iseq_t *iseq)
+{
+    return iseq_param_keyword_table(ISEQ_BODY(iseq));
 }
 
 unsigned
 rb_get_iseq_body_param_size(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.size;
+    return iseq_param_size(ISEQ_BODY(iseq));
 }
 
 int
 rb_get_iseq_body_param_lead_num(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.lead_num;
+    return iseq_param_lead_num(ISEQ_BODY(iseq));
 }
 
 int
 rb_get_iseq_body_param_opt_num(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.opt_num;
+    return iseq_param_opt_num(ISEQ_BODY(iseq));
 }
 
 const VALUE *
 rb_get_iseq_body_param_opt_table(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->param.opt_table;
+    return iseq_param_opt_table(ISEQ_BODY(iseq));
 }
 
 struct rb_control_frame_struct *
@@ -602,6 +621,18 @@ rb_jit_constcache_shareable(const struct iseq_inline_constant_cache_entry *ice)
     return (ice->flags & IMEMO_CONST_CACHE_SHAREABLE) != 0;
 }
 
+ID
+rb_jit_const_path_aref(rb_const_path_t const_path, size_t index)
+{
+    return const_path_aref(const_path, index);
+}
+
+bool
+rb_jit_const_path_absolute_p(rb_const_path_t const_path)
+{
+    return const_path_absolute_p(const_path);
+}
+
 // Acquire the VM lock and then signal all other Ruby threads (ractors) to
 // contend for the VM lock, putting them to sleep. ZJIT and YJIT use this to
 // evict threads running inside generated code so among other things, it can
@@ -619,6 +650,22 @@ void
 rb_jit_vm_unlock(unsigned int *recursive_lock_level, const char *file, int line)
 {
     rb_vm_lock_leave(recursive_lock_level, file, line);
+}
+
+// Acquire the VM lock without stopping other Ractors. Enough to read or update JIT
+// bookkeeping guarded by the VM lock; call rb_vm_barrier() before patching code.
+// Release with rb_jit_vm_unlock().
+void
+rb_jit_vm_lock(unsigned int *recursive_lock_level, const char *file, int line)
+{
+    rb_vm_lock_enter(recursive_lock_level, file, line);
+}
+
+// make_singleton_class() reads this without a lock, so it must only be written under a VM barrier.
+void
+rb_jit_class_set_singleton_class_tracked(VALUE klass, bool tracked)
+{
+    RCLASS_EXT_PRIME(klass)->jit_singleton_class_tracked = tracked;
 }
 
 void *
@@ -678,7 +725,9 @@ for_each_iseq_i(void *vstart, void *vend, size_t stride, void *data)
         void *ptr = rb_asan_poisoned_object_p(v);
         rb_asan_unpoison_object(v, false);
 
-        if (rb_obj_is_iseq(v)) {
+        // A failed ibf load can leave an iseq without a body, and one still being
+        // built has no JIT state to visit.
+        if (rb_obj_is_iseq(v) && ISEQ_EXECUTABLE_P(v)) {
             rb_iseq_t *iseq = (rb_iseq_t *)v;
             callback_data->callback(iseq, callback_data->data);
         }
@@ -733,29 +782,38 @@ rb_jit_align_ptr(uint8_t *ptr, uint32_t multiple)
 }
 #endif
 
-// Address space reservation. Memory pages are mapped on an as needed basis.
-// See the Rust mm module for details.
+// Address space reservation. Memory pages are mapped on an as-needed basis.
+// See virtualmem.rs for details.
 uint8_t *
 rb_jit_reserve_addr_space(uint32_t mem_size)
 {
 #ifdef JIT_PROBE_NEAR_TEXT
+    // Probe for an address range close to this function to improve
+    // odds of being in-range for a short call instruction.
     uint8_t *const cfunc_sample_addr = (void *)(uintptr_t)&rb_jit_reserve_addr_space;
-    // 64MiB: balancing space probed and time spent probing.
+    uint8_t *req_addr = ((uintptr_t)cfunc_sample_addr > mem_size)
+        ? (cfunc_sample_addr - mem_size)
+        : cfunc_sample_addr;
+# if defined(__aarch64__) || defined(_M_ARM64)
+    // On AArch64, aim for the +/-128MiB range of BL.
+    const uintptr_t probe_stride = 2 * 1024 * 1024;
+    const int max_probe_trials = 32;
+# else
+    // On x86-64, aim for the +/-2GiB range of near CALL,
+    // balancing space probed and time spent probing.
     const uintptr_t probe_stride = 64 * 1024 * 1024;
     // Related to the stride. Any successful trial will be within INT32_MAX
     // range with slack for the binary size.
     const int max_probe_trials = 30;
+# endif
 #endif
 #ifndef _WIN32
-    uint8_t *mem_block;
+    uint8_t *mem_block = MAP_FAILED;
 
     // On Linux
     #if defined(MAP_FIXED_NOREPLACE) && defined(_SC_PAGESIZE)
         uint32_t const page_size = (uint32_t)sysconf(_SC_PAGESIZE);
 
-        // Probe for addresses close to this function using MAP_FIXED_NOREPLACE
-        // to improve odds of being in range for 32-bit relative call instructions.
-        uint8_t *req_addr = cfunc_sample_addr;
         for (int i = 0; i < max_probe_trials; i++) {
             // The address space on x86-64/A64 Linux tends to look like:
             //
@@ -770,6 +828,9 @@ rb_jit_reserve_addr_space(uint32_t mem_size)
             // We always probe downwards from one of the program text areas
             // to avoid getting in the way of the stack's downwards growth.
             // If we happen to start from the main text, we also avoid the heap.
+            if ((uintptr_t)req_addr <= probe_stride) {
+                break;
+            }
             req_addr -= probe_stride;
             req_addr = rb_jit_align_ptr(req_addr, page_size);
 
@@ -833,8 +894,10 @@ rb_jit_reserve_addr_space(uint32_t mem_size)
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     uint8_t *mem_block = NULL;
-    uint8_t *req_addr = cfunc_sample_addr;
     for (int i = 0; i < max_probe_trials; i++) {
+        if ((uintptr_t)req_addr <= probe_stride) {
+            break;
+        }
         req_addr -= probe_stride;
         req_addr = rb_jit_align_ptr(req_addr, si.dwAllocationGranularity);
         mem_block = VirtualAlloc(req_addr, mem_size, MEM_RESERVE, PAGE_NOACCESS);
@@ -1030,12 +1093,6 @@ rb_yarv_str_eql_internal(VALUE str1, VALUE str2)
     return rb_str_eql_internal(str1, str2);
 }
 
-VALUE
-rb_jit_str_simple_append(VALUE str1, VALUE str2)
-{
-    return rb_str_cat(str1, RSTRING_PTR(str2), RSTRING_LEN(str2));
-}
-
 void rb_jit_str_concat_codepoint(VALUE str, VALUE codepoint);
 const void *rb_jit_io_buffer_readable_ptr(VALUE self, size_t offset, size_t length);
 
@@ -1043,4 +1100,34 @@ attr_index_t
 rb_jit_shape_capacity(shape_id_t shape_id)
 {
     return RSHAPE_CAPACITY(shape_id);
+}
+
+// Whether a frozen object's ivar layout (shape, field indices, embeddedness) can no longer
+// change. Freezing rules out ivar writes, so for objects other than T_OBJECT the only
+// remaining transition is adding an object_id, which is harmless unless the shape goes complex.
+bool
+rb_jit_frozen_obj_ivar_layout_stable_p(VALUE obj)
+{
+    if (RB_SPECIAL_CONST_P(obj)) return false;
+    RUBY_ASSERT(OBJ_FROZEN(obj));
+
+    switch (BUILTIN_TYPE(obj)) {
+      case T_OBJECT:
+        // Adding an object_id can unembed a full slot, and GC compaction can re-embed
+        // or resize an object, so the layout of a frozen T_OBJECT can still change.
+        return false;
+      case T_CLASS:
+      case T_MODULE:
+        // class_object_id stores the id in the RClass, not in a field.
+        return true;
+      default:
+        break;
+    }
+
+    shape_id_t shape_id = RBASIC_SHAPE_ID(obj);
+    if (rb_shape_has_object_id(shape_id)) return true;
+    if (rb_shape_complex_p(shape_id)) return false;
+    // Only an existing child is guaranteed: creating one later can fail when the shape
+    // tree is full, making the shape complex.
+    return rb_shape_object_id_child_exists_p(shape_id);
 }

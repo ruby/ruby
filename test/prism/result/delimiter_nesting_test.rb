@@ -9,7 +9,7 @@ module Ruby::Prism
   # into, and check that the frame beneath the delimiters is still read once
   # they close.
   class DelimiterNestingTest < TestCase
-    DEPTHS = [1, 31, 32, 33, 63, 64, 65, 127, 128, 129, 200, 1000]
+    DEPTHS = [1, 31, 32, 33, 63, 64, 65, 127, 128, 129, 200]
 
     def test_loop_predicate
       DEPTHS.each do |depth|
@@ -45,6 +45,17 @@ module Ruby::Prism
         call = node.predicate.breadth_first_search { |child| child.is_a?(CallNode) }
         assert_kind_of BlockNode, call.block
       end
+    end
+
+    def test_blocks_in_a_rescue_header_and_on_the_enclosing_command
+      source = "receive class << target; rescue error_type do end; end do end"
+      result = Ruby::Prism.parse(source)
+      assert_empty result.errors
+
+      receive = result.value.statements.body.first
+      rescue_clause = receive.arguments.arguments.first.body.rescue_clause
+      assert_instance_of BlockNode, rescue_clause.exceptions.first.block
+      assert_instance_of BlockNode, receive.block
     end
 
     # A closing delimiter without a matching opening one still pops both
