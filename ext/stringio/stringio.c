@@ -862,10 +862,12 @@ strio_get_lineno(VALUE self)
 static VALUE
 strio_set_lineno(VALUE self, VALUE lineno)
 {
-    /* Check the frozen state before the conversion, as IO does. */
-    StringIO(self);
+    /* Check the frozen state and readability before the conversion, as
+     * IO does. */
+    readable(self);
     rb_len_t n = NUM2LEN(lineno);
-    StringIO(self)->lineno = n;
+    /* The conversion above may reopen this stream. */
+    readable(self)->lineno = n;
     return lineno;
 }
 
@@ -2756,8 +2758,12 @@ strio_set_encoding(int argc, VALUE *argv, VALUE self)
     struct StringIO *ptr;
     VALUE ext_enc, int_enc, opt;
 
-    /* Check the frozen state before the conversions, as IO does. */
+    /* Check the frozen and closed state before the conversions, as IO
+     * does. */
     StringIO(self);
+    if (CLOSED(self)) {
+	rb_raise(rb_eIOError, "closed stream");
+    }
     argc = rb_scan_args(argc, argv, "11:", &ext_enc, &int_enc, &opt);
 
     if (NIL_P(ext_enc)) {
@@ -2776,6 +2782,9 @@ strio_set_encoding(int argc, VALUE *argv, VALUE self)
     }
     /* The conversions above may reopen this stream. */
     ptr = StringIO(self);
+    if (CLOSED(self)) {
+	rb_raise(rb_eIOError, "closed stream");
+    }
     ptr->enc = enc;
     if (!NIL_P(ptr->string) && WRITABLE(self) && !str_chilled_p(ptr->string)) {
 	rb_enc_associate(ptr->string, enc);

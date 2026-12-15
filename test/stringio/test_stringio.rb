@@ -677,6 +677,26 @@ class TestStringIO < Test::Unit::TestCase
     assert_raise(TypeError) {stringio.truncate(Object.new)}
   end
 
+  def test_lineno_closed
+    stringio = StringIO.new("abc")
+    stringio.close
+    assert_raise(IOError) {stringio.lineno = 1}
+    assert_equal(0, stringio.lineno)
+  end
+
+  def test_lineno_write_only
+    stringio = StringIO.new("abc", "w")
+    assert_raise(IOError) {stringio.lineno = 1}
+    assert_equal(0, stringio.lineno)
+  end
+
+  def test_set_encoding_closed
+    stringio = StringIO.new("abc")
+    stringio.close
+    assert_raise(IOError) {stringio.set_encoding("EUC-JP")}
+    assert_equal(Encoding::UTF_8, stringio.external_encoding)
+  end
+
   def test_lineno_check_frozen_before_conversion
     stringio = StringIO.new("abc").freeze
     assert_raise(FrozenError) {stringio.lineno = Object.new}
@@ -1802,6 +1822,16 @@ class TestStringIO < Test::Unit::TestCase
     arg.define_singleton_method(:to_str) {stringio.reopen(target); "US-ASCII"}
     stringio.set_encoding(arg)
     assert_equal(Encoding::US_ASCII, target.external_encoding)
+  end
+
+  def test_reopen_to_closed_during_set_encoding_conversion
+    stringio = StringIO.new("hello")
+    target = StringIO.new("world")
+    target.close
+    arg = Object.new
+    arg.define_singleton_method(:to_str) {stringio.reopen(target); "EUC-JP"}
+    assert_raise(IOError) {stringio.set_encoding(arg)}
+    assert_equal(Encoding::UTF_8, target.external_encoding)
   end
 
   def test_set_encoding_check_frozen_before_conversion
