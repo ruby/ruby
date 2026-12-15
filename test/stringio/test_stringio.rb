@@ -670,6 +670,24 @@ class TestStringIO < Test::Unit::TestCase
     assert_raise(TypeError) {stringio.seek(0, :UNKNOWN)}
   end
 
+  def test_convert_integer_argument_before_frozen_check
+    stringio = StringIO.new("abc").freeze
+    assert_raise(TypeError) {stringio.pos = Object.new}
+    assert_raise(TypeError) {stringio.seek(Object.new)}
+    assert_raise(TypeError) {stringio.truncate(Object.new)}
+  end
+
+  def test_lineno_check_frozen_before_conversion
+    stringio = StringIO.new("abc").freeze
+    assert_raise(FrozenError) {stringio.lineno = Object.new}
+  end
+
+  def test_truncate_convert_argument_before_writable_check
+    stringio = StringIO.new("abc")
+    stringio.close
+    assert_raise(TypeError) {stringio.truncate(Object.new)}
+  end
+
   def test_seek_closed_after_whence_conversion
     stringio = StringIO.new("1234")
     stringio.close
@@ -1549,6 +1567,10 @@ class TestStringIO < Test::Unit::TestCase
       ->(stringio, arg) {stringio.read(5, arg)},
       ->(stringio, arg) {stringio.pread(5, arg)},
       ->(stringio, arg) {stringio.pread(5, 0, arg)},
+      ->(stringio, arg) {stringio.pos = arg},
+      ->(stringio, arg) {stringio.seek(arg)},
+      ->(stringio, arg) {stringio.lineno = arg},
+      ->(stringio, arg) {stringio.truncate(arg)},
     ]
     ops.each do |op|
       # Applies op to stringio.  stringio is reopened to target during
@@ -1558,7 +1580,8 @@ class TestStringIO < Test::Unit::TestCase
         arg.define_singleton_method(:to_int) {stringio.reopen(target) if target; 5}
         arg.define_singleton_method(:to_str) {stringio.reopen(target) if target; "r"}
         result = op.call(stringio, arg)
-        [result, stringio.pos, stringio.string]
+        result = nil if result.equal?(arg)
+        [result, stringio.pos, stringio.lineno, stringio.string]
       end
       message = op.source_location.join(":")
       stringio = StringIO.new("hello\n" * 10)
@@ -1587,6 +1610,15 @@ class TestStringIO < Test::Unit::TestCase
         op.call(stringio, arg, target)
       end
     end
+  end
+
+  def test_reopen_to_unwritable_during_truncate_conversion
+    stringio = StringIO.new("hello")
+    target = StringIO.new("world", "r")
+    arg = Object.new
+    arg.define_singleton_method(:to_int) {stringio.reopen(target); 0}
+    assert_raise(IOError) {stringio.truncate(arg)}
+    assert_equal("world", target.string)
   end
 
   def test_reopen_freeze_during_argument_conversion
