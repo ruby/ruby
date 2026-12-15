@@ -148,8 +148,8 @@ pub const SIZE_OP_PUSH_ABSENT_POS: i64 = SIZE_OPCODE;
 pub const SIZE_OP_ABSENT: i64 = SIZE_OPCODE + SIZE_RELADDR;
 pub const SIZE_OP_ABSENT_END: i64 = SIZE_OPCODE;
 
-/// `MAX_COMPILED_PROGRAM_SIZE`: offsets must stay well inside `int`.
-pub const MAX_COMPILED_PROGRAM_SIZE: usize = (i32::MAX / 4) as usize;
+/// Bound the allocation as well as keeping offsets inside i32.
+pub const MAX_COMPILED_PROGRAM_SIZE: usize = 64 << 20;
 
 /// Bounds-checked operand reads. A read past the end of the program means
 /// the compiler emitted a broken program, which is a bug, so it panics.

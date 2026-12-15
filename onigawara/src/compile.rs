@@ -291,8 +291,19 @@ fn gcd(mut a: usize, mut b: usize) -> usize {
     a
 }
 
-struct Compiler {
+fn program_size(used: usize, additional: usize) -> R<usize> {
+    used.checked_add(additional).filter(|&n| n <= MAX_COMPILED_PROGRAM_SIZE).ok_or(ONIGERR_TOO_BIG_COMPILED_PROGRAM)
+}
 
+#[test]
+fn program_size_includes_operands_and_end() {
+    let max = MAX_COMPILED_PROGRAM_SIZE;
+    assert_eq!(program_size(max - 1, 1), Ok(max));
+    assert_eq!(program_size(max, 1), Err(ONIGERR_TOO_BIG_COMPILED_PROGRAM));
+    assert_eq!(program_size(1, usize::MAX), Err(ONIGERR_TOO_BIG_COMPILED_PROGRAM));
+}
+
+struct Compiler {
     depends_on_start: bool,
     reads_captures: bool,
     ast: Ast,
@@ -363,7 +374,8 @@ impl Compiler {
         self.set_optimize_info_from_tree(root)?;
 
         // The program is allocated once, for the tree and OP_END.
-        let len = usize::try_from(self.compile_length_tree(root)? + SIZE_OPCODE).map_err(|_| ONIGERR_TYPE_BUG)?;
+        let body = usize::try_from(self.compile_length_tree(root)?).map_err(|_| ONIGERR_TOO_BIG_COMPILED_PROGRAM)?;
+        let len = program_size(body, SIZE_OPCODE as usize)?;
         self.p.try_reserve_exact(len).map_err(|_| ONIGERR_MEMORY)?;
         self.compile_tree(root)?;
         self.add_opcode(OP_END)?;
@@ -420,7 +432,7 @@ impl Compiler {
     // Every match consumes min + k * step bytes. A step of zero means
     // fixed width. Unknown constructs disable both rejection tests.
     fn line_lengths(&self, id: NodeId, bytes: &mut BitSet) -> Option<(usize, usize)> {
-        self.check_stack().ok()?;
+        self.check_limits().ok()?;
         match &self.ast.nodes[id] {
             Node::Str(sn) if !sn.is_ambig() => {
                 for &c in sn.s.iter() {
@@ -531,11 +543,15 @@ impl Compiler {
 
 // ---- small accessors ----
 
-/// Called on entry to each recursive pass; see `stack_exhausted`.
-#[inline]
-fn check_stack(&self) -> R<()> {
-    if stack_exhausted(self.env.stack_limit) { Err(RB_REGEXP_STACK_OVERFLOW) } else { Ok(()) }
-}
+    // A subexpression may be visited repeatedly even in a shallow tree.
+    #[inline]
+    fn check_limits(&self) -> R<()> {
+        if stack_exhausted(self.env.stack_limit) {
+            return Err(RB_REGEXP_STACK_OVERFLOW);
+        }
+        self.env.budget.tick()?;
+        self.ast.check_size()
+    }
 
     #[track_caller]
     fn target(&self, id: NodeId) -> R<NodeId> {
@@ -590,7 +606,7 @@ fn check_stack(&self) -> R<()> {
     // ---- named groups (USE_NAMED_GROUP) ----
 
     fn noname_disable_map(&mut self, node: NodeId, map: &mut [i32], counter: &mut i32) -> R<NodeId> {
-        self.check_stack()?;
+        self.check_limits()?;
         match self.ast.ntype(node) {
             NT_LIST | NT_ALT => {
                 for cell in self.cells(node) {
@@ -656,7 +672,7 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn renumber_by_map(&mut self, node: NodeId, map: &[i32], num_mem: i32) -> R<()> {
-        self.check_stack()?;
+        self.check_limits()?;
         match self.ast.ntype(node) {
             NT_LIST | NT_ALT => {
                 for cell in self.cells(node) {
@@ -692,7 +708,7 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn numbered_ref_check(&self, node: NodeId) -> R<()> {
-        self.check_stack()?;
+        self.check_limits()?;
         match self.ast.ntype(node) {
             NT_LIST | NT_ALT => {
                 for cell in self.cells(node) {
@@ -764,7 +780,7 @@ fn check_stack(&self) -> R<()> {
     // ---- length analysis ----
 
     fn quantifiers_memory_node_info(&self, node: NodeId) -> R<i32> {
-        self.check_stack()?;
+        self.check_limits()?;
         let mut r = 0;
         match self.ast.ntype(node) {
             NT_LIST | NT_ALT => {
@@ -799,7 +815,7 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn get_min_match_length(&mut self, node: NodeId) -> R<usize> {
-        self.check_stack()?;
+        self.check_limits()?;
         let mut min = 0usize;
         match self.ast.ntype(node) {
             NT_BREF => {
@@ -888,7 +904,7 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn get_max_match_length(&mut self, node: NodeId) -> R<usize> {
-        self.check_stack()?;
+        self.check_limits()?;
         let mut max = 0usize;
         match self.ast.ntype(node) {
             NT_LIST => {
@@ -970,7 +986,7 @@ fn check_stack(&self) -> R<()> {
 
     /// `get_char_length_tree1`.
     fn get_char_length_tree1(&mut self, node: NodeId, level: i32) -> Result<i32, CharLenError> {
-        self.check_stack()?;
+        self.check_limits()?;
         let level = level + 1;
         let mut len: i32 = 0;
         match self.ast.ntype(node) {
@@ -1173,7 +1189,7 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn get_head_value_node(&self, node: NodeId, exact: bool, options: u32) -> Option<NodeId> {
-        if self.check_stack().is_err() {
+        if self.check_limits().is_err() {
             return None; /* only an optimization is lost */
         }
         match self.ast.ntype(node) {
@@ -1223,7 +1239,7 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn check_type_tree(&self, node: NodeId, type_mask: i32, enclose_mask: i32, anchor_mask: i32) -> R<i32> {
-        self.check_stack()?;
+        self.check_limits()?;
         let typ = self.ast.ntype(node);
         if ntype2bit(typ) & type_mask == 0 {
             return Ok(1);
@@ -1267,7 +1283,7 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn subexp_inf_recursive_check(&mut self, node: NodeId, head: bool) -> R<i32> {
-        self.check_stack()?;
+        self.check_limits()?;
         let mut head = head;
         let mut r = 0;
         match self.ast.ntype(node) {
@@ -1329,7 +1345,7 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn subexp_inf_recursive_check_trav(&mut self, node: NodeId) -> R<()> {
-        self.check_stack()?;
+        self.check_limits()?;
         match self.ast.ntype(node) {
             NT_LIST | NT_ALT => {
                 for cell in self.cells(node) {
@@ -1359,7 +1375,7 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn subexp_recursive_check(&mut self, node: NodeId) -> R<i32> {
-        self.check_stack()?;
+        self.check_limits()?;
         let mut r = 0;
         match self.ast.ntype(node) {
             NT_LIST | NT_ALT => {
@@ -1399,7 +1415,7 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn subexp_recursive_check_trav(&mut self, node: NodeId) -> R<i32> {
-        self.check_stack()?;
+        self.check_limits()?;
         let mut r = 0;
         match self.ast.ntype(node) {
             NT_LIST | NT_ALT => {
@@ -1444,7 +1460,7 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn setup_subexp_call(&mut self, node: NodeId) -> R<()> {
-        self.check_stack()?;
+        self.check_limits()?;
         match self.ast.ntype(node) {
             NT_LIST | NT_ALT => {
                 for cell in self.cells(node) {
@@ -1792,7 +1808,7 @@ fn check_stack(&self) -> R<()> {
     ///  5. find invalid patterns in look-behind.
     ///  6. expand repeated string.
     fn setup_tree(&mut self, node: NodeId, state: i32) -> R<()> {
-        self.check_stack()?;
+        self.check_limits()?;
         match self.ast.ntype(node) {
             NT_LIST => {
                 let mut prev: Option<NodeId> = None;
@@ -1988,18 +2004,18 @@ fn check_stack(&self) -> R<()> {
 
     // ---- code generation ----
 
+    fn reserve_bytes(&mut self, len: usize) -> R<()> {
+        program_size(self.p.len(), len)?;
+        self.p.try_reserve_exact(len).map_err(|_| ONIGERR_MEMORY)
+    }
+
     fn add_bytes(&mut self, b: &[u8]) -> R<()> {
-        self.p.try_reserve(b.len()).map_err(|_| ONIGERR_MEMORY)?;
+        self.reserve_bytes(b.len())?;
         self.p.extend_from_slice(b);
         Ok(())
     }
 
-    /// Every instruction passes here, so this is where a program that would
-    /// outgrow its offset type is stopped.
     fn add_opcode(&mut self, op: u8) -> R<()> {
-        if self.p.len() > MAX_COMPILED_PROGRAM_SIZE {
-            return Err(ONIGERR_TOO_BIG_COMPILED_PROGRAM);
-        }
         // The empty-loop check may compare captures from adjacent iterations.
         self.depends_on_start |= matches!(op, OP_BEGIN_POSITION | OP_KEEP);
         self.reads_captures |= matches!(op, OP_BACKREF1..=OP_BACKREF_WITH_LEVEL | OP_CONDITION | OP_CALL
@@ -2218,7 +2234,7 @@ fn check_stack(&self) -> R<()> {
             self.add_bitset(&bs)?;
         }
         self.add_length(len as i64)?;
-        self.p.try_reserve(len).map_err(|_| ONIGERR_MEMORY)?;
+        self.reserve_bytes(len)?;
         let ranges = self.ast.cclass(node).mbuf.as_ref().unwrap();
         self.p.extend_from_slice(&(ranges.len() as u32).to_ne_bytes());
         for &(from, to) in ranges {
@@ -2649,7 +2665,7 @@ fn check_stack(&self) -> R<()> {
     }
 
     fn compile_length_tree(&mut self, node: NodeId) -> R<i64> {
-        self.check_stack()?;
+        self.check_limits()?;
         let r = match self.ast.ntype(node) {
             NT_LIST => {
                 let mut len = 0;
@@ -2696,11 +2712,14 @@ fn check_stack(&self) -> R<()> {
             NT_ANCHOR => self.compile_length_anchor_node(node)?,
             _ => return Err(ONIGERR_TYPE_BUG),
         };
+        if !(0..=MAX_COMPILED_PROGRAM_SIZE as i64).contains(&r) {
+            return Err(ONIGERR_TOO_BIG_COMPILED_PROGRAM);
+        }
         Ok(r)
     }
 
     fn compile_tree(&mut self, node: NodeId) -> R<()> {
-        self.check_stack()?;
+        self.check_limits()?;
         match self.ast.ntype(node) {
             NT_LIST => {
                 for cell in self.cells(node) {
@@ -2807,7 +2826,7 @@ fn check_stack(&self) -> R<()> {
     // ---- optimizer ----
 
     fn optimize_node_left(&mut self, node: NodeId, opt: &mut NodeOptInfo, env: &mut OptEnv) -> R<()> {
-        self.check_stack()?;
+        self.check_limits()?;
         opt.clear();
         opt.set_bound(&env.mmd);
         let enc = self.enc;

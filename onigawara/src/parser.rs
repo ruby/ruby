@@ -105,6 +105,23 @@ pub struct ScanEnv {
     pub parse_depth: u32,
     pub warnings_flag: u32,
     pub stack_limit: usize,
+    pub(crate) budget: CompileBudget,
+}
+
+pub(crate) struct CompileBudget {
+    started: std::time::Instant,
+    left: std::cell::Cell<usize>,
+}
+
+impl CompileBudget {
+    pub(crate) fn tick(&self) -> R<()> {
+        let left = self.left.get().checked_sub(1).ok_or(ONIGERR_TOO_BIG_COMPILED_PROGRAM)?;
+        self.left.set(left);
+        if left % 1024 == 0 && self.started.elapsed().as_secs() >= 5 {
+            return Err(ONIGERR_TOO_BIG_COMPILED_PROGRAM);
+        }
+        Ok(())
+    }
 }
 
 impl ScanEnv {
@@ -434,6 +451,10 @@ pub fn parse_make_tree(
     spare: ParseSpare,
     warner: &mut dyn Warner,
 ) -> Result<ParseResult, (i32, Option<Vec<u8>>)> {
+    const MAX_PATTERN_BYTES: usize = 4 << 20;
+    if pattern.len() > MAX_PATTERN_BYTES {
+        return Err((ONIGERR_TOO_BIG_COMPILED_PROGRAM, None));
+    }
     let ParseSpare { mut nodes, mut mem_nodes } = spare;
     nodes.clear();
     // Room for the nodes of most patterns, so that the arena rarely grows.
@@ -456,6 +477,7 @@ pub fn parse_make_tree(
         mem_nodes,
         parse_depth: 0,
         warnings_flag: 0,
+        budget: CompileBudget { started: std::time::Instant::now(), left: std::cell::Cell::new(1 << 24) },
         stack_limit,
     };
     let mut p = Parser {
@@ -464,12 +486,15 @@ pub fn parse_make_tree(
         enc,
         syn: &SYNTAX_RUBY,
         env,
-        ast: Ast { nodes },
+        ast: Ast { nodes, extra_bytes: 0 },
         names: NameTable::default(),
         warner,
     };
     match p.parse_regexp() {
-        Ok(root) => Ok(ParseResult { root, ast: p.ast, env: p.env, names: p.names }),
+        Ok(root) => {
+            p.ast.check_size().map_err(|code| (code, None))?;
+            Ok(ParseResult { root, ast: p.ast, env: p.env, names: p.names })
+        }
         Err(e) => Err((e, p.env.error.take())),
     }
 }
@@ -1481,6 +1506,7 @@ impl Parser<'_> {
     }
 
     fn fetch_token_in_cc(&mut self, tok: &mut Token, src: &mut usize) -> R<Tk> {
+        self.env.budget.tick()?;
         let mut p = *src;
         let mut prev = p;
 
@@ -1702,6 +1728,7 @@ impl Parser<'_> {
     }
 
     fn fetch_token(&mut self, tok: &mut Token, src: &mut usize) -> R<Tk> {
+        self.env.budget.tick()?;
         let syn = self.syn;
         let mut p = *src;
         let mut prev = p;
@@ -3604,6 +3631,7 @@ impl Parser<'_> {
     }
 
     fn parse_exp(&mut self, tok: &mut Token, term: Tk, src: &mut usize) -> R<(Tk, NodeId)> {
+        self.ast.check_size()?;
         if tok.typ == term {
             return Ok((tok.typ, self.ast.new_empty()));
         }
@@ -3647,6 +3675,7 @@ impl Parser<'_> {
         };
 
         while r == Tk::OpRepeat || r == Tk::Interval {
+            self.ast.check_size()?;
             parse_depth += 1;
             if parse_depth > get_parse_depth_limit() {
                 return Err(ONIGERR_PARSE_DEPTH_LIMIT_OVER);
@@ -3845,4 +3874,14 @@ fn is_onechar_cclass(cc: &CClass) -> Option<CodePoint> {
         }
     }
     c
+}
+
+#[test]
+fn compile_budget_checks_work_and_elapsed_time() {
+    let mut budget = CompileBudget { started: std::time::Instant::now(), left: std::cell::Cell::new(1) };
+    assert_eq!(budget.tick(), Ok(()));
+    assert_eq!(budget.tick(), Err(ONIGERR_TOO_BIG_COMPILED_PROGRAM));
+    budget.started -= std::time::Duration::from_secs(6);
+    budget.left.set(1025);
+    assert_eq!(budget.tick(), Err(ONIGERR_TOO_BIG_COMPILED_PROGRAM));
 }

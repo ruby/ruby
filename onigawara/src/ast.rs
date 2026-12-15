@@ -400,9 +400,12 @@ impl Node {
     }
 }
 
+const MAX_TREE_BYTES: usize = 64 << 20;
+
 #[derive(Default, Debug)]
 pub struct Ast {
     pub nodes: Vec<Node>,
+    pub(crate) extra_bytes: usize,
 }
 
 macro_rules! accessor {
@@ -425,7 +428,22 @@ macro_rules! accessor {
 }
 
 impl Ast {
+    // Charge the two expansions whose storage can greatly exceed their source.
+    // Check at token and tree-pass boundaries, including after the final token.
+    pub(crate) fn check_size(&self) -> Result<(), i32> {
+        if std::mem::size_of_val(self.nodes.as_slice()).saturating_add(self.extra_bytes) > MAX_TREE_BYTES {
+            return Err(crate::error::ONIGERR_TOO_BIG_COMPILED_PROGRAM);
+        }
+        Ok(())
+    }
+
     pub fn add(&mut self, node: Node) -> NodeId {
+        let extra = match &node {
+            Node::CClass(cc) => cc.mbuf.as_ref().map_or(0, |ranges| ranges.capacity() * size_of::<(u32, u32)>()),
+            Node::BRef(br) => br.back.capacity() * size_of::<i32>(),
+            _ => 0,
+        };
+        self.extra_bytes = self.extra_bytes.saturating_add(extra);
         self.nodes.push(node);
         self.nodes.len() - 1
     }
@@ -539,4 +557,18 @@ impl Ast {
     pub fn swap(&mut self, a: NodeId, b: NodeId) {
         self.nodes.swap(a, b);
     }
+}
+
+#[test]
+fn tree_size_includes_range_and_backreference_storage() {
+    let mut ast = Ast::default();
+    let ranges = vec![(10, 20)];
+    let refs = vec![1, 2];
+    let extra = ranges.capacity() * 8 + refs.capacity() * 4;
+    ast.extra_bytes = MAX_TREE_BYTES - 2 * size_of::<Node>() - extra;
+    ast.add(Node::CClass(CClass { mbuf: Some(ranges), ..CClass::default() }));
+    ast.add(Node::BRef(BRefNode { state: 0, back: refs, nest_level: 0 }));
+    assert_eq!(ast.check_size(), Ok(()));
+    ast.new_empty();
+    assert_eq!(ast.check_size(), Err(crate::error::ONIGERR_TOO_BIG_COMPILED_PROGRAM));
 }
