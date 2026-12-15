@@ -231,6 +231,23 @@ rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encod
     SIZED_FREE_N(iseq_encoded - iseq_opt_table_size(body), iseq_encoded_alloc_size(body, iseq_size, mark_bits));
 }
 
+/* For a loaded iseq dumped without mark bits: a symbol that was static when
+ * dumped may already exist as a dynamic symbol in the loading process. */
+VALUE *
+rb_iseq_encoded_add_mark_bits(struct rb_iseq_constant_body *body)
+{
+    RUBY_ASSERT(!body->has_mark_bits);
+
+    unsigned int opt_table_size = iseq_opt_table_size(body);
+    unsigned int iseq_size = iseq_body_iseq_size(body);
+    VALUE *buf = body->iseq_encoded - opt_table_size;
+    SIZED_REALLOC_N(buf, VALUE, iseq_encoded_alloc_size(body, iseq_size, true), iseq_encoded_alloc_size(body, iseq_size, false));
+    MEMZERO(buf + opt_table_size + iseq_size, iseq_bits_t, ISEQ_MBITS_BUFLEN(iseq_size));
+    body->iseq_encoded = buf + opt_table_size;
+    body->has_mark_bits = true;
+    return body->iseq_encoded;
+}
+
 ID *
 rb_iseq_local_table_alloc(unsigned int size, unsigned int kw_default_values_size)
 {

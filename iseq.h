@@ -303,6 +303,7 @@ VALUE rb_iseq_compile_callback(rb_iseq_t *iseq, const struct rb_iseq_new_with_ca
 VALUE *rb_iseq_original_iseq(const rb_iseq_t *iseq);
 VALUE *rb_iseq_encoded_alloc(const struct rb_iseq_constant_body *body, unsigned int iseq_size, bool mark_bits);
 void rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encoded, unsigned int iseq_size, bool mark_bits);
+VALUE *rb_iseq_encoded_add_mark_bits(struct rb_iseq_constant_body *body);
 ID *rb_iseq_local_table_alloc(unsigned int size, unsigned int kw_default_values_size);
 void rb_iseq_local_table_reserve_kw_default_values(struct rb_iseq_constant_body *body, unsigned int kw_default_values_size);
 void rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc,

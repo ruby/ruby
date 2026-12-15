@@ -980,6 +980,32 @@ class TestISeq < Test::Unit::TestCase
     assert_iseq_to_binary("@x ||= (1..2)")
   end
 
+  def test_load_from_binary_static_symbol_loaded_as_dynamic_symbol
+    bin = iseq_to_binary(compile("def foo = :iseq_load_dsym_operand\n"))
+    assert_separately(%w[-robjspace], <<~RUBY)
+      dsym = ("iseq_load_dsym_" + "operand").to_sym
+      RubyVM::InstructionSequence.load_from_binary(#{bin.dump}).eval
+      assert_same(dsym, foo)
+      wrapper = RubyVM::InstructionSequence.of(method(:foo))
+      iseq = ObjectSpace.reachable_objects_from(wrapper).grep(ObjectSpace::InternalObjectWrapper).first
+      assert_include(ObjectSpace.reachable_objects_from(iseq), dsym)
+    RUBY
+  end
+
+  def test_load_from_binary_dynamic_symbol_loaded_as_static_symbol
+    ("iseq_dump_dsym_" + "operand").to_sym
+    dsym_bin = iseq_to_binary(compile("def dsym = :iseq_dump_dsym_operand\n"))
+    ssym_bin = iseq_to_binary(compile("def ssym = :iseq_dump_ssym_operand\n"))
+    assert_separately(%w[-robjspace], <<~RUBY)
+      RubyVM::InstructionSequence.load_from_binary(#{dsym_bin.dump}).eval
+      RubyVM::InstructionSequence.load_from_binary(#{ssym_bin.dump}).eval
+      assert_equal(:iseq_dump_dsym_operand, dsym)
+      dsym_iseq = RubyVM::InstructionSequence.of(method(:dsym))
+      ssym_iseq = RubyVM::InstructionSequence.of(method(:ssym))
+      assert_equal(ObjectSpace.memsize_of(ssym_iseq), ObjectSpace.memsize_of(dsym_iseq))
+    RUBY
+  end
+
   def test_to_binary_with_many_keywords
     # More keyword parameters than fit in the packed parameter word.
     req = Array.new(128) {|i| "r#{i}:" }.join(", ")
