@@ -695,6 +695,26 @@ class TestStringIO < Test::Unit::TestCase
     end
   end
 
+  def test_each_byte_append_in_block
+    stringio = StringIO.new("a")
+    bytes = []
+    stringio.each_byte do |byte|
+      bytes << byte
+      stringio.string << "b" if bytes.size == 1
+    end
+    assert_equal("ab".bytes, bytes)
+  end
+
+  def test_each_byte_set_string_in_block
+    stringio = StringIO.new("ab")
+    bytes = []
+    stringio.each_byte do |byte|
+      bytes << byte
+      stringio.string = "xyz" if bytes.size == 1
+    end
+    assert_equal("axyz".bytes, bytes)
+  end
+
   def test_getbyte
     f = StringIO.new("1234")
     assert_equal("1".ord, f.getbyte)
@@ -790,6 +810,26 @@ class TestStringIO < Test::Unit::TestCase
     assert_raise(IOError) do
       f.each_codepoint { f.close }
     end
+  end
+
+  def test_each_codepoint_append_in_block
+    stringio = StringIO.new("a")
+    codepoints = []
+    stringio.each_codepoint do |codepoint|
+      codepoints << codepoint
+      stringio.string << "b" if codepoints.size == 1
+    end
+    assert_equal("ab".codepoints, codepoints)
+  end
+
+  def test_each_codepoint_set_string_in_block
+    stringio = StringIO.new("ab")
+    codepoints = []
+    stringio.each_codepoint do |codepoint|
+      codepoints << codepoint
+      stringio.string = "xyz" if codepoints.size == 1
+    end
+    assert_equal("axyz".codepoints, codepoints)
   end
 
   def test_each_codepoint_enumerator
