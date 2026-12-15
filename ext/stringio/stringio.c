@@ -13,7 +13,7 @@
 **********************************************************************/
 
 static const char *const
-STRINGIO_VERSION = "3.2.1.dev";
+STRINGIO_VERSION = "3.2.1";
 
 #include <stdbool.h>
 
