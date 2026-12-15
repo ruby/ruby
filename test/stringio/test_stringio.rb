@@ -1237,6 +1237,17 @@ class TestStringIO < Test::Unit::TestCase
     assert_match(/\A(?:abc){30}bc(?:abc){6}\z/, s.string)
   end
 
+  def test_unget_frozen
+    stringio = StringIO.new("abc")
+    stringio.getc
+    stringio.freeze
+    assert_raise(FrozenError) {stringio.ungetc("x")}
+    assert_raise(FrozenError) {stringio.ungetbyte(0x79)}
+    assert_raise(FrozenError) {stringio.ungetc(nil)}
+    assert_raise(FrozenError) {stringio.ungetbyte(nil)}
+    assert_equal(["abc", 1], [stringio.string, stringio.pos])
+  end
+
   def test_ungetbyte_pos
     b = '\\b00010001 \\B00010001 \\b1 \\B1 \\b000100011'
     s = StringIO.new( b )

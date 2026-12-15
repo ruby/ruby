@@ -1229,8 +1229,12 @@ strio_unget_string(struct StringIO *ptr, VALUE c)
 static VALUE
 strio_ungetc(VALUE self, VALUE c)
 {
-    struct StringIO *ptr = readable(self);
+    struct StringIO *ptr;
     rb_encoding *enc, *enc2;
+
+    /* Check the frozen state first, as IO does. */
+    rb_check_frozen(self);
+    ptr = readable(self);
 
     check_modifiable(ptr);
     if (NIL_P(ptr->string)) return Qnil;
@@ -1271,7 +1275,11 @@ strio_ungetc(VALUE self, VALUE c)
 static VALUE
 strio_ungetbyte(VALUE self, VALUE c)
 {
-    struct StringIO *ptr = readable(self);
+    struct StringIO *ptr;
+
+    /* Check the frozen state first, as IO does. */
+    rb_check_frozen(self);
+    ptr = readable(self);
 
     check_modifiable(ptr);
     if (NIL_P(ptr->string)) return Qnil;
