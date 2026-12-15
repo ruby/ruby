@@ -1634,6 +1634,10 @@ class TestStringIO < Test::Unit::TestCase
       ->(stringio, arg) {stringio.string = arg},
       ->(stringio, arg) {stringio.reopen("", arg)},
       ->(stringio, arg) {stringio.send(:initialize, arg)},
+      ->(stringio, arg) {stringio.gets(arg)},
+      ->(stringio, arg) {stringio.gets(nil, arg)},
+      ->(stringio, arg) {stringio.readlines(arg)},
+      ->(stringio, arg) {stringio.each_line(arg) {}},
     ]
     ops.each do |op|
       # Applies op to stringio.  stringio is reopened to target during
@@ -1697,6 +1701,23 @@ class TestStringIO < Test::Unit::TestCase
       stringio.ungetbyte(0x41)
       assert_equal("A", stringio.read(1))
     end;
+  end
+
+  def test_reopen_to_other_encoding_during_separator_conversion
+    ops = [
+      ->(stringio, arg) {stringio.gets(arg)},
+      ->(stringio, arg) {stringio.readlines(arg)},
+      ->(stringio, arg) {stringio.each_line(arg) {}},
+    ]
+    ops.each do |op|
+      stringio = StringIO.new("a\nb\n")
+      target = StringIO.new("x\ny\n".encode("UTF-16LE"))
+      arg = Object.new
+      arg.define_singleton_method(:to_str) {stringio.reopen(target); "\n"}
+      assert_raise(ArgumentError, op.source_location.join(":")) do
+        op.call(stringio, arg)
+      end
+    end
   end
 
   def test_reopen_during_set_encoding_conversion
