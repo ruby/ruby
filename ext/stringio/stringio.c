@@ -1259,6 +1259,10 @@ strio_ungetc(VALUE self, VALUE c)
     }
     else {
 	StringValue(c);
+	/* The conversion above may reopen this stream. */
+	ptr = readable(self);
+	check_modifiable(ptr);
+	if (NIL_P(ptr->string)) return Qnil;
 	if (RSTRING_LEN(c) == 0) return Qnil;
 	enc = rb_enc_get(ptr->string);
 	enc2 = rb_enc_get(c);
@@ -1289,12 +1293,16 @@ strio_ungetbyte(VALUE self, VALUE c)
 	/* rb_int_and() not visible from exts */
 	VALUE v = rb_funcall(c, '&', 1, INT2FIX(0xff));
 	const char cc = NUM2INT(v) & 0xFF;
-	strio_unget_bytes(ptr, &cc, 1);
+	c = rb_str_new(&cc, 1);
     }
     else {
 	StringValue(c);
-	strio_unget_string(ptr, c);
     }
+    /* The conversions above may reopen this stream. */
+    ptr = readable(self);
+    check_modifiable(ptr);
+    if (NIL_P(ptr->string)) return Qnil;
+    strio_unget_string(ptr, c);
     return Qnil;
 }
 
