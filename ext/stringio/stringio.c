@@ -296,8 +296,42 @@ writable(VALUE strio)
     return ptr;
 }
 
+struct snapshot {
+    VALUE string;
+    rb_len_t len;
+    bool chilled;
+};
+
+static struct snapshot
+modification_begin(VALUE self, struct StringIO *ptr)
+{
+    struct snapshot result;
+    VALUE string = ptr->string;
+    result.string = string;
+    if (!NIL_P(string)){
+	result.len = RSTRING_LEN(string);
+	result.chilled = str_chilled_p(string);
+    }
+    return result;
+}
+
 static void
-check_modifiable(struct StringIO *ptr)
+check_modified(VALUE self, struct StringIO *ptr, struct snapshot shot)
+{
+    if (StringIO(self) == ptr) {
+	if (NIL_P(shot.string)) return;
+	if (shot.string == ptr->string &&
+	    (!shot.chilled || shot.len == RSTRING_LEN(shot.string))) return;
+    }
+    rb_raise(rb_eIOError, "StringIO modified");
+}
+
+#define unmodified_during(self, ptr) \
+    for (struct snapshot shot = modification_begin(self, ptr), *during = &shot; \
+	 during; check_modified(self, ptr, shot), during = 0)
+
+static void
+check_modifiable(VALUE self, struct StringIO *ptr)
 {
     if (NIL_P(ptr->string)) {
 	/* Null device StringIO */
@@ -306,7 +340,9 @@ check_modifiable(struct StringIO *ptr)
 	rb_raise(rb_eIOError, "not modifiable string");
     }
     else {
-	rb_str_modify(ptr->string);
+	unmodified_during(self, ptr) {
+	    rb_str_modify(ptr->string);
+	}
     }
 }
 
@@ -440,7 +476,9 @@ set_encoding_by_bom(VALUE self)
 	extenc = rb_enc_from_index(idx);
 	ptr->pos = bomlen;
 	if (ptr->flags & FMODE_WRITABLE) {
-	    rb_enc_associate_index(ptr->string, idx);
+	    unmodified_during(self, ptr) {
+		rb_enc_associate_index(string, idx);
+	    }
 	}
     }
     ptr->enc = extenc;
@@ -479,7 +517,9 @@ strio_init(int argc, VALUE *argv, VALUE self)
 	}
     }
     if (!NIL_P(string) && (ptr->flags & FMODE_TRUNC)) {
-	rb_str_resize(string, 0);
+	unmodified_during(self, ptr) {
+	    rb_str_resize(string, 0);
+	}
     }
     RB_OBJ_WRITE(self, &ptr->string, string);
     if (argc == 1 && !NIL_P(string)) {
@@ -1242,14 +1282,14 @@ strio_getbyte(VALUE self)
 }
 
 static void
-strio_extend(struct StringIO *ptr, rb_len_t pos, rb_len_t len)
+strio_extend(VALUE self, struct StringIO *ptr, rb_len_t pos, rb_len_t len)
 {
     rb_len_t olen;
 
     if (len > RB_LEN_MAX - pos)
 	rb_raise(rb_eArgError, "string size too big");
 
-    check_modifiable(ptr);
+    check_modifiable(self, ptr);
     olen = RSTRING_LEN(ptr->string);
     if (pos + len > olen) {
 	rb_str_resize(ptr->string, pos + len);
@@ -1283,7 +1323,7 @@ strio_ungetc(VALUE self, VALUE c)
     struct StringIO *ptr = readable(self);
     rb_encoding *enc, *enc2;
 
-    check_modifiable(ptr);
+    check_modifiable(self, ptr);
     if (NIL_P(ptr->string)) return Qnil;
     if (NIL_P(c)) return Qnil;
     if (RB_INTEGER_TYPE_P(c)) {
@@ -1303,7 +1343,7 @@ strio_ungetc(VALUE self, VALUE c)
 	StringValue(c);
 	/* The conversion above may reopen this stream. */
 	ptr = readable(self);
-	check_modifiable(ptr);
+	check_modifiable(self, ptr);
 	if (NIL_P(ptr->string)) return Qnil;
 	if (RSTRING_LEN(c) == 0) return Qnil;
 	enc = rb_enc_get(ptr->string);
@@ -1312,7 +1352,7 @@ strio_ungetc(VALUE self, VALUE c)
 	    c = rb_str_conv_enc(c, enc2, enc);
 	    /* Loading a transcoder may call back into Ruby code. */
 	    ptr = readable(self);
-	    check_modifiable(ptr);
+	    check_modifiable(self, ptr);
 	    if (NIL_P(ptr->string)) return Qnil;
 	}
 	strio_unget_string(ptr, c);
@@ -1332,7 +1372,7 @@ strio_ungetbyte(VALUE self, VALUE c)
 {
     struct StringIO *ptr = readable(self);
 
-    check_modifiable(ptr);
+    check_modifiable(self, ptr);
     if (NIL_P(ptr->string)) return Qnil;
     if (NIL_P(c)) return Qnil;
     if (RB_INTEGER_TYPE_P(c)) {
@@ -1346,7 +1386,7 @@ strio_ungetbyte(VALUE self, VALUE c)
     }
     /* The conversions above may reopen this stream. */
     ptr = readable(self);
-    check_modifiable(ptr);
+    check_modifiable(self, ptr);
     if (NIL_P(ptr->string)) return Qnil;
     strio_unget_string(ptr, c);
     return Qnil;
@@ -2199,7 +2239,7 @@ strio_write(VALUE self, VALUE str)
     }
     len = RSTRING_LEN(str);
     if (len == 0) return 0;
-    check_modifiable(ptr);
+    check_modifiable(self, ptr);
     olen = RSTRING_LEN(ptr->string);
     if (ptr->flags & FMODE_APPEND) {
 	ptr->pos = olen;
@@ -2213,7 +2253,7 @@ strio_write(VALUE self, VALUE str)
 	}
     }
     else {
-	strio_extend(ptr, ptr->pos, len);
+	strio_extend(self, ptr, ptr->pos, len);
 	rb_str_modify(ptr->string);
 	memmove(RSTRING_PTR(ptr->string)+ptr->pos, RSTRING_PTR(str), len);
     }
@@ -2350,7 +2390,7 @@ strio_putc(VALUE self, VALUE ch)
 	str = rb_str_new(&c, 1);
     }
     ptr = writable(self);
-    check_modifiable(ptr);
+    check_modifiable(self, ptr) ;
     if (NIL_P(ptr->string)) return ch;
     strio_write(self, str);
     return ch;
