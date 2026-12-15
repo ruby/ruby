@@ -242,6 +242,44 @@ rb_vm_cc_table_delete(VALUE table, ID mid)
 }
 
 static enum rb_id_table_iterator_result
+drop_empty_ccs_i(VALUE ccs_ptr, void *data)
+{
+    struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)ccs_ptr;
+    if (ccs->len > 0) return ID_TABLE_CONTINUE;
+
+    ruby_xfree_sized(ccs, vm_ccs_alloc_size(ccs->capa));
+    return ID_TABLE_DELETE;
+}
+
+static void
+trim_cc_table_i(rb_classext_t *ext, bool is_prime, VALUE box_value, void *data)
+{
+    VALUE tbl = RCLASSEXT_CC_TBL(ext);
+    if (!tbl) return;
+
+    rb_managed_id_table_foreach_values(tbl, drop_empty_ccs_i, NULL);
+    if (rb_managed_id_table_size(tbl) == 0) {
+        RCLASSEXT_CC_TBL(ext) = 0;
+    }
+}
+
+/* Process.warmup: boot code that runs once per class leaves entries no call site
+ * uses on metaclasses.  JIT code relies on the entries to see redefinitions, and
+ * other Ractors read them without a lock, so only drop them before either exists. */
+void
+rb_vm_trim_metaclass_cc_table(VALUE klass)
+{
+    ASSERT_vm_locking();
+
+    if (rb_yjit_enabled_p || rb_zjit_enabled_p || rb_multi_ractor_p()) return;
+    if (!RCLASS_SINGLETON_P(klass)) return;
+    VALUE attached = RCLASS_ATTACHED_OBJECT(klass);
+    if (!RB_TYPE_P(attached, T_CLASS) && !RB_TYPE_P(attached, T_MODULE)) return;
+
+    rb_class_classext_foreach(klass, trim_cc_table_i, NULL);
+}
+
+static enum rb_id_table_iterator_result
 vm_ccs_dump_i(ID mid, VALUE val, void *data)
 {
     const struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)val;

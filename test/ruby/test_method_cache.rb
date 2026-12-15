@@ -92,4 +92,3 @@ class TestMethodCache < Test::Unit::TestCase
     RUBY
   end
 end
-
