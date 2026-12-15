@@ -7274,15 +7274,22 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
                 struct RString fake_str = {RBASIC_INIT};
                 VALUE key;
                 if (mode == FAST_MAP) {
-                    // It is safe to use a fake_str here because we established that it won't escape,
-                    // as it's only used for `rb_hash_aref` and we checked the hash doesn't have a
-                    // default proc.
+                    if (UNLIKELY(!rb_hash_default_unredefined(hash) || FL_TEST_RAW(hash, RHASH_PROC_DEFAULT))) {
+                        mode = MAP;
+                    }
+                }
+                if (mode == FAST_MAP) {
+                    // It is safe to use a fake_str here because it is only used for `rb_hash_aref`
+                    // and the hash doesn't have a default proc.
                     key = setup_fake_str(&fake_str, sp + beg0, end0 - beg0, ENCODING_GET_INLINED(str));
                 }
                 else {
                     key = rb_str_subseq(str, beg0, end0 - beg0);
                 }
                 val = rb_hash_aref(hash, key);
+                if (mode == FAST_MAP && !RB_TYPE_P(val, T_STRING)) {
+                    mode = MAP;
+                }
                 val = rb_obj_as_string(val);
             }
             str_mod_check(str, sp, slen);
