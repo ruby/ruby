@@ -1815,7 +1815,8 @@ class TestRegexp < Test::Unit::TestCase
   def test_unicode_range_merging
     re = /[\u0400-\u0410\u0420-\u042F\u0411-\u041F\u0380-\u038F]+/
     assert_equal(["\u038F\u0400\u0418\u042F"], "\u0390\u038F\u0400\u0418\u042F\u0430".scan(re))
-    assert_equal(["\u03B1\u6F22z"], "0\u03B1\u6F22z1".scan(/[\p{Greek}\p{Han}\p{Ll}]+/u))
+    re = assert_warning(/duplicated range/) {eval('/[\p{Greek}\p{Han}\p{Ll}]+/u')}
+    assert_equal(["\u03B1\u6F22z"], "0\u03B1\u6F22z1".scan(re))
     assert_match(/[\u03B1-\u03C9]+/i, "\u03A9")
   end
 
