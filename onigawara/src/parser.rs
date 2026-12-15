@@ -3335,7 +3335,15 @@ impl Parser<'_> {
             /* precore*; precore := Prepend */
             let precore = self.quantify_property_node("Grapheme_Cluster_Break=Prepend", b'*')?;
 
-            /* core := hangul-syllable | ri-sequence | xpicto-sequence | conjunctCluster | [^Control CR LF] */
+            /* core := hangul-syllable
+             *       | ri-sequence
+             *       | xpicto-sequence
+             *       | core-linker-conjunct
+             *       | [^Control CR LF Extend ZWJ SpacingMark]
+             *       | postcore
+             *
+             * The last two are taken together as [^Control CR LF], and
+             * conjunct-extension in postcore as part of linker-conjunct. */
             let mut core_alts: Vec<NodeId> = Vec::new();
             {
                 /* hangul-syllable := L* (V+ | LV V* | LVT) T* | L+ | T+ */
@@ -3369,26 +3377,16 @@ impl Parser<'_> {
                 core_alts.push(self.create_list(&[xp0, xp1]));
             }
 
-            /* conjunctCluster := \p{InCB=Consonant} ([\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Linker} [\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Consonant})+ */
+            /* linker-conjunct := \p{InCB=Linker} \p{InCB=Extend}* \p{InCB=Consonant}
+             *
+             * This is core-linker-conjunct and conjunct-extension (via
+             * postcore) together, because [\p{InCB=Linker} - Extend] and
+             * [\p{InCB=Linker} & Extend] add up to \p{InCB=Linker}. */
             {
-                let cc0 = self.create_property_node("InCB=Consonant")?;
-                let mut inner = Vec::new();
-                for which in 0..4 {
-                    match which {
-                        0 | 2 => {
-                            let mut c = CClass::default();
-                            self.add_property_to_cc(&mut c, "InCB=Extend", false)?;
-                            self.add_property_to_cc(&mut c, "InCB=Linker", false)?;
-                            let n = self.ast.add(Node::CClass(c));
-                            inner.push(self.quantify_node(n, 0, REPEAT_INFINITE));
-                        }
-                        1 => inner.push(self.create_property_node("InCB=Linker")?),
-                        _ => inner.push(self.create_property_node("InCB=Consonant")?),
-                    }
-                }
-                let cc1 = self.create_list(&inner);
-                let cc1 = self.quantify_node(cc1, 1, REPEAT_INFINITE);
-                core_alts.push(self.create_list(&[cc0, cc1]));
+                let lc0 = self.create_property_node("InCB=Linker")?;
+                let lc1 = self.quantify_property_node("InCB=Extend", b'*')?;
+                let lc2 = self.create_property_node("InCB=Consonant")?;
+                core_alts.push(self.create_list(&[lc0, lc1, lc2]));
             }
 
             /* [^Control CR LF] */
@@ -3418,12 +3416,26 @@ impl Parser<'_> {
             }
             let core = self.create_alt(&core_alts);
 
-            /* postcore*; postcore = [Extend ZWJ SpacingMark] */
+            /* postcore*; postcore := conjunct-extension
+             *                     | [Extend ZWJ SpacingMark] */
+            let conjunct_extension = {
+                /* conjunct-extension := [\p{InCB=Linker} & Extend] \p{InCB=Extend}* \p{InCB=Consonant} */
+                let mut linker = CClass::default();
+                self.add_property_to_cc(&mut linker, "InCB=Linker", false)?;
+                let mut extend = CClass::default();
+                self.add_property_to_cc(&mut extend, "Grapheme_Cluster_Break=Extend", false)?;
+                self.and_cclass(&mut linker, &extend)?;
+                let ce0 = self.ast.add(Node::CClass(linker));
+                let ce1 = self.quantify_property_node("InCB=Extend", b'*')?;
+                let ce2 = self.create_property_node("InCB=Consonant")?;
+                self.create_list(&[ce0, ce1, ce2])
+            };
             let mut cc = CClass::default();
             self.add_property_to_cc(&mut cc, "Grapheme_Cluster_Break=Extend", false)?;
             self.add_property_to_cc(&mut cc, "Grapheme_Cluster_Break=SpacingMark", false)?;
             self.add_code_range(&mut cc.mbuf, 0x200D, 0x200D)?;
-            let postcore = self.ast.add(Node::CClass(cc));
+            let ext = self.ast.add(Node::CClass(cc));
+            let postcore = self.create_alt(&[conjunct_extension, ext]);
             let postcore = self.quantify_node(postcore, 0, REPEAT_INFINITE);
 
             alts.push(self.create_list(&[precore, core, postcore]));
