@@ -682,6 +682,23 @@ class TestStringIO < Test::Unit::TestCase
     assert_raise(FrozenError) {stringio.lineno = Object.new}
   end
 
+  def test_write_convert_argument_before_closed_check
+    stringio = StringIO.new("abc")
+    stringio.close
+    arg = Object.new
+    arg.define_singleton_method(:to_s) {raise TypeError}
+    assert_raise(TypeError) {stringio.write(arg)}
+    assert_raise(TypeError) {stringio.putc(Object.new)}
+  end
+
+  def test_write_convert_argument_before_frozen_check
+    stringio = StringIO.new("abc").freeze
+    arg = Object.new
+    arg.define_singleton_method(:to_s) {raise TypeError}
+    assert_raise(TypeError) {stringio.write(arg)}
+    assert_raise(TypeError) {stringio.putc(Object.new)}
+  end
+
   def test_truncate_convert_argument_before_writable_check
     stringio = StringIO.new("abc")
     stringio.close
@@ -1571,6 +1588,12 @@ class TestStringIO < Test::Unit::TestCase
       ->(stringio, arg) {stringio.seek(arg)},
       ->(stringio, arg) {stringio.lineno = arg},
       ->(stringio, arg) {stringio.truncate(arg)},
+      ->(stringio, arg) {stringio.write(arg)},
+      ->(stringio, arg) {stringio.putc(arg)},
+      ->(stringio, arg) {stringio.print(arg)},
+      ->(stringio, arg) {stringio << arg},
+      ->(stringio, arg) {stringio.syswrite(arg)},
+      ->(stringio, arg) {stringio.write_nonblock(arg)},
     ]
     ops.each do |op|
       # Applies op to stringio.  stringio is reopened to target during
@@ -1579,8 +1602,9 @@ class TestStringIO < Test::Unit::TestCase
         arg = Object.new
         arg.define_singleton_method(:to_int) {stringio.reopen(target) if target; 5}
         arg.define_singleton_method(:to_str) {stringio.reopen(target) if target; "r"}
+        arg.define_singleton_method(:to_s) {stringio.reopen(target) if target; "r"}
         result = op.call(stringio, arg)
-        result = nil if result.equal?(arg)
+        result = nil if result.equal?(arg) or result.equal?(stringio)
         [result, stringio.pos, stringio.lineno, stringio.string]
       end
       message = op.source_location.join(":")
@@ -1610,6 +1634,15 @@ class TestStringIO < Test::Unit::TestCase
         op.call(stringio, arg, target)
       end
     end
+  end
+
+  def test_reopen_to_unwritable_during_write_conversion
+    stringio = StringIO.new("hello")
+    target = StringIO.new("world", "r")
+    arg = Object.new
+    arg.define_singleton_method(:to_s) {stringio.reopen(target); "XY"}
+    assert_raise(IOError) {stringio.write(arg)}
+    assert_equal("world", target.string)
   end
 
   def test_reopen_to_unwritable_during_truncate_conversion
