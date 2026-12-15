@@ -192,6 +192,7 @@ make_counters! {
         compile_hir_remove_duplicate_check_interrupts_time_ns,
         compile_hir_eliminate_empty_inline_frames_time_ns,
         compile_hir_eliminate_dead_code_time_ns,
+        compile_hir_fuse_instructions_time_ns,
         compile_lir_time_ns,
     }
 

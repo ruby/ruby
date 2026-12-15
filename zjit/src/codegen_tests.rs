@@ -7295,6 +7295,75 @@ fn test_if() {
 }
 
 #[test]
+fn test_if_fixnum_compare_kinds() {
+    // Each fixnum compare fused into its branch must still branch correctly in both directions.
+    assert_snapshot!(inspect("
+        def lt(a, b)  = a <  b ? 1 : 0
+        def le(a, b)  = a <= b ? 1 : 0
+        def gt(a, b)  = a >  b ? 1 : 0
+        def ge(a, b)  = a >= b ? 1 : 0
+        def eq(a, b)  = a == b ? 1 : 0
+        def neq(a, b) = a != b ? 1 : 0
+        r = []
+        2.times do
+          r = [lt(1, 2), lt(2, 1), le(1, 1), le(2, 1), gt(2, 1), gt(1, 2),
+               ge(1, 1), ge(1, 2), eq(1, 1), eq(1, 2), neq(1, 2), neq(1, 1),
+               lt(-3, 1), gt(-3, 1)]
+        end
+        r
+    "), @"[1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0]");
+}
+
+#[test]
+fn test_if_bit_equal_kinds() {
+    // Branches on IsBitEqual/IsBitNotEqual, possibly fused into the branch, must still branch
+    // correctly in both directions.
+    assert_snapshot!(inspect("
+        def blk(&b) = b ? 1 : 0
+        def anyb(a, b) = a.anybits?(b) ? 1 : 0
+        def ident(a, b) = a.equal?(b) ? 1 : 0
+        r = []
+        2.times do
+          r = [blk {}, blk, anyb(3, 1), anyb(2, 1), ident(:a, :a), ident(:a, :b)]
+        end
+        r
+    "), @"[1, 0, 1, 0, 1, 0]");
+}
+
+#[test]
+fn test_while_not_equal_loop() {
+    assert_snapshot!(inspect("
+        def test(n)
+          i = 0
+          while i != n
+            i += 1
+          end
+          i
+        end
+        test(10)
+        test(10)
+    "), @"10");
+}
+
+#[test]
+fn test_if_compare_result_also_used() {
+    // The comparison result is both branched on and returned, so it cannot be fused away into
+    // the branch and must still be materialized.
+    assert_snapshot!(inspect("
+        def test(a, b)
+          x = a < b
+          if x
+            x
+          else
+            :nope
+          end
+        end
+        test(1, 2)
+        [test(1, 2), test(2, 1)]
+    "), @"[true, :nope]");
+}
+
+#[test]
 fn test_if_else() {
     assert_snapshot!(inspect("
         def test(n)
@@ -7400,6 +7469,27 @@ fn test_ternary_operator_nested() {
         test(3, 1, 2)
         [test(3, 1, 2), test(7, 10, 20)]
     "), @"[2, 21]");
+}
+
+#[test]
+fn test_while_loop_interrupted() {
+    // The interrupt check of a fused `while i < n` exits before the compare, so the interpreter
+    // re-executes the compare and the branch, which handles the interrupt.
+    eval("
+        def test(n)
+          i = 0
+          while i < n
+            i += 1
+          end
+          i
+        end
+        test(10) # profile
+    ");
+    assert_snapshot!(inspect("
+        r = [test(10)]
+        Thread.new { sleep 0.01; Thread.main.raise 'stop' }
+        r << begin; test(1 << 60); rescue => e; e.message; end
+    "), @r#"[10, "stop"]"#);
 }
 
 #[test]
