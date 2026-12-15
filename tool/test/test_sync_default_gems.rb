@@ -410,6 +410,28 @@ module Test_SyncDefaultGems
       assert_include(body, "Commit in branch", out)
     end
 
+    def test_sync_all_after_commit_with_multiple_co_authors
+      trailers = <<~LOG
+        Co-Authored-By: one <one@example.com>
+        Co-Authored-By: two <two@example.com>
+      LOG
+
+      File.write("#@target/lib/common.rb", "# First change\n", mode: "a")
+      git(*%W"add lib/common.rb", chdir: @target)
+      git(*%W"commit -q -m", "First change", "-m", trailers, chdir: @target)
+
+      out = assert_sync()
+      log = top_commit("src", format: "%B")
+      assert_include(log, trailers, out)
+
+      File.write("#@target/lib/common.rb", "# Next change\n", mode: "a")
+      git(*%W"add lib/common.rb", chdir: @target)
+      git(*%W"commit -q -m", "Next change", chdir: @target)
+
+      out = assert_sync(true)
+      assert_include(File.read("src/lib/common.rb"), "# Next change\n", out)
+    end
+
     def test_no_upstream_file
       group = SyncDefaultGems::Repository.group(%w[
           lib/un.rb

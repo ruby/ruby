@@ -886,7 +886,7 @@ module SyncDefaultGems
     if ranges == true
       pattern = "https://github\.com/#{Regexp.quote(repo)}/commit/([0-9a-f]+)$"
       log = log_format('%B', %W"-E --grep=#{pattern} -n1 --", &:read)
-      ranges = ["#{log[%r[#{pattern}\n\s*(?i:co-authored-by:.*)*\s*\Z], 1]}..#{gem}/#{default_branch}"]
+      ranges = ["#{log[%r[#{pattern}\n\s*(?i:co-authored-by:.*\n)*\s*\Z], 1]}..#{gem}/#{default_branch}"]
     end
     commits = commits_in_ranges(ranges)
     if commits.empty?
