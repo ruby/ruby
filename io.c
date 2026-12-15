@@ -11847,7 +11847,7 @@ rb_ioctl(VALUE io, VALUE req, VALUE arg)
 
 /*
  *  call-seq:
- *    ioctl(integer_cmd, argument) -> integer
+ *    ioctl(integer_cmd, argument = 0) -> integer
  *
  *  Invokes Posix system call {ioctl(2)}[https://man7.org/linux/man-pages/man2/ioctl.2.html],
  *  which issues a low-level command to an I/O device.
@@ -11858,6 +11858,7 @@ rb_ioctl(VALUE io, VALUE req, VALUE arg)
  *
  *  If argument +argument+ is an integer, it is passed directly;
  *  if it is a string, it is interpreted as a binary sequence of bytes.
+ *  If +argument+ is +nil+ or +false+, +0+ is passed; if +true+, +1+ is passed.
  *
  *  Not implemented on all platforms.
  *
@@ -11936,7 +11937,7 @@ rb_fcntl(VALUE io, VALUE req, VALUE arg)
 
 /*
  *  call-seq:
- *    fcntl(integer_cmd, argument) -> integer
+ *    fcntl(integer_cmd, argument = 0) -> integer
  *
  *  Invokes Posix system call {fcntl(2)}[https://man7.org/linux/man-pages/man2/fcntl.2.html],
  *  which provides a mechanism for issuing low-level commands to control or query
@@ -11946,6 +11947,7 @@ rb_fcntl(VALUE io, VALUE req, VALUE arg)
  *  If +argument+ is a number, its value is passed directly;
  *  if it is a string, it is interpreted as a binary sequence of bytes.
  *  (Array#pack might be a useful way to build this string.)
+ *  If +argument+ is +nil+ or +false+, +0+ is passed; if +true+, +1+ is passed.
  *
  *  Not implemented on all platforms.
  *
