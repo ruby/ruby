@@ -5960,10 +5960,14 @@ gc_sweep_finish(rb_objspace_t *objspace)
     /* Reclaim also on minors: majors may be rare or disabled (rgengc_allow_full_mark: false).
      * gc_marks_finish retains ~2/3 of empty pages in objspace->empty_pages for reuse,
      * only the excess reaches the pool. */
-    bool reclaim = rb_gc_single_objspace_p();
-    heap_pages_free_unused_pages(objspace, reclaim && !is_full_marking(objspace));
-    if (reclaim && is_full_marking(objspace)) {
-        page_pool_reclaim_major(global_objspace);
+    /* A retire GC (postmortem) frees its empty pages in one batch at its end. */
+    if (!objspace->flags.during_postmortem) {
+        bool allow_minor_reclaim = rb_gc_single_objspace_p();
+        heap_pages_free_unused_pages(objspace, allow_minor_reclaim && !is_full_marking(objspace));
+        /* A global GC reclaims once, after every objspace is swept. */
+        if (is_full_marking(objspace) && !objspace->flags.during_global_gc) {
+            page_pool_reclaim_major(global_objspace);
+        }
     }
 #if RGENGC_ESTIMATE_OLDMALLOC
     if (!is_full_marking(objspace)) {
@@ -7919,6 +7923,37 @@ gc_update_weak_references(rb_objspace_t *objspace)
     }
 }
 
+/* Empty pages beyond the max free slots ratio (or the init slots floor) of the heap about to be swept. */
+static size_t
+gc_compute_freeable_pages(rb_objspace_t *objspace)
+{
+    const unsigned long ractor_cnt = objspace == global_objspace->main_objspace
+        ? rb_gc_vm_ractor_count() : 1;
+    const unsigned long r_mul = ractor_cnt > 8 ? 8 : ractor_cnt;
+
+    size_t total_slots = objspace_available_slots(objspace);
+    size_t sweep_slots = total_slots - objspace->marked_slots;
+    size_t max_free_slots = (size_t)(total_slots * gc_params.heap_free_slots_max_ratio);
+
+    size_t total_init_slots = 0;
+    for (int i = 0; i < HEAP_COUNT; i++) {
+        total_init_slots += (objspace_heap_init_bytes(objspace) / heaps[i].slot_size) * r_mul;
+    }
+    if (max_free_slots < total_init_slots) {
+        max_free_slots = total_init_slots;
+    }
+
+    /* Approximate freeable pages using the average slots-per-pages across all heaps */
+    if (sweep_slots > max_free_slots) {
+        size_t excess_slots = sweep_slots - max_free_slots;
+        size_t total_heap_pages = heap_eden_total_pages(objspace);
+        return total_heap_pages > 0
+            ? excess_slots * total_heap_pages / total_slots
+            : 0;
+    }
+    return 0;
+}
+
 static void
 gc_marks_finish(rb_objspace_t *objspace)
 {
@@ -7977,14 +8012,15 @@ gc_marks_finish(rb_objspace_t *objspace)
 
     {
         /* Only this objspace's own Ractor allocates from it.  The main objspace
-         * keeps the VM-wide count it has used since before per-Ractor GC. */
+         * keeps the VM-wide count it has used since before per-Ractor GC.
+         * TODO: consider removing r_mul (here and in gc_compute_freeable_pages). It dates
+         * from when all Ractors shared one heap, now only main still scales by it. */
         const unsigned long ractor_cnt = objspace == global_objspace->main_objspace
             ? rb_gc_vm_ractor_count() : 1;
         const unsigned long r_mul = ractor_cnt > 8 ? 8 : ractor_cnt; // upto 8
 
         size_t total_slots = objspace_available_slots(objspace);
         size_t sweep_slots = total_slots - objspace->marked_slots; /* will be swept slots */
-        size_t max_free_slots = (size_t)(total_slots * gc_params.heap_free_slots_max_ratio);
         size_t min_free_slots = (size_t)(total_slots * gc_params.heap_free_slots_min_ratio);
         if (min_free_slots < gc_params.heap_free_slots * r_mul) {
             min_free_slots = gc_params.heap_free_slots * r_mul;
@@ -7994,27 +8030,7 @@ gc_marks_finish(rb_objspace_t *objspace)
 
         GC_ASSERT(objspace_available_slots(objspace) >= objspace->marked_slots);
 
-        /* Setup freeable slots. */
-        size_t total_init_slots = 0;
-        for (int i = 0; i < HEAP_COUNT; i++) {
-            total_init_slots += (objspace_heap_init_bytes(objspace) / heaps[i].slot_size) * r_mul;
-        }
-
-        if (max_free_slots < total_init_slots) {
-            max_free_slots = total_init_slots;
-        }
-
-        /* Approximate freeable pages using the average slots-per-pages across all heaps */
-        if (sweep_slots > max_free_slots) {
-            size_t excess_slots = sweep_slots - max_free_slots;
-            size_t total_heap_pages = heap_eden_total_pages(objspace);
-            heap_pages_freeable_pages = total_heap_pages > 0
-                ? excess_slots * total_heap_pages / total_slots
-                : 0;
-        }
-        else {
-            heap_pages_freeable_pages = 0;
-        }
+        heap_pages_freeable_pages = gc_compute_freeable_pages(objspace);
 
         if (objspace->heap_pages.allocatable_bytes == 0 && sweep_slots < min_free_slots) {
             if (!full_marking && sweep_slots < min_free_slots * 7 / 8) {
@@ -8994,7 +9010,7 @@ rb_gc_impl_objspace_retire_gc(void *objspace_ptr)
     }
 
     heap_pages_freeable_pages = objspace->empty_pages_count;
-    heap_pages_free_unused_pages(objspace, false);
+    heap_pages_free_unused_pages(objspace, true);
 
     objspace->flags.during_postmortem = 0;
 }
@@ -10075,6 +10091,11 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
 
     gc_marking_exit(driver);
 
+    for (size_t i = 0; i < global_objspace->global_gc.n_objspaces; i++) {
+        rb_objspace_t *objspace = global_objspace->global_gc.objspaces[i];
+        heap_pages_freeable_pages = gc_compute_freeable_pages(objspace);
+    }
+
     /* step 9: sweep every objspace inside the barrier, not lazily.  Dead shareable objects
      * are reclaimed here and emptied pages go back to the pool. */
     if (!compact) {
@@ -10186,6 +10207,8 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
         }
     }
     global_objspace->global_gc.compacting = false;
+
+    page_pool_reclaim_major(global_objspace);
 
     /* A global GC never calls gc_marks_finish, which budgets heap growth
      * (allocatable_bytes).  An objspace still full after the global sweep (materializing
