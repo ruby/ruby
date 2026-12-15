@@ -74,9 +74,11 @@ reg_variant_alloc(void)
     return variant;
 }
 
+/* Frees the program of variant, but not the pattern and the names, which its regexp or its literal frees. */
 static void
 reg_variant_free(struct rb_regexp_variant *variant)
 {
+    nk_program_free(variant->reg.program);
     reg_line_free(variant);
     rb_gc_adjust_memory_usage(-(ssize_t)sizeof(*variant));
 }
@@ -1038,7 +1040,6 @@ reg_release(regex_t *reg, struct reg_shared *shared)
         struct rb_regexp_variant *variant = literal->variants;
         while (variant) {
             struct rb_regexp_variant *next = variant->next;
-            onig_free_body(&variant->reg);
             reg_variant_free(variant);
             variant = next;
         }
@@ -1307,7 +1308,8 @@ reg_find_stateless(VALUE re, rb_encoding *enc)
 
 NOINLINE(static regex_t *reg_new_variant(VALUE re, rb_encoding *enc, bool caller_owned, bool borrowed,
                                          struct rb_reg_program_use **use, struct rb_regexp_variant *head));
-static regex_t *reg_add_variant(VALUE re, rb_encoding *enc, nk_program_t *program, bool caller_owned, bool borrowed,
+static regex_t *reg_owned_variant(VALUE re, rb_encoding *enc);
+static regex_t *reg_add_variant(VALUE re, rb_encoding *enc, nk_program_t *program, bool borrowed,
                                 struct rb_reg_program_use **use, struct rb_regexp_variant *head);
 
 NOINLINE(static regex_t *reg_literal_variant(VALUE re, rb_encoding *enc, struct rb_reg_program_use **use));
@@ -1332,10 +1334,8 @@ reg_literal_variant(VALUE re, rb_encoding *enc, struct rb_reg_program_use **use)
             rb_memerror();
         }
         variant->reg = *RREGEXP_PTR(re);
-        variant->reg.pattern = NULL;
         variant->reg.program = program;
         variant->reg.enc = enc;
-        variant->reg.name_group_numbers = NULL;
         variant->use = (struct rb_reg_program_use){0};
         for (;;) {
             variant->next = head;
@@ -1344,7 +1344,6 @@ reg_literal_variant(VALUE re, rb_encoding *enc, struct rb_reg_program_use **use)
             head = previous;
             struct rb_regexp_variant *published = reg_find_encoding(head, enc);
             if (published) {
-                onig_free_body(&variant->reg);
                 reg_variant_free(variant);
                 variant = published;
                 break;
@@ -1396,46 +1395,66 @@ static regex_t *
 reg_new_variant(VALUE re, rb_encoding *enc, bool caller_owned, bool borrowed, struct rb_reg_program_use **use,
                 struct rb_regexp_variant *head)
 {
+    if (caller_owned) return reg_owned_variant(re, enc);
+
     nk_program_t *program = NULL;
     nk_error_t r = nk_program_new(RREGEXP_PTR(re)->pattern, enc->naraku_encoding, reg_encoding_cache(), NULL, &program);
     if (r != NK_SUCCESS) {
         if (r == NK_ERR_MEMORY_ALLOCATION_FAILED) rb_memerror();
         rb_reg_raise((const char *)nk_error_message(r), re);
     }
-    return reg_add_variant(re, enc, program, caller_owned, borrowed, use, head);
+    return reg_add_variant(re, enc, program, borrowed, use, head);
 }
 
-/* Adds program of enc to re as reg_new_variant() does, or returns it to the caller if caller_owned. */
+/*
+ * Returns a copy of the regexp of re with a program of enc and with a pattern and names of its own, parsed again from
+ * the source, which the caller frees with onig_free().
+ */
 static regex_t *
-reg_add_variant(VALUE re, rb_encoding *enc, nk_program_t *program, bool caller_owned, bool borrowed,
-                struct rb_reg_program_use **use, struct rb_regexp_variant *head)
+reg_owned_variant(VALUE re, rb_encoding *enc)
 {
-    regex_t *reg = RREGEXP_PTR(re);
-
-    /* A variant shares the names of the pattern with re, and has a program only. */
-    regex_t variant_reg = *reg;
-    variant_reg.pattern = NULL;
-    variant_reg.program = program;
-    variant_reg.enc = enc;
-    variant_reg.name_group_numbers = NULL;
-
-    if (caller_owned) {
-        /* onig_free() releases with libc free(), so don't use ALLOC here. */
-        reg = malloc(sizeof(regex_t));
-        if (!reg) {
-            nk_program_free(program);
-            rb_memerror();
-        }
-        *reg = variant_reg;
-        return reg;
+    VALUE src = RREGEXP_SRC(re);
+    onig_errmsg_buffer err = "";
+    rb_encoding *reg_enc;
+    regex_t copy;
+    if (!reg_compile(&copy, RSTRING_PTR(src), RSTRING_LEN(src), RREGEXP_PTR(re)->enc, rb_reg_options(re),
+                     reg_resources(re), reg_feature_set(re), true, false, err, &reg_enc)) {
+        rb_reg_raise(err, re);
     }
 
+    nk_program_t *program = NULL;
+    nk_error_t r = nk_program_new(RREGEXP_PTR(re)->pattern, enc->naraku_encoding, reg_encoding_cache(), NULL, &program);
+    /* onig_free() releases with libc free(), so don't use ALLOC here. */
+    regex_t *reg = r == NK_SUCCESS ? malloc(sizeof(regex_t)) : NULL;
+    if (!reg) {
+        nk_program_free(program);
+        onig_free_body(&copy);
+        if (r != NK_SUCCESS && r != NK_ERR_MEMORY_ALLOCATION_FAILED) {
+            rb_reg_raise((const char *)nk_error_message(r), re);
+        }
+        rb_memerror();
+    }
+    *reg = *RREGEXP_PTR(re);
+    reg->pattern = copy.pattern;
+    reg->name_group_numbers = copy.name_group_numbers;
+    reg->program = program;
+    reg->enc = enc;
+    return reg;
+}
+
+/* Adds program of enc to re as reg_new_variant() does. */
+static regex_t *
+reg_add_variant(VALUE re, rb_encoding *enc, nk_program_t *program, bool borrowed, struct rb_reg_program_use **use,
+                struct rb_regexp_variant *head)
+{
     struct rb_regexp_variant *variant = reg_variant_alloc();
     if (!variant) {
         nk_program_free(program);
         rb_memerror();
     }
-    variant->reg = variant_reg;
+    variant->reg = *RREGEXP_PTR(re);
+    variant->reg.program = program;
+    variant->reg.enc = enc;
     variant->use = (struct rb_reg_program_use){.in_use = borrowed};
 
     /* Published variants stay alive with re, and only their use and the head of
@@ -1449,7 +1468,6 @@ reg_add_variant(VALUE re, rb_encoding *enc, nk_program_t *program, bool caller_o
         struct rb_regexp_variant *cached = borrowed ? NULL : reg_find_encoding(head, enc);
         if (cached) {
             /* Discard our reg and use the cached version */
-            onig_free_body(&variant->reg);
             reg_variant_free(variant);
             variant = cached;
             break;
@@ -1580,7 +1598,6 @@ reg_free_leftovers(VALUE re, struct reg_stateless *stateless)
                 struct rb_regexp_variant *variant = *p;
                 if (reg_leftover_p(variant, stateless) && variant->use.in_use == 0) {
                     *p = variant->next;
-                    onig_free_body(&variant->reg);
                     reg_variant_free(variant);
                     continue;
                 }
@@ -2071,7 +2088,7 @@ reg_linear_time_p(VALUE re)
             nk_error_t r = nk_program_new(reg->pattern, reg->enc->naraku_encoding, reg_encoding_cache(), NULL, &program);
             if (r == NK_ERR_MEMORY_ALLOCATION_FAILED) rb_memerror();
             if (r != NK_SUCCESS) return false;
-            reg = reg_add_variant(re, reg->enc, program, false, false, &use, head);
+            reg = reg_add_variant(re, reg->enc, program, false, &use, head);
         }
     }
     reg = reg_enter_program(re, reg, &use);
@@ -2232,7 +2249,6 @@ rb_reg_free(VALUE re)
     struct rb_regexp_variant *variant = RREGEXP(re)->variants;
     while (variant) {
         struct rb_regexp_variant *next = variant->next;
-        onig_free_body(&variant->reg);
         reg_variant_free(variant);
         variant = next;
     }
