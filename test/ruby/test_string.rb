@@ -1271,6 +1271,12 @@ CODE
     end;
   end
 
+  def test_grapheme_clusters_linker_performance
+    assert_linear_performance([100, 1_000, 10_000], pre: ->(n) {"\u0915" + "\u094D" * n}) do |s|
+      assert_equal [s], s.grapheme_clusters
+    end
+  end
+
   def test_byteslice_grapheme_clusters
     string = "안녕"
     assert_equal(["안"], string.byteslice(0,4).grapheme_clusters)

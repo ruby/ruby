@@ -6124,7 +6124,7 @@ node_extended_grapheme_cluster(Node** np, ScanEnv* env)
           R_ERR(create_node_from_array(LIST, core_alts+4, XP_list));
         }
 
-        /* conjunctCluster := \p{InCB=Consonant} ([\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Linker} [\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Consonant})+ */
+        /* conjunctCluster := \p{InCB=Consonant} (\p{InCB=Extend}* \p{InCB=Linker} [\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Consonant})+ */
         {
           // \p{InCB=Consonant}
           Node **CC_list = core_alts + 6; /* size: 3 */
@@ -6133,9 +6133,8 @@ node_extended_grapheme_cluster(Node** np, ScanEnv* env)
           {
             Node **CC_inner_list = CC_list + 2; /* size: 5 */
             {
-              // [\p{InCB=Extend} \p{InCB=Linker}]*
+              // \p{InCB=Extend}*
               R_ERR(create_property_node(CC_inner_list+0, env, "InCB=Extend"));
-              R_ERR(add_property_to_cc(NCCLASS(CC_inner_list[0]), "InCB=Linker", 0, env));
               R_ERR(quantify_node(CC_inner_list+0, 0, REPEAT_INFINITE));
             }
 
@@ -6152,14 +6151,14 @@ node_extended_grapheme_cluster(Node** np, ScanEnv* env)
             // \p{InCB=Consonant}
             R_ERR(create_property_node(CC_inner_list+3, env, "InCB=Consonant"));
 
-            // ([\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Linker} [\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Consonant})
+            // (\p{InCB=Extend}* \p{InCB=Linker} [\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Consonant})
             R_ERR(create_node_from_array(LIST, CC_list+1, CC_inner_list));
 
             // (...)+
             R_ERR(quantify_node(CC_list+1, 1, REPEAT_INFINITE));
           }
 
-          // \p{InCB=Consonant} ([\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Linker} [\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Consonant})+
+          // \p{InCB=Consonant} (\p{InCB=Extend}* \p{InCB=Linker} [\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Consonant})+
           R_ERR(create_node_from_array(LIST, core_alts+5, CC_list));
         }
 
