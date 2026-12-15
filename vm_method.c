@@ -7,6 +7,8 @@
 
 #define METHOD_DEBUG 0
 
+bool rb_method_entries_assumed_cached = false;
+
 static int vm_redefinition_check_flag(VALUE klass);
 static void rb_vm_check_redefinition_opt_method(const rb_method_entry_t *me, VALUE klass, VALUE *perf_warnings);
 static void vm_warn_redefinition_opt_method(const rb_method_entry_t *me);
