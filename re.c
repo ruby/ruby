@@ -5914,6 +5914,11 @@ rb_reg_timeout_p(regex_t *reg, void *end_time_)
             // no per-object timeout.
             timelimit = rb_reg_match_time_limit;
         }
+#if USE_ONIGAWARA
+        if (!timelimit && RB_REG_ONIGAWARA_P(reg)) {
+            timelimit = rb_sec2hrtime(5);
+        }
+#endif
 
         if (timelimit) {
             *end_time = rb_hrtime_add(timelimit, rb_hrtime_now());

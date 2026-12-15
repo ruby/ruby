@@ -29,6 +29,9 @@
  */
 
 #include "regint.h"
+#if USE_ONIGAWARA
+# include "internal/onigawara.h"
+#endif
 #include <stdio.h> /* for vsnprintf() */
 
 #include <stdarg.h>
@@ -57,6 +60,10 @@ onig_error_code_to_format(OnigPosition code)
     p = "undefined bytecode (bug)"; break;
   case ONIGERR_UNEXPECTED_BYTECODE:
     p = "unexpected bytecode (bug)"; break;
+#if USE_ONIGAWARA
+  case RB_REGEXP_CACHE_LIMIT:
+    p = "match cache limit over"; break;
+#endif
   case ONIGERR_MATCH_STACK_LIMIT_OVER:
     p = "match-stack limit over"; break;
   case ONIGERR_PARSE_DEPTH_LIMIT_OVER:

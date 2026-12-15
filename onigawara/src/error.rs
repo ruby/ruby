@@ -25,6 +25,7 @@ pub const RB_REGEXP_PANICKED: i32 = -25;
 /// The recursion of the parser or the compiler would leave the machine
 /// stack; C raises SystemStackError.
 pub const RB_REGEXP_STACK_OVERFLOW: i32 = -26;
+pub const RB_REGEXP_CACHE_LIMIT: i32 = -27;
 pub const ONIGERR_INVALID_ARGUMENT: i32 = -30;
 pub const ONIGERR_END_PATTERN_AT_LEFT_BRACE: i32 = -100;
 pub const ONIGERR_END_PATTERN_AT_LEFT_BRACKET: i32 = -101;
@@ -99,6 +100,7 @@ pub fn error_code_to_format(code: i32) -> Option<&'static str> {
         ONIGERR_STACK_BUG => "stack error (bug)",
         ONIGERR_UNDEFINED_BYTECODE => "undefined bytecode (bug)",
         ONIGERR_UNEXPECTED_BYTECODE => "unexpected bytecode (bug)",
+        RB_REGEXP_CACHE_LIMIT => "match cache limit over",
         ONIGERR_MATCH_STACK_LIMIT_OVER => "match-stack limit over",
         ONIGERR_PARSE_DEPTH_LIMIT_OVER => "parse depth limit over",
         ONIGERR_DEFAULT_ENCODING_IS_NOT_SET => "default multibyte-encoding is not set",

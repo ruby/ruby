@@ -7,6 +7,7 @@
 //! them, then a bit array of 8 KB. Its memory follows the bits set, which the
 //! work of the match bounds.
 
+use crate::error::{ONIGERR_MEMORY, RB_REGEXP_CACHE_LIMIT};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -15,9 +16,8 @@ const CHUNK_BITS: u32 = 16;
 const CHUNK_LEN: usize = (1 << CHUNK_BITS) / 8;
 /// Smaller than the 4096 of roaring bitmaps, for the inserts into the array.
 const CHUNK_ARRAY_MAX: usize = 512;
-
-/// An allocation failed.
-pub(crate) struct NoMemory;
+// Bound even a table of widely separated single bits. Each chunk uses at most 8 KiB.
+const MAX_CHUNKS: usize = (128 << 20) / CHUNK_LEN;
 
 enum Chunk {
     Array(Vec<u16>),
@@ -71,9 +71,9 @@ fn bits_set(bits: &mut [u8], i: usize) {
     bits[i >> 3] |= 1 << (i & 7);
 }
 
-fn zeroed(len: usize) -> Result<Vec<u8>, NoMemory> {
+fn zeroed(len: usize) -> Result<Vec<u8>, i32> {
     let mut v = Vec::new();
-    v.try_reserve_exact(len).map_err(|_| NoMemory)?;
+    v.try_reserve_exact(len).map_err(|_| ONIGERR_MEMORY)?;
     v.resize(len, 0);
     Ok(v)
 }
@@ -93,7 +93,7 @@ impl<'a> MatchCacheTable<'a> {
 
     /// `match_cache_table_new`: the table for `num_bits` bits, and one more
     /// for the second bit of the last point.
-    pub(crate) fn new(num_bits: usize) -> Result<Self, NoMemory> {
+    pub(crate) fn new(num_bits: usize) -> Result<Self, i32> {
         if num_bits > FLAT_MAX_BITS {
             return Ok(MatchCacheTable(Repr::Sparse(HashMap::default())));
         }
@@ -117,7 +117,7 @@ impl<'a> MatchCacheTable<'a> {
     }
 
     #[inline]
-    pub(crate) fn set(&mut self, bit: i64) -> Result<(), NoMemory> {
+    pub(crate) fn set(&mut self, bit: i64) -> Result<(), i32> {
         let chunks = match &mut self.0 {
             Repr::Borrowed(buf) => {
                 bits_set(buf, bit as usize);
@@ -133,11 +133,14 @@ impl<'a> MatchCacheTable<'a> {
     }
 
     #[inline(never)]
-    fn set_sparse(chunks: &mut HashMap<i64, Chunk, BuildHasherDefault<KeyHasher>>, bit: i64) -> Result<(), NoMemory> {
+    fn set_sparse(chunks: &mut HashMap<i64, Chunk, BuildHasherDefault<KeyHasher>>, bit: i64) -> Result<(), i32> {
         let key = bit >> CHUNK_BITS;
         let low = (bit & ((1 << CHUNK_BITS) - 1)) as u16;
         if !chunks.contains_key(&key) {
-            chunks.try_reserve(1).map_err(|_| NoMemory)?;
+            if chunks.len() >= MAX_CHUNKS {
+                return Err(RB_REGEXP_CACHE_LIMIT);
+            }
+            chunks.try_reserve(1).map_err(|_| ONIGERR_MEMORY)?;
         }
         let chunk = chunks.entry(key).or_insert(Chunk::Array(Vec::new()));
         let a = match chunk {
@@ -158,9 +161,20 @@ impl<'a> MatchCacheTable<'a> {
         }
         if a.len() == a.capacity() {
             let capa = (a.capacity() * 2).clamp(4, CHUNK_ARRAY_MAX);
-            a.try_reserve_exact(capa - a.len()).map_err(|_| NoMemory)?;
+            a.try_reserve_exact(capa - a.len()).map_err(|_| ONIGERR_MEMORY)?;
         }
         a.insert(i, low);
         Ok(())
     }
+}
+
+#[test]
+fn sparse_limit_allows_updates_to_existing_chunks() {
+    let mut table = MatchCacheTable::new((MAX_CHUNKS + 1) << CHUNK_BITS).unwrap();
+    for i in 0..MAX_CHUNKS {
+        table.set((i as i64) << CHUNK_BITS).unwrap();
+    }
+    assert_eq!(table.set((MAX_CHUNKS as i64) << CHUNK_BITS), Err(RB_REGEXP_CACHE_LIMIT));
+    table.set(1).unwrap();
+    assert!(table.test(0) && table.test(1));
 }

@@ -22,6 +22,7 @@
 #define RB_REGEXP_INTERRUPTED (-24)
 #define RB_REGEXP_PANICKED    (-25)
 #define RB_REGEXP_STACK_OVERFLOW (-26)
+#define RB_REGEXP_CACHE_LIMIT (-27)
 
 typedef struct rb_onigawara rb_onigawara_t;
 

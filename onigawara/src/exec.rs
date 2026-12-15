@@ -34,6 +34,8 @@ fn pos(p: usize) -> Pos {
 const FINISH_CODE: isize = isize::MAX;
 const INVALID_STACK_INDEX: isize = -1;
 const INIT_MATCH_STACK_SIZE: usize = 160;
+const MAX_STACK_ENTRIES: usize = (256 << 20) / size_of::<Stk>();
+const MAX_MATCH_STEPS: usize = 1 << 29;
 
 static MATCH_STACK_LIMIT_SIZE: AtomicU32 = AtomicU32::new(0);
 
@@ -179,7 +181,8 @@ pub struct MatchArg<'c> {
     gpos: Pos,
     best_len: isize,
     best_s: Pos,
-    counter: i32,
+    steps_left: usize,
+    stack_limit: usize,
     /// Called every 128 steps (`CHECK_INTERRUPT_IN_MATCH_AT`). Returns 0 to
     /// go on, or the code to stop with (ONIGERR_TIMEOUT, RB_REGEXP_INTERRUPTED).
     check: &'c mut dyn FnMut() -> i32,
@@ -188,17 +191,19 @@ pub struct MatchArg<'c> {
     cache_threshold: i64,
     match_cache_table: MatchCacheTable<'c>,
     /// A chunk of the sparse table could not be allocated.
-    match_cache_error: bool,
+    match_cache_error: Option<i32>,
 }
 
 impl<'c> MatchArg<'c> {
     fn new(options: u32, gpos: Pos, len: usize, check: &'c mut dyn FnMut() -> i32) -> Self {
+        let configured = get_match_stack_limit_size() as usize;
         MatchArg {
+            stack_limit: if configured == 0 { MAX_STACK_ENTRIES } else { configured.min(MAX_STACK_ENTRIES) },
             options,
             gpos,
             best_len: ONIG_MISMATCH as isize,
             best_s: 0,
-            counter: 0,
+            steps_left: MAX_MATCH_STEPS,
             check,
             match_cache: MatchCache::Uninit,
             num_fails: 0,
@@ -207,15 +212,30 @@ impl<'c> MatchArg<'c> {
             // searches off the cache until a full interrupt interval.
             cache_threshold: len.div_ceil(8).max(128).min(len) as i64,
             match_cache_table: MatchCacheTable::default(),
-            match_cache_error: false,
+            match_cache_error: None,
         }
+    }
+
+    // Share the budget across start positions. Batched character loops can
+    // cross more than one interrupt interval in a single step.
+    #[inline]
+    fn advance(&mut self, n: usize) -> VmResult<()> {
+        let old = self.steps_left;
+        self.steps_left = old.checked_sub(n).ok_or(ONIGERR_TIMEOUT as isize)?;
+        if old.div_ceil(128) != self.steps_left.div_ceil(128) {
+            let r = (self.check)();
+            if r != 0 {
+                return Err(r as isize);
+            }
+        }
+        Ok(())
     }
 
     /// `MATCH_CACHE_SET`: a failure leaves the bit unset, which only costs
     /// time, and is reported by the next `check_match_cache`.
     fn memoize(&mut self, bit: i64) {
-        if self.match_cache_table.set(bit).is_err() {
-            self.match_cache_error = true;
+        if self.match_cache_error.is_none() {
+            self.match_cache_error = self.match_cache_table.set(bit).err();
         }
     }
 
@@ -904,7 +924,7 @@ impl Vm<'_, '_, '_> {
     }
 
     #[inline(always)]
-    fn consume_run(&self, x: u8, operands: usize, s: &mut Pos, sprev: &mut Pos) -> usize {
+    fn consume_run(&mut self, x: u8, operands: usize, s: &mut Pos, sprev: &mut Pos) -> VmResult<usize> {
         let mut n = 0;
         if let Some(want) = self.byte_class(x) {
             // Avoid a call per character for single-byte encodings.
@@ -912,15 +932,22 @@ impl Vm<'_, '_, '_> {
                 *sprev = *s;
                 *s += 1;
                 n += 1;
+                if n % 4096 == 0 {
+                    self.msa.advance(4096)?;
+                }
             }
         } else {
             while let Some(next) = self.char_step(x, operands, *s) {
                 *sprev = *s;
                 *s = next;
                 n += 1;
+                if n % 4096 == 0 {
+                    self.msa.advance(4096)?;
+                }
             }
         }
-        n
+        self.msa.advance(n % 4096)?;
+        Ok(n)
     }
 
     /// X+ has no captures or alternatives. Search for the first X and
@@ -937,17 +964,16 @@ impl Vm<'_, '_, '_> {
                 };
                 s = at;
             }
+            self.msa.advance(1)?;
             if let Some(mut end) = self.char_step(op, p, pos(s)) {
                 let mut prev = pos(s);
-                let count = self.consume_run(op, p, &mut end, &mut prev);
-                self.count_checks(count + 1)?;
+                self.consume_run(op, p, &mut end, &mut prev)?;
                 if let Some(r) = region {
                     r.beg[0] = pos(s);
                     r.end[0] = end;
                 }
                 return Ok(Some(s));
             }
-            self.check_interrupt()?;
             s += self.enc.enclen(self.sb, s, self.sb.len());
         }
         Ok(None)
@@ -985,38 +1011,19 @@ impl Vm<'_, '_, '_> {
         Some((op, x + 1, usize::try_from(range.lower).ok()?))
     }
 
-    /// Counts `n` interrupt checks the loops replaced, and makes the check
-    /// once if any of them would have.
-    fn count_checks(&mut self, n: usize) -> VmResult<()> {
-        let total = usize::try_from(self.msa.counter).unwrap_or(0) + n;
-        self.msa.counter = (total % 128) as i32;
-        if total < 128 {
-            return Ok(());
-        }
-        match (self.msa.check)() {
-            0 => Ok(()),
-            r => Err(r as isize),
-        }
-    }
-
     // -- stack --
 
     fn grow(&mut self) -> VmResult<()> {
-        let n = self.stk.capacity().max(INIT_MATCH_STACK_SIZE);
-        let mut want = n * 2;
-        let limit = get_match_stack_limit_size() as usize;
-        if limit != 0 && want > limit {
-            if self.stk.len() >= limit {
-                return Err(ONIGERR_MATCH_STACK_LIMIT_OVER as isize);
-            }
-            want = limit;
-        }
-        let extra = want.saturating_sub(self.stk.len());
+        let n = self.stk.capacity();
+        let extra = (n * 2).max(INIT_MATCH_STACK_SIZE).min(self.msa.stack_limit) - self.stk.len();
         self.stk.try_reserve_exact(extra).map_err(|_| ONIGERR_MEMORY as isize)
     }
 
     #[inline]
     fn push(&mut self, typ: u32, num: i32, w: [isize; 4]) -> VmResult<()> {
+        if self.stk.len() >= self.msa.stack_limit {
+            return Err(ONIGERR_MATCH_STACK_LIMIT_OVER as isize);
+        }
         if self.stk.len() == self.stk.capacity() {
             self.grow()?;
         }
@@ -1336,7 +1343,7 @@ impl Vm<'_, '_, '_> {
             if s1 >= te || s2 >= te {
                 return None;
             }
-            let len1 = self.enc.mbc_case_fold(self.case_fold_flag, self.sb, &mut s1, te, &mut buf1);
+            let len1 = self.enc.mbc_case_fold(self.case_fold_flag, self.sb, &mut s1, end1, &mut buf1);
             let len2 = self.enc.mbc_case_fold(self.case_fold_flag, self.sb, &mut s2, te, &mut buf2);
             if buf1[..len1] != buf2[..len2] {
                 return None;
@@ -1348,15 +1355,14 @@ impl Vm<'_, '_, '_> {
     /// Matches the captured text `pstart..pend` at `s`, folding case when
     /// `ignore_case`. Returns where the match ends.
     fn match_capture(&self, pstart: Pos, pend: Pos, s: Pos, ignore_case: bool) -> Option<Pos> {
-        if s + (pend - pstart) > self.end {
-            return None;
-        }
+        let cap = self.sb.get(usize::try_from(pstart).ok()?..usize::try_from(pend).ok()?)?;
+        let start = usize::try_from(s).ok()?;
+        let end = start.checked_add(cap.len())?;
+        let candidate = self.sb.get(start..end)?;
         if ignore_case {
             return self.string_cmp_ic(pstart, pend, s);
         }
-        let cap = self.sb.get(self.u(pstart)..self.u(pend)).unwrap_or_default();
-        let su = self.u(s);
-        (self.sb[su..su + cap.len()] == *cap).then_some(pos(su + cap.len()))
+        (candidate == cap).then_some(pos(end))
     }
 
     /// `SPREV_AFTER_BACKREF`: the head of the last character of `from..to`,
@@ -1429,8 +1435,8 @@ impl Vm<'_, '_, '_> {
         let plan = self.cache_plan.expect("enabled cache has a plan");
         if let Some(co) = plan.lookup(pbegin) {
             let mcp = plan.points * s as i64 + self.cache_point(pbegin, co);
-            if self.msa.match_cache_error {
-                return Err(ONIGERR_MEMORY as isize);
+            if let Some(code) = self.msa.match_cache_error {
+                return Err(code as isize);
             }
             let table = &self.msa.match_cache_table;
             if table.test(mcp) {
@@ -1509,7 +1515,11 @@ impl Vm<'_, '_, '_> {
             plan
         } else {
             let mut ops = Vec::new();
-            ops.try_reserve_exact(num_cache_opcodes as usize).map_err(|_| ONIGERR_MEMORY as isize)?;
+            let count = usize::try_from(num_cache_opcodes).map_err(|_| RB_REGEXP_CACHE_LIMIT as isize)?;
+            if count > (64 << 20) / size_of::<CacheOpcode>() {
+                return Err(RB_REGEXP_CACHE_LIMIT as isize);
+            }
+            ops.try_reserve_exact(count).map_err(|_| ONIGERR_MEMORY as isize)?;
             let points = match prog.init_cache_opcodes(&mut ops) {
                 Ok(n) => n,
                 Err(NoCache::TooManyPoints) => {
@@ -1523,25 +1533,9 @@ impl Vm<'_, '_, '_> {
         };
         self.cache_plan = Some(plan);
         let points = plan.num_bits(self.sb.len()).ok_or(ONIGERR_MEMORY as isize)?;
-        msa.match_cache_table = MatchCacheTable::new(points).map_err(|_| ONIGERR_MEMORY as isize)?;
+        msa.match_cache_table = MatchCacheTable::new(points).map_err(|code| code as isize)?;
         msa.match_cache = MatchCache::Enabled;
         Ok(())
-    }
-
-    #[inline]
-    fn check_interrupt(&mut self) -> VmResult<()> {
-        self.msa.counter += 1;
-        if self.msa.counter >= 128 { self.call_check() } else { Ok(()) }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn call_check(&mut self) -> VmResult<()> {
-        self.msa.counter = 0;
-        match (self.msa.check)() {
-            0 => Ok(()),
-            r => Err(r as isize),
-        }
     }
 
     /// `match_at`: match data(str - end) from position (sstart).
@@ -1557,9 +1551,6 @@ impl Vm<'_, '_, '_> {
 
         self.stk.clear();
         self.null_check = 0;
-        if self.stk.capacity() < INIT_MATCH_STACK_SIZE {
-            self.stk.try_reserve(INIT_MATCH_STACK_SIZE).map_err(|_| ONIGERR_MEMORY as isize)?;
-        }
         self.push_state(STK_ALT, FINISH_CODE, 0, 0, 0)?; /* bottom stack */
 
         macro_rules! data_ensure {
@@ -1602,6 +1593,7 @@ impl Vm<'_, '_, '_> {
             if p == FINISH_CODE as usize {
                 break;
             }
+            self.msa.advance(1)?;
             let pbegin = p;
             let sbegin = s;
             let op = self.prog.u8(p);
@@ -1842,6 +1834,7 @@ impl Vm<'_, '_, '_> {
                     OP_ANYCHAR_STAR | OP_ANYCHAR_ML_STAR => {
                         let ml = op == OP_ANYCHAR_ML_STAR;
                         while s < self.end {
+                            self.msa.advance(1)?;
                             cache_check!('op, pbegin);
                             self.push_state(STK_ALT, p as isize, s, sprev, pkeep)?;
                             let n = self.enclen_approx(s);
@@ -1870,6 +1863,7 @@ impl Vm<'_, '_, '_> {
                         let ml = op == OP_ANYCHAR_ML_STAR_PEEK_NEXT;
                         let c = self.prog.u8(p);
                         while s < self.end {
+                            self.msa.advance(1)?;
                             cache_check!('op, pbegin);
                             if c == self.ch(s) {
                                 self.push_state(STK_ALT, p as isize + 1, s, sprev, pkeep)?;
@@ -2183,7 +2177,6 @@ impl Vm<'_, '_, '_> {
                     OP_JUMP => {
                         let addr = self.get_reladdr(&mut p);
                         p = Self::jump_target(p, addr);
-                        self.check_interrupt()?;
                         Flow::Jump
                     }
 
@@ -2201,18 +2194,13 @@ impl Vm<'_, '_, '_> {
                             if c != self.prog.u8(p + 1) && c != self.prog.u8(target + 1) {
                                 break 'op Flow::Fail;
                             }
-                            self.check_interrupt()?;
                             p = target + 2;
                             s += 1;
                             break 'op Flow::Next;
                         }
                         if let Some((x, operands)) = self.char_loop(pbegin, p) {
-                            let n = self.consume_run(x, operands, &mut s, &mut sprev);
-                            // The JUMPs taken, then the step that fails and
-                            // pops the last state.
-                            self.count_checks(n)?;
+                            let n = self.consume_run(x, operands, &mut s, &mut sprev)?;
                             self.on_fail_match_cache()?;
-                            self.check_interrupt()?;
                             if self.prog.u8(target) == OP_POP_STOP_BT {
                                 // The other states, which stack_stop_bt_end
                                 // would void and count as failures.
@@ -2251,20 +2239,16 @@ impl Vm<'_, '_, '_> {
                         let mem = self.get_memnum(&mut p); /* mem: OP_REPEAT ID */
                         let addr = self.get_reladdr(&mut p);
                         if let Some((x, operands, n)) = self.char_repeat(mem, p, Self::jump_target(p, addr)) {
-                            for i in 0..n {
+                            for _ in 0..n {
+                                self.msa.advance(1)?;
                                 let Some(next) = self.char_step(x, operands, s) else {
-                                    self.count_checks(i)?;
                                     break 'op Flow::Fail;
                                 };
                                 sprev = s;
                                 s = next;
                             }
-                            self.count_checks(n)?;
                             p = Self::jump_target(p, addr);
                             break 'op Flow::Jump;
-                        }
-                        if self.stk.len() == self.stk.capacity() {
-                            self.grow()?;
                         }
                         self.repeat_stk[mem as usize] = self.top();
                         self.push(STK_REPEAT, mem, [p as isize, 0, 0, 0])?;
@@ -2318,7 +2302,6 @@ impl Vm<'_, '_, '_> {
                             p = self.stk[si].w[0] as usize;
                         }
                         self.push(STK_REPEAT_INC, 0, [si as isize, 0, 0, 0])?;
-                        self.check_interrupt()?;
                         Flow::Jump
                     }
 
@@ -2351,7 +2334,6 @@ impl Vm<'_, '_, '_> {
                             }
                             std::cmp::Ordering::Greater => {}
                         }
-                        self.check_interrupt()?;
                         Flow::Jump
                     }
 
@@ -2364,6 +2346,11 @@ impl Vm<'_, '_, '_> {
                         let k = self.stack_pos_end();
                         s = self.stk[k].w[1];
                         sprev = self.stk[k].w[2];
+                        // A repeated lookahead need not retain dead alternatives.
+                        // Keep live capture indices stable and unwind null checks.
+                        while self.stk.last().is_some_and(|e| e.typ == STK_VOID) {
+                            self.pop_entry();
+                        }
                         Flow::Jump
                     }
 
@@ -2526,7 +2513,6 @@ impl Vm<'_, '_, '_> {
                     sprev = pstr_prev;
                     pkeep = keep;
                     self.on_fail_match_cache()?;
-                    self.check_interrupt()?;
                 }
             }
         }
@@ -2793,25 +2779,27 @@ impl<'a, 'm, 'c> Vm<'a, 'm, 'c> {
     /// `match_at` for one start position: the length of the match, if any.
     fn match_at(&mut self, sstart: usize, sprev: Option<usize>, region: &mut Option<Region<'_>>) -> VmResult<Option<isize>> {
         let n_mem = self.reg.num_mem as usize + 1; /* ADD_NUMMEM: #0 is the whole pattern for \g<0> */
-        refill(self.repeat_stk, self.reg.num_repeat as usize);
+        refill(self.repeat_stk, self.reg.num_repeat as usize)?;
         if region.is_none() && !self.reg.reads_captures && !is_find_condition(self.option) {
             return self.run::<true>(pos(sstart), sprev.map_or(NULL_POS, pos), region);
         }
-        refill(self.mem_start_stk, n_mem);
-        refill(self.mem_end_stk, n_mem);
+        refill(self.mem_start_stk, n_mem)?;
+        refill(self.mem_end_stk, n_mem)?;
         let _ = self.plen;
         self.run::<false>(pos(sstart), sprev.map_or(NULL_POS, pos), region)
     }
 }
 
 #[inline]
-fn refill(v: &mut Vec<isize>, n: usize) {
+fn refill(v: &mut Vec<isize>, n: usize) -> VmResult<()> {
     if n == 1 && v.len() == 1 {
         v[0] = INVALID_STACK_INDEX;
-        return;
+        return Ok(());
     }
     v.clear();
+    v.try_reserve_exact(n).map_err(|_| ONIGERR_MEMORY as isize)?;
     v.resize(n, INVALID_STACK_INDEX);
+    Ok(())
 }
 
 // ---- string search used by the optimizer ----
@@ -3450,7 +3438,7 @@ pub fn search(
 
     // For a single-byte class or word repeated by itself the search
     // map is exact. It gives both ends of the run without a VM frame.
-    if reg.char_plus != 0 && start < range && reg.optimize == ONIG_OPTIMIZE_MAP && enc.is_single_byte()
+    if reg.char_plus != 0 && start < range && end - start <= MAX_PREFILTER_BYTES && reg.optimize == ONIG_OPTIMIZE_MAP && enc.is_single_byte()
         && matches!(reg.program[reg.char_plus], OP_CCLASS | OP_WORD | OP_NOT_WORD | OP_ASCII_WORD | OP_NOT_ASCII_WORD)
     {
         let Some(at) = map_search(reg, sb, start, range) else {
@@ -3889,4 +3877,27 @@ pub fn match_at_pos(
             Err(e) => e,
         }
     })
+}
+
+#[test]
+fn match_budget_counts_batched_and_single_steps() {
+    let mut calls = 0;
+    let mut check = || {
+        calls += 1;
+        0
+    };
+    let mut msa = MatchArg::new(0, 0, 0, &mut check);
+    msa.steps_left = 4096 + 128;
+    msa.advance(127).unwrap();
+    msa.advance(1).unwrap();
+    msa.advance(4096).unwrap();
+    assert_eq!(msa.advance(1), Err(ONIGERR_TIMEOUT as isize));
+    assert_eq!(calls, 2);
+}
+
+#[test]
+fn match_budget_propagates_interrupts() {
+    let mut check = || RB_REGEXP_INTERRUPTED;
+    let mut msa = MatchArg::new(0, 0, 0, &mut check);
+    assert_eq!(msa.advance(128), Err(RB_REGEXP_INTERRUPTED as isize));
 }
