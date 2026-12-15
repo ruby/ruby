@@ -131,8 +131,6 @@ VALUE rb_cSymbol;
 #define STR_PRECOMPUTED_HASH FL_USER4
 #define STR_SHARED_ROOT FL_USER5
 #define STR_BORROWED FL_USER6
-#define STR_TMPLOCK FL_USER7
-#define STR_NOFREE FL_USER18
 
 #define STR_SET_NOEMBED(str) do {\
     FL_SET((str), STR_NOEMBED);\
@@ -2868,9 +2866,6 @@ rb_check_lockedtmp(VALUE str)
     }
 }
 
-// If none of these flags are set, we know we have an modifiable string.
-// If any is set, we need to do more detailed checks.
-#define STR_UNMODIFIABLE_MASK (FL_FREEZE | STR_TMPLOCK | STR_CHILLED)
 static inline void
 str_modifiable(VALUE str)
 {
@@ -2896,9 +2891,6 @@ str_dependent_p(VALUE str)
     }
 }
 
-// If none of these flags are set, we know we have an independent string.
-// If any is set, we need to do more detailed checks.
-#define STR_DEPENDANT_MASK (STR_UNMODIFIABLE_MASK | STR_SHARED | STR_NOFREE)
 static inline int
 str_independent(VALUE str)
 {

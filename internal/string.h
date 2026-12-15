@@ -19,7 +19,14 @@
 #define STR_SHARED                  FL_USER0 /* = ELTS_SHARED */
 #define STR_NOEMBED                 FL_USER1
 #define STR_CHILLED         FL_USER2
+#define STR_TMPLOCK                 FL_USER7
+#define STR_NOFREE                  FL_USER18
 #define STR_FAKESTR                 FL_USER19
+
+// If none of these flags are set, str_modifiable() and str_independent()
+// can skip their respective slow paths.
+#define STR_UNMODIFIABLE_MASK (FL_FREEZE | STR_TMPLOCK | STR_CHILLED)
+#define STR_DEPENDANT_MASK (STR_UNMODIFIABLE_MASK | STR_SHARED | STR_NOFREE)
 
 enum ruby_rstring_private_flags {
     RSTRING_CHILLED = STR_CHILLED,

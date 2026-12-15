@@ -37,6 +37,10 @@
 // support one scheme for simplicity.
 STATIC_ASSERT(pointer_tagging_scheme, USE_FLONUM);
 
+enum zjit_string_flags {
+    RSTRING_DEPENDANT_MASK = STR_DEPENDANT_MASK,
+};
+
 enum zjit_struct_offsets {
     RUBY_OFFSET_THREAD_RACTOR = offsetof(rb_thread_t, ractor),
 };
