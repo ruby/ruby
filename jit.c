@@ -673,47 +673,48 @@ void *
 rb_iseq_get_jit_payload(const rb_iseq_t *iseq)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
-    if (ISEQ_BODY(iseq)) {
-        return ISEQ_BODY(iseq)->jit_payload;
-    }
-    else {
-        return NULL;
-    }
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+    return jit_data ? jit_data->payload : NULL;
 }
 
 void
 rb_iseq_set_jit_payload(const rb_iseq_t *iseq, void *payload)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
-    RUBY_ASSERT_ALWAYS(ISEQ_BODY(iseq));
-    RUBY_ASSERT_ALWAYS(NULL == ISEQ_BODY(iseq)->jit_payload);
-    ISEQ_BODY(iseq)->jit_payload = payload;
+    RUBY_ASSERT_ALWAYS(ISEQ_EXECUTABLE_P(iseq));
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_ensure(iseq);
+    RUBY_ASSERT_ALWAYS(NULL == jit_data->payload);
+    jit_data->payload = payload;
 }
 
 void
 rb_iseq_clear_jit_payload(const rb_iseq_t *iseq)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
-    RUBY_ASSERT_ALWAYS(ISEQ_BODY(iseq));
-    ISEQ_BODY(iseq)->jit_payload = NULL;
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+    if (jit_data) jit_data->payload = NULL;
 }
 
 void
 rb_iseq_reset_jit_func(const rb_iseq_t *iseq)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
-    ISEQ_BODY(iseq)->jit_entry = NULL;
-    ISEQ_BODY(iseq)->jit_exception = NULL;
-    // Enable re-compiling this ISEQ. Event when it's invalidated for TracePoint,
-    // we'd like to re-compile ISEQs that haven't been converted to trace_* insns.
-    ISEQ_BODY(iseq)->jit_entry_calls = 0;
-    ISEQ_BODY(iseq)->jit_exception_calls = 0;
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+    if (jit_data) {
+        jit_data->jit_entry = NULL;
+        jit_data->jit_exception = NULL;
+        // Enable re-compiling this ISEQ. Event when it's invalidated for TracePoint,
+        // we'd like to re-compile ISEQs that haven't been converted to trace_* insns.
+        jit_data->entry_calls = 0;
+        jit_data->exception_calls = 0;
+    }
 }
 
 unsigned int
 rb_jit_iseq_entry_calls(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->jit_entry_calls;
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+    return jit_data ? jit_data->entry_calls : 0;
 }
 
 // Callback data for rb_jit_for_each_iseq

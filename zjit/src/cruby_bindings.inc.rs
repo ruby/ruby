@@ -648,12 +648,6 @@ pub const BUILTIN_ATTR_WITHOUT_INTERRUPTS: rb_builtin_attr = 16;
 pub const BUILTIN_ATTR_CALLER_USER_BOX: rb_builtin_attr = 32;
 pub const BUILTIN_ATTR_ALWAYS_INLINE: rb_builtin_attr = 64;
 pub type rb_builtin_attr = u32;
-pub type rb_jit_func_t = ::std::option::Option<
-    unsafe extern "C" fn(
-        arg1: *mut rb_execution_context_struct,
-        arg2: *mut rb_control_frame_struct,
-    ) -> VALUE,
->;
 #[repr(C)]
 pub struct rb_iseq_variable {
     pub flip_count: rb_snum_t,
@@ -1317,6 +1311,13 @@ pub struct rb_iseq_struct__bindgen_ty_1__bindgen_ty_1 {
 pub struct rb_iseq_struct__bindgen_ty_1__bindgen_ty_2 {
     pub local_hooks_cnt: ::std::os::raw::c_uint,
     pub global_trace_events: rb_iseq_events_t,
+    pub jit_data: *mut rb_iseq_jit_data,
+}
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Debug, Copy, Clone)]
+pub struct rb_iseq_jit_data {
+    pub _bindgen_opaque_blob: [u64; 5usize],
 }
 #[repr(C)]
 pub struct rb_captured_block {

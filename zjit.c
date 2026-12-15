@@ -162,10 +162,10 @@ rb_zjit_compile_iseq(const rb_iseq_t *iseq, rb_execution_context_t *ec, bool jit
         uintptr_t code_ptr = (uintptr_t)rb_zjit_iseq_gen_entry_point(iseq, ec, jit_exception);
 
         if (jit_exception) {
-            ISEQ_BODY(iseq)->jit_exception = (rb_jit_func_t)code_ptr;
+            rb_iseq_jit_data_must(iseq)->jit_exception = (rb_jit_func_t)code_ptr;
         }
         else {
-            ISEQ_BODY(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
+            rb_iseq_jit_data_must(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
         }
     }
 }
@@ -174,7 +174,7 @@ rb_zjit_compile_iseq(const rb_iseq_t *iseq, rb_execution_context_t *ec, bool jit
 void
 rb_zjit_iseq_set_jit_entry(const rb_iseq_t *iseq, void *code_ptr)
 {
-    ISEQ_BODY(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
+    rb_iseq_jit_data_must(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
 }
 
 extern VALUE *rb_vm_base_ptr(struct rb_control_frame_struct *cfp);
@@ -202,19 +202,19 @@ rb_zjit_profile_enable(const rb_iseq_t *iseq)
 bool
 rb_zjit_iseq_has_profiled_enough(const rb_iseq_t *iseq)
 {
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_must(iseq);
 
-    if (body->jit_entry_calls < rb_zjit_profile_threshold) {
+    if (jit_data->entry_calls < rb_zjit_profile_threshold) {
         // Skip the unprofiled warmup. The compiled caller already establishes
         // that the callee is hot, so go straight to the profiling window.
-        body->jit_entry_calls = rb_zjit_profile_threshold;
+        jit_data->entry_calls = rb_zjit_profile_threshold;
         rb_zjit_profile_enable(iseq);
     }
     else {
-        body->jit_entry_calls++;
+        jit_data->entry_calls++;
     }
 
-    return body->jit_entry_calls >= rb_zjit_call_threshold;
+    return jit_data->entry_calls >= rb_zjit_call_threshold;
 }
 
 // Convert a given ISEQ's ZJIT instructions to bare instructions

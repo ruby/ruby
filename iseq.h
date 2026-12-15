@@ -210,6 +210,35 @@ STATIC_ASSERT(iseq_trace_events_fit_in_iseq_events_t, (rb_iseq_events_t)ISEQ_TRA
 #define ISEQ_CREF_REBOUND     IMEMO_FL_USER6
 #endif
 
+#if USE_YJIT || USE_ZJIT
+static inline struct rb_iseq_jit_data *
+rb_iseq_jit_data(const rb_iseq_t *iseq)
+{
+    if (!ISEQ_EXECUTABLE_P(iseq)) return NULL;
+    return rbimpl_atomic_ptr_load((void **)&iseq->aux.exec.jit_data, RBIMPL_ATOMIC_RELAXED);
+}
+
+static inline struct rb_iseq_jit_data *
+rb_iseq_jit_data_must(const rb_iseq_t *iseq)
+{
+    RUBY_ASSERT(ISEQ_EXECUTABLE_P(iseq));
+    struct rb_iseq_jit_data *data = rbimpl_atomic_ptr_load((void **)&iseq->aux.exec.jit_data, RBIMPL_ATOMIC_RELAXED);
+    RUBY_ASSERT(data);
+    return data;
+}
+
+struct rb_iseq_jit_data *rb_iseq_jit_data_alloc(const rb_iseq_t *iseq);
+
+static inline struct rb_iseq_jit_data *
+rb_iseq_jit_data_ensure(const rb_iseq_t *iseq)
+{
+    RUBY_ASSERT(ISEQ_EXECUTABLE_P(iseq));
+    struct rb_iseq_jit_data *data = rb_iseq_jit_data(iseq);
+    if (RB_LIKELY(data)) return data;
+    return rb_iseq_jit_data_alloc(iseq);
+}
+#endif
+
 struct iseq_compile_data {
     /* GC is needed */
     const VALUE err_info;
