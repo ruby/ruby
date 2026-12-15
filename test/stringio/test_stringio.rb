@@ -1701,6 +1701,60 @@ class TestStringIO < Test::Unit::TestCase
     end
   end
 
+  # Loading a transcoder or an encoding calls #to_path of objects in
+  # $LOAD_PATH.  This must run in a separate process because it's
+  # called only when they aren't loaded yet.
+  def assert_reopen_during_load(prepare, operate)
+    omit "JRuby doesn't load transcoders and encodings" if RUBY_ENGINE == "jruby"
+    assert_separately(%w[-rstringio], "#{<<-"begin;"}\n#{<<-"end;"}")
+    begin;
+      stringio, target = #{prepare}
+      reopening = stringio
+      path = Object.new
+      path.define_singleton_method(:to_path) do
+        if reopening
+          reopening.reopen(target)
+          reopening = nil
+          GC.start
+        end
+        "/nonexistent"
+      end
+      $LOAD_PATH.unshift(path)
+      begin
+        actual = #{operate}
+      ensure
+        $LOAD_PATH.delete(path)
+      end
+      stringio, = #{prepare}
+      expected = #{operate}
+      assert_equal(expected, actual)
+    end;
+  end
+
+  def test_reopen_during_transcoder_load_in_write
+    assert_reopen_during_load(<<-'PREPARE', <<-'OPERATE')
+      2.times.map {StringIO.new("".encode("EUC-JP"))}
+    PREPARE
+      [stringio.write("\u3042"), stringio.string]
+    OPERATE
+  end
+
+  def test_reopen_during_transcoder_load_in_ungetc
+    assert_reopen_during_load(<<-'PREPARE', <<-'OPERATE')
+      2.times.map {StringIO.new("abc".encode("EUC-JP"))}
+    PREPARE
+      [stringio.ungetc("\u3042"), stringio.string]
+    OPERATE
+  end
+
+  def test_reopen_during_encoding_load_in_set_encoding_by_bom
+    assert_reopen_during_load(<<-'PREPARE', <<-'OPERATE')
+      2.times.map {StringIO.new("\xFE\xFFab".b)}
+    PREPARE
+      [stringio.set_encoding_by_bom, stringio.pos, stringio.string.encoding]
+    OPERATE
+  end
+
   def test_reopen_during_integer_and_in_ungetbyte
     omit "JRuby doesn't call Integer#&" if RUBY_ENGINE == "jruby"
     assert_separately(%w[-rstringio], "#{<<-"begin;"}\n#{<<-"end;"}")
