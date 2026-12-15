@@ -999,10 +999,10 @@ class TestISeq < Test::Unit::TestCase
     assert_separately(%w[-robjspace], <<~RUBY)
       RubyVM::InstructionSequence.load_from_binary(#{dsym_bin.dump}).eval
       RubyVM::InstructionSequence.load_from_binary(#{ssym_bin.dump}).eval
-      assert_equal(:iseq_dump_dsym_operand, dsym)
       dsym_iseq = RubyVM::InstructionSequence.of(method(:dsym))
       ssym_iseq = RubyVM::InstructionSequence.of(method(:ssym))
       assert_equal(ObjectSpace.memsize_of(ssym_iseq), ObjectSpace.memsize_of(dsym_iseq))
+      assert_equal(:iseq_dump_dsym_operand, dsym)
     RUBY
   end
 
