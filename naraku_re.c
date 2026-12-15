@@ -1384,10 +1384,7 @@ reg_new_variant(VALUE re, rb_encoding *enc, bool caller_owned, bool borrowed, st
     return reg_add_variant(re, enc, program, borrowed, use, head);
 }
 
-/*
- * Returns a copy of the regexp of re with a program of enc and with a pattern and names of its own, parsed again from
- * the source, which the caller frees with onig_free().
- */
+/* The pattern and the names of the result are its own, which the caller frees with onig_free(). */
 static regex_t *
 reg_owned_variant(VALUE re, rb_encoding *enc)
 {
