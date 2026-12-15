@@ -1699,6 +1699,22 @@ class TestStringIO < Test::Unit::TestCase
     end;
   end
 
+  def test_reopen_during_set_encoding_conversion
+    stringio = StringIO.new("hello")
+    target = StringIO.new("world")
+    arg = Object.new
+    arg.define_singleton_method(:to_str) {stringio.reopen(target); "US-ASCII"}
+    stringio.set_encoding(arg)
+    assert_equal(Encoding::US_ASCII, target.external_encoding)
+  end
+
+  def test_set_encoding_check_frozen_before_conversion
+    stringio = StringIO.new("abc").freeze
+    arg = Object.new
+    arg.define_singleton_method(:to_str) {raise TypeError}
+    assert_raise(FrozenError) {stringio.set_encoding(arg)}
+  end
+
   def test_set_string_reopen_during_conversion_keeps_shared_stream
     stringio = StringIO.new("hello")
     shared = stringio.dup
