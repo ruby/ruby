@@ -1321,6 +1321,30 @@ class TestStringIO < Test::Unit::TestCase
     assert_raise(exception_class, bug) {s.reopen("")}
   end
 
+  def test_frozen_read
+    stringio = StringIO.new("abc\ndef\n")
+    stringio.getc
+    stringio.freeze
+    assert_raise(FrozenError) {stringio.getc}
+    assert_raise(FrozenError) {stringio.getbyte}
+    assert_raise(FrozenError) {stringio.read}
+    assert_raise(FrozenError) {stringio.gets}
+    assert_raise(FrozenError) {stringio.each_line {}}
+    assert_raise(FrozenError) {stringio.each_byte {}}
+    assert_raise(FrozenError) {stringio.each_codepoint {}}
+    assert_equal([1, 0], [stringio.pos, stringio.lineno])
+  end
+
+  def test_frozen_query
+    stringio = StringIO.new("abc\ndef\n")
+    stringio.getc
+    stringio.freeze
+    assert_equal([1, 0, false, false, 8, "abc\ndef\n"],
+                 [stringio.pos, stringio.lineno, stringio.eof?,
+                  stringio.closed?, stringio.size, stringio.string])
+    assert_equal("ab", stringio.pread(2, 0))
+  end
+
   def test_frozen_string
     s = StringIO.new("".freeze)
     bug = '[ruby-core:48530]'

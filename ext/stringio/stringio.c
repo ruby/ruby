@@ -238,14 +238,23 @@ typedef char strio_flags_check[(STRIO_READABLE/FMODE_READABLE == STRIO_WRITABLE/
 static VALUE sym_exception;
 static VALUE sym_SET, sym_CUR, sym_END;
 
+/* Unlike readable(), this doesn't check the frozen state.  Use this only
+ * in methods that don't change the stream. */
 static struct StringIO*
-readable(VALUE strio)
+readable_for_query(VALUE strio)
 {
     struct StringIO *ptr = StringIOForRead(strio);
     if (!READABLE(strio)) {
 	rb_raise(rb_eIOError, "not opened for reading");
     }
     return ptr;
+}
+
+static struct StringIO*
+readable(VALUE strio)
+{
+    rb_check_frozen(strio);
+    return readable_for_query(strio);
 }
 
 static struct StringIO*
@@ -789,8 +798,8 @@ strio_to_read(VALUE self)
 static VALUE
 strio_eof(VALUE self)
 {
-    if (strio_to_read(self)) return Qfalse;
-    return Qtrue;
+    if (eos_p(readable_for_query(self))) return Qtrue;
+    return Qfalse;
 }
 
 /* :nodoc: */
@@ -1229,12 +1238,8 @@ strio_unget_string(struct StringIO *ptr, VALUE c)
 static VALUE
 strio_ungetc(VALUE self, VALUE c)
 {
-    struct StringIO *ptr;
+    struct StringIO *ptr = readable(self);
     rb_encoding *enc, *enc2;
-
-    /* Check the frozen state first, as IO does. */
-    rb_check_frozen(self);
-    ptr = readable(self);
 
     check_modifiable(ptr);
     if (NIL_P(ptr->string)) return Qnil;
@@ -1275,11 +1280,7 @@ strio_ungetc(VALUE self, VALUE c)
 static VALUE
 strio_ungetbyte(VALUE self, VALUE c)
 {
-    struct StringIO *ptr;
-
-    /* Check the frozen state first, as IO does. */
-    rb_check_frozen(self);
-    ptr = readable(self);
+    struct StringIO *ptr = readable(self);
 
     check_modifiable(ptr);
     if (NIL_P(ptr->string)) return Qnil;
@@ -2528,7 +2529,7 @@ strio_pread(int argc, VALUE *argv, VALUE self)
     }
     rb_len_t offset = NUM2LEN(rb_offset);
     rb_buf = strio_readbuf(self, rb_buf);
-    ptr = readable(self);
+    ptr = readable_for_query(self);
 
     if (offset < 0) {
 	rb_syserr_fail_str(EINVAL, rb_sprintf("pread: Invalid offset argument: %" PRIsVALUE, rb_offset));
