@@ -20,6 +20,8 @@ while arg = ARGV.shift
   case arg
   when "--"
     break
+  when "--rust"
+    rust = true
   when "--header"
     header = true
   when "--diff"
@@ -279,6 +281,7 @@ def parse_block(data)
   # have the value No_Block.
   no_block = (0..0x10ffff).to_a - data.values_at(*blocks).flatten
   constname = constantize_blockname("No_Block")
+  data[constname] = no_block
   make_const(constname, no_block, "Block")
   blocks << constname
 end
@@ -428,7 +431,7 @@ class Unifdef
 end
 
 output = Unifdef.new($stdout)
-output.kwdonly = !header
+output.kwdonly = !header && !rust
 
 puts '%{'
 props, data = parse_unicode_data(get_file('UnicodeData.txt'))
@@ -490,6 +493,7 @@ __HEREDOC
 
 i = -1
 name_to_index = {}
+rust_aliases = {} if rust
 POSIX_NAMES.each do |name|
   i += 1
   next if name == 'NEWLINE'
@@ -511,6 +515,7 @@ output.ifdef :USE_UNICODE_PROPERTIES do
   aliases.each_pair do |k, v|
     next if name_to_index[k]
     next unless v = name_to_index[v]
+    rust_aliases[k] = v if rust
     puts "%-40s %3d" % [k + ',', v]
   end
   output.ifdef :USE_UNICODE_AGE_PROPERTIES do
@@ -561,6 +566,16 @@ $versions.each do |type, ver|
 end
 
 output.restore
+
+if rust
+  require_relative 'enc-onigawara'
+  names = POSIX_NAMES + props + ages.map {|v| constantize_agename(v)} +
+          graphemeBreaks.map {|g| constantize_Grapheme_Cluster_Break(g)} + blocks
+  folding = CaseFolding.load(get_file('CaseFolding.txt'))
+  abort "Unicode version mismatch" unless folding.version == $versions[:Unicode]
+  OnigawaraTables.write(names.map {|n| data.fetch(n)}, name_to_index.merge(rust_aliases), folding, CaseMapping.load(ARGV[0]))
+  exit
+end
 
 if header
   require 'tempfile'
