@@ -1,8 +1,8 @@
 # frozen_string_literal: false
 require 'test/unit'
+require_relative 'regexp_corpus'
 
-# Compares Onigawara with Onigmo on patterns taken from the
-# regexp tests themselves.
+# Compare patterns from the Ruby suite and other regexp dialects.
 class TestRegexpEngines < Test::Unit::TestCase
   SOURCES = %w[
     test_regexp.rb test_m17n.rb test_m17n_comb.rb test_string.rb test_unicode_escape.rb
@@ -75,6 +75,55 @@ class TestRegexpEngines < Test::Unit::TestCase
     })
   ensure
     $VERBOSE = verbose
+  end
+
+  def check_example(dialect, enc, source, hit, miss)
+    label = "#{dialect} #{enc} #{source.inspect}"
+    pattern = "\\A(?:#{source})\\z".encode(enc)
+    onigmo, onigawara = compile_both(pattern, 0)
+    assert_kind_of(Hash, onigawara, label)
+    assert_equal(onigmo, onigawara, label)
+
+    re = Regexp.new(pattern, Regexp::FIXEDENCODING)
+    hit = hit.encode(enc)
+    miss = miss.encode(enc)
+    assert_equal(hit, re.match(hit)&.to_s, label)
+    assert_nil(re.match(miss), label)
+    assert_equal(true, re.match?(hit), label)
+    assert_equal(false, re.match?(miss), label)
+  end
+
+  def test_portable_patterns
+    RegexpCorpus::PORTABLE.each do |dialect, examples|
+      examples.product(ENCODINGS) do |example, enc|
+        check_example(dialect, enc, *example)
+      end
+    end
+  end
+
+  def test_unicode_patterns
+    RegexpCorpus::UNICODE.product(%w[UTF-8 UTF-16LE UTF-16BE UTF-32LE UTF-32BE]) do |example, enc|
+      check_example(:unicode, enc, *example)
+    end
+  end
+
+  def test_unsupported_syntax
+    RegexpCorpus::UNSUPPORTED.each do |dialect, patterns|
+      patterns.product(ENCODINGS) do |source, enc|
+        label = "#{dialect} #{enc} #{source.inspect}"
+        onigmo, onigawara = compile_both(source.encode(enc), 0)
+        assert_equal(:error, onigawara.first, label)
+        assert_equal(onigmo, onigawara, label)
+      end
+    end
+  end
+
+  def test_onigawara_pattern_limit
+    source = '#' + ' ' * ((4 << 20) - 1)
+    assert_kind_of(Hash, Bug::Regexp.compile_info(:onigawara, source, Regexp::EXTENDED))
+    error = Bug::Regexp.compile_info(:onigawara, source + ' ', Regexp::EXTENDED)
+    assert_equal([:error, -226, "too big compiled program"], error)
+    assert_kind_of(Hash, Bug::Regexp.compile_info(:onigawara, "ok"))
   end
 
   def test_compile_errors

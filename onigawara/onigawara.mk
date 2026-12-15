@@ -35,10 +35,11 @@ endif # ifneq ($(strip $(ONIGAWARA_LIBS)),)
 
 # Gives quick feedback about the regexp engine. Not a replacement for a full test run.
 .PHONY: onigawara-check
-onigawara-check:
+onigawara-check: prism-srcs
 ifneq ($(strip $(CARGO)),)
 	$(CARGO) test -q --manifest-path='$(top_srcdir)/onigawara/Cargo.toml'
 endif
-	$(MAKE) test-all TESTS='$(top_srcdir)/test/ruby/test_regexp.rb' RUN_OPTS='--regexp-engine=onigawara'
+	$(MAKE) test-all TEST_EXCLUDES='$(filter-out --name=!/memory_leak/,$(TEST_EXCLUDES))' \
+	    TESTS='$(top_srcdir)/test/ruby/test_regexp.rb $(top_srcdir)/test/ruby/test_regexp_engines.rb' RUN_OPTS='--regexp-engine=onigawara'
 
 endif # ifneq ($(ONIGAWARA_SUPPORT),no)

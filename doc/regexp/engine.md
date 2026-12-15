@@ -35,7 +35,7 @@ one static library, as before.
 
 ## Testing
 
-    make onigawara-check                              # cargo test and test_regexp.rb on Onigawara
+    make onigawara-check CARGO=cargo                              # Rust and Ruby regexp tests on Onigawara
     make check RUN_OPTS=--regexp-engine=onigawara SPECOPTS='-T --regexp-engine=onigawara'
 
 `test/lib/regexp_engine_support.rb` tells tests which engine is active.
@@ -50,6 +50,40 @@ performance by a set of workloads:
     ruby tool/regexp-fuzz.rb --ruby=./ruby --backrefs --encodings
     benchmark-driver benchmark/regexp_engine.yml \
       -e 'onigmo::./ruby --regexp-engine=onigmo' -e 'onigawara::./ruby --regexp-engine=onigawara'
+
+## Resource limits
+
+Onigawara applies these experimental limits separately to each compilation and search. They can reject valid patterns and long matches that Onigmo accepts.
+
+| Resource | Limit |
+| --- | --- |
+| Pattern after Ruby preprocessing | 4 MiB |
+| Tree node lengths plus range and backreference capacities | 64 MiB |
+| Token reads and compiler visits combined | 16,777,216 with a five-second check every 1,024 visits |
+| Bytecode including operands and the final instruction | 64 MiB |
+| Backtracking stack | 256 MiB |
+| Cache opcode array | 64 MiB |
+| Cache bits | 64 MiB plus one byte for a flat table or 16,384 sparse chunks of up to 8 KiB each |
+| VM work across all candidate start positions | 536,870,912 steps |
+
+Compilation, stack and cache limits raise `RegexpError`. The VM step limit and elapsed match timeout raise `Regexp::TimeoutError`. An explicit instance or global timeout takes precedence over the five-second fallback. The fallback starts at the first interrupt check and leaves the Ruby timeout getters unchanged.
+
+These checks are cooperative. One instruction or optimized search can scan many bytes between checks. Each search in a `scan` or `gsub` has its own budget. Tree size is checked between expressions and tree passes. The memory figures exclude unused node slots, allocator overhead, temporary buffers and Ruby objects. The C encoding layer and FFI remain part of the trusted code. Applications needing hard limits should isolate the work in a process with memory and time limits.
+
+## Regression coverage
+
+`make onigawara-check CARGO=cargo` runs the Rust tests and both Ruby regexp test files. The corpus in `test/ruby/regexp_corpus.rb` uses original examples from several regexp dialects. Tests compare both compiled forms and check positive and negative matches under the selected engine. Unsupported syntax has explicit error expectations.
+
+| Public report | Related checks |
+| --- | --- |
+| [Ruby CVE-2026-89078](https://www.ruby-lang.org/en/news/2026/10/23/regexp-fixes-for-gitlab-cves/) | Parser cleanup in `test_alternation_compile_error_no_memory_leak` |
+| [Ruby CVE-2026-93577 and CVE-2026-97229](https://www.ruby-lang.org/en/news/2026/10/23/regexp-fixes-for-gitlab-cves/) | `test_too_big_compiled_program_length` and `program_size_includes_operands_and_end` |
+| [Ruby CVE-2026-110264](https://www.ruby-lang.org/en/news/2026/10/23/regexp-fixes-for-gitlab-cves/) | `test_too_many_range_repeat` and `test_too_many_null_check` |
+| [Ruby GHSA-wpqw-5qxg-m68r and GHSA-pvgc-g7gj-pv6h](https://www.ruby-lang.org/en/news/2026/11/18/multiple-vulnerabilities-in-regexp-and-string/) | `test_ignorecase_literal_search_at_end_of_string` and `test_backref_ignorecase_at_end_of_string` |
+| [Go CVE-2022-41715](https://pkg.go.dev/vuln/GO-2022-1039) | `tree_size_includes_range_and_backreference_storage` |
+| [Go CVE-2022-24921](https://pkg.go.dev/vuln/GO-2021-0347) | `test_invalid_free_at_parse_depth_limit_over` and the machine stack check |
+
+The reports describe failure modes in the original implementations. The checks exercise related behavior in Onigawara.
 
 ## Status
 
