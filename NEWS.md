@@ -125,8 +125,8 @@ Note: We're only listing outstanding class updates.
     * `GC.stat` reports new keys `:total_malloc_bytes`, `:total_free_bytes`
       and `:collectible_wb_unprotected_objects`.  `:heap_allocatable_slots`
       was replaced by `:heap_allocatable_bytes`.
-    * The default GC has 12 size pools instead of 5, as reported by
-      `GC.stat_heap`.
+    * On 64-bit platforms, the default GC has 12 size pools instead of 5,
+      as reported by `GC.stat_heap`.
     * `GC.latest_gc_info(:retained_weak_references_count)` was removed.
       [[Feature #21084]]
 
@@ -603,7 +603,7 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
       `Thread.handle_interrupt` state of the creating thread.
     * `Ractor.new(&method(:foo))` raises `RuntimeError`.
     * `Ractor.select` raises `Ractor::ClosedError` if any of the ports is
-      closed.
+      closed and has no more messages.
     * Copying a class or module owned by another Ractor raises
       `Ractor::IsolationError`.
 
