@@ -199,12 +199,12 @@ strio_substr(struct StringIO *ptr, rb_len_t pos, rb_len_t len, rb_encoding *enc)
 }
 
 static VALUE
-strio_readbuf(struct StringIO *ptr, VALUE str)
+strio_readbuf(VALUE self, VALUE str)
 {
     if (!NIL_P(str)) {
 	StringValue(str);
 	rb_str_modify(str);
-	if (str == ptr->string) {
+	if (str == get_strio_for_read(self)->string) {
 	    rb_raise(rb_eArgError, "cannot read into the underlying string");
 	}
     }
@@ -2364,34 +2364,38 @@ strio_putc(VALUE self, VALUE ch)
 static VALUE
 strio_read(int argc, VALUE *argv, VALUE self)
 {
-    struct StringIO *ptr = readable(self);
-    VALUE str = Qnil;
-    rb_len_t len;
+    struct StringIO *ptr;
+    VALUE length, str;
+    rb_len_t len = 0;
     int binary = 0;
 
-    switch (argc) {
-      case 2:
-	str = strio_readbuf(ptr, argv[1]);
-	/* fall through */
-      case 1:
-	if (!NIL_P(argv[0])) {
-	    len = NUM2LEN(argv[0]);
-	    if (len < 0) {
-		rb_raise(rb_eArgError, "negative length %"PRIdLEN" given", len);
-	    }
-	    if (eos_p(ptr)) {
-		if (!NIL_P(str)) rb_str_resize(str, 0);
-		if (len == 0) {
-		    if (NIL_P(str)) str = rb_str_new(0, 0);
-		    return str;
-		}
-		return Qnil;
-	    }
-	    binary = 1;
-	    break;
+    /* Convert the arguments before checking readability, as IO does. */
+    rb_scan_args(argc, argv, "02", &length, &str);
+    if (NIL_P(length)) {
+	/* IO checks readability before converting the buffer in this case. */
+	readable(self);
+    }
+    else {
+	len = NUM2LEN(length);
+	if (len < 0) {
+	    rb_raise(rb_eArgError, "negative length %"PRIdLEN" given", len);
 	}
-	/* fall through */
-      case 0:
+	binary = 1;
+    }
+    str = strio_readbuf(self, str);
+    ptr = readable(self);
+
+    if (binary) {
+	if (eos_p(ptr)) {
+	    if (!NIL_P(str)) rb_str_resize(str, 0);
+	    if (len == 0) {
+		if (NIL_P(str)) str = rb_str_new(0, 0);
+		return str;
+	    }
+	    return Qnil;
+	}
+    }
+    else {
 	if (NIL_P(ptr->string)) return Qnil;
 	len = RSTRING_LEN(ptr->string);
 	if (len <= ptr->pos) {
@@ -2405,12 +2409,7 @@ strio_read(int argc, VALUE *argv, VALUE self)
 	    rb_enc_associate(str, enc);
 	    return str;
 	}
-	else {
-	    len -= ptr->pos;
-	}
-	break;
-      default:
-	rb_error_arity(argc, 0, 2);
+	len -= ptr->pos;
     }
     if (NIL_P(str)) {
 	rb_encoding *enc = binary ? rb_ascii8bit_encoding() : get_enc(ptr);
@@ -2503,21 +2502,21 @@ static VALUE
 strio_pread(int argc, VALUE *argv, VALUE self)
 {
     VALUE rb_len, rb_offset, rb_buf;
-    struct StringIO *ptr = readable(self);
+    struct StringIO *ptr;
 
+    /* Convert the arguments before checking readability, as IO does. */
     rb_scan_args(argc, argv, "21", &rb_len, &rb_offset, &rb_buf);
     rb_len_t len = NUM2LEN(rb_len);
-    rb_len_t offset = NUM2LEN(rb_offset);
-
     if (len < 0) {
 	rb_raise(rb_eArgError, "negative string size (or size too big): %" PRIsVALUE, rb_len);
     }
+    rb_len_t offset = NUM2LEN(rb_offset);
+    rb_buf = strio_readbuf(self, rb_buf);
+    ptr = readable(self);
 
     if (offset < 0) {
 	rb_syserr_fail_str(EINVAL, rb_sprintf("pread: Invalid offset argument: %" PRIsVALUE, rb_offset));
     }
-
-    rb_buf = strio_readbuf(ptr, rb_buf);
 
     if (len == 0) {
 	if (NIL_P(rb_buf)) {

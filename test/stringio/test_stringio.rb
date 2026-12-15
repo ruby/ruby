@@ -1074,6 +1074,23 @@ class TestStringIO < Test::Unit::TestCase
     assert_nothing_raised { StringIO.new("pread").freeze.pread(3, 0)}
   end
 
+  def test_read_convert_arguments_before_readable_check
+    stringio = StringIO.new("abc")
+    stringio.close
+    assert_raise(TypeError) {stringio.read(Object.new)}
+    assert_raise(TypeError) {stringio.read(1, Object.new)}
+    assert_raise(IOError) {stringio.read(nil, Object.new)}
+    assert_raise(TypeError) {stringio.pread(Object.new, 0)}
+    assert_raise(TypeError) {stringio.pread(1, 0, Object.new)}
+  end
+
+  def test_read_check_length_before_converting_buffer
+    stringio = StringIO.new("abc")
+    assert_raise(ArgumentError) {stringio.read(-1, Object.new)}
+    assert_raise(ArgumentError) {stringio.pread(-1, Object.new)}
+    assert_raise(TypeError) {stringio.pread(1, -1, Object.new)}
+  end
+
   def test_size
     f = StringIO.new("1234")
     assert_equal(4, f.size)
@@ -1524,6 +1541,52 @@ class TestStringIO < Test::Unit::TestCase
     mode = Object.new
     mode.define_singleton_method(:to_str) {StringIO.new("", "a"); "r"}
     assert_predicate(StringIO.new("".dup, mode), :closed_write?)
+  end
+
+  def test_reopen_during_argument_conversion
+    ops = [
+      ->(stringio, arg) {stringio.read(arg)},
+      ->(stringio, arg) {stringio.read(5, arg)},
+      ->(stringio, arg) {stringio.pread(5, arg)},
+      ->(stringio, arg) {stringio.pread(5, 0, arg)},
+    ]
+    ops.each do |op|
+      # Applies op to stringio.  stringio is reopened to target during
+      # the argument conversion if target is given.
+      run = ->(stringio, target) do
+        arg = Object.new
+        arg.define_singleton_method(:to_int) {stringio.reopen(target) if target; 5}
+        arg.define_singleton_method(:to_str) {stringio.reopen(target) if target; "r"}
+        result = op.call(stringio, arg)
+        [result, stringio.pos, stringio.string]
+      end
+      message = op.source_location.join(":")
+      stringio = StringIO.new("hello\n" * 10)
+      target = StringIO.new("world\n" * 10)
+      actual = run.call(stringio, target)
+      assert_same(target.string, stringio.string, message)
+      # The operation must be applied to the reopened stream.
+      expected = run.call(StringIO.new("world\n" * 10), nil)
+      assert_equal(expected, actual, message)
+    end
+  end
+
+  def test_reopen_during_argument_conversion_to_underlying_string
+    ops = [
+      ->(stringio, arg, target) {stringio.read(arg, target.string)},
+      ->(stringio, arg, target) {stringio.read(5, arg)},
+      ->(stringio, arg, target) {stringio.pread(5, 0, arg)},
+    ]
+    ops.each do |op|
+      stringio = StringIO.new("hello")
+      target = StringIO.new("world")
+      arg = Object.new
+      arg.define_singleton_method(:to_int) {stringio.reopen(target); 5}
+      arg.define_singleton_method(:to_str) {stringio.reopen(target); target.string}
+      assert_raise(ArgumentError, op.source_location.join(":")) do
+        op.call(stringio, arg, target)
+      end
+    end
   end
 
   def test_reopen_freeze_during_argument_conversion
