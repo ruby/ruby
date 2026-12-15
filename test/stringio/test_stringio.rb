@@ -1977,6 +1977,35 @@ class TestStringIO < Test::Unit::TestCase
     assert_nil(StringIO.new(nil, "r:BOM|UTF-8").string)
   end
 
+  def test_reopen_during_chilled_string_warning
+    deprecated = Warning[:deprecated]
+    original_warn = Warning.method(:warn)
+    Warning[:deprecated] = true
+    other = StringIO.new(+"other")
+    cases = {
+      write: [StringIO.new(eval('""')), ->(io) { io.write("A") }],
+      ungetc: [StringIO.new(eval('"abc"')), ->(io) { io.getc; io.ungetc(0x41) }],
+      reopen: [StringIO.new(+"x"), ->(io) { io.reopen(eval('"y"'), "w") }],
+      bom: [StringIO.new(eval('"\\u{feff}abc"')), ->(io) { io.set_encoding_by_bom }],
+    }
+
+    cases.each do |name, (victim, operation)|
+      Warning.define_singleton_method(:warn) do |_message, category: nil, **|
+        victim.reopen(other) if category == :deprecated && victim
+        nil
+      end
+      assert_raise(IOError, name.to_s) do
+        operation.call(victim)
+      end
+    end
+  ensure
+    if original_warn
+      Warning.singleton_class.remove_method(:warn)
+      Warning.define_singleton_method(:warn, original_warn)
+    end
+    Warning[:deprecated] = deprecated
+  end if RUBY_ENGINE == "ruby" and RUBY_VERSION >= "3.4."
+
   private
 
   def assert_string(content, encoding, str, mesg = nil)
