@@ -1629,6 +1629,8 @@ class TestStringIO < Test::Unit::TestCase
       ->(stringio, arg) {stringio << arg},
       ->(stringio, arg) {stringio.syswrite(arg)},
       ->(stringio, arg) {stringio.write_nonblock(arg)},
+      ->(stringio, arg) {stringio.ungetc(arg)},
+      ->(stringio, arg) {stringio.ungetbyte(arg)},
     ]
     ops.each do |op|
       # Applies op to stringio.  stringio is reopened to target during
@@ -1669,6 +1671,49 @@ class TestStringIO < Test::Unit::TestCase
         op.call(stringio, arg, target)
       end
     end
+  end
+
+  def test_reopen_during_integer_and_in_ungetbyte
+    omit "JRuby doesn't call Integer#&" if RUBY_ENGINE == "jruby"
+    assert_separately(%w[-rstringio], "#{<<-"begin;"}\n#{<<-"end;"}")
+    begin;
+      stringio = StringIO.new("hello".dup)
+      target = StringIO.new("world".dup)
+      reopening = stringio
+      Integer.class_eval do
+        alias_method :and_without_reopen, :&
+        define_method(:&) do |other|
+          if reopening
+            reopening.reopen(target)
+            reopening = nil
+            GC.start
+          end
+          and_without_reopen(other)
+        end
+      end
+      stringio.ungetbyte(0x41)
+      assert_equal("A", stringio.read(1))
+    end;
+  end
+
+  def test_reopen_to_unreadable_during_ungetc_conversion
+    stringio = StringIO.new("hello")
+    target = StringIO.new("world")
+    target.close_read
+    arg = Object.new
+    arg.define_singleton_method(:to_str) {stringio.reopen(target); "x"}
+    assert_raise(IOError) {stringio.ungetc(arg)}
+    assert_equal("world", target.string)
+  end
+
+  def test_reopen_to_unreadable_during_ungetbyte_conversion
+    stringio = StringIO.new("hello")
+    target = StringIO.new("world")
+    target.close_read
+    arg = Object.new
+    arg.define_singleton_method(:to_str) {stringio.reopen(target); "x"}
+    assert_raise(IOError) {stringio.ungetbyte(arg)}
+    assert_equal("world", target.string)
   end
 
   def test_reopen_to_unwritable_during_write_conversion
