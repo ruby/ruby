@@ -49,6 +49,7 @@ const IN_VAR_REPEAT: i32 = 1 << 3;
 const IN_CALL: i32 = 1 << 4;
 const IN_RECCALL: i32 = 1 << 5;
 const IN_LOOK_BEHIND: i32 = 1 << 6;
+const IN_ATOMIC: i32 = 1 << 7;
 
 const RECURSION_EXIST: i32 = 1;
 const RECURSION_INFINITE: i32 = 2;
@@ -1557,7 +1558,7 @@ fn check_stack(&self) -> R<()> {
         }
     }
 
-    fn next_setup(&mut self, node: NodeId, next_node: NodeId) -> R<()> {
+    fn next_setup(&mut self, node: NodeId, next_node: NodeId, state: i32) -> R<()> {
         let mut node = node;
         loop {
             match self.ast.ntype(node) {
@@ -1572,7 +1573,7 @@ fn check_stack(&self) -> R<()> {
                             }
                         }
                         /* automatic possessification a*b ==> (?>a*)b */
-                        if lower <= 1 && is_node_type_simple(self.ast.ntype(target)) {
+                        if lower <= 1 && state & IN_ATOMIC == 0 && is_node_type_simple(self.ast.ntype(target)) {
                             if let Some(x) = self.get_head_value_node(target, false, self.options) {
                                 if let Some(y) = self.get_head_value_node(next_node, false, self.options) {
                                     if self.is_not_included(x, y) {
@@ -1799,7 +1800,7 @@ fn check_stack(&self) -> R<()> {
                     let car = self.ast.car(cell);
                     self.setup_tree(car, state)?;
                     if let Some(pv) = prev {
-                        self.next_setup(pv, car)?;
+                        self.next_setup(pv, car, state)?;
                     }
                     prev = Some(car);
                 }
@@ -1859,7 +1860,7 @@ fn check_stack(&self) -> R<()> {
                         self.setup_tree(t, state)?;
                     }
                     ENCLOSE_STOP_BACKTRACK => {
-                        self.setup_tree(t, state)?;
+                        self.setup_tree(t, state | IN_ATOMIC)?;
                         if self.ast.ntype(t) == NT_QTFR {
                             let tqn = self.ast.qtfr(t);
                             if is_repeat_infinite(tqn.upper) && tqn.lower <= 1 && tqn.greedy {
@@ -1891,8 +1892,8 @@ fn check_stack(&self) -> R<()> {
             NT_ANCHOR => {
                 let an = self.ast.anchor(node);
                 match an.typ {
-                    ANCHOR_PREC_READ => self.setup_tree(self.target(node)?, state)?,
-                    ANCHOR_PREC_READ_NOT => self.setup_tree(self.target(node)?, state | IN_NOT)?,
+                    ANCHOR_PREC_READ => self.setup_tree(self.target(node)?, state | IN_ATOMIC)?,
+                    ANCHOR_PREC_READ_NOT => self.setup_tree(self.target(node)?, state | IN_NOT | IN_ATOMIC)?,
                     ANCHOR_LOOK_BEHIND => {
                         let t = self.target(node)?;
                         let r = self.check_type_tree(t, ALLOWED_TYPE_IN_LB, ALLOWED_ENCLOSE_IN_LB, ALLOWED_ANCHOR_IN_LB)?;
