@@ -1811,14 +1811,12 @@ rb_struct_dig(int argc, VALUE *argv, VALUE self)
  * ```
  * Point = Data.define(:x, :y) do
  *
- *   ORIGIN = new(0, 0)
- *
  *   def origin?
- *     self == ORIGIN
+ *     self == self.class.origin
  *   end
  *
  *   def self.origin
- *     ORIGIN
+ *     new(0, 0)
  *   end
  *
  *   def distance
