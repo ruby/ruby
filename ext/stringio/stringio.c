@@ -2736,9 +2736,11 @@ static VALUE
 strio_set_encoding(int argc, VALUE *argv, VALUE self)
 {
     rb_encoding* enc;
-    struct StringIO *ptr = StringIO(self);
+    struct StringIO *ptr;
     VALUE ext_enc, int_enc, opt;
 
+    /* Check the frozen state before the conversions, as IO does. */
+    StringIO(self);
     argc = rb_scan_args(argc, argv, "11:", &ext_enc, &int_enc, &opt);
 
     if (NIL_P(ext_enc)) {
@@ -2755,6 +2757,8 @@ strio_set_encoding(int argc, VALUE *argv, VALUE self)
 	    enc = convconfig.enc2;
 	}
     }
+    /* The conversions above may reopen this stream. */
+    ptr = StringIO(self);
     ptr->enc = enc;
     if (!NIL_P(ptr->string) && WRITABLE(self) && !str_chilled_p(ptr->string)) {
 	rb_enc_associate(ptr->string, enc);
