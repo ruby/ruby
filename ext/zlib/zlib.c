@@ -11,6 +11,7 @@
 #include <time.h>
 #include <ruby/io.h>
 #include <ruby/thread.h>
+#include <ruby/assert.h>
 
 #ifndef HAVE_RB_LEN_T
 typedef long rb_len_t;
@@ -702,7 +703,9 @@ zstream_expand_buffer(struct zstream *z)
     }
 
     if (!ZSTREAM_IS_GZFILE(z) && rb_block_given_p()) {
-	rb_len_t buf_filled = ZSTREAM_BUF_FILLED(z);
+	rb_len_t buf_filled;
+	RUBY_ASSERT(z->buf_head == 0);
+	buf_filled = ZSTREAM_BUF_FILLED(z);
 	if (buf_filled >= ZSTREAM_AVAIL_OUT_STEP_MAX) {
 	    int state = 0;
 
@@ -898,6 +901,7 @@ zstream_shift_buffer(struct zstream *z, rb_len_t len, VALUE dst)
             rb_str_modify(dst);
             memcpy(RSTRING_PTR(dst), bufptr, len);
         }
+        RUBY_ASSERT(ZSTREAM_IS_GZFILE(z));
         z->buf_head += len;
         /* moving the rest down on every shift makes reading a large buffer
          * line by line quadratic, so wait until more has been read than
@@ -2344,6 +2348,7 @@ rb_inflate_inflate_body(VALUE _arguments)
             rb_str_set_len(buffer, 0);
             if (!NIL_P(z->buf) && RSTRING_LEN(z->buf) > 0) {
                 /* carry over the output pending in the previous buffer */
+                RUBY_ASSERT(z->buf_head == 0);
                 rb_str_buf_cat(buffer, RSTRING_PTR(z->buf), RSTRING_LEN(z->buf));
             }
             z->flags |= ZSTREAM_REUSE_BUFFER;
