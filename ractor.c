@@ -2966,7 +2966,7 @@ struct courier_node {
         struct { rb_len_t len; uint32_t *elems; VALUE klass; } strct; /* owns elems */
         struct { uint32_t regexp_id, str_id; int num_regs; void *regs; VALUE klass; } match; /* owns regs */
         struct { void *blob; int size; } bt;                                      /* the courier owns blob */
-        struct { VALUE src; int options; VALUE klass; } re;    /* src is an fstring: shareable */
+        struct { VALUE src; int options; rb_hrtime_t timelimit; VALUE klass; } re; /* src is an fstring: shareable */
         struct { VALUE klass; uint32_t payload_id; enum courier_hook hook; } hooked;
         struct {
             struct rb_io *fptr;  /* carried by pointer (it owns the fd) */
@@ -3471,6 +3471,7 @@ courier_capture(struct courier_build *b, VALUE obj)
             b->c->nodes[id].u.re.klass = courier_klass(b, obj);
             b->c->nodes[id].u.re.src = src;
             b->c->nodes[id].u.re.options = rb_reg_options(obj);
+            b->c->nodes[id].u.re.timelimit = RREGEXP_PTR(obj)->timelimit;
             break;
         }
         /* fall through */
@@ -3848,9 +3849,8 @@ rb_ractor_courier_materialize(struct rb_ractor_courier *c)
             shell = rb_backtrace_blob_load(n->u.bt.blob, n->u.bt.size);
             break;
           case COURIER_KIND_REGEXP:
-            /* Allocated as its real class up front, as Marshal does: initializing a
-             * plain Regexp freezes it, and the freeze pass below decides that here. */
-            shell = rb_reg_init_str(rb_reg_s_alloc(rb_class_real(n->u.re.klass)), n->u.re.src, n->u.re.options);
+            /* Compiled below, after its ivars are set. */
+            shell = rb_reg_s_alloc(rb_class_real(n->u.re.klass));
             courier_apply_klass(shell, n->u.re.klass);
             break;
           case COURIER_KIND_HOOKED:
@@ -3887,6 +3887,14 @@ rb_ractor_courier_materialize(struct rb_ractor_courier *c)
         struct courier_node *n = &c->nodes[i];
         VALUE shell = RARRAY_AREF(shells, i);
         switch (n->kind) {
+          case COURIER_KIND_REGEXP:
+            /* Ivars first: initializing a plain Regexp freezes it. */
+            for (uint32_t j = 0; j < n->niv; j++) {
+                rb_ivar_set(shell, n->iv_ids[j], courier_child(c, shells, n->iv_vals[j]));
+            }
+            rb_reg_init_str(shell, n->u.re.src, n->u.re.options);
+            RREGEXP_PTR(shell)->timelimit = n->u.re.timelimit;
+            continue;
           case COURIER_KIND_ARRAY: {
             /* The length is known, so set it once and write the slots, rather than
              * pushing each element through the capacity check. */

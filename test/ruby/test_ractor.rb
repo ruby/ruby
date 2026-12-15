@@ -981,6 +981,23 @@ class TestRactor < Test::Unit::TestCase
       assert_predicate copy, :fixed_encoding?
       assert_equal "\u3042".b, copy.source.b
 
+      re = MyRegexp.new("a", timeout: 1.5)
+      assert_in_delta 1.5, echo(re).timeout, 0.001
+
+      # A plain Regexp with an unshareable ivar is frozen but not shareable.
+      re = Regexp.allocate
+      re.instance_variable_set(:@ivar, [+"x"])
+      re.send(:initialize, "a+", timeout: 2.5)
+      refute Ractor.shareable?(re)
+      copy = echo(re)
+      assert_instance_of Regexp, copy
+      assert_predicate copy, :frozen?
+      assert_equal ["x"], copy.instance_variable_get(:@ivar)
+      assert_in_delta 2.5, copy.timeout, 0.001
+      m, h = echo([re.match("aa"), {re => 1}])
+      assert_equal "aa", m[0]
+      assert_equal 1, h[m.regexp]
+
       # A frozen one is shareable again, however its class.
       re = MyRegexp.new("a").freeze
       assert_same re, echo(re)
