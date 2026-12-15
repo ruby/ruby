@@ -7792,7 +7792,7 @@ impl Function {
                     &Insn::CondBranchTest { val, ref if_true, .. } if self.type_of(val).is_known_truthy() => {
                         self.new_insn(Insn::Jump(if_true.clone()))
                     }
-                    &Insn::CondBranchTest { val, ref if_false, .. } if self.type_of(val).is_known_falsy() => {
+                    &Insn::CondBranchTest { val, ref if_false, .. } if !self.type_of(val).could_be(types::Truthy) => {
                         self.new_insn(Insn::Jump(if_false.clone()))
                     }
                     &Insn::CondBranchTest { val, ref if_true, ref if_false } => {

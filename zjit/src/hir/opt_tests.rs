@@ -11649,6 +11649,45 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_fold_cond_branch_test_on_falsy() {
+        eval("
+            def test(x)
+              unless x
+                x ? 1 : 2
+              end
+            end
+            test(nil)
+            test(nil)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:Falsy = RefineType v10, Falsy
+          CondBranchTest v10, bb6(), bb4()
+        bb6():
+          v17:Truthy = RefineType v10, Truthy
+          v19:NilClass = Const Value(nil)
+          CheckInterrupts
+          Return v19
+        bb4():
+          v43:Fixnum[2] = Const Value(2)
+          CheckInterrupts
+          Return v43
+        ");
+    }
+
+    #[test]
     fn test_specialize_basicobject_not_falsy() {
         eval("
             def test(a) = !(if a then false else nil end)
