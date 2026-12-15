@@ -470,6 +470,9 @@ collect_per_box_origins_i(rb_classext_t *ext, bool is_prime, VALUE box_value, vo
     if (origin == arg->owner || origin == arg->klass_housing_cme) {
         return;
     }
+    if (!arg->origins) {
+        arg->origins = rb_ary_hidden_new(1);
+    }
     rb_len_t len = RARRAY_LEN(arg->origins);
     for (rb_len_t i = 0; i < len; i++) {
         if (RARRAY_AREF(arg->origins, i) == origin) {
@@ -569,17 +572,19 @@ clear_method_cache_by_id_in_class(VALUE klass, ID mid)
                         // not see these origins via RCLASS_ORIGIN(owner), so we find them by
                         // iterating all of owner's classexts and checking their origin_ fields.
                         {
-                            VALUE origins = rb_ary_hidden_new(1);
                             struct collect_per_box_origins_arg origins_arg = {
                                 .owner = owner,
                                 .klass_housing_cme = klass_housing_cme,
-                                .origins = origins,
+                                .origins = 0,
                             };
                             rb_class_classext_foreach(owner, collect_per_box_origins_i, &origins_arg);
-                            for (rb_len_t i = 0; i < RARRAY_LEN(origins); i++) {
-                                invalidate_callable_method_entry_in_every_m_table(RARRAY_AREF(origins, i), mid, cme);
+                            VALUE origins = origins_arg.origins;
+                            if (origins) {
+                                for (rb_len_t i = 0; i < RARRAY_LEN(origins); i++) {
+                                    invalidate_callable_method_entry_in_every_m_table(RARRAY_AREF(origins, i), mid, cme);
+                                }
+                                RB_GC_GUARD(origins);
                             }
-                            RB_GC_GUARD(origins);
                         }
                     }
 
