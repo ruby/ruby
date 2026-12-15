@@ -1383,6 +1383,19 @@ class TestFileUtils < Test::Unit::TestCase
     assert_filemode 0644, 'tmp/bbb', mask: 0777
   end
 
+  def test_install_to_directory_path
+    File.open('tmp/aaa', 'w') {|f| f.puts 'aaa' }
+    t = Time.at(1_000_000_000)
+    File.utime t, t, 'tmp/aaa'
+    install 'tmp/aaa', 'tmp/new_dir/', mode: 0600, preserve: true
+    if have_file_perm?
+      assert_equal_filemode 'tmp', 'tmp/new_dir', mask: 0777
+      assert_filemode 0600, 'tmp/new_dir/aaa', mask: 0777
+    end
+    assert_equal "aaa\n", File.read('tmp/new_dir/aaa')
+    assert_equal_time t, File.mtime('tmp/new_dir/aaa')
+  end
+
   def test_install_symlink
     touch 'tmp/cptmp'
     # src==dest (2) symlink and its target
