@@ -97,7 +97,7 @@ struct StringIO {
 };
 
 static struct StringIO *get_strio_for_read(VALUE self);
-static VALUE strio_init(int, VALUE *, struct StringIO *, VALUE);
+static VALUE strio_init(int, VALUE *, VALUE);
 static VALUE strio_unget_bytes(struct StringIO *, const char *, rb_len_t);
 static rb_len_t strio_write(VALUE self, VALUE str);
 
@@ -333,13 +333,11 @@ strio_s_allocate(VALUE klass)
 static VALUE
 strio_initialize(int argc, VALUE *argv, VALUE self)
 {
-    struct StringIO *ptr = check_strio(self);
-
-    if (!ptr) {
-	DATA_PTR(self) = ptr = strio_alloc();
+    if (!check_strio(self)) {
+	DATA_PTR(self) = strio_alloc();
     }
     rb_call_super(0, 0);
-    return strio_init(argc, argv, ptr, self);
+    return strio_init(argc, argv, self);
 }
 
 static int
@@ -411,8 +409,9 @@ set_encoding_by_bom(struct StringIO *ptr)
 }
 
 static VALUE
-strio_init(int argc, VALUE *argv, struct StringIO *ptr, VALUE self)
+strio_init(int argc, VALUE *argv, VALUE self)
 {
+    struct StringIO *ptr;
     VALUE string, vmode, opt;
     int oflags;
     rb_io_mode_t fmode;
@@ -426,8 +425,8 @@ strio_init(int argc, VALUE *argv, struct StringIO *ptr, VALUE self)
     else if (!argc) {
 	string = rb_enc_str_new("", 0, rb_default_external_encoding());
     }
-    /* The conversions above may freeze this stream. */
-    rb_check_frozen(self);
+    /* The conversions above may freeze or reopen this stream. */
+    ptr = StringIO(self);
     ptr->flags = fmode;
 
     if (!NIL_P(string) && readonly_string_p(string)) {
@@ -617,10 +616,12 @@ strio_get_string(VALUE self)
 static VALUE
 strio_set_string(VALUE self, VALUE string)
 {
-    struct StringIO *ptr = StringIO(self);
+    struct StringIO *ptr;
 
     rb_io_taint_check(self);
     StringValue(string);
+    /* The conversion above may reopen this stream. */
+    ptr = StringIO(self);
     ptr->flags = readonly_string_p(string) ? FMODE_READABLE : FMODE_READWRITE;
     ptr->pos = 0;
     ptr->lineno = 0;
@@ -916,7 +917,7 @@ strio_reopen(int argc, VALUE *argv, VALUE self)
     if (argc == 1 && !RB_TYPE_P(*argv, T_STRING)) {
 	return strio_copy(self, *argv);
     }
-    return strio_init(argc, argv, StringIO(self), self);
+    return strio_init(argc, argv, self);
 }
 
 /*

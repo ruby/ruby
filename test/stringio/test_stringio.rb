@@ -1631,6 +1631,9 @@ class TestStringIO < Test::Unit::TestCase
       ->(stringio, arg) {stringio.write_nonblock(arg)},
       ->(stringio, arg) {stringio.ungetc(arg)},
       ->(stringio, arg) {stringio.ungetbyte(arg)},
+      ->(stringio, arg) {stringio.string = arg},
+      ->(stringio, arg) {stringio.reopen("", arg)},
+      ->(stringio, arg) {stringio.send(:initialize, arg)},
     ]
     ops.each do |op|
       # Applies op to stringio.  stringio is reopened to target during
@@ -1694,6 +1697,16 @@ class TestStringIO < Test::Unit::TestCase
       stringio.ungetbyte(0x41)
       assert_equal("A", stringio.read(1))
     end;
+  end
+
+  def test_set_string_reopen_during_conversion_keeps_shared_stream
+    stringio = StringIO.new("hello")
+    shared = stringio.dup
+    target = StringIO.new("world")
+    arg = Object.new
+    arg.define_singleton_method(:to_str) {stringio.reopen(target); "new"}
+    stringio.string = arg
+    assert_equal(["new", "hello"], [target.string, shared.read])
   end
 
   def test_reopen_to_unreadable_during_ungetc_conversion
