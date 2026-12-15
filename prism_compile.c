@@ -7168,6 +7168,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         // A for-loop target is assigned during block argument setup, before
         // the body's redo and next labels are in scope and before B_CALL.
         if (PM_NODE_TYPE_P(scope_node->ast_node, PM_FOR_NODE)) {
+            ISEQ_COMPILE_DATA(iseq)->for_loop_block = true;
             pm_compile_for_node_index(iseq, ((const pm_for_node_t *) scope_node->ast_node)->index, ret, scope_node);
         }
 
@@ -8563,7 +8564,6 @@ pm_compile_next_node(rb_iseq_t *iseq, const pm_next_node_t *node, const pm_node_
     }
     else {
         const rb_iseq_t *ip = iseq;
-        unsigned long throw_flag = 0;
 
         while (ip) {
             if (!ISEQ_COMPILE_DATA(ip)) {
@@ -8571,7 +8571,6 @@ pm_compile_next_node(rb_iseq_t *iseq, const pm_next_node_t *node, const pm_node_
                 break;
             }
 
-            throw_flag = VM_THROW_NO_ESCAPE_FLAG;
             if (ISEQ_COMPILE_DATA(ip)->redo_label != 0) {
                 /* while loop */
                 break;
@@ -8595,7 +8594,7 @@ pm_compile_next_node(rb_iseq_t *iseq, const pm_next_node_t *node, const pm_node_
                 PUSH_INSN(ret, *location, putnil);
             }
 
-            PUSH_INSN1(ret, *location, throw, INT2FIX(throw_flag | TAG_NEXT));
+            PUSH_INSN1(ret, *location, throw, INT2FIX(block_exit_throw_flag(ip) | TAG_NEXT));
             if (popped) PUSH_INSN(ret, *location, pop);
         }
         else {
@@ -8683,7 +8682,7 @@ pm_compile_redo_node(rb_iseq_t *iseq, const pm_node_location_t *location, LINK_A
 
         if (ip != 0) {
             PUSH_INSN(ret, *location, putnil);
-            PUSH_INSN1(ret, *location, throw, INT2FIX(VM_THROW_NO_ESCAPE_FLAG | TAG_REDO));
+            PUSH_INSN1(ret, *location, throw, INT2FIX(block_exit_throw_flag(ip) | TAG_REDO));
             if (popped) PUSH_INSN(ret, *location, pop);
         }
         else {

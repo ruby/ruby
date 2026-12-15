@@ -1915,6 +1915,12 @@ vm_throw_start(const rb_execution_context_t *ec, rb_control_frame_t *const reg_c
       valid_return:;
         /* do nothing */
     }
+    else if (state == TAG_NEXT || state == TAG_REDO) {
+        /* The compiler leaves VM_THROW_NO_ESCAPE_FLAG clear when no enclosing
+         * catch entry handles this jump. This can happen in a parameter default,
+         * before the block body's catch range begins. */
+        rb_exc_raise(rb_vm_make_jump_tag_but_local_jump(state, throwobj));
+    }
     else {
         rb_bug("isns(throw): unsupported throw type");
     }

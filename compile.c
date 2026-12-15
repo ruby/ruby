@@ -941,6 +941,8 @@ rb_iseq_compile_node(rb_iseq_t *iseq, const NODE *node)
     /* assume node is T_NODE */
     else if (nd_type_p(node, NODE_SCOPE)) {
         /* iseq type of top, method, class, block */
+        const NODE *parent = RNODE_SCOPE(node)->nd_parent;
+        ISEQ_COMPILE_DATA(iseq)->for_loop_block = parent && nd_type_p(parent, NODE_FOR);
         iseq_set_local_table(iseq, RNODE_SCOPE(node)->nd_tbl, (NODE *)RNODE_SCOPE(node)->nd_args);
         iseq_set_arguments(iseq, ret, (NODE *)RNODE_SCOPE(node)->nd_args);
         iseq_set_parameters_lvar_state(iseq);
@@ -8958,11 +8960,26 @@ compile_break(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
     return COMPILE_OK;
 }
 
+/* next and redo can use a catch entry in a loop or a block body. Block
+ * parameter defaults run before that entry. A for index runs in a generated
+ * block and can use a catch entry in the enclosing scope. */
+static int
+block_exit_throw_flag(const rb_iseq_t *iseq)
+{
+    for (; iseq && ISEQ_COMPILE_DATA(iseq); iseq = ISEQ_PARENT(iseq)) {
+        const struct iseq_compile_data *data = ISEQ_COMPILE_DATA(iseq);
+        if (data->start_label) return VM_THROW_NO_ESCAPE_FLAG;
+        enum rb_iseq_type type = ISEQ_BODY(iseq)->type;
+        if (type == ISEQ_TYPE_BLOCK && !data->for_loop_block) break;
+        if (type == ISEQ_TYPE_EVAL || type == ISEQ_TYPE_METHOD) break;
+    }
+    return 0;
+}
+
 static int
 compile_next(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, int popped)
 {
     const NODE *line_node = node;
-    unsigned long throw_flag = 0;
 
     if (ISEQ_COMPILE_DATA(iseq)->redo_label != 0 && can_add_ensure_iseq(iseq)) {
         LABEL *splabel = NEW_LABEL(0);
@@ -9000,7 +9017,6 @@ compile_next(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
                 break;
             }
 
-            throw_flag = VM_THROW_NO_ESCAPE_FLAG;
             if (ISEQ_COMPILE_DATA(ip)->redo_label != 0) {
                 /* while loop */
                 break;
@@ -9017,7 +9033,7 @@ compile_next(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
         }
         if (ip != 0) {
             CHECK(COMPILE(ret, "next val", RNODE_NEXT(node)->nd_stts));
-            ADD_INSN1(ret, line_node, throw, INT2FIX(throw_flag | TAG_NEXT));
+            ADD_INSN1(ret, line_node, throw, INT2FIX(block_exit_throw_flag(ip) | TAG_NEXT));
 
             if (popped) {
                 ADD_INSN(ret, line_node, pop);
@@ -9086,7 +9102,7 @@ compile_redo(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
         }
         if (ip != 0) {
             ADD_INSN(ret, line_node, putnil);
-            ADD_INSN1(ret, line_node, throw, INT2FIX(VM_THROW_NO_ESCAPE_FLAG | TAG_REDO));
+            ADD_INSN1(ret, line_node, throw, INT2FIX(block_exit_throw_flag(ip) | TAG_REDO));
 
             if (popped) {
                 ADD_INSN(ret, line_node, pop);
