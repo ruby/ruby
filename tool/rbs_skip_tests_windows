@@ -59,6 +59,9 @@ test_dev_minor(FileStatInstanceTest)        # Returns `nil`
 test_rdev_major(FileStatInstanceTest)       # Returns `nil`
 test_rdev_minor(FileStatInstanceTest)       # Returns `nil`
 
+# NotImplementedError: nonblock?() function is unimplemented on this machine
+test_nonblock?(IONonblockTest)
+
 # ArgumentError: wrong number of arguments (given -403772944, expected 0+)
 test_curry(MethodInstanceTest)
 
@@ -92,6 +95,28 @@ test_truncate(PathnameInstanceTest)
 # Errno::EACCES: Permission denied @ rb_file_s_truncate - C:/a/_temp/rbs-pathname-truncate-test20250813-10156-dqqiw3
 test_unlink(PathnameInstanceTest)
 
+# NoMethodError: undefined method 'name' for nil
+# `Etc.getpwuid` and `Etc.getgrgid` return `nil` on Windows
+test_egid=(ProcessSingletonTest)
+test_euid=(ProcessSingletonTest)
+test_gid=(ProcessSingletonTest)
+test_uid=(ProcessSingletonTest)
+
+# NotImplementedError: getpgid() function is unimplemented on this machine
+test_getpgid(ProcessSingletonTest)
+
+# NotImplementedError: getpgrp() function is unimplemented on this machine
+test_setpgid(ProcessSingletonTest)
+
+# NameError: uninitialized constant Process::PRIO_PROCESS
+test_getpriority(ProcessSingletonTest)
+
+# NotImplementedError: getrlimit() function is unimplemented on this machine
+test_setrlimit(ProcessSingletonTest)
+
+# Returns `true` for a killed process, not `nil`
+test_success?(Process_StatusInstanceTest)
+
 #  Errno::ENOENT: No such file or directory @ rb_sysopen - /etc/resolv.conf
 test_parse_resolv_conf(ResolvDNSConfigSingletonTest)
 # Resolv::ResolvError: no name for 127.0.0.1
@@ -100,7 +125,11 @@ test_getname(ResolvInstanceTest)
 test_getname(ResolvSingletonTest)
 
 # ArgumentError: unsupported signal 'SIGUSR2'
+test_trap(KernelSingletonTest)
 test_trap(SignalSingletonTest)
+
+# IO::EINPROGRESSWaitWritable: A blocking operation is currently executing. - connect(2) would block
+test_connect_nonblock(SocketNonblockInstanceTest)
 
 # Errno::ENOENT: No such file or directory @ rb_sysopen - /tmp/README.md20250813-10156-mgr4tx
 test_create(TempfileSingletonTest)

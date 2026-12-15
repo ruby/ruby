@@ -30,6 +30,20 @@ class OpenSSL::TestSSLSession < OpenSSL::SSLTestCase
     end
   end
 
+  def test_session_subclass_of_sslsocket
+    start_server do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      ssl = Class.new(OpenSSL::SSL::SSLSocket).new(sock)
+      ssl.connect
+      ssl.puts("abc"); assert_equal("abc\n", ssl.gets)
+      assert_instance_of(OpenSSL::SSL::Session, OpenSSL::SSL::Session.new(ssl))
+      assert_instance_of(OpenSSL::SSL::Session, ssl.session)
+    ensure
+      ssl&.close
+      sock&.close
+    end
+  end
+
   # PEM file updated to use TLS 1.2 with ECDHE-RSA-AES256-SHA.
   DUMMY_SESSION = <<__EOS__
 -----BEGIN SSL SESSION PARAMETERS-----

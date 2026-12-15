@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "rubygems/text"
 require_relative "worker"
 require_relative "installer/parallel_installer"
 require_relative "installer/standalone"
@@ -7,6 +8,8 @@ require_relative "installer/gem_installer"
 
 module Bundler
   class Installer
+    include Gem::Text
+
     attr_reader :post_install_messages, :definition
 
     # Begins the installation process for Bundler.
@@ -214,7 +217,7 @@ module Bundler
       @definition.release_resolution_memory! if specs.none? {|s| s.default_gem? && s.source.is_a?(Source::Rubygems) }
       spec_installations = ParallelInstaller.call(self, specs, jobs, standalone, force, local: local)
       spec_installations.each do |installation|
-        post_install_messages[installation.name] = installation.post_install_message if installation.has_post_install_message?
+        post_install_messages[installation.name] = clean_text(installation.post_install_message.scrub) if installation.has_post_install_message?
       end
     end
 

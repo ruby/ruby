@@ -282,6 +282,7 @@ pub type rb_block_call_func = ::std::option::Option<
     ) -> VALUE,
 >;
 pub type rb_block_call_func_t = rb_block_call_func;
+pub type rb_atomic_t = ::std::os::raw::c_uint;
 pub const RUBY_ENCODING_INLINE_MAX: ruby_encoding_consts = 127;
 pub const RUBY_ENCODING_SHIFT: ruby_encoding_consts = 22;
 pub const RUBY_ENCODING_MASK: ruby_encoding_consts = 532676608;
@@ -342,7 +343,6 @@ pub type ruby_basic_operators = u32;
 pub const RSTRING_CHILLED: ruby_rstring_private_flags = 16384;
 pub type ruby_rstring_private_flags = u32;
 pub type rb_serial_t = ::std::os::raw::c_ulonglong;
-pub type rb_atomic_t = ::std::os::raw::c_uint;
 pub const imemo_env: imemo_type = 0;
 pub const imemo_cref: imemo_type = 1;
 pub const imemo_svar: imemo_type = 2;
@@ -495,16 +495,6 @@ pub const BUILTIN_ATTR_WITHOUT_INTERRUPTS: rb_builtin_attr = 16;
 pub const BUILTIN_ATTR_CALLER_USER_BOX: rb_builtin_attr = 32;
 pub const BUILTIN_ATTR_ALWAYS_INLINE: rb_builtin_attr = 64;
 pub type rb_builtin_attr = u32;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword {
-    pub num: ::std::os::raw::c_int,
-    pub required_num: ::std::os::raw::c_int,
-    pub bits_start: ::std::os::raw::c_int,
-    pub rest_start: ::std::os::raw::c_int,
-    pub table: *const ID,
-    pub default_values: *mut VALUE,
-}
 #[repr(C)]
 pub struct rb_captured_block {
     pub self_: VALUE,
@@ -1071,8 +1061,6 @@ pub type rb_iseq_callback = ::std::option::Option<
 >;
 pub const YJIT_ISEQ_TRANSLATED: yjit_bindgen_constants = 1048576;
 pub type yjit_bindgen_constants = u32;
-pub type rb_seq_param_keyword_struct =
-    rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword;
 pub const RSTRUCT_EMBED_LEN_MASK: ruby_rstruct_flags = 1040384;
 pub const RSTRUCT_EMBED_LEN_SHIFT: ruby_rstruct_flags = 13;
 pub type ruby_rstruct_flags = usize;
@@ -1092,8 +1080,6 @@ pub const RUBY_OFFSET_EC_INTERRUPT_MASK: jit_bindgen_constants = 36;
 pub const RUBY_OFFSET_EC_THREAD_PTR: jit_bindgen_constants = 48;
 pub const RUBY_OFFSET_EC_RACTOR_ID: jit_bindgen_constants = 64;
 pub type jit_bindgen_constants = u32;
-pub type rb_iseq_param_keyword_struct =
-    rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword;
 extern "C" {
     pub fn ruby_xfree(ptr: *mut ::std::os::raw::c_void);
     pub fn rb_singleton_class(obj: VALUE) -> VALUE;
@@ -1368,9 +1354,10 @@ extern "C" {
     pub fn rb_get_iseq_flags_ambiguous_param0(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_accepts_no_kwarg(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_forwardable(iseq: *const rb_iseq_t) -> bool;
-    pub fn rb_get_iseq_body_param_keyword(
-        iseq: *const rb_iseq_t,
-    ) -> *const rb_iseq_param_keyword_struct;
+    pub fn rb_get_iseq_body_param_kw_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
+    pub fn rb_get_iseq_body_param_kw_required_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
+    pub fn rb_get_iseq_body_param_kw_default_values(iseq: *const rb_iseq_t) -> *const VALUE;
+    pub fn rb_get_iseq_body_param_keyword_table(iseq: *const rb_iseq_t) -> *const ID;
     pub fn rb_get_iseq_body_param_size(iseq: *const rb_iseq_t) -> ::std::os::raw::c_uint;
     pub fn rb_get_iseq_body_param_lead_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
     pub fn rb_get_iseq_body_param_opt_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
@@ -1414,6 +1401,12 @@ extern "C" {
         file: *const ::std::os::raw::c_char,
         line: ::std::os::raw::c_int,
     );
+    pub fn rb_jit_vm_lock(
+        recursive_lock_level: *mut ::std::os::raw::c_uint,
+        file: *const ::std::os::raw::c_char,
+        line: ::std::os::raw::c_int,
+    );
+    pub fn rb_jit_class_set_singleton_class_tracked(klass: VALUE, tracked: bool);
     pub fn rb_iseq_get_jit_payload(iseq: *const rb_iseq_t) -> *mut ::std::os::raw::c_void;
     pub fn rb_iseq_set_jit_payload(iseq: *const rb_iseq_t, payload: *mut ::std::os::raw::c_void);
     pub fn rb_iseq_reset_jit_func(iseq: *const rb_iseq_t);

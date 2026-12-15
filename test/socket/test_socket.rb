@@ -883,6 +883,43 @@ class TestSocket < Test::Unit::TestCase
     s2.close
   end
 
+  def test_udp_recv_msg_trunc_flag
+    # Linux returns the full datagram length when MSG_TRUNC is passed in.
+    # Winsock only has MSG_TRUNC as an output flag and rejects it here.
+    omit "MSG_TRUNC is not a valid recv flag on Windows" if /mswin|mingw/ =~ RUBY_PLATFORM
+    s1 = Addrinfo.udp("127.0.0.1", 0).bind
+    s2 = s1.connect_address.connect
+
+    s2.send("a" * 100, 0)
+    assert_equal "a" * 10, s1.recv(10, Socket::MSG_TRUNC)
+
+    s2.send("b" * 100, 0)
+    ret, = s1.recvfrom(10, Socket::MSG_TRUNC)
+    assert_equal "b" * 10, ret
+
+    s2.send("c" * 100, 0)
+    IO.select([s1])
+    assert_equal "c" * 10, s1.recv_nonblock(10, Socket::MSG_TRUNC)
+
+    s2.send("d" * 100, 0)
+    ret, _, rflags = s1.recvmsg(10, Socket::MSG_TRUNC)
+    assert_equal "d" * 10, ret
+    assert_equal Socket::MSG_TRUNC, rflags & Socket::MSG_TRUNC if !rflags.nil?
+
+    s2.send("e" * 100, 0)
+    IO.select([s1])
+    ret, = s1.recvmsg_nonblock(10, Socket::MSG_TRUNC)
+    assert_equal "e" * 10, ret
+
+    # Larger than recvmsg's initial 4096 byte buffer
+    s2.send("f" * 5000, 0)
+    ret, = s1.recvmsg(nil, Socket::MSG_TRUNC)
+    assert_equal "f" * 5000, ret
+  ensure
+    s1&.close
+    s2&.close
+  end if defined?(Socket::MSG_TRUNC)
+
   def test_resolurion_error_error_code
     begin
       Socket.getaddrinfo("example.com", 80, "AF_UNIX")

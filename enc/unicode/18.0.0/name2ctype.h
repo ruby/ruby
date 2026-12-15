@@ -43,7 +43,7 @@ static const OnigCodePoint CR_NEWLINE[] = {
 
 /* 'Alpha': [[:Alpha:]] */
 static const OnigCodePoint CR_Alpha[] = {
-	761,
+	775,
 	0x0041, 0x005a,
 	0x0061, 0x007a,
 	0x00aa, 0x00aa,
@@ -69,13 +69,14 @@ static const OnigCodePoint CR_Alpha[] = {
 	0x03f7, 0x0481,
 	0x048a, 0x052f,
 	0x0531, 0x0556,
-	0x0559, 0x0559,
+	0x0558, 0x0559,
 	0x0560, 0x0588,
+	0x058b, 0x058c,
 	0x05b0, 0x05bd,
 	0x05bf, 0x05bf,
 	0x05c1, 0x05c2,
 	0x05c4, 0x05c5,
-	0x05c7, 0x05c7,
+	0x05c7, 0x05c9,
 	0x05d0, 0x05ea,
 	0x05ef, 0x05f2,
 	0x0610, 0x061a,
@@ -342,7 +343,7 @@ static const OnigCodePoint CR_Alpha[] = {
 	0x1ff6, 0x1ffc,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x208f, 0x209f,
 	0x2102, 0x2102,
 	0x2107, 0x2107,
 	0x210a, 0x2113,
@@ -400,7 +401,8 @@ static const OnigCodePoint CR_Alpha[] = {
 	0xa67f, 0xa6ef,
 	0xa717, 0xa71f,
 	0xa722, 0xa788,
-	0xa78b, 0xa7dc,
+	0xa78b, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa805,
 	0xa807, 0xa827,
 	0xa840, 0xa873,
@@ -433,6 +435,7 @@ static const OnigCodePoint CR_Alpha[] = {
 	0xab28, 0xab2e,
 	0xab30, 0xab5a,
 	0xab5c, 0xab69,
+	0xab6c, 0xab6d,
 	0xab70, 0xabea,
 	0xac00, 0xd7a3,
 	0xd7b0, 0xd7c6,
@@ -497,7 +500,7 @@ static const OnigCodePoint CR_Alpha[] = {
 	0x10760, 0x10767,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10800, 0x10805,
 	0x10808, 0x10808,
 	0x1080a, 0x10835,
@@ -537,6 +540,11 @@ static const OnigCodePoint CR_Alpha[] = {
 	0x10eab, 0x10eac,
 	0x10eb0, 0x10eb1,
 	0x10ec2, 0x10ec7,
+	0x10ecb, 0x10ecd,
+	0x10ed9, 0x10eee,
+	0x10ef3, 0x10ef3,
+	0x10ef5, 0x10ef5,
+	0x10ef7, 0x10ef8,
 	0x10efa, 0x10efc,
 	0x10f00, 0x10f1c,
 	0x10f27, 0x10f27,
@@ -630,6 +638,7 @@ static const OnigCodePoint CR_Alpha[] = {
 	0x11a50, 0x11a97,
 	0x11a9d, 0x11a9d,
 	0x11ab0, 0x11af8,
+	0x11b0a, 0x11b0a,
 	0x11b60, 0x11b67,
 	0x11bc0, 0x11be0,
 	0x11c00, 0x11c08,
@@ -654,14 +663,16 @@ static const OnigCodePoint CR_Alpha[] = {
 	0x11d93, 0x11d96,
 	0x11d98, 0x11d98,
 	0x11db0, 0x11ddb,
+	0x11df0, 0x11df1,
 	0x11ee0, 0x11ef6,
 	0x11f00, 0x11f10,
 	0x11f12, 0x11f3a,
 	0x11f3e, 0x11f40,
 	0x11fb0, 0x11fb0,
 	0x12000, 0x12399,
-	0x12400, 0x1246e,
-	0x12480, 0x12543,
+	0x12400, 0x1246f,
+	0x12475, 0x12543,
+	0x12550, 0x12686,
 	0x12f90, 0x12ff0,
 	0x13000, 0x1342f,
 	0x13441, 0x13446,
@@ -686,17 +697,19 @@ static const OnigCodePoint CR_Alpha[] = {
 	0x16fe0, 0x16fe1,
 	0x16fe3, 0x16fe3,
 	0x16ff0, 0x16ff6,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
 	0x1aff0, 0x1aff3,
 	0x1aff5, 0x1affb,
 	0x1affd, 0x1affe,
-	0x1b000, 0x1b122,
+	0x1b000, 0x1b128,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 	0x1b170, 0x1b2fb,
 	0x1bc00, 0x1bc6a,
 	0x1bc70, 0x1bc7c,
@@ -721,7 +734,7 @@ static const OnigCodePoint CR_Alpha[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d6c0,
 	0x1d6c2, 0x1d6da,
 	0x1d6dc, 0x1d6fa,
@@ -733,9 +746,9 @@ static const OnigCodePoint CR_Alpha[] = {
 	0x1d78a, 0x1d7a8,
 	0x1d7aa, 0x1d7c2,
 	0x1d7c4, 0x1d7cb,
-	0x1df00, 0x1df1e,
-	0x1df25, 0x1df2a,
-	0x1e000, 0x1e006,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1e006,
 	0x1e008, 0x1e018,
 	0x1e01b, 0x1e021,
 	0x1e023, 0x1e024,
@@ -798,13 +811,14 @@ static const OnigCodePoint CR_Alpha[] = {
 	0x1f150, 0x1f169,
 	0x1f170, 0x1f189,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 }; /* CR_Alpha */
 
 /* 'Blank': [[:Blank:]] */
@@ -915,9 +929,8 @@ static const OnigCodePoint CR_Graph[] = {
 	0x038e, 0x03a1,
 	0x03a3, 0x052f,
 	0x0531, 0x0556,
-	0x0559, 0x058a,
-	0x058d, 0x058f,
-	0x0591, 0x05c7,
+	0x0558, 0x058f,
+	0x0591, 0x05c9,
 	0x05d0, 0x05ea,
 	0x05ef, 0x05f4,
 	0x0600, 0x070d,
@@ -984,7 +997,7 @@ static const OnigCodePoint CR_Graph[] = {
 	0x0b3c, 0x0b44,
 	0x0b47, 0x0b48,
 	0x0b4b, 0x0b4d,
-	0x0b55, 0x0b57,
+	0x0b53, 0x0b57,
 	0x0b5c, 0x0b5d,
 	0x0b5f, 0x0b63,
 	0x0b66, 0x0b77,
@@ -1121,8 +1134,7 @@ static const OnigCodePoint CR_Graph[] = {
 	0x1a7f, 0x1a89,
 	0x1a90, 0x1a99,
 	0x1aa0, 0x1aad,
-	0x1ab0, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1ab0, 0x1af0,
 	0x1b00, 0x1b4c,
 	0x1b4e, 0x1bf3,
 	0x1bfc, 0x1c37,
@@ -1152,9 +1164,7 @@ static const OnigCodePoint CR_Graph[] = {
 	0x2030, 0x205e,
 	0x2060, 0x2064,
 	0x2066, 0x2071,
-	0x2074, 0x208e,
-	0x2090, 0x209c,
-	0x20a0, 0x20c1,
+	0x2074, 0x20c4,
 	0x20d0, 0x20f0,
 	0x2100, 0x218b,
 	0x2190, 0x2429,
@@ -1176,6 +1186,7 @@ static const OnigCodePoint CR_Graph[] = {
 	0x2dd0, 0x2dd6,
 	0x2dd8, 0x2dde,
 	0x2de0, 0x2e5d,
+	0x2e60, 0x2e63,
 	0x2e80, 0x2e99,
 	0x2e9b, 0x2ef3,
 	0x2f00, 0x2fd5,
@@ -1191,7 +1202,8 @@ static const OnigCodePoint CR_Graph[] = {
 	0xa490, 0xa4c6,
 	0xa4d0, 0xa62b,
 	0xa640, 0xa6f7,
-	0xa700, 0xa7dc,
+	0xa700, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa82c,
 	0xa830, 0xa839,
 	0xa840, 0xa877,
@@ -1212,7 +1224,7 @@ static const OnigCodePoint CR_Graph[] = {
 	0xab11, 0xab16,
 	0xab20, 0xab26,
 	0xab28, 0xab2e,
-	0xab30, 0xab6b,
+	0xab30, 0xab6d,
 	0xab70, 0xabed,
 	0xabf0, 0xabf9,
 	0xac00, 0xd7a3,
@@ -1285,7 +1297,7 @@ static const OnigCodePoint CR_Graph[] = {
 	0x10760, 0x10767,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10800, 0x10805,
 	0x10808, 0x10808,
 	0x1080a, 0x10835,
@@ -1331,8 +1343,8 @@ static const OnigCodePoint CR_Graph[] = {
 	0x10eab, 0x10ead,
 	0x10eb0, 0x10eb1,
 	0x10ec2, 0x10ec7,
-	0x10ed0, 0x10ed8,
-	0x10efa, 0x10f27,
+	0x10ec9, 0x10eee,
+	0x10ef0, 0x10f27,
 	0x10f30, 0x10f59,
 	0x10f70, 0x10f89,
 	0x10fb0, 0x10fcb,
@@ -1414,7 +1426,7 @@ static const OnigCodePoint CR_Graph[] = {
 	0x11a00, 0x11a47,
 	0x11a50, 0x11aa2,
 	0x11ab0, 0x11af8,
-	0x11b00, 0x11b09,
+	0x11b00, 0x11b0a,
 	0x11b60, 0x11b67,
 	0x11bc0, 0x11be1,
 	0x11bf0, 0x11bf9,
@@ -1440,6 +1452,7 @@ static const OnigCodePoint CR_Graph[] = {
 	0x11da0, 0x11da9,
 	0x11db0, 0x11ddb,
 	0x11de0, 0x11de9,
+	0x11df0, 0x11df1,
 	0x11ee0, 0x11ef8,
 	0x11f00, 0x11f10,
 	0x11f12, 0x11f3a,
@@ -1447,9 +1460,8 @@ static const OnigCodePoint CR_Graph[] = {
 	0x11fb0, 0x11fb0,
 	0x11fc0, 0x11ff1,
 	0x11fff, 0x12399,
-	0x12400, 0x1246e,
-	0x12470, 0x12474,
-	0x12480, 0x12543,
+	0x12400, 0x12543,
+	0x12550, 0x12686,
 	0x12f90, 0x12ff2,
 	0x13000, 0x13455,
 	0x13460, 0x143fa,
@@ -1476,17 +1488,19 @@ static const OnigCodePoint CR_Graph[] = {
 	0x16f8f, 0x16f9f,
 	0x16fe0, 0x16fe4,
 	0x16ff0, 0x16ff6,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
 	0x1aff0, 0x1aff3,
 	0x1aff5, 0x1affb,
 	0x1affd, 0x1affe,
-	0x1b000, 0x1b122,
+	0x1b000, 0x1b128,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 	0x1b170, 0x1b2fb,
 	0x1bc00, 0x1bc6a,
 	0x1bc70, 0x1bc7c,
@@ -1496,14 +1510,14 @@ static const OnigCodePoint CR_Graph[] = {
 	0x1cc00, 0x1ccfc,
 	0x1cd00, 0x1ceb3,
 	0x1ceba, 0x1ced0,
-	0x1cee0, 0x1cef0,
+	0x1ced2, 0x1ced4,
+	0x1cedd, 0x1cefd,
 	0x1cf00, 0x1cf2d,
 	0x1cf30, 0x1cf46,
 	0x1cf50, 0x1cfc3,
 	0x1d000, 0x1d0f5,
-	0x1d100, 0x1d126,
-	0x1d129, 0x1d1ea,
-	0x1d200, 0x1d245,
+	0x1d100, 0x1d245,
+	0x1d250, 0x1d281,
 	0x1d2c0, 0x1d2d3,
 	0x1d2e0, 0x1d2f3,
 	0x1d300, 0x1d356,
@@ -1526,14 +1540,15 @@ static const OnigCodePoint CR_Graph[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d7cb,
 	0x1d7ce, 0x1da8b,
 	0x1da9b, 0x1da9f,
 	0x1daa1, 0x1daaf,
-	0x1df00, 0x1df1e,
-	0x1df25, 0x1df2a,
-	0x1e000, 0x1e006,
+	0x1db00, 0x1db1c,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1e006,
 	0x1e008, 0x1e018,
 	0x1e01b, 0x1e021,
 	0x1e023, 0x1e024,
@@ -1604,19 +1619,18 @@ static const OnigCodePoint CR_Graph[] = {
 	0x1f0b1, 0x1f0bf,
 	0x1f0c1, 0x1f0cf,
 	0x1f0d1, 0x1f0f5,
-	0x1f100, 0x1f1ad,
+	0x1f100, 0x1f1ae,
 	0x1f1e6, 0x1f202,
 	0x1f210, 0x1f23b,
 	0x1f240, 0x1f248,
 	0x1f250, 0x1f251,
 	0x1f260, 0x1f265,
-	0x1f300, 0x1f6d8,
+	0x1f300, 0x1f6d9,
 	0x1f6dc, 0x1f6ec,
 	0x1f6f0, 0x1f6fc,
-	0x1f700, 0x1f7d9,
+	0x1f700, 0x1f7db,
 	0x1f7e0, 0x1f7eb,
-	0x1f7f0, 0x1f7f0,
-	0x1f800, 0x1f80b,
+	0x1f7f0, 0x1f80b,
 	0x1f810, 0x1f847,
 	0x1f850, 0x1f859,
 	0x1f860, 0x1f887,
@@ -1627,22 +1641,22 @@ static const OnigCodePoint CR_Graph[] = {
 	0x1f900, 0x1fa57,
 	0x1fa60, 0x1fa6d,
 	0x1fa70, 0x1fa7c,
-	0x1fa80, 0x1fa8a,
-	0x1fa8e, 0x1fac6,
+	0x1fa80, 0x1fac6,
 	0x1fac8, 0x1fac8,
-	0x1facd, 0x1fadc,
-	0x1fadf, 0x1faea,
-	0x1faef, 0x1faf8,
+	0x1facc, 0x1fadd,
+	0x1fadf, 0x1faeb,
+	0x1faef, 0x1fafa,
 	0x1fb00, 0x1fb92,
 	0x1fb94, 0x1fbfa,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 	0xe0001, 0xe0001,
 	0xe0020, 0xe007f,
 	0xe0100, 0xe01ef,
@@ -1652,7 +1666,7 @@ static const OnigCodePoint CR_Graph[] = {
 
 /* 'Lower': [[:Lower:]] */
 static const OnigCodePoint CR_Lower[] = {
-	677,
+	696,
 	0x0061, 0x007a,
 	0x00aa, 0x00aa,
 	0x00b5, 0x00b5,
@@ -1927,7 +1941,9 @@ static const OnigCodePoint CR_Lower[] = {
 	0x052b, 0x052b,
 	0x052d, 0x052d,
 	0x052f, 0x052f,
+	0x0558, 0x0558,
 	0x0560, 0x0588,
+	0x058b, 0x058c,
 	0x10d0, 0x10fa,
 	0x10fc, 0x10ff,
 	0x13f8, 0x13fd,
@@ -2080,7 +2096,7 @@ static const OnigCodePoint CR_Lower[] = {
 	0x1ff6, 0x1ff7,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x2090, 0x209f,
 	0x210a, 0x210a,
 	0x210e, 0x210f,
 	0x2113, 0x2113,
@@ -2291,7 +2307,7 @@ static const OnigCodePoint CR_Lower[] = {
 	0x10780, 0x10780,
 	0x10783, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10cc0, 0x10cf2,
 	0x10d70, 0x10d85,
 	0x118c0, 0x118df,
@@ -2313,7 +2329,7 @@ static const OnigCodePoint CR_Lower[] = {
 	0x1d5ee, 0x1d607,
 	0x1d622, 0x1d63b,
 	0x1d656, 0x1d66f,
-	0x1d68a, 0x1d6a5,
+	0x1d68a, 0x1d6a6,
 	0x1d6c2, 0x1d6da,
 	0x1d6dc, 0x1d6e1,
 	0x1d6fc, 0x1d714,
@@ -2326,8 +2342,25 @@ static const OnigCodePoint CR_Lower[] = {
 	0x1d7c4, 0x1d7c9,
 	0x1d7cb, 0x1d7cb,
 	0x1df00, 0x1df09,
-	0x1df0b, 0x1df1e,
-	0x1df25, 0x1df2a,
+	0x1df0b, 0x1df3f,
+	0x1df41, 0x1df47,
+	0x1df49, 0x1df49,
+	0x1df4b, 0x1df4c,
+	0x1df4e, 0x1df50,
+	0x1df52, 0x1df67,
+	0x1df69, 0x1df69,
+	0x1df6b, 0x1df6b,
+	0x1df6d, 0x1df6d,
+	0x1df6f, 0x1df71,
+	0x1df73, 0x1df73,
+	0x1df75, 0x1df75,
+	0x1df77, 0x1df77,
+	0x1df79, 0x1df79,
+	0x1df7b, 0x1df7b,
+	0x1df7d, 0x1df7d,
+	0x1df7f, 0x1df7f,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1dfff,
 	0x1e030, 0x1e06d,
 	0x1e922, 0x1e943,
 }; /* CR_Lower */
@@ -2343,9 +2376,8 @@ static const OnigCodePoint CR_Print[] = {
 	0x038e, 0x03a1,
 	0x03a3, 0x052f,
 	0x0531, 0x0556,
-	0x0559, 0x058a,
-	0x058d, 0x058f,
-	0x0591, 0x05c7,
+	0x0558, 0x058f,
+	0x0591, 0x05c9,
 	0x05d0, 0x05ea,
 	0x05ef, 0x05f4,
 	0x0600, 0x070d,
@@ -2412,7 +2444,7 @@ static const OnigCodePoint CR_Print[] = {
 	0x0b3c, 0x0b44,
 	0x0b47, 0x0b48,
 	0x0b4b, 0x0b4d,
-	0x0b55, 0x0b57,
+	0x0b53, 0x0b57,
 	0x0b5c, 0x0b5d,
 	0x0b5f, 0x0b63,
 	0x0b66, 0x0b77,
@@ -2548,8 +2580,7 @@ static const OnigCodePoint CR_Print[] = {
 	0x1a7f, 0x1a89,
 	0x1a90, 0x1a99,
 	0x1aa0, 0x1aad,
-	0x1ab0, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1ab0, 0x1af0,
 	0x1b00, 0x1b4c,
 	0x1b4e, 0x1bf3,
 	0x1bfc, 0x1c37,
@@ -2577,9 +2608,7 @@ static const OnigCodePoint CR_Print[] = {
 	0x2000, 0x2027,
 	0x202a, 0x2064,
 	0x2066, 0x2071,
-	0x2074, 0x208e,
-	0x2090, 0x209c,
-	0x20a0, 0x20c1,
+	0x2074, 0x20c4,
 	0x20d0, 0x20f0,
 	0x2100, 0x218b,
 	0x2190, 0x2429,
@@ -2601,6 +2630,7 @@ static const OnigCodePoint CR_Print[] = {
 	0x2dd0, 0x2dd6,
 	0x2dd8, 0x2dde,
 	0x2de0, 0x2e5d,
+	0x2e60, 0x2e63,
 	0x2e80, 0x2e99,
 	0x2e9b, 0x2ef3,
 	0x2f00, 0x2fd5,
@@ -2615,7 +2645,8 @@ static const OnigCodePoint CR_Print[] = {
 	0xa490, 0xa4c6,
 	0xa4d0, 0xa62b,
 	0xa640, 0xa6f7,
-	0xa700, 0xa7dc,
+	0xa700, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa82c,
 	0xa830, 0xa839,
 	0xa840, 0xa877,
@@ -2636,7 +2667,7 @@ static const OnigCodePoint CR_Print[] = {
 	0xab11, 0xab16,
 	0xab20, 0xab26,
 	0xab28, 0xab2e,
-	0xab30, 0xab6b,
+	0xab30, 0xab6d,
 	0xab70, 0xabed,
 	0xabf0, 0xabf9,
 	0xac00, 0xd7a3,
@@ -2709,7 +2740,7 @@ static const OnigCodePoint CR_Print[] = {
 	0x10760, 0x10767,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10800, 0x10805,
 	0x10808, 0x10808,
 	0x1080a, 0x10835,
@@ -2755,8 +2786,8 @@ static const OnigCodePoint CR_Print[] = {
 	0x10eab, 0x10ead,
 	0x10eb0, 0x10eb1,
 	0x10ec2, 0x10ec7,
-	0x10ed0, 0x10ed8,
-	0x10efa, 0x10f27,
+	0x10ec9, 0x10eee,
+	0x10ef0, 0x10f27,
 	0x10f30, 0x10f59,
 	0x10f70, 0x10f89,
 	0x10fb0, 0x10fcb,
@@ -2838,7 +2869,7 @@ static const OnigCodePoint CR_Print[] = {
 	0x11a00, 0x11a47,
 	0x11a50, 0x11aa2,
 	0x11ab0, 0x11af8,
-	0x11b00, 0x11b09,
+	0x11b00, 0x11b0a,
 	0x11b60, 0x11b67,
 	0x11bc0, 0x11be1,
 	0x11bf0, 0x11bf9,
@@ -2864,6 +2895,7 @@ static const OnigCodePoint CR_Print[] = {
 	0x11da0, 0x11da9,
 	0x11db0, 0x11ddb,
 	0x11de0, 0x11de9,
+	0x11df0, 0x11df1,
 	0x11ee0, 0x11ef8,
 	0x11f00, 0x11f10,
 	0x11f12, 0x11f3a,
@@ -2871,9 +2903,8 @@ static const OnigCodePoint CR_Print[] = {
 	0x11fb0, 0x11fb0,
 	0x11fc0, 0x11ff1,
 	0x11fff, 0x12399,
-	0x12400, 0x1246e,
-	0x12470, 0x12474,
-	0x12480, 0x12543,
+	0x12400, 0x12543,
+	0x12550, 0x12686,
 	0x12f90, 0x12ff2,
 	0x13000, 0x13455,
 	0x13460, 0x143fa,
@@ -2900,17 +2931,19 @@ static const OnigCodePoint CR_Print[] = {
 	0x16f8f, 0x16f9f,
 	0x16fe0, 0x16fe4,
 	0x16ff0, 0x16ff6,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
 	0x1aff0, 0x1aff3,
 	0x1aff5, 0x1affb,
 	0x1affd, 0x1affe,
-	0x1b000, 0x1b122,
+	0x1b000, 0x1b128,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 	0x1b170, 0x1b2fb,
 	0x1bc00, 0x1bc6a,
 	0x1bc70, 0x1bc7c,
@@ -2920,14 +2953,14 @@ static const OnigCodePoint CR_Print[] = {
 	0x1cc00, 0x1ccfc,
 	0x1cd00, 0x1ceb3,
 	0x1ceba, 0x1ced0,
-	0x1cee0, 0x1cef0,
+	0x1ced2, 0x1ced4,
+	0x1cedd, 0x1cefd,
 	0x1cf00, 0x1cf2d,
 	0x1cf30, 0x1cf46,
 	0x1cf50, 0x1cfc3,
 	0x1d000, 0x1d0f5,
-	0x1d100, 0x1d126,
-	0x1d129, 0x1d1ea,
-	0x1d200, 0x1d245,
+	0x1d100, 0x1d245,
+	0x1d250, 0x1d281,
 	0x1d2c0, 0x1d2d3,
 	0x1d2e0, 0x1d2f3,
 	0x1d300, 0x1d356,
@@ -2950,14 +2983,15 @@ static const OnigCodePoint CR_Print[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d7cb,
 	0x1d7ce, 0x1da8b,
 	0x1da9b, 0x1da9f,
 	0x1daa1, 0x1daaf,
-	0x1df00, 0x1df1e,
-	0x1df25, 0x1df2a,
-	0x1e000, 0x1e006,
+	0x1db00, 0x1db1c,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1e006,
 	0x1e008, 0x1e018,
 	0x1e01b, 0x1e021,
 	0x1e023, 0x1e024,
@@ -3028,19 +3062,18 @@ static const OnigCodePoint CR_Print[] = {
 	0x1f0b1, 0x1f0bf,
 	0x1f0c1, 0x1f0cf,
 	0x1f0d1, 0x1f0f5,
-	0x1f100, 0x1f1ad,
+	0x1f100, 0x1f1ae,
 	0x1f1e6, 0x1f202,
 	0x1f210, 0x1f23b,
 	0x1f240, 0x1f248,
 	0x1f250, 0x1f251,
 	0x1f260, 0x1f265,
-	0x1f300, 0x1f6d8,
+	0x1f300, 0x1f6d9,
 	0x1f6dc, 0x1f6ec,
 	0x1f6f0, 0x1f6fc,
-	0x1f700, 0x1f7d9,
+	0x1f700, 0x1f7db,
 	0x1f7e0, 0x1f7eb,
-	0x1f7f0, 0x1f7f0,
-	0x1f800, 0x1f80b,
+	0x1f7f0, 0x1f80b,
 	0x1f810, 0x1f847,
 	0x1f850, 0x1f859,
 	0x1f860, 0x1f887,
@@ -3051,22 +3084,22 @@ static const OnigCodePoint CR_Print[] = {
 	0x1f900, 0x1fa57,
 	0x1fa60, 0x1fa6d,
 	0x1fa70, 0x1fa7c,
-	0x1fa80, 0x1fa8a,
-	0x1fa8e, 0x1fac6,
+	0x1fa80, 0x1fac6,
 	0x1fac8, 0x1fac8,
-	0x1facd, 0x1fadc,
-	0x1fadf, 0x1faea,
-	0x1faef, 0x1faf8,
+	0x1facc, 0x1fadd,
+	0x1fadf, 0x1faeb,
+	0x1faef, 0x1fafa,
 	0x1fb00, 0x1fb92,
 	0x1fb94, 0x1fbfa,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 	0xe0001, 0xe0001,
 	0xe0020, 0xe007f,
 	0xe0100, 0xe01ef,
@@ -3076,7 +3109,7 @@ static const OnigCodePoint CR_Print[] = {
 
 /* 'XPosixPunct': [[:Punct:]] */
 static const OnigCodePoint CR_XPosixPunct[] = {
-	194,
+	195,
 	0x0021, 0x002f,
 	0x003a, 0x0040,
 	0x005b, 0x0060,
@@ -3165,6 +3198,7 @@ static const OnigCodePoint CR_XPosixPunct[] = {
 	0x2e00, 0x2e2e,
 	0x2e30, 0x2e4f,
 	0x2e52, 0x2e5d,
+	0x2e60, 0x2e63,
 	0x3001, 0x3003,
 	0x3008, 0x3011,
 	0x3014, 0x301f,
@@ -3290,7 +3324,7 @@ static const OnigCodePoint CR_Space[] = {
 
 /* 'Upper': [[:Upper:]] */
 static const OnigCodePoint CR_Upper[] = {
-	660,
+	678,
 	0x0041, 0x005a,
 	0x00c0, 0x00d6,
 	0x00d8, 0x00de,
@@ -3902,8 +3936,10 @@ static const OnigCodePoint CR_Upper[] = {
 	0xa7d6, 0xa7d6,
 	0xa7d8, 0xa7d8,
 	0xa7da, 0xa7da,
-	0xa7dc, 0xa7dc,
+	0xa7dc, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f5, 0xa7f5,
+	0xab6c, 0xab6d,
 	0xff21, 0xff3a,
 	0x10400, 0x10427,
 	0x104b0, 0x104d3,
@@ -3947,6 +3983,22 @@ static const OnigCodePoint CR_Upper[] = {
 	0x1d756, 0x1d76e,
 	0x1d790, 0x1d7a8,
 	0x1d7ca, 0x1d7ca,
+	0x1df40, 0x1df40,
+	0x1df48, 0x1df48,
+	0x1df4a, 0x1df4a,
+	0x1df4d, 0x1df4d,
+	0x1df51, 0x1df51,
+	0x1df68, 0x1df68,
+	0x1df6a, 0x1df6a,
+	0x1df6c, 0x1df6c,
+	0x1df6e, 0x1df6e,
+	0x1df72, 0x1df72,
+	0x1df74, 0x1df74,
+	0x1df76, 0x1df76,
+	0x1df78, 0x1df78,
+	0x1df7a, 0x1df7a,
+	0x1df7c, 0x1df7c,
+	0x1df7e, 0x1df7e,
 	0x1e900, 0x1e921,
 	0x1f130, 0x1f149,
 	0x1f150, 0x1f169,
@@ -3963,7 +4015,7 @@ static const OnigCodePoint CR_XDigit[] = {
 
 /* 'Word': [[:Word:]] */
 static const OnigCodePoint CR_Word[] = {
-	802,
+	817,
 	0x0030, 0x0039,
 	0x0041, 0x005a,
 	0x005f, 0x005f,
@@ -3990,13 +4042,14 @@ static const OnigCodePoint CR_Word[] = {
 	0x03f7, 0x0481,
 	0x0483, 0x052f,
 	0x0531, 0x0556,
-	0x0559, 0x0559,
+	0x0558, 0x0559,
 	0x0560, 0x0588,
+	0x058b, 0x058c,
 	0x0591, 0x05bd,
 	0x05bf, 0x05bf,
 	0x05c1, 0x05c2,
 	0x05c4, 0x05c5,
-	0x05c7, 0x05c7,
+	0x05c7, 0x05c9,
 	0x05d0, 0x05ea,
 	0x05ef, 0x05f2,
 	0x0610, 0x061a,
@@ -4075,7 +4128,7 @@ static const OnigCodePoint CR_Word[] = {
 	0x0b3c, 0x0b44,
 	0x0b47, 0x0b48,
 	0x0b4b, 0x0b4d,
-	0x0b55, 0x0b57,
+	0x0b53, 0x0b57,
 	0x0b5c, 0x0b5d,
 	0x0b5f, 0x0b63,
 	0x0b66, 0x0b6f,
@@ -4229,8 +4282,7 @@ static const OnigCodePoint CR_Word[] = {
 	0x1a7f, 0x1a89,
 	0x1a90, 0x1a99,
 	0x1aa7, 0x1aa7,
-	0x1ab0, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1ab0, 0x1af0,
 	0x1b00, 0x1b4c,
 	0x1b50, 0x1b59,
 	0x1b6b, 0x1b73,
@@ -4267,7 +4319,7 @@ static const OnigCodePoint CR_Word[] = {
 	0x2054, 0x2054,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x208f, 0x209f,
 	0x20d0, 0x20f0,
 	0x2102, 0x2102,
 	0x2107, 0x2107,
@@ -4325,7 +4377,8 @@ static const OnigCodePoint CR_Word[] = {
 	0xa67f, 0xa6f1,
 	0xa717, 0xa71f,
 	0xa722, 0xa788,
-	0xa78b, 0xa7dc,
+	0xa78b, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa827,
 	0xa82c, 0xa82c,
 	0xa840, 0xa873,
@@ -4354,6 +4407,7 @@ static const OnigCodePoint CR_Word[] = {
 	0xab28, 0xab2e,
 	0xab30, 0xab5a,
 	0xab5c, 0xab69,
+	0xab6c, 0xab6d,
 	0xab70, 0xabea,
 	0xabec, 0xabed,
 	0xabf0, 0xabf9,
@@ -4429,7 +4483,7 @@ static const OnigCodePoint CR_Word[] = {
 	0x10760, 0x10767,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10800, 0x10805,
 	0x10808, 0x10808,
 	0x1080a, 0x10835,
@@ -4472,7 +4526,9 @@ static const OnigCodePoint CR_Word[] = {
 	0x10eab, 0x10eac,
 	0x10eb0, 0x10eb1,
 	0x10ec2, 0x10ec7,
-	0x10efa, 0x10f1c,
+	0x10ecb, 0x10ecf,
+	0x10ed9, 0x10eee,
+	0x10ef0, 0x10f1c,
 	0x10f27, 0x10f27,
 	0x10f30, 0x10f50,
 	0x10f70, 0x10f85,
@@ -4566,6 +4622,7 @@ static const OnigCodePoint CR_Word[] = {
 	0x11a50, 0x11a99,
 	0x11a9d, 0x11a9d,
 	0x11ab0, 0x11af8,
+	0x11b0a, 0x11b0a,
 	0x11b60, 0x11b67,
 	0x11bc0, 0x11be0,
 	0x11bf0, 0x11bf9,
@@ -4591,6 +4648,7 @@ static const OnigCodePoint CR_Word[] = {
 	0x11da0, 0x11da9,
 	0x11db0, 0x11ddb,
 	0x11de0, 0x11de9,
+	0x11df0, 0x11df1,
 	0x11ee0, 0x11ef6,
 	0x11f00, 0x11f10,
 	0x11f12, 0x11f3a,
@@ -4598,8 +4656,9 @@ static const OnigCodePoint CR_Word[] = {
 	0x11f50, 0x11f5a,
 	0x11fb0, 0x11fb0,
 	0x12000, 0x12399,
-	0x12400, 0x1246e,
-	0x12480, 0x12543,
+	0x12400, 0x1246f,
+	0x12475, 0x12543,
+	0x12550, 0x12686,
 	0x12f90, 0x12ff0,
 	0x13000, 0x1342f,
 	0x13440, 0x13455,
@@ -4629,17 +4688,19 @@ static const OnigCodePoint CR_Word[] = {
 	0x16fe0, 0x16fe1,
 	0x16fe3, 0x16fe4,
 	0x16ff0, 0x16ff6,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
 	0x1aff0, 0x1aff3,
 	0x1aff5, 0x1affb,
 	0x1affd, 0x1affe,
-	0x1b000, 0x1b122,
+	0x1b000, 0x1b128,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 	0x1b170, 0x1b2fb,
 	0x1bc00, 0x1bc6a,
 	0x1bc70, 0x1bc7c,
@@ -4649,12 +4710,17 @@ static const OnigCodePoint CR_Word[] = {
 	0x1ccf0, 0x1ccf9,
 	0x1cf00, 0x1cf2d,
 	0x1cf30, 0x1cf46,
+	0x1d127, 0x1d128,
 	0x1d165, 0x1d169,
 	0x1d16d, 0x1d172,
 	0x1d17b, 0x1d182,
 	0x1d185, 0x1d18b,
 	0x1d1aa, 0x1d1ad,
 	0x1d242, 0x1d244,
+	0x1d250, 0x1d252,
+	0x1d25b, 0x1d25c,
+	0x1d25f, 0x1d25f,
+	0x1d280, 0x1d281,
 	0x1d400, 0x1d454,
 	0x1d456, 0x1d49c,
 	0x1d49e, 0x1d49f,
@@ -4673,7 +4739,7 @@ static const OnigCodePoint CR_Word[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d6c0,
 	0x1d6c2, 0x1d6da,
 	0x1d6dc, 0x1d6fa,
@@ -4692,9 +4758,9 @@ static const OnigCodePoint CR_Word[] = {
 	0x1da84, 0x1da84,
 	0x1da9b, 0x1da9f,
 	0x1daa1, 0x1daaf,
-	0x1df00, 0x1df1e,
-	0x1df25, 0x1df2a,
-	0x1e000, 0x1e006,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1e006,
 	0x1e008, 0x1e018,
 	0x1e01b, 0x1e021,
 	0x1e023, 0x1e024,
@@ -4758,19 +4824,20 @@ static const OnigCodePoint CR_Word[] = {
 	0x1f170, 0x1f189,
 	0x1fbf0, 0x1fbf9,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 	0xe0100, 0xe01ef,
 }; /* CR_Word */
 
 /* 'Alnum': [[:Alnum:]] */
 static const OnigCodePoint CR_Alnum[] = {
-	807,
+	821,
 	0x0030, 0x0039,
 	0x0041, 0x005a,
 	0x0061, 0x007a,
@@ -4797,13 +4864,14 @@ static const OnigCodePoint CR_Alnum[] = {
 	0x03f7, 0x0481,
 	0x048a, 0x052f,
 	0x0531, 0x0556,
-	0x0559, 0x0559,
+	0x0558, 0x0559,
 	0x0560, 0x0588,
+	0x058b, 0x058c,
 	0x05b0, 0x05bd,
 	0x05bf, 0x05bf,
 	0x05c1, 0x05c2,
 	0x05c4, 0x05c5,
-	0x05c7, 0x05c7,
+	0x05c7, 0x05c9,
 	0x05d0, 0x05ea,
 	0x05ef, 0x05f2,
 	0x0610, 0x061a,
@@ -5084,7 +5152,7 @@ static const OnigCodePoint CR_Alnum[] = {
 	0x1ff6, 0x1ffc,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x208f, 0x209f,
 	0x2102, 0x2102,
 	0x2107, 0x2107,
 	0x210a, 0x2113,
@@ -5141,7 +5209,8 @@ static const OnigCodePoint CR_Alnum[] = {
 	0xa67f, 0xa6ef,
 	0xa717, 0xa71f,
 	0xa722, 0xa788,
-	0xa78b, 0xa7dc,
+	0xa78b, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa805,
 	0xa807, 0xa827,
 	0xa840, 0xa873,
@@ -5174,6 +5243,7 @@ static const OnigCodePoint CR_Alnum[] = {
 	0xab28, 0xab2e,
 	0xab30, 0xab5a,
 	0xab5c, 0xab69,
+	0xab6c, 0xab6d,
 	0xab70, 0xabea,
 	0xabf0, 0xabf9,
 	0xac00, 0xd7a3,
@@ -5241,7 +5311,7 @@ static const OnigCodePoint CR_Alnum[] = {
 	0x10760, 0x10767,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10800, 0x10805,
 	0x10808, 0x10808,
 	0x1080a, 0x10835,
@@ -5282,6 +5352,11 @@ static const OnigCodePoint CR_Alnum[] = {
 	0x10eab, 0x10eac,
 	0x10eb0, 0x10eb1,
 	0x10ec2, 0x10ec7,
+	0x10ecb, 0x10ecd,
+	0x10ed9, 0x10eee,
+	0x10ef3, 0x10ef3,
+	0x10ef5, 0x10ef5,
+	0x10ef7, 0x10ef8,
 	0x10efa, 0x10efc,
 	0x10f00, 0x10f1c,
 	0x10f27, 0x10f27,
@@ -5385,6 +5460,7 @@ static const OnigCodePoint CR_Alnum[] = {
 	0x11a50, 0x11a97,
 	0x11a9d, 0x11a9d,
 	0x11ab0, 0x11af8,
+	0x11b0a, 0x11b0a,
 	0x11b60, 0x11b67,
 	0x11bc0, 0x11be0,
 	0x11bf0, 0x11bf9,
@@ -5414,6 +5490,7 @@ static const OnigCodePoint CR_Alnum[] = {
 	0x11da0, 0x11da9,
 	0x11db0, 0x11ddb,
 	0x11de0, 0x11de9,
+	0x11df0, 0x11df1,
 	0x11ee0, 0x11ef6,
 	0x11f00, 0x11f10,
 	0x11f12, 0x11f3a,
@@ -5421,8 +5498,9 @@ static const OnigCodePoint CR_Alnum[] = {
 	0x11f50, 0x11f59,
 	0x11fb0, 0x11fb0,
 	0x12000, 0x12399,
-	0x12400, 0x1246e,
-	0x12480, 0x12543,
+	0x12400, 0x1246f,
+	0x12475, 0x12543,
+	0x12550, 0x12686,
 	0x12f90, 0x12ff0,
 	0x13000, 0x1342f,
 	0x13441, 0x13446,
@@ -5452,17 +5530,19 @@ static const OnigCodePoint CR_Alnum[] = {
 	0x16fe0, 0x16fe1,
 	0x16fe3, 0x16fe3,
 	0x16ff0, 0x16ff6,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
 	0x1aff0, 0x1aff3,
 	0x1aff5, 0x1affb,
 	0x1affd, 0x1affe,
-	0x1b000, 0x1b122,
+	0x1b000, 0x1b128,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 	0x1b170, 0x1b2fb,
 	0x1bc00, 0x1bc6a,
 	0x1bc70, 0x1bc7c,
@@ -5488,7 +5568,7 @@ static const OnigCodePoint CR_Alnum[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d6c0,
 	0x1d6c2, 0x1d6da,
 	0x1d6dc, 0x1d6fa,
@@ -5501,9 +5581,9 @@ static const OnigCodePoint CR_Alnum[] = {
 	0x1d7aa, 0x1d7c2,
 	0x1d7c4, 0x1d7cb,
 	0x1d7ce, 0x1d7ff,
-	0x1df00, 0x1df1e,
-	0x1df25, 0x1df2a,
-	0x1e000, 0x1e006,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1e006,
 	0x1e008, 0x1e018,
 	0x1e01b, 0x1e021,
 	0x1e023, 0x1e024,
@@ -5571,13 +5651,14 @@ static const OnigCodePoint CR_Alnum[] = {
 	0x1f170, 0x1f189,
 	0x1fbf0, 0x1fbf9,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 }; /* CR_Alnum */
 
 /* 'ASCII': [[:ASCII:]] */
@@ -5588,7 +5669,7 @@ static const OnigCodePoint CR_ASCII[] = {
 
 /* 'Punct': [[:Punct:]] */
 static const OnigCodePoint CR_Punct[] = {
-	199,
+	200,
 	0x0021, 0x0023,
 	0x0025, 0x002a,
 	0x002c, 0x002f,
@@ -5682,6 +5763,7 @@ static const OnigCodePoint CR_Punct[] = {
 	0x2e00, 0x2e2e,
 	0x2e30, 0x2e4f,
 	0x2e52, 0x2e5d,
+	0x2e60, 0x2e63,
 	0x3001, 0x3003,
 	0x3008, 0x3011,
 	0x3014, 0x301f,
@@ -5807,9 +5889,8 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x038e, 0x03a1,
 	0x03a3, 0x052f,
 	0x0531, 0x0556,
-	0x0559, 0x058a,
-	0x058d, 0x058f,
-	0x0591, 0x05c7,
+	0x0558, 0x058f,
+	0x0591, 0x05c9,
 	0x05d0, 0x05ea,
 	0x05ef, 0x05f4,
 	0x0600, 0x070d,
@@ -5876,7 +5957,7 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x0b3c, 0x0b44,
 	0x0b47, 0x0b48,
 	0x0b4b, 0x0b4d,
-	0x0b55, 0x0b57,
+	0x0b53, 0x0b57,
 	0x0b5c, 0x0b5d,
 	0x0b5f, 0x0b63,
 	0x0b66, 0x0b77,
@@ -6012,8 +6093,7 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x1a7f, 0x1a89,
 	0x1a90, 0x1a99,
 	0x1aa0, 0x1aad,
-	0x1ab0, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1ab0, 0x1af0,
 	0x1b00, 0x1b4c,
 	0x1b4e, 0x1bf3,
 	0x1bfc, 0x1c37,
@@ -6040,9 +6120,7 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x1ff6, 0x1ffe,
 	0x2000, 0x2064,
 	0x2066, 0x2071,
-	0x2074, 0x208e,
-	0x2090, 0x209c,
-	0x20a0, 0x20c1,
+	0x2074, 0x20c4,
 	0x20d0, 0x20f0,
 	0x2100, 0x218b,
 	0x2190, 0x2429,
@@ -6064,6 +6142,7 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x2dd0, 0x2dd6,
 	0x2dd8, 0x2dde,
 	0x2de0, 0x2e5d,
+	0x2e60, 0x2e63,
 	0x2e80, 0x2e99,
 	0x2e9b, 0x2ef3,
 	0x2f00, 0x2fd5,
@@ -6078,7 +6157,8 @@ static const OnigCodePoint CR_Assigned[] = {
 	0xa490, 0xa4c6,
 	0xa4d0, 0xa62b,
 	0xa640, 0xa6f7,
-	0xa700, 0xa7dc,
+	0xa700, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa82c,
 	0xa830, 0xa839,
 	0xa840, 0xa877,
@@ -6099,7 +6179,7 @@ static const OnigCodePoint CR_Assigned[] = {
 	0xab11, 0xab16,
 	0xab20, 0xab26,
 	0xab28, 0xab2e,
-	0xab30, 0xab6b,
+	0xab30, 0xab6d,
 	0xab70, 0xabed,
 	0xabf0, 0xabf9,
 	0xac00, 0xd7a3,
@@ -6172,7 +6252,7 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x10760, 0x10767,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10800, 0x10805,
 	0x10808, 0x10808,
 	0x1080a, 0x10835,
@@ -6218,8 +6298,8 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x10eab, 0x10ead,
 	0x10eb0, 0x10eb1,
 	0x10ec2, 0x10ec7,
-	0x10ed0, 0x10ed8,
-	0x10efa, 0x10f27,
+	0x10ec9, 0x10eee,
+	0x10ef0, 0x10f27,
 	0x10f30, 0x10f59,
 	0x10f70, 0x10f89,
 	0x10fb0, 0x10fcb,
@@ -6301,7 +6381,7 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x11a00, 0x11a47,
 	0x11a50, 0x11aa2,
 	0x11ab0, 0x11af8,
-	0x11b00, 0x11b09,
+	0x11b00, 0x11b0a,
 	0x11b60, 0x11b67,
 	0x11bc0, 0x11be1,
 	0x11bf0, 0x11bf9,
@@ -6327,6 +6407,7 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x11da0, 0x11da9,
 	0x11db0, 0x11ddb,
 	0x11de0, 0x11de9,
+	0x11df0, 0x11df1,
 	0x11ee0, 0x11ef8,
 	0x11f00, 0x11f10,
 	0x11f12, 0x11f3a,
@@ -6334,9 +6415,8 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x11fb0, 0x11fb0,
 	0x11fc0, 0x11ff1,
 	0x11fff, 0x12399,
-	0x12400, 0x1246e,
-	0x12470, 0x12474,
-	0x12480, 0x12543,
+	0x12400, 0x12543,
+	0x12550, 0x12686,
 	0x12f90, 0x12ff2,
 	0x13000, 0x13455,
 	0x13460, 0x143fa,
@@ -6363,17 +6443,19 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x16f8f, 0x16f9f,
 	0x16fe0, 0x16fe4,
 	0x16ff0, 0x16ff6,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
 	0x1aff0, 0x1aff3,
 	0x1aff5, 0x1affb,
 	0x1affd, 0x1affe,
-	0x1b000, 0x1b122,
+	0x1b000, 0x1b128,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 	0x1b170, 0x1b2fb,
 	0x1bc00, 0x1bc6a,
 	0x1bc70, 0x1bc7c,
@@ -6383,14 +6465,14 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x1cc00, 0x1ccfc,
 	0x1cd00, 0x1ceb3,
 	0x1ceba, 0x1ced0,
-	0x1cee0, 0x1cef0,
+	0x1ced2, 0x1ced4,
+	0x1cedd, 0x1cefd,
 	0x1cf00, 0x1cf2d,
 	0x1cf30, 0x1cf46,
 	0x1cf50, 0x1cfc3,
 	0x1d000, 0x1d0f5,
-	0x1d100, 0x1d126,
-	0x1d129, 0x1d1ea,
-	0x1d200, 0x1d245,
+	0x1d100, 0x1d245,
+	0x1d250, 0x1d281,
 	0x1d2c0, 0x1d2d3,
 	0x1d2e0, 0x1d2f3,
 	0x1d300, 0x1d356,
@@ -6413,14 +6495,15 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d7cb,
 	0x1d7ce, 0x1da8b,
 	0x1da9b, 0x1da9f,
 	0x1daa1, 0x1daaf,
-	0x1df00, 0x1df1e,
-	0x1df25, 0x1df2a,
-	0x1e000, 0x1e006,
+	0x1db00, 0x1db1c,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1e006,
 	0x1e008, 0x1e018,
 	0x1e01b, 0x1e021,
 	0x1e023, 0x1e024,
@@ -6491,19 +6574,18 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x1f0b1, 0x1f0bf,
 	0x1f0c1, 0x1f0cf,
 	0x1f0d1, 0x1f0f5,
-	0x1f100, 0x1f1ad,
+	0x1f100, 0x1f1ae,
 	0x1f1e6, 0x1f202,
 	0x1f210, 0x1f23b,
 	0x1f240, 0x1f248,
 	0x1f250, 0x1f251,
 	0x1f260, 0x1f265,
-	0x1f300, 0x1f6d8,
+	0x1f300, 0x1f6d9,
 	0x1f6dc, 0x1f6ec,
 	0x1f6f0, 0x1f6fc,
-	0x1f700, 0x1f7d9,
+	0x1f700, 0x1f7db,
 	0x1f7e0, 0x1f7eb,
-	0x1f7f0, 0x1f7f0,
-	0x1f800, 0x1f80b,
+	0x1f7f0, 0x1f80b,
 	0x1f810, 0x1f847,
 	0x1f850, 0x1f859,
 	0x1f860, 0x1f887,
@@ -6514,22 +6596,22 @@ static const OnigCodePoint CR_Assigned[] = {
 	0x1f900, 0x1fa57,
 	0x1fa60, 0x1fa6d,
 	0x1fa70, 0x1fa7c,
-	0x1fa80, 0x1fa8a,
-	0x1fa8e, 0x1fac6,
+	0x1fa80, 0x1fac6,
 	0x1fac8, 0x1fac8,
-	0x1facd, 0x1fadc,
-	0x1fadf, 0x1faea,
-	0x1faef, 0x1faf8,
+	0x1facc, 0x1fadd,
+	0x1fadf, 0x1faeb,
+	0x1faef, 0x1fafa,
 	0x1fb00, 0x1fb92,
 	0x1fb94, 0x1fbfa,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 	0xe0001, 0xe0001,
 	0xe0020, 0xe007f,
 	0xe0100, 0xe01ef,
@@ -6549,10 +6631,9 @@ static const OnigCodePoint CR_C[] = {
 	0x038d, 0x038d,
 	0x03a2, 0x03a2,
 	0x0530, 0x0530,
-	0x0557, 0x0558,
-	0x058b, 0x058c,
+	0x0557, 0x0557,
 	0x0590, 0x0590,
-	0x05c8, 0x05cf,
+	0x05ca, 0x05cf,
 	0x05eb, 0x05ee,
 	0x05f5, 0x0605,
 	0x061c, 0x061c,
@@ -6621,7 +6702,7 @@ static const OnigCodePoint CR_C[] = {
 	0x0b3a, 0x0b3b,
 	0x0b45, 0x0b46,
 	0x0b49, 0x0b4a,
-	0x0b4e, 0x0b54,
+	0x0b4e, 0x0b52,
 	0x0b58, 0x0b5b,
 	0x0b5e, 0x0b5e,
 	0x0b64, 0x0b65,
@@ -6759,8 +6840,7 @@ static const OnigCodePoint CR_C[] = {
 	0x1a8a, 0x1a8f,
 	0x1a9a, 0x1a9f,
 	0x1aae, 0x1aaf,
-	0x1ade, 0x1adf,
-	0x1aec, 0x1aff,
+	0x1af1, 0x1aff,
 	0x1b4d, 0x1b4d,
 	0x1bf4, 0x1bfb,
 	0x1c38, 0x1c3a,
@@ -6789,9 +6869,7 @@ static const OnigCodePoint CR_C[] = {
 	0x202a, 0x202e,
 	0x2060, 0x206f,
 	0x2072, 0x2073,
-	0x208f, 0x208f,
-	0x209d, 0x209f,
-	0x20c2, 0x20cf,
+	0x20c5, 0x20cf,
 	0x20f1, 0x20ff,
 	0x218c, 0x218f,
 	0x242a, 0x243f,
@@ -6812,7 +6890,8 @@ static const OnigCodePoint CR_C[] = {
 	0x2dcf, 0x2dcf,
 	0x2dd7, 0x2dd7,
 	0x2ddf, 0x2ddf,
-	0x2e5e, 0x2e7f,
+	0x2e5e, 0x2e5f,
+	0x2e64, 0x2e7f,
 	0x2e9a, 0x2e9a,
 	0x2ef4, 0x2eff,
 	0x2fd6, 0x2fef,
@@ -6827,7 +6906,8 @@ static const OnigCodePoint CR_C[] = {
 	0xa4c7, 0xa4cf,
 	0xa62c, 0xa63f,
 	0xa6f8, 0xa6ff,
-	0xa7dd, 0xa7f0,
+	0xa7de, 0xa7e1,
+	0xa7e3, 0xa7f0,
 	0xa82d, 0xa82f,
 	0xa83a, 0xa83f,
 	0xa878, 0xa87f,
@@ -6848,7 +6928,7 @@ static const OnigCodePoint CR_C[] = {
 	0xab17, 0xab1f,
 	0xab27, 0xab27,
 	0xab2f, 0xab2f,
-	0xab6c, 0xab6f,
+	0xab6e, 0xab6f,
 	0xabee, 0xabef,
 	0xabfa, 0xabff,
 	0xd7a4, 0xd7af,
@@ -6920,7 +7000,7 @@ static const OnigCodePoint CR_C[] = {
 	0x10768, 0x1077f,
 	0x10786, 0x10786,
 	0x107b1, 0x107b1,
-	0x107bb, 0x107ff,
+	0x107c0, 0x107ff,
 	0x10806, 0x10807,
 	0x10809, 0x10809,
 	0x10836, 0x10836,
@@ -6965,8 +7045,8 @@ static const OnigCodePoint CR_C[] = {
 	0x10eaa, 0x10eaa,
 	0x10eae, 0x10eaf,
 	0x10eb2, 0x10ec1,
-	0x10ec8, 0x10ecf,
-	0x10ed9, 0x10ef9,
+	0x10ec8, 0x10ec8,
+	0x10eef, 0x10eef,
 	0x10f28, 0x10f2f,
 	0x10f5a, 0x10f6f,
 	0x10f8a, 0x10faf,
@@ -7049,7 +7129,7 @@ static const OnigCodePoint CR_C[] = {
 	0x11a48, 0x11a4f,
 	0x11aa3, 0x11aaf,
 	0x11af9, 0x11aff,
-	0x11b0a, 0x11b5f,
+	0x11b0b, 0x11b5f,
 	0x11b68, 0x11bbf,
 	0x11be2, 0x11bef,
 	0x11bfa, 0x11bff,
@@ -7074,7 +7154,8 @@ static const OnigCodePoint CR_C[] = {
 	0x11d99, 0x11d9f,
 	0x11daa, 0x11daf,
 	0x11ddc, 0x11ddf,
-	0x11dea, 0x11edf,
+	0x11dea, 0x11def,
+	0x11df2, 0x11edf,
 	0x11ef9, 0x11eff,
 	0x11f11, 0x11f11,
 	0x11f3b, 0x11f3d,
@@ -7082,9 +7163,8 @@ static const OnigCodePoint CR_C[] = {
 	0x11fb1, 0x11fbf,
 	0x11ff2, 0x11ffe,
 	0x1239a, 0x123ff,
-	0x1246f, 0x1246f,
-	0x12475, 0x1247f,
-	0x12544, 0x12f8f,
+	0x12544, 0x1254f,
+	0x12687, 0x12f8f,
 	0x12ff3, 0x12fff,
 	0x13430, 0x1343f,
 	0x13456, 0x1345f,
@@ -7112,17 +7192,19 @@ static const OnigCodePoint CR_C[] = {
 	0x16fa0, 0x16fdf,
 	0x16fe5, 0x16fef,
 	0x16ff7, 0x16fff,
-	0x18cd6, 0x18cfe,
-	0x18d1f, 0x18d7f,
-	0x18df3, 0x1afef,
+	0x18cdb, 0x18cfe,
+	0x18d21, 0x18d7f,
+	0x18df3, 0x18dff,
+	0x19192, 0x1919f,
+	0x191d3, 0x1afef,
 	0x1aff4, 0x1aff4,
 	0x1affc, 0x1affc,
 	0x1afff, 0x1afff,
-	0x1b123, 0x1b131,
+	0x1b129, 0x1b131,
 	0x1b133, 0x1b14f,
 	0x1b153, 0x1b154,
 	0x1b156, 0x1b163,
-	0x1b168, 0x1b16f,
+	0x1b169, 0x1b16f,
 	0x1b2fc, 0x1bbff,
 	0x1bc6b, 0x1bc6f,
 	0x1bc7d, 0x1bc7f,
@@ -7131,16 +7213,16 @@ static const OnigCodePoint CR_C[] = {
 	0x1bca0, 0x1cbff,
 	0x1ccfd, 0x1ccff,
 	0x1ceb4, 0x1ceb9,
-	0x1ced1, 0x1cedf,
-	0x1cef1, 0x1ceff,
+	0x1ced1, 0x1ced1,
+	0x1ced5, 0x1cedc,
+	0x1cefe, 0x1ceff,
 	0x1cf2e, 0x1cf2f,
 	0x1cf47, 0x1cf4f,
 	0x1cfc4, 0x1cfff,
 	0x1d0f6, 0x1d0ff,
-	0x1d127, 0x1d128,
 	0x1d173, 0x1d17a,
-	0x1d1eb, 0x1d1ff,
-	0x1d246, 0x1d2bf,
+	0x1d246, 0x1d24f,
+	0x1d282, 0x1d2bf,
 	0x1d2d4, 0x1d2df,
 	0x1d2f4, 0x1d2ff,
 	0x1d357, 0x1d35f,
@@ -7163,13 +7245,14 @@ static const OnigCodePoint CR_C[] = {
 	0x1d545, 0x1d545,
 	0x1d547, 0x1d549,
 	0x1d551, 0x1d551,
-	0x1d6a6, 0x1d6a7,
+	0x1d6a7, 0x1d6a7,
 	0x1d7cc, 0x1d7cd,
 	0x1da8c, 0x1da9a,
 	0x1daa0, 0x1daa0,
-	0x1dab0, 0x1deff,
-	0x1df1f, 0x1df24,
-	0x1df2b, 0x1dfff,
+	0x1dab0, 0x1daff,
+	0x1db1d, 0x1deff,
+	0x1df82, 0x1df8f,
+	0x1df97, 0x1dfcc,
 	0x1e007, 0x1e007,
 	0x1e019, 0x1e01a,
 	0x1e022, 0x1e022,
@@ -7241,18 +7324,17 @@ static const OnigCodePoint CR_C[] = {
 	0x1f0c0, 0x1f0c0,
 	0x1f0d0, 0x1f0d0,
 	0x1f0f6, 0x1f0ff,
-	0x1f1ae, 0x1f1e5,
+	0x1f1af, 0x1f1e5,
 	0x1f203, 0x1f20f,
 	0x1f23c, 0x1f23f,
 	0x1f249, 0x1f24f,
 	0x1f252, 0x1f25f,
 	0x1f266, 0x1f2ff,
-	0x1f6d9, 0x1f6db,
+	0x1f6da, 0x1f6db,
 	0x1f6ed, 0x1f6ef,
 	0x1f6fd, 0x1f6ff,
-	0x1f7da, 0x1f7df,
+	0x1f7dc, 0x1f7df,
 	0x1f7ec, 0x1f7ef,
-	0x1f7f1, 0x1f7ff,
 	0x1f80c, 0x1f80f,
 	0x1f848, 0x1f84f,
 	0x1f85a, 0x1f85f,
@@ -7264,22 +7346,22 @@ static const OnigCodePoint CR_C[] = {
 	0x1fa58, 0x1fa5f,
 	0x1fa6e, 0x1fa6f,
 	0x1fa7d, 0x1fa7f,
-	0x1fa8b, 0x1fa8d,
 	0x1fac7, 0x1fac7,
-	0x1fac9, 0x1facc,
-	0x1fadd, 0x1fade,
-	0x1faeb, 0x1faee,
-	0x1faf9, 0x1faff,
+	0x1fac9, 0x1facb,
+	0x1fade, 0x1fade,
+	0x1faec, 0x1faee,
+	0x1fafb, 0x1faff,
 	0x1fb93, 0x1fb93,
 	0x1fbfb, 0x1ffff,
 	0x2a6e0, 0x2a6ff,
-	0x2b81e, 0x2b81f,
+	0x2b81f, 0x2b81f,
 	0x2ceae, 0x2ceaf,
 	0x2ebe1, 0x2ebef,
 	0x2ee5e, 0x2f7ff,
 	0x2fa1e, 0x2ffff,
 	0x3134b, 0x3134f,
-	0x3347a, 0xe00ff,
+	0x3347a, 0x3cfff,
+	0x3fc40, 0xe00ff,
 	0xe01f0, 0x10ffff,
 }; /* CR_C */
 
@@ -7321,10 +7403,9 @@ static const OnigCodePoint CR_Cn[] = {
 	0x038d, 0x038d,
 	0x03a2, 0x03a2,
 	0x0530, 0x0530,
-	0x0557, 0x0558,
-	0x058b, 0x058c,
+	0x0557, 0x0557,
 	0x0590, 0x0590,
-	0x05c8, 0x05cf,
+	0x05ca, 0x05cf,
 	0x05eb, 0x05ee,
 	0x05f5, 0x05ff,
 	0x070e, 0x070e,
@@ -7390,7 +7471,7 @@ static const OnigCodePoint CR_Cn[] = {
 	0x0b3a, 0x0b3b,
 	0x0b45, 0x0b46,
 	0x0b49, 0x0b4a,
-	0x0b4e, 0x0b54,
+	0x0b4e, 0x0b52,
 	0x0b58, 0x0b5b,
 	0x0b5e, 0x0b5e,
 	0x0b64, 0x0b65,
@@ -7527,8 +7608,7 @@ static const OnigCodePoint CR_Cn[] = {
 	0x1a8a, 0x1a8f,
 	0x1a9a, 0x1a9f,
 	0x1aae, 0x1aaf,
-	0x1ade, 0x1adf,
-	0x1aec, 0x1aff,
+	0x1af1, 0x1aff,
 	0x1b4d, 0x1b4d,
 	0x1bf4, 0x1bfb,
 	0x1c38, 0x1c3a,
@@ -7555,9 +7635,7 @@ static const OnigCodePoint CR_Cn[] = {
 	0x1fff, 0x1fff,
 	0x2065, 0x2065,
 	0x2072, 0x2073,
-	0x208f, 0x208f,
-	0x209d, 0x209f,
-	0x20c2, 0x20cf,
+	0x20c5, 0x20cf,
 	0x20f1, 0x20ff,
 	0x218c, 0x218f,
 	0x242a, 0x243f,
@@ -7578,7 +7656,8 @@ static const OnigCodePoint CR_Cn[] = {
 	0x2dcf, 0x2dcf,
 	0x2dd7, 0x2dd7,
 	0x2ddf, 0x2ddf,
-	0x2e5e, 0x2e7f,
+	0x2e5e, 0x2e5f,
+	0x2e64, 0x2e7f,
 	0x2e9a, 0x2e9a,
 	0x2ef4, 0x2eff,
 	0x2fd6, 0x2fef,
@@ -7593,7 +7672,8 @@ static const OnigCodePoint CR_Cn[] = {
 	0xa4c7, 0xa4cf,
 	0xa62c, 0xa63f,
 	0xa6f8, 0xa6ff,
-	0xa7dd, 0xa7f0,
+	0xa7de, 0xa7e1,
+	0xa7e3, 0xa7f0,
 	0xa82d, 0xa82f,
 	0xa83a, 0xa83f,
 	0xa878, 0xa87f,
@@ -7614,7 +7694,7 @@ static const OnigCodePoint CR_Cn[] = {
 	0xab17, 0xab1f,
 	0xab27, 0xab27,
 	0xab2f, 0xab2f,
-	0xab6c, 0xab6f,
+	0xab6e, 0xab6f,
 	0xabee, 0xabef,
 	0xabfa, 0xabff,
 	0xd7a4, 0xd7af,
@@ -7687,7 +7767,7 @@ static const OnigCodePoint CR_Cn[] = {
 	0x10768, 0x1077f,
 	0x10786, 0x10786,
 	0x107b1, 0x107b1,
-	0x107bb, 0x107ff,
+	0x107c0, 0x107ff,
 	0x10806, 0x10807,
 	0x10809, 0x10809,
 	0x10836, 0x10836,
@@ -7732,8 +7812,8 @@ static const OnigCodePoint CR_Cn[] = {
 	0x10eaa, 0x10eaa,
 	0x10eae, 0x10eaf,
 	0x10eb2, 0x10ec1,
-	0x10ec8, 0x10ecf,
-	0x10ed9, 0x10ef9,
+	0x10ec8, 0x10ec8,
+	0x10eef, 0x10eef,
 	0x10f28, 0x10f2f,
 	0x10f5a, 0x10f6f,
 	0x10f8a, 0x10faf,
@@ -7816,7 +7896,7 @@ static const OnigCodePoint CR_Cn[] = {
 	0x11a48, 0x11a4f,
 	0x11aa3, 0x11aaf,
 	0x11af9, 0x11aff,
-	0x11b0a, 0x11b5f,
+	0x11b0b, 0x11b5f,
 	0x11b68, 0x11bbf,
 	0x11be2, 0x11bef,
 	0x11bfa, 0x11bff,
@@ -7841,7 +7921,8 @@ static const OnigCodePoint CR_Cn[] = {
 	0x11d99, 0x11d9f,
 	0x11daa, 0x11daf,
 	0x11ddc, 0x11ddf,
-	0x11dea, 0x11edf,
+	0x11dea, 0x11def,
+	0x11df2, 0x11edf,
 	0x11ef9, 0x11eff,
 	0x11f11, 0x11f11,
 	0x11f3b, 0x11f3d,
@@ -7849,9 +7930,8 @@ static const OnigCodePoint CR_Cn[] = {
 	0x11fb1, 0x11fbf,
 	0x11ff2, 0x11ffe,
 	0x1239a, 0x123ff,
-	0x1246f, 0x1246f,
-	0x12475, 0x1247f,
-	0x12544, 0x12f8f,
+	0x12544, 0x1254f,
+	0x12687, 0x12f8f,
 	0x12ff3, 0x12fff,
 	0x13456, 0x1345f,
 	0x143fb, 0x143ff,
@@ -7878,17 +7958,19 @@ static const OnigCodePoint CR_Cn[] = {
 	0x16fa0, 0x16fdf,
 	0x16fe5, 0x16fef,
 	0x16ff7, 0x16fff,
-	0x18cd6, 0x18cfe,
-	0x18d1f, 0x18d7f,
-	0x18df3, 0x1afef,
+	0x18cdb, 0x18cfe,
+	0x18d21, 0x18d7f,
+	0x18df3, 0x18dff,
+	0x19192, 0x1919f,
+	0x191d3, 0x1afef,
 	0x1aff4, 0x1aff4,
 	0x1affc, 0x1affc,
 	0x1afff, 0x1afff,
-	0x1b123, 0x1b131,
+	0x1b129, 0x1b131,
 	0x1b133, 0x1b14f,
 	0x1b153, 0x1b154,
 	0x1b156, 0x1b163,
-	0x1b168, 0x1b16f,
+	0x1b169, 0x1b16f,
 	0x1b2fc, 0x1bbff,
 	0x1bc6b, 0x1bc6f,
 	0x1bc7d, 0x1bc7f,
@@ -7897,15 +7979,15 @@ static const OnigCodePoint CR_Cn[] = {
 	0x1bca4, 0x1cbff,
 	0x1ccfd, 0x1ccff,
 	0x1ceb4, 0x1ceb9,
-	0x1ced1, 0x1cedf,
-	0x1cef1, 0x1ceff,
+	0x1ced1, 0x1ced1,
+	0x1ced5, 0x1cedc,
+	0x1cefe, 0x1ceff,
 	0x1cf2e, 0x1cf2f,
 	0x1cf47, 0x1cf4f,
 	0x1cfc4, 0x1cfff,
 	0x1d0f6, 0x1d0ff,
-	0x1d127, 0x1d128,
-	0x1d1eb, 0x1d1ff,
-	0x1d246, 0x1d2bf,
+	0x1d246, 0x1d24f,
+	0x1d282, 0x1d2bf,
 	0x1d2d4, 0x1d2df,
 	0x1d2f4, 0x1d2ff,
 	0x1d357, 0x1d35f,
@@ -7928,13 +8010,14 @@ static const OnigCodePoint CR_Cn[] = {
 	0x1d545, 0x1d545,
 	0x1d547, 0x1d549,
 	0x1d551, 0x1d551,
-	0x1d6a6, 0x1d6a7,
+	0x1d6a7, 0x1d6a7,
 	0x1d7cc, 0x1d7cd,
 	0x1da8c, 0x1da9a,
 	0x1daa0, 0x1daa0,
-	0x1dab0, 0x1deff,
-	0x1df1f, 0x1df24,
-	0x1df2b, 0x1dfff,
+	0x1dab0, 0x1daff,
+	0x1db1d, 0x1deff,
+	0x1df82, 0x1df8f,
+	0x1df97, 0x1dfcc,
 	0x1e007, 0x1e007,
 	0x1e019, 0x1e01a,
 	0x1e022, 0x1e022,
@@ -8006,18 +8089,17 @@ static const OnigCodePoint CR_Cn[] = {
 	0x1f0c0, 0x1f0c0,
 	0x1f0d0, 0x1f0d0,
 	0x1f0f6, 0x1f0ff,
-	0x1f1ae, 0x1f1e5,
+	0x1f1af, 0x1f1e5,
 	0x1f203, 0x1f20f,
 	0x1f23c, 0x1f23f,
 	0x1f249, 0x1f24f,
 	0x1f252, 0x1f25f,
 	0x1f266, 0x1f2ff,
-	0x1f6d9, 0x1f6db,
+	0x1f6da, 0x1f6db,
 	0x1f6ed, 0x1f6ef,
 	0x1f6fd, 0x1f6ff,
-	0x1f7da, 0x1f7df,
+	0x1f7dc, 0x1f7df,
 	0x1f7ec, 0x1f7ef,
-	0x1f7f1, 0x1f7ff,
 	0x1f80c, 0x1f80f,
 	0x1f848, 0x1f84f,
 	0x1f85a, 0x1f85f,
@@ -8029,22 +8111,22 @@ static const OnigCodePoint CR_Cn[] = {
 	0x1fa58, 0x1fa5f,
 	0x1fa6e, 0x1fa6f,
 	0x1fa7d, 0x1fa7f,
-	0x1fa8b, 0x1fa8d,
 	0x1fac7, 0x1fac7,
-	0x1fac9, 0x1facc,
-	0x1fadd, 0x1fade,
-	0x1faeb, 0x1faee,
-	0x1faf9, 0x1faff,
+	0x1fac9, 0x1facb,
+	0x1fade, 0x1fade,
+	0x1faec, 0x1faee,
+	0x1fafb, 0x1faff,
 	0x1fb93, 0x1fb93,
 	0x1fbfb, 0x1ffff,
 	0x2a6e0, 0x2a6ff,
-	0x2b81e, 0x2b81f,
+	0x2b81f, 0x2b81f,
 	0x2ceae, 0x2ceaf,
 	0x2ebe1, 0x2ebef,
 	0x2ee5e, 0x2f7ff,
 	0x2fa1e, 0x2ffff,
 	0x3134b, 0x3134f,
-	0x3347a, 0xe0000,
+	0x3347a, 0x3cfff,
+	0x3fc40, 0xe0000,
 	0xe0002, 0xe001f,
 	0xe0080, 0xe00ff,
 	0xe01f0, 0xeffff,
@@ -8068,7 +8150,7 @@ static const OnigCodePoint CR_Cs[] = {
 
 /* 'L': Major Category */
 static const OnigCodePoint CR_L[] = {
-	684,
+	694,
 	0x0041, 0x005a,
 	0x0061, 0x007a,
 	0x00aa, 0x00aa,
@@ -8093,8 +8175,9 @@ static const OnigCodePoint CR_L[] = {
 	0x03f7, 0x0481,
 	0x048a, 0x052f,
 	0x0531, 0x0556,
-	0x0559, 0x0559,
+	0x0558, 0x0559,
 	0x0560, 0x0588,
+	0x058b, 0x058c,
 	0x05d0, 0x05ea,
 	0x05ef, 0x05f2,
 	0x0620, 0x064a,
@@ -8323,7 +8406,7 @@ static const OnigCodePoint CR_L[] = {
 	0x1ff6, 0x1ffc,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x208f, 0x209f,
 	0x2102, 0x2102,
 	0x2107, 0x2107,
 	0x210a, 0x2113,
@@ -8378,7 +8461,8 @@ static const OnigCodePoint CR_L[] = {
 	0xa6a0, 0xa6e5,
 	0xa717, 0xa71f,
 	0xa722, 0xa788,
-	0xa78b, 0xa7dc,
+	0xa78b, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa801,
 	0xa803, 0xa805,
 	0xa807, 0xa80a,
@@ -8417,6 +8501,7 @@ static const OnigCodePoint CR_L[] = {
 	0xab28, 0xab2e,
 	0xab30, 0xab5a,
 	0xab5c, 0xab69,
+	0xab6c, 0xab6d,
 	0xab70, 0xabe2,
 	0xac00, 0xd7a3,
 	0xd7b0, 0xd7c6,
@@ -8481,7 +8566,7 @@ static const OnigCodePoint CR_L[] = {
 	0x10760, 0x10767,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10800, 0x10805,
 	0x10808, 0x10808,
 	0x1080a, 0x10835,
@@ -8518,6 +8603,7 @@ static const OnigCodePoint CR_L[] = {
 	0x10e80, 0x10ea9,
 	0x10eb0, 0x10eb1,
 	0x10ec2, 0x10ec7,
+	0x10ed9, 0x10eee,
 	0x10f00, 0x10f1c,
 	0x10f27, 0x10f27,
 	0x10f30, 0x10f45,
@@ -8597,6 +8683,7 @@ static const OnigCodePoint CR_L[] = {
 	0x11a5c, 0x11a89,
 	0x11a9d, 0x11a9d,
 	0x11ab0, 0x11af8,
+	0x11b0a, 0x11b0a,
 	0x11bc0, 0x11be0,
 	0x11c00, 0x11c08,
 	0x11c0a, 0x11c2e,
@@ -8611,6 +8698,7 @@ static const OnigCodePoint CR_L[] = {
 	0x11d6a, 0x11d89,
 	0x11d98, 0x11d98,
 	0x11db0, 0x11ddb,
+	0x11df1, 0x11df1,
 	0x11ee0, 0x11ef2,
 	0x11f02, 0x11f02,
 	0x11f04, 0x11f10,
@@ -8642,17 +8730,19 @@ static const OnigCodePoint CR_L[] = {
 	0x16fe0, 0x16fe1,
 	0x16fe3, 0x16fe3,
 	0x16ff2, 0x16ff3,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
 	0x1aff0, 0x1aff3,
 	0x1aff5, 0x1affb,
 	0x1affd, 0x1affe,
-	0x1b000, 0x1b122,
+	0x1b000, 0x1b128,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 	0x1b170, 0x1b2fb,
 	0x1bc00, 0x1bc6a,
 	0x1bc70, 0x1bc7c,
@@ -8676,7 +8766,7 @@ static const OnigCodePoint CR_L[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d6c0,
 	0x1d6c2, 0x1d6da,
 	0x1d6dc, 0x1d6fa,
@@ -8688,8 +8778,9 @@ static const OnigCodePoint CR_L[] = {
 	0x1d78a, 0x1d7a8,
 	0x1d7aa, 0x1d7c2,
 	0x1d7c4, 0x1d7cb,
-	0x1df00, 0x1df1e,
-	0x1df25, 0x1df2a,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1dfff,
 	0x1e030, 0x1e06d,
 	0x1e100, 0x1e12c,
 	0x1e137, 0x1e13d,
@@ -8746,18 +8837,19 @@ static const OnigCodePoint CR_L[] = {
 	0x1eea5, 0x1eea9,
 	0x1eeab, 0x1eebb,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 }; /* CR_L */
 
 /* 'LC': General Category */
 static const OnigCodePoint CR_LC[] = {
-	144,
+	146,
 	0x0041, 0x005a,
 	0x0061, 0x007a,
 	0x00b5, 0x00b5,
@@ -8839,11 +8931,13 @@ static const OnigCodePoint CR_LC[] = {
 	0xa722, 0xa76f,
 	0xa771, 0xa787,
 	0xa78b, 0xa78e,
-	0xa790, 0xa7dc,
+	0xa790, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f5, 0xa7f6,
 	0xa7fa, 0xa7fa,
 	0xab30, 0xab5a,
 	0xab60, 0xab68,
+	0xab6c, 0xab6d,
 	0xab70, 0xabbf,
 	0xfb00, 0xfb06,
 	0xfb13, 0xfb17,
@@ -8886,7 +8980,7 @@ static const OnigCodePoint CR_LC[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d6c0,
 	0x1d6c2, 0x1d6da,
 	0x1d6dc, 0x1d6fa,
@@ -8899,14 +8993,14 @@ static const OnigCodePoint CR_LC[] = {
 	0x1d7aa, 0x1d7c2,
 	0x1d7c4, 0x1d7cb,
 	0x1df00, 0x1df09,
-	0x1df0b, 0x1df1e,
-	0x1df25, 0x1df2a,
+	0x1df0b, 0x1df7f,
+	0x1df90, 0x1df96,
 	0x1e900, 0x1e943,
 }; /* CR_LC */
 
 /* 'Ll': General Category */
 static const OnigCodePoint CR_Ll[] = {
-	664,
+	680,
 	0x0061, 0x007a,
 	0x00b5, 0x00b5,
 	0x00df, 0x00f6,
@@ -9555,7 +9649,7 @@ static const OnigCodePoint CR_Ll[] = {
 	0x1d5ee, 0x1d607,
 	0x1d622, 0x1d63b,
 	0x1d656, 0x1d66f,
-	0x1d68a, 0x1d6a5,
+	0x1d68a, 0x1d6a6,
 	0x1d6c2, 0x1d6da,
 	0x1d6dc, 0x1d6e1,
 	0x1d6fc, 0x1d714,
@@ -9568,14 +9662,30 @@ static const OnigCodePoint CR_Ll[] = {
 	0x1d7c4, 0x1d7c9,
 	0x1d7cb, 0x1d7cb,
 	0x1df00, 0x1df09,
-	0x1df0b, 0x1df1e,
-	0x1df25, 0x1df2a,
+	0x1df0b, 0x1df3f,
+	0x1df41, 0x1df47,
+	0x1df49, 0x1df49,
+	0x1df4b, 0x1df4c,
+	0x1df4e, 0x1df50,
+	0x1df52, 0x1df67,
+	0x1df69, 0x1df69,
+	0x1df6b, 0x1df6b,
+	0x1df6d, 0x1df6d,
+	0x1df6f, 0x1df71,
+	0x1df73, 0x1df73,
+	0x1df75, 0x1df75,
+	0x1df77, 0x1df77,
+	0x1df79, 0x1df79,
+	0x1df7b, 0x1df7b,
+	0x1df7d, 0x1df7d,
+	0x1df7f, 0x1df7f,
+	0x1df90, 0x1df96,
 	0x1e922, 0x1e943,
 }; /* CR_Ll */
 
 /* 'Lm': General Category */
 static const OnigCodePoint CR_Lm[] = {
-	79,
+	81,
 	0x02b0, 0x02c1,
 	0x02c6, 0x02d1,
 	0x02e0, 0x02e4,
@@ -9583,7 +9693,8 @@ static const OnigCodePoint CR_Lm[] = {
 	0x02ee, 0x02ee,
 	0x0374, 0x0374,
 	0x037a, 0x037a,
-	0x0559, 0x0559,
+	0x0558, 0x0559,
+	0x058b, 0x058c,
 	0x0640, 0x0640,
 	0x06e5, 0x06e6,
 	0x07f4, 0x07f5,
@@ -9605,7 +9716,7 @@ static const OnigCodePoint CR_Lm[] = {
 	0x1d9b, 0x1dbf,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x208f, 0x209f,
 	0x2c7c, 0x2c7d,
 	0x2d6f, 0x2d6f,
 	0x2e2f, 0x2e2f,
@@ -9635,7 +9746,7 @@ static const OnigCodePoint CR_Lm[] = {
 	0xff9e, 0xff9f,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10d4e, 0x10d4e,
 	0x10d6f, 0x10d6f,
 	0x10ec5, 0x10ec5,
@@ -9650,6 +9761,7 @@ static const OnigCodePoint CR_Lm[] = {
 	0x1aff0, 0x1aff3,
 	0x1aff5, 0x1affb,
 	0x1affd, 0x1affe,
+	0x1dfcd, 0x1dfff,
 	0x1e030, 0x1e06d,
 	0x1e137, 0x1e13d,
 	0x1e4eb, 0x1e4eb,
@@ -9659,7 +9771,7 @@ static const OnigCodePoint CR_Lm[] = {
 
 /* 'Lo': General Category */
 static const OnigCodePoint CR_Lo[] = {
-	537,
+	544,
 	0x00aa, 0x00aa,
 	0x00ba, 0x00ba,
 	0x01bb, 0x01bb,
@@ -10008,6 +10120,7 @@ static const OnigCodePoint CR_Lo[] = {
 	0x10eb0, 0x10eb1,
 	0x10ec2, 0x10ec4,
 	0x10ec6, 0x10ec7,
+	0x10ed9, 0x10eee,
 	0x10f00, 0x10f1c,
 	0x10f27, 0x10f27,
 	0x10f30, 0x10f45,
@@ -10086,6 +10199,7 @@ static const OnigCodePoint CR_Lo[] = {
 	0x11a5c, 0x11a89,
 	0x11a9d, 0x11a9d,
 	0x11ab0, 0x11af8,
+	0x11b0a, 0x11b0a,
 	0x11bc0, 0x11be0,
 	0x11c00, 0x11c08,
 	0x11c0a, 0x11c2e,
@@ -10101,6 +10215,7 @@ static const OnigCodePoint CR_Lo[] = {
 	0x11d98, 0x11d98,
 	0x11db0, 0x11dd8,
 	0x11dda, 0x11ddb,
+	0x11df1, 0x11df1,
 	0x11ee0, 0x11ef2,
 	0x11f02, 0x11f02,
 	0x11f04, 0x11f10,
@@ -10124,20 +10239,23 @@ static const OnigCodePoint CR_Lo[] = {
 	0x16d43, 0x16d6a,
 	0x16f00, 0x16f4a,
 	0x16f50, 0x16f50,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
-	0x1b000, 0x1b122,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
+	0x1b000, 0x1b128,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 	0x1b170, 0x1b2fb,
 	0x1bc00, 0x1bc6a,
 	0x1bc70, 0x1bc7c,
 	0x1bc80, 0x1bc88,
 	0x1bc90, 0x1bc99,
 	0x1df0a, 0x1df0a,
+	0x1df80, 0x1df81,
 	0x1e100, 0x1e12c,
 	0x1e14e, 0x1e14e,
 	0x1e290, 0x1e2ad,
@@ -10190,13 +10308,14 @@ static const OnigCodePoint CR_Lo[] = {
 	0x1eea5, 0x1eea9,
 	0x1eeab, 0x1eebb,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 }; /* CR_Lo */
 
 /* 'Lt': General Category */
@@ -10216,7 +10335,7 @@ static const OnigCodePoint CR_Lt[] = {
 
 /* 'Lu': General Category */
 static const OnigCodePoint CR_Lu[] = {
-	655,
+	673,
 	0x0041, 0x005a,
 	0x00c0, 0x00d6,
 	0x00d8, 0x00de,
@@ -10826,8 +10945,10 @@ static const OnigCodePoint CR_Lu[] = {
 	0xa7d6, 0xa7d6,
 	0xa7d8, 0xa7d8,
 	0xa7da, 0xa7da,
-	0xa7dc, 0xa7dc,
+	0xa7dc, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f5, 0xa7f5,
+	0xab6c, 0xab6d,
 	0xff21, 0xff3a,
 	0x10400, 0x10427,
 	0x104b0, 0x104d3,
@@ -10871,19 +10992,35 @@ static const OnigCodePoint CR_Lu[] = {
 	0x1d756, 0x1d76e,
 	0x1d790, 0x1d7a8,
 	0x1d7ca, 0x1d7ca,
+	0x1df40, 0x1df40,
+	0x1df48, 0x1df48,
+	0x1df4a, 0x1df4a,
+	0x1df4d, 0x1df4d,
+	0x1df51, 0x1df51,
+	0x1df68, 0x1df68,
+	0x1df6a, 0x1df6a,
+	0x1df6c, 0x1df6c,
+	0x1df6e, 0x1df6e,
+	0x1df72, 0x1df72,
+	0x1df74, 0x1df74,
+	0x1df76, 0x1df76,
+	0x1df78, 0x1df78,
+	0x1df7a, 0x1df7a,
+	0x1df7c, 0x1df7c,
+	0x1df7e, 0x1df7e,
 	0x1e900, 0x1e921,
 }; /* CR_Lu */
 
 /* 'M': Major Category */
 static const OnigCodePoint CR_M[] = {
-	327,
+	333,
 	0x0300, 0x036f,
 	0x0483, 0x0489,
 	0x0591, 0x05bd,
 	0x05bf, 0x05bf,
 	0x05c1, 0x05c2,
 	0x05c4, 0x05c5,
-	0x05c7, 0x05c7,
+	0x05c7, 0x05c9,
 	0x0610, 0x061a,
 	0x064b, 0x065f,
 	0x0670, 0x0670,
@@ -10936,7 +11073,7 @@ static const OnigCodePoint CR_M[] = {
 	0x0b3e, 0x0b44,
 	0x0b47, 0x0b48,
 	0x0b4b, 0x0b4d,
-	0x0b55, 0x0b57,
+	0x0b53, 0x0b57,
 	0x0b62, 0x0b63,
 	0x0b82, 0x0b82,
 	0x0bbe, 0x0bc2,
@@ -11013,8 +11150,7 @@ static const OnigCodePoint CR_M[] = {
 	0x1a55, 0x1a5e,
 	0x1a60, 0x1a7c,
 	0x1a7f, 0x1a7f,
-	0x1ab0, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1ab0, 0x1af0,
 	0x1b00, 0x1b04,
 	0x1b34, 0x1b44,
 	0x1b6b, 0x1b73,
@@ -11080,7 +11216,8 @@ static const OnigCodePoint CR_M[] = {
 	0x10d24, 0x10d27,
 	0x10d69, 0x10d6d,
 	0x10eab, 0x10eac,
-	0x10efa, 0x10eff,
+	0x10ecb, 0x10ecf,
+	0x10ef0, 0x10eff,
 	0x10f46, 0x10f50,
 	0x10f82, 0x10f85,
 	0x11000, 0x11002,
@@ -11155,6 +11292,7 @@ static const OnigCodePoint CR_M[] = {
 	0x11d8a, 0x11d8e,
 	0x11d90, 0x11d91,
 	0x11d93, 0x11d97,
+	0x11df0, 0x11df0,
 	0x11ef3, 0x11ef6,
 	0x11f00, 0x11f01,
 	0x11f03, 0x11f03,
@@ -11174,12 +11312,17 @@ static const OnigCodePoint CR_M[] = {
 	0x1bc9d, 0x1bc9e,
 	0x1cf00, 0x1cf2d,
 	0x1cf30, 0x1cf46,
+	0x1d127, 0x1d128,
 	0x1d165, 0x1d169,
 	0x1d16d, 0x1d172,
 	0x1d17b, 0x1d182,
 	0x1d185, 0x1d18b,
 	0x1d1aa, 0x1d1ad,
 	0x1d242, 0x1d244,
+	0x1d250, 0x1d252,
+	0x1d25b, 0x1d25c,
+	0x1d25f, 0x1d25f,
+	0x1d280, 0x1d281,
 	0x1da00, 0x1da36,
 	0x1da3b, 0x1da6c,
 	0x1da75, 0x1da75,
@@ -11208,7 +11351,7 @@ static const OnigCodePoint CR_M[] = {
 
 /* 'Mc': General Category */
 static const OnigCodePoint CR_Mc[] = {
-	193,
+	196,
 	0x0903, 0x0903,
 	0x093b, 0x093b,
 	0x093e, 0x0940,
@@ -11402,6 +11545,9 @@ static const OnigCodePoint CR_Mc[] = {
 	0x16ff0, 0x16ff1,
 	0x1d165, 0x1d166,
 	0x1d16d, 0x1d172,
+	0x1d250, 0x1d252,
+	0x1d25f, 0x1d25f,
+	0x1d280, 0x1d281,
 }; /* CR_Mc */
 
 /* 'Me': General Category */
@@ -11416,14 +11562,14 @@ static const OnigCodePoint CR_Me[] = {
 
 /* 'Mn': General Category */
 static const OnigCodePoint CR_Mn[] = {
-	365,
+	368,
 	0x0300, 0x036f,
 	0x0483, 0x0487,
 	0x0591, 0x05bd,
 	0x05bf, 0x05bf,
 	0x05c1, 0x05c2,
 	0x05c4, 0x05c5,
-	0x05c7, 0x05c7,
+	0x05c7, 0x05c9,
 	0x0610, 0x061a,
 	0x064b, 0x065f,
 	0x0670, 0x0670,
@@ -11476,7 +11622,7 @@ static const OnigCodePoint CR_Mn[] = {
 	0x0b3f, 0x0b3f,
 	0x0b41, 0x0b44,
 	0x0b4d, 0x0b4d,
-	0x0b55, 0x0b56,
+	0x0b53, 0x0b56,
 	0x0b62, 0x0b63,
 	0x0b82, 0x0b82,
 	0x0bc0, 0x0bc0,
@@ -11559,8 +11705,7 @@ static const OnigCodePoint CR_Mn[] = {
 	0x1a73, 0x1a7c,
 	0x1a7f, 0x1a7f,
 	0x1ab0, 0x1abd,
-	0x1abf, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1abf, 0x1af0,
 	0x1b00, 0x1b03,
 	0x1b34, 0x1b34,
 	0x1b36, 0x1b3a,
@@ -11642,7 +11787,8 @@ static const OnigCodePoint CR_Mn[] = {
 	0x10d24, 0x10d27,
 	0x10d69, 0x10d6d,
 	0x10eab, 0x10eac,
-	0x10efa, 0x10eff,
+	0x10ecb, 0x10ecf,
+	0x10ef0, 0x10eff,
 	0x10f46, 0x10f50,
 	0x10f82, 0x10f85,
 	0x11001, 0x11001,
@@ -11735,6 +11881,7 @@ static const OnigCodePoint CR_Mn[] = {
 	0x11d90, 0x11d91,
 	0x11d95, 0x11d95,
 	0x11d97, 0x11d97,
+	0x11df0, 0x11df0,
 	0x11ef3, 0x11ef4,
 	0x11f00, 0x11f01,
 	0x11f36, 0x11f3a,
@@ -11753,11 +11900,13 @@ static const OnigCodePoint CR_Mn[] = {
 	0x1bc9d, 0x1bc9e,
 	0x1cf00, 0x1cf2d,
 	0x1cf30, 0x1cf46,
+	0x1d127, 0x1d128,
 	0x1d167, 0x1d169,
 	0x1d17b, 0x1d182,
 	0x1d185, 0x1d18b,
 	0x1d1aa, 0x1d1ad,
 	0x1d242, 0x1d244,
+	0x1d25b, 0x1d25c,
 	0x1da00, 0x1da36,
 	0x1da3b, 0x1da6c,
 	0x1da75, 0x1da75,
@@ -11786,7 +11935,7 @@ static const OnigCodePoint CR_Mn[] = {
 
 /* 'N': Major Category */
 static const OnigCodePoint CR_N[] = {
-	146,
+	148,
 	0x0030, 0x0039,
 	0x00b2, 0x00b3,
 	0x00b9, 0x00b9,
@@ -11906,7 +12055,9 @@ static const OnigCodePoint CR_N[] = {
 	0x11de0, 0x11de9,
 	0x11f50, 0x11f59,
 	0x11fc0, 0x11fd4,
-	0x12400, 0x1246e,
+	0x12400, 0x1246f,
+	0x12475, 0x1247f,
+	0x12550, 0x12686,
 	0x16130, 0x16139,
 	0x16a60, 0x16a69,
 	0x16ac0, 0x16ac9,
@@ -11940,7 +12091,7 @@ static const OnigCodePoint CR_N[] = {
 
 /* 'Nl': General Category */
 static const OnigCodePoint CR_Nl[] = {
-	13,
+	15,
 	0x16ee, 0x16f0,
 	0x2160, 0x2182,
 	0x2185, 0x2188,
@@ -11952,7 +12103,9 @@ static const OnigCodePoint CR_Nl[] = {
 	0x10341, 0x10341,
 	0x1034a, 0x1034a,
 	0x103d1, 0x103d5,
-	0x12400, 0x1246e,
+	0x12400, 0x1246f,
+	0x12475, 0x1247f,
+	0x12550, 0x12686,
 	0x16ff4, 0x16ff6,
 }; /* CR_Nl */
 
@@ -12074,7 +12227,7 @@ static const OnigCodePoint CR_Pd[] = {
 
 /* 'Pe': General Category */
 static const OnigCodePoint CR_Pe[] = {
-	76,
+	77,
 	0x0029, 0x0029,
 	0x005d, 0x005d,
 	0x007d, 0x007d,
@@ -12122,6 +12275,7 @@ static const OnigCodePoint CR_Pe[] = {
 	0x2e58, 0x2e58,
 	0x2e5a, 0x2e5a,
 	0x2e5c, 0x2e5c,
+	0x2e63, 0x2e63,
 	0x3009, 0x3009,
 	0x300b, 0x300b,
 	0x300d, 0x300d,
@@ -12186,7 +12340,7 @@ static const OnigCodePoint CR_Pi[] = {
 
 /* 'Po': General Category */
 static const OnigCodePoint CR_Po[] = {
-	194,
+	195,
 	0x0021, 0x0023,
 	0x0025, 0x0027,
 	0x002a, 0x002a,
@@ -12278,6 +12432,7 @@ static const OnigCodePoint CR_Po[] = {
 	0x2e41, 0x2e41,
 	0x2e43, 0x2e4f,
 	0x2e52, 0x2e54,
+	0x2e60, 0x2e61,
 	0x3001, 0x3003,
 	0x303d, 0x303d,
 	0x30fb, 0x30fb,
@@ -12385,7 +12540,7 @@ static const OnigCodePoint CR_Po[] = {
 
 /* 'Ps': General Category */
 static const OnigCodePoint CR_Ps[] = {
-	79,
+	80,
 	0x0028, 0x0028,
 	0x005b, 0x005b,
 	0x007b, 0x007b,
@@ -12436,6 +12591,7 @@ static const OnigCodePoint CR_Ps[] = {
 	0x2e57, 0x2e57,
 	0x2e59, 0x2e59,
 	0x2e5b, 0x2e5b,
+	0x2e62, 0x2e62,
 	0x3008, 0x3008,
 	0x300a, 0x300a,
 	0x300c, 0x300c,
@@ -12469,7 +12625,7 @@ static const OnigCodePoint CR_Ps[] = {
 
 /* 'S': Major Category */
 static const OnigCodePoint CR_S[] = {
-	242,
+	245,
 	0x0024, 0x0024,
 	0x002b, 0x002b,
 	0x003c, 0x003e,
@@ -12542,7 +12698,7 @@ static const OnigCodePoint CR_S[] = {
 	0x2052, 0x2052,
 	0x207a, 0x207c,
 	0x208a, 0x208c,
-	0x20a0, 0x20c1,
+	0x20a0, 0x20c4,
 	0x2100, 0x2101,
 	0x2103, 0x2106,
 	0x2108, 0x2109,
@@ -12631,6 +12787,7 @@ static const OnigCodePoint CR_S[] = {
 	0x10877, 0x10878,
 	0x10ac8, 0x10ac8,
 	0x10d8e, 0x10d8f,
+	0x10ec9, 0x10eca,
 	0x10ed1, 0x10ed8,
 	0x1173f, 0x1173f,
 	0x11fd5, 0x11ff1,
@@ -12641,7 +12798,8 @@ static const OnigCodePoint CR_S[] = {
 	0x1ccfa, 0x1ccfc,
 	0x1cd00, 0x1ceb3,
 	0x1ceba, 0x1ced0,
-	0x1cee0, 0x1cef0,
+	0x1ced2, 0x1ced4,
+	0x1cedd, 0x1cefd,
 	0x1cf50, 0x1cfc3,
 	0x1d000, 0x1d0f5,
 	0x1d100, 0x1d126,
@@ -12649,9 +12807,11 @@ static const OnigCodePoint CR_S[] = {
 	0x1d16a, 0x1d16c,
 	0x1d183, 0x1d184,
 	0x1d18c, 0x1d1a9,
-	0x1d1ae, 0x1d1ea,
-	0x1d200, 0x1d241,
+	0x1d1ae, 0x1d241,
 	0x1d245, 0x1d245,
+	0x1d253, 0x1d25a,
+	0x1d25d, 0x1d25e,
+	0x1d260, 0x1d27f,
 	0x1d300, 0x1d356,
 	0x1d6c1, 0x1d6c1,
 	0x1d6db, 0x1d6db,
@@ -12668,6 +12828,7 @@ static const OnigCodePoint CR_S[] = {
 	0x1da6d, 0x1da74,
 	0x1da76, 0x1da83,
 	0x1da85, 0x1da86,
+	0x1db00, 0x1db1c,
 	0x1e14f, 0x1e14f,
 	0x1e2ff, 0x1e2ff,
 	0x1ecac, 0x1ecac,
@@ -12680,19 +12841,18 @@ static const OnigCodePoint CR_S[] = {
 	0x1f0b1, 0x1f0bf,
 	0x1f0c1, 0x1f0cf,
 	0x1f0d1, 0x1f0f5,
-	0x1f10d, 0x1f1ad,
+	0x1f10d, 0x1f1ae,
 	0x1f1e6, 0x1f202,
 	0x1f210, 0x1f23b,
 	0x1f240, 0x1f248,
 	0x1f250, 0x1f251,
 	0x1f260, 0x1f265,
-	0x1f300, 0x1f6d8,
+	0x1f300, 0x1f6d9,
 	0x1f6dc, 0x1f6ec,
 	0x1f6f0, 0x1f6fc,
-	0x1f700, 0x1f7d9,
+	0x1f700, 0x1f7db,
 	0x1f7e0, 0x1f7eb,
-	0x1f7f0, 0x1f7f0,
-	0x1f800, 0x1f80b,
+	0x1f7f0, 0x1f80b,
 	0x1f810, 0x1f847,
 	0x1f850, 0x1f859,
 	0x1f860, 0x1f887,
@@ -12703,12 +12863,11 @@ static const OnigCodePoint CR_S[] = {
 	0x1f900, 0x1fa57,
 	0x1fa60, 0x1fa6d,
 	0x1fa70, 0x1fa7c,
-	0x1fa80, 0x1fa8a,
-	0x1fa8e, 0x1fac6,
+	0x1fa80, 0x1fac6,
 	0x1fac8, 0x1fac8,
-	0x1facd, 0x1fadc,
-	0x1fadf, 0x1faea,
-	0x1faef, 0x1faf8,
+	0x1facc, 0x1fadd,
+	0x1fadf, 0x1faeb,
+	0x1faef, 0x1fafa,
 	0x1fb00, 0x1fb92,
 	0x1fb94, 0x1fbef,
 	0x1fbfa, 0x1fbfa,
@@ -12728,7 +12887,7 @@ static const OnigCodePoint CR_Sc[] = {
 	0x0bf9, 0x0bf9,
 	0x0e3f, 0x0e3f,
 	0x17db, 0x17db,
-	0x20a0, 0x20c1,
+	0x20a0, 0x20c4,
 	0xa838, 0xa838,
 	0xfdfc, 0xfdfc,
 	0xfe69, 0xfe69,
@@ -12742,7 +12901,7 @@ static const OnigCodePoint CR_Sc[] = {
 
 /* 'Sk': General Category */
 static const OnigCodePoint CR_Sk[] = {
-	31,
+	32,
 	0x005e, 0x005e,
 	0x0060, 0x0060,
 	0x00a8, 0x00a8,
@@ -12773,12 +12932,13 @@ static const OnigCodePoint CR_Sk[] = {
 	0xff3e, 0xff3e,
 	0xff40, 0xff40,
 	0xffe3, 0xffe3,
+	0x10ec9, 0x10eca,
 	0x1f3fb, 0x1f3ff,
 }; /* CR_Sk */
 
 /* 'Sm': General Category */
 static const OnigCodePoint CR_Sm[] = {
-	67,
+	69,
 	0x002b, 0x002b,
 	0x003c, 0x003e,
 	0x007c, 0x007c,
@@ -12833,7 +12993,8 @@ static const OnigCodePoint CR_Sm[] = {
 	0xffe2, 0xffe2,
 	0xffe9, 0xffec,
 	0x10d8e, 0x10d8f,
-	0x1cef0, 0x1cef0,
+	0x1cedd, 0x1cedf,
+	0x1cef0, 0x1cefd,
 	0x1d6c1, 0x1d6c1,
 	0x1d6db, 0x1d6db,
 	0x1d6fb, 0x1d6fb,
@@ -12844,13 +13005,14 @@ static const OnigCodePoint CR_Sm[] = {
 	0x1d789, 0x1d789,
 	0x1d7a9, 0x1d7a9,
 	0x1d7c3, 0x1d7c3,
+	0x1db00, 0x1db1c,
 	0x1eef0, 0x1eef1,
 	0x1f8d0, 0x1f8d8,
 }; /* CR_Sm */
 
 /* 'So': General Category */
 static const OnigCodePoint CR_So[] = {
-	193,
+	194,
 	0x00a6, 0x00a6,
 	0x00a9, 0x00a9,
 	0x00ae, 0x00ae,
@@ -12986,6 +13148,7 @@ static const OnigCodePoint CR_So[] = {
 	0x1ccfa, 0x1ccfc,
 	0x1cd00, 0x1ceb3,
 	0x1ceba, 0x1ced0,
+	0x1ced2, 0x1ced4,
 	0x1cee0, 0x1ceef,
 	0x1cf50, 0x1cfc3,
 	0x1d000, 0x1d0f5,
@@ -12994,9 +13157,11 @@ static const OnigCodePoint CR_So[] = {
 	0x1d16a, 0x1d16c,
 	0x1d183, 0x1d184,
 	0x1d18c, 0x1d1a9,
-	0x1d1ae, 0x1d1ea,
-	0x1d200, 0x1d241,
+	0x1d1ae, 0x1d241,
 	0x1d245, 0x1d245,
+	0x1d253, 0x1d25a,
+	0x1d25d, 0x1d25e,
+	0x1d260, 0x1d27f,
 	0x1d300, 0x1d356,
 	0x1d800, 0x1d9ff,
 	0x1da37, 0x1da3a,
@@ -13012,20 +13177,19 @@ static const OnigCodePoint CR_So[] = {
 	0x1f0b1, 0x1f0bf,
 	0x1f0c1, 0x1f0cf,
 	0x1f0d1, 0x1f0f5,
-	0x1f10d, 0x1f1ad,
+	0x1f10d, 0x1f1ae,
 	0x1f1e6, 0x1f202,
 	0x1f210, 0x1f23b,
 	0x1f240, 0x1f248,
 	0x1f250, 0x1f251,
 	0x1f260, 0x1f265,
 	0x1f300, 0x1f3fa,
-	0x1f400, 0x1f6d8,
+	0x1f400, 0x1f6d9,
 	0x1f6dc, 0x1f6ec,
 	0x1f6f0, 0x1f6fc,
-	0x1f700, 0x1f7d9,
+	0x1f700, 0x1f7db,
 	0x1f7e0, 0x1f7eb,
-	0x1f7f0, 0x1f7f0,
-	0x1f800, 0x1f80b,
+	0x1f7f0, 0x1f80b,
 	0x1f810, 0x1f847,
 	0x1f850, 0x1f859,
 	0x1f860, 0x1f887,
@@ -13035,12 +13199,11 @@ static const OnigCodePoint CR_So[] = {
 	0x1f900, 0x1fa57,
 	0x1fa60, 0x1fa6d,
 	0x1fa70, 0x1fa7c,
-	0x1fa80, 0x1fa8a,
-	0x1fa8e, 0x1fac6,
+	0x1fa80, 0x1fac6,
 	0x1fac8, 0x1fac8,
-	0x1facd, 0x1fadc,
-	0x1fadf, 0x1faea,
-	0x1faef, 0x1faf8,
+	0x1facc, 0x1fadd,
+	0x1fadf, 0x1faeb,
+	0x1faef, 0x1fafa,
 	0x1fb00, 0x1fb92,
 	0x1fb94, 0x1fbef,
 	0x1fbfa, 0x1fbfa,
@@ -13085,7 +13248,7 @@ static const OnigCodePoint CR_Zs[] = {
 
 /* 'Math': Derived Property */
 static const OnigCodePoint CR_Math[] = {
-	141,
+	145,
 	0x002b, 0x002b,
 	0x003c, 0x003e,
 	0x005e, 0x005e,
@@ -13170,7 +13333,8 @@ static const OnigCodePoint CR_Math[] = {
 	0xffe2, 0xffe2,
 	0xffe9, 0xffec,
 	0x10d8e, 0x10d8f,
-	0x1cef0, 0x1cef0,
+	0x1cedd, 0x1cedf,
+	0x1cef0, 0x1cefd,
 	0x1d400, 0x1d454,
 	0x1d456, 0x1d49c,
 	0x1d49e, 0x1d49f,
@@ -13189,9 +13353,10 @@ static const OnigCodePoint CR_Math[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d7cb,
 	0x1d7ce, 0x1d7ff,
+	0x1db00, 0x1db1c,
 	0x1ee00, 0x1ee03,
 	0x1ee05, 0x1ee1f,
 	0x1ee21, 0x1ee22,
@@ -13226,6 +13391,8 @@ static const OnigCodePoint CR_Math[] = {
 	0x1eea5, 0x1eea9,
 	0x1eeab, 0x1eebb,
 	0x1eef0, 0x1eef1,
+	0x1f7db, 0x1f7db,
+	0x1f7f1, 0x1f7ff,
 	0x1f8d0, 0x1f8d8,
 }; /* CR_Math */
 
@@ -13240,7 +13407,7 @@ static const OnigCodePoint CR_Math[] = {
 
 /* 'Cased': Derived Property */
 static const OnigCodePoint CR_Cased[] = {
-	158,
+	163,
 	0x0041, 0x005a,
 	0x0061, 0x007a,
 	0x00aa, 0x00aa,
@@ -13267,7 +13434,9 @@ static const OnigCodePoint CR_Cased[] = {
 	0x03f7, 0x0481,
 	0x048a, 0x052f,
 	0x0531, 0x0556,
+	0x0558, 0x0558,
 	0x0560, 0x0588,
+	0x058b, 0x058c,
 	0x10a0, 0x10c5,
 	0x10c7, 0x10c7,
 	0x10cd, 0x10cd,
@@ -13300,7 +13469,7 @@ static const OnigCodePoint CR_Cased[] = {
 	0x1ff6, 0x1ffc,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x2090, 0x209f,
 	0x2102, 0x2102,
 	0x2107, 0x2107,
 	0x210a, 0x2113,
@@ -13328,11 +13497,13 @@ static const OnigCodePoint CR_Cased[] = {
 	0xa680, 0xa69d,
 	0xa722, 0xa787,
 	0xa78b, 0xa78e,
-	0xa790, 0xa7dc,
+	0xa790, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa7f6,
 	0xa7f8, 0xa7fa,
 	0xab30, 0xab5a,
 	0xab5c, 0xab69,
+	0xab6c, 0xab6d,
 	0xab70, 0xabbf,
 	0xfb00, 0xfb06,
 	0xfb13, 0xfb17,
@@ -13352,7 +13523,7 @@ static const OnigCodePoint CR_Cased[] = {
 	0x10780, 0x10780,
 	0x10783, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10c80, 0x10cb2,
 	0x10cc0, 0x10cf2,
 	0x10d50, 0x10d65,
@@ -13379,7 +13550,7 @@ static const OnigCodePoint CR_Cased[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d6c0,
 	0x1d6c2, 0x1d6da,
 	0x1d6dc, 0x1d6fa,
@@ -13392,8 +13563,9 @@ static const OnigCodePoint CR_Cased[] = {
 	0x1d7aa, 0x1d7c2,
 	0x1d7c4, 0x1d7cb,
 	0x1df00, 0x1df09,
-	0x1df0b, 0x1df1e,
-	0x1df25, 0x1df2a,
+	0x1df0b, 0x1df7f,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1dfff,
 	0x1e030, 0x1e06d,
 	0x1e900, 0x1e943,
 	0x1f130, 0x1f149,
@@ -13403,7 +13575,7 @@ static const OnigCodePoint CR_Cased[] = {
 
 /* 'Case_Ignorable': Derived Property */
 static const OnigCodePoint CR_Case_Ignorable[] = {
-	464,
+	468,
 	0x0027, 0x0027,
 	0x002e, 0x002e,
 	0x003a, 0x003a,
@@ -13420,13 +13592,14 @@ static const OnigCodePoint CR_Case_Ignorable[] = {
 	0x0384, 0x0385,
 	0x0387, 0x0387,
 	0x0483, 0x0489,
-	0x0559, 0x0559,
+	0x0558, 0x0559,
 	0x055f, 0x055f,
+	0x058b, 0x058c,
 	0x0591, 0x05bd,
 	0x05bf, 0x05bf,
 	0x05c1, 0x05c2,
 	0x05c4, 0x05c5,
-	0x05c7, 0x05c7,
+	0x05c7, 0x05c9,
 	0x05f4, 0x05f4,
 	0x0600, 0x0605,
 	0x0610, 0x061a,
@@ -13483,7 +13656,7 @@ static const OnigCodePoint CR_Case_Ignorable[] = {
 	0x0b3f, 0x0b3f,
 	0x0b41, 0x0b44,
 	0x0b4d, 0x0b4d,
-	0x0b55, 0x0b56,
+	0x0b53, 0x0b56,
 	0x0b62, 0x0b63,
 	0x0b82, 0x0b82,
 	0x0bc0, 0x0bc0,
@@ -13569,8 +13742,7 @@ static const OnigCodePoint CR_Case_Ignorable[] = {
 	0x1a73, 0x1a7c,
 	0x1a7f, 0x1a7f,
 	0x1aa7, 0x1aa7,
-	0x1ab0, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1ab0, 0x1af0,
 	0x1b00, 0x1b03,
 	0x1b34, 0x1b34,
 	0x1b36, 0x1b3a,
@@ -13612,7 +13784,7 @@ static const OnigCodePoint CR_Case_Ignorable[] = {
 	0x2066, 0x206f,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x208f, 0x209f,
 	0x20d0, 0x20f0,
 	0x2c7c, 0x2c7d,
 	0x2cef, 0x2cf1,
@@ -13698,7 +13870,7 @@ static const OnigCodePoint CR_Case_Ignorable[] = {
 	0x10376, 0x1037a,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10a01, 0x10a03,
 	0x10a05, 0x10a06,
 	0x10a0c, 0x10a0f,
@@ -13711,7 +13883,8 @@ static const OnigCodePoint CR_Case_Ignorable[] = {
 	0x10d6f, 0x10d6f,
 	0x10eab, 0x10eac,
 	0x10ec5, 0x10ec5,
-	0x10efa, 0x10eff,
+	0x10ec9, 0x10ecf,
+	0x10ef0, 0x10eff,
 	0x10f46, 0x10f50,
 	0x10f82, 0x10f85,
 	0x11001, 0x11001,
@@ -13807,6 +13980,7 @@ static const OnigCodePoint CR_Case_Ignorable[] = {
 	0x11d95, 0x11d95,
 	0x11d97, 0x11d97,
 	0x11dd9, 0x11dd9,
+	0x11df0, 0x11df0,
 	0x11ef3, 0x11ef4,
 	0x11f00, 0x11f01,
 	0x11f36, 0x11f3a,
@@ -13834,18 +14008,20 @@ static const OnigCodePoint CR_Case_Ignorable[] = {
 	0x1bca0, 0x1bca3,
 	0x1cf00, 0x1cf2d,
 	0x1cf30, 0x1cf46,
+	0x1d127, 0x1d128,
 	0x1d167, 0x1d169,
 	0x1d173, 0x1d182,
 	0x1d185, 0x1d18b,
 	0x1d1aa, 0x1d1ad,
 	0x1d242, 0x1d244,
+	0x1d25b, 0x1d25c,
 	0x1da00, 0x1da36,
 	0x1da3b, 0x1da6c,
 	0x1da75, 0x1da75,
 	0x1da84, 0x1da84,
 	0x1da9b, 0x1da9f,
 	0x1daa1, 0x1daaf,
-	0x1e000, 0x1e006,
+	0x1dfcd, 0x1e006,
 	0x1e008, 0x1e018,
 	0x1e01b, 0x1e021,
 	0x1e023, 0x1e024,
@@ -13872,7 +14048,7 @@ static const OnigCodePoint CR_Case_Ignorable[] = {
 
 /* 'Changes_When_Lowercased': Derived Property */
 static const OnigCodePoint CR_Changes_When_Lowercased[] = {
-	618,
+	636,
 	0x0041, 0x005a,
 	0x00c0, 0x00d6,
 	0x00d8, 0x00de,
@@ -14476,8 +14652,10 @@ static const OnigCodePoint CR_Changes_When_Lowercased[] = {
 	0xa7d6, 0xa7d6,
 	0xa7d8, 0xa7d8,
 	0xa7da, 0xa7da,
-	0xa7dc, 0xa7dc,
+	0xa7dc, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f5, 0xa7f5,
+	0xab6c, 0xab6d,
 	0xff21, 0xff3a,
 	0x10400, 0x10427,
 	0x104b0, 0x104d3,
@@ -14490,12 +14668,28 @@ static const OnigCodePoint CR_Changes_When_Lowercased[] = {
 	0x118a0, 0x118bf,
 	0x16e40, 0x16e5f,
 	0x16ea0, 0x16eb8,
+	0x1df40, 0x1df40,
+	0x1df48, 0x1df48,
+	0x1df4a, 0x1df4a,
+	0x1df4d, 0x1df4d,
+	0x1df51, 0x1df51,
+	0x1df68, 0x1df68,
+	0x1df6a, 0x1df6a,
+	0x1df6c, 0x1df6c,
+	0x1df6e, 0x1df6e,
+	0x1df72, 0x1df72,
+	0x1df74, 0x1df74,
+	0x1df76, 0x1df76,
+	0x1df78, 0x1df78,
+	0x1df7a, 0x1df7a,
+	0x1df7c, 0x1df7c,
+	0x1df7e, 0x1df7e,
 	0x1e900, 0x1e921,
 }; /* CR_Changes_When_Lowercased */
 
 /* 'Changes_When_Uppercased': Derived Property */
 static const OnigCodePoint CR_Changes_When_Uppercased[] = {
-	634,
+	653,
 	0x0061, 0x007a,
 	0x00b5, 0x00b5,
 	0x00df, 0x00f6,
@@ -14649,7 +14843,8 @@ static const OnigCodePoint CR_Changes_When_Uppercased[] = {
 	0x026f, 0x026f,
 	0x0271, 0x0272,
 	0x0275, 0x0275,
-	0x027d, 0x027d,
+	0x0277, 0x0277,
+	0x027c, 0x027d,
 	0x0280, 0x0280,
 	0x0282, 0x0283,
 	0x0287, 0x028c,
@@ -15113,6 +15308,7 @@ static const OnigCodePoint CR_Changes_When_Uppercased[] = {
 	0xa7d9, 0xa7d9,
 	0xa7db, 0xa7db,
 	0xa7f6, 0xa7f6,
+	0xab4b, 0xab4c,
 	0xab53, 0xab53,
 	0xab70, 0xabbf,
 	0xfb00, 0xfb06,
@@ -15129,12 +15325,29 @@ static const OnigCodePoint CR_Changes_When_Uppercased[] = {
 	0x118c0, 0x118df,
 	0x16e60, 0x16e7f,
 	0x16ebb, 0x16ed3,
+	0x1df41, 0x1df41,
+	0x1df49, 0x1df49,
+	0x1df4b, 0x1df4b,
+	0x1df4e, 0x1df4e,
+	0x1df52, 0x1df52,
+	0x1df69, 0x1df69,
+	0x1df6b, 0x1df6b,
+	0x1df6d, 0x1df6d,
+	0x1df6f, 0x1df6f,
+	0x1df73, 0x1df73,
+	0x1df75, 0x1df75,
+	0x1df77, 0x1df77,
+	0x1df79, 0x1df79,
+	0x1df7b, 0x1df7b,
+	0x1df7d, 0x1df7d,
+	0x1df7f, 0x1df7f,
+	0x1df95, 0x1df95,
 	0x1e922, 0x1e943,
 }; /* CR_Changes_When_Uppercased */
 
 /* 'Changes_When_Titlecased': Derived Property */
 static const OnigCodePoint CR_Changes_When_Titlecased[] = {
-	633,
+	652,
 	0x0061, 0x007a,
 	0x00b5, 0x00b5,
 	0x00df, 0x00f6,
@@ -15289,7 +15502,8 @@ static const OnigCodePoint CR_Changes_When_Titlecased[] = {
 	0x026f, 0x026f,
 	0x0271, 0x0272,
 	0x0275, 0x0275,
-	0x027d, 0x027d,
+	0x0277, 0x0277,
+	0x027c, 0x027d,
 	0x0280, 0x0280,
 	0x0282, 0x0283,
 	0x0287, 0x028c,
@@ -15751,6 +15965,7 @@ static const OnigCodePoint CR_Changes_When_Titlecased[] = {
 	0xa7d9, 0xa7d9,
 	0xa7db, 0xa7db,
 	0xa7f6, 0xa7f6,
+	0xab4b, 0xab4c,
 	0xab53, 0xab53,
 	0xab70, 0xabbf,
 	0xfb00, 0xfb06,
@@ -15767,12 +15982,29 @@ static const OnigCodePoint CR_Changes_When_Titlecased[] = {
 	0x118c0, 0x118df,
 	0x16e60, 0x16e7f,
 	0x16ebb, 0x16ed3,
+	0x1df41, 0x1df41,
+	0x1df49, 0x1df49,
+	0x1df4b, 0x1df4b,
+	0x1df4e, 0x1df4e,
+	0x1df52, 0x1df52,
+	0x1df69, 0x1df69,
+	0x1df6b, 0x1df6b,
+	0x1df6d, 0x1df6d,
+	0x1df6f, 0x1df6f,
+	0x1df73, 0x1df73,
+	0x1df75, 0x1df75,
+	0x1df77, 0x1df77,
+	0x1df79, 0x1df79,
+	0x1df7b, 0x1df7b,
+	0x1df7d, 0x1df7d,
+	0x1df7f, 0x1df7f,
+	0x1df95, 0x1df95,
 	0x1e922, 0x1e943,
 }; /* CR_Changes_When_Titlecased */
 
 /* 'Changes_When_Casefolded': Derived Property */
 static const OnigCodePoint CR_Changes_When_Casefolded[] = {
-	630,
+	649,
 	0x0041, 0x005a,
 	0x00b5, 0x00b5,
 	0x00c0, 0x00d6,
@@ -16385,8 +16617,10 @@ static const OnigCodePoint CR_Changes_When_Casefolded[] = {
 	0xa7d6, 0xa7d6,
 	0xa7d8, 0xa7d8,
 	0xa7da, 0xa7da,
-	0xa7dc, 0xa7dc,
+	0xa7dc, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f5, 0xa7f5,
+	0xab6c, 0xab6d,
 	0xab70, 0xabbf,
 	0xfb00, 0xfb06,
 	0xfb13, 0xfb17,
@@ -16402,12 +16636,29 @@ static const OnigCodePoint CR_Changes_When_Casefolded[] = {
 	0x118a0, 0x118bf,
 	0x16e40, 0x16e5f,
 	0x16ea0, 0x16eb8,
+	0x1df40, 0x1df40,
+	0x1df48, 0x1df48,
+	0x1df4a, 0x1df4a,
+	0x1df4d, 0x1df4d,
+	0x1df51, 0x1df51,
+	0x1df68, 0x1df68,
+	0x1df6a, 0x1df6a,
+	0x1df6c, 0x1df6c,
+	0x1df6e, 0x1df6e,
+	0x1df72, 0x1df72,
+	0x1df74, 0x1df74,
+	0x1df76, 0x1df76,
+	0x1df78, 0x1df78,
+	0x1df7a, 0x1df7a,
+	0x1df7c, 0x1df7c,
+	0x1df7e, 0x1df7e,
+	0x1df95, 0x1df95,
 	0x1e900, 0x1e921,
 }; /* CR_Changes_When_Casefolded */
 
 /* 'Changes_When_Casemapped': Derived Property */
 static const OnigCodePoint CR_Changes_When_Casemapped[] = {
-	131,
+	142,
 	0x0041, 0x005a,
 	0x0061, 0x007a,
 	0x00b5, 0x00b5,
@@ -16431,7 +16682,8 @@ static const OnigCodePoint CR_Changes_When_Casemapped[] = {
 	0x026f, 0x026f,
 	0x0271, 0x0272,
 	0x0275, 0x0275,
-	0x027d, 0x027d,
+	0x0277, 0x0277,
+	0x027c, 0x027d,
 	0x0280, 0x0280,
 	0x0282, 0x0283,
 	0x0287, 0x028c,
@@ -16511,9 +16763,12 @@ static const OnigCodePoint CR_Changes_When_Casemapped[] = {
 	0xa78b, 0xa78d,
 	0xa790, 0xa794,
 	0xa796, 0xa7ae,
-	0xa7b0, 0xa7dc,
+	0xa7b0, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f5, 0xa7f6,
+	0xab4b, 0xab4c,
 	0xab53, 0xab53,
+	0xab6c, 0xab6d,
 	0xab70, 0xabbf,
 	0xfb00, 0xfb06,
 	0xfb13, 0xfb17,
@@ -16538,12 +16793,19 @@ static const OnigCodePoint CR_Changes_When_Casemapped[] = {
 	0x16e40, 0x16e7f,
 	0x16ea0, 0x16eb8,
 	0x16ebb, 0x16ed3,
+	0x1df40, 0x1df41,
+	0x1df48, 0x1df4b,
+	0x1df4d, 0x1df4e,
+	0x1df51, 0x1df52,
+	0x1df68, 0x1df6f,
+	0x1df72, 0x1df7f,
+	0x1df95, 0x1df95,
 	0x1e900, 0x1e943,
 }; /* CR_Changes_When_Casemapped */
 
 /* 'ID_Start': Derived Property */
 static const OnigCodePoint CR_ID_Start[] = {
-	684,
+	695,
 	0x0041, 0x005a,
 	0x0061, 0x007a,
 	0x00aa, 0x00aa,
@@ -16568,8 +16830,9 @@ static const OnigCodePoint CR_ID_Start[] = {
 	0x03f7, 0x0481,
 	0x048a, 0x052f,
 	0x0531, 0x0556,
-	0x0559, 0x0559,
+	0x0558, 0x0559,
 	0x0560, 0x0588,
+	0x058b, 0x058c,
 	0x05d0, 0x05ea,
 	0x05ef, 0x05f2,
 	0x0620, 0x064a,
@@ -16797,7 +17060,7 @@ static const OnigCodePoint CR_ID_Start[] = {
 	0x1ff6, 0x1ffc,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x208f, 0x209f,
 	0x2102, 0x2102,
 	0x2107, 0x2107,
 	0x210a, 0x2113,
@@ -16851,7 +17114,8 @@ static const OnigCodePoint CR_ID_Start[] = {
 	0xa6a0, 0xa6ef,
 	0xa717, 0xa71f,
 	0xa722, 0xa788,
-	0xa78b, 0xa7dc,
+	0xa78b, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa801,
 	0xa803, 0xa805,
 	0xa807, 0xa80a,
@@ -16890,6 +17154,7 @@ static const OnigCodePoint CR_ID_Start[] = {
 	0xab28, 0xab2e,
 	0xab30, 0xab5a,
 	0xab5c, 0xab69,
+	0xab6c, 0xab6d,
 	0xab70, 0xabe2,
 	0xac00, 0xd7a3,
 	0xd7b0, 0xd7c6,
@@ -16955,7 +17220,7 @@ static const OnigCodePoint CR_ID_Start[] = {
 	0x10760, 0x10767,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10800, 0x10805,
 	0x10808, 0x10808,
 	0x1080a, 0x10835,
@@ -16992,6 +17257,7 @@ static const OnigCodePoint CR_ID_Start[] = {
 	0x10e80, 0x10ea9,
 	0x10eb0, 0x10eb1,
 	0x10ec2, 0x10ec7,
+	0x10ed9, 0x10eee,
 	0x10f00, 0x10f1c,
 	0x10f27, 0x10f27,
 	0x10f30, 0x10f45,
@@ -17071,6 +17337,7 @@ static const OnigCodePoint CR_ID_Start[] = {
 	0x11a5c, 0x11a89,
 	0x11a9d, 0x11a9d,
 	0x11ab0, 0x11af8,
+	0x11b0a, 0x11b0a,
 	0x11bc0, 0x11be0,
 	0x11c00, 0x11c08,
 	0x11c0a, 0x11c2e,
@@ -17085,14 +17352,16 @@ static const OnigCodePoint CR_ID_Start[] = {
 	0x11d6a, 0x11d89,
 	0x11d98, 0x11d98,
 	0x11db0, 0x11ddb,
+	0x11df1, 0x11df1,
 	0x11ee0, 0x11ef2,
 	0x11f02, 0x11f02,
 	0x11f04, 0x11f10,
 	0x11f12, 0x11f33,
 	0x11fb0, 0x11fb0,
 	0x12000, 0x12399,
-	0x12400, 0x1246e,
-	0x12480, 0x12543,
+	0x12400, 0x1246f,
+	0x12475, 0x12543,
+	0x12550, 0x12686,
 	0x12f90, 0x12ff0,
 	0x13000, 0x1342f,
 	0x13441, 0x13446,
@@ -17117,17 +17386,19 @@ static const OnigCodePoint CR_ID_Start[] = {
 	0x16fe0, 0x16fe1,
 	0x16fe3, 0x16fe3,
 	0x16ff2, 0x16ff6,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
 	0x1aff0, 0x1aff3,
 	0x1aff5, 0x1affb,
 	0x1affd, 0x1affe,
-	0x1b000, 0x1b122,
+	0x1b000, 0x1b128,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 	0x1b170, 0x1b2fb,
 	0x1bc00, 0x1bc6a,
 	0x1bc70, 0x1bc7c,
@@ -17151,7 +17422,7 @@ static const OnigCodePoint CR_ID_Start[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d6c0,
 	0x1d6c2, 0x1d6da,
 	0x1d6dc, 0x1d6fa,
@@ -17163,8 +17434,9 @@ static const OnigCodePoint CR_ID_Start[] = {
 	0x1d78a, 0x1d7a8,
 	0x1d7aa, 0x1d7c2,
 	0x1d7c4, 0x1d7cb,
-	0x1df00, 0x1df1e,
-	0x1df25, 0x1df2a,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1dfff,
 	0x1e030, 0x1e06d,
 	0x1e100, 0x1e12c,
 	0x1e137, 0x1e13d,
@@ -17221,18 +17493,19 @@ static const OnigCodePoint CR_ID_Start[] = {
 	0x1eea5, 0x1eea9,
 	0x1eeab, 0x1eebb,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 }; /* CR_ID_Start */
 
 /* 'ID_Continue': Derived Property */
 static const OnigCodePoint CR_ID_Continue[] = {
-	799,
+	814,
 	0x0030, 0x0039,
 	0x0041, 0x005a,
 	0x005f, 0x005f,
@@ -17260,13 +17533,14 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x0483, 0x0487,
 	0x048a, 0x052f,
 	0x0531, 0x0556,
-	0x0559, 0x0559,
+	0x0558, 0x0559,
 	0x0560, 0x0588,
+	0x058b, 0x058c,
 	0x0591, 0x05bd,
 	0x05bf, 0x05bf,
 	0x05c1, 0x05c2,
 	0x05c4, 0x05c5,
-	0x05c7, 0x05c7,
+	0x05c7, 0x05c9,
 	0x05d0, 0x05ea,
 	0x05ef, 0x05f2,
 	0x0610, 0x061a,
@@ -17345,7 +17619,7 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x0b3c, 0x0b44,
 	0x0b47, 0x0b48,
 	0x0b4b, 0x0b4d,
-	0x0b55, 0x0b57,
+	0x0b53, 0x0b57,
 	0x0b5c, 0x0b5d,
 	0x0b5f, 0x0b63,
 	0x0b66, 0x0b6f,
@@ -17501,8 +17775,7 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x1a90, 0x1a99,
 	0x1aa7, 0x1aa7,
 	0x1ab0, 0x1abd,
-	0x1abf, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1abf, 0x1af0,
 	0x1b00, 0x1b4c,
 	0x1b50, 0x1b59,
 	0x1b6b, 0x1b73,
@@ -17539,7 +17812,7 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x2054, 0x2054,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x208f, 0x209f,
 	0x20d0, 0x20dc,
 	0x20e1, 0x20e1,
 	0x20e5, 0x20f0,
@@ -17594,7 +17867,8 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0xa67f, 0xa6f1,
 	0xa717, 0xa71f,
 	0xa722, 0xa788,
-	0xa78b, 0xa7dc,
+	0xa78b, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa827,
 	0xa82c, 0xa82c,
 	0xa840, 0xa873,
@@ -17623,6 +17897,7 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0xab28, 0xab2e,
 	0xab30, 0xab5a,
 	0xab5c, 0xab69,
+	0xab6c, 0xab6d,
 	0xab70, 0xabea,
 	0xabec, 0xabed,
 	0xabf0, 0xabf9,
@@ -17698,7 +17973,7 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x10760, 0x10767,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10800, 0x10805,
 	0x10808, 0x10808,
 	0x1080a, 0x10835,
@@ -17741,7 +18016,9 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x10eab, 0x10eac,
 	0x10eb0, 0x10eb1,
 	0x10ec2, 0x10ec7,
-	0x10efa, 0x10f1c,
+	0x10ecb, 0x10ecf,
+	0x10ed9, 0x10eee,
+	0x10ef0, 0x10f1c,
 	0x10f27, 0x10f27,
 	0x10f30, 0x10f50,
 	0x10f70, 0x10f85,
@@ -17835,6 +18112,7 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x11a50, 0x11a99,
 	0x11a9d, 0x11a9d,
 	0x11ab0, 0x11af8,
+	0x11b0a, 0x11b0a,
 	0x11b60, 0x11b67,
 	0x11bc0, 0x11be0,
 	0x11bf0, 0x11bf9,
@@ -17860,6 +18138,7 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x11da0, 0x11da9,
 	0x11db0, 0x11ddb,
 	0x11de0, 0x11de9,
+	0x11df0, 0x11df1,
 	0x11ee0, 0x11ef6,
 	0x11f00, 0x11f10,
 	0x11f12, 0x11f3a,
@@ -17867,8 +18146,9 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x11f50, 0x11f5a,
 	0x11fb0, 0x11fb0,
 	0x12000, 0x12399,
-	0x12400, 0x1246e,
-	0x12480, 0x12543,
+	0x12400, 0x1246f,
+	0x12475, 0x12543,
+	0x12550, 0x12686,
 	0x12f90, 0x12ff0,
 	0x13000, 0x1342f,
 	0x13440, 0x13455,
@@ -17898,17 +18178,19 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x16fe0, 0x16fe1,
 	0x16fe3, 0x16fe4,
 	0x16ff0, 0x16ff6,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
 	0x1aff0, 0x1aff3,
 	0x1aff5, 0x1affb,
 	0x1affd, 0x1affe,
-	0x1b000, 0x1b122,
+	0x1b000, 0x1b128,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 	0x1b170, 0x1b2fb,
 	0x1bc00, 0x1bc6a,
 	0x1bc70, 0x1bc7c,
@@ -17918,12 +18200,17 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x1ccf0, 0x1ccf9,
 	0x1cf00, 0x1cf2d,
 	0x1cf30, 0x1cf46,
+	0x1d127, 0x1d128,
 	0x1d165, 0x1d169,
 	0x1d16d, 0x1d172,
 	0x1d17b, 0x1d182,
 	0x1d185, 0x1d18b,
 	0x1d1aa, 0x1d1ad,
 	0x1d242, 0x1d244,
+	0x1d250, 0x1d252,
+	0x1d25b, 0x1d25c,
+	0x1d25f, 0x1d25f,
+	0x1d280, 0x1d281,
 	0x1d400, 0x1d454,
 	0x1d456, 0x1d49c,
 	0x1d49e, 0x1d49f,
@@ -17942,7 +18229,7 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d6c0,
 	0x1d6c2, 0x1d6da,
 	0x1d6dc, 0x1d6fa,
@@ -17961,9 +18248,9 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x1da84, 0x1da84,
 	0x1da9b, 0x1da9f,
 	0x1daa1, 0x1daaf,
-	0x1df00, 0x1df1e,
-	0x1df25, 0x1df2a,
-	0x1e000, 0x1e006,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1e006,
 	0x1e008, 0x1e018,
 	0x1e01b, 0x1e021,
 	0x1e023, 0x1e024,
@@ -18024,19 +18311,20 @@ static const OnigCodePoint CR_ID_Continue[] = {
 	0x1eeab, 0x1eebb,
 	0x1fbf0, 0x1fbf9,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 	0xe0100, 0xe01ef,
 }; /* CR_ID_Continue */
 
 /* 'XID_Start': Derived Property */
 static const OnigCodePoint CR_XID_Start[] = {
-	691,
+	702,
 	0x0041, 0x005a,
 	0x0061, 0x007a,
 	0x00aa, 0x00aa,
@@ -18061,8 +18349,9 @@ static const OnigCodePoint CR_XID_Start[] = {
 	0x03f7, 0x0481,
 	0x048a, 0x052f,
 	0x0531, 0x0556,
-	0x0559, 0x0559,
+	0x0558, 0x0559,
 	0x0560, 0x0588,
+	0x058b, 0x058c,
 	0x05d0, 0x05ea,
 	0x05ef, 0x05f2,
 	0x0620, 0x064a,
@@ -18290,7 +18579,7 @@ static const OnigCodePoint CR_XID_Start[] = {
 	0x1ff6, 0x1ffc,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x208f, 0x209f,
 	0x2102, 0x2102,
 	0x2107, 0x2107,
 	0x210a, 0x2113,
@@ -18344,7 +18633,8 @@ static const OnigCodePoint CR_XID_Start[] = {
 	0xa6a0, 0xa6ef,
 	0xa717, 0xa71f,
 	0xa722, 0xa788,
-	0xa78b, 0xa7dc,
+	0xa78b, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa801,
 	0xa803, 0xa805,
 	0xa807, 0xa80a,
@@ -18383,6 +18673,7 @@ static const OnigCodePoint CR_XID_Start[] = {
 	0xab28, 0xab2e,
 	0xab30, 0xab5a,
 	0xab5c, 0xab69,
+	0xab6c, 0xab6d,
 	0xab70, 0xabe2,
 	0xac00, 0xd7a3,
 	0xd7b0, 0xd7c6,
@@ -18455,7 +18746,7 @@ static const OnigCodePoint CR_XID_Start[] = {
 	0x10760, 0x10767,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10800, 0x10805,
 	0x10808, 0x10808,
 	0x1080a, 0x10835,
@@ -18492,6 +18783,7 @@ static const OnigCodePoint CR_XID_Start[] = {
 	0x10e80, 0x10ea9,
 	0x10eb0, 0x10eb1,
 	0x10ec2, 0x10ec7,
+	0x10ed9, 0x10eee,
 	0x10f00, 0x10f1c,
 	0x10f27, 0x10f27,
 	0x10f30, 0x10f45,
@@ -18571,6 +18863,7 @@ static const OnigCodePoint CR_XID_Start[] = {
 	0x11a5c, 0x11a89,
 	0x11a9d, 0x11a9d,
 	0x11ab0, 0x11af8,
+	0x11b0a, 0x11b0a,
 	0x11bc0, 0x11be0,
 	0x11c00, 0x11c08,
 	0x11c0a, 0x11c2e,
@@ -18585,14 +18878,16 @@ static const OnigCodePoint CR_XID_Start[] = {
 	0x11d6a, 0x11d89,
 	0x11d98, 0x11d98,
 	0x11db0, 0x11ddb,
+	0x11df1, 0x11df1,
 	0x11ee0, 0x11ef2,
 	0x11f02, 0x11f02,
 	0x11f04, 0x11f10,
 	0x11f12, 0x11f33,
 	0x11fb0, 0x11fb0,
 	0x12000, 0x12399,
-	0x12400, 0x1246e,
-	0x12480, 0x12543,
+	0x12400, 0x1246f,
+	0x12475, 0x12543,
+	0x12550, 0x12686,
 	0x12f90, 0x12ff0,
 	0x13000, 0x1342f,
 	0x13441, 0x13446,
@@ -18617,17 +18912,19 @@ static const OnigCodePoint CR_XID_Start[] = {
 	0x16fe0, 0x16fe1,
 	0x16fe3, 0x16fe3,
 	0x16ff2, 0x16ff6,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
 	0x1aff0, 0x1aff3,
 	0x1aff5, 0x1affb,
 	0x1affd, 0x1affe,
-	0x1b000, 0x1b122,
+	0x1b000, 0x1b128,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 	0x1b170, 0x1b2fb,
 	0x1bc00, 0x1bc6a,
 	0x1bc70, 0x1bc7c,
@@ -18651,7 +18948,7 @@ static const OnigCodePoint CR_XID_Start[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d6c0,
 	0x1d6c2, 0x1d6da,
 	0x1d6dc, 0x1d6fa,
@@ -18663,8 +18960,9 @@ static const OnigCodePoint CR_XID_Start[] = {
 	0x1d78a, 0x1d7a8,
 	0x1d7aa, 0x1d7c2,
 	0x1d7c4, 0x1d7cb,
-	0x1df00, 0x1df1e,
-	0x1df25, 0x1df2a,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1dfff,
 	0x1e030, 0x1e06d,
 	0x1e100, 0x1e12c,
 	0x1e137, 0x1e13d,
@@ -18721,18 +19019,19 @@ static const OnigCodePoint CR_XID_Start[] = {
 	0x1eea5, 0x1eea9,
 	0x1eeab, 0x1eebb,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 }; /* CR_XID_Start */
 
 /* 'XID_Continue': Derived Property */
 static const OnigCodePoint CR_XID_Continue[] = {
-	806,
+	821,
 	0x0030, 0x0039,
 	0x0041, 0x005a,
 	0x005f, 0x005f,
@@ -18760,13 +19059,14 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x0483, 0x0487,
 	0x048a, 0x052f,
 	0x0531, 0x0556,
-	0x0559, 0x0559,
+	0x0558, 0x0559,
 	0x0560, 0x0588,
+	0x058b, 0x058c,
 	0x0591, 0x05bd,
 	0x05bf, 0x05bf,
 	0x05c1, 0x05c2,
 	0x05c4, 0x05c5,
-	0x05c7, 0x05c7,
+	0x05c7, 0x05c9,
 	0x05d0, 0x05ea,
 	0x05ef, 0x05f2,
 	0x0610, 0x061a,
@@ -18845,7 +19145,7 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x0b3c, 0x0b44,
 	0x0b47, 0x0b48,
 	0x0b4b, 0x0b4d,
-	0x0b55, 0x0b57,
+	0x0b53, 0x0b57,
 	0x0b5c, 0x0b5d,
 	0x0b5f, 0x0b63,
 	0x0b66, 0x0b6f,
@@ -19001,8 +19301,7 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x1a90, 0x1a99,
 	0x1aa7, 0x1aa7,
 	0x1ab0, 0x1abd,
-	0x1abf, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1abf, 0x1af0,
 	0x1b00, 0x1b4c,
 	0x1b50, 0x1b59,
 	0x1b6b, 0x1b73,
@@ -19039,7 +19338,7 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x2054, 0x2054,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x208f, 0x209f,
 	0x20d0, 0x20dc,
 	0x20e1, 0x20e1,
 	0x20e5, 0x20f0,
@@ -19095,7 +19394,8 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0xa67f, 0xa6f1,
 	0xa717, 0xa71f,
 	0xa722, 0xa788,
-	0xa78b, 0xa7dc,
+	0xa78b, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa827,
 	0xa82c, 0xa82c,
 	0xa840, 0xa873,
@@ -19124,6 +19424,7 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0xab28, 0xab2e,
 	0xab30, 0xab5a,
 	0xab5c, 0xab69,
+	0xab6c, 0xab6d,
 	0xab70, 0xabea,
 	0xabec, 0xabed,
 	0xabf0, 0xabf9,
@@ -19205,7 +19506,7 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x10760, 0x10767,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10800, 0x10805,
 	0x10808, 0x10808,
 	0x1080a, 0x10835,
@@ -19248,7 +19549,9 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x10eab, 0x10eac,
 	0x10eb0, 0x10eb1,
 	0x10ec2, 0x10ec7,
-	0x10efa, 0x10f1c,
+	0x10ecb, 0x10ecf,
+	0x10ed9, 0x10eee,
+	0x10ef0, 0x10f1c,
 	0x10f27, 0x10f27,
 	0x10f30, 0x10f50,
 	0x10f70, 0x10f85,
@@ -19342,6 +19645,7 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x11a50, 0x11a99,
 	0x11a9d, 0x11a9d,
 	0x11ab0, 0x11af8,
+	0x11b0a, 0x11b0a,
 	0x11b60, 0x11b67,
 	0x11bc0, 0x11be0,
 	0x11bf0, 0x11bf9,
@@ -19367,6 +19671,7 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x11da0, 0x11da9,
 	0x11db0, 0x11ddb,
 	0x11de0, 0x11de9,
+	0x11df0, 0x11df1,
 	0x11ee0, 0x11ef6,
 	0x11f00, 0x11f10,
 	0x11f12, 0x11f3a,
@@ -19374,8 +19679,9 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x11f50, 0x11f5a,
 	0x11fb0, 0x11fb0,
 	0x12000, 0x12399,
-	0x12400, 0x1246e,
-	0x12480, 0x12543,
+	0x12400, 0x1246f,
+	0x12475, 0x12543,
+	0x12550, 0x12686,
 	0x12f90, 0x12ff0,
 	0x13000, 0x1342f,
 	0x13440, 0x13455,
@@ -19405,17 +19711,19 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x16fe0, 0x16fe1,
 	0x16fe3, 0x16fe4,
 	0x16ff0, 0x16ff6,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
 	0x1aff0, 0x1aff3,
 	0x1aff5, 0x1affb,
 	0x1affd, 0x1affe,
-	0x1b000, 0x1b122,
+	0x1b000, 0x1b128,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 	0x1b170, 0x1b2fb,
 	0x1bc00, 0x1bc6a,
 	0x1bc70, 0x1bc7c,
@@ -19425,12 +19733,17 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x1ccf0, 0x1ccf9,
 	0x1cf00, 0x1cf2d,
 	0x1cf30, 0x1cf46,
+	0x1d127, 0x1d128,
 	0x1d165, 0x1d169,
 	0x1d16d, 0x1d172,
 	0x1d17b, 0x1d182,
 	0x1d185, 0x1d18b,
 	0x1d1aa, 0x1d1ad,
 	0x1d242, 0x1d244,
+	0x1d250, 0x1d252,
+	0x1d25b, 0x1d25c,
+	0x1d25f, 0x1d25f,
+	0x1d280, 0x1d281,
 	0x1d400, 0x1d454,
 	0x1d456, 0x1d49c,
 	0x1d49e, 0x1d49f,
@@ -19449,7 +19762,7 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d6c0,
 	0x1d6c2, 0x1d6da,
 	0x1d6dc, 0x1d6fa,
@@ -19468,9 +19781,9 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x1da84, 0x1da84,
 	0x1da9b, 0x1da9f,
 	0x1daa1, 0x1daaf,
-	0x1df00, 0x1df1e,
-	0x1df25, 0x1df2a,
-	0x1e000, 0x1e006,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1e006,
 	0x1e008, 0x1e018,
 	0x1e01b, 0x1e021,
 	0x1e023, 0x1e024,
@@ -19531,13 +19844,14 @@ static const OnigCodePoint CR_XID_Continue[] = {
 	0x1eeab, 0x1eebb,
 	0x1fbf0, 0x1fbf9,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 	0xe0100, 0xe01ef,
 }; /* CR_XID_Continue */
 
@@ -19565,14 +19879,14 @@ static const OnigCodePoint CR_Default_Ignorable_Code_Point[] = {
 
 /* 'Grapheme_Extend': Derived Property */
 static const OnigCodePoint CR_Grapheme_Extend[] = {
-	383,
+	389,
 	0x0300, 0x036f,
 	0x0483, 0x0489,
 	0x0591, 0x05bd,
 	0x05bf, 0x05bf,
 	0x05c1, 0x05c2,
 	0x05c4, 0x05c5,
-	0x05c7, 0x05c7,
+	0x05c7, 0x05c9,
 	0x0610, 0x061a,
 	0x064b, 0x065f,
 	0x0670, 0x0670,
@@ -19627,7 +19941,7 @@ static const OnigCodePoint CR_Grapheme_Extend[] = {
 	0x0b3e, 0x0b3f,
 	0x0b41, 0x0b44,
 	0x0b4d, 0x0b4d,
-	0x0b55, 0x0b57,
+	0x0b53, 0x0b57,
 	0x0b62, 0x0b63,
 	0x0b82, 0x0b82,
 	0x0bbe, 0x0bbe,
@@ -19717,8 +20031,7 @@ static const OnigCodePoint CR_Grapheme_Extend[] = {
 	0x1a65, 0x1a6c,
 	0x1a73, 0x1a7c,
 	0x1a7f, 0x1a7f,
-	0x1ab0, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1ab0, 0x1af0,
 	0x1b00, 0x1b03,
 	0x1b34, 0x1b3d,
 	0x1b42, 0x1b44,
@@ -19799,7 +20112,8 @@ static const OnigCodePoint CR_Grapheme_Extend[] = {
 	0x10d24, 0x10d27,
 	0x10d69, 0x10d6d,
 	0x10eab, 0x10eac,
-	0x10efa, 0x10eff,
+	0x10ecb, 0x10ecf,
+	0x10ef0, 0x10eff,
 	0x10f46, 0x10f50,
 	0x10f82, 0x10f85,
 	0x11001, 0x11001,
@@ -19900,6 +20214,7 @@ static const OnigCodePoint CR_Grapheme_Extend[] = {
 	0x11d90, 0x11d91,
 	0x11d95, 0x11d95,
 	0x11d97, 0x11d97,
+	0x11df0, 0x11df0,
 	0x11ef3, 0x11ef4,
 	0x11f00, 0x11f01,
 	0x11f36, 0x11f3a,
@@ -19918,12 +20233,17 @@ static const OnigCodePoint CR_Grapheme_Extend[] = {
 	0x1bc9d, 0x1bc9e,
 	0x1cf00, 0x1cf2d,
 	0x1cf30, 0x1cf46,
+	0x1d127, 0x1d128,
 	0x1d165, 0x1d169,
 	0x1d16d, 0x1d172,
 	0x1d17b, 0x1d182,
 	0x1d185, 0x1d18b,
 	0x1d1aa, 0x1d1ad,
 	0x1d242, 0x1d244,
+	0x1d250, 0x1d252,
+	0x1d25b, 0x1d25c,
+	0x1d25f, 0x1d25f,
+	0x1d280, 0x1d281,
 	0x1da00, 0x1da36,
 	0x1da3b, 0x1da6c,
 	0x1da75, 0x1da75,
@@ -19953,7 +20273,7 @@ static const OnigCodePoint CR_Grapheme_Extend[] = {
 
 /* 'Grapheme_Base': Derived Property */
 static const OnigCodePoint CR_Grapheme_Base[] = {
-	904,
+	910,
 	0x0020, 0x007e,
 	0x00a0, 0x00ac,
 	0x00ae, 0x02ff,
@@ -19965,8 +20285,7 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x03a3, 0x0482,
 	0x048a, 0x052f,
 	0x0531, 0x0556,
-	0x0559, 0x058a,
-	0x058d, 0x058f,
+	0x0558, 0x058f,
 	0x05be, 0x05be,
 	0x05c0, 0x05c0,
 	0x05c3, 0x05c3,
@@ -20272,9 +20591,7 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x2010, 0x2027,
 	0x202f, 0x205f,
 	0x2070, 0x2071,
-	0x2074, 0x208e,
-	0x2090, 0x209c,
-	0x20a0, 0x20c1,
+	0x2074, 0x20c4,
 	0x2100, 0x218b,
 	0x2190, 0x2429,
 	0x2440, 0x244a,
@@ -20296,6 +20613,7 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x2dd0, 0x2dd6,
 	0x2dd8, 0x2dde,
 	0x2e00, 0x2e5d,
+	0x2e60, 0x2e63,
 	0x2e80, 0x2e99,
 	0x2e9b, 0x2ef3,
 	0x2f00, 0x2fd5,
@@ -20315,7 +20633,8 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0xa67e, 0xa69d,
 	0xa6a0, 0xa6ef,
 	0xa6f2, 0xa6f7,
-	0xa700, 0xa7dc,
+	0xa700, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa801,
 	0xa803, 0xa805,
 	0xa807, 0xa80a,
@@ -20359,7 +20678,7 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0xab11, 0xab16,
 	0xab20, 0xab26,
 	0xab28, 0xab2e,
-	0xab30, 0xab6b,
+	0xab30, 0xab6d,
 	0xab70, 0xabe4,
 	0xabe6, 0xabe7,
 	0xabe9, 0xabec,
@@ -20436,7 +20755,7 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x10760, 0x10767,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
 	0x10800, 0x10805,
 	0x10808, 0x10808,
 	0x1080a, 0x10835,
@@ -20480,7 +20799,8 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x10ead, 0x10ead,
 	0x10eb0, 0x10eb1,
 	0x10ec2, 0x10ec7,
-	0x10ed0, 0x10ed8,
+	0x10ec9, 0x10eca,
+	0x10ed0, 0x10eee,
 	0x10f00, 0x10f27,
 	0x10f30, 0x10f45,
 	0x10f51, 0x10f59,
@@ -20613,7 +20933,7 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x11a97, 0x11a97,
 	0x11a9a, 0x11aa2,
 	0x11ab0, 0x11af8,
-	0x11b00, 0x11b09,
+	0x11b00, 0x11b0a,
 	0x11b61, 0x11b61,
 	0x11b65, 0x11b65,
 	0x11b67, 0x11b67,
@@ -20642,6 +20962,7 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x11da0, 0x11da9,
 	0x11db0, 0x11ddb,
 	0x11de0, 0x11de9,
+	0x11df1, 0x11df1,
 	0x11ee0, 0x11ef2,
 	0x11ef5, 0x11ef8,
 	0x11f02, 0x11f10,
@@ -20651,9 +20972,8 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x11fb0, 0x11fb0,
 	0x11fc0, 0x11ff1,
 	0x11fff, 0x12399,
-	0x12400, 0x1246e,
-	0x12470, 0x12474,
-	0x12480, 0x12543,
+	0x12400, 0x12543,
+	0x12550, 0x12686,
 	0x12f90, 0x12ff2,
 	0x13000, 0x1342f,
 	0x13441, 0x13446,
@@ -20684,17 +21004,19 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x16f93, 0x16f9f,
 	0x16fe0, 0x16fe3,
 	0x16ff2, 0x16ff6,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
 	0x1aff0, 0x1aff3,
 	0x1aff5, 0x1affb,
 	0x1affd, 0x1affe,
-	0x1b000, 0x1b122,
+	0x1b000, 0x1b128,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 	0x1b170, 0x1b2fb,
 	0x1bc00, 0x1bc6a,
 	0x1bc70, 0x1bc7c,
@@ -20705,7 +21027,8 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x1cc00, 0x1ccfc,
 	0x1cd00, 0x1ceb3,
 	0x1ceba, 0x1ced0,
-	0x1cee0, 0x1cef0,
+	0x1ced2, 0x1ced4,
+	0x1cedd, 0x1cefd,
 	0x1cf50, 0x1cfc3,
 	0x1d000, 0x1d0f5,
 	0x1d100, 0x1d126,
@@ -20713,9 +21036,11 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x1d16a, 0x1d16c,
 	0x1d183, 0x1d184,
 	0x1d18c, 0x1d1a9,
-	0x1d1ae, 0x1d1ea,
-	0x1d200, 0x1d241,
+	0x1d1ae, 0x1d241,
 	0x1d245, 0x1d245,
+	0x1d253, 0x1d25a,
+	0x1d25d, 0x1d25e,
+	0x1d260, 0x1d27f,
 	0x1d2c0, 0x1d2d3,
 	0x1d2e0, 0x1d2f3,
 	0x1d300, 0x1d356,
@@ -20738,15 +21063,17 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d7cb,
 	0x1d7ce, 0x1d9ff,
 	0x1da37, 0x1da3a,
 	0x1da6d, 0x1da74,
 	0x1da76, 0x1da83,
 	0x1da85, 0x1da8b,
-	0x1df00, 0x1df1e,
-	0x1df25, 0x1df2a,
+	0x1db00, 0x1db1c,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1dfff,
 	0x1e030, 0x1e06d,
 	0x1e100, 0x1e12c,
 	0x1e137, 0x1e13d,
@@ -20819,19 +21146,18 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x1f0b1, 0x1f0bf,
 	0x1f0c1, 0x1f0cf,
 	0x1f0d1, 0x1f0f5,
-	0x1f100, 0x1f1ad,
+	0x1f100, 0x1f1ae,
 	0x1f1e6, 0x1f202,
 	0x1f210, 0x1f23b,
 	0x1f240, 0x1f248,
 	0x1f250, 0x1f251,
 	0x1f260, 0x1f265,
-	0x1f300, 0x1f6d8,
+	0x1f300, 0x1f6d9,
 	0x1f6dc, 0x1f6ec,
 	0x1f6f0, 0x1f6fc,
-	0x1f700, 0x1f7d9,
+	0x1f700, 0x1f7db,
 	0x1f7e0, 0x1f7eb,
-	0x1f7f0, 0x1f7f0,
-	0x1f800, 0x1f80b,
+	0x1f7f0, 0x1f80b,
 	0x1f810, 0x1f847,
 	0x1f850, 0x1f859,
 	0x1f860, 0x1f887,
@@ -20842,22 +21168,22 @@ static const OnigCodePoint CR_Grapheme_Base[] = {
 	0x1f900, 0x1fa57,
 	0x1fa60, 0x1fa6d,
 	0x1fa70, 0x1fa7c,
-	0x1fa80, 0x1fa8a,
-	0x1fa8e, 0x1fac6,
+	0x1fa80, 0x1fac6,
 	0x1fac8, 0x1fac8,
-	0x1facd, 0x1fadc,
-	0x1fadf, 0x1faea,
-	0x1faef, 0x1faf8,
+	0x1facc, 0x1fadd,
+	0x1fadf, 0x1faeb,
+	0x1faef, 0x1fafa,
 	0x1fb00, 0x1fb92,
 	0x1fb94, 0x1fbfa,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 }; /* CR_Grapheme_Base */
 
 /* 'Grapheme_Link': Derived Property */
@@ -20925,7 +21251,7 @@ static const OnigCodePoint CR_Grapheme_Link[] = {
 
 /* 'InCB_Linker': Derived Property */
 static const OnigCodePoint CR_InCB_Linker[] = {
-	20,
+	22,
 	0x094d, 0x094d,
 	0x09cd, 0x09cd,
 	0x0acd, 0x0acd,
@@ -20937,12 +21263,14 @@ static const OnigCodePoint CR_InCB_Linker[] = {
 	0x1a60, 0x1a60,
 	0x1b44, 0x1b44,
 	0x1bab, 0x1bab,
+	0x1cf5, 0x1cf6,
 	0xa9c0, 0xa9c0,
 	0xaaf6, 0xaaf6,
 	0x10a3f, 0x10a3f,
 	0x11133, 0x11133,
 	0x113d0, 0x113d0,
 	0x1193e, 0x1193e,
+	0x11a3a, 0x11a3a,
 	0x11a47, 0x11a47,
 	0x11a99, 0x11a99,
 	0x11f42, 0x11f42,
@@ -20950,7 +21278,7 @@ static const OnigCodePoint CR_InCB_Linker[] = {
 
 /* 'InCB_Consonant': Derived Property */
 static const OnigCodePoint CR_InCB_Consonant[] = {
-	76,
+	78,
 	0x0915, 0x0939,
 	0x0958, 0x095f,
 	0x0978, 0x097f,
@@ -21025,20 +21353,22 @@ static const OnigCodePoint CR_InCB_Consonant[] = {
 	0x11a0b, 0x11a32,
 	0x11a50, 0x11a50,
 	0x11a5c, 0x11a83,
+	0x11b0a, 0x11b0a,
+	0x11df1, 0x11df1,
 	0x11f04, 0x11f10,
 	0x11f12, 0x11f33,
 }; /* CR_InCB_Consonant */
 
 /* 'InCB_Extend': Derived Property */
 static const OnigCodePoint CR_InCB_Extend[] = {
-	377,
+	383,
 	0x0300, 0x036f,
 	0x0483, 0x0489,
 	0x0591, 0x05bd,
 	0x05bf, 0x05bf,
 	0x05c1, 0x05c2,
 	0x05c4, 0x05c5,
-	0x05c7, 0x05c7,
+	0x05c7, 0x05c9,
 	0x0610, 0x061a,
 	0x064b, 0x065f,
 	0x0670, 0x0670,
@@ -21089,7 +21419,7 @@ static const OnigCodePoint CR_InCB_Extend[] = {
 	0x0b3c, 0x0b3c,
 	0x0b3e, 0x0b3f,
 	0x0b41, 0x0b44,
-	0x0b55, 0x0b57,
+	0x0b53, 0x0b57,
 	0x0b62, 0x0b63,
 	0x0b82, 0x0b82,
 	0x0bbe, 0x0bbe,
@@ -21178,8 +21508,7 @@ static const OnigCodePoint CR_InCB_Extend[] = {
 	0x1a65, 0x1a6c,
 	0x1a73, 0x1a7c,
 	0x1a7f, 0x1a7f,
-	0x1ab0, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1ab0, 0x1af0,
 	0x1b00, 0x1b03,
 	0x1b34, 0x1b3d,
 	0x1b42, 0x1b43,
@@ -21258,7 +21587,8 @@ static const OnigCodePoint CR_InCB_Extend[] = {
 	0x10d24, 0x10d27,
 	0x10d69, 0x10d6d,
 	0x10eab, 0x10eac,
-	0x10efa, 0x10eff,
+	0x10ecb, 0x10ecf,
+	0x10ef0, 0x10eff,
 	0x10f46, 0x10f50,
 	0x10f82, 0x10f85,
 	0x11001, 0x11001,
@@ -21359,6 +21689,7 @@ static const OnigCodePoint CR_InCB_Extend[] = {
 	0x11d90, 0x11d91,
 	0x11d95, 0x11d95,
 	0x11d97, 0x11d97,
+	0x11df0, 0x11df0,
 	0x11ef3, 0x11ef4,
 	0x11f00, 0x11f01,
 	0x11f36, 0x11f3a,
@@ -21377,12 +21708,17 @@ static const OnigCodePoint CR_InCB_Extend[] = {
 	0x1bc9d, 0x1bc9e,
 	0x1cf00, 0x1cf2d,
 	0x1cf30, 0x1cf46,
+	0x1d127, 0x1d128,
 	0x1d165, 0x1d169,
 	0x1d16d, 0x1d172,
 	0x1d17b, 0x1d182,
 	0x1d185, 0x1d18b,
 	0x1d1aa, 0x1d1ad,
 	0x1d242, 0x1d244,
+	0x1d250, 0x1d252,
+	0x1d25b, 0x1d25c,
+	0x1d25f, 0x1d25f,
+	0x1d280, 0x1d281,
 	0x1da00, 0x1da36,
 	0x1da3b, 0x1da6c,
 	0x1da75, 0x1da75,
@@ -21413,7 +21749,7 @@ static const OnigCodePoint CR_InCB_Extend[] = {
 
 /* 'Common': Script */
 static const OnigCodePoint CR_Common[] = {
-	176,
+	179,
 	0x0000, 0x0040,
 	0x005b, 0x0060,
 	0x007b, 0x00a9,
@@ -21453,8 +21789,8 @@ static const OnigCodePoint CR_Common[] = {
 	0x200e, 0x2064,
 	0x2066, 0x2070,
 	0x2074, 0x207e,
-	0x2080, 0x208e,
-	0x20a0, 0x20c1,
+	0x2080, 0x208f,
+	0x20a0, 0x20c4,
 	0x2100, 0x2125,
 	0x2127, 0x2129,
 	0x212c, 0x2131,
@@ -21467,6 +21803,7 @@ static const OnigCodePoint CR_Common[] = {
 	0x2900, 0x2b73,
 	0x2b76, 0x2bff,
 	0x2e00, 0x2e5d,
+	0x2e60, 0x2e63,
 	0x2ff0, 0x3004,
 	0x3006, 0x3006,
 	0x3008, 0x3020,
@@ -21514,7 +21851,8 @@ static const OnigCodePoint CR_Common[] = {
 	0x1cc00, 0x1ccfc,
 	0x1cd00, 0x1ceb3,
 	0x1ceba, 0x1ced0,
-	0x1cee0, 0x1cef0,
+	0x1ced2, 0x1ced4,
+	0x1cedd, 0x1cefd,
 	0x1cf50, 0x1cfc3,
 	0x1d000, 0x1d0f5,
 	0x1d100, 0x1d126,
@@ -21522,7 +21860,9 @@ static const OnigCodePoint CR_Common[] = {
 	0x1d16a, 0x1d17a,
 	0x1d183, 0x1d184,
 	0x1d18c, 0x1d1a9,
-	0x1d1ae, 0x1d1ea,
+	0x1d1ae, 0x1d1ff,
+	0x1d250, 0x1d25a,
+	0x1d25d, 0x1d281,
 	0x1d2c0, 0x1d2d3,
 	0x1d2e0, 0x1d2f3,
 	0x1d300, 0x1d356,
@@ -21545,9 +21885,10 @@ static const OnigCodePoint CR_Common[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d7cb,
 	0x1d7ce, 0x1d7ff,
+	0x1db00, 0x1db1c,
 	0x1ec71, 0x1ecb4,
 	0x1ed01, 0x1ed3d,
 	0x1f000, 0x1f02b,
@@ -21556,20 +21897,19 @@ static const OnigCodePoint CR_Common[] = {
 	0x1f0b1, 0x1f0bf,
 	0x1f0c1, 0x1f0cf,
 	0x1f0d1, 0x1f0f5,
-	0x1f100, 0x1f1ad,
+	0x1f100, 0x1f1ae,
 	0x1f1e6, 0x1f1ff,
 	0x1f201, 0x1f202,
 	0x1f210, 0x1f23b,
 	0x1f240, 0x1f248,
 	0x1f250, 0x1f251,
 	0x1f260, 0x1f265,
-	0x1f300, 0x1f6d8,
+	0x1f300, 0x1f6d9,
 	0x1f6dc, 0x1f6ec,
 	0x1f6f0, 0x1f6fc,
-	0x1f700, 0x1f7d9,
+	0x1f700, 0x1f7db,
 	0x1f7e0, 0x1f7eb,
-	0x1f7f0, 0x1f7f0,
-	0x1f800, 0x1f80b,
+	0x1f7f0, 0x1f80b,
 	0x1f810, 0x1f847,
 	0x1f850, 0x1f859,
 	0x1f860, 0x1f887,
@@ -21580,12 +21920,11 @@ static const OnigCodePoint CR_Common[] = {
 	0x1f900, 0x1fa57,
 	0x1fa60, 0x1fa6d,
 	0x1fa70, 0x1fa7c,
-	0x1fa80, 0x1fa8a,
-	0x1fa8e, 0x1fac6,
+	0x1fa80, 0x1fac6,
 	0x1fac8, 0x1fac8,
-	0x1facd, 0x1fadc,
-	0x1fadf, 0x1faea,
-	0x1faef, 0x1faf8,
+	0x1facc, 0x1fadd,
+	0x1fadf, 0x1faeb,
+	0x1faef, 0x1fafa,
 	0x1fb00, 0x1fb92,
 	0x1fb94, 0x1fbfa,
 	0xe0001, 0xe0001,
@@ -21594,7 +21933,7 @@ static const OnigCodePoint CR_Common[] = {
 
 /* 'Latin': Script */
 static const OnigCodePoint CR_Latin[] = {
-	36,
+	40,
 	0x0041, 0x005a,
 	0x0061, 0x007a,
 	0x00aa, 0x00aa,
@@ -21611,31 +21950,35 @@ static const OnigCodePoint CR_Latin[] = {
 	0x1e00, 0x1eff,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x2090, 0x209f,
 	0x212a, 0x212b,
 	0x2132, 0x2132,
 	0x214e, 0x214e,
 	0x2160, 0x2188,
 	0x2c60, 0x2c7f,
 	0xa722, 0xa787,
-	0xa78b, 0xa7dc,
+	0xa78b, 0xa7dd,
+	0xa7e2, 0xa7e2,
 	0xa7f1, 0xa7ff,
 	0xab30, 0xab5a,
 	0xab5c, 0xab64,
 	0xab66, 0xab69,
+	0xab6c, 0xab6d,
 	0xfb00, 0xfb06,
 	0xff21, 0xff3a,
 	0xff41, 0xff5a,
 	0x10780, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
-	0x1df00, 0x1df1e,
-	0x1df25, 0x1df2a,
+	0x107b2, 0x107bf,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1dff2,
+	0x1dff5, 0x1dfff,
 }; /* CR_Latin */
 
 /* 'Greek': Script */
 static const OnigCodePoint CR_Greek[] = {
-	36,
+	37,
 	0x0370, 0x0373,
 	0x0375, 0x0377,
 	0x037a, 0x037d,
@@ -21672,6 +22015,7 @@ static const OnigCodePoint CR_Greek[] = {
 	0x10140, 0x1018e,
 	0x101a0, 0x101a0,
 	0x1d200, 0x1d245,
+	0x1dff3, 0x1dff4,
 }; /* CR_Greek */
 
 /* 'Cyrillic': Script */
@@ -21691,17 +22035,16 @@ static const OnigCodePoint CR_Cyrillic[] = {
 
 /* 'Armenian': Script */
 static const OnigCodePoint CR_Armenian[] = {
-	4,
+	3,
 	0x0531, 0x0556,
-	0x0559, 0x058a,
-	0x058d, 0x058f,
+	0x0558, 0x058f,
 	0xfb13, 0xfb17,
 }; /* CR_Armenian */
 
 /* 'Hebrew': Script */
 static const OnigCodePoint CR_Hebrew[] = {
 	9,
-	0x0591, 0x05c7,
+	0x0591, 0x05c9,
 	0x05d0, 0x05ea,
 	0x05ef, 0x05f4,
 	0xfb1d, 0xfb36,
@@ -21735,8 +22078,8 @@ static const OnigCodePoint CR_Arabic[] = {
 	0xfe76, 0xfefc,
 	0x10e60, 0x10e7e,
 	0x10ec2, 0x10ec7,
-	0x10ed0, 0x10ed8,
-	0x10efa, 0x10eff,
+	0x10ec9, 0x10eee,
+	0x10ef0, 0x10eff,
 	0x1ee00, 0x1ee03,
 	0x1ee05, 0x1ee1f,
 	0x1ee21, 0x1ee22,
@@ -21795,12 +22138,12 @@ static const OnigCodePoint CR_Devanagari[] = {
 	0x0955, 0x0963,
 	0x0966, 0x097f,
 	0xa8e0, 0xa8ff,
-	0x11b00, 0x11b09,
+	0x11b00, 0x11b0a,
 }; /* CR_Devanagari */
 
 /* 'Bengali': Script */
 static const OnigCodePoint CR_Bengali[] = {
-	14,
+	15,
 	0x0980, 0x0983,
 	0x0985, 0x098c,
 	0x098f, 0x0990,
@@ -21815,6 +22158,7 @@ static const OnigCodePoint CR_Bengali[] = {
 	0x09dc, 0x09dd,
 	0x09df, 0x09e3,
 	0x09e6, 0x09fe,
+	0x11df0, 0x11df1,
 }; /* CR_Bengali */
 
 /* 'Gurmukhi': Script */
@@ -21870,7 +22214,7 @@ static const OnigCodePoint CR_Oriya[] = {
 	0x0b3c, 0x0b44,
 	0x0b47, 0x0b48,
 	0x0b4b, 0x0b4d,
-	0x0b55, 0x0b57,
+	0x0b53, 0x0b57,
 	0x0b5c, 0x0b5d,
 	0x0b5f, 0x0b63,
 	0x0b66, 0x0b77,
@@ -22135,10 +22479,11 @@ static const OnigCodePoint CR_Mongolian[] = {
 
 /* 'Hiragana': Script */
 static const OnigCodePoint CR_Hiragana[] = {
-	6,
+	7,
 	0x3041, 0x3096,
 	0x309d, 0x309f,
 	0x1b001, 0x1b11f,
+	0x1b123, 0x1b123,
 	0x1b132, 0x1b132,
 	0x1b150, 0x1b152,
 	0x1f200, 0x1f200,
@@ -22146,7 +22491,7 @@ static const OnigCodePoint CR_Hiragana[] = {
 
 /* 'Katakana': Script */
 static const OnigCodePoint CR_Katakana[] = {
-	14,
+	15,
 	0x30a1, 0x30fa,
 	0x30fd, 0x30ff,
 	0x31f0, 0x31ff,
@@ -22159,8 +22504,9 @@ static const OnigCodePoint CR_Katakana[] = {
 	0x1affd, 0x1affe,
 	0x1b000, 0x1b000,
 	0x1b120, 0x1b122,
+	0x1b124, 0x1b128,
 	0x1b155, 0x1b155,
-	0x1b164, 0x1b167,
+	0x1b164, 0x1b168,
 }; /* CR_Katakana */
 
 /* 'Bopomofo': Script */
@@ -22188,7 +22534,7 @@ static const OnigCodePoint CR_Han[] = {
 	0x16fe2, 0x16fe3,
 	0x16ff0, 0x16ff6,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
@@ -22225,14 +22571,13 @@ static const OnigCodePoint CR_Deseret[] = {
 
 /* 'Inherited': Script */
 static const OnigCodePoint CR_Inherited[] = {
-	30,
+	31,
 	0x0300, 0x036f,
 	0x0485, 0x0486,
 	0x064b, 0x0655,
 	0x0670, 0x0670,
 	0x0951, 0x0954,
-	0x1ab0, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1ab0, 0x1af0,
 	0x1cd0, 0x1cd2,
 	0x1cd4, 0x1ce0,
 	0x1ce2, 0x1ce8,
@@ -22251,10 +22596,12 @@ static const OnigCodePoint CR_Inherited[] = {
 	0x1133b, 0x1133b,
 	0x1cf00, 0x1cf2d,
 	0x1cf30, 0x1cf46,
+	0x1d127, 0x1d128,
 	0x1d167, 0x1d169,
 	0x1d17b, 0x1d182,
 	0x1d185, 0x1d18b,
 	0x1d1aa, 0x1d1ad,
+	0x1d25b, 0x1d25c,
 	0xe0100, 0xe01ef,
 }; /* CR_Inherited */
 
@@ -22431,9 +22778,9 @@ static const OnigCodePoint CR_Balinese[] = {
 static const OnigCodePoint CR_Cuneiform[] = {
 	4,
 	0x12000, 0x12399,
-	0x12400, 0x1246e,
-	0x12470, 0x12474,
-	0x12480, 0x12543,
+	0x12400, 0x12543,
+	0x12550, 0x125a7,
+	0x1264c, 0x12686,
 }; /* CR_Cuneiform */
 
 /* 'Phoenician': Script */
@@ -22981,7 +23328,7 @@ static const OnigCodePoint CR_Tangut[] = {
 	4,
 	0x16fe0, 0x16fe0,
 	0x17000, 0x18aff,
-	0x18d00, 0x18d1e,
+	0x18d00, 0x18d20,
 	0x18d80, 0x18df2,
 }; /* CR_Tangut */
 
@@ -23117,7 +23464,7 @@ static const OnigCodePoint CR_Dives_Akuru[] = {
 static const OnigCodePoint CR_Khitan_Small_Script[] = {
 	3,
 	0x16fe4, 0x16fe4,
-	0x18b00, 0x18cd5,
+	0x18b00, 0x18cda,
 	0x18cff, 0x18cff,
 }; /* CR_Khitan_Small_Script */
 
@@ -23265,6 +23612,25 @@ static const OnigCodePoint CR_Beria_Erfe[] = {
 	0x16ebb, 0x16ed3,
 }; /* CR_Beria_Erfe */
 
+/* 'Jurchen': Script */
+static const OnigCodePoint CR_Jurchen[] = {
+	2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
+}; /* CR_Jurchen */
+
+/* 'Proto_Cuneiform': Script */
+static const OnigCodePoint CR_Proto_Cuneiform[] = {
+	1,
+	0x125a8, 0x1264b,
+}; /* CR_Proto_Cuneiform */
+
+/* 'Seal': Script */
+static const OnigCodePoint CR_Seal[] = {
+	1,
+	0x3d000, 0x3fc3f,
+}; /* CR_Seal */
+
 /* 'White_Space': Binary Property */
 #define CR_White_Space CR_Space
 
@@ -23347,7 +23713,7 @@ static const OnigCodePoint CR_Quotation_Mark[] = {
 
 /* 'Terminal_Punctuation': Binary Property */
 static const OnigCodePoint CR_Terminal_Punctuation[] = {
-	116,
+	117,
 	0x0021, 0x0021,
 	0x002c, 0x002c,
 	0x002e, 0x002e,
@@ -23398,6 +23764,7 @@ static const OnigCodePoint CR_Terminal_Punctuation[] = {
 	0x2e4c, 0x2e4c,
 	0x2e4e, 0x2e4f,
 	0x2e53, 0x2e54,
+	0x2e60, 0x2e61,
 	0x3001, 0x3002,
 	0xa4fe, 0xa4ff,
 	0xa60d, 0xa60f,
@@ -23468,7 +23835,7 @@ static const OnigCodePoint CR_Terminal_Punctuation[] = {
 
 /* 'Other_Math': Binary Property */
 static const OnigCodePoint CR_Other_Math[] = {
-	134,
+	136,
 	0x005e, 0x005e,
 	0x03d0, 0x03d2,
 	0x03d5, 0x03d5,
@@ -23557,7 +23924,7 @@ static const OnigCodePoint CR_Other_Math[] = {
 	0x1d540, 0x1d544,
 	0x1d546, 0x1d546,
 	0x1d54a, 0x1d550,
-	0x1d552, 0x1d6a5,
+	0x1d552, 0x1d6a6,
 	0x1d6a8, 0x1d6c0,
 	0x1d6c2, 0x1d6da,
 	0x1d6dc, 0x1d6fa,
@@ -23603,6 +23970,8 @@ static const OnigCodePoint CR_Other_Math[] = {
 	0x1eea1, 0x1eea3,
 	0x1eea5, 0x1eea9,
 	0x1eeab, 0x1eebb,
+	0x1f7db, 0x1f7db,
+	0x1f7f1, 0x1f7ff,
 }; /* CR_Other_Math */
 
 /* 'Hex_Digit': Binary Property */
@@ -23621,14 +23990,14 @@ static const OnigCodePoint CR_Hex_Digit[] = {
 
 /* 'Other_Alphabetic': Binary Property */
 static const OnigCodePoint CR_Other_Alphabetic[] = {
-	255,
+	260,
 	0x0345, 0x0345,
 	0x0363, 0x036f,
 	0x05b0, 0x05bd,
 	0x05bf, 0x05bf,
 	0x05c1, 0x05c2,
 	0x05c4, 0x05c5,
-	0x05c7, 0x05c7,
+	0x05c7, 0x05c9,
 	0x0610, 0x061a,
 	0x064b, 0x0657,
 	0x0659, 0x065f,
@@ -23785,6 +24154,10 @@ static const OnigCodePoint CR_Other_Alphabetic[] = {
 	0x10d24, 0x10d27,
 	0x10d69, 0x10d69,
 	0x10eab, 0x10eac,
+	0x10ecb, 0x10ecd,
+	0x10ef3, 0x10ef3,
+	0x10ef5, 0x10ef5,
+	0x10ef7, 0x10ef8,
 	0x10efa, 0x10efc,
 	0x11000, 0x11002,
 	0x11038, 0x11045,
@@ -23852,6 +24225,7 @@ static const OnigCodePoint CR_Other_Alphabetic[] = {
 	0x11d8a, 0x11d8e,
 	0x11d90, 0x11d91,
 	0x11d93, 0x11d96,
+	0x11df0, 0x11df0,
 	0x11ef3, 0x11ef6,
 	0x11f00, 0x11f01,
 	0x11f03, 0x11f03,
@@ -23881,7 +24255,7 @@ static const OnigCodePoint CR_Other_Alphabetic[] = {
 
 /* 'Ideographic': Binary Property */
 static const OnigCodePoint CR_Ideographic[] = {
-	21,
+	24,
 	0x3006, 0x3007,
 	0x3021, 0x3029,
 	0x3038, 0x303a,
@@ -23891,23 +24265,26 @@ static const OnigCodePoint CR_Ideographic[] = {
 	0xfa70, 0xfad9,
 	0x16fe4, 0x16fe4,
 	0x16ff2, 0x16ff6,
-	0x17000, 0x18cd5,
-	0x18cff, 0x18d1e,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
 	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
 	0x1b170, 0x1b2fb,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
 	0x2f800, 0x2fa1d,
 	0x30000, 0x3134a,
 	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
 }; /* CR_Ideographic */
 
 /* 'Diacritic': Binary Property */
 static const OnigCodePoint CR_Diacritic[] = {
-	220,
+	228,
 	0x005e, 0x005e,
 	0x0060, 0x0060,
 	0x00a8, 0x00a8,
@@ -23921,15 +24298,17 @@ static const OnigCodePoint CR_Diacritic[] = {
 	0x037a, 0x037a,
 	0x0384, 0x0385,
 	0x0483, 0x0487,
-	0x0559, 0x0559,
+	0x0558, 0x0559,
+	0x058b, 0x058c,
 	0x0591, 0x05bd,
 	0x05bf, 0x05bf,
 	0x05c1, 0x05c2,
 	0x05c4, 0x05c5,
-	0x05c7, 0x05c7,
+	0x05c7, 0x05c9,
 	0x064b, 0x0652,
-	0x0657, 0x0658,
+	0x0656, 0x0658,
 	0x06df, 0x06e0,
+	0x06e2, 0x06e2,
 	0x06e5, 0x06e6,
 	0x06ea, 0x06ec,
 	0x0730, 0x074a,
@@ -23937,7 +24316,7 @@ static const OnigCodePoint CR_Diacritic[] = {
 	0x07eb, 0x07f5,
 	0x0818, 0x0819,
 	0x0898, 0x089f,
-	0x08c9, 0x08d2,
+	0x08c9, 0x08d3,
 	0x08e3, 0x08fe,
 	0x093c, 0x093c,
 	0x094d, 0x094d,
@@ -23952,7 +24331,7 @@ static const OnigCodePoint CR_Diacritic[] = {
 	0x0afd, 0x0aff,
 	0x0b3c, 0x0b3c,
 	0x0b4d, 0x0b4d,
-	0x0b55, 0x0b55,
+	0x0b53, 0x0b55,
 	0x0bcd, 0x0bcd,
 	0x0c3c, 0x0c3c,
 	0x0c4d, 0x0c4d,
@@ -23992,8 +24371,7 @@ static const OnigCodePoint CR_Diacritic[] = {
 	0x1a7f, 0x1a7f,
 	0x1ab0, 0x1abe,
 	0x1ac1, 0x1acb,
-	0x1acf, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1acf, 0x1af0,
 	0x1b34, 0x1b34,
 	0x1b44, 0x1b44,
 	0x1b6b, 0x1b73,
@@ -24016,6 +24394,7 @@ static const OnigCodePoint CR_Diacritic[] = {
 	0x1fdd, 0x1fdf,
 	0x1fed, 0x1fef,
 	0x1ffd, 0x1ffe,
+	0x208f, 0x208f,
 	0x2cef, 0x2cf1,
 	0x2e2f, 0x2e2f,
 	0x302a, 0x302f,
@@ -24062,7 +24441,9 @@ static const OnigCodePoint CR_Diacritic[] = {
 	0x10d22, 0x10d27,
 	0x10d4e, 0x10d4e,
 	0x10d69, 0x10d6d,
-	0x10efa, 0x10efa,
+	0x10ecb, 0x10ecf,
+	0x10ef0, 0x10ef7,
+	0x10ef9, 0x10efa,
 	0x10efd, 0x10eff,
 	0x10f46, 0x10f50,
 	0x10f82, 0x10f85,
@@ -24120,6 +24501,10 @@ static const OnigCodePoint CR_Diacritic[] = {
 	0x1d17b, 0x1d182,
 	0x1d185, 0x1d18b,
 	0x1d1aa, 0x1d1ad,
+	0x1d250, 0x1d252,
+	0x1d25b, 0x1d25c,
+	0x1dfcd, 0x1dfcf,
+	0x1dfd1, 0x1dfff,
 	0x1e030, 0x1e06d,
 	0x1e130, 0x1e136,
 	0x1e2ae, 0x1e2ae,
@@ -24139,7 +24524,7 @@ static const OnigCodePoint CR_Extender[] = {
 	0x07fa, 0x07fa,
 	0x0a71, 0x0a71,
 	0x0afb, 0x0afb,
-	0x0b55, 0x0b55,
+	0x0b54, 0x0b55,
 	0x0e46, 0x0e46,
 	0x0ec6, 0x0ec6,
 	0x180a, 0x180a,
@@ -24180,7 +24565,7 @@ static const OnigCodePoint CR_Extender[] = {
 
 /* 'Other_Lowercase': Binary Property */
 static const OnigCodePoint CR_Other_Lowercase[] = {
-	28,
+	31,
 	0x00aa, 0x00aa,
 	0x00ba, 0x00ba,
 	0x02b0, 0x02b8,
@@ -24188,13 +24573,15 @@ static const OnigCodePoint CR_Other_Lowercase[] = {
 	0x02e0, 0x02e4,
 	0x0345, 0x0345,
 	0x037a, 0x037a,
+	0x0558, 0x0558,
+	0x058b, 0x058c,
 	0x10fc, 0x10fc,
 	0x1d2c, 0x1d6a,
 	0x1d78, 0x1d78,
 	0x1d9b, 0x1dbf,
 	0x2071, 0x2071,
 	0x207f, 0x207f,
-	0x2090, 0x209c,
+	0x2090, 0x209f,
 	0x2170, 0x217f,
 	0x24d0, 0x24e9,
 	0x2c7c, 0x2c7d,
@@ -24207,7 +24594,8 @@ static const OnigCodePoint CR_Other_Lowercase[] = {
 	0x10780, 0x10780,
 	0x10783, 0x10785,
 	0x10787, 0x107b0,
-	0x107b2, 0x107ba,
+	0x107b2, 0x107bf,
+	0x1dfcd, 0x1dfff,
 	0x1e030, 0x1e06d,
 }; /* CR_Other_Lowercase */
 
@@ -24246,7 +24634,7 @@ static const OnigCodePoint CR_Noncharacter_Code_Point[] = {
 
 /* 'Other_Grapheme_Extend': Binary Property */
 static const OnigCodePoint CR_Other_Grapheme_Extend[] = {
-	49,
+	52,
 	0x09be, 0x09be,
 	0x09d7, 0x09d7,
 	0x0b3e, 0x0b3e,
@@ -24295,6 +24683,9 @@ static const OnigCodePoint CR_Other_Grapheme_Extend[] = {
 	0x16ff0, 0x16ff1,
 	0x1d165, 0x1d166,
 	0x1d16d, 0x1d172,
+	0x1d250, 0x1d252,
+	0x1d25f, 0x1d25f,
+	0x1d280, 0x1d281,
 	0xe0020, 0xe007f,
 }; /* CR_Other_Grapheme_Extend */
 
@@ -24339,7 +24730,7 @@ static const OnigCodePoint CR_Unified_Ideograph[] = {
 	0xfa23, 0xfa24,
 	0xfa27, 0xfa29,
 	0x20000, 0x2a6df,
-	0x2a700, 0x2b81d,
+	0x2a700, 0x2b81e,
 	0x2b820, 0x2cead,
 	0x2ceb0, 0x2ebe0,
 	0x2ebf0, 0x2ee5d,
@@ -24378,7 +24769,7 @@ static const OnigCodePoint CR_Deprecated[] = {
 
 /* 'Soft_Dotted': Binary Property */
 static const OnigCodePoint CR_Soft_Dotted[] = {
-	34,
+	36,
 	0x0069, 0x006a,
 	0x012f, 0x012f,
 	0x0249, 0x0249,
@@ -24411,6 +24802,8 @@ static const OnigCodePoint CR_Soft_Dotted[] = {
 	0x1d65e, 0x1d65f,
 	0x1d692, 0x1d693,
 	0x1df1a, 0x1df1a,
+	0x1df6f, 0x1df71,
+	0x1dfd9, 0x1dfd9,
 	0x1e04c, 0x1e04d,
 	0x1e068, 0x1e068,
 }; /* CR_Soft_Dotted */
@@ -24491,7 +24884,7 @@ static const OnigCodePoint CR_ID_Compat_Math_Start[] = {
 
 /* 'Sentence_Terminal': Binary Property */
 static const OnigCodePoint CR_Sentence_Terminal[] = {
-	88,
+	89,
 	0x0021, 0x0021,
 	0x002e, 0x002e,
 	0x003f, 0x003f,
@@ -24527,6 +24920,7 @@ static const OnigCodePoint CR_Sentence_Terminal[] = {
 	0x2e2e, 0x2e2e,
 	0x2e3c, 0x2e3c,
 	0x2e53, 0x2e54,
+	0x2e60, 0x2e61,
 	0x3002, 0x3002,
 	0xa4ff, 0xa4ff,
 	0xa60e, 0xa60f,
@@ -24654,7 +25048,7 @@ static const OnigCodePoint CR_Regional_Indicator[] = {
 
 /* 'Modifier_Combining_Mark': Binary Property */
 static const OnigCodePoint CR_Modifier_Combining_Mark[] = {
-	9,
+	12,
 	0x0654, 0x0655,
 	0x0658, 0x0658,
 	0x06dc, 0x06dc,
@@ -24664,11 +25058,14 @@ static const OnigCodePoint CR_Modifier_Combining_Mark[] = {
 	0x08cd, 0x08cf,
 	0x08d3, 0x08d3,
 	0x08f3, 0x08f3,
+	0x10ef4, 0x10ef4,
+	0x10ef6, 0x10ef6,
+	0x10ef9, 0x10ef9,
 }; /* CR_Modifier_Combining_Mark */
 
 /* 'Emoji': Emoji */
 static const OnigCodePoint CR_Emoji[] = {
-	151,
+	150,
 	0x0023, 0x0023,
 	0x002a, 0x002a,
 	0x0030, 0x0039,
@@ -24802,7 +25199,7 @@ static const OnigCodePoint CR_Emoji[] = {
 	0x1f5fa, 0x1f64f,
 	0x1f680, 0x1f6c5,
 	0x1f6cb, 0x1f6d2,
-	0x1f6d5, 0x1f6d8,
+	0x1f6d5, 0x1f6d9,
 	0x1f6dc, 0x1f6e5,
 	0x1f6e9, 0x1f6e9,
 	0x1f6eb, 0x1f6ec,
@@ -24814,17 +25211,16 @@ static const OnigCodePoint CR_Emoji[] = {
 	0x1f93c, 0x1f945,
 	0x1f947, 0x1f9ff,
 	0x1fa70, 0x1fa7c,
-	0x1fa80, 0x1fa8a,
-	0x1fa8e, 0x1fac6,
+	0x1fa80, 0x1fac6,
 	0x1fac8, 0x1fac8,
-	0x1facd, 0x1fadc,
-	0x1fadf, 0x1faea,
-	0x1faef, 0x1faf8,
+	0x1facc, 0x1fadd,
+	0x1fadf, 0x1faeb,
+	0x1faef, 0x1fafa,
 }; /* CR_Emoji */
 
 /* 'Emoji_Presentation': Emoji */
 static const OnigCodePoint CR_Emoji_Presentation[] = {
-	81,
+	80,
 	0x231a, 0x231b,
 	0x23e9, 0x23ec,
 	0x23f0, 0x23f0,
@@ -24890,7 +25286,7 @@ static const OnigCodePoint CR_Emoji_Presentation[] = {
 	0x1f680, 0x1f6c5,
 	0x1f6cc, 0x1f6cc,
 	0x1f6d0, 0x1f6d2,
-	0x1f6d5, 0x1f6d8,
+	0x1f6d5, 0x1f6d9,
 	0x1f6dc, 0x1f6df,
 	0x1f6eb, 0x1f6ec,
 	0x1f6f4, 0x1f6fc,
@@ -24900,12 +25296,11 @@ static const OnigCodePoint CR_Emoji_Presentation[] = {
 	0x1f93c, 0x1f945,
 	0x1f947, 0x1f9ff,
 	0x1fa70, 0x1fa7c,
-	0x1fa80, 0x1fa8a,
-	0x1fa8e, 0x1fac6,
+	0x1fa80, 0x1fac6,
 	0x1fac8, 0x1fac8,
-	0x1facd, 0x1fadc,
-	0x1fadf, 0x1faea,
-	0x1faef, 0x1faf8,
+	0x1facc, 0x1fadd,
+	0x1fadf, 0x1faeb,
+	0x1faef, 0x1fafa,
 }; /* CR_Emoji_Presentation */
 
 /* 'Emoji_Modifier': Emoji */
@@ -24956,7 +25351,7 @@ static const OnigCodePoint CR_Emoji_Modifier_Base[] = {
 	0x1f9cd, 0x1f9cf,
 	0x1f9d1, 0x1f9dd,
 	0x1fac3, 0x1fac5,
-	0x1faf0, 0x1faf8,
+	0x1faf0, 0x1fafa,
 }; /* CR_Emoji_Modifier_Base */
 
 /* 'Emoji_Component': Emoji */
@@ -25075,7 +25470,7 @@ static const OnigCodePoint CR_Extended_Pictographic[] = {
 	0x1f17e, 0x1f17f,
 	0x1f18e, 0x1f18e,
 	0x1f191, 0x1f19a,
-	0x1f1ae, 0x1f1e5,
+	0x1f1af, 0x1f1e5,
 	0x1f201, 0x1f20f,
 	0x1f21a, 0x1f21a,
 	0x1f22f, 0x1f22f,
@@ -25118,7 +25513,7 @@ static const OnigCodePoint CR_Extended_Pictographic[] = {
 	0x1f6e9, 0x1f6e9,
 	0x1f6eb, 0x1f6f0,
 	0x1f6f3, 0x1f6ff,
-	0x1f7da, 0x1f7ff,
+	0x1f7dc, 0x1f7f0,
 	0x1f80c, 0x1f80f,
 	0x1f848, 0x1f84f,
 	0x1f85a, 0x1f85f,
@@ -25144,10 +25539,9 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x038d, 0x038d,
 	0x03a2, 0x03a2,
 	0x0530, 0x0530,
-	0x0557, 0x0558,
-	0x058b, 0x058c,
+	0x0557, 0x0557,
 	0x0590, 0x0590,
-	0x05c8, 0x05cf,
+	0x05ca, 0x05cf,
 	0x05eb, 0x05ee,
 	0x05f5, 0x05ff,
 	0x070e, 0x070e,
@@ -25213,7 +25607,7 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x0b3a, 0x0b3b,
 	0x0b45, 0x0b46,
 	0x0b49, 0x0b4a,
-	0x0b4e, 0x0b54,
+	0x0b4e, 0x0b52,
 	0x0b58, 0x0b5b,
 	0x0b5e, 0x0b5e,
 	0x0b64, 0x0b65,
@@ -25350,8 +25744,7 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x1a8a, 0x1a8f,
 	0x1a9a, 0x1a9f,
 	0x1aae, 0x1aaf,
-	0x1ade, 0x1adf,
-	0x1aec, 0x1aff,
+	0x1af1, 0x1aff,
 	0x1b4d, 0x1b4d,
 	0x1bf4, 0x1bfb,
 	0x1c38, 0x1c3a,
@@ -25378,9 +25771,7 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x1fff, 0x1fff,
 	0x2065, 0x2065,
 	0x2072, 0x2073,
-	0x208f, 0x208f,
-	0x209d, 0x209f,
-	0x20c2, 0x20cf,
+	0x20c5, 0x20cf,
 	0x20f1, 0x20ff,
 	0x218c, 0x218f,
 	0x242a, 0x243f,
@@ -25401,7 +25792,8 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x2dcf, 0x2dcf,
 	0x2dd7, 0x2dd7,
 	0x2ddf, 0x2ddf,
-	0x2e5e, 0x2e7f,
+	0x2e5e, 0x2e5f,
+	0x2e64, 0x2e7f,
 	0x2e9a, 0x2e9a,
 	0x2ef4, 0x2eff,
 	0x2fd6, 0x2fef,
@@ -25416,7 +25808,8 @@ static const OnigCodePoint CR_Unknown[] = {
 	0xa4c7, 0xa4cf,
 	0xa62c, 0xa63f,
 	0xa6f8, 0xa6ff,
-	0xa7dd, 0xa7f0,
+	0xa7de, 0xa7e1,
+	0xa7e3, 0xa7f0,
 	0xa82d, 0xa82f,
 	0xa83a, 0xa83f,
 	0xa878, 0xa87f,
@@ -25437,7 +25830,7 @@ static const OnigCodePoint CR_Unknown[] = {
 	0xab17, 0xab1f,
 	0xab27, 0xab27,
 	0xab2f, 0xab2f,
-	0xab6c, 0xab6f,
+	0xab6e, 0xab6f,
 	0xabee, 0xabef,
 	0xabfa, 0xabff,
 	0xd7a4, 0xd7af,
@@ -25510,7 +25903,7 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x10768, 0x1077f,
 	0x10786, 0x10786,
 	0x107b1, 0x107b1,
-	0x107bb, 0x107ff,
+	0x107c0, 0x107ff,
 	0x10806, 0x10807,
 	0x10809, 0x10809,
 	0x10836, 0x10836,
@@ -25555,8 +25948,8 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x10eaa, 0x10eaa,
 	0x10eae, 0x10eaf,
 	0x10eb2, 0x10ec1,
-	0x10ec8, 0x10ecf,
-	0x10ed9, 0x10ef9,
+	0x10ec8, 0x10ec8,
+	0x10eef, 0x10eef,
 	0x10f28, 0x10f2f,
 	0x10f5a, 0x10f6f,
 	0x10f8a, 0x10faf,
@@ -25639,7 +26032,7 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x11a48, 0x11a4f,
 	0x11aa3, 0x11aaf,
 	0x11af9, 0x11aff,
-	0x11b0a, 0x11b5f,
+	0x11b0b, 0x11b5f,
 	0x11b68, 0x11bbf,
 	0x11be2, 0x11bef,
 	0x11bfa, 0x11bff,
@@ -25664,7 +26057,8 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x11d99, 0x11d9f,
 	0x11daa, 0x11daf,
 	0x11ddc, 0x11ddf,
-	0x11dea, 0x11edf,
+	0x11dea, 0x11def,
+	0x11df2, 0x11edf,
 	0x11ef9, 0x11eff,
 	0x11f11, 0x11f11,
 	0x11f3b, 0x11f3d,
@@ -25672,9 +26066,8 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x11fb1, 0x11fbf,
 	0x11ff2, 0x11ffe,
 	0x1239a, 0x123ff,
-	0x1246f, 0x1246f,
-	0x12475, 0x1247f,
-	0x12544, 0x12f8f,
+	0x12544, 0x1254f,
+	0x12687, 0x12f8f,
 	0x12ff3, 0x12fff,
 	0x13456, 0x1345f,
 	0x143fb, 0x143ff,
@@ -25701,17 +26094,19 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x16fa0, 0x16fdf,
 	0x16fe5, 0x16fef,
 	0x16ff7, 0x16fff,
-	0x18cd6, 0x18cfe,
-	0x18d1f, 0x18d7f,
-	0x18df3, 0x1afef,
+	0x18cdb, 0x18cfe,
+	0x18d21, 0x18d7f,
+	0x18df3, 0x18dff,
+	0x19192, 0x1919f,
+	0x191d3, 0x1afef,
 	0x1aff4, 0x1aff4,
 	0x1affc, 0x1affc,
 	0x1afff, 0x1afff,
-	0x1b123, 0x1b131,
+	0x1b129, 0x1b131,
 	0x1b133, 0x1b14f,
 	0x1b153, 0x1b154,
 	0x1b156, 0x1b163,
-	0x1b168, 0x1b16f,
+	0x1b169, 0x1b16f,
 	0x1b2fc, 0x1bbff,
 	0x1bc6b, 0x1bc6f,
 	0x1bc7d, 0x1bc7f,
@@ -25720,15 +26115,15 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x1bca4, 0x1cbff,
 	0x1ccfd, 0x1ccff,
 	0x1ceb4, 0x1ceb9,
-	0x1ced1, 0x1cedf,
-	0x1cef1, 0x1ceff,
+	0x1ced1, 0x1ced1,
+	0x1ced5, 0x1cedc,
+	0x1cefe, 0x1ceff,
 	0x1cf2e, 0x1cf2f,
 	0x1cf47, 0x1cf4f,
 	0x1cfc4, 0x1cfff,
 	0x1d0f6, 0x1d0ff,
-	0x1d127, 0x1d128,
-	0x1d1eb, 0x1d1ff,
-	0x1d246, 0x1d2bf,
+	0x1d246, 0x1d24f,
+	0x1d282, 0x1d2bf,
 	0x1d2d4, 0x1d2df,
 	0x1d2f4, 0x1d2ff,
 	0x1d357, 0x1d35f,
@@ -25751,13 +26146,14 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x1d545, 0x1d545,
 	0x1d547, 0x1d549,
 	0x1d551, 0x1d551,
-	0x1d6a6, 0x1d6a7,
+	0x1d6a7, 0x1d6a7,
 	0x1d7cc, 0x1d7cd,
 	0x1da8c, 0x1da9a,
 	0x1daa0, 0x1daa0,
-	0x1dab0, 0x1deff,
-	0x1df1f, 0x1df24,
-	0x1df2b, 0x1dfff,
+	0x1dab0, 0x1daff,
+	0x1db1d, 0x1deff,
+	0x1df82, 0x1df8f,
+	0x1df97, 0x1dfcc,
 	0x1e007, 0x1e007,
 	0x1e019, 0x1e01a,
 	0x1e022, 0x1e022,
@@ -25829,18 +26225,17 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x1f0c0, 0x1f0c0,
 	0x1f0d0, 0x1f0d0,
 	0x1f0f6, 0x1f0ff,
-	0x1f1ae, 0x1f1e5,
+	0x1f1af, 0x1f1e5,
 	0x1f203, 0x1f20f,
 	0x1f23c, 0x1f23f,
 	0x1f249, 0x1f24f,
 	0x1f252, 0x1f25f,
 	0x1f266, 0x1f2ff,
-	0x1f6d9, 0x1f6db,
+	0x1f6da, 0x1f6db,
 	0x1f6ed, 0x1f6ef,
 	0x1f6fd, 0x1f6ff,
-	0x1f7da, 0x1f7df,
+	0x1f7dc, 0x1f7df,
 	0x1f7ec, 0x1f7ef,
-	0x1f7f1, 0x1f7ff,
 	0x1f80c, 0x1f80f,
 	0x1f848, 0x1f84f,
 	0x1f85a, 0x1f85f,
@@ -25852,22 +26247,22 @@ static const OnigCodePoint CR_Unknown[] = {
 	0x1fa58, 0x1fa5f,
 	0x1fa6e, 0x1fa6f,
 	0x1fa7d, 0x1fa7f,
-	0x1fa8b, 0x1fa8d,
 	0x1fac7, 0x1fac7,
-	0x1fac9, 0x1facc,
-	0x1fadd, 0x1fade,
-	0x1faeb, 0x1faee,
-	0x1faf9, 0x1faff,
+	0x1fac9, 0x1facb,
+	0x1fade, 0x1fade,
+	0x1faec, 0x1faee,
+	0x1fafb, 0x1faff,
 	0x1fb93, 0x1fb93,
 	0x1fbfb, 0x1ffff,
 	0x2a6e0, 0x2a6ff,
-	0x2b81e, 0x2b81f,
+	0x2b81f, 0x2b81f,
 	0x2ceae, 0x2ceaf,
 	0x2ebe1, 0x2ebef,
 	0x2ee5e, 0x2f7ff,
 	0x2fa1e, 0x2ffff,
 	0x3134b, 0x3134f,
-	0x3347a, 0xe0000,
+	0x3347a, 0x3cfff,
+	0x3fc40, 0xe0000,
 	0xe0002, 0xe001f,
 	0xe0080, 0xe00ff,
 	0xe01f0, 0x10ffff,
@@ -41349,6 +41744,754 @@ static const OnigCodePoint CR_Age_17_0[] = {
 	0xefffe, 0x10ffff,
 }; /* CR_Age_17_0 */
 
+/* 'Age_18_0': Derived Age 18.0 */
+static const OnigCodePoint CR_Age_18_0[] = {
+	743,
+	0x0000, 0x0377,
+	0x037a, 0x037f,
+	0x0384, 0x038a,
+	0x038c, 0x038c,
+	0x038e, 0x03a1,
+	0x03a3, 0x052f,
+	0x0531, 0x0556,
+	0x0558, 0x058f,
+	0x0591, 0x05c9,
+	0x05d0, 0x05ea,
+	0x05ef, 0x05f4,
+	0x0600, 0x070d,
+	0x070f, 0x074a,
+	0x074d, 0x07b1,
+	0x07c0, 0x07fa,
+	0x07fd, 0x082d,
+	0x0830, 0x083e,
+	0x0840, 0x085b,
+	0x085e, 0x085e,
+	0x0860, 0x086a,
+	0x0870, 0x0891,
+	0x0897, 0x0983,
+	0x0985, 0x098c,
+	0x098f, 0x0990,
+	0x0993, 0x09a8,
+	0x09aa, 0x09b0,
+	0x09b2, 0x09b2,
+	0x09b6, 0x09b9,
+	0x09bc, 0x09c4,
+	0x09c7, 0x09c8,
+	0x09cb, 0x09ce,
+	0x09d7, 0x09d7,
+	0x09dc, 0x09dd,
+	0x09df, 0x09e3,
+	0x09e6, 0x09fe,
+	0x0a01, 0x0a03,
+	0x0a05, 0x0a0a,
+	0x0a0f, 0x0a10,
+	0x0a13, 0x0a28,
+	0x0a2a, 0x0a30,
+	0x0a32, 0x0a33,
+	0x0a35, 0x0a36,
+	0x0a38, 0x0a39,
+	0x0a3c, 0x0a3c,
+	0x0a3e, 0x0a42,
+	0x0a47, 0x0a48,
+	0x0a4b, 0x0a4d,
+	0x0a51, 0x0a51,
+	0x0a59, 0x0a5c,
+	0x0a5e, 0x0a5e,
+	0x0a66, 0x0a76,
+	0x0a81, 0x0a83,
+	0x0a85, 0x0a8d,
+	0x0a8f, 0x0a91,
+	0x0a93, 0x0aa8,
+	0x0aaa, 0x0ab0,
+	0x0ab2, 0x0ab3,
+	0x0ab5, 0x0ab9,
+	0x0abc, 0x0ac5,
+	0x0ac7, 0x0ac9,
+	0x0acb, 0x0acd,
+	0x0ad0, 0x0ad0,
+	0x0ae0, 0x0ae3,
+	0x0ae6, 0x0af1,
+	0x0af9, 0x0aff,
+	0x0b01, 0x0b03,
+	0x0b05, 0x0b0c,
+	0x0b0f, 0x0b10,
+	0x0b13, 0x0b28,
+	0x0b2a, 0x0b30,
+	0x0b32, 0x0b33,
+	0x0b35, 0x0b39,
+	0x0b3c, 0x0b44,
+	0x0b47, 0x0b48,
+	0x0b4b, 0x0b4d,
+	0x0b53, 0x0b57,
+	0x0b5c, 0x0b5d,
+	0x0b5f, 0x0b63,
+	0x0b66, 0x0b77,
+	0x0b82, 0x0b83,
+	0x0b85, 0x0b8a,
+	0x0b8e, 0x0b90,
+	0x0b92, 0x0b95,
+	0x0b99, 0x0b9a,
+	0x0b9c, 0x0b9c,
+	0x0b9e, 0x0b9f,
+	0x0ba3, 0x0ba4,
+	0x0ba8, 0x0baa,
+	0x0bae, 0x0bb9,
+	0x0bbe, 0x0bc2,
+	0x0bc6, 0x0bc8,
+	0x0bca, 0x0bcd,
+	0x0bd0, 0x0bd0,
+	0x0bd7, 0x0bd7,
+	0x0be6, 0x0bfa,
+	0x0c00, 0x0c0c,
+	0x0c0e, 0x0c10,
+	0x0c12, 0x0c28,
+	0x0c2a, 0x0c39,
+	0x0c3c, 0x0c44,
+	0x0c46, 0x0c48,
+	0x0c4a, 0x0c4d,
+	0x0c55, 0x0c56,
+	0x0c58, 0x0c5a,
+	0x0c5c, 0x0c5d,
+	0x0c60, 0x0c63,
+	0x0c66, 0x0c6f,
+	0x0c77, 0x0c8c,
+	0x0c8e, 0x0c90,
+	0x0c92, 0x0ca8,
+	0x0caa, 0x0cb3,
+	0x0cb5, 0x0cb9,
+	0x0cbc, 0x0cc4,
+	0x0cc6, 0x0cc8,
+	0x0cca, 0x0ccd,
+	0x0cd5, 0x0cd6,
+	0x0cdc, 0x0cde,
+	0x0ce0, 0x0ce3,
+	0x0ce6, 0x0cef,
+	0x0cf1, 0x0cf3,
+	0x0d00, 0x0d0c,
+	0x0d0e, 0x0d10,
+	0x0d12, 0x0d44,
+	0x0d46, 0x0d48,
+	0x0d4a, 0x0d4f,
+	0x0d54, 0x0d63,
+	0x0d66, 0x0d7f,
+	0x0d81, 0x0d83,
+	0x0d85, 0x0d96,
+	0x0d9a, 0x0db1,
+	0x0db3, 0x0dbb,
+	0x0dbd, 0x0dbd,
+	0x0dc0, 0x0dc6,
+	0x0dca, 0x0dca,
+	0x0dcf, 0x0dd4,
+	0x0dd6, 0x0dd6,
+	0x0dd8, 0x0ddf,
+	0x0de6, 0x0def,
+	0x0df2, 0x0df4,
+	0x0e01, 0x0e3a,
+	0x0e3f, 0x0e5b,
+	0x0e81, 0x0e82,
+	0x0e84, 0x0e84,
+	0x0e86, 0x0e8a,
+	0x0e8c, 0x0ea3,
+	0x0ea5, 0x0ea5,
+	0x0ea7, 0x0ebd,
+	0x0ec0, 0x0ec4,
+	0x0ec6, 0x0ec6,
+	0x0ec8, 0x0ece,
+	0x0ed0, 0x0ed9,
+	0x0edc, 0x0edf,
+	0x0f00, 0x0f47,
+	0x0f49, 0x0f6c,
+	0x0f71, 0x0f97,
+	0x0f99, 0x0fbc,
+	0x0fbe, 0x0fcc,
+	0x0fce, 0x0fda,
+	0x1000, 0x10c5,
+	0x10c7, 0x10c7,
+	0x10cd, 0x10cd,
+	0x10d0, 0x1248,
+	0x124a, 0x124d,
+	0x1250, 0x1256,
+	0x1258, 0x1258,
+	0x125a, 0x125d,
+	0x1260, 0x1288,
+	0x128a, 0x128d,
+	0x1290, 0x12b0,
+	0x12b2, 0x12b5,
+	0x12b8, 0x12be,
+	0x12c0, 0x12c0,
+	0x12c2, 0x12c5,
+	0x12c8, 0x12d6,
+	0x12d8, 0x1310,
+	0x1312, 0x1315,
+	0x1318, 0x135a,
+	0x135d, 0x137c,
+	0x1380, 0x1399,
+	0x13a0, 0x13f5,
+	0x13f8, 0x13fd,
+	0x1400, 0x169c,
+	0x16a0, 0x16f8,
+	0x1700, 0x1715,
+	0x171f, 0x1736,
+	0x1740, 0x1753,
+	0x1760, 0x176c,
+	0x176e, 0x1770,
+	0x1772, 0x1773,
+	0x1780, 0x17dd,
+	0x17e0, 0x17e9,
+	0x17f0, 0x17f9,
+	0x1800, 0x1819,
+	0x1820, 0x1878,
+	0x1880, 0x18aa,
+	0x18b0, 0x18f5,
+	0x1900, 0x191e,
+	0x1920, 0x192b,
+	0x1930, 0x193b,
+	0x1940, 0x1940,
+	0x1944, 0x196d,
+	0x1970, 0x1974,
+	0x1980, 0x19ab,
+	0x19b0, 0x19c9,
+	0x19d0, 0x19da,
+	0x19de, 0x1a1b,
+	0x1a1e, 0x1a5e,
+	0x1a60, 0x1a7c,
+	0x1a7f, 0x1a89,
+	0x1a90, 0x1a99,
+	0x1aa0, 0x1aad,
+	0x1ab0, 0x1af0,
+	0x1b00, 0x1b4c,
+	0x1b4e, 0x1bf3,
+	0x1bfc, 0x1c37,
+	0x1c3b, 0x1c49,
+	0x1c4d, 0x1c8a,
+	0x1c90, 0x1cba,
+	0x1cbd, 0x1cc7,
+	0x1cd0, 0x1cfa,
+	0x1d00, 0x1f15,
+	0x1f18, 0x1f1d,
+	0x1f20, 0x1f45,
+	0x1f48, 0x1f4d,
+	0x1f50, 0x1f57,
+	0x1f59, 0x1f59,
+	0x1f5b, 0x1f5b,
+	0x1f5d, 0x1f5d,
+	0x1f5f, 0x1f7d,
+	0x1f80, 0x1fb4,
+	0x1fb6, 0x1fc4,
+	0x1fc6, 0x1fd3,
+	0x1fd6, 0x1fdb,
+	0x1fdd, 0x1fef,
+	0x1ff2, 0x1ff4,
+	0x1ff6, 0x1ffe,
+	0x2000, 0x2064,
+	0x2066, 0x2071,
+	0x2074, 0x20c4,
+	0x20d0, 0x20f0,
+	0x2100, 0x218b,
+	0x2190, 0x2429,
+	0x2440, 0x244a,
+	0x2460, 0x2b73,
+	0x2b76, 0x2cf3,
+	0x2cf9, 0x2d25,
+	0x2d27, 0x2d27,
+	0x2d2d, 0x2d2d,
+	0x2d30, 0x2d67,
+	0x2d6f, 0x2d70,
+	0x2d7f, 0x2d96,
+	0x2da0, 0x2da6,
+	0x2da8, 0x2dae,
+	0x2db0, 0x2db6,
+	0x2db8, 0x2dbe,
+	0x2dc0, 0x2dc6,
+	0x2dc8, 0x2dce,
+	0x2dd0, 0x2dd6,
+	0x2dd8, 0x2dde,
+	0x2de0, 0x2e5d,
+	0x2e60, 0x2e63,
+	0x2e80, 0x2e99,
+	0x2e9b, 0x2ef3,
+	0x2f00, 0x2fd5,
+	0x2ff0, 0x303f,
+	0x3041, 0x3096,
+	0x3099, 0x30ff,
+	0x3105, 0x312f,
+	0x3131, 0x318e,
+	0x3190, 0x31e5,
+	0x31ef, 0x321e,
+	0x3220, 0xa48c,
+	0xa490, 0xa4c6,
+	0xa4d0, 0xa62b,
+	0xa640, 0xa6f7,
+	0xa700, 0xa7dd,
+	0xa7e2, 0xa7e2,
+	0xa7f1, 0xa82c,
+	0xa830, 0xa839,
+	0xa840, 0xa877,
+	0xa880, 0xa8c5,
+	0xa8ce, 0xa8d9,
+	0xa8e0, 0xa953,
+	0xa95f, 0xa97c,
+	0xa980, 0xa9cd,
+	0xa9cf, 0xa9d9,
+	0xa9de, 0xa9fe,
+	0xaa00, 0xaa36,
+	0xaa40, 0xaa4d,
+	0xaa50, 0xaa59,
+	0xaa5c, 0xaac2,
+	0xaadb, 0xaaf6,
+	0xab01, 0xab06,
+	0xab09, 0xab0e,
+	0xab11, 0xab16,
+	0xab20, 0xab26,
+	0xab28, 0xab2e,
+	0xab30, 0xab6d,
+	0xab70, 0xabed,
+	0xabf0, 0xabf9,
+	0xac00, 0xd7a3,
+	0xd7b0, 0xd7c6,
+	0xd7cb, 0xd7fb,
+	0xd800, 0xfa6d,
+	0xfa70, 0xfad9,
+	0xfb00, 0xfb06,
+	0xfb13, 0xfb17,
+	0xfb1d, 0xfb36,
+	0xfb38, 0xfb3c,
+	0xfb3e, 0xfb3e,
+	0xfb40, 0xfb41,
+	0xfb43, 0xfb44,
+	0xfb46, 0xfe19,
+	0xfe20, 0xfe52,
+	0xfe54, 0xfe66,
+	0xfe68, 0xfe6b,
+	0xfe70, 0xfe74,
+	0xfe76, 0xfefc,
+	0xfeff, 0xfeff,
+	0xff01, 0xffbe,
+	0xffc2, 0xffc7,
+	0xffca, 0xffcf,
+	0xffd2, 0xffd7,
+	0xffda, 0xffdc,
+	0xffe0, 0xffe6,
+	0xffe8, 0xffee,
+	0xfff9, 0x1000b,
+	0x1000d, 0x10026,
+	0x10028, 0x1003a,
+	0x1003c, 0x1003d,
+	0x1003f, 0x1004d,
+	0x10050, 0x1005d,
+	0x10080, 0x100fa,
+	0x10100, 0x10102,
+	0x10107, 0x10133,
+	0x10137, 0x1018e,
+	0x10190, 0x1019c,
+	0x101a0, 0x101a0,
+	0x101d0, 0x101fd,
+	0x10280, 0x1029c,
+	0x102a0, 0x102d0,
+	0x102e0, 0x102fb,
+	0x10300, 0x10323,
+	0x1032d, 0x1034a,
+	0x10350, 0x1037a,
+	0x10380, 0x1039d,
+	0x1039f, 0x103c3,
+	0x103c8, 0x103d5,
+	0x10400, 0x1049d,
+	0x104a0, 0x104a9,
+	0x104b0, 0x104d3,
+	0x104d8, 0x104fb,
+	0x10500, 0x10527,
+	0x10530, 0x10563,
+	0x1056f, 0x1057a,
+	0x1057c, 0x1058a,
+	0x1058c, 0x10592,
+	0x10594, 0x10595,
+	0x10597, 0x105a1,
+	0x105a3, 0x105b1,
+	0x105b3, 0x105b9,
+	0x105bb, 0x105bc,
+	0x105c0, 0x105f3,
+	0x10600, 0x10736,
+	0x10740, 0x10755,
+	0x10760, 0x10767,
+	0x10780, 0x10785,
+	0x10787, 0x107b0,
+	0x107b2, 0x107bf,
+	0x10800, 0x10805,
+	0x10808, 0x10808,
+	0x1080a, 0x10835,
+	0x10837, 0x10838,
+	0x1083c, 0x1083c,
+	0x1083f, 0x10855,
+	0x10857, 0x1089e,
+	0x108a7, 0x108af,
+	0x108e0, 0x108f2,
+	0x108f4, 0x108f5,
+	0x108fb, 0x1091b,
+	0x1091f, 0x10939,
+	0x1093f, 0x10959,
+	0x10980, 0x109b7,
+	0x109bc, 0x109cf,
+	0x109d2, 0x10a03,
+	0x10a05, 0x10a06,
+	0x10a0c, 0x10a13,
+	0x10a15, 0x10a17,
+	0x10a19, 0x10a35,
+	0x10a38, 0x10a3a,
+	0x10a3f, 0x10a48,
+	0x10a50, 0x10a58,
+	0x10a60, 0x10a9f,
+	0x10ac0, 0x10ae6,
+	0x10aeb, 0x10af6,
+	0x10b00, 0x10b35,
+	0x10b39, 0x10b55,
+	0x10b58, 0x10b72,
+	0x10b78, 0x10b91,
+	0x10b99, 0x10b9c,
+	0x10ba9, 0x10baf,
+	0x10c00, 0x10c48,
+	0x10c80, 0x10cb2,
+	0x10cc0, 0x10cf2,
+	0x10cfa, 0x10d27,
+	0x10d30, 0x10d39,
+	0x10d40, 0x10d65,
+	0x10d69, 0x10d85,
+	0x10d8e, 0x10d8f,
+	0x10e60, 0x10e7e,
+	0x10e80, 0x10ea9,
+	0x10eab, 0x10ead,
+	0x10eb0, 0x10eb1,
+	0x10ec2, 0x10ec7,
+	0x10ec9, 0x10eee,
+	0x10ef0, 0x10f27,
+	0x10f30, 0x10f59,
+	0x10f70, 0x10f89,
+	0x10fb0, 0x10fcb,
+	0x10fe0, 0x10ff6,
+	0x11000, 0x1104d,
+	0x11052, 0x11075,
+	0x1107f, 0x110c2,
+	0x110cd, 0x110cd,
+	0x110d0, 0x110e8,
+	0x110f0, 0x110f9,
+	0x11100, 0x11134,
+	0x11136, 0x11147,
+	0x11150, 0x11176,
+	0x11180, 0x111df,
+	0x111e1, 0x111f4,
+	0x11200, 0x11211,
+	0x11213, 0x11241,
+	0x11280, 0x11286,
+	0x11288, 0x11288,
+	0x1128a, 0x1128d,
+	0x1128f, 0x1129d,
+	0x1129f, 0x112a9,
+	0x112b0, 0x112ea,
+	0x112f0, 0x112f9,
+	0x11300, 0x11303,
+	0x11305, 0x1130c,
+	0x1130f, 0x11310,
+	0x11313, 0x11328,
+	0x1132a, 0x11330,
+	0x11332, 0x11333,
+	0x11335, 0x11339,
+	0x1133b, 0x11344,
+	0x11347, 0x11348,
+	0x1134b, 0x1134d,
+	0x11350, 0x11350,
+	0x11357, 0x11357,
+	0x1135d, 0x11363,
+	0x11366, 0x1136c,
+	0x11370, 0x11374,
+	0x11380, 0x11389,
+	0x1138b, 0x1138b,
+	0x1138e, 0x1138e,
+	0x11390, 0x113b5,
+	0x113b7, 0x113c0,
+	0x113c2, 0x113c2,
+	0x113c5, 0x113c5,
+	0x113c7, 0x113ca,
+	0x113cc, 0x113d5,
+	0x113d7, 0x113d8,
+	0x113e1, 0x113e2,
+	0x11400, 0x1145b,
+	0x1145d, 0x11461,
+	0x11480, 0x114c7,
+	0x114d0, 0x114d9,
+	0x11580, 0x115b5,
+	0x115b8, 0x115dd,
+	0x11600, 0x11644,
+	0x11650, 0x11659,
+	0x11660, 0x1166c,
+	0x11680, 0x116b9,
+	0x116c0, 0x116c9,
+	0x116d0, 0x116e3,
+	0x11700, 0x1171a,
+	0x1171d, 0x1172b,
+	0x11730, 0x11746,
+	0x11800, 0x1183b,
+	0x118a0, 0x118f2,
+	0x118ff, 0x11906,
+	0x11909, 0x11909,
+	0x1190c, 0x11913,
+	0x11915, 0x11916,
+	0x11918, 0x11935,
+	0x11937, 0x11938,
+	0x1193b, 0x11946,
+	0x11950, 0x11959,
+	0x119a0, 0x119a7,
+	0x119aa, 0x119d7,
+	0x119da, 0x119e4,
+	0x11a00, 0x11a47,
+	0x11a50, 0x11aa2,
+	0x11ab0, 0x11af8,
+	0x11b00, 0x11b0a,
+	0x11b60, 0x11b67,
+	0x11bc0, 0x11be1,
+	0x11bf0, 0x11bf9,
+	0x11c00, 0x11c08,
+	0x11c0a, 0x11c36,
+	0x11c38, 0x11c45,
+	0x11c50, 0x11c6c,
+	0x11c70, 0x11c8f,
+	0x11c92, 0x11ca7,
+	0x11ca9, 0x11cb6,
+	0x11d00, 0x11d06,
+	0x11d08, 0x11d09,
+	0x11d0b, 0x11d36,
+	0x11d3a, 0x11d3a,
+	0x11d3c, 0x11d3d,
+	0x11d3f, 0x11d47,
+	0x11d50, 0x11d59,
+	0x11d60, 0x11d65,
+	0x11d67, 0x11d68,
+	0x11d6a, 0x11d8e,
+	0x11d90, 0x11d91,
+	0x11d93, 0x11d98,
+	0x11da0, 0x11da9,
+	0x11db0, 0x11ddb,
+	0x11de0, 0x11de9,
+	0x11df0, 0x11df1,
+	0x11ee0, 0x11ef8,
+	0x11f00, 0x11f10,
+	0x11f12, 0x11f3a,
+	0x11f3e, 0x11f5a,
+	0x11fb0, 0x11fb0,
+	0x11fc0, 0x11ff1,
+	0x11fff, 0x12399,
+	0x12400, 0x12543,
+	0x12550, 0x12686,
+	0x12f90, 0x12ff2,
+	0x13000, 0x13455,
+	0x13460, 0x143fa,
+	0x14400, 0x14646,
+	0x16100, 0x16139,
+	0x16800, 0x16a38,
+	0x16a40, 0x16a5e,
+	0x16a60, 0x16a69,
+	0x16a6e, 0x16abe,
+	0x16ac0, 0x16ac9,
+	0x16ad0, 0x16aed,
+	0x16af0, 0x16af5,
+	0x16b00, 0x16b45,
+	0x16b50, 0x16b59,
+	0x16b5b, 0x16b61,
+	0x16b63, 0x16b77,
+	0x16b7d, 0x16b8f,
+	0x16d40, 0x16d79,
+	0x16e40, 0x16e9a,
+	0x16ea0, 0x16eb8,
+	0x16ebb, 0x16ed3,
+	0x16f00, 0x16f4a,
+	0x16f4f, 0x16f87,
+	0x16f8f, 0x16f9f,
+	0x16fe0, 0x16fe4,
+	0x16ff0, 0x16ff6,
+	0x17000, 0x18cda,
+	0x18cff, 0x18d20,
+	0x18d80, 0x18df2,
+	0x18e00, 0x19191,
+	0x191a0, 0x191d2,
+	0x1aff0, 0x1aff3,
+	0x1aff5, 0x1affb,
+	0x1affd, 0x1affe,
+	0x1b000, 0x1b128,
+	0x1b132, 0x1b132,
+	0x1b150, 0x1b152,
+	0x1b155, 0x1b155,
+	0x1b164, 0x1b168,
+	0x1b170, 0x1b2fb,
+	0x1bc00, 0x1bc6a,
+	0x1bc70, 0x1bc7c,
+	0x1bc80, 0x1bc88,
+	0x1bc90, 0x1bc99,
+	0x1bc9c, 0x1bca3,
+	0x1cc00, 0x1ccfc,
+	0x1cd00, 0x1ceb3,
+	0x1ceba, 0x1ced0,
+	0x1ced2, 0x1ced4,
+	0x1cedd, 0x1cefd,
+	0x1cf00, 0x1cf2d,
+	0x1cf30, 0x1cf46,
+	0x1cf50, 0x1cfc3,
+	0x1d000, 0x1d0f5,
+	0x1d100, 0x1d245,
+	0x1d250, 0x1d281,
+	0x1d2c0, 0x1d2d3,
+	0x1d2e0, 0x1d2f3,
+	0x1d300, 0x1d356,
+	0x1d360, 0x1d378,
+	0x1d400, 0x1d454,
+	0x1d456, 0x1d49c,
+	0x1d49e, 0x1d49f,
+	0x1d4a2, 0x1d4a2,
+	0x1d4a5, 0x1d4a6,
+	0x1d4a9, 0x1d4ac,
+	0x1d4ae, 0x1d4b9,
+	0x1d4bb, 0x1d4bb,
+	0x1d4bd, 0x1d4c3,
+	0x1d4c5, 0x1d505,
+	0x1d507, 0x1d50a,
+	0x1d50d, 0x1d514,
+	0x1d516, 0x1d51c,
+	0x1d51e, 0x1d539,
+	0x1d53b, 0x1d53e,
+	0x1d540, 0x1d544,
+	0x1d546, 0x1d546,
+	0x1d54a, 0x1d550,
+	0x1d552, 0x1d6a6,
+	0x1d6a8, 0x1d7cb,
+	0x1d7ce, 0x1da8b,
+	0x1da9b, 0x1da9f,
+	0x1daa1, 0x1daaf,
+	0x1db00, 0x1db1c,
+	0x1df00, 0x1df81,
+	0x1df90, 0x1df96,
+	0x1dfcd, 0x1e006,
+	0x1e008, 0x1e018,
+	0x1e01b, 0x1e021,
+	0x1e023, 0x1e024,
+	0x1e026, 0x1e02a,
+	0x1e030, 0x1e06d,
+	0x1e08f, 0x1e08f,
+	0x1e100, 0x1e12c,
+	0x1e130, 0x1e13d,
+	0x1e140, 0x1e149,
+	0x1e14e, 0x1e14f,
+	0x1e290, 0x1e2ae,
+	0x1e2c0, 0x1e2f9,
+	0x1e2ff, 0x1e2ff,
+	0x1e4d0, 0x1e4f9,
+	0x1e5d0, 0x1e5fa,
+	0x1e5ff, 0x1e5ff,
+	0x1e6c0, 0x1e6de,
+	0x1e6e0, 0x1e6f5,
+	0x1e6fe, 0x1e6ff,
+	0x1e7e0, 0x1e7e6,
+	0x1e7e8, 0x1e7eb,
+	0x1e7ed, 0x1e7ee,
+	0x1e7f0, 0x1e7fe,
+	0x1e800, 0x1e8c4,
+	0x1e8c7, 0x1e8d6,
+	0x1e900, 0x1e94b,
+	0x1e950, 0x1e959,
+	0x1e95e, 0x1e95f,
+	0x1ec71, 0x1ecb4,
+	0x1ed01, 0x1ed3d,
+	0x1ee00, 0x1ee03,
+	0x1ee05, 0x1ee1f,
+	0x1ee21, 0x1ee22,
+	0x1ee24, 0x1ee24,
+	0x1ee27, 0x1ee27,
+	0x1ee29, 0x1ee32,
+	0x1ee34, 0x1ee37,
+	0x1ee39, 0x1ee39,
+	0x1ee3b, 0x1ee3b,
+	0x1ee42, 0x1ee42,
+	0x1ee47, 0x1ee47,
+	0x1ee49, 0x1ee49,
+	0x1ee4b, 0x1ee4b,
+	0x1ee4d, 0x1ee4f,
+	0x1ee51, 0x1ee52,
+	0x1ee54, 0x1ee54,
+	0x1ee57, 0x1ee57,
+	0x1ee59, 0x1ee59,
+	0x1ee5b, 0x1ee5b,
+	0x1ee5d, 0x1ee5d,
+	0x1ee5f, 0x1ee5f,
+	0x1ee61, 0x1ee62,
+	0x1ee64, 0x1ee64,
+	0x1ee67, 0x1ee6a,
+	0x1ee6c, 0x1ee72,
+	0x1ee74, 0x1ee77,
+	0x1ee79, 0x1ee7c,
+	0x1ee7e, 0x1ee7e,
+	0x1ee80, 0x1ee89,
+	0x1ee8b, 0x1ee9b,
+	0x1eea1, 0x1eea3,
+	0x1eea5, 0x1eea9,
+	0x1eeab, 0x1eebb,
+	0x1eef0, 0x1eef1,
+	0x1f000, 0x1f02b,
+	0x1f030, 0x1f093,
+	0x1f0a0, 0x1f0ae,
+	0x1f0b1, 0x1f0bf,
+	0x1f0c1, 0x1f0cf,
+	0x1f0d1, 0x1f0f5,
+	0x1f100, 0x1f1ae,
+	0x1f1e6, 0x1f202,
+	0x1f210, 0x1f23b,
+	0x1f240, 0x1f248,
+	0x1f250, 0x1f251,
+	0x1f260, 0x1f265,
+	0x1f300, 0x1f6d9,
+	0x1f6dc, 0x1f6ec,
+	0x1f6f0, 0x1f6fc,
+	0x1f700, 0x1f7db,
+	0x1f7e0, 0x1f7eb,
+	0x1f7f0, 0x1f80b,
+	0x1f810, 0x1f847,
+	0x1f850, 0x1f859,
+	0x1f860, 0x1f887,
+	0x1f890, 0x1f8ad,
+	0x1f8b0, 0x1f8bb,
+	0x1f8c0, 0x1f8c1,
+	0x1f8d0, 0x1f8d8,
+	0x1f900, 0x1fa57,
+	0x1fa60, 0x1fa6d,
+	0x1fa70, 0x1fa7c,
+	0x1fa80, 0x1fac6,
+	0x1fac8, 0x1fac8,
+	0x1facc, 0x1fadd,
+	0x1fadf, 0x1faeb,
+	0x1faef, 0x1fafa,
+	0x1fb00, 0x1fb92,
+	0x1fb94, 0x1fbfa,
+	0x1fffe, 0x2a6df,
+	0x2a700, 0x2b81e,
+	0x2b820, 0x2cead,
+	0x2ceb0, 0x2ebe0,
+	0x2ebf0, 0x2ee5d,
+	0x2f800, 0x2fa1d,
+	0x2fffe, 0x3134a,
+	0x31350, 0x33479,
+	0x3d000, 0x3fc3f,
+	0x3fffe, 0x3ffff,
+	0x4fffe, 0x4ffff,
+	0x5fffe, 0x5ffff,
+	0x6fffe, 0x6ffff,
+	0x7fffe, 0x7ffff,
+	0x8fffe, 0x8ffff,
+	0x9fffe, 0x9ffff,
+	0xafffe, 0xaffff,
+	0xbfffe, 0xbffff,
+	0xcfffe, 0xcffff,
+	0xdfffe, 0xdffff,
+	0xe0001, 0xe0001,
+	0xe0020, 0xe007f,
+	0xe0100, 0xe01ef,
+	0xefffe, 0x10ffff,
+}; /* CR_Age_18_0 */
+
 #endif /* USE_UNICODE_AGE_PROPERTIES */
 /* 'Grapheme_Cluster_Break_Prepend': Grapheme_Cluster_Break=Prepend */
 static const OnigCodePoint CR_Grapheme_Cluster_Break_Prepend[] = {
@@ -41405,14 +42548,14 @@ static const OnigCodePoint CR_Grapheme_Cluster_Break_Control[] = {
 
 /* 'Grapheme_Cluster_Break_Extend': Grapheme_Cluster_Break=Extend */
 static const OnigCodePoint CR_Grapheme_Cluster_Break_Extend[] = {
-	384,
+	390,
 	0x0300, 0x036f,
 	0x0483, 0x0489,
 	0x0591, 0x05bd,
 	0x05bf, 0x05bf,
 	0x05c1, 0x05c2,
 	0x05c4, 0x05c5,
-	0x05c7, 0x05c7,
+	0x05c7, 0x05c9,
 	0x0610, 0x061a,
 	0x064b, 0x065f,
 	0x0670, 0x0670,
@@ -41467,7 +42610,7 @@ static const OnigCodePoint CR_Grapheme_Cluster_Break_Extend[] = {
 	0x0b3e, 0x0b3f,
 	0x0b41, 0x0b44,
 	0x0b4d, 0x0b4d,
-	0x0b55, 0x0b57,
+	0x0b53, 0x0b57,
 	0x0b62, 0x0b63,
 	0x0b82, 0x0b82,
 	0x0bbe, 0x0bbe,
@@ -41557,8 +42700,7 @@ static const OnigCodePoint CR_Grapheme_Cluster_Break_Extend[] = {
 	0x1a65, 0x1a6c,
 	0x1a73, 0x1a7c,
 	0x1a7f, 0x1a7f,
-	0x1ab0, 0x1add,
-	0x1ae0, 0x1aeb,
+	0x1ab0, 0x1af0,
 	0x1b00, 0x1b03,
 	0x1b34, 0x1b3d,
 	0x1b42, 0x1b44,
@@ -41639,7 +42781,8 @@ static const OnigCodePoint CR_Grapheme_Cluster_Break_Extend[] = {
 	0x10d24, 0x10d27,
 	0x10d69, 0x10d6d,
 	0x10eab, 0x10eac,
-	0x10efa, 0x10eff,
+	0x10ecb, 0x10ecf,
+	0x10ef0, 0x10eff,
 	0x10f46, 0x10f50,
 	0x10f82, 0x10f85,
 	0x11001, 0x11001,
@@ -41740,6 +42883,7 @@ static const OnigCodePoint CR_Grapheme_Cluster_Break_Extend[] = {
 	0x11d90, 0x11d91,
 	0x11d95, 0x11d95,
 	0x11d97, 0x11d97,
+	0x11df0, 0x11df0,
 	0x11ef3, 0x11ef4,
 	0x11f00, 0x11f01,
 	0x11f36, 0x11f3a,
@@ -41758,12 +42902,17 @@ static const OnigCodePoint CR_Grapheme_Cluster_Break_Extend[] = {
 	0x1bc9d, 0x1bc9e,
 	0x1cf00, 0x1cf2d,
 	0x1cf30, 0x1cf46,
+	0x1d127, 0x1d128,
 	0x1d165, 0x1d169,
 	0x1d16d, 0x1d172,
 	0x1d17b, 0x1d182,
 	0x1d185, 0x1d18b,
 	0x1d1aa, 0x1d1ad,
 	0x1d242, 0x1d244,
+	0x1d250, 0x1d252,
+	0x1d25b, 0x1d25c,
+	0x1d25f, 0x1d25f,
+	0x1d280, 0x1d281,
 	0x1da00, 0x1da36,
 	0x1da3b, 0x1da6c,
 	0x1da75, 0x1da75,
@@ -44292,6 +45441,12 @@ static const OnigCodePoint CR_In_Tolong_Siki[] = {
 	0x11db0, 0x11def,
 }; /* CR_In_Tolong_Siki */
 
+/* 'In_Bengali_Supplement': Block */
+static const OnigCodePoint CR_In_Bengali_Supplement[] = {
+	1,
+	0x11df0, 0x11dff,
+}; /* CR_In_Bengali_Supplement */
+
 /* 'In_Makasar': Block */
 static const OnigCodePoint CR_In_Makasar[] = {
 	1,
@@ -44333,6 +45488,12 @@ static const OnigCodePoint CR_In_Early_Dynastic_Cuneiform[] = {
 	1,
 	0x12480, 0x1254f,
 }; /* CR_In_Early_Dynastic_Cuneiform */
+
+/* 'In_Archaic_Cuneiform_Numerals': Block */
+static const OnigCodePoint CR_In_Archaic_Cuneiform_Numerals[] = {
+	1,
+	0x12550, 0x1268f,
+}; /* CR_In_Archaic_Cuneiform_Numerals */
 
 /* 'In_Cypro_Minoan': Block */
 static const OnigCodePoint CR_In_Cypro_Minoan[] = {
@@ -44460,6 +45621,18 @@ static const OnigCodePoint CR_In_Tangut_Components_Supplement[] = {
 	0x18d80, 0x18dff,
 }; /* CR_In_Tangut_Components_Supplement */
 
+/* 'In_Jurchen': Block */
+static const OnigCodePoint CR_In_Jurchen[] = {
+	1,
+	0x18e00, 0x1919f,
+}; /* CR_In_Jurchen */
+
+/* 'In_Jurchen_Radicals': Block */
+static const OnigCodePoint CR_In_Jurchen_Radicals[] = {
+	1,
+	0x191a0, 0x191df,
+}; /* CR_In_Jurchen_Radicals */
+
 /* 'In_Kana_Extended_B': Block */
 static const OnigCodePoint CR_In_Kana_Extended_B[] = {
 	1,
@@ -44538,6 +45711,12 @@ static const OnigCodePoint CR_In_Ancient_Greek_Musical_Notation[] = {
 	0x1d200, 0x1d24f,
 }; /* CR_In_Ancient_Greek_Musical_Notation */
 
+/* 'In_Musical_Symbols_Supplement': Block */
+static const OnigCodePoint CR_In_Musical_Symbols_Supplement[] = {
+	1,
+	0x1d250, 0x1d28f,
+}; /* CR_In_Musical_Symbols_Supplement */
+
 /* 'In_Kaktovik_Numerals': Block */
 static const OnigCodePoint CR_In_Kaktovik_Numerals[] = {
 	1,
@@ -44573,6 +45752,12 @@ static const OnigCodePoint CR_In_Sutton_SignWriting[] = {
 	1,
 	0x1d800, 0x1daaf,
 }; /* CR_In_Sutton_SignWriting */
+
+/* 'In_Miscellaneous_Symbols_and_Arrows_Extended': Block */
+static const OnigCodePoint CR_In_Miscellaneous_Symbols_and_Arrows_Extended[] = {
+	1,
+	0x1db00, 0x1dbff,
+}; /* CR_In_Miscellaneous_Symbols_and_Arrows_Extended */
 
 /* 'In_Latin_Extended_G': Block */
 static const OnigCodePoint CR_In_Latin_Extended_G[] = {
@@ -44820,6 +46005,9 @@ static const OnigCodePoint CR_In_CJK_Unified_Ideographs_Extension_J[] = {
 	0x323b0, 0x3347f,
 }; /* CR_In_CJK_Unified_Ideographs_Extension_J */
 
+/* 'In_Seal': Block */
+#define CR_In_Seal CR_Seal
+
 /* 'In_Tags': Block */
 static const OnigCodePoint CR_In_Tags[] = {
 	1,
@@ -44846,7 +46034,7 @@ static const OnigCodePoint CR_In_Supplementary_Private_Use_Area_B[] = {
 
 /* 'In_No_Block': Block */
 static const OnigCodePoint CR_In_No_Block[] = {
-	51,
+	53,
 	0x2fe0, 0x2fef,
 	0x10200, 0x1027f,
 	0x103e0, 0x103ff,
@@ -44864,22 +46052,23 @@ static const OnigCodePoint CR_In_No_Block[] = {
 	0x11960, 0x1199f,
 	0x11b80, 0x11bbf,
 	0x11cc0, 0x11cff,
-	0x11df0, 0x11edf,
+	0x11e00, 0x11edf,
 	0x11f60, 0x11faf,
-	0x12550, 0x12f8f,
+	0x12690, 0x12f8f,
 	0x14680, 0x160ff,
 	0x16140, 0x167ff,
 	0x16b90, 0x16d3f,
 	0x16d80, 0x16e3f,
 	0x16ee0, 0x16eff,
 	0x16fa0, 0x16fdf,
-	0x18e00, 0x1afef,
+	0x191e0, 0x1afef,
 	0x1b300, 0x1bbff,
 	0x1bcb0, 0x1cbff,
 	0x1cfd0, 0x1cfff,
-	0x1d250, 0x1d2bf,
+	0x1d290, 0x1d2bf,
 	0x1d380, 0x1d3ff,
-	0x1dab0, 0x1deff,
+	0x1dab0, 0x1daff,
+	0x1dc00, 0x1deff,
 	0x1e090, 0x1e0ff,
 	0x1e150, 0x1e28f,
 	0x1e300, 0x1e4cf,
@@ -44895,7 +46084,8 @@ static const OnigCodePoint CR_In_No_Block[] = {
 	0x2a6e0, 0x2a6ff,
 	0x2ee60, 0x2f7ff,
 	0x2fa20, 0x2ffff,
-	0x33480, 0xdffff,
+	0x33480, 0x3cfff,
+	0x3fc40, 0xdffff,
 	0xe0080, 0xe00ff,
 	0xe01f0, 0xeffff,
 }; /* CR_In_No_Block */
@@ -45155,6 +46345,9 @@ static const OnigCodePoint* const CodeRanges[] = {
   CR_Tai_Yo,
   CR_Tolong_Siki,
   CR_Beria_Erfe,
+  CR_Jurchen,
+  CR_Proto_Cuneiform,
+  CR_Seal,
   CR_White_Space,
   CR_Bidi_Control,
   CR_Join_Control,
@@ -45229,6 +46422,7 @@ static const OnigCodePoint* const CodeRanges[] = {
   CR_Age_15_1,
   CR_Age_16_0,
   CR_Age_17_0,
+  CR_Age_18_0,
 #endif /* USE_UNICODE_AGE_PROPERTIES */
   CR_Grapheme_Cluster_Break_Prepend,
   CR_Grapheme_Cluster_Break_CR,
@@ -45497,6 +46691,7 @@ static const OnigCodePoint* const CodeRanges[] = {
   CR_In_Masaram_Gondi,
   CR_In_Gunjala_Gondi,
   CR_In_Tolong_Siki,
+  CR_In_Bengali_Supplement,
   CR_In_Makasar,
   CR_In_Kawi,
   CR_In_Lisu_Supplement,
@@ -45504,6 +46699,7 @@ static const OnigCodePoint* const CodeRanges[] = {
   CR_In_Cuneiform,
   CR_In_Cuneiform_Numbers_and_Punctuation,
   CR_In_Early_Dynastic_Cuneiform,
+  CR_In_Archaic_Cuneiform_Numerals,
   CR_In_Cypro_Minoan,
   CR_In_Egyptian_Hieroglyphs,
   CR_In_Egyptian_Hieroglyph_Format_Controls,
@@ -45525,6 +46721,8 @@ static const OnigCodePoint* const CodeRanges[] = {
   CR_In_Khitan_Small_Script,
   CR_In_Tangut_Supplement,
   CR_In_Tangut_Components_Supplement,
+  CR_In_Jurchen,
+  CR_In_Jurchen_Radicals,
   CR_In_Kana_Extended_B,
   CR_In_Kana_Supplement,
   CR_In_Kana_Extended_A,
@@ -45538,12 +46736,14 @@ static const OnigCodePoint* const CodeRanges[] = {
   CR_In_Byzantine_Musical_Symbols,
   CR_In_Musical_Symbols,
   CR_In_Ancient_Greek_Musical_Notation,
+  CR_In_Musical_Symbols_Supplement,
   CR_In_Kaktovik_Numerals,
   CR_In_Mayan_Numerals,
   CR_In_Tai_Xuan_Jing_Symbols,
   CR_In_Counting_Rod_Numerals,
   CR_In_Mathematical_Alphanumeric_Symbols,
   CR_In_Sutton_SignWriting,
+  CR_In_Miscellaneous_Symbols_and_Arrows_Extended,
   CR_In_Latin_Extended_G,
   CR_In_Glagolitic_Supplement,
   CR_In_Cyrillic_Extended_D,
@@ -45585,6 +46785,7 @@ static const OnigCodePoint* const CodeRanges[] = {
   CR_In_CJK_Unified_Ideographs_Extension_G,
   CR_In_CJK_Unified_Ideographs_Extension_H,
   CR_In_CJK_Unified_Ideographs_Extension_J,
+  CR_In_Seal,
   CR_In_Tags,
   CR_In_Variation_Selectors_Supplement,
   CR_In_Supplementary_Private_Use_Area_A,
@@ -45609,15 +46810,15 @@ static const struct uniname2ctype_struct *uniname2ctype_p(register const char *s
 /* maximum key range = 15, duplicates = 0 */
 #else /* USE_UNICODE_PROPERTIES */
 #ifndef USE_UNICODE_AGE_PROPERTIES
-#define TOTAL_KEYWORDS 916
+#define TOTAL_KEYWORDS 928
 #else /* USE_UNICODE_AGE_PROPERTIES */
-#define TOTAL_KEYWORDS 944
+#define TOTAL_KEYWORDS 957
 #endif /* USE_UNICODE_AGE_PROPERTIES */
 #define MIN_WORD_LENGTH 1
 #define MAX_WORD_LENGTH 45
 #define MIN_HASH_VALUE 10
-#define MAX_HASH_VALUE 6068
-/* maximum key range = 6059, duplicates = 0 */
+#define MAX_HASH_VALUE 7474
+/* maximum key range = 7465, duplicates = 0 */
 #endif /* USE_UNICODE_PROPERTIES */
 
 #ifdef __GNUC__
@@ -45651,24 +46852,24 @@ uniname2ctype_hash (register const char *str, register size_t len)
        2,  1,  1, 21,  1,  7,  4,  6, 21,  1,
        4, 21, 21, 21, 21, 21, 21, 21
 #else /* USE_UNICODE_PROPERTIES */
-      6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069,
-      6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069,
-      6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069,
-      6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069,
+      7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475,
+      7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475,
+      7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475,
+      7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475,
 #ifndef USE_UNICODE_AGE_PROPERTIES
-      6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069,
-      6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069,
+      7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475,
+      7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475,
 #else /* USE_UNICODE_AGE_PROPERTIES */
-      6069, 6069, 6069, 6069, 6069, 6069,    8, 6069,    2,    1,
-         4,   31,   11,   20,   27,   15,   23,   17, 6069, 6069,
+      7475, 7475, 7475, 7475, 7475, 7475,    9, 7475,    3,    1,
+         4,   31,   25,   15,   19,   37,    7,    3, 7475, 7475,
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-      6069,    1, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069,
-      6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069,
-      6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069, 6069,
-      6069, 6069, 6069, 6069, 6069, 6069, 6069,   22,   28,  165,
-       250,  131, 1160, 1288,  949,    4,   12, 1918,  452,    7,
-         8,    1,  756, 2041,  623,   20,   68, 1025, 1509,  246,
-      1475,  944,  814,    2, 6069, 6069, 6069, 6069, 6069
+      7475,    3, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475,
+      7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475,
+      7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475, 7475,
+      7475, 7475, 7475, 7475, 7475, 7475, 7475,   27,   23,  164,
+       276,  108, 1676, 1797,  920,    4,   50, 1366,  512,    7,
+         8,    1,  792, 2606,  638,   20,   98, 1161, 1117,  977,
+      1091, 1826, 1127,    3, 7475, 7475, 7475, 7475, 7475
 #endif /* USE_UNICODE_PROPERTIES */
     };
 #ifndef USE_UNICODE_PROPERTIES
@@ -45736,960 +46937,973 @@ struct uniname2ctype_pool_t
     char uniname2ctype_pool_str16[sizeof("m")];
     char uniname2ctype_pool_str19[sizeof("mn")];
     char uniname2ctype_pool_str24[sizeof("lm")];
-    char uniname2ctype_pool_str27[sizeof("inmro")];
-    char uniname2ctype_pool_str28[sizeof("innko")];
     char uniname2ctype_pool_str33[sizeof("mro")];
     char uniname2ctype_pool_str34[sizeof("mroo")];
-    char uniname2ctype_pool_str38[sizeof("ri")];
-    char uniname2ctype_pool_str40[sizeof("lao")];
-    char uniname2ctype_pool_str41[sizeof("laoo")];
-    char uniname2ctype_pool_str44[sizeof("ahom")];
-    char uniname2ctype_pool_str45[sizeof("hano")];
-    char uniname2ctype_pool_str47[sizeof("miao")];
-    char uniname2ctype_pool_str48[sizeof("hani")];
-    char uniname2ctype_pool_str50[sizeof("inmiao")];
-    char uniname2ctype_pool_str51[sizeof("han")];
-    char uniname2ctype_pool_str52[sizeof("mani")];
-    char uniname2ctype_pool_str53[sizeof("lina")];
-    char uniname2ctype_pool_str56[sizeof("inahom")];
-    char uniname2ctype_pool_str57[sizeof("hanunoo")];
-    char uniname2ctype_pool_str58[sizeof("limb")];
-    char uniname2ctype_pool_str59[sizeof("linb")];
-    char uniname2ctype_pool_str60[sizeof("inmanichaean")];
-    char uniname2ctype_pool_str62[sizeof("alnum")];
-    char uniname2ctype_pool_str63[sizeof("armi")];
-    char uniname2ctype_pool_str64[sizeof("nandinagari")];
-    char uniname2ctype_pool_str67[sizeof("armn")];
+    char uniname2ctype_pool_str35[sizeof("lao")];
+    char uniname2ctype_pool_str36[sizeof("laoo")];
+    char uniname2ctype_pool_str39[sizeof("ahom")];
+    char uniname2ctype_pool_str40[sizeof("hano")];
+    char uniname2ctype_pool_str43[sizeof("hani")];
+    char uniname2ctype_pool_str46[sizeof("han")];
+    char uniname2ctype_pool_str47[sizeof("mani")];
+    char uniname2ctype_pool_str52[sizeof("hanunoo")];
+    char uniname2ctype_pool_str57[sizeof("alnum")];
+    char uniname2ctype_pool_str58[sizeof("armi")];
+    char uniname2ctype_pool_str59[sizeof("nandinagari")];
+    char uniname2ctype_pool_str61[sizeof("zanb")];
+    char uniname2ctype_pool_str62[sizeof("armn")];
+    char uniname2ctype_pool_str65[sizeof("inmro")];
+    char uniname2ctype_pool_str66[sizeof("innko")];
     char uniname2ctype_pool_str69[sizeof("lana")];
-    char uniname2ctype_pool_str70[sizeof("zanb")];
-    char uniname2ctype_pool_str74[sizeof("inosmanya")];
-    char uniname2ctype_pool_str81[sizeof("insamaritan")];
-    char uniname2ctype_pool_str82[sizeof("inbhaiksuki")];
-    char uniname2ctype_pool_str83[sizeof("armenian")];
-    char uniname2ctype_pool_str85[sizeof("sm")];
-    char uniname2ctype_pool_str88[sizeof("inmasaramgondi")];
-    char uniname2ctype_pool_str89[sizeof("s")];
-    char uniname2ctype_pool_str90[sizeof("innabataean")];
-    char uniname2ctype_pool_str92[sizeof("zs")];
-    char uniname2ctype_pool_str93[sizeof("inbasiclatin")];
-    char uniname2ctype_pool_str96[sizeof("innumberforms")];
-    char uniname2ctype_pool_str102[sizeof("arab")];
-    char uniname2ctype_pool_str107[sizeof("inmusicalsymbols")];
-    char uniname2ctype_pool_str115[sizeof("latn")];
-    char uniname2ctype_pool_str117[sizeof("inthai")];
-    char uniname2ctype_pool_str124[sizeof("latin")];
-    char uniname2ctype_pool_str135[sizeof("shavian")];
-    char uniname2ctype_pool_str141[sizeof("initialpunctuation")];
-    char uniname2ctype_pool_str144[sizeof("hatran")];
-    char uniname2ctype_pool_str149[sizeof("di")];
-    char uniname2ctype_pool_str155[sizeof("inthaana")];
-    char uniname2ctype_pool_str157[sizeof("intoto")];
-    char uniname2ctype_pool_str164[sizeof("nabataean")];
-    char uniname2ctype_pool_str169[sizeof("intaitham")];
-    char uniname2ctype_pool_str175[sizeof("inarabicpresentationformsa")];
-    char uniname2ctype_pool_str180[sizeof("inbraillepatterns")];
-    char uniname2ctype_pool_str181[sizeof("inarabicpresentationformsb")];
-    char uniname2ctype_pool_str186[sizeof("ids")];
-    char uniname2ctype_pool_str190[sizeof("dia")];
-    char uniname2ctype_pool_str191[sizeof("inarmenian")];
-    char uniname2ctype_pool_str195[sizeof("idsb")];
-    char uniname2ctype_pool_str199[sizeof("intransportandmapsymbols")];
-    char uniname2ctype_pool_str202[sizeof("inideographicsymbolsandpunctuation")];
-    char uniname2ctype_pool_str203[sizeof("inavestan")];
-    char uniname2ctype_pool_str209[sizeof("inipaextensions")];
-    char uniname2ctype_pool_str211[sizeof("inelbasan")];
-    char uniname2ctype_pool_str213[sizeof("inopticalcharacterrecognition")];
-    char uniname2ctype_pool_str215[sizeof("brai")];
-    char uniname2ctype_pool_str219[sizeof("bamum")];
-    char uniname2ctype_pool_str220[sizeof("incham")];
-    char uniname2ctype_pool_str227[sizeof("inideographicdescriptioncharacters")];
-    char uniname2ctype_pool_str228[sizeof("brahmi")];
-    char uniname2ctype_pool_str235[sizeof("idst")];
-    char uniname2ctype_pool_str237[sizeof("bass")];
-    char uniname2ctype_pool_str242[sizeof("mandaic")];
-    char uniname2ctype_pool_str244[sizeof("inemoticons")];
-    char uniname2ctype_pool_str247[sizeof("incommonindicnumberforms")];
-    char uniname2ctype_pool_str257[sizeof("intibetan")];
-    char uniname2ctype_pool_str258[sizeof("inarabic")];
-    char uniname2ctype_pool_str260[sizeof("nbat")];
-    char uniname2ctype_pool_str261[sizeof("cn")];
-    char uniname2ctype_pool_str267[sizeof("inancientsymbols")];
-    char uniname2ctype_pool_str268[sizeof("ci")];
-    char uniname2ctype_pool_str274[sizeof("ascii")];
-    char uniname2ctype_pool_str275[sizeof("mcm")];
-    char uniname2ctype_pool_str279[sizeof("ideo")];
-    char uniname2ctype_pool_str284[sizeof("inmodi")];
-    char uniname2ctype_pool_str285[sizeof("vai")];
-    char uniname2ctype_pool_str286[sizeof("vaii")];
-    char uniname2ctype_pool_str287[sizeof("cham")];
-    char uniname2ctype_pool_str289[sizeof("inmyanmarextendeda")];
-    char uniname2ctype_pool_str291[sizeof("nand")];
-    char uniname2ctype_pool_str295[sizeof("inmyanmarextendedb")];
-    char uniname2ctype_pool_str298[sizeof("mand")];
-    char uniname2ctype_pool_str310[sizeof("cans")];
-    char uniname2ctype_pool_str312[sizeof("inoldsogdian")];
-    char uniname2ctype_pool_str315[sizeof("chorasmian")];
-    char uniname2ctype_pool_str317[sizeof("innewa")];
-    char uniname2ctype_pool_str333[sizeof("chakma")];
-    char uniname2ctype_pool_str335[sizeof("incuneiform")];
-    char uniname2ctype_pool_str336[sizeof("vs")];
-    char uniname2ctype_pool_str340[sizeof("cs")];
-    char uniname2ctype_pool_str342[sizeof("sind")];
-    char uniname2ctype_pool_str344[sizeof("shaw")];
-    char uniname2ctype_pool_str359[sizeof("inspecials")];
-    char uniname2ctype_pool_str364[sizeof("inchesssymbols")];
-    char uniname2ctype_pool_str366[sizeof("avst")];
-    char uniname2ctype_pool_str373[sizeof("inblockelements")];
-    char uniname2ctype_pool_str384[sizeof("nd")];
-    char uniname2ctype_pool_str395[sizeof("sharada")];
-    char uniname2ctype_pool_str398[sizeof("inmiscellaneoussymbols")];
-    char uniname2ctype_pool_str400[sizeof("inmiscellaneousmathematicalsymbolsa")];
-    char uniname2ctype_pool_str402[sizeof("sidt")];
-    char uniname2ctype_pool_str406[sizeof("inmiscellaneousmathematicalsymbolsb")];
-    char uniname2ctype_pool_str407[sizeof("inmiscellaneoussymbolsandarrows")];
-    char uniname2ctype_pool_str410[sizeof("arabic")];
-    char uniname2ctype_pool_str412[sizeof("inmiscellaneoussymbolsandpictographs")];
-    char uniname2ctype_pool_str416[sizeof("c")];
-    char uniname2ctype_pool_str424[sizeof("lc")];
-    char uniname2ctype_pool_str425[sizeof("mc")];
-    char uniname2ctype_pool_str426[sizeof("inmedefaidrin")];
-    char uniname2ctype_pool_str432[sizeof("inmyanmarextendedc")];
-    char uniname2ctype_pool_str433[sizeof("insundanese")];
-    char uniname2ctype_pool_str438[sizeof("indominotiles")];
-    char uniname2ctype_pool_str440[sizeof("insymbolsandpictographsextendeda")];
-    char uniname2ctype_pool_str441[sizeof("inwancho")];
-    char uniname2ctype_pool_str444[sizeof("inolditalic")];
-    char uniname2ctype_pool_str447[sizeof("inmodifiertoneletters")];
-    char uniname2ctype_pool_str448[sizeof("incb=consonant")];
-    char uniname2ctype_pool_str451[sizeof("sd")];
-    char uniname2ctype_pool_str452[sizeof("inmandaic")];
-    char uniname2ctype_pool_str456[sizeof("inmiscellaneoussymbolssupplement")];
-    char uniname2ctype_pool_str458[sizeof("nko")];
-    char uniname2ctype_pool_str459[sizeof("nkoo")];
-    char uniname2ctype_pool_str460[sizeof("l")];
-    char uniname2ctype_pool_str461[sizeof("inmeeteimayekextensions")];
-    char uniname2ctype_pool_str462[sizeof("nl")];
-    char uniname2ctype_pool_str463[sizeof("zl")];
-    char uniname2ctype_pool_str468[sizeof("ll")];
-    char uniname2ctype_pool_str472[sizeof("inlao")];
-    char uniname2ctype_pool_str473[sizeof("khoj")];
-    char uniname2ctype_pool_str476[sizeof("idc")];
-    char uniname2ctype_pool_str477[sizeof("innewtailue")];
-    char uniname2ctype_pool_str483[sizeof("inolonal")];
-    char uniname2ctype_pool_str485[sizeof("sc")];
-    char uniname2ctype_pool_str491[sizeof("indeseret")];
-    char uniname2ctype_pool_str496[sizeof("incuneiformnumbersandpunctuation")];
-    char uniname2ctype_pool_str502[sizeof("krai")];
-    char uniname2ctype_pool_str505[sizeof("inarabicextendeda")];
-    char uniname2ctype_pool_str508[sizeof("inoldturkic")];
-    char uniname2ctype_pool_str510[sizeof("avestan")];
-    char uniname2ctype_pool_str511[sizeof("inarabicextendedb")];
-    char uniname2ctype_pool_str512[sizeof("inmalayalam")];
-    char uniname2ctype_pool_str513[sizeof("kharoshthi")];
-    char uniname2ctype_pool_str514[sizeof("kana")];
-    char uniname2ctype_pool_str523[sizeof("inadlam")];
-    char uniname2ctype_pool_str525[sizeof("idcontinue")];
-    char uniname2ctype_pool_str549[sizeof("insiddham")];
-    char uniname2ctype_pool_str551[sizeof("intamil")];
-    char uniname2ctype_pool_str553[sizeof("inmultani")];
-    char uniname2ctype_pool_str554[sizeof("intolongsiki")];
-    char uniname2ctype_pool_str556[sizeof("kits")];
-    char uniname2ctype_pool_str571[sizeof("incb=extend")];
-    char uniname2ctype_pool_str574[sizeof("sidetic")];
-    char uniname2ctype_pool_str584[sizeof("sidd")];
-    char uniname2ctype_pool_str587[sizeof("incontrolpictures")];
-    char uniname2ctype_pool_str588[sizeof("insidetic")];
-    char uniname2ctype_pool_str591[sizeof("sinhala")];
-    char uniname2ctype_pool_str605[sizeof("inlatinextendeda")];
-    char uniname2ctype_pool_str617[sizeof("inlatinextendedb")];
-    char uniname2ctype_pool_str622[sizeof("adlm")];
-    char uniname2ctype_pool_str630[sizeof("adlam")];
-    char uniname2ctype_pool_str635[sizeof("inlineara")];
-    char uniname2ctype_pool_str637[sizeof("intamilsupplement")];
-    char uniname2ctype_pool_str638[sizeof("inbalinese")];
-    char uniname2ctype_pool_str645[sizeof("inspacingmodifierletters")];
-    char uniname2ctype_pool_str648[sizeof("inarabicextendedc")];
-    char uniname2ctype_pool_str650[sizeof("inlycian")];
-    char uniname2ctype_pool_str653[sizeof("bali")];
-    char uniname2ctype_pool_str665[sizeof("hira")];
-    char uniname2ctype_pool_str667[sizeof("cc")];
-    char uniname2ctype_pool_str674[sizeof("insmallkanaextension")];
-    char uniname2ctype_pool_str675[sizeof("intaile")];
-    char uniname2ctype_pool_str681[sizeof("qaai")];
-    char uniname2ctype_pool_str682[sizeof("inmyanmar")];
-    char uniname2ctype_pool_str684[sizeof("narb")];
-    char uniname2ctype_pool_str687[sizeof("inarrows")];
-    char uniname2ctype_pool_str701[sizeof("lineara")];
-    char uniname2ctype_pool_str707[sizeof("linearb")];
-    char uniname2ctype_pool_str709[sizeof("insharada")];
-    char uniname2ctype_pool_str716[sizeof("inruminumeralsymbols")];
-    char uniname2ctype_pool_str721[sizeof("masaramgondi")];
-    char uniname2ctype_pool_str727[sizeof("hatr")];
-    char uniname2ctype_pool_str729[sizeof("knda")];
-    char uniname2ctype_pool_str730[sizeof("samr")];
-    char uniname2ctype_pool_str734[sizeof("kawi")];
-    char uniname2ctype_pool_str735[sizeof("inlydian")];
-    char uniname2ctype_pool_str747[sizeof("samaritan")];
-    char uniname2ctype_pool_str751[sizeof("sarb")];
-    char uniname2ctype_pool_str760[sizeof("no")];
-    char uniname2ctype_pool_str762[sizeof("bidic")];
-    char uniname2ctype_pool_str766[sizeof("lo")];
-    char uniname2ctype_pool_str780[sizeof("hmnp")];
-    char uniname2ctype_pool_str784[sizeof("onao")];
-    char uniname2ctype_pool_str788[sizeof("inlowsurrogates")];
-    char uniname2ctype_pool_str789[sizeof("kannada")];
-    char uniname2ctype_pool_str795[sizeof("inlinearbideograms")];
-    char uniname2ctype_pool_str799[sizeof("inletterlikesymbols")];
-    char uniname2ctype_pool_str803[sizeof("cased")];
-    char uniname2ctype_pool_str809[sizeof("inbopomofo")];
-    char uniname2ctype_pool_str810[sizeof("inberiaerfe")];
-    char uniname2ctype_pool_str815[sizeof("lineseparator")];
-    char uniname2ctype_pool_str817[sizeof("z")];
-    char uniname2ctype_pool_str818[sizeof("insymbolsforlegacycomputingsupplement")];
-    char uniname2ctype_pool_str820[sizeof("inrunic")];
-    char uniname2ctype_pool_str821[sizeof("incarian")];
-    char uniname2ctype_pool_str823[sizeof("inlatinextendede")];
-    char uniname2ctype_pool_str825[sizeof("inmarchen")];
-    char uniname2ctype_pool_str827[sizeof("so")];
-    char uniname2ctype_pool_str828[sizeof("marc")];
-    char uniname2ctype_pool_str829[sizeof("oriya")];
-    char uniname2ctype_pool_str830[sizeof("inchorasmian")];
-    char uniname2ctype_pool_str832[sizeof("yi")];
-    char uniname2ctype_pool_str833[sizeof("insyriac")];
-    char uniname2ctype_pool_str838[sizeof("yiii")];
-    char uniname2ctype_pool_str840[sizeof("alpha")];
-    char uniname2ctype_pool_str842[sizeof("qaac")];
-    char uniname2ctype_pool_str852[sizeof("insundanesesupplement")];
-    char uniname2ctype_pool_str857[sizeof("osma")];
-    char uniname2ctype_pool_str880[sizeof("inmiscellaneoustechnical")];
-    char uniname2ctype_pool_str883[sizeof("idstart")];
-    char uniname2ctype_pool_str890[sizeof("inenclosedcjklettersandmonths")];
-    char uniname2ctype_pool_str891[sizeof("inlatinextendedc")];
-    char uniname2ctype_pool_str894[sizeof("dsrt")];
-    char uniname2ctype_pool_str898[sizeof("odi")];
-    char uniname2ctype_pool_str901[sizeof("chrs")];
-    char uniname2ctype_pool_str909[sizeof("cari")];
-    char uniname2ctype_pool_str919[sizeof("innandinagari")];
-    char uniname2ctype_pool_str923[sizeof("balinese")];
-    char uniname2ctype_pool_str924[sizeof("inwarangciti")];
-    char uniname2ctype_pool_str929[sizeof("inphoenician")];
-    char uniname2ctype_pool_str940[sizeof("kali")];
-    char uniname2ctype_pool_str942[sizeof("inoldnortharabian")];
-    char uniname2ctype_pool_str944[sizeof("radical")];
-    char uniname2ctype_pool_str945[sizeof("carian")];
-    char uniname2ctype_pool_str947[sizeof("idsbinaryoperator")];
-    char uniname2ctype_pool_str949[sizeof("shrd")];
-    char uniname2ctype_pool_str954[sizeof("inoldsoutharabian")];
-    char uniname2ctype_pool_str966[sizeof("diacritic")];
-    char uniname2ctype_pool_str970[sizeof("mlym")];
-    char uniname2ctype_pool_str975[sizeof("zinh")];
-    char uniname2ctype_pool_str978[sizeof("inphaistosdisc")];
-    char uniname2ctype_pool_str980[sizeof("incyrillic")];
-    char uniname2ctype_pool_str985[sizeof("ininscriptionalpahlavi")];
-    char uniname2ctype_pool_str988[sizeof("insoyombo")];
-    char uniname2ctype_pool_str990[sizeof("ininscriptionalparthian")];
-    char uniname2ctype_pool_str991[sizeof("inoriya")];
-    char uniname2ctype_pool_str994[sizeof("lyci")];
-    char uniname2ctype_pool_str999[sizeof("inogham")];
-    char uniname2ctype_pool_str1001[sizeof("mahj")];
-    char uniname2ctype_pool_str1003[sizeof("gran")];
-    char uniname2ctype_pool_str1005[sizeof("inmahajani")];
-    char uniname2ctype_pool_str1009[sizeof("co")];
-    char uniname2ctype_pool_str1012[sizeof("cher")];
-    char uniname2ctype_pool_str1016[sizeof("alphabetic")];
-    char uniname2ctype_pool_str1021[sizeof("insinhala")];
-    char uniname2ctype_pool_str1022[sizeof("modi")];
-    char uniname2ctype_pool_str1024[sizeof("inbrahmi")];
-    char uniname2ctype_pool_str1028[sizeof("loe")];
-    char uniname2ctype_pool_str1030[sizeof("lycian")];
-    char uniname2ctype_pool_str1031[sizeof("mahajani")];
-    char uniname2ctype_pool_str1036[sizeof("common")];
-    char uniname2ctype_pool_str1037[sizeof("intaiyo")];
-    char uniname2ctype_pool_str1038[sizeof("inhanifirohingya")];
-    char uniname2ctype_pool_str1040[sizeof("inbassavah")];
-    char uniname2ctype_pool_str1041[sizeof("sinh")];
-    char uniname2ctype_pool_str1042[sizeof("oids")];
-    char uniname2ctype_pool_str1044[sizeof("inlatinextendedadditional")];
-    char uniname2ctype_pool_str1045[sizeof("inyijinghexagramsymbols")];
-    char uniname2ctype_pool_str1048[sizeof("inoldpersian")];
-    char uniname2ctype_pool_str1056[sizeof("bidicontrol")];
-    char uniname2ctype_pool_str1057[sizeof("math")];
-    char uniname2ctype_pool_str1058[sizeof("inarabicsupplement")];
-    char uniname2ctype_pool_str1059[sizeof("thai")];
-    char uniname2ctype_pool_str1061[sizeof("inlatinextendedd")];
-    char uniname2ctype_pool_str1064[sizeof("taiyo")];
-    char uniname2ctype_pool_str1068[sizeof("lisu")];
-    char uniname2ctype_pool_str1072[sizeof("tnsa")];
-    char uniname2ctype_pool_str1073[sizeof("incherokee")];
-    char uniname2ctype_pool_str1077[sizeof("thaa")];
-    char uniname2ctype_pool_str1079[sizeof("lydi")];
-    char uniname2ctype_pool_str1087[sizeof("inbamum")];
-    char uniname2ctype_pool_str1090[sizeof("khmr")];
-    char uniname2ctype_pool_str1094[sizeof("inbyzantinemusicalsymbols")];
-    char uniname2ctype_pool_str1102[sizeof("lt")];
-    char uniname2ctype_pool_str1105[sizeof("khar")];
-    char uniname2ctype_pool_str1109[sizeof("thaana")];
-    char uniname2ctype_pool_str1113[sizeof("osage")];
-    char uniname2ctype_pool_str1115[sizeof("lydian")];
-    char uniname2ctype_pool_str1117[sizeof("inanatolianhieroglyphs")];
+    char uniname2ctype_pool_str76[sizeof("ri")];
+    char uniname2ctype_pool_str78[sizeof("armenian")];
+    char uniname2ctype_pool_str90[sizeof("miao")];
+    char uniname2ctype_pool_str91[sizeof("limb")];
+    char uniname2ctype_pool_str92[sizeof("linb")];
+    char uniname2ctype_pool_str93[sizeof("inmiao")];
+    char uniname2ctype_pool_str96[sizeof("lina")];
+    char uniname2ctype_pool_str97[sizeof("arab")];
+    char uniname2ctype_pool_str98[sizeof("inmanichaean")];
+    char uniname2ctype_pool_str99[sizeof("inahom")];
+    char uniname2ctype_pool_str115[sizeof("sm")];
+    char uniname2ctype_pool_str119[sizeof("s")];
+    char uniname2ctype_pool_str120[sizeof("inbhaiksuki")];
+    char uniname2ctype_pool_str122[sizeof("inosmanya")];
+    char uniname2ctype_pool_str123[sizeof("zs")];
+    char uniname2ctype_pool_str124[sizeof("insamaritan")];
+    char uniname2ctype_pool_str126[sizeof("inbasiclatin")];
+    char uniname2ctype_pool_str128[sizeof("innabataean")];
+    char uniname2ctype_pool_str129[sizeof("innumberforms")];
+    char uniname2ctype_pool_str131[sizeof("inmasaramgondi")];
+    char uniname2ctype_pool_str140[sizeof("latn")];
+    char uniname2ctype_pool_str145[sizeof("inmusicalsymbols")];
+    char uniname2ctype_pool_str149[sizeof("latin")];
+    char uniname2ctype_pool_str164[sizeof("di")];
+    char uniname2ctype_pool_str174[sizeof("hatran")];
+    char uniname2ctype_pool_str175[sizeof("shavian")];
+    char uniname2ctype_pool_str189[sizeof("nabataean")];
+    char uniname2ctype_pool_str190[sizeof("inthai")];
+    char uniname2ctype_pool_str201[sizeof("ids")];
+    char uniname2ctype_pool_str205[sizeof("idsb")];
+    char uniname2ctype_pool_str211[sizeof("inarmenian")];
+    char uniname2ctype_pool_str213[sizeof("bamum")];
+    char uniname2ctype_pool_str214[sizeof("initialpunctuation")];
+    char uniname2ctype_pool_str215[sizeof("dia")];
+    char uniname2ctype_pool_str217[sizeof("inideographicsymbolsandpunctuation")];
+    char uniname2ctype_pool_str219[sizeof("brai")];
+    char uniname2ctype_pool_str223[sizeof("inavestan")];
+    char uniname2ctype_pool_str224[sizeof("inarabicpresentationformsb")];
+    char uniname2ctype_pool_str226[sizeof("inelbasan")];
+    char uniname2ctype_pool_str228[sizeof("inarabicpresentationformsa")];
+    char uniname2ctype_pool_str229[sizeof("inipaextensions")];
+    char uniname2ctype_pool_str231[sizeof("bass")];
+    char uniname2ctype_pool_str232[sizeof("brahmi")];
+    char uniname2ctype_pool_str233[sizeof("inmusicalsymbolssupplement")];
+    char uniname2ctype_pool_str238[sizeof("inthaana")];
+    char uniname2ctype_pool_str241[sizeof("mandaic")];
+    char uniname2ctype_pool_str242[sizeof("inideographicdescriptioncharacters")];
+    char uniname2ctype_pool_str248[sizeof("inbraillepatterns")];
+    char uniname2ctype_pool_str255[sizeof("intoto")];
+    char uniname2ctype_pool_str262[sizeof("incham")];
+    char uniname2ctype_pool_str267[sizeof("intaitham")];
+    char uniname2ctype_pool_str271[sizeof("ideo")];
+    char uniname2ctype_pool_str280[sizeof("idst")];
+    char uniname2ctype_pool_str282[sizeof("intransportandmapsymbols")];
+    char uniname2ctype_pool_str284[sizeof("incommonindicnumberforms")];
+    char uniname2ctype_pool_str287[sizeof("cn")];
+    char uniname2ctype_pool_str289[sizeof("inemoticons")];
+    char uniname2ctype_pool_str294[sizeof("nbat")];
+    char uniname2ctype_pool_str297[sizeof("intibetan")];
+    char uniname2ctype_pool_str298[sizeof("ascii")];
+    char uniname2ctype_pool_str300[sizeof("inarabic")];
+    char uniname2ctype_pool_str301[sizeof("mcm")];
+    char uniname2ctype_pool_str309[sizeof("inancientsymbols")];
+    char uniname2ctype_pool_str312[sizeof("nand")];
+    char uniname2ctype_pool_str316[sizeof("inopticalcharacterrecognition")];
+    char uniname2ctype_pool_str318[sizeof("cham")];
+    char uniname2ctype_pool_str319[sizeof("mand")];
+    char uniname2ctype_pool_str331[sizeof("cans")];
+    char uniname2ctype_pool_str332[sizeof("ci")];
+    char uniname2ctype_pool_str340[sizeof("inmyanmarextendedb")];
+    char uniname2ctype_pool_str344[sizeof("inmyanmarextendeda")];
+    char uniname2ctype_pool_str346[sizeof("chorasmian")];
+    char uniname2ctype_pool_str348[sizeof("inmodi")];
+    char uniname2ctype_pool_str349[sizeof("incuneiform")];
+    char uniname2ctype_pool_str373[sizeof("inspecials")];
+    char uniname2ctype_pool_str374[sizeof("chakma")];
+    char uniname2ctype_pool_str376[sizeof("inoldsogdian")];
+    char uniname2ctype_pool_str378[sizeof("inchesssymbols")];
+    char uniname2ctype_pool_str382[sizeof("inblockelements")];
+    char uniname2ctype_pool_str387[sizeof("nd")];
+    char uniname2ctype_pool_str396[sizeof("cs")];
+    char uniname2ctype_pool_str408[sizeof("arabic")];
+    char uniname2ctype_pool_str412[sizeof("inmiscellaneoussymbols")];
+    char uniname2ctype_pool_str415[sizeof("inmiscellaneousmathematicalsymbolsb")];
+    char uniname2ctype_pool_str419[sizeof("inmiscellaneousmathematicalsymbolsa")];
+    char uniname2ctype_pool_str421[sizeof("inmiscellaneoussymbolsandarrows")];
+    char uniname2ctype_pool_str426[sizeof("inmiscellaneoussymbolsandpictographs")];
+    char uniname2ctype_pool_str436[sizeof("sind")];
+    char uniname2ctype_pool_str441[sizeof("c")];
+    char uniname2ctype_pool_str449[sizeof("lc")];
+    char uniname2ctype_pool_str450[sizeof("mc")];
+    char uniname2ctype_pool_str466[sizeof("sharada")];
+    char uniname2ctype_pool_str467[sizeof("inmedefaidrin")];
+    char uniname2ctype_pool_str474[sizeof("insundanese")];
+    char uniname2ctype_pool_str479[sizeof("indominotiles")];
+    char uniname2ctype_pool_str481[sizeof("inmyanmarextendedc")];
+    char uniname2ctype_pool_str484[sizeof("sd")];
+    char uniname2ctype_pool_str487[sizeof("incuneiformnumbersandpunctuation")];
+    char uniname2ctype_pool_str488[sizeof("inmodifiertoneletters")];
+    char uniname2ctype_pool_str489[sizeof("idc")];
+    char uniname2ctype_pool_str500[sizeof("inmiscellaneoussymbolssupplement")];
+    char uniname2ctype_pool_str507[sizeof("inolditalic")];
+    char uniname2ctype_pool_str513[sizeof("inmeeteimayekextensions")];
+    char uniname2ctype_pool_str515[sizeof("inmandaic")];
+    char uniname2ctype_pool_str518[sizeof("nko")];
+    char uniname2ctype_pool_str519[sizeof("nkoo")];
+    char uniname2ctype_pool_str520[sizeof("l")];
+    char uniname2ctype_pool_str521[sizeof("incb=consonant")];
+    char uniname2ctype_pool_str522[sizeof("nl")];
+    char uniname2ctype_pool_str524[sizeof("zl")];
+    char uniname2ctype_pool_str526[sizeof("sidt")];
+    char uniname2ctype_pool_str528[sizeof("ll")];
+    char uniname2ctype_pool_str534[sizeof("insymbolsandpictographsextendeda")];
+    char uniname2ctype_pool_str540[sizeof("sc")];
+    char uniname2ctype_pool_str546[sizeof("idcontinue")];
+    char uniname2ctype_pool_str552[sizeof("inarabicextendedb")];
+    char uniname2ctype_pool_str556[sizeof("inarabicextendeda")];
+    char uniname2ctype_pool_str562[sizeof("indeseret")];
+    char uniname2ctype_pool_str567[sizeof("krai")];
+    char uniname2ctype_pool_str570[sizeof("inlao")];
+    char uniname2ctype_pool_str571[sizeof("khoj")];
+    char uniname2ctype_pool_str574[sizeof("kana")];
+    char uniname2ctype_pool_str578[sizeof("kharoshthi")];
+    char uniname2ctype_pool_str581[sizeof("inolonal")];
+    char uniname2ctype_pool_str601[sizeof("inoldturkic")];
+    char uniname2ctype_pool_str613[sizeof("incb=extend")];
+    char uniname2ctype_pool_str615[sizeof("inmalayalam")];
+    char uniname2ctype_pool_str628[sizeof("insidetic")];
+    char uniname2ctype_pool_str630[sizeof("incontrolpictures")];
+    char uniname2ctype_pool_str631[sizeof("inadlam")];
+    char uniname2ctype_pool_str639[sizeof("insiddham")];
+    char uniname2ctype_pool_str654[sizeof("adlm")];
+    char uniname2ctype_pool_str662[sizeof("adlam")];
+    char uniname2ctype_pool_str679[sizeof("intamil")];
+    char uniname2ctype_pool_str681[sizeof("inmultani")];
+    char uniname2ctype_pool_str682[sizeof("intolongsiki")];
+    char uniname2ctype_pool_str684[sizeof("kits")];
+    char uniname2ctype_pool_str685[sizeof("inmiscellaneoussymbolsandarrowsextended")];
+    char uniname2ctype_pool_str689[sizeof("narb")];
+    char uniname2ctype_pool_str690[sizeof("inspacingmodifierletters")];
+    char uniname2ctype_pool_str693[sizeof("inarabicextendedc")];
+    char uniname2ctype_pool_str696[sizeof("qaai")];
+    char uniname2ctype_pool_str697[sizeof("sidetic")];
+    char uniname2ctype_pool_str704[sizeof("sidd")];
+    char uniname2ctype_pool_str707[sizeof("bali")];
+    char uniname2ctype_pool_str708[sizeof("inbalinese")];
+    char uniname2ctype_pool_str715[sizeof("inlineara")];
+    char uniname2ctype_pool_str718[sizeof("cc")];
+    char uniname2ctype_pool_str723[sizeof("hira")];
+    char uniname2ctype_pool_str729[sizeof("sinhala")];
+    char uniname2ctype_pool_str735[sizeof("inlatinextendedb")];
+    char uniname2ctype_pool_str736[sizeof("masaramgondi")];
+    char uniname2ctype_pool_str740[sizeof("inmyanmar")];
+    char uniname2ctype_pool_str743[sizeof("inlatinextendeda")];
+    char uniname2ctype_pool_str745[sizeof("inarrows")];
+    char uniname2ctype_pool_str747[sizeof("inlycian")];
+    char uniname2ctype_pool_str754[sizeof("insmallkanaextension")];
+    char uniname2ctype_pool_str760[sizeof("linearb")];
+    char uniname2ctype_pool_str764[sizeof("lineara")];
+    char uniname2ctype_pool_str767[sizeof("hatr")];
+    char uniname2ctype_pool_str770[sizeof("samr")];
+    char uniname2ctype_pool_str772[sizeof("insharada")];
+    char uniname2ctype_pool_str774[sizeof("inruminumeralsymbols")];
+    char uniname2ctype_pool_str780[sizeof("intaile")];
+    char uniname2ctype_pool_str786[sizeof("sarb")];
+    char uniname2ctype_pool_str787[sizeof("samaritan")];
+    char uniname2ctype_pool_str795[sizeof("intamilsupplement")];
+    char uniname2ctype_pool_str796[sizeof("no")];
+    char uniname2ctype_pool_str802[sizeof("lo")];
+    char uniname2ctype_pool_str816[sizeof("hmnp")];
+    char uniname2ctype_pool_str820[sizeof("knda")];
+    char uniname2ctype_pool_str823[sizeof("bidic")];
+    char uniname2ctype_pool_str825[sizeof("onao")];
+    char uniname2ctype_pool_str835[sizeof("inberiaerfe")];
+    char uniname2ctype_pool_str837[sizeof("marc")];
+    char uniname2ctype_pool_str845[sizeof("lineseparator")];
+    char uniname2ctype_pool_str852[sizeof("inlinearbideograms")];
+    char uniname2ctype_pool_str856[sizeof("qaac")];
+    char uniname2ctype_pool_str859[sizeof("inlydian")];
+    char uniname2ctype_pool_str872[sizeof("inrunic")];
+    char uniname2ctype_pool_str873[sizeof("incarian")];
+    char uniname2ctype_pool_str875[sizeof("oriya")];
+    char uniname2ctype_pool_str876[sizeof("cased")];
+    char uniname2ctype_pool_str877[sizeof("inmarchen")];
+    char uniname2ctype_pool_str878[sizeof("inbopomofo")];
+    char uniname2ctype_pool_str880[sizeof("kannada")];
+    char uniname2ctype_pool_str881[sizeof("alpha")];
+    char uniname2ctype_pool_str882[sizeof("inchorasmian")];
+    char uniname2ctype_pool_str885[sizeof("insyriac")];
+    char uniname2ctype_pool_str893[sizeof("so")];
+    char uniname2ctype_pool_str901[sizeof("insymbolsforlegacycomputingsupplement")];
+    char uniname2ctype_pool_str905[sizeof("inlatinextendede")];
+    char uniname2ctype_pool_str911[sizeof("odi")];
+    char uniname2ctype_pool_str920[sizeof("injurchen")];
+    char uniname2ctype_pool_str928[sizeof("osma")];
+    char uniname2ctype_pool_str929[sizeof("inletterlikesymbols")];
+    char uniname2ctype_pool_str931[sizeof("balinese")];
+    char uniname2ctype_pool_str942[sizeof("chrs")];
+    char uniname2ctype_pool_str945[sizeof("cari")];
+    char uniname2ctype_pool_str946[sizeof("dsrt")];
+    char uniname2ctype_pool_str948[sizeof("idstart")];
+    char uniname2ctype_pool_str954[sizeof("idsbinaryoperator")];
+    char uniname2ctype_pool_str979[sizeof("gran")];
+    char uniname2ctype_pool_str980[sizeof("inphoenician")];
+    char uniname2ctype_pool_str984[sizeof("inmiscellaneoustechnical")];
+    char uniname2ctype_pool_str985[sizeof("zinh")];
+    char uniname2ctype_pool_str986[sizeof("carian")];
+    char uniname2ctype_pool_str998[sizeof("innandinagari")];
+    char uniname2ctype_pool_str1000[sizeof("diacritic")];
+    char uniname2ctype_pool_str1005[sizeof("mahj")];
+    char uniname2ctype_pool_str1006[sizeof("insundanesesupplement")];
+    char uniname2ctype_pool_str1011[sizeof("vai")];
+    char uniname2ctype_pool_str1012[sizeof("vaii")];
+    char uniname2ctype_pool_str1013[sizeof("inogham")];
+    char uniname2ctype_pool_str1017[sizeof("inlatinextendedc")];
+    char uniname2ctype_pool_str1018[sizeof("loe")];
+    char uniname2ctype_pool_str1019[sizeof("inmahajani")];
+    char uniname2ctype_pool_str1020[sizeof("shrd")];
+    char uniname2ctype_pool_str1026[sizeof("inoldnortharabian")];
+    char uniname2ctype_pool_str1029[sizeof("radical")];
+    char uniname2ctype_pool_str1030[sizeof("cher")];
+    char uniname2ctype_pool_str1031[sizeof("incyrillic")];
+    char uniname2ctype_pool_str1032[sizeof("inenclosedcjklettersandmonths")];
+    char uniname2ctype_pool_str1033[sizeof("inbrahmi")];
+    char uniname2ctype_pool_str1035[sizeof("insinhala")];
+    char uniname2ctype_pool_str1038[sizeof("inoldsoutharabian")];
+    char uniname2ctype_pool_str1040[sizeof("mahajani")];
+    char uniname2ctype_pool_str1044[sizeof("inbassavah")];
+    char uniname2ctype_pool_str1046[sizeof("alphabetic")];
+    char uniname2ctype_pool_str1053[sizeof("math")];
+    char uniname2ctype_pool_str1055[sizeof("kali")];
+    char uniname2ctype_pool_str1056[sizeof("inphaistosdisc")];
+    char uniname2ctype_pool_str1057[sizeof("inhanifirohingya")];
+    char uniname2ctype_pool_str1058[sizeof("ininscriptionalpahlavi")];
+    char uniname2ctype_pool_str1063[sizeof("ininscriptionalparthian")];
 #ifdef USE_UNICODE_AGE_PROPERTIES
-    char uniname2ctype_pool_str1120[sizeof("age=11.0")];
-    char uniname2ctype_pool_str1121[sizeof("age=10.0")];
-    char uniname2ctype_pool_str1122[sizeof("age=12.1")];
-    char uniname2ctype_pool_str1123[sizeof("age=12.0")];
-    char uniname2ctype_pool_str1125[sizeof("age=1.1")];
+    char uniname2ctype_pool_str1064[sizeof("age=11.0")];
+    char uniname2ctype_pool_str1065[sizeof("age=12.1")];
+    char uniname2ctype_pool_str1066[sizeof("age=10.0")];
+    char uniname2ctype_pool_str1067[sizeof("age=12.0")];
+    char uniname2ctype_pool_str1069[sizeof("age=1.1")];
+    char uniname2ctype_pool_str1070[sizeof("age=18.0")];
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-    char uniname2ctype_pool_str1126[sizeof("insylotinagri")];
-    char uniname2ctype_pool_str1127[sizeof("anatolianhieroglyphs")];
+    char uniname2ctype_pool_str1071[sizeof("co")];
 #ifdef USE_UNICODE_AGE_PROPERTIES
-    char uniname2ctype_pool_str1128[sizeof("age=2.1")];
-    char uniname2ctype_pool_str1129[sizeof("age=2.0")];
-    char uniname2ctype_pool_str1130[sizeof("age=14.0")];
+    char uniname2ctype_pool_str1072[sizeof("age=2.1")];
+    char uniname2ctype_pool_str1073[sizeof("age=9.0")];
+    char uniname2ctype_pool_str1074[sizeof("age=2.0")];
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-    char uniname2ctype_pool_str1131[sizeof("tangsa")];
-    char uniname2ctype_pool_str1132[sizeof("dash")];
-    char uniname2ctype_pool_str1133[sizeof("incombiningdiacriticalmarks")];
+    char uniname2ctype_pool_str1075[sizeof("dash")];
 #ifdef USE_UNICODE_AGE_PROPERTIES
-    char uniname2ctype_pool_str1134[sizeof("age=17.0")];
-    char uniname2ctype_pool_str1135[sizeof("age=4.1")];
-    char uniname2ctype_pool_str1136[sizeof("age=4.0")];
+    char uniname2ctype_pool_str1076[sizeof("age=15.1")];
+    char uniname2ctype_pool_str1077[sizeof("age=8.0")];
+    char uniname2ctype_pool_str1078[sizeof("age=15.0")];
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-    char uniname2ctype_pool_str1137[sizeof("tibt")];
+    char uniname2ctype_pool_str1079[sizeof("incherokee")];
+    char uniname2ctype_pool_str1080[sizeof("sinh")];
 #ifdef USE_UNICODE_AGE_PROPERTIES
-    char uniname2ctype_pool_str1138[sizeof("age=15.1")];
-    char uniname2ctype_pool_str1139[sizeof("age=15.0")];
-    char uniname2ctype_pool_str1140[sizeof("age=7.0")];
+    char uniname2ctype_pool_str1082[sizeof("age=16.0")];
+    char uniname2ctype_pool_str1083[sizeof("age=5.1")];
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-    char uniname2ctype_pool_str1141[sizeof("inolchiki")];
+    char uniname2ctype_pool_str1084[sizeof("modi")];
 #ifdef USE_UNICODE_AGE_PROPERTIES
-    char uniname2ctype_pool_str1142[sizeof("age=9.0")];
+    char uniname2ctype_pool_str1085[sizeof("age=5.0")];
+    char uniname2ctype_pool_str1086[sizeof("age=5.2")];
+    char uniname2ctype_pool_str1087[sizeof("age=6.1")];
+    char uniname2ctype_pool_str1088[sizeof("age=14.0")];
+    char uniname2ctype_pool_str1089[sizeof("age=6.0")];
+    char uniname2ctype_pool_str1090[sizeof("age=6.2")];
+    char uniname2ctype_pool_str1093[sizeof("age=4.1")];
+    char uniname2ctype_pool_str1094[sizeof("age=13.0")];
+    char uniname2ctype_pool_str1095[sizeof("age=4.0")];
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-    char uniname2ctype_pool_str1143[sizeof("incombiningdiacriticalmarksforsymbols")];
+    char uniname2ctype_pool_str1096[sizeof("innewa")];
+    char uniname2ctype_pool_str1097[sizeof("vs")];
+    char uniname2ctype_pool_str1098[sizeof("common")];
 #ifdef USE_UNICODE_AGE_PROPERTIES
-    char uniname2ctype_pool_str1144[sizeof("age=5.1")];
-    char uniname2ctype_pool_str1145[sizeof("age=5.0")];
-    char uniname2ctype_pool_str1146[sizeof("age=16.0")];
-    char uniname2ctype_pool_str1147[sizeof("age=5.2")];
-    char uniname2ctype_pool_str1148[sizeof("age=8.0")];
-    char uniname2ctype_pool_str1150[sizeof("age=13.0")];
-    char uniname2ctype_pool_str1151[sizeof("age=6.1")];
-    char uniname2ctype_pool_str1152[sizeof("age=6.0")];
-    char uniname2ctype_pool_str1154[sizeof("age=6.2")];
-    char uniname2ctype_pool_str1155[sizeof("age=3.1")];
-    char uniname2ctype_pool_str1156[sizeof("age=3.0")];
-    char uniname2ctype_pool_str1158[sizeof("age=3.2")];
+    char uniname2ctype_pool_str1099[sizeof("age=3.1")];
+    char uniname2ctype_pool_str1100[sizeof("age=17.0")];
+    char uniname2ctype_pool_str1101[sizeof("age=3.0")];
+    char uniname2ctype_pool_str1102[sizeof("age=3.2")];
+    char uniname2ctype_pool_str1107[sizeof("age=7.0")];
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-    char uniname2ctype_pool_str1159[sizeof("inarabicmathematicalalphabeticsymbols")];
-    char uniname2ctype_pool_str1160[sizeof("brah")];
-    char uniname2ctype_pool_str1170[sizeof("tibetan")];
-    char uniname2ctype_pool_str1172[sizeof("mtei")];
-    char uniname2ctype_pool_str1175[sizeof("incoptic")];
-    char uniname2ctype_pool_str1176[sizeof("manichaean")];
+    char uniname2ctype_pool_str1110[sizeof("shaw")];
 #ifdef USE_UNICODE_AGE_PROPERTIES
-    char uniname2ctype_pool_str1181[sizeof("age=6.3")];
+    char uniname2ctype_pool_str1117[sizeof("age=6.3")];
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-    char uniname2ctype_pool_str1182[sizeof("emoji")];
-    char uniname2ctype_pool_str1187[sizeof("oidc")];
-    char uniname2ctype_pool_str1191[sizeof("incombiningdiacriticalmarkssupplement")];
-    char uniname2ctype_pool_str1192[sizeof("idsu")];
-    char uniname2ctype_pool_str1195[sizeof("saurashtra")];
-    char uniname2ctype_pool_str1196[sizeof("inoldpermic")];
-    char uniname2ctype_pool_str1199[sizeof("closepunctuation")];
-    char uniname2ctype_pool_str1209[sizeof("incombininghalfmarks")];
-    char uniname2ctype_pool_str1214[sizeof("incopticepactnumbers")];
-    char uniname2ctype_pool_str1221[sizeof("elba")];
-    char uniname2ctype_pool_str1225[sizeof("xdigit")];
-    char uniname2ctype_pool_str1228[sizeof("cntrl")];
-    char uniname2ctype_pool_str1229[sizeof("bamu")];
-    char uniname2ctype_pool_str1230[sizeof("xids")];
-    char uniname2ctype_pool_str1239[sizeof("inoldhungarian")];
-    char uniname2ctype_pool_str1241[sizeof("grext")];
-    char uniname2ctype_pool_str1242[sizeof("mongolian")];
-    char uniname2ctype_pool_str1243[sizeof("sterm")];
-    char uniname2ctype_pool_str1249[sizeof("braille")];
-    char uniname2ctype_pool_str1251[sizeof("inbuhid")];
-    char uniname2ctype_pool_str1252[sizeof("elbasan")];
-    char uniname2ctype_pool_str1259[sizeof("zanabazarsquare")];
-    char uniname2ctype_pool_str1260[sizeof("incountingrodnumerals")];
-    char uniname2ctype_pool_str1264[sizeof("inenclosedalphanumerics")];
-    char uniname2ctype_pool_str1265[sizeof("incb=linker")];
-    char uniname2ctype_pool_str1267[sizeof("taiviet")];
-    char uniname2ctype_pool_str1269[sizeof("inelymaic")];
-    char uniname2ctype_pool_str1272[sizeof("inethiopic")];
-    char uniname2ctype_pool_str1275[sizeof("sgnw")];
-    char uniname2ctype_pool_str1277[sizeof("olditalic")];
-    char uniname2ctype_pool_str1279[sizeof("vith")];
-    char uniname2ctype_pool_str1285[sizeof("grbase")];
-    char uniname2ctype_pool_str1286[sizeof("hluw")];
-    char uniname2ctype_pool_str1292[sizeof("intodhri")];
-    char uniname2ctype_pool_str1299[sizeof("asciihexdigit")];
-    char uniname2ctype_pool_str1301[sizeof("me")];
-    char uniname2ctype_pool_str1312[sizeof("hmng")];
-    char uniname2ctype_pool_str1315[sizeof("siddham")];
-    char uniname2ctype_pool_str1321[sizeof("inenclosedalphanumericsupplement")];
-    char uniname2ctype_pool_str1324[sizeof("taile")];
-    char uniname2ctype_pool_str1328[sizeof("nagm")];
-    char uniname2ctype_pool_str1332[sizeof("hang")];
-    char uniname2ctype_pool_str1334[sizeof("inscriptionalparthian")];
-    char uniname2ctype_pool_str1335[sizeof("inmongolian")];
-    char uniname2ctype_pool_str1336[sizeof("innagmundari")];
-    char uniname2ctype_pool_str1339[sizeof("sylo")];
-    char uniname2ctype_pool_str1347[sizeof("ingunjalagondi")];
-    char uniname2ctype_pool_str1349[sizeof("ingujarati")];
-    char uniname2ctype_pool_str1350[sizeof("inbengali")];
-    char uniname2ctype_pool_str1351[sizeof("khitansmallscript")];
-    char uniname2ctype_pool_str1357[sizeof("xidcontinue")];
-    char uniname2ctype_pool_str1362[sizeof("ingrantha")];
-    char uniname2ctype_pool_str1363[sizeof("insinhalaarchaicnumbers")];
-    char uniname2ctype_pool_str1368[sizeof("connectorpunctuation")];
-    char uniname2ctype_pool_str1370[sizeof("inpalmyrene")];
-    char uniname2ctype_pool_str1371[sizeof("incombiningdiacriticalmarksextended")];
-    char uniname2ctype_pool_str1372[sizeof("xidstart")];
-    char uniname2ctype_pool_str1375[sizeof("xidc")];
-    char uniname2ctype_pool_str1397[sizeof("inancientgreekmusicalnotation")];
-    char uniname2ctype_pool_str1401[sizeof("inancientgreeknumbers")];
-    char uniname2ctype_pool_str1407[sizeof("intangsa")];
-    char uniname2ctype_pool_str1415[sizeof("intags")];
-    char uniname2ctype_pool_str1416[sizeof("inlepcha")];
-    char uniname2ctype_pool_str1420[sizeof("caucasianalbanian")];
-    char uniname2ctype_pool_str1421[sizeof("sylotinagri")];
-    char uniname2ctype_pool_str1423[sizeof("emod")];
-    char uniname2ctype_pool_str1425[sizeof("incaucasianalbanian")];
-    char uniname2ctype_pool_str1429[sizeof("intagbanwa")];
-    char uniname2ctype_pool_str1430[sizeof("mend")];
-    char uniname2ctype_pool_str1433[sizeof("newa")];
-    char uniname2ctype_pool_str1435[sizeof("inearlydynasticcuneiform")];
-    char uniname2ctype_pool_str1447[sizeof("kaithi")];
-    char uniname2ctype_pool_str1453[sizeof("intangut")];
-    char uniname2ctype_pool_str1456[sizeof("mymr")];
-    char uniname2ctype_pool_str1462[sizeof("inosage")];
-    char uniname2ctype_pool_str1467[sizeof("inmahjongtiles")];
-    char uniname2ctype_pool_str1470[sizeof("malayalam")];
-    char uniname2ctype_pool_str1473[sizeof("sora")];
-    char uniname2ctype_pool_str1474[sizeof("inbuginese")];
-    char uniname2ctype_pool_str1479[sizeof("emojimodifierbase")];
-    char uniname2ctype_pool_str1489[sizeof("induployan")];
-    char uniname2ctype_pool_str1497[sizeof("ingeometricshapes")];
-    char uniname2ctype_pool_str1498[sizeof("ingeneralpunctuation")];
-    char uniname2ctype_pool_str1503[sizeof("myanmar")];
-    char uniname2ctype_pool_str1510[sizeof("inlatin1supplement")];
-    char uniname2ctype_pool_str1515[sizeof("ital")];
-    char uniname2ctype_pool_str1516[sizeof("taml")];
-    char uniname2ctype_pool_str1517[sizeof("inaegeannumbers")];
-    char uniname2ctype_pool_str1528[sizeof("insharadasupplement")];
-    char uniname2ctype_pool_str1530[sizeof("mathsymbol")];
-    char uniname2ctype_pool_str1532[sizeof("inlimbu")];
-    char uniname2ctype_pool_str1535[sizeof("invai")];
-    char uniname2ctype_pool_str1551[sizeof("emojicomponent")];
-    char uniname2ctype_pool_str1552[sizeof("insuttonsignwriting")];
-    char uniname2ctype_pool_str1572[sizeof("digit")];
-    char uniname2ctype_pool_str1573[sizeof("newtailue")];
-    char uniname2ctype_pool_str1581[sizeof("inshavian")];
-    char uniname2ctype_pool_str1588[sizeof("insogdian")];
-    char uniname2ctype_pool_str1589[sizeof("indingbats")];
-    char uniname2ctype_pool_str1590[sizeof("imperialaramaic")];
-    char uniname2ctype_pool_str1598[sizeof("intulutigalari")];
-    char uniname2ctype_pool_str1600[sizeof("incyprominoan")];
-    char uniname2ctype_pool_str1606[sizeof("glagolitic")];
-    char uniname2ctype_pool_str1614[sizeof("ebase")];
-    char uniname2ctype_pool_str1615[sizeof("intaixuanjingsymbols")];
-    char uniname2ctype_pool_str1618[sizeof("inbamumsupplement")];
-    char uniname2ctype_pool_str1626[sizeof("gara")];
-    char uniname2ctype_pool_str1633[sizeof("insyriacsupplement")];
-    char uniname2ctype_pool_str1634[sizeof("casedletter")];
-    char uniname2ctype_pool_str1636[sizeof("zzzz")];
-    char uniname2ctype_pool_str1639[sizeof("inhiragana")];
-    char uniname2ctype_pool_str1640[sizeof("tale")];
-    char uniname2ctype_pool_str1641[sizeof("canadianaboriginal")];
-    char uniname2ctype_pool_str1642[sizeof("ahex")];
-    char uniname2ctype_pool_str1644[sizeof("inmayannumerals")];
-    char uniname2ctype_pool_str1648[sizeof("inzanabazarsquare")];
-    char uniname2ctype_pool_str1654[sizeof("inyiradicals")];
-    char uniname2ctype_pool_str1655[sizeof("inscriptionalpahlavi")];
-    char uniname2ctype_pool_str1668[sizeof("inalchemicalsymbols")];
-    char uniname2ctype_pool_str1669[sizeof("inhatran")];
-    char uniname2ctype_pool_str1670[sizeof("assigned")];
-    char uniname2ctype_pool_str1671[sizeof("intaiviet")];
-    char uniname2ctype_pool_str1674[sizeof("syrc")];
-    char uniname2ctype_pool_str1682[sizeof("bopo")];
-    char uniname2ctype_pool_str1684[sizeof("intirhuta")];
-    char uniname2ctype_pool_str1688[sizeof("oldnortharabian")];
-    char uniname2ctype_pool_str1690[sizeof("insupplementalmathematicaloperators")];
-    char uniname2ctype_pool_str1694[sizeof("bopomofo")];
-    char uniname2ctype_pool_str1696[sizeof("olonal")];
-    char uniname2ctype_pool_str1697[sizeof("injavanese")];
-    char uniname2ctype_pool_str1698[sizeof("insunuwar")];
-    char uniname2ctype_pool_str1707[sizeof("inmathematicalalphanumericsymbols")];
-    char uniname2ctype_pool_str1713[sizeof("inimperialaramaic")];
-    char uniname2ctype_pool_str1714[sizeof("khmer")];
-    char uniname2ctype_pool_str1724[sizeof("gonm")];
-    char uniname2ctype_pool_str1727[sizeof("hyphen")];
-    char uniname2ctype_pool_str1731[sizeof("insuperscriptsandsubscripts")];
-    char uniname2ctype_pool_str1733[sizeof("inenclosedideographicsupplement")];
-    char uniname2ctype_pool_str1735[sizeof("ingeometricshapesextended")];
-    char uniname2ctype_pool_str1737[sizeof("insaurashtra")];
-    char uniname2ctype_pool_str1738[sizeof("ogam")];
-    char uniname2ctype_pool_str1746[sizeof("orya")];
-    char uniname2ctype_pool_str1748[sizeof("saur")];
-    char uniname2ctype_pool_str1754[sizeof("marchen")];
-    char uniname2ctype_pool_str1755[sizeof("sundanese")];
-    char uniname2ctype_pool_str1762[sizeof("khudawadi")];
-    char uniname2ctype_pool_str1773[sizeof("soyo")];
-    char uniname2ctype_pool_str1775[sizeof("whitespace")];
-    char uniname2ctype_pool_str1778[sizeof("uideo")];
-    char uniname2ctype_pool_str1785[sizeof("oldpersian")];
-    char uniname2ctype_pool_str1787[sizeof("inyezidi")];
-    char uniname2ctype_pool_str1790[sizeof("kiratrai")];
-    char uniname2ctype_pool_str1793[sizeof("inlisusupplement")];
-    char uniname2ctype_pool_str1796[sizeof("mero")];
-    char uniname2ctype_pool_str1800[sizeof("symbol")];
-    char uniname2ctype_pool_str1811[sizeof("soyombo")];
-    char uniname2ctype_pool_str1812[sizeof("osmanya")];
-    char uniname2ctype_pool_str1814[sizeof("indevanagari")];
-    char uniname2ctype_pool_str1816[sizeof("unassigned")];
-    char uniname2ctype_pool_str1818[sizeof("bengali")];
-    char uniname2ctype_pool_str1819[sizeof("hebr")];
-    char uniname2ctype_pool_str1821[sizeof("hebrew")];
-    char uniname2ctype_pool_str1824[sizeof("inornamentaldingbats")];
-    char uniname2ctype_pool_str1829[sizeof("invedicextensions")];
-    char uniname2ctype_pool_str1834[sizeof("copt")];
-    char uniname2ctype_pool_str1836[sizeof("ingreekextended")];
-    char uniname2ctype_pool_str1839[sizeof("sund")];
-    char uniname2ctype_pool_str1847[sizeof("cyprominoan")];
-    char uniname2ctype_pool_str1848[sizeof("inherited")];
-    char uniname2ctype_pool_str1854[sizeof("toto")];
-    char uniname2ctype_pool_str1858[sizeof("inugaritic")];
-    char uniname2ctype_pool_str1863[sizeof("syriac")];
-    char uniname2ctype_pool_str1864[sizeof("cwt")];
-    char uniname2ctype_pool_str1867[sizeof("inhebrew")];
-    char uniname2ctype_pool_str1872[sizeof("runic")];
-    char uniname2ctype_pool_str1877[sizeof("inmongoliansupplement")];
-    char uniname2ctype_pool_str1884[sizeof("inshorthandformatcontrols")];
-    char uniname2ctype_pool_str1900[sizeof("cypriot")];
-    char uniname2ctype_pool_str1901[sizeof("cwcm")];
-    char uniname2ctype_pool_str1910[sizeof("ingreekandcoptic")];
-    char uniname2ctype_pool_str1920[sizeof("any")];
-    char uniname2ctype_pool_str1923[sizeof("inolduyghur")];
-    char uniname2ctype_pool_str1936[sizeof("inznamennymusicalnotation")];
-    char uniname2ctype_pool_str1937[sizeof("lowercase")];
-    char uniname2ctype_pool_str1941[sizeof("oldpermic")];
-    char uniname2ctype_pool_str1943[sizeof("ingeorgian")];
-    char uniname2ctype_pool_str1945[sizeof("ingurmukhi")];
-    char uniname2ctype_pool_str1947[sizeof("emojimodifier")];
-    char uniname2ctype_pool_str1956[sizeof("inkhojki")];
-    char uniname2ctype_pool_str1958[sizeof("aghb")];
-    char uniname2ctype_pool_str1960[sizeof("merc")];
-    char uniname2ctype_pool_str1966[sizeof("inrejang")];
-    char uniname2ctype_pool_str1969[sizeof("tamil")];
-    char uniname2ctype_pool_str1972[sizeof("indevanagariextendeda")];
-    char uniname2ctype_pool_str1974[sizeof("inalphabeticpresentationforms")];
-    char uniname2ctype_pool_str1975[sizeof("hangul")];
-    char uniname2ctype_pool_str1977[sizeof("inmeroitichieroglyphs")];
-    char uniname2ctype_pool_str1978[sizeof("inkannada")];
-    char uniname2ctype_pool_str1979[sizeof("hiragana")];
-    char uniname2ctype_pool_str1980[sizeof("maka")];
-    char uniname2ctype_pool_str1983[sizeof("inkanbun")];
-    char uniname2ctype_pool_str1987[sizeof("insorasompeng")];
-    char uniname2ctype_pool_str2001[sizeof("inmathematicaloperators")];
-    char uniname2ctype_pool_str2002[sizeof("tayo")];
-    char uniname2ctype_pool_str2005[sizeof("inhanunoo")];
-    char uniname2ctype_pool_str2010[sizeof("multani")];
-    char uniname2ctype_pool_str2015[sizeof("inkaithi")];
-    char uniname2ctype_pool_str2022[sizeof("innushu")];
-    char uniname2ctype_pool_str2023[sizeof("emojipresentation")];
-    char uniname2ctype_pool_str2028[sizeof("insymbolsforlegacycomputing")];
-    char uniname2ctype_pool_str2029[sizeof("meroiticcursive")];
-    char uniname2ctype_pool_str2037[sizeof("grantha")];
-    char uniname2ctype_pool_str2040[sizeof("inlinearbsyllabary")];
-    char uniname2ctype_pool_str2041[sizeof("mult")];
-    char uniname2ctype_pool_str2042[sizeof("taitham")];
-    char uniname2ctype_pool_str2047[sizeof("nshu")];
-    char uniname2ctype_pool_str2049[sizeof("incyrillicsupplement")];
-    char uniname2ctype_pool_str2051[sizeof("dashpunctuation")];
-    char uniname2ctype_pool_str2053[sizeof("inkatakana")];
-    char uniname2ctype_pool_str2056[sizeof("inbatak")];
-    char uniname2ctype_pool_str2059[sizeof("pi")];
-    char uniname2ctype_pool_str2064[sizeof("mong")];
-    char uniname2ctype_pool_str2074[sizeof("oldhungarian")];
-    char uniname2ctype_pool_str2076[sizeof("phoenician")];
-    char uniname2ctype_pool_str2077[sizeof("insmallformvariants")];
-    char uniname2ctype_pool_str2078[sizeof("idsunaryoperator")];
-    char uniname2ctype_pool_str2080[sizeof("variationselector")];
-    char uniname2ctype_pool_str2081[sizeof("limbu")];
-    char uniname2ctype_pool_str2085[sizeof("inyisyllables")];
-    char uniname2ctype_pool_str2087[sizeof("diak")];
-    char uniname2ctype_pool_str2090[sizeof("oldsoutharabian")];
-    char uniname2ctype_pool_str2092[sizeof("lepc")];
-    char uniname2ctype_pool_str2093[sizeof("inottomansiyaqnumbers")];
-    char uniname2ctype_pool_str2097[sizeof("control")];
-    char uniname2ctype_pool_str2102[sizeof("coptic")];
-    char uniname2ctype_pool_str2104[sizeof("inkhmersymbols")];
-    char uniname2ctype_pool_str2107[sizeof("titlecaseletter")];
-    char uniname2ctype_pool_str2110[sizeof("inphagspa")];
-    char uniname2ctype_pool_str2111[sizeof("bhks")];
-    char uniname2ctype_pool_str2113[sizeof("gothic")];
-    char uniname2ctype_pool_str2117[sizeof("sogo")];
-    char uniname2ctype_pool_str2122[sizeof("elym")];
-    char uniname2ctype_pool_str2131[sizeof("ps")];
-    char uniname2ctype_pool_str2137[sizeof("prti")];
-    char uniname2ctype_pool_str2138[sizeof("changeswhencasemapped")];
-    char uniname2ctype_pool_str2140[sizeof("deseret")];
-    char uniname2ctype_pool_str2142[sizeof("bhaiksuki")];
-    char uniname2ctype_pool_str2143[sizeof("cyrl")];
-    char uniname2ctype_pool_str2147[sizeof("olower")];
-    char uniname2ctype_pool_str2148[sizeof("inchakma")];
-    char uniname2ctype_pool_str2152[sizeof("wara")];
-    char uniname2ctype_pool_str2153[sizeof("sogdian")];
-    char uniname2ctype_pool_str2155[sizeof("graphemeclusterbreak=zwj")];
-    char uniname2ctype_pool_str2164[sizeof("runr")];
-    char uniname2ctype_pool_str2165[sizeof("changeswhentitlecased")];
-    char uniname2ctype_pool_str2168[sizeof("incjkstrokes")];
-    char uniname2ctype_pool_str2176[sizeof("incherokeesupplement")];
-    char uniname2ctype_pool_str2179[sizeof("intangutcomponents")];
-    char uniname2ctype_pool_str2182[sizeof("patws")];
-    char uniname2ctype_pool_str2183[sizeof("batk")];
-    char uniname2ctype_pool_str2186[sizeof("caseignorable")];
-    char uniname2ctype_pool_str2191[sizeof("inkawi")];
-    char uniname2ctype_pool_str2199[sizeof("indevanagariextended")];
-    char uniname2ctype_pool_str2203[sizeof("indogra")];
-    char uniname2ctype_pool_str2204[sizeof("intifinagh")];
-    char uniname2ctype_pool_str2206[sizeof("print")];
-    char uniname2ctype_pool_str2207[sizeof("cakm")];
-    char uniname2ctype_pool_str2209[sizeof("graphemeclusterbreak=t")];
-    char uniname2ctype_pool_str2211[sizeof("graphemeclusterbreak=lvt")];
-    char uniname2ctype_pool_str2214[sizeof("inmendekikakui")];
-    char uniname2ctype_pool_str2216[sizeof("inpsalterpahlavi")];
-    char uniname2ctype_pool_str2224[sizeof("dogra")];
-    char uniname2ctype_pool_str2228[sizeof("tangut")];
-    char uniname2ctype_pool_str2235[sizeof("oalpha")];
-    char uniname2ctype_pool_str2237[sizeof("intangutcomponentssupplement")];
-    char uniname2ctype_pool_str2239[sizeof("idcompatmathcontinue")];
-    char uniname2ctype_pool_str2241[sizeof("beriaerfe")];
-    char uniname2ctype_pool_str2243[sizeof("ext")];
-    char uniname2ctype_pool_str2244[sizeof("inkanasupplement")];
-    char uniname2ctype_pool_str2247[sizeof("osge")];
-    char uniname2ctype_pool_str2248[sizeof("inkanaextendeda")];
-    char uniname2ctype_pool_str2249[sizeof("inverticalforms")];
-    char uniname2ctype_pool_str2252[sizeof("decimalnumber")];
-    char uniname2ctype_pool_str2254[sizeof("inkanaextendedb")];
-    char uniname2ctype_pool_str2255[sizeof("idstrinaryoperator")];
-    char uniname2ctype_pool_str2257[sizeof("tols")];
-    char uniname2ctype_pool_str2260[sizeof("lower")];
-    char uniname2ctype_pool_str2270[sizeof("glag")];
-    char uniname2ctype_pool_str2272[sizeof("inhanguljamo")];
-    char uniname2ctype_pool_str2279[sizeof("insupplementalarrowsa")];
-    char uniname2ctype_pool_str2281[sizeof("inmeeteimayek")];
-    char uniname2ctype_pool_str2285[sizeof("insupplementalarrowsb")];
-    char uniname2ctype_pool_str2288[sizeof("inunifiedcanadianaboriginalsyllabics")];
-    char uniname2ctype_pool_str2296[sizeof("privateuse")];
-    char uniname2ctype_pool_str2299[sizeof("inunifiedcanadianaboriginalsyllabicsextendeda")];
-    char uniname2ctype_pool_str2302[sizeof("sentenceterminal")];
-    char uniname2ctype_pool_str2308[sizeof("pcm")];
-    char uniname2ctype_pool_str2309[sizeof("elymaic")];
-    char uniname2ctype_pool_str2310[sizeof("cpmn")];
-    char uniname2ctype_pool_str2312[sizeof("incjkcompatibilityforms")];
-    char uniname2ctype_pool_str2313[sizeof("inphoneticextensions")];
-    char uniname2ctype_pool_str2317[sizeof("incjkcompatibilityideographs")];
-    char uniname2ctype_pool_str2320[sizeof("oldsogdian")];
-    char uniname2ctype_pool_str2341[sizeof("inethiopicsupplement")];
-    char uniname2ctype_pool_str2345[sizeof("graphemebase")];
-    char uniname2ctype_pool_str2350[sizeof("intangutsupplement")];
-    char uniname2ctype_pool_str2353[sizeof("tang")];
-    char uniname2ctype_pool_str2361[sizeof("ideographic")];
-    char uniname2ctype_pool_str2364[sizeof("nagmundari")];
-    char uniname2ctype_pool_str2366[sizeof("sogd")];
-    char uniname2ctype_pool_str2370[sizeof("psalterpahlavi")];
-    char uniname2ctype_pool_str2371[sizeof("inphoneticextensionssupplement")];
-    char uniname2ctype_pool_str2373[sizeof("tagb")];
-    char uniname2ctype_pool_str2374[sizeof("invariationselectors")];
-    char uniname2ctype_pool_str2375[sizeof("incjkcompatibilityideographssupplement")];
-    char uniname2ctype_pool_str2379[sizeof("inindicsiyaqnumbers")];
-    char uniname2ctype_pool_str2389[sizeof("khojki")];
-    char uniname2ctype_pool_str2392[sizeof("inplayingcards")];
-    char uniname2ctype_pool_str2396[sizeof("graphemeclusterbreak=extend")];
-    char uniname2ctype_pool_str2397[sizeof("graphemeclusterbreak=prepend")];
-    char uniname2ctype_pool_str2398[sizeof("space")];
-    char uniname2ctype_pool_str2401[sizeof("tagbanwa")];
-    char uniname2ctype_pool_str2416[sizeof("extpict")];
-    char uniname2ctype_pool_str2421[sizeof("insupplementaryprivateuseareaa")];
-    char uniname2ctype_pool_str2422[sizeof("insupplementalarrowsc")];
-    char uniname2ctype_pool_str2424[sizeof("pd")];
-    char uniname2ctype_pool_str2427[sizeof("insupplementaryprivateuseareab")];
-    char uniname2ctype_pool_str2428[sizeof("innoblock")];
-    char uniname2ctype_pool_str2432[sizeof("invariationselectorssupplement")];
-    char uniname2ctype_pool_str2433[sizeof("inhanguljamoextendeda")];
-    char uniname2ctype_pool_str2434[sizeof("kthi")];
-    char uniname2ctype_pool_str2439[sizeof("inhanguljamoextendedb")];
-    char uniname2ctype_pool_str2440[sizeof("sk")];
-    char uniname2ctype_pool_str2443[sizeof("cherokee")];
-    char uniname2ctype_pool_str2451[sizeof("nchar")];
-    char uniname2ctype_pool_str2458[sizeof("pc")];
-    char uniname2ctype_pool_str2466[sizeof("graphemeextend")];
-    char uniname2ctype_pool_str2468[sizeof("wancho")];
-    char uniname2ctype_pool_str2473[sizeof("inprivateusearea")];
-    char uniname2ctype_pool_str2483[sizeof("sunuwar")];
-    char uniname2ctype_pool_str2491[sizeof("ingothic")];
-    char uniname2ctype_pool_str2495[sizeof("softdotted")];
-    char uniname2ctype_pool_str2503[sizeof("lowercaseletter")];
-    char uniname2ctype_pool_str2505[sizeof("phli")];
-    char uniname2ctype_pool_str2518[sizeof("katakana")];
-    char uniname2ctype_pool_str2526[sizeof("inunifiedcanadianaboriginalsyllabicsextended")];
-    char uniname2ctype_pool_str2528[sizeof("hanifirohingya")];
-    char uniname2ctype_pool_str2532[sizeof("palm")];
-    char uniname2ctype_pool_str2534[sizeof("talu")];
-    char uniname2ctype_pool_str2541[sizeof("inlisu")];
-    char uniname2ctype_pool_str2543[sizeof("lu")];
-    char uniname2ctype_pool_str2553[sizeof("invithkuqi")];
-    char uniname2ctype_pool_str2570[sizeof("finalpunctuation")];
-    char uniname2ctype_pool_str2571[sizeof("incyrillicextendeda")];
-    char uniname2ctype_pool_str2577[sizeof("incyrillicextendedb")];
-    char uniname2ctype_pool_str2579[sizeof("noncharactercodepoint")];
-    char uniname2ctype_pool_str2581[sizeof("mark")];
-    char uniname2ctype_pool_str2582[sizeof("medf")];
-    char uniname2ctype_pool_str2590[sizeof("inkiratrai")];
-    char uniname2ctype_pool_str2591[sizeof("intelugu")];
-    char uniname2ctype_pool_str2592[sizeof("inmakasar")];
-    char uniname2ctype_pool_str2593[sizeof("graphemeclusterbreak=l")];
-    char uniname2ctype_pool_str2596[sizeof("inkharoshthi")];
-    char uniname2ctype_pool_str2599[sizeof("graphemeclusterbreak=control")];
-    char uniname2ctype_pool_str2603[sizeof("deprecated")];
-    char uniname2ctype_pool_str2612[sizeof("insupplementalsymbolsandpictographs")];
-    char uniname2ctype_pool_str2613[sizeof("tirh")];
-    char uniname2ctype_pool_str2614[sizeof("sunu")];
-    char uniname2ctype_pool_str2618[sizeof("letter")];
-    char uniname2ctype_pool_str2619[sizeof("medefaidrin")];
-    char uniname2ctype_pool_str2625[sizeof("beng")];
-    char uniname2ctype_pool_str2626[sizeof("makasar")];
-    char uniname2ctype_pool_str2632[sizeof("cwl")];
-    char uniname2ctype_pool_str2633[sizeof("intakri")];
-    char uniname2ctype_pool_str2634[sizeof("tavt")];
-    char uniname2ctype_pool_str2658[sizeof("todr")];
-    char uniname2ctype_pool_str2668[sizeof("todhri")];
-    char uniname2ctype_pool_str2671[sizeof("insupplementalpunctuation")];
-    char uniname2ctype_pool_str2672[sizeof("modifiersymbol")];
-    char uniname2ctype_pool_str2673[sizeof("ogham")];
-    char uniname2ctype_pool_str2679[sizeof("wcho")];
-    char uniname2ctype_pool_str2688[sizeof("intagalog")];
-    char uniname2ctype_pool_str2689[sizeof("omath")];
-    char uniname2ctype_pool_str2699[sizeof("inkhmer")];
-    char uniname2ctype_pool_str2700[sizeof("cf")];
-    char uniname2ctype_pool_str2701[sizeof("bassavah")];
-    char uniname2ctype_pool_str2705[sizeof("extendedpictographic")];
-    char uniname2ctype_pool_str2708[sizeof("zyyy")];
-    char uniname2ctype_pool_str2714[sizeof("incyrillicextendedc")];
-    char uniname2ctype_pool_str2725[sizeof("ugaritic")];
-    char uniname2ctype_pool_str2726[sizeof("goth")];
-    char uniname2ctype_pool_str2728[sizeof("idcompatmathstart")];
-    char uniname2ctype_pool_str2729[sizeof("divesakuru")];
-    char uniname2ctype_pool_str2732[sizeof("wspace")];
-    char uniname2ctype_pool_str2737[sizeof("geor")];
-    char uniname2ctype_pool_str2764[sizeof("cyrillic")];
-    char uniname2ctype_pool_str2765[sizeof("graphemeclusterbreak=cr")];
-    char uniname2ctype_pool_str2767[sizeof("sorasompeng")];
-    char uniname2ctype_pool_str2780[sizeof("graphemeclusterbreak=regionalindicator")];
-    char uniname2ctype_pool_str2782[sizeof("tirhuta")];
-    char uniname2ctype_pool_str2791[sizeof("inbopomofoextended")];
-    char uniname2ctype_pool_str2796[sizeof("yezi")];
-    char uniname2ctype_pool_str2798[sizeof("p")];
-    char uniname2ctype_pool_str2799[sizeof("incyrillicextendedd")];
-    char uniname2ctype_pool_str2800[sizeof("po")];
-    char uniname2ctype_pool_str2801[sizeof("zp")];
-    char uniname2ctype_pool_str2802[sizeof("dogr")];
-    char uniname2ctype_pool_str2806[sizeof("dep")];
-    char uniname2ctype_pool_str2813[sizeof("hung")];
-    char uniname2ctype_pool_str2819[sizeof("term")];
-    char uniname2ctype_pool_str2826[sizeof("deva")];
-    char uniname2ctype_pool_str2831[sizeof("format")];
-    char uniname2ctype_pool_str2835[sizeof("oldturkic")];
-    char uniname2ctype_pool_str2836[sizeof("kayahli")];
-    char uniname2ctype_pool_str2844[sizeof("devanagari")];
-    char uniname2ctype_pool_str2850[sizeof("olck")];
-    char uniname2ctype_pool_str2852[sizeof("dupl")];
-    char uniname2ctype_pool_str2857[sizeof("incurrencysymbols")];
-    char uniname2ctype_pool_str2861[sizeof("olchiki")];
-    char uniname2ctype_pool_str2863[sizeof("inethiopicextendeda")];
-    char uniname2ctype_pool_str2869[sizeof("inethiopicextendedb")];
-    char uniname2ctype_pool_str2872[sizeof("phagspa")];
-    char uniname2ctype_pool_str2877[sizeof("buhd")];
-    char uniname2ctype_pool_str2878[sizeof("inhangulsyllables")];
-    char uniname2ctype_pool_str2881[sizeof("inlatinextendedf")];
-    char uniname2ctype_pool_str2883[sizeof("modifierletter")];
-    char uniname2ctype_pool_str2894[sizeof("graph")];
-    char uniname2ctype_pool_str2897[sizeof("ingaray")];
-    char uniname2ctype_pool_str2900[sizeof("number")];
-    char uniname2ctype_pool_str2910[sizeof("inkayahli")];
-    char uniname2ctype_pool_str2922[sizeof("lepcha")];
-    char uniname2ctype_pool_str2925[sizeof("plrd")];
-    char uniname2ctype_pool_str2926[sizeof("incjksymbolsandpunctuation")];
-    char uniname2ctype_pool_str2928[sizeof("ecomp")];
-    char uniname2ctype_pool_str2947[sizeof("cuneiform")];
-    char uniname2ctype_pool_str2953[sizeof("inglagolitic")];
-    char uniname2ctype_pool_str2960[sizeof("gunjalagondi")];
-    char uniname2ctype_pool_str2970[sizeof("bugi")];
-    char uniname2ctype_pool_str2984[sizeof("takri")];
-    char uniname2ctype_pool_str2986[sizeof("cprt")];
-    char uniname2ctype_pool_str2987[sizeof("spaceseparator")];
-    char uniname2ctype_pool_str2991[sizeof("ingurungkhema")];
-    char uniname2ctype_pool_str2993[sizeof("incypriotsyllabary")];
-    char uniname2ctype_pool_str2995[sizeof("inpaucinhau")];
-    char uniname2ctype_pool_str3005[sizeof("gong")];
-    char uniname2ctype_pool_str3013[sizeof("joinc")];
-    char uniname2ctype_pool_str3015[sizeof("currencysymbol")];
-    char uniname2ctype_pool_str3017[sizeof("rohg")];
-    char uniname2ctype_pool_str3021[sizeof("logicalorderexception")];
-    char uniname2ctype_pool_str3022[sizeof("grek")];
-    char uniname2ctype_pool_str3041[sizeof("changeswhenlowercased")];
-    char uniname2ctype_pool_str3049[sizeof("inpahawhhmong")];
-    char uniname2ctype_pool_str3052[sizeof("yezidi")];
-    char uniname2ctype_pool_str3054[sizeof("cwcf")];
-    char uniname2ctype_pool_str3061[sizeof("extender")];
-    char uniname2ctype_pool_str3068[sizeof("inhangulcompatibilityjamo")];
-    char uniname2ctype_pool_str3078[sizeof("tulutigalari")];
-    char uniname2ctype_pool_str3080[sizeof("terminalpunctuation")];
-    char uniname2ctype_pool_str3086[sizeof("inkatakanaphoneticextensions")];
-    char uniname2ctype_pool_str3090[sizeof("inethiopicextended")];
-    char uniname2ctype_pool_str3097[sizeof("gujr")];
-    char uniname2ctype_pool_str3103[sizeof("patsyn")];
-    char uniname2ctype_pool_str3107[sizeof("ugar")];
-    char uniname2ctype_pool_str3108[sizeof("word")];
-    char uniname2ctype_pool_str3112[sizeof("berf")];
-    char uniname2ctype_pool_str3121[sizeof("xpeo")];
-    char uniname2ctype_pool_str3122[sizeof("regionalindicator")];
-    char uniname2ctype_pool_str3127[sizeof("gujarati")];
-    char uniname2ctype_pool_str3128[sizeof("buhid")];
-    char uniname2ctype_pool_str3137[sizeof("inlatinextendedg")];
-    char uniname2ctype_pool_str3142[sizeof("ethi")];
-    char uniname2ctype_pool_str3165[sizeof("inkhitansmallscript")];
-    char uniname2ctype_pool_str3169[sizeof("ingeorgiansupplement")];
-    char uniname2ctype_pool_str3177[sizeof("inegyptianhieroglyphs")];
-    char uniname2ctype_pool_str3184[sizeof("tifinagh")];
-    char uniname2ctype_pool_str3188[sizeof("inegyptianhieroglyphsextendeda")];
-    char uniname2ctype_pool_str3190[sizeof("inegyptianhieroglyphformatcontrols")];
-    char uniname2ctype_pool_str3221[sizeof("inkhudawadi")];
-    char uniname2ctype_pool_str3231[sizeof("incjkcompatibility")];
-    char uniname2ctype_pool_str3238[sizeof("rjng")];
-    char uniname2ctype_pool_str3240[sizeof("buginese")];
-    char uniname2ctype_pool_str3245[sizeof("mendekikakui")];
-    char uniname2ctype_pool_str3247[sizeof("letternumber")];
-    char uniname2ctype_pool_str3257[sizeof("phlp")];
-    char uniname2ctype_pool_str3261[sizeof("separator")];
-    char uniname2ctype_pool_str3263[sizeof("pauc")];
-    char uniname2ctype_pool_str3281[sizeof("vithkuqi")];
-    char uniname2ctype_pool_str3287[sizeof("inkangxiradicals")];
-    char uniname2ctype_pool_str3291[sizeof("changeswhencasefolded")];
-    char uniname2ctype_pool_str3302[sizeof("graphemeclusterbreak=lf")];
-    char uniname2ctype_pool_str3307[sizeof("joincontrol")];
-    char uniname2ctype_pool_str3326[sizeof("inmeroiticcursive")];
-    char uniname2ctype_pool_str3334[sizeof("pe")];
-    char uniname2ctype_pool_str3335[sizeof("patternwhitespace")];
-    char uniname2ctype_pool_str3357[sizeof("duployan")];
-    char uniname2ctype_pool_str3359[sizeof("phag")];
-    char uniname2ctype_pool_str3363[sizeof("meeteimayek")];
-    char uniname2ctype_pool_str3407[sizeof("innyiakengpuachuehmong")];
-    char uniname2ctype_pool_str3408[sizeof("incjkunifiedideographsextensioni")];
-    char uniname2ctype_pool_str3414[sizeof("incjkunifiedideographs")];
-    char uniname2ctype_pool_str3416[sizeof("incjkunifiedideographsextensionj")];
-    char uniname2ctype_pool_str3418[sizeof("georgian")];
-    char uniname2ctype_pool_str3426[sizeof("incjkunifiedideographsextensiona")];
-    char uniname2ctype_pool_str3432[sizeof("incjkunifiedideographsextensionb")];
-    char uniname2ctype_pool_str3436[sizeof("warangciti")];
-    char uniname2ctype_pool_str3444[sizeof("inhighprivateusesurrogates")];
-    char uniname2ctype_pool_str3469[sizeof("meroitichieroglyphs")];
-    char uniname2ctype_pool_str3481[sizeof("java")];
-    char uniname2ctype_pool_str3493[sizeof("garay")];
-    char uniname2ctype_pool_str3497[sizeof("nonspacingmark")];
-    char uniname2ctype_pool_str3505[sizeof("otheridstart")];
-    char uniname2ctype_pool_str3507[sizeof("otheridcontinue")];
-    char uniname2ctype_pool_str3516[sizeof("xsux")];
-    char uniname2ctype_pool_str3532[sizeof("phnx")];
-    char uniname2ctype_pool_str3535[sizeof("incjkunifiedideographsextensione")];
-    char uniname2ctype_pool_str3536[sizeof("signwriting")];
-    char uniname2ctype_pool_str3543[sizeof("tolongsiki")];
-    char uniname2ctype_pool_str3569[sizeof("incjkunifiedideographsextensionc")];
-    char uniname2ctype_pool_str3579[sizeof("combiningmark")];
-    char uniname2ctype_pool_str3585[sizeof("nushu")];
-    char uniname2ctype_pool_str3598[sizeof("takr")];
-    char uniname2ctype_pool_str3613[sizeof("tfng")];
-    char uniname2ctype_pool_str3614[sizeof("changeswhenuppercased")];
-    char uniname2ctype_pool_str3622[sizeof("inglagoliticsupplement")];
-    char uniname2ctype_pool_str3629[sizeof("surrogate")];
-    char uniname2ctype_pool_str3647[sizeof("orkh")];
-    char uniname2ctype_pool_str3650[sizeof("graphemeclusterbreak=v")];
-    char uniname2ctype_pool_str3651[sizeof("graphemeclusterbreak=lv")];
-    char uniname2ctype_pool_str3654[sizeof("incjkunifiedideographsextensiond")];
-    char uniname2ctype_pool_str3666[sizeof("telu")];
-    char uniname2ctype_pool_str3669[sizeof("inhalfwidthandfullwidthforms")];
-    char uniname2ctype_pool_str3686[sizeof("otheralphabetic")];
-    char uniname2ctype_pool_str3690[sizeof("unknown")];
-    char uniname2ctype_pool_str3699[sizeof("punct")];
-    char uniname2ctype_pool_str3718[sizeof("tglg")];
-    char uniname2ctype_pool_str3733[sizeof("javanese")];
-    char uniname2ctype_pool_str3770[sizeof("otherdefaultignorablecodepoint")];
-    char uniname2ctype_pool_str3778[sizeof("cwu")];
-    char uniname2ctype_pool_str3782[sizeof("rejang")];
-    char uniname2ctype_pool_str3813[sizeof("egyp")];
-    char uniname2ctype_pool_str3835[sizeof("perm")];
-    char uniname2ctype_pool_str3836[sizeof("othersymbol")];
-    char uniname2ctype_pool_str3869[sizeof("epres")];
-    char uniname2ctype_pool_str3877[sizeof("olduyghur")];
-    char uniname2ctype_pool_str3894[sizeof("tutg")];
-    char uniname2ctype_pool_str3901[sizeof("enclosingmark")];
-    char uniname2ctype_pool_str3918[sizeof("ingeorgianextended")];
-    char uniname2ctype_pool_str3945[sizeof("ogrext")];
-    char uniname2ctype_pool_str3965[sizeof("indivesakuru")];
-    char uniname2ctype_pool_str3972[sizeof("otherlowercase")];
-    char uniname2ctype_pool_str3981[sizeof("other")];
-    char uniname2ctype_pool_str3995[sizeof("othernumber")];
-    char uniname2ctype_pool_str4007[sizeof("hexdigit")];
-    char uniname2ctype_pool_str4018[sizeof("incjkradicalssupplement")];
-    char uniname2ctype_pool_str4035[sizeof("blank")];
-    char uniname2ctype_pool_str4064[sizeof("ethiopic")];
-    char uniname2ctype_pool_str4069[sizeof("graphemeclusterbreak=spacingmark")];
-    char uniname2ctype_pool_str4072[sizeof("spacingmark")];
-    char uniname2ctype_pool_str4089[sizeof("tagalog")];
-    char uniname2ctype_pool_str4102[sizeof("batak")];
-    char uniname2ctype_pool_str4110[sizeof("guru")];
-    char uniname2ctype_pool_str4117[sizeof("hex")];
-    char uniname2ctype_pool_str4140[sizeof("paucinhau")];
-    char uniname2ctype_pool_str4153[sizeof("modifiercombiningmark")];
-    char uniname2ctype_pool_str4163[sizeof("otherpunctuation")];
-    char uniname2ctype_pool_str4180[sizeof("ougr")];
-    char uniname2ctype_pool_str4228[sizeof("palmyrene")];
-    char uniname2ctype_pool_str4318[sizeof("othermath")];
-    char uniname2ctype_pool_str4353[sizeof("incjkunifiedideographsextensionh")];
-    char uniname2ctype_pool_str4354[sizeof("inboxdrawing")];
-    char uniname2ctype_pool_str4401[sizeof("patternsyntax")];
-    char uniname2ctype_pool_str4404[sizeof("oupper")];
-    char uniname2ctype_pool_str4410[sizeof("gurungkhema")];
-    char uniname2ctype_pool_str4414[sizeof("prependedconcatenationmark")];
-    char uniname2ctype_pool_str4439[sizeof("otherletter")];
-    char uniname2ctype_pool_str4491[sizeof("pf")];
-    char uniname2ctype_pool_str4494[sizeof("qmark")];
-    char uniname2ctype_pool_str4543[sizeof("inhighsurrogates")];
-    char uniname2ctype_pool_str4544[sizeof("xposixpunct")];
-    char uniname2ctype_pool_str4545[sizeof("otheruppercase")];
-    char uniname2ctype_pool_str4564[sizeof("incjkunifiedideographsextensionf")];
-    char uniname2ctype_pool_str4670[sizeof("punctuation")];
-    char uniname2ctype_pool_str4692[sizeof("incjkunifiedideographsextensiong")];
-    char uniname2ctype_pool_str4731[sizeof("egyptianhieroglyphs")];
-    char uniname2ctype_pool_str4775[sizeof("defaultignorablecodepoint")];
-    char uniname2ctype_pool_str4777[sizeof("quotationmark")];
-    char uniname2ctype_pool_str4800[sizeof("openpunctuation")];
-    char uniname2ctype_pool_str4851[sizeof("unifiedideograph")];
-    char uniname2ctype_pool_str4941[sizeof("greek")];
-    char uniname2ctype_pool_str4985[sizeof("othergraphemeextend")];
-    char uniname2ctype_pool_str5002[sizeof("inkaktoviknumerals")];
-    char uniname2ctype_pool_str5234[sizeof("uppercase")];
-    char uniname2ctype_pool_str5271[sizeof("grlink")];
-    char uniname2ctype_pool_str5290[sizeof("nyiakengpuachuehmong")];
-    char uniname2ctype_pool_str5329[sizeof("gukh")];
-    char uniname2ctype_pool_str5512[sizeof("pahawhhmong")];
-    char uniname2ctype_pool_str5557[sizeof("upper")];
-    char uniname2ctype_pool_str5800[sizeof("uppercaseletter")];
-    char uniname2ctype_pool_str5919[sizeof("graphemelink")];
-    char uniname2ctype_pool_str5981[sizeof("telugu")];
-    char uniname2ctype_pool_str6036[sizeof("gurmukhi")];
-    char uniname2ctype_pool_str6068[sizeof("paragraphseparator")];
+    char uniname2ctype_pool_str1122[sizeof("avst")];
+    char uniname2ctype_pool_str1128[sizeof("inseal")];
+    char uniname2ctype_pool_str1131[sizeof("z")];
+    char uniname2ctype_pool_str1135[sizeof("brah")];
+    char uniname2ctype_pool_str1138[sizeof("osage")];
+    char uniname2ctype_pool_str1141[sizeof("manichaean")];
+    char uniname2ctype_pool_str1142[sizeof("oids")];
+    char uniname2ctype_pool_str1144[sizeof("inarabicsupplement")];
+    char uniname2ctype_pool_str1148[sizeof("inoldpersian")];
+    char uniname2ctype_pool_str1149[sizeof("inolchiki")];
+    char uniname2ctype_pool_str1165[sizeof("khmr")];
+    char uniname2ctype_pool_str1166[sizeof("inanatolianhieroglyphs")];
+    char uniname2ctype_pool_str1178[sizeof("bidicontrol")];
+    char uniname2ctype_pool_str1181[sizeof("invai")];
+    char uniname2ctype_pool_str1183[sizeof("yi")];
+    char uniname2ctype_pool_str1185[sizeof("khar")];
+    char uniname2ctype_pool_str1189[sizeof("yiii")];
+    char uniname2ctype_pool_str1195[sizeof("taiyo")];
+    char uniname2ctype_pool_str1200[sizeof("thai")];
+    char uniname2ctype_pool_str1203[sizeof("inarabicmathematicalalphabeticsymbols")];
+    char uniname2ctype_pool_str1205[sizeof("grbase")];
+    char uniname2ctype_pool_str1206[sizeof("incombiningdiacriticalmarks")];
+    char uniname2ctype_pool_str1209[sizeof("inwancho")];
+    char uniname2ctype_pool_str1212[sizeof("incombininghalfmarks")];
+    char uniname2ctype_pool_str1213[sizeof("tnsa")];
+    char uniname2ctype_pool_str1216[sizeof("incombiningdiacriticalmarksforsymbols")];
+    char uniname2ctype_pool_str1217[sizeof("inarchaiccuneiformnumerals")];
+    char uniname2ctype_pool_str1223[sizeof("thaa")];
+    char uniname2ctype_pool_str1224[sizeof("anatolianhieroglyphs")];
+    char uniname2ctype_pool_str1230[sizeof("ahex")];
+    char uniname2ctype_pool_str1232[sizeof("inshavian")];
+    char uniname2ctype_pool_str1237[sizeof("inlatinextendedadditional")];
+    char uniname2ctype_pool_str1239[sizeof("insylotinagri")];
+    char uniname2ctype_pool_str1241[sizeof("inlatinextendedd")];
+    char uniname2ctype_pool_str1242[sizeof("lisu")];
+    char uniname2ctype_pool_str1243[sizeof("closepunctuation")];
+    char uniname2ctype_pool_str1248[sizeof("avestan")];
+    char uniname2ctype_pool_str1249[sizeof("grext")];
+    char uniname2ctype_pool_str1253[sizeof("innewtailue")];
+    char uniname2ctype_pool_str1256[sizeof("inbamum")];
+    char uniname2ctype_pool_str1257[sizeof("inethiopic")];
+    char uniname2ctype_pool_str1260[sizeof("thaana")];
+    char uniname2ctype_pool_str1268[sizeof("lt")];
+    char uniname2ctype_pool_str1272[sizeof("tangsa")];
+    char uniname2ctype_pool_str1274[sizeof("inoldhungarian")];
+    char uniname2ctype_pool_str1277[sizeof("incoptic")];
+    char uniname2ctype_pool_str1281[sizeof("inbuhid")];
+    char uniname2ctype_pool_str1285[sizeof("mtei")];
+    char uniname2ctype_pool_str1286[sizeof("oidc")];
+    char uniname2ctype_pool_str1294[sizeof("incombiningdiacriticalmarkssupplement")];
+    char uniname2ctype_pool_str1295[sizeof("inoldpermic")];
+    char uniname2ctype_pool_str1299[sizeof("intaixuanjingsymbols")];
+    char uniname2ctype_pool_str1306[sizeof("lyci")];
+    char uniname2ctype_pool_str1316[sizeof("incopticepactnumbers")];
+    char uniname2ctype_pool_str1324[sizeof("asciihexdigit")];
+    char uniname2ctype_pool_str1336[sizeof("tibt")];
+    char uniname2ctype_pool_str1338[sizeof("mongolian")];
+    char uniname2ctype_pool_str1343[sizeof("idsu")];
+    char uniname2ctype_pool_str1345[sizeof("whitespace")];
+    char uniname2ctype_pool_str1347[sizeof("lycian")];
+    char uniname2ctype_pool_str1350[sizeof("braille")];
+    char uniname2ctype_pool_str1357[sizeof("intodhri")];
+    char uniname2ctype_pool_str1359[sizeof("bamu")];
+    char uniname2ctype_pool_str1363[sizeof("injavanese")];
+    char uniname2ctype_pool_str1366[sizeof("saurashtra")];
+    char uniname2ctype_pool_str1368[sizeof("zanabazarsquare")];
+    char uniname2ctype_pool_str1370[sizeof("insinhalaarchaicnumbers")];
+    char uniname2ctype_pool_str1373[sizeof("olditalic")];
+    char uniname2ctype_pool_str1374[sizeof("tibetan")];
+    char uniname2ctype_pool_str1375[sizeof("sundanese")];
+    char uniname2ctype_pool_str1377[sizeof("intaiviet")];
+    char uniname2ctype_pool_str1379[sizeof("incb=linker")];
+    char uniname2ctype_pool_str1385[sizeof("siddham")];
+    char uniname2ctype_pool_str1386[sizeof("sterm")];
+    char uniname2ctype_pool_str1398[sizeof("inenclosedalphanumerics")];
+    char uniname2ctype_pool_str1404[sizeof("cntrl")];
+    char uniname2ctype_pool_str1405[sizeof("taiviet")];
+    char uniname2ctype_pool_str1407[sizeof("inscriptionalparthian")];
+    char uniname2ctype_pool_str1409[sizeof("taile")];
+    char uniname2ctype_pool_str1411[sizeof("connectorpunctuation")];
+    char uniname2ctype_pool_str1418[sizeof("lydi")];
+    char uniname2ctype_pool_str1428[sizeof("maka")];
+    char uniname2ctype_pool_str1433[sizeof("incountingrodnumerals")];
+    char uniname2ctype_pool_str1444[sizeof("inbyzantinemusicalsymbols")];
+    char uniname2ctype_pool_str1450[sizeof("uideo")];
+    char uniname2ctype_pool_str1455[sizeof("unassigned")];
+    char uniname2ctype_pool_str1459[sizeof("lydian")];
+    char uniname2ctype_pool_str1464[sizeof("inkanbun")];
+    char uniname2ctype_pool_str1469[sizeof("inkannada")];
+    char uniname2ctype_pool_str1470[sizeof("incombiningdiacriticalmarksextended")];
+    char uniname2ctype_pool_str1473[sizeof("kaithi")];
+    char uniname2ctype_pool_str1478[sizeof("runic")];
+    char uniname2ctype_pool_str1480[sizeof("inkhojki")];
+    char uniname2ctype_pool_str1481[sizeof("inpalmyrene")];
+    char uniname2ctype_pool_str1482[sizeof("khitansmallscript")];
+    char uniname2ctype_pool_str1485[sizeof("inenclosedalphanumericsupplement")];
+    char uniname2ctype_pool_str1491[sizeof("indevanagari")];
+    char uniname2ctype_pool_str1501[sizeof("invedicextensions")];
+    char uniname2ctype_pool_str1503[sizeof("sund")];
+    char uniname2ctype_pool_str1520[sizeof("kawi")];
+    char uniname2ctype_pool_str1524[sizeof("inearlydynasticcuneiform")];
+    char uniname2ctype_pool_str1531[sizeof("inkaithi")];
+    char uniname2ctype_pool_str1542[sizeof("cwcm")];
+    char uniname2ctype_pool_str1552[sizeof("inancientgreekmusicalnotation")];
+    char uniname2ctype_pool_str1554[sizeof("inlepcha")];
+    char uniname2ctype_pool_str1555[sizeof("diak")];
+    char uniname2ctype_pool_str1556[sizeof("inancientgreeknumbers")];
+    char uniname2ctype_pool_str1558[sizeof("bhks")];
+    char uniname2ctype_pool_str1559[sizeof("sora")];
+    char uniname2ctype_pool_str1566[sizeof("cwt")];
+    char uniname2ctype_pool_str1567[sizeof("inkhmersymbols")];
+    char uniname2ctype_pool_str1572[sizeof("inbatak")];
+    char uniname2ctype_pool_str1574[sizeof("inmahjongtiles")];
+    char uniname2ctype_pool_str1579[sizeof("inkatakana")];
+    char uniname2ctype_pool_str1582[sizeof("caucasianalbanian")];
+    char uniname2ctype_pool_str1594[sizeof("bhaiksuki")];
+    char uniname2ctype_pool_str1602[sizeof("incaucasianalbanian")];
+    char uniname2ctype_pool_str1612[sizeof("gara")];
+    char uniname2ctype_pool_str1622[sizeof("inlowsurrogates")];
+    char uniname2ctype_pool_str1631[sizeof("indevanagariextendeda")];
+    char uniname2ctype_pool_str1641[sizeof("glagolitic")];
+    char uniname2ctype_pool_str1643[sizeof("inchakma")];
+    char uniname2ctype_pool_str1649[sizeof("induployan")];
+    char uniname2ctype_pool_str1652[sizeof("insharadasupplement")];
+    char uniname2ctype_pool_str1653[sizeof("incjkstrokes")];
+    char uniname2ctype_pool_str1655[sizeof("batk")];
+    char uniname2ctype_pool_str1673[sizeof("inhiragana")];
+    char uniname2ctype_pool_str1676[sizeof("cakm")];
+    char uniname2ctype_pool_str1678[sizeof("imperialaramaic")];
+    char uniname2ctype_pool_str1681[sizeof("inlatin1supplement")];
+    char uniname2ctype_pool_str1683[sizeof("multani")];
+    char uniname2ctype_pool_str1684[sizeof("inscriptionalpahlavi")];
+    char uniname2ctype_pool_str1693[sizeof("incyprominoan")];
+    char uniname2ctype_pool_str1698[sizeof("emoji")];
+    char uniname2ctype_pool_str1707[sizeof("taml")];
+    char uniname2ctype_pool_str1712[sizeof("marchen")];
+    char uniname2ctype_pool_str1713[sizeof("inwarangciti")];
+    char uniname2ctype_pool_str1723[sizeof("inhatran")];
+    char uniname2ctype_pool_str1726[sizeof("inmendekikakui")];
+    char uniname2ctype_pool_str1728[sizeof("injurchenradicals")];
+    char uniname2ctype_pool_str1729[sizeof("insyriacsupplement")];
+    char uniname2ctype_pool_str1731[sizeof("gonm")];
+    char uniname2ctype_pool_str1736[sizeof("inalchemicalsymbols")];
+    char uniname2ctype_pool_str1737[sizeof("elba")];
+    char uniname2ctype_pool_str1739[sizeof("mult")];
+    char uniname2ctype_pool_str1742[sizeof("sylo")];
+    char uniname2ctype_pool_str1743[sizeof("intirhuta")];
+    char uniname2ctype_pool_str1750[sizeof("ogam")];
+    char uniname2ctype_pool_str1751[sizeof("inmeeteimayek")];
+    char uniname2ctype_pool_str1753[sizeof("bopo")];
+    char uniname2ctype_pool_str1754[sizeof("ital")];
+    char uniname2ctype_pool_str1756[sizeof("casedletter")];
+    char uniname2ctype_pool_str1760[sizeof("oldnortharabian")];
+    char uniname2ctype_pool_str1761[sizeof("inlimbu")];
+    char uniname2ctype_pool_str1763[sizeof("canadianaboriginal")];
+    char uniname2ctype_pool_str1765[sizeof("bopomofo")];
+    char uniname2ctype_pool_str1766[sizeof("inkanaextendedb")];
+    char uniname2ctype_pool_str1768[sizeof("elbasan")];
+    char uniname2ctype_pool_str1770[sizeof("inkanaextendeda")];
+    char uniname2ctype_pool_str1772[sizeof("inkanasupplement")];
+    char uniname2ctype_pool_str1778[sizeof("inimperialaramaic")];
+    char uniname2ctype_pool_str1783[sizeof("wara")];
+    char uniname2ctype_pool_str1784[sizeof("mymr")];
+    char uniname2ctype_pool_str1787[sizeof("runr")];
+    char uniname2ctype_pool_str1793[sizeof("insmallformvariants")];
+    char uniname2ctype_pool_str1794[sizeof("me")];
+    char uniname2ctype_pool_str1796[sizeof("incjkcompatibilityforms")];
+    char uniname2ctype_pool_str1801[sizeof("incjkcompatibilityideographs")];
+    char uniname2ctype_pool_str1804[sizeof("khmer")];
+    char uniname2ctype_pool_str1805[sizeof("inmathematicalalphanumericsymbols")];
+    char uniname2ctype_pool_str1808[sizeof("tale")];
+    char uniname2ctype_pool_str1818[sizeof("insuperscriptsandsubscripts")];
+    char uniname2ctype_pool_str1821[sizeof("hmng")];
+    char uniname2ctype_pool_str1832[sizeof("nagm")];
+    char uniname2ctype_pool_str1835[sizeof("insupplementalmathematicaloperators")];
+    char uniname2ctype_pool_str1836[sizeof("hang")];
+    char uniname2ctype_pool_str1839[sizeof("oldpersian")];
+    char uniname2ctype_pool_str1841[sizeof("myanmar")];
+    char uniname2ctype_pool_str1852[sizeof("mlym")];
+    char uniname2ctype_pool_str1854[sizeof("sylotinagri")];
+    char uniname2ctype_pool_str1857[sizeof("olonal")];
+    char uniname2ctype_pool_str1867[sizeof("intulutigalari")];
+    char uniname2ctype_pool_str1871[sizeof("cherokee")];
+    char uniname2ctype_pool_str1877[sizeof("inbamumsupplement")];
+    char uniname2ctype_pool_str1878[sizeof("inenclosedideographicsupplement")];
+    char uniname2ctype_pool_str1879[sizeof("indevanagariextended")];
+    char uniname2ctype_pool_str1882[sizeof("inmongolian")];
+    char uniname2ctype_pool_str1883[sizeof("innagmundari")];
+    char uniname2ctype_pool_str1887[sizeof("insunuwar")];
+    char uniname2ctype_pool_str1889[sizeof("incjkcompatibilityideographssupplement")];
+    char uniname2ctype_pool_str1890[sizeof("aghb")];
+    char uniname2ctype_pool_str1892[sizeof("inbengali")];
+    char uniname2ctype_pool_str1897[sizeof("khojki")];
+    char uniname2ctype_pool_str1898[sizeof("inherited")];
+    char uniname2ctype_pool_str1908[sizeof("insoyombo")];
+    char uniname2ctype_pool_str1916[sizeof("inoriya")];
+    char uniname2ctype_pool_str1919[sizeof("ingrantha")];
+    char uniname2ctype_pool_str1924[sizeof("saur")];
+    char uniname2ctype_pool_str1932[sizeof("ingunjalagondi")];
+    char uniname2ctype_pool_str1936[sizeof("insaurashtra")];
+    char uniname2ctype_pool_str1939[sizeof("ingujarati")];
+    char uniname2ctype_pool_str1940[sizeof("inverticalforms")];
+    char uniname2ctype_pool_str1948[sizeof("kiratrai")];
+    char uniname2ctype_pool_str1949[sizeof("emojimodifierbase")];
+    char uniname2ctype_pool_str1962[sizeof("copt")];
+    char uniname2ctype_pool_str1965[sizeof("emod")];
+    char uniname2ctype_pool_str1969[sizeof("innoblock")];
+    char uniname2ctype_pool_str1972[sizeof("mend")];
+    char uniname2ctype_pool_str1978[sizeof("sk")];
+    char uniname2ctype_pool_str1987[sizeof("intaiyo")];
+    char uniname2ctype_pool_str1989[sizeof("intangsa")];
+    char uniname2ctype_pool_str1991[sizeof("inosage")];
+    char uniname2ctype_pool_str1992[sizeof("intags")];
+    char uniname2ctype_pool_str1993[sizeof("inbuginese")];
+    char uniname2ctype_pool_str1994[sizeof("oldpermic")];
+    char uniname2ctype_pool_str1996[sizeof("inzanabazarsquare")];
+    char uniname2ctype_pool_str2003[sizeof("inphoneticextensions")];
+    char uniname2ctype_pool_str2006[sizeof("intagbanwa")];
+    char uniname2ctype_pool_str2007[sizeof("sgnw")];
+    char uniname2ctype_pool_str2008[sizeof("inyijinghexagramsymbols")];
+    char uniname2ctype_pool_str2019[sizeof("grantha")];
+    char uniname2ctype_pool_str2021[sizeof("ingeometricshapes")];
+    char uniname2ctype_pool_str2023[sizeof("inalphabeticpresentationforms")];
+    char uniname2ctype_pool_str2027[sizeof("ingeneralpunctuation")];
+    char uniname2ctype_pool_str2031[sizeof("syrc")];
+    char uniname2ctype_pool_str2034[sizeof("invariationselectors")];
+    char uniname2ctype_pool_str2039[sizeof("mark")];
+    char uniname2ctype_pool_str2041[sizeof("inaegeannumbers")];
+    char uniname2ctype_pool_str2049[sizeof("vith")];
+    char uniname2ctype_pool_str2050[sizeof("wancho")];
+    char uniname2ctype_pool_str2051[sizeof("inugaritic")];
+    char uniname2ctype_pool_str2053[sizeof("hyphen")];
+    char uniname2ctype_pool_str2056[sizeof("toto")];
+    char uniname2ctype_pool_str2060[sizeof("intangut")];
+    char uniname2ctype_pool_str2061[sizeof("katakana")];
+    char uniname2ctype_pool_str2064[sizeof("inlisusupplement")];
+    char uniname2ctype_pool_str2073[sizeof("emojicomponent")];
+    char uniname2ctype_pool_str2075[sizeof("inmathematicaloperators")];
+    char uniname2ctype_pool_str2088[sizeof("ebase")];
+    char uniname2ctype_pool_str2089[sizeof("makasar")];
+    char uniname2ctype_pool_str2091[sizeof("inphoneticextensionssupplement")];
+    char uniname2ctype_pool_str2096[sizeof("inkiratrai")];
+    char uniname2ctype_pool_str2098[sizeof("inmakasar")];
+    char uniname2ctype_pool_str2102[sizeof("inkharoshthi")];
+    char uniname2ctype_pool_str2112[sizeof("graphemeclusterbreak=zwj")];
+    char uniname2ctype_pool_str2122[sizeof("invariationselectorssupplement")];
+    char uniname2ctype_pool_str2138[sizeof("inolduyghur")];
+    char uniname2ctype_pool_str2142[sizeof("inprivateusearea")];
+    char uniname2ctype_pool_str2143[sizeof("idsunaryoperator")];
+    char uniname2ctype_pool_str2144[sizeof("xdigit")];
+    char uniname2ctype_pool_str2148[sizeof("gothic")];
+    char uniname2ctype_pool_str2149[sizeof("taitham")];
+    char uniname2ctype_pool_str2150[sizeof("inhanunoo")];
+    char uniname2ctype_pool_str2153[sizeof("hluw")];
+    char uniname2ctype_pool_str2156[sizeof("digit")];
+    char uniname2ctype_pool_str2158[sizeof("graphemeclusterbreak=t")];
+    char uniname2ctype_pool_str2160[sizeof("graphemeclusterbreak=lvt")];
+    char uniname2ctype_pool_str2161[sizeof("insogdian")];
+    char uniname2ctype_pool_str2162[sizeof("indingbats")];
+    char uniname2ctype_pool_str2164[sizeof("intakri")];
+    char uniname2ctype_pool_str2165[sizeof("inelymaic")];
+    char uniname2ctype_pool_str2167[sizeof("innushu")];
+    char uniname2ctype_pool_str2176[sizeof("xids")];
+    char uniname2ctype_pool_str2177[sizeof("inkhmer")];
+    char uniname2ctype_pool_str2184[sizeof("nshu")];
+    char uniname2ctype_pool_str2189[sizeof("insuttonsignwriting")];
+    char uniname2ctype_pool_str2190[sizeof("olower")];
+    char uniname2ctype_pool_str2198[sizeof("coptic")];
+    char uniname2ctype_pool_str2200[sizeof("invithkuqi")];
+    char uniname2ctype_pool_str2220[sizeof("tamil")];
+    char uniname2ctype_pool_str2222[sizeof("cyprominoan")];
+    char uniname2ctype_pool_str2223[sizeof("graphemebase")];
+    char uniname2ctype_pool_str2224[sizeof("syriac")];
+    char uniname2ctype_pool_str2225[sizeof("dashpunctuation")];
+    char uniname2ctype_pool_str2226[sizeof("hangul")];
+    char uniname2ctype_pool_str2230[sizeof("assigned")];
+    char uniname2ctype_pool_str2234[sizeof("control")];
+    char uniname2ctype_pool_str2244[sizeof("incyrillicsupplement")];
+    char uniname2ctype_pool_str2263[sizeof("symbol")];
+    char uniname2ctype_pool_str2264[sizeof("zzzz")];
+    char uniname2ctype_pool_str2266[sizeof("incyrillicextendedb")];
+    char uniname2ctype_pool_str2267[sizeof("idcompatmathcontinue")];
+    char uniname2ctype_pool_str2270[sizeof("incyrillicextendeda")];
+    char uniname2ctype_pool_str2272[sizeof("oldhungarian")];
+    char uniname2ctype_pool_str2279[sizeof("bassavah")];
+    char uniname2ctype_pool_str2280[sizeof("xidcontinue")];
+    char uniname2ctype_pool_str2283[sizeof("oldsoutharabian")];
+    char uniname2ctype_pool_str2285[sizeof("ingeometricshapesextended")];
+    char uniname2ctype_pool_str2287[sizeof("lu")];
+    char uniname2ctype_pool_str2292[sizeof("wcho")];
+    char uniname2ctype_pool_str2305[sizeof("cypriot")];
+    char uniname2ctype_pool_str2307[sizeof("oalpha")];
+    char uniname2ctype_pool_str2317[sizeof("seal")];
+    char uniname2ctype_pool_str2320[sizeof("xidc")];
+    char uniname2ctype_pool_str2326[sizeof("inpsalterpahlavi")];
+    char uniname2ctype_pool_str2327[sizeof("mero")];
+    char uniname2ctype_pool_str2332[sizeof("titlecaseletter")];
+    char uniname2ctype_pool_str2333[sizeof("olck")];
+    char uniname2ctype_pool_str2338[sizeof("ugaritic")];
+    char uniname2ctype_pool_str2341[sizeof("graphemeclusterbreak=extend")];
+    char uniname2ctype_pool_str2342[sizeof("graphemeclusterbreak=prepend")];
+    char uniname2ctype_pool_str2344[sizeof("olchiki")];
+    char uniname2ctype_pool_str2345[sizeof("hebr")];
+    char uniname2ctype_pool_str2348[sizeof("incherokeesupplement")];
+    char uniname2ctype_pool_str2363[sizeof("ingreekextended")];
+    char uniname2ctype_pool_str2366[sizeof("idstrinaryoperator")];
+    char uniname2ctype_pool_str2367[sizeof("wspace")];
+    char uniname2ctype_pool_str2383[sizeof("xidstart")];
+    char uniname2ctype_pool_str2388[sizeof("sunu")];
+    char uniname2ctype_pool_str2391[sizeof("limbu")];
+    char uniname2ctype_pool_str2393[sizeof("graphemeextend")];
+    char uniname2ctype_pool_str2394[sizeof("cwl")];
+    char uniname2ctype_pool_str2398[sizeof("bengali")];
+    char uniname2ctype_pool_str2403[sizeof("tavt")];
+    char uniname2ctype_pool_str2407[sizeof("incyrillicextendedc")];
+    char uniname2ctype_pool_str2408[sizeof("inkawi")];
+    char uniname2ctype_pool_str2409[sizeof("ingreekandcoptic")];
+    char uniname2ctype_pool_str2412[sizeof("malayalam")];
+    char uniname2ctype_pool_str2418[sizeof("grek")];
+    char uniname2ctype_pool_str2433[sizeof("inznamennymusicalnotation")];
+    char uniname2ctype_pool_str2435[sizeof("insupplementalarrowsb")];
+    char uniname2ctype_pool_str2436[sizeof("inornamentaldingbats")];
+    char uniname2ctype_pool_str2439[sizeof("insupplementalarrowsa")];
+    char uniname2ctype_pool_str2447[sizeof("incjksymbolsandpunctuation")];
+    char uniname2ctype_pool_str2455[sizeof("emojimodifier")];
+    char uniname2ctype_pool_str2458[sizeof("inshorthandformatcontrols")];
+    char uniname2ctype_pool_str2470[sizeof("inethiopicsupplement")];
+    char uniname2ctype_pool_str2478[sizeof("nchar")];
+    char uniname2ctype_pool_str2481[sizeof("buhd")];
+    char uniname2ctype_pool_str2489[sizeof("tols")];
+    char uniname2ctype_pool_str2490[sizeof("merc")];
+    char uniname2ctype_pool_str2492[sizeof("inethiopicextendedb")];
+    char uniname2ctype_pool_str2493[sizeof("divesakuru")];
+    char uniname2ctype_pool_str2495[sizeof("joinc")];
+    char uniname2ctype_pool_str2496[sizeof("inethiopicextendeda")];
+    char uniname2ctype_pool_str2497[sizeof("mathsymbol")];
+    char uniname2ctype_pool_str2505[sizeof("ingeorgian")];
+    char uniname2ctype_pool_str2507[sizeof("ingurmukhi")];
+    char uniname2ctype_pool_str2514[sizeof("inmongoliansupplement")];
+    char uniname2ctype_pool_str2515[sizeof("number")];
+    char uniname2ctype_pool_str2519[sizeof("incyrillicextendedd")];
+    char uniname2ctype_pool_str2528[sizeof("inbopomofoextended")];
+    char uniname2ctype_pool_str2533[sizeof("dupl")];
+    char uniname2ctype_pool_str2537[sizeof("java")];
+    char uniname2ctype_pool_str2539[sizeof("inmeroitichieroglyphs")];
+    char uniname2ctype_pool_str2551[sizeof("hiragana")];
+    char uniname2ctype_pool_str2554[sizeof("insorasompeng")];
+    char uniname2ctype_pool_str2555[sizeof("tangut")];
+    char uniname2ctype_pool_str2557[sizeof("cyrl")];
+    char uniname2ctype_pool_str2563[sizeof("takri")];
+    char uniname2ctype_pool_str2567[sizeof("meroiticcursive")];
+    char uniname2ctype_pool_str2571[sizeof("inrejang")];
+    char uniname2ctype_pool_str2572[sizeof("graphemeclusterbreak=l")];
+    char uniname2ctype_pool_str2576[sizeof("insupplementalarrowsc")];
+    char uniname2ctype_pool_str2578[sizeof("graphemeclusterbreak=control")];
+    char uniname2ctype_pool_str2584[sizeof("inmayannumerals")];
+    char uniname2ctype_pool_str2590[sizeof("insymbolsforlegacycomputing")];
+    char uniname2ctype_pool_str2594[sizeof("inyiradicals")];
+    char uniname2ctype_pool_str2598[sizeof("insupplementaryprivateuseareab")];
+    char uniname2ctype_pool_str2601[sizeof("kthi")];
+    char uniname2ctype_pool_str2602[sizeof("insupplementaryprivateuseareaa")];
+    char uniname2ctype_pool_str2604[sizeof("gunjalagondi")];
+    char uniname2ctype_pool_str2605[sizeof("emojipresentation")];
+    char uniname2ctype_pool_str2608[sizeof("inkatakanaphoneticextensions")];
+    char uniname2ctype_pool_str2609[sizeof("mong")];
+    char uniname2ctype_pool_str2613[sizeof("noncharactercodepoint")];
+    char uniname2ctype_pool_str2617[sizeof("inhebrew")];
+    char uniname2ctype_pool_str2641[sizeof("phoenician")];
+    char uniname2ctype_pool_str2643[sizeof("lepc")];
+    char uniname2ctype_pool_str2651[sizeof("ogham")];
+    char uniname2ctype_pool_str2655[sizeof("deseret")];
+    char uniname2ctype_pool_str2662[sizeof("pi")];
+    char uniname2ctype_pool_str2669[sizeof("orya")];
+    char uniname2ctype_pool_str2672[sizeof("omath")];
+    char uniname2ctype_pool_str2680[sizeof("changeswhencasemapped")];
+    char uniname2ctype_pool_str2685[sizeof("newa")];
+    char uniname2ctype_pool_str2692[sizeof("sogo")];
+    char uniname2ctype_pool_str2694[sizeof("khudawadi")];
+    char uniname2ctype_pool_str2695[sizeof("lowercase")];
+    char uniname2ctype_pool_str2696[sizeof("currencysymbol")];
+    char uniname2ctype_pool_str2699[sizeof("graphemeclusterbreak=cr")];
+    char uniname2ctype_pool_str2703[sizeof("inphagspa")];
+    char uniname2ctype_pool_str2706[sizeof("ugar")];
+    char uniname2ctype_pool_str2714[sizeof("graphemeclusterbreak=regionalindicator")];
+    char uniname2ctype_pool_str2715[sizeof("changeswhentitlecased")];
+    char uniname2ctype_pool_str2721[sizeof("soyo")];
+    char uniname2ctype_pool_str2726[sizeof("ps")];
+    char uniname2ctype_pool_str2729[sizeof("gujr")];
+    char uniname2ctype_pool_str2730[sizeof("beriaerfe")];
+    char uniname2ctype_pool_str2732[sizeof("prti")];
+    char uniname2ctype_pool_str2733[sizeof("sogdian")];
+    char uniname2ctype_pool_str2734[sizeof("goth")];
+    char uniname2ctype_pool_str2738[sizeof("javanese")];
+    char uniname2ctype_pool_str2741[sizeof("decimalnumber")];
+    char uniname2ctype_pool_str2744[sizeof("inethiopicextended")];
+    char uniname2ctype_pool_str2753[sizeof("caseignorable")];
+    char uniname2ctype_pool_str2754[sizeof("soyombo")];
+    char uniname2ctype_pool_str2755[sizeof("glag")];
+    char uniname2ctype_pool_str2756[sizeof("dogra")];
+    char uniname2ctype_pool_str2758[sizeof("buhid")];
+    char uniname2ctype_pool_str2759[sizeof("intifinagh")];
+    char uniname2ctype_pool_str2764[sizeof("gujarati")];
+    char uniname2ctype_pool_str2765[sizeof("osmanya")];
+    char uniname2ctype_pool_str2772[sizeof("patws")];
+    char uniname2ctype_pool_str2773[sizeof("tirh")];
+    char uniname2ctype_pool_str2786[sizeof("inkhitansmallscript")];
+    char uniname2ctype_pool_str2790[sizeof("inhanguljamo")];
+    char uniname2ctype_pool_str2792[sizeof("intangutcomponents")];
+    char uniname2ctype_pool_str2794[sizeof("idcompatmathstart")];
+    char uniname2ctype_pool_str2795[sizeof("inbengalisupplement")];
+    char uniname2ctype_pool_str2796[sizeof("indogra")];
+    char uniname2ctype_pool_str2799[sizeof("osge")];
+    char uniname2ctype_pool_str2801[sizeof("word")];
+    char uniname2ctype_pool_str2802[sizeof("newtailue")];
+    char uniname2ctype_pool_str2812[sizeof("graph")];
+    char uniname2ctype_pool_str2814[sizeof("protocuneiform")];
+    char uniname2ctype_pool_str2831[sizeof("print")];
+    char uniname2ctype_pool_str2850[sizeof("joincontrol")];
+    char uniname2ctype_pool_str2861[sizeof("talu")];
+    char uniname2ctype_pool_str2869[sizeof("inkhudawadi")];
+    char uniname2ctype_pool_str2871[sizeof("todr")];
+    char uniname2ctype_pool_str2872[sizeof("sunuwar")];
+    char uniname2ctype_pool_str2873[sizeof("privateuse")];
+    char uniname2ctype_pool_str2876[sizeof("ideographic")];
+    char uniname2ctype_pool_str2880[sizeof("intangutcomponentssupplement")];
+    char uniname2ctype_pool_str2881[sizeof("todhri")];
+    char uniname2ctype_pool_str2891[sizeof("oldsogdian")];
+    char uniname2ctype_pool_str2899[sizeof("pcm")];
+    char uniname2ctype_pool_str2901[sizeof("cpmn")];
+    char uniname2ctype_pool_str2911[sizeof("inlisu")];
+    char uniname2ctype_pool_str2912[sizeof("tulutigalari")];
+    char uniname2ctype_pool_str2929[sizeof("inhanguljamoextendedb")];
+    char uniname2ctype_pool_str2930[sizeof("hung")];
+    char uniname2ctype_pool_str2931[sizeof("variationselector")];
+    char uniname2ctype_pool_str2932[sizeof("deva")];
+    char uniname2ctype_pool_str2933[sizeof("inhanguljamoextendeda")];
+    char uniname2ctype_pool_str2935[sizeof("blank")];
+    char uniname2ctype_pool_str2945[sizeof("sentenceterminal")];
+    char uniname2ctype_pool_str2947[sizeof("insupplementalpunctuation")];
+    char uniname2ctype_pool_str2950[sizeof("devanagari")];
+    char uniname2ctype_pool_str2952[sizeof("space")];
+    char uniname2ctype_pool_str2967[sizeof("sogd")];
+    char uniname2ctype_pool_str2970[sizeof("intangutsupplement")];
+    char uniname2ctype_pool_str2982[sizeof("psalterpahlavi")];
+    char uniname2ctype_pool_str2983[sizeof("inunifiedcanadianaboriginalsyllabics")];
+    char uniname2ctype_pool_str2991[sizeof("intelugu")];
+    char uniname2ctype_pool_str2992[sizeof("pd")];
+    char uniname2ctype_pool_str2993[sizeof("tang")];
+    char uniname2ctype_pool_str2999[sizeof("inunifiedcanadianaboriginalsyllabicsextendeda")];
+    char uniname2ctype_pool_str3003[sizeof("inindicsiyaqnumbers")];
+    char uniname2ctype_pool_str3004[sizeof("nagmundari")];
+    char uniname2ctype_pool_str3008[sizeof("tagb")];
+    char uniname2ctype_pool_str3015[sizeof("tayo")];
+    char uniname2ctype_pool_str3020[sizeof("inyezidi")];
+    char uniname2ctype_pool_str3022[sizeof("batak")];
+    char uniname2ctype_pool_str3027[sizeof("nonspacingmark")];
+    char uniname2ctype_pool_str3038[sizeof("ingothic")];
+    char uniname2ctype_pool_str3047[sizeof("oldturkic")];
+    char uniname2ctype_pool_str3048[sizeof("pc")];
+    char uniname2ctype_pool_str3051[sizeof("tagbanwa")];
+    char uniname2ctype_pool_str3055[sizeof("incjkunifiedideographsextensioni")];
+    char uniname2ctype_pool_str3057[sizeof("lower")];
+    char uniname2ctype_pool_str3061[sizeof("incjkunifiedideographs")];
+    char uniname2ctype_pool_str3062[sizeof("inlinearbsyllabary")];
+    char uniname2ctype_pool_str3074[sizeof("incjkunifiedideographsextensionb")];
+    char uniname2ctype_pool_str3078[sizeof("incjkunifiedideographsextensiona")];
+    char uniname2ctype_pool_str3086[sizeof("bugi")];
+    char uniname2ctype_pool_str3097[sizeof("cuneiform")];
+    char uniname2ctype_pool_str3100[sizeof("inmeroiticcursive")];
+    char uniname2ctype_pool_str3101[sizeof("incjkunifiedideographsextensionj")];
+    char uniname2ctype_pool_str3102[sizeof("orkh")];
+    char uniname2ctype_pool_str3104[sizeof("combiningmark")];
+    char uniname2ctype_pool_str3129[sizeof("softdotted")];
+    char uniname2ctype_pool_str3130[sizeof("phli")];
+    char uniname2ctype_pool_str3134[sizeof("deprecated")];
+    char uniname2ctype_pool_str3142[sizeof("tirhuta")];
+    char uniname2ctype_pool_str3152[sizeof("palm")];
+    char uniname2ctype_pool_str3159[sizeof("incjkunifiedideographsextensione")];
+    char uniname2ctype_pool_str3171[sizeof("letter")];
+    char uniname2ctype_pool_str3177[sizeof("graphemeclusterbreak=v")];
+    char uniname2ctype_pool_str3178[sizeof("graphemeclusterbreak=lv")];
+    char uniname2ctype_pool_str3179[sizeof("inottomansiyaqnumbers")];
+    char uniname2ctype_pool_str3186[sizeof("mendekikakui")];
+    char uniname2ctype_pool_str3192[sizeof("takr")];
+    char uniname2ctype_pool_str3195[sizeof("rjng")];
+    char uniname2ctype_pool_str3211[sizeof("cwcf")];
+    char uniname2ctype_pool_str3215[sizeof("incjkunifiedideographsextensionc")];
+    char uniname2ctype_pool_str3218[sizeof("finalpunctuation")];
+    char uniname2ctype_pool_str3237[sizeof("cyrillic")];
+    char uniname2ctype_pool_str3239[sizeof("geor")];
+    char uniname2ctype_pool_str3247[sizeof("inunifiedcanadianaboriginalsyllabicsextended")];
+    char uniname2ctype_pool_str3281[sizeof("meeteimayek")];
+    char uniname2ctype_pool_str3282[sizeof("inkangxiradicals")];
+    char uniname2ctype_pool_str3283[sizeof("inkayahli")];
+    char uniname2ctype_pool_str3289[sizeof("jurc")];
+    char uniname2ctype_pool_str3305[sizeof("modifiersymbol")];
+    char uniname2ctype_pool_str3310[sizeof("buginese")];
+    char uniname2ctype_pool_str3327[sizeof("incjkunifiedideographsextensiond")];
+    char uniname2ctype_pool_str3329[sizeof("lowercaseletter")];
+    char uniname2ctype_pool_str3339[sizeof("dogr")];
+    char uniname2ctype_pool_str3340[sizeof("inpaucinhau")];
+    char uniname2ctype_pool_str3357[sizeof("sorasompeng")];
+    char uniname2ctype_pool_str3368[sizeof("inplayingcards")];
+    char uniname2ctype_pool_str3371[sizeof("dep")];
+    char uniname2ctype_pool_str3399[sizeof("p")];
+    char uniname2ctype_pool_str3401[sizeof("po")];
+    char uniname2ctype_pool_str3403[sizeof("zp")];
+    char uniname2ctype_pool_str3410[sizeof("qmark")];
+    char uniname2ctype_pool_str3433[sizeof("inhangulsyllables")];
+    char uniname2ctype_pool_str3436[sizeof("graphemeclusterbreak=spacingmark")];
+    char uniname2ctype_pool_str3455[sizeof("lepcha")];
+    char uniname2ctype_pool_str3456[sizeof("format")];
+    char uniname2ctype_pool_str3465[sizeof("nushu")];
+    char uniname2ctype_pool_str3477[sizeof("unknown")];
+    char uniname2ctype_pool_str3483[sizeof("phagspa")];
+    char uniname2ctype_pool_str3486[sizeof("term")];
+    char uniname2ctype_pool_str3506[sizeof("modifierletter")];
+    char uniname2ctype_pool_str3520[sizeof("elym")];
+    char uniname2ctype_pool_str3521[sizeof("gong")];
+    char uniname2ctype_pool_str3531[sizeof("plrd")];
+    char uniname2ctype_pool_str3533[sizeof("rohg")];
+    char uniname2ctype_pool_str3542[sizeof("ecomp")];
+    char uniname2ctype_pool_str3553[sizeof("hanifirohingya")];
+    char uniname2ctype_pool_str3562[sizeof("logicalorderexception")];
+    char uniname2ctype_pool_str3571[sizeof("warangciti")];
+    char uniname2ctype_pool_str3597[sizeof("incjkcompatibility")];
+    char uniname2ctype_pool_str3608[sizeof("inpahawhhmong")];
+    char uniname2ctype_pool_str3609[sizeof("spaceseparator")];
+    char uniname2ctype_pool_str3617[sizeof("inhangulcompatibilityjamo")];
+    char uniname2ctype_pool_str3622[sizeof("cprt")];
+    char uniname2ctype_pool_str3634[sizeof("insupplementalsymbolsandpictographs")];
+    char uniname2ctype_pool_str3640[sizeof("medf")];
+    char uniname2ctype_pool_str3642[sizeof("otheridcontinue")];
+    char uniname2ctype_pool_str3643[sizeof("ogrext")];
+    char uniname2ctype_pool_str3644[sizeof("incjkradicalssupplement")];
+    char uniname2ctype_pool_str3649[sizeof("beng")];
+    char uniname2ctype_pool_str3659[sizeof("changeswhenlowercased")];
+    char uniname2ctype_pool_str3664[sizeof("vithkuqi")];
+    char uniname2ctype_pool_str3679[sizeof("any")];
+    char uniname2ctype_pool_str3682[sizeof("medefaidrin")];
+    char uniname2ctype_pool_str3692[sizeof("cwu")];
+    char uniname2ctype_pool_str3694[sizeof("ingurungkhema")];
+    char uniname2ctype_pool_str3701[sizeof("ext")];
+    char uniname2ctype_pool_str3711[sizeof("elymaic")];
+    char uniname2ctype_pool_str3713[sizeof("phnx")];
+    char uniname2ctype_pool_str3723[sizeof("otheridstart")];
+    char uniname2ctype_pool_str3737[sizeof("graphemeclusterbreak=lf")];
+    char uniname2ctype_pool_str3751[sizeof("cf")];
+    char uniname2ctype_pool_str3765[sizeof("ethi")];
+    char uniname2ctype_pool_str3768[sizeof("surrogate")];
+    char uniname2ctype_pool_str3771[sizeof("hebrew")];
+    char uniname2ctype_pool_str3776[sizeof("terminalpunctuation")];
+    char uniname2ctype_pool_str3779[sizeof("intagalog")];
+    char uniname2ctype_pool_str3785[sizeof("greek")];
+    char uniname2ctype_pool_str3804[sizeof("kayahli")];
+    char uniname2ctype_pool_str3815[sizeof("letternumber")];
+    char uniname2ctype_pool_str3825[sizeof("otheralphabetic")];
+    char uniname2ctype_pool_str3840[sizeof("guru")];
+    char uniname2ctype_pool_str3850[sizeof("tifinagh")];
+    char uniname2ctype_pool_str3860[sizeof("duployan")];
+    char uniname2ctype_pool_str3864[sizeof("inyisyllables")];
+    char uniname2ctype_pool_str3865[sizeof("hex")];
+    char uniname2ctype_pool_str3866[sizeof("incurrencysymbols")];
+    char uniname2ctype_pool_str3870[sizeof("patternwhitespace")];
+    char uniname2ctype_pool_str3873[sizeof("extpict")];
+    char uniname2ctype_pool_str3874[sizeof("ingeorgiansupplement")];
+    char uniname2ctype_pool_str3878[sizeof("separator")];
+    char uniname2ctype_pool_str3879[sizeof("enclosingmark")];
+    char uniname2ctype_pool_str3886[sizeof("indivesakuru")];
+    char uniname2ctype_pool_str3898[sizeof("quotationmark")];
+    char uniname2ctype_pool_str3918[sizeof("phlp")];
+    char uniname2ctype_pool_str3932[sizeof("punct")];
+    char uniname2ctype_pool_str3938[sizeof("yezi")];
+    char uniname2ctype_pool_str3940[sizeof("inhighprivateusesurrogates")];
+    char uniname2ctype_pool_str3958[sizeof("pauc")];
+    char uniname2ctype_pool_str3971[sizeof("incjkunifiedideographsextensionh")];
+    char uniname2ctype_pool_str4012[sizeof("inglagolitic")];
+    char uniname2ctype_pool_str4014[sizeof("otherdefaultignorablecodepoint")];
+    char uniname2ctype_pool_str4028[sizeof("incypriotsyllabary")];
+    char uniname2ctype_pool_str4041[sizeof("inlatinextendedf")];
+    char uniname2ctype_pool_str4054[sizeof("othersymbol")];
+    char uniname2ctype_pool_str4055[sizeof("pcun")];
+    char uniname2ctype_pool_str4091[sizeof("oupper")];
+    char uniname2ctype_pool_str4107[sizeof("inkaktoviknumerals")];
+    char uniname2ctype_pool_str4120[sizeof("spacingmark")];
+    char uniname2ctype_pool_str4148[sizeof("ingeorgianextended")];
+    char uniname2ctype_pool_str4154[sizeof("other")];
+    char uniname2ctype_pool_str4158[sizeof("berf")];
+    char uniname2ctype_pool_str4162[sizeof("regionalindicator")];
+    char uniname2ctype_pool_str4164[sizeof("jurchen")];
+    char uniname2ctype_pool_str4168[sizeof("othernumber")];
+    char uniname2ctype_pool_str4172[sizeof("otherlowercase")];
+    char uniname2ctype_pool_str4174[sizeof("modifiercombiningmark")];
+    char uniname2ctype_pool_str4177[sizeof("tutg")];
+    char uniname2ctype_pool_str4180[sizeof("xsux")];
+    char uniname2ctype_pool_str4193[sizeof("extendedpictographic")];
+    char uniname2ctype_pool_str4198[sizeof("grlink")];
+    char uniname2ctype_pool_str4220[sizeof("yezidi")];
+    char uniname2ctype_pool_str4231[sizeof("innyiakengpuachuehmong")];
+    char uniname2ctype_pool_str4283[sizeof("inlatinextendedg")];
+    char uniname2ctype_pool_str4284[sizeof("tolongsiki")];
+    char uniname2ctype_pool_str4308[sizeof("changeswhenuppercased")];
+    char uniname2ctype_pool_str4327[sizeof("gukh")];
+    char uniname2ctype_pool_str4346[sizeof("ingaray")];
+    char uniname2ctype_pool_str4348[sizeof("ougr")];
+    char uniname2ctype_pool_str4349[sizeof("changeswhencasefolded")];
+    char uniname2ctype_pool_str4358[sizeof("prependedconcatenationmark")];
+    char uniname2ctype_pool_str4362[sizeof("otherpunctuation")];
+    char uniname2ctype_pool_str4392[sizeof("pe")];
+    char uniname2ctype_pool_str4394[sizeof("tglg")];
+    char uniname2ctype_pool_str4395[sizeof("inhalfwidthandfullwidthforms")];
+    char uniname2ctype_pool_str4414[sizeof("georgian")];
+    char uniname2ctype_pool_str4438[sizeof("phag")];
+    char uniname2ctype_pool_str4447[sizeof("othermath")];
+    char uniname2ctype_pool_str4514[sizeof("telu")];
+    char uniname2ctype_pool_str4518[sizeof("gurungkhema")];
+    char uniname2ctype_pool_str4530[sizeof("extender")];
+    char uniname2ctype_pool_str4545[sizeof("xpeo")];
+    char uniname2ctype_pool_str4575[sizeof("patsyn")];
+    char uniname2ctype_pool_str4604[sizeof("patternsyntax")];
+    char uniname2ctype_pool_str4619[sizeof("inegyptianhieroglyphs")];
+    char uniname2ctype_pool_str4632[sizeof("inegyptianhieroglyphformatcontrols")];
+    char uniname2ctype_pool_str4635[sizeof("inegyptianhieroglyphsextendeda")];
+    char uniname2ctype_pool_str4672[sizeof("otherletter")];
+    char uniname2ctype_pool_str4678[sizeof("hexdigit")];
+    char uniname2ctype_pool_str4722[sizeof("ethiopic")];
+    char uniname2ctype_pool_str4727[sizeof("incjkunifiedideographsextensionf")];
+    char uniname2ctype_pool_str4739[sizeof("graphemelink")];
+    char uniname2ctype_pool_str4748[sizeof("inglagoliticsupplement")];
+    char uniname2ctype_pool_str4767[sizeof("tfng")];
+    char uniname2ctype_pool_str4786[sizeof("zyyy")];
+    char uniname2ctype_pool_str4821[sizeof("otheruppercase")];
+    char uniname2ctype_pool_str4848[sizeof("incjkunifiedideographsextensiong")];
+    char uniname2ctype_pool_str4887[sizeof("unifiedideograph")];
+    char uniname2ctype_pool_str4927[sizeof("meroitichieroglyphs")];
+    char uniname2ctype_pool_str4931[sizeof("perm")];
+    char uniname2ctype_pool_str4965[sizeof("epres")];
+    char uniname2ctype_pool_str4972[sizeof("paucinhau")];
+    char uniname2ctype_pool_str5009[sizeof("punctuation")];
+    char uniname2ctype_pool_str5047[sizeof("inboxdrawing")];
+    char uniname2ctype_pool_str5214[sizeof("gurmukhi")];
+    char uniname2ctype_pool_str5218[sizeof("egyp")];
+    char uniname2ctype_pool_str5238[sizeof("garay")];
+    char uniname2ctype_pool_str5298[sizeof("tagalog")];
+    char uniname2ctype_pool_str5345[sizeof("olduyghur")];
+    char uniname2ctype_pool_str5354[sizeof("rejang")];
+    char uniname2ctype_pool_str5368[sizeof("signwriting")];
+    char uniname2ctype_pool_str5434[sizeof("uppercase")];
+    char uniname2ctype_pool_str5507[sizeof("nyiakengpuachuehmong")];
+    char uniname2ctype_pool_str5541[sizeof("inhighsurrogates")];
+    char uniname2ctype_pool_str5580[sizeof("openpunctuation")];
+    char uniname2ctype_pool_str5637[sizeof("xposixpunct")];
+    char uniname2ctype_pool_str5708[sizeof("othergraphemeextend")];
+    char uniname2ctype_pool_str5722[sizeof("palmyrene")];
+    char uniname2ctype_pool_str5796[sizeof("upper")];
+    char uniname2ctype_pool_str6002[sizeof("defaultignorablecodepoint")];
+    char uniname2ctype_pool_str6068[sizeof("uppercaseletter")];
+    char uniname2ctype_pool_str6081[sizeof("pf")];
+    char uniname2ctype_pool_str7027[sizeof("egyptianhieroglyphs")];
+    char uniname2ctype_pool_str7248[sizeof("paragraphseparator")];
+    char uniname2ctype_pool_str7254[sizeof("pahawhhmong")];
+    char uniname2ctype_pool_str7474[sizeof("telugu")];
 #endif /* USE_UNICODE_PROPERTIES */
   };
 static const struct uniname2ctype_pool_t uniname2ctype_pool_contents =
@@ -46704,26 +47918,16 @@ static const struct uniname2ctype_pool_t uniname2ctype_pool_contents =
     "m",
     "mn",
     "lm",
-    "inmro",
-    "innko",
     "mro",
     "mroo",
-    "ri",
     "lao",
     "laoo",
     "ahom",
     "hano",
-    "miao",
     "hani",
-    "inmiao",
     "han",
     "mani",
-    "lina",
-    "inahom",
     "hanunoo",
-    "limb",
-    "linb",
-    "inmanichaean",
 #endif /* USE_UNICODE_PROPERTIES */
     "alnum",
 #ifndef USE_UNICODE_PROPERTIES
@@ -46732,951 +47936,974 @@ static const struct uniname2ctype_pool_t uniname2ctype_pool_contents =
 #else /* USE_UNICODE_PROPERTIES */
     "armi",
     "nandinagari",
-    "armn",
-    "lana",
     "zanb",
-    "inosmanya",
-    "insamaritan",
-    "inbhaiksuki",
+    "armn",
+    "inmro",
+    "innko",
+    "lana",
+    "ri",
     "armenian",
-    "sm",
-    "inmasaramgondi",
-    "s",
-    "innabataean",
-    "zs",
-    "inbasiclatin",
-    "innumberforms",
+    "miao",
+    "limb",
+    "linb",
+    "inmiao",
+    "lina",
     "arab",
-    "inmusicalsymbols",
+    "inmanichaean",
+    "inahom",
+    "sm",
+    "s",
+    "inbhaiksuki",
+    "inosmanya",
+    "zs",
+    "insamaritan",
+    "inbasiclatin",
+    "innabataean",
+    "innumberforms",
+    "inmasaramgondi",
     "latn",
-    "inthai",
+    "inmusicalsymbols",
     "latin",
-    "shavian",
-    "initialpunctuation",
-    "hatran",
     "di",
-    "inthaana",
-    "intoto",
+    "hatran",
+    "shavian",
     "nabataean",
-    "intaitham",
-    "inarabicpresentationformsa",
-    "inbraillepatterns",
-    "inarabicpresentationformsb",
+    "inthai",
     "ids",
-    "dia",
-    "inarmenian",
     "idsb",
-    "intransportandmapsymbols",
-    "inideographicsymbolsandpunctuation",
-    "inavestan",
-    "inipaextensions",
-    "inelbasan",
-    "inopticalcharacterrecognition",
-    "brai",
+    "inarmenian",
     "bamum",
-    "incham",
-    "inideographicdescriptioncharacters",
-    "brahmi",
-    "idst",
+    "initialpunctuation",
+    "dia",
+    "inideographicsymbolsandpunctuation",
+    "brai",
+    "inavestan",
+    "inarabicpresentationformsb",
+    "inelbasan",
+    "inarabicpresentationformsa",
+    "inipaextensions",
     "bass",
+    "brahmi",
+    "inmusicalsymbolssupplement",
+    "inthaana",
     "mandaic",
-    "inemoticons",
+    "inideographicdescriptioncharacters",
+    "inbraillepatterns",
+    "intoto",
+    "incham",
+    "intaitham",
+    "ideo",
+    "idst",
+    "intransportandmapsymbols",
     "incommonindicnumberforms",
-    "intibetan",
-    "inarabic",
-    "nbat",
     "cn",
-    "inancientsymbols",
-    "ci",
+    "inemoticons",
+    "nbat",
+    "intibetan",
 #endif /* USE_UNICODE_PROPERTIES */
     "ascii",
 #ifdef USE_UNICODE_PROPERTIES
+    "inarabic",
     "mcm",
-    "ideo",
-    "inmodi",
-    "vai",
-    "vaii",
-    "cham",
-    "inmyanmarextendeda",
+    "inancientsymbols",
     "nand",
-    "inmyanmarextendedb",
+    "inopticalcharacterrecognition",
+    "cham",
     "mand",
     "cans",
-    "inoldsogdian",
+    "ci",
+    "inmyanmarextendedb",
+    "inmyanmarextendeda",
     "chorasmian",
-    "innewa",
-    "chakma",
+    "inmodi",
     "incuneiform",
-    "vs",
-    "cs",
-    "sind",
-    "shaw",
     "inspecials",
+    "chakma",
+    "inoldsogdian",
     "inchesssymbols",
-    "avst",
     "inblockelements",
     "nd",
-    "sharada",
-    "inmiscellaneoussymbols",
-    "inmiscellaneousmathematicalsymbolsa",
-    "sidt",
-    "inmiscellaneousmathematicalsymbolsb",
-    "inmiscellaneoussymbolsandarrows",
+    "cs",
     "arabic",
+    "inmiscellaneoussymbols",
+    "inmiscellaneousmathematicalsymbolsb",
+    "inmiscellaneousmathematicalsymbolsa",
+    "inmiscellaneoussymbolsandarrows",
     "inmiscellaneoussymbolsandpictographs",
+    "sind",
     "c",
     "lc",
     "mc",
+    "sharada",
     "inmedefaidrin",
-    "inmyanmarextendedc",
     "insundanese",
     "indominotiles",
-    "insymbolsandpictographsextendeda",
-    "inwancho",
-    "inolditalic",
-    "inmodifiertoneletters",
-    "incb=consonant",
+    "inmyanmarextendedc",
     "sd",
-    "inmandaic",
+    "incuneiformnumbersandpunctuation",
+    "inmodifiertoneletters",
+    "idc",
     "inmiscellaneoussymbolssupplement",
+    "inolditalic",
+    "inmeeteimayekextensions",
+    "inmandaic",
     "nko",
     "nkoo",
     "l",
-    "inmeeteimayekextensions",
+    "incb=consonant",
     "nl",
     "zl",
+    "sidt",
     "ll",
+    "insymbolsandpictographsextendeda",
+    "sc",
+    "idcontinue",
+    "inarabicextendedb",
+    "inarabicextendeda",
+    "indeseret",
+    "krai",
     "inlao",
     "khoj",
-    "idc",
-    "innewtailue",
-    "inolonal",
-    "sc",
-    "indeseret",
-    "incuneiformnumbersandpunctuation",
-    "krai",
-    "inarabicextendeda",
-    "inoldturkic",
-    "avestan",
-    "inarabicextendedb",
-    "inmalayalam",
-    "kharoshthi",
     "kana",
+    "kharoshthi",
+    "inolonal",
+    "inoldturkic",
+    "incb=extend",
+    "inmalayalam",
+    "insidetic",
+    "incontrolpictures",
     "inadlam",
-    "idcontinue",
     "insiddham",
+    "adlm",
+    "adlam",
     "intamil",
     "inmultani",
     "intolongsiki",
     "kits",
-    "incb=extend",
-    "sidetic",
-    "sidd",
-    "incontrolpictures",
-    "insidetic",
-    "sinhala",
-    "inlatinextendeda",
-    "inlatinextendedb",
-    "adlm",
-    "adlam",
-    "inlineara",
-    "intamilsupplement",
-    "inbalinese",
+    "inmiscellaneoussymbolsandarrowsextended",
+    "narb",
     "inspacingmodifierletters",
     "inarabicextendedc",
-    "inlycian",
-    "bali",
-    "hira",
-    "cc",
-    "insmallkanaextension",
-    "intaile",
     "qaai",
+    "sidetic",
+    "sidd",
+    "bali",
+    "inbalinese",
+    "inlineara",
+    "cc",
+    "hira",
+    "sinhala",
+    "inlatinextendedb",
+    "masaramgondi",
     "inmyanmar",
-    "narb",
+    "inlatinextendeda",
     "inarrows",
-    "lineara",
+    "inlycian",
+    "insmallkanaextension",
     "linearb",
+    "lineara",
+    "hatr",
+    "samr",
     "insharada",
     "inruminumeralsymbols",
-    "masaramgondi",
-    "hatr",
-    "knda",
-    "samr",
-    "kawi",
-    "inlydian",
-    "samaritan",
+    "intaile",
     "sarb",
+    "samaritan",
+    "intamilsupplement",
     "no",
-    "bidic",
     "lo",
     "hmnp",
+    "knda",
+    "bidic",
     "onao",
-    "inlowsurrogates",
-    "kannada",
-    "inlinearbideograms",
-    "inletterlikesymbols",
-    "cased",
-    "inbopomofo",
     "inberiaerfe",
+    "marc",
     "lineseparator",
-    "z",
-    "insymbolsforlegacycomputingsupplement",
+    "inlinearbideograms",
+    "qaac",
+    "inlydian",
     "inrunic",
     "incarian",
-    "inlatinextendede",
-    "inmarchen",
-    "so",
-    "marc",
     "oriya",
-    "inchorasmian",
-    "yi",
-    "insyriac",
-    "yiii",
+    "cased",
+    "inmarchen",
+    "inbopomofo",
+    "kannada",
     "alpha",
-    "qaac",
-    "insundanesesupplement",
-    "osma",
-    "inmiscellaneoustechnical",
-    "idstart",
-    "inenclosedcjklettersandmonths",
-    "inlatinextendedc",
-    "dsrt",
+    "inchorasmian",
+    "insyriac",
+    "so",
+    "insymbolsforlegacycomputingsupplement",
+    "inlatinextendede",
     "odi",
+    "injurchen",
+    "osma",
+    "inletterlikesymbols",
+    "balinese",
     "chrs",
     "cari",
-    "innandinagari",
-    "balinese",
-    "inwarangciti",
+    "dsrt",
+    "idstart",
+    "idsbinaryoperator",
+    "gran",
     "inphoenician",
-    "kali",
+    "inmiscellaneoustechnical",
+    "zinh",
+    "carian",
+    "innandinagari",
+    "diacritic",
+    "mahj",
+    "insundanesesupplement",
+    "vai",
+    "vaii",
+    "inogham",
+    "inlatinextendedc",
+    "loe",
+    "inmahajani",
+    "shrd",
     "inoldnortharabian",
     "radical",
-    "carian",
-    "idsbinaryoperator",
-    "shrd",
-    "inoldsoutharabian",
-    "diacritic",
-    "mlym",
-    "zinh",
-    "inphaistosdisc",
-    "incyrillic",
-    "ininscriptionalpahlavi",
-    "insoyombo",
-    "ininscriptionalparthian",
-    "inoriya",
-    "lyci",
-    "inogham",
-    "mahj",
-    "gran",
-    "inmahajani",
-    "co",
     "cher",
-    "alphabetic",
-    "insinhala",
-    "modi",
+    "incyrillic",
+    "inenclosedcjklettersandmonths",
     "inbrahmi",
-    "loe",
-    "lycian",
+    "insinhala",
+    "inoldsoutharabian",
     "mahajani",
-    "common",
-    "intaiyo",
-    "inhanifirohingya",
     "inbassavah",
-    "sinh",
-    "oids",
-    "inlatinextendedadditional",
-    "inyijinghexagramsymbols",
-    "inoldpersian",
-    "bidicontrol",
+    "alphabetic",
     "math",
-    "inarabicsupplement",
-    "thai",
-    "inlatinextendedd",
-    "taiyo",
-    "lisu",
-    "tnsa",
-    "incherokee",
-    "thaa",
-    "lydi",
-    "inbamum",
-    "khmr",
-    "inbyzantinemusicalsymbols",
-    "lt",
-    "khar",
-    "thaana",
-    "osage",
-    "lydian",
-    "inanatolianhieroglyphs",
+    "kali",
+    "inphaistosdisc",
+    "inhanifirohingya",
+    "ininscriptionalpahlavi",
+    "ininscriptionalparthian",
 #ifdef USE_UNICODE_AGE_PROPERTIES
     "age=11.0",
-    "age=10.0",
     "age=12.1",
+    "age=10.0",
     "age=12.0",
     "age=1.1",
+    "age=18.0",
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-    "insylotinagri",
-    "anatolianhieroglyphs",
+    "co",
 #ifdef USE_UNICODE_AGE_PROPERTIES
     "age=2.1",
+    "age=9.0",
     "age=2.0",
-    "age=14.0",
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-    "tangsa",
     "dash",
-    "incombiningdiacriticalmarks",
-#ifdef USE_UNICODE_AGE_PROPERTIES
-    "age=17.0",
-    "age=4.1",
-    "age=4.0",
-#endif /* USE_UNICODE_AGE_PROPERTIES */
-    "tibt",
 #ifdef USE_UNICODE_AGE_PROPERTIES
     "age=15.1",
-    "age=15.0",
-    "age=7.0",
-#endif /* USE_UNICODE_AGE_PROPERTIES */
-    "inolchiki",
-#ifdef USE_UNICODE_AGE_PROPERTIES
-    "age=9.0",
-#endif /* USE_UNICODE_AGE_PROPERTIES */
-    "incombiningdiacriticalmarksforsymbols",
-#ifdef USE_UNICODE_AGE_PROPERTIES
-    "age=5.1",
-    "age=5.0",
-    "age=16.0",
-    "age=5.2",
     "age=8.0",
-    "age=13.0",
+    "age=15.0",
+#endif /* USE_UNICODE_AGE_PROPERTIES */
+    "incherokee",
+    "sinh",
+#ifdef USE_UNICODE_AGE_PROPERTIES
+    "age=16.0",
+    "age=5.1",
+#endif /* USE_UNICODE_AGE_PROPERTIES */
+    "modi",
+#ifdef USE_UNICODE_AGE_PROPERTIES
+    "age=5.0",
+    "age=5.2",
     "age=6.1",
+    "age=14.0",
     "age=6.0",
     "age=6.2",
+    "age=4.1",
+    "age=13.0",
+    "age=4.0",
+#endif /* USE_UNICODE_AGE_PROPERTIES */
+    "innewa",
+    "vs",
+    "common",
+#ifdef USE_UNICODE_AGE_PROPERTIES
     "age=3.1",
+    "age=17.0",
     "age=3.0",
     "age=3.2",
+    "age=7.0",
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-    "inarabicmathematicalalphabeticsymbols",
-    "brah",
-    "tibetan",
-    "mtei",
-    "incoptic",
-    "manichaean",
+    "shaw",
 #ifdef USE_UNICODE_AGE_PROPERTIES
     "age=6.3",
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-    "emoji",
+    "avst",
+    "inseal",
+    "z",
+    "brah",
+    "osage",
+    "manichaean",
+    "oids",
+    "inarabicsupplement",
+    "inoldpersian",
+    "inolchiki",
+    "khmr",
+    "inanatolianhieroglyphs",
+    "bidicontrol",
+    "invai",
+    "yi",
+    "khar",
+    "yiii",
+    "taiyo",
+    "thai",
+    "inarabicmathematicalalphabeticsymbols",
+    "grbase",
+    "incombiningdiacriticalmarks",
+    "inwancho",
+    "incombininghalfmarks",
+    "tnsa",
+    "incombiningdiacriticalmarksforsymbols",
+    "inarchaiccuneiformnumerals",
+    "thaa",
+    "anatolianhieroglyphs",
+    "ahex",
+    "inshavian",
+    "inlatinextendedadditional",
+    "insylotinagri",
+    "inlatinextendedd",
+    "lisu",
+    "closepunctuation",
+    "avestan",
+    "grext",
+    "innewtailue",
+    "inbamum",
+    "inethiopic",
+    "thaana",
+    "lt",
+    "tangsa",
+    "inoldhungarian",
+    "incoptic",
+    "inbuhid",
+    "mtei",
     "oidc",
     "incombiningdiacriticalmarkssupplement",
-    "idsu",
-    "saurashtra",
     "inoldpermic",
-    "closepunctuation",
-    "incombininghalfmarks",
+    "intaixuanjingsymbols",
+    "lyci",
     "incopticepactnumbers",
-    "elba",
-    "xdigit",
+    "asciihexdigit",
+    "tibt",
+    "mongolian",
+    "idsu",
+    "whitespace",
+    "lycian",
+    "braille",
+    "intodhri",
+    "bamu",
+    "injavanese",
+    "saurashtra",
+    "zanabazarsquare",
+    "insinhalaarchaicnumbers",
+    "olditalic",
+    "tibetan",
+    "sundanese",
+    "intaiviet",
+    "incb=linker",
+    "siddham",
+    "sterm",
+    "inenclosedalphanumerics",
 #endif /* USE_UNICODE_PROPERTIES */
     "cntrl",
-#ifndef USE_UNICODE_PROPERTIES
-    "space",
-    "xposixpunct",
-#else /* USE_UNICODE_PROPERTIES */
-    "bamu",
-    "xids",
-    "inoldhungarian",
-    "grext",
-    "mongolian",
-    "sterm",
-    "braille",
-    "inbuhid",
-    "elbasan",
-    "zanabazarsquare",
-    "incountingrodnumerals",
-    "inenclosedalphanumerics",
-    "incb=linker",
+#ifdef USE_UNICODE_PROPERTIES
     "taiviet",
-    "inelymaic",
-    "inethiopic",
-    "sgnw",
-    "olditalic",
-    "vith",
-    "grbase",
-    "hluw",
-    "intodhri",
-    "asciihexdigit",
-    "me",
-    "hmng",
-    "siddham",
-    "inenclosedalphanumericsupplement",
-    "taile",
-    "nagm",
-    "hang",
     "inscriptionalparthian",
+    "taile",
+    "connectorpunctuation",
+    "lydi",
+    "maka",
+    "incountingrodnumerals",
+    "inbyzantinemusicalsymbols",
+    "uideo",
+    "unassigned",
+    "lydian",
+    "inkanbun",
+    "inkannada",
+    "incombiningdiacriticalmarksextended",
+    "kaithi",
+    "runic",
+    "inkhojki",
+    "inpalmyrene",
+    "khitansmallscript",
+    "inenclosedalphanumericsupplement",
+    "indevanagari",
+    "invedicextensions",
+    "sund",
+    "kawi",
+    "inearlydynasticcuneiform",
+    "inkaithi",
+    "cwcm",
+    "inancientgreekmusicalnotation",
+    "inlepcha",
+    "diak",
+    "inancientgreeknumbers",
+    "bhks",
+    "sora",
+    "cwt",
+    "inkhmersymbols",
+    "inbatak",
+    "inmahjongtiles",
+    "inkatakana",
+    "caucasianalbanian",
+    "bhaiksuki",
+    "incaucasianalbanian",
+    "gara",
+    "inlowsurrogates",
+    "indevanagariextendeda",
+    "glagolitic",
+    "inchakma",
+    "induployan",
+    "insharadasupplement",
+    "incjkstrokes",
+    "batk",
+    "inhiragana",
+    "cakm",
+    "imperialaramaic",
+    "inlatin1supplement",
+    "multani",
+    "inscriptionalpahlavi",
+    "incyprominoan",
+    "emoji",
+    "taml",
+    "marchen",
+    "inwarangciti",
+    "inhatran",
+    "inmendekikakui",
+    "injurchenradicals",
+    "insyriacsupplement",
+    "gonm",
+    "inalchemicalsymbols",
+    "elba",
+    "mult",
+    "sylo",
+    "intirhuta",
+    "ogam",
+    "inmeeteimayek",
+    "bopo",
+    "ital",
+    "casedletter",
+    "oldnortharabian",
+    "inlimbu",
+    "canadianaboriginal",
+    "bopomofo",
+    "inkanaextendedb",
+    "elbasan",
+    "inkanaextendeda",
+    "inkanasupplement",
+    "inimperialaramaic",
+    "wara",
+    "mymr",
+    "runr",
+    "insmallformvariants",
+    "me",
+    "incjkcompatibilityforms",
+    "incjkcompatibilityideographs",
+    "khmer",
+    "inmathematicalalphanumericsymbols",
+    "tale",
+    "insuperscriptsandsubscripts",
+    "hmng",
+    "nagm",
+    "insupplementalmathematicaloperators",
+    "hang",
+    "oldpersian",
+    "myanmar",
+    "mlym",
+    "sylotinagri",
+    "olonal",
+    "intulutigalari",
+    "cherokee",
+    "inbamumsupplement",
+    "inenclosedideographicsupplement",
+    "indevanagariextended",
     "inmongolian",
     "innagmundari",
-    "sylo",
-    "ingunjalagondi",
-    "ingujarati",
-    "inbengali",
-    "khitansmallscript",
-    "xidcontinue",
-    "ingrantha",
-    "insinhalaarchaicnumbers",
-    "connectorpunctuation",
-    "inpalmyrene",
-    "incombiningdiacriticalmarksextended",
-    "xidstart",
-    "xidc",
-    "inancientgreekmusicalnotation",
-    "inancientgreeknumbers",
-    "intangsa",
-    "intags",
-    "inlepcha",
-    "caucasianalbanian",
-    "sylotinagri",
-    "emod",
-    "incaucasianalbanian",
-    "intagbanwa",
-    "mend",
-    "newa",
-    "inearlydynasticcuneiform",
-    "kaithi",
-    "intangut",
-    "mymr",
-    "inosage",
-    "inmahjongtiles",
-    "malayalam",
-    "sora",
-    "inbuginese",
-    "emojimodifierbase",
-    "induployan",
-    "ingeometricshapes",
-    "ingeneralpunctuation",
-    "myanmar",
-    "inlatin1supplement",
-    "ital",
-    "taml",
-    "inaegeannumbers",
-    "insharadasupplement",
-    "mathsymbol",
-    "inlimbu",
-    "invai",
-    "emojicomponent",
-    "insuttonsignwriting",
-    "digit",
-    "newtailue",
-    "inshavian",
-    "insogdian",
-    "indingbats",
-    "imperialaramaic",
-    "intulutigalari",
-    "incyprominoan",
-    "glagolitic",
-    "ebase",
-    "intaixuanjingsymbols",
-    "inbamumsupplement",
-    "gara",
-    "insyriacsupplement",
-    "casedletter",
-    "zzzz",
-    "inhiragana",
-    "tale",
-    "canadianaboriginal",
-    "ahex",
-    "inmayannumerals",
-    "inzanabazarsquare",
-    "inyiradicals",
-    "inscriptionalpahlavi",
-    "inalchemicalsymbols",
-    "inhatran",
-    "assigned",
-    "intaiviet",
-    "syrc",
-    "bopo",
-    "intirhuta",
-    "oldnortharabian",
-    "insupplementalmathematicaloperators",
-    "bopomofo",
-    "olonal",
-    "injavanese",
     "insunuwar",
-    "inmathematicalalphanumericsymbols",
-    "inimperialaramaic",
-    "khmer",
-    "gonm",
-    "hyphen",
-    "insuperscriptsandsubscripts",
-    "inenclosedideographicsupplement",
-    "ingeometricshapesextended",
-    "insaurashtra",
-    "ogam",
-    "orya",
-    "saur",
-    "marchen",
-    "sundanese",
-    "khudawadi",
-    "soyo",
-    "whitespace",
-    "uideo",
-    "oldpersian",
-    "inyezidi",
-    "kiratrai",
-    "inlisusupplement",
-    "mero",
-    "symbol",
-    "soyombo",
-    "osmanya",
-    "indevanagari",
-    "unassigned",
-    "bengali",
-    "hebr",
-    "hebrew",
-    "inornamentaldingbats",
-    "invedicextensions",
-    "copt",
-    "ingreekextended",
-    "sund",
-    "cyprominoan",
-    "inherited",
-    "toto",
-    "inugaritic",
-    "syriac",
-    "cwt",
-    "inhebrew",
-    "runic",
-    "inmongoliansupplement",
-    "inshorthandformatcontrols",
-    "cypriot",
-    "cwcm",
-    "ingreekandcoptic",
-    "any",
-    "inolduyghur",
-    "inznamennymusicalnotation",
-    "lowercase",
-    "oldpermic",
-    "ingeorgian",
-    "ingurmukhi",
-    "emojimodifier",
-    "inkhojki",
+    "incjkcompatibilityideographssupplement",
     "aghb",
-    "merc",
-    "inrejang",
-    "tamil",
-    "indevanagariextendeda",
-    "inalphabeticpresentationforms",
-    "hangul",
-    "inmeroitichieroglyphs",
-    "inkannada",
-    "hiragana",
-    "maka",
-    "inkanbun",
-    "insorasompeng",
-    "inmathematicaloperators",
-    "tayo",
-    "inhanunoo",
-    "multani",
-    "inkaithi",
-    "innushu",
-    "emojipresentation",
-    "insymbolsforlegacycomputing",
-    "meroiticcursive",
+    "inbengali",
+    "khojki",
+    "inherited",
+    "insoyombo",
+    "inoriya",
+    "ingrantha",
+    "saur",
+    "ingunjalagondi",
+    "insaurashtra",
+    "ingujarati",
+    "inverticalforms",
+    "kiratrai",
+    "emojimodifierbase",
+    "copt",
+    "emod",
+    "innoblock",
+    "mend",
+    "sk",
+    "intaiyo",
+    "intangsa",
+    "inosage",
+    "intags",
+    "inbuginese",
+    "oldpermic",
+    "inzanabazarsquare",
+    "inphoneticextensions",
+    "intagbanwa",
+    "sgnw",
+    "inyijinghexagramsymbols",
     "grantha",
-    "inlinearbsyllabary",
-    "mult",
-    "taitham",
-    "nshu",
-    "incyrillicsupplement",
-    "dashpunctuation",
-    "inkatakana",
-    "inbatak",
-    "pi",
-    "mong",
-    "oldhungarian",
-    "phoenician",
-    "insmallformvariants",
-    "idsunaryoperator",
-    "variationselector",
-    "limbu",
-    "inyisyllables",
-    "diak",
-    "oldsoutharabian",
-    "lepc",
-    "inottomansiyaqnumbers",
-    "control",
-    "coptic",
-    "inkhmersymbols",
-    "titlecaseletter",
-    "inphagspa",
-    "bhks",
-    "gothic",
-    "sogo",
-    "elym",
-    "ps",
-    "prti",
-    "changeswhencasemapped",
-    "deseret",
-    "bhaiksuki",
-    "cyrl",
-    "olower",
-    "inchakma",
-    "wara",
-    "sogdian",
+    "ingeometricshapes",
+    "inalphabeticpresentationforms",
+    "ingeneralpunctuation",
+    "syrc",
+    "invariationselectors",
+    "mark",
+    "inaegeannumbers",
+    "vith",
+    "wancho",
+    "inugaritic",
+    "hyphen",
+    "toto",
+    "intangut",
+    "katakana",
+    "inlisusupplement",
+    "emojicomponent",
+    "inmathematicaloperators",
+    "ebase",
+    "makasar",
+    "inphoneticextensionssupplement",
+    "inkiratrai",
+    "inmakasar",
+    "inkharoshthi",
     "graphemeclusterbreak=zwj",
-    "runr",
-    "changeswhentitlecased",
-    "incjkstrokes",
-    "incherokeesupplement",
-    "intangutcomponents",
-    "patws",
-    "batk",
-    "caseignorable",
-    "inkawi",
-    "indevanagariextended",
-    "indogra",
-    "intifinagh",
-    "print",
-    "cakm",
+    "invariationselectorssupplement",
+    "inolduyghur",
+    "inprivateusearea",
+    "idsunaryoperator",
+    "xdigit",
+    "gothic",
+    "taitham",
+    "inhanunoo",
+    "hluw",
+    "digit",
     "graphemeclusterbreak=t",
     "graphemeclusterbreak=lvt",
-    "inmendekikakui",
-    "inpsalterpahlavi",
-    "dogra",
-    "tangut",
-    "oalpha",
-    "intangutcomponentssupplement",
-    "idcompatmathcontinue",
-    "beriaerfe",
-    "ext",
-    "inkanasupplement",
-    "osge",
-    "inkanaextendeda",
-    "inverticalforms",
-    "decimalnumber",
-    "inkanaextendedb",
-    "idstrinaryoperator",
-    "tols",
-#endif /* USE_UNICODE_PROPERTIES */
-    "lower",
-#ifdef USE_UNICODE_PROPERTIES
-    "glag",
-    "inhanguljamo",
-    "insupplementalarrowsa",
-    "inmeeteimayek",
-    "insupplementalarrowsb",
-    "inunifiedcanadianaboriginalsyllabics",
-    "privateuse",
-    "inunifiedcanadianaboriginalsyllabicsextendeda",
-    "sentenceterminal",
-    "pcm",
-    "elymaic",
-    "cpmn",
-    "incjkcompatibilityforms",
-    "inphoneticextensions",
-    "incjkcompatibilityideographs",
-    "oldsogdian",
-    "inethiopicsupplement",
+    "insogdian",
+    "indingbats",
+    "intakri",
+    "inelymaic",
+    "innushu",
+    "xids",
+    "inkhmer",
+    "nshu",
+    "insuttonsignwriting",
+    "olower",
+    "coptic",
+    "invithkuqi",
+    "tamil",
+    "cyprominoan",
     "graphemebase",
-    "intangutsupplement",
-    "tang",
-    "ideographic",
-    "nagmundari",
-    "sogd",
-    "psalterpahlavi",
-    "inphoneticextensionssupplement",
-    "tagb",
-    "invariationselectors",
-    "incjkcompatibilityideographssupplement",
-    "inindicsiyaqnumbers",
-    "khojki",
-    "inplayingcards",
+    "syriac",
+    "dashpunctuation",
+    "hangul",
+    "assigned",
+    "control",
+    "incyrillicsupplement",
+    "symbol",
+    "zzzz",
+    "incyrillicextendedb",
+    "idcompatmathcontinue",
+    "incyrillicextendeda",
+    "oldhungarian",
+    "bassavah",
+    "xidcontinue",
+    "oldsoutharabian",
+    "ingeometricshapesextended",
+    "lu",
+    "wcho",
+    "cypriot",
+    "oalpha",
+    "seal",
+    "xidc",
+    "inpsalterpahlavi",
+    "mero",
+    "titlecaseletter",
+    "olck",
+    "ugaritic",
     "graphemeclusterbreak=extend",
     "graphemeclusterbreak=prepend",
-    "space",
-    "tagbanwa",
-    "extpict",
-    "insupplementaryprivateuseareaa",
-    "insupplementalarrowsc",
-    "pd",
-    "insupplementaryprivateuseareab",
-    "innoblock",
-    "invariationselectorssupplement",
-    "inhanguljamoextendeda",
-    "kthi",
-    "inhanguljamoextendedb",
-    "sk",
-    "cherokee",
-    "nchar",
-    "pc",
-    "graphemeextend",
-    "wancho",
-    "inprivateusearea",
-    "sunuwar",
-    "ingothic",
-    "softdotted",
-    "lowercaseletter",
-    "phli",
-    "katakana",
-    "inunifiedcanadianaboriginalsyllabicsextended",
-    "hanifirohingya",
-    "palm",
-    "talu",
-    "inlisu",
-    "lu",
-    "invithkuqi",
-    "finalpunctuation",
-    "incyrillicextendeda",
-    "incyrillicextendedb",
-    "noncharactercodepoint",
-    "mark",
-    "medf",
-    "inkiratrai",
-    "intelugu",
-    "inmakasar",
-    "graphemeclusterbreak=l",
-    "inkharoshthi",
-    "graphemeclusterbreak=control",
-    "deprecated",
-    "insupplementalsymbolsandpictographs",
-    "tirh",
-    "sunu",
-    "letter",
-    "medefaidrin",
-    "beng",
-    "makasar",
-    "cwl",
-    "intakri",
-    "tavt",
-    "todr",
-    "todhri",
-    "insupplementalpunctuation",
-    "modifiersymbol",
-    "ogham",
-    "wcho",
-    "intagalog",
-    "omath",
-    "inkhmer",
-    "cf",
-    "bassavah",
-    "extendedpictographic",
-    "zyyy",
-    "incyrillicextendedc",
-    "ugaritic",
-    "goth",
-    "idcompatmathstart",
-    "divesakuru",
-    "wspace",
-    "geor",
-    "cyrillic",
-    "graphemeclusterbreak=cr",
-    "sorasompeng",
-    "graphemeclusterbreak=regionalindicator",
-    "tirhuta",
-    "inbopomofoextended",
-    "yezi",
-    "p",
-    "incyrillicextendedd",
-    "po",
-    "zp",
-    "dogr",
-    "dep",
-    "hung",
-    "term",
-    "deva",
-    "format",
-    "oldturkic",
-    "kayahli",
-    "devanagari",
-    "olck",
-    "dupl",
-    "incurrencysymbols",
     "olchiki",
-    "inethiopicextendeda",
-    "inethiopicextendedb",
-    "phagspa",
+    "hebr",
+    "incherokeesupplement",
+    "ingreekextended",
+    "idstrinaryoperator",
+    "wspace",
+    "xidstart",
+    "sunu",
+    "limbu",
+    "graphemeextend",
+    "cwl",
+    "bengali",
+    "tavt",
+    "incyrillicextendedc",
+    "inkawi",
+    "ingreekandcoptic",
+    "malayalam",
+    "grek",
+    "inznamennymusicalnotation",
+    "insupplementalarrowsb",
+    "inornamentaldingbats",
+    "insupplementalarrowsa",
+    "incjksymbolsandpunctuation",
+    "emojimodifier",
+    "inshorthandformatcontrols",
+    "inethiopicsupplement",
+    "nchar",
     "buhd",
-    "inhangulsyllables",
-    "inlatinextendedf",
-    "modifierletter",
-#endif /* USE_UNICODE_PROPERTIES */
+    "tols",
+    "merc",
+    "inethiopicextendedb",
+    "divesakuru",
+    "joinc",
+    "inethiopicextendeda",
+    "mathsymbol",
+    "ingeorgian",
+    "ingurmukhi",
+    "inmongoliansupplement",
+    "number",
+    "incyrillicextendedd",
+    "inbopomofoextended",
+    "dupl",
+    "java",
+    "inmeroitichieroglyphs",
+    "hiragana",
+    "insorasompeng",
+    "tangut",
+    "cyrl",
+    "takri",
+    "meroiticcursive",
+    "inrejang",
+    "graphemeclusterbreak=l",
+    "insupplementalarrowsc",
+    "graphemeclusterbreak=control",
+    "inmayannumerals",
+    "insymbolsforlegacycomputing",
+    "inyiradicals",
+    "insupplementaryprivateuseareab",
+    "kthi",
+    "insupplementaryprivateuseareaa",
+    "gunjalagondi",
+    "emojipresentation",
+    "inkatakanaphoneticextensions",
+    "mong",
+    "noncharactercodepoint",
+    "inhebrew",
+    "phoenician",
+    "lepc",
+    "ogham",
+    "deseret",
+    "pi",
+    "orya",
+    "omath",
+    "changeswhencasemapped",
+    "newa",
+    "sogo",
+    "khudawadi",
+    "lowercase",
+    "currencysymbol",
+    "graphemeclusterbreak=cr",
+    "inphagspa",
+    "ugar",
+    "graphemeclusterbreak=regionalindicator",
+    "changeswhentitlecased",
+    "soyo",
+    "ps",
+    "gujr",
+    "beriaerfe",
+    "prti",
+    "sogdian",
+    "goth",
+    "javanese",
+    "decimalnumber",
+    "inethiopicextended",
+    "caseignorable",
+    "soyombo",
+    "glag",
+    "dogra",
+    "buhid",
+    "intifinagh",
+    "gujarati",
+    "osmanya",
+    "patws",
+    "tirh",
+    "inkhitansmallscript",
+    "inhanguljamo",
+    "intangutcomponents",
+    "idcompatmathstart",
+    "inbengalisupplement",
+    "indogra",
+    "osge",
+    "word",
+    "newtailue",
     "graph",
+    "protocuneiform",
+    "print",
+    "joincontrol",
+    "talu",
+    "inkhudawadi",
+    "todr",
+    "sunuwar",
+    "privateuse",
+    "ideographic",
+    "intangutcomponentssupplement",
+    "todhri",
+    "oldsogdian",
+    "pcm",
+    "cpmn",
+    "inlisu",
+    "tulutigalari",
+    "inhanguljamoextendedb",
+    "hung",
+    "variationselector",
+    "deva",
+    "inhanguljamoextendeda",
+    "blank",
+    "sentenceterminal",
+    "insupplementalpunctuation",
+    "devanagari",
+#endif /* USE_UNICODE_PROPERTIES */
+    "space",
 #ifndef USE_UNICODE_PROPERTIES
+    "xposixpunct",
+#else /* USE_UNICODE_PROPERTIES */
+    "sogd",
+    "intangutsupplement",
+    "psalterpahlavi",
+    "inunifiedcanadianaboriginalsyllabics",
+    "intelugu",
+    "pd",
+    "tang",
+    "inunifiedcanadianaboriginalsyllabicsextendeda",
+    "inindicsiyaqnumbers",
+    "nagmundari",
+    "tagb",
+    "tayo",
+    "inyezidi",
+    "batak",
+    "nonspacingmark",
+    "ingothic",
+    "oldturkic",
+    "pc",
+    "tagbanwa",
+    "incjkunifiedideographsextensioni",
+#endif /* USE_UNICODE_PROPERTIES */
+    "lower",
+#ifndef USE_UNICODE_PROPERTIES
+    "graph",
     "digit",
     "blank"
 #else /* USE_UNICODE_PROPERTIES */
-    "ingaray",
-    "number",
-    "inkayahli",
-    "lepcha",
-    "plrd",
-    "incjksymbolsandpunctuation",
-    "ecomp",
-    "cuneiform",
-    "inglagolitic",
-    "gunjalagondi",
-    "bugi",
-    "takri",
-    "cprt",
-    "spaceseparator",
-    "ingurungkhema",
-    "incypriotsyllabary",
-    "inpaucinhau",
-    "gong",
-    "joinc",
-    "currencysymbol",
-    "rohg",
-    "logicalorderexception",
-    "grek",
-    "changeswhenlowercased",
-    "inpahawhhmong",
-    "yezidi",
-    "cwcf",
-    "extender",
-    "inhangulcompatibilityjamo",
-    "tulutigalari",
-    "terminalpunctuation",
-    "inkatakanaphoneticextensions",
-    "inethiopicextended",
-    "gujr",
-    "patsyn",
-    "ugar",
-    "word",
-    "berf",
-    "xpeo",
-    "regionalindicator",
-    "gujarati",
-    "buhid",
-    "inlatinextendedg",
-    "ethi",
-    "inkhitansmallscript",
-    "ingeorgiansupplement",
-    "inegyptianhieroglyphs",
-    "tifinagh",
-    "inegyptianhieroglyphsextendeda",
-    "inegyptianhieroglyphformatcontrols",
-    "inkhudawadi",
-    "incjkcompatibility",
-    "rjng",
-    "buginese",
-    "mendekikakui",
-    "letternumber",
-    "phlp",
-    "separator",
-    "pauc",
-    "vithkuqi",
-    "inkangxiradicals",
-    "changeswhencasefolded",
-    "graphemeclusterbreak=lf",
-    "joincontrol",
-    "inmeroiticcursive",
-    "pe",
-    "patternwhitespace",
-    "duployan",
-    "phag",
-    "meeteimayek",
-    "innyiakengpuachuehmong",
-    "incjkunifiedideographsextensioni",
     "incjkunifiedideographs",
-    "incjkunifiedideographsextensionj",
-    "georgian",
-    "incjkunifiedideographsextensiona",
+    "inlinearbsyllabary",
     "incjkunifiedideographsextensionb",
-    "warangciti",
-    "inhighprivateusesurrogates",
-    "meroitichieroglyphs",
-    "java",
-    "garay",
-    "nonspacingmark",
-    "otheridstart",
-    "otheridcontinue",
-    "xsux",
-    "phnx",
-    "incjkunifiedideographsextensione",
-    "signwriting",
-    "tolongsiki",
-    "incjkunifiedideographsextensionc",
-    "combiningmark",
-    "nushu",
-    "takr",
-    "tfng",
-    "changeswhenuppercased",
-    "inglagoliticsupplement",
-    "surrogate",
+    "incjkunifiedideographsextensiona",
+    "bugi",
+    "cuneiform",
+    "inmeroiticcursive",
+    "incjkunifiedideographsextensionj",
     "orkh",
+    "combiningmark",
+    "softdotted",
+    "phli",
+    "deprecated",
+    "tirhuta",
+    "palm",
+    "incjkunifiedideographsextensione",
+    "letter",
     "graphemeclusterbreak=v",
     "graphemeclusterbreak=lv",
+    "inottomansiyaqnumbers",
+    "mendekikakui",
+    "takr",
+    "rjng",
+    "cwcf",
+    "incjkunifiedideographsextensionc",
+    "finalpunctuation",
+    "cyrillic",
+    "geor",
+    "inunifiedcanadianaboriginalsyllabicsextended",
+    "meeteimayek",
+    "inkangxiradicals",
+    "inkayahli",
+    "jurc",
+    "modifiersymbol",
+    "buginese",
     "incjkunifiedideographsextensiond",
-    "telu",
-    "inhalfwidthandfullwidthforms",
-    "otheralphabetic",
-    "unknown",
-    "punct",
-    "tglg",
-    "javanese",
-    "otherdefaultignorablecodepoint",
-    "cwu",
-    "rejang",
-    "egyp",
-    "perm",
-    "othersymbol",
-    "epres",
-    "olduyghur",
-    "tutg",
-    "enclosingmark",
-    "ingeorgianextended",
-    "ogrext",
-    "indivesakuru",
-    "otherlowercase",
-    "other",
-    "othernumber",
-    "hexdigit",
-    "incjkradicalssupplement",
-    "blank",
-    "ethiopic",
-    "graphemeclusterbreak=spacingmark",
-    "spacingmark",
-    "tagalog",
-    "batak",
-    "guru",
-    "hex",
-    "paucinhau",
-    "modifiercombiningmark",
-    "otherpunctuation",
-    "ougr",
-    "palmyrene",
-    "othermath",
-    "incjkunifiedideographsextensionh",
-    "inboxdrawing",
-    "patternsyntax",
-    "oupper",
-    "gurungkhema",
-    "prependedconcatenationmark",
-    "otherletter",
-    "pf",
+    "lowercaseletter",
+    "dogr",
+    "inpaucinhau",
+    "sorasompeng",
+    "inplayingcards",
+    "dep",
+    "p",
+    "po",
+    "zp",
     "qmark",
-    "inhighsurrogates",
-    "xposixpunct",
-    "otheruppercase",
-    "incjkunifiedideographsextensionf",
-    "punctuation",
-    "incjkunifiedideographsextensiong",
-    "egyptianhieroglyphs",
-    "defaultignorablecodepoint",
-    "quotationmark",
-    "openpunctuation",
-    "unifiedideograph",
+    "inhangulsyllables",
+    "graphemeclusterbreak=spacingmark",
+    "lepcha",
+    "format",
+    "nushu",
+    "unknown",
+    "phagspa",
+    "term",
+    "modifierletter",
+    "elym",
+    "gong",
+    "plrd",
+    "rohg",
+    "ecomp",
+    "hanifirohingya",
+    "logicalorderexception",
+    "warangciti",
+    "incjkcompatibility",
+    "inpahawhhmong",
+    "spaceseparator",
+    "inhangulcompatibilityjamo",
+    "cprt",
+    "insupplementalsymbolsandpictographs",
+    "medf",
+    "otheridcontinue",
+    "ogrext",
+    "incjkradicalssupplement",
+    "beng",
+    "changeswhenlowercased",
+    "vithkuqi",
+    "any",
+    "medefaidrin",
+    "cwu",
+    "ingurungkhema",
+    "ext",
+    "elymaic",
+    "phnx",
+    "otheridstart",
+    "graphemeclusterbreak=lf",
+    "cf",
+    "ethi",
+    "surrogate",
+    "hebrew",
+    "terminalpunctuation",
+    "intagalog",
     "greek",
-    "othergraphemeextend",
+    "kayahli",
+    "letternumber",
+    "otheralphabetic",
+    "guru",
+    "tifinagh",
+    "duployan",
+    "inyisyllables",
+    "hex",
+    "incurrencysymbols",
+    "patternwhitespace",
+    "extpict",
+    "ingeorgiansupplement",
+    "separator",
+    "enclosingmark",
+    "indivesakuru",
+    "quotationmark",
+    "phlp",
+    "punct",
+    "yezi",
+    "inhighprivateusesurrogates",
+    "pauc",
+    "incjkunifiedideographsextensionh",
+    "inglagolitic",
+    "otherdefaultignorablecodepoint",
+    "incypriotsyllabary",
+    "inlatinextendedf",
+    "othersymbol",
+    "pcun",
+    "oupper",
     "inkaktoviknumerals",
-    "uppercase",
+    "spacingmark",
+    "ingeorgianextended",
+    "other",
+    "berf",
+    "regionalindicator",
+    "jurchen",
+    "othernumber",
+    "otherlowercase",
+    "modifiercombiningmark",
+    "tutg",
+    "xsux",
+    "extendedpictographic",
     "grlink",
-    "nyiakengpuachuehmong",
+    "yezidi",
+    "innyiakengpuachuehmong",
+    "inlatinextendedg",
+    "tolongsiki",
+    "changeswhenuppercased",
     "gukh",
-    "pahawhhmong",
-    "upper",
-    "uppercaseletter",
+    "ingaray",
+    "ougr",
+    "changeswhencasefolded",
+    "prependedconcatenationmark",
+    "otherpunctuation",
+    "pe",
+    "tglg",
+    "inhalfwidthandfullwidthforms",
+    "georgian",
+    "phag",
+    "othermath",
+    "telu",
+    "gurungkhema",
+    "extender",
+    "xpeo",
+    "patsyn",
+    "patternsyntax",
+    "inegyptianhieroglyphs",
+    "inegyptianhieroglyphformatcontrols",
+    "inegyptianhieroglyphsextendeda",
+    "otherletter",
+    "hexdigit",
+    "ethiopic",
+    "incjkunifiedideographsextensionf",
     "graphemelink",
-    "telugu",
+    "inglagoliticsupplement",
+    "tfng",
+    "zyyy",
+    "otheruppercase",
+    "incjkunifiedideographsextensiong",
+    "unifiedideograph",
+    "meroitichieroglyphs",
+    "perm",
+    "epres",
+    "paucinhau",
+    "punctuation",
+    "inboxdrawing",
     "gurmukhi",
-    "paragraphseparator"
+    "egyp",
+    "garay",
+    "tagalog",
+    "olduyghur",
+    "rejang",
+    "signwriting",
+    "uppercase",
+    "nyiakengpuachuehmong",
+    "inhighsurrogates",
+    "openpunctuation",
+    "xposixpunct",
+    "othergraphemeextend",
+    "palmyrene",
+    "upper",
+    "defaultignorablecodepoint",
+    "uppercaseletter",
+    "pf",
+    "egyptianhieroglyphs",
+    "paragraphseparator",
+    "pahawhhmong",
+    "telugu"
 #endif /* USE_UNICODE_PROPERTIES */
   };
 #define uniname2ctype_pool ((const char *) &uniname2ctype_pool_contents)
@@ -47695,45 +48922,33 @@ uniname2ctype_p (register const char *str, register size_t len)
       {uniname2ctype_offset(str19), 34},
       {-1}, {-1}, {-1}, {-1},
       {uniname2ctype_offset(str24), 27},
-      {-1}, {-1},
-      {uniname2ctype_offset(str27), 606},
-      {uniname2ctype_offset(str28), 354},
-      {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {uniname2ctype_offset(str33), 192},
       {uniname2ctype_offset(str34), 192},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str38), 288},
-      {-1},
-      {uniname2ctype_offset(str40), 98},
-      {uniname2ctype_offset(str41), 98},
+      {uniname2ctype_offset(str35), 98},
+      {uniname2ctype_offset(str36), 98},
       {-1}, {-1},
-      {uniname2ctype_offset(str44), 203},
-      {uniname2ctype_offset(str45), 120},
-      {-1},
-      {uniname2ctype_offset(str47), 176},
-      {uniname2ctype_offset(str48), 113},
-      {-1},
-      {uniname2ctype_offset(str50), 613},
-      {uniname2ctype_offset(str51), 113},
-      {uniname2ctype_offset(str52), 189},
-      {uniname2ctype_offset(str53), 187},
+      {uniname2ctype_offset(str39), 203},
+      {uniname2ctype_offset(str40), 120},
       {-1}, {-1},
-      {uniname2ctype_offset(str56), 575},
-      {uniname2ctype_offset(str57), 120},
-      {uniname2ctype_offset(str58), 123},
-      {uniname2ctype_offset(str59), 125},
-      {uniname2ctype_offset(str60), 539},
-      {-1},
-      {uniname2ctype_offset(str62), 13},
-      {uniname2ctype_offset(str63), 164},
-      {uniname2ctype_offset(str64), 227},
+      {uniname2ctype_offset(str43), 113},
       {-1}, {-1},
-      {uniname2ctype_offset(str67), 82},
+      {uniname2ctype_offset(str46), 113},
+      {uniname2ctype_offset(str47), 189},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str52), 120},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str57), 13},
+      {uniname2ctype_offset(str58), 164},
+      {uniname2ctype_offset(str59), 227},
       {-1},
+      {uniname2ctype_offset(str61), 218},
+      {uniname2ctype_offset(str62), 82},
+      {-1}, {-1},
+      {uniname2ctype_offset(str65), 612},
+      {uniname2ctype_offset(str66), 358},
+      {-1}, {-1},
       {uniname2ctype_offset(str69), 155},
-      {uniname2ctype_offset(str70), 218},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str74), 518},
 #endif /* USE_UNICODE_PROPERTIES */
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
 #ifndef USE_UNICODE_PROPERTIES
@@ -47753,1836 +48968,1805 @@ uniname2ctype_p (register const char *str, register size_t len)
       {uniname2ctype_offset(str19), 4},
       {uniname2ctype_offset(str20), 2}
 #else /* USE_UNICODE_PROPERTIES */
-      {uniname2ctype_offset(str81), 355},
-      {uniname2ctype_offset(str82), 587},
-      {uniname2ctype_offset(str83), 82},
+      {uniname2ctype_offset(str76), 291},
       {-1},
-      {uniname2ctype_offset(str85), 50},
-      {-1}, {-1},
-      {uniname2ctype_offset(str88), 589},
-      {uniname2ctype_offset(str89), 47},
-      {uniname2ctype_offset(str90), 529},
-      {-1},
-      {uniname2ctype_offset(str92), 55},
-      {uniname2ctype_offset(str93), 338},
-      {-1}, {-1},
-      {uniname2ctype_offset(str96), 415},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str102), 84},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str107), 631},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str115), 79},
-      {-1},
-      {uniname2ctype_offset(str117), 370},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str124), 79},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1},
-      {uniname2ctype_offset(str135), 127},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str141), 44},
-      {-1}, {-1},
-      {uniname2ctype_offset(str144), 205},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str149), 71},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str155), 353},
-      {-1},
-      {uniname2ctype_offset(str157), 643},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str164), 194},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str169), 394},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str175), 493},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str180), 429},
-      {uniname2ctype_offset(str181), 499},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str186), 67},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str190), 264},
-      {uniname2ctype_offset(str191), 348},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str195), 270},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str199), 662},
-      {-1}, {-1},
-      {uniname2ctype_offset(str202), 614},
-      {uniname2ctype_offset(str203), 540},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str209), 342},
-      {-1},
-      {uniname2ctype_offset(str211), 520},
-      {-1},
-      {uniname2ctype_offset(str213), 420},
-      {-1},
-      {uniname2ctype_offset(str215), 130},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str219), 161},
-      {uniname2ctype_offset(str220), 477},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str227), 444},
-      {uniname2ctype_offset(str228), 171},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str235), 271},
-      {-1},
-      {uniname2ctype_offset(str237), 181},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str242), 172},
-      {-1},
-      {uniname2ctype_offset(str244), 660},
-      {-1}, {-1},
-      {uniname2ctype_offset(str247), 468},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str257), 372},
-      {uniname2ctype_offset(str258), 350},
-      {-1},
-      {uniname2ctype_offset(str260), 194},
-      {uniname2ctype_offset(str261), 21},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str267), 506},
-      {uniname2ctype_offset(str268), 61},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str274), 14},
-      {uniname2ctype_offset(str275), 289},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str279), 263},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str284), 571},
-      {uniname2ctype_offset(str285), 147},
-      {uniname2ctype_offset(str286), 147},
-      {uniname2ctype_offset(str287), 154},
-      {-1},
-      {uniname2ctype_offset(str289), 478},
-      {-1},
-      {uniname2ctype_offset(str291), 227},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str295), 476},
-      {-1}, {-1},
-      {uniname2ctype_offset(str298), 172},
+      {uniname2ctype_offset(str78), 82},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1},
-      {uniname2ctype_offset(str310), 105},
-      {-1},
-      {uniname2ctype_offset(str312), 551},
+      {uniname2ctype_offset(str90), 176},
+      {uniname2ctype_offset(str91), 123},
+      {uniname2ctype_offset(str92), 125},
+      {uniname2ctype_offset(str93), 619},
       {-1}, {-1},
-      {uniname2ctype_offset(str315), 230},
-      {-1},
-      {uniname2ctype_offset(str317), 568},
+      {uniname2ctype_offset(str96), 187},
+      {uniname2ctype_offset(str97), 84},
+      {uniname2ctype_offset(str98), 543},
+      {uniname2ctype_offset(str99), 579},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str333), 173},
-      {-1},
-      {uniname2ctype_offset(str335), 596},
-      {uniname2ctype_offset(str336), 284},
+      {uniname2ctype_offset(str115), 50},
       {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str340), 23},
+      {uniname2ctype_offset(str119), 47},
+      {uniname2ctype_offset(str120), 591},
       {-1},
-      {uniname2ctype_offset(str342), 200},
+      {uniname2ctype_offset(str122), 522},
+      {uniname2ctype_offset(str123), 55},
+      {uniname2ctype_offset(str124), 359},
       {-1},
-      {uniname2ctype_offset(str344), 127},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str359), 501},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str364), 667},
+      {uniname2ctype_offset(str126), 342},
       {-1},
-      {uniname2ctype_offset(str366), 157},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str373), 423},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str128), 533},
+      {uniname2ctype_offset(str129), 419},
       {-1},
-      {uniname2ctype_offset(str384), 36},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1},
-      {uniname2ctype_offset(str395), 177},
-      {-1}, {-1},
-      {uniname2ctype_offset(str398), 425},
-      {-1},
-      {uniname2ctype_offset(str400), 427},
-      {-1},
-      {uniname2ctype_offset(str402), 248},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str406), 431},
-      {uniname2ctype_offset(str407), 433},
-      {-1}, {-1},
-      {uniname2ctype_offset(str410), 84},
-      {-1},
-      {uniname2ctype_offset(str412), 659},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str416), 18},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str424), 25},
-      {uniname2ctype_offset(str425), 32},
-      {uniname2ctype_offset(str426), 611},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str432), 574},
-      {uniname2ctype_offset(str433), 397},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str438), 655},
-      {-1},
-      {uniname2ctype_offset(str440), 668},
-      {uniname2ctype_offset(str441), 644},
-      {-1}, {-1},
-      {uniname2ctype_offset(str444), 511},
-      {-1}, {-1},
-      {uniname2ctype_offset(str447), 465},
-      {uniname2ctype_offset(str448), 76},
-      {-1}, {-1},
-      {uniname2ctype_offset(str451), 277},
-      {uniname2ctype_offset(str452), 356},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str456), 628},
-      {-1},
-      {uniname2ctype_offset(str458), 143},
-      {uniname2ctype_offset(str459), 143},
-      {uniname2ctype_offset(str460), 24},
-      {uniname2ctype_offset(str461), 480},
-      {uniname2ctype_offset(str462), 37},
-      {uniname2ctype_offset(str463), 53},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str468), 26},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str472), 371},
-      {uniname2ctype_offset(str473), 186},
-      {-1}, {-1},
-      {uniname2ctype_offset(str476), 68},
-      {uniname2ctype_offset(str477), 391},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str483), 646},
-      {-1},
-      {uniname2ctype_offset(str485), 48},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str491), 516},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str496), 597},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str502), 243},
-      {-1}, {-1},
-      {uniname2ctype_offset(str505), 359},
-      {-1}, {-1},
-      {uniname2ctype_offset(str508), 544},
-      {-1},
-      {uniname2ctype_offset(str510), 157},
-      {uniname2ctype_offset(str511), 358},
-      {uniname2ctype_offset(str512), 368},
-      {uniname2ctype_offset(str513), 138},
-      {uniname2ctype_offset(str514), 111},
+      {uniname2ctype_offset(str131), 593},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str523), 650},
-      {-1},
-      {uniname2ctype_offset(str525), 68},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str549), 570},
-      {-1},
-      {uniname2ctype_offset(str551), 365},
-      {-1},
-      {uniname2ctype_offset(str553), 564},
-      {uniname2ctype_offset(str554), 591},
-      {-1},
-      {uniname2ctype_offset(str556), 232},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str571), 77},
-      {-1}, {-1},
-      {uniname2ctype_offset(str574), 248},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str584), 199},
-      {-1}, {-1},
-      {uniname2ctype_offset(str587), 419},
-      {uniname2ctype_offset(str588), 533},
-      {-1}, {-1},
-      {uniname2ctype_offset(str591), 96},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str140), 79},
       {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str605), 340},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1},
-      {uniname2ctype_offset(str617), 341},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str622), 209},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str630), 209},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str635), 524},
-      {-1},
-      {uniname2ctype_offset(str637), 595},
-      {uniname2ctype_offset(str638), 396},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str645), 343},
-      {-1}, {-1},
-      {uniname2ctype_offset(str648), 550},
-      {-1},
-      {uniname2ctype_offset(str650), 508},
-      {-1}, {-1},
-      {uniname2ctype_offset(str653), 139},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1},
-      {uniname2ctype_offset(str665), 110},
-      {-1},
-      {uniname2ctype_offset(str667), 19},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str674), 623},
-      {uniname2ctype_offset(str675), 390},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str681), 118},
-      {uniname2ctype_offset(str682), 373},
-      {-1},
-      {uniname2ctype_offset(str684), 193},
-      {-1}, {-1},
-      {uniname2ctype_offset(str687), 416},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str701), 187},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str707), 125},
-      {-1},
-      {uniname2ctype_offset(str709), 561},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str716), 548},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str721), 215},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str727), 205},
-      {-1},
-      {uniname2ctype_offset(str729), 94},
-      {uniname2ctype_offset(str730), 159},
+      {uniname2ctype_offset(str145), 639},
       {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str734), 239},
-      {uniname2ctype_offset(str735), 532},
+      {uniname2ctype_offset(str149), 79},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1},
-      {uniname2ctype_offset(str747), 159},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str164), 71},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str174), 205},
+      {uniname2ctype_offset(str175), 127},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str189), 194},
+      {uniname2ctype_offset(str190), 374},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str201), 67},
       {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str751), 165},
+      {uniname2ctype_offset(str205), 273},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str211), 352},
+      {-1},
+      {uniname2ctype_offset(str213), 161},
+      {uniname2ctype_offset(str214), 44},
+      {uniname2ctype_offset(str215), 267},
+      {-1},
+      {uniname2ctype_offset(str217), 620},
+      {-1},
+      {uniname2ctype_offset(str219), 130},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str223), 544},
+      {uniname2ctype_offset(str224), 503},
+      {-1},
+      {uniname2ctype_offset(str226), 524},
+      {-1},
+      {uniname2ctype_offset(str228), 497},
+      {uniname2ctype_offset(str229), 346},
+      {-1},
+      {uniname2ctype_offset(str231), 181},
+      {uniname2ctype_offset(str232), 171},
+      {uniname2ctype_offset(str233), 641},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str238), 357},
+      {-1}, {-1},
+      {uniname2ctype_offset(str241), 172},
+      {uniname2ctype_offset(str242), 448},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str248), 433},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str255), 653},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str262), 481},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str267), 398},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str271), 266},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str760), 38},
+      {uniname2ctype_offset(str280), 274},
       {-1},
-      {uniname2ctype_offset(str762), 253},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str766), 28},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str780), 228},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str784), 244},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str788), 489},
-      {uniname2ctype_offset(str789), 94},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str795), 503},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str799), 414},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str803), 60},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str809), 448},
-      {uniname2ctype_offset(str810), 612},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str815), 53},
+      {uniname2ctype_offset(str282), 672},
       {-1},
-      {uniname2ctype_offset(str817), 52},
-      {uniname2ctype_offset(str818), 627},
-      {-1},
-      {uniname2ctype_offset(str820), 381},
-      {uniname2ctype_offset(str821), 509},
-      {-1},
-      {uniname2ctype_offset(str823), 482},
-      {-1},
-      {uniname2ctype_offset(str825), 588},
-      {-1},
-      {uniname2ctype_offset(str827), 51},
-      {uniname2ctype_offset(str828), 211},
-      {uniname2ctype_offset(str829), 91},
-      {uniname2ctype_offset(str830), 554},
-      {-1},
-      {uniname2ctype_offset(str832), 114},
-      {uniname2ctype_offset(str833), 351},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str838), 114},
-      {-1},
-      {uniname2ctype_offset(str840), 1},
-      {-1},
-      {uniname2ctype_offset(str842), 132},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str852), 403},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str857), 128},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str880), 418},
+      {uniname2ctype_offset(str284), 472},
       {-1}, {-1},
-      {uniname2ctype_offset(str883), 67},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str890), 454},
-      {uniname2ctype_offset(str891), 435},
+      {uniname2ctype_offset(str287), 21},
+      {-1},
+      {uniname2ctype_offset(str289), 670},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str294), 194},
       {-1}, {-1},
-      {uniname2ctype_offset(str894), 117},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str898), 275},
-      {-1}, {-1},
-      {uniname2ctype_offset(str901), 230},
+      {uniname2ctype_offset(str297), 376},
+      {uniname2ctype_offset(str298), 14},
+      {-1},
+      {uniname2ctype_offset(str300), 354},
+      {uniname2ctype_offset(str301), 292},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str909), 152},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str919), 579},
+      {uniname2ctype_offset(str309), 510},
+      {-1}, {-1},
+      {uniname2ctype_offset(str312), 227},
       {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str923), 139},
-      {uniname2ctype_offset(str924), 577},
+      {uniname2ctype_offset(str316), 424},
+      {-1},
+      {uniname2ctype_offset(str318), 154},
+      {uniname2ctype_offset(str319), 172},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str331), 105},
+      {uniname2ctype_offset(str332), 61},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str340), 480},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str344), 482},
+      {-1},
+      {uniname2ctype_offset(str346), 230},
+      {-1},
+      {uniname2ctype_offset(str348), 575},
+      {uniname2ctype_offset(str349), 601},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str373), 505},
+      {uniname2ctype_offset(str374), 173},
+      {-1},
+      {uniname2ctype_offset(str376), 555},
+      {-1},
+      {uniname2ctype_offset(str378), 677},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str382), 427},
       {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str929), 531},
+      {uniname2ctype_offset(str387), 36},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str396), 23},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str408), 84},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str412), 429},
+      {-1}, {-1},
+      {uniname2ctype_offset(str415), 435},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str419), 431},
+      {-1},
+      {uniname2ctype_offset(str421), 437},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str426), 669},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str436), 200},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str441), 18},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str449), 25},
+      {uniname2ctype_offset(str450), 32},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str466), 177},
+      {uniname2ctype_offset(str467), 617},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str474), 401},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str479), 665},
+      {-1},
+      {uniname2ctype_offset(str481), 578},
+      {-1}, {-1},
+      {uniname2ctype_offset(str484), 280},
+      {-1}, {-1},
+      {uniname2ctype_offset(str487), 602},
+      {uniname2ctype_offset(str488), 469},
+      {uniname2ctype_offset(str489), 68},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1},
-      {uniname2ctype_offset(str940), 149},
+      {uniname2ctype_offset(str500), 636},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str507), 515},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str513), 484},
       {-1},
-      {uniname2ctype_offset(str942), 538},
+      {uniname2ctype_offset(str515), 360},
+      {-1}, {-1},
+      {uniname2ctype_offset(str518), 143},
+      {uniname2ctype_offset(str519), 143},
+      {uniname2ctype_offset(str520), 24},
+      {uniname2ctype_offset(str521), 76},
+      {uniname2ctype_offset(str522), 37},
       {-1},
-      {uniname2ctype_offset(str944), 273},
+      {uniname2ctype_offset(str524), 53},
+      {-1},
+      {uniname2ctype_offset(str526), 248},
+      {-1},
+      {uniname2ctype_offset(str528), 26},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str534), 678},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str540), 48},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str546), 68},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str552), 362},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str556), 363},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str562), 520},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str567), 243},
+      {-1}, {-1},
+      {uniname2ctype_offset(str570), 375},
+      {uniname2ctype_offset(str571), 186},
+      {-1}, {-1},
+      {uniname2ctype_offset(str574), 111},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str578), 138},
+      {-1}, {-1},
+      {uniname2ctype_offset(str581), 656},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str601), 548},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str613), 77},
+      {-1},
+      {uniname2ctype_offset(str615), 372},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str628), 537},
+      {-1},
+      {uniname2ctype_offset(str630), 423},
+      {uniname2ctype_offset(str631), 660},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str639), 574},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str654), 209},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str662), 209},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str679), 369},
+      {-1},
+      {uniname2ctype_offset(str681), 568},
+      {uniname2ctype_offset(str682), 595},
+      {-1},
+      {uniname2ctype_offset(str684), 232},
+      {uniname2ctype_offset(str685), 648},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str689), 193},
+      {uniname2ctype_offset(str690), 347},
+      {-1}, {-1},
+      {uniname2ctype_offset(str693), 554},
+      {-1}, {-1},
+      {uniname2ctype_offset(str696), 118},
+      {uniname2ctype_offset(str697), 248},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str704), 199},
+      {-1}, {-1},
+      {uniname2ctype_offset(str707), 139},
+      {uniname2ctype_offset(str708), 400},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str715), 528},
+      {-1}, {-1},
+      {uniname2ctype_offset(str718), 19},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str723), 110},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str729), 96},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str735), 345},
+      {uniname2ctype_offset(str736), 215},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str740), 377},
+      {-1}, {-1},
+      {uniname2ctype_offset(str743), 344},
+      {-1},
+      {uniname2ctype_offset(str745), 420},
+      {-1},
+      {uniname2ctype_offset(str747), 512},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str754), 631},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str760), 125},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str764), 187},
+      {-1}, {-1},
+      {uniname2ctype_offset(str767), 205},
+      {-1}, {-1},
+      {uniname2ctype_offset(str770), 159},
+      {-1},
+      {uniname2ctype_offset(str772), 565},
+      {-1},
+      {uniname2ctype_offset(str774), 552},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str780), 394},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str786), 165},
+      {uniname2ctype_offset(str787), 159},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str795), 600},
+      {uniname2ctype_offset(str796), 38},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str802), 28},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str816), 228},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str820), 94},
+      {-1}, {-1},
+      {uniname2ctype_offset(str823), 256},
+      {-1},
+      {uniname2ctype_offset(str825), 244},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str835), 618},
+      {-1},
+      {uniname2ctype_offset(str837), 211},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str845), 53},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str852), 507},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str856), 132},
+      {-1}, {-1},
+      {uniname2ctype_offset(str859), 536},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str872), 385},
+      {uniname2ctype_offset(str873), 513},
+      {-1},
+      {uniname2ctype_offset(str875), 91},
+      {uniname2ctype_offset(str876), 60},
+      {uniname2ctype_offset(str877), 592},
+      {uniname2ctype_offset(str878), 452},
+      {-1},
+      {uniname2ctype_offset(str880), 94},
+      {uniname2ctype_offset(str881), 1},
+      {uniname2ctype_offset(str882), 558},
+      {-1}, {-1},
+      {uniname2ctype_offset(str885), 355},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str893), 51},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str901), 635},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str905), 486},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str911), 278},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str920), 626},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str928), 128},
+      {uniname2ctype_offset(str929), 418},
+      {-1},
+      {uniname2ctype_offset(str931), 139},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str942), 230},
+      {-1}, {-1},
       {uniname2ctype_offset(str945), 152},
+      {uniname2ctype_offset(str946), 117},
       {-1},
-      {uniname2ctype_offset(str947), 270},
-      {-1},
-      {uniname2ctype_offset(str949), 177},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str954), 537},
+      {uniname2ctype_offset(str948), 67},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str954), 273},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str979), 184},
+      {uniname2ctype_offset(str980), 535},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str984), 422},
+      {uniname2ctype_offset(str985), 118},
+      {uniname2ctype_offset(str986), 152},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1},
-      {uniname2ctype_offset(str966), 264},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str970), 95},
+      {uniname2ctype_offset(str998), 583},
+      {-1},
+      {uniname2ctype_offset(str1000), 267},
       {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str975), 118},
-      {-1}, {-1},
-      {uniname2ctype_offset(str978), 507},
-      {-1},
-      {uniname2ctype_offset(str980), 346},
+      {uniname2ctype_offset(str1005), 188},
+      {uniname2ctype_offset(str1006), 407},
       {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str985), 542},
+      {uniname2ctype_offset(str1011), 147},
+      {uniname2ctype_offset(str1012), 147},
+      {uniname2ctype_offset(str1013), 384},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1017), 439},
+      {uniname2ctype_offset(str1018), 281},
+      {uniname2ctype_offset(str1019), 564},
+      {uniname2ctype_offset(str1020), 177},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1026), 542},
       {-1}, {-1},
-      {uniname2ctype_offset(str988), 581},
+      {uniname2ctype_offset(str1029), 276},
+      {uniname2ctype_offset(str1030), 104},
+      {uniname2ctype_offset(str1031), 350},
+      {uniname2ctype_offset(str1032), 458},
+      {uniname2ctype_offset(str1033), 560},
       {-1},
-      {uniname2ctype_offset(str990), 541},
-      {uniname2ctype_offset(str991), 364},
+      {uniname2ctype_offset(str1035), 373},
       {-1}, {-1},
-      {uniname2ctype_offset(str994), 151},
+      {uniname2ctype_offset(str1038), 541},
+      {-1},
+      {uniname2ctype_offset(str1040), 188},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1044), 614},
+      {-1},
+      {uniname2ctype_offset(str1046), 57},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1053), 56},
+      {-1},
+      {uniname2ctype_offset(str1055), 149},
+      {uniname2ctype_offset(str1056), 511},
+      {uniname2ctype_offset(str1057), 550},
+      {uniname2ctype_offset(str1058), 546},
       {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str999), 380},
-      {-1},
-      {uniname2ctype_offset(str1001), 188},
-      {-1},
-      {uniname2ctype_offset(str1003), 184},
-      {-1},
-      {uniname2ctype_offset(str1005), 560},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1009), 22},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1012), 104},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1016), 57},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1021), 369},
-      {uniname2ctype_offset(str1022), 191},
-      {-1},
-      {uniname2ctype_offset(str1024), 556},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1028), 278},
-      {-1},
-      {uniname2ctype_offset(str1030), 151},
-      {uniname2ctype_offset(str1031), 188},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1036), 78},
-      {uniname2ctype_offset(str1037), 647},
-      {uniname2ctype_offset(str1038), 546},
-      {-1},
-      {uniname2ctype_offset(str1040), 608},
-      {uniname2ctype_offset(str1041), 96},
-      {uniname2ctype_offset(str1042), 279},
-      {-1},
-      {uniname2ctype_offset(str1044), 408},
-      {uniname2ctype_offset(str1045), 457},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1048), 515},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1056), 253},
-      {uniname2ctype_offset(str1057), 56},
-      {uniname2ctype_offset(str1058), 352},
-      {uniname2ctype_offset(str1059), 97},
-      {-1},
-      {uniname2ctype_offset(str1061), 466},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1064), 249},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1068), 160},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1072), 236},
-      {uniname2ctype_offset(str1073), 378},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1077), 86},
-      {-1},
-      {uniname2ctype_offset(str1079), 153},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1087), 464},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1090), 108},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1094), 630},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1102), 29},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1105), 138},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1109), 86},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1113), 213},
-      {-1},
-      {uniname2ctype_offset(str1115), 153},
-      {-1},
-      {uniname2ctype_offset(str1117), 603},
+      {uniname2ctype_offset(str1063), 545},
 #ifndef USE_UNICODE_AGE_PROPERTIES
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
 #else /* USE_UNICODE_AGE_PROPERTIES */
-      {-1}, {-1},
-      {uniname2ctype_offset(str1120), 316},
-      {uniname2ctype_offset(str1121), 315},
-      {uniname2ctype_offset(str1122), 318},
-      {uniname2ctype_offset(str1123), 317},
+      {uniname2ctype_offset(str1064), 319},
+      {uniname2ctype_offset(str1065), 321},
+      {uniname2ctype_offset(str1066), 318},
+      {uniname2ctype_offset(str1067), 320},
       {-1},
-      {uniname2ctype_offset(str1125), 297},
+      {uniname2ctype_offset(str1069), 300},
+      {uniname2ctype_offset(str1070), 328},
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-      {uniname2ctype_offset(str1126), 467},
-      {uniname2ctype_offset(str1127), 204},
+      {uniname2ctype_offset(str1071), 22},
 #ifndef USE_UNICODE_AGE_PROPERTIES
       {-1}, {-1}, {-1},
 #else /* USE_UNICODE_AGE_PROPERTIES */
-      {uniname2ctype_offset(str1128), 299},
-      {uniname2ctype_offset(str1129), 298},
-      {uniname2ctype_offset(str1130), 320},
+      {uniname2ctype_offset(str1072), 302},
+      {uniname2ctype_offset(str1073), 317},
+      {uniname2ctype_offset(str1074), 301},
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-      {uniname2ctype_offset(str1131), 236},
-      {uniname2ctype_offset(str1132), 255},
-      {uniname2ctype_offset(str1133), 344},
+      {uniname2ctype_offset(str1075), 258},
 #ifndef USE_UNICODE_AGE_PROPERTIES
       {-1}, {-1}, {-1},
 #else /* USE_UNICODE_AGE_PROPERTIES */
-      {uniname2ctype_offset(str1134), 324},
-      {uniname2ctype_offset(str1135), 304},
-      {uniname2ctype_offset(str1136), 303},
+      {uniname2ctype_offset(str1076), 325},
+      {uniname2ctype_offset(str1077), 316},
+      {uniname2ctype_offset(str1078), 324},
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-      {uniname2ctype_offset(str1137), 99},
+      {uniname2ctype_offset(str1079), 382},
+      {uniname2ctype_offset(str1080), 96},
 #ifndef USE_UNICODE_AGE_PROPERTIES
       {-1}, {-1}, {-1},
 #else /* USE_UNICODE_AGE_PROPERTIES */
-      {uniname2ctype_offset(str1138), 322},
-      {uniname2ctype_offset(str1139), 321},
-      {uniname2ctype_offset(str1140), 312},
-#endif /* USE_UNICODE_AGE_PROPERTIES */
-      {uniname2ctype_offset(str1141), 400},
-#ifndef USE_UNICODE_AGE_PROPERTIES
       {-1},
-#else /* USE_UNICODE_AGE_PROPERTIES */
-      {uniname2ctype_offset(str1142), 314},
+      {uniname2ctype_offset(str1082), 326},
+      {uniname2ctype_offset(str1083), 309},
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-      {uniname2ctype_offset(str1143), 413},
+      {uniname2ctype_offset(str1084), 191},
 #ifndef USE_UNICODE_AGE_PROPERTIES
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
 #else /* USE_UNICODE_AGE_PROPERTIES */
-      {uniname2ctype_offset(str1144), 306},
-      {uniname2ctype_offset(str1145), 305},
-      {uniname2ctype_offset(str1146), 323},
-      {uniname2ctype_offset(str1147), 307},
-      {uniname2ctype_offset(str1148), 313},
-      {-1},
-      {uniname2ctype_offset(str1150), 319},
-      {uniname2ctype_offset(str1151), 309},
-      {uniname2ctype_offset(str1152), 308},
-      {-1},
-      {uniname2ctype_offset(str1154), 310},
-      {uniname2ctype_offset(str1155), 301},
-      {uniname2ctype_offset(str1156), 300},
-      {-1},
-      {uniname2ctype_offset(str1158), 302},
+      {uniname2ctype_offset(str1085), 308},
+      {uniname2ctype_offset(str1086), 310},
+      {uniname2ctype_offset(str1087), 312},
+      {uniname2ctype_offset(str1088), 323},
+      {uniname2ctype_offset(str1089), 311},
+      {uniname2ctype_offset(str1090), 313},
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-      {uniname2ctype_offset(str1159), 653},
-      {uniname2ctype_offset(str1160), 171},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1170), 99},
-      {-1},
-      {uniname2ctype_offset(str1172), 163},
       {-1}, {-1},
-      {uniname2ctype_offset(str1175), 436},
-      {uniname2ctype_offset(str1176), 189},
+#ifdef USE_UNICODE_AGE_PROPERTIES
+      {uniname2ctype_offset(str1093), 307},
+      {uniname2ctype_offset(str1094), 322},
+      {uniname2ctype_offset(str1095), 306},
+#endif /* USE_UNICODE_AGE_PROPERTIES */
+      {uniname2ctype_offset(str1096), 572},
+      {uniname2ctype_offset(str1097), 287},
+      {uniname2ctype_offset(str1098), 78},
 #ifndef USE_UNICODE_AGE_PROPERTIES
-      {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
 #else /* USE_UNICODE_AGE_PROPERTIES */
+      {uniname2ctype_offset(str1099), 304},
+      {uniname2ctype_offset(str1100), 327},
+      {uniname2ctype_offset(str1101), 303},
+      {uniname2ctype_offset(str1102), 305},
       {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1181), 311},
+      {uniname2ctype_offset(str1107), 315},
 #endif /* USE_UNICODE_AGE_PROPERTIES */
-      {uniname2ctype_offset(str1182), 290},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1187), 280},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1191), 407},
-      {uniname2ctype_offset(str1192), 272},
       {-1}, {-1},
-      {uniname2ctype_offset(str1195), 148},
-      {uniname2ctype_offset(str1196), 513},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1199), 42},
+      {uniname2ctype_offset(str1110), 127},
+#ifndef USE_UNICODE_AGE_PROPERTIES
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1209), 496},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1214), 510},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1221), 183},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1225), 11},
       {-1}, {-1},
-      {uniname2ctype_offset(str1228), 3},
-      {uniname2ctype_offset(str1229), 161},
-      {uniname2ctype_offset(str1230), 69},
+#else /* USE_UNICODE_AGE_PROPERTIES */
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1117), 314},
+      {-1}, {-1}, {-1}, {-1},
+#endif /* USE_UNICODE_AGE_PROPERTIES */
+      {uniname2ctype_offset(str1122), 157},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1128), 690},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1131), 52},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1135), 171},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1138), 213},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1141), 189},
+      {uniname2ctype_offset(str1142), 282},
+      {-1},
+      {uniname2ctype_offset(str1144), 356},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1148), 519},
+      {uniname2ctype_offset(str1149), 404},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1165), 108},
+      {uniname2ctype_offset(str1166), 609},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1178), 256},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1181), 466},
+      {-1},
+      {uniname2ctype_offset(str1183), 114},
+      {-1},
+      {uniname2ctype_offset(str1185), 138},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1189), 114},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1195), 249},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1200), 97},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1203), 663},
+      {-1},
+      {uniname2ctype_offset(str1205), 73},
+      {uniname2ctype_offset(str1206), 348},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1209), 654},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1212), 500},
+      {uniname2ctype_offset(str1213), 236},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1216), 417},
+      {uniname2ctype_offset(str1217), 604},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1223), 86},
+      {uniname2ctype_offset(str1224), 204},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1230), 264},
+      {-1},
+      {uniname2ctype_offset(str1232), 521},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1237), 412},
+      {-1},
+      {uniname2ctype_offset(str1239), 471},
+      {-1},
+      {uniname2ctype_offset(str1241), 470},
+      {uniname2ctype_offset(str1242), 160},
+      {uniname2ctype_offset(str1243), 42},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1248), 157},
+      {uniname2ctype_offset(str1249), 72},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1253), 395},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1256), 468},
+      {uniname2ctype_offset(str1257), 380},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1260), 86},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1268), 29},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1272), 236},
+      {-1},
+      {uniname2ctype_offset(str1274), 549},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1277), 440},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1281), 388},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1285), 163},
+      {uniname2ctype_offset(str1286), 283},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1294), 411},
+      {uniname2ctype_offset(str1295), 517},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1299), 644},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1306), 151},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1316), 514},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1324), 264},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1336), 99},
+      {-1},
+      {uniname2ctype_offset(str1338), 109},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1343), 275},
+      {-1},
+      {uniname2ctype_offset(str1345), 255},
+      {-1},
+      {uniname2ctype_offset(str1347), 151},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1350), 130},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1357), 527},
+      {-1},
+      {uniname2ctype_offset(str1359), 161},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1363), 479},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1366), 148},
+      {-1},
+      {uniname2ctype_offset(str1368), 218},
+      {-1},
+      {uniname2ctype_offset(str1370), 566},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1373), 115},
+      {uniname2ctype_offset(str1374), 99},
+      {uniname2ctype_offset(str1375), 144},
+      {-1},
+      {uniname2ctype_offset(str1377), 483},
+      {-1},
+      {uniname2ctype_offset(str1379), 75},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1385), 199},
+      {uniname2ctype_offset(str1386), 286},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1398), 425},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1404), 3},
+      {uniname2ctype_offset(str1405), 156},
+      {-1},
+      {uniname2ctype_offset(str1407), 166},
+      {-1},
+      {uniname2ctype_offset(str1409), 124},
+      {-1},
+      {uniname2ctype_offset(str1411), 40},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1418), 153},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1428), 221},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1433), 645},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str1444), 638},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1450), 277},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1455), 21},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1459), 153},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1464), 454},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1469), 371},
+      {uniname2ctype_offset(str1470), 399},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1473), 169},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1478), 107},
+      {-1},
+      {uniname2ctype_offset(str1480), 567},
+      {uniname2ctype_offset(str1481), 532},
+      {uniname2ctype_offset(str1482), 232},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1485), 667},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1491), 364},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1501), 408},
+      {-1},
+      {uniname2ctype_offset(str1503), 144},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1520), 239},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1524), 603},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1531), 561},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str1542), 66},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1552), 640},
+      {-1},
+      {uniname2ctype_offset(str1554), 403},
+      {uniname2ctype_offset(str1555), 231},
+      {uniname2ctype_offset(str1556), 509},
+      {-1},
+      {uniname2ctype_offset(str1558), 210},
+      {uniname2ctype_offset(str1559), 178},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1566), 64},
+      {uniname2ctype_offset(str1567), 396},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1572), 402},
+      {-1},
+      {uniname2ctype_offset(str1574), 664},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1579), 451},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1582), 180},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1594), 210},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1602), 525},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1612), 241},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1622), 493},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1239), 545},
+      {uniname2ctype_offset(str1631), 588},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1641), 134},
       {-1},
-      {uniname2ctype_offset(str1241), 72},
-      {uniname2ctype_offset(str1242), 109},
-      {uniname2ctype_offset(str1243), 283},
+      {uniname2ctype_offset(str1643), 563},
       {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1249), 130},
-      {-1},
-      {uniname2ctype_offset(str1251), 384},
-      {uniname2ctype_offset(str1252), 183},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1259), 218},
-      {uniname2ctype_offset(str1260), 636},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1264), 421},
-      {uniname2ctype_offset(str1265), 75},
-      {-1},
-      {uniname2ctype_offset(str1267), 156},
-      {-1},
-      {uniname2ctype_offset(str1269), 555},
+      {uniname2ctype_offset(str1649), 633},
       {-1}, {-1},
-      {uniname2ctype_offset(str1272), 376},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1275), 208},
+      {uniname2ctype_offset(str1652), 589},
+      {uniname2ctype_offset(str1653), 456},
       {-1},
-      {uniname2ctype_offset(str1277), 115},
-      {-1},
-      {uniname2ctype_offset(str1279), 238},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1285), 73},
-      {uniname2ctype_offset(str1286), 204},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1292), 523},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1299), 261},
-      {-1},
-      {uniname2ctype_offset(str1301), 33},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1},
-      {uniname2ctype_offset(str1312), 185},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1315), 199},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1321), 657},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1324), 124},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1328), 240},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1332), 102},
-      {-1},
-      {uniname2ctype_offset(str1334), 166},
-      {uniname2ctype_offset(str1335), 387},
-      {uniname2ctype_offset(str1336), 645},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1339), 136},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1347), 590},
-      {-1},
-      {uniname2ctype_offset(str1349), 363},
-      {uniname2ctype_offset(str1350), 361},
-      {uniname2ctype_offset(str1351), 232},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1357), 70},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1362), 566},
-      {uniname2ctype_offset(str1363), 562},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1368), 40},
-      {-1},
-      {uniname2ctype_offset(str1370), 528},
-      {uniname2ctype_offset(str1371), 395},
-      {uniname2ctype_offset(str1372), 69},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1375), 70},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1397), 632},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1401), 505},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1407), 607},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1415), 680},
-      {uniname2ctype_offset(str1416), 399},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1420), 180},
-      {uniname2ctype_offset(str1421), 136},
-      {-1},
-      {uniname2ctype_offset(str1423), 292},
-      {-1},
-      {uniname2ctype_offset(str1425), 521},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1429), 385},
-      {uniname2ctype_offset(str1430), 190},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1433), 212},
-      {-1},
-      {uniname2ctype_offset(str1435), 598},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1447), 169},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1453), 615},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1456), 100},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1462), 519},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1467), 654},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1470), 95},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1473), 178},
-      {uniname2ctype_offset(str1474), 393},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1479), 293},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1489), 625},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1497), 424},
-      {uniname2ctype_offset(str1498), 410},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1503), 100},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1510), 339},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1515), 115},
-      {uniname2ctype_offset(str1516), 92},
-      {uniname2ctype_offset(str1517), 504},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1},
-      {uniname2ctype_offset(str1528), 585},
-      {-1},
-      {uniname2ctype_offset(str1530), 50},
-      {-1},
-      {uniname2ctype_offset(str1532), 389},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1535), 462},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1551), 294},
-      {uniname2ctype_offset(str1552), 638},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1},
-      {uniname2ctype_offset(str1572), 4},
-      {uniname2ctype_offset(str1573), 133},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1581), 517},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1588), 552},
-      {uniname2ctype_offset(str1589), 426},
-      {uniname2ctype_offset(str1590), 164},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1598), 567},
-      {-1},
-      {uniname2ctype_offset(str1600), 599},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1606), 134},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1614), 293},
-      {uniname2ctype_offset(str1615), 635},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1618), 605},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1626), 241},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1633), 357},
-      {uniname2ctype_offset(str1634), 25},
-      {-1},
-      {uniname2ctype_offset(str1636), 296},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1639), 446},
-      {uniname2ctype_offset(str1640), 124},
-      {uniname2ctype_offset(str1641), 105},
-      {uniname2ctype_offset(str1642), 261},
-      {-1},
-      {uniname2ctype_offset(str1644), 634},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1648), 580},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1654), 460},
-      {uniname2ctype_offset(str1655), 167},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1668), 663},
-      {uniname2ctype_offset(str1669), 530},
-      {uniname2ctype_offset(str1670), 17},
-      {uniname2ctype_offset(str1671), 479},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1674), 85},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1682), 112},
-      {-1},
-      {uniname2ctype_offset(str1684), 569},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1688), 193},
-      {-1},
-      {uniname2ctype_offset(str1690), 432},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1694), 112},
-      {-1},
-      {uniname2ctype_offset(str1696), 244},
-      {uniname2ctype_offset(str1697), 475},
-      {uniname2ctype_offset(str1698), 586},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1707), 637},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1713), 527},
-      {uniname2ctype_offset(str1714), 108},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1724), 215},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1727), 256},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1731), 411},
-      {-1},
-      {uniname2ctype_offset(str1733), 658},
-      {-1},
-      {uniname2ctype_offset(str1735), 664},
-      {-1},
-      {uniname2ctype_offset(str1737), 470},
-      {uniname2ctype_offset(str1738), 106},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1746), 91},
-      {-1},
-      {uniname2ctype_offset(str1748), 148},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1754), 211},
-      {uniname2ctype_offset(str1755), 144},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1762), 200},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1},
-      {uniname2ctype_offset(str1773), 217},
-      {-1},
-      {uniname2ctype_offset(str1775), 252},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1778), 274},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1785), 137},
-      {-1},
-      {uniname2ctype_offset(str1787), 549},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1790), 243},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1793), 594},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1796), 175},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1800), 47},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1},
-      {uniname2ctype_offset(str1811), 217},
-      {uniname2ctype_offset(str1812), 128},
-      {-1},
-      {uniname2ctype_offset(str1814), 360},
-      {-1},
-      {uniname2ctype_offset(str1816), 21},
-      {-1},
-      {uniname2ctype_offset(str1818), 88},
-      {uniname2ctype_offset(str1819), 83},
-      {-1},
-      {uniname2ctype_offset(str1821), 83},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1824), 661},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1829), 404},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1834), 132},
-      {-1},
-      {uniname2ctype_offset(str1836), 409},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1839), 144},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1847), 234},
-      {uniname2ctype_offset(str1848), 118},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1854), 237},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1858), 514},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1863), 85},
-      {uniname2ctype_offset(str1864), 64},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1867), 349},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1872), 107},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1877), 572},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1884), 626},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1900), 129},
-      {uniname2ctype_offset(str1901), 66},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1910), 345},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1920), 16},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1923), 553},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1936), 629},
-      {uniname2ctype_offset(str1937), 58},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1941), 197},
-      {-1},
-      {uniname2ctype_offset(str1943), 374},
-      {-1},
-      {uniname2ctype_offset(str1945), 362},
-      {-1},
-      {uniname2ctype_offset(str1947), 292},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1956), 563},
-      {-1},
-      {uniname2ctype_offset(str1958), 180},
-      {-1},
-      {uniname2ctype_offset(str1960), 174},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1966), 473},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1969), 92},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1972), 584},
-      {-1},
-      {uniname2ctype_offset(str1974), 492},
-      {uniname2ctype_offset(str1975), 102},
-      {-1},
-      {uniname2ctype_offset(str1977), 534},
-      {uniname2ctype_offset(str1978), 367},
-      {uniname2ctype_offset(str1979), 110},
-      {uniname2ctype_offset(str1980), 221},
-      {-1}, {-1},
-      {uniname2ctype_offset(str1983), 450},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str1987), 558},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2001), 417},
-      {uniname2ctype_offset(str2002), 249},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2005), 383},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2010), 206},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2015), 557},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2022), 624},
-      {uniname2ctype_offset(str2023), 291},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2028), 669},
-      {uniname2ctype_offset(str2029), 174},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2037), 184},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2040), 502},
-      {uniname2ctype_offset(str2041), 206},
-      {uniname2ctype_offset(str2042), 155},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2047), 216},
-      {-1},
-      {uniname2ctype_offset(str2049), 347},
-      {-1},
-      {uniname2ctype_offset(str2051), 41},
-      {-1},
-      {uniname2ctype_offset(str2053), 447},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2056), 398},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2059), 44},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2064), 109},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2074), 207},
-      {-1},
-      {uniname2ctype_offset(str2076), 141},
-      {uniname2ctype_offset(str2077), 498},
-      {uniname2ctype_offset(str2078), 272},
-      {-1},
-      {uniname2ctype_offset(str2080), 284},
-      {uniname2ctype_offset(str2081), 123},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2085), 459},
-      {-1},
-      {uniname2ctype_offset(str2087), 231},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2090), 165},
-      {-1},
-      {uniname2ctype_offset(str2092), 145},
-      {uniname2ctype_offset(str2093), 652},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2097), 19},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2102), 132},
-      {-1},
-      {uniname2ctype_offset(str2104), 392},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2107), 29},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2110), 469},
-      {uniname2ctype_offset(str2111), 210},
-      {-1},
-      {uniname2ctype_offset(str2113), 116},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2117), 225},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2122), 226},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2131), 46},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2137), 166},
-      {uniname2ctype_offset(str2138), 66},
-      {-1},
-      {uniname2ctype_offset(str2140), 117},
-      {-1},
-      {uniname2ctype_offset(str2142), 210},
-      {uniname2ctype_offset(str2143), 81},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2147), 266},
-      {uniname2ctype_offset(str2148), 559},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2152), 202},
-      {uniname2ctype_offset(str2153), 224},
-      {-1},
-      {uniname2ctype_offset(str2155), 337},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2164), 107},
-      {uniname2ctype_offset(str2165), 64},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2168), 452},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2176), 483},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2179), 616},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2182), 285},
-      {uniname2ctype_offset(str2183), 170},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2186), 61},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2191), 593},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2199), 471},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2203), 576},
-      {uniname2ctype_offset(str2204), 438},
-      {-1},
-      {uniname2ctype_offset(str2206), 7},
-      {uniname2ctype_offset(str2207), 173},
-      {-1},
-      {uniname2ctype_offset(str2209), 334},
-      {-1},
-      {uniname2ctype_offset(str2211), 336},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2214), 649},
-      {-1},
-      {uniname2ctype_offset(str2216), 543},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2224), 219},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2228), 214},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2235), 262},
-      {-1},
-      {uniname2ctype_offset(str2237), 619},
-      {-1},
-      {uniname2ctype_offset(str2239), 281},
-      {-1},
-      {uniname2ctype_offset(str2241), 251},
-      {-1},
-      {uniname2ctype_offset(str2243), 265},
-      {uniname2ctype_offset(str2244), 621},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2247), 213},
-      {uniname2ctype_offset(str2248), 622},
-      {uniname2ctype_offset(str2249), 495},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2252), 36},
-      {-1},
-      {uniname2ctype_offset(str2254), 620},
-      {uniname2ctype_offset(str2255), 271},
-      {-1},
-      {uniname2ctype_offset(str2257), 250},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2260), 6},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2270), 134},
-      {-1},
-      {uniname2ctype_offset(str2272), 375},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2279), 428},
-      {-1},
-      {uniname2ctype_offset(str2281), 484},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2285), 430},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2288), 379},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2296), 22},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2299), 582},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2302), 283},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2308), 287},
-      {uniname2ctype_offset(str2309), 226},
-      {uniname2ctype_offset(str2310), 234},
-      {-1},
-      {uniname2ctype_offset(str2312), 497},
-      {uniname2ctype_offset(str2313), 405},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2317), 491},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2320), 225},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2341), 377},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2345), 73},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2350), 618},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2353), 214},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2361), 263},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2364), 240},
-      {-1},
-      {uniname2ctype_offset(str2366), 224},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2370), 198},
-      {uniname2ctype_offset(str2371), 406},
-      {-1},
-      {uniname2ctype_offset(str2373), 122},
-      {uniname2ctype_offset(str2374), 494},
-      {uniname2ctype_offset(str2375), 676},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2379), 651},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2389), 186},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2392), 656},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2396), 329},
-      {uniname2ctype_offset(str2397), 325},
-      {uniname2ctype_offset(str2398), 9},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2401), 122},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2416), 295},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2421), 682},
-      {uniname2ctype_offset(str2422), 665},
-      {-1},
-      {uniname2ctype_offset(str2424), 41},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2427), 683},
-      {uniname2ctype_offset(str2428), 684},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2432), 681},
-      {uniname2ctype_offset(str2433), 474},
-      {uniname2ctype_offset(str2434), 169},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2439), 486},
-      {uniname2ctype_offset(str2440), 49},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2443), 104},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2451), 268},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2458), 40},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2466), 72},
-      {-1},
-      {uniname2ctype_offset(str2468), 229},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2473), 490},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2483), 245},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2491), 512},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2495), 277},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2503), 26},
-      {-1},
-      {uniname2ctype_offset(str2505), 167},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2518), 111},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2526), 388},
-      {-1},
-      {uniname2ctype_offset(str2528), 223},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2532), 195},
-      {-1},
-      {uniname2ctype_offset(str2534), 133},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2541), 461},
-      {-1},
-      {uniname2ctype_offset(str2543), 30},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2553), 522},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2570), 43},
-      {uniname2ctype_offset(str2571), 440},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2577), 463},
-      {-1},
-      {uniname2ctype_offset(str2579), 268},
-      {-1},
-      {uniname2ctype_offset(str2581), 31},
-      {uniname2ctype_offset(str2582), 222},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2590), 610},
-      {uniname2ctype_offset(str2591), 366},
-      {uniname2ctype_offset(str2592), 592},
-      {uniname2ctype_offset(str2593), 332},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2596), 536},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2599), 328},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2603), 276},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2612), 666},
-      {uniname2ctype_offset(str2613), 201},
-      {uniname2ctype_offset(str2614), 245},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2618), 24},
-      {uniname2ctype_offset(str2619), 222},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2625), 88},
-      {uniname2ctype_offset(str2626), 221},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2632), 62},
-      {uniname2ctype_offset(str2633), 573},
-      {uniname2ctype_offset(str2634), 156},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2658), 246},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2668), 246},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2671), 441},
-      {uniname2ctype_offset(str2672), 49},
-      {uniname2ctype_offset(str2673), 106},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2679), 229},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2688), 382},
-      {uniname2ctype_offset(str2689), 259},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2699), 386},
-      {uniname2ctype_offset(str2700), 20},
-      {uniname2ctype_offset(str2701), 181},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2705), 295},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2708), 78},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2714), 401},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1},
-      {uniname2ctype_offset(str2725), 126},
-      {uniname2ctype_offset(str2726), 116},
-      {-1},
-      {uniname2ctype_offset(str2728), 282},
-      {uniname2ctype_offset(str2729), 231},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2732), 252},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2737), 101},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1655), 170},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2764), 81},
-      {uniname2ctype_offset(str2765), 326},
+      {uniname2ctype_offset(str1673), 450},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1676), 173},
       {-1},
-      {uniname2ctype_offset(str2767), 178},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2780), 330},
+      {uniname2ctype_offset(str1678), 164},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1681), 343},
       {-1},
-      {uniname2ctype_offset(str2782), 201},
+      {uniname2ctype_offset(str1683), 206},
+      {uniname2ctype_offset(str1684), 167},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2791), 451},
+      {uniname2ctype_offset(str1693), 605},
       {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2796), 233},
-      {-1},
-      {uniname2ctype_offset(str2798), 39},
-      {uniname2ctype_offset(str2799), 641},
-      {uniname2ctype_offset(str2800), 45},
-      {uniname2ctype_offset(str2801), 54},
-      {uniname2ctype_offset(str2802), 219},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2806), 276},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2813), 207},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2819), 258},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2826), 87},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2831), 20},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2835), 168},
-      {uniname2ctype_offset(str2836), 149},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2844), 87},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2850), 146},
-      {-1},
-      {uniname2ctype_offset(str2852), 182},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2857), 412},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2861), 146},
-      {-1},
-      {uniname2ctype_offset(str2863), 481},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2869), 648},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2872), 142},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2877), 121},
-      {uniname2ctype_offset(str2878), 485},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2881), 525},
-      {-1},
-      {uniname2ctype_offset(str2883), 27},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1},
-      {uniname2ctype_offset(str2894), 5},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2897), 547},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2900), 35},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2910), 472},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2922), 145},
-      {-1}, {-1},
-      {uniname2ctype_offset(str2925), 176},
-      {uniname2ctype_offset(str2926), 445},
-      {-1},
-      {uniname2ctype_offset(str2928), 294},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2947), 140},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2953), 434},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2960), 220},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2970), 131},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2984), 179},
-      {-1},
-      {uniname2ctype_offset(str2986), 129},
-      {uniname2ctype_offset(str2987), 55},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str2991), 604},
-      {-1},
-      {uniname2ctype_offset(str2993), 526},
-      {-1},
-      {uniname2ctype_offset(str2995), 583},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3005), 220},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3013), 254},
-      {-1},
-      {uniname2ctype_offset(str3015), 48},
-      {-1},
-      {uniname2ctype_offset(str3017), 223},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3021), 278},
-      {uniname2ctype_offset(str3022), 80},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3041), 62},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3049), 609},
-      {-1}, {-1},
-      {uniname2ctype_offset(str3052), 233},
-      {-1},
-      {uniname2ctype_offset(str3054), 65},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3061), 265},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3068), 449},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3078), 247},
-      {-1},
-      {uniname2ctype_offset(str3080), 258},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3086), 453},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3090), 439},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3097), 90},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3103), 286},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3107), 126},
-      {uniname2ctype_offset(str3108), 12},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3112), 251},
+      {uniname2ctype_offset(str1698), 293},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3121), 137},
-      {uniname2ctype_offset(str3122), 288},
+      {uniname2ctype_offset(str1707), 92},
       {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3127), 90},
-      {uniname2ctype_offset(str3128), 121},
+      {uniname2ctype_offset(str1712), 211},
+      {uniname2ctype_offset(str1713), 581},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1723), 534},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1726), 659},
+      {-1},
+      {uniname2ctype_offset(str1728), 627},
+      {uniname2ctype_offset(str1729), 361},
+      {-1},
+      {uniname2ctype_offset(str1731), 215},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1736), 673},
+      {uniname2ctype_offset(str1737), 183},
+      {-1},
+      {uniname2ctype_offset(str1739), 206},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1742), 136},
+      {uniname2ctype_offset(str1743), 573},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1750), 106},
+      {uniname2ctype_offset(str1751), 488},
+      {-1},
+      {uniname2ctype_offset(str1753), 112},
+      {uniname2ctype_offset(str1754), 115},
+      {-1},
+      {uniname2ctype_offset(str1756), 25},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1760), 193},
+      {uniname2ctype_offset(str1761), 393},
+      {-1},
+      {uniname2ctype_offset(str1763), 105},
+      {-1},
+      {uniname2ctype_offset(str1765), 112},
+      {uniname2ctype_offset(str1766), 628},
+      {-1},
+      {uniname2ctype_offset(str1768), 183},
+      {-1},
+      {uniname2ctype_offset(str1770), 630},
+      {-1},
+      {uniname2ctype_offset(str1772), 629},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1778), 531},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1783), 202},
+      {uniname2ctype_offset(str1784), 100},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1787), 107},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1793), 502},
+      {uniname2ctype_offset(str1794), 33},
+      {-1},
+      {uniname2ctype_offset(str1796), 501},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1801), 495},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1804), 108},
+      {uniname2ctype_offset(str1805), 646},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1808), 124},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1818), 415},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1821), 185},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str1832), 240},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1835), 436},
+      {uniname2ctype_offset(str1836), 102},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1839), 137},
+      {-1},
+      {uniname2ctype_offset(str1841), 100},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str1852), 95},
+      {-1},
+      {uniname2ctype_offset(str1854), 136},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1857), 244},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1867), 571},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1871), 104},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1877), 611},
+      {uniname2ctype_offset(str1878), 668},
+      {uniname2ctype_offset(str1879), 475},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1882), 391},
+      {uniname2ctype_offset(str1883), 655},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1887), 590},
+      {-1},
+      {uniname2ctype_offset(str1889), 686},
+      {uniname2ctype_offset(str1890), 180},
+      {-1},
+      {uniname2ctype_offset(str1892), 365},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1897), 186},
+      {uniname2ctype_offset(str1898), 118},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1908), 585},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1916), 368},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1919), 570},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1924), 148},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1932), 594},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1936), 474},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1939), 367},
+      {uniname2ctype_offset(str1940), 499},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1948), 243},
+      {uniname2ctype_offset(str1949), 296},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1962), 132},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1965), 295},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1969), 695},
+      {-1}, {-1},
+      {uniname2ctype_offset(str1972), 190},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str1978), 49},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3137), 639},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3142), 103},
+      {uniname2ctype_offset(str1987), 657},
+      {-1},
+      {uniname2ctype_offset(str1989), 613},
+      {-1},
+      {uniname2ctype_offset(str1991), 523},
+      {uniname2ctype_offset(str1992), 691},
+      {uniname2ctype_offset(str1993), 397},
+      {uniname2ctype_offset(str1994), 197},
+      {-1},
+      {uniname2ctype_offset(str1996), 584},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2003), 409},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2006), 389},
+      {uniname2ctype_offset(str2007), 208},
+      {uniname2ctype_offset(str2008), 461},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3165), 617},
+      {-1},
+      {uniname2ctype_offset(str2019), 184},
+      {-1},
+      {uniname2ctype_offset(str2021), 428},
+      {-1},
+      {uniname2ctype_offset(str2023), 496},
       {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3169), 437},
+      {uniname2ctype_offset(str2027), 414},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2031), 85},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2034), 498},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2039), 31},
+      {-1},
+      {uniname2ctype_offset(str2041), 508},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3177), 600},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3184), 135},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3188), 602},
+      {uniname2ctype_offset(str2049), 238},
+      {uniname2ctype_offset(str2050), 229},
+      {uniname2ctype_offset(str2051), 518},
       {-1},
-      {uniname2ctype_offset(str3190), 601},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2053), 259},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2056), 237},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2060), 621},
+      {uniname2ctype_offset(str2061), 111},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2064), 599},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2073), 297},
+      {-1},
+      {uniname2ctype_offset(str2075), 421},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3221), 565},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3231), 455},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3238), 150},
+      {uniname2ctype_offset(str2088), 296},
+      {uniname2ctype_offset(str2089), 221},
       {-1},
-      {uniname2ctype_offset(str3240), 131},
+      {uniname2ctype_offset(str2091), 410},
       {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3245), 190},
+      {uniname2ctype_offset(str2096), 616},
       {-1},
-      {uniname2ctype_offset(str3247), 37},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3257), 198},
+      {uniname2ctype_offset(str2098), 597},
       {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3261), 52},
+      {uniname2ctype_offset(str2102), 540},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2112), 341},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2122), 692},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2138), 557},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2142), 494},
+      {uniname2ctype_offset(str2143), 275},
+      {uniname2ctype_offset(str2144), 11},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2148), 116},
+      {uniname2ctype_offset(str2149), 155},
+      {uniname2ctype_offset(str2150), 387},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2153), 204},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2156), 4},
       {-1},
-      {uniname2ctype_offset(str3263), 196},
+      {uniname2ctype_offset(str2158), 338},
+      {-1},
+      {uniname2ctype_offset(str2160), 340},
+      {uniname2ctype_offset(str2161), 556},
+      {uniname2ctype_offset(str2162), 430},
+      {-1},
+      {uniname2ctype_offset(str2164), 577},
+      {uniname2ctype_offset(str2165), 559},
+      {-1},
+      {uniname2ctype_offset(str2167), 632},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2176), 69},
+      {uniname2ctype_offset(str2177), 390},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2184), 216},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2189), 647},
+      {uniname2ctype_offset(str2190), 269},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2198), 132},
+      {-1},
+      {uniname2ctype_offset(str2200), 526},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str2220), 92},
+      {-1},
+      {uniname2ctype_offset(str2222), 234},
+      {uniname2ctype_offset(str2223), 73},
+      {uniname2ctype_offset(str2224), 85},
+      {uniname2ctype_offset(str2225), 41},
+      {uniname2ctype_offset(str2226), 102},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2230), 17},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2234), 19},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2244), 351},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2263), 47},
+      {uniname2ctype_offset(str2264), 299},
+      {-1},
+      {uniname2ctype_offset(str2266), 467},
+      {uniname2ctype_offset(str2267), 284},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2270), 444},
+      {-1},
+      {uniname2ctype_offset(str2272), 207},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2279), 181},
+      {uniname2ctype_offset(str2280), 70},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2283), 165},
+      {-1},
+      {uniname2ctype_offset(str2285), 674},
+      {-1},
+      {uniname2ctype_offset(str2287), 30},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2292), 229},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2305), 129},
+      {-1},
+      {uniname2ctype_offset(str2307), 265},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2317), 254},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2320), 70},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2326), 547},
+      {uniname2ctype_offset(str2327), 175},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2332), 29},
+      {uniname2ctype_offset(str2333), 146},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2338), 126},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2341), 333},
+      {uniname2ctype_offset(str2342), 329},
+      {-1},
+      {uniname2ctype_offset(str2344), 146},
+      {uniname2ctype_offset(str2345), 83},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2348), 487},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2363), 413},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2366), 274},
+      {uniname2ctype_offset(str2367), 255},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2383), 69},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2388), 245},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2391), 123},
+      {-1},
+      {uniname2ctype_offset(str2393), 72},
+      {uniname2ctype_offset(str2394), 62},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2398), 88},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2403), 156},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2407), 405},
+      {uniname2ctype_offset(str2408), 598},
+      {uniname2ctype_offset(str2409), 349},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2412), 95},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2418), 80},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2433), 637},
+      {-1},
+      {uniname2ctype_offset(str2435), 434},
+      {uniname2ctype_offset(str2436), 671},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2439), 432},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2447), 449},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2455), 295},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2458), 634},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2470), 381},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2478), 271},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2481), 121},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2489), 250},
+      {uniname2ctype_offset(str2490), 174},
+      {-1},
+      {uniname2ctype_offset(str2492), 658},
+      {uniname2ctype_offset(str2493), 231},
+      {-1},
+      {uniname2ctype_offset(str2495), 257},
+      {uniname2ctype_offset(str2496), 485},
+      {uniname2ctype_offset(str2497), 50},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2505), 378},
+      {-1},
+      {uniname2ctype_offset(str2507), 366},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2514), 576},
+      {uniname2ctype_offset(str2515), 35},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2519), 651},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2528), 455},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2533), 182},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2537), 162},
+      {-1},
+      {uniname2ctype_offset(str2539), 538},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2551), 110},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2554), 562},
+      {uniname2ctype_offset(str2555), 214},
+      {-1},
+      {uniname2ctype_offset(str2557), 81},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2563), 179},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2567), 174},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2571), 477},
+      {uniname2ctype_offset(str2572), 336},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2576), 675},
+      {-1},
+      {uniname2ctype_offset(str2578), 332},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2584), 643},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2590), 679},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2594), 464},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2598), 694},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2601), 169},
+      {uniname2ctype_offset(str2602), 693},
+      {-1},
+      {uniname2ctype_offset(str2604), 220},
+      {uniname2ctype_offset(str2605), 294},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2608), 457},
+      {uniname2ctype_offset(str2609), 109},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2613), 271},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2617), 353},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2641), 141},
+      {-1},
+      {uniname2ctype_offset(str2643), 145},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2651), 106},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2655), 117},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2662), 44},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2669), 91},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2672), 262},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2680), 66},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2685), 212},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2692), 225},
+      {-1},
+      {uniname2ctype_offset(str2694), 200},
+      {uniname2ctype_offset(str2695), 58},
+      {uniname2ctype_offset(str2696), 48},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2699), 330},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2703), 473},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2706), 126},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2714), 334},
+      {uniname2ctype_offset(str2715), 64},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2721), 217},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2726), 46},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2729), 90},
+      {uniname2ctype_offset(str2730), 251},
+      {-1},
+      {uniname2ctype_offset(str2732), 166},
+      {uniname2ctype_offset(str2733), 224},
+      {uniname2ctype_offset(str2734), 116},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2738), 162},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2741), 36},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2744), 443},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2753), 61},
+      {uniname2ctype_offset(str2754), 217},
+      {uniname2ctype_offset(str2755), 134},
+      {uniname2ctype_offset(str2756), 219},
+      {-1},
+      {uniname2ctype_offset(str2758), 121},
+      {uniname2ctype_offset(str2759), 442},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2764), 90},
+      {uniname2ctype_offset(str2765), 128},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2772), 288},
+      {uniname2ctype_offset(str2773), 201},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2786), 623},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2790), 379},
+      {-1},
+      {uniname2ctype_offset(str2792), 622},
+      {-1},
+      {uniname2ctype_offset(str2794), 285},
+      {uniname2ctype_offset(str2795), 596},
+      {uniname2ctype_offset(str2796), 580},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2799), 213},
+      {-1},
+      {uniname2ctype_offset(str2801), 12},
+      {uniname2ctype_offset(str2802), 133},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2812), 5},
+      {-1},
+      {uniname2ctype_offset(str2814), 253},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2831), 7},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2850), 257},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str2861), 133},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2869), 569},
+      {-1},
+      {uniname2ctype_offset(str2871), 246},
+      {uniname2ctype_offset(str2872), 245},
+      {uniname2ctype_offset(str2873), 22},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2876), 266},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2880), 625},
+      {uniname2ctype_offset(str2881), 246},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2891), 225},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2899), 290},
+      {-1},
+      {uniname2ctype_offset(str2901), 234},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2911), 465},
+      {uniname2ctype_offset(str2912), 247},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2929), 490},
+      {uniname2ctype_offset(str2930), 207},
+      {uniname2ctype_offset(str2931), 287},
+      {uniname2ctype_offset(str2932), 87},
+      {uniname2ctype_offset(str2933), 478},
+      {-1},
+      {uniname2ctype_offset(str2935), 2},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2945), 286},
+      {-1},
+      {uniname2ctype_offset(str2947), 445},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2950), 87},
+      {-1},
+      {uniname2ctype_offset(str2952), 9},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2967), 224},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2970), 624},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str2982), 198},
+      {uniname2ctype_offset(str2983), 383},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2991), 370},
+      {uniname2ctype_offset(str2992), 41},
+      {uniname2ctype_offset(str2993), 214},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str2999), 586},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3003), 661},
+      {uniname2ctype_offset(str3004), 240},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3008), 122},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3015), 249},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3020), 553},
+      {-1},
+      {uniname2ctype_offset(str3022), 170},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3027), 34},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str3038), 516},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3047), 168},
+      {uniname2ctype_offset(str3048), 40},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3051), 122},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3055), 685},
+      {-1},
+      {uniname2ctype_offset(str3057), 6},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3061), 462},
+      {uniname2ctype_offset(str3062), 506},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3074), 680},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3078), 460},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3086), 131},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str3097), 140},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3100), 539},
+      {uniname2ctype_offset(str3101), 689},
+      {uniname2ctype_offset(str3102), 168},
+      {-1},
+      {uniname2ctype_offset(str3104), 31},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3129), 280},
+      {uniname2ctype_offset(str3130), 167},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3134), 279},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3142), 201},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3152), 195},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3159), 683},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3171), 24},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3177), 337},
+      {uniname2ctype_offset(str3178), 339},
+      {uniname2ctype_offset(str3179), 662},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3186), 190},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3192), 179},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3195), 150},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3211), 65},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3215), 681},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3218), 43},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3237), 81},
+      {-1},
+      {uniname2ctype_offset(str3239), 101},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3247), 392},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3281), 163},
+      {uniname2ctype_offset(str3282), 447},
+      {uniname2ctype_offset(str3283), 476},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3289), 252},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3305), 49},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3310), 131},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3327), 682},
+      {-1},
+      {uniname2ctype_offset(str3329), 26},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3339), 219},
+      {uniname2ctype_offset(str3340), 587},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3357), 178},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str3368), 666},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3371), 279},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3399), 39},
+      {-1},
+      {uniname2ctype_offset(str3401), 45},
+      {-1},
+      {uniname2ctype_offset(str3403), 54},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3410), 260},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3433), 489},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3436), 335},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3455), 145},
+      {uniname2ctype_offset(str3456), 20},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3465), 216},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3477), 299},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3483), 142},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3486), 261},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str3506), 27},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3520), 226},
+      {uniname2ctype_offset(str3521), 220},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3531), 176},
+      {-1},
+      {uniname2ctype_offset(str3533), 223},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3542), 297},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str3553), 223},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3562), 281},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3571), 202},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3597), 459},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str3608), 615},
+      {uniname2ctype_offset(str3609), 55},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3617), 453},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3622), 129},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3634), 676},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3640), 222},
+      {-1},
+      {uniname2ctype_offset(str3642), 283},
+      {uniname2ctype_offset(str3643), 272},
+      {uniname2ctype_offset(str3644), 446},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3649), 88},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3659), 62},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3664), 238},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3679), 16},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3682), 222},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3692), 63},
+      {-1},
+      {uniname2ctype_offset(str3694), 610},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3701), 268},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3711), 226},
+      {-1},
+      {uniname2ctype_offset(str3713), 141},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3723), 282},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3737), 331},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3751), 20},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3765), 103},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3768), 23},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3771), 83},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3776), 261},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3779), 386},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3785), 80},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3804), 149},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str3815), 37},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3825), 265},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3840), 89},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3850), 135},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3860), 182},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3864), 463},
+      {uniname2ctype_offset(str3865), 263},
+      {uniname2ctype_offset(str3866), 416},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3870), 288},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3873), 298},
+      {uniname2ctype_offset(str3874), 441},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3878), 52},
+      {uniname2ctype_offset(str3879), 33},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3886), 582},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str3898), 260},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str3918), 198},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3932), 15},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3938), 233},
+      {-1},
+      {uniname2ctype_offset(str3940), 492},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3281), 238},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3287), 443},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3291), 65},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1},
-      {uniname2ctype_offset(str3302), 327},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3307), 254},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3326), 535},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3334), 42},
-      {uniname2ctype_offset(str3335), 285},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str3958), 196},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3357), 182},
-      {-1},
-      {uniname2ctype_offset(str3359), 142},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3363), 163},
+      {uniname2ctype_offset(str3971), 688},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3407), 642},
-      {uniname2ctype_offset(str3408), 675},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3414), 458},
-      {-1},
-      {uniname2ctype_offset(str3416), 679},
-      {-1},
-      {uniname2ctype_offset(str3418), 101},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3426), 456},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3432), 670},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3436), 202},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3444), 488},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3469), 175},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1},
-      {uniname2ctype_offset(str3481), 162},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1},
-      {uniname2ctype_offset(str3493), 241},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3497), 34},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3505), 279},
-      {-1},
-      {uniname2ctype_offset(str3507), 280},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3516), 140},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3532), 141},
-      {-1}, {-1},
-      {uniname2ctype_offset(str3535), 673},
-      {uniname2ctype_offset(str3536), 208},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3543), 250},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3569), 671},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3579), 31},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3585), 216},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3598), 179},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3613), 135},
-      {uniname2ctype_offset(str3614), 63},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3622), 640},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3629), 23},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3647), 168},
-      {-1}, {-1},
-      {uniname2ctype_offset(str3650), 333},
-      {uniname2ctype_offset(str3651), 335},
-      {-1}, {-1},
-      {uniname2ctype_offset(str3654), 672},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1},
-      {uniname2ctype_offset(str3666), 93},
-      {-1}, {-1},
-      {uniname2ctype_offset(str3669), 500},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3686), 262},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3690), 296},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3699), 15},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3718), 119},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3733), 162},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3770), 275},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3778), 63},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3782), 150},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3813), 158},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3835), 197},
-      {uniname2ctype_offset(str3836), 51},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3869), 291},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3877), 235},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3894), 247},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3901), 33},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3918), 402},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3945), 269},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1},
-      {uniname2ctype_offset(str3965), 578},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3972), 266},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3981), 18},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str3995), 38},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1},
-      {uniname2ctype_offset(str4007), 260},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1},
-      {uniname2ctype_offset(str4018), 442},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4035), 2},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1},
-      {uniname2ctype_offset(str4064), 103},
-      {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4069), 331},
-      {-1}, {-1},
-      {uniname2ctype_offset(str4072), 32},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4089), 119},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4102), 170},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4110), 89},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4117), 260},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4140), 196},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4153), 289},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4163), 45},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4180), 235},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1},
-      {uniname2ctype_offset(str4228), 195},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4318), 259},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4353), 678},
-      {uniname2ctype_offset(str4354), 422},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4012), 438},
       {-1},
-      {uniname2ctype_offset(str4401), 286},
-      {-1}, {-1},
-      {uniname2ctype_offset(str4404), 267},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4410), 242},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4414), 287},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4439), 28},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4491), 43},
-      {-1}, {-1},
-      {uniname2ctype_offset(str4494), 257},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4543), 487},
-      {uniname2ctype_offset(str4544), 8},
-      {uniname2ctype_offset(str4545), 267},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4564), 674},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4670), 39},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4692), 677},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1},
-      {uniname2ctype_offset(str4731), 158},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4775), 71},
-      {-1},
-      {uniname2ctype_offset(str4777), 257},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4014), 278},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4800), 46},
+      {uniname2ctype_offset(str4028), 530},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4041), 529},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4851), 274},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4054), 51},
+      {uniname2ctype_offset(str4055), 253},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4941), 80},
+      {uniname2ctype_offset(str4091), 270},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4107), 642},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4120), 32},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4148), 406},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4154), 18},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4158), 251},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4162), 291},
+      {-1},
+      {uniname2ctype_offset(str4164), 252},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4168), 38},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4172), 269},
+      {-1},
+      {uniname2ctype_offset(str4174), 292},
+      {-1}, {-1},
+      {uniname2ctype_offset(str4177), 247},
+      {-1}, {-1},
+      {uniname2ctype_offset(str4180), 140},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str4985), 269},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str5002), 633},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4193), 298},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4198), 74},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4220), 233},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str4231), 652},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str5234), 59},
+      {uniname2ctype_offset(str4283), 649},
+      {uniname2ctype_offset(str4284), 250},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4308), 63},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4327), 242},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4346), 551},
+      {-1},
+      {uniname2ctype_offset(str4348), 235},
+      {uniname2ctype_offset(str4349), 65},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4358), 290},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4362), 45},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str4392), 42},
+      {-1},
+      {uniname2ctype_offset(str4394), 119},
+      {uniname2ctype_offset(str4395), 504},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4414), 101},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4438), 142},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4447), 262},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str5271), 74},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str5290), 228},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4514), 93},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4518), 242},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str4530), 268},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4545), 137},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str4575), 289},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str4604), 289},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4619), 606},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4632), 607},
+      {-1}, {-1},
+      {uniname2ctype_offset(str4635), 608},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4672), 28},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4678), 263},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4722), 103},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4727), 684},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str4739), 74},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4748), 650},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4767), 135},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4786), 78},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4821), 270},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4848), 687},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1},
-      {uniname2ctype_offset(str5329), 242},
+      {uniname2ctype_offset(str4887), 277},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4927), 175},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4931), 197},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4965), 294},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str4972), 196},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str5009), 39},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str5047), 426},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
@@ -49596,6 +50780,39 @@ uniname2ctype_p (register const char *str, register size_t len)
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str5214), 89},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str5218), 158},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str5238), 241},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str5298), 119},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1},
+      {uniname2ctype_offset(str5345), 235},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str5354), 150},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str5368), 208},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
@@ -49604,13 +50821,7 @@ uniname2ctype_p (register const char *str, register size_t len)
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1},
-      {uniname2ctype_offset(str5512), 185},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str5557), 10},
+      {uniname2ctype_offset(str5434), 59},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
@@ -49619,6 +50830,26 @@ uniname2ctype_p (register const char *str, register size_t len)
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str5507), 228},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str5541), 491},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str5580), 46},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str5637), 8},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
@@ -49626,24 +50857,11 @@ uniname2ctype_p (register const char *str, register size_t len)
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str5708), 272},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str5800), 30},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str5722), 195},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
@@ -49653,7 +50871,23 @@ uniname2ctype_p (register const char *str, register size_t len)
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1},
-      {uniname2ctype_offset(str5919), 74},
+      {uniname2ctype_offset(str5796), 10},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
@@ -49661,19 +50895,179 @@ uniname2ctype_p (register const char *str, register size_t len)
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str5981), 93},
+      {uniname2ctype_offset(str6002), 71},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str6036), 89},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1},
+      {uniname2ctype_offset(str6068), 30},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str6081), 43},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str7027), 158},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
       {-1}, {-1}, {-1}, {-1},
-      {uniname2ctype_offset(str6068), 54}
+      {uniname2ctype_offset(str7248), 54},
+      {-1}, {-1}, {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str7254), 185},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1}, {-1},
+      {-1}, {-1}, {-1},
+      {uniname2ctype_offset(str7474), 93}
 #endif /* USE_UNICODE_PROPERTIES */
     };
 
@@ -49704,22 +51098,22 @@ uniname2ctype(const UChar *name, unsigned int len)
   return -1;
 }
 #if defined ONIG_UNICODE_VERSION_STRING && !( \
-      ONIG_UNICODE_VERSION_MAJOR == 17 && \
+      ONIG_UNICODE_VERSION_MAJOR == 18 && \
       ONIG_UNICODE_VERSION_MINOR == 0 && \
       ONIG_UNICODE_VERSION_TEENY == 0 && \
       1)
 # error ONIG_UNICODE_VERSION_STRING mismatch
 #endif
-#define ONIG_UNICODE_VERSION_STRING "17.0.0"
-#define ONIG_UNICODE_VERSION_MAJOR 17
+#define ONIG_UNICODE_VERSION_STRING "18.0.0"
+#define ONIG_UNICODE_VERSION_MAJOR 18
 #define ONIG_UNICODE_VERSION_MINOR 0
 #define ONIG_UNICODE_VERSION_TEENY 0
 #if defined ONIG_UNICODE_EMOJI_VERSION_STRING && !( \
-      ONIG_UNICODE_EMOJI_VERSION_MAJOR == 17 && \
+      ONIG_UNICODE_EMOJI_VERSION_MAJOR == 18 && \
       ONIG_UNICODE_EMOJI_VERSION_MINOR == 0 && \
       1)
 # error ONIG_UNICODE_EMOJI_VERSION_STRING mismatch
 #endif
-#define ONIG_UNICODE_EMOJI_VERSION_STRING "17.0"
-#define ONIG_UNICODE_EMOJI_VERSION_MAJOR 17
+#define ONIG_UNICODE_EMOJI_VERSION_STRING "18.0"
+#define ONIG_UNICODE_EMOJI_VERSION_MAJOR 18
 #define ONIG_UNICODE_EMOJI_VERSION_MINOR 0

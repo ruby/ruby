@@ -127,10 +127,6 @@ rb_iclass_classext_free(VALUE klass, rb_classext_t *ext, bool is_prime)
         rb_id_table_free(RCLASSEXT_M_TBL(ext));
     }
 
-    if (RCLASSEXT_CALLABLE_M_TBL(ext) != NULL) {
-        rb_id_table_free(RCLASSEXT_CALLABLE_M_TBL(ext));
-    }
-
     if (!is_prime) { // the prime classext will be freed with RClass
         SIZED_FREE(ext);
     }
@@ -142,10 +138,6 @@ iclass_free_orphan_classext(VALUE klass, rb_classext_t *ext)
     if (RCLASSEXT_ICLASS_IS_ORIGIN(ext) && !RCLASSEXT_ICLASS_ORIGIN_SHARED_MTBL(ext)) {
         /* Method table is not shared for origin iclasses of classes */
         rb_id_table_free(RCLASSEXT_M_TBL(ext));
-    }
-
-    if (RCLASSEXT_CALLABLE_M_TBL(ext) != NULL) {
-        rb_id_table_free(RCLASSEXT_CALLABLE_M_TBL(ext));
     }
 
     SIZED_FREE(ext);
@@ -309,7 +301,6 @@ class_duplicate_iclass_classext(VALUE iclass, rb_classext_t *mod_ext, const rb_b
     }
 
     RCLASSEXT_CONST_TBL(ext) = RCLASSEXT_CONST_TBL(mod_ext);
-    RCLASSEXT_CVC_TBL(ext) = RCLASSEXT_CVC_TBL(mod_ext);
 
     // Those are cache and should be recreated when methods are called
     // RCLASSEXT_CALLABLE_M_TBL(ext) = NULL;
@@ -395,7 +386,7 @@ rb_class_duplicate_classext(rb_classext_t *orig, VALUE klass, const rb_box_t *bo
 
     if (dup_iclass) {
         /*
-         * ICLASS has the same m_tbl/const_tbl/cvc_tbl with the included module.
+         * ICLASS has the same m_tbl/const_tbl with the included module.
          * So the module's classext is copied, its tables should be also referred
          * by the ICLASS's classext for the box.
          *
@@ -709,7 +700,7 @@ class_associate_super(VALUE klass, VALUE super, bool init)
                 // Instead of adding singleton classes to the subclass list,
                 // just set a flag so that method cache invalidation takes the
                 // tree path.
-                FL_SET_RAW(super, RCLASS_HAS_SUBCLASSES);
+                rb_obj_flags_update_atomic(super, RCLASS_HAS_SUBCLASSES, 0);
             }
             else {
                 class_switch_superclass(super, klass);
@@ -1024,7 +1015,7 @@ void
 rb_class_set_initialized(VALUE klass)
 {
     RUBY_ASSERT(RB_TYPE_P(klass, T_CLASS) || RB_TYPE_P(klass, T_MODULE));
-    FL_SET_RAW(klass, RCLASS_IS_INITIALIZED);
+    rb_obj_flags_update_atomic(klass, RCLASS_IS_INITIALIZED, 0);
     /* no more re-initialization */
 }
 
@@ -1407,8 +1398,10 @@ make_singleton_class(VALUE obj)
 
     RBASIC_SET_CLASS(obj, klass);
     rb_singleton_class_attached(klass, obj);
-    rb_yjit_invalidate_no_singleton_class(orig_class);
-    rb_zjit_invalidate_no_singleton_class(orig_class);
+    if (RCLASS_JIT_SINGLETON_CLASS_TRACKED_P(orig_class)) {
+        rb_yjit_invalidate_no_singleton_class(orig_class);
+        rb_zjit_invalidate_no_singleton_class(orig_class);
+    }
 
     SET_METACLASS_OF(klass, METACLASS_OF(rb_class_real(orig_class)));
     return klass;
@@ -1762,8 +1755,6 @@ rb_include_class_new(VALUE module, VALUE super)
         RCLASS_WRITE_CONST_TBL(module, rb_id_table_create(0), false);
         RCLASS_SET_CONST_TBL(klass, RCLASS_WRITABLE_CONST_TBL(module), true);
     }
-
-    RCLASS_SET_CVC_TBL(klass, RCLASS_WRITABLE_CVC_TBL(module));
 
     class_associate_super(klass, super, true);
     RBASIC_SET_CLASS(klass, module);

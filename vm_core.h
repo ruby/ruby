@@ -348,20 +348,6 @@ pathobj_realpath(VALUE pathobj, bool no_realpath)
 /* Forward declarations */
 typedef uintptr_t iseq_bits_t;
 
-#define ISEQ_IS_SIZE(body) (body->ic_size + body->ivc_size + body->icvarc_size)
-
-/* [ TS_IVC | TS_ICVARC | TS_IC ], each kind packed at its own entry size.
- * IVC goes first as it is the only kind that may need 8B alignment on 32-bit. */
-#define ISEQ_IS_IVC_ENTRIES(body) ((struct iseq_inline_iv_cache_entry *)(body)->is_entries)
-#define ISEQ_IS_ICVARC_ENTRIES(body) \
-    ((struct iseq_inline_cvar_cache_entry *)(ISEQ_IS_IVC_ENTRIES(body) + (body)->ivc_size))
-#define ISEQ_IS_IC_ENTRIES(body) \
-    ((struct iseq_inline_constant_cache *)(ISEQ_IS_ICVARC_ENTRIES(body) + (body)->icvarc_size))
-#define ISEQ_IS_BYTESIZE(body) \
-    ((body)->ivc_size * sizeof(struct iseq_inline_iv_cache_entry) + \
-     (body)->icvarc_size * sizeof(struct iseq_inline_cvar_cache_entry) + \
-     (body)->ic_size * sizeof(struct iseq_inline_constant_cache))
-
 /* instruction sequence type */
 enum rb_iseq_type {
     ISEQ_TYPE_TOP,
@@ -411,6 +397,27 @@ struct rb_iseq_variable {
     VALUE pc2branchindex;
     VALUE *original_iseq;
     const struct rb_iseq_struct *mandatory_only_iseq;
+};
+
+#define ISEQ_SIZE_BITS        13
+#define ISEQ_IC_SIZE_BITS     7
+#define ISEQ_IVC_SIZE_BITS    7
+#define ISEQ_ICVARC_SIZE_BITS 3
+#define ISEQ_CI_SIZE_BITS     9
+
+/* Exact values of the rb_iseq_constant_body sizes when one doesn't fit inline. */
+struct rb_iseq_sizes {
+    unsigned int iseq_size;
+    unsigned int ic_size;
+    unsigned int ivc_size;
+    unsigned int icvarc_size;
+    unsigned int ci_size;
+};
+
+/* body->variable is allocated as this when body->sizes_overflowed is set. */
+struct rb_iseq_variable_with_sizes {
+    struct rb_iseq_variable variable;
+    struct rb_iseq_sizes sizes;
 };
 
 typedef uint16_t rb_iseq_events_t;
@@ -495,10 +502,78 @@ vm_insn_unpack_prev_lineno_delta(VALUE slot)
 }
 #endif
 
+struct rb_iseq_param_flags {
+    bool has_lead   : 1;
+    bool has_opt    : 1;
+    bool has_rest   : 1;
+    bool has_post   : 1;
+    bool has_kw     : 1;
+    bool has_kwrest : 1;
+    bool has_block  : 1;
+
+    bool ambiguous_param0 : 1; /* {|a|} */
+    bool accepts_no_kwarg : 1;
+    bool ruby2_keywords: 1;
+    bool anon_rest: 1;
+    bool anon_kwrest: 1;
+    bool use_block: 1;
+    bool forwardable: 1;
+    bool accepts_no_block: 1;
+};
+STATIC_ASSERT(sizeof_iseq_param_flags, sizeof(struct rb_iseq_param_flags) == sizeof(uint16_t));
+
+struct rb_iseq_param_keyword {
+    int num;
+    int required_num;
+    int bits_start;
+    int rest_start;
+};
+
+struct rb_iseq_parameters {
+    struct rb_iseq_param_flags flags;
+
+    unsigned int size;
+
+    int lead_num;
+    int opt_num;
+    int post_num;
+    int block_start;
+};
+
+/* Allocated instead of rb_iseq_parameters when has_kw or has_kwrest is set
+ * and the parameters don't fit in union rb_iseq_param_word. */
+struct rb_iseq_parameters_and_keyword {
+    struct rb_iseq_parameters param;
+    struct rb_iseq_param_keyword keyword;
+};
+
+union rb_iseq_param_word {
+    uint64_t bits;
+    struct {
+#ifndef WORDS_BIGENDIAN
+        /* Holds the lowest bit of bits, set only in this form, and the keyword
+         * required_num in the 7 other bits. */
+        uint8_t tag;
+#endif
+        struct rb_iseq_param_flags flags;
+        uint8_t lead_num;
+        uint8_t post_num;
+        uint8_t size;
+        uint8_t kw_num;
+        uint8_t opt_num;
+#ifdef WORDS_BIGENDIAN
+        uint8_t tag;
+#endif
+    } packed;
+};
+STATIC_ASSERT(sizeof_iseq_param_word, sizeof(union rb_iseq_param_word) == sizeof(uint64_t));
+
 struct rb_iseq_constant_body {
-    unsigned int iseq_size;
+    /* Fields read when pushing a frame for this iseq come first, so that a
+     * call touches a single cache line of the body. */
+    VALUE *iseq_encoded; /* preceded by the `opt_table`, see iseq_param_opt_table(), and followed by the mark bits, see ISEQ_MARK_BITS() */
     unsigned int stack_max; /* for stack overflow check */
-    VALUE *iseq_encoded; /* encoded iseq (insn addr and operands) */
+    unsigned int local_table_size;
 
     /**
      * parameter information
@@ -514,8 +589,8 @@ struct rb_iseq_constant_body {
      *
      *  lead_num     = M
      *  opt_num      = N
-     *  rest_start   = M+N                          // rb_iseq_param_rest_start()
-     *  post_start   = M+N+(*1)                     // rb_iseq_param_post_start()
+     *  rest_start   = M+N                          // iseq_param_rest_start()
+     *  post_start   = M+N+(*1)                     // iseq_param_post_start()
      *  post_num     = O
      *  keyword_num  = K
      *  keyword_bits = M+N+(*1)+O+K
@@ -523,57 +598,11 @@ struct rb_iseq_constant_body {
      *  size         = M+N+O+(*1)+K+(K?1)+(**1)+(&1) // parameter size.
      */
 
-    struct rb_iseq_parameters {
-        struct {
-            unsigned int has_lead   : 1;
-            unsigned int has_opt    : 1;
-            unsigned int has_rest   : 1;
-            unsigned int has_post   : 1;
-            unsigned int has_kw     : 1;
-            unsigned int has_kwrest : 1;
-            unsigned int has_block  : 1;
+    union rb_iseq_param_word param;
 
-            unsigned int ambiguous_param0 : 1; /* {|a|} */
-            unsigned int accepts_no_kwarg : 1;
-            unsigned int ruby2_keywords: 1;
-            unsigned int anon_rest: 1;
-            unsigned int anon_kwrest: 1;
-            unsigned int use_block: 1;
-            unsigned int forwardable: 1;
-            unsigned int accepts_no_block: 1;
-        } flags;
+    const ID *local_table;		/* must free, followed by the keyword default values, see iseq_param_kw_default_values() */
 
-        unsigned int size;
-
-        int lead_num;
-        int opt_num;
-        int post_num;
-        int block_start;
-
-        const VALUE *opt_table; /* (opt_num + 1) entries. */
-        /* opt_num and opt_table:
-         *
-         * def foo o1=e1, o2=e2, ..., oN=eN
-         * #=>
-         *   # prologue code
-         *   A1: e1
-         *   A2: e2
-         *   ...
-         *   AN: eN
-         *   AL: body
-         * opt_num = N
-         * opt_table = [A1, A2, ..., AN, AL]
-         */
-
-        const struct rb_iseq_param_keyword {
-            int num;
-            int required_num;
-            int bits_start;
-            int rest_start;
-            const ID *table;
-            VALUE *default_values;
-        } *keyword;
-    } param;
+    /* End of the fields read when pushing a frame. */
 
     rb_iseq_location_t location;
 
@@ -583,8 +612,6 @@ struct rb_iseq_constant_body {
         uint8_t bytes[sizeof(void *)];     /* indexed by node_ids_inline_size */
     } insns_info;
 
-    const ID *local_table;		/* must free */
-
     union {
         uint8_t *list;
         uint8_t single[sizeof(uint8_t *)];
@@ -593,54 +620,31 @@ struct rb_iseq_constant_body {
     /* catch table */
     struct iseq_catch_table *catch_table;
 
-    /* for child iseq */
-    const struct rb_iseq_struct *parent_iseq;
-    struct rb_iseq_struct *local_iseq; /* local_iseq->flip_cnt can be modified */
-
-    void *is_entries; /* [ TS_IVC | TS_ICVARC | TS_IC ], see ISEQ_IS_IVC_ENTRIES() */
+    void *is_entries; /* [ TS_IVC | TS_IC | TS_ICVARC ], see ISEQ_IS_IVC_ENTRIES() */
     struct rb_call_data *call_data; //struct rb_call_data calls[ci_size];
 
     struct rb_iseq_variable *variable;
 
-    unsigned int local_table_size;
-    unsigned int ic_size;     // Number of IC caches
-    unsigned int ivc_size;    // Number of IVC caches
-    unsigned int icvarc_size; // Number of ICVARC caches
-    unsigned int ci_size;
-
-    BITFIELD(enum rb_iseq_type, type, 8);
-    unsigned char builtin_attrs; // Union of rb_builtin_attr
-
+    BITFIELD(enum rb_iseq_type, type, 5);
     bool prism : 1; // ISEQ was generated from prism compiler
     bool no_realpath : 1; // location.pathobj names no real file (ex: during eval)
     bool insns_info_packed : 1; // lines and events are in iseq_encoded, see VM_INSN_INLINE_INFO
+
+    unsigned char builtin_attrs; // Union of rb_builtin_attr
+
+    bool accesses_outer_variables : 1; // see rb_iseq_outer_variables()
     unsigned char node_ids_inline_size : 4; // 0 when the node id stream is out of line
+    bool has_parent : 1; // allocated as a struct rb_iseq_body_and_parent_link
+    bool has_mark_bits : 1; // see ISEQ_MARK_BITS()
 
-    union {
-        iseq_bits_t * list; /* Find references for GC */
-        iseq_bits_t single;
-    } mark_bits;
-
-    struct rb_id_table *outer_variables;
-
-#if USE_YJIT || USE_ZJIT
-    // Number of calls on jit_exec()
-    unsigned int jit_entry_calls;
-    // Number of calls on jit_exec_exception()
-    unsigned int jit_exception_calls;
-    // Function pointer for JIT code on jit_exec()
-    rb_jit_func_t jit_entry;
-    // Function pointer for JIT code on jit_exec_exception()
-    rb_jit_func_t jit_exception;
-    void *jit_payload;
-    // Set once an EP escape of this iseq has been reported to the enabled JIT.
-    rb_atomic_t jit_ep_escape_recorded;
-#endif
-
-#if USE_YJIT
-    // Used to estimate how frequently this ISEQ gets called
-    unsigned int yjit_calls_at_interv;
-#endif
+    /* Read with iseq_body_iseq_size() and friends. If any size doesn't fit, all of them are
+     * in the tail of variable instead. */
+    bool sizes_overflowed : 1;
+    unsigned int ic_size_packed : ISEQ_IC_SIZE_BITS;
+    unsigned int iseq_size_packed : ISEQ_SIZE_BITS;
+    unsigned int ivc_size_packed : ISEQ_IVC_SIZE_BITS;
+    unsigned int icvarc_size_packed : ISEQ_ICVARC_SIZE_BITS;
+    unsigned int ci_size_packed : ISEQ_CI_SIZE_BITS;
 
     // Hash of the source this iseq was compiled from, or 0 if it is
     // unavailable. A computed hash of 0 is remapped to another value, so
@@ -649,23 +653,264 @@ struct rb_iseq_constant_body {
 };
 
 #if defined(__linux__) || defined(__APPLE__)
-// It's best if `rb_iseq_constant_body` remains 256B or smaller, because
-// Ruby is very commonly used with jemalloc, and past 256B it uses 64B of spacing,
-// so going just 1B over 256 would increase memory usage by 64B per iseq.
-STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 256);
+// It's best if `rb_iseq_constant_body` remains 160B or smaller, because
+// Ruby is very commonly used with jemalloc, whose next size class is 192B,
+// so going just 1B over 160 would increase memory usage by 32B per iseq.
+STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 160);
+// The flag bits and the ISEQ_*_BITS sizes must fit in the one word between variable and source_hash.
+STATIC_ASSERT(iseq_body_flags_and_sizes,
+              offsetof(struct rb_iseq_constant_body, source_hash) ==
+              offsetof(struct rb_iseq_constant_body, variable) + sizeof(void *) + sizeof(uint64_t));
 #endif
 
-static inline int
-rb_iseq_param_rest_start(const struct rb_iseq_constant_body *body)
+struct rb_iseq_parent_link {
+    const struct rb_iseq_struct *parent_iseq;
+    struct rb_iseq_struct *local_iseq; /* local_iseq->flip_cnt can be modified */
+};
+
+/* Allocated instead of rb_iseq_constant_body for iseqs that have a parent,
+ * so that the bodies of methods and top-level iseqs stay smaller. */
+struct rb_iseq_body_and_parent_link {
+    struct rb_iseq_constant_body body;
+    struct rb_iseq_parent_link parent_link;
+};
+
+#if defined(__linux__) || defined(__APPLE__)
+// Ruby is very commonly used with jemalloc, whose size classes go 192B then 224B:
+// bodies with a parent link are the larger allocation, keep them at 192B or less.
+STATIC_ASSERT(sizeof_iseq_body_and_parent_link, sizeof(struct rb_iseq_body_and_parent_link) <= 192);
+#endif
+
+static inline size_t
+rb_iseq_constant_body_size(bool has_parent)
 {
-    return body->param.lead_num + body->param.opt_num;
+    return has_parent ? sizeof(struct rb_iseq_body_and_parent_link) : sizeof(struct rb_iseq_constant_body);
+}
+
+static inline const struct rb_iseq_sizes *
+iseq_body_overflowed_sizes(const struct rb_iseq_constant_body *body)
+{
+    return &((const struct rb_iseq_variable_with_sizes *)body->variable)->sizes;
+}
+
+static inline unsigned int
+iseq_body_iseq_size(const struct rb_iseq_constant_body *body)
+{
+    return LIKELY(!body->sizes_overflowed) ? body->iseq_size_packed : iseq_body_overflowed_sizes(body)->iseq_size;
+}
+
+static inline unsigned int
+iseq_body_ic_size(const struct rb_iseq_constant_body *body)
+{
+    return LIKELY(!body->sizes_overflowed) ? body->ic_size_packed : iseq_body_overflowed_sizes(body)->ic_size;
+}
+
+static inline unsigned int
+iseq_body_ivc_size(const struct rb_iseq_constant_body *body)
+{
+    return LIKELY(!body->sizes_overflowed) ? body->ivc_size_packed : iseq_body_overflowed_sizes(body)->ivc_size;
+}
+
+static inline unsigned int
+iseq_body_icvarc_size(const struct rb_iseq_constant_body *body)
+{
+    return LIKELY(!body->sizes_overflowed) ? body->icvarc_size_packed : iseq_body_overflowed_sizes(body)->icvarc_size;
+}
+
+static inline unsigned int
+iseq_body_ci_size(const struct rb_iseq_constant_body *body)
+{
+    return LIKELY(!body->sizes_overflowed) ? body->ci_size_packed : iseq_body_overflowed_sizes(body)->ci_size;
+}
+
+#define ISEQ_IS_SIZE(body) (iseq_body_ic_size(body) + iseq_body_ivc_size(body) + iseq_body_icvarc_size(body))
+
+/* [ TS_IVC | TS_IC | TS_ICVARC ], each kind packed at its own entry size.
+ * IVC goes first as it is the only kind that may need 8B alignment on 32-bit.
+ * ICVARC goes last as it is rare: no other kind's offset depends on its count. */
+#define ISEQ_IS_IVC_ENTRIES(body) ((struct iseq_inline_iv_cache_entry *)(body)->is_entries)
+#define ISEQ_IS_IC_ENTRIES(body) \
+    ((struct iseq_inline_constant_cache *)(ISEQ_IS_IVC_ENTRIES(body) + iseq_body_ivc_size(body)))
+#define ISEQ_IS_ICVARC_ENTRIES(body) \
+    ((struct iseq_inline_cvar_cache_entry *)(ISEQ_IS_IC_ENTRIES(body) + iseq_body_ic_size(body)))
+#define ISEQ_IS_BYTESIZE(body) \
+    (iseq_body_ivc_size(body) * sizeof(struct iseq_inline_iv_cache_entry) + \
+     iseq_body_ic_size(body) * sizeof(struct iseq_inline_constant_cache) + \
+     iseq_body_icvarc_size(body) * sizeof(struct iseq_inline_cvar_cache_entry))
+
+static inline bool
+iseq_param_ext_p(const struct rb_iseq_constant_body *body)
+{
+    return !(body->param.bits & 1);
+}
+
+static inline struct rb_iseq_parameters *
+iseq_param_ext(const struct rb_iseq_constant_body *body)
+{
+    return (struct rb_iseq_parameters *)(uintptr_t)body->param.bits;
+}
+
+static inline struct rb_iseq_param_flags *
+iseq_param_flags_ptr(struct rb_iseq_constant_body *body)
+{
+    return iseq_param_ext_p(body) ? &iseq_param_ext(body)->flags : &body->param.packed.flags;
+}
+
+static inline struct rb_iseq_param_flags
+iseq_param_flags(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->flags : body->param.packed.flags;
+}
+
+static inline unsigned int
+iseq_param_size(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->size : body->param.packed.size;
 }
 
 static inline int
-rb_iseq_param_post_start(const struct rb_iseq_constant_body *body)
+iseq_param_lead_num(const struct rb_iseq_constant_body *body)
 {
-    return rb_iseq_param_rest_start(body) + body->param.flags.has_rest;
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->lead_num : body->param.packed.lead_num;
 }
+
+static inline int
+iseq_param_opt_num(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->opt_num : body->param.packed.opt_num;
+}
+
+static inline int
+iseq_param_post_num(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->post_num : body->param.packed.post_num;
+}
+
+static inline int
+iseq_param_rest_start(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_lead_num(body) + iseq_param_opt_num(body);
+}
+
+static inline int
+iseq_param_post_start(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_rest_start(body) + iseq_param_flags(body).has_rest;
+}
+
+static inline int
+iseq_param_block_start(const struct rb_iseq_constant_body *body)
+{
+    if (iseq_param_ext_p(body)) return iseq_param_ext(body)->block_start;
+    /* The block parameter is always the last one. */
+    return body->param.packed.flags.has_block ? body->param.packed.size - 1 : 0;
+}
+
+/* Number of VALUE slots allocated before iseq_encoded for the opt_table. */
+static inline unsigned int
+iseq_opt_table_size(const struct rb_iseq_constant_body *body)
+{
+    int opt_num = iseq_param_opt_num(body);
+    return opt_num > 0 ? opt_num + 1 : 0;
+}
+
+/*
+ * def foo o1=e1, o2=e2, ..., oN=eN
+ * #=>
+ *   # prologue code
+ *   A1: e1
+ *   A2: e2
+ *   ...
+ *   AN: eN
+ *   AL: body
+ * opt_num = N
+ * opt_table = [A1, A2, ..., AN, AL]
+ *
+ * The table is stored right before iseq_encoded, in the same allocation, so
+ * that it shares cache lines with the prologue it points into.
+ */
+static inline const VALUE *
+iseq_param_opt_table(const struct rb_iseq_constant_body *body)
+{
+    unsigned int size = iseq_opt_table_size(body);
+    return size ? body->iseq_encoded - size : NULL;
+}
+
+/* NULL unless the keyword parameters are stored out of line. */
+static inline const struct rb_iseq_param_keyword *
+iseq_param_ext_keyword(const struct rb_iseq_constant_body *body)
+{
+    if (!iseq_param_ext_p(body)) return NULL;
+    struct rb_iseq_param_flags flags = iseq_param_ext(body)->flags;
+    if (!flags.has_kw && !flags.has_kwrest) return NULL;
+    return &((struct rb_iseq_parameters_and_keyword *)iseq_param_ext(body))->keyword;
+}
+
+/* 0 when the iseq has no keyword parameters, even with has_kwrest. */
+static inline int
+iseq_param_kw_num(const struct rb_iseq_constant_body *body)
+{
+    if (!iseq_param_ext_p(body)) return body->param.packed.kw_num;
+    const struct rb_iseq_param_keyword *keyword = iseq_param_ext_keyword(body);
+    return keyword ? keyword->num : 0;
+}
+
+static inline int
+iseq_param_kw_required_num(const struct rb_iseq_constant_body *body)
+{
+    if (!iseq_param_ext_p(body)) return body->param.packed.tag >> 1;
+    const struct rb_iseq_param_keyword *keyword = iseq_param_ext_keyword(body);
+    return keyword ? keyword->required_num : 0;
+}
+
+/* Only meaningful with has_kw. */
+static inline int
+iseq_param_kw_bits_start(const struct rb_iseq_constant_body *body)
+{
+    if (iseq_param_ext_p(body)) return iseq_param_ext_keyword(body)->bits_start;
+    return iseq_param_post_start(body) + body->param.packed.post_num + body->param.packed.kw_num;
+}
+
+/* Only meaningful with has_kwrest. */
+static inline int
+iseq_param_kw_rest_start(const struct rb_iseq_constant_body *body)
+{
+    if (iseq_param_ext_p(body)) return iseq_param_ext_keyword(body)->rest_start;
+    int start = iseq_param_post_start(body) + body->param.packed.post_num;
+    return body->param.packed.flags.has_kw ? start + body->param.packed.kw_num + 1 : start;
+}
+
+static inline unsigned int
+iseq_kw_default_values_size(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_kw_num(body) - iseq_param_kw_required_num(body);
+}
+
+/*
+ * (kw_num - kw_required_num) entries, Qundef for non-literal defaults.
+ *
+ * They are stored right after the local table, in the same allocation, next
+ * to the keyword names they go with, see iseq_param_keyword_table().
+ */
+static inline VALUE *
+iseq_param_kw_default_values(const struct rb_iseq_constant_body *body)
+{
+    unsigned int size = iseq_kw_default_values_size(body);
+    return size ? (VALUE *)(body->local_table + body->local_table_size) : NULL;
+}
+
+static inline const ID *
+iseq_param_keyword_table(const struct rb_iseq_constant_body *body)
+{
+    return &body->local_table[iseq_param_kw_bits_start(body) - iseq_param_kw_num(body)];
+}
+
+struct rb_iseq_parameters *rb_iseq_param_unpack(struct rb_iseq_constant_body *body);
+void rb_iseq_param_get(const struct rb_iseq_constant_body *body, struct rb_iseq_parameters *param);
+void rb_iseq_param_get_keyword(const struct rb_iseq_constant_body *body, struct rb_iseq_param_keyword *keyword);
+void rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_parameters *param, const struct rb_iseq_param_keyword *keyword);
+struct rb_iseq_param_keyword *rb_iseq_param_add_keyword(struct rb_iseq_constant_body *body, bool rest);
+void rb_iseq_param_pack(struct rb_iseq_constant_body *body);
 
 /* T_IMEMO/iseq */
 /* typedef rb_iseq_t is in method.h */
@@ -685,11 +930,49 @@ struct rb_iseq_struct {
         struct {
             unsigned int local_hooks_cnt;
             rb_iseq_events_t global_trace_events;
+#if USE_YJIT || USE_ZJIT
+            struct rb_iseq_jit_data *jit_data; /* see rb_iseq_jit_data_ensure() */
+#endif
         } exec;
     } aux;
 };
 
+#if USE_YJIT || USE_ZJIT
+// JIT state of an executable iseq, allocated on its first jit_exec().
+struct rb_iseq_jit_data {
+    rb_jit_func_t jit_entry; // JIT code on jit_exec()
+    rb_jit_func_t jit_exception; // JIT code on jit_exec_exception()
+    void *payload;
+    unsigned int entry_calls; // calls on jit_exec()
+    unsigned int exception_calls; // calls on jit_exec_exception()
+#if USE_YJIT
+    unsigned int yjit_calls_at_interv; // used to estimate how frequently this ISEQ gets called
+#endif
+};
+#endif
+
 #define ISEQ_BODY(iseq) ((iseq)->body)
+
+static inline struct rb_iseq_parent_link *
+ISEQ_PARENT_LINK(const struct rb_iseq_constant_body *body)
+{
+    VM_ASSERT(body->has_parent);
+    return &((struct rb_iseq_body_and_parent_link *)body)->parent_link;
+}
+
+static inline const rb_iseq_t *
+ISEQ_PARENT(const rb_iseq_t *iseq)
+{
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    return body->has_parent ? ISEQ_PARENT_LINK(body)->parent_iseq : NULL;
+}
+
+static inline rb_iseq_t *
+ISEQ_LOCAL(const rb_iseq_t *iseq)
+{
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    return body->has_parent ? ISEQ_PARENT_LINK(body)->local_iseq : (rb_iseq_t *)iseq;
+}
 
 #if !defined(USE_LAZY_LOAD) || !(USE_LAZY_LOAD+0)
 #define USE_LAZY_LOAD 0
@@ -723,6 +1006,14 @@ def_iseq_ptr(rb_method_definition_t *def)
     if (def->type != VM_METHOD_TYPE_ISEQ) rb_bug("def_iseq_ptr: not iseq (%d)", def->type);
 #endif
     return rb_iseq_check(def->body.iseq.iseqptr);
+}
+
+static inline const struct rb_iseq_constant_body *
+def_iseq_body(const rb_method_definition_t *def)
+{
+    VM_ASSERT(def->type == VM_METHOD_TYPE_ISEQ);
+    VM_ASSERT(def->body.iseq.body == ISEQ_BODY(def->body.iseq.iseqptr));
+    return def->body.iseq.body;
 }
 
 enum ruby_special_exceptions {
@@ -916,10 +1207,10 @@ typedef struct rb_vm_struct {
     set_table unused_block_warning_table;
     VALUE cc_refinement_set;
 
-    // This id table contains a mapping from ID to ICs. It does this with ID
-    // keys and nested st_tables as values. The nested tables have ICs as keys
-    // and Qtrue as values. It is used when inline constant caches need to be
-    // invalidated or ISEQs are being freed.
+    // This id table contains a mapping from ID to ICs. A name used by a single IC
+    // stores it directly, tagged with the low bit (see CONSTANT_CACHE_SINGLE_P),
+    // others store a set_table of ICs. It is used when inline constant caches need
+    // to be invalidated or ISEQs are being freed.
     struct rb_id_table constant_cache;
     ID inserting_constant_cache_id;
 
@@ -1466,6 +1757,9 @@ RUBY_SYMBOL_EXPORT_BEGIN
 VALUE rb_proc_ractor_make_shareable(VALUE proc, VALUE replace_self);
 RUBY_SYMBOL_EXPORT_END
 
+struct rb_ractor_error_chain;
+bool rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb_ractor_error_chain *chain, VALUE *exception);
+
 typedef struct {
     VALUE flags; /* imemo header */
     rb_iseq_t *iseq;
@@ -1523,6 +1817,11 @@ enum vm_svar_index {
 
 /* inline cache */
 typedef struct iseq_inline_constant_cache *IC;
+
+#define CONSTANT_CACHE_SINGLE_P(v) (((v) & 1) != 0)
+#define CONSTANT_CACHE_SINGLE(ic) ((VALUE)(ic) | 1)
+#define CONSTANT_CACHE_SINGLE_IC(v) ((IC)((v) & ~(VALUE)1))
+
 typedef struct iseq_inline_iv_cache_entry *IVC;
 typedef struct iseq_inline_cvar_cache_entry *ICVARC;
 typedef const struct rb_callinfo *CALL_INFO;
@@ -1817,10 +2116,13 @@ VM_ENV_ENVVAL_PTR(const VALUE *ep)
     return (const rb_env_t *)VM_ENV_ENVVAL(ep);
 }
 
+void rb_iseq_declare_weak_holder(VALUE holder, const rb_iseq_t *ancestor);
+
 static inline const rb_env_t *
 vm_env_new(VALUE *env_ep, VALUE *env_body, unsigned int env_size, const rb_iseq_t *iseq)
 {
     rb_env_t *env = IMEMO_NEW(rb_env_t, imemo_env, (VALUE)iseq);
+    rb_iseq_declare_weak_holder((VALUE)env, iseq);
     env->ep = env_ep;
     env->env = env_body;
     env->env_size = env_size;

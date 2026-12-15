@@ -1,10 +1,12 @@
 #include "prism/internal/buffer.h"
 
+#include "prism/compiler/branch.h"
 #include "prism/compiler/inline.h"
 
 #include "prism/internal/allocator.h"
 #include "prism/internal/char.h"
 #include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -63,14 +65,14 @@ static PRISM_INLINE bool
 pm_buffer_append_length(pm_buffer_t *buffer, size_t length) {
     if (length == 0) return false;
 
+    if (PRISM_UNLIKELY(length > SIZE_MAX - buffer->length)) pm_overflow();
     size_t next_length = buffer->length + length;
-    if (next_length < buffer->length) PRISM_OOM();
 
     if (next_length > buffer->capacity) {
         size_t next_capacity = buffer->capacity == 0 ? 1 : buffer->capacity;
 
         while (next_length > next_capacity) {
-            if (next_capacity > SIZE_MAX / 2) PRISM_OOM();
+            if (PRISM_UNLIKELY(next_capacity > SIZE_MAX / 2)) pm_overflow();
             next_capacity *= 2;
         }
 

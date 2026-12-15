@@ -1268,9 +1268,10 @@ Also, a list:
   # Sets up the compact index API endpoints (versions, names and
   # info/NAME) for +specs+ on +@fetcher+.  +created_at+ maps spec
   # original names to ISO8601 timestamps emitted as compact index v2
-  # metadata.
+  # metadata.  +checksums+ maps spec original names to the SHA256 digest
+  # published for the gem file.
 
-  def util_setup_compact_index(*specs, created_at: {})
+  def util_setup_compact_index(*specs, created_at: {}, checksums: {})
     by_name = Hash.new {|hash, name| hash[name] = [] }
     specs.each {|spec| by_name[spec.name] << spec }
 
@@ -1280,7 +1281,7 @@ Also, a list:
     by_name.keys.sort.each do |name|
       info_body = +"---\n"
       by_name[name].each do |spec|
-        info_body << util_compact_index_info_line(spec, created_at[spec.original_name]) << "\n"
+        info_body << util_compact_index_info_line(spec, created_at[spec.original_name], checksums[spec.original_name]) << "\n"
       end
 
       versions_list = by_name[name].map {|spec| spec.content_address ? "#{spec.version}-#{spec.content_address}" : spec.original_name.delete_prefix("#{spec.name}-") }.join(",")
@@ -1304,7 +1305,7 @@ Also, a list:
   ##
   # A compact index info file line for +spec+, including v2 metadata.
 
-  def util_compact_index_info_line(spec, created_at = nil)
+  def util_compact_index_info_line(spec, created_at = nil, checksum = nil)
     version = if spec.content_address
       "#{spec.version}-#{spec.content_address}"
     else
@@ -1315,7 +1316,7 @@ Also, a list:
       "#{dependency.name}:#{util_compact_index_requirement(dependency.requirement)}"
     end.join(",")
 
-    metadata = +"checksum:#{Digest::SHA256.hexdigest(spec.original_name)}"
+    metadata = +"checksum:#{checksum || Digest::SHA256.hexdigest(spec.original_name)}"
     unless spec.required_ruby_version.nil? || spec.required_ruby_version.none?
       metadata << ",ruby:#{util_compact_index_requirement(spec.required_ruby_version)}"
     end

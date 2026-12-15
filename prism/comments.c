@@ -1,10 +1,12 @@
 #include "prism/internal/comments.h"
 
+#include "prism/compiler/branch.h"
 #include "prism/internal/arena.h"
 #include "prism/internal/assert.h"
 #include "prism/internal/char.h"
 #include "prism/internal/memchr.h"
 #include "prism/internal/node.h"
+#include "prism/internal/overflow.h"
 #include "prism/internal/parser.h"
 
 #include <string.h>
@@ -137,7 +139,7 @@ pm_comments_seek(pm_comments_walk_t *walk, uint32_t offset) {
         while (left > 0 && starts[left - 1] >= offset) {
             right = left - 1;
             left = (left - 1 > step) ? left - 1 - step : 0;
-            step *= 2;
+            step = step > UINT32_MAX / 2 ? UINT32_MAX : step * 2;
         }
     } else {
         /*
@@ -150,7 +152,7 @@ pm_comments_seek(pm_comments_walk_t *walk, uint32_t offset) {
         while (right < size && starts[right] < offset) {
             left = right + 1;
             right = (size - left > step) ? left + step : size;
-            step *= 2;
+            step = step > UINT32_MAX / 2 ? UINT32_MAX : step * 2;
         }
     }
 
@@ -227,6 +229,8 @@ pm_comments_push(const pm_node_t *node, void *data) {
     pm_comments_walk_t *walk = (pm_comments_walk_t *) data;
 
     if (walk->stack.size == walk->stack.capacity) {
+        if (PRISM_UNLIKELY(walk->stack.capacity > SIZE_MAX / 2)) pm_overflow();
+
         size_t capacity = walk->stack.capacity == 0 ? 64 : walk->stack.capacity * 2;
         const pm_node_t **nodes = PM_ARENA_ALLOC_ARRAY(walk->arena, const pm_node_t *, capacity);
         if (walk->stack.size > 0) memcpy((void *) nodes, (const void *) walk->stack.nodes, sizeof(pm_node_t *) * walk->stack.size);
@@ -384,6 +388,7 @@ pm_comments_visit(pm_comments_walk_t *walk, const pm_node_t *node) {
 void
 pm_comments_attach(pm_parser_t *parser, const pm_node_t *root) {
     PRISM_ASSERT(PM_NODE_TYPE_P(root, PM_PROGRAM_NODE));
+    if (PRISM_UNLIKELY(parser->comment_list.size >= UINT32_MAX)) pm_overflow();
 
     uint32_t size = (uint32_t) parser->comment_list.size;
     if (size == 0) return;
@@ -418,6 +423,8 @@ pm_comments_attach(pm_parser_t *parser, const pm_node_t *root) {
 
         uint32_t node_id = walk.attached[index]->node_id;
         PRISM_ASSERT(node_id <= parser->node_id);
+        if (PRISM_UNLIKELY(node_id == UINT32_MAX)) pm_overflow();
+
         if (node_id >= ranges_size) ranges_size = node_id + 1;
     }
 

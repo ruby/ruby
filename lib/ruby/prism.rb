@@ -97,6 +97,7 @@ module Ruby::Prism
 
   # @rbs!
   #    VERSION: String
+  #    AST_VERSION: Integer
   #    BACKEND: :CEXT | :FFI
   #
   #    interface _Stream

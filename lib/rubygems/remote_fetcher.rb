@@ -113,8 +113,12 @@ class Gem::RemoteFetcher
   # Moves the gem +spec+ from +source_uri+ to the cache dir unless it is
   # already there.  If the source_uri is local the gem cache dir copy is
   # always replaced.
+  #
+  # A cached copy whose SHA256 digest differs from +checksum+, the one the
+  # source publishes for the gem, is downloaded again, and a download that
+  # differs from it raises Gem::RemoteFetcher::FetchError.
 
-  def download(spec, source_uri, install_dir = Gem.dir)
+  def download(spec, source_uri, install_dir = Gem.dir, checksum: nil)
     gem_file_name = File.basename spec.cache_file
 
     source_uri = Gem::Uri.new(source_uri)
@@ -151,15 +155,20 @@ class Gem::RemoteFetcher
     # REFACTOR: be sure to clean up fake fetcher when you do this... cleaner
     case scheme
     when *REMOTE_SCHEMES then
-      if File.exist? local_gem_path
+      require "digest" if checksum
+
+      if File.exist?(local_gem_path) && (checksum.nil? || Digest::SHA256.file(local_gem_path).hexdigest == checksum)
         verbose "Using local gem #{local_gem_path}"
       else
+        # Not cache_update_path, which would send the mtime of a mismatched
+        # copy as If-Modified-Since and keep it on a 304. Verifying before
+        # writing also leaves that copy in place when the download is bad.
         begin
           verbose "Downloading gem #{gem_file_name} to #{cache_dir}"
 
           remote_gem_path = source_uri + "gems/#{gem_file_name}"
 
-          cache_update_path remote_gem_path, local_gem_path
+          data = fetch_path remote_gem_path
         rescue FetchError
           raise if Gem::ContentAddress.content_addressed?(spec, validate_ruby_abi: false)
           raise if spec.original_platform.to_s == spec.platform.to_s
@@ -170,8 +179,14 @@ class Gem::RemoteFetcher
 
           remote_gem_path = source_uri + "gems/#{alternate_name}"
 
-          cache_update_path remote_gem_path, local_gem_path
+          data = fetch_path remote_gem_path
         end
+
+        if checksum && Digest::SHA256.hexdigest(data) != checksum
+          raise FetchError.new("SHA256 checksum mismatch for #{gem_file_name}", remote_gem_path)
+        end
+
+        Gem.write_binary local_gem_path, data
       end
     when "file" then
       begin

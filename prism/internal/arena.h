@@ -6,9 +6,9 @@
 #include "prism/compiler/flex_array.h"
 #include "prism/compiler/force_inline.h"
 #include "prism/compiler/inline.h"
-#include "prism/compiler/noreturn.h"
 
 #include "prism/arena.h"
+#include "prism/internal/overflow.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -74,13 +74,6 @@ void pm_arena_reserve(pm_arena_t *arena, size_t capacity);
 void * pm_arena_alloc_slow(pm_arena_t *arena, size_t size, size_t alignment);
 
 /*
- * Report an allocation whose total size does not fit in a size_t. This
- * goes through PRISM_OOM like any other allocation failure, and lives out of
- * line so this header does not need the headers PRISM_OOM depends on.
- */
-PRISM_NORETURN void pm_arena_alloc_overflow(void);
-
-/*
  * Bytes to skip from an address to meet a power-of-two alignment.
  */
 static PRISM_INLINE size_t
@@ -124,7 +117,7 @@ pm_arena_alloc(pm_arena_t *arena, size_t size, size_t alignment) {
  */
 static PRISM_INLINE void *
 pm_arena_alloc_array(pm_arena_t *arena, size_t count, size_t size, size_t alignment) {
-    if (PRISM_UNLIKELY(count > SIZE_MAX / size)) pm_arena_alloc_overflow();
+    if (PRISM_UNLIKELY(count > SIZE_MAX / size)) pm_overflow();
     return pm_arena_alloc(arena, count * size, alignment);
 }
 

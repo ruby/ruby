@@ -258,6 +258,23 @@ class TestRegexp < Test::Unit::TestCase
     RUBY
   end
 
+  def test_nonascii_comment_fixes_encoding
+    assert_separately([], <<-'RUBY')
+      re = Regexp.new(("(?#\x81\\)(?<a>)" * 3).b)
+      assert_raise(Encoding::CompatibilityError) { re.match("\x82\xA0".dup.force_encoding("Shift_JIS")) }
+      assert_equal([], re.names)
+      assert_predicate(re, :fixed_encoding?)
+      assert_match(re, "x".encode("Shift_JIS"))
+
+      latin1 = Encoding::ISO_8859_1
+      assert_equal(latin1, Regexp.new("(?#\xE9)".dup.force_encoding(latin1)).encoding)
+      assert_equal(latin1, Regexp.new("(?#\\\xE9)".dup.force_encoding(latin1)).encoding)
+      assert_equal(latin1, Regexp.new("#\xE9".dup.force_encoding(latin1), Regexp::EXTENDED).encoding)
+      assert_equal(Encoding::US_ASCII, Regexp.new("(?#abc)".dup.force_encoding(latin1)).encoding)
+      assert_raise(RegexpError) { Regexp.new("\\u3042(?#\xE9)".dup.force_encoding(latin1)) }
+    RUBY
+  end
+
   def test_union
     assert_equal :ok, begin
       Regexp.union(
@@ -743,6 +760,8 @@ class TestRegexp < Test::Unit::TestCase
     require "rbconfig/sizeof"
     max = 2 ** (RbConfig::SIZEOF['rb_len_t'] * 8 - 1) - 1
     assert_equal(["foo", "bar", "baz", nil], m[1..max])
+    assert_equal(["foo", "bar", "baz", nil], m[1, max])
+    assert_equal(["baz", nil], m[-2, max])
   end
 
   def test_match_values_at
@@ -2525,6 +2544,39 @@ class TestRegexp < Test::Unit::TestCase
     assert_match(/(k\0)\1/i, "k\0\u212a\0")
   end
 
+  def test_backref_ignorecase_fold_length
+    assert_equal(0, /(\u212a)\1/i =~ "\u212ak")
+    assert_equal(0, /(?:(?<a>\u212a)|(?<a>x))\k<a>/i =~ "\u212ak")
+    assert_equal(0, /(?<a>\u212a)\k<a+0>/i =~ "\u212ak")
+    assert_nil(/(\u212a)\1/i =~ "\u212a")
+  end
+
+  def test_backref_ignorecase_fold_length_estimate
+    assert_equal(0, /(k)\1\z/i =~ "k\u212a")
+    assert_equal(0, /(\u212a)\1\z/i =~ "\u212ak")
+    assert_equal(0, /(k)\1abc/i =~ "k\u212aabc")
+    assert_equal(0, /abc(k)\1\z/i =~ "abck\u212a")
+    assert_equal(0, /(k)\1\Z/i =~ "k\u212a\n")
+    assert_equal(0, /(?<a>\u212a)\k<a>\z/i =~ "\u212ak")
+    assert_equal(1, /(?<a>\u212a)\k<a+0>\z/i =~ "x\u212ak")
+    assert_equal(0, /(s)\1\z/i =~ "s\u017f")
+    assert_nil(/(k)\1\z/i =~ "k\u212ax")
+  end
+
+  def test_ignorecase_fold_length_estimate
+    assert_equal(0, /k\z/i =~ "\u212a")
+    assert_equal(1, /k\z/i =~ "a\u212a")
+    assert_equal(0, /(?:k|s)\z/i =~ "\u212a")
+    assert_equal(0, /(?:k|s)x/i =~ "\u212ax")
+    assert_equal(0, /s\z/i =~ "\u017f")
+    assert_nil(/k\z/i =~ "\u212ax")
+    assert_equal(0, /\u2c65\z/i =~ "\u023a")
+    assert_equal(0, /\A\u2c65/i =~ "\u023a")
+    assert_equal(0, /x\u2c65/i =~ "x\u023a")
+    assert_equal(0, /\u2c65\u2c65\u2c65\u2c65\z/i =~ "\u023a" * 4)
+    assert_equal(0, /kkkk\z/i =~ "\u212a" * 4)
+  end
+
   def test_match_cache_large_table
     # The match cache table has a bit for each point (about 200,000 here) at
     # each position; past 64 MB it is sparse.  It had no bound: a large pattern
@@ -2847,6 +2899,16 @@ class TestRegexp < Test::Unit::TestCase
       Regexp.timeout = timeout
       assert_nil(/a*(?>a*)ab/ =~ "a" * 1000000 + "b")
     end;
+  end
+
+  def test_match_cache_possessive_in_atomic
+    assert_send [Regexp, :linear_time?, /(?>a*b)c/]
+    assert_send [Regexp, :linear_time?, /(?=a*b)/]
+    assert_send [Regexp, :linear_time?, /(?!a*b)/]
+    pre = ->(n) {"1" + "a" * n}
+    assert_linear_performance([10, 3000], pre: pre) do |s|
+      assert_match(/\A(?>a*b|.)*(?>a*b|.)*\d/, s)
+    end
   end
 
   def test_match_cache_positive_look_ahead

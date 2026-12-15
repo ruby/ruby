@@ -42,7 +42,7 @@ ossl_ssl_session_initialize(VALUE self, VALUE arg1)
 
     ossl_want_uninitialized(self, &ossl_ssl_session_type);
 
-    if (rb_obj_is_instance_of(arg1, cSSLSocket)) {
+    if (rb_obj_is_kind_of(arg1, cSSLSocket)) {
         SSL *ssl;
 
         GetSSL(arg1, ssl);

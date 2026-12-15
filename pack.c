@@ -19,6 +19,7 @@
 #include "internal.h"
 #include "internal/array.h"
 #include "internal/bits.h"
+#include "internal/gc.h"
 #include "internal/numeric.h"
 #include "internal/string.h"
 #include "internal/symbol.h"
@@ -126,6 +127,72 @@ static unsigned long utf8_to_uv(const char*,rb_len_t*);
 
 static ID id_associated;
 
+struct pack_associates {
+    size_t len;
+    size_t capa;
+    VALUE *entries;
+};
+
+static void
+pack_associates_mark(void *ptr)
+{
+    const struct pack_associates *data = ptr;
+    for (size_t i = 0; i < data->len; i++) {
+        rb_gc_mark(data->entries[i]);
+    }
+}
+
+static void
+pack_associates_free(void *ptr)
+{
+    struct pack_associates *data = ptr;
+    if (data->entries) {
+        SIZED_FREE_N(data->entries, data->capa);
+    }
+}
+
+static size_t
+pack_associates_memsize(const void *ptr)
+{
+    const struct pack_associates *data = ptr;
+    return data->capa * sizeof(VALUE);
+}
+
+static const rb_data_type_t pack_associates_type = {
+    .wrap_struct_name = "pack/associates",
+    .function = {
+        .dmark = pack_associates_mark,
+        .dfree = pack_associates_free,
+        .dsize = pack_associates_memsize,
+    },
+    .flags = RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_EMBEDDABLE | RUBY_TYPED_FROZEN_SHAREABLE,
+};
+
+static VALUE
+pack_associates_new(void)
+{
+    struct pack_associates *data;
+    return TypedData_Make_Struct(rb_cObject, struct pack_associates, &pack_associates_type, data);
+}
+
+static void
+pack_associates_push(VALUE obj, VALUE str)
+{
+    struct pack_associates *data;
+    TypedData_Get_Struct(obj, struct pack_associates, &pack_associates_type, data);
+    if (data->len == data->capa) {
+        size_t new_capa = data->capa ? data->capa * 2 : 1;
+        if (data->entries) {
+            SIZED_REALLOC_N(data->entries, VALUE, new_capa, data->capa);
+        }
+        else {
+            data->entries = ALLOC_N(VALUE, new_capa);
+        }
+        data->capa = new_capa;
+    }
+    RB_OBJ_WRITE(obj, &data->entries[data->len++], str);
+}
+
 static void
 str_associate(VALUE str, VALUE add)
 {
@@ -145,10 +212,10 @@ str_associated(VALUE str)
 static VALUE
 associated_pointer(VALUE associates, const char *t)
 {
-    const VALUE *p = RARRAY_CONST_PTR(associates);
-    const VALUE *pend = p + RARRAY_LEN(associates);
-    for (; p < pend; p++) {
-        VALUE tmp = *p;
+    const struct pack_associates *data;
+    TypedData_Get_Struct(associates, struct pack_associates, &pack_associates_type, data);
+    for (size_t i = 0; i < data->len; i++) {
+        VALUE tmp = data->entries[i];
         if (RB_TYPE_P(tmp, T_STRING) && RSTRING_PTR(tmp) == t) return tmp;
     }
     rb_raise(rb_eArgError, "non associated pointer");
@@ -584,6 +651,7 @@ pack_pack(rb_execution_context_t *ec, VALUE ary, VALUE fmt, VALUE buffer)
                 }
                 break;
             }
+            RB_GC_GUARD(from);
             break;
 
           case 'c':		/* signed char */
@@ -847,6 +915,7 @@ pack_pack(rb_execution_context_t *ec, VALUE ary, VALUE fmt, VALUE buffer)
                 plen -= todo;
                 ptr += todo;
             }
+            RB_GC_GUARD(from);
             break;
 
           case 'M':		/* quoted-printable encoded string */
@@ -874,48 +943,48 @@ pack_pack(rb_execution_context_t *ec, VALUE ary, VALUE fmt, VALUE buffer)
                 from = NEXTFROM;
                 if (!NIL_P(from)) {
                     STR_FROM(from);
-                    t = RSTRING_PTR(from);
                 }
                 if (!associates) {
-                    associates = rb_ary_new();
+                    associates = pack_associates_new();
                 }
-                rb_ary_push(associates, from);
+                if (!NIL_P(from)) {
+                    pack_associates_push(associates, from);
+                    t = RSTRING_PTR(from);
+                }
                 rb_str_buf_cat(res, (char*)&t, sizeof(char*));
             }
             break;
 
           case 'w':		/* BER compressed integer  */
             while (len-- > 0) {
-                VALUE buf;
                 size_t numbytes;
                 int sign;
                 char *cp;
 
                 from = NEXTFROM;
                 from = rb_to_int(from);
+                if (rb_int_negative_p(from))
+                    rb_raise(rb_eArgError, "can't compress negative numbers");
                 numbytes = rb_absint_numwords(from, 7, NULL);
                 if (numbytes == 0)
                     numbytes = 1;
-                buf = rb_str_new(NULL, numbytes);
+                rb_str_modify_expand(res, numbytes);
 
-                sign = rb_integer_pack(from, RSTRING_PTR(buf), RSTRING_LEN(buf), 1, 1, INTEGER_PACK_BIG_ENDIAN);
+                cp = RSTRING_END(res);
+                sign = rb_integer_pack(from, cp, numbytes, 1, 1, INTEGER_PACK_BIG_ENDIAN);
+                rb_str_set_len(res, RSTRING_LEN(res) + numbytes);
 
-                if (sign < 0)
-                    rb_raise(rb_eArgError, "can't compress negative numbers");
-                if (sign == 2)
+                /* paranoiac checks */
+                if (UNLIKELY(sign < 0))
+                    rb_bug("rb_integer_pack returned negative for non-negative integer");
+                if (UNLIKELY(sign == 2))
                     rb_bug("buffer size problem?");
 
-                cp = RSTRING_PTR(buf);
                 while (1 < numbytes) {
                     *cp |= 0x80;
                     cp++;
                     numbytes--;
                 }
-
-                rb_str_buf_cat(res, RSTRING_PTR(buf), RSTRING_LEN(buf));
-                /* rb_str_buf_cat may trigger GC while resizing res before
-                 * copying from buf. */
-                RB_GC_GUARD(buf);
             }
             break;
 
@@ -927,11 +996,13 @@ pack_pack(rb_execution_context_t *ec, VALUE ary, VALUE fmt, VALUE buffer)
     }
 
     if (associates) {
+        OBJ_FREEZE(associates);
         str_associate(res, associates);
     }
     switch (enc_info) {
       case 1:
-        ENCODING_CODERANGE_SET(res, rb_usascii_encindex(), ENC_CODERANGE_7BIT);
+        ENCODING_CODERANGE_SET(res, rb_usascii_encindex(),
+                               align_base ? ENC_CODERANGE_UNKNOWN : ENC_CODERANGE_7BIT);
         break;
       case 2:
         rb_enc_set_index(res, rb_utf8_encindex());
@@ -953,6 +1024,7 @@ static const char uu_table[] =
 "`!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_";
 static const char b64_table[] =
 "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static signed char b64_xtable[256];
 
 static void
 encodes(VALUE str, const char *s0, rb_len_t len, int type, int tail_lf)
@@ -1057,6 +1129,7 @@ qpencode(VALUE str, VALUE from, rb_len_t len)
     if (i > 0) {
         rb_str_buf_cat(str, buff, i);
     }
+    RB_GC_GUARD(from);
 }
 
 static inline int
@@ -1583,18 +1656,6 @@ pack_unpack_internal(VALUE str, VALUE fmt, VALUE ofs, enum unpack_mode mode)
                 VALUE buf = rb_str_new(0, (send - s + 3) / 4 * 3); /* +3 is for skipping paddings */
                 char *ptr = RSTRING_PTR(buf);
                 int a = -1,b = -1,c = 0,d = 0;
-                static signed char b64_xtable[256];
-
-                if (b64_xtable['/'] <= 0) {
-                    int i;
-
-                    for (i = 0; i < 256; i++) {
-                        b64_xtable[i] = -1;
-                    }
-                    for (i = 0; i < 64; i++) {
-                        b64_xtable[(unsigned char)b64_table[i]] = (char)i;
-                    }
-                }
                 if (len == 0) {
                     while (s < send) {
                         a = b = c = d = -1;
@@ -1688,6 +1749,8 @@ pack_unpack_internal(VALUE str, VALUE fmt, VALUE ofs, enum unpack_mode mode)
                 rb_str_set_len(buf, ptr - RSTRING_PTR(buf));
                 rb_str_buf_cat(buf, ss, send-ss);
                 csum = ISASCII(csum) ? ENC_CODERANGE_7BIT : ENC_CODERANGE_VALID;
+                /* the raw tail after an invalid escape was not checked */
+                if (ss < send) csum = ENC_CODERANGE_UNKNOWN;
                 ENCODING_CODERANGE_SET(buf, rb_ascii8bit_encindex(), csum);
                 UNPACK_PUSH(buf);
             }
@@ -1937,5 +2000,12 @@ utf8_to_uv(const char *p, rb_len_t *lenp)
 void
 Init_pack(void)
 {
+    for (int i = 0; i < 256; i++) {
+        b64_xtable[i] = -1;
+    }
+    for (int i = 0; i < 64; i++) {
+        b64_xtable[(unsigned char)b64_table[i]] = (char)i;
+    }
+
     id_associated = rb_make_internal_id();
 }

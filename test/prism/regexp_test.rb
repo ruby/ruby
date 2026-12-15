@@ -290,6 +290,16 @@ module Ruby::Prism
       assert_valid_regexp("foo{1,2}")
     end
 
+    def test_range_quantifier_with_garay_digits_by_version
+      source = "/a{\u{10D40},1}/"
+      %w[3.3 3.4].each do |version|
+        assert_empty Ruby::Prism.parse(source, version: version).errors
+      end
+      %w[4.0 4.1 latest].each do |version|
+        assert_equal ["upper is smaller than lower in repeat range: #{source}"], Ruby::Prism.parse(source, version: version).errors.map(&:message)
+      end
+    end
+
     def test_fake_range_quantifier_because_of_spaces
       assert_valid_regexp("foo{1, 2}")
     end

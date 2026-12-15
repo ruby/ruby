@@ -33,9 +33,15 @@ class Gem::Resolver::InstallerSet < Gem::Resolver::Set
   attr_accessor :force # :nodoc:
 
   ##
+  # Messages explaining why a newer version of a gem in the always_install
+  # list was skipped in favor of an older one.
+
+  attr_reader :fallback_messages # :nodoc:
+
+  ##
   # Creates a new InstallerSet that will look for gems in +domain+.
 
-  def initialize(domain)
+  def initialize(domain, compact_indexes: {})
     super()
 
     @domain = domain
@@ -47,8 +53,9 @@ class Gem::Resolver::InstallerSet < Gem::Resolver::Set
     @ignore_installed    = false
     @local               = {}
     @local_source        = Gem::Source::Local.new
-    @remote_set          = Gem::Resolver::BestSet.new
+    @remote_set          = Gem::Resolver::BestSet.new(compact_indexes: compact_indexes)
     @force               = false
+    @fallback_messages   = []
     @specs               = {}
   end
 
@@ -92,6 +99,11 @@ class Gem::Resolver::InstallerSet < Gem::Resolver::Set
         ensure_required_ruby_version_met(newest.spec)
         ensure_required_rubygems_version_met(newest.spec)
       else
+        unless found_matching_metadata.version == newest.version
+          @fallback_messages << "#{unmet_requirement_message(newest.spec)} " \
+                                "Installing #{found_matching_metadata.full_name} instead."
+        end
+
         newest = found_matching_metadata
       end
     end
@@ -249,21 +261,34 @@ class Gem::Resolver::InstallerSet < Gem::Resolver::Set
   end
 
   def ensure_required_ruby_version_met(spec) # :nodoc:
-    if rrv = spec.required_ruby_version
-      ruby_version = Gem.ruby_version
-      unless rrv.satisfied_by? ruby_version
-        raise Gem::RuntimeRequirementNotMetError,
-          "#{spec.full_name} requires Ruby version #{rrv}. The current ruby version is #{ruby_version}."
-      end
+    if message = required_ruby_version_message(spec)
+      raise Gem::RuntimeRequirementNotMetError, message
     end
   end
 
   def ensure_required_rubygems_version_met(spec) # :nodoc:
+    if message = required_rubygems_version_message(spec)
+      raise Gem::RuntimeRequirementNotMetError, message
+    end
+  end
+
+  def unmet_requirement_message(spec) # :nodoc:
+    required_ruby_version_message(spec) || required_rubygems_version_message(spec)
+  end
+
+  def required_ruby_version_message(spec) # :nodoc:
+    if rrv = spec.required_ruby_version
+      ruby_version = Gem.ruby_version
+      unless rrv.satisfied_by? ruby_version
+        "#{spec.full_name} requires Ruby version #{rrv}. The current ruby version is #{ruby_version}."
+      end
+    end
+  end
+
+  def required_rubygems_version_message(spec) # :nodoc:
     if rrgv = spec.required_rubygems_version
       unless rrgv.satisfied_by? Gem.rubygems_version
-        rg_version = Gem::VERSION
-        raise Gem::RuntimeRequirementNotMetError,
-          "#{spec.full_name} requires RubyGems version #{rrgv}. The current RubyGems version is #{rg_version}. " \
+        "#{spec.full_name} requires RubyGems version #{rrgv}. The current RubyGems version is #{Gem::VERSION}. " \
           "Try 'gem update --system' to update RubyGems itself."
       end
     end

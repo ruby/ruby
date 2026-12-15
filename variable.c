@@ -1291,10 +1291,8 @@ cvar_set_ractor_check(VALUE klass, ID id)
 static void
 cvar_read_ractor_check(VALUE klass, ID id, VALUE val)
 {
-    if (UNLIKELY(!rb_class_owned_p(klass)) && !rb_class_field_shareable_p(klass, val)) {
-        rb_raise(rb_eRactorIsolationError,
-                 "can not read non-shareable class variable %"PRIsVALUE" of %"PRIsVALUE", which was created by another Ractor",
-                 rb_id2str(id), klass);
+    if (UNLIKELY(!rb_class_owned_p(klass))) {
+        rb_ractor_check_cvar_read(klass, id, val);
     }
 }
 
@@ -1495,6 +1493,28 @@ rb_free_generic_ivar(VALUE obj)
 }
 
 static void
+obj_set_shape_id(VALUE obj, shape_id_t shape_id)
+{
+    if (RB_OBJ_SHAREABLE_P(obj)) {
+        RBASIC_SET_SHAPE_ID_ATOMIC(obj, shape_id);
+    }
+    else {
+        RBASIC_SET_SHAPE_ID(obj, shape_id);
+    }
+}
+
+static void
+obj_set_full_shape_id(VALUE obj, shape_id_t shape_id)
+{
+    if (RB_OBJ_SHAREABLE_P(obj)) {
+        RBASIC_SET_FULL_SHAPE_ID_ATOMIC(obj, shape_id);
+    }
+    else {
+        RBASIC_SET_FULL_SHAPE_ID(obj, shape_id);
+    }
+}
+
+static void
 rb_obj_set_fields(VALUE obj, VALUE fields_obj, ID field_name, VALUE original_fields_obj)
 {
     ivar_ractor_assert(obj, field_name);
@@ -1558,10 +1578,10 @@ rb_obj_set_fields(VALUE obj, VALUE fields_obj, ID field_name, VALUE original_fie
     }
 
     if (type == T_OBJECT) {
-        RBASIC_SET_SHAPE_ID_WITH_LAYOUT(obj, RBASIC_SHAPE_ID(fields_obj), SHAPE_ID_LAYOUT_EXTENDED);
+        obj_set_full_shape_id(obj, rb_shape_id_with_layout(RBASIC_SHAPE_ID(obj), RBASIC_SHAPE_ID(fields_obj), SHAPE_ID_LAYOUT_EXTENDED));
     }
     else {
-        RBASIC_SET_SHAPE_ID(obj, RBASIC_SHAPE_ID(fields_obj));
+        obj_set_shape_id(obj, RBASIC_SHAPE_ID(fields_obj));
     }
 }
 
@@ -1637,16 +1657,8 @@ rb_ivar_lookup(VALUE obj, ID id, VALUE undef)
         val = rb_imemo_fields_ptr(fields_obj)[index];
     }
 
-    if (is_class && val != undef && rb_is_instance_id(id)) {
-        if (UNLIKELY(!rb_class_owned_p(obj)) && !rb_class_field_shareable_p(obj, val)) {
-            rb_raise(
-                rb_eRactorIsolationError,
-                "can not get unshareable values from instance variables of classes/modules "
-                "created by another Ractor (%"PRIsVALUE" from %"PRIsVALUE")",
-                rb_id2str(id),
-                rb_class_path(obj)
-            );
-        }
+    if (is_class && val != undef && rb_is_instance_id(id) && UNLIKELY(!rb_class_owned_p(obj))) {
+        rb_ractor_check_class_ivar_read(obj, id, val);
     }
 
     return val;
@@ -1675,14 +1687,8 @@ rb_ivar_get_at(VALUE obj, attr_index_t index, ID id)
             VALUE fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(obj);
             VALUE val = rb_imemo_fields_ptr(fields_obj)[index];
 
-            if (UNLIKELY(!rb_class_owned_p(obj)) && !rb_class_field_shareable_p(obj, val)) {
-                rb_raise(
-                    rb_eRactorIsolationError,
-                    "can not get unshareable values from instance variables of classes/modules "
-                    "created by another Ractor (%"PRIsVALUE" from %"PRIsVALUE")",
-                    rb_id2str(id),
-                    rb_class_path(obj)
-                );
+            if (UNLIKELY(!rb_class_owned_p(obj))) {
+                rb_ractor_check_class_ivar_read(obj, id, val);
             }
 
             return val;
@@ -1721,7 +1727,7 @@ rb_obj_convert_too_complex(VALUE obj, VALUE fields_obj, shape_id_t shape_id)
     shape_id = rb_shape_transition_complex(shape_id);
     VALUE new_fields_obj = imemo_fields_evacutate_to_complex(obj, fields_obj, shape_id, 1);
     ROBJECT_SET_EXTENDED(obj, new_fields_obj);
-    RBASIC_SET_SHAPE_ID_WITH_LAYOUT(obj, shape_id, SHAPE_ID_LAYOUT_EXTENDED);
+    obj_set_full_shape_id(obj, rb_shape_id_with_layout(RBASIC_SHAPE_ID(obj), shape_id, SHAPE_ID_LAYOUT_EXTENDED));
     return shape_id;
 }
 
@@ -2037,9 +2043,9 @@ obj_field_set(VALUE obj, shape_id_t target_shape_id, ID field_name, VALUE val)
         st_insert(rb_imemo_fields_complex_tbl(fields_obj), (st_data_t)field_name, (st_data_t)val);
         RB_OBJ_WRITTEN(fields_obj, Qundef, val);
 
-        RBASIC_SET_SHAPE_ID(obj, target_shape_id);
+        obj_set_shape_id(obj, target_shape_id);
         if (obj != fields_obj) {
-            RBASIC_SET_SHAPE_ID(fields_obj, target_shape_id);
+            obj_set_shape_id(fields_obj, target_shape_id);
         }
 
         return ATTR_INDEX_NOT_SET;
@@ -2058,15 +2064,15 @@ obj_field_set(VALUE obj, shape_id_t target_shape_id, ID field_name, VALUE val)
         if (UNLIKELY(index >= RSHAPE_CAPACITY(current_shape_id))) {
             fields_obj = imemo_fields_copy_append(obj, fields_obj, current_shape_id, target_shape_id, val);
             ROBJECT_SET_EXTENDED(obj, fields_obj);
-            RBASIC_SET_FULL_SHAPE_ID(obj, rb_shape_transition_layout(target_shape_id, SHAPE_ID_LAYOUT_EXTENDED));
+            obj_set_full_shape_id(obj, rb_shape_transition_layout(target_shape_id, SHAPE_ID_LAYOUT_EXTENDED));
         }
         else {
             RB_OBJ_WRITE(fields_obj, &rb_imemo_fields_ptr(fields_obj)[index], val);
-            RBASIC_SET_SHAPE_ID(obj, target_shape_id);
+            obj_set_shape_id(obj, target_shape_id);
         }
 
         if (obj != fields_obj) {
-            RBASIC_SET_SHAPE_ID(fields_obj, target_shape_id);
+            obj_set_shape_id(fields_obj, target_shape_id);
         }
 
         return index;
@@ -2116,7 +2122,11 @@ void
 rb_obj_freeze_inline(VALUE x)
 {
     if (RB_FL_ABLE(x)) {
-        RB_FL_SET_RAW(x, RUBY_FL_FREEZE);
+        unsigned int lev = 0;
+        bool locked = RB_OBJ_SHAREABLE_P(x) && rb_multi_ractor_p();
+        if (locked) RB_VM_LOCK_ENTER_LEV(&lev);
+
+        rb_obj_flags_update_atomic(x, RUBY_FL_FREEZE, 0);
         if (TYPE(x) == T_STRING) {
             RB_FL_UNSET_RAW(x, FL_USER2); // STR_CHILLED
         }
@@ -2138,12 +2148,14 @@ rb_obj_freeze_inline(VALUE x)
                 }
             }
             // FIXME: How to do multi-shape?
-            RBASIC_SET_SHAPE_ID(x, shape_id);
+            RBASIC_SET_SHAPE_ID_ATOMIC(x, shape_id);
             break;
           default:
-            RBASIC_SET_SHAPE_ID(x, shape_id);
+            RBASIC_SET_SHAPE_ID_ATOMIC(x, shape_id);
             break;
         }
+
+        if (locked) RB_VM_LOCK_LEAVE_LEV(&lev);
 
         if (RBASIC_CLASS(x) && RCLASS_SINGLETON_P(RBASIC_CLASS(x))) {
             rb_freeze_singleton_class(x);
@@ -3419,9 +3431,11 @@ rb_const_warn_if_deprecated(const rb_const_entry_t *ce, VALUE klass, ID id)
 }
 
 void
-rb_const_unshareable_error(VALUE klass, ID id)
+rb_const_unshareable_error(VALUE klass, ID id, VALUE chain)
 {
-    rb_raise(rb_eRactorIsolationError, "can not access non-shareable objects in constant %"PRIsVALUE"::%"PRIsVALUE" of a class/module created by another Ractor.", rb_class_path(klass), rb_id2str(id));
+    rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain,
+            "can not access non-shareable objects in constant %"PRIsVALUE"::%"PRIsVALUE" of a class/module created by another Ractor.",
+            rb_class_path(klass), rb_id2str(id));
 }
 
 static VALUE
@@ -3468,9 +3482,12 @@ rb_const_search_from(VALUE klass, ID id, int exclude, int recurse, int visibilit
             }
             value = ce->value;
             // before the warning, which may run Ruby: only this stack holds value until the owner has it
-            if (!UNDEF_P(value) && UNLIKELY(!rb_class_owned_p(tmp)) && !rb_class_field_shareable_p(tmp, value)) {
-                rb_const_warn_if_deprecated(ce, tmp, id);
-                rb_const_unshareable_error(tmp, id);
+            if (!UNDEF_P(value) && UNLIKELY(!rb_class_owned_p(tmp))) {
+                VALUE chain = Qnil;
+                if (!rb_class_field_shareable_p(tmp, value, &chain)) {
+                    rb_const_warn_if_deprecated(ce, tmp, id);
+                    rb_const_unshareable_error(tmp, id, chain);
+                }
             }
             rb_const_warn_if_deprecated(ce, tmp, id);
             if (UNDEF_P(value)) {
@@ -3480,8 +3497,11 @@ rb_const_search_from(VALUE klass, ID id, int exclude, int recurse, int visibilit
                 ac = autoloading_const_entry(tmp, id);
                 if (ac) {
                     if (found_in) { *found_in = tmp; }
-                    if (UNLIKELY(!rb_class_owned_p(tmp)) && !rb_class_field_shareable_p(tmp, ac->value)) {
-                        rb_const_unshareable_error(tmp, id);
+                    if (UNLIKELY(!rb_class_owned_p(tmp))) {
+                        VALUE chain = Qnil;
+                        if (!rb_class_field_shareable_p(tmp, ac->value, &chain)) {
+                            rb_const_unshareable_error(tmp, id, chain);
+                        }
                     }
                     return ac->value;
                 }
@@ -3670,7 +3690,7 @@ rb_const_remove(VALUE mod, ID id)
     }
 
     rb_const_warn_if_deprecated(ce, mod, id);
-    rb_clear_constant_cache_for_id(id);
+    rb_clear_constant_cache_for_id_in(id, mod);
 
     val = ce->value;
 
@@ -3958,7 +3978,7 @@ const_set(VALUE klass, ID id, VALUE val)
         if (!tbl) {
             tbl = rb_id_table_create(0);
             RCLASS_WRITE_CONST_TBL(klass, tbl, false);
-            rb_clear_constant_cache_for_id(id);
+            rb_clear_constant_cache_for_id_in(id, klass);
             ce = ZALLOC(rb_const_entry_t);
             rb_id_table_insert(tbl, id, (VALUE)ce);
             setup_const_entry(ce, klass, val, CONST_PUBLIC);
@@ -4051,7 +4071,7 @@ const_tbl_update(struct autoload_const *ac, int autoload_force, struct const_war
             VALUE autoload_const_value = autoload_const_value_for_named_constant(klass, id, &ac);
 
             if (!autoload_force && autoload_const_value) {
-                rb_clear_constant_cache_for_id(id);
+                rb_clear_constant_cache_for_id_in(id, klass);
 
                 RB_OBJ_WRITE(autoload_const_value, &ac->value, val);
                 RB_OBJ_WRITE(autoload_const_value, &ac->file, rb_source_location(&ac->line));
@@ -4075,12 +4095,12 @@ const_tbl_update(struct autoload_const *ac, int autoload_force, struct const_war
             warning->file = ce->u.file;
             warning->line = ce->line;
         }
-        rb_clear_constant_cache_for_id(id);
+        rb_clear_constant_cache_for_id_in(id, klass);
         setup_const_entry(ce, klass, val, visibility);
     }
     else {
         tbl = RCLASS_WRITABLE_CONST_TBL(klass);
-        rb_clear_constant_cache_for_id(id);
+        rb_clear_constant_cache_for_id_in(id, klass);
 
         ce = ZALLOC(rb_const_entry_t);
         rb_id_table_insert(tbl, id, (VALUE)ce);
@@ -4148,7 +4168,7 @@ set_const_visibility(VALUE mod, int argc, const VALUE *argv,
                     ac->flag |= flag;
                 }
             }
-            rb_clear_constant_cache_for_id(id);
+            rb_clear_constant_cache_for_id_in(id, mod);
         }
         else {
             undefined_constant(mod, ID2SYM(id));
@@ -4647,7 +4667,7 @@ class_fields_ivar_set(VALUE klass, VALUE fields_obj, ID id, VALUE val, bool conc
 
         if (new_ivar) {
             RUBY_ASSERT(rb_shape_layout(next_shape_id) == SHAPE_ID_LAYOUT_ROBJECT);
-            RBASIC_SET_SHAPE_ID(fields_obj, next_shape_id);
+            RBASIC_SET_SHAPE_ID_ATOMIC(fields_obj, next_shape_id);
         }
     }
 

@@ -11,6 +11,7 @@
 #include "id.h"
 #include "id_table.h"           /* for struct rb_id_table */
 #include "internal/box.h"
+#include "internal/object.h"
 #include "internal/serial.h"    /* for rb_serial_t */
 #include "ractor_core.h"        /* for rb_ractor_main_p */
 #include "internal/static_assert.h"
@@ -42,7 +43,7 @@ struct rb_classext_struct {
     VALUE fields_obj; // Fields are either ivar or other internal properties stored inline
     struct rb_id_table *m_tbl;
     struct rb_id_table *const_tbl;
-    struct rb_id_table *callable_m_tbl;
+    VALUE callable_m_tbl; /* a marked id table, replaced (copy-on-write) when shared */
     VALUE cc_tbl; /* { ID => { cme, [cc1, cc2, ...] }, ... } */
     VALUE cvc_tbl;
     VALUE *superclasses;
@@ -76,6 +77,9 @@ struct rb_classext_struct {
     uint16_t superclass_depth;
     attr_index_t max_iv_count;
     uint8_t variation_count;
+    /* make_singleton_class() must call the JIT's no-singleton-class invalidation hook for
+     * this class. The enabled JIT has code assuming its instances have no singleton class. */
+    bool jit_singleton_class_tracked;
     bool permanent_classpath : 1;
     bool shared_const_tbl : 1;
     bool iclass_is_origin : 1;
@@ -140,6 +144,12 @@ RCLASS_SET_OWNER_RACTOR_ID(VALUE klass, rb_serial_t ractor_id)
 {
     // not a VALUE: no write barrier, nothing for the GC to mark or move
     RCLASS_EXT_PRIME(klass)->owner_ractor_id = ractor_id;
+}
+
+static inline bool
+RCLASS_JIT_SINGLETON_CLASS_TRACKED_P(VALUE klass)
+{
+    return RCLASS_EXT_PRIME(klass)->jit_singleton_class_tracked;
 }
 
 bool rb_class_owned_by_ractor_p(rb_serial_t owner_id); // rb_class_owned_p's slow half
@@ -245,7 +255,7 @@ static inline void RCLASS_SET_SUPER(VALUE klass, VALUE super);
 static inline void RCLASS_WRITE_SUPER(VALUE klass, VALUE super);
 static inline void RCLASS_SET_CONST_TBL(VALUE klass, struct rb_id_table *table, bool shared);
 static inline void RCLASS_WRITE_CONST_TBL(VALUE klass, struct rb_id_table *table, bool shared);
-static inline void RCLASS_WRITE_CALLABLE_M_TBL(VALUE klass, struct rb_id_table *table);
+static inline void RCLASS_WRITE_CALLABLE_M_TBL(VALUE klass, VALUE table);
 static inline void RCLASS_WRITE_CC_TBL(VALUE klass, VALUE table);
 static inline void RCLASS_SET_CVC_TBL(VALUE klass, VALUE table);
 static inline void RCLASS_WRITE_CVC_TBL(VALUE klass, VALUE table);
@@ -382,10 +392,10 @@ RCLASS_SET_PRIME_CLASSEXT_WRITABLE(VALUE klass, bool writable)
     VM_ASSERT(klass != 0, "klass should be a valid object");
     VM_ASSERT_BOXABLE_TYPE(klass);
     if (writable) {
-        FL_SET_RAW(klass, RCLASS_PRIME_CLASSEXT_WRITABLE);
+        rb_obj_flags_update_atomic(klass, RCLASS_PRIME_CLASSEXT_WRITABLE, 0);
     }
     else {
-        FL_UNSET_RAW(klass, RCLASS_PRIME_CLASSEXT_WRITABLE);
+        rb_obj_flags_update_atomic(klass, 0, RCLASS_PRIME_CLASSEXT_WRITABLE);
     }
 }
 
@@ -568,6 +578,13 @@ RCLASS_WRITABLE_FIELDS_OBJ(VALUE obj)
     return RCLASSEXT_FIELDS_OBJ(RCLASS_EXT_WRITABLE(obj));
 }
 
+static inline VALUE
+RCLASS_READABLE_FIELDS_OBJ(VALUE obj)
+{
+    RUBY_ASSERT(RB_TYPE_P(obj, RUBY_T_CLASS) || RB_TYPE_P(obj, RUBY_T_MODULE));
+    return RCLASSEXT_FIELDS_OBJ(RCLASS_EXT_READABLE(obj));
+}
+
 static inline void
 RCLASSEXT_SET_FIELDS_OBJ(VALUE obj, rb_classext_t *ext, VALUE fields_obj)
 {
@@ -632,9 +649,9 @@ RCLASS_WRITE_CONST_TBL(VALUE klass, struct rb_id_table *table, bool shared)
 }
 
 static inline void
-RCLASS_WRITE_CALLABLE_M_TBL(VALUE klass, struct rb_id_table *table)
+RCLASS_WRITE_CALLABLE_M_TBL(VALUE klass, VALUE table)
 {
-    RCLASSEXT_CALLABLE_M_TBL(RCLASS_EXT_WRITABLE(klass)) = table;
+    RB_OBJ_ATOMIC_WRITE(klass, &RCLASSEXT_CALLABLE_M_TBL(RCLASS_EXT_WRITABLE(klass)), table);
 }
 
 static inline void

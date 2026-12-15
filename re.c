@@ -2208,7 +2208,9 @@ match_nth_length(VALUE match, VALUE n)
 void
 rb_match_busy(VALUE match)
 {
-    FL_SET(match, MATCH_BUSY);
+    if (RB_FL_ABLE(match)) {
+        rb_obj_flags_update_atomic(match, MATCH_BUSY, 0);
+    }
 }
 
 void
@@ -3175,7 +3177,7 @@ match_aref(int argc, VALUE *argv, VALUE match)
         else if (beg > num_regs) {
             return Qnil;
         }
-        if (beg+len > num_regs) {
+        if (len > num_regs - beg) {
             len = num_regs - beg;
         }
         return match_ary_subseq(match, beg, len, Qnil);
@@ -3892,6 +3894,18 @@ unescape_unicode_bmp(const char **pp, const char *end,
 }
 
 static int
+fix_comment_encoding(rb_encoding *enc, rb_encoding **encp, onig_errmsg_buffer err)
+{
+    if (*encp == 0)
+        *encp = enc;
+    else if (*encp != enc) {
+        errcpy(err, "non ASCII character in UTF-8 regexp");
+        return -1;
+    }
+    return 0;
+}
+
+static int
 unescape_nonascii0(const char **pp, const char *end, rb_encoding *enc,
         VALUE buf, rb_encoding **encp, int *has_property,
         onig_errmsg_buffer err, int options, int recurse)
@@ -4018,8 +4032,8 @@ escape_asis:
             if (extended_mode && !in_char_class) {
                 /* consume and ignore comment in extended regexp */
                 while ((p < end) && ((c = *p++) != '\n')) {
-                    if ((c & 0x80) && !*encp && enc == rb_utf8_encoding()) {
-                        *encp = enc;
+                    if ((c & 0x80) && fix_comment_encoding(enc, encp, err) != 0) {
+                        return -1;
                     }
                 }
                 rb_str_buf_cat(buf, "(?#)", 4);
@@ -4057,15 +4071,15 @@ escape_asis:
                         switch (c = *p++) {
                           default:
                             if (!(c & 0x80)) break;
-                            if (!*encp && enc == rb_utf8_encoding()) {
-                                *encp = enc;
-                            }
                             --p;
                             /* fallthrough */
                           case '\\':
                             chlen = rb_enc_precise_mbclen(p, end, enc);
                             if (!MBCLEN_CHARFOUND_P(chlen)) {
                                 goto invalid_multibyte;
+                            }
+                            if ((*p & 0x80) && fix_comment_encoding(enc, encp, err) != 0) {
+                                return -1;
                             }
                             p += MBCLEN_CHARFOUND_LEN(chlen);
                             break;

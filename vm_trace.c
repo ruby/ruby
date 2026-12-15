@@ -545,7 +545,8 @@ exec_hooks_protected(rb_execution_context_t *ec_arg, rb_hook_list_t *list_arg, c
 
     exec_hooks_postcheck(ec, list);
 
-    if (raised) {
+    /* on a jump, the caller rethrows it past rb_longjmp() that would clear the flag */
+    if (raised && state == TAG_NONE) {
         rb_ec_set_raised(ec);
     }
 

@@ -694,6 +694,8 @@ wkmap_cmp(st_data_t x, st_data_t y)
     VALUE x_obj = (VALUE)x;
     VALUE y_obj = (VALUE)y;
 
+    if (rb_during_gc()) return x_obj != y_obj;
+
     return rb_any_cmp(x_obj, y_obj);
 }
 

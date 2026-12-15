@@ -36,6 +36,10 @@
 # endif
 #endif
 
+#if __has_feature(undefined_behavior_sanitizer)
+# define RUBY_UBSAN_ENABLED
+#endif
+
 #include "ruby/internal/stdbool.h"     /* for bool */
 #include "ruby/ruby.h"          /* for VALUE */
 
@@ -340,6 +344,16 @@ extern const char ruby_asan_default_options[];
 # define RUBY__ASAN_DEFAULT_OPTIONS \
     RBIMPL_SYMBOL_EXPORT_BEGIN() \
     const char * __asan_default_options(void) {return ruby_asan_default_options;} \
+    RBIMPL_SYMBOL_EXPORT_END()
+#endif
+
+extern const char ruby_ubsan_default_options[];
+
+#ifdef RUBY_UBSAN_ENABLED
+# undef RUBY__UBSAN_DEFAULT_OPTIONS
+# define RUBY__UBSAN_DEFAULT_OPTIONS \
+    RBIMPL_SYMBOL_EXPORT_BEGIN() \
+    const char * __ubsan_default_options(void) {return ruby_ubsan_default_options;} \
     RBIMPL_SYMBOL_EXPORT_END()
 #endif
 

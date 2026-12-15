@@ -543,6 +543,39 @@ RSpec.describe "bundle install with content-addressable gems", :compact_index, r
       end
     end
 
+    it "does not install a content-addressed gem in frozen mode in place of a ruby gem the lockfile locks only to ruby" do
+      simulate_platform "x86_64-linux" do
+        lockfile <<~L
+          GEM
+            remote: https://gem.repo2/
+            specs:
+              mygem (1.0)
+
+          PLATFORMS
+            ruby
+
+          DEPENDENCIES
+            mygem
+
+          CHECKSUMS
+            mygem (1.0) sha256=#{checksum_digest(gem_repo2, "mygem", "1.0")}
+
+          BUNDLED WITH
+             #{Bundler::VERSION}
+        L
+        original_lockfile = lockfile
+
+        bundle_config "frozen true"
+        bundle_with_content_addressed_gems "install", raise_on_error: false
+
+        expect(last_command).to be_failure
+        expect(err).to include("Your lockfile has no checksum for mygem-1.0-#{current_address}")
+        expect(out).not_to include("Fetching mygem")
+        expect(Dir[default_bundle_path("gems", "mygem-*").to_s]).to be_empty
+        expect(lockfile).to eq(original_lockfile)
+      end
+    end
+
     it "drops an untagged locked content address the source no longer offers on an online resolution, but keeps it offline" do
       simulate_platform "x86_64-linux" do
         lockfile_with_content_addresses({ "0000000000000000" => nil }.merge(addresses(current_abi)), ruby_abis: [current_abi])

@@ -5,6 +5,19 @@
 #include "ruby.h"
 #include "ruby/encoding.h"
 #include "ruby/re.h"
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+# include "ruby/atomic.h"
+# include "ruby/ractor.h"
+# ifndef RUBY_ATOMIC_PTR_LOAD /* before Ruby 3.3 */
+#  define RUBY_ATOMIC_PTR_LOAD(var) (*(volatile VALUE *)&(var))
+# endif
+#else /* no Ractors before Ruby 3.0 */
+# define RUBY_ATOMIC_PTR_LOAD(var) (var)
+# define RUBY_ATOMIC_VALUE_CAS(var, oldval, newval) ((var) = (newval), (oldval))
+#endif
+#ifndef HAVE_RB_RACTOR_MAKE_SHAREABLE /* before Ruby 3.0, and TruffleRuby */
+# define rb_ractor_make_shareable(obj) rb_obj_freeze(obj)
+#endif
 #include <ctype.h>
 
 #undef strncasecmp
@@ -588,11 +601,12 @@ date__strptime_internal(const char *str, size_t slen,
 		    static VALUE pat = Qnil;
 		    VALUE m, b;
 
-		    if (NIL_P(pat)) {
-			pat = rb_reg_new(pat_source, sizeof pat_source - 1,
-					 ONIG_OPTION_IGNORECASE);
-			rb_obj_freeze(pat);
-			rb_gc_register_mark_object(pat);
+		    if (NIL_P((VALUE)RUBY_ATOMIC_PTR_LOAD(pat))) {
+			VALUE re = rb_reg_new(pat_source, sizeof pat_source - 1,
+					      ONIG_OPTION_IGNORECASE);
+			rb_ractor_make_shareable(re);
+			if (NIL_P(RUBY_ATOMIC_VALUE_CAS(pat, Qnil, re)))
+			    rb_gc_register_mark_object(re);
 		    }
 
 		    b = rb_backref_get();

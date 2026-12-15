@@ -800,6 +800,38 @@ class JSONParserTest < Test::Unit::TestCase
     assert res.item_set?
   end
 
+  def test_freeze_custom_containers
+    result = parse('{"items":[{}]}', object_class: SubHash, array_class: SubArray, freeze: true)
+
+    assert_instance_of SubHash, result
+    assert_instance_of SubArray, result["items"]
+    assert_instance_of SubHash, result["items"].first
+    assert_predicate result, :frozen?
+    assert_predicate result["items"], :frozen?
+    assert_predicate result["items"].first, :frozen?
+  end
+
+  def test_freeze_custom_container_before_on_load
+    frozen_objects = []
+    object_class = Class.new(Hash) do
+      define_method(:freeze) do
+        frozen_objects << self
+        super()
+        nil
+      end
+    end
+    replacement = []
+    on_load = ->(value) do
+      assert_instance_of object_class, value
+      assert_same frozen_objects.first, value
+      assert_predicate value, :frozen?
+      replacement
+    end
+
+    assert_same replacement, parse('{}', object_class: object_class, freeze: true, on_load: on_load)
+    assert_not_predicate replacement, :frozen?
+  end
+
   class OpenStructLike
     def initialize
       @attrs = {}

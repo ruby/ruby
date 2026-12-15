@@ -90,6 +90,9 @@ module Ruby::Prism # :nodoc:
       raise "Could not find functions #{functions.inspect}" unless functions.empty?
     end
 
+    # JRuby's Windows FFI type table omits uint32_t.
+    typedef :uint32, :uint32_t if RUBY_ENGINE == "jruby"
+
     callback :pm_source_stream_fgets_t, [:pointer, :int, :pointer], :pointer
     callback :pm_source_stream_feof_t, [:pointer], :int
     pm_source_init_result_values = %i[PM_SOURCE_INIT_SUCCESS PM_SOURCE_INIT_ERROR_GENERIC PM_SOURCE_INIT_ERROR_DIRECTORY PM_SOURCE_INIT_ERROR_NON_REGULAR]
@@ -104,6 +107,7 @@ module Ruby::Prism # :nodoc:
     load_exported_functions_from(
       "prism/version.h",
       "pm_version",
+      "pm_ast_version",
       []
     )
 
@@ -268,6 +272,9 @@ module Ruby::Prism # :nodoc:
 
   # The version constant is set by reading the result of calling pm_version.
   VERSION = LibRubyParser.pm_version.read_string.freeze
+
+  # The compatibility version for syntax tree structure and node ID assignment.
+  AST_VERSION = LibRubyParser.pm_ast_version
 
   class << self
     # Mirror the Ruby::Prism.dump API by using the serialization API.
@@ -700,7 +707,10 @@ module Ruby::Prism # :nodoc:
           if false.equal?(value)
             encoding_locked = 1
           elsif !nil.equal?(value)
-            encoding = Encoding.find(value)&.name || ""
+            encoding = Encoding.find(value)
+            raise ArgumentError, "unknown encoding name - #{value}" unless encoding
+            raise ArgumentError, "invalid source encoding" unless encoding.ascii_compatible?
+            encoding = encoding.name
           end
         when :frozen_string_literal
           frozen_string_literal = value ? 1 : -1 unless nil.equal?(value)

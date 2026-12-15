@@ -22,6 +22,7 @@
 #include "prism/internal/memequal.h"
 #include "prism/internal/node.h"
 #include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 #include "prism/internal/options.h"
 #include "prism/internal/parser.h"
 #include "prism/internal/regexp.h"
@@ -73,6 +74,11 @@
 const char *
 pm_version(void) {
     return PRISM_VERSION;
+}
+
+uint32_t
+pm_ast_version(void) {
+    return PRISM_AST_VERSION;
 }
 
 /**
@@ -874,6 +880,8 @@ pm_parser_bindings_grow(pm_parser_t *parser) {
  */
 static void
 pm_parser_locals_grow(pm_parser_t *parser) {
+    if (PRISM_UNLIKELY(parser->locals_capacity > UINT32_MAX / 2)) pm_overflow();
+
     uint32_t capacity = parser->locals_capacity == 0 ? 16 : parser->locals_capacity * 2;
     pm_local_t *locals = PM_ARENA_ALLOC_ARRAY(&parser->scratch_arena, pm_local_t, capacity);
 
@@ -2520,13 +2528,41 @@ typedef struct {
     bool contains_splat;
 } pm_array_elements_t;
 
+/* Whether this entry can be shared when a literal array or hash is copied. */
+static bool
+pm_static_literal_element_p(const pm_parser_t *parser, const pm_node_t *node) {
+    switch (PM_NODE_TYPE(node)) {
+        case PM_ARRAY_NODE:
+        case PM_ASSOC_NODE:
+        case PM_HASH_NODE:
+        case PM_RANGE_NODE:
+        case PM_FLIP_FLOP_NODE:
+        case PM_MATCH_LAST_LINE_NODE:
+        case PM_INTERPOLATED_MATCH_LAST_LINE_NODE:
+            return false;
+        case PM_INTERPOLATED_STRING_NODE:
+            return PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT) &&
+                parser->frozen_string_literal == PM_OPTIONS_FROZEN_STRING_LITERAL_ENABLED;
+        case PM_INTERPOLATED_SYMBOL_NODE:
+            if (PM_NODE_FLAG_P(node, PM_INTERPOLATED_SYMBOL_NODE_FLAGS_CONTAINS_INTERPOLATION)) return false;
+            break;
+        case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+            if (PM_NODE_FLAG_P(node, PM_REGULAR_EXPRESSION_FLAGS_CONTAINS_INTERPOLATION)) return false;
+            break;
+        default:
+            break;
+    }
+
+    return PM_NODE_FLAG_P(node, PM_NODE_FLAG_STATIC_LITERAL);
+}
+
 /**
  * Append an element to the elements of an ArrayNode node that is still being
  * parsed.
  */
 static PRISM_INLINE void
 pm_array_elements_append(pm_parser_t *parser, pm_array_elements_t *elements, pm_node_t *element) {
-    if (PM_NODE_TYPE_P(element, PM_ARRAY_NODE) || PM_NODE_TYPE_P(element, PM_HASH_NODE) || PM_NODE_TYPE_P(element, PM_RANGE_NODE) || !PM_NODE_FLAG_P(element, PM_NODE_FLAG_STATIC_LITERAL)) {
+    if (!pm_static_literal_element_p(parser, element)) {
         elements->dynamic = true;
     }
 
@@ -2684,21 +2720,17 @@ pm_assoc_node_create(pm_parser_t *parser, pm_node_t *key, const pm_token_t *oper
         end = PM_NODE_END(key);
     }
 
-    // Hash string keys will be frozen, so we can mark them as frozen here so
-    // that the compiler picks them up and also when we check for static literal
-    // on the keys it gets factored in.
+    // Literal string keys are frozen regardless of frozen_string_literal.
     if (PM_NODE_TYPE_P(key, PM_STRING_NODE)) {
         key->flags |= PM_STRING_FLAGS_FROZEN | PM_NODE_FLAG_STATIC_LITERAL;
     }
 
-    // If the key and value of this assoc node are both static literals, then
-    // we can mark this node as a static literal.
     pm_node_flags_t flags = 0;
-    if (
-        !PM_NODE_TYPE_P(key, PM_ARRAY_NODE) && !PM_NODE_TYPE_P(key, PM_HASH_NODE) && !PM_NODE_TYPE_P(key, PM_RANGE_NODE) &&
-        value && !PM_NODE_TYPE_P(value, PM_ARRAY_NODE) && !PM_NODE_TYPE_P(value, PM_HASH_NODE) && !PM_NODE_TYPE_P(value, PM_RANGE_NODE)
-    ) {
-        flags = key->flags & value->flags & PM_NODE_FLAG_STATIC_LITERAL;
+    bool static_key = PM_NODE_TYPE_P(key, PM_INTERPOLATED_STRING_NODE)
+        ? PM_NODE_FLAG_P(key, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT)
+        : pm_static_literal_element_p(parser, key);
+    if (value != NULL && static_key && pm_static_literal_element_p(parser, value)) {
+        flags = PM_NODE_FLAG_STATIC_LITERAL;
     }
 
     return pm_assoc_node_new(
@@ -4055,10 +4087,17 @@ pm_else_node_create(pm_parser_t *parser, const pm_token_t *else_keyword, pm_stat
  */
 static pm_embedded_statements_node_t *
 pm_embedded_statements_node_create(pm_parser_t *parser, const pm_token_t *opening, pm_statements_node_t *statements, const pm_token_t *closing) {
+    const pm_node_t *value = pm_statements_node_single_expression_unwrap(statements);
+    pm_node_flags_t flags = 0;
+    if (value != NULL && (PM_NODE_TYPE_P(value, PM_STRING_NODE) ||
+        (PM_NODE_TYPE_P(value, PM_INTERPOLATED_STRING_NODE) && PM_NODE_FLAG_P(value, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT)))) {
+        flags = PM_EMBEDDED_STATEMENTS_NODE_FLAGS_LITERAL_CONTENT;
+    }
+
     return pm_embedded_statements_node_new(
         parser->arena,
         ++parser->node_id,
-        0,
+        flags,
         PM_LOCATION_INIT_TOKENS(parser, opening, closing),
         TOK2LOC(parser, opening),
         statements,
@@ -4537,8 +4576,11 @@ typedef struct {
      */
     bool dynamic;
 
-    /** Whether any element is not an assoc with a symbol key. */
+    /** Whether any element is not an assoc with a literal symbol key. */
     bool non_symbol_keys;
+
+    /** Whether any element is an explicit key-value pair. */
+    bool contains_assoc;
 } pm_hash_elements_t;
 
 /**
@@ -4551,10 +4593,26 @@ pm_hash_elements_append(pm_parser_t *parser, pm_hash_elements_t *elements, pm_no
         elements->dynamic = true;
     }
 
-    if (!PM_NODE_TYPE_P(element, PM_ASSOC_NODE) || !PM_NODE_TYPE_P(((const pm_assoc_node_t *) element)->key, PM_SYMBOL_NODE)) {
-        elements->non_symbol_keys = true;
+    bool symbol_key = false;
+    if (PM_NODE_TYPE_P(element, PM_ASSOC_NODE)) {
+        elements->contains_assoc = true;
+        const pm_node_t *key = ((const pm_assoc_node_t *) element)->key;
+
+        switch (PM_NODE_TYPE(key)) {
+            case PM_SYMBOL_NODE:
+                symbol_key = true;
+                break;
+            case PM_INTERPOLATED_SYMBOL_NODE:
+                if (!PM_NODE_FLAG_P(key, PM_INTERPOLATED_SYMBOL_NODE_FLAGS_CONTAINS_INTERPOLATION)) {
+                    symbol_key = true;
+                }
+                break;
+            default:
+                break;
+        }
     }
 
+    if (!symbol_key) elements->non_symbol_keys = true;
     pm_node_list_open_append(&parser->node_chunks, &elements->nodes, element);
 }
 
@@ -5011,7 +5069,9 @@ pm_interpolated_regular_expression_node_create(pm_parser_t *parser, const pm_tok
 
     pm_node_flags_t flags = PM_NODE_FLAG_STATIC_LITERAL;
     for (size_t idx = 0; idx < parts->size; ++idx) {
-        pm_interpolated_part_flags(&flags, parts->nodes[idx], true);
+        pm_node_t *part = parts->nodes[idx];
+        pm_interpolated_part_flags(&flags, part, true);
+        if (!PM_NODE_TYPE_P(part, PM_STRING_NODE)) flags |= PM_REGULAR_EXPRESSION_FLAGS_CONTAINS_INTERPOLATION;
     }
     flags |= pm_regular_expression_flags_create(parser, closing);
 
@@ -5026,6 +5086,22 @@ pm_interpolated_regular_expression_node_create(pm_parser_t *parser, const pm_tok
     );
 }
 
+/* Adjacent strings retain their literal content. An interpolation can become
+ * part of the surrounding literal text when a squiggly heredoc is dedented. */
+static inline bool
+pm_string_part_literal_content_p(const pm_node_t *part, bool dedent) {
+    switch (PM_NODE_TYPE(part)) {
+        case PM_STRING_NODE:
+            return true;
+        case PM_INTERPOLATED_STRING_NODE:
+            return PM_NODE_FLAG_P(part, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT);
+        case PM_EMBEDDED_STATEMENTS_NODE:
+            return dedent && PM_NODE_FLAG_P(part, PM_EMBEDDED_STATEMENTS_NODE_FLAGS_LITERAL_CONTENT);
+        default:
+            return false;
+    }
+}
+
 /**
  * Allocate and initialize a new InterpolatedStringNode node from its open list
  * of parts, which are processed in order to compute its flags.
@@ -5033,12 +5109,10 @@ pm_interpolated_regular_expression_node_create(pm_parser_t *parser, const pm_tok
  * This has some somewhat complicated semantics, because we need to update
  * multiple flags that have somewhat confusing interactions.
  *
- * PM_NODE_FLAG_STATIC_LITERAL indicates that the node should be treated as a
- * single static literal string that can be pushed onto the stack on its own.
- * Note that this doesn't necessarily mean that the string will be frozen or
- * not; the instructions in CRuby will be either putobject, dupstring or dupchilledstring,
- * depending on the combination of `--enable-frozen-string-literal`,
- * `# frozen_string_literal: true`, and whether or not there is interpolation.
+ * PM_NODE_FLAG_STATIC_LITERAL describes the contents of the string. A string
+ * with known contents can still be mutable. The compiler also checks
+ * PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT and frozen_string_literal
+ * to decide whether it can reuse a frozen string.
  *
  * PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN indicates that the string should be
  * explicitly frozen. This will only happen if the string is comprised entirely
@@ -5055,7 +5129,7 @@ pm_interpolated_regular_expression_node_create(pm_parser_t *parser, const pm_tok
  * for as long as every part is a string literal or a string with this flag.
  */
 static pm_interpolated_string_node_t *
-pm_interpolated_string_node_create(pm_parser_t *parser, const pm_token_t *opening, pm_node_list_t *parts, const pm_token_t *closing) {
+pm_interpolated_string_node_create(pm_parser_t *parser, const pm_token_t *opening, pm_node_list_t *parts, const pm_token_t *closing, bool dedent) {
 #define CLEAR_FLAGS() \
     flags = (pm_node_flags_t) (flags & ~(PM_NODE_FLAG_STATIC_LITERAL | PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN | PM_INTERPOLATED_STRING_NODE_FLAGS_MUTABLE))
 
@@ -5065,7 +5139,8 @@ pm_interpolated_string_node_create(pm_parser_t *parser, const pm_token_t *openin
     pm_node_list_finalize(&parser->node_chunks, parser->arena, parts);
     pm_location_t location = pm_interpolated_location(parser, opening, parts, closing);
 
-    pm_node_flags_t flags = PM_NODE_FLAG_STATIC_LITERAL | PM_INTERPOLATED_STRING_NODE_FLAGS_STATIC_VALUE;
+    pm_node_flags_t flags = PM_NODE_FLAG_STATIC_LITERAL | PM_INTERPOLATED_STRING_NODE_FLAGS_STATIC_VALUE | PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT;
+    if (dedent) flags |= PM_INTERPOLATED_STRING_NODE_FLAGS_DEDENTED;
 
     switch (parser->frozen_string_literal) {
         case PM_OPTIONS_FROZEN_STRING_LITERAL_DISABLED:
@@ -5078,6 +5153,9 @@ pm_interpolated_string_node_create(pm_parser_t *parser, const pm_token_t *openin
 
     for (size_t idx = 0; idx < parts->size; ++idx) {
         pm_node_t *part = parts->nodes[idx];
+        if (!pm_string_part_literal_content_p(part, dedent)) {
+            flags &= (pm_node_flags_t) ~PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT;
+        }
 
         switch (PM_NODE_TYPE(part)) {
             case PM_STRING_NODE:
@@ -5181,23 +5259,28 @@ pm_interpolated_string_node_create(pm_parser_t *parser, const pm_token_t *openin
 
 /**
  * Allocate and initialize a new InterpolatedXStringNode node from its open list
- * of parts. Its parts are processed like those of an interpolated symbol, but
- * an xstring is never a static literal.
+ * of parts. A backtick call can receive literal command text.
  */
 static pm_interpolated_x_string_node_t *
-pm_interpolated_xstring_node_create(pm_parser_t *parser, const pm_token_t *opening, pm_node_list_t *parts, const pm_token_t *closing) {
+pm_interpolated_xstring_node_create(pm_parser_t *parser, const pm_token_t *opening, pm_node_list_t *parts, const pm_token_t *closing, bool dedent) {
     pm_node_list_finalize(&parser->node_chunks, parser->arena, parts);
 
-    pm_node_flags_t flags = 0;
+    bool heredoc = opening->type == PM_TOKEN_HEREDOC_START;
+    pm_node_flags_t flags = PM_INTERPOLATED_X_STRING_NODE_FLAGS_LITERAL_CONTENT;
     for (size_t idx = 0; idx < parts->size; ++idx) {
-        pm_interpolated_part_flags(&flags, parts->nodes[idx], false);
+        pm_node_t *part = parts->nodes[idx];
+        if (!pm_string_part_literal_content_p(part, dedent)) {
+            flags &= (pm_node_flags_t) ~PM_INTERPOLATED_X_STRING_NODE_FLAGS_LITERAL_CONTENT;
+        }
+        /* Heredoc parts keep their original flags. */
+        if (!heredoc) pm_interpolated_part_flags(&flags, part, false);
     }
 
     return pm_interpolated_x_string_node_new(
         parser->arena,
         ++parser->node_id,
         flags,
-        PM_LOCATION_INIT_TOKENS(parser, opening, closing),
+        heredoc ? TOK2LOC(parser, opening) : PM_LOCATION_INIT_TOKENS(parser, opening, closing),
         TOK2LOC(parser, opening),
         *parts,
         TOK2LOC(parser, closing)
@@ -5246,10 +5329,13 @@ pm_keyword_hash_node_create(pm_parser_t *parser, pm_hash_elements_t *elements) {
         end = PM_NODE_END(nodes->nodes[nodes->size - 1]);
     }
 
+    pm_node_flags_t flags = elements->non_symbol_keys ? 0 : PM_KEYWORD_HASH_NODE_FLAGS_SYMBOL_KEYS;
+    if (!elements->contains_assoc) flags |= PM_KEYWORD_HASH_NODE_FLAGS_CONTAINS_ONLY_SPLATS;
+
     return pm_keyword_hash_node_new(
         parser->arena,
         ++parser->node_id,
-        elements->non_symbol_keys ? 0 : PM_KEYWORD_HASH_NODE_FLAGS_SYMBOL_KEYS,
+        flags,
         PM_LOCATION_INIT_BOUNDS(start, end),
         *nodes
     );
@@ -6694,6 +6780,7 @@ pm_interpolated_symbol_node_create(pm_parser_t *parser, const pm_token_t *openin
         pm_interpolated_part_flags(&flags, part, false);
 
         if (!PM_NODE_TYPE_P(part, PM_STRING_NODE)) {
+            flags |= PM_INTERPOLATED_SYMBOL_NODE_FLAGS_CONTAINS_INTERPOLATION;
             literal = false;
         } else if (literal && !rewritten) {
             const pm_string_node_t *string = (const pm_string_node_t *) part;
@@ -7299,6 +7386,9 @@ pm_state_stack_spill(pm_arena_t *arena, pm_state_stack_t *stack) {
     uint32_t size = (stack->depth >> 6) - 1;
 
     if (size == stack->capacity) {
+        if (PRISM_UNLIKELY(stack->capacity > UINT32_MAX / 2)) pm_overflow();
+        if (PRISM_UNLIKELY(stack->capacity != 0 && 2 * sizeof(uint64_t) > SIZE_MAX / stack->capacity)) pm_overflow();
+
         uint32_t capacity = stack->capacity == 0 ? 2 : stack->capacity * 2;
         stack->spill = PM_ARENA_REALLOC(arena, stack->spill, capacity * sizeof(uint64_t), stack->capacity * sizeof(uint64_t), uint64_t);
         stack->capacity = capacity;
@@ -7963,7 +8053,7 @@ context_push(pm_parser_t *parser, pm_context_t context) {
 
     if (PRISM_UNLIKELY(parser->context_depth == capacity - 1)) {
         const size_t max_capacity = MIN(UINT32_MAX, SIZE_MAX / sizeof(pm_context_frame_t));
-        if (PRISM_UNLIKELY(capacity > max_capacity / 2)) pm_arena_alloc_overflow();
+        if (PRISM_UNLIKELY(capacity > max_capacity / 2)) pm_overflow();
 
         size_t bytes = sizeof(pm_context_frame_t) * capacity;
         parser->contexts = PM_ARENA_REALLOC(&parser->scratch_arena, parser->contexts, bytes * 2, bytes, pm_context_frame_t);
@@ -8785,7 +8875,7 @@ lex_interpolation(pm_parser_t *parser, const uint8_t *pound) {
     }
 
     // Now we'll check against the character that follows the #. If it
-    // constitutes valid interplation, we'll handle that, otherwise we'll return
+    // constitutes valid interpolation, we'll handle that, otherwise we'll return
     // 0.
     switch (pound[1]) {
         case '@': {
@@ -16539,6 +16629,22 @@ parse_operator_symbol(pm_parser_t *parser, const pm_token_t *opening, pm_lex_sta
     return UP(symbol);
 }
 
+typedef enum {
+    PM_STRING_CONCAT_NEUTRAL,
+    PM_STRING_CONCAT_SIGNIFICANT,
+    PM_STRING_CONCAT_INVALID
+} pm_string_concat_result_t;
+
+typedef struct {
+    pm_node_list_t list;
+    const pm_encoding_t *encoding;
+    bool invalid_encoding;
+    bool dedent;
+} pm_string_parts_t;
+
+static PRISM_INLINE pm_string_concat_result_t pm_string_parts_append(pm_parser_t *parser, pm_string_parts_t *parts, pm_node_t *part);
+static pm_node_t *pm_string_parts_to_symbol(pm_parser_t *parser, const pm_token_t *opening, pm_string_parts_t *parts, const pm_token_t *closing);
+
 /**
  * Parse a symbol node. This function will get called immediately after finding
  * a symbol opening token. This handles parsing bare symbols and interpolated
@@ -16607,23 +16713,23 @@ parse_symbol(pm_parser_t *parser, pm_lex_state_t next_state, uint16_t depth) {
             return UP(pm_string_node_to_symbol_node(parser, (pm_string_node_t *) part, &opening, &parser->previous));
         }
 
-        pm_node_list_t parts = { 0 };
-        if (part) pm_node_list_open_append(&parser->node_chunks, &parts, part);
+        pm_string_parts_t parts = { 0 };
+        if (part) pm_string_parts_append(parser, &parts, part);
 
         while (!match2(parser, PM_TOKEN_STRING_END, PM_TOKEN_EOF)) {
             if ((part = parse_string_part(parser, (uint16_t) (depth + 1))) != NULL) {
-                pm_node_list_open_append(&parser->node_chunks, &parts, part);
+                pm_string_parts_append(parser, &parts, part);
             }
         }
 
         if (next_state != PM_LEX_STATE_NONE) lex_state_set(parser, next_state);
         if (match1(parser, PM_TOKEN_EOF)) {
             pm_parser_err_token(parser, &opening, PM_ERR_SYMBOL_TERM_INTERPOLATED);
-            return UP(pm_interpolated_symbol_node_create(parser, &opening, NULL, &parts, NULL));
+            return pm_string_parts_to_symbol(parser, &opening, &parts, NULL);
         }
 
         expect1(parser, PM_TOKEN_STRING_END, PM_ERR_SYMBOL_TERM_INTERPOLATED);
-        return UP(pm_interpolated_symbol_node_create(parser, &opening, &opening, &parts, &parser->previous));
+        return pm_string_parts_to_symbol(parser, &opening, &parts, &parser->previous);
     }
 
     pm_token_t content;
@@ -16883,12 +16989,6 @@ heredoc_dedent_discard_string_node(pm_parser_t *parser, pm_string_node_t *string
     return false;
 }
 
-typedef enum {
-    PM_STRING_CONCAT_NEUTRAL,
-    PM_STRING_CONCAT_SIGNIFICANT,
-    PM_STRING_CONCAT_INVALID
-} pm_string_concat_result_t;
-
 static bool
 pm_string_concat_literal_encoding(const pm_node_t *value, const pm_encoding_t *source_encoding, const pm_encoding_t **encoding) {
     if (value == NULL) {
@@ -17007,12 +17107,6 @@ parse_strings_empty_content(const uint8_t *location) {
     return (pm_token_t) { .type = PM_TOKEN_STRING_CONTENT, .start = location, .end = location };
 }
 
-typedef struct {
-    pm_node_list_t list;
-    const pm_encoding_t *encoding;
-    bool invalid_encoding;
-} pm_string_parts_t;
-
 /* Check the join in source order and return the result for its first part. */
 static PRISM_INLINE pm_string_concat_result_t
 pm_string_parts_append_operand(pm_parser_t *parser, pm_string_parts_t *parts, pm_node_t *part, const pm_node_t *first, const pm_node_t *last) {
@@ -17048,7 +17142,7 @@ pm_interpolated_string_node_static_flags_clear(pm_node_t *node) {
 
 static pm_node_t *
 pm_string_parts_to_string(pm_parser_t *parser, const pm_token_t *opening, pm_string_parts_t *parts, const pm_token_t *closing) {
-    pm_node_t *node = UP(pm_interpolated_string_node_create(parser, opening, &parts->list, closing));
+    pm_node_t *node = UP(pm_interpolated_string_node_create(parser, opening, &parts->list, closing, parts->dedent));
 
     if (parts->invalid_encoding) {
         pm_interpolated_string_node_static_flags_clear(node);
@@ -17059,8 +17153,10 @@ pm_string_parts_to_string(pm_parser_t *parser, const pm_token_t *opening, pm_str
 
 static pm_node_t *
 pm_string_parts_to_symbol(pm_parser_t *parser, const pm_token_t *opening, pm_string_parts_t *parts, const pm_token_t *closing) {
+    /* Only validate the joined bytes of a quoted symbol once it is closed. */
+    const pm_token_t *error_token = closing != NULL ? opening : NULL;
     /* A %I element has no opener of its own. Report errors on its last part. */
-    const pm_token_t *error_token = opening != NULL ? opening : &parser->previous;
+    if (opening == NULL) error_token = &parser->previous;
     pm_node_t *node = UP(pm_interpolated_symbol_node_create(parser, opening, error_token, &parts->list, closing));
     if (parts->invalid_encoding) pm_node_flag_unset(node, PM_NODE_FLAG_STATIC_LITERAL);
     return node;
@@ -17145,7 +17241,7 @@ parse_strings(pm_parser_t *parser, pm_node_t *current, const pm_encoding_t *curr
                     if (!label_allowed) pm_parser_err_node(parser, node, PM_ERR_UNEXPECTED_LABEL);
                 } else {
                     expect1(parser, PM_TOKEN_STRING_END, PM_ERR_STRING_LITERAL_EOF);
-                    node = UP(pm_interpolated_string_node_create(parser, &opening, &parts, &parser->previous));
+                    node = UP(pm_interpolated_string_node_create(parser, &opening, &parts, &parser->previous, false));
                 }
             } else if (accept1(parser, PM_TOKEN_LABEL_END)) {
                 node = UP(pm_symbol_node_create_unescaped(parser, &opening, &content, &parser->previous, &unescaped, parse_symbol_encoding(parser, explicit_encoding, &content, &unescaped, true)));
@@ -19657,20 +19753,9 @@ parse_heredoc(pm_parser_t *parser, uint16_t depth, const pm_encoding_t **trailin
         // interpolated node.
         expect1_heredoc_term(parser, lex_mode.ident_start, lex_mode.ident_length);
 
+        parts.dedent = lex_mode.indent == PM_HEREDOC_INDENT_TILDE && common_whitespace != 0;
         if (lex_mode.quote == PM_HEREDOC_QUOTE_BACKTICK) {
-            /* The parts of a backtick heredoc are kept as they are, without
-             * the processing that pm_interpolated_xstring_node_create does. */
-            pm_node_list_finalize(&parser->node_chunks, parser->arena, &parts.list);
-
-            node = UP(pm_interpolated_x_string_node_new(
-                parser->arena,
-                ++parser->node_id,
-                0,
-                TOK2LOC(parser, &opening),
-                TOK2LOC(parser, &opening),
-                parts.list,
-                TOK2LOC(parser, &parser->previous)
-            ));
+            node = UP(pm_interpolated_xstring_node_create(parser, &opening, &parts.list, &parser->previous, parts.dedent));
         } else {
             node = pm_string_parts_to_string(parser, &opening, &parts, &parser->previous);
             node->location = TOK2LOC(parser, &opening);
@@ -19678,13 +19763,12 @@ parse_heredoc(pm_parser_t *parser, uint16_t depth, const pm_encoding_t **trailin
 
         // If this is a heredoc that is indented with a ~, then we need
         // to dedent each line by the common leading whitespace.
-        if (lex_mode.indent == PM_HEREDOC_INDENT_TILDE && common_whitespace != 0) {
+        if (parts.dedent) {
             pm_node_list_t *nodes;
             if (lex_mode.quote == PM_HEREDOC_QUOTE_BACKTICK) {
                 nodes = &((pm_interpolated_x_string_node_t *) node)->parts;
             } else {
                 nodes = &((pm_interpolated_string_node_t *) node)->parts;
-                pm_node_flag_set(node, PM_INTERPOLATED_STRING_NODE_FLAGS_DEDENTED);
             }
 
             if (!parse_heredoc_dedent(parser, nodes, common_whitespace, &parts.encoding) && PM_NODE_TYPE_P(node, PM_INTERPOLATED_STRING_NODE)) {
@@ -20206,7 +20290,7 @@ parse_xstring(pm_parser_t *parser, uint16_t depth) {
         expect1(parser, PM_TOKEN_STRING_END, PM_ERR_XSTRING_TERM);
     }
 
-    return UP(pm_interpolated_xstring_node_create(parser, &opening, &parts, &closing));
+    return UP(pm_interpolated_xstring_node_create(parser, &opening, &parts, &closing, false));
 }
 
 static pm_reduction_t
@@ -20497,7 +20581,7 @@ parse_uninterpolated_string_array(pm_parser_t *parser) {
         }
 
         if (parts.size > 0) {
-            pm_array_elements_append(parser, &elements, UP(pm_interpolated_string_node_create(parser, NULL, &parts, NULL)));
+            pm_array_elements_append(parser, &elements, UP(pm_interpolated_string_node_create(parser, NULL, &parts, NULL, false)));
             parts = (pm_node_list_t) { 0 };
         } else if (current != NULL) {
             pm_array_elements_append(parser, &elements, current);
@@ -22856,6 +22940,9 @@ pm_parser_init(pm_arena_t *arena, pm_parser_t *parser, const uint8_t *source, si
     PRISM_ASSERT(arena != NULL);
     PRISM_ASSERT(source != NULL);
 
+    const size_t maximum_size = MIN((size_t) PTRDIFF_MAX, (size_t) UINT32_MAX);
+    if (PRISM_UNLIKELY(size > maximum_size)) pm_overflow();
+
     *parser = (pm_parser_t) {
         .arena = arena,
         .metadata_arena = { 0 },
@@ -22954,7 +23041,12 @@ pm_parser_init(pm_arena_t *arena, pm_parser_t *parser, const uint8_t *source, si
      * block. Half of the input size on top covers what accumulates while
      * parsing, which is mostly comments. */
     if (size <= SIZE_MAX / 2) {
-        pm_arena_reserve(&parser->metadata_arena, pm_constant_pool_init_size(constant_size) + newline_size * sizeof(uint32_t) + size / 2);
+        size_t pool_size = pm_constant_pool_init_size(constant_size);
+        size_t offsets_size = newline_size * sizeof(uint32_t);
+
+        if (pool_size <= SIZE_MAX - offsets_size && pool_size + offsets_size <= SIZE_MAX - size / 2) {
+            pm_arena_reserve(&parser->metadata_arena, pool_size + offsets_size + size / 2);
+        }
     }
 
     pm_constant_pool_init(&parser->metadata_arena, &parser->constant_pool, constant_size);

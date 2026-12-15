@@ -862,6 +862,7 @@ class TestRubyOptimization < Test::Unit::TestCase
     begin;
       case foo
       when "foo" then :foo
+      when "f" "old" then :fold
       when true then true
       when false then false
       when :sym then :sym
@@ -875,6 +876,7 @@ class TestRubyOptimization < Test::Unit::TestCase
     end;
     check = {
       'foo' => :foo,
+      'fold' => :fold,
       true => true,
       false => false,
       :sym => :sym,

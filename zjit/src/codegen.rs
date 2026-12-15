@@ -21,9 +21,9 @@ use crate::jit_frame::PendingJITFrame;
 use crate::payload::{IseqCodePtrs, IseqStatus, IseqVersion, IseqVersionRef, JITFrame, get_iseq_payload_ptr, get_or_create_iseq_payload};
 use crate::profile::reset_profiles_remaining;
 use crate::perf;
-use crate::state::{rb_zjit_compiling_p, ZJITState};
+use crate::state::{can_start_compile, ZJITState};
 use crate::stats::{CompileError, exit_counter_for_compile_error, exit_counter_for_unhandled_hir_insn, incr_counter, incr_counter_by, send_fallback_counter, send_fallback_counter_for_method_type, send_fallback_counter_for_super_method_type, send_fallback_counter_ptr_for_opcode, send_fallback_counter_for_optimized_method_type};
-use crate::stats::{counter_ptr, with_compile_time_stat, trace_compile_phase, Counter, Counter::{compile_time_ns, exit_compile_error}};
+use crate::stats::{counter_ptr, with_compile_time_stat, trace_compile_phase, trace_compile_phase_with, Counter, Counter::{compile_time_ns, exit_compile_error}};
 use crate::{asm::CodeBlock, cruby::*, options::debug, virtualmem::CodePtr};
 use crate::backend::lir::{self, Assembler, CArgLocation, C_ARG_OPNDS, C_RET_OPND, CFP, EC, NATIVE_BASE_PTR, NATIVE_STACK_PTR, Opnd, SP, SideExit, SideExitRecompile, SideExitStackMap, SideExitTarget, StackMapEntry, Target, asm_ccall, asm_comment};
 use crate::hir::{self, iseq_to_hir, BlockId, Invariant, RangeType, SideExitReason::{self, *}, SpecialBackrefSymbol, SpecialObjectType};
@@ -182,6 +182,21 @@ fn update_self_is_heap_object(iseq: IseqPtr, cfp: CfpPtr) {
     get_or_create_iseq_payload(iseq).self_is_heap_object = self_is_heap_object;
 }
 
+/// Record the lexical scope (cref) of `iseq` if it's not known yet. Folded constant paths use it
+/// in [`crate::invariants::rb_zjit_constant_state_changed`]. `cref` is null if ZJIT doesn't record
+/// the scope: one that isn't shareable, one pushed by eval, a dynamic one, or one with a singleton
+/// class.
+/// Must be called while holding the VM lock.
+pub fn update_cref(iseq: IseqPtr, cref: *const rb_cref_t) {
+    // A top-level ISEQ gets a new cref every time it's evaluated, e.g. with a wrapper module under
+    // load(path, true), so don't record one for it or for the blocks in it.
+    if unsafe { rb_get_iseq_body_type(rb_get_iseq_body_local_iseq(iseq)) } == ISEQ_TYPE_TOP {
+        return;
+    }
+    let Some(cref) = std::ptr::NonNull::new(cref.cast_mut()) else { return };
+    ZJITState::get_invariants().record_iseq_cref(iseq, cref);
+}
+
 /// CRuby API to compile a given ISEQ.
 /// If jit_exception is true, compile JIT code for handling exceptions.
 /// See jit_compile_exception() for details.
@@ -196,20 +211,17 @@ pub extern "C" fn rb_zjit_iseq_gen_entry_point(iseq: IseqPtr, ec: EcPtr, jit_exc
     // Take a lock to avoid writing to ISEQ in parallel with Ractors.
     // with_vm_lock() does nothing if the program doesn't use Ractors.
     with_vm_lock(src_loc!(), || {
+        if !can_start_compile() {
+            return std::ptr::null();
+        }
+
         // The current frame is this ISEQ's method frame, so its method entry tells
         // us the owning class and thus whether `self` is always a heap object.
         update_self_is_heap_object(iseq, unsafe { get_ec_cfp(ec) });
+        update_cref(iseq, unsafe { rb_zjit_frame_cref(get_ec_cfp(ec)) });
 
         let cb = ZJITState::get_code_block();
         let mut code_ptr = with_compile_time_stat(compile_time_ns, || gen_iseq_entry_point(cb, iseq, jit_exception));
-
-        // If this compile ran out of executable memory, stop compiling so
-        // that the interpreter stops incrementing ISEQ call counters. It is
-        // set back to true in update_dropped_bytes() if memory becomes
-        // available again.
-        if matches!(&code_ptr, Err(CompileError::OutOfMemory)) {
-            unsafe { rb_zjit_compiling_p = false; }
-        }
 
         if let Err(err) = &code_ptr {
             // Assert that the ISEQ compiles if RubyVM::ZJIT.assert_compiles is enabled.
@@ -240,8 +252,7 @@ fn gen_iseq_entry_point(cb: &mut CodeBlock, iseq: IseqPtr, jit_exception: bool) 
         return gen_exception_handler_counter(cb);
     }
 
-    let iseq_name = iseq_get_location(iseq, 0);
-    trace_compile_phase(&iseq_name, || {
+    trace_compile_phase_with(|| iseq_get_location(iseq, 0), || {
         // Compile ISEQ into High-level IR
         let function = crate::stats::with_time_stat(Counter::compile_hir_time_ns, || compile_iseq(iseq).inspect_err(|_| {
             incr_counter!(failed_iseq_count);
@@ -263,7 +274,8 @@ fn gen_iseq_entry_point(cb: &mut CodeBlock, iseq: IseqPtr, jit_exception: bool) 
 /// TODO: evolve this into a general `handle_event(iseq, event)` state machine that
 /// handles all compile lifecycle events (interpreter profiles, JIT profiles, invalidation,
 /// GC) so that all compile/recompile tuning decisions live in one place.
-pub fn invalidate_iseq_version(cb: &mut CodeBlock, iseq: IseqPtr, version: &mut IseqVersionRef) {
+/// Returns whether `version` was invalidated by this call.
+pub fn invalidate_iseq_version(cb: &mut CodeBlock, iseq: IseqPtr, version: &mut IseqVersionRef) -> bool {
     let payload = get_or_create_iseq_payload(iseq);
     if !unsafe { version.as_ref() }.is_invalidated()
         && payload.versions.len() < max_iseq_versions()
@@ -277,6 +289,9 @@ pub fn invalidate_iseq_version(cb: &mut CodeBlock, iseq: IseqPtr, version: &mut 
                 debug!("{err:?}: gen_iseq_call failed during invalidation: {}", iseq_get_location(incoming.iseq.get(), 0));
             }
         }
+        true
+    } else {
+        false
     }
 }
 
@@ -359,7 +374,7 @@ fn gen_iseq(cb: &mut CodeBlock, iseq: IseqPtr, function: Option<&Function>) -> R
     let mut version = IseqVersion::new(iseq);
     let start_pos = cb.get_write_pos();
     let code_ptrs = if function.is_none() {
-        trace_compile_phase(&iseq_get_location(iseq, 0), || gen_iseq_body(cb, iseq, version, function))
+        trace_compile_phase_with(|| iseq_get_location(iseq, 0), || gen_iseq_body(cb, iseq, version, function))
     } else {
         gen_iseq_body(cb, iseq, version, function)
     };
@@ -369,7 +384,7 @@ fn gen_iseq(cb: &mut CodeBlock, iseq: IseqPtr, function: Option<&Function>) -> R
             incr_counter!(compiled_iseq_count);
             // Give the new version a fresh budget of recompile exits. See exit_recompile().
             payload.num_exits_until_invalidate = get_option!(num_exits_until_invalidate);
-            trace_compile_size(cb, &iseq_get_location(iseq, 0), start_pos);
+            trace_compile_size_with(cb, || iseq_get_location(iseq, 0), start_pos);
         }
         Err(err) => {
             unsafe { version.as_mut() }.status = IseqStatus::CantCompile(err.clone());
@@ -385,12 +400,18 @@ fn gen_iseq(cb: &mut CodeBlock, iseq: IseqPtr, function: Option<&Function>) -> R
 /// `name`) and as a point on the running "code size" graph. We call this for
 /// method compiles and the startup trampolines, so the code-size graph is
 /// attributable from the moment ZJIT starts up.
-pub fn trace_compile_size(cb: &CodeBlock, name: &str, start_pos: usize) {
+/// Dynamic names go through [`trace_compile_size_with`] so they're only built when tracing.
+pub fn trace_compile_size(cb: &CodeBlock, name: &'static str, start_pos: usize) {
+    trace_compile_size_with(cb, || name, start_pos);
+}
+
+/// Like [`trace_compile_size`], but only builds the name when tracing is enabled.
+pub fn trace_compile_size_with<S: AsRef<str>>(cb: &CodeBlock, name: impl FnOnce() -> S, start_pos: usize) {
     if get_option!(trace_compiles, false) {
         if let Some(tracer) = ZJITState::get_tracer() {
             let end_pos = cb.get_write_pos();
             let size = end_pos.saturating_sub(start_pos) as u64;
-            tracer.write_compile_size(name, size, end_pos as u64);
+            tracer.write_compile_size(name().as_ref(), size, end_pos as u64);
             tracer.write_code_size_counter(size, end_pos as u64);
         }
     }
@@ -553,6 +574,24 @@ fn gen_function(cb: &mut CodeBlock, iseq: IseqPtr, version: IseqVersionRef, func
                         };
 
                         gen_cond_branch_has_type(&mut jit, &mut asm, val_opnd, val_type, *expected, true_branch, false_branch);
+
+                        assert!(asm.current_block().insns.last().unwrap().is_terminator());
+                        Ok(())
+                    }
+                    Insn::CondBranchTest { val, if_true, if_false } => {
+                        let val_opnd = jit.get_opnd(*val);
+
+                        let true_branch = lir::BranchEdge {
+                            target: hir_to_lir[if_true.target].unwrap(),
+                            args: if_true.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
+                        };
+
+                        let false_branch = lir::BranchEdge {
+                            target: hir_to_lir[if_false.target].unwrap(),
+                            args: if_false.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
+                        };
+
+                        gen_cond_branch_test(&mut asm, val_opnd, true_branch, false_branch);
 
                         assert!(asm.current_block().insns.last().unwrap().is_terminator());
                         Ok(())
@@ -858,7 +897,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::ArrayMax { ref elements, state } => gen_array_max(jit, asm, function, opnds!(elements), &function.frame_state(state)),
         &Insn::ArrayMin { ref elements, state } => gen_array_min(jit, asm, function, opnds!(elements), &function.frame_state(state)),
         &Insn::Throw { throw_state, val, state } => no_output!(gen_throw(jit, asm, function, throw_state, opnd!(val), &function.frame_state(state))),
-        &Insn::CondBranch { .. } | &Insn::CondBranchHasType { .. }
+        &Insn::CondBranch { .. } | &Insn::CondBranchHasType { .. } | &Insn::CondBranchTest { .. }
         | &Insn::Jump { .. } | Insn::Entries { .. } => unreachable!(),
     };
 
@@ -1043,7 +1082,7 @@ fn gen_invokebuiltin(jit: &JITState, asm: &mut Assembler, function: &Function, s
     let mut cargs = vec![EC];
     cargs.extend(args);
 
-    asm.count_call_to(unsafe { std::ffi::CStr::from_ptr(bf.name).to_str().unwrap() });
+    asm.count_call_to_with(|| unsafe { std::ffi::CStr::from_ptr(bf.name) }.to_str().unwrap().to_owned());
     asm.ccall(bf.func_ptr as *const u8, cargs)
 }
 
@@ -1076,8 +1115,8 @@ pub fn split_patch_point(asm: &mut Assembler, target: &Target, invariant: Invari
             Invariant::MethodRedefined { klass: _, method: _, cme } => {
                 track_cme_assumption(cme, code_ptr, side_exit_ptr, version);
             }
-            Invariant::StableConstantNames { const_path } => {
-                track_stable_constant_names_assumption(const_path, code_ptr, side_exit_ptr, version);
+            Invariant::StableConstantNames { const_path, cref } => {
+                track_stable_constant_names_assumption(const_path, cref, code_ptr, side_exit_ptr, version);
             }
             Invariant::NoTracePoint => {
                 track_no_trace_point_assumption(code_ptr, side_exit_ptr, version);
@@ -1961,7 +2000,7 @@ fn gen_send_iseq_direct(
     // This HIR param is not actually used, things read from specval from the VM frame today.
     // TODO: Remove unused param from HIR, or pass specval through c_args.
     // See https://github.com/ruby/ruby/pull/15911#discussion_r2710544982
-    let needs_block = params.flags.has_block() != 0;
+    let needs_block = params.flags.has_block();
 
     // Set up arguments
     let mut c_args = Vec::with_capacity({
@@ -2684,11 +2723,29 @@ fn gen_dup_array_include(
 }
 
 fn gen_is_a(jit: &mut JITState, asm: &mut Assembler, obj: Opnd, class: Opnd) -> lir::Opnd {
-    let builtin_type = match class {
-        Opnd::Value(value) if value == unsafe { rb_cString } => Some(RUBY_T_STRING),
-        Opnd::Value(value) if value == unsafe { rb_cArray } => Some(RUBY_T_ARRAY),
-        Opnd::Value(value) if value == unsafe { rb_cHash } => Some(RUBY_T_HASH),
+    // nil, true, and false are the only instances of their classes.
+    let special_const = match class {
+        Opnd::Value(value) if value == unsafe { rb_cNilClass } => Some((Qnil, "nil")),
+        Opnd::Value(value) if value == unsafe { rb_cTrueClass } => Some((Qtrue, "true")),
+        Opnd::Value(value) if value == unsafe { rb_cFalseClass } => Some((Qfalse, "false")),
         _ => None
+    };
+    if let Some((special_const, name)) = special_const {
+        asm_comment!(asm, "IsA by matching {name}");
+        let val = asm.load_mem(obj);
+        asm.cmp(val, special_const.into());
+        return asm.csel_e(Qtrue.into(), Qfalse.into());
+    }
+
+    // Instances of these classes are the immediates of the type, if any, and heap objects of the builtin type.
+    let (immediate, builtin_type) = match class {
+        Opnd::Value(value) if value == unsafe { rb_cString } => (None, Some(RUBY_T_STRING)),
+        Opnd::Value(value) if value == unsafe { rb_cArray } => (None, Some(RUBY_T_ARRAY)),
+        Opnd::Value(value) if value == unsafe { rb_cHash } => (None, Some(RUBY_T_HASH)),
+        Opnd::Value(value) if value == unsafe { rb_cInteger } => (Some(types::Fixnum), Some(RUBY_T_BIGNUM)),
+        Opnd::Value(value) if value == unsafe { rb_cFloat } => (Some(types::Flonum), Some(RUBY_T_FLOAT)),
+        Opnd::Value(value) if value == unsafe { rb_cSymbol } => (Some(types::StaticSymbol), Some(RUBY_T_SYMBOL)),
+        _ => (None, None)
     };
 
     if let Some(builtin_type) = builtin_type {
@@ -2705,11 +2762,26 @@ fn gen_is_a(jit: &mut JITState, asm: &mut Assembler, obj: Opnd, class: Opnd) -> 
 
         let val = asm.load_mem(obj);
 
-        // Immediate -> definitely not String/Array/Hash
+        // Same checks as gen_guard_type
+        if let Some(immediate) = immediate {
+            if immediate.is_subtype(types::Fixnum) {
+                asm.test(val, Opnd::UImm(RUBY_FIXNUM_FLAG as u64));
+                asm.jnz(jit, result_edge(Qtrue.into()));
+            } else if immediate.is_subtype(types::Flonum) {
+                let masked = asm.and(val, Opnd::UImm(RUBY_FLONUM_MASK as u64));
+                asm.cmp(masked, Opnd::UImm(RUBY_FLONUM_FLAG as u64));
+                asm.je(jit, result_edge(Qtrue.into()));
+            } else {
+                asm.cmp(val.with_num_bits(8), Opnd::UImm(RUBY_SYMBOL_FLAG as u64));
+                asm.je(jit, result_edge(Qtrue.into()));
+            }
+        }
+
+        // Other immediates -> definitely not the class
         asm.test(val, Opnd::UImm(RUBY_IMMEDIATE_MASK as u64));
         asm.jnz(jit, result_edge(Qfalse.into()));
 
-        // Qfalse -> definitely not String/Array/Hash
+        // Qfalse -> definitely not the class
         asm.cmp(val, Qfalse.into());
         asm.je(jit, result_edge(Qfalse.into()));
 
@@ -2904,7 +2976,7 @@ fn gen_object_alloc_class(jit: &mut JITState, asm: &mut Assembler, function: &Fu
         let alloc_func = unsafe { rb_zjit_class_get_alloc_func(class) };
         assert!(alloc_func.is_some(), "class {} passed to ObjectAllocClass must have an allocator", get_class_name(class));
         asm_comment!(asm, "call allocator for class {}", get_class_name(class));
-        asm.count_call_to(&format!("{}::allocator", get_class_name(class)));
+        asm.count_call_to_with(|| format!("{}::allocator", get_class_name(class)));
         asm.ccall(alloc_func.unwrap() as *const u8, vec![class.into()])
     }
 }
@@ -2913,11 +2985,10 @@ fn gen_object_alloc_class(jit: &mut JITState, asm: &mut Assembler, function: &Fu
 /// JIT call entries use `opt_table[jit_entry_idx]`; the interpreter entry uses
 /// `opt_table.last()` for the fall-through path where all optionals are filled.
 fn entry_pc(iseq: IseqPtr, jit_entry_idx: Option<usize>) -> *const VALUE {
-    let params = unsafe { iseq.params() };
-    let opt_table = params.opt_table_slice();
+    let opt_table = unsafe { iseq.opt_table_slice() };
     let entry_idx = jit_entry_idx.unwrap_or_else(|| opt_table.len() - 1);
     let entry_insn_idx = opt_table.get(entry_idx)
-        .unwrap_or_else(|| panic!("entry_pc: opt_table out of bounds. {params:#?}, entry_idx={entry_idx}"))
+        .unwrap_or_else(|| panic!("entry_pc: opt_table out of bounds. {opt_table:?}, entry_idx={entry_idx}"))
         .as_u32();
     unsafe { rb_iseq_pc_at_idx(iseq, entry_insn_idx) }
 }
@@ -3200,6 +3271,15 @@ fn gen_bool_negate(asm: &mut Assembler, val: lir::Opnd, val_type: Type) -> lir::
         asm.test(val, Opnd::Imm(!Qnil.as_i64()));
         asm.csel_e(Qtrue.into(), Qfalse.into())
     }
+}
+
+/// Branch to `if_true` if `val` is truthy (neither nil nor false) and to `if_false` otherwise,
+/// using only the condition flags like gen_test does, without materializing 0/1 and testing it again.
+fn gen_cond_branch_test(asm: &mut Assembler, val: lir::Opnd, if_true: lir::BranchEdge, if_false: lir::BranchEdge) {
+    // Test if any bit (outside of the Qnil bit) is on. See RB_TEST().
+    asm.test(val, Opnd::Imm(!Qnil.as_i64()));
+    asm.push_insn(lir::Insn::Jnz(Target::Block(Box::new(if_true))));
+    asm.jmp(Target::Block(Box::new(if_false)));
 }
 
 /// Branch to `if_true` if `val` has type `ty` and to `if_false` otherwise, using only the
@@ -3518,11 +3598,16 @@ fn scan_may_write_block_code(iseq: IseqPtr) -> bool {
     false
 }
 
-/// True if the block ISEQ contains a `throw` opcode (break, non-local return). ZJIT can't
-/// compile `throw`, so inlining such a block's frame would side-exit + deopt on every call.
-/// These blocks fall back to `vm_yield`, which handles the non-local exit in C.
-/// (`next`/`redo` lower to `leave`/`jump`, not `throw`, so they stay inlinable.)
+/// True if the block ISEQ contains a `throw` opcode (break, non-local return). Only a literal block
+/// of an inlined method is directly invoked when it may throw, so that its `break` can become a jump
+/// and its non-local `return` a Return. Other such blocks fall back to `vm_yield`, which handles the
+/// non-local exit in C. (`next`/`redo` lower to `leave`/`jump`, not `throw`, so they stay inlinable.)
 pub(crate) fn block_iseq_may_throw(iseq: IseqPtr) -> bool {
+    iseq_any_insn(iseq, |_pc, opcode| opcode == YARVINSN_throw)
+}
+
+/// True if `f(pc, opcode)` is true for any instruction in the ISEQ
+pub(crate) fn iseq_any_insn(iseq: IseqPtr, f: impl Fn(*const VALUE, u32) -> bool) -> bool {
     let encoded_size = unsafe { rb_iseq_encoded_size(iseq) };
     let mut insn_idx: u32 = 0;
 
@@ -3530,7 +3615,7 @@ pub(crate) fn block_iseq_may_throw(iseq: IseqPtr) -> bool {
         let pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
         let opcode = unsafe { rb_iseq_bare_opcode_at_pc(iseq, pc) } as u32;
 
-        if opcode == YARVINSN_throw {
+        if f(pc, opcode) {
             return true;
         }
 
@@ -4026,10 +4111,10 @@ c_callable! {
             unsafe { Rc::increment_strong_count(iseq_call_ptr as *const IseqCall); }
             let iseq_call = unsafe { Rc::from_raw(iseq_call_ptr as *const IseqCall) };
             let iseq = iseq_call.iseq.get();
-            let params = unsafe { iseq.params() };
+            let opt_table = unsafe { iseq.opt_table_slice() };
             let entry_idx = iseq_call.jit_entry_idx.to_usize();
-            let entry_insn_idx = params.opt_table_slice().get(entry_idx)
-                .unwrap_or_else(|| panic!("function_stub: opt_table out of bounds. {params:#?}, entry_idx={entry_idx}"))
+            let entry_insn_idx = opt_table.get(entry_idx)
+                .unwrap_or_else(|| panic!("function_stub: opt_table out of bounds. {opt_table:?}, entry_idx={entry_idx}"))
                 .as_u32();
             // gen_push_frame() doesn't set PC, ISEQ, or block_code, so we need to set them before exit.
             // function_stub_hit_body() may allocate and call gc_validate_pc(), so we always set PC and ISEQ.
@@ -4045,7 +4130,7 @@ c_callable! {
             unsafe { rb_set_cfp_sp(cfp, sp) };
         }
 
-        with_vm_lock(src_loc!(), || {
+        let stub_hit = || {
             // Re-create the Rc inside the VM lock because IseqCall's interior
             // mutability (Cell<IseqPtr>) requires exclusive access.
             let iseq_call = unsafe { Rc::from_raw(iseq_call_ptr as *const IseqCall) };
@@ -4131,6 +4216,9 @@ c_callable! {
             // code path can be made read-only. But you still need the check as is while holding the VM lock in any case.
             let cb = ZJITState::get_code_block();
             let native_stack_full = unsafe { rb_ec_stack_check(ec as _) } != 0;
+            // A call from JIT code compiles the callee here, not in rb_zjit_iseq_gen_entry_point(), so
+            // record the lexical scope of the callee frame here as well for its folded constant paths.
+            update_cref(iseq, unsafe { rb_zjit_frame_cref(cfp) });
             let payload = get_or_create_iseq_payload(iseq);
             // cfp is the callee's (this ISEQ's) frame here, so its method entry gives
             // the owning class and thus whether `self` is always a heap object.
@@ -4140,7 +4228,7 @@ c_callable! {
             let last_status = payload.versions.last().map(|version| &unsafe { version.as_ref() }.status);
             let compile_error = match last_status {
                 Some(IseqStatus::CantCompile(err)) => Some(err),
-                _ if cb.has_dropped_bytes() => Some(&CompileError::OutOfMemory),
+                _ if !can_start_compile() => Some(&CompileError::OutOfMemory),
                 _ if native_stack_full => {
                     incr_counter!(skipped_native_stack_full);
                     Some(&CompileError::NativeStackTooLarge)
@@ -4180,6 +4268,33 @@ c_callable! {
             });
             cb.mark_all_executable();
             code_ptr.raw_ptr(cb)
+        };
+
+        // Skip disabling GC until we figure out whether stub_hit() would compile the ISEQ.
+        // Disabling GC would finish any lazy sweep here.
+        with_vm_lock_no_gc_disable(src_loc!(), || {
+            let payload = get_iseq_payload_ptr(unsafe { &*(iseq_call_ptr as *const IseqCall) }.iseq.get());
+            let cant_compile = !payload.is_null() && matches!(
+                unsafe { &*payload }.versions.last().map(|version| &unsafe { version.as_ref() }.status),
+                Some(IseqStatus::CantCompile(_)));
+
+            // If we know we can't compile the ISEQ, call stub_hit() without disabling GC.
+            if cant_compile || ZJITState::get_code_block().has_dropped_bytes() {
+                #[cfg(debug_assertions)]
+                let gc_count = unsafe { rb_gc_count() };
+                let code_ptr = stub_hit();
+                #[cfg(debug_assertions)]
+                assert_eq!(gc_count, unsafe { rb_gc_count() }, "GC must not run in function_stub_hit with the GC enabled");
+                return code_ptr;
+            }
+
+            // A compile needs the GC disabled. See: with_vm_lock()
+            let gc_disabled = unsafe { rb_gc_disable() }.test();
+            let code_ptr = stub_hit();
+            if !gc_disabled {
+                unsafe { rb_gc_enable(); }
+            }
+            code_ptr
         })
     }
 }
@@ -4226,7 +4341,7 @@ fn gen_function_stub(cb: &mut CodeBlock, iseq_call: IseqCallRef) -> Result<CodeP
     // positional arguments, and the block handler if it exists.
     // TODO: Unify the argument order to avoid having to manually keep in sync
     let params = unsafe { iseq_call.iseq.get().params() };
-    let block_spill = (params.flags.has_block() != 0).then(|| {
+    let block_spill = params.flags.has_block().then(|| {
         let block_local_idx: usize = params.block_start.try_into()
             .expect("ISEQ block_start should be non-negative");
         (argc + 1, block_local_idx) // +1 for self
@@ -4487,7 +4602,7 @@ fn gen_string_byteslice(asm: &mut Assembler, string: Opnd, beg: Opnd, len: Opnd,
 }
 
 fn gen_string_setbyte_fixnum(asm: &mut Assembler, string: Opnd, index: Opnd, value: Opnd) -> Opnd {
-    // rb_str_setbyte is not leaf, but we guard types and index ranges in HIR
+    // rb_str_setbyte is not leaf, but we guard types, index ranges, and string flags in HIR
     asm_ccall!(asm, rb_str_setbyte, string, index, value)
 }
 
@@ -4613,7 +4728,7 @@ impl Assembler {
 
 /// Store info about a JIT entry point
 pub struct JITEntry {
-    /// Index that corresponds to an entry in [crate::cruby::IseqParameters::opt_table_slice]
+    /// Index that corresponds to an entry in [crate::cruby::IseqAccess::opt_table_slice]
     jit_entry_idx: usize,
     /// Position where the entry point starts
     start_addr: Cell<Option<CodePtr>>,
@@ -4636,7 +4751,7 @@ pub struct IseqCall {
     /// Callee ISEQ that start_addr jumps to
     pub iseq: Cell<IseqPtr>,
 
-    /// Index that corresponds to an entry in [crate::cruby::IseqParameters::opt_table_slice]
+    /// Index that corresponds to an entry in [crate::cruby::IseqAccess::opt_table_slice]
     jit_entry_idx: u16,
 
     /// Argument count passing to the HIR function

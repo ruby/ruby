@@ -1,6 +1,7 @@
 #include "prism/internal/diagnostic.h"
 
 #include "prism/compiler/assume.h"
+#include "prism/compiler/branch.h"
 #include "prism/compiler/inline.h"
 #include "prism/compiler/unused.h"
 
@@ -8,6 +9,7 @@
 #include "prism/internal/assert.h"
 #include "prism/internal/buffer.h"
 #include "prism/internal/list.h"
+#include "prism/internal/overflow.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -189,7 +191,7 @@ pm_diagnostic_render_message(pm_arena_t *arena, const pm_diagnostic_definition_t
     const char *literals = definition->message;
     size_t size = (size_t) definition->literal_ends[count] + 1;
     for (size_t index = 0; index < count; index++) {
-        if (args[index].length > SIZE_MAX - size) pm_arena_alloc_overflow();
+        if (PRISM_UNLIKELY(args[index].length > SIZE_MAX - size)) pm_overflow();
         size += args[index].length;
     }
 

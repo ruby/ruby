@@ -1626,6 +1626,19 @@ class TestProcess < Test::Unit::TestCase
     end
   end
 
+  def test_status_dup
+    with_tmpchdir do
+      s = run_in_child("exit 3")
+      [s.dup, s.clone].each do |c|
+        assert_equal(s.inspect, c.inspect)
+        assert_equal(s.pid, c.pid)
+        assert_equal(3, c.exitstatus)
+        assert_equal(false, c.success?)
+        assert_equal(s, c)
+      end
+    end
+  end
+
   def test_status_kill
     return unless Process.respond_to?(:kill)
     return unless Signal.list.include?("KILL")

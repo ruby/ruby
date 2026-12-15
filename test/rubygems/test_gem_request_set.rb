@@ -286,6 +286,68 @@ ruby "0"
     assert_includes installed, "a-2"
   end
 
+  def test_install_from_gemdeps_git_source
+    spec_fetcher do |fetcher|
+      fetcher.download "a", 2
+      fetcher.download "b", 2
+      fetcher.download "c", 2
+      fetcher.download "d", 2
+      fetcher.download "e", 2
+    end
+
+    rs = Gem::RequestSet.new
+
+    File.open "gem.deps.rb", "w" do |io|
+      io.puts <<~GEM_DEPS
+        git_source(:example) {|name| "git://example/\#{name}.git" }
+        gem "a", git: "git://example/a.git"
+        gem "b", github: "example/b"
+        gem "c", example: "c"
+        git "git://example/d.git" do
+          gem "d"
+        end
+        gem "e"
+      GEM_DEPS
+    end
+
+    e = assert_raise Gem::OperationNotSupportedError do
+      rs.install_from_gemdeps gemdeps: "gem.deps.rb"
+    end
+
+    assert_equal "gem.deps.rb uses git sources for a, b, c, d, " \
+                 "which `gem install -g` does not support. Use `bundle install` instead.",
+                 e.message
+
+    assert_empty Dir[File.join(@gemhome, "specifications", "*.gemspec")]
+    assert_path_not_exist File.join @gemhome, "bundler"
+    assert_path_not_exist "gem.deps.rb.lock"
+  end
+
+  def test_install_from_gemdeps_git_source_not_requested
+    spec_fetcher do |fetcher|
+      fetcher.download "a", 2
+    end
+
+    rs = Gem::RequestSet.new
+    installed = []
+
+    File.open "gem.deps.rb", "w" do |io|
+      io.puts <<~GEM_DEPS
+        gem "a"
+        gem "b", git: "git://example/b.git", group: :development
+        gem "c", git: "git://example/c.git", platforms: :jruby
+      GEM_DEPS
+    end
+
+    Gem.stub :ruby_engine, "ruby" do
+      rs.install_from_gemdeps gemdeps: "gem.deps.rb", without_groups: [:development] do |req, _installer|
+        installed << req.full_name
+      end
+    end
+
+    assert_equal %w[a-2], installed
+  end
+
   def test_load_gemdeps
     rs = Gem::RequestSet.new
 

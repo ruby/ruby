@@ -345,17 +345,17 @@ vm_cref_new0(VALUE klass, rb_method_visibility_t visi, int module_func, rb_cref_
 
         if (!NIL_P(refinements)) {
             omod_shared = TRUE;
-            CREF_OMOD_SHARED_SET(prev_cref);
+            /* prev_cref may be another Ractor's shareable cref, which already has it set */
+            if (!CREF_OMOD_SHARED(prev_cref)) CREF_OMOD_SHARED_SET(prev_cref);
         }
     }
 
     VM_ASSERT(singleton || klass);
 
-    rb_cref_t *cref = SHAREABLE_IMEMO_NEW(rb_cref_t, imemo_cref, refinements);
-    /* A cref is born shareable, so possibly-unshareable children (a singleton cref's
-     * self, `using`'s refinements hash) go through the write barrier to record a shref;
-     * a plain store would let the owner's local GC collect the child under the pinned
-     * cref.  next is always a cref (shareable): plain store. */
+    /* A cref is born unshareable: most never leave this Ractor.  The ones that do are
+     * promoted by rb_vm_cref_make_shareable() where they're published. */
+    rb_cref_t *cref = IMEMO_NEW(rb_cref_t, imemo_cref, refinements);
+
     if (!SPECIAL_CONST_P(refinements)) RB_OBJ_WRITTEN(cref, Qundef, refinements);
     if (klass) {
         RB_OBJ_WRITE(cref, &cref->klass_or_self, klass);
@@ -442,6 +442,39 @@ rb_vm_cref_new_toplevel(void)
     return vm_cref_new_toplevel(GET_EC());
 }
 
+/* Promote an unshareable cref chain before it is published through a shareable object
+ * (a method entry, an isolated env, a Proc#refined recipe), where another Ractor can
+ * reach it, along with its refinements tables.  The chain's unshareable crefs are all this Ractor's own, and a shareable
+ * cref's next is shareable, so the walk stops at the first shareable one. */
+void
+rb_vm_cref_make_shareable(const rb_cref_t *cref)
+{
+    while (cref && cref != (void *)1 && !RB_OBJ_SHAREABLE_P((VALUE)cref)) {
+        VM_ASSERT(!rb_gc_obj_foreign_p((VALUE)cref));
+
+        FL_SET_RAW((VALUE)cref, FL_SHAREABLE);
+        rb_gc_obj_became_shareable((VALUE)cref);
+
+        if (!SPECIAL_CONST_P(cref->klass_or_self) && !RB_OBJ_SHAREABLE_P(cref->klass_or_self)) {
+            rb_gc_writebarrier((VALUE)cref, cref->klass_or_self);
+        }
+        /* Crefs created under this one share its refinements table (vm_cref_new0), and
+         * those may belong to other Ractors, so the table must be shareable itself.
+         * `using` never changes an existing cref's table in place, so freezing it is
+         * safe, and OMOD_SHARED makes anything that would copy it first. */
+        VALUE refs = cref->refinements;
+        if (!NIL_P(refs)) {
+            if (!RB_OBJ_SHAREABLE_P(refs)) {
+                OBJ_FREEZE(refs);
+                RB_OBJ_SET_SHAREABLE(refs);
+            }
+            if (!CREF_OMOD_SHARED(cref)) CREF_OMOD_SHARED_SET((rb_cref_t *)cref);
+        }
+
+        cref = cref->next;
+    }
+}
+
 static void
 vm_cref_dump(const char *mesg, const rb_cref_t *cref)
 {
@@ -491,13 +524,14 @@ static unsigned int yjit_total_entry_hits = 0;
 
 /// Test whether we are ready to compile an ISEQ or not
 static inline bool
-rb_yjit_threshold_hit(const rb_iseq_t *iseq, unsigned int entry_calls)
+rb_yjit_threshold_hit(struct rb_iseq_jit_data *jit_data)
 {
+    unsigned int entry_calls = jit_data->entry_calls;
     yjit_total_entry_hits += 1;
 
     // Record the number of calls at the beginning of the interval
     if (entry_calls + YJIT_CALL_COUNT_INTERV == rb_yjit_call_threshold) {
-        ISEQ_BODY(iseq)->yjit_calls_at_interv = yjit_total_entry_hits;
+        jit_data->yjit_calls_at_interv = yjit_total_entry_hits;
     }
 
     // Try to estimate the total time taken (total number of calls) to reach 20 calls to this ISEQ
@@ -508,7 +542,7 @@ rb_yjit_threshold_hit(const rb_iseq_t *iseq, unsigned int entry_calls)
             return true;
         }
 
-        unsigned int num_calls = yjit_total_entry_hits - ISEQ_BODY(iseq)->yjit_calls_at_interv;
+        unsigned int num_calls = yjit_total_entry_hits - jit_data->yjit_calls_at_interv;
 
         // Reject ISEQs that don't get called often enough
         if (num_calls > rb_yjit_cold_threshold) {
@@ -522,7 +556,7 @@ rb_yjit_threshold_hit(const rb_iseq_t *iseq, unsigned int entry_calls)
     return false;
 }
 #else
-#define rb_yjit_threshold_hit(iseq, entry_calls) false
+#define rb_yjit_threshold_hit(jit_data) false
 #endif
 
 #if USE_YJIT
@@ -538,18 +572,21 @@ static inline rb_jit_func_t
 yjit_compile(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+    rb_jit_func_t jit_entry = jit_data ? jit_data->jit_entry : NULL;
 
     // Increment the ISEQ's call counter and trigger JIT compilation if not compiled.
     // Stop incrementing when not compiling (out of executable memory) so that
     // ISEQs that failed to compile don't keep dirtying CoW pages after fork.
-    if (body->jit_entry == NULL && rb_yjit_compiling_p) {
-        body->jit_entry_calls++;
-        if (rb_yjit_threshold_hit(iseq, body->jit_entry_calls)) {
+    if (jit_entry == NULL && rb_yjit_compiling_p) {
+        if (!jit_data) jit_data = rb_iseq_jit_data_alloc(iseq);
+        jit_data->entry_calls++;
+        if (rb_yjit_threshold_hit(jit_data)) {
             rb_yjit_compile_iseq(iseq, ec, false);
+            jit_entry = jit_data->jit_entry;
         }
     }
-    return body->jit_entry;
+    return jit_entry;
 }
 #else
 # define yjit_compile(ec) ((rb_jit_func_t)0)
@@ -560,23 +597,26 @@ static inline rb_jit_func_t
 zjit_compile(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+    rb_jit_func_t jit_entry = jit_data ? jit_data->jit_entry : NULL;
 
-    if (body->jit_entry == NULL && rb_zjit_compiling_p) {
-        body->jit_entry_calls++;
+    if (jit_entry == NULL && rb_zjit_compiling_p) {
+        if (!jit_data) jit_data = rb_iseq_jit_data_alloc(iseq);
+        unsigned int entry_calls = ++jit_data->entry_calls;
 
         // At profile-threshold, rewrite some of the YARV instructions
         // to zjit_* instructions to profile these instructions.
-        if (body->jit_entry_calls == rb_zjit_profile_threshold) {
+        if (entry_calls == rb_zjit_profile_threshold) {
             rb_zjit_profile_enable(iseq);
         }
 
         // At call-threshold, compile the ISEQ with ZJIT.
-        if (body->jit_entry_calls == rb_zjit_call_threshold) {
+        if (entry_calls == rb_zjit_call_threshold) {
             rb_zjit_compile_iseq(iseq, ec, false);
+            jit_entry = jit_data->jit_entry;
         }
     }
-    return body->jit_entry;
+    return jit_entry;
 }
 #else
 # define zjit_compile(ec) ((rb_jit_func_t)0)
@@ -637,22 +677,26 @@ static inline rb_jit_func_t
 jit_compile_exception(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    if (!(rb_zjit_compiling_p || rb_yjit_compiling_p)) {
+        struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+        return jit_data ? jit_data->jit_exception : NULL;
+    }
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_ensure(iseq);
 
 #if USE_ZJIT
     // rb_zjit_compiling_p is false until ZJIT is enabled, so no
     // rb_zjit_enabled_p check is needed here.
-    if (body->jit_exception == NULL && rb_zjit_compiling_p) {
-        body->jit_exception_calls++;
+    if (jit_data->jit_exception == NULL && rb_zjit_compiling_p) {
+        jit_data->exception_calls++;
 
         // At profile-threshold, rewrite some of the YARV instructions
         // to zjit_* instructions to profile these instructions.
-        if (body->jit_exception_calls == rb_zjit_profile_threshold) {
+        if (jit_data->exception_calls == rb_zjit_profile_threshold) {
             rb_zjit_profile_enable(iseq);
         }
 
         // At call-threshold, compile the ISEQ with ZJIT.
-        if (body->jit_exception_calls == rb_zjit_call_threshold) {
+        if (jit_data->exception_calls == rb_zjit_call_threshold) {
             rb_zjit_compile_iseq(iseq, ec, true);
         }
     }
@@ -661,14 +705,14 @@ jit_compile_exception(rb_execution_context_t *ec)
 #if USE_YJIT
     // Increment the ISEQ's call counter and trigger JIT compilation if not compiled.
     // Like the ZJIT branch above, no rb_yjit_enabled_p check is needed here.
-    if (body->jit_exception == NULL && rb_yjit_compiling_p) {
-        body->jit_exception_calls++;
-        if (body->jit_exception_calls == rb_yjit_call_threshold) {
+    if (jit_data->jit_exception == NULL && rb_yjit_compiling_p) {
+        jit_data->exception_calls++;
+        if (jit_data->exception_calls == rb_yjit_call_threshold) {
             rb_yjit_compile_iseq(iseq, ec, true);
         }
     }
 #endif
-    return body->jit_exception;
+    return jit_data->jit_exception;
 }
 
 // Execute JIT code compiled by jit_compile_exception()
@@ -1181,8 +1225,8 @@ vm_make_env_each(const rb_execution_context_t * const ec, rb_control_frame_t *co
     }
     else {
         local_size = ISEQ_BODY(iseq)->local_table_size;
-        if (ISEQ_BODY(iseq)->param.flags.forwardable && VM_ENV_LOCAL_P(cfp->ep)) {
-            int ci_offset = local_size - ISEQ_BODY(iseq)->param.size + VM_ENV_DATA_SIZE;
+        if (iseq_param_flags(ISEQ_BODY(iseq)).forwardable && VM_ENV_LOCAL_P(cfp->ep)) {
+            int ci_offset = local_size - iseq_param_size(ISEQ_BODY(iseq)) + VM_ENV_DATA_SIZE;
 
             CALL_INFO ci = (CALL_INFO)VM_CF_LEP(cfp)[-ci_offset];
             local_size += vm_ci_argc(ci);
@@ -1197,7 +1241,7 @@ vm_make_env_each(const rb_execution_context_t * const ec, rb_control_frame_t *co
         // below leaves the on-stack ep in a state that is unsafe to GC.
         // Once the enabled JIT has recorded this iseq's escape, the invalidations
         // are no longer useful and can slow down Ractors.
-        if (!rbimpl_atomic_load(&ISEQ_BODY(iseq)->jit_ep_escape_recorded, RBIMPL_ATOMIC_RELAXED)) {
+        if (!FL_TEST_RAW((VALUE)iseq, ISEQ_JIT_EP_ESCAPE_RECORDED)) {
             if (rb_yjit_enabled_p) rb_yjit_invalidate_ep_is_bp(iseq);
             if (rb_zjit_enabled_p) rb_zjit_invalidate_no_ep_escape(iseq);
         }
@@ -1235,6 +1279,7 @@ vm_make_env_each(const rb_execution_context_t * const ec, rb_control_frame_t *co
     env_ep[VM_ENV_DATA_INDEX_ENV] = (VALUE)env;
 
     env->iseq = (rb_iseq_t *)(VM_FRAME_RUBYFRAME_P(cfp) ? iseq : NULL);
+    rb_iseq_declare_weak_holder((VALUE)env, env->iseq);
     env->ep = env_ep;
     env->env = env_body;
     env->env_size = env_size;
@@ -1373,7 +1418,7 @@ rb_iseq_local_variables(const rb_iseq_t *iseq)
     struct local_var_list vars;
     local_var_list_init(&vars);
     while (collect_local_variables_in_iseq(iseq, &vars)) {
-        iseq = ISEQ_BODY(iseq)->parent_iseq;
+        iseq = ISEQ_PARENT(iseq);
     }
     return local_var_list_finish(&vars);
 }
@@ -1529,7 +1574,7 @@ collect_outer_variable_names(ID id, VALUE val, void *ptr)
     }
     else {
         VALUE *store;
-        if (val == Qtrue /* write */) {
+        if (val /* write */) {
             store = &data->ary;
         }
         else {
@@ -1541,23 +1586,39 @@ collect_outer_variable_names(ID id, VALUE val, void *ptr)
     return ID_TABLE_CONTINUE;
 }
 
-static void
-env_copy_check_shareable(VALUE v, ID id)
+static bool
+env_copy_check_shareable(VALUE procval, VALUE v, ID id, struct rb_ractor_error_chain *chain, VALUE *exception)
 {
-    if (!rb_ractor_shareable_p(v)) {
+    if (!rb_ractor_shareable_p_chain_nested(v, chain, NULL)) {
         VALUE name = rb_id2str(id);
-        VALUE msg = rb_sprintf("cannot make a shareable Proc because it can refer"
-                               " unshareable object %+" PRIsVALUE " from ", v);
-        if (name)
+        // Don't use inspect. It may be slow for a large object.
+        VALUE msg = rb_sprintf("cannot make a shareable Proc because it can refer to"
+                               " an unshareable instance of %" PRIsVALUE " from ",
+                               rb_class_name(rb_obj_class(v)));
+        if (name) {
             rb_str_catf(msg, "variable '%" PRIsVALUE "'", name);
-        else
+            if (chain) {
+                rb_ractor_error_chain_append(chain, "\n  from variable '%"PRIsVALUE"' captured by %"PRIsVALUE,
+                                             name, rb_ractor_error_chain_inspect(procval, chain));
+            }
+        }
+        else {
             rb_str_cat_cstr(msg, "a hidden variable");
-        rb_exc_raise(rb_exc_new_str(rb_eRactorIsolationError, msg));
+            if (chain) {
+                rb_ractor_error_chain_append(chain, "\n  from a hidden variable captured by %"PRIsVALUE,
+                                             rb_ractor_error_chain_inspect(procval, chain));
+            }
+        }
+        if (exception) {
+            *exception = rb_exc_new_str(rb_eRactorIsolationError, msg);
+        }
+        return false;
     }
+    return true;
 }
 
 static const rb_env_t *
-env_copy(const VALUE *src_ep, VALUE read_only_variables)
+env_copy(VALUE procval, const VALUE *src_ep, VALUE read_only_variables, struct rb_ractor_error_chain *chain, VALUE *exception)
 {
     const rb_env_t *src_env = (rb_env_t *)VM_ENV_ENVVAL(src_ep);
     VM_ASSERT(src_env->ep == src_ep);
@@ -1579,6 +1640,7 @@ env_copy(const VALUE *src_ep, VALUE read_only_variables)
             svar_val = Qfalse;
         }
     }
+    if (imemo_type_p(svar_val, imemo_cref)) rb_vm_cref_make_shareable((const rb_cref_t *)svar_val);
     RB_OBJ_WRITE(copied_env, &ep[VM_ENV_DATA_INDEX_ME_CREF], svar_val);
 
     ep[VM_ENV_DATA_INDEX_FLAGS] = src_ep[VM_ENV_DATA_INDEX_FLAGS] | VM_ENV_FLAG_ISOLATED;
@@ -1589,7 +1651,7 @@ env_copy(const VALUE *src_ep, VALUE read_only_variables)
     if (read_only_variables) {
         const struct rb_iseq_constant_body *body = ISEQ_BODY(src_env->iseq);
 
-        const bool forwardable = body->param.flags.forwardable && VM_ENV_LOCAL_P(src_ep);
+        const bool forwardable = iseq_param_flags(body).forwardable && VM_ENV_LOCAL_P(src_ep);
         const unsigned int local_offset =
             src_env->env_size - 1 /* envval */ - VM_ENV_DATA_SIZE - body->local_table_size;
         VM_ASSERT(src_env->env_size >= body->local_table_size + VM_ENV_DATA_SIZE + 1);
@@ -1605,24 +1667,37 @@ env_copy(const VALUE *src_ep, VALUE read_only_variables)
                         VALUE name = rb_id2str(id);
                         VALUE msg = rb_sprintf("cannot make a shareable Proc because "
                                                "the outer variable '%" PRIsVALUE "' may be reassigned.", name);
-                        rb_exc_raise(rb_exc_new_str(rb_eRactorIsolationError, msg));
+                        if (exception) {
+                            *exception = rb_exc_new_str(rb_eRactorIsolationError, msg);
+                        }
+                        if (chain) {
+                            rb_ractor_error_chain_append(chain, "\n  from %"PRIsVALUE,
+                                                         rb_ractor_error_chain_inspect(procval, chain));
+                        }
+                        return NULL;
                     }
 
                     // check shareable
                     VALUE v = src_env->env[local_offset + j];
-                    env_copy_check_shareable(v, id);
+                    if (!env_copy_check_shareable(procval, v, id, chain, exception)) {
+                        return NULL;
+                    }
                     RB_OBJ_WRITE((VALUE)copied_env, &env_body[local_offset + j], v);
 
-                    if (forwardable && j == body->param.size - 1) {
+                    if (forwardable && j == iseq_param_size(body) - 1) {
                         for (unsigned int k = 0; k < local_offset; k++) {
                             VALUE arg = src_env->env[k];
-                            env_copy_check_shareable(arg, id);
+                            if (!env_copy_check_shareable(procval, arg, id, chain, exception)) {
+                                return NULL;
+                            }
                             RB_OBJ_WRITE((VALUE)copied_env, &env_body[k], arg);
                         }
 
                         block_handler = VM_ENV_BLOCK_HANDLER(src_ep);
                         if (block_handler != VM_BLOCK_HANDLER_NONE) {
-                            env_copy_check_shareable(block_handler, id);
+                            if (!env_copy_check_shareable(procval, block_handler, id, chain, exception)) {
+                                return NULL;
+                            }
                         }
                     }
 
@@ -1635,7 +1710,8 @@ env_copy(const VALUE *src_ep, VALUE read_only_variables)
 
     if (!VM_ENV_LOCAL_P(src_ep)) {
         const VALUE *prev_ep = VM_ENV_PREV_EP(src_env->ep);
-        const rb_env_t *new_prev_env = env_copy(prev_ep, read_only_variables);
+        const rb_env_t *new_prev_env = env_copy(procval, prev_ep, read_only_variables, chain, exception);
+        if (!new_prev_env) return NULL;
         ep[VM_ENV_DATA_INDEX_SPECVAL] = VM_GUARDED_PREV_EP(new_prev_env->ep);
         RB_OBJ_WRITTEN(copied_env, Qundef, new_prev_env);
         VM_ENV_FLAGS_UNSET(ep, VM_ENV_FLAG_LOCAL);
@@ -1655,17 +1731,19 @@ env_copy(const VALUE *src_ep, VALUE read_only_variables)
     return copied_env;
 }
 
-static void
-proc_isolate_env(VALUE self, rb_proc_t *proc, VALUE read_only_variables)
+static bool
+proc_isolate_env(VALUE self, rb_proc_t *proc, VALUE read_only_variables, struct rb_ractor_error_chain *chain, VALUE *exception)
 {
     const struct rb_captured_block *captured = &proc->block.as.captured;
-    const rb_env_t *env = env_copy(captured->ep, read_only_variables);
+    const rb_env_t *env = env_copy(self, captured->ep, read_only_variables, chain, exception);
+    if (!env) return false;
     *((const VALUE **)&proc->block.as.captured.ep) = env->ep;
     RB_OBJ_WRITTEN(self, Qundef, env);
+    return true;
 }
 
-static VALUE
-proc_shared_outer_variables(struct rb_id_table *outer_variables, const char *message)
+static bool
+proc_shared_outer_variables(struct rb_id_table *outer_variables, const char *message, VALUE *read_only_variables, VALUE *exception)
 {
     struct collect_outer_variable_name_data data = {
         .ary = Qfalse,
@@ -1673,6 +1751,7 @@ proc_shared_outer_variables(struct rb_id_table *outer_variables, const char *mes
         .yield = false,
     };
     rb_id_table_foreach(outer_variables, collect_outer_variable_names, (void *)&data);
+    rb_id_table_free_items(outer_variables);
 
     if (data.ary != Qfalse) {
         VALUE str = rb_sprintf("can not %s because it accesses outer variables", message);
@@ -1687,17 +1766,25 @@ proc_shared_outer_variables(struct rb_id_table *outer_variables, const char *mes
         }
         if (*sep == ',') rb_str_cat_cstr(str, ")");
         rb_str_cat_cstr(str, data.yield ? " and uses 'yield'." : ".");
-        rb_exc_raise(rb_exc_new_str(rb_eRactorIsolationError, str));
+        if (exception) {
+            *exception = rb_exc_new_str(rb_eRactorIsolationError, str);
+        }
+        return false;
     }
     else if (data.yield) {
-        rb_raise(rb_eRactorIsolationError, "can not %s because it uses 'yield'.", message);
+        if (exception) {
+            *exception = rb_exc_new_str(rb_eRactorIsolationError,
+                                        rb_sprintf("can not %s because it uses 'yield'.", message));
+        }
+        return false;
     }
 
-    return data.read_only;
+    *read_only_variables = data.read_only;
+    return true;
 }
 
-VALUE
-rb_proc_ractor_make_shareable(VALUE self, VALUE replace_self)
+bool
+rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb_ractor_error_chain *chain, VALUE *exception)
 {
     const rb_iseq_t *iseq = vm_proc_iseq(self);
 
@@ -1710,36 +1797,47 @@ rb_proc_ractor_make_shareable(VALUE self, VALUE replace_self)
             RB_OBJ_WRITE(self, &proc->block.as.captured.self, replace_self);
         }
 
-        if (!rb_ractor_shareable_p(vm_block_self(&proc->block))) {
-            rb_raise(rb_eRactorIsolationError,
-                     "Proc's self is not shareable: %" PRIsVALUE,
-                     self);
+        VALUE block_self = vm_block_self(&proc->block);
+        bool looped = false;
+        if (!rb_ractor_shareable_p_chain_nested(block_self, chain, &looped)) {
+            if (chain && !looped) {
+                rb_ractor_error_chain_append(chain, "\n  from block's self (an instance of %"PRIsVALUE")",
+                                             rb_ractor_error_chain_class_name(block_self, chain));
+            }
+            if (exception) {
+                *exception = rb_exc_new_str(rb_eRactorIsolationError,
+                                            rb_sprintf("Proc's self is not shareable: %"PRIsVALUE, self));
+            }
+            return false;
         }
 
         VALUE read_only_variables = Qfalse;
 
-        if (ISEQ_BODY(iseq)->outer_variables) {
-            read_only_variables =
-                proc_shared_outer_variables(ISEQ_BODY(iseq)->outer_variables, "make a Proc shareable");
+        struct rb_id_table outer_variables = rb_iseq_outer_variables(iseq);
+        if (outer_variables.num > 0) {
+            if (!proc_shared_outer_variables(&outer_variables, "make a Proc shareable", &read_only_variables, exception)) {
+                if (chain) {
+                    rb_ractor_error_chain_append(chain, "\n  from %"PRIsVALUE,
+                                                 rb_ractor_error_chain_inspect(self, chain));
+                }
+                return false;
+            }
         }
 
-        proc_isolate_env(self, proc, read_only_variables);
+        if (!proc_isolate_env(self, proc, read_only_variables, chain, exception)) {
+            return false;
+        }
         proc->header.is_isolated = TRUE;
     }
     else {
         const struct rb_block *block = vm_proc_block(self);
         if (block->type != block_type_symbol) rb_raise(rb_eRuntimeError, "not supported yet");
 
-        VALUE proc_self = vm_block_self(block);
-        if (!rb_ractor_shareable_p(proc_self)) {
-            rb_raise(rb_eRactorIsolationError,
-                     "Proc's self is not shareable: %" PRIsVALUE,
-                     self);
-        }
+        VM_ASSERT(vm_block_self(block) == Qundef);
     }
 
     RB_OBJ_SET_FROZEN_SHAREABLE(self);
-    return self;
+    return true;
 }
 
 VALUE
@@ -1868,7 +1966,7 @@ rb_binding_add_dynavars(VALUE bindval, rb_binding_t *bind, int dyncount, const I
 static inline void
 invoke_block(rb_execution_context_t *ec, const rb_iseq_t *iseq, VALUE self, const struct rb_captured_block *captured, const rb_cref_t *cref, VALUE type, int opt_pc)
 {
-    int arg_size = ISEQ_BODY(iseq)->param.size;
+    int arg_size = iseq_param_size(ISEQ_BODY(iseq));
 
     vm_push_frame(ec, iseq, type | VM_FRAME_FLAG_FINISH, self,
                   VM_GUARDED_PREV_EP(captured->ep),
@@ -1883,7 +1981,7 @@ static inline void
 invoke_bmethod(rb_execution_context_t *ec, const rb_iseq_t *iseq, VALUE self, const struct rb_captured_block *captured, const rb_callable_method_entry_t *me, VALUE type, int opt_pc)
 {
     /* bmethod call from outside the VM */
-    int arg_size = ISEQ_BODY(iseq)->param.size;
+    int arg_size = iseq_param_size(ISEQ_BODY(iseq));
 
     VM_ASSERT(me->def->type == VM_METHOD_TYPE_BMETHOD);
 
@@ -1939,8 +2037,8 @@ invoke_iseq_block_from_c(rb_execution_context_t *ec, const struct rb_captured_bl
 
     // A simple ISEQ given exactly its lead parameters needs no argument setup. A non-lambda block autosplats
     // a single argument for a parameter list like |a, |, so leave that case to vm_yield_setup_args().
-    if (flags == 0 && rb_simple_iseq_p(iseq) && argc == ISEQ_BODY(iseq)->param.lead_num &&
-        (is_lambda || argc != 1 || ISEQ_BODY(iseq)->param.flags.ambiguous_param0)) {
+    if (flags == 0 && rb_simple_iseq_p(iseq) && argc == iseq_param_lead_num(ISEQ_BODY(iseq)) &&
+        (is_lambda || argc != 1 || iseq_param_flags(ISEQ_BODY(iseq)).ambiguous_param0)) {
         opt_pc = 0;
     }
     else {
@@ -3886,7 +3984,9 @@ ruby_vm_destruct(rb_vm_t *vm)
 static enum rb_id_table_iterator_result
 vm_memsize_constant_cache_i(ID id, VALUE ics, void *size)
 {
-    *((size_t *) size) += rb_set_memsize((set_table *) ics);
+    if (!CONSTANT_CACHE_SINGLE_P(ics)) {
+        *((size_t *) size) += rb_set_memsize((set_table *) ics);
+    }
     return ID_TABLE_CONTINUE;
 }
 
@@ -5245,7 +5345,7 @@ rb_vm_register_global_object(VALUE obj)
         if (FL_TEST(obj, RCLASS_IS_ROOT)) {
             return;
         }
-        FL_SET(obj, RCLASS_IS_ROOT);
+        rb_obj_flags_update_atomic(obj, RCLASS_IS_ROOT, 0);
         break;
       default:
         break;

@@ -325,7 +325,8 @@ PRISM_EXPORTED_FUNCTION void pm_options_stack_budget_set(pm_options_t *options, 
  *
  * @param options The options struct to initialize the scopes array on.
  * @param scopes_count The number of scopes to allocate.
- * @returns Whether or not the scopes array was initialized successfully.
+ * @returns Whether the scopes array was initialized successfully. Returns
+ *     false if its size overflows or allocation fails.
  */
 PRISM_EXPORTED_FUNCTION bool pm_options_scopes_init(pm_options_t *options, size_t scopes_count) PRISM_NONNULL(1);
 

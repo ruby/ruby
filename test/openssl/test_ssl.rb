@@ -408,6 +408,27 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
     end
   end
 
+  def test_ssl_call_reentry
+    start_server do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      obj = make_io_like(sock)
+      ssl = OpenSSL::SSL::SSLSocket.new(obj)
+      ssl.connect
+      ssl.puts("abc")
+      exc = nil
+      obj.define_singleton_method(:read_nonblock) { |*args, **kwargs|
+        ssl.ssl_shutdown rescue exc = $!
+        super(*args, **kwargs)
+      }
+      assert_equal("abc\n", ssl.gets)
+      assert_instance_of(OpenSSL::SSL::SSLError, exc)
+      assert_match(/SSL call reentered/, exc.message)
+    ensure
+      ssl&.close
+      sock&.close
+    end
+  end
+
   def test_socket_open
     start_server { |port|
       begin
@@ -970,7 +991,9 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
         ctx.verify_mode = OpenSSL::SSL::VERIFY_PEER
         ctx.cert_store = store
         ctx.ca_file = f.path
-        ctx.setup
+        assert_warning(/cert_store.*#add_file/) {
+          ctx.setup
+        }
         ctx
       }
       assert_nothing_raised {
@@ -1131,12 +1154,28 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
       assert_equal(true,  OpenSSL::SSL.verify_certificate_identity(cert, '0013:0000:0000:0000:0000:0000:0000:0017'))
       assert_equal(false,  OpenSSL::SSL.verify_certificate_identity(cert, '1313:0000:0000:0000:0000:0000:0000:0017'))
     end
+
+    # Malformed SANs
+    cert = OpenSSL::X509::Certificate.new
+    bad_gn = OpenSSL::ASN1::ASN1Data.new(
+      [OpenSSL::ASN1::IA5String("a.example")], 2, :CONTEXT_SPECIFIC,
+    )
+    san = OpenSSL::ASN1::Sequence([bad_gn])
+    cert.add_extension(OpenSSL::X509::Extension.new("subjectAltName", san))
+    assert_false(OpenSSL::SSL.verify_certificate_identity(cert, "a.example"))
+
+    cert = OpenSSL::X509::Certificate.new
+    bad_san = "\x01\x02xx"
+    cert.add_extension(OpenSSL::X509::Extension.new("subjectAltName", bad_san))
+    assert_false(OpenSSL::SSL.verify_certificate_identity(cert, "a.example"))
   end
 
   def test_verify_hostname
     assert_equal(true,  OpenSSL::SSL.verify_hostname("www.example.com", "*.example.com"))
     assert_equal(false, OpenSSL::SSL.verify_hostname("www.subdomain.example.com", "*.example.com"))
     assert_equal(false, OpenSSL::SSL.verify_hostname("www.example.com", ".example.com"))
+    assert_equal(false, OpenSSL::SSL.verify_hostname("example.com", "example.com."))
+    assert_equal(true,  OpenSSL::SSL.verify_hostname("example.com.", "example.com"))
   end
 
   def test_verify_wildcard

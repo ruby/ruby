@@ -253,11 +253,16 @@ class TestAst < Test::Unit::TestCase
       assert_parse("begin #{code}; end until true")
       assert_parse("->{#{code}}")
       assert_parse("->{class X; #{code}; end}")
+      assert_parse("for _ in []; #{code}; end")
+      assert_parse("for a[(xs or #{code})] in []; end")
+      assert_parse("while false; for _ in (xs or #{code}); end; end")
+      assert_parse("->{for _ in (xs or #{code}); end}")
       assert_invalid_parse(msg, "#{code}")
       assert_invalid_parse(msg, "def m; #{code}; end")
       assert_invalid_parse(msg, "begin; #{code}; end")
       assert_invalid_parse(msg, "BEGIN {#{code}}")
       assert_invalid_parse(msg, "END {#{code}}")
+      assert_invalid_parse(msg, "for _ in (xs or #{code}); end")
 
       assert_parse("!defined?(#{code})")
       assert_parse("def m; defined?(#{code}); end")
@@ -1669,6 +1674,27 @@ dummy
 
       node = ast_parse("case a; when *1, 2; end")
       assert_locations(node.children[-1].children[1].children[0].children[0].locations, [[1, 13, 1, 15], [1, 13, 1, 14]])
+
+      node = ast_parse("f(1, *[**h])")
+      assert_locations(node.children[-1].children[1].children[1].locations, [[1, 5, 1, 11], [1, 5, 1, 6]])
+
+      node = ast_parse("a = 1, *[**h]")
+      assert_locations(node.children[-1].children[1].children[1].locations, [[1, 7, 1, 13], [1, 7, 1, 8]])
+
+      node = ast_parse("case a; when 1, *[**h]; end")
+      assert_locations(node.children[-1].children[1].children[0].children[1].locations, [[1, 16, 1, 22], [1, 16, 1, 17]])
+    end
+
+    def test_splat_concat_locations
+      node = ast_parse("f(*[a: 1], 2, *[3])")
+      args = node.children.last.children[1]
+      assert_locations(args.locations, [[1, 2, 1, 18]])
+      assert_locations(args.children.last.locations, [[1, 11, 1, 18]])
+
+      node = ast_parse("f(*[a: 1], *[2], *[3])")
+      args = node.children.last.children[1]
+      assert_locations(args.locations, [[1, 2, 1, 21]])
+      assert_locations(args.children.last.locations, [[1, 12, 1, 21]])
     end
 
     def test_super_locations

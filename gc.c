@@ -1157,7 +1157,7 @@ gc_validate_pc(VALUE obj)
     const rb_control_frame_t *cfp = ec->cfp;
     if (cfp && VM_FRAME_RUBYFRAME_P(cfp) && CFP_PC(cfp)) {
         const VALUE *iseq_encoded = ISEQ_BODY(CFP_ISEQ(cfp))->iseq_encoded;
-        const VALUE *iseq_encoded_end = iseq_encoded + ISEQ_BODY(CFP_ISEQ(cfp))->iseq_size;
+        const VALUE *iseq_encoded_end = iseq_encoded + iseq_body_iseq_size(ISEQ_BODY(CFP_ISEQ(cfp)));
         RUBY_ASSERT(CFP_PC(cfp) >= iseq_encoded, "PC not set when allocating, breaking tracing");
         RUBY_ASSERT(CFP_PC(cfp) <= iseq_encoded_end, "PC not set when allocating, breaking tracing");
     }
@@ -1537,6 +1537,10 @@ rb_gc_handle_weak_references_alive_p(void *objspace, VALUE obj)
     return gc_weak_reference_alive_p(objspace, obj);
 }
 
+void rb_iseq_handle_weak_references(rb_iseq_t *iseq, void *objspace);
+void rb_iseq_handle_env_weak_references(rb_env_t *env, void *objspace);
+void rb_iseq_stop_weak_references(VALUE obj);
+
 void
 rb_gc_handle_weak_references(void *objspace, VALUE obj)
 {
@@ -1568,6 +1572,12 @@ rb_gc_handle_weak_references(void *objspace, VALUE obj)
             }
             break;
           }
+          case imemo_iseq:
+            rb_iseq_handle_weak_references((rb_iseq_t *)obj, objspace);
+            break;
+          case imemo_env:
+            rb_iseq_handle_env_weak_references((rb_env_t *)obj, objspace);
+            break;
           case imemo_subclasses: {
             struct rb_subclasses *subs = (struct rb_subclasses *)obj;
             VALUE *entries = rb_imemo_subclasses_entries(obj);
@@ -3076,8 +3086,6 @@ gc_mark_and_pin_internal(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 static inline void
 gc_mark_maybe_internal(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 {
-    (void)VALGRIND_MAKE_MEM_DEFINED(&obj, sizeof(obj));
-
     RB_GC_MARK_OR_TRAVERSE(ctx, rb_gc_impl_mark_maybe, obj, obj, true);
 }
 
@@ -3122,8 +3130,6 @@ rb_gc_mark_and_pin_ctx(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 void
 rb_gc_mark_maybe(VALUE obj)
 {
-    (void)VALGRIND_MAKE_MEM_DEFINED(&obj, sizeof(obj));
-
     if (RB_SPECIAL_CONST_P(obj)) return;
 
     const struct rb_gc_mark_ctx ctx = gc_current_mark_ctx();
@@ -3824,7 +3830,7 @@ gc_mark_classext_module(rb_classext_t *ext, bool prime, VALUE box_value, void *a
     if (!RCLASSEXT_SHARED_CONST_TBL(ext) && RCLASSEXT_CONST_TBL(ext)) {
         mark_const_tbl(ctx, RCLASSEXT_CONST_TBL(ext));
     }
-    mark_m_tbl(ctx, RCLASSEXT_CALLABLE_M_TBL(ext));
+    gc_mark_internal(ctx, RUBY_ATOMIC_VALUE_LOAD(RCLASSEXT_CALLABLE_M_TBL(ext)));
     gc_mark_internal(ctx, RCLASSEXT_CC_TBL(ext));
     if (RCLASSEXT_SUBCLASSES(ext)) {
         gc_mark_internal(ctx, RCLASSEXT_SUBCLASSES(ext));
@@ -3850,7 +3856,7 @@ gc_mark_classext_iclass(rb_classext_t *ext, bool prime, VALUE box_value, void *a
     if (RCLASSEXT_MODULE_REFINEMENT_ICLASSES(ext)) {
         gc_mark_internal(ctx, RCLASSEXT_MODULE_REFINEMENT_ICLASSES(ext));
     }
-    mark_m_tbl(ctx, RCLASSEXT_CALLABLE_M_TBL(ext));
+    gc_mark_internal(ctx, RUBY_ATOMIC_VALUE_LOAD(RCLASSEXT_CALLABLE_M_TBL(ext)));
     gc_mark_internal(ctx, RCLASSEXT_CC_TBL(ext));
     if (RCLASSEXT_SUBCLASSES(ext)) {
         gc_mark_internal(ctx, RCLASSEXT_SUBCLASSES(ext));
@@ -5046,6 +5052,9 @@ rb_gc_prepare_heap_process_object(VALUE obj)
         // eventually needed, and avoid mutating heap pages after a potential fork.
         rb_enc_str_coderange(obj);
         break;
+      case T_IMEMO:
+        rb_iseq_stop_weak_references(obj);
+        break;
       default:
         break;
     }
@@ -5176,9 +5185,8 @@ update_iclass_classext(rb_classext_t *ext, bool is_prime, VALUE box_value, void 
         UPDATE_IF_MOVED(objspace, RCLASSEXT_SUPER(ext));
     }
     update_m_tbl(objspace, RCLASSEXT_M_TBL(ext));
-    update_m_tbl(objspace, RCLASSEXT_CALLABLE_M_TBL(ext));
+    UPDATE_IF_MOVED(objspace, RCLASSEXT_CALLABLE_M_TBL(ext));
     UPDATE_IF_MOVED(objspace, RCLASSEXT_CC_TBL(ext));
-    UPDATE_IF_MOVED(objspace, RCLASSEXT_CVC_TBL(ext));
     if (RCLASSEXT_SUBCLASSES(ext)) {
         UPDATE_IF_MOVED(objspace, RCLASSEXT_SUBCLASSES(ext));
     }

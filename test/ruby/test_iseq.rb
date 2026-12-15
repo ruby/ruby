@@ -1,5 +1,6 @@
 require 'test/unit'
 require 'tempfile'
+require 'tmpdir'
 
 class TestISeq < Test::Unit::TestCase
   ISeq = RubyVM::InstructionSequence
@@ -238,7 +239,7 @@ class TestISeq < Test::Unit::TestCase
 
     obj = Object.new
     def obj.foo(*) Ractor.shareable_proc{super} end
-    assert_raise_with_message(Ractor::IsolationError, /cannot make a shareable Proc because it can refer unshareable object \[\]/) do
+    assert_raise_with_message(Ractor::IsolationError, /cannot make a shareable Proc because it can refer to an unshareable instance of Array/) do
       obj.foo(*[])
     end
   end
@@ -308,6 +309,36 @@ class TestISeq < Test::Unit::TestCase
 
     iseq = RubyVM::InstructionSequence.compile("'test'", nil, nil, nil, { frozen_string_literal: true })
     assert_predicate iseq.eval, :frozen?
+  end
+
+  def test_frozen_string_literal_compile_options_override_default
+    Tempfile.create(%w[test_iseq .rb]) do |file|
+      file.write('"test"')
+      file.flush
+
+      original_options = RubyVM::InstructionSequence.compile_option
+      begin
+        [[false, true], [true, false]].each do |default, override|
+          RubyVM::InstructionSequence.compile_option = { frozen_string_literal: default }
+          options = { frozen_string_literal: override }
+
+          iseq = RubyVM::InstructionSequence.compile_prism('"test"')
+          assert_equal default, iseq.eval.frozen?
+
+          iseq = RubyVM::InstructionSequence.compile_prism('"test"', nil, nil, nil, options)
+          assert_equal override, iseq.eval.frozen?
+
+          iseq = RubyVM::InstructionSequence.compile_file_prism(file.path)
+          assert_equal default, iseq.eval.frozen?
+
+          iseq = RubyVM::InstructionSequence.compile_file_prism(file.path, options)
+          assert_equal override, iseq.eval.frozen?
+        end
+      ensure
+        RubyVM::InstructionSequence.compile_option = false
+        RubyVM::InstructionSequence.compile_option = original_options
+      end
+    end
   end
 
   LINE_BEFORE_METHOD = __LINE__
@@ -412,6 +443,72 @@ class TestISeq < Test::Unit::TestCase
     iseq = ISeq.load_from_binary(iseq_to_binary(iseq))
     ic_indexes = iseq.disasm.scan(/ <ic:(\d+) /).map { |m| Integer(m.first) }
     assert_equal [0, 1, 2, 3] * repeat, ic_indexes
+  end
+
+  def test_constant_cache_registers_again_after_clear
+    assert_separately([], <<~'RUBY')
+      module CCA1; module Mid; Leaf = :a1; end; end
+      module CCA2; module Mid; Leaf = :a2; end; end
+      CCNs = CCA1
+      def cc_leaf = CCNs::Mid::Leaf
+
+      assert_equal :a1, cc_leaf
+      Object.send(:remove_const, :CCNs)
+      CCNs = CCA2
+      assert_equal :a2, cc_leaf
+
+      # The clear above dropped the IC from the CCNs set only; each segment must still invalidate it.
+      before = RubyVM.stat(:constant_cache_invalidations)
+      CCA2::Mid.send(:remove_const, :Leaf)
+      CCA2::Mid.const_set(:Leaf, :leaf)
+      assert_equal :leaf, cc_leaf
+      CCA2.send(:remove_const, :Mid)
+      CCA2.const_set(:Mid, Module.new.tap { _1.const_set(:Leaf, :mid) })
+      assert_equal :mid, cc_leaf
+      Object.send(:remove_const, :CCNs)
+      CCNs = CCA1
+      assert_equal :a1, cc_leaf
+
+      # A cleared IC is no longer walked until it fills again.
+      walked = RubyVM.stat(:constant_cache_invalidations)
+      CCA1::Mid.send(:remove_const, :Leaf)
+      CCA1::Mid.const_set(:Leaf, :again)
+      CCA1::Mid.send(:remove_const, :Leaf)
+      CCA1::Mid.const_set(:Leaf, :again2)
+      assert_equal walked + 1, RubyVM.stat(:constant_cache_invalidations)
+      assert_equal :again2, cc_leaf
+      assert_operator before, :<, walked
+    RUBY
+  end
+
+  def test_constant_cache_single_ic
+    assert_separately([], <<~'RUBY')
+      module CCS; V = 1; end
+      def ccs_one = CCS::V
+      assert_equal 1, ccs_one
+      before = RubyVM.stat(:constant_cache_invalidations)
+      CCS.send(:remove_const, :V)
+      CCS.const_set(:V, 2)
+      assert_equal before + 1, RubyVM.stat(:constant_cache_invalidations)
+      assert_equal 2, ccs_one
+
+      def ccs_two = CCS::V
+      assert_equal [2, 2], [ccs_one, ccs_two]
+      before = RubyVM.stat(:constant_cache_invalidations)
+      CCS.send(:remove_const, :V)
+      CCS.const_set(:V, 3)
+      assert_equal before + 2, RubyVM.stat(:constant_cache_invalidations)
+      assert_equal [3, 3], [ccs_one, ccs_two]
+
+      # Freeing the iseq of a name's only IC removes the name.
+      names = 100.times.map { :"CCSFree#{_1}" }
+      names.each { Object.const_set(_1, 1) }
+      names.each { RubyVM::InstructionSequence.compile(_1.to_s).eval }
+      GC.start
+      before = RubyVM.stat(:constant_cache_invalidations)
+      names.each { Object.send(:remove_const, _1) }
+      assert_operator RubyVM.stat(:constant_cache_invalidations) - before, :<, 50
+    RUBY
   end
 
   def iseq_eval(source, ...)
@@ -534,6 +631,33 @@ class TestISeq < Test::Unit::TestCase
     labels = body.select {|op, arg| op == :branchnil}.map {|op, arg| arg}
     assert_equal(1, labels.uniq.size)
   end if (!defined?(Coverage) || !Coverage.running?)
+
+  def test_freed_class_body_ancestor
+    assert_separately([], <<-'end;', timeout: 30)
+      eval <<-EOS, nil, "freed.rb", 1
+        class FreedBody
+          P = proc { [caller_locations(0, 1)[0].label, caller_locations(0, 1)[0].base_label] }
+          N = proc { proc { caller_locations(0, 1)[0].label }.call }
+          E = proc { class_eval "def self.made = proc { caller_locations(0, 1)[0].label }.call"; made }
+          B = proc { binding }
+          module Inner
+            Q = proc { (undefined_local rescue $!).local_variables }
+          end
+        end
+      EOS
+      4.times { GC.start(full_mark: true, immediate_sweep: true) }
+      GC.compact if GC.respond_to?(:compact)
+      GC.start
+
+      assert_equal(["block in <class:FreedBody>", "<class:FreedBody>"], FreedBody::P.call)
+      assert_equal("block (2 levels) in <class:FreedBody>", FreedBody::N.call)
+      assert_equal("block in FreedBody.made", FreedBody::E.call)
+      assert_equal("block (2 levels) in <class:FreedBody>",
+                   FreedBody::B.call.eval("proc { caller_locations(0, 1)[0].label }").call)
+      assert_equal(3, FreedBody::B.call.eval("1 + 2"))
+      assert_equal([], FreedBody::Inner::Q.call)
+    end;
+  end
 
   def test_parent_iseq_mark
     assert_separately([], <<-'end;', timeout: 20)
@@ -856,6 +980,44 @@ class TestISeq < Test::Unit::TestCase
     assert_iseq_to_binary("@x ||= (1..2)")
   end
 
+  def test_load_from_binary_static_symbol_loaded_as_dynamic_symbol
+    bin = iseq_to_binary(compile("def foo = :iseq_load_dsym_operand\n"))
+    assert_separately(%w[-robjspace], <<~RUBY)
+      dsym = ("iseq_load_dsym_" + "operand").to_sym
+      RubyVM::InstructionSequence.load_from_binary(#{bin.dump}).eval
+      assert_same(dsym, foo)
+      wrapper = RubyVM::InstructionSequence.of(method(:foo))
+      iseq = ObjectSpace.reachable_objects_from(wrapper).grep(ObjectSpace::InternalObjectWrapper).first
+      assert_include(ObjectSpace.reachable_objects_from(iseq), dsym)
+    RUBY
+  end
+
+  def test_load_from_binary_dynamic_symbol_loaded_as_static_symbol
+    ("iseq_dump_dsym_" + "operand").to_sym
+    dsym_bin = iseq_to_binary(compile("def dsym = :iseq_dump_dsym_operand\n"))
+    ssym_bin = iseq_to_binary(compile("def ssym = :iseq_dump_ssym_operand\n"))
+    assert_separately(%w[-robjspace], <<~RUBY)
+      RubyVM::InstructionSequence.load_from_binary(#{dsym_bin.dump}).eval
+      RubyVM::InstructionSequence.load_from_binary(#{ssym_bin.dump}).eval
+      assert_equal(:iseq_dump_dsym_operand, dsym)
+      dsym_iseq = RubyVM::InstructionSequence.of(method(:dsym))
+      ssym_iseq = RubyVM::InstructionSequence.of(method(:ssym))
+      assert_equal(ObjectSpace.memsize_of(ssym_iseq), ObjectSpace.memsize_of(dsym_iseq))
+    RUBY
+  end
+
+  def test_to_binary_with_many_keywords
+    # More keyword parameters than fit in the packed parameter word.
+    req = Array.new(128) {|i| "r#{i}:" }.join(", ")
+    opt = Array.new(128) {|i| "o#{i}: #{i}" }.join(", ")
+    code = "Class.new { def m(#{req}, #{opt}, o128: [], **kw) [r127, o127, o128, kw] end }"
+    iseq = assert_iseq_to_binary(code)
+    kw = Array.new(128) {|i| [:"r#{i}", i] }.to_h
+
+    assert_equal([127, 127, [], {}], iseq.eval.new.m(**kw))
+    assert_equal([127, :a, :b, {x: 1}], iseq.eval.new.m(**kw, o127: :a, o128: :b, x: 1))
+  end
+
   def test_to_binary_pattern_matching
     code = "case foo; in []; end"
     iseq = compile(code)
@@ -964,6 +1126,38 @@ class TestISeq < Test::Unit::TestCase
     lines = collect_from_binary_tracepoint_lines(:return, filename)
 
     assert_equal [9], lines, '[Bug #14702]'
+  end
+
+  def assert_after_failed_binary_load(args, after)
+    assert_separately(args, <<~'RUBY' + after)
+      bin = RubyVM::InstructionSequence.compile("1 + 1").to_binary
+      size = bin.unpack1("L", offset: 12)
+      iseq_list_offset = bin.unpack1("L", offset: 28)
+      # Point the top iseq at a truncated small value so its load raises before
+      # allocating the body.
+      bin << "\0"
+      bin[12, 4] = [size + 1].pack("L")
+      bin[iseq_list_offset, 4] = [size].pack("L")
+
+      GC.disable
+      assert_raise_with_message(RuntimeError, "invalid byte sequence") do
+        RubyVM::InstructionSequence.load_from_binary(bin)
+      end
+    RUBY
+  end
+
+  def test_yjit_tracepoint_after_failed_binary_load
+    omit "YJIT not built" unless defined?(RubyVM::YJIT)
+    assert_after_failed_binary_load(["--yjit"], "TracePoint.new(:line) {}.enable {}\n")
+  end
+
+  def test_zjit_tracepoint_after_failed_binary_load
+    omit "ZJIT not built" unless defined?(RubyVM::ZJIT)
+    assert_after_failed_binary_load(["--zjit"], "TracePoint.new(:line) {}.enable {}\n")
+  end
+
+  def test_coverage_result_after_failed_binary_load
+    assert_after_failed_binary_load(["-rcoverage"], "Coverage.start\nCoverage.result\n")
   end
 
   def test_to_binary_b_call_tracepoint
@@ -1203,6 +1397,14 @@ class TestISeq < Test::Unit::TestCase
     RUBY
   end
 
+  def test_lambda_parameters_lines_not_before_first_lineno
+    assert_lines_not_before_first_lineno(<<~RUBY, "block in <compiled>" => 1)
+      ->(a = 1,
+         b: 2) {
+      }
+    RUBY
+  end
+
   def assert_lines_not_before_first_lineno(source, expected_first_linenos)
     each_compiler(source) do |iseq|
       first_linenos = {}
@@ -1214,6 +1416,27 @@ class TestISeq < Test::Unit::TestCase
         i.each_child { |child| iseqs << child }
       end
       assert_equal(expected_first_linenos, first_linenos.slice(*expected_first_linenos.keys))
+    end
+  end
+
+  def test_retry_at_threaded_rescue_entry
+    source = <<~'RUBY'
+      matched = true
+      attempts = 0
+      [:left, :right, (case when matched; begin; if true
+        attempts += 1
+        raise if attempts == 1
+        :done
+      end
+      rescue
+        retry
+      end; end), attempts]
+    RUBY
+    each_compiler(source) do |iseq|
+      # retry only restores the PC, so execution alone cannot detect a bad depth.
+      retry_entry = iseq.to_a[12].find { |type, *| type == :retry }
+      assert_equal(2, retry_entry.last)
+      assert_equal([:left, :right, :done, 2], iseq.eval)
     end
   end
 
@@ -1332,6 +1555,16 @@ class TestISeq < Test::Unit::TestCase
     assert_in_out_err([], "if []; else; a => [*, 42, *]; end")
   end
 
+  def test_serialize_outer_variable_access
+    iseq = RubyVM::InstructionSequence.compile(<<~'RUBY')
+      a = b = 1
+      [-> { Ractor.shareable_proc { proc { a } } }, -> { Ractor.shareable_proc { proc { b = 2 } } }]
+    RUBY
+    reader, writer = RubyVM::InstructionSequence.load_from_binary(iseq_to_binary(iseq)).eval
+    assert_predicate(reader.call, :frozen?)
+    assert_raise_with_message(Ractor::IsolationError, /accesses outer variables \(b\)/) { writer.call }
+  end
+
   def test_serialize_anonymous_outer_variables
     iseq = RubyVM::InstructionSequence.compile(<<~'RUBY')
       obj = Object.new
@@ -1371,10 +1604,25 @@ class TestISeq < Test::Unit::TestCase
   def test_compile_prism_with_file
     Tempfile.create(%w"test_iseq .rb") do |f|
       f.puts "_name = 'Prism'; puts 'hello'"
-      f.close
+      f.flush
+      f.rewind
 
       assert_nothing_raised(TypeError) do
         RubyVM::InstructionSequence.compile_prism(f)
+      end
+    end
+  end
+
+  def test_compile_prism_reads_from_supplied_file
+    Dir.mktmpdir("test_iseq") do |directory|
+      path = File.join(directory, "source.rb")
+      File.write(path, "19")
+
+      File.open(path, File::RDONLY | File::BINARY | File::SHARE_DELETE) do |file|
+        File.rename(path, "#{path}.old")
+        File.write(path, "42")
+
+        assert_equal 19, RubyVM::InstructionSequence.compile_prism(file).eval
       end
     end
   end
@@ -1431,6 +1679,15 @@ class TestISeq < Test::Unit::TestCase
     assert_raise(TypeError) do
       var_0 = 0
       RubyVM::InstructionSequence.load_from_binary(var_0)
+    end
+  end
+
+  def test_load_from_binary_shorter_than_header
+    binary = iseq_to_binary(compile('1 + 1'))
+    [0, 4, 47].each do |len|
+      assert_raise_with_message(RuntimeError, "broken binary format", "length #{len}") do
+        RubyVM::InstructionSequence.load_from_binary(binary.byteslice(0, len))
+      end
     end
   end
 

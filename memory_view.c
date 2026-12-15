@@ -12,7 +12,7 @@
 #include "internal/vm.h"
 #include "ruby/memory_view.h"
 #include "ruby/util.h"
-#include "vm_sync.h"
+#include "ractor_core.h"
 
 #if SIZEOF_INTPTR_T == SIZEOF_LONG_LONG
 #   define INTPTR2NUM LL2NUM
@@ -45,18 +45,15 @@ exported_object_registry_mark_key_i(st_data_t key, st_data_t value, st_data_t da
 static void
 exported_object_registry_mark(void *ptr)
 {
-    // Don't use RB_VM_LOCK_ENTER here.  It is unnecessary during GC.
     st_foreach(exported_object_table, exported_object_registry_mark_key_i, 0);
 }
 
 static void
 exported_object_registry_free(void *ptr)
 {
-    RB_VM_LOCKING() {
-        st_clear(exported_object_table);
-        st_free_table(exported_object_table);
-        exported_object_table = NULL;
-    }
+    st_clear(exported_object_table);
+    st_free_table(exported_object_table);
+    exported_object_table = NULL;
 }
 
 const rb_data_type_t rb_memory_view_exported_object_registry_data_type = {
@@ -72,8 +69,6 @@ const rb_data_type_t rb_memory_view_exported_object_registry_data_type = {
 static int
 exported_object_add_ref(st_data_t *key, st_data_t *val, st_data_t arg, int existing)
 {
-    ASSERT_vm_locking();
-
     if (existing) {
         *val += 1;
     }
@@ -86,8 +81,6 @@ exported_object_add_ref(st_data_t *key, st_data_t *val, st_data_t arg, int exist
 static int
 exported_object_dec_ref(st_data_t *key, st_data_t *val, st_data_t arg, int existing)
 {
-    ASSERT_vm_locking();
-
     if (existing) {
         *val -= 1;
         if (*val == 0) {
@@ -98,21 +91,27 @@ exported_object_dec_ref(st_data_t *key, st_data_t *val, st_data_t arg, int exist
 }
 
 static void
+check_main_ractor(void)
+{
+    if (!rb_ractor_main_p()) {
+        rb_raise(rb_eRactorIsolationError, "can not use MemoryView from non-main Ractor");
+    }
+}
+
+static void
 register_exported_object(VALUE obj)
 {
-    RB_VM_LOCKING() {
-        st_update(exported_object_table, (st_data_t)obj, exported_object_add_ref, 0);
-        RB_OBJ_WRITTEN(rb_memory_view_exported_object_registry, Qundef, obj);
-    }
+    RUBY_ASSERT(rb_ractor_main_p());
+    st_update(exported_object_table, (st_data_t)obj, exported_object_add_ref, 0);
+    RB_OBJ_WRITTEN(rb_memory_view_exported_object_registry, Qundef, obj);
 }
 
 static void
 unregister_exported_object(VALUE obj)
 {
-    RB_VM_LOCKING() {
-        if (exported_object_table)
-            st_update(exported_object_table, (st_data_t)obj, exported_object_dec_ref, 0);
-    }
+    RUBY_ASSERT(rb_ractor_main_p());
+    if (exported_object_table)
+        st_update(exported_object_table, (st_data_t)obj, exported_object_dec_ref, 0);
 }
 
 // MemoryView
@@ -133,6 +132,7 @@ static const rb_data_type_t memory_view_entry_data_type = {
 bool
 rb_memory_view_register(VALUE klass, const rb_memory_view_entry_t *entry)
 {
+    check_main_ractor();
     Check_Type(klass, T_CLASS);
     VALUE entry_obj = rb_ivar_lookup(klass, id_memory_view, Qnil);
     if (! NIL_P(entry_obj)) {
@@ -840,6 +840,7 @@ lookup_memory_view_entry(VALUE klass)
 bool
 rb_memory_view_available_p(VALUE obj)
 {
+    check_main_ractor();
     VALUE klass = CLASS_OF(obj);
     const rb_memory_view_entry_t *entry = lookup_memory_view_entry(klass);
     if (entry)
@@ -852,6 +853,7 @@ rb_memory_view_available_p(VALUE obj)
 bool
 rb_memory_view_get(VALUE obj, rb_memory_view_t* view, int flags)
 {
+    check_main_ractor();
     VALUE klass = CLASS_OF(obj);
     const rb_memory_view_entry_t *entry = lookup_memory_view_entry(klass);
     if (entry) {
@@ -874,6 +876,7 @@ rb_memory_view_get(VALUE obj, rb_memory_view_t* view, int flags)
 bool
 rb_memory_view_release(rb_memory_view_t* view)
 {
+    check_main_ractor();
     const rb_memory_view_entry_t *entry = view->_memory_view_entry;
     if (entry) {
         bool rv = true;

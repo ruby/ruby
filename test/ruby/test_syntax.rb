@@ -342,6 +342,82 @@ class TestSyntax < Test::Unit::TestCase
     assert_equal([h, {:a=>2}], [h, **h, **{}, a: 2])
   end
 
+  def test_splat_array_kwsplat_hash
+    bug22706 = '[Bug #22706]'
+    h = {a: 1}
+    a = [1]
+    m = Object.new
+    def m.call(*a, **k) = [a, k]
+    def m.[](*a, **k) = [a, k]
+    def m.[]=(*a, **k)
+      @set = [a, k]
+    end
+    def m.set = @set
+
+    assert_equal([[5, h], {}], m.call(5, *[**h]), bug22706)
+    assert_equal([[1, h], {}], m.call(*a, *[**h]), bug22706)
+    assert_equal([[1, 1, h], {}], m.call(*a, 1, *[**h]), bug22706)
+    assert_equal([[5, 8], {}], m.call(5, *[**{}], 8), bug22706)
+    assert_equal([[8], {}], m.call(*[**{}], 8), bug22706)
+    assert_equal([[5, h], {}], m.call(5, *[a: 1]), bug22706)
+    assert_equal([[5], h], m.call(5, *[**{}], **h), bug22706)
+    assert_equal([[5, 1, h], {}], m.call(5, *[1, **h]), bug22706)
+
+    assert_equal([[h], {}], m.call(*[a: 1]), bug22706)
+    assert_equal([[], {}], m.call(*[**{}]), bug22706)
+    assert_equal([[h, [{b: 2}]], {}], m.call(*[a: 1], [b: 2]), bug22706)
+    assert_equal([[5, h, []], {}], m.call(5, *[**h], [**{}]), bug22706)
+    assert_equal([[1, [h]], {}], m.call(*a, [**h]), bug22706)
+    assert_equal([[h, [h]], {b: 2}], m.call(*[**h], [a: 1], b: 2), bug22706)
+
+    assert_equal([5, 8], [5, *[**{}], 8], bug22706)
+    assert_equal([5, 1, 8], [5, *[1, **{}], 8], bug22706)
+
+    x = 5, *[**{}], 8
+    assert_equal([5, 8], x, bug22706)
+    assert_equal(:miss, (case {}; when 5, *[**{}] then :hit; else :miss; end), bug22706)
+    assert_equal(:miss, (case {}; when 5, *[1, **{}] then :hit; else :miss; end), bug22706)
+    assert_equal(:miss, (case {}; when 5, *[*a, **{}] then :hit; else :miss; end), bug22706)
+    assert_equal(:miss, (case {}; when 5, *[*a, 1, **{}] then :hit; else :miss; end), bug22706)
+    assert_equal(:hit, (case h; when 5, *[*a, **h] then :hit; else :miss; end), bug22706)
+    assert_equal(:rescued, (begin; raise TypeError; rescue *[**{}], TypeError; :rescued; end), bug22706)
+
+    assert_equal([[5, h], {}], m[5, *[**h]], bug22706)
+    assert_equal([[h, [h]], {}], m[*[a: 1], [a: 1]], bug22706)
+    m[*[a: 1], [a: 1]] += [8]
+    assert_equal([[h, [h], [[h, [h]], {}, 8]], {}], m.set, bug22706)
+    m[5, *[**{}]] = 8
+    assert_equal([[5, 8], {}], m.set, bug22706)
+    m[5, *[**h]] = 8
+    assert_equal([[5, h, 8], {}], m.set, bug22706)
+    m[*a, *[**h]] = 8
+    assert_equal([[1, h, 8], {}], m.set, bug22706)
+    m[5, *[1, **h]] = 8
+    assert_equal([[5, 1, h, 8], {}], m.set, bug22706)
+    m[5, *[**{}]] += [8]
+    assert_equal([[5, [[5], {}, 8]], {}], m.set, bug22706)
+    m[5, *[**h]] += [8]
+    assert_equal([[5, h, [[5, h], {}, 8]], {}], m.set, bug22706)
+    m[5, *[a: 1]] = 8
+    assert_equal([[5, h, 8], {}], m.set, bug22706)
+    m[5, *[*a, **h]] = 8
+    assert_equal([[5, 1, h, 8], {}], m.set, bug22706)
+    m[5, *[*a, **{}]] = 8
+    assert_equal([[5, 1, 8], {}], m.set, bug22706)
+    m[5, *[*a, a: 1]] = 8
+    assert_equal([[5, 1, h, 8], {}], m.set, bug22706)
+    m[*a, *[*a, **h]] = 8
+    assert_equal([[1, 1, h, 8], {}], m.set, bug22706)
+    m[5, *[*a, 1, **h]] = 8
+    assert_equal([[5, 1, 1, h, 8], {}], m.set, bug22706)
+
+    message = /keyword arg given in index assignment/
+    assert_syntax_error(%q{m[5, *[**h], k: 1] = 8}, message, bug22706)
+    assert_syntax_error(%q{m[5, *[*a, **h], **h] = 8}, message, bug22706)
+    assert_syntax_error(%q{m[5, *a, 1, **h] = 8}, message, bug22706)
+    assert_syntax_error(%q{m[5, *a, 1, k: 1] = 8}, message, bug22706)
+  end
+
   def test_normal_argument
     assert_valid_syntax('def foo(x) end')
     assert_syntax_error('def foo(X) end', /constant/)
@@ -2002,6 +2078,15 @@ eom
     assert_valid_syntax('cmd 1, 2 do end.m() { blk_body }', parser: :*)
     assert_valid_syntax('build 10 do end.transform () {}', parser: :*)
     assert_valid_syntax('build 10 do end.transform (1) {}', parser: :*)
+  end
+
+  def test_command_as_the_only_argument_with_paren
+    bug21168 = '[Bug #21168]'
+    assert_valid_syntax('foo(bar baz do end)', bug21168)
+    assert_syntax_error('foo[bar baz do end]', /unexpected 'do'/, bug21168)
+    assert_syntax_error('foo[bar baz do end] = 1', /unexpected 'do'/, bug21168)
+    assert_syntax_error('foo[bar baz do end] += 1', /unexpected 'do'/, bug21168)
+    assert_syntax_error('a, foo[bar baz do end] = 1, 2', /unexpected 'do'/, bug21168)
   end
 
   def test_numbered_parameter

@@ -354,6 +354,47 @@ class TestGem < Gem::TestCase
     assert status.success?, output
   end
 
+  def test_activate_bin_path_starts_dependency_free_bundler_without_the_resolver
+    bundler = util_spec("bundler", "2") {|s| s.executables = ["bundle"] }
+    install_specs bundler
+
+    Gem.stub(:finish_resolve, -> { flunk "unexpected dependency resolution" }) do
+      assert_match %r{/bundler-2/bin/bundle\z}, Gem.activate_bin_path("bundler", "bundle", "= 2")
+    end
+  end
+
+  def test_activate_bin_path_checks_loaded_specs_before_starting_bundler
+    bundler = util_spec("bundler", "2") {|s| s.executables = ["bundle"] }
+    install_specs bundler
+    util_spec("uninstalled", "1").activate
+
+    assert_raise(Gem::UnsatisfiableDependencyError) do
+      Gem.activate_bin_path("bundler", "bundle", "= 2")
+    end
+  end
+
+  def test_activate_bin_path_resolves_before_starting_bundler_with_unbuilt_extensions
+    pend "extensions are never missing on JRuby" if RUBY_ENGINE == "jruby"
+
+    bundler = util_spec("bundler", "2") {|s| s.executables = ["bundle"] }
+    install_specs bundler
+
+    ext = util_spec "ext", "1" do |s|
+      s.extensions = %w[ext/extconf.rb]
+      s.installed_by_version = v("2.2")
+    end
+    write_file(ext.spec_file) {|io| io.write ext.to_ruby_for_cache }
+    Gem::Specification.reset
+    Gem::Specification.find_all_by_name("ext").first.activate
+
+    resolved = false
+    Gem.stub(:finish_resolve, -> { resolved = true }) do
+      Gem.activate_bin_path("bundler", "bundle", "= 2")
+    end
+
+    assert resolved, "expected dependency resolution for a gem whose extensions are not built"
+  end
+
   def test_activate_bin_path_selects_exact_bundler_version_if_present
     bundler_latest = util_spec "bundler", "2.0.1" do |s|
       s.executables = ["bundle"]

@@ -413,7 +413,7 @@ end
 
 module UN # :nodoc:
 
-  VERSION = "0.3.0"
+  VERSION = "0.4.0"
 
   module_function
   def help(argv, output: $stdout)

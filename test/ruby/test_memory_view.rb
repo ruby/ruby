@@ -396,7 +396,9 @@ class TestMemoryView < Test::Unit::TestCase
   end
 
   def test_ractor
-    assert_in_out_err([], <<-"end;", ["[5, 6]", "[-7, -8]"], [])
+    msg = "can not use MemoryView from non-main Ractor"
+    expected = Array.new(4, [Ractor::IsolationError, msg].inspect)
+    assert_in_out_err([], <<-"end;", expected, [])
       require "-test-/memory_view"
       require "rbconfig/sizeof"
       $VERBOSE = nil
@@ -406,10 +408,21 @@ class TestMemoryView < Test::Unit::TestCase
         shape = [2, 4]
         strides = [4*sizeof_short*2, sizeof_short*2]
         mv = MemoryViewTestUtils::MultiDimensionalView.new(buf, "ss", shape, strides)
-        p mv[[0, 2]]
-        mv[[1, 3]]
+        shareable_mv = Ractor.make_shareable(MemoryViewTestUtils::MultiDimensionalView.new(buf, "ss", shape, strides))
+        [
+          -> { mv[[0, 2]] },
+          -> { shareable_mv[[0, 2]] },
+          -> { MemoryViewTestUtils.available?(shareable_mv) },
+          -> { MemoryViewTestUtils.register(Class.new) },
+        ].map do |f|
+          begin
+            f.call
+          rescue Ractor::IsolationError => e
+            [e.class, e.message]
+          end
+        end
       end
-      p r.value
+      r.value.each { |res| p res }
     end;
   end
 end

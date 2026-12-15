@@ -386,7 +386,7 @@ VALUE rb_ensure(VALUE (*b_proc)(VALUE), VALUE data1, VALUE (*e_proc)(VALUE), VAL
 /**
  * Executes the passed block and catches values thrown from inside of it.
  *
- * In case  the block does  not contain any  throw`, this function  returns the
+ * In case  the block does  not contain any  `throw`, this function  returns the
  * value of the last expression evaluated.
  *
  * ```CXX

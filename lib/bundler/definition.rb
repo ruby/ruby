@@ -39,9 +39,18 @@ module Bundler
       raise GemfileNotFound, "#{gemfile} not found" unless gemfile.file?
 
       Plugin.hook(Plugin::Events::GEM_BEFORE_EVAL, gemfile, lockfile)
-      Dsl.evaluate(gemfile, lockfile, unlock).tap do |definition|
-        Plugin.hook(Plugin::Events::GEM_AFTER_EVAL, definition)
+      definition = Dsl.evaluate(gemfile, lockfile, unlock.dup)
+
+      # A checkout without a plugin index has the plugin gems but does not load
+      # them. Evaluate again once they are registered, so their hooks and DSL
+      # methods apply to this Gemfile.
+      if Plugin.register_installed_plugins(definition.dependencies, gemfile, definition.lockfile)
+        Plugin.hook(Plugin::Events::GEM_BEFORE_EVAL, gemfile, lockfile)
+        definition = Dsl.evaluate(gemfile, lockfile, unlock)
       end
+
+      Plugin.hook(Plugin::Events::GEM_AFTER_EVAL, definition)
+      definition
     end
 
     #
@@ -109,7 +118,7 @@ module Bundler
 
       if lockfile_exists?
         @lockfile_contents = Bundler.read_file(lockfile)
-        @locked_gems = LockfileParser.new(@lockfile_contents, strict: strict)
+        @locked_gems = LockfileParser.new(@lockfile_contents, strict: strict, lockfile_path: SharedHelpers.relative_path_to(lockfile))
         @locked_platforms = @locked_gems.platforms
         @most_specific_locked_platform = @locked_gems.most_specific_locked_platform
         @platforms = @locked_platforms.dup
@@ -851,6 +860,8 @@ module Bundler
       insecurely_materialized_specs = resolve.insecurely_materialized_specs
 
       if insecurely_materialized_specs.any?
+        check_insecurely_materialized_checksums!(insecurely_materialized_specs)
+
         Bundler.ui.warn "The following platform specific gems are getting installed, yet the lockfile includes only their generic ruby version:\n" \
                         " * #{insecurely_materialized_specs.map(&:full_name).join("\n * ")}\n" \
                         "Please run `bundle lock --normalize-platforms` and commit the resulting lockfile.\n" \
@@ -881,6 +892,21 @@ module Bundler
                              "which would be installed in place of the content-addressed gems it locks, " \
                              "but frozen mode is set.\n\n" \
                              "Run `bundle install` elsewhere and add the updated Gemfile.lock to version control."
+    end
+
+    # Checksums are stored by full name, so the digest of a row locked only to
+    # ruby never verifies the platform gem a bundle installs in its place.
+    def check_insecurely_materialized_checksums!(insecurely_materialized_specs)
+      return unless Bundler.frozen_bundle? && @locked_checksums
+
+      unchecksummed_specs = insecurely_materialized_specs.reject {|spec| spec.source.checksum_store.locked?(spec) }
+      return if unchecksummed_specs.empty?
+
+      raise ProductionError, "Your lockfile has no checksum for #{unchecksummed_specs.map(&:full_name).join(", ")}, " \
+                             "which would be installed in place of the generic ruby version it locks, " \
+                             "but frozen mode is set.\n\n" \
+                             "Run `bundle lock --add-platform #{unchecksummed_specs.map(&:platform).uniq.join(" ")}` elsewhere " \
+                             "and add the updated Gemfile.lock to version control."
     end
 
     def reresolve_without(incomplete_specs)

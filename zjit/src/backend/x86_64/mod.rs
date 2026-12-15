@@ -562,11 +562,17 @@ impl Assembler {
                         asm.push_insn(insn);
                         asm_mov(asm, out, left, SCRATCH0_OPND);
                     }
-                    &mut Insn::Not { opnd, out } |
-                    &mut Insn::ByteSwap { opnd, out } |
-                    &mut Insn::LShift { opnd, out, .. } |
-                    &mut Insn::RShift { opnd, out, .. } |
-                    &mut Insn::URShift { opnd, out, .. } => {
+                    Insn::Not { opnd, out } |
+                    Insn::ByteSwap { opnd, out } |
+                    Insn::LShift { opnd, out, .. } |
+                    Insn::RShift { opnd, out, .. } |
+                    Insn::URShift { opnd, out, .. } => {
+                        if let Opnd::Mem(_) = opnd {
+                            let scratch = SCRATCH0_OPND.with_num_bits(opnd.rm_num_bits());
+                            asm.mov(scratch, lower_stack_membase(asm, *opnd));
+                            *opnd = scratch;
+                        }
+                        let (opnd, out) = (*opnd, lower_stack_membase(asm, *out));
                         asm.push_insn(insn);
                         asm_mov(asm, out, opnd, SCRATCH0_OPND);
                     }
@@ -623,7 +629,8 @@ impl Assembler {
                         }
                     }
                     Insn::Load { out, opnd } |
-                    Insn::LoadInto { dest: out, opnd } => {
+                    Insn::LoadInto { dest: out, opnd } |
+                    Insn::LoadSExt { out, opnd } => {
                         *opnd = split_stack_membase(asm, *opnd, SCRATCH0_OPND);
                         // Split stack membase on out before checking for memory write
                         *out = lower_stack_membase(asm, *out);
@@ -1381,6 +1388,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "disasm")]
     fn split_binop_disasm_lines(kind: BinOpKind, left: Opnd, right: Opnd, out: Opnd) -> Vec<String> {
         let mut asm = split_binop(kind, left, right, out);
         let mut cb = CodeBlock::new_dummy();
@@ -1401,6 +1409,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "disasm")]
     fn assert_split_binop_case(kind: BinOpKind, left: Opnd, right: Opnd, out: Opnd, case: &str) {
         fn reg_names(reg: Reg) -> (&'static str, &'static str) {
             const RAX_NO: u8 = RAX_REG.reg_no;
@@ -1734,6 +1743,50 @@ mod tests {
         0x6: bswap rdi
         ");
         assert_snapshot!(cb.hexdump(), @"488b3b4889ff480fcf");
+    }
+
+    #[test]
+    fn test_split_spilled_byteswap() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd_vreg = asm.load(1.into());
+        let out_vreg = asm.byteswap(opnd_vreg);
+        asm.mov(Opnd::mem(64, SP, 0), out_vreg);
+        asm.compile_with_num_regs(&mut cb, 0); // spill every VReg
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov r11d, 1
+        0x6: mov qword ptr [rbp - 8], r11
+        0xa: mov r11, qword ptr [rbp - 8]
+        0xe: mov qword ptr [rbp - 0x10], r11
+        0x12: mov r11, qword ptr [rbp - 0x10]
+        0x16: bswap r11
+        0x19: mov qword ptr [rbp - 0x18], r11
+        0x1d: mov r11, qword ptr [rbp - 0x18]
+        0x21: mov qword ptr [rbx], r11
+        ");
+        assert_snapshot!(cb.hexdump(), @"41bb010000004c895df84c8b5df84c895df04c8b5df0490fcb4c895de84c8b5de84c891b");
+    }
+
+    #[test]
+    fn test_split_spilled_load_sext() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let ptr_vreg = asm.load(1.into());
+        let out_vreg = asm.load_sext(Opnd::mem(32, ptr_vreg, 8));
+        asm.mov(Opnd::mem(64, SP, 0), out_vreg);
+        asm.compile_with_num_regs(&mut cb, 0); // spill every VReg
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov r11d, 1
+        0x6: mov qword ptr [rbp - 8], r11
+        0xa: mov r11, qword ptr [rbp - 8]
+        0xe: movsxd r11, dword ptr [r11 + 8]
+        0x12: mov qword ptr [rbp - 0x10], r11
+        0x16: mov r11, qword ptr [rbp - 0x10]
+        0x1a: mov qword ptr [rbx], r11
+        ");
+        assert_snapshot!(cb.hexdump(), @"41bb010000004c895df84c8b5df84d635b084c895df04c8b5df04c891b");
     }
 
     #[test]
@@ -2831,6 +2884,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "disasm")]
     fn test_add_split_direct_mem() {
         // RAX is safe to be clobbered because it's an output
         // c_ret <- add stack[0], stack[1]
@@ -2846,6 +2900,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "disasm")]
     fn test_add_split_stack_indirect_left_uses_scratch0_for_base_and_result() {
         // stack[1] <- add stack[mem[0]], cfp
         let lines = split_binop_disasm_lines(BinOpKind::Add, stack_indirect_mem(0), CFP, stack_mem(1));
@@ -2862,6 +2917,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "disasm")]
     fn test_add_split_stack_indirect_right_uses_separate_base_scratch() {
         // mem[1] <- add cfp, mem[stack[0]]
         let lines = split_binop_disasm_lines(BinOpKind::Add, CFP, stack_indirect_mem(0), stack_mem(1));
@@ -2878,6 +2934,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "disasm")]
     fn test_add_split_two_stack_indirect_inputs_need_two_scratch_regs() {
         // stack[2] <- add [stack[0]], [stack[1]]
         let lines = split_binop_disasm_lines(BinOpKind::Add,
@@ -2899,6 +2956,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "disasm")]
     fn test_add_split_memory_output_can_compute_in_place() {
         // stack[1] <- add cfp, stack[0]
         let lines = split_binop_disasm_lines(BinOpKind::Add, CFP, stack_mem(0), stack_mem(1));
@@ -2912,6 +2970,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "disasm")]
     fn test_add_split_reg_mem_mem_when_right_equals_out() {
         // stack[1] <- add cfp, stack[1]
         //
@@ -3006,6 +3065,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "disasm")]
     fn test_add_split_output_reg_reused_as_input_memory_base_with_imm() {
         // cfp <- add 7, [cfp + 16]
         //
@@ -3027,6 +3087,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "disasm")]
     fn test_binop_split_matrix() {
         let left_cases = [
             ("reg", CFP),

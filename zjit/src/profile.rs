@@ -51,9 +51,11 @@ impl Profiler {
 }
 
 /// API called from zjit_* instruction. opcode is the bare (non-zjit_*) instruction.
+///
+/// The profiler must not allocate on the Ruby heap.
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_profile_insn(bare_opcode: u32, ec: EcPtr) {
-    with_vm_lock(src_loc!(), || {
+    with_vm_lock_no_gc_disable(src_loc!(), || {
         with_time_stat(profile_time_ns, || profile_insn(bare_opcode as ruby_vminsn_type, ec));
     });
 }

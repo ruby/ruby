@@ -1589,13 +1589,6 @@ hash_alloc(VALUE klass, VALUE flags, VALUE ifnone, size_t size, bool frozen)
 
     RHASH_AR_TABLE(hash)->ar_hint.word = 0;
 
-#if RUBY_DEBUG
-    if (hash_slot_size(size, frozen) >= sizeof(struct RHash) + sizeof(st_table)) {
-        RHASH_ST_TABLE(hash)->num_entries = 0;
-        RHASH_ST_TABLE(hash)->entries = NULL;
-    }
-#endif
-
     return hash;
 }
 
@@ -1624,8 +1617,15 @@ hash_alloc_capa(VALUE klass, size_t size)
 }
 
 VALUE
-rb_hash_alloc_capa(VALUE klass, rb_len_t capa)
+rb_hash_alloc_with_capacity_estimate(VALUE klass, VALUE capacity)
 {
+    rb_len_t capa = 0;
+    if (FIXNUM_P(capacity)) {
+        capa = NUM2LEN(capacity);
+        if (capa < 0) {
+            capa = 0;
+        }
+    }
     return hash_alloc_capa(klass, capa);
 }
 
@@ -1694,9 +1694,6 @@ ar_add_direct_i(st_data_t key, st_data_t value, st_data_t hash_value, st_data_t 
 static VALUE
 hash_copy(VALUE ret, VALUE hash)
 {
-    RUBY_ASSERT(RHASH_SIZE(ret) == 0);
-    RUBY_ASSERT(!RHASH_ST_TABLE_P(ret) || RHASH_ST_TABLE(ret)->entries == NULL);
-
     bool compare_by_id = RHASH_IDENTHASH_P(hash);
 
     if (compare_by_id) {
@@ -2609,6 +2606,7 @@ rb_hash_set_default_proc(VALUE hash, VALUE proc)
                  rb_obj_classname(proc));
     }
     proc = b;
+    rb_hash_modify_check(hash); /* to_proc can freeze hash */
     SET_PROC_DEFAULT(hash, proc);
     return proc;
 }
@@ -3313,14 +3311,19 @@ rb_hash_replace(VALUE hash, VALUE hash2)
 
     COPY_DEFAULT(hash, hash2);
 
+    unsigned char rebuilds_num = 0;
     if (RHASH_AR_TABLE_P(hash)) {
         hash_ar_free_and_clear_table(hash);
     }
     else {
+        rebuilds_num = RHASH_ST_TABLE(hash)->rebuilds_num;
         hash_st_free_and_clear_table(hash);
     }
 
     hash_copy(hash, hash2);
+    if (RHASH_ST_TABLE_P(hash)) {
+        RHASH_ST_TABLE(hash)->rebuilds_num = rebuilds_num + 1;
+    }
 
     return hash;
 }
@@ -3763,6 +3766,7 @@ rb_hash_transform_keys_bang(int argc, VALUE *argv, VALUE hash)
             }
             val = RARRAY_AREF(pairs, i+1);
             if (!hash_stlike_lookup(new_keys, key, NULL)) {
+                rb_hash_modify_check(hash); /* the block or #hash can freeze hash */
                 rb_hash_stlike_delete(hash, &key, NULL);
             }
             rb_hash_aset(hash, new_key, val);

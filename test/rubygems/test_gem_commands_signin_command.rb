@@ -128,6 +128,7 @@ class TestGemCommandsSigninCommand < Gem::TestCase
     assert_match "The default access scope is:", key_name_ui.output
     assert_match "index_rubygems: y", key_name_ui.output
     assert_match "Do you want to customise scopes? [yN]", key_name_ui.output
+    refute_match "Gem name [All gems]:", key_name_ui.output
     assert_equal "name=test-key&index_rubygems=true&push_rubygem=true", fetcher.last_request.body
 
     credentials = load_yaml_file Gem.configuration.credentials_path
@@ -241,6 +242,93 @@ class TestGemCommandsSigninCommand < Gem::TestCase
     assert_equal api_key, credentials[:rubygems_api_key]
   end
 
+  def test_execute_with_gem_scope_and_push_rubygem
+    email     = "you@example.com"
+    password  = "secret"
+    api_key   = "1234"
+    fetcher   = Gem::RemoteFetcher.fetcher
+
+    key_name_ui = Gem::MockGemUi.new "#{email}\n#{password}\ntest-key\ny\n\n\ny\n\n\n\n\ngem\n"
+    util_capture(key_name_ui, nil, api_key, fetcher) { @cmd.execute }
+
+    assert_match "Enter the name of the gem you want to scope this key to.", key_name_ui.output
+    assert_match "Gem name [All gems]:", key_name_ui.output
+    assert_equal "name=test-key&push_rubygem=true&rubygem_name=gem", fetcher.last_request.body
+    assert_match "The API key can only be used for gem. Run `gem signout` before working with other gems.", key_name_ui.output
+  end
+
+  def test_execute_with_gem_scope_and_yank_rubygem
+    email     = "you@example.com"
+    password  = "secret"
+    api_key   = "1234"
+    fetcher   = Gem::RemoteFetcher.fetcher
+
+    key_name_ui = Gem::MockGemUi.new "#{email}\n#{password}\ntest-key\ny\n\n\n\ny\n\n\n\ngem\n"
+    util_capture(key_name_ui, nil, api_key, fetcher) { @cmd.execute }
+
+    assert_match "Enter the name of the gem you want to scope this key to.", key_name_ui.output
+    assert_match "Gem name [All gems]:", key_name_ui.output
+    assert_equal "name=test-key&yank_rubygem=true&rubygem_name=gem", fetcher.last_request.body
+  end
+
+  def test_execute_with_gem_scope_and_add_owner
+    email     = "you@example.com"
+    password  = "secret"
+    api_key   = "1234"
+    fetcher   = Gem::RemoteFetcher.fetcher
+
+    key_name_ui = Gem::MockGemUi.new "#{email}\n#{password}\ntest-key\ny\n\n\n\n\ny\n\n\ngem\n"
+    util_capture(key_name_ui, nil, api_key, fetcher) { @cmd.execute }
+
+    assert_match "Enter the name of the gem you want to scope this key to.", key_name_ui.output
+    assert_match "Gem name [All gems]:", key_name_ui.output
+    assert_equal "name=test-key&add_owner=true&rubygem_name=gem", fetcher.last_request.body
+  end
+
+  def test_execute_with_gem_scope_and_remove_owner
+    email     = "you@example.com"
+    password  = "secret"
+    api_key   = "1234"
+    fetcher   = Gem::RemoteFetcher.fetcher
+
+    key_name_ui = Gem::MockGemUi.new "#{email}\n#{password}\ntest-key\ny\n\n\n\n\n\ny\n\ngem\n"
+    util_capture(key_name_ui, nil, api_key, fetcher) { @cmd.execute }
+
+    assert_match "Enter the name of the gem you want to scope this key to.", key_name_ui.output
+    assert_match "Gem name [All gems]:", key_name_ui.output
+    assert_equal "name=test-key&remove_owner=true&rubygem_name=gem", fetcher.last_request.body
+  end
+
+  def test_execute_without_gem_scope_compatible_api_scope
+    email     = "you@example.com"
+    password  = "secret"
+    api_key   = "1234"
+    fetcher   = Gem::RemoteFetcher.fetcher
+
+    key_name_ui = Gem::MockGemUi.new "#{email}\n#{password}\ntest-key\ny\n\ny\n\n\n\n\n\ngem\n"
+    util_capture(key_name_ui, nil, api_key, fetcher) { @cmd.execute }
+
+    refute_match "Enter the name of the gem you want to scope this key to.", key_name_ui.output
+    refute_match "Gem name [All gems]:", key_name_ui.output
+    assert_equal "name=test-key&index_rubygems=true", fetcher.last_request.body
+  end
+
+  def test_execute_on_gemserver_with_gem_scope
+    host = "http://some-gemcutter-compatible-host.org"
+
+    email     = "you@example.com"
+    password  = "secret"
+    api_key   = "1234"
+    fetcher   = Gem::RemoteFetcher.fetcher
+
+    key_name_ui = Gem::MockGemUi.new "#{email}\n#{password}\ntest-key\ny\n\n\ny\n\n\n\n\ngem\n"
+    util_capture(key_name_ui, host, api_key, fetcher) { @cmd.execute }
+
+    assert_match "Enter the name of the gem you want to scope this key to.", key_name_ui.output
+    assert_match "Gem name [All gems]:", key_name_ui.output
+    assert_equal "name=test-key&push_rubygem=true&rubygem_name=gem", fetcher.last_request.body
+  end
+
   def test_execute_with_warnings
     email     = "you@example.com"
     password  = "secret"
@@ -249,7 +337,7 @@ class TestGemCommandsSigninCommand < Gem::TestCase
     mfa_level = "disabled"
     warning   = "/[WARNING/] For protection of your account and gems"
 
-    key_name_ui = Gem::MockGemUi.new "#{email}\n#{password}\ntest-key\n\ny\n\n\n\n\n\ny"
+    key_name_ui = Gem::MockGemUi.new "#{email}\n#{password}\ntest-key\n\n"
     util_capture(key_name_ui, nil, api_key, fetcher, mfa_level, warning) { @cmd.execute }
 
     assert_match warning, key_name_ui.output
@@ -263,7 +351,7 @@ class TestGemCommandsSigninCommand < Gem::TestCase
     api_key   = "1234abcd"
     fetcher   = Gem::RemoteFetcher.fetcher
 
-    key_name_ui = Gem::MockGemUi.new "#{email}\n#{password}\ntest-key\ny\n\n\ny\n\n\n\n\n\n\ny"
+    key_name_ui = Gem::MockGemUi.new "#{email}\n#{password}\ntest-key\ny\n\n\ny\n\n\n\n\n\n\n\n"
 
     # Set the expected response for the Web-API supplied
     ENV["RUBYGEMS_HOST"]       = host
@@ -284,6 +372,7 @@ class TestGemCommandsSigninCommand < Gem::TestCase
     assert_match "add_owner [yN]", key_name_ui.output
     assert_match "remove_owner [yN]", key_name_ui.output
     assert_match "access_webhooks [yN]", key_name_ui.output
+    refute_match "Would you like to enable MFA for this key? (strongly recommended) [yn]", key_name_ui.output
     assert_equal "name=test-key&push_rubygem=true", fetcher.last_request.body
   end
 

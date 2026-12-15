@@ -87,6 +87,20 @@ class Test_StringCapacity < Test::Unit::TestCase
     assert_equal(capacity, capa(s))
   end
 
+  def test_no_gvl_safe_acquire_embeddable_shared_string
+    # A short string sharing the buffer of a long one.
+    s = ("a" * 10_000)[-300, 300]
+
+    refute(Bug::String.no_gvl_safe_acquire_embedded?(s))
+  end
+
+  def test_no_gvl_safe_acquire_frozen_string_with_embedded_root
+    # A frozen string sharing the buffer of an embedded one.
+    s = ("a" * 300).dup.freeze
+
+    refute(Bug::String.no_gvl_safe_acquire_embedded?(s))
+  end
+
   def test_encode_bang_capacity_with_multibyte_terminator
     s = smallest_slot_utf16le_string
     assert(Bug::String.cstr_embedded?(s))
@@ -98,6 +112,22 @@ class Test_StringCapacity < Test::Unit::TestCase
 
     # and sized precisely
     assert_equal(s.bytesize, capa(s))
+  end
+
+  # String#initialize sizes the buffer before it switches to the new encoding.
+  # A capacity that needs the same buffer size under the new encoding's wider
+  # terminator skips the reallocation, and the capacity must still be updated.
+  def test_initialize_capacity_with_wider_terminator
+    s = Bug::String.cstr_noembed("a" * 10_000)
+    assert_equal(10_000, capa(s))
+
+    # 9,997 bytes plus UTF-32LE's 4-byte terminator need the same 10,001 bytes.
+    s.send(:initialize, capacity: 9_997, encoding: "UTF-32LE")
+    assert_equal(9_997, capa(s))
+
+    # Going back to a 1-byte terminator hands its 3 extra bytes to the capacity.
+    s.force_encoding("BINARY")
+    assert_equal(10_000, capa(s))
   end
 
   private

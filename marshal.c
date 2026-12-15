@@ -163,7 +163,8 @@ bool
 rb_marshal_compat_lookup(VALUE klass, VALUE (**dumper)(VALUE), VALUE (**loader)(VALUE, VALUE))
 {
     st_data_t data;
-    rb_alloc_func_t allocator = RCLASS_SINGLETON_P(klass) ? 0 : rb_get_alloc_func(klass);
+    /* singleton classes have no allocator; use the one of the real class */
+    rb_alloc_func_t allocator = rb_get_alloc_func(rb_class_real(klass));
     if (!allocator || !st_lookup(compat_allocator_tbl, (st_data_t)allocator, &data)) return false;
     marshal_compat_t *compat = (marshal_compat_t *)data;
     if (!compat->dumper || !compat->loader) return false;
@@ -557,12 +558,28 @@ w_unique(VALUE s, struct dump_arg *arg)
 
 static void w_object(VALUE,struct dump_arg*,int);
 
-static int
-hash_each(VALUE key, VALUE value, VALUE v)
+struct w_hash_arg {
+    struct dump_call_arg *arg;
+    VALUE hash;
+    size_t len;
+};
+
+static void
+w_hash_size_check(VALUE hash, size_t len)
 {
-    struct dump_call_arg *arg = (void *)v;
+    if (rb_hash_size_num(hash) != len) {
+        rb_raise(rb_eRuntimeError, "hash modified during dump");
+    }
+}
+
+static int
+w_hash_each(VALUE key, VALUE value, VALUE v)
+{
+    struct w_hash_arg *harg = (void *)v;
+    struct dump_call_arg *arg = harg->arg;
     w_object(key, arg->arg, arg->limit);
     w_object(value, arg->arg, arg->limit);
+    w_hash_size_check(harg->hash, harg->len);
     return ST_CONTINUE;
 }
 
@@ -671,6 +688,10 @@ w_obj_each(ID id, VALUE value, st_data_t a)
         }
         return ST_CONTINUE;
     }
+    if (!ivarg->num_ivar) {
+        rb_raise(rb_eRuntimeError, "instance variable added to %"PRIsVALUE" during dump",
+                 CLASS_OF(arg->obj));
+    }
     --ivarg->num_ivar;
     w_symbol(ID2SYM(id), arg->arg);
     w_object(value, arg->arg, arg->limit);
@@ -773,6 +794,10 @@ w_ivar_each(VALUE obj, st_index_t num, struct dump_call_arg *arg)
     struct w_ivar_arg ivarg = {arg, num};
     if (!num) return;
     rb_ivar_foreach_buffered(obj, w_obj_each, (st_data_t)&ivarg);
+    if (ivarg.num_ivar) {
+        rb_raise(rb_eRuntimeError, "instance variable removed from %"PRIsVALUE" during dump",
+                 CLASS_OF(obj));
+    }
 }
 
 static void
@@ -972,15 +997,10 @@ w_object(VALUE obj, struct dump_arg *arg, int limit)
 
         hasiv = has_ivars(obj, (encname = encoding_name(obj, arg)), &ivobj);
         {
-            st_data_t compat_data;
-            VALUE klass = CLASS_OF(obj);
-            rb_alloc_func_t allocator = RCLASS_SINGLETON_P(klass) ? 0 : rb_get_alloc_func(klass);
-            if (allocator && st_lookup(compat_allocator_tbl,
-                          (st_data_t)allocator,
-                          &compat_data)) {
-                marshal_compat_t *compat = (marshal_compat_t*)compat_data;
+            VALUE (*dumper)(VALUE);
+            if (rb_marshal_compat_lookup(CLASS_OF(obj), &dumper, NULL)) {
                 VALUE real_obj = obj;
-                obj = compat->dumper(real_obj);
+                obj = dumper(real_obj);
                 if (!arg->has_compat_tbl) {
                     rb_init_existing_identtable_with_size(&arg->compat_tbl, 1);
                     arg->has_compat_tbl = true;
@@ -1079,6 +1099,9 @@ w_object(VALUE obj, struct dump_arg *arg, int limit)
                 rb_len_t i, len = RARRAY_LEN(obj);
 
                 w_long(len, arg);
+                if (len != RARRAY_LEN(obj)) {
+                    rb_raise(rb_eRuntimeError, "array modified during dump");
+                }
                 for (i=0; i<RARRAY_LEN(obj); i++) {
                     w_object(RARRAY_AREF(obj, i), arg, limit);
                     if (len != RARRAY_LEN(obj)) {
@@ -1103,8 +1126,12 @@ w_object(VALUE obj, struct dump_arg *arg, int limit)
             else {
                 w_byte(TYPE_HASH_DEF, arg);
             }
-            w_long(rb_hash_size_num(obj), arg);
-            rb_hash_foreach(obj, hash_each, (st_data_t)&c_arg);
+            {
+                struct w_hash_arg harg = {&c_arg, obj, rb_hash_size_num(obj)};
+                w_long(harg.len, arg);
+                w_hash_size_check(obj, harg.len);
+                rb_hash_foreach(obj, w_hash_each, (st_data_t)&harg);
+            }
             if (!NIL_P(RHASH_IFNONE(obj))) {
                 w_object(RHASH_IFNONE(obj), arg, limit);
             }

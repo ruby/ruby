@@ -176,6 +176,7 @@ typedef struct timespec stat_timestamp;
 #include "internal/encoding.h"
 #include "internal/error.h"
 #include "internal/file.h"
+#include "internal/gc.h"
 #include "internal/io.h"
 #include "internal/load.h"
 #include "internal/object.h"
@@ -496,21 +497,19 @@ no_gvl_apply2files(void *ptr)
     return 0;
 }
 
-#ifdef UTIME_EINVAL
-NORETURN(static void utime_failed(struct apply_arg *));
-static int utime_internal(const char *, void *);
-#endif
-
 /* Return the path on which FUNC stopped with a result below -1.
  * Ordinary failures (-1) raise a system error; success returns the path count.
  */
 static VALUE
-apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg)
+apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg,
+            void (*failed)(int, VALUE, void *))
 {
     VALUE v;
-    const size_t size = sizeof(struct apply_filename);
-    const rb_len_t len = (rb_len_t)(offsetof(struct apply_arg, fn) + (size * argc));
-    struct apply_arg *aa = ALLOCV(v, len);
+    const size_t size = rb_size_mul_add_or_raise((size_t)argc,
+                                                 sizeof(struct apply_filename),
+                                                 offsetof(struct apply_arg, fn),
+                                                 rb_eArgError);
+    struct apply_arg *aa = ALLOCV(v, (rb_len_t)size);
 
     aa->errnum = 0;
     aa->argc = argc;
@@ -526,19 +525,17 @@ apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg)
     }
 
     int result = IO_WITHOUT_GVL_INT(no_gvl_apply2files, aa);
-    if (result == -1) {
-#ifdef UTIME_EINVAL
-        if (func == utime_internal) {
-            utime_failed(aa);
-        }
-#endif
-        rb_syserr_fail_path(aa->errnum, aa->fn[aa->i].path);
+    if (result < 0) {
+        VALUE path = aa->fn[aa->i].path;
+        result = aa->errnum;
+        if (v) ALLOCV_END(v);
+        if (failed) failed(result, path, arg);
+        rb_syserr_fail_path(result, path);
     }
-    VALUE value = result < 0 ? aa->fn[aa->i].path : LONG2FIX(argc);
     if (v) {
         ALLOCV_END(v);
     }
-    return value;
+    return LONG2FIX(argc);
 }
 
 static stat_timestamp stat_atimespec(const struct stat *st);
@@ -3565,7 +3562,7 @@ rb_file_s_chmod(int argc, VALUE *argv, VALUE _)
     apply2args(1);
     mode = NUM2MODET(*argv++);
 
-    return apply2files(chmod_internal, argc, argv, &mode);
+    return apply2files(chmod_internal, argc, argv, &mode, NULL);
 }
 
 #ifdef HAVE_FCHMOD
@@ -3683,7 +3680,7 @@ rb_file_s_lchmod(int argc, VALUE *argv, VALUE _)
     apply2args(1);
     mode = NUM2MODET(*argv++);
 
-    return apply2files(lchmod_internal, argc, argv, &mode);
+    return apply2files(lchmod_internal, argc, argv, &mode, NULL);
 }
 #else
 #define rb_file_s_lchmod rb_f_notimplement
@@ -3773,7 +3770,7 @@ rb_file_s_chown(int argc, VALUE *argv, VALUE _)
     arg.owner = to_uid(*argv++);
     arg.group = to_gid(*argv++);
 
-    return apply2files(chown_internal, argc, argv, &arg);
+    return apply2files(chown_internal, argc, argv, &arg, NULL);
 }
 
 struct nogvl_chown_data {
@@ -3927,7 +3924,7 @@ rb_file_s_lchown(int argc, VALUE *argv, VALUE _)
     arg.owner = to_uid(*argv++);
     arg.group = to_gid(*argv++);
 
-    return apply2files(lchown_internal, argc, argv, &arg);
+    return apply2files(lchown_internal, argc, argv, &arg, NULL);
 }
 #else
 #define rb_file_s_lchown rb_f_notimplement
@@ -3940,14 +3937,10 @@ struct utime_args {
 };
 
 #ifdef UTIME_EINVAL
-NORETURN(static void utime_failed(struct apply_arg *));
-
 static void
-utime_failed(struct apply_arg *aa)
+utime_failed(int e, VALUE path, void *uarg)
 {
-    int e = aa->errnum;
-    VALUE path = aa->fn[aa->i].path;
-    struct utime_args *ua = aa->arg;
+    struct utime_args *ua = uarg;
 
     if (ua->tsp && e == EINVAL) {
         VALUE e[2], a = Qnil, m = Qnil;
@@ -3977,8 +3970,9 @@ utime_failed(struct apply_arg *aa)
             rb_exc_raise(rb_class_new_instance(2, e, rb_eSystemCallError));
         }
     }
-    rb_syserr_fail_path(e, path);
 }
+#else
+# define utime_failed NULL
 #endif /* UTIME_EINVAL */
 
 #if defined(HAVE_UTIMES)
@@ -4109,7 +4103,7 @@ utime_internal_i(int argc, VALUE *argv, int follow)
     }
     args.tsp = tsp;
 
-    return apply2files(utime_internal, argc, argv, &args);
+    return apply2files(utime_internal, argc, argv, &args, utime_failed);
 }
 
 /*
@@ -4439,15 +4433,85 @@ unlink_internal(const char *path, void *arg)
     return unlink(path);
 }
 
+struct unlink_recursive_args {
+    bool changed;
+    bool multi_fs;
+};
+
 #ifdef _WIN32
 static int
 unlink_recursive_internal(const char *path, void *arg)
 {
-    int ret = rb_w32_uunlink_recursive(path);
-    if (ret == -2) *(bool *)arg = true;
+    struct unlink_recursive_args *argp = arg;
+    int ret = rb_w32_uunlink_recursive(path, argp->multi_fs);
+    if (ret == -2) argp->changed = true;
     return ret;
 }
 #else
+
+#if USE_UNLINKAT_TREE && defined(STATX_MNT_ID)
+typedef struct statx unlink_statbuf_t;
+
+struct rb_file_id {
+    __u32 dev[2];
+    __u64 ino;
+    __u64 mnt_id;
+    bool has_mnt_id;
+};
+
+# define init_file_id(st) \
+    (struct rb_file_id){ \
+        .dev = {(st)->stx_dev_major, (st)->stx_dev_minor}, \
+        .ino = (st)->stx_ino, \
+        .mnt_id = (st)->stx_mnt_id, \
+        .has_mnt_id = (st)->stx_mask & STATX_MNT_ID, \
+    }
+
+# define unlink_statat(base, name, st) \
+    statx(base, name, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_MNT_ID, st)
+# define unlink_fstat(fd, st) \
+    statx(fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS | STATX_MNT_ID, st)
+# define unlink_stat(name, st) \
+    statx(AT_FDCWD, name, 0, STATX_BASIC_STATS | STATX_MNT_ID, st)
+# define unlink_stat_mode(st) (st).stx_mode
+
+#else
+typedef struct stat unlink_statbuf_t;
+
+struct rb_file_id {
+    dev_t dev;
+    ino_t ino;
+};
+
+# define init_file_id(st) (struct rb_file_id){.dev = (st)->st_dev, .ino = (st)->st_ino}
+
+# define unlink_statat(fd, name, st) fstatat(fd, name, st, AT_SYMLINK_NOFOLLOW)
+# define unlink_fstat(fd, st) fstat(fd, st)
+# define unlink_stat(name, st) stat(name, st)
+# define unlink_stat_mode(st) (st).st_mode
+
+#endif
+
+static bool
+stop_descending_p(bool multi_fs, const struct rb_file_id id, const unlink_statbuf_t *st)
+{
+    if (multi_fs) return false;
+#if USE_UNLINKAT_TREE && defined(STATX_MNT_ID)
+    if (st->stx_mask & STATX_MNT_ID) {
+        /* assume mnt_id is available on the same mount */
+        if (!id.has_mnt_id) return true;
+        return id.mnt_id != st->stx_mnt_id;
+    }
+    else {
+        /* assume mnt_id is not available on the same mount */
+        if (id.has_mnt_id) return true;
+        return id.dev[0] != st->stx_dev_major || id.dev[1] != st->stx_dev_minor;
+    }
+#else
+    return id.dev != st->st_dev;
+#endif
+}
+
 #if USE_UNLINKAT_TREE
 struct unlink_tree_name {
     struct unlink_tree_name *next;
@@ -4465,20 +4529,24 @@ struct unlink_tree {
     DIR *stream;
 #endif
     struct unlink_tree_name *children;
-    bool eof;
     DIR *dir;
     struct unlink_tree *parent;
-    dev_t dev;
-    ino_t ino;
+    struct rb_file_id id;
+    bool eof;
     char name[];
 };
 
 #define UNLINK_TREE_BATCH_BYTES (8u << 20)
 
 static bool
-unlink_tree_identical(dev_t dev, ino_t ino, const struct stat *st)
+unlink_tree_identical(const struct rb_file_id id, const unlink_statbuf_t *st)
 {
-    return dev == st->st_dev && ino == st->st_ino;
+#if USE_UNLINKAT_TREE && defined(STATX_MNT_ID)
+    return id.dev[0] == st->stx_dev_major && id.dev[1] == st->stx_dev_minor &&
+        id.ino == st->stx_ino;
+#else
+    return id.dev == st->st_dev && id.ino == st->st_ino;
+#endif
 }
 
 static void
@@ -4530,7 +4598,14 @@ unlink_tree_read(struct unlink_tree *entry)
         struct dirent *child = readdir(entry->stream);
         if (!child) {
             int e = errno;
-            if (closedir(entry->stream) < 0 && !e) e = errno;
+            if (!entry->dir) {
+                /* The directory descriptor was dropped to bound descriptor
+                 * usage; keep this stream so the entry retains a usable fd. */
+                entry->dir = entry->stream;
+            }
+            else if (closedir(entry->stream) < 0 && !e) {
+                e = errno;
+            }
             entry->stream = NULL;
             entry->eof = true;
             if (e) {
@@ -4547,9 +4622,9 @@ unlink_tree_read(struct unlink_tree *entry)
         if (unlinkat(base, name, 0) == 0) continue;
 
         int e = errno;
-        struct stat st;
-        if (fstatat(base, name, &st, AT_SYMLINK_NOFOLLOW) < 0) return -1;
-        if (!S_ISDIR(st.st_mode)) {
+        unlink_statbuf_t st;
+        if (unlink_statat(base, name, &st) < 0) return -1;
+        if (!S_ISDIR(unlink_stat_mode(st))) {
             errno = e;
             return -1;
         }
@@ -4578,12 +4653,12 @@ unlink_tree_parent(struct unlink_tree *entry)
     int fd = openat(dirfd(entry->dir), "..",
                     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return -1;
-    struct stat st;
+    unlink_statbuf_t st;
     int e;
-    if (fstat(fd, &st) < 0) {
+    if (unlink_fstat(fd, &st) < 0) {
         e = errno;
     }
-    else if (!unlink_tree_identical(parent->dev, parent->ino, &st)) {
+    else if (!unlink_tree_identical(parent->id, &st)) {
         close(fd);
         return -2;
     }
@@ -4601,30 +4676,31 @@ unlink_tree_parent(struct unlink_tree *entry)
  * NAME is always a single component relative to an already opened parent.
  */
 static int
-unlink_tree_enter(int base, const char *name, const struct stat *root,
-                  struct unlink_tree **stack)
+unlink_tree_enter(int base, const char *name, const unlink_statbuf_t *root,
+                  struct unlink_tree **stack, bool multi_fs)
 {
     if (unlinkat(base, name, 0) == 0) return 0;
     int e = errno;
     if (e != EISDIR && e != EPERM) return -1;
 
-    struct stat before, after;
-    if (fstatat(base, name, &before, AT_SYMLINK_NOFOLLOW) < 0) return -1;
-    if (!S_ISDIR(before.st_mode)) {
+    unlink_statbuf_t before, after;
+    if (unlink_statat(base, name, &before) < 0) return -1;
+    if (!S_ISDIR(unlink_stat_mode(before))) {
         errno = e;
         return -1;
     }
+    if (*stack && stop_descending_p(multi_fs, (*stack)->id, &before)) return 0;
     int fd = openat(base, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return -1;
-    if (fstat(fd, &after) < 0) {
+    if (unlink_fstat(fd, &after) < 0) {
         e = errno;
         goto close_fd;
     }
-    if (!unlink_tree_identical(before.st_dev, before.st_ino, &after)) {
+    if (!unlink_tree_identical(init_file_id(&before), &after)) {
         close(fd);
         return -2;
     }
-    if (unlink_tree_identical(root->st_dev, root->st_ino, &after)) {
+    if (unlink_tree_identical(init_file_id(root), &after)) {
         e = EBUSY;
         goto close_fd;
     }
@@ -4645,8 +4721,7 @@ unlink_tree_enter(int base, const char *name, const struct stat *root,
     entry->children = NULL;
     entry->stream = NULL;
     entry->eof = false;
-    entry->dev = after.st_dev;
-    entry->ino = after.st_ino;
+    entry->id = init_file_id(&after);
     entry->parent = *stack;
     struct unlink_tree *ancestor = entry->parent;
     for (int i = 0; ancestor && i < UNLINK_TREE_KEEP_PARENTS; i++) {
@@ -4673,7 +4748,7 @@ unlink_tree_enter(int base, const char *name, const struct stat *root,
 
 /* Return 1 for a child, 0 at the end, -1 for an OS error, or -2 for a mismatch. */
 static int
-unlink_tree_next(struct unlink_tree **stack, const struct stat *root)
+unlink_tree_next(struct unlink_tree **stack, const unlink_statbuf_t *root, bool multi_fs)
 {
     while (!(*stack)->children) {
         if ((*stack)->eof) return 0;
@@ -4681,7 +4756,7 @@ unlink_tree_next(struct unlink_tree **stack, const struct stat *root)
     }
     struct unlink_tree_name *child = (*stack)->children;
     (*stack)->children = child->next;
-    int ret = unlink_tree_enter(unlink_tree_fd(*stack), child->name, root, stack);
+    int ret = unlink_tree_enter(unlink_tree_fd(*stack), child->name, root, stack, multi_fs);
     int e = ret == -1 ? errno : 0;
     free(child);
     if (ret == -1) errno = e;
@@ -4696,9 +4771,9 @@ unlink_tree_leave(struct unlink_tree *entry, int base)
         if (ret < 0) return ret;
     }
     int parentfd = entry->parent ? unlink_tree_fd(entry->parent) : base;
-    struct stat st;
-    if (fstatat(parentfd, entry->name, &st, AT_SYMLINK_NOFOLLOW) < 0) return -1;
-    if (!unlink_tree_identical(entry->dev, entry->ino, &st)) {
+    unlink_statbuf_t st;
+    if (unlink_statat(parentfd, entry->name, &st) < 0) return -1;
+    if (!unlink_tree_identical(entry->id, &st)) {
         return -2;
     }
     if (unlinkat(parentfd, entry->name, AT_REMOVEDIR) < 0) return -1;
@@ -4709,12 +4784,13 @@ unlink_tree_leave(struct unlink_tree *entry, int base)
 #else
 /* The fallback retains paths rather than directory descriptors. */
 static int
-unlink_tree_enter(const char *path, const struct stat *root, struct unlink_tree **stack)
+unlink_tree_enter(const char *path, const struct stat *root, struct unlink_tree **stack, bool multi_fs)
 {
     struct stat st;
     if (lstat(path, &st) < 0) return -1;
     if (!S_ISDIR(st.st_mode)) return unlink(path);
-    if (unlink_tree_identical(root->st_dev, root->st_ino, &st)) {
+    if (*stack && stop_descending_p(multi_fs, (*stack)->id, &st)) return 0;
+    if (unlink_tree_identical(init_file_id(root), &st)) {
         errno = EBUSY;
         return -1;
     }
@@ -4727,7 +4803,7 @@ unlink_tree_enter(const char *path, const struct stat *root, struct unlink_tree 
         e = errno;
         goto close_dir;
     }
-    if (!S_ISDIR(after.st_mode) || !unlink_tree_identical(st.st_dev, st.st_ino, &after)) {
+    if (!S_ISDIR(after.st_mode) || !unlink_tree_identical(init_file_id(&st), &after)) {
         closedir(dir);
         return -2;
     }
@@ -4736,7 +4812,7 @@ unlink_tree_enter(const char *path, const struct stat *root, struct unlink_tree 
         e = errno;
         goto close_dir;
     }
-    if (!unlink_tree_identical(st.st_dev, st.st_ino, &after)) {
+    if (!unlink_tree_identical(init_file_id(&st), &after)) {
         closedir(dir);
         return -2;
     }
@@ -4751,8 +4827,7 @@ unlink_tree_enter(const char *path, const struct stat *root, struct unlink_tree 
     entry->dir = dir;
     entry->children = NULL;
     entry->eof = false;
-    entry->dev = st.st_dev;
-    entry->ino = st.st_ino;
+    entry->id = init_file_id(&after);
     entry->parent = *stack;
     *stack = entry;
     return 0;
@@ -4764,12 +4839,13 @@ unlink_tree_enter(const char *path, const struct stat *root, struct unlink_tree 
 }
 
 static int
-unlink_tree_next(struct unlink_tree **stack, const struct stat *root)
+unlink_tree_next(struct unlink_tree **stack, const struct stat *root, bool multi_fs)
 {
     struct unlink_tree *entry = *stack;
     struct stat st;
     if (lstat(entry->name, &st) < 0) return -1;
-    if (!S_ISDIR(st.st_mode) || !unlink_tree_identical(entry->dev, entry->ino, &st)) {
+    if (stop_descending_p(multi_fs, entry->id, &st)) return 0;
+    if (!S_ISDIR(st.st_mode) || !unlink_tree_identical(entry->id, &st)) {
         return -2;
     }
     while (!entry->children && !entry->eof) {
@@ -4835,7 +4911,7 @@ unlink_tree_next(struct unlink_tree **stack, const struct stat *root)
     if (!entry->children) return 0;
     struct unlink_tree_name *child = entry->children;
     entry->children = child->next;
-    int ret = unlink_tree_enter(child->path, root, stack);
+    int ret = unlink_tree_enter(child->path, root, stack, multi_fs);
     int e = ret == -1 ? errno : 0;
     free(child);
     if (ret == -1) errno = e;
@@ -4856,6 +4932,8 @@ unlink_tree_leave(struct unlink_tree *entry, int base)
 static int
 unlink_recursive_internal(const char *path, void *arg)
 {
+    struct unlink_recursive_args *argp = arg;
+    const bool multi_fs = argp->multi_fs;
     size_t len = strlen(path);
     char *copy = (strdup)(path);
     if (!copy) return -1;
@@ -4897,22 +4975,22 @@ unlink_recursive_internal(const char *path, void *arg)
         goto done;
     }
 #endif
-    struct stat root;
-    if (stat("/", &root) < 0) {
+    unlink_statbuf_t root;
+    if (unlink_stat("/", &root) < 0) {
         e = errno;
         goto done;
     }
 #if USE_UNLINKAT_TREE
-    ret = unlink_tree_enter(base, name, &root, &stack);
+    ret = unlink_tree_enter(base, name, &root, &stack, multi_fs);
 #else
-    ret = unlink_tree_enter(copy, &root, &stack);
+    ret = unlink_tree_enter(copy, &root, &stack, multi_fs);
 #endif
     if (ret < 0) {
         if (ret == -1) e = errno;
         goto done;
     }
     while (stack) {
-        ret = unlink_tree_next(&stack, &root);
+        ret = unlink_tree_next(&stack, &root, multi_fs);
         if (ret < 0) {
             if (ret == -1) e = errno;
             goto done;
@@ -4940,12 +5018,20 @@ unlink_recursive_internal(const char *path, void *arg)
         errno = e;
         return -1;
     }
-    if (ret == -2) *(bool *)arg = true;
+    if (ret == -2) argp->changed = true;
     return ret;
 }
-
-
 #endif
+
+static void
+unlink_failed(int e, VALUE path, void *uarg)
+{
+    struct unlink_recursive_args *flags = uarg;
+    if (flags->changed) {
+        rb_raise(rb_eRuntimeError, "directory changed during recursive removal: %"PRIsVALUE,
+                 path);
+    }
+}
 
 /*
  *  :markup: markdown
@@ -4985,6 +5071,10 @@ unlink_recursive_internal(const char *path, void *arg)
  *  Raises an exception on any error;
  *  some entries may have been deleted before the error occurs.
  *
+ *  ----
+ *
+ *  The following features are currently experimental and subject to change.
+ *
  *  With `recursive: true`, also removes directories and their contents.
  *  Returns the number of given paths, not the number of entries within them.
  *  Symbolic links within a tree, or at a given path (even with trailing
@@ -5018,30 +5108,30 @@ unlink_recursive_internal(const char *path, void *arg)
  *  This fallback cannot prevent following a symbolic link substituted for a
  *  directory during traversal. Avoid using it on trees that another process
  *  can modify concurrently.
+ *
+ *  ----
  */
 
 static VALUE
 rb_file_s_unlink(int argc, VALUE *argv, VALUE klass)
 {
     int (*func)(const char *, void *) = unlink_internal;
+    void (*failed)(int, VALUE, void *) = 0;
+    struct unlink_recursive_args flags = {.changed = false, .multi_fs = false};
     if (rb_keyword_given_p()) {
-        VALUE options = argv[--argc];
-        ID key = rb_intern("recursive");
-        VALUE recursive = rb_hash_lookup2(options, ID2SYM(key), Qundef);
-        if (rb_hash_size_num(options) > (UNDEF_P(recursive) ? 0 : 1)) {
-            rb_get_kwargs(options, &key, 0, 1, NULL);
-        }
-        if (!UNDEF_P(recursive) && rb_bool_expected(recursive, "recursive", TRUE)) {
+        VALUE options = rb_hash_dup(argv[--argc]);
+        ID keys[] = {rb_intern("recursive"), rb_intern("one_file_system")};
+        VALUE values[numberof(keys)];
+        rb_get_kwargs(options, keys, 0, numberof(keys), values);
+        if (!UNDEF_P(values[0]) && rb_bool_expected(values[0], "recursive", TRUE)) {
             func = unlink_recursive_internal;
+            failed = unlink_failed;
+        }
+        if (!UNDEF_P(values[1]) && !rb_bool_expected(values[1], "one_file_system", TRUE)) {
+            flags.multi_fs = true;
         }
     }
-    bool changed = false;
-    VALUE result = apply2files(func, argc, argv, &changed);
-    if (changed) {
-        rb_raise(rb_eRuntimeError, "directory changed during recursive removal: %"PRIsVALUE,
-                 result);
-    }
-    return result;
+    return apply2files(func, argc, argv, &flags, failed);
 }
 
 struct rename_args {
@@ -9871,7 +9961,7 @@ Init_File(void)
      * There are two families of constants here:
      *
      * - Those having to do with [file access](rdoc-ref:File::Constants@File+Access).
-     * - Those having to do with [filename globbing](rdoc-ref:File::Constants@Filename+Globbing+Constants+-28File-3A-3AFNM_-2A-29).
+     * - Those having to do with [filename globbing](rdoc-ref:File::Constants@Filename+Globbing+Constants+-28File::FNM_-2A-29).
      *
      * \File constants defined for the local process may be retrieved
      * with method File::Constants.constants:
@@ -9907,201 +9997,211 @@ Init_File(void)
      *
      * Any combination of the constants in this section may be specified.
      *
-     * - File::RDONLY:
-     *   Specifies the stream should be opened for reading only:
+     * #### \File::RDONLY
      *
-     *     ```
-     *     filepath = '/tmp/t.tmp'
-     *     f = File.new(filepath, File::RDONLY)
-     *     f.write('Foo') # Raises IOError (not opened for writing).
-     *     ```
+     * Specifies the stream should be opened for reading only:
      *
-     * - File::WRONLY:
-     *   Specifies that the stream should be opened for writing only:
+     * ```
+     * filepath = '/tmp/t.tmp'
+     * f = File.new(filepath, File::RDONLY)
+     * f.write('Foo') # Raises IOError (not opened for writing).
+     * ```
      *
-     *     ```
-     *     f = File.new(filepath, File::WRONLY)
-     *     f.read # Raises IOError (not opened for reading).
-     *     ```
+     * #### \File::WRONLY
      *
-     * - File::RDWR:
-     *   Specifies that the stream should be opened
-     *   for both reading and writing:
+     * Specifies that the stream should be opened for writing only:
      *
-     *     ```
-     *     f = File.new(filepath, File::RDWR)
-     *     f.write('Foo') # => 3
-     *     f.rewind       # => 0
-     *     f.read         # => "Foo"
-     *     ```
+     * ```
+     * f = File.new(filepath, File::WRONLY)
+     * f.read # Raises IOError (not opened for reading).
+     * ```
+     *
+     * #### \File::RDWR
+     *
+     * Specifies that the stream should be opened
+     * for both reading and writing:
+     *
+     * ```
+     * f = File.new(filepath, File::RDWR)
+     * f.write('Foo') # => 3
+     * f.rewind       # => 0
+     * f.read         # => "Foo"
+     * ```
      *
      * ### \File Positioning
      *
-     * - File::APPEND:
-     *   Specifies that the stream should be opened
-     *   in append mode.
+     * #### \File::APPEND
      *
-     *     Before each write operation, the position is set to end-of-stream.
-     *     The modification of the position and the following write operation
-     *     are performed as a single atomic step.
+     * Specifies that the stream should be opened
+     * in append mode.
      *
-     * - File::TRUNC:
-     *   Specifies that the stream should be truncated
-     *   at its beginning.
-     *   If the file exists and is successfully opened for writing,
-     *   it is to be truncated to position zero;
-     *   its ctime and mtime are updated.
+     * Before each write operation, the position is set to end-of-stream.
+     * The modification of the position and the following write operation
+     * are performed as a single atomic step.
      *
-     *     There is no effect on a FIFO special file or a terminal device.
-     *     The effect on other file types is implementation-defined.
-     *     The result of using File::TRUNC with File::RDONLY is undefined.
+     * #### \File::TRUNC
+     *
+     * Specifies that the stream should be truncated
+     * at its beginning.
+     * If the file exists and is successfully opened for writing,
+     * it is to be truncated to position zero;
+     * its ctime and mtime are updated.
+     *
+     * There is no effect on a FIFO special file or a terminal device.
+     * The effect on other file types is implementation-defined.
+     * The result of using [File::TRUNC]
+     * with [File::RDONLY] is undefined.
      *
      * ### Creating and Preserving
      *
-     * - File::CREAT:
-     *   Specifies that the stream should be created
-     *   if it does not already exist.
+     * #### \File::CREAT
      *
-     *     If the file exists:
+     * Specifies that the stream should be created
+     * if it does not already exist.
      *
-     *     - Raise an exception if File::EXCL is also specified.
-     *     - Otherwise, do nothing.
+     * If the file exists:
      *
-     *     If the file does not exist, then it is created.
-     *     Upon successful completion, the atime, ctime, and mtime of the file are updated,
-     *     and the ctime and mtime of the parent directory are updated.
+     * - Raises an exception if [File::EXCL] is also specified.
+     * - Otherwise, does nothing.
      *
-     * - File::EXCL:
-     *   Specifies that the stream should not already exist;
-     *   If flags File::CREAT and File::EXCL are both specified
-     *   and the stream already exists, an exception is raised.
+     * If the file does not exist, then it is created.
+     * Upon successful completion, the atime, ctime, and mtime of the file are updated,
+     * and the ctime and mtime of the parent directory are updated.
      *
-     *     The check for the existence and creation of the file is performed as an
-     *     atomic operation.
+     * #### \File::EXCL
      *
-     *     If both File::EXCL and File::CREAT are specified and the path names a symbolic link,
-     *     an exception is raised regardless of the contents of the symbolic link.
+     * Specifies that the stream should not already exist;
+     * If flags [File::CREAT] and [File::EXCL] are both specified
+     * and the stream already exists, an exception is raised.
      *
-     *     If File::EXCL is specified and File::CREAT is not specified,
-     *     the result is undefined.
+     * The check for the existence and creation of the file is performed as an
+     * atomic operation.
+     *
+     * If both [File::EXCL] and [File::CREAT] are specified and the path names a symbolic link,
+     * an exception is raised regardless of the contents of the symbolic link.
+     *
+     * If [File::EXCL] is specified and [File::CREAT] is not specified,
+     * the result is undefined.
      *
      * ### POSIX \File \Constants
      *
-     * Some file-access constants are defined only on POSIX-compliant systems;
-     * those are:
+     * Some file-access constants are defined only on POSIX-compliant systems.
      *
-     * - File::SYNC.
-     * - File::DSYNC.
-     * - File::RSYNC.
-     * - File::DIRECT.
-     * - File::NOATIME.
-     * - File::NOCTTY.
-     * - File::NOFOLLOW.
-     * - File::TMPFILE.
+     * #### \Constants for POSIX Synchronization
      *
-     * - File::SYNC, File::RSYNC, and File::DSYNC:
-     *   Specify synchronization of I/O operations with the underlying file system.
+     * \Constants [File::SYNC], [File::RSYNC], and [File::DSYNC]:
+     * Specify synchronization of I/O operations with the underlying file system.
      *
-     *   These flags are valid only for POSIX-compliant systems.
+     * Note that the behavior of these flags may vary slightly
+     * depending on the operating system and filesystem being used.
      *
-     *   - File::SYNC specifies that all write operations (both data and metadata)
-     *     are immediately to be flushed to the underlying storage device.
-     *     This means that the data is written to the storage device,
-     *     and the file's metadata (e.g., file size, timestamps, permissions)
-     *     are also synchronized.
-     *     This guarantees that data is safely stored on the storage medium
-     *     before returning control to the calling program.
-     *     This flag can have a significant impact on performance
-     *     since it requires synchronous writes, which can be slower
-     *     compared to asynchronous writes.
+     * Additionally, using these flags can have an impact on performance
+     * due to the synchronous nature of the I/O operations,
+     * so they should be used judiciously,
+     * especially in performance-critical applications.
      *
-     *   - File::RSYNC specifies that any read operations on the file will not return
-     *     until all outstanding write operations
-     *     (those that have been issued but not completed) are also synchronized.
-     *     This is useful when you want to read the most up-to-date data,
-     *     which may still be in the process of being written.
+     * ##### \File::SYNC
      *
-     *   - File::DSYNC specifies that all _data_ write operations
-     *     are immediately to be flushed to the underlying storage device;
-     *     this differs from File::SYNC, which requires that _metadata_
-     *     also be synchronized.
+     * Specifies that all write operations (both data and metadata)
+     * are immediately to be flushed to the underlying storage device.
+     * This means that the data is written to the storage device,
+     * and the file's metadata (e.g., file size, timestamps, permissions)
+     * are also synchronized.
      *
-     *   Note that the behavior of these flags may vary slightly
-     *   depending on the operating system and filesystem being used.
-     *   Additionally, using these flags can have an impact on performance
-     *   due to the synchronous nature of the I/O operations,
-     *   so they should be used judiciously,
-     *   especially in performance-critical applications.
+     * This guarantees that data is safely stored on the storage medium
+     * before returning control to the calling program.
+     * This flag can have a significant impact on performance
+     * since it requires synchronous writes, which can be slower
+     * compared to asynchronous writes.
      *
-     * - File::NOCTTY:
-     *   Specifies that if the stream is a terminal device,
-     *   that device does not become the controlling terminal for the process.
+     * ##### \File::RSYNC
      *
-     *     Defined only for POSIX-compliant systems.
+     * Specifies that any read operations on the file will not return
+     * until all outstanding write operations
+     * (those that have been issued but not completed) are also synchronized.
+     * This is useful when you want to read the most up-to-date data,
+     * which may still be in the process of being written.
      *
-     * - File::DIRECT:
-     *   Requests that cache effects of the I/O to and from the stream
-     *   be minimized.
+     * ##### \File::DSYNC
      *
-     *     Defined only for POSIX-compliant systems.
+     * Specifies that all _data_ write operations
+     * are immediately to be flushed to the underlying storage device;
+     * this differs from File::SYNC, which requires that _metadata_
+     * also be synchronized.
      *
-     * - File::NOATIME:
-     *   Specifies that act of opening the stream
-     *   should not modify its access time (atime).
+     * #### Other POSIX-Compliant \Constants
      *
-     *     Defined only for POSIX-compliant systems.
+     * ##### \File::NOCTTY
      *
-     * - File::NOFOLLOW:
-     *   Specifies that if path is a symbolic link,
-     *   it should not be followed.
+     * Specifies that if the stream is a terminal device,
+     * that device does not become the controlling terminal for the process.
      *
-     *     Defined only for POSIX-compliant systems.
+     * ##### \File::DIRECT
      *
-     * - File::TMPFILE:
-     *   Specifies that the opened stream
-     *   should be a new temporary file.
+     * Requests that cache effects of the I/O to and from the stream
+     * be minimized.
      *
-     *     Defined only for POSIX-compliant systems.
+     * ##### \File::NOATIME
+     *
+     * Specifies that act of opening the stream
+     * should not modify its access time (atime).
+     *
+     * ##### \File::NOFOLLOW
+     *
+     * Specifies that if path is a symbolic link,
+     * it should not be followed.
+     *
+     * ##### \File::TMPFILE
+     *
+     * Specifies that the opened stream
+     * should be a new temporary file.
      *
      * ### Other File-Access \Constants
      *
-     * - File::NONBLOCK:
-     *   When possible, the file is opened in nonblocking mode.
-     *   Neither the open operation nor any subsequent I/O operations on
-     *   the file will cause the calling process to wait.
+     * #### \File::NONBLOCK
      *
-     * - File::BINARY:
-     *   Specifies that the stream is to be accessed in binary mode.
+     * When possible, the file is opened in nonblocking mode.
+     * Neither the open operation nor any subsequent I/O operations on
+     * the file will cause the calling process to wait.
      *
-     * - File::SHARE_DELETE:
-     *   Enables other processes to open the stream
-     *   with delete access.
+     * #### \File::BINARY
      *
-     *     Windows only.
+     * Specifies that the stream is to be accessed in binary mode.
      *
-     *     If the stream is opened for (local) delete access without File::SHARE_DELETE,
-     *     and another process attempts to open it with delete access,
-     *     the attempt fails and the stream is not opened for that process.
+     * #### \File::SHARE_DELETE
+     *
+     * Enables other processes to open the stream
+     * with delete access.
+     *
+     * Windows only.
+     *
+     * If the stream is opened for (local) delete access without File::SHARE_DELETE,
+     * and another process attempts to open it with delete access,
+     * the attempt fails and the stream is not opened for that process.
      *
      * ## Locking
      *
      * Four file constants relate to stream locking;
      * see File#flock:
      *
-     * - File::LOCK_EX:
-     *   Specifies an exclusive lock;
-     *   only one process a a time may lock the stream.
+     * ### \File::LOCK_EX
      *
-     * - File::LOCK_NB:
-     *   Specifies non-blocking locking for the stream;
-     *   may be combined with File::LOCK_EX or File::LOCK_SH.
+     * Specifies an exclusive lock;
+     * only one process a a time may lock the stream.
      *
-     * - File::LOCK_SH:
-     *   Specifies that multiple processes may lock
-     *   the stream at the same time.
+     * ### \File::LOCK_NB
      *
-     * - File::LOCK_UN:
-     *   Specifies that the stream is not to be locked.
+     * Specifies non-blocking locking for the stream;
+     * may be combined with File::LOCK_EX or File::LOCK_SH.
+     *
+     * ### \File::LOCK_SH
+     *
+     * Specifies that multiple processes may lock
+     * the stream at the same time.
+     *
+     * ### \File::LOCK_UN
+     *
+     * Specifies that the stream is not to be locked.
      *
      * ## Filename Globbing \Constants (File::FNM_*)
      *
@@ -10116,131 +10216,150 @@ Init_File(void)
      *
      * The constants are:
      *
-     * - File::FNM_CASEFOLD:
-     *   Makes patterns case insensitive
-     *   for File.fnmatch (but not Dir.glob).
+     * ### \File::FNM_CASEFOLD
      *
-     * - File::FNM_DOTMATCH:
-     *   Makes the <tt>'*'</tt> pattern
-     *   match a filename starting with `'.'`.
+     * Makes patterns case insensitive
+     * for File.fnmatch (but not Dir.glob).
      *
-     * - File::FNM_EXTGLOB:
-     *   Enables pattern `'{a,b}'`,
-     *   which matches pattern '_a_' and pattern '_b_';
-     *   behaves like
-     *   a {regexp union}[rdoc-ref:Regexp.union]
-     *   (e.g., `'(?:a|b)'`):
+     * ### \File::FNM_DOTMATCH
      *
-     *     ```
-     *     pattern = '{LEGAL,BSDL}'
-     *     Dir.glob(pattern)      # => ["LEGAL", "BSDL"]
-     *     Pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
-     *     pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
-     *     ```
+     * Makes the <tt>'*'</tt> pattern
+     * match a filename starting with `'.'`.
      *
-     * - File::FNM_NOESCAPE:
-     *   Disables `'\'` escaping.
+     * ### \File::FNM_EXTGLOB
      *
-     * - File::FNM_PATHNAME:
-     *   Specifies that patterns `'*'` and `'?'`
-     *   do not match the directory separator
-     *   (the value of constant File::SEPARATOR).
+     * Enables pattern `'{a,b}'`,
+     * which matches pattern '_a_' and pattern '_b_';
+     * behaves like
+     * a {regexp union}[rdoc-ref:Regexp.union]
+     * (e.g., `'(?:a|b)'`):
      *
-     * - File::FNM_SHORTNAME:
-     *   Allows patterns to match short names if they exist.
+     * ```
+     * pattern = '{LEGAL,BSDL}'
+     * Dir.glob(pattern)      # => ["LEGAL", "BSDL"]
+     * Pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
+     * pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
+     * ```
      *
-     *     Windows only.
+     * ### \File::FNM_NOESCAPE
      *
-     * - File::FNM_SYSCASE:
-     *   Specifies that case sensitivity
-     *   is the same as in the underlying operating system;
-     *   effective for File.fnmatch, but not Dir.glob.
+     * Disables `'\'` escaping.
+     *
+     * ### \File::FNM_PATHNAME
+     *
+     * Specifies that patterns `'*'` and `'?'`
+     * do not match the directory separator
+     * (the value of constant File::SEPARATOR).
+     *
+     * ### \File::FNM_SHORTNAME
+     *
+     * Allows patterns to match short names if they exist.
+     *
+     * Windows only.
+     *
+     * ### \File::FNM_SYSCASE
+     *
+     * Specifies that case sensitivity
+     * is the same as in the underlying operating system;
+     * effective for File.fnmatch, but not Dir.glob.
      *
      * ## Other \Constants
      *
-     * - File::NULL:
-     *   Contains the string value of the null device:
+     * ### \File::NULL
      *
-     *   - On a Unix-like OS, `'/dev/null'`.
-     *   - On Windows, `'NUL'`.
+     * Contains the string value of the null device:
+     *
+     * - On a Unix-like OS, `'/dev/null'`.
+     * - On Windows, `'NUL'`.
+     *
+     * [File::APPEND]:  #module-file-constants-fileappend
+     * [File::CREAT]:  #module-file-constants-filecreat
+     * [File::DSYNC]:   #module-file-constants-filedsync
+     * [File::EXCL]:  #module-file-constants-fileexcl
+     * [File::RDONLY]:  #module-file-constants-filerdonly
+     * [File::RDWR]:    #module-file-constants-filerdwr
+     * [File::RSYNC]:   #module-file-constants-filersync
+     * [File::SYNC]:   #module-file-constants-filesync
+     * [File::TRUNC]:   #module-file-constants-filetrunc
+     * [File::WRONLY]:  #module-file-constants-filewronly
      *
      */
     rb_mFConst = rb_define_module_under(rb_cFile, "Constants");
     rb_include_module(rb_cIO, rb_mFConst);
-    /* {File::RDONLY}[rdoc-ref:File::Constants@File-3A-3ARDONLY] */
+    /* See {File::RDONLY}[rdoc-ref:File::Constants@File::RDONLY]. */
     rb_define_const(rb_mFConst, "RDONLY", INT2FIX(O_RDONLY));
-    /* {File::WRONLY}[rdoc-ref:File::Constants@File-3A-3AWRONLY] */
+    /* See {File::WRONLY}[rdoc-ref:File::Constants@File::WRONLY]. */
     rb_define_const(rb_mFConst, "WRONLY", INT2FIX(O_WRONLY));
-    /* {File::RDWR}[rdoc-ref:File::Constants@File-3A-3ARDWR] */
+    /* See {File::RDWR}[rdoc-ref:File::Constants@File::RDWR]. */
     rb_define_const(rb_mFConst, "RDWR", INT2FIX(O_RDWR));
-    /* {File::APPEND}[rdoc-ref:File::Constants@File-3A-3AAPPEND] */
+    /* See {File::APPEND}[rdoc-ref:File::Constants@File::APPEND]. */
     rb_define_const(rb_mFConst, "APPEND", INT2FIX(O_APPEND));
-    /* {File::CREAT}[rdoc-ref:File::Constants@File-3A-3ACREAT] */
+    /* See {File::CREAT}[rdoc-ref:File::Constants@File::CREAT]. */
     rb_define_const(rb_mFConst, "CREAT", INT2FIX(O_CREAT));
-    /* {File::EXCL}[rdoc-ref:File::Constants@File-3A-3AEXCL] */
+    /* See {File::EXCL}[rdoc-ref:File::Constants@File::EXCL]. */
     rb_define_const(rb_mFConst, "EXCL", INT2FIX(O_EXCL));
 #if defined(O_NDELAY) || defined(O_NONBLOCK)
 # ifndef O_NONBLOCK
 #   define O_NONBLOCK O_NDELAY
 # endif
-    /* {File::NONBLOCK}[rdoc-ref:File::Constants@File-3A-3ANONBLOCK] */
+    /* See {File::NONBLOCK}[rdoc-ref:File::Constants@File::NONBLOCK]. */
     rb_define_const(rb_mFConst, "NONBLOCK", INT2FIX(O_NONBLOCK));
 #endif
-    /* {File::TRUNC}[rdoc-ref:File::Constants@File-3A-3ATRUNC] */
+    /* See {File::TRUNC}[rdoc-ref:File::Constants@File::TRUNC]. */
     rb_define_const(rb_mFConst, "TRUNC", INT2FIX(O_TRUNC));
 #ifdef O_NOCTTY
-    /* {File::NOCTTY}[rdoc-ref:File::Constants@File-3A-3ANOCTTY] */
+    /* See {File::NOCTTY}[rdoc-ref:File::Constants@File::NOCTTY]. */
     rb_define_const(rb_mFConst, "NOCTTY", INT2FIX(O_NOCTTY));
 #endif
 #ifndef O_BINARY
 # define  O_BINARY 0
 #endif
-    /* {File::BINARY}[rdoc-ref:File::Constants@File-3A-3ABINARY] */
+    /* See {File::BINARY}[rdoc-ref:File::Constants@File::BINARY]. */
     rb_define_const(rb_mFConst, "BINARY", INT2FIX(O_BINARY));
 #ifndef O_SHARE_DELETE
 # define O_SHARE_DELETE 0
 #endif
-    /* {File::SHARE_DELETE}[rdoc-ref:File::Constants@File-3A-3ASHARE_DELETE] */
+    /* See {File::SHARE_DELETE}[rdoc-ref:File::Constants@File::SHARE_DELETE]. */
     rb_define_const(rb_mFConst, "SHARE_DELETE", INT2FIX(O_SHARE_DELETE));
 #ifdef O_SYNC
-    /* {File::SYNC}[rdoc-ref:File::Constants@File-3A-3ASYNC-2C+File-3A-3ARSYNC-2C+and+File-3A-3ADSYNC] */
+    /* See {File::SYNC}[rdoc-ref:File::Constants@File::SYNC]. */
     rb_define_const(rb_mFConst, "SYNC", INT2FIX(O_SYNC));
 #endif
 #ifdef O_DSYNC
-    /* {File::DSYNC}[rdoc-ref:File::Constants@File-3A-3ASYNC-2C+File-3A-3ARSYNC-2C+and+File-3A-3ADSYNC] */
+    /* See {File::DSYNC}[rdoc-ref:File::Constants@File::DSYNC]. */
     rb_define_const(rb_mFConst, "DSYNC", INT2FIX(O_DSYNC));
 #endif
 #ifdef O_RSYNC
-    /* {File::RSYNC}[rdoc-ref:File::Constants@File-3A-3ASYNC-2C+File-3A-3ARSYNC-2C+and+File-3A-3ADSYNC] */
+    /* See {File::RSYNC}[rdoc-ref:File::Constants@File::RSYNC]. */
     rb_define_const(rb_mFConst, "RSYNC", INT2FIX(O_RSYNC));
 #endif
 #ifdef O_NOFOLLOW
-    /* {File::NOFOLLOW}[rdoc-ref:File::Constants@File-3A-3ANOFOLLOW] */
+    /* See {File::NOFOLLOW}[rdoc-ref:File::Constants@File::NOFOLLOW]. */
     rb_define_const(rb_mFConst, "NOFOLLOW", INT2FIX(O_NOFOLLOW)); /* FreeBSD, Linux */
 #endif
 #ifdef O_NOATIME
-    /* {File::NOATIME}[rdoc-ref:File::Constants@File-3A-3ANOATIME] */
+    /* See {File::NOATIME}[rdoc-ref:File::Constants@File::NOATIME]. */
     rb_define_const(rb_mFConst, "NOATIME", INT2FIX(O_NOATIME)); /* Linux */
 #endif
 #ifdef O_DIRECT
-    /* {File::DIRECT}[rdoc-ref:File::Constants@File-3A-3ADIRECT] */
+    /* See {File::DIRECT}[rdoc-ref:File::Constants@File::DIRECT]. */
     rb_define_const(rb_mFConst, "DIRECT", INT2FIX(O_DIRECT));
 #endif
 #ifdef O_TMPFILE
-    /* {File::TMPFILE}[rdoc-ref:File::Constants@File-3A-3ATMPFILE] */
+    /* See {File::TMPFILE}[rdoc-ref:File::Constants@File::TMPFILE]. */
     rb_define_const(rb_mFConst, "TMPFILE", INT2FIX(O_TMPFILE));
 #endif
 
-    /* {File::LOCK_SH}[rdoc-ref:File::Constants@File-3A-3ALOCK_SH] */
+    /* See {File::LOCK_SH}[rdoc-ref:File::Constants@File::LOCK_SH]. */
     rb_define_const(rb_mFConst, "LOCK_SH", INT2FIX(LOCK_SH));
-    /* {File::LOCK_EX}[rdoc-ref:File::Constants@File-3A-3ALOCK_EX] */
+    /* See {File::LOCK_EX}[rdoc-ref:File::Constants@File::LOCK_EX]. */
     rb_define_const(rb_mFConst, "LOCK_EX", INT2FIX(LOCK_EX));
-    /* {File::LOCK_UN}[rdoc-ref:File::Constants@File-3A-3ALOCK_UN] */
+    /* See {File::LOCK_UN}[rdoc-ref:File::Constants@File::LOCK_UN]. */
     rb_define_const(rb_mFConst, "LOCK_UN", INT2FIX(LOCK_UN));
-    /* {File::LOCK_NB}[rdoc-ref:File::Constants@File-3A-3ALOCK_NB] */
+    /* See {File::LOCK_NB}[rdoc-ref:File::Constants@File::LOCK_NB]. */
     rb_define_const(rb_mFConst, "LOCK_NB", INT2FIX(LOCK_NB));
 
-    /* {File::NULL}[rdoc-ref:File::Constants@File-3A-3ANULL] */
+    /* See {File::NULL}[rdoc-ref:File::Constants@File::NULL]. */
     rb_define_const(rb_mFConst, "NULL", rb_fstring_cstr(ruby_null_device));
 
     rb_define_global_function("test", rb_f_test, -1);

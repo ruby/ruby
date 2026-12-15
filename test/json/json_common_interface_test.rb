@@ -292,6 +292,31 @@ class JSONCommonInterfaceTest < Test::Unit::TestCase
     assert_equal JSON.dump(big_object), io.string
   end
 
+  def test_dump_in_gzip_writer
+    compressed = StringIO.new("".b)
+    writer = Zlib::GzipWriter.new(compressed)
+    assert_same writer, JSON.dump(@hash, writer)
+    writer.finish
+    assert_equal JSON.dump(@hash), Zlib.gunzip(compressed.string)
+  end
+
+  def test_dump_to_writer_without_flush
+    writer = Struct.new(:to_io) do
+      def write(string)
+        to_io.write(string.upcase)
+      end
+    end.new(StringIO.new)
+    assert_same writer, JSON.dump("hello", writer)
+    assert_equal '"HELLO"', writer.to_io.string
+  end
+
+  def test_dump_in_convertible_io
+    io = StringIO.new
+    wrapper = Struct.new(:to_io).new(io)
+    assert_same io, JSON.dump([1], wrapper)
+    assert_equal "[1]", io.string
+  end
+
   def test_JSON
     assert_equal @json, JSON(@hash)
     assert_equal @json, JSON(@hash_with_method_missing)

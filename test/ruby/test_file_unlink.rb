@@ -95,13 +95,20 @@ class TestFileUnlinkRecursive < Test::Unit::TestCase
   end
 
   def test_keyword_hash
-    options = {recursive: true}.freeze
-    assert_equal(0, File.unlink(**options))
-    assert_equal({recursive: true}, options)
+    [{recursive: true},
+     {recursive: true, one_file_system: false},
+     {recursive: true, one_file_system: true},
+    ].each do |keywords|
+      options = keywords.dup.freeze
+      assert_equal(0, File.unlink(**keywords))
+      assert_equal(keywords, options)
+    end
+
     [{unknown: true}, {recursive: true, unknown: true}].each do |keywords|
       keywords.freeze
-      error = assert_raise(ArgumentError) {File.unlink(**keywords)}
-      assert_equal('unknown keyword: :unknown', error.message)
+      assert_raise_with_message(ArgumentError, 'unknown keyword: :unknown') {
+        File.unlink(**keywords)
+      }
       assert_equal(true, keywords[:unknown])
     end
   end

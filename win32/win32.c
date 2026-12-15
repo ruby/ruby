@@ -1952,8 +1952,6 @@ open_special(const WCHAR *path, DWORD access, DWORD flags)
 #define BitOfIsRep(n) ((n) * 2 + 1)
 #define DIRENT_PER_CHAR (CHAR_BIT / 2)
 
-static const WCHAR namespace_prefix[] = {L'\\', L'\\', L'?', L'\\'};
-
 /* License: Ruby's */
 /* returns 0 on failure, otherwise stores tha path in `*pathptr` and
  * returns the length of that path.  The path must be freed. */
@@ -4170,23 +4168,75 @@ socketpair_unix_path(struct sockaddr_un *sock_un, WCHAR *wpath, const int maxpat
 }
 #endif
 
+typedef union {
+    struct sockaddr addr;
+    struct sockaddr_in in;
+#ifdef INET6
+    struct sockaddr_in6 in6;
+#endif
+#ifdef HAVE_AFUNIX_H
+    struct sockaddr_un un;
+#endif
+    struct sockaddr_storage storage;
+} sockaddr_any;
+
+static BOOL
+sockaddr_eql(int af, const sockaddr_any *sock1, int len1, const sockaddr_any *sock2, int len2)
+{
+    if (af != sock1->storage.ss_family) return FALSE;
+    if (af != sock2->storage.ss_family) return FALSE;
+
+    switch (af) {
+      case AF_INET: {
+        const struct sockaddr_in *s1 = &sock1->in;
+        const struct sockaddr_in *s2 = &sock2->in;
+        if (len1 < (int)sizeof(*s1)) return FALSE;
+        if (len2 < (int)sizeof(*s2)) return FALSE;
+        if (s1->sin_port != s2->sin_port) return FALSE;
+        if (s1->sin_addr.s_addr != s2->sin_addr.s_addr) return FALSE;
+        break;
+      }
+#ifdef INET6
+      case AF_INET6: {
+        const struct sockaddr_in6 *s1 = &sock1->in6;
+        const struct sockaddr_in6 *s2 = &sock2->in6;
+        if (len1 < (int)sizeof(*s1)) return FALSE;
+        if (len2 < (int)sizeof(*s2)) return FALSE;
+        if (s1->sin6_port != s2->sin6_port) return FALSE;
+        if (memcmp(&s1->sin6_addr, &s2->sin6_addr, sizeof(s1->sin6_addr))) return FALSE;
+        break;
+      }
+#endif
+#ifdef HAVE_AFUNIX_H
+      case AF_UNIX: {
+        const struct sockaddr_un *s1 = &sock1->un;
+        const struct sockaddr_un *s2 = &sock2->un;
+        if (len1 < (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
+        if (len2 < (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
+        if (strcmp(s1->sun_path, s2->sun_path) != 0) return FALSE;
+        break;
+      }
+#endif
+      default:
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /* License: Ruby's */
 static int
 socketpair_internal(int af, int type, int protocol, SOCKET *sv)
 {
-    SOCKET svr = INVALID_SOCKET, r = INVALID_SOCKET, w = INVALID_SOCKET;
-    struct sockaddr_in sock_in4;
+    static const int max_retries = 16;
 
-#ifdef INET6
-    struct sockaddr_in6 sock_in6;
-#endif
+    SOCKET svr = INVALID_SOCKET, r = INVALID_SOCKET, w = INVALID_SOCKET;
+    sockaddr_any sock = {{0}};
 
 #ifdef HAVE_AFUNIX_H
-    struct sockaddr_un sock_un = {0, {0}};
-    WCHAR wpath[sizeof(sock_un.sun_path)/sizeof(*sock_un.sun_path)] = L"";
+    WCHAR wpath[numberof(sock.un.sun_path)] = L"";
 #endif
 
-    struct sockaddr *addr;
+    struct sockaddr *const addr = &sock.addr;
     int ret = -1;
     int len;
 
@@ -4195,25 +4245,21 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
 #if defined PF_INET && PF_INET != AF_INET
       case PF_INET:
 #endif
-        sock_in4.sin_family = AF_INET;
-        sock_in4.sin_port = 0;
-        sock_in4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr = (struct sockaddr *)&sock_in4;
-        len = sizeof(sock_in4);
+        sock.in.sin_family = AF_INET;
+        sock.in.sin_port = 0;
+        sock.in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        len = sizeof(sock.in);
         break;
 #ifdef INET6
       case AF_INET6:
-        memset(&sock_in6, 0, sizeof(sock_in6));
-        sock_in6.sin6_family = AF_INET6;
-        sock_in6.sin6_addr = IN6ADDR_LOOPBACK_INIT;
-        addr = (struct sockaddr *)&sock_in6;
-        len = sizeof(sock_in6);
+        sock.in6.sin6_family = AF_INET6;
+        sock.in6.sin6_addr = IN6ADDR_LOOPBACK_INIT;
+        len = sizeof(sock.in6);
         break;
 #endif
 #ifdef HAVE_AFUNIX_H
       case AF_UNIX:
-        addr = (struct sockaddr *)&sock_un;
-        len = socketpair_unix_path(&sock_un, wpath, numberof(wpath));
+        len = socketpair_unix_path(&sock.un, wpath, numberof(wpath));
         if (!len) return -1;
         break;
 #endif
@@ -4229,6 +4275,9 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
     sv[0] = (SOCKET)INVALID_HANDLE_VALUE;
     sv[1] = (SOCKET)INVALID_HANDLE_VALUE;
     RUBY_CRITICAL {
+        sockaddr_any w_sock;
+        int w_len, err = 0;
+
         do {
             svr = open_ifs_socket(af, type, protocol);
             if (svr == INVALID_SOCKET)
@@ -4245,30 +4294,49 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
                 break;
             if (connect(w, addr, len) < 0)
                 break;
-
-            r = accept(svr, addr, &len);
-            if (r == INVALID_SOCKET)
+            w_len = sizeof(w_sock);
+            if (getsockname(w, &w_sock.addr, &w_len))
                 break;
-            SetHandleInformation((HANDLE)r, HANDLE_FLAG_INHERIT, 0);
 
             ret = 0;
         } while (0);
 
+        if (ret == 0) {
+            for (int retry = max_retries;;) {
+                sockaddr_any r_sock;
+                int r_len = sizeof(r_sock);
+                if ((r = accept(svr, &r_sock.addr, &r_len)) == INVALID_SOCKET) {
+                    ret = -1;
+                    break;
+                }
+                if (sockaddr_eql(af, &r_sock, r_len, &w_sock, w_len)) {
+                    break;
+                }
+                closesocket(r);
+                if (!--retry) {
+                    ret = -1;
+                    err = EAGAIN;
+                    break;
+                }
+            }
+        }
+
         if (ret < 0) {
-            errno = map_errno(WSAGetLastError());
+            errno = err ? err : map_errno(WSAGetLastError());
             if (r != INVALID_SOCKET)
                 closesocket(r);
             if (w != INVALID_SOCKET)
                 closesocket(w);
         }
         else {
+            SetHandleInformation((HANDLE)r, HANDLE_FLAG_INHERIT, 0);
             sv[0] = r;
             sv[1] = w;
         }
         if (svr != INVALID_SOCKET)
             closesocket(svr);
 #ifdef HAVE_AFUNIX_H
-        if (sock_un.sun_family == AF_UNIX)
+        if (sock.un.sun_family == AF_UNIX)
             DeleteFileW(wpath);
 #endif
     }
@@ -5809,6 +5877,7 @@ stati128_handle(HANDLE h, struct stati128 *st)
         st->st_mtime = filetime_split_ns(&info.ftLastWriteTime, &st->st_mtimensec);
         st->st_ctime = filetime_split_ns(&info.ftCreationTime, &st->st_ctimensec);
         st->st_nlink = info.nNumberOfLinks;
+        st->st_dev = st->st_rdev = info.dwVolumeSerialNumber;
         attr = info.dwFileAttributes;
         if (get_ino(h, &fii)) {
             st->st_ino = *((unsigned __int64 *)&fii.FileId);
@@ -5917,14 +5986,18 @@ stat_by_find(const WCHAR *path, struct stati128 *st)
 }
 
 /* License: Ruby's */
-static int
-path_drive(const WCHAR *path)
+/* For stat_by_find, which has no handle to ask.  32 bits, unlike
+ * path_drive_serial, and does not need GetFileInformationByName. */
+static DWORD
+path_volume_serial(const WCHAR *path)
 {
-    if (path[0] && path[1] == L':') {
-        if (iswalpha(path[0])) return towupper(path[0]) - L'A';
-        return (int)path[0];
-    }
-    return _getdrive() - 1;
+    WCHAR root[PATH_MAX];
+    DWORD serial;
+
+    if (!GetVolumePathNameW(path, root, numberof(root)) ||
+        !GetVolumeInformationW(root, NULL, 0, &serial, NULL, NULL, NULL, 0))
+        return 0;
+    return serial;
 }
 
 #if !defined(NTDDI_WIN11_ZN) || NTDDI_VERSION < NTDDI_WIN11_ZN
@@ -6046,7 +6119,9 @@ stat_by_name(const WCHAR *path, struct stati128 *st)
     st->st_ctime = large_integer_to_unixtime(&info.CreationTime, &st->st_ctimensec);
     st->st_nlink = info.NumberOfLinks;
     st->st_mode = fileattr_to_unixmode(info.FileAttributes, path, 0);
-    st->st_dev = st->st_rdev = path_drive(path);
+    /* The low 32 bits are the dwVolumeSerialNumber that
+     * GetFileInformationByHandle and GetVolumeInformation report. */
+    st->st_dev = st->st_rdev = info.VolumeSerialNumber.LowPart;
     return 0;
 }
 
@@ -6056,7 +6131,6 @@ winnt_stat(const WCHAR *path, struct stati128 *st, BOOL lstat)
 {
     DWORD flags = lstat ? FILE_FLAG_OPEN_REPARSE_POINT : 0;
     HANDLE f;
-    WCHAR *finalname = 0;
     int open_error;
 
     memset(st, 0, sizeof(*st));
@@ -6118,14 +6192,8 @@ winnt_stat(const WCHAR *path, struct stati128 *st, BOOL lstat)
                 }
             }
         }
-        const DWORD len = get_handle_pathname(f, &finalname, 0);
         CloseHandle(f);
         st->st_mode = fileattr_to_unixmode(attr, path, mode);
-        if (len) {
-            path = finalname;
-            if (wcsncmp(path, namespace_prefix, numberof(namespace_prefix)) == 0)
-                path += numberof(namespace_prefix);
-        }
     }
     else {
         switch (open_error) {
@@ -6139,10 +6207,8 @@ winnt_stat(const WCHAR *path, struct stati128 *st, BOOL lstat)
         }
 
         if (stat_by_find(path, st)) return -1;
+        st->st_dev = st->st_rdev = path_volume_serial(path);
     }
-
-    st->st_dev = st->st_rdev = path_drive(path);
-    if (finalname) free(finalname);
 
     return 0;
 }
@@ -8199,6 +8265,7 @@ struct wunlink_tree_child {
 
 struct wunlink_tree {
     HANDLE handle;
+    HANDLE delete_handle;
     WCHAR *path;
     struct wunlink_tree *parent;
     struct wunlink_tree_child *children;
@@ -8206,7 +8273,9 @@ struct wunlink_tree {
     BYTE *buffer;
     DWORD offset;
     DWORD attributes;
+    DWORD delete_attributes;
     BY_HANDLE_FILE_INFORMATION info;
+    BY_HANDLE_FILE_INFORMATION delete_info;
     BOOL eof;
     BOOL remove;
 };
@@ -8216,7 +8285,7 @@ struct wunlink_tree {
 /* Keep each path component open without read, write or delete sharing. */
 static int
 wunlink_tree_enter(WCHAR *path, BOOL remove, const BY_HANDLE_FILE_INFORMATION *expected,
-                   struct wunlink_tree **stack)
+                   BOOL multi_fs, struct wunlink_tree **stack)
 {
     DWORD attributes = GetFileAttributesW(path);
     if (attributes == INVALID_FILE_ATTRIBUTES) {
@@ -8259,15 +8328,57 @@ wunlink_tree_enter(WCHAR *path, BOOL remove, const BY_HANDLE_FILE_INFORMATION *e
         e = ENOTDIR;
         goto close_handle;
     }
+    HANDLE delete_handle = NULL;
+    DWORD delete_attributes = attributes;
+    BY_HANDLE_FILE_INFORMATION delete_info = info;
+    if (multi_fs && remove &&
+        (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ==
+            (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+        FILE_ATTRIBUTE_TAG_INFO tag_info;
+        if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag_info, sizeof(tag_info))) {
+            e = map_errno(GetLastError());
+            goto close_handle;
+        }
+        if (tag_info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) {
+            HANDLE target = CreateFileW(path, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY, 0, NULL, OPEN_EXISTING,
+                                        FILE_FLAG_BACKUP_SEMANTICS, NULL);
+            if (target == INVALID_HANDLE_VALUE) {
+                e = map_errno(GetLastError());
+                goto close_handle;
+            }
+            BY_HANDLE_FILE_INFORMATION target_info;
+            if (!GetFileInformationByHandle(target, &target_info)) {
+                e = map_errno(GetLastError());
+                CloseHandle(target);
+                goto close_handle;
+            }
+            if (!(target_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                (target_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                e = ENOTDIR;
+                CloseHandle(target);
+                goto close_handle;
+            }
+            delete_handle = handle;
+            delete_attributes = attributes;
+            delete_info = info;
+            handle = target;
+            info = target_info;
+            attributes = target_info.dwFileAttributes;
+        }
+    }
     struct wunlink_tree *entry = calloc(1, sizeof(*entry));
     if (!entry) {
         e = ENOMEM;
+        if (delete_handle) CloseHandle(delete_handle);
         goto close_handle;
     }
     entry->handle = handle;
+    entry->delete_handle = delete_handle;
     entry->path = path;
     entry->attributes = attributes;
+    entry->delete_attributes = delete_attributes;
     entry->info = info;
+    entry->delete_info = delete_info;
     entry->remove = remove;
     entry->parent = *stack;
     entry->children_tail = &entry->children;
@@ -8284,18 +8395,20 @@ static BOOL
 wunlink_tree_delete(struct wunlink_tree *entry)
 {
     FILE_BASIC_INFO basic = {0};
-    BOOL readonly = (entry->attributes & FILE_ATTRIBUTE_READONLY) != 0;
+    HANDLE handle = entry->delete_handle ? entry->delete_handle : entry->handle;
+    DWORD attributes = entry->delete_handle ? entry->delete_attributes : entry->attributes;
+    BOOL readonly = (attributes & FILE_ATTRIBUTE_READONLY) != 0;
     if (readonly) {
-        basic.FileAttributes = entry->attributes & ~FILE_ATTRIBUTE_READONLY;
+        basic.FileAttributes = attributes & ~FILE_ATTRIBUTE_READONLY;
         if (!basic.FileAttributes) basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
-        if (!SetFileInformationByHandle(entry->handle, FileBasicInfo, &basic, sizeof(basic))) return FALSE;
+        if (!SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic))) return FALSE;
     }
     FILE_DISPOSITION_INFO disposition = {TRUE};
-    if (SetFileInformationByHandle(entry->handle, FileDispositionInfo, &disposition, sizeof(disposition))) return TRUE;
+    if (SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition))) return TRUE;
     DWORD error = GetLastError();
     if (readonly) {
-        basic.FileAttributes = entry->attributes;
-        SetFileInformationByHandle(entry->handle, FileBasicInfo, &basic, sizeof(basic));
+        basic.FileAttributes = attributes;
+        SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic));
     }
     SetLastError(error);
     return FALSE;
@@ -8327,7 +8440,7 @@ wunlink_tree_root(WCHAR *path)
 }
 
 int
-rb_w32_uunlink_recursive(const char *path)
+rb_w32_uunlink_recursive(const char *path, bool multi_fs)
 {
     size_t len = strlen(path);
     const char *end = path + len;
@@ -8386,7 +8499,7 @@ rb_w32_uunlink_recursive(const char *path)
         }
         memcpy(part, full, n * sizeof(WCHAR));
         part[n] = L'\0';
-        ret = wunlink_tree_enter(part, !*p, NULL, &stack);
+        ret = wunlink_tree_enter(part, !*p, NULL, multi_fs, &stack);
         if (ret < 0) {
             if (ret == -1) e = errno;
             free(part);
@@ -8433,7 +8546,7 @@ rb_w32_uunlink_recursive(const char *path)
                 childpath[plen] = L'\\';
                 memcpy(childpath + plen + 1, child->FileName, child->FileNameLength);
                 childpath[plen + n + 1] = L'\0';
-                ret = wunlink_tree_enter(childpath, TRUE, NULL, &stack);
+                ret = wunlink_tree_enter(childpath, TRUE, NULL, multi_fs, &stack);
                 if (ret < 0) {
                     if (ret == -1) e = errno;
                     free(childpath);
@@ -8449,6 +8562,7 @@ rb_w32_uunlink_recursive(const char *path)
                     }
                     stack = child_entry->parent;
                     if (!CloseHandle(child_entry->handle)) e = map_errno(GetLastError());
+                    if (child_entry->delete_handle && !CloseHandle(child_entry->delete_handle)) e = map_errno(GetLastError());
                     free(child_entry->buffer);
                     free(child_entry->path);
                     free(child_entry);
@@ -8458,6 +8572,7 @@ rb_w32_uunlink_recursive(const char *path)
                 if (wunlink_tree_delete(child_entry)) {
                     stack = child_entry->parent;
                     if (!CloseHandle(child_entry->handle)) e = map_errno(GetLastError());
+                    if (child_entry->delete_handle && !CloseHandle(child_entry->delete_handle)) e = map_errno(GetLastError());
                     free(child_entry->buffer);
                     free(child_entry->path);
                     free(child_entry);
@@ -8476,7 +8591,7 @@ rb_w32_uunlink_recursive(const char *path)
                 }
                 queued->next = NULL;
                 queued->path = child_entry->path;
-                queued->info = child_entry->info;
+                queued->info = child_entry->delete_handle ? child_entry->delete_info : child_entry->info;
                 *entry->children_tail = queued;
                 entry->children_tail = &queued->next;
                 size_t child_bytes = (wcslen(queued->path) + 1) * sizeof(WCHAR) + sizeof(*queued) + 24;
@@ -8492,7 +8607,7 @@ rb_w32_uunlink_recursive(const char *path)
                 entry->children = queued->next;
                 if (!entry->children) entry->children_tail = &entry->children;
                 WCHAR *childpath = queued->path;
-                ret = wunlink_tree_enter(childpath, TRUE, &queued->info, &stack);
+                ret = wunlink_tree_enter(childpath, TRUE, &queued->info, multi_fs, &stack);
                 if (ret < 0) {
                     if (ret == -1) e = errno;
                     free(childpath);
@@ -8512,6 +8627,7 @@ rb_w32_uunlink_recursive(const char *path)
         }
         stack = entry->parent;
         if (!CloseHandle(entry->handle)) e = map_errno(GetLastError());
+        if (entry->delete_handle && !CloseHandle(entry->delete_handle)) e = map_errno(GetLastError());
         free(entry->buffer);
         free(entry->path);
         free(entry);
@@ -8523,6 +8639,7 @@ rb_w32_uunlink_recursive(const char *path)
         struct wunlink_tree *entry = stack;
         stack = entry->parent;
         CloseHandle(entry->handle);
+        if (entry->delete_handle) CloseHandle(entry->delete_handle);
         free(entry->buffer);
         free(entry->path);
         while (entry->children) {

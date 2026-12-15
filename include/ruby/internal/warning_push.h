@@ -119,6 +119,5 @@
 # define RBIMPL_WARNING_ERROR(flag)   /* void */
 # define RBIMPL_WARNING_IGNORED(flag) /* void */
 #endif /* _MSC_VER */
-/** @endcond */
 
 #endif /* RBIMPL_WARNING_PUSH_H */

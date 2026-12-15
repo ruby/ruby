@@ -623,6 +623,90 @@ ERROR:  Possible alternatives: non_existent_with_hint
     assert_equal "\ta-1.0 requires RubyGems version < 0. The current RubyGems version is #{Gem.rubygems_version}. Try 'gem update --system' to update RubyGems itself.", errs.shift
   end
 
+  def test_execute_required_ruby_version_fallback
+    util_setup_fallback_repo {|s| s.required_ruby_version = "= 1.4.6" }
+
+    @cmd.options[:args] = %w[a]
+
+    use_ui @ui do
+      assert_raise Gem::MockGemUi::SystemExitException, @ui.error do
+        @cmd.execute
+      end
+    end
+
+    assert_equal %w[a-1], @cmd.installed_specs.map(&:full_name)
+    assert_match "a-2 requires Ruby version = 1.4.6. The current ruby version is #{Gem.ruby_version}. Installing a-1 instead.\n", @ui.output
+  end
+
+  def test_execute_required_rubygems_version_fallback
+    util_setup_fallback_repo {|s| s.required_rubygems_version = "< 0" }
+
+    @cmd.options[:args] = %w[a]
+
+    use_ui @ui do
+      assert_raise Gem::MockGemUi::SystemExitException, @ui.error do
+        @cmd.execute
+      end
+    end
+
+    assert_equal %w[a-1], @cmd.installed_specs.map(&:full_name)
+    assert_match "a-2 requires RubyGems version < 0. The current RubyGems version is #{Gem.rubygems_version}. Try 'gem update --system' to update RubyGems itself. Installing a-1 instead.\n", @ui.output
+  end
+
+  def test_execute_required_ruby_version_fallback_explicit_version
+    util_setup_fallback_repo {|s| s.required_ruby_version = "= 1.4.6" }
+
+    @cmd.options[:args] = %w[a]
+    @cmd.options[:version] = Gem::Requirement.new("= 1")
+
+    use_ui @ui do
+      assert_raise Gem::MockGemUi::SystemExitException, @ui.error do
+        @cmd.execute
+      end
+    end
+
+    assert_equal %w[a-1], @cmd.installed_specs.map(&:full_name)
+    refute_match "instead", @ui.output
+  end
+
+  def test_execute_required_ruby_version_fallback_force
+    util_setup_fallback_repo {|s| s.required_ruby_version = "= 1.4.6" }
+
+    @cmd.options[:args] = %w[a]
+    @cmd.options[:force] = true
+
+    use_ui @ui do
+      assert_raise Gem::MockGemUi::SystemExitException, @ui.error do
+        @cmd.execute
+      end
+    end
+
+    assert_equal %w[a-2], @cmd.installed_specs.map(&:full_name)
+    refute_match "instead", @ui.output
+  end
+
+  def test_execute_newest_version_without_fallback
+    util_setup_fallback_repo
+
+    @cmd.options[:args] = %w[a]
+
+    use_ui @ui do
+      assert_raise Gem::MockGemUi::SystemExitException, @ui.error do
+        @cmd.execute
+      end
+    end
+
+    assert_equal %w[a-2], @cmd.installed_specs.map(&:full_name)
+    refute_match "instead", @ui.output
+  end
+
+  def util_setup_fallback_repo(&block)
+    spec_fetcher do |fetcher|
+      fetcher.download "a", 1
+      fetcher.download "a", 2, &block
+    end
+  end
+
   def test_execute_rdoc
     specs = spec_fetcher do |fetcher|
       fetcher.gem "a", 2
@@ -717,6 +801,80 @@ ERROR:  Possible alternatives: non_existent_with_hint
     end
 
     @cmd.options[:args] = %w[a]
+
+    use_ui @ui do
+      assert_raise Gem::MockGemUi::SystemExitException, @ui.error do
+        @cmd.execute
+      end
+    end
+
+    assert_equal %w[a-2], @cmd.installed_specs.map(&:full_name)
+
+    assert_match "1 gem installed", @ui.output
+  end
+
+  def test_execute_remote_signed_gem
+    pend "openssl is missing" unless Gem::HAVE_OPENSSL && !Gem.java_platform?
+
+    util_test_execute_remote_signed_gem(
+      RSA3072_PRIVATE_KEY_FILE, RSA3072_PUBLIC_CERT_FILE, RSA3072_PUBLIC_CERT
+    )
+  end
+
+  def test_execute_remote_signed_gem_ml_dsa_65
+    pend "openssl is missing" unless Gem::HAVE_OPENSSL && !Gem.java_platform?
+
+    omit_unless_support_ml_dsa_key_load
+
+    util_test_execute_remote_signed_gem(
+      ML_DSA_65_PRIVATE_KEY_FILE, ML_DSA_65_PUBLIC_CERT_FILE,
+      ML_DSA_65_PUBLIC_CERT
+    )
+  end
+
+  def test_execute_remote_signed_gem_ml_dsa_65_without_ml_dsa_support
+    pend "openssl is missing" unless Gem::HAVE_OPENSSL
+
+    omit_if_support_ml_dsa_key_load
+
+    Gem::Security::SigningPolicy.stub(:verify, true) do
+      spec_fetcher do |fetcher|
+        fetcher.gem "a", 2 do |s|
+          s.signing_key = PRIVATE_KEY
+          s.cert_chain = [ML_DSA_65_PUBLIC_CERT_FILE]
+        end
+      end
+    end
+
+    @cmd.options[:args] = %w[a]
+    @cmd.options[:security_policy] = Gem::Security::HighSecurity
+
+    use_ui @ui do
+      e = assert_raise Gem::Security::Exception do
+        @cmd.execute
+      end
+
+      assert_match(
+        /^certificate verification failed: .+ ML-DSA requires OpenSSL >= 3\.5/,
+        e.message
+      )
+    end
+
+    assert_empty @cmd.installed_specs
+  end
+
+  def util_test_execute_remote_signed_gem(key_file, cert_file, cert)
+    spec_fetcher do |fetcher|
+      fetcher.gem "a", 2 do |s|
+        s.signing_key = key_file
+        s.cert_chain = [cert_file]
+      end
+    end
+
+    Gem::Security.trust_dir.trust_cert cert
+
+    @cmd.options[:args] = %w[a]
+    @cmd.options[:security_policy] = Gem::Security::HighSecurity
 
     use_ui @ui do
       assert_raise Gem::MockGemUi::SystemExitException, @ui.error do
@@ -1008,6 +1166,47 @@ ERROR:  Possible alternatives: non_existent_with_hint
     assert_equal %w[a-2 b-2], @cmd.installed_specs.map(&:full_name)
 
     assert_match "2 gems installed", @ui.output
+  end
+
+  def test_execute_two_gems_reuses_remote_metadata
+    specs = spec_fetcher do |fetcher|
+      fetcher.download "a", 1, "shared" => ">= 0"
+      fetcher.download "b", 1, "shared" => ">= 0"
+      fetcher.download "shared", 1
+    end
+    util_setup_compact_index(*specs.values)
+
+    @cmd.options[:args] = %w[a b]
+    use_ui @ui do
+      assert_raise Gem::MockGemUi::SystemExitException do
+        @cmd.execute
+      end
+    end
+
+    assert_equal %w[a-1 b-1 shared-1], @cmd.installed_specs.map(&:full_name).sort
+    assert_equal 1, @fetcher.paths.count("#{@gem_repo}versions")
+    assert_equal 1, @fetcher.paths.count("#{@gem_repo}info/shared")
+  end
+
+  def test_execute_retries_failed_metadata_for_the_next_gem
+    specs = spec_fetcher do |fetcher|
+      fetcher.download "a", 1, "b" => ">= 0"
+      fetcher.download "b", 1
+    end
+    util_setup_compact_index(*specs.values)
+    path = "#{@gem_repo}info/b"
+    @fetcher.data[path] = [proc { raise Gem::RemoteFetcher::FetchError.new("unavailable", path) }, @fetcher.data[path]]
+
+    @cmd.options[:args] = %w[a b]
+    use_ui @ui do
+      error = assert_raise Gem::MockGemUi::TermError do
+        @cmd.execute
+      end
+      assert_equal 2, error.exit_code
+    end
+
+    assert_equal %w[b-1], @cmd.installed_specs.map(&:full_name)
+    assert_equal 2, @fetcher.paths.count(path)
   end
 
   def test_execute_two_version
@@ -1368,6 +1567,30 @@ ERROR:  Possible alternatives: non_existent_with_hint
     assert_equal %w[a-2], @cmd.installed_specs.map(&:full_name)
 
     assert_match "Installing a (2)", @ui.output
+  end
+
+  def test_execute_installs_from_a_gemdeps_with_git_source
+    spec_fetcher do |fetcher|
+      fetcher.download "a", 2
+    end
+
+    File.open @gemdeps, "w" do |f|
+      f << "gem 'a', github: 'example/a'"
+    end
+
+    @cmd.options[:gemdeps] = @gemdeps
+
+    use_ui @ui do
+      e = assert_raise Gem::OperationNotSupportedError do
+        @cmd.execute
+      end
+
+      assert_match "uses git sources for a,", e.message
+      assert_match "Use `bundle install` instead.", e.message
+    end
+
+    assert_path_not_exist File.join(@gemhome, "specifications", "a-2.gemspec")
+    assert_path_not_exist "#{@gemdeps}.lock"
   end
 
   def test_execute_installs_from_a_gemdeps_with_prerelease

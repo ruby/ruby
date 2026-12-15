@@ -108,13 +108,15 @@ module Ruby::Prism
         commands << ["<%= pointer %><%= field.name %>:\n", indent]
         commands << [<%= field.name %>, "#{indent}<%= preadd %>"]
       end
-      <%- when Ruby::Prism::Template::ConstantField, Ruby::Prism::Template::ConstantListField, Ruby::Prism::Template::StringField, Ruby::Prism::Template::UInt8Field, Ruby::Prism::Template::UInt32Field, Ruby::Prism::Template::IntegerField, Ruby::Prism::Template::DoubleField -%>
+      <%- when Ruby::Prism::Template::ConstantField, Ruby::Prism::Template::ConstantListField, Ruby::Prism::Template::StringField -%>
+      commands << ["<%= pointer %><%= field.name %>: #{inspect_value(node.<%= field.name %>)}\n", indent]
+      <%- when Ruby::Prism::Template::UInt8Field, Ruby::Prism::Template::UInt32Field, Ruby::Prism::Template::IntegerField, Ruby::Prism::Template::DoubleField -%>
       commands << ["<%= pointer %><%= field.name %>: #{node.<%= field.name %>.inspect}\n", indent]
       <%- when Ruby::Prism::Template::OptionalConstantField -%>
       if (<%= field.name %> = node.<%= field.name %>).nil?
         commands << ["<%= pointer %><%= field.name %>: ∅\n", indent]
       else
-        commands << ["<%= pointer %><%= field.name %>: #{<%= field.name %>.inspect}\n", indent]
+        commands << ["<%= pointer %><%= field.name %>: #{inspect_value(<%= field.name %>)}\n", indent]
       end
       <%- when Ruby::Prism::Template::LocationField, Ruby::Prism::Template::OptionalLocationField -%>
       commands << ["<%= pointer %><%= field.name %>: #{inspect_location(node.<%= field.name %>)}\n", indent]
@@ -124,6 +126,23 @@ module Ruby::Prism
     <%- end -%>
 
     private
+
+    # Ruby can inspect values in the default external or internal encoding.
+    # Convert them to UTF-8 so they can be embedded in the tree.
+    #
+    #: (Object value) -> String
+    def inspect_value(value) # :nodoc:
+      inspected = value.inspect
+      return inspected if inspected.encoding == Encoding::UTF_8 || inspected.ascii_only?
+
+      escape = ->(char) { char.bytes.map { |byte| "\\x%02X" % byte }.join }
+      begin
+        inspected.encode(Encoding::UTF_8, fallback: escape)
+      rescue Encoding::ConverterNotFoundError
+        # Ruby has no UTF-8 converter for some source encodings, such as EUC-TW.
+        inspected.gsub(/[^[:ascii:]]/, &escape)
+      end
+    end
 
     # Compose a header for the given node.
     #
@@ -138,7 +157,7 @@ module Ruby::Prism
     #: (Location? location) -> String
     def inspect_location(location) # :nodoc:
       if location
-        "(#{location.start_line},#{location.start_column})-(#{location.end_line},#{location.end_column}) = #{location.slice.inspect}"
+        "(#{location.start_line},#{location.start_column})-(#{location.end_line},#{location.end_column}) = #{inspect_value(location.slice)}"
       else
         "∅"
       end

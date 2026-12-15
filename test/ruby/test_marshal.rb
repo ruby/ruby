@@ -556,6 +556,21 @@ class TestMarshal < Test::Unit::TestCase
     assert_raise(ArgumentError){Marshal.load("\x04\bU:\rRational[\bi\x00i\x00i\x00")}
   end
 
+  module ModuleForCompatSingleton; end
+
+  def test_marshal_compat_with_singleton_class
+    [Set[1], 1..2].each do |obj|
+      expected = Marshal.dump(obj)
+      obj.singleton_class
+      assert_equal(expected, Marshal.dump(obj), obj.class.name)
+    end
+
+    set = Set[1].extend(ModuleForCompatSingleton)
+    loaded = Marshal.load(Marshal.dump(set))
+    assert_equal(Set[1], loaded)
+    assert_kind_of(ModuleForCompatSingleton, loaded)
+  end
+
   def test_marshal_flonum_reference
     bug7348 = '[ruby-core:49323]'
     e = []
@@ -1076,6 +1091,53 @@ class TestMarshal < Test::Unit::TestCase
 
   def test_hash_default_compared_by_identity
     _test_hash_compared_by_identity(Hash.new(true))
+  end
+
+  def test_dump_object_destruction_array
+    obj = Array.new(5000) {|i| "v#{i}" * 20}
+    writer = DestructingWriter.new(obj)
+    assert_raise(RuntimeError) {Marshal.dump(obj, writer)}
+  end
+
+  def test_dump_object_destruction_hash
+    obj = {}
+    5000.times { |i| obj[i] = "v#{i}" * 20 }
+    writer = DestructingWriter.new(obj)
+    assert_raise(RuntimeError) {Marshal.dump(obj, writer)}
+  end
+
+  def test_dump_instance_variable_removed_during_dump
+    obj = []
+    obj.instance_variable_set(:@a, 1)
+    obj.instance_variable_set(:@b, 2)
+    obj << IvarModifyingDump.new(obj, ->(o) {o.remove_instance_variable(:@b)})
+    assert_raise(RuntimeError) {Marshal.dump(obj)}
+  end
+
+  def test_dump_instance_variable_added_during_dump
+    obj = []
+    obj.instance_variable_set(:@a, 1)
+    obj << IvarModifyingDump.new(obj, ->(o) {o.instance_variable_set(:@b, 2)})
+    assert_raise(RuntimeError) {Marshal.dump(obj)}
+  end
+
+  IvarModifyingDump = Struct.new(:object, :modify) do
+    def marshal_dump
+      modify.call(object)
+      nil
+    end
+  end
+
+  DestructingWriter = Struct.new(:object, :buffer) do
+    def write(s)
+      (self.buffer ||= +'') << s
+      destruction
+      s.bytesize
+    end
+
+    def destruction
+      self.object.clear if object.size > 1 # after header/type/size
+    end
   end
 
   class TestMarshalFreeze < Test::Unit::TestCase

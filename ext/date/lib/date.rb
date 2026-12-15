@@ -4,7 +4,7 @@
 require 'date_core'
 
 class Date
-  VERSION = "3.6.0" # :nodoc:
+  VERSION = "3.7.0" # :nodoc:
 
   # call-seq:
   #   infinite? -> false

@@ -601,6 +601,17 @@ rb_process_status_allocate(VALUE klass)
     return TypedData_Make_Struct(klass, struct rb_process_status, &rb_process_status_type, data);
 }
 
+/* :nodoc: */
+static VALUE
+process_status_init_copy(VALUE copy, VALUE orig)
+{
+    if (!OBJ_INIT_COPY(copy, orig)) return copy;
+    const struct rb_process_status *const src = rb_check_typeddata(orig, &rb_process_status_type);
+    struct rb_process_status *const dst = rb_check_typeddata(copy, &rb_process_status_type);
+    *dst = *src;
+    return copy;
+}
+
 VALUE
 rb_last_status_get(void)
 {
@@ -9200,6 +9211,7 @@ InitVM_process(void)
 
     rb_define_singleton_method(rb_cProcessStatus, "wait", rb_process_status_waitv, -1);
 
+    rb_define_method(rb_cProcessStatus, "initialize_copy", process_status_init_copy, 1);
     rb_define_method(rb_cProcessStatus, "==", pst_equal, 1);
     rb_define_method(rb_cProcessStatus, "to_i", pst_to_i, 0);
     rb_define_method(rb_cProcessStatus, "to_s", pst_to_s, 0);

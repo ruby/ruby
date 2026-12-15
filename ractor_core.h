@@ -274,6 +274,15 @@ VALUE rb_ractor_autoload_load(VALUE space, ID id);
 VALUE rb_ractor_ensure_shareable(VALUE obj, VALUE name);
 st_table *rb_ractor_targeted_hooks(rb_ractor_t *cr);
 
+struct rb_ractor_error_chain;
+RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 2, 3)
+void rb_ractor_error_chain_append(struct rb_ractor_error_chain *chain, const char *fmt, ...);
+VALUE rb_ractor_error_chain_inspect(VALUE obj, const struct rb_ractor_error_chain *chain);
+VALUE rb_ractor_error_chain_class_name(VALUE obj, const struct rb_ractor_error_chain *chain);
+bool rb_ractor_shareable_p_chain_nested_continue(VALUE obj, struct rb_ractor_error_chain *chain, bool *looped);
+RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 3, 4)
+NORETURN(void rb_ractor_raise_isolation_error_with_chain(VALUE klass, VALUE chain, const char *fmt, ...));
+
 RUBY_SYMBOL_EXPORT_BEGIN
 void rb_ractor_finish_marking(bool full_mark);
 
@@ -284,6 +293,20 @@ bool rb_ractor_shareable_p_continue(VALUE obj);
 void rb_ractor_local_storage_delkey(rb_ractor_local_key_t key);
 
 RUBY_SYMBOL_EXPORT_END
+
+static inline bool
+rb_ractor_shareable_p_chain_nested(VALUE obj, struct rb_ractor_error_chain *chain, bool *looped)
+{
+    if (RB_SPECIAL_CONST_P(obj)) {
+        return true;
+    }
+    else if (RB_OBJ_SHAREABLE_P(obj)) {
+        return true;
+    }
+    else {
+        return rb_ractor_shareable_p_chain_nested_continue(obj, chain, looped);
+    }
+}
 
 static inline bool
 rb_ractor_main_p(void)

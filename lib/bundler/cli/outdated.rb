@@ -107,7 +107,7 @@ module Bundler
         without_groups, with_groups = outdated_gems.partition {|g| g[:groups].empty? }
         with_groups.group_by {|g| g[:groups] }.sort.flat_map(&:last) + without_groups
       elsif options_include_groups
-        outdated_gems.select {|g| g[:groups].split(", ").include?(options[:group]) }
+        outdated_gems.select {|g| g[:groups].split(", ").intersect?(Array(options[:group])) }
       else
         outdated_gems
       end

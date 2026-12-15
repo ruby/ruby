@@ -16,12 +16,82 @@ class TestGemResolverInstallerSet < Gem::TestCase
     set.add_always_install dep("a")
 
     assert_equal %w[a-2], set.always_install.map(&:full_name)
+    assert_empty set.fallback_messages
 
     e = assert_raise Gem::UnsatisfiableDependencyError do
       set.add_always_install dep("b")
     end
 
     assert_equal dep("b"), e.dependency.dependency
+  end
+
+  def test_add_always_install_required_ruby_version_fallback
+    spec_fetcher do |fetcher|
+      fetcher.download "a", 1
+      fetcher.download "a", 2 do |s|
+        s.required_ruby_version = "= 1.4.6"
+      end
+    end
+
+    set = Gem::Resolver::InstallerSet.new :both
+
+    set.add_always_install dep("a")
+
+    assert_equal %w[a-1], set.always_install.map(&:full_name)
+    assert_equal ["a-2 requires Ruby version = 1.4.6. The current ruby version is #{Gem.ruby_version}. Installing a-1 instead."],
+                 set.fallback_messages
+  end
+
+  def test_add_always_install_required_rubygems_version_fallback
+    spec_fetcher do |fetcher|
+      fetcher.download "a", 1
+      fetcher.download "a", 2 do |s|
+        s.required_rubygems_version = "< 0"
+      end
+    end
+
+    set = Gem::Resolver::InstallerSet.new :both
+
+    set.add_always_install dep("a")
+
+    assert_equal %w[a-1], set.always_install.map(&:full_name)
+    assert_equal ["a-2 requires RubyGems version < 0. The current RubyGems version is #{Gem::VERSION}. " \
+                  "Try 'gem update --system' to update RubyGems itself. Installing a-1 instead."],
+                 set.fallback_messages
+  end
+
+  def test_add_always_install_required_ruby_version_platform_fallback
+    spec_fetcher do |fetcher|
+      fetcher.download "a", 2
+      fetcher.download "a", 2 do |s|
+        s.required_ruby_version = "= 1.4.6"
+        s.platform = Gem::Platform.local
+      end
+    end
+
+    set = Gem::Resolver::InstallerSet.new :both
+
+    set.add_always_install dep("a")
+
+    assert_equal %w[a-2], set.always_install.map(&:full_name)
+    assert_empty set.fallback_messages
+  end
+
+  def test_add_always_install_required_ruby_version_force
+    spec_fetcher do |fetcher|
+      fetcher.download "a", 1
+      fetcher.download "a", 2 do |s|
+        s.required_ruby_version = "= 1.4.6"
+      end
+    end
+
+    set = Gem::Resolver::InstallerSet.new :both
+    set.force = true
+
+    set.add_always_install dep("a")
+
+    assert_equal %w[a-2], set.always_install.map(&:full_name)
+    assert_empty set.fallback_messages
   end
 
   def test_add_always_install_errors

@@ -23,6 +23,7 @@ typedef int pm_serialize_unused_t;
 #include "prism/internal/list.h"
 #include "prism/internal/magic_comments.h"
 #include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 #include "prism/internal/options.h"
 #include "prism/internal/parser.h"
 
@@ -36,13 +37,13 @@ typedef int pm_serialize_unused_t;
 
 static PRISM_INLINE uint32_t
 pm_ptrdifft_to_u32(ptrdiff_t value) {
-    PRISM_ASSERT(value >= 0 && ((unsigned long) value) < UINT32_MAX);
+    if (PRISM_UNLIKELY(value < 0 || (uintmax_t) value >= UINT32_MAX)) pm_overflow();
     return (uint32_t) value;
 }
 
 static PRISM_INLINE uint32_t
 pm_sizet_to_u32(size_t value) {
-    PRISM_ASSERT(value < UINT32_MAX);
+    if (PRISM_UNLIKELY(value >= UINT32_MAX)) pm_overflow();
     return (uint32_t) value;
 }
 
@@ -132,9 +133,12 @@ typedef struct {
 static void
 pm_serialize_stack_push(pm_serialize_stack_t *stack, pm_serialize_entry_kind_t kind, const pm_node_t *node, size_t offset) {
     if (PRISM_UNLIKELY(stack->size == stack->capacity)) {
-        size_t capacity = stack->capacity == 0 ? 64 : stack->capacity * 2;
-        pm_serialize_entry_t *entries = (pm_serialize_entry_t *) xrealloc_sized(stack->entries, capacity * sizeof(pm_serialize_entry_t), stack->capacity * sizeof(pm_serialize_entry_t));
+        if (PRISM_UNLIKELY(stack->capacity > SIZE_MAX / 2)) pm_overflow();
 
+        size_t capacity = stack->capacity == 0 ? 64 : stack->capacity * 2;
+        if (PRISM_UNLIKELY(capacity > SIZE_MAX / sizeof(pm_serialize_entry_t))) pm_overflow();
+
+        pm_serialize_entry_t *entries = (pm_serialize_entry_t *) xrealloc_sized(stack->entries, capacity * sizeof(pm_serialize_entry_t), stack->capacity * sizeof(pm_serialize_entry_t));
         if (PRISM_UNLIKELY(entries == NULL)) PRISM_OOM();
 
         stack->entries = entries;
@@ -478,6 +482,8 @@ pm_serialize_content(pm_parser_t *parser, pm_node_t *node, pm_buffer_t *buffer) 
 
     // Now we're going to serialize the constant pool.
     offset = buffer->length;
+
+    if (PRISM_UNLIKELY(parser->constant_pool.size != 0 && 8 > SIZE_MAX / parser->constant_pool.size)) pm_overflow();
     pm_buffer_append_zeroes(buffer, parser->constant_pool.size * 8);
 
     for (uint32_t index = 0; index < parser->constant_pool.capacity; index++) {

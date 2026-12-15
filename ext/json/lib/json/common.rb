@@ -18,6 +18,7 @@ module JSON
           if Hash === obj
             object = object_class.new
             obj.each { |k, v| object[k] = v }
+            object.freeze if obj.frozen?
             obj = object
           end
           on_load.nil? ? obj : on_load.call(obj)
@@ -29,6 +30,7 @@ module JSON
           if Array === obj
             array = array_class.new
             obj.each { |v| array << v }
+            array.freeze if obj.frozen?
             obj = array
           end
           on_load.nil? ? obj : on_load.call(obj)
@@ -766,10 +768,10 @@ module JSON
       end
     end
 
-    unless anIO.nil?
+    unless anIO.nil? || anIO.respond_to?(:write)
       if anIO.respond_to?(:to_io)
         anIO = anIO.to_io
-      elsif _deprecated_limit.nil? && !anIO.respond_to?(:write)
+      elsif _deprecated_limit.nil?
         anIO, _deprecated_limit = nil, anIO
       end
     end

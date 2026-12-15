@@ -123,6 +123,13 @@ typedef uint16_t pm_node_flags_t;
  * all nodes (the ones listed below). Others are specific to certain node types.
  */
 static const pm_node_flags_t PM_NODE_FLAG_NEWLINE = 0x1;
+
+/**
+ * The meaning of a static literal depends on the node type. For an integer,
+ * the value is known. For an array or hash, each evaluation can shallow-copy
+ * precomputed entries. For an interpolated literal, the contents can be known
+ * even when evaluation still creates a string or interns a symbol.
+ */
 static const pm_node_flags_t PM_NODE_FLAG_STATIC_LITERAL = 0x2;
 
 /**

@@ -115,10 +115,9 @@ module Ruby::Prism
       assert_equal "string contains null byte", error.message
     end
 
-    # Ruby 3.3 and 3.4 use Unicode 15.0.0, and Ruby 4.0 and 4.1 use Unicode
-    # 17.0.0, in which the Garay capital letters are uppercase.
     def test_version
       garay = [0x10D50].pack("U")
+      closed_omega = "\uA7DD" # LATIN CAPITAL LETTER CLOSED OMEGA, added in Unicode 18.
 
       refute StringQuery.constant?(garay, version: "3.3")
       assert StringQuery.local?(garay, version: "3.4")
@@ -126,6 +125,11 @@ module Ruby::Prism
       refute StringQuery.local?(garay, version: "4.1")
       assert StringQuery.constant?(garay, version: "latest")
       assert StringQuery.constant?(garay, version: "4.0.1")
+
+      assert StringQuery.local?(closed_omega, version: "4.0")
+      refute StringQuery.constant?(closed_omega, version: "4.0")
+      assert StringQuery.constant?(closed_omega, version: "4.1")
+      refute StringQuery.local?(closed_omega, version: "latest")
 
       assert StringQuery.new(garay).constant?(version: "4.0")
       assert StringQuery.new(garay).local?(version: "3.4")

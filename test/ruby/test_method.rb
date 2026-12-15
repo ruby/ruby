@@ -654,6 +654,60 @@ class TestMethod < Test::Unit::TestCase
     assert_raise(NoMethodError) { m.dup.foo }
   end
 
+  def test_initialize_clone_accesses_method_data
+    o = Object.new
+    def o.foo; :foo; end
+
+    seen = nil
+    m = o.method(:foo)
+    m.define_singleton_method(:initialize_clone) do |orig|
+      seen = [name, owner, receiver, call]
+      super(orig)
+    end
+    cloned = m.clone
+    assert_equal([:foo, o.singleton_class, o, :foo], seen)
+    assert_equal(:foo, cloned.call)
+
+    seen_um = nil
+    um = o.singleton_class.instance_method(:foo)
+    um.define_singleton_method(:initialize_clone) do |orig|
+      seen_um = [name, owner]
+      super(orig)
+    end
+    cloned_um = um.clone
+    assert_equal([:foo, o.singleton_class], seen_um)
+    assert_equal(:foo, cloned_um.bind_call(o))
+  end
+
+  def test_initialize_dup_accesses_method_data
+    assert_separately([], <<~'RUBY')
+      o = Object.new
+      def o.foo; :foo; end
+
+      seen = nil
+      Method.prepend(Module.new do
+        define_method(:initialize_dup) do |orig|
+          seen = [name, owner, receiver, call]
+          super(orig)
+        end
+      end)
+      duped = o.method(:foo).dup
+      assert_equal([:foo, o.singleton_class, o, :foo], seen)
+      assert_equal(:foo, duped.call)
+
+      seen_um = nil
+      UnboundMethod.prepend(Module.new do
+        define_method(:initialize_dup) do |orig|
+          seen_um = [name, owner]
+          super(orig)
+        end
+      end)
+      duped_um = o.singleton_class.instance_method(:foo).dup
+      assert_equal([:foo, o.singleton_class], seen_um)
+      assert_equal(:foo, duped_um.bind_call(o))
+    RUBY
+  end
+
   def test_inspect
     o = Object.new
     def o.foo; end; line_no = __LINE__
@@ -673,12 +727,16 @@ class TestMethod < Test::Unit::TestCase
     c2.class_eval { private :foo }
     m2 = c2.new.method(:foo)
     assert_equal("#<Method: #{ c2.inspect }(#{ c.inspect })#foo() #{__FILE__}:#{line_no}>", m2.inspect)
+    assert_equal("#<UnboundMethod: #{ c2.inspect }(#{ c.inspect })#foo() #{__FILE__}:#{line_no}>", m2.unbind.inspect)
+    assert_equal("#<UnboundMethod: #{ c2.inspect }(#{ c.inspect })#foo() #{__FILE__}:#{line_no}>", c2.instance_method(:foo).inspect)
 
     bug7806 = '[ruby-core:52048] [Bug #7806]'
     c3 = Class.new(c)
     c3.class_eval { alias bar foo }
     m3 = c3.new.method(:bar)
     assert_equal("#<Method: #{c3.inspect}(#{c.inspect})#bar(foo)() #{__FILE__}:#{line_no}>", m3.inspect, bug7806)
+    assert_equal("#<UnboundMethod: #{c3.inspect}(#{c.inspect})#bar(foo)() #{__FILE__}:#{line_no}>", m3.unbind.inspect)
+    assert_equal("#<UnboundMethod: #{c3.inspect}(#{c.inspect})#bar(foo)() #{__FILE__}:#{line_no}>", c3.instance_method(:bar).inspect)
 
     bug15608 = '[ruby-core:91570] [Bug #15608]'
     c4 = Class.new(c)
@@ -1545,12 +1603,12 @@ class TestMethod < Test::Unit::TestCase
     unbound = b.instance_method(:foo)
 
     assert_equal unbound, b.public_instance_method(:foo)
-    assert_equal "#<UnboundMethod: A#foo(arg=...) #{__FILE__}:#{line}>", unbound.inspect
+    assert_equal "#<UnboundMethod: B(A)#foo(arg=...) #{__FILE__}:#{line}>", unbound.inspect
     assert_equal [[:opt, :arg]], unbound.parameters
 
     a.remove_method(:foo)
 
-    assert_equal "#<UnboundMethod: A#foo(arg=...) #{__FILE__}:#{line}>", unbound.inspect
+    assert_equal "#<UnboundMethod: B(A)#foo(arg=...) #{__FILE__}:#{line}>", unbound.inspect
     assert_equal [[:opt, :arg]], unbound.parameters
 
     obj = b.new
@@ -1590,7 +1648,7 @@ class TestMethod < Test::Unit::TestCase
 
     a.remove_method(:foo)
 
-    assert_equal "#<UnboundMethod: A#foo(arg=...) #{__FILE__}:#{line}>", unbound.inspect
+    assert_equal "#<UnboundMethod: B(A)#foo(arg=...) #{__FILE__}:#{line}>", unbound.inspect
     assert_equal [[:opt, :arg]], unbound.parameters
     assert_equal a0_foo, unbound.super_method
 
@@ -1598,7 +1656,7 @@ class TestMethod < Test::Unit::TestCase
     assert_equal 1, unbound.bind_call(obj)
 
     assert_include b.instance_methods(false), :foo
-    assert_equal "#<UnboundMethod: A0#foo(arg1=..., arg2=...) #{__FILE__}:#{line0}>", b.instance_method(:foo).inspect
+    assert_equal "#<UnboundMethod: B(A0)#foo(arg1=..., arg2=...) #{__FILE__}:#{line0}>", b.instance_method(:foo).inspect
   end
 
   def test_zsuper_method_redefined_bind_call
@@ -2116,6 +2174,29 @@ class TestMethod < Test::Unit::TestCase
     RUBY
       assert_equal 0, err.size, err.join("\n")
     end
+  end
+
+  # More parameters than fit in the packed parameter word.
+  def test_many_lead_parameters
+    params = Array.new(256) {|i| "a#{i}" }.join(", ")
+    singleton_class.class_eval("def many_lead(#{params}, &b) [a0, a255, b&.call] end")
+    args = Array.new(256) {|i| i }
+
+    assert_equal([0, 255, nil], many_lead(*args))
+    assert_equal([0, 255, :blk], many_lead(*args) { :blk })
+    assert_raise_with_message(ArgumentError, /given 257, expected 256/) { many_lead(*args, 256) }
+    assert_equal(256, method(:many_lead).arity)
+  end
+
+  def test_many_optional_parameters
+    params = Array.new(256) {|i| "o#{i} = #{i}" }.join(", ")
+    singleton_class.class_eval("def many_opt(a, #{params}, *r, z) [a, o0, o255, r, z] end")
+    args = Array.new(260) {|i| i }
+
+    assert_equal([1, 0, 255, [], 2], many_opt(1, 2))
+    assert_equal([1, :x, 255, [], 2], many_opt(1, :x, 2))
+    assert_equal([0, 1, 256, [257, 258], 259], many_opt(*args))
+    assert_equal(-3, method(:many_opt).arity)
   end
 
   def test_unbound_method_ractor_shareable

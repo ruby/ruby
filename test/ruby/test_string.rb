@@ -1460,6 +1460,55 @@ class TestString < Test::Unit::TestCase
     };
   end
 
+  def test_bit_error_messages
+    # A message shows the offending Fixnum, as "index 5 out of string" does.
+    assert_raise_with_message(IndexError, "bit offset 8 out of string") { S("\x00").bit_set(8) }
+    assert_raise_with_message(IndexError, "bit offset -1 out of string") { S("\x00").bit_clear(-1) }
+    assert_raise_with_message(IndexError, "bit offset -1 out of string") { S("\x00").bit_get(-1) }
+    assert_raise_with_message(IndexError, "bit offset 9 out of string") { S("\x00").bit_set(9, 0) }
+    assert_raise_with_message(IndexError, "bit offset 4 with length 8 out of string") { S("\x00").bit_set(4, 8) }
+    assert_raise_with_message(IndexError, "bit offset 8 with length 1 out of string") { S("\x00").bit_flip(8, 1) }
+    assert_raise_with_message(IndexError, "bit range 4..11 out of string") { S("\x00").bit_set(4..11) }
+    assert_raise_with_message(IndexError, "bit range 9.. out of string") { S("\x00").bit_clear(9..) }
+    assert_raise_with_message(IndexError, "bit range ..-1 out of string") { S("\x00").bit_set(..-1) }
+    assert_raise_with_message(IndexError, "bit range -2..3 out of string") { S("\x00").bit_count(-2..3) }
+    assert_raise_with_message(IndexError, "bit range -1.. out of string") { S("\x00").bit_index(1, -1..) }
+    assert_raise_with_message(ArgumentError, "negative bit length -1") { S("\x00").bit_set(0, -1) }
+    assert_raise_with_message(ArgumentError, "negative bit length -1") { S("\x00").bit_count(0, -1) }
+    assert_raise_with_message(IndexError, "bit offset #{2**63} out of string") { S("\x00").bit_set(2**63) }
+
+    # bit_put uses the same messages.
+    assert_raise_with_message(IndexError, "bit offset 8 out of string") { S("\x00").bit_put(8, 1) }
+    assert_raise_with_message(IndexError, "bit offset -1 out of string") { S("\x00").bit_put(-1, 1) }
+    assert_raise_with_message(IndexError, "bit offset 9 out of string") { S("\x00").bit_put(9, 0, 0) }
+    assert_raise_with_message(IndexError, "bit offset 4 with length 8 out of string") { S("\x00").bit_put(4, 8, 0) }
+    assert_raise_with_message(IndexError, "bit offset 8 with length 1 out of string") { S("\x00").bit_put(8, 1, 0) }
+    assert_raise_with_message(IndexError, "bit range 4..11 out of string") { S("\x00").bit_put(4..11, 0) }
+    assert_raise_with_message(ArgumentError, "negative bit length -1") { S("\x00").bit_put(0, -1, 0) }
+
+    # A message does not expand a Bignum that is out of the uint64_t range, as that of Integer#chr.
+    assert_raise_with_message(IndexError, "bit offset out of string") { S("\x00").bit_flip(-(2**100)) }
+    assert_raise_with_message(ArgumentError, "bit offset out of representable range") { S("\x00").bit_get(2**100) }
+    assert_raise_with_message(ArgumentError, "negative bit length") { S("\x00").bit_set(0, -(2**100)) }
+    assert_raise_with_message(ArgumentError, "bit length out of representable range") { S("\x00").bit_set(0, 2**100) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_set(..-(2**100)) }
+    assert_raise_with_message(ArgumentError, "bit range out of representable range") { S("\x00").bit_set(0..2**100) }
+    assert_raise_with_message(ArgumentError, "expected 0 or 1 as bit") { S("\x00").bit_index(2**100) }
+
+    # A message shows a Range only when each endpoint is nil or an Integer in the uint64_t range.
+    assert_raise_with_message(IndexError, "bit range 9..#{2**64 - 1} out of string") { S("\x00").bit_set(9..2**64 - 1) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_set(-1..2**100) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_set(-1..2**64) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_count(-1..-(2**100)) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_set(4.0..11) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_put(4..Rational(2**100, 2**96), 0) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_get(-1.0..3) }
+
+    # The bit argument of bit_index follows the message of lsb_first.
+    assert_raise_with_message(ArgumentError, "expected 0 or 1 as bit: 2") { S("\x00").bit_index(2) }
+    assert_raise_with_message(ArgumentError, "expected 0 or 1 as bit: -1") { S("\x00").bit_index(-1) }
+  end
+
   def test_bit_count
     assert_equal(0, S("").bit_count)
     assert_equal(0, S("\x00").bit_count)
@@ -3028,6 +3077,14 @@ class TestString < Test::Unit::TestCase
     assert_nil(s.slice!(/l+$/, obj))
   end
 
+  def test_slice_bang_to_int_freezes_receiver
+    s = S("abc")
+    obj = Object.new
+    obj.define_singleton_method(:to_int) { s.freeze; 1 }
+    assert_raise(FrozenError) { s.slice!(obj) }
+    assert_equal(S("abc"), s)
+  end
+
   def test_slice_bang_middle_updates_coderange
     # Removing bytes after the start kept the receiver's old coderange, so an
     # ASCII-only result was not eql?-consistent with its hash.
@@ -3344,6 +3401,17 @@ class TestString < Test::Unit::TestCase
     a = S("あああabcいいい")
     assert_equal(S("abc"), a.strip!("あい"))
     assert_equal(S("abc"), a)
+  end
+
+  def test_strip_bang_with_chars_updates_coderange
+    {strip!: "あabcい", lstrip!: "あabc", rstrip!: "abcい"}.each do |m, str|
+      a = S(str)
+      a.ascii_only?
+      a.__send__(m, "あい")
+      assert_equal(S("abc"), a, m)
+      assert_predicate(a, :ascii_only?, m)
+      assert_equal(S("abc").hash, a.hash, m)
+    end
   end
 
   def test_lstrip_with_selectors
@@ -3863,6 +3931,39 @@ class TestString < Test::Unit::TestCase
       str = S("abc".encode(enc))
       str.tr!("a" => a)
       assert_not_predicate(str, :ascii_only?, enc)
+    end
+  end
+
+  def test_tr_hash_ascii_result_updates_coderange
+    # Replacing/deleting non-ASCII kept a stale VALID coderange, breaking Hash.
+    s = S("caf\u00e9").tr("\u00e9" => "e")
+    assert_equal(S("cafe"), s)
+    assert_predicate(s, :ascii_only?)
+    assert_equal("cafe".hash, s.hash)
+    assert_equal(1, {"cafe" => 1}[s])
+
+    s_bang = S("caf\u00e9")
+    s_bang.tr!("\u00e9" => "e")
+    assert_predicate(s_bang, :ascii_only?)
+    assert_equal(1, {"cafe" => 1}[s_bang])
+
+    s_simd = S("\u2028<" * 16).tr("\u2028" => "U", "<" => "L")
+    assert_equal(S("UL" * 16), s_simd)
+    assert_predicate(s_simd, :ascii_only?)
+    assert_equal(("UL" * 16).hash, s_simd.hash)
+
+    s_empty = S("\u00e9").tr("\u00e9" => "")
+    assert_equal(S(""), s_empty)
+    assert_predicate(s_empty, :ascii_only?)
+
+    s_u16_empty = S("a").tr("a" => "".encode("UTF-16BE"))
+    assert_equal(S(""), s_u16_empty)
+    assert_predicate(s_u16_empty, :ascii_only?)
+
+    %w[EUC-JP Shift_JIS].each do |enc|
+      key = "\u3042".encode(enc)
+      result = S(key).tr(key => "a".encode(enc))
+      assert_predicate(result, :ascii_only?, enc)
     end
   end
 
@@ -5675,6 +5776,12 @@ class TestString2 < TestString
       s = S2.new(encoded, encoding: "UTF-8", capacity: 207)
       s << "y" * 207
       assert_equal(size + 207, s.bytesize, enc.name)
+    end
+  end
+
+  def test_singleton_new
+    assert_raise TypeError do
+      @cls.new.singleton_class.new
     end
   end
 

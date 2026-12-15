@@ -165,6 +165,15 @@ make_counters! {
         gc_time_ns,
         invalidation_time_ns,
 
+        // ISEQ versions invalidated by patch points, in total and by cause
+        invalidation_count,
+        method_invalidation_count,
+        constant_invalidation_count,
+        // Patch points for folded constant paths that survived a change to one of their constants
+        constant_invalidation_kept,
+        // ISEQs bound to a second cref, e.g. a class body or a method definition that runs twice
+        iseq_cref_rebound_count,
+
         compiled_side_exit_count,
         side_exit_count,
         side_exit_size_bytes,
@@ -221,6 +230,7 @@ make_counters! {
         exit_expandarray_failure,
         exit_guard_not_frozen_failure,
         exit_guard_not_shared_failure,
+        exit_guard_str_independent_failure,
         exit_guard_less_failure,
         exit_guard_greater_eq_failure,
         exit_guard_io_buffer_readable_failure,
@@ -475,6 +485,7 @@ make_counters! {
     // SendDirect the inliner considers.
     inline_method_count,
     inline_block_count,
+    inline_throw_count,
     empty_inline_frame_count,
     inline_reject_too_large,
     inline_reject_complex_params,
@@ -614,6 +625,7 @@ pub fn side_exit_counter(reason: crate::hir::SideExitReason) -> Counter {
         ExpandArray                   => exit_expandarray_failure,
         GuardNotFrozen                => exit_guard_not_frozen_failure,
         GuardNotShared                => exit_guard_not_shared_failure,
+        GuardStrIndependent           => exit_guard_str_independent_failure,
         GuardLess                     => exit_guard_less_failure,
         GuardGreaterEq                => exit_guard_greater_eq_failure,
         GuardIOBufferReadable         => exit_guard_io_buffer_readable_failure,
@@ -846,9 +858,10 @@ pub extern "C" fn rb_zjit_stats(_ec: EcPtr, _self: VALUE, target_key: VALUE) -> 
     let code_region_bytes = ZJITState::get_code_block().mapped_region_size();
     set_stat_usize!(hash, "jit_frame_region_bytes", jit_frame_region_bytes);
     set_stat_usize!(hash, "jit_frame_count", ZJITState::get_jit_frames().len());
+    set_stat_usize!(hash, "jit_frame_iseq_count", ZJITState::get_jit_frame_iseqs().len());
     set_stat_usize!(hash, "code_region_bytes", code_region_bytes);
     set_stat_usize!(hash, "zjit_alloc_bytes", zjit_alloc_bytes());
-    set_stat_usize!(hash, "total_mem_bytes", code_region_bytes + jit_frame_region_bytes + zjit_alloc_bytes());
+    set_stat_usize!(hash, "total_mem_bytes", total_mem_bytes());
 
     // End of default stats. Every counter beyond this is provided only for --zjit-stats.
     if !get_option!(stats) {
@@ -998,12 +1011,39 @@ pub fn zjit_alloc_bytes() -> usize {
     jit::GLOBAL_ALLOCATOR.alloc_size.load(Ordering::SeqCst)
 }
 
+/// The memory that --zjit-mem-size limits: the mapped pages of the code region and the JITFrame
+/// region, and ZJIT's allocations on the Rust heap.
+pub fn total_mem_bytes() -> usize {
+    let jit_frame_region_bytes = ZJITState::get_jit_frame_allocator().map_or(0, |allocator| allocator.mapped_bytes());
+    ZJITState::get_code_block().mapped_region_size() + jit_frame_region_bytes + zjit_alloc_bytes()
+}
+
 /// Record a Perfetto duration event spanning the execution of `func`.
 /// Uses Begin/End pairs so nested calls produce properly nested slices.
-pub fn trace_compile_phase<F, R>(name: &str, func: F) -> R where F: FnOnce() -> R {
+/// Dynamic names go through [`trace_compile_phase_with`] so they're only built when tracing.
+pub fn trace_compile_phase<R>(
+    name: &'static str,
+    func: impl FnOnce() -> R
+) -> R {
     if !get_option!(trace_compiles, /*default=*/false) {
         return func();
     }
+    record_compile_phase(name, func)
+}
+
+/// Like [`trace_compile_phase`], but only builds the name when tracing is enabled.
+pub fn trace_compile_phase_with<R>(
+    name: impl FnOnce() -> String,
+    func: impl FnOnce() -> R
+) -> R {
+    if !get_option!(trace_compiles, /*default=*/false) {
+        return func();
+    }
+    record_compile_phase(&name(), func)
+}
+
+/// Emit the Begin/End events for a compile phase. Callers check `trace_compiles` first.
+fn record_compile_phase<R>(name: &str, func: impl FnOnce() -> R) -> R {
     if let Some(tracer) = ZJITState::get_tracer() {
         let ts = tracer.elapsed_ns();
         tracer.write_duration_begin("compile", name, ts, &[]);

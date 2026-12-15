@@ -974,6 +974,14 @@ class TestHash < Test::Unit::TestCase
     assert_nil(h.default_proc)
   end
 
+  def test_default_proc_set_to_proc_freezes_receiver
+    h = @cls[]
+    obj = Object.new
+    obj.define_singleton_method(:to_proc) { h.freeze; proc {} }
+    assert_raise(FrozenError) { h.default_proc = obj }
+    assert_nil(h.default_proc)
+  end
+
   def test_shift2
     h = @cls.new {|hh, k| :foo }
     h[1] = 2
@@ -1709,6 +1717,12 @@ class TestHash < Test::Unit::TestCase
     assert_equal(false, h2.compare_by_identity?)
   end
 
+  def test_transform_keys_bang_block_freezes_receiver
+    h = @cls[a: 1, b: 2]
+    assert_raise(FrozenError) { h.transform_keys! { |k| h.freeze; k.to_s } }
+    assert_equal({a: 1, b: 2}, h)
+  end
+
   def test_transform_keys_bang
     x = @cls[a: 1, b: 2, c: 3]
     y = x.transform_keys! {|k| :"#{k}!" }
@@ -1857,6 +1871,12 @@ class TestHash < Test::Unit::TestCase
     h[rec] = 1
     assert o.hash(h, rec)
     assert o.any_other_name(h, rec)
+  end
+
+  def test_singleton_new
+    assert_raise TypeError do
+      @cls.new.singleton_class.new
+    end
   end
 
   class TestSubHash < TestHash
@@ -2072,6 +2092,28 @@ class TestHashOnly < Test::Unit::TestCase
     h[k.new] = 1
     assert_nil(h[k.new])
     assert_equal({a: 1}, h)
+  end
+
+  def test_replace_same_size_in_eql_during_lookup
+    k = Class.new do
+      attr_reader :id
+      def initialize(id, &blk) = (@id = id; @blk = blk)
+      def hash = 1
+      def eql?(o)
+        if (blk = @blk)
+          @blk = nil
+          blk.call
+        end
+        self.class === o && o.id == id
+      end
+    end
+    h1 = Hash.new(capacity: 32)
+    h2 = Hash.new(capacity: 32)
+    10.times { |i| h1[i] = i; h2[i] = i }
+    10.times { |i| h1[k.new(i)] = i }
+    h2[k.new(:target)] = :found
+    9.times { |i| h2[k.new(i + 100)] = i }
+    assert_equal(:found, h1[k.new(:target) { h1.replace(h2) }])
   end
 
   def test_replace_ar_with_ar
@@ -2797,4 +2839,33 @@ class TestHashOnly < Test::Unit::TestCase
     assert_equal({b: 2, c: 3}, h)
   end
 
+  def test_lookup_eql_deletes_entry_and_adds_another
+    h = nil
+    mutating = false
+    key_class = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) do |other|
+        if mutating
+          mutating = false
+          h.delete(other)
+          h[Object.new] = 0
+        end
+        true
+      end
+    end
+    (8..40).each do |n|
+      h = Hash.new(capacity: 32)
+      n.times { |i| h[i] = i }
+      h[key_class.new] = :v
+      mutating = true
+      assert_nil(h[key_class.new])
+      assert_equal(n + 1, h.size)
+
+      h[key_class.new] = :v
+      mutating = true
+      assert_nil(h.delete(key_class.new))
+      assert_equal(n + 2, h.size)
+      assert_equal(h.size, h.count)
+    end
+  end
 end

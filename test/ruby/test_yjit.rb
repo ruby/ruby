@@ -1328,6 +1328,15 @@ class TestYJIT < Test::Unit::TestCase
 
       return :did_compile1 if eval('compiled_iseq? { nil.to_i }')
 
+      RubyVM::YJIT.max_compile_time_ns = RubyVM::YJIT.total_compile_time_ns + 1_000_000_000
+      return :not_compiled3 unless eval('compiled_iseq? { nil.to_i }')
+
+      RubyVM::YJIT.max_compile_time_ns = 1
+      return :did_compile2 if eval('compiled_iseq? { nil.to_i }')
+
+      RubyVM::YJIT.max_compile_time_ns = 0
+      return :not_compiled4 unless eval('compiled_iseq? { nil.to_i }')
+
       :ok
     RUBY
   end
@@ -1995,6 +2004,17 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_many_keywords
+    # More keyword parameters than fit in the packed parameter word.
+    assert_compiles(<<~'RUBY', exits: :any, result: [[127, {}], [127, {x: 1}], [255, 2], [:o, :x]])
+      eval("def req(#{Array.new(128) {|i| "r#{i}:" }.join(", ")}, **kw) = [r127, kw]")
+      eval("def opt(#{Array.new(256) {|i| "o#{i}: #{i}" }.join(", ")}, o256: 1.succ) = [o255, o256]")
+      def use(kw) = [req(**kw), req(**kw, x: 1), opt, opt(o255: :o, o256: :x)]
+
+      use(Array.new(128) {|i| [:"r#{i}", i] }.to_h)
+    RUBY
+  end
+
   def test_kw_splat_nil
     assert_compiles(<<~'RUBY', result: %i[ok ok], no_send_fallbacks: true)
       def id(x) = x
@@ -2250,6 +2270,39 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  # Redefining dep frees the only block assuming Strings have no singleton class. That must not
+  # leave behind the empty set that means a singleton class was seen, or the recompiled block
+  # stops assuming and the later singleton class invalidates nothing.
+  def test_freeing_last_no_singleton_class_block_allows_reassuming
+    stats = assert_compiles(<<~'RUBY', result: ["bar", "bar", "foo"], exits: :any)
+      def define_singleton(str, define)
+        if define
+          # Wrap a C method frame to avoid exiting JIT code on defineclass
+          [nil].reverse_each do
+            class << str
+              def +(_) = "foo"
+            end
+          end
+        end
+        "bar"
+      end
+
+      def dep = nil
+
+      def entry(define)
+        str = ""
+        ret = str + define_singleton(str, define)
+        dep
+        ret
+      end
+
+      result = [entry(false)]
+      def dep = nil
+      result << entry(false) << entry(true)
+    RUBY
+    assert_equal 1, stats[:invalidate_no_singleton_class]
+  end
+
   def test_stack_temps_beyond_temp_regs
     assert_separately(%w[--yjit-call-threshold=1 --yjit-temp-regs=3], <<~RUBY)
       def foo(a) = [a, a, a, a]
@@ -2280,7 +2333,133 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_invalidate_block_shrunk_by_fallthrough
+    # [Bug #22617]
+    # --yjit-stats masks this bug due to layout change.
+    assert_ruby_status(%w[--disable-all --yjit-call-threshold=2], <<~RUBY)
+      # This is a regression test; the following commentary
+      # is about what happened on a buggy version on x86-64.
+      A = 1
+
+      def run(x, switch)
+        binding if switch == :escape
+        (if switch
+           x #  true-arm: getlocal x; jump
+         else
+           x # false-arm: getlocal x
+         end) + A       # opt_getconstant_path; opt_plus
+      end
+
+      3.times { run(1, true) }
+      run(1, false)
+      # At this point, we have for machine code:
+      #            +--------------------------------------------+
+      #            v                                            ^
+      # true-arm   opt_getconstant_path  ...  leave  [false-arm jump]
+
+      Object.send(:remove_const, :A)
+      def Object.const_missing(_) = 2
+      # The block for opt_getconstant_path was invalidated, and the false-arm
+      # jump now targets a stub.
+
+      run(1, false)
+      # The false-arm jump shrunk to zero bytes because it sits where the write
+      # cursor was when its stub was hit. The false-arm block is now too small
+      # to house a jump for invalidation.
+
+      run(1, :escape) # invalidate the false-arm block, inducing a panic
+
+      raise "wrong result" unless run(1, false) == 3
+    RUBY
+  end
+
+  def test_invlidation_relinking_after_hitting_empty_defer_stub
+    # [Bug #22617]
+    assert_compiles(<<~RUBY, result: [1, 1, 1, 2, 2, 2, 2], exits: {})
+      class String
+        def foo = 1
+      end
+
+      class Obj
+        def to_s = "obj"
+      end
+
+      a = [Obj.new]
+
+      def run(a) = a.join.foo
+
+      # Array#join calls to_s, and we end up with the following code layout:
+      #
+      #     send-to-join  defer-compilation  Obj#to_s-body  send-to-foo
+      #
+      # At one point, delete_empty_defer_block() made a bookkeeping error
+      # which prevented the proper relinking to `def foo = 2` below. The
+      # test took a side-exit every iteration.
+
+      results = []
+      i = 0
+      while i < 7
+        if i == 3
+          class String
+            def foo = 2 # invalidates the block for `foo`
+          end
+        end
+        results << run(a)
+        i += 1
+      end
+      results
+    RUBY
+  end
+
+  # make_singleton_class() only calls into YJIT once YJIT has assumed String instances have
+  # no singleton class, so a singleton class made before that must not disable the assumption.
+  def test_singleton_class_before_assumption_does_not_disable_it
+    stats = assert_compiles(<<~RUBY, result: ["bar", "foo"], exits: :any)
+      String.new("pre").singleton_class
+      #{singleton_plus_helpers}
+      [entry(false), entry(true)]
+    RUBY
+    assert_equal 1, stats[:invalidate_no_singleton_class]
+  end
+
+  # One singleton class clears jit_singleton_class_tracked, so it must invalidate every block
+  # assuming no singleton class, or a later singleton class never invalidates entry2().
+  def test_singleton_class_invalidation_covers_every_assuming_iseq
+    stats = assert_compiles(<<~RUBY, result: ["bar", "bar", "foo", "foo"], exits: :any)
+      #{singleton_plus_helpers}
+      def entry2(define)
+        str = ""
+        str + define_singleton(str, define)
+      end
+      [entry(false), entry2(false), entry(true), entry2(true)]
+    RUBY
+    assert_equal 2, stats[:invalidate_no_singleton_class]
+  end
+
   private
+
+  # entry(false) compiles `str + ...` to rb_str_plus() without a class guard by assuming
+  # Strings have no singleton class; entry(true) gives `str` a singleton class with its own #+.
+  def singleton_plus_helpers
+    <<~'RUBY'
+      def define_singleton(str, define)
+        if define
+          # Wrap a C method frame to avoid exiting JIT code on defineclass
+          [nil].reverse_each do
+            class << str
+              def +(_) = "foo"
+            end
+          end
+        end
+        "bar"
+      end
+
+      def entry(define)
+        str = ""
+        str + define_singleton(str, define)
+      end
+    RUBY
+  end
 
   def code_gc_helpers
     <<~'RUBY'

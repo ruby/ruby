@@ -27,6 +27,8 @@
 #include "internal/jit.h"
 #include "ractor_core.h"
 #include "shape.h"
+#include "eval_intern.h"
+#include "internal/object.h"
 
 #ifndef _WIN32
 #include <sys/mman.h>
@@ -37,8 +39,6 @@
 STATIC_ASSERT(pointer_tagging_scheme, USE_FLONUM);
 
 enum zjit_struct_offsets {
-    ISEQ_BODY_OFFSET_PARAM = offsetof(struct rb_iseq_constant_body, param),
-    ISEQ_BODY_OFFSET_OUTER_VARIABLES = offsetof(struct rb_iseq_constant_body, outer_variables),
     RUBY_OFFSET_THREAD_RACTOR = offsetof(rb_thread_t, ractor),
     RUBY_OFFSET_CREF_REFINEMENTS = offsetof(rb_cref_t, refinements),
 };
@@ -164,10 +164,10 @@ rb_zjit_compile_iseq(const rb_iseq_t *iseq, rb_execution_context_t *ec, bool jit
         uintptr_t code_ptr = (uintptr_t)rb_zjit_iseq_gen_entry_point(iseq, ec, jit_exception);
 
         if (jit_exception) {
-            ISEQ_BODY(iseq)->jit_exception = (rb_jit_func_t)code_ptr;
+            rb_iseq_jit_data_must(iseq)->jit_exception = (rb_jit_func_t)code_ptr;
         }
         else {
-            ISEQ_BODY(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
+            rb_iseq_jit_data_must(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
         }
     }
 }
@@ -176,7 +176,7 @@ rb_zjit_compile_iseq(const rb_iseq_t *iseq, rb_execution_context_t *ec, bool jit
 void
 rb_zjit_iseq_set_jit_entry(const rb_iseq_t *iseq, void *code_ptr)
 {
-    ISEQ_BODY(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
+    rb_iseq_jit_data_must(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
 }
 
 extern VALUE *rb_vm_base_ptr(struct rb_control_frame_struct *cfp);
@@ -189,7 +189,7 @@ rb_zjit_profile_enable(const rb_iseq_t *iseq)
     const void *const *insn_table = rb_vm_get_insns_address_table();
 
     unsigned int insn_idx = 0;
-    while (insn_idx < ISEQ_BODY(iseq)->iseq_size) {
+    while (insn_idx < iseq_body_iseq_size(ISEQ_BODY(iseq))) {
         int insn = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_idx]);
         int zjit_insn = vm_bare_insn_to_zjit_insn(insn);
         if (insn != zjit_insn) {
@@ -204,19 +204,19 @@ rb_zjit_profile_enable(const rb_iseq_t *iseq)
 bool
 rb_zjit_iseq_has_profiled_enough(const rb_iseq_t *iseq)
 {
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_must(iseq);
 
-    if (body->jit_entry_calls < rb_zjit_profile_threshold) {
+    if (jit_data->entry_calls < rb_zjit_profile_threshold) {
         // Skip the unprofiled warmup. The compiled caller already establishes
         // that the callee is hot, so go straight to the profiling window.
-        body->jit_entry_calls = rb_zjit_profile_threshold;
+        jit_data->entry_calls = rb_zjit_profile_threshold;
         rb_zjit_profile_enable(iseq);
     }
     else {
-        body->jit_entry_calls++;
+        jit_data->entry_calls++;
     }
 
-    return body->jit_entry_calls >= rb_zjit_call_threshold;
+    return jit_data->entry_calls >= rb_zjit_call_threshold;
 }
 
 // Convert a given ISEQ's ZJIT instructions to bare instructions
@@ -227,7 +227,7 @@ rb_zjit_profile_disable(const rb_iseq_t *iseq)
     const void *const *insn_table = rb_vm_get_insns_address_table();
 
     unsigned int insn_idx = 0;
-    while (insn_idx < ISEQ_BODY(iseq)->iseq_size) {
+    while (insn_idx < iseq_body_iseq_size(ISEQ_BODY(iseq))) {
         int insn = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_idx]);
         int bare_insn = vm_zjit_insn_to_bare_insn(insn);
         if (insn != bare_insn) {
@@ -357,10 +357,62 @@ rb_zjit_insn_leaf(int insn, const VALUE *opes)
     return insn_leaf(insn, opes);
 }
 
+struct rb_iseq_parameters
+rb_zjit_iseq_params(const rb_iseq_t *iseq)
+{
+    struct rb_iseq_parameters params;
+    rb_iseq_param_get(ISEQ_BODY(iseq), &params);
+    return params;
+}
+
 ID
 rb_zjit_local_id(const rb_iseq_t *iseq, unsigned idx)
 {
     return ISEQ_BODY(iseq)->local_table[idx];
+}
+
+// Return true if unwinding a `break` or non-local `return` through a frame of `iseq`
+// stopped at `epc` (the PC offset after the current instruction) would run an ensure
+// clause, like vm_exec_handle_exception() does.
+bool
+rb_zjit_iseq_ensure_covers_p(const rb_iseq_t *iseq, unsigned int epc)
+{
+    const struct iseq_catch_table *ct = ISEQ_BODY(iseq)->catch_table;
+    if (!ct) return false;
+    for (unsigned int i = 0; i < ct->size; i++) {
+        const struct iseq_catch_table_entry *entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
+        if (entry->type == CATCH_TYPE_ENSURE && entry->start < epc && entry->end >= epc) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Return true if leaving a frame of `iseq` may have to fire a return or b_return event: a TracePoint
+// for one of them has been enabled since the ISEQ was made, or one is targeted at the ISEQ. The
+// interpreter fires them at `leave`, and for a `throw` when it unwinds the frame.
+bool
+rb_zjit_iseq_return_traced_p(const rb_iseq_t *iseq)
+{
+    return iseq->aux.exec.local_hooks_cnt > 0 ||
+        (iseq->aux.exec.global_trace_events & (RUBY_EVENT_RETURN | RUBY_EVENT_B_RETURN)) != 0;
+}
+
+// Return true if a `break` from `block_iseq` lands at `epc`, the PC after its call in `iseq`.
+// This mirrors the catch table lookup that vm_throw_start() does for `break`.
+bool
+rb_zjit_iseq_break_lands_p(const rb_iseq_t *iseq, const rb_iseq_t *block_iseq, unsigned int epc)
+{
+    const struct iseq_catch_table *ct = ISEQ_BODY(iseq)->catch_table;
+    if (!ct) return false;
+    for (unsigned int i = 0; i < ct->size; i++) {
+        const struct iseq_catch_table_entry *entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
+        if (entry->type == CATCH_TYPE_BREAK && entry->iseq == block_iseq &&
+            entry->start < epc && entry->end >= epc) {
+            return entry->cont == epc;
+        }
+    }
+    return false;
 }
 
 bool rb_zjit_cme_is_cfunc(const rb_callable_method_entry_t *me, const void *func);
@@ -409,6 +461,121 @@ rb_zjit_array_aref_with_adjusted_index(VALUE ary, rb_len_t index, VALUE *out)
     else {
         return false;
     }
+}
+
+rb_cref_t *rb_vm_get_cref(const VALUE *ep);
+
+// Return true if ZJIT records the lexical scope `cref`: it's shareable, and no scope in it is pushed
+// by eval, dynamic, or a singleton class
+static bool
+zjit_cref_recordable_p(const rb_cref_t *cref)
+{
+    // Another Ractor's local GC can free an unshareable cref without calling ZJIT's weak-reference
+    // handler, but a local mark with more than one objspace keeps shareable crefs alive. Method
+    // definitions make their crefs shareable (rb_vm_cref_make_shareable()), so few are rejected.
+    if (cref && !RB_OBJ_SHAREABLE_P((VALUE)cref)) return false;
+
+    for (const rb_cref_t *c = cref; c; c = CREF_NEXT(c)) {
+        // rb_zjit_cref_may_search_class_p() can't use a cref pushed by eval, and constants aren't
+        // folded under a dynamic cref. The class of a singleton cref (instance_eval with a string)
+        // is the receiver's singleton class, so its code only runs for that receiver.
+        if (CREF_PUSHED_BY_EVAL(c) || CREF_DYNAMIC(c) || CREF_SINGLETON(c)) return false;
+    }
+    return true;
+}
+
+// Return the lexical scope (cref) of an ISEQ frame, or NULL if ZJIT doesn't record it
+const rb_cref_t *
+rb_zjit_frame_cref(const rb_control_frame_t *cfp)
+{
+    const rb_cref_t *cref = rb_vm_get_cref(cfp->ep);
+    return zjit_cref_recordable_p(cref) ? cref : NULL;
+}
+
+// Return the lexical scope (cref) of the frames of an ISEQ method, or NULL if ZJIT doesn't record
+// it or `cme` is another type of method
+const rb_cref_t *
+rb_zjit_cme_cref(const rb_callable_method_entry_t *cme)
+{
+    if (cme->def->type != VM_METHOD_TYPE_ISEQ) return NULL;
+    const rb_cref_t *cref = cme->def->body.iseq.cref;
+    return zjit_cref_recordable_p(cref) ? cref : NULL;
+}
+
+// Called when defineclass or a method definition binds an ISEQ to a cref. If that happens twice,
+// e.g. `module M` runs again after remove_const(:M), the ISEQ has no single lexical scope anymore.
+// A cref that ZJIT doesn't record counts too: under an eval cref, e.g. a `def` in a class_eval
+// block, constants are looked up in the scopes below it.
+void
+rb_zjit_iseq_cref_bound(const rb_iseq_t *iseq)
+{
+    // Two Ractors may bind the same ISEQ at once, and both must not see it unbound
+    RB_VM_LOCKING() {
+        if (!FL_TEST_RAW((VALUE)iseq, ISEQ_CREF_BOUND)) {
+            FL_SET_RAW((VALUE)iseq, ISEQ_CREF_BOUND);
+        }
+        else if (!FL_TEST_RAW((VALUE)iseq, ISEQ_CREF_REBOUND)) {
+            FL_SET_RAW((VALUE)iseq, ISEQ_CREF_REBOUND);
+            rb_zjit_iseq_cref_rebound(iseq);
+        }
+    }
+}
+
+// Return true if the cref of the ISEQ's frames comes from an ISEQ that was bound to a cref again.
+// A block gets its cref from the method or the class body that it's in.
+bool
+rb_zjit_iseq_cref_rebound_p(const rb_iseq_t *iseq)
+{
+    const rb_iseq_t *local_iseq = ISEQ_LOCAL(iseq);
+    return FL_TEST_RAW((VALUE)(local_iseq ? local_iseq : iseq), ISEQ_CREF_REBOUND);
+}
+
+// Return true if a constant lookup in the lexical scope `cref` may search `klass`. It checks the
+// scopes and the ancestors that vm_get_ev_const() searches for a constant without a scope (`Foo`).
+// `cref` is one that zjit_cref_recordable_p() accepts, so no scope in it is pushed by eval.
+bool
+rb_zjit_cref_may_search_class_p(const rb_cref_t *cref, VALUE klass)
+{
+    // Ancestors are per box, and the code may run in another box than the current one
+    if (rb_box_available()) return true;
+
+    for (const rb_cref_t *c = cref; c; c = CREF_NEXT(c)) {
+        if (CREF_CLASS(c) == klass) return true;
+    }
+    VALUE cref_class = CREF_CLASS(cref);
+    if (!RB_TYPE_P(cref_class, T_CLASS) && !RB_TYPE_P(cref_class, T_MODULE)) return true;
+    if (rb_class_search_ancestor(cref_class, klass)) return true;
+    // A module falls back to Object (rb_const_search())
+    return RB_TYPE_P(cref_class, T_MODULE) && rb_class_search_ancestor(rb_cObject, klass);
+}
+
+void rb_zjit_handle_weak_references(void *objspace); // in Rust
+
+static void
+zjit_weak_references_handle(void *ptr, void *objspace)
+{
+    // If there are multiple Ractors, shareable weakref handling need to be skipped until global GC.
+    if (!rb_gc_during_global_gc_p() && !rb_gc_single_objspace_p()) return;
+
+    rb_zjit_handle_weak_references(objspace);
+}
+
+static const rb_data_type_t zjit_weak_references_type = {
+    "ZJIT/weak_references",
+    {NULL, NULL, NULL, NULL, zjit_weak_references_handle},
+    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED
+};
+
+// Make the object that declares ZJIT's weak references to the GC. After marking, the GC calls
+// rb_zjit_handle_weak_references() for it, which drops the references to dead objects.
+VALUE
+rb_zjit_weak_references_new(void)
+{
+    VALUE obj = TypedData_Wrap_Struct(0, &zjit_weak_references_type, NULL);
+    rb_gc_declare_weak_references(obj);
+    // The weakref values are all shareable, so this is okay.
+    RB_OBJ_SET_SHAREABLE(obj);
+    return obj;
 }
 
 VALUE rb_nil_to_s(VALUE obj);

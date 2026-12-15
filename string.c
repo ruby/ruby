@@ -160,7 +160,7 @@ VALUE rb_cSymbol;
 #define RESIZE_CAPA_TERM(str,capacity,termlen) do {\
     if (STR_EMBED_P(str)) {\
         if (str_embed_capa(str) < capacity + termlen) {\
-            char *const tmp = ALLOC_N(char, (size_t)(capacity) + (termlen));\
+            char *const tmp = str_heap_alloc_buffer(capacity, termlen);\
             const rb_len_t tlen = RSTRING_LEN(str);\
             memcpy(tmp, RSTRING_PTR(str), str_embed_capa(str));\
             RSTRING(str)->as.heap.ptr = tmp;\
@@ -171,9 +171,7 @@ VALUE rb_cSymbol;
     }\
     else {\
         RUBY_ASSERT(!FL_TEST((str), STR_SHARED)); \
-        SIZED_REALLOC_N(RSTRING(str)->as.heap.ptr, char, \
-                        (size_t)(capacity) + (termlen), STR_HEAP_SIZE(str)); \
-        RSTRING(str)->as.heap.aux.capa = (capacity);\
+        str_heap_realloc(str, capacity, termlen);\
     }\
 } while (0)
 
@@ -184,7 +182,7 @@ VALUE rb_cSymbol;
         RB_OBJ_WRITE((str), &RSTRING(str)->as.heap.aux.shared, (shared_str)); \
         FL_SET((str), STR_SHARED); \
         rb_gc_register_pinning_obj(str); \
-        FL_SET((shared_str), STR_SHARED_ROOT); \
+        if (!FL_TEST_RAW((shared_str), STR_SHARED_ROOT)) FL_SET((shared_str), STR_SHARED_ROOT); \
         if (RBASIC_CLASS((shared_str)) == 0) /* for CoW-friendliness */ \
             FL_SET_RAW((shared_str), STR_BORROWED); \
     } \
@@ -193,6 +191,44 @@ VALUE rb_cSymbol;
 #define STR_HEAP_PTR(str)  (RSTRING(str)->as.heap.ptr)
 #define STR_HEAP_SIZE(str) ((size_t)RSTRING(str)->as.heap.aux.capa + TERM_LEN(str))
 /* TODO: include the terminator size in capa. */
+
+static char *
+str_heap_alloc_buffer(size_t capa, size_t termlen)
+{
+    return rb_xmalloc_mul_add_mul(sizeof(char), capa, sizeof(char), termlen);
+}
+
+static char *
+str_heap_calloc_buffer(size_t capa, size_t termlen)
+{
+    return rb_xcalloc_mul_add_mul(sizeof(char), capa, sizeof(char), termlen);
+}
+
+static void *
+str_heap_realloc_ptr(void *ptr, size_t new_size, size_t old_size)
+{
+    return ruby_xrealloc_sized(ptr, new_size, old_size);
+}
+
+static void
+str_heap_free_ptr(const void *ptr, size_t size)
+{
+    ruby_xfree_sized((void *)ptr, size);
+}
+
+static void
+str_heap_free(VALUE str)
+{
+    str_heap_free_ptr(STR_HEAP_PTR(str), STR_HEAP_SIZE(str));
+}
+
+static void
+str_heap_realloc(VALUE str, size_t capa, size_t termlen)
+{
+    RUBY_ASSERT(!OBJ_FROZEN(str));
+    STR_HEAP_PTR(str) = str_heap_realloc_ptr(STR_HEAP_PTR(str), (size_t)capa + termlen, STR_HEAP_SIZE(str));
+    RSTRING(str)->as.heap.aux.capa = capa;
+}
 
 #define STR_ENC_GET(str) get_encoding(str)
 
@@ -239,6 +275,14 @@ bool
 rb_str_embedded_shared_root_p(VALUE str)
 {
     return STR_EMBED_P(str) && FL_TEST(str, STR_SHARED_ROOT);
+}
+
+void
+rb_str_mark_shared_root(VALUE str)
+{
+    if (!STR_SHARED_P(str)) {
+        FL_SET_RAW(str, STR_SHARED_ROOT);
+    }
 }
 
 static inline size_t
@@ -336,7 +380,7 @@ rb_str_make_embedded(VALUE str)
 
     /* `String#delete!` can leave an empty string with a heap buffer.
      * Free it even when there's nothing to copy. */
-    SIZED_FREE_N(buf, old_capa);
+    str_heap_free_ptr(buf, old_capa);
 
     TERM_FILL(RSTRING(str)->as.embed.ary + len, termlen);
 }
@@ -399,15 +443,39 @@ BARE_STRING_P(VALUE str)
     return RBASIC_CLASS(str) == rb_cString && !rb_obj_shape_has_ivars(str);
 }
 
+// Set in a string hash when the encoding was mixed in, so the fstring table can
+// derive a coderange-independent hash from rb_str_hash or a precomputed hash.
+#define STR_HASH_ENCODING_MIXED ((st_index_t)1 << (sizeof(st_index_t) * CHAR_BIT - 1))
+
+static inline st_index_t
+str_mix_encoding_hash(st_index_t h, int e)
+{
+    return rb_hash_end(rb_hash_uint32(h, (uint32_t)e)) | STR_HASH_ENCODING_MIXED;
+}
+
+static inline st_index_t
+str_bytes_hash(VALUE str)
+{
+    return rb_memhash((const void *)RSTRING_PTR(str), RSTRING_LEN(str)) & ~STR_HASH_ENCODING_MIXED;
+}
+
 static inline st_index_t
 str_do_hash(VALUE str)
 {
-    st_index_t h = rb_memhash((const void *)RSTRING_PTR(str), RSTRING_LEN(str));
+    st_index_t h = str_bytes_hash(str);
     int e = RSTRING_LEN(str) ? ENCODING_GET(str) : 0;
     if (e && !is_ascii_string(str)) {
-        h = rb_hash_end(rb_hash_uint32(h, (uint32_t)e));
+        h = str_mix_encoding_hash(h, e);
     }
     return h;
+}
+
+static inline st_index_t
+str_precomputed_hash(VALUE str)
+{
+    st_index_t hash;
+    memcpy(&hash, RSTRING_END(str) + TERM_LEN(str), sizeof(hash));
+    return hash;
 }
 
 static VALUE
@@ -441,6 +509,17 @@ rb_fstring(VALUE str)
         return str;
 
     bare = BARE_STRING_P(str);
+
+    if (RB_UNLIKELY(RB_OBJ_SHAREABLE_P(str))) {
+        if (!bare) return str;
+
+        VALUE copy = str_new(rb_cString, RSTRING_PTR(str), RSTRING_LEN(str));
+        rb_enc_copy(copy, str);
+        ENC_CODERANGE_SET(copy, ENC_CODERANGE(str));
+        OBJ_FREEZE(copy);
+        return register_fstring(copy, false, false);
+    }
+
     if (!bare) {
         if (STR_EMBED_P(str)) {
             OBJ_FREEZE(str);
@@ -471,21 +550,25 @@ static VALUE fstring_table_obj;
 static VALUE
 fstring_concurrent_set_hash(VALUE str)
 {
-#ifdef PRECOMPUTED_FAKESTR_HASH
+    // Always mix in the encoding, whatever the coderange: the hash must stay stable
+    // even if a bug changes an fstring's coderange, or the GC fails to delete it.
     st_index_t h;
+#ifdef PRECOMPUTED_FAKESTR_HASH
     if (FL_TEST_RAW(str, STR_FAKESTR)) {
         // register_fstring precomputes the hash and stores it in capa for fake strings
         h = (st_index_t)RSTRING(str)->as.heap.aux.capa;
     }
-    else {
-        h = rb_str_hash(str);
-    }
-    // rb_str_hash doesn't include the encoding for ascii only strings, so
-    // we add it to avoid common collisions between `:sym.name` (ASCII) and `"sym"` (UTF-8)
-    return (VALUE)rb_hash_end(rb_hash_uint32(h, (uint32_t)ENCODING_GET_INLINED(str)));
-#else
-    return (VALUE)rb_str_hash(str);
+    else
 #endif
+    if (FL_TEST_RAW(str, STR_PRECOMPUTED_HASH)) {
+        h = str_precomputed_hash(str);
+    }
+    else {
+        return (VALUE)str_mix_encoding_hash(str_bytes_hash(str), ENCODING_GET(str));
+    }
+
+    if (h & STR_HASH_ENCODING_MIXED) return (VALUE)h;
+    return (VALUE)str_mix_encoding_hash(h, ENCODING_GET(str));
 }
 
 static bool
@@ -564,8 +647,8 @@ fstring_concurrent_set_create(VALUE str, void *data)
         }
     }
 
-    if ((int)ENC_CODERANGE(str) != coderange) ENC_CODERANGE_SET(str, coderange);
-    RBASIC(str)->flags |= RSTRING_FSTR;
+    if (!RB_OBJ_SHAREABLE_P(str) && (int)ENC_CODERANGE(str) != coderange) ENC_CODERANGE_SET(str, coderange);
+    rb_obj_flags_update_atomic(str, RSTRING_FSTR, 0);
     if (!RB_OBJ_SHAREABLE_P(str)) {
         RB_OBJ_SET_SHAREABLE(str);
     }
@@ -1121,11 +1204,7 @@ str_enc_new(VALUE klass, const char *ptr, rb_len_t len, rb_encoding *enc)
     else {
         str = str_alloc_heap(klass);
         RSTRING(str)->as.heap.aux.capa = len;
-        /* :FIXME: @shyouhei guesses `len + termlen` is guaranteed to never
-         * integer overflow.  If we can STATIC_ASSERT that, the following
-         * mul_add_mul can be reverted to a simple ALLOC_N. */
-        RSTRING(str)->as.heap.ptr =
-            rb_xmalloc_mul_add_mul(sizeof(char), len, sizeof(char), termlen);
+        RSTRING(str)->as.heap.ptr = str_heap_alloc_buffer(len, termlen);
     }
 
     rb_enc_raw_set(str, enc);
@@ -1257,7 +1336,7 @@ rb_str_new_owned(char *ptr, rb_len_t len, rb_len_t capa, int encindex)
         STR_SET_LEN(str, len);
         TERM_FILL(RSTRING_PTR(str) + len, termlen);
 
-        ruby_xfree(ptr);
+        str_heap_free_ptr(ptr, (size_t)capa + termlen);
     }
     else {
         str = str_alloc_heap(rb_cString);
@@ -1565,7 +1644,7 @@ str_replace_shared_without_enc(VALUE str2, VALUE str)
             }
             char *ptr2 = STR_HEAP_PTR(str2);
             if (ptr2 != ptr) {
-                SIZED_FREE_N(ptr2, STR_HEAP_SIZE(str2));
+                str_heap_free_ptr(ptr2, STR_HEAP_SIZE(str2));
             }
         }
         FL_SET(str2, STR_NOEMBED);
@@ -1630,8 +1709,12 @@ rb_str_tmp_frozen_acquire(VALUE orig)
 VALUE
 rb_str_no_gvl_safe_acquire(VALUE orig)
 {
-    if (OBJ_FROZEN_RAW(orig) && !STR_EMBED_P(orig)) return orig;
-    if (STR_SHARED_P(orig) && !STR_EMBED_P(RSTRING(orig)->as.heap.aux.shared)) return rb_str_tmp_frozen_acquire(orig);
+    bool embedded_root = STR_SHARED_P(orig) && STR_EMBED_P(RSTRING(orig)->as.heap.aux.shared);
+
+    if (OBJ_FROZEN_RAW(orig) && !STR_EMBED_P(orig) && !embedded_root) return orig;
+    if (STR_SHARED_P(orig) && !embedded_root && !STR_EMBEDDABLE_P(RSTRING_LEN(orig), 1)) {
+        return rb_str_tmp_frozen_acquire(orig);
+    }
 
     VALUE str = str_alloc_heap(0);
     OBJ_FREEZE(str);
@@ -1645,7 +1728,7 @@ rb_str_no_gvl_safe_acquire(VALUE orig)
      * embedded, so we want to create a copy. If the string is a shared root
      * then it must be embedded, so we want to create a copy. */
     if (STR_EMBED_P(orig) || FL_TEST_RAW(orig, STR_SHARED | STR_SHARED_ROOT | RSTRING_FSTR)) {
-        RSTRING(str)->as.heap.ptr = rb_xmalloc_mul_add_mul(sizeof(char), capa, sizeof(char), TERM_LEN(orig));
+        RSTRING(str)->as.heap.ptr = str_heap_alloc_buffer(capa, TERM_LEN(orig));
         memcpy(RSTRING(str)->as.heap.ptr, RSTRING_PTR(orig), capa);
     }
     else {
@@ -1824,7 +1907,7 @@ rb_str_buf_new(rb_len_t capa)
     VALUE str = str_alloc_heap(rb_cString);
 
     RSTRING(str)->as.heap.aux.capa = capa;
-    RSTRING(str)->as.heap.ptr = ALLOC_N(char, (size_t)capa + 1);
+    RSTRING(str)->as.heap.ptr = str_heap_alloc_buffer(capa, 1);
     RSTRING(str)->as.heap.ptr[0] = '\0';
 
     return str;
@@ -1860,7 +1943,7 @@ rb_str_free(VALUE str)
     }
     else {
         RB_DEBUG_COUNTER_INC(obj_str_ptr);
-        SIZED_FREE_N(STR_HEAP_PTR(str), STR_HEAP_SIZE(str));
+        str_heap_free(str);
     }
 }
 
@@ -1915,7 +1998,7 @@ str_shared_replace(VALUE str, VALUE str2)
             rb_len_t len = RSTRING_LEN(str2);
             RUBY_ASSERT(len + termlen <= str_embed_capa(str2));
 
-            char *new_ptr = ALLOC_N(char, len + termlen);
+            char *new_ptr = str_heap_alloc_buffer(len, termlen);
             memcpy(new_ptr, RSTRING(str2)->as.embed.ary, len + termlen);
             RSTRING(str2)->as.heap.ptr = new_ptr;
             STR_SET_LEN(str2, len);
@@ -2209,7 +2292,7 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
             else if (STR_EMBED_P(str) || FL_TEST(str, STR_SHARED|STR_NOFREE)) {
                 const char *const old_ptr = RSTRING_PTR(str);
                 const size_t osize = RSTRING_LEN(str) + TERM_LEN(str);
-                char *new_ptr = ALLOC_N(char, size);
+                char *new_ptr = str_heap_alloc_buffer(capa, termlen);
                 if (STR_EMBED_P(str)) RUBY_ASSERT((rb_len_t)osize <= str_embed_capa(str));
                 memcpy(new_ptr, old_ptr, osize < size ? osize : size);
                 FL_UNSET_RAW(str, STR_SHARED|STR_NOFREE);
@@ -2218,8 +2301,9 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
                 FL_SET(str, STR_NOEMBED);
             }
             else if (STR_HEAP_SIZE(str) != (size_t)capa + termlen) {
-                SIZED_REALLOC_N(RSTRING(str)->as.heap.ptr, char,
-                        (size_t)capa + termlen, STR_HEAP_SIZE(str));
+                str_heap_realloc(str, capa, termlen);
+            }
+            if (!STR_EMBED_P(str)) {
                 RSTRING(str)->as.heap.aux.capa = capa;
             }
             STR_SET_LEN(str, len);
@@ -2713,7 +2797,7 @@ rb_str_times(VALUE str, VALUE times)
         else {
             str2 = str_alloc_heap(rb_cString);
             RSTRING(str2)->as.heap.aux.capa = len;
-            RSTRING(str2)->as.heap.ptr = ZALLOC_N(char, (size_t)len + 1);
+            RSTRING(str2)->as.heap.ptr = str_heap_calloc_buffer(len, 1);
         }
         STR_SET_LEN(str2, len);
         rb_enc_copy(str2, str);
@@ -2847,13 +2931,13 @@ str_make_independent_expand(VALUE str, rb_len_t len, rb_len_t expand, const int 
         return;
     }
 
-    ptr = ALLOC_N(char, (size_t)capa + termlen);
+    ptr = str_heap_alloc_buffer(capa, termlen);
     oldptr = RSTRING_PTR(str);
     if (oldptr) {
         memcpy(ptr, oldptr, len);
     }
     if (FL_TEST_RAW(str, STR_NOEMBED|STR_NOFREE|STR_SHARED) == STR_NOEMBED) {
-        SIZED_FREE_N(oldptr, STR_HEAP_SIZE(str));
+        str_heap_free_ptr(oldptr, STR_HEAP_SIZE(str));
     }
     STR_SET_NOEMBED(str);
     FL_UNSET(str, STR_SHARED|STR_NOFREE);
@@ -2890,7 +2974,7 @@ rb_str_modify_expand(VALUE str, rb_len_t expand)
     if (!independent) {
         str_make_independent_expand(str, len, expand, termlen);
     }
-    else if (expand > 0) {
+    else if (expand > 0 && str_capacity(str, termlen) < (size_t)(len + expand)) {
         RESIZE_CAPA_TERM(str, len + expand, termlen);
     }
     ENC_CODERANGE_CLEAR(str);
@@ -2912,7 +2996,7 @@ str_discard(VALUE str)
 {
     str_modifiable(str);
     if (!STR_EMBED_P(str) && !FL_TEST(str, STR_SHARED|STR_NOFREE)) {
-        SIZED_FREE_N(STR_HEAP_PTR(str), STR_HEAP_SIZE(str));
+        str_heap_free(str);
         RSTRING(str)->as.heap.ptr = 0;
         STR_SET_LEN(str, 0);
     }
@@ -3693,7 +3777,7 @@ rb_str_resize(VALUE str, rb_len_t len)
             TERM_FILL(RSTRING(str)->as.embed.ary + len, termlen);
             STR_SET_LEN(str, len);
             if (independent) {
-                SIZED_FREE_N(ptr, capa + termlen);
+                str_heap_free_ptr(ptr, (size_t)capa + termlen);
             }
             return str;
         }
@@ -3703,9 +3787,7 @@ rb_str_resize(VALUE str, rb_len_t len)
         }
         else if ((capa = RSTRING(str)->as.heap.aux.capa) < len ||
                  (capa - len) > (len < 1024 ? len : 1024)) {
-            SIZED_REALLOC_N(RSTRING(str)->as.heap.ptr, char,
-                            (size_t)len + termlen, STR_HEAP_SIZE(str));
-            RSTRING(str)->as.heap.aux.capa = len;
+            str_heap_realloc(str, len, termlen);
         }
         else if (len == slen) return str;
         STR_SET_LEN(str, len);
@@ -4361,7 +4443,7 @@ rb_ascii8bit_appendable_encoding_index(rb_encoding *enc, unsigned int code)
 
 /*
  *  call-seq:
- *    prepend(*other_strings) -> new_string
+ *    prepend(*other_strings) -> self
  *
  *  Prefixes to +self+ the concatenation of the given +other_strings+; returns +self+:
  *
@@ -4396,9 +4478,7 @@ st_index_t
 rb_str_hash(VALUE str)
 {
     if (FL_TEST_RAW(str, STR_PRECOMPUTED_HASH)) {
-        st_index_t precomputed_hash;
-        memcpy(&precomputed_hash, RSTRING_END(str) + TERM_LEN(str), sizeof(precomputed_hash));
-
+        st_index_t precomputed_hash = str_precomputed_hash(str);
         RUBY_ASSERT(precomputed_hash == str_do_hash(str));
         return precomputed_hash;
     }
@@ -5132,7 +5212,7 @@ rb_str_rindex(VALUE str, VALUE sub, rb_len_t pos)
  *
  *    'foo'.rindex('f')       # => 0
  *    'foo'.rindex('o')       # => 2
- *    'foo'.rindex('oo'       # => 1
+ *    'foo'.rindex('oo')      # => 1
  *    'foo'.rindex('ooo')     # => nil
  *    'こんにちは'.rindex('ち') # => 3
  *
@@ -6316,7 +6396,7 @@ rb_str_drop_bytes(VALUE str, rb_len_t len)
         ptr = RSTRING(str)->as.embed.ary;
         memmove(ptr, oldptr + len, nlen);
         if (fl == STR_NOEMBED) {
-            SIZED_FREE_N(oldptr, old_capa);
+            str_heap_free_ptr(oldptr, old_capa);
         }
     }
     else {
@@ -6847,6 +6927,8 @@ rb_str_slice_bang(int argc, VALUE *argv, VALUE str)
 
   squash:
     if (len > 0) {
+        /* converting the index can freeze str */
+        str_modify_keep_cr(str);
         if (beg == 0) {
             rb_str_drop_bytes(str, len);
         }
@@ -7192,15 +7274,22 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
                 struct RString fake_str = {RBASIC_INIT};
                 VALUE key;
                 if (mode == FAST_MAP) {
-                    // It is safe to use a fake_str here because we established that it won't escape,
-                    // as it's only used for `rb_hash_aref` and we checked the hash doesn't have a
-                    // default proc.
+                    if (UNLIKELY(!rb_hash_default_unredefined(hash) || FL_TEST_RAW(hash, RHASH_PROC_DEFAULT))) {
+                        mode = MAP;
+                    }
+                }
+                if (mode == FAST_MAP) {
+                    // It is safe to use a fake_str here because it is only used for `rb_hash_aref`
+                    // and the hash doesn't have a default proc.
                     key = setup_fake_str(&fake_str, sp + beg0, end0 - beg0, ENCODING_GET_INLINED(str));
                 }
                 else {
                     key = rb_str_subseq(str, beg0, end0 - beg0);
                 }
                 val = rb_hash_aref(hash, key);
+                if (mode == FAST_MAP && !RB_TYPE_P(val, T_STRING)) {
+                    mode = MAP;
+                }
                 val = rb_obj_as_string(val);
             }
             str_mod_check(str, sp, slen);
@@ -7537,10 +7626,43 @@ struct str_bit_offset {
     bool fits_index;
 };
 
+/*
+ * Whether a message can show an endpoint of a bit Range.  The endpoint may
+ * not have passed str_bit_offset_convert yet, so this accepts only what is
+ * short to inspect: nil, a Fixnum, or a Bignum in the uint64_t range.
+ */
+static bool
+str_bit_range_endpoint_shown_p(VALUE endpoint)
+{
+    if (NIL_P(endpoint) || FIXNUM_P(endpoint)) return true;
+    if (!RB_TYPE_P(endpoint, T_BIGNUM) || rb_int_negative_p(endpoint)) return false;
+    return rb_cmpint(rb_int_cmp(endpoint, ULL2NUM(UINT64_MAX)), endpoint, ULL2NUM(UINT64_MAX)) <= 0;
+}
+
+NORETURN(static void str_bit_range_out_of_string(VALUE range));
+
+static void
+str_bit_range_out_of_string(VALUE range)
+{
+    VALUE beg, end;
+    int excl;
+
+    rb_range_values(range, &beg, &end, &excl);
+    if (str_bit_range_endpoint_shown_p(beg) && str_bit_range_endpoint_shown_p(end)) {
+        rb_raise(rb_eIndexError, "bit range %+"PRIsVALUE" out of string", range);
+    }
+    rb_raise(rb_eIndexError, "bit range out of string");
+}
+
+/*
+ * range is the Range that holds index as an endpoint, or Qundef for a plain
+ * offset.  A message names what the caller gave: the Range or the offset.
+ */
 static inline struct str_bit_offset
-str_bit_offset_from_index(VALUE index)
+str_bit_offset_convert(VALUE index, VALUE range)
 {
     VALUE integer = rb_to_int(index);
+    const char *what = UNDEF_P(range) ? "offset" : "range";
     struct str_bit_offset offset;
 
     /*
@@ -7553,19 +7675,21 @@ str_bit_offset_from_index(VALUE index)
     if (FIXNUM_P(integer)) {
         offset.index_value = FIX2LONG(integer);
         if (offset.index_value < 0) {
-            rb_raise(rb_eIndexError, "bit index out of range");
+            if (!UNDEF_P(range)) str_bit_range_out_of_string(range);
+            rb_raise(rb_eIndexError, "bit offset %"PRIdLEN" out of string", offset.index_value);
         }
         offset.value = (uint64_t)offset.index_value;
         offset.fits_index = true;
         return offset;
     }
 
+    /* As Integer#chr does, do not expand a Bignum that is out of the uint64_t range into the message. */
     RUBY_ASSERT(RB_TYPE_P(integer, T_BIGNUM));
     if (rb_int_negative_p(integer)) {
-        rb_raise(rb_eIndexError, "bit index out of range");
+        rb_raise(rb_eIndexError, "bit %s out of string", what);
     }
     if (rb_cmpint(rb_int_cmp(integer, ULL2NUM(UINT64_MAX)), integer, ULL2NUM(UINT64_MAX)) > 0) {
-        rb_raise(rb_eArgError, "bit index out of representable range");
+        rb_raise(rb_eArgError, "bit %s out of representable range", what);
     }
 
     offset.value = (uint64_t)NUM2ULL(integer);
@@ -7580,6 +7704,12 @@ str_bit_offset_from_index(VALUE index)
     return offset;
 }
 
+static inline struct str_bit_offset
+str_bit_offset_from_index(VALUE index)
+{
+    return str_bit_offset_convert(index, Qundef);
+}
+
 /*
  * Bit lengths share the offset's representable range.
  * A negative length is an ArgumentError rather than an IndexError.
@@ -7592,7 +7722,7 @@ str_bit_length_from_index(VALUE index)
     if (FIXNUM_P(integer)) {
         rb_len_t value = FIX2LONG(integer);
         if (value < 0) {
-            rb_raise(rb_eArgError, "negative bit length");
+            rb_raise(rb_eArgError, "negative bit length %"PRIdLEN, value);
         }
         return (uint64_t)value;
     }
@@ -7643,13 +7773,13 @@ str_bit_range_to_offsets(VALUE range, struct str_bit_range *out)
      */
     rb_range_values(range, &beg_v, &end_v, &excl);
 
-    out->beg = NIL_P(beg_v) ? 0 : str_bit_offset_from_index(beg_v).value;
+    out->beg = NIL_P(beg_v) ? 0 : str_bit_offset_convert(beg_v, range).value;
     if (NIL_P(end_v)) {
         out->end_open = true;
         out->end_exclusive = 0;
     }
     else {
-        uint64_t end = str_bit_offset_from_index(end_v).value;
+        uint64_t end = str_bit_offset_convert(end_v, range).value;
         out->end_open = false;
         /*
          * The saturation loses one position only for an inclusive end of
@@ -8090,7 +8220,7 @@ str_mutate_single_bit(VALUE str, VALUE index, bool lsb_first, enum str_bit_mutat
     rb_check_frozen(str);
 
     if (str_bit_offset_out_of_range(RSTRING_LEN(str), offset.value)) {
-        rb_raise(rb_eIndexError, "bit index out of range");
+        rb_raise(rb_eIndexError, "bit offset %"PRIu64" out of string", offset.value);
     }
 
     rb_str_modify(str);
@@ -8149,13 +8279,16 @@ str_mutate_bit(int argc, VALUE *argv, VALUE str, enum str_bit_mutation mutation)
     uint64_t total_bits = str_bit_size(RSTRING_LEN(str));
     if (is_range) {
         if (!str_bit_range_resolve(&range, total_bits, &beg, &len) || len > total_bits - beg) {
-            rb_raise(rb_eIndexError, "bit range out of range");
+            str_bit_range_out_of_string(target);
         }
     }
     else {
         beg = offset.value;
-        if (beg > total_bits || len > total_bits - beg) {
-            rb_raise(rb_eIndexError, "bit range out of range");
+        if (beg > total_bits) {
+            rb_raise(rb_eIndexError, "bit offset %"PRIu64" out of string", beg);
+        }
+        if (len > total_bits - beg) {
+            rb_raise(rb_eIndexError, "bit offset %"PRIu64" with length %"PRIu64" out of string", beg, len);
         }
     }
 
@@ -8471,11 +8604,14 @@ rb_str_bit_put(int argc, VALUE *argv, VALUE str)
     uint64_t total_bits = str_bit_size(RSTRING_LEN(str));
     if (is_range) {
         if (!str_bit_range_resolve(&range, total_bits, &beg, &len) || len > total_bits - beg) {
-            rb_raise(rb_eIndexError, "bit range out of range");
+            str_bit_range_out_of_string(target);
         }
     }
-    else if (beg > total_bits || len > total_bits - beg) {
-        rb_raise(rb_eIndexError, is_single ? "bit index out of range" : "bit range out of range");
+    else if (beg > total_bits || (is_single && beg == total_bits)) {
+        rb_raise(rb_eIndexError, "bit offset %"PRIu64" out of string", beg);
+    }
+    else if (len > total_bits - beg) {
+        rb_raise(rb_eIndexError, "bit offset %"PRIu64" with length %"PRIu64" out of string", beg, len);
     }
 
     if (len == 0) {
@@ -8669,7 +8805,11 @@ str_bit_arg(VALUE bit)
     VALUE integer = rb_to_int(bit);
     if (integer == INT2FIX(0)) return 0;
     if (integer == INT2FIX(1)) return 1;
-    rb_raise(rb_eArgError, "bit must be 0 or 1");
+    /* As the offsets do, do not expand a Bignum into the message. */
+    if (!FIXNUM_P(integer)) {
+        rb_raise(rb_eArgError, "expected 0 or 1 as bit");
+    }
+    rb_raise(rb_eArgError, "expected 0 or 1 as bit: %ld", FIX2LONG(integer));
     UNREACHABLE_RETURN(0);
 }
 
@@ -11196,14 +11336,14 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
         int clen, tlen;
         rb_len_t offset, max = RSTRING_LEN(str);
         unsigned int save = -1;
-        unsigned char *buf = ALLOC_N(unsigned char, max + termlen), *t = buf;
+        unsigned char *buf = (unsigned char *)str_heap_alloc_buffer(max, termlen), *t = buf;
 
         while (s < send) {
             int may_modify = 0;
 
             int r = rb_enc_precise_mbclen((char *)s, (char *)send, e1);
             if (!MBCLEN_CHARFOUND_P(r)) {
-                SIZED_FREE_N(buf, max + termlen);
+                str_heap_free_ptr(buf, (size_t)max + termlen);
                 rb_raise(rb_eArgError, "invalid byte sequence in %s", rb_enc_name(e1));
             }
             clen = MBCLEN_CHARFOUND_LEN(r);
@@ -11241,10 +11381,15 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
                 c = c0;
                 if (enc != e1) may_modify = 1;
             }
+            if (tlen <= 0) {
+                /* c is not a character of enc */
+                str_heap_free_ptr(buf, (size_t)max + termlen);
+                rb_raise(rb_eArgError, "invalid character in %s", rb_enc_name(enc));
+            }
             if ((offset = t - buf) + tlen > max) {
                 size_t MAYBE_UNUSED(old) = max + termlen;
                 max = offset + tlen + (send - s);
-                SIZED_REALLOC_N(buf, unsigned char, max + termlen, old);
+                buf = str_heap_realloc_ptr(buf, (size_t)max + termlen, old);
                 t = buf + offset;
             }
             rb_enc_mbcput(c, t, enc);
@@ -11255,7 +11400,7 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
             t += tlen;
         }
         if (!STR_EMBED_P(str)) {
-            SIZED_FREE_N(STR_HEAP_PTR(str), STR_HEAP_SIZE(str));
+            str_heap_free(str);
         }
         TERM_FILL((char *)t, termlen);
         RSTRING(str)->as.heap.ptr = (char *)buf;
@@ -11284,14 +11429,14 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
     else {
         int clen, tlen;
         rb_len_t offset, max = (rb_len_t)((send - s) * 1.2);
-        unsigned char *buf = ALLOC_N(unsigned char, max + termlen), *t = buf;
+        unsigned char *buf = (unsigned char *)str_heap_alloc_buffer(max, termlen), *t = buf;
 
         while (s < send) {
             int may_modify = 0;
 
             int r = rb_enc_precise_mbclen((char *)s, (char *)send, e1);
             if (!MBCLEN_CHARFOUND_P(r)) {
-                SIZED_FREE_N(buf, max + termlen);
+                str_heap_free_ptr(buf, (size_t)max + termlen);
                 rb_raise(rb_eArgError, "invalid byte sequence in %s", rb_enc_name(e1));
             }
             clen = MBCLEN_CHARFOUND_LEN(r);
@@ -11322,10 +11467,15 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
                 c = c0;
                 if (enc != e1) may_modify = 1;
             }
+            if (tlen <= 0) {
+                /* c is not a character of enc */
+                str_heap_free_ptr(buf, (size_t)max + termlen);
+                rb_raise(rb_eArgError, "invalid character in %s", rb_enc_name(enc));
+            }
             if ((offset = t - buf) + tlen > max) {
                 size_t MAYBE_UNUSED(old) = max + termlen;
                 max = offset + tlen + (rb_len_t)((send - s) * 1.2);
-                SIZED_REALLOC_N(buf, unsigned char, max + termlen, old);
+                buf = str_heap_realloc_ptr(buf, (size_t)max + termlen, old);
                 t = buf + offset;
             }
 
@@ -11338,7 +11488,7 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
             t += tlen;
         }
         if (!STR_EMBED_P(str)) {
-            SIZED_FREE_N(STR_HEAP_PTR(str), STR_HEAP_SIZE(str));
+            str_heap_free(str);
         }
         TERM_FILL((char *)t, termlen);
         RSTRING(str)->as.heap.ptr = (char *)buf;
@@ -11383,7 +11533,7 @@ tr_buffer_ensure_capa(struct tr_buffer *buffer, size_t extra_capa)
         while (new_capa < required_capa) {
             new_capa = (size_t)(new_capa * 1.2);
         }
-        SIZED_REALLOC_N(buffer->buf, unsigned char, new_capa, buffer->capa);
+        buffer->buf = str_heap_realloc_ptr(buffer->buf, new_capa, buffer->capa);
         buffer->ptr = buffer->buf + offset;
         buffer->capa = new_capa;
     }
@@ -11416,7 +11566,7 @@ static inline void
 tr_buffer_free(struct tr_buffer *buffer)
 {
     if (buffer->buf) {
-        SIZED_FREE_N(buffer->buf, buffer->capa);
+        str_heap_free_ptr(buffer->buf, buffer->capa);
     }
 }
 
@@ -11686,6 +11836,7 @@ tr_trans_pairs(VALUE str, VALUE pairs_val)
 
     rb_encoding *e1 = enc;
     int pairs_cr = cr;
+    bool has_non_ascii_key = false;
     for (size_t index = 0; index < pairs_count; index++) {
         struct tr_pair *pair = &pairs[index];
 
@@ -11696,8 +11847,16 @@ tr_trans_pairs(VALUE str, VALUE pairs_val)
             rb_raise(rb_eArgError, "keys must be of size 1"); // TODO: better error message
         }
 
+        if (rb_enc_str_coderange(pair->search) != ENC_CODERANGE_7BIT) {
+            has_non_ascii_key = true;
+        }
+
         e1 = rb_enc_check_multi_str(e1, &pairs_cr, pair->search);
         e1 = rb_enc_check_multi_str(e1, &pairs_cr, pair->replace);
+    }
+
+    if (cr == ENC_CODERANGE_VALID && has_non_ascii_key && rb_enc_asciicompat(e1)) {
+        cr = ENC_CODERANGE_UNKNOWN;
     }
 
     VALUE hash = 0;
@@ -11744,7 +11903,8 @@ tr_trans_pairs(VALUE str, VALUE pairs_val)
             checkpoint = search.s + clen;
             tr_trans_pairs_consume_match(&search);
 
-            if (cr == ENC_CODERANGE_7BIT && rb_enc_str_coderange(repl) != ENC_CODERANGE_7BIT) {
+            if (cr != ENC_CODERANGE_VALID && RSTRING_LEN(repl) > 0 &&
+                rb_enc_str_coderange(repl) != ENC_CODERANGE_7BIT) {
                 cr = ENC_CODERANGE_VALID;
             }
         }
@@ -11802,7 +11962,8 @@ tr_trans_pairs(VALUE str, VALUE pairs_val)
                 modify = true;
             }
 
-            if (cr == ENC_CODERANGE_7BIT && !NIL_P(replacement) &&
+            if (cr != ENC_CODERANGE_VALID && !NIL_P(replacement) &&
+                RSTRING_LEN(replacement) > 0 &&
                 rb_enc_str_coderange(replacement) != ENC_CODERANGE_7BIT) {
                 cr = ENC_CODERANGE_VALID;
             }
@@ -11819,7 +11980,7 @@ tr_trans_pairs(VALUE str, VALUE pairs_val)
     }
 
     if (!STR_EMBED_P(str)) {
-        SIZED_FREE_N(STR_HEAP_PTR(str), STR_HEAP_SIZE(str));
+        str_heap_free(str);
     }
     tr_buffer_ensure_capa(&buffer, termlen);
     TERM_FILL((char *)buffer.ptr, termlen);
@@ -13592,11 +13753,17 @@ get_cached_reg_grapheme_cluster(rb_encoding *enc)
     static regex_t *reg_grapheme_cluster_utf8 = NULL;
 
     if (encidx == rb_utf8_encindex()) {
-        if (!reg_grapheme_cluster_utf8) {
-            reg_grapheme_cluster_utf8 = get_reg_grapheme_cluster(enc);
+        regex_t *reg = RUBY_ATOMIC_PTR_LOAD(reg_grapheme_cluster_utf8);
+        if (!reg) {
+            reg = get_reg_grapheme_cluster(enc);
+            regex_t *prev = RUBY_ATOMIC_PTR_CAS(reg_grapheme_cluster_utf8, NULL, reg);
+            if (prev) {
+                onig_free(reg);
+                reg = prev;
+            }
         }
 
-        return reg_grapheme_cluster_utf8;
+        return reg;
     }
 
     return NULL;
@@ -14178,6 +14345,7 @@ rb_str_lstrip_bang(int argc, VALUE *argv, VALUE str)
         memmove(start, start + loffset, len);
         STR_SET_LEN(str, len);
         TERM_FILL(start+len, rb_enc_mbminlen(enc));
+        if (argc > 0 && ENC_CODERANGE(str) != ENC_CODERANGE_7BIT) ENC_CODERANGE_CLEAR(str);
         return str;
     }
     return Qnil;
@@ -14331,6 +14499,7 @@ rb_str_rstrip_bang(int argc, VALUE *argv, VALUE str)
 
         STR_SET_LEN(str, len);
         TERM_FILL(start+len, rb_enc_mbminlen(enc));
+        if (argc > 0 && ENC_CODERANGE(str) != ENC_CODERANGE_7BIT) ENC_CODERANGE_CLEAR(str);
         return str;
     }
     return Qnil;
@@ -14442,6 +14611,7 @@ rb_str_strip_bang(int argc, VALUE *argv, VALUE str)
         }
         STR_SET_LEN(str, len);
         TERM_FILL(start+len, rb_enc_mbminlen(enc));
+        if (argc > 0 && ENC_CODERANGE(str) != ENC_CODERANGE_7BIT) ENC_CODERANGE_CLEAR(str);
         return str;
     }
     return Qnil;
@@ -14720,7 +14890,7 @@ rb_str_hex(VALUE str)
  *    (each in the range <tt>'0'..'7'</tt>);
  *    the string to be interpreted ends at the first character that does not represent an octal digit:
  *
- *      '7'.oct      @ => 7
+ *      '7'.oct      # => 7
  *      '11'.oct     # => 9
  *      '777'.oct    # => 511
  *      '0777'.oct   # => 511
@@ -15021,7 +15191,7 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
     const char *f = " ";
     rb_len_t n, size, llen, rlen, llen2 = 0, rlen2 = 0;
     VALUE pad;
-    int singlebyte = 1, cr;
+    int singlebyte = 1, cr, pad_whole;
     int termlen;
 
     rb_scan_args(argc, argv, "11", &w, &pad);
@@ -15038,12 +15208,23 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
             rb_raise(rb_eArgError, "zero width padding");
         }
     }
+    else if (!rb_enc_asciicompat(enc) && !rb_enc_dummy_p(enc)) {
+        /* The default " " is one byte; in UTF-16 or UTF-32 it needs encoding. */
+        int n = rb_enc_codelen(' ', enc);
+        pad = rb_enc_str_new(0, n, enc);
+        rb_enc_mbcput(' ', RSTRING_PTR(pad), enc);
+        f = RSTRING_PTR(pad);
+        flen = n;
+        singlebyte = 0;
+    }
     termlen = rb_enc_mbminlen(enc);
     len = str_strlen(str, enc); /* rb_enc_check */
     if (width < 0 || len >= width) return str_duplicate(rb_cString, str);
     n = width - len;
     llen = (jflag == 'l') ? 0 : ((jflag == 'r') ? n : n/2);
     rlen = n - llen;
+    /* Only the start of pad may be used, which can leave out its non-ASCII part. */
+    pad_whole = llen / fclen + rlen / fclen > 0;
     cr = str_part_coderange(str, enc);
     if (flen > 1) {
         llen2 = str_offset(f, f + flen, llen % fclen, enc, singlebyte);
@@ -15093,8 +15274,11 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
     TERM_FILL(p, termlen);
     STR_SET_LEN(res, p-RSTRING_PTR(res));
 
-    if (argc == 2)
-        cr = ENC_CODERANGE_AND(cr, ENC_CODERANGE(pad));
+    if (argc == 2) {
+        int pad_cr = ENC_CODERANGE(pad);
+        if (pad_cr != ENC_CODERANGE_7BIT && !pad_whole) pad_cr = ENC_CODERANGE_UNKNOWN;
+        cr = ENC_CODERANGE_AND(cr, pad_cr);
+    }
     if (cr != ENC_CODERANGE_BROKEN)
         ENC_CODERANGE_SET(res, cr);
 
@@ -15694,7 +15878,6 @@ rb_fs_setter(VALUE val, ID id, VALUE *var)
  *    s.encoding                # => #<Encoding:UTF-8>
  *    s.force_encoding('ascii') # => "\xC5\x82a\xC5\x82"
  *    s.encoding                # => #<Encoding:US-ASCII>
- *    s.valid_encoding?         # => true
  *    s.bytes                   # => [197, 130, 97, 197, 130]
  *
  *  Makes the change even if the given +encoding+ is invalid

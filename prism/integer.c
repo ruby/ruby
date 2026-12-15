@@ -1,6 +1,7 @@
 #include "prism/internal/integer.h"
 
 #include "prism/compiler/align.h"
+#include "prism/compiler/branch.h"
 #include "prism/compiler/inline.h"
 
 #include "prism/internal/allocator.h"
@@ -11,6 +12,7 @@
 #include "prism/internal/buffer.h"
 #include "prism/internal/memchr.h"
 #include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -220,7 +222,7 @@ pm_integer_parse_decimal_divide(pm_arena_t *arena, pm_integer_t *integer, uint32
      * exceed 32 bits, and on a 32-bit platform its size in bytes can exceed
      * size_t. */
     uint64_t scratch_size = (uint64_t) nchunks + 12 * (uint64_t) capacity + 1024;
-    if (scratch_size > SIZE_MAX / sizeof(uint32_t)) PRISM_OOM();
+    if (PRISM_UNLIKELY(scratch_size > SIZE_MAX / sizeof(uint32_t))) pm_overflow();
 
     uint32_t *allocation = (uint32_t *) xmalloc(sizeof(uint32_t) * (size_t) scratch_size);
     if (allocation == NULL) PRISM_OOM();
@@ -503,7 +505,9 @@ pm_integer_compare(const pm_integer_t *left, const pm_integer_t *right) {
  */
 static PRISM_INLINE uint32_t
 pm_integer_string_words(uint32_t length) {
-    return (uint32_t) ((uint64_t) length * 1097 / 1024 + 2);
+    uint64_t words = (uint64_t) length * 1097 / 1024 + 2;
+    if (PRISM_UNLIKELY(words > UINT32_MAX)) pm_overflow();
+    return (uint32_t) words;
 }
 
 /**
@@ -565,7 +569,7 @@ pm_integer_string_divide(pm_buffer_t *buffer, const uint32_t *words, uint32_t le
      * exceed 32 bits, and on a 32-bit platform its size in bytes can exceed
      * size_t. */
     uint64_t scratch_size = 12 * (uint64_t) capacity + 1024;
-    if (scratch_size > SIZE_MAX / sizeof(uint32_t)) PRISM_OOM();
+    if (PRISM_UNLIKELY(scratch_size > SIZE_MAX / sizeof(uint32_t))) pm_overflow();
 
     uint32_t *allocation = (uint32_t *) xmalloc(sizeof(uint32_t) * (size_t) scratch_size);
     if (allocation == NULL) PRISM_OOM();
@@ -634,6 +638,7 @@ pm_integer_string(pm_buffer_t *buffer, const pm_integer_t *integer) {
     /* Dividing by 10**9 yields the next nine digits from the remainder, least
      * significant first, so the digits are written from the end of the buffer
      * toward the front. The division is destructive, so it works on a copy. */
+    if (PRISM_UNLIKELY(integer->length != 0 && 10 > SIZE_MAX / integer->length)) pm_overflow();
     const size_t words_size = sizeof(uint32_t) * integer->length;
 
     /* A number of n words has at most n * 32 * log10(2) + 1 decimal digits,
@@ -642,6 +647,7 @@ pm_integer_string(pm_buffer_t *buffer, const pm_integer_t *integer) {
 
     /* The copy of the words and the digits share one allocation, with the
      * words first so that they are aligned. */
+    if (PRISM_UNLIKELY(words_size > SIZE_MAX - capacity)) pm_overflow();
     void *allocation = xmalloc(words_size + capacity);
     if (allocation == NULL) PRISM_OOM();
 

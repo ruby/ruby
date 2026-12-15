@@ -28,6 +28,9 @@
 #ifdef HAVE_SYS_PRCTL_H
 #include <sys/prctl.h>
 #endif
+#ifdef HAVE_SYS_AUXV_H
+#include <sys/auxv.h>
+#endif
 #if defined(HAVE_SYS_TIME_H)
 #include <sys/time.h>
 #endif
@@ -556,9 +559,10 @@ get_stack(void **addr, size_t *size)
     {int err = (expr); if (err) return err;}
 #ifdef HAVE_PTHREAD_GETATTR_NP /* Linux */
     pthread_attr_t attr;
-    size_t guard = 0;
     STACK_GROW_DIR_DETECTION;
     CHECK_ERR(pthread_getattr_np(pthread_self(), &attr));
+    /* The reported stack does not include the guard area, so don't subtract it.
+     * Otherwise ruby_stack_overflowed_p() would not detect a fault in the guard page. */
 # ifdef HAVE_PTHREAD_ATTR_GETSTACK
     CHECK_ERR(pthread_attr_getstack(&attr, addr, size));
     STACK_DIR_UPPER((void)0, (void)(*addr = (char *)*addr + *size));
@@ -566,12 +570,6 @@ get_stack(void **addr, size_t *size)
     CHECK_ERR(pthread_attr_getstackaddr(&attr, addr));
     CHECK_ERR(pthread_attr_getstacksize(&attr, size));
 # endif
-# ifdef HAVE_PTHREAD_ATTR_GETGUARDSIZE
-    CHECK_ERR(pthread_attr_getguardsize(&attr, &guard));
-# else
-    guard = RB_THREAD_PAGE_SIZE;
-# endif
-    *size -= guard;
     pthread_attr_destroy(&attr);
 #elif defined HAVE_PTHREAD_ATTR_GET_NP /* FreeBSD, DragonFly BSD, NetBSD */
     pthread_attr_t attr;
@@ -671,6 +669,23 @@ native_main_thread_atfork(void)
 extern void *STACK_END_ADDRESS;
 #endif
 
+#if defined(__linux__) && !MAINSTACKADDR_AVAILABLE && defined(HAVE_GETRLIMIT) && defined(HAVE_GETAUXVAL) && defined(AT_EXECFN)
+# define USE_MAIN_STACK_MAPPING_END 1
+/* Returns the end of the main thread stack mapping, or 0 if unknown.
+ * Linux copies the executable file name (AT_EXECFN) to the top of that mapping, followed by a NULL pointer. */
+static uintptr_t
+linux_main_stack_mapping_end(void)
+{
+    const char *execfn = (const char *)getauxval(AT_EXECFN);
+    uintptr_t end;
+
+    if (!execfn) return 0;
+    end = (uintptr_t)execfn + strlen(execfn) + 1 + sizeof(void *);
+    if (end % RB_THREAD_PAGE_SIZE != 0) return 0; /* not the expected layout */
+    return end;
+}
+#endif
+
 static void
 native_thread_init_main_thread_stack(void *addr)
 {
@@ -720,6 +735,17 @@ native_thread_init_main_thread_stack(void *addr)
         }
         else {
             space = (size_t)addr - ((size_t)((char *)addr - size) / RB_THREAD_PAGE_SIZE + 1) * RB_THREAD_PAGE_SIZE;
+#ifdef USE_MAIN_STACK_MAPPING_END
+            /* The kernel limits the stack size from the end of the stack mapping, which is above addr by the
+             * size of the arguments, the environment and the auxiliary vector. Without this, the stack limit
+             * would be too low by that size, and a fault at the actual end of the stack would not be detected
+             * as a stack overflow by ruby_stack_overflowed_p(). */
+            uintptr_t mapping_end = linux_main_stack_mapping_end();
+            if (mapping_end > (uintptr_t)addr && size < mapping_end) {
+                uintptr_t limit = (mapping_end - size + RB_THREAD_PAGE_SIZE - 1) / RB_THREAD_PAGE_SIZE * RB_THREAD_PAGE_SIZE;
+                if (limit < (uintptr_t)addr) space = (uintptr_t)addr - limit;
+            }
+#endif
         }
         native_main_thread.stack_maxsize = space;
 #endif
@@ -1363,32 +1389,12 @@ native_reset_timer_thread(void)
 int
 ruby_stack_overflowed_p(const rb_thread_t *th, const void *addr)
 {
-    void *base;
-    size_t size;
-    const size_t water_mark = RB_THREAD_PAGE_SIZE;
     STACK_GROW_DIR_DETECTION;
-
-    if (th) {
-        size = th->ec->machine.stack_maxsize;
-        base = (char *)th->ec->machine.stack_start - STACK_DIR_UPPER(0, size);
-    }
-#ifdef STACKADDR_AVAILABLE
-    else if (get_stack(&base, &size) == 0) {
-# ifdef __APPLE__
-        // th is NULL in this branch; ask about the calling thread itself.
-        if (pthread_equal(pthread_self(), native_main_thread.id)) {
-            struct rlimit rlim;
-            if (getrlimit(RLIMIT_STACK, &rlim) == 0 && rlim.rlim_cur > size) {
-                size = (size_t)rlim.rlim_cur;
-            }
-        }
-# endif
-        base = (char *)base + STACK_DIR_UPPER(+size, -size);
-    }
-#endif
-    else {
-        return 0;
-    }
+    /* Called from the SIGSEGV handler, so only use the stack bounds recorded
+     * in th: get_stack() is not async-signal-safe. */
+    size_t size = th->ec->machine.stack_maxsize;
+    void *base = (char *)th->ec->machine.stack_start - STACK_DIR_UPPER(0, size);
+    const size_t water_mark = RB_THREAD_PAGE_SIZE;
 
     if (size > water_mark) size = water_mark;
     if (IS_STACK_DIR_UPPER()) {

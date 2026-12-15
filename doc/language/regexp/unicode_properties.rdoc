@@ -197,6 +197,7 @@ Older versions may not support all of these.
 - <tt>\p{Inscriptional_Pahlavi}</tt>, <tt>\p{Phli}</tt>
 - <tt>\p{Inscriptional_Parthian}</tt>, <tt>\p{Prti}</tt>
 - <tt>\p{Javanese}</tt>, <tt>\p{Java}</tt>
+- <tt>\p{Jurchen}</tt>, <tt>\p{Jurc}</tt>
 - <tt>\p{Kaithi}</tt>, <tt>\p{Kthi}</tt>
 - <tt>\p{Kannada}</tt>, <tt>\p{Knda}</tt>
 - <tt>\p{Katakana}</tt>, <tt>\p{Kana}</tt>
@@ -263,11 +264,13 @@ Older versions may not support all of these.
 - <tt>\p{Pau_Cin_Hau}</tt>, <tt>\p{Pauc}</tt>
 - <tt>\p{Phags_Pa}</tt>, <tt>\p{Phag}</tt>
 - <tt>\p{Phoenician}</tt>, <tt>\p{Phnx}</tt>
+- <tt>\p{Proto_Cuneiform}</tt>, <tt>\p{Pcun}</tt>
 - <tt>\p{Psalter_Pahlavi}</tt>, <tt>\p{Phlp}</tt>
 - <tt>\p{Rejang}</tt>, <tt>\p{Rjng}</tt>
 - <tt>\p{Runic}</tt>, <tt>\p{Runr}</tt>
 - <tt>\p{Samaritan}</tt>, <tt>\p{Samr}</tt>
 - <tt>\p{Saurashtra}</tt>, <tt>\p{Saur}</tt>
+- <tt>\p{Seal}</tt>
 - <tt>\p{Sharada}</tt>, <tt>\p{Shrd}</tt>
 - <tt>\p{Shavian}</tt>, <tt>\p{Shaw}</tt>
 - <tt>\p{Siddham}</tt>, <tt>\p{Sidd}</tt>
@@ -330,6 +333,7 @@ Older versions may not support all of these.
 - <tt>\p{In_Arabic_Presentation_Forms_A}</tt>
 - <tt>\p{In_Arabic_Presentation_Forms_B}</tt>
 - <tt>\p{In_Arabic_Supplement}</tt>
+- <tt>\p{In_Archaic_Cuneiform_Numerals}</tt>
 - <tt>\p{In_Armenian}</tt>
 - <tt>\p{In_Arrows}</tt>
 - <tt>\p{In_Avestan}</tt>
@@ -340,6 +344,7 @@ Older versions may not support all of these.
 - <tt>\p{In_Bassa_Vah}</tt>
 - <tt>\p{In_Batak}</tt>
 - <tt>\p{In_Bengali}</tt>
+- <tt>\p{In_Bengali_Supplement}</tt>
 - <tt>\p{In_Beria_Erfe}</tt>
 - <tt>\p{In_Bhaiksuki}</tt>
 - <tt>\p{In_Block_Elements}</tt>
@@ -461,6 +466,8 @@ Older versions may not support all of these.
 - <tt>\p{In_Inscriptional_Pahlavi}</tt>
 - <tt>\p{In_Inscriptional_Parthian}</tt>
 - <tt>\p{In_Javanese}</tt>
+- <tt>\p{In_Jurchen}</tt>
+- <tt>\p{In_Jurchen_Radicals}</tt>
 - <tt>\p{In_Kaithi}</tt>
 - <tt>\p{In_Kaktovik_Numerals}</tt>
 - <tt>\p{In_Kana_Extended_A}</tt>
@@ -524,6 +531,7 @@ Older versions may not support all of these.
 - <tt>\p{In_Miscellaneous_Symbols}</tt>
 - <tt>\p{In_Miscellaneous_Symbols_Supplement}</tt>
 - <tt>\p{In_Miscellaneous_Symbols_and_Arrows}</tt>
+- <tt>\p{In_Miscellaneous_Symbols_and_Arrows_Extended}</tt>
 - <tt>\p{In_Miscellaneous_Symbols_and_Pictographs}</tt>
 - <tt>\p{In_Miscellaneous_Technical}</tt>
 - <tt>\p{In_Modi}</tt>
@@ -533,6 +541,7 @@ Older versions may not support all of these.
 - <tt>\p{In_Mro}</tt>
 - <tt>\p{In_Multani}</tt>
 - <tt>\p{In_Musical_Symbols}</tt>
+- <tt>\p{In_Musical_Symbols_Supplement}</tt>
 - <tt>\p{In_Myanmar}</tt>
 - <tt>\p{In_Myanmar_Extended_A}</tt>
 - <tt>\p{In_Myanmar_Extended_B}</tt>
@@ -581,6 +590,7 @@ Older versions may not support all of these.
 - <tt>\p{In_Runic}</tt>
 - <tt>\p{In_Samaritan}</tt>
 - <tt>\p{In_Saurashtra}</tt>
+- <tt>\p{In_Seal}</tt>
 - <tt>\p{In_Sharada}</tt>
 - <tt>\p{In_Sharada_Supplement}</tt>
 - <tt>\p{In_Shavian}</tt>
@@ -698,6 +708,7 @@ Older versions may not support all of these.
 - <tt>\p{Age_15_1}</tt>
 - <tt>\p{Age_16_0}</tt>
 - <tt>\p{Age_17_0}</tt>
+- <tt>\p{Age_18_0}</tt>
 - <tt>\p{Age_1_1}</tt>
 - <tt>\p{Age_2_0}</tt>
 - <tt>\p{Age_2_1}</tt>

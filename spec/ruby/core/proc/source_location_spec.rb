@@ -64,6 +64,13 @@ describe "Proc#source_location" do
     ProcSpecs::SourceLocation.my_multiline_lambda.source_location.last.should == ProcSpecs::SourceLocation::MY_MULTILINE_LAMBDA_LINE
   end
 
+  ruby_bug "#22709", ""..."4.1" do
+    it "returns the line of the `->` for a lambda literal with multi-line parameters" do
+      ProcSpecs::SourceLocation.my_multiline_params_lambda.source_location.last.should == ProcSpecs::SourceLocation::MY_MULTILINE_PARAMS_LAMBDA_LINE
+      ProcSpecs::SourceLocation.my_multiline_params_brace_lambda.source_location.last.should == ProcSpecs::SourceLocation::MY_MULTILINE_PARAMS_BRACE_LAMBDA_LINE
+    end
+  end
+
   it "returns the location of the proc's body; not necessarily the proc itself" do
     ProcSpecs::SourceLocation.my_detached_proc.source_location.last.should == ProcSpecs::SourceLocation::MY_DETACHED_PROC_LINE
     ProcSpecs::SourceLocation.my_detached_proc_new.source_location.last.should == ProcSpecs::SourceLocation::MY_DETACHED_PROC_NEW_LINE

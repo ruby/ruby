@@ -3,6 +3,11 @@ require 'test/unit'
 require 'tempfile'
 
 class TestException < Test::Unit::TestCase
+  def test_abstract_method_error
+    assert_equal(ScriptError, AbstractMethodError.superclass)
+    assert_kind_of(AbstractMethodError, AbstractMethodError.new)
+  end
+
   def test_exception_rescued
     begin
       raise "this must be handled"
@@ -683,6 +688,25 @@ end.join
       rescue *Array(1)
       end
     end
+  end
+
+  def test_rescue_splat_short_circuit
+    result = begin
+      raise TypeError
+    rescue TypeError, *[a: raise("late")]
+      :rescued
+    end
+    assert_equal(:rescued, result)
+  end
+
+  def test_rescue_splat_evaluates_the_whole_array
+    classes = []
+    log = []
+    begin
+      raise TypeError
+    rescue *classes, *[TypeError, log << :inner], log << :outer
+    end
+    assert_equal([:inner], log)
   end
 
   def m

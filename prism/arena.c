@@ -2,6 +2,7 @@
 
 #include "prism/internal/allocator.h"
 #include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -41,8 +42,8 @@ static size_t
 pm_arena_next_block_size(const pm_arena_t *arena) {
     size_t size = PM_ARENA_INITIAL_SIZE;
 
-    for (size_t exp = PM_ARENA_GROWTH_INTERVAL; exp <= arena->block_count; exp += PM_ARENA_GROWTH_INTERVAL) {
-        if (size < PM_ARENA_MAX_SIZE) size *= 2;
+    for (size_t exp = PM_ARENA_GROWTH_INTERVAL; exp <= arena->block_count && size < PM_ARENA_MAX_SIZE; exp += PM_ARENA_GROWTH_INTERVAL) {
+        size *= 2;
     }
 
     return size;
@@ -55,7 +56,7 @@ pm_arena_next_block_size(const pm_arena_t *arena) {
 static pm_arena_block_t *
 pm_arena_block_alloc(pm_arena_block_t *prev, size_t data_size) {
     if (PRISM_UNLIKELY(data_size > SIZE_MAX - PM_ARENA_BLOCK_SIZE(0))) {
-        pm_arena_alloc_overflow();
+        pm_overflow();
     }
 
     pm_arena_block_t *block = (pm_arena_block_t *) xmalloc(PM_ARENA_BLOCK_SIZE(data_size));
@@ -74,6 +75,7 @@ pm_arena_block_alloc(pm_arena_block_t *prev, size_t data_size) {
  */
 static pm_arena_block_t *
 pm_arena_block_new(pm_arena_t *arena, size_t data_size) {
+    if (PRISM_UNLIKELY(arena->block_count == SIZE_MAX)) pm_overflow();
     pm_arena_block_t *block = pm_arena_block_alloc(arena->current, data_size);
     arena->current = block;
     arena->block_count++;
@@ -111,7 +113,8 @@ pm_arena_reserve(pm_arena_t *arena, size_t capacity) {
 void *
 pm_arena_alloc_slow(pm_arena_t *arena, size_t size, size_t alignment) {
     size_t max_padding = alignment - 1;
-    if (PRISM_UNLIKELY(size > SIZE_MAX - max_padding)) pm_arena_alloc_overflow();
+    if (PRISM_UNLIKELY(size > SIZE_MAX - max_padding)) pm_overflow();
+
     size_t needed = size + max_padding;
     size_t block_data_size = pm_arena_next_block_size(arena);
 
@@ -126,17 +129,6 @@ pm_arena_alloc_slow(pm_arena_t *arena, size_t size, size_t alignment) {
     size_t padding = pm_arena_padding(block->data, alignment);
     block->used = padding + size;
     return block->data + padding;
-}
-
-/**
- * Report an allocation whose total size does not fit in a size_t. A
- * consumer's PRISM_OOM is not required to stop execution, so this aborts after
- * it to keep the promise that it never returns.
- */
-void
-pm_arena_alloc_overflow(void) {
-    PRISM_OOM();
-    abort();
 }
 
 /**

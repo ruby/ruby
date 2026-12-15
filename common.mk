@@ -23,7 +23,7 @@ enable_shared = $(ENABLE_SHARED:no=)
 yes_git = $(HAVE_GIT:no=)
 no_git = $(HAVE_GIT:yes=)
 
-UNICODE_VERSION = 17.0.0
+UNICODE_VERSION = 18.0.0
 UNICODE_EMOJI_VERSION_0 = $(UNICODE_VERSION)///
 UNICODE_EMOJI_VERSION_1 = $(UNICODE_EMOJI_VERSION_0:.0///=)
 UNICODE_EMOJI_VERSION = $(UNICODE_EMOJI_VERSION_1:///=)
@@ -2115,6 +2115,7 @@ help: PHONY
 
 $(CROSS_COMPILING:yes=)builtin.$(OBJEXT): {$(VPATH)}mini_builtin.c
 $(CROSS_COMPILING:yes=)builtin.$(OBJEXT): {$(VPATH)}miniprelude.c
+builtin.$(OBJEXT): {$(VPATH)}builtin_binary.rbbin
 
 !include $(srcdir)/prism/srcs.mk
 !include $(DEPENDENCIES_DIR)/depend

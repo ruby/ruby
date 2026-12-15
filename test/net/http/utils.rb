@@ -17,6 +17,7 @@ module TestNetHTTPUtils
         context = OpenSSL::SSL::SSLContext.new
         context.cert = @config['ssl_certificate']
         context.key = @config['ssl_private_key']
+        @config['ssl_context_params']&.each {|name, value| context.__send__("#{name}=", value) }
         @ssl_server = OpenSSL::SSL::SSLServer.new(@server, context)
       end
 

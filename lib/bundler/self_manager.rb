@@ -171,7 +171,7 @@ module Bundler
     end
 
     def ruby_can_restart_with_same_arguments?
-      $PROGRAM_NAME != "-e"
+      $PROGRAM_NAME != "-e" && Process.argv0 != "-"
     end
 
     def installed?(restart_version)
