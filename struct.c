@@ -1805,8 +1805,7 @@ rb_struct_dig(int argc, VALUE *argv, VALUE self)
  * the block executes in the context of the new class,
  * which means that within the block, `self` is the new class.
  *
- * Within the block, the new class may define constants,
- * instance methods, and singleton methods:
+ * The block may define methods for the new class:
  *
  * ```
  * Point = Data.define(:x, :y) do
