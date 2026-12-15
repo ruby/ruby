@@ -6,6 +6,8 @@ prelude: |
   words = %w[alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu]
   text = Array.new(200_000) { |i| words[i % words.size] }.join(" ")
   utext = "日本語のテキストと English words が混ざった文章。" * 20_000
+  letters = "ÉΣЖあ漢字42" * 20_000
+  folded = "ÉΣЖ" * 20_000
   late = text + " needle"
   csv = Array.new(50_000) { |i| "#{i}, item#{i}, #{i * 7 % 1000}" }.join("\n")
   phones = Array.new(20_000) { |i| format("%03d-%04d", i % 1000, i % 10000) }
@@ -31,6 +33,11 @@ benchmark:
   anchored_small: phones.each { |s| s.match?(/\A\d{3}-\d{4}\z/) }
   named_captures: phones.each { |s| s =~ /(?<a>\d+)-(?<b>\d+)/ }
   unicode_property: utext.scan(/\p{Han}+/)
+  unicode_word: utext.scan(/(?u:\w+)/)
+  unicode_boundary: letters.match?(/(?u:\b\W)/)
+  unicode_alpha: letters.scan(/\p{Alpha}+/)
+  unicode_fold: folded.match?(/\A(?:éσж)+\z/i)
+  compile_unicode_fold: 100.times { Regexp.new("ÉΣЖİßﬃ", Regexp::IGNORECASE) }
   compile: patterns.each { |p| Regexp.new(p) }
   lookaround: text.scan(/(?<=a )\w+(?= g)/)
   match_cache: cached =~ /^(a|a)*$/
