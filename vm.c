@@ -524,13 +524,14 @@ static unsigned int yjit_total_entry_hits = 0;
 
 /// Test whether we are ready to compile an ISEQ or not
 static inline bool
-rb_yjit_threshold_hit(const rb_iseq_t *iseq, unsigned int entry_calls)
+rb_yjit_threshold_hit(struct rb_iseq_jit_data *jit_data)
 {
+    unsigned int entry_calls = jit_data->entry_calls;
     yjit_total_entry_hits += 1;
 
     // Record the number of calls at the beginning of the interval
     if (entry_calls + YJIT_CALL_COUNT_INTERV == rb_yjit_call_threshold) {
-        ISEQ_BODY(iseq)->yjit_calls_at_interv = yjit_total_entry_hits;
+        jit_data->yjit_calls_at_interv = yjit_total_entry_hits;
     }
 
     // Try to estimate the total time taken (total number of calls) to reach 20 calls to this ISEQ
@@ -541,7 +542,7 @@ rb_yjit_threshold_hit(const rb_iseq_t *iseq, unsigned int entry_calls)
             return true;
         }
 
-        unsigned int num_calls = yjit_total_entry_hits - ISEQ_BODY(iseq)->yjit_calls_at_interv;
+        unsigned int num_calls = yjit_total_entry_hits - jit_data->yjit_calls_at_interv;
 
         // Reject ISEQs that don't get called often enough
         if (num_calls > rb_yjit_cold_threshold) {
@@ -555,7 +556,7 @@ rb_yjit_threshold_hit(const rb_iseq_t *iseq, unsigned int entry_calls)
     return false;
 }
 #else
-#define rb_yjit_threshold_hit(iseq, entry_calls) false
+#define rb_yjit_threshold_hit(jit_data) false
 #endif
 
 #if USE_YJIT
@@ -571,18 +572,21 @@ static inline rb_jit_func_t
 yjit_compile(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+    rb_jit_func_t jit_entry = jit_data ? jit_data->jit_entry : NULL;
 
     // Increment the ISEQ's call counter and trigger JIT compilation if not compiled.
     // Stop incrementing when not compiling (out of executable memory) so that
     // ISEQs that failed to compile don't keep dirtying CoW pages after fork.
-    if (body->jit_entry == NULL && rb_yjit_compiling_p) {
-        body->jit_entry_calls++;
-        if (rb_yjit_threshold_hit(iseq, body->jit_entry_calls)) {
+    if (jit_entry == NULL && rb_yjit_compiling_p) {
+        if (!jit_data) jit_data = rb_iseq_jit_data_alloc(iseq);
+        jit_data->entry_calls++;
+        if (rb_yjit_threshold_hit(jit_data)) {
             rb_yjit_compile_iseq(iseq, ec, false);
+            jit_entry = jit_data->jit_entry;
         }
     }
-    return body->jit_entry;
+    return jit_entry;
 }
 #else
 # define yjit_compile(ec) ((rb_jit_func_t)0)
@@ -593,23 +597,26 @@ static inline rb_jit_func_t
 zjit_compile(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+    rb_jit_func_t jit_entry = jit_data ? jit_data->jit_entry : NULL;
 
-    if (body->jit_entry == NULL && rb_zjit_compiling_p) {
-        body->jit_entry_calls++;
+    if (jit_entry == NULL && rb_zjit_compiling_p) {
+        if (!jit_data) jit_data = rb_iseq_jit_data_alloc(iseq);
+        unsigned int entry_calls = ++jit_data->entry_calls;
 
         // At profile-threshold, rewrite some of the YARV instructions
         // to zjit_* instructions to profile these instructions.
-        if (body->jit_entry_calls == rb_zjit_profile_threshold) {
+        if (entry_calls == rb_zjit_profile_threshold) {
             rb_zjit_profile_enable(iseq);
         }
 
         // At call-threshold, compile the ISEQ with ZJIT.
-        if (body->jit_entry_calls == rb_zjit_call_threshold) {
+        if (entry_calls == rb_zjit_call_threshold) {
             rb_zjit_compile_iseq(iseq, ec, false);
+            jit_entry = jit_data->jit_entry;
         }
     }
-    return body->jit_entry;
+    return jit_entry;
 }
 #else
 # define zjit_compile(ec) ((rb_jit_func_t)0)
@@ -670,22 +677,26 @@ static inline rb_jit_func_t
 jit_compile_exception(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    if (!(rb_zjit_compiling_p || rb_yjit_compiling_p)) {
+        struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+        return jit_data ? jit_data->jit_exception : NULL;
+    }
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_ensure(iseq);
 
 #if USE_ZJIT
     // rb_zjit_compiling_p is false until ZJIT is enabled, so no
     // rb_zjit_enabled_p check is needed here.
-    if (body->jit_exception == NULL && rb_zjit_compiling_p) {
-        body->jit_exception_calls++;
+    if (jit_data->jit_exception == NULL && rb_zjit_compiling_p) {
+        jit_data->exception_calls++;
 
         // At profile-threshold, rewrite some of the YARV instructions
         // to zjit_* instructions to profile these instructions.
-        if (body->jit_exception_calls == rb_zjit_profile_threshold) {
+        if (jit_data->exception_calls == rb_zjit_profile_threshold) {
             rb_zjit_profile_enable(iseq);
         }
 
         // At call-threshold, compile the ISEQ with ZJIT.
-        if (body->jit_exception_calls == rb_zjit_call_threshold) {
+        if (jit_data->exception_calls == rb_zjit_call_threshold) {
             rb_zjit_compile_iseq(iseq, ec, true);
         }
     }
@@ -694,14 +705,14 @@ jit_compile_exception(rb_execution_context_t *ec)
 #if USE_YJIT
     // Increment the ISEQ's call counter and trigger JIT compilation if not compiled.
     // Like the ZJIT branch above, no rb_yjit_enabled_p check is needed here.
-    if (body->jit_exception == NULL && rb_yjit_compiling_p) {
-        body->jit_exception_calls++;
-        if (body->jit_exception_calls == rb_yjit_call_threshold) {
+    if (jit_data->jit_exception == NULL && rb_yjit_compiling_p) {
+        jit_data->exception_calls++;
+        if (jit_data->exception_calls == rb_yjit_call_threshold) {
             rb_yjit_compile_iseq(iseq, ec, true);
         }
     }
 #endif
-    return body->jit_exception;
+    return jit_data->jit_exception;
 }
 
 // Execute JIT code compiled by jit_compile_exception()

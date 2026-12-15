@@ -7073,7 +7073,8 @@ vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VAL
     RB_OBJ_ATOMIC_WRITE(iseq, &ic->entry, ice);
 
 #if USE_YJIT
-    if (rb_yjit_enabled_p && ISEQ_BODY(iseq)->jit_payload) {
+    struct rb_iseq_jit_data *jit_data;
+    if (rb_yjit_enabled_p && (jit_data = rb_iseq_jit_data(iseq)) && jit_data->payload) {
         // Multiple `opt_getconstant_path` instructions may share the same IC,
         // we must call `rb_yjit_constant_ic_update` for each of them.
         const VALUE *encoded = ISEQ_BODY(iseq)->iseq_encoded;
