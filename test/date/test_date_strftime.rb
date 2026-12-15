@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 require 'test/unit'
 require 'date'
+require 'rbconfig/sizeof'
 
 class TestDateStrftime < Test::Unit::TestCase
 
@@ -349,6 +350,15 @@ class TestDateStrftime < Test::Unit::TestCase
     assert_equal('+09:08', d.strftime('%:z'))
     assert_equal('+09:08:07', d.strftime('%::z'))
     assert_equal('+09:08:07', d.strftime('%:::z'))
+
+    d = DateTime.parse('2001-02-03T04:05:06+09:00')
+    assert_equal('+' + '0' * 16380 + '9', d.strftime('%16382:::z'))
+    assert_equal(' ' * 16380 + '+9', d.strftime('%_16382:::z'))
+
+    max = RbConfig::LIMITS["INT_MAX"]
+    all_assertions_foreach(nil, *%W[%#{max}z %#{max}:z %#{max}::z %#{max}:::z]) do |z|
+      assert_raise(Errno::ERANGE) {d.strftime(z)}
+    end
   end
 
   def test_strftime__gnuext_complex
