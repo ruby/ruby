@@ -862,6 +862,23 @@ impl Vm<'_, '_, '_> {
             OP_CCLASS | OP_CCLASS_NOT => {
                 (self.bitset_at(p, self.ch(s)) == (op == OP_CCLASS)).then(|| s + self.enclen(s))
             }
+            OP_CCLASS_MB | OP_CCLASS_MIX | OP_CCLASS_MB_NOT | OP_CCLASS_MIX_NOT if self.enc.is_utf8() => {
+                let mixed = matches!(op, OP_CCLASS_MIX | OP_CCLASS_MIX_NOT);
+                let want = matches!(op, OP_CCLASS_MB | OP_CCLASS_MIX);
+                let (code, len) = crate::utf8::decode(self.sb, self.u(s), self.end as usize);
+                if len == 1 || len == -1 || (len < -1 && s + 1 == self.end) {
+                    return ((mixed && self.bitset_at(p, self.ch(s))) == want).then_some(s + 1);
+                }
+                if len < 0 && want {
+                    return None;
+                }
+                if mixed {
+                    p += SIZE_BITSET as usize;
+                }
+                let tlen = usize::try_from(self.prog.i32(p)).ok()?;
+                let next = if len < 0 { self.end } else { s + len as Pos };
+                (Self::in_code_range(self.prog.bytes(p + 4, tlen), code) == want).then_some(next)
+            }
             OP_CCLASS_MB | OP_CCLASS_MIX => {
                 if !self.enc.is_mbc_head(self.sb, self.u(s), self.end as usize) {
                     return (op == OP_CCLASS_MIX && self.bitset_at(p, self.ch(s))).then_some(s + 1);
@@ -896,6 +913,11 @@ impl Vm<'_, '_, '_> {
                 }
                 Some(s + n)
             }
+            OP_WORD | OP_NOT_WORD if self.enc.is_utf8() => {
+                let (code, len) = crate::utf8::decode(self.sb, self.u(s), self.end as usize);
+                let next = if len < -1 { self.end } else { s + len.max(1) as Pos };
+                (crate::unicode::word(code) == (op == OP_WORD)).then_some(next)
+            }
             OP_WORD | OP_NOT_WORD => (self.is_mbc_word(s) == (op == OP_WORD)).then(|| s + self.enclen(s)),
             OP_ASCII_WORD | OP_NOT_ASCII_WORD => {
                 (self.is_mbc_ascii_word(s) == (op == OP_ASCII_WORD)).then(|| s + self.enclen(s))
@@ -926,6 +948,18 @@ impl Vm<'_, '_, '_> {
     #[inline(always)]
     fn consume_run(&mut self, x: u8, operands: usize, s: &mut Pos, sprev: &mut Pos) -> VmResult<usize> {
         let mut n = 0;
+        if x == OP_EXACTN_IC {
+            let len = self.prog.u32(operands) as usize;
+            let pat = self.prog.bytes(operands + 4, len);
+            let text = &self.sb[..self.end as usize];
+            while let Some((prev, next)) = crate::unicode::match_fold(pat, text, *s as usize) {
+                *sprev = pos(prev);
+                *s = pos(next);
+                n += 1;
+                self.msa.advance(3)?;
+            }
+            return Ok(n);
+        }
         if let Some(want) = self.byte_class(x) {
             // Avoid a call per character for single-byte encodings.
             while *s < self.end && self.byte_matches(x, operands, self.ch(*s)) == want {
@@ -1689,6 +1723,14 @@ impl Vm<'_, '_, '_> {
                         let tlen = self.get_len(&mut p);
                         let pat = &self.prog.p[p..p + tlen];
                         p += tlen;
+                        if self.enc.is_utf8() {
+                            let Some((prev, next)) = crate::unicode::match_fold(pat, &self.sb[..self.end as usize], self.u(s)) else {
+                                break 'op Flow::Fail;
+                            };
+                            sprev = pos(prev);
+                            s = pos(next);
+                            break 'op Flow::Jump;
+                        }
                         let mut q = 0;
                         while q < pat.len() {
                             sprev = s;
@@ -2535,20 +2577,24 @@ fn char_op_len(prog: Reader, op: u8, p: usize) -> Option<usize> {
     })
 }
 
-/// Whether the OP_PUSH at `push` starts `push: PUSH target; X; JUMP push;
-/// target:` over a one-character instruction X, followed by OP_END or by the
-/// end of an atomic group. Such a loop pushes a state for every character
-/// it takes, which is then discarded unused, so the VM runs it without them
-/// (`Vm::char_step`, which matches X as its arm in `run` does).
-pub(crate) fn is_char_loop(program: &[u8], push: usize, find_condition: bool) -> bool {
+/// A greedy loop can discard its stack of shorter matches at an atomic
+/// boundary or at the end of the program. A shorter match cannot satisfy
+/// a final end-of-buffer assertion either.
+pub(crate) fn is_char_loop(program: &[u8], push: usize, find_condition: bool, enc: Enc) -> bool {
     let prog = Reader { p: program };
     let x = push + SIZE_OP_PUSH as usize;
-    let Some(len) = program.get(x).and_then(|&op| char_op_len(prog, op, x + 1)) else {
-        return false;
+    let len = match program.get(x) {
+        Some(&OP_EXACTN_IC) if enc.is_utf8() && prog.i32(x + 1) > 0 => 4 + prog.u32(x + 1) as usize,
+        Some(&op) => match char_op_len(prog, op, x + 1) {
+            Some(n) => n,
+            None => return false,
+        },
+        None => return false,
     };
     let jump = x + 1 + len;
     let target = jump + SIZE_OP_JUMP as usize;
-    program.get(target).is_some_and(|&op| op == OP_POP_STOP_BT || (op == OP_END && !find_condition))
+    let terminal = matches!(program.get(target..), Some([OP_END, ..] | [OP_END_BUF, OP_END, ..]));
+    (program.get(target) == Some(&OP_POP_STOP_BT) || (terminal && !find_condition))
         && program[jump] == OP_JUMP
         && Vm::jump_target(target, prog.i32(jump + 1)) == push
         && Vm::jump_target(x, prog.i32(push + 1)) == target
@@ -2560,7 +2606,7 @@ pub(crate) fn is_char_plus(program: &[u8], push: usize) -> bool {
     let prog = Reader { p: program };
     let x = push + SIZE_OP_PUSH as usize;
     let end = Vm::jump_target(x, prog.i32(push + 1));
-    if prog.u8(end) != OP_END {
+    if prog.u8(x) == OP_EXACTN_IC || prog.u8(end) != OP_END {
         return false;
     }
     let body = &program[x..end - SIZE_OP_JUMP as usize];
@@ -2930,6 +2976,9 @@ fn str_lower_case_match(enc: Enc, case_fold_flag: u32, t: &[u8], sb: &[u8], p: u
 
 #[inline(never)]
 fn fold_match(enc: Enc, case_fold_flag: u32, t: &[u8], sb: &[u8], p: usize, end: usize) -> bool {
+    if enc.is_utf8() {
+        return crate::unicode::match_fold(t, &sb[..end], p).is_some();
+    }
     let ascii = enc.is_ascii_compatible();
     let mut lowbuf = [0u8; ONIGENC_MBC_CASE_FOLD_MAXLEN];
     let mut ti = 0;
@@ -2944,15 +2993,6 @@ fn fold_match(enc: Enc, case_fold_flag: u32, t: &[u8], sb: &[u8], p: usize, end:
             }
             p += 1;
             ti += 1;
-            continue;
-        }
-        if let Some(len) = enc.unfolded_len(sb, p, end) {
-            // It folds to itself, so it is compared in place.
-            if t.get(ti..ti + len) != Some(&sb[p..p + len]) {
-                return false;
-            }
-            p += len;
-            ti += len;
             continue;
         }
         let lowlen = enc.mbc_case_fold(case_fold_flag, sb, &mut p, end, &mut lowbuf);

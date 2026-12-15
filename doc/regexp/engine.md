@@ -4,12 +4,15 @@ Onigawara is named after the traditional Japanese roof tiles that guard building
 
 Onigawara is an experimental regular expression engine for Ruby written in Rust. Its parser, compiler and matcher derive from Onigmo's `regparse.c`, `regcomp.c` and `regexec.c`. The source lives in `onigawara/`.
 
-The goal is that a defect in the engine ends in a Ruby exception or a crash
-instead of memory corruption. The encoding layer (`OnigEncodingType`,
-`enc/*.c`, `regenc.c`) stays in C and is called through its function table.
+The goal is to contain engine failures without corrupting memory. Onigawara identifies Ruby's encoding at the C boundary. It handles UTF-8, US-ASCII and ASCII-8BIT character operations in Rust. Other encodings still call Ruby's C function tables.
 
-Both engines can be built into the same ruby.
-Each Regexp records which engine compiled it.
+Both engines can be built into the same ruby. Each Regexp records which engine compiled it.
+
+## Unicode tables
+
+The UTF-8 decoder and Unicode lookup modules forbid unsafe code. Unicode property numbers, aliases and case mappings come from the same data and generators as Onigmo. Individual Latin-1 character tests preserve Ruby's classifications. Word boundaries use a bitmap with identical pages shared. The matcher borrows the folded bytes from a static table or from the subject.
+
+When updating Unicode, run `make onigawara-unicode` from the build directory and commit `onigawara/src/tables.rs` with the C tables. Normal builds need no Unicode data files. Run `make onigawara-check CARGO=cargo` to check the generated tables and compare the engines. The Unicode workloads in `benchmark/regexp_engine.yml` cover scanning, word boundaries, case folding and compilation.
 
 ## Building
 

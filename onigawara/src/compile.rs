@@ -493,7 +493,7 @@ impl Compiler {
         let mut char_loops = Vec::new();
         let mut char_plus = 0;
         for &at in &self.loop_pushes {
-            if crate::exec::is_char_loop(&program, at, is_find_condition(self.options)) {
+            if crate::exec::is_char_loop(&program, at, is_find_condition(self.options), self.enc) {
                 char_loops.resize(char_loops.len().max(at / 64 + 1), 0u64);
                 char_loops[at / 64] |= 1 << (at % 64);
                 if matches!(self.opt.optimize, ONIG_OPTIMIZE_NONE | ONIG_OPTIMIZE_MAP)

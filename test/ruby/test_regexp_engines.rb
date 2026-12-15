@@ -107,6 +107,29 @@ class TestRegexpEngines < Test::Unit::TestCase
     end
   end
 
+  def test_case_fold_and_properties
+    ["ß", "ẞ", "SS", "ſſ", "İ", "i\u0307", "ﬃ", "FFI", "Σςσ", "ΐ", "ι\u0308\u0301", "[ῗ]", "[a-zß]", "[\u00b2\u00ad]",
+     '\p{XPosixPunct}', '\p{Age=5.2}', '\p{In_No_Block}', '\p{Grapheme_Cluster_Break=Extend}'].each do |pattern|
+      a, b = compile_both(pattern, Regexp::IGNORECASE)
+      assert_kind_of(Hash, a, pattern)
+      assert_equal(a, b, pattern)
+    end
+    assert_match(/\A(?:ßİﬃ)+\z/i, "SSi\u0307ffißİFFI")
+    assert_match(/\A(?u:\w)+\z/, "字e\u0307")
+    assert_equal(%w[漢字 漢], "漢字42漢".scan(/\p{Han}+/))
+    assert_equal(%w[42], "漢字42漢".scan(/\P{Han}+/))
+    assert_equal(%w[12 3], "α12a3".scan(/[^a\p{Greek}]+/))
+  end
+
+  def test_folded_literal_loops
+    assert_match(/\A(?:ÉΣЖ)+\z/i, "éςж" * 20_000)
+    assert_not_match(/\A(?:ÉΣЖ)+\z/i, "éςж" * 20_000 + "é")
+    assert_equal("éςж", /\A((?:ÉΣЖ)*)ÉΣЖ\z/i.match("éςжÉΣЖ")[1])
+    assert_match(/\A(?>x(?:ÉΣЖ)*)y\z/i, "xéςжy")
+    assert_match(/\A(?:ÉΣЖ)*\z/i, "")
+    assert_not_match(/\A(?:ÉΣЖ)+\z/i, "")
+  end
+
   def test_unsupported_syntax
     RegexpCorpus::UNSUPPORTED.each do |dialect, patterns|
       patterns.product(ENCODINGS) do |source, enc|

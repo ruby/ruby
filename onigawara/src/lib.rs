@@ -1,8 +1,8 @@
 //! Onigawara, a regular expression engine for CRuby derived from Onigmo.
 //!
-//! The parser, compiler and matcher live here. The encoding layer
-//! (`OnigEncodingType` and `enc/*.c`) stays in C and is reached through its
-//! function table. `unsafe` is confined to the modules that talk to C.
+//! The parser, compiler, matcher and built-in UTF-8, US-ASCII and ASCII-8BIT
+//! operations live here. Other encodings use Ruby's C function tables.
+//! Unsafe code is confined to the modules that talk to C.
 
 #![deny(unsafe_code)]
 // The port keeps the control flow of the C code so that the two can be read
@@ -20,6 +20,7 @@ mod ffi;
 pub mod names;
 pub mod parser;
 pub mod syntax;
+mod unicode;
 mod utf8;
 
 pub use ffi::*;

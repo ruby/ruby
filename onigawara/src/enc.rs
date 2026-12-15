@@ -1,11 +1,10 @@
-//! Safe access to Onigmo's encoding layer (`OnigEncodingType` in
-//! include/ruby/onigmo.h), which stays in C. Every call into C goes through
-//! the methods of [`Enc`], which take slices and indices so that the rest of
-//! the engine never handles raw pointers. The helpers ported from regenc.c
-//! live here too.
+//! Encoding operations on slices and offsets. UTF-8, US-ASCII and ASCII-8BIT
+//! use Rust after registration. Other encodings use Ruby's OnigEncodingType
+//! callbacks from include/ruby/onigmo.h.
 
 #![allow(unsafe_code)]
 
+use crate::{unicode, utf8};
 use std::cmp::Ordering;
 use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::panic::{self, AssertUnwindSafe};
@@ -91,9 +90,15 @@ pub struct Enc {
     /// Bytes below 0x80 are one-byte characters with that code
     /// (`rb_enc_asciicompat`), so the C layer need not be asked about them.
     ascii: bool,
-    /// The functions of the table are those of UTF-8, which `crate::utf8`
-    /// does without a call into C.
-    utf8: bool,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Binary,
+    UsAscii,
+    Utf8,
+    Other,
 }
 
 impl PartialEq for Enc {
@@ -121,43 +126,19 @@ fn ascii() -> Enc {
     *ASCII.get().expect("ASCII encoding is not registered")
 }
 
-/// Code points from this one on are not in `Utf8::may_fold`.
-const FOLD_LIMIT: u32 = 0x20000;
+static UTF8: std::sync::OnceLock<&'static OnigEncodingType> = std::sync::OnceLock::new();
 
-struct Utf8 {
-    t: &'static OnigEncodingType,
-    /// A bit per code point below FOLD_LIMIT that the case fold tables
-    /// mention; every other one folds to itself.
-    may_fold: Box<[u64]>,
-    /// Whether the tables mention a code point from FOLD_LIMIT on.
-    folds_above: bool,
-}
-
-static UTF8: std::sync::OnceLock<Utf8> = std::sync::OnceLock::new();
-
-/// Sets the UTF-8 encoding. Tables with the same functions, such as those
-/// of UTF8-MAC, are matched without calling them.
 pub fn set_utf8(enc: Enc) {
-    UTF8.get_or_init(|| {
-        let mut may_fold = vec![0u64; (FOLD_LIMIT / 64) as usize].into_boxed_slice();
-        let mut folds_above = false;
-        let mut mark = |c: CodePoint| match may_fold.get_mut((c / 64) as usize) {
-            Some(w) => *w |= 1 << (c % 64),
-            None => folds_above = true,
-        };
-        enc.apply_all_case_fold(ONIGENC_CASE_FOLD_MIN, &mut |from, to| {
-            mark(from);
-            to.iter().for_each(|&c| mark(c));
-            0
-        });
-        Utf8 { t: enc.t, may_fold, folds_above }
-    });
+    let _ = UTF8.set(enc.t);
 }
 
 fn has_utf8_functions(t: &OnigEncodingType) -> bool {
     let Some(u) = UTF8.get() else {
         return false;
     };
+    if std::ptr::eq(t, *u) {
+        return true;
+    }
     let f = |t: &OnigEncodingType| {
         [
             t.precise_mbc_enc_len.map(|f| f as usize),
@@ -165,21 +146,17 @@ fn has_utf8_functions(t: &OnigEncodingType) -> bool {
             t.is_mbc_newline.map(|f| f as usize),
             t.mbc_case_fold.map(|f| f as usize),
             t.apply_all_case_fold.map(|f| f as usize),
+            t.get_case_fold_codes_by_str.map(|f| f as usize),
+            t.code_to_mbclen.map(|f| f as usize),
+            t.code_to_mbc.map(|f| f as usize),
+            t.property_name_to_ctype.map(|f| f as usize),
+            t.is_code_ctype.map(|f| f as usize),
+            t.get_ctype_code_range.map(|f| f as usize),
+            t.is_allowed_reverse_match.map(|f| f as usize),
             t.left_adjust_char_head.map(|f| f as usize),
         ]
     };
-    f(t) == f(u.t)
-}
-
-/// Whether the case fold of UTF-8 may change `code`.
-fn may_fold(code: CodePoint) -> bool {
-    let Some(u) = UTF8.get() else {
-        return true;
-    };
-    match u.may_fold.get((code / 64) as usize) {
-        Some(w) => w & (1 << (code % 64)) != 0,
-        None => u.folds_above,
-    }
+    f(t) == f(u)
 }
 
 /// An empty Rust slice has a dangling pointer, which the functions of the
@@ -218,7 +195,14 @@ impl Enc {
     pub unsafe fn from_ptr(t: *const OnigEncodingType) -> Enc {
         let t = unsafe { &*t };
         let ascii = t.min_enc_len == 1 && (t.ruby_encoding_index & ENC_DUMMY_FLAG) == 0;
-        Enc { t, ascii, utf8: ascii && has_utf8_functions(t) }
+        // The first three entries of ruby_preserved_encindex in encindex.h.
+        let kind = match (t.ruby_encoding_index, t.max_enc_len) {
+            (0, 1) => Kind::Binary,
+            (2, 1) => Kind::UsAscii,
+            (_, 4) if ascii && has_utf8_functions(t) => Kind::Utf8,
+            _ => Kind::Other,
+        };
+        Enc { t, ascii, kind }
     }
 
     pub fn as_ptr(self) -> *const OnigEncodingType {
@@ -260,8 +244,11 @@ impl Enc {
 
     /// `ONIGENC_PRECISE_MBC_ENC_LEN`.
     pub fn precise_mbc_enc_len(self, s: &[u8], p: usize, end: usize) -> i32 {
-        if self.utf8 && p < end {
-            return crate::utf8::precise_len(s, p, end);
+        if self.ascii_only() {
+            return if self.kind == Kind::UsAscii && p < end && !s[p].is_ascii() { -1 } else { 1 };
+        }
+        if self.is_utf8() {
+            return if p < end { utf8::precise_len(s, p, end) } else { -2 };
         }
         let (pp, pe) = range(s, p, end);
         unsafe { (self.t.precise_mbc_enc_len.expect("precise_mbc_enc_len"))(pp, pe, self.t) }
@@ -348,15 +335,14 @@ impl Enc {
         }
     }
 
-    /// The length of the character at `p` when it is known to fold to
-    /// itself, as most characters of UTF-8 do.
     #[inline]
-    pub fn unfolded_len(self, s: &[u8], p: usize, end: usize) -> Option<usize> {
-        if !self.utf8 || p >= end {
-            return None;
-        }
-        let (code, n) = crate::utf8::decode(s, p, end);
-        (n > 0 && !may_fold(code)).then_some(n as usize)
+    pub(crate) fn is_utf8(self) -> bool {
+        self.kind == Kind::Utf8
+    }
+
+    #[inline]
+    fn ascii_only(self) -> bool {
+        matches!(self.kind, Kind::Binary | Kind::UsAscii)
     }
 
     /// `ONIGENC_MBC_TO_CODE`. Returns 0 at the end of the buffer.
@@ -364,10 +350,10 @@ impl Enc {
         if p >= end {
             return 0;
         }
-        if self.ascii && s[p] < 0x80 {
+        if self.ascii_only() || (self.ascii && s[p] < 0x80) {
             return s[p] as CodePoint;
         }
-        if self.utf8 {
+        if self.is_utf8() {
             return crate::utf8::to_code(s, p, end);
         }
         let (pp, pe) = range(s, p, end);
@@ -378,10 +364,10 @@ impl Enc {
         if p >= end {
             return false;
         }
-        if self.ascii && s[p] < 0x80 {
+        if self.ascii_only() || (self.ascii && s[p] < 0x80) {
             return s[p] == 0x0a;
         }
-        if self.utf8 {
+        if self.is_utf8() {
             // Ruby builds without USE_UNICODE_ALL_LINE_TERMINATORS.
             return false;
         }
@@ -390,11 +376,25 @@ impl Enc {
     }
 
     pub fn code_to_mbclen(self, code: CodePoint) -> i32 {
+        if self.is_utf8() {
+            return utf8::encoded_len(code);
+        }
+        if self.ascii_only() {
+            return if code <= 255 { 1 } else { crate::error::ONIGERR_INVALID_CODE_POINT_VALUE };
+        }
         unsafe { (self.t.code_to_mbclen.expect("code_to_mbclen"))(code, self.t) }
     }
 
     /// Writes the bytes of `code` to `buf`. Returns the length or an error code.
     pub fn code_to_mbc(self, code: CodePoint, buf: &mut [u8; ONIGENC_CODE_TO_MBC_MAXLEN]) -> i32 {
+        if self.is_utf8() {
+            return utf8::encode(code, buf);
+        }
+        if self.ascii_only() {
+            let Ok(byte) = u8::try_from(code) else { return crate::error::ONIGERR_INVALID_CODE_POINT_VALUE };
+            buf[0] = byte;
+            return 1;
+        }
         let n = unsafe { (self.t.code_to_mbc.expect("code_to_mbc"))(code, buf.as_mut_ptr(), self.t) };
         assert!(n <= ONIGENC_CODE_TO_MBC_MAXLEN as i32, "code_to_mbc overflow");
         n
@@ -414,21 +414,19 @@ impl Enc {
         if *p >= end {
             return 0;
         }
-        if self.ascii && s[*p] < 0x80 {
+        if self.ascii_only() || (self.ascii && s[*p] < 0x80) {
             // ASCII folds to lower case in every encoding Ruby has.
             out[0] = s[*p].to_ascii_lowercase();
             *p += 1;
             return 1;
         }
-        if end - *p < ONIGENC_CODE_TO_MBC_MAXLEN && self.is_cut_short(s, *p, end) {
-            // A character cut short by `end` has no case to fold.
-            return copy_rest(s, p, end, out);
+        if self.is_utf8() {
+            let bytes = unicode::fold(&s[..end], p);
+            out[..bytes.len()].copy_from_slice(bytes);
+            return bytes.len();
         }
-        if let Some(len) = self.unfolded_len(s, *p, end) {
-            // onigenc_unicode_mbc_case_fold copies such a character as is.
-            out[..len].copy_from_slice(&s[*p..*p + len]);
-            *p += len;
-            return len;
+        if end - *p < ONIGENC_CODE_TO_MBC_MAXLEN && self.is_cut_short(s, *p, end) {
+            return copy_rest(s, p, end, out);
         }
         let (pp, pe) = range(s, *p, end);
         let mut cur = pp;
@@ -443,6 +441,19 @@ impl Enc {
 
     /// `ONIGENC_APPLY_ALL_CASE_FOLD`. `f` returns 0 to continue.
     pub fn apply_all_case_fold(self, flag: u32, f: &mut dyn FnMut(CodePoint, &[CodePoint]) -> i32) -> i32 {
+        if self.is_utf8() {
+            return unicode::apply_all(flag, f);
+        }
+        if self.ascii_only() {
+            for c in b'A'..=b'Z' {
+                let (lower, upper) = (c.to_ascii_lowercase() as u32, c as u32);
+                let r = f(upper, &[lower]);
+                if r != 0 { return r; }
+                let r = f(lower, &[upper]);
+                if r != 0 { return r; }
+            }
+            return 0;
+        }
         struct Ctx<'a> {
             f: &'a mut dyn FnMut(CodePoint, &[CodePoint]) -> i32,
             panic: Option<Box<dyn std::any::Any + Send>>,
@@ -485,6 +496,16 @@ impl Enc {
         if p >= end {
             return 0;
         }
+        if self.is_utf8() {
+            return unicode::alternatives(&s[p..end], flag, items);
+        }
+        if self.ascii_only() {
+            if !s[p].is_ascii_alphabetic() {
+                return 0;
+            }
+            items[0] = CaseFoldCodeItem { byte_len: 1, code_len: 1, code: [(s[p] ^ 32) as u32, 0, 0] };
+            return 1;
+        }
         let (pp, pe) = range(s, p, end);
         let n = unsafe {
             (self.t.get_case_fold_codes_by_str.expect("get_case_fold_codes_by_str"))(
@@ -500,6 +521,17 @@ impl Enc {
     }
 
     pub fn property_name_to_ctype(self, name: &[u8]) -> i32 {
+        if self.ascii_only() {
+            const NAMES: [&[u8]; 14] = [
+                b"alpha", b"blank", b"cntrl", b"digit", b"graph", b"lower", b"print",
+                b"punct", b"space", b"upper", b"xdigit", b"word", b"alnum", b"ascii",
+            ];
+            return NAMES.iter().position(|n| n.eq_ignore_ascii_case(name))
+                .map_or(crate::error::ONIGERR_INVALID_CHAR_PROPERTY_NAME, |i| i as i32 + 1);
+        }
+        if self.is_utf8() {
+            return unicode::property(name);
+        }
         let (pp, pe) = range(name, 0, name.len());
         unsafe { (self.t.property_name_to_ctype.expect("property_name_to_ctype"))(self.t, pp, pe) }
     }
@@ -507,18 +539,33 @@ impl Enc {
     /// `env->enc->property_name_to_ctype(ONIG_ENCODING_ASCII, ...)`, used for
     /// the ASCII property names built into the parser.
     pub fn property_name_to_ctype_ascii(self, name: &[u8]) -> i32 {
+        if self.kind != Kind::Other {
+            return self.property_name_to_ctype(name);
+        }
         let (pp, pe) = range(name, 0, name.len());
         unsafe { (self.t.property_name_to_ctype.expect("property_name_to_ctype"))(ascii().t, pp, pe) }
     }
 
     #[inline]
     pub fn is_code_ctype(self, code: CodePoint, ctype: u32) -> bool {
+        if self.is_utf8() {
+            return unicode::is_ctype(code, ctype);
+        }
+        if self.ascii_only() {
+            return ctype <= CTYPE_ASCII && Self::ascii_is_code_ctype(code, ctype);
+        }
         unsafe { (self.t.is_code_ctype.expect("is_code_ctype"))(code, ctype, self.t) != 0 }
     }
 
     /// `ONIGENC_GET_CTYPE_CODE_RANGE`. On success returns `sb_out` and the
     /// static range table `[n, from1, to1, ...]`.
     pub fn get_ctype_code_range(self, ctype: u32) -> Result<(CodePoint, &'static [CodePoint]), i32> {
+        if self.is_utf8() {
+            return Ok((0x80, unicode::ranges(ctype)?));
+        }
+        if self.ascii_only() {
+            return Err(crate::error::ONIG_NO_SUPPORT_CONFIG);
+        }
         let mut sb_out: CodePoint = 0;
         let mut ranges: *const CodePoint = std::ptr::null();
         let r = unsafe {
@@ -541,7 +588,7 @@ impl Enc {
         if p == start || p == end || self.is_single_byte() {
             return p;
         }
-        if self.utf8 {
+        if self.is_utf8() {
             return crate::utf8::left_adjust_char_head(s, start, p);
         }
         self.left_adjust_char_head_c(s, start, p, end)
@@ -559,6 +606,9 @@ impl Enc {
     }
 
     pub fn is_allowed_reverse_match(self, s: &[u8], p: usize, end: usize) -> bool {
+        if self.kind != Kind::Other {
+            return true;
+        }
         let (pp, pe) = range(s, p, end);
         unsafe { (self.t.is_allowed_reverse_match.expect("is_allowed_reverse_match"))(pp, pe, self.t) != 0 }
     }

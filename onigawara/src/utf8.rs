@@ -2,6 +2,8 @@
 //! in Rust, so that a UTF-8 subject needs no call into C for them. Each
 //! returns what its C counterpart returns, broken sequences included.
 
+#![forbid(unsafe_code)]
+
 use crate::enc::CodePoint;
 
 const INVALID: i32 = -1; /* ONIGENC_CONSTRUCT_MBCLEN_INVALID() */
@@ -90,6 +92,17 @@ pub fn to_code(s: &[u8], p: usize, end: usize) -> CodePoint {
 /// `mbc_to_code` and `mbc_enc_len` together, reading the bytes once.
 #[inline]
 pub fn decode(s: &[u8], p: usize, end: usize) -> (CodePoint, i32) {
+    // Fully validated short sequences need no second pass over their bytes.
+    match &s[p..end] {
+        [a @ 0..=0x7f, ..] => return (*a as u32, 1),
+        [a @ 0xc2..=0xdf, b @ 0x80..=0xbf, ..] => {
+            return (((*a as u32 & 31) << 6) | (*b as u32 & 63), 2);
+        }
+        [a @ (0xe1..=0xec | 0xee..=0xef), b @ 0x80..=0xbf, c @ 0x80..=0xbf, ..] => {
+            return (((*a as u32 & 15) << 12) | ((*b as u32 & 63) << 6) | (*c as u32 & 63), 3);
+        }
+        _ => {}
+    }
     let len = precise_len(s, p, end);
     (code_of(s, p, len), len)
 }
@@ -120,4 +133,34 @@ pub fn left_adjust_char_head(s: &[u8], start: usize, p: usize) -> usize {
         q -= 1;
     }
     q
+}
+
+pub fn encoded_len(c: CodePoint) -> i32 {
+    match c {
+        0..=0x7f | 0xffff_fffe.. => 1,
+        0x80..=0x7ff => 2,
+        0x800..=0xffff => 3,
+        0x10000..=0x10ffff => 4,
+        _ => crate::error::ONIGERR_TOO_BIG_WIDE_CHAR_VALUE,
+    }
+}
+
+pub fn encode(c: CodePoint, buf: &mut [u8]) -> i32 {
+    if let Some(ch) = char::from_u32(c) {
+        return ch.encode_utf8(buf).len() as i32;
+    }
+    // Ruby's encoder also handles surrogate code units and two byte sentinels.
+    match c {
+        0xd800..=0xdfff => {
+            buf[0] = 0xed;
+            buf[1] = 0x80 | ((c >> 6) & 63) as u8;
+            buf[2] = 0x80 | (c & 63) as u8;
+            3
+        }
+        0xffff_fffe.. => {
+            buf[0] = c as u8;
+            1
+        }
+        _ => crate::error::ONIGERR_TOO_BIG_WIDE_CHAR_VALUE,
+    }
 }
