@@ -847,6 +847,27 @@ class TestStringIO < Test::Unit::TestCase
     end
   end
 
+  def test_reopen_in_each_byte_block
+    stringio = StringIO.new("ab")
+    target = StringIO.new("xy")
+    bytes = []
+    stringio.each_byte {|byte| bytes << byte; stringio.reopen(target)}
+    assert_equal("axy".bytes, bytes)
+  end
+
+  def test_reopen_in_each_codepoint_block
+    stringio = StringIO.new("ab")
+    target = StringIO.new("xy")
+    codepoints = []
+    stringio.each_codepoint {|codepoint| codepoints << codepoint; stringio.reopen(target)}
+    assert_equal("axy".codepoints, codepoints)
+  end
+
+  def test_close_in_last_each_byte_block
+    stringio = StringIO.new("a")
+    assert_raise(IOError) {stringio.each_byte {stringio.close}}
+  end
+
   def test_each_codepoint_append_in_block
     stringio = StringIO.new("a")
     codepoints = []
