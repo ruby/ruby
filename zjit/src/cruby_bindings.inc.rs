@@ -656,6 +656,7 @@ pub struct rb_iseq_variable {
     pub pc2branchindex: VALUE,
     pub original_iseq: *mut VALUE,
     pub mandatory_only_iseq: *const rb_iseq_struct,
+    pub regexp_feature_set: ::std::os::raw::c_uint,
 }
 pub type rb_iseq_events_t = u16;
 #[repr(C)]

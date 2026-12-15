@@ -31,6 +31,8 @@ jobs:
       matrix:
         include:
           - test_task: check
+          - test_task: check
+            configure_args: '--with-naraku'
           - test_task: test-bundler-parallel
           - test_task: test-bundled-gems
       fail-fast: false
@@ -74,7 +76,7 @@ jobs:
           bundled-gems-src-cache: ${{ matrix.test_task == 'test-bundled-gems' }}
 
       - name: Run configure
-        run: ../src/configure -C --disable-install-doc cppflags=-DRUBY_DEBUG --with-parser=parse.y
+        run: ../src/configure -C --disable-install-doc cppflags=-DRUBY_DEBUG --with-parser=parse.y ${{ matrix.configure_args }}
 
       - run: make
 
