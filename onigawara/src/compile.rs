@@ -838,6 +838,9 @@ impl Compiler {
                         min = tmin;
                     }
                 }
+                if self.ast.bref(node).state & NST_FOLD_VARLEN != 0 {
+                    min = min.min(self.enc.min_len());
+                }
             }
             NT_CALL => {
                 let t = self.target(node)?;
@@ -936,6 +939,9 @@ impl Compiler {
                     if max < tmax {
                         max = tmax;
                     }
+                }
+                if self.ast.bref(node).state & NST_FOLD_VARLEN != 0 {
+                    max = distance_multiply(max, self.enc.max_len() as i32);
                 }
             }
             NT_CALL => {
@@ -2972,6 +2978,10 @@ impl Compiler {
                         if max < tmax {
                             max = tmax;
                         }
+                    }
+                    if self.ast.bref(node).state & NST_FOLD_VARLEN != 0 {
+                        min = min.min(self.enc.min_len());
+                        max = distance_multiply(max, self.enc.max_len() as i32);
                     }
                     opt.len.set(min, max);
                 }
