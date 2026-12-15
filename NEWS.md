@@ -91,6 +91,7 @@ Note: We're only listing outstanding class updates.
 
     * The `fiber_interrupt` hook is now required. Schedulers which do not
       implement it can no longer be installed with `Fiber.set_scheduler`.
+      [[GH-18513]]
 
 * GC
 
@@ -103,7 +104,7 @@ Note: We're only listing outstanding class updates.
       `:page_pool_arenas_freed`, `:page_pool_total_pages` and
       `:page_pool_discarded_pages` keys, which the Ractor data does not
       include. `GC.count` and `GC.total_time` retain their current-Ractor
-      behavior.
+      behavior. [[GH-18976]] [[GH-19383]]
     * `GC.stat` reports a new key, `:global_gc_count`: the number of
       stop-the-world global garbage collection cycles that collected the
       current Ractor's heap, whichever Ractor started them. The new key
@@ -111,6 +112,7 @@ Note: We're only listing outstanding class updates.
       current Ractor started. `GC.stat(:global_gc_count, process: true)`
       reports the number of global collections in the process, including
       those started by terminated Ractors.
+      [[GH-18364]] [[GH-19147]] [[GH-19383]]
     * A global garbage collection is not counted in `:major_gc_count`.
       `:count` equals `:minor_gc_count` plus `:major_gc_count` plus
       `:global_gc_count` in both the Ractor and the process data. In the
@@ -119,9 +121,10 @@ Note: We're only listing outstanding class updates.
       not yet absorbed, or one was absorbed since the last global collection,
       `GC.start` runs a global collection by default, so it increments
       `:global_gc_count` rather than `:major_gc_count`; pass `global: false`
-      for a local major collection.
+      for a local major collection. [[GH-19147]]
     * Global compaction no longer counts overlapping CPU intervals in scalar GC
       timing statistics. Profiler wall-time intervals are unchanged.
+      [[GH-18976]]
     * `GC.stat` reports new keys `:total_malloc_bytes`, `:total_free_bytes`
       and `:collectible_wb_unprotected_objects`.  `:heap_allocatable_slots`
       was replaced by `:heap_allocatable_bytes`.
@@ -153,16 +156,16 @@ Note: We're only listing outstanding class updates.
 
     * `read`, `write`, `pread`, and `pwrite` now perform one IO operation using
       `(offset, length)`, where `length` is the maximum transfer size. Short
-      transfers are returned directly.
+      transfers are returned directly. [[GH-18483]]
 
     * The corresponding fiber scheduler hooks are no longer experimental and
       now use the same `(offset, length)` argument order and single-operation
-      semantics.
+      semantics. [[GH-18483]]
 
     * `IO::Buffer#advance`, `IO::Buffer#bit_count`, `IO::Buffer#source` and
       `IO::Buffer::MAP_ALIGNMENT` are added.  [[Feature #21700]]
 
-    * `IO::Buffer::LOCKED` was removed.
+    * `IO::Buffer::LOCKED` was removed. [[GH-18429]]
 
 * Kernel
 
@@ -338,14 +341,14 @@ Note: We're only listing outstanding class updates.
 
     * `Shellwords.split` now removes backslash-newline pairs in unquoted and
       double-quoted text.  A line continuation on its own no longer produces
-      an argument.
+      an argument. [[GH-shellwords #55]]
 
 * Socket
 
     * On mswin, hostname resolution runs in a dedicated thread as on the
       pthread platforms.  `Addrinfo.getaddrinfo` now honors `timeout:`, and
       `Timeout`, `Thread#kill` and `Thread#raise` can stop a thread waiting
-      for it.
+      for it. [[GH-19553]]
 
     * When Ruby is built with `--disable-ipv6`, hostname resolution now
       returns IPv4 addresses only, and `Socket.ip_address_list` no longer
@@ -500,6 +503,7 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 * Support code for the following platforms has been removed.  Their
   vendors or distributors have ended support, there is no environment to
   test Ruby on them, and none of them has a platform maintainer.
+  [[GH-19010]] [[GH-19185]]
 
     * AmigaOS
     * AtheOS
@@ -522,7 +526,7 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
     * UNICOS/mp (Cray X1)
     * UX/PDS
 
-* Support code for the following old versions has been removed.
+* Support code for the following old versions has been removed. [[GH-19185]]
 
     * Cygwin 1.3 and earlier
     * Solaris 9 and earlier
@@ -539,11 +543,11 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   [[Feature #22400]]
 
 * Building Ruby with MSVC now requires Visual Studio 2017 version 15.8
-  (`_MSC_VER` 1915) or later.
+  (`_MSC_VER` 1915) or later. [[GH-19014]]
 
 * Ruby built with MSVC now requires Windows 10 version 1809 (build 17763)
   or Windows Server 2019 or later.  Earlier Windows 10 releases and Windows
-  Server 2016 are no longer supported.
+  Server 2016 are no longer supported. [[GH-19056]]
 
 * Ruby built with MSVC for arm64 Windows is now built and tested in CI,
   including `nmake check`.  [[Feature #21277]]
@@ -551,7 +555,7 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 * Ruby can now be built for mswin with clang-cl by
   `win32\configure.bat CC=clang-cl`.  This requires clang-cl 15 or later
   (Visual Studio 2022 version 17.4 or later), and the installed ruby builds
-  C extensions with clang-cl too.  [[PR #19333]]
+  C extensions with clang-cl too.  [[GH-19333]]
 
 * `win32\configure.bat --with-gnu-make` writes `GNUmakefile` so that mswin
   can be built with GNU make in parallel.  This is experimental, and `nmake`
@@ -595,6 +599,7 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   `Ractor.shareable?` returns `false` for it.  A frozen `IO` used to be
   shareable, but almost all of its methods raise `FrozenError` and it can
   still refer to unshareable objects through the members of `rb_io_t`.
+  [[GH-18174]]
 
 * Ractor
 
@@ -626,12 +631,12 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 
 * On Windows, a script read from stdin, as in `ruby < script.rb`, now
   defaults to UTF-8 as a script file does.  It used to default to the
-  locale encoding, such as Windows-31J on a CP932 console.
+  locale encoding, such as Windows-31J on a CP932 console. [[GH-17514]]
 
 * `File::Stat#dev` and `File::Stat#rdev` on Windows now hold the volume
   serial number instead of the drive letter index, so two paths to one file
   through `subst` or a UNC share get the same `dev` and `ino`, and
-  `File#stat` agrees with `File.stat`.
+  `File#stat` agrees with `File.stat`. [[Feature #14177]]
 
 * `Class.allocate` now raises `TypeError`.  `Class#initialize` was removed,
   and `Class.new` is now a singleton method of `Class`.  [[Feature #22376]]
@@ -653,22 +658,24 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 * `Etc.getlogin` on Windows now returns the login name determined when the
   process starts, from the `USER` or `USERNAME` environment variable or
   `GetUserName()`.  It used to follow later changes to `ENV['USER']`.
+  [[GH-18623]]
 
 * `Etc.uname` on Windows now reports the actual Windows version.  It used
   to report 6.2.9200 on Windows 8.1 and later.  Its `:machine` is now
   `"ARM64"` on arm64 Windows instead of `"unknown"`.
+  [[GH-19015]] [[GH-19074]]
 
 * `Etc.nprocessors` on Windows now counts the logical processors of all
-  processor groups.  It used to return at most 64.
+  processor groups.  It used to return at most 64. [[GH-19070]]
 
 * Net::HTTP
 
     * `require "net/http"` no longer loads resolv.  Code that uses `Resolv`
-      has to `require "resolv"` itself.
+      has to `require "resolv"` itself. [[GH-net-http #355]]
 
 * ObjectSpace
 
-    * `ObjectSpace.count_nodes` was removed.
+    * `ObjectSpace.count_nodes` was removed. [[GH-15766]]
 
 * Resolv
 
@@ -676,6 +683,7 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
       the registry even when `/etc/resolv.conf` exists.  That path resolves
       against the current drive there, so a stray `etc\resolv.conf` at the
       drive root used to shadow the DNS settings of the system.
+      [[GH-resolv #153]]
 
 * Socket
 
@@ -683,6 +691,7 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
       `TCPSocket.gethostbyname` were removed.  [[Feature #17944]]
 
     * `Addrinfo#to_s` is deprecated.  Use `Addrinfo#to_sockaddr` instead.
+      [[GH-19879]]
 
     * `TCPSocket.new` now connects through Happy Eyeballs Version 2 on
       Windows as well, so a host that answers with both an IPv6 and an IPv4
@@ -690,6 +699,7 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
       resolves the IPv6 and IPv4 addresses in parallel, the hostname
       resolution, which used to ignore `resolv_timeout` and `open_timeout`
       there, now raises `IO::TimeoutError` once the timeout expires.
+      [[GH-18791]] [[GH-19921]]
 
     * On Windows, a connection that is refused or unreachable now raises the
       matching `Errno` class as soon as Winsock reports it, instead of
@@ -717,18 +727,20 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
     * `rb_iseq_load_from_binary` [[Feature #22222]]
     * `rb_process_status_for` [[Feature #21704]]
     * `rb_mod_descendants` [[Feature #9779]]
-    * `rb_int_parse_cstr` and `RB_INT_PARSE_*`
+    * `rb_int_parse_cstr` and `RB_INT_PARSE_*` [[GH-16322]]
     * `rb_str_no_gvl_safe_acquire` and `rb_str_no_gvl_safe_release`
-    * `rb_gc_update_moved`
+      [[GH-19097]]
+    * `rb_gc_update_moved` [[GH-18634]]
     * `rb_io_buffer_advance`, `rb_io_buffer_new_locked` and other
       `IO::Buffer` functions, and `RUBY_IO_BUFFER_MAP_ALIGNMENT`
+      [[Feature #21700]] [[GH-18429]] [[GH-19122]]
 
 * The following APIs are deprecated.
 
     * `RHASH_TBL` [[Feature #22232]]
-    * `struct RData`; use the `TypedData` API instead
-    * `rb_class_path_cached`; use `rb_mod_name`
-    * `rb_freeze_singleton_class`
+    * `struct RData`; use the `TypedData` API instead [[Feature #21768]]
+    * `rb_class_path_cached`; use `rb_mod_name` [[GH-17014]]
+    * `rb_freeze_singleton_class` [[GH-18922]]
 
 ### Embedded TypedData
 
@@ -805,6 +817,7 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 * `RUBY_ATOMIC_SIZE_LOAD` is added as the `size_t` counterpart of
   `RUBY_ATOMIC_LOAD`, alongside the existing `RUBY_ATOMIC_SIZE_ADD`,
   `RUBY_ATOMIC_SIZE_SUB`, `RUBY_ATOMIC_SIZE_CAS` and `RUBY_ATOMIC_SIZE_EXCHANGE`.
+  [[GH-19476]]
 
 ### Removed APIs
 
@@ -828,7 +841,7 @@ The following APIs, which have been deprecated for many years, are removed.
 
 ## Implementation improvements
 
-- The default garbage collector has been switched from a freelist allocator to a bump pointer allocator. [[PR #17201]]
+- The default garbage collector has been switched from a freelist allocator to a bump pointer allocator. [[GH-17201]]
 
 - The error_highlight, did_you_mean, and syntax_suggest gems are now
   loaded lazily on the first error display instead of at interpreter
@@ -839,6 +852,7 @@ The following APIs, which have been deprecated for many years, are removed.
 - On Windows, timed waits such as `sleep` use high-resolution waitable
   timers.  `sleep(0.001)` used to take 15.6 ms on average, and now takes
   about 1.5 ms, without raising the timer resolution of the whole process.
+  [[GH-19059]]
 
 ### Ractor
 
@@ -848,7 +862,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
   on its own thread without stopping the others, and a stop-the-world
   collection only runs when it is really needed (explicit full `GC.start`,
   shareable-object growth, reclaiming dead Ractors' heaps).  Allocation-heavy
-  Ractor programs now scale like forked processes.
+  Ractor programs now scale like forked processes. [[Feature #22227]]
 
 * `RUBY_GC_RACTOR_HEAP_INIT_BYTES` is added to configure the initial heap
   size of non-main Ractors.  [[GH-18806]]
@@ -857,6 +871,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
    a Ractor-local GC. By default, `GC.start` runs a global GC (all Ractors) like
    before. This can also be triggered with `GC.start(global: true)`. The `global`
    keyword argument has no effect when a single Ractor is running.
+   [[GH-18364]]
 
   Visible behavior changes:
 
@@ -876,7 +891,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
   bare Symbol `:exited` or `:aborted`.  Several Ractors can then report to one
   port and the receiver still knows which one finished.  The Array is built for
   the receiving Ractor, so watching many Ractors leaves no shareable objects
-  behind.
+  behind. [[GH-18805]]
 
       r = Ractor.new { :ok }
       r.monitor(port = Ractor::Port.new)
@@ -899,20 +914,20 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
   used to walk a list or take one lock for all of them:
 
   * A timed wait sits in a hierarchical timer wheel rather than on a list
-    sorted by deadline, which was inserted into by a linear scan.
+    sorted by deadline, which was inserted into by a linear scan. [[GH-18339]]
   * An fd stays armed in the backend between waits, instead of being added
-    before each wait and removed after each wake.
+    before each wait and removed after each wake. [[GH-18566]]
   * The io-wait bookkeeping is sharded by fd, rather than serialized on one
-    lock across every fd.
+    lock across every fd. [[GH-18458]]
   * A timed wait on an fd rides the scheduler instead of going to a blocking
-    region, which cost a native thread handoff per wait.
+    region, which cost a native thread handoff per wait. [[GH-18328]]
   * A context switch, and leaving or rejoining the shared pool, no longer take
-    the scheduler's global lock.
+    the scheduler's global lock. [[GH-18445]] [[GH-18453]]
 
 * The `RUBY_MN_THREADS` environment variable now runs from no M:N scheduling
   at all to all of it.  `-1` is new: a Ractor's threads have been M:N since
   the scheduler was added, with no way to turn that off.  `0` and `1` are
-  unchanged.
+  unchanged. [[GH-18652]]
 
   | | main thread | the main Ractor's other threads | a Ractor's threads |
   |---|---|---|---|
@@ -924,7 +939,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 * `RUBY_MN_THREADS=2` is new.  The main thread is resumed like any other M:N
   thread rather than woken on a native thread of its own, which costs an order
   of magnitude more.  It pays off when the main thread drives the work, and
-  does nothing for one that only starts other threads and waits.
+  does nothing for one that only starts other threads and waits. [[GH-18652]]
 
   The main thread is then no longer bound to one OS thread, which is what the
   M:N scheduler already meant for every other thread:
@@ -937,7 +952,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 
 * The OS thread name is no longer set from the Ruby thread for M:N threads:
   one native thread runs many of them over its life.  `Thread#name=` was
-  already skipped for the same reason.
+  already skipped for the same reason. [[GH-18652]]
 
 ## JIT
 
@@ -950,14 +965,15 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 * Major optimizations
     * Method inlining: small Ruby methods, including methods that yield to
       a block, are inlined into their callers, so that the optimizer can see
-      across method boundaries.
+      across method boundaries. [[GH-16966]]
     * Lightweight frames: method calls in JIT code no longer write a full
       VM control frame. Frame metadata used by backtraces and GC is
-      materialized only when needed.
+      materialized only when needed. [[GH-16262]]
     * Optimization pass: a new linear scan register allocator, load-store
       optimization, more constant folding, and redundant guard elimination.
+      [[GH-16228]] [[GH-16295]]
     * GC fastpath: allocation of objects is inlined into JIT code, skipping
-      a call into the GC on the fast path.
+      a call into the GC on the fast path. [[GH-17277]] [[GH-17759]]
 * More Ruby code is compiled
     * Calls with blocks or `&block` arguments, `super`, splats, keyword
       arguments, `...` forwarding, and post-required parameters.
@@ -966,12 +982,14 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
       `String#byteslice`, `String#to_sym`, `Class#allocate`, and `new` on
       `Struct` classes.
     * Instance variable reads and shareable constants are now compiled
-      while multiple Ractors are running.
+      while multiple Ractors are running. [[GH-18362]] [[GH-18881]]
 * Command-line options
     * `--zjit-stats=FILE` writes stats as JSON when `FILE` ends with `.json`.
+      [[GH-18228]]
 * Ruby API
     * `RubyVM::ZJIT.exit_locations` and `RubyVM::ZJIT.dump_exit_locations`
       are removed along with the Stackprof output of `--zjit-trace-exits`.
+      [[GH-16470]]
 
 ### YJIT
 
@@ -991,6 +1009,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
   [[Feature #22466]].
 
 * The default of `RUBY_MAX_CPU` is now the number of CPUs instead of 8.
+  [[GH-17100]]
 
 * Official binary packages of Ruby built with MSVC (mswin) are published
   for x64 and arm64 at https://cache.ruby-lang.org/pub/ruby/binaries/mswin64/,
@@ -1010,6 +1029,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Bug #22545]: https://bugs.ruby-lang.org/issues/22545
 [Feature #8948]: https://bugs.ruby-lang.org/issues/8948
 [Feature #9779]: https://bugs.ruby-lang.org/issues/9779
+[Feature #14177]: https://bugs.ruby-lang.org/issues/14177
 [Feature #15330]: https://bugs.ruby-lang.org/issues/15330
 [Feature #17056]: https://bugs.ruby-lang.org/issues/17056
 [Feature #17548]: https://bugs.ruby-lang.org/issues/17548
@@ -1059,6 +1079,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22213]: https://bugs.ruby-lang.org/issues/22213
 [Feature #22222]: https://bugs.ruby-lang.org/issues/22222
 [Feature #22226]: https://bugs.ruby-lang.org/issues/22226
+[Feature #22227]: https://bugs.ruby-lang.org/issues/22227
 [Feature #22232]: https://bugs.ruby-lang.org/issues/22232
 [Feature #22236]: https://bugs.ruby-lang.org/issues/22236
 [Feature #22238]: https://bugs.ruby-lang.org/issues/22238
@@ -1083,28 +1104,80 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22549]: https://bugs.ruby-lang.org/issues/22549
 [Feature #22726]: https://bugs.ruby-lang.org/issues/22726
 [Misc #22180]: https://bugs.ruby-lang.org/issues/22180
-[PR #17201]: https://github.com/ruby/ruby/pull/17201
-[PR #19333]: https://github.com/ruby/ruby/pull/19333
 [GH-15738]: https://github.com/ruby/ruby/pull/15738
+[GH-15766]: https://github.com/ruby/ruby/pull/15766
+[GH-16228]: https://github.com/ruby/ruby/pull/16228
+[GH-16262]: https://github.com/ruby/ruby/pull/16262
 [GH-16282]: https://github.com/ruby/ruby/pull/16282
+[GH-16295]: https://github.com/ruby/ruby/pull/16295
+[GH-16322]: https://github.com/ruby/ruby/pull/16322
+[GH-16470]: https://github.com/ruby/ruby/pull/16470
 [GH-16508]: https://github.com/ruby/ruby/pull/16508
 [GH-16919]: https://github.com/ruby/ruby/pull/16919
+[GH-16966]: https://github.com/ruby/ruby/pull/16966
+[GH-17014]: https://github.com/ruby/ruby/pull/17014
+[GH-17100]: https://github.com/ruby/ruby/pull/17100
+[GH-17201]: https://github.com/ruby/ruby/pull/17201
+[GH-17277]: https://github.com/ruby/ruby/pull/17277
 [GH-17431]: https://github.com/ruby/ruby/pull/17431
 [GH-17502]: https://github.com/ruby/ruby/pull/17502
+[GH-17514]: https://github.com/ruby/ruby/pull/17514
 [GH-17639]: https://github.com/ruby/ruby/pull/17639
 [GH-17640]: https://github.com/ruby/ruby/pull/17640
+[GH-17759]: https://github.com/ruby/ruby/pull/17759
+[GH-18174]: https://github.com/ruby/ruby/pull/18174
+[GH-18228]: https://github.com/ruby/ruby/pull/18228
+[GH-18328]: https://github.com/ruby/ruby/pull/18328
+[GH-18339]: https://github.com/ruby/ruby/pull/18339
+[GH-18362]: https://github.com/ruby/ruby/pull/18362
+[GH-18364]: https://github.com/ruby/ruby/pull/18364
+[GH-18429]: https://github.com/ruby/ruby/pull/18429
+[GH-18445]: https://github.com/ruby/ruby/pull/18445
+[GH-18453]: https://github.com/ruby/ruby/pull/18453
+[GH-18458]: https://github.com/ruby/ruby/pull/18458
+[GH-18483]: https://github.com/ruby/ruby/pull/18483
+[GH-18513]: https://github.com/ruby/ruby/pull/18513
+[GH-18566]: https://github.com/ruby/ruby/pull/18566
+[GH-18623]: https://github.com/ruby/ruby/pull/18623
+[GH-18634]: https://github.com/ruby/ruby/pull/18634
+[GH-18652]: https://github.com/ruby/ruby/pull/18652
+[GH-18791]: https://github.com/ruby/ruby/pull/18791
+[GH-18805]: https://github.com/ruby/ruby/pull/18805
 [GH-18806]: https://github.com/ruby/ruby/pull/18806
+[GH-18881]: https://github.com/ruby/ruby/pull/18881
+[GH-18922]: https://github.com/ruby/ruby/pull/18922
+[GH-18976]: https://github.com/ruby/ruby/pull/18976
+[GH-19010]: https://github.com/ruby/ruby/pull/19010
+[GH-19014]: https://github.com/ruby/ruby/pull/19014
+[GH-19015]: https://github.com/ruby/ruby/pull/19015
+[GH-19056]: https://github.com/ruby/ruby/pull/19056
+[GH-19059]: https://github.com/ruby/ruby/pull/19059
+[GH-19070]: https://github.com/ruby/ruby/pull/19070
+[GH-19074]: https://github.com/ruby/ruby/pull/19074
+[GH-19097]: https://github.com/ruby/ruby/pull/19097
+[GH-19122]: https://github.com/ruby/ruby/pull/19122
+[GH-19147]: https://github.com/ruby/ruby/pull/19147
+[GH-19185]: https://github.com/ruby/ruby/pull/19185
+[GH-19333]: https://github.com/ruby/ruby/pull/19333
 [GH-19358]: https://github.com/ruby/ruby/pull/19358
+[GH-19383]: https://github.com/ruby/ruby/pull/19383
+[GH-19476]: https://github.com/ruby/ruby/pull/19476
 [GH-19491]: https://github.com/ruby/ruby/pull/19491
+[GH-19553]: https://github.com/ruby/ruby/pull/19553
+[GH-19879]: https://github.com/ruby/ruby/pull/19879
 [GH-19890]: https://github.com/ruby/ruby/pull/19890
+[GH-19921]: https://github.com/ruby/ruby/pull/19921
 [GH-19947]: https://github.com/ruby/ruby/pull/19947
+[GH-net-http #355]: https://github.com/ruby/net-http/pull/355
 [GH-openssl #1061]: https://github.com/ruby/openssl/pull/1061
 [GH-openssl #1062]: https://github.com/ruby/openssl/pull/1062
 [GH-psych #805]: https://github.com/ruby/psych/pull/805
+[GH-resolv #153]: https://github.com/ruby/resolv/pull/153
 [GH-rubygems #9615]: https://github.com/ruby/rubygems/pull/9615
 [GH-rubygems #9637]: https://github.com/ruby/rubygems/pull/9637
 [GH-rubygems #9697]: https://github.com/ruby/rubygems/pull/9697
 [GH-rubygems #10174]: https://github.com/ruby/rubygems/pull/10174
+[GH-shellwords #55]: https://github.com/ruby/shellwords/pull/55
 [prism-v1.8.0]: https://github.com/ruby/prism/releases/tag/v1.8.0
 [prism-v1.8.1]: https://github.com/ruby/prism/releases/tag/v1.8.1
 [prism-v1.9.0]: https://github.com/ruby/prism/releases/tag/v1.9.0
