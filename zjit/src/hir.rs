@@ -4194,6 +4194,9 @@ impl Function {
                         ($edge:expr) => {{
                             let edge = $edge;
                             reachable.insert(edge.target);
+                            // Snapshot arg types before any param updates so phi-style
+                            // updates happen in parallel (the args of a self-loop may name
+                            // params of `target` itself).
                             let arg_types: Vec<Type> = edge.args.iter().map(|a| self.type_of(*a)).collect();
                             for (idx, arg_type) in arg_types.into_iter().enumerate() {
                                 let param = self.blocks[edge.target].params[idx];
