@@ -855,6 +855,11 @@ class URI::TestGeneric < Test::Unit::TestCase
     assert_raise(URI::InvalidComponentError) { uri.opaque = '/baz' }
     uri.opaque = 'xyzzy'
     assert_equal('foo:xyzzy', uri.to_s)
+
+    uri = URI.parse('foo')
+    assert_raise(URI::InvalidComponentError) { uri.path = 'a:b' }
+    assert_equal('./a:b', uri.path = './a:b')
+    assert_equal('./a:b', uri.to_s)
   end
 
   def test_bad_password_component
@@ -924,6 +929,11 @@ class URI::TestGeneric < Test::Unit::TestCase
     assert_equal("http://[::1]/bar/baz", u.to_s)
     assert_equal("[::1]", u.host)
     assert_equal("::1", u.hostname)
+
+    assert_raise(URI::InvalidComponentError) { URI::Generic.build(path: "a:b") }
+    assert_raise(URI::InvalidComponentError) { URI::Generic.build(path: ":a") }
+    assert_equal("a/b:c", URI::Generic.build(path: "a/b:c").to_s)
+    assert_equal("./a:b", URI::Generic.build(path: "./a:b").to_s)
 
     assert_raise_with_message(ArgumentError, /URI::Generic/) {
       URI::Generic.build(nil)
