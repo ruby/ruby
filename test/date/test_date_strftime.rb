@@ -302,6 +302,7 @@ class TestDateStrftime < Test::Unit::TestCase
     assert_equal(' -200', d.strftime('%_Y'))
     assert_equal(' -200', d.strftime('%_5Y'))
     assert_equal('-0200', d.strftime('%05Y'))
+    assert_equal(' 8-AUG--200', d.strftime('%v'))
 
     d = DateTime.new(-2000,8,8,23,15,33,9.to_r/24)
 
@@ -312,6 +313,7 @@ class TestDateStrftime < Test::Unit::TestCase
     assert_equal('-2000', d.strftime('%_Y'))
     assert_equal('-2000', d.strftime('%_5Y'))
     assert_equal('-2000', d.strftime('%05Y'))
+    assert_equal(' 8-AUG--2000', d.strftime('%v'))
   end
 
   def test_strftime__gnuext_LN # coreutils
