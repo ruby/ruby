@@ -32,27 +32,9 @@ mark_cc_entry_i(VALUE ccs_ptr, void *data)
 
     VM_ASSERT(vm_ccs_p(ccs));
 
-    if (METHOD_ENTRY_INVALIDATED(ccs->cme)) {
-        /* Never prune from a GC, only mark.  A cc table walk (dup and friends) can trigger a
-         * GC from an allocation midway, so an xfree+DELETE while marking would derail the
-         * walking iterator into freed ccs.  The mutator cleans up, under the VM lock. */
-        rb_gc_mark_movable((VALUE)ccs->cme);
-        for (int i = 0; i < ccs->len; i++) {
-            rb_gc_mark_movable((VALUE)ccs->entries[i].cc);
-        }
-        return ID_TABLE_CONTINUE;
-    }
-    else {
-        rb_gc_mark_movable((VALUE)ccs->cme);
-
-        for (int i = 0; i < ccs->len; i++) {
-            const struct rb_callcache *cc = ccs->entries[i].cc;
-            VM_ASSERT(cc->klass == Qundef || vm_cc_check_cme(cc, ccs->cme));
-
-            rb_gc_mark_movable((VALUE)cc);
-        }
-        return ID_TABLE_CONTINUE;
-    }
+    /* Only the cme: the ccs are weak references, see vm_cc_table_handle_weak_references. */
+    rb_gc_mark_movable((VALUE)ccs->cme);
+    return ID_TABLE_CONTINUE;
 }
 
 static void
@@ -62,6 +44,40 @@ vm_cc_table_mark(void *data)
     if (tbl) {
         rb_id_table_foreach_values(tbl, mark_cc_entry_i, NULL);
     }
+}
+
+static enum rb_id_table_iterator_result
+prune_cc_entry_i(VALUE ccs_ptr, void *objspace)
+{
+    struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)ccs_ptr;
+
+    VM_ASSERT(vm_ccs_p(ccs));
+
+    // NB: We take great care to only write if the value changed, as we assume
+    // Copy-on-Write may be in play.
+    int write = 0;
+    for (int read = 0; read < ccs->len; read++) {
+        if (rb_gc_handle_weak_references_alive_p(objspace, (VALUE)ccs->entries[read].cc)) {
+            if (write != read) ccs->entries[write] = ccs->entries[read];
+            write++;
+        }
+    }
+    if (write != ccs->len) ccs->len = write;
+    return ID_TABLE_CONTINUE;
+}
+
+/* Many ccs outlive every call site using them, e.g. those made by class bodies,
+ * which run once, so they are only kept while a call site holds them.  The GC
+ * only compacts entries in place: freeing a ccs or deleting a key would derail
+ * a cc table walk that allocated midway, so emptied ccs stay for the mutator. */
+static void
+vm_cc_table_handle_weak_references(void *data, void *objspace)
+{
+    /* Other Ractors read the table without a lock, which a local GC doesn't stop.
+     * ccs are shareable, so a local GC frees none of them anyway. */
+    if (!rb_gc_during_global_gc_p() && !rb_gc_single_objspace_p()) return;
+
+    rb_id_table_foreach_values((struct rb_id_table *)data, prune_cc_entry_i, objspace);
 }
 
 static enum rb_id_table_iterator_result
@@ -132,6 +148,7 @@ static const rb_data_type_t cc_table_type = {
         .dfree = vm_cc_table_free,
         .dsize = vm_cc_table_memsize,
         .dcompact = vm_cc_table_compact,
+        .handle_weak_references = vm_cc_table_handle_weak_references,
     },
     .parent = &rb_managed_id_table_type,
     .flags = RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_EMBEDDABLE,
@@ -140,7 +157,9 @@ static const rb_data_type_t cc_table_type = {
 VALUE
 rb_vm_cc_table_create(size_t capa)
 {
-    return rb_managed_id_table_create(&cc_table_type, capa);
+    VALUE table = rb_managed_id_table_create(&cc_table_type, capa);
+    rb_gc_declare_weak_references(table);
+    return table;
 }
 
 static void vm_ccs_invalidate(struct rb_class_cc_entries *ccs);
