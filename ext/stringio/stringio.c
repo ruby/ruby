@@ -842,7 +842,10 @@ strio_get_lineno(VALUE self)
 static VALUE
 strio_set_lineno(VALUE self, VALUE lineno)
 {
-    StringIO(self)->lineno = NUM2LEN(lineno);
+    /* Check the frozen state before the conversion, as IO does. */
+    StringIO(self);
+    rb_len_t n = NUM2LEN(lineno);
+    StringIO(self)->lineno = n;
     return lineno;
 }
 
@@ -930,8 +933,8 @@ strio_get_pos(VALUE self)
 static VALUE
 strio_set_pos(VALUE self, VALUE pos)
 {
-    struct StringIO *ptr = StringIO(self);
     rb_len_t p = NUM2LEN(pos);
+    struct StringIO *ptr = StringIO(self);
     if (p < 0) {
 	error_inval(0);
     }
@@ -977,14 +980,16 @@ static VALUE
 strio_seek(int argc, VALUE *argv, VALUE self)
 {
     VALUE whence;
-    struct StringIO *ptr = StringIO(self);
+    struct StringIO *ptr;
     rb_len_t amount, offset;
     long w;
 
     rb_scan_args(argc, argv, "11", NULL, &whence);
     amount = NUM2LEN(argv[0]);
     w = interpret_seek_whence(whence);
-    /* Check the closed state after the conversions above, as IO does. */
+    /* Check the frozen and closed state after the conversions above, as
+     * IO does. */
+    ptr = StringIO(self);
     if (CLOSED(self)) {
 	rb_raise(rb_eIOError, "closed stream");
     }
@@ -2644,8 +2649,8 @@ strio_size(VALUE self)
 static VALUE
 strio_truncate(VALUE self, VALUE len)
 {
-    VALUE string = writable(self)->string;
     rb_len_t l = NUM2LEN(len);
+    VALUE string = writable(self)->string;
     rb_len_t plen;
     if (l < 0) {
 	error_inval("negative length");
