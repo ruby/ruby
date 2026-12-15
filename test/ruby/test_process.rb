@@ -1357,6 +1357,20 @@ class TestProcess < Test::Unit::TestCase
     end
   end
 
+  def test_spawn_argument_with_newline
+    return unless windows?
+    [
+      ["line\nbreak"],
+      ["\nleading", "CC"],
+      ["trailing\n", "CC"],
+      ["\rleading", "\vleading", "\fleading"],
+      ["a\rb", "a\vb", "a\fb"],
+    ].each do |args|
+      out = IO.popen([EnvUtil.rubybin, "-e", "STDOUT.binmode; print Marshal.dump(ARGV)", *args], "rb", &:read)
+      assert_equal(args, Marshal.load(out))
+    end
+  end
+
   def test_argv_backslash_before_space
     return unless windows?
     [
