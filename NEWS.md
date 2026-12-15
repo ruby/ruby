@@ -125,17 +125,18 @@ Note: We're only listing outstanding class updates.
     * `GC.stat` reports new keys `:total_malloc_bytes`, `:total_free_bytes`
       and `:collectible_wb_unprotected_objects`.  `:heap_allocatable_slots`
       was replaced by `:heap_allocatable_bytes`.
+      [[GH-16919]] [[GH-19890]] [[GH-16508]]
     * On 64-bit platforms, the default GC has 12 size pools instead of 5,
-      as reported by `GC.stat_heap`.
+      as reported by `GC.stat_heap`.  [[GH-16282]]
     * `GC.latest_gc_info(:retained_weak_references_count)` was removed.
       [[Feature #21084]]
 
 * GC::Profiler
 
     * `GC::Profiler.configure(max_records:)` is added.  The records are kept
-      up to 4096 by default.
+      up to 4096 by default.  [[GH-17502]]
     * `GC::Profiler.raw_data` accepts `limit:` and `since:` keywords, and
-      reports wall-clock times.
+      reports wall-clock times.  [[GH-17502]] [[GH-17431]]
 
 * Hash
 
@@ -601,16 +602,18 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
       unshareable outer variable.  [[Bug #21551]]
     * A new Ractor no longer inherits the fiber storage and the
       `Thread.handle_interrupt` state of the creating thread.
-    * `Ractor.new(&method(:foo))` raises `RuntimeError`.
+      [[GH-17639]] [[GH-17640]]
+    * `Ractor.new(&method(:foo))` raises `RuntimeError`.  [[GH-19358]]
     * `Ractor.select` raises `Ractor::ClosedError` if any of the ports is
-      closed and has no more messages.
+      closed and has no more messages.  [[GH-19947]]
     * Copying a class or module owned by another Ractor raises
-      `Ractor::IsolationError`.
+      `Ractor::IsolationError`.  [[GH-19491]]
 
 * GC tuning environment variables were renamed.
   `RUBY_GC_HEAP_INIT_SLOTS` and `RUBY_GC_HEAP_<n>_INIT_SLOTS` are replaced by
   `RUBY_GC_HEAP_INIT_BYTES`, and `RUBY_GC_HEAP_GROWTH_MAX_SLOTS` by
   `RUBY_GC_HEAP_GROWTH_MAX_BYTES`.  The old names are ignored.
+  [[GH-15738]] [[GH-16508]]
 
 * `Random.urandom` now raises `RangeError` for every size too large for a
   String, as `Random#bytes` does.  A size that still fit in an `unsigned long`
@@ -847,7 +850,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
   Ractor programs now scale like forked processes.
 
 * `RUBY_GC_RACTOR_HEAP_INIT_BYTES` is added to configure the initial heap
-  size of non-main Ractors.
+  size of non-main Ractors.  [[GH-18806]]
 
 * `GC.start(global: false)` can be used when multiple Ractors are running to force
    a Ractor-local GC. By default, `GC.start` runs a global GC (all Ractors) like
@@ -1080,6 +1083,19 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Misc #22180]: https://bugs.ruby-lang.org/issues/22180
 [PR #17201]: https://github.com/ruby/ruby/pull/17201
 [PR #19333]: https://github.com/ruby/ruby/pull/19333
+[GH-15738]: https://github.com/ruby/ruby/pull/15738
+[GH-16282]: https://github.com/ruby/ruby/pull/16282
+[GH-16508]: https://github.com/ruby/ruby/pull/16508
+[GH-16919]: https://github.com/ruby/ruby/pull/16919
+[GH-17431]: https://github.com/ruby/ruby/pull/17431
+[GH-17502]: https://github.com/ruby/ruby/pull/17502
+[GH-17639]: https://github.com/ruby/ruby/pull/17639
+[GH-17640]: https://github.com/ruby/ruby/pull/17640
+[GH-18806]: https://github.com/ruby/ruby/pull/18806
+[GH-19358]: https://github.com/ruby/ruby/pull/19358
+[GH-19491]: https://github.com/ruby/ruby/pull/19491
+[GH-19890]: https://github.com/ruby/ruby/pull/19890
+[GH-19947]: https://github.com/ruby/ruby/pull/19947
 [GH-openssl #1061]: https://github.com/ruby/openssl/pull/1061
 [GH-openssl #1062]: https://github.com/ruby/openssl/pull/1062
 [GH-psych #805]: https://github.com/ruby/psych/pull/805
