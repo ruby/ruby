@@ -410,7 +410,7 @@ They are still available on rubygems.org and can be installed with
 * open3 0.3.1
   * 0.2.1 to [v0.3.0][open3-v0.3.0], [v0.3.1][open3-v0.3.1]
 * openssl 4.1.0
-  * 4.0.0 to [v4.0.1][openssl-v4.0.1], [v4.0.2][openssl-v4.0.2]
+  * 4.0.0 to [v4.0.1][openssl-v4.0.1], [v4.0.2][openssl-v4.0.2], [v4.1.0][openssl-v4.1.0]
 * pp 0.6.4
   * 0.6.3 to [v0.6.4][pp-v0.6.4]
 * prettyprint 0.2.1
@@ -422,6 +422,7 @@ They are still available on rubygems.org and can be installed with
 * shellwords 0.3.0
   * 0.2.2 to [v0.3.0][shellwords-v0.3.0]
 * stringio 3.2.1.dev
+  * 3.2.0 to [v3.2.1][stringio-v3.2.1]
 * strscan 3.2.0
   * 3.1.6 to [v3.1.7][strscan-v3.1.7], [v3.1.8][strscan-v3.1.8], [v3.1.9][strscan-v3.1.9], [v3.2.0][strscan-v3.2.0]
 * syntax_suggest 3.1.0
@@ -450,7 +451,7 @@ They are still available on rubygems.org and can be installed with
   * 13.3.1 to [v13.4.0][rake-v13.4.0], [v13.4.1][rake-v13.4.1], [v13.4.2][rake-v13.4.2]
 * test-unit 3.8.0
   * 3.7.5 to [3.7.6][test-unit-3.7.6], [3.7.7][test-unit-3.7.7], [3.7.8][test-unit-3.7.8], [3.7.9][test-unit-3.7.9], [3.8.0][test-unit-3.8.0]
-* rexml 3.4.7
+* rexml 3.4.8
   * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6], [v3.4.7][rexml-v3.4.7]
 * rss 0.3.4
   * 0.3.2 to [0.3.3][rss-0.3.3], [0.3.4][rss-0.3.4]
@@ -1308,6 +1309,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [open3-v0.3.1]: https://github.com/ruby/open3/releases/tag/v0.3.1
 [openssl-v4.0.1]: https://github.com/ruby/openssl/releases/tag/v4.0.1
 [openssl-v4.0.2]: https://github.com/ruby/openssl/releases/tag/v4.0.2
+[openssl-v4.1.0]: https://github.com/ruby/openssl/releases/tag/v4.1.0
 [pp-v0.6.4]: https://github.com/ruby/pp/releases/tag/v0.6.4
 [prettyprint-v0.2.1]: https://github.com/ruby/prettyprint/releases/tag/v0.2.1
 [psych-v5.4.0]: https://github.com/ruby/psych/releases/tag/v5.4.0
@@ -1322,6 +1324,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [resolv-v0.8.1]: https://github.com/ruby/resolv/releases/tag/v0.8.1
 [resolv-v0.8.2]: https://github.com/ruby/resolv/releases/tag/v0.8.2
 [shellwords-v0.3.0]: https://github.com/ruby/shellwords/releases/tag/v0.3.0
+[stringio-v3.2.1]: https://github.com/ruby/stringio/releases/tag/v3.2.1
 [strscan-v3.1.7]: https://github.com/ruby/strscan/releases/tag/v3.1.7
 [strscan-v3.1.8]: https://github.com/ruby/strscan/releases/tag/v3.1.8
 [strscan-v3.1.9]: https://github.com/ruby/strscan/releases/tag/v3.1.9
