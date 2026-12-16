@@ -2632,6 +2632,18 @@ fn test_no_ep_escape_patch_point_after_send_does_not_repeat_send() {
 }
 
 #[test]
+fn test_function_stub_hit_from_many_ractors() {
+    // The callee's stack_max is too large to compile, so every Ractor keeps hitting its stub
+    set_call_threshold(2);
+    assert_snapshot!(inspect(r#"
+        eval "def zjit_ractor_callee(a) = [#{(['a'] * 130).join(', ')}].size + a"
+        def zjit_ractor_caller(a) = zjit_ractor_callee(a) + 1
+        ractors = 8.times.map { Ractor.new { 2000.times.sum { |i| zjit_ractor_caller(i) } } }
+        ractors.map(&:value).uniq
+    "#), @"[2261000]");
+}
+
+#[test]
 fn test_function_stub_exit_initializes_block_param() {
     set_exec_mem_bytes(1024 * 1024);
     set_inline_threshold(0);
