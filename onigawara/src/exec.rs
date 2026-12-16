@@ -3231,6 +3231,7 @@ fn bm_search_notrev(
     text_end: usize,
     text_range: usize,
 ) -> Option<usize> {
+    let skip_table = reg.byte_map();
     let enc = reg.enc;
     let tlen1 = target.len() - 1;
     let end = text_range.min(text_end.saturating_sub(tlen1));
@@ -3243,7 +3244,7 @@ fn bm_search_notrev(
         if s + 1 >= end {
             break;
         }
-        let skip = usize::from(reg.map[usize::from(sb[se + 1])]);
+        let skip = usize::from(skip_table[usize::from(sb[se + 1])]);
         let t0 = s;
         loop {
             s += enc.enclen(sb, s, end);
@@ -3271,6 +3272,7 @@ fn bm_search_notrev_ic(
     text_end: usize,
     text_range: usize,
 ) -> Option<usize> {
+    let skip_table = reg.byte_map();
     let enc = reg.enc;
     let tlen1 = target.len() - 1;
     let end = text_range.min(text_end.saturating_sub(tlen1));
@@ -3283,7 +3285,7 @@ fn bm_search_notrev_ic(
         if s + 1 >= end {
             break;
         }
-        let skip = usize::from(reg.map[usize::from(sb[se + 1])]);
+        let skip = usize::from(skip_table[usize::from(sb[se + 1])]);
         let t0 = s;
         loop {
             s += enc.enclen(sb, s, end);
@@ -3304,13 +3306,14 @@ fn bm_search_ic(
     text_end: usize,
     text_range: usize,
 ) -> Option<usize> {
+    let skip_table = reg.byte_map();
     let tlen1 = target.len() - 1;
     let end = (text_range + tlen1).min(text_end);
     let mut s = text + tlen1;
-    // set_bm_skip rejects folds that change length. Only use ASCII
+    // set_bm_skip_ic rejects folds that change length. Only use ASCII
     // comparisons if no variant put a non-ASCII byte in the skip table.
     let filter = end >= s + BLOCK && reg.enc.is_ascii_compatible() && target.is_ascii()
-        && reg.map[128..].iter().all(|&n| usize::from(n) > target.len());
+        && skip_table[128..].iter().all(|&n| usize::from(n) > target.len());
     let mut next = s;
     while s < end {
         let p = s - tlen1;
@@ -3327,7 +3330,7 @@ fn bm_search_ic(
         if s + 1 >= end {
             break;
         }
-        s += usize::from(reg.map[usize::from(sb[s + 1])]);
+        s += usize::from(skip_table[usize::from(sb[s + 1])]);
     }
     None
 }
@@ -3353,7 +3356,7 @@ fn literal_lookbehind(reg: &Regex) -> Option<&[u8]> {
 #[inline(always)]
 fn map_search(reg: &Regex, sb: &[u8], text: usize, text_range: usize) -> Option<usize> {
     let enc = reg.enc;
-    let map = &reg.map;
+    let map = reg.map();
     let text_end = sb.len();
     if reg.anchor & ANCHOR_LOOK_BEHIND != 0 {
         if let Some(prefix) = literal_lookbehind(reg) {
@@ -3362,7 +3365,7 @@ fn map_search(reg: &Regex, sb: &[u8], text: usize, text_range: usize) -> Option<
             let limit = text_range.checked_sub(n)?;
             loop {
                 let at = find_str::<false>(sb, prefix, from, limit)?;
-                if map[usize::from(sb[at + n])] != 0 {
+                if map.at(u32::from(sb[at + n])) {
                     return Some(at + n);
                 }
                 from = at + 1;
@@ -3370,12 +3373,12 @@ fn map_search(reg: &Regex, sb: &[u8], text: usize, text_range: usize) -> Option<
         }
     }
     if enc.is_single_byte() {
-        let found = sb.get(text..text_range)?.iter().position(|&b| map[usize::from(b)] != 0);
+        let found = sb.get(text..text_range)?.iter().position(|&b| map.at(u32::from(b)));
         return found.map(|i| text + i);
     }
     let mut s = text;
     while s < text_range {
-        if map[usize::from(sb[s])] != 0 {
+        if map.at(u32::from(sb[s])) {
             return Some(s);
         }
         s += enc.enclen(sb, s, text_end);
@@ -3385,7 +3388,7 @@ fn map_search(reg: &Regex, sb: &[u8], text: usize, text_range: usize) -> Option<
 
 fn map_search_backward(
     enc: Enc,
-    map: &[u8; ONIG_CHAR_TABLE_SIZE],
+    map: &BitSet,
     sb: &[u8],
     text: usize,
     adjust_text: usize,
@@ -3394,7 +3397,7 @@ fn map_search_backward(
 ) -> Option<usize> {
     let mut s = text_start;
     while s >= text {
-        if s < text_end && map[usize::from(sb[s])] != 0 {
+        if s < text_end && map.at(u32::from(sb[s])) {
             return Some(s);
         }
         s = enc.get_prev_char_head(sb, adjust_text, s, text_end)?;
@@ -3413,12 +3416,12 @@ fn forward_search(reg: &Regex, sb: &[u8], p: usize, range: usize) -> Option<usiz
     let enc = reg.enc;
     let end = sb.len();
     match reg.optimize {
-        ONIG_OPTIMIZE_EXACT => slow_search(enc, &reg.exact, sb, p, end, range),
-        ONIG_OPTIMIZE_EXACT_IC => slow_search_ic(enc, reg.case_fold_flag, &reg.exact, sb, p, end, range),
-        ONIG_OPTIMIZE_EXACT_BM => bm_search(&reg.exact, sb, p, end, range),
-        ONIG_OPTIMIZE_EXACT_BM_NOT_REV => bm_search_notrev(reg, &reg.exact, sb, p, end, range),
-        ONIG_OPTIMIZE_EXACT_BM_IC => bm_search_ic(reg, &reg.exact, sb, p, end, range),
-        ONIG_OPTIMIZE_EXACT_BM_NOT_REV_IC => bm_search_notrev_ic(reg, &reg.exact, sb, p, end, range),
+        ONIG_OPTIMIZE_EXACT => slow_search(enc, reg.exact(), sb, p, end, range),
+        ONIG_OPTIMIZE_EXACT_IC => slow_search_ic(enc, reg.case_fold_flag, reg.exact(), sb, p, end, range),
+        ONIG_OPTIMIZE_EXACT_BM => bm_search(reg.exact(), sb, p, end, range),
+        ONIG_OPTIMIZE_EXACT_BM_NOT_REV => bm_search_notrev(reg, reg.exact(), sb, p, end, range),
+        ONIG_OPTIMIZE_EXACT_BM_IC => bm_search_ic(reg, reg.exact(), sb, p, end, range),
+        ONIG_OPTIMIZE_EXACT_BM_NOT_REV_IC => bm_search_notrev_ic(reg, reg.exact(), sb, p, end, range),
         ONIG_OPTIMIZE_MAP => map_search(reg, sb, p, range),
         _ => None,
     }
@@ -3535,12 +3538,12 @@ fn backward_search_range(reg: &Regex, sb: &[u8], s: usize, range: usize, adjrang
         // retry:
         let found = match reg.optimize {
             ONIG_OPTIMIZE_EXACT | ONIG_OPTIMIZE_EXACT_BM | ONIG_OPTIMIZE_EXACT_BM_NOT_REV => {
-                slow_search_backward(enc, &reg.exact, sb, range, adjrange, end, p)
+                slow_search_backward(enc, reg.exact(), sb, range, adjrange, end, p)
             }
             ONIG_OPTIMIZE_EXACT_IC | ONIG_OPTIMIZE_EXACT_BM_IC | ONIG_OPTIMIZE_EXACT_BM_NOT_REV_IC => {
-                slow_search_backward_ic(enc, reg.case_fold_flag, &reg.exact, sb, range, adjrange, end, p)
+                slow_search_backward_ic(enc, reg.case_fold_flag, reg.exact(), sb, range, adjrange, end, p)
             }
-            ONIG_OPTIMIZE_MAP => map_search_backward(enc, &reg.map, sb, range, adjrange, p, end),
+            ONIG_OPTIMIZE_MAP => map_search_backward(enc, reg.map(), sb, range, adjrange, p, end),
             _ => None,
         };
         p = found?;
@@ -3597,7 +3600,7 @@ fn utf8_runs(
         }
         let yes = match bits {
             None => crate::unicode::word(code) == (op == OP_WORD),
-            Some(b) if code < 65536 => b[code as usize >> 6] & (1 << (code & 63)) != 0,
+            Some(b) if code < 65536 => b.contains(code as u16),
             Some(_) => Vm::in_code_range(ranges, code),
         };
         if yes {
@@ -3643,13 +3646,13 @@ pub(crate) fn batch(reg: &Regex, sb: &[u8], start: usize, out: Region<'_>) -> us
             && matches!(op, OP_CCLASS | OP_WORD | OP_NOT_WORD | OP_ASCII_WORD | OP_NOT_ASCII_WORD)
         {
             while at < limit {
-                if reg.map[input[at] as usize] == 0 {
+                if !reg.map().at(u32::from(input[at])) {
                     at += 1;
                     continue;
                 }
                 let beg = at;
                 at += 1;
-                while at < limit && reg.map[input[at] as usize] != 0 {
+                while at < limit && reg.map().at(u32::from(input[at])) {
                     at += 1;
                 }
                 if !emit(beg, at) {
@@ -3691,8 +3694,8 @@ pub(crate) fn short_search(reg: &Regex, sb: &[u8], mut region: Option<Region<'_>
                 return Some(ONIG_MISMATCH as Pos);
             }
         }
-    } else if reg.optimize == ONIG_OPTIMIZE_EXACT && reg.exact.len() == 1 && sb.len() <= 4096
-        && find_str::<false>(sb, &reg.exact, 0, sb.len()).is_none()
+    } else if reg.optimize == ONIG_OPTIMIZE_EXACT && reg.exact().len() == 1 && sb.len() <= 4096
+        && find_str::<false>(sb, reg.exact(), 0, sb.len()).is_none()
     {
         return Some(ONIG_MISMATCH as Pos);
     }
@@ -3701,8 +3704,59 @@ pub(crate) fn short_search(reg: &Regex, sb: &[u8], mut region: Option<Region<'_>
 
 // Expand just the BMP on first use on a long subject. Supplementary characters
 // still use the compiled ranges, which also serve the VM.
-fn bmp(reg: &Regex, ranges: &[u8], op: u8) -> Box<[u64]> {
-    let mut bits = vec![0u64; 1024];
+// Index the BMP by high byte. Most pages of a Unicode property are
+// entirely inside or outside the class and need just two shared blocks.
+#[derive(Clone, Debug)]
+pub(crate) struct Bmp {
+    pages: [u8; 256],
+    blocks: Box<[[u64; 4]]>,
+}
+
+impl Bmp {
+    fn pack(mut blocks: Vec<[u64; 4]>) -> Self {
+        let mut pages = [0; 256];
+        let mut used = 0;
+        let mut empty = None;
+        let mut full = None;
+        for (i, page) in pages.iter_mut().enumerate() {
+            let block = blocks[i];
+            let shared = if block == [0; 4] {
+                Some(&mut empty)
+            } else if block == [u64::MAX; 4] {
+                Some(&mut full)
+            } else {
+                None
+            };
+            if let Some(id) = shared {
+                if let Some(index) = *id {
+                    *page = index;
+                    continue;
+                }
+                *id = Some(used as u8);
+            }
+            // At most one new block per page, so used <= i <= 255.
+            *page = used as u8;
+            blocks[used] = block;
+            used += 1;
+        }
+        blocks.truncate(used);
+        Self { pages, blocks: blocks.into_boxed_slice() }
+    }
+
+    #[inline]
+    fn contains(&self, code: u16) -> bool {
+        let block = self.pages[usize::from(code >> 8)];
+        self.blocks[usize::from(block)][usize::from(code >> 6 & 3)] & (1 << (code & 63)) != 0
+    }
+
+    pub(crate) fn memsize(&self) -> usize {
+        size_of::<Self>() + std::mem::size_of_val(&*self.blocks)
+    }
+}
+
+fn bmp(reg: &Regex, ranges: &[u8], op: u8) -> Box<Bmp> {
+    let mut blocks = vec![[0u64; 4]; 256];
+    let bits = blocks.as_flattened_mut();
     if op == OP_CCLASS_MIX {
         let prog = Reader { p: &reg.program };
         for c in 0..128u8 {
@@ -3723,7 +3777,25 @@ fn bmp(reg: &Regex, ranges: &[u8], op: u8) -> Box<[u64]> {
             *word |= (!0u64 << lo.saturating_sub(base)) & (!0u64 >> (base + 63).saturating_sub(hi));
         }
     }
-    bits.into_boxed_slice()
+    Box::new(Bmp::pack(blocks))
+}
+
+#[test]
+fn bmp_page_indices() {
+    let mut blocks = vec![[0; 4]; 256];
+    for (i, block) in blocks.iter_mut().enumerate() {
+        block[i / 64] = 1 << (i % 64);
+    }
+    let bmp = Bmp::pack(blocks);
+    for code in 0..=u16::MAX {
+        assert_eq!(bmp.contains(code), code >> 8 == code & 255);
+    }
+
+    let bmp = Bmp::pack([[0; 4], [u64::MAX; 4]].repeat(128));
+    assert_eq!(bmp.blocks.len(), 2);
+    for code in 0..=u16::MAX {
+        assert_eq!(bmp.contains(code), code & 256 != 0);
+    }
 }
 
 /// The outcome of a search: a position, ONIG_MISMATCH or an error code
@@ -3850,7 +3922,7 @@ pub fn search(
     {
         let limit = end.min(start.saturating_add(127));
         if let Some(at) = map_search(reg, sb, start, range.min(limit)) {
-            let n = sb[at..limit].iter().position(|&b| reg.map[usize::from(b)] == 0).unwrap_or(limit - at);
+            let n = sb[at..limit].iter().position(|&b| !reg.map().at(u32::from(b))).unwrap_or(limit - at);
             if at + n < limit || limit == end {
                 if let Some(r) = region {
                     r.beg[0] = pos(at);

@@ -40,7 +40,6 @@ const QUANTIFIER_EXPAND_LIMIT_SIZE: i64 = 50;
 const EXPAND_STRING_MAX_LENGTH: usize = 100;
 const THRESHOLD_CASE_FOLD_ALT_FOR_EXPANSION: usize = 8;
 const MAX_NODE_OPT_INFO_REF_COUNT: i32 = 5;
-const REPEAT_RANGE_ALLOC: usize = 4;
 
 const IN_ALT: i32 = 1 << 0;
 const IN_NOT: i32 = 1 << 1;
@@ -126,14 +125,14 @@ pub struct RepeatRange {
 /// A compiled pattern: the fields of `regex_t` the matcher reads.
 #[derive(Clone, Debug)]
 pub struct Regex {
-    pub program: Vec<u8>,
+    pub program: Box<[u8]>,
     pub(crate) cache_plan: std::sync::OnceLock<Box<crate::exec::CachePlan>>,
     /// A bit per offset of `program`, set at the OP_PUSH of each loop that
     /// `exec::is_char_loop` accepts. Not part of `regex_t`.
-    pub char_loops: Vec<u64>,
+    pub char_loops: Box<[u64]>,
     /// Offset of X in a program matching just X+, or zero.
     pub(crate) char_plus: usize,
-    pub(crate) bmp: std::sync::OnceLock<Box<[u64]>>,
+    pub(crate) bmp: std::sync::OnceLock<Box<crate::exec::Bmp>>,
     pub(crate) byte_steps: Option<Box<[crate::exec::ByteStep]>>,
     pub(crate) line_filter: Option<Box<LineFilter>>,
     pub(crate) reads_captures: bool,
@@ -146,25 +145,65 @@ pub struct Regex {
     pub bt_mem_start: u32,
     pub bt_mem_end: u32,
     pub stack_pop_level: i32,
-    pub repeat_range: Vec<RepeatRange>,
-    pub repeat_range_alloc: usize,
+    pub repeat_range: Box<[RepeatRange]>,
     pub options: u32,
     pub enc: Enc,
     pub case_fold_flag: u32,
-    pub names: NameTable,
+    pub names: Option<Box<NameTable>>,
     pub optimize: i32,
     pub threshold_len: i32,
     pub anchor: i32,
     pub anchor_dmin: usize,
     pub anchor_dmax: usize,
     pub sub_anchor: i32,
-    pub exact: Bytes,
-    pub map: [u8; ONIG_CHAR_TABLE_SIZE],
+    key: SearchKey,
+    pub(crate) skip: std::sync::OnceLock<Box<[u8; ONIG_CHAR_TABLE_SIZE]>>,
     pub dmin: usize,
     pub dmax: usize,
 }
 
+#[derive(Clone, Debug, Default)]
+enum SearchKey {
+    #[default]
+    None,
+    Exact(Bytes),
+    Map(BitSet),
+}
+
 impl Regex {
+    #[inline]
+    pub(crate) fn exact(&self) -> &[u8] {
+        match &self.key {
+            SearchKey::Exact(s) => s,
+            _ => &[],
+        }
+    }
+
+    #[inline]
+    pub(crate) fn map(&self) -> &BitSet {
+        match &self.key {
+            SearchKey::Map(map) => map,
+            _ => &BitSet([0; BITSET_SIZE]),
+        }
+    }
+
+    // Only Sunday's search and the compiled-form comparison need an
+    // expanded byte table. Case-folded skips are supplied by the compiler.
+    pub(crate) fn byte_map(&self) -> &[u8; ONIG_CHAR_TABLE_SIZE] {
+        self.skip.get_or_init(|| {
+            if matches!(self.optimize, ONIG_OPTIMIZE_EXACT_BM | ONIG_OPTIMIZE_EXACT_BM_NOT_REV) {
+                let len = self.exact().len();
+                let mut skip = Box::new([(len + 1) as u8; ONIG_CHAR_TABLE_SIZE]);
+                for (i, &byte) in self.exact().iter().enumerate() {
+                    skip[byte as usize] = (len - i) as u8;
+                }
+                skip
+            } else {
+                Box::new(std::array::from_fn(|i| u8::from(self.map().at(i as u32))))
+            }
+        })
+    }
+
     #[inline]
     pub fn is_char_loop(&self, at: usize) -> bool {
         self.char_loops.get(at / 64).is_some_and(|w| (w >> (at % 64)) & 1 != 0)
@@ -255,8 +294,8 @@ struct OptResult {
     anchor_dmin: usize,
     anchor_dmax: usize,
     sub_anchor: i32,
-    exact: Bytes,
-    map: [u8; ONIG_CHAR_TABLE_SIZE],
+    key: SearchKey,
+    skip: Option<Box<[u8; ONIG_CHAR_TABLE_SIZE]>>,
     dmin: usize,
     dmax: usize,
 }
@@ -270,8 +309,8 @@ impl Default for OptResult {
             anchor_dmin: 0,
             anchor_dmax: 0,
             sub_anchor: 0,
-            exact: Bytes::default(),
-            map: [0; ONIG_CHAR_TABLE_SIZE],
+            key: SearchKey::None,
+            skip: None,
             dmin: 0,
             dmax: 0,
         }
@@ -488,15 +527,7 @@ impl Compiler {
         } else {
             STACK_POP_LEVEL_FREE
         };
-        let repeat_range_alloc = if self.repeat_range.is_empty() {
-            0
-        } else {
-            self.repeat_range.len().div_ceil(REPEAT_RANGE_ALLOC) * REPEAT_RANGE_ALLOC
-        };
-        let mut program = std::mem::take(&mut self.p);
-        if program.capacity() - program.len() > 64 {
-            program.shrink_to_fit();
-        }
+        let program = std::mem::take(&mut self.p).into_boxed_slice();
         let mut char_loops = Vec::new();
         let mut char_plus = 0;
         for &at in &self.loop_pushes {
@@ -516,7 +547,7 @@ impl Compiler {
             line_filter,
             program,
             cache_plan: std::sync::OnceLock::new(),
-            char_loops,
+            char_loops: char_loops.into_boxed_slice(),
             char_plus,
             reads_captures: self.reads_captures,
             depends_on_start: self.depends_on_start,
@@ -528,20 +559,19 @@ impl Compiler {
             bt_mem_start: self.bt_mem_start,
             bt_mem_end: self.bt_mem_end,
             stack_pop_level,
-            repeat_range: std::mem::take(&mut self.repeat_range),
-            repeat_range_alloc,
+            repeat_range: std::mem::take(&mut self.repeat_range).into_boxed_slice(),
             options: self.options,
             enc: self.enc,
             case_fold_flag: self.case_fold_flag,
-            names: std::mem::take(&mut self.names),
+            names: (!self.names.is_empty()).then(|| Box::new(std::mem::take(&mut self.names))),
             optimize: self.opt.optimize,
             threshold_len: self.opt.threshold_len,
             anchor: self.opt.anchor,
             anchor_dmin: self.opt.anchor_dmin,
             anchor_dmax: self.opt.anchor_dmax,
             sub_anchor: self.opt.sub_anchor,
-            exact: std::mem::take(&mut self.opt.exact),
-            map: self.opt.map,
+            key: std::mem::take(&mut self.opt.key),
+            skip: self.opt.skip.take().map(Into::into).unwrap_or_default(),
             dmin: self.opt.dmin,
             dmax: self.opt.dmax,
         };
@@ -3161,7 +3191,7 @@ impl Compiler {
     }
 
     /// set skip map for Sunday's quick search
-    fn set_bm_skip(&mut self, s: &[u8], ignore_case: bool) -> R<usize> {
+    fn set_bm_skip_ic(&mut self, s: &[u8]) -> R<usize> {
         let enc = self.enc;
         let mut end = s.len();
         // The skips, up to `end + 1`, are stored as bytes.
@@ -3171,14 +3201,8 @@ impl Compiler {
         let mut items = [CaseFoldCodeItem::default(); ONIGENC_GET_CASE_FOLD_CODES_MAX_NUM];
         let mut buf = [0u8; ONIGENC_CODE_TO_MBC_MAXLEN];
 
-        if !ignore_case {
-            self.opt.map.fill((end + 1) as u8);
-            for (i, &byte) in s.iter().enumerate() {
-                self.opt.map[byte as usize] = (end - i) as u8;
-            }
-            return Ok(end);
-        }
-        if enc.is_utf8() && crate::unicode::skip_table(s, &mut self.opt.map) {
+        let skip = self.opt.skip.insert(Box::new([0; ONIG_CHAR_TABLE_SIZE]));
+        if enc.is_utf8() && crate::unicode::skip_table(s, skip) {
             return Ok(end);
         }
         {
@@ -3205,7 +3229,7 @@ impl Compiler {
         }
         let len = end;
 
-        self.opt.map.fill((len + 1) as u8);
+        skip.fill((len + 1) as u8);
         let mut i = 0;
         while i < len {
             let p = i;
@@ -3213,10 +3237,10 @@ impl Compiler {
             let n = usize::try_from(n).map_err(|_| n)?;
             let clen = enc.enclen(s, p, end).min(end - p);
             for j in 0..clen {
-                self.opt.map[s[i + j] as usize] = (len - i - j) as u8;
+                skip[s[i + j] as usize] = (len - i - j) as u8;
                 for item in &items[..n] {
                     enc.code_to_mbc(item.code[0], &mut buf);
-                    self.opt.map[buf[j] as usize] = (len - i - j) as u8;
+                    skip[buf[j] as usize] = (len - i - j) as u8;
                 }
             }
             i += clen;
@@ -3234,7 +3258,7 @@ impl Compiler {
 
         if e.ignore_case > 0 {
             if e.len >= 3 || (e.len >= 2 && allow_reverse) {
-                let len = self.set_bm_skip(exact, true)?;
+                let len = self.set_bm_skip_ic(exact)?;
                 if len >= 3 {
                     exact_len = len;
                     self.opt.optimize =
@@ -3243,13 +3267,13 @@ impl Compiler {
                     // Even if the BM skip table cannot be built (a pattern that
                     // starts with 's' or 'k', which have multi-byte case fold
                     // variants), EXACT_IC still applies. See [Bug #21824].
+                    self.opt.skip = None;
                     self.opt.optimize = ONIG_OPTIMIZE_EXACT_IC;
                 }
             } else {
                 self.opt.optimize = ONIG_OPTIMIZE_EXACT_IC;
             }
         } else if e.len >= 3 || (e.len >= 2 && allow_reverse) {
-            self.set_bm_skip(exact, false)?;
             self.opt.optimize = if allow_reverse { ONIG_OPTIMIZE_EXACT_BM } else { ONIG_OPTIMIZE_EXACT_BM_NOT_REV };
         } else {
             self.opt.optimize = ONIG_OPTIMIZE_EXACT;
@@ -3260,14 +3284,12 @@ impl Compiler {
         if self.opt.dmin != INF {
             self.opt.threshold_len = i32::try_from(self.opt.dmin.saturating_add(exact_len)).unwrap_or(i32::MAX);
         }
-        self.opt.exact = exact[..exact_len].into();
+        self.opt.key = SearchKey::Exact(exact[..exact_len].into());
         Ok(())
     }
 
     fn set_optimize_map_info(&mut self, m: &OptMapInfo) {
-        for (i, entry) in self.opt.map.iter_mut().enumerate() {
-            *entry = u8::from(m.map.at(i as u32));
-        }
+        self.opt.key = SearchKey::Map(m.map);
         self.opt.optimize = ONIG_OPTIMIZE_MAP;
         self.opt.dmin = m.mmd.min;
         self.opt.dmax = m.mmd.max;

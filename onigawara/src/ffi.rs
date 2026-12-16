@@ -300,9 +300,9 @@ pub unsafe extern "C" fn rb_onigawara_info(h: *const Handle, info: *mut Info) {
         dmax: r.dmax,
         program: r.program.as_ptr(),
         program_len: r.program.len(),
-        exact: r.exact.as_ptr(),
-        exact_len: r.exact.len(),
-        map: r.map.as_ptr(),
+        exact: r.exact().as_ptr(),
+        exact_len: r.exact().len(),
+        map: r.byte_map().as_ptr(),
         repeat_range: r.repeat_range.as_ptr() as *const c_int,
         repeat_range_len: r.repeat_range.len(),
     };
@@ -314,7 +314,7 @@ pub unsafe extern "C" fn rb_onigawara_info(h: *const Handle, info: *mut Info) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rb_onigawara_name_count(h: *const Handle) -> usize {
     let h = unsafe { &*h };
-    h.primary.names.len()
+    h.primary.names.as_ref().map_or(0, |table| table.len())
 }
 
 /// The `i`-th named group in definition order. Pointers stay valid while
@@ -329,7 +329,7 @@ pub unsafe extern "C" fn rb_onigawara_name_at(
     groups: *mut *const c_int,
 ) -> c_int {
     let r: &Regex = unsafe { &(*h).primary };
-    match r.names.entries().get(i) {
+    match r.names.as_ref().and_then(|table| table.entries().get(i)) {
         Some(e) => {
             unsafe {
                 *name = e.name.as_ptr();
@@ -354,7 +354,7 @@ pub unsafe extern "C" fn rb_onigawara_name_find(
 ) -> c_int {
     let h = unsafe { &*h };
     let name: &[u8] = if name_len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(name, name_len) } };
-    match h.primary.names.find(name) {
+    match h.primary.names.as_ref().and_then(|table| table.find(name)) {
         Some(e) => {
             unsafe { *groups = e.back_refs.as_ptr() };
             e.back_refs.len() as c_int
@@ -377,14 +377,15 @@ pub unsafe extern "C" fn rb_onigawara_memsize(h: *const Handle) -> usize {
     let r = &h.primary;
     std::mem::size_of::<Handle>()
         + std::mem::size_of::<Regex>()
-        + r.program.capacity()
+        + r.program.len()
         + r.line_filter.as_deref().map_or(0, std::mem::size_of_val)
         + r.byte_steps.as_deref().map_or(0, std::mem::size_of_val)
-        + r.bmp.get().map_or(0, |bits| std::mem::size_of_val(&**bits))
+        + r.bmp.get().map_or(0, |bits| bits.memsize())
         + r.cache_plan.get().map_or(0, |plan| plan.memsize())
-        + r.char_loops.capacity() * std::mem::size_of::<u64>()
-        + r.repeat_range.capacity() * std::mem::size_of::<crate::compile::RepeatRange>()
-        + r.names.memsize()
+        + r.skip.get().map_or(0, |table| std::mem::size_of_val(&**table))
+        + std::mem::size_of_val(&*r.char_loops)
+        + std::mem::size_of_val(&*r.repeat_range)
+        + r.names.as_deref().map_or(0, |table| std::mem::size_of_val(table) + table.memsize())
 }
 
 #[unsafe(no_mangle)]

@@ -168,6 +168,18 @@ class TestRegexpEngines < Test::Unit::TestCase
     assert_equal(%w[ab , cd], "ab,cd".split(/(,)/))
   end
 
+  def test_unicode_class_pages
+    codes = (0..0x10000).step(256).flat_map do |base|
+      [0, 63, 64, 127, 128, 191, 192, 255].map { |offset| base + offset }
+    end.reject { |c| (0xd800..0xdfff).cover?(c) }
+    str = codes.pack("U*")
+    [/\p{Han}+/, /\p{Alpha}+/, /[a-z\u00ff-\u0101\u4000-\u7fff\u{10000}]+/].each do |re|
+      expected = str.each_char.slice_when { |a, b| re.match?(a) != re.match?(b) }
+                    .select { |run| re.match?(run.first) }.map(&:join)
+      assert_equal(expected, str.scan(re), re.inspect)
+    end
+  end
+
   def test_gsub_keeps_each_match
     str = "red blue green " * 30
     seen = []
