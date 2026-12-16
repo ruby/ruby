@@ -12519,3 +12519,20 @@ fn test_string_setbyte_chilled_literal() {
         $labels
     "#), @r#"["String#setbyte", "Object#set_b"]"#);
 }
+
+#[test]
+fn test_spilled_vreg_parallel_copy_cycle() {
+    assert_snapshot!(assert_compiles(r#"
+        def test(a, b, c, n)
+          i = 0
+          while i < n
+            a, b, c = b, c, a
+            i += 1
+          end
+          [a, b, c]
+        end
+        test(1, 2, 3, 4)
+        test(1, 2, 3, 4)
+        [test(1, 2, 3, 1), test(1, 2, 3, 2), test(1, 2, 3, 5)]
+    "#), @"[[2, 3, 1], [3, 1, 2], [3, 1, 2]]");
+}
