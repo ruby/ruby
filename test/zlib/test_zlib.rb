@@ -675,6 +675,20 @@ if defined? Zlib
       assert_equal src, inflated + rest
     end
 
+    def test_inflate_buffer_then_addstr_itself
+      src = Random.new(0).bytes(20_000).unpack1("H*")
+      deflated = Zlib::Deflate.deflate(src)
+      half = deflated.bytesize / 2
+
+      z = Zlib::Inflate.new
+      buf = String.new
+      z.inflate(deflated.byteslice(0, half), buffer: buf) {}
+      z << deflated.byteslice(half..)
+      len = buf.bytesize
+      z << buf
+      assert_equal src.byteslice(-len..) * 2, buf
+    end
+
     def test_inflate_buffer_after_finished
       src = "0" * 100_000
       deflated = Zlib::Deflate.deflate(src)
