@@ -115,9 +115,13 @@ pub(crate) struct CompileBudget {
 
 impl CompileBudget {
     pub(crate) fn tick(&self) -> R<()> {
-        let left = self.left.get().checked_sub(1).ok_or(ONIGERR_TOO_BIG_COMPILED_PROGRAM)?;
+        self.charge(1)
+    }
+
+    fn charge(&self, count: usize) -> R<()> {
+        let left = self.left.get().checked_sub(count).ok_or(ONIGERR_TOO_BIG_COMPILED_PROGRAM)?;
         self.left.set(left);
-        if left % 1024 == 0 && self.started.elapsed().as_secs() >= 5 {
+        if (left.wrapping_sub(1) % 1024) + count >= 1024 && self.started.elapsed().as_secs() >= 5 {
             return Err(ONIGERR_TOO_BIG_COMPILED_PROGRAM);
         }
         Ok(())
@@ -2097,7 +2101,33 @@ impl Parser<'_> {
                 }
                 i += 1;
             }
-            /* sb_end: */
+            // Merge sorted Unicode tables in one pass. Keep the insertion
+            // path for verbose duplicate diagnostics and range limits.
+            if self.enc.is_utf8() && n - i >= 16 && !(self.warner.enabled() && self.warner.verbose())
+                && cc.mbuf.as_ref().map_or(0, Vec::len) + n - i <= ONIG_MAX_MULTI_BYTE_RANGES_NUM
+            {
+                let old = cc.mbuf.take().unwrap_or_default();
+                let mut out: CodeRanges = Vec::with_capacity(old.len() + n - i);
+                let mut j = 0;
+                while i < n || j < old.len() {
+                    let (lo, hi) = if j < old.len() && (i == n || old[j].0 <= from(i)) {
+                        j += 1;
+                        old[j - 1]
+                    } else {
+                        i += 1;
+                        (from(i - 1), to(i - 1))
+                    };
+                    if let Some(last) = out.last_mut() {
+                        if lo <= last.1.saturating_add(1) {
+                            last.1 = last.1.max(hi);
+                            continue;
+                        }
+                    }
+                    out.push((lo, hi));
+                }
+                cc.mbuf = Some(out);
+                return Ok(());
+            }
             while i < n {
                 self.add_code_range_to_buf(&mut cc.mbuf, from(i), to(i))?;
                 i += 1;
@@ -2141,6 +2171,18 @@ impl Parser<'_> {
 
     fn add_ctype_to_cc(&mut self, cc: &mut CClass, ctype: u32, not: bool, ascii_range: bool) -> R<()> {
         let enc = self.enc;
+        if enc.ascii_only() && ctype == CTYPE_DIGIT {
+            let mut digits = BitSet::default();
+            digits.0[b'0' as usize / 32] = 0x3ff << (b'0' % 32);
+            if not {
+                digits.invert();
+            }
+            if cc.bs.0.iter().zip(digits.0).any(|(&a, b)| a & b != 0) {
+                self.cc_dup_warn();
+            }
+            cc.bs.or(&digits);
+            return Ok(());
+        }
         match enc.get_ctype_code_range(ctype) {
             Ok((sb_out, ranges)) => {
                 if ascii_range {
@@ -3728,6 +3770,24 @@ impl Parser<'_> {
 
     fn string_loop(&mut self, np: NodeId, tok: &mut Token, src: &mut usize) -> R<Tk> {
         loop {
+            if self.enc.is_ascii_compatible() {
+                let begin = *src;
+                let mut count = 0;
+                while let Some(&b) = self.pat.get(*src) {
+                    if b.is_ascii_alphanumeric() {
+                        *src += 1;
+                    } else if self.enc.is_utf8() && b >= 0xc2 {
+                        *src += self.enclen(*src);
+                    } else {
+                        break;
+                    }
+                    count += 1;
+                }
+                if *src != begin {
+                    self.env.budget.charge(count)?;
+                    self.ast.str_mut(np).s.extend_from_slice(&self.pat[begin..*src]);
+                }
+            }
             let r = self.fetch_token(tok, src)?;
             if r == Tk::String {
                 let pat = self.pat;

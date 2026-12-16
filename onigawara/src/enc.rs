@@ -341,7 +341,7 @@ impl Enc {
     }
 
     #[inline]
-    fn ascii_only(self) -> bool {
+    pub(crate) fn ascii_only(self) -> bool {
         matches!(self.kind, Kind::Binary | Kind::UsAscii)
     }
 
