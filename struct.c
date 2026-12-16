@@ -583,10 +583,19 @@ rb_struct_define_under(VALUE outer, const char *class_name, ...)
 
 /*
  *  call-seq:
- *    Struct.new(*member_names, keyword_init: nil){|Struct_subclass| ... } -> Struct_subclass
- *    Struct.new(class_name, *member_names, keyword_init: nil){|Struct_subclass| ... } -> Struct_subclass
- *    Struct_subclass.new(*member_names) -> Struct_subclass_instance
- *    Struct_subclass.new(**member_names) -> Struct_subclass_instance
+ *    Struct::new(class_name, *members, keyword_init: nil) -> named_class
+ *    Struct::new(class_name, *members, keyword_init: nil) {|new_class| ... } -> named_class
+ *    Struct::new(*members, keyword_init: nil) -> anonymous_class
+ *    Struct::new(*members, keyword_init: nil) {|new_class| ... } -> anonymous_class
+ *    new_class::new(*members) -> instance_of_new_class
+ *
+ *  Each of the first four forms above calls \Struct::new
+ *  and returns a new class that is nested in class \Struct.
+ *
+ *  The last form is quite different;
+ *  it calls method \::new on a class that was returned by \Struct::new:
+ *
+ *
  *
  *  <tt>Struct.new</tt> returns a new subclass of +Struct+.  The new subclass:
  *
@@ -2232,8 +2241,57 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
 /*
  *  Document-class: Struct
  *
- *  Class \Struct provides a convenient way to create a simple class
- *  that can store and fetch values.
+ *  :markup: markdown
+ *
+ *  Class \Struct provides a convenient way to create simple classes.
+ *
+ *  You can create such a class with method Struct::new,
+ *  which creates a class nested in class \Struct itself:
+ *
+ *  ```
+ *  Struct.new('Point', :x, :y) # => Struct::Point
+ *  ```
+ *
+ *  The new class may be named or anonymous,
+ *  and may have members (added setter and getter methods) or be memberless.
+ *
+ *  ## Creating Classes
+ *
+ *  ### Named \Class
+ *
+ *  To create a named class, call Struct.new with string argument `class_name`;
+ *  the method returns a new class that is nested in class \Struct:
+ *
+ *  ```
+ *  Struct.new('Foo') # => Struct::Foo
+ *  ```
+ *
+ *  For a class with no name, see [Anonymous Class][Anonymous Class] below.
+ *
+ *  ### \Class with Members
+ *
+ *  To create a class with members, call Struct.new with symbol arguments `members`;
+ *  the method returns a new class that has added setter and getter methods
+ *  corresponding to the given `members`:
+ *
+ *  ```
+ *  Point = Struct.new(:x, :y) # => Point
+ *  origin = Point.new(0, 0)   # => #<struct Point x=0, y=0>
+ *  origin.x                   # => 0
+ *  origin.y                   # => 0
+ *  point = Point.new(2, 3)    # => #<struct Point x=2, y=3>
+ *  point.x = 4
+ *  point.y = 5
+ *  point                      # => #<struct Point x=4, y=5>
+ *  ```
+ *
+ *  For a class without members, see [Memberless Class][Memberless Class] below.
+ *
+ *  ### Anonymous \Class
+ *
+ *  ### Memberless \Class
+ *
+ *  ## Working with the New \Class
  *
  *  This example creates a subclass of +Struct+, <tt>Struct::Customer</tt>;
  *  the first argument, a string, is the name of the subclass;
@@ -2270,7 +2328,7 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *
  *  See Struct::new.
  *
- *  == What's Here
+ *  ## What's Here
  *
  *  First, what's elsewhere. Class \Struct:
  *
@@ -2291,23 +2349,23 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *  - {Iterating}[rdoc-ref:Struct@Methods+for+Iterating]
  *  - {Converting}[rdoc-ref:Struct@Methods+for+Converting]
  *
- *  === Methods for Creating a Struct Subclass
+ *  ### Methods for Creating a Struct Subclass
  *
  *  - ::new: Returns a new subclass of \Struct.
  *
- *  === Methods for Querying
+ *  ### Methods for Querying
  *
  *  - #hash: Returns the integer hash code.
  *  - #size (aliased as #length): Returns the number of members.
  *
- *  === Methods for Comparing
+ *  ### Methods for Comparing
  *
  *  - #==: Returns whether a given object is equal to +self+, using <tt>==</tt>
  *    to compare member values.
  *  - #eql?: Returns whether a given object is equal to +self+,
  *    using <tt>eql?</tt> to compare member values.
  *
- *  === Methods for Fetching
+ *  ### Methods for Fetching
  *
  *  - #[]: Returns the value associated with a given member name.
  *  - #to_a (aliased as #values, #deconstruct): Returns the member values in +self+ as an array.
@@ -2320,19 +2378,25 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *    as selected by the given block.
  *  - #values_at: Returns an array containing values for given member names.
  *
- *  === Methods for Assigning
+ *  ### Methods for Assigning
  *
  *  - #[]=: Assigns a given value to a given member name.
  *
- *  === Methods for Iterating
+ *  ### Methods for Iterating
  *
  *  - #each: Calls a given block with each member name.
  *  - #each_pair: Calls a given block with each member name/value pair.
  *
- *  === Methods for Converting
+ *  ### Methods for Converting
  *
  *  - #inspect (aliased as #to_s): Returns a string representation of +self+.
  *  - #to_h: Returns a hash of the member name/value pairs in +self+.
+ *
+ *
+ *  [Anonymous Class]: rdoc-ref:Struct@Anonymous+Class
+ *  [Named Class]: rdoc-ref:Struct@Named+Class
+ *  [Memberless Class]: rdoc-ref:Struct@Memberless+Class
+ *  [Class with Members]: rdoc-ref:Struct@Class+with+Members
  *
  */
 void
