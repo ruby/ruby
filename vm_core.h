@@ -658,9 +658,11 @@ struct rb_iseq_constant_body {
 // so going just 1B over 160 would increase memory usage by 32B per iseq.
 STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 160);
 // The flag bits and the ISEQ_*_BITS sizes must fit in the one word between variable and source_hash.
+// On 32-bit ARM source_hash is 8-byte aligned, so padding may follow that word.
 STATIC_ASSERT(iseq_body_flags_and_sizes,
               offsetof(struct rb_iseq_constant_body, source_hash) ==
-              offsetof(struct rb_iseq_constant_body, variable) + sizeof(void *) + sizeof(uint64_t));
+              roomof(offsetof(struct rb_iseq_constant_body, variable) + sizeof(void *) + sizeof(uint64_t),
+                     RUBY_ALIGNOF(uint64_t)) * RUBY_ALIGNOF(uint64_t));
 #endif
 
 struct rb_iseq_parent_link {
