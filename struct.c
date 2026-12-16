@@ -591,9 +591,12 @@ rb_struct_define_under(VALUE outer, const char *class_name, ...)
  *
  *  Each of the first four forms above calls \Struct::new
  *  and returns a new class that is nested in class \Struct.
+ *  See [Creating \Struct Classes](rdoc-ref:Struct@Creating+Struct+Classes).
  *
  *  The last form is quite different;
- *  it calls method \::new on a class that was returned by \Struct::new:
+ *  it calls method \::new on a class that was returned by \Struct::new,
+ *  and returns a new instance of that class.
+ *  See [Instantiating \Struct Classes](rdoc-ref:Struct@Instantiating+Struct+Classes
  *
  *
  *
@@ -2304,8 +2307,8 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *
  *  ```
  *  Point = Struct.new(:x, :y, keyword_init: true)
-    Point.new(y: 3, x: 2) # => #<struct Point x=2, y=3>
-    Point.new(2, 3)       # Raises ArgumentError.
+ *  Point.new(y: 3, x: 2) # => #<struct Point x=2, y=3>
+ *  Point.new(2, 3)       # Raises ArgumentError.
  *  ```
  *
  *  With keyword `keyword_init` given as `false`,
@@ -2375,13 +2378,67 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *  #<Class:0x0000027e6b8049e0>
  *  ```
  *
+ *  The block may define methods for the new class:
+ *
+ *  ```
+ *  Point = Struct.new(:x, :y) do
+ *
+ *    def origin?
+ *      self == self.class.origin
+ *    end
+ *
+ *    def self.origin
+ *      new(0, 0)
+ *    end
+ *
+ *    def distance
+ *      Math.hypot(x, y)
+ *    end
+ *
+ *    def radians
+ *      Math.atan2(y, x)
+ *    end
+ *
+ *    def degrees
+ *      radians * 180.0 / Math::PI
+ *    end
+ *
+ *  end # => Point
+ *
+ *  Point.origin            # => #<data Point x=0, y=0>
+ *  point = Point.new(0, 0) # => #<data Point x=0, y=0>
+ *  point.origin?           # => true
+ *  point.distance          # => 0.0
+ *  point = Point.new(3, 4) # => #<data Point x=3, y=4>
+ *  point.origin?           # => false
+ *  point.distance          # => 5.0
+ *  point = Point.new(0, 5) # => #<data Point x=0, y=5>
+ *  point.distance          # => 5.0
+ *  point.radians           # => 1.5707963267948966  # Math.PI / 2
+ *  point.degrees           # => 90.0
+ *  ```
+ *
  *  ## Working with a \Struct \Class
+ *
+ *  ### Instantiating \Struct Classes
+ *
+ *  Like most Ruby classes, a \Struct class has method :new,
+ *  which returns a new instance of the class;
+ *
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  point = Point.new(2, 3) # => #<struct Point x=2, y=3>
+ *  ```
+ *
+ *  ### Inherited and Included Methods
  *
  *  Every \Struct class:
  *
  *  - Inherits from [class Object](rdoc-ref:Object@Whats+Here).
  *  - Includes [module Enumerable](rdoc-ref:Enumerable@Whats+Here),
  *    which provides dozens of additional methods.
+ *
+ *  ### Member-Generated Methods
  *
  *  The class also has the setters and getters specified by its members:
  *
