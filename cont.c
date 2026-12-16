@@ -1426,8 +1426,7 @@ fiber_free(void *ptr)
 
     /* Root fiber of the thread running the final self collection: saved_ec is the ec
      * that thread still executes on, so the thread frees the struct itself at its
-     * last step (rb_ractor_postmortem_free).  cont.self == 0 already means "no
-     * wrapper" (rb_threadptr_root_fiber_release). */
+     * last step (rb_ractor_postmortem_free). */
     if (&fiber->cont.saved_ec == rb_current_execution_context(false)) {
         fiber->cont.self = 0;
         return;
@@ -2879,26 +2878,6 @@ rb_root_fiber_obj_setup(rb_thread_t *th, void *objspace)
     VALUE fiber_value = fiber_alloc_in(rb_cFiber, objspace);
     DATA_PTR(fiber_value) = fiber;
     fiber->cont.self = fiber_value;
-}
-
-void
-rb_threadptr_root_fiber_release(rb_thread_t *th)
-{
-    if (th->root_fiber) {
-        /* ignore. A root fiber object will free th->ec */
-    }
-    else {
-        rb_execution_context_t *ec = rb_current_execution_context(false);
-
-        VM_ASSERT(th->ec->fiber_ptr->cont.type == FIBER_CONTEXT);
-        VM_ASSERT(th->ec->fiber_ptr->cont.self == 0);
-
-        if (ec && th->ec == ec) {
-            rb_ractor_set_current_ec(th->ractor, NULL);
-        }
-        fiber_free(th->ec->fiber_ptr);
-        th->ec = NULL;
-    }
 }
 
 void
