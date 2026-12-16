@@ -952,10 +952,9 @@ rb_float_new_in_heap(double d)
 static VALUE
 flo_to_s(VALUE flt)
 {
-    VALUE str = rb_usascii_str_new(NULL, RUBY_FLOAT_FORMAT_MAXLEN);
-    size_t len = ruby_format_float(RFLOAT_VALUE(flt), RSTRING_PTR(str), RUBY_FLOAT_FORMAT_MAXLEN);
-    rb_str_set_len(str, len);
-    return str;
+    char buf[RUBY_FLOAT_FORMAT_MAXLEN];
+    size_t len = ruby_format_float(RFLOAT_VALUE(flt), buf, sizeof(buf));
+    return rb_usascii_str_new(buf, len);
 }
 
 static size_t
