@@ -4298,7 +4298,6 @@ void rb_fiber_mark_self(const struct rb_gc_mark_ctx *ctx, const rb_fiber_t *fib)
 void rb_fiber_update_self(rb_fiber_t *fib);
 void rb_threadptr_root_fiber_setup(rb_thread_t *th);
 void rb_root_fiber_obj_setup(rb_thread_t *th, void *objspace);
-void rb_threadptr_root_fiber_release(rb_thread_t *th);
 
 static void
 thread_compact(void *ptr)
