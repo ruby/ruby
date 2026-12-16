@@ -85,7 +85,8 @@ pub struct Options {
     /// Number of times YARV instructions should be profiled.
     pub num_profiles: NumProfiles,
 
-    /// Number of recompile exits before invalidating the current version. See `exit_recompile`.
+    /// Number of recompile exits an ISEQ version can take before it is invalidated.
+    /// See [`crate::codegen::exit_recompile`].
     pub num_exits_until_invalidate: NumExits,
 
     /// Enable ZJIT statistics
