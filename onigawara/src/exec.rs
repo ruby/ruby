@@ -3746,7 +3746,7 @@ impl Bmp {
     #[inline]
     fn contains(&self, code: u16) -> bool {
         let block = self.pages[usize::from(code >> 8)];
-        self.blocks[usize::from(block)][usize::from(code >> 6 & 3)] & (1 << (code & 63)) != 0
+        self.blocks[usize::from(block)][usize::from((code >> 6) & 3)] & (1 << (code & 63)) != 0
     }
 
     pub(crate) fn memsize(&self) -> usize {
