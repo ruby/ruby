@@ -2100,10 +2100,10 @@ pub struct zjit_jit_frame {
 pub type rb_iseq_callback = ::std::option::Option<
     unsafe extern "C" fn(arg1: *const rb_iseq_t, arg2: *mut ::std::os::raw::c_void),
 >;
-pub const RSTRING_DEPENDANT_MASK: zjit_string_flags = 1074288640;
-pub type zjit_string_flags = u32;
 pub const RUBY_OFFSET_THREAD_RACTOR: zjit_struct_offsets = 24;
 pub type zjit_struct_offsets = u32;
+pub const RSTRING_DEPENDANT_MASK: zjit_string_flags = 1074288640;
+pub type zjit_string_flags = u32;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct rb_zjit_runtime_offsets {
