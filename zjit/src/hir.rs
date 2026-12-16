@@ -1059,6 +1059,45 @@ pub struct CondBranchHasTypeData {
     pub if_false: BranchEdge,
 }
 
+/// Comparison performed by [`Insn::CondBranchCmp`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchCmpOp {
+    /// Signed fixnum comparisons. Both operands must be fixnums; comparing the tagged values
+    /// directly is sound because fixnum tagging is monotonic.
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    /// Bitwise equality, with the same operand rules as `IsBitEqual`.
+    Eq,
+    /// Bitwise inequality, with the same operand rules as `IsBitNotEqual`.
+    Ne,
+}
+
+impl std::fmt::Display for BranchCmpOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+/// Payload of [`Insn::CondBranchCmp`]. Boxed in the enum to keep `Insn` small.
+#[derive(Debug, Clone)]
+pub struct CondBranchCmpData {
+    pub op: BranchCmpOp,
+    pub left: InsnId,
+    pub right: InsnId,
+    pub if_true: BranchEdge,
+    pub if_false: BranchEdge,
+}
+
+/// What [`Function::fuse_instructions`] fuses a `CondBranch` into. The `bool` is whether to swap
+/// the branch edges.
+#[derive(Clone, Copy)]
+enum FusedCond {
+    Cmp(BranchCmpOp, InsnId, InsnId, bool),
+    Test(InsnId, bool),
+}
+
 /// Payload of [`Insn::CCallVariadic`]. Boxed in the enum to keep `Insn` small.
 #[derive(Debug, Clone)]
 pub struct CCallVariadicData {
@@ -1267,8 +1306,15 @@ pub enum Insn {
     CondBranchHasType(Box<CondBranchHasTypeData>),
 
     /// Conditional branch on Ruby truthiness: branch to if_true if val is neither nil nor false
-    /// and to if_false otherwise.
+    /// and to if_false otherwise. Only created by [`Function::fuse_instructions`] from
+    /// `CondBranch (Test val)`; earlier passes see the unfused pair.
     CondBranchTest { val: InsnId, if_true: BranchEdge, if_false: BranchEdge },
+
+    /// Conditional branch on a comparison: branch to if_true if `left op right` holds and to
+    /// if_false otherwise. Only created by [`Function::fuse_instructions`] from
+    /// `CondBranch (Test (FixnumLt left, right))`, `CondBranch (IsBitEqual left, right)` and
+    /// friends; earlier passes see the unfused instructions.
+    CondBranchCmp(Box<CondBranchCmpData>),
 
     /// Call a C function without pushing a frame
     /// `name` and `owner` are for printing purposes only
@@ -1685,6 +1731,12 @@ macro_rules! for_each_operand_impl {
                 $visit_many!(true_args);
                 $visit_many!(false_args);
             }
+            Insn::CondBranchCmp(insn) => {
+                $visit_one!(insn.left);
+                $visit_one!(insn.right);
+                $visit_many!(insn.if_true.args);
+                $visit_many!(insn.if_false.args);
+            }
             Insn::ArrayDup { val, state }
             | Insn::Throw { val, state, .. }
             | Insn::HashDup { val, state } => {
@@ -1858,7 +1910,7 @@ impl Insn {
             Insn::Comment { .. }
             | Insn::Jump(_)
             | Insn::Entries { .. }
-            | Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::CondBranchTest { .. }
+            | Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::CondBranchTest { .. } | Insn::CondBranchCmp(_)
             | Insn::EntryPoint { .. } | Insn::Return { .. }
             | Insn::PatchPoint { .. } | Insn::SetIvar { .. } | Insn::SetClassVar { .. } | Insn::ArrayExtend { .. }
             | Insn::ArrayPush { .. } | Insn::SideExit { .. } | Insn::SetGlobal { .. }
@@ -1874,7 +1926,7 @@ impl Insn {
     /// Return true if the instruction ends a basic block and false otherwise.
     pub fn is_terminator(&self) -> bool {
         match self {
-            Insn::Unreachable | Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::CondBranchTest { .. }
+            Insn::Unreachable | Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::CondBranchTest { .. } | Insn::CondBranchCmp(_)
             | Insn::Jump(_) | Insn::Entries { .. } | Insn::Return { .. } | Insn::SideExit { .. } | Insn::Throw { .. } => true,
             _ => false,
         }
@@ -1883,7 +1935,7 @@ impl Insn {
     /// Return true if the instruction is a jump (has successor blocks in the CFG).
     pub fn is_jump(&self) -> bool {
         match self {
-            Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::CondBranchTest { .. }
+            Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::CondBranchTest { .. } | Insn::CondBranchCmp(_)
             | Insn::Jump(_) | Insn::Entries { .. } => true,
             _ => false,
         }
@@ -2027,7 +2079,8 @@ impl Insn {
                     if insn.expected.is_subtype(types::Immediate) { abstract_heaps::Empty } else { abstract_heaps::Memory },
                     abstract_heaps::Control
                 ),
-            Insn::CondBranchTest { .. } => Effect::read_write(abstract_heaps::Empty, abstract_heaps::Control),
+            Insn::CondBranchTest { .. } | Insn::CondBranchCmp(_)
+                => Effect::read_write(abstract_heaps::Empty, abstract_heaps::Control),
             Insn::CCall { elidable, .. } => {
                 if *elidable {
                     Effect::write(abstract_heaps::Allocator)
@@ -2408,6 +2461,10 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
             Insn::Jump(target) => { write!(f, "Jump {target}") }
             Insn::CondBranch { val, if_true, if_false } => { write!(f, "CondBranch {val}, {if_true}, {if_false}") },
             Insn::CondBranchTest { val, if_true, if_false } => { write!(f, "CondBranchTest {val}, {if_true}, {if_false}") },
+            Insn::CondBranchCmp(insn) => {
+                let CondBranchCmpData { op, left, right, if_true, if_false } = &**insn;
+                write!(f, "CondBranchCmp {op}, {left}, {right}, {if_true}, {if_false}")
+            }
             Insn::CondBranchHasType(insn) => {
                 let CondBranchHasTypeData { val, expected, if_true, if_false } = &**insn;
                 write!(f, "CondBranchHasType {val}, {}, {if_true}, {if_false}", expected.print(self.ptr_map))
@@ -3731,6 +3788,7 @@ impl Function {
             Insn::CondBranch { if_true, if_false, .. } => (Some(if_true.target), Some(if_false.target), &[]),
             Insn::CondBranchHasType(insn) => (Some(insn.if_true.target), Some(insn.if_false.target), &[]),
             Insn::CondBranchTest { if_true, if_false, .. } => (Some(if_true.target), Some(if_false.target), &[]),
+            Insn::CondBranchCmp(insn) => (Some(insn.if_true.target), Some(insn.if_false.target), &[]),
             Insn::Jump(edge) => (Some(edge.target), None, &[]),
             Insn::Entries { targets } => (None, None, targets.as_slice()),
 
@@ -3952,7 +4010,7 @@ impl Function {
             Insn::LoadArg { val_type, .. } => *val_type,
             Insn::SetGlobal { .. } | Insn::Jump(_) | Insn::Entries { .. } | Insn::EntryPoint { .. }
             | Insn::Comment { .. }
-            | Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::CondBranchTest { .. }
+            | Insn::CondBranch { .. } | Insn::CondBranchHasType { .. } | Insn::CondBranchTest { .. } | Insn::CondBranchCmp(_)
             | Insn::Return { .. } | Insn::Throw { .. }
             | Insn::PatchPoint { .. } | Insn::SetIvar { .. } | Insn::SetClassVar { .. } | Insn::ArrayExtend { .. }
             | Insn::ArrayPush { .. } | Insn::SideExit { .. } | Insn::SetLocal { .. }
@@ -3975,7 +4033,7 @@ impl Function {
             Insn::Const { val: Const::CUInt64(val) } => Type::from_cint(types::CUInt64, *val as i64),
             Insn::Const { val: Const::CPtr(val) } => Type::from_cptr(*val),
             Insn::Const { val: Const::CDouble(val) } => Type::from_double(*val),
-            Insn::Test { val } if self.type_of(*val).is_known_falsy() => Type::from_cbool(false),
+            Insn::Test { val } if !self.type_of(*val).could_be(types::Truthy) => Type::from_cbool(false),
             Insn::Test { val } if self.type_of(*val).is_known_truthy() => Type::from_cbool(true),
             Insn::Test { .. } => types::CBool,
             Insn::IsMethodCfunc { .. } => types::CBool,
@@ -4296,6 +4354,17 @@ impl Function {
                                 mark_reachable!(if_true);
                             }
                             if val_type.could_be(types::Falsy) {
+                                mark_reachable!(if_false);
+                            }
+                            continue;
+                        }
+                        Insn::CondBranchCmp(insn) => {
+                            // Created after constant folding, so we don't evaluate the comparison
+                            // here. Like CondBranchHasType, an Empty operand makes neither edge
+                            // reachable.
+                            let CondBranchCmpData { left, right, if_true, if_false, .. } = &**insn;
+                            if !self.type_of(*left).bit_equal(types::Empty) && !self.type_of(*right).bit_equal(types::Empty) {
+                                mark_reachable!(if_true);
                                 mark_reachable!(if_false);
                             }
                             continue;
@@ -7177,6 +7246,7 @@ impl Function {
                     Insn::CondBranch { if_true, if_false, .. } => [Some(if_true), Some(if_false)],
                     Insn::CondBranchHasType(insn) => [Some($($borrow)+ insn.if_true), Some($($borrow)+ insn.if_false)],
                     Insn::CondBranchTest { if_true, if_false, .. } => [Some(if_true), Some(if_false)],
+                    Insn::CondBranchCmp(insn) => [Some($($borrow)+ insn.if_true), Some($($borrow)+ insn.if_false)],
                     _ => [None, None],
                 }.into_iter().flatten()
             };
@@ -7837,7 +7907,9 @@ impl Function {
                             }
                         }
                     }
-                    &Insn::Test { val } if self.type_of(val).is_known_falsy() => {
+                    // Match infer_type: anything that can't be truthy (e.g. Falsy, not just exactly nil
+                    // or exactly false) tests false.
+                    &Insn::Test { val } if !self.type_of(val).could_be(types::Truthy) => {
                         self.new_insn(Insn::Const { val: Const::CBool(false) })
                     }
                     &Insn::BoolNegate { val } if self.type_of(val).is_known_falsy() => {
@@ -7893,24 +7965,6 @@ impl Function {
                     Insn::CondBranchHasType(insn) if !self.type_of(insn.val).could_be(insn.expected) => {
                         self.new_insn(Insn::Jump(insn.if_false.clone()))
                     }
-                    Insn::CondBranchTest { val, .. } if self.type_of(*val).is_subtype(types::Empty) => {
-                        self.new_insn(Insn::Unreachable)
-                    }
-                    &Insn::CondBranchTest { val, ref if_true, .. } if self.type_of(val).is_known_truthy() => {
-                        self.new_insn(Insn::Jump(if_true.clone()))
-                    }
-                    &Insn::CondBranchTest { val, ref if_false, .. } if !self.type_of(val).could_be(types::Truthy) => {
-                        self.new_insn(Insn::Jump(if_false.clone()))
-                    }
-                    &Insn::CondBranchTest { val, ref if_true, ref if_false } => {
-                        // Testing a boxed CBool is the same as branching on the CBool itself.
-                        let (if_true, if_false) = (if_true.clone(), if_false.clone());
-                        if let &Insn::BoxBool { val: bool_val } = self.resolve(val).insn(self) {
-                            self.new_insn(Insn::CondBranch { val: bool_val, if_true, if_false })
-                        } else {
-                            insn_id
-                        }
-                    }
                     _ => insn_id,
                 };
                 // If we're adding a new instruction, mark the two equivalent in the union-find and
@@ -7928,6 +7982,178 @@ impl Function {
             }
             self.blocks[block].insns = new_insns;
         }
+    }
+
+    /// Fuse the instructions that compute a branch condition into the branch itself, so that
+    /// codegen can branch on the CPU flags directly instead of materializing a boolean and then
+    /// testing it again:
+    ///
+    /// * `CondBranch (Test v)` becomes `CondBranchTest v`
+    /// * `CondBranch (Test (BoolNegate v))` becomes `CondBranchTest v` with the edges swapped
+    /// * `CondBranch (Test (FixnumLt l, r))` (and `Le`/`Gt`/`Ge`/`Eq`) becomes
+    ///   `CondBranchCmp Lt, l, r` if nothing else uses the compare
+    /// * `CondBranch (IsBitEqual l, r)` (and `IsBitNotEqual`) becomes `CondBranchCmp Eq, l, r`
+    ///   if nothing else uses the compare
+    ///
+    /// This runs once, after the rest of the optimization pipeline, so the other passes only ever
+    /// have to reason about the unfused form. Uses are counted across every instruction including
+    /// `Snapshot` operands, so a compare that a side exit needs keeps being materialized (and only
+    /// the `Test` is fused in that case). It must run after `eliminate_dead_code` so that dead
+    /// `Snapshot`s don't count as uses, and it leaves the fused instructions behind for a
+    /// following `eliminate_dead_code` to remove.
+    fn fuse_instructions(&mut self) {
+        let rpo = self.reverse_post_order();
+        // Only count uses for functions that have compare candidates.
+        let mut use_count: Option<Vec<u32>> = None;
+        for &block_id in &rpo {
+            // Terminators are never unioned, so the block's last insn id is the branch itself.
+            let Some(&branch_id) = self.blocks[block_id].insns.last() else { continue };
+            let &Insn::CondBranch { val: cond, .. } = &self.insns[branch_id] else { continue };
+            let cond = self.find_id(cond);
+            let (op, left, right) = match *self.find_ref(cond) {
+                Insn::IsBitEqual { left, right } => (BranchCmpOp::Eq, left, right),
+                Insn::IsBitNotEqual { left, right } => (BranchCmpOp::Ne, left, right),
+                Insn::Test { val } => {
+                    let fused = self.fuse_test(block_id, cond, val, &rpo, &mut use_count);
+                    self.replace_cond_branch(branch_id, fused);
+                    continue;
+                }
+                _ => continue,
+            };
+            // Only fuse a compare that nothing but this branch uses.
+            let use_count = use_count.get_or_insert_with(|| self.count_uses(&rpo));
+            if use_count[cond] == 1 {
+                self.replace_cond_branch(branch_id, FusedCond::Cmp(op, left, right, false));
+            }
+        }
+    }
+
+    /// Replace the `CondBranch` at `branch_id` with its fused form.
+    fn replace_cond_branch(&mut self, branch_id: InsnId, fused: FusedCond) {
+        let Insn::CondBranch { if_true, if_false, .. } = std::mem::replace(&mut self.insns[branch_id], Insn::Unreachable) else { unreachable!() };
+        let (FusedCond::Cmp(.., negated) | FusedCond::Test(_, negated)) = fused;
+        let (if_true, if_false) = if negated { (if_false, if_true) } else { (if_true, if_false) };
+        self.insns[branch_id] = match fused {
+            FusedCond::Cmp(op, left, right, _) => Insn::CondBranchCmp(Box::new(CondBranchCmpData {
+                op, left: self.find_id(left), right: self.find_id(right), if_true, if_false,
+            })),
+            FusedCond::Test(val, _) => Insn::CondBranchTest { val, if_true, if_false },
+        };
+    }
+
+    /// Decide how to fuse `CondBranch (Test val)` (see [`Self::fuse_instructions`]).
+    fn fuse_test(&mut self, block_id: BlockId, test_id: InsnId, val: InsnId, rpo: &[BlockId], use_count: &mut Option<Vec<u32>>) -> FusedCond {
+        // Testing `BoolNegate v` is testing `v` with the edges swapped.
+        let top = self.find_id(val);
+        let mut val = top;
+        let mut negations = vec![];
+        while let &Insn::BoolNegate { val: inner } = self.find_ref(val) {
+            negations.push(val);
+            val = self.find_id(inner);
+        }
+        let negated = negations.len() % 2 == 1;
+        let (op, left, right) = match *self.find_ref(val) {
+            Insn::FixnumLt { left, right } => (BranchCmpOp::Lt, left, right),
+            Insn::FixnumLe { left, right } => (BranchCmpOp::Le, left, right),
+            Insn::FixnumGt { left, right } => (BranchCmpOp::Gt, left, right),
+            Insn::FixnumGe { left, right } => (BranchCmpOp::Ge, left, right),
+            Insn::FixnumEq { left, right } => (BranchCmpOp::Eq, left, right),
+            _ => return FusedCond::Test(val, negated),
+        };
+        let use_count = use_count.get_or_insert_with(|| self.count_uses(rpo));
+        let (left, right) = (self.find_id(left), self.find_id(right));
+        // The tested value is used by the Test. A `while` loop condition is also used by the side
+        // exit of the loop's interrupt check; try to get rid of that use.
+        if use_count[top] == 2 && self.retarget_check_interrupts_before_compare(block_id, test_id, top, val, left, right, use_count) {
+            use_count[top] -= 1;
+        }
+        // Fusing the compare only pays off if it and any BoolNegate in between become dead.
+        if negations.iter().chain([&val]).all(|&id| use_count[id] == 1) {
+            FusedCond::Cmp(op, left, right, negated)
+        } else {
+            FusedCond::Test(val, negated)
+        }
+    }
+
+    /// Count the uses of each instruction, including uses by `Snapshot`s, indexed by the
+    /// canonical (union-find representative) id.
+    fn count_uses(&self, rpo: &[BlockId]) -> Vec<u32> {
+        let mut use_count = vec![0u32; self.insns.len()];
+        for &block_id in rpo {
+            for &insn_id in &self.blocks[block_id].insns {
+                self.find_ref(insn_id).for_each_operand(|operand| {
+                    use_count[self.find_id(operand)] += 1;
+                });
+            }
+        }
+        use_count
+    }
+
+    /// A loop condition like `while i < n` ends its block with
+    /// `cmp; CheckInterrupts; Test cmp; CondBranch` (with a `BoolNegate` of `cmp` as `top_id` for
+    /// `while i != n`), where the interrupt check's side exit has the
+    /// compare result on the stack, which keeps the compare materialized. If everything between
+    /// the compare's own `Snapshot` (taken with `left, right` on the stack) and the
+    /// `CheckInterrupts` is free of side effects, make the interrupt check exit to that earlier
+    /// `Snapshot` instead, so that the interpreter re-executes the (pure) compare and the branch,
+    /// which checks interrupts again. This is the same idea as a HotSpot safepoint poll that
+    /// deoptimizes to the start of the loop condition. Returns whether the `CheckInterrupts` no
+    /// longer uses the compare. The old exit `Snapshot` is left for `eliminate_dead_code`.
+    fn retarget_check_interrupts_before_compare(&mut self, block_id: BlockId, test_id: InsnId, top_id: InsnId, cmp_id: InsnId, left: InsnId, right: InsnId, use_count: &[u32]) -> bool {
+        let insns = &self.blocks[block_id].insns;
+        let Some(cmp_idx) = insns.iter().position(|&insn_id| self.find_id(insn_id) == cmp_id) else { return false };
+        // The block must end with `CheckInterrupts; CondBranch`, possibly with the Test in between.
+        let mut ci_idx = insns.len() - 2;
+        if ci_idx > cmp_idx && self.find_id(insns[ci_idx]) == test_id { ci_idx -= 1; }
+        if ci_idx <= cmp_idx { return false; }
+        let ci_id = insns[ci_idx];
+        let &Insn::CheckInterrupts { state: exit_id } = self.find_ref(ci_id) else { return false };
+        let exit_id = self.find_id(exit_id);
+        // The exit Snapshot must be used only by the CheckInterrupts and have the tested value (the
+        // compare, or a BoolNegate of it for `!=`) on top of its stack, which is then its only use
+        // besides the Test.
+        if use_count[exit_id] != 1 { return false; }
+        let Insn::Snapshot { state: exit_state } = self.find_ref(exit_id) else { return false };
+        let Some((&top, stack_below)) = exit_state.stack.split_last() else { return false };
+        if self.find_id(top) != top_id { return false; }
+        // Find the Snapshot right before the compare: the same frame with `left, right` pushed
+        // instead of the compare result.
+        // A GuardType only refines the type of the value it guards, so look through it.
+        let unguarded = |mut id: InsnId| {
+            id = self.find_id(id);
+            while let &Insn::GuardType { val, .. } = self.find_ref(id) { id = self.find_id(val); }
+            id
+        };
+        let same_ids = |a: &[InsnId], b: &[InsnId]| a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| unguarded(a) == unguarded(b));
+        let mut before_id = None;
+        for &insn_id in insns[..cmp_idx].iter().rev() {
+            match self.find_ref(insn_id) {
+                Insn::Snapshot { state } => {
+                    let expected_stack: Vec<InsnId> = stack_below.iter().copied().chain([left, right]).collect();
+                    if state.iseq == exit_state.iseq && state.caller == exit_state.caller && state.depth == exit_state.depth
+                        && same_ids(&state.stack, &expected_stack) && same_ids(&state.locals, &exit_state.locals) {
+                        before_id = Some(insn_id);
+                    }
+                    break;
+                }
+                insn if Self::is_pure_or_guard(insn) => {}
+                _ => return false,
+            }
+        }
+        let Some(before_id) = before_id else { return false };
+        // Everything from the compare to the CheckInterrupts must be free of side effects.
+        let pure = insns[cmp_idx + 1..ci_idx].iter().all(|&insn_id| {
+            self.find_id(insn_id) == exit_id || Self::is_pure_or_guard(self.find_ref(insn_id))
+        });
+        if !pure { return false; }
+        self.insns[ci_id] = Insn::CheckInterrupts { state: before_id };
+        true
+    }
+
+    /// Whether re-executing `insn` in the interpreter is unobservable: it has no side effects, or
+    /// it can only side-exit to its own state.
+    fn is_pure_or_guard(insn: &Insn) -> bool {
+        insn.is_elidable() || matches!(insn, Insn::PatchPoint { .. } | Insn::GuardType { .. } | Insn::GuardBitEquals { .. })
     }
 
     /// Remove instructions that do not have side effects and are not referenced by any other
@@ -8419,6 +8645,7 @@ impl Function {
             (remove_duplicate_check_interrupts) => { Counter::compile_hir_remove_duplicate_check_interrupts_time_ns };
             (eliminate_empty_inline_frames) => { Counter::compile_hir_eliminate_empty_inline_frames_time_ns };
             (eliminate_dead_code) => { Counter::compile_hir_eliminate_dead_code_time_ns };
+            (fuse_instructions) => { Counter::compile_hir_fuse_instructions_time_ns };
             ($name:ident) => { unimplemented!("Counter for pass {}", stringify!($name)) };
         }
 
@@ -8480,6 +8707,11 @@ impl Function {
                 break;
             }
         }
+
+        // Fuse branch conditions into their branches once the rest of the pipeline is done, so
+        // that the passes above only need to handle the unfused form.
+        run_pass!(fuse_instructions);
+        run_pass!(eliminate_dead_code);
 
         if should_dump {
             let iseq_name = iseq_get_location(self.iseq, 0);
@@ -8559,6 +8791,10 @@ impl Function {
                     Insn::CondBranchTest { if_true, if_false, .. } => {
                         check_edge(block_id, if_true)?;
                         check_edge(block_id, if_false)?;
+                    }
+                    Insn::CondBranchCmp(insn) => {
+                        check_edge(block_id, &insn.if_true)?;
+                        check_edge(block_id, &insn.if_false)?;
                     }
                     _ => {}
                 }
@@ -8660,6 +8896,10 @@ impl Function {
                         propagate(if_true.target)?;
                         propagate(if_false.target)?;
                     }
+                    Insn::CondBranchCmp(insn) => {
+                        propagate(insn.if_true.target)?;
+                        propagate(insn.if_false.target)?;
+                    }
                     Insn::Entries { targets } => {
                         for &target in targets {
                             propagate(target)?;
@@ -8709,6 +8949,20 @@ impl Function {
         Ok(())
     }
 
+
+    /// Bitwise (in)equality can only compare like with like.
+    fn validate_bit_equal_operands(&self, insn_id: InsnId, left: InsnId, right: InsnId) -> Result<(), ValidationError> {
+        if self.is_a(left, types::CInt) && self.is_a(right, types::CInt) {
+            // TODO(max): Check that int sizes match
+            Ok(())
+        } else if self.is_a(left, types::CPtr) && self.is_a(right, types::CPtr) {
+            Ok(())
+        } else if self.is_a(left, types::RubyValue) && self.is_a(right, types::RubyValue) {
+            Ok(())
+        } else {
+            Err(ValidationError::MiscValidationError(insn_id, "IsBitEqual can only compare CInt/CInt or RubyValue/RubyValue".to_string()))
+        }
+    }
     fn assert_subtype(&self, user: InsnId, operand: InsnId, expected: Type) -> Result<(), ValidationError> {
         let actual = self.type_of(operand);
         if !actual.is_subtype(expected) {
@@ -8934,18 +9188,7 @@ impl Function {
                 Ok(())
             }
             Insn::IsBitEqual { left, right }
-            | Insn::IsBitNotEqual { left, right } => {
-                if self.is_a(left, types::CInt) && self.is_a(right, types::CInt) {
-                    // TODO(max): Check that int sizes match
-                    Ok(())
-                } else if self.is_a(left, types::CPtr) && self.is_a(right, types::CPtr) {
-                    Ok(())
-                } else if self.is_a(left, types::RubyValue) && self.is_a(right, types::RubyValue) {
-                    Ok(())
-                } else {
-                    Err(ValidationError::MiscValidationError(insn_id, "IsBitEqual can only compare CInt/CInt or RubyValue/RubyValue".to_string()))
-                }
-            }
+            | Insn::IsBitNotEqual { left, right } => self.validate_bit_equal_operands(insn_id, left, right),
             Insn::IntAdd { left, right }
             | Insn::IntLt { left, right } => {
                 self.assert_subtype(insn_id, left, types::CInt64)?;
@@ -9090,6 +9333,13 @@ impl Function {
             Insn::RefineType { .. } => Ok(()),
             Insn::CondBranchHasType(ref insn) => self.assert_subtype(insn_id, insn.val, types::BasicObject),
             Insn::CondBranchTest { val, .. } => self.assert_subtype(insn_id, val, types::BasicObject),
+            Insn::CondBranchCmp(ref insn) => match insn.op {
+                BranchCmpOp::Lt | BranchCmpOp::Le | BranchCmpOp::Gt | BranchCmpOp::Ge => {
+                    self.assert_subtype(insn_id, insn.left, types::Fixnum)?;
+                    self.assert_subtype(insn_id, insn.right, types::Fixnum)
+                }
+                BranchCmpOp::Eq | BranchCmpOp::Ne => self.validate_bit_equal_operands(insn_id, insn.left, insn.right),
+            }
             Insn::IsBlockParamModified { flags } => self.assert_subtype(insn_id, flags, types::CUInt64),
             // Frame instructions have no output to validate; their operands
             // are validated by the recv+args group (PushLightweightFrame)
@@ -10558,6 +10808,7 @@ fn add_iseq_to_hir(
                         fun.push_insn(block, Insn::CheckInterrupts { state: exit_id });
                     }
                     let val = state.stack_pop()?;
+                    let test_id = fun.push_insn(block, Insn::Test { val });
                     let target_idx = insn_idx_at_offset(insn_idx, offset);
                     let target = insn_idx_to_block[&target_idx];
                     let nil_false_type = types::Falsy;
@@ -10566,8 +10817,8 @@ fn add_iseq_to_hir(
                     iffalse_state.replace(val, nil_false);
                     let fall_through = fun.new_block(insn_idx);
 
-                    fun.push_insn(block, Insn::CondBranchTest {
-                        val,
+                    fun.push_insn(block, Insn::CondBranch {
+                        val: test_id,
                         if_true: BranchEdge { target: fall_through, args: vec![] },
                         if_false: BranchEdge { target, args: iffalse_state.as_args(self_param) }
                     });
@@ -10585,6 +10836,7 @@ fn add_iseq_to_hir(
                         fun.push_insn(block, Insn::CheckInterrupts { state: exit_id });
                     }
                     let val = state.stack_pop()?;
+                    let test_id = fun.push_insn(block, Insn::Test { val });
                     let target_idx = insn_idx_at_offset(insn_idx, offset);
                     let target = insn_idx_to_block[&target_idx];
                     let not_nil_false_type = types::Truthy;
@@ -10594,8 +10846,8 @@ fn add_iseq_to_hir(
 
                     let fall_through = fun.new_block(insn_idx);
 
-                    fun.push_insn(block, Insn::CondBranchTest {
-                        val,
+                    fun.push_insn(block, Insn::CondBranch {
+                        val: test_id,
                         if_true: BranchEdge { target, args: iftrue_state.as_args(self_param) },
                         if_false: BranchEdge { target: fall_through, args: vec![] }
                     });
