@@ -722,6 +722,10 @@ class JSONResumageParserTest < Test::Unit::TestCase
     end
   end
 
+  def test_zero_mantissa_and_leading_zero_exponents
+    assert_resumed_parsing('[0e2147483647, -0e2147483647, 0.0e9999999999, 1e00000000000000000001, 1e00000000000000000000, 1e-00000000000000000001, 1e-00000000000000000000]')
+  end
+
   private
 
   def assert_parse_error(json, expected_error_message = nil)
