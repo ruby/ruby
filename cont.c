@@ -1802,11 +1802,11 @@ cont_restore_thread(rb_context_t *cont)
         if (sec->fiber_ptr != NULL) {
             fiber = sec->fiber_ptr;
         }
-        else if (th->root_fiber) {
+        else {
             fiber = th->root_fiber;
         }
 
-        if (fiber && th->ec != &fiber->cont.saved_ec) {
+        if (th->ec != &fiber->cont.saved_ec) {
             ec_switch(th, fiber);
         }
 
@@ -3259,7 +3259,7 @@ rb_fiber_yield(int argc, const VALUE *argv)
 void
 rb_fiber_reset_root_local_storage(rb_thread_t *th)
 {
-    if (th->root_fiber && th->root_fiber != th->ec->fiber_ptr) {
+    if (th->root_fiber != th->ec->fiber_ptr) {
         th->ec->local_storage = th->root_fiber->cont.saved_ec.local_storage;
     }
 }
@@ -3647,14 +3647,12 @@ fiber_to_s(VALUE fiber_value)
 void
 rb_fiber_atfork(rb_thread_t *th)
 {
-    if (th->root_fiber) {
-        if (&th->root_fiber->cont.saved_ec != th->ec) {
-            th->root_fiber = th->ec->fiber_ptr;
-        }
-        th->root_fiber->prev = 0;
-        th->root_fiber->blocking = 1;
-        th->blocking = 1;
+    if (&th->root_fiber->cont.saved_ec != th->ec) {
+        th->root_fiber = th->ec->fiber_ptr;
     }
+    th->root_fiber->prev = 0;
+    th->root_fiber->blocking = 1;
+    th->blocking = 1;
 }
 #endif
 
