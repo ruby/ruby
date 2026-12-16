@@ -130,6 +130,95 @@ class TestRegexpEngines < Test::Unit::TestCase
     assert_not_match(/\A(?:ÉΣЖ)+\z/i, "")
   end
 
+  def test_byte_spans_and_captures
+    pattern = /\A([a-f]{2}):([0-7]+):([A-Z]+)\z/
+    [1, 2, 115, 126, 127, 128, 150].each do |len|
+      str = "be:" + "4" * len + ":AZ"
+      assert_equal(["be", "4" * len, "AZ"], str.match(pattern).captures)
+      assert_false(pattern.match?(str + "!"))
+    end
+    assert_equal([nil, "42"], "42".match(/\A(a){0}([0-9]+)\z/).captures)
+    assert_equal(["ab", "def"], "35ab:def".match(/([a-z]+):([a-z]+)/).captures)
+    assert_equal("abc", "abcc".match(/\A([a-c]+)c\z/)[1])
+    assert_nil("09".match(/\A[0-3A-F]+\z/))
+    str = +"046:y"
+    matches = 3.times.map { str.match(/(\d+):(\w+)/) }
+    str.clear
+    assert_equal(3, matches.map(&:object_id).uniq.size)
+    matches.each { |m| assert_equal("046:y", m.string) }
+  end
+
+  def test_short_search_boundaries
+    [0, 1, 63, 112, 123, 124, 125, 126, 127, 128, 200, 1024].each do |len|
+      prefix = "-" * len
+      s = prefix + "日本𠀀a!字:ab" * 20
+      assert_equal(["日本𠀀", "字"] * 20, s.scan(/\p{Han}+/))
+      words = ["日本𠀀a", "字"] + ["ab日本𠀀a", "字"] * 19 + ["ab"]
+      assert_equal(words, s.scan(/(?u:\w+)/))
+      assert_equal("ab", $&)
+      assert_equal(words, s.scan(/\p{Alpha}+/))
+      s = prefix + " e:y; p:foo; p:z! p:late; " * 20
+      assert_equal(%w[foo late] * 20, s.scan(/(?<=p:)\w+(?=;)/))
+      assert_equal("late", $&)
+      assert_equal(["x" * len] + ["v"] * 40, ("x" * len + ";  v" * 40 + ";;").split(/;\s*/))
+      assert_nil($~)
+    end
+    assert_equal(["1", "8" * 256, "3"], ("1:" + "8" * 256 + "-3").scan(/\d+/))
+    assert_equal(["ab", "cd", "ef"], "ab,cd,ef".split(/,\s*/, 3))
+    assert_equal(%w[ab , cd], "ab,cd".split(/(,)/))
+  end
+
+  def test_word_boundary_transitions
+    assert_equal(["!", "？"], "α!？β？".scan(/(?u:\b\W)/))
+    assert_equal(["？"], "α!？β？".scan(/(?u:\B\W)/))
+    assert_equal(["α", "漢"], "αβ!漢字".scan(/(?u:\b\w)/))
+    assert_equal(["β", "字"], "αβ!漢字".scan(/(?u:\B\w)/))
+    assert_equal(2, /(?u:\b\W)/.match("αβ!漢字", 1).begin(0))
+    assert_match(/\A(?:éσж)+\z/i, "ÉΣЖ" * 100 + "éςж" * 100 + "éσЖ")
+  end
+
+
+  def test_prefix_and_alternation_compilation
+    sources = ['pq(?:x|y)+\d{3}', 'xy[ab]{2}', 'pq(?:x|xy)+[a-z]', 'ab(?:x|y|z)*\D',
+               'ab(?:x|yz|abc|bcdef){2,}', 'ab(?:0|1)?[^\s]', 'ab(?:|a|b)+', 'ab(?:x|y){2,8}',
+               'xy(?:abc|abd)+', 'xy(?:x|y)+\d{0}', 'xy[0-9A-Z]+', 'xy\D{3}', 'abc123+z']
+    sources.product([0, Regexp::IGNORECASE], ENCODINGS) do |source, flags, enc|
+      a, b = compile_both(source.encode(enc), flags)
+      assert_kind_of(Hash, a, source)
+      assert_equal(a, b, [source, flags, enc].inspect)
+    end
+  end
+
+  def test_unicode_class_union_and_fold_compilation
+    sources = ['[\p{Greek}\p{Han}\p{Ll}]+', '[\p{Lu}\p{Ll}\p{Letter}]',
+               '[\p{Arabic}\p{Alphabetic}&&\p{L}]', '[\p{ASCII}\p{Nd}]', '[^\p{L}\p{N}]']
+    verbose, $VERBOSE = $VERBOSE, nil
+    sources.each do |source|
+      a, b = compile_both(source, 0)
+      assert_kind_of(Hash, a, source)
+      assert_equal(a, b, source)
+    end
+    %w[ÉΣЖİßﬃ ЯΣσİ ſsϒß FFIαΐ ÉÄ中Ä KİSS ﬀßİ ÉΣЖ𐐀 ẞΣŽЖ].each do |source|
+      a, b = compile_both(source, Regexp::IGNORECASE)
+      assert_kind_of(Hash, a, source)
+      assert_equal(a, b, source)
+    end
+  ensure
+    $VERBOSE = verbose
+  end
+
+  def test_lookbehind_candidates_and_greedy_suffixes
+    assert_nil(/\A;\s*/.match("abc;  abc"))
+    assert_equal("abc", /(?<=aba)(abc)(?=;)/.match("ababaabc;")[1])
+    assert_equal("y", /(?<=a:)(\w+)(?=;)/.match("a:x!a:y;")[1])
+    [7, 8, 9, 123, 124, 125, 126, 127, 128, 512].each do |len|
+      first = "a" * len
+      assert_equal(first, /(?<=p:)\w+(?=;)/.match("p:#{first};p:b;")[0])
+      assert_equal(["a", "b"], ("a;" + " " * len + "b").split(/;\s*/))
+      assert_equal("b", /(?<=p:)\w+\z/.match("p:#{first} p:b")[0])
+    end
+  end
+
   def test_unsupported_syntax
     RegexpCorpus::UNSUPPORTED.each do |dialect, patterns|
       patterns.product(ENCODINGS) do |source, enc|
