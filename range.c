@@ -1702,12 +1702,14 @@ range_min(int argc, VALUE *argv, VALUE range)
  *    [4, 3]
  *
  *  With no argument and a block given,
- *  returns the return value of the last call to the block:
+ *  returns the maximum-valued element of +self+,
+ *  as determined by the block:
  *
  *    (1..4).max {|a, b| -(a <=> b) } # => 1
  *
  *  With non-negative integer argument +n+ given, and a block given,
- *  returns the return values of the last +n+ calls to the block in an array:
+ *  returns the +n+ maximum-valued elements of +self+,
+ *  as determined by the block, in an array:
  *
  *    (1..4).max(2) {|a, b| -(a <=> b) }  # => [1, 2]
  *    (1..4).max(50) {|a, b| -(a <=> b) } # => [1, 2, 3, 4]
