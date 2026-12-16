@@ -2462,7 +2462,15 @@ module FileUtils
     end
 
     def descendant_directory?(descendant, ascendant)
-      File.identical?(File.dirname(descendant), ascendant)
+      parent = File.dirname(descendant)
+      if File::FNM_SYSCASE.nonzero?
+        return true if File.expand_path(parent).casecmp(File.expand_path(ascendant)) == 0
+      else
+        return true if File.expand_path(parent) == File.expand_path(ascendant)
+      end
+      # File.identical? is false where the file ID cannot be read, such as some
+      # SMB shares on Windows, so it only adds to the path comparison.
+      File.identical?(parent, ascendant)
     end
   end   # class Entry_
 
