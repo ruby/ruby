@@ -229,15 +229,6 @@ impl Assembler {
                     }
                     asm.push_insn(insn);
                 },
-                // These instructions modify their input operand in-place, so we
-                // need to load the input value to preserve it
-                Insn::LShift { opnd, .. } |
-                Insn::RShift { opnd, .. } |
-                Insn::URShift { opnd, .. } |
-                Insn::ByteSwap { opnd, .. } => {
-                    *opnd = asm.load(*opnd);
-                    asm.push_insn(insn);
-                },
                 Insn::CSelZ { truthy, falsy, .. } |
                 Insn::CSelNZ { truthy, falsy, .. } |
                 Insn::CSelE { truthy, falsy, .. } |
@@ -279,25 +270,6 @@ impl Assembler {
                     } else {
                         asm.mov(*dest, *src);
                     }
-                },
-                Insn::Not { opnd, .. } => {
-                    match *opnd {
-                        // If we have an instruction output whose live range
-                        // spans beyond this instruction, we have to load it.
-                        Opnd::VReg { idx: _, .. } => {
-                            if true /* conservatively assume vreg outlives insn */ {
-                                *opnd = asm.load(*opnd);
-                            }
-                        },
-                        // We have to load memory and register operands to avoid
-                        // corrupting them.
-                        Opnd::Mem(_) | Opnd::Reg(_) => {
-                            *opnd = asm.load(*opnd);
-                        },
-                        // Otherwise we can just reuse the existing operand.
-                        _ => {},
-                    };
-                    asm.push_insn(insn);
                 },
                 Insn::CCall { .. } => {
                     // CCall argument setup is handled by handle_caller_saved_regs.
@@ -567,14 +539,17 @@ impl Assembler {
                     Insn::LShift { opnd, out, .. } |
                     Insn::RShift { opnd, out, .. } |
                     Insn::URShift { opnd, out, .. } => {
-                        if let Opnd::Mem(_) = opnd {
-                            let scratch = SCRATCH0_OPND.with_num_bits(opnd.rm_num_bits());
-                            asm.mov(scratch, lower_stack_membase(asm, *opnd));
-                            *opnd = scratch;
-                        }
-                        let (opnd, out) = (*opnd, lower_stack_membase(asm, *out));
+                        // These instructions modify their operand in place, so move opnd into out and modify out.
+                        // Modify SCRATCH0 for a memory out instead, since bswap can't modify memory.
+                        *out = lower_stack_membase(asm, *out);
+                        let mem_out = split_memory_write(out, SCRATCH0_OPND);
+                        let src = split_stack_membase(asm, *opnd, SCRATCH0_OPND);
+                        asm_mov(asm, *out, src, SCRATCH0_OPND);
+                        *opnd = *out;
                         asm.push_insn(insn);
-                        asm_mov(asm, out, opnd, SCRATCH0_OPND);
+                        if let Some(mem_out) = mem_out {
+                            asm.store(mem_out, SCRATCH0_OPND.with_num_bits(mem_out.rm_num_bits()));
+                        }
                     }
                     Insn::Test { left, right } |
                     Insn::Cmp { left, right } => {
@@ -1707,10 +1682,9 @@ mod tests {
 
         assert_disasm_snapshot!(cb.disasm(), @"
         0x0: mov di, word ptr [rbx]
-        0x3: mov di, di
-        0x6: rol di, 8
+        0x3: rol di, 8
         ");
-        assert_snapshot!(cb.hexdump(), @"668b3b6689ff66c1c708");
+        assert_snapshot!(cb.hexdump(), @"668b3b66c1c708");
     }
 
     #[test]
@@ -1723,10 +1697,9 @@ mod tests {
 
         assert_disasm_snapshot!(cb.disasm(), @"
         0x0: mov edi, dword ptr [rbx]
-        0x2: mov edi, edi
-        0x4: bswap edi
+        0x2: bswap edi
         ");
-        assert_snapshot!(cb.hexdump(), @"8b3b89ff0fcf");
+        assert_snapshot!(cb.hexdump(), @"8b3b0fcf");
     }
 
     #[test]
@@ -1739,10 +1712,9 @@ mod tests {
 
         assert_disasm_snapshot!(cb.disasm(), @"
         0x0: mov rdi, qword ptr [rbx]
-        0x3: mov rdi, rdi
-        0x6: bswap rdi
+        0x3: bswap rdi
         ");
-        assert_snapshot!(cb.hexdump(), @"488b3b4889ff480fcf");
+        assert_snapshot!(cb.hexdump(), @"488b3b480fcf");
     }
 
     #[test]
@@ -1758,14 +1730,12 @@ mod tests {
         0x0: mov r11d, 1
         0x6: mov qword ptr [rbp - 8], r11
         0xa: mov r11, qword ptr [rbp - 8]
-        0xe: mov qword ptr [rbp - 0x10], r11
-        0x12: mov r11, qword ptr [rbp - 0x10]
-        0x16: bswap r11
-        0x19: mov qword ptr [rbp - 0x18], r11
-        0x1d: mov r11, qword ptr [rbp - 0x18]
-        0x21: mov qword ptr [rbx], r11
+        0xe: bswap r11
+        0x11: mov qword ptr [rbp - 0x10], r11
+        0x15: mov r11, qword ptr [rbp - 0x10]
+        0x19: mov qword ptr [rbx], r11
         ");
-        assert_snapshot!(cb.hexdump(), @"41bb010000004c895df84c8b5df84c895df04c8b5df0490fcb4c895de84c8b5de84c891b");
+        assert_snapshot!(cb.hexdump(), @"41bb010000004c895df84c8b5df8490fcb4c895df04c8b5df04c891b");
     }
 
     #[test]
