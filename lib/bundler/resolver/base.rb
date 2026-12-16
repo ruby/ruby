@@ -5,7 +5,7 @@ require_relative "package"
 module Bundler
   class Resolver
     class Base
-      attr_reader :packages, :requirements, :source_requirements, :locked_specs, :overrides
+      attr_reader :packages, :requirements, :source_requirements, :locked_specs, :overrides, :platforms
 
       def initialize(source_requirements, dependencies, base, platforms, options)
         @overrides = options.delete(:overrides) || []
@@ -13,6 +13,7 @@ module Bundler
         @locked_specs = options[:locked_specs]
 
         @base = base
+        @platforms = platforms
 
         @packages = Hash.new do |hash, name|
           hash[name] = Package.new(name, platforms, **options)
