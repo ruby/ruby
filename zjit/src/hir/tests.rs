@@ -5584,26 +5584,28 @@ pub(crate) mod hir_build_tests {
           v98:CBool = IsBitEqual v96, v97
           CondBranch v98, bb21(), bb22()
         bb21():
-          v101:BasicObject = InvokeBlockIfunc v94, v45
-          Jump bb20(v101)
-        bb22():
-          v103:BasicObject = InvokeBlock v45 # SendFallbackReason: InvokeBlock: not yet specialized
+          v101:CInt64[-4] = Const CInt64(-4)
+          v102:CInt64 = IntAnd v94, v101
+          v103:BasicObject = InvokeBlockIfunc v102, v45
           Jump bb20(v103)
+        bb22():
+          v105:BasicObject = InvokeBlock v45 # SendFallbackReason: InvokeBlock: not yet specialized
+          Jump bb20(v105)
         bb20(v99:BasicObject):
           PatchPoint NoEPEscape(open)
-          v109:CPtr = LoadSP
-          StoreField v109, :name@0x1000, v18
-          StoreField v109, :encoding@0x1001, v19
-          StoreField v109, :<empty>@0x1002, v20
-          StoreField v109, :block@0x1003, v52
-          StoreField v109, :dir@0x1005, v45
-          v116:BasicObject = InvokeBuiltin dir_s_close, v17, v45
+          v111:CPtr = LoadSP
+          StoreField v111, :name@0x1000, v18
+          StoreField v111, :encoding@0x1001, v19
+          StoreField v111, :<empty>@0x1002, v20
+          StoreField v111, :block@0x1003, v52
+          StoreField v111, :dir@0x1005, v45
+          v118:BasicObject = InvokeBuiltin dir_s_close, v17, v45
           PatchPoint NoEPEscape(open)
           CheckInterrupts
           Return v99
-        bb4(v124:BasicObject, v125:BasicObject, v126:BasicObject, v127:BasicObject, v128:BasicObject, v129:BasicObject):
+        bb4(v126:BasicObject, v127:BasicObject, v128:BasicObject, v129:BasicObject, v130:BasicObject, v131:BasicObject):
           CheckInterrupts
-          Return v129
+          Return v131
         ");
     }
 
@@ -6119,11 +6121,13 @@ pub(crate) mod hir_build_tests {
           v15:CBool = IsBitEqual v13, v14
           CondBranch v15, bb5(), bb6()
         bb5():
-          v18:BasicObject = InvokeBlockIfunc v11
-          Jump bb4(v18)
-        bb6():
-          v20:BasicObject = InvokeBlock # SendFallbackReason: InvokeBlock: not yet specialized
+          v18:CInt64[-4] = Const CInt64(-4)
+          v19:CInt64 = IntAnd v11, v18
+          v20:BasicObject = InvokeBlockIfunc v19
           Jump bb4(v20)
+        bb6():
+          v22:BasicObject = InvokeBlock # SendFallbackReason: InvokeBlock: not yet specialized
+          Jump bb4(v22)
         bb4(v16:BasicObject):
           CheckInterrupts
           Return v16
@@ -6161,11 +6165,13 @@ pub(crate) mod hir_build_tests {
           v24:CBool = IsBitEqual v22, v23
           CondBranch v24, bb5(), bb6()
         bb5():
-          v27:BasicObject = InvokeBlockIfunc v20, v12, v13
-          Jump bb4(v27)
-        bb6():
-          v29:BasicObject = InvokeBlock v12, v13 # SendFallbackReason: InvokeBlock: not yet specialized
+          v27:CInt64[-4] = Const CInt64(-4)
+          v28:CInt64 = IntAnd v20, v27
+          v29:BasicObject = InvokeBlockIfunc v28, v12, v13
           Jump bb4(v29)
+        bb6():
+          v31:BasicObject = InvokeBlock v12, v13 # SendFallbackReason: InvokeBlock: not yet specialized
+          Jump bb4(v31)
         bb4(v25:BasicObject):
           PatchPoint NoEPEscape(test)
           CheckInterrupts
@@ -6612,7 +6618,7 @@ pub(crate) mod hir_build_tests {
           v93:CBool = IsBitEqual v14, v92
           CondBranch v93, bb13(), bb14()
         bb13():
-          v96:BasicObject = InvokeBlockIfunc v12, v88
+          v96:BasicObject = InvokeBlockIfunc v16, v88
           Jump bb12(v96)
         bb14():
           v98:BasicObject = InvokeBlock v88 # SendFallbackReason: InvokeBlock: not yet specialized

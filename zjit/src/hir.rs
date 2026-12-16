@@ -1327,7 +1327,7 @@ pub enum Insn {
     /// Calls rb_vm_yield_with_cfunc directly instead of going through rb_vm_invokeblock.
     InvokeBlockIfunc {
         cd: *const rb_call_data,
-        block_handler: InsnId,
+        captured: InsnId,
         args: Vec<InsnId>,
         state: InsnId,
     },
@@ -1780,8 +1780,8 @@ macro_rules! for_each_operand_impl {
                 $visit_many!(args);
                 $visit_one!(*state);
             }
-            Insn::InvokeBlockIfunc { block_handler, args, state, .. } => {
-                $visit_one!(*block_handler);
+            Insn::InvokeBlockIfunc { captured, args, state, .. } => {
+                $visit_one!(*captured);
                 $visit_many!(args);
                 $visit_one!(*state);
             }
@@ -2485,8 +2485,8 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
                 write!(f, " # SendFallbackReason: {reason}")?;
                 Ok(())
             }
-            Insn::InvokeBlockIfunc { block_handler, args, .. } => {
-                write!(f, "InvokeBlockIfunc {block_handler}")?;
+            Insn::InvokeBlockIfunc { captured, args, .. } => {
+                write!(f, "InvokeBlockIfunc {captured}")?;
                 write_separated!(f, ", ", ", ", args);
                 Ok(())
             }
@@ -3612,12 +3612,11 @@ impl Function {
         }
 
         // Load the block handler from the current frame's LEP.
-        let LoadedBlockHandler { block_handler, tag: tag_bits, .. } =
-            loaded_block_handler.unwrap_or_else(|| self.load_block_handler(block, level));
+        let loaded_block_handler = loaded_block_handler.unwrap_or_else(|| self.load_block_handler(block, level));
 
         // Check the IFUNC tag: VM_BH_IFUNC_P is `& 0x3 == 0x3`
         let ifunc_tag = self.push_insn(block, Insn::Const { val: Const::CInt64(0x3) });
-        let is_ifunc = self.push_insn(block, Insn::IsBitEqual { left: tag_bits, right: ifunc_tag });
+        let is_ifunc = self.push_insn(block, Insn::IsBitEqual { left: loaded_block_handler.tag, right: ifunc_tag });
 
         let join_block = self.new_block(insn_idx);
         let join_param = self.push_insn(join_block, Insn::Param);
@@ -3629,7 +3628,8 @@ impl Function {
             if_false: BranchEdge { target: generic_block, args: vec![] },
         });
 
-        let ifunc_result = self.push_insn(ifunc_block, Insn::InvokeBlockIfunc { cd, block_handler, args: args.clone(), state });
+        let captured = self.captured_block(ifunc_block, loaded_block_handler);
+        let ifunc_result = self.push_insn(ifunc_block, Insn::InvokeBlockIfunc { cd, captured, args: args.clone(), state });
         self.push_insn(ifunc_block, Insn::Jump(BranchEdge { target: join_block, args: vec![ifunc_result] }));
 
         let generic_result = self.push_insn(generic_block, Insn::InvokeBlock { cd, args, state, reason });
