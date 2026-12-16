@@ -486,7 +486,9 @@ class TestFileUtils < Test::Unit::TestCase
 
   def test_cp_r_into_self_through_symlink
     mkdir 'tmp/src'
-    ln_s 'src', 'tmp/alias'
+    # Older Windows Rubies resolve a relative target from the current directory
+    # and make a file symlink, so name it absolutely.
+    ln_s File.expand_path('tmp/src'), 'tmp/alias'
 
     # Bound the recursion if the copy creates the destination inside src.
     # TruffleRuby rejects call events and JRuby does not report this call, so
