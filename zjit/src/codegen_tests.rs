@@ -3546,6 +3546,18 @@ fn test_invokesuper() {
 }
 
 #[test]
+fn test_invokesuper_outside_method() {
+    // `super` in a frame without a method entry raises. Profiling it must not record a NULL method entry.
+    assert_snapshot!(inspect(r#"
+        iseq = RubyVM::InstructionSequence.compile("begin; super; rescue NoMethodError => e; e.message; end")
+        class SuperInClassBody
+          RESULT = 3.times.map { begin; super; rescue NoMethodError => e; e.message; end }
+        end
+        [3.times.map { begin; super; rescue NoMethodError => e; e.message; end }, 3.times.map { iseq.eval }, SuperInClassBody::RESULT].uniq
+    "#), @r#"[["super called outside of method", "super called outside of method", "super called outside of method"]]"#);
+}
+
+#[test]
 fn test_invokesuper_to_iseq() {
     assert_snapshot!(inspect(r#"
         class A
