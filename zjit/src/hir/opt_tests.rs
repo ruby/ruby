@@ -30892,6 +30892,73 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_inline_block_return_does_not_inline_recursion_in_same_pass() {
+        eval(r"
+            def yielder = yield
+
+            def m(x, n)
+              yielder { return x if x }
+              return if n == 0
+              m(x, n - 1)
+            end
+
+            def a(x) = m(x, 3)
+            a(nil)
+            a(nil)
+        ");
+        let old_budget = get_option!(inline_budget);
+        let old_max_iterations = get_option!(inline_max_iterations);
+        unsafe {
+            OPTIONS.as_mut().unwrap().inline_budget = INLINE_BUDGET_UNLIMITED;
+            OPTIONS.as_mut().unwrap().inline_max_iterations = 1;
+        }
+        let iseq = crate::cruby::with_rubyvm(|| get_method_iseq("self", "m"));
+        unsafe { crate::cruby::rb_zjit_profile_disable(iseq) };
+        let mut function = iseq_to_hir(iseq).unwrap();
+        function.optimize();
+        function.validate().unwrap();
+        unsafe {
+            OPTIONS.as_mut().unwrap().inline_budget = old_budget;
+            OPTIONS.as_mut().unwrap().inline_max_iterations = old_max_iterations;
+        }
+        let result = hir_string_function(&function);
+        assert_eq!(result.matches("PushInlineFrame :m,").count(), 1, "{result}");
+        assert_eq!(function.inlining_depth(), 3, "{result}");
+    }
+
+    #[test]
+    fn test_inline_block_return_bounds_recursive_returning_block() {
+        eval(r"
+            def m(n)
+              return yield if n == 0
+              m(n - 1) { return n }
+            end
+
+            def a = m(3) { 0 }
+            a
+            a
+        ");
+        let old_budget = get_option!(inline_budget);
+        let old_max_iterations = get_option!(inline_max_iterations);
+        unsafe {
+            OPTIONS.as_mut().unwrap().inline_budget = INLINE_BUDGET_UNLIMITED;
+            OPTIONS.as_mut().unwrap().inline_max_iterations = 1;
+        }
+        let iseq = crate::cruby::with_rubyvm(|| get_method_iseq("self", "m"));
+        unsafe { crate::cruby::rb_zjit_profile_disable(iseq) };
+        let mut function = iseq_to_hir(iseq).unwrap();
+        function.optimize();
+        function.validate().unwrap();
+        unsafe {
+            OPTIONS.as_mut().unwrap().inline_budget = old_budget;
+            OPTIONS.as_mut().unwrap().inline_max_iterations = old_max_iterations;
+        }
+        let result = hir_string_function(&function);
+        assert_eq!(result.matches("PushInlineFrame :m,").count(), 2, "{result}");
+        assert_eq!(function.inlining_depth(), 3, "{result}");
+    }
+
+    #[test]
     fn test_inline_block_return_jumps_to_otherwise_unreachable_return_block() {
         // `@a` has no profile, so find() side-exits before its return block
         eval(r"

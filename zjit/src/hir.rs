@@ -3344,10 +3344,15 @@ fn iseq_has_literal_block_with_return(iseq: IseqPtr) -> bool {
     use crate::codegen::iseq_any_insn;
     iseq_any_insn(iseq, |pc, opcode| opcode == YARVINSN_send && {
         let block_iseq: IseqPtr = unsafe { *pc.add(2) }.as_iseq();
-        !block_iseq.is_null() && iseq_any_insn(block_iseq, |pc, opcode| opcode == YARVINSN_throw && {
-            let throw_state = unsafe { *pc.add(1) }.as_u32();
-            throw_state & VM_THROW_STATE_MASK == RUBY_TAG_RETURN && throw_state & VM_THROW_NO_ESCAPE_FLAG == 0
-        })
+        !block_iseq.is_null() && block_iseq_has_return(block_iseq)
+    })
+}
+
+/// Return true if the block ISEQ may do a non-local `return`
+fn block_iseq_has_return(iseq: IseqPtr) -> bool {
+    crate::codegen::iseq_any_insn(iseq, |pc, opcode| opcode == YARVINSN_throw && {
+        let throw_state = unsafe { *pc.add(1) }.as_u32();
+        throw_state & VM_THROW_STATE_MASK == RUBY_TAG_RETURN && throw_state & VM_THROW_NO_ESCAPE_FLAG == 0
     })
 }
 
@@ -5202,12 +5207,12 @@ impl Function {
     /// Also try and inline constant caches, specialize object allocations, and more.
     fn type_specialize(&mut self) {
         let send_counters = std::mem::take(&mut self.send_counters);
-        self.type_specialize_blocks(self.reverse_post_order(), &send_counters);
+        self.type_specialize_blocks(self.reverse_post_order(), &send_counters, |_| true);
         crate::stats::trace_compile_phase("infer_types", || self.infer_types());
     }
 
-    /// Specialize the instructions in `blocks`. See [`Function::type_specialize`].
-    fn type_specialize_blocks(&mut self, blocks: Vec<BlockId>, send_counters: &HashMap<InsnId, InsnId>) {
+    /// Specialize the instructions in `blocks` that `filter` accepts. See [`Function::type_specialize`].
+    fn type_specialize_blocks(&mut self, blocks: Vec<BlockId>, send_counters: &HashMap<InsnId, InsnId>, filter: impl Fn(&Insn) -> bool) {
         for block in blocks {
             let old_insns = std::mem::take(&mut self.blocks[block].insns);
             assert!(self.blocks[block].insns.is_empty());
@@ -5221,6 +5226,10 @@ impl Function {
                     continue;
                 }
                 let resolved = self.resolve(insn_id);
+                if !filter(resolved.insn(self)) {
+                    self.push_insn_id(block, insn_id);
+                    continue;
+                }
                 match resolved.insn(self) {
                     &Insn::Send { mut recv, cd, state, block: send_block, caller_splat_length, .. } => {
                         let mut has_block = send_block.is_some();
@@ -6291,7 +6300,9 @@ impl Function {
         // inlinable after a later type_specialize pass promotes them to SendDirect.
         // The exceptions are a callee with a literal block that may throw, whose `yield`s inline the
         // block in this pass, and one whose literal block may `return`. See inlined_block_throw_targets.
-        let mut worklist: VecDeque<BlockId> = self.reverse_post_order().into_iter().collect();
+        // Each entry pairs a block with whether callees inlined from it may also inline returning blocks,
+        // bounding each pass to at most three levels (method, yielder, block).
+        let mut worklist: VecDeque<(BlockId, bool)> = self.reverse_post_order().into_iter().map(|b| (b, true)).collect();
 
         // Method frames inlined in this pass with a literal block that may throw, keyed by the
         // caller Snapshot that FrameStates in the frame point to. See inlined_block_throw_targets.
@@ -6299,7 +6310,7 @@ impl Function {
         // Return blocks of method frames inlined in this pass whose literal block may `return`, keyed the same way
         let mut return_blocks: HashMap<InsnId, BlockId> = HashMap::new();
 
-        while let Some(block) = worklist.pop_front() {
+        while let Some((block, inline_returning_block)) = worklist.pop_front() {
             // Walk this block looking for an inlinable SendDirect. Under the
             // basic-block invariant, the terminator is the last instruction in
             // the block and SendDirect is never a terminator (it has an
@@ -6444,7 +6455,9 @@ impl Function {
                     let pop = InlineFramePop { iseq, argc: args_len, state };
                     yielders.insert(post_send_caller, InlinedYielder { blockiseq, return_block: continuation, pop });
                 }
-                let has_returning_block = matches!(inline_call, InlineCall::Send { .. }) && iseq_has_literal_block_with_return(iseq);
+                let has_returning_block = inline_returning_block
+                    && matches!(inline_call, InlineCall::Send { .. })
+                    && iseq_has_literal_block_with_return(iseq);
                 if has_returning_block {
                     return_blocks.insert(post_send_caller, continuation);
                 }
@@ -6582,22 +6595,31 @@ impl Function {
                 }
 
                 // The post-Send tail now lives in `continuation` and may itself
-                // contain further inlinable SendDirects. Queue it for scanning
-                // so we handle every SendDirect at the current level in this
-                // single inline_methods call.
-                worklist.push_back(continuation);
+                // contain further inlinable SendDirects. Queue it at the same level as
+                // `block`; nested callee blocks are pushed to the front so each method's
+                // returning blocks finish before the next top-level call is inlined.
+                if inline_returning_block {
+                    worklist.push_back((continuation, true));
+                } else {
+                    worklist.push_front((continuation, false));
+                }
 
                 // The callee's `yield`s to a literal block are InvokeBlockIseqDirect already.
                 // If the block may throw, inline it in this pass, while the frames that its
                 // `break` or non-local `return` unwinds are known.
                 let callee_blocks: Vec<BlockId> = (pre_blocks_len..self.blocks.len()).map(BlockId::from).filter(|&b| b != continuation).collect();
                 if has_returning_block {
-                    // Specialize the call that takes the literal block now, so that the block's `return` can jump
-                    // to `continuation` before any pass optimizes it for its current predecessors.
-                    self.type_specialize_blocks(callee_blocks.clone(), &HashMap::new());
+                    // Specialize only calls that take a returning literal block now, so the block's
+                    // `return` can jump to `continuation` before any pass optimizes it.
+                    self.type_specialize_blocks(callee_blocks.clone(), &HashMap::new(), |insn| matches!(
+                        insn,
+                        &Insn::Send { block: Some(BlockHandler::BlockIseq(blockiseq)), .. } if block_iseq_has_return(blockiseq)
+                    ));
                 }
                 if throwing_blockiseq.is_some() || has_returning_block {
-                    worklist.extend(callee_blocks);
+                    for &callee_block in callee_blocks.iter().rev() {
+                        worklist.push_front((callee_block, false));
+                    }
                 }
 
                 // Done with this block: the rest of it is in `continuation`.
@@ -9357,7 +9379,7 @@ pub struct FrameState {
     /// is depth 0; each level of inlining increments it by one. Codegen uses
     /// this to pick a distinct JITFrame slot per active inlined frame so that
     /// `cfp->jit_return` values do not alias across the shared native stack frame.
-    /// This value's upper bound is twice the `inline_max_iterations` value. See [InlineDepth].
+    /// This value's upper bound is three times the `inline_max_iterations` value. See [InlineDepth].
     pub depth: InlineDepth,
 }
 
