@@ -2255,22 +2255,27 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *  The new class may be named or anonymous,
  *  and may have members (added setter and getter methods) or be memberless.
  *
- *  ## Creating Classes
+ *  ## Creating \Struct Classes
  *
- *  ### Named \Class
+ *  ### Named \Struct \Class
  *
- *  To create a named class, call Struct.new with string argument `class_name`;
+ *  To create a named \Struct class, call Struct.new with string argument `class_name`;
  *  the method returns a new class that is nested in class \Struct:
  *
  *  ```
- *  Struct.new('Foo') # => Struct::Foo
+ *  Struct.new('Point', :x, :y) # => Struct::Point
+ *  Struct::Point.new(2, 3)     # => #<struct Struct::Point x=2, y=3>
  *  ```
  *
- *  For a class with no name, see [Anonymous Class][Anonymous Class] below.
+ *  The new class is nested in \Struct itself, and may be cited as `Struct::Point`;
+ *  this usage adds nothing to the current namespace.
  *
- *  ### \Class with Members
+ *  For a \Struct class with no name, see [Anonymous Class][Anonymous Class].
  *
- *  To create a class with members, call Struct.new with symbol arguments `members`;
+ *  ### \Struct \Class with Members
+ *
+ *  To create a \Struct class with members, call Struct.new
+ *  with symbol or string arguments `members`;
  *  the method returns a new class that has added setter and getter methods
  *  corresponding to the given `members`:
  *
@@ -2285,102 +2290,133 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *  point                      # => #<struct Point x=4, y=5>
  *  ```
  *
- *  For a class without members, see [Memberless Class][Memberless Class] below.
+ *  With keyword `keyword_init` given as `nil` (the default),
+ *  a \Struct class constructor may take either positional or keyword arguments:
  *
- *  ### Anonymous \Class
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  Point.new(2, 3)    # => #<struct Point x=2, y=3>
+ *  Point.new(y: 3, x: 2)    # => #<struct Point x=2, y=3>
+ *  ```
  *
- *  ### Memberless \Class
+ *  With keyword `keyword_init` given as `true`,
+ *  the class constructor may take only keyword arguments:
  *
- *  ## Working with the New \Class
+ *  ```
+ *  Point = Struct.new(:x, :y, keyword_init: true)
+    Point.new(y: 3, x: 2) # => #<struct Point x=2, y=3>
+    Point.new(2, 3)       # Raises ArgumentError.
+ *  ```
  *
- *  This example creates a subclass of +Struct+, <tt>Struct::Customer</tt>;
- *  the first argument, a string, is the name of the subclass;
- *  the other arguments, symbols, determine the _members_ of the new subclass.
+ *  With keyword `keyword_init` given as `false`,
+ *  the class constructor may take only positional arguments:
  *
- *    Customer = Struct.new('Customer', :name, :address, :zip)
- *    Customer.name       # => "Struct::Customer"
- *    Customer.class      # => Class
- *    Customer.superclass # => Struct
+ *  ```
+ *  Point = Struct.new(:x, :y, keyword_init: false)
+ *  Point.new(2, 3)       # => #<struct Point x=2, y=3>
+ *  Point.new(y: 3, x: 2) # => #<struct Point x={y: 3, x: 2}, y=nil>  # Oops!
+ *  ```
  *
- *  Corresponding to each member are two methods, a writer and a reader,
- *  that store and fetch values:
+ *  For a \Struct class without members, see [Memberless Class][Memberless Class].
  *
- *    methods = Customer.instance_methods false
- *    methods # => [:zip, :address=, :zip=, :address, :name, :name=]
+ *  ### Anonymous \Struct \Class
  *
- *  An instance of the subclass may be created,
- *  and its members assigned values, via method <tt>::new</tt>:
+ *  It may be convenient to create an anonymous \Struct class
+ *  and assign it to a constant in the current namespace:
  *
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe # => #<struct Struct::Customer name="Joe Smith", address="123 Maple, Anytown NC", zip=12345>
+ *  ```
+ *  Point = Struct.new(:x, :y) # => Point
+ *  point = Point.new(2, 3)    # => #<struct Point x=2, y=3>
+ *  ```
  *
- *  The member values may be managed thus:
+ *  ### Memberless \Struct \Class
  *
- *    joe.name    # => "Joe Smith"
- *    joe.name = 'Joseph Smith'
- *    joe.name    # => "Joseph Smith"
+ *  A memberless \Struct class is defined with no members.
+ *  It provides a lightweight way to create objects that have a class identity
+ *  and can be distinguished from other objects,
+ *  but carry no automatically defined data.
  *
- *  And thus; note that member name may be expressed as either a string or a symbol:
+ *  Its uses include:
  *
- *    joe[:name]  # => "Joseph Smith"
- *    joe[:name] = 'Joseph Smith, Jr.'
- *    joe['name'] # => "Joseph Smith, Jr."
+ *  - Sentinel objects: Represent special values
+ *    distinct from `nil`, `false`, or ordinary objects.
+ *  - Unique markers: Provide recognizable objects
+ *    for signaling special conditions or states.
+ *  - Type identification: Provide distinct classes
+ *    for grouping or identifying related objects.
  *
- *  See Struct::new.
+ *  For example:
  *
- *  ## What's Here
+ *  ```
+ *  Sentinel = Struct.new
+ *  MISSING = Sentinel.new
+ *  ```
  *
- *  First, what's elsewhere. Class \Struct:
+ *  Unlike a plain `Object.new`, the instance has a dedicated class,
+ *  which can be useful when checking its type or defining behavior
+ *  specific to the sentinel.
  *
- *  - Inherits from {class Object}[rdoc-ref:Object@Whats+Here].
- *  - Includes {module Enumerable}[rdoc-ref:Enumerable@Whats+Here],
+ *  ### Creating with a Block
+ *
+ *  \Method Struct.new may be called with a block.
+ *
+ *  The block is called with the new \Struct class, and returns that class.
+ *  The block runs in the context of the new class,
+ *  which means that within the block, `self` is the new class:
+ *
+ *  ```
+ *  Point = Struct.new(:x, :y) {|new_class| p new_class; p self } # => Point
+ *  ```
+ *
+ *  Output:
+ *
+ *  ```
+ *  #<Class:0x0000027e6b8049e0>
+ *  #<Class:0x0000027e6b8049e0>
+ *  ```
+ *
+ *  ## Working with a \Struct \Class
+ *
+ *  Every \Struct class:
+ *
+ *  - Inherits from [class Object](rdoc-ref:Object@Whats+Here).
+ *  - Includes [module Enumerable](rdoc-ref:Enumerable@Whats+Here),
  *    which provides dozens of additional methods.
  *
- *  See also Data, which is a somewhat similar, but stricter concept for defining immutable
- *  value objects.
+ *  The class also has the setters and getters specified by its members:
  *
- *  Here, class \Struct provides methods that are useful for:
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  point = Point.new(2, 3) # => #<struct Point x=2, y=3>
+ *  point.respond_to?(:x)   # => true
+ *  point.respond_to?(:y)   # => true
+ *  point.respond_to?(:x=)  # => true
+ *  point.respond_to?(:y=)  # => true
+ *  ```
  *
- *  - {Creating a Struct Subclass}[rdoc-ref:Struct@Methods+for+Creating+a+Struct+Subclass]
- *  - {Querying}[rdoc-ref:Struct@Methods+for+Querying]
- *  - {Comparing}[rdoc-ref:Struct@Methods+for+Comparing]
- *  - {Fetching}[rdoc-ref:Struct@Methods+for+Fetching]
- *  - {Assigning}[rdoc-ref:Struct@Methods+for+Assigning]
- *  - {Iterating}[rdoc-ref:Struct@Methods+for+Iterating]
- *  - {Converting}[rdoc-ref:Struct@Methods+for+Converting]
+ *  ### Methods for Assigning
  *
- *  ### Methods for Creating a Struct Subclass
- *
- *  - ::new: Returns a new subclass of \Struct.
- *
- *  ### Methods for Querying
- *
- *  - #hash: Returns the integer hash code.
- *  - #size (aliased as #length): Returns the number of members.
- *
- *  ### Methods for Comparing
- *
- *  - #==: Returns whether a given object is equal to +self+, using <tt>==</tt>
- *    to compare member values.
- *  - #eql?: Returns whether a given object is equal to +self+,
- *    using <tt>eql?</tt> to compare member values.
+ *  - #[]=: Assigns a given value to a given member name.
  *
  *  ### Methods for Fetching
  *
  *  - #[]: Returns the value associated with a given member name.
- *  - #to_a (aliased as #values, #deconstruct): Returns the member values in +self+ as an array.
+ *  - #to_a (aliased as #values, #deconstruct): Returns the member values in `self` as an array.
  *  - #deconstruct_keys: Returns a hash of the name/value pairs
  *    for given member names.
  *  - #dig: Returns the object in nested objects that is specified
  *    by a given member name and additional arguments.
  *  - #members: Returns an array of the member names.
- *  - #select (aliased as #filter): Returns an array of member values from +self+,
+ *  - #select (aliased as #filter): Returns an array of member values from `self`,
  *    as selected by the given block.
  *  - #values_at: Returns an array containing values for given member names.
  *
- *  ### Methods for Assigning
+ *  ### Methods for Comparing
  *
- *  - #[]=: Assigns a given value to a given member name.
+ *  - #==: Returns whether a given object is equal to `self`, using `==`
+ *    to compare member values.
+ *  - #eql?: Returns whether a given object is equal to `self`,
+ *    using `eql?` to compare member values.
  *
  *  ### Methods for Iterating
  *
@@ -2389,8 +2425,13 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *
  *  ### Methods for Converting
  *
- *  - #inspect (aliased as #to_s): Returns a string representation of +self+.
- *  - #to_h: Returns a hash of the member name/value pairs in +self+.
+ *  - #inspect (aliased as #to_s): Returns a string representation of `self`.
+ *  - #to_h: Returns a hash of the member name/value pairs in `self`.
+ *
+ *  ### Methods for Querying
+ *
+ *  - #hash: Returns the integer hash code.
+ *  - #size (aliased as #length): Returns the number of members.
  *
  *
  *  [Anonymous Class]: rdoc-ref:Struct@Anonymous+Class
