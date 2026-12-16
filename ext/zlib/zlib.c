@@ -803,7 +803,11 @@ zstream_append_buffer(struct zstream *z, const Bytef *src, rb_len_t len)
     }
 
     if ((rb_len_t)rb_str_capacity(z->buf) < RSTRING_LEN(z->buf) + len) {
+	const Bytef *ptr = (const Bytef *)RSTRING_PTR(z->buf);
+	/* src may point into z->buf, which the expansion can move */
+	long off = (src >= ptr && src < ptr + RSTRING_LEN(z->buf)) ? src - ptr : -1;
 	rb_str_modify_expand(z->buf, len);
+	if (off >= 0) src = (const Bytef *)RSTRING_PTR(z->buf) + off;
 	z->stream.avail_out = 0;
     }
     else {
