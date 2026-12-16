@@ -953,10 +953,21 @@ impl Vm<'_, '_, '_> {
             let pat = self.prog.bytes(operands + 4, len);
             let text = &self.sb[..self.end as usize];
             while let Some((prev, next)) = crate::unicode::match_fold(pat, text, *s as usize) {
+                let matched = &text[*s as usize..next];
                 *sprev = pos(prev);
                 *s = pos(next);
                 n += 1;
                 self.msa.advance(3)?;
+                // Only complete characters are independent of the bytes
+                // following the previous spelling of this folded literal.
+                if !matched.is_empty() && text[next..].starts_with(matched) && std::str::from_utf8(matched).is_ok() {
+                    while text[*s as usize..].starts_with(matched) {
+                        *sprev += pos(matched.len());
+                        *s += pos(matched.len());
+                        n += 1;
+                        self.msa.advance(3)?;
+                    }
+                }
             }
             return Ok(n);
         }
@@ -3476,26 +3487,54 @@ pub fn search(
         }
     }
 
-    // For a single-byte class or word repeated by itself the search
-    // map is exact. It gives both ends of the run without a VM frame.
-    if reg.char_plus != 0 && start < range && end - start <= MAX_PREFILTER_BYTES && reg.optimize == ONIG_OPTIMIZE_MAP && enc.is_single_byte()
-        && matches!(reg.program[reg.char_plus], OP_CCLASS | OP_WORD | OP_NOT_WORD | OP_ASCII_WORD | OP_NOT_ASCII_WORD)
-    {
-        let Some(at) = map_search(reg, sb, start, range) else {
-            return mismatch(reg, &mut region);
-        };
-        let n = sb[at..].iter().position(|&b| reg.map[usize::from(b)] == 0).unwrap_or(end - at);
-        if n >= 128 {
-            let result = check();
-            if result != 0 {
-                return result as isize;
+    if enc.is_utf8() && option == 0 && start < range && !is_find_condition(reg.options) {
+        if let [boundary @ (OP_WORD_BOUND | OP_NOT_WORD_BOUND), word @ (OP_WORD | OP_NOT_WORD), OP_END] = reg.program[..] {
+            let mut prev = enc.get_prev_char_head(sb, 0, start, end).is_some_and(|p| enc.is_mbc_word(sb, p, end));
+            let mut at = start;
+            let mut budget = MatchArg::new(option, global_pos, end, check);
+            while at < range {
+                let (code, len) = crate::utf8::decode(sb, at, end);
+                if len < 0 {
+                    break;
+                }
+                let current = crate::unicode::word(code);
+                if (current != prev) == (boundary == OP_WORD_BOUND) && current == (word == OP_WORD) {
+                    if let Some(r) = region {
+                        r.beg[0] = pos(at);
+                        r.end[0] = pos(at + len as usize);
+                    }
+                    return pos(at);
+                }
+                if let Err(error) = budget.advance(2) {
+                    return error;
+                }
+                prev = current;
+                at += len as usize;
+            }
+            if at >= range {
+                return mismatch(reg, &mut region);
             }
         }
-        if let Some(r) = region {
-            r.beg[0] = pos(at);
-            r.end[0] = pos(at + n);
+    }
+
+    // For a single-byte class or word repeated by itself the search
+    // map is exact. It gives both ends of the run without a VM frame.
+    if reg.char_plus != 0 && start < range && option == 0 && reg.optimize == ONIG_OPTIMIZE_MAP && enc.is_single_byte()
+        && matches!(reg.program[reg.char_plus], OP_CCLASS | OP_WORD | OP_NOT_WORD | OP_ASCII_WORD | OP_NOT_ASCII_WORD)
+    {
+        let limit = end.min(start.saturating_add(127));
+        if let Some(at) = map_search(reg, sb, start, range.min(limit)) {
+            let n = sb[at..limit].iter().position(|&b| reg.map[usize::from(b)] == 0).unwrap_or(limit - at);
+            if at + n < limit || limit == end {
+                if let Some(r) = region {
+                    r.beg[0] = pos(at);
+                    r.end[0] = pos(at + n);
+                }
+                return pos(at);
+            }
+        } else if limit >= range {
+            return mismatch(reg, &mut region);
         }
-        return pos(at);
     }
 
     if let Some(steps) = &reg.byte_steps {
