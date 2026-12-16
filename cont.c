@@ -2867,6 +2867,7 @@ rb_threadptr_root_fiber_setup(rb_thread_t *th)
     coroutine_initialize_main(&fiber->context);
 
     th->ec = &fiber->cont.saved_ec;
+    th->root_fiber = fiber;
 
     cont_init_jit_cont(&fiber->cont);
 }
@@ -2985,10 +2986,7 @@ fiber_switch(rb_fiber_t *fiber, int argc, const VALUE *argv, int kw_splat, rb_fi
     rb_context_t *cont = &fiber->cont;
     rb_thread_t *th = GET_THREAD();
 
-    /* make sure the root_fiber object is available */
-    if (th->root_fiber == NULL) {
-        th->root_fiber = th->ec->fiber_ptr;
-    }
+    VM_ASSERT(th->root_fiber != NULL);
 
     if (th->ec->fiber_ptr == fiber) {
         /* ignore fiber context switch
