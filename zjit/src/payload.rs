@@ -27,7 +27,8 @@ pub struct IseqPayload {
     pub self_is_heap_object: bool,
     /// Whether a Symbol block arg exited for refinements; next version leaves such sends dynamic.
     pub exited_for_block_arg_refinements: bool,
-    /// Number of recompile exits before invalidating the current version. See `exit_recompile`.
+    /// Remaining recompile exits before invalidating the current [`IseqVersion`].
+    /// See [`crate::codegen::exit_recompile`].
     pub num_exits_until_invalidate: NumExits,
     /// Cached result of [`crate::codegen::iseq_may_write_block_code`].
     pub may_write_block_code: Option<bool>,

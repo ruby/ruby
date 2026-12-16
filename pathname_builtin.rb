@@ -1504,24 +1504,20 @@ class Pathname    # * File *
   #  See {Filesystem Modes}[rdoc-ref:file/filesystem_modes.md]
   #  and especially {Setting a Mode}[rdoc-ref:file/filesystem_modes.md@Setting+a+Mode].
   #
-  #  These examples use
-  #  a {helper method}[rdoc-ref:file/filesystem_modes.md@Helper+Method], `mode`,
-  #  that displays a mode both in octal digits and in characters:
-  #
   # ```ruby
   # dirpath = 'doc/foo'
   # dir_pn = Pathname(dirpath)
-  # dir_pn.mkdir         # Create directory.
-  # mode(dirpath)        # => "040775 drwxrwxr-x"
+  # dir_pn.mkdir              # Create directory.
+  # dir_pn.stat.mode.to_s(8)  # => "40775"
   # filepath = File.join(dirpath, 't.tmp')
   # file_pn = Pathname(filepath)
-  # file_pn.write('bar') # Create file.
-  # mode(filepath)       # => "100664 -rw-rw-r--"
-  # file_pn.chmod(0755)  # Change file mode.
-  # mode(filepath)       # => "100755 -rwxr-xr-x"
-  # dir_pn.chmod(0644)   # Change directory mode.
-  # mode(dirpath)        # => "040644 drw-r--r--"
-  # dir_pn.rmtree        # Clean up.
+  # file_pn.write('bar')      # Create file.
+  # file_pn.stat.mode.to_s(8) # => "100664"
+  # file_pn.chmod(0755)       # Change file mode.
+  # file_pn.stat.mode.to_s(8) # => "100755"
+  # dir_pn.chmod(0644)        # Change directory mode.
+  # dir_pn.stat.mode.to_s(8)  # => "40644"
+  # dir_pn.rmtree             # Clean up.
   # ```
   #
   def chmod(mode) File.chmod(mode, @path) end

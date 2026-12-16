@@ -4298,7 +4298,6 @@ void rb_fiber_mark_self(const struct rb_gc_mark_ctx *ctx, const rb_fiber_t *fib)
 void rb_fiber_update_self(rb_fiber_t *fib);
 void rb_threadptr_root_fiber_setup(rb_thread_t *th);
 void rb_root_fiber_obj_setup(rb_thread_t *th, void *objspace);
-void rb_threadptr_root_fiber_release(rb_thread_t *th);
 
 static void
 thread_compact(void *ptr)
@@ -4358,6 +4357,7 @@ thread_mark(void *ptr)
      * rb_ractor_t), so an inherited Thread keeps a dead Ractor alive just as it does
      * upstream. */
     if (th->ractor) rb_gc_mark_ctx(&ctx, rb_ractor_self(th->ractor));
+    // root_fiber is NULL when setting up the thread in rb_threadptr_root_fiber_setup, like ec
     if (th->root_fiber) rb_fiber_mark_self(&ctx, th->root_fiber);
 
     RUBY_ASSERT(th->ec == NULL || th->ec == rb_fiberptr_get_ec(th->ec->fiber_ptr));
@@ -4424,9 +4424,6 @@ thread_memsize(const void *ptr)
     const rb_thread_t *th = ptr;
     size_t size = sizeof(rb_thread_t);
 
-    if (!th->root_fiber) {
-        size += th->ec->vm_stack_size * sizeof(VALUE);
-    }
     if (th->ec->local_storage) {
         size += rb_id_table_memsize(th->ec->local_storage);
     }

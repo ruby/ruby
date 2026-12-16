@@ -1739,8 +1739,8 @@ enum_sort_by(VALUE obj)
     rb_block_call(obj, id_each, 0, 0, sort_by_i, (VALUE)memo);
     ary = data->ary;
     buf = data->buf;
+    rb_ary_resize(buf, data->n*2);
     if (data->n) {
-        rb_ary_resize(buf, data->n*2);
         rb_ary_concat(ary, buf);
     }
     if (RARRAY_LEN(ary) > 2) {

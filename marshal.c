@@ -234,6 +234,7 @@ mark_dump_arg(void *ptr)
     if (p->has_data) rb_mark_set(&p->data);
     if (p->has_compat_tbl) rb_mark_hash(&p->compat_tbl);
     if (p->has_userdefs) rb_mark_set(&p->userdefs);
+    if (p->has_encodings) rb_mark_tbl(&p->encodings);
     rb_gc_mark(p->str);
 }
 
@@ -442,16 +443,10 @@ load_mantissa(double d, const char *buf, rb_len_t len)
 #define load_mantissa(d, buf, len) (d)
 #endif
 
-#ifdef DBL_DIG
-#define FLOAT_DIG (DBL_DIG+2)
-#else
-#define FLOAT_DIG 17
-#endif
-
 static void
 w_float(double d, struct dump_arg *arg)
 {
-    char buf[FLOAT_DIG + (DECIMAL_MANT + 7) / 8 + 10];
+    char buf[RUBY_FLOAT_STR_MAX_LEN + 1]; /* NUL for snprintf */
 
     if (isinf(d)) {
         if (d < 0) w_cstr("-inf", arg);

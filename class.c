@@ -392,7 +392,7 @@ rb_class_duplicate_classext(rb_classext_t *orig, VALUE klass, const rb_box_t *bo
          *
          * Subclasses are only in the prime classext, so read from orig.
          */
-        VALUE subs_v = RCLASSEXT_SUBCLASSES(orig);
+        VALUE subs_v = RCLASSEXT_SUBCLASSES_LIST(orig);
         if (subs_v) {
             struct rb_subclasses *subs = (struct rb_subclasses *)subs_v;
             VALUE *entries = rb_imemo_subclasses_entries(subs_v);
@@ -479,7 +479,7 @@ push_subclass_entry_to_list(VALUE super, VALUE klass)
             );
 
     RB_VM_LOCKING() {
-        VALUE subs_v = RCLASS_SUBCLASSES(super);
+        VALUE subs_v = RCLASS_SUBCLASSES_LIST(super);
         struct rb_subclasses *subs = (struct rb_subclasses *)subs_v;
 
         if (!subs || subs->count == subs->capacity) {
@@ -535,7 +535,7 @@ rb_module_add_to_subclasses_list(VALUE module, VALUE iclass)
 void
 rb_class_foreach_subclass(VALUE klass, void (*f)(VALUE, VALUE), VALUE arg)
 {
-    VALUE subs_v = RCLASS_SUBCLASSES(klass);
+    VALUE subs_v = RCLASS_SUBCLASSES_LIST(klass);
     if (!subs_v) return;
 
     struct rb_subclasses *subs = (struct rb_subclasses *)subs_v;
@@ -698,9 +698,12 @@ class_associate_super(VALUE klass, VALUE super, bool init)
         if (RB_TYPE_P(klass, T_CLASS) && RB_TYPE_P(super, T_CLASS)) {
             if (RCLASS_SINGLETON_P(klass)) {
                 // Instead of adding singleton classes to the subclass list,
-                // just set a flag so that method cache invalidation takes the
-                // tree path.
-                rb_obj_flags_update_atomic(super, RCLASS_HAS_SUBCLASSES, 0);
+                // just make subclasses non-zero so that method cache
+                // invalidation takes the tree path. If a list is already
+                // there (or is being added under the VM lock) leave it be.
+                if (!RCLASS_SUBCLASSES(super)) {
+                    RUBY_ATOMIC_VALUE_CAS(RCLASS_EXT_PRIME(super)->subclasses, 0, RCLASS_SUBCLASSES_SINGLETON_ONLY);
+                }
             }
             else {
                 class_switch_superclass(super, klass);
@@ -1787,7 +1790,7 @@ rb_include_module(VALUE klass, VALUE module)
         rb_raise(rb_eArgError, "cyclic include detected");
 
     if (RB_TYPE_P(klass, T_MODULE)) {
-        VALUE subs_v = RCLASS_SUBCLASSES(klass);
+        VALUE subs_v = RCLASS_SUBCLASSES_LIST(klass);
         if (subs_v) {
             struct rb_subclasses *subs = (struct rb_subclasses *)subs_v;
             VALUE *entries = rb_imemo_subclasses_entries(subs_v);
@@ -2051,7 +2054,7 @@ rb_prepend_module(VALUE klass, VALUE module)
         rb_vm_check_redefinition_by_prepend(klass);
     }
     if (RB_TYPE_P(klass, T_MODULE)) {
-        VALUE subs_v = RCLASS_SUBCLASSES(klass);
+        VALUE subs_v = RCLASS_SUBCLASSES_LIST(klass);
         VALUE klass_origin = RCLASS_ORIGIN(klass);
         struct rb_id_table *klass_m_tbl = RCLASS_M_TBL(klass);
         struct rb_id_table *klass_origin_m_tbl = RCLASS_M_TBL(klass_origin);

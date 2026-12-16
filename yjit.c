@@ -50,6 +50,12 @@ STATIC_ASSERT(size_t_no_padding_bits, sizeof(size_t) == sizeof(uint64_t));
 // support one scheme for simplicity.
 STATIC_ASSERT(pointer_tagging_scheme, USE_FLONUM);
 
+// YJIT's hand-written control frame size doesn't include bp_check, so YJIT
+// would get the size of a control frame wrong in a build that has it.
+#if VM_DEBUG_BP_CHECK
+#error "YJIT does not support VM_DEBUG_BP_CHECK"
+#endif
+
 // The bindings declare rb_len_t as i64, and codegen reads String and Array
 // lengths at that width.
 STATIC_ASSERT(rb_len_t_matches_bindings, sizeof(rb_len_t) == sizeof(int64_t));

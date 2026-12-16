@@ -277,8 +277,11 @@ fn gen_iseq_entry_point(cb: &mut CodeBlock, iseq: IseqPtr, jit_exception: bool) 
 /// Returns whether `version` was invalidated by this call.
 pub fn invalidate_iseq_version(cb: &mut CodeBlock, iseq: IseqPtr, version: &mut IseqVersionRef) -> bool {
     let payload = get_or_create_iseq_payload(iseq);
+    // Once the code region is full, a new version can't be compiled, so keep this one as at the
+    // version limit: its patch points exit, but its other paths and callers keep running JIT code.
     if !unsafe { version.as_ref() }.is_invalidated()
         && payload.versions.len() < max_iseq_versions()
+        && !cb.has_dropped_bytes()
     {
         unsafe { version.as_mut() }.status = IseqStatus::Invalidated;
         unsafe { rb_iseq_reset_jit_func(iseq) };
@@ -4048,7 +4051,7 @@ macro_rules! c_callable {
 pub(crate) use c_callable;
 
 c_callable! {
-    /// Called from JIT side-exit code to invalidate the compiled unit for recompilation.
+    /// Called from JIT side-exit code to invalidate an [`IseqVersion`] for recompilation.
     ///
     /// `compiled_iseq_raw` is the ISEQ that was actually compiled. For an exit out
     /// of inlined code, the inliner folds the callee's body into the outer ISEQ, so
@@ -4059,16 +4062,15 @@ c_callable! {
     /// Invalidation resets the ISEQ's call counter and re-stubs incoming JIT-to-JIT calls,
     /// so every entry runs the profiling window in the interpreter before the next compile.
     pub(crate) fn exit_recompile(compiled_iseq_raw: VALUE) {
-        // Fast check before taking the VM lock: skip if the compiled unit is already
-        // invalidated or at the version limit. This avoids expensive lock acquisition
-        // on every shape guard exit taken by frames still running the invalidated code.
-        // The check is on the compiled unit because that is the version we invalidate.
+        // Fast check before taking the VM lock: skip if compiled_iseq's latest version is
+        // invalidated, at the version limit, or kept because the code region is full.
         {
             let compiled_iseq: IseqPtr = compiled_iseq_raw.as_iseq();
             let payload = get_or_create_iseq_payload(compiled_iseq);
             let already_done = payload.versions.last()
                 .map_or(false, |v| unsafe { v.as_ref() }.is_invalidated())
-                || payload.versions.len() >= max_iseq_versions();
+                || payload.versions.len() >= max_iseq_versions()
+                || ZJITState::get_code_block().has_dropped_bytes();
             if already_done {
                 return;
             }

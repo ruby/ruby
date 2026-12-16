@@ -50,6 +50,9 @@ struct rb_classext_struct {
     /**
      * imemo_subclasses VALUE tracking this class's subclasses.
      * Only used in prime classext. Lazily allocated on first subclass addition.
+     * Singleton classes aren't tracked; a class whose only subclasses have
+     * been singleton classes holds RCLASS_SUBCLASSES_SINGLETON_ONLY instead.
+     * Never reset to 0, so non-zero means the class has had a subclass.
      */
     VALUE subclasses;
 
@@ -221,7 +224,7 @@ static inline void RCLASSEXT_SET_INCLUDER(rb_classext_t *ext, VALUE klass, VALUE
  * so always those should be writable.
  */
 #define RCLASS_CVC_TBL(c) (RCLASS_EXT_READABLE(c)->cvc_tbl)
-#define RCLASS_SUBCLASSES(c) (RCLASS_EXT_PRIME(c)->subclasses)
+#define RCLASS_SUBCLASSES(c) RUBY_ATOMIC_VALUE_LOAD(RCLASS_EXT_PRIME(c)->subclasses)
 #define RCLASS_ORIGIN(c) (RCLASS_EXT_READABLE(c)->origin_)
 #define RICLASS_IS_ORIGIN_P(c) (RCLASS_EXT_READABLE(c)->iclass_is_origin)
 #define RCLASS_PERMANENT_CLASSPATH_P(c) (RCLASS_EXT_READABLE(c)->permanent_classpath)
@@ -248,8 +251,6 @@ static inline void RCLASSEXT_SET_INCLUDER(rb_classext_t *ext, VALUE klass, VALUE
 #define RCLASS_WRITABLE_CALLABLE_M_TBL(c) (RCLASS_EXT_WRITABLE(c)->callable_m_tbl)
 #define RCLASS_WRITABLE_CC_TBL(c) (RCLASS_EXT_WRITABLE(c)->cc_tbl)
 #define RCLASS_WRITABLE_CVC_TBL(c) (RCLASS_EXT_WRITABLE(c)->cvc_tbl)
-// Subclasses are only in the prime classext (box-invariant)
-#define RCLASS_WRITABLE_SUBCLASSES(c) (RCLASS_EXT_PRIME(c)->subclasses)
 
 static inline void RCLASS_SET_SUPER(VALUE klass, VALUE super);
 static inline void RCLASS_WRITE_SUPER(VALUE klass, VALUE super);
@@ -262,6 +263,10 @@ static inline void RCLASS_WRITE_CVC_TBL(VALUE klass, VALUE table);
 
 static inline void RCLASS_WRITE_SUPERCLASSES(VALUE klass, size_t depth, VALUE *superclasses, bool with_self);
 static inline void RCLASS_SET_SUBCLASSES(VALUE klass, VALUE subclasses);
+static inline VALUE RCLASS_SUBCLASSES_LIST(VALUE klass);
+
+// Stored in subclasses by a class whose only subclasses have been singleton classes
+#define RCLASS_SUBCLASSES_SINGLETON_ONLY Qtrue
 
 static inline void RCLASS_SET_ORIGIN(VALUE klass, VALUE origin);
 static inline void RCLASS_WRITE_ORIGIN(VALUE klass, VALUE origin);
@@ -287,7 +292,6 @@ static inline void RCLASS_WRITE_CLASSPATH(VALUE klass, VALUE classpath, bool per
 // 3 is RMODULE_IS_REFINEMENT for RMODULE
 #define RCLASS_BOXABLE FL_USER4
 #define RCLASS_ALLOCATOR_DEFINED FL_USER5
-#define RCLASS_HAS_SUBCLASSES FL_USER6
 
 static inline st_table *
 RCLASS_CLASSEXT_TBL(VALUE klass)
@@ -766,7 +770,22 @@ static inline void
 RCLASS_SET_SUBCLASSES(VALUE klass, VALUE subclasses)
 {
     rb_classext_t *ext = RCLASS_EXT_PRIME(klass);
-    RB_OBJ_WRITE(klass, &RCLASSEXT_SUBCLASSES(ext), subclasses);
+    RUBY_ATOMIC_VALUE_SET(RCLASSEXT_SUBCLASSES(ext), subclasses);
+    RB_OBJ_WRITTEN(klass, Qundef, subclasses);
+}
+
+/* The imemo_subclasses list of a prime classext, or 0 if it has none. */
+static inline VALUE
+RCLASSEXT_SUBCLASSES_LIST(rb_classext_t *ext)
+{
+    VALUE subclasses = RUBY_ATOMIC_VALUE_LOAD(RCLASSEXT_SUBCLASSES(ext));
+    return subclasses == RCLASS_SUBCLASSES_SINGLETON_ONLY ? 0 : subclasses;
+}
+
+static inline VALUE
+RCLASS_SUBCLASSES_LIST(VALUE klass)
+{
+    return RCLASSEXT_SUBCLASSES_LIST(RCLASS_EXT_PRIME(klass));
 }
 
 static inline void
