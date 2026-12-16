@@ -8163,6 +8163,52 @@ fn test_attr_writer() {
 }
 
 #[test]
+fn test_attr_writer_shape_guard_recompiles() {
+    set_inline_threshold(0);
+    set_call_threshold(4);
+    rb_zjit_prepare_options();
+    eval("
+        class C
+          attr_accessor :foo
+          def initialize(extra = false)
+            @bar = 0 if extra
+            @foo = 1
+          end
+        end
+
+        class Holder
+          def initialize
+            @h1 = 1
+            @h2 = 2
+          end
+
+          def write(other, v)
+            other.foo = v
+          end
+        end
+
+        holder = Holder.new
+        c1 = C.new
+        c2 = C.new(true)
+        i = 0
+        while i < 4
+          holder.write(c1, 10)
+          i += 1
+        end
+        i = 0
+        while i < 50
+          holder.write(c2, 20)
+          i += 1
+        end
+    ");
+    let iseq = get_method_iseq("Holder.new", "write");
+    assert!(get_or_create_iseq_payload(iseq).versions.len() >= 2);
+    let exits = unsafe { *crate::stats::counter_ptr(crate::stats::Counter::exit_guard_shape_failure) };
+    assert!(exits < 20, "expected recompile to stop shape exits, got {exits}");
+    assert_eq!(eval("c = C.new(true); Holder.new.write(c, 99); c.foo"), VALUE::fixnum_from_usize(99));
+}
+
+#[test]
 fn test_attr_writer_with_keyword_argument() {
     eval("
         class C
