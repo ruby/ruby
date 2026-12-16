@@ -4160,6 +4160,24 @@ impl Function {
         // Fill entry parameter types
         self.copy_param_types();
 
+        let rpo = self.reverse_post_order();
+        self.num_instructions = self.infer_types_in_rpo(self.entries_block, &rpo).0;
+    }
+
+    /// Infer types for instructions from `entry` until `stop`, returning reachable blocks in RPO.
+    fn infer_types_until(&mut self, entry: BlockId, stop: BlockId) -> Vec<BlockId> {
+        let rpo = self.reverse_post_order_from(entry, Some(stop));
+        for &block in &rpo {
+            for &id in self.blocks[block].params.iter().chain(&self.blocks[block].insns) {
+                self.insn_types[id] = types::Empty;
+            }
+        }
+        let (_, reachable) = self.infer_types_in_rpo(entry, &rpo);
+        rpo.into_iter().filter(|&b| reachable.get(b)).collect()
+    }
+
+    /// Infer types for instructions in `rpo`, starting reachability from `entry`.
+    fn infer_types_in_rpo(&mut self, entry: BlockId, rpo: &[BlockId]) -> (usize, BlockSet) {
         // Assign `new_type` to `insn` if it differs from the recorded type.
         // Returns `true` if a write actually happened, `false` if the type
         // Macro instead of closure so the borrow checker sees individual field
@@ -4180,7 +4198,7 @@ impl Function {
         }
 
         let mut reachable = BlockSet::with_capacity(self.blocks.len());
-        reachable.insert(self.entries_block);
+        reachable.insert(entry);
 
         // Repeatedly walk the graph in RPO order, computing types until fixpoint. For each
         // iteration over the CFG, track the following two attributes to detect the fixpoint:
@@ -4195,7 +4213,6 @@ impl Function {
         // be propagated forwards. It follows that a node's type can only be inferred from its
         // predecessors. RPO ordering ensures all of a node's predecessors have been processed;
         // therefore, a single walk of the RPO ordering will reach the fixpoint.
-        let rpo = self.reverse_post_order();
         // Map BlockId -> rpo index. Used to detect back edge traversal. If an edge targets a block
         // with rpo index <= the current rpo index it's a back edge. Note that `rpo_order` must be
         // of size `self.blocks.len()` to support all possible block IDs; however, `rpo` only
@@ -4284,6 +4301,9 @@ impl Function {
                             continue;
                         }
                         &Insn::Jump(BranchEdge { target, ref args }) => {
+                            if rpo_order[target] == usize::MAX {
+                                continue;
+                            }
                             reachable.insert(target);
                             let arg_types: Vec<Type> = args.iter().map(|a| self.type_of(*a)).collect();
                             for (idx, arg_type) in arg_types.into_iter().enumerate() {
@@ -4306,8 +4326,7 @@ impl Function {
                 }
             }
             if !changed || !traversed_back_edge {
-                self.num_instructions = num_instructions;
-                break;
+                return (num_instructions, reachable);
             }
         }
     }
@@ -5207,12 +5226,12 @@ impl Function {
     /// Also try and inline constant caches, specialize object allocations, and more.
     fn type_specialize(&mut self) {
         let send_counters = std::mem::take(&mut self.send_counters);
-        self.type_specialize_blocks(self.reverse_post_order(), &send_counters, |_| true);
+        self.type_specialize_blocks(self.reverse_post_order(), &send_counters, |_, _| true);
         crate::stats::trace_compile_phase("infer_types", || self.infer_types());
     }
 
     /// Specialize the instructions in `blocks` that `filter` accepts. See [`Function::type_specialize`].
-    fn type_specialize_blocks(&mut self, blocks: Vec<BlockId>, send_counters: &HashMap<InsnId, InsnId>, filter: impl Fn(&Insn) -> bool) {
+    fn type_specialize_blocks(&mut self, blocks: Vec<BlockId>, send_counters: &HashMap<InsnId, InsnId>, filter: impl Fn(&Self, &Insn) -> bool) {
         for block in blocks {
             let old_insns = std::mem::take(&mut self.blocks[block].insns);
             assert!(self.blocks[block].insns.is_empty());
@@ -5226,7 +5245,7 @@ impl Function {
                     continue;
                 }
                 let resolved = self.resolve(insn_id);
-                if !filter(resolved.insn(self)) {
+                if !filter(self, resolved.insn(self)) {
                     self.push_insn_id(block, insn_id);
                     continue;
                 }
@@ -6438,6 +6457,16 @@ impl Function {
                     }
                 };
 
+                let has_returning_block = inline_returning_block
+                    && matches!(inline_call, InlineCall::Send { .. })
+                    && iseq_has_literal_block_with_return(iseq);
+                if has_returning_block && did_inline {
+                    // Refresh caller types before splitting `block`, while the call is still a
+                    // SendDirect and all previous inlined methods have closed return blocks.
+                    self.infer_types();
+                }
+                let has_returning_block = has_returning_block && !self.type_of(send_insn_id).bit_equal(types::Empty);
+
                 // Bump the rough estimate of new instructions added by inlining this function
                 self.num_instructions += self.insns.len() - pre_insns_len;
 
@@ -6455,9 +6484,6 @@ impl Function {
                     let pop = InlineFramePop { iseq, argc: args_len, state };
                     yielders.insert(post_send_caller, InlinedYielder { blockiseq, return_block: continuation, pop });
                 }
-                let has_returning_block = inline_returning_block
-                    && matches!(inline_call, InlineCall::Send { .. })
-                    && iseq_has_literal_block_with_return(iseq);
                 if has_returning_block {
                     return_blocks.insert(post_send_caller, continuation);
                 }
@@ -6532,6 +6558,7 @@ impl Function {
                     } else if i < lead_num + opt_num {
                         // Unfilled optional: nil-initialized; default-init code will overwrite.
                         let nil = self.push_insn(block, Insn::Const { val: Const::Value(Qnil) });
+                        self.insn_types[nil] = self.infer_type(nil);
                         self.make_equal_to(param_id, nil);
                     } else if i < param_args_end {
                         // Post-required, keyword, or kw_bits local: the arg sits compactly
@@ -6541,6 +6568,7 @@ impl Function {
                     } else if i < num_locals {
                         // Non-parameter local: nil-initialized.
                         let nil = self.push_insn(block, Insn::Const { val: Const::Value(Qnil) });
+                        self.insn_types[nil] = self.infer_type(nil);
                         self.make_equal_to(param_id, nil);
                     }
                 }
@@ -6607,19 +6635,24 @@ impl Function {
                 // The callee's `yield`s to a literal block are InvokeBlockIseqDirect already.
                 // If the block may throw, inline it in this pass, while the frames that its
                 // `break` or non-local `return` unwinds are known.
-                let callee_blocks: Vec<BlockId> = (pre_blocks_len..self.blocks.len()).map(BlockId::from).filter(|&b| b != continuation).collect();
-                if has_returning_block {
-                    // Specialize only calls that take a returning literal block now, so the block's
+                let callee_blocks = if has_returning_block {
+                    let blocks = self.infer_types_until(callee_entry_body_block, continuation);
+                    // Specialize returning-block calls with known receiver types now, so the block's
                     // `return` can jump to `continuation` before any pass optimizes it.
-                    self.type_specialize_blocks(callee_blocks.clone(), &HashMap::new(), |insn| matches!(
+                    self.type_specialize_blocks(blocks.clone(), &HashMap::new(), |fun, insn| matches!(
                         insn,
-                        &Insn::Send { block: Some(BlockHandler::BlockIseq(blockiseq)), .. } if block_iseq_has_return(blockiseq)
+                        &Insn::Send { recv, state, block: Some(BlockHandler::BlockIseq(blockiseq)), .. }
+                            if block_iseq_has_return(blockiseq)
+                                && !matches!(fun.resolve_receiver_type(recv, fun.type_of(recv), state), ReceiverTypeResolution::NoProfile)
                     ));
-                }
-                if throwing_blockiseq.is_some() || has_returning_block {
-                    for &callee_block in callee_blocks.iter().rev() {
-                        worklist.push_front((callee_block, false));
-                    }
+                    blocks
+                } else if throwing_blockiseq.is_some() {
+                    (pre_blocks_len..self.blocks.len()).map(BlockId::from).filter(|&b| b != continuation).collect()
+                } else {
+                    vec![]
+                };
+                for callee_block in callee_blocks.into_iter().rev() {
+                    worklist.push_front((callee_block, false));
                 }
 
                 // Done with this block: the rest of it is in `continuation`.
@@ -8196,12 +8229,10 @@ impl Function {
 
     /// Return a traversal of the `Function`'s `BlockId`s in reverse post-order.
     pub fn reverse_post_order(&self) -> Vec<BlockId> {
-        let mut result = self.post_order_from(self.entries_block);
-        result.reverse();
-        result
+        self.reverse_post_order_from(self.entries_block, None)
     }
 
-    fn post_order_from(&self, start: BlockId) -> Vec<BlockId> {
+    fn reverse_post_order_from(&self, start: BlockId, stop: Option<BlockId>) -> Vec<BlockId> {
         #[derive(PartialEq)]
         enum Action {
             VisitEdges,
@@ -8209,6 +8240,9 @@ impl Function {
         }
         let mut result = vec![];
         let mut seen = BlockSet::with_capacity(self.blocks.len());
+        if let Some(stop) = stop {
+            seen.insert(stop);
+        }
         let mut stack = vec![(start, Action::VisitEdges)];
         while let Some((block, action)) = stack.pop() {
             if action == Action::VisitSelf {
@@ -8221,6 +8255,7 @@ impl Function {
                 stack.push((target, Action::VisitEdges));
             }
         }
+        result.reverse();
         result
     }
 

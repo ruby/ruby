@@ -1559,6 +1559,36 @@ fn test_inline_block_return_skips_guard_in_inlined_local_method() {
 }
 
 #[test]
+fn test_inline_block_return_in_loop_keeps_receiver_guard() {
+    with_inlining(|| {
+        eval(r"
+            def find(cond, s, x)
+              x.each { |e| return s if cond }
+              [1, 2]
+            end
+            def test(cond, s)
+              x = [1, 2]
+              i = 0
+              while i < 2
+                x = find(cond, s, x)
+                i += 1
+              end
+              x
+            end
+            test(false, 123)
+            test(false, 123)
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits(r"
+            begin
+              test(true, 123)
+            rescue NoMethodError
+              :ok
+            end
+        "), @":ok");
+    });
+}
+
+#[test]
 fn test_inline_large_block_with_return() {
     // The block is larger than the inline threshold, but it's inlined since its `return`
     // can skip a `throw`.
