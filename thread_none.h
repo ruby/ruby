@@ -7,6 +7,7 @@
 // no-thread impl doesn't use TLS but define this to avoid using tls key
 // based implementation in vm.c
 #define RB_THREAD_LOCAL_SPECIFIER
+#define RB_THREAD_LOCAL_INITIAL_EXEC
 
 // This model brings its own scheduler stubs (thread_none.c) instead of the
 // common one; thread.c keys off this.

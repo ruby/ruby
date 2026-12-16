@@ -13486,12 +13486,11 @@ desired_compaction_pages_i(struct heap_page *page, void *data)
 static VALUE
 gc_verify_compaction_references(int argc, VALUE* argv, VALUE self)
 {
-    static ID keywords[3] = {0};
-    if (!keywords[0]) {
-        keywords[0] = rb_intern("toward");
-        keywords[1] = rb_intern("double_heap");
-        keywords[2] = rb_intern("expand_heap");
-    }
+    const ID keywords[3] = {
+        rb_intern("toward"),
+        rb_intern("double_heap"),
+        rb_intern("expand_heap"),
+    };
 
     VALUE options;
     rb_scan_args_kw(rb_keyword_given_p(), argc, argv, ":", &options);

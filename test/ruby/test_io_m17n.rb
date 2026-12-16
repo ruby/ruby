@@ -371,6 +371,33 @@ EOT
          end)
   end
 
+  def test_s_pipe_encoding_keywords
+    IO.pipe(external_encoding: "euc-jp") do |r, w|
+      assert_equal(Encoding::EUC_JP, r.external_encoding)
+      assert_nil(r.internal_encoding)
+    end
+    IO.pipe(encoding: "euc-jp:utf-8") do |r, w|
+      assert_equal(Encoding::EUC_JP, r.external_encoding)
+      assert_equal(Encoding::UTF_8, r.internal_encoding)
+    end
+    IO.pipe(external_encoding: "euc-jp", internal_encoding: "utf-8", undef: :replace) do |r, w|
+      assert_equal(Encoding::EUC_JP, r.external_encoding)
+      assert_equal(Encoding::UTF_8, r.internal_encoding)
+      w << "\xA4\xA2".b
+      w.close
+      assert_equal("\u3042", r.read)
+    end
+    EnvUtil.with_default_internal(Encoding::UTF_8) do
+      IO.pipe(external_encoding: "euc-jp", internal_encoding: nil) do |r, w|
+        assert_equal(Encoding::EUC_JP, r.external_encoding)
+        assert_nil(r.internal_encoding)
+      end
+    end
+    assert_raise_with_message(ArgumentError, /encoding specified twice/) do
+      IO.pipe("euc-jp", external_encoding: "utf-8") {}
+    end
+  end
+
   def test_dup
     pipe("utf-8:euc-jp",
          proc do |w|

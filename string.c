@@ -131,8 +131,6 @@ VALUE rb_cSymbol;
 #define STR_PRECOMPUTED_HASH FL_USER4
 #define STR_SHARED_ROOT FL_USER5
 #define STR_BORROWED FL_USER6
-#define STR_TMPLOCK FL_USER7
-#define STR_NOFREE FL_USER18
 
 #define STR_SET_NOEMBED(str) do {\
     FL_SET((str), STR_NOEMBED);\
@@ -1315,9 +1313,9 @@ rb_str_new_static(const char *ptr, rb_len_t len)
     return str_new_static(rb_cString, ptr, len, 0);
 }
 
-/* Take an xmalloc'd buffer as the String's body.  If capa fits in an embedded slot,
- * copy the bytes into one with the same capacity (MMTk can embed arbitrarily large
- * strings); otherwise the String takes ownership of the buffer.  ptr must hold capa
+/* Take an xmalloc'd buffer as the String's body.  If len fits in an embedded slot,
+ * copy the bytes into one and free the buffer, however much spare capacity it has;
+ * otherwise the String takes ownership of the buffer.  ptr must hold capa
  * bytes plus the terminator for encindex, which is what a Ractor courier's string
  * node carries. */
 VALUE
@@ -1328,10 +1326,9 @@ rb_str_new_owned(char *ptr, rb_len_t len, rb_len_t capa, int encindex)
     int termlen = rb_enc_mbminlen(enc);
 
     VALUE str;
-    if (STR_EMBEDDABLE_P(capa, termlen)) {
-        RUBY_ASSERT(capa >= len);
-
-        str = str_alloc_embed(rb_cString, capa + termlen);
+    RUBY_ASSERT(capa >= len);
+    if (STR_EMBEDDABLE_P(len, termlen)) {
+        str = str_alloc_embed(rb_cString, len + termlen);
         if (len > 0) memcpy(RSTRING_PTR(str), ptr, len);
         STR_SET_LEN(str, len);
         TERM_FILL(RSTRING_PTR(str) + len, termlen);
@@ -2868,9 +2865,6 @@ rb_check_lockedtmp(VALUE str)
     }
 }
 
-// If none of these flags are set, we know we have an modifiable string.
-// If any is set, we need to do more detailed checks.
-#define STR_UNMODIFIABLE_MASK (FL_FREEZE | STR_TMPLOCK | STR_CHILLED)
 static inline void
 str_modifiable(VALUE str)
 {
@@ -2896,9 +2890,6 @@ str_dependent_p(VALUE str)
     }
 }
 
-// If none of these flags are set, we know we have an independent string.
-// If any is set, we need to do more detailed checks.
-#define STR_DEPENDANT_MASK (STR_UNMODIFIABLE_MASK | STR_SHARED | STR_NOFREE)
 static inline int
 str_independent(VALUE str)
 {
@@ -2923,6 +2914,7 @@ str_make_independent_expand(VALUE str, rb_len_t len, rb_len_t expand, const int 
     if (len > capa) len = capa;
 
     if (!STR_EMBED_P(str) && str_embed_capa(str) >= capa + termlen) {
+        RUBY_ASSERT(FL_TEST_RAW(str, STR_SHARED|STR_NOFREE) || !RSTRING(str)->as.heap.ptr);
         ptr = RSTRING(str)->as.heap.ptr;
         STR_SET_EMBED(str);
         memcpy(RSTRING(str)->as.embed.ary, ptr, len);

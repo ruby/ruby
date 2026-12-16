@@ -1843,6 +1843,35 @@ fn test_yield_inlined_caller_block_dispatches_without_guards() {
 }
 
 #[test]
+fn test_yield_inlined_caller_block_after_ep_escape() {
+    with_inlining(|| {
+        assert_snapshot!(inspect("
+            def escape_and_yield = (1.tap { $b = binding if $escape }; yield 7)
+            def test(n) = escape_and_yield { |v| v + n }
+            test(1)
+            test(1)
+            $escape = true
+            [test(1), test(2)]
+        "), @"[8, 9]");
+    });
+}
+
+#[test]
+fn test_yield_inlined_caller_block_after_ep_escape_in_loop() {
+    // The call that escapes the EP comes after the yield in the bytecode
+    with_inlining_threshold(100, || {
+        assert_snapshot!(inspect("
+            def escape_and_yield = (yield 1 while (1.tap { $b = binding if $escape }; $n += 1) < 3)
+            def test(n) = ($n = 0; r = []; escape_and_yield { |v| r << v + n }; r)
+            test(1)
+            test(1)
+            $escape = true
+            test(2)
+        "), @"[3, 3]");
+    });
+}
+
+#[test]
 fn test_inline_blockarg_proc_yield() {
     with_inlining(|| {
         assert_snapshot!(assert_inlines("
@@ -2629,6 +2658,18 @@ fn test_no_ep_escape_patch_point_after_send_does_not_repeat_send() {
     "#);
     assert_contains_opcode("test", YARVINSN_send);
     assert_snapshot!(assert_compiles_allowing_exits("[test, test, test]"), @"[1, 2, 3]");
+}
+
+#[test]
+fn test_function_stub_hit_from_many_ractors() {
+    // The callee's stack_max is too large to compile, so every Ractor keeps hitting its stub
+    set_call_threshold(2);
+    assert_snapshot!(inspect(r#"
+        eval "def zjit_ractor_callee(a) = [#{(['a'] * 130).join(', ')}].size + a"
+        def zjit_ractor_caller(a) = zjit_ractor_callee(a) + 1
+        ractors = 8.times.map { Ractor.new { 2000.times.sum { |i| zjit_ractor_caller(i) } } }
+        ractors.map(&:value).uniq
+    "#), @"[2261000]");
 }
 
 #[test]
@@ -3795,6 +3836,18 @@ fn test_invokesuper() {
         bar = Bar.new
         [bar.foo(3), bar.bar(30)]
     "), @"[6, 60]");
+}
+
+#[test]
+fn test_invokesuper_outside_method() {
+    // `super` in a frame without a method entry raises. Profiling it must not record a NULL method entry.
+    assert_snapshot!(inspect(r#"
+        iseq = RubyVM::InstructionSequence.compile("begin; super; rescue NoMethodError => e; e.message; end")
+        class SuperInClassBody
+          RESULT = 3.times.map { begin; super; rescue NoMethodError => e; e.message; end }
+        end
+        [3.times.map { begin; super; rescue NoMethodError => e; e.message; end }, 3.times.map { iseq.eval }, SuperInClassBody::RESULT].uniq
+    "#), @r#"[["super called outside of method", "super called outside of method", "super called outside of method"]]"#);
 }
 
 #[test]
@@ -8400,6 +8453,52 @@ fn test_attr_writer() {
     ");
     assert_contains_opcode("test", YARVINSN_opt_send_without_block);
     assert_snapshot!(assert_compiles("c = C.new; [test(c), test(c)]"), @"[5, 5]");
+}
+
+#[test]
+fn test_attr_writer_shape_guard_recompiles() {
+    set_inline_threshold(0);
+    set_call_threshold(4);
+    rb_zjit_prepare_options();
+    eval("
+        class C
+          attr_accessor :foo
+          def initialize(extra = false)
+            @bar = 0 if extra
+            @foo = 1
+          end
+        end
+
+        class Holder
+          def initialize
+            @h1 = 1
+            @h2 = 2
+          end
+
+          def write(other, v)
+            other.foo = v
+          end
+        end
+
+        holder = Holder.new
+        c1 = C.new
+        c2 = C.new(true)
+        i = 0
+        while i < 4
+          holder.write(c1, 10)
+          i += 1
+        end
+        i = 0
+        while i < 50
+          holder.write(c2, 20)
+          i += 1
+        end
+    ");
+    let iseq = get_method_iseq("Holder.new", "write");
+    assert!(get_or_create_iseq_payload(iseq).versions.len() >= 2);
+    let exits = unsafe { *crate::stats::counter_ptr(crate::stats::Counter::exit_guard_shape_failure) };
+    assert!(exits < 20, "expected recompile to stop shape exits, got {exits}");
+    assert_eq!(eval("c = C.new(true); Holder.new.write(c, 99); c.foo"), VALUE::fixnum_from_usize(99));
 }
 
 #[test]
