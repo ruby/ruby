@@ -30881,4 +30881,411 @@ mod hir_opt_tests {
           Return v42
         ");
     }
+
+    #[test]
+    fn test_inline_block_return_jumps_to_inlined_local_return_block() {
+        eval(r"
+            def yielder = yield
+            def find(x) = yielder { return x if x }
+            def test(x) = find(x)
+            test(1)
+            test(1)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, find@0x1010, cme:0x1018)
+          v25:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          PushInlineFrame :find, v25 (0x1040), num_args=1
+          v34:CPtr = LoadSP
+          StoreField v34, :x@0x1000, v10
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, yielder@0x1060, cme:0x1068)
+          PushInlineFrame :yielder, v25 (0x1090), num_args=0, block=0x10b0
+          v55:CPtr = GetEP 0
+          v56:CInt64 = LoadField v55, :VM_ENV_DATA_INDEX_SPECVAL@0x10d0
+          v57:CInt64[-4] = Const CInt64(-4)
+          v58:CInt64 = IntAnd v56, v57
+          v94:BasicObject = LoadField v58, :captured_self@0x10d1
+          PushInlineFrame <block>, v94 (0x10b0), captured=v58, num_args=0
+          v74:CPtr = GetEP 1
+          v75:BasicObject = LoadField v74, :x@0x10d2
+          CondBranchTest v75, bb11(), bb10()
+        bb11():
+          v81:CPtr = GetEP 1
+          v82:BasicObject = LoadField v81, :x@0x10d2
+          PopInlineFrame
+          PopInlineFrame
+          Jump bb4(v82)
+        bb10():
+          v90:NilClass = Const Value(nil)
+          PopInlineFrame
+          PopInlineFrame
+          PatchPoint NoEPEscape(find)
+          Jump bb4(v90)
+        bb4(v43:BasicObject):
+          PopInlineFrame
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v43
+        ");
+    }
+
+    #[test]
+    fn test_inline_block_return_does_not_inline_recursion_in_same_pass() {
+        eval(r"
+            def yielder = yield
+
+            def m(x, n)
+              yielder { return x if x }
+              return if n == 0
+              m(x, n - 1)
+            end
+
+            def a(x) = m(x, 3)
+            a(nil)
+            a(nil)
+        ");
+        let old_budget = get_option!(inline_budget);
+        let old_max_iterations = get_option!(inline_max_iterations);
+        unsafe {
+            OPTIONS.as_mut().unwrap().inline_budget = INLINE_BUDGET_UNLIMITED;
+            OPTIONS.as_mut().unwrap().inline_max_iterations = 1;
+        }
+        let iseq = crate::cruby::with_rubyvm(|| get_method_iseq("self", "m"));
+        unsafe { crate::cruby::rb_zjit_profile_disable(iseq) };
+        let mut function = iseq_to_hir(iseq).unwrap();
+        function.optimize();
+        function.validate().unwrap();
+        unsafe {
+            OPTIONS.as_mut().unwrap().inline_budget = old_budget;
+            OPTIONS.as_mut().unwrap().inline_max_iterations = old_max_iterations;
+        }
+        let result = hir_string_function(&function);
+        assert_eq!(result.matches("PushInlineFrame :m,").count(), 1, "{result}");
+        assert_eq!(function.inlining_depth(), 3, "{result}");
+    }
+
+    #[test]
+    fn test_inline_block_return_bounds_recursive_returning_block() {
+        eval(r"
+            def m(n)
+              return yield if n == 0
+              m(n - 1) { return n }
+            end
+
+            def a = m(3) { 0 }
+            a
+            a
+        ");
+        let old_budget = get_option!(inline_budget);
+        let old_max_iterations = get_option!(inline_max_iterations);
+        unsafe {
+            OPTIONS.as_mut().unwrap().inline_budget = INLINE_BUDGET_UNLIMITED;
+            OPTIONS.as_mut().unwrap().inline_max_iterations = 1;
+        }
+        let iseq = crate::cruby::with_rubyvm(|| get_method_iseq("self", "m"));
+        unsafe { crate::cruby::rb_zjit_profile_disable(iseq) };
+        let mut function = iseq_to_hir(iseq).unwrap();
+        function.optimize();
+        function.validate().unwrap();
+        unsafe {
+            OPTIONS.as_mut().unwrap().inline_budget = old_budget;
+            OPTIONS.as_mut().unwrap().inline_max_iterations = old_max_iterations;
+        }
+        let result = hir_string_function(&function);
+        assert_eq!(result.matches("PushInlineFrame :m,").count(), 2, "{result}");
+        assert_eq!(function.inlining_depth(), 3, "{result}");
+    }
+
+    #[test]
+    fn test_inline_block_return_keeps_static_types_of_inlined_method() {
+        eval(r"
+            def yielder = yield
+
+            def m(x, cold)
+              yielder { return x if x }
+              [1, 2].sum if cold
+            end
+
+            def a(x, cold) = m(x, cold)
+            a(nil, false)
+            a(nil, false)
+        ");
+        assert_snapshot!(hir_string("a"), @"
+        fn a@<compiled>:9:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          v4:BasicObject = LoadField v2, :cold@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :x@1
+          v9:BasicObject = LoadArg :cold@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, m@0x1010, cme:0x1018)
+          v29:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v11, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          PushInlineFrame :m, v29 (0x1040), num_args=2
+          v39:CPtr = LoadSP
+          StoreField v39, :x@0x1000, v12
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, yielder@0x1060, cme:0x1068)
+          PushInlineFrame :yielder, v29 (0x1090), num_args=0, block=0x10b0
+          v83:CPtr = GetEP 0
+          v84:CInt64 = LoadField v83, :VM_ENV_DATA_INDEX_SPECVAL@0x10d0
+          v85:CInt64[-4] = Const CInt64(-4)
+          v86:CInt64 = IntAnd v84, v85
+          v122:BasicObject = LoadField v86, :captured_self@0x10d1
+          PushInlineFrame <block>, v122 (0x10b0), captured=v86, num_args=0
+          v102:CPtr = GetEP 1
+          v103:BasicObject = LoadField v102, :x@0x1001
+          CondBranchTest v103, bb13(), bb12()
+        bb13():
+          v109:CPtr = GetEP 1
+          v110:BasicObject = LoadField v109, :x@0x1001
+          PopInlineFrame
+          PopInlineFrame
+          Jump bb4(v110)
+        bb12():
+          v118:NilClass = Const Value(nil)
+          PopInlineFrame
+          PopInlineFrame
+          PatchPoint NoEPEscape(m)
+          v49:Falsy = RefineType v13, Falsy
+          CondBranchTest v13, bb7(), bb6()
+        bb7():
+          v51:Truthy = RefineType v13, Truthy
+          v53:ArrayExact[VALUE(0x10d8)] = Const Value(VALUE(0x10d8))
+          v54:ArrayExact = ArrayDup v53
+          PatchPoint NoSingletonClass(Array@0x10e0)
+          PatchPoint MethodRedefined(Array@0x10e0, sum@0x10e8, cme:0x10f0)
+          v130:BasicObject = CCallVariadic v54, :Array#sum@0x1118
+          PatchPoint NoEPEscape(m)
+          Jump bb4(v130)
+        bb6():
+          v67:NilClass = Const Value(nil)
+          Jump bb4(v67)
+        bb4(v71:BasicObject):
+          PopInlineFrame
+          PatchPoint NoEPEscape(a)
+          CheckInterrupts
+          Return v71
+        ");
+    }
+
+    #[test]
+    fn test_inline_block_return_uses_inferred_receiver_type() {
+        eval(r"
+            class Array
+              def yielder = yield
+            end
+
+            def m(x, cold)
+              [1, 2].yielder { return x if x } if cold
+            end
+
+            def a(x, cold) = m(x, cold)
+            a(1, false)
+            a(1, false)
+        ");
+        assert_snapshot!(hir_string("a"), @"
+        fn a@<compiled>:10:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          v4:BasicObject = LoadField v2, :cold@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :x@1
+          v9:BasicObject = LoadArg :cold@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, m@0x1010, cme:0x1018)
+          v29:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v11, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          PushInlineFrame :m, v29 (0x1040), num_args=2
+          v39:Falsy = RefineType v13, Falsy
+          CondBranchTest v13, bb7(), bb6()
+        bb7():
+          v41:Truthy = RefineType v13, Truthy
+          v43:ArrayExact[VALUE(0x1060)] = Const Value(VALUE(0x1060))
+          v44:ArrayExact = ArrayDup v43
+          v46:CPtr = LoadSP
+          StoreField v46, :x@0x1000, v12
+          PatchPoint NoSingletonClass(Array@0x1068)
+          PatchPoint MethodRedefined(Array@0x1068, yielder@0x1070, cme:0x1078)
+          PushInlineFrame :yielder, v44 (0x10a0), num_args=0, block=0x10c0
+          v76:CPtr = GetEP 0
+          v77:CInt64 = LoadField v76, :VM_ENV_DATA_INDEX_SPECVAL@0x10e0
+          v78:CInt64[-4] = Const CInt64(-4)
+          v79:CInt64 = IntAnd v77, v78
+          v115:BasicObject = LoadField v79, :captured_self@0x10e1
+          PushInlineFrame <block>, v115 (0x10c0), captured=v79, num_args=0
+          v95:CPtr = GetEP 1
+          v96:BasicObject = LoadField v95, :x@0x1001
+          CondBranchTest v96, bb13(), bb12()
+        bb13():
+          v102:CPtr = GetEP 1
+          v103:BasicObject = LoadField v102, :x@0x1001
+          PopInlineFrame
+          PopInlineFrame
+          Jump bb4(v103)
+        bb12():
+          v111:NilClass = Const Value(nil)
+          PopInlineFrame
+          PopInlineFrame
+          PatchPoint NoEPEscape(m)
+          Jump bb4(v111)
+        bb6():
+          v60:NilClass = Const Value(nil)
+          Jump bb4(v60)
+        bb4(v64:BasicObject):
+          PopInlineFrame
+          PatchPoint NoEPEscape(a)
+          CheckInterrupts
+          Return v64
+        ");
+    }
+
+    #[test]
+    fn test_inline_block_return_defers_unprofiled_returning_block_send() {
+        eval(r"
+            class Integer
+              def yielder = yield
+            end
+
+            def m(cold)
+              if cold
+                x = 1 + 2
+                x.yielder { return x }
+              end
+            end
+
+            def a(cold) = m(cold)
+            a(false)
+            a(false)
+        ");
+        assert_snapshot!(hir_string("a"), @"
+        fn a@<compiled>:13:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :cold@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :cold@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, m@0x1010, cme:0x1018)
+          v25:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          v68:NilClass = Const Value(nil)
+          PushInlineFrame :m, v25 (0x1040), num_args=1
+          v35:Falsy = RefineType v10, Falsy
+          CondBranchTest v10, bb7(), bb6()
+        bb7():
+          v37:Truthy = RefineType v10, Truthy
+          v40:Fixnum[1] = Const Value(1)
+          v42:Fixnum[2] = Const Value(2)
+          PatchPoint MethodRedefined(Integer@0x1060, +@0x1068, cme:0x1070)
+          v111:Fixnum[3] = Const Value(3)
+          v50:CPtr = LoadSP
+          StoreField v50, :x@0x1000, v111
+          PatchPoint MethodRedefined(Integer@0x1060, yielder@0x1098, cme:0x10a0)
+          PushInlineFrame :yielder, v111 (0x10c8), num_args=0, block=0x10e8
+          v83:CPtr = GetEP 0
+          v84:CInt64 = LoadField v83, :VM_ENV_DATA_INDEX_SPECVAL@0x1108
+          v85:CInt64[-4] = Const CInt64(-4)
+          v86:CInt64 = IntAnd v84, v85
+          v106:BasicObject = LoadField v86, :captured_self@0x1109
+          PushInlineFrame <block>, v106 (0x10e8), captured=v86, num_args=0
+          v102:CPtr = GetEP 1
+          v103:BasicObject = LoadField v102, :x@0x110a
+          Throw TAG_RETURN, v103
+        bb6():
+          v64:NilClass = Const Value(nil)
+          PopInlineFrame
+          PatchPoint NoEPEscape(a)
+          CheckInterrupts
+          Return v64
+        ");
+    }
+
+    #[test]
+    fn test_inline_block_return_jumps_to_otherwise_unreachable_return_block() {
+        // `@a` has no profile, so find() side-exits before its return block
+        eval(r"
+            def yielder = yield
+            def find(x)
+              yielder { return x }
+              @a
+            end
+            def test(x)
+              find(x)
+              @a = x
+            end
+            test(1)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:8:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, find@0x1010, cme:0x1018)
+          v40:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          PushInlineFrame :find, v40 (0x1040), num_args=1
+          v49:CPtr = LoadSP
+          StoreField v49, :x@0x1000, v10
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, yielder@0x1060, cme:0x1068)
+          PushInlineFrame :yielder, v40 (0x1090), num_args=0, block=0x10b0
+          v72:CPtr = GetEP 0
+          v73:CInt64 = LoadField v72, :VM_ENV_DATA_INDEX_SPECVAL@0x10d0
+          v74:CInt64[-4] = Const CInt64(-4)
+          v75:CInt64 = IntAnd v73, v74
+          v97:BasicObject = LoadField v75, :captured_self@0x10d1
+          PushInlineFrame <block>, v97 (0x10b0), captured=v75, num_args=0
+          v91:CPtr = GetEP 1
+          v92:BasicObject = LoadField v91, :x@0x10d2
+          PopInlineFrame
+          PopInlineFrame
+          PopInlineFrame
+          PatchPoint NoEPEscape(test)
+          v25:CShape = LoadField v40, :shape_id@0x10d3
+          v26:CShape[0x10d4] = GuardBitEquals v25, CShape(0x10d4) recompile
+          StoreField v40, :@a@0x10d5, v10
+          WriteBarrier v40, v10
+          v29:CShape[0x10d6] = Const CShape(0x10d6)
+          StoreField v40, :shape_id@0x10d3, v29
+          CheckInterrupts
+          Return v10
+        ");
+    }
 }
