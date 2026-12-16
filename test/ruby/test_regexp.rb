@@ -1130,10 +1130,9 @@ class TestRegexp < Test::Unit::TestCase
   # Runs re.match?(s) in the current thread and the block in another thread
   # while the match is running. Since a thread switch happens only at the
   # timer interrupt, retries with a longer s if the match is too fast.
-  def match_with_thread_in_match(re = /(\w)\1*\d/) # O(n^2) on the "a" run
+  def match_with_thread_in_match(re = /(\w)\1*\d/, n: 3000) # O(n^2) on the "a" run
     main = Thread.current
     t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    n = 3000
     while true
       s = "a" * n + "-" * 10_000
       done = false
@@ -1151,7 +1150,7 @@ class TestRegexp < Test::Unit::TestCase
       ensure
         done = true
       end
-      return s, result, th if busy.pop
+      return s, result, th, n if busy.pop
       th.join
       if Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 > 10
         omit "no thread switch in the match"
@@ -1161,10 +1160,32 @@ class TestRegexp < Test::Unit::TestCase
   end
 
   def test_match_locks_string
-    s, result, th = match_with_thread_in_match { |str| str.replace("x") }
-    assert_equal(false, result)
-    assert_raise_with_message(RuntimeError, /temporarily locked/) { th.join }
-    assert_operator(s.size, :>, 1)
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    n = 3000
+    while true
+      still_in_match = nil
+      s, result, th, n = match_with_thread_in_match(n: n) do |str, main|
+        str.replace("x")
+        # A timer interrupt at vm_pop_frame() fires after rb_str_try_unlocktmp()
+        # while Regexp#match? is still on main.backtrace.  Yield once to check
+        # whether main had already finished the match or is still matching.
+        Thread.pass
+        still_in_match = main.backtrace&.any? { it.include?("match?") }
+      end
+      assert_equal(false, result)
+      begin
+        th.join
+      rescue RuntimeError => e
+        assert_match(/temporarily locked/, e.message)
+        assert_operator(s.size, :>, 1)
+        return
+      end
+      flunk "RuntimeError expected but nothing was raised." if still_in_match
+      if Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 > 10
+        omit "the match finished before str.replace"
+      end
+      n *= 2
+    end
   end
 
   def test_match_unlocks_string_on_exception
