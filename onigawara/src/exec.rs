@@ -2639,15 +2639,64 @@ impl Reader<'_> {
 pub(crate) enum ByteStep {
     Capture { group: usize, end: bool },
     End,
+    Span { lo: u8, width: u8, count: usize, repeat: bool, group: usize },
     Literal(usize, usize),
+    Ahead(usize, usize),
+    Behind(usize, usize),
+    Word { repeat: bool },
     Class { at: usize, count: usize },
     Run { at: usize, peek: Option<u8> },
+}
+
+fn fuse_spans(prog: Reader, mut steps: Vec<ByteStep>) -> Box<[ByteStep]> {
+    use ByteStep::*;
+    let mut i = 0;
+    while i < steps.len() {
+        let Class { at, count } = steps[i] else {
+            i += 1;
+            continue;
+        };
+        // A set is one interval iff its population fills the span
+        // between the lowest and highest set bits.
+        let mask = if prog.u8(at - 1) == OP_CCLASS { 0 } else { u32::MAX };
+        let (mut lo, mut hi, mut total) = (256, 0, 0);
+        for j in 0..8 {
+            let word = prog.u32(at + j * 4) ^ mask;
+            if word != 0 {
+                lo = lo.min(j as u32 * 32 + word.trailing_zeros());
+                hi = j as u32 * 32 + 31 - word.leading_zeros();
+                total += word.count_ones();
+            }
+        }
+        if total == 0 || hi + 1 != lo + total {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        let repeat = matches!(steps.get(end), Some(Run { at: next, .. })
+            if prog.u8(at - 1) == prog.u8(*next - 1) && prog.bytes(at, SIZE_BITSET as usize) == prog.bytes(*next, SIZE_BITSET as usize));
+        end += usize::from(repeat);
+        let mut group = 0;
+        if i > 0 {
+            if let (Capture { group: a, end: false }, Some(Capture { group: b, end: true })) = (&steps[i - 1], steps.get(end)) {
+                if a == b {
+                    group = *a;
+                    i -= 1;
+                    end += 1;
+                }
+            }
+        }
+        steps[i] = Span { lo: lo as u8, width: (hi - lo) as u8, count, repeat, group };
+        steps.drain(i + 1..end);
+        i += 1;
+    }
+    steps.into_boxed_slice()
 }
 
 pub(crate) fn byte_steps(reg: &Regex) -> Option<Box<[ByteStep]>> {
     let anchored = reg.program.first() == Some(&OP_BEGIN_BUF);
     if !reg.enc.is_single_byte() || reg.reads_captures || is_find_condition(reg.options)
-        || (!anchored && reg.num_mem == 0 && (reg.char_loops.is_empty() || reg.program[0] != OP_EXACT1))
+        || (!anchored && reg.program[0] != OP_LOOK_BEHIND && reg.num_mem == 0 && (reg.char_loops.is_empty() || reg.program[0] != OP_EXACT1))
     {
         return None;
     }
@@ -2658,10 +2707,10 @@ pub(crate) fn byte_steps(reg: &Regex) -> Option<Box<[ByteStep]>> {
         let op = prog.u8(p);
         p += 1;
         match op {
-            OP_END => return Some(steps.into_boxed_slice()),
+            OP_END => return Some(fuse_spans(prog, steps)),
             OP_END_BUF if prog.u8(p) == OP_END => {
                 steps.push(ByteStep::End);
-                return Some(steps.into_boxed_slice());
+                return Some(fuse_spans(prog, steps));
             }
             OP_MEMORY_START | OP_MEMORY_START_PUSH | OP_MEMORY_END | OP_MEMORY_END_PUSH => {
                 let group = usize::try_from(prog.i16(p)).ok()?;
@@ -2670,6 +2719,29 @@ pub(crate) fn byte_steps(reg: &Regex) -> Option<Box<[ByteStep]>> {
                 p += SIZE_MEMNUM as usize;
             }
             OP_PUSH_STOP_BT | OP_POP_STOP_BT => {}
+            OP_LOOK_BEHIND if p == 1 => {
+                let n = literal_lookbehind(reg)?.len();
+                p = SIZE_OP_LOOK_BEHIND as usize;
+                p += if prog.u8(p) == OP_EXACTN { 5 } else { 1 };
+                steps.push(ByteStep::Behind(p, n));
+                p += n;
+            }
+            OP_PUSH_POS if matches!(prog.u8(p), OP_EXACT1..=OP_EXACT5 | OP_EXACTN) => {
+                let op = prog.u8(p);
+                p += 1;
+                let n = if op == OP_EXACTN {
+                    p += 4;
+                    usize::try_from(prog.i32(p - 4)).ok()?
+                } else {
+                    usize::from(op - OP_EXACT1 + 1)
+                };
+                if prog.u8(p + n) != OP_POP_POS {
+                    return None;
+                }
+                steps.push(ByteStep::Ahead(p, n));
+                p += n + 1;
+            }
+            OP_ASCII_WORD if reg.enc.is_ascii_compatible() => steps.push(ByteStep::Word { repeat: false }),
             OP_EXACT1..=OP_EXACT5 | OP_EXACTN => {
                 let n = if op == OP_EXACTN {
                     p += 4;
@@ -2705,8 +2777,9 @@ pub(crate) fn byte_steps(reg: &Regex) -> Option<Box<[ByteStep]>> {
                 let peek = (op == OP_PUSH_IF_PEEK_NEXT).then(|| prog.u8(p + 4));
                 let x = p + 4 + usize::from(peek.is_some());
                 let target = Vm::jump_target(x, prog.i32(p));
-                let jump = x + 1 + SIZE_BITSET as usize;
-                if !matches!(prog.u8(x), OP_CCLASS | OP_CCLASS_NOT)
+                let word = prog.u8(x) == OP_ASCII_WORD && reg.enc.is_ascii_compatible();
+                let jump = x + 1 + if word { 0 } else { SIZE_BITSET as usize };
+                if !(word || matches!(prog.u8(x), OP_CCLASS | OP_CCLASS_NOT))
                     || target != jump + SIZE_OP_JUMP as usize || prog.u8(jump) != OP_JUMP
                     || Vm::jump_target(target, prog.i32(jump + 1)) != push
                 {
@@ -2715,7 +2788,8 @@ pub(crate) fn byte_steps(reg: &Regex) -> Option<Box<[ByteStep]>> {
                 // The first delimiter cannot be consumed by the class.
                 // A trailing greedy run never needs to give characters back.
                 if let Some(c) = peek {
-                    if prog.bitset_at(x + 1, c) == (prog.u8(x) == OP_CCLASS) {
+                    let overlaps = if word { ascii_word(c) } else { prog.bitset_at(x + 1, c) == (prog.u8(x) == OP_CCLASS) };
+                    if overlaps {
                         return None;
                     }
                 } else {
@@ -2727,7 +2801,7 @@ pub(crate) fn byte_steps(reg: &Regex) -> Option<Box<[ByteStep]>> {
                         return None;
                     }
                 }
-                steps.push(ByteStep::Run { at: x + 1, peek });
+                steps.push(if word { ByteStep::Word { repeat: true } } else { ByteStep::Run { at: x + 1, peek } });
                 p = target;
             }
             _ => return None,
@@ -2736,9 +2810,21 @@ pub(crate) fn byte_steps(reg: &Regex) -> Option<Box<[ByteStep]>> {
     None
 }
 
+fn ascii_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+// An incomplete candidate at the window edge must be retried before
+// any later candidate can win.
+enum ByteFailure {
+    Mismatch,
+    Incomplete,
+}
+
 fn match_bytes(
     reg: &Regex, steps: &[ByteStep], sb: &[u8], start: usize, region: &mut Option<Region<'_>>,
-) -> Option<usize> {
+) -> Result<usize, ByteFailure> {
+    use ByteFailure::*;
     let prog = Reader { p: &reg.program };
     let mut input = &sb[start..];
     for step in steps {
@@ -2749,16 +2835,58 @@ fn match_bytes(
                     offsets[group] = pos(sb.len() - input.len());
                 }
             }
-            ByteStep::End if !input.is_empty() => return None,
+            ByteStep::End if !input.is_empty() => return Err(Mismatch),
             ByteStep::End => {}
+            ByteStep::Behind(at, n) => {
+                sb[..start].strip_suffix(prog.bytes(at, n)).ok_or(Mismatch)?;
+            }
+            ByteStep::Ahead(at, n) => {
+                input.strip_prefix(prog.bytes(at, n)).ok_or(if input.len() < n { Incomplete } else { Mismatch })?;
+            }
+            ByteStep::Word { repeat } => {
+                if repeat {
+                    while input.first().is_some_and(|&b| ascii_word(b)) {
+                        input = &input[1..];
+                    }
+                } else if ascii_word(*input.first().ok_or(Incomplete)?) {
+                    input = &input[1..];
+                } else {
+                    return Err(Mismatch);
+                }
+            }
+            ByteStep::Span { lo, width, count, repeat, group } => {
+                let beg = sb.len() - input.len();
+                let (prefix, rest) = input.split_at_checked(count).ok_or(Incomplete)?;
+                if prefix.iter().any(|&c| c.wrapping_sub(lo) > width) {
+                    return Err(Mismatch);
+                }
+                input = rest;
+                if repeat {
+                    while input.first().is_some_and(|c| c.wrapping_sub(lo) <= width) {
+                        input = &input[1..];
+                    }
+                }
+                if let Some(r) = region {
+                    if group != 0 {
+                        r.beg[group] = pos(beg);
+                        r.end[group] = pos(sb.len() - input.len());
+                    }
+                }
+            }
+            ByteStep::Literal(at, 1) => {
+                if *input.first().ok_or(Incomplete)? != prog.u8(at) {
+                    return Err(Mismatch);
+                }
+                input = &input[1..];
+            }
             ByteStep::Literal(at, n) => {
-                input = input.strip_prefix(prog.bytes(at, n))?;
+                input = input.strip_prefix(prog.bytes(at, n)).ok_or(if input.len() < n { Incomplete } else { Mismatch })?;
             }
             ByteStep::Class { at, count } => {
-                let (prefix, rest) = input.split_at_checked(count)?;
+                let (prefix, rest) = input.split_at_checked(count).ok_or(Incomplete)?;
                 let want = prog.u8(at - 1) == OP_CCLASS;
                 if prefix.iter().any(|&c| prog.bitset_at(at, c) != want) {
-                    return None;
+                    return Err(Mismatch);
                 }
                 input = rest;
             }
@@ -2767,8 +2895,8 @@ fn match_bytes(
                 while input.first().is_some_and(|&c| prog.bitset_at(at, c) == want) {
                     input = &input[1..];
                 }
-                if peek.is_some() && input.first().copied() != peek {
-                    return None;
+                if peek.is_some() && Some(*input.first().ok_or(Incomplete)?) != peek {
+                    return Err(Mismatch);
                 }
             }
         }
@@ -2778,7 +2906,7 @@ fn match_bytes(
         r.beg[0] = pos(start);
         r.end[0] = pos(end);
     }
-    Some(end)
+    Ok(end)
 }
 
 /// The memory numbers in a backref operand.
@@ -3549,7 +3677,7 @@ pub fn search(
                 Some(start)
             };
             if let Some(at) = at {
-                if match_bytes(reg, steps, &sb[..limit], at, &mut region).is_some_and(|e| e < limit || limit == end)
+                if match_bytes(reg, steps, &sb[..limit], at, &mut region).is_ok_and(|e| e < limit || limit == end)
                 {
                     return pos(at);
                 }
