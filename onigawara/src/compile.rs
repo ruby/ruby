@@ -372,11 +372,15 @@ impl Compiler {
             self.bt_mem_end = self.env.bt_mem_end | self.capture_history;
         }
 
-        self.set_optimize_info_from_tree(root)?;
-
-        // The program is allocated once, for the tree and OP_END.
-        let body = usize::try_from(self.compile_length_tree(root)?).map_err(|_| ONIGERR_TOO_BIG_COMPILED_PROGRAM)?;
-        let len = program_size(body, SIZE_OPCODE as usize)?;
+        let len = if self.ast.nodes.len() <= 32 && self.use_literal_prefix(root)? {
+            // Each emission checks the program limit. Short concatenations
+            // can grow on demand without a separate sizing traversal.
+            96
+        } else {
+            self.set_optimize_info_from_tree(root)?;
+            let body = usize::try_from(self.compile_length_tree(root)?).map_err(|_| ONIGERR_TOO_BIG_COMPILED_PROGRAM)?;
+            program_size(body, SIZE_OPCODE as usize)?
+        };
         self.p.try_reserve_exact(len).map_err(|_| ONIGERR_MEMORY)?;
         self.compile_tree(root)?;
         self.add_opcode(OP_END)?;
@@ -490,7 +494,9 @@ impl Compiler {
             self.repeat_range.len().div_ceil(REPEAT_RANGE_ALLOC) * REPEAT_RANGE_ALLOC
         };
         let mut program = std::mem::take(&mut self.p);
-        program.shrink_to_fit();
+        if program.capacity() - program.len() > 64 {
+            program.shrink_to_fit();
+        }
         let mut char_loops = Vec::new();
         let mut char_plus = 0;
         for &at in &self.loop_pushes {
@@ -1628,11 +1634,17 @@ impl Compiler {
     fn update_string_node_case_fold(&mut self, node: NodeId) {
         let s = std::mem::take(&mut self.ast.str_mut(node).s);
         let mut out = Bytes::default();
-        let mut buf = [0u8; ONIGENC_MBC_CASE_FOLD_MAXLEN];
         let mut p = 0;
-        while p < s.len() {
-            let n = self.enc.mbc_case_fold(self.case_fold_flag, &s, &mut p, s.len(), &mut buf);
-            out.extend_from_slice(&buf[..n]);
+        if self.enc.is_utf8() {
+            while p < s.len() {
+                out.extend_from_slice(crate::unicode::fold(&s, &mut p));
+            }
+        } else {
+            let mut buf = [0u8; ONIGENC_MBC_CASE_FOLD_MAXLEN];
+            while p < s.len() {
+                let n = self.enc.mbc_case_fold(self.case_fold_flag, &s, &mut p, s.len(), &mut buf);
+                out.extend_from_slice(&buf[..n]);
+            }
         }
         // onig_node_str_set clears the flags too.
         let sn = self.ast.str_mut(node);
@@ -1668,14 +1680,15 @@ impl Compiler {
         };
 
         for item in items {
-            let mut bytes = Vec::new();
+            let mut buf = [0; 3 * ONIGENC_CODE_TO_MBC_MAXLEN];
+            let mut used = 0;
             for &code in &item.code[..usize::try_from(item.code_len).unwrap_or(0)] {
-                let mut buf = [0u8; ONIGENC_CODE_TO_MBC_MAXLEN];
-                let len = self.enc.code_to_mbc(code, &mut buf);
-                let len = usize::try_from(len).map_err(|_| len)?;
-                bytes.extend_from_slice(&buf[..len]);
+                let dst = &mut buf[used..used + ONIGENC_CODE_TO_MBC_MAXLEN];
+                let len = self.enc.code_to_mbc(code, dst.try_into().unwrap());
+                used += usize::try_from(len).map_err(|_| len)?;
             }
-            let snode = self.ast.new_str(&bytes);
+            let bytes = Bytes::from(&buf[..used]);
+            let snode = self.ast.add(Node::Str(StrNode { s: bytes, flag: 0 }));
 
             let byte_len = usize::try_from(item.byte_len).unwrap_or(0);
             if byte_len != slen {
@@ -1716,19 +1729,24 @@ impl Compiler {
         let mut snode: Option<NodeId> = None;
         let mut alt_num: usize = 1;
         let mut p = 0;
+        let mut items = [CaseFoldCodeItem::default(); ONIGENC_GET_CASE_FOLD_CODES_MAX_NUM];
         while p < end {
-            let mut items = [CaseFoldCodeItem::default(); ONIGENC_GET_CASE_FOLD_CODES_MAX_NUM];
-            let n = self.enc.get_case_fold_codes_by_str(self.case_fold_flag, &s, p, end, &mut items);
+            let fixed = if self.enc.is_utf8() { crate::unicode::fixed_fold(&s[p..]) } else { None };
+            let n = if fixed.is_some() {
+                0
+            } else {
+                self.enc.get_case_fold_codes_by_str(self.case_fold_flag, &s, p, end, &mut items)
+            };
             let n = usize::try_from(n).map_err(|_| n)?;
             let items = &items[..n];
-            let len = self.enc.enclen(&s, p, end);
+            let len = fixed.map_or_else(|| self.enc.enclen(&s, p, end), <[u8]>::len);
 
             let varlen = items.iter().any(|it| {
                 usize::try_from(it.byte_len) != Ok(len)
                     || it.code_len != 1
                     || usize::try_from(self.enc.code_to_mbclen(it.code[0])) != Ok(len)
             });
-            if n == 0 || !varlen || is_in_look_behind {
+            if !varlen || is_in_look_behind {
                 let sn = match snode {
                     Some(sn) => sn,
                     None => {
@@ -1748,14 +1766,23 @@ impl Compiler {
                         sn
                     }
                 };
-                self.ast.str_mut(sn).s.extend_from_slice(&s[p..p + len]);
+                if let Some(bytes) = fixed {
+                    self.ast.str_mut(sn).s.extend_from_slice(bytes);
+                } else if self.enc.is_utf8() {
+                    self.ast.str_mut(sn).s.extend_from_slice(crate::unicode::fold(&s, &mut p));
+                    continue;
+                } else {
+                    self.ast.str_mut(sn).s.extend_from_slice(&s[p..p + len]);
+                }
             } else {
                 alt_num = alt_num.saturating_mul(n + 1);
                 if alt_num > THRESHOLD_CASE_FOLD_ALT_FOR_EXPANSION {
                     break;
                 }
                 if let Some(sn) = snode {
-                    self.update_string_node_case_fold(sn);
+                    if !self.enc.is_utf8() {
+                        self.update_string_node_case_fold(sn);
+                    }
                     self.ast.str_mut(sn).flag |= NSTR_AMBIG;
                 }
                 if root.is_none() {
@@ -1784,7 +1811,9 @@ impl Compiler {
             p += len;
         }
         if let Some(sn) = snode {
-            self.update_string_node_case_fold(sn);
+            if !self.enc.is_utf8() {
+                self.update_string_node_case_fold(sn);
+            }
             self.ast.str_mut(sn).flag |= NSTR_AMBIG;
         }
 
@@ -1824,7 +1853,9 @@ impl Compiler {
         match self.ast.ntype(node) {
             NT_LIST => {
                 let mut prev: Option<NodeId> = None;
-                for cell in self.cells(node) {
+                let mut list = Some(node);
+                while let Some(cell) = list {
+                    list = self.ast.cdr(cell);
                     let car = self.ast.car(cell);
                     self.setup_tree(car, state)?;
                     if let Some(pv) = prev {
@@ -1960,6 +1991,22 @@ impl Compiler {
             self.ast.qtfr_mut(node).state |= NST_IN_REPEAT;
         }
 
+        // Nonempty literal alternatives need neither empty-loop checks
+        // nor capture bookkeeping. Case folding can change their shape.
+        if !is_ignorecase(self.options) && self.ast.ntype(target) == NT_ALT {
+            let mut branch = Some(target);
+            while let Some(cell) = branch {
+                let item = self.ast.car(cell);
+                if self.ast.ntype(item) != NT_STR || self.ast.str(item).s.is_empty() {
+                    break;
+                }
+                self.check_limits()?;
+                branch = self.ast.cdr(cell);
+            }
+            if branch.is_none() {
+                return Ok(());
+            }
+        }
         let qn = self.ast.qtfr(node);
         if is_repeat_infinite(qn.upper) || qn.upper >= 1 {
             let d = self.get_min_match_length(target)?;
@@ -2157,21 +2204,22 @@ impl Compiler {
         len + byte_len as i64
     }
 
-    fn add_compile_string(&mut self, s: &[u8], mb_len: usize, ignore_case: bool) -> R<()> {
-        let byte_len = s.len();
-        let op = Self::select_str_opcode(mb_len, byte_len, ignore_case);
-        self.add_opcode(op)?;
+    #[inline]
+    fn add_compile_string(p: &mut Vec<u8>, s: &[u8], mb_len: usize, ignore_case: bool) -> R<()> {
+        let op = Self::select_str_opcode(mb_len, s.len(), ignore_case);
+        let size = Self::add_compile_string_length(mb_len, s.len(), ignore_case) as usize;
+        program_size(p.len(), size)?;
+        p.try_reserve(size).map_err(|_| ONIGERR_MEMORY)?;
+        p.push(op);
         if op == OP_EXACTMBN {
-            self.add_length(mb_len as i64)?;
+            p.extend_from_slice(&(mb_len as i32).to_ne_bytes());
         }
         if Self::is_need_str_len_op_exact(op) {
-            if op == OP_EXACTN_IC {
-                self.add_length(byte_len as i64)?;
-            } else {
-                self.add_length((byte_len / mb_len) as i64)?;
-            }
+            let n = if op == OP_EXACTN_IC { s.len() } else { s.len() / mb_len };
+            p.extend_from_slice(&(n as i32).to_ne_bytes());
         }
-        self.add_bytes(s)
+        p.extend_from_slice(s);
+        Ok(())
     }
 
     fn compile_length_string_node(&self, node: NodeId) -> i64 {
@@ -2194,12 +2242,12 @@ impl Compiler {
             return Ok(());
         }
         let ambig = sn.is_ambig();
-        // Taken out of the tree while the program grows, and put back.
-        let s = std::mem::take(&mut self.ast.str_mut(node).s);
-        let r = StringRuns::new(self.enc, &s, ambig)
-            .try_for_each(|(start, mb_len, blen)| self.add_compile_string(&s[start..start + blen], mb_len, ambig));
-        self.ast.str_mut(node).s = s;
-        r
+        if self.enc.is_single_byte() {
+            return Self::add_compile_string(&mut self.p, &sn.s, 1, ambig);
+        }
+        StringRuns::new(self.enc, &sn.s, ambig).try_for_each(|(start, mb_len, blen)| {
+            Self::add_compile_string(&mut self.p, &sn.s[start..start + blen], mb_len, ambig)
+        })
     }
 
     fn compile_length_string_raw_node(&self, node: NodeId) -> i64 {
@@ -2211,10 +2259,8 @@ impl Compiler {
     }
 
     fn compile_string_raw_node(&mut self, node: NodeId) -> R<()> {
-        let s = std::mem::take(&mut self.ast.str_mut(node).s);
-        let result = if s.is_empty() { Ok(()) } else { self.add_compile_string(&s, 1, false) };
-        self.ast.str_mut(node).s = s;
-        result
+        let s = &self.ast.str(node).s;
+        if s.is_empty() { Ok(()) } else { Self::add_compile_string(&mut self.p, s, 1, false) }
     }
 
     fn compile_length_cclass_node(&self, node: NodeId) -> i64 {
@@ -2249,9 +2295,11 @@ impl Compiler {
         self.reserve_bytes(len)?;
         let ranges = self.ast.cclass(node).mbuf.as_ref().unwrap();
         self.p.extend_from_slice(&(ranges.len() as u32).to_ne_bytes());
-        for &(from, to) in ranges {
-            self.p.extend_from_slice(&from.to_ne_bytes());
-            self.p.extend_from_slice(&to.to_ne_bytes());
+        let start = self.p.len();
+        self.p.resize(start + ranges.len() * 8, 0);
+        for (pair, &(from, to)) in self.p[start..].chunks_exact_mut(8).zip(ranges) {
+            pair[..4].copy_from_slice(&from.to_ne_bytes());
+            pair[4..].copy_from_slice(&to.to_ne_bytes());
         }
         Ok(())
     }
@@ -2340,6 +2388,17 @@ impl Compiler {
         Ok(len)
     }
 
+    fn literal_alternatives(&self, node: NodeId) -> bool {
+        let mut branch = Some(node);
+        while let Some(cell) = branch {
+            if self.ast.ntype(self.ast.car(cell)) != NT_STR {
+                return false;
+            }
+            branch = self.ast.cdr(cell);
+        }
+        true
+    }
+
     fn compile_quantifier_node(&mut self, node: NodeId) -> R<()> {
         let qn = self.ast.qtfr(node).clone();
         let target = qn.target.ok_or(ONIGERR_PARSER_BUG)?;
@@ -2388,8 +2447,16 @@ impl Compiler {
                     self.add_opcode_rel_addr(OP_JUMP, -(mod_tlen + SIZE_OP_JUMP + SIZE_OP_PUSH_IF_PEEK_NEXT))?;
                 } else {
                     self.loop_pushes.push(self.p.len());
+                    let body = self.p.len();
                     self.add_opcode_rel_addr(OP_PUSH, mod_tlen + SIZE_OP_JUMP)?;
-                    self.compile_tree_empty_check(target, empty_info)?;
+                    if lower == 1 && tlen <= QUANTIFIER_EXPAND_LIMIT_SIZE && empty_info == 0
+                        && self.ast.ntype(target) == NT_ALT && self.literal_alternatives(target)
+                    {
+                        self.reserve_bytes(tlen as usize)?;
+                        self.p.extend_from_within(body - tlen as usize..body);
+                    } else {
+                        self.compile_tree_empty_check(target, empty_info)?;
+                    }
                     self.add_opcode_rel_addr(OP_JUMP, -(mod_tlen + SIZE_OP_JUMP + SIZE_OP_PUSH))?;
                 }
             } else {
@@ -2687,12 +2754,15 @@ impl Compiler {
                 len
             }
             NT_ALT => {
-                let cells = self.cells(node);
                 let mut len = 0;
-                for &cell in &cells {
+                let mut cell = node;
+                loop {
                     len += self.compile_length_tree(self.ast.car(cell))?;
+                    let Some(next) = self.ast.cdr(cell) else { break };
+                    len += SIZE_OP_PUSH + SIZE_OP_JUMP;
+                    cell = next;
                 }
-                len + (SIZE_OP_PUSH + SIZE_OP_JUMP) * (cells.len() as i64 - 1)
+                len
             }
             NT_STR => {
                 if self.ast.str(node).is_raw() {
@@ -2734,33 +2804,33 @@ impl Compiler {
         self.check_limits()?;
         match self.ast.ntype(node) {
             NT_LIST => {
-                for cell in self.cells(node) {
+                let mut list = Some(node);
+                while let Some(cell) = list {
+                    list = self.ast.cdr(cell);
                     self.compile_tree(self.ast.car(cell))?;
                 }
             }
             NT_ALT => {
-                let cells = self.cells(node);
-                let mut len = 0;
-                for (i, &cell) in cells.iter().enumerate() {
-                    len += self.compile_length_tree(self.ast.car(cell))?;
-                    if i + 1 < cells.len() {
-                        len += SIZE_OP_PUSH + SIZE_OP_JUMP;
-                    }
+                // The operands of unfinished jumps form a linked list.
+                // Patch them once the last branch has been emitted.
+                let mut jump = 0;
+                let mut cell = node;
+                while let Some(next) = self.ast.cdr(cell) {
+                    self.add_opcode_rel_addr(OP_PUSH, 0)?;
+                    let body = self.p.len();
+                    self.compile_tree(self.ast.car(cell))?;
+                    self.add_opcode_rel_addr(OP_JUMP, jump as i64)?;
+                    jump = self.p.len();
+                    let delta = i32::try_from(jump - body).map_err(|_| ONIGERR_TOO_BIG_COMPILED_PROGRAM)?;
+                    self.p[body - 4..body].copy_from_slice(&delta.to_ne_bytes());
+                    cell = next;
                 }
-                let pos = self.p.len() as i64 + len; /* goal position */
-
-                for (i, &cell) in cells.iter().enumerate() {
-                    let car = self.ast.car(cell);
-                    let has_next = i + 1 < cells.len();
-                    let len = self.compile_length_tree(car)?;
-                    if has_next {
-                        self.add_opcode_rel_addr(OP_PUSH, len + SIZE_OP_JUMP)?;
-                    }
-                    self.compile_tree(car)?;
-                    if has_next {
-                        let len = pos - (self.p.len() as i64 + SIZE_OP_JUMP);
-                        self.add_opcode_rel_addr(OP_JUMP, len)?;
-                    }
+                self.compile_tree(self.ast.car(cell))?;
+                while jump != 0 {
+                    let delta = i32::try_from(self.p.len() - jump).map_err(|_| ONIGERR_TOO_BIG_COMPILED_PROGRAM)?;
+                    let operand = &mut self.p[jump - 4..jump];
+                    jump = u32::from_ne_bytes(operand[..].try_into().unwrap()) as usize;
+                    operand.copy_from_slice(&delta.to_ne_bytes());
                 }
             }
             NT_STR => {
@@ -3101,7 +3171,17 @@ impl Compiler {
         let mut items = [CaseFoldCodeItem::default(); ONIGENC_GET_CASE_FOLD_CODES_MAX_NUM];
         let mut buf = [0u8; ONIGENC_CODE_TO_MBC_MAXLEN];
 
-        if ignore_case {
+        if !ignore_case {
+            self.opt.map.fill((end + 1) as u8);
+            for (i, &byte) in s.iter().enumerate() {
+                self.opt.map[byte as usize] = (end - i) as u8;
+            }
+            return Ok(end);
+        }
+        if enc.is_utf8() && crate::unicode::skip_table(s, &mut self.opt.map) {
+            return Ok(end);
+        }
+        {
             let mut i = 0;
             'outer: while i < end {
                 let p = i;
@@ -3129,12 +3209,8 @@ impl Compiler {
         let mut i = 0;
         while i < len {
             let p = i;
-            let n = if ignore_case {
-                let n = enc.get_case_fold_codes_by_str(self.case_fold_flag, s, p, end, &mut items);
-                usize::try_from(n).map_err(|_| n)?
-            } else {
-                0
-            };
+            let n = enc.get_case_fold_codes_by_str(self.case_fold_flag, s, p, end, &mut items);
+            let n = usize::try_from(n).map_err(|_| n)?;
             let clen = enc.enclen(s, p, end).min(end - p);
             for j in 0..clen {
                 self.opt.map[s[i + j] as usize] = (len - i - j) as u8;
@@ -3203,6 +3279,70 @@ impl Compiler {
     fn set_sub_anchor(&mut self, anc: &OptAncInfo) {
         self.opt.sub_anchor |= anc.left_anchor & ANCHOR_BEGIN_LINE;
         self.opt.sub_anchor |= anc.right_anchor & ANCHOR_END_LINE;
+    }
+
+    // An initial literal wins if the suffix offers no exact bytes,
+    // anchors or more selective byte map. Use a lower bound on each
+    // map's cost at distance zero, the best possible position.
+    fn use_literal_prefix(&mut self, root: NodeId) -> R<bool> {
+        if self.ast.ntype(root) != NT_LIST || !(self.enc.ascii_only() || self.enc.is_utf8()) {
+            return Ok(false);
+        }
+        let first = self.ast.car(root);
+        if self.ast.ntype(first) != NT_STR {
+            return Ok(false);
+        }
+        let sn = self.ast.str(first);
+        if sn.is_dont_get_opt_info() || sn.s.is_empty() || sn.s.len() > OPT_EXACT_MAXLEN {
+            return Ok(false);
+        }
+        let mut exact = OptExactInfo::new();
+        exact.concat_str(&sn.s, self.enc);
+        exact.ignore_case = i32::from(sn.is_ambig());
+        let mut cost = map_position_value(self.enc, sn.s[0] as usize);
+        let mut tail = self.ast.cdr(root);
+        while let Some(cell) = tail {
+            let mut item = self.ast.car(cell);
+            if self.ast.ntype(item) == NT_QTFR {
+                item = self.target(item)?;
+            }
+            match self.ast.ntype(item) {
+                NT_CCLASS => {
+                    let cc = self.ast.cclass(item);
+                    if cc.mbuf.is_none() && !cc.is_not() {
+                        cost = cost.min(cc.bs.count() as i32);
+                    }
+                }
+                NT_STR if self.ast.str(item).is_dont_get_opt_info() => {}
+                NT_ALT => {
+                    let mut branch = Some(item);
+                    let mut first_byte = None;
+                    let mut other = None;
+                    while let Some(alt) = branch {
+                        let id = self.ast.car(alt);
+                        if self.ast.ntype(id) != NT_STR || self.ast.str(id).is_ambig() {
+                            return Ok(false);
+                        }
+                        let Some(&b) = self.ast.str(id).s.first() else { return Ok(false) };
+                        if *first_byte.get_or_insert(b) != b {
+                            other = Some(b);
+                        }
+                        branch = self.ast.cdr(alt);
+                    }
+                    let (Some(a), Some(b)) = (first_byte, other) else { return Ok(false) };
+                    cost = cost.min(map_position_value(self.enc, a as usize) + map_position_value(self.enc, b as usize));
+                }
+                _ => return Ok(false),
+            }
+            tail = self.ast.cdr(cell);
+        }
+        let mut map = OptMapInfo::new();
+        map.value = cost;
+        if exact.comp_with_map(&map) > 0 {
+            return Ok(false);
+        }
+        self.set_optimize_exact_info(&exact)?;
+        Ok(true)
     }
 
     fn set_optimize_info_from_tree(&mut self, node: NodeId) -> R<()> {
@@ -3492,10 +3632,14 @@ impl Iterator for StringRuns<'_> {
             return Some((start, 1, end - start));
         }
         let char_len = self.enc.enclen(self.s, start, end);
+        if self.ambig {
+            self.p = end;
+            return Some((start, char_len, end - start));
+        }
         let mut p = start + char_len;
         while p < end {
             let len = self.enc.enclen(self.s, p, end);
-            if len != char_len && !self.ambig {
+            if len != char_len {
                 break;
             }
             p += len;

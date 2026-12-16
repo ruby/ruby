@@ -171,6 +171,64 @@ fn read(s: &[u8], at: usize) -> (u32, usize) {
     )
 }
 
+// A prefix of a multi-character fold needs the full lookahead in
+// alternatives(), even if its single-character variants have equal width.
+#[inline]
+fn fixed_variants(s: &[u8]) -> Option<(usize, u16, &'static [u32])> {
+    let (c, len) = read(s, 0);
+    let id = group(c);
+    if id == 0 {
+        return Some((len, id, &[]));
+    }
+    if id & PREFIX != 0 {
+        return None;
+    }
+    let row = single(id)?;
+    for &v in row {
+        if v != 0 && utf8::encoded_len(v) != len as i32 {
+            return None;
+        }
+    }
+    Some((len, id, row))
+}
+
+#[inline]
+pub(crate) fn fixed_fold(s: &[u8]) -> Option<&[u8]> {
+    let (len, id, _) = fixed_variants(s)?;
+    Some(if id == 0 {
+        &s[..len]
+    } else {
+        &FOLD_BYTES[FOLD_OFFSETS[id as usize - 1] as usize..FOLD_OFFSETS[id as usize] as usize]
+    })
+}
+
+pub(crate) fn skip_table(s: &[u8], map: &mut [u8; 256]) -> bool {
+    map.fill((s.len() + 1) as u8);
+    let mut p = 0;
+    while p < s.len() {
+        let Some((width, _, row)) = fixed_variants(&s[p..]) else { return false };
+        if row.is_empty() {
+            for (i, &byte) in s[p..p + width].iter().enumerate() {
+                map[byte as usize] = (s.len() - p - i) as u8;
+            }
+        } else {
+            for &v in row {
+                if v == 0 {
+                    break;
+                }
+                let mut buf = [0; 4];
+                utf8::encode(v, &mut buf);
+                for (i, &byte) in buf[..width].iter().enumerate() {
+                    let entry = &mut map[byte as usize];
+                    *entry = (*entry).min((s.len() - p - i) as u8);
+                }
+            }
+        }
+        p += width;
+    }
+    true
+}
+
 /// All byte lengths are relative to the first character, even for
 /// alternatives where several input characters fold to the same key.
 pub fn alternatives(s: &[u8], flag: u32, items: &mut [CaseFoldCodeItem]) -> i32 {
