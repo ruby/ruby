@@ -13586,8 +13586,8 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
                     VALUE v = ibf_load_object(load, op);
                     code[code_index] = v;
                     if (!SPECIAL_CONST_P(v)) {
-                        RB_OBJ_WRITTEN(iseqv, Qundef, v);
                         ibf_load_set_mark_bit(load_body, &code, code_index);
+                        RB_OBJ_WRITTEN(iseqv, Qundef, v);
                     }
                     break;
                 }
@@ -13612,8 +13612,8 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
                     VALUE v = (VALUE)ibf_load_iseq(load, (const rb_iseq_t *)op);
                     code[code_index] = v;
                     if (!SPECIAL_CONST_P(v)) {
-                        RB_OBJ_WRITTEN(iseqv, Qundef, v);
                         ibf_load_set_mark_bit(load_body, &code, code_index);
+                        RB_OBJ_WRITTEN(iseqv, Qundef, v);
                     }
                     break;
                 }
