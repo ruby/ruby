@@ -12542,19 +12542,25 @@ mod hir_opt_tests {
     }
 
     #[test]
-    fn test_setivar_shape_guard_attr_writer_no_recompile() {
-        // attr_writer SetIvar has no inline cache and may target a receiver
-        // operand other than CFP self, so don't recompile here yet.
+    fn test_setivar_shape_guard_attr_writer_recompile() {
+        set_inline_threshold(0);
+        set_call_threshold(4);
+        rb_zjit_prepare_options();
         eval("
             class C
               attr_writer :foo
               def initialize(extra = false)
-                @bar = 0 if extra  # changes the shape
+                @bar = 0 if extra
                 @foo = 42
               end
             end
 
             class D
+              def initialize
+                @d1 = 1
+                @d2 = 2
+              end
+
               def write(obj)
                 obj.foo = 5
               end
@@ -12562,13 +12568,20 @@ mod hir_opt_tests {
 
             c = C.new
             d = D.new
-            d.write(c)  # profile
-            d.write(c)  # compile (version 1 with shape guard)
-            e = C.new(true)  # same class, different shape
-            100.times { d.write(e) }  # shape guard exits, but no recompile
+            i = 0
+            while i < 4
+              d.write(c)
+              i += 1
+            end
+            e = C.new(true)
+            i = 0
+            while i < 50
+              d.write(e)
+              i += 1
+            end
         ");
         assert_snapshot!(hir_string_proc("D.new.method(:write)"), @"
-        fn write@<compiled>:12:
+        fn write@<compiled>:17:
         bb1():
           EntryPoint interpreter
           v1:HeapBasicObject = LoadSelf
@@ -14613,7 +14626,7 @@ mod hir_opt_tests {
           PatchPoint MethodRedefined(C@0x1008, foo=@0x1010, cme:0x1018)
           v30:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
           v32:CShape = LoadField v30, :shape_id@0x1040
-          v33:CShape[0x1041] = GuardBitEquals v32, CShape(0x1041)
+          v33:CShape[0x1041] = GuardBitEquals v32, CShape(0x1041) recompile
           StoreField v30, :@foo@0x1042, v17
           v35:CShape[0x1043] = Const CShape(0x1043)
           StoreField v30, :shape_id@0x1040, v35
@@ -14652,7 +14665,7 @@ mod hir_opt_tests {
           PatchPoint MethodRedefined(C@0x1008, foo=@0x1010, cme:0x1018)
           v30:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
           v32:CShape = LoadField v30, :shape_id@0x1040
-          v33:CShape[0x1041] = GuardBitEquals v32, CShape(0x1041)
+          v33:CShape[0x1041] = GuardBitEquals v32, CShape(0x1041) recompile
           StoreField v30, :@foo@0x1042, v17
           v35:CShape[0x1043] = Const CShape(0x1043)
           StoreField v30, :shape_id@0x1040, v35
