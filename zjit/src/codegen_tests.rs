@@ -1843,6 +1843,35 @@ fn test_yield_inlined_caller_block_dispatches_without_guards() {
 }
 
 #[test]
+fn test_yield_inlined_caller_block_after_ep_escape() {
+    with_inlining(|| {
+        assert_snapshot!(inspect("
+            def escape_and_yield = (1.tap { $b = binding if $escape }; yield 7)
+            def test(n) = escape_and_yield { |v| v + n }
+            test(1)
+            test(1)
+            $escape = true
+            [test(1), test(2)]
+        "), @"[8, 9]");
+    });
+}
+
+#[test]
+fn test_yield_inlined_caller_block_after_ep_escape_in_loop() {
+    // The call that escapes the EP comes after the yield in the bytecode
+    with_inlining_threshold(100, || {
+        assert_snapshot!(inspect("
+            def escape_and_yield = (yield 1 while (1.tap { $b = binding if $escape }; $n += 1) < 3)
+            def test(n) = ($n = 0; r = []; escape_and_yield { |v| r << v + n }; r)
+            test(1)
+            test(1)
+            $escape = true
+            test(2)
+        "), @"[3, 3]");
+    });
+}
+
+#[test]
 fn test_inline_blockarg_proc_yield() {
     with_inlining(|| {
         assert_snapshot!(assert_inlines("
