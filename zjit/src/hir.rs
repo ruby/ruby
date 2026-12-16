@@ -1032,14 +1032,22 @@ struct InlinedYielder {
 struct InlinedBlockThrowTargets {
     /// Pops the inlined block frame
     block_pop: InlineFramePop,
-    /// Pops the method frame that yielded to the block. Then the `return` returns from this
-    /// function, since the block's local frame is the frame of the ISEQ that it compiles.
+    /// Pops the method frame that yielded to the block
     yielder_pop: InlineFramePop,
     /// For `break`: the return block of the method frame that yielded to the block. It takes
     /// the break value as the return value of the method and pops the method frame.
     break_target: Option<BlockId>,
-    /// Whether a non-local `return` can pop the frames and return from this function
-    can_return: bool,
+    /// For a non-local `return`: the target after popping the method frame that yielded to the block
+    return_target: Option<InlinedReturnTarget>,
+}
+
+/// Where a non-local `return` from an inlined block goes once the frames in between are popped
+#[derive(Clone, Copy)]
+enum InlinedReturnTarget {
+    /// Return from this function, whose ISEQ is the block's local frame
+    Return,
+    /// Jump to the return block of the block's local frame, which is an inlined method frame
+    Jump(BlockId),
 }
 
 /// Payload of [`Insn::CondBranchHasType`]. Boxed in the enum to keep `Insn` small.
@@ -3331,6 +3339,18 @@ fn can_direct_invoke_block(flags: u32) -> bool {
     (flags & (VM_CALL_ARGS_SPLAT | VM_CALL_KW_SPLAT | VM_CALL_KWARG | VM_CALL_ARGS_BLOCKARG)) == 0
 }
 
+/// Return true if `iseq` passes a literal block that may do a non-local `return`.
+fn iseq_has_literal_block_with_return(iseq: IseqPtr) -> bool {
+    use crate::codegen::iseq_any_insn;
+    iseq_any_insn(iseq, |pc, opcode| opcode == YARVINSN_send && {
+        let block_iseq: IseqPtr = unsafe { *pc.add(2) }.as_iseq();
+        !block_iseq.is_null() && iseq_any_insn(block_iseq, |pc, opcode| opcode == YARVINSN_throw && {
+            let throw_state = unsafe { *pc.add(1) }.as_u32();
+            throw_state & VM_THROW_STATE_MASK == RUBY_TAG_RETURN && throw_state & VM_THROW_NO_ESCAPE_FLAG == 0
+        })
+    })
+}
+
 /// Ok if `yield` with `argc` positional args can dispatch by inlining the block ISEQ
 /// frame. The block must take the simple callee-setup path (`rb_simple_iseq_p`)
 /// with an exact arity match, avoid arg0 auto-splat, and contain no `throw` (break /
@@ -5182,7 +5202,13 @@ impl Function {
     /// Also try and inline constant caches, specialize object allocations, and more.
     fn type_specialize(&mut self) {
         let send_counters = std::mem::take(&mut self.send_counters);
-        for block in self.reverse_post_order() {
+        self.type_specialize_blocks(self.reverse_post_order(), &send_counters);
+        crate::stats::trace_compile_phase("infer_types", || self.infer_types());
+    }
+
+    /// Specialize the instructions in `blocks`. See [`Function::type_specialize`].
+    fn type_specialize_blocks(&mut self, blocks: Vec<BlockId>, send_counters: &HashMap<InsnId, InsnId>) {
+        for block in blocks {
             let old_insns = std::mem::take(&mut self.blocks[block].insns);
             assert!(self.blocks[block].insns.is_empty());
             for insn_id in old_insns {
@@ -6143,7 +6169,6 @@ impl Function {
                 }
             }
         }
-        crate::stats::trace_compile_phase("infer_types", || self.infer_types());
     }
 
     /// Check whether a callee ISEQ can be inlined.
@@ -6264,13 +6289,15 @@ impl Function {
         // The callee body blocks emitted by add_iseq_to_hir are deliberately
         // NOT enqueued: any Sends they contain are next-level work that only becomes
         // inlinable after a later type_specialize pass promotes them to SendDirect.
-        // The exception is a callee with a literal block that may throw, whose `yield`s
-        // inline the block in this pass. See inlined_block_throw_targets.
+        // The exceptions are a callee with a literal block that may throw, whose `yield`s inline the
+        // block in this pass, and one whose literal block may `return`. See inlined_block_throw_targets.
         let mut worklist: VecDeque<BlockId> = self.reverse_post_order().into_iter().collect();
 
         // Method frames inlined in this pass with a literal block that may throw, keyed by the
         // caller Snapshot that FrameStates in the frame point to. See inlined_block_throw_targets.
         let mut yielders: HashMap<InsnId, InlinedYielder> = HashMap::new();
+        // Return blocks of method frames inlined in this pass whose literal block may `return`, keyed the same way
+        let mut return_blocks: HashMap<InsnId, BlockId> = HashMap::new();
 
         while let Some(block) = worklist.pop_front() {
             // Walk this block looking for an inlinable SendDirect. Under the
@@ -6313,7 +6340,7 @@ impl Function {
                 // For an inlined block, find where its `break` and non-local `return` can go.
                 let throw_targets = match inline_call {
                     InlineCall::Send { .. } => None,
-                    InlineCall::InvokeBlock { .. } => self.inlined_block_throw_targets(&yielders, InlineFramePop { iseq, argc: args_len, state }),
+                    InlineCall::InvokeBlock { .. } => self.inlined_block_throw_targets(&yielders, &return_blocks, InlineFramePop { iseq, argc: args_len, state }),
                 };
 
                 // Apply the cheap optimization heuristics (size, budget, denylist)
@@ -6416,6 +6443,10 @@ impl Function {
                 if let Some(blockiseq) = throwing_blockiseq {
                     let pop = InlineFramePop { iseq, argc: args_len, state };
                     yielders.insert(post_send_caller, InlinedYielder { blockiseq, return_block: continuation, pop });
+                }
+                let has_returning_block = matches!(inline_call, InlineCall::Send { .. }) && iseq_has_literal_block_with_return(iseq);
+                if has_returning_block {
+                    return_blocks.insert(post_send_caller, continuation);
                 }
 
                 let args = match send.insn(self) {
@@ -6559,8 +6590,14 @@ impl Function {
                 // The callee's `yield`s to a literal block are InvokeBlockIseqDirect already.
                 // If the block may throw, inline it in this pass, while the frames that its
                 // `break` or non-local `return` unwinds are known.
-                if throwing_blockiseq.is_some() {
-                    worklist.extend((pre_blocks_len..self.blocks.len()).map(BlockId::from).filter(|&b| b != continuation));
+                let callee_blocks: Vec<BlockId> = (pre_blocks_len..self.blocks.len()).map(BlockId::from).filter(|&b| b != continuation).collect();
+                if has_returning_block {
+                    // Specialize the call that takes the literal block now, so that the block's `return` can jump
+                    // to `continuation` before any pass optimizes it for its current predecessors.
+                    self.type_specialize_blocks(callee_blocks.clone(), &HashMap::new());
+                }
+                if throwing_blockiseq.is_some() || has_returning_block {
+                    worklist.extend(callee_blocks);
                 }
 
                 // Done with this block: the rest of it is in `continuation`.
@@ -6586,7 +6623,7 @@ impl Function {
     ///
     /// Like vm_throw_start() and vm_exec_handle_exception(), a `return` pops the first two frames and
     /// returns from the local frame. This gives up when popping a frame would run an ensure clause.
-    fn inlined_block_throw_targets(&self, yielders: &HashMap<InsnId, InlinedYielder>, block_pop: InlineFramePop) -> Option<InlinedBlockThrowTargets> {
+    fn inlined_block_throw_targets(&self, yielders: &HashMap<InsnId, InlinedYielder>, return_blocks: &HashMap<InsnId, BlockId>, block_pop: InlineFramePop) -> Option<InlinedBlockThrowTargets> {
         // The `yield` must be in the method frame. If it were in a block in the method,
         // the caller of `yield_state` would be the caller Snapshot of the block's frame.
         let yield_state = self.frame_state_ref(block_pop.state);
@@ -6604,9 +6641,14 @@ impl Function {
         // not an inlined frame, so it's the frame of the ISEQ that this function compiles.
         let parent_state = self.frame_state_ref(yielder.pop.state);
         let call_epc = self.blocks[yielder.return_block].insn_idx;
-        let can_return = parent_state.caller().is_none()
-            && unsafe { rb_get_iseq_body_type(parent_state.iseq) } == ISEQ_TYPE_METHOD
-            && !unsafe { rb_zjit_iseq_ensure_covers_p(parent_state.iseq, call_epc) };
+        let return_target = if unsafe { rb_get_iseq_body_type(parent_state.iseq) } != ISEQ_TYPE_METHOD
+            || unsafe { rb_zjit_iseq_ensure_covers_p(parent_state.iseq, call_epc) } {
+            None
+        } else if let Some(parent_caller) = parent_state.caller() {
+            return_blocks.get(&parent_caller).copied().map(InlinedReturnTarget::Jump)
+        } else {
+            Some(InlinedReturnTarget::Return)
+        };
         // `break` resumes the parent frame after the call, unless the catch table makes it an orphan
         let break_target = unsafe { rb_zjit_iseq_break_lands_p(parent_state.iseq, block_pop.iseq, call_epc) }
             .then_some(yielder.return_block);
@@ -6620,13 +6662,13 @@ impl Function {
         // The block needs a `throw` that becomes a jump or a Return, or there is nothing to skip
         let throw_has_target = |throw_state: u32| match throw_state & VM_THROW_STATE_MASK {
             RUBY_TAG_BREAK => break_target.is_some(),
-            RUBY_TAG_RETURN => can_return,
+            RUBY_TAG_RETURN => return_target.is_some(),
             _ => false,
         };
         if !iseq_any_throw(block_pop.iseq, |throw_state, epc| throw_has_target(throw_state) && block_throw_unwinds(block_pop.iseq, throw_state, epc)) {
             return None;
         }
-        Some(InlinedBlockThrowTargets { block_pop, yielder_pop: yielder.pop, break_target, can_return })
+        Some(InlinedBlockThrowTargets { block_pop, yielder_pop: yielder.pop, break_target, return_target })
     }
 
     fn load_shape(&mut self, block: BlockId, recv: InsnId) -> InsnId {
@@ -10907,8 +10949,8 @@ fn add_iseq_to_hir(
                     if let AddIseqMode::Inlined { throw_targets: Some(targets), .. } = mode {
                         // `insn_idx` is already past the throw
                         let can_unwind = block_throw_unwinds(iseq, throw_state, insn_idx);
-                        match (throw_state & VM_THROW_STATE_MASK, targets.break_target) {
-                            (RUBY_TAG_BREAK, Some(break_target)) if can_unwind => {
+                        match (throw_state & VM_THROW_STATE_MASK, targets.break_target, targets.return_target) {
+                            (RUBY_TAG_BREAK, Some(break_target), _) if can_unwind => {
                                 // Pop the block frame and jump to the yielder's return block, which pops the
                                 // yielder frame as its `leave` would, with the `break` value as its result.
                                 incr_counter!(inline_throw_count);
@@ -10916,13 +10958,16 @@ fn add_iseq_to_hir(
                                 fun.push_insn(block, Insn::Jump(BranchEdge { target: break_target, args: vec![val] }));
                                 break;  // Don't enqueue the next block as a successor
                             }
-                            (RUBY_TAG_RETURN, _) if targets.can_return && can_unwind => {
-                                // Pop the block frame and the yielder frame, then return from the block's
-                                // local frame, which is the frame of the ISEQ that this function compiles.
+                            (RUBY_TAG_RETURN, _, Some(return_target)) if can_unwind => {
+                                // Pop the block frame and the yielder frame, then return from the block's local
+                                // frame: an inlined one jumps to its return block with the value.
                                 incr_counter!(inline_throw_count);
                                 fun.push_insn(block, targets.block_pop.insn()); // PopInlineFrame
                                 fun.push_insn(block, targets.yielder_pop.insn()); // PopInlineFrame
-                                fun.push_insn(block, Insn::Return { val });
+                                match return_target {
+                                    InlinedReturnTarget::Return => fun.push_insn(block, Insn::Return { val }),
+                                    InlinedReturnTarget::Jump(target) => fun.push_insn(block, Insn::Jump(BranchEdge { target, args: vec![val] })),
+                                };
                                 break;  // Don't enqueue the next block as a successor
                             }
                             _ => {}
