@@ -4135,8 +4135,8 @@ c_callable! {
         }
 
         let stub_hit = || {
-            // Re-create the Rc inside the VM lock because IseqCall's interior
-            // mutability (Cell<IseqPtr>) requires exclusive access.
+            // Reclaim the stub's Rc under the VM lock since Rc's refcount is not atomic.
+            // Recreating it lets us move the reference into `incoming` or drop it to free memory.
             let iseq_call = unsafe { Rc::from_raw(iseq_call_ptr as *const IseqCall) };
             let iseq = iseq_call.iseq.get();
             let argc = iseq_call.argc;
