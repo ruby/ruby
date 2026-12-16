@@ -2239,6 +2239,12 @@ class TestRegexp < Test::Unit::TestCase
     re = /[a-z]+|(\d+)/
     assert_equal(123, re.match("123").integer_at(1))
     assert_equal(nil, re.match("abc").integer_at(1))
+
+    # A matched capture without digits is 0, like String#to_i
+    assert_equal(0, /(\w+)/.match("foo").integer_at(1))
+    assert_equal(0, /(\d*)/.match("foo").integer_at(1))
+    assert_equal(0, /(\w+)/.match("_1").integer_at(1))
+    assert_equal(0, /(\w+)/.match("0x").integer_at(1, 0))
   end
 
   def test_match_integer_at_name
@@ -2262,10 +2268,10 @@ class TestRegexp < Test::Unit::TestCase
   def test_match_integer_at_empty_capture
     # An empty capture must not parse bytes after it, even when those bytes
     # form a 0x/0b/0o/0d prefix for the requested base. [Bug #NNNNN]
-    assert_nil(/(?<h>[g-z]*)/.match("0xff").integer_at(:h, 16))
-    assert_nil(/(?<b>[2-9]*)/.match("0b11").integer_at(:b, 2))
-    assert_nil(/(?<o>[89]*)/.match("0o17").integer_at(:o, 8))
-    assert_nil(/x(?<d>[a-z]*)/.match("x0d42").integer_at(:d))
+    assert_equal(0, /(?<h>[g-z]*)/.match("0xff").integer_at(:h, 16))
+    assert_equal(0, /(?<b>[2-9]*)/.match("0b11").integer_at(:b, 2))
+    assert_equal(0, /(?<o>[89]*)/.match("0o17").integer_at(:o, 8))
+    assert_equal(0, /x(?<d>[a-z]*)/.match("x0d42").integer_at(:d))
   end
 
   def test_regexp_popped
