@@ -22,8 +22,8 @@ There are two search modes:
 Find-minimum mode:: method +bsearch+ returns the first element for which
                     the block returns +true+;
                     the block must return +true+ or +false+.
-Find-any mode:: method +bsearch+ some element, if any, for which
-                the block returns zero.
+Find-any mode:: method +bsearch+ returns some element, if any, for which
+                the block returns zero;
                 the block must return a numeric value.
 
 The block should not mix the modes by sometimes returning +true+ or +false+
@@ -35,7 +35,7 @@ In find-minimum mode, the block must return +true+ or +false+.
 The further requirement (though not checked) is that
 there are no indexes +i+ and +j+ such that:
 
-- <tt>0 <= i < j <= self.size</tt>.
+- <tt>0 <= i < j < self.size</tt>.
 - The block returns +true+ for <tt>self[i]</tt> and +false+ for <tt>self[j]</tt>.
 
 Less formally: the block is such that all +false+-evaluating elements
@@ -78,10 +78,10 @@ In find-any mode, the block must return a numeric value.
 The further requirement (though not checked) is that
 there are no indexes +i+ and +j+ such that:
 
-- <tt>0 <= i < j <= self.size</tt>.
+- <tt>0 <= i < j < self.size</tt>.
 - The block returns a negative value for <tt>self[i]</tt>
   and a positive value for <tt>self[j]</tt>.
-- The block returns a negative value for <tt>self[i]</tt> and zero <tt>self[j]</tt>.
+- The block returns a negative value for <tt>self[i]</tt> and zero for <tt>self[j]</tt>.
 - The block returns zero for <tt>self[i]</tt> and a positive value for <tt>self[j]</tt>.
 
 Less formally: the block is such that:
