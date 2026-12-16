@@ -47,6 +47,10 @@ enum zjit_struct_offsets {
     RUBY_OFFSET_THREAD_RACTOR = offsetof(rb_thread_t, ractor),
 };
 
+enum zjit_string_flags {
+    RSTRING_DEPENDANT_MASK = STR_DEPENDANT_MASK,
+};
+
 // Struct offsets that cannot be constants in the checked-in bindgen output
 // (zjit/src/cruby_bindings.inc.rs) because they vary with the build target
 // and configuration. For example, offsetof(rb_ractor_t, newobj_cache) depends

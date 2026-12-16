@@ -1351,12 +1351,6 @@ mod manual_defs {
     pub const VM_CALL_ZSUPER : u32 = 1 << VM_CALL_ZSUPER_bit;
     pub const VM_CALL_OPT_SEND : u32 = 1 << VM_CALL_OPT_SEND_bit;
 
-    // From string.c. When none of these flags are set, str_independent() returns early,
-    // so rb_str_setbyte() doesn't warn, raise, or allocate.
-    pub const STR_TMPLOCK: u64 = RUBY_FL_USER7 as u64;
-    pub const STR_NOFREE: u64 = RUBY_FL_USER18 as u64;
-    pub const STR_DEPENDANT_MASK: u64 = RUBY_FL_FREEZE as u64 | STR_TMPLOCK | RSTRING_CHILLED as u64 | RUBY_ELTS_SHARED as u64 | STR_NOFREE;
-
     // We'll need to encode a lot of Ruby struct/field offsets as constants unless we want to
     // redeclare all the Ruby C structs and write our own offsetof macro. For now, we use constants.
     pub const RUBY_OFFSET_RBASIC_FLAGS: i32 = 0; // struct RBasic, field "flags"
