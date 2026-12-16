@@ -168,6 +168,46 @@ class TestRegexpEngines < Test::Unit::TestCase
     assert_equal(%w[ab , cd], "ab,cd".split(/(,)/))
   end
 
+  def test_gsub_keeps_each_match
+    str = "red blue green " * 30
+    seen = []
+    result = str.gsub(/[a-z]+/) do |word|
+      seen << $~
+      /other/.match("other")
+      word.upcase
+    end
+    assert_equal(str.upcase, result)
+    assert_equal("green", $&)
+    assert_equal(%w[red blue green] * 30, seen.map(&:to_s))
+    assert_equal(90, seen.map(&:object_id).uniq.size)
+    assert_equal((0...str.size).step(15).flat_map { |i| [i, i + 4, i + 9] }, seen.map { |m| m.begin(0) })
+    assert_raise(RuntimeError) do
+      str.gsub(/[a-z]+/) do |w|
+        str.clear if w == "blue"
+        w
+      end
+    end
+  end
+
+  def test_string_match_dispatch
+    assert_equal("foo", "foo".match(/(foo)/) { |m| m[1] })
+    assert_equal("foo", $1)
+    assert_nil("foo".match(/bar/))
+    assert_nil($~)
+    subclass = Class.new(Regexp) do
+      def match(str)
+        str.upcase
+      end
+    end
+    assert_equal("X", "x".match(subclass.new("y")))
+    events = []
+    trace = TracePoint.new(:c_call, :c_return) do |tp|
+      events << tp.event if tp.defined_class == Regexp && tp.method_id == :match
+    end
+    trace.enable { "abc".match(/abc/) }
+    assert_equal([:c_call, :c_return], events)
+  end
+
   def test_word_boundary_transitions
     assert_equal(["!", "？"], "α!？β？".scan(/(?u:\b\W)/))
     assert_equal(["？"], "α!？β？".scan(/(?u:\B\W)/))
