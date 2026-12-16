@@ -467,9 +467,9 @@ w_float(double d, struct dump_arg *arg)
     }
     else {
         int decpt, sign, digs, len = 0;
-        char *e, *p = ruby_dtoa(d, 0, 0, &decpt, &sign, &e);
+        char p[FLOAT_DIG];
+        digs = ruby_dtoa(d, 0, 0, &decpt, &sign, p);
         if (sign) buf[len++] = '-';
-        digs = (int)(e - p);
         if (decpt < -3 || decpt > digs) {
             buf[len++] = p[0];
             if (--digs > 0) buf[len++] = '.';
@@ -496,7 +496,6 @@ w_float(double d, struct dump_arg *arg)
             memcpy(buf + len, p, digs);
             len += digs;
         }
-        free(p);
         w_bytes(buf, len, arg);
     }
 }

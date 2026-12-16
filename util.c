@@ -26,6 +26,8 @@
 #include <stdio.h>
 
 #include "internal.h"
+#include "internal/bignum.h"
+#include "internal/bits.h"
 #include "internal/sanitizers.h"
 #include "internal/imemo.h"
 #include "internal/util.h"
@@ -33,7 +35,6 @@
 #include "ruby_atomic.h"
 
 const char ruby_hexdigits[] = "0123456789abcdef0123456789ABCDEF";
-#define hexdigit ruby_hexdigits
 
 unsigned long
 ruby_scan_oct(const char *start, size_t len, size_t *retlen)
@@ -603,10 +604,139 @@ ruby_each_words(const char *str, void (*func)(const char*, int, void*), void *ar
     }
 }
 
-#undef strtod
-#define strtod ruby_strtod
-#undef dtoa
-#define dtoa ruby_dtoa
-#undef hdtoa
-#define hdtoa ruby_hdtoa
-#include "missing/dtoa.c"
+static inline int
+hex_digit(int c)
+{
+    int d = ruby_digit36_to_number_table[(unsigned char)c];
+    return d < 16 ? d : -1;
+}
+
+/*
+ * parse_hex_float parses the hex digits and binary exponent of a hex float,
+ * after the "0x", and rounds them once to the nearest double. It sets *endp
+ * past what it parsed, or to NULL if s isn't a valid hex float.
+ */
+static double
+parse_hex_float(const char *s, const char **endp)
+{
+    uint64_t m = 0;
+    double rv = 0;
+    int sticky = 0, d;
+    int64_t e = 0;
+
+    if (hex_digit(*s) < 0 && *s != '.') goto invalid;
+    for (; (d = hex_digit(*s)) >= 0; s++) {
+        if (m >> 60 == 0) m = m * 16 + d;
+        else e += 4, sticky |= d;
+    }
+    if (*s == '.') {
+        for (s++; (d = hex_digit(*s)) >= 0; s++) {
+            if (m >> 60 == 0) m = m * 16 + d, e -= 4;
+            else sticky |= d;
+        }
+    }
+    if (*s == 'P' || *s == 'p') {
+        int64_t nd = 0;
+        int neg = 0;
+
+        s++;
+        if (*s == '-' || *s == '+') neg = *s++ == '-';
+        if (!ISDIGIT(*s)) goto invalid;
+        do {
+            if (nd < 100000000) nd = nd * 10 + (*s - '0');
+        } while (ISDIGIT(*++s));
+        e += neg ? -nd : nd;
+    }
+    if (m) {
+        int z = (int)nlz_int64(m), shift = 11;
+        uint64_t rest;
+
+        /* Normalize so bit 63 of m is set: the value is 1.xxx * 2**(e + 63) */
+        m <<= z;
+        e -= z;
+        if (e + 63 > 1023) {
+            rv = HUGE_VAL;
+        }
+        else {
+            /* Keep 53 bits, or fewer for subnormals, which end at 2**-1074 */
+            if (e + 63 < -1022) {
+                /* Smaller values all round to 0; clamp to keep the shift small */
+                if (e + 63 < -1022 - 54) e = -1022 - 54 - 63;
+                shift += (int)(-1022 - (e + 63));
+            }
+            /* rest is the dropped bits, aligned so 1 << 63 is exactly half */
+            if (shift < 64) rest = m << (64 - shift), m >>= shift;
+            else if (shift == 64) rest = m, m = 0;
+            else rest = 0, m = 0, sticky = 1;
+            e += shift;
+            /* Round to nearest, ties to even */
+            if (rest > (UINT64_C(1) << 63) ||
+                (rest == (UINT64_C(1) << 63) && (sticky || (m & 1)))) {
+                m++;
+            }
+            /* Exact, unless rounding up overflowed to Infinity */
+            RUBY_ASSERT(m <= UINT64_C(1) << 53 && e >= -1074);
+            rv = ldexp((double)m, (int)e);
+        }
+        if (rv == 0 || isinf(rv)) errno = ERANGE;
+    }
+    *endp = s;
+    return rv;
+
+  invalid:
+    *endp = NULL;
+    return 0;
+}
+
+int
+ruby_hdtoa(double d, const char *xdigs, int ndigits, int *decpt, int *sign, char *buf)
+{
+    uint64_t b, m;
+    int i, len, be;
+
+    memcpy(&b, &d, sizeof(b));
+    *sign = (int)(b >> 63);
+    if (d == 0) {
+        buf[0] = '0';
+        *decpt = 1;
+        return 1;
+    }
+
+    m = b & ((UINT64_C(1) << 52) - 1);
+    be = (int)((b >> 52) & 0x7ff);
+    if (be) {
+        m |= UINT64_C(1) << 52;
+        *decpt = be - 1022;
+    }
+    else {
+        int s = (int)nlz_int64(m) - 11;
+        m <<= s;
+        *decpt = -1021 - s;
+    }
+
+    if (ndigits == 0) ndigits = 1;
+    if (ndigits > 0 && ndigits < 14) {
+        int drop = 4 * (14 - ndigits);
+        uint64_t half = UINT64_C(1) << (drop - 1), rem = m & ((half << 1) - 1);
+        m >>= drop;
+        if (rem > half || (rem == half && (m & 1))) m++;
+        m <<= drop;
+        if (m >> 53) {
+            m >>= 1;
+            ++*decpt;
+        }
+    }
+
+    RUBY_ASSERT(m >> 52 == 1);
+    len = ndigits < 0 ? 14 : ndigits;
+    buf[0] = '1';
+    for (i = 1; i < len; i++) {
+        buf[i] = i < 14 ? xdigs[(m >> (52 - 4 * i)) & 0xf] : '0';
+    }
+    if (ndigits < 0) {
+        while (len > 1 && buf[len - 1] == '0') len--;
+    }
+    return len;
+}
+
+#include "fpfmt.c"

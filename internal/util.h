@@ -17,8 +17,9 @@
 #endif                          /* `#define`d in ruby/config.h) */
 
 /* util.c */
-char *ruby_dtoa(double d_, int mode, int ndigits, int *decpt, int *sign, char **rve);
-char *ruby_hdtoa(double d, const char *xdigs, int ndigits, int *decpt, int *sign, char **rve);
+#define RUBY_DTOA_BUFSIZE 800
+int ruby_dtoa(double d, int mode, int ndigits, int *decpt, int *sign, char *buf);
+int ruby_hdtoa(double d, const char *xdigs, int ndigits, int *decpt, int *sign, char *buf);
 
 RUBY_SYMBOL_EXPORT_BEGIN
 /* util.c (export) */

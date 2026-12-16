@@ -959,7 +959,7 @@ static VALUE
 flo_to_s(VALUE flt)
 {
     char buf[FLO_TO_S_MAX_LEN], *p = buf;
-    char *digits, *e;
+    char digits[DBL_DIG + 2];
     double value = RFLOAT_VALUE(flt);
     int sign, decpt, digs;
 
@@ -971,8 +971,7 @@ flo_to_s(VALUE flt)
     else if (isnan(value))
         return rb_usascii_str_new2("NaN");
 
-    digits = ruby_dtoa(value, 0, 0, &decpt, &sign, &e);
-    digs = (int)(e - digits);
+    digs = ruby_dtoa(value, 0, 0, &decpt, &sign, digits);
     if (sign) *p++ = '-';
     if (0 < decpt && decpt < digs) {
         /* 123.45 */
@@ -1019,7 +1018,6 @@ flo_to_s(VALUE flt)
         *p++ = (char)('0' + exponent / 10 % 10);
         *p++ = (char)('0' + exponent % 10);
     }
-    free(digits);
     return rb_usascii_str_new(buf, p - buf);
 }
 
