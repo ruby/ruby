@@ -489,13 +489,21 @@ class TestFileUtils < Test::Unit::TestCase
     ln_s 'src', 'tmp/alias'
 
     # Bound the recursion if the copy creates the destination inside src.
-    guard = TracePoint.new(:c_call) do |event|
-      if event.method_id == :mkdir && File.directory?('tmp/src/nested')
-        raise 'recursive copy'
+    # TruffleRuby rejects call events and JRuby does not report this call, so
+    # the copy goes unbounded on both.
+    unless RUBY_ENGINE == 'truffleruby'
+      guard = TracePoint.new(:c_call, :call) do |event|
+        if event.method_id == :mkdir && File.directory?('tmp/src/nested')
+          raise 'recursive copy'
+        end
       end
     end
     assert_raise(ArgumentError) do
-      guard.enable { cp_r 'tmp/src', 'tmp/alias/nested' }
+      if guard
+        guard.enable { cp_r 'tmp/src', 'tmp/alias/nested' }
+      else
+        cp_r 'tmp/src', 'tmp/alias/nested'
+      end
     end
     assert_file_not_exist 'tmp/src/nested'
   end if have_symlink?
