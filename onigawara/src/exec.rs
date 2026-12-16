@@ -3576,6 +3576,142 @@ fn backward_search_range(reg: &Regex, sb: &[u8], s: usize, range: usize, adjrang
     }
 }
 
+#[inline]
+fn utf8_runs(
+    reg: &Regex, sb: &[u8], mut at: usize, limit: usize, mut emit: impl FnMut(usize, usize) -> bool,
+) -> bool {
+    let op = reg.program[reg.char_plus];
+    let ranges = if matches!(op, OP_CCLASS_MB | OP_CCLASS_MIX) {
+        let p = reg.char_plus + 1 + if op == OP_CCLASS_MIX { SIZE_BITSET as usize } else { 0 };
+        let n = Reader { p: &reg.program }.u32(p) as usize;
+        &reg.program[p + 4..p + 4 + n]
+    } else {
+        &[][..]
+    };
+    let bits = (!ranges.is_empty()).then(|| reg.bmp.get_or_init(|| bmp(reg, ranges, op)));
+    let mut run = None;
+    while at < limit {
+        let (code, len) = crate::utf8::decode(sb, at, limit);
+        if len < 0 {
+            return false;
+        }
+        let yes = match bits {
+            None => crate::unicode::word(code) == (op == OP_WORD),
+            Some(b) if code < 65536 => b[code as usize >> 6] & (1 << (code & 63)) != 0,
+            Some(_) => Vm::in_code_range(ranges, code),
+        };
+        if yes {
+            run.get_or_insert(at);
+        } else if let Some(beg) = run.take() {
+            if !emit(beg, at) {
+                return true;
+            }
+        }
+        at += len as usize;
+    }
+    if at != sb.len() {
+        return false;
+    }
+    if let Some(beg) = run {
+        emit(beg, at);
+    }
+    true
+}
+
+// Enumerate complete, nonempty matches in a bounded prefix. A zero
+// count leaves the caller at the same position for a normal search.
+pub(crate) fn batch(reg: &Regex, sb: &[u8], start: usize, out: Region<'_>) -> usize {
+    if reg.num_mem != 0 || start >= sb.len() || is_find_condition(reg.options) {
+        return 0;
+    }
+    let limit = sb.len().min(start.saturating_add(127));
+    let input = &sb[..limit];
+    let mut at = start;
+    let mut count = 0;
+    let mut emit = |beg, end| {
+        if end == limit && limit != sb.len() {
+            return false;
+        }
+        out.beg[count] = pos(beg);
+        out.end[count] = pos(end);
+        count += 1;
+        count < out.beg.len()
+    };
+    if reg.char_plus != 0 {
+        let op = reg.program[reg.char_plus];
+        if reg.enc.is_single_byte() && reg.optimize == ONIG_OPTIMIZE_MAP
+            && matches!(op, OP_CCLASS | OP_WORD | OP_NOT_WORD | OP_ASCII_WORD | OP_NOT_ASCII_WORD)
+        {
+            while at < limit {
+                if reg.map[input[at] as usize] == 0 {
+                    at += 1;
+                    continue;
+                }
+                let beg = at;
+                at += 1;
+                while at < limit && reg.map[input[at] as usize] != 0 {
+                    at += 1;
+                }
+                if !emit(beg, at) {
+                    break;
+                }
+            }
+        } else if reg.enc.is_utf8() && sb.len() >= 1024 && matches!(op, OP_WORD | OP_NOT_WORD | OP_CCLASS_MB | OP_CCLASS_MIX) {
+            utf8_runs(reg, sb, start, limit, emit);
+        }
+    } else if let Some(steps @ [ByteStep::Behind(p, n), ..]) = reg.byte_steps.as_deref() {
+        let prefix = &reg.program[*p..*p + *n];
+        for _ in 0..32 {
+            let Some(i) = find_str::<false>(input, prefix, at.saturating_sub(*n), limit.saturating_sub(*n)) else {
+                break;
+            };
+            let beg = i + n;
+            match match_bytes(reg, steps, input, beg, &mut None) {
+                Ok(end) if end > beg && emit(beg, end) => at = end,
+                Err(ByteFailure::Mismatch) => at = beg + 1,
+                _ => break,
+            }
+        }
+    } else if let Some([ByteStep::Literal(p, n), ByteStep::Run { at: class, peek: None }]) = reg.byte_steps.as_deref() {
+        if reg.program[0] != OP_EXACT1 || *n != 1 {
+            return 0;
+        }
+        let prog = Reader { p: &reg.program };
+        let want = prog.u8(*class - 1) == OP_CCLASS;
+        while let Some(i) = input[at..].iter().position(|&c| c == prog.u8(*p)) {
+            let beg = at + i;
+            at = beg + 1;
+            while at < limit && prog.bitset_at(*class, input[at]) == want {
+                at += 1;
+            }
+            if !emit(beg, at) {
+                break;
+            }
+        }
+    }
+    count
+}
+
+// This path never calls back into Ruby. Only inspect a bounded prefix
+// and return None if the VM must finish the search.
+pub(crate) fn short_search(reg: &Regex, sb: &[u8], mut region: Option<Region<'_>>) -> Option<Pos> {
+    if let Some(steps) = &reg.byte_steps {
+        if sb.len() + steps.len() < 128 {
+            if match_bytes(reg, steps, sb, 0, &mut region).is_ok() {
+                return Some(0);
+            }
+            if reg.program[0] == OP_BEGIN_BUF {
+                return Some(ONIG_MISMATCH as Pos);
+            }
+        }
+    } else if reg.optimize == ONIG_OPTIMIZE_EXACT && reg.exact.len() == 1 && sb.len() <= 4096
+        && find_str::<false>(sb, &reg.exact, 0, sb.len()).is_none()
+    {
+        return Some(ONIG_MISMATCH as Pos);
+    }
+    None
+}
+
 // Expand just the BMP on first use on a long subject. Supplementary characters
 // still use the compiled ranges, which also serve the VM.
 fn bmp(reg: &Regex, ranges: &[u8], op: u8) -> Box<[u64]> {
@@ -3704,44 +3840,18 @@ pub fn search(
     if reg.char_plus != 0 && enc.is_utf8() && option == 0 && start < range && range == end && end >= 1024 {
         let op = reg.program[reg.char_plus];
         if matches!(op, OP_WORD | OP_NOT_WORD | OP_CCLASS_MB | OP_CCLASS_MIX) {
-            let ranges = if matches!(op, OP_CCLASS_MB | OP_CCLASS_MIX) {
-                let p = reg.char_plus + 1 + if op == OP_CCLASS_MIX { SIZE_BITSET as usize } else { 0 };
-                let n = Reader { p: &reg.program }.u32(p) as usize;
-                &reg.program[p + 4..p + 4 + n]
-            } else {
-                &[][..]
-            };
-            let bits = (!ranges.is_empty()).then(|| reg.bmp.get_or_init(|| bmp(reg, ranges, op)));
-            let mut run = None;
-            let mut at = start;
-            let mut complete = false;
-            while at < end && at - start < 127 {
-                let (code, len) = crate::utf8::decode(sb, at, end);
-                if len < 0 {
-                    break;
+            let limit = end.min(start.saturating_add(127));
+            let mut result = None;
+            if utf8_runs(reg, sb, start, limit, |beg, tail| {
+                result = Some((beg, tail));
+                false
+            }) {
+                let Some((beg, tail)) = result else { return mismatch(reg, &mut region) };
+                if let Some(r) = region {
+                    r.beg[0] = pos(beg);
+                    r.end[0] = pos(tail);
                 }
-                let yes = match bits {
-                    None => crate::unicode::word(code) == (op == OP_WORD),
-                    Some(b) if code < 65536 => b[code as usize >> 6] & (1 << (code & 63)) != 0,
-                    Some(_) => Vm::in_code_range(ranges, code),
-                };
-                if yes {
-                    run.get_or_insert(at);
-                } else if run.is_some() {
-                    complete = true;
-                    break;
-                }
-                at += len as usize;
-            }
-            if at == end || complete {
-                if let Some(beg) = run {
-                    if let Some(r) = region {
-                        r.beg[0] = pos(beg);
-                        r.end[0] = pos(at);
-                    }
-                    return pos(beg);
-                }
-                return mismatch(reg, &mut region);
+                return pos(beg);
             }
         }
     }

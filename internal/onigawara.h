@@ -13,7 +13,7 @@
 #include "ruby/onigmo.h"
 
 /* Must match onigawara::ffi::ABI_VERSION. */
-#define RB_ONIGAWARA_ABI_VERSION 5
+#define RB_ONIGAWARA_ABI_VERSION 6
 
 #define RB_REGEXP_WARN_ENABLED 1
 #define RB_REGEXP_WARN_VERBOSE 2
@@ -100,11 +100,15 @@ void rb_onigawara_header(const rb_onigawara_t *h, struct rb_onigawara_header *ou
 /* Called every 128 steps of a match. Returns 0, ONIGERR_TIMEOUT or
  * RB_REGEXP_INTERRUPTED, and must not longjmp. */
 typedef int rb_onigawara_check_func(void *data);
+/* In batch mode (1) the return value counts complete matches in beg/end,
+ * up to num_regs. Zero requests a regular search at the same offset.
+ * Mode 2 requests a bounded search at zero with no callbacks and
+ * returns ONIGERR_INVALID_ARGUMENT when a full search is needed. */
 OnigPosition rb_onigawara_search(const rb_onigawara_t *h, const unsigned char *str, size_t len,
                                    ptrdiff_t gpos, ptrdiff_t start, ptrdiff_t range,
                                    OnigPosition *beg, OnigPosition *end, int num_regs, uint32_t option,
                                    rb_onigawara_check_func *check, void *data,
-                                   unsigned char *bits, size_t *size);
+                                   unsigned char *bits, size_t *size, int mode);
 OnigPosition rb_onigawara_match(const rb_onigawara_t *h, const unsigned char *str, size_t len,
                                   ptrdiff_t at, OnigPosition *beg, OnigPosition *end, int num_regs,
                                   uint32_t option, rb_onigawara_check_func *check, void *data);

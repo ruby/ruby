@@ -5562,7 +5562,16 @@ rb_str_match_m(int argc, VALUE *argv, VALUE str)
         rb_check_arity(argc, 1, 2);
     re = argv[0];
     argv[0] = str;
-    result = rb_funcallv(get_pat(re), rb_intern("match"), argc, argv);
+    re = get_pat(re);
+    ID mid = rb_intern("match");
+    if (argc == 1 && RBASIC_CLASS(re) == rb_cRegexp &&
+        !(ruby_vm_event_enabled_global_flags & (RUBY_EVENT_C_CALL | RUBY_EVENT_C_RETURN)) &&
+        rb_method_basic_definition_p(rb_cRegexp, mid)) {
+        result = rb_reg_match_data(re, str);
+    }
+    else {
+        result = rb_funcallv(re, mid, argc, argv);
+    }
     if (!NIL_P(result) && rb_block_given_p()) {
         return rb_yield(result);
     }
@@ -7251,6 +7260,11 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
     }
     if (bang) str_modify_keep_cr(str);
 
+#if USE_ONIGAWARA
+    struct rb_reg_batch batch = {0};
+    int next = 0, count = 0;
+    VALUE subject = mode == ITER && RB_TYPE_P(pat, T_REGEXP) && BARE_STRING_P(str) ? RMATCH(match)->str : Qnil;
+#endif
     offset = 0;
     blen = RSTRING_LEN(str) + 30; /* len + margin */
     dest = rb_str_buf_new(blen);
@@ -7339,6 +7353,25 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
         if (mode != FAST_MAP && mode != STR) {
             match = Qnil;
         }
+#if USE_ONIGAWARA
+        /* Reuse offsets only while the frozen snapshot still shares the
+         * subject. A block may have exposed $~ or changed the encoding. */
+        if (!NIL_P(subject)) {
+            if (RSTRING_PTR(subject) == sp && RSTRING_LEN(subject) == slen &&
+                ENCODING_GET(subject) == ENCODING_GET(str)) {
+                if (next == count) {
+                    count = rb_reg_search_batch(pat, str, offset, &batch);
+                    next = 0;
+                }
+                if (next < count) {
+                    beg = batch.beg[next];
+                    match = rb_reg_batch_match(pat, subject, beg, batch.end[next++]);
+                    continue;
+                }
+            }
+            subject = Qnil;
+        }
+#endif
         beg = rb_pat_search0(pat, str, offset, need_backref_str, &match, &cache);
 
         RB_GC_GUARD(match);
@@ -13066,6 +13099,18 @@ rb_str_split_m(int argc, VALUE *argv, VALUE str)
          * following match does not copy an embedded str again. */
         VALUE search = str;
 
+#if USE_ONIGAWARA
+        if (result && NIL_P(limit)) {
+            struct rb_reg_batch batch = {0};
+            int count;
+            while ((count = rb_reg_search_batch(spat, str, start, &batch)) > 0) {
+                for (int j = 0; j < count; j++) {
+                    SPLIT_STR(beg, batch.beg[j] - beg);
+                    beg = start = batch.end[j];
+                }
+            }
+        }
+#endif
         for (; rb_reg_search(spat, search, start, 0) >= 0;
              (match ? (rb_match_unbusy(match), rb_backref_set(match)) : (void)0)) {
             match = rb_backref_get();
@@ -14787,6 +14832,20 @@ rb_str_scan(VALUE str, VALUE pat)
         VALUE ary = rb_ary_new();
         int set_backref_str = 1;
 
+#if USE_ONIGAWARA
+        if (RB_TYPE_P(pat, T_REGEXP)) {
+            struct rb_reg_batch batch = {0};
+            int count;
+            while ((count = rb_reg_search_batch(pat, str, start, &batch)) > 0) {
+                for (int i = 0; i < count; i++) {
+                    rb_ary_push(ary, rb_str_subseq(str, batch.beg[i], batch.end[i] - batch.beg[i]));
+                    last = start;
+                    start = batch.end[i];
+                }
+            }
+            prev = start;
+        }
+#endif
         while (!NIL_P(result = scan_once(str, pat, &start, set_backref_str, &cache))) {
             set_backref_str = 0;
             last = prev;

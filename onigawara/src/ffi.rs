@@ -22,7 +22,7 @@ use crate::parser::{self, Warner};
 
 /// Version of the interface between this crate and `re_engine.c`. The C side
 /// refuses to use the engine when its own copy of the number differs.
-pub const ABI_VERSION: u32 = 5;
+pub const ABI_VERSION: u32 = 6;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_onigawara_abi_version() -> u32 {
@@ -414,6 +414,8 @@ unsafe fn region<'a>(beg: *mut isize, end: *mut isize, num_regs: c_int) -> Optio
 
 /// `onig_search_gpos`. Positions are offsets into `str`; `beg`/`end` hold at
 /// least `num_mem + 1` registers or are NULL.
+/// Mode 1 enumerates non-overlapping matches into the register slices.
+/// Mode 2 only attempts a bounded search at offset zero without callbacks.
 /// A non-null size points to the requested cache length. If supplied,
 /// bits is exclusively borrowed for that many bytes for this call only.
 #[unsafe(no_mangle)]
@@ -433,6 +435,7 @@ pub unsafe extern "C" fn rb_onigawara_search(
     data: *mut std::ffi::c_void,
     bits: *mut u8,
     size: *mut usize,
+    mode: c_int,
 ) -> isize {
     let h = unsafe { &*h };
     let size = unsafe { size.as_mut() };
@@ -448,6 +451,12 @@ pub unsafe extern "C" fn rb_onigawara_search(
         None => 0,
     };
     guard(RB_REGEXP_PANICKED as isize, move || {
+        if mode == 2 {
+            return crate::exec::short_search(&h.primary, sb, region).unwrap_or(ONIGERR_INVALID_ARGUMENT as isize);
+        }
+        if mode == 1 {
+            return region.map_or(0, |out| crate::exec::batch(&h.primary, sb, start as usize, out) as isize);
+        }
         crate::exec::search(&h.primary, sb, gpos, start, range, region, option, &mut checker, bits, size)
     })
 }

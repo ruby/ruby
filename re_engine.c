@@ -191,9 +191,50 @@ rb_reg_onigawara_search(regex_t *reg, const UChar *str, const UChar *end, const 
                                            region ? region->beg : NULL, region ? region->end : NULL,
                                            region ? region->num_regs : 0, option, onigawara_check, &d,
                                            bits ? (unsigned char *)RSTRING_PTR(bits) : NULL,
-                                           cache ? &cache->size : NULL);
+                                           cache ? &cache->size : NULL, 0);
     RB_GC_GUARD(bits);
     return onigawara_result(r, &d);
+}
+
+/* A bounded search without interrupts, encoding callbacks or Ruby allocations. */
+OnigPosition
+rb_reg_onigawara_try(regex_t *reg, VALUE str, OnigRegion *region)
+{
+    int n = region ? region->num_regs : 0;
+    rb_len_t len = RSTRING_LEN(str);
+    OnigPosition r = rb_onigawara_search(ONIGAWARA_HANDLE(reg), (const UChar *)RSTRING_PTR(str), len,
+                                         0, 0, len, region ? region->beg : NULL, region ? region->end : NULL,
+                                         n, 0, NULL, NULL, NULL, NULL, 2);
+    if (r == RB_REGEXP_PANICKED) onigawara_panicked();
+    return r;
+}
+
+static OnigPosition
+search_batch(regex_t *reg, VALUE str, OnigRegion *region, void *arg)
+{
+    if (!RB_REG_ONIGAWARA_P(reg) || reg->num_mem) return 0;
+    const rb_len_t start = *(rb_len_t *)arg;
+    const rb_len_t len = RSTRING_LEN(str);
+    OnigPosition count = rb_onigawara_search(ONIGAWARA_HANDLE(reg), (const UChar *)RSTRING_PTR(str), len,
+                                             start, start, len, region->beg, region->end, region->allocated,
+                                             0, NULL, NULL, NULL, NULL, 1);
+    if (count == RB_REGEXP_PANICKED) onigawara_panicked();
+    return count;
+}
+
+int
+rb_reg_search_batch(VALUE re, VALUE str, rb_len_t start, struct rb_reg_batch *batch)
+{
+    if ((rb_reg_options(re) & ARG_ENCODING_NONE) || !RB_REG_ONIGAWARA_P(RREGEXP_PTR(re)) ||
+        RREGEXP_PTR(re)->num_mem) {
+        return 0;
+    }
+    OnigRegion region = {
+        .allocated = numberof(batch->beg),
+        .beg = batch->beg,
+        .end = batch->end,
+    };
+    return (int)rb_reg_onig_match(re, str, search_batch, &start, &region);
 }
 
 OnigPosition
