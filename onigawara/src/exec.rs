@@ -3659,19 +3659,6 @@ pub(crate) fn batch(reg: &Regex, sb: &[u8], start: usize, out: Region<'_>) -> us
         } else if reg.enc.is_utf8() && sb.len() >= 1024 && matches!(op, OP_WORD | OP_NOT_WORD | OP_CCLASS_MB | OP_CCLASS_MIX) {
             utf8_runs(reg, sb, start, limit, emit);
         }
-    } else if let Some(steps @ [ByteStep::Behind(p, n), ..]) = reg.byte_steps.as_deref() {
-        let prefix = &reg.program[*p..*p + *n];
-        for _ in 0..32 {
-            let Some(i) = find_str::<false>(input, prefix, at.saturating_sub(*n), limit.saturating_sub(*n)) else {
-                break;
-            };
-            let beg = i + n;
-            match match_bytes(reg, steps, input, beg, &mut None) {
-                Ok(end) if end > beg && emit(beg, end) => at = end,
-                Err(ByteFailure::Mismatch) => at = beg + 1,
-                _ => break,
-            }
-        }
     } else if let Some([ByteStep::Literal(p, n), ByteStep::Run { at: class, peek: None }]) = reg.byte_steps.as_deref() {
         if reg.program[0] != OP_EXACT1 || *n != 1 {
             return 0;
