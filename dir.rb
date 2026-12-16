@@ -124,7 +124,7 @@
 #   (both files and directories) of the given directory,
 #   including <tt>.</tt> and <tt>..</tt>.
 # - ::exist?: Returns whether the given path is a directory.
-# - ::getwd (aliased as #pwd): Returns the path to the current working directory.
+# - ::getwd (aliased as ::pwd): Returns the path to the current working directory.
 # - ::glob: Returns an array of file paths matching the given pattern and flags.
 # - ::home: Returns the home directory path for a given user or the current user.
 # - #children: Returns an array of names of the children
