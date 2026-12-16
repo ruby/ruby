@@ -6471,6 +6471,8 @@ rb_str_update_0(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
 void
 rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
 {
+    str_modifiable(str);
+
     rb_len_t slen;
     char *p, *e;
     rb_encoding *enc;
@@ -9463,6 +9465,8 @@ rb_str_bytesplice(int argc, VALUE *argv, VALUE str)
 {
     rb_len_t beg, len, vbeg, vlen;
     VALUE val;
+
+    str_modifiable(str);
 
     rb_check_arity(argc, 2, 5);
     if (!(argc == 2 || argc == 3 || argc == 5)) {
