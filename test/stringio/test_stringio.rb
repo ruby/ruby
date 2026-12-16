@@ -1978,8 +1978,8 @@ class TestStringIO < Test::Unit::TestCase
   end
 
   def test_reopen_during_chilled_string_warning
+    verbose = $VERBOSE
     deprecated = Warning[:deprecated]
-    original_warn = Warning.method(:warn)
     Warning[:deprecated] = true
     other = StringIO.new(+"other")
     cases = {
@@ -1999,11 +1999,10 @@ class TestStringIO < Test::Unit::TestCase
       end
     end
   ensure
-    if original_warn
-      Warning.singleton_class.remove_method(:warn)
-      Warning.define_singleton_method(:warn, original_warn)
-    end
+    wclass = Warning.singleton_class
+    wclass.remove_method(:warn) if wclass.method_defined?(:warn, false)
     Warning[:deprecated] = deprecated
+    $VERBOSE = verbose
   end if RUBY_ENGINE == "ruby" and RUBY_VERSION >= "3.4."
 
   private
