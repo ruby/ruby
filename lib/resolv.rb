@@ -930,9 +930,12 @@ class Resolv
 
         def recv_reply(readable_socks, timelimit = nil)
           lazy_initialize
-          reply = readable_socks[0].recv_nonblock(UDPSize, exception: false)
-          return nil if reply == :wait_readable
-          return reply, nil
+          # JRuby's recv_nonblock with exception: false returns nil in place of
+          # ECONNREFUSED and leaves the socket nonblocking. recvfrom_nonblock does
+          # neither.
+          result = readable_socks[0].recvfrom_nonblock(UDPSize, exception: false)
+          return nil if result == :wait_readable
+          return result[0], nil
         rescue Errno::ECONNREFUSED, Errno::ECONNRESET
           # The kernel reports these from an ICMP message, and a second one for
           # the same pair of endpoints is not always passed on: macOS 26.1 and
