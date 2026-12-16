@@ -3576,6 +3576,33 @@ fn backward_search_range(reg: &Regex, sb: &[u8], s: usize, range: usize, adjrang
     }
 }
 
+// Expand just the BMP on first use on a long subject. Supplementary characters
+// still use the compiled ranges, which also serve the VM.
+fn bmp(reg: &Regex, ranges: &[u8], op: u8) -> Box<[u64]> {
+    let mut bits = vec![0u64; 1024];
+    if op == OP_CCLASS_MIX {
+        let prog = Reader { p: &reg.program };
+        for c in 0..128u8 {
+            if prog.bitset_at(reg.char_plus + 1, c) {
+                bits[c as usize >> 6] |= 1 << (c & 63);
+            }
+        }
+    }
+    let r = Reader { p: ranges };
+    for i in 0..r.u32(0) as usize {
+        let lo = r.u32(4 + i * 8) as usize;
+        let hi = r.u32(8 + i * 8).min(65535) as usize;
+        if lo > hi {
+            break;
+        }
+        for (j, word) in bits[lo / 64..=hi / 64].iter_mut().enumerate() {
+            let base = (lo / 64 + j) * 64;
+            *word |= (!0u64 << lo.saturating_sub(base)) & (!0u64 >> (base + 63).saturating_sub(hi));
+        }
+    }
+    bits.into_boxed_slice()
+}
+
 /// The outcome of a search: a position, ONIG_MISMATCH or an error code
 /// (`OnigPosition` of C).
 pub type SearchResult = isize;
@@ -3602,6 +3629,35 @@ pub fn search(
         return ONIG_MISMATCH as isize;
     };
     let mut range = usize::try_from(range).map_or(0, |r| r.min(end));
+
+    if option == 0 && range == end && reg.program[0] == OP_EXACT1 {
+        if let Some([ByteStep::Literal(_, 1), ByteStep::Run { at, peek: None }]) = reg.byte_steps.as_deref() {
+            let limit = end.min(start.saturating_add(126));
+            let byte = LO * u64::from(reg.program[1]);
+            let mut beg = start;
+            while limit - beg >= 8 {
+                let mask = zero_bytes(load8(sb, beg) ^ byte);
+                if mask != 0 {
+                    beg += mask.trailing_zeros() as usize / 8;
+                    let mut tail = beg + 1;
+                    let prog = Reader { p: &reg.program };
+                    let want = prog.u8(*at - 1) == OP_CCLASS;
+                    while tail < limit && prog.bitset_at(*at, sb[tail]) == want {
+                        tail += 1;
+                    }
+                    if tail < limit || limit == end {
+                        if let Some(r) = region {
+                            r.beg[0] = pos(beg);
+                            r.end[0] = pos(tail);
+                        }
+                        return pos(beg);
+                    }
+                    break;
+                }
+                beg += 8;
+            }
+        }
+    }
 
     // Bound the extra scan before the VM's first interrupt check.
     // A long subject may already match on the first line.
@@ -3645,6 +3701,51 @@ pub fn search(
         }
     }
 
+    if reg.char_plus != 0 && enc.is_utf8() && option == 0 && start < range && range == end && end >= 1024 {
+        let op = reg.program[reg.char_plus];
+        if matches!(op, OP_WORD | OP_NOT_WORD | OP_CCLASS_MB | OP_CCLASS_MIX) {
+            let ranges = if matches!(op, OP_CCLASS_MB | OP_CCLASS_MIX) {
+                let p = reg.char_plus + 1 + if op == OP_CCLASS_MIX { SIZE_BITSET as usize } else { 0 };
+                let n = Reader { p: &reg.program }.u32(p) as usize;
+                &reg.program[p + 4..p + 4 + n]
+            } else {
+                &[][..]
+            };
+            let bits = (!ranges.is_empty()).then(|| reg.bmp.get_or_init(|| bmp(reg, ranges, op)));
+            let mut run = None;
+            let mut at = start;
+            let mut complete = false;
+            while at < end && at - start < 127 {
+                let (code, len) = crate::utf8::decode(sb, at, end);
+                if len < 0 {
+                    break;
+                }
+                let yes = match bits {
+                    None => crate::unicode::word(code) == (op == OP_WORD),
+                    Some(b) if code < 65536 => b[code as usize >> 6] & (1 << (code & 63)) != 0,
+                    Some(_) => Vm::in_code_range(ranges, code),
+                };
+                if yes {
+                    run.get_or_insert(at);
+                } else if run.is_some() {
+                    complete = true;
+                    break;
+                }
+                at += len as usize;
+            }
+            if at == end || complete {
+                if let Some(beg) = run {
+                    if let Some(r) = region {
+                        r.beg[0] = pos(beg);
+                        r.end[0] = pos(at);
+                    }
+                    return pos(beg);
+                }
+                return mismatch(reg, &mut region);
+            }
+        }
+    }
+
     // For a single-byte class or word repeated by itself the search
     // map is exact. It gives both ends of the run without a VM frame.
     if reg.char_plus != 0 && start < range && option == 0 && reg.optimize == ONIG_OPTIMIZE_MAP && enc.is_single_byte()
@@ -3671,7 +3772,25 @@ pub fn search(
             // Limit speculative work to one interrupt interval. If a run
             // reaches the edge of the window the VM must see the rest.
             let limit = end.min(start.saturating_add(127 - steps.len()));
-            let at = if !anchored && reg.program[0] == OP_EXACT1 {
+            let at = if let [ByteStep::Behind(p, n), ..] = **steps {
+                let prefix = &reg.program[p..p + n];
+                let mut from = start.saturating_sub(n);
+                for _ in 0..16 {
+                    let Some(i) = find_str::<false>(&sb[..limit], prefix, from, limit.saturating_sub(n)) else {
+                        break;
+                    };
+                    let beg = i + n;
+                    match match_bytes(reg, steps, &sb[..limit], beg, &mut region) {
+                        Ok(e) if e < limit || limit == end => return pos(beg),
+                        Err(ByteFailure::Mismatch) => from = i + 1,
+                        _ => break,
+                    }
+                }
+                if let Some(r) = &mut region {
+                    r.clear();
+                }
+                None
+            } else if !anchored && reg.program[0] == OP_EXACT1 {
                 sb[start..limit].iter().position(|&c| c == reg.program[1]).map(|i| start + i)
             } else {
                 Some(start)

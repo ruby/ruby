@@ -133,6 +133,7 @@ pub struct Regex {
     pub char_loops: Vec<u64>,
     /// Offset of X in a program matching just X+, or zero.
     pub(crate) char_plus: usize,
+    pub(crate) bmp: std::sync::OnceLock<Box<[u64]>>,
     pub(crate) byte_steps: Option<Box<[crate::exec::ByteStep]>>,
     pub(crate) line_filter: Option<Box<LineFilter>>,
     pub(crate) reads_captures: bool,
@@ -504,6 +505,7 @@ impl Compiler {
             }
         }
         let mut reg = Regex {
+            bmp: std::sync::OnceLock::new(),
             byte_steps: None,
             line_filter,
             program,
