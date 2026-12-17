@@ -336,6 +336,7 @@ static VALUE start_sequence(VALUE self, VALUE anchor, VALUE tag,
 {
     psych_fy_emitter_t *e;
     rb_encoding *encoding = rb_utf8_encoding();
+    int node_style = NUM2INT(style);
 
     TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
 
@@ -347,7 +348,7 @@ static VALUE start_sequence(VALUE self, VALUE anchor, VALUE tag,
     int emit_tag = !NIL_P(tag) && !RTEST(implicit);
 
     struct fy_event *event = fy_emit_event_create(e->emit, FYET_SEQUENCE_START,
-            psych_to_fyns(NUM2INT(style)),
+            psych_to_fyns(node_style),
             NIL_P(anchor) ? NULL : StringValueCStr(anchor),
             emit_tag ? StringValueCStr(tag) : NULL);
 
@@ -371,6 +372,7 @@ static VALUE start_mapping(VALUE self, VALUE anchor, VALUE tag,
 {
     psych_fy_emitter_t *e;
     rb_encoding *encoding = rb_utf8_encoding();
+    int node_style = NUM2INT(style);
 
     TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
 
@@ -382,7 +384,7 @@ static VALUE start_mapping(VALUE self, VALUE anchor, VALUE tag,
     int emit_tag = !NIL_P(tag) && !RTEST(implicit);
 
     struct fy_event *event = fy_emit_event_create(e->emit, FYET_MAPPING_START,
-            psych_to_fyns(NUM2INT(style)),
+            psych_to_fyns(node_style),
             NIL_P(anchor) ? NULL : StringValueCStr(anchor),
             emit_tag ? StringValueCStr(tag) : NULL);
 
