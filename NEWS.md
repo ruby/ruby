@@ -394,7 +394,7 @@ They are still available on rubygems.org and can be installed with
 * error_highlight 0.7.3
 * etc 1.5.1
   * 1.4.6 to [v1.5.0][etc-v1.5.0], [v1.5.1][etc-v1.5.1]
-* fileutils 1.8.1
+* fileutils 1.8.2
   * 1.8.0 to [v1.8.1][fileutils-v1.8.1]
 * io-console 0.9.6
   * 0.8.2 to [v0.9.0][io-console-v0.9.0], [v0.9.1][io-console-v0.9.1], [v0.9.2][io-console-v0.9.2], [v0.9.3][io-console-v0.9.3], [v0.9.4][io-console-v0.9.4], [v0.9.5][io-console-v0.9.5], [v0.9.6][io-console-v0.9.6]
