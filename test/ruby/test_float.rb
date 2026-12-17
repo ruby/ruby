@@ -314,6 +314,22 @@ class TestFloat < Test::Unit::TestCase
     assert_predicate(Float::INFINITY.modulo(1), :nan?)
   end
 
+  def test_divmod_infinite_divisor
+    bug22702 = '[Bug #22702]'
+    inf = Float::INFINITY
+    [
+      [-7.0, inf], [7.0, -inf], [-7.0, -inf], [7.0, inf],
+      [-7, inf], [7, -inf], [-7, -inf], [7, inf],
+      [-2**70, inf], [2**70, -inf],
+    ].each do |x, y|
+      q, r = x.divmod(y)
+      assert_equal(x.div(y), q, "#{x}.divmod(#{y}) #{bug22702}")
+      assert_equal(x % y, r, "#{x}.divmod(#{y}) #{bug22702}")
+    end
+    assert_equal([0, inf], (-7.0).divmod(inf), bug22702)
+    assert_equal([0, -inf], 7.divmod(-inf), bug22702)
+  end
+
   def test_divmod2
     assert_equal([1.0, 0.0], 2.0.divmod(2))
     assert_equal([1.0, 0.0], 2.0.divmod((2**32).coerce(2).first))
