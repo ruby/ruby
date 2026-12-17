@@ -447,9 +447,13 @@ module Psych
         hash
       end
 
+      HASH_SIZE = ::Hash.instance_method(:size)
+      private_constant :HASH_SIZE
+
       def merge_hash hash, other
-        if other.is_a?(Hash)
-          @merged_count += other.size
+        other = ::Hash.try_convert(other) || other
+        if other.is_a?(::Hash)
+          @merged_count += HASH_SIZE.bind(other).call
           if @merged_count > MERGE_LIMIT
             raise MergeLimitExceeded
           end
