@@ -1874,6 +1874,9 @@ pub struct Assembler {
     /// consumes this through Insn::CCall, after it knows whether each live VReg
     /// is in a saved register or an allocator spill slot.
     stack_map: Option<StackMap>,
+
+    /// True if any CCall stack map in this function uses `StackMapEntry::BasePtr`.
+    has_base_ptr_stack_map: bool,
 }
 
 impl Assembler
@@ -1890,6 +1893,7 @@ impl Assembler
             num_vregs: 0,
             idx: 0,
             stack_map: None,
+            has_base_ptr_stack_map: false,
         }
     }
 
@@ -4208,7 +4212,26 @@ impl Assembler {
     /// frame's own cfp->jit_return.
     pub fn stack_map(&mut self, stack: Vec<StackMapEntry>, jit_frame: *const zjit_jit_frame, frame_depth: usize) {
         assert!(self.stack_map.is_none());
+        if matches!(stack.first(), Some(StackMapEntry::BasePtr { .. })) {
+            self.has_base_ptr_stack_map = true;
+        }
         self.stack_map = Some(StackMap::new(stack, jit_frame, frame_depth));
+    }
+
+    /// Drop SP anchor stores to `slot` when no stack map in the function uses `BasePtr`.
+    pub fn elide_unused_base_ptr_saves(&mut self, slot: Opnd) {
+        if self.has_base_ptr_stack_map {
+            return;
+        }
+        for block in &mut self.basic_blocks {
+            let insns = take(&mut block.insns);
+            block.insn_ids.clear();
+            for insn in insns {
+                if !matches!(insn, Insn::Mov { dest, src } if dest == slot && src == SP) {
+                    block.push_insn(insn);
+                }
+            }
+        }
     }
 
     pub fn store(&mut self, dest: Opnd, src: Opnd) {
@@ -5398,5 +5421,34 @@ mod tests {
             RegisterCopy { source: C_ARG_OPNDS[0], destination: C_ARG_OPNDS[1] },
         ]);
         asm.resolve_parallel_mov_pass();
+    }
+
+    #[test]
+    fn test_elide_unused_base_ptr_saves() {
+        let slot = Opnd::mem(64, NATIVE_BASE_PTR, -16);
+        let other = Opnd::mem(64, NATIVE_BASE_PTR, -8);
+        let count_saves = |asm: &Assembler| -> usize {
+            asm.basic_blocks.iter().flat_map(|bb| &bb.insns)
+                .filter(|insn| matches!(insn, Insn::Mov { dest, src } if *dest == slot && *src == SP))
+                .count()
+        };
+
+        let mut asm = Assembler::new();
+        let bb = asm.new_block(hir::BlockId(0), true, 0);
+        asm.set_current_block(bb);
+        asm.mov(other, SP);
+        asm.mov(slot, SP);
+        asm.stack_map(vec![StackMapEntry::Skip(1)], std::ptr::null(), 0);
+        asm.elide_unused_base_ptr_saves(slot);
+        assert_eq!(0, count_saves(&asm));
+        assert_eq!(1, asm.basic_blocks[bb.0].insns.len());
+
+        let mut asm = Assembler::new();
+        let bb = asm.new_block(hir::BlockId(0), true, 0);
+        asm.set_current_block(bb);
+        asm.mov(slot, SP);
+        asm.stack_map(vec![StackMapEntry::BasePtr { slot_index: 2, stack_size: 0 }], std::ptr::null(), 0);
+        asm.elide_unused_base_ptr_saves(slot);
+        assert_eq!(1, count_saves(&asm));
     }
 }
