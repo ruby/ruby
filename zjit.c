@@ -28,7 +28,6 @@
 #include "shape.h"
 #include "eval_intern.h"
 #include "internal/object.h"
-#include "id_table.h"
 
 #ifndef _WIN32
 #include <sys/mman.h>
@@ -291,17 +290,9 @@ rb_zjit_iclass_for_refinement_p(VALUE iclass)
 const rb_callable_method_entry_t *
 rb_zjit_cached_cme(VALUE recv, VALUE mid_sym)
 {
-    ID mid = rb_sym2id(mid_sym);
-    VALUE klass = CLASS_OF(recv);
-    VALUE cc_tbl = RUBY_ATOMIC_VALUE_LOAD(RCLASS_WRITABLE_CC_TBL(klass));
-    VALUE ccs_data;
-    if (cc_tbl && rb_managed_id_table_lookup(cc_tbl, mid, &ccs_data)) {
-        const struct rb_class_cc_entries *ccs = (const struct rb_class_cc_entries *)ccs_data;
-        if (LIKELY(!METHOD_ENTRY_INVALIDATED(ccs->cme))) {
-            return ccs->cme;
-        }
-    }
-    return NULL;
+    const rb_callable_method_entry_t *cme =
+        rb_cached_callable_method_entry(CLASS_OF(recv), rb_sym2id(mid_sym));
+    return cme && !UNDEFINED_METHOD_ENTRY_P(cme) ? cme : NULL;
 }
 
 /* Sets all of the required shape flags for the object including the layout type,

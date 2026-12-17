@@ -7787,6 +7787,44 @@ fn test_send_on_method_entry_after_singleton_method() {
 }
 
 #[test]
+fn test_send_on_method_entry_with_mandatory_only() {
+    assert_snapshot!(inspect("
+        CLASSES = 6.times.map { Class.new(Array) }
+        def test(a) = [a.first, a.first(2)]
+        CLASSES[0, 2].each { test(it.new([1, 2, 3])) }
+        r = CLASSES.map { test(it.new([1, 2, 3])) }
+        CLASSES[3].class_eval { def first(n = nil) = n ? :with_arg : :no_arg }
+        r + [test(CLASSES[3].new([1, 2, 3])), test(CLASSES[4].new([1, 2, 3]))]
+    "), @"[[1, [1, 2]], [1, [1, 2]], [1, [1, 2]], [1, [1, 2]], [1, [1, 2]], [1, [1, 2]], [:no_arg, :with_arg], [1, [1, 2]]]");
+}
+
+#[test]
+fn test_send_on_method_entry_with_refinement() {
+    assert_snapshot!(inspect("
+        class Base
+          def foo = :base
+        end
+        CLASSES = 5.times.map { Class.new(Base) }
+        module R
+          refine Base do end
+          refine CLASSES[2] do
+            def foo = :refined
+          end
+        end
+        def plain(o) = o.foo
+        CLASSES.each { plain(it.new) }
+        module C
+          using R
+          def self.test(o) = o.foo
+        end
+        CLASSES[0, 2].each { C.test(it.new) }
+        r = CLASSES.map { C.test(it.new) }
+        R.module_eval { refine Base do def foo = :refined_base end }
+        r + [C.test(CLASSES[0].new), C.test(CLASSES[2].new), plain(CLASSES[0].new)]
+    "), @"[:base, :base, :refined, :base, :base, :refined_base, :refined, :base]");
+}
+
+#[test]
 fn test_polymorphic_iseq_dispatch_same_site() {
     assert_snapshot!(inspect("
         class A; def foo = 1; end
