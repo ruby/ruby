@@ -203,14 +203,14 @@ pub fn init() -> Annotations {
         ($module:ident, $method_name:literal, $return_type:expr $(, $properties:ident)*) => {
             let mut props = FnProperties::default();
             props.return_type = $return_type;
-            $(props.$properties = true;)+
+            $(props.$properties = true;)*
             annotate_builtin_method(builtin_funcs, unsafe { $module }, $method_name, props);
         };
         ($module:ident, $method_name:literal, $inline:ident, $return_type:expr $(, $properties:ident)*) => {
             let mut props = FnProperties::default();
             props.return_type = $return_type;
             props.inline = $inline;
-            $(props.$properties = true;)+
+            $(props.$properties = true;)*
             annotate_builtin_method(builtin_funcs, unsafe { $module }, $method_name, props);
         };
         ($func:ident, $inline:ident) => {
