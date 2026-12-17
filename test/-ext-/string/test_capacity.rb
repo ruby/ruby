@@ -114,6 +114,22 @@ class Test_StringCapacity < Test::Unit::TestCase
     assert_equal(s.bytesize, capa(s))
   end
 
+  # String#initialize sizes the buffer before it switches to the new encoding.
+  # A capacity that needs the same buffer size under the new encoding's wider
+  # terminator skips the reallocation, and the capacity must still be updated.
+  def test_initialize_capacity_with_wider_terminator
+    s = Bug::String.cstr_noembed("a" * 10_000)
+    assert_equal(10_000, capa(s))
+
+    # 9,997 bytes plus UTF-32LE's 4-byte terminator need the same 10,001 bytes.
+    s.send(:initialize, capacity: 9_997, encoding: "UTF-32LE")
+    assert_equal(9_997, capa(s))
+
+    # Going back to a 1-byte terminator hands its 3 extra bytes to the capacity.
+    s.force_encoding("BINARY")
+    assert_equal(10_000, capa(s))
+  end
+
   private
 
   def capa(str)

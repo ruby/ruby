@@ -231,6 +231,23 @@ rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encod
     SIZED_FREE_N(iseq_encoded - iseq_opt_table_size(body), iseq_encoded_alloc_size(body, iseq_size, mark_bits));
 }
 
+/* For a loaded iseq dumped without mark bits: a symbol that was static when
+ * dumped may already exist as a dynamic symbol in the loading process. */
+VALUE *
+rb_iseq_encoded_add_mark_bits(struct rb_iseq_constant_body *body)
+{
+    RUBY_ASSERT(!body->has_mark_bits);
+
+    unsigned int opt_table_size = iseq_opt_table_size(body);
+    unsigned int iseq_size = iseq_body_iseq_size(body);
+    VALUE *buf = body->iseq_encoded - opt_table_size;
+    SIZED_REALLOC_N(buf, VALUE, iseq_encoded_alloc_size(body, iseq_size, true), iseq_encoded_alloc_size(body, iseq_size, false));
+    MEMZERO(buf + opt_table_size + iseq_size, iseq_bits_t, ISEQ_MBITS_BUFLEN(iseq_size));
+    body->iseq_encoded = buf + opt_table_size;
+    body->has_mark_bits = true;
+    return body->iseq_encoded;
+}
+
 ID *
 rb_iseq_local_table_alloc(unsigned int size, unsigned int kw_default_values_size)
 {
@@ -289,6 +306,10 @@ rb_iseq_free(const rb_iseq_t *iseq)
 #endif
 #if USE_ZJIT
         if (rb_zjit_enabled_p) rb_zjit_iseq_free(iseq);
+#endif
+#if USE_YJIT || USE_ZJIT
+        struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+        if (jit_data) ruby_mimfree(jit_data);
 #endif
         rb_iseq_encoded_free(body, body->iseq_encoded, iseq_body_iseq_size(body), body->has_mark_bits);
         iseq_insn_info_free(body);
@@ -739,7 +760,9 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
          * compile/invalidate). Iseqs are born shareable, so a multi-Ractor local GC
          * never traverses them. */
         const bool jit_payload_lock_p = rb_gc_multi_objspace_p();
-        bool jit_payload_p = body->jit_payload != NULL;
+        struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+        void *jit_payload = jit_data ? jit_data->payload : NULL;
+        bool jit_payload_p = jit_payload != NULL;
 #endif
         if (reference_updating) {
 #if USE_YJIT || USE_ZJIT
@@ -750,7 +773,7 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
                         if (rb_yjit_enabled_p) rb_yjit_iseq_update_references(iseq);
 # endif
 # if USE_ZJIT
-                        if (rb_zjit_enabled_p) rb_zjit_iseq_update_references(body->jit_payload);
+                        if (rb_zjit_enabled_p) rb_zjit_iseq_update_references(jit_payload);
 # endif
                     }
                 }
@@ -759,7 +782,7 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
                     if (rb_yjit_enabled_p) rb_yjit_iseq_update_references(iseq);
 # endif
 # if USE_ZJIT
-                    if (rb_zjit_enabled_p) rb_zjit_iseq_update_references(body->jit_payload);
+                    if (rb_zjit_enabled_p) rb_zjit_iseq_update_references(jit_payload);
 # endif
                 }
             }
@@ -773,19 +796,19 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
                     if (jit_payload_lock_p) {
                         RB_VM_LOCKING_NO_BARRIER() {
 # if USE_YJIT
-                            if (rb_yjit_enabled_p) rb_yjit_iseq_mark(body->jit_payload);
+                            if (rb_yjit_enabled_p) rb_yjit_iseq_mark(jit_payload);
 # endif
 # if USE_ZJIT
-                            if (rb_zjit_enabled_p) rb_zjit_iseq_mark(body->jit_payload);
+                            if (rb_zjit_enabled_p) rb_zjit_iseq_mark(jit_payload);
 # endif
                         }
                     }
                     else {
 # if USE_YJIT
-                        if (rb_yjit_enabled_p) rb_yjit_iseq_mark(body->jit_payload);
+                        if (rb_yjit_enabled_p) rb_yjit_iseq_mark(jit_payload);
 # endif
 # if USE_ZJIT
-                        if (rb_zjit_enabled_p) rb_zjit_iseq_mark(body->jit_payload);
+                        if (rb_zjit_enabled_p) rb_zjit_iseq_mark(jit_payload);
 # endif
                     }
                 }
@@ -866,6 +889,10 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
         /* body->call_data */
         size += iseq_body_ci_size(body) * sizeof(struct rb_call_data);
         // TODO: should we count imemo_callinfo?
+
+#if USE_YJIT || USE_ZJIT
+        if (rb_iseq_jit_data(iseq)) size += sizeof(struct rb_iseq_jit_data);
+#endif
     }
 
     compile_data = ISEQ_COMPILE_DATA(iseq);
@@ -1406,11 +1433,35 @@ void
 rb_iseq_init_trace(rb_iseq_t *iseq)
 {
     iseq->aux.exec.global_trace_events = 0;
+#if USE_YJIT || USE_ZJIT
+    iseq->aux.exec.jit_data = NULL;
+#endif
 
     if (ruby_vm_event_enabled_global_flags & ISEQ_TRACE_EVENTS) {
         rb_iseq_trace_set(iseq, ruby_vm_event_enabled_global_flags & ISEQ_TRACE_EVENTS);
     }
 }
+
+#if USE_YJIT || USE_ZJIT
+struct rb_iseq_jit_data *
+rb_iseq_jit_data_alloc(const rb_iseq_t *iseq)
+{
+    VALUE iseq_value = (VALUE)iseq;
+    /* Must not trigger a GC: ZJIT's function stub calls this with the GC
+     * enabled, before its frame is materialized. */
+    struct rb_iseq_jit_data *new_data = ruby_mimcalloc(1, sizeof(struct rb_iseq_jit_data));
+    if (!new_data) rb_memerror();
+    rb_iseq_t *iseq_mut = (rb_iseq_t *)iseq;
+    struct rb_iseq_jit_data *data = RUBY_ATOMIC_PTR_CAS(iseq_mut->aux.exec.jit_data, NULL, new_data);
+    RB_GC_GUARD(iseq_value);
+    if (data) {
+        /* another Ractor published one first */
+        ruby_mimfree(new_data);
+        return data;
+    }
+    return new_data;
+}
+#endif
 
 static VALUE
 finish_iseq_build(rb_iseq_t *iseq)
@@ -4092,47 +4143,19 @@ static const rb_data_type_t label_wrapper = {
     0, 0, RUBY_TYPED_THREAD_SAFE_FREE
 };
 
-#define DECL_ID(name) \
-  static ID id_##name
-
-#define INIT_ID(name) \
-  id_##name = rb_intern(#name)
-
-static VALUE
+static ID
 iseq_type_id(enum rb_iseq_type type)
 {
-    DECL_ID(top);
-    DECL_ID(method);
-    DECL_ID(block);
-    DECL_ID(class);
-    DECL_ID(rescue);
-    DECL_ID(ensure);
-    DECL_ID(eval);
-    DECL_ID(main);
-    DECL_ID(plain);
-
-    if (id_top == 0) {
-        INIT_ID(top);
-        INIT_ID(method);
-        INIT_ID(block);
-        INIT_ID(class);
-        INIT_ID(rescue);
-        INIT_ID(ensure);
-        INIT_ID(eval);
-        INIT_ID(main);
-        INIT_ID(plain);
-    }
-
     switch (type) {
-      case ISEQ_TYPE_TOP:    return id_top;
-      case ISEQ_TYPE_METHOD: return id_method;
-      case ISEQ_TYPE_BLOCK:  return id_block;
-      case ISEQ_TYPE_CLASS:  return id_class;
-      case ISEQ_TYPE_RESCUE: return id_rescue;
-      case ISEQ_TYPE_ENSURE: return id_ensure;
-      case ISEQ_TYPE_EVAL:   return id_eval;
-      case ISEQ_TYPE_MAIN:   return id_main;
-      case ISEQ_TYPE_PLAIN:  return id_plain;
+      case ISEQ_TYPE_TOP:    return rb_intern("top");
+      case ISEQ_TYPE_METHOD: return rb_intern("method");
+      case ISEQ_TYPE_BLOCK:  return rb_intern("block");
+      case ISEQ_TYPE_CLASS:  return rb_intern("class");
+      case ISEQ_TYPE_RESCUE: return rb_intern("rescue");
+      case ISEQ_TYPE_ENSURE: return rb_intern("ensure");
+      case ISEQ_TYPE_EVAL:   return rb_intern("eval");
+      case ISEQ_TYPE_MAIN:   return rb_intern("main");
+      case ISEQ_TYPE_PLAIN:  return rb_intern("plain");
     };
 
     rb_bug("unsupported iseq type: %d", (int)type);
@@ -5373,7 +5396,7 @@ Init_ISeq(void)
 
     rb_iseq_t *freed_root = rb_iseq_alloc_with_dummy_path(rb_fstring_lit("<top (freed)>"));
 #if USE_ZJIT
-    ISEQ_BODY(freed_root)->jit_flags = ISEQ_JIT_CREF_BOUND | ISEQ_JIT_CREF_REBOUND;
+    FL_SET_RAW((VALUE)freed_root, ISEQ_CREF_BOUND | ISEQ_CREF_REBOUND);
 #endif
     rb_vm_register_global_object((VALUE)freed_root);
     rb_iseq_freed_root = freed_root;

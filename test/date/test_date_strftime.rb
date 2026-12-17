@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 require 'test/unit'
 require 'date'
+require 'rbconfig/sizeof'
 
 class TestDateStrftime < Test::Unit::TestCase
 
@@ -331,12 +332,33 @@ class TestDateStrftime < Test::Unit::TestCase
     assert_equal('01234567890', d.strftime('%_11N'))
   end
 
+  def test_strftime__wide_precision_N
+    assert_equal('3' * 1000, DateTime.new(2001, 2, 3, 4, 5, Rational(1, 3)).strftime('%1000N'))
+    assert_equal('0' * 999 + '1', DateTime.new(2001, 2, 3, 4, 5, Rational(1, 10**1000)).strftime('%1000N'))
+  end
+
+  def test_strftime__wide_precision_N_performance
+    pre = ->(n) {[DateTime.new(2001, 2, 3, 4, 5, Rational(1, 10**n)), "%#{n}N" + " " * (n / 1000)]}
+    assert_linear_performance([1_000, 10_000, 100_000], rehearsal: 10, pre: pre) do |d, fmt|
+      d.strftime(fmt)
+    end
+  end
+
   def test_strftime__gnuext_z # coreutils
     d = DateTime.parse('2006-08-08T23:15:33+09:08:07')
     assert_equal('+0908', d.strftime('%z'))
     assert_equal('+09:08', d.strftime('%:z'))
     assert_equal('+09:08:07', d.strftime('%::z'))
     assert_equal('+09:08:07', d.strftime('%:::z'))
+
+    d = DateTime.parse('2001-02-03T04:05:06+09:00')
+    assert_equal('+' + '0' * 16380 + '9', d.strftime('%16382:::z'))
+    assert_equal(' ' * 16380 + '+9', d.strftime('%_16382:::z'))
+
+    max = RbConfig::LIMITS["INT_MAX"]
+    all_assertions_foreach(nil, *%W[%#{max}z %#{max}:z %#{max}::z %#{max}:::z]) do |z|
+      assert_raise(Errno::ERANGE) {d.strftime(z)}
+    end
   end
 
   def test_strftime__gnuext_complex

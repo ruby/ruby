@@ -614,6 +614,7 @@ range_step(int argc, VALUE *argv, VALUE range)
         // backwards compatibility behavior for String only, when no step/Integer step is passed
         // See discussion in https://bugs.ruby-lang.org/issues/18368
 
+        check_step_domain(step);
         VALUE iter[2] = {INT2FIX(1), step};
 
         if (NIL_P(e)) {
@@ -626,6 +627,7 @@ range_step(int argc, VALUE *argv, VALUE range)
     else if (!NIL_P(sym_b) && FIXNUM_P(step)) {
         // same as above: backward compatibility for symbols
 
+        check_step_domain(step);
         VALUE iter[2] = {INT2FIX(1), step};
 
         if (NIL_P(e)) {
@@ -1702,12 +1704,14 @@ range_min(int argc, VALUE *argv, VALUE range)
  *    [4, 3]
  *
  *  With no argument and a block given,
- *  returns the return value of the last call to the block:
+ *  returns the maximum-valued element of +self+,
+ *  as determined by the block:
  *
  *    (1..4).max {|a, b| -(a <=> b) } # => 1
  *
  *  With non-negative integer argument +n+ given, and a block given,
- *  returns the return values of the last +n+ calls to the block in an array:
+ *  returns the +n+ maximum-valued elements of +self+,
+ *  as determined by the block, in an array:
  *
  *    (1..4).max(2) {|a, b| -(a <=> b) }  # => [1, 2]
  *    (1..4).max(50) {|a, b| -(a <=> b) } # => [1, 2, 3, 4]

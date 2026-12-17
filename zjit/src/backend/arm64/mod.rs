@@ -798,8 +798,22 @@ impl Assembler {
                         }
                     }
                     Insn::LShift { opnd, out, .. } |
-                    Insn::RShift { opnd, out, .. } => {
+                    Insn::RShift { opnd, out, .. } |
+                    Insn::URShift { opnd, out, .. } |
+                    Insn::Not { opnd, out } |
+                    Insn::ByteSwap { opnd, out } => {
                         *opnd = split_memory_read(asm, *opnd, SCRATCH0_OPND);
+                        let mem_out = split_memory_write(out, SCRATCH0_OPND);
+
+                        asm.push_insn(insn);
+
+                        if let Some(mem_out) = mem_out {
+                            let mem_out = split_stack_membase(asm, mem_out, SCRATCH1_OPND);
+                            asm.store(mem_out, SCRATCH0_OPND);
+                        }
+                    }
+                    Insn::LoadSExt { opnd, out } => {
+                        *opnd = split_stack_membase(asm, *opnd, SCRATCH0_OPND);
                         let mem_out = split_memory_write(out, SCRATCH0_OPND);
 
                         asm.push_insn(insn);
@@ -3575,6 +3589,48 @@ mod tests {
         0xc: lsl x0, x15, #1
         ");
         assert_snapshot!(cb.hexdump(), @"300080d2b0831ff8af835ff8e0f97fd3");
+    }
+
+    #[test]
+    fn test_split_spilled_byteswap() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd_vreg = asm.load(1.into());
+        let out_vreg = asm.byteswap(opnd_vreg);
+        asm.mov(Opnd::mem(64, SP, 0), out_vreg);
+        asm.compile_with_num_regs(&mut cb, 0); // spill every VReg
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov x16, #1
+        0x4: stur x16, [x29, #-8]
+        0x8: ldur x15, [x29, #-8]
+        0xc: rev x15, x15
+        0x10: stur x15, [x29, #-0x10]
+        0x14: ldur x16, [x29, #-0x10]
+        0x18: stur x16, [x21]
+        ");
+        assert_snapshot!(cb.hexdump(), @"300080d2b0831ff8af835ff8ef0dc0daaf031ff8b0035ff8b00200f8");
+    }
+
+    #[test]
+    fn test_split_spilled_load_sext() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let ptr_vreg = asm.load(1.into());
+        let out_vreg = asm.load_sext(Opnd::mem(32, ptr_vreg, 8));
+        asm.mov(Opnd::mem(64, SP, 0), out_vreg);
+        asm.compile_with_num_regs(&mut cb, 0); // spill every VReg
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov x16, #1
+        0x4: stur x16, [x29, #-8]
+        0x8: ldur x15, [x29, #-8]
+        0xc: ldursw x15, [x15, #8]
+        0x10: stur x15, [x29, #-0x10]
+        0x14: ldur x16, [x29, #-0x10]
+        0x18: stur x16, [x21]
+        ");
+        assert_snapshot!(cb.hexdump(), @"300080d2b0831ff8af835ff8ef8180b8af031ff8b0035ff8b00200f8");
     }
 
     #[test]

@@ -502,16 +502,6 @@ vm_insn_unpack_prev_lineno_delta(VALUE slot)
 }
 #endif
 
-#if USE_YJIT || USE_ZJIT
-// Bits of rb_iseq_constant_body::jit_flags. They are only ever set, with atomic operations.
-// An EP escape of this iseq has been reported to the enabled JIT.
-#define ISEQ_JIT_EP_ESCAPE_RECORDED 0x1
-// Whether defineclass or a method definition has bound a class body or a method iseq to a cref.
-// An iseq that is bound again, e.g. a class body that runs twice, has no single lexical scope.
-#define ISEQ_JIT_CREF_BOUND         0x2
-#define ISEQ_JIT_CREF_REBOUND       0x4
-#endif
-
 struct rb_iseq_param_flags {
     bool has_lead   : 1;
     bool has_opt    : 1;
@@ -612,15 +602,6 @@ struct rb_iseq_constant_body {
 
     const ID *local_table;		/* must free, followed by the keyword default values, see iseq_param_kw_default_values() */
 
-#if USE_YJIT || USE_ZJIT
-    // Function pointer for JIT code on jit_exec()
-    rb_jit_func_t jit_entry;
-    // Number of calls on jit_exec()
-    unsigned int jit_entry_calls;
-    // Number of calls on jit_exec_exception()
-    unsigned int jit_exception_calls;
-#endif
-
     /* End of the fields read when pushing a frame. */
 
     rb_iseq_location_t location;
@@ -669,26 +650,20 @@ struct rb_iseq_constant_body {
     // unavailable. A computed hash of 0 is remapped to another value, so
     // 0 never denotes a real hash.
     uint64_t source_hash;
-
-#if USE_YJIT || USE_ZJIT
-    // Function pointer for JIT code on jit_exec_exception()
-    rb_jit_func_t jit_exception;
-    void *jit_payload;
-    // ISEQ_JIT_* bits, set at run time while other Ractors may read them.
-    rb_atomic_t jit_flags;
-#endif
-
-#if USE_YJIT
-    // Used to estimate how frequently this ISEQ gets called
-    unsigned int yjit_calls_at_interv;
-#endif
 };
 
 #if defined(__linux__) || defined(__APPLE__)
+// It's best if `rb_iseq_constant_body` remains 160B or smaller, because
+// Ruby is very commonly used with jemalloc, whose next size class is 192B,
+// so going just 1B over 160 would increase memory usage by 32B per iseq.
+STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 160);
 // The flag bits and the ISEQ_*_BITS sizes must fit in the one word between variable and source_hash.
+// On 32-bit platforms where uint64_t is 8-byte aligned, padding may follow that word,
+// so the check there can't tell the word from a spill into the padding.
 STATIC_ASSERT(iseq_body_flags_and_sizes,
               offsetof(struct rb_iseq_constant_body, source_hash) ==
-              offsetof(struct rb_iseq_constant_body, variable) + sizeof(void *) + sizeof(uint64_t));
+              roomof(offsetof(struct rb_iseq_constant_body, variable) + sizeof(void *) + sizeof(uint64_t),
+                     RUBY_ALIGNOF(uint64_t)) * RUBY_ALIGNOF(uint64_t));
 #endif
 
 struct rb_iseq_parent_link {
@@ -958,9 +933,26 @@ struct rb_iseq_struct {
         struct {
             unsigned int local_hooks_cnt;
             rb_iseq_events_t global_trace_events;
+#if USE_YJIT || USE_ZJIT
+            struct rb_iseq_jit_data *jit_data; /* see rb_iseq_jit_data_ensure() */
+#endif
         } exec;
     } aux;
 };
+
+#if USE_YJIT || USE_ZJIT
+// JIT state of an executable iseq, allocated on its first jit_exec().
+struct rb_iseq_jit_data {
+    rb_jit_func_t jit_entry; // JIT code on jit_exec()
+    rb_jit_func_t jit_exception; // JIT code on jit_exec_exception()
+    void *payload;
+    unsigned int entry_calls; // calls on jit_exec()
+    unsigned int exception_calls; // calls on jit_exec_exception()
+#if USE_YJIT
+    unsigned int yjit_calls_at_interv; // used to estimate how frequently this ISEQ gets called
+#endif
+};
+#endif
 
 #define ISEQ_BODY(iseq) ((iseq)->body)
 

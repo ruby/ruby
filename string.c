@@ -131,8 +131,6 @@ VALUE rb_cSymbol;
 #define STR_PRECOMPUTED_HASH FL_USER4
 #define STR_SHARED_ROOT FL_USER5
 #define STR_BORROWED FL_USER6
-#define STR_TMPLOCK FL_USER7
-#define STR_NOFREE FL_USER18
 
 #define STR_SET_NOEMBED(str) do {\
     FL_SET((str), STR_NOEMBED);\
@@ -1315,9 +1313,9 @@ rb_str_new_static(const char *ptr, rb_len_t len)
     return str_new_static(rb_cString, ptr, len, 0);
 }
 
-/* Take an xmalloc'd buffer as the String's body.  If capa fits in an embedded slot,
- * copy the bytes into one with the same capacity (MMTk can embed arbitrarily large
- * strings); otherwise the String takes ownership of the buffer.  ptr must hold capa
+/* Take an xmalloc'd buffer as the String's body.  If len fits in an embedded slot,
+ * copy the bytes into one and free the buffer, however much spare capacity it has;
+ * otherwise the String takes ownership of the buffer.  ptr must hold capa
  * bytes plus the terminator for encindex, which is what a Ractor courier's string
  * node carries. */
 VALUE
@@ -1328,10 +1326,9 @@ rb_str_new_owned(char *ptr, rb_len_t len, rb_len_t capa, int encindex)
     int termlen = rb_enc_mbminlen(enc);
 
     VALUE str;
-    if (STR_EMBEDDABLE_P(capa, termlen)) {
-        RUBY_ASSERT(capa >= len);
-
-        str = str_alloc_embed(rb_cString, capa + termlen);
+    RUBY_ASSERT(capa >= len);
+    if (STR_EMBEDDABLE_P(len, termlen)) {
+        str = str_alloc_embed(rb_cString, len + termlen);
         if (len > 0) memcpy(RSTRING_PTR(str), ptr, len);
         STR_SET_LEN(str, len);
         TERM_FILL(RSTRING_PTR(str) + len, termlen);
@@ -2303,6 +2300,9 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
             else if (STR_HEAP_SIZE(str) != (size_t)capa + termlen) {
                 str_heap_realloc(str, capa, termlen);
             }
+            if (!STR_EMBED_P(str)) {
+                RSTRING(str)->as.heap.aux.capa = capa;
+            }
             STR_SET_LEN(str, len);
             char *buf = RSTRING_PTR(str);
             TERM_FILL(buf + len, termlen);
@@ -2865,9 +2865,6 @@ rb_check_lockedtmp(VALUE str)
     }
 }
 
-// If none of these flags are set, we know we have an modifiable string.
-// If any is set, we need to do more detailed checks.
-#define STR_UNMODIFIABLE_MASK (FL_FREEZE | STR_TMPLOCK | STR_CHILLED)
 static inline void
 str_modifiable(VALUE str)
 {
@@ -2893,9 +2890,6 @@ str_dependent_p(VALUE str)
     }
 }
 
-// If none of these flags are set, we know we have an independent string.
-// If any is set, we need to do more detailed checks.
-#define STR_DEPENDANT_MASK (STR_UNMODIFIABLE_MASK | STR_SHARED | STR_NOFREE)
 static inline int
 str_independent(VALUE str)
 {
@@ -2920,6 +2914,7 @@ str_make_independent_expand(VALUE str, rb_len_t len, rb_len_t expand, const int 
     if (len > capa) len = capa;
 
     if (!STR_EMBED_P(str) && str_embed_capa(str) >= capa + termlen) {
+        RUBY_ASSERT(FL_TEST_RAW(str, STR_SHARED|STR_NOFREE) || !RSTRING(str)->as.heap.ptr);
         ptr = RSTRING(str)->as.heap.ptr;
         STR_SET_EMBED(str);
         memcpy(RSTRING(str)->as.embed.ary, ptr, len);
@@ -2971,7 +2966,7 @@ rb_str_modify_expand(VALUE str, rb_len_t expand)
     if (!independent) {
         str_make_independent_expand(str, len, expand, termlen);
     }
-    else if (expand > 0 && str_capacity(str, termlen) < len + expand) {
+    else if (expand > 0 && str_capacity(str, termlen) < (size_t)(len + expand)) {
         RESIZE_CAPA_TERM(str, len + expand, termlen);
     }
     ENC_CODERANGE_CLEAR(str);
@@ -6476,6 +6471,8 @@ rb_str_update_0(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
 void
 rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
 {
+    str_modifiable(str);
+
     rb_len_t slen;
     char *p, *e;
     rb_encoding *enc;
@@ -7271,15 +7268,22 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
                 struct RString fake_str = {RBASIC_INIT};
                 VALUE key;
                 if (mode == FAST_MAP) {
-                    // It is safe to use a fake_str here because we established that it won't escape,
-                    // as it's only used for `rb_hash_aref` and we checked the hash doesn't have a
-                    // default proc.
+                    if (UNLIKELY(!rb_hash_default_unredefined(hash) || FL_TEST_RAW(hash, RHASH_PROC_DEFAULT))) {
+                        mode = MAP;
+                    }
+                }
+                if (mode == FAST_MAP) {
+                    // It is safe to use a fake_str here because it is only used for `rb_hash_aref`
+                    // and the hash doesn't have a default proc.
                     key = setup_fake_str(&fake_str, sp + beg0, end0 - beg0, ENCODING_GET_INLINED(str));
                 }
                 else {
                     key = rb_str_subseq(str, beg0, end0 - beg0);
                 }
                 val = rb_hash_aref(hash, key);
+                if (mode == FAST_MAP && !RB_TYPE_P(val, T_STRING)) {
+                    mode = MAP;
+                }
                 val = rb_obj_as_string(val);
             }
             str_mod_check(str, sp, slen);
@@ -9462,6 +9466,8 @@ rb_str_bytesplice(int argc, VALUE *argv, VALUE str)
     rb_len_t beg, len, vbeg, vlen;
     VALUE val;
 
+    str_modifiable(str);
+
     rb_check_arity(argc, 2, 5);
     if (!(argc == 2 || argc == 3 || argc == 5)) {
         rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected 2, 3, or 5)", argc);
@@ -11371,6 +11377,11 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
                 c = c0;
                 if (enc != e1) may_modify = 1;
             }
+            if (tlen <= 0) {
+                /* c is not a character of enc */
+                str_heap_free_ptr(buf, (size_t)max + termlen);
+                rb_raise(rb_eArgError, "invalid character in %s", rb_enc_name(enc));
+            }
             if ((offset = t - buf) + tlen > max) {
                 size_t MAYBE_UNUSED(old) = max + termlen;
                 max = offset + tlen + (send - s);
@@ -11451,6 +11462,11 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
             else {
                 c = c0;
                 if (enc != e1) may_modify = 1;
+            }
+            if (tlen <= 0) {
+                /* c is not a character of enc */
+                str_heap_free_ptr(buf, (size_t)max + termlen);
+                rb_raise(rb_eArgError, "invalid character in %s", rb_enc_name(enc));
             }
             if ((offset = t - buf) + tlen > max) {
                 size_t MAYBE_UNUSED(old) = max + termlen;

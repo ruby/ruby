@@ -1643,7 +1643,7 @@ rb_econv_insert_output(rb_econv_t *ec,
     const unsigned char *insert_str = NULL;
     size_t insert_len, insert_bufsize;
 
-    int last_trans_index;
+    int last_trans_index, trans_index;
     rb_transcoding *tc;
 
     unsigned char **buf_start_p;
@@ -1672,6 +1672,15 @@ rb_econv_insert_output(rb_econv_t *ec,
     need = insert_len;
 
     last_trans_index = ec->num_trans-1;
+    trans_index = last_trans_index;
+    if (ec->last_error.error_tc) {
+        while (0 < trans_index && ec->elems[trans_index].tc != ec->last_error.error_tc)
+            trans_index--;
+    }
+    while (trans_index < last_trans_index &&
+           ec->elems[trans_index].tc->transcoder->asciicompat_type != asciicompat_encoder)
+        trans_index++;
+
     if (ec->num_trans == 0) {
         tc = NULL;
         buf_start_p = &ec->in_buf_start;
@@ -1679,19 +1688,19 @@ rb_econv_insert_output(rb_econv_t *ec,
         data_end_p = &ec->in_data_end;
         buf_end_p = &ec->in_buf_end;
     }
-    else if (ec->elems[last_trans_index].tc->transcoder->asciicompat_type == asciicompat_encoder) {
-        tc = ec->elems[last_trans_index].tc;
+    else if (ec->elems[trans_index].tc->transcoder->asciicompat_type == asciicompat_encoder) {
+        tc = ec->elems[trans_index].tc;
         need += tc->readagain_len;
         if (need < insert_len)
             goto fail;
-        if (last_trans_index == 0) {
+        if (trans_index == 0) {
             buf_start_p = &ec->in_buf_start;
             data_start_p = &ec->in_data_start;
             data_end_p = &ec->in_data_end;
             buf_end_p = &ec->in_buf_end;
         }
         else {
-            rb_econv_elem_t *ee = &ec->elems[last_trans_index-1];
+            rb_econv_elem_t *ee = &ec->elems[trans_index-1];
             buf_start_p = &ee->out_buf_start;
             data_start_p = &ee->out_data_start;
             data_end_p = &ee->out_data_end;
@@ -1733,8 +1742,8 @@ rb_econv_insert_output(rb_econv_t *ec,
 
     if (tc && tc->transcoder->asciicompat_type == asciicompat_encoder) {
         /*
-         * The last transcoder encodes into an ASCII-incompatible encoding,
-         * so str goes to its input instead of the output of the converter.
+         * This transcoder is an encoder, so str goes to its input instead
+         * of the output of the converter.
          * The input still in the buffer comes after the bytes that caused
          * this insertion, so put str and the bytes that the transcoder
          * reads again before it, not after.

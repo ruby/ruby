@@ -234,6 +234,7 @@ mark_dump_arg(void *ptr)
     if (p->has_data) rb_mark_set(&p->data);
     if (p->has_compat_tbl) rb_mark_hash(&p->compat_tbl);
     if (p->has_userdefs) rb_mark_set(&p->userdefs);
+    if (p->has_encodings) rb_mark_tbl(&p->encodings);
     rb_gc_mark(p->str);
 }
 
@@ -442,16 +443,10 @@ load_mantissa(double d, const char *buf, rb_len_t len)
 #define load_mantissa(d, buf, len) (d)
 #endif
 
-#ifdef DBL_DIG
-#define FLOAT_DIG (DBL_DIG+2)
-#else
-#define FLOAT_DIG 17
-#endif
-
 static void
 w_float(double d, struct dump_arg *arg)
 {
-    char buf[FLOAT_DIG + (DECIMAL_MANT + 7) / 8 + 10];
+    char buf[RUBY_FLOAT_STR_MAX_LEN + 1]; /* NUL for snprintf */
 
     if (isinf(d)) {
         if (d < 0) w_cstr("-inf", arg);
@@ -560,6 +555,7 @@ static void w_object(VALUE,struct dump_arg*,int);
 
 struct w_hash_arg {
     struct dump_call_arg *arg;
+    VALUE hash;
     size_t len;
 };
 
@@ -578,7 +574,7 @@ w_hash_each(VALUE key, VALUE value, VALUE v)
     struct dump_call_arg *arg = harg->arg;
     w_object(key, arg->arg, arg->limit);
     w_object(value, arg->arg, arg->limit);
-    w_hash_size_check(arg->obj, harg->len);
+    w_hash_size_check(harg->hash, harg->len);
     return ST_CONTINUE;
 }
 
@@ -687,6 +683,10 @@ w_obj_each(ID id, VALUE value, st_data_t a)
         }
         return ST_CONTINUE;
     }
+    if (!ivarg->num_ivar) {
+        rb_raise(rb_eRuntimeError, "instance variable added to %"PRIsVALUE" during dump",
+                 CLASS_OF(arg->obj));
+    }
     --ivarg->num_ivar;
     w_symbol(ID2SYM(id), arg->arg);
     w_object(value, arg->arg, arg->limit);
@@ -789,6 +789,10 @@ w_ivar_each(VALUE obj, st_index_t num, struct dump_call_arg *arg)
     struct w_ivar_arg ivarg = {arg, num};
     if (!num) return;
     rb_ivar_foreach_buffered(obj, w_obj_each, (st_data_t)&ivarg);
+    if (ivarg.num_ivar) {
+        rb_raise(rb_eRuntimeError, "instance variable removed from %"PRIsVALUE" during dump",
+                 CLASS_OF(obj));
+    }
 }
 
 static void
@@ -1090,6 +1094,9 @@ w_object(VALUE obj, struct dump_arg *arg, int limit)
                 rb_len_t i, len = RARRAY_LEN(obj);
 
                 w_long(len, arg);
+                if (len != RARRAY_LEN(obj)) {
+                    rb_raise(rb_eRuntimeError, "array modified during dump");
+                }
                 for (i=0; i<RARRAY_LEN(obj); i++) {
                     w_object(RARRAY_AREF(obj, i), arg, limit);
                     if (len != RARRAY_LEN(obj)) {
@@ -1115,7 +1122,7 @@ w_object(VALUE obj, struct dump_arg *arg, int limit)
                 w_byte(TYPE_HASH_DEF, arg);
             }
             {
-                struct w_hash_arg harg = {&c_arg, rb_hash_size_num(obj)};
+                struct w_hash_arg harg = {&c_arg, obj, rb_hash_size_num(obj)};
                 w_long(harg.len, arg);
                 w_hash_size_check(obj, harg.len);
                 rb_hash_foreach(obj, w_hash_each, (st_data_t)&harg);

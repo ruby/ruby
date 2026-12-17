@@ -197,6 +197,48 @@ STATIC_ASSERT(iseq_trace_events_fit_in_iseq_events_t, (rb_iseq_events_t)ISEQ_TRA
 
 #define ISEQ_EXECUTABLE_P(iseq) (FL_TEST_RAW(((VALUE)iseq), ISEQ_NOT_LOADED_YET | ISEQ_USE_COMPILE_DATA) == 0)
 
+#if USE_YJIT || USE_ZJIT
+/* set once an EP escape of this iseq has been reported to the enabled JIT */
+#define ISEQ_JIT_EP_ESCAPE_RECORDED IMEMO_FL_USER0
+#endif
+
+#if USE_ZJIT
+/* defineclass or a method definition bound this iseq to a cref; REBOUND when
+ * it happened again, e.g. a class body that runs twice, so it has no single
+ * lexical scope */
+#define ISEQ_CREF_BOUND       IMEMO_FL_USER5
+#define ISEQ_CREF_REBOUND     IMEMO_FL_USER6
+#endif
+
+#if USE_YJIT || USE_ZJIT
+static inline struct rb_iseq_jit_data *
+rb_iseq_jit_data(const rb_iseq_t *iseq)
+{
+    if (!ISEQ_EXECUTABLE_P(iseq)) return NULL;
+    return rbimpl_atomic_ptr_load((void **)&iseq->aux.exec.jit_data, RBIMPL_ATOMIC_RELAXED);
+}
+
+static inline struct rb_iseq_jit_data *
+rb_iseq_jit_data_must(const rb_iseq_t *iseq)
+{
+    RUBY_ASSERT(ISEQ_EXECUTABLE_P(iseq));
+    struct rb_iseq_jit_data *data = rbimpl_atomic_ptr_load((void **)&iseq->aux.exec.jit_data, RBIMPL_ATOMIC_RELAXED);
+    RUBY_ASSERT(data);
+    return data;
+}
+
+struct rb_iseq_jit_data *rb_iseq_jit_data_alloc(const rb_iseq_t *iseq);
+
+static inline struct rb_iseq_jit_data *
+rb_iseq_jit_data_ensure(const rb_iseq_t *iseq)
+{
+    RUBY_ASSERT(ISEQ_EXECUTABLE_P(iseq));
+    struct rb_iseq_jit_data *data = rb_iseq_jit_data(iseq);
+    if (RB_LIKELY(data)) return data;
+    return rb_iseq_jit_data_alloc(iseq);
+}
+#endif
+
 struct iseq_compile_data {
     /* GC is needed */
     const VALUE err_info;
@@ -303,6 +345,7 @@ VALUE rb_iseq_compile_callback(rb_iseq_t *iseq, const struct rb_iseq_new_with_ca
 VALUE *rb_iseq_original_iseq(const rb_iseq_t *iseq);
 VALUE *rb_iseq_encoded_alloc(const struct rb_iseq_constant_body *body, unsigned int iseq_size, bool mark_bits);
 void rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encoded, unsigned int iseq_size, bool mark_bits);
+VALUE *rb_iseq_encoded_add_mark_bits(struct rb_iseq_constant_body *body);
 ID *rb_iseq_local_table_alloc(unsigned int size, unsigned int kw_default_values_size);
 void rb_iseq_local_table_reserve_kw_default_values(struct rb_iseq_constant_body *body, unsigned int kw_default_values_size);
 void rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc,

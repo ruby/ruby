@@ -184,6 +184,7 @@ module MarshalTestLib
   end
 
   def test_float
+    marshal_equal(-Float::MIN)
     marshal_equal(-1.0)
     marshal_equal(0.0)
     marshal_equal(1.0)

@@ -682,6 +682,8 @@ class TestParse < Test::Unit::TestCase
     assert_syntax_error("?\v", /unexpected/)
     assert_syntax_error("?\r", /unexpected/)
     assert_syntax_error("?\f", /unexpected/)
+    error = assert_syntax_error(" ?\x8a".force_encoding("utf-8"), /invalid multibyte char/)
+    assert_equal(1, error.message.scan(/invalid multibyte char/).size)
     assert_syntax_error(" ?a\x8a".force_encoding("utf-8"), /invalid multibyte/)
     assert_syntax_error("?\xA0".force_encoding("utf-8"), /invalid multibyte/)
     assert_equal("\xA0".force_encoding("iso-8859-1"), eval("# encoding: iso-8859-1\n?\xA0"))

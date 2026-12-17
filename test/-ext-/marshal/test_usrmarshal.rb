@@ -29,5 +29,11 @@ module Bug::Marshal
       assert_equal(::Marshal.dump(UsrMarshal.new(42)), out)
       assert_equal("", err)
     end
+
+    def test_compat_hash
+      out, err = EnvUtil.invoke_ruby(["-r-test-/marshal/usr", "-r-test-/marshal/compat", "-e", "STDOUT.binmode; ::Marshal.dump(Bug::Marshal::CompatHash.new, STDOUT)"], "", true, true)
+      assert_equal("", err)
+      assert_equal({k: 1}, ::Marshal.load(out))
+    end
   end
 end

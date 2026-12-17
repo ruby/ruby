@@ -72,7 +72,10 @@ typedef struct rb_callable_method_entry_struct { /* same fields with rb_method_e
 #define METHOD_ENTRY_BASIC(me) (int)                   (((me)->flags & (IMEMO_FL_USER2                 )) >> (IMEMO_FL_USHIFT+2))
 #define METHOD_ENTRY_COMPLEMENTED(me)        ((me)->flags & IMEMO_FL_USER3)
 #define METHOD_ENTRY_COMPLEMENTED_SET(me)    ((me)->flags |= IMEMO_FL_USER3)
-#define METHOD_ENTRY_CACHED(me)              ((me)->flags & IMEMO_FL_USER4)
+/* Set by Process.warmup: from then on every entry counts as cached, so caching
+ * one no longer writes to it and copy-on-write pages stay shared after fork. */
+extern bool rb_method_entries_assumed_cached;
+#define METHOD_ENTRY_CACHED(me)              (rb_method_entries_assumed_cached || ((me)->flags & IMEMO_FL_USER4))
 #define METHOD_ENTRY_INVALIDATED(me)         ((me)->flags & IMEMO_FL_USER5)
 #define METHOD_ENTRY_INVALIDATED_SET(me)     ((me)->flags |= IMEMO_FL_USER5)
 
@@ -286,7 +289,7 @@ void rb_vm_insert_cc_refinement(const struct rb_callcache *cc);
 
 void rb_clear_method_cache(VALUE klass_or_module, ID mid);
 void rb_clear_all_refinement_method_cache(void);
-void rb_invalidate_method_caches(struct rb_id_table *cm_tbl, VALUE cc_tbl);
+void rb_invalidate_method_caches(VALUE cm_tbl, VALUE cc_tbl);
 struct rb_hook_list_struct *rb_method_def_local_hooks(rb_method_definition_t *def, struct rb_ractor_struct *cr, bool create);
 void rb_method_definition_addref(rb_method_definition_t *def);
 void rb_method_definition_release(rb_method_definition_t *def);

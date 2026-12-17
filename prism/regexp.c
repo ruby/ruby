@@ -3049,8 +3049,8 @@ static const bool pm_regexp_preprocess_stops[128] = {
  * Read the content from the cursor, checking its escapes and finding the
  * encoding that its characters fix it to. Comments are skipped, both (?#...)
  * and, in extended mode, those from # to the end of the line, except that a
- * character that is not ASCII in a comment fixes a regular expression read in
- * UTF-8 to UTF-8. An invalid character that was lexed is an error of its own,
+ * character that is not ASCII in a comment still fixes the encoding. An invalid
+ * character that was lexed is an error of its own,
  * reported where it was lexed, so it is skipped a byte at a time; one in
  * content that was not lexed is an error here.
  *
@@ -3175,8 +3175,9 @@ pm_regexp_preprocess_scan(pm_regexp_preprocessor_t *preprocessor, const uint8_t 
                     pm_regexp_preprocess_replace(preprocessor, cursor - 1);
 
                     while (cursor < end && *cursor != '\n') {
-                        if (*cursor >= 0x80 && preprocessor->fixed_encoding == NULL && encoding == PM_ENCODING_UTF_8_ENTRY) {
-                            preprocessor->fixed_encoding = encoding;
+                        if (*cursor >= 0x80 && !pm_regexp_preprocess_fix_encoding(preprocessor, encoding)) {
+                            PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "non ASCII character in UTF-8 regexp");
+                            return false;
                         }
                         cursor++;
                     }
@@ -3210,12 +3211,7 @@ pm_regexp_preprocess_scan(pm_regexp_preprocessor_t *preprocessor, const uint8_t 
                         if (byte == ')') {
                             closed = true;
                         } else if (byte == '\\' || byte >= 0x80) {
-                            if (byte >= 0x80) {
-                                if (preprocessor->fixed_encoding == NULL && encoding == PM_ENCODING_UTF_8_ENTRY) {
-                                    preprocessor->fixed_encoding = encoding;
-                                }
-                                cursor--;
-                            }
+                            if (byte >= 0x80) cursor--;
 
                             /* A backslash skips the character after it, so
                              * that it does not close the comment. */
@@ -3223,6 +3219,11 @@ pm_regexp_preprocess_scan(pm_regexp_preprocessor_t *preprocessor, const uint8_t 
                                 size_t width = pm_encoding_char_width(encoding, cursor, end - cursor);
                                 if (width == 0 && preprocessor->regexp->unlexed) {
                                     PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "invalid multibyte character");
+                                    return false;
+                                }
+
+                                if (*cursor >= 0x80 && !pm_regexp_preprocess_fix_encoding(preprocessor, encoding)) {
+                                    PM_REGEXP_PREPROCESS_ERROR(preprocessor->regexp, "non ASCII character in UTF-8 regexp");
                                     return false;
                                 }
 

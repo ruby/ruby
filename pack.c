@@ -1001,7 +1001,8 @@ pack_pack(rb_execution_context_t *ec, VALUE ary, VALUE fmt, VALUE buffer)
     }
     switch (enc_info) {
       case 1:
-        ENCODING_CODERANGE_SET(res, rb_usascii_encindex(), ENC_CODERANGE_7BIT);
+        ENCODING_CODERANGE_SET(res, rb_usascii_encindex(),
+                               align_base ? ENC_CODERANGE_UNKNOWN : ENC_CODERANGE_7BIT);
         break;
       case 2:
         rb_enc_set_index(res, rb_utf8_encindex());
@@ -1748,6 +1749,8 @@ pack_unpack_internal(VALUE str, VALUE fmt, VALUE ofs, enum unpack_mode mode)
                 rb_str_set_len(buf, ptr - RSTRING_PTR(buf));
                 rb_str_buf_cat(buf, ss, send-ss);
                 csum = ISASCII(csum) ? ENC_CODERANGE_7BIT : ENC_CODERANGE_VALID;
+                /* the raw tail after an invalid escape was not checked */
+                if (ss < send) csum = ENC_CODERANGE_UNKNOWN;
                 ENCODING_CODERANGE_SET(buf, rb_ascii8bit_encindex(), csum);
                 UNPACK_PUSH(buf);
             }
