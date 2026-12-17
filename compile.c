@@ -6836,21 +6836,32 @@ push_ensure_entry(rb_iseq_t *iseq,
 }
 
 static void
-add_ensure_range(rb_iseq_t *iseq, struct ensure_range *erange,
+add_ensure_range(rb_iseq_t *iseq, struct iseq_compile_data_ensure_node_stack *e,
+                 struct iseq_compile_data_ensure_node_stack *enl,
                  LABEL *lstart, LABEL *lend)
 {
-    struct ensure_range *ne =
-        compile_data_alloc_type(iseq, struct ensure_range);
+    // Exclude the range from the ensure bodies already copied above, not only
+    // from the innermost one: the copy below runs while a jump unwinds, so one
+    // of those ensures catching a jump inside it would run its body a second
+    // time.  Ensures further out still need to catch it and run their bodies.
+    // [Bug #20917]
+    do {
+        struct ensure_range *erange = e->erange;
+        if (erange) {
+            struct ensure_range *ne =
+                compile_data_alloc_type(iseq, struct ensure_range);
 
-    while (erange->next != 0) {
-        erange = erange->next;
-    }
-    ne->next = 0;
-    ne->begin = lend;
-    ne->end = erange->end;
-    erange->end = lstart;
+            while (erange->next != 0) {
+                erange = erange->next;
+            }
+            ne->next = 0;
+            ne->begin = lend;
+            ne->end = erange->end;
+            erange->end = lstart;
 
-    erange->next = ne;
+            erange->next = ne;
+        }
+    } while (e != enl && (e = e->prev, 1));
 }
 
 static bool
@@ -6894,17 +6905,7 @@ add_ensure_iseq(LINK_ANCHOR *const ret, rb_iseq_t *iseq, int is_return)
             LABEL *lend = NEW_LABEL(0);
             INIT_ANCHOR(ensure_part);
 
-            // Exclude the range from the ensure bodies already copied above, not only
-            // from the innermost one: the copy below runs while a jump unwinds, so one
-            // of those ensures catching a jump inside it would run its body a second
-            // time.  Ensures further out still need to catch it and run their bodies.
-            // [Bug #20917]
-            for (struct iseq_compile_data_ensure_node_stack *e = prev_enlp;; e = e->prev) {
-                if (e->erange != NULL) {
-                    add_ensure_range(iseq, e->erange, lstart, lend);
-                }
-                if (e == enlp) break;
-            }
+            add_ensure_range(iseq, prev_enlp, enlp, lstart, lend);
 
             ISEQ_COMPILE_DATA(iseq)->ensure_node_stack = enlp->prev;
             ADD_LABEL(ensure_part, lstart);
