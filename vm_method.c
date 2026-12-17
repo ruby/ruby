@@ -386,7 +386,7 @@ invalidate_negative_cache(ID mid)
     }
 }
 
-const rb_method_entry_t * rb_method_entry_clone(const rb_method_entry_t *src_me);
+static const rb_method_entry_t *method_entry_clone(const rb_method_entry_t *src_me, bool replacement);
 static const rb_callable_method_entry_t *complemented_callable_method_entry(VALUE klass, ID id);
 static const rb_callable_method_entry_t *lookup_overloaded_cme(const rb_callable_method_entry_t *cme);
 
@@ -488,7 +488,7 @@ static void
 invalidate_callable_method_entry_in_every_m_table(VALUE klass, ID mid, const rb_callable_method_entry_t *cme)
 {
     // The argument cme must be invalidated later in the caller side
-    const rb_method_entry_t *newer = rb_method_entry_clone((const rb_method_entry_t *)cme);
+    const rb_method_entry_t *newer = method_entry_clone((const rb_method_entry_t *)cme, true);
     struct invalidate_callable_method_entry_foreach_arg arg = {
         .klass = klass,
         .mid = mid,
@@ -1341,12 +1341,11 @@ rb_method_entry_create(ID called_id, VALUE klass, rb_method_visibility_t visi, r
     return me;
 }
 
-// Return a cloned ME that's not invalidated (MEs are disposable for caching).
-const rb_method_entry_t *
-rb_method_entry_clone(const rb_method_entry_t *src_me)
+static const rb_method_entry_t *
+method_entry_clone(const rb_method_entry_t *src_me, bool replacement)
 {
     rb_method_definition_t *src_def = rb_method_entry_def_acquire(src_me);
-    rb_method_entry_t *me = rb_method_entry_alloc(src_me->called_id, src_me->owner, src_me->defined_class, src_def, METHOD_ENTRY_COMPLEMENTED(src_me));
+    rb_method_entry_t *me = rb_method_entry_alloc(src_me->called_id, src_me->owner, src_me->defined_class, src_def, replacement || METHOD_ENTRY_COMPLEMENTED(src_me));
 
     METHOD_ENTRY_FLAGS_COPY(me, src_me);
 
@@ -1358,7 +1357,7 @@ rb_method_entry_clone(const rb_method_entry_t *src_me)
         VM_ASSERT(orig_me->def->type != VM_METHOD_TYPE_REFINED);
 
         rb_method_entry_t *orig_clone = rb_method_entry_alloc(orig_me->called_id,
-                orig_me->owner, orig_me->defined_class, orig_me->def, METHOD_ENTRY_COMPLEMENTED(orig_me));
+                orig_me->owner, orig_me->defined_class, orig_me->def, replacement || METHOD_ENTRY_COMPLEMENTED(orig_me));
         METHOD_ENTRY_FLAGS_COPY(orig_clone, orig_me);
 
         // Clone definition, since writing a VALUE to a shared definition
@@ -1368,6 +1367,13 @@ rb_method_entry_clone(const rb_method_entry_t *src_me)
         rb_method_definition_set(me, clone_def, orig_clone);
     }
     return me;
+}
+
+// Return a cloned ME that's not invalidated (MEs are disposable for caching).
+const rb_method_entry_t *
+rb_method_entry_clone(const rb_method_entry_t *src_me)
+{
+    return method_entry_clone(src_me, false);
 }
 
 const rb_callable_method_entry_t *
