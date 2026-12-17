@@ -1758,6 +1758,28 @@ rb_str_no_gvl_safe_release(VALUE orig, VALUE tmp)
     rb_str_tmp_frozen_release(orig, tmp);
 }
 
+const char *
+rb_str_no_gvl_safe_ptr(VALUE str, char *buf, size_t bufsize, rb_len_t *lenp, VALUE *tmp)
+{
+    rb_len_t len = RSTRING_LEN(str);
+    bool embedded_root = STR_SHARED_P(str) && STR_EMBED_P(RSTRING(str)->as.heap.aux.shared);
+
+    *tmp = Qfalse;
+    *lenp = len;
+
+    if (OBJ_FROZEN_RAW(str) && !STR_EMBED_P(str) && !embedded_root) {
+        return RSTRING_PTR(str);
+    }
+    if ((size_t)len <= bufsize) {
+        memcpy(buf, RSTRING_PTR(str), len);
+        return buf;
+    }
+
+    *tmp = rb_str_no_gvl_safe_acquire(str);
+    *lenp = RSTRING_LEN(*tmp);
+    return RSTRING_PTR(*tmp);
+}
+
 void
 rb_str_tmp_frozen_release(VALUE orig, VALUE tmp)
 {
