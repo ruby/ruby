@@ -312,6 +312,9 @@ module Random::Formatter
   #   prng.choose([*'0'..'9'], 5)  #=> "27309"
   private def choose(source, n)
     size = source.size
+    raise ArgumentError, "empty source" if size == 0
+    # +limit+ below never grows with a single candidate
+    return (source * [n, 0].max).join('') if size == 1
     m = 1
     limit = size
     while limit * size <= 0x100000000
