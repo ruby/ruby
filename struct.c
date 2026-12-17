@@ -591,49 +591,54 @@ rb_struct_define_under(VALUE outer, const char *class_name, ...)
  *    Struct::new(*members, keyword_init: nil) {|new_class| ... } -> anonymous_class
  *    new_class::new(*members) -> instance_of_new_class
  *
- *  Each of the first four forms above calls \Struct::new
- *  and returns a new class that is nested in class \Struct.
+ *  Each of the first two forms above calls \Struct::new
+ *  and returns a new named class that is nested in class \Struct.
+ *
+ *  Each of the next two forms calls \Struct::new
+ *  and returns a new anonymous class in the current namespace
+ *  (not nested in class \Struct).
  *
  *  The last form is quite different;
  *  it calls method \::new on a class that was returned by \Struct::new,
  *  and returns a new instance of that class.
- *  See [Instantiating \Struct Classes](rdoc-ref:Struct@Instantiating+Struct+Classes)
+ *  See [Instantiating the Created Class](rdoc-ref:Struct@Instantiating+the+Created+Class)
  *
- *  **Named \Struct \Class**
+ *  **Named \Class**
  *
- *  To create a named \Struct class, call Struct.new with string argument `class_name`;
- *  the method returns a new class that is nested in class \Struct:
+ *  To create a named class, call \Struct.new with string argument `class_name`;
+ *  the method returns a new class that is nested in class \Struct;
+ *  this usage adds nothing to the current namespace:
  *
  *  ```
  *  Struct.new('Point', :x, :y) # => Struct::Point
  *  Struct::Point.new(2, 3)     # => #<struct Struct::Point x=2, y=3>
  *  ```
  *
- *  The new class is nested in \Struct itself, and may be cited as `Struct::Point`;
- *  this usage adds nothing to the current namespace.
+ *  **\Class with Members**
  *
- *  For a \Struct class with no name, see [Anonymous Class][Anonymous Class].
- *
- *  **\Struct \Class with Members**
- *
- *  To create a \Struct class with members, call Struct.new
- *  with symbol or string arguments `members`;
+ *  To create a class with members, call \Struct.new
+ *  with one or more symbol or string arguments `members`;
  *  the method returns a new class that has added setter and getter methods
  *  corresponding to the given `members`:
  *
  *  ```
- *  Point = Struct.new(:x, :y) # => Point
- *  origin = Point.new(0, 0)   # => #<struct Point x=0, y=0>
- *  origin.x                   # => 0
- *  origin.y                   # => 0
- *  point = Point.new(2, 3)    # => #<struct Point x=2, y=3>
+ *  # Anonymous class.
+ *  Point = Struct.new(:x, :y)      # => Point
+ *  origin = Point.new(0, 0)        # => #<struct Point x=0, y=0>
+ *  origin.x                        # => 0
+ *  origin.y                        # => 0
+ *  point = Point.new(2, 3)         # => #<struct Point x=2, y=3>
  *  point.x = 4
  *  point.y = 5
- *  point                      # => #<struct Point x=4, y=5>
+ *  point                           # => #<struct Point x=4, y=5>
+ *  # Named class.
+ *  Struct.new('Point', :x, :y)     # => Struct::Point
+    point = Struct::Point.new(2, 3) # => #<struct Struct::Point x=2, y=3>
  *  ```
  *
  *  With keyword `keyword_init` given as `nil` (the default),
- *  a \Struct class constructor may take either positional or keyword arguments:
+ *  theconstructor method in the created class
+ *  may take either positional or keyword arguments:
  *
  *  ```
  *  Point = Struct.new(:x, :y)
@@ -642,7 +647,7 @@ rb_struct_define_under(VALUE outer, const char *class_name, ...)
  *  ```
  *
  *  With keyword `keyword_init` given as `true`,
- *  the class constructor may take only keyword arguments:
+ *  the constructor may take only keyword arguments:
  *
  *  ```
  *  Point = Struct.new(:x, :y, keyword_init: true)
@@ -651,7 +656,7 @@ rb_struct_define_under(VALUE outer, const char *class_name, ...)
  *  ```
  *
  *  With keyword `keyword_init` given as `false`,
- *  the class constructor may take only positional arguments:
+ *  the constructor may take only positional arguments:
  *
  *  ```
  *  Point = Struct.new(:x, :y, keyword_init: false)
@@ -659,19 +664,24 @@ rb_struct_define_under(VALUE outer, const char *class_name, ...)
  *  Point.new(y: 3, x: 2) # => #<struct Point x={y: 3, x: 2}, y=nil>  # Oops!
  *  ```
  *
- *  **Anonymous \Struct \Class**
+ *  **Anonymous \Class**
  *
- *  It may be convenient to create an anonymous \Struct class
- *  and assign it to a constant in the current namespace:
+ *  It may be convenient to create an anonymous class
+ *  and assign it to a constant in the current namespace.
+ *
+ *  The created class is in the current namespace (not nested in class \Struct):
+ *  this usage adds nothing to the \Struct namespace.
  *
  *  ```
  *  Point = Struct.new(:x, :y) # => Point
  *  point = Point.new(2, 3)    # => #<struct Point x=2, y=3>
+ *  Object::Point              # => Point           # In the current namespace.
+ *  Struct::Point              # Raises NameError.  # Not nested in Struct.
  *  ```
  *
- *  **Memberless \Struct \Class**
+ *  **Memberless \Class**
  *
- *  A memberless \Struct class is defined with no members.
+ *  A memberless class is created with no members.
  *  It provides a lightweight way to create objects that have a class identity
  *  and can be distinguished from other objects,
  *  but carry no automatically defined data.
@@ -698,13 +708,26 @@ rb_struct_define_under(VALUE outer, const char *class_name, ...)
  *
  *  **Creating with a Block**
  *
- *  \Method Struct.new may be called with a block.
+ *  \Method \Struct.new may be called with a block.
  *
- *  The block is called with the new \Struct class, and returns that class.
- *  The block runs in the context of the new class,
- *  which means that within the block, `self` is the new class:
+ *  The block is called with the created class, and returns that class.
+ *  The block runs in the context of the created class,
+ *  which means that within the block, `self` refers to the created class.
  *
  *  ```
+ *  # Named class.
+ *  Struct.new('Point', :x, :y) {|new_class| p new_class; p self } # => Struct::Point
+ *  ```
+ *
+ *  Output:
+ *
+ *  ```
+ *  Struct::Point
+ *  Struct::Point
+ *  ```
+ *
+ *  ```
+ *  # Anonymous class.
  *  Point = Struct.new(:x, :y) {|new_class| p new_class; p self } # => Point
  *  ```
  *
@@ -2288,21 +2311,15 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *
  *  Class \Struct provides a convenient way to create simple classes.
  *
- *  You can create such a class with method Struct::new,
- *  which creates a class nested in class \Struct itself:
- *
- *  ```
- *  Struct.new('Point', :x, :y) # => Struct::Point
- *  ```
- *
+ *  You can create such a class with method Struct::new.
  *  The new class may be named or anonymous,
  *  and may have members (added setter and getter methods) or be memberless.
  *
- *  ## Working with a \Struct \Class
+ *  ## Working with the Created \Class
  *
- *  ### Instantiating \Struct Classes
+ *  ### Instantiating the Created \Class
  *
- *  Like most Ruby classes, a \Struct class has method :new,
+ *  Like most Ruby classes, the created class has method ::new,
  *  which returns a new instance of the class;
  *
  *  ```
@@ -2312,7 +2329,7 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *
  *  ### Inherited and Included Methods
  *
- *  Every \Struct class:
+ *  The created class:
  *
  *  - Inherits from [class Object](rdoc-ref:Object@Whats+Here).
  *  - Includes [module Enumerable](rdoc-ref:Enumerable@Whats+Here),
@@ -2320,7 +2337,7 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *
  *  ### Member-Generated Methods
  *
- *  The class also has the setters and getters specified by its members:
+ *  The created class also has setters and getters specified by its members:
  *
  *  ```
  *  Point = Struct.new(:x, :y)
