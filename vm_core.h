@@ -1216,6 +1216,7 @@ typedef struct rb_vm_struct {
     // to be invalidated or ISEQs are being freed.
     struct rb_id_table constant_cache;
     ID inserting_constant_cache_id;
+    size_t constant_state_serial;
 
 #ifndef VM_GLOBAL_CC_CACHE_TABLE_SIZE
 #define VM_GLOBAL_CC_CACHE_TABLE_SIZE 1023

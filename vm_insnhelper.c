@@ -7008,19 +7008,6 @@ vm_track_constant_cache(ID id, void *ic)
     vm->inserting_constant_cache_id = (ID)0;
 }
 
-static void
-vm_ic_track_const_chain(rb_control_frame_t *cfp, IC ic, const rb_const_path_t const_path)
-{
-    RB_VM_LOCKING() {
-        size_t i = 0;
-        ID segment;
-        while (((segment = const_path_aref(const_path, i)))) {
-            vm_track_constant_cache(segment, ic);
-            i++;
-        }
-    }
-}
-
 // For JIT inlining
 static inline bool
 vm_inlined_ic_hit_p(VALUE flags, VALUE value, const rb_cref_t *ic_cref, rb_serial_t ractor_id, const VALUE *reg_ep)
@@ -7050,13 +7037,18 @@ rb_vm_ic_hit_p(IC ic, const VALUE *reg_ep)
     return ic->entry && vm_ic_hit_p(ic->entry, reg_ep);
 }
 
-static struct iseq_inline_constant_cache_entry *
-vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VALUE val, const VALUE *reg_ep)
+static void
+vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VALUE val, const VALUE *reg_ep, size_t serial)
 {
     if (ruby_vm_const_missing_count > 0) {
         ruby_vm_const_missing_count = 0;
         ic->entry = NULL;
-        return NULL;
+        return;
+    }
+
+    rb_vm_t *vm = GET_VM();
+    if (RUBY_ATOMIC_SIZE_LOAD(vm->constant_state_serial) != serial) {
+        return;
     }
 
     struct iseq_inline_constant_cache_entry *ice = SHAREABLE_IMEMO_NEW(struct iseq_inline_constant_cache_entry, imemo_constcache, 0);
@@ -7069,8 +7061,23 @@ vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VAL
         ice->flags |= IMEMO_CONST_CACHE_SHAREABLE;
     }
 
-    // Other Ractors read ic->entry without the VM lock.
-    RB_OBJ_ATOMIC_WRITE(iseq, &ic->entry, ice);
+    // Track and fill under the VM lock only if no constant changed since lookup,
+    // so neither other Ractors nor JIT compilers ever see a stale ic->entry.
+    bool filled = false;
+    RB_VM_LOCKING() {
+        if (RUBY_ATOMIC_SIZE_LOAD(vm->constant_state_serial) == serial) {
+            size_t i = 0;
+            ID segment;
+            while (((segment = const_path_aref(ic->const_path, i)))) {
+                vm_track_constant_cache(segment, ic);
+                i++;
+            }
+            // Other Ractors read ic->entry without the VM lock.
+            RB_OBJ_ATOMIC_WRITE(iseq, &ic->entry, ice);
+            filled = true;
+        }
+    }
+    if (!filled) return;
 
 #if USE_YJIT
     struct rb_iseq_jit_data *jit_data;
@@ -7088,7 +7095,6 @@ vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VAL
         }
     }
 #endif
-    return ice;
 }
 
 VALUE
@@ -7109,21 +7115,9 @@ rb_vm_opt_getconstant_path(rb_execution_context_t *ec, rb_control_frame_t *const
     }
     else {
         ruby_vm_constant_cache_misses++;
+        size_t serial = RUBY_ATOMIC_SIZE_LOAD(GET_VM()->constant_state_serial);
         val = vm_get_ev_const_chain(ec, const_path);
-        struct iseq_inline_constant_cache_entry *filled = vm_ic_update(ec, CFP_ISEQ(GET_CFP()), ic, val, GET_EP());
-        vm_ic_track_const_chain(GET_CFP(), ic, const_path);
-
-        // Another Ractor may have redefined the constant after the lookup above, or before
-        // this IC was tracked, in which case its clear didn't see it.
-        // So we must lookup again, after tracking, in case we filled the cache with a stale value.
-        if (filled && rb_multi_ractor_p()) {
-            VALUE recheck = vm_get_ev_const_chain(ec, const_path);
-            if (recheck != val || ruby_vm_const_missing_count > 0) {
-                ruby_vm_const_missing_count = 0;
-                RUBY_ATOMIC_PTR_CAS(ic->entry, filled, NULL);
-                val = recheck;
-            }
-        }
+        vm_ic_update(ec, CFP_ISEQ(GET_CFP()), ic, val, GET_EP(), serial);
     }
     return val;
 }

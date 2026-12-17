@@ -341,6 +341,8 @@ rb_clear_constant_cache_for_id_in(ID id, VALUE klass)
     rb_vm_t *vm = GET_VM();
 
     RB_VM_LOCKING() {
+        RUBY_ATOMIC_SIZE_INC(vm->constant_state_serial);
+
         if (rb_id_table_lookup(&vm->constant_cache, id, &lookup_result)) {
             if (CONSTANT_CACHE_SINGLE_P(lookup_result)) {
                 CONSTANT_CACHE_SINGLE_IC(lookup_result)->entry = NULL;
