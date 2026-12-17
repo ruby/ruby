@@ -385,6 +385,21 @@ class TestAlias < Test::Unit::TestCase
     end;
   end
 
+  def test_alias_object_method_in_module_and_refine
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      Warning[:deprecated] = false
+      m = Module.new { alias_method :my_id, :__id__; alias_method :my_id2, :__id__ }
+      c = Class.new { include m }
+      Class.new(c)
+      o = c.new
+      assert_equal o.__id__, o.my_id
+      Process.warmup
+      r = Module.new { refine(c) { def my_id = :refined; def my_id2 = :refined2 } }
+      assert_equal [:refined, :refined2], Module.new { using r; break [o.my_id, o.my_id2] }
+    end;
+  end
+
   def test_undef_method_error_message_with_zsuper_method
     modules = [
       Module.new { private :class },
