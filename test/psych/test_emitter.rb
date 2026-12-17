@@ -216,7 +216,8 @@ module Psych
       @emitter.end_document true
       @emitter.end_stream
 
-      assert_include @out.string, "%TAG !a! tag:short\n"
+      # Either value of the mutated string is fine; other memory is not.
+      assert_match(/^%TAG !a! tag:(short|a{4000})$/, @out.string)
     end
 
     def test_transcoded_tag_directive_survives_gc
