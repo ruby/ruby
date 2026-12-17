@@ -2384,6 +2384,17 @@ class TestString < Test::Unit::TestCase
     end
   end
 
+  def test_each_line_broken_separator
+    str = S("あい")
+    sep = S("\xE3")
+    assert_raise_with_message(ArgumentError, "invalid byte sequence in UTF-8") do
+      str.each_line(sep) {|line| flunk(line.dump) }
+    end
+    assert_raise_with_message(ArgumentError, "invalid byte sequence in UTF-8") do
+      str.lines(sep)
+    end
+  end
+
   def test_each_line_chomp
     res = []
     S("hello\nworld").each_line("\n", chomp: true) {|x| res << x}
@@ -2451,7 +2462,10 @@ class TestString < Test::Unit::TestCase
 
     s = S("AB").force_encoding(Encoding::UTF_32LE)
     sep = S("B").force_encoding(Encoding::UTF_32LE)
+    assert_raise(ArgumentError) { s.lines(sep) }
+    assert_raise(ArgumentError) { s.lines(sep, chomp: true) }
 
+    sep = S("B".encode(Encoding::UTF_32LE))
     assert_equal([s], s.lines(sep))
     assert_equal([s], s.lines(sep, chomp: true))
   end
