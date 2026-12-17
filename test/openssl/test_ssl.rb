@@ -2082,6 +2082,14 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
     end
   end
 
+  def test_alpn_protocols_must_be_strings
+    [[1 << 100], [[1, 2]], [:h2]].each do |protocols|
+      ctx = OpenSSL::SSL::SSLContext.new
+      ctx.alpn_protocols = protocols
+      assert_raise(TypeError) { ctx.setup }
+    end
+  end
+
   def test_npn_protocol_selection_ary
     return unless OpenSSL::SSL::SSLContext.method_defined?(:npn_select_cb)
 
