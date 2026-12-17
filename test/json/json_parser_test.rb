@@ -481,11 +481,9 @@ class JSONParserTest < Test::Unit::TestCase
     assert_raise(ParserError) { parse('{"a": 1, "a": 2}', allow_duplicate_key: false) }
     assert_raise(ParserError) { parse('{"a": 1, "a": 2}', allow_duplicate_key: false, symbolize_names: true) }
 
-    unless RUBY_ENGINE == 'jruby'
-      assert_raise(ParserError) do
-        fake_key = Object.new
-        JSON.load('{"a": 1, "a": 2}', -> (obj) { obj == "a" ? fake_key : obj }, allow_duplicate_key: false)
-      end
+    assert_raise(ParserError) do
+      fake_key = Object.new
+      JSON.load('{"a": 1, "a": 2}', -> (obj) { obj == "a" ? fake_key : obj }, allow_duplicate_key: false)
     end
   end
 
@@ -597,6 +595,10 @@ class JSONParserTest < Test::Unit::TestCase
     assert_equal too_deep_ary, ok
     ok = parse too_deep, max_nesting: 0
     assert_equal too_deep_ary, ok
+    ok = parse too_deep, max_nesting: 2**31 - 1
+    assert_equal too_deep_ary, ok
+    assert_raise(RangeError) { parse too_deep, max_nesting: 2**31 }
+    assert_raise(ArgumentError) { parse too_deep, max_nesting: -1 }
   end
 
   def test_backslash
@@ -796,6 +798,38 @@ class JSONParserTest < Test::Unit::TestCase
     assert_equal({"foo" => "bar"}, res)
     assert_equal(SubHash, res.class)
     assert res.item_set?
+  end
+
+  def test_freeze_custom_containers
+    result = parse('{"items":[{}]}', object_class: SubHash, array_class: SubArray, freeze: true)
+
+    assert_instance_of SubHash, result
+    assert_instance_of SubArray, result["items"]
+    assert_instance_of SubHash, result["items"].first
+    assert_predicate result, :frozen?
+    assert_predicate result["items"], :frozen?
+    assert_predicate result["items"].first, :frozen?
+  end
+
+  def test_freeze_custom_container_before_on_load
+    frozen_objects = []
+    object_class = Class.new(Hash) do
+      define_method(:freeze) do
+        frozen_objects << self
+        super()
+        nil
+      end
+    end
+    replacement = []
+    on_load = ->(value) do
+      assert_instance_of object_class, value
+      assert_same frozen_objects.first, value
+      assert_predicate value, :frozen?
+      replacement
+    end
+
+    assert_same replacement, parse('{}', object_class: object_class, freeze: true, on_load: on_load)
+    assert_not_predicate replacement, :frozen?
   end
 
   class OpenStructLike
@@ -1004,6 +1038,18 @@ class JSONParserTest < Test::Unit::TestCase
     assert_parse_error_at '$.foo["1x"]', '{"foo": {"1x": xyz}}'
   end
 
+  def test_parse_error_json_path_symbolize_names
+    assert_parse_error_at "$.a[1].b" do
+      JSON.parse('{"a": [1, {"b": xyz}]}', symbolize_names: true)
+    end
+    assert_parse_error_at '$["hello world"]' do
+      JSON.parse('{"hello world": xyz}', symbolize_names: true)
+    end
+    assert_parse_error_at "$.x.a" do
+      JSON.parse('{"x": {"a": 1, "a": 2}}', symbolize_names: true)
+    end
+  end
+
   def test_parse_error_json_path_duplicate_key
     assert_parse_error_at "$.a", '{"a": 1, "a": 2}'
     assert_parse_error_at "$.x.a", '{"x": {"a": 1, "b": 2, "a": 3}}'
@@ -1044,6 +1090,23 @@ class JSONParserTest < Test::Unit::TestCase
   def test_mutating_source_string_during_parsing
     expected = ([1] * 100) + [2.3] + ([1] * 100)
     source = JSON.generate(expected)
+    expected.delete_at(100)
+
+    fake_decimal_class = Class.new
+    fake_decimal_class.define_method(:initialize) do |number|
+      source.tr!('1', '0')
+      number.to_f
+    end
+
+    actual = JSON.parse(source, decimal_class: fake_decimal_class)
+    actual.delete_at(100)
+    assert_equal expected, actual
+  end
+
+  def test_mutating_source_string_with_known_coderange_during_parsing
+    expected = ([1] * 100) + [2.3] + ([1] * 100)
+    source = JSON.generate(expected)
+    source.ascii_only? # caches the coderange, which lets JRuby's String#tr! write in place
     expected.delete_at(100)
 
     fake_decimal_class = Class.new

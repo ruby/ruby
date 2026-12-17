@@ -9,16 +9,16 @@
 # concerns such as data-races and race-conditions are not possible. The other benefit is parallelism.
 #
 # To achieve this, object sharing is limited across ractors.
-# Unlike in threads, ractors can't access all the objects available in other ractors. For example, objects normally
-# available through variables in the outer scope are prohibited from being used across ractors.
+# Unlike in threads, ractors can't access all the objects available in other ractors. For example, unshareable
+# objects available through variables in the outer scope are prohibited from being used across ractors.
 #
-#     a = 1
+#     a = []
 #     r = Ractor.new {puts "I am in Ractor! a=#{a}"}
 #     # fails immediately with
-#     # Ractor::IsolationError (can not isolate a Proc because it accesses outer variables (a).)
+#     # Ractor::IsolationError (cannot make a shareable Proc because it can refer to an unshareable instance of Array from variable 'a')
 #
 # The object must be explicitly shared:
-#     a = 1
+#     a = []
 #     r = Ractor.new(a) { |a1| puts "I am in Ractor! a=#{a1}"}
 #
 # On CRuby (the default implementation), the Global Virtual Machine Lock (GVL) is held per ractor, so
@@ -199,7 +199,8 @@ class Ractor
   #
   # Creates a new \Ractor with args and a block.
   #
-  # The given block (Proc) is isolated (can't access any outer variables). +self+
+  # The given block (Proc) is isolated (can only read outer variables which are
+  # never reassigned and refer to shareable objects). +self+
   # inside the block will refer to the current \Ractor.
   #
   #    r = Ractor.new { puts "Hi, I am #{self.inspect}" }
@@ -229,10 +230,6 @@ class Ractor
   def self.new(*args, name: nil, &block)
     b = block # TODO: builtin bug
     raise ArgumentError, "must be called with a block" unless block
-    if __builtin_cexpr!("RBOOL(ruby_single_main_ractor)")
-      Kernel.warn("Ractor API is experimental and may change in future versions of Ruby.",
-                  uplevel: 0, category: :experimental)
-    end
     loc = caller_locations(1, 1).first
     loc = "#{loc.path}:#{loc.lineno}"
     __builtin_ractor_create(loc, name, args, b)
@@ -298,7 +295,12 @@ class Ractor
   #    # r0 done
   #
   # Closing one of the given ports raises Ractor::ClosedError, whether it was
-  # closed before the call or while it waits.
+  # closed before the call or while it waits, and even if another port has a
+  # message. Nothing is lost: those messages stay queued for the next call.
+  # A closed port which still has messages is receivable until it is drained.
+  #
+  # Ractor::ClosedError is a StopIteration, so <code>loop { Ractor.select(*ports) }</code>
+  # exits silently when any of the ports is closed.
   #
   # The following example is almost equivalent to <code>ractors.map(&:value)</code> except the thread
   # is unblocked when any of the ractors has terminated as opposed to waiting for their termination in
@@ -400,6 +402,23 @@ class Ractor
     "#<Ractor:##{id}#{name ? ' '+name : ''}#{loc ? " " + loc : ''} #{status}>"
   end
 
+  #
+  # call-seq:
+  #    ractor.alive? -> true or false
+  #
+  # Returns +true+ if the ractor has not yet terminated, +false+ once it has
+  # finished running (whether normally or by an unhandled exception).
+  #
+  #     r = Ractor.new { Ractor.receive }
+  #     r.alive? #=> true
+  #     r << :done
+  #     r.join
+  #     r.alive? #=> false
+  #
+  def alive?
+    __builtin_ractor_alive_p
+  end
+
   alias to_s inspect
 
   # Returns the name set in Ractor.new, or +nil+.
@@ -415,7 +434,7 @@ class Ractor
 
   #
   #  call-seq:
-  #     ractor.close -> true | false
+  #     ractor.close -> port
   #
   # Closes the default port. Closing a port is allowed only by the ractor which created the port.
   # Therefore, the receiver must be the current ractor.
@@ -611,16 +630,7 @@ class Ractor
   #     #=> raises the exception "foo (RuntimeError)"
   #
   def join
-    port = Port.new
-
-    self.monitor port
-    if port.receive[1] == :aborted
-      __builtin_ractor_value
-    end
-
-    self
-  ensure
-    port.close
+    __builtin_ractor_join
   end
 
   #
@@ -692,11 +702,12 @@ class Ractor
   # in the Proc will be replaced with the value passed via the `self:` keyword,
   # or +nil+ if not given.
   #
-  # In a shareable Proc, access to any outer variables is prohibited.
+  # A shareable Proc may only read outer variables which are never reassigned
+  # and refer to shareable objects.
   #
-  #     a = 42
+  #     a = []
   #     Ractor.shareable_proc{ p a }
-  #     #=> can not isolate a Proc because it accesses outer variables (a). (Ractor::IsolationError)
+  #     #=> cannot make a shareable Proc because it can refer to an unshareable instance of Array from variable 'a' (Ractor::IsolationError)
   #
   # The value of `self` in the Proc must be a shareable object.
   #
@@ -706,7 +717,7 @@ class Ractor
   def self.shareable_proc self: nil
     Primitive.attr! :use_block
 
-    Primitive.rb_builtin_shareable_proc(Primitive.local_self!)
+    Primitive.rb_builtin_shareable_proc(Primitive.arg!(:self))
   end
 
   #
@@ -718,7 +729,7 @@ class Ractor
   def self.shareable_lambda self: nil
     Primitive.attr! :use_block
 
-    Primitive.rb_builtin_shareable_lambda(Primitive.local_self!)
+    Primitive.rb_builtin_shareable_lambda(Primitive.arg!(:self))
   end
 
   # \Port objects transmit messages between Ractors.
@@ -882,7 +893,7 @@ class Ractor
     #    port.inspect -> string
     def inspect
       "#<Ractor::Port to:\##{
-        __builtin_cexpr! "ULL2NUM(rb_ractor_id(ractor_port_ptr_check(self)->r))"
+        __builtin_cexpr! "ULL2NUM(rb_ractor_id(RACTOR_PORT_PTR(self)->r))"
       } id:#{
         __builtin_cexpr! "SIZET2NUM(ractor_port_id(RACTOR_PORT_PTR(self)))"
       }>"

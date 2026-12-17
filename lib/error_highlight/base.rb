@@ -58,11 +58,13 @@ module ErrorHighlight
 
       Spotter.new(node, **opts).spot
 
-    when RubyVM::AbstractSyntaxTree::Node, prism::Node
-      Spotter.new(obj, **opts).spot
-
     else
-      raise TypeError, "Exception is expected"
+      if (defined?(RubyVM::AbstractSyntaxTree::Node) && RubyVM::AbstractSyntaxTree::Node === obj) || # CRuby only
+         prism::Node === obj
+        Spotter.new(obj, **opts).spot
+      else
+        raise TypeError, "Exception is expected"
+      end
     end
 
   rescue SyntaxError,
@@ -76,6 +78,9 @@ module ErrorHighlight
     if loc.respond_to?(:syntax_tree)
       return loc.syntax_tree
     end
+
+    # Without Thread::Backtrace::Location#syntax_tree, nodes can only be located through RubyVM, which is CRuby-only
+    return nil unless defined?(RubyVM::AbstractSyntaxTree)
 
     begin
       RubyVM::AbstractSyntaxTree.of(loc, keep_script_lines: true)
@@ -270,7 +275,7 @@ module ErrorHighlight
         return nil if @point_type != :name
         spot_lambda
 
-      when :ITER
+      when :ITER, :SCOPE
         return nil if @point_type != :name
         spot_iter
 
@@ -727,7 +732,7 @@ module ErrorHighlight
     #   define_method :foo do
     #                      ^^
     def spot_iter
-      _nd_fcall, nd_scope = @node.children
+      nd_scope = @node.type == :SCOPE ? @node : @node.children[1]
       fetch_line(nd_scope.first_lineno)
       if @snippet.match(/\G(?:do\b|\{)/, nd_scope.first_column)
         @beg_column = $~.begin(0)

@@ -18,6 +18,7 @@ module JSON
           if Hash === obj
             object = object_class.new
             obj.each { |k, v| object[k] = v }
+            object.freeze if obj.frozen?
             obj = object
           end
           on_load.nil? ? obj : on_load.call(obj)
@@ -29,6 +30,7 @@ module JSON
           if Array === obj
             array = array_class.new
             obj.each { |v| array << v }
+            array.freeze if obj.frozen?
             obj = array
           end
           on_load.nil? ? obj : on_load.call(obj)
@@ -171,13 +173,14 @@ module JSON
         when Integer
           "[#{segment}]"
         when String, Symbol
+          segment = segment.to_s
           if !segment.valid_encoding?
             segment = segment.b.gsub(/["\\]/n, { '"' => '\\"', '\\' => '\\\\' }).force_encoding(Encoding::UTF_8)
             %{["#{segment}"]}
           elsif segment.match?(/\A[a-zA-Z\$\_][a-zA-Z\$\_0-9]*\z/)
             ".#{segment}"
           else
-            segment = segment.to_s.gsub(/["\\]/, { '"' => '\\"', '\\' => '\\\\' })
+            segment = segment.gsub(/["\\]/, { '"' => '\\"', '\\' => '\\\\' })
             %{["#{segment}"]}
           end
         else
@@ -209,7 +212,15 @@ module JSON
       if @invalid_object.nil?
         super_message
       else
-        "#{super_message}\nInvalid object: #{@invalid_object.inspect}"
+        inspect = @invalid_object.inspect
+        unless Encoding.compatible?(super_message, inspect)
+          inspect = begin
+            inspect.encode(super_message.encoding, invalid: :replace, undef: :replace)
+          rescue EncodingError
+            inspect.b.inspect
+          end
+        end
+        "#{super_message}\nInvalid object: #{inspect}"
       end
     end
   end
@@ -757,10 +768,10 @@ module JSON
       end
     end
 
-    unless anIO.nil?
+    unless anIO.nil? || anIO.respond_to?(:write)
       if anIO.respond_to?(:to_io)
         anIO = anIO.to_io
-      elsif _deprecated_limit.nil? && !anIO.respond_to?(:write)
+      elsif _deprecated_limit.nil?
         anIO, _deprecated_limit = nil, anIO
       end
     end

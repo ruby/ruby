@@ -148,15 +148,18 @@ module Test
       end
 
       if defined?(RubyVM::InstructionSequence)
-        def syntax_check(code, fname, line)
+        COMPILE_METHODS = RubyVM::InstructionSequence.methods(false).
+                            grep(/\Acompile_(?!option|file)(\w+)\z/) {$1}
+        def syntax_check(code, fname, line, compile: nil)
           code = code.dup.force_encoding(Encoding::UTF_8)
-          RubyVM::InstructionSequence.compile(code, fname, fname, line)
+          RubyVM::InstructionSequence.__send__(compile || :compile, code, fname, fname, line)
           :ok
         ensure
           raise if SyntaxError === $!
         end
       else
-        def syntax_check(code, fname, line)
+        COMPILE_METHODS = []
+        def syntax_check(code, fname, line, compile: nil)
           code = code.b
           code.sub!(/\A(?:\xef\xbb\xbf)?(\s*\#.*$)*(\n)?/n) {
             "#$&#{"\n" if $1 && !$2}BEGIN{throw tag, :ok}\n"
@@ -166,7 +169,45 @@ module Test
         end
       end
 
-      def assert_no_memory_leak(args, prepare, code, message=nil, limit: 2.0, rss: false, **opt)
+      private def memory_growth_rate(points)
+        n_1 = (n = points.length) - 1
+        mean_x = n_1 / 2.0
+        mean_y = points.inject(:+).fdiv(n)
+        covariance = 0
+        points.each_with_index {|value, i| covariance += (i - mean_x) * (value - mean_y)}
+        variance = (n_1 * n * (2 * n - 1) / 6) - (n_1 * n * mean_x) + (n * mean_x**2)
+        covariance / variance
+      end
+
+      private def memory_growth_rates(points)
+        midpoint = (points.length - 1) / 2
+        [memory_growth_rate(points[0..midpoint]), memory_growth_rate(points[midpoint..-1])]
+      end
+
+      private def memory_growth_tail_rates(points)
+        window = [points.length / 4, 2].max
+        first = points[[points.length - window * 2, 0].max, window]
+        last = points[-window, window]
+        [memory_growth_rate(first), memory_growth_rate(last)]
+      end
+
+      private def memory_growth_settled_in_tail?(points, growth_rate_ratio)
+        early_rate, late_rate = memory_growth_tail_rates(points)
+        memory_growth_settled?(early_rate, late_rate, growth_rate_ratio)
+      end
+
+      private def memory_growth_settled?(early_rate, late_rate, growth_rate_ratio)
+        if early_rate <= 0
+          late_rate <= 0
+        else
+          late_rate <= early_rate * growth_rate_ratio
+        end
+      end
+
+      # growth_rate_ratio compares late and early memory growth rates. With a
+      # sample range, sampling stops when the late rate is at most this ratio
+      # of the early rate, after collecting the minimum number of samples.
+      def assert_no_memory_leak(args, prepare, code, message=nil, limit: 2.0, rss: false, samples: 1, growth_rate_ratio: 0.25, **opt)
         # TODO: consider choosing some appropriate limit for RJIT and stop skipping this once it does not randomly fail
         pend 'assert_no_memory_leak may consider RJIT memory usage as leak' if defined?(RubyVM::RJIT) && RubyVM::RJIT.enabled?
         # For previous versions which implemented MJIT
@@ -179,7 +220,28 @@ module Test
         raise Test::Unit::PendedError, "unsupported platform" unless defined?(Memory::Status)
 
         token_dump, token_re = new_test_token
+        start_re = /^#{token_re}START=(\{.*\})\n/
+        sample_re = /^#{token_re}SAMPLE=(\{.*\})\n/
+        final_re = /^#{token_re}FINAL=(\{.*\})\n/
         envs = args.shift if Array === args and Hash === args.first
+        case samples
+        when Integer
+          unless samples > 0
+            raise ArgumentError, "samples must be a positive integer or a bounded range"
+          end
+          min_samples = max_samples = samples
+          adaptive_samples = false
+        when Range
+          min_samples = samples.begin
+          max_samples = samples.end
+          max_samples -= 1 if samples.exclude_end? && Integer === max_samples
+          unless Integer === min_samples and Integer === max_samples and min_samples >= 2 and max_samples >= min_samples
+            raise ArgumentError, "samples range must have a minimum of 2 and a bounded positive maximum"
+          end
+          adaptive_samples = true
+        else
+          raise ArgumentError, "samples must be a positive integer or a bounded range"
+        end
         args = [
           "--disable=gems",
           "-r", File.expand_path("../memory_status", __FILE__),
@@ -192,23 +254,126 @@ module Test
           envs = newenvs if newenvs
         end
         args.unshift(envs) if envs
-        cmd = [
-          'END {STDERR.puts '"#{token_dump}"'"FINAL=#{Memory::Status.new}"}',
-          prepare,
-          'STDERR.puts('"#{token_dump}"'"START=#{$initial_status = Memory::Status.new}")',
-          '$initial_size = $initial_status.size',
-          code,
-          'GC.start',
-        ].join("\n")
-        _, err, status = EnvUtil.invoke_ruby(args, cmd, true, true, **opt)
-        before = err.sub!(/^#{token_re}START=(\{.*\})\n/, '') && Memory::Status.parse($1)
-        after = err.sub!(/^#{token_re}FINAL=(\{.*\})\n/, '') && Memory::Status.parse($1)
+        unless (0..1).cover?(growth_rate_ratio)
+          raise ArgumentError, "growth_rate_ratio must be between 0 and 1"
+        end
+
+        cmd = <<~RUBY
+          STDERR.sync = true
+          #{<<~ADAPTIVE if adaptive_samples}
+            memory_leak_control = STDIN.dup
+            STDIN.reopen(File::NULL, "r")
+          ADAPTIVE
+          END {STDERR.puts #{token_dump}"FINAL=\#{Memory::Status.new}"}
+          #{prepare}
+          STDERR.puts(#{token_dump}"START=\#{$initial_status = Memory::Status.new}")
+          $initial_size = $initial_status.size
+          #{max_samples}.times do
+            begin
+          #{code.gsub(/^/, '    ')}
+            ensure
+              GC.start
+              STDERR.puts(#{token_dump}"SAMPLE=\#{Memory::Status.new}")
+              #{<<~ADAPTIVE if adaptive_samples}
+                break unless memory_leak_control.gets == "continue\\n"
+              ADAPTIVE
+            end
+          end
+          __END__
+        RUBY
+        sample_statuses = []
+        before = after = nil
+        if adaptive_samples
+          stdout, err, status = EnvUtil.invoke_ruby(args, "", true, true, **opt) do |in_p, out_p, err_p, pid|
+            out_reader = Thread.new {out_p.read}
+            in_p.write(cmd)
+            in_p.flush
+            err = +""
+            timeout = EnvUtil.apply_timeout_scale(opt.fetch(:timeout, 10))
+            timed_out = nil
+            begin
+              Timeout.timeout(timeout) do
+                while line = err_p.gets
+                  case line
+                  when start_re
+                    before = Memory::Status.parse($1)
+                  when sample_re
+                    sample_statuses << Memory::Status.parse($1)
+                    count = sample_statuses.length
+                    settled = false
+                    if count >= min_samples && count < max_samples
+                      metrics = [:size, (rss && :rss)] & sample_statuses.last.members
+                      settled = metrics.all? do |n|
+                        values = [before[n], *sample_statuses.map {|sample| sample[n]}]
+                        next true unless values.all? {|value| value && value > 0}
+
+                        memory_growth_settled_in_tail?(values, growth_rate_ratio)
+                      end
+                    end
+                    if settled || count == max_samples
+                      in_p.close
+                    else
+                      in_p.write("continue\n")
+                      in_p.flush
+                    end
+                  when final_re
+                    after = Memory::Status.parse($1)
+                  else
+                    err << line
+                  end
+                end
+                in_p.close
+                status = Process.wait2(pid)[1]
+              end
+            rescue Timeout::Error
+              timed_out = Time.now
+              in_p.close
+              status = begin
+                EnvUtil.terminate(pid, opt.fetch(:signal, :TERM), opt[:pgroup], opt.fetch(:reprieve, 1))
+              rescue Errno::ESRCH, Errno::ECHILD
+                warn "child not found: #{pid}: #$!"
+              end
+            end
+            stdout = out_reader.value
+            if timed_out
+              message = "execution of assert_no_memory_leak expired timeout (#{timeout} sec)"
+              message = EnvUtil.failure_description(status, timed_out, message, [stdout, err].join("\n")) if status
+              raise opt.fetch(:timeout_error, Timeout::Error), message
+            end
+            [stdout, err, status]
+          end
+        else
+          stdout, err, status = EnvUtil.invoke_ruby(args, cmd, true, true, **opt)
+          before = err.sub!(start_re, '') && Memory::Status.parse($1)
+          err.gsub!(sample_re) {sample_statuses << Memory::Status.parse($1); ''}
+          after = err.sub!(final_re, '') && Memory::Status.parse($1)
+        end
         assert(status.success?, FailDesc[status, message, err])
+        assert_operator(sample_statuses.length, :>=, min_samples, "could not collect the minimum memory samples")
+        assert_operator(sample_statuses.length, :<=, max_samples, "collected more than the maximum memory samples")
+        assert_equal(samples, sample_statuses.length, "could not collect all memory samples") unless adaptive_samples
         ([:size, (rss && :rss)] & after.members).each do |n|
-          b = before[n]
-          a = after[n]
-          next unless a > 0 and b > 0
-          assert_operator(a.fdiv(b), :<, limit, message(message) {"#{n}: #{b} => #{a}"})
+          if max_samples == 1
+            b = before[n]
+            a = after[n]
+            next unless a > 0 and b > 0
+            assert_operator(a.fdiv(b), :<, limit, message(message) {"#{n}: #{b} => #{a}"})
+          else
+            values = [before[n], *sample_statuses.map {|sample| sample[n]}]
+            next unless values.all? {|value| value && value > 0}
+
+            if adaptive_samples
+              early_rate, late_rate = memory_growth_tail_rates(values)
+              settled = memory_growth_settled?(early_rate, late_rate, growth_rate_ratio)
+            else
+              early_rate, late_rate = memory_growth_rates(values)
+              settled = memory_growth_settled?(early_rate, late_rate, growth_rate_ratio)
+            end
+            assert(settled, message(message) {
+              "#{n} growth did not settle: #{values.inspect} " \
+                "(early rate: #{early_rate}, late rate: #{late_rate})"
+            })
+          end
         end
       rescue LoadError
         pend
@@ -250,7 +415,7 @@ module Test
         end
       end
 
-      def prepare_syntax_check(code, fname = nil, mesg = nil, verbose: nil)
+      def prepare_syntax_check(code, fname = nil, mesg = nil, verbose: nil, parser: nil)
         fname ||= caller_locations(2, 1)[0]
         mesg ||= fname.to_s
         verbose, $VERBOSE = $VERBOSE, verbose
@@ -262,24 +427,58 @@ module Test
         else
           line = 1
         end
-        yield(code, fname, line, message(mesg) {
-                if code.end_with?("\n")
-                  "```\n#{code}```\n"
-                else
-                  "```\n#{code}\n```\n""no-newline"
-                end
-              })
+        mesg = message(mesg) {
+          if code.end_with?("\n")
+            "```\n#{code}```\n"
+          else
+            "```\n#{code}\n```\n""no-newline"
+          end
+        }
+        if parser == :*
+          all = AllFailures.new(*COMPILE_METHODS.map {|p| "compile_#{p}"})
+        elsif parser
+          all = AllFailures.new(*(Array(parser).map(&:to_s) & COMPILE_METHODS).map {|p| "compile_#{p}"})
+        else
+          all = AllFailures.new(:compile)
+        end
+        yield(code, fname, line, mesg, all)
       ensure
         $VERBOSE = verbose
+        assert(all.pass?, message(mesg) {all.message.chomp(".")})
       end
 
       def assert_valid_syntax(code, *args, **opt)
-        prepare_syntax_check(code, *args, **opt) do |src, fname, line, mesg|
+        prepare_syntax_check(code, *args, **opt) do |src, fname, line, mesg, all|
           yield if defined?(yield)
-          assert_nothing_raised(SyntaxError, mesg) do
-            assert_equal(:ok, syntax_check(src, fname, line), mesg)
+          all.run do |compile|
+            assert_nothing_raised(SyntaxError, mesg) do
+              assert_equal(:ok, syntax_check(src, fname, line, compile: compile), mesg)
+            end
           end
         end
+      end
+
+      def assert_syntax_error(code, error, *args, **opt)
+        exc = nil
+        prepare_syntax_check(code, *args, **opt) do |src, fname, line, mesg, all|
+          yield if defined?(yield)
+          all.run do |compile|
+            e = assert_raise(SyntaxError, mesg) do
+              syntax_check(src, fname, line, compile: compile)
+            end
+
+            # Prism adds ANSI escape sequences to syntax error messages to
+            # colorize and format them. We strip them out here to make them easier
+            # to match against in tests.
+            message = e.message
+            message = message.b unless message.valid_encoding?
+            message.gsub!(/\e\[.*?m/, "")
+
+            assert_match(error, message, mesg)
+            exc = e if e
+          end
+        end
+        exc
       end
 
       def assert_normal_exit(testsrc, message = '', child_env: nil, **opt)
@@ -612,7 +811,7 @@ eom
         rescue Test::Unit::PendedError => e
           raise e unless exp.include? Test::Unit::PendedError
         rescue *exp => e
-          pass
+          assert(true)
         rescue Exception => e
           flunk(message(msg) {"#{mu_pp(exp)} family exception expected, not #{mu_pp(e)}"})
         ensure
@@ -796,9 +995,10 @@ eom
       class AllFailures
         attr_reader :failures
 
-        def initialize
+        def initialize(*keys)
           @count = 0
           @failures = {}
+          @keys = keys
         end
 
         def for(key)
@@ -817,6 +1017,10 @@ eom
               @failures[key] = [@count, e]
             end
           end
+        end
+
+        def run(&b)
+          foreach(*@keys, &b)
         end
 
         def message

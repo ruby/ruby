@@ -3,6 +3,11 @@ require 'test/unit'
 require 'tempfile'
 
 class TestException < Test::Unit::TestCase
+  def test_abstract_method_error
+    assert_equal(ScriptError, AbstractMethodError.superclass)
+    assert_kind_of(AbstractMethodError, AbstractMethodError.new)
+  end
+
   def test_exception_rescued
     begin
       raise "this must be handled"
@@ -685,6 +690,25 @@ end.join
     end
   end
 
+  def test_rescue_splat_short_circuit
+    result = begin
+      raise TypeError
+    rescue TypeError, *[a: raise("late")]
+      :rescued
+    end
+    assert_equal(:rescued, result)
+  end
+
+  def test_rescue_splat_evaluates_the_whole_array
+    classes = []
+    log = []
+    begin
+      raise TypeError
+    rescue *classes, *[TypeError, log << :inner], log << :outer
+    end
+    assert_equal([:inner], log)
+  end
+
   def m
     m(&->{return 0})
     42
@@ -710,6 +734,19 @@ end.join
       40.times do |k|
         eval((0...k).map { "v#{_1}=0;" }.join + "begin; pr.call; rescue SystemStackError => e; e.backtrace; end")
       end
+    end;
+  end
+
+  def test_stackoverflow_by_funcall
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      a, b = [], []
+      100_000.times { a, b = [a], [b] }
+      th = Thread.new do
+        Thread.current.report_on_exception = false
+        a == b
+      end
+      assert_raise(SystemStackError) { th.join }
     end;
   end
 
@@ -959,6 +996,37 @@ end.join
       y.join
     end
     assert_equal("caller's cause", e.cause.message)
+  end
+
+  # Thread#raise and Fiber#raise take their implicit cause from errinfo, which
+  # holds throw data while a non-local exit is in flight.  The exception queued
+  # here is delivered when Thread.handle_interrupt returns, and leaving the
+  # block with `break` makes that happen while the break is still unwinding.
+  # The VM calls #exception on the queued object at that point.
+  def assert_cause_not_throw_data(raiser)
+    assert_separately([], "#{<<~"begin;"}\n#{<<~"end;"}")
+    begin;
+      e = nil
+      begin
+        Thread.handle_interrupt(Object => :never) do
+          queued = StandardError.new("queued")
+          Thread.current.raise(queued)
+          queued.define_singleton_method(:exception) {|*| #{raiser}.raise("in flight")}
+          break
+        end
+      rescue => e
+      end
+      assert_equal("in flight", e.message)
+      assert_nil(e.cause)
+    end;
+  end
+
+  def test_cause_thread_raise_not_throw_data
+    assert_cause_not_throw_data("Thread.current")
+  end
+
+  def test_cause_fiber_raise_not_throw_data
+    assert_cause_not_throw_data("Fiber.current")
   end
 
   def test_unknown_option

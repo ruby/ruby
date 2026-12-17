@@ -78,6 +78,18 @@ module TestStruct
     assert_equal(1, o.a)
   end
 
+  def test_dup_and_clone_of_class
+    klass = @Struct.new(:a, :b, keyword_init: true)
+    [klass.dup, klass.clone, Class.new(klass).dup].each do |copy|
+      assert_equal([:a, :b], copy.members)
+      assert_predicate(copy, :keyword_init?)
+      o = copy.new(a: 1, b: 2)
+      assert_equal(1, o[:a])
+      assert_equal(2, o.b)
+      assert_equal({a: 1, b: 2}, o.to_h)
+    end
+  end
+
   def test_attrset_id
     assert_raise(ArgumentError) { Struct.new(:x=) }
   end
@@ -271,6 +283,19 @@ module TestStruct
     o = klass.new(1, 2, 3, 4, 5, 6)
     assert_equal([2, 4, 6], o.values_at(1, 3, 5))
     assert_equal([2, 3, 4, 3, 4, 5], o.values_at(1..3, 2...5))
+  end
+
+  def test_values_at_range_with_len_max_end
+    max = 2 ** (RbConfig::SIZEOF['rb_len_t'] * 8 - 1) - 1
+    o = @Struct.new(:a, :b).new(1, 2)
+
+    assert_raise(IndexError) { o.values_at(0..max) }
+    # The length of the result must not overflow when the range is not
+    # the first argument.
+    assert_raise(IndexError) { o.values_at(0, 0..max) }
+    assert_raise(IndexError) { o.values_at(0, 0...max) }
+    # Same with a result that is not embedded.
+    assert_raise(IndexError) { o.values_at(*([0] * 1000), 0..max) }
   end
 
   def test_select
@@ -548,15 +573,13 @@ module TestStruct
     omit 'skip on riscv64-linux CI machine. See https://github.com/ruby/ruby/pull/13422' if ENV['RUBY_DEBUG'] == 'ci' && /riscv64-linux/ =~ RUBY_DESCRIPTION
 
     # [Bug #20311]
-    assert_no_memory_leak([], <<~PREP, <<~CODE, rss: true, limit: 2.2)
+    assert_no_memory_leak([], <<~PREP, <<~CODE, rss: true, limit: 2.2, samples: 2..50)
       code = proc do
         Struct.new("A")
         Struct.send(:remove_const, :A)
       end
-
-      10_000.times(&code)
     PREP
-      50_000.times(&code)
+      1_000.times(&code)
     CODE
   end
 
@@ -566,12 +589,37 @@ module TestStruct
     assert_equal([:a], test.members)
   end
 
+  def test_singleton_class
+    sc = @Struct.new(:a, keyword_init: true).new(a: 0).singleton_class
+    assert_equal([:a], sc.members)
+    assert_equal(true, sc.keyword_init?)
+    assert_raise(TypeError) { sc.new(a: 0) }
+  end
+
   class TopStruct < Test::Unit::TestCase
     include TestStruct
 
     def initialize(*)
       super
       @Struct = Struct
+    end
+
+    # A subclass shares its superclass's struct info, here across Ractors.
+    def test_subclass_in_ractor
+      assert_ractor(<<~'RUBY', timeout: 60)
+        S = Struct.new(:a, :b, keyword_init: true)
+        D = Data.define(:x)
+        Big = Struct.new(*(1..20).map { :"m#{_1}" })
+        r = Ractor.new do
+          [
+            Class.new(S).new(a: 1, b: 2).to_h,
+            Class.new(D).new(x: 1).x,
+            Class.new(Big).new(*1..20).m20,
+            Class.new(Range).new(0, 1).minmax,
+          ]
+        end
+        assert_equal([{a: 1, b: 2}, 1, 20, [0, 1]], r.value)
+      RUBY
     end
   end
 

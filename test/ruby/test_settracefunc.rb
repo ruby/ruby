@@ -163,6 +163,26 @@ class TestSetTraceFunc < Test::Unit::TestCase
     assert_equal([], events)
   end
 
+  def test_tracepoint_class_end_singleton_class
+    events = []
+    name = "#{self.class}\##{__method__}"
+    tp = TracePoint.new(:class, :end) { |t|
+      events << [t.event, t.lineno, t.self] if t.path == name
+    }
+    obj = Object.new
+    tp.enable do
+      eval <<-EOF.gsub(/^.*?: /, ""), binding, name, 1
+       1: class << obj
+       2:   def foo; end
+       3: end
+      EOF
+    end
+    assert_equal([
+      [:class, 1, obj.singleton_class],
+      [:end, 3, obj.singleton_class],
+    ], events)
+  end
+
   def test_class
     events = []
     name = "#{self.class}\##{__method__}"
@@ -386,6 +406,19 @@ class TestSetTraceFunc < Test::Unit::TestCase
   def test_raise_in_trace
     set_trace_func proc {raise rescue nil}
     assert_equal(42, (raise rescue 42), '[ruby-core:24118]')
+  end
+
+  def test_raise_from_raise_hook_keeps_interrupts
+    tp = TracePoint.new(:raise) {|t| raise "inner" if t.raised_exception.message == "outer" }
+    assert_raise_with_message(RuntimeError, "inner") do
+      tp.enable { raise "outer" }
+    end
+
+    th = Thread.current
+    assert_raise_with_message(RuntimeError, "interrupt") do
+      Thread.new { Thread.pass until th.stop?; th.raise "interrupt" }
+      sleep 10
+    end
   end
 
   def test_thread_trace
@@ -652,12 +685,7 @@ class TestSetTraceFunc < Test::Unit::TestCase
 
   # Bug #18264
   def test_tracepoint_memory_leak
-    assert_no_memory_leak([], <<-PREP, <<-CODE, rss: true)
-code = proc { TracePoint.new(:line) { } }
-1_000.times(&code)
-PREP
-1_000_000.times(&code)
-CODE
+    assert_no_memory_leak([], "", "10_000.times {TracePoint.new(:line) { }}", rss: true, samples: 2..100)
   end
 
   def test_tracepoint_bmethod_memory_leak
@@ -669,6 +697,42 @@ CODE
     begin;
       1_000_000.times do
         tp.enable(target: bmethod) {}
+      end
+    end;
+  end
+
+  def test_tracepoint_disable_target_in_global_hook_memory_leak
+    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true)
+      def foo
+        1
+      end
+      target = method(:foo)
+      targeted = TracePoint.new(:line) {}
+      global = TracePoint.new(:line) { |tp| targeted.disable if tp.method_id == :foo }
+      global.enable
+    begin;
+      1_000_000.times do
+        targeted.enable(target: target)
+        foo # the global hook disables the targeted TracePoint on its own line event
+      end
+    end;
+  end
+
+  def test_tracepoint_throw_in_global_hook_with_target_memory_leak
+    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true)
+      def foo
+        1
+      end
+      target = method(:foo)
+      targeted = TracePoint.new(:line) {}
+      global = TracePoint.new(:line) { |tp| throw :tp if tp.method_id == :foo }
+    begin;
+      1_000_000.times do
+        targeted.enable(target: target)
+        global.enable
+        catch(:tp) { foo } # the global hook exits non-locally on the targeted line event
+        global.disable
+        targeted.disable
       end
     end;
   end
@@ -1296,7 +1360,7 @@ CODE
       end
     }
     assert_normal_exit src % %q{obj.zip({}) {}}, bug7774
-    if respond_to?(:callcc)
+    if respond_to?(:callcc, true)
       assert_normal_exit src % %q{
         require 'continuation'
         begin

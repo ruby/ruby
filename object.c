@@ -90,6 +90,12 @@ static ID id_instance_variables_to_inspect;
 /*! \endcond */
 
 
+/**
+ * Hide `obj` from `ObjectSpace`.
+ *
+ * \param[in] The `obj` to hide
+ * \return The now-hidden object
+ **/
 VALUE
 rb_obj_hide(VALUE obj)
 {
@@ -136,31 +142,21 @@ rb_obj_setup(VALUE obj, VALUE klass, VALUE type)
     /* The default implementation of #=== is
      * to call #== with the rb_equal() optimization. */
 
+#undef rb_equal
 VALUE
 rb_equal(VALUE obj1, VALUE obj2)
 {
-    VALUE result;
-
-    if (obj1 == obj2) return Qtrue;
-    result = rb_equal_opt(obj1, obj2);
-    if (UNDEF_P(result)) {
-        result = rb_funcall(obj1, id_eq, 1, obj2);
-    }
-    return RBOOL(RTEST(result));
+    return rb_equal_inline(obj1, obj2);
 }
+#define rb_equal rb_equal_inline
 
+#undef rb_eql
 int
 rb_eql(VALUE obj1, VALUE obj2)
 {
-    VALUE result;
-
-    if (obj1 == obj2) return TRUE;
-    result = rb_eql_opt(obj1, obj2);
-    if (UNDEF_P(result)) {
-        result = rb_funcall(obj1, id_eql, 1, obj2);
-    }
-    return RTEST(result);
+    return rb_eql_inline(obj1, obj2);
 }
+#define rb_eql rb_eql_inline
 
 /**
  *  call-seq:
@@ -229,6 +225,12 @@ VALUE
 rb_obj_not(VALUE obj)
 {
     return RBOOL(!RTEST(obj));
+}
+
+VALUE
+rb_builtin_bool_negate(rb_execution_context_t *ec, VALUE self, VALUE value)
+{
+    return rb_obj_not(value);
 }
 
 /**
@@ -341,7 +343,7 @@ rb_obj_copy_ivar(VALUE dest, VALUE obj)
 
     shape_id_t dest_shape_id = rb_shape_rebuild(initial_shape_id, src_shape_id);
     if (UNLIKELY(rb_shape_complex_p(dest_shape_id))) {
-        rb_obj_replace_fields(dest, rb_obj_complex_fields_build(obj));
+        rb_obj_replace_fields(dest, rb_obj_complex_fields_build(dest, obj));
         return;
     }
 
@@ -1791,7 +1793,7 @@ rb_obj_cmp(VALUE obj1, VALUE obj2)
  *       end
  *     end
  *     Mod.class              #=> Module
- *     Mod.constants          #=> [:CONST, :PI, :E]
+ *     Mod.constants          #=> [:CONST, :DomainError, :PI, :E]
  *     Mod.instance_methods   #=> [:meth]
  *
  */
@@ -2125,7 +2127,7 @@ static VALUE rb_mod_initialize_exec(VALUE module);
  *  The block may define methods and constants for the module:
  *
  *    MyModule = Module.new do |m|
- *      MY_CONSTANT = "#{MyModule} constant value"
+ *      m.const_set(:MY_CONSTANT, "constant value")
  *      def self.method1 = "#{MyModule} first method (singleton)"
  *      def method2 =      "#{MyModule} Second method (instance)"
  *    end
@@ -2139,7 +2141,7 @@ static VALUE rb_mod_initialize_exec(VALUE module);
  *    foo = Foo.new
  *    foo.method2      # => "MyModule Second method (instance)"
  *    foo.speak
- *    # => "MyModule constant value"
+ *    # => "constant value"
  *
  */
 
@@ -2219,7 +2221,7 @@ rb_class_s_new(int argc, VALUE *argv, VALUE self)
         rb_check_inheritable(super);
         RUBY_ASSERT(RCLASS_INITIALIZED_P(super));
     }
-    klass = rb_class_s_alloc(self);
+    klass = rb_class_alloc_with_struct_inline_field_of(super);
     rb_class_set_super(klass, super);
     RCLASS_SET_MAX_IV_COUNT(klass, RCLASS_MAX_IV_COUNT(super));
     RCLASS_SET_ALLOCATOR(klass, RCLASS_ALLOCATOR(super));
@@ -2235,7 +2237,7 @@ rb_class_s_new(int argc, VALUE *argv, VALUE self)
 static VALUE
 rb_class_dup(VALUE self)
 {
-    VALUE dup = rb_class_s_alloc(rb_obj_class(self));
+    VALUE dup = rb_class_alloc_with_struct_inline_field_of(self);
     return rb_obj_dup_setup(self, dup);
 }
 
@@ -2244,7 +2246,7 @@ static VALUE
 rb_class_clone(int argc, VALUE *argv, VALUE self)
 {
     VALUE kwfreeze = rb_get_freeze_opt(argc, argv);
-    VALUE clone = rb_class_s_alloc(rb_obj_class(self));
+    VALUE clone = rb_class_alloc_with_struct_inline_field_of(self);
     return rb_obj_clone_setup(self, clone, kwfreeze);
 }
 
@@ -2605,7 +2607,7 @@ rb_mod_attr_accessor(int argc, VALUE *argv, VALUE klass)
  *  The value of the constant is returned if a definition is found,
  *  otherwise a +NameError+ is raised.
  *
- *     Math.const_get(:PI)   #=> 3.14159265358979
+ *     Math.const_get(:PI)   #=> 3.141592653589793
  *
  *  This method will recursively look up constant names if a namespaced
  *  class name is provided.  For example:
@@ -2745,8 +2747,8 @@ rb_mod_const_get(int argc, VALUE *argv, VALUE mod)
  *  Creates a new constant if no constant with the given name previously
  *  existed.
  *
- *     Math.const_set("HIGH_SCHOOL_PI", 22.0/7.0)   #=> 3.14285714285714
- *     Math::HIGH_SCHOOL_PI - Math::PI              #=> 0.00126448926734968
+ *     Math.const_set("HIGH_SCHOOL_PI", 22.0/7.0)   #=> 3.142857142857143
+ *     Math::HIGH_SCHOOL_PI - Math::PI              #=> 0.0012644892673496777
  *
  *  If +sym+ or +str+ is not a valid constant name a +NameError+ will be
  *  raised with a warning "wrong constant name".
@@ -4638,6 +4640,7 @@ InitVM_Object(void)
     rb_define_method(rb_cNilClass, "|", false_or, 1);
     rb_define_method(rb_cNilClass, "^", false_xor, 1);
     rb_define_method(rb_cNilClass, "===", case_equal, 1);
+    rb_define_method(rb_cNilClass, "==", rb_obj_equal, 1);
 
     rb_define_method(rb_cNilClass, "nil?", rb_true, 0);
     rb_undef_alloc_func(rb_cNilClass);
@@ -4723,6 +4726,7 @@ InitVM_Object(void)
     rb_define_method(rb_cTrueClass, "|", true_or, 1);
     rb_define_method(rb_cTrueClass, "^", true_xor, 1);
     rb_define_method(rb_cTrueClass, "===", case_equal, 1);
+    rb_define_method(rb_cTrueClass, "==", rb_obj_equal, 1);
     rb_undef_alloc_func(rb_cTrueClass);
     rb_undef_method(CLASS_OF(rb_cTrueClass), "new");
 
@@ -4735,12 +4739,14 @@ InitVM_Object(void)
     rb_define_method(rb_cFalseClass, "|", false_or, 1);
     rb_define_method(rb_cFalseClass, "^", false_xor, 1);
     rb_define_method(rb_cFalseClass, "===", case_equal, 1);
+    rb_define_method(rb_cFalseClass, "==", rb_obj_equal, 1);
     rb_undef_alloc_func(rb_cFalseClass);
     rb_undef_method(CLASS_OF(rb_cFalseClass), "new");
 }
 
 #include "kernel.rbinc"
 #include "nilclass.rbinc"
+#include "basic_object.rbinc"
 
 void
 Init_Object(void)

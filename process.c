@@ -601,6 +601,17 @@ rb_process_status_allocate(VALUE klass)
     return TypedData_Make_Struct(klass, struct rb_process_status, &rb_process_status_type, data);
 }
 
+/* :nodoc: */
+static VALUE
+process_status_init_copy(VALUE copy, VALUE orig)
+{
+    if (!OBJ_INIT_COPY(copy, orig)) return copy;
+    const struct rb_process_status *const src = rb_check_typeddata(orig, &rb_process_status_type);
+    struct rb_process_status *const dst = rb_check_typeddata(copy, &rb_process_status_type);
+    *dst = *src;
+    return copy;
+}
+
 VALUE
 rb_last_status_get(void)
 {
@@ -1587,6 +1598,17 @@ after_fork_ruby(rb_pid_t pid)
         after_exec();
     }
 }
+
+static void
+release_fork_lock_after_fork(rb_pid_t pid)
+{
+    if (pid == 0) {
+        rb_thread_reset_fork_lock();
+    }
+    else {
+        rb_thread_release_fork_lock();
+    }
+}
 #endif
 
 #if defined(HAVE_WORKING_FORK)
@@ -1727,20 +1749,29 @@ static const rb_data_type_t exec_arg_data_type = {
 #ifdef _WIN32
 # define DEFAULT_PROCESS_ENCODING rb_utf8_encoding()
 #endif
+#define EXPORT_STR(str) export_str(str)
+#define EXPORT_DUP(str) export_dup(str)
+
+WARN_UNUSED_RESULT(static VALUE)
+export_str(VALUE str)
+{
+    StringValue(str);
+    mustnot_wchar(str);
 #ifdef DEFAULT_PROCESS_ENCODING
-# define EXPORT_STR(str) rb_str_export_to_enc((str), DEFAULT_PROCESS_ENCODING)
-# define EXPORT_DUP(str) export_dup(str)
-static VALUE
+    str = rb_str_export_to_enc(str, DEFAULT_PROCESS_ENCODING);
+    mustnot_broken(str);
+#endif
+    rb_str_null_check(str);
+    return str;
+}
+
+WARN_UNUSED_RESULT(static VALUE)
 export_dup(VALUE str)
 {
     VALUE newstr = EXPORT_STR(str);
     if (newstr == str) newstr = rb_str_dup(str);
     return newstr;
 }
-#else
-# define EXPORT_STR(str) (str)
-# define EXPORT_DUP(str) rb_str_dup(str)
-#endif
 
 #if !defined(HAVE_WORKING_FORK) && defined(HAVE_SPAWNV)
 # define USE_SPAWNV 1
@@ -1971,6 +2002,8 @@ rb_execarg_addopt_rlimit(struct rb_execarg *eargp, int rtype, VALUE val)
     else {
         softlim = hardlim = rb_to_int(val);
     }
+    (void)NUM2RLIM(softlim);
+    (void)NUM2RLIM(hardlim);
     tmp = hide_obj(rb_ary_new3(3, INT2NUM(rtype), softlim, hardlim));
     rb_ary_push(ary, tmp);
 }
@@ -2268,16 +2301,11 @@ check_exec_env_i(st_data_t st_key, st_data_t st_val, st_data_t arg)
     VALUE val = (VALUE)st_val;
     VALUE env = ((VALUE *)arg)[0];
     VALUE *path = &((VALUE *)arg)[1];
-    char *k;
 
-    k = StringValueCStr(key);
+    const char *k = RSTRING_PTR(key = EXPORT_STR(key));
     if (strchr(k, '='))
         rb_raise(rb_eArgError, "environment name contains a equal : %"PRIsVALUE, key);
 
-    if (!NIL_P(val))
-        StringValueCStr(val);
-
-    key = EXPORT_STR(key);
     if (!NIL_P(val)) val = EXPORT_STR(val);
 
     if (ENVMATCH(k, PATH_ENV)) {
@@ -2317,14 +2345,10 @@ rb_check_argv(int argc, VALUE *argv)
         }
         prog = RARRAY_AREF(tmp, 0);
         argv[0] = RARRAY_AREF(tmp, 1);
-        StringValue(prog);
-        StringValueCStr(prog);
-        prog = rb_str_new_frozen(prog);
+        prog = rb_str_new_frozen(EXPORT_STR(prog));
     }
     for (i = 0; i < argc; i++) {
-        StringValue(argv[i]);
-        argv[i] = rb_str_new_frozen(argv[i]);
-        StringValueCStr(argv[i]);
+        argv[i] = rb_str_new_frozen(EXPORT_STR(argv[i]));
     }
     return prog;
 }
@@ -2554,11 +2578,7 @@ rb_exec_fillarg(VALUE prog, int argc, VALUE *argv, VALUE env, VALUE opthash, VAL
         hide_obj(argv_buf);
         for (i = 0; i < argc; i++) {
             VALUE arg = argv[i];
-            const char *s = StringValueCStr(arg);
-#ifdef DEFAULT_PROCESS_ENCODING
-            arg = EXPORT_STR(arg);
-            s = RSTRING_PTR(arg);
-#endif
+            const char *s = RSTRING_PTR(arg); /* exported */
             rb_str_buf_cat(argv_buf, s, RSTRING_LEN(arg));
             append_terminator(argv_buf);
         }
@@ -2637,9 +2657,9 @@ fill_envp_buf_i(st_data_t st_key, st_data_t st_val, st_data_t arg)
     VALUE val = (VALUE)st_val;
     VALUE envp_buf = (VALUE)arg;
 
-    rb_str_buf_cat2(envp_buf, StringValueCStr(key));
+    rb_str_buf_cat2(envp_buf, RSTRING_PTR(key)); /* exported */
     rb_str_buf_cat2(envp_buf, "=");
-    rb_str_buf_cat2(envp_buf, StringValueCStr(val));
+    rb_str_buf_cat2(envp_buf, RSTRING_PTR(val)); /* exported */
     append_terminator(envp_buf);
 
     return ST_CONTINUE;
@@ -2743,13 +2763,13 @@ rb_execarg_parent_start1(VALUE execarg_obj)
             rb_len_t i;
             for (i = 0; i < RARRAY_LEN(envopts); i++) {
                 VALUE pair = RARRAY_AREF(envopts, i);
-                VALUE key = RARRAY_AREF(pair, 0);
+                VALUE key = EXPORT_STR(RARRAY_AREF(pair, 0));
                 VALUE val = RARRAY_AREF(pair, 1);
                 if (NIL_P(val)) {
                     rb_hash_delete(envtbl, key);
                 }
                 else {
-                    rb_hash_aset(envtbl, key, val);
+                    rb_hash_aset(envtbl, key, EXPORT_STR(val));
                 }
             }
         }
@@ -3428,10 +3448,8 @@ rb_execarg_run_options(const struct rb_execarg *eargp, struct rb_execarg *sargp,
             VALUE pair = RARRAY_AREF(obj, i);
             VALUE key = RARRAY_AREF(pair, 0);
             VALUE val = RARRAY_AREF(pair, 1);
-            if (NIL_P(val))
-                ruby_setenv(StringValueCStr(key), 0);
-            else
-                ruby_setenv(StringValueCStr(key), StringValueCStr(val));
+            const char *name = RSTRING_PTR(key);
+            ruby_setenv(name, NIL_P(val) ? 0 : RSTRING_PTR(val));
         }
     }
 #endif
@@ -3443,6 +3461,13 @@ rb_execarg_run_options(const struct rb_execarg *eargp, struct rb_execarg *sargp,
             sargp->umask_given = 1;
             sargp->umask_mask = oldmask;
         }
+    }
+
+    if (sargp && (eargp->fd_dup2 != Qfalse || eargp->fd_dup2_child != Qfalse)) {
+        rb_len_t n = 0;
+        if (eargp->fd_dup2 != Qfalse) n += RARRAY_LEN(eargp->fd_dup2);
+        if (eargp->fd_dup2_child != Qfalse) n += RARRAY_LEN(eargp->fd_dup2_child);
+        rb_execarg_allocate_dup2_tmpbuf(sargp, n);
     }
 
     obj = eargp->fd_dup2;
@@ -3501,12 +3526,6 @@ rb_execarg_run_options(const struct rb_execarg *eargp, struct rb_execarg *sargp,
     }
 #endif
 
-    if (sargp) {
-        VALUE ary = sargp->fd_dup2;
-        if (ary != Qfalse) {
-            rb_execarg_allocate_dup2_tmpbuf(sargp, RARRAY_LEN(ary));
-        }
-    }
     {
         int preserve = errno;
         stdfd_clear_nonblock();
@@ -3515,6 +3534,11 @@ rb_execarg_run_options(const struct rb_execarg *eargp, struct rb_execarg *sargp,
 
     return 0;
 }
+#if !defined(HAVE_WORKING_FORK)
+# define execarg_restore(sargp) rb_execarg_run_options((sargp), NULL, errmsg, errmsg_buflen)
+#else
+# define execarg_restore(sargp) (void)0
+#endif
 
 /* This function should be async-signal-safe.  Hopefully it is. */
 int
@@ -3535,7 +3559,9 @@ exec_async_signal_safe(const struct rb_execarg *eargp, char *errmsg, size_t errm
     int err;
 
     if (rb_execarg_run_options(eargp, sargp, errmsg, errmsg_buflen) < 0) { /* hopefully async-signal-safe */
-        return errno;
+        err = errno;
+        execarg_restore(sargp);
+        return err;
     }
 
     if (eargp->use_shell) {
@@ -3547,9 +3573,7 @@ exec_async_signal_safe(const struct rb_execarg *eargp, char *errmsg, size_t errm
             abspath = RSTRING_PTR(eargp->invoke.cmd.command_abspath);
         err = proc_exec_cmd(abspath, eargp->invoke.cmd.argv_str, eargp->envp_str); /* async-signal-safe */
     }
-#if !defined(HAVE_WORKING_FORK)
-    rb_execarg_run_options(sargp, NULL, errmsg, errmsg_buflen);
-#endif
+    execarg_restore(sargp);
 
     return err;
 }
@@ -3658,9 +3682,11 @@ handle_fork_error(int err, struct rb_process_status *status, int *ep, volatile i
     return -1;
 }
 
+/* Flush the current Ractor's own stdio: taking the write_lock of an IO owned
+ * by another Ractor can block on a thread that rb_check_deadlock can't see. */
 #define prefork() (		\
-        rb_io_flush(rb_stdout), \
-        rb_io_flush(rb_stderr)	\
+        rb_io_flush(rb_ractor_stdout()), \
+        rb_io_flush(rb_ractor_stderr())	\
         )
 
 /*
@@ -4083,22 +4109,14 @@ rb_fork_ruby(int *status)
         }
 
         disable_child_handler_fork_parent(&old); /* yes, bad name */
-        if (
-#if defined(__FreeBSD__)
-            pid != 0 &&
-#endif
-            true) {
-            rb_thread_release_fork_lock();
-        }
-        if (pid == 0) {
-            rb_thread_reset_fork_lock();
-        }
+        release_fork_lock_after_fork(pid);
         after_fork_ruby(pid);
 
         /* repeat while fork failed but retryable */
-    } while (pid < 0 && handle_fork_error(err, &child, NULL, &try_gc) == 0);
+    } while (pid < 0 && handle_fork_error(err, status ? &child : NULL, NULL, &try_gc) == 0);
 
     if (status) *status = child.status;
+    if (pid < 0) errno = err;
 
     return pid;
 }
@@ -4450,7 +4468,7 @@ rb_syswait(rb_pid_t pid)
 }
 
 #if !defined HAVE_WORKING_FORK && !defined HAVE_SPAWNV && !defined __EMSCRIPTEN__
-char *
+const char *
 rb_execarg_commandline(const struct rb_execarg *eargp, VALUE *prog)
 {
     VALUE cmd = *prog;
@@ -4468,7 +4486,7 @@ rb_execarg_commandline(const struct rb_execarg *eargp, VALUE *prog)
         *prog = cmd;
         return p;
     }
-    return StringValueCStr(*prog);
+    return RSTRING_PTR(*prog);
 }
 #endif
 
@@ -4490,6 +4508,7 @@ rb_spawn_process(struct rb_execarg *eargp, char *errmsg, size_t errmsg_buflen)
     prog = eargp->use_shell ? eargp->invoke.sh.shell_script : eargp->invoke.cmd.command_name;
 
     if (rb_execarg_run_options(eargp, &sarg, errmsg, errmsg_buflen) < 0) {
+        execarg_restore(&sarg);
         return -1;
     }
 
@@ -4519,7 +4538,7 @@ rb_spawn_process(struct rb_execarg *eargp, char *errmsg, size_t errmsg_buflen)
         eargp->waitpid_state->pid = pid;
     }
 
-    rb_execarg_run_options(&sarg, NULL, errmsg, errmsg_buflen);
+    execarg_restore(&sarg);
 #endif
 
     return pid;
@@ -6910,8 +6929,12 @@ rb_daemon(int nochdir, int noclose)
 {
     int err = 0;
 #ifdef HAVE_DAEMON
+    rb_pid_t pid = getpid();
     before_fork_ruby();
+    rb_thread_acquire_fork_lock();
     err = daemon(nochdir, noclose);
+    /* daemon(3) can fail in the child as well, so compare pids */
+    release_fork_lock_after_fork(getpid() == pid ? pid : 0);
     after_fork_ruby(0);
 #else
     int n;
@@ -7437,6 +7460,7 @@ p_uid_exchange(VALUE obj)
     if (setreuid(euid,uid) < 0) rb_sys_fail(0);
     SAVED_USER_ID = uid;
 #else
+    (void)SAVED_USER_ID;
     rb_notimplement();
 #endif
     return UIDT2NUM(uid);
@@ -7499,6 +7523,7 @@ p_gid_exchange(VALUE obj)
     if (setregid(egid,gid) < 0) rb_sys_fail(0);
     SAVED_GROUP_ID = gid;
 #else
+    (void)SAVED_GROUP_ID;
     rb_notimplement();
 #endif
     return GIDT2NUM(gid);
@@ -8683,6 +8708,8 @@ static VALUE rb_mProcID_Syscall;
  *  * Frees all empty heap pages and increments the allocatable pages counter
  *    by the number of pages freed.
  *  * Invoke +malloc_trim+ if available to free empty malloc pages.
+ *  * Stops marking methods as cached when first called, so that calling them
+ *    in a forked child does not write to memory shared with the parent.
  *  * Eagerly loads the +error_highlight+, +did_you_mean+, and +syntax_suggest+
  *    gems, which are otherwise loaded lazily on the first error display.
  */
@@ -8697,6 +8724,7 @@ proc_warmup(VALUE _)
 
     RB_VM_LOCKING() {
         rb_gc_prepare_heap();
+        rb_method_entries_assumed_cached = true;
     }
     return Qtrue;
 }
@@ -9186,6 +9214,7 @@ InitVM_process(void)
 
     rb_define_singleton_method(rb_cProcessStatus, "wait", rb_process_status_waitv, -1);
 
+    rb_define_method(rb_cProcessStatus, "initialize_copy", process_status_init_copy, 1);
     rb_define_method(rb_cProcessStatus, "==", pst_equal, 1);
     rb_define_method(rb_cProcessStatus, "to_i", pst_to_i, 0);
     rb_define_method(rb_cProcessStatus, "to_s", pst_to_s, 0);

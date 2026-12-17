@@ -29,6 +29,8 @@ test_collection_install__nongem_stdlib_no_warning(RBS::CliTest) running tests wi
 test_collection_install_frozen(RBS::CliTest) running tests without Bundler
 test_collection_install_gemspec(RBS::CliTest) running tests without Bundler
 test_collection_update(RBS::CliTest) running tests without Bundler
+test_collection_install_without_gemfile(RBS::CliTest) running `RbConfig.ruby`, which is not installed yet
+test_collection_install_without_gemfile_lock(RBS::CliTest) running `RbConfig.ruby`, which is not installed yet
 
 NetSingletonTest depending on external resources
 NetInstanceTest depending on external resources

@@ -51,9 +51,11 @@ impl Profiler {
 }
 
 /// API called from zjit_* instruction. opcode is the bare (non-zjit_*) instruction.
+///
+/// The profiler must not allocate on the Ruby heap.
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_profile_insn(bare_opcode: u32, ec: EcPtr) {
-    with_vm_lock(src_loc!(), || {
+    with_vm_lock_no_gc_disable(src_loc!(), || {
         with_time_stat(profile_time_ns, || profile_insn(bare_opcode as ruby_vminsn_type, ec));
     });
 }
@@ -81,10 +83,11 @@ fn profile_insn_sample(
         YARVINSN_opt_or    => profile_operands(profiler, profile, 2),
         YARVINSN_opt_empty_p => profile_operands(profiler, profile, 1),
         YARVINSN_opt_aref  => profile_operands(profiler, profile, 2),
+        YARVINSN_newrange  => profile_operands(profiler, profile, 2),
         YARVINSN_opt_ltlt  => profile_operands(profiler, profile, 2),
         YARVINSN_opt_aset  => profile_operands(profiler, profile, 3),
         YARVINSN_opt_not   => profile_operands(profiler, profile, 1),
-        YARVINSN_getinstancevariable => profile_self(profiler, profile),
+        YARVINSN_getinstancevariable => profile_self_shape(profiler, profile),
         YARVINSN_setinstancevariable => profile_self(profiler, profile),
         YARVINSN_definedivar   => profile_self(profiler, profile),
         YARVINSN_opt_regexpmatch2    => profile_operands(profiler, profile, 2),
@@ -92,6 +95,7 @@ fn profile_insn_sample(
         YARVINSN_opt_length    => profile_operands(profiler, profile, 1),
         YARVINSN_opt_size      => profile_operands(profiler, profile, 1),
         YARVINSN_opt_succ      => profile_operands(profiler, profile, 1),
+        YARVINSN_expandarray   => profile_operands(profiler, profile, 1),
         YARVINSN_invokeblock   => profile_block_handler(profiler, profile),
         YARVINSN_invokesuper   => profile_invokesuper(profiler, profile),
         YARVINSN_opt_send_without_block | YARVINSN_send => {
@@ -101,7 +105,6 @@ fn profile_insn_sample(
             profile_operands(profiler, profile, argc + 1);
             profile_splat_length(profiler, profile, unsafe { (*cd).ci });
         }
-        YARVINSN_splatkw => profile_operands(profiler, profile, 2),
         _ => return false,
     }
 
@@ -170,9 +173,26 @@ fn profile_operands(profiler: &mut Profiler, profile: &mut IseqProfile, n: usize
         // TODO(max): Handle GC-hidden classes like Array, Hash, etc and make them look normal or
         // drop them or something
         let ty = ProfiledType::new(obj);
-        VALUE::from(profiler.iseq).write_barrier(ty.class());
-        profile_type.observe(ty);
+        observe_profiled_type(profiler, profile_type, obj, ty);
     }
+}
+
+/// Record the ProfiledType of `obj` unless its class is the singleton class of a non-Module object that may be collected.
+fn observe_profiled_type(profiler: &Profiler, distribution: &mut TypeDistribution, obj: VALUE, ty: ProfiledType) {
+    let class = ty.class();
+
+    // A singleton class belongs to one object, so specializing on it doesn't help other objects.
+    if class.is_singleton_class()
+        && obj != unsafe { rb_vm_top_self() }
+        && obj != unsafe { rb_block_param_proxy }
+        && !unsafe { RB_TYPE_P(obj, RUBY_T_CLASS) || RB_TYPE_P(obj, RUBY_T_MODULE) }
+    {
+        distribution.observe_other();
+        return;
+    }
+
+    VALUE::from(profiler.iseq).write_barrier(class);
+    distribution.observe(ty);
 }
 
 fn profile_splat_length(profiler: &mut Profiler, profile: &mut IseqProfile, ci: *const rb_callinfo) {
@@ -208,8 +228,19 @@ fn profile_self(profiler: &mut Profiler, profile: &mut IseqProfile) {
     // TODO(max): Handle GC-hidden classes like Array, Hash, etc and make them look normal or
     // drop them or something
     let ty = ProfiledType::new(obj);
-    VALUE::from(profiler.iseq).write_barrier(ty.class());
-    entry.opnd_types[0].observe(ty);
+    observe_profiled_type(profiler, &mut entry.opnd_types[0], obj, ty);
+}
+
+/// Profile the shape of self, but not its class. ivar reads dispatch on shape alone, so the class
+/// is not needed. Since we don't retain the class, we can record receivers with singleton classes
+/// too (see observe_profiled_type).
+fn profile_self_shape(profiler: &mut Profiler, profile: &mut IseqProfile) {
+    let entry = profile.entry_mut(profiler.insn_idx);
+    if entry.opnd_types.is_empty() {
+        entry.opnd_types = vec![TypeDistribution::new()];
+    }
+    let obj = profiler.peek_at_self();
+    entry.opnd_types[0].observe(ProfiledType::shape_only(obj));
 }
 
 fn profile_block_handler(profiler: &mut Profiler, profile: &mut IseqProfile) {
@@ -224,6 +255,11 @@ fn profile_block_handler(profiler: &mut Profiler, profile: &mut IseqProfile) {
 
 fn profile_invokesuper(profiler: &mut Profiler, profile: &mut IseqProfile) {
     let cme = unsafe { rb_vm_frame_method_entry(profiler.cfp) };
+    // `super` outside of a method, e.g. in a block at the top level, has no method entry. It raises
+    // NoMethodError, so there's nothing to profile.
+    if cme.is_null() {
+        return;
+    }
     let cme_value = VALUE(cme as usize);  // CME is a T_IMEMO, which is a VALUE
 
     profile.super_cme.entry(profiler.insn_idx)
@@ -232,10 +268,16 @@ fn profile_invokesuper(profiler: &mut Profiler, profile: &mut IseqProfile) {
     unsafe { rb_gc_writebarrier(profiler.iseq.into(), cme_value) };
 
     let cd: *const rb_call_data = profiler.insn_opnd(0).as_ptr();
+    // super(&block) and super { } pass their own block, so the frame's block doesn't matter
+    let passes_own_block = unsafe { rb_vm_ci_flag((*cd).ci) } & VM_CALL_ARGS_BLOCKARG != 0
+        || !profiler.insn_opnd(1).as_iseq().is_null();
+    if !passes_own_block && !profiler.peek_at_block_handler().nil_p() {
+        profile.entry_mut(profiler.insn_idx).super_saw_block = true;
+    }
     let argc = num_arguments_on_stack(cd);
 
     // Profile all the arguments and self (+1).
-    profile_operands(profiler, profile, (argc + 1) as usize);
+    profile_operands(profiler, profile, argc + 1);
     profile_splat_length(profiler, profile, unsafe { (*cd).ci });
 }
 
@@ -245,8 +287,7 @@ pub struct Flags(u32);
 impl Flags {
     const NONE: u32 = 0;
     const IS_IMMEDIATE: u32 = 1 << 0;
-    /// Object is embedded and the ivar index lands within the object
-    const IS_EMBEDDED: u32 = 1 << 1;
+    // 1 << 1 is unused. It was IS_EMBEDDED, which only duplicated the layout bits of the shape ID.
     /// Object is a T_OBJECT
     const IS_T_OBJECT: u32 = 1 << 2;
     /// Object is a struct with embedded fields
@@ -257,17 +298,19 @@ impl Flags {
     const IS_IFUNC_BLOCK_HANDLER: u32 = 1 << 5;
     /// The profiled block handler is a Proc. The Proc object itself is not retained.
     const IS_PROC_BLOCK_HANDLER: u32 = 1 << 6;
+    /// Only the shape and layout flags were recorded; the class is not retained.
+    const IS_SHAPE_ONLY: u32 = 1 << 7;
 
     pub fn none() -> Self { Self(Self::NONE) }
 
     pub fn immediate() -> Self { Self(Self::IS_IMMEDIATE) }
     pub fn is_immediate(self) -> bool { (self.0 & Self::IS_IMMEDIATE) != 0 }
-    pub fn is_embedded(self) -> bool { (self.0 & Self::IS_EMBEDDED) != 0 }
     pub fn is_t_object(self) -> bool { (self.0 & Self::IS_T_OBJECT) != 0 }
     pub fn is_struct_embedded(self) -> bool { (self.0 & Self::IS_STRUCT_EMBEDDED) != 0 }
     pub fn is_object_profiling(self) -> bool { (self.0 & Self::IS_OBJECT_PROFILING) != 0 }
     pub fn is_ifunc_block_handler(self) -> bool { (self.0 & Self::IS_IFUNC_BLOCK_HANDLER) != 0 }
     pub fn is_proc_block_handler(self) -> bool { (self.0 & Self::IS_PROC_BLOCK_HANDLER) != 0 }
+    pub fn is_shape_only(self) -> bool { (self.0 & Self::IS_SHAPE_ONLY) != 0 }
 }
 
 /// opt_send_without_block/opt_plus/... should store:
@@ -328,9 +371,6 @@ impl ProfiledType {
         }
         let mut flags = Flags::none();
         let shape = obj.shape_id_of();
-        if shape.layout() == ShapeLayout::RObject {
-            flags.0 |= Flags::IS_EMBEDDED;
-        }
         if obj.struct_embedded_p() {
             flags.0 |= Flags::IS_STRUCT_EMBEDDED;
         }
@@ -338,6 +378,14 @@ impl ProfiledType {
             flags.0 |= Flags::IS_T_OBJECT;
         }
         Self { class: obj.class_of(), shape, flags }
+    }
+
+    /// Profile the shape and layout flags of the given object, but not its class.
+    fn shape_only(obj: VALUE) -> Self {
+        let mut ty = Self::new(obj);
+        ty.class = Qnil;
+        ty.flags.0 |= Flags::IS_SHAPE_ONLY;
+        ty
     }
 
     pub fn empty() -> Self {
@@ -349,6 +397,7 @@ impl ProfiledType {
     }
 
     pub fn class(&self) -> VALUE {
+        debug_assert!(!self.flags.is_shape_only(), "shape-only ProfiledType has no class");
         self.class
     }
 
@@ -422,6 +471,8 @@ pub struct ProfileEntry {
     opnd_types: Vec<TypeDistribution>,
     /// Number of profiles remaining before recompilation. Counts down from --zjit-num-profiles.
     profiles_remaining: NumProfiles,
+    /// `super` ran in a frame with a block, which it passes on
+    super_saw_block: bool,
 }
 
 #[derive(Debug)]
@@ -456,6 +507,7 @@ impl IseqProfile {
                     insn_idx: idx,
                     opnd_types: Vec::new(),
                     profiles_remaining: get_option!(num_profiles),
+                    super_saw_block: false,
                 });
                 &mut self.entries[i]
             }
@@ -488,6 +540,10 @@ impl IseqProfile {
         } else {
             None
         }
+    }
+
+    pub fn super_saw_block(&self, insn_idx: YarvInsnIdx) -> bool {
+        self.entry(insn_idx).is_some_and(|e| e.super_saw_block)
     }
 
     /// Run a given callback with every object in IseqProfile

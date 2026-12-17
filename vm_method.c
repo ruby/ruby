@@ -7,8 +7,11 @@
 
 #define METHOD_DEBUG 0
 
+bool rb_method_entries_assumed_cached = false;
+
 static int vm_redefinition_check_flag(VALUE klass);
-static void rb_vm_check_redefinition_opt_method(const rb_method_entry_t *me, VALUE klass);
+static void rb_vm_check_redefinition_opt_method(const rb_method_entry_t *me, VALUE klass, VALUE *perf_warnings);
+static void vm_warn_redefinition_opt_method(const rb_method_entry_t *me);
 static inline rb_method_entry_t *lookup_method_table(VALUE klass, ID id);
 
 #define object_id           idObject_id
@@ -286,13 +289,13 @@ vm_mtbl_dump(VALUE klass, ID target_mid)
         }
         if (RCLASS_WRITABLE_CALLABLE_M_TBL(klass)) {
             if (target_mid != 0) {
-                if (rb_id_table_lookup(RCLASS_WRITABLE_CALLABLE_M_TBL(klass), target_mid, &me)) {
+                if (rb_managed_id_table_lookup(RCLASS_WRITABLE_CALLABLE_M_TBL(klass), target_mid, &me)) {
                     rp_m("  [CM**] ", me);
                 }
             }
             else {
                 fprintf(stderr, "  ## RCLASS_CALLABLE_M_TBL\n");
-                rb_id_table_foreach(RCLASS_WRITABLE_CALLABLE_M_TBL(klass), vm_cme_dump_i, NULL);
+                rb_managed_id_table_foreach(RCLASS_WRITABLE_CALLABLE_M_TBL(klass), vm_cme_dump_i, NULL);
             }
         }
         if (RCLASS_WRITABLE_CC_TBL(klass)) {
@@ -329,20 +332,45 @@ rb_clear_constant_cache_for_id_i(st_data_t ic, st_data_t arg)
     return ST_CONTINUE;
 }
 
+// Clear the inline constant caches for `id`. `klass` is the class or module where the constant
+// was defined, removed, or changed, or Qfalse if unknown.
 void
-rb_clear_constant_cache_for_id(ID id)
+rb_clear_constant_cache_for_id_in(ID id, VALUE klass)
 {
     VALUE lookup_result;
     rb_vm_t *vm = GET_VM();
 
-    if (rb_id_table_lookup(&vm->constant_cache, id, &lookup_result)) {
-        set_table *ics = (set_table *)lookup_result;
-        set_table_foreach(ics, rb_clear_constant_cache_for_id_i, (st_data_t) NULL);
-        ruby_vm_constant_cache_invalidations += ics->num_entries;
+    RB_VM_LOCKING() {
+        if (rb_id_table_lookup(&vm->constant_cache, id, &lookup_result)) {
+            if (CONSTANT_CACHE_SINGLE_P(lookup_result)) {
+                CONSTANT_CACHE_SINGLE_IC(lookup_result)->entry = NULL;
+                ruby_vm_constant_cache_invalidations++;
+                rb_id_table_delete(&vm->constant_cache, id);
+            }
+            else {
+                set_table *ics = (set_table *)lookup_result;
+                set_table_foreach(ics, rb_clear_constant_cache_for_id_i, (st_data_t) NULL);
+                ruby_vm_constant_cache_invalidations += ics->num_entries;
+
+                // Every IC of the set is empty now and registers again on its next fill.
+                // Freeing the set saves us from walking over not yet refilled ICs on the next invalidation
+                // and help keep the set smaller as some ICs are only used at boot time.
+                if (id != vm->inserting_constant_cache_id) {
+                    rb_id_table_delete(&vm->constant_cache, id);
+                    set_free_table(ics);
+                }
+            }
+        }
     }
 
     rb_yjit_constant_state_changed(id);
-    rb_zjit_constant_state_changed(id);
+    rb_zjit_constant_state_changed(id, klass);
+}
+
+void
+rb_clear_constant_cache_for_id(ID id)
+{
+    rb_clear_constant_cache_for_id_in(id, Qfalse);
 }
 
 static void
@@ -377,14 +405,35 @@ invalidate_method_cache_in_cc_table(VALUE tbl, ID mid)
     }
 }
 
-static void
-invalidate_callable_method_entry_in_callable_m_table(struct rb_id_table *tbl, ID mid)
+/* Remove mid from the callable method table of ext (of klass), under the VM lock.
+ * Once there are Ractors, others may be marking the table (lock-free), so replace
+ * it rather than change it, as for the cc table. */
+static bool
+callable_m_tbl_delete(VALUE klass, rb_classext_t *ext, ID mid)
 {
+    ASSERT_vm_locking();
+
+    VALUE tbl = RCLASSEXT_CALLABLE_M_TBL(ext);
     VALUE cme;
-    if (tbl && rb_id_table_lookup(tbl, mid, &cme)) {
-        rb_yjit_cme_invalidate((rb_callable_method_entry_t *)cme);
-        rb_zjit_cme_invalidate((rb_callable_method_entry_t *)cme);
-        rb_id_table_delete(tbl, mid);
+    if (!tbl || !rb_managed_id_table_lookup(tbl, mid, &cme)) return false;
+
+    rb_yjit_cme_invalidate((rb_callable_method_entry_t *)cme);
+    rb_zjit_cme_invalidate((rb_callable_method_entry_t *)cme);
+    if (rb_multi_ractor_p()) {
+        VALUE new_tbl = rb_marked_id_table_dup(tbl);
+        rb_managed_id_table_delete(new_tbl, mid);
+        RB_OBJ_ATOMIC_WRITE(klass, &RCLASSEXT_CALLABLE_M_TBL(ext), new_tbl);
+    }
+    else {
+        rb_managed_id_table_delete(tbl, mid);
+    }
+    return true;
+}
+
+static void
+invalidate_callable_method_entry_in_callable_m_table(VALUE klass, rb_classext_t *ext, ID mid)
+{
+    if (callable_m_tbl_delete(klass, ext, mid)) {
         RB_DEBUG_COUNTER_INC(cc_invalidate_leaf_callable);
     }
 }
@@ -423,6 +472,9 @@ collect_per_box_origins_i(rb_classext_t *ext, bool is_prime, VALUE box_value, vo
     if (origin == arg->owner || origin == arg->klass_housing_cme) {
         return;
     }
+    if (!arg->origins) {
+        arg->origins = rb_ary_hidden_new(1);
+    }
     rb_len_t len = RARRAY_LEN(arg->origins);
     for (rb_len_t i = 0; i < len; i++) {
         if (RARRAY_AREF(arg->origins, i) == origin) {
@@ -447,13 +499,9 @@ invalidate_callable_method_entry_in_every_m_table(VALUE klass, ID mid, const rb_
 }
 
 static void
-invalidate_complemented_method_entry_in_callable_m_table(struct rb_id_table *tbl, ID mid)
+invalidate_complemented_method_entry_in_callable_m_table(VALUE klass, rb_classext_t *ext, ID mid)
 {
-    VALUE cme;
-    if (tbl && rb_id_table_lookup(tbl, mid, &cme)) {
-        rb_yjit_cme_invalidate((rb_callable_method_entry_t *)cme);
-        rb_zjit_cme_invalidate((rb_callable_method_entry_t *)cme);
-        rb_id_table_delete(tbl, mid);
+    if (callable_m_tbl_delete(klass, ext, mid)) {
         RB_DEBUG_COUNTER_INC(cc_invalidate_tree_callable);
     }
 }
@@ -467,8 +515,9 @@ clear_method_cache_by_id_in_class(VALUE klass, ID mid)
     RB_VM_LOCKING() {
         rb_vm_barrier();
 
+        // subclasses is non-zero if klass has ever had a subclass,
+        // including a singleton class.
         if (LIKELY(!RCLASS_SUBCLASSES(klass)) &&
-            !FL_TEST_RAW(klass, RCLASS_HAS_SUBCLASSES) &&
             // Non-refinement ICLASSes (from module inclusion) previously had
             // subclasses reparented onto them, so they need the tree path for
             // broader cme-based invalidation even though they now have no subclasses.
@@ -484,10 +533,10 @@ clear_method_cache_by_id_in_class(VALUE klass, ID mid)
             }
 
             // remove from callable_m_tbl, if exists
-            struct rb_id_table *cm_tbl = RCLASS_WRITABLE_CALLABLE_M_TBL(klass);
-            invalidate_callable_method_entry_in_callable_m_table(cm_tbl, mid);
+            VALUE cm_tbl = RCLASS_WRITABLE_CALLABLE_M_TBL(klass);
+            invalidate_callable_method_entry_in_callable_m_table(klass, RCLASS_EXT_WRITABLE(klass), mid);
             if (RCLASS_CALLABLE_M_TBL_NOT_PRIME_P(klass, cm_tbl)) {
-                invalidate_callable_method_entry_in_callable_m_table(RCLASS_PRIME_CALLABLE_M_TBL(klass), mid);
+                invalidate_callable_method_entry_in_callable_m_table(klass, RCLASS_EXT_PRIME(klass), mid);
             }
 
             RB_DEBUG_COUNTER_INC(cc_invalidate_leaf);
@@ -526,17 +575,19 @@ clear_method_cache_by_id_in_class(VALUE klass, ID mid)
                         // not see these origins via RCLASS_ORIGIN(owner), so we find them by
                         // iterating all of owner's classexts and checking their origin_ fields.
                         {
-                            VALUE origins = rb_ary_hidden_new(1);
                             struct collect_per_box_origins_arg origins_arg = {
                                 .owner = owner,
                                 .klass_housing_cme = klass_housing_cme,
-                                .origins = origins,
+                                .origins = 0,
                             };
                             rb_class_classext_foreach(owner, collect_per_box_origins_i, &origins_arg);
-                            for (rb_len_t i = 0; i < RARRAY_LEN(origins); i++) {
-                                invalidate_callable_method_entry_in_every_m_table(RARRAY_AREF(origins, i), mid, cme);
+                            VALUE origins = origins_arg.origins;
+                            if (origins) {
+                                for (rb_len_t i = 0; i < RARRAY_LEN(origins); i++) {
+                                    invalidate_callable_method_entry_in_every_m_table(RARRAY_AREF(origins, i), mid, cme);
+                                }
+                                RB_GC_GUARD(origins);
                             }
-                            RB_GC_GUARD(origins);
                         }
                     }
 
@@ -561,11 +612,10 @@ clear_method_cache_by_id_in_class(VALUE klass, ID mid)
                 // invalidate complement tbl
                 if (METHOD_ENTRY_COMPLEMENTED(cme)) {
                     VALUE defined_class = cme->defined_class;
-                    struct rb_id_table *cm_tbl = RCLASS_WRITABLE_CALLABLE_M_TBL(defined_class);
-                    invalidate_complemented_method_entry_in_callable_m_table(cm_tbl, mid);
+                    VALUE cm_tbl = RCLASS_WRITABLE_CALLABLE_M_TBL(defined_class);
+                    invalidate_complemented_method_entry_in_callable_m_table(defined_class, RCLASS_EXT_WRITABLE(defined_class), mid);
                     if (RCLASS_CALLABLE_M_TBL_NOT_PRIME_P(defined_class, cm_tbl)) {
-                        struct rb_id_table *prime_cm_table = RCLASS_PRIME_CALLABLE_M_TBL(defined_class);
-                        invalidate_complemented_method_entry_in_callable_m_table(prime_cm_table, mid);
+                        invalidate_complemented_method_entry_in_callable_m_table(defined_class, RCLASS_EXT_PRIME(defined_class), mid);
                     }
                 }
 
@@ -620,7 +670,9 @@ static enum rb_id_table_iterator_result
 invalidate_method_entry_in_iclass_callable_m_tbl(VALUE cme, void *data)
 {
     vm_cme_invalidate((rb_callable_method_entry_t *)cme);
-    return ID_TABLE_DELETE;
+    /* The classext holding the table is being replaced.  With Ractors, leave the
+     * entries be: another may be marking the table. */
+    return rb_multi_ractor_p() ? ID_TABLE_CONTINUE : ID_TABLE_DELETE;
 }
 
 static enum rb_id_table_iterator_result
@@ -633,10 +685,10 @@ invalidate_ccs_in_iclass_cc_tbl(VALUE value, void *data)
 }
 
 void
-rb_invalidate_method_caches(struct rb_id_table *cm_tbl, VALUE cc_tbl)
+rb_invalidate_method_caches(VALUE cm_tbl, VALUE cc_tbl)
 {
     if (cm_tbl) {
-        rb_id_table_foreach_values(cm_tbl, invalidate_method_entry_in_iclass_callable_m_tbl, NULL);
+        rb_managed_id_table_foreach_values(cm_tbl, invalidate_method_entry_in_iclass_callable_m_tbl, NULL);
     }
     if (cc_tbl) {
         rb_managed_id_table_foreach_values(cc_tbl, invalidate_ccs_in_iclass_cc_tbl, NULL);
@@ -781,12 +833,17 @@ cc_refinement_set_compact(void *ptr)
 }
 
 static void
-cc_refinement_set_handle_weak_references(void *ptr)
+cc_refinement_set_handle_weak_references(void *ptr, void *objspace)
 {
     struct cc_refinement_entries *e = ptr;
+
+    /* Other Ractors insert under the VM lock, which a local GC doesn't hold. The
+     * entries are shareable so a local GC frees none of them anyway. */
+    if (!rb_gc_during_global_gc_p() && !rb_gc_single_objspace_p()) return;
+
     size_t write = 0;
     for (size_t read = 0; read < e->len; read++) {
-        if (rb_gc_handle_weak_references_alive_p(e->entries[read])) {
+        if (rb_gc_handle_weak_references_alive_p(objspace, e->entries[read])) {
             e->entries[write++] = e->entries[read];
         }
     }
@@ -816,6 +873,8 @@ rb_cc_refinement_set_create(void)
     e->capa = 0;
 
     rb_gc_declare_weak_references(obj);
+    FL_SET_RAW(obj, FL_SHAREABLE);
+    rb_gc_obj_became_shareable(obj);
 
     return obj;
 }
@@ -1085,8 +1144,13 @@ rb_method_definition_addref(rb_method_definition_t *def)
 void
 rb_method_definition_set(const rb_method_entry_t *me, rb_method_definition_t *def, void *opts)
 {
-    method_definition_release(me->def);
-    *(rb_method_definition_t **)&me->def = method_definition_addref(def, METHOD_ENTRY_COMPLEMENTED(me));
+    rb_method_definition_t *old_def = me->def;
+    /* Release: other ractors read me->def without the VM lock, so what was written
+     * to def before this point must be visible to them once the pointer is. */
+    rbimpl_atomic_ptr_store((volatile void **)&me->def,
+                            method_definition_addref(def, METHOD_ENTRY_COMPLEMENTED(me)),
+                            RBIMPL_ATOMIC_RELEASE);
+    method_definition_release(old_def);
 
     if (!ruby_running) add_opt_method_entry(me);
 
@@ -1095,18 +1159,19 @@ rb_method_definition_set(const rb_method_entry_t *me, rb_method_definition_t *de
           case VM_METHOD_TYPE_ISEQ:
             {
                 rb_method_iseq_t *iseq_body = (rb_method_iseq_t *)opts;
-                const rb_iseq_t *iseq = iseq_body->iseqptr;
+                const rb_iseq_t *iseq = rb_iseq_check(iseq_body->iseqptr);
                 rb_cref_t *method_cref, *cref = iseq_body->cref;
 
                 /* setup iseq first (before invoking GC) */
                 RB_OBJ_WRITE(me, &def->body.iseq.iseqptr, iseq);
+                def->body.iseq.body = ISEQ_BODY(iseq);
 
                 // Methods defined in `with_jit` should be considered METHOD_ENTRY_BASIC
                 if (rb_iseq_attr_p(iseq, BUILTIN_ATTR_C_TRACE)) {
                     METHOD_ENTRY_BASIC_SET((rb_method_entry_t *)me, TRUE);
                 }
 
-                if (ISEQ_BODY(iseq)->mandatory_only_iseq) def->iseq_overload = 1;
+                if (ISEQ_MANDATORY_ONLY_ISEQ(iseq)) def->iseq_overload = 1;
 
                 if (0) vm_cref_dump("rb_method_definition_create", cref);
 
@@ -1117,6 +1182,7 @@ rb_method_definition_set(const rb_method_entry_t *me, rb_method_definition_t *de
                     method_cref = vm_cref_new_toplevel(GET_EC()); /* TODO: can we reuse? */
                 }
 
+                rb_vm_cref_make_shareable(method_cref);
                 RB_OBJ_WRITE(me, &def->body.iseq.cref, method_cref);
                 return;
             }
@@ -1138,7 +1204,7 @@ rb_method_definition_set(const rb_method_entry_t *me, rb_method_definition_t *de
                 cfp = rb_vm_get_ruby_level_next_cfp(ec, ec->cfp);
 
                 if (cfp && (line = rb_vm_get_sourceline(cfp))) {
-                    VALUE location = rb_ary_new3(2, rb_iseq_path(CFP_ISEQ(cfp)), INT2FIX(line));
+                    VALUE location = rb_ary_new3(2, rb_iseq_path(CFP_ISEQ(cfp)), INT2NUM(line));
                     rb_ary_freeze(location);
                     RB_OBJ_SET_SHAREABLE(location);
                     RB_OBJ_WRITE(me, &def->body.attr.location, location);
@@ -1278,15 +1344,16 @@ rb_method_entry_create(ID called_id, VALUE klass, rb_method_visibility_t visi, r
 const rb_method_entry_t *
 rb_method_entry_clone(const rb_method_entry_t *src_me)
 {
-    rb_method_entry_t *me = rb_method_entry_alloc(src_me->called_id, src_me->owner, src_me->defined_class, src_me->def, METHOD_ENTRY_COMPLEMENTED(src_me));
+    rb_method_definition_t *src_def = rb_method_entry_def_acquire(src_me);
+    rb_method_entry_t *me = rb_method_entry_alloc(src_me->called_id, src_me->owner, src_me->defined_class, src_def, METHOD_ENTRY_COMPLEMENTED(src_me));
 
     METHOD_ENTRY_FLAGS_COPY(me, src_me);
 
     // Also clone inner ME in case of refinement ME
-    if (src_me->def &&
-            src_me->def->type == VM_METHOD_TYPE_REFINED &&
-            src_me->def->body.refined.orig_me) {
-        const rb_method_entry_t *orig_me = src_me->def->body.refined.orig_me;
+    if (src_def &&
+            src_def->type == VM_METHOD_TYPE_REFINED &&
+            src_def->body.refined.orig_me) {
+        const rb_method_entry_t *orig_me = src_def->body.refined.orig_me;
         VM_ASSERT(orig_me->def->type != VM_METHOD_TYPE_REFINED);
 
         rb_method_entry_t *orig_clone = rb_method_entry_alloc(orig_me->called_id,
@@ -1309,8 +1376,7 @@ rb_method_entry_complement_defined_class(const rb_method_entry_t *src_me, ID cal
     rb_method_entry_t *me;
     const rb_method_entry_t *refined_orig_me = NULL;
 
-    if (!src_me->defined_class &&
-        def->type == VM_METHOD_TYPE_REFINED &&
+    if (def->type == VM_METHOD_TYPE_REFINED &&
         def->body.refined.orig_me) {
         const rb_method_entry_t *orig_me =
             rb_method_entry_clone(def->body.refined.orig_me);
@@ -1345,7 +1411,7 @@ rb_method_entry_copy(rb_method_entry_t *dst, const rb_method_entry_t *src)
 }
 
 static void
-make_method_entry_refined(VALUE owner, rb_method_entry_t *me)
+make_method_entry_refined(VALUE owner, rb_method_entry_t *me, VALUE *perf_warnings)
 {
     if (me->def->type == VM_METHOD_TYPE_REFINED) {
         return;
@@ -1353,7 +1419,7 @@ make_method_entry_refined(VALUE owner, rb_method_entry_t *me)
     else {
         rb_method_definition_t *def;
 
-        rb_vm_check_redefinition_opt_method(me, me->owner);
+        rb_vm_check_redefinition_opt_method(me, me->owner, perf_warnings);
 
         struct rb_method_entry_struct *orig_me =
             rb_method_entry_alloc(me->called_id,
@@ -1383,19 +1449,58 @@ lookup_method_table(VALUE klass, ID id)
     }
 }
 
-void
-rb_add_refined_method_entry(VALUE refined_class, ID mid)
+/* rb_method_entry_make() runs under the VM lock, where it must not warn:
+ * rb_warn() and rb_category_warn() dispatch Warning.warn and write to $stderr,
+ * either of which can check for interrupts.  It formats the messages instead,
+ * and the caller emits them once the lock is released.
+ *
+ * The performance warning cannot even be formatted under the lock, because
+ * rb_class2name() names an anonymous class with a "%"PRIsVALUE" that calls
+ * #to_s, so the method entries to warn about are collected as they are found.
+ * There can be more than one: the redefinition check walks the whole subclass
+ * tree. */
+struct method_entry_warnings {
+    VALUE redefined; /* $VERBOSE only */
+    VALUE problem;
+    VALUE performance; /* method entries, RB_WARN_CATEGORY_PERFORMANCE */
+};
+
+static rb_method_entry_t *rb_method_entry_make(VALUE klass, ID mid, VALUE defined_class, rb_method_visibility_t visi,
+                                               rb_method_type_t type, rb_method_definition_t *def, ID original_id, void *opts,
+                                               struct method_entry_warnings *warnings);
+
+/* rb_method_entry_make() passes its `warnings`, as it has the VM lock and so can't
+ * call rb_add_method() (which must be called without it); the caller emits them. */
+static void
+add_refined_method_entry(VALUE refined_class, ID mid, struct method_entry_warnings *warnings)
 {
     rb_method_entry_t *me = lookup_method_table(refined_class, mid);
 
     if (me) {
-        make_method_entry_refined(refined_class, me);
+        make_method_entry_refined(refined_class, me, warnings ? &warnings->performance : NULL);
         rb_clear_method_cache(refined_class, mid);
+    }
+    else if (warnings) {
+        RB_VM_LOCKING() {
+            rb_method_entry_make(refined_class, mid, refined_class, METHOD_VISI_PUBLIC,
+                                 VM_METHOD_TYPE_REFINED, NULL, mid, NULL, warnings);
+        }
     }
     else {
         rb_add_method(refined_class, mid, VM_METHOD_TYPE_REFINED, 0, METHOD_VISI_PUBLIC);
     }
 }
+
+void
+rb_add_refined_method_entry(VALUE refined_class, ID mid)
+{
+    add_refined_method_entry(refined_class, mid, NULL);
+}
+
+struct check_override_opt_method_arg {
+    ID mid;
+    VALUE *perf_warnings;
+};
 
 static void
 check_override_opt_method_i(VALUE klass, VALUE arg)
@@ -1410,24 +1515,29 @@ check_override_opt_method_i(VALUE klass, VALUE arg)
         return;
     }
 
-    ID mid = (ID)arg;
+    const struct check_override_opt_method_arg *data =
+        (const struct check_override_opt_method_arg *)arg;
+    ID mid = data->mid;
     const rb_method_entry_t *me, *newme;
 
     if (vm_redefinition_check_flag(klass)) {
         me = lookup_method_table(RCLASS_ORIGIN(klass), mid);
         if (me) {
             newme = rb_method_entry(klass, mid);
-            if (newme != me) rb_vm_check_redefinition_opt_method(me, me->owner);
+            if (newme != me) rb_vm_check_redefinition_opt_method(me, me->owner, data->perf_warnings);
         }
     }
-    rb_class_foreach_subclass(klass, check_override_opt_method_i, (VALUE)mid);
+    rb_class_foreach_subclass(klass, check_override_opt_method_i, arg);
 }
 
 static void
-check_override_opt_method(VALUE klass, VALUE mid)
+check_override_opt_method(VALUE klass, ID mid, VALUE *perf_warnings)
 {
     if (rb_vm_check_optimizable_mid(mid)) {
-        check_override_opt_method_i(klass, mid);
+        struct check_override_opt_method_arg arg = {
+            .mid = mid, .perf_warnings = perf_warnings,
+        };
+        check_override_opt_method_i(klass, (VALUE)&arg);
     }
 }
 
@@ -1447,20 +1557,16 @@ method_entry_modify_check(VALUE klass, rb_method_type_t type)
     }
 }
 
-/* rb_method_entry_make() runs under the VM lock, where it must not warn:
- * rb_warn() dispatches Warning.warn and writes to $stderr, either of which can
- * check for interrupts.  It formats the message instead, and the caller emits
- * it once the lock is released. */
-struct method_entry_warnings {
-    VALUE redefined; /* $VERBOSE only */
-    VALUE problem;
-};
-
 static void
 method_entry_warnings_emit(const struct method_entry_warnings *warnings)
 {
     if (warnings->redefined) rb_warning("%"PRIsVALUE, warnings->redefined);
     if (warnings->problem) rb_warn("%"PRIsVALUE, warnings->problem);
+    if (warnings->performance) {
+        for (long i = 0; i < RARRAY_LEN(warnings->performance); i++) {
+            vm_warn_redefinition_opt_method((const rb_method_entry_t *)RARRAY_AREF(warnings->performance, i));
+        }
+    }
 }
 
 /*
@@ -1480,6 +1586,8 @@ rb_method_entry_make(VALUE klass, ID mid, VALUE defined_class, rb_method_visibil
     int make_refined = 0;
     VALUE orig_klass;
     bool turn_zsuper_to_super = false;
+
+    ASSERT_vm_locking();
 
     if (NIL_P(klass)) {
         klass = rb_cObject;
@@ -1504,11 +1612,11 @@ rb_method_entry_make(VALUE klass, ID mid, VALUE defined_class, rb_method_visibil
         if (type == VM_METHOD_TYPE_ZSUPER) {
             turn_zsuper_to_super = true;
         }
-        rb_add_refined_method_entry(refined_class, mid);
+        add_refined_method_entry(refined_class, mid, warnings);
     }
     if (type == VM_METHOD_TYPE_REFINED) {
         rb_method_entry_t *old_me = lookup_method_table(RCLASS_ORIGIN(klass), mid);
-        if (old_me) rb_vm_check_redefinition_opt_method(old_me, klass);
+        if (old_me) rb_vm_check_redefinition_opt_method(old_me, klass, &warnings->performance);
     }
     else {
         klass = RCLASS_ORIGIN(klass);
@@ -1523,8 +1631,22 @@ rb_method_entry_make(VALUE klass, ID mid, VALUE defined_class, rb_method_visibil
         rb_method_entry_t *old_me = (rb_method_entry_t *)data;
         rb_method_definition_t *old_def = old_me->def;
 
-        if (rb_method_definition_eq(old_def, def)) return old_me;
-        rb_vm_check_redefinition_opt_method(old_me, klass);
+        if (rb_method_definition_eq(old_def, def)) {
+            /* The existing entry is reused, so a visibility change happens in
+             * place and ccs that still point at it must be invalidated. */
+            bool visi_changed = METHOD_ENTRY_VISI(old_me) != visi;
+            if (visi_changed) {
+                rb_vm_barrier();
+                rb_vm_check_redefinition_opt_method(old_me, klass, &warnings->performance);
+            }
+            old_def->no_redef_warning = TRUE;
+            METHOD_ENTRY_FLAGS_SET(old_me, visi, FALSE);
+            if (visi_changed) {
+                rb_clear_method_cache(klass, mid);
+            }
+            return old_me;
+        }
+        rb_vm_check_redefinition_opt_method(old_me, klass, &warnings->performance);
 
         if (old_def->type == VM_METHOD_TYPE_REFINED) make_refined = 1;
 
@@ -1597,7 +1719,7 @@ rb_method_entry_make(VALUE klass, ID mid, VALUE defined_class, rb_method_visibil
     }
 
     if (make_refined) {
-        make_method_entry_refined(klass, me);
+        make_method_entry_refined(klass, me, &warnings->performance);
     }
 
     rb_method_table_insert(klass, mtbl, mid, me);
@@ -1606,7 +1728,7 @@ rb_method_entry_make(VALUE klass, ID mid, VALUE defined_class, rb_method_visibil
 
     /* check optimized method override by a prepended module */
     if (RB_TYPE_P(orig_klass, T_MODULE)) {
-        check_override_opt_method(klass, (VALUE)mid);
+        check_override_opt_method(klass, mid, &warnings->performance);
     }
 
     return me;
@@ -1700,7 +1822,9 @@ get_overloaded_cme(const rb_callable_method_entry_t *cme)
                                                       false);
 
         RB_OBJ_WRITE(me, &def->body.iseq.cref, cme->def->body.iseq.cref);
-        RB_OBJ_WRITE(me, &def->body.iseq.iseqptr, ISEQ_BODY(cme->def->body.iseq.iseqptr)->mandatory_only_iseq);
+        const rb_iseq_t *iseq = rb_iseq_check(ISEQ_MANDATORY_ONLY_ISEQ(cme->def->body.iseq.iseqptr));
+        RB_OBJ_WRITE(me, &def->body.iseq.iseqptr, iseq);
+        def->body.iseq.body = ISEQ_BODY(iseq);
         RB_OBJ_WRITE(me, &def->original_module, cme->def->original_module);
 
         ASSERT_vm_locking();
@@ -1717,7 +1841,7 @@ rb_check_overloaded_cme(const rb_callable_method_entry_t *cme, const struct rb_c
     if (UNLIKELY(cme->def->iseq_overload) &&
         (vm_ci_flag(ci) & (VM_CALL_ARGS_SIMPLE)) &&
         (!(vm_ci_flag(ci) & VM_CALL_FORWARDING)) &&
-        (int)vm_ci_argc(ci) == ISEQ_BODY(method_entry_iseqptr(cme))->param.lead_num) {
+        (int)vm_ci_argc(ci) == iseq_param_lead_num(ISEQ_BODY(method_entry_iseqptr(cme)))) {
         VM_ASSERT(cme->def->type == VM_METHOD_TYPE_ISEQ, "type: %d", cme->def->type); // iseq_overload is marked only on ISEQ methods
 
         cme = get_overloaded_cme(cme);
@@ -1776,13 +1900,10 @@ rb_add_method(VALUE klass, ID mid, rb_method_type_t type, void *opts, rb_method_
 void
 rb_add_method_iseq(VALUE klass, ID mid, const rb_iseq_t *iseq, rb_cref_t *cref, rb_method_visibility_t visi)
 {
-    struct { /* should be same fields with rb_method_iseq_struct */
-        const rb_iseq_t *iseqptr;
-        rb_cref_t *cref;
-    } iseq_body;
-
-    iseq_body.iseqptr = iseq;
-    iseq_body.cref = cref;
+    rb_method_iseq_t iseq_body = {
+        .iseqptr = iseq,
+        .cref = cref,
+    };
 
     rb_add_method(klass, mid, VM_METHOD_TYPE_ISEQ, &iseq_body, visi);
 }
@@ -1799,10 +1920,6 @@ method_entry_set(VALUE klass, ID mid, const rb_method_entry_t *me,
     RB_VM_LOCKING() {
         newme = rb_method_entry_make(klass, mid, defined_class, visi,
                 me->def->type, me->def, 0, NULL, &warnings);
-        if (newme == me) {
-            me->def->no_redef_warning = TRUE;
-            METHOD_ENTRY_FLAGS_SET(newme, visi, FALSE);
-        }
     }
 
     method_entry_warnings_emit(&warnings);
@@ -1838,7 +1955,7 @@ rb_define_alloc_func(VALUE klass, VALUE (*func)(VALUE))
         rb_raise(rb_eTypeError, "can't define an allocator for a singleton class");
     }
     RCLASS_SET_ALLOCATOR(klass, func);
-    FL_SET_RAW(klass, RCLASS_ALLOCATOR_DEFINED);
+    rb_obj_flags_update_atomic(klass, RCLASS_ALLOCATOR_DEFINED, 0);
     rb_class_foreach_subclass(klass, propagate_alloc_func, (VALUE)func);
 }
 
@@ -1847,7 +1964,7 @@ rb_undef_alloc_func(VALUE klass)
 {
     Check_Type(klass, T_CLASS);
     RCLASS_SET_ALLOCATOR(klass, UNDEF_ALLOC_FUNC);
-    FL_SET_RAW(klass, RCLASS_ALLOCATOR_DEFINED);
+    rb_obj_flags_update_atomic(klass, RCLASS_ALLOCATOR_DEFINED, 0);
     rb_class_foreach_subclass(klass, propagate_alloc_func, (VALUE)UNDEF_ALLOC_FUNC);
 }
 
@@ -1925,7 +2042,7 @@ rb_method_entry(VALUE klass, ID id)
 static inline const rb_callable_method_entry_t *
 prepare_callable_method_entry(VALUE defined_class, ID id, const rb_method_entry_t * const me, int create)
 {
-    struct rb_id_table *mtbl;
+    VALUE mtbl;
     const rb_callable_method_entry_t *cme;
     VALUE cme_data;
     int cme_found = 0;
@@ -1934,9 +2051,13 @@ prepare_callable_method_entry(VALUE defined_class, ID id, const rb_method_entry_
         if (me->defined_class == 0) {
             RB_DEBUG_COUNTER_INC(mc_cme_complement);
             VM_ASSERT_TYPE2(defined_class, T_ICLASS, T_MODULE);
+            // Every Ractor reads and fills the callable method table.  The caller
+            // must also hold the lock across the search which found me, so that
+            // me can't be invalidated before its complement is cached.
+            ASSERT_vm_locking();
 
-            mtbl = RCLASS_WRITABLE_CALLABLE_M_TBL(defined_class);
-            if (mtbl && rb_id_table_lookup(mtbl, id, &cme_data)) {
+            mtbl = RUBY_ATOMIC_VALUE_LOAD(RCLASS_WRITABLE_CALLABLE_M_TBL(defined_class));
+            if (mtbl && rb_managed_id_table_lookup(mtbl, id, &cme_data)) {
                 cme = (rb_callable_method_entry_t *)cme_data;
                 cme_found = 1;
             }
@@ -1946,13 +2067,22 @@ prepare_callable_method_entry(VALUE defined_class, ID id, const rb_method_entry_
                 VM_ASSERT(!METHOD_ENTRY_INVALIDATED(cme));
             }
             else if (create) {
+                cme = rb_method_entry_complement_defined_class(me, me->called_id, defined_class);
+                // Others may be marking a published table: with Ractors, insert
+                // into a copy and publish that, as for the cc table.
                 if (!mtbl) {
-                    mtbl = rb_id_table_create(0);
+                    mtbl = rb_marked_id_table_new(0);
+                    rb_marked_id_table_insert(mtbl, id, (VALUE)cme);
                     RCLASS_WRITE_CALLABLE_M_TBL(defined_class, mtbl);
                 }
-                cme = rb_method_entry_complement_defined_class(me, me->called_id, defined_class);
-                rb_id_table_insert(mtbl, id, (VALUE)cme);
-                RB_OBJ_WRITTEN(defined_class, Qundef, (VALUE)cme);
+                else if (rb_multi_ractor_p()) {
+                    mtbl = rb_marked_id_table_dup(mtbl);
+                    rb_marked_id_table_insert(mtbl, id, (VALUE)cme);
+                    RCLASS_WRITE_CALLABLE_M_TBL(defined_class, mtbl);
+                }
+                else {
+                    rb_marked_id_table_insert(mtbl, id, (VALUE)cme);
+                }
                 VM_ASSERT(callable_method_entry_p(cme));
             }
             else {
@@ -2059,11 +2189,11 @@ cache_callable_method_entry(VALUE klass, ID mid, const rb_callable_method_entry_
     else {
         if (rb_multi_ractor_p()) {
             VALUE new_cc_tbl = rb_vm_cc_table_dup(cc_tbl);
-            vm_ccs_create(klass, new_cc_tbl, mid, cme);
+            vm_ccs_create(klass, new_cc_tbl, mid, cme, 0);
             RB_OBJ_ATOMIC_WRITE(klass, &RCLASSEXT_CC_TBL(RCLASS_EXT_WRITABLE(klass)), new_cc_tbl);
         }
         else {
-            vm_ccs_create(klass, cc_tbl, mid, cme);
+            vm_ccs_create(klass, cc_tbl, mid, cme, 0);
         }
     }
 }
@@ -2211,8 +2341,11 @@ callable_method_entry_refinements0(VALUE klass, ID id, VALUE *defined_class_ptr,
     }
     else {
         VALUE defined_class, *dcp = defined_class_ptr ? defined_class_ptr : &defined_class;
-        const rb_method_entry_t *me = method_entry_resolve_refinement(klass, id, with_refinements, dcp);
-        return prepare_callable_method_entry(*dcp, id, me, TRUE);
+        RB_VM_LOCKING() {
+            const rb_method_entry_t *me = method_entry_resolve_refinement(klass, id, with_refinements, dcp);
+            cme = prepare_callable_method_entry(*dcp, id, me, TRUE);
+        }
+        return cme;
     }
 }
 
@@ -2244,9 +2377,7 @@ rb_method_entry_without_refinements(VALUE klass, ID id, VALUE *defined_class_ptr
 const rb_callable_method_entry_t *
 rb_callable_method_entry_without_refinements(VALUE klass, ID id, VALUE *defined_class_ptr)
 {
-    VALUE defined_class, *dcp = defined_class_ptr ? defined_class_ptr : &defined_class;
-    const rb_method_entry_t *me = method_entry_resolve_refinement(klass, id, FALSE, dcp);
-    return prepare_callable_method_entry(*dcp, id, me, TRUE);
+    return callable_method_entry_without_refinements(klass, id, defined_class_ptr);
 }
 
 static const rb_method_entry_t *
@@ -2337,7 +2468,7 @@ remove_method(VALUE klass, ID mid)
     rb_clear_method_cache(klass, mid);
     rb_id_table_delete(RCLASS_WRITABLE_M_TBL(klass), mid);
 
-    rb_vm_check_redefinition_opt_method(me, klass);
+    rb_vm_check_redefinition_opt_method(me, klass, NULL);
 
     if (me->def->type == VM_METHOD_TYPE_REFINED) {
         rb_add_refined_method_entry(klass, mid);
@@ -2404,20 +2535,29 @@ rb_export_method(VALUE klass, ID name, rb_method_visibility_t visi)
     }
 
     if (METHOD_ENTRY_VISI(me) != visi) {
-        rb_vm_check_redefinition_opt_method(me, klass);
+        rb_vm_check_redefinition_opt_method(me, klass, NULL);
 
         if (klass == defined_class || origin_class == defined_class) {
-            if (me->def->type == VM_METHOD_TYPE_REFINED) {
-                // Refinement method entries should always be public because the refinement
-                // search is always performed.
-                if (me->def->body.refined.orig_me) {
-                    METHOD_ENTRY_VISI_SET((rb_method_entry_t *)me->def->body.refined.orig_me, visi);
+            // On a private/protected miss, vm_call_method stores the
+            // method_missing_reason into cc->aux_, a union that also holds the
+            // bf read by vm_call_single_noarg_leaf_builtin. If a Ractor saw the
+            // new visibility through a cc still dispatching to that handler,
+            // it would clobber bf under a concurrent caller. Flipping and
+            // invalidating under one barrier keeps each cc to one visibility.
+            RB_VM_LOCKING() {
+                rb_vm_barrier();
+                if (me->def->type == VM_METHOD_TYPE_REFINED) {
+                    // Refinement method entries should always be public because the refinement
+                    // search is always performed.
+                    if (me->def->body.refined.orig_me) {
+                        METHOD_ENTRY_VISI_SET((rb_method_entry_t *)me->def->body.refined.orig_me, visi);
+                    }
                 }
+                else {
+                    METHOD_ENTRY_VISI_SET(me, visi);
+                }
+                rb_clear_method_cache(klass, name);
             }
-            else {
-                METHOD_ENTRY_VISI_SET(me, visi);
-            }
-            rb_clear_method_cache(klass, name);
         }
         else {
             rb_add_method(klass, name, VM_METHOD_TYPE_ZSUPER, 0, visi);
@@ -2834,7 +2974,7 @@ rb_mod_protected_method_defined(int argc, VALUE *argv, VALUE mod)
 int
 rb_method_entry_eq(const rb_method_entry_t *m1, const rb_method_entry_t *m2)
 {
-    return rb_method_definition_eq(m1->def, m2->def);
+    return rb_method_definition_eq(rb_method_entry_def_acquire(m1), rb_method_entry_def_acquire(m2));
 }
 
 static const rb_method_definition_t *
@@ -2850,7 +2990,7 @@ original_method_definition(const rb_method_definition_t *def)
             }
             break;
           case VM_METHOD_TYPE_ALIAS:
-            def = def->body.alias.original_me->def;
+            def = rb_method_entry_def_acquire(rb_method_alias_original_me(def));
             goto again;
           default:
             break;
@@ -2935,7 +3075,7 @@ rb_hash_method_definition(st_index_t hash, const rb_method_definition_t *def)
 st_index_t
 rb_hash_method_entry(st_index_t hash, const rb_method_entry_t *me)
 {
-    return rb_hash_method_definition(hash, me->def);
+    return rb_hash_method_definition(hash, rb_method_entry_def_acquire(me));
 }
 
 void
@@ -2979,7 +3119,7 @@ rb_add_alias(VALUE klass, ID alias_name, ID original_name, rb_method_visibility_
         goto again;
       case VM_METHOD_TYPE_ALIAS:
         visi = METHOD_ENTRY_VISI(orig_me);
-        orig_me = orig_me->def->body.alias.original_me;
+        orig_me = rb_method_alias_original_me(rb_method_entry_def_acquire(orig_me));
         VM_ASSERT(orig_me->def->type != VM_METHOD_TYPE_ALIAS);
         break;
       default: break;
@@ -3012,11 +3152,13 @@ rb_add_alias(VALUE klass, ID alias_name, ID original_name, rb_method_visibility_
 
     if (orig_me->defined_class == 0) {
         struct method_entry_warnings warnings = {0};
-        const rb_method_entry_t *alias_me =
-            // TODO: needs vm lock?
-            rb_method_entry_make(target_klass, alias_name, target_klass, visi,
-                                 VM_METHOD_TYPE_ALIAS, NULL, orig_me->called_id,
-                                 (void *)rb_method_entry_clone(orig_me), &warnings);
+        const rb_method_entry_t *alias_me;
+
+        RB_VM_LOCKING() {
+            alias_me = rb_method_entry_make(target_klass, alias_name, target_klass, visi,
+                                            VM_METHOD_TYPE_ALIAS, NULL, orig_me->called_id,
+                                            (void *)rb_method_entry_clone(orig_me), &warnings);
+        }
 
         method_entry_warnings_emit(&warnings);
         method_added(target_klass, alias_name, alias_me);
@@ -3315,18 +3457,20 @@ rb_mod_ruby2_keywords(int argc, VALUE *argv, VALUE module)
 
         if (module == defined_class || origin_class == defined_class) {
             switch (me->def->type) {
-              case VM_METHOD_TYPE_ISEQ:
-                if (ISEQ_BODY(me->def->body.iseq.iseqptr)->param.flags.has_rest &&
-                        !ISEQ_BODY(me->def->body.iseq.iseqptr)->param.flags.has_post &&
-                        !ISEQ_BODY(me->def->body.iseq.iseqptr)->param.flags.has_kw &&
-                        !ISEQ_BODY(me->def->body.iseq.iseqptr)->param.flags.has_kwrest) {
-                    ISEQ_BODY(me->def->body.iseq.iseqptr)->param.flags.ruby2_keywords = 1;
+              case VM_METHOD_TYPE_ISEQ: {
+                const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(me->def->body.iseq.iseqptr));
+                if (flags.has_rest &&
+                        !flags.has_post &&
+                        !flags.has_kw &&
+                        !flags.has_kwrest) {
+                    iseq_param_flags_ptr(ISEQ_BODY(me->def->body.iseq.iseqptr))->ruby2_keywords = true;
                     rb_clear_method_cache(module, name);
                 }
                 else {
                     rb_warn("Skipping set of ruby2_keywords flag for %"PRIsVALUE" (method accepts keywords or post arguments or method does not accept argument splat)", QUOTE_ID(name));
                 }
                 break;
+              }
               case VM_METHOD_TYPE_BMETHOD: {
                 VALUE procval = me->def->body.bmethod.proc;
                 if (vm_block_handler_type(procval) == block_handler_type_proc) {
@@ -3336,11 +3480,12 @@ rb_mod_ruby2_keywords(int argc, VALUE *argv, VALUE module)
                 if (vm_block_handler_type(procval) == block_handler_type_iseq) {
                     const struct rb_captured_block *captured = VM_BH_TO_ISEQ_BLOCK(procval);
                     const rb_iseq_t *iseq = rb_iseq_check(captured->code.iseq);
-                    if (ISEQ_BODY(iseq)->param.flags.has_rest &&
-                            !ISEQ_BODY(iseq)->param.flags.has_post &&
-                            !ISEQ_BODY(iseq)->param.flags.has_kw &&
-                            !ISEQ_BODY(iseq)->param.flags.has_kwrest) {
-                        ISEQ_BODY(iseq)->param.flags.ruby2_keywords = 1;
+                    const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
+                    if (flags.has_rest &&
+                            !flags.has_post &&
+                            !flags.has_kw &&
+                            !flags.has_kwrest) {
+                        iseq_param_flags_ptr(ISEQ_BODY(iseq))->ruby2_keywords = true;
                         rb_clear_method_cache(module, name);
                     }
                     else {
@@ -3755,6 +3900,32 @@ static VALUE
 obj_respond_to_missing(VALUE obj, VALUE mid, VALUE priv)
 {
     return Qfalse;
+}
+
+static void
+method_uncached(VALUE klass, const char *name)
+{
+    rb_method_entry_t *me = lookup_method_table(klass, rb_intern(name));
+
+    VM_ASSERT(me != NULL);
+    me->def->uncached = 1;
+}
+
+/* Called a fixed number of times per class, from a class body, so a cc would be
+ * a permanent cost per class for no reuse. */
+void
+Init_uncached_methods(void)
+{
+    static const char *const names[] = {
+        "public", "protected", "private", "module_function", "ruby2_keywords",
+        "alias_method", "undef_method", "remove_method",
+        "attr_reader", "attr_writer", "attr_accessor",
+        "include", "prepend",
+    };
+
+    for (int i = 0; i < numberof(names); i++) {
+        method_uncached(rb_cModule, names[i]);
+    }
 }
 
 void

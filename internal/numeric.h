@@ -8,12 +8,14 @@
  *             file COPYING are met.  Consult the file for details.
  * @brief      Internal header for Numeric.
  */
+#include <float.h>              /* for DBL_* and DECIMAL_DIG */
 #include "internal/bignum.h"    /* for BIGNUM_POSITIVE_P */
 #include "internal/bits.h"      /* for RUBY_BIT_ROTL */
 #include "internal/compar.h"    /* for rb_cmperr_reason */
 #include "internal/fixnum.h"    /* for FIXNUM_POSITIVE_P */
 #include "internal/vm.h"        /* for rb_method_basic_definition_p */
 #include "ruby/ruby.h"          /* for USE_FLONUM */
+#include "ruby/util.h"          /* for DECIMAL_SIZE_OF */
 
 #define ROUND_TO(mode, even, up, down) \
     ((mode) == RUBY_NUM_ROUND_HALF_EVEN ? even : \
@@ -54,6 +56,47 @@ struct RFloat {
 };
 
 #define RFLOAT(obj)  ((struct RFloat *)(obj))
+
+#ifdef DBL_DECIMAL_DIG
+# define RUBY_FLOAT_DECIMAL_DIG DBL_DECIMAL_DIG
+#else
+# define RUBY_FLOAT_DECIMAL_DIG DECIMAL_DIG
+#endif
+
+/* Subnormals can extend the exponent range below DBL_MIN_10_EXP
+ * by up to RUBY_FLOAT_DECIMAL_DIG decimal places. */
+#define RUBY_FLOAT_EXP_FITS(limit) \
+    (DBL_MAX_10_EXP < (limit) && DBL_MIN_10_EXP - RUBY_FLOAT_DECIMAL_DIG > -(limit))
+#if RUBY_FLOAT_EXP_FITS(100)
+# define RUBY_FLOAT_EXP_DIGITS 2
+#elif RUBY_FLOAT_EXP_FITS(1000)
+# define RUBY_FLOAT_EXP_DIGITS 3
+#elif RUBY_FLOAT_EXP_FITS(10000)
+# define RUBY_FLOAT_EXP_DIGITS 4
+#elif RUBY_FLOAT_EXP_FITS(100000)
+# define RUBY_FLOAT_EXP_DIGITS 5
+#elif RUBY_FLOAT_EXP_FITS(1000000)
+# define RUBY_FLOAT_EXP_DIGITS 6
+#elif RUBY_FLOAT_EXP_FITS(10000000)
+# define RUBY_FLOAT_EXP_DIGITS 7
+#elif RUBY_FLOAT_EXP_FITS(100000000)
+# define RUBY_FLOAT_EXP_DIGITS 8
+#else
+# define RUBY_FLOAT_EXP_DIGITS DECIMAL_SIZE_OF(int)
+#endif
+#undef RUBY_FLOAT_EXP_FITS
+
+/*
+ * Maximum length of a Float#to_s or Marshal decimal string, excluding the
+ * terminating NUL.  In addition to the significant digits, allow for a
+ * sign, a decimal point, "e+" or "e-", and at least two exponent digits.
+ *
+ * Both formats use exponential notation if the first significant digit
+ * would appear beyond the fourth decimal place.  The longest fixed-point
+ * prefix is therefore "-0.000", which fits in the six extra characters
+ * reserved above.
+ */
+#define RUBY_FLOAT_STR_MAX_LEN (1 + RUBY_FLOAT_DECIMAL_DIG + 1 + 2 + RUBY_FLOAT_EXP_DIGITS)
 
 /* numeric.c */
 int rb_num_to_uint(VALUE val, unsigned int *ret);

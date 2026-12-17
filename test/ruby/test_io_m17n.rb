@@ -371,6 +371,33 @@ EOT
          end)
   end
 
+  def test_s_pipe_encoding_keywords
+    IO.pipe(external_encoding: "euc-jp") do |r, w|
+      assert_equal(Encoding::EUC_JP, r.external_encoding)
+      assert_nil(r.internal_encoding)
+    end
+    IO.pipe(encoding: "euc-jp:utf-8") do |r, w|
+      assert_equal(Encoding::EUC_JP, r.external_encoding)
+      assert_equal(Encoding::UTF_8, r.internal_encoding)
+    end
+    IO.pipe(external_encoding: "euc-jp", internal_encoding: "utf-8", undef: :replace) do |r, w|
+      assert_equal(Encoding::EUC_JP, r.external_encoding)
+      assert_equal(Encoding::UTF_8, r.internal_encoding)
+      w << "\xA4\xA2".b
+      w.close
+      assert_equal("\u3042", r.read)
+    end
+    EnvUtil.with_default_internal(Encoding::UTF_8) do
+      IO.pipe(external_encoding: "euc-jp", internal_encoding: nil) do |r, w|
+        assert_equal(Encoding::EUC_JP, r.external_encoding)
+        assert_nil(r.internal_encoding)
+      end
+    end
+    assert_raise_with_message(ArgumentError, /encoding specified twice/) do
+      IO.pipe("euc-jp", external_encoding: "utf-8") {}
+    end
+  end
+
   def test_dup
     pipe("utf-8:euc-jp",
          proc do |w|
@@ -529,6 +556,25 @@ EOT
       open("tmp", "r:iso-2022-jp:euc-jp") {|f|
         assert_equal("\xa3\xb0".force_encoding("euc-jp"), f.getc)
         assert_equal("\xa3\xb1".force_encoding("euc-jp"), f.getc)
+      }
+    }
+  end
+
+  def test_eof_with_char_held_by_converter
+    with_tmpdir {
+      # UTF8-MAC holds the last character until it knows no combining
+      # mark follows.
+      generate_file('tmp', "ab")
+      open("tmp", "r:utf8-mac:utf-8") {|f|
+        assert_equal("a", f.getc)
+        assert_not_predicate(f, :eof?)
+        assert_equal("b", f.getc)
+        assert_predicate(f, :eof?)
+      }
+      open("tmp", "r:utf8-mac:utf-8") {|f|
+        chars = []
+        chars << f.readchar until f.eof?
+        assert_equal(%w[a b], chars)
       }
     }
   end
@@ -2258,6 +2304,17 @@ EOT
     end;
   end
 
+  def test_bom_mode_flag_short_encoding_opt
+    # A BOM flag carried in from the mode string must not make a shorter
+    # encoding: option underflow the name length in parse_mode_enc.
+    assert_normal_exit("#{<<~"begin;"}\n#{<<~'end;'}", "must not overflow parse_mode_enc")
+    begin;
+      File.open(IO::NULL, "r:BOM|UTF-8", encoding: "ab:cd") rescue nil
+      File.open(IO::NULL, "r:BOM|UTF-8", encoding: "a:b") rescue nil
+      File.open(IO::NULL, "r:BOM|UTF-8", encoding: "x:y") rescue nil
+    end;
+  end
+
   def test_bom_non_utf
     enc = nil
 
@@ -2304,6 +2361,28 @@ EOT
       }
       assert_equal(Encoding::UTF_8, enc)
       assert_equal("abc", File.binread("test"))
+    }
+  end
+
+  def test_read_utf16le_invalid_surrogate_split_across_reads
+    # The converter may hold readagain bytes from the previous fill;
+    # fill_cbuf must not put those back into rbuf.
+    with_pipe("UTF-16LE:UTF-8") {|r, w|
+      w.write("\x00\xD8\x41".b)
+      t = Thread.new {
+        sleep 0.1
+        w.write("\x00\x42\x00\x0a\x00".b)
+        w.close
+      }
+      begin
+        e = assert_raise(Encoding::InvalidByteSequenceError) { r.gets }
+        assert_equal("\x00\xD8".b, e.error_bytes)
+        assert_equal("\x41\x00".b, e.readagain_bytes)
+        assert_equal("AB\n", r.gets)
+        assert_nil(r.gets)
+      ensure
+        t.join
+      end
     }
   end
 

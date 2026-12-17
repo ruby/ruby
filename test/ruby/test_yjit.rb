@@ -49,10 +49,16 @@ class TestYJIT < Test::Unit::TestCase
   def test_command_line_switches
     assert_in_out_err('--yjit-', '', [], /invalid option --yjit-/)
     assert_in_out_err('--yjithello', '', [], /invalid option --yjithello/)
-    limit = /mswin/ =~ RUBY_PLATFORM ? 3 : 5
+    limit = /x64-mswin/ =~ RUBY_PLATFORM ? 3 : 5
     assert_in_out_err("--yjit-temp-regs=#{limit + 1}", '', [], /--yjit-temp-regs must be <= #{limit}\n.*invalid YJIT option 'temp-regs=#{limit + 1}'/m)
     #assert_in_out_err('--yjit-call-threshold', '', [], /--yjit-call-threshold needs an argument/)
     #assert_in_out_err('--yjit-call-threshold=', '', [], /--yjit-call-threshold needs an argument/)
+  end
+
+  def test_exec_mem_size_rejects_sizes_that_overflow_u32
+    # 4095 MiB is the largest size whose byte count fits in u32.
+    assert_in_out_err(%w[--yjit --yjit-exec-mem-size=4095 -e] + ['p RubyVM::YJIT.enabled?'], '', ['true'], [])
+    assert_in_out_err(%w[--yjit-exec-mem-size=4096 -e] + [''], '', [], /invalid YJIT option 'exec-mem-size=4096'/)
   end
 
   def test_perf_map_on_windows
@@ -1046,6 +1052,41 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_super_with_nil_block_arg_and_receiver_like_arg
+    # [Bug #22712]
+    # The first argument is an instance of the class with the method
+    assert_compiles(<<~'RUBY', insns: %i[invokesuper], result: %i[no_block no_block])
+      class A
+        def foo(x) = block_given? ? yield : :no_block
+      end
+
+      class B < A
+        def foo(x) = super(x, &nil)
+      end
+
+      b = B.new
+      [b.foo(b) { :from_caller }, b.foo(1) { :from_caller }]
+    RUBY
+  end
+
+  def test_super_with_block_arg_checks_self_not_first_arg
+    # [Bug #22712]
+    # With a block argument, the first argument used to be checked in place
+    # of `self`, running Array#include? on an Integer.
+    assert_compiles(<<~'RUBY', result: "Integer (expected Sub)")
+      class Sub < Array
+        def include?(x) = 0x6f56.instance_exec { super(x, &nil) }
+      end
+
+      sub = Sub.new
+      begin
+        sub.include?(sub)
+      rescue TypeError => e
+        e.message[/\w+ \(expected \w+\)/]
+      end
+    RUBY
+  end
+
   def test_super_bmethod
     # Bmethod defined at class scope
     assert_compiles(<<~'RUBY', insns: %i[invokesuper], result: true, exits: {})
@@ -1287,6 +1328,15 @@ class TestYJIT < Test::Unit::TestCase
 
       return :did_compile1 if eval('compiled_iseq? { nil.to_i }')
 
+      RubyVM::YJIT.max_compile_time_ns = RubyVM::YJIT.total_compile_time_ns + 1_000_000_000
+      return :not_compiled3 unless eval('compiled_iseq? { nil.to_i }')
+
+      RubyVM::YJIT.max_compile_time_ns = 1
+      return :did_compile2 if eval('compiled_iseq? { nil.to_i }')
+
+      RubyVM::YJIT.max_compile_time_ns = 0
+      return :not_compiled4 unless eval('compiled_iseq? { nil.to_i }')
+
       :ok
     RUBY
   end
@@ -1523,6 +1573,22 @@ class TestYJIT < Test::Unit::TestCase
         a1=a2=a3=a4=a5=a6=a7=a8=a9=a10=a11=a12=a13=a14=a15=a16=a17=a18=a19=a20=a21=a22=a23=a24=a25=a26=a27=a28=a29=a30 = :ok
         a30
       end
+    RUBY
+  end
+
+  def test_invokeblock_ifunc_keywords
+    assert_compiles(<<~'RUBY', result: [[[[], {key: 1}], [[], {key: 2}]], [[[], {key: 3}]]])
+      class Items
+        include Enumerable
+        def each
+          i = 1
+          while i <= 3
+            yield [], key: i
+            i += 1
+          end
+        end
+      end
+      Items.new.each_slice(2).to_a
     RUBY
   end
 
@@ -1772,6 +1838,82 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  # [Bug #22551]
+  def test_str_concat_keeps_coderange
+    # String#valid_encoding? and such can't tell whether the code range is
+    # cached since they scan the string when it isn't, so look at the flags.
+    assert_compiles(<<~'RUBY', insns: %i[opt_ltlt], result: %w[7bit valid valid valid valid broken unknown unknown], exits: :any)
+      require 'objspace'
+
+      # The script runs in the C locale, so say which encoding every string is in.
+      def coderange(str) = ObjectSpace.dump(str)[/"coderange":"(\w+)"/, 1]
+      def scanned(str) = str.dup.force_encoding("UTF-8").tap(&:valid_encoding?)
+      def unscanned(str) = [str].pack("a*").force_encoding("UTF-8")
+      def append(a, b) = a << b
+
+      [
+        append(scanned("abc"), scanned("def")),
+        append(scanned("abc"), scanned("\u00e9")),
+        append(scanned("\u00e9"), scanned("abc")),
+        append(scanned("\u00e9"), scanned("\u00e9")),
+        append(scanned("\u00e9"), unscanned("\u00e9")),
+        append(scanned("\u00e9"), scanned("\xE3")),
+        # A receiver that hasn't been scanned might be broken, so it stays unscanned.
+        append(unscanned("\u00e9"), scanned("\u00e9")),
+        append(unscanned("\xE3"), scanned("\u00e9")),
+      ].map { |str| coderange(str) }
+    RUBY
+  end
+
+  def test_str_concat_encodings_with_same_inline_bits
+    # Every encoding with an index of 127 or more has the same encoding bits in
+    # the flags of its strings, so those bits can't tell two of them apart.
+    assert_compiles(<<~'RUBY', insns: %i[opt_ltlt], result: :compatibility_error)
+      def append(a, b) = a << b
+
+      require "-test-/string"
+
+      padding = [127 - Encoding.list.size, 0].max
+      enc1, enc2 = Array.new(padding + 2) { |i| Bug::String.rb_define_dummy_encoding("YJIT_DUMMY_#{i}") }.last(2)
+
+      append(+"a", "b")
+      begin
+        append("a".dup.force_encoding(enc1), "b".dup.force_encoding(enc2).tap(&:valid_encoding?))
+        :no_error
+      rescue Encoding::CompatibilityError
+        :compatibility_error
+      end
+    RUBY
+  end
+
+  def test_str_concat_broken_strings_into_valid
+    # Two halves of one character. The result must not be left marked broken.
+    assert_compiles(<<~'RUBY', insns: %i[opt_ltlt], result: [false, false, true, "\u3042"])
+      def append(a, b) = a << b
+
+      head = "\xE3".dup.force_encoding("UTF-8")
+      tail = "\x81\x82".dup.force_encoding("UTF-8")
+      head_valid = head.valid_encoding?
+      tail_valid = tail.valid_encoding?
+      append(head, tail)
+      [head_valid, tail_valid, head.valid_encoding?, head]
+    RUBY
+  end
+
+  def test_str_concat_empty_string_to_frozen
+    assert_compiles(<<~'RUBY', insns: %i[opt_ltlt], result: :frozen_error)
+      def append(a, b) = a << b
+
+      append(+"a", "b")
+      begin
+        append("a".freeze, "")
+        :no_error
+      rescue FrozenError
+        :frozen_error
+      end
+    RUBY
+  end
+
   def test_io_reopen_clobbering_singleton_class
     assert_compiles(<<~RUBY, result: [:ok, :ok], exits: { definesmethod: 1, opt_eq: 2 })
       def $stderr.to_i = :i
@@ -1862,6 +2004,17 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_many_keywords
+    # More keyword parameters than fit in the packed parameter word.
+    assert_compiles(<<~'RUBY', exits: :any, result: [[127, {}], [127, {x: 1}], [255, 2], [:o, :x]])
+      eval("def req(#{Array.new(128) {|i| "r#{i}:" }.join(", ")}, **kw) = [r127, kw]")
+      eval("def opt(#{Array.new(256) {|i| "o#{i}: #{i}" }.join(", ")}, o256: 1.succ) = [o255, o256]")
+      def use(kw) = [req(**kw), req(**kw, x: 1), opt, opt(o255: :o, o256: :x)]
+
+      use(Array.new(128) {|i| [:"r#{i}", i] }.to_h)
+    RUBY
+  end
+
   def test_kw_splat_nil
     assert_compiles(<<~'RUBY', result: %i[ok ok], no_send_fallbacks: true)
       def id(x) = x
@@ -1878,6 +2031,43 @@ class TestYJIT < Test::Unit::TestCase
       def use(empty) = foo(*empty)
 
       use([])
+    RUBY
+  end
+
+  def test_cfunc_splat_at_vm_stack_limit
+    # A splat into a variadic C function right below the VM stack limit must
+    # side-exit and raise SystemStackError instead of writing the array over
+    # the control frames.
+    assert_separately(["--yjit", "--yjit-call-threshold=1"], <<~'RUBY')
+      class SplatArray < Array
+        def rec(depth, args) = depth == 0 ? push(*args) : rec(depth - 1, args)
+      end
+      ary = SplatArray.new
+      overflows = ->(depth) do
+        ary.rec(depth, [])
+        false
+      rescue SystemStackError
+        true
+      end
+
+      # Find the depth at which the recursion itself overflows the VM stack
+      hi = 1
+      hi *= 2 until overflows[hi]
+      lo = hi / 2
+      while hi - lo > 1
+        mid = (lo + hi) / 2
+        overflows[mid] ? hi = mid : lo = mid
+      end
+
+      # Splat the largest array that stays on the stack at every depth near the limit
+      raised = false
+      args = Array.new(126, nil)
+      (hi - 100).upto(hi + 10) do |depth|
+        ary.rec(depth, args)
+      rescue SystemStackError
+        raised = true
+      end
+      assert_true(raised)
     RUBY
   end
 
@@ -2080,6 +2270,39 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  # Redefining dep frees the only block assuming Strings have no singleton class. That must not
+  # leave behind the empty set that means a singleton class was seen, or the recompiled block
+  # stops assuming and the later singleton class invalidates nothing.
+  def test_freeing_last_no_singleton_class_block_allows_reassuming
+    stats = assert_compiles(<<~'RUBY', result: ["bar", "bar", "foo"], exits: :any)
+      def define_singleton(str, define)
+        if define
+          # Wrap a C method frame to avoid exiting JIT code on defineclass
+          [nil].reverse_each do
+            class << str
+              def +(_) = "foo"
+            end
+          end
+        end
+        "bar"
+      end
+
+      def dep = nil
+
+      def entry(define)
+        str = ""
+        ret = str + define_singleton(str, define)
+        dep
+        ret
+      end
+
+      result = [entry(false)]
+      def dep = nil
+      result << entry(false) << entry(true)
+    RUBY
+    assert_equal 1, stats[:invalidate_no_singleton_class]
+  end
+
   def test_stack_temps_beyond_temp_regs
     assert_separately(%w[--yjit-call-threshold=1 --yjit-temp-regs=3], <<~RUBY)
       def foo(a) = [a, a, a, a]
@@ -2087,7 +2310,156 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_invalidate_after_failed_block_series
+    assert_ruby_status(%w[--disable-all --yjit --yjit-call-threshold=2 --yjit-exec-mem-size=1], <<~'RUBY')
+      class A; def m(esc) = esc ? 2 : 1; end
+      class B; eval "def m(esc); a = b = 1; #{'b = a; a = b; ' * 2000}binding if esc; a; end"; end
+      B.new.m(true)
+
+      def call_site(o, esc)
+        v = o.m(false)
+        binding if esc
+        v
+      end
+
+      call_site(A.new, false)
+      call_site(A.new, false)
+
+      i = 0
+      eval "def f#{i += 1}(a) = a + 1; f#{i}(1); f#{i}(1)" while RubyVM::YJIT.runtime_stats[:code_region_size] < 1024 * 1024 - 32 * 1024
+
+      call_site(B.new, false)
+      call_site(A.new, true)
+    RUBY
+  end
+
+  def test_invalidate_block_shrunk_by_fallthrough
+    # [Bug #22617]
+    # --yjit-stats masks this bug due to layout change.
+    assert_ruby_status(%w[--disable-all --yjit-call-threshold=2], <<~RUBY)
+      # This is a regression test; the following commentary
+      # is about what happened on a buggy version on x86-64.
+      A = 1
+
+      def run(x, switch)
+        binding if switch == :escape
+        (if switch
+           x #  true-arm: getlocal x; jump
+         else
+           x # false-arm: getlocal x
+         end) + A       # opt_getconstant_path; opt_plus
+      end
+
+      3.times { run(1, true) }
+      run(1, false)
+      # At this point, we have for machine code:
+      #            +--------------------------------------------+
+      #            v                                            ^
+      # true-arm   opt_getconstant_path  ...  leave  [false-arm jump]
+
+      Object.send(:remove_const, :A)
+      def Object.const_missing(_) = 2
+      # The block for opt_getconstant_path was invalidated, and the false-arm
+      # jump now targets a stub.
+
+      run(1, false)
+      # The false-arm jump shrunk to zero bytes because it sits where the write
+      # cursor was when its stub was hit. The false-arm block is now too small
+      # to house a jump for invalidation.
+
+      run(1, :escape) # invalidate the false-arm block, inducing a panic
+
+      raise "wrong result" unless run(1, false) == 3
+    RUBY
+  end
+
+  def test_invlidation_relinking_after_hitting_empty_defer_stub
+    # [Bug #22617]
+    assert_compiles(<<~RUBY, result: [1, 1, 1, 2, 2, 2, 2], exits: {})
+      class String
+        def foo = 1
+      end
+
+      class Obj
+        def to_s = "obj"
+      end
+
+      a = [Obj.new]
+
+      def run(a) = a.join.foo
+
+      # Array#join calls to_s, and we end up with the following code layout:
+      #
+      #     send-to-join  defer-compilation  Obj#to_s-body  send-to-foo
+      #
+      # At one point, delete_empty_defer_block() made a bookkeeping error
+      # which prevented the proper relinking to `def foo = 2` below. The
+      # test took a side-exit every iteration.
+
+      results = []
+      i = 0
+      while i < 7
+        if i == 3
+          class String
+            def foo = 2 # invalidates the block for `foo`
+          end
+        end
+        results << run(a)
+        i += 1
+      end
+      results
+    RUBY
+  end
+
+  # make_singleton_class() only calls into YJIT once YJIT has assumed String instances have
+  # no singleton class, so a singleton class made before that must not disable the assumption.
+  def test_singleton_class_before_assumption_does_not_disable_it
+    stats = assert_compiles(<<~RUBY, result: ["bar", "foo"], exits: :any)
+      String.new("pre").singleton_class
+      #{singleton_plus_helpers}
+      [entry(false), entry(true)]
+    RUBY
+    assert_equal 1, stats[:invalidate_no_singleton_class]
+  end
+
+  # One singleton class clears jit_singleton_class_tracked, so it must invalidate every block
+  # assuming no singleton class, or a later singleton class never invalidates entry2().
+  def test_singleton_class_invalidation_covers_every_assuming_iseq
+    stats = assert_compiles(<<~RUBY, result: ["bar", "bar", "foo", "foo"], exits: :any)
+      #{singleton_plus_helpers}
+      def entry2(define)
+        str = ""
+        str + define_singleton(str, define)
+      end
+      [entry(false), entry2(false), entry(true), entry2(true)]
+    RUBY
+    assert_equal 2, stats[:invalidate_no_singleton_class]
+  end
+
   private
+
+  # entry(false) compiles `str + ...` to rb_str_plus() without a class guard by assuming
+  # Strings have no singleton class; entry(true) gives `str` a singleton class with its own #+.
+  def singleton_plus_helpers
+    <<~'RUBY'
+      def define_singleton(str, define)
+        if define
+          # Wrap a C method frame to avoid exiting JIT code on defineclass
+          [nil].reverse_each do
+            class << str
+              def +(_) = "foo"
+            end
+          end
+        end
+        "bar"
+      end
+
+      def entry(define)
+        str = ""
+        str + define_singleton(str, define)
+      end
+    RUBY
+  end
 
   def code_gc_helpers
     <<~'RUBY'

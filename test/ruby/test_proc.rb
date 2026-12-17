@@ -157,6 +157,9 @@ class TestProc < Test::Unit::TestCase
     assert_not_equal(a, b, "[ruby-dev:22601]")
 
     assert_equal(*m_nest{}, "[ruby-core:84583] Feature #14627")
+
+    c = proc { |a, b| }.curry
+    assert_equal(c, c)
   end
 
   def test_hash_equal
@@ -266,6 +269,22 @@ class TestProc < Test::Unit::TestCase
     assert(!m.call, "without block second")
   ensure
     $VERBOSE = verbose_bak
+  end
+
+  def test_break_in_method_to_proc_block
+    def self.yield_size(*args)
+      yield args.size
+      flunk "break should exit the proc call"
+    end
+
+    pr = method(:yield_size).to_proc
+    args = Array.new(256, :a)
+    result = [
+      :before,
+      pr.call(:a) { |size| break size },
+      pr.call(*args) { |size| break size },
+    ]
+    assert_equal([:before, 1, args.size], result)
   end
 
   def test_block_given_method_to_proc

@@ -139,6 +139,33 @@ class OpenSSL::TestDigest < OpenSSL::TestCase
     assert_equal(hex, OpenSSL::Digest.hexdigest("KECCAK-256", ""))
   end if openssl?(3, 2, 0)
 
+  def test_xof_squeeze
+    if openssl? && !openssl?(3, 3, 0) || libressl?
+      omit "EVP_DigestSqueeze() is not supported"
+    end
+
+    # NIST CAVP test vectors, "SHA-3 XOF Test Vectors for Byte-Oriented Output"
+    # SHAKE128VariableOut.rsp, COUNT = 9
+    outputlen = 136 # in bits
+    msg = ["f167511ec8864979302237abea4cf7ef"].pack("H*")
+    output = ["20f8938daa54b260860a104f8556278bac"].pack("H*")
+
+    digest = OpenSSL::Digest.new("SHAKE128")
+    digest.update(msg)
+    assert_equal(output, digest.dup.squeeze(17))
+    assert_equal(outputlen / 8, output.bytesize)
+    assert_equal(output, digest.squeeze(8) + digest.squeeze(9))
+  end
+
+  def test_xof_digest
+    # SHAKE had a default output length in OpenSSL < 3.4
+    return unless openssl?(3, 4, 0)
+
+    digest = OpenSSL::Digest.new("SHAKE128")
+    assert_raise(OpenSSL::Digest::DigestError) { digest.digest }
+    assert_match(/#<OpenSSL::Digest: SHAKE128/, digest.inspect)
+  end
+
   def test_openssl_digest
     assert_equal OpenSSL::Digest::MD5, OpenSSL::Digest("MD5")
 

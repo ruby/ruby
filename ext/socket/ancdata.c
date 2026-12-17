@@ -1616,7 +1616,7 @@ bsock_recvmsg_internal(VALUE sock,
 
     if (grow_buffer) {
         int grown = 0;
-        if (NIL_P(vmaxdatlen) && ss != -1 && ss == (ssize_t)iov.iov_len) {
+        if (NIL_P(vmaxdatlen) && ss != -1 && ss >= (ssize_t)iov.iov_len) {
             if (SIZE_MAX/2 < maxdatlen)
                 rb_raise(rb_eArgError, "max data length too big");
             maxdatlen *= 2;
@@ -1656,6 +1656,11 @@ bsock_recvmsg_internal(VALUE sock,
             }
         }
     }
+
+    /* With MSG_TRUNC, Linux returns the full datagram length, which can
+     * exceed the buffer. Only maxdatlen bytes were written. */
+    if (ss > (ssize_t)maxdatlen)
+        ss = (ssize_t)maxdatlen;
 
     if (NIL_P(dat_str))
         dat_str = rb_str_new(datbuf, ss);

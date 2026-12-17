@@ -86,7 +86,7 @@ use std::convert::From;
 use std::ffi::{CString, CStr};
 use std::fmt::{Debug, Formatter};
 use std::os::raw::{c_char, c_int, c_uint};
-use std::panic::{catch_unwind, UnwindSafe};
+use std::panic::{catch_unwind, AssertUnwindSafe, UnwindSafe};
 
 // We check that we can do this with the configure script and a couple of
 // static asserts. u64 and not usize to play nice with lowering to x86.
@@ -104,6 +104,19 @@ mod autogened {
     include!("cruby_bindings.inc.rs");
 }
 pub use autogened::*;
+
+#[cfg(not(test))]
+pub fn const_path_ids(const_path: rb_const_path_t) -> impl Iterator<Item = ID> {
+    (0..)
+        .map(move |idx| unsafe { rb_jit_const_path_aref(const_path, idx) })
+        .take_while(|&id| id != 0)
+}
+
+/// Avoid linking the C function in `cargo test`
+#[cfg(test)]
+pub fn const_path_ids(_const_path: rb_const_path_t) -> impl Iterator<Item = ID> {
+    std::iter::empty()
+}
 
 // TODO: For #defines that affect memory layout, we need to check for them
 // on build and fail if they're wrong. e.g. USE_FLONUM *must* be true.
@@ -190,7 +203,10 @@ pub use rb_get_iseq_flags_has_block as get_iseq_flags_has_block;
 pub use rb_get_iseq_flags_ambiguous_param0 as get_iseq_flags_ambiguous_param0;
 pub use rb_get_iseq_flags_accepts_no_kwarg as get_iseq_flags_accepts_no_kwarg;
 pub use rb_get_iseq_body_local_table_size as get_iseq_body_local_table_size;
-pub use rb_get_iseq_body_param_keyword as get_iseq_body_param_keyword;
+pub use rb_get_iseq_body_param_kw_num as get_iseq_body_param_kw_num;
+pub use rb_get_iseq_body_param_kw_required_num as get_iseq_body_param_kw_required_num;
+pub use rb_get_iseq_body_param_kw_default_values as get_iseq_body_param_kw_default_values;
+pub use rb_get_iseq_body_param_keyword_table as get_iseq_body_param_keyword_table;
 pub use rb_get_iseq_body_param_size as get_iseq_body_param_size;
 pub use rb_get_iseq_body_param_lead_num as get_iseq_body_param_lead_num;
 pub use rb_get_iseq_body_param_opt_num as get_iseq_body_param_opt_num;
@@ -281,6 +297,16 @@ pub fn vm_stack_canary() -> u64 {
 pub fn vm_stack_canary() -> u64 {
     0
 }
+
+/// Must only be called under a VM barrier; see rb_jit_class_set_singleton_class_tracked().
+#[cfg(not(test))]
+pub fn set_jit_singleton_class_tracked(klass: VALUE, tracked: bool) {
+    unsafe { rb_jit_class_set_singleton_class_tracked(klass, tracked) }
+}
+
+/// Avoid linking the C function in `cargo test`
+#[cfg(test)]
+pub fn set_jit_singleton_class_tracked(_klass: VALUE, _tracked: bool) {}
 
 /// Opaque execution-context type from vm_core.h
 #[repr(C)]
@@ -691,6 +717,59 @@ where
     unsafe { rb_jit_vm_lock_then_barrier(&mut recursive_lock_level, file, line) };
 
     let ret = match catch_unwind(func) {
+        Ok(result) => result,
+        Err(_) => {
+            // Theoretically we can recover from some of these panics,
+            // but it's too late if the unwind reaches here.
+
+            let _ = catch_unwind(|| {
+                // IO functions can panic too.
+                eprintln!(
+                    "YJIT panicked while holding VM lock acquired at {}:{}. Aborting...",
+                    loc.file.to_string_lossy(),
+                    line,
+                );
+            });
+            std::process::abort();
+        }
+    };
+
+    unsafe { rb_jit_vm_unlock(&mut recursive_lock_level, file, line) };
+
+    ret
+}
+
+/// The VM lock held while running [with_vm_lock_lazy_barrier]'s closure.
+pub struct VmLock {
+    barrier: bool,
+}
+
+impl VmLock {
+    /// Stop other Ractors so code can be patched. Releases the VM lock while waiting for
+    /// them, so recheck anything read under it before this call.
+    pub fn take_barrier(&mut self) {
+        if !self.barrier {
+            unsafe { rb_vm_barrier() };
+            self.barrier = true;
+        }
+    }
+}
+
+/// Acquire the VM lock without stopping other Ruby threads and run `func`. Enough to read or
+/// update YJIT bookkeeping guarded by the VM lock; `func` must call [VmLock::take_barrier]
+/// before patching code.
+pub fn with_vm_lock_lazy_barrier<F, R>(loc: SourceLocation, func: F) -> R
+where
+    F: FnOnce(&mut VmLock) -> R,
+{
+    let file = loc.file.as_ptr();
+    let line = loc.line;
+    let mut recursive_lock_level: c_uint = 0;
+
+    unsafe { rb_jit_vm_lock(&mut recursive_lock_level, file, line) };
+    let mut lock = VmLock { barrier: false };
+
+    let ret = match catch_unwind(AssertUnwindSafe(|| func(&mut lock))) {
         Ok(result) => result,
         Err(_) => {
             // Theoretically we can recover from some of these panics,

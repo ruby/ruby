@@ -200,6 +200,12 @@ class TestAst < Test::Unit::TestCase
     end
   end
 
+  def test_parse_incompatible_encoding_string_content
+    assert_raise(SyntaxError) do
+      RubyVM::AbstractSyntaxTree.parse("`\xF8\n\xC0\\u".b)
+    end
+  end
+
   def test_parse_file_raises_syntax_error
     Tempfile.create(%w"test_ast .rb") do |f|
       f.puts "end"
@@ -247,11 +253,16 @@ class TestAst < Test::Unit::TestCase
       assert_parse("begin #{code}; end until true")
       assert_parse("->{#{code}}")
       assert_parse("->{class X; #{code}; end}")
+      assert_parse("for _ in []; #{code}; end")
+      assert_parse("for a[(xs or #{code})] in []; end")
+      assert_parse("while false; for _ in (xs or #{code}); end; end")
+      assert_parse("->{for _ in (xs or #{code}); end}")
       assert_invalid_parse(msg, "#{code}")
       assert_invalid_parse(msg, "def m; #{code}; end")
       assert_invalid_parse(msg, "begin; #{code}; end")
       assert_invalid_parse(msg, "BEGIN {#{code}}")
       assert_invalid_parse(msg, "END {#{code}}")
+      assert_invalid_parse(msg, "for _ in (xs or #{code}); end")
 
       assert_parse("!defined?(#{code})")
       assert_parse("def m; defined?(#{code}); end")
@@ -346,14 +357,13 @@ class TestAst < Test::Unit::TestCase
 
   def test_invalid_yield_no_memory_leak
     # [Bug #21383]
-    assert_no_memory_leak([], "#{<<-"begin;"}", "#{<<-'end;'}", rss: true)
+    assert_no_memory_leak([], "#{<<-"begin;"}", "#{<<-'end;'}", rss: true, samples: 2..100)
       code = proc do
         eval("class C; yield; end")
       rescue SyntaxError
       end
-      1_000.times(&code)
     begin;
-      100_000.times(&code)
+      200.times(&code)
     end;
   end
 
@@ -1664,6 +1674,27 @@ dummy
 
       node = ast_parse("case a; when *1, 2; end")
       assert_locations(node.children[-1].children[1].children[0].children[0].locations, [[1, 13, 1, 15], [1, 13, 1, 14]])
+
+      node = ast_parse("f(1, *[**h])")
+      assert_locations(node.children[-1].children[1].children[1].locations, [[1, 5, 1, 11], [1, 5, 1, 6]])
+
+      node = ast_parse("a = 1, *[**h]")
+      assert_locations(node.children[-1].children[1].children[1].locations, [[1, 7, 1, 13], [1, 7, 1, 8]])
+
+      node = ast_parse("case a; when 1, *[**h]; end")
+      assert_locations(node.children[-1].children[1].children[0].children[1].locations, [[1, 16, 1, 22], [1, 16, 1, 17]])
+    end
+
+    def test_splat_concat_locations
+      node = ast_parse("f(*[a: 1], 2, *[3])")
+      args = node.children.last.children[1]
+      assert_locations(args.locations, [[1, 2, 1, 18]])
+      assert_locations(args.children.last.locations, [[1, 11, 1, 18]])
+
+      node = ast_parse("f(*[a: 1], *[2], *[3])")
+      args = node.children.last.children[1]
+      assert_locations(args.locations, [[1, 2, 1, 21]])
+      assert_locations(args.children.last.locations, [[1, 12, 1, 21]])
     end
 
     def test_super_locations

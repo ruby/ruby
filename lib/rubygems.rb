@@ -9,7 +9,7 @@
 require "rbconfig"
 
 module Gem
-  VERSION = "4.1.0.beta2"
+  VERSION = "4.1.2"
 end
 
 require_relative "rubygems/defaults"
@@ -240,11 +240,26 @@ module Gem
     spec = find_spec_for_exe name, exec_name, requirements
     Gem::LOADED_SPECS_MUTEX.synchronize do
       spec.activate
-      finish_resolve
+      finish_resolve unless name == "bundler" && bundler_activation_complete?
     end
     spec
   end
   private_class_method :find_and_activate_spec_for_exe
+
+  def self.bundler_activation_complete? # :nodoc:
+    return false if ENV["DEBUG_RESOLVER"] || !Gem::Specification.unresolved_deps.empty?
+
+    Gem.loaded_specs.each_value.all? do |loaded|
+      next false unless loaded.runtime_dependencies.empty?
+      next false if loaded.ignored?
+      next false unless loaded.required_ruby_version.satisfied_by?(Gem.ruby_version)
+      next false unless loaded.required_rubygems_version.satisfied_by?(Gem.rubygems_version)
+      next false unless Gem::Platform.installable?(loaded)
+
+      installed = Gem::Specification.find_all_by_name(loaded.name, "= #{loaded.version}")
+      installed.one? && installed.first.equal?(loaded)
+    end
+  end
 
   def self.find_spec_for_exe(name, exec_name, requirements)
     raise ArgumentError, "you must supply exec_name" unless exec_name
@@ -868,14 +883,30 @@ An Array (#{env.inspect}) was passed in from #{caller[3]}
   end
 
   ##
-  # Open a file with given flags, and protect access with a file lock
+  # Open a file with given flags, and protect access with a file lock.
+  #
+  # The lock file is removed once done, while still holding the lock. Since
+  # processes waiting for the lock may end up acquiring it on the removed file,
+  # after acquiring it we check that the locked file is still the one at the
+  # lock path, and start over otherwise.
 
-  def self.open_file_with_lock(path, &block)
+  def self.open_file_with_lock(path)
     file_lock = "#{path}.lock"
-    open_file_with_flock(file_lock, &block)
-  ensure
-    require "fileutils"
-    FileUtils.rm_f file_lock
+
+    loop do
+      open_file_with_flock(file_lock) do |io|
+        # The previous holder removed the file while we were waiting on it, so
+        # leave this block and try again on the file now at the lock path
+        next unless File.identical?(io, file_lock)
+
+        begin
+          return yield io
+        ensure
+          require "fileutils"
+          FileUtils.rm_f file_lock
+        end
+      end
+    end
   end
 
   ##
@@ -1488,15 +1519,9 @@ Gem::Specification.load_defaults
 require_relative "rubygems/core_ext/kernel_gem"
 
 path = File.join(__dir__, "rubygems/core_ext/kernel_require.rb")
-# When https://bugs.ruby-lang.org/issues/17259 is available, there is no need to override Kernel#warn
-if RUBY_ENGINE == "truffleruby" ||
-   RUBY_ENGINE == "ruby"
-  file = "<internal:#{path}>"
-else
-  require_relative "rubygems/core_ext/kernel_warn"
-  file = path
-end
-eval File.read(path), nil, file
+# Kernel#warn(uplevel:) skips frames from <internal: files ([Feature #17259]),
+# so warnings raised while requiring point at the caller instead of RubyGems.
+eval File.read(path), nil, "<internal:#{path}>"
 
 # bundler/setup has to run before error_highlight, did_you_mean and
 # syntax_suggest are loaded, so that the Gemfile controls their versions

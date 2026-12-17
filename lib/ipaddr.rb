@@ -41,7 +41,7 @@ require 'socket'
 
 class IPAddr
   # The version string
-  VERSION = "1.2.9"
+  VERSION = "1.3.2"
 
   # 32 bit mask for IPv4
   IN4MASK = 0xffffffff
@@ -127,39 +127,57 @@ class IPAddr
     end
   end
 
+  # Returns the netmask in string format for the given prefix length and
+  # address family.
+  #
+  #   IPAddr.netmask(24, Socket::AF_INET)  # => "255.255.255.0"
+  #   IPAddr.netmask(64, Socket::AF_INET6) # => "ffff:ffff:ffff:ffff:0000:0000:0000:0000"
+  #
+  # +prefix+ must be an Integer in the range 0..32 for IPv4 or 0..128 for IPv6.
+  # +family+ must be specified as either Socket::AF_INET (IPv4) or
+  # Socket::AF_INET6 (IPv6), although it is a positional argument with a
+  # default value of Socket::AF_UNSPEC.
+  def self.netmask(prefix, family = Socket::AF_UNSPEC)
+    unless prefix.is_a?(Integer)
+      raise InvalidPrefixError, "prefix must be an integer"
+    end
+
+    new(0, family).mask(prefix).netmask
+  end
+
   # Returns a new ipaddr built by bitwise AND.
   def &(other)
-    return self.clone.set(@addr & coerce_other(other).to_i)
+    return clone_for_update.set(@addr & coerce_other(other).to_i)
   end
 
   # Returns a new ipaddr built by bitwise OR.
   def |(other)
-    return self.clone.set(@addr | coerce_other(other).to_i)
+    return clone_for_update.set(@addr | coerce_other(other).to_i)
   end
 
   # Returns a new ipaddr built by bitwise right-shift.
   def >>(num)
-    return self.clone.set(@addr >> num)
+    return clone_for_update.set(@addr >> num)
   end
 
   # Returns a new ipaddr built by bitwise left shift.
   def <<(num)
-    return self.clone.set(addr_mask(@addr << num))
+    return clone_for_update.set(addr_mask(@addr << num))
   end
 
   # Returns a new ipaddr built by bitwise negation.
   def ~
-    return self.clone.set(addr_mask(~@addr))
+    return clone_for_update.set(addr_mask(~@addr))
   end
 
   # Returns a new ipaddr greater than the original address by offset
   def +(offset)
-    self.clone.set(@addr + offset, @family)
+    clone_for_update.set(@addr + offset, @family)
   end
 
   # Returns a new ipaddr less than the original address by offset
   def -(offset)
-    self.clone.set(@addr - offset, @family)
+    clone_for_update.set(@addr - offset, @family)
   end
 
   # Returns true if two ipaddrs are equal.
@@ -178,7 +196,7 @@ class IPAddr
   # Returns a new ipaddr built by masking IP address with the given
   # prefixlen/netmask. (e.g. 8, 64, "255.255.255.0", etc.)
   def mask(prefixlen)
-    return self.clone.mask!(prefixlen)
+    return clone_for_update.mask!(prefixlen)
   end
 
   # Returns true if the given ipaddr is in the range.
@@ -203,6 +221,48 @@ class IPAddr
   # Returns the integer representation of the ipaddr.
   def to_i
     return @addr
+  end
+
+  # Returns a string containing the binary representation of the
+  # IP address value, right adjusted to the address size (32 bits
+  # for IPv4, 128 bits for IPv6), regardless of the prefix length.
+  #
+  # e.g.:
+  #   require 'ipaddr'
+  #   p IPAddr.new("192.168.1.1").to_bits
+  #   #=> "11000000101010000000000100000001"
+  #   p IPAddr.new("3ffe:505:2::1").to_bits
+  #   #=> "00111111111111100000010100000101" \
+  #   #   "00000000000000100000000000000000" \
+  #   #   "00000000000000000000000000000000" \
+  #   #   "00000000000000000000000000000001"
+  def to_bits
+    case @family
+    when Socket::AF_INET
+      @addr.to_s(2).rjust(32, '0')
+    when Socket::AF_INET6
+      @addr.to_s(2).rjust(128, '0')
+    else
+      raise AddressFamilyError, "unsupported address family"
+    end
+  end
+
+  # Returns a string containing the hexadecimal representation of the
+  # IP address value, right adjusted to the address size.
+  #
+  # e.g.:
+  #   require 'ipaddr'
+  #   p IPAddr.new("192.168.1.1").to_hex   #=> "c0a80101"
+  #   p IPAddr.new("3ffe:505:2::1").to_hex #=> "3ffe0505000200000000000000000001"
+  def to_hex
+    case @family
+    when Socket::AF_INET
+      @addr.to_s(16).rjust(8, '0')
+    when Socket::AF_INET6
+      @addr.to_s(16).rjust(32, '0')
+    else
+      raise AddressFamilyError, "unsupported address family"
+    end
   end
 
   # Returns a string containing the IP address representation.
@@ -268,12 +328,9 @@ class IPAddr
   # Returns a network byte ordered string form of the IP address.
   def hton
     case @family
-    when Socket::AF_INET
-      return [@addr].pack('N')
-    when Socket::AF_INET6
-      return (0..7).map { |i|
-        (@addr >> (112 - 16 * i)) & 0xffff
-      }.pack('n8')
+    when Socket::AF_INET, Socket::AF_INET6
+      value = to_hex
+      return [value].pack("H#{value.length}")
     else
       raise AddressFamilyError, "unsupported address family"
     end
@@ -350,6 +407,22 @@ class IPAddr
 
   alias link_local_unicast? link_local?
 
+  # Returns true if the ipaddr is an unspecified address.  The IPv4
+  # address 0.0.0.0 and the IPv6 address :: are unspecified.  Unspecified
+  # IPv4 addresses in the IPv4-mapped IPv6 address range are also
+  # considered unspecified.
+  def unspecified?
+    case @family
+    when Socket::AF_INET
+      @addr == 0 && prefix == 32 # 0.0.0.0
+    when Socket::AF_INET6
+      @addr == 0 && prefix == 128 || # ::
+        (@addr >> 32 == 0xffff && (@addr & IN4MASK) == 0) && prefix == 128 # ::ffff:0.0.0.0
+    else
+      raise AddressFamilyError, "unsupported address family"
+    end
+  end
+
   # Returns true if the ipaddr is a multicast address. IPv4
   # addresses in 224.0.0.0/4 and IPv6 multicast addresses
   # in ff00::/8 are considered multicast. Multicast IPv4 addresses in the
@@ -413,7 +486,7 @@ class IPAddr
     if !ipv4?
       raise InvalidAddressError, "not an IPv4 address: #{to_s}"
     end
-    clone = self.clone.set(@addr | 0xffff00000000, Socket::AF_INET6)
+    clone = clone_for_update.set(@addr | 0xffff00000000, Socket::AF_INET6)
     clone.instance_variable_set(:@mask_addr, @mask_addr | 0xffffffffffffffffffffffff00000000)
     clone
   end
@@ -425,7 +498,7 @@ class IPAddr
     if !ipv4?
       raise InvalidAddressError, "not an IPv4 address: #{to_s}"
     end
-    clone = self.clone.set(@addr, Socket::AF_INET6)
+    clone = clone_for_update.set(@addr, Socket::AF_INET6)
     clone.instance_variable_set(:@mask_addr, @mask_addr | 0xffffffffffffffffffffffff00000000)
     clone
   end
@@ -437,7 +510,7 @@ class IPAddr
     if !ipv4_mapped? && !_ipv4_compat?
       return self
     end
-    return self.clone.set(@addr & IN4MASK, Socket::AF_INET)
+    return clone_for_update.set(@addr & IN4MASK, Socket::AF_INET)
   end
 
   # Returns a string for DNS reverse lookup.  It returns a string in
@@ -471,7 +544,7 @@ class IPAddr
 
   # Returns the successor to the ipaddr.
   def succ
-    return self.clone.set(@addr + 1, @family)
+    return clone_for_update.set(@addr + 1, @family)
   end
 
   # Compares the ipaddr with another.
@@ -578,7 +651,7 @@ class IPAddr
   def zone_id=(zid)
     if @family == Socket::AF_INET6
       case zid
-      when nil, /\A%(\w+)\z/
+      when nil, /\A%[-0-9A-Za-z._~]+\z/
         @zone_id = zid
       else
         raise InvalidAddressError, "invalid zone identifier for address"
@@ -628,6 +701,8 @@ class IPAddr
       @family = family[0]
       if @family == Socket::AF_INET
         @mask_addr &= IN4MASK
+        # zone IDs only exist for IPv6 addresses
+        @zone_id = nil
       end
     end
     return self
@@ -638,10 +713,12 @@ class IPAddr
     case mask
     when String
       case mask
-      when /\A(0|[1-9]+\d*)\z/
+      when /\A(0|[1-9]\d*)\z/
         prefixlen = mask.to_i
       when /\A\d+\z/
         raise InvalidPrefixError, "leading zeros in prefix"
+      when %r{[/%]}
+        raise InvalidAddressError, "invalid mask #{mask}"
       else
         m = IPAddr.new(mask)
         if m.family != @family
@@ -680,6 +757,11 @@ class IPAddr
 
   private
 
+  def clone_for_update # :nodoc:
+    # Passing freeze: also passes the keyword to initialize_clone.
+    frozen? ? self.clone(freeze: false) : self.clone
+  end
+
   # Creates a new ipaddr object either from a human readable IP
   # address representation in string, or from a packed in_addr value
   # followed by an address family.
@@ -712,12 +794,14 @@ class IPAddr
         raise AddressFamilyError, "unsupported address family: #{family}"
       end
     end
+    requested_family = family
     prefix, prefixlen = addr.split('/', 2)
     if prefix =~ /\A\[(.*)\]\z/i
       prefix = $1
       family = Socket::AF_INET6
+      bracketed = true
     end
-    if prefix =~ /\A(.*)(%\w+)\z/
+    if prefix =~ /\A(.*)(%[-0-9A-Za-z._~]+)\z/
       prefix = $1
       zone_id = $2
       family = Socket::AF_INET6
@@ -737,11 +821,17 @@ class IPAddr
       @family = Socket::AF_INET6
     end
     @zone_id = zone_id
-    if family != Socket::AF_UNSPEC && @family != family
+    if requested_family != Socket::AF_UNSPEC && @family != requested_family
       raise AddressFamilyError, "address family mismatch"
     end
     if prefixlen
       mask!(prefixlen)
+
+      if bracketed
+        warn "bracketed IPv6 address with a prefix length is an invalid address " \
+             "and will raise IPAddr::InvalidAddressError in a future version: #{addr}",
+             uplevel: 1
+      end
     else
       @mask_addr = (@family == Socket::AF_INET) ? IN4MASK : IN6MASK
     end
@@ -786,7 +876,7 @@ class IPAddr
       right = ''
     when RE_IPV6ADDRLIKE_COMPRESSED
       if $4
-        left.count(':') <= 6 or raise InvalidAddressError, "invalid address: #{left}"
+        left.count(':') <= ($1.empty? ? 7 : 6) or raise InvalidAddressError, "invalid address: #{left}"
         addr = in_addr($~[4,4])
         left = $1
         right = $3 + '0:0'
@@ -803,9 +893,6 @@ class IPAddr
     l = left.split(':')
     r = right.split(':')
     rest = 8 - l.size - r.size
-    if rest < 0
-      return nil
-    end
     (l + Array.new(rest, '0') + r).inject(0) { |i, s|
       i << 16 | s.hex
     } | addr
@@ -829,7 +916,7 @@ class IPAddr
         (@addr >> (8 * i)) & 0xff
       }.join('.')
     when Socket::AF_INET6
-      return ("%.32x" % @addr).reverse!.gsub!(/.(?!$)/, '\&.')
+      return to_hex.reverse.chars.join('.')
     else
       raise AddressFamilyError, "unsupported address family"
     end

@@ -107,6 +107,7 @@ RB_DEBUG_COUNTER(ccf_iseq_bmethod)
 RB_DEBUG_COUNTER(ccf_noniseq_bmethod)
 RB_DEBUG_COUNTER(ccf_opt_send_complex)
 RB_DEBUG_COUNTER(ccf_opt_send_simple)
+RB_DEBUG_COUNTER(ccf_uncached)
 
 /*
  * control frame push counts.
@@ -317,6 +318,7 @@ RB_DEBUG_COUNTER(obj_imemo_constcache)
 RB_DEBUG_COUNTER(obj_imemo_fields)
 RB_DEBUG_COUNTER(obj_imemo_subclasses)
 RB_DEBUG_COUNTER(obj_imemo_cdhash)
+RB_DEBUG_COUNTER(obj_imemo_once_storage)
 
 RB_DEBUG_COUNTER(opt_new_hit)
 RB_DEBUG_COUNTER(opt_new_miss)

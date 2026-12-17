@@ -520,6 +520,12 @@ class TestRange < Test::Unit::TestCase
 
     assert_kind_of(Enumerator, ('a'...).step)
     assert_equal(%w[a b c], ('a'...).step.take(3))
+
+    # non-positive step
+    assert_raise(ArgumentError) { ('a'..'e').step(-1) {} }
+    assert_raise(ArgumentError) { ('a'..'e').step(0) {} }
+    assert_raise(ArgumentError) { ('a'..).step(-1).first(3) }
+    assert_raise(ArgumentError) { ('a'..).step(0).first(3) }
   end
 
   def test_step_symbol_legacy
@@ -572,6 +578,12 @@ class TestRange < Test::Unit::TestCase
 
     assert_kind_of(Enumerator, (:a...).step)
     assert_equal(%i[a b c], (:a...).step.take(3))
+
+    # non-positive step
+    assert_raise(ArgumentError) { (:a..:e).step(-1) {} }
+    assert_raise(ArgumentError) { (:a..:e).step(0) {} }
+    assert_raise(ArgumentError) { (:a..).step(-1).first(3) }
+    assert_raise(ArgumentError) { (:a..).step(0).first(3) }
   end
 
   def test_step_bug15537

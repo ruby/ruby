@@ -79,10 +79,7 @@ MODULAR_GC_FN void rb_gc_vm_each_objspace(void (*func)(void *objspace, void *dat
 MODULAR_GC_FN void rb_gc_each_registered_addr(rb_gc_registered_addr_cb func, void *data);
 /* Verifier support, valid only with the world stopped (no extra locking inside). */
 MODULAR_GC_FN bool rb_gc_registered_addr_owned_by_registrant_p(VALUE *addr, void *objspace);
-MODULAR_GC_FN bool rb_gc_vm_zombie_objspace_p(void *objspace);
-MODULAR_GC_FN size_t rb_gc_vm_zombie_total_pages(void);
 MODULAR_GC_FN unsigned int rb_gc_vm_ractor_count(void);
-MODULAR_GC_FN void rb_gc_vm_refresh_zombie_pages(void);
 /* No MODULAR_GC_FN: the VM side (ractor.c) calls this too, so it needs external
  * linkage even in a non-modular build (see internal/gc.h). */
 bool rb_gc_single_objspace_p(void);
@@ -125,7 +122,7 @@ MODULAR_GC_FN void rb_gc_before_updating_jit_code(void);
 MODULAR_GC_FN void rb_gc_after_updating_jit_code(void);
 MODULAR_GC_FN bool rb_gc_obj_shareable_p(VALUE);
 MODULAR_GC_FN void rb_gc_rp(VALUE);
-MODULAR_GC_FN void rb_gc_handle_weak_references(VALUE obj);
+MODULAR_GC_FN void rb_gc_handle_weak_references(void *objspace, VALUE obj);
 MODULAR_GC_FN bool rb_gc_obj_needs_cleanup_p(VALUE obj);
 
 /* True when a dead T_DATA of this type cannot have its dfree run during a parallel
@@ -140,8 +137,8 @@ rb_gc_data_type_deferred_free_p(const rb_data_type_t *type)
 }
 
 void rb_gc_initialize_vm_context(struct rb_gc_vm_context *context);
-#if USE_MODULAR_GC
 MODULAR_GC_FN bool rb_gc_event_hook_required_p(rb_event_flag_t event);
+#if USE_MODULAR_GC
 MODULAR_GC_FN void *rb_gc_get_ractor_newobj_cache(void);
 MODULAR_GC_FN void rb_gc_move_obj_during_marking(VALUE from, VALUE to);
 MODULAR_GC_FN void rb_gc_print_backtrace();

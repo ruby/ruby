@@ -390,6 +390,32 @@ class JSONGeneratorTest < Test::Unit::TestCase
     }.sort_by { |n,| n.to_s }, state.to_h.sort_by { |n,| n.to_s })
   end
 
+  def test_json_state_dup
+    state = JSON::State.new(
+      allow_duplicate_key: true,
+      allow_nan: true,
+      array_nl: "\t",
+      as_json: false,
+      ascii_only: true,
+      buffer_initial_length: 42,
+      depth: 42,
+      script_safe: true,
+      strict: true,
+      indent: "\t",
+      max_nesting: 42,
+      object_nl: "\t",
+      space: "\t",
+      space_before: "\t",
+      sort_keys: true,
+    )
+    assert_equal state.to_h, state.dup.to_h
+
+    state = JSON::State.new(
+      rfc8785: true,
+    )
+    assert_equal state.to_h, state.dup.to_h
+  end
+
   def test_allow_nan
     error = assert_raise(GeneratorError) { generate([JSON::NaN]) }
     assert_same JSON::NaN, error.invalid_object
@@ -469,6 +495,25 @@ class JSONGeneratorTest < Test::Unit::TestCase
     state.depth = 1
     assert_equal %({\n    "foo": 42\n  }), JSON.generate({ foo: 42 }, pretty.merge(depth: 1))
     assert_equal %({\n    "foo": 42\n  }), state.generate(foo: 42)
+  end
+
+  def test_large_max_nesting
+    [2**30, 2**31 - 1].each do |value|
+      state = JSON::State.new
+      state.max_nesting = value
+      assert_equal value, state.max_nesting
+      assert_equal value, state.to_h[:max_nesting]
+      assert_equal value, JSON::State.new(max_nesting: value).max_nesting
+    end
+    assert_raise(RangeError) { JSON::State.new.max_nesting = 2**31 }
+    assert_raise(RangeError) { JSON::State.new(max_nesting: 2**31) }
+  end
+
+  def test_negative_max_nesting
+    assert_raise(ArgumentError) { JSON::State.new.max_nesting = -1 }
+    assert_raise(ArgumentError) { JSON::State.new(max_nesting: -1) }
+    assert_raise(RangeError) { JSON::State.new.configure(max_nesting: -(2**63)) }
+    assert_raise(ArgumentError) { JSON.generate([], max_nesting: -1) }
   end
 
   def test_depth_nesting_error
@@ -617,6 +662,14 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_equal as_json, state.as_json
   end
 
+  def test_indent_without_newlines
+    assert_equal '[1,[2]]', generate([1, [2]], indent: '**')
+    assert_equal '{"a":{"b":1}}', generate({ 'a' => { 'b' => 1 } }, indent: '**')
+    assert_equal "[\n**1\n]", generate([1], indent: '**', array_nl: "\n")
+    assert_equal "{\"a\":[\n****1\n**]}", generate({ 'a' => [1] }, indent: '**', array_nl: "\n")
+    assert_equal "{\n**\"a\":[1]\n}", generate({ 'a' => [1] }, indent: '**', object_nl: "\n")
+  end
+
   def test_configure_writes_a_string_option_given_as_nil
     state = JSON.state.new(indent: '1', space: '2')
     state.configure(indent: nil)
@@ -667,6 +720,51 @@ class JSONGeneratorTest < Test::Unit::TestCase
     bignum.class.define_method(:to_s, original_to_s) if original_to_s
   end
 
+  def test_initialize_copy_frozen_receiver
+    state = JSON::State.new(indent: 'original', max_nesting: 8).freeze
+    assert_raise(FrozenError) do
+      state.__send__(:initialize_copy, JSON::State.new(indent: 'replacement', max_nesting: 2))
+    end
+    assert_equal 'original', state.indent
+    assert_equal 8, state.max_nesting
+
+    assert_equal 'original', state.dup.indent
+    assert_predicate state.clone, :frozen?
+    assert_equal 'original', state.clone.indent
+  end
+
+  def test_as_json_to_proc_freezing_receiver
+    state = JSON::State.new
+    proxy = Object.new
+    proxy.define_singleton_method(:to_proc) do
+      state.freeze
+      proc { |object, _key| object.to_s }
+    end
+
+    assert_raise(FrozenError) { state.as_json = proxy }
+    assert_equal false, state.as_json
+
+    state = JSON::State.new
+    assert_raise(FrozenError) { state.configure(as_json: proxy) }
+    assert_equal false, state.as_json
+  end
+
+  def test_integer_option_to_int_freezing_receiver
+    state = JSON::State.new
+    value = Object.new
+    value.define_singleton_method(:to_int) do
+      state.freeze
+      42
+    end
+
+    assert_raise(FrozenError) { state.max_nesting = value }
+    assert_equal 100, state.max_nesting
+
+    state = JSON::State.new
+    assert_raise(FrozenError) { state.depth = value }
+    assert_equal 0, state.depth
+  end
+
   def test_json_state_to_h_roundtrip
     state = JSON.state.new
     assert_equal state.to_h, JSON.state.new(state.to_h).to_h
@@ -694,6 +792,18 @@ class JSONGeneratorTest < Test::Unit::TestCase
     end
 
     assert_not_nil(error.detailed_message)
+  end
+
+  def test_json_generate_error_detailed_message_incompatible_encodings
+    object = Object.new
+    def object.inspect
+      "\u3042".encode(Encoding::Shift_JIS)
+    end
+
+    message = JSON::GeneratorError.new("\u00e9", object).detailed_message
+    assert_equal Encoding::UTF_8, message.encoding
+    assert_include message, "\u00e9"
+    assert_include message, "Invalid object: \u3042"
   end
 
   def test_json_generate_unsupported_types
@@ -731,6 +841,68 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_raise(TypeError) { generate too_deep_ary, max_nesting: "garbage" }
   end
 
+  if RUBY_ENGINE == "ruby"
+    def test_stack_overflow_without_max_nesting
+      ary = []
+      ary << ary
+      th = Thread.new do
+        Thread.current.report_on_exception = false
+        generate ary, max_nesting: false
+      end
+      assert_raise(SystemStackError) { th.join }
+    end
+  end
+
+  def test_script_safe_ascii_only
+    run_script_safe_test(true)
+  end
+
+  def test_script_safe
+    run_script_safe_test(false)
+  end
+
+  def run_script_safe_test(ascii_only)
+    data = '<ok><script><!----</script></ok>'
+    json = '"<ok>\\u003cscript>\\u003c!----\\u003c/script></ok>"'
+    assert_equal json, generate(data, script_safe: true, ascii_only: ascii_only)
+
+    data = '<ok><ScrIpT><!----</sCRiPt></ok>'
+    json = '"<ok>\\u003cScrIpT>\\u003c!----\\u003c/sCRiPt></ok>"'
+    assert_equal json, generate(data, script_safe: true, ascii_only: ascii_only)
+
+    data = '<scriP'
+    json = '"<scriP"'
+    assert_equal json, generate(data, script_safe: true, ascii_only: ascii_only)
+
+    data = '</scriP'
+    json = '"</scriP"'
+    assert_equal json, generate(data, script_safe: true, ascii_only: ascii_only)
+
+    data = '<!--'
+    json = '"\\u003c!--"'
+    assert_equal json, generate(data, script_safe: true, ascii_only: ascii_only)
+
+    data = '<scriPt'
+    json = '"\\u003cscriPt"'
+    assert_equal json, generate(data, script_safe: true, ascii_only: ascii_only)
+
+    data = '</scriPt'
+    json = '"\\u003c/scriPt"'
+    assert_equal json, generate(data, script_safe: true, ascii_only: ascii_only)
+
+    data = "a\"b\\c\nd\te\u0001f"
+    json = '"a\\"b\\\\c\\nd\\te\\u0001f"'
+    assert_equal json, generate(data, script_safe: true, ascii_only: ascii_only)
+
+    data = "<a href=\"/\">\n</script>"
+    json = '"<a href=\\"/\\">\\n\\u003c/script>"'
+    assert_equal json, generate(data, script_safe: true, ascii_only: ascii_only)
+
+    data = ("a" * 100 + "</script>")[100..] # JRuby shared string.
+    json = '"\\u003c/script>"'
+    assert_equal json, generate(data, script_safe: true, ascii_only: ascii_only)
+  end
+
   def test_backslash
     data = [ '\\.(?i:gif|jpe?g|png)$' ]
     json = '["\\\\.(?i:gif|jpe?g|png)$"]'
@@ -753,27 +925,27 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_equal json, generate(data)
     #
     data = [ '/' ]
-    json = '["\/"]'
+    json = '["/"]'
     assert_equal json, generate(data, script_safe: true)
     #
     data = [ '///////////' ]
-    json = '["\/\/\/\/\/\/\/\/\/\/\/"]'
+    json = '["///////////"]'
     assert_equal json, generate(data, script_safe: true)
     #
     data = [ '///////////////////////////////////////////////////////' ]
-    json = '["\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/"]'
+    json = '["///////////////////////////////////////////////////////"]'
     assert_equal json, generate(data, script_safe: true)
     #
     data = [ "\u2028\u2029" ]
-    json = '["\u2028\u2029"]'
+    json = %{["\u2028\u2029"]}
     assert_equal json, generate(data, script_safe: true)
     #
     data = [ "ABC \u2028 DEF \u2029 GHI" ]
-    json = '["ABC \u2028 DEF \u2029 GHI"]'
+    json = %{["ABC \u2028 DEF \u2029 GHI"]}
     assert_equal json, generate(data, script_safe: true)
     #
     data = [ "/\u2028\u2029" ]
-    json = '["\/\u2028\u2029"]'
+    json = %{["/\u2028\u2029"]}
     assert_equal json, generate(data, script_safe: true)
     #
     data = ['"']
@@ -1054,8 +1226,6 @@ class JSONGeneratorTest < Test::Unit::TestCase
     s = klass.new("test")
     assert_equal '["test"]', JSON.generate([s])
 
-    omit("Can't figure out how to match behavior in java code") if RUBY_PLATFORM == "java"
-
     assert_raise TypeError do
       JSON.generate(s => 1)
     end
@@ -1202,11 +1372,32 @@ class JSONGeneratorTest < Test::Unit::TestCase
   end
 
   def test_generate_duplicate_keys_disallowed
-    hash = { foo: 1, "foo" => 2 }
+    assert_duplicate_key({ foo: 1, "foo" => 2 })
+    assert_duplicate_key({ "1" => 1, 1 => 2 })
+    assert_duplicate_key({ :"1" => 1, 1 => 2 })
+
+    fake_string = Class.new do
+      def initialize(str)
+        @str = str
+      end
+
+      def to_s
+        @str.dup
+      end
+    end
+
+    assert_duplicate_key({ fake_string.new("a") => 1, fake_string.new("a") => 2 })
+  end
+
+  def assert_duplicate_key(hash)
     error = assert_raise JSON::GeneratorError do
       JSON.generate(hash, allow_duplicate_key: false)
     end
-    assert_equal %(detected duplicate key "foo" in #{hash.inspect}), error.message
+    assert_equal %(detected duplicate key "#{hash.keys.first}" in #{hash.inspect}), error.message
+  end
+
+  def test_generate_mixed_keys_without_duplicates
+    assert_equal %({"1":1,"2":2}), JSON.generate({ "1" => 1, 2 => 2 }, allow_duplicate_key: false)
   end
 
   def test_frozen
@@ -1295,6 +1486,13 @@ class JSONGeneratorTest < Test::Unit::TestCase
   def test_rfc8785_mixed_key_order
     assert_rfc8785 '{"10":2,"9":1}', { '9' => 1, 10 => 2 }
     assert_rfc8785 '{"a":1,"b":2}', { a: 1, 'b' => 2 }
+  end
+
+  def test_rfc8785_duplicate_key_raise_generator_error
+    hash =  { "1" => "user", 1 => "admin" }
+    assert_raise(JSON::GeneratorError) do
+      JSON.generate(hash, rfc8785: true)
+    end
   end
 
   def test_rfc8785_key_order_with_as_json
@@ -1448,6 +1646,11 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_rfc8785 '0.30000000000000004', 0.1 + 0.2
   end
 
+  # RFC 8785 numbers are formatted with Float#to_s, which only gives the
+  # shortest round-trip digits on JRuby 10.1.3 and later.
+  SHORTEST_FLOAT_TO_S = RUBY_ENGINE == "ruby" ||
+    (RUBY_ENGINE == "jruby" && Gem::Version.new(JRUBY_VERSION) >= Gem::Version.new("10.1.3"))
+
   # https://www.rfc-editor.org/rfc/rfc8785.html#appendix-B
   {
     '0000000000000000' => '0',
@@ -1478,7 +1681,7 @@ class JSONGeneratorTest < Test::Unit::TestCase
     '43143ff3c1cb0959' => '1424953923781206.2',
   }.each do |bits, expected|
     define_method("test_rfc8785_number_#{bits}") do
-      omit "Float#to_s is not always shortest on this engine" unless RUBY_ENGINE == "ruby"
+      omit "Float#to_s is not always shortest on this engine" unless SHORTEST_FLOAT_TO_S
       number = [bits].pack('H*').unpack('G').first
       if expected
         assert_rfc8785 expected, number
@@ -1490,12 +1693,12 @@ class JSONGeneratorTest < Test::Unit::TestCase
   end
 
   fixtures_path = File.expand_path('../fixtures/rfc8785/', __FILE__)
-  Dir[File.join(fixtures_path, "input/*.json", __FILE__)].each do |input|
+  Dir[File.join(fixtures_path, "input/*.json")].each do |input|
     filename = File.basename(input)
     name, _ = File.basename(filename, ".json")
     expected = File.join(fixtures_path, 'output', filename)
     define_method("test_rfc8785_#{name}") do
-      assert_rfc8785(File.read(output), JSON.load_file(input))
+      assert_rfc8785(File.read(expected, encoding: Encoding::UTF_8), JSON.load_file(input))
     end
   end
 

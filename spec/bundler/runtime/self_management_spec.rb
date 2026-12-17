@@ -28,6 +28,17 @@ RSpec.describe "Self management" do
       pristine_system_gems "bundler-#{current_version}"
     end
 
+    it "runs a program read from standard input when the locked Bundler is vendored" do
+      lockfile_bundled_with(previous_minor)
+      bundle_config "path vendor/bundle"
+      bundle "install"
+
+      sys_exec(Gem.ruby, dir: bundled_app) do |stdin|
+        stdin.puts "require 'bundler/setup'; puts 'finished'"
+      end
+      expect(out).to eq("finished")
+    end
+
     it "installs locked version when using system path and uses it" do
       lockfile_bundled_with(previous_minor)
 

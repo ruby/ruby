@@ -285,17 +285,6 @@ iseq_compiled_by_prism_p(rb_execution_context_t *ec, VALUE self)
 }
 
 static VALUE
-source_hash_of(rb_execution_context_t *ec, VALUE self, VALUE str)
-{
-    StringValue(str);
-
-    rb_source_hash_state_t state;
-    rb_source_hash_init(&state);
-    rb_source_hash_update(&state, (const uint8_t *)RSTRING_PTR(str), (size_t)RSTRING_LEN(str));
-    return ULL2NUM(rb_source_hash_finalize(&state));
-}
-
-static VALUE
 node_id_for_backtrace_location(rb_execution_context_t *ec, VALUE module, VALUE location)
 {
     int node_id;
@@ -1168,10 +1157,10 @@ ast_node_all_tokens(rb_execution_context_t *ec, VALUE self)
         parser_token = parser_tokens->data[i];
         str = rb_str_new(parser_token->str->ptr, parser_token->str->len);
         loc = rb_ary_new_from_args(4,
-            INT2FIX(parser_token->loc.beg_pos.lineno),
-            INT2FIX(parser_token->loc.beg_pos.column),
-            INT2FIX(parser_token->loc.end_pos.lineno),
-            INT2FIX(parser_token->loc.end_pos.column)
+            INT2NUM(parser_token->loc.beg_pos.lineno),
+            INT2NUM(parser_token->loc.beg_pos.column),
+            INT2NUM(parser_token->loc.end_pos.lineno),
+            INT2NUM(parser_token->loc.end_pos.column)
         );
         token = rb_ary_new_from_args(4, INT2FIX(parser_token->id), ID2SYM(rb_intern(parser_token->type_name)), str, loc);
         rb_ary_push(all_tokens, token);

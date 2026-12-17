@@ -1002,7 +1002,7 @@ fiber_pool_stack_free(struct fiber_pool_stack * stack)
     // In addition, it's actually slightly desirable to not do anything here,
     // but that results in higher memory usage.
 
-    rb_vm_map_reusable_lazy(base, size, advice);
+    rb_vm_map_reusable_lazy(base, size, advice, NULL);
 
 #if defined(COROUTINE_SANITIZE_ADDRESS)
     __asan_poison_memory_region(fiber_pool_stack_poison_base(stack), fiber_pool_stack_poison_size(stack));
@@ -1268,42 +1268,48 @@ cont_compact(void *ptr)
 }
 
 static void
-cont_mark(void *ptr)
+cont_mark_ctx(const struct rb_gc_mark_ctx *ctx, rb_context_t *cont)
 {
-    rb_context_t *cont = ptr;
-
     RUBY_MARK_ENTER("cont");
     if (cont->self) {
-        rb_gc_mark_movable(cont->self);
+        rb_gc_mark_movable_ctx(ctx, cont->self);
     }
-    rb_gc_mark_movable(cont->value);
+    rb_gc_mark_movable_ctx(ctx, cont->value);
 
-    rb_execution_context_mark(&cont->saved_ec);
-    rb_gc_mark(cont_thread_value(cont));
+    rb_execution_context_mark_ctx(ctx, &cont->saved_ec);
+    rb_gc_mark_ctx(ctx, cont_thread_value(cont));
 
     if (cont->saved_vm_stack.ptr) {
 #ifdef CAPTURE_JUST_VALID_VM_STACK
-        rb_gc_mark_locations(cont->saved_vm_stack.ptr,
-                             cont->saved_vm_stack.ptr + cont->saved_vm_stack.slen + cont->saved_vm_stack.clen);
+        rb_gc_mark_locations_ctx(ctx, cont->saved_vm_stack.ptr,
+                                 cont->saved_vm_stack.ptr + cont->saved_vm_stack.slen + cont->saved_vm_stack.clen);
 #else
-        rb_gc_mark_locations(cont->saved_vm_stack.ptr,
-                             cont->saved_vm_stack.ptr, cont->saved_ec.stack_size);
+        rb_gc_mark_locations_ctx(ctx, cont->saved_vm_stack.ptr,
+                                 cont->saved_vm_stack.ptr, cont->saved_ec.stack_size);
 #endif
     }
 
     if (cont->machine.stack) {
         if (cont->type == CONTINUATION_CONTEXT) {
             /* cont */
-            rb_gc_mark_locations(cont->machine.stack,
-                                 cont->machine.stack + cont->machine.stack_size);
+            rb_gc_mark_locations_ctx(ctx, cont->machine.stack,
+                                     cont->machine.stack + cont->machine.stack_size);
         }
         else {
-            /* fiber machine context is marked as part of rb_execution_context_mark, no need to
-             * do anything here. */
+            /* fiber machine context is marked as part of rb_execution_context_mark_ctx, no need
+             * to do anything here. */
         }
     }
 
     RUBY_MARK_LEAVE("cont");
+}
+
+static void
+cont_mark(void *ptr)
+{
+    const struct rb_gc_mark_ctx ctx = rb_gc_current_mark_ctx();
+
+    cont_mark_ctx(&ctx, (rb_context_t *)ptr);
 }
 
 #if 0
@@ -1382,9 +1388,9 @@ rb_fiber_update_self(rb_fiber_t *fiber)
 }
 
 void
-rb_fiber_mark_self(const rb_fiber_t *fiber)
+rb_fiber_mark_self(const struct rb_gc_mark_ctx *ctx, const rb_fiber_t *fiber)
 {
-    rb_gc_mark_movable(fiber->cont.self);
+    rb_gc_mark_movable_ctx(ctx, fiber->cont.self);
 }
 
 static void
@@ -1403,11 +1409,13 @@ static void
 fiber_mark(void *ptr)
 {
     rb_fiber_t *fiber = ptr;
+    const struct rb_gc_mark_ctx ctx = rb_gc_current_mark_ctx();
+
     RUBY_MARK_ENTER("cont");
     fiber_verify(fiber);
-    rb_gc_mark_movable(fiber->first_proc);
-    if (fiber->prev) rb_fiber_mark_self(fiber->prev);
-    cont_mark(&fiber->cont);
+    rb_gc_mark_movable_ctx(&ctx, fiber->first_proc);
+    if (fiber->prev) rb_fiber_mark_self(&ctx, fiber->prev);
+    cont_mark_ctx(&ctx, &fiber->cont);
     RUBY_MARK_LEAVE("cont");
 }
 
@@ -1418,8 +1426,7 @@ fiber_free(void *ptr)
 
     /* Root fiber of the thread running the final self collection: saved_ec is the ec
      * that thread still executes on, so the thread frees the struct itself at its
-     * last step (rb_ractor_postmortem_free).  cont.self == 0 already means "no
-     * wrapper" (rb_threadptr_root_fiber_release). */
+     * last step (rb_ractor_postmortem_free). */
     if (&fiber->cont.saved_ec == rb_current_execution_context(false)) {
         fiber->cont.self = 0;
         return;
@@ -1498,14 +1505,14 @@ cont_save_machine_stack(rb_thread_t *th, rb_context_t *cont)
 }
 
 static void
-cont_handle_weak_references(void *ptr)
+cont_handle_weak_references(void *ptr, void *objspace)
 {
     rb_context_t *cont = ptr;
 
     if (!cont) return;
 
-    if (!rb_gc_handle_weak_references_alive_p(cont->saved_ec.gen_fields_cache.obj) ||
-            !rb_gc_handle_weak_references_alive_p(cont->saved_ec.gen_fields_cache.fields_obj)) {
+    if (!rb_gc_handle_weak_references_alive_p(objspace, cont->saved_ec.gen_fields_cache.obj) ||
+            !rb_gc_handle_weak_references_alive_p(objspace, cont->saved_ec.gen_fields_cache.fields_obj)) {
         cont->saved_ec.gen_fields_cache.obj = Qundef;
         cont->saved_ec.gen_fields_cache.fields_obj = Qundef;
     }
@@ -1795,11 +1802,11 @@ cont_restore_thread(rb_context_t *cont)
         if (sec->fiber_ptr != NULL) {
             fiber = sec->fiber_ptr;
         }
-        else if (th->root_fiber) {
+        else {
             fiber = th->root_fiber;
         }
 
-        if (fiber && th->ec != &fiber->cont.saved_ec) {
+        if (th->ec != &fiber->cont.saved_ec) {
             ec_switch(th, fiber);
         }
 
@@ -1901,7 +1908,7 @@ fiber_setcontext(rb_fiber_t *new_fiber, rb_fiber_t *old_fiber)
         }
     }
 
-    /* these values are used in rb_gc_mark_machine_context to mark the fiber's stack. */
+    /* these values are used in rb_gc_mark_machine_context_ctx to mark the fiber's stack. */
     old_fiber->cont.saved_ec.machine.stack_start = th->ec->machine.stack_start;
     old_fiber->cont.saved_ec.machine.stack_end = FIBER_TERMINATED_P(old_fiber) ? NULL : th->ec->machine.stack_end;
 
@@ -2259,14 +2266,14 @@ rb_cont_call(int argc, VALUE *argv, VALUE contval)
  */
 
 static void
-fiber_handle_weak_references(void *ptr)
+fiber_handle_weak_references(void *ptr, void *objspace)
 {
     rb_fiber_t *fiber = ptr;
 
     if (!fiber) return;
 
-    if (!rb_gc_handle_weak_references_alive_p(fiber->cont.saved_ec.gen_fields_cache.obj) ||
-            !rb_gc_handle_weak_references_alive_p(fiber->cont.saved_ec.gen_fields_cache.fields_obj)) {
+    if (!rb_gc_handle_weak_references_alive_p(objspace, fiber->cont.saved_ec.gen_fields_cache.obj) ||
+            !rb_gc_handle_weak_references_alive_p(objspace, fiber->cont.saved_ec.gen_fields_cache.fields_obj)) {
         fiber->cont.saved_ec.gen_fields_cache.obj = Qundef;
         fiber->cont.saved_ec.gen_fields_cache.fields_obj = Qundef;
     }
@@ -2859,6 +2866,7 @@ rb_threadptr_root_fiber_setup(rb_thread_t *th)
     coroutine_initialize_main(&fiber->context);
 
     th->ec = &fiber->cont.saved_ec;
+    th->root_fiber = fiber;
 
     cont_init_jit_cont(&fiber->cont);
 }
@@ -2870,26 +2878,6 @@ rb_root_fiber_obj_setup(rb_thread_t *th, void *objspace)
     VALUE fiber_value = fiber_alloc_in(rb_cFiber, objspace);
     DATA_PTR(fiber_value) = fiber;
     fiber->cont.self = fiber_value;
-}
-
-void
-rb_threadptr_root_fiber_release(rb_thread_t *th)
-{
-    if (th->root_fiber) {
-        /* ignore. A root fiber object will free th->ec */
-    }
-    else {
-        rb_execution_context_t *ec = rb_current_execution_context(false);
-
-        VM_ASSERT(th->ec->fiber_ptr->cont.type == FIBER_CONTEXT);
-        VM_ASSERT(th->ec->fiber_ptr->cont.self == 0);
-
-        if (ec && th->ec == ec) {
-            rb_ractor_set_current_ec(th->ractor, NULL);
-        }
-        fiber_free(th->ec->fiber_ptr);
-        th->ec = NULL;
-    }
 }
 
 void
@@ -2977,10 +2965,7 @@ fiber_switch(rb_fiber_t *fiber, int argc, const VALUE *argv, int kw_splat, rb_fi
     rb_context_t *cont = &fiber->cont;
     rb_thread_t *th = GET_THREAD();
 
-    /* make sure the root_fiber object is available */
-    if (th->root_fiber == NULL) {
-        th->root_fiber = th->ec->fiber_ptr;
-    }
+    VM_ASSERT(th->root_fiber != NULL);
 
     if (th->ec->fiber_ptr == fiber) {
         /* ignore fiber context switch
@@ -3274,7 +3259,7 @@ rb_fiber_yield(int argc, const VALUE *argv)
 void
 rb_fiber_reset_root_local_storage(rb_thread_t *th)
 {
-    if (th->root_fiber && th->root_fiber != th->ec->fiber_ptr) {
+    if (th->root_fiber != th->ec->fiber_ptr) {
         th->ec->local_storage = th->root_fiber->cont.saved_ec.local_storage;
     }
 }
@@ -3662,14 +3647,12 @@ fiber_to_s(VALUE fiber_value)
 void
 rb_fiber_atfork(rb_thread_t *th)
 {
-    if (th->root_fiber) {
-        if (&th->root_fiber->cont.saved_ec != th->ec) {
-            th->root_fiber = th->ec->fiber_ptr;
-        }
-        th->root_fiber->prev = 0;
-        th->root_fiber->blocking = 1;
-        th->blocking = 1;
+    if (&th->root_fiber->cont.saved_ec != th->ec) {
+        th->root_fiber = th->ec->fiber_ptr;
     }
+    th->root_fiber->prev = 0;
+    th->root_fiber->blocking = 1;
+    th->blocking = 1;
 }
 #endif
 

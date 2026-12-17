@@ -97,9 +97,9 @@ pub struct JITState<'a> {
     /// A list of basic operators that not be redefined for the block to be valid.
     pub bop_assumptions: Vec<(RedefinitionFlag, ruby_basic_operators)>,
 
-    /// A list of constant expression path segments that must have
+    /// A constant path whose segments must have
     /// not been written to for the block to be valid.
-    pub stable_constant_names_assumption: Option<*const ID>,
+    pub stable_constant_names_assumption: Option<rb_const_path_t>,
 
     /// A list of classes that are not supposed to have a singleton class.
     pub no_singleton_class_assumptions: Vec<VALUE>,
@@ -373,8 +373,8 @@ impl<'a> JITState<'a> {
     }
 
     /// Assume that objects of a given class will have no singleton class.
-    /// Return true if there has been no such singleton class since boot
-    /// and we can safely invalidate it.
+    /// Return false if a singleton class of `klass` already invalidated code assuming this,
+    /// to avoid an invalidation loop.
     pub fn assume_no_singleton_class(&mut self, asm: &mut Assembler, klass: VALUE) -> bool {
         if jit_ensure_block_entry_exit(self, asm).is_none() {
             return false; // out of space, give up
@@ -403,9 +403,9 @@ impl<'a> JITState<'a> {
         unsafe { get_ec_cfp(self.ec) }
     }
 
-    pub fn assume_stable_constant_names(&mut self, asm: &mut Assembler, id: *const ID) -> Option<()> {
+    pub fn assume_stable_constant_names(&mut self, asm: &mut Assembler, const_path: rb_const_path_t) -> Option<()> {
         jit_ensure_block_entry_exit(self, asm)?;
-        self.stable_constant_names_assumption = Some(id);
+        self.stable_constant_names_assumption = Some(const_path);
 
         Some(())
     }
@@ -1698,6 +1698,11 @@ fn gen_putspecialobject(
         let frozen_core = unsafe { rb_mRubyVMFrozenCore };
         asm.mov(stack_top, frozen_core.into());
         Some(KeepCompiling)
+    } else if object_type == VM_SPECIAL_OBJECT_UNSET.as_usize() {
+        let stack_top = asm.stack_push(Type::UnknownHeap);
+        let unset = unsafe { rb_builtin_unset };
+        asm.mov(stack_top, unset.into());
+        Some(KeepCompiling)
     } else {
         // TODO: implement for VM_SPECIAL_OBJECT_CBASE and
         // VM_SPECIAL_OBJECT_CONST_BASE
@@ -2840,7 +2845,7 @@ fn gen_checkkeyword(
 ) -> Option<CodegenStatus> {
     // When a keyword is unspecified past index 32, a hash will be used
     // instead. This can only happen in iseqs taking more than 32 keywords.
-    if unsafe { (*get_iseq_body_param_keyword(jit.iseq)).num >= VM_KW_SPECIFIED_BITS_MAX.try_into().unwrap() } {
+    if unsafe { get_iseq_body_param_kw_num(jit.iseq) >= VM_KW_SPECIFIED_BITS_MAX.try_into().unwrap() } {
         return None;
     }
 
@@ -5069,8 +5074,7 @@ fn jit_guard_known_klass(
             asm.ctx.upgrade_opnd_type(insn_opnd, Type::Flonum);
         }
     } else if unsafe {
-        FL_TEST(known_klass, VALUE(RUBY_FL_SINGLETON as usize)) != VALUE(0)
-            && sample_instance == rb_class_attached_object(known_klass)
+        rb_yjit_attached_object_is(known_klass, sample_instance)
             && !rb_obj_is_kind_of(sample_instance, rb_cIO).test()
     } {
         // Singleton classes are attached to one specific object, so we can
@@ -5976,9 +5980,13 @@ fn jit_rb_str_bytesize(
     let recv = asm.stack_pop(1);
 
     asm_comment!(asm, "get string length");
-    let str_reg = asm.load(recv);
-    let len = asm.rb_len_mem(str_reg, RUBY_OFFSET_RSTRING_LEN as i32);
-    let len = asm.load_mem(len);
+    let str_len_opnd = Opnd::mem(
+        rb_len_t::BITS as u8,
+        asm.load(recv),
+        RUBY_OFFSET_RSTRING_LEN as i32,
+    );
+
+    let len = asm.load(str_len_opnd);
     let shifted_val = asm.lshift(len, Opnd::UImm(1));
     let out_val = asm.or(shifted_val, Opnd::UImm(RUBY_FIXNUM_FLAG as u64));
     asm.guard_fixnum_fits_long(out_val, Counter::guard_send_str_bytesize_overflow);
@@ -6146,8 +6154,11 @@ fn jit_rb_str_getbyte(
 
     asm_comment!(asm, "get string length");
     let recv = asm.load(recv);
-    let str_reg = asm.load(recv);
-    let str_len_opnd = asm.rb_len_mem(str_reg, RUBY_OFFSET_RSTRING_LEN as i32);
+    let str_len_opnd = Opnd::mem(
+        rb_len_t::BITS as u8,
+        asm.load(recv),
+        RUBY_OFFSET_RSTRING_LEN as i32,
+    );
 
     // Exit if the index is out of bounds
     asm.cmp(idx, str_len_opnd);
@@ -6350,52 +6361,15 @@ fn jit_rb_str_concat(
     // backtraces on this method since the interpreter does the same thing on opt_ltlt.
     jit_prepare_non_leaf_call(jit, asm);
 
-    // Explicitly spill temps before making any C calls. `ccall` will spill temps, but it does a
-    // check to only spill if it thinks it's necessary. That logic can't see through the runtime
-    // branching occurring in the code generated for this function. Consequently, the branch for
-    // the first `ccall` will spill registers but the second one will not. At run time, we may
-    // jump over that spill code when executing the second branch, leading situations that are
-    // quite hard to debug. If we spill up front we avoid diverging behavior.
-    asm.spill_regs();
-
-    let concat_arg = asm.stack_pop(1);
-    let recv = asm.stack_pop(1);
-
-    // Test if string encodings differ. If different, use rb_str_append. If the same,
-    // use rb_jit_str_simple_append, which calls rb_str_cat.
+    // With a string argument, rb_str_concat() is rb_str_buf_append()
     asm_comment!(asm, "<< on strings");
-
-    // Take receiver's object flags XOR arg's flags. If any
-    // string-encoding flags are different between the two,
-    // the encodings don't match.
-    let recv_reg = asm.load(recv);
-    let concat_arg_reg = asm.load(concat_arg);
-    let flags_xor = asm.xor(
-        Opnd::mem(64, recv_reg, RUBY_OFFSET_RBASIC_FLAGS),
-        Opnd::mem(64, concat_arg_reg, RUBY_OFFSET_RBASIC_FLAGS)
-    );
-    asm.test(flags_xor, Opnd::UImm(RUBY_ENCODING_MASK as u64));
-
-    let enc_mismatch = asm.new_label("enc_mismatch");
-    asm.jnz(enc_mismatch);
-
-    // If encodings match, call the simple append function and jump to return
-    let ret_opnd = asm.ccall(rb_jit_str_simple_append as *const u8, vec![recv, concat_arg]);
-    let ret_label = asm.new_label("func_return");
-    let stack_ret = asm.stack_push(Type::TString);
-    asm.mov(stack_ret, ret_opnd);
-    asm.stack_pop(1); // forget stack_ret to re-push after ccall
-    asm.jmp(ret_label);
-
-    // If encodings are different, use a slower encoding-aware concatenate
-    asm.write_label(enc_mismatch);
-    asm.spill_regs(); // Ignore the register for the other local branch
+    let concat_arg = asm.stack_opnd(0);
+    let recv = asm.stack_opnd(1);
     let ret_opnd = asm.ccall(rb_str_buf_append as *const u8, vec![recv, concat_arg]);
+    asm.stack_pop(2); // Keep them on stack during ccall for GC
+
     let stack_ret = asm.stack_push(Type::TString);
     asm.mov(stack_ret, ret_opnd);
-    // Drop through to return
-
-    asm.write_label(ret_label);
 
     true
 }
@@ -7044,7 +7018,7 @@ fn gen_send_cfunc(
         guard_object_is_array(asm, splat_array, splat_array.into(), Counter::guard_send_splat_not_array);
 
         asm_comment!(asm, "guard variable length splat call servicable");
-        let sp = asm.ctx.sp_opnd(0);
+        let sp = asm.lea(asm.ctx.sp_opnd(0));
         let proceed = asm.ccall(rb_yjit_splat_varg_checks as _, vec![sp, splat_array, CFP]);
         asm.cmp(proceed, Qfalse.into());
         asm.je(Target::side_exit(Counter::guard_send_cfunc_bad_splat_vargs));
@@ -7325,22 +7299,17 @@ fn get_array_len(asm: &mut Assembler, array_opnd: Opnd) -> Opnd {
         Opnd::InsnOut { .. } => array_opnd,
         _ => asm.load(array_opnd),
     };
-    let array_len_opnd = asm.rb_len_mem(array_reg, RUBY_OFFSET_RARRAY_AS_HEAP_LEN);
+    let array_len_opnd = Opnd::mem(
+        rb_len_t::BITS as u8,
+        array_reg,
+        RUBY_OFFSET_RARRAY_AS_HEAP_LEN,
+    );
 
     // Select the array length value
     asm.csel_nz(emb_len_opnd, array_len_opnd)
 }
 
 impl Assembler {
-    /// Emits a load for memory based operands and returns an InsnOut,
-    /// otherwise returns opnd.
-    fn load_mem(&mut self, opnd: Opnd) -> Opnd {
-        match opnd {
-            Opnd::InsnOut { .. } | Opnd::Reg(_) => opnd,
-            _ => self.load(opnd),
-        }
-    }
-
     /// Side-exit when the arithmetic that produced `val` overflowed the Fixnum range. Where long is
     /// 64-bit, the overflow flag decides. On LLP64 (Windows), Fixnum operands fit in 32 bits, so the
     /// 64-bit arithmetic never overflows and only the range check in cmp_fixnum_fits_long is needed.
@@ -7370,17 +7339,6 @@ impl Assembler {
             true
         } else {
             false
-        }
-    }
-
-    /// Make an rb_len_t field at base + disp usable as a 64-bit operand. Where rb_len_t is 32-bit,
-    /// loading it into a register zero-extends it, so the field must never be negative.
-    fn rb_len_mem(&mut self, base: Opnd, disp: i32) -> Opnd {
-        let opnd = Opnd::mem(rb_len_t::BITS as u8, base, disp);
-        if rb_len_t::BITS == 64 {
-            opnd
-        } else {
-            self.load(opnd).with_num_bits(64).unwrap()
         }
     }
 }
@@ -8511,11 +8469,8 @@ fn gen_iseq_kw_call_checks(
     has_kwrest: bool,
     caller_kw_num: i32
 ) -> Option<()> {
-    // This struct represents the metadata about the callee-specified
-    // keyword parameters.
-    let keyword = unsafe { get_iseq_body_param_keyword(iseq) };
-    let keyword_num: usize = unsafe { (*keyword).num }.try_into().unwrap();
-    let keyword_required_num: usize = unsafe { (*keyword).required_num }.try_into().unwrap();
+    let keyword_num: usize = unsafe { get_iseq_body_param_kw_num(iseq) }.try_into().unwrap();
+    let keyword_required_num: usize = unsafe { get_iseq_body_param_kw_required_num(iseq) }.try_into().unwrap();
 
     let mut required_kwargs_filled = 0;
 
@@ -8535,7 +8490,7 @@ fn gen_iseq_kw_call_checks(
         let callee_kwargs = if keyword_num == 0 {
             &[]
         } else {
-            unsafe { slice::from_raw_parts((*keyword).table, keyword_num) }
+            unsafe { slice::from_raw_parts(get_iseq_body_param_keyword_table(iseq), keyword_num) }
         };
 
         // Here we're going to build up a list of the IDs that correspond to
@@ -8602,18 +8557,15 @@ fn gen_iseq_kw_call(
     let caller_keyword_len: usize = caller_keyword_len_i32.try_into().unwrap();
     let anon_kwrest = unsafe { rb_get_iseq_flags_anon_kwrest(iseq) && !get_iseq_flags_has_kw(iseq) };
 
-    // This struct represents the metadata about the callee-specified
-    // keyword parameters.
-    let keyword = unsafe { get_iseq_body_param_keyword(iseq) };
-
     asm_comment!(asm, "keyword args");
 
     // This is the list of keyword arguments that the callee specified
     // in its initial declaration.
-    let callee_kwargs = unsafe { (*keyword).table };
-    let callee_kw_count_i32: i32 = unsafe { (*keyword).num };
+    let callee_kwargs = unsafe { get_iseq_body_param_keyword_table(iseq) };
+    let callee_kw_count_i32: i32 = unsafe { get_iseq_body_param_kw_num(iseq) };
     let callee_kw_count: usize = callee_kw_count_i32.try_into().unwrap();
-    let keyword_required_num: usize = unsafe { (*keyword).required_num }.try_into().unwrap();
+    let keyword_required_num: usize = unsafe { get_iseq_body_param_kw_required_num(iseq) }.try_into().unwrap();
+    let default_values = unsafe { get_iseq_body_param_kw_default_values(iseq) };
 
     // Here we're going to build up a list of the IDs that correspond to
     // the caller-specified keyword arguments. If they're not in the
@@ -8778,7 +8730,7 @@ fn gen_iseq_kw_call(
     for kwarg_idx in keyword_required_num..callee_kw_count {
         if kwargs_order[kwarg_idx] != unsafe { callee_kwargs.add(kwarg_idx).read() } {
             let default_param_idx = kwarg_idx - keyword_required_num;
-            let mut default_value = unsafe { (*keyword).default_values.add(default_param_idx).read() };
+            let mut default_value = unsafe { default_values.add(default_param_idx).read() };
 
             if default_value == Qundef {
                 // Qundef means that this value is not constant and must be
@@ -9878,6 +9830,11 @@ fn gen_invokeblock_specialized(
             gen_counter_incr(jit, asm, Counter::invokeblock_ifunc_args_splat);
             return None;
         }
+        // Keyword values need to be packed into a Hash before calling the IFUNC.
+        if flags & VM_CALL_KWARG != 0 {
+            gen_counter_incr(jit, asm, Counter::invokeblock_ifunc_kwarg);
+            return None;
+        }
         if flags & VM_CALL_KW_SPLAT != 0 {
             gen_counter_incr(jit, asm, Counter::invokeblock_ifunc_kw_splat);
             return None;
@@ -10069,11 +10026,20 @@ fn gen_invokesuper_specialized(
         return jit.defer_compilation(asm);
     }
 
-    // Handle the last two branches of vm_caller_setup_arg_block
-    let block = if let Some(iseq) = jit.get_arg(1).as_optional_ptr() {
-        BlockHandler::BlockISeq(iseq)
+    let ci = unsafe { get_call_data_ci(cd) };
+    let ci_flags = unsafe { vm_ci_flag(ci) };
+    let block_arg = ci_flags & VM_CALL_ARGS_BLOCKARG != 0;
+
+    // Handle the branches of vm_caller_setup_arg_block
+    let block_override = if block_arg {
+        // gen_send_iseq() and gen_send_cfunc() will extract VM_CALL_ARGS_BLOCKARG.
+        None
+    } else if let Some(iseq) = jit.get_arg(1).as_optional_ptr() {
+        // A literal block, like `super {}`.
+        Some(BlockHandler::BlockISeq(iseq))
     } else {
-        BlockHandler::FindFromCurrentFrame
+        // An implicit block, like `super(0)`.
+        Some(BlockHandler::FindFromCurrentFrame)
     };
 
     // Fallback to dynamic dispatch if this callsite is megamorphic
@@ -10087,9 +10053,6 @@ fn gen_invokesuper_specialized(
         gen_counter_incr(jit, asm, Counter::invokesuper_no_me);
         return None;
     }
-
-    let ci = unsafe { get_call_data_ci(cd) };
-    let ci_flags = unsafe { vm_ci_flag(ci) };
 
     // Bail on ZSUPER inside a block method. They always raise.
     if ci_flags & VM_CALL_ZSUPER != 0 && VM_METHOD_TYPE_BMETHOD == unsafe { get_cme_def_type(me) } {
@@ -10111,6 +10074,11 @@ fn gen_invokesuper_specialized(
     }
     let comptime_superclass =
         unsafe { rb_class_get_superclass(RCLASS_ORIGIN(current_defined_class)) };
+    // BasicObject has no superclass.
+    if !comptime_superclass.test() {
+        gen_counter_incr(jit, asm, Counter::invokesuper_no_cme);
+        return None;
+    }
 
     // Don't JIT calls that aren't simple
     // Note, not using VM_CALL_ARGS_SIMPLE because sometimes we pass a block.
@@ -10133,7 +10101,8 @@ fn gen_invokesuper_specialized(
     // and so only have to do this once at compile time this is fine to always
     // check and side exit.
     let argc: i32 = unsafe { vm_ci_argc(ci) }.try_into().unwrap();
-    let comptime_recv = jit.peek_at_stack(&asm.ctx, argc as isize);
+    // The receiver is below the arguments and the block argument, if any.
+    let comptime_recv = jit.peek_at_stack(&asm.ctx, (argc + i32::from(block_arg)) as isize);
     if unsafe { rb_obj_is_kind_of(comptime_recv, current_defined_class) } == VALUE(0) {
         gen_counter_incr(jit, asm, Counter::invokesuper_defined_class_mismatch);
         return None;
@@ -10182,10 +10151,10 @@ fn gen_invokesuper_specialized(
         VM_METHOD_TYPE_ISEQ => {
             let iseq = unsafe { get_def_iseq_ptr((*cme).def) };
             let frame_type = VM_FRAME_MAGIC_METHOD | VM_ENV_FLAG_LOCAL;
-            perf_call! { gen_send_iseq(jit, asm, iseq, ci, frame_type, None, cme, Some(block), ci_flags, argc, None, false) }
+            perf_call! { gen_send_iseq(jit, asm, iseq, ci, frame_type, None, cme, block_override, ci_flags, argc, None, false) }
         }
         VM_METHOD_TYPE_CFUNC => {
-            perf_call! { gen_send_cfunc(jit, asm, ci, cme, Some(block), None, ci_flags, argc) }
+            perf_call! { gen_send_cfunc(jit, asm, ci, cme, block_override, None, ci_flags, argc) }
         }
         _ => unreachable!(),
     }
@@ -10550,7 +10519,7 @@ fn gen_opt_getconstant_path(
 ) -> Option<CodegenStatus> {
     let const_cache_as_value = jit.get_arg(0);
     let ic: *const iseq_inline_constant_cache = const_cache_as_value.as_ptr();
-    let idlist: *const ID = unsafe { (*ic).segments };
+    let const_path = unsafe { (*ic).const_path };
 
     // Make sure there is an exit for this block as the interpreter might want
     // to invalidate this block from yjit_constant_ic_update().
@@ -10618,7 +10587,7 @@ fn gen_opt_getconstant_path(
     } else {
         // Invalidate output code on any constant writes associated with
         // constants referenced within the current block.
-        jit.assume_stable_constant_names(asm, idlist);
+        jit.assume_stable_constant_names(asm, const_path);
 
         jit_putobject(asm, unsafe { (*ice).value });
     }
@@ -11108,6 +11077,10 @@ pub fn yjit_reg_method_codegen_fns() {
         reg_method_codegen(rb_cTrueClass, "===", jit_rb_case_equal);
         reg_method_codegen(rb_cFalseClass, "===", jit_rb_case_equal);
 
+        reg_method_codegen(rb_cNilClass, "==", jit_rb_obj_equal);
+        reg_method_codegen(rb_cTrueClass, "==", jit_rb_obj_equal);
+        reg_method_codegen(rb_cFalseClass, "==", jit_rb_obj_equal);
+
         reg_method_codegen(rb_cArray, "empty?", jit_rb_ary_empty_p);
         reg_method_codegen(rb_cArray, "length", jit_rb_ary_length);
         reg_method_codegen(rb_cArray, "size", jit_rb_ary_length);
@@ -11211,8 +11184,9 @@ static mut CODEGEN_GLOBALS: Option<CodegenGlobals> = None;
 impl CodegenGlobals {
     /// Initialize the codegen globals
     pub fn init() {
-        // Executable memory and code page size in bytes
-        let exec_mem_size = get_option!(exec_mem_size).unwrap_or(get_option!(mem_size));
+        // Executable memory and code page size in bytes. Clamp the --yjit-mem-size fallback
+        // because it can exceed MAX_EXEC_MEM_MIB.
+        let exec_mem_size = get_option!(exec_mem_size).unwrap_or(get_option!(mem_size).min(MAX_EXEC_MEM_MIB * 1024 * 1024));
 
         #[cfg(not(test))]
         let (mut cb, mut ocb) = {

@@ -30,6 +30,7 @@
 #include "ruby/internal/dllexport.h"
 #include "ruby/internal/fl_type.h"
 #include "ruby/internal/gc.h"
+#include "ruby/internal/memory.h"
 #include "ruby/internal/stdbool.h"
 #include "ruby/internal/value.h"
 #include "ruby/internal/value_type.h"
@@ -188,31 +189,6 @@ struct RArray {
     } as;
 };
 
-RBIMPL_SYMBOL_EXPORT_BEGIN()
-/**
- * @private
- *
- * Declares  a  section of  code  where  raw pointers  are  used.   This is  an
- * implementation detail of #RARRAY_PTR_USE.  People don't use it directly.
- *
- * @param[in]  ary  An object of ::RArray.
- * @return     `ary`'s backend C array.
- */
-VALUE *rb_ary_ptr_use_start(VALUE ary);
-
-/**
- * @private
- *
- * Declares an  end of  a section  formerly started  by rb_ary_ptr_use_start().
- * This is  an implementation detail  of #RARRAY_PTR_USE.  People don't  use it
- * directly.
- *
- * @param[in]  a  An object of ::RArray.
- */
-void rb_ary_ptr_use_end(VALUE a);
-
-RBIMPL_SYMBOL_EXPORT_END()
-
 RBIMPL_ATTR_PURE_UNLESS_DEBUG()
 RBIMPL_ATTR_ARTIFICIAL()
 /**
@@ -311,12 +287,12 @@ rb_array_const_ptr(VALUE a)
  * This is an  implementation detail of #RARRAY_PTR_USE.  People do  not use it
  * directly.
  */
-#define RBIMPL_RARRAY_STMT(ary, var, expr) do {        \
-    RBIMPL_ASSERT_TYPE((ary), RUBY_T_ARRAY);                 \
-    const VALUE rbimpl_ary = (ary);                          \
-    VALUE *var = rb_ary_ptr_use_start(rbimpl_ary); \
-    expr;                                                   \
-    rb_ary_ptr_use_end(rbimpl_ary);                \
+#define RBIMPL_RARRAY_STMT(ary, var, expr) do {         \
+    RBIMPL_ASSERT_TYPE((ary), RUBY_T_ARRAY);            \
+    VALUE rbimpl_ary = (VALUE)(ary);                    \
+    VALUE *var = (VALUE *)RARRAY_CONST_PTR(rbimpl_ary); \
+    expr;                                               \
+    RB_GC_GUARD(rbimpl_ary);                            \
 } while (0)
 
 /**
@@ -366,8 +342,9 @@ RARRAY_PTR(VALUE ary)
 {
     RBIMPL_ASSERT_TYPE(ary, RUBY_T_ARRAY);
 
-    VALUE tmp = RB_OBJ_WB_UNPROTECT(ary);
-    return RBIMPL_CAST((VALUE *)RARRAY_CONST_PTR(tmp));
+    /* no store can follow on a frozen array */
+    if (!RB_OBJ_FROZEN_RAW(ary)) RB_OBJ_WB_UNPROTECT(ary);
+    return RBIMPL_CAST((VALUE *)RARRAY_CONST_PTR(ary));
 }
 
 /**
@@ -388,17 +365,36 @@ RARRAY_ASET(VALUE ary, rb_len_t i, VALUE v)
         RB_OBJ_WRITE(ary, &ptr[i], v));
 }
 
+RBIMPL_ATTR_PURE_UNLESS_DEBUG()
 /**
- * @deprecated
+ * @private
  *
- * :FIXME: we want to convert RARRAY_AREF into an inline function (to add rooms
- * for more sanity checks).  However there were situations where the address of
- * this macro is taken i.e. &RARRAY_AREF(...).  They cannot be possible if this
- * is not a  macro.  Such usages are abuse, and  we eliminated them internally.
- * However we are afraid  of similar things to remain in  the wild.  This macro
- * remains as  it is due to  that.  If we could  warn such usages we  can set a
- * transition path, but currently no way is found to do so.
+ * This is  an implementation detail  of RARRAY_AREF().   People do not  use it
+ * directly.
+ *
+ * Allows situations where  the address is taken  i.e. &RARRAY_AREF(...).  Such
+ * usages are abuse, and we eliminated  them internally.  However we are afraid
+ * of similar things to remain in the wild.
+ *
+ * @param[in]  ary  An object of ::RArray.
+ * @param[in]  idx  Index to access ary
+ * @return     Its backend storage.
  */
-#define RARRAY_AREF(a, i) RARRAY_CONST_PTR(a)[i]
+static inline const VALUE *
+RBIMPL_AREF_PTR(VALUE ary, rb_len_t idx)
+{
+    RUBY_ASSERT(idx >= 0);
+    RUBY_ASSERT(idx < RARRAY_LEN(ary));
+    return &rb_array_const_ptr(ary)[idx];
+}
+
+/**
+ * References an object in an array.
+ *
+ * @param[in]  ary  An object of ::RArray.
+ * @param[in]  idx  Index to access ary
+ * @return     The object at idx in ary
+ */
+#define RARRAY_AREF(a, i) (*RBIMPL_AREF_PTR(a, i))
 
 #endif /* RBIMPL_RARRAY_H */

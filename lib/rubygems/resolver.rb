@@ -118,6 +118,7 @@ class Gem::Resolver
     @root_version = Gem::PubGrub::Package.root_version
 
     @packages = {}
+    @stable_version_available = {}
 
     @unfiltered_specs = Hash.new {|h, name| h[name] = find_unfiltered_specs_for(name) }
     @all_specs = Hash.new {|h, name| h[name] = filter_specs(@unfiltered_specs[name]) }
@@ -240,7 +241,9 @@ class Gem::Resolver
          (@set.respond_to?(:prerelease) && @set.prerelease) ||
          range_admits_prerelease?(range)
         candidates
-      elsif @all_versions[package].any? {|v| !v.prerelease? }
+      elsif candidates.none?(&:prerelease?)
+        candidates
+      elsif stable_version_available?(package)
         candidates.reject(&:prerelease?)
       else
         # Only prereleases exist for this gem; fall back to them so
@@ -270,6 +273,10 @@ class Gem::Resolver
   end
 
   def incompatibilities_for(package, version)
+    if (unmet = unmet_metadata_incompatibility(package, version))
+      return [unmet]
+    end
+
     package_deps = @cached_dependencies[package]
     sorted_versions = @sorted_versions[package]
     package_deps[version].filter_map do |dep_package_name, dep_constraint|
@@ -279,6 +286,7 @@ class Gem::Resolver
 
       # find version low such that all >= low share the same dep
       while low > 0 &&
+            dependencies_loaded?(package, sorted_versions[low - 1]) &&
             package_deps[sorted_versions[low - 1]][dep_package_name] == dep_constraint
         low -= 1
       end
@@ -291,6 +299,7 @@ class Gem::Resolver
 
       # find version high such that all < high share the same dep
       while high < sorted_versions.length &&
+            dependencies_loaded?(package, sorted_versions[high]) &&
             package_deps[sorted_versions[high]][dep_package_name] == dep_constraint
         high += 1
       end
@@ -384,16 +393,81 @@ class Gem::Resolver
 
     unless @soft_missing
       filtered = filtered.select do |s|
-        s.required_ruby_version.satisfied_by?(Gem.ruby_version) &&
-          s.required_rubygems_version.satisfied_by?(Gem.rubygems_version)
-      rescue StandardError
-        true
+        deferred_metadata?(s) || metadata_satisfied?(s)
       end
     end
 
     filtered = filter_cooldown_specs(filtered) if @cooldown&.active?
 
     filtered
+  end
+
+  def metadata_satisfied?(spec)
+    spec.required_ruby_version.satisfied_by?(Gem.ruby_version) &&
+      spec.required_rubygems_version.satisfied_by?(Gem.rubygems_version)
+  rescue StandardError
+    true
+  end
+
+  ##
+  # A legacy index lists only name, version and platform, so reading the Ruby
+  # and RubyGems requirements of its specs downloads their gemspecs.
+  # #filter_specs keeps them, and #unmet_metadata_incompatibility checks a
+  # version only when the solver tries it.  A local .gem needs no download.
+
+  def deferred_metadata?(spec)
+    Gem::Resolver::IndexSpecification === spec && !(Gem::Source::Local === spec.source)
+  end
+
+  ##
+  # An unmet candidate gives way to another one of the same version, and the
+  # version is rejected when none is left.
+
+  def unmet_metadata_incompatibility(package, version)
+    return if @soft_missing || Gem::PubGrub::Package.root?(package)
+
+    name = package.to_s
+    unmet = nil
+    while deferred_metadata?(spec = spec_for(name, version)) && !metadata_satisfied?(spec)
+      unmet = spec
+      @all_specs[name].delete_if {|s| s.equal?(spec) }
+      @spec_for_cache[name] = build_spec_for_cache(name)
+    end
+    return unless unmet && spec.nil?
+
+    requirements = []
+    unless unmet.required_ruby_version.satisfied_by?(Gem.ruby_version)
+      requirements << "Ruby #{unmet.required_ruby_version} (you have #{Gem.ruby_version})"
+    end
+    unless unmet.required_rubygems_version.satisfied_by?(Gem.rubygems_version)
+      requirements << "RubyGems #{unmet.required_rubygems_version} (you have #{Gem.rubygems_version})"
+    end
+
+    constraint = Gem::PubGrub::VersionConstraint.exact(package, version)
+    Gem::Resolver::Incompatibility.new(
+      [Gem::PubGrub::Term.new(constraint, true)],
+      cause: Gem::PubGrub::Incompatibility::NoVersions.new(constraint),
+      custom_explanation: "#{name} #{version} requires #{requirements.join(" and ")}"
+    )
+  end
+
+  def dependencies_loaded?(package, version)
+    @cached_dependencies[package].key?(version) ||
+      !deferred_metadata?(spec_for(package.to_s, version))
+  end
+
+  ##
+  # Whether a stable version that fits this Ruby and RubyGems exists, for
+  # #versions_for to drop prereleases.  Deferred ones are read newest first
+  # and only until one fits.
+
+  def stable_version_available?(package)
+    @stable_version_available.fetch(package) do
+      stable = @all_specs[package.to_s].reject {|s| s.version.prerelease? }
+      @stable_version_available[package] =
+        @soft_missing || stable.any? {|s| !deferred_metadata?(s) } ||
+        stable.sort_by(&:version).reverse_each.any? {|s| metadata_satisfied?(s) }
+    end
   end
 
   ##

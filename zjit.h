@@ -17,100 +17,48 @@ typedef struct zjit_jit_frame {
     // Program counter for this frame, used for backtraces and GC.
     // NULL for C frames (they don't have a Ruby PC).
     const VALUE *pc;
-    // The ISEQ this frame belongs to. Marked via rb_execution_context_mark.
+    // The ISEQ this frame belongs to. Marked via rb_execution_context_mark_ctx.
     // NULL for C frames.
     const rb_iseq_t *iseq;
-    // Whether to materialize block_code when this frame is materialized.
-    // True when the ISEQ doesn't contain send/invokesuper/invokeblock
-    // (which write block_code themselves), so we must restore it.
-    // Always false for C frames.
-    bool materialize_block_code;
-
-    // Number of stack map entries in stack[].
-    uint32_t stack_size;
-    // Flexible array of stack map entries, executed in order by
-    // zjit_materialize_frames(). See the ZJIT_STACK_MAP_* opcodes above.
-    VALUE stack[];
+    // Stack map bit stream, decoded by zjit_materialize_frames(). Bit 0 is
+    // materialize_block_code, see ZJIT_FRAME_MATERIALIZE_BLOCK_CODE_P().
+    // The rest are ZJIT_STACK_MAP_OP_* opcodes, each followed by its operands.
+    // NULL for C frames.
+    const uint8_t *stack_map;
 } zjit_jit_frame_t;
 
+// Whether to materialize block_code when this frame is materialized.
+// True when the ISEQ doesn't contain send/invokesuper/invokeblock
+// (which write block_code themselves), so we must restore it.
+// Always false for C frames.
+static inline bool
+ZJIT_FRAME_MATERIALIZE_BLOCK_CODE_P(const zjit_jit_frame_t *jit_frame)
+{
+    // The 0th bit of the bitstream is this boolean.
+    return jit_frame->stack_map && (jit_frame->stack_map[0] & 1);
+}
+
 #if USE_ZJIT
-// Stack map entries are opcodes for zjit_materialize_frames(), which walks them
-// in order while moving a cursor down the VM stack. An untagged entry is an
-// immediate Ruby VALUE to store; the tagged forms below copy from the native
-// stack, skip slots, or move the cursor. Stack maps never contain heap VALUEs,
-// so these tags are available: they are not Qfalse (0), and their low 3 bits
-// are zero, so RB_SPECIAL_CONST_P is false. Tags must stay non-zero multiples
-// of 8 for that to hold.
-#define ZJIT_STACK_MAP_VREG_TAG 0x08
-#define ZJIT_STACK_MAP_SKIP_TAG 0x10
-#define ZJIT_STACK_MAP_BASE_PTR_TAG 0x18
-#define ZJIT_STACK_MAP_TAG_MASK 0xff
-#define ZJIT_STACK_MAP_SHIFT 8
-
-// The BASE_PTR payload packs two fields above the tag byte: the slot index in
-// bits 8..=31 and the operand stack size in bits 32..=63.
-#define ZJIT_STACK_MAP_BASE_PTR_SIZE_SHIFT 32
-#define ZJIT_STACK_MAP_BASE_PTR_INDEX_MASK 0xffffff
-
-static inline bool
-ZJIT_STACK_MAP_VREG_P(VALUE entry)
-{
-    return (entry & ZJIT_STACK_MAP_TAG_MASK) == ZJIT_STACK_MAP_VREG_TAG;
-}
-
-static inline size_t
-ZJIT_STACK_MAP_VREG_INDEX(VALUE entry)
-{
-    return entry >> ZJIT_STACK_MAP_SHIFT;
-}
-
-static inline bool
-ZJIT_STACK_MAP_SKIP_P(VALUE entry)
-{
-    return (entry & ZJIT_STACK_MAP_TAG_MASK) == ZJIT_STACK_MAP_SKIP_TAG;
-}
-
-static inline size_t
-ZJIT_STACK_MAP_SKIP_SIZE(VALUE entry)
-{
-    return entry >> ZJIT_STACK_MAP_SHIFT;
-}
-
-// Anchor the write cursor using the SP register the JIT saved on its native
-// stack, instead of cfp->sp. cfp->sp is not a reliable starting point for a
-// frame that is in the middle of a non-leaf C call, as e.g. raising
-// ArgumentError can push through and move cfp->sp, then use the stack map.
-// gen_prepare_non_leaf_call() emits this opcode, always as stack[0], so the
-// entries after decode to the right place.
-static inline bool
-ZJIT_STACK_MAP_BASE_PTR_P(VALUE entry)
-{
-    return (entry & ZJIT_STACK_MAP_TAG_MASK) == ZJIT_STACK_MAP_BASE_PTR_TAG;
-}
-
-// VALUE index from cfp->jit_return down to the native stack slot holding the
-// saved SP register, i.e. base_ptr is `((VALUE **)cfp->jit_return)[-index]`.
-// There is one such slot per compiled function, so the index depends on the
-// frame's inlining depth.
-static inline size_t
-ZJIT_STACK_MAP_BASE_PTR_SLOT_INDEX(VALUE entry)
-{
-    return (entry >> ZJIT_STACK_MAP_SHIFT) & ZJIT_STACK_MAP_BASE_PTR_INDEX_MASK;
-}
-
-// Number of VM stack slots above base_ptr, i.e. the frame's operand stack
-// depth. The cursor is set to `base_ptr + this`.
-static inline size_t
-ZJIT_STACK_MAP_BASE_PTR_STACK_SIZE(VALUE entry)
-{
-    return entry >> ZJIT_STACK_MAP_BASE_PTR_SIZE_SHIFT;
-}
+// JITFrame stack map bit stream format. See StackMapWriter in zjit/src/jit_frame.rs.
+#define ZJIT_STACK_MAP_VARINT_BITS  4
+#define ZJIT_STACK_MAP_OP_BITS      3
+// Opcodes in the JITFrame stack map bit stream format
+#define ZJIT_STACK_MAP_OP_END       0
+#define ZJIT_STACK_MAP_OP_VREG      1
+#define ZJIT_STACK_MAP_OP_SKIP      2
+#define ZJIT_STACK_MAP_OP_BASE_PTR  3
+#define ZJIT_STACK_MAP_OP_IMM       4
+#define ZJIT_STACK_MAP_OP_NIL       5
+#define ZJIT_STACK_MAP_OP_SKIP_VM_ENV_DATA 6
+#define ZJIT_STACK_MAP_OP_PREV_FRAME 7
 
 extern void *rb_zjit_entry;
 extern bool rb_zjit_compiling_p;
 extern const zjit_jit_frame_t rb_zjit_c_frame;
 extern unsigned int rb_zjit_call_threshold;
 extern unsigned int rb_zjit_profile_threshold;
+extern uint64_t rb_zjit_max_compile_time_ns;
+extern uint64_t rb_zjit_total_compile_time_ns;
 void rb_zjit_compile_iseq(const rb_iseq_t *iseq, rb_execution_context_t *ec, bool jit_exception);
 void rb_zjit_profile_insn(uint32_t insn, rb_execution_context_t *ec);
 void rb_zjit_profile_enable(const rb_iseq_t *iseq);
@@ -119,7 +67,9 @@ void rb_zjit_cme_invalidate(const rb_callable_method_entry_t *cme);
 void rb_zjit_cme_free(const rb_callable_method_entry_t *cme);
 void rb_zjit_klass_free(VALUE klass);
 void rb_zjit_invalidate_no_ep_escape(const rb_iseq_t *iseq);
-void rb_zjit_constant_state_changed(ID id);
+void rb_zjit_constant_state_changed(ID id, VALUE klass);
+void rb_zjit_iseq_cref_bound(const rb_iseq_t *iseq);
+void rb_zjit_iseq_cref_rebound(const rb_iseq_t *iseq);
 void rb_zjit_iseq_mark(void *payload);
 void rb_zjit_iseq_update_references(void *payload);
 void rb_zjit_mark_all_writable(void);
@@ -130,7 +80,6 @@ void rb_zjit_tracing_invalidate_all(void);
 void rb_zjit_invalidate_newobj_hook(void);
 void rb_zjit_invalidate_no_singleton_class(VALUE klass);
 void rb_zjit_invalidate_root_box(void);
-void rb_zjit_jit_frame_update_references(zjit_jit_frame_t *jit_frame);
 void rb_zjit_materialize_frames(const rb_execution_context_t *ec, rb_control_frame_t *cfp);
 void rb_zjit_materialize_frames_for_longjmp(const rb_execution_context_t *ec, rb_control_frame_t *cfp);
 size_t rb_zjit_hash_new_size(VALUE *flags_out, size_t size);
@@ -148,6 +97,10 @@ bool rb_zjit_newobj_hook_enabled_p(void);
 // rb_zjit_c_frame as the JITFrame". We don't control the native stack layout
 // for C frames, so there's no per-call JITFrame storage; we set this sentinel
 // instead of a heap-allocated JITFrame pointer.
+//
+// Tradeoff: accessors must check for this sentinel, but in exchange, the many
+// instances of `cfp->jit_return = sentinel` we generate are compact due to
+// this being a small numeric value.
 #define ZJIT_JIT_RETURN_C_FRAME 0x1
 
 static inline const zjit_jit_frame_t *
@@ -178,13 +131,13 @@ static inline void rb_zjit_profile_enable(const rb_iseq_t *iseq) {}
 static inline void rb_zjit_bop_redefined(int redefined_flag, enum ruby_basic_operators bop) {}
 static inline void rb_zjit_cme_invalidate(const rb_callable_method_entry_t *cme) {}
 static inline void rb_zjit_invalidate_no_ep_escape(const rb_iseq_t *iseq) {}
-static inline void rb_zjit_constant_state_changed(ID id) {}
+static inline void rb_zjit_constant_state_changed(ID id, VALUE klass) {}
+static inline void rb_zjit_iseq_cref_bound(const rb_iseq_t *iseq) {}
 static inline void rb_zjit_invalidate_single_ractor(void) {}
 static inline void rb_zjit_tracing_invalidate_all(void) {}
 static inline void rb_zjit_invalidate_newobj_hook(void) {}
 static inline void rb_zjit_invalidate_no_singleton_class(VALUE klass) {}
 static inline void rb_zjit_invalidate_root_box(void) {}
-static inline void rb_zjit_jit_frame_update_references(zjit_jit_frame_t *jit_frame) {}
 static inline void rb_zjit_materialize_frames(const rb_execution_context_t *ec, rb_control_frame_t *cfp) {}
 static inline void rb_zjit_materialize_frames_for_longjmp(const rb_execution_context_t *ec, rb_control_frame_t *cfp) {}
 static inline const zjit_jit_frame_t *CFP_ZJIT_FRAME(const rb_control_frame_t *cfp) { return NULL; }

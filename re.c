@@ -19,6 +19,7 @@
 #include "internal/bignum.h"
 #include "internal/encoding.h"
 #include "internal/error.h"
+#include "internal/gc.h"
 #include "internal/hash.h"
 #include "internal/imemo.h"
 #include "internal/re.h"
@@ -27,6 +28,7 @@
 #include "internal/ractor.h"
 #include "internal/variable.h"
 #include "regint.h"
+#include "ruby/atomic.h"
 #include "ruby/encoding.h"
 #include "ruby/re.h"
 #include "ruby/util.h"
@@ -58,9 +60,6 @@ struct RRegexp_and_re_pattern_buffer {
  *            The match is currently in use or may have escaped and can no longer be recycled.
  * 1:     RMATCH_ONIG
  *            TBD.
- * 2:     RMATCH_OFFSETS_EXTERNAL
- *            The match layout isn't fully embedded, offsets are stored in an external buffer,
- *            which will need to be freed during sweep.
  */
 
 #define MATCH_BUSY FL_USER0
@@ -204,11 +203,14 @@ rb_memsearch_qs(const unsigned char *xs, rb_len_t m, const unsigned char *ys, rb
 }
 
 static inline unsigned int
-rb_memsearch_qs_utf8_hash(const unsigned char *x)
+rb_memsearch_qs_utf8_hash(const unsigned char *x, const unsigned char *e)
 {
     register const unsigned int mix = 8353;
     register unsigned int h = *x;
     if (h < 0xC0) {
+        return h + 256;
+    }
+    else if (e - x < (h < 0xE0 ? 2 : h < 0xF0 ? 3 : 4)) {
         return h + 256;
     }
     else if (h < 0xE0) {
@@ -247,10 +249,10 @@ rb_memsearch_qs_utf8(const unsigned char *xs, rb_len_t m, const unsigned char *y
         qstable[i] = m + 1;
     }
     for (; x < xe; ++x) {
-        qstable[rb_memsearch_qs_utf8_hash(x)] = xe - x;
+        qstable[rb_memsearch_qs_utf8_hash(x, xe)] = xe - x;
     }
     /* Searching */
-    for (; y + m <= ys + n; y += qstable[rb_memsearch_qs_utf8_hash(y+m)]) {
+    for (; y + m <= ys + n; y += qstable[rb_memsearch_qs_utf8_hash(y+m, ys+n)]) {
         if (*xs == *y && memcmp(xs, y, m) == 0)
             return y - ys;
     }
@@ -597,6 +599,178 @@ rb_reg_to_s(VALUE re)
     return rb_reg_str_with_term(re, '/');
 }
 
+/*
+ * Onigmo must not be left by a non-local exit (an exception, a throw or
+ * Thread#kill): that leaks what it has allocated (the parse tree, the match
+ * stack, the match cache).  While re.c runs Onigmo (between reg_onig_begin()
+ * and reg_onig_end()), what the interrupts raise in the matcher is caught and
+ * raised again after Onigmo has returned, and the warnings of the parser
+ * (Warning.warn may raise) are kept and emitted after the compilation.  The
+ * other users of Onigmo (C extensions) and the platforms without thread-local
+ * variables get the former behavior.
+ */
+#ifdef ONIG_THREAD_LOCAL
+static ONIG_THREAD_LOCAL int reg_onig_depth;
+static ONIG_THREAD_LOCAL int reg_onig_interrupt_state;
+/* The kept warnings are on the heap, to keep libruby's TLS block small: on
+ * glibc the whole block is in static TLS (see RB_THREAD_LOCAL_INITIAL_EXEC). */
+struct reg_onig_warnings {
+    size_t len, capa;
+    const char *sourcefile;
+    int sourceline;
+    char buf[FLEX_ARY_LEN]; /* the messages, each terminated by NUL */
+};
+static ONIG_THREAD_LOCAL struct reg_onig_warnings *reg_onig_warnings;
+#endif
+
+static inline void
+reg_onig_begin(void)
+{
+#ifdef ONIG_THREAD_LOCAL
+    reg_onig_depth++;
+#endif
+}
+
+static inline void
+reg_onig_end(void)
+{
+#ifdef ONIG_THREAD_LOCAL
+    reg_onig_depth--;
+#endif
+}
+
+static VALUE
+reg_check_ints_i(VALUE _)
+{
+    rb_thread_check_ints();
+    return Qnil;
+}
+
+/* Called periodically by the matcher (CHECK_INTERRUPT_IN_MATCH_AT).  Returns
+ * nonzero when an interrupt raised; the matcher then frees what it holds and
+ * returns ONIGERR_INTERRUPTED, and reg_onig_raise_interrupt() raises again. */
+int
+rb_reg_check_ints(void)
+{
+#ifdef ONIG_THREAD_LOCAL
+    if (reg_onig_depth > 0) {
+        int depth = reg_onig_depth, state;
+
+        if (!RUBY_VM_INTERRUPTED_ANY(GET_EC())) return 0;
+        /* The interrupts may run Ruby code (e.g. a trap handler), which may
+         * use Onigmo in turn. */
+        reg_onig_depth = 0;
+        rb_protect(reg_check_ints_i, Qnil, &state);
+        reg_onig_depth = depth;
+        if (state) {
+            reg_onig_interrupt_state = state;
+            return 1;
+        }
+        return 0;
+    }
+#endif
+    rb_thread_check_ints();
+    return 0;
+}
+
+NORETURN(static void reg_onig_raise_interrupt(void));
+static void
+reg_onig_raise_interrupt(void)
+{
+#ifdef ONIG_THREAD_LOCAL
+    int state = reg_onig_interrupt_state;
+    reg_onig_interrupt_state = 0;
+    rb_jump_tag(state);
+#else
+    UNREACHABLE;
+#endif
+}
+
+static void
+reg_warn_now(const char *sourcefile, int sourceline, const char *msg)
+{
+    RBIMPL_ASSERT_OR_ASSUME(msg);
+    if (sourcefile == NULL)
+        rb_warn("%s", msg);
+    else
+        rb_compile_warn(sourcefile, sourceline, "%s", msg);
+}
+
+/* Called by the parser for each warning. */
+void
+rb_reg_warn(const char *sourcefile, int sourceline, const char *msg)
+{
+#ifdef ONIG_THREAD_LOCAL
+    if (reg_onig_depth > 0) {
+        struct reg_onig_warnings *w = reg_onig_warnings;
+        size_t n = strlen(msg) + 1;
+        size_t len = w ? w->len : 0, capa = w ? w->capa : 0;
+
+        if (capa - len < n) {
+            capa = capa * 2 + n;
+            /* not ruby_xrealloc(), which raises */
+            w = realloc(w, offsetof(struct reg_onig_warnings, buf) + capa);
+            if (!w) return;
+            w->len = len;
+            w->capa = capa;
+            reg_onig_warnings = w;
+        }
+        memcpy(w->buf + w->len, msg, n);
+        w->len += n;
+        w->sourcefile = sourcefile;
+        w->sourceline = sourceline;
+        return;
+    }
+#endif
+    reg_warn_now(sourcefile, sourceline, msg);
+}
+
+/* Emits the warnings kept while compiling. */
+static void
+reg_warn_kept(void)
+{
+#ifdef ONIG_THREAD_LOCAL
+    struct reg_onig_warnings *w = reg_onig_warnings;
+    if (!w) return;
+
+    const char *sourcefile = w->sourcefile;
+    int sourceline = w->sourceline;
+    VALUE msgs = rb_ary_new();
+    const char *p = w->buf, *e = p + w->len;
+
+    for (; p < e; p += strlen(p) + 1) {
+        rb_ary_push(msgs, rb_str_new_cstr(p));
+    }
+    reg_onig_warnings = NULL;
+    free(w);
+
+    for (long i = 0; i < RARRAY_LEN(msgs); i++) {
+        reg_warn_now(sourcefile, sourceline, RSTRING_PTR(RARRAY_AREF(msgs, i)));
+    }
+    RB_GC_GUARD(msgs);
+#endif
+}
+
+static void
+reg_warn_discard(void)
+{
+#ifdef ONIG_THREAD_LOCAL
+    free(reg_onig_warnings);
+    reg_onig_warnings = NULL;
+#endif
+}
+
+static VALUE
+reg_warn_kept_i(VALUE _)
+{
+    reg_warn_kept();
+    return Qnil;
+}
+
+static VALUE
+rb_reg_preprocess(const char *p, const char *end, rb_encoding *enc,
+        rb_encoding **fixed_enc, onig_errmsg_buffer err, int options);
+
 static VALUE
 rb_reg_str_with_term(VALUE re, int term)
 {
@@ -614,7 +788,7 @@ rb_reg_str_with_term(VALUE re, int term)
     const UChar *ptr = (UChar *)RSTRING_PTR(src_str);
     rb_len_t len = RSTRING_LEN(src_str);
   again:
-    if (len >= 4 && ptr[0] == '(' && ptr[1] == '?') {
+    if (len >= 4 && ptr[0] == '(' && ptr[1] == '?' && rb_enc_asciicompat(enc)) {
         int err = 1;
         ptr += 2;
         if ((len -= 2) > 0) {
@@ -651,14 +825,26 @@ rb_reg_str_with_term(VALUE re, int term)
         if (*ptr == ':' && ptr[len-1] == ')') {
             Regexp *rp;
             VALUE verbose = ruby_verbose;
-            ruby_verbose = Qfalse;
+            rb_encoding *fixed_enc = 0;
+            onig_errmsg_buffer errmsg = "";
+            VALUE unescaped;
 
             ++ptr;
             len -= 2;
-            err = onig_new(&rp, ptr, ptr + len, options,
-                           enc, OnigDefaultSyntax, NULL);
-            onig_free(rp);
-            ruby_verbose = verbose;
+            unescaped = rb_reg_preprocess((const char *)ptr, (const char *)ptr + len,
+                                          enc, &fixed_enc, errmsg, options);
+            if (!NIL_P(unescaped) && (!fixed_enc || fixed_enc == enc)) {
+                ruby_verbose = Qnil;
+                reg_onig_begin();
+                err = onig_new(&rp, (UChar *)RSTRING_PTR(unescaped),
+                               (UChar *)RSTRING_END(unescaped), options,
+                               enc, OnigDefaultSyntax, NULL);
+                reg_onig_end();
+                onig_free(rp);
+                ruby_verbose = verbose;
+                reg_warn_discard();
+                RB_GC_GUARD(unescaped);
+            }
         }
         if (err) {
             options = RREGEXP_PTR(re)->options;
@@ -932,8 +1118,11 @@ make_regexp(Regexp *rp, const char *s, rb_len_t len, rb_encoding *enc, int flags
        from that.
     */
 
+    /* the caller emits the warnings (reg_warn_kept()) */
+    reg_onig_begin();
     r = onig_new_with_source(rp, (UChar*)s, (UChar*)(s + len), flags,
                  enc, OnigDefaultSyntax, &einfo, sourcefile, sourceline);
+    reg_onig_end();
     if (r) {
         onig_error_code_to_str((UChar*)err, r, &einfo);
         return false;
@@ -943,52 +1132,157 @@ make_regexp(Regexp *rp, const char *s, rb_len_t len, rb_encoding *enc, int flags
 
 
 /*
- *  Document-class: MatchData
+ * Document-class: MatchData
  *
- *  MatchData encapsulates the result of matching a Regexp against
- *  string. It is returned by Regexp#match and String#match, and also
- *  stored in a global variable returned by Regexp.last_match.
+ * :markup: markdown
  *
- *  Usage:
+ * Ruby [matcher methods][matcher methods] create \MatchData objects.
  *
- *      url = 'https://docs.ruby-lang.org/en/2.5.0/MatchData.html'
- *      m = url.match(/(\d\.?)+/)   # => #<MatchData "2.5.0" 1:"0">
- *      m.string                    # => "https://docs.ruby-lang.org/en/2.5.0/MatchData.html"
- *      m.regexp                    # => /(\d\.?)+/
- *      # entire matched substring:
- *      m[0]                        # => "2.5.0"
+ * A \MatchData object contains the detailed result of a match, including:
  *
- *      # Working with unnamed captures
- *      m = url.match(%r{([^/]+)/([^/]+)\.html$})
- *      m.captures                  # => ["2.5.0", "MatchData"]
- *      m[1]                        # => "2.5.0"
- *      m.values_at(1, 2)           # => ["2.5.0", "MatchData"]
+ * - The target string used for the match.
+ * - The Regexp used for the match.
+ * - The matched substring.
+ * - The substring preceding the matched substring.
+ * - The substring following the matched substring.
+ * - Captured substrings.
  *
- *      # Working with named captures
- *      m = url.match(%r{(?<version>[^/]+)/(?<module>[^/]+)\.html$})
- *      m.captures                  # => ["2.5.0", "MatchData"]
- *      m.named_captures            # => {"version"=>"2.5.0", "module"=>"MatchData"}
- *      m[:version]                 # => "2.5.0"
- *      m.values_at(:version, :module)
- *                                  # => ["2.5.0", "MatchData"]
- *      # Numerical indexes are working, too
- *      m[1]                        # => "2.5.0"
- *      m.values_at(1, 2)           # => ["2.5.0", "MatchData"]
+ * ## In Brief
  *
- *  == Global variables equivalence
+ * ```ruby
+ * # Basics.
+ * s = 'https://docs.ruby-lang.org/en/2.5.0/MatchData.html'
+ * m = s.match(/(\d\.?)+/) # => #<MatchData "2.5.0" 1:"0">
+ * m.string                # => "https://docs.ruby-lang.org/en/2.5.0/MatchData.html"
+ * m.regexp                # => /(\d\.?)+/
+ * m[0]                    # => "2.5.0"  # Matched substring.
+ * m.pre_match             # => "https://docs.ruby-lang.org/en/"
+ * m.post_match            # => "/MatchData.html"
  *
- *  Parts of last MatchData (returned by Regexp.last_match) are also
- *  aliased as global variables:
+ * # Unnamed (numbered) captures.
+ * m = "2025-12-25".match(/(\d{4})-(\d{2})-(\d{2})/)
+ * # => #<MatchData "2025-12-25" 1:"2025" 2:"12" 3:"25">
+ * m[0] # => "2025-12-25"  # Entire matched substring.
+ * m[1] # => "2025"        # First captured substring.
+ * m[2] # => "12"          # Second captured substring.
+ * m[3] # => "25"          # Third captured substring.
+ * m[4] # => nil           # No more captured substrings.
  *
- *  * <code>$~</code> is Regexp.last_match;
- *  * <code>$&</code> is Regexp.last_match<code>[ 0 ]</code>;
- *  * <code>$1</code>, <code>$2</code>, and so on are
- *    Regexp.last_match<code>[ i ]</code> (captures by number);
- *  * <code>$`</code> is Regexp.last_match<code>.pre_match</code>;
- *  * <code>$'</code> is Regexp.last_match<code>.post_match</code>;
- *  * <code>$+</code> is Regexp.last_match<code>[ -1 ]</code> (the last capture).
+ * # Named captures.
+ * m = "2025-12-25".match(/(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/)
+ * m[:year]   # "2025"
+ * m[:month]  # "12"
+ * m[:day]    # "25"
+ * # Also available by numbers.
+ * m[0]       # => "2025-12-25"
+ * m[1]       # => "2025"
+ * m[:nosuch] # Raises IndexError: undefined group name reference: nosuch.
+ * ```
  *
- *  See also Regexp@Global+Variables.
+ * ## Matcher Methods
+ *
+ * Each of these methods creates a \MatchData object,
+ * updates the [matcher global variables][matcher global variables],
+ * and returns the \MatchData object:
+ *
+ * - Regexp#match.
+ * - String#match.
+ * - Symbol#match.
+ *
+ * Each of these methods creates a \MatchData object,
+ * updates the [matcher global variables][matcher global variables],
+ * but _does not_ return the \MatchData object;
+ * the \MatchData object is available in global variable `$~`:
+ *
+ * - Regexp#=~
+ * - String#=~
+ * - String#gsub
+ * - String#gsub!
+ * - String#scan
+ * - String#sub
+ * - String#sub!
+ * - Symbol#=~
+ *
+ * Each of these methods, when called with a Regexp argument,
+ * creates a \MatchData object,
+ * updates the [matcher global variables][matcher global variables],
+ * but _does not_ return the \MatchData object;
+ * the \MatchData object is available in global variable `$~`:
+ *
+ * - String#index
+ * - String#partition
+ * - String#rindex
+ * - String#rpartition
+ * - String#slice
+ * - String#slice!
+ * - String#split
+ *
+ * ## Match-Related Methods
+ *
+ * Each of these predicate methods performs a "fast match,"
+ * returning whether a match was found,
+ * but _not_ creating a \MatchData object,
+ * and _not_ setting [matcher global variables][matcher global variables]:
+ *
+ * - Regexp#match?
+ * - String#match?
+ * - Symbol#match?
+ *
+ * This method return the \MatchData object resulting from the most recent match:
+ *
+ * - Regexp::last_match.
+ *
+ * [matcher methods]:          rdoc-ref:MatchData@Matcher+Methods
+ * [matcher global variables]: rdoc-ref:Regexp@Global+Variables
+ *
+ *
+ * ## What's Here
+ *
+ * First, what's elsewhere. Class \MatchData:
+ *
+ * - Inherits from {class Object}[rdoc-ref:Object@Whats-Here].
+ *
+ * Here, class \MatchData provides methods that are useful for:
+ *
+ * ### General Methods
+ *
+ * - #== (aliased as #eql?): returns whether `self` and another object are equal.
+ * - #hash: returns the integer hash value for `self`.
+ * - #inspect: returns a string representation of `self`.
+ * - #post_match: returns the substring that follows the matched string.
+ * - #pre_match: returns the substring that precedes the matched string.
+ * - #regexp: returns the Regexp used to produce `self`.
+ * - #size (aliased as #length): returns the size of the array of matched substrings.
+ * - #string: returns the string used to produce `self`.
+ * - #to_a: returns the array of matched substrings.
+ * - #to_s: returns a string representation of `self`.
+ *
+ * ### Capture Methods
+ *
+ * Each of these methods returns information about all captures:
+ *
+ * - #captures (aliased as #deconstruct): returns an array of the captured substrings.
+ * - #named_captures: returns a hash of the named captures.
+ * - #names: returns an array of the capture names.
+ *
+ * Each of these methods returns information about one capture,
+ * which may be specified by its integer index or by its name (if it is a named capture):
+ *
+ * - #[]: returns a matched substring or an array of matched substrings
+ *   for the given arguments.
+ * - #begin: returns the character offset of the beginning of the capture.
+ * - #bytebegin: returns the byte offset of the beginning of the capture.
+ * - #byteend: returns the byte offset of the end of the capture.
+ * - #byteoffset: returns the byte offsets of the beginning and end of the capture.
+ * - #deconstruct_keys: returns a hash of the names and values for the given names.
+ * - #end: returns the character offset of the end of the capture.
+ * - #integer_at: returns the value of the capture, converted to an integer.
+ * - #match: returns the matched substring for the capture.
+ * - #match_length: returns the length (in characters) of the matched substring for the capture.
+ * - #offset: returns the begin and end offsets for the capture.
+ * - #values_at: returns a matched substring or an array of matched substrings
+ *   for the given arguments.
+ *
  */
 
 VALUE rb_cMatch;
@@ -1080,6 +1374,21 @@ match_set_regs(VALUE match, int num_regs, const OnigPosition *beg, const OnigPos
     rm->num_regs = num_regs;
 }
 
+static void
+match_reuse(VALUE match)
+{
+    struct RMatch *rm = RMATCH(match);
+    if (FL_TEST_RAW(match, RMATCH_ONIG)) {
+        onig_region_free(&rm->as.onig, 0);
+        memset(&rm->as.onig, 0, sizeof(rm->as.onig));
+        FL_UNSET_RAW(match, RMATCH_ONIG);
+    }
+    if (rm->char_offset) {
+        ruby_xfree(rm->char_offset);
+        rm->char_offset = NULL;
+        rm->char_offset_num_allocated = 0;
+    }
+}
 /* Helpers for carrying a MatchData to another objspace via Ractor#send(move:).  The match's
  * registers are written out to an onig-independent blob so the original malloc'd area can be
  * freed, leaving an empty shell behind, and rebuilt from the blob on the receiving side. */
@@ -1102,16 +1411,7 @@ rb_match_blob_dump(VALUE match, VALUE *regexp_out, VALUE *str_out, int *num_regs
 
     /* A copy leaves the source usable; only a move takes its internals apart. */
     if (release_source) {
-        if (FL_TEST_RAW(match, RMATCH_ONIG)) {
-            onig_region_free(&rm->as.onig, 0);
-            memset(&rm->as.onig, 0, sizeof(rm->as.onig));
-            FL_UNSET_RAW(match, RMATCH_ONIG);
-        }
-        if (rm->char_offset) {
-            ruby_xfree(rm->char_offset);
-            rm->char_offset = NULL;
-            rm->char_offset_num_allocated = 0;
-        }
+        match_reuse(match);
     }
     return blob;
 }
@@ -1163,10 +1463,14 @@ pair_byte_cmp(const void *pair1, const void *pair2)
 #endif
 }
 
-static void
-update_char_offset(VALUE match)
+/* A shareable MatchData is read by several Ractors at once, so the offsets are
+ * built privately and published with a CAS; char_offset is NULL until then. */
+static const struct rmatch_offset *
+match_char_offsets(VALUE match)
 {
     struct RMatch *rm = RMATCH(match);
+    struct rmatch_offset *offsets = RUBY_ATOMIC_PTR_LOAD(rm->char_offset);
+    struct rmatch_offset *published;
     int i, num_regs, num_pos;
     rb_len_t c;
     char *s, *p, *q;
@@ -1174,24 +1478,18 @@ update_char_offset(VALUE match)
     pair_t *pairs;
     VALUE pairs_obj = Qnil;
 
-    if (rm->char_offset_num_allocated)
-        return;
+    if (offsets) return offsets;
 
     num_regs = RMATCH_NREGS(match);
-
-    if (rm->char_offset_num_allocated < num_regs) {
-        SIZED_REALLOC_N(rm->char_offset, struct rmatch_offset, num_regs, rm->char_offset_num_allocated);
-        rm->char_offset_num_allocated = num_regs;
-        FL_SET_RAW(match, RMATCH_OFFSETS_EXTERNAL);
-    }
-
     enc = rb_enc_get(RMATCH(match)->str);
+
     if (rb_enc_mbmaxlen(enc) == 1) {
+        offsets = ALLOC_N(struct rmatch_offset, num_regs);
         for (i = 0; i < num_regs; i++) {
-            rm->char_offset[i].beg = RMATCH_BEG(match, i);
-            rm->char_offset[i].end = RMATCH_END(match, i);
+            offsets[i].beg = RMATCH_BEG(match, i);
+            offsets[i].end = RMATCH_END(match, i);
         }
-        return;
+        goto publish;
     }
 
     pairs = RB_ALLOCV_N(pair_t, pairs_obj, num_regs * 2);
@@ -1213,24 +1511,34 @@ update_char_offset(VALUE match)
         p = q;
     }
 
+    offsets = ALLOC_N(struct rmatch_offset, num_regs);
     for (i = 0; i < num_regs; i++) {
         pair_t key, *found;
         if (RMATCH_BEG(match, i) < 0) {
-            rm->char_offset[i].beg = -1;
-            rm->char_offset[i].end = -1;
+            offsets[i].beg = -1;
+            offsets[i].end = -1;
             continue;
         }
 
         key.byte_pos = RMATCH_BEG(match, i);
         found = bsearch(&key, pairs, num_pos, sizeof(pair_t), pair_byte_cmp);
-        rm->char_offset[i].beg = found->char_pos;
+        offsets[i].beg = found->char_pos;
 
         key.byte_pos = RMATCH_END(match, i);
         found = bsearch(&key, pairs, num_pos, sizeof(pair_t), pair_byte_cmp);
-        rm->char_offset[i].end = found->char_pos;
+        offsets[i].end = found->char_pos;
     }
 
     RB_ALLOCV_END(pairs_obj);
+
+  publish:
+    published = RUBY_ATOMIC_PTR_CAS(rm->char_offset, NULL, offsets);
+    if (published) {
+        SIZED_FREE_N(offsets, num_regs);
+        return published;
+    }
+    rm->char_offset_num_allocated = num_regs;
+    return offsets;
 }
 
 static VALUE
@@ -1255,14 +1563,13 @@ rb_match_init_copy(VALUE obj, VALUE orig)
 
     match_set_regs(obj, RMATCH_NREGS(orig), RMATCH_BEG_PTR(orig), RMATCH_END_PTR(orig));
 
-    if (RMATCH(orig)->char_offset_num_allocated) {
+    const struct rmatch_offset *orig_offsets = RUBY_ATOMIC_PTR_LOAD(RMATCH(orig)->char_offset);
+    if (orig_offsets) {
         if (rm->char_offset_num_allocated < rm->num_regs) {
             SIZED_REALLOC_N(rm->char_offset, struct rmatch_offset, rm->num_regs, rm->char_offset_num_allocated);
             rm->char_offset_num_allocated = rm->num_regs;
-            FL_SET_RAW(obj, RMATCH_OFFSETS_EXTERNAL);
         }
-        MEMCPY(rm->char_offset, RMATCH(orig)->char_offset,
-               struct rmatch_offset, rm->num_regs);
+        MEMCPY(rm->char_offset, orig_offsets, struct rmatch_offset, rm->num_regs);
         RB_GC_GUARD(orig);
     }
 
@@ -1271,13 +1578,20 @@ rb_match_init_copy(VALUE obj, VALUE orig)
 
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    regexp -> regexp
  *
- *  Returns the regexp that produced the match:
+ *  Returns the Regexp that produced the match:
  *
- *    m = /a.*b/.match("abc") # => #<MatchData "ab">
- *    m.regexp                # => /a.*b/
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.regexp
+ *  # => /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  ```
  *
  */
 
@@ -1290,29 +1604,28 @@ match_regexp(VALUE match)
     if (NIL_P(regexp)) {
         VALUE str = rb_reg_nth_match(0, match);
         regexp = rb_reg_regcomp(rb_reg_quote(str));
+        if (RB_OBJ_SHAREABLE_P(match)) {
+            return regexp;
+        }
         RB_OBJ_WRITE(match, &RMATCH(match)->regexp, regexp);
     }
     return regexp;
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    names -> array_of_names
+ *   names -> array_of_strings
  *
- *  Returns an array of the capture names
- *  (see {Named Captures}[rdoc-ref:Regexp@Named+Captures]):
+ *  Returns an array containing the capture names:
  *
- *    m = /(?<foo>.)(?<bar>.)(?<baz>.)/.match("hoge")
- *    # => #<MatchData "hog" foo:"h" bar:"o" baz:"g">
- *    m.names # => ["foo", "bar", "baz"]
- *
- *    m = /foo/.match('foo') # => #<MatchData "foo">
- *    m.names # => [] # No named captures.
- *
- *  Equivalent to:
- *
- *    m = /(?<foo>.)(?<bar>.)(?<baz>.)/.match("hoge")
- *    m.regexp.names # => ["foo", "bar", "baz"]
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.names # => ["year", "month", "day"]
+ *  ```
  *
  */
 
@@ -1326,14 +1639,19 @@ match_names(VALUE match)
 }
 
 /*
+ *  :markup: markdown
+
  *  call-seq:
  *    size -> integer
  *
  *  Returns size of the match array:
  *
- *    m = /(.)(.)(\d+)(\d)/.match("THX1138.")
- *    # => #<MatchData "HX1138" 1:"H" 2:"X" 3:"113" 4:"8">
- *    m.size # => 5
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.size # => 4
+ *  ```
  *
  */
 
@@ -1390,11 +1708,50 @@ rb_reg_backref_number(VALUE match, VALUE backref)
 }
 
 /*
- *  call-seq:
- *    offset(n) -> [start_offset, end_offset]
- *    offset(name) -> [start_offset, end_offset]
+ *  :markup: markdown
  *
- *  :include: doc/matchdata/offset.rdoc
+ *  call-seq:
+ *    offset(n) -> [begin_offset, end_offset]
+ *    offset(name) -> [begin_offset, end_offset]
+ *
+ *  Returns the offsets (in characters) of the beginning (#begin value)
+ *  and end (#end value) of the specified match.
+ *
+ *  With non-negative integer argument `n` given,
+ *  returns the character offsets for the `n`th match:
+ *
+ *  ```ruby
+ *  regexp = /(\d{4})-(\d{2})-(\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" 1:"2026" 2:"12" 3:"25">
+ *  match[0]        # => "2026-12-25"
+ *  match.offset(0) # => [0, 10]
+ *  match[2]        # => "12"
+ *  match.offset(2) # => [5, 7]
+ *  match.offset(4) # Raises IndexError: index 4 out of matches.
+ *
+ *  match = /(ん)(に)(ち)/.match('こんにちは')
+ *  # => #<MatchData "んにち" 1:"ん" 2:"に" 3:"ち">
+ *  match[0]        # => "んにち"
+ *  match.offset(0) # => [1, 4]
+ *  match[2]        # => "に"
+ *  match.offset(2) # => [2, 3]
+ *  match.offset(4) # Raises IndexError: index 4 out of matches.
+ *  ```
+ *
+ *  With string or symbol argument `name` given,
+ *  returns the offsets for the named match:
+ *
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match[:year]          # => "2026"
+ *  match.offset(:year)   # => [0, 4]
+ *  match['day']          # => "25"
+ *  match.offset('day')   # => [8, 10]
+ *  match.offset(:nosuch) # Raises IndexError: undefined group name reference: nosuch.
+ *  ```
  *
  */
 
@@ -1409,26 +1766,52 @@ match_offset(VALUE match, VALUE n)
     if (RMATCH_BEG(match, i) < 0)
         return rb_assoc_new(Qnil, Qnil);
 
-    update_char_offset(match);
-    return rb_assoc_new(LEN2NUM(RMATCH(match)->char_offset[i].beg),
-                        LEN2NUM(RMATCH(match)->char_offset[i].end));
+    const struct rmatch_offset *ofs = &match_char_offsets(match)[i];
+    return rb_assoc_new(LEN2NUM(ofs->beg), LEN2NUM(ofs->end));
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *     mtch.byteoffset(n)   -> array
+ *     byteoffset(object) -> [bytebegin, byteend]
  *
- *  Returns a two-element array containing the beginning and ending byte-based offsets of
- *  the <em>n</em>th match.
- *  <em>n</em> can be a string or symbol to reference a named capture.
+ *  Returns the offsets (in bytes) of the beginning and end of the specified match.
  *
- *     m = /(.)(.)(\d+)(\d)/.match("THX1138.")
- *     m.byteoffset(0)      #=> [1, 7]
- *     m.byteoffset(4)      #=> [6, 7]
+ *  With argument `object` given as a non-negative integer argument `n` given,
+ *  returns the offsets of the `n`th match:
  *
- *     m = /(?<foo>.)(.)(?<bar>.)/.match("hoge")
- *     p m.byteoffset(:foo) #=> [0, 1]
- *     p m.byteoffset(:bar) #=> [2, 3]
+ *  ```ruby
+ *  regexp = /(\d{4})-(\d{2})-(\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" 1:"2026" 2:"12" 3:"25">
+ *  match[1]             # => "2026"
+ *  match.byteoffset(1)  # => [0, 4]
+ *  match[3]             # => "25"
+ *  match.byteoffset(3)  # => [8, 10]
+ *  match.byteoffset(10) # Raises IndexError: index 10 out of matches.
+ *
+ *  match = /(ん)(に)(ち)/.match('こんにちは')
+ *  # => #<MatchData "んにち" 1:"ん" 2:"に" 3:"ち">
+ *  match[1]            # => "ん"
+ *  match.byteoffset(1) # => [3, 6] # Byte offsets.
+ *  match.offset(1)     # => [1, 2] # Character offsets.
+ *  ```
+ *
+ *  With argument `object` given as a string or symbol argument `name`,
+ *  returns the offsets of the named match:
+ *
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match[:year]            # => "2026"
+ *  match.byteoffset(:year) # => [0, 4]
+ *  match.byteoffset('day') # => [8, 10]
+ *  ```
+ *
+ *
+ *  Related: MatchData#offset.
  *
  */
 
@@ -1447,11 +1830,47 @@ match_byteoffset(VALUE match, VALUE n)
 
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    bytebegin(n) -> integer
  *    bytebegin(name) -> integer
  *
- *  :include: doc/matchdata/bytebegin.rdoc
+ *  Returns the offset (in bytes) of the beginning of the specified match.
+ *
+ *  With non-negative integer argument `n` given,
+ *  returns the offset of the beginning of the `n`th match:
+ *
+ *  ```ruby
+ *  regexp = /(\d{4})-(\d{2})-(\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" 1:"2026" 2:"12" 3:"25">
+ *  match[0]            # => "2026-12-25"
+ *  match.bytebegin(0)  # => 0
+ *  match[2]            # => "12"
+ *  match.bytebegin(2)  # => 5
+ *  match.bytebegin(20) # Raises IndexError: index 20 out of matches.
+ *
+ *  match = /(ん)(に)(ち)/.match('こんにちは')
+ *  # => #<MatchData "んにち" 1:"ん" 2:"に" 3:"ち">
+ *  match[2]           # => "に"
+ *  match.bytebegin(2) # => 6  # Byte offset.
+ *  match.begin(2)     # => 2  # Character offset.
+ *  ```
+ *
+ *  With string or symbol argument `name` given,
+ *  returns the offset of the beginning for the named match:
+ *
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match[:month]           # => "12"
+ *  match.bytebegin(:month) # => 5
+ *  match.bytebegin('day')  # => 8
+ *  ```
+ *
+ *  Related: MatchData#begin.
  *
  */
 
@@ -1470,11 +1889,48 @@ match_bytebegin(VALUE match, VALUE n)
 
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    byteend(n) -> integer
  *    byteend(name) -> integer
  *
- *  :include: doc/matchdata/byteend.rdoc
+ *  Returns the offset (in bytes) of the end of the specified match.
+ *
+ *  When non-negative integer argument `n` is given,
+ *  returns the offset of the end of the `n`th match:
+ *
+ *  ```ruby
+ *  regexp = /(\d{4})-(\d{2})-(\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" 1:"2026" 2:"12" 3:"25">
+ *  match[1]         # => "2026"
+ *  match.byteend(1) # => 4
+ *  match[3]         # => "25"
+ *  match.byteend(3) # => 10
+ *  match.byteend(4) # Raises IndexError: index 4 out of matches.
+ *
+ *  match = /(ん)(に)(ち)/.match('こんにちは')
+ *  # => #<MatchData "んにち" 1:"ん" 2:"に" 3:"ち">
+ *  match[1]         # => "ん"
+ *  match.byteend(1) # => 6  # Byte offset.
+ *  match.end(1)     # => 2  # Character offset.
+ *  ```
+ *
+ *  When string or symbol argument `name` is given,
+ *  returns the offset of the end for the named match:
+ *
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match[:year]         # => "2026"
+ *  match.byteend(:year) # => 4
+ *  match['day']         # => "25"
+ *  match.byteend('day') # => 10
+ *  ```
+ *
+ *  Related: MatchData#bytebegin.
  *
  */
 
@@ -1493,11 +1949,47 @@ match_byteend(VALUE match, VALUE n)
 
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    begin(n) -> integer
  *    begin(name) -> integer
  *
- *  :include: doc/matchdata/begin.rdoc
+ *  Returns the offset (in characters) of the beginning of the specified match.
+ *
+ *  With non-negative integer argument `n` given,
+ *  returns the character offset of the beginning of the `n`th match:
+ *
+ *  ```ruby
+ *  regexp = /(\d{4})-(\d{2})-(\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" 1:"2026" 2:"12" 3:"25">
+ *  match[0]         # => "2026-12-25"
+ *  match.begin(0)   # => 0
+ *  match[3]         # => "25"
+ *  match.begin(3)   # => 8
+ *  match.begin(10)  # Raises IndexError: index 10 out of matches.
+ *
+ *  match = /(ん)(に)(ち)/.match('こんにちは')
+ *  # => #<MatchData "んにち" 1:"ん" 2:"に" 3:"ち">
+ *  match[2]           # => "に"
+ *  match.begin(2)     # => 2  # Character offset.
+ *  match.bytebegin(2) # => 6  # Byte offset.
+ *  ```
+ *
+ *  With string or symbol argument `name` given,
+ *  returns the offset of the beginning for the named match:
+ *
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match[:year]         # => "2026"
+ *  match.begin(:year)   # => 0
+ *  match.begin('month') # => 5
+ *  ```
+ *
+ *  Related: MatchData#bytebegin.
  *
  */
 
@@ -1512,17 +2004,51 @@ match_begin(VALUE match, VALUE n)
     if (RMATCH_BEG(match, i) < 0)
         return Qnil;
 
-    update_char_offset(match);
-    return LEN2NUM(RMATCH(match)->char_offset[i].beg);
+    return LEN2NUM(match_char_offsets(match)[i].beg);
 }
 
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    end(n) -> integer
  *    end(name) -> integer
  *
- *  :include: doc/matchdata/end.rdoc
+ *  Returns the offset (in characters) of the end of the specified match.
+ *
+ *  With non-negative integer argument `n` given,
+ *  returns the character offset of the end of the `n`th match:
+ *
+ *  ```ruby
+ *  regexp = /(\d{4})-(\d{2})-(\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" 1:"2026" 2:"12" 3:"25">
+ *  match[0]       # => "2026-12-25"
+ *  match.end(0)   # => 10
+ *  match[3]       # => "25"
+ *  match.end(3)   # => 10
+ *  match.end(10)  # Raises IndexError: index 10 out of matches.
+ *
+ *  match = /(ん)(に)(ち)/.match('こんにちは')
+ *  # => #<MatchData "んにち" 1:"ん" 2:"に" 3:"ち">
+ *  match[2]         # => "に"
+ *  match.end(2)     # => 3  # Character offset.
+ *  match.byteend(2) # => 9  # Byte offset.
+ *  ```
+ *
+ *  With string or symbol argument `name` given, returns the offset of the end for the named match:
+ *
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match[:year]       # => "2026"
+ *  match.end(:year)   # => 4
+ *  match.end('month') # => 7
+ *  ```
+ *
+ *  Related: MatchData#byteend.
  *
  */
 
@@ -1537,34 +2063,75 @@ match_end(VALUE match, VALUE n)
     if (RMATCH_BEG(match, i) < 0)
         return Qnil;
 
-    update_char_offset(match);
-    return LEN2NUM(RMATCH(match)->char_offset[i].end);
+    return LEN2NUM(match_char_offsets(match)[i].end);
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    match(n) -> string or nil
  *    match(name) -> string or nil
  *
  *  Returns the matched substring corresponding to the given argument.
  *
- *  When non-negative argument +n+ is given,
- *  returns the matched substring for the <tt>n</tt>th match:
+ *  With non-negative integer argument `n` given,
+ *  returns the matched substring for the `n`th match:
  *
- *    m = /(.)(.)(\d+)(\d)(\w)?/.match("THX1138.")
- *    # => #<MatchData "HX1138" 1:"H" 2:"X" 3:"113" 4:"8" 5:nil>
- *    m.match(0) # => "HX1138"
- *    m.match(4) # => "8"
- *    m.match(5) # => nil
+ *  ```ruby
+ *  regexp = /(\d{4})-(\d{2})-(\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" 1:"2026" 2:"12" 3:"25">
+ *  match.match(0) # => "2026-12-25"
+ *  match.match(1) # => "2026"
+ *  match.match(2) # => "12"
+ *  match.match(3) # => "25"
+ *  match.match(4) # Raises IndexError: index 4 out of matches.
+ *  ```
  *
- *  When string or symbol argument +name+ is given,
+ *  Except for `n == 0`, these same values are available
+ *  in [Regexp global variables][regexp global variables]:
+ *
+ *  ```ruby
+ *  $0 # Returns the name of the current program.
+ *  $1 # => "2026"
+ *  $2 # => "12"
+ *  $3 # => "25"
+ *  $4 # => nil
+ *  ```
+ *
+ *  Returns `nil` for an optional capture that had no match:
+ *
+ *  ```ruby
+ *  match = /(\d+)(?:-(\d+))?/.match('123')
+ *  # => #<MatchData "123" 1:"123" 2:nil>
+ *  match.match(0) # => "123"
+ *  match.match(1) # => "123"
+ *  match.match(2) # => nil
+ *  ```
+ *
+ *  With string or symbol argument `name` given,
  *  returns the matched substring for the given name:
  *
- *    m = /(?<foo>.)(.)(?<bar>.+)/.match("hoge")
- *    # => #<MatchData "hoge" foo:"h" bar:"ge">
- *    m.match('foo') # => "h"
- *    m.match(:bar)  # => "ge"
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.match(:year)   # => "2026"
+ *  match.match('day')   # => "25"
+ *  match.match(:nosuch) # Raises IndexError: undefined group name reference: nosuch.
+ *  ```
  *
+ *  Returns `nil` for a named capture that had no match:
+ *
+ *  ```ruby
+ *  match = /(?<year>\d{4})(?:-(?<month>\d{2}))?/.match('2026')
+ *  # => #<MatchData "2026" year:"2026" month:nil>
+ *  match.match(:year)  # => "2026"
+ *  match.match(:month) # => nil
+ *  ```
+ *
+ *  [regexp global variables]: rdoc-ref:Regexp@Global+Variables
  */
 
 static VALUE
@@ -1582,31 +2149,49 @@ match_nth(VALUE match, VALUE n)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    match_length(n) -> integer or nil
- *    match_length(name) -> integer or nil
+ *    match_length(n) -> integer
+ *    match_length(name) -> integer
  *
  *  Returns the length (in characters) of the matched substring
  *  corresponding to the given argument.
  *
- *  When non-negative argument +n+ is given,
+ *  With non-negative integer argument `n` given,
  *  returns the length of the matched substring
- *  for the <tt>n</tt>th match:
+ *  for the `n`th match:
  *
- *    m = /(.)(.)(\d+)(\d)(\w)?/.match("THX1138.")
- *    # => #<MatchData "HX1138" 1:"H" 2:"X" 3:"113" 4:"8" 5:nil>
- *    m.match_length(0) # => 6
- *    m.match_length(4) # => 1
- *    m.match_length(5) # => nil
+ *  ```ruby
+ *  regexp = /(\d{4})-(\d{2})-(\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" 1:"2026" 2:"12" 3:"25">
+ *  match.match_length(0) # => 10
+ *  match.match_length(3) # => 2
+ *  match.match_length(4) # Raises IndexError: index 4 out of matches.
  *
- *  When string or symbol argument +name+ is given,
+ *  s = 'こんにちは'        # Four 3-byte characters.
+ *  match = /(こん)(に)(ち)/.match(s)
+ *  # => #<MatchData "こんにち" 1:"こん" 2:"に" 3:"ち">
+ *  match.match_length(0) # => 4
+ *  match.match_length(1) # => 2
+ *  match.match_length(3) # => 1
+ *  match.match_length(4) # Raises IndexError: index 4 out of matches.
+ *  ```
+ *
+ *
+ *  With string or symbol argument `name` given,
  *  returns the length of the matched substring
  *  for the named match:
  *
- *    m = /(?<foo>.)(.)(?<bar>.+)/.match("hoge")
- *    # => #<MatchData "hoge" foo:"h" bar:"ge">
- *    m.match_length('foo') # => 1
- *    m.match_length(:bar)  # => 2
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.match_length(:year)   # => 4
+ *  match.match_length('day')   # => 2
+ *  match.match_length(:nosuch) # Raises IndexError: undefined group name reference: nosuch.
+ *  ```
  *
  */
 
@@ -1621,16 +2206,16 @@ match_nth_length(VALUE match, VALUE n)
     if (RMATCH_BEG(match, i) < 0)
         return Qnil;
 
-    update_char_offset(match);
-    const struct rmatch_offset *const ofs =
-        &RMATCH(match)->char_offset[i];
+    const struct rmatch_offset *const ofs = &match_char_offsets(match)[i];
     return LEN2NUM(ofs->end - ofs->beg);
 }
 
 void
 rb_match_busy(VALUE match)
 {
-    FL_SET(match, MATCH_BUSY);
+    if (RB_FL_ABLE(match)) {
+        rb_obj_flags_update_atomic(match, MATCH_BUSY, 0);
+    }
 }
 
 void
@@ -1657,6 +2242,7 @@ match_alloc_or_reuse(VALUE existing, int num_regs)
         RB_TYPE_P(existing, T_MATCH) &&
         !FL_TEST(existing, MATCH_BUSY) &&
         RMATCH(existing)->capa >= num_regs * 2) {
+        match_reuse(existing);
         return existing;
     }
     return match_alloc_n(rb_cMatch, num_regs);
@@ -1717,10 +2303,6 @@ rb_reg_fixed_encoding_p(VALUE re)
     return RBOOL(FL_TEST(re, KCODE_FIXED));
 }
 
-static VALUE
-rb_reg_preprocess(const char *p, const char *end, rb_encoding *enc,
-        rb_encoding **fixed_enc, onig_errmsg_buffer err, int options);
-
 NORETURN(static void reg_enc_error(VALUE re, VALUE str));
 
 static void
@@ -1771,8 +2353,17 @@ rb_reg_prepare_enc(VALUE re, VALUE str, int warn)
     return enc;
 }
 
-regex_t *
-rb_reg_prepare_re(VALUE re, VALUE str)
+static regex_t *
+reg_find_encoding(struct rb_regexp_variant *variant, rb_encoding *enc)
+{
+    for (; variant; variant = variant->next) {
+        if (variant->reg.enc == enc) return &variant->reg;
+    }
+    return NULL;
+}
+
+static regex_t *
+reg_prepare_re(VALUE re, VALUE str, bool caller_owned)
 {
     int r;
     OnigErrorInfo einfo;
@@ -1783,7 +2374,9 @@ rb_reg_prepare_re(VALUE re, VALUE str)
     regex_t *reg = RREGEXP_PTR(re);
     if (reg->enc == enc) return reg;
 
-    rb_reg_check(re);
+    struct rb_regexp_variant *head = RUBY_ATOMIC_PTR_LOAD(RREGEXP(re)->variants);
+    regex_t *cached = reg_find_encoding(head, enc);
+    if (cached && !caller_owned) return cached;
 
     VALUE src_str = RREGEXP_SRC(re);
     const char *pattern = RSTRING_PTR(src_str);
@@ -1791,7 +2384,7 @@ rb_reg_prepare_re(VALUE re, VALUE str)
     onig_errmsg_buffer err = "";
     unescaped = rb_reg_preprocess(
         pattern, pattern + RSTRING_LEN(src_str), enc,
-        &fixed_enc, err, 0);
+        &fixed_enc, err, reg->options);
 
     if (NIL_P(unescaped)) {
         rb_raise(rb_eArgError, "regexp preprocess failed: %s", err);
@@ -1804,39 +2397,81 @@ rb_reg_prepare_re(VALUE re, VALUE str)
     rb_len_t len;
     RSTRING_GETMEM(unescaped, ptr, len);
 
-    /* If there are no other users of this regex, then we can directly overwrite it. */
-    if (ruby_single_main_ractor && RREGEXP(re)->usecnt == 0) {
-        regex_t tmp_reg;
-        r = onig_new_without_alloc(&tmp_reg, (UChar *)ptr, (UChar *)(ptr + len),
-                                   reg->options, enc,
-                                   OnigDefaultSyntax, &einfo);
-
-        if (r) {
-            /* There was an error so perform cleanups. */
-            onig_free_body(&tmp_reg);
-        }
-        else {
-            onig_free_body(reg);
-            /* There are no errors so set reg to tmp_reg. */
-            *reg = tmp_reg;
-        }
-    }
-    else {
-        r = onig_new(&reg, (UChar *)ptr, (UChar *)(ptr + len),
-                     reg->options, enc,
-                     OnigDefaultSyntax, &einfo);
-    }
+    struct rb_regexp_variant *variant = ALLOC(struct rb_regexp_variant);
+    reg_onig_begin();
+    r = onig_new_without_alloc(&variant->reg, (UChar *)ptr, (UChar *)(ptr + len),
+                               reg->options, enc, OnigDefaultSyntax, &einfo);
+    reg_onig_end();
 
     if (r) {
+        onig_free_body(&variant->reg);
+        SIZED_FREE(variant);
+        reg_warn_kept();
         onig_error_code_to_str((UChar*)err, r, &einfo);
         rb_reg_raise(err, re);
     }
 
+    reg = &variant->reg;
     reg->timelimit = timelimit;
+    if (reg->num_mem != RREGEXP_PTR(re)->num_mem) {
+        rb_bug("group count mismatch in the recompiled regexp: %d != %d", reg->num_mem, RREGEXP_PTR(re)->num_mem);
+    }
+
+    {
+        /* the new pattern is only ours: free it if a warning raises */
+        int state;
+        rb_protect(reg_warn_kept_i, Qnil, &state);
+        if (state) {
+            onig_free_body(&variant->reg);
+            SIZED_FREE(variant);
+            rb_jump_tag(state);
+        }
+    }
+
+    if (caller_owned) {
+        /* onig_free() releases with libc free(), so don't use ALLOC here. */
+        reg = malloc(sizeof(regex_t));
+        if (!reg) {
+            onig_free_body(&variant->reg);
+            SIZED_FREE(variant);
+            rb_memerror();
+        }
+        *reg = variant->reg;
+        SIZED_FREE(variant);
+        RB_GC_GUARD(unescaped);
+        return reg;
+    }
+
+    /* Published variants are immutable and stay alive with re. Only the head
+     * changes; a failed CAS may mean another Ractor compiled this encoding. */
+    for (;;) {
+        variant->next = head;
+        struct rb_regexp_variant *previous = RUBY_ATOMIC_PTR_CAS(RREGEXP(re)->variants, head, variant);
+        if (previous == head) break;
+
+        head = previous;
+        cached = reg_find_encoding(head, enc);
+        if (cached) {
+            /* Discard our reg and use the cached version */
+            onig_free_body(&variant->reg);
+            SIZED_FREE(variant);
+            reg = cached;
+            break;
+        }
+    }
 
     RB_GC_GUARD(unescaped);
     RB_GC_GUARD(src_str);
+    RB_GC_GUARD(re);
     return reg;
+}
+
+/* Callers of this public API free the result with onig_free() if it is not
+ * RREGEXP_PTR(re), so return a copy and keep variants private. */
+regex_t *
+rb_reg_prepare_re(VALUE re, VALUE str)
+{
+    return reg_prepare_re(re, str, true);
 }
 
 OnigPosition
@@ -1844,22 +2479,38 @@ rb_reg_onig_match(VALUE re, VALUE str,
                   OnigPosition (*match)(regex_t *reg, VALUE str, struct re_registers *regs, void *args),
                   void *args, struct re_registers *regs)
 {
-    regex_t *reg = rb_reg_prepare_re(re, str);
+    regex_t *reg = reg_prepare_re(re, str, false);
 
-    bool tmpreg = reg != RREGEXP_PTR(re);
-    if (!tmpreg) RREGEXP(re)->usecnt++;
-
+    /* Interrupt checks in the match may run other threads: don't let them
+     * modify str.  The match always returns, as interrupts raise after it. */
+    const char *const ptr = RSTRING_PTR(str);
+    const rb_len_t len = RSTRING_LEN(str);
+    VALUE lock = rb_str_try_locktmp(str);
+    reg_onig_begin();
     OnigPosition result = match(reg, str, regs, args);
+    reg_onig_end();
+    rb_str_try_unlocktmp(str, lock);
 
-    if (!tmpreg) RREGEXP(re)->usecnt--;
-    if (tmpreg) {
-        onig_free(reg);
+    RB_GC_GUARD(re);
+    RB_GC_GUARD(str);
+    RB_GC_GUARD(lock);
+
+    if (result == ONIGERR_INTERRUPTED) reg_onig_raise_interrupt();
+    /* not locked by this: the owner of the lock may have modified str */
+    if (lock != Qtrue && (RSTRING_PTR(str) != ptr || RSTRING_LEN(str) != len)) {
+        rb_raise(rb_eRuntimeError, "string modified");
     }
 
+    if (result == ONIGERR_MEMORY) {
+        /* e.g. for the match stack or the match cache table */
+        rb_memerror();
+    }
     if (result < 0) {
         switch (result) {
           case ONIG_MISMATCH:
             break;
+          case ONIGERR_INTERRUPTED:
+            reg_onig_raise_interrupt();
           case ONIGERR_TIMEOUT:
             rb_raise(rb_eRegexpTimeoutError, "regexp match timeout");
           default: {
@@ -1975,7 +2626,7 @@ rb_reg_search_set_match(VALUE re, VALUE str, rb_len_t pos, int reverse, int set_
         RB_OBJ_WRITE(match, &RMATCH(match)->str, rb_str_new4(str));
         rb_obj_reveal(match, rb_cMatch);
     }
-    else {
+    else if (!RMATCH(match)->str) {
         /* Note that a MatchData object with RMATCH(match)->str == 0 is incomplete!
          * We need to hide the object from ObjectSpace.each_object.
          * https://bugs.ruby-lang.org/issues/19159
@@ -2045,6 +2696,7 @@ rb_reg_start_with_p(VALUE re, VALUE str)
     ALLOCV_END(regs_buf);
 
     RB_OBJ_WRITE(match, &RMATCH(match)->str, rb_str_new4(str));
+    rb_obj_reveal(match, rb_cMatch);
     RB_OBJ_WRITE(match, &RMATCH(match)->regexp, re);
     rb_backref_set(match);
 
@@ -2099,20 +2751,22 @@ rb_reg_last_match(VALUE match)
 
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    pre_match -> string
  *
- *  Returns the substring of the target string from its beginning
- *  up to the first match in +self+ (that is, <tt>self[0]</tt>);
- *  equivalent to regexp global variable <tt>$`</tt>:
+ *  Returns the substring of the target string that precedes the matched substring;
+ *  equivalent to [Regexp global variable][regexp global variable] <tt>$`</tt>:
  *
- *    m = /(.)(.)(\d+)(\d)/.match("THX1138.")
- *    # => #<MatchData "HX1138" 1:"H" 2:"X" 3:"113" 4:"8">
- *    m[0]        # => "HX1138"
- *    m.pre_match # => "T"
+ *  ```ruby
+ *  match = /\d+/.match('foo 123 bar 456')
+ *  # => #<MatchData "123">
+ *  match.match(0)  # => "123"
+ *  match.pre_match # => "foo "
+ *  ```
  *
- *  Related: MatchData#post_match.
- *
+ *  [regexp global variable]: rdoc-ref:Regexp@Global+Variables
  */
 
 VALUE
@@ -2129,21 +2783,22 @@ rb_reg_match_pre(VALUE match)
 
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    post_match   -> str
+ *    post_match -> string
  *
- *  Returns the substring of the target string from
- *  the end of the first match in +self+ (that is, <tt>self[0]</tt>)
- *  to the end of the string;
- *  equivalent to regexp global variable <tt>$'</tt>:
+ *  Returns the substring of the target string that follows the matched substring;
+ *  equivalent to [Regexp global variable][regexp global variable] `$'`:
  *
- *    m = /(.)(.)(\d+)(\d)/.match("THX1138: The Movie")
- *    # => #<MatchData "HX1138" 1:"H" 2:"X" 3:"113" 4:"8">
- *    m[0]         # => "HX1138"
- *    m.post_match # => ": The Movie"\
+ *  ```ruby
+ *  match = /\d+/.match('foo 123 bar 456')
+ *  # => #<MatchData "123">
+ *  match.match(0)   # => "123"
+ *  match.post_match # => " bar 456"
+ *  ```
  *
- *  Related: MatchData.pre_match.
- *
+ *  [regexp global variable]: rdoc-ref:Regexp@Global+Variables
  */
 
 VALUE
@@ -2243,16 +2898,19 @@ match_array(VALUE match, int start)
 
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    to_a -> array
  *
- *  Returns the array of matches:
+ *  Returns the array of matched substrings:
  *
- *    m = /(.)(.)(\d+)(\d)/.match("THX1138.")
- *    # => #<MatchData "HX1138" 1:"H" 2:"X" 3:"113" 4:"8">
- *    m.to_a # => ["HX1138", "H", "X", "113", "8"]
- *
- *  Related: MatchData#captures.
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.to_a # => ["2026-12-25", "2026", "12", "25"]
+ *  ```
  *
  */
 
@@ -2264,16 +2922,22 @@ match_to_a(VALUE match)
 
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    captures -> array
  *
- *  Returns the array of captures,
- *  which are all matches except <tt>m[0]</tt>:
+ *  Returns an array of the captured substrings,
+ *  including all except the entire matched substring:
  *
- *    m = /(.)(.)(\d+)(\d)/.match("THX1138.")
- *    # => #<MatchData "HX1138" 1:"H" 2:"X" 3:"113" 4:"8">
- *    m[0]       # => "HX1138"
- *    m.captures # => ["H", "X", "113", "8"]
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.captures # => ["2026", "12", "25"]
+ *  match[1..]     # => ["2026", "12", "25"]  # Included in array.
+ *  match[0]       # => "2026-12-25"          # Not included in array.
+ *  ```
  *
  *  Related: MatchData.to_a.
  *
@@ -2354,7 +3018,14 @@ match_ary_subseq(VALUE match, rb_len_t beg, rb_len_t len, VALUE result)
         rb_ary_push(result, rb_reg_nth_match((int)j, match));
     }
     if (beg + len > j) {
-        rb_ary_resize(result, RARRAY_LEN(result) + (beg + len) - j);
+        /* values_at passes a result that already has elements, so
+         * adding the padding to its length can overflow. */
+        const rb_len_t rest = beg + len - j;
+        if (rest > RB_LEN_MAX - RARRAY_LEN(result)) {
+            rb_raise(rb_eIndexError, "index %"PRIdLEN" too big",
+                     beg + len - 1);
+        }
+        rb_ary_resize(result, RARRAY_LEN(result) + rest);
     }
     return result;
 }
@@ -2379,40 +3050,99 @@ match_ary_aref(VALUE match, VALUE idx, VALUE result)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    self[offset] -> string or nil
- *    self[offset, size] -> array
- *    self[range] -> array
+ *    self[n] -> string or nil
+ *    self[n, size] -> string or array
  *    self[name] -> string or nil
+ *    self[range] -> array or nil
  *
- *  When arguments +offset+, +offset+ and +size+, or +range+ are given,
- *  returns match and captures in the style of Array#[]:
+ *  With only integer argument `n` given,
+ *  returns the matched substring at offset `n`:
  *
- *    m = /(.)(.)(\d+)(\d)/.match("THX1138.")
- *    # => #<MatchData "HX1138" 1:"H" 2:"X" 3:"113" 4:"8">
- *    m[0] # => "HX1138"
- *    m[1, 2]  # => ["H", "X"]
- *    m[1..3]  # => ["H", "X", "113"]
- *    m[-3, 2] # => ["X", "113"]
+ *  ```ruby
+ *  regexp = /(\d{4})-(\d{2})-(\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" 1:"2026" 2:"12" 3:"25">
+ *  match[0]  # => "2026-12-25"  # Entire matched string.
+ *  match[1]  # => "2026"        # First matched substring.
+ *  match[2]  # => "12"          # Second matched substring.
+ *  match[3]  # => "25"          # Third matched substring.
+ *  match[4]  # => nil           # No more matches.
+ *  match[-1] # => "25"          # For negative offset, counts backwards.
+ *  ```
  *
- *  When string or symbol argument +name+ is given,
- *  returns the matched substring for the given name:
+ *  With integer arguments `n` and `size` given,
+ *  returns `size` matched substrings beginning at offset `n`:
  *
- *    m = /(?<foo>.)(.)(?<bar>.+)/.match("hoge")
- *    # => #<MatchData "hoge" foo:"h" bar:"ge">
- *    m['foo'] # => "h"
- *    m[:bar]  # => "ge"
+ *  ```ruby
+ *  regexp = /(\d{4})-(\d{2})-(\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" 1:"2026" 2:"12" 3:"25">
+ *  match[0, 1]  # => ["2026-12-25"]
+ *  match[0, 4]  # => ["2026-12-25", "2026", "12", "25"]
+ *  match[0, 10] # => ["2026-12-25", "2026", "12", "25"]
+ *  match[-3, 2] # => ["2026", "12"]
+ *  match[0, 0]  # => []
+ *  ```
  *
- *  If multiple captures have the same name, returns the last matched
- *  substring.
+ *  With string or symbol argument `name` given,
+ *  returns the named matched substring:
  *
- *    m = /(?<foo>.)(?<foo>.+)/.match("hoge")
- *    # => #<MatchData "hoge" foo:"h" foo:"oge">
- *    m[:foo] #=> "oge"
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = regexp.match('2026-10-27')
+ *  # => #<MatchData "2026-10-27" year:"2026" month:"10" day:"27">
+ *  match[:year]    # => "2026"
+ *  match['day']    # => "27"
+ *  match[:nosuch]  # Raises IndexError : undefined group name reference: nosuch.
+ *  ```
  *
- *    m = /\W(?<foo>.+)|\w(?<foo>.+)|(?<foo>.+)/.match("hoge")
- *    #<MatchData "hoge" foo:nil foo:"oge" foo:nil>
- *    m[:foo] #=> "oge"
+ *  If multiple captures have the same name, returns matched substring for the last one.
+ *
+ *  With [bounded range][bounded range] argument `range` given,
+ *  returns an array of matched substrings:
+ *
+ *  ```
+ *  regexp = /(\d{4})-(\d{2})-(\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" 1:"2026" 2:"12" 3:"25">
+ *  match[0..2]  # => ["2026-12-25", "2026", "12"]
+ *  match[0..10] # => ["2026-12-25", "2026", "12", "25"]
+ *  match[0..-3] # => ["2026-12-25", "2026"]
+ *  match[-3..2] # => ["2026", "12"]
+ *  ```
+ *
+ *  With [beginless range][beginless range] argument `range` given,
+ *  returns an array of matched substrings:
+ *
+ *  ```ruby
+ *  match[..0]  # => ["2026-12-25"]
+ *  match[..1]  # => ["2026-12-25", "2026"]
+ *  match[..10] # => ["2026-12-25", "2026", "12", "25"]
+ *  ```
+ *
+ *  With [endless range][endless range] argument `range` given,
+ *  returns an array of matched substrings:
+ *
+ *  ```ruby
+ *  match[0..]  # => ["2026-12-25", "2026", "12", "25"]
+ *  match[2..]  # => ["12", "25"]
+ *  match[10..] # => nil
+ *  ```
+ *
+ *  With [unbounded range][unbounded range] argument `range` given,
+ *  returns an array of all matched substrings:
+ *
+ *  ```ruby
+ *  match[nil..nil] # => ["2026-12-25", "2026", "12", "25"]
+ *  ```
+ *
+ *  [bounded range]: rdoc-ref:Range@Bounded+Ranges
+ *  [beginless range]: rdoc-ref:Range@Beginless+Ranges
+ *  [endless range]: rdoc-ref:Range@Endless+Ranges
+ *  [unbounded range]: rdoc-ref:Range@Unbounded+Ranges
  *
  */
 
@@ -2452,7 +3182,7 @@ match_aref(int argc, VALUE *argv, VALUE match)
         else if (beg > num_regs) {
             return Qnil;
         }
-        if (beg+len > num_regs) {
+        if (len > num_regs - beg) {
             len = num_regs - beg;
         }
         return match_ary_subseq(match, beg, len, Qnil);
@@ -2460,28 +3190,77 @@ match_aref(int argc, VALUE *argv, VALUE match)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    values_at(*indexes) -> array
  *
- *  Returns match and captures at the given +indexes+,
- *  which may include any mixture of:
+ *  Returns an array of matched substrings as specified by the given `indexes`,
+ *  which may be any mixture of integers, names, and ranges.
  *
- *  - Integers.
- *  - Ranges.
- *  - Names (strings and symbols).
+ *  For each integer index `n`,
+ *  includes the `n`th matched substring:
  *
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.values_at(3, 1, 2, 0) # => ["25", "2026", "12", "2026-12-25"]
+ *  ```
  *
- *  Examples:
+ *  For negative `n`, counts backwards in the array of matched substrings:
  *
- *    m = /(.)(.)(\d+)(\d)/.match("THX1138: The Movie")
- *    # => #<MatchData "HX1138" 1:"H" 2:"X" 3:"113" 4:"8">
- *    m.values_at(0, 2, -2) # => ["HX1138", "X", "113"]
- *    m.values_at(1..2, -1) # => ["H", "X", "8"]
+ *  ```ruby
+ *  match.values_at(3, -1) # => ["25", "25"]
+ *  ```
  *
- *    m = /(?<a>\d+) *(?<op>[+\-*\/]) *(?<b>\d+)/.match("1 + 2")
- *    # => #<MatchData "1 + 2" a:"1" op:"+" b:"2">
- *    m.values_at(0, 1..2, :a, :b, :op)
- *    # => ["1 + 2", "1", "+", "1", "2", "+"]
+ *  For `n` out of range, returns `nil`:
+ *
+ *  ```ruby
+ *  match.values_at(4, -4) # => [nil, nil]
+ *  ```
+ *
+ *  For each string or symbol index `name`,
+ *  includes the matched substring for that `name`:
+ *
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.values_at(:day, 'year') # => ["25", "2026"]
+ *  match.values_at(:nosuch)      # Raises IndexError: undefined group name reference: nosuch.
+ *  ```
+ *
+ *  For a Range index `range`,
+ *  returns the matched substrings for the indexes covered by that `range`:
+ *
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.values_at(1..2)  # => ["2026", "12"]
+ *  match.values_at(1...3) # => ["2026", "12"]
+ *  ```
+ *
+ *  For positive range value out-of-range, fills with `nil`:
+ *
+ *  ```ruby
+ *  match.values_at(1..5) # => ["2026", "12", "25", nil, nil]
+ *  ```
+ *
+ *  For negative range value, counts backwards in the array of matched substrings:
+ *
+ *  ```ruby
+ *  match.values_at(-3..-1) # => ["2026", "12", "25"]
+ *  match.values_at(-5..-1) # Raises RangeError: -5..-1 out of range.
+ *  ```
+ *
+ *  Mixed-type indexes:
+ *
+ *  ```ruby
+ *  match.values_at(:year, 1, :month, 2, :day, 3, 0..3)
+ *  # => ["2026", "2026", "12", "12", "25", "25", "2026-12-25", "2026", "12", "25"]
+ *  ```
  *
  */
 
@@ -2513,20 +3292,20 @@ match_values_at(int argc, VALUE *argv, VALUE match)
 
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    to_s -> string
  *
- *  Returns the matched string:
+ *  Returns the matched substring;
+ *  equivalent to #match(0):
  *
- *    m = /(.)(.)(\d+)(\d)/.match("THX1138.")
- *    # => #<MatchData "HX1138" 1:"H" 2:"X" 3:"113" 4:"8">
- *    m.to_s # => "HX1138"
- *
- *    m = /(?<foo>.)(.)(?<bar>.+)/.match("hoge")
- *    # => #<MatchData "hoge" foo:"h" bar:"ge">
- *    m.to_s # => "hoge"
- *
- *  Related: MatchData.inspect.
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.to_s # => "2026-12-25"
+ *  ```
  *
  */
 
@@ -2580,34 +3359,37 @@ match_named_captures_iter(const OnigUChar *name, const OnigUChar *name_end,
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    named_captures(symbolize_names: false) -> hash
  *
- *  Returns a hash of the named captures;
- *  each key is a capture name; each value is its captured string or +nil+:
+ *  Returns a hash of capture names and values:
  *
- *    m = /(?<foo>.)(.)(?<bar>.+)/.match("hoge")
- *    # => #<MatchData "hoge" foo:"h" bar:"ge">
- *    m.named_captures # => {"foo"=>"h", "bar"=>"ge"}
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.named_captures # => {"year" => "2026", "month" => "12", "day" => "25"}
+ *  ```
  *
- *    m = /(?<a>.)(?<b>.)/.match("01")
- *    # => #<MatchData "01" a:"0" b:"1">
- *    m.named_captures #=> {"a" => "0", "b" => "1"}
+ *  With keyword argument `symbolize_names` given as `true`,
+ *  returns hash keys as symbols:
  *
- *    m = /(?<a>.)(?<b>.)?/.match("0")
- *    # => #<MatchData "0" a:"0" b:nil>
- *    m.named_captures #=> {"a" => "0", "b" => nil}
+ *  ```ruby
+ *  match.named_captures(symbolize_names: true)
+ *  # => {year: "2026", month: "12", day: "25"}
+ *  ```
  *
- *    m = /(?<a>.)(?<a>.)/.match("01")
- *    # => #<MatchData "01" a:"0" a:"1">
- *    m.named_captures #=> {"a" => "1"}
+ *  Returns a `nil` hash value for a name that captured nothing:
  *
- *  If keyword argument +symbolize_names+ is given
- *  a true value, the keys in the resulting hash are Symbols:
- *
- *    m = /(?<a>.)(?<a>.)/.match("01")
- *    # => #<MatchData "01" a:"0" a:"1">
- *    m.named_captures(symbolize_names: true) #=> {:a => "1"}
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})?/
+ *  # => /(?<year>\d{4})-(?<month>\d{2})?/
+ *  match = '2026-'.match(regexp)
+ *  # => #<MatchData "2026-" year:"2026" month:nil>
+ *  match.named_captures # => {"year" => "2026", "month" => nil}
+ *  ```
  *
  */
 
@@ -2648,19 +3430,43 @@ match_named_captures(int argc, VALUE *argv, VALUE match)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    deconstruct_keys(array_of_names) -> hash
+ *    deconstruct_keys(object) -> hash
  *
- *  Returns a hash of the named captures for the given names.
+ *  With an array of symbol capture names given,
+ *  returns a hash of the names and values for the given names:
  *
- *    m = /(?<hours>\d{2}):(?<minutes>\d{2}):(?<seconds>\d{2})/.match("18:37:22")
- *    m.deconstruct_keys([:hours, :minutes]) # => {:hours => "18", :minutes => "37"}
- *    m.deconstruct_keys(nil) # => {:hours => "18", :minutes => "37", :seconds => "22"}
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.deconstruct_keys([:day, :month]) # => {day: "25", month: "12"}
+ *  match.deconstruct_keys(['foo'])        # Raises TypeError: wrong argument type String (expected Symbol).
+ *  ```
+ *
+ *  Ignores symbols that are not capture names:
+ *
+ *  ```ruby
+ *  match.deconstruct_keys([:foo]) # => {}
+ *  ```
+ *
+ *  With `nil` given,
+ *  returns a hash of all capture names and values:
+ *
+ *  ```ruby
+ *  match.deconstruct_keys(nil) # => {year: "2026", month: "12", day: "25"}
+ *  ```
  *
  *  Returns an empty hash if no named captures were defined:
  *
- *    m = /(\d{2}):(\d{2}):(\d{2})/.match("18:37:22")
- *    m.deconstruct_keys(nil) # => {}
+ *  ```ruby
+ *  regexp = /(\d{4})-(\d{2})-(\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" 1:"2026" 2:"12" 3:"25">
+ *  match.deconstruct_keys(nil) # => {}
+ *  ```
  *
  */
 static VALUE
@@ -2715,15 +3521,20 @@ match_deconstruct_keys(VALUE match, VALUE keys)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    string -> string
  *
  *  Returns the target string if it was frozen;
  *  otherwise, returns a frozen copy of the target string:
  *
- *    m = /(.)(.)(\d+)(\d)/.match("THX1138.")
- *    # => #<MatchData "HX1138" 1:"H" 2:"X" 3:"113" 4:"8">
- *    m.string # => "THX1138."
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.string # => "2026-12-25"
+ *  ```
  *
  */
 
@@ -2754,22 +3565,25 @@ match_inspect_name_iter(const OnigUChar *name, const OnigUChar *name_end,
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    inspect -> string
  *
- *  Returns a string representation of +self+:
+ *  Returns a string representation of `self`:
  *
- *    m = /.$/.match("foo")
- *    # => #<MatchData "o">
- *    m.inspect # => "#<MatchData \"o\">"
+ *  ```ruby
+ *  regexp = /(\d{4})-(\d{2})-(\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  match.inspect # => "#<MatchData \"2026-12-25\" 1:\"2026\" 2:\"12\" 3:\"25\">"
  *
- *    m = /(.)(.)(.)/.match("foo")
- *    # => #<MatchData "foo" 1:"f" 2:"o" 3:"o">
- *    m.inspect # => "#<MatchData \"foo\" 1:\"f\" 2:\"o\
+ *  match = /(ん)(に)(ち)/.match('こんにちは')
+ *  match.inspect # => "#<MatchData \"んにち\" 1:\"ん\" 2:\"に\" 3:\"ち\">"
  *
- *    m = /(.)(.)?(.)/.match("fo")
- *    # => #<MatchData "fo" 1:"f" 2:nil 3:"o">
- *    m.inspect # => "#<MatchData \"fo\" 1:\"f\" 2:nil 3:\"o\">"
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  match.inspect # => "#<MatchData \"2026-12-25\" year:\"2026\" month:\"12\" day:\"25\">"
+ *  ```
  *
  *  Related: MatchData#to_s.
  */
@@ -3085,6 +3899,18 @@ unescape_unicode_bmp(const char **pp, const char *end,
 }
 
 static int
+fix_comment_encoding(rb_encoding *enc, rb_encoding **encp, onig_errmsg_buffer err)
+{
+    if (*encp == 0)
+        *encp = enc;
+    else if (*encp != enc) {
+        errcpy(err, "non ASCII character in UTF-8 regexp");
+        return -1;
+    }
+    return 0;
+}
+
+static int
 unescape_nonascii0(const char **pp, const char *end, rb_encoding *enc,
         VALUE buf, rb_encoding **encp, int *has_property,
         onig_errmsg_buffer err, int options, int recurse)
@@ -3211,10 +4037,11 @@ escape_asis:
             if (extended_mode && !in_char_class) {
                 /* consume and ignore comment in extended regexp */
                 while ((p < end) && ((c = *p++) != '\n')) {
-                    if ((c & 0x80) && !*encp && enc == rb_utf8_encoding()) {
-                        *encp = enc;
+                    if ((c & 0x80) && fix_comment_encoding(enc, encp, err) != 0) {
+                        return -1;
                     }
                 }
+                rb_str_buf_cat(buf, "(?#)", 4);
                 break;
             }
             rb_str_buf_cat(buf, (char *)&c, 1);
@@ -3249,15 +4076,15 @@ escape_asis:
                         switch (c = *p++) {
                           default:
                             if (!(c & 0x80)) break;
-                            if (!*encp && enc == rb_utf8_encoding()) {
-                                *encp = enc;
-                            }
                             --p;
                             /* fallthrough */
                           case '\\':
                             chlen = rb_enc_precise_mbclen(p, end, enc);
                             if (!MBCLEN_CHARFOUND_P(chlen)) {
                                 goto invalid_multibyte;
+                            }
+                            if ((*p & 0x80) && fix_comment_encoding(enc, encp, err) != 0) {
+                                return -1;
                             }
                             p += MBCLEN_CHARFOUND_LEN(chlen);
                             break;
@@ -3272,6 +4099,9 @@ escape_asis:
                         p = orig_p;
                         c = '(';
                         rb_str_buf_cat(buf, (char *)&c, 1);
+                    }
+                    else {
+                        rb_str_buf_cat(buf, "(?#)", 4);
                     }
                     break;
                 }
@@ -3520,6 +4350,20 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
        enc = rb_usascii_encoding();
     }
 
+    regex_t reg;
+    bool success = make_regexp(&reg, RSTRING_PTR(unescaped), RSTRING_LEN(unescaped), enc,
+                          options & ARG_REG_OPTION_MASK, err,
+                          sourcefile, sourceline);
+    if (!success) {
+        reg_warn_kept();
+        return -1;
+    }
+    if (OBJ_FROZEN(obj) || FL_TEST_RAW(obj, RREGEXP_INITIALIZED)) {
+        onig_free_body(&reg);
+        rb_reg_initialize_check(obj);
+    }
+    *RREGEXP_PTR(obj) = reg;
+
     rb_enc_associate((VALUE)re, enc);
     if ((options & ARG_ENCODING_FIXED) || fixed_enc) {
         re->basic.flags |= KCODE_FIXED;
@@ -3527,12 +4371,9 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
     if (options & ARG_ENCODING_NONE) {
         re->basic.flags |= REG_ENCODING_NONE;
     }
-
-    bool success = make_regexp(RREGEXP_PTR(obj), RSTRING_PTR(unescaped), RSTRING_LEN(unescaped), enc,
-                          options & ARG_REG_OPTION_MASK, err,
-                          sourcefile, sourceline);
-    if (!success) return -1;
     FL_SET_RAW(obj, RREGEXP_INITIALIZED);
+    /* after the flag, so that GC frees the pattern if a warning raises */
+    reg_warn_kept();
 
     if (RBASIC_CLASS(obj) == rb_cRegexp) {
         OBJ_FREEZE(obj);
@@ -3583,7 +4424,7 @@ rb_reg_s_alloc(VALUE klass)
 
     MEMZERO(RREGEXP_PTR((VALUE)re), struct re_pattern_buffer, 1);
     RB_OBJ_WRITE((VALUE)re, &re->src, 0);
-    re->usecnt = 0;
+    re->variants = NULL;
 
     return (VALUE)re;
 }
@@ -3753,11 +4594,13 @@ rb_reg_equal(VALUE re1, VALUE re2)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    hash -> integer
  *
- *  Returns the integer hash value for +self+,
- *  based on the target string, regexp, match, and captures.
+ *  Returns the integer hash value for `self`,
+ *  based on its target string, regexp, match, and captures.
  *
  *  See also Object#hash.
  *
@@ -3780,12 +4623,27 @@ match_hash(VALUE match)
 }
 
 /*
- *  call-seq:
- *    self == other -> true or false
+ *  :markup: markdown
  *
- *  Returns whether +other+ is another \MatchData object
- *  whose target string, regexp, match, and captures
- *  are the same as +self+.
+ *  call-seq:
+ *    self == object -> true or false
+ *
+ *  Returns whether `object` is a \MatchData object
+ *  whose #string, #regexp, and #begin values are the same as those of `self`:
+ *
+ *  ```ruby
+ *  regexp = /a/
+ *  s = 'aba'
+ *  match0 = regexp.match(s)
+ *  match1 = regexp.match(s, 2)
+ *  match0[0]        # => "a"
+ *  match1[0]        # => "a"
+ *  match0.begin(0)  # => 0
+ *  match1.begin(0)  # => 2
+ *  match0 == match0 # => true
+ *  match0 == match1 # => false
+ *  ```
+ *
  */
 
 static VALUE
@@ -3804,38 +4662,58 @@ match_equal(VALUE match1, VALUE match2)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    integer_at(index, base = 10) -> integer or nil
- *    integer_at(name, base = 10) -> integer or nil
+ *    integer_at(n, radix = 10) -> integer or nil
+ *    integer_at(name, radix = 10) -> integer or nil
  *
- *  Converts the matched substring to integer and return the result.
- *  +$~.integer_at(N)+ is equivalent to +$N&.to_i+.
+ *  Returns a captured substring converted to an integer;
+ *  the substring is interpreted as a numeric string in the given `radix`.
  *
- *    m = /(\d+{4})(\d+{2})(\d+{2})/.match("20260308")
- *    # => #<MatchData "20260308" 1:"2026" 2:"03" 3:"08">
- *    m.integer_at(0)     # => 20260308
- *    m.integer_at(1)     # => 2026
- *    m.integer_at(2)     # => 3
- *    m.integer_at(3)     # => 8
+ *  With integer index `n` given,
+ *  returns the `n`th capture converted to an integer:
  *
- *    m = /(?<y>\d+{4})(?<m>\d+{2})(?<d>\d+{2})/.match("20260308")
- *    m.integer_at("y")   # => 2026
- *    m.integer_at("m")   # => 3
- *    m.integer_at("d")   # => 8
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match[0]             # => "2026-12-25"
+ *  match.integer_at(0)  # => 2026  # Stops interpreting at the hyphen.
+ *  match.integer_at(1)  # => 2026
+ *  match.integer_at(2)  # => 12
+ *  match.integer_at(3)  # => 25
+ *  match.integer_at(-1) # => 25    # For negative n, counts backwards in the captures.
+ *  match.integer_at(4) # => nil
+ *  ```
  *
- *  If the substring does not match, returns +nil+.
+ *  With string or symbol `name` given,
+ *  returns the named capture converted to an integer:
  *
- *    re = /(\d+)?/
- *    re.match("123").integer_at(1) #=> 123
- *    re.match("abc").integer_at(1) #=> nil
+ *  ```ruby
+ *  regexp = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/
+ *  match = '2026-12-25'.match(regexp)
+ *  # => #<MatchData "2026-12-25" year:"2026" month:"12" day:"25">
+ *  match.integer_at(:year)   # => 2026
+ *  match.integer_at('month') # => 12
+ *  match.integer_at(:nosuch) # Raises IndexError: undefined group name reference: nosuch.
+ *  ```
  *
- *  The string is converted in decimal by default.
+ *  Returns `nil` if there were no captures.
  *
- *    /\d+/.match("011").integer_at(0)     #=> 10
- *    /\d+/.match("011").integer_at(0, 12) #=> 13
- *    /\d+/.match("011").integer_at(0, 0)  #=> 9
+ *  For both forms above, the string is converted in the given `radix`:
  *
- *  See also MatchData#[], String#to_i.
+ *  ```ruby
+ *  match = /\d+/.match('11')
+ *  # => #<MatchData "11">
+ *  match.integer_at(0)     # => 11
+ *  match.integer_at(0, 2)  # => 3
+ *  match.integer_at(0, 8)  # => 9
+ *  match.integer_at(0, 16) # => 17
+ *  match.integer_at(0, 1)  # Raises ArgumentError: invalid radix 1.
+ *  ```
+ *
+ *  Related: MatchData#[], String#to_i.
  */
 static VALUE
 match_integer_at(int argc, VALUE *argv, VALUE match)
@@ -4234,6 +5112,9 @@ static VALUE reg_init_args(VALUE self, VALUE str, rb_encoding *enc, int flags);
  *    r.source              # => "foo"
  *    r.options             # => 0
  *
+ *  Passing untrusted input as +string+ is generally not recommended;
+ *  see {Untrusted Patterns}[rdoc-ref:Regexp@Untrusted+Patterns].
+ *
  *  Optional argument +options+ is one of the following:
  *
  *  - A String of options:
@@ -4262,15 +5143,15 @@ static VALUE reg_init_args(VALUE self, VALUE str, rb_encoding *enc, int flags);
  *  If +nil+ is passed as +timeout, it uses the timeout interval
  *  for the class, Regexp.timeout.
  *
- *  With argument +regexp+ given, returns a new regexp. The source,
- *  options, timeout are the same as +regexp+. +options+ and +n_flag+
- *  arguments are ineffective.  The timeout can be overridden by
- *  +timeout+ keyword.
+ *  With argument +regexp+ given, returns a new regexp. The source
+ *  and options are the same as +regexp+. +options+ and +n_flag+
+ *  arguments are ineffective. The timeout is not copied but can
+ *  be set by +timeout+ keyword.
  *
  *      options = Regexp::MULTILINE
  *      r = Regexp.new('foo', options, timeout: 1.1) # => /foo/m
  *      r2 = Regexp.new(r)                           # => /foo/m
- *      r2.timeout                                   # => 1.1
+ *      r2.timeout                                   # => nil
  *      r3 = Regexp.new(r, timeout: 3.14)            # => /foo/m
  *      r3.timeout                                   # => 3.14
  *
@@ -4708,7 +5589,7 @@ rb_reg_s_linear_time_p(int argc, VALUE *argv, VALUE self)
 }
 
 /* :nodoc: */
-static VALUE
+VALUE
 rb_reg_init_copy(VALUE copy, VALUE re)
 {
     if (!OBJ_INIT_COPY(copy, re)) return copy;

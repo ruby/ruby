@@ -62,12 +62,22 @@ module Ruby::Prism
 
       # %Q with newline delimiter and heredoc interpolation
       "heredoc_percent_q_newline_delimiter.txt",
+      "heredoc_percent_newline_delimiter.txt",
 
       # 1.. && 2
       "ranges.txt",
 
+      # Regex with \c\ escape followed by \r\n
+      "regex_escaped_crlf.txt",
+
       # https://bugs.ruby-lang.org/issues/21168#note-5
       "command_method_call_2.txt",
+
+      # ? followed by a character that is not ASCII and not alphanumeric
+      "ternary_operator_non_ascii.txt",
+
+      # The receiver's symbol argument is lexed as a label.
+      "singleton_receiver_symbol_argument.txt",
     ]
 
     # These files contain code that is being parsed incorrectly by the parser
@@ -164,6 +174,53 @@ module Ruby::Prism
       assert_raise(Parser::SyntaxError) { parser.tokenize(buffer) }
     end
 
+    # These regular expressions are valid to prism, which accepts any property
+    # name in UTF-8, but do not compile in Ruby, so the builder reports them.
+    def test_invalid_regexp_match_receiver
+      ["/(?:a)\\p{Foo}/ =~ x", "/(?<a>a)\\p{Foo}/ =~ x"].each do |code|
+        buffer = Parser::Source::Buffer.new("(string)")
+        buffer.source = code
+
+        diagnostics = []
+        parser = Ruby::Prism::Translation::Parser34.new
+        parser.diagnostics.all_errors_are_fatal = false
+        parser.diagnostics.consumer = ->(diagnostic) { diagnostics << diagnostic }
+        ast, = parser.tokenize(buffer)
+
+        errors = diagnostics.select { |diagnostic| diagnostic.level == :error }
+        assert_equal([:invalid_regexp], errors.map(&:reason), code)
+        assert_nil(ast, code)
+      end
+    end
+
+    def test_builder_errors_after_the_first_are_reported
+      buffer = Parser::Source::Buffer.new("(string)")
+      buffer.source = "/(?:a)\\p{Foo}/ =~ x\n/(?:a)\\p{Bar}/ =~ y\n"
+
+      diagnostics = []
+      parser = Ruby::Prism::Translation::Parser34.new
+      parser.diagnostics.all_errors_are_fatal = false
+      parser.diagnostics.consumer = ->(diagnostic) { diagnostics << diagnostic }
+      ast, = parser.tokenize(buffer)
+
+      errors = diagnostics.select { |diagnostic| diagnostic.level == :error }
+      assert_equal([:invalid_regexp, :invalid_regexp], errors.map(&:reason))
+      assert_equal([1, 2], errors.map { |error| error.location.line })
+      assert_nil(ast)
+    end
+
+    def test_parse_returns_nil_on_syntax_error
+      buffer = Parser::Source::Buffer.new("(string)")
+      buffer.source = "1 + \n"
+
+      parser = Ruby::Prism::Translation::Parser34.new
+      parser.diagnostics.all_errors_are_fatal = false
+      parser.diagnostics.consumer = ->(*) {}
+
+      assert_nil(parser.parse(buffer))
+      assert_nil(parser.parse_with_comments(buffer)[0])
+    end
+
     def test_it_block_parameter_syntax
       assert_new_syntax("3.4/it.txt", Ruby::Prism::Translation::Parser34) do
         s(:begin,
@@ -172,7 +229,11 @@ module Ruby::Prism
           s(:lvar, :it)),
         s(:itblock,
           s(:lambda), :it,
-          s(:lvar, :it)))
+          s(:lvar, :it)),
+        s(:itblock,
+          s(:send, nil, :x), :it,
+          s(:send, nil, :f,
+            s(:kwargs, s(:pair, s(:sym, :it), s(:lvar, :it))))))
       end
     end
 
@@ -185,7 +246,11 @@ module Ruby::Prism
         s(:block,
           s(:lambda),
             s(:args,
-              s(:blocknilarg)), nil))
+              s(:blocknilarg)), nil),
+        s(:def, :foo,
+          s(:args,
+            s(:blocknilarg)),
+          s(:send, nil, :bar)))
       end
     end
 

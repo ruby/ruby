@@ -1826,6 +1826,7 @@ ruby_opt_init(ruby_cmdline_options_t *opt)
 
     GET_VM()->running = 0;
     rb_call_builtin_inits();
+    rb_vm_init_redefined_flag();
     GET_VM()->running = 1;
     memset(ruby_vm_redefined_flag, 0, sizeof(ruby_vm_redefined_flag));
 
@@ -2089,9 +2090,9 @@ show_help(const char *progname, int help)
         const char *pager_env = getenv("RUBY_PAGER");
         if (!pager_env) pager_env = getenv("PAGER");
         if (pager_env && *pager_env && isatty(0)) {
+            VALUE pager = rb_str_new_cstr(pager_env);
             const char *columns_env = getenv("COLUMNS");
             if (columns_env) columns = atoi(columns_env);
-            VALUE pager = rb_str_new_cstr(pager_env);
 #ifdef HAVE_WORKING_FORK
             int fds[2];
             if (rb_pipe(fds) == 0) {
@@ -2212,7 +2213,7 @@ prism_script_shebang_callback(pm_options_t *options, const uint8_t *source, size
 
     if (no_src_enc && opt->src.enc.name) {
         opt->src.enc.index = opt_enc_index(opt->src.enc.name);
-        pm_options_encoding_set(options, StringValueCStr(opt->ext.enc.name));
+        pm_options_encoding_set(options, RSTRING_PTR(opt->src.enc.name), RSTRING_LEN(opt->src.enc.name));
     }
     if (no_ext_enc && opt->ext.enc.name) {
         opt->ext.enc.index = opt_enc_index(opt->ext.enc.name);
@@ -2236,10 +2237,11 @@ prism_script(ruby_cmdline_options_t *opt, pm_parse_result_t *result)
     const bool read_stdin = (strcmp(opt->script, "-") == 0);
 
     if (read_stdin) {
-        pm_options_encoding_set(options, rb_enc_name(IF_UTF8_PATH(rb_utf8_encoding(), rb_locale_encoding())));
+        const char *encoding_name = rb_enc_name(IF_UTF8_PATH(rb_utf8_encoding(), rb_locale_encoding()));
+        pm_options_encoding_set(options, encoding_name, strlen(encoding_name));
     }
     if (opt->src.enc.name != 0) {
-        pm_options_encoding_set(options, StringValueCStr(opt->src.enc.name));
+        pm_options_encoding_set(options, RSTRING_PTR(opt->src.enc.name), RSTRING_LEN(opt->src.enc.name));
     }
 
     uint8_t command_line = prism_script_command_line(opt);
@@ -2247,7 +2249,7 @@ prism_script(ruby_cmdline_options_t *opt, pm_parse_result_t *result)
 
     if (read_stdin) {
         pm_options_command_line_set(options, command_line);
-        pm_options_filepath_set(options, "-");
+        pm_options_filepath_set(options, "-", 1);
         pm_options_shebang_callback_set(options, prism_script_shebang_callback, (void *) opt);
 
         ruby_opt_init(opt);
@@ -2425,12 +2427,6 @@ process_options(int argc, char **argv, ruby_cmdline_options_t *opt)
 #if USE_ZJIT
         if (!FEATURE_USED_P(opt->features, zjit) && env_var_truthy("RUBY_ZJIT_ENABLE")) {
             FEATURE_SET(opt->features, FEATURE_BIT(zjit));
-
-            // When the --zjit flag is specified, we would have call setup_zjit_options(""),
-            // which would have called rb_zjit_prepare_options() internally. This ensures we
-            // go through the same set up but with less overhead than setup_zjit_options("").
-            extern void rb_zjit_prepare_options();
-            rb_zjit_prepare_options();
         }
 #endif
     }
@@ -2447,6 +2443,9 @@ process_options(int argc, char **argv, ruby_cmdline_options_t *opt)
 #endif
 #if USE_ZJIT
     if (FEATURE_SET_P(opt->features, zjit)) {
+        // --enable=zjit, RUBY_ZJIT_ENABLE and --jit in ZJIT-only builds set the bit without parsing a --zjit* option.
+        extern void rb_zjit_prepare_options(void);
+        rb_zjit_prepare_options();
         bool rb_zjit_option_enable(void);
         opt->zjit = rb_zjit_option_enable(); // set opt->zjit for Init_ruby_description() and calling rb_zjit_init()
     }
@@ -2476,14 +2475,20 @@ process_options(int argc, char **argv, ruby_cmdline_options_t *opt)
                 opt->script = "-";
             }
             else if (opt->do_search && !has_dir_sep(opt->script)) {
-                const char *path = getenv("RUBYPATH");
+                /* copied, as dln_find_file_r may call getenv, which can
+                 * invalidate the previous result */
+                char *path = getenv("RUBYPATH");
 
                 opt->script = 0;
                 if (path) {
+                    path = ruby_strdup(path);
                     opt->script = dln_find_file_r(argv[0], path, fbuf, sizeof(fbuf));
+                    xfree(path);
                 }
                 if (!opt->script) {
-                    opt->script = dln_find_file_r(argv[0], getenv(PATH_ENV), fbuf, sizeof(fbuf));
+                    if ((path = getenv(PATH_ENV)) != 0) path = ruby_strdup(path);
+                    opt->script = dln_find_file_r(argv[0], path, fbuf, sizeof(fbuf));
+                    xfree(path);
                 }
                 if (!opt->script)
                     opt->script = argv[0];
@@ -2821,6 +2826,10 @@ load_file_internal(VALUE argp_v)
                     opt->warning = 0;
                     moreswitches(p + 1, opt, 0);
                 }
+                /* str and p point into line, which is referred to only from
+                 * this frame, and warn_cr_in_shebang and moreswitches may
+                 * trigger GC while they are used. */
+                RB_GC_GUARD(line);
 
                 /* push back shebang for pragma may exist in next line */
                 rb_io_ungetbyte(f, rb_str_new2("!\n"));
@@ -3320,5 +3329,16 @@ ruby_sysinit(int *argc, char ***argv)
 #ifdef RUBY_ASAN_ENABLED
 RUBY_SYMBOL_EXPORT_BEGIN
 const char ruby_asan_default_options[] = "use_sigaltstack=0:detect_leaks=0";
+RUBY_SYMBOL_EXPORT_END
+#endif
+
+#ifdef RUBY_UBSAN_ENABLED
+RUBY_SYMBOL_EXPORT_BEGIN
+const char ruby_ubsan_default_options[] = "print_stacktrace=1:halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0"
+#ifdef __APPLE__
+    /* tests that replace PATH must not make the runtime warn that atos is missing */
+    ":external_symbolizer_path=/usr/bin/atos"
+#endif
+    ;
 RUBY_SYMBOL_EXPORT_END
 #endif

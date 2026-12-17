@@ -750,7 +750,7 @@ rb_postponed_job_handle_t rb_postponed_job_preregister(unsigned int flags, rb_po
  * If this method is called multiple times, Ruby will coalesce this into only
  * one call to the job the next time it checks for interrupts.
  *
- * @params[in]  h   A handle returned from rb_postponed_job_preregister
+ * @param[in]   h   A handle returned from rb_postponed_job_preregister
  */
 void rb_postponed_job_trigger(rb_postponed_job_handle_t h);
 

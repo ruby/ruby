@@ -3,10 +3,11 @@
 use super::{gen_insn, JITState};
 use crate::asm::CodeBlock;
 use crate::backend::lir::Assembler;
+use crate::cast::IntoUsize;
 use crate::codegen::max_iseq_versions;
 use crate::cruby::*;
 use crate::hir::{Insn, iseq_to_hir};
-use crate::options::{CallThreshold, get_option, rb_zjit_prepare_options, set_call_threshold, set_inline_threshold, set_max_versions, set_mem_bytes, set_num_exits_until_invalidate};
+use crate::options::{CallThreshold, disable_hir_opt, get_option, rb_zjit_prepare_options, set_call_threshold, set_exec_mem_bytes, set_inline_threshold, set_max_versions, set_mem_bytes, set_num_exits_until_invalidate};
 use crate::payload::IseqVersion;
 use crate::hir::tests::hir_build_tests::assert_contains_opcode;
 use crate::payload::*;
@@ -64,6 +65,35 @@ fn assert_inlines_allowing_exits(program: &str) -> String {
     let result = assert_compiles_allowing_exits(program);
     assert!(counters.inline_method_count > inline_count_before,
         "expected the program to inline at least one method, but inline_method_count did not increase");
+    result
+}
+
+/// Like `assert_compiles`, but also asserts that the program inlined at least one block
+/// body into its yielding frame while running.
+#[track_caller]
+fn assert_inlines_block(program: &str) -> String {
+    ensure_rubyvm(); // ZJITState is not available until the VM is booted
+    let counters = crate::state::ZJITState::get_counters();
+    let inline_count_before = counters.inline_block_count;
+    let result = assert_compiles(program);
+    assert!(counters.inline_block_count > inline_count_before,
+        "expected the program to inline at least one block, but inline_block_count did not increase");
+    result
+}
+
+/// Run `warmup`, which must compile at least one `throw` in an inlined block into a jump.
+/// Then run `program` like `assert_compiles` and assert that it executes no `throw` instruction.
+#[track_caller]
+fn assert_inlines_throw(warmup: &str, program: &str) -> String {
+    ensure_rubyvm(); // ZJITState is not available until the VM is booted
+    let counters = crate::state::ZJITState::get_counters();
+    let inline_throw_count_before = counters.inline_throw_count;
+    eval(warmup);
+    assert!(counters.inline_throw_count > inline_throw_count_before,
+        "expected the warmup to compile a throw into a jump, but inline_throw_count did not increase");
+    let throw_count_before = counters.throw_count;
+    let result = assert_compiles(program);
+    assert_eq!(counters.throw_count, throw_count_before, "Program executed a throw instruction");
     result
 }
 
@@ -248,6 +278,28 @@ fn test_recompile_exit_waits_for_exit_budget() {
 }
 
 #[test]
+fn test_recompile_exit_budget_follows_call_threshold() {
+    set_call_threshold(40);
+    eval("
+        def recompile_exit_threshold(a, b) = a + b
+        40.times { recompile_exit_threshold(1, 2) }
+    ");
+
+    let iseq = get_method_iseq("self", "recompile_exit_threshold");
+    for _ in 0..39 {
+        eval("recompile_exit_threshold(1.5, 2.5)");
+        let payload = get_or_create_iseq_payload(iseq);
+        assert_eq!(1, payload.versions.len());
+        assert!(!unsafe { payload.versions.last().unwrap().as_ref() }.is_invalidated());
+    }
+
+    eval("recompile_exit_threshold(1.5, 2.5)");
+    let payload = get_or_create_iseq_payload(iseq);
+    assert_eq!(1, payload.versions.len());
+    assert!(unsafe { payload.versions.last().unwrap().as_ref() }.is_invalidated());
+}
+
+#[test]
 fn test_function_stub_reprofiles_after_invalidation() {
     rb_zjit_prepare_options();
     set_inline_threshold(0);
@@ -341,7 +393,7 @@ fn test_getglobal_with_warning() {
         test
     "#);
     assert_contains_opcode("test", YARVINSN_getglobal);
-    assert_snapshot!(assert_compiles(r#"test"#), @r#""rescued""#);
+    assert_snapshot!(assert_compiles_allowing_exits(r#"test"#), @r#""rescued""#);
 }
 
 #[test]
@@ -506,7 +558,7 @@ fn test_setglobal_with_trace_var_exception() {
         test
     "#);
     assert_contains_opcode("test", YARVINSN_setglobal);
-    assert_snapshot!(assert_compiles(r#"test"#), @r#""rescued""#);
+    assert_snapshot!(assert_compiles_allowing_exits(r#"test"#), @r#""rescued""#);
 }
 
 #[test]
@@ -637,6 +689,19 @@ fn test_kwargs_with_max_direct_send_arg_count() {
           ]
         end.uniq
     "), @"[[1, 2, 3, 4, 5, 6, 7, 8]]");
+}
+
+#[test]
+fn test_many_kwargs() {
+    // More keyword parameters than fit in the packed parameter word
+    assert_snapshot!(inspect(r#"
+        eval("def req(#{Array.new(128) {|i| "r#{i}:" }.join(", ")}, **kw) = [r127, kw]")
+        eval("def opt(#{Array.new(256) {|i| "o#{i}: #{i}" }.join(", ")}, o256: 1.succ) = [o255, o256]")
+        def test(kw) = [req(**kw), req(**kw, x: 1), opt, opt(o255: :o, o256: :x)]
+
+        kw = Array.new(128) {|i| [:"r#{i}", i] }.to_h
+        4.times.map { test(kw) }.uniq
+    "#), @"[[[127, {}], [127, {x: 1}], [255, 2], [:o, :x]]]");
 }
 
 #[test]
@@ -968,6 +1033,19 @@ fn test_getblockparamproxy_proc() {
 }
 
 #[test]
+fn test_getblockparamproxy_dynamic_symbol() {
+    eval(r#"
+        # String#to_sym makes a dynamic symbol, which is a heap object unlike a static symbol.
+        SYM = "zjit_dynamic_symbol_method".to_sym
+        Integer.define_method(SYM) { self + 1 }
+        def test(x, &block) = block.call(x)
+        test(1, &SYM)
+    "#);
+    assert_contains_opcode("test", YARVINSN_getblockparamproxy);
+    assert_snapshot!(inspect("test(2, &SYM)"), @"3");
+}
+
+#[test]
 fn test_getblockparamproxy_polymorphic_none_and_iseq_and_proc() {
     set_call_threshold(4);
     eval("
@@ -1090,7 +1168,34 @@ fn test_yield_polymorphic_ifunc_handler_falls_back() {
         add_one; double
         add_one; double
     ");
-    assert_snapshot!(assert_compiles("[add_one, double, via_enum]"), @"[11, 20, [10]]");
+    // Function stubs side-exit until callees are profiled enough (exit_function_stub_not_profiled)
+    assert_snapshot!(assert_compiles_allowing_exits("[add_one, double, via_enum]"), @"[11, 20, [10]]");
+}
+
+#[test]
+fn test_yield_single_iseq_and_ifunc_handlers_no_side_exits() {
+    set_call_threshold(4);
+    eval("
+        def invoke = yield(10)
+        def add_one = invoke { |x| x + 1 }
+        def via_enum = to_enum(:invoke).to_a
+        add_one; via_enum
+        add_one; via_enum
+        add_one; via_enum
+    ");
+    assert_snapshot!(assert_compiles("[add_one, via_enum, add_one, via_enum]"), @"[11, [10], 11, [10]]");
+}
+
+#[test]
+fn test_yield_non_direct_iseq_profile_then_ifunc() {
+    set_call_threshold(2);
+    eval("
+        def invoke = yield(10)
+        def two = invoke { |a, b| [a, b] }
+        def via_enum = to_enum(:invoke).to_a
+        two; two
+    ");
+    assert_snapshot!(assert_compiles("[two, via_enum, via_enum]"), @"[[10, nil], [10], [10]]");
 }
 
 #[test]
@@ -1191,6 +1296,537 @@ fn test_yield_inline_invocation_live_stack_below_args() {
 }
 
 #[test]
+fn test_inline_block_into_array_each() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_block("
+            def test(a)
+              sum = 0
+              a.each { |x| sum += x }
+              sum
+            end
+            test([1, 2, 3])
+            test([1, 2, 3])
+        "), @"6");
+    });
+}
+
+#[test]
+fn test_inline_block_self_is_captured_self() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_block("
+            class InlineBlockSelf
+              def initialize(v) = @v = v
+              def run(a) = a.map { |x| x + @v }
+            end
+            O = InlineBlockSelf.new(10)
+            def test = O.run([1, 2])
+            test
+            test
+        "), @"[11, 12]");
+    });
+}
+
+#[test]
+fn test_inline_block_writes_outer_locals() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_block("
+            def test(a)
+              seen = []
+              last = nil
+              a.each { |x| seen << x; last = x }
+              [seen, last]
+            end
+            test([1, 2])
+            test([1, 2])
+        "), @"[[1, 2], 2]");
+    });
+}
+
+#[test]
+fn test_inline_block_side_exit_materializes_block_frame() {
+    with_inlining(|| {
+        eval("
+            def test(a)
+              r = []
+              a.each { |x| r << x + 1 }
+              r
+            end
+            test([1, 2])
+            test([1, 2])
+        ");
+        // Float + 1 fails the Fixnum guard inside the inlined block.
+        assert_snapshot!(assert_compiles_allowing_exits("test([1, 2.5, 3])"), @"[2, 3.5, 4]");
+    });
+}
+
+#[test]
+fn test_inline_block_raise_has_block_frame_in_backtrace() {
+    with_inlining(|| {
+        eval("
+            def test(a)
+              a.each { |x| raise 'boom' if x == 2 }
+            rescue => e
+              e.backtrace_locations.map(&:label).first(3)
+            end
+            test([1])
+            test([1])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("test([1, 2])"), @r#"["block in Object#test", "Array#each", "Object#test"]"#);
+    });
+}
+
+#[test]
+fn test_inline_block_raise_with_caller_stack() {
+    // The caller frames have stack slots below the inlined block frame. Materializing them
+    // must account for `invokeblock` not having a receiver below the block's locals.
+    with_inlining(|| {
+        eval("
+            def test(a)
+              [:before, :before2, a.map { |x| x.fetch(9) }]
+            rescue IndexError
+              :rescued
+            end
+            test([[1]])
+            test([[1]])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("[test([[1]]), test([[1]])]"), @"[:rescued, :rescued]");
+    });
+}
+
+#[test]
+fn test_inline_block_yields_to_method_block() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_block("
+            def each_twice(a)
+              a.each { |x| yield x; yield x }
+            end
+            def test
+              r = []
+              each_twice([1, 2]) { |x| r << x }
+              r
+            end
+            test
+            test
+        "), @"[1, 1, 2, 2]");
+    });
+}
+
+#[test]
+fn test_inline_block_defined_yield_checks_method_block() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_block("
+            def foo(a)
+              a.map { |x| defined?(yield) ? yield(x) : x }
+            end
+            def test = [foo([1]), foo([1]) { |x| x * 10 }]
+            test
+            test
+        "), @"[[1], [10]]");
+    });
+}
+
+#[test]
+fn test_inline_block_break_jumps_to_caller() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_throw("
+            def test(a) = a.each { |x| break x * 10 if x == 2 }
+            test([1, 2, 3])
+            test([1, 2, 3])
+        ", "test([1, 2, 3])"), @"20");
+        assert_snapshot!(assert_compiles("test([1, 3])"), @"[1, 3]");
+    });
+}
+
+#[test]
+fn test_inline_block_break_and_return_in_same_block() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_throw("
+            def test(a)
+              r = a.each do |x|
+                return :ret if x == :r
+                break :brk if x == :b
+              end
+              [r]
+            end
+            test([:b])
+            test([:r])
+        ", "test([:b])"), @"[:brk]");
+        assert_snapshot!(assert_compiles("test([:r])"), @":ret");
+        assert_snapshot!(assert_compiles("test([:x])"), @"[[:x]]");
+    });
+}
+
+#[test]
+fn test_inline_block_break_from_nested_block() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_throw("
+            def test(a)
+              a.map do |row|
+                row.each { |x| break x if x > 1 }
+              end
+            end
+            test([[1, 2], [3]])
+            test([[1, 2], [3]])
+        ", "test([[1, 2], [3]])"), @"[2, 3]");
+    });
+}
+
+#[test]
+fn test_inline_block_return_from_local_method() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_throw("
+            def test(a, key)
+              a.each do |h|
+                v = h[key]
+                return v if v
+              end
+              nil
+            end
+            A = [{}, { a: 1 }]
+            test(A, :a)
+            test(A, :a)
+        ", "test(A, :a)"), @"1");
+        assert_snapshot!(assert_compiles("test(A, :b)"), @"nil");
+    });
+}
+
+#[test]
+fn test_inline_block_return_from_inlined_local_method() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_throw("
+            def find(a) = a.each { |x| return x if x.even? }
+            def test(a) = [find(a)]
+            test([1, 2])
+            test([1, 2])
+        ", "test([1, 2, 3])"), @"[2]");
+        assert_snapshot!(assert_compiles("test([1, 3])"), @"[[1, 3]]");
+    });
+}
+
+#[test]
+fn test_inline_block_return_from_inlined_local_method_with_other_type() {
+    with_inlining(|| {
+        eval(r#"
+            def find(a)
+              a.each { |x| return x if x.is_a?(String) }
+              0
+            end
+            def test(a) = find(a).succ
+            test([1])
+            test([1, "a"])
+            test([1])
+            test([1, "a"])
+        "#);
+        assert_snapshot!(assert_compiles_allowing_exits(r#"[test([1]), test([1, "a"])]"#), @r#"[1, "b"]"#);
+    });
+}
+
+#[test]
+fn test_inline_block_return_from_inlined_local_method_with_unprofiled_type() {
+    with_inlining(|| {
+        eval(r#"
+            def find(a, s)
+              a.each { |x| return s if x }
+              0
+            end
+            def test(a, s) = find(a, s) * 2
+            test([nil], "a")
+            test([nil], "a")
+        "#);
+        assert_snapshot!(assert_compiles_allowing_exits(r#"[test([nil], "a"), test([1], "a")]"#), @r#"[0, "aa"]"#);
+    });
+}
+
+#[test]
+fn test_inline_block_return_skips_guard_in_inlined_local_method() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_throw(r##"
+            def find(a, x)
+              a.each { |e| return e if e }
+              "#{x}"
+            end
+            def test(a, x)
+              r = find(a, x)
+              [r, "#{x}"]
+            end
+            test([nil], "s")
+            test([1], "s")
+            test([nil], "s")
+            test([1], "s")
+        "##, r#"test([1], "t")"#), @r#"[1, "t"]"#);
+        assert_snapshot!(assert_compiles(r#"test([nil], "t")"#), @r#"["t", "t"]"#);
+    });
+}
+
+#[test]
+fn test_inline_block_return_in_loop_keeps_receiver_guard() {
+    with_inlining(|| {
+        eval(r"
+            def find(cond, s, x)
+              x.each { |e| return s if cond }
+              [1, 2]
+            end
+            def test(cond, s)
+              x = [1, 2]
+              i = 0
+              while i < 2
+                x = find(cond, s, x)
+                i += 1
+              end
+              x
+            end
+            test(false, 123)
+            test(false, 123)
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits(r"
+            begin
+              test(true, 123)
+            rescue NoMethodError
+              :ok
+            end
+        "), @":ok");
+    });
+}
+
+#[test]
+fn test_inline_large_block_with_return() {
+    // The block is larger than the inline threshold, but it's inlined since its `return`
+    // can skip a `throw`.
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_throw("
+            def test(a)
+              a.each do |x|
+                y = x + 1; y = y + 1; y = y + 1; y = y + 1; y = y + 1; y = y + 1
+                return y if y > 7
+              end
+            end
+            test([1, 2])
+            test([1, 2])
+        ", "test([1, 2])"), @"8");
+    });
+}
+
+#[test]
+fn test_inline_large_block_with_break() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_throw("
+            def test(a)
+              a.each do |x|
+                y = x + 1; y = y + 1; y = y + 1; y = y + 1; y = y + 1; y = y + 1
+                break y if y > 7
+              end
+            end
+            test([1, 2])
+            test([1, 2])
+        ", "test([1, 2])"), @"8");
+    });
+}
+
+#[test]
+fn test_inline_block_return_runs_block_ensure() {
+    // The ensure clause in the block covers the return, so the return stays a throw.
+    with_inlining(|| {
+        eval("
+            def test(a, log)
+              a.each do |x|
+                begin
+                  return x
+                ensure
+                  log << x
+                end
+              end
+            end
+            test([1], [])
+            test([1], [])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("log = []; [test([1], log), log]"), @"[1, [1]]");
+    });
+}
+
+#[test]
+fn test_inline_block_throw_next_to_jump_runs_block_ensure() {
+    with_inlining(|| {
+        eval("
+            def test(a, log)
+              r = a.each do |x|
+                return :first if x == 0
+                begin
+                  break x if x == 1
+                  return x
+                ensure
+                  log << x
+                end
+              end
+              [r]
+            end
+            test([1], [])
+            test([2], [])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("log = []; [test([1], log), test([2], log), log]"), @"[[1], 2, [1, 2]]");
+    });
+}
+
+#[test]
+fn test_inline_block_return_runs_yielder_ensure() {
+    // The ensure clause in the method that yields must run, so the return stays a throw.
+    with_inlining(|| {
+        eval("
+            def yielder(log)
+              yield
+            ensure
+              log << :ensure
+            end
+            def test(log) = yielder(log) { return 1 }
+            test([])
+            test([])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("log = []; [test(log), log]"), @"[1, [:ensure]]");
+    });
+}
+
+#[test]
+fn test_inline_block_return_runs_local_method_ensure() {
+    // The ensure clause in the local method must run, so the return stays a throw.
+    with_inlining(|| {
+        eval("
+            def test(a, log)
+              begin
+                a.each { |x| return x if x == 2 }
+                nil
+              ensure
+                log << :ensure
+              end
+            end
+            test([1, 2], [])
+            test([1, 2], [])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("log = []; [test([1, 2], log), log]"), @"[2, [:ensure]]");
+    });
+}
+
+#[test]
+fn test_inline_block_return_from_nested_block() {
+    // The inner block's local frame is `test`, but the frame that calls the inner `each` is the
+    // outer block frame, so the return stays a throw.
+    with_inlining(|| {
+        eval("
+            def test(a)
+              a.each do |x|
+                a.each { |y| return [x, y] if y == 2 }
+              end
+              nil
+            end
+            test([1, 2])
+            test([1, 2])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("[test([1, 2]), test([1])]"), @"[[1, 2], nil]");
+    });
+}
+
+#[test]
+fn test_inline_block_break_fires_return_events() {
+    assert_snapshot!(inspect(r#"
+        events = []
+        tp = TracePoint.new(:b_return, :return) do |tp|
+          events << [tp.event, tp.method_id] if [:yielder, :test].include?(tp.method_id)
+        end
+        tp.enable
+        tp.disable
+        def yielder = (yield; :no)
+        def test(x) = [yielder { break x * 2 }, :after]
+        test(3)
+        test(3)
+        tp.enable
+        result = test(3)
+        tp.disable
+        [result, events]
+    "#), @"[[6, :after], [[:b_return, :test], [:return, :yielder], [:return, :test]]]");
+}
+
+#[test]
+fn test_inline_block_break_fires_return_event_targeted_at_yielder() {
+    assert_snapshot!(inspect(r#"
+        events = []
+        tp = TracePoint.new(:return) { |tp| events << tp.method_id }
+        def yielder = (yield; :no)
+        def test(x) = [yielder { break x * 2 }, :after]
+        tp.enable(target: method(:yielder))
+        test(3)
+        test(3)
+        result = test(3)
+        tp.disable
+        [result, events]
+    "#), @"[[6, :after], [:yielder, :yielder, :yielder]]");
+}
+
+#[test]
+fn test_inline_block_return_fires_return_events() {
+    // Once a TracePoint has listened for them, b_return and return fire for the frames that a
+    // `return` in an inlined block leaves, although nothing invalidates code when it's enabled again.
+    assert_snapshot!(inspect(r#"
+        events = []
+        tp = TracePoint.new(:b_return, :return) do |tp|
+          events << [tp.event, tp.method_id] if [:yielder, :test].include?(tp.method_id)
+        end
+        tp.enable
+        tp.disable
+        def yielder = yield
+        def test(x) = (yielder { return x * 2 }; :no)
+        test(3)
+        test(3)
+        tp.enable
+        result = test(3)
+        tp.disable
+        [result, events]
+    "#), @"[6, [[:b_return, :test], [:return, :yielder], [:return, :test]]]");
+}
+
+#[test]
+fn test_inline_block_return_from_bmethod() {
+    // The frame that calls `each` is a bmethod frame, not the block's local frame. Its ISEQ is a
+    // block, which may also be called as a proc, so the return stays a throw. It returns from the
+    // bmethod, not from `test`.
+    with_inlining(|| {
+        eval("
+            define_method(:bmethod) do |a|
+              a.each { |x| return x if x == 2 }
+              nil
+            end
+            def test(a) = [bmethod(a), 3]
+            test([1, 2])
+            test([1, 2])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("[bmethod([1, 2]), test([1, 2]), test([1])]"), @"[2, [2, 3], [nil, 3]]");
+    });
+}
+
+#[test]
+fn test_yield_to_throwing_block_not_inlined() {
+    // The literal block can't be inlined since its EP escapes, so the yield calls the
+    // block's JIT code, which throws. m3 runs in the interpreter at the depth of the block
+    // frame, so the block frame's cfp->_iseq is m3's ISEQ when the `break` throws.
+    with_inlining(|| {
+        assert_snapshot!(assert_compiles_allowing_exits("
+            def foo = yield
+            def test(x)
+              foo do
+                l = -> { x }
+                break l.call + 1 if x > 0
+                0
+              end
+            end
+            test(1)
+            test(1)
+            def m1 = m2
+            def m2 = m3
+            def m3 = 1
+            m1
+            [test(1), test(-10)]
+        "), @"[2, 0]");
+    });
+}
+
+#[test]
 fn test_yield_inlined_caller_block_dispatches_without_guards() {
     // When the yielding method is inlined into a caller that passes a literal block, the block
     // handler is written into the inlined frame's EP from a compile-time constant, so the yield
@@ -1203,6 +1839,136 @@ fn test_yield_inlined_caller_block_dispatches_without_guards() {
             test
             test
         "), @"30");
+    });
+}
+
+#[test]
+fn test_yield_inlined_caller_block_after_ep_escape() {
+    with_inlining(|| {
+        assert_snapshot!(inspect("
+            def escape_and_yield = (1.tap { $b = binding if $escape }; yield 7)
+            def test(n) = escape_and_yield { |v| v + n }
+            test(1)
+            test(1)
+            $escape = true
+            [test(1), test(2)]
+        "), @"[8, 9]");
+    });
+}
+
+#[test]
+fn test_yield_inlined_caller_block_after_ep_escape_in_loop() {
+    // The call that escapes the EP comes after the yield in the bytecode
+    with_inlining_threshold(100, || {
+        assert_snapshot!(inspect("
+            def escape_and_yield = (yield 1 while (1.tap { $b = binding if $escape }; $n += 1) < 3)
+            def test(n) = ($n = 0; r = []; escape_and_yield { |v| r << v + n }; r)
+            test(1)
+            test(1)
+            $escape = true
+            test(2)
+        "), @"[3, 3]");
+    });
+}
+
+#[test]
+fn test_inline_blockarg_proc_yield() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines("
+            def sum2 = (yield 1) + (yield 2)
+            def test(pr) = sum2(&pr)
+            pr = proc { |x| x * 10 }
+            test(pr)
+            test(pr)
+        "), @"30");
+    });
+}
+
+#[test]
+fn test_inline_blockarg_proc_block_given() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines("
+            def maybe_yield = block_given? ? yield(10) : :no_block
+            def test(pr) = maybe_yield(&pr)
+            pr = proc { |x| x * 2 }
+            test(pr)
+            test(pr)
+        "), @"20");
+    });
+}
+
+#[test]
+fn test_inline_blockarg_proc_lambda_strict_arity() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_allowing_exits(r#"
+            def call_it = yield(1, 2)
+            def test(l) = call_it(&l)
+            lam = ->(x) { x }
+            def run(l) = begin; test(l); rescue ArgumentError; :arg_error; end
+            run(lam)
+            run(lam)
+        "#), @":arg_error");
+    });
+}
+
+#[test]
+fn test_inline_blockarg_proc_side_exit() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_allowing_exits("
+            def compute(x) = yield(x + 1)
+            def test(pr, x) = compute(x, &pr)
+            pr = proc { |v| v * 10 }
+            test(pr, 1)
+            test(pr, 1)
+            test(pr, 1.5)
+        "), @"25.0");
+    });
+}
+
+#[test]
+fn test_inline_blockarg_proc_forwarded_block_param_inlines_inner() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines("
+            def inner = yield(3)
+            def outer(&b) = inner(&b)
+            def test(pr) = outer(&pr)
+            pr = proc { |x| x * 7 }
+            test(pr)
+            test(pr)
+        "), @"21");
+    });
+}
+
+#[test]
+fn test_inline_blockarg_proc_non_local_return() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_allowing_exits("
+            def run = yield
+            def test
+              pr = proc { return :returned }
+              run(&pr)
+              :not_returned
+            end
+            test
+            test
+        "), @":returned");
+    });
+}
+
+#[test]
+fn test_inline_blockarg_proc_break() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_allowing_exits("
+            def run = yield
+            def test
+              pr = proc { break :broke }
+              run(&pr)
+            rescue LocalJumpError
+              :local_jump_error
+            end
+            test
+            test
+        "), @":local_jump_error");
     });
 }
 
@@ -1423,6 +2189,47 @@ fn test_throw_retry_in_rescue() {
 }
 
 #[test]
+fn test_rescue_sees_locals_after_variadic_cfunc_raises() {
+    set_call_threshold(2);
+    // Kernel#raise is a variadic cfunc. With the HIR optimizer on, `keep` never
+    // reaches EP memory on its own -- it is an SSA value in a register and nothing
+    // marks it spilled -- so the rescue handler can only see it if the call site
+    // registered a stack map for rb_zjit_materialize_frames() to walk.
+    eval("
+        def test
+          keep = 42
+          begin
+            raise 'boom'
+          rescue
+            keep
+          end
+        end
+        test
+        test
+    ");
+    assert_snapshot!(assert_compiles_allowing_exits("test"), @"42");
+}
+
+#[test]
+fn test_rescue_sees_locals_after_cfunc_raises() {
+    set_call_threshold(2);
+    // Same as above for the non-variadic path: String#* takes a fixed argc.
+    eval("
+        def test
+          keep = 42
+          begin
+            'a' * -1
+          rescue ArgumentError
+            keep
+          end
+        end
+        test
+        test
+    ");
+    assert_snapshot!(assert_compiles_allowing_exits("test"), @"42");
+}
+
+#[test]
 fn test_throw_next_with_ensure() {
     set_call_threshold(2);
     eval("
@@ -1517,6 +2324,26 @@ fn test_getblockparam() {
     ");
     assert_contains_opcode("test", YARVINSN_getblockparam);
     assert_snapshot!(assert_compiles("test { 2 }.call"), @"2");
+}
+
+#[test]
+fn test_getblockparam_in_inlined_callee_escapes_caller_locals() {
+    // GetBlockParam in the inlined callee makes a Proc from the caller's block, which
+    // escapes the caller's EP while its locals only live in the stack map.
+    assert_snapshot!(assert_inlines_allowing_exits("
+        def escaper(gate)
+          a = 1
+          b = 2
+          captor(gate) { }
+        end
+
+        def captor(gate, &blk) = gate ? blk : nil
+
+        escaper(false)
+        escaper(false)
+        bnd = escaper(true).binding
+        [bnd.local_variable_get(:a), bnd.local_variable_get(:b)]
+    "), @"[1, 2]");
 }
 
 #[test]
@@ -1625,6 +2452,46 @@ fn test_optimized_method_call_proc_kw_splat() {
 }
 
 #[test]
+fn test_optimized_method_call_method_proc_empty_kw_splat() {
+    eval("
+        def target(*args, **kwargs) = [args, kwargs]
+        def test(p, x, kwargs) = p.call(x, **kwargs)
+        @pr = method(:target).to_proc
+        test(@pr, 1, {})
+    ");
+    assert_snapshot!(assert_compiles("test(@pr, 1, {})"), @"[[1], {}]");
+    assert_snapshot!(assert_compiles("test(@pr, {x: 1}, {})"), @"[[{x: 1}], {}]");
+    assert_snapshot!(assert_compiles("test(@pr, {}, {})"), @"[[{}], {}]");
+    assert_snapshot!(assert_compiles("test(@pr, 1, {z: 2})"), @"[[1], {z: 2}]");
+}
+
+#[test]
+fn test_optimized_method_call_method_proc_empty_kw_splat_required_positional() {
+    eval("
+        def target(x, **kwargs) = [x, kwargs]
+        def test(p, x, kwargs) = p.call(x, **kwargs)
+        @pr = method(:target).to_proc
+        test(@pr, {x: 1}, {})
+    ");
+    assert_snapshot!(assert_compiles("test(@pr, {x: 1}, {})"), @"[{x: 1}, {}]");
+}
+
+#[test]
+fn test_optimized_method_call_non_iseq_proc_kw_splat() {
+    eval("
+        def test(p, kw) = p.call(1, **kw)
+        def test_no_args(p, kw) = p.call(**kw)
+        O = Object.new
+        def O.to_hash = {a: 1}
+        test(:to_s.to_proc, {})
+        test_no_args(:itself.to_proc, {a: 1})
+    ");
+    assert_snapshot!(assert_compiles("[test(:to_s.to_proc, nil), test(method(:Array).to_proc, nil)]"), @r#"["1", [1]]"#);
+    assert_snapshot!(assert_compiles("test_no_args(:itself.to_proc, O)"), @"{a: 1}");
+    assert_snapshot!(inspect("test_no_args(:itself.to_proc, {}) rescue $!.class"), @"ArgumentError");
+}
+
+#[test]
 fn test_optimized_method_call_proc_call_splat() {
     assert_snapshot!(inspect("
         p = proc { |x| x + 1 }
@@ -1650,12 +2517,68 @@ fn test_optimized_method_call_proc_call_kwarg() {
 }
 
 #[test]
+fn test_local_access_straddling_inlined_noop_call() {
+    // https://github.com/Shopify/ruby/issues/976
+    set_call_threshold(2);
+    eval("
+        def foo(&) = 1
+        def test
+          a = 1
+          foo { a = 'the surrounding block is dead code' }
+          a
+        end
+        test
+        test
+    ");
+    assert_snapshot!(assert_compiles("test"), @"1");
+}
+
+#[test]
 fn test_setlocal_on_eval_with_spill() {
     assert_snapshot!(inspect("
         @b = binding
         eval('a = 1; itself', @b)
         eval('a', @b)
     "), @"1");
+}
+
+#[test]
+fn test_eval_local_write_survives_send_without_hir_opt() {
+    // https://github.com/Shopify/ruby/issues/970, reduced from ruby-spec.
+    // `eval` writes `n` into this frame's memory behind the JIT's back. Without HIR
+    // optimizations `ofor.nil?` stays a fallback Send, which used to spill every local
+    // before the call, writing the JIT's stale `n = 0` over the 2 from `eval`.
+    set_call_threshold(1);
+    disable_hir_opt();
+    eval(r#"
+        def test
+          ofor = nil
+          n = 0
+          eval("n = 2")
+          raise unless ofor.nil? # commenting out this line dodges the bug
+          raise "n=#{n} and !=2" unless n == 2
+        end
+        test
+    "#);
+    assert_snapshot!(assert_compiles_allowing_exits("test"), @"nil");
+}
+
+#[test]
+fn test_eval_local_write_survives_side_exit() {
+    // Like test_eval_local_write_survives_send_without_hir_opt(), but through a side exit
+    // instead of a send: the exit used to write the JIT's stale `n = 0` over the 2 from `eval`.
+    set_call_threshold(2);
+    eval(r#"
+        def test
+          n = 0
+          eval("n = 2")
+          ::RubyVM::ZJIT.induce_side_exit!
+          n
+        end
+        test
+        test
+    "#);
+    assert_snapshot!(assert_compiles_allowing_exits("test"), @"2");
 }
 
 #[test]
@@ -1738,8 +2661,20 @@ fn test_no_ep_escape_patch_point_after_send_does_not_repeat_send() {
 }
 
 #[test]
+fn test_function_stub_hit_from_many_ractors() {
+    // The callee's stack_max is too large to compile, so every Ractor keeps hitting its stub
+    set_call_threshold(2);
+    assert_snapshot!(inspect(r#"
+        eval "def zjit_ractor_callee(a) = [#{(['a'] * 130).join(', ')}].size + a"
+        def zjit_ractor_caller(a) = zjit_ractor_callee(a) + 1
+        ractors = 8.times.map { Ractor.new { 2000.times.sum { |i| zjit_ractor_caller(i) } } }
+        ractors.map(&:value).uniq
+    "#), @"[2261000]");
+}
+
+#[test]
 fn test_function_stub_exit_initializes_block_param() {
-    set_mem_bytes(1024 * 1024);
+    set_exec_mem_bytes(1024 * 1024);
     set_inline_threshold(0);
     set_call_threshold(2);
     assert_snapshot!(inspect(r#"
@@ -1765,12 +2700,189 @@ fn test_function_stub_exit_initializes_block_param() {
     "#), @"true");
 }
 
+const NO_COMPILES_AFTER_OOM: &str = r#"
+    body = (0...100).map { |k| "u#{k} = #{k} + n" }.join("\n")
+    20.times do |i|
+      eval "def callee#{i}(n)\n#{body}\nu99\nend"
+      eval "def kaller#{i}(run) = run ? callee#{i}(1) : nil"
+    end
+    # Run each callee once while its kaller is profiled, then compile the kaller with a function
+    # stub for the callee, which stays uncompiled
+    20.times { |i| send(:"kaller#{i}", true); 3.times { send(:"kaller#{i}", false) } }
+
+    # Compile big methods until one of them doesn't compile
+    i = 0
+    loop do
+      compiled = RubyVM::ZJIT.stats[:compiled_iseq_count]
+      eval "def big#{i}(n)\n#{body}\nu99\nend"
+      3.times { send(:"big#{i}", 1) }
+      i += 1
+      break if RubyVM::ZJIT.stats[:compiled_iseq_count] == compiled || i == 5000
+    end
+    compiled = RubyVM::ZJIT.stats[:compiled_iseq_count]
+
+    results = 20.times.map { |i| 5.times.map { send(:"kaller#{i}", true) }.last }
+    5.times { |k| eval "def late#{k}(n)\n#{body}\nu99\nend"; 3.times { send(:"late#{k}", 1) } }
+    [i < 5000, RubyVM::ZJIT.stats[:compiled_iseq_count] - compiled, results.uniq]
+"#;
+
+#[test]
+fn test_no_compiles_after_exec_region_is_full() {
+    set_exec_mem_bytes(1024 * 1024);
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    assert_snapshot!(inspect(NO_COMPILES_AFTER_OOM), @"[true, 0, [100]]");
+    assert!(!unsafe { crate::state::rb_zjit_compiling_p });
+}
+
+#[test]
+fn test_no_compiles_after_mem_size_is_reached() {
+    set_mem_bytes(4 * 1024 * 1024);
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    assert_snapshot!(inspect(NO_COMPILES_AFTER_OOM), @"[true, 0, [100]]");
+    assert!(!unsafe { crate::state::rb_zjit_compiling_p });
+}
+
+#[test]
+fn test_no_stub_hit_compiles_after_mem_size_is_reached() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    eval(r#"
+        body = (0...100).map { |k| "u#{k} = #{k} + n" }.join("\n")
+        eval "def callee(n)\n#{body}\nu99\nend"
+        def kaller(run) = run ? callee(1) : nil
+        # Run callee once while kaller is profiled, then compile kaller with a function stub for
+        # callee, which stays uncompiled
+        kaller(true); kaller(false); kaller(false); kaller(false)
+    "#);
+    // Reach --zjit-mem-size, so that the first compile to notice it is a stub hit
+    set_mem_bytes(crate::stats::total_mem_bytes());
+    let compiled_iseq_count = || unsafe { *crate::stats::counter_ptr(crate::stats::Counter::compiled_iseq_count) };
+    let compiled = compiled_iseq_count();
+    assert_snapshot!(inspect("kaller(true); kaller(true); kaller(true); kaller(true); kaller(true)"), @"100");
+    assert_eq!(compiled, compiled_iseq_count(), "a stub hit compiled callee over --zjit-mem-size");
+}
+
+#[test]
+fn test_jit_frame_region_counts_toward_mem_size() {
+    set_call_threshold(2);
+    // Compile methods so that the JITFrame region maps some pages
+    eval("100.times { |i| eval \"def warm#{i} = #{i}; warm#{i}; warm#{i}\" }");
+    let Some(jit_frame_allocator) = crate::state::ZJITState::get_jit_frame_allocator() else {
+        // Without low address space (e.g. on macOS), JITFrames are on the Rust heap, which
+        // zjit_alloc_bytes() counts.
+        return;
+    };
+    let jit_frame_region_bytes = jit_frame_allocator.mapped_bytes();
+    assert!(jit_frame_region_bytes > 0, "no JITFrame region page was mapped");
+    // Leave room under --zjit-mem-size for everything but half of the JITFrame region
+    let code_region_bytes = crate::state::ZJITState::get_code_block().mapped_region_size();
+    set_mem_bytes(code_region_bytes + crate::stats::zjit_alloc_bytes() + jit_frame_region_bytes / 2);
+    assert!(!crate::state::can_start_compile(), "a compile can start over --zjit-mem-size");
+}
+
+#[test]
+fn test_compile_over_mem_size_by_temporary_memory_keeps_compiling() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    ensure_rubyvm();
+    // Leave less room under --zjit-mem-size than compiling big() allocates for its HIR and LIR,
+    // but more than the memory the compile keeps afterwards.
+    set_mem_bytes(crate::stats::total_mem_bytes() + 512 * 1024);
+    assert_snapshot!(inspect(r#"
+        body = (0...400).map { |k| "u#{k} = #{k} + n" }.join("\n")
+        eval "def big(n)\n#{body}\nu399\nend"
+        def small = 1
+        RubyVM::ZJIT.stats # compile RubyVM::ZJIT.stats at the next call, before big and small
+        compiled = RubyVM::ZJIT.stats[:compiled_iseq_count]
+        big(1); big(1); big(1)
+        small; small; small
+        RubyVM::ZJIT.stats[:compiled_iseq_count] - compiled
+    "#), @"2");
+    assert!(unsafe { crate::state::rb_zjit_compiling_p });
+}
+
+#[test]
+fn test_stub_hit_keeps_gc_enabled_only_for_uncompilable_callees() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    assert_snapshot!(inspect(r#"
+        # Compile each kaller with a function stub for its callee, which stays uncompiled
+        bodies = ["n", "n", "::RubyVM::ZJIT.induce_compile_failure!; n"]
+        bodies.each_with_index do |body, i|
+          eval "def callee#{i}(n) = (#{body})\ndef kaller#{i}(run) = run ? callee#{i}(1) : nil"
+          send(:"kaller#{i}", true)
+          3.times { send(:"kaller#{i}", false) }
+        end
+
+        # Compiling a callee at its stub hit disables the GC, and then leaves it as it was
+        kaller0(true)
+        enabled = !GC.disable
+        kaller1(true)
+        disabled = GC.enable
+
+        # A stub hit on a callee that failed to compile keeps the GC enabled, so it doesn't finish
+        # a lazy sweep. Leave garbage on every page so that a sweep step doesn't sweep them all.
+        # This depends on how the GC paces lazy sweeping and on when ZJIT profiles the interpreter.
+        # It only checks a performance property, so feel free to remove it if it goes flaky.
+        keep = []
+        200_000.times { |i| object = Object.new; keep << object if i.even? }
+        def stub_hit_while_sweeping
+          count = GC.count
+          # Freeze the object so that the allocation isn't elided
+          Object.new.freeze while GC.count == count
+          [GC.latest_gc_info(:state), kaller2(true), GC.latest_gc_info(:state)]
+        end
+        # Compile it, since profiling the interpreter also disables the GC
+        3.times { stub_hit_while_sweeping }
+        [enabled, disabled, stub_hit_while_sweeping]
+    "#), @"[true, true, [:sweeping, 1, :sweeping]]");
+}
+
+// This test depends on how the GC paces lazy sweeping, so it may go flaky when that changes.
+// It only checks a performance property, so feel free to remove it then.
+#[test]
+fn test_constant_state_changed_disables_gc_only_to_patch() {
+    set_call_threshold(100);
+    assert_snapshot!(inspect(r#"
+        def lazy_sweep_pending?
+          10.times do
+            100_000.times { "x" * 20 }
+            GC.start(immediate_sweep: false)
+            return true if GC.latest_gc_info(:state) == :sweeping
+          end
+          false
+        end
+
+        Object.const_set(:HookTestPatched, 1)
+        def read_const = HookTestPatched
+        200.times { read_const }
+
+        # Disabling the GC would finish the lazy sweep, which leaves the GC state :none
+        pending = lazy_sweep_pending?
+        Object.const_set(:HookTestConst, 1)
+        nothing_to_patch = [pending, GC.latest_gc_info(:state)]
+
+        # A definition in a class that read_const can't see keeps its code
+        other = Module.new
+        pending = lazy_sweep_pending?
+        other.const_set(:HookTestPatched, 2)
+        all_kept = [pending, GC.latest_gc_info(:state)]
+
+        # Patching the code that reads the constant takes the barrier, which disables the GC
+        pending = lazy_sweep_pending?
+        Object.send(:remove_const, :HookTestPatched)
+        [nothing_to_patch, all_kept, [pending, GC.latest_gc_info(:state)]]
+    "#), @"[[true, :sweeping], [true, :sweeping], [true, :none]]");
+}
+
 #[test]
 fn test_no_ep_escape_side_exit_restores_locals_while_oom() {
-    // A regression test for stub compilation failures on OOM. Functions patched by NoEPEscape
-    // is unsafe to enter (FrameState uses without_locals() and doesn't spill the entry state),
-    // so even under OOM, the re-stub after invalidation must succeed.
-    set_mem_bytes(2 * 1024 * 1024);
+    // A regression test for stub compilation failures on OOM. At the time of writing, functions
+    // patched by NoEPEscape is unsafe to enter (FrameState used without_locals() which doesn't
+    // spill the entry state), so even under OOM, the re-stub after invalidation must succeed.
+    set_exec_mem_bytes(2 * 1024 * 1024);
     set_inline_threshold(0);
     set_call_threshold(2);
     assert_snapshot!(inspect(r#"
@@ -2012,7 +3124,7 @@ fn test_send_no_kwarg_to_positional_hash_fallback() {
         end
         entry
     ");
-    assert_snapshot!(assert_compiles("entry"), @":argument_error");
+    assert_snapshot!(assert_compiles_allowing_exits("entry"), @":argument_error");
 }
 
 #[test]
@@ -2108,6 +3220,31 @@ fn test_send_proc_block_arg_rest_optional_keyword_callee() {
         test
         test
     "), @"24");
+}
+
+#[test]
+fn test_send_proc_block_arg_to_block_param_callee() {
+    // A guarded Proc reaches `&block` callees through SendDirect, or through an inlined
+    // frame. The callee must see the same Proc, and reassigning `block` must not affect
+    // the block.
+    let program = "
+        def foo(opt = 10, *rest, kw: 20, &block) = [block, block.lambda?, yield(opt + rest.sum + kw)]
+        def bar(&block) = (block = nil; [block, block_given?, yield(3)])
+        def test(blk) = [foo(1, 2, &blk), bar(&blk)]
+        blk = lambda { |x| x + 1 }
+        test(blk)
+        (value, reassigned) = test(blk)
+        [value[0].equal?(blk), value[1], value[2], reassigned]
+    ";
+    set_inline_threshold(0);
+    // Snapshot only after both runs: insta's first snapshot can spawn `cargo metadata`,
+    // and its SIGCHLD would interrupt the JIT code under test.
+    let sent_direct = assert_compiles(program);
+    let inlined = with_inlining(|| assert_inlines(program));
+    assert_snapshot!(format!("{sent_direct}\n{inlined}"), @"
+    [true, true, 24, [nil, true, 4]]
+    [true, true, 24, [nil, true, 4]]
+    ");
 }
 
 #[test]
@@ -2450,6 +3587,18 @@ fn test_invokesuper() {
 }
 
 #[test]
+fn test_invokesuper_outside_method() {
+    // `super` in a frame without a method entry raises. Profiling it must not record a NULL method entry.
+    assert_snapshot!(inspect(r#"
+        iseq = RubyVM::InstructionSequence.compile("begin; super; rescue NoMethodError => e; e.message; end")
+        class SuperInClassBody
+          RESULT = 3.times.map { begin; super; rescue NoMethodError => e; e.message; end }
+        end
+        [3.times.map { begin; super; rescue NoMethodError => e; e.message; end }, 3.times.map { iseq.eval }, SuperInClassBody::RESULT].uniq
+    "#), @r#"[["super called outside of method", "super called outside of method", "super called outside of method"]]"#);
+}
+
+#[test]
 fn test_invokesuper_to_iseq() {
     assert_snapshot!(inspect(r#"
         class A
@@ -2471,6 +3620,55 @@ fn test_invokesuper_to_iseq() {
         test  # profile invokesuper
         test  # compile + run compiled code
     "#), @r#"["B", "A"]"#);
+}
+
+#[test]
+fn test_invokesuper_to_attr_writer() {
+    assert_snapshot!(inspect(r#"
+        class A
+          attr_writer :foo
+        end
+
+        class B < A
+          def foo=(val)
+            super
+          end
+        end
+
+        def test(b)
+          [b.foo = 42, b.instance_variable_get(:@foo)]
+        end
+
+        test(B.new)  # profile invokesuper
+        test(B.new)  # compile + run compiled code
+    "#), @"[42, 42]");
+}
+
+#[test]
+fn test_invokesuper_from_refined_method_skips_other_refinements() {
+    assert_snapshot!(inspect(r#"
+        class A
+          def foo = "A"
+        end
+
+        module R1
+          refine(A) { def foo = "R1 " + super }
+        end
+
+        module R2
+          refine(A) { def foo = "R2 " + super }
+        end
+
+        module Client
+          using R1
+          using R2
+          def self.test(a) = a.foo
+        end
+
+        a = A.new
+        Client.test(a) # profile invokesuper
+        Client.test(a) # compile + run compiled code
+    "#), @r#""R2 A""#);
 }
 
 #[test]
@@ -2821,6 +4019,80 @@ fn test_cfunc_asserts_argument_values() {
 }
 
 #[test]
+fn test_ccall_keeps_caller_stack_across_call() {
+    unsafe extern "C" fn two_with_callback(recv: VALUE, a: VALUE, b: VALUE) -> VALUE {
+        unsafe {
+            rb_funcallv(recv, rb_intern(c"callback".as_ptr()), 0, std::ptr::null());
+            rb_ary_new_from_args(2, a, b)
+        }
+    }
+
+    unsafe extern "C" fn variadic_with_callback(argc: std::os::raw::c_int, argv: *const VALUE, recv: VALUE) -> VALUE {
+        unsafe {
+            rb_funcallv(recv, rb_intern(c"callback".as_ptr()), 0, std::ptr::null());
+            let ary = rb_ary_new_capa(argc.into());
+            for i in 0..usize::try_from(argc).unwrap() {
+                rb_ary_push(ary, *argv.add(i));
+            }
+            ary
+        }
+    }
+
+    with_rubyvm(|| {
+        let klass = define_class("ZJITCallbackC", unsafe { rb_cObject });
+        unsafe {
+            rb_define_method(
+                klass,
+                c"two".as_ptr(),
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(VALUE, VALUE, VALUE) -> VALUE,
+                    unsafe extern "C" fn(VALUE) -> VALUE,
+                >(two_with_callback)),
+                2,
+            );
+            rb_define_method(
+                klass,
+                c"var".as_ptr(),
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(std::os::raw::c_int, *const VALUE, VALUE) -> VALUE,
+                    unsafe extern "C" fn(VALUE) -> VALUE,
+                >(variadic_with_callback)),
+                -1,
+            );
+        }
+    });
+
+    assert_snapshot!(assert_compiles_allowing_exits(r#"
+        class ZJITCallbackC
+          attr_writer :raise_error
+
+          def callback
+            GC.start
+            Array.new(100) { |i| "garbage#{i}" }
+            raise "error" if @raise_error
+          end
+        end
+
+        def test(obj, s)
+          [s + "a", [s].first, obj.two(s + "b", 2), obj.var(s + "c", 3, s + "d"), s + "e"]
+        end
+
+        def test_rescue(obj, s)
+          [s + "a", (obj.two(s + "b", 2) rescue s + "r"), (obj.var(s + "c", 3) rescue s + "v"), s + "e"]
+        end
+
+        obj = ZJITCallbackC.new
+        raising = ZJITCallbackC.new
+        raising.raise_error = true
+        test(obj, "s")
+        test(obj, "s")
+        test_rescue(raising, "s")
+        test_rescue(raising, "s")
+        [test(obj, "s"), test_rescue(raising, "s"), test_rescue(obj, "s")]
+    "#), @r#"[["sa", "s", ["sb", 2], ["sc", 3, "sd"], "se"], ["sa", "sr", "sv", "se"], ["sa", ["sb", 2], ["sc", 3], "se"]]"#);
+}
+
+#[test]
 fn test_string_new_preserves_string_arg() {
     assert_snapshot!(inspect(r#"
         def test
@@ -2890,7 +4162,7 @@ fn test_invokesuper_forwards_block_implicitly() {
 
 #[test]
 fn test_invokesuper_forwards_block_implicitly_with_args() {
-    assert_snapshot!(inspect(r#"
+    eval(r#"
         class A
           def foo(x)
             [x, (block_given? ? yield : "no_block")]
@@ -2908,8 +4180,60 @@ fn test_invokesuper_forwards_block_implicitly_with_args() {
         end
 
         test  # profile
-        test  # compile + run compiled code
-    "#), @r#"["B", ["arg_value", "forwarded"]]"#);
+    "#);
+    assert_snapshot!(assert_compiles("test"), @r#"["B", ["arg_value", "forwarded"]]"#);
+}
+
+#[test]
+fn test_invokesuper_recompiles_when_block_appears() {
+    set_call_threshold(2);
+    eval(r#"
+        class A
+          def foo(x) = block_given? ? yield(x) : x
+        end
+
+        class B < A
+          def foo(x) = super(x)
+        end
+
+        B.new.foo(1); B.new.foo(1)
+    "#);
+    let num_profiles = get_option!(num_profiles);
+    for _ in 0..num_profiles + 2 {
+        eval("B.new.foo(1) { _1 + 1 }");
+    }
+    assert_snapshot!(assert_compiles("[B.new.foo(1), B.new.foo(1) { _1 + 1 }]"), @"[1, 2]");
+}
+
+#[test]
+fn test_invokesuper_with_own_block_ignores_frame_block() {
+    set_call_threshold(2);
+    eval(r#"
+        class A
+          def implicit = block_given?
+          def block_arg = block_given?
+          def literal_block = block_given?
+        end
+
+        class B < A
+          def implicit = super
+          def block_arg(&b) = super(&b)
+          def literal_block = super { 1 }
+        end
+    "#);
+    for _ in 0..get_option!(num_profiles) + 2 {
+        eval("b = B.new; b.implicit { 0 }; b.block_arg { 0 }; b.literal_block { 0 }");
+    }
+    let saw_block = |name: &str| {
+        let iseq = get_method_iseq("B.new", name);
+        let payload = get_or_create_iseq_payload(iseq);
+        let size = unsafe { get_iseq_encoded_size(iseq) } as usize;
+        assert!((0..size).any(|idx| payload.profile.get_super_method_entry(idx).is_some()), "{name} was not profiled");
+        (0..size).any(|idx| payload.profile.super_saw_block(idx))
+    };
+    assert!(saw_block("implicit"));
+    assert!(!saw_block("block_arg"));
+    assert!(!saw_block("literal_block"));
 }
 
 #[test]
@@ -3616,6 +4940,24 @@ fn test_opt_plus_overflow() {
 }
 
 #[test]
+fn test_side_exit_count_without_stats() {
+    // side_exit_count is incremented by materialize_exit_trampoline, not by --zjit-stats code.
+    ensure_rubyvm(); // ZJITState and options are not available until the VM is booted
+    assert!(!get_option!(stats));
+    let exits_before = crate::stats::total_exit_count();
+    let side_exit_count_before = crate::state::ZJITState::get_counters().side_exit_count;
+    assert_snapshot!(assert_compiles_allowing_exits("
+        def test(a, b) = a + b
+        test(1, 2) # profile opt_plus
+        test(1, 2) # compile
+        [test(4611686018427387903, 1), test(-4611686018427387904, -1)] # overflow twice
+    "), @"[4611686018427387904, -4611686018427387905]");
+    let side_exit_count = crate::state::ZJITState::get_counters().side_exit_count - side_exit_count_before;
+    assert_eq!(2, crate::stats::total_exit_count() - exits_before);
+    assert_eq!(2, side_exit_count);
+}
+
+#[test]
 fn test_opt_minus_overflow() {
     assert_snapshot!(inspect("
         def test(a, b)
@@ -3700,6 +5042,267 @@ fn test_opt_neq_string_nil() {
         test("x") # profile opt_neq
         [test("x"), test(nil)]
     "#), @"[true, false]");
+}
+
+#[test]
+fn test_opt_neq_polymorphic() {
+    set_call_threshold(5);
+    eval("
+        class AlwaysEqual
+          def ==(other) = true
+        end
+        def test(type) = type != :aria && type != :class
+        test(nil)
+        test(:data)
+        test(nil)
+        test(:aria)
+    ");
+    assert_contains_opcode("test", YARVINSN_opt_neq);
+    // An unprofiled receiver uses the original Send without leaving compiled code.
+    assert_snapshot!(assert_compiles("[test(nil), test(:data), test(:aria), test(:class), test(AlwaysEqual.new)]"), @"[true, true, false, false, false]");
+}
+
+#[test]
+fn test_opt_neq_polymorphic_redefined_neq() {
+    set_call_threshold(5);
+    eval("
+        class CustomNeq
+          def !=(other) = :custom
+        end
+        def test(a, b) = a != b
+        test(nil, 1)
+        test(CustomNeq.new, 1)
+        test(nil, 1)
+        test(CustomNeq.new, 1)
+    ");
+    assert_snapshot!(assert_compiles_allowing_exits("
+        result = [test(nil, 1), test(CustomNeq.new, 1)]
+        class NilClass
+          def !=(other) = :redefined
+        end
+        result << test(nil, 1) << test(CustomNeq.new, 1)
+    "), @"[true, :custom, :redefined, :custom]");
+}
+
+#[test]
+fn test_opt_neq_polymorphic_redefined_eq() {
+    set_call_threshold(5);
+    eval("
+        class IdentityEq; end
+        class CustomEq
+          def ==(other) = other == 1
+        end
+        def test(a, b) = a != b
+        $obj = IdentityEq.new
+        test($obj, 1)
+        test(CustomEq.new, 1)
+        test($obj, 1)
+        test(CustomEq.new, 1)
+    ");
+    assert_snapshot!(assert_compiles_allowing_exits("
+        result = [test($obj, $obj), test(CustomEq.new, 1), test(CustomEq.new, 2)]
+        class IdentityEq
+          def ==(other) = false
+        end
+        result << test($obj, $obj)
+    "), @"[false, false, true, true]");
+}
+
+#[test]
+fn test_opt_neq_polymorphic_refined() {
+    set_call_threshold(5);
+    // BasicObject#!= calls #== without the caller's refinements.
+    assert_snapshot!(inspect("
+        module NeqRefine
+          refine(NilClass) { def !=(other) = :refined }
+          refine(Symbol) { def ==(other) = true }
+        end
+        def plain(a, b) = a != b
+        using NeqRefine
+        def refined(a, b) = a != b
+        calls = -> { [refined(nil, 1), refined(:a, 1), plain(nil, 1), plain(:a, 1)] }
+        4.times { calls.() }
+        calls.()
+    "), @"[:refined, true, true, true]");
+}
+
+#[test]
+fn test_opt_neq_polymorphic_method_missing() {
+    set_call_threshold(5);
+    eval("
+        class MissingNeq
+          undef_method :!=
+          def method_missing(name, *args) = [name, args]
+        end
+        class MissingEq
+          undef_method :==
+          def method_missing(name, *args) = [name, args]
+        end
+        def test(a, b) = a != b
+        test(MissingNeq.new, 1)
+        test(MissingEq.new, 1)
+        test(MissingNeq.new, 1)
+        test(MissingEq.new, 1)
+    ");
+    assert_snapshot!(assert_compiles("[test(MissingNeq.new, 1), test(MissingEq.new, 1)]"), @"[[:!=, [1]], false]");
+}
+
+#[test]
+fn test_opt_neq_polymorphic_truthiness() {
+    set_call_threshold(5);
+    eval("
+        class EqResult
+          def initialize(result) = @result = result
+          def ==(other) = @result
+        end
+        class EqOther < EqResult; end
+        def test(a, b) = a != b
+        test(EqResult.new(nil), 1)
+        test(EqOther.new(0), 1)
+        test(EqResult.new(false), 1)
+        test(EqOther.new(true), 1)
+    ");
+    assert_snapshot!(assert_compiles("
+        [nil, false, true, 0, :sym, Object.new].flat_map { [test(EqResult.new(it), 1), test(EqOther.new(it), 1)] }
+    "), @"[true, true, true, true, false, false, false, false, false, false, false, false]");
+}
+
+#[test]
+fn test_opt_neq_polymorphic_basic_object() {
+    set_call_threshold(5);
+    eval("
+        class Bare < BasicObject; end
+        class BareEq < BasicObject
+          def ==(other) = :equal
+        end
+        def test(a, b) = a != b
+        $bare = Bare.new
+        test($bare, 1)
+        test(BareEq.new, 1)
+        test($bare, 1)
+        test(BareEq.new, 1)
+    ");
+    assert_snapshot!(assert_compiles("[test($bare, $bare), test($bare, 1), test(BareEq.new, 1), test(BasicObject.new, 1)]"), @"[false, true, false, true]");
+}
+
+#[test]
+fn test_array_eq_nil_respond_to_missing_defined() {
+    eval("
+        $calls = 0
+        def test(ary) = ary == nil
+        test([])
+    ");
+    assert_contains_opcode("test", YARVINSN_opt_eq);
+    // Array#== asks nil whether it responds to to_ary, which calls respond_to_missing?
+    assert_snapshot!(assert_compiles("
+        result = [test([])]
+        class NilClass
+          def respond_to_missing?(name, include_private) = name == :to_ary ? ($calls += 1; false) : super
+        end
+        result << test([]) << $calls
+    "), @"[false, false, 1]");
+}
+
+#[test]
+fn test_string_eq_nil_respond_to_missing_defined() {
+    eval(r#"
+        $calls = 0
+        def test(str) = str == nil
+        test("x")
+    "#);
+    assert_contains_opcode("test", YARVINSN_opt_eq);
+    // String#== asks nil whether it responds to to_str, which calls respond_to_missing?
+    assert_snapshot!(assert_compiles(r#"
+        result = [test("x")]
+        class NilClass
+          def respond_to_missing?(name, include_private) = name == :to_str ? ($calls += 1; false) : super
+        end
+        result << test("x") << $calls
+    "#), @"[false, false, 1]");
+}
+
+#[test]
+fn test_opt_neq_truthy_result_with_overridden_not() {
+    eval(r#"
+        class TruthyResult
+          def ! = :overridden
+        end
+        class CustomEq
+          def ==(other) = TruthyResult.new
+        end
+        def test(obj) = obj != nil
+        obj = CustomEq.new
+        test(obj)
+        test(obj)
+    "#);
+    assert_snapshot!(assert_compiles("test(CustomEq.new)"), @"false");
+}
+
+#[test]
+fn test_opt_neq_truthiness() {
+    with_inlining(|| {
+        eval(r#"
+            class CustomEq
+              def initialize(result) = @result = result
+              def ==(other) = @result
+            end
+            def test(obj) = obj != nil
+            test(CustomEq.new(nil))
+            test(CustomEq.new(false))
+            test(CustomEq.new(true))
+            test(CustomEq.new(0))
+            test(CustomEq.new(Object.new))
+        "#);
+        assert_snapshot!(assert_compiles(r#"
+            [test(CustomEq.new(nil)), test(CustomEq.new(false)),
+             test(CustomEq.new(true)), test(CustomEq.new(0)),
+             test(CustomEq.new(Object.new))]
+        "#), @"[true, true, false, false, false]");
+    });
+}
+
+#[test]
+fn test_opt_neq_unused_result_preserves_eq_side_effect() {
+    with_inlining(|| {
+        eval(r#"
+            class CustomEq
+              attr_reader :calls
+              def initialize = @calls = 0
+              def ==(other)
+                @calls += 1
+                nil
+              end
+            end
+            def test(obj)
+              obj != nil
+              5
+            end
+            $obj = CustomEq.new
+            test($obj)
+            test($obj)
+        "#);
+        assert_snapshot!(assert_compiles("[test($obj), $obj.calls]"), @"[5, 3]");
+    });
+}
+
+#[test]
+fn test_opt_neq_inlined_eq_side_exit_preserves_negation() {
+    with_inlining(|| {
+        eval(r#"
+            class CustomEq
+              def initialize = @value = true
+              def ==(other) = @value
+            end
+            def test(obj) = obj != nil
+            $obj = CustomEq.new
+            test($obj)
+            test($obj)
+        "#);
+        assert_snapshot!(assert_compiles_allowing_exits(r#"
+            $obj.instance_variable_set(:@extra, 1)
+            test($obj)
+        "#), @"false");
+    });
 }
 
 #[test]
@@ -4693,6 +6296,71 @@ fn test_string_copy_chilled_gc_stress() {
     "#), @r#"[String, "hello world!", false, "UTF-8", 12, "hello world"]"#);
 }
 
+// Runs both `StringCoderange` paths: the first five strings are built at runtime so their code range
+// is UNKNOWN. `valid_encoding?` will force a code range scan since UNKNOWN is never returned in Ruby.
+// The String literals will have a precomputed code range so we can use the flag bits directly.
+#[test]
+fn test_string_valid_encoding_unknown_coderange() {
+    eval(r#"
+        def test(s) = s.valid_encoding?
+        test("iron")
+    "#);
+    assert_snapshot!(assert_compiles(r#"
+        [
+          test(["ascii"].pack("a*").force_encoding(Encoding::UTF_8).freeze),
+          test(String.new("", encoding: Encoding::UTF_8).freeze),
+          test("\xC3\xA9".b.force_encoding(Encoding::UTF_8).freeze),
+          test("\xFF".b.force_encoding(Encoding::UTF_8).freeze),
+          test("\xE2\x82".b.force_encoding(Encoding::UTF_8).freeze),
+          test("ascii".b.force_encoding(Encoding::UTF_8).freeze),
+          test("\xFF".b.freeze)
+        ]
+    "#), @"[true, true, true, false, false, true, true]");
+}
+
+// Same inputs and rationale as `test_string_valid_encoding_unknown_coderange`. Here, we're
+// testing the `ascii_only?` path handles the code range (scanned or already cached) properly.
+#[test]
+fn test_string_ascii_only_unknown_coderange() {
+    eval(r#"
+        def test(s) = s.ascii_only?
+        test("iron")
+    "#);
+    assert_snapshot!(assert_compiles(r#"
+        [
+          test(["ascii"].pack("a*").force_encoding(Encoding::UTF_8).freeze),
+          test(String.new("", encoding: Encoding::UTF_8).freeze),
+          test("\xC3\xA9".b.force_encoding(Encoding::UTF_8).freeze),
+          test("\xFF".b.force_encoding(Encoding::UTF_8).freeze),
+          test("\xE2\x82".b.force_encoding(Encoding::UTF_8).freeze),
+          test("ascii".b.force_encoding(Encoding::UTF_8).freeze),
+          test("\xFF".b.freeze)
+        ]
+    "#), @"[true, true, false, false, false, true, false]");
+}
+
+// `ascii_only?` and `valid_encoding?` will force a code range scan if necessary and the code range
+// will be stored in the object header. This test intermingles operations that would invalidate the
+// code range so we ensure we aren't reporting stale values on subsequent calls.
+#[test]
+fn test_string_coderange_after_mutation() {
+    eval(r#"
+        def test(s)
+          original = [s.valid_encoding?, s.ascii_only?]
+          s.setbyte(0, 0xFF)
+          broken = [s.valid_encoding?, s.ascii_only?]
+          s.force_encoding(Encoding::BINARY)
+          binary = [s.valid_encoding?, s.ascii_only?]
+          s.force_encoding(Encoding::UTF_8)
+          utf8 = [s.valid_encoding?, s.ascii_only?]
+          [original, broken, binary, utf8]
+        end
+        test(+"abc")
+    "#);
+    assert_snapshot!(assert_compiles(r#"test(+"abc")"#),
+        @"[[true, true], [false, false], [true, false], [false, false]]");
+}
+
 #[test]
 fn test_string_append_same_encoding() {
     eval(r#"
@@ -4772,6 +6440,95 @@ fn test_string_append_broken_coderange() {
         test(s, "\xFF".dup.force_encoding(Encoding::UTF_8))
         [s.bytesize, s.valid_encoding?]
     "#), @"[4, false]");
+}
+
+/// The code range cached on the String that `program` evaluates to. Unlike `valid_encoding?`
+/// and `ascii_only?`, this doesn't scan the string when nothing is cached.
+fn cached_coderange(program: &str) -> ruby_coderange_type {
+    let flags = eval(program).builtin_flags();
+    (flags & RUBY_ENC_CODERANGE_MASK.to_usize()).try_into().unwrap()
+}
+
+// [Bug #22551] Appending leaves the receiver with the same cached code range as the interpreter
+// does. Clearing it would be correct too, since the code range is only a cache, but then the next
+// String#length or String#[] on the receiver has to scan all of it again.
+#[test]
+fn test_string_append_keeps_coderange() {
+    eval(r#"
+        def test(s, x) = s << x
+        test(+"abc", "def")
+
+        def scanned(s) = s.dup.tap(&:valid_encoding?)
+        def unscanned(s) = [s].pack("a*").force_encoding(Encoding::UTF_8)
+        $ascii = scanned("abc")
+        $valid = scanned("é")
+        $broken = scanned("\xE3".dup.force_encoding(Encoding::UTF_8))
+        $unscanned = unscanned("é")
+        $unscanned_broken = unscanned("\xE3")
+    "#);
+    assert_contains_opcode("test", YARVINSN_opt_ltlt);
+    assert_eq!(RUBY_ENC_CODERANGE_UNKNOWN, cached_coderange("$unscanned"));
+    assert_eq!(RUBY_ENC_CODERANGE_UNKNOWN, cached_coderange("$unscanned_broken"));
+    // Nothing here may ask about the results, since that would scan them. The unscanned receivers
+    // go first: appending $unscanned scans it, and String#dup copies the cached code range.
+    assert_snapshot!(assert_compiles(r#"
+        $unscanned_valid = test($unscanned.dup, $valid)
+        $unscanned_broken_valid = test($unscanned_broken.dup, $valid)
+        $ascii_ascii = test($ascii.dup, $ascii)
+        $ascii_valid = test($ascii.dup, $valid)
+        $valid_ascii = test($valid.dup, $ascii)
+        $valid_valid = test($valid.dup, $valid)
+        $valid_unscanned = test($valid.dup, $unscanned)
+        $valid_broken = test($valid.dup, $broken)
+        :done
+    "#), @":done");
+    // A receiver that hasn't been scanned stays that way. Its bytes might be broken, so it can't
+    // take on the code range of what gets appended.
+    assert_eq!(RUBY_ENC_CODERANGE_UNKNOWN, cached_coderange("$unscanned_valid"));
+    assert_eq!(RUBY_ENC_CODERANGE_UNKNOWN, cached_coderange("$unscanned_broken_valid"));
+    assert_eq!(RUBY_ENC_CODERANGE_7BIT, cached_coderange("$ascii_ascii"));
+    assert_eq!(RUBY_ENC_CODERANGE_VALID, cached_coderange("$ascii_valid"));
+    assert_eq!(RUBY_ENC_CODERANGE_VALID, cached_coderange("$valid_ascii"));
+    assert_eq!(RUBY_ENC_CODERANGE_VALID, cached_coderange("$valid_valid"));
+    // Not a saved scan: rb_str_buf_append() scans an argument that hasn't been scanned yet, so the
+    // work only moves from the next read of the receiver to the append.
+    assert_eq!(RUBY_ENC_CODERANGE_VALID, cached_coderange("$valid_unscanned"));
+    assert_eq!(RUBY_ENC_CODERANGE_BROKEN, cached_coderange("$valid_broken"));
+    assert_snapshot!(inspect("$unscanned_broken_valid.valid_encoding?"), @"false");
+}
+
+#[test]
+fn test_string_append_broken_strings_into_valid() {
+    eval(r#"
+        def test(s, x) = s << x
+        test(+"abc", "def")
+    "#);
+    assert_contains_opcode("test", YARVINSN_opt_ltlt);
+    // Two halves of one character. The result must not be left marked broken.
+    assert_snapshot!(assert_compiles(r#"
+        head = "\xE3".dup.force_encoding(Encoding::UTF_8)
+        tail = "\x81\x82".dup.force_encoding(Encoding::UTF_8)
+        halves = [head.valid_encoding?, tail.valid_encoding?]
+        test(head, tail)
+        [halves, head, head.valid_encoding?]
+    "#), @r#"[[false, false], "あ", true]"#);
+}
+
+#[test]
+fn test_string_append_empty_string_to_frozen() {
+    eval(r#"
+        def test(s, x) = s << x
+        test(+"abc", "def")
+    "#);
+    assert_contains_opcode("test", YARVINSN_opt_ltlt);
+    assert_snapshot!(assert_compiles(r#"
+        begin
+          test("abc".freeze, "")
+          :no_error
+        rescue FrozenError
+          :frozen_error
+        end
+    "#), @":frozen_error");
 }
 
 #[test]
@@ -5321,6 +7078,87 @@ fn test_array_fixnum_aset_out_of_bounds() {
 }
 
 #[test]
+fn test_array_fixnum_aset_push_at_length() {
+    eval("
+        def test
+          a = []
+          a[0] = 1
+          a[1] = 2
+          i = 2
+          while i < 20
+            a[i] = i
+            i += 1
+          end
+          a
+        end
+        test
+    ");
+    assert_contains_opcode("test", YARVINSN_opt_aset);
+    assert_snapshot!(assert_compiles("test"), @"[1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]");
+}
+
+#[test]
+fn test_array_fixnum_aset_out_of_bounds_compiled() {
+    eval("
+        def test(arr, idx)
+          arr[idx] = 7
+        end
+        test([1,2,3], 0)
+    ");
+    assert_snapshot!(assert_compiles("[test(a = [1,2,3], 5), a, test(b = [1,2,3], -1), b, test(c = [1,2,3], 3), c]"), @"[7, [1, 2, 3, nil, nil, 7], 7, [1, 2, 7], 7, [1, 2, 3, 7]]");
+}
+
+#[test]
+fn test_array_fixnum_aset_negative_index_out_of_range() {
+    eval("
+        def test(arr, idx)
+          arr[idx] = 7
+        end
+        test([1,2,3], 0)
+    ");
+    assert_snapshot!(assert_compiles("
+        begin
+          test([1,2,3], -4)
+        rescue IndexError => e
+          e.message
+        end
+    "), @r#""index -4 too small for array; minimum: -3""#);
+}
+
+#[test]
+fn test_array_fixnum_aset_push_frozen() {
+    assert_snapshot!(inspect("
+        def test(arr, idx, val)
+          arr[idx] = val
+        end
+        arr = [1,2,3]
+        test(arr, 3, 9)
+        test(arr, 4, 9)
+        arr.freeze
+        begin
+          test(arr, 5, 9)
+        rescue => e
+          [e.class, arr]
+        end
+    "), @"[FrozenError, [1, 2, 3, 9, 9]]");
+}
+
+#[test]
+fn test_array_fixnum_aset_push_shared() {
+    assert_snapshot!(inspect("
+        def test(arr, idx, val)
+          arr[idx] = val
+        end
+        arr = (0..50).to_a
+        test(arr, 51, -1)
+        test(arr, 52, -2)
+        shared = arr[10, 20]
+        test(shared, 20, 999)
+        [arr.size, arr[30], shared.size, shared[20]]
+    "), @"[53, 30, 21, 999]");
+}
+
+#[test]
 fn test_array_fixnum_aset_negative_index() {
     assert_snapshot!(inspect("
         def test(arr)
@@ -5367,6 +7205,65 @@ fn test_array_fixnum_aset_frozen() {
     "), @"FrozenError");
 }
 
+// A call that resolves to rb_ary_aset without going through opt_aset checks
+// for a frozen receiver before it checks the index.
+#[test]
+fn test_array_aset_alias_frozen_out_of_bounds() {
+    assert_snapshot!(inspect("
+        class Array; alias set []=; end
+        def test(arr, idx, val)
+          arr.set(idx, val)
+        end
+        test([1,2,3], 1, 9)
+        test([1,2,3], 1, 9)
+        begin
+          test([1,2,3].freeze, -10, 9)
+        rescue => e
+          e.class
+        end
+    "), @"FrozenError");
+}
+
+#[test]
+fn test_array_fixnum_aset_in_place_write_barrier() {
+    eval("
+        def test(arr, idx, val)
+          arr[idx] = val
+        end
+        test([1,2,3], 1, 'x')
+    ");
+    assert_snapshot!(assert_compiles("
+        arr = [1,2,3]
+        4.times { GC.start }
+        test(arr, 1, 'x' * 2)
+        GC.verify_internal_consistency
+        arr
+    "), @r#"[1, "xx", 3]"#);
+}
+
+#[test]
+fn test_array_fixnum_aset_in_place_frozen_and_shared() {
+    eval("
+        def test(arr, idx, val)
+          arr[idx] = val
+        end
+        test([1,2,3], 1, 9)
+    ");
+    // A frozen receiver side-exits at the guard_not_frozen before ArrayStore
+    assert_snapshot!(assert_compiles_allowing_exits("
+        arr = (0..50).to_a
+        shared = arr[10, 20]
+        test(shared, 0, 999)
+        frozen = [1,2,3].freeze
+        error = begin
+          test(frozen, 1, 9)
+        rescue => e
+          e.class
+        end
+        [arr[10], shared[0], error, frozen]
+    "), @"[10, 999, FrozenError, [1, 2, 3]]");
+}
+
 #[test]
 fn test_array_fixnum_aset_array_subclass() {
     eval("
@@ -5400,6 +7297,24 @@ fn test_array_aset_non_fixnum_index() {
 fn test_empty_array_pop() {
     assert_snapshot!(inspect("
         def test(arr) = arr.pop
+        test([])
+        test([])
+    "), @"nil");
+}
+
+#[test]
+fn test_array_last() {
+    assert_snapshot!(inspect("
+        def test(arr) = arr.last
+        test([32, 33, 42])
+        test([32, 33, 42])
+    "), @"42");
+}
+
+#[test]
+fn test_array_last_empty() {
+    assert_snapshot!(inspect("
+        def test(arr) = arr.last
         test([])
         test([])
     "), @"nil");
@@ -6023,6 +7938,34 @@ fn test_attr_reader() {
 }
 
 #[test]
+fn test_attr_reader_with_multiple_shapes() {
+    // The call isn't specialized for a shape, so it reads @foo with its own inline cache
+    eval("
+        class C
+          attr_reader :foo
+          def foo_then_bar = (@foo = 1; @bar = 2; self)
+          def bar_then_foo = (@bar = 3; @foo = 4; self)
+          def only_bar = (@bar = 5; self)
+        end
+        class S < String
+          attr_reader :foo
+          def initialize = (super; @foo = 6)
+        end
+        O1 = C.new.foo_then_bar
+        O2 = C.new.bar_then_foo
+        def test(o) = o.foo
+        test(O1)
+        test(O2)
+    ");
+    assert_contains_opcode("test", YARVINSN_opt_send_without_block);
+    assert_snapshot!(assert_compiles_allowing_exits("
+        many = C.new.foo_then_bar
+        20.times { |i| many.instance_variable_set(:\"@v#{i}\", i) }
+        [test(O1), test(O2), test(O1), test(C.new.only_bar), test(C.new), test(many), test(S.new), test(O2)]
+    "), @"[1, 4, 1, nil, nil, 1, 6, 4]");
+}
+
+#[test]
 fn test_attr_accessor_getivar() {
     eval("
         class C
@@ -6155,6 +8098,73 @@ fn test_getivar_frozen_constant_with_other_shape() {
 }
 
 #[test]
+fn test_getivar_frozen_constant_gains_object_id() {
+    // Regression test: the shape of a frozen constant was folded into the compiled code,
+    // but hashing it adds an object_id, which moves its fields out of a full embedded
+    // slot. The compiled embedded read of @a then returned the fields IMemo.
+    set_call_threshold(2);
+    eval(r#"
+      class C
+        attr_reader :a
+        def initialize
+          @a = :a
+          @b = :b
+          @c = +"unshareable"
+        end
+      end
+      10.times { C.new }
+      OBJ = C.new.freeze
+      def test = OBJ.a
+      test; test
+      $h = { OBJ => 1 }
+    "#);
+    assert_snapshot!(assert_compiles_allowing_exits("[test.class, test]"), @"[Symbol, :a]");
+}
+
+#[test]
+fn test_getivar_frozen_constant_reembedded_by_compaction() {
+    // Regression test: the shape of a frozen constant with out-of-line fields was folded
+    // into the compiled code, but GC compaction re-embeds it, so the compiled load of its
+    // fields object read @a instead and dereferenced it.
+    set_call_threshold(2);
+    eval(r#"
+      class C
+        attr_reader :a
+        def initialize
+          @a = :a
+          20.times { |i| instance_variable_set(:"@x#{i}", i) }
+          freeze
+        end
+      end
+      OBJ = C.new
+      OBJ.object_id
+      def test = OBJ.a
+      test; test
+      GC.verify_compaction_references(expand_heap: true, toward: :empty) if GC.respond_to?(:compact)
+    "#);
+    assert_snapshot!(assert_compiles_allowing_exits("[test.class, test]"), @"[Symbol, :a]");
+}
+
+#[test]
+fn test_getivar_frozen_generic_fields_constant_gains_object_id() {
+    // Objects with generic fields keep their fields in a separate fields object, which
+    // adding an object_id may replace without changing the ivar indices.
+    set_call_threshold(2);
+    eval(r#"
+      class C < String
+        attr_reader :a
+      end
+      def make = C.new("str").tap { it.instance_variable_set(:@a, :a); it.instance_variable_set(:@b, []); it.freeze }
+      make.object_id
+      OBJ = make
+      def test = OBJ.a
+      test; test
+      OBJ.object_id
+    "#);
+    assert_snapshot!(assert_compiles_allowing_exits("[test.class, test]"), @"[Symbol, :a]");
+}
+
+#[test]
 fn test_attr_accessor_setivar() {
     eval("
         class C
@@ -6191,6 +8201,72 @@ fn test_attr_writer() {
     ");
     assert_contains_opcode("test", YARVINSN_opt_send_without_block);
     assert_snapshot!(assert_compiles("c = C.new; [test(c), test(c)]"), @"[5, 5]");
+}
+
+#[test]
+fn test_attr_writer_shape_guard_recompiles() {
+    set_inline_threshold(0);
+    set_call_threshold(4);
+    rb_zjit_prepare_options();
+    eval("
+        class C
+          attr_accessor :foo
+          def initialize(extra = false)
+            @bar = 0 if extra
+            @foo = 1
+          end
+        end
+
+        class Holder
+          def initialize
+            @h1 = 1
+            @h2 = 2
+          end
+
+          def write(other, v)
+            other.foo = v
+          end
+        end
+
+        holder = Holder.new
+        c1 = C.new
+        c2 = C.new(true)
+        i = 0
+        while i < 4
+          holder.write(c1, 10)
+          i += 1
+        end
+        i = 0
+        while i < 50
+          holder.write(c2, 20)
+          i += 1
+        end
+    ");
+    let iseq = get_method_iseq("Holder.new", "write");
+    assert!(get_or_create_iseq_payload(iseq).versions.len() >= 2);
+    let exits = unsafe { *crate::stats::counter_ptr(crate::stats::Counter::exit_guard_shape_failure) };
+    assert!(exits < 20, "expected recompile to stop shape exits, got {exits}");
+    assert_eq!(eval("c = C.new(true); Holder.new.write(c, 99); c.foo"), VALUE::fixnum_from_usize(99));
+}
+
+#[test]
+fn test_attr_writer_with_keyword_argument() {
+    eval("
+        class C
+          attr_writer :foo
+          alias set_foo foo=
+          def initialize
+            @foo = 4
+          end
+          def get_foo = @foo
+        end
+        def test(c)
+          c.set_foo(k: 5)
+          c.get_foo
+        end
+        test(C.new)
+    ");
+    assert_snapshot!(assert_compiles("c = C.new; [test(c), test(c)]"), @"[{k: 5}, {k: 5}]");
 }
 
 #[test]
@@ -6231,7 +8307,32 @@ fn test_expandarray_splat() {
         test [3, 4]
     ");
     assert_contains_opcode("test", YARVINSN_expandarray);
-    assert_snapshot!(assert_compiles_allowing_exits("test [3, 4]"), @"[3, [4]]");
+    assert_snapshot!(assert_compiles("test [3, 4]"), @"[3, [4]]");
+}
+
+#[test]
+fn test_expandarray_splat_short() {
+    eval("
+        def test(o)
+          a, b, *rest = o
+          [a, b, rest]
+        end
+        test [1, 2, 3]
+    ");
+    assert_snapshot!(assert_compiles("test([1])"), @"[1, nil, []]");
+}
+
+#[test]
+fn test_expandarray_splat_only() {
+    eval("
+        def test(o)
+          *rest = o
+          rest
+        end
+        test [1, 2]
+    ");
+    assert_contains_opcode("test", YARVINSN_expandarray);
+    assert_snapshot!(assert_compiles("test([1, 2])"), @"[1, 2]");
 }
 
 #[test]
@@ -6245,6 +8346,110 @@ fn test_expandarray_splat_post() {
     ");
     assert_contains_opcode("test", YARVINSN_expandarray);
     assert_snapshot!(assert_compiles_allowing_exits("test [3, 4, 5]"), @"[3, [4], 5]");
+}
+
+#[test]
+fn test_expandarray_nil() {
+    eval("
+        def test
+          a, b = nil
+          [a, b]
+        end
+        test
+    ");
+    assert_contains_opcode("test", YARVINSN_expandarray);
+    assert_snapshot!(assert_compiles("test"), @"[nil, nil]");
+}
+
+#[test]
+fn test_expandarray_nil_splat() {
+    eval("
+        def test
+          a, *b = nil
+          [a, b]
+        end
+        test
+    ");
+    assert_contains_opcode("test", YARVINSN_expandarray);
+    assert_snapshot!(assert_compiles("test"), @"[nil, []]");
+}
+
+#[test]
+fn test_expandarray_nil_splat_only() {
+    eval("
+        def test
+          *rest = nil
+          rest
+        end
+        test
+    ");
+    assert_contains_opcode("test", YARVINSN_expandarray);
+    assert_snapshot!(assert_compiles("test"), @"[nil]");
+}
+
+#[test]
+fn test_expandarray_nil_to_ary_defined() {
+    eval("
+        def test
+          a, b = nil
+          [a, b]
+        end
+        test
+    ");
+    assert_contains_opcode("test", YARVINSN_expandarray);
+    assert_snapshot!(assert_compiles("
+        result = [test]
+        class NilClass
+          def to_ary = [1, 2]
+        end
+        result << test
+    "), @"[[nil, nil], [1, 2]]");
+}
+
+#[test]
+fn test_expandarray_nil_method_missing_defined() {
+    eval("
+        def test
+          a, b = nil
+          [a, b]
+        end
+        test
+    ");
+    assert_contains_opcode("test", YARVINSN_expandarray);
+    assert_snapshot!(assert_compiles("
+        result = [test]
+        class NilClass
+          def method_missing(name, *) = name == :to_ary ? [3, 4] : super
+        end
+        result << test
+    "), @"[[nil, nil], [3, 4]]");
+}
+
+#[test]
+fn test_expandarray_profiled_nil_param() {
+    eval("
+        def test(x)
+          a, b = x
+          [a, b]
+        end
+        test(nil)
+    ");
+    assert_contains_opcode("test", YARVINSN_expandarray);
+    assert_snapshot!(assert_compiles("test(nil)"), @"[nil, nil]");
+}
+
+#[test]
+fn test_expandarray_profiled_nil_then_array() {
+    eval("
+        def test(x)
+          a, b = x
+          [a, b]
+        end
+        test(nil)
+    ");
+    assert_contains_opcode("test", YARVINSN_expandarray);
+    // The NilClass guard fails for an Array and falls back to the interpreter.
+    assert_snapshot!(assert_compiles_allowing_exits("[test(nil), test([1, 2]), test(nil)]"), @"[[nil, nil], [1, 2], [nil, nil]]");
 }
 
 #[test]
@@ -6292,6 +8497,375 @@ fn test_constant_path_invalidation() {
         result << test
         result
     "#), @r#"["Foo::C", "Foo::C", "Bar::C"]"#);
+}
+
+fn is_last_version_invalidated(iseq: IseqPtr) -> bool {
+    let payload = get_or_create_iseq_payload(iseq);
+    unsafe { payload.versions.last().unwrap().as_ref() }.is_invalidated()
+}
+
+#[test]
+fn test_constant_definition_outside_lexical_scope_keeps_code() {
+    eval("
+        module KeepA
+          class Base; end
+          def self.test = Base
+        end
+        KeepA.test
+        KeepA.test
+        module KeepB
+          class Base; end
+        end
+    ");
+    assert!(!is_last_version_invalidated(get_method_iseq("KeepA", "test")));
+    assert_snapshot!(assert_compiles("KeepA.test"), @"KeepA::Base");
+}
+
+#[test]
+fn test_constant_definition_outside_lexical_scope_keeps_code_after_compaction() {
+    // The cref may move. Both the patch points of the compiled code and the cref recorded for the
+    // ISEQ, which the next compile reads, must see the moved one.
+    eval("
+        module KeepCompactA
+          class Base; end
+          def self.test = Base
+        end
+        KeepCompactA.test
+        KeepCompactA.test
+        GC.verify_compaction_references(expand_heap: true, toward: :empty) if GC.respond_to?(:compact)
+        module KeepCompactB
+          class Base; end
+        end
+    ");
+    let iseq = get_method_iseq("KeepCompactA", "test");
+    assert!(!is_last_version_invalidated(iseq));
+    eval("
+        module KeepCompactA
+          remove_const(:Base)
+          class Base; end
+        end
+        KeepCompactA.test
+        KeepCompactA.test
+        module KeepCompactC
+          class Base; end
+        end
+    ");
+    assert_eq!(2, get_or_create_iseq_payload(iseq).versions.len());
+    assert!(!is_last_version_invalidated(iseq));
+    assert_snapshot!(assert_compiles("KeepCompactA.test"), @"KeepCompactA::Base");
+}
+
+#[test]
+fn test_constant_in_inlined_method_keeps_its_lexical_scope() {
+    // The caller and the inlined callee fold the same path `Base` in different lexical scopes, so
+    // their patch points must not be merged into the caller's.
+    eval("
+        class Base; end
+        module ScopeCallee
+          def self.callee = Base
+        end
+        module ScopeCaller
+          def self.test = [Base, ScopeCallee.callee]
+        end
+        ScopeCallee.callee
+        ScopeCallee.callee
+        ScopeCaller.test
+        ScopeCaller.test
+        module ScopeCallee
+          class Base; end
+        end
+    ");
+    assert_snapshot!(assert_compiles_allowing_exits("ScopeCaller.test.inspect"), @r#""[Base, ScopeCallee::Base]""#);
+}
+
+#[test]
+fn test_constant_in_inlined_method_not_compiled_yet_keeps_code() {
+    // `test` is compiled before `callee` is compiled on its own, so the lexical scope of the
+    // inlined `callee` comes from its method entry.
+    eval("
+        module InlineKeepA
+          class Base; end
+          def self.callee = Base
+        end
+        def inline_keep_test = InlineKeepA.callee
+        inline_keep_test
+        inline_keep_test
+    ");
+    let iseq = get_method_iseq("self", "inline_keep_test");
+    assert!(get_or_create_iseq_payload(get_method_iseq("InlineKeepA", "callee")).versions.is_empty());
+    assert_eq!(1, get_or_create_iseq_payload(iseq).versions.len());
+    eval("
+        module InlineKeepB
+          class Base; end
+        end
+    ");
+    assert!(!is_last_version_invalidated(iseq));
+    assert_snapshot!(assert_compiles("inline_keep_test"), @"InlineKeepA::Base");
+}
+
+#[test]
+fn test_constant_definition_in_lexical_scope_invalidates_code() {
+    eval("
+        X = :outer
+        module ShadowA
+          def self.test = X
+        end
+        ShadowA.test
+        ShadowA.test
+        module ShadowA
+          X = :inner
+        end
+    ");
+    assert!(is_last_version_invalidated(get_method_iseq("ShadowA", "test")));
+    assert_snapshot!(assert_compiles("ShadowA.test"), @":inner");
+}
+
+#[test]
+fn test_constant_definition_in_ancestor_invalidates_code() {
+    eval("
+        module ShadowMixin; end
+        class ShadowB
+          include ShadowMixin
+          def test = Y
+        end
+        Y = :outer
+        ShadowB.new.test
+        ShadowB.new.test
+        module ShadowMixin
+          Y = :mixin
+        end
+    ");
+    assert!(is_last_version_invalidated(get_instance_method_iseq("ShadowB", "test")));
+    assert_snapshot!(assert_compiles("ShadowB.new.test"), @":mixin");
+}
+
+#[test]
+fn test_constant_in_method_of_class_body_that_runs_again() {
+    // `module RebindM` makes a new module after remove_const, and both share the ISEQ of `value`
+    assert_snapshot!(inspect("
+        [:old, :new].map do |value|
+          module RebindM
+            def self.value = C
+          end
+          RebindM::C = value
+          RebindM.value
+          result = RebindM.value
+          Object.send(:remove_const, :RebindM)
+          result
+        end
+    "), @"[:old, :new]");
+}
+
+#[test]
+fn test_constant_kept_before_class_body_runs_again() {
+    // `class RebindFoo::Bar` reopens ::RebindFoo::Bar first, and RebindOuter::RebindFoo::Bar once
+    // it's defined. Its REBIND_C is outside of the first lexical scope of `value`.
+    assert_snapshot!(inspect("
+        class RebindFoo; class Bar; end; end
+        REBIND_C = :top
+        module RebindOuter
+          RESULT = 2.times.map do |i|
+            class RebindFoo::Bar
+              def self.value = REBIND_C
+            end
+            RebindFoo::Bar.value
+            result = RebindFoo::Bar.value
+            class RebindFoo; class Bar; REBIND_C = :inner; end; end if i == 0
+            result
+          end
+        end
+        RebindOuter::RESULT
+    "), @"[:top, :inner]");
+}
+
+#[test]
+fn test_constant_kept_with_dead_cref_before_class_body_runs_again() {
+    // The first DeadCrefM and its cref die after `m` is kept on DeadCrefK::DEAD_CREF_C. The same
+    // `module DeadCrefM` then runs with DeadCrefM naming DeadCrefK, where DEAD_CREF_C is :k.
+    assert_snapshot!(inspect(r#"
+        DEAD_CREF_C = :top
+        module DeadCrefK; end
+        DEAD_CREF_DEFINE = proc do
+          module DeadCrefM
+            def self.m = DEAD_CREF_C
+          end
+        end
+        # Run in a thread so that nothing on the main stack keeps the first DeadCrefM alive
+        Thread.new do
+          DEAD_CREF_DEFINE.call
+          # Each call is in its own eval so that no call site holds on to DeadCrefM
+          5.times { eval("DeadCrefM.m") }
+          DeadCrefK::DEAD_CREF_C = :k
+          Object.send(:remove_const, :DeadCrefM)
+        end.join
+        4.times { GC.start }
+        DeadCrefM = DeadCrefK
+        DEAD_CREF_DEFINE.call
+        DeadCrefK.m
+    "#), @":k");
+}
+
+#[test]
+fn test_constant_kept_when_unrelated_class_body_runs_again() {
+    // `kept` has survived a definition of Base, `fresh` hasn't. A class body that neither of
+    // them is in runs twice, which must not invalidate `kept` or take the cref of `fresh`.
+    eval("
+        module RebindKeepA
+          class Base; end
+          def self.kept = Base
+        end
+        RebindKeepA.kept
+        RebindKeepA.kept
+        module RebindKeepB
+          class Base; end
+        end
+        module RebindKeepA
+          def self.fresh = Base
+        end
+        RebindKeepA.fresh
+        RebindKeepA.fresh
+        2.times { class RebindKeepUnrelated; end }
+    ");
+    assert!(!is_last_version_invalidated(get_method_iseq("RebindKeepA", "kept")));
+    eval("
+        module RebindKeepC
+          class Base; end
+        end
+    ");
+    assert!(!is_last_version_invalidated(get_method_iseq("RebindKeepA", "kept")));
+    assert!(!is_last_version_invalidated(get_method_iseq("RebindKeepA", "fresh")));
+}
+
+#[test]
+fn test_constant_in_method_defined_again_under_class_eval() {
+    // The block with the `def` comes from two runs of the module body. The second one defines the
+    // method under class_eval, with an eval cref on top of the cref of the second module.
+    assert_snapshot!(inspect("
+        mods = 2.times.map do
+          module RebindEval
+            DEFINER = proc { def value = REBIND_EVAL_C }
+          end
+          mod = RebindEval
+          Object.send(:remove_const, :RebindEval)
+          mod
+        end
+        mods[0].const_set(:REBIND_EVAL_C, :first)
+        mods[0]::DEFINER.call
+        obj = Object.new.extend(mods[0])
+        obj.value
+        first = obj.value
+        host = Class.new
+        host.class_eval(&mods[1]::DEFINER)
+        mods[1].const_set(:REBIND_EVAL_C, :second)
+        [first, host.new.value]
+    "), @"[:first, :second]");
+}
+
+#[test]
+fn test_constant_in_method_defined_twice_before_compilation() {
+    // Both modules have a method with the ISEQ of `value`, which is compiled with the cref of the
+    // second one. REBIND_E of the first one is outside of that lexical scope.
+    assert_snapshot!(inspect("
+        REBIND_E = :top
+        mods = 2.times.map do
+          mod = Module.new
+          Object.const_set(:RebindTwice, mod)
+          module RebindTwice
+            def self.value = REBIND_E
+          end
+          Object.send(:remove_const, :RebindTwice)
+          mod
+        end
+        mods[1].value
+        mods[1].value
+        before = [mods[0].value, mods[1].value]
+        mods[0].const_set(:REBIND_E, :first)
+        [before, mods[0].value]
+    "), @"[[:top, :top], :first]");
+}
+
+#[test]
+fn test_instance_eval_cref_does_not_retain_receiver() {
+    // A block at the top level gets no recorded cref anyway, so make it in a method. Make the
+    // receivers in a thread so that nothing on the main stack keeps one of them alive.
+    eval("
+        def retain_block = proc { @x }
+        RetainBlock = retain_block
+        def make_receivers(wmap) = 20.times do
+          obj = Object.new
+          obj.instance_variable_set(:@x, 1)
+          wmap[obj] = true
+          obj.instance_eval(&RetainBlock)
+        end
+        RetainWMap = ObjectSpace::WeakMap.new
+        Thread.new { make_receivers(RetainWMap) }.join
+    ");
+    assert!(crate::state::ZJITState::get_invariants().iseq_cref(get_proc_iseq("RetainBlock")).is_none());
+    assert_snapshot!(inspect("4.times { GC.start }; RetainWMap.keys.size"), @"0");
+}
+
+#[test]
+fn test_singleton_cref_does_not_retain_receiver() {
+    // instance_eval with a string and `class << obj` push a cref that is not pushed by eval,
+    // and its class is the receiver's singleton class.
+    eval(r#"
+        def make_eval_receivers(wmap) = 20.times do
+          obj = Object.new
+          obj.instance_eval("def blah = 1")
+          obj.blah; obj.blah
+          wmap[obj] = true
+        end
+        def make_singleton_class_receivers(wmap) = 20.times do
+          obj = Object.new
+          class << obj
+            def blah = 1
+          end
+          obj.blah; obj.blah
+          wmap[obj] = true
+        end
+        SingletonCrefWMap = ObjectSpace::WeakMap.new
+        make_eval_receivers(SingletonCrefWMap)
+        make_singleton_class_receivers(SingletonCrefWMap)
+    "#);
+    // Conservative stack scanning may keep one of them alive by chance, e.g. through a register
+    // that holds a VALUE with its low byte overwritten. Retaining receivers keeps 20 of them.
+    assert_snapshot!(inspect("4.times { GC.start }; SingletonCrefWMap.keys.size < 5"), @"true");
+}
+
+#[test]
+fn test_recorded_cref_does_not_retain_module() {
+    // The ISEQ of `test` is compiled and never freed, and the cref recorded for it has the module
+    eval(r#"
+        def make_reloaded_modules(wmap) = 20.times do
+          eval("module ReloadedM; def self.test = 1; end; ReloadedM.test; ReloadedM.test")
+          wmap[Object.send(:remove_const, :ReloadedM)] = true
+        end
+        ReloadedWMap = ObjectSpace::WeakMap.new
+        make_reloaded_modules(ReloadedWMap)
+    "#);
+    // See test_singleton_cref_does_not_retain_receiver for the threshold
+    assert_snapshot!(inspect("4.times { GC.start }; ReloadedWMap.keys.size < 5"), @"true");
+}
+
+#[test]
+fn test_cref_freed_by_local_gc_of_another_ractor() {
+    // The cref of the class body in the Ractor is unshareable since no method is defined in it.
+    // The Ractor's local GC frees it without calling ZJIT's weak-reference handler, and the strings
+    // reuse its slot before the definition of LOCAL_GC_C checks the cref.
+    set_call_threshold(2);
+    assert_snapshot!(inspect(r#"
+        LOCAL_GC_C = 1
+        class LocalGCFoo; end
+        Ractor.new do
+          class LocalGCFoo
+            3.times { LOCAL_GC_C }
+          end
+          GC.start(global: false)
+          s = Array.new(1000) { "A" * 15 }
+          Class.new.const_set(:LOCAL_GC_C, 2)
+          :ok
+        end.value
+    "#), @":ok");
 }
 
 #[test]
@@ -6350,7 +8924,7 @@ fn test_defined_with_method_call() {
         test
     "#);
     assert_contains_opcode("test", YARVINSN_defined);
-    assert_snapshot!(assert_compiles(r#"test"#), @r#"["method", nil]"#);
+    assert_snapshot!(assert_compiles_allowing_exits(r#"test"#), @r#"["method", nil]"#);
 }
 
 #[test]
@@ -6870,7 +9444,7 @@ fn test_profile_frames_during_direct_block_entry() {
         "#);
 
         let profiler = signal_profiler::Profiler::start(10);
-        assert_snapshot!(assert_compiles("profiled_yield_loop(1_000_000)"), @"1000000");
+        assert_snapshot!(assert_compiles_allowing_exits("profiled_yield_loop(1_000_000)"), @"1000000");
         assert!(profiler.samples() > 0, "rb_profile_frames was not called from SIGPROF handler");
     });
 }
@@ -6900,6 +9474,39 @@ fn test_profiled_proc_block_handler_does_not_retain_proc() {
         # Allow one object kept alive by conservative stack scanning
         PROFILED_PROC_OBJECTS.keys.size <= 1
     "), @"true");
+}
+
+#[test]
+fn test_profiled_singleton_class_does_not_retain_young_object() {
+    assert_snapshot!(inspect("
+        def profiled_singleton_send(obj) = obj.profiled_singleton_method
+
+        PROFILED_SINGLETON_OBJECTS = ObjectSpace::WeakMap.new
+        def profiled_singleton_make(i)
+          obj = Object.new
+          obj.define_singleton_method(:profiled_singleton_method) { i }
+          PROFILED_SINGLETON_OBJECTS[i] = obj
+          profiled_singleton_send(obj)
+          nil
+        end
+
+        100.times { |i| profiled_singleton_make(i) }
+        4.times { GC.start(full_mark: true, immediate_sweep: true) }
+        # Allow one object kept alive by conservative stack scanning
+        PROFILED_SINGLETON_OBJECTS.keys.size <= 1
+    "), @"true");
+}
+
+#[test]
+fn test_profiled_block_param_proxy_in_ractor() {
+    // rb_block_param_proxy is unshareable and belongs to the main Ractor, so
+    // rb_class_attached_object() on its singleton class raises in other Ractors.
+    // Profiling it must not raise while holding the VM lock.
+    assert_snapshot!(inspect("
+        def profiled_proxy_callee = yield
+        def profiled_proxy_caller(&block) = profiled_proxy_callee(&block)
+        Ractor.new { profiled_proxy_caller { 1 } }.value
+    "), @"1");
 }
 
 #[test]
@@ -6975,6 +9582,63 @@ fn test_method_redefined_with_module() {
 }
 
 #[test]
+fn test_module_alias_redefined() {
+    assert_eq!(assert_compiles("
+        module M
+          def original = 1
+          def another = 2
+          alias via original
+        end
+        class Subject
+          include M
+        end
+        def test(o) = o.via
+
+        o = Subject.new
+        i = 0
+        while i < 10
+          test(o)
+          i += 1
+        end
+        before = test(o)
+        module M
+          alias via another
+        end
+        [before, test(o)]
+    "), "[1, 2]");
+}
+
+#[test]
+fn test_module_alias_redefined_with_super() {
+    assert_eq!(assert_compiles("
+        module M
+          def original = 1
+          def another = 2
+          alias via original
+        end
+        class Subject
+          include M
+        end
+        class SuperSubject < Subject
+          def via = super
+        end
+        def test(o) = o.via
+
+        o = SuperSubject.new
+        i = 0
+        while i < 10
+          test(o)
+          i += 1
+        end
+        before = test(o)
+        module M
+          alias via another
+        end
+        [before, test(o)]
+    "), "[1, 2]");
+}
+
+#[test]
 fn test_module_name_with_guard_passes() {
     assert_snapshot!(inspect(r#"
         def test(mod)
@@ -7018,6 +9682,85 @@ fn test_objtostring_calls_to_s_on_non_strings() {
         results << test(Foo.new)
         results
     "##), @r#"["foo", "foo"]"#);
+}
+
+#[test]
+fn test_objtostring_integer_and_module_allocations() {
+    // Like the interpreter, interpolate 0..9 and named modules without allocating a to_s string
+    assert_snapshot!(inspect(r##"
+        class ObjToStringFoo; end
+        module ObjToStringMod; end
+        def int_interp(i) = "t#{i}"
+        def mod_interp(m) = "#{m} Update"
+        def mod_interp2(m) = "#{m} Update"
+        def allocations
+          allocated = GC.stat(:total_allocated_objects)
+          yield
+          GC.stat(:total_allocated_objects) - allocated
+        end
+        def calls
+          [
+            [allocations { int_interp(3) }, allocations { mod_interp(ObjToStringFoo) }, allocations { mod_interp2(ObjToStringMod) }],
+            int_interp(3), int_interp(-12), int_interp(1 << 40), mod_interp(ObjToStringFoo), mod_interp2(ObjToStringMod),
+          ]
+        end
+        calls
+        calls
+    "##), @r#"[[1, 1, 1], "t3", "t-12", "t1099511627776", "ObjToStringFoo Update", "ObjToStringMod Update"]"#);
+}
+
+#[test]
+fn test_objtostring_anonymous_and_singleton_module() {
+    assert_snapshot!(inspect(r##"
+        def test(m) = "#{m}"
+        test(Class.new); test(Class.new)
+        [
+          test(Class.new).match?(/\A#<Class:0x\h+>\z/),
+          test(Module.new).match?(/\A#<Module:0x\h+>\z/),
+          test(Object.new.singleton_class).match?(/\A#<Class:#<Object:0x\h+>>\z/),
+        ]
+    "##), @"[true, true, true]");
+}
+
+#[test]
+fn test_objtostring_integer_to_s_redefined_after_compile() {
+    assert_snapshot!(inspect(r##"
+        def test(i) = "#{i}"
+        test(1); test(2)
+        result = [test(3)]
+        class Integer; def to_s = "x"; end
+        result << test(3)
+    "##), @r#"["3", "x"]"#);
+}
+
+#[test]
+fn test_objtostring_module_to_s_redefined_after_compile() {
+    assert_snapshot!(inspect(r##"
+        class ObjToStringBar; end
+        def test(m) = "#{m}"
+        test(ObjToStringBar); test(ObjToStringBar)
+        result = [test(ObjToStringBar)]
+        class Module; def to_s = "mod!"; end
+        result << test(ObjToStringBar)
+    "##), @r#"["ObjToStringBar", "mod!"]"#);
+}
+
+#[test]
+fn test_objtostring_refined_to_s() {
+    // A refined Integer#to_s or Module#to_s is a different method, so interpolation calls it
+    assert_snapshot!(inspect(r##"
+        module ObjToStringRefine
+          refine(Integer) { def to_s = "int!" }
+          refine(Module) { def to_s = "mod!" }
+        end
+        module ObjToStringM; end
+        def plain(x) = "#{x}"
+        using ObjToStringRefine
+        def refined(x) = "#{x}"
+        calls = -> { [refined(7), refined(ObjToStringM), plain(7), plain(ObjToStringM)] }
+        calls.()
+        calls.()
+    "##), @r#"["int!", "mod!", "7", "ObjToStringM"]"#);
 }
 
 #[test]
@@ -7399,6 +10142,19 @@ fn test_struct_set() {
 }
 
 #[test]
+fn test_struct_set_with_keyword_argument() {
+    assert_snapshot!(inspect("
+        C = Struct.new(:foo) { alias set_foo foo= }
+        def test(c)
+          c.set_foo(k: 5)
+          c.foo
+        end
+        c = C.new
+        [test(c), test(c)]
+    "), @"[{k: 5}, {k: 5}]");
+}
+
+#[test]
 fn test_struct_new() {
     assert_snapshot!(inspect("
         C = Struct.new(:a, :b, :c)
@@ -7421,6 +10177,45 @@ fn test_struct_initialize_on_frozen_receiver() {
         r = [test(C.new), test(C.new)]
         r << test(C.new.freeze)
     "), @"[1, 1, :frozen_error]");
+}
+
+#[test]
+fn test_struct_initialize_on_receiver_with_singleton_class() {
+    assert_snapshot!(inspect("
+        S = Struct.new(:a, :b) do
+          def reinit(x) = initialize(x)
+        end
+
+        C = S.new(1, 2)
+
+        # Defining this method gives C a singleton class, which replaces S as C's exact class.
+        def C.throw_away_singleton_method = 0
+
+        def test(x) = C.reinit(x)
+        test 3
+        test 4
+        C.to_a
+    "), @"[4, nil]");
+}
+
+#[test]
+fn test_struct_initialize_on_keyword_init_receiver_with_singleton_class() {
+    assert_snapshot!(inspect("
+        S = Struct.new(:a, :b, keyword_init: true) do
+          def reinit(h) = initialize(h)
+        end
+
+        C = S.new(a: 1, b: 2)
+
+        # Defining this method gives C a singleton class, which replaces S as C's exact class.
+        def C.throw_away_singleton_method = 0
+
+        # With keyword_init: true, the positional Hash is treated as keywords.
+        def test(x) = C.reinit({a: x, b: x})
+        test 3
+        test 4
+        C.to_a
+    "), @"[4, 4]");
 }
 
 #[test]
@@ -7501,7 +10296,7 @@ fn test_checkmatch_rescue() {
           end
         end
     "#);
-    assert_snapshot!(assert_compiles("[test, test]"), @"[1, 1]");
+    assert_snapshot!(assert_compiles_allowing_exits("[test, test]"), @"[1, 1]");
 }
 
 #[test]
@@ -7515,7 +10310,7 @@ fn test_checkmatch_rescue_splat_array() {
           end
         end
     "#);
-    assert_snapshot!(assert_compiles("[test, test]"), @"[1, 1]");
+    assert_snapshot!(assert_compiles_allowing_exits("[test, test]"), @"[1, 1]");
 }
 
 #[test]
@@ -7665,7 +10460,7 @@ fn test_ccall_variadic_with_no_args_causing_argument_error() {
         test
     ");
     assert_contains_opcode("test", YARVINSN_opt_send_without_block);
-    assert_snapshot!(assert_compiles("test"), @":error");
+    assert_snapshot!(assert_compiles_allowing_exits("test"), @":error");
 }
 
 #[test]
@@ -7740,6 +10535,57 @@ fn test_singleton_class_invalidation_optimized_variadic_ccall() {
     "), @"[1, 1000]");
 }
 
+// After a singleton class invalidates call_foo's patch points, a second singleton class of the
+// same class goes through the early return in rb_zjit_invalidate_no_singleton_class. It must still
+// dispatch correctly, and recompiled call_foo must not assume no singleton classes again.
+#[test]
+fn test_singleton_class_invalidation_then_second_singleton() {
+    assert_snapshot!(inspect("
+        class NoSingletonTwice
+          def foo = 1
+        end
+        def call_foo(obj) = obj.foo
+        a = NoSingletonTwice.new
+        b = NoSingletonTwice.new
+        c = NoSingletonTwice.new
+        result = []
+        3.times { result << call_foo(a) }
+        def a.foo = 2
+        result << call_foo(a)
+        def b.foo = 3
+        result << call_foo(b)
+        # c is made outside the block: NoSingletonTwice.new inside it would send #initialize, and
+        # that never-invalidated block iseq would track NoSingletonTwice again.
+        3.times { result << call_foo(c) }
+        result
+    "), @"[1, 1, 1, 2, 3, 1, 1, 1]");
+    assert!(crate::invariants::has_singleton_class_of(eval("NoSingletonTwice")));
+}
+
+// Only iseqs that were themselves invalidated stop assuming no singleton classes. second()
+// still makes the assumption after first() was invalidated, so tracking must turn
+// jit_singleton_class_tracked back on or def b.foo never invalidates second().
+#[test]
+fn test_singleton_class_invalidation_retracks_for_other_iseq() {
+    assert_snapshot!(inspect("
+        class NoSingletonRetrack
+          def foo = 1
+        end
+        def first(obj) = obj.foo
+        def second(obj) = obj.foo
+        result = []
+        3.times { result << first(NoSingletonRetrack.new) }
+        a = NoSingletonRetrack.new
+        def a.foo = 2
+        result << first(a)
+        3.times { result << second(NoSingletonRetrack.new) }
+        b = NoSingletonRetrack.new
+        def b.foo = 3
+        result << second(b)
+        result
+    "), @"[1, 1, 1, 2, 1, 1, 1, 3]");
+}
+
 #[test]
 fn test_is_a_string_special_case() {
     assert_snapshot!(inspect(r#"
@@ -7784,6 +10630,95 @@ fn test_is_a_hash_subclass() {
         test({})
         test(MyHash.new)
     "), @"true");
+}
+
+#[test]
+fn test_is_a_integer_special_case() {
+    assert_snapshot!(inspect("
+        def test(x)
+          Integer === x
+        end
+        test(1)
+        [test(1), test(2**70), test(-(2**70)), test(1.5), test(nil), test(:a), test('1')]
+    "), @"[true, true, true, false, false, false, false]");
+}
+
+#[test]
+fn test_is_a_float_special_case() {
+    assert_snapshot!(inspect("
+        def test(x)
+          Float === x
+        end
+        test(1.5)
+        [test(1.5), test(3.0e-320), test(1e300), test(-0.0), test(0.0), test(Float::NAN), test(1), test(nil), test(:a), test([])]
+    "), @"[true, true, true, true, true, true, false, false, false, false]");
+}
+
+#[test]
+fn test_is_a_symbol_special_case() {
+    assert_snapshot!(inspect(r#"
+        def test(x)
+          Symbol === x
+        end
+        test(:a)
+        [test(:a), test("dyn#{1}".to_sym), test(1), test(1.5), test(nil), test("a")]
+    "#), @"[true, true, false, false, false, false]");
+}
+
+#[test]
+fn test_is_a_nil_true_false() {
+    assert_snapshot!(inspect("
+        def test(x)
+          [NilClass === x, TrueClass === x, FalseClass === x]
+        end
+        test(nil)
+        [test(nil), test(true), test(false), test(0), test(Object.new)]
+    "), @"[[true, false, false], [false, true, false], [false, false, true], [false, false, false], [false, false, false]]");
+}
+
+#[test]
+fn test_is_a_immediate_classes_other_receivers() {
+    assert_snapshot!(inspect(r#"
+        def test(x)
+          [Integer === x, Float === x, Symbol === x, NilClass === x, TrueClass === x, FalseClass === x]
+        end
+        o = Object.new
+        def o.foo = 1
+        s = "str"
+        s.singleton_class
+        test(1)
+        [test(o), test(s), test(BasicObject.new), test(Integer), test(1r), test(nil)]
+    "#), @"[[false, false, false, false, false, false], [false, false, false, false, false, false], [false, false, false, false, false, false], [false, false, false, false, false, false], [false, false, false, false, false, false], [false, false, false, true, false, false]]");
+}
+
+#[test]
+fn test_is_a_immediate_classes_refined() {
+    assert_snapshot!(inspect("
+        module IsARefine
+          refine(Integer) { def is_a?(klass) = :refined }
+          refine(Float.singleton_class) { def ===(other) = :refined }
+        end
+        using IsARefine
+        def test(x) = [x.is_a?(Integer), Float === x]
+        test(1)
+        [test(1), test(1.5)]
+    "), @"[[:refined, :refined], [false, :refined]]");
+}
+
+#[test]
+fn test_is_a_immediate_classes_redefined() {
+    assert_snapshot!(inspect("
+        def test(x) = [Integer === x, x.is_a?(Symbol)]
+        test(1)
+        before = test(1)
+        class << Integer
+          def ===(other) = :redefined
+        end
+        class Integer
+          def is_a?(klass) = :redefined
+        end
+        [before, test(1)]
+    "), @"[[true, false], [:redefined, :redefined]]");
 }
 
 #[test]
@@ -7860,6 +10795,32 @@ fn test_max_iseq_versions() {
 
     // The last call should not discard the JIT code
     assert!(matches!(unsafe { payload.versions.last().unwrap().as_ref() }.status, IseqStatus::Compiled(_)));
+}
+
+#[test]
+fn test_keep_version_invalidated_after_code_region_is_full() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    eval("
+        TEST = 1
+        def test = TEST
+        test; test
+    ");
+    // Reach --zjit-mem-size, so that the next compile finds the code region full
+    set_mem_bytes(crate::stats::total_mem_bytes());
+    eval("
+        def other = 1
+        other; other
+
+        Object.send(:remove_const, :TEST)
+        TEST = 2
+    ");
+    assert!(crate::state::ZJITState::get_code_block().has_dropped_bytes());
+
+    let payload = get_or_create_iseq_payload(get_method_iseq("self", "test"));
+    assert_eq!(payload.versions.len(), 1);
+    assert!(matches!(unsafe { payload.versions.last().unwrap().as_ref() }.status, IseqStatus::Compiled(_)));
+    assert_snapshot!(inspect("[test, test]"), @"[2, 2]");
 }
 
 #[test]
@@ -8411,11 +11372,11 @@ fn test_polymorphic_getivar_complex_shape() {
     "#), @"[:normal, :complex]");
 }
 
+/// Regression test:
 /// When a method with keyword defaults contains a block that creates a lambda,
 /// the lambda causes EP escape, which globally patches NoEPEscape PatchPoints.
-/// On subsequent calls the PatchPoint side exit (which uses without_locals())
-/// must not leave stale keyword default values in the frame. We solve this by
-/// invalidating the ISEQ version on EP escape so the interpreter takes over.
+/// On subsequent calls the PatchPoint side exit (which used without_locals())
+/// must not leave stale keyword default values in the frame.
 #[test]
 fn test_ep_escape_preserves_keyword_default() {
     set_call_threshold(1);
@@ -8458,6 +11419,22 @@ fn test_local_write_through_call_in_branch_reaches_merge_point() {
         3.times { test("1") }
         test("y = 2")
     "#), @"2");
+}
+
+#[test]
+fn test_no_ep_escape_patch_point_resumes_after_call() {
+    // Call eval via Method#call so warmup doesn't escape the EP and suppress the patch point.
+    set_call_threshold(2);
+    assert_snapshot!(inspect(r#"
+        $n = 0
+        def test(m, s)
+          y = 1
+          method(m).call(s)
+          [y, $n]
+        end
+        test(:Integer, "1"); test(:Integer, "1")
+        test(:eval, "$n += 1; y = 2")
+    "#), @"[2, 1]");
 }
 
 #[test]
@@ -8699,6 +11676,62 @@ fn test_inlined_method_with_invokeblock_raise_materializes_stack() {
 }
 
 #[test]
+fn test_stack_map_switches_frames_when_inner_env_escapes() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_allowing_exits("
+            def leaf(escape)
+              if escape
+                proc { }
+                raise 'boom'
+              end
+              1
+            end
+
+            def middle(n)
+              keep = n + 41
+              leaf(n > 0)
+              keep
+            rescue
+              keep
+            end
+
+            def outer(n) = middle(n)
+
+            outer(0)
+            outer(0)
+            [outer(1), outer(0)]
+        "), @"[42, 41]");
+    });
+}
+
+#[test]
+fn test_stack_map_switches_frames_when_env_escape_status_flips_twice() {
+    with_inlining(|| {
+        assert_snapshot!(assert_inlines_allowing_exits("
+            def leaf(x)
+              raise 'boom' if x > 0
+              x
+            end
+
+            def middle(n)
+              keep = n + 41
+              binding if n > 0
+              leaf(n)
+              keep
+            rescue
+              keep
+            end
+
+            def outer(n) = middle(n)
+
+            outer(0)
+            outer(0)
+            [outer(1), outer(0)]
+        "), @"[42, 41]");
+    });
+}
+
+#[test]
 fn test_inlined_method_with_block_param() {
     with_inlining(|| {
         assert_snapshot!(assert_inlines("
@@ -8778,7 +11811,7 @@ fn test_inlined_method_with_rescue_caught_in_callee() {
     // callee. The runtime exception walker must find the rescue clause via the
     // inlined callee's CFP.
     with_inlining(|| {
-        assert_snapshot!(assert_inlines(r#"
+        assert_snapshot!(assert_inlines_allowing_exits(r#"
             def callee(x)
               begin
                 raise "boom" if x.negative?
@@ -8800,7 +11833,7 @@ fn test_inlined_method_with_rescue_caught_in_caller() {
     // The callee re-raises and the caller catches the exception after unwinding
     // the inlined callee frame.
     with_inlining(|| {
-        assert_snapshot!(assert_inlines(r#"
+        assert_snapshot!(assert_inlines_allowing_exits(r#"
             def callee(x)
               raise "boom" if x.negative?
               0
@@ -8822,7 +11855,7 @@ fn test_inlined_method_with_rescue_caught_in_caller() {
 #[test]
 fn test_inlined_method_with_ensure_runs_on_propagation() {
     with_inlining(|| {
-        assert_snapshot!(assert_inlines(r##"
+        assert_snapshot!(assert_inlines_allowing_exits(r##"
             $log = []
             def callee(x)
               begin
@@ -8853,7 +11886,7 @@ fn test_inlined_method_with_retry_resumes_begin_block() {
     // The begin/rescue/retry callee is larger than the default test inline budget,
     // so raise the threshold enough for it to be inlined.
     with_inlining_threshold(100, || {
-        assert_snapshot!(assert_inlines(r#"
+        assert_snapshot!(assert_inlines_allowing_exits(r#"
             def callee(counter)
               begin
                 counter[0] += 1
@@ -8897,7 +11930,7 @@ fn test_inlined_method_with_block_break_across_inlined_boundary() {
     // A `break` from the literal block unwinds to the inlined callee's CFP,
     // where the callee's CATCH_TYPE_BREAK entry must match.
     with_inlining(|| {
-        assert_snapshot!(assert_inlines_allowing_exits("
+        assert_snapshot!(assert_inlines_throw("
             def callee(arr)
               arr.each do |x|
                 break 7 if x > 5
@@ -8907,7 +11940,7 @@ fn test_inlined_method_with_block_break_across_inlined_boundary() {
 
             test([1, 6, 99])
             test([1, 6, 99])
-        "), @"7");
+        ", "test([1, 6, 99])"), @"7");
     });
 }
 
@@ -8984,6 +12017,22 @@ fn test_uncached_getconstant_path() {
     // RUBY_COPYRIGHT is version-dependent, so compare against its runtime value
     // rather than a fixed snapshot.
     assert_eq!(assert_compiles_allowing_exits("test"), inspect("RUBY_COPYRIGHT"));
+}
+
+#[test]
+fn test_trace_point_side_exit_materializes_locals() {
+    set_call_threshold(1);
+    eval("nil"); // boot the VM before assert_compiles_allowing_exits touches ZJITState
+    assert_snapshot!(assert_compiles_allowing_exits(r#"
+        tp = TracePoint.new(:line) { }
+        out = []
+        [1, 2, 3, 4].each do |x|
+          out << x
+          tp.enable if x == 2
+        end
+        tp.disable
+        out
+    "#), @"[1, 2, 3, 4]");
 }
 
 #[test]
@@ -9140,13 +12189,14 @@ fn test_keep_jit_frame_for_caught_jump() {
     assert_snapshot!(result, @":ok");
 }
 
+// Regression test:
 // A NoEPEscape patch point can be reached without the frame's locals ever being
 // written to the stack: JIT-to-JIT calls don't write locals, and the code before
 // the patch point may be leaf. When an EP escape fires while the version limit
 // prevents invalidate_iseq_version() from running, every version containing a
-// patched point must still stop receiving calls. Otherwise a fresh call would
-// side-exit through the patched point's without_locals() frame state and the
-// interpreter would read garbage locals.
+// patched point must also stop receiving calls. At the time of writing, a fresh
+// call would side-exit through the patched point's without_locals() frame state
+// and the interpreter would read garbage locals.
 #[test]
 fn test_no_ep_escape_invalidation_at_max_versions() {
     rb_zjit_prepare_options();
@@ -9177,6 +12227,44 @@ fn test_no_ep_escape_invalidation_at_max_versions() {
     set_max_versions(old_max_versions);
     set_call_threshold(old_call_threshold);
     assert_snapshot!(result, @r#""expected""#);
+}
+
+#[test]
+fn test_concurrent_ep_escape() {
+    // Test to see if concurrent environment escapes
+    // sharing one piece of JIT code produce one consistent result.
+    rb_zjit_prepare_options();
+    set_call_threshold(2);
+    set_inline_threshold(0);
+    let result = inspect(r#"
+        def spill_escaper(gate)
+          a = 1
+          b = 2
+          spill_captor(gate) { }  # empty block, no eager spill
+        end
+
+        # Returning `blk` materializes the Proc, which escapes spill_escaper's EP.
+        def spill_captor(gate, &blk)
+          gate.receive ? blk : nil
+        end
+
+        ready = Ractor::Port.new
+        results = Ractor::Port.new
+        ractors = 4.times.map do
+          Ractor.new(ready, results) do |ready, results|
+            port = Ractor.current.default_port
+            2.times { port << false; spill_escaper(port) }  # compile spill_escaper, no escape
+            ready << :parked                                # parks until the main Ractor releases
+            bnd = spill_escaper(port).binding
+            results << [bnd.local_variable_get(:a), bnd.local_variable_get(:b)]
+          end
+        end
+
+        ractors.size.times { ready.receive }
+        ractors.each { |r| r << true }  # have all ractor do EP escapes
+        ractors.size.times.map { results.receive }.uniq
+    "#);
+    assert_snapshot!(result, @r#"[[1, 2]]"#);
 }
 
 #[test]
@@ -9329,6 +12417,23 @@ fn test_regression_stub_frame_sp_published_for_gc() {
 }
 
 #[test]
+fn test_iseq_may_write_block_code() {
+    eval(r#"
+        def zjit_wbc_yield = yield
+        def zjit_wbc_leaf(x) = x + 1
+    "#);
+    let yield_iseq = get_method_iseq("self", "zjit_wbc_yield");
+    let leaf_iseq = get_method_iseq("self", "zjit_wbc_leaf");
+    assert!(super::iseq_may_write_block_code(yield_iseq));
+    assert!(!super::iseq_may_write_block_code(leaf_iseq));
+
+    get_or_create_iseq_payload(yield_iseq);
+    get_or_create_iseq_payload(leaf_iseq);
+    assert!(super::iseq_may_write_block_code(yield_iseq));
+    assert!(!super::iseq_may_write_block_code(leaf_iseq));
+}
+
+#[test]
 fn test_regression_stub_frame_block_code_cleared_for_gc() {
     rb_zjit_prepare_options();
     set_inline_threshold(0); // don't inline the callee; we need a function stub
@@ -9398,4 +12503,19 @@ fn test_regression_stub_frame_block_code_cleared_for_gc() {
     let caller_payload = get_or_create_iseq_payload(caller_iseq);
     let caller_version = unsafe { caller_payload.versions.last().unwrap().as_ref() };
     assert_eq!(1, caller_version.outgoing.len(), "expected a JIT-to-JIT function stub");
+}
+
+#[test]
+fn test_string_setbyte_chilled_literal() {
+    assert_snapshot!(inspect(r#"
+        Warning[:deprecated] = true
+        def Warning.warn(*, **) = ($labels = caller_locations(1, 2).map(&:label))
+        def set_b(s) = s.setbyte(0, 66)
+        def wrapper(s) = set_b(s)
+        s = String.new("hello")
+        wrapper(s)
+        wrapper(s)
+        Fiber.new { wrapper("hello") }.resume
+        $labels
+    "#), @r#"["String#setbyte", "Object#set_b"]"#);
 }

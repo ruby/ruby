@@ -3,6 +3,7 @@ require 'test/unit'
 require 'delegate'
 require 'timeout'
 require 'delegate'
+require 'rbconfig/sizeof'
 
 class TestTime < Test::Unit::TestCase
   def setup
@@ -58,6 +59,21 @@ class TestTime < Test::Unit::TestCase
     assert_equal([0, 0, 0, 2, 1, 2000, 0, 2, false, "UTC"], Time.new(2000, 1, 1, 24, 0, 0, "-00:00").to_a)
   end
 
+  def test_new_with_zone_to_str
+    %w[UTC Z -00:00].each do |name|
+      zone = Object.new
+      zone.define_singleton_method(:to_str) {name}
+      assert_equal([0, 0, 0, 1, 1, 2000, 6, 1, false, "UTC"], Time.new(2000, 1, 1, 0, 0, 0, zone).to_a, name)
+      assert_equal([0, 0, 0, 2, 1, 2000, 0, 2, false, "UTC"], Time.new(2000, 1, 1, 24, 0, 0, in: zone).to_a, name)
+      assert_predicate(Time.new("2000-01-01 00:00:00", in: zone), :utc?, name)
+      assert_equal(Time.utc(2000, 5, 2), Time.new(2000, 4, 31, 24, 0, 0, zone), name)
+    end
+
+    zone = Object.new
+    def zone.to_str; "+24:00"; end
+    assert_raise_with_message(ArgumentError, /utc_offset out of range/) {Time.new(2000, 1, 1, 0, 0, 0, zone)}
+  end
+
   def test_new_from_string
     assert_raise(ArgumentError) { Time.new(2021, 1, 1, "+09:99") }
 
@@ -88,6 +104,18 @@ class TestTime < Test::Unit::TestCase
     }
     assert_raise_with_message(ArgumentError, /year must be 4 or more/) {
       Time.new("021-12-25 00:00:00.123456 +09:00")
+    }
+    assert_raise_with_message(ArgumentError, "year must be 4 or more digits: 00") {
+      Time.new("00")
+    }
+    assert_raise_with_message(ArgumentError, "year must be 4 or more digits: 00") {
+      Time.new("00 " + "x" * 1000)
+    }
+    assert_raise_with_message(ArgumentError, "year must be 4 or more digits: 000") {
+      Time.new("000")
+    }
+    assert_raise_with_message(ArgumentError, "year must be 4 or more digits: +00") {
+      Time.new("+00")
     }
     assert_raise_with_message(ArgumentError, /fraction min is.*56\./) {
       Time.new("2020-12-25 00:56. +0900")
@@ -877,6 +905,19 @@ class TestTime < Test::Unit::TestCase
     assert_equal("123456789", t.strftime("%0N"))
   end
 
+  def test_strftime_subsec_wide_precision
+    assert_equal("3" * 1000, Time.at(Rational(1, 3)).strftime("%1000N"))
+    assert_equal("6" * 1000, Time.at(Rational(-1, 3)).strftime("%1000N"))
+    assert_equal("0" * 999 + "1", Time.at(Rational(1, 10**1000)).strftime("%1000N"))
+  end
+
+  def test_strftime_subsec_wide_precision_performance
+    pre = ->(n) {[Time.at(Rational(1, 10**n)), "%#{n}N"]}
+    assert_linear_performance([1_000, 10_000, 100_000], rehearsal: 10, pre: pre) do |t, fmt|
+      t.strftime(fmt)
+    end
+  end
+
   def test_strftime_sec
     t = get_t2000.getlocal
     assert_equal("000", t.strftime("%3S"))
@@ -1114,6 +1155,25 @@ class TestTime < Test::Unit::TestCase
     assert_equal("  -0:55:00", t.strftime("%_10::z"), bug6323)
     assert_equal("-000:55:00", t.strftime("%10::z"), bug6323)
     assert_equal("-000000:55", t.strftime("%10:::z"))
+
+    t = Time.at(0, in: 0)
+    max = RbConfig::LIMITS["INT_MAX"]
+    all_assertions_foreach(nil, *%W[%#{max}z %#{max}:z %#{max}::z %#{max}:::z]) do |z|
+      assert_raise(Errno::ERANGE) {t.strftime(z)}
+    end
+  end
+
+  def test_strftime_drop_bytes_from_format
+    fmt = "x" * 1_000 + "%Z"
+    zone = Object.new
+    zone.define_singleton_method(:utc_to_local) { |t| t }
+    zone.define_singleton_method(:local_to_utc) { |t| t }
+    zone.define_singleton_method(:abbr) { |t| fmt[0, 5] = ""; "ZZ" }
+
+    assert_equal("x" * 1_000 + "ZZ", Time.at(0, in: zone).strftime(fmt))
+
+    fmt << "z" * 10
+    assert_equal("x" * 995 + "%Z" + "z" * 10, fmt)
   end
 
   def test_strftime_invalid_modifier
@@ -1534,5 +1594,45 @@ class TestTime < Test::Unit::TestCase
       assert_equal("-9999-01-01T00:00:00Z", Time.utc(-9999).__send__(method))
       assert_equal("-10000-01-01T00:00:00Z", Time.utc(-10000).__send__(method))
     end
+  end
+
+  def test_utc_month_mday_normalization
+    bug21301 = "[ruby-core:121801] [Bug #21301]"
+
+    # 30-day months: April 31 -> May 1
+    assert_equal(Time.utc(2025, 5, 1), Time.new(2025, 4, 31, 0, 0, 0, "UTC"), bug21301)
+    assert_equal(5, Time.new(2025, 4, 31, 0, 0, 0, "UTC").mon, bug21301)
+    assert_equal(1, Time.new(2025, 4, 31, 0, 0, 0, "UTC").mday, bug21301)
+
+    # June, September, November (other 30-day months)
+    assert_equal(Time.utc(2025, 7, 1), Time.new(2025, 6, 31, 0, 0, 0, "UTC"), bug21301)
+    assert_equal(Time.utc(2025, 10, 1), Time.new(2025, 9, 31, 0, 0, 0, "UTC"), bug21301)
+    assert_equal(Time.utc(2025, 12, 1), Time.new(2025, 11, 31, 0, 0, 0, "UTC"), bug21301)
+
+    # February in non-leap year: Feb 29 -> Mar 1
+    assert_equal(Time.utc(2025, 3, 1), Time.new(2025, 2, 29, 0, 0, 0, "UTC"), bug21301)
+
+    # February in leap year: Feb 29 is valid
+    assert_equal(Time.utc(2024, 2, 29), Time.new(2024, 2, 29, 0, 0, 0, "UTC"), bug21301)
+    assert_equal(2, Time.new(2024, 2, 29, 0, 0, 0, "UTC").mon, bug21301)
+
+    # Combined with hour=24 wraparound: April 31 24:00 -> May 2
+    assert_equal(Time.utc(2025, 5, 2), Time.new(2025, 4, 31, 24, 0, 0, "UTC"), bug21301)
+
+    # String parsing path
+    assert_equal(Time.utc(2025, 5, 1), Time.new("2025-04-31T00:00:00Z"), bug21301)
+
+    # Consistency with +00:00
+    assert_equal(Time.new(2025, 4, 31, 0, 0, 0, "+00:00").to_i,
+                 Time.new(2025, 4, 31, 0, 0, 0, "UTC").to_i, bug21301)
+  end
+
+  def test_month_mday_normalization_with_negative_utc_offset
+    assert_equal(Time.utc(2026, 3, 4, 4), Time.new(2026, 2, 31, 23, 0, 0, -18000))
+    assert_equal(Time.utc(2026, 3, 4, 4), Time.new(2026, 2, 31, 23, 0, 0, "-05:00"))
+    assert_equal(Time.utc(2024, 3, 3, 4), Time.new(2024, 2, 31, 23, 0, 0, "-05:00"))
+    assert_equal(Time.utc(2026, 5, 2, 4), Time.new(2026, 4, 31, 23, 0, 0, "-05:00"))
+    assert_equal(Time.utc(2026, 5, 2, 5), Time.new(2026, 4, 31, 24, 0, 0, "-05:00"))
+    assert_equal(Time.utc(2026, 3, 4, 4), Time.new("2026-02-31 23:00:00 -05:00"))
   end
 end

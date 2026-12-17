@@ -29,9 +29,7 @@
 #include "ruby/internal/value.h"
 #include "ruby/assert.h"
 
-#define OBJSETUP   rb_obj_setup   /**< @old{rb_obj_setup} */
-#define CLONESETUP rb_clone_setup /**< @old{rb_clone_setup} */
-#define DUPSETUP   rb_dup_setup   /**< @old{rb_dup_setup} */
+#define OBJSETUP rb_obj_setup /**< @old{rb_obj_setup} */
 
 RBIMPL_SYMBOL_EXPORT_BEGIN()
 /**

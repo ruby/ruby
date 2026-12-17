@@ -110,6 +110,47 @@ RSpec.describe "bundle info" do
       end
     end
 
+    context "given a gem with control characters in its metadata" do
+      before do
+        build_repo2 do
+          build_gem "has_escapes" do |s|
+            s.summary = "Summary\e[2J"
+            s.metadata = { "documentation_uri" => "https://example.com/docs\e]0;title\a" }
+          end
+        end
+
+        install_gemfile <<-G
+          source "https://gem.repo2"
+          gem "has_escapes"
+        G
+      end
+
+      it "replaces them" do
+        bundle "info has_escapes"
+        expect(out).to include("\tSummary: Summary.[2J\n")
+        expect(out).to include("\tDocumentation: https://example.com/docs.]0;title.\n")
+        expect(out).not_to include("\e")
+      end
+    end
+
+    context "given a gem with invalid bytes in its metadata", rubygems: ">= 3.6.0" do
+      before do
+        build_git "foo" do |s|
+          s.metadata = { "documentation_uri" => "https://example.com/foo\xE9" }
+        end
+
+        install_gemfile <<-G
+          source "https://gem.repo2"
+          gem "foo", :git => "#{lib_path("foo-1.0")}"
+        G
+      end
+
+      it "prints the metadata" do
+        bundle "info foo"
+        expect(out).to include("\tDocumentation: https://example.com/foo\u{FFFD}\n")
+      end
+    end
+
     context "when gem does not have homepage" do
       before do
         build_repo2 do

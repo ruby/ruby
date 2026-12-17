@@ -25,4 +25,10 @@ module Psych
       super "Tried to #{action} unspecified class: #{klass_name}"
     end
   end
+
+  class DisallowedInstanceVariables < Exception
+    def initialize klass_name
+      super "Tried to set instance variables on unspecified class: #{klass_name}"
+    end
+  end
 end

@@ -44,6 +44,8 @@ module JSON
       end
 
       def coerce_key(key, as_json) # :nodoc:
+        return key.to_s unless as_json
+
         as_json_called = false
 
         unless String === key || Symbol === key
@@ -151,11 +153,7 @@ module JSON
     })
 
     generator::State.rfc8785_sort_keys_proc = shareable_lambda(->(hash, as_json) {
-      converted = if as_json
-        hash.transform_keys { |k| Ext.coerce_key(k, as_json) }
-      else
-        hash.transform_keys(&:to_s)
-      end
+      converted = hash.transform_keys { |k| Ext.coerce_key(k, as_json) }
 
       if converted.size < hash.size
         Ext.on_duplicate_key(hash, as_json)

@@ -14,6 +14,8 @@ bundle-lock(1) -- Creates / Updates a lockfile without installing
               [--add-platform]
               [--remove-platform]
               [--normalize-platforms]
+              [--add-ruby-abi]
+              [--remove-ruby-abi]
               [--patch]
               [--minor]
               [--major]
@@ -56,7 +58,11 @@ Lock the gems specified in Gemfile.
   Use the specified gemfile instead of [`Gemfile(5)`][Gemfile(5)].
 
 * `--add-checksums`:
-  Add checksums to the lockfile.
+  Add checksums to the lockfile. Checksums are taken from the source's index,
+  or computed from the `.gem` file of a gem installed on this machine. With a
+  source that does not publish checksums, entries for gems not installed here,
+  such as gems for other platforms or content-addressed gems for other Ruby
+  ABIs, stay empty, and frozen installs reject them.
 
 * `--add-platform=<list>`:
   Add a new platform to the lockfile, re-resolving for the addition of that
@@ -67,6 +73,14 @@ Lock the gems specified in Gemfile.
 
 * `--normalize-platforms`:
   Normalize lockfile platforms.
+
+* `--add-ruby-abi=<list>`:
+  Lock the content-addressed gems of the bundle for a Ruby ABI (a
+  major and minor version, like `3.4`), re-resolving to record them. Running
+  `bundle install` under that Ruby does the same.
+
+* `--remove-ruby-abi=<list>`:
+  Drop the content-addressed gems for a Ruby ABI from the lockfile.
 
 * `--patch`:
   If updating, prefer updating only to next patch version.

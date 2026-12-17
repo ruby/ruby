@@ -168,6 +168,9 @@ module EnvUtil
       # Cache the result even when no debugger is available, not to probe
       # unusable debuggers repeatedly.
       return @debugger if defined?(@debugger)
+      if debugger = ENV["RUBY_TEST_DEBUGGER"]
+        return @debugger = (@list.find {|d| d.name == debugger} unless debugger == "no")
+      end
       @debugger = @list.find(&:usable?)
     end
   end
@@ -204,7 +207,7 @@ module EnvUtil
         Process.wait(pid, Process::WNOHANG) rescue nil
         break
       end
-      if signals.empty? or !reprieve
+      if signals.empty? or !reprieve or dumped
         Process.wait(pid)
       else
         begin
@@ -515,7 +518,7 @@ end
 
 if defined?(RbConfig)
   module RbConfig
-    @ruby = EnvUtil.rubybin
+    @ruby = EnvUtil.rubybin.freeze
     class << self
       undef ruby if method_defined?(:ruby)
       attr_reader :ruby

@@ -17,7 +17,7 @@ typedef rb_id_serial_t id_key_t;
 static inline ID
 key2id(id_key_t key)
 {
-    return rb_id_serial_to_id(key);
+    return id_serial_to_id(key);
 }
 
 static inline id_key_t
@@ -27,21 +27,19 @@ id2key(ID id)
 }
 
 /* simple open addressing with quadratic probing.
-   uses mark-bit on collisions - need extra 1 bit,
-   ID is strictly 3 bits larger than rb_id_serial_t */
 
-#if SIZEOF_VALUE == 8
-/* The table body is a single buffer laid out as:
+   The table body is a single buffer laid out as:
 
-     [VALUE values[capa] | id_key_t keys[capa] | collision bitmap]
+     [VALUE values[capa] | id_key_t keys[capa]]
 
-   where the collision bitmap uses one mark bit per slot.  Keeping the
-   keys out of the item struct avoids padding them to the alignment of
-   VALUE.  The three regions are computed from buf and capa, so the
-   struct only needs to store the buffer pointer. */
-#define COLLISION_TABLE_SIZE(capa) roomof((size_t)(capa), CHAR_BIT)
-#define ID_TABLE_BUF_SIZE(capa) \
-    ((sizeof(VALUE) + sizeof(id_key_t)) * (size_t)(capa) + COLLISION_TABLE_SIZE(capa))
+   Keeping the keys out of the item struct avoids padding them to the
+   alignment of VALUE.
+   A key holds the ID serial shifted left by one,
+   and its low bit marks a collision on that slot.
+*/
+STATIC_ASSERT(id_key_collision_bit, RB_ID_SERIAL_MAX <= ((id_key_t)-1 >> 1));
+
+#define ID_TABLE_BUF_SIZE(capa) ((sizeof(VALUE) + sizeof(id_key_t)) * (size_t)(capa))
 
 static inline VALUE *
 id_table_items(struct rb_id_table *tbl)
@@ -55,44 +53,17 @@ id_table_keys(struct rb_id_table *tbl)
     return (id_key_t *)(id_table_items(tbl) + tbl->capa);
 }
 
-static inline uint8_t *
-id_table_collision_table(struct rb_id_table *tbl)
-{
-    return (uint8_t *)(id_table_keys(tbl) + tbl->capa);
-}
-
-#define ITEM_GET_KEY(tbl, i) (id_table_keys(tbl)[i])
-#define ITEM_KEY_ISSET(tbl, i) ((tbl)->buf && id_table_keys(tbl)[i])
-#define ITEM_COLLIDED(tbl, i) (id_table_collision_table(tbl)[(i) / CHAR_BIT] & ((uint8_t)1 << ((i) % CHAR_BIT)))
-#define ITEM_SET_COLLIDED(tbl, i) (id_table_collision_table(tbl)[(i) / CHAR_BIT] |= ((uint8_t)1 << ((i) % CHAR_BIT)))
+#define ITEM_GET_KEY(tbl, i) (id_table_keys(tbl)[i] >> 1)
+#define ITEM_KEY_ISSET(tbl, i) ((tbl)->buf && id_table_keys(tbl)[i] > 1)
+#define ITEM_COLLIDED(tbl, i) (id_table_keys(tbl)[i] & 1)
+#define ITEM_SET_COLLIDED(tbl, i) (id_table_keys(tbl)[i] |= 1)
 #define ITEM_VALUE(tbl, i) (id_table_items(tbl)[i])
 
 static inline void
 ITEM_SET_KEY(struct rb_id_table *tbl, int i, id_key_t key)
 {
-    id_table_keys(tbl)[i] = key;
+    id_table_keys(tbl)[i] = (key << 1) | ITEM_COLLIDED(tbl, i);
 }
-#else
-typedef struct rb_id_item {
-    id_key_t key;
-    VALUE    val;
-} item_t;
-
-#define ID_TABLE_BUF_SIZE(capa) (sizeof(item_t) * (size_t)(capa))
-#define id_table_items(tbl) ((item_t *)(tbl)->buf)
-
-#define ITEM_GET_KEY(tbl, i) (id_table_items(tbl)[i].key >> 1)
-#define ITEM_KEY_ISSET(tbl, i) (id_table_items(tbl)[i].key > 1)
-#define ITEM_COLLIDED(tbl, i) (id_table_items(tbl)[i].key & 1)
-#define ITEM_SET_COLLIDED(tbl, i) (id_table_items(tbl)[i].key |= 1)
-#define ITEM_VALUE(tbl, i) (id_table_items(tbl)[i].val)
-
-static inline void
-ITEM_SET_KEY(struct rb_id_table *tbl, int i, id_key_t key)
-{
-    id_table_items(tbl)[i].key = (key << 1) | ITEM_COLLIDED(tbl, i);
-}
-#endif
 
 static inline int
 round_capa(int capa)
@@ -110,11 +81,7 @@ round_capa(int capa)
 static void
 id_table_alloc_buf(struct rb_id_table *tbl, int capa)
 {
-#if SIZEOF_VALUE == 8
     tbl->buf = ruby_xcalloc(1, ID_TABLE_BUF_SIZE(capa));
-#else
-    tbl->buf = ZALLOC_N(item_t, capa);
-#endif
 }
 
 struct rb_id_table *
@@ -269,10 +236,9 @@ hash_table_show(struct rb_id_table *tbl)
 }
 #endif
 
-int
-rb_id_table_lookup(struct rb_id_table *tbl, ID id, VALUE *valp)
+static int
+rb_id_table_lookup_key(struct rb_id_table *tbl, id_key_t key, VALUE *valp)
 {
-    id_key_t key = id2key(id);
     int index = hash_table_index(tbl, key);
 
     if (index >= 0) {
@@ -282,6 +248,12 @@ rb_id_table_lookup(struct rb_id_table *tbl, ID id, VALUE *valp)
     else {
         return FALSE;
     }
+}
+
+int
+rb_id_table_lookup(struct rb_id_table *tbl, ID id, VALUE *valp)
+{
+    return rb_id_table_lookup_key(tbl, id2key(id), valp);
 }
 
 static int
@@ -450,19 +422,31 @@ rb_managed_id_table_dup(VALUE old_table)
 }
 
 int
+rb_managed_id_table_lookup_serial(VALUE table, id_key_t key, VALUE *valp)
+{
+    return rb_id_table_lookup_key(managed_id_table_ptr(table), key, valp);
+}
+
+int
 rb_managed_id_table_lookup(VALUE table, ID id, VALUE *valp)
 {
-    return rb_id_table_lookup(managed_id_table_ptr(table), id, valp);
+    return rb_managed_id_table_lookup_serial(table, id2key(id), valp);
+}
+
+int
+rb_managed_id_table_insert_serial(VALUE table, id_key_t key, VALUE val)
+{
+    int result = rb_id_table_insert_key(managed_id_table_ptr(table), key, val);
+    /* The table body is embedded (RUBY_TYPED_EMBEDDABLE), so the pointer above
+     * is interior.  Keep table live in case the insert grows the buffer. */
+    RB_GC_GUARD(table);
+    return result;
 }
 
 int
 rb_managed_id_table_insert(VALUE table, ID id, VALUE val)
 {
-    int result = rb_id_table_insert(managed_id_table_ptr(table), id, val);
-    /* The table body is embedded (RUBY_TYPED_EMBEDDABLE), so the pointer above
-     * is interior.  Keep table live in case the insert grows the buffer. */
-    RB_GC_GUARD(table);
-    return result;
+    return rb_managed_id_table_insert_serial(table, id2key(id), val);
 }
 
 size_t

@@ -134,6 +134,43 @@ static bool clear_attr_ccs_needed(rb_event_flag_t prev_events, rb_event_flag_t n
     return enable_c_call || enable_c_return;
 }
 
+static bool enable_call_needed(rb_event_flag_t prev_events, rb_event_flag_t new_events)
+{
+    return (prev_events & RUBY_EVENT_CALL) == 0 && (new_events & RUBY_EVENT_CALL);
+}
+
+static bool enable_return_needed(rb_event_flag_t prev_events, rb_event_flag_t new_events)
+{
+    return (prev_events & RUBY_EVENT_RETURN) == 0 && (new_events & RUBY_EVENT_RETURN);
+}
+
+static bool enable_newobj_needed(rb_event_flag_t prev_events_global, rb_event_flag_t new_events_global)
+{
+    return (new_events_global & RUBY_INTERNAL_EVENT_NEWOBJ) && !(prev_events_global & RUBY_INTERNAL_EVENT_NEWOBJ);
+}
+
+// Whether update_global_event_hooks() will rewrite ISeqs, CCs or JIT code. Must be called with the VM lock.
+static bool
+update_global_event_hooks_barrier_needed_p(rb_event_flag_t prev_events, rb_event_flag_t new_events)
+{
+    rb_event_flag_t new_events_global = (ruby_vm_event_flags & ~prev_events) | new_events;
+    return iseq_trace_set_all_needed(new_events) ||
+        clear_attr_ccs_needed(prev_events, new_events) ||
+        enable_call_needed(prev_events, new_events) ||
+        enable_return_needed(prev_events, new_events) ||
+        enable_newobj_needed(ruby_vm_event_flags, new_events_global);
+}
+
+// Lock only with a current Ractor.  ec is NULL in MMTk's hook-list free; a global
+// GC's sweep frees dead Ractors' hook lists with GET_RACTOR() == NULL (locking =
+// NULL deref, and the barrier already excludes); in VM destruct's free-at-exit walk
+// the thread structs are freed first (GET_RACTOR() = UAF) and it is single-threaded.
+static bool
+hook_list_vm_lockable_p(void)
+{
+    return rb_current_execution_context(false) && !ruby_vm_during_cleanup && GET_RACTOR() != NULL;
+}
+
 /* If the events are internal events (e.g. gc hooks), it updates them globally for all ractors. Otherwise
  * they are ractor local. You cannot listen to internal events through set_trace_func or TracePoint.
  * Some ractor-local tracepoint events cause global level iseq changes, so are still called `global events`.
@@ -141,24 +178,27 @@ static bool clear_attr_ccs_needed(rb_event_flag_t prev_events, rb_event_flag_t n
 static void
 update_global_event_hooks(rb_hook_list_t *list, rb_event_flag_t prev_events, rb_event_flag_t new_events, int change_iseq_events, int change_c_events)
 {
-    rb_execution_context_t *ec = rb_current_execution_context(false);
     unsigned int lev;
-
-    // Lock only with a current Ractor.  ec is NULL in MMTk's hook-list free; a global
-    // GC's sweep frees dead Ractors' hook lists with GET_RACTOR() == NULL (locking =
-    // NULL deref, and the barrier already excludes); in VM destruct's free-at-exit walk
-    // the thread structs are freed first (GET_RACTOR() = UAF) and it is single-threaded.
-    const bool vm_locked_here = ec && !ruby_vm_during_cleanup && GET_RACTOR() != NULL;
+    const bool vm_locked_here = hook_list_vm_lockable_p();
     if (vm_locked_here) {
         RB_VM_LOCK_ENTER_LEV(&lev);
-        rb_vm_barrier();
+
+        // Only rewriting ISeqs, CCs or JIT code needs the other Ractors stopped. Updating the
+        // event flags only needs the VM lock: it serializes writers, and readers tolerate a stale
+        // value since hook lists are walked under the VM lock. Removing a hook never needs the
+        // barrier, so a GC event hook can disable itself, inside the GC of any Ractor (which holds
+        // the no-barrier VM lock and must not join or start a barrier).
+        if (update_global_event_hooks_barrier_needed_p(prev_events, new_events)) {
+            // The barrier releases the VM lock while waiting, so everything below is computed after it
+            rb_vm_barrier();
+        }
     }
 
     rb_event_flag_t new_iseq_events = new_events & ISEQ_TRACE_EVENTS;
     rb_event_flag_t enabled_iseq_events = ruby_vm_event_enabled_global_flags & ISEQ_TRACE_EVENTS;
     bool new_iseq_events_p = iseq_trace_set_all_needed(new_events);
-    bool enable_call     = (prev_events & RUBY_EVENT_CALL)   == 0 && (new_events & RUBY_EVENT_CALL);
-    bool enable_return   = (prev_events & RUBY_EVENT_RETURN) == 0 && (new_events & RUBY_EVENT_RETURN);
+    bool enable_call     = enable_call_needed(prev_events, new_events);
+    bool enable_return   = enable_return_needed(prev_events, new_events);
     bool clear_attr_ccs_p = clear_attr_ccs_needed(prev_events, new_events);
 
     // FIXME: `ruby_vm_event_flags` should have the global list of event flags for internal events as well
@@ -198,7 +238,7 @@ update_global_event_hooks(rb_hook_list_t *list, rb_event_flag_t prev_events, rb_
     // ZJIT's inline allocation fast path bypasses rb_newobj, so it can't fire the
     // NEWOBJ internal event. Enabling such a hook invalidates the fast path code so
     // allocation falls back to the interpreter, which fires the event.
-    if ((new_events_global & RUBY_INTERNAL_EVENT_NEWOBJ) && !(prev_events_global & RUBY_INTERNAL_EVENT_NEWOBJ)) {
+    if (enable_newobj_needed(prev_events_global, new_events_global)) {
         rb_zjit_invalidate_newobj_hook();
     }
 
@@ -266,18 +306,20 @@ hook_list_connect(rb_hook_list_t *list, rb_event_hook_t *hook, int global_p)
 static void
 connect_non_targeted_event_hook(const rb_execution_context_t *ec, rb_event_hook_t *hook)
 {
-    rb_hook_list_t *list;
-
     /* internal events are VM-global, non-internal are ractor-local */
     VM_ASSERT(!(hook->events & RUBY_INTERNAL_EVENT_OBJSPACE_MASK) || !(hook->events & ~RUBY_INTERNAL_EVENT_OBJSPACE_MASK));
 
     if (hook->events & RUBY_INTERNAL_EVENT_OBJSPACE_MASK) {
-        list = rb_vm_global_hooks(ec);
+        // Every Ractor's GC walks the VM-global list, under the VM lock.
+        unsigned int lev;
+        const bool vm_locked_here = hook_list_vm_lockable_p();
+        if (vm_locked_here) RB_VM_LOCK_ENTER_LEV(&lev);
+        hook_list_connect(rb_vm_global_hooks(ec), hook, TRUE);
+        if (vm_locked_here) RB_VM_LOCK_LEAVE_LEV(&lev);
     }
     else {
-        list = rb_ec_ractor_hooks(ec);
+        hook_list_connect(rb_ec_ractor_hooks(ec), hook, TRUE);
     }
-    hook_list_connect(list, hook, TRUE);
 }
 
 static void
@@ -427,7 +469,13 @@ remove_event_hook(const rb_execution_context_t *ec, const rb_thread_t *filter_th
     int ret = 0;
 
     ret += remove_event_hook_from_list(rb_ec_ractor_hooks(ec), filter_th, func, data);
+
+    // Every Ractor's GC walks the VM-global list, under the VM lock.
+    unsigned int lev;
+    const bool vm_locked_here = hook_list_vm_lockable_p();
+    if (vm_locked_here) RB_VM_LOCK_ENTER_LEV(&lev);
     ret += remove_event_hook_from_list(rb_vm_global_hooks(ec), filter_th, func, data);
+    if (vm_locked_here) RB_VM_LOCK_LEAVE_LEV(&lev);
 
     return ret;
 }
@@ -545,7 +593,8 @@ exec_hooks_protected(rb_execution_context_t *ec_arg, rb_hook_list_t *list_arg, c
 
     exec_hooks_postcheck(ec, list);
 
-    if (raised) {
+    /* on a jump, the caller rethrows it past rb_longjmp() that would clear the flag */
+    if (raised && state == TAG_NONE) {
         rb_ec_set_raised(ec);
     }
 
@@ -885,7 +934,7 @@ call_trace_func(rb_event_flag_t event, VALUE proc, VALUE self, ID id, VALUE klas
 
     argv[0] = eventname;
     argv[1] = filename;
-    argv[2] = INT2FIX(line);
+    argv[2] = INT2NUM(line);
     argv[3] = id ? ID2SYM(id) : Qnil;
     argv[4] = Qnil;
     if (self && (filename != Qnil) &&
@@ -1027,7 +1076,7 @@ VALUE
 rb_tracearg_lineno(rb_trace_arg_t *trace_arg)
 {
     fill_path_and_lineno(trace_arg);
-    return INT2FIX(trace_arg->lineno);
+    return INT2NUM(trace_arg->lineno);
 }
 VALUE
 rb_tracearg_path(rb_trace_arg_t *trace_arg)
@@ -1421,7 +1470,7 @@ rb_tracepoint_enable_for_target(VALUE tpval, VALUE target, VALUE target_line)
         }
 
         /* iseq */
-        n += rb_iseq_add_local_tracepoint_recursively(iseq, tp->events, tpval, line, target_bmethod);
+        n += rb_iseq_add_local_tracepoint_recursively(iseq, tp->events & ISEQ_TRACE_EVENTS, tpval, line, target_bmethod);
         if (n > 0) {
             rb_hash_aset(tp->local_target_set, (VALUE)iseq, Qtrue);
 
@@ -1924,9 +1973,10 @@ rb_postponed_job_trigger_for_ractor(unsigned int h, VALUE running_ractor)
 
     RUBY_ATOMIC_OR(r->postponed_job_triggered_bits, (((rb_atomic_t)1UL) << h));
 
-    /* The racy running_ec read is benign: whichever of the target's threads
-     * checks interrupts first drains the whole per-Ractor mask. */
-    rb_execution_context_t *target_ec = r->threads.running_ec;
+    /* Read after the OR: a thread taking the GVL publishes running_ec, then reads the
+     * mask (rb_ractor_thread_switch), so one of us flags it.  Whichever of the target's
+     * threads checks interrupts first drains the whole per-Ractor mask. */
+    rb_execution_context_t *target_ec = RUBY_ATOMIC_PTR_LOAD(r->threads.running_ec);
     if (target_ec == NULL && r->threads.main) {
         target_ec = r->threads.main->ec;
     }

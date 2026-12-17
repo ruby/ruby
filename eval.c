@@ -83,6 +83,7 @@ ruby_setup(void)
 #endif
     Init_BareVM();
     Init_default_shapes();
+    Init_default_const_path();
     rb_vm_encoded_insn_data_table_init();
     Init_enable_box();
     Init_vm_objects();
@@ -703,10 +704,7 @@ static int
 extract_raise_options(int argc, VALUE *argv, VALUE *cause)
 {
     // Keyword arguments:
-    static ID keywords[1] = {0};
-    if (!keywords[0]) {
-        CONST_ID(keywords[0], "cause");
-    }
+    ID keywords[1] = {id_cause};
 
     if (argc > 0) {
         VALUE options;
@@ -766,6 +764,12 @@ rb_exception_setup(int argc, VALUE *argv)
 
         // Prevent self-referential cause (e.g. `raise $!`):
         if (resolved_cause == exception) {
+            resolved_cause = Qnil;
+        }
+
+        // A non-local exit in flight keeps its throw data in errinfo, and
+        // throw data is not an exception:
+        if (THROW_DATA_P(resolved_cause)) {
             resolved_cause = Qnil;
         }
     }
@@ -1407,10 +1411,7 @@ ensure_class_or_module(VALUE obj)
 static VALUE
 hidden_identity_hash_new(void)
 {
-    VALUE hash = rb_ident_hash_new();
-
-    RBASIC_CLEAR_CLASS(hash); /* hide from ObjectSpace */
-    return hash;
+    return rb_obj_hide(rb_ident_hash_new());
 }
 
 static VALUE
@@ -1543,7 +1544,24 @@ static void
 rb_using_module(rb_cref_t *cref, VALUE module)
 {
     Check_Type(module, T_MODULE);
-    rb_using_module_recursive(cref, module);
+    if (RB_OBJ_SHAREABLE_P((VALUE)cref)) {
+        /* Other Ractors may already be reading this cref's refinements, so fill in a
+         * private copy and publish it shareable, as rb_vm_cref_make_shareable would. */
+        rb_cref_t *tmp = rb_vm_cref_dup_without_refinements(cref);
+        VALUE refs = CREF_REFINEMENTS(cref);
+        if (!NIL_P(refs)) CREF_REFINEMENTS_SET(tmp, rb_hash_dup(refs));
+        rb_using_module_recursive(tmp, module);
+        refs = CREF_REFINEMENTS(tmp);
+        if (!NIL_P(refs)) {
+            OBJ_FREEZE(refs);
+            RB_OBJ_SET_SHAREABLE(refs);
+            CREF_REFINEMENTS_SET(cref, refs);
+            CREF_OMOD_SHARED_SET(cref);
+        }
+    }
+    else {
+        rb_using_module_recursive(cref, module);
+    }
     rb_clear_all_refinement_method_cache();
 }
 
@@ -1616,7 +1634,12 @@ rb_refinement_setup(struct rb_refinements_data *data, VALUE module, VALUE klass)
     CONST_ID(id_activated_refinements, "__activated_refinements__");
     activated_refinements = rb_attr_get(module, id_activated_refinements);
     if (NIL_P(activated_refinements)) {
+        /* This becomes the refinements table of every refine block's cref and so of any
+         * cref under them, which other Ractors can reach.  Later refine calls add to it
+         * in place, so it can't be frozen like other published tables, but its entries
+         * are all refinement iclasses (shareable), so it can be shareable from the start. */
         activated_refinements = hidden_identity_hash_new();
+        RB_OBJ_SET_SHAREABLE(activated_refinements);
         rb_ivar_set(module, id_activated_refinements,
                     activated_refinements);
     }
@@ -1632,7 +1655,7 @@ rb_refinement_setup(struct rb_refinements_data *data, VALUE module, VALUE klass)
         CONST_ID(id_defined_at, "__defined_at__");
         rb_ivar_set(refinement, id_defined_at, module);
         CONST_ID(id_using_iclasses, "__using_iclasses__");
-        rb_ivar_set(refinement, id_using_iclasses, rb_wmap_new_hidden());
+        rb_ivar_set(refinement, id_using_iclasses, rb_wmap_new_hidden_shareable());
         rb_hash_aset(refinements, klass, refinement);
         add_activated_refinement(activated_refinements, klass, refinement);
     }
@@ -1876,9 +1899,6 @@ struct refinement_import_methods_arg {
     VALUE refinement;
     VALUE module;
 };
-
-/* vm.c */
-rb_cref_t *rb_vm_cref_dup_without_refinements(const rb_cref_t *cref);
 
 static enum rb_id_table_iterator_result
 refinement_import_methods_i(ID key, VALUE value, void *data)

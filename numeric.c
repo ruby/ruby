@@ -952,12 +952,9 @@ rb_float_new_in_heap(double d)
 static VALUE
 flo_to_s(VALUE flt)
 {
-    enum {decimal_mant = DBL_MANT_DIG-DBL_DIG};
-    enum {float_dig = DBL_DIG+1};
-    char buf[float_dig + roomof(decimal_mant, CHAR_BIT) + 10];
+    char buf[RUBY_FLOAT_STR_MAX_LEN], *p = buf;
+    char *digits, *e;
     double value = RFLOAT_VALUE(flt);
-    VALUE s;
-    char *p, *e;
     int sign, decpt, digs;
 
     if (isinf(value)) {
@@ -968,59 +965,60 @@ flo_to_s(VALUE flt)
     else if (isnan(value))
         return rb_usascii_str_new2("NaN");
 
-    p = ruby_dtoa(value, 0, 0, &decpt, &sign, &e);
-    s = sign ? rb_usascii_str_new_cstr("-") : rb_usascii_str_new(0, 0);
-    if ((digs = (int)(e - p)) >= (int)sizeof(buf)) digs = (int)sizeof(buf) - 1;
-    memcpy(buf, p, digs);
-    free(p);
-    if (decpt > 0) {
-        if (decpt < digs) {
-            memmove(buf + decpt + 1, buf + decpt, digs - decpt);
-            buf[decpt] = '.';
-            rb_str_cat(s, buf, digs + 1);
-        }
-        else if (decpt <= DBL_DIG) {
-            rb_len_t len;
-            char *ptr;
-            rb_str_cat(s, buf, digs);
-            rb_str_resize(s, (len = RSTRING_LEN(s)) + decpt - digs + 2);
-            ptr = RSTRING_PTR(s) + len;
-            if (decpt > digs) {
-                memset(ptr, '0', decpt - digs);
-                ptr += decpt - digs;
-            }
-            memcpy(ptr, ".0", 2);
+    digits = ruby_dtoa(value, 0, 0, &decpt, &sign, &e);
+    digs = (int)(e - digits);
+    if (sign) *p++ = '-';
+    if (0 < decpt && decpt < digs) {
+        /* 123.45 */
+        memcpy(p, digits, decpt);
+        p += decpt;
+        *p++ = '.';
+        memcpy(p, digits + decpt, digs - decpt);
+        p += digs - decpt;
+    }
+    else if (0 < decpt && decpt <= DBL_DIG) {
+        /* 1234500.0 */
+        memcpy(p, digits, digs);
+        p += digs;
+        memset(p, '0', decpt - digs);
+        p += decpt - digs;
+        *p++ = '.';
+        *p++ = '0';
+    }
+    else if (-4 < decpt && decpt <= 0) {
+        /* 0.0012345 */
+        *p++ = '0';
+        *p++ = '.';
+        memset(p, '0', -decpt);
+        p += -decpt;
+        memcpy(p, digits, digs);
+        p += digs;
+    }
+    else {
+        /* 1.2345e+19 */
+        unsigned int exponent = decpt > 0 ? decpt - 1U : 1U - decpt;
+        *p++ = digits[0];
+        *p++ = '.';
+        if (digs > 1) {
+            memcpy(p, digits + 1, digs - 1);
+            p += digs - 1;
         }
         else {
-            goto exp;
+            *p++ = '0';
         }
+        *p++ = 'e';
+        *p++ = decpt > 0 ? '+' : '-';
+        if (exponent >= 100) {
+            char *end = buf + numberof(buf);
+            size_t len = ruby_convert_to_decimals(end, exponent / 100);
+            memmove(p, end - len, len);
+            p += len;
+        }
+        memcpy(p, ruby_decimal_digit_pairs[exponent % 100], 2);
+        p += 2;
     }
-    else if (decpt > -4) {
-        rb_len_t len;
-        char *ptr;
-        rb_str_cat(s, "0.", 2);
-        rb_str_resize(s, (len = RSTRING_LEN(s)) - decpt + digs);
-        ptr = RSTRING_PTR(s);
-        memset(ptr += len, '0', -decpt);
-        memcpy(ptr -= decpt, buf, digs);
-    }
-    else {
-        goto exp;
-    }
-    return s;
-
-  exp:
-    if (digs > 1) {
-        memmove(buf + 2, buf + 1, digs - 1);
-    }
-    else {
-        buf[2] = '0';
-        digs++;
-    }
-    buf[1] = '.';
-    rb_str_cat(s, buf, digs + 1);
-    rb_str_catf(s, "e%+03d", decpt - 1);
-    return s;
+    free(digits);
+    return rb_usascii_str_new(buf, p - buf);
 }
 
 /*
@@ -1403,7 +1401,7 @@ flo_divmod(VALUE x, VALUE y)
  *    f ** -2             # => 0.1014239928597509
  *    f ** 2.1            # => 11.054834900588839
  *    f ** Rational(2, 1) # => 9.8596
- *    f ** Complex(2, 0)  # => (9.8596+0i)
+ *    f ** Complex(2, 0)  # => (9.8596+0.0i)
  *
  */
 
@@ -2343,6 +2341,11 @@ rb_int_round(VALUE num, int ndigits, enum ruby_num_rounding_mode mode)
 static VALUE
 rb_int_floor(VALUE num, int ndigits)
 {
+    /* Avoid computing a huge 10**-ndigits when the result is 0 */
+    if (!int_neg_p(num) && int_round_zero_p(num, ndigits)) {
+        return INT2FIX(0);
+    }
+
     VALUE f = int_pow(10, -ndigits);
     if (FIXNUM_P(num) && FIXNUM_P(f)) {
         SIGNED_VALUE x = FIX2LONG(num), y = FIX2LONG(f);
@@ -2364,6 +2367,11 @@ rb_int_floor(VALUE num, int ndigits)
 static VALUE
 rb_int_ceil(VALUE num, int ndigits)
 {
+    /* Avoid computing a huge 10**-ndigits when the result is 0 */
+    if (!int_pos_p(num) && int_round_zero_p(num, ndigits)) {
+        return INT2FIX(0);
+    }
+
     VALUE f = int_pow(10, -ndigits);
     if (FIXNUM_P(num) && FIXNUM_P(f)) {
         SIGNED_VALUE x = FIX2LONG(num), y = FIX2LONG(f);
@@ -4092,34 +4100,7 @@ rb_fix2str(VALUE x, int base)
     else {
         u = val;
     }
-    if (base == 10) {
-        /* Emit two digits per iteration from a precomputed table.  The
-         * compiler lowers `u % 100` and `u / 100` to a single multiply +
-         * shift, so each iteration costs roughly one multiply, one shift,
-         * and two stores.  About 2x fewer iterations than the classic
-         * per-digit loop for multi-digit inputs. */
-        while (u >= 100) {
-            unsigned long idx = (u % 100) * 2;
-            u /= 100;
-            b -= 2;
-            b[0] = ruby_decimal_digit_pairs[idx];
-            b[1] = ruby_decimal_digit_pairs[idx + 1];
-        }
-        if (u >= 10) {
-            unsigned long idx = u * 2;
-            b -= 2;
-            b[0] = ruby_decimal_digit_pairs[idx];
-            b[1] = ruby_decimal_digit_pairs[idx + 1];
-        }
-        else {
-            *--b = (char)('0' + u);
-        }
-    }
-    else {
-        do {
-            *--b = ruby_digitmap[(int)(u % base)];
-        } while (u /= base);
-    }
+    b -= ruby_convert_to_digits(b, u, base);
     if (neg) {
         *--b = '-';
     }
@@ -5705,7 +5686,7 @@ rb_int_abs(VALUE num)
 static VALUE
 fix_size(VALUE fix)
 {
-    return INT2FIX(sizeof(long));
+    return INT2FIX(sizeof(rb_len_t));
 }
 
 VALUE
@@ -5751,24 +5732,22 @@ rb_fix_bit_count(VALUE fix)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    bit_count -> integer
  *
- *  Returns the number of set bits (bits equal to 1) in the binary
- *  representation of +self+, also known as the population count or
- *  Hamming weight.
+ *  Returns the number of set bits in the binary value of `self`;
+ *  also known as the population count
+ *  or [Hamming weight](https://en.wikipedia.org/wiki/Hamming_weight):
  *
- *    0.bit_count            # => 0
- *    1.bit_count            # => 1
- *    7.bit_count            # => 3
- *    0b10101.bit_count      # => 3
- *    255.bit_count          # => 8
- *    (2**1000).bit_count    # => 1
- *    (2**1000-1).bit_count  # => 1000
- *
- *  Raises an exception if +self+ is negative.
- *
- *    (-1).bit_count # Raises ArgumentError
+ *  ```ruby
+ *  0b0.bit_count                # => 0
+ *  0b101010.bit_count           # => 3
+ *  0b010101.bit_count           # => 3
+ *  0b1111111111111111.bit_count # => 16
+ *  (-1).bit_count # Raises ArgumentError: 'Integer#bit_count': bit_count is undefined for negative integers.
+ *  ```
  *
  */
 
@@ -5915,50 +5894,6 @@ static VALUE
 int_upto_size(VALUE from, VALUE args, VALUE eobj)
 {
     return ruby_num_interval_step_size(from, RARRAY_AREF(args, 0), INT2FIX(1), FALSE);
-}
-
-/*
- *  call-seq:
- *    upto(limit) {|i| ... } -> self
- *    upto(limit)            ->  enumerator
- *
- *  Calls the given block with each integer value from +self+ up to +limit+;
- *  returns +self+:
- *
- *    a = []
- *    5.upto(10) {|i| a << i }              # => 5
- *    a                                     # => [5, 6, 7, 8, 9, 10]
- *    a = []
- *    -5.upto(0) {|i| a << i }              # => -5
- *    a                                     # => [-5, -4, -3, -2, -1, 0]
- *    5.upto(4) {|i| fail 'Cannot happen' } # => 5
- *
- *  With no block given, returns an Enumerator.
- *
- */
-
-static VALUE
-int_upto(VALUE from, VALUE to)
-{
-    RETURN_SIZED_ENUMERATOR(from, 1, &to, int_upto_size);
-    if (FIXNUM_P(from) && FIXNUM_P(to)) {
-        long i, end;
-
-        end = FIX2LONG(to);
-        for (i = FIX2LONG(from); i <= end; i++) {
-            rb_yield(LONG2FIX(i));
-        }
-    }
-    else {
-        VALUE i = from, c;
-
-        while (!(c = rb_funcall(i, '>', 1, to))) {
-            rb_yield(i);
-            i = rb_funcall(i, '+', 1, INT2FIX(1));
-        }
-        ensure_cmp(c, i, to);
-    }
-    return from;
 }
 
 static VALUE
@@ -6615,7 +6550,6 @@ Init_Numeric(void)
     rb_define_method(rb_cInteger, "allbits?", int_allbits_p, 1);
     rb_define_method(rb_cInteger, "anybits?", int_anybits_p, 1);
     rb_define_method(rb_cInteger, "nobits?", int_nobits_p, 1);
-    rb_define_method(rb_cInteger, "upto", int_upto, 1);
     rb_define_method(rb_cInteger, "downto", int_downto, 1);
     rb_define_method(rb_cInteger, "succ", int_succ, 0);
     rb_define_method(rb_cInteger, "next", int_succ, 0);

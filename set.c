@@ -549,6 +549,8 @@ set_initialize_with_block(RB_BLOCK_CALL_FUNC_ARGLIST(i, set))
 static VALUE
 set_i_initialize(int argc, VALUE *argv, VALUE set)
 {
+    rb_check_frozen(set);
+
     if (RBASIC(set)->flags & RSET_INITIALIZED) {
         rb_raise(rb_eRuntimeError, "cannot reinitialize set");
     }
@@ -582,6 +584,8 @@ set_i_initialize(int argc, VALUE *argv, VALUE set)
 static VALUE
 set_i_initialize_copy(VALUE set, VALUE other)
 {
+    rb_check_frozen(set);
+
     if (set == other) return set;
 
     if (set_iterating_p(set)) {
@@ -591,8 +595,12 @@ set_i_initialize_copy(VALUE set, VALUE other)
     struct set_object *sobj;
     TypedData_Get_Struct(set, struct set_object, &set_data_type, sobj);
 
+    set_table *other_table = RSET_TABLE(other);
+    set_table new_table;
+    set_copy(&new_table, other_table);
     set_free_embedded_table(&sobj->table);
-    set_copy(&sobj->table, RSET_TABLE(other));
+    sobj->table = new_table;
+    RB_GC_GUARD(other);
     rb_gc_writebarrier_remember(set);
 
     return set;
@@ -692,6 +700,23 @@ set_i_to_a(VALUE set)
 /*
  *  call-seq:
  *    to_set {|element| ... } -> new_set
+ *    to_set -> new_set
+ *
+ *  Returns a new set containing the elements of +self+;
+ *  with a block given, the set contains the block's return values instead:
+ *
+ *    [3, 1, 2, 1].to_set           # => Set[3, 1, 2]
+ *    [3, 1, 2, 1].to_set {|i| -i } # => Set[-3, -1, -2]
+ */
+static VALUE
+enum_to_set(VALUE obj)
+{
+    return rb_funcall_passing_block(rb_cSet, id_new, 1, &obj);
+}
+
+/*
+ *  call-seq:
+ *    to_set {|element| ... } -> new_set
  *    to_set -> self or new_set
  *
  *  With a block given, creates and returns a new set;
@@ -724,7 +749,7 @@ set_i_to_set(VALUE set)
         return set;
     }
 
-    return rb_funcall_passing_block(rb_cSet, id_new, 1, &set);
+    return enum_to_set(set);
 }
 
 /*
@@ -863,9 +888,11 @@ set_i_delete_p(VALUE set, VALUE item)
 }
 
 static int
-set_delete_if_i(st_data_t key, st_data_t dummy)
+set_delete_if_i(st_data_t key, st_data_t set)
 {
-    return RTEST(rb_yield((VALUE)key)) ? ST_DELETE : ST_CONTINUE;
+    if (!RTEST(rb_yield((VALUE)key))) return ST_CONTINUE;
+    rb_check_frozen((VALUE)set);
+    return ST_DELETE;
 }
 
 /*
@@ -890,7 +917,7 @@ set_i_delete_if(VALUE set)
 {
     RETURN_SIZED_ENUMERATOR(set, 0, 0, set_enum_size);
     rb_check_frozen(set);
-    set_iter(set, set_delete_if_i, 0);
+    set_iter(set, set_delete_if_i, set);
     set_compact_after_delete(set);
     return set;
 }
@@ -919,7 +946,7 @@ set_i_reject(VALUE set)
 
     set_table *table = RSET_TABLE(set);
     size_t n = set_table_size(table);
-    set_iter(set, set_delete_if_i, 0);
+    set_iter(set, set_delete_if_i, set);
 
     if (n == set_table_size(table)) return Qnil;
 
@@ -1275,6 +1302,7 @@ static VALUE
 set_merge_block(RB_BLOCK_CALL_FUNC_ARGLIST(key, set))
 {
     VALUE element = key;
+    rb_check_frozen(set);
     set_insert_wb(set, element);
     return element;
 }
@@ -1349,15 +1377,22 @@ set_reset_table_with_type(VALUE set, const struct st_hash_type *type)
 
     size_t size = set_table_size(old);
     if (size > 0) {
-        set_table *new = set_init_table_with_size(NULL, type, size);
+        VALUE tmp = set_alloc_with_size_and_type(0, size, type);
+        set_table *new = RSET_TABLE(tmp);
         struct set_merge_args args = {
-            .set = set,
+            .set = tmp,
             .into = new
         };
         set_iter(set, set_merge_i, (st_data_t)&args);
-        set_free_embedded_table(&sobj->table);
-        memcpy(&sobj->table, new, sizeof(*new));
-        SIZED_FREE(new);
+        if (set_iterating_p(set)) {
+            rb_raise(rb_eRuntimeError, "reset during iteration");
+        }
+        set_table old_table = sobj->table;
+        sobj->table = *new;
+        *new = old_table;
+        rb_gc_writebarrier_remember(set);
+        rb_gc_writebarrier_remember(tmp);
+        RB_GC_GUARD(tmp);
     }
     else {
         sobj->table.type = type;
@@ -1509,7 +1544,7 @@ set_i_xor(VALUE set, VALUE other)
         set_merge_enum_into(tmp, other);
         set_iter(tmp, set_xor_i, (st_data_t)new_set);
     }
-    set_compact_after_delete(set);
+    set_compact_after_delete(new_set);
 
     return new_set;
 }
@@ -1678,10 +1713,11 @@ set_i_collect(VALUE set)
 }
 
 static int
-set_keep_if_i(st_data_t key, st_data_t into)
+set_keep_if_i(st_data_t key, st_data_t set)
 {
     if (!RTEST(rb_yield((VALUE)key))) {
-        set_table_delete((set_table *)into, &key);
+        rb_check_frozen((VALUE)set);
+        set_table_delete(RSET_TABLE((VALUE)set), &key);
     }
     return ST_CONTINUE;
 }
@@ -1710,7 +1746,7 @@ set_i_keep_if(VALUE set)
     RETURN_SIZED_ENUMERATOR(set, 0, 0, set_enum_size);
     rb_check_frozen(set);
 
-    set_iter(set, set_keep_if_i, (st_data_t)RSET_TABLE(set));
+    set_iter(set, set_keep_if_i, set);
     set_compact_after_delete(set);
 
     return set;
@@ -1740,7 +1776,7 @@ set_i_select(VALUE set)
 
     set_table *table = RSET_TABLE(set);
     size_t n = set_table_size(table);
-    set_iter(set, set_keep_if_i, (st_data_t)table);
+    set_iter(set, set_keep_if_i, set);
     set_compact_after_delete(set);
 
     return (n == set_table_size(table)) ? Qnil : set;
@@ -1773,6 +1809,7 @@ set_i_replace(VALUE set, VALUE other)
 
         // make sure enum is enumerable before calling clear
         enum_method_id(other);
+        rb_check_frozen(set);
 
         set_table_clear(RSET_TABLE(set));
         set_merge_enum_into(set, other);
@@ -2413,7 +2450,7 @@ rb_set_size(VALUE set)
  *
  * \Set includes module Enumerable, and is easy to use with other enumerable objects.
  * Many of its methods accept enumerable objects as arguments;
- * any enumerable object may be converted to a set via #to_set.
+ * any enumerable object may be converted to a set via {#to_set}[rdoc-ref:Enumerable#to_set].
  *
  * == Contact
  *
@@ -2495,13 +2532,13 @@ rb_set_size(VALUE set)
  *   Returns whether +self+ considers only identity
  *   when comparing elements.
  * - #proper_subset? (aliased as #<):
- *   Returns whether the given enumerable is a proper subset of +self+.
+ *   Returns whether +self+ is a proper subset of the given enumerable.
  * - #proper_superset? (aliased as #>):
- *   Returns whether the given enumerable is a proper superset of +self+.
+ *   Returns whether +self+ is a proper superset of the given enumerable.
  * - #subset? (aliased as #<=):
- *   Returns whether the given object is a subset of +self+.
+ *   Returns whether +self+ is a subset of the given object.
  * - #superset? (aliased as #>=):
- *   Returns whether the given enumerable is a superset of +self+.
+ *   Returns whether +self+ is a superset of the given enumerable.
  *
  * === Methods for Querying
  *
@@ -2663,6 +2700,8 @@ Init_Set(void)
     rb_define_alias(rb_cSet, ">=", "superset?");
     rb_define_method(rb_cSet, "to_a", set_i_to_a, 0);
     rb_define_method(rb_cSet, "to_set", set_i_to_set, 0);
+
+    rb_define_method(rb_mEnumerable, "to_set", enum_to_set, 0);
 
     /* :nodoc: */
     VALUE compat = rb_define_class_under(rb_cSet, "compatible", rb_cObject);

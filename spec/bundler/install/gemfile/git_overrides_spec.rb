@@ -19,6 +19,58 @@ RSpec.describe "bundle install with git sources" do
       expect(out).to eq("LOCAL")
     end
 
+    it "resolves a relative local override against the project root from a subdirectory" do
+      local = lib_path("local-myrack")
+      build_git "myrack", "0.8", path: local
+
+      gemfile <<-G
+        source "https://gem.repo1"
+        gem "myrack", :git => "#{lib_path("myrack-0.8")}", :branch => "main"
+      G
+
+      env = { "BUNDLE_LOCAL__MYRACK" => local.relative_path_from(bundled_app).to_s }
+      bundle :install, env: env
+      bundle :check, dir: bundled_app("subdir").mkpath, env: env
+      expect(out).to include("The Gemfile's dependencies are satisfied")
+    end
+
+    it "expands a home-relative local override" do
+      build_git "myrack", "0.8", path: home("local-myrack")
+
+      gemfile <<-G
+        source "https://gem.repo1"
+        gem "myrack", :git => "#{lib_path("myrack-0.8")}", :branch => "main"
+      G
+
+      bundle :install, env: { "BUNDLE_LOCAL__MYRACK" => "~/local-myrack" }
+      expect(out).to include("Bundle complete!")
+    end
+
+    it "reports a Git error for a local override with an unknown home directory" do
+      skip "problems with ~ expansion" if Gem.win_platform?
+
+      gemfile <<-G
+        source "https://gem.repo1"
+        gem "myrack", :git => "#{lib_path("myrack-0.8")}", :branch => "main"
+      G
+
+      path = "~some_unexisting_user/local-myrack"
+      bundle :install, env: { "BUNDLE_LOCAL__MYRACK" => path }, raise_on_error: false
+      expect(exitstatus).to eq(11)
+      expect(err).to include("Cannot use local override", path, "bundle config unset local.myrack")
+    end
+
+    it "rejects an empty local override" do
+      gemfile <<-G
+        source "https://gem.repo1"
+        gem "myrack", :git => "#{lib_path("myrack-0.8")}", :branch => "main"
+      G
+
+      bundle :install, env: { "BUNDLE_LOCAL__MYRACK" => "" }, raise_on_error: false
+      expect(exitstatus).to eq(11)
+      expect(err).to include("does not exist", "bundle config unset local.myrack")
+    end
+
     it "chooses the local repository on runtime" do
       build_git "myrack", "0.8"
 
@@ -520,6 +572,87 @@ RSpec.describe "bundle install with git sources" do
     G
 
     expect(the_bundle).to include_gems "has_submodule 1.0"
+  end
+
+  it "fails when a locked install cannot clone a submodule" do
+    # CVE-2022-39253: https://lore.kernel.org/lkml/xmqq4jw1uku5.fsf@gitster.g/
+    system(*%W[git config --global protocol.file.allow always])
+
+    build_git "submodule", "1.0"
+    build_git "has_submodule", "1.0"
+    git "submodule add #{lib_path("submodule-1.0")} submodule-1.0", lib_path("has_submodule-1.0")
+    git "commit -m \"submodulator\"", lib_path("has_submodule-1.0")
+
+    install_gemfile <<-G
+      source "https://gem.repo1"
+      git "#{lib_path("has_submodule-1.0")}", :submodules => true do
+        gem "has_submodule"
+      end
+    G
+
+    FileUtils.mv(lib_path("submodule-1.0"), lib_path("submodule-gone"))
+    FileUtils.rm_rf(default_bundle_path("bundler/gems"))
+
+    bundle :install, retry: 0, raise_on_error: false
+
+    expect(exitstatus).not_to eq(0)
+    expect(err).to include("git submodule update --init --recursive")
+  end
+
+  it "fails when a locked install over an interrupted checkout cannot clone a submodule" do
+    # CVE-2022-39253: https://lore.kernel.org/lkml/xmqq4jw1uku5.fsf@gitster.g/
+    system(*%W[git config --global protocol.file.allow always])
+
+    build_git "submodule", "1.0"
+    build_git "has_submodule", "1.0"
+    git "submodule add #{lib_path("submodule-1.0")} submodule-1.0", lib_path("has_submodule-1.0")
+    git "commit -m \"submodulator\"", lib_path("has_submodule-1.0")
+
+    install_gemfile <<-G
+      source "https://gem.repo1"
+      git "#{lib_path("has_submodule-1.0")}", :submodules => true do
+        gem "has_submodule"
+      end
+    G
+
+    FileUtils.mv(lib_path("submodule-1.0"), lib_path("submodule-gone"))
+    # Leave only what the clone step writes, as when copy_to is interrupted before the reset
+    checkout = Pathname.glob(default_bundle_path("bundler/gems/has_submodule-1.0-*")).first
+    (checkout.children - [checkout.join(".git")]).each {|child| FileUtils.rm_rf(child) }
+    FileUtils.rm_rf(checkout.join(".git/modules"))
+
+    bundle :install, retry: 0, raise_on_error: false
+
+    expect(exitstatus).not_to eq(0)
+    expect(err).to include("git submodule update --init --recursive")
+  end
+
+  it "keeps a local override checkout when its submodule update fails" do
+    # CVE-2022-39253: https://lore.kernel.org/lkml/xmqq4jw1uku5.fsf@gitster.g/
+    system(*%W[git config --global protocol.file.allow always])
+
+    build_git "submodule", "1.0"
+    build_git "has_submodule", "1.0"
+    git "submodule add #{lib_path("submodule-1.0")} submodule-1.0", lib_path("has_submodule-1.0")
+    git "commit -m \"submodulator\"", lib_path("has_submodule-1.0")
+
+    install_gemfile <<-G
+      source "https://gem.repo1"
+      git "#{lib_path("has_submodule-1.0")}", :submodules => true, :branch => "main" do
+        gem "has_submodule"
+      end
+    G
+
+    git "clone --quiet #{lib_path("has_submodule-1.0")} #{lib_path("local-has_submodule")}", lib_path
+    File.write(lib_path("local-has_submodule/WIP.txt"), "work in progress")
+    FileUtils.mv(lib_path("submodule-1.0"), lib_path("submodule-gone"))
+
+    bundle %(config set local.has_submodule #{lib_path("local-has_submodule")})
+    bundle :install, redownload: true, retry: 0, raise_on_error: false
+
+    expect(exitstatus).not_to eq(0)
+    expect(err).to include("git submodule update --init --recursive")
+    expect(lib_path("local-has_submodule/WIP.txt")).to exist
   end
 
   it "does not warn when deiniting submodules" do

@@ -509,7 +509,7 @@ module Net::HTTPHeader
   alias canonical_each each_capitalized
 
   def capitalize(name)  # :nodoc:
-    name.to_s.split('-'.freeze).map {|s| s.capitalize }.join('-'.freeze)
+    name.to_s.split('-'.freeze, -1).map {|s| s.capitalize(:ascii) }.join('-'.freeze)
   end
   private :capitalize
 
@@ -699,7 +699,7 @@ module Net::HTTPHeader
   def chunked?
     return false unless @header['transfer-encoding']
     field = self['Transfer-Encoding']
-    (/(?:\A|[^\-\w])chunked(?![\-\w])\s*(?:,\s*)*\z/i =~ field) ? true : false
+    (/(?:\A|[,)])\s*chunked\s*(?:,\s*)*\z/i =~ field) ? true : false
   end
 
   # Returns a Range object representing the value of field

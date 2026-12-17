@@ -169,13 +169,25 @@ module Bundler
             git "fetch", "--force", "--quiet", *extra_fetch_args(ref), dir: destination
           end
 
-          git "reset", "--hard", revision, dir: destination
+          # A checkout that already had a working tree may be a local override, which
+          # is the user's own working copy, so a failure only discards one that had none.
+          checked_out = installed_to?(destination)
+          begin
+            git "reset", "--hard", revision, dir: destination
 
-          if submodules
-            git_retry "submodule", "update", "--init", "--recursive", dir: destination
-          elsif Gem::Version.create(version) >= Gem::Version.create("2.9.0")
-            inner_command = "git -C $toplevel submodule deinit --force $sm_path"
-            git_retry "submodule", "foreach", "--quiet", inner_command, dir: destination
+            if submodules
+              git_retry "submodule", "update", "--init", "--recursive", dir: destination
+            elsif Gem::Version.create(version) >= Gem::Version.create("2.9.0")
+              inner_command = "git -C $toplevel submodule deinit --force $sm_path"
+              git_retry "submodule", "foreach", "--quiet", inner_command, dir: destination
+            end
+          rescue GitCommandError
+            unless checked_out
+              SharedHelpers.filesystem_access(destination) do |p|
+                FileUtils.rm_rf(p)
+              end
+            end
+            raise
           end
         end
 
@@ -474,7 +486,9 @@ module Bundler
           raise GitNotInstalledError.new unless Bundler.git_present?
 
           require "shellwords"
-          URICredentialsFilter.credential_filtered_string("git #{command.shelljoin}", configured_uri)
+          # Redacted per argument, see #capture.
+          redacted = command.map {|arg| URICredentialsFilter.credential_filtered_string(arg, configured_uri) }
+          "git #{redacted.shelljoin}"
         end
 
         def run_command(*command, dir: nil)
@@ -492,7 +506,14 @@ module Bundler
         def capture(cmd, dir, ignore_err: false)
           SharedHelpers.with_clean_git_env do
             require "open3"
-            out, err, status = Open3.capture3(*capture3_args_for(cmd, dir))
+            args = capture3_args_for(cmd, dir)
+            Bundler.ui.debug do
+              require "shellwords"
+              # Redact before joining, since shell escaping can hide a password from the filter.
+              redacted = args.map {|arg| URICredentialsFilter.credential_filtered_string(arg, configured_uri) }
+              "Running `#{redacted.shelljoin}`"
+            end
+            out, err, status = Open3.capture3(*args)
 
             filtered_out = URICredentialsFilter.credential_filtered_string(out, configured_uri)
             return [filtered_out, status] if ignore_err

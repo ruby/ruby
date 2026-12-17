@@ -3,6 +3,9 @@
 
 // invoke
 
+RUBY_EXTERN VALUE rb_builtin_unset;
+#define UNSET_P(v) ((v) == rb_builtin_unset)
+
 struct rb_builtin_function {
     // for invocation
     const void * const func_ptr;

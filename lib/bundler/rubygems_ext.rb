@@ -42,6 +42,29 @@ module Gem
       def self.content_addressed_row?(suffix, platform, required_ruby_version = nil, validate_ruby_abi: true)
         false
       end
+
+      def self.platform_eligible?(platform)
+        false
+      end
+
+      def self.ruby_abi_for(required_ruby_version)
+        nil
+      end
+
+      def self.valid_ruby_abi?(value)
+        value.is_a?(String) && /\A\d+\.\d+\z/.match?(value)
+      end
+
+      def self.ruby_abi_requirement(ruby_abi)
+        Gem::Requirement.new("~> #{ruby_abi}.0")
+      end
+    end
+  end
+
+  # Can be removed once RubyGems 4.0.0 support is dropped
+  unless respond_to?(:ruby_abi)
+    def self.ruby_abi
+      ruby_version.segments.first(2).join(".")
     end
   end
 
@@ -86,11 +109,22 @@ module Gem
         end
       end
 
-      def open_file_with_lock(path, &block)
+      def open_file_with_lock(path)
         file_lock = "#{path}.lock"
-        open_file_with_flock(file_lock, &block)
-      ensure
-        FileUtils.rm_f file_lock
+
+        loop do
+          open_file_with_flock(file_lock) do |io|
+            # The previous holder removed the file while we were waiting on it,
+            # so leave this block and try again on the file now at the lock path
+            next unless File.identical?(io, file_lock)
+
+            begin
+              return yield io
+            ensure
+              FileUtils.rm_f file_lock
+            end
+          end
+        end
       end
     end
   end
@@ -246,6 +280,19 @@ module Gem
 
     prepend AllowSettingSource
 
+    module TrackGemfileActivation
+      # The Gemfile being evaluated when RubyGems activated this spec.
+      attr_reader :bundler_activating_gemfile
+
+      def activate
+        activated = super
+        @bundler_activating_gemfile = Thread.current[:bundler_evaluating_gemfile] if activated
+        activated
+      end
+    end
+
+    prepend TrackGemfileActivation
+
     alias_method :rg_full_gem_path, :full_gem_path
     alias_method :rg_loaded_from,   :loaded_from
 
@@ -302,8 +349,10 @@ module Gem
       full_gem_path
     end
 
+    attr_writer :locked_platform
+
     def insecurely_materialized?
-      false
+      !@locked_platform.nil? && @locked_platform.to_s != platform.to_s
     end
 
     def groups
@@ -487,15 +536,6 @@ module Gem
       end
     end
 
-    unless instance_method(:initialize).parameters.any? {|kind, name| kind == :key && name == :content_address }
-      alias_method :initialize_without_content_address, :initialize
-
-      def initialize(name, version, platform = Gem::Platform::RUBY, content_address: nil)
-        initialize_without_content_address(name, version, platform)
-        @content_address = content_address
-      end
-    end
-
     def lock_name
       if platform == Gem::Platform::RUBY
         "#{name} (#{version})"
@@ -503,6 +543,24 @@ module Gem
         "#{name} (#{version}-#{platform})"
       end
     end
+  end
+
+  # Defined unconditionally for testability, see SplitCompactIndexEntryOnFirstColon.
+  module NameTupleContentAddress
+    def initialize(name, version, platform = Gem::Platform::RUBY, content_address: nil)
+      super(name, version, platform)
+      @content_address = content_address
+    end
+
+    def full_name
+      return super unless @content_address
+
+      "#{@name}-#{@version}-#{@content_address}"
+    end
+  end
+
+  unless NameTuple.instance_method(:initialize).parameters.any? {|kind, name| kind == :key && name == :content_address }
+    NameTuple.prepend(NameTupleContentAddress)
   end
 
   unless Gem.rubygems_version >= Gem::Version.new("3.5.19")

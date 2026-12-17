@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require_relative "bundler/rubygems_ext"
-require_relative "bundler/vendored_fileutils"
 autoload :Pathname, "pathname" unless defined?(Pathname)
 require "rbconfig"
 
@@ -43,6 +42,7 @@ module Bundler
   autoload :CIDetector,             File.expand_path("bundler/ci_detector", __dir__)
   autoload :Definition,             File.expand_path("bundler/definition", __dir__)
   autoload :Dependency,             File.expand_path("bundler/dependency", __dir__)
+  autoload :FileUtils,              File.expand_path("bundler/vendored_fileutils", __dir__)
   autoload :Deprecate,              File.expand_path("bundler/deprecate", __dir__)
   autoload :Digest,                 File.expand_path("bundler/digest", __dir__)
   autoload :Dsl,                    File.expand_path("bundler/dsl", __dir__)
@@ -226,11 +226,13 @@ module Bundler
     #   to be updated or true if all gems should be updated
     # @param lockfile [Pathname] Path to Gemfile.lock
     # @return [Bundler::Definition]
-    def definition(unlock = nil, lockfile = default_lockfile)
+    def definition(unlock = nil, lockfile = :default)
       @definition = nil if unlock
       @definition ||= begin
         configure
-        Definition.build(default_gemfile, lockfile, unlock)
+        gemfile = default_gemfile
+        lockfile = SharedHelpers.default_lockfile(gemfile) if lockfile == :default
+        Definition.build(gemfile, lockfile, unlock)
       end
     end
 

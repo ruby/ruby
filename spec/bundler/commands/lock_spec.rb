@@ -177,6 +177,80 @@ RSpec.describe "bundle lock" do
     expect(read_lockfile).to eq(expected_lockfile)
   end
 
+  context "when newer releases require a newer Ruby or RubyGems" do
+    before do
+      build_repo4 do
+        build_gem "foo", "0.9"
+        build_gem "foo", "1.0"
+        build_gem("foo", "2.0") {|s| s.required_rubygems_version = "> 9000" }
+        build_gem("foo", "3.0") {|s| s.required_ruby_version = "> 9000" }
+      end
+
+      gemfile <<~G
+        source "https://gem.repo4"
+        gem "foo", group: :test
+      G
+    end
+
+    it "locks a compatible version with the full index even for an excluded group" do
+      bundle "lock --full-index", env: { "BUNDLE_WITHOUT" => "test" }
+
+      expect(the_bundle.locked_specs).to eq(["foo-1.0"])
+    end
+
+    it "fetches missing requirements only for selected versions from the dependency API" do
+      bundle "lock --verbose", artifice: "endpoint"
+
+      expect(the_bundle.locked_specs).to eq(["foo-1.0"])
+      expect(out).not_to include("foo-0.9.gemspec.rz")
+    end
+
+    it "locks a compatible version without fetching gemspecs from the compact index" do
+      bundle "lock --verbose"
+
+      expect(the_bundle.locked_specs).to eq(["foo-1.0"])
+      expect(out).not_to include(".gemspec.rz")
+    end
+  end
+
+  it "locks a compatible build of the same version when the exact platform build requires a newer Ruby" do
+    build_repo4 do
+      build_gem("foo", "1.0") {|s| s.platform = "x86_64-linux" }
+      build_gem "foo", "1.0" do |s|
+        s.platform = "x86_64-linux-gnu"
+        s.required_ruby_version = "> 9000"
+      end
+    end
+
+    gemfile <<~G
+      source "https://gem.repo4"
+      gem "foo"
+    G
+
+    simulate_platform "x86_64-linux-gnu" do
+      bundle "lock", artifice: "endpoint"
+    end
+
+    expect(the_bundle.locked_specs).to eq(["foo-1.0-x86_64-linux"])
+  end
+
+  it "honors a Ruby requirement override when the dependency API omits metadata" do
+    build_repo4 do
+      build_gem("foo", "1.0") {|s| s.required_ruby_version = ">= 0" }
+    end
+
+    gemfile <<~G
+      source "https://gem.repo4"
+      gem "foo"
+      override "foo", required_ruby_version: "> 9000"
+    G
+
+    bundle "lock", artifice: "endpoint", raise_on_error: false
+
+    expect(err).to include("Ruby > 9000", "version solving has failed")
+    expect(bundled_app_lock).not_to exist
+  end
+
   it "writes the lockfile configured in the Gemfile" do
     build_repo4 do
       build_gem "foo", "1.0"
@@ -968,6 +1042,41 @@ RSpec.describe "bundle lock" do
     expect(the_bundle.locked_platforms).to match_array(default_platform_list("java", "x86-mingw32"))
   end
 
+  it "adds a native platform from JRuby when the Gemfile has a JRuby-only dependency" do
+    gemfile <<~G
+      source "https://gem.repo1"
+
+      # simulate_platform sets the gem platform. CurrentRuby also checks the engine.
+      Bundler::CurrentRuby.const_set(:RUBY_ENGINE, "jruby")
+
+      gem "only_java", platforms: :jruby
+      gem "platform_specific", platforms: :ruby
+    G
+
+    simulate_platform "universal-java" do
+      bundle "lock --add-platform x86-darwin-100"
+      bundle "lock --add-platform x86_64-linux"
+    end
+
+    expect(the_bundle.locked_platforms).to contain_exactly("universal-java", "x86-darwin-100", "x86_64-linux")
+    expect(the_bundle.locked_specs).to include("only_java-1.1-java", "platform_specific-1.0-x86-darwin-100")
+  end
+
+  it "respects Ruby version restrictions when adding a native platform" do
+    gemfile <<~G
+      source "https://gem.repo1"
+
+      gem "myrack"
+      gem "only_java", platforms: [:ruby_19, :jruby_19]
+    G
+
+    simulate_platform "x86_64-linux" do
+      bundle "lock --add-platform arm64-darwin universal-java"
+    end
+
+    expect(the_bundle.locked_platforms).to include("arm64-darwin", "universal-java")
+  end
+
   it "supports adding platforms through repeated --add-platform options" do
     gemfile_with_rails_weakling_and_foo_from_repo4
 
@@ -1471,6 +1580,40 @@ RSpec.describe "bundle lock" do
     bundle "lock --add-platform x86_64-linux"
   end
 
+  it "adds platform specific gems for a new platform when another gem's variant for that platform is incompatible with the current ruby" do
+    build_repo4 do
+      build_gem "sqlite3", "2.10.1"
+      build_gem "sqlite3", "2.10.1" do |s|
+        s.platform = "x86_64-linux"
+      end
+      build_gem "sqlite3", "2.10.1" do |s|
+        s.platform = "arm64-darwin"
+      end
+
+      build_gem "bcrypt_pbkdf", "1.1.2"
+      build_gem "bcrypt_pbkdf", "1.1.2" do |s|
+        s.platform = "arm64-darwin"
+        s.required_ruby_version = "< #{Gem.ruby_version}"
+      end
+    end
+
+    gemfile <<-G
+      source "https://gem.repo4"
+
+      gem "sqlite3"
+      gem "bcrypt_pbkdf"
+    G
+
+    simulate_platform "x86_64-linux" do
+      bundle "lock --add-checksums --add-platform arm64-darwin"
+    end
+
+    expect(lockfile).to include("sqlite3 (2.10.1-arm64-darwin)")
+    expect(lockfile).to include("bcrypt_pbkdf (1.1.2)\n")
+    expect(lockfile).not_to include("bcrypt_pbkdf (1.1.2-arm64-darwin)")
+    expect(the_bundle.locked_platforms).to include("arm64-darwin")
+  end
+
   it "adds platform specific gems as necessary, even when adding the current platform" do
     build_repo4 do
       build_gem "nokogiri", "1.16.0"
@@ -1565,6 +1708,49 @@ RSpec.describe "bundle lock" do
         * sorbet-static-0.5.11989-x86_64-linux
     E
     expect(err).to include(nice_error)
+  end
+
+  it "reports the added platform when a transitive dependency is missing for it" do
+    build_repo4 do
+      build_gem("sorbet") {|s| s.add_dependency "sorbet-static" }
+      build_gem("sorbet-static") {|s| s.platform = "x86_64-linux" }
+    end
+
+    gemfile <<~G
+      source "https://gem.repo4"
+
+      gem "sorbet", platforms: :ruby
+    G
+
+    simulate_platform "universal-java" do
+      bundle "lock --add-platform x86_64-linux"
+
+      expect do
+        bundle "lock --add-platform arm64-darwin", raise_on_error: false
+      end.not_to change { lockfile }
+    end
+
+    expect(err).to include("Could not find gem 'sorbet-static (= 1.0)' with platform 'arm64-darwin'")
+  end
+
+  it "reports all target platforms when no version covers them together" do
+    build_repo4 do
+      build_gem("sorbet-static") {|s| s.platform = "x86_64-linux" }
+    end
+
+    gemfile <<~G
+      source "https://gem.repo4"
+
+      Bundler::CurrentRuby.const_set(:RUBY_ENGINE, "jruby")
+      gem "sorbet-static", platforms: :ruby
+    G
+
+    simulate_platform "universal-java" do
+      bundle "lock --add-platform x86_64-linux arm64-darwin", raise_on_error: false
+    end
+
+    expect(err).to include("valid for all resolution platforms (x86_64-linux, arm64-darwin)")
+    expect(the_bundle).not_to be_locked
   end
 
   it "respects lower bound ruby requirements" do
@@ -1884,8 +2070,9 @@ RSpec.describe "bundle lock" do
 
       Because rails >= 7.0.4 depends on railties = 7.0.4
         and rails < 7.0.4 depends on railties = 7.0.3.1,
-        railties = 7.0.3.1 OR = 7.0.4 is required.
-      So, because railties = 7.0.3.1 OR = 7.0.4 could not be found in rubygems repository https://gem.repo4/ or installed locally,
+        every version of rails requires railties = 7.0.3.1 OR = 7.0.4.
+      So, because railties = 7.0.3.1 OR = 7.0.4 could not be found in rubygems repository https://gem.repo4/ or installed locally
+        and Gemfile depends on rails >= 7.0.3.1,
         version solving has failed.
     ERR
   end
@@ -2463,6 +2650,28 @@ RSpec.describe "bundle lock" do
     L
   end
 
+  it "locks a transitive prerelease when the stable release has a conflicting dependency" do
+    build_repo4 do
+      build_gem "aa", "1.0.0" do |s|
+        s.add_dependency "bb", "~> 1.0.0.rc1"
+        s.add_dependency "cc", "~> 1.0"
+      end
+      build_gem "bb", "1.0.0.rc1"
+      build_gem "bb", "1.0.0" do |s|
+        s.add_dependency "cc", ">= 2.0"
+      end
+      build_gem "cc", "1.0.0"
+    end
+
+    gemfile <<~G
+      source "https://gem.repo4"
+      gem "aa"
+    G
+    bundle "lock"
+
+    expect(lockfile).to include("aa (1.0.0)", "bb (1.0.0.rc1)", "cc (1.0.0)")
+  end
+
   context "when re-resolving to include prereleases" do
     before do
       build_repo4 do
@@ -3019,6 +3228,177 @@ RSpec.describe "bundle lock" do
       end
 
       expect(lockfile).to eq(original_lockfile.gsub(/^  ruby\n/m, ""))
+    end
+  end
+
+  describe "--add-ruby-abi and --remove-ruby-abi", rubygems: ">= 4.1.0.a" do
+    before do
+      skip_unless_content_addressing_available!
+      build_repo2_with_content_addressed_gems
+
+      gemfile <<~G
+        source "https://gem.repo2"
+
+        gem "mygem"
+      G
+    end
+
+    it "adds and removes the content-addressed gems for a Ruby ABI" do
+      simulate_platform "x86_64-linux" do
+        bundle_with_content_addressed_gems "install"
+
+        bundle_with_content_addressed_gems "lock --add-ruby-abi #{mismatched_abi}"
+        expect(lockfile).to include("RUBY ABIS\n  #{current_abi}\n  #{mismatched_abi}\n")
+        expect(locked_addresses).to eq(addresses(current_abi, mismatched_abi))
+
+        bundle_with_content_addressed_gems "lock --remove-ruby-abi #{mismatched_abi}"
+        expect(lockfile).to include("RUBY ABIS\n  #{current_abi}\n")
+        expect(locked_addresses).to eq(addresses(current_abi))
+      end
+    end
+
+    it "rejects a value that is not a Ruby ABI" do
+      simulate_platform "x86_64-linux" do
+        bundle_with_content_addressed_gems "install"
+
+        bundle_with_content_addressed_gems "lock --add-ruby-abi foo", raise_on_error: false
+
+        expect(err).to include("Expected `--add-ruby-abi` to be a Ruby ABI like `X.Y`, got \"foo\"")
+      end
+    end
+
+    it "refuses to remove a Ruby ABI that is not locked" do
+      simulate_platform "x86_64-linux" do
+        bundle_with_content_addressed_gems "install"
+
+        bundle_with_content_addressed_gems "lock --remove-ruby-abi #{mismatched_abi}", raise_on_error: false
+
+        expect(err).to include("Unable to remove the Ruby ABI `#{mismatched_abi}` since the only Ruby ABIs are #{current_abi}")
+      end
+    end
+
+    it "adds and removes Ruby ABIs with --local from the installed gems" do
+      simulate_platform "x86_64-linux" do
+        bundle_with_content_addressed_gems "install"
+
+        bundle_with_content_addressed_gems "lock --add-ruby-abi #{mismatched_abi} --local", raise_on_error: false
+        expect(err).to include("Could not find content-addressed gems for Ruby ABI #{mismatched_abi} in locally installed gems")
+        expect(lockfile).to include("RUBY ABIS\n  #{current_abi}\n")
+
+        bundle_with_content_addressed_gems "lock --remove-ruby-abi #{current_abi} --local"
+        expect(lockfile).not_to include("RUBY ABIS")
+        expect(locked_addresses).to be_empty
+
+        bundle_with_content_addressed_gems "lock --add-ruby-abi #{current_abi} --local"
+        expect(lockfile).to include("RUBY ABIS\n  #{current_abi}\n")
+        expect(locked_addresses).to eq(addresses(current_abi))
+      end
+    end
+
+    it "refuses to add a Ruby ABI the Gemfile's ruby directive rules out" do
+      simulate_platform "x86_64-linux" do
+        gemfile <<~G
+          source "https://gem.repo2"
+
+          ruby "#{RUBY_VERSION}"
+          gem "mygem"
+        G
+        bundle_with_content_addressed_gems "install"
+
+        bundle_with_content_addressed_gems "lock --add-ruby-abi #{mismatched_abi}", raise_on_error: false
+
+        expect(err).to include("Unable to add the Ruby ABI `#{mismatched_abi}` since your Gemfile requires ruby")
+        expect(locked_addresses).to eq(addresses(current_abi))
+      end
+    end
+
+    it "refuses to add a locked Ruby ABI that a newly added ruby directive rules out instead of silently pruning it" do
+      simulate_platform "x86_64-linux" do
+        lockfile_with_content_addresses(addresses(current_abi, mismatched_abi), ruby_abis: [current_abi, mismatched_abi].sort)
+        original_lockfile = lockfile
+
+        gemfile <<~G
+          source "https://gem.repo2"
+
+          ruby "#{RUBY_VERSION}"
+          gem "mygem"
+        G
+
+        bundle_with_content_addressed_gems "lock --add-ruby-abi #{mismatched_abi}", raise_on_error: false
+
+        expect(last_command).to be_failure
+        expect(err).to include("Unable to add the Ruby ABI `#{mismatched_abi}` since your Gemfile requires ruby")
+        expect(lockfile).to eq(original_lockfile)
+      end
+    end
+  end
+
+  describe "--add-ruby-abi and --remove-ruby-abi on older RubyGems", rubygems: "< 4.1.0.a" do
+    before do
+      skip_unless_content_addressing_available!
+      build_repo2_with_content_addressed_gems
+
+      gemfile <<~G
+        source "https://gem.repo2"
+
+        gem "mygem"
+      G
+    end
+
+    it "refuses to change the locked Ruby ABIs" do
+      simulate_platform "x86_64-linux" do
+        lockfile_with_content_addresses(addresses(current_abi), ruby_abis: [current_abi])
+        original_lockfile = lockfile
+
+        bundle "lock --add-ruby-abi #{mismatched_abi}", raise_on_error: false
+
+        expect(last_command).to be_failure
+        expect(err).to include("Changing the Ruby ABIs in the lockfile requires RubyGems 4.1.0 or later")
+        expect(lockfile).to eq(original_lockfile)
+
+        bundle "lock --remove-ruby-abi #{current_abi}", raise_on_error: false
+
+        expect(last_command).to be_failure
+        expect(err).to include("Changing the Ruby ABIs in the lockfile requires RubyGems 4.1.0 or later")
+        expect(lockfile).to eq(original_lockfile)
+      end
+    end
+
+    it "refuses to add a Ruby ABI to a lockfile without content-addressed gems" do
+      simulate_platform "x86_64-linux" do
+        bundle "install"
+        original_lockfile = lockfile
+
+        bundle "lock --add-ruby-abi #{current_abi}", raise_on_error: false
+
+        expect(last_command).to be_failure
+        expect(err).to include("Changing the Ruby ABIs in the lockfile requires RubyGems 4.1.0 or later")
+        expect(lockfile).to eq(original_lockfile)
+      end
+    end
+  end
+
+  describe "--normalize-platforms with content-addressed gems", rubygems: ">= 4.1.0.a" do
+    before do
+      skip_unless_content_addressing_available!
+      build_repo2_with_content_addressed_gems
+
+      gemfile <<~G
+        source "https://gem.repo2"
+
+        gem "mygem"
+      G
+    end
+
+    it "rebuilds the content addresses from the source" do
+      simulate_platform "x86_64-linux" do
+        lockfile_with_content_addresses({ "0000000000000000" => nil }.merge(addresses(current_abi)), ruby_abis: [current_abi])
+
+        bundle_with_content_addressed_gems "lock --normalize-platforms"
+
+        expect(lockfile).to include("RUBY ABIS\n  #{current_abi}\n")
+        expect(locked_addresses).to eq(addresses(current_abi))
+      end
     end
   end
 end

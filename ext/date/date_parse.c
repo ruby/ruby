@@ -5,6 +5,20 @@
 #include "ruby.h"
 #include "ruby/encoding.h"
 #include "ruby/re.h"
+#include "ruby/util.h"
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+# include "ruby/atomic.h"
+# include "ruby/ractor.h"
+# ifndef RUBY_ATOMIC_PTR_LOAD /* before Ruby 3.3 */
+#  define RUBY_ATOMIC_PTR_LOAD(var) (*(volatile VALUE *)&(var))
+# endif
+#else /* no Ractors before Ruby 3.0 */
+# define RUBY_ATOMIC_PTR_LOAD(var) (var)
+# define RUBY_ATOMIC_VALUE_CAS(var, oldval, newval) ((var) = (newval), (oldval))
+#endif
+#ifndef HAVE_RB_RACTOR_MAKE_SHAREABLE /* before Ruby 3.0, and TruffleRuby */
+# define rb_ractor_make_shareable(obj) rb_obj_freeze(obj)
+#endif
 
 #ifndef HAVE_RB_LEN_T
 typedef long rb_len_t;
@@ -14,11 +28,19 @@ typedef long rb_len_t;
 
 #include <ctype.h>
 
+#ifndef HAVE_RB_CATEGORY_WARN
+#define rb_category_warn(category, fmt) rb_warn(fmt)
+#endif
+
 #undef strncasecmp
 #define strncasecmp STRNCASECMP
 
+#ifndef HAVE_RB_INT_POSITIVE_POW
 RUBY_EXTERN VALUE rb_int_positive_pow(long x, unsigned long y);
+#endif
+#ifndef HAVE_RUBY_SCAN_DIGITS
 RUBY_EXTERN unsigned long ruby_scan_digits(const char *str, ssize_t len, int base, size_t *retlen, int *overflow);
+#endif
 
 /* #define TIGHT_PARSER */
 
@@ -282,21 +304,21 @@ s3e(VALUE hash, VALUE y, VALUE m, VALUE d, int bc)
 #define EOS "\\s*\\z"
 #endif
 
-static VALUE
-regcomp(const char *source, long len, int opt)
+static void
+regcomp(VALUE *pat, const char *source, long len, int opt)
 {
-    VALUE pat;
+    VALUE re = rb_reg_new(source, len, opt);
 
-    pat = rb_reg_new(source, len, opt);
-    rb_obj_freeze(pat);
-    rb_gc_register_mark_object(pat);
-    return pat;
+    rb_ractor_make_shareable(re);
+    /* another Ractor may have stored one first */
+    if (NIL_P(RUBY_ATOMIC_VALUE_CAS(*pat, Qnil, re)))
+	rb_gc_register_mark_object(re);
 }
 
 #define REGCOMP(pat,opt) \
 do { \
-    if (NIL_P(pat)) \
-	pat = regcomp(pat##_source, sizeof pat##_source - 1, opt); \
+    if (NIL_P((VALUE)RUBY_ATOMIC_PTR_LOAD(pat))) \
+	regcomp(&pat, pat##_source, sizeof pat##_source - 1, opt); \
 } while (0)
 
 #define REGCOMP_0(pat) REGCOMP(pat, 0)
@@ -420,11 +442,14 @@ shrink_space(char *d, const char *s, rb_len_t l)
 }
 
 VALUE
-date_zone_to_diff(VALUE str)
+date_zone_to_diff_frac(VALUE str, int *fracp, long *whole)
 {
     VALUE offset = Qnil;
     rb_len_t l = RSTRING_LEN(str);
     const char *s = RSTRING_PTR(str);
+
+    *fracp = 0;
+    *whole = 0;
 
     {
 	int dst = 0;
@@ -540,6 +565,8 @@ date_zone_to_diff(VALUE str)
 			    offset = rb_rational_num(offset);
 			}
 		    }
+		    *fracp = 1;
+		    *whole = hour * 3600;
 		    goto ok;
 		}
 		else if (l > 2) {
@@ -552,6 +579,11 @@ date_zone_to_diff(VALUE str)
 			min  = ruby_scan_digits(&s[2 - l % 2], 2, 10, &n, &ov);
 		    if (l >= 5)
 			sec  = ruby_scan_digits(&s[4 - l % 2], 2, 10, &n, &ov);
+
+		    if (out_of_range(hour, 0, 23) ||
+			out_of_range(min, 0, 59) ||
+			out_of_range(sec, 0, 59))
+			return Qnil;
 		}
 		sec += min * 60 + hour * 3600;
 		if (sign) sec = -sec;
@@ -562,6 +594,19 @@ date_zone_to_diff(VALUE str)
     }
     RB_GC_GUARD(str);
   ok:
+    return offset;
+}
+
+VALUE
+date_zone_to_diff(VALUE str)
+{
+    int frac;
+    long whole;
+    VALUE offset = date_zone_to_diff_frac(str, &frac, &whole);
+
+    if (frac)
+	rb_category_warn(RB_WARN_CATEGORY_DEPRECATED, "decimal hour in a zone offset is deprecated"
+			 " and will be ignored in a future version");
     return offset;
 }
 

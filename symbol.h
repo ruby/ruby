@@ -12,16 +12,11 @@
 **********************************************************************/
 
 #include "id.h"
+#include "internal/symbol.h"
 #include "ruby/encoding.h"
 
 #define DYNAMIC_ID_P(id) (!(id&ID_STATIC_SYM)&&id>tLAST_OP_ID)
 #define STATIC_ID2SYM(id)  (((VALUE)(id)<<RUBY_SPECIAL_SHIFT)|SYMBOL_FLAG)
-
-#ifdef HAVE_BUILTIN___BUILTIN_CONSTANT_P
-#define rb_id2sym(id) \
-    RB_GNUC_EXTENSION_BLOCK(__builtin_constant_p(id) && !DYNAMIC_ID_P(id) ? \
-                            STATIC_ID2SYM(id) : rb_id2sym(id))
-#endif
 
 struct RSymbol {
     struct RBasic basic;
@@ -52,11 +47,11 @@ id_type(ID id)
     }
 }
 
-typedef uint32_t rb_id_serial_t;
-static const uint32_t RB_ID_SERIAL_MAX = /* 256M on LP32 */
-    UINT32_MAX >>
-    ((sizeof(ID)-sizeof(rb_id_serial_t))*CHAR_BIT < RUBY_ID_SCOPE_SHIFT ?
-     RUBY_ID_SCOPE_SHIFT : 0);
+#if SIZEOF_VOIDP == 8
+# define RB_ID_SERIAL_MAX ((uint32_t)((1U << 29) - 1))
+#else
+# define RB_ID_SERIAL_MAX ((uint32_t)((1U << 28) - 1))
+#endif
 
 static inline rb_id_serial_t
 rb_id_to_serial(ID id)
@@ -67,6 +62,15 @@ rb_id_to_serial(ID id)
     else {
         return (rb_id_serial_t)id;
     }
+}
+
+static inline ID
+rb_id_from_serial_and_type(rb_id_serial_t num, int type)
+{
+    if (type == -1) {
+        return num;
+    }
+    return ((ID)num << ID_SCOPE_SHIFT) | (rb_id_serial_t)type;
 }
 
 static inline int

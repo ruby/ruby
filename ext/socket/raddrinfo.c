@@ -13,13 +13,13 @@
 
 // GETADDRINFO_IMPL == 0 : call getaddrinfo/getnameinfo directly
 // GETADDRINFO_IMPL == 1 : call getaddrinfo/getnameinfo without gvl (but uncancellable)
-// GETADDRINFO_IMPL == 2 : call getaddrinfo/getnameinfo in a dedicated pthread
-//                         (and if the call is interrupted, the pthread is detached)
+// GETADDRINFO_IMPL == 2 : call getaddrinfo/getnameinfo in a dedicated native thread
+//                         (and if the call is interrupted, the thread is left running)
 
 #ifndef GETADDRINFO_IMPL
 #  ifdef GETADDRINFO_EMU
 #    define GETADDRINFO_IMPL 0
-#  elif !defined(HAVE_PTHREAD_CREATE) || !defined(HAVE_PTHREAD_DETACH) || defined(__MINGW32__) || defined(__MINGW64__)
+#  elif !defined(_WIN32) && (!defined(HAVE_PTHREAD_CREATE) || !defined(HAVE_PTHREAD_DETACH))
 #    define GETADDRINFO_IMPL 1
 #  else
 #    define GETADDRINFO_IMPL 2
@@ -161,6 +161,20 @@ ruby_getaddrinfo__darwin(const char *nodename, const char *servname,
 #undef getaddrinfo
 #define getaddrinfo(node,serv,hints,res) ruby_getaddrinfo__darwin((node),(serv),(hints),(res))
 #endif
+
+static int
+ruby_getaddrinfo__port_range(const char *const nodename, const char *const servname,
+                             const struct addrinfo *const hints, struct addrinfo **const res)
+{
+    /* glibc truncates a numeric service to 16 bits instead of rejecting it */
+    if (servname && *servname && strspn(servname, "0123456789") == strlen(servname)) {
+        const unsigned long port = STRTOUL(servname, NULL, 10);
+        if (port > 65535) return EAI_SERVICE;
+    }
+    return getaddrinfo(nodename, servname, hints, res);
+}
+#undef getaddrinfo
+#define getaddrinfo(node,serv,hints,res) ruby_getaddrinfo__port_range((node),(serv),(hints),(res))
 
 #ifdef HAVE_INET_PTON
 static int
@@ -360,6 +374,11 @@ rb_getaddrinfo(const char *hostp, const char *portp, const struct addrinfo *hint
 
 #elif GETADDRINFO_IMPL == 2
 
+#ifndef EAI_SYSTEM
+/* Winsock has no EAI_SYSTEM. Report a thread that fails to start as a temporary failure. */
+#  define EAI_SYSTEM EAI_AGAIN
+#endif
+
 struct getaddrinfo_arg
 {
     char *node, *service;
@@ -457,6 +476,8 @@ do_getaddrinfo(void *ptr)
 
     if (need_free) free_getaddrinfo_arg(arg);
 
+    rb_thread_register_exiting();
+
     return 0;
 }
 
@@ -496,11 +517,55 @@ cancel_getaddrinfo(void *ptr)
     rb_nativethread_lock_unlock(&arg->lock);
 }
 
+#ifdef _WIN32
+
+struct raddrinfo_thread_arg
+{
+    void *(*start_routine)(void *);
+    void *arg;
+};
+
+static unsigned __stdcall
+raddrinfo_thread_start(void *ptr)
+{
+    struct raddrinfo_thread_arg *th_arg = ptr;
+    void *(*start_routine)(void *) = th_arg->start_routine;
+    void *arg = th_arg->arg;
+
+    free(th_arg);
+    start_routine(arg);
+    return 0;
+}
+
 int
-raddrinfo_pthread_create(pthread_t *th, void *(*start_routine) (void *), void *arg)
+raddrinfo_thread_create(void *(*start_routine) (void *), void *arg)
+{
+    struct raddrinfo_thread_arg *th_arg = malloc(sizeof(struct raddrinfo_thread_arg));
+    if (!th_arg) return ENOMEM;
+    th_arg->start_routine = start_routine;
+    th_arg->arg = arg;
+
+    // _beginthreadex(3), not CreateThread, because the thread calls the CRT.
+    uintptr_t th = _beginthreadex(NULL, 0, raddrinfo_thread_start, th_arg, 0, NULL);
+    if (!th) {
+        int err = errno;
+        free(th_arg);
+        return err;
+    }
+    // Nobody joins the thread, so drop the handle and let the system reap it.
+    CloseHandle((HANDLE)th);
+    return 0;
+}
+
+#else
+
+// start_routine must call rb_thread_register_exiting(), or the thread is never joined.
+int
+raddrinfo_thread_create(void *(*start_routine) (void *), void *arg)
 {
     int limit = 3, ret;
     int saved_errno;
+    pthread_t th;
 #ifdef HAVE_PTHREAD_ATTR_SETDETACHSTATE
     pthread_attr_t attr;
     pthread_attr_t *attr_p = &attr;
@@ -516,7 +581,7 @@ retry_attr_init:
         }
         return err;
     }
-    if ((err = pthread_attr_setdetachstate(attr_p, PTHREAD_CREATE_DETACHED)) != 0) {
+    if ((err = pthread_attr_setdetachstate(attr_p, PTHREAD_CREATE_JOINABLE)) != 0) {
         saved_errno = errno;
         pthread_attr_destroy(attr_p);
         errno = saved_errno;
@@ -530,7 +595,7 @@ retry_attr_init:
         //
         // https://bugs.openjdk.org/browse/JDK-8268605
         // https://github.com/openjdk/jdk/commit/e35005d5ce383ddd108096a3079b17cb0bcf76f1
-        ret = pthread_create(th, attr_p, start_routine, arg);
+        ret = pthread_create(&th, attr_p, start_routine, arg);
     } while (ret == EAGAIN && limit-- > 0);
 #ifdef HAVE_PTHREAD_ATTR_SETDETACHSTATE
     saved_errno = errno;
@@ -538,13 +603,11 @@ retry_attr_init:
     if (ret != 0) {
         errno = saved_errno;
     }
-#else
-    if (ret == 0) {
-        pthread_detach(th); // this can race with shutdown routine of thread in some glibc versions
-    }
 #endif
     return ret;
 }
+
+#endif
 
 static void *
 fork_safe_do_getaddrinfo(void *ptr)
@@ -567,8 +630,7 @@ start:
         return EAI_MEMORY;
     }
 
-    pthread_t th;
-    if (raddrinfo_pthread_create(&th, fork_safe_do_getaddrinfo, arg) != 0) {
+    if (raddrinfo_thread_create(fork_safe_do_getaddrinfo, arg) != 0) {
         int err = errno;
         free_getaddrinfo_arg(arg);
         errno = err;
@@ -602,8 +664,8 @@ start:
     if (need_free) free_getaddrinfo_arg(arg);
 
     if (timedout) {
-        VALUE host = rb_str_new_cstr(hostp);
-        VALUE port = rb_str_new_cstr(portp);
+        VALUE host = hostp ? rb_str_new_cstr(hostp) : Qnil;
+        VALUE port = portp ? rb_str_new_cstr(portp) : Qnil;
         rsock_raise_user_specified_timeout(NULL, host, port);
     }
 
@@ -657,6 +719,13 @@ nogvl_getnameinfo(void *arg)
                                       ptr->serv, (socklen_t)ptr->servlen,
                                       ptr->flags);
 }
+
+static void *
+fork_safe_getnameinfo(void *arg)
+{
+    return rb_thread_prevent_fork(nogvl_getnameinfo, arg);
+}
+
 int
 rb_getnameinfo(const struct sockaddr *sa, socklen_t salen,
                char *host, size_t hostlen,
@@ -675,7 +744,7 @@ rb_getnameinfo(const struct sockaddr *sa, socklen_t salen,
     arg.serv = serv;
     arg.servlen = servlen;
     arg.flags = flags;
-    ret = (int)(VALUE)rb_thread_call_without_gvl(nogvl_getnameinfo, &arg, RUBY_UBF_IO, 0);
+    ret = (int)(VALUE)rb_thread_call_without_gvl(fork_safe_getnameinfo, &arg, RUBY_UBF_IO, 0);
     return ret;
 }
 
@@ -760,6 +829,8 @@ do_getnameinfo(void *ptr)
 
     if (need_free) free_getnameinfo_arg(arg);
 
+    rb_thread_register_exiting();
+
     return 0;
 }
 
@@ -785,6 +856,12 @@ cancel_getnameinfo(void *ptr)
     rb_nativethread_lock_unlock(&arg->lock);
 }
 
+static void *
+fork_safe_do_getnameinfo(void *ptr)
+{
+    return rb_thread_prevent_fork(do_getnameinfo, ptr);
+}
+
 int
 rb_getnameinfo(const struct sockaddr *sa, socklen_t salen,
                char *host, size_t hostlen,
@@ -806,8 +883,7 @@ start:
         return EAI_MEMORY;
     }
 
-    pthread_t th;
-    if (raddrinfo_pthread_create(&th, do_getnameinfo, arg) != 0) {
+    if (raddrinfo_thread_create(fork_safe_do_getnameinfo, arg) != 0) {
         int err = errno;
         free_getnameinfo_arg(arg);
         errno = err;
@@ -1037,6 +1113,20 @@ rsock_getaddrinfo(VALUE host, VALUE port, struct addrinfo *hints, int socktype_h
         hints->ai_socktype = SOCK_DGRAM;
     }
     hints->ai_flags |= additional_flags;
+
+#if !defined(INET6) && defined(AF_INET6)
+    /*
+     * IPv6 support is disabled (--disable-ipv6), but the system resolver
+     * may still return IPv6 addresses.  Restrict resolution to IPv4 so that
+     * no IPv6 addresses leak into Ruby.
+     */
+    if (hints->ai_family == PF_UNSPEC) {
+        hints->ai_family = PF_INET;
+    }
+    else if (hints->ai_family == PF_INET6) {
+        rsock_raise_resolution_error_for_host("getaddrinfo", EAI_FAMILY, host);
+    }
+#endif
 
     error = numeric_getaddrinfo(hostp, portp, hints, &ai);
     if (error == 0) {
@@ -2321,7 +2411,6 @@ addrinfo_protocol(VALUE self)
 /*
  * call-seq:
  *   addrinfo.to_sockaddr => string
- *   addrinfo.to_s => string
  *
  * returns the socket address as packed struct sockaddr string.
  *
@@ -2336,6 +2425,20 @@ addrinfo_to_sockaddr(VALUE self)
     VALUE ret;
     ret = rb_str_new((char*)&rai->addr, rai->sockaddr_len);
     return ret;
+}
+
+/*
+ * call-seq:
+ *   addrinfo.to_s => string
+ *
+ * Deprecated at 1.9.2.  Do not use.
+ */
+static VALUE
+addrinfo_to_s(VALUE self)
+{
+    rb_category_warn(RB_WARN_CATEGORY_DEPRECATED, "Addrinfo#to_s has been "
+                     "deprecated since 1.9.2; Use #to_sockaddr instead");
+    return addrinfo_to_sockaddr(self);
 }
 
 /*
@@ -3125,10 +3228,12 @@ do_fast_fallback_getaddrinfo(void *ptr)
     int err = 0, shared_need_free = 0;
     struct addrinfo *ai = NULL;
 
+#ifndef _WIN32
     sigset_t set;
     sigemptyset(&set);
     sigaddset(&set, SIGPIPE);
     pthread_sigmask(SIG_BLOCK, &set, NULL);
+#endif
 
     err = numeric_getaddrinfo(shared->node, shared->service, &entry->hints, &entry->ai);
 
@@ -3145,6 +3250,12 @@ do_fast_fallback_getaddrinfo(void *ptr)
 
     /* for testing HEv2 */
     if (entry->test_sleep_ms > 0) {
+#ifdef _WIN32
+        /* Not Sleep(), which the ruby DLL exports as rb_w32_Sleep().  That
+         * waits through the Ruby thread scheduler, which this thread does
+         * not belong to. */
+        SleepEx((DWORD)entry->test_sleep_ms, FALSE);
+#else
         struct timespec sleep_ts;
         sleep_ts.tv_sec = entry->test_sleep_ms / 1000;
         sleep_ts.tv_nsec = (entry->test_sleep_ms % 1000) * 1000000L;
@@ -3153,6 +3264,7 @@ do_fast_fallback_getaddrinfo(void *ptr)
             sleep_ts.tv_nsec = sleep_ts.tv_nsec % 1000000000L;
         }
         nanosleep(&sleep_ts, NULL);
+#endif
     }
     if (entry->test_ecode != 0) {
         err = entry->test_ecode;
@@ -3183,6 +3295,8 @@ do_fast_fallback_getaddrinfo(void *ptr)
     if (shared_need_free && shared) {
         free_fast_fallback_getaddrinfo_shared(&shared);
     }
+
+    rb_thread_register_exiting();
 
     return 0;
 }
@@ -3262,7 +3376,7 @@ rsock_init_addrinfo(void)
 #endif
 
     rb_define_method(rb_cAddrinfo, "to_sockaddr", addrinfo_to_sockaddr, 0);
-    rb_define_method(rb_cAddrinfo, "to_s", addrinfo_to_sockaddr, 0); /* compatibility for ruby before 1.9.2 */
+    rb_define_method(rb_cAddrinfo, "to_s", addrinfo_to_s, 0); /* compatibility for ruby before 1.9.2 */
 
     rb_define_method(rb_cAddrinfo, "getnameinfo", addrinfo_getnameinfo, -1);
 

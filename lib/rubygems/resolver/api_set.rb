@@ -27,7 +27,7 @@ class Gem::Resolver::APISet < Gem::Resolver::Set
   # Index API URL +dep_uri+ which is described at
   # https://guides.rubygems.org/rubygems-org-compact-index-api
 
-  def initialize(dep_uri = "https://index.rubygems.org/info/")
+  def initialize(dep_uri = "https://index.rubygems.org/info/", versions = {})
     super()
 
     dep_uri = Gem::URI dep_uri unless Gem::URI === dep_uri
@@ -36,7 +36,8 @@ class Gem::Resolver::APISet < Gem::Resolver::Set
     @uri     = dep_uri + ".."
 
     @client = nil
-    @data   = Hash.new {|h,k| h[k] = [] }
+    @data   = versions
+    @unavailable = []
     @source = Gem::Source.new @uri
 
     @to_fetch = []
@@ -71,7 +72,7 @@ class Gem::Resolver::APISet < Gem::Resolver::Set
   def prefetch(reqs)
     return unless @remote
     names = reqs.map {|r| r.dependency.name }
-    needed = names - @data.keys - @to_fetch
+    needed = names - @data.keys - @unavailable - @to_fetch
 
     @to_fetch += needed
   end
@@ -101,22 +102,22 @@ class Gem::Resolver::APISet < Gem::Resolver::Set
 
   def versions(name) # :nodoc:
     return @data[name] if @data.key?(name)
+    return [] if @unavailable.include?(name)
 
     infos = begin
       client.fetch_info(name)
     rescue Gem::RemoteFetcher::FetchError, Gem::CompactIndexClient::Error
-      []
+      @unavailable << name
+      return []
     end
 
-    infos.each do |_, number, suffix, dependencies, requirements|
+    @data[name] = infos.map do |_, number, suffix, dependencies, requirements|
       suffix ||= "ruby"
       dependencies = dependencies.map {|dep_name, reqs| [dep_name, reqs.join(", ")] }
       requirements = requirements.map {|req_name, reqs| [req_name.to_sym, reqs] }.to_h
 
-      @data[name] << { name: name, number: number, suffix: suffix, dependencies: dependencies, requirements: requirements }
+      { name: name, number: number, suffix: suffix, dependencies: dependencies, requirements: requirements }
     end
-
-    @data[name]
   end
 
   private

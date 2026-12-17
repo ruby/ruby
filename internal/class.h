@@ -11,6 +11,7 @@
 #include "id.h"
 #include "id_table.h"           /* for struct rb_id_table */
 #include "internal/box.h"
+#include "internal/object.h"
 #include "internal/serial.h"    /* for rb_serial_t */
 #include "ractor_core.h"        /* for rb_ractor_main_p */
 #include "internal/static_assert.h"
@@ -40,22 +41,18 @@ struct rb_classext_struct {
     const rb_box_t *box;
     VALUE super;
     VALUE fields_obj; // Fields are either ivar or other internal properties stored inline
-    /**
-     * For class/module: name of class/module
-     * For refinement iclass: hidden hash with refinement module keys and module refinement
-     *                        iclass values
-     * TODO: move into as union below
-     */
-    VALUE classpath;
     struct rb_id_table *m_tbl;
     struct rb_id_table *const_tbl;
-    struct rb_id_table *callable_m_tbl;
+    VALUE callable_m_tbl; /* a marked id table, replaced (copy-on-write) when shared */
     VALUE cc_tbl; /* { ID => { cme, [cc1, cc2, ...] }, ... } */
     VALUE cvc_tbl;
     VALUE *superclasses;
     /**
      * imemo_subclasses VALUE tracking this class's subclasses.
      * Only used in prime classext. Lazily allocated on first subclass addition.
+     * Singleton classes aren't tracked; a class whose only subclasses have
+     * been singleton classes holds RCLASS_SUBCLASSES_SINGLETON_ONLY instead.
+     * Never reset to 0, so non-zero means the class has had a subclass.
      */
     VALUE subclasses;
 
@@ -64,12 +61,15 @@ struct rb_classext_struct {
     union {
         struct {
             rb_alloc_func_t allocator;
+            VALUE classpath;
         } class;
         struct {
             VALUE attached_object;
+            VALUE reserved;
         } singleton_class;
         struct {
             const VALUE includer;
+            VALUE refinement_iclasses;
         } iclass;
     } as;
     /* Id of the Ractor that created this class/module; only that Ractor may modify
@@ -80,12 +80,16 @@ struct rb_classext_struct {
     uint16_t superclass_depth;
     attr_index_t max_iv_count;
     uint8_t variation_count;
+    /* make_singleton_class() must call the JIT's no-singleton-class invalidation hook for
+     * this class. The enabled JIT has code assuming its instances have no singleton class. */
+    bool jit_singleton_class_tracked;
     bool permanent_classpath : 1;
     bool shared_const_tbl : 1;
     bool iclass_is_origin : 1;
     bool iclass_origin_shared_mtbl : 1;
     bool superclasses_with_self : 1;
     bool expect_no_ivar : 1;
+    bool has_struct_inline_field : 1; // See RCLASS_STRUCT_INLINE_FIELD.
 };
 typedef struct rb_classext_struct rb_classext_t;
 
@@ -103,6 +107,7 @@ struct RClass {
 struct RClass_and_rb_classext_t {
     struct RClass rclass;
     rb_classext_t classext;
+    /* VALUE struct_inline_field (optional) */
 };
 
 #if SIZEOF_VALUE >= SIZEOF_LONG_LONG
@@ -114,6 +119,7 @@ STATIC_ASSERT(sizeof_rb_classext_t, sizeof(struct RClass_and_rb_classext_t) <= 2
 struct RClass_boxable {
     struct RClass_and_rb_classext_t base;
     st_table *box_classext_tbl; // box_object -> (rb_classext_t *)
+    /* VALUE struct_inline_field (optional) */
 };
 
 static const uint16_t RCLASS_MAX_SUPERCLASS_DEPTH = ((uint16_t)-1);
@@ -143,6 +149,12 @@ RCLASS_SET_OWNER_RACTOR_ID(VALUE klass, rb_serial_t ractor_id)
     RCLASS_EXT_PRIME(klass)->owner_ractor_id = ractor_id;
 }
 
+static inline bool
+RCLASS_JIT_SINGLETON_CLASS_TRACKED_P(VALUE klass)
+{
+    return RCLASS_EXT_PRIME(klass)->jit_singleton_class_tracked;
+}
+
 bool rb_class_owned_by_ractor_p(rb_serial_t owner_id); // rb_class_owned_p's slow half
 void rb_class_owner_check(VALUE klass);      // raise Ractor::IsolationError unless rb_class_owned_p(klass)
 void rb_class_take_ownership(VALUE klass);   // for a moved object's singleton class only
@@ -166,8 +178,7 @@ static inline rb_classext_t * RCLASS_EXT_WRITABLE(VALUE obj);
 // Raw accessor
 #define RCLASSEXT_BOX(ext) (ext->box)
 #define RCLASSEXT_SUPER(ext) (ext->super)
-#define RCLASSEXT_FIELDS(ext) (ext->fields_obj ? ROBJECT_FIELDS(ext->fields_obj) : NULL)
-#define RCLASSEXT_FIELDS_OBJ(ext) (ext->fields_obj)
+#define RCLASSEXT_FIELDS_OBJ(ext) rbimpl_atomic_value_load(&(ext)->fields_obj, RBIMPL_ATOMIC_ACQUIRE)
 #define RCLASSEXT_M_TBL(ext) (ext->m_tbl)
 #define RCLASSEXT_CONST_TBL(ext) (ext->const_tbl)
 #define RCLASSEXT_CALLABLE_M_TBL(ext) (ext->callable_m_tbl)
@@ -185,8 +196,8 @@ static inline rb_classext_t * RCLASS_EXT_WRITABLE(VALUE obj);
 #define RCLASSEXT_ICLASS_IS_ORIGIN(ext) (ext->iclass_is_origin)
 #define RCLASSEXT_ICLASS_ORIGIN_SHARED_MTBL(ext) (ext->iclass_origin_shared_mtbl)
 #define RCLASSEXT_SUPERCLASSES_WITH_SELF(ext) (ext->superclasses_with_self)
-#define RCLASSEXT_CLASSPATH(ext) (ext->classpath)
-#define RCLASSEXT_MODULE_REFINEMENT_ICLASSES(ext) (ext->classpath)
+#define RCLASSEXT_CLASSPATH(ext) (ext->as.class.classpath)
+#define RCLASSEXT_MODULE_REFINEMENT_ICLASSES(ext) (ext->as.iclass.refinement_iclasses)
 
 static inline void RCLASSEXT_SET_ORIGIN(rb_classext_t *ext, VALUE klass, VALUE origin);
 static inline void RCLASSEXT_SET_INCLUDER(rb_classext_t *ext, VALUE klass, VALUE includer);
@@ -195,7 +206,7 @@ static inline void RCLASSEXT_SET_INCLUDER(rb_classext_t *ext, VALUE klass, VALUE
 #define RCLASS_PRIME_BOX(c) (RCLASS_EXT_PRIME(c)->box)
 // To invalidate CC by inserting&invalidating method entry into tables containing the target cme
 // See clear_method_cache_by_id_in_class()
-#define RCLASS_PRIME_FIELDS_OBJ(c) (RCLASS_EXT_PRIME(c)->fields_obj)
+#define RCLASS_PRIME_FIELDS_OBJ(c) RCLASSEXT_FIELDS_OBJ(RCLASS_EXT_PRIME(c))
 #define RCLASS_PRIME_M_TBL(c) (RCLASS_EXT_PRIME(c)->m_tbl)
 #define RCLASS_PRIME_CONST_TBL(c) (RCLASS_EXT_PRIME(c)->const_tbl)
 #define RCLASS_PRIME_CALLABLE_M_TBL(c) (RCLASS_EXT_PRIME(c)->callable_m_tbl)
@@ -213,11 +224,11 @@ static inline void RCLASSEXT_SET_INCLUDER(rb_classext_t *ext, VALUE klass, VALUE
  * so always those should be writable.
  */
 #define RCLASS_CVC_TBL(c) (RCLASS_EXT_READABLE(c)->cvc_tbl)
-#define RCLASS_SUBCLASSES(c) (RCLASS_EXT_PRIME(c)->subclasses)
+#define RCLASS_SUBCLASSES(c) RUBY_ATOMIC_VALUE_LOAD(RCLASS_EXT_PRIME(c)->subclasses)
 #define RCLASS_ORIGIN(c) (RCLASS_EXT_READABLE(c)->origin_)
 #define RICLASS_IS_ORIGIN_P(c) (RCLASS_EXT_READABLE(c)->iclass_is_origin)
 #define RCLASS_PERMANENT_CLASSPATH_P(c) (RCLASS_EXT_READABLE(c)->permanent_classpath)
-#define RCLASS_CLASSPATH(c) (RCLASS_EXT_READABLE(c)->classpath)
+#define RCLASS_CLASSPATH(c) (RCLASS_EXT_READABLE(c)->as.class.classpath)
 
 // Superclasses can't be changed after initialization
 #define RCLASS_SUPERCLASS_DEPTH(c) (RCLASS_EXT_PRIME(c)->superclass_depth)
@@ -228,7 +239,7 @@ static inline void RCLASSEXT_SET_INCLUDER(rb_classext_t *ext, VALUE klass, VALUE
 #define RCLASS_REFINED_CLASS(c) (RCLASS_EXT_PRIME(c)->refined_class)
 #define RCLASS_ATTACHED_OBJECT(c) (RCLASS_EXT_PRIME(c)->as.singleton_class.attached_object)
 #define RCLASS_INCLUDER(c) (RCLASS_EXT_PRIME(c)->as.iclass.includer)
-#define RCLASS_MODULE_REFINEMENT_ICLASSES(c) (RCLASS_EXT_PRIME(c)->classpath)
+#define RCLASS_MODULE_REFINEMENT_ICLASSES(c) (RCLASS_EXT_PRIME(c)->as.iclass.refinement_iclasses)
 
 // max IV count and variation count are just hints, so they don't need to be per-box
 #define RCLASS_MAX_IV_COUNT(ext) (RCLASS_EXT_PRIME(ext)->max_iv_count)
@@ -240,20 +251,22 @@ static inline void RCLASSEXT_SET_INCLUDER(rb_classext_t *ext, VALUE klass, VALUE
 #define RCLASS_WRITABLE_CALLABLE_M_TBL(c) (RCLASS_EXT_WRITABLE(c)->callable_m_tbl)
 #define RCLASS_WRITABLE_CC_TBL(c) (RCLASS_EXT_WRITABLE(c)->cc_tbl)
 #define RCLASS_WRITABLE_CVC_TBL(c) (RCLASS_EXT_WRITABLE(c)->cvc_tbl)
-// Subclasses are only in the prime classext (box-invariant)
-#define RCLASS_WRITABLE_SUBCLASSES(c) (RCLASS_EXT_PRIME(c)->subclasses)
 
 static inline void RCLASS_SET_SUPER(VALUE klass, VALUE super);
 static inline void RCLASS_WRITE_SUPER(VALUE klass, VALUE super);
 static inline void RCLASS_SET_CONST_TBL(VALUE klass, struct rb_id_table *table, bool shared);
 static inline void RCLASS_WRITE_CONST_TBL(VALUE klass, struct rb_id_table *table, bool shared);
-static inline void RCLASS_WRITE_CALLABLE_M_TBL(VALUE klass, struct rb_id_table *table);
+static inline void RCLASS_WRITE_CALLABLE_M_TBL(VALUE klass, VALUE table);
 static inline void RCLASS_WRITE_CC_TBL(VALUE klass, VALUE table);
 static inline void RCLASS_SET_CVC_TBL(VALUE klass, VALUE table);
 static inline void RCLASS_WRITE_CVC_TBL(VALUE klass, VALUE table);
 
 static inline void RCLASS_WRITE_SUPERCLASSES(VALUE klass, size_t depth, VALUE *superclasses, bool with_self);
 static inline void RCLASS_SET_SUBCLASSES(VALUE klass, VALUE subclasses);
+static inline VALUE RCLASS_SUBCLASSES_LIST(VALUE klass);
+
+// Stored in subclasses by a class whose only subclasses have been singleton classes
+#define RCLASS_SUBCLASSES_SINGLETON_ONLY Qtrue
 
 static inline void RCLASS_SET_ORIGIN(VALUE klass, VALUE origin);
 static inline void RCLASS_WRITE_ORIGIN(VALUE klass, VALUE origin);
@@ -279,7 +292,6 @@ static inline void RCLASS_WRITE_CLASSPATH(VALUE klass, VALUE classpath, bool per
 // 3 is RMODULE_IS_REFINEMENT for RMODULE
 #define RCLASS_BOXABLE FL_USER4
 #define RCLASS_ALLOCATOR_DEFINED FL_USER5
-#define RCLASS_HAS_SUBCLASSES FL_USER6
 
 static inline st_table *
 RCLASS_CLASSEXT_TBL(VALUE klass)
@@ -297,6 +309,37 @@ RCLASS_SET_CLASSEXT_TBL(VALUE klass, st_table *tbl)
     RUBY_ASSERT(FL_TEST_RAW(klass, RCLASS_BOXABLE));
     struct RClass_boxable *box_klass = (struct RClass_boxable *)klass;
     box_klass->box_classext_tbl = tbl;
+}
+
+/* A "struct inline field" is stored right after the class in the same slot
+ * if its `has_struct_inline_field` is true.
+ * It starts as nil and belongs to the class, not to a box.
+ * Subclasses and copies of the class inherit the same value.
+ */
+static inline bool
+RCLASS_HAS_STRUCT_INLINE_FIELD(VALUE klass)
+{
+    return RCLASS_EXT_PRIME(klass)->has_struct_inline_field;
+}
+
+static inline VALUE *
+RCLASS_STRUCT_INLINE_FIELD_PTR(VALUE klass)
+{
+    RUBY_ASSERT(RCLASS_HAS_STRUCT_INLINE_FIELD(klass));
+    size_t offset = FL_TEST_RAW(klass, RCLASS_BOXABLE) ? sizeof(struct RClass_boxable) : sizeof(struct RClass_and_rb_classext_t);
+    return (VALUE *)((char *)klass + offset);
+}
+
+static inline VALUE
+RCLASS_STRUCT_INLINE_FIELD(VALUE klass)
+{
+    return *RCLASS_STRUCT_INLINE_FIELD_PTR(klass);
+}
+
+static inline void
+RCLASS_SET_STRUCT_INLINE_FIELD(VALUE klass, VALUE value)
+{
+    RB_OBJ_WRITE(klass, RCLASS_STRUCT_INLINE_FIELD_PTR(klass), value);
 }
 
 /* class.c */
@@ -353,10 +396,10 @@ RCLASS_SET_PRIME_CLASSEXT_WRITABLE(VALUE klass, bool writable)
     VM_ASSERT(klass != 0, "klass should be a valid object");
     VM_ASSERT_BOXABLE_TYPE(klass);
     if (writable) {
-        FL_SET_RAW(klass, RCLASS_PRIME_CLASSEXT_WRITABLE);
+        rb_obj_flags_update_atomic(klass, RCLASS_PRIME_CLASSEXT_WRITABLE, 0);
     }
     else {
-        FL_UNSET_RAW(klass, RCLASS_PRIME_CLASSEXT_WRITABLE);
+        rb_obj_flags_update_atomic(klass, 0, RCLASS_PRIME_CLASSEXT_WRITABLE);
     }
 }
 
@@ -479,7 +522,8 @@ void rb_class_update_superclasses(VALUE);
 int rb_singleton_class_internal_p(VALUE sklass);
 VALUE rb_class_set_super(VALUE klass, VALUE super);
 VALUE rb_class_boot(VALUE);
-VALUE rb_class_s_alloc(VALUE klass);
+VALUE rb_class_new_with_struct_inline_field(VALUE super);
+VALUE rb_class_alloc_with_struct_inline_field_of(VALUE from);
 VALUE rb_module_s_alloc(VALUE klass);
 void rb_class_set_initialized(VALUE klass);
 void rb_module_check_initializable(VALUE module);
@@ -532,21 +576,17 @@ RCLASS_WRITE_SUPER(VALUE klass, VALUE super)
 }
 
 static inline VALUE
-RCLASS_WRITABLE_ENSURE_FIELDS_OBJ(VALUE obj)
-{
-    RUBY_ASSERT(RB_TYPE_P(obj, RUBY_T_CLASS) || RB_TYPE_P(obj, RUBY_T_MODULE));
-    rb_classext_t *ext = RCLASS_EXT_WRITABLE(obj);
-    if (!ext->fields_obj) {
-        RB_OBJ_WRITE(obj, &ext->fields_obj, rb_imemo_fields_new(obj, ROOT_SHAPE_ID, true));
-    }
-    return ext->fields_obj;
-}
-
-static inline VALUE
 RCLASS_WRITABLE_FIELDS_OBJ(VALUE obj)
 {
     RUBY_ASSERT(RB_TYPE_P(obj, RUBY_T_CLASS) || RB_TYPE_P(obj, RUBY_T_MODULE));
     return RCLASSEXT_FIELDS_OBJ(RCLASS_EXT_WRITABLE(obj));
+}
+
+static inline VALUE
+RCLASS_READABLE_FIELDS_OBJ(VALUE obj)
+{
+    RUBY_ASSERT(RB_TYPE_P(obj, RUBY_T_CLASS) || RB_TYPE_P(obj, RUBY_T_MODULE));
+    return RCLASSEXT_FIELDS_OBJ(RCLASS_EXT_READABLE(obj));
 }
 
 static inline void
@@ -613,9 +653,9 @@ RCLASS_WRITE_CONST_TBL(VALUE klass, struct rb_id_table *table, bool shared)
 }
 
 static inline void
-RCLASS_WRITE_CALLABLE_M_TBL(VALUE klass, struct rb_id_table *table)
+RCLASS_WRITE_CALLABLE_M_TBL(VALUE klass, VALUE table)
 {
-    RCLASSEXT_CALLABLE_M_TBL(RCLASS_EXT_WRITABLE(klass)) = table;
+    RB_OBJ_ATOMIC_WRITE(klass, &RCLASSEXT_CALLABLE_M_TBL(RCLASS_EXT_WRITABLE(klass)), table);
 }
 
 static inline void
@@ -730,7 +770,22 @@ static inline void
 RCLASS_SET_SUBCLASSES(VALUE klass, VALUE subclasses)
 {
     rb_classext_t *ext = RCLASS_EXT_PRIME(klass);
-    RB_OBJ_WRITE(klass, &RCLASSEXT_SUBCLASSES(ext), subclasses);
+    RUBY_ATOMIC_VALUE_SET(RCLASSEXT_SUBCLASSES(ext), subclasses);
+    RB_OBJ_WRITTEN(klass, Qundef, subclasses);
+}
+
+/* The imemo_subclasses list of a prime classext, or 0 if it has none. */
+static inline VALUE
+RCLASSEXT_SUBCLASSES_LIST(rb_classext_t *ext)
+{
+    VALUE subclasses = RUBY_ATOMIC_VALUE_LOAD(RCLASSEXT_SUBCLASSES(ext));
+    return subclasses == RCLASS_SUBCLASSES_SINGLETON_ONLY ? 0 : subclasses;
+}
+
+static inline VALUE
+RCLASS_SUBCLASSES_LIST(VALUE klass)
+{
+    return RCLASSEXT_SUBCLASSES_LIST(RCLASS_EXT_PRIME(klass));
 }
 
 static inline void

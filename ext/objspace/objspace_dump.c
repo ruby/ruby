@@ -469,10 +469,10 @@ dump_object(VALUE obj, struct dump_config *dc)
             {
                 unsigned int jit_call_threshold = rb_jit_call_threshold();
                 if (jit_call_threshold > 0) {
-                    const struct rb_iseq_constant_body *body = ISEQ_BODY((const rb_iseq_t *)obj);
+                    unsigned int jit_calls = rb_jit_iseq_entry_calls((const rb_iseq_t *)obj);
                     dump_append(dc, ", \"jit_calls\":");
-                    dump_append_lu(dc, body->jit_entry_calls);
-                    if (body->jit_entry_calls >= jit_call_threshold) {
+                    dump_append_lu(dc, jit_calls);
+                    if (jit_calls >= jit_call_threshold) {
                         dump_append(dc, ", \"jit_threshold_reached\":true");
                     }
                 }
@@ -759,7 +759,7 @@ dump_output(struct dump_config *dc, VALUE output, VALUE full, VALUE since, VALUE
         // Mark functions generally can't handle these possibilities so
         // the usual IO code is unsafe in this context. (For example,
         // there are many ways to crash when ruby code runs and mutates
-        // the execution context while rb_execution_context_mark() is in
+        // the execution context while rb_execution_context_mark_ctx() is in
         // progress.)
         //
         // Using FILE* isn't perfect, but it avoids the most acute problems.

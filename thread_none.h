@@ -7,6 +7,7 @@
 // no-thread impl doesn't use TLS but define this to avoid using tls key
 // based implementation in vm.c
 #define RB_THREAD_LOCAL_SPECIFIER
+#define RB_THREAD_LOCAL_INITIAL_EXEC
 
 // This model brings its own scheduler stubs (thread_none.c) instead of the
 // common one; thread.c keys off this.
@@ -21,5 +22,6 @@
 
 RUBY_EXTERN struct rb_execution_context_struct *ruby_current_ec;
 NOINLINE(struct rb_execution_context_struct *rb_current_ec_noinline(void)); // for assertions
+struct rb_execution_context_struct *rb_current_ec(void);
 
 #endif /* RUBY_THREAD_NONE_H */

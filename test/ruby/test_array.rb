@@ -1258,7 +1258,18 @@ class TestArray < Test::Unit::TestCase
     assert_nil(a.index('ca'))
     assert_nil(a.index([1,2]))
 
+    assert_equal(1, a.index(99, offset: 0))
+    assert_equal(3, a.index(99, offset: 2))
+    assert_equal(2, a.index(/a/, offset: -4))
+    assert_nil(a.index(99, offset: a.size))
+    assert_nil(a.index(99, offset: -a.size - 1))
+
+    assert_equal(1, a.index(offset: 0).each {|e| e == 99})
+    assert_equal(3, a.index(offset: 2).each {|e| e == 99})
+    assert_equal(2, a.index(offset: -4).each {|e| e == /a/})
+
     assert_equal(1, assert_warn(/given block not used/) {a.index(99) {|x| x == 'cat' }})
+    assert_equal(3, assert_warn(/given block not used/) {a.index(99, offset: 2) {|x| x == 'cat' }})
   end
 
   def test_values_at
@@ -1422,6 +1433,20 @@ class TestArray < Test::Unit::TestCase
     assert_equal(@cls[], a)
     assert_nil(a.pop)
     assert_equal(@cls[], a)
+  end
+
+  def test_pop_frozen_in_to_int
+    a = @cls[1, 2, 3, 4, 5]
+    n = Object.new
+    n.define_singleton_method(:to_int) { a.freeze; 2 }
+    assert_raise(FrozenError) { a.pop(n) }
+    assert_equal(@cls[1, 2, 3, 4, 5], a)
+
+    a = @cls[1, 2, 3, 4, 5]
+    n = Object.new
+    n.define_singleton_method(:to_int) { a.freeze; 2 }
+    assert_raise(FrozenError) { a.shift(n) }
+    assert_equal(@cls[1, 2, 3, 4, 5], a)
   end
 
   def test_prepend
@@ -1633,7 +1658,23 @@ class TestArray < Test::Unit::TestCase
     assert_nil(a.rindex('ca'))
     assert_nil(a.rindex([1,2]))
 
+    assert_nil(a.rindex(99, offset: 0))
+    assert_equal(1, a.rindex(99, offset: 2))
+    assert_equal(3, a.rindex(99, offset: 3))
+    assert_equal(1, a.rindex(99, offset: -3))
+    assert_nil(a.rindex(/a/, offset: 1))
+    assert_nil(a.rindex(/a/, offset: -4))
+    assert_equal(3, a.rindex(99, offset: a.size))
+    assert_nil(a.rindex(99, offset: -a.size - 1))
+    assert_equal(0, a.rindex('cat', offset: -a.size))
+    assert_nil(@cls[].rindex(99, offset: 0))
+
+    assert_nil(a.rindex(offset: 0).each {|e| e == 99})
+    assert_equal(1, a.rindex(offset: 2).each {|e| e == 99})
+    assert_equal(1, a.rindex(offset: -3).each {|e| e == 99})
+
     assert_equal(3, assert_warning(/given block not used/) {a.rindex(99) {|x| x == [1,2,3] }})
+    assert_equal(1, assert_warning(/given block not used/) {a.rindex(99, offset: 2) {|x| x == [1,2,3] }})
 
     bug15951 = "[Bug #15951]"
     o2 = Object.new
@@ -1833,6 +1874,33 @@ class TestArray < Test::Unit::TestCase
     assert_equal([100], a.slice(-1, 1_000_000_000))
   end
 
+  def test_range_with_len_max_end
+    max = 2 ** (RbConfig::SIZEOF['rb_len_t'] * 8 - 1) - 1
+
+    a = @cls[1, 2]
+    assert_equal(@cls[1, 2], a[0..max])
+    assert_equal(@cls[2], a[1..max])
+    assert_equal(@cls[2], a[-1..max])
+    assert_equal(@cls[1, 2], a[(0..max) % 1])
+    assert_raise(RangeError) { a[(0..max) % 2] }
+
+    a = @cls[1, 2]
+    assert_equal(@cls[1, 2], a.slice!(0..max))
+    assert_equal(@cls[], a)
+
+    a = @cls[1, 2]
+    assert_equal(@cls[2], a.slice!(1..max))
+    assert_equal(@cls[1], a)
+
+    a = @cls[1, 2]
+    a[0..max] = 9
+    assert_equal(@cls[9], a)
+
+    # Same as with 0...max
+    assert_raise(ArgumentError) { @cls[1, 2].fill(0, 0..max) }
+    assert_raise(IndexError) { @cls[1, 2].values_at(0..max) }
+  end
+
   def test_slice_shrinking_array_by_to_int
     bug22325 = '[Bug #22325]'
     cls = Class.new(Numeric) do
@@ -1909,6 +1977,12 @@ class TestArray < Test::Unit::TestCase
     assert_equal(@cls[1, 2, 3, 4, 5], a)
 
     assert_equal("[2, 3]", [1,2,3].slice!(1,10000).inspect, "moved from btest/knownbug")
+
+    len_max = RbConfig::LIMITS['RB_LEN_MAX']
+    a = @cls[1, 2, 3]
+    s = a.slice!(1, len_max)
+    assert_equal_instance([2, 3], s)
+    assert_equal(@cls[1], a)
 
     assert_raise(ArgumentError) { @cls[1].slice! }
     assert_raise(ArgumentError) { @cls[1].slice!(0, 0, 0) }
@@ -2056,13 +2130,23 @@ class TestArray < Test::Unit::TestCase
     assert_equal(orig, ary, "must not be modified once frozen")
   end
 
+  def test_sort_bang_slice_in_block
+    ary = Array.new(1000) { |i| "s#{i}" }
+    x = nil
+    ary.sort! do |p, q|
+      x ||= ary[0, 500]
+      p <=> q
+    end
+    ary.clear
+    assert_equal("s0", x[0])
+  end
+
   def test_short_heap_array_sort_bang_memory_leak
     bug11332 = '[ruby-dev:49166] [Bug #11332]'
-    assert_no_memory_leak([], <<-PREP, <<-TEST, bug11332, limit: 1.3, timeout: 60)
+    assert_no_memory_leak([], <<-PREP, <<-TEST, bug11332, limit: 1.3, timeout: 60, samples: 2..100)
       def t; ary = [*1..5]; ary.pop(2); ary.sort!; end
-      1.times {t}
     PREP
-      500000.times {t}
+      5_000.times {t}
     TEST
   end
 
@@ -2897,6 +2981,14 @@ class TestArray < Test::Unit::TestCase
     end
     a = [nil, o]
     assert_equal(nil, a.rindex(0))
+
+    a = Array.new(100, 0)
+    o = Object.new
+    o.define_singleton_method(:to_int) { a.pop(99); 0 }
+    assert_equal(0, a.rindex(0, offset: o))
+    a = Array.new(100, 0)
+    o.define_singleton_method(:to_int) { a.pop(99); -1 }
+    assert_equal(0, a.rindex(0, offset: o))
   end
 
   def test_ary_to_ary
@@ -2947,7 +3039,8 @@ class TestArray < Test::Unit::TestCase
   end
 
   def test_join_recheck_array_length
-    x = Struct.new(:ary).new
+    c = Struct.new(:ary)
+    x = c.new
     def x.to_str
       ary.clear
       ary[0] = "b"
@@ -2955,6 +3048,14 @@ class TestArray < Test::Unit::TestCase
     end
     x.ary = Array.new(1023) {"a"*1} << x
     assert_equal("b", x.ary.join(""))
+
+    x = c.new
+    def x.to_str
+      ary.clear
+      "A"*100
+    end
+    x.ary = Array.new(1023) {"a"}
+    assert_equal("", x.ary.join(x))
   end
 
   def test_join_encoding
@@ -3187,6 +3288,25 @@ class TestArray < Test::Unit::TestCase
     assert_equal([["a", 6], ["b", 7], ["c", 8]], a.zip(e), bug17814)
   end
 
+  def test_zip_with_saved_block
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      enum = Object.new
+      class << enum
+        attr_reader :block
+
+        def each(&block)
+          @block = block
+          self
+        end
+      end
+
+      assert_equal([[1, nil], [2, nil]], [1, 2].zip(enum))
+      GC.start
+      assert_nil(enum.block.call(3))
+    };
+  end
+
   def test_zip_modify_during_to_ary
     # [Bug #22319]
     a = (1..100_000).to_a
@@ -3197,6 +3317,22 @@ class TestArray < Test::Unit::TestCase
     end
     assert_nothing_raised { a.zip(obj) }
     assert_equal([], a)
+  end
+
+  def test_zip_method_missing_block
+    # [Bug #22436]
+    obj = Object.new
+    def obj.method_missing(*) = nil
+    out = Object.new
+    def out.write(*) = nil
+    def out.puts(*) = yield # called without a block; must raise, not crash
+    begin
+      original_stdout, $stdout = $stdout, out
+      [1].zip(obj)
+      assert_raise(LocalJumpError) { puts 1 }
+    ensure
+      $stdout = original_stdout
+    end
   end
 
   def test_transpose
@@ -3211,6 +3347,24 @@ class TestArray < Test::Unit::TestCase
 
   def test_fill2
     assert_raise(ArgumentError) { [].fill(0, 1, LONGP) }
+  end
+
+  def test_fill_block_freezes_array
+    a = [1, 2, 3]
+    assert_raise(FrozenError) { a.fill { a.freeze; 9 } }
+    assert_equal([1, 2, 3], a)
+
+    a = [1, 2, 3]
+    assert_raise(FrozenError) { a.fill { |i| a.freeze if i == 1; 9 } }
+    assert_equal([9, 2, 3], a)
+  end
+
+  def test_fill_block_shares_buffer
+    a = Array.new(20) { _1 }
+    s = nil
+    a.fill { |i| s ||= a[0, 20]; -1 }
+    assert_equal([-1] * 20, a)
+    assert_equal((0...20).to_a, s, "slice taken inside the block must not alias the filled array")
   end
 
   def test_times
@@ -3236,6 +3390,87 @@ class TestArray < Test::Unit::TestCase
     end
     $test_equal_resize_a[1] = o
     assert_equal($test_equal_resize_a, $test_equal_resize_b)
+  end
+
+  def test_eql_resize
+    a = Array.new(3, &:to_s)
+    b = a.dup
+    o = Object.new
+    o.define_singleton_method(:eql?) do |_|
+      a.clear
+      b.clear
+      true
+    end
+    a[1] = o
+    assert_send([a, :eql?, b])
+
+    a = [0, nil, nil]
+    b = [0, 1, nil]
+    o = Object.new
+    o.define_singleton_method(:eql?) do |_|
+      b.pop
+      true
+    end
+    a[1] = o
+    assert_not_send([a, :eql?, b])
+  end
+
+  def test_eql_grow
+    a = Array.new(3, &:to_s)
+    b = a.dup
+    extra = Array.new(100, &:to_s)
+    o = Object.new
+    o.define_singleton_method(:eql?) do |_|
+      a.concat(extra)
+      b.concat(extra)
+      true
+    end
+    a[1] = o
+    assert_send([a, :eql?, b])
+
+    a = Array.new(3, &:to_s)
+    b = a.dup
+    o = Object.new
+    o.define_singleton_method(:eql?) do |_|
+      a.concat(extra)
+      b.concat(extra.map(&:dup).tap { |e| e[-1] = :different })
+      true
+    end
+    a[1] = o
+    assert_not_send([a, :eql?, b])
+  end
+
+  def test_eql_replace
+    # Unlike resizing small arrays, whose elements are embedded in the
+    # array objects, replacing arrays too long to embed frees the
+    # buffers being compared, so reading them after eql? returns would
+    # read freed memory.
+    ints = ->(n) { Array.new(n) { |i| i } }
+    compare = ->(new_a, new_b) do
+      a = ints[200]
+      b = ints[200]
+      o = Object.new
+      o.define_singleton_method(:eql?) do |_|
+        a.replace(new_a)
+        b.replace(new_b) if new_b
+        true
+      end
+      a[100] = o
+      b[100] = Object.new
+      a.eql?(b)
+    end
+
+    # shorter than the index being compared
+    assert_equal(true, compare[ints[50], ints[50]])
+    # shorter, and equal or different after the index being compared
+    assert_equal(true, compare[ints[150], ints[150]])
+    assert_equal(false, compare[ints[150], ints[150].tap { |e| e[125] = -1 }])
+    # longer, and equal or different beyond the original length
+    assert_equal(true, compare[ints[400], ints[400]])
+    assert_equal(false, compare[ints[400], ints[400].tap { |e| e[300] = -1 }])
+    # only one of them replaced
+    assert_equal(false, compare[ints[150], nil])
+    assert_equal(false, compare[ints[400], nil])
   end
 
   def test_flatten_error
@@ -3427,17 +3662,22 @@ class TestArray < Test::Unit::TestCase
     gen = Object.new
     # 49 will be out-of-bounds when ary.replace is called
     def gen.rand(lim) = 49
-    assert_equal([], ary.sample(obj, random: gen))
+    assert_raise(RangeError) {ary.sample(obj, random: gen)}
 
     ary = (1..100).to_a
-    obj = Object.new
-    obj.define_singleton_method(:to_int) do
-      ary.replace(Array.new(10) { :x })
-      10
-    end
     gen = Object.new
-    gen.define_singleton_method(:rand) { |lim| 8 }
-    assert_equal([], ary.sample(obj, random: gen))
+    def gen.rand(lim) = lim-1
+    assert_equal((41..50).to_a.reverse, ary.sample(obj, random: gen))
+
+    ary = (1..100).to_a
+    gen = Object.new
+    gen.define_singleton_method(:rand) do |lim|
+      if (lim -= 1) <= 90
+        ary.replace((1..50).to_a)
+      end
+      lim
+    end
+    assert_equal([], ary.sample(10, random: gen))
   end
 
   def test_cycle
@@ -3676,10 +3916,10 @@ class TestArray < Test::Unit::TestCase
     assert_include([1, 2], a.bsearch_index {|x| (2**100).coerce((1 - x / 4) * (2**100)).first })
   end
 
-  sizeof_long = [0].pack("l!").size
+  sizeof_len = RbConfig::SIZEOF["rb_len_t"]
   sizeof_voidp = [""].pack("p").size
-  if sizeof_long < sizeof_voidp
-    ARY_MAX = (1<<(8*sizeof_long-1)) / sizeof_voidp - 1
+  if sizeof_len < sizeof_voidp
+    ARY_MAX = (1<<(8*sizeof_len-1)) / sizeof_voidp - 1
     Bug11235 = '[ruby-dev:49043] [Bug #11235]'
 
     def test_push_over_ary_max
@@ -3862,6 +4102,20 @@ class TestArray < Test::Unit::TestCase
     assert_equal(2, ary.find {|x| x % 2 == 0 })
     assert_equal(nil, ary.find {|x| false })
     assert_equal(:foo, ary.find(proc { :foo }) {|x| false })
+    assert_raise(ArgumentError) { ary.find(1, 2) }
+  end
+
+  def test_find_with_proc
+    if_none_proc = -> { 5 }
+    assert_equal(5, [].find(if_none_proc) { |_| false } )
+
+    if_none_proc = -> {}
+    if_none_proc.singleton_class.send(:private, :call)
+    [].find(if_none_proc) { |_| false }
+
+    if_none_proc = BasicObject.new
+    def if_none_proc.call = 7
+    assert_equal(7, [].find(if_none_proc) { } )
   end
 
   def test_rfind
@@ -3872,6 +4126,7 @@ class TestArray < Test::Unit::TestCase
     assert_equal(nil, ary.rfind {|x| false })
     assert_equal(:foo, ary.rfind(proc { :foo }) {|x| false })
     assert_equal(nil, ary.rfind {|x| ary.clear; false })
+    assert_raise(ArgumentError) { ary.rfind(1, 2) }
   end
 
   private

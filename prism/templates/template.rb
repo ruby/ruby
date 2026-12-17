@@ -7,28 +7,79 @@ require "yaml"
 
 module Ruby::Prism
   module Template # :nodoc: all
-    SERIALIZE_ONLY_SEMANTICS_FIELDS = ENV.fetch("PRISM_SERIALIZE_ONLY_SEMANTICS_FIELDS", false)
-    CHECK_FIELD_KIND = ENV.fetch("CHECK_FIELD_KIND", false)
+    # The environment variables that change the generated files. The Rakefile
+    # records their values in a stamp file that every generated file depends
+    # on, so any variable read by a template must be listed here.
+    ENVIRONMENT = %w[
+      CHECK_FIELD_KIND
+      PRISM_JAVA_BACKEND
+      PRISM_SERIALIZE_ONLY_SEMANTICS_FIELDS
+    ].to_h { |name| [name, ENV[name]] }.freeze
 
-    JAVA_BACKEND = ENV["PRISM_JAVA_BACKEND"] || "default"
+    SERIALIZE_ONLY_SEMANTICS_FIELDS = ENVIRONMENT["PRISM_SERIALIZE_ONLY_SEMANTICS_FIELDS"] || false
+    CHECK_FIELD_KIND = ENVIRONMENT["CHECK_FIELD_KIND"] || false
+
+    JAVA_BACKEND = ENVIRONMENT["PRISM_JAVA_BACKEND"] || "default"
     JAVA_IDENTIFIER_TYPE = JAVA_BACKEND == "truffleruby" ? "String" : "byte[]"
     INCLUDE_NODE_ID = !SERIALIZE_ONLY_SEMANTICS_FIELDS || JAVA_BACKEND == "jruby"
 
     COMMON_FLAGS_COUNT = 2
 
-    class Error
-      attr_reader :name
+    # The byte that precedes the child subtrees of a node with a lazy field in
+    # the serialized output (see NodeType#lazy_field). Node types are serialized
+    # as 1 through the number of node types and 0 marks an absent optional node,
+    # so this must be greater than the number of node types.
+    LAZY_MARKER = 0xFF
 
-      def initialize(name)
-        @name = name
+    # Emit the exact bytes even on compilers with a different execution
+    # character set for non-ASCII text.
+    def self.c_string(string)
+      escaped = string.b.gsub(/["\\?\x00-\x1f\x7f-\xff]/n) do |char|
+        char.ord.between?(32, 126) ? "\\#{char}" : "\\%03o" % char.ord
+      end
+      %("#{escaped}")
+    end
+
+    # A diagnostic message alternates literal text with positional arguments.
+    class Diagnostic
+      FORMATS = { "slice" => "slice", "byte" => "byte", "hex" => "byte", "hex2" => "byte", "line" => "line" }.freeze
+
+      attr_reader :name, :id, :level, :literals, :formats, :signature
+
+      def initialize(config, warning: false)
+        @name = config.fetch("name")
+        @id = "PM_#{warning ? "WARN" : "ERR"}_#{name}"
+        @level = "PM_#{warning ? "WARNING" : "ERROR"}_LEVEL_#{config.fetch("level", warning ? "default" : "syntax").upcase}"
+        parts = config.fetch("message").split(/\{([a-z_][a-z_0-9]*)\}/, -1)
+        @literals = []
+        @formats = []
+        parts.each_slice(2) do |literal, format|
+          @literals << literal
+          @formats << format if format
+        end
+        @signature = formats.map { |format| FORMATS.fetch(format) }
+      end
+
+      def byte_formats
+        formats.select { |format| FORMATS.fetch(format) == "byte" }
       end
     end
 
-    class Warning
-      attr_reader :name
+    class DiagnosticSignature
+      TYPES = { "slice" => "pm_string_t", "byte" => "uint8_t", "line" => "int32_t" }.freeze
 
-      def initialize(name)
-        @name = name
+      attr_reader :types
+
+      def initialize(types)
+        @types = types
+      end
+
+      def name
+        types.join("_")
+      end
+
+      def parameters
+        types.each_with_index.map { |type, index| "#{TYPES.fetch(type)} arg#{index}" }.join(", ")
       end
     end
 
@@ -70,6 +121,7 @@ module Ruby::Prism
 
       def each_rdoc_line(&block)
         code_block = false
+        code = +""
         value.each_line do |line|
           # Wrap code in explicit language fences so there is syntax highlighting
           if line.start_with?("    ") && !code_block
@@ -77,15 +129,29 @@ module Ruby::Prism
             yield " ```rb"
           elsif !line.strip.empty? && !line.start_with?("    ") && code_block
             code_block = false
-            yield " ```"
+            rdoc_close_codeblock(code, &block)
+            code = +""
           end
 
-          line = line.delete_prefix("    ") if code_block
+          if code_block
+            line = line.delete_prefix("    ")
+            code << line
+          end
           yield line.prepend(" ").rstrip
         end
 
         # Close trailing blocks
-        yield " ```" if code_block
+        rdoc_close_codeblock(code, &block) if code_block
+      end
+
+      def rdoc_close_codeblock(code, &block)
+        yield " ```"
+        return if code.strip.empty?
+
+        code.gsub!(/^[\s^]*$/, "") # clear marker lines
+        encoded = [code].pack("m0").tr("+/", "-_").delete("=") # base64 urlsafe
+        yield ""
+        yield " [Explore code sample](https://ruby.github.io/prism/playground.html##{encoded})"
       end
 
       def each_java_line(&block)
@@ -122,6 +188,11 @@ module Ruby::Prism
 
       def should_be_serialized?
         SERIALIZE_ONLY_SEMANTICS_FIELDS ? semantic_field? : true
+      end
+
+      # The type the node's initializer takes for this field.
+      def rbs_param_class
+        rbs_class
       end
     end
 
@@ -372,6 +443,11 @@ module Ruby::Prism
         "Location"
       end
 
+      # Until it is read, the node holds the location packed into an integer.
+      def rbs_param_class
+        "Location | Integer"
+      end
+
       def call_seq_type
         "Location"
       end
@@ -393,6 +469,10 @@ module Ruby::Prism
 
       def rbs_class
         "Location?"
+      end
+
+      def rbs_param_class
+        "(Location | Integer)?"
       end
 
       def call_seq_type
@@ -555,10 +635,19 @@ module Ruby::Prism
         @semantic_fields ||= @fields.select(&:semantic_field?)
       end
 
-      # Should emit serialized length of node so implementations can skip
-      # the node to enable lazy parsing.
-      def needs_serialized_length?
-        name == "DefNode"
+      # The fields that hold child nodes. In the serialized output, their
+      # subtrees are written in field order ahead of this node's own record.
+      def child_fields
+        @child_fields ||= fields.grep(NodeKindField)
+      end
+
+      # The field whose subtree loaders can skip and deserialize on demand. In
+      # the serialized output, the node's child subtrees are preceded by
+      # LAZY_MARKER and two uint32 values: the byte length of the subtrees
+      # before this field's subtree, and the byte length of this field's
+      # subtree.
+      def lazy_field
+        fields.find { |field| field.name == "body" } if name == "DefNode"
       end
 
       private
@@ -585,12 +674,13 @@ module Ruby::Prism
 
     # This represents a token in the lexer.
     class Token
-      attr_reader :name, :value, :comment
+      attr_reader :name, :value, :comment, :diagnostic_name
 
       def initialize(config)
         @name = config.fetch("name")
         @value = config["value"]
         @comment = config.fetch("comment")
+        @diagnostic_name = config.fetch("diagnostic_name")
       end
     end
 
@@ -700,10 +790,25 @@ module Ruby::Prism
             config = YAML.load_file(File.expand_path("../config.yml", __dir__))
             flags = config.fetch("flags").to_h { |flags| [flags["name"], Flags.new(flags)] }
 
+            nodes = config.fetch("nodes").map { |node| NodeType.new(node, flags) }.sort_by(&:name)
+            raise "Too many node types to reserve LAZY_MARKER" if nodes.length >= LAZY_MARKER
+
+            nodes.each do |node|
+              if (field = node.lazy_field) && !field.is_a?(OptionalNodeField)
+                raise "Lazy field #{node.name}##{field.name} must be an optional node field"
+              end
+            end
+
+            errors = config.fetch("errors").map { |error| Diagnostic.new(error) }
+            warnings = config.fetch("warnings").map { |warning| Diagnostic.new(warning, warning: true) }
+            diagnostics = errors + warnings
+
             {
-              errors: config.fetch("errors").map { |name| Error.new(name) },
-              warnings: config.fetch("warnings").map { |name| Warning.new(name) },
-              nodes: config.fetch("nodes").map { |node| NodeType.new(node, flags) }.sort_by(&:name),
+              errors: errors,
+              warnings: warnings,
+              diagnostics: diagnostics,
+              diagnostic_signatures: diagnostics.map(&:signature).reject(&:empty?).uniq.sort.map { |types| DiagnosticSignature.new(types) },
+              nodes: nodes,
               tokens: config.fetch("tokens").map { |token| Token.new(token) },
               flags: flags.values
             }
@@ -714,6 +819,7 @@ module Ruby::Prism
     TEMPLATES = [
       "ext/prism/api_node.c",
       "include/prism/ast.h",
+      "include/prism/ast.hpp",
       "include/prism/internal/diagnostic.h",
       "javascript/src/deserialize.js",
       "javascript/src/nodes.js",

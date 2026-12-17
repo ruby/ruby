@@ -108,9 +108,10 @@ module Test_SyncDefaultGems
       ENV["HOME"] = @testdir
       ENV["USER"] = user
       ENV["GNUPGHOME"] = @testdir + '/.gnupg'
-      expire = EnvUtil.apply_timeout_scale(30).to_i
+      expire = EnvUtil.apply_timeout_scale(3600).to_i
       # Generate a new unprotected key with default parameters that
-      # expires after 30 seconds.
+      # expires after an hour.  It has to outlive the slowest test, or
+      # signing a commit fails partway through it.
       if @gpgsign = system(*%w"gpg --quiet --batch --passphrase", "",
                            "--quick-generate-key", email, *%W"default default seconds=#{expire}",
                            err: IO::NULL)
@@ -409,6 +410,28 @@ module Test_SyncDefaultGems
       assert_include(body, "Commit in branch", out)
     end
 
+    def test_sync_all_after_commit_with_multiple_co_authors
+      trailers = <<~LOG
+        Co-Authored-By: one <one@example.com>
+        Co-Authored-By: two <two@example.com>
+      LOG
+
+      File.write("#@target/lib/common.rb", "# First change\n", mode: "a")
+      git(*%W"add lib/common.rb", chdir: @target)
+      git(*%W"commit -q -m", "First change", "-m", trailers, chdir: @target)
+
+      out = assert_sync()
+      log = top_commit("src", format: "%B")
+      assert_include(log, trailers, out)
+
+      File.write("#@target/lib/common.rb", "# Next change\n", mode: "a")
+      git(*%W"add lib/common.rb", chdir: @target)
+      git(*%W"commit -q -m", "Next change", chdir: @target)
+
+      out = assert_sync(true)
+      assert_include(File.read("src/lib/common.rb"), "# Next change\n", out)
+    end
+
     def test_no_upstream_file
       group = SyncDefaultGems::Repository.group(%w[
           lib/un.rb
@@ -425,63 +448,102 @@ module Test_SyncDefaultGems
     end
   end if /darwin|linux/ =~ RUBY_PLATFORM
 
-class TestPrismFixup < Test::Unit::TestCase
-  def test_rewrite_ruby_namespace
-    src = <<~RUBY
-      module Prism
-        class Compiler < ::Prism::Compiler; end
-        autoload :Visitor, "prism/visitor"
-        require "prism/serialize"
-        require_relative "prism/node"
-        Prism.parse(source) #: Prism::node
-        NotPrism::Prism
-      end
-    RUBY
-    expected = <<~RUBY
-      module Ruby::Prism
-        class Compiler < ::Ruby::Prism::Compiler; end
-        autoload :Visitor, "ruby/prism/visitor"
-        require "ruby/prism/serialize"
-        require_relative "prism/node"
-        Ruby::Prism.parse(source) #: Ruby::Prism::node
-        NotPrism::Prism
-      end
-    RUBY
-    assert_equal(expected, SyncDefaultGems.prism_rewrite_ruby(src))
-    assert_equal(%[require "ruby/prism"\n], SyncDefaultGems.prism_rewrite_ruby(%[require "prism"\n]))
+  class TestPrismFixup < Test::Unit::TestCase
+    def test_rewrite_ruby_namespace
+      src = <<~RUBY
+        module Prism
+          class Compiler < ::Prism::Compiler; end
+          autoload :Visitor, "prism/visitor"
+          require "prism/serialize"
+          require_relative "prism/node"
+          Prism.parse(source) #: Prism::node
+          NotPrism::Prism
+        end
+      RUBY
+      expected = <<~RUBY
+        module Ruby::Prism
+          class Compiler < ::Ruby::Prism::Compiler; end
+          autoload :Visitor, "ruby/prism/visitor"
+          require "ruby/prism/serialize"
+          require_relative "prism/node"
+          Ruby::Prism.parse(source) #: Ruby::Prism::node
+          NotPrism::Prism
+        end
+      RUBY
+      assert_equal(expected, SyncDefaultGems.prism_rewrite_ruby(src))
+      assert_equal(%[require "ruby/prism"\n], SyncDefaultGems.prism_rewrite_ruby(%[require "prism"\n]))
+    end
+
+    def test_rewrite_ruby_is_idempotent
+      src = %[module Ruby::Prism\n  Ruby::Prism.parse(x)\nend\n]
+      assert_equal(src, SyncDefaultGems.prism_rewrite_ruby(src))
+    end
+
+    def test_rewrite_c_namespace
+      src = %[rb_cPrism = rb_define_module("Prism"); /* Prism::Scope */ rb_cPrismNode\n]
+      expected = %[VALUE mRuby = rb_define_module("Ruby"); rb_cPrism = rb_define_module_under(mRuby, "Prism"); /* Prism::Scope */ rb_cPrismNode\n]
+      assert_equal(expected, SyncDefaultGems.prism_rewrite_c(src))
+    end
+
+    def test_rewrite_erb_template
+      src = <<~ERB
+        module Prism
+          <%- nodes.each do |node| -%>
+          <%- if node.is_a?(Prism::Template::NodeField) -%>
+          class <%= node.name %> < Node; end #: Prism::node
+          <%- end -%>
+        end
+      ERB
+      expected = <<~ERB
+        module Ruby::Prism
+          <%- nodes.each do |node| -%>
+          <%- if node.is_a?(Ruby::Prism::Template::NodeField) -%>
+          class <%= node.name %> < Node; end #: Ruby::Prism::node
+          <%- end -%>
+        end
+      ERB
+      assert_equal(expected, SyncDefaultGems.prism_rewrite_ruby(src))
+    end
   end
 
-  def test_rewrite_ruby_is_idempotent
-    src = %[module Ruby::Prism\n  Ruby::Prism.parse(x)\nend\n]
-    assert_equal(src, SyncDefaultGems.prism_rewrite_ruby(src))
-  end
+  class TestReplaceRdocRef < Test::Unit::TestCase
+    DOCS = "https://docs.ruby-lang.org/en/master"
 
-  def test_rewrite_c_namespace
-    src = %[rb_cPrism = rb_define_module("Prism"); /* Prism::Scope */ rb_cPrismNode\n]
-    expected = %[rb_cPrism = rb_define_module_under(rb_define_module("Ruby"), "Prism"); /* Prism::Scope */ rb_cPrismNode\n]
-    assert_equal(expected, SyncDefaultGems.prism_rewrite_c(src))
-  end
+    def assert_replace_rdoc_ref(expected, src)
+      Dir.mktmpdir do |dir|
+        file = File.join(dir, "test.rb")
+        File.binwrite(file, src)
+        assert_equal(expected != src, SyncDefaultGems.replace_rdoc_ref(file))
+        assert_equal(expected, File.binread(file))
+      end
+    end
 
-  def test_rewrite_erb_template
-    src = <<~ERB
-      module Prism
-        <%- nodes.each do |node| -%>
-        <%- if node.is_a?(Prism::Template::NodeField) -%>
-        class <%= node.name %> < Node; end #: Prism::node
-        <%- end -%>
-      end
-    ERB
-    expected = <<~ERB
-      module Ruby::Prism
-        <%- nodes.each do |node| -%>
-        <%- if node.is_a?(Ruby::Prism::Template::NodeField) -%>
-        class <%= node.name %> < Node; end #: Ruby::Prism::node
-        <%- end -%>
-      end
-    ERB
-    assert_equal(expected, SyncDefaultGems.prism_rewrite_ruby(src))
+    def test_class
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP]\n", "# [#{DOCS}/Net/HTTP.html]\n")
+    end
+
+    def test_method
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP#get]\n", "# [#{DOCS}/Net/HTTP.html#method-i-get]\n")
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP.start]\n", "# [#{DOCS}/Net/HTTP.html#method-c-start]\n")
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP#max_version=]\n", "# [#{DOCS}/Net/HTTP.html#attribute-i-max_version-3D]\n")
+    end
+
+    def test_label
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP@Proxies]\n", "# [#{DOCS}/Net/HTTP.html#class-Net::HTTP-label-Proxies]\n")
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP@Proxies]\n", "# [#{DOCS}/Net/HTTP.html#label-Proxies]\n")
+    end
+
+    def test_rdoc_page
+      assert_replace_rdoc_ref("# [rdoc-ref:syntax.rdoc]\n", "# [#{DOCS}/syntax_rdoc.html]\n")
+      assert_replace_rdoc_ref("# [rdoc-ref:syntax.rdoc@Literals]\n", "# [#{DOCS}/doc/syntax_rdoc.html#label-Literals]\n")
+    end
+
+    def test_unknown_anchor
+      src = "# [#{DOCS}/Object.html#class-object-whats-here]\n"
+      assert_replace_rdoc_ref(src, src)
+      assert_replace_rdoc_ref("# [rdoc-ref:Net::HTTP#get]\n#{src}", "# [#{DOCS}/Net/HTTP.html#method-i-get]\n#{src}")
+    end
   end
-end
 
   class TestUpdateDefaultGems < Test::Unit::TestCase
     include CaptureProcessOutput

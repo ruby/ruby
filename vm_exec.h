@@ -68,7 +68,7 @@ error !
 #define INSN_ENTRY_SIG(insn) \
   if (0) { \
       VALUE path = rb_iseq_path(CFP_ISEQ(reg_cfp)); \
-      ruby_debug_printf("exec: %s@(%"PRIdPTRDIFF", %"PRIdPTRDIFF")@%.*s:%u\n", #insn, \
+      ruby_debug_printf("exec: %s@(%"PRIdPTRDIFF", %"PRIdPTRDIFF")@%.*s:%d\n", #insn, \
                         (reg_pc - ISEQ_BODY(CFP_ISEQ(reg_cfp))->iseq_encoded), \
                         (reg_cfp->pc - ISEQ_BODY(CFP_ISEQ(reg_cfp))->iseq_encoded), \
                         RSTRING_LENINT(path), RSTRING_PTR(path), \
@@ -84,10 +84,17 @@ error !
 /**********************************/
 #if OPT_DIRECT_THREADED_CODE
 
+/* Instruction slots hold the handler's offset from this label in vm_exec_core,
+ * rather than its address. */
+#define TC_BASE_LABEL first
+#define TC_BASE_ADDRESS RB_GNUC_EXTENSION(&&TC_BASE_LABEL)
+#define LABEL_OFFSET(x) ((int)(RB_GNUC_EXTENSION(&&LABEL(x) - &&TC_BASE_LABEL)))
+#define LABEL_ADDRESS(offset) ((void const *)((char const *)TC_BASE_ADDRESS + (int32_t)(offset)))
+
 /* for GCC 3.4.x */
 #define TC_DISPATCH(insn) \
   INSN_DISPATCH_SIG(insn); \
-  RB_GNUC_EXTENSION_BLOCK(goto *(void const *)GET_CURRENT_INSN()); \
+  RB_GNUC_EXTENSION_BLOCK(goto *LABEL_ADDRESS(GET_CURRENT_INSN())); \
   ;
 
 #else

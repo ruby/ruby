@@ -1,7 +1,7 @@
 name: Sync default gems
 
 env:
-  DEFAULT_GEM_SYNC_ENABLED: true
+  DEFAULT_GEM_SYNC_ENABLED: false
 
 on:
   workflow_dispatch:
@@ -39,7 +39,7 @@ jobs:
         with:
           token: ${{ github.repository == 'ruby/ruby' && secrets.MATZBOT_AUTO_UPDATE_TOKEN || secrets.GITHUB_TOKEN }}
 
-      - uses: ruby/setup-ruby@e81a8fa391b11a595c1b7ed84177cc0fe02faf83 # v1.328.0
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           ruby-version: '3.4'
           bundler: none
@@ -65,7 +65,7 @@ jobs:
         run: |
           git pull --rebase origin ${GITHUB_REF#refs/heads/}
           git push origin ${GITHUB_REF#refs/heads/}
-        if: ${{ steps.sync.outputs.update && env.DEFAULT_GEM_SYNC_ENABLED == 'true' }}
+        if: ${{ steps.sync.outputs.update && (env.DEFAULT_GEM_SYNC_ENABLED == 'true' || github.event.inputs.gem == 'mmtk') }}
         env:
           EMAIL: svn-admin@ruby-lang.org
           GIT_AUTHOR_NAME: git

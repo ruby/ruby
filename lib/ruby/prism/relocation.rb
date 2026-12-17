@@ -48,8 +48,13 @@ module Ruby::Prism
       class MissingValueError < StandardError
       end
 
+      # Raised if an entry is not reified when the repository is reified, which
+      # should not occur.
+      class InternalError < StandardError
+      end
+
       # @rbs @repository: Repository?
-      # @rbs @values: Hash[Symbol, untyped]?
+      # @rbs @values: entry_values?
 
       # Initialize a new entry with the given repository.
       #
@@ -184,17 +189,18 @@ module Ruby::Prism
       #
       #: (Symbol name) -> entry_value
       def fetch_value(name)
-        values.fetch(name) do
+        (@values || reify_values).fetch(name) do
           raise MissingValueError, "No value for #{name}, make sure the " \
             "repository has been properly configured"
         end
       end
 
-      # Return the values from the repository, reifying them if necessary.
+      # Ask the repository to reify this entry and return its values.
       #
       #: () -> entry_values
-      def values
-        @values || (@repository&.reify!; @values) #: entry_values
+      def reify_values
+        @repository&.reify!
+        @values || raise(InternalError, "Repository did not reify this entry")
       end
     end
 

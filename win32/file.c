@@ -6,6 +6,7 @@
 #include "ruby/encoding.h"
 #include "internal.h"
 #include "internal/error.h"
+#include "internal/file.h"
 #include <winbase.h>
 #include <wchar.h>
 #include <shlwapi.h>
@@ -269,8 +270,91 @@ rb_default_home_dir(VALUE result)
     append_wstr(result, dir, -1,
                        CP_UTF8, rb_utf8_encoding());
 
-    xfree(dir);
+    free(dir);
     return result;
+}
+
+/* Returns the current directory of drive +drv+ in UTF-8, for file.c */
+VALUE
+rb_w32_getcwdofdrv(int drv)
+{
+    WCHAR drive[3], *wcwd;
+    VALUE v, cwd;
+    DWORD len;
+
+    drive[0] = (WCHAR)drv;
+    drive[1] = L':';
+    drive[2] = L'\0';
+    len = GetFullPathNameW(drive, 0, NULL, NULL);
+
+    if (len) {
+        wcwd = ALLOCV_N(WCHAR, v, len);
+        if (GetFullPathNameW(drive, len, wcwd, NULL) < len) {
+            replace_wchar(wcwd, L'\\', L'/');
+            cwd = append_wstr(rb_utf8_str_new(0, 0), wcwd, -1, CP_UTF8, rb_utf8_encoding());
+            ALLOCV_END(v);
+            return cwd;
+        }
+        ALLOCV_END(v);
+    }
+    /* the drive may not exist; return only the drive letter */
+    cwd = rb_utf8_str_new(0, 2);
+    RSTRING_PTR(cwd)[0] = (char)drv;
+    RSTRING_PTR(cwd)[1] = ':';
+    return cwd;
+}
+
+/*
+ * Normalize +path+ by GetFullPathNameW.  The result is stored in
+ * +wfullpath_buffer+, or in a newly allocated buffer if it does not fit.
+ * Returns the length of the result, or 0 on failure.
+ */
+static size_t
+get_full_path_name(const wchar_t *path, wchar_t **wfullpath, wchar_t *wfullpath_buffer)
+{
+    size_t size = GetFullPathNameW(path, PATH_BUFFER_SIZE, wfullpath_buffer, NULL);
+    *wfullpath = wfullpath_buffer;
+    if (size > PATH_BUFFER_SIZE) {
+        /* allocate more memory than allotted originally by PATH_BUFFER_SIZE */
+        size_t bufsize = size;
+        wchar_t *buf = ALLOC_N(wchar_t, bufsize);
+        size = GetFullPathNameW(path, bufsize, buf, NULL);
+        if (size == 0 || size >= bufsize) {
+            xfree(buf);
+            return 0;
+        }
+        *wfullpath = buf;
+    }
+    return size;
+}
+
+/*
+ * Normalize +path+ like GetFullPathNameW, by the generic implementation in
+ * file.c, which has no limit on the length.  The result is stored in a newly
+ * allocated buffer.  Returns the length of the result.
+ */
+static size_t
+expand_path_generic(const wchar_t *path, wchar_t **wfullpath)
+{
+    long len;
+    char *utf8 = wstr_to_mbstr(CP_UTF8, path, -1, &len);
+    VALUE str, result;
+    wchar_t *buf;
+    int n;
+
+    if (!utf8) rb_memerror();
+    str = rb_utf8_str_new(utf8, len);
+    free(utf8);
+    result = rb_file_expand_path_generic(str, Qnil, 1, 0, rb_utf8_str_new(0, 1));
+
+    len = rb_long2int(RSTRING_LEN(result));
+    n = MultiByteToWideChar(CP_UTF8, 0, RSTRING_PTR(result), len, NULL, 0);
+    buf = ALLOC_N(wchar_t, n + 1);
+    MultiByteToWideChar(CP_UTF8, 0, RSTRING_PTR(result), len, buf, n);
+    buf[n] = L'\0';
+    RB_GC_GUARD(result);
+    *wfullpath = buf;
+    return n;
 }
 
 VALUE
@@ -531,16 +615,15 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
     /* Ensure buffer is NULL terminated */
     buffer_pos[0] = L'\0';
 
-    /* FIXME: Make this more robust */
-    /* Determine require buffer size */
-    size = GetFullPathNameW(buffer, PATH_BUFFER_SIZE, wfullpath_buffer, NULL);
-    if (size > PATH_BUFFER_SIZE) {
-        /* allocate more memory than allotted originally by PATH_BUFFER_SIZE */
-        wfullpath = ALLOC_N(wchar_t, size);
-        size = GetFullPathNameW(buffer, size, wfullpath, NULL);
-    }
-    else {
-        wfullpath = wfullpath_buffer;
+    size = get_full_path_name(buffer, &wfullpath, wfullpath_buffer);
+    if (size == 0) {
+        /*
+         * GetFullPathNameW fails for a path exceeding its length limit, and
+         * for a name of only spaces, which becomes empty after removing the
+         * trailing spaces.  Normalize the path by ourselves.
+         */
+        size = expand_path_generic(buffer, &wfullpath);
+        long_name = 0;
     }
 
     /* Remove any trailing slashes */

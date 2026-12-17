@@ -2353,7 +2353,7 @@ l = []
 GC.start
 test_ok true   # reach here or dumps core
 
-ObjectSpace.each_object{|o|
+ObjectSpace.each_object(Object){|o|
   o.class.name
 }
 

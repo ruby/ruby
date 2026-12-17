@@ -163,7 +163,8 @@ bool
 rb_marshal_compat_lookup(VALUE klass, VALUE (**dumper)(VALUE), VALUE (**loader)(VALUE, VALUE))
 {
     st_data_t data;
-    rb_alloc_func_t allocator = RCLASS_SINGLETON_P(klass) ? 0 : rb_get_alloc_func(klass);
+    /* singleton classes have no allocator; use the one of the real class */
+    rb_alloc_func_t allocator = rb_get_alloc_func(rb_class_real(klass));
     if (!allocator || !st_lookup(compat_allocator_tbl, (st_data_t)allocator, &data)) return false;
     marshal_compat_t *compat = (marshal_compat_t *)data;
     if (!compat->dumper || !compat->loader) return false;
@@ -233,6 +234,7 @@ mark_dump_arg(void *ptr)
     if (p->has_data) rb_mark_set(&p->data);
     if (p->has_compat_tbl) rb_mark_hash(&p->compat_tbl);
     if (p->has_userdefs) rb_mark_set(&p->userdefs);
+    if (p->has_encodings) rb_mark_tbl(&p->encodings);
     rb_gc_mark(p->str);
 }
 
@@ -441,16 +443,10 @@ load_mantissa(double d, const char *buf, rb_len_t len)
 #define load_mantissa(d, buf, len) (d)
 #endif
 
-#ifdef DBL_DIG
-#define FLOAT_DIG (DBL_DIG+2)
-#else
-#define FLOAT_DIG 17
-#endif
-
 static void
 w_float(double d, struct dump_arg *arg)
 {
-    char buf[FLOAT_DIG + (DECIMAL_MANT + 7) / 8 + 10];
+    char buf[RUBY_FLOAT_STR_MAX_LEN + 1]; /* NUL for snprintf */
 
     if (isinf(d)) {
         if (d < 0) w_cstr("-inf", arg);
@@ -557,12 +553,28 @@ w_unique(VALUE s, struct dump_arg *arg)
 
 static void w_object(VALUE,struct dump_arg*,int);
 
-static int
-hash_each(VALUE key, VALUE value, VALUE v)
+struct w_hash_arg {
+    struct dump_call_arg *arg;
+    VALUE hash;
+    size_t len;
+};
+
+static void
+w_hash_size_check(VALUE hash, size_t len)
 {
-    struct dump_call_arg *arg = (void *)v;
+    if (rb_hash_size_num(hash) != len) {
+        rb_raise(rb_eRuntimeError, "hash modified during dump");
+    }
+}
+
+static int
+w_hash_each(VALUE key, VALUE value, VALUE v)
+{
+    struct w_hash_arg *harg = (void *)v;
+    struct dump_call_arg *arg = harg->arg;
     w_object(key, arg->arg, arg->limit);
     w_object(value, arg->arg, arg->limit);
+    w_hash_size_check(harg->hash, harg->len);
     return ST_CONTINUE;
 }
 
@@ -671,6 +683,10 @@ w_obj_each(ID id, VALUE value, st_data_t a)
         }
         return ST_CONTINUE;
     }
+    if (!ivarg->num_ivar) {
+        rb_raise(rb_eRuntimeError, "instance variable added to %"PRIsVALUE" during dump",
+                 CLASS_OF(arg->obj));
+    }
     --ivarg->num_ivar;
     w_symbol(ID2SYM(id), arg->arg);
     w_object(value, arg->arg, arg->limit);
@@ -773,6 +789,10 @@ w_ivar_each(VALUE obj, st_index_t num, struct dump_call_arg *arg)
     struct w_ivar_arg ivarg = {arg, num};
     if (!num) return;
     rb_ivar_foreach_buffered(obj, w_obj_each, (st_data_t)&ivarg);
+    if (ivarg.num_ivar) {
+        rb_raise(rb_eRuntimeError, "instance variable removed from %"PRIsVALUE" during dump",
+                 CLASS_OF(obj));
+    }
 }
 
 static void
@@ -972,15 +992,10 @@ w_object(VALUE obj, struct dump_arg *arg, int limit)
 
         hasiv = has_ivars(obj, (encname = encoding_name(obj, arg)), &ivobj);
         {
-            st_data_t compat_data;
-            VALUE klass = CLASS_OF(obj);
-            rb_alloc_func_t allocator = RCLASS_SINGLETON_P(klass) ? 0 : rb_get_alloc_func(klass);
-            if (allocator && st_lookup(compat_allocator_tbl,
-                          (st_data_t)allocator,
-                          &compat_data)) {
-                marshal_compat_t *compat = (marshal_compat_t*)compat_data;
+            VALUE (*dumper)(VALUE);
+            if (rb_marshal_compat_lookup(CLASS_OF(obj), &dumper, NULL)) {
                 VALUE real_obj = obj;
-                obj = compat->dumper(real_obj);
+                obj = dumper(real_obj);
                 if (!arg->has_compat_tbl) {
                     rb_init_existing_identtable_with_size(&arg->compat_tbl, 1);
                     arg->has_compat_tbl = true;
@@ -1079,6 +1094,9 @@ w_object(VALUE obj, struct dump_arg *arg, int limit)
                 rb_len_t i, len = RARRAY_LEN(obj);
 
                 w_long(len, arg);
+                if (len != RARRAY_LEN(obj)) {
+                    rb_raise(rb_eRuntimeError, "array modified during dump");
+                }
                 for (i=0; i<RARRAY_LEN(obj); i++) {
                     w_object(RARRAY_AREF(obj, i), arg, limit);
                     if (len != RARRAY_LEN(obj)) {
@@ -1103,8 +1121,12 @@ w_object(VALUE obj, struct dump_arg *arg, int limit)
             else {
                 w_byte(TYPE_HASH_DEF, arg);
             }
-            w_long(rb_hash_size_num(obj), arg);
-            rb_hash_foreach(obj, hash_each, (st_data_t)&c_arg);
+            {
+                struct w_hash_arg harg = {&c_arg, obj, rb_hash_size_num(obj)};
+                w_long(harg.len, arg);
+                w_hash_size_check(obj, harg.len);
+                rb_hash_foreach(obj, w_hash_each, (st_data_t)&harg);
+            }
             if (!NIL_P(RHASH_IFNONE(obj))) {
                 w_object(RHASH_IFNONE(obj), arg, limit);
             }
@@ -1322,6 +1344,8 @@ mark_load_arg(void *ptr)
     struct load_arg *p = ptr;
     if (!p->has_symbols)
         return;
+    rb_gc_mark(p->src);
+    rb_gc_mark(p->proc);
     rb_mark_tbl(&p->symbols);
     if (p->has_data) rb_mark_tbl(&p->data);
     if (p->has_partial_objects) rb_mark_tbl(&p->partial_objects);
@@ -1929,6 +1953,10 @@ r_object0(struct load_arg *arg, bool partial, int *ivp, VALUE extmod)
     return r_object_for(arg, partial, ivp, 0, extmod, type);
 }
 
+/* klass: the Class from an enclosing TYPE_UCLASS record, or 0.
+ * A TYPE_* `case` which allocates its object using `klass` must first check that `klass` is
+ * valid subclass of that type e.g. with `rb_class_inherited_p(klass, rb_cRegexp)`,
+ * because the check in TYPE_UCLASS won't notice if `klass` was used. */
 static VALUE
 r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE klass, VALUE extmod, int type)
 {
@@ -2012,7 +2040,11 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE klass, VALUE ex
                 hash_new_capa = rb_ident_hash_new_capa;
                 goto type_hash;
             }
-            v = r_object_for(arg, partial, 0, c, extmod, type);
+            /* Load as a partial and run r_leave() only after the class is set
+             * below: interning a bare frozen String returns the shared global
+             * fstring, and retagging that shared object would corrupt every
+             * other reference to it. */
+            v = r_object_for(arg, true, 0, c, extmod, type);
             if (RB_SPECIAL_CONST_P(v) || RB_TYPE_P(v, T_OBJECT) || RB_TYPE_P(v, T_CLASS) || RB_TYPE_P(v, T_MODULE)) {
                 goto format_error;
             }
@@ -2027,6 +2059,7 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE klass, VALUE ex
                          rb_class_name(c));
             }
             RBASIC_SET_CLASS(v, c);
+            v = r_leave(v, arg, partial);
         }
         break;
 
@@ -2159,6 +2192,9 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE klass, VALUE ex
             }
             if (!klass) {
                 klass = rb_cRegexp;
+            }
+            else if (!RTEST(rb_class_inherited_p(klass, rb_cRegexp))) {
+                goto format_error;
             }
             VALUE regexp = rb_reg_init_str(rb_reg_s_alloc(klass), str, options);
             r_copy_ivar(regexp, str);

@@ -105,6 +105,11 @@ class TestGemUtilAtomicFileWriter < Gem::TestCase
     end
 
     assert_equal 2, closes
+
+    # Windows can keep an unlinked file listed until its last handle is closed.
+    raising = false
+    temp_file.close
+
     assert_equal "old", File.binread(@path)
     assert_equal ["out.txt"], Dir.children(@dir)
   ensure

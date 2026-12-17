@@ -6,7 +6,7 @@
 module Ruby::Prism
   # This module is responsible for converting the prism syntax tree into other
   # syntax trees.
-  module Translation # steep:ignore
+  module Translation
     autoload :Parser, "ruby/prism/translation/parser"
     autoload :ParserCurrent, "ruby/prism/translation/parser_current"
     autoload :Parser33, "ruby/prism/translation/parser_versions"

@@ -645,6 +645,24 @@ class TestIOBuffer < Test::Unit::TestCase
     end
   end
 
+  def test_string_mapped_buffer_locked_nested
+    string = "Hello World"
+    IO::Buffer.for(string) do |buffer|
+      # Cannot map the string again as it's already locked by the buffer
+      assert_raise RuntimeError do
+        IO::Buffer.for(string) {}
+      end
+
+      # The failed attempt must not release the lock held by the outer buffer
+      assert_raise RuntimeError do
+        string[0] = "h"
+      end
+    end
+
+    string[0] = "h"
+    assert_equal "hello World", string
+  end
+
   def test_string_mapped_buffer_frozen
     string = "Hello World".freeze
     IO::Buffer.for(string) do |buffer|
@@ -927,6 +945,15 @@ class TestIOBuffer < Test::Unit::TestCase
     assert_negative buffer1 <=> buffer2
     assert_positive buffer2 <=> buffer1
     assert_equal 0, buffer1 <=> buffer3
+  end
+
+  def test_equal
+    buffer = IO::Buffer.for("abc")
+
+    assert_equal buffer, IO::Buffer.for("abc")
+    assert_not_equal buffer, IO::Buffer.for("abd")
+    assert_not_equal buffer, IO::Buffer.for("ab")
+    assert_not_equal buffer, "abc"
   end
 
   def test_slice
@@ -2151,6 +2178,29 @@ class TestIOBuffer < Test::Unit::TestCase
     omit "Fork/shared memory is not supported."
   end
 
+  def test_readonly_private_file_mapping
+    Tempfile.create do |file|
+      file.write("test")
+      file.flush
+
+      File.open(file.path, "rb") do |input|
+        buffer = IO::Buffer.map(input, nil, 0, IO::Buffer::READONLY | IO::Buffer::PRIVATE)
+        begin
+          assert_predicate buffer, :private?
+          assert_predicate buffer, :readonly?
+          assert_equal "test", buffer.get_string
+          assert_raise(IO::Buffer::AccessError) { buffer.set_string("X") }
+        ensure
+          buffer.free
+        end
+
+        assert_predicate buffer, :null?
+        assert_equal 0, buffer.size
+        assert_raise(ArgumentError) { buffer.get_value(:U8, 0) }
+      end
+    end
+  end
+
   def test_private
     Tempfile.create(%w"buffer .txt") do |file|
       file.write("Hello World")
@@ -2161,6 +2211,7 @@ class TestIOBuffer < Test::Unit::TestCase
         refute_predicate buffer, :readonly?
 
         buffer.set_string("J")
+        assert_equal "Jello World", buffer.get_string
 
         # It was not changed because the mapping was private:
         file.seek(0)

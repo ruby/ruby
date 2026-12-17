@@ -191,13 +191,22 @@ build_options_scopes(pm_options_t *options, VALUE scopes) {
 
             // Add the local to the scope.
             pm_string_t *scope_local = pm_options_scope_local_mut(options_scope, local_index);
-            const char *name = rb_id2name(SYM2ID(local));
-            pm_string_constant_init(scope_local, name, strlen(name));
+            VALUE name = rb_id2str(SYM2ID(local));
+            pm_string_init(scope_local, (const uint8_t *) RSTRING_PTR(name), RSTRING_LEN(name));
         }
 
         // Now set the forwarding options.
         pm_options_scope_forwarding_set(options_scope, forwarding);
     }
+}
+
+/**
+ * Return true if the running Ruby is older than 3.3, the lowest version of Ruby
+ * that prism supports.
+ */
+static bool
+ruby_version_before_lowest_p(void) {
+    return ruby_version[0] < '3' || (ruby_version[0] == '3' && ruby_version[2] < '3');
 }
 
 /**
@@ -208,7 +217,7 @@ static void
 options_version_set_nearest(pm_options_t *options) {
     if (!pm_options_version_set(options, ruby_version, 3)) {
         // Prism doesn't know this specific version. Is it lower?
-        if (ruby_version[0] < '3' || (ruby_version[0] == '3' && ruby_version[2] < '3')) {
+        if (ruby_version_before_lowest_p()) {
             pm_options_version_set_lowest(options);
         } else {
             // Must be higher.
@@ -217,22 +226,38 @@ options_version_set_nearest(pm_options_t *options) {
     }
 }
 
+struct build_options_data {
+    pm_options_t *options;
+    VALUE keywords;
+    VALUE filepath;
+};
+
 /**
  * An iterator function that is called for each key-value in the keywords hash.
  */
 static int
 build_options_i(VALUE key, VALUE value, VALUE argument) {
-    pm_options_t *options = (pm_options_t *) argument;
+    struct build_options_data *data = (struct build_options_data *) argument;
+    pm_options_t *options = data->options;
     ID key_id = SYM2ID(key);
 
     if (key_id == rb_id_option_filepath) {
-        if (!NIL_P(value)) pm_options_filepath_set(options, check_string(value));
+        if (!NIL_P(value)) {
+            check_string(value);
+            /* A positional filepath takes precedence over the keyword. */
+            if (NIL_P(data->filepath)) data->filepath = value;
+        }
     } else if (key_id == rb_id_option_encoding) {
         if (!NIL_P(value)) {
             if (value == Qfalse) {
                 pm_options_encoding_locked_set(options, true);
             } else {
-                pm_options_encoding_set(options, rb_enc_name(rb_to_encoding(value)));
+                rb_encoding *encoding = rb_to_encoding(value);
+                if (encoding == NULL) rb_raise(rb_eArgError, "unknown encoding name - %" PRIsVALUE, value);
+                if (!rb_enc_asciicompat(encoding)) rb_raise(rb_eArgError, "invalid source encoding");
+
+                const char *name = rb_enc_name(encoding);
+                pm_options_encoding_set(options, name, strlen(name));
             }
         }
     } else if (key_id == rb_id_option_line) {
@@ -257,18 +282,19 @@ build_options_i(VALUE key, VALUE value, VALUE argument) {
         if (!NIL_P(value)) build_options_scopes(options, value);
     } else if (key_id == rb_id_option_command_line) {
         if (!NIL_P(value)) {
-            const char *string = check_string(value);
+            const char *flags = check_string(value);
+            long length = RSTRING_LEN(value);
             uint8_t command_line = 0;
 
-            for (size_t index = 0; index < strlen(string); index++) {
-                switch (string[index]) {
+            for (long index = 0; index < length; index++) {
+                switch (flags[index]) {
                     case 'a': command_line |= PM_OPTIONS_COMMAND_LINE_A; break;
                     case 'e': command_line |= PM_OPTIONS_COMMAND_LINE_E; break;
                     case 'l': command_line |= PM_OPTIONS_COMMAND_LINE_L; break;
                     case 'n': command_line |= PM_OPTIONS_COMMAND_LINE_N; break;
                     case 'p': command_line |= PM_OPTIONS_COMMAND_LINE_P; break;
                     case 'x': command_line |= PM_OPTIONS_COMMAND_LINE_X; break;
-                    default: rb_raise(rb_eArgError, "invalid command line flag: '%c'", string[index]); break;
+                    default: rb_raise(rb_eArgError, "invalid command line flag: '%c'", flags[index]); break;
                 }
             }
 
@@ -328,62 +354,50 @@ build_options_i(VALUE key, VALUE value, VALUE argument) {
 }
 
 /**
- * We need a struct here to pass through rb_protect and it has to be a single
- * value. Because the sizeof(VALUE) == sizeof(void *), we're going to pass this
- * through as an opaque pointer and cast it on both sides.
- */
-struct build_options_data {
-    pm_options_t *options;
-    VALUE keywords;
-};
-
-/**
- * Build the set of options from the given keywords. Note that this can raise a
- * Ruby error if the options are not valid.
+ * Build the options and return the Ruby string that owns the filepath bytes.
  */
 static VALUE
 build_options(VALUE argument) {
     struct build_options_data *data = (struct build_options_data *) argument;
-    rb_hash_foreach(data->keywords, build_options_i, (VALUE) data->options);
-    return Qnil;
+    if (!NIL_P(data->keywords)) rb_hash_foreach(data->keywords, build_options_i, argument);
+    if (NIL_P(data->filepath)) return Qnil;
+
+    /*
+     * Option conversions can change the string. Take its bytes once they have
+     * finished, and keep them stable across any callbacks during parsing.
+     */
+    VALUE filepath = rb_str_new_frozen(data->filepath);
+    pm_options_filepath_set(data->options, RSTRING_PTR(filepath), RSTRING_LEN(filepath));
+    return filepath;
 }
 
 /**
  * Extract the options from the given keyword arguments.
  */
-static void
+static VALUE
 extract_options(pm_options_t *options, VALUE filepath, VALUE keywords) {
     pm_options_line_set(options, 1); /* default */
     options_version_set_nearest(options); /* default */
 
-    if (!NIL_P(keywords)) {
-        struct build_options_data data = { .options = options, .keywords = keywords };
-        struct build_options_data *argument = &data;
+    if (NIL_P(keywords) && NIL_P(filepath)) return Qnil;
 
-        int state = 0;
-        rb_protect(build_options, (VALUE) argument, &state);
+    struct build_options_data data = { .options = options, .keywords = keywords, .filepath = filepath };
+    int state = 0;
 
-        if (state != 0) {
-            pm_options_free(options);
-            rb_jump_tag(state);
-        }
+    VALUE snapshot = rb_protect(build_options, (VALUE) &data, &state);
+    if (state != 0) {
+        pm_options_free(options);
+        rb_jump_tag(state);
     }
 
-    if (!NIL_P(filepath)) {
-        if (!RB_TYPE_P(filepath, T_STRING)) {
-            pm_options_free(options);
-            rb_raise(rb_eTypeError, "wrong argument type %"PRIsVALUE" (expected String)", rb_obj_class(filepath));
-        }
-
-        pm_options_filepath_set(options, RSTRING_PTR(filepath));
-    }
+    return snapshot;
 }
 
 /**
  * Read options for methods that look like (source, **options).
  */
 static VALUE
-string_options(int argc, VALUE *argv, pm_options_t *options) {
+string_options(int argc, VALUE *argv, pm_options_t *options, VALUE *filepath) {
     VALUE string;
     VALUE keywords;
     rb_scan_args(argc, argv, "1:", &string, &keywords);
@@ -393,7 +407,7 @@ string_options(int argc, VALUE *argv, pm_options_t *options) {
         rb_raise(rb_eTypeError, "wrong argument type %"PRIsVALUE" (expected String)", rb_obj_class(string));
     }
 
-    extract_options(options, Qnil, keywords);
+    *filepath = extract_options(options, Qnil, keywords);
     return string;
 }
 
@@ -413,8 +427,7 @@ file_options(int argc, VALUE *argv, pm_options_t *options, VALUE *encoded_filepa
         rb_jump_tag(state);
     }
 
-    *encoded_filepath = rb_str_encode_ospath(filepath);
-    extract_options(options, *encoded_filepath, keywords);
+    *encoded_filepath = extract_options(options, rb_str_encode_ospath(filepath), keywords);
 
     const char *source = (const char *) pm_string_source(pm_options_filepath(options));
     pm_source_init_result_t result;
@@ -493,6 +506,13 @@ check_raise_error_option(pm_parser_t *parser, const pm_options_t *options, rb_en
             rb_ivar_set(error, rb_intern_const("@path"), Qnil);
             break;
         }
+        case PM_ERROR_LEVEL_STACK: {
+            error = rb_exc_new_str(rb_eSysStackError, message);
+            break;
+        }
+        case PM_ERROR_LEVEL_ENCODING_COMPATIBILITY:
+            error = rb_exc_new_str(rb_eEncCompatError, message);
+            break;
     }
 
     return result_err(error);
@@ -544,7 +564,8 @@ dump_input(const uint8_t *input, size_t input_length, const pm_options_t *option
 static VALUE
 dump(int argc, VALUE *argv, VALUE self) {
     pm_options_t *options = pm_options_new();
-    VALUE string = string_options(argc, argv, options);
+    VALUE filepath;
+    VALUE string = string_options(argc, argv, options, &filepath);
 
     const uint8_t *source = (const uint8_t *) RSTRING_PTR(string);
     size_t length = RSTRING_LEN(string);
@@ -566,6 +587,7 @@ dump(int argc, VALUE *argv, VALUE self) {
 #endif
 
     pm_options_free(options);
+    RB_GC_GUARD(filepath);
     return result_get(result);
 }
 
@@ -587,6 +609,7 @@ dump_file(int argc, VALUE *argv, VALUE self) {
     result_t result = dump_input(pm_source_source(src), pm_source_length(src), options, rb_enc_get(encoded_filepath));
     pm_source_free(src);
     pm_options_free(options);
+    RB_GC_GUARD(encoded_filepath);
 
     return result_get(result);
 }
@@ -633,28 +656,19 @@ parser_comment(VALUE source, bool freeze, const pm_comment_t *comment) {
     return rb_class_new_instance_freeze(1, argv, type, freeze);
 }
 
-typedef struct {
-    VALUE comments;
-    VALUE source;
-    bool freeze;
-    long index;
-} parser_comments_each_data_t;
-
-static void
-parser_comments_each(const pm_comment_t *comment, void *data) {
-    parser_comments_each_data_t *each_data = (parser_comments_each_data_t *) data;
-    VALUE value = parser_comment(each_data->source, each_data->freeze, comment);
-    rb_ary_store(each_data->comments, each_data->index++, value);
-}
-
 /**
  * Extract the comments out of the parser into the given array, which was
- * created before the source so that the source could hold it.
+ * created before the source so that the source could hold it. The caller may
+ * have already resized it to the number of comments, so each comment is stored
+ * at its index rather than pushed.
  */
 static void
 parser_comments(const pm_parser_t *parser, VALUE comments, VALUE source, bool freeze) {
-    parser_comments_each_data_t each_data = { .comments = comments, .source = source, .freeze = freeze };
-    pm_parser_comments_each(parser, parser_comments_each, &each_data);
+    long index = 0;
+    for (const pm_comment_t *comment = pm_parser_comments_first(parser); comment != NULL; comment = pm_comment_next(comment)) {
+        rb_ary_store(comments, index++, parser_comment(source, freeze, comment));
+    }
+
     if (freeze) rb_obj_freeze(comments);
 }
 
@@ -673,19 +687,6 @@ parser_magic_comment(VALUE source, bool freeze, const pm_magic_comment_t *magic_
     return rb_class_new_instance_freeze(2, argv, rb_cPrismMagicComment, freeze);
 }
 
-typedef struct {
-    VALUE magic_comments;
-    VALUE source;
-    bool freeze;
-} parser_magic_comments_each_data_t;
-
-static void
-parser_magic_comments_each(const pm_magic_comment_t *magic_comment, void *data) {
-    parser_magic_comments_each_data_t *each_data = (parser_magic_comments_each_data_t *) data;
-    VALUE value = parser_magic_comment(each_data->source, each_data->freeze, magic_comment);
-    rb_ary_push(each_data->magic_comments, value);
-}
-
 /**
  * Extract the magic comments out of the parser into an array.
  */
@@ -693,8 +694,9 @@ static VALUE
 parser_magic_comments(const pm_parser_t *parser, VALUE source, bool freeze) {
     VALUE magic_comments = rb_ary_new_capa(pm_parser_magic_comments_size(parser));
 
-    parser_magic_comments_each_data_t each_data = { magic_comments, source, freeze };
-    pm_parser_magic_comments_each(parser, parser_magic_comments_each, &each_data);
+    for (const pm_magic_comment_t *magic_comment = pm_parser_magic_comments_first(parser); magic_comment != NULL; magic_comment = pm_magic_comment_next(magic_comment)) {
+        rb_ary_push(magic_comments, parser_magic_comment(source, freeze, magic_comment));
+    }
 
     if (freeze) rb_obj_freeze(magic_comments);
     return magic_comments;
@@ -715,20 +717,14 @@ parser_data_loc(const pm_parser_t *parser, VALUE source, bool freeze) {
     }
 }
 
-typedef struct {
-    VALUE errors;
-    rb_encoding *encoding;
-    VALUE source;
-    bool freeze;
-} parser_errors_each_data_t;
-
-static void
-parser_errors_each(const pm_diagnostic_t *diagnostic, void *data) {
-    parser_errors_each_data_t *each_data = (parser_errors_each_data_t *) data;
-
+/**
+ * Build a new ParseError instance from the given error.
+ */
+static VALUE
+parser_error(const pm_diagnostic_t *diagnostic, rb_encoding *encoding, VALUE source, bool freeze) {
     VALUE type = ID2SYM(rb_intern(pm_diagnostic_type(diagnostic)));
-    VALUE message = rb_obj_freeze(rb_enc_str_new_cstr(pm_diagnostic_message(diagnostic), each_data->encoding));
-    VALUE location = PARSER_LOCATION(each_data->source, each_data->freeze, pm_diagnostic_location(diagnostic));
+    VALUE message = rb_obj_freeze(rb_enc_str_new_cstr(pm_diagnostic_message(diagnostic), encoding));
+    VALUE location = PARSER_LOCATION(source, freeze, pm_diagnostic_location(diagnostic));
 
     pm_error_level_t error_level = pm_diagnostic_error_level(diagnostic);
     VALUE level = Qnil;
@@ -743,13 +739,18 @@ parser_errors_each(const pm_diagnostic_t *diagnostic, void *data) {
         case PM_ERROR_LEVEL_LOAD:
             level = ID2SYM(rb_intern("load"));
             break;
+        case PM_ERROR_LEVEL_STACK:
+            level = ID2SYM(rb_intern("stack"));
+            break;
+        case PM_ERROR_LEVEL_ENCODING_COMPATIBILITY:
+            level = ID2SYM(rb_intern("encoding_compatibility"));
+            break;
         default:
             rb_raise(rb_eRuntimeError, "Unknown level: %" PRIu8, error_level);
     }
 
     VALUE argv[] = { type, message, location, level };
-    VALUE value = rb_class_new_instance_freeze(4, argv, rb_cPrismParseError, each_data->freeze);
-    rb_ary_push(each_data->errors, value);
+    return rb_class_new_instance_freeze(4, argv, rb_cPrismParseError, freeze);
 }
 
 /**
@@ -759,27 +760,22 @@ static VALUE
 parser_errors(const pm_parser_t *parser, rb_encoding *encoding, VALUE source, bool freeze) {
     VALUE errors = rb_ary_new_capa(pm_parser_errors_size(parser));
 
-    parser_errors_each_data_t each_data = { errors, encoding, source, freeze };
-    pm_parser_errors_each(parser, parser_errors_each, &each_data);
+    for (const pm_diagnostic_t *error = pm_parser_errors_first(parser); error != NULL; error = pm_diagnostic_next(error)) {
+        rb_ary_push(errors, parser_error(error, encoding, source, freeze));
+    }
 
     if (freeze) rb_obj_freeze(errors);
     return errors;
 }
 
-typedef struct {
-    VALUE warnings;
-    rb_encoding *encoding;
-    VALUE source;
-    bool freeze;
-} parser_warnings_each_data_t;
-
-static void
-parser_warnings_each(const pm_diagnostic_t *diagnostic, void *data) {
-    parser_warnings_each_data_t *each_data = (parser_warnings_each_data_t *) data;
-
+/**
+ * Build a new ParseWarning instance from the given warning.
+ */
+static VALUE
+parser_warning(const pm_diagnostic_t *diagnostic, rb_encoding *encoding, VALUE source, bool freeze) {
     VALUE type = ID2SYM(rb_intern(pm_diagnostic_type(diagnostic)));
-    VALUE message = rb_obj_freeze(rb_enc_str_new_cstr(pm_diagnostic_message(diagnostic), each_data->encoding));
-    VALUE location = PARSER_LOCATION(each_data->source, each_data->freeze, pm_diagnostic_location(diagnostic));
+    VALUE message = rb_obj_freeze(rb_enc_str_new_cstr(pm_diagnostic_message(diagnostic), encoding));
+    VALUE location = PARSER_LOCATION(source, freeze, pm_diagnostic_location(diagnostic));
 
     pm_warning_level_t warning_level = pm_diagnostic_warning_level(diagnostic);
     VALUE level = Qnil;
@@ -796,8 +792,7 @@ parser_warnings_each(const pm_diagnostic_t *diagnostic, void *data) {
     }
 
     VALUE argv[] = { type, message, location, level };
-    VALUE value = rb_class_new_instance_freeze(4, argv, rb_cPrismParseWarning, each_data->freeze);
-    rb_ary_push(each_data->warnings, value);
+    return rb_class_new_instance_freeze(4, argv, rb_cPrismParseWarning, freeze);
 }
 
 /**
@@ -807,8 +802,9 @@ static VALUE
 parser_warnings(const pm_parser_t *parser, rb_encoding *encoding, VALUE source, bool freeze) {
     VALUE warnings = rb_ary_new_capa(pm_parser_warnings_size(parser));
 
-    parser_warnings_each_data_t each_data = { warnings, encoding, source, freeze };
-    pm_parser_warnings_each(parser, parser_warnings_each, &each_data);
+    for (const pm_diagnostic_t *warning = pm_parser_warnings_first(parser); warning != NULL; warning = pm_diagnostic_next(warning)) {
+        rb_ary_push(warnings, parser_warning(warning, encoding, source, freeze));
+    }
 
     if (freeze) rb_obj_freeze(warnings);
     return warnings;
@@ -983,15 +979,19 @@ parse_lex_input(const uint8_t *input, size_t input_length, const pm_options_t *o
 
     result_t result = check_raise_error_option(parser, options, path_encoding);
     if (result.type == RESULT_OK) {
-        /* Update the Source object with the correct encoding and line offsets,
-         * which are only available after pm_parse() completes. */
+        /* Update the Source object with the correct encoding, line offsets,
+         * and source hash, which are only available after pm_parse()
+         * completes. */
         rb_encoding *encoding = rb_enc_find(pm_parser_encoding_name(parser));
         rb_enc_associate(source_string, encoding);
+        rb_funcall(source, rb_intern("replace_encoding"), 1, rb_enc_from_encoding(encoding));
 
         const pm_line_offset_list_t *line_offsets = pm_parser_line_offsets(parser);
         for (size_t index = 0; index < line_offsets->size; index++) {
             rb_ary_store(offsets, (long) index, ULONG2NUM(line_offsets->offsets[index]));
         }
+
+        rb_funcall(source, rb_intern("replace_checksum"), 1, ULL2NUM(pm_parser_checksum(parser)));
 
         if (pm_options_freeze(options)) {
             rb_obj_freeze(source_string);
@@ -1041,10 +1041,12 @@ parse_lex_input(const uint8_t *input, size_t input_length, const pm_options_t *o
 static VALUE
 lex(int argc, VALUE *argv, VALUE self) {
     pm_options_t *options = pm_options_new();
-    VALUE string = string_options(argc, argv, options);
+    VALUE filepath;
+    VALUE string = string_options(argc, argv, options, &filepath);
 
     result_t result = parse_lex_input((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, NULL, false);
     pm_options_free(options);
+    RB_GC_GUARD(filepath);
 
     return result_get(result);
 }
@@ -1067,6 +1069,7 @@ lex_file(int argc, VALUE *argv, VALUE self) {
     result_t result = parse_lex_input(pm_source_source(src), pm_source_length(src), options, rb_enc_get(encoded_filepath), false);
     pm_source_free(src);
     pm_options_free(options);
+    RB_GC_GUARD(encoded_filepath);
 
     return result_get(result);
 }
@@ -1175,7 +1178,8 @@ parse_input(const uint8_t *input, size_t input_length, const pm_options_t *optio
 static VALUE
 parse(int argc, VALUE *argv, VALUE self) {
     pm_options_t *options = pm_options_new();
-    VALUE string = string_options(argc, argv, options);
+    VALUE filepath;
+    VALUE string = string_options(argc, argv, options, &filepath);
 
     const uint8_t *source = (const uint8_t *) RSTRING_PTR(string);
     size_t length = RSTRING_LEN(string);
@@ -1197,6 +1201,7 @@ parse(int argc, VALUE *argv, VALUE self) {
 #endif
 
     pm_options_free(options);
+    RB_GC_GUARD(filepath);
     return result_get(result);
 }
 
@@ -1218,6 +1223,7 @@ parse_file(int argc, VALUE *argv, VALUE self) {
     result_t result = parse_input(pm_source_source(src), pm_source_length(src), options, rb_enc_get(encoded_filepath));
     pm_source_free(src);
     pm_options_free(options);
+    RB_GC_GUARD(encoded_filepath);
 
     return result_get(result);
 }
@@ -1251,10 +1257,12 @@ profile_input(const uint8_t *input, size_t input_length, const pm_options_t *opt
 static VALUE
 profile(int argc, VALUE *argv, VALUE self) {
     pm_options_t *options = pm_options_new();
-    VALUE string = string_options(argc, argv, options);
+    VALUE filepath;
+    VALUE string = string_options(argc, argv, options, &filepath);
 
     result_t result = profile_input((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, NULL);
     pm_options_free(options);
+    RB_GC_GUARD(filepath);
     result_get(result);
 
     return Qnil;
@@ -1279,6 +1287,7 @@ profile_file(int argc, VALUE *argv, VALUE self) {
     result_t result = profile_input(pm_source_source(src), pm_source_length(src), options, rb_enc_get(encoded_filepath));
     pm_source_free(src);
     pm_options_free(options);
+    RB_GC_GUARD(encoded_filepath);
     result_get(result);
 
     return Qnil;
@@ -1332,18 +1341,18 @@ parse_stream_fgets(char *string, int size, void *stream) {
     }
 
     const char *cstr = RSTRING_PTR(line);
-    long length = RSTRING_LEN(line);
+    size_t length = (size_t) RSTRING_LEN(line);
 
     /*
      * Defensively clamp the copy. A misbehaving `gets` may ignore the limit
      * entirely and return an arbitrarily long string; we must never write past
      * the caller's buffer. One byte is reserved for the NUL terminator.
      */
-    if (length > (long) (size - 1)) {
-        length = (long) (size - 1);
+    if (length > (size_t) (size - 1)) {
+        length = (size_t) (size - 1);
     }
 
-    memcpy(string, cstr, (size_t) length);
+    memcpy(string, cstr, length);
     string[length] = '\0';
 
     return string;
@@ -1366,7 +1375,7 @@ parse_stream(int argc, VALUE *argv, VALUE self) {
     rb_scan_args(argc, argv, "1:", &stream, &keywords);
 
     pm_options_t *options = pm_options_new();
-    extract_options(options, Qnil, keywords);
+    VALUE filepath = extract_options(options, Qnil, keywords);
 
     pm_source_t *src = pm_source_stream_new((void *) stream, parse_stream_fgets, parse_stream_eof);
     pm_arena_t *arena = pm_arena_new();
@@ -1395,6 +1404,7 @@ parse_stream(int argc, VALUE *argv, VALUE self) {
     pm_parser_free(parser);
     pm_arena_free(arena);
     pm_options_free(options);
+    RB_GC_GUARD(filepath);
 
     return result_get(result);
 }
@@ -1441,10 +1451,12 @@ parse_input_comments(const uint8_t *input, size_t input_length, const pm_options
 static VALUE
 parse_comments(int argc, VALUE *argv, VALUE self) {
     pm_options_t *options = pm_options_new();
-    VALUE string = string_options(argc, argv, options);
+    VALUE filepath;
+    VALUE string = string_options(argc, argv, options, &filepath);
 
     result_t result = parse_input_comments((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, NULL);
     pm_options_free(options);
+    RB_GC_GUARD(filepath);
 
     return result_get(result);
 }
@@ -1467,6 +1479,7 @@ parse_file_comments(int argc, VALUE *argv, VALUE self) {
     result_t result = parse_input_comments(pm_source_source(src), pm_source_length(src), options, rb_enc_get(encoded_filepath));
     pm_source_free(src);
     pm_options_free(options);
+    RB_GC_GUARD(encoded_filepath);
 
     return result_get(result);
 }
@@ -1489,10 +1502,12 @@ parse_file_comments(int argc, VALUE *argv, VALUE self) {
 static VALUE
 parse_lex(int argc, VALUE *argv, VALUE self) {
     pm_options_t *options = pm_options_new();
-    VALUE string = string_options(argc, argv, options);
+    VALUE filepath;
+    VALUE string = string_options(argc, argv, options, &filepath);
 
     result_t result = parse_lex_input((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, NULL, true);
     pm_options_free(options);
+    RB_GC_GUARD(filepath);
 
     return result_get(result);
 }
@@ -1522,6 +1537,7 @@ parse_lex_file(int argc, VALUE *argv, VALUE self) {
     result_t result = parse_lex_input(pm_source_source(src), pm_source_length(src), options, rb_enc_get(encoded_filepath), true);
     pm_source_free(src);
     pm_options_free(options);
+    RB_GC_GUARD(encoded_filepath);
 
     return result_get(result);
 }
@@ -1557,10 +1573,12 @@ parse_input_success_p(const uint8_t *input, size_t input_length, const pm_option
 static VALUE
 parse_success_p(int argc, VALUE *argv, VALUE self) {
     pm_options_t *options = pm_options_new();
-    VALUE string = string_options(argc, argv, options);
+    VALUE filepath;
+    VALUE string = string_options(argc, argv, options, &filepath);
 
     result_t result = parse_input_success_p((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, NULL);
     pm_options_free(options);
+    RB_GC_GUARD(filepath);
 
     return result_get(result);
 }
@@ -1596,6 +1614,7 @@ parse_file_success_p(int argc, VALUE *argv, VALUE self) {
     result_t result = parse_input_success_p(pm_source_source(src), pm_source_length(src), options, rb_enc_get(encoded_filepath));
     pm_source_free(src);
     pm_options_free(options);
+    RB_GC_GUARD(encoded_filepath);
 
     return result_get(result);
 }
@@ -1618,12 +1637,91 @@ parse_file_failure_p(int argc, VALUE *argv, VALUE self) {
 /******************************************************************************/
 
 /**
- * Process the result of a call to a string query method and return an
- * appropriate value.
+ * Return the version that a string query answers for by default: the running
+ * Ruby if prism supports it, otherwise the closest version that it does. 3.3 is
+ * the lowest version that prism supports, and NULL is the latest.
  */
+static const char *
+string_query_nearest_version(size_t *length) {
+    if (pm_options_version_supported_p(ruby_version, 3)) {
+        *length = 3;
+        return ruby_version;
+    } else if (ruby_version_before_lowest_p()) {
+        *length = 3;
+        return "3.3";
+    } else {
+        *length = 0;
+        return NULL;
+    }
+}
+
+/**
+ * Resolve the version keyword for a string query the same way as the parse
+ * methods. The query itself checks explicit version numbers.
+ */
+static const char *
+string_query_version(VALUE *value, size_t *length) {
+    if (*value == Qundef || NIL_P(*value)) {
+        return string_query_nearest_version(length);
+    }
+
+    const char *version = StringValuePtr(*value);
+    *length = RSTRING_LEN(*value);
+
+    if (*length != 7) {
+        return version;
+    } else if (memcmp(version, "nearest", 7) == 0) {
+        return string_query_nearest_version(length);
+    } else if (memcmp(version, "current", 7) == 0) {
+        if (!pm_options_version_supported_p(ruby_version, 3)) {
+            rb_exc_raise(rb_exc_new_cstr(rb_cPrismCurrentVersionError, ruby_version));
+        }
+
+        *length = 3;
+        return ruby_version;
+    } else {
+        return version;
+    }
+}
+
+/** The source, encoding name, and version for a string query. */
+typedef struct {
+    const uint8_t *source; size_t source_length;
+    const char *encoding; size_t encoding_length;
+    const char *version; size_t version_length;
+
+    /* Keep a coerced Ruby string alive for the query and any error message. */
+    VALUE version_value;
+} string_query_arguments_t;
+
+static void
+string_query_arguments(int argc, VALUE *argv, string_query_arguments_t *args) {
+    VALUE string, keywords;
+    rb_scan_args(argc, argv, "1:", &string, &keywords);
+    check_string(string);
+
+    args->version_value = Qundef;
+    if (!NIL_P(keywords)) {
+        ID keys[1] = { rb_id_option_version };
+        rb_get_kwargs(keywords, keys, 0, 1, &args->version_value);
+    }
+
+    args->version = string_query_version(&args->version_value, &args->version_length);
+
+    args->encoding = rb_enc_name(rb_enc_get(string));
+    args->encoding_length = strlen(args->encoding);
+
+    args->source = (const uint8_t *) RSTRING_PTR(string);
+    args->source_length = RSTRING_LEN(string);
+}
+
+/** Convert a string query result to a Ruby boolean or raise the corresponding error. */
 static VALUE
-string_query(pm_string_query_t result) {
+string_query_result(pm_string_query_t result, VALUE version) {
     switch (result) {
+        case PM_STRING_QUERY_ERROR_VERSION:
+            rb_raise(rb_eArgError, "invalid version: %" PRIsVALUE, version);
+            return Qfalse;
         case PM_STRING_QUERY_ERROR:
             rb_raise(rb_eArgError, "Invalid or non ascii-compatible encoding");
             return Qfalse;
@@ -1632,50 +1730,93 @@ string_query(pm_string_query_t result) {
         case PM_STRING_QUERY_TRUE:
             return Qtrue;
     }
+
     return Qfalse;
 }
 
 /**
  * :markup: markdown
  * call-seq:
- *   local?(string) -> bool
+ *   local?(string, version: nil) -> bool
  *
  * Returns true if the string constitutes a valid local variable name. Note that
  * this means the names that can be set through Binding#local_variable_set, not
  * necessarily the ones that can be set through a local variable assignment.
+ *
+ * The version is the version of Ruby to answer for, as the `version` option of
+ * the parse methods reads it. It defaults to the nearest version to the running
+ * Ruby.
  */
 static VALUE
-string_query_local_p(VALUE self, VALUE string) {
-    const uint8_t *source = (const uint8_t *) check_string(string);
-    return string_query(pm_string_query_local(source, RSTRING_LEN(string), rb_enc_get(string)->name));
+string_query_local_p(int argc, VALUE *argv, VALUE self) {
+    string_query_arguments_t args;
+    string_query_arguments(argc, argv, &args);
+
+    pm_string_query_t result = pm_string_query_local(args.source, args.source_length, args.encoding, args.encoding_length, args.version, args.version_length);
+    return string_query_result(result, args.version_value);
 }
 
 /**
  * :markup: markdown
  * call-seq:
- *   constant?(string) -> bool
+ *   constant?(string, version: nil) -> bool
  *
  * Returns true if the string constitutes a valid constant name. Note that this
  * means the names that can be set through Module#const_set, not necessarily the
  * ones that can be set through a constant assignment.
+ *
+ * The version is the version of Ruby to answer for, as the `version` option of
+ * the parse methods reads it. It defaults to the nearest version to the running
+ * Ruby. Which letters begin a constant name depends on it.
  */
 static VALUE
-string_query_constant_p(VALUE self, VALUE string) {
-    const uint8_t *source = (const uint8_t *) check_string(string);
-    return string_query(pm_string_query_constant(source, RSTRING_LEN(string), rb_enc_get(string)->name));
+string_query_constant_p(int argc, VALUE *argv, VALUE self) {
+    string_query_arguments_t args;
+    string_query_arguments(argc, argv, &args);
+
+    pm_string_query_t result = pm_string_query_constant(args.source, args.source_length, args.encoding, args.encoding_length, args.version, args.version_length);
+    return string_query_result(result, args.version_value);
 }
 
 /**
  * :markup: markdown
  * call-seq:
- *   method_name?(string) -> bool
+ *   method_name?(string, version: nil) -> bool
  *
  * Returns true if the string constitutes a valid method name.
+ *
+ * The version is the version of Ruby to answer for, as the `version` option of
+ * the parse methods reads it. It defaults to the nearest version to the running
+ * Ruby.
  */
 static VALUE
-string_query_method_name_p(VALUE self, VALUE string) {
-    const uint8_t *source = (const uint8_t *) check_string(string);
-    return string_query(pm_string_query_method_name(source, RSTRING_LEN(string), rb_enc_get(string)->name));
+string_query_method_name_p(int argc, VALUE *argv, VALUE self) {
+    string_query_arguments_t args;
+    string_query_arguments(argc, argv, &args);
+
+    pm_string_query_t result = pm_string_query_method_name(args.source, args.source_length, args.encoding, args.encoding_length, args.version, args.version_length);
+    return string_query_result(result, args.version_value);
+}
+
+/**
+ * :markup: markdown
+ * call-seq:
+ *   keyword?(string, version: nil) -> bool
+ *
+ * Returns true if the string is a valid keyword, such as `if`, `defined?`, or
+ * `__FILE__`.
+ *
+ * The version is the version of Ruby to answer for, as the `version` option of
+ * the parse methods reads it. It defaults to the nearest version to the running
+ * Ruby.
+ */
+static VALUE
+string_query_keyword_p(int argc, VALUE *argv, VALUE self) {
+    string_query_arguments_t args;
+    string_query_arguments(argc, argv, &args);
+
+    pm_string_query_t result = pm_string_query_keyword(args.source, args.source_length, args.encoding, args.encoding_length, args.version, args.version_length);
+    return string_query_result(result, args.version_value);
 }
 
 /******************************************************************************/
@@ -1703,7 +1844,7 @@ Init_prism(void) {
     rb_ext_ractor_safe(true);
 #endif
 
-    rb_cPrism = rb_define_module_under(rb_define_module("Ruby"), "Prism");
+    VALUE mRuby = rb_define_module("Ruby"); rb_cPrism = rb_define_module_under(mRuby, "Prism");
     rb_cPrismNode = rb_define_class_under(rb_cPrism, "Node", rb_cObject);
     rb_cPrismSource = rb_define_class_under(rb_cPrism, "Source", rb_cObject);
     rb_cPrismToken = rb_define_class_under(rb_cPrism, "Token", rb_cObject);
@@ -1754,6 +1895,11 @@ Init_prism(void) {
      */
     rb_define_const(rb_cPrism, "VERSION", rb_str_freeze(rb_str_new_cstr(EXPECTED_PRISM_VERSION)));
 
+    /**
+     * The compatibility version for syntax tree structure and node ID assignment.
+     */
+    rb_define_const(rb_cPrism, "AST_VERSION", UINT2NUM(pm_ast_version()));
+
     rb_define_singleton_method(rb_cPrism, "lex", lex, -1);
     rb_define_singleton_method(rb_cPrism, "lex_file", lex_file, -1);
     rb_define_singleton_method(rb_cPrism, "parse", parse, -1);
@@ -1775,9 +1921,10 @@ Init_prism(void) {
     rb_define_singleton_method(rb_cPrism, "dump_file", dump_file, -1);
 #endif
 
-    rb_define_singleton_method(rb_cPrismStringQuery, "local?", string_query_local_p, 1);
-    rb_define_singleton_method(rb_cPrismStringQuery, "constant?", string_query_constant_p, 1);
-    rb_define_singleton_method(rb_cPrismStringQuery, "method_name?", string_query_method_name_p, 1);
+    rb_define_singleton_method(rb_cPrismStringQuery, "local?", string_query_local_p, -1);
+    rb_define_singleton_method(rb_cPrismStringQuery, "constant?", string_query_constant_p, -1);
+    rb_define_singleton_method(rb_cPrismStringQuery, "method_name?", string_query_method_name_p, -1);
+    rb_define_singleton_method(rb_cPrismStringQuery, "keyword?", string_query_keyword_p, -1);
 
     Init_prism_api_node();
 }

@@ -36,6 +36,9 @@ jobs:
           - test_task: check
             os: macos-26
             configure_args: '--with-jemalloc --with-opt-dir=$(brew --prefix jemalloc)'
+          - test_task: zjit-test-build
+            os: macos-26
+            configure_args: '--enable-zjit=dev --with-gmp'
           - test_task: test-bundler-parallel
             os: macos-26
           - test_task: test-bundled-gems
@@ -104,14 +107,6 @@ jobs:
           sudo launchctl disable system/com.apple.ReportCrash.Root 2>/dev/null || true
         continue-on-error: true
 
-      - name: Delete unused SDKs
-        # To free up disk space to not run out during the run
-        run: |
-          sudo rm -rf ~/.dotnet
-          sudo rm -rf /Library/Android
-          sudo rm -rf /Library/Developer/CoreSimulator
-        continue-on-error: true
-
       - name: Run configure
         run: ../src/configure -C --disable-install-doc ${PREFIX:+--prefix="$PREFIX"} ${ruby_configure_args} ${{ matrix.configure_args }}
 
@@ -161,7 +156,7 @@ jobs:
         timeout-minutes: 90
         env:
           RUBY_TESTOPTS: '-q --tty=no'
-          TEST_BUNDLED_GEMS_ALLOW_FAILURES: ''
+          TEST_BUNDLED_GEMS_ALLOW_FAILURES: 'prism'
           RUBY_DEBUG_TEST_NO_REMOTE: "1"
           PRECHECK_BUNDLED_GEMS: 'no'
           LAUNCHABLE_STDOUT: ${{ steps.launchable.outputs.stdout_report_path }}

@@ -669,11 +669,10 @@ class JSONResumageParserTest < Test::Unit::TestCase
 
   def test_spill_frames_stack
     json = '[' * 1000 + ']' * 1000
-    expected = JSON.parse(json, max_nesting: 1000)
     @parser = new_parser(max_nesting: 1000)
     @parser << json
     assert @parser.parse
-    assert_equal expected, @parser.value
+    assert_equal json, JSON.generate(@parser.value, max_nesting: 1000)
   end
 
   def test_buffer_shrink
@@ -715,6 +714,16 @@ class JSONResumageParserTest < Test::Unit::TestCase
     error = assert_parse_error("\n\n[plop\nfoo", "unexpected character: 'plop'")
     assert_equal 0, error.line
     assert_equal 0, error.column
+  end
+
+  def test_prevent_double_initialize
+    assert_raise TypeError do
+      @parser.send(:initialize)
+    end
+  end
+
+  def test_zero_mantissa_and_leading_zero_exponents
+    assert_resumed_parsing('[0e2147483647, -0e2147483647, 0.0e9999999999, 1e00000000000000000001, 1e00000000000000000000, 1e-00000000000000000001, 1e-00000000000000000000]')
   end
 
   private

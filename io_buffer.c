@@ -153,8 +153,11 @@ io_buffer_storage_map_file(struct rb_io_buffer_storage *storage, int descriptor,
     }
 
     if (flags & RB_IO_BUFFER_PRIVATE) {
-        protect = PAGE_WRITECOPY;
-        access = FILE_MAP_COPY;
+        if (!(flags & RB_IO_BUFFER_READONLY)) {
+            // A copy-on-write view reserves commit for every page.
+            protect = PAGE_WRITECOPY;
+            access = FILE_MAP_COPY;
+        }
         buffer->flags |= RB_IO_BUFFER_PRIVATE;
     }
     else {
@@ -658,6 +661,7 @@ struct io_buffer_for_yield_instance_arguments {
     VALUE string;
     VALUE instance;
     enum rb_io_buffer_flags flags;
+    int locked;
 };
 
 static VALUE
@@ -669,6 +673,7 @@ io_buffer_for_yield_instance(VALUE _arguments)
 
     if (!RB_OBJ_FROZEN(arguments->string)) {
         rb_str_locktmp(arguments->string);
+        arguments->locked = 1;
     }
 
     return rb_yield(arguments->instance);
@@ -683,7 +688,7 @@ io_buffer_for_yield_instance_ensure(VALUE _arguments)
         rb_io_buffer_free(arguments->instance);
     }
 
-    if (!RB_OBJ_FROZEN(arguments->string)) {
+    if (arguments->locked && !RB_OBJ_FROZEN(arguments->string)) {
         rb_str_unlocktmp(arguments->string);
     }
 
@@ -869,6 +874,7 @@ rb_io_buffer_type_for(VALUE klass, VALUE string)
             .string = string,
             .instance = Qnil,
             .flags = 0,
+            .locked = 0,
         };
 
         return rb_ensure(io_buffer_for_yield_instance, (VALUE)&arguments, io_buffer_for_yield_instance_ensure, (VALUE)&arguments);
@@ -904,6 +910,7 @@ rb_io_buffer_type_string(VALUE klass, VALUE length)
         .klass = klass,
         .string = string,
         .instance = Qnil,
+        .locked = 0,
     };
 
     rb_ensure(io_buffer_for_yield_instance, (VALUE)&arguments, io_buffer_for_yield_instance_ensure, (VALUE)&arguments);
@@ -2630,6 +2637,24 @@ rb_io_buffer_compare(VALUE self, VALUE other)
     return RB_INT2NUM(memcmp(ptr1, ptr2, size1));
 }
 
+/*
+ * call-seq: ==(other) -> true or false
+ *
+ * Returns whether +other+ is an IO::Buffer with the same contents as the
+ * receiver.
+ *
+ *   IO::Buffer.for("abc") == IO::Buffer.for("abc") # => true
+ *   IO::Buffer.for("abc") == IO::Buffer.for("ab")  # => false
+ *   IO::Buffer.for("abc") == "abc"                 # => false
+ */
+static VALUE
+io_buffer_equal(VALUE self, VALUE other)
+{
+    if (!rb_io_buffer_p(other)) return Qfalse;
+
+    return RBOOL(rb_io_buffer_compare(self, other) == INT2FIX(0));
+}
+
 static void
 io_buffer_validate_type(size_t size, size_t offset, size_t extend)
 {
@@ -2854,6 +2879,23 @@ io_buffer_size_of(VALUE klass, VALUE buffer_type)
         return SIZET2NUM(io_buffer_buffer_type_size(TYPE_ID(buffer_type)));
     }
 }
+
+#if USE_ZJIT
+// ZJIT needs this function to never allocate and never raise, so a range it
+// cannot serve is reported as NULL.
+const void *
+rb_jit_io_buffer_readable_ptr(VALUE self, size_t offset, size_t length)
+{
+    void *base;
+    size_t size;
+
+    if (!io_buffer_try_get_bytes(get_io_buffer_view(self), &base, &size)) return NULL;
+    if (!base) return NULL;
+    if (size_sum_is_bigger_than(offset, length, size)) return NULL;
+
+    return (const char *)base + offset;
+}
+#endif
 
 static inline VALUE
 rb_io_buffer_get_value(const void* base, size_t size, ID buffer_type, size_t *offset)
@@ -4982,6 +5024,7 @@ Init_IO_Buffer(void)
     rb_define_method(rb_cIOBuffer, "source", io_buffer_source, 0);
     rb_define_method(rb_cIOBuffer, "slice", io_buffer_slice, -1);
     rb_define_method(rb_cIOBuffer, "<=>", rb_io_buffer_compare, 1);
+    rb_define_method(rb_cIOBuffer, "==", io_buffer_equal, 1);
     rb_define_method(rb_cIOBufferStorage, "resize", io_buffer_resize, 1);
     rb_define_method(rb_cIOBufferSlice, "resize", io_buffer_resize, 1);
     rb_define_method(rb_cIOBuffer, "advance", io_buffer_advance, 1);

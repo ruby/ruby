@@ -30,6 +30,20 @@ class OpenSSL::TestSSLSession < OpenSSL::SSLTestCase
     end
   end
 
+  def test_session_subclass_of_sslsocket
+    start_server do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      ssl = Class.new(OpenSSL::SSL::SSLSocket).new(sock)
+      ssl.connect
+      ssl.puts("abc"); assert_equal("abc\n", ssl.gets)
+      assert_instance_of(OpenSSL::SSL::Session, OpenSSL::SSL::Session.new(ssl))
+      assert_instance_of(OpenSSL::SSL::Session, ssl.session)
+    ensure
+      ssl&.close
+      sock&.close
+    end
+  end
+
   # PEM file updated to use TLS 1.2 with ECDHE-RSA-AES256-SHA.
   DUMMY_SESSION = <<__EOS__
 -----BEGIN SSL SESSION PARAMETERS-----
@@ -92,6 +106,13 @@ __EOS__
     # Can OpenSSL handle t>2038y correctly? Version?
     sess.time = 2**31 - 1
     assert_equal(2**31 - 1, sess.time.to_i)
+
+    # The next year of 2038y
+    if openssl?(3, 3, 0) and RbConfig::SIZEOF["time_t"] > 4
+      t = 2**31 + 365 * 86400
+      sess.time = t
+      assert_equal(t, sess.time.to_i)
+    end
   end
 
   def test_session_timeout
@@ -420,6 +441,32 @@ __EOS__
       end
     end
   end
+
+  def test_session_remove_cb_preserves_error_queue
+    server_proc = proc do |sock|
+      OpenSSL::SSL::SSLSocket.new(sock, make_server_context).accept
+      sock.close_write
+    end
+    start_server_proc(server_proc) do |port|
+      ctx = OpenSSL::SSL::SSLContext.new
+      ctx.options &= ~OpenSSL::SSL::OP_IGNORE_UNEXPECTED_EOF
+      ctx.session_cache_mode = OpenSSL::SSL::SSLContext::SESSION_CACHE_CLIENT
+      cb_exc = false
+      ctx.session_remove_cb = ->(_) {
+        begin
+          assert_clean_thread
+          cb_exc = nil
+        rescue Exception => e
+          cb_exc = e
+        end
+      }
+      server_connect_with_session(port, ctx) do |ssl|
+        exc = assert_raise(OpenSSL::SSL::SSLError) { ssl.sysread(1) }
+        assert_not_empty(exc.errors)
+        assert_nil(cb_exc)
+      end
+    end
+  end if openssl?(3, 0, 0)
 
   def test_dup
     sess_orig = OpenSSL::SSL::Session.new(DUMMY_SESSION)

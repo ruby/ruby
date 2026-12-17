@@ -35,7 +35,7 @@ require 'rbconfig'
 class Resolv
 
   # The version string
-  VERSION = "0.8.1"
+  VERSION = "0.8.2"
 
   ##
   # Looks up the first IP address for +name+.
@@ -691,6 +691,19 @@ class Resolv
       def self.bind_random_port(udpsock, bind_host="0.0.0.0") # :nodoc:
         udpsock.bind(bind_host, 0)
       end
+    when /mswin|mingw/
+      # Sequential port assignment
+      def self.bind_random_port(udpsock, bind_host="0.0.0.0") # :nodoc:
+        # SO_EXCLUSIVEADDRUSE: make bind fail if another socket already uses the port
+        udpsock.setsockopt(Socket::SOL_SOCKET, ~Socket::SO_REUSEADDR, 1)
+        begin
+          # Ephemeral port number range recommended by RFC 6056
+          port = random(1024..65535)
+          udpsock.bind(bind_host, port)
+        rescue Errno::EADDRINUSE, Errno::EACCES
+          retry
+        end
+      end
     else
       # Sequential port assignment
       def self.bind_random_port(udpsock, bind_host="0.0.0.0") # :nodoc:
@@ -1021,8 +1034,11 @@ class Resolv
           unless host == @host && port == @port
             raise RequestError.new("host/port don't match: #{host}:#{port}")
           end
-          id = DNS.allocate_request_id(@host, @port)
           request = msg.encode
+          if request.bytesize > 0xFFFF
+            raise ArgumentError, "message is too long (#{request.bytesize} bytes, max 65535)"
+          end
+          id = DNS.allocate_request_id(@host, @port)
           request[0,2] = [request.length, id].pack('nn')
           return @senders[[nil,id]] = Sender.new(request, data, @socks[0])
         end
@@ -1609,6 +1625,11 @@ class Resolv
       end
 
       def encode
+        [@question, @answer, @authority, @additional].each {|records|
+          if records.length > 0xFFFF
+            raise ArgumentError, "too many records (#{records.length}, max 65535)"
+          end
+        }
         return MessageEncoder.new {|msg|
           msg.put_pack('nnnnnn',
             @id,
@@ -1664,7 +1685,11 @@ class Resolv
           data_start = @data.length
           yield
           data_end = @data.length
-          @data[length_index, 2] = [data_end - data_start].pack("n")
+          length = data_end - data_start
+          if length > 0xFFFF
+            raise ArgumentError, "data is too long (#{length} bytes, max 65535)"
+          end
+          @data[length_index, 2] = [length].pack("n")
         end
 
         def put_string(d)

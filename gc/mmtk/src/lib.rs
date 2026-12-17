@@ -26,6 +26,7 @@ pub mod active_plan;
 pub mod api;
 pub mod binding;
 pub mod collection;
+pub mod gc_disable;
 pub mod heap;
 pub mod object_model;
 pub mod pinning_registry;
@@ -40,7 +41,7 @@ pub struct Ruby;
 
 /// Ruby slot type, i.e. a slot that holds a VALUE.
 /// Currently we use SimpleSlot.
-/// It doesn't matter, becaues we have not started using slot-enqueuing, yet.
+/// It doesn't matter, because we have not started using slot-enqueuing, yet.
 pub type RubySlot = SimpleSlot;
 
 /// Ruby memory slice, i.e. an array of VALUEs.

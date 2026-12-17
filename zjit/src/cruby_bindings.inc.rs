@@ -213,9 +213,6 @@ impl<T> ::std::cmp::Eq for __BindgenUnionField<T> {}
 pub const ONIG_OPTION_IGNORECASE: u32 = 1;
 pub const ONIG_OPTION_EXTEND: u32 = 2;
 pub const ONIG_OPTION_MULTILINE: u32 = 4;
-pub const ARG_ENCODING_FIXED: u32 = 16;
-pub const ARG_ENCODING_NONE: u32 = 32;
-pub const SHAPE_ID_NUM_BITS: u32 = 32;
 pub const INTEGER_REDEFINED_OP_FLAG: u32 = 1;
 pub const FLOAT_REDEFINED_OP_FLAG: u32 = 2;
 pub const STRING_REDEFINED_OP_FLAG: u32 = 4;
@@ -228,18 +225,26 @@ pub const NIL_REDEFINED_OP_FLAG: u32 = 512;
 pub const TRUE_REDEFINED_OP_FLAG: u32 = 1024;
 pub const FALSE_REDEFINED_OP_FLAG: u32 = 2048;
 pub const PROC_REDEFINED_OP_FLAG: u32 = 4096;
+pub const ANY_REDEFINED_OP_FLAG: u32 = 8192;
+pub const ARG_ENCODING_FIXED: u32 = 16;
+pub const ARG_ENCODING_NONE: u32 = 32;
+pub const SHAPE_ID_NUM_BITS: u32 = 32;
 pub const VM_KW_SPECIFIED_BITS_MAX: u32 = 31;
 pub const VM_ENV_DATA_SIZE: u32 = 3;
 pub const VM_ENV_DATA_INDEX_ME_CREF: i32 = -2;
 pub const VM_ENV_DATA_INDEX_SPECVAL: i32 = -1;
 pub const VM_ENV_DATA_INDEX_FLAGS: u32 = 0;
 pub const VM_BLOCK_HANDLER_NONE: u32 = 0;
-pub const ZJIT_STACK_MAP_VREG_TAG: u32 = 8;
-pub const ZJIT_STACK_MAP_SKIP_TAG: u32 = 16;
-pub const ZJIT_STACK_MAP_BASE_PTR_TAG: u32 = 24;
-pub const ZJIT_STACK_MAP_SHIFT: u32 = 8;
-pub const ZJIT_STACK_MAP_BASE_PTR_SIZE_SHIFT: u32 = 32;
-pub const ZJIT_STACK_MAP_BASE_PTR_INDEX_MASK: u32 = 16777215;
+pub const ZJIT_STACK_MAP_VARINT_BITS: u32 = 4;
+pub const ZJIT_STACK_MAP_OP_BITS: u32 = 3;
+pub const ZJIT_STACK_MAP_OP_END: u32 = 0;
+pub const ZJIT_STACK_MAP_OP_VREG: u32 = 1;
+pub const ZJIT_STACK_MAP_OP_SKIP: u32 = 2;
+pub const ZJIT_STACK_MAP_OP_BASE_PTR: u32 = 3;
+pub const ZJIT_STACK_MAP_OP_IMM: u32 = 4;
+pub const ZJIT_STACK_MAP_OP_NIL: u32 = 5;
+pub const ZJIT_STACK_MAP_OP_SKIP_VM_ENV_DATA: u32 = 6;
+pub const ZJIT_STACK_MAP_OP_PREV_FRAME: u32 = 7;
 pub const ZJIT_JIT_RETURN_C_FRAME: u32 = 1;
 pub const RB_GC_ZJIT_FASTPATH_DATA_WORDS: u32 = 19;
 pub type rb_len_t = ::std::os::raw::c_long;
@@ -381,6 +386,7 @@ pub type rb_block_call_func = ::std::option::Option<
     ) -> VALUE,
 >;
 pub type rb_block_call_func_t = rb_block_call_func;
+pub type rb_atomic_t = ::std::os::raw::c_uint;
 pub const RUBY_ENC_CODERANGE_UNKNOWN: ruby_coderange_type = 0;
 pub const RUBY_ENC_CODERANGE_7BIT: ruby_coderange_type = 1048576;
 pub const RUBY_ENC_CODERANGE_VALID: ruby_coderange_type = 2097152;
@@ -406,60 +412,6 @@ pub const RUBY_ENCINDEX_EUC_JP: ruby_preserved_encindex = 10;
 pub const RUBY_ENCINDEX_Windows_31J: ruby_preserved_encindex = 11;
 pub const RUBY_ENCINDEX_BUILTIN_MAX: ruby_preserved_encindex = 12;
 pub type ruby_preserved_encindex = u32;
-pub type rb_atomic_t = ::std::os::raw::c_uint;
-#[repr(C)]
-#[repr(align(8))]
-#[derive(Debug, Copy, Clone)]
-pub struct rb_id_table {
-    pub _bindgen_opaque_blob: [u64; 3usize],
-}
-pub const imemo_env: imemo_type = 0;
-pub const imemo_cref: imemo_type = 1;
-pub const imemo_svar: imemo_type = 2;
-pub const imemo_throw_data: imemo_type = 3;
-pub const imemo_ifunc: imemo_type = 4;
-pub const imemo_memo: imemo_type = 5;
-pub const imemo_ment: imemo_type = 6;
-pub const imemo_iseq: imemo_type = 7;
-pub const imemo_tmpbuf: imemo_type = 8;
-pub const imemo_cvar_entry: imemo_type = 9;
-pub const imemo_callinfo: imemo_type = 10;
-pub const imemo_callcache: imemo_type = 11;
-pub const imemo_constcache: imemo_type = 12;
-pub const imemo_fields: imemo_type = 13;
-pub const imemo_subclasses: imemo_type = 14;
-pub const imemo_cdhash: imemo_type = 15;
-pub type imemo_type = u32;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct vm_ifunc_argc {
-    pub min: ::std::os::raw::c_int,
-    pub max: ::std::os::raw::c_int,
-}
-#[repr(C)]
-pub struct vm_ifunc {
-    pub flags: VALUE,
-    pub svar_lep: *mut VALUE,
-    pub func: rb_block_call_func_t,
-    pub data: *const ::std::os::raw::c_void,
-    pub argc: vm_ifunc_argc,
-}
-pub type attr_index_t = u8;
-pub type shape_id_t = u32;
-pub const SHAPE_ID_CAPACITY_MASK: shape_id_fl_type = 66584576;
-pub const SHAPE_ID_FL_COMPLEX: shape_id_fl_type = 67108864;
-pub const SHAPE_ID_FL_FROZEN: shape_id_fl_type = 134217728;
-pub const SHAPE_ID_FL_HAS_OBJECT_ID: shape_id_fl_type = 268435456;
-pub const SHAPE_ID_LAYOUT_ROBJECT: shape_id_fl_type = 0;
-pub const SHAPE_ID_LAYOUT_RCLASS: shape_id_fl_type = 536870912;
-pub const SHAPE_ID_LAYOUT_EXTENDED: shape_id_fl_type = 1073741824;
-pub const SHAPE_ID_LAYOUT_RDATA: shape_id_fl_type = 1073741824;
-pub const SHAPE_ID_LAYOUT_OTHER: shape_id_fl_type = 1610612736;
-pub const SHAPE_ID_LAYOUT_MASK: shape_id_fl_type = 1610612736;
-pub const SHAPE_ID_FL_NON_CANONICAL_MASK: shape_id_fl_type = 402653184;
-pub const SHAPE_ID_FLAGS_MASK: shape_id_fl_type = 2146959360;
-pub const SHAPE_ID_FL_PRIVATE_MASK: shape_id_fl_type = 1677197312;
-pub type shape_id_fl_type = u32;
 pub const BOP_PLUS: ruby_basic_operators = 0;
 pub const BOP_MINUS: ruby_basic_operators = 1;
 pub const BOP_MULT: ruby_basic_operators = 2;
@@ -498,7 +450,63 @@ pub const BOP_INCLUDE_P: ruby_basic_operators = 34;
 pub const BOP_YIELD: ruby_basic_operators = 35;
 pub const BOP_LAST_: ruby_basic_operators = 36;
 pub type ruby_basic_operators = u32;
+pub const RSTRING_CHILLED: ruby_rstring_private_flags = 16384;
+pub type ruby_rstring_private_flags = u32;
 pub type rb_serial_t = ::std::os::raw::c_ulonglong;
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Debug, Copy, Clone)]
+pub struct rb_id_table {
+    pub _bindgen_opaque_blob: [u64; 3usize],
+}
+pub const imemo_env: imemo_type = 0;
+pub const imemo_cref: imemo_type = 1;
+pub const imemo_svar: imemo_type = 2;
+pub const imemo_throw_data: imemo_type = 3;
+pub const imemo_ifunc: imemo_type = 4;
+pub const imemo_memo: imemo_type = 5;
+pub const imemo_ment: imemo_type = 6;
+pub const imemo_iseq: imemo_type = 7;
+pub const imemo_tmpbuf: imemo_type = 8;
+pub const imemo_cvar_entry: imemo_type = 9;
+pub const imemo_callinfo: imemo_type = 10;
+pub const imemo_callcache: imemo_type = 11;
+pub const imemo_constcache: imemo_type = 12;
+pub const imemo_fields: imemo_type = 13;
+pub const imemo_subclasses: imemo_type = 14;
+pub const imemo_cdhash: imemo_type = 15;
+pub const imemo_once_storage: imemo_type = 16;
+pub type imemo_type = u32;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct vm_ifunc_argc {
+    pub min: ::std::os::raw::c_int,
+    pub max: ::std::os::raw::c_int,
+}
+#[repr(C)]
+pub struct vm_ifunc {
+    pub flags: VALUE,
+    pub svar_lep: *mut VALUE,
+    pub func: rb_block_call_func_t,
+    pub data: *const ::std::os::raw::c_void,
+    pub argc: vm_ifunc_argc,
+}
+pub type attr_index_t = u8;
+pub type shape_id_t = u32;
+pub const SHAPE_ID_CAPACITY_MASK: shape_id_fl_type = 66584576;
+pub const SHAPE_ID_FL_COMPLEX: shape_id_fl_type = 67108864;
+pub const SHAPE_ID_FL_FROZEN: shape_id_fl_type = 134217728;
+pub const SHAPE_ID_FL_HAS_OBJECT_ID: shape_id_fl_type = 268435456;
+pub const SHAPE_ID_LAYOUT_ROBJECT: shape_id_fl_type = 0;
+pub const SHAPE_ID_LAYOUT_RCLASS: shape_id_fl_type = 536870912;
+pub const SHAPE_ID_LAYOUT_EXTENDED: shape_id_fl_type = 1073741824;
+pub const SHAPE_ID_LAYOUT_RDATA: shape_id_fl_type = 1073741824;
+pub const SHAPE_ID_LAYOUT_OTHER: shape_id_fl_type = 1610612736;
+pub const SHAPE_ID_LAYOUT_MASK: shape_id_fl_type = 1610612736;
+pub const SHAPE_ID_FL_NON_CANONICAL_MASK: shape_id_fl_type = 402653184;
+pub const SHAPE_ID_FLAGS_MASK: shape_id_fl_type = 2146959360;
+pub const SHAPE_ID_FL_PRIVATE_MASK: shape_id_fl_type = 1677197312;
+pub type shape_id_fl_type = u32;
 pub const METHOD_VISI_UNDEF: rb_method_visibility_t = 0;
 pub const METHOD_VISI_PUBLIC: rb_method_visibility_t = 1;
 pub const METHOD_VISI_PRIVATE: rb_method_visibility_t = 2;
@@ -573,6 +581,7 @@ pub struct rb_code_location_struct {
     pub end_pos: rb_code_position_t,
 }
 pub type rb_code_location_t = rb_code_location_struct;
+pub type rb_const_path_t = usize;
 pub type rb_num_t = ::std::os::raw::c_ulong;
 pub type rb_snum_t = ::std::os::raw::c_long;
 pub const RUBY_TAG_NONE: ruby_tag_type = 0;
@@ -600,23 +609,17 @@ pub struct iseq_inline_constant_cache_entry {
 #[derive(Debug, Copy, Clone)]
 pub struct iseq_inline_constant_cache {
     pub entry: *mut iseq_inline_constant_cache_entry,
-    pub segments: *const ID,
+    pub const_path: rb_const_path_t,
 }
 #[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct iseq_inline_iv_cache_entry {
     pub value: u64,
-    pub iv_set_name: ID,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct iseq_inline_cvar_cache_entry {
     pub entry: *mut rb_cvar_class_tbl_entry,
-}
-#[repr(C)]
-#[repr(align(8))]
-#[derive(Copy, Clone)]
-pub struct iseq_inline_storage_entry {
-    pub _bindgen_opaque_blob: [u64; 2usize],
 }
 #[repr(C)]
 pub struct rb_iseq_location_struct {
@@ -627,7 +630,6 @@ pub struct rb_iseq_location_struct {
     pub code_location: rb_code_location_t,
 }
 pub type rb_iseq_location_t = rb_iseq_location_struct;
-pub type iseq_bits_t = usize;
 pub const ISEQ_TYPE_TOP: rb_iseq_type = 0;
 pub const ISEQ_TYPE_METHOD: rb_iseq_type = 1;
 pub const ISEQ_TYPE_BLOCK: rb_iseq_type = 2;
@@ -644,13 +646,8 @@ pub const BUILTIN_ATTR_INLINE_BLOCK: rb_builtin_attr = 4;
 pub const BUILTIN_ATTR_C_TRACE: rb_builtin_attr = 8;
 pub const BUILTIN_ATTR_WITHOUT_INTERRUPTS: rb_builtin_attr = 16;
 pub const BUILTIN_ATTR_CALLER_USER_BOX: rb_builtin_attr = 32;
+pub const BUILTIN_ATTR_ALWAYS_INLINE: rb_builtin_attr = 64;
 pub type rb_builtin_attr = u32;
-pub type rb_jit_func_t = ::std::option::Option<
-    unsafe extern "C" fn(
-        arg1: *mut rb_execution_context_struct,
-        arg2: *mut rb_control_frame_struct,
-    ) -> VALUE,
->;
 #[repr(C)]
 pub struct rb_iseq_variable {
     pub flip_count: rb_snum_t,
@@ -658,55 +655,47 @@ pub struct rb_iseq_variable {
     pub coverage: VALUE,
     pub pc2branchindex: VALUE,
     pub original_iseq: *mut VALUE,
+    pub mandatory_only_iseq: *const rb_iseq_struct,
 }
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct rb_iseq_constant_body_rb_iseq_parameters {
-    pub flags: rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1,
-    pub size: ::std::os::raw::c_uint,
-    pub lead_num: ::std::os::raw::c_int,
-    pub opt_num: ::std::os::raw::c_int,
-    pub rest_start: ::std::os::raw::c_int,
-    pub post_start: ::std::os::raw::c_int,
-    pub post_num: ::std::os::raw::c_int,
-    pub block_start: ::std::os::raw::c_int,
-    pub opt_table: *const VALUE,
-    pub keyword: *const rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword,
-}
+pub type rb_iseq_events_t = u16;
 #[repr(C)]
 #[repr(align(4))]
 #[derive(Debug, Copy, Clone)]
-pub struct rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
+pub struct iseq_insn_info {
+    pub _bindgen_opaque_blob: [u32; 2usize],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct rb_iseq_param_flags {
     pub _bitfield_align_1: [u8; 0],
     pub _bitfield_1: __BindgenBitfieldUnit<[u8; 2usize]>,
-    pub __bindgen_padding_0: u16,
 }
-impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
+impl rb_iseq_param_flags {
     #[inline]
-    pub fn has_lead(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(0usize, 1u8) as u32) }
+    pub fn has_lead(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(0usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_has_lead(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_has_lead(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(0usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn has_lead_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn has_lead_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 0usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_has_lead_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_has_lead_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 0usize,
@@ -716,30 +705,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn has_opt(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(1usize, 1u8) as u32) }
+    pub fn has_opt(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(1usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_has_opt(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_has_opt(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(1usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn has_opt_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn has_opt_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 1usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_has_opt_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_has_opt_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 1usize,
@@ -749,30 +738,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn has_rest(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(2usize, 1u8) as u32) }
+    pub fn has_rest(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(2usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_has_rest(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_has_rest(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(2usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn has_rest_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn has_rest_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 2usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_has_rest_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_has_rest_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 2usize,
@@ -782,30 +771,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn has_post(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(3usize, 1u8) as u32) }
+    pub fn has_post(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(3usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_has_post(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_has_post(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(3usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn has_post_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn has_post_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 3usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_has_post_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_has_post_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 3usize,
@@ -815,30 +804,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn has_kw(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(4usize, 1u8) as u32) }
+    pub fn has_kw(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(4usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_has_kw(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_has_kw(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(4usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn has_kw_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn has_kw_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 4usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_has_kw_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_has_kw_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 4usize,
@@ -848,30 +837,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn has_kwrest(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(5usize, 1u8) as u32) }
+    pub fn has_kwrest(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(5usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_has_kwrest(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_has_kwrest(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(5usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn has_kwrest_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn has_kwrest_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 5usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_has_kwrest_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_has_kwrest_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 5usize,
@@ -881,30 +870,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn has_block(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(6usize, 1u8) as u32) }
+    pub fn has_block(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(6usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_has_block(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_has_block(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(6usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn has_block_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn has_block_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 6usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_has_block_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_has_block_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 6usize,
@@ -914,30 +903,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn ambiguous_param0(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(7usize, 1u8) as u32) }
+    pub fn ambiguous_param0(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(7usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_ambiguous_param0(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_ambiguous_param0(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(7usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn ambiguous_param0_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn ambiguous_param0_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 7usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_ambiguous_param0_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_ambiguous_param0_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 7usize,
@@ -947,30 +936,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn accepts_no_kwarg(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(8usize, 1u8) as u32) }
+    pub fn accepts_no_kwarg(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(8usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_accepts_no_kwarg(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_accepts_no_kwarg(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(8usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn accepts_no_kwarg_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn accepts_no_kwarg_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 8usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_accepts_no_kwarg_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_accepts_no_kwarg_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 8usize,
@@ -980,30 +969,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn ruby2_keywords(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(9usize, 1u8) as u32) }
+    pub fn ruby2_keywords(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(9usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_ruby2_keywords(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_ruby2_keywords(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(9usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn ruby2_keywords_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn ruby2_keywords_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 9usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_ruby2_keywords_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_ruby2_keywords_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 9usize,
@@ -1013,30 +1002,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn anon_rest(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(10usize, 1u8) as u32) }
+    pub fn anon_rest(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(10usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_anon_rest(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_anon_rest(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(10usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn anon_rest_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn anon_rest_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 10usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_anon_rest_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_anon_rest_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 10usize,
@@ -1046,30 +1035,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn anon_kwrest(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(11usize, 1u8) as u32) }
+    pub fn anon_kwrest(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(11usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_anon_kwrest(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_anon_kwrest(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(11usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn anon_kwrest_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn anon_kwrest_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 11usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_anon_kwrest_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_anon_kwrest_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 11usize,
@@ -1079,30 +1068,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn use_block(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(12usize, 1u8) as u32) }
+    pub fn use_block(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(12usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_use_block(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_use_block(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(12usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn use_block_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn use_block_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 12usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_use_block_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_use_block_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 12usize,
@@ -1112,30 +1101,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn forwardable(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(13usize, 1u8) as u32) }
+    pub fn forwardable(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(13usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_forwardable(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_forwardable(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(13usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn forwardable_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn forwardable_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 13usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_forwardable_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_forwardable_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 13usize,
@@ -1145,30 +1134,30 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
         }
     }
     #[inline]
-    pub fn accepts_no_block(&self) -> ::std::os::raw::c_uint {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get(14usize, 1u8) as u32) }
+    pub fn accepts_no_block(&self) -> bool {
+        unsafe { ::std::mem::transmute(self._bitfield_1.get(14usize, 1u8) as u8) }
     }
     #[inline]
-    pub fn set_accepts_no_block(&mut self, val: ::std::os::raw::c_uint) {
+    pub fn set_accepts_no_block(&mut self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             self._bitfield_1.set(14usize, 1u8, val as u64)
         }
     }
     #[inline]
-    pub unsafe fn accepts_no_block_raw(this: *const Self) -> ::std::os::raw::c_uint {
+    pub unsafe fn accepts_no_block_raw(this: *const Self) -> bool {
         unsafe {
             ::std::mem::transmute(<__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get(
                 ::std::ptr::addr_of!((*this)._bitfield_1),
                 14usize,
                 1u8,
-            ) as u32)
+            ) as u8)
         }
     }
     #[inline]
-    pub unsafe fn set_accepts_no_block_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
+    pub unsafe fn set_accepts_no_block_raw(this: *mut Self, val: bool) {
         unsafe {
-            let val: u32 = ::std::mem::transmute(val);
+            let val: u8 = ::std::mem::transmute(val);
             <__BindgenBitfieldUnit<[u8; 2usize]>>::raw_set(
                 ::std::ptr::addr_of_mut!((*this)._bitfield_1),
                 14usize,
@@ -1179,81 +1168,81 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
     }
     #[inline]
     pub fn new_bitfield_1(
-        has_lead: ::std::os::raw::c_uint,
-        has_opt: ::std::os::raw::c_uint,
-        has_rest: ::std::os::raw::c_uint,
-        has_post: ::std::os::raw::c_uint,
-        has_kw: ::std::os::raw::c_uint,
-        has_kwrest: ::std::os::raw::c_uint,
-        has_block: ::std::os::raw::c_uint,
-        ambiguous_param0: ::std::os::raw::c_uint,
-        accepts_no_kwarg: ::std::os::raw::c_uint,
-        ruby2_keywords: ::std::os::raw::c_uint,
-        anon_rest: ::std::os::raw::c_uint,
-        anon_kwrest: ::std::os::raw::c_uint,
-        use_block: ::std::os::raw::c_uint,
-        forwardable: ::std::os::raw::c_uint,
-        accepts_no_block: ::std::os::raw::c_uint,
+        has_lead: bool,
+        has_opt: bool,
+        has_rest: bool,
+        has_post: bool,
+        has_kw: bool,
+        has_kwrest: bool,
+        has_block: bool,
+        ambiguous_param0: bool,
+        accepts_no_kwarg: bool,
+        ruby2_keywords: bool,
+        anon_rest: bool,
+        anon_kwrest: bool,
+        use_block: bool,
+        forwardable: bool,
+        accepts_no_block: bool,
     ) -> __BindgenBitfieldUnit<[u8; 2usize]> {
         let mut __bindgen_bitfield_unit: __BindgenBitfieldUnit<[u8; 2usize]> = Default::default();
         __bindgen_bitfield_unit.set(0usize, 1u8, {
-            let has_lead: u32 = unsafe { ::std::mem::transmute(has_lead) };
+            let has_lead: u8 = unsafe { ::std::mem::transmute(has_lead) };
             has_lead as u64
         });
         __bindgen_bitfield_unit.set(1usize, 1u8, {
-            let has_opt: u32 = unsafe { ::std::mem::transmute(has_opt) };
+            let has_opt: u8 = unsafe { ::std::mem::transmute(has_opt) };
             has_opt as u64
         });
         __bindgen_bitfield_unit.set(2usize, 1u8, {
-            let has_rest: u32 = unsafe { ::std::mem::transmute(has_rest) };
+            let has_rest: u8 = unsafe { ::std::mem::transmute(has_rest) };
             has_rest as u64
         });
         __bindgen_bitfield_unit.set(3usize, 1u8, {
-            let has_post: u32 = unsafe { ::std::mem::transmute(has_post) };
+            let has_post: u8 = unsafe { ::std::mem::transmute(has_post) };
             has_post as u64
         });
         __bindgen_bitfield_unit.set(4usize, 1u8, {
-            let has_kw: u32 = unsafe { ::std::mem::transmute(has_kw) };
+            let has_kw: u8 = unsafe { ::std::mem::transmute(has_kw) };
             has_kw as u64
         });
         __bindgen_bitfield_unit.set(5usize, 1u8, {
-            let has_kwrest: u32 = unsafe { ::std::mem::transmute(has_kwrest) };
+            let has_kwrest: u8 = unsafe { ::std::mem::transmute(has_kwrest) };
             has_kwrest as u64
         });
         __bindgen_bitfield_unit.set(6usize, 1u8, {
-            let has_block: u32 = unsafe { ::std::mem::transmute(has_block) };
+            let has_block: u8 = unsafe { ::std::mem::transmute(has_block) };
             has_block as u64
         });
         __bindgen_bitfield_unit.set(7usize, 1u8, {
-            let ambiguous_param0: u32 = unsafe { ::std::mem::transmute(ambiguous_param0) };
+            let ambiguous_param0: u8 = unsafe { ::std::mem::transmute(ambiguous_param0) };
             ambiguous_param0 as u64
         });
         __bindgen_bitfield_unit.set(8usize, 1u8, {
-            let accepts_no_kwarg: u32 = unsafe { ::std::mem::transmute(accepts_no_kwarg) };
+            let accepts_no_kwarg: u8 = unsafe { ::std::mem::transmute(accepts_no_kwarg) };
             accepts_no_kwarg as u64
         });
         __bindgen_bitfield_unit.set(9usize, 1u8, {
-            let ruby2_keywords: u32 = unsafe { ::std::mem::transmute(ruby2_keywords) };
+            let ruby2_keywords: u8 = unsafe { ::std::mem::transmute(ruby2_keywords) };
             ruby2_keywords as u64
         });
         __bindgen_bitfield_unit.set(10usize, 1u8, {
-            let anon_rest: u32 = unsafe { ::std::mem::transmute(anon_rest) };
+            let anon_rest: u8 = unsafe { ::std::mem::transmute(anon_rest) };
             anon_rest as u64
         });
         __bindgen_bitfield_unit.set(11usize, 1u8, {
-            let anon_kwrest: u32 = unsafe { ::std::mem::transmute(anon_kwrest) };
+            let anon_kwrest: u8 = unsafe { ::std::mem::transmute(anon_kwrest) };
             anon_kwrest as u64
         });
         __bindgen_bitfield_unit.set(12usize, 1u8, {
-            let use_block: u32 = unsafe { ::std::mem::transmute(use_block) };
+            let use_block: u8 = unsafe { ::std::mem::transmute(use_block) };
             use_block as u64
         });
         __bindgen_bitfield_unit.set(13usize, 1u8, {
-            let forwardable: u32 = unsafe { ::std::mem::transmute(forwardable) };
+            let forwardable: u8 = unsafe { ::std::mem::transmute(forwardable) };
             forwardable as u64
         });
         __bindgen_bitfield_unit.set(14usize, 1u8, {
-            let accepts_no_block: u32 = unsafe { ::std::mem::transmute(accepts_no_block) };
+            let accepts_no_block: u8 = unsafe { ::std::mem::transmute(accepts_no_block) };
             accepts_no_block as u64
         });
         __bindgen_bitfield_unit
@@ -1261,38 +1250,43 @@ impl rb_iseq_constant_body_rb_iseq_parameters__bindgen_ty_1 {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword {
-    pub num: ::std::os::raw::c_int,
-    pub required_num: ::std::os::raw::c_int,
-    pub bits_start: ::std::os::raw::c_int,
-    pub rest_start: ::std::os::raw::c_int,
-    pub table: *const ID,
-    pub default_values: *mut VALUE,
-}
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct rb_iseq_constant_body_iseq_insn_info {
-    pub body: *const iseq_insn_info_entry,
-    pub positions_or_succ_index_table: rb_iseq_constant_body_iseq_insn_info__bindgen_ty_1,
+pub struct rb_iseq_parameters {
+    pub flags: rb_iseq_param_flags,
     pub size: ::std::os::raw::c_uint,
+    pub lead_num: ::std::os::raw::c_int,
+    pub opt_num: ::std::os::raw::c_int,
+    pub post_num: ::std::os::raw::c_int,
+    pub block_start: ::std::os::raw::c_int,
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
-pub union rb_iseq_constant_body_iseq_insn_info__bindgen_ty_1 {
-    pub positions: *mut ::std::os::raw::c_uint,
-    pub succ_index_table: *mut succ_index_table,
+pub union rb_iseq_param_word {
+    pub bits: u64,
+    pub packed: rb_iseq_param_word__bindgen_ty_1,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct rb_iseq_param_word__bindgen_ty_1 {
+    pub tag: u8,
+    pub flags: rb_iseq_param_flags,
+    pub lead_num: u8,
+    pub post_num: u8,
+    pub size: u8,
+    pub kw_num: u8,
+    pub opt_num: u8,
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub union rb_iseq_constant_body__bindgen_ty_1 {
-    pub list: *mut u8,
-    pub single: [u8; 8usize],
+    pub info: *const iseq_insn_info,
+    pub node_ids: *const u8,
+    pub bytes: [u8; 8usize],
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub union rb_iseq_constant_body__bindgen_ty_2 {
-    pub list: *mut iseq_bits_t,
-    pub single: iseq_bits_t,
+    pub list: *mut u8,
+    pub single: [u8; 8usize],
 }
 #[repr(C)]
 pub struct rb_iseq_struct {
@@ -1316,7 +1310,14 @@ pub struct rb_iseq_struct__bindgen_ty_1__bindgen_ty_1 {
 #[derive(Debug, Copy, Clone)]
 pub struct rb_iseq_struct__bindgen_ty_1__bindgen_ty_2 {
     pub local_hooks_cnt: ::std::os::raw::c_uint,
-    pub global_trace_events: rb_event_flag_t,
+    pub global_trace_events: rb_iseq_events_t,
+    pub jit_data: *mut rb_iseq_jit_data,
+}
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Debug, Copy, Clone)]
+pub struct rb_iseq_jit_data {
+    pub _bindgen_opaque_blob: [u64; 5usize],
 }
 #[repr(C)]
 pub struct rb_captured_block {
@@ -1648,11 +1649,11 @@ pub type vm_opt_newarray_send_type = u32;
 pub const VM_SPECIAL_OBJECT_VMCORE: vm_special_object_type = 1;
 pub const VM_SPECIAL_OBJECT_CBASE: vm_special_object_type = 2;
 pub const VM_SPECIAL_OBJECT_CONST_BASE: vm_special_object_type = 3;
+pub const VM_SPECIAL_OBJECT_UNSET: vm_special_object_type = 4;
 pub type vm_special_object_type = u32;
 pub type IC = *mut iseq_inline_constant_cache;
 pub type IVC = *mut iseq_inline_iv_cache_entry;
 pub type ICVARC = *mut iseq_inline_cvar_cache_entry;
-pub type ISE = *mut iseq_inline_storage_entry;
 pub const VM_FRAME_MAGIC_METHOD: vm_frame_env_flags = 286326785;
 pub const VM_FRAME_MAGIC_BLOCK: vm_frame_env_flags = 572653569;
 pub const VM_FRAME_MAGIC_CLASS: vm_frame_env_flags = 858980353;
@@ -1718,7 +1719,8 @@ pub const VM_CALL_OPT_SEND_bit: vm_call_flag_bits = 10;
 pub const VM_CALL_KW_SPLAT_MUT_bit: vm_call_flag_bits = 11;
 pub const VM_CALL_ARGS_SPLAT_MUT_bit: vm_call_flag_bits = 12;
 pub const VM_CALL_FORWARDING_bit: vm_call_flag_bits = 13;
-pub const VM_CALL__END: vm_call_flag_bits = 14;
+pub const VM_CALL_IGNORE_REFINEMENTS_bit: vm_call_flag_bits = 14;
+pub const VM_CALL__END: vm_call_flag_bits = 15;
 pub type vm_call_flag_bits = u32;
 #[repr(C)]
 pub struct rb_callinfo_kwarg {
@@ -1740,8 +1742,6 @@ pub struct rb_call_data {
     pub ci: *const rb_callinfo,
     pub cc: *const rb_callcache,
 }
-pub const RSTRING_CHILLED: ruby_rstring_private_flags = 16384;
-pub type ruby_rstring_private_flags = u32;
 pub const RHASH_PASS_AS_KEYWORDS: ruby_rhash_flags = 8192;
 pub const RHASH_PROC_DEFAULT: ruby_rhash_flags = 16384;
 pub const RHASH_ST_TABLE_FLAG: ruby_rhash_flags = 32768;
@@ -1761,297 +1761,285 @@ pub struct rb_builtin_function {
     pub index: ::std::os::raw::c_int,
     pub name: *const ::std::os::raw::c_char,
 }
-pub const YARVINSN_nop: ruby_vminsn_type = 0;
-pub const YARVINSN_getlocal: ruby_vminsn_type = 1;
-pub const YARVINSN_setlocal: ruby_vminsn_type = 2;
-pub const YARVINSN_getblockparam: ruby_vminsn_type = 3;
-pub const YARVINSN_setblockparam: ruby_vminsn_type = 4;
-pub const YARVINSN_getblockparamproxy: ruby_vminsn_type = 5;
-pub const YARVINSN_getspecial: ruby_vminsn_type = 6;
-pub const YARVINSN_setspecial: ruby_vminsn_type = 7;
-pub const YARVINSN_getinstancevariable: ruby_vminsn_type = 8;
-pub const YARVINSN_setinstancevariable: ruby_vminsn_type = 9;
-pub const YARVINSN_getclassvariable: ruby_vminsn_type = 10;
-pub const YARVINSN_setclassvariable: ruby_vminsn_type = 11;
-pub const YARVINSN_opt_getconstant_path: ruby_vminsn_type = 12;
-pub const YARVINSN_getconstant: ruby_vminsn_type = 13;
-pub const YARVINSN_setconstant: ruby_vminsn_type = 14;
-pub const YARVINSN_getglobal: ruby_vminsn_type = 15;
-pub const YARVINSN_setglobal: ruby_vminsn_type = 16;
-pub const YARVINSN_putnil: ruby_vminsn_type = 17;
-pub const YARVINSN_putself: ruby_vminsn_type = 18;
-pub const YARVINSN_putobject: ruby_vminsn_type = 19;
-pub const YARVINSN_putspecialobject: ruby_vminsn_type = 20;
-pub const YARVINSN_dupstring: ruby_vminsn_type = 21;
-pub const YARVINSN_dupchilledstring: ruby_vminsn_type = 22;
-pub const YARVINSN_concatstrings: ruby_vminsn_type = 23;
-pub const YARVINSN_anytostring: ruby_vminsn_type = 24;
-pub const YARVINSN_toregexp: ruby_vminsn_type = 25;
-pub const YARVINSN_intern: ruby_vminsn_type = 26;
-pub const YARVINSN_newarray: ruby_vminsn_type = 27;
-pub const YARVINSN_pushtoarraykwsplat: ruby_vminsn_type = 28;
-pub const YARVINSN_duparray: ruby_vminsn_type = 29;
-pub const YARVINSN_duphash: ruby_vminsn_type = 30;
-pub const YARVINSN_expandarray: ruby_vminsn_type = 31;
-pub const YARVINSN_concatarray: ruby_vminsn_type = 32;
-pub const YARVINSN_concattoarray: ruby_vminsn_type = 33;
-pub const YARVINSN_pushtoarray: ruby_vminsn_type = 34;
-pub const YARVINSN_splatarray: ruby_vminsn_type = 35;
-pub const YARVINSN_splatkw: ruby_vminsn_type = 36;
-pub const YARVINSN_newhash: ruby_vminsn_type = 37;
-pub const YARVINSN_newrange: ruby_vminsn_type = 38;
-pub const YARVINSN_pop: ruby_vminsn_type = 39;
-pub const YARVINSN_dup: ruby_vminsn_type = 40;
-pub const YARVINSN_dupn: ruby_vminsn_type = 41;
-pub const YARVINSN_swap: ruby_vminsn_type = 42;
-pub const YARVINSN_opt_reverse: ruby_vminsn_type = 43;
-pub const YARVINSN_topn: ruby_vminsn_type = 44;
-pub const YARVINSN_setn: ruby_vminsn_type = 45;
-pub const YARVINSN_adjuststack: ruby_vminsn_type = 46;
-pub const YARVINSN_defined: ruby_vminsn_type = 47;
-pub const YARVINSN_definedivar: ruby_vminsn_type = 48;
-pub const YARVINSN_checkmatch: ruby_vminsn_type = 49;
-pub const YARVINSN_checkkeyword: ruby_vminsn_type = 50;
-pub const YARVINSN_checktype: ruby_vminsn_type = 51;
-pub const YARVINSN_defineclass: ruby_vminsn_type = 52;
-pub const YARVINSN_definemethod: ruby_vminsn_type = 53;
-pub const YARVINSN_definesmethod: ruby_vminsn_type = 54;
-pub const YARVINSN_send: ruby_vminsn_type = 55;
-pub const YARVINSN_sendforward: ruby_vminsn_type = 56;
-pub const YARVINSN_opt_send_without_block: ruby_vminsn_type = 57;
-pub const YARVINSN_opt_new: ruby_vminsn_type = 58;
-pub const YARVINSN_objtostring: ruby_vminsn_type = 59;
-pub const YARVINSN_opt_ary_freeze: ruby_vminsn_type = 60;
-pub const YARVINSN_opt_hash_freeze: ruby_vminsn_type = 61;
-pub const YARVINSN_opt_str_freeze: ruby_vminsn_type = 62;
-pub const YARVINSN_opt_nil_p: ruby_vminsn_type = 63;
-pub const YARVINSN_opt_str_uminus: ruby_vminsn_type = 64;
-pub const YARVINSN_opt_duparray_send: ruby_vminsn_type = 65;
-pub const YARVINSN_opt_newarray_send: ruby_vminsn_type = 66;
-pub const YARVINSN_invokesuper: ruby_vminsn_type = 67;
-pub const YARVINSN_invokesuperforward: ruby_vminsn_type = 68;
-pub const YARVINSN_invokeblock: ruby_vminsn_type = 69;
-pub const YARVINSN_leave: ruby_vminsn_type = 70;
-pub const YARVINSN_throw: ruby_vminsn_type = 71;
-pub const YARVINSN_jump: ruby_vminsn_type = 72;
-pub const YARVINSN_branchif: ruby_vminsn_type = 73;
-pub const YARVINSN_branchunless: ruby_vminsn_type = 74;
-pub const YARVINSN_branchnil: ruby_vminsn_type = 75;
-pub const YARVINSN_jump_without_ints: ruby_vminsn_type = 76;
-pub const YARVINSN_branchif_without_ints: ruby_vminsn_type = 77;
-pub const YARVINSN_branchunless_without_ints: ruby_vminsn_type = 78;
-pub const YARVINSN_branchnil_without_ints: ruby_vminsn_type = 79;
-pub const YARVINSN_once: ruby_vminsn_type = 80;
-pub const YARVINSN_opt_case_dispatch: ruby_vminsn_type = 81;
-pub const YARVINSN_opt_plus: ruby_vminsn_type = 82;
-pub const YARVINSN_opt_minus: ruby_vminsn_type = 83;
-pub const YARVINSN_opt_mult: ruby_vminsn_type = 84;
-pub const YARVINSN_opt_div: ruby_vminsn_type = 85;
-pub const YARVINSN_opt_mod: ruby_vminsn_type = 86;
-pub const YARVINSN_opt_eq: ruby_vminsn_type = 87;
-pub const YARVINSN_opt_neq: ruby_vminsn_type = 88;
-pub const YARVINSN_opt_lt: ruby_vminsn_type = 89;
-pub const YARVINSN_opt_le: ruby_vminsn_type = 90;
-pub const YARVINSN_opt_gt: ruby_vminsn_type = 91;
-pub const YARVINSN_opt_ge: ruby_vminsn_type = 92;
-pub const YARVINSN_opt_ltlt: ruby_vminsn_type = 93;
-pub const YARVINSN_opt_and: ruby_vminsn_type = 94;
-pub const YARVINSN_opt_or: ruby_vminsn_type = 95;
-pub const YARVINSN_opt_aref: ruby_vminsn_type = 96;
-pub const YARVINSN_opt_aset: ruby_vminsn_type = 97;
-pub const YARVINSN_opt_length: ruby_vminsn_type = 98;
-pub const YARVINSN_opt_size: ruby_vminsn_type = 99;
-pub const YARVINSN_opt_empty_p: ruby_vminsn_type = 100;
-pub const YARVINSN_opt_succ: ruby_vminsn_type = 101;
-pub const YARVINSN_opt_not: ruby_vminsn_type = 102;
-pub const YARVINSN_opt_regexpmatch2: ruby_vminsn_type = 103;
-pub const YARVINSN_invokebuiltin: ruby_vminsn_type = 104;
-pub const YARVINSN_opt_invokebuiltin_delegate: ruby_vminsn_type = 105;
-pub const YARVINSN_opt_invokebuiltin_delegate_leave: ruby_vminsn_type = 106;
-pub const YARVINSN_getlocal_WC_0: ruby_vminsn_type = 107;
-pub const YARVINSN_getlocal_WC_1: ruby_vminsn_type = 108;
-pub const YARVINSN_setlocal_WC_0: ruby_vminsn_type = 109;
-pub const YARVINSN_setlocal_WC_1: ruby_vminsn_type = 110;
-pub const YARVINSN_putobject_INT2FIX_0_: ruby_vminsn_type = 111;
-pub const YARVINSN_putobject_INT2FIX_1_: ruby_vminsn_type = 112;
-pub const YARVINSN_trace_nop: ruby_vminsn_type = 113;
-pub const YARVINSN_trace_getlocal: ruby_vminsn_type = 114;
-pub const YARVINSN_trace_setlocal: ruby_vminsn_type = 115;
-pub const YARVINSN_trace_getblockparam: ruby_vminsn_type = 116;
-pub const YARVINSN_trace_setblockparam: ruby_vminsn_type = 117;
-pub const YARVINSN_trace_getblockparamproxy: ruby_vminsn_type = 118;
-pub const YARVINSN_trace_getspecial: ruby_vminsn_type = 119;
-pub const YARVINSN_trace_setspecial: ruby_vminsn_type = 120;
-pub const YARVINSN_trace_getinstancevariable: ruby_vminsn_type = 121;
-pub const YARVINSN_trace_setinstancevariable: ruby_vminsn_type = 122;
-pub const YARVINSN_trace_getclassvariable: ruby_vminsn_type = 123;
-pub const YARVINSN_trace_setclassvariable: ruby_vminsn_type = 124;
-pub const YARVINSN_trace_opt_getconstant_path: ruby_vminsn_type = 125;
-pub const YARVINSN_trace_getconstant: ruby_vminsn_type = 126;
-pub const YARVINSN_trace_setconstant: ruby_vminsn_type = 127;
-pub const YARVINSN_trace_getglobal: ruby_vminsn_type = 128;
-pub const YARVINSN_trace_setglobal: ruby_vminsn_type = 129;
-pub const YARVINSN_trace_putnil: ruby_vminsn_type = 130;
-pub const YARVINSN_trace_putself: ruby_vminsn_type = 131;
-pub const YARVINSN_trace_putobject: ruby_vminsn_type = 132;
-pub const YARVINSN_trace_putspecialobject: ruby_vminsn_type = 133;
-pub const YARVINSN_trace_dupstring: ruby_vminsn_type = 134;
-pub const YARVINSN_trace_dupchilledstring: ruby_vminsn_type = 135;
-pub const YARVINSN_trace_concatstrings: ruby_vminsn_type = 136;
-pub const YARVINSN_trace_anytostring: ruby_vminsn_type = 137;
-pub const YARVINSN_trace_toregexp: ruby_vminsn_type = 138;
-pub const YARVINSN_trace_intern: ruby_vminsn_type = 139;
-pub const YARVINSN_trace_newarray: ruby_vminsn_type = 140;
-pub const YARVINSN_trace_pushtoarraykwsplat: ruby_vminsn_type = 141;
-pub const YARVINSN_trace_duparray: ruby_vminsn_type = 142;
-pub const YARVINSN_trace_duphash: ruby_vminsn_type = 143;
-pub const YARVINSN_trace_expandarray: ruby_vminsn_type = 144;
-pub const YARVINSN_trace_concatarray: ruby_vminsn_type = 145;
-pub const YARVINSN_trace_concattoarray: ruby_vminsn_type = 146;
-pub const YARVINSN_trace_pushtoarray: ruby_vminsn_type = 147;
-pub const YARVINSN_trace_splatarray: ruby_vminsn_type = 148;
-pub const YARVINSN_trace_splatkw: ruby_vminsn_type = 149;
-pub const YARVINSN_trace_newhash: ruby_vminsn_type = 150;
-pub const YARVINSN_trace_newrange: ruby_vminsn_type = 151;
-pub const YARVINSN_trace_pop: ruby_vminsn_type = 152;
-pub const YARVINSN_trace_dup: ruby_vminsn_type = 153;
-pub const YARVINSN_trace_dupn: ruby_vminsn_type = 154;
-pub const YARVINSN_trace_swap: ruby_vminsn_type = 155;
-pub const YARVINSN_trace_opt_reverse: ruby_vminsn_type = 156;
-pub const YARVINSN_trace_topn: ruby_vminsn_type = 157;
-pub const YARVINSN_trace_setn: ruby_vminsn_type = 158;
-pub const YARVINSN_trace_adjuststack: ruby_vminsn_type = 159;
-pub const YARVINSN_trace_defined: ruby_vminsn_type = 160;
-pub const YARVINSN_trace_definedivar: ruby_vminsn_type = 161;
-pub const YARVINSN_trace_checkmatch: ruby_vminsn_type = 162;
-pub const YARVINSN_trace_checkkeyword: ruby_vminsn_type = 163;
-pub const YARVINSN_trace_checktype: ruby_vminsn_type = 164;
-pub const YARVINSN_trace_defineclass: ruby_vminsn_type = 165;
-pub const YARVINSN_trace_definemethod: ruby_vminsn_type = 166;
-pub const YARVINSN_trace_definesmethod: ruby_vminsn_type = 167;
-pub const YARVINSN_trace_send: ruby_vminsn_type = 168;
-pub const YARVINSN_trace_sendforward: ruby_vminsn_type = 169;
-pub const YARVINSN_trace_opt_send_without_block: ruby_vminsn_type = 170;
-pub const YARVINSN_trace_opt_new: ruby_vminsn_type = 171;
-pub const YARVINSN_trace_objtostring: ruby_vminsn_type = 172;
-pub const YARVINSN_trace_opt_ary_freeze: ruby_vminsn_type = 173;
-pub const YARVINSN_trace_opt_hash_freeze: ruby_vminsn_type = 174;
-pub const YARVINSN_trace_opt_str_freeze: ruby_vminsn_type = 175;
-pub const YARVINSN_trace_opt_nil_p: ruby_vminsn_type = 176;
-pub const YARVINSN_trace_opt_str_uminus: ruby_vminsn_type = 177;
-pub const YARVINSN_trace_opt_duparray_send: ruby_vminsn_type = 178;
-pub const YARVINSN_trace_opt_newarray_send: ruby_vminsn_type = 179;
-pub const YARVINSN_trace_invokesuper: ruby_vminsn_type = 180;
-pub const YARVINSN_trace_invokesuperforward: ruby_vminsn_type = 181;
-pub const YARVINSN_trace_invokeblock: ruby_vminsn_type = 182;
-pub const YARVINSN_trace_leave: ruby_vminsn_type = 183;
-pub const YARVINSN_trace_throw: ruby_vminsn_type = 184;
-pub const YARVINSN_trace_jump: ruby_vminsn_type = 185;
-pub const YARVINSN_trace_branchif: ruby_vminsn_type = 186;
-pub const YARVINSN_trace_branchunless: ruby_vminsn_type = 187;
-pub const YARVINSN_trace_branchnil: ruby_vminsn_type = 188;
-pub const YARVINSN_trace_jump_without_ints: ruby_vminsn_type = 189;
-pub const YARVINSN_trace_branchif_without_ints: ruby_vminsn_type = 190;
-pub const YARVINSN_trace_branchunless_without_ints: ruby_vminsn_type = 191;
-pub const YARVINSN_trace_branchnil_without_ints: ruby_vminsn_type = 192;
-pub const YARVINSN_trace_once: ruby_vminsn_type = 193;
-pub const YARVINSN_trace_opt_case_dispatch: ruby_vminsn_type = 194;
-pub const YARVINSN_trace_opt_plus: ruby_vminsn_type = 195;
-pub const YARVINSN_trace_opt_minus: ruby_vminsn_type = 196;
-pub const YARVINSN_trace_opt_mult: ruby_vminsn_type = 197;
-pub const YARVINSN_trace_opt_div: ruby_vminsn_type = 198;
-pub const YARVINSN_trace_opt_mod: ruby_vminsn_type = 199;
-pub const YARVINSN_trace_opt_eq: ruby_vminsn_type = 200;
-pub const YARVINSN_trace_opt_neq: ruby_vminsn_type = 201;
-pub const YARVINSN_trace_opt_lt: ruby_vminsn_type = 202;
-pub const YARVINSN_trace_opt_le: ruby_vminsn_type = 203;
-pub const YARVINSN_trace_opt_gt: ruby_vminsn_type = 204;
-pub const YARVINSN_trace_opt_ge: ruby_vminsn_type = 205;
-pub const YARVINSN_trace_opt_ltlt: ruby_vminsn_type = 206;
-pub const YARVINSN_trace_opt_and: ruby_vminsn_type = 207;
-pub const YARVINSN_trace_opt_or: ruby_vminsn_type = 208;
-pub const YARVINSN_trace_opt_aref: ruby_vminsn_type = 209;
-pub const YARVINSN_trace_opt_aset: ruby_vminsn_type = 210;
-pub const YARVINSN_trace_opt_length: ruby_vminsn_type = 211;
-pub const YARVINSN_trace_opt_size: ruby_vminsn_type = 212;
-pub const YARVINSN_trace_opt_empty_p: ruby_vminsn_type = 213;
-pub const YARVINSN_trace_opt_succ: ruby_vminsn_type = 214;
-pub const YARVINSN_trace_opt_not: ruby_vminsn_type = 215;
-pub const YARVINSN_trace_opt_regexpmatch2: ruby_vminsn_type = 216;
-pub const YARVINSN_trace_invokebuiltin: ruby_vminsn_type = 217;
-pub const YARVINSN_trace_opt_invokebuiltin_delegate: ruby_vminsn_type = 218;
-pub const YARVINSN_trace_opt_invokebuiltin_delegate_leave: ruby_vminsn_type = 219;
-pub const YARVINSN_trace_getlocal_WC_0: ruby_vminsn_type = 220;
-pub const YARVINSN_trace_getlocal_WC_1: ruby_vminsn_type = 221;
-pub const YARVINSN_trace_setlocal_WC_0: ruby_vminsn_type = 222;
-pub const YARVINSN_trace_setlocal_WC_1: ruby_vminsn_type = 223;
-pub const YARVINSN_trace_putobject_INT2FIX_0_: ruby_vminsn_type = 224;
-pub const YARVINSN_trace_putobject_INT2FIX_1_: ruby_vminsn_type = 225;
-pub const YARVINSN_zjit_getinstancevariable: ruby_vminsn_type = 226;
-pub const YARVINSN_zjit_setinstancevariable: ruby_vminsn_type = 227;
-pub const YARVINSN_zjit_splatkw: ruby_vminsn_type = 228;
-pub const YARVINSN_zjit_definedivar: ruby_vminsn_type = 229;
+pub const YARVINSN_getlocal_WC_0: ruby_vminsn_type = 0;
+pub const YARVINSN_getlocal_WC_1: ruby_vminsn_type = 1;
+pub const YARVINSN_setlocal_WC_0: ruby_vminsn_type = 2;
+pub const YARVINSN_setlocal_WC_1: ruby_vminsn_type = 3;
+pub const YARVINSN_putobject_INT2FIX_0_: ruby_vminsn_type = 4;
+pub const YARVINSN_putobject_INT2FIX_1_: ruby_vminsn_type = 5;
+pub const YARVINSN_opt_send_without_block: ruby_vminsn_type = 6;
+pub const YARVINSN_putobject: ruby_vminsn_type = 7;
+pub const YARVINSN_putself: ruby_vminsn_type = 8;
+pub const YARVINSN_pop: ruby_vminsn_type = 9;
+pub const YARVINSN_leave: ruby_vminsn_type = 10;
+pub const YARVINSN_opt_getconstant_path: ruby_vminsn_type = 11;
+pub const YARVINSN_dupchilledstring: ruby_vminsn_type = 12;
+pub const YARVINSN_dupstring: ruby_vminsn_type = 13;
+pub const YARVINSN_putnil: ruby_vminsn_type = 14;
+pub const YARVINSN_branchunless: ruby_vminsn_type = 15;
+pub const YARVINSN_putspecialobject: ruby_vminsn_type = 16;
+pub const YARVINSN_definemethod: ruby_vminsn_type = 17;
+pub const YARVINSN_dup: ruby_vminsn_type = 18;
+pub const YARVINSN_opt_aref: ruby_vminsn_type = 19;
+pub const YARVINSN_defineclass: ruby_vminsn_type = 20;
+pub const YARVINSN_branchif: ruby_vminsn_type = 21;
+pub const YARVINSN_getinstancevariable: ruby_vminsn_type = 22;
+pub const YARVINSN_jump: ruby_vminsn_type = 23;
+pub const YARVINSN_setinstancevariable: ruby_vminsn_type = 24;
+pub const YARVINSN_send: ruby_vminsn_type = 25;
+pub const YARVINSN_newhash: ruby_vminsn_type = 26;
+pub const YARVINSN_nop: ruby_vminsn_type = 27;
+pub const YARVINSN_getlocal: ruby_vminsn_type = 28;
+pub const YARVINSN_setlocal: ruby_vminsn_type = 29;
+pub const YARVINSN_getblockparam: ruby_vminsn_type = 30;
+pub const YARVINSN_setblockparam: ruby_vminsn_type = 31;
+pub const YARVINSN_getblockparamproxy: ruby_vminsn_type = 32;
+pub const YARVINSN_getspecial: ruby_vminsn_type = 33;
+pub const YARVINSN_setspecial: ruby_vminsn_type = 34;
+pub const YARVINSN_getclassvariable: ruby_vminsn_type = 35;
+pub const YARVINSN_setclassvariable: ruby_vminsn_type = 36;
+pub const YARVINSN_getconstant: ruby_vminsn_type = 37;
+pub const YARVINSN_setconstant: ruby_vminsn_type = 38;
+pub const YARVINSN_getglobal: ruby_vminsn_type = 39;
+pub const YARVINSN_setglobal: ruby_vminsn_type = 40;
+pub const YARVINSN_concatstrings: ruby_vminsn_type = 41;
+pub const YARVINSN_anytostring: ruby_vminsn_type = 42;
+pub const YARVINSN_toregexp: ruby_vminsn_type = 43;
+pub const YARVINSN_intern: ruby_vminsn_type = 44;
+pub const YARVINSN_newarray: ruby_vminsn_type = 45;
+pub const YARVINSN_pushtoarraykwsplat: ruby_vminsn_type = 46;
+pub const YARVINSN_duparray: ruby_vminsn_type = 47;
+pub const YARVINSN_duphash: ruby_vminsn_type = 48;
+pub const YARVINSN_expandarray: ruby_vminsn_type = 49;
+pub const YARVINSN_concatarray: ruby_vminsn_type = 50;
+pub const YARVINSN_concattoarray: ruby_vminsn_type = 51;
+pub const YARVINSN_pushtoarray: ruby_vminsn_type = 52;
+pub const YARVINSN_splatarray: ruby_vminsn_type = 53;
+pub const YARVINSN_splatkw: ruby_vminsn_type = 54;
+pub const YARVINSN_newrange: ruby_vminsn_type = 55;
+pub const YARVINSN_dupn: ruby_vminsn_type = 56;
+pub const YARVINSN_swap: ruby_vminsn_type = 57;
+pub const YARVINSN_opt_reverse: ruby_vminsn_type = 58;
+pub const YARVINSN_topn: ruby_vminsn_type = 59;
+pub const YARVINSN_setn: ruby_vminsn_type = 60;
+pub const YARVINSN_adjuststack: ruby_vminsn_type = 61;
+pub const YARVINSN_defined: ruby_vminsn_type = 62;
+pub const YARVINSN_definedivar: ruby_vminsn_type = 63;
+pub const YARVINSN_checkmatch: ruby_vminsn_type = 64;
+pub const YARVINSN_checkkeyword: ruby_vminsn_type = 65;
+pub const YARVINSN_checktype: ruby_vminsn_type = 66;
+pub const YARVINSN_definesmethod: ruby_vminsn_type = 67;
+pub const YARVINSN_sendforward: ruby_vminsn_type = 68;
+pub const YARVINSN_opt_new: ruby_vminsn_type = 69;
+pub const YARVINSN_objtostring: ruby_vminsn_type = 70;
+pub const YARVINSN_opt_ary_freeze: ruby_vminsn_type = 71;
+pub const YARVINSN_opt_hash_freeze: ruby_vminsn_type = 72;
+pub const YARVINSN_opt_str_freeze: ruby_vminsn_type = 73;
+pub const YARVINSN_opt_nil_p: ruby_vminsn_type = 74;
+pub const YARVINSN_opt_str_uminus: ruby_vminsn_type = 75;
+pub const YARVINSN_opt_duparray_send: ruby_vminsn_type = 76;
+pub const YARVINSN_opt_newarray_send: ruby_vminsn_type = 77;
+pub const YARVINSN_invokesuper: ruby_vminsn_type = 78;
+pub const YARVINSN_invokesuperforward: ruby_vminsn_type = 79;
+pub const YARVINSN_invokeblock: ruby_vminsn_type = 80;
+pub const YARVINSN_throw: ruby_vminsn_type = 81;
+pub const YARVINSN_branchnil: ruby_vminsn_type = 82;
+pub const YARVINSN_jump_without_ints: ruby_vminsn_type = 83;
+pub const YARVINSN_branchif_without_ints: ruby_vminsn_type = 84;
+pub const YARVINSN_branchunless_without_ints: ruby_vminsn_type = 85;
+pub const YARVINSN_branchnil_without_ints: ruby_vminsn_type = 86;
+pub const YARVINSN_once: ruby_vminsn_type = 87;
+pub const YARVINSN_opt_case_dispatch: ruby_vminsn_type = 88;
+pub const YARVINSN_opt_plus: ruby_vminsn_type = 89;
+pub const YARVINSN_opt_minus: ruby_vminsn_type = 90;
+pub const YARVINSN_opt_mult: ruby_vminsn_type = 91;
+pub const YARVINSN_opt_div: ruby_vminsn_type = 92;
+pub const YARVINSN_opt_mod: ruby_vminsn_type = 93;
+pub const YARVINSN_opt_eq: ruby_vminsn_type = 94;
+pub const YARVINSN_opt_neq: ruby_vminsn_type = 95;
+pub const YARVINSN_opt_lt: ruby_vminsn_type = 96;
+pub const YARVINSN_opt_le: ruby_vminsn_type = 97;
+pub const YARVINSN_opt_gt: ruby_vminsn_type = 98;
+pub const YARVINSN_opt_ge: ruby_vminsn_type = 99;
+pub const YARVINSN_opt_ltlt: ruby_vminsn_type = 100;
+pub const YARVINSN_opt_and: ruby_vminsn_type = 101;
+pub const YARVINSN_opt_or: ruby_vminsn_type = 102;
+pub const YARVINSN_opt_aset: ruby_vminsn_type = 103;
+pub const YARVINSN_opt_length: ruby_vminsn_type = 104;
+pub const YARVINSN_opt_size: ruby_vminsn_type = 105;
+pub const YARVINSN_opt_empty_p: ruby_vminsn_type = 106;
+pub const YARVINSN_opt_succ: ruby_vminsn_type = 107;
+pub const YARVINSN_opt_not: ruby_vminsn_type = 108;
+pub const YARVINSN_opt_regexpmatch2: ruby_vminsn_type = 109;
+pub const YARVINSN_invokebuiltin: ruby_vminsn_type = 110;
+pub const YARVINSN_opt_invokebuiltin_delegate: ruby_vminsn_type = 111;
+pub const YARVINSN_opt_invokebuiltin_delegate_leave: ruby_vminsn_type = 112;
+pub const YARVINSN_trace_getlocal_WC_0: ruby_vminsn_type = 113;
+pub const YARVINSN_trace_getlocal_WC_1: ruby_vminsn_type = 114;
+pub const YARVINSN_trace_setlocal_WC_0: ruby_vminsn_type = 115;
+pub const YARVINSN_trace_setlocal_WC_1: ruby_vminsn_type = 116;
+pub const YARVINSN_trace_putobject_INT2FIX_0_: ruby_vminsn_type = 117;
+pub const YARVINSN_trace_putobject_INT2FIX_1_: ruby_vminsn_type = 118;
+pub const YARVINSN_trace_opt_send_without_block: ruby_vminsn_type = 119;
+pub const YARVINSN_trace_putobject: ruby_vminsn_type = 120;
+pub const YARVINSN_trace_putself: ruby_vminsn_type = 121;
+pub const YARVINSN_trace_pop: ruby_vminsn_type = 122;
+pub const YARVINSN_trace_leave: ruby_vminsn_type = 123;
+pub const YARVINSN_trace_opt_getconstant_path: ruby_vminsn_type = 124;
+pub const YARVINSN_trace_dupchilledstring: ruby_vminsn_type = 125;
+pub const YARVINSN_trace_dupstring: ruby_vminsn_type = 126;
+pub const YARVINSN_trace_putnil: ruby_vminsn_type = 127;
+pub const YARVINSN_trace_branchunless: ruby_vminsn_type = 128;
+pub const YARVINSN_trace_putspecialobject: ruby_vminsn_type = 129;
+pub const YARVINSN_trace_definemethod: ruby_vminsn_type = 130;
+pub const YARVINSN_trace_dup: ruby_vminsn_type = 131;
+pub const YARVINSN_trace_opt_aref: ruby_vminsn_type = 132;
+pub const YARVINSN_trace_defineclass: ruby_vminsn_type = 133;
+pub const YARVINSN_trace_branchif: ruby_vminsn_type = 134;
+pub const YARVINSN_trace_getinstancevariable: ruby_vminsn_type = 135;
+pub const YARVINSN_trace_jump: ruby_vminsn_type = 136;
+pub const YARVINSN_trace_setinstancevariable: ruby_vminsn_type = 137;
+pub const YARVINSN_trace_send: ruby_vminsn_type = 138;
+pub const YARVINSN_trace_newhash: ruby_vminsn_type = 139;
+pub const YARVINSN_trace_nop: ruby_vminsn_type = 140;
+pub const YARVINSN_trace_getlocal: ruby_vminsn_type = 141;
+pub const YARVINSN_trace_setlocal: ruby_vminsn_type = 142;
+pub const YARVINSN_trace_getblockparam: ruby_vminsn_type = 143;
+pub const YARVINSN_trace_setblockparam: ruby_vminsn_type = 144;
+pub const YARVINSN_trace_getblockparamproxy: ruby_vminsn_type = 145;
+pub const YARVINSN_trace_getspecial: ruby_vminsn_type = 146;
+pub const YARVINSN_trace_setspecial: ruby_vminsn_type = 147;
+pub const YARVINSN_trace_getclassvariable: ruby_vminsn_type = 148;
+pub const YARVINSN_trace_setclassvariable: ruby_vminsn_type = 149;
+pub const YARVINSN_trace_getconstant: ruby_vminsn_type = 150;
+pub const YARVINSN_trace_setconstant: ruby_vminsn_type = 151;
+pub const YARVINSN_trace_getglobal: ruby_vminsn_type = 152;
+pub const YARVINSN_trace_setglobal: ruby_vminsn_type = 153;
+pub const YARVINSN_trace_concatstrings: ruby_vminsn_type = 154;
+pub const YARVINSN_trace_anytostring: ruby_vminsn_type = 155;
+pub const YARVINSN_trace_toregexp: ruby_vminsn_type = 156;
+pub const YARVINSN_trace_intern: ruby_vminsn_type = 157;
+pub const YARVINSN_trace_newarray: ruby_vminsn_type = 158;
+pub const YARVINSN_trace_pushtoarraykwsplat: ruby_vminsn_type = 159;
+pub const YARVINSN_trace_duparray: ruby_vminsn_type = 160;
+pub const YARVINSN_trace_duphash: ruby_vminsn_type = 161;
+pub const YARVINSN_trace_expandarray: ruby_vminsn_type = 162;
+pub const YARVINSN_trace_concatarray: ruby_vminsn_type = 163;
+pub const YARVINSN_trace_concattoarray: ruby_vminsn_type = 164;
+pub const YARVINSN_trace_pushtoarray: ruby_vminsn_type = 165;
+pub const YARVINSN_trace_splatarray: ruby_vminsn_type = 166;
+pub const YARVINSN_trace_splatkw: ruby_vminsn_type = 167;
+pub const YARVINSN_trace_newrange: ruby_vminsn_type = 168;
+pub const YARVINSN_trace_dupn: ruby_vminsn_type = 169;
+pub const YARVINSN_trace_swap: ruby_vminsn_type = 170;
+pub const YARVINSN_trace_opt_reverse: ruby_vminsn_type = 171;
+pub const YARVINSN_trace_topn: ruby_vminsn_type = 172;
+pub const YARVINSN_trace_setn: ruby_vminsn_type = 173;
+pub const YARVINSN_trace_adjuststack: ruby_vminsn_type = 174;
+pub const YARVINSN_trace_defined: ruby_vminsn_type = 175;
+pub const YARVINSN_trace_definedivar: ruby_vminsn_type = 176;
+pub const YARVINSN_trace_checkmatch: ruby_vminsn_type = 177;
+pub const YARVINSN_trace_checkkeyword: ruby_vminsn_type = 178;
+pub const YARVINSN_trace_checktype: ruby_vminsn_type = 179;
+pub const YARVINSN_trace_definesmethod: ruby_vminsn_type = 180;
+pub const YARVINSN_trace_sendforward: ruby_vminsn_type = 181;
+pub const YARVINSN_trace_opt_new: ruby_vminsn_type = 182;
+pub const YARVINSN_trace_objtostring: ruby_vminsn_type = 183;
+pub const YARVINSN_trace_opt_ary_freeze: ruby_vminsn_type = 184;
+pub const YARVINSN_trace_opt_hash_freeze: ruby_vminsn_type = 185;
+pub const YARVINSN_trace_opt_str_freeze: ruby_vminsn_type = 186;
+pub const YARVINSN_trace_opt_nil_p: ruby_vminsn_type = 187;
+pub const YARVINSN_trace_opt_str_uminus: ruby_vminsn_type = 188;
+pub const YARVINSN_trace_opt_duparray_send: ruby_vminsn_type = 189;
+pub const YARVINSN_trace_opt_newarray_send: ruby_vminsn_type = 190;
+pub const YARVINSN_trace_invokesuper: ruby_vminsn_type = 191;
+pub const YARVINSN_trace_invokesuperforward: ruby_vminsn_type = 192;
+pub const YARVINSN_trace_invokeblock: ruby_vminsn_type = 193;
+pub const YARVINSN_trace_throw: ruby_vminsn_type = 194;
+pub const YARVINSN_trace_branchnil: ruby_vminsn_type = 195;
+pub const YARVINSN_trace_jump_without_ints: ruby_vminsn_type = 196;
+pub const YARVINSN_trace_branchif_without_ints: ruby_vminsn_type = 197;
+pub const YARVINSN_trace_branchunless_without_ints: ruby_vminsn_type = 198;
+pub const YARVINSN_trace_branchnil_without_ints: ruby_vminsn_type = 199;
+pub const YARVINSN_trace_once: ruby_vminsn_type = 200;
+pub const YARVINSN_trace_opt_case_dispatch: ruby_vminsn_type = 201;
+pub const YARVINSN_trace_opt_plus: ruby_vminsn_type = 202;
+pub const YARVINSN_trace_opt_minus: ruby_vminsn_type = 203;
+pub const YARVINSN_trace_opt_mult: ruby_vminsn_type = 204;
+pub const YARVINSN_trace_opt_div: ruby_vminsn_type = 205;
+pub const YARVINSN_trace_opt_mod: ruby_vminsn_type = 206;
+pub const YARVINSN_trace_opt_eq: ruby_vminsn_type = 207;
+pub const YARVINSN_trace_opt_neq: ruby_vminsn_type = 208;
+pub const YARVINSN_trace_opt_lt: ruby_vminsn_type = 209;
+pub const YARVINSN_trace_opt_le: ruby_vminsn_type = 210;
+pub const YARVINSN_trace_opt_gt: ruby_vminsn_type = 211;
+pub const YARVINSN_trace_opt_ge: ruby_vminsn_type = 212;
+pub const YARVINSN_trace_opt_ltlt: ruby_vminsn_type = 213;
+pub const YARVINSN_trace_opt_and: ruby_vminsn_type = 214;
+pub const YARVINSN_trace_opt_or: ruby_vminsn_type = 215;
+pub const YARVINSN_trace_opt_aset: ruby_vminsn_type = 216;
+pub const YARVINSN_trace_opt_length: ruby_vminsn_type = 217;
+pub const YARVINSN_trace_opt_size: ruby_vminsn_type = 218;
+pub const YARVINSN_trace_opt_empty_p: ruby_vminsn_type = 219;
+pub const YARVINSN_trace_opt_succ: ruby_vminsn_type = 220;
+pub const YARVINSN_trace_opt_not: ruby_vminsn_type = 221;
+pub const YARVINSN_trace_opt_regexpmatch2: ruby_vminsn_type = 222;
+pub const YARVINSN_trace_invokebuiltin: ruby_vminsn_type = 223;
+pub const YARVINSN_trace_opt_invokebuiltin_delegate: ruby_vminsn_type = 224;
+pub const YARVINSN_trace_opt_invokebuiltin_delegate_leave: ruby_vminsn_type = 225;
+pub const YARVINSN_zjit_opt_send_without_block: ruby_vminsn_type = 226;
+pub const YARVINSN_zjit_opt_aref: ruby_vminsn_type = 227;
+pub const YARVINSN_zjit_getinstancevariable: ruby_vminsn_type = 228;
+pub const YARVINSN_zjit_setinstancevariable: ruby_vminsn_type = 229;
 pub const YARVINSN_zjit_send: ruby_vminsn_type = 230;
-pub const YARVINSN_zjit_opt_send_without_block: ruby_vminsn_type = 231;
-pub const YARVINSN_zjit_objtostring: ruby_vminsn_type = 232;
-pub const YARVINSN_zjit_opt_nil_p: ruby_vminsn_type = 233;
-pub const YARVINSN_zjit_invokesuper: ruby_vminsn_type = 234;
-pub const YARVINSN_zjit_invokeblock: ruby_vminsn_type = 235;
-pub const YARVINSN_zjit_opt_case_dispatch: ruby_vminsn_type = 236;
-pub const YARVINSN_zjit_opt_plus: ruby_vminsn_type = 237;
-pub const YARVINSN_zjit_opt_minus: ruby_vminsn_type = 238;
-pub const YARVINSN_zjit_opt_mult: ruby_vminsn_type = 239;
-pub const YARVINSN_zjit_opt_div: ruby_vminsn_type = 240;
-pub const YARVINSN_zjit_opt_mod: ruby_vminsn_type = 241;
-pub const YARVINSN_zjit_opt_eq: ruby_vminsn_type = 242;
-pub const YARVINSN_zjit_opt_neq: ruby_vminsn_type = 243;
-pub const YARVINSN_zjit_opt_lt: ruby_vminsn_type = 244;
-pub const YARVINSN_zjit_opt_le: ruby_vminsn_type = 245;
-pub const YARVINSN_zjit_opt_gt: ruby_vminsn_type = 246;
-pub const YARVINSN_zjit_opt_ge: ruby_vminsn_type = 247;
-pub const YARVINSN_zjit_opt_ltlt: ruby_vminsn_type = 248;
-pub const YARVINSN_zjit_opt_and: ruby_vminsn_type = 249;
-pub const YARVINSN_zjit_opt_or: ruby_vminsn_type = 250;
-pub const YARVINSN_zjit_opt_aref: ruby_vminsn_type = 251;
-pub const YARVINSN_zjit_opt_aset: ruby_vminsn_type = 252;
-pub const YARVINSN_zjit_opt_length: ruby_vminsn_type = 253;
-pub const YARVINSN_zjit_opt_size: ruby_vminsn_type = 254;
-pub const YARVINSN_zjit_opt_empty_p: ruby_vminsn_type = 255;
-pub const YARVINSN_zjit_opt_succ: ruby_vminsn_type = 256;
-pub const YARVINSN_zjit_opt_not: ruby_vminsn_type = 257;
-pub const YARVINSN_zjit_opt_regexpmatch2: ruby_vminsn_type = 258;
-pub const VM_INSTRUCTION_SIZE: ruby_vminsn_type = 259;
+pub const YARVINSN_zjit_expandarray: ruby_vminsn_type = 231;
+pub const YARVINSN_zjit_newrange: ruby_vminsn_type = 232;
+pub const YARVINSN_zjit_definedivar: ruby_vminsn_type = 233;
+pub const YARVINSN_zjit_objtostring: ruby_vminsn_type = 234;
+pub const YARVINSN_zjit_opt_nil_p: ruby_vminsn_type = 235;
+pub const YARVINSN_zjit_invokesuper: ruby_vminsn_type = 236;
+pub const YARVINSN_zjit_invokeblock: ruby_vminsn_type = 237;
+pub const YARVINSN_zjit_opt_case_dispatch: ruby_vminsn_type = 238;
+pub const YARVINSN_zjit_opt_plus: ruby_vminsn_type = 239;
+pub const YARVINSN_zjit_opt_minus: ruby_vminsn_type = 240;
+pub const YARVINSN_zjit_opt_mult: ruby_vminsn_type = 241;
+pub const YARVINSN_zjit_opt_div: ruby_vminsn_type = 242;
+pub const YARVINSN_zjit_opt_mod: ruby_vminsn_type = 243;
+pub const YARVINSN_zjit_opt_eq: ruby_vminsn_type = 244;
+pub const YARVINSN_zjit_opt_neq: ruby_vminsn_type = 245;
+pub const YARVINSN_zjit_opt_lt: ruby_vminsn_type = 246;
+pub const YARVINSN_zjit_opt_le: ruby_vminsn_type = 247;
+pub const YARVINSN_zjit_opt_gt: ruby_vminsn_type = 248;
+pub const YARVINSN_zjit_opt_ge: ruby_vminsn_type = 249;
+pub const YARVINSN_zjit_opt_ltlt: ruby_vminsn_type = 250;
+pub const YARVINSN_zjit_opt_and: ruby_vminsn_type = 251;
+pub const YARVINSN_zjit_opt_or: ruby_vminsn_type = 252;
+pub const YARVINSN_zjit_opt_aset: ruby_vminsn_type = 253;
+pub const YARVINSN_zjit_opt_length: ruby_vminsn_type = 254;
+pub const YARVINSN_zjit_opt_size: ruby_vminsn_type = 255;
+pub const YARVINSN_zjit_opt_empty_p: ruby_vminsn_type = 256;
+pub const YARVINSN_zjit_opt_succ: ruby_vminsn_type = 257;
+pub const YARVINSN_zjit_opt_not: ruby_vminsn_type = 258;
+pub const YARVINSN_zjit_opt_regexpmatch2: ruby_vminsn_type = 259;
+pub const VM_INSTRUCTION_SIZE: ruby_vminsn_type = 260;
 pub type ruby_vminsn_type = u32;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Debug, Copy, Clone)]
 pub struct iseq_compile_data {
-    pub _bindgen_opaque_blob: [u64; 24usize],
+    pub _bindgen_opaque_blob: [u64; 25usize],
 }
 #[repr(C)]
-#[derive(Copy, Clone)]
-pub union iseq_compile_data__bindgen_ty_1 {
-    pub list: *mut iseq_bits_t,
-    pub single: iseq_bits_t,
+#[derive(Debug, Copy, Clone)]
+pub struct iseq_compile_data__bindgen_ty_1 {
+    pub storage_head: *mut iseq_compile_data_storage,
+    pub storage_current: *mut iseq_compile_data_storage,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct iseq_compile_data__bindgen_ty_2 {
     pub storage_head: *mut iseq_compile_data_storage,
     pub storage_current: *mut iseq_compile_data_storage,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct iseq_compile_data__bindgen_ty_3 {
-    pub storage_head: *mut iseq_compile_data_storage,
-    pub storage_current: *mut iseq_compile_data_storage,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct iseq_insn_info_entry {
-    pub line_no: ::std::os::raw::c_int,
-    pub node_id: ::std::os::raw::c_int,
-    pub events: rb_event_flag_t,
 }
 pub const CATCH_TYPE_RESCUE: rb_catch_type = 3;
 pub const CATCH_TYPE_ENSURE: rb_catch_type = 5;
@@ -2103,20 +2091,19 @@ pub const DEFINED_FUNC: defined_type = 16;
 pub const DEFINED_CONST_FROM: defined_type = 17;
 pub type defined_type = u32;
 #[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct zjit_jit_frame {
     pub pc: *const VALUE,
     pub iseq: *const rb_iseq_t,
-    pub materialize_block_code: bool,
-    pub stack_size: u32,
-    pub stack: __IncompleteArrayField<VALUE>,
+    pub stack_map: *const u8,
 }
 pub type rb_iseq_callback = ::std::option::Option<
     unsafe extern "C" fn(arg1: *const rb_iseq_t, arg2: *mut ::std::os::raw::c_void),
 >;
-pub const ISEQ_BODY_OFFSET_PARAM: zjit_struct_offsets = 16;
-pub const ISEQ_BODY_OFFSET_OUTER_VARIABLES: zjit_struct_offsets = 240;
 pub const RUBY_OFFSET_THREAD_RACTOR: zjit_struct_offsets = 24;
 pub type zjit_struct_offsets = u32;
+pub const RSTRING_DEPENDANT_MASK: zjit_string_flags = 1074288640;
+pub type zjit_string_flags = u32;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct rb_zjit_runtime_offsets {
@@ -2143,8 +2130,6 @@ pub const RUBY_OFFSET_EC_THREAD_PTR: jit_bindgen_constants = 48;
 pub const RUBY_OFFSET_EC_RACTOR_ID: jit_bindgen_constants = 64;
 pub type jit_bindgen_constants = i32;
 pub const rb_invalid_shape_id: shape_id_t = 524287;
-pub type rb_iseq_param_keyword_struct =
-    rb_iseq_constant_body_rb_iseq_parameters_rb_iseq_param_keyword;
 pub const RB_GC_ZJIT_FASTPATH_DEFAULT: rb_gc_zjit_fastpath_kind = 1;
 pub const RB_GC_ZJIT_FASTPATH_MMTK: rb_gc_zjit_fastpath_kind = 2;
 pub type rb_gc_zjit_fastpath_kind = u32;
@@ -2190,11 +2175,6 @@ pub struct rb_gc_zjit_mmtk_new_obj_fastpath {
     pub flags: VALUE,
     pub klass: VALUE,
 }
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct succ_index_table {
-    pub _address: u8,
-}
 unsafe extern "C" {
     pub fn ruby_xfree(ptr: *mut ::std::os::raw::c_void);
     pub fn rb_class_attached_object(klass: VALUE) -> VALUE;
@@ -2208,6 +2188,7 @@ unsafe extern "C" {
     pub fn rb_gc_location(obj: VALUE) -> VALUE;
     pub fn rb_gc_enable() -> VALUE;
     pub fn rb_gc_disable() -> VALUE;
+    pub fn rb_gc_count() -> usize;
     pub fn rb_gc_register_mark_object(object: VALUE);
     pub fn rb_gc_writebarrier(old: VALUE, young: VALUE);
     pub fn rb_class_get_superclass(klass: VALUE) -> VALUE;
@@ -2308,6 +2289,23 @@ unsafe extern "C" {
     pub fn rb_ivar_defined(obj: VALUE, name: ID) -> VALUE;
     pub fn rb_attr_get(obj: VALUE, name: ID) -> VALUE;
     pub fn rb_const_get(space: VALUE, name: ID) -> VALUE;
+    pub fn rbimpl_enc_str_coderange_scan(str_: VALUE) -> ::std::os::raw::c_int;
+    pub static mut rb_cIOBuffer: VALUE;
+    pub fn rb_str_byte_substr(str_: VALUE, beg: VALUE, len: VALUE) -> VALUE;
+    pub fn rb_str_substr_two_fixnums(
+        str_: VALUE,
+        beg: VALUE,
+        len: VALUE,
+        empty: ::std::os::raw::c_int,
+    ) -> VALUE;
+    pub fn rb_str_concat_literals(num: usize, strary: *const VALUE) -> VALUE;
+    pub fn rb_ec_str_resurrect(
+        ec: *mut rb_execution_context_struct,
+        str_: VALUE,
+        chilled: bool,
+    ) -> VALUE;
+    pub fn rb_vm_top_self() -> VALUE;
+    pub static mut rb_vm_insn_count: u64;
     pub fn rb_class_allocate_instance(klass: VALUE) -> VALUE;
     pub fn rb_obj_equal(obj1: VALUE, obj2: VALUE) -> VALUE;
     pub fn rb_reg_new_from_values(
@@ -2321,8 +2319,13 @@ unsafe extern "C" {
         buff_size: usize,
         obj: VALUE,
     ) -> *const ::std::os::raw::c_char;
+    pub fn rb_gc_handle_weak_references_alive_p(
+        objspace: *mut ::std::os::raw::c_void,
+        obj: VALUE,
+    ) -> bool;
     pub fn rb_gc_writebarrier_remember(obj: VALUE);
     pub fn rb_ec_stack_check(ec: *mut rb_execution_context_struct) -> ::std::os::raw::c_int;
+    pub fn rb_id_table_free_items(tbl: *mut rb_id_table);
     pub fn rb_id_table_lookup(
         tbl: *mut rb_id_table,
         id: ID,
@@ -2342,8 +2345,6 @@ unsafe extern "C" {
         id: ID,
         klass: VALUE,
     ) -> shape_id_t;
-    pub fn rb_vm_top_self() -> VALUE;
-    pub static mut rb_vm_insn_count: u64;
     pub fn rb_method_entry_at(obj: VALUE, id: ID) -> *const rb_method_entry_t;
     pub fn rb_callable_method_entry(klass: VALUE, id: ID) -> *const rb_callable_method_entry_t;
     pub fn rb_callable_method_entry_or_negative(
@@ -2354,6 +2355,7 @@ unsafe extern "C" {
     pub static mut rb_cRubyVM: VALUE;
     pub static mut rb_mRubyVMFrozenCore: VALUE;
     pub static mut rb_block_param_proxy: VALUE;
+    pub static mut rb_builtin_unset: VALUE;
     pub fn rb_vm_ep_local_ep(ep: *const VALUE) -> *const VALUE;
     pub fn rb_iseq_path(iseq: *const rb_iseq_t) -> VALUE;
     pub fn rb_vm_env_write(ep: *const VALUE, index: ::std::os::raw::c_int, v: VALUE);
@@ -2366,19 +2368,6 @@ unsafe extern "C" {
     pub fn rb_gvar_get(arg1: ID) -> VALUE;
     pub fn rb_gvar_set(arg1: ID, arg2: VALUE) -> VALUE;
     pub fn rb_vm_barrier();
-    pub fn rb_str_byte_substr(str_: VALUE, beg: VALUE, len: VALUE) -> VALUE;
-    pub fn rb_str_substr_two_fixnums(
-        str_: VALUE,
-        beg: VALUE,
-        len: VALUE,
-        empty: ::std::os::raw::c_int,
-    ) -> VALUE;
-    pub fn rb_str_concat_literals(num: usize, strary: *const VALUE) -> VALUE;
-    pub fn rb_ec_str_resurrect(
-        ec: *mut rb_execution_context_struct,
-        str_: VALUE,
-        chilled: bool,
-    ) -> VALUE;
     pub fn rb_to_hash_type(obj: VALUE) -> VALUE;
     pub fn rb_hash_stlike_foreach(
         hash: VALUE,
@@ -2401,10 +2390,11 @@ unsafe extern "C" {
     pub fn rb_flo_to_i(num: VALUE) -> VALUE;
     pub fn rb_fix_aref(fix: VALUE, idx: VALUE) -> VALUE;
     pub fn rb_vm_insn_addr2opcode(addr: *const ::std::os::raw::c_void) -> ::std::os::raw::c_int;
-    pub fn rb_iseq_line_no(iseq: *const rb_iseq_t, pos: usize) -> ::std::os::raw::c_uint;
+    pub fn rb_iseq_line_no(iseq: *const rb_iseq_t, pos: usize) -> ::std::os::raw::c_int;
     pub fn rb_iseqw_to_iseq(iseqw: VALUE) -> *const rb_iseq_t;
     pub fn rb_iseq_label(iseq: *const rb_iseq_t) -> VALUE;
     pub fn rb_iseq_defined_string(type_: defined_type) -> VALUE;
+    pub fn rb_iseq_outer_variables(iseq: *const rb_iseq_t) -> rb_id_table;
     pub fn rb_zjit_profile_enable(iseq: *const rb_iseq_t);
     pub fn rb_zjit_hash_new_size(flags_out: *mut VALUE, size: usize) -> usize;
     pub fn rb_zjit_new_obj_shape(flags: VALUE, alloc_size: usize) -> VALUE;
@@ -2474,11 +2464,23 @@ unsafe extern "C" {
     );
     pub fn rb_zjit_print_exception();
     pub fn rb_zjit_singleton_class_p(klass: VALUE) -> bool;
+    pub fn rb_zjit_iclass_for_refinement_p(iclass: VALUE) -> bool;
     pub fn rb_zjit_defined_ivar(obj: VALUE, id: ID, pushval: VALUE) -> VALUE;
     pub fn rb_zjit_method_tracing_currently_enabled() -> bool;
     pub fn rb_zjit_iseq_tracing_currently_enabled() -> bool;
     pub fn rb_zjit_insn_leaf(insn: ::std::os::raw::c_int, opes: *const VALUE) -> bool;
+    pub fn rb_zjit_iseq_params(iseq: *const rb_iseq_t) -> rb_iseq_parameters;
     pub fn rb_zjit_local_id(iseq: *const rb_iseq_t, idx: ::std::os::raw::c_uint) -> ID;
+    pub fn rb_zjit_iseq_ensure_covers_p(
+        iseq: *const rb_iseq_t,
+        epc: ::std::os::raw::c_uint,
+    ) -> bool;
+    pub fn rb_zjit_iseq_return_traced_p(iseq: *const rb_iseq_t) -> bool;
+    pub fn rb_zjit_iseq_break_lands_p(
+        iseq: *const rb_iseq_t,
+        block_iseq: *const rb_iseq_t,
+        epc: ::std::os::raw::c_uint,
+    ) -> bool;
     pub fn rb_zjit_cme_is_cfunc(
         me: *const rb_callable_method_entry_t,
         func: *const ::std::os::raw::c_void,
@@ -2495,13 +2497,27 @@ unsafe extern "C" {
     pub fn rb_zjit_struct_embedded_p(num_members: rb_len_t) -> bool;
     pub fn rb_struct_s_keyword_init(klass: VALUE) -> VALUE;
     pub fn rb_zjit_class_has_default_allocator(klass: VALUE) -> bool;
+    pub fn rb_zjit_callable_method_entry_is_undefined(
+        cme: *const rb_callable_method_entry_t,
+    ) -> bool;
     pub fn rb_vm_get_untagged_block_handler(reg_cfp: *mut rb_control_frame_t) -> VALUE;
-    pub fn rb_vm_once_done_value(is: ISE, result: *mut VALUE) -> bool;
+    pub fn rb_vm_once_done_value(once_storage: VALUE, result: *mut VALUE) -> bool;
     pub fn rb_zjit_array_aref_with_adjusted_index(
         ary: VALUE,
         index: rb_len_t,
         out: *mut VALUE,
     ) -> bool;
+    pub fn rb_zjit_frame_cref(cfp: *const rb_control_frame_t) -> *const rb_cref_t;
+    pub fn rb_zjit_cme_cref(cme: *const rb_callable_method_entry_t) -> *const rb_cref_t;
+    pub fn rb_zjit_iseq_cref_rebound_p(iseq: *const rb_iseq_t) -> bool;
+    pub fn rb_zjit_cref_may_search_class_p(cref: *const rb_cref_t, klass: VALUE) -> bool;
+    pub fn rb_zjit_weak_references_new() -> VALUE;
+    pub fn rb_nil_to_s(obj: VALUE) -> VALUE;
+    pub fn rb_true_to_s(obj: VALUE) -> VALUE;
+    pub fn rb_false_to_s(obj: VALUE) -> VALUE;
+    pub fn rb_int_to_s(argc: ::std::os::raw::c_int, argv: *mut VALUE, x: VALUE) -> VALUE;
+    pub fn rb_fix_to_s(x: VALUE) -> VALUE;
+    pub fn rb_mod_to_s(klass: VALUE) -> VALUE;
     pub fn rb_iseq_encoded_size(iseq: *const rb_iseq_t) -> ::std::os::raw::c_uint;
     pub fn rb_iseq_pc_at_idx(iseq: *const rb_iseq_t, insn_idx: u32) -> *mut VALUE;
     pub fn rb_iseq_opcode_at_pc(iseq: *const rb_iseq_t, pc: *const VALUE) -> ::std::os::raw::c_int;
@@ -2567,9 +2583,11 @@ unsafe extern "C" {
     pub fn rb_get_iseq_flags_ambiguous_param0(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_accepts_no_kwarg(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_forwardable(iseq: *const rb_iseq_t) -> bool;
-    pub fn rb_get_iseq_body_param_keyword(
-        iseq: *const rb_iseq_t,
-    ) -> *const rb_iseq_param_keyword_struct;
+    pub fn rb_get_iseq_body_param_kw_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
+    pub fn rb_get_iseq_body_param_kw_required_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
+    pub fn rb_get_iseq_body_param_kw_bits_start(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
+    pub fn rb_get_iseq_body_param_kw_default_values(iseq: *const rb_iseq_t) -> *const VALUE;
+    pub fn rb_get_iseq_body_param_keyword_table(iseq: *const rb_iseq_t) -> *const ID;
     pub fn rb_get_iseq_body_param_size(iseq: *const rb_iseq_t) -> ::std::os::raw::c_uint;
     pub fn rb_get_iseq_body_param_lead_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
     pub fn rb_get_iseq_body_param_opt_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
@@ -2598,6 +2616,8 @@ unsafe extern "C" {
     pub fn rb_jit_shape_complex_p(shape_id: shape_id_t) -> bool;
     pub fn rb_jit_multi_ractor_p() -> bool;
     pub fn rb_jit_constcache_shareable(ice: *const iseq_inline_constant_cache_entry) -> bool;
+    pub fn rb_jit_const_path_aref(const_path: rb_const_path_t, index: usize) -> ID;
+    pub fn rb_jit_const_path_absolute_p(const_path: rb_const_path_t) -> bool;
     pub fn rb_jit_vm_lock_then_barrier(
         recursive_lock_level: *mut ::std::os::raw::c_uint,
         file: *const ::std::os::raw::c_char,
@@ -2608,6 +2628,12 @@ unsafe extern "C" {
         file: *const ::std::os::raw::c_char,
         line: ::std::os::raw::c_int,
     );
+    pub fn rb_jit_vm_lock(
+        recursive_lock_level: *mut ::std::os::raw::c_uint,
+        file: *const ::std::os::raw::c_char,
+        line: ::std::os::raw::c_int,
+    );
+    pub fn rb_jit_class_set_singleton_class_tracked(klass: VALUE, tracked: bool);
     pub fn rb_iseq_get_jit_payload(iseq: *const rb_iseq_t) -> *mut ::std::os::raw::c_void;
     pub fn rb_iseq_set_jit_payload(iseq: *const rb_iseq_t, payload: *mut ::std::os::raw::c_void);
     pub fn rb_iseq_clear_jit_payload(iseq: *const rb_iseq_t);
@@ -2621,7 +2647,12 @@ unsafe extern "C" {
     );
     pub fn rb_jit_fix_div_fix(recv: VALUE, obj: VALUE) -> VALUE;
     pub fn rb_yarv_str_eql_internal(str1: VALUE, str2: VALUE) -> VALUE;
-    pub fn rb_jit_str_simple_append(str1: VALUE, str2: VALUE) -> VALUE;
     pub fn rb_jit_str_concat_codepoint(str_: VALUE, codepoint: VALUE);
+    pub fn rb_jit_io_buffer_readable_ptr(
+        self_: VALUE,
+        offset: usize,
+        length: usize,
+    ) -> *const ::std::os::raw::c_void;
     pub fn rb_jit_shape_capacity(shape_id: shape_id_t) -> attr_index_t;
+    pub fn rb_jit_frozen_obj_ivar_layout_stable_p(obj: VALUE) -> bool;
 }

@@ -42,6 +42,9 @@
 # include <intrin.h>
 # if defined(_M_AMD64)
 # pragma intrinsic(_umul128)
+# if !defined(__clang__) /* clang-cl defines it as an inline function */
+# pragma intrinsic(_addcarry_u64)
+# endif
 # endif
 # if defined(_M_ARM64)
 # pragma intrinsic(__umulh)
@@ -504,36 +507,6 @@ rb_gc_guarded_ptr(volatile VALUE *ptr)
 # pragma optimize("", on)
 #endif
 
-/**
- * @deprecated  This   function   was   an   implementation   detail   of   old
- *              #RB_ALLOCV_N().  We no longer  use it.  @shyouhei suspects that
- *              there are  no actual usage now.   However it was not  marked as
- *              private before.  We cannot delete it any longer.
- * @param[in]   a    Arbitrary value.
- * @param[in]   b    Arbitrary value.
- * @param[in]   max  Possible maximum value.
- * @param[out]  c    A pointer to return the computation result.
- * @retval      1    `c` is insane.
- * @retval      0    `c` is sane.
- * @post        `c` holds `a` * `b`, but could be overflowed.
- */
-static inline int
-rb_mul_size_overflow(size_t a, size_t b, size_t max, size_t *c)
-{
-#ifdef DSIZE_T
-    RB_GNUC_EXTENSION DSIZE_T da, db, c2;
-    da = a;
-    db = b;
-    c2 = da * db;
-    if (c2 > max) return 1;
-    *c = RBIMPL_CAST((size_t)c2);
-#else
-    if (b != 0 && a > max / b) return 1;
-    *c = a * b;
-#endif
-    return 0;
-}
-
 #if defined(__DOXYGEN__)
 RBIMPL_ATTR_CONSTEXPR(CXX14)
 #elif RBIMPL_COMPILER_SINCE(GCC, 7, 0, 0)
@@ -663,6 +636,12 @@ rbimpl_size_add_overflow(size_t x, size_t y)
     RB_GNUC_EXTENSION DSIZE_T dz = dx + dy;
     ret.overflowed = dz > SIZE_MAX;
     ret.result = (size_t)dz;
+
+#elif defined(_MSC_VER) && defined(_M_AMD64)
+    unsigned __int64 dz = 0;
+    unsigned char carry = _addcarry_u64(0, x, y, &dz);
+    ret.overflowed = RBIMPL_CAST((bool)carry);
+    ret.result = RBIMPL_CAST((size_t)dz);
 
 #else
     ret.result = x + y;

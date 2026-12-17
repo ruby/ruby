@@ -15,6 +15,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /**
  * A scope of locals surrounding the code that is being parsed.
  */
@@ -146,8 +150,9 @@ PRISM_EXPORTED_FUNCTION const pm_string_t * pm_options_filepath(const pm_options
  *
  * @param options The options struct to set the filepath on.
  * @param filepath The filepath to set.
+ * @param length The length of the filepath in bytes.
  */
-PRISM_EXPORTED_FUNCTION void pm_options_filepath_set(pm_options_t *options, const char *filepath) PRISM_NONNULL(1);
+PRISM_EXPORTED_FUNCTION void pm_options_filepath_set(pm_options_t *options, const char *filepath, size_t length) PRISM_NONNULL(1);
 
 /**
  * Set the line option on the given options struct.
@@ -162,8 +167,9 @@ PRISM_EXPORTED_FUNCTION void pm_options_line_set(pm_options_t *options, int32_t 
  *
  * @param options The options struct to set the encoding on.
  * @param encoding The encoding to set.
+ * @param length The length of the encoding name in bytes.
  */
-PRISM_EXPORTED_FUNCTION void pm_options_encoding_set(pm_options_t *options, const char *encoding) PRISM_NONNULL(1);
+PRISM_EXPORTED_FUNCTION void pm_options_encoding_set(pm_options_t *options, const char *encoding, size_t length) PRISM_NONNULL(1);
 
 /**
  * Set the encoding_locked option on the given options struct.
@@ -200,6 +206,16 @@ PRISM_EXPORTED_FUNCTION void pm_options_command_line_set(pm_options_t *options, 
  * @returns Whether or not the version was parsed successfully.
  */
 PRISM_EXPORTED_FUNCTION bool pm_options_version_set(pm_options_t *options, const char *version, size_t length) PRISM_NONNULL(1);
+
+/**
+ * Check whether prism supports the given version of Ruby, written the way that
+ * pm_options_version_set reads it, such as "3.4", "4.0.1", or "latest".
+ *
+ * @param version The version to check.
+ * @param length The length of the version string.
+ * @returns Whether or not prism supports the version.
+ */
+PRISM_EXPORTED_FUNCTION bool pm_options_version_supported_p(const char *version, size_t length) PRISM_NONNULL(1);
 
 /**
  * Set the version option on the given options struct to the lowest version of
@@ -285,11 +301,32 @@ PRISM_EXPORTED_FUNCTION uint8_t pm_options_raise_error(const pm_options_t *optio
 PRISM_EXPORTED_FUNCTION void pm_options_raise_error_set(pm_options_t *options, uint8_t raise_error) PRISM_NONNULL(1);
 
 /**
+ * Set the stack_budget option on the given options struct. This is the number
+ * of bytes of C stack that the parser may use, measured from where pm_parse is
+ * called. Deeply nested input that would go past it produces a
+ * PM_ERR_STACK_EXHAUSTED error instead of overflowing the stack. That error
+ * has PM_ERROR_LEVEL_STACK rather than PM_ERROR_LEVEL_SYNTAX, since the same
+ * source may parse with a larger budget, and it is reported once per parse.
+ * Callers should pass less than the stack they actually have left, since the
+ * parser checks the budget between frames rather than inside every one, and
+ * anything that walks the tree afterward recurses on the same stack. A budget
+ * of 0 leaves no room for any expression. A budget of SIZE_MAX (the default)
+ * disables the check, leaving PRISM_DEPTH_MAXIMUM as the only bound, which
+ * assumes a stack of roughly 8MB.
+ *
+ * @param options The options struct to set the stack_budget value on.
+ * @param stack_budget The stack_budget value to set, in bytes, or SIZE_MAX for
+ *     no budget.
+ */
+PRISM_EXPORTED_FUNCTION void pm_options_stack_budget_set(pm_options_t *options, size_t stack_budget) PRISM_NONNULL(1);
+
+/**
  * Allocate and zero out the scopes array on the given options struct.
  *
  * @param options The options struct to initialize the scopes array on.
  * @param scopes_count The number of scopes to allocate.
- * @returns Whether or not the scopes array was initialized successfully.
+ * @returns Whether the scopes array was initialized successfully. Returns
+ *     false if its size overflows or allocation fails.
  */
 PRISM_EXPORTED_FUNCTION bool pm_options_scopes_init(pm_options_t *options, size_t scopes_count) PRISM_NONNULL(1);
 
@@ -335,7 +372,8 @@ PRISM_EXPORTED_FUNCTION const pm_string_t * pm_options_scope_local(const pm_opti
 
 /**
  * Return a mutable pointer to the local at the given index within the given
- * scope.
+ * scope, for setting the local's name with pm_string_init. The parser copies
+ * the name when it is created, so its bytes must remain valid until then.
  *
  * @param scope The scope struct to get the local from.
  * @param index The index of the local to get.
@@ -350,5 +388,9 @@ PRISM_EXPORTED_FUNCTION pm_string_t * pm_options_scope_local_mut(pm_options_scop
  * @param forwarding The forwarding value to set.
  */
 PRISM_EXPORTED_FUNCTION void pm_options_scope_forwarding_set(pm_options_scope_t *scope, uint8_t forwarding) PRISM_NONNULL(1);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

@@ -440,7 +440,7 @@ module Bundler
       For more information on patch level options (--major, --minor, --patch,
       --strict) see documentation on the same options on the update command.
     D
-    method_option "group", type: :string, banner: "List gems from a specific group"
+    method_option "group", type: :array, banner: "List gems from the given groups"
     method_option "groups", type: :boolean, banner: "List gems organized by groups"
     method_option "local", type: :boolean, banner: "Do not attempt to fetch gems remotely and use the gem cache instead"
     method_option "pre", type: :boolean, banner: "Check for newer pre-release gems"
@@ -653,6 +653,8 @@ module Bundler
     method_option "add-platform", type: :array, default: [], repeatable: true, banner: "Add a new platform to the lockfile"
     method_option "remove-platform", type: :array, default: [], repeatable: true, banner: "Remove a platform from the lockfile"
     method_option "normalize-platforms", type: :boolean, default: false, banner: "Normalize lockfile platforms"
+    method_option "add-ruby-abi", type: :array, default: [], repeatable: true, banner: "Lock the content-addressed gems for a Ruby ABI (X.Y)"
+    method_option "remove-ruby-abi", type: :array, default: [], repeatable: true, banner: "Drop the content-addressed gems for a Ruby ABI (X.Y) from the lockfile"
     method_option "patch", type: :boolean, banner: "If updating, prefer updating only to next patch version"
     method_option "minor", type: :boolean, banner: "If updating, prefer updating only to next minor version"
     method_option "major", type: :boolean, banner: "If updating, prefer updating to latest major version (default)"

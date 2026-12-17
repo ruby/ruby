@@ -20,7 +20,7 @@ jobs:
           token: ${{ (github.repository == 'ruby/ruby' && !startsWith(github.event_name, 'pull')) && secrets.MATZBOT_AUTO_UPDATE_TOKEN || secrets.GITHUB_TOKEN }}
           persist-credentials: false
 
-      - uses: ruby/setup-ruby@e81a8fa391b11a595c1b7ed84177cc0fe02faf83 # v1.328.0
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           ruby-version: head
 
@@ -59,6 +59,10 @@ jobs:
           GITHUB_OLD_SHA: ${{ github.event.pull_request.base.sha }}
         if: ${{ startsWith(github.event_name, 'pull') }}
 
+      - name: Check if C and Assember sources are UTF-8
+        run: |
+          find . \( -name '*.[chyS]' -o -name '*.asm' \) -exec iconv -f utf-8 -t utf-8 {} + >/dev/null
+
       - name: Check for bash specific substitution in configure.ac
         run: |
           git grep -n '\${[A-Za-z_0-9]*/' -- configure.ac | sed "s/^/::error::/"
@@ -80,10 +84,15 @@ jobs:
       - name: Check for __has_builtin functions
         run: |
           missing=()
-          for check in $(git grep -h --no-line-number -o '__has_builtin(__[_a-zA-Z0-9]*)' | sort -u); do
+          for check in $(git grep -h --no-line-number -o '__has_builtin(__[_a-zA-Z0-9]*)' :^prism/ | sort -u); do
               func="${check#__has_builtin(}"
               func="${func%)}"
               git -P grep -w "RBIMPL_HAS_BUILTIN_$func" > /dev/null || missing+=("-e" "$check")
+          done
+          for check in $(git grep -h --no-line-number -o '__has_builtin(__[_a-zA-Z0-9]*)' prism/ | sort -u); do
+              func="${check#__has_builtin(__}"
+              func="${func%)}"
+              git -P grep -w "PRISM_HAS_${func^^}" > /dev/null || missing+=("-e" "$check")
           done
           [ ${#missing[@]} = 0 ] || {
               echo "::error::Missing __has_builtin fallbacks:"

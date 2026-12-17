@@ -111,6 +111,7 @@
 #include "internal/hash.h"
 #include "internal/sanitizers.h"
 #include "internal/set_table.h"
+#include "internal/static_assert.h"
 #include "internal/st.h"
 #include "ruby_assert.h"
 #endif
@@ -199,16 +200,25 @@ entry_equal(const struct st_hash_type *type,
             ((entry_key == key) || (*type->compare)(key, entry_key) == 0);
 }
 
-/* As entry_equal, but also checks whether the table was rebuilt
-   during the comparison (i.e. #eql? mutated it). */
+/* As entry_equal, but also checks whether the table was rebuilt, or
+   an entry was added or deleted, during the comparison (i.e. #eql?
+   mutated it).  rebuilds_num alone is not enough because the whole
+   table can be replaced, e.g. by Hash#rehash.  entries_bound catches
+   a deletion of this entry hidden by an addition. */
 static inline void
 ptr_equal_check(const st_table *tab, const st_table_entry *entry,
                 st_hash_t hash_val, st_data_t key,
                 int *res, int *rebuilt_p)
 {
     unsigned int old_rebuilds_num = tab->rebuilds_num;
+    st_index_t old_entries_bound = tab->entries_bound;
+    st_index_t old_num_entries = tab->num_entries;
+    const st_table_entry *old_entries = tab->entries;
     *res = entry_equal(tab->type, entry->hash, entry->key, hash_val, key);
-    *rebuilt_p = old_rebuilds_num != tab->rebuilds_num;
+    *rebuilt_p = old_rebuilds_num != tab->rebuilds_num ||
+        old_entries_bound != tab->entries_bound ||
+        old_num_entries != tab->num_entries ||
+        old_entries != tab->entries;
 }
 
 #define DO_PTR_EQUAL_CHECK(tab, ptr, hash_val, key, res, rebuilt_p) \
@@ -231,7 +241,7 @@ struct st_features {
 
 /* Features of all possible size tables.  */
 #if SIZEOF_ST_INDEX_T == 8
-#define MAX_POWER2 62
+#define MAX_POWER2 58
 static const struct st_features features[] = {
     {0, 1, 0, 0x0},
     {1, 2, 0, 0x1},
@@ -291,15 +301,12 @@ static const struct st_features features[] = {
     {55, 56, 3, 0x100000000000000},
     {56, 57, 3, 0x200000000000000},
     {57, 58, 3, 0x400000000000000},
-    {58, 59, 3, 0x800000000000000},
-    {59, 60, 3, 0x1000000000000000},
-    {60, 61, 3, 0x2000000000000000},
-    {61, 62, 3, 0x4000000000000000},
-    {62, 63, 3, 0x8000000000000000},
+#define MAX_BINS_WORDS 0x800000000000000
+    {58, 59, 3, MAX_BINS_WORDS},
 };
 
 #else
-#define MAX_POWER2 30
+#define MAX_POWER2 27
 
 static const struct st_features features[] = {
     {0, 1, 0, 0x1},
@@ -329,12 +336,19 @@ static const struct st_features features[] = {
     {24, 25, 2, 0x2000000},
     {25, 26, 2, 0x4000000},
     {26, 27, 2, 0x8000000},
-    {27, 28, 2, 0x10000000},
-    {28, 29, 2, 0x20000000},
-    {29, 30, 2, 0x40000000},
-    {30, 31, 2, 0x80000000},
+#define MAX_BINS_WORDS 0x10000000
+    {27, 28, 2, MAX_BINS_WORDS},
 };
 
+#endif
+
+#ifdef STATIC_ASSERT
+// Ensure MAX_POWER2 result in entries and bins memsize < SIZE_MAX.
+#define MAX_ADDRESSABLE_ENTRIES (SIZE_MAX / sizeof(st_table_entry))
+#define MAX_ENTRIES (((st_index_t) 1)<<MAX_POWER2)
+STATIC_ASSERT(max_power_entries_overflow, MAX_ENTRIES < MAX_ADDRESSABLE_ENTRIES);
+#define MAX_BINS_SIZE (SIZE_MAX - (MAX_ENTRIES * sizeof(st_table_entry)))
+STATIC_ASSERT(max_power_bins_overflow, (MAX_BINS_SIZE / sizeof(st_index_t)) > MAX_BINS_WORDS);
 #endif
 
 /* The reserved hash value and its substitution.  */
@@ -610,7 +624,6 @@ st_init_existing_table_with_size(st_table *tab, const struct st_hash_type *type,
     tab->entries = (st_table_entry *)malloc(memsize);
 #ifndef RUBY
     if (tab->entries == NULL) {
-        st_free_table(tab);
         return NULL;
     }
 #endif
@@ -631,21 +644,20 @@ st_init_existing_numtable_with_size(st_table *tab, st_index_t size)
 st_table *
 st_init_table_with_size(const struct st_hash_type *type, st_index_t size)
 {
-    st_table *tab = malloc(sizeof(st_table));
-#ifndef RUBY
-    if (tab == NULL)
-        return NULL;
-#endif
+    st_table tmp, *tab;
 
-#ifdef RUBY
-    st_init_existing_table_with_size(tab, type, size);
-#else
-    if (st_init_existing_table_with_size(tab, type, size) == NULL) {
-        free_fixed_ptr(tab);
+    if (st_init_existing_table_with_size(&tmp, type, size) == NULL)
+        return NULL;
+
+    tab = malloc(sizeof(st_table));
+#ifndef RUBY
+    if (tab == NULL) {
+        free(tmp.entries);
         return NULL;
     }
 #endif
 
+    *tab = tmp;
     return tab;
 }
 
@@ -832,14 +844,14 @@ rebuild_table(st_table *tab)
         rebuild_table_with(tab, tab);
     }
     else {
-        st_table *new_tab;
+        st_table new_tab;
         /* This allocation could trigger GC and compaction. If tab is the
          * gen_fields_tbl, then tab could have changed in size due to objects being
          * freed and/or moved. Do not store attributes of tab before this line. */
-        new_tab = st_init_table_with_size(tab->type,
-                                          2 * tab->num_entries - 1);
-        rebuild_table_with(new_tab, tab);
-        rebuild_move_table(new_tab, tab);
+        st_init_existing_table_with_size(&new_tab, tab->type,
+                                         2 * tab->num_entries - 1);
+        rebuild_table_with(&new_tab, tab);
+        rebuild_move_table(&new_tab, tab);
     }
     rebuild_cleanup(tab);
 }
@@ -889,7 +901,6 @@ rebuild_move_table(st_table *const new_tab, st_table *const tab)
     tab->bin_power = new_tab->bin_power;
     tab->size_ind = new_tab->size_ind;
     tab->entries = new_tab->entries;
-    free_fixed_ptr(new_tab);
 }
 
 static void
@@ -1364,49 +1375,50 @@ st_insert2(st_table *tab, st_data_t key, st_data_t value,
     return 1;
 }
 
-static st_table *
-st_replace_no_check(st_table *new_tab, st_table *old_tab)
-{
-    *new_tab = *old_tab;
-    size_t memsize = get_allocated_entries(old_tab) * sizeof(st_table_entry);
-    memsize += bins_size(old_tab);
-    new_tab->entries = (st_table_entry *) malloc(memsize);
-#ifndef RUBY
-    if (new_tab->entries == NULL) {
-        return NULL;
-    }
-#endif
-    MEMCPY(new_tab->entries, old_tab->entries, char, memsize);
-
-    return new_tab;
-}
-
-
 /* Create a copy of old_tab into new_tab. */
 st_table *
 st_replace(st_table *new_tab, st_table *old_tab)
 {
-    RUBY_ASSERT(new_tab->entries == NULL);
-    return st_replace_no_check(new_tab, old_tab);
+    size_t memsize = get_allocated_entries(old_tab) * sizeof(st_table_entry);
+    memsize += bins_size(old_tab);
+    memset(new_tab, 0, sizeof(*new_tab));
+    st_table_entry *entries = (st_table_entry *) malloc(memsize);
+#ifndef RUBY
+    if (entries == NULL) {
+        return NULL;
+    }
+#endif
+    *new_tab = *old_tab;
+    new_tab->entries = entries;
+    MEMCPY(new_tab->entries, old_tab->entries, char, memsize);
+
+    return new_tab;
 }
 
 /* Create and return a copy of table OLD_TAB.  */
 st_table *
 st_copy(st_table *old_tab)
 {
-    st_table *new_tab;
+    st_table tmp = *old_tab, *new_tab;
+    size_t memsize = get_allocated_entries(old_tab) * sizeof(st_table_entry);
+    memsize += bins_size(old_tab);
 
-    new_tab = (st_table *) malloc(sizeof(st_table));
+    tmp.entries = (st_table_entry *) malloc(memsize);
 #ifndef RUBY
-    if (new_tab == NULL)
+    if (tmp.entries == NULL)
         return NULL;
 #endif
 
-    if (st_replace_no_check(new_tab, old_tab) == NULL) {
-        st_free_table(new_tab);
+    new_tab = (st_table *) malloc(sizeof(st_table));
+#ifndef RUBY
+    if (new_tab == NULL) {
+        sized_free(tmp.entries, memsize);
         return NULL;
     }
+#endif
 
+    MEMCPY(tmp.entries, old_tab->entries, char, memsize);
+    *new_tab = tmp;
     return new_tab;
 }
 
@@ -1499,6 +1511,7 @@ st_shift(st_table *tab, st_data_t *key, st_data_t *value)
     st_table_entry *entries, *curr_entry_ptr;
     st_index_t bin_ind;
 
+  restart:
     entries = tab->entries;
     bound = tab->entries_bound;
     for (i = tab->entries_start; i < bound; i++) {
@@ -1516,6 +1529,10 @@ st_shift(st_table *tab, st_data_t *key, st_data_t *value)
                     entries = tab->entries;
                     goto retry;
                 }
+                if (EXPECT(bin == UNDEFINED_ENTRY_IND, 0)) {
+                    /* #eql? called during the lookup deleted the entry */
+                    goto restart;
+                }
                 curr_entry_ptr = &entries[bin];
             }
             else {
@@ -1523,6 +1540,10 @@ st_shift(st_table *tab, st_data_t *key, st_data_t *value)
                 if (EXPECT(bin_ind == REBUILT_TABLE_BIN_IND, 0)) {
                     entries = tab->entries;
                     goto retry;
+                }
+                if (EXPECT(bin_ind == UNDEFINED_BIN_IND, 0)) {
+                    /* #eql? called during the lookup deleted the entry */
+                    goto restart;
                 }
                 curr_entry_ptr = &entries[get_bin(st_bins_ptr(tab), get_size_ind(tab), bin_ind)
                                           - ENTRY_BASE];
@@ -1666,7 +1687,7 @@ st_general_foreach(st_table *tab, st_foreach_check_callback_func *func, st_updat
             curr_entry_ptr->record = value;
         }
 
-        if (rebuilds_num != tab->rebuilds_num) {
+        if (rebuilds_num != tab->rebuilds_num || entries != tab->entries) {
         retry:
             entries = tab->entries;
             packed_p = !st_has_bins(tab);
@@ -1754,7 +1775,7 @@ st_foreach_with_hash(st_table *tab, st_foreach_with_hash_callback_func *func, st
         hash = curr_entry_ptr->hash;
         retval = (*func)(key, curr_entry_ptr->record, hash, arg);
 
-        if (rebuilds_num != tab->rebuilds_num) {
+        if (rebuilds_num != tab->rebuilds_num || entries != tab->entries) {
         retry:
             entries = tab->entries;
             packed_p = !st_has_bins(tab);
@@ -2272,23 +2293,22 @@ st_numhash(st_data_t n)
 static void
 st_expand_table(st_table *tab, st_index_t siz)
 {
-    st_table *tmp;
+    st_table tmp;
     st_index_t n;
 
     if (siz <= get_allocated_entries(tab))
         return; /* enough room already */
 
-    tmp = st_init_table_with_size(tab->type, siz);
+    st_init_existing_table_with_size(&tmp, tab->type, siz);
     n = get_allocated_entries(tab);
-    MEMCPY(tmp->entries, tab->entries, st_table_entry, n);
+    MEMCPY(tmp.entries, tab->entries, st_table_entry, n);
     st_free_entries(tab);
 
-    tab->entry_power = tmp->entry_power;
-    tab->bin_power = tmp->bin_power;
-    tab->size_ind = tmp->size_ind;
-    tab->entries = tmp->entries;
+    tab->entry_power = tmp.entry_power;
+    tab->bin_power = tmp.bin_power;
+    tab->size_ind = tmp.size_ind;
+    tab->entries = tmp.entries;
     tab->rebuilds_num++;
-    free_fixed_ptr(tmp);
 }
 
 /* Rehash using linear search.  Return TRUE if we found that the table
@@ -2475,9 +2495,10 @@ rb_st_compact_table(st_table *tab)
     st_index_t num = tab->num_entries;
     if (REBUILD_THRESHOLD * num <= get_allocated_entries(tab)) {
         /* Compaction: */
-        st_table *new_tab = st_init_table_with_size(tab->type, 2 * num);
-        rebuild_table_with(new_tab, tab);
-        rebuild_move_table(new_tab, tab);
+        st_table new_tab;
+        st_init_existing_table_with_size(&new_tab, tab->type, 2 * num);
+        rebuild_table_with(&new_tab, tab);
+        rebuild_move_table(&new_tab, tab);
         rebuild_cleanup(tab);
     }
 }
@@ -2497,8 +2518,14 @@ set_ptr_equal_check(const set_table *tab, const set_table_entry *entry,
                     int *res, int *rebuilt_p)
 {
     unsigned int old_rebuilds_num = tab->rebuilds_num;
+    st_index_t old_entries_bound = tab->entries_bound;
+    st_index_t old_num_entries = tab->num_entries;
+    const set_table_entry *old_entries = tab->entries;
     *res = entry_equal(tab->type, entry->hash, entry->key, hash_val, key);
-    *rebuilt_p = old_rebuilds_num != tab->rebuilds_num;
+    *rebuilt_p = old_rebuilds_num != tab->rebuilds_num ||
+        old_entries_bound != tab->entries_bound ||
+        old_num_entries != tab->num_entries ||
+        old_entries != tab->entries;
 }
 
 #define SET_DO_PTR_EQUAL_CHECK(tab, ptr, hash_val, key, res, rebuilt_p) \
@@ -2645,9 +2672,15 @@ set_init_existing_table_with_size(set_table *tab, const struct st_hash_type *typ
 set_table *
 set_init_table_with_size(set_table *tab, const struct st_hash_type *type, st_index_t size)
 {
-    if (tab == NULL) tab = malloc(sizeof(set_table));
-
-    set_init_existing_table_with_size(tab, type, size);
+    if (tab == NULL) {
+        set_table tmp;
+        set_init_existing_table_with_size(&tmp, type, size);
+        tab = malloc(sizeof(set_table));
+        *tab = tmp;
+    }
+    else {
+        set_init_existing_table_with_size(tab, type, size);
+    }
 
     return tab;
 }
@@ -2742,14 +2775,14 @@ set_rebuild_table(set_table *tab)
         set_rebuild_table_with(tab, tab);
     }
     else {
-        set_table *new_tab;
+        set_table new_tab;
         /* This allocation could trigger GC and compaction. If tab is the
          * gen_fields_tbl, then tab could have changed in size due to objects being
          * freed and/or moved. Do not store attributes of tab before this line. */
-        new_tab = set_init_table_with_size(NULL, tab->type,
+        set_init_existing_table_with_size(&new_tab, tab->type,
                                           2 * tab->num_entries - 1);
-        set_rebuild_table_with(new_tab, tab);
-        set_rebuild_move_table(new_tab, tab);
+        set_rebuild_table_with(&new_tab, tab);
+        set_rebuild_move_table(&new_tab, tab);
     }
     set_rebuild_cleanup(tab);
 }
@@ -2800,8 +2833,6 @@ set_rebuild_move_table(set_table *const new_tab, set_table *const tab)
     tab->entry_power = new_tab->entry_power;
     tab->bin_power = new_tab->bin_power;
     tab->size_ind = new_tab->size_ind;
-
-    free_fixed_ptr(new_tab);
 }
 
 static void
@@ -3258,7 +3289,7 @@ set_general_foreach(set_table *tab, set_foreach_check_callback_func *func,
             curr_entry_ptr->key = key;
         }
 
-        if (rebuilds_num != tab->rebuilds_num) {
+        if (rebuilds_num != tab->rebuilds_num || entries != tab->entries) {
         retry:
             entries = tab->entries;
             packed_p = !set_has_bins(tab);
@@ -3386,9 +3417,10 @@ set_compact_table(set_table *tab)
     st_index_t num = tab->num_entries;
     if (REBUILD_THRESHOLD * num <= set_get_allocated_entries(tab)) {
         /* Compaction: */
-        set_table *new_tab = set_init_table_with_size(NULL, tab->type, 2 * num);
-        set_rebuild_table_with(new_tab, tab);
-        set_rebuild_move_table(new_tab, tab);
+        set_table new_tab;
+        set_init_existing_table_with_size(&new_tab, tab->type, 2 * num);
+        set_rebuild_table_with(&new_tab, tab);
+        set_rebuild_move_table(&new_tab, tab);
         set_rebuild_cleanup(tab);
     }
 }

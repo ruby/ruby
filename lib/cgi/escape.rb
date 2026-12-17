@@ -83,7 +83,7 @@ module CGI::Escape
     '"' => '&quot;',
     '<' => '&lt;',
     '>' => '&gt;',
-  }
+  }.freeze
 
   # \Escape special characters in HTML, namely <tt>'&\"<></tt>
   #   CGI.escapeHTML('Usage: foo "bar" <baz>')

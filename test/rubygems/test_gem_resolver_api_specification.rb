@@ -190,6 +190,55 @@ class TestGemResolverAPISpecification < Gem::TestCase
     assert_equal Time.utc(2026, 6, 5, 8, 30, 45), spec.created_at
   end
 
+  def test_initialize_checksum
+    set = Gem::Resolver::APISet.new
+    checksum = "AB" * 32
+    data = {
+      name: "rails",
+      number: "3.0.3",
+      suffix: "ruby",
+      dependencies: [],
+      requirements: { checksum: [checksum] },
+    }
+
+    spec = Gem::Resolver::APISpecification.new set, data
+
+    assert_equal checksum.downcase, spec.checksum
+  end
+
+  def test_initialize_checksum_base64
+    set = Gem::Resolver::APISet.new
+    base64 = Digest::SHA256.base64digest("rails-3.0.3.gem")
+
+    [base64, base64.tr("+/", "-_")].each do |checksum|
+      data = {
+        name: "rails",
+        number: "3.0.3",
+        suffix: "ruby",
+        dependencies: [],
+        requirements: { checksum: [checksum] },
+      }
+
+      assert_equal Digest::SHA256.hexdigest("rails-3.0.3.gem"), Gem::Resolver::APISpecification.new(set, data).checksum, checksum
+    end
+  end
+
+  def test_initialize_checksum_not_sha256
+    set = Gem::Resolver::APISet.new
+
+    [[], [""], ["q83vEjRWeJA="], ["#{"A" * 42}B="]].each do |checksum|
+      data = {
+        name: "rails",
+        number: "3.0.3",
+        suffix: "ruby",
+        dependencies: [],
+        requirements: { checksum: checksum },
+      }
+
+      assert_nil Gem::Resolver::APISpecification.new(set, data).checksum, checksum.inspect
+    end
+  end
+
   def with_tz(tz)
     orig_tz = ENV["TZ"]
     ENV["TZ"] = tz

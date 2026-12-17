@@ -39,30 +39,6 @@
 #  define O_CLOEXEC 0
 #endif
 
-#undef HAVE_DIRENT_NAMLEN
-#if defined HAVE_DIRENT_H && !defined _WIN32
-# include <dirent.h>
-# define NAMLEN(dirent) strlen((dirent)->d_name)
-#elif defined HAVE_DIRECT_H && !defined _WIN32
-# include <direct.h>
-# define NAMLEN(dirent) strlen((dirent)->d_name)
-#else
-# define dirent direct
-# define NAMLEN(dirent) (dirent)->d_namlen
-# define HAVE_DIRENT_NAMLEN 1
-# ifdef HAVE_SYS_NDIR_H
-#  include <sys/ndir.h>
-# endif
-# ifdef HAVE_SYS_DIR_H
-#  include <sys/dir.h>
-# endif
-# ifdef HAVE_NDIR_H
-#  include <ndir.h>
-# endif
-# ifdef _WIN32
-#  include "win32/dir.h"
-# endif
-#endif
 
 #ifndef HAVE_STDLIB_H
 char *getenv();
@@ -76,8 +52,26 @@ char *strchr(char*,char);
 #include <sys/attr.h>
 #endif
 
+#ifndef S_ISDIR
+#   define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
+#endif
+
+#ifndef S_ISLNK
+#  ifndef S_IFLNK
+#    define S_ISLNK(m) (0)
+#  else
+#    define S_ISLNK(m) (((m) & S_IFMT) == S_IFLNK)
+#  endif
+#endif
+
 #define USE_NAME_ON_FS_REAL_BASENAME 1	/* platform dependent APIs to
                                          * get real basenames */
+
+#ifdef DOSISH
+#define isdirsep(x) ((x) == '/' || (x) == '\\')
+#else
+#define isdirsep(x) ((x) == '/')
+#endif
 
 #ifdef HAVE_GETATTRLIST
 # define USE_NAME_ON_FS USE_NAME_ON_FS_REAL_BASENAME
@@ -296,6 +290,10 @@ bracket(
         not = 1;
         p++;
     }
+    if (*p == ']') {
+        if (s < send && *s == *p) ok = 1;
+        p++;
+    }
 
     while (*p != ']') {
         const char *t1 = p;
@@ -499,23 +497,25 @@ fnmatch(
 VALUE rb_cDir;
 static VALUE sym_directory, sym_link, sym_file, sym_unknown;
 
-#if defined(DT_BLK) || defined(S_IFBLK)
+#if defined(DT_BLK) || (defined(HAVE_DIRFD) && defined(S_IFBLK))
 static VALUE sym_block_device;
 #endif
-#if defined(DT_CHR) || defined(S_IFCHR)
+#if defined(DT_CHR) || (defined(HAVE_DIRFD) && defined(S_IFCHR))
 static VALUE sym_character_device;
 #endif
-#if defined(DT_FIFO) || defined(S_IFIFO)
+#if defined(DT_FIFO) || (defined(HAVE_DIRFD) && defined(S_IFIFO))
 static VALUE sym_fifo;
 #endif
-#if defined(DT_SOCK) || defined(S_IFSOCK)
+#if defined(DT_SOCK) || (defined(HAVE_DIRFD) && defined(S_IFSOCK))
 static VALUE sym_socket;
 #endif
 
 struct dir_data {
     DIR *dir;
     const VALUE path;
+    VALUE using_thread;
     rb_encoding *enc;
+    ID func_name;
 };
 
 static void
@@ -528,6 +528,7 @@ dir_free(void *ptr)
 
 RUBY_REFERENCES(dir_refs) = {
     RUBY_REF_EDGE(struct dir_data, path),
+    RUBY_REF_EDGE(struct dir_data, using_thread),
     RUBY_REF_END
 };
 
@@ -642,12 +643,16 @@ dir_initialize(rb_execution_context_t *ec, VALUE dir, VALUE dirname, VALUE enc)
 }
 
 static VALUE
-dir_s_open(rb_execution_context_t *ec, VALUE klass, VALUE dirname, VALUE enc)
+dir_s_open(rb_execution_context_t *ec, VALUE klass, VALUE dirname, VALUE enc, VALUE block)
 {
     struct dir_data *dp;
     VALUE dir = TypedData_Make_Struct(klass, struct dir_data, &dir_data_type, dp);
 
     dir_initialize(ec, dir, dirname, enc);
+    if (RTEST(block)) {
+        /* in block form, prevent from the other threads */
+        RB_OBJ_WRITE(dir, &dp->using_thread, rb_thread_current());
+    }
 
     return dir;
 }
@@ -726,8 +731,72 @@ dir_check(VALUE dir)
     return dirp;
 }
 
-#define GetDIR(obj, dirp) ((dirp) = dir_check(obj))
+struct using_dir {
+    VALUE dir, prev_thread;
+    struct dir_data *dirp;
+};
 
+static inline struct using_dir
+dir_using(VALUE dir, struct dir_data *dirp)
+{
+    VALUE curr_thread = rb_thread_current();
+    VALUE using_thread = RUBY_ATOMIC_VALUE_CAS(dirp->using_thread, 0, curr_thread);
+    if (LIKELY(!using_thread)) {
+        RB_OBJ_WRITTEN(dir, Qfalse, curr_thread);
+    }
+    else if (UNLIKELY(using_thread != curr_thread)) {
+        ID func_name = dirp->func_name;
+        dirp->func_name = 0;
+        if (func_name) {
+            rb_raise(rb_eIOError, "dir_using: %" PRIsVALUE " is used "
+                     "at '%" PRIsVALUE "' by %" PRIsVALUE,
+                     dir, rb_id2str(func_name), using_thread);
+        }
+        else {
+            rb_raise(rb_eIOError, "dir_using: %" PRIsVALUE " is used by %" PRIsVALUE,
+                     dir, using_thread);
+        }
+    }
+    dirp->func_name = rb_frame_this_func();
+    return (struct using_dir){
+        .dir = dir,
+        .prev_thread = using_thread,
+        .dirp = dirp,
+    };
+}
+
+static inline VALUE
+dir_unuse(struct using_dir *u)
+{
+    VALUE dir = u->dir;
+    struct dir_data *dirp = u->dirp;
+    VALUE prev_thread = u->prev_thread;
+    VALUE curr_thread = rb_thread_current();
+    VALUE using_thread = RUBY_ATOMIC_VALUE_CAS(dirp->using_thread, curr_thread, prev_thread);
+
+    dirp->func_name = 0;
+    if (UNLIKELY(!using_thread)) {
+        rb_raise(rb_eIOError, "%" PRIsVALUE " is not in use", dir);
+    }
+    if (UNLIKELY(using_thread != curr_thread)) {
+        rb_raise(rb_eIOError, "dir_unuse: %" PRIsVALUE " is used by %" PRIsVALUE,
+                 dir, using_thread);
+    }
+    RB_OBJ_WRITTEN(dir, curr_thread, prev_thread);
+    return dir;
+}
+
+static VALUE
+dir_unuse_ensure(VALUE args)
+{
+    return dir_unuse((struct using_dir *)args);
+}
+
+#define UsingDIR_for(obj, dir, dirp_init) \
+    for (struct using_dir using_data = dir_using(obj, (dirp) = (dirp_init)), \
+             *using = &using_data; using; dir_unuse(using), using = 0)
+
+#define UsingDIR(obj, dirp) UsingDIR_for(obj, (dirp), dir_check(obj))
 
 /*
  * call-seq:
@@ -789,8 +858,9 @@ dir_fileno(VALUE dir)
     struct dir_data *dirp;
     int fd;
 
-    GetDIR(dir, dirp);
-    fd = dirfd(dirp->dir);
+    UsingDIR(dir, dirp) {
+        fd = dirfd(dirp->dir);
+    }
     if (fd == -1)
         rb_sys_fail("dirfd");
     return INT2NUM(fd);
@@ -854,52 +924,45 @@ fundamental_encoding_p(rb_encoding *enc)
         return FALSE;
     }
 }
-# define READDIR(dir, enc) rb_w32_readdir((dir), (enc))
+
+struct readdir_args {
+    DIR *dir;
+    rb_encoding *enc;
+};
+
+# define READDIR_ARGS(dir, enc) {dir, enc}
+# define READDIR_ERROR(argp) (0)
+# define READDIR_FAILURE(argp) (void)(argp)
+# define READDIR(argp) rb_w32_readdir((argp)->dir, (argp)->enc)
 # define READDIR_NOGVL READDIR
 #else
-NORETURN(static void *sys_failure(void *function));
-static void *
-sys_failure(void *function)
-{
-    rb_sys_fail(function);
-}
+struct readdir_args {
+    DIR *dir;
+    int error;
+};
+# define READDIR_ARGS(dir, enc) {dir, 0}
 
 static void *
-nogvl_readdir(void *dir)
+nogvl_readdir(void *args)
 {
+    struct readdir_args *argp = args;
     rb_errno_set(0);
-    if ((dir = readdir(dir)) == NULL) {
-        if (rb_errno())
-            rb_thread_call_with_gvl(sys_failure, (void *)"readdir");
-    }
-    return dir;
+    struct dirent *dp = readdir(argp->dir);
+    argp->error = dp ? 0 : rb_errno();
+    return dp;
 }
 
-# define READDIR(dir, enc) IO_WITHOUT_GVL(nogvl_readdir, (void *)(dir))
-# define READDIR_NOGVL(dir, enc) nogvl_readdir((dir))
+# define READDIR_ERROR(argp) ((argp)->error)
+# define READDIR_FAILURE(argp) ((argp)->error ? rb_syserr_fail((argp)->error, "readdir") : (void)0)
+
+# define READDIR(argp) IO_WITHOUT_GVL(nogvl_readdir, argp)
+# define READDIR_NOGVL(argp) nogvl_readdir(argp)
 #endif
 
-/* safe to use without GVL */
-static int
-to_be_skipped(const struct dirent *dp)
+static VALUE
+readdir_protected(VALUE args)
 {
-    const char *name = dp->d_name;
-    if (name[0] != '.') return FALSE;
-#ifdef HAVE_DIRENT_NAMLEN
-    switch (NAMLEN(dp)) {
-      case 2:
-        if (name[1] != '.') return FALSE;
-      case 1:
-        return TRUE;
-      default:
-        break;
-    }
-#else
-    if (!name[1]) return TRUE;
-    if (name[1] != '.') return FALSE;
-    if (!name[2]) return TRUE;
-#endif
-    return FALSE;
+    return (VALUE)READDIR((struct readdir_args *)args);
 }
 
 /*
@@ -919,19 +982,17 @@ to_be_skipped(const struct dirent *dp)
 static VALUE
 dir_read(VALUE dir)
 {
-    struct dir_data *dirp;
-    struct dirent *dp;
+    struct dir_data *dirp = dir_check(dir);
+    struct using_dir u = dir_using(dir, dirp);
+    struct readdir_args args = READDIR_ARGS(dirp->dir, dirp->enc);
+    struct dirent *dp = (struct dirent *)
+        rb_ensure(readdir_protected, (VALUE)&args, dir_unuse_ensure, (VALUE)&u);
 
-    GetDIR(dir, dirp);
-    rb_errno_set(0);
-    if ((dp = READDIR(dirp->dir, dirp->enc)) != NULL) {
+    if (dp != NULL) {
         return rb_external_str_new_with_enc(dp->d_name, NAMLEN(dp), dirp->enc);
     }
-    else {
-        int e = errno;
-        if (e != 0) rb_syserr_fail(e, 0);
-        return Qnil;		/* end of stream */
-    }
+    READDIR_FAILURE(&args);
+    return Qnil;		/* end of stream */
 }
 
 struct dir_entry_args {
@@ -1067,22 +1128,55 @@ dir_each(VALUE dir)
     return dir_each_entry(dir, dir_yield, Qnil, FALSE);
 }
 
+static VALUE dir_each_entry_protected(VALUE);
+
+struct dir_entry_protect_args {
+    struct using_dir u;
+    VALUE (*each)(VALUE, VALUE, struct dir_entry_args *);
+    VALUE arg;
+    int children_only;
+    int error;
+};
+
+static VALUE
+dir_each_entry_unuse(VALUE args)
+{
+    struct using_dir *u = (struct using_dir *)args;
+    dir_unuse(u);
+    if (!u->dirp->dir) dir_closed();
+    return Qnil;
+}
+
 static VALUE
 dir_each_entry(VALUE dir, VALUE (*each)(VALUE, VALUE, struct dir_entry_args *), VALUE arg, int children_only)
 {
-    struct dir_data *dirp;
-    struct dirent *dp;
-    IF_NORMALIZE_UTF8PATH(int norm_p);
+    struct dir_entry_protect_args args = {
+        .u = dir_using(dir, dir_check(dir)),
+        .each = each,
+        .arg = arg,
+        .children_only = children_only,
+    };
+    rb_ensure(dir_each_entry_protected, (VALUE)&args, dir_each_entry_unuse, (VALUE)&args.u);
+    READDIR_FAILURE(&args);
 
-    GetDIR(dir, dirp);
+    return dir;
+}
+
+static VALUE
+dir_each_entry_protected(VALUE args)
+{
+    struct dir_entry_protect_args *argp = (struct dir_entry_protect_args *)args;
+    struct dir_data *dirp = argp->u.dirp;
+    struct readdir_args rargs = READDIR_ARGS(dirp->dir, dirp->enc);
+    struct dirent *dp;
     rewinddir(dirp->dir);
-    IF_NORMALIZE_UTF8PATH(norm_p = need_normalization(dirp->dir, RSTRING_PTR(dirp->path)));
-    while ((dp = READDIR(dirp->dir, dirp->enc)) != NULL) {
+    IF_NORMALIZE_UTF8PATH(int norm_p = need_normalization(dirp->dir, RSTRING_PTR(dirp->path)));
+    while ((dp = READDIR(&rargs)) != NULL) {
         const char *name = dp->d_name;
         size_t namlen = NAMLEN(dp);
         VALUE path;
 
-        if (children_only && name[0] == '.') {
+        if (argp->children_only && name[0] == '.') {
             if (namlen == 1) continue; /* current directory */
             if (namlen == 2 && name[1] == '.') continue; /* parent directory */
         }
@@ -1098,11 +1192,12 @@ dir_each_entry(VALUE dir, VALUE (*each)(VALUE, VALUE, struct dir_entry_args *), 
             .dirp = dirp,
             .dp = dp,
         };
-        (*each)(arg, path, &each_args);
+        (*argp->each)(argp->arg, path, &each_args);
         /* the block may have closed dir */
-        if (!dirp->dir) dir_closed();
+        if (!dirp->dir) break;
     }
-    return dir;
+    argp->error = READDIR_ERROR(&rargs);
+    return Qnil;
 }
 
 #ifdef HAVE_TELLDIR
@@ -1125,8 +1220,10 @@ dir_tell(VALUE dir)
     struct dir_data *dirp;
     long pos;
 
-    GetDIR(dir, dirp);
-    if((pos = telldir(dirp->dir)) < 0)
+    UsingDIR(dir, dirp) {
+        pos = telldir(dirp->dir);
+    }
+    if (pos < 0)
         rb_sys_fail("telldir");
     return rb_int2inum(pos);
 }
@@ -1161,8 +1258,9 @@ dir_seek(VALUE dir, VALUE pos)
     struct dir_data *dirp;
     long p = NUM2LONG(pos);
 
-    GetDIR(dir, dirp);
-    seekdir(dirp->dir, p);
+    UsingDIR(dir, dirp) {
+        seekdir(dirp->dir, p);
+    }
     return dir;
 }
 #else
@@ -1220,8 +1318,9 @@ dir_rewind(VALUE dir)
 {
     struct dir_data *dirp;
 
-    GetDIR(dir, dirp);
-    rewinddir(dirp->dir);
+    UsingDIR(dir, dirp) {
+        rewinddir(dirp->dir);
+    }
     return dir;
 }
 
@@ -1246,7 +1345,15 @@ dir_close(VALUE dir)
 
     dirp = dir_get(dir);
     if (!dirp->dir) return Qnil;
-    close_dir_data(dirp);
+
+    int ret = 0;
+    UsingDIR_for(dir, dirp, dirp) {
+        if (dirp->dir) {
+            ret = closedir(dirp->dir);
+            dirp->dir = NULL;
+        }
+    }
+    if (ret < 0) rb_sys_fail("closedir");
 
     return Qnil;
 }
@@ -1704,7 +1811,7 @@ dir_s_getwd(VALUE dir)
 }
 
 static VALUE
-check_dirname(VALUE dir)
+check_dirname(VALUE dir, VALUE *arg)
 {
     VALUE d = dir;
     char *path, *pend;
@@ -1712,6 +1819,7 @@ check_dirname(VALUE dir)
     rb_encoding *enc;
 
     FilePathValue(d);
+    if (arg) *arg = d;
     enc = rb_enc_get(d);
     RSTRING_GETMEM(d, path, len);
     pend = path + len;
@@ -1745,7 +1853,7 @@ nogvl_chroot(void *dirname)
 static VALUE
 dir_s_chroot(VALUE dir, VALUE path)
 {
-    path = check_dirname(path);
+    path = check_dirname(path, 0);
     if (IO_WITHOUT_GVL_INT(nogvl_chroot, (void *)RSTRING_PTR(path)) == -1)
         rb_sys_fail_path(path);
 
@@ -1758,6 +1866,7 @@ dir_s_chroot(VALUE dir, VALUE path)
 struct mkdir_arg {
     const char *path;
     mode_t mode;
+    int base;
 };
 
 static void *
@@ -1765,45 +1874,116 @@ nogvl_mkdir(void *ptr)
 {
     struct mkdir_arg *m = ptr;
 
-    return (void *)(VALUE)mkdir(m->path, m->mode);
+#ifdef HAVE_MKDIRAT
+    int ret = mkdirat(m->base, m->path, m->mode);
+#else
+    int ret = mkdir(m->path, m->mode);
+#endif
+    return (void *)(VALUE)ret;
 }
 
-/*
- * call-seq:
- *   Dir.mkdir(dirpath, permissions = 0775) -> 0
- *
- * Creates a directory in the underlying file system
- * at +dirpath+ with the given +permissions+;
- * see {File Permissions}[rdoc-ref:File@File+Permissions]:
- *
- *   Dir.mkdir('foo')
- *   File.stat(Dir.new('foo')).mode.to_s(8) # => "40775"
- *   Dir.mkdir('bar', 0644)
- *   File.stat(Dir.new('bar')).mode.to_s(8) # => "40644"
- *   Dir.rmdir('foo')
- *   Dir.rmdir('bar')
- *
- * Argument +permissions+ is ignored on Windows.
- */
-static VALUE
-dir_s_mkdir(int argc, VALUE *argv, VALUE obj)
+struct makedirs_arg {
+    char *path, *pend;
+    rb_encoding *enc;
+    mode_t mode;
+    int base;
+};
+
+static int
+makedirs_1(int base, const char *path, mode_t mode)
 {
-    struct mkdir_arg m;
-    VALUE path, vmode;
+#ifdef HAVE_MKDIRAT
+    int ret = mkdirat(base, path, mode);
+#else
+    int ret = mkdir(path, mode);
+    (void)base;
+#endif
+    if (ret == 0) return 0;
+    if (errno == EEXIST) {
+        struct stat st;
+#ifdef HAVE_FSTATAT
+        ret = fstatat(base, path, &st, 0);
+#else
+        ret = stat(path, &st);
+#endif
+        if (ret == 0 && S_ISDIR(st.st_mode)) return 0;
+        errno = EEXIST;
+    }
+    return -1;
+}
+
+static void *
+nogvl_makedirs(void *ptr)
+{
+    struct makedirs_arg *m = ptr;
+    char *path = m->path, *pend = m->pend, *p = pend;
+    rb_encoding *enc = m->enc;
+    mode_t mode = m->mode;
+    int base = m->base;
+    const mode_t default_mode = 0777;
+
+    char *root = rb_enc_path_skip_prefix_root(path, pend, enc);
+    int ret = makedirs_1(base, path, mode);
+    if (ret == 0) return (void *)0;
+    while (ret != 0 && errno == ENOENT) {
+        char *parent = rb_enc_path_last_separator(root, p, enc);
+        if (!parent) break;
+        p = parent;
+        const char sep = *p;
+        *p = '\0';
+        ret = makedirs_1(base, path, default_mode);
+        *p = sep;
+    }
+    while (ret == 0 && p < pend) {
+        while (isdirsep(*p) && ++p < pend);
+        p = rb_enc_path_next(p, pend, enc);
+        const char sep = *p;
+        *p = '\0';
+        ret = makedirs_1(base, path, p < pend ? default_mode : mode);
+        *p = sep;
+    }
+
+    return (void *)(VALUE)ret;
+}
+
+static VALUE
+dir_s_mkdir(rb_execution_context_t *ec, VALUE self, VALUE path, VALUE vmode, VALUE parents)
+{
+    VALUE arg_path;
+    path = check_dirname(path, &arg_path);
+    mode_t mode = NIL_P(vmode) ? 0777 : NUM2MODET(vmode);
+    if (arg_path == path) path = rb_str_dup(path);
+    rb_str_modify(path);
+    rb_obj_hide(path);
+    rb_encoding *enc = rb_enc_get(path);
+    long len = RSTRING_LEN(path);
+    char *ptr = RSTRING_PTR(path), *pbeg = ptr, *pend = ptr + len;
     int r;
 
-    if (rb_scan_args(argc, argv, "11", &path, &vmode) == 2) {
-        m.mode = NUM2MODET(vmode);
+    if (RTEST(rb_bool_expected(parents, "parents", TRUE))) {
+        /* only the last component is affected by `permissions` option */
+        struct makedirs_arg m = {
+            .path = pbeg,
+            .pend = rb_enc_path_end(ptr, pend, enc),
+            .enc = enc,
+            .mode = mode,
+            .base = AT_FDCWD,
+        };
+        r = IO_WITHOUT_GVL_INT(nogvl_makedirs, &m);
     }
     else {
-        m.mode = 0777;
+        struct mkdir_arg m = {
+            .path = pbeg,
+            .mode = mode,
+            .base = AT_FDCWD,
+        };
+
+        r = IO_WITHOUT_GVL_INT(nogvl_mkdir, &m);
     }
 
-    path = check_dirname(path);
-    m.path = RSTRING_PTR(path);
-    r = IO_WITHOUT_GVL_INT(nogvl_mkdir, &m);
+    RB_GC_GUARD(path);
     if (r < 0)
-        rb_sys_fail_path(path);
+        rb_sys_fail_path(arg_path);
 
     return INT2FIX(0);
 }
@@ -1816,36 +1996,71 @@ nogvl_rmdir(void *ptr)
     return (void *)(VALUE)rmdir(path);
 }
 
-/*
- * :markup: markdown
- *
- * call-seq:
- *   Dir.delete(dirpath) -> 0
- *   Dir.rmdir(dirpath) -> 0
- *   Dir.unlink(dirpath) -> 0
- *
- * Removes the directory entry ([hard link](rdoc-ref:file/hard_links.md)) at `dirpath`,
- * along with its associated inode:
- *
- * ```ruby
- * dirpath = '/tmp/tmpdir'
- * Dir.mkdir(dirpath)
- * Dir.rmdir(dirpath) # => 0
- * ```
- *
- * Raises an exception if the directory is not empty.
- */
-static VALUE
-dir_s_rmdir(VALUE obj, VALUE dir)
+struct rmdirs_arg {
+    char *path, *pend;
+    rb_encoding *enc;
+    bool ignore_parents;
+};
+
+static void *
+nogvl_rmdirs(void *ptr)
 {
-    const char *p;
+    struct rmdirs_arg *m = ptr;
+    char *path = m->path, *p = m->pend;
+    rb_encoding *enc = m->enc;
+    const char *root = rb_enc_path_skip_prefix_root(path, p, enc);
+    int ret = rmdir(path);
+
+    while (ret == 0 && (p = rb_enc_path_last_separator(root, p, enc)) != NULL) {
+        if (p == path + 1 && path[0] == '.') break;
+        const char sep = *p;
+        *p = '\0';
+        ret = rmdir(path);
+        *p = sep;
+        if (ret < 0 && m->ignore_parents) {
+            int e = errno;
+            if (e == ENOTEMPTY || e == EEXIST || e == ENOENT) {
+                return (void *)0;
+            }
+        }
+    }
+    return (void *)(VALUE)ret;
+}
+
+static VALUE
+dir_s_rmdir(rb_execution_context_t *ec, VALUE self, VALUE dir, VALUE parents, VALUE ignore_non_empty)
+{
+    VALUE arg_path;
     int r;
 
-    dir = check_dirname(dir);
-    p = RSTRING_PTR(dir);
-    r = IO_WITHOUT_GVL_INT(nogvl_rmdir, (void *)p);
-    if (r < 0)
-        rb_sys_fail_path(dir);
+    dir = check_dirname(dir, &arg_path);
+    bool ignore = ignore_non_empty == Qtrue;
+    bool ignore_parents = ignore_non_empty == ID2SYM(rb_intern("parents"));
+    if (!ignore && !ignore_parents && ignore_non_empty != Qfalse) {
+        rb_raise(rb_eArgError, "expected true, false or :parents as ignore_non_empty: %"PRIsVALUE,
+                 rb_inspect(ignore_non_empty));
+    }
+    if (RTEST(rb_bool_expected(parents, "parents", TRUE))) {
+        if (dir == arg_path) dir = rb_str_dup(dir);
+        rb_str_modify(dir);
+        rb_obj_hide(dir);
+        struct rmdirs_arg m = {
+            .path = RSTRING_PTR(dir),
+            .pend = RSTRING_END(dir),
+            .enc = rb_enc_get(dir),
+            .ignore_parents = ignore_parents,
+        };
+        r = IO_WITHOUT_GVL_INT(nogvl_rmdirs, &m);
+    }
+    else {
+        r = IO_WITHOUT_GVL_INT(nogvl_rmdir, RSTRING_PTR(dir));
+    }
+    RB_GC_GUARD(dir);
+    if (r < 0) {
+        int e = errno;
+        if (!(ignore && (e == ENOTEMPTY || e == EEXIST)))
+            rb_syserr_fail_path(e, arg_path);
+    }
 
     return INT2FIX(0);
 }
@@ -1890,28 +2105,16 @@ sys_enc_warning_in(const char *func, const char *mesg, rb_encoding *enc)
 #define sys_warning(val, enc) \
     ((flags & GLOB_VERBOSE) ? sys_enc_warning_in(RUBY_FUNCTION_NAME_STRING, (val), (enc)) :(void)0)
 
-static inline size_t
-glob_alloc_size(size_t x, size_t y)
-{
-    size_t z;
-    if (rb_mul_size_overflow(x, y, SSIZE_MAX, &z)) {
-        rb_memerror();          /* or...? */
-    }
-    else {
-        return z;
-    }
-}
-
 static inline void *
 glob_alloc_n(size_t x, size_t y)
 {
-    return malloc(glob_alloc_size(x, y));
+    return malloc(rbimpl_size_mul_or_raise(x, y));
 }
 
 static inline void *
 glob_realloc_n(void *p, size_t x, size_t y)
 {
-    return realloc(p, glob_alloc_size(x, y));
+    return realloc(p, rbimpl_size_mul_or_raise(x, y));
 }
 
 #define GLOB_ALLOC(type) ((type *)malloc(sizeof(type)))
@@ -2213,6 +2416,7 @@ find_dirsep(const char *p, const char *pend, int flags, rb_encoding *enc)
         switch (c) {
           case '[':
             open = 1;
+            if (*p == ']') p++;
             continue;
           case ']':
             open = 0;
@@ -2555,18 +2759,6 @@ replace_real_basename(char *path, long base, rb_encoding *enc, int norm_p, int f
 # error not implemented
 #endif
 
-#ifndef S_ISDIR
-#   define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
-#endif
-
-#ifndef S_ISLNK
-#  ifndef S_IFLNK
-#    define S_ISLNK(m) (0)
-#  else
-#    define S_ISLNK(m) (((m) & S_IFMT) == S_IFLNK)
-#  endif
-#endif
-
 struct glob_args {
     void (*func)(const char *, VALUE, void *);
     const char *path;
@@ -2839,18 +3031,19 @@ glob_dir_finish(ruby_glob_entries_t *ent, int flags)
     }
 }
 
-static ruby_glob_entries_t *
+static int
 glob_opendir(ruby_glob_entries_t *ent, DIR *dirp, int flags, rb_encoding *enc)
 {
     MEMZERO(ent, ruby_glob_entries_t, 1);
     if (flags & FNM_GLOB_NOSORT) {
         ent->nosort.dirp = dirp;
-        return ent;
+        return 0;
     }
     else {
         void *newp;
         struct dirent *dp;
         size_t count = 0, capacity = 0;
+        struct readdir_args rargs = READDIR_ARGS(dirp, enc);
         ent->sort.count = 0;
         ent->sort.idx = 0;
         ent->sort.entries = 0;
@@ -2858,12 +3051,12 @@ glob_opendir(ruby_glob_entries_t *ent, DIR *dirp, int flags, rb_encoding *enc)
         if ((capacity = dirp->nfiles) > 0) {
             if (!(newp = GLOB_ALLOC_N(rb_dirent_t, capacity))) {
                 check_closedir(dirp);
-                return NULL;
+                return ENOMEM;
             }
             ent->sort.entries = newp;
         }
 #endif
-        while ((dp = READDIR(dirp, enc)) != NULL) {
+        while ((dp = READDIR(&rargs)) != NULL) {
             rb_dirent_t *rdp = dirent_copy(dp, NULL);
             if (!rdp) {
                 goto nomem;
@@ -2880,36 +3073,42 @@ glob_opendir(ruby_glob_entries_t *ent, DIR *dirp, int flags, rb_encoding *enc)
             ent->sort.count = count;
         }
         check_closedir(dirp);
+        if (READDIR_ERROR(&rargs)) {
+            glob_dir_finish(ent, 0);
+            return READDIR_ERROR(&rargs);
+        }
         if (count < capacity) {
             if (!(newp = GLOB_REALLOC_N(ent->sort.entries, count))) {
-                glob_dir_finish(ent, 0);
-                return NULL;
+                goto nomem;
             }
             ent->sort.entries = newp;
         }
         ruby_qsort(ent->sort.entries, ent->sort.count, sizeof(ent->sort.entries[0]),
                    glob_sort_cmp, NULL);
-        return ent;
+        return 0;
     }
 
   nomem:
     glob_dir_finish(ent, 0);
     check_closedir(dirp);
-    return NULL;
+    return ENOMEM;
 }
 
 static rb_dirent_t *
-glob_getent(ruby_glob_entries_t *ent, int flags, rb_encoding *enc)
+glob_getent(ruby_glob_entries_t *ent, int flags, rb_encoding *enc, int *error)
 {
     if (flags & FNM_GLOB_NOSORT) {
-        return dirent_copy(READDIR(ent->nosort.dirp, enc), &ent->nosort.ent);
+        struct readdir_args rargs = READDIR_ARGS(ent->nosort.dirp, enc);
+        struct dirent *dp = READDIR(&rargs);
+        if (dp) {
+            return dirent_copy(dp, &ent->nosort.ent);
+        }
+        *error = READDIR_ERROR(&rargs);
     }
     else if (ent->sort.idx < ent->sort.count) {
         return ent->sort.entries[ent->sort.idx++];
     }
-    else {
-        return NULL;
-    }
+    return NULL;
 }
 
 static int
@@ -3064,10 +3263,11 @@ glob_helper(
             flags |= FNM_CASEFOLD;
 # endif
         ruby_glob_entries_t globent;
-        if (!glob_opendir(&globent, dirp, flags, enc)) {
+        int error = glob_opendir(&globent, dirp, flags, enc);
+        if (error) {
             status = 0;
             if (funcs->error) {
-                status = (*funcs->error)(path, arg, enc, ENOMEM);
+                status = (*funcs->error)(path, arg, enc, error);
             }
             else {
                 sys_warning(path, enc);
@@ -3078,7 +3278,7 @@ glob_helper(
         int skipdot = (flags & FNM_GLOB_SKIPDOT);
         flags |= FNM_GLOB_SKIPDOT;
 
-        while ((dp = glob_getent(&globent, flags, enc)) != NULL) {
+        while ((dp = glob_getent(&globent, flags, enc, &error)) != NULL) {
             char *buf;
             rb_pathtype_t new_pathtype = path_unknown;
             const char *name;
@@ -3196,6 +3396,7 @@ glob_helper(
         }
 
         glob_dir_finish(&globent, flags);
+        if (error) rb_syserr_fail(error, "readdir");
     }
     else if (plain) {
         struct glob_pattern **copy_beg, **copy_end, **cur2;
@@ -4047,13 +4248,15 @@ nogvl_dir_empty_p(void *ptr)
             return (void *)INT2FIX(e);
         }
     }
-    while ((dp = READDIR_NOGVL(dir, NULL)) != NULL) {
-        if (!to_be_skipped(dp)) {
+    struct readdir_args rargs = READDIR_ARGS(dir, NULL);
+    while ((dp = READDIR_NOGVL(&rargs)) != NULL) {
+        if (!dirent_dot_p(dp)) {
             result = Qfalse;
             break;
         }
     }
-    check_closedir(dir);
+    if (closedir(dir) < 0) return (void *)INT2FIX(errno);
+    if (READDIR_ERROR(&rargs)) return (void *)INT2FIX(READDIR_ERROR(&rargs));
     return (void *)result;
 }
 
@@ -4120,16 +4323,16 @@ Init_Dir(void)
     sym_file = ID2SYM(rb_intern("file"));
     sym_unknown = ID2SYM(rb_intern("unknown"));
 
-#if defined(DT_BLK) || defined(S_IFBLK)
+#if defined(DT_BLK) || (defined(HAVE_DIRFD) && defined(S_IFBLK))
     sym_block_device = ID2SYM(rb_intern("blockSpecial"));
 #endif
-#if defined(DT_CHR) || defined(S_IFCHR)
+#if defined(DT_CHR) || (defined(HAVE_DIRFD) && defined(S_IFCHR))
     sym_character_device = ID2SYM(rb_intern("characterSpecial"));
 #endif
-#if defined(DT_FIFO) || defined(S_IFIFO)
+#if defined(DT_FIFO) || (defined(HAVE_DIRFD) && defined(S_IFIFO))
     sym_fifo = ID2SYM(rb_intern("fifo"));
 #endif
-#if defined(DT_SOCK) || defined(S_IFSOCK)
+#if defined(DT_SOCK) || (defined(HAVE_DIRFD) && defined(S_IFSOCK))
     sym_socket = ID2SYM(rb_intern("socket"));
 #endif
 
@@ -4170,10 +4373,6 @@ Init_Dir(void)
     rb_define_singleton_method(rb_cDir,"getwd", dir_s_getwd, 0);
     rb_define_singleton_method(rb_cDir,"pwd", dir_s_getwd, 0);
     rb_define_singleton_method(rb_cDir,"chroot", dir_s_chroot, 1);
-    rb_define_singleton_method(rb_cDir,"mkdir", dir_s_mkdir, -1);
-    rb_define_singleton_method(rb_cDir,"rmdir", dir_s_rmdir, 1);
-    rb_define_singleton_method(rb_cDir,"delete", dir_s_rmdir, 1);
-    rb_define_singleton_method(rb_cDir,"unlink", dir_s_rmdir, 1);
     rb_define_singleton_method(rb_cDir,"home", dir_s_home, -1);
 
     rb_define_singleton_method(rb_cDir,"exist?", rb_file_directory_p, 1);
@@ -4182,19 +4381,19 @@ Init_Dir(void)
     rb_define_singleton_method(rb_cFile,"fnmatch", file_s_fnmatch, -1);
     rb_define_singleton_method(rb_cFile,"fnmatch?", file_s_fnmatch, -1);
 
-    /* {File::FNM_NOESCAPE}[rdoc-ref:File::Constants@File-3A-3AFNM_NOESCAPE] */
+    /* See {File::FNM_NOESCAPE}[rdoc-ref:File::Constants@File::FNM_NOESCAPE]. */
     rb_file_const("FNM_NOESCAPE", INT2FIX(FNM_NOESCAPE));
-    /* {File::FNM_PATHNAME}[rdoc-ref:File::Constants@File-3A-3AFNM_PATHNAME] */
+    /* See {File::FNM_PATHNAME}[rdoc-ref:File::Constants@File::FNM_PATHNAME]. */
     rb_file_const("FNM_PATHNAME", INT2FIX(FNM_PATHNAME));
-    /* {File::FNM_DOTMATCH}[rdoc-ref:File::Constants@File-3A-3AFNM_DOTMATCH] */
+    /* See {File::FNM_DOTMATCH}[rdoc-ref:File::Constants@File::FNM_DOTMATCH]. */
     rb_file_const("FNM_DOTMATCH", INT2FIX(FNM_DOTMATCH));
-    /* {File::FNM_CASEFOLD}[rdoc-ref:File::Constants@File-3A-3AFNM_CASEFOLD] */
+    /* See {File::FNM_CASEFOLD}[rdoc-ref:File::Constants@File::FNM_CASEFOLD]. */
     rb_file_const("FNM_CASEFOLD", INT2FIX(FNM_CASEFOLD));
-    /* {File::FNM_EXTGLOB}[rdoc-ref:File::Constants@File-3A-3AFNM_EXTGLOB] */
+    /* See {File::FNM_EXTGLOB}[rdoc-ref:File::Constants@File::FNM_EXTGLOB]. */
     rb_file_const("FNM_EXTGLOB", INT2FIX(FNM_EXTGLOB));
-    /* {File::FNM_SYSCASE}[rdoc-ref:File::Constants@File-3A-3AFNM_SYSCASE] */
+    /* See {File::FNM_SYSCASE}[rdoc-ref:File::Constants@File::FNM_SYSCASE]. */
     rb_file_const("FNM_SYSCASE", INT2FIX(FNM_SYSCASE));
-    /* {File::FNM_SHORTNAME}[rdoc-ref:File::Constants@File-3A-3AFNM_SHORTNAME] */
+    /* See {File::FNM_SHORTNAME}[rdoc-ref:File::Constants@File::FNM_SHORTNAME]. */
     rb_file_const("FNM_SHORTNAME", INT2FIX(FNM_SHORTNAME));
 }
 

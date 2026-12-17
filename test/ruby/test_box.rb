@@ -806,6 +806,16 @@ class TestBox < Test::Unit::TestCase
     end;
   end
 
+  def test_frozen_loaded_features_in_box
+    assert_separately([ENV_ENABLE_BOX], __FILE__, __LINE__, "#{<<~"begin;"}\n#{<<~'end;'}", ignore_stderr: true)
+    begin;
+      box = Ruby::Box.new
+      assert_raise_with_message(RuntimeError, /\$LOADED_FEATURES is frozen; cannot append feature/) do
+        box.eval('$LOADED_FEATURES.freeze; require "erb"')
+      end
+    end;
+  end
+
   def test_match_variables_are_not_cached_in_box
     assert_separately([ENV_ENABLE_BOX], __FILE__, __LINE__, "#{<<~"begin;"}\n#{<<~'end;'}", ignore_stderr: true)
     begin;
@@ -1215,7 +1225,7 @@ class TestBox < Test::Unit::TestCase
   end
 
   def test_calling_root_box_methods_does_not_change_user_boxes_newly_created
-    assert_separately([ENV_ENABLE_BOX], __FILE__, __LINE__, "#{<<~"begin;"}\n#{<<~'end;'}", ignore_stderr: true, timeout: 60)
+    assert_separately([ENV_ENABLE_BOX], __FILE__, __LINE__, "here = '#{__dir__}'; #{<<~"begin;"}\n#{<<~'end;'}", ignore_stderr: true, timeout: 60)
     begin;
       assert_not_include Object.constants.sort, :Find # required by Pathname#find
       assert_not_include Ruby::Box.root.eval("Object.constants.sort"), :Find
@@ -1223,13 +1233,13 @@ class TestBox < Test::Unit::TestCase
       assert_not_include b1.eval("Object.constants.sort"), :Find
 
       require 'pathname'
-      Pathname.new('.').find{|path| path.directory?}
+      Pathname.new(here).find{|path| path.directory?}
       assert_include Object.constants.sort, :Find # required by Pathname#find
 
       assert_not_include Ruby::Box.root.eval("Object.constants.sort"), :Find
       assert_not_include b1.eval("Object.constants.sort"), :Find
 
-      Ruby::Box.root.eval("require 'pathname'; Pathname.new('.').find{|path| path.directory? }")
+      Ruby::Box.root.eval("require 'pathname'; Pathname.new('#{here}').find{|path| path.directory? }")
       assert_include Ruby::Box.root.eval("Object.constants.sort"), :Find
 
       assert_not_include b1.eval("Object.constants.sort"), :Find

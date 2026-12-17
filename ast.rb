@@ -342,6 +342,11 @@ class RubyVM::InstructionSequence
   #  Ruby::Prism::Node if it was compiled by prism, or a
   #  RubyVM::AbstractSyntaxTree::Node if it was compiled by parse.y.
   #
+  #  For a block, the block node is returned (a Ruby::Prism::BlockNode, or a
+  #  +SCOPE+ node with parse.y), not the method call the block is passed to.
+  #  That is, the node covers the code from <tt>{</tt> or +do+, consistently
+  #  with Proc#source_range.
+  #
   #  Returns +nil+ whenever the node cannot be retrieved reliably. For
   #  example: the source is not available (such as eval'ed code without
   #  RubyVM.keep_script_lines enabled), or the source file has been modified
@@ -374,14 +379,11 @@ class RubyVM::InstructionSequence
       result = source ? Ruby::Prism.parse(source, version: "current") : Ruby::Prism.parse_file(path, version: "current")
       return nil unless result.success?
 
-      # Hash exactly the bytes that prism parsed. The data section after an
-      # __END__ marker is not part of the code, so the hash covers the source
-      # only up to the end of the __END__ line.
-      code = result.source.source
-      if (data_loc = result.data_loc) && (eol = code.byteindex("\n", data_loc.start_offset))
-        code = code.byteslice(0, eol + 1)
-      end
-      return nil unless Primitive.source_hash_of(code) == source_hash
+      # The instruction sequence stores a checksum of 0 as 1, because a source
+      # hash of 0 means that there is no source hash (see pm_parse_process).
+      checksum = result.source.checksum
+      checksum = 1 if checksum == 0
+      return nil if checksum != source_hash
 
       root = result.value
     else
@@ -394,7 +396,11 @@ class RubyVM::InstructionSequence
       end
       return nil unless Primitive.ast_node_source_hash(root) == source_hash
 
-      return Primitive.ast_node_find(root, node_id)
+      node = Primitive.ast_node_find(root, node_id)
+      # A block iseq refers to the ITER node, which also covers the method call.
+      # Return the SCOPE node of the block instead, like BlockNode for prism.
+      node = node.children[1] if node&.type == :ITER
+      return node
     end
 
     return root if root.node_id == node_id
@@ -402,12 +408,7 @@ class RubyVM::InstructionSequence
     queue = [root]
     while (node = queue.shift)
       node.compact_child_nodes.each do |child|
-        if child.node_id == node_id
-          # A block iseq refers to the block node itself. Return the outer
-          # node that owns the block (a CallNode, SuperNode, or
-          # ForwardingSuperNode) instead.
-          return child.type == :block_node ? node : child
-        end
+        return child if child.node_id == node_id
         queue << child
       end
     end
@@ -478,11 +479,14 @@ class Thread::Backtrace::Location
     scope = iseq.syntax_tree
     return nil unless scope
 
+    # The location is the iseq itself, e.g., for an ArgumentError raised when
+    # calling a lambda. With parse.y, the node_id is then the one of the ITER
+    # node, which is not inside the SCOPE node returned for a block.
+    return scope if node_id == iseq.node_id
+
     if scope.is_a?(RubyVM::AbstractSyntaxTree::Node)
       return Primitive.ast_node_find(scope, node_id)
     end
-
-    return scope if scope.node_id == node_id
 
     queue = [scope]
     while (node = queue.shift)

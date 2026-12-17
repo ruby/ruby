@@ -170,6 +170,57 @@ RSpec.describe Bundler::Source::Git::GitProxy do
       end
     end
 
+    context "when the password contains characters that need shell escaping" do
+      let(:secret) { "s3cr3t%21" }
+      let(:warnings) { [] }
+
+      before do
+        allow(Bundler.ui).to receive(:warn) {|msg, *| warnings << msg }
+      end
+
+      it "redacts configured credentials from failed commands and retries" do
+        Bundler.settings.temporary("github.com" => "user:#{secret}") do
+          expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError) do |error|
+            expect(error.message).not_to include("s3cr3t")
+            expect(error.command).to include(redacted_uri)
+          end
+        end
+
+        expect(warnings).to include(a_string_starting_with("Retrying `git clone"))
+        expect(warnings.join).not_to include("s3cr3t")
+      end
+
+      context "when the URI itself embeds credentials" do
+        let(:uri) { credentialed_uri }
+
+        it "redacts them from failed commands and retries" do
+          expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError) do |error|
+            expect(error.message).not_to include("s3cr3t")
+            expect(error.command).to include(redacted_uri)
+          end
+
+          expect(warnings).to include(a_string_starting_with("Retrying `git clone"))
+          expect(warnings.join).not_to include("s3cr3t")
+        end
+      end
+
+      context "when the requested branch is missing" do
+        let(:branch) { "main" }
+
+        it "redacts them from the missing revision error" do
+          allow(Open3).to receive(:capture3).and_return(["", "warning: Remote branch main not found in upstream origin", fail_result])
+          allow(Open3).to receive(:capture3).with("git", "--version").and_return(["git version 2.49.0", "", clone_result])
+
+          Bundler.settings.temporary("github.com" => "user:#{secret}") do
+            expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::MissingGitRevisionError) do |error|
+              expect(error.message).not_to include("s3cr3t")
+              expect(error.message).to include(redacted_uri)
+            end
+          end
+        end
+      end
+    end
+
     context "when the URI itself embeds credentials" do
       let(:uri) { credentialed_uri }
 
@@ -177,6 +228,50 @@ RSpec.describe Bundler::Source::Git::GitProxy do
         expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError) do |error|
           expect(error.message).not_to include(secret)
           expect(error.message).to include(redacted_uri)
+        end
+      end
+    end
+
+    describe "debug output of the commands run" do
+      let(:debug_messages) { [] }
+      let(:debug_commands) { debug_messages.grep(/\ARunning `git /) }
+
+      before do
+        allow(Bundler.ui).to receive(:debug) {|msg = nil, &blk| debug_messages << (msg || blk.call) }
+      end
+
+      it "reports each git command with configured credentials redacted" do
+        Bundler.settings.temporary("github.com" => "user:#{secret}") do
+          expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError)
+        end
+
+        expect(debug_commands).to include(a_string_including("clone --bare"))
+        expect(debug_commands.join).not_to include(secret)
+        expect(debug_commands.join).to include(redacted_uri)
+      end
+
+      context "when the URI itself embeds credentials" do
+        let(:uri) { credentialed_uri }
+
+        it "redacts them" do
+          expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError)
+
+          expect(debug_commands).not_to be_empty
+          expect(debug_commands.join).not_to include(secret)
+          expect(debug_commands.join).to include(redacted_uri)
+        end
+      end
+
+      context "when the password contains characters that need shell escaping" do
+        let(:secret) { "s3cr3t%21" }
+
+        it "still redacts it" do
+          Bundler.settings.temporary("github.com" => "user:#{secret}") do
+            expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError)
+          end
+
+          expect(debug_commands).not_to be_empty
+          expect(debug_commands.join).not_to include("s3cr3t")
         end
       end
     end

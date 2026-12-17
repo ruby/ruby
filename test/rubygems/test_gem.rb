@@ -354,6 +354,47 @@ class TestGem < Gem::TestCase
     assert status.success?, output
   end
 
+  def test_activate_bin_path_starts_dependency_free_bundler_without_the_resolver
+    bundler = util_spec("bundler", "2") {|s| s.executables = ["bundle"] }
+    install_specs bundler
+
+    Gem.stub(:finish_resolve, -> { flunk "unexpected dependency resolution" }) do
+      assert_match %r{/bundler-2/bin/bundle\z}, Gem.activate_bin_path("bundler", "bundle", "= 2")
+    end
+  end
+
+  def test_activate_bin_path_checks_loaded_specs_before_starting_bundler
+    bundler = util_spec("bundler", "2") {|s| s.executables = ["bundle"] }
+    install_specs bundler
+    util_spec("uninstalled", "1").activate
+
+    assert_raise(Gem::UnsatisfiableDependencyError) do
+      Gem.activate_bin_path("bundler", "bundle", "= 2")
+    end
+  end
+
+  def test_activate_bin_path_resolves_before_starting_bundler_with_unbuilt_extensions
+    pend "extensions are never missing on JRuby" if RUBY_ENGINE == "jruby"
+
+    bundler = util_spec("bundler", "2") {|s| s.executables = ["bundle"] }
+    install_specs bundler
+
+    ext = util_spec "ext", "1" do |s|
+      s.extensions = %w[ext/extconf.rb]
+      s.installed_by_version = v("2.2")
+    end
+    write_file(ext.spec_file) {|io| io.write ext.to_ruby_for_cache }
+    Gem::Specification.reset
+    Gem::Specification.find_all_by_name("ext").first.activate
+
+    resolved = false
+    Gem.stub(:finish_resolve, -> { resolved = true }) do
+      Gem.activate_bin_path("bundler", "bundle", "= 2")
+    end
+
+    assert resolved, "expected dependency resolution for a gem whose extensions are not built"
+  end
+
   def test_activate_bin_path_selects_exact_bundler_version_if_present
     bundler_latest = util_spec "bundler", "2.0.1" do |s|
       s.executables = ["bundle"]
@@ -939,6 +980,53 @@ class TestGem < Gem::TestCase
     assert_nil Gem.prefix
   ensure
     RbConfig::CONFIG["sitelibdir"] = orig_sitelibdir
+  end
+
+  def test_self_open_file_with_lock_excludes_late_arrivals_after_handover
+    omit "JRuby on Windows raises EINVAL when two threads flock the same file" if Gem.win_platform? && Gem.java_platform?
+
+    path = File.join(@tempdir, "resource")
+    events = Queue.new
+    release_waiter = Queue.new
+
+    on_warn = lambda do |message|
+      events << [Thread.current.name, :waiting] if message.include?("Waiting for another process")
+    end
+
+    next_event = lambda do
+      events.pop(timeout: 10) || flunk("Timed out waiting for a lock event")
+    end
+
+    contender = lambda do |name, &block|
+      Thread.new do
+        Thread.current.name = name
+        Thread.current.abort_on_exception = true
+        Gem.open_file_with_lock(path) do
+          events << [name, :locked]
+          block&.call
+        end
+      end
+    end
+
+    Gem.stub(:warn, on_warn) do
+      waiter = nil
+      Gem.open_file_with_lock(path) do
+        waiter = contender.call("waiter") { release_waiter.pop }
+        assert_equal ["waiter", :waiting], next_event.call
+      end
+      assert_equal ["waiter", :locked], next_event.call
+
+      late_arrival = contender.call("late_arrival")
+      assert_equal ["late_arrival", :waiting], next_event.call
+
+      release_waiter << true
+      [waiter, late_arrival].each(&:join)
+      assert_equal ["late_arrival", :locked], next_event.call
+    ensure
+      release_waiter << true
+    end
+
+    assert_path_not_exist "#{path}.lock"
   end
 
   def test_self_read_binary

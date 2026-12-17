@@ -91,6 +91,7 @@ typedef struct {
 rb_symbols_t ruby_global_symbols = {
     .next_id = tNEXT_ID,
 };
+RUBY_DEBUG_EXPORT(ruby_debug_global_symbols, ruby_global_symbols)
 
 struct sym_set_static_sym_entry {
     VALUE sym;
@@ -328,8 +329,20 @@ static ID
 next_id_base(void)
 {
     rb_atomic_t serial = RUBY_ATOMIC_FETCH_ADD(ruby_global_symbols.next_id, 1);
+    if (UNLIKELY(serial > RB_ID_SERIAL_MAX)) {
+        RUBY_ATOMIC_SET(ruby_global_symbols.next_id, RB_ID_SERIAL_MAX + 1);
+        return 0;
+    }
 
     return (ID)serial << ID_SCOPE_SHIFT;
+}
+
+NORETURN(static void ids_exhausted(void));
+
+static void
+ids_exhausted(void)
+{
+    rb_raise(rb_eRuntimeError, "too many symbols (%u)", (unsigned int)RB_ID_SERIAL_MAX);
 }
 
 static struct id_entry_dir *
@@ -423,19 +436,22 @@ sym_set_create(VALUE sym, void *data)
         return (VALUE)obj;
     }
     else {
-        struct sym_set_static_sym_entry *new_static_sym_entry = xmalloc(sizeof(struct sym_set_static_sym_entry));
-        new_static_sym_entry->str = str;
-
         VALUE static_sym = static_sym_entry->sym;
         if (static_sym == 0) {
             ID id = rb_str_symname_type(str, IDSET_ATTRSET_FOR_INTERN);
             if (id == (ID)-1) id = ID_INTERNAL;
 
-            id |= next_id_base();
+            /* The set is left untouched until create returns, so raising is safe. */
+            ID num = next_id_base();
+            if (UNLIKELY(!num)) ids_exhausted();
+            id |= num;
             id |= ID_STATIC_SYM;
 
             static_sym = STATIC_ID2SYM(id);
         }
+
+        struct sym_set_static_sym_entry *new_static_sym_entry = xmalloc(sizeof(struct sym_set_static_sym_entry));
+        new_static_sym_entry->str = str;
         new_static_sym_entry->sym = static_sym;
 
         RB_VM_LOCKING() {
@@ -830,7 +846,7 @@ rb_enc_symname_type(const char *name, rb_len_t len, rb_encoding *enc, unsigned i
         if (m >= e || (*m != '_' && !ISALPHA(*m) && ISASCII(*m))) {
             if (len > 1 && *(e-1) == '=') {
                 type = rb_enc_symname_type(name, len-1, enc, allowed_attrset);
-                if (allowed_attrset & (1U << type)) return ID_ATTRSET;
+                if (type != -1 && (allowed_attrset & (1U << type))) return ID_ATTRSET;
             }
             return -1;
         }
@@ -909,7 +925,7 @@ rb_static_id_valid_p(ID id)
 }
 
 static inline ID
-rb_id_serial_to_id(rb_id_serial_t num)
+id_serial_to_id(rb_id_serial_t num)
 {
     if (is_notop_id((ID)num)) {
         struct sym_id_entry *entry = get_id_serial_entry(num);
@@ -923,6 +939,12 @@ rb_id_serial_to_id(rb_id_serial_t num)
     else {
         return (ID)num;
     }
+}
+
+ID
+rb_id_serial_to_id(rb_id_serial_t num)
+{
+    return id_serial_to_id(num);
 }
 
 static ID
@@ -993,8 +1015,15 @@ lookup_str_id(VALUE str)
 ID
 rb_intern3(const char *name, rb_len_t len, rb_encoding *enc)
 {
+    return rb_intern3_cr(name, len, enc, ENC_CODERANGE_UNKNOWN);
+}
+
+ID
+rb_intern3_cr(const char *name, rb_len_t len, rb_encoding *enc, int cr)
+{
     struct RString fake_str = {RBASIC_INIT};
     VALUE str = rb_setup_fake_str(&fake_str, name, len, enc);
+    ENC_CODERANGE_SET(str, cr);
     OBJ_FREEZE(str);
 
     VALUE sym = sym_find_or_insert_static_symbol(&ruby_global_symbols, str);
@@ -1077,7 +1106,13 @@ rb_gc_free_dsymbol(VALUE sym)
  *  call-seq:
  *    intern   -> symbol
  *
- *  :include: doc/string/intern.rdoc
+ *  Returns the Symbol object derived from +self+,
+ *  creating it if it did not already exist:
+ *
+ *    'foo'.intern       # => :foo
+ *    'こんにちは'.intern # => :こんにちは
+ *
+ *  Related: see {Converting to Non-String}[rdoc-ref:String@Converting+to+Non-String].
  *
  */
 
@@ -1100,6 +1135,7 @@ rb_sym2id(VALUE sym)
             return id;
         }
 
+        bool exhausted = false;
         GLOBAL_SYMBOLS_LOCKING(symbols) {
             RUBY_ASSERT(!rb_objspace_garbage_object_p(sym));
             id = RSYMBOL(sym)->id;
@@ -1107,15 +1143,21 @@ rb_sym2id(VALUE sym)
             if (UNLIKELY(!(id & ~ID_SCOPE_MASK))) { // double-checked
                 VALUE fstr = RSYMBOL(sym)->fstr;
                 ID num = next_id_base();
-                id |= num;
+                if (UNLIKELY(!num)) {
+                    exhausted = true;
+                }
+                else {
+                    id |= num;
 
-                /* Populate the serial->{str,sym} entry before publishing the pinned id below.
-                 * The publish is a release store paired with the acquire in sym_id_load_acquire
-                 * so a lock-free reader that observes the pinned id is guaranteed to see this entry. */
-                set_id_entry(symbols, rb_id_to_serial(num), fstr, sym);
-                rbimpl_atomic_value_store((VALUE *)&RSYMBOL(sym)->id, (VALUE)id, RBIMPL_ATOMIC_RELEASE);
+                    /* Populate the serial->{str,sym} entry before publishing the pinned id below.
+                     * The publish is a release store paired with the acquire in sym_id_load_acquire
+                     * so a lock-free reader that observes the pinned id is guaranteed to see this entry. */
+                    set_id_entry(symbols, rb_id_to_serial(num), fstr, sym);
+                    rbimpl_atomic_value_store((VALUE *)&RSYMBOL(sym)->id, (VALUE)id, RBIMPL_ATOMIC_RELEASE);
+                }
             }
         }
+        if (UNLIKELY(exhausted)) ids_exhausted();
     }
     else {
         rb_raise(rb_eTypeError, "wrong argument type %s (expected Symbol)",
@@ -1128,6 +1170,7 @@ rb_sym2id(VALUE sym)
 VALUE
 rb_id2sym(ID x)
 {
+    RUBY_ASSERT(x != 0);
     if (!DYNAMIC_ID_P(x)) return STATIC_ID2SYM(x);
     return get_id_sym(x);
 }
@@ -1178,7 +1221,9 @@ rb_id2name(ID id)
 ID
 rb_make_internal_id(void)
 {
-    return next_id_base() | ID_INTERNAL | ID_STATIC_SYM;
+    ID num = next_id_base();
+    if (UNLIKELY(!num)) ids_exhausted();
+    return num | ID_INTERNAL | ID_STATIC_SYM;
 }
 
 ID

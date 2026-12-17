@@ -58,7 +58,7 @@ ARGV.each do |type|
       added.delete_if do |k, v|
         default_gems.key?(k) && promoted[k] = v
       end
-      update[added, type, 'added']
+      update[added, type, 'added'] unless added.empty?
       update[promoted, type, 'promoted from default gems'] or next
     else
       update[added, type, 'added'] or next

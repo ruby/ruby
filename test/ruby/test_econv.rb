@@ -474,6 +474,13 @@ class TestEncodingConverter < Test::Unit::TestCase
     check_ec("abc\xA4\xA2def",  "", :finished, *a)
   end
 
+  def test_after_output_with_replacement
+    ec = Encoding::Converter.new("UTF-8", "EUC-JP", Encoding::Converter::UNDEF_REPLACE)
+    check_ec("", "", :source_buffer_empty, dst = "", "\xE2\x82", ec, nil, nil, partial_input: true, after_output: true)
+    check_ec("?", "a", :after_output, dst, "\xACa", ec, nil, nil, after_output: true)
+    check_ec("?a", "", :finished, dst, "a", ec, nil, nil)
+  end
+
   def test_errinfo_invalid_euc_jp
     ec = Encoding::Converter.new("EUC-JP", "Shift_JIS")
     ec.primitive_convert("\xff", "", nil, 10)
@@ -953,5 +960,22 @@ class TestEncodingConverter < Test::Unit::TestCase
     end
     EOS
     end
+  end
+
+  def test_primitive_convert_same_buffer
+    ec = Encoding::Converter.new("UTF-8", "ISO-8859-1")
+    s = +"abc"
+    assert_raise(ArgumentError) { ec.primitive_convert(s, s) }
+    assert_raise(ArgumentError) { ec.primitive_convert(s, s, 0, 64) }
+
+    obj = Object.new
+    obj.define_singleton_method(:to_str) { s }
+    assert_raise(ArgumentError) { ec.primitive_convert(obj, s) }
+
+    src = +"abc" * 50
+    dst = src.dup
+    assert_equal(:finished, ec.primitive_convert(src, dst))
+    assert_equal("", src)
+    assert_equal("abc" * 100, dst)
   end
 end

@@ -49,6 +49,11 @@ struct rb_ractor_sync {
     struct st_table *ports;
     size_t next_port_id;
 
+    // a Ractor::Port kept for internal replies (Qfalse: none yet), busy while one wait uses it
+    VALUE reply_port;
+    bool reply_port_busy;
+
+
     /* The baskets this Ractor holds that are on no queue: one it is building to send,
      * and one it has taken off a queue and is materializing.  A queued basket is rooted
      * by its queue instead.  Only the owner touches this list. */
@@ -137,6 +142,10 @@ struct rb_ractor_struct {
      * in rb_postponed_job_flush. */
     rb_atomic_t postponed_job_triggered_bits;
 
+    // share requests from other Ractors, a lock-free stack: readers push with CAS, a
+    // thread of this Ractor pops
+    struct class_field_shareable_p *shareable_p_requests;
+
     VALUE thgroup_default;
 
     VALUE name;
@@ -186,7 +195,9 @@ struct rb_ractor_struct {
 }; // rb_ractor_t is defined in vm_core.h
 
 /* Mark the GC roots held in Ractor r's C structs (from the root scan in gc.c). */
-void rb_ractor_mark_local_roots(rb_ractor_t *r);
+struct rb_gc_mark_ctx;
+void rb_ractor_mark_local_roots(const struct rb_gc_mark_ctx *ctx, rb_ractor_t *r);
+void rb_ractor_mark_shareable_p_inflight(const struct rb_gc_mark_ctx *ctx);
 void rb_ractor_mark_terminated_join_value(rb_ractor_t *r);
 void rb_ractor_reap_dead_ports(rb_ractor_t *r);
 
@@ -258,10 +269,20 @@ bool rb_ractor_main_p_(void);
 void rb_ractor_atfork(rb_vm_t *vm, rb_thread_t *th);
 void rb_ractor_terminate_atfork(rb_vm_t *vm, rb_ractor_t *th);
 VALUE rb_ractor_require(VALUE feature, bool silent);
+VALUE rb_ractor_load(VALUE fname, VALUE wrap, bool entrypoint);
 VALUE rb_ractor_autoload_load(VALUE space, ID id);
 
 VALUE rb_ractor_ensure_shareable(VALUE obj, VALUE name);
 st_table *rb_ractor_targeted_hooks(rb_ractor_t *cr);
+
+struct rb_ractor_error_chain;
+RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 2, 3)
+void rb_ractor_error_chain_append(struct rb_ractor_error_chain *chain, const char *fmt, ...);
+VALUE rb_ractor_error_chain_inspect(VALUE obj, const struct rb_ractor_error_chain *chain);
+VALUE rb_ractor_error_chain_class_name(VALUE obj, const struct rb_ractor_error_chain *chain);
+bool rb_ractor_shareable_p_chain_nested_continue(VALUE obj, struct rb_ractor_error_chain *chain, bool *looped);
+RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 3, 4)
+NORETURN(void rb_ractor_raise_isolation_error_with_chain(VALUE klass, VALUE chain, const char *fmt, ...));
 
 RUBY_SYMBOL_EXPORT_BEGIN
 void rb_ractor_finish_marking(bool full_mark);
@@ -273,6 +294,20 @@ bool rb_ractor_shareable_p_continue(VALUE obj);
 void rb_ractor_local_storage_delkey(rb_ractor_local_key_t key);
 
 RUBY_SYMBOL_EXPORT_END
+
+static inline bool
+rb_ractor_shareable_p_chain_nested(VALUE obj, struct rb_ractor_error_chain *chain, bool *looped)
+{
+    if (RB_SPECIAL_CONST_P(obj)) {
+        return true;
+    }
+    else if (RB_OBJ_SHAREABLE_P(obj)) {
+        return true;
+    }
+    else {
+        return rb_ractor_shareable_p_chain_nested_continue(obj, chain, looped);
+    }
+}
 
 static inline bool
 rb_ractor_main_p(void)
@@ -332,11 +367,14 @@ rb_ractor_thread_switch(rb_ractor_t *cr, rb_thread_t *th, bool always_reset)
                               (void *)cr->threads.running_ec, (void *)th->ec);
         }
     }
-    else {
-        return;
-    }
+    // seq_cst even if rb_ractor_set_current_ec stored it already, then read the bits:
+    // a trigger either sees th->ec or its bit is seen here
+    RUBY_ATOMIC_PTR_SET(cr->threads.running_ec, th->ec);
 
-    cr->threads.running_ec = th->ec;
+    // a job for this Ractor may have flagged a thread that went to sleep since
+    if (RUBY_ATOMIC_LOAD(cr->postponed_job_triggered_bits)) {
+        RUBY_VM_SET_POSTPONED_JOB_INTERRUPT(th->ec);
+    }
 
     VM_ASSERT(cr == GET_RACTOR());
 }
@@ -356,7 +394,7 @@ rb_ractor_set_current_ec_(rb_ractor_t *cr, rb_execution_context_t *ec, const cha
 #endif
     RUBY_DEBUG_LOG2(file, line, "ec:%p->%p", (void *)cr->threads.running_ec, (void *)ec);
     VM_ASSERT(ec == NULL || cr->threads.running_ec != ec);
-    cr->threads.running_ec = ec;
+    RUBY_ATOMIC_PTR_SET(cr->threads.running_ec, ec); // read by other Ractors' triggers
 }
 
 void rb_vm_ractor_blocking_cnt_inc(rb_vm_t *vm, rb_ractor_t *cr, const char *file, int line);

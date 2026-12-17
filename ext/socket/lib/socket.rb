@@ -619,8 +619,8 @@ class Socket < BasicSocket
   private_constant :CONNECTION_ATTEMPT_DELAY
 
   ADDRESS_FAMILIES = {
-    ipv6: Socket::AF_INET6,
-    ipv4: Socket::AF_INET
+    **({ipv6: AF_INET6} if const_defined?(:AF_INET6)),
+    ipv4: AF_INET,
   }.freeze
   private_constant :ADDRESS_FAMILIES
 
@@ -719,7 +719,7 @@ class Socket < BasicSocket
 
     if resolving_family_names.size == 1
       family_name = resolving_family_names.first
-      addrinfos = Addrinfo.getaddrinfo(host, port, ADDRESS_FAMILIES[:family_name], :STREAM, timeout: open_timeout || resolv_timeout)
+      addrinfos = Addrinfo.getaddrinfo(host, port, ADDRESS_FAMILIES[family_name], :STREAM, timeout: open_timeout || resolv_timeout)
       resolution_store.add_resolved(family_name, addrinfos)
       hostname_resolution_result = nil
       hostname_resolution_notifier = nil

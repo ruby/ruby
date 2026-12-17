@@ -109,12 +109,13 @@ static VALUE rb_hash_s_try_convert(VALUE, VALUE);
  */
 
 static int ar_compact_table(VALUE hash);
+static inline bool hash_iterating_p(VALUE hash);
 
 /* :nodoc: */
 VALUE
 rb_hash_freeze(VALUE hash)
 {
-    if (!OBJ_FROZEN(hash) && RHASH_AR_TABLE_P(hash)) {
+    if (!OBJ_FROZEN(hash) && RHASH_AR_TABLE_P(hash) && !hash_iterating_p(hash)) {
         ar_compact_table(hash);
     }
     return rb_obj_freeze(hash);
@@ -420,12 +421,8 @@ RHASH_AR_TABLE_MAX_BOUND(VALUE h)
 {
     size_t usable_space = rb_obj_shape_slot_size(h) - sizeof(struct RHash) - offsetof(ar_table, pairs);
     usable_space /= sizeof(ar_table_pair);
-#if SIZEOF_VALUE == 8
-    RBIMPL_ASSERT_OR_ASSUME(usable_space <= RHASH_AR_TABLE_MAX_SIZE);
-    return (unsigned)usable_space;
-#else
+    /* The GC may give a hash a larger slot than it asked for. */
     return usable_space <= RHASH_AR_TABLE_MAX_SIZE ? (unsigned)usable_space : RHASH_AR_TABLE_MAX_SIZE;
-#endif
 }
 
 #define RHASH_AR_TABLE_CONVERTED_TO_ST_TABLE (RHASH_AR_TABLE_MAX_SIZE + 1)
@@ -620,17 +617,17 @@ RHASH_AR_TABLE_CLEAR(VALUE h)
     memset(RHASH_AR_TABLE(h), 0, rb_obj_shape_slot_size(h) - sizeof(struct RHash));
 }
 
-NOINLINE(static int ar_equal(VALUE hash, VALUE x, VALUE y));
-
-static int
+static inline bool
 ar_equal(VALUE hash, VALUE x, VALUE y)
 {
-    if (RHASH_IDENTHASH_P(hash)) {
-        return x == y;
+    if (x == y) {
+        return true;
+    }
+    else if (UNLIKELY(RHASH_IDENTHASH_P(hash))) {
+        return false;
     }
     return rb_any_cmp(x, y) == 0;
 }
-
 
 #if SIZEOF_VALUE == 8
 #define AR_HINT_BASE_MASK 0x101010101010101
@@ -665,9 +662,67 @@ ar_hint_first_match(ar_hint_t needle, VALUE haystack)
     return index;
 }
 
+static inline bool
+ar_changed_p(VALUE hash, unsigned index, st_data_t entry_key, unsigned bound, unsigned size)
+{
+    return RHASH_AR_TABLE_BOUND(hash) != bound ||
+        RHASH_AR_TABLE_SIZE(hash) != size ||
+        RHASH_AR_TABLE_REF(hash, index)->key != entry_key;
+}
+
+static inline unsigned ar_find_entry_hint(VALUE hash, ar_hint_t hint, st_data_t key);
+NOINLINE(static unsigned ar_find_entry_hint_slowpath(VALUE hash, ar_hint_t hint, st_data_t key, unsigned first_match));
+static unsigned
+ar_find_entry_hint_slowpath(VALUE hash, ar_hint_t hint, st_data_t key, unsigned first_match)
+{
+    unsigned bound = RHASH_AR_TABLE_BOUND(hash);
+    unsigned size = RHASH_AR_TABLE_SIZE(hash);
+    st_data_t entry_key = RHASH_AR_TABLE_REF(hash, first_match)->key;
+    RUBY_ASSERT(key != entry_key);
+    bool eq = ar_equal(hash, key, entry_key);
+    if (UNLIKELY(!RHASH_AR_TABLE_P(hash))) {
+        return RHASH_AR_TABLE_CONVERTED_TO_ST_TABLE;
+    }
+    if (UNLIKELY(ar_changed_p(hash, first_match, entry_key, bound, size))) {
+        /* #eql? changed the table; search again */
+        return ar_find_entry_hint(hash, hint, key);
+    }
+
+    if (eq) {
+        return first_match;
+    }
+
+    // In theory we could extract all the matching indexes in `ar_hint_first_match`,
+    // and avoid this loop, but sine `ar_equal` may call back into arbitrary code,
+    // the `ar_hint` may have changed.
+    for (unsigned i = first_match + 1; i < RHASH_AR_TABLE_BOUND(hash); i++) {
+        const ar_hint_t *hints = RHASH_AR_TABLE(hash)->ar_hint.ary;
+        if (UNLIKELY(hints[i] == hint)) {
+            entry_key = RHASH_AR_TABLE_REF(hash, i)->key;
+            eq = ar_equal(hash, key, entry_key);
+            if (UNLIKELY(!RHASH_AR_TABLE_P(hash))) {
+                return RHASH_AR_TABLE_CONVERTED_TO_ST_TABLE;
+            }
+            if (UNLIKELY(ar_changed_p(hash, i, entry_key, bound, size))) {
+                return ar_find_entry_hint(hash, hint, key);
+            }
+            if (eq) {
+                RB_DEBUG_COUNTER_INC(artable_hint_hit);
+                return i;
+            }
+            else {
+                RB_DEBUG_COUNTER_INC(artable_hint_miss);
+            }
+        }
+    }
+
+    RB_DEBUG_COUNTER_INC(artable_hint_notfound);
+    return RHASH_AR_TABLE_MISS;
+}
+
 // Returns the bin index if found, RHASH_AR_TABLE_MISS if not found,
 // or RHASH_AR_TABLE_CONVERTED_TO_ST_TABLE if #eql? or a Thread converted the hash to st_table.
-static unsigned
+static inline unsigned
 ar_find_entry_hint(VALUE hash, ar_hint_t hint, st_data_t key)
 {
     unsigned first_match = ar_hint_first_match(hint, RHASH_AR_TABLE(hash)->ar_hint.word);
@@ -678,38 +733,12 @@ ar_find_entry_hint(VALUE hash, ar_hint_t hint, st_data_t key)
     }
 
     RUBY_ASSERT(RHASH_AR_TABLE(hash)->ar_hint.ary[first_match] == hint);
-    int eq = ar_equal(hash, key, RHASH_AR_TABLE_REF(hash, first_match)->key);
-    if (UNLIKELY(!RHASH_AR_TABLE_P(hash))) {
-        return RHASH_AR_TABLE_CONVERTED_TO_ST_TABLE;
-    }
-    if (LIKELY(eq)) {
+    if (LIKELY(key == RHASH_AR_TABLE_REF(hash, first_match)->key)) {
         RB_DEBUG_COUNTER_INC(artable_hint_hit);
         return first_match;
     }
-    else {
-        // In theory we could extract all the matching indexes in `ar_hint_first_match`,
-        // and avoid this loop, but sine `ar_equal` may call back into arbitrary code,
-        // the `ar_hint` may have changed.
-        for (unsigned i = first_match + 1; i < RHASH_AR_TABLE_BOUND(hash); i++) {
-            const ar_hint_t *hints = RHASH_AR_TABLE(hash)->ar_hint.ary;
-            if (UNLIKELY(hints[i] == hint)) {
-                eq = ar_equal(hash, key, RHASH_AR_TABLE_REF(hash, i)->key);
-                if (UNLIKELY(!RHASH_AR_TABLE_P(hash))) {
-                    return RHASH_AR_TABLE_CONVERTED_TO_ST_TABLE;
-                }
-                if (eq) {
-                    RB_DEBUG_COUNTER_INC(artable_hint_hit);
-                    return i;
-                }
-                else {
-                    RB_DEBUG_COUNTER_INC(artable_hint_miss);
-                }
-            }
-        }
-    }
 
-    RB_DEBUG_COUNTER_INC(artable_hint_notfound);
-    return RHASH_AR_TABLE_MISS;
+    return ar_find_entry_hint_slowpath(hash, hint, key, first_match);
 }
 
 static unsigned
@@ -793,6 +822,10 @@ ar_force_convert_table(VALUE hash)
             break;
         }
 
+        if (UNLIKELY(hash_iterating_p(hash))) {
+            rb_raise(rb_eRuntimeError, "can't add a new key into hash during iteration");
+        }
+
         // make st
         st_table tab;
         st_table *new_tab = &tab;
@@ -831,6 +864,8 @@ ar_compact_table(VALUE hash)
 {
     const unsigned bound = RHASH_AR_TABLE_BOUND(hash);
     const unsigned size = RHASH_AR_TABLE_SIZE(hash);
+
+    HASH_ASSERT(!hash_iterating_p(hash));
 
     if (size == bound) {
         return size;
@@ -898,9 +933,7 @@ static int
 ar_general_foreach(VALUE hash, st_foreach_check_callback_func *func, st_update_callback_func *replace, st_data_t arg)
 {
     if (RHASH_AR_TABLE_SIZE(hash) > 0) {
-        unsigned i, bound = RHASH_AR_TABLE_BOUND(hash);
-
-        for (i = 0; i < bound; i++) {
+        for (unsigned i = 0; i < RHASH_AR_TABLE_BOUND(hash); i++) {
             if (ar_cleared_entry(hash, i)) continue;
 
             ar_table_pair *pair = RHASH_AR_TABLE_REF(hash, i);
@@ -1556,13 +1589,6 @@ hash_alloc(VALUE klass, VALUE flags, VALUE ifnone, size_t size, bool frozen)
 
     RHASH_AR_TABLE(hash)->ar_hint.word = 0;
 
-#if RUBY_DEBUG
-    if (hash_slot_size(size, frozen) >= sizeof(struct RHash) + sizeof(st_table)) {
-        RHASH_ST_TABLE(hash)->num_entries = 0;
-        RHASH_ST_TABLE(hash)->entries = NULL;
-    }
-#endif
-
     return hash;
 }
 
@@ -1588,6 +1614,19 @@ static VALUE
 hash_alloc_capa(VALUE klass, size_t size)
 {
     return hash_alloc(klass, 0, Qnil, size, false);
+}
+
+VALUE
+rb_hash_alloc_with_capacity_estimate(VALUE klass, VALUE capacity)
+{
+    rb_len_t capa = 0;
+    if (FIXNUM_P(capacity)) {
+        capa = NUM2LEN(capacity);
+        if (capa < 0) {
+            capa = 0;
+        }
+    }
+    return hash_alloc_capa(klass, capa);
 }
 
 VALUE
@@ -1645,18 +1684,16 @@ ar_add_direct_i(st_data_t key, st_data_t value, st_data_t hash_value, st_data_t 
 {
     VALUE ret = (VALUE)arg;
     ar_insert_direct(ret, key, value, hash_value);
+    // ar_insert_direct can call #eql? and trigger a GC part way through the copy, which
+    // leaves ret old (or snapshotted) with the entries added so far.
+    RB_OBJ_WRITTEN(ret, Qundef, key);
+    RB_OBJ_WRITTEN(ret, Qundef, value);
     return ST_CONTINUE;
 }
 
 static VALUE
 hash_copy(VALUE ret, VALUE hash)
 {
-    RUBY_ASSERT(RHASH_SIZE(ret) == 0);
-    if (RHASH_ST_TABLE_P(ret)) {
-        RUBY_ASSERT(RHASH_ST_TABLE(ret)->entries == NULL);
-        RHASH_UNSET_ST_FLAG(ret);
-    }
-
     bool compare_by_id = RHASH_IDENTHASH_P(hash);
 
     if (compare_by_id) {
@@ -1836,7 +1873,9 @@ func##_noinsert(st_data_t *key, st_data_t *val, st_data_t arg, int existing) \
 static int                                                                   \
 func##_insert(st_data_t *key, st_data_t *val, st_data_t arg, int existing)   \
 {                                                                            \
-    return func(key, val, (struct update_arg *)arg, existing);               \
+    struct update_arg *p = (struct update_arg *)arg;                         \
+    if (!existing && hash_iterating_p(p->hash)) no_new_key();                \
+    return func(key, val, p, existing);                                      \
 }
 
 struct update_arg {
@@ -1938,31 +1977,63 @@ set_proc_default(VALUE hash, VALUE proc)
 }
 
 static VALUE
-rb_hash_init(rb_execution_context_t *ec, VALUE hash, VALUE capa_value, VALUE ifnone_unset, VALUE ifnone, VALUE block)
+rb_hash_init(rb_execution_context_t *ec, VALUE hash, VALUE ifnone, VALUE capa_value)
 {
     rb_hash_modify(hash);
 
     if (capa_value != INT2FIX(0)) {
         rb_len_t capa = NUM2LEN(capa_value);
         if (capa > 0 && RHASH_AR_TABLE_P(hash) && RHASH_SIZE(hash) == 0 &&
-            (rb_ulen_t)capa > RHASH_AR_TABLE_MAX_BOUND(hash)) {
+            (rb_ulen_t)capa > RHASH_AR_TABLE_MAX_BOUND(hash) &&
+            !hash_iterating_p(hash)) {
             hash_st_table_init(hash, capa);
         }
     }
 
-    if (!NIL_P(block)) {
-        if (ifnone_unset != Qtrue) {
+    if (rb_block_given_p()) {
+        if (!UNSET_P(ifnone)) {
             rb_check_arity(1, 0, 0);
         }
         else {
-            SET_PROC_DEFAULT(hash, block);
+            SET_PROC_DEFAULT(hash, rb_block_proc());
         }
     }
     else {
-        RHASH_SET_IFNONE(hash, ifnone_unset == Qtrue ? Qnil : ifnone);
+        SET_DEFAULT(hash, UNSET_P(ifnone) ? Qnil : ifnone);
     }
 
     hash_verify(hash);
+    return hash;
+}
+
+/* :nodoc: */
+VALUE
+rb_hash_s_new(int argc, VALUE *argv, VALUE klass)
+{
+    if (klass != rb_cHash) {
+        return rb_class_new_instance_pass_kw(argc, argv, klass);
+    }
+
+    static ID keyword_ids[1];
+    VALUE orig, opt, capacity = Qnil;
+    VALUE kwargs[2];
+
+    rb_scan_args(argc, argv, "01:", &orig, &opt);
+    if (NIL_P(opt)) {
+        return rb_class_new_instance_pass_kw(argc, argv, klass);
+    }
+
+    CONST_ID(keyword_ids[0], "capacity");
+    rb_get_kwargs(opt, keyword_ids, 0, 1, kwargs);
+    capacity = kwargs[0];
+
+    if (UNDEF_P(capacity) || !RB_TYPE_P(capacity, T_FIXNUM)) {
+        return rb_class_new_instance_pass_kw(argc, argv, klass);
+    }
+
+    rb_len_t capa = NUM2LEN(capacity);
+    VALUE hash = hash_alloc_capa(klass, capa);
+    rb_obj_call_init_kw(hash, argc, argv, RB_PASS_CALLED_KEYWORDS);
     return hash;
 }
 
@@ -2222,6 +2293,9 @@ rb_hash_rehash(VALUE hash)
             FL_SET_RAW(tmp, RHASH_COMPARE_BY_IDENTITY);
         }
         rb_hash_foreach(hash, rb_hash_rehash_i, (VALUE)tmp);
+        if (hash_iterating_p(hash)) {
+            rb_raise(rb_eRuntimeError, "rehash during iteration");
+        }
 
         hash_ar_free_and_clear_table(hash);
         ar_copy(hash, tmp);
@@ -2238,6 +2312,9 @@ rb_hash_rehash(VALUE hash)
         tbl = RHASH_ST_TABLE(tmp);
 
         rb_hash_foreach(hash, rb_hash_rehash_i, (VALUE)tmp);
+        if (hash_iterating_p(hash)) {
+            rb_raise(rb_eRuntimeError, "rehash during iteration");
+        }
 
         hash_st_free(hash);
         rb_hash_st_table_set(hash, tbl);
@@ -2529,6 +2606,7 @@ rb_hash_set_default_proc(VALUE hash, VALUE proc)
                  rb_obj_classname(proc));
     }
     proc = b;
+    rb_hash_modify_check(hash); /* to_proc can freeze hash */
     SET_PROC_DEFAULT(hash, proc);
     return proc;
 }
@@ -3224,22 +3302,28 @@ static VALUE
 rb_hash_replace(VALUE hash, VALUE hash2)
 {
     rb_hash_modify_check(hash);
+    hash2 = to_hash(hash2);
+    rb_hash_modify_check(hash);
     if (hash == hash2) return hash;
     if (hash_iterating_p(hash)) {
         rb_raise(rb_eRuntimeError, "can't replace hash during iteration");
     }
-    hash2 = to_hash(hash2);
 
     COPY_DEFAULT(hash, hash2);
 
+    unsigned char rebuilds_num = 0;
     if (RHASH_AR_TABLE_P(hash)) {
         hash_ar_free_and_clear_table(hash);
     }
     else {
+        rebuilds_num = RHASH_ST_TABLE(hash)->rebuilds_num;
         hash_st_free_and_clear_table(hash);
     }
 
     hash_copy(hash, hash2);
+    if (RHASH_ST_TABLE_P(hash)) {
+        RHASH_ST_TABLE(hash)->rebuilds_num = rebuilds_num + 1;
+    }
 
     return hash;
 }
@@ -3682,6 +3766,7 @@ rb_hash_transform_keys_bang(int argc, VALUE *argv, VALUE hash)
             }
             val = RARRAY_AREF(pairs, i+1);
             if (!hash_stlike_lookup(new_keys, key, NULL)) {
+                rb_hash_modify_check(hash); /* the block or #hash can freeze hash */
                 rb_hash_stlike_delete(hash, &key, NULL);
             }
             rb_hash_aset(hash, new_key, val);
@@ -4708,7 +4793,9 @@ rb_hash_assoc(VALUE hash, VALUE key)
             value = rb_ensure(assoc_lookup, arg, hash_foreach_ensure, hash);
         }
         hash_verify(hash);
-        if (!UNDEF_P(value)) return rb_assoc_new(key, value);
+        if (!UNDEF_P(value) && RHASH_ST_TABLE(hash)->num_entries == assoctable.num_entries) {
+            return rb_assoc_new(key, value);
+        }
     }
 
     args[0] = key;
@@ -5487,26 +5574,51 @@ env_encoding(void)
 #endif
 }
 
+/*
+ * Gives the binary String copied out of environ the encoding
+ * rb_external_str_new_with_enc would have built it with, transcoding to
+ * default_internal when that would have.  Transcoding can autoload a
+ * transcoder, so this must not be called under ENV_LOCKING().
+ */
 static VALUE
-env_enc_str_new(const char *ptr, rb_len_t len, rb_encoding *enc)
+env_str_encode(VALUE str, rb_encoding *enc)
 {
-    VALUE str = rb_external_str_new_with_enc(ptr, len, enc);
+    if (NIL_P(str)) return Qnil;
 
+    int eidx = rb_enc_to_index(enc);
+    rb_encoding *ienc = rb_default_internal_encoding();
+
+    if (eidx == rb_ascii8bit_encindex() ||
+        (eidx == rb_usascii_encindex() && !rb_enc_str_asciionly_p(str))) {
+        /* stays ASCII-8BIT */
+    }
+    else if (!ienc || ienc == enc) {
+        rb_enc_associate(str, enc);
+    }
+    else if (rb_enc_asciicompat(enc) && rb_enc_str_asciionly_p(str)) {
+        rb_enc_associate(str, ienc);
+    }
+    else {
+        VALUE conv = rb_enc_str_new(NULL, 0, ienc);
+        if (NIL_P(rb_str_cat_conv_enc_opts(conv, 0, RSTRING_PTR(str), RSTRING_LEN(str), enc, 0, Qnil))) {
+            /* conversion failed, the bytes are kept as-is in the given encoding */
+            rb_enc_associate(str, enc);
+        }
+        else {
+            RB_GC_GUARD(str);
+            str = conv;
+        }
+    }
     rb_obj_freeze(str);
     return str;
 }
 
-static VALUE
-env_str_new(const char *ptr, rb_len_t len, rb_encoding *enc)
+static void
+env_ary_encode(VALUE ary, rb_encoding *enc)
 {
-    return env_enc_str_new(ptr, len, enc);
-}
-
-static VALUE
-env_str_new2(const char *ptr, rb_encoding *enc)
-{
-    if (!ptr) return Qnil;
-    return env_str_new(ptr, strlen(ptr), enc);
+    for (long i = 0; i < RARRAY_LEN(ary); i++) {
+        RARRAY_ASET(ary, i, env_str_encode(RARRAY_AREF(ary, i), enc));
+    }
 }
 
 static VALUE
@@ -5516,9 +5628,9 @@ getenv_with_lock(const char *name)
     rb_encoding *enc = env_encoding();
     ENV_LOCKING() {
         const char *val = getenv(name);
-        ret = env_str_new2(val, enc);
+        ret = val ? rb_str_new_cstr(val) : Qnil;
     }
-    return ret;
+    return env_str_encode(ret, enc);
 }
 
 static bool
@@ -5702,26 +5814,43 @@ env_fetch(int argc, VALUE *argv, VALUE _)
 }
 
 /*
+ * :markup: markdown
+ *
  * call-seq:
- *   ENV.fetch_values(*names) -> array of values
- *   ENV.fetch_values(*names) {|name| ... } -> array of values
+ *   ENV.fetch_values(*names) -> array
+ *   ENV.fetch_values(*names) {|name| ... } -> array
  *
- * Returns an Array containing the environment variable values associated with
- * the given names:
- *   ENV.replace('foo' => '0', 'bar' => '1', 'baz' => '2')
- *   ENV.fetch_values('foo', 'baz') # => ["0", "2"]
+ * With no block given,
+ * returns an array containing the values associated with the given `names`:
  *
- * Otherwise if a block is given yields +name+ to
- * the block and returns the block's return value:
- *   ENV.fetch_values('foo', 'bam') {|key| key.to_s} # => ["0", "bam"]
+ * ```ruby
+ * ENV.replace('foo' => '0', 'bar' => '1', 'baz' => '2')
+ * ENV.fetch_values('baz', 'foo')    # => ["2", "0"]
+ * ENV.fetch_values                  # => []
+ * ENV.fetch_values('foo', 'nosuch') # Raises KeyError: key not found: "nosuch"
+ * ```
  *
- * Raises KeyError if +name+ is valid, but not found and block is not given:
- *   ENV.fetch_values('foo', 'bam') # Raises KeyError (key not found: "bam")
+ * With a block given, returns an array whose size is the count of the given `names`:
  *
- * Returns an empty Array if no names given.
+ * - For each name found, the block is not called,
+ *   and the value for that name is added to the output array.
+ * - For each name not found, the block is called,
+ *   and the block's return value is added to the output array.
  *
- * Raises an exception if any name is invalid.
- * See {Invalid Names and Values}[rdoc-ref:ENV@Invalid+Names+and+Values].
+ * Examples:
+ *
+ * ```ruby
+ * # All found; block not called for any.
+ * ENV.fetch_values('baz', 'foo', 'foo') {|name| fail 'Cannot happen' }
+ * # => ["2", "0", "0"]
+ * # None found; block called for all.
+ * ENV.fetch_values('xxx', 'yyy', 'zzz') {|name| name.upcase }
+ * # => ["XXX", "YYY", "ZZZ"]
+ * # Mixture.
+ * ENV.fetch_values('xxx', 'baz', 'zzz', 'foo') {|name| name.upcase }
+ * # => ["XXX", "2", "ZZZ", "0"]
+ * ```
+ *
  */
 
 static VALUE
@@ -5974,7 +6103,7 @@ env_keys(int raw)
             if (s) {
                 const char *p = *env;
                 size_t l = s - p;
-                VALUE e = raw ? rb_utf8_str_new(p, l) : env_enc_str_new(p, l, enc);
+                VALUE e = raw ? rb_utf8_str_new(p, l) : rb_str_new(p, l);
                 rb_ary_push(ary, e);
             }
             env++;
@@ -5982,6 +6111,7 @@ env_keys(int raw)
         FREE_ENVIRON(environ);
     }
 
+    if (!raw) env_ary_encode(ary, enc);
     return ary;
 }
 
@@ -6066,13 +6196,14 @@ env_values(void)
         while (*env) {
             char *s = strchr(*env, '=');
             if (s) {
-                rb_ary_push(ary, env_str_new2(s+1, enc));
+                rb_ary_push(ary, rb_str_new_cstr(s+1));
             }
             env++;
         }
         FREE_ENVIRON(environ);
     }
 
+    env_ary_encode(ary, enc);
     return ary;
 }
 
@@ -6159,13 +6290,15 @@ env_each_pair(VALUE ehash)
         while (*env) {
             char *s = strchr(*env, '=');
             if (s) {
-                rb_ary_push(ary, env_str_new(*env, s-*env, enc));
-                rb_ary_push(ary, env_str_new2(s+1, enc));
+                rb_ary_push(ary, rb_str_new(*env, s-*env));
+                rb_ary_push(ary, rb_str_new_cstr(s+1));
             }
             env++;
         }
         FREE_ENVIRON(environ);
     }
+
+    env_ary_encode(ary, enc);
 
     if (rb_block_pair_yield_optimizable()) {
         for (i=0; i<RARRAY_LEN(ary); i+=2) {
@@ -6475,25 +6608,37 @@ static VALUE
 env_inspect(VALUE _)
 {
     VALUE str = rb_str_buf_new2("{");
+    VALUE ary = rb_ary_new();
     rb_encoding *enc = env_encoding();
 
     ENV_LOCKING() {
         char **env = GET_ENVIRON(environ);
         while (*env) {
             const char *s = strchr(*env, '=');
-
-            if (env != environ) {
-                rb_str_buf_cat2(str, ", ");
-            }
             if (s) {
-                rb_str_buf_append(str, rb_str_inspect(env_enc_str_new(*env, s-*env, enc)));
-                rb_str_buf_cat2(str, " => ");
-                s++;
-                rb_str_buf_append(str, rb_str_inspect(env_enc_str_new(s, strlen(s), enc)));
+                rb_ary_push(ary, rb_str_new(*env, s-*env));
+                rb_ary_push(ary, rb_str_new_cstr(s+1));
+            }
+            else {
+                /* still gets a separator */
+                rb_ary_push(ary, Qnil);
+                rb_ary_push(ary, Qnil);
             }
             env++;
         }
         FREE_ENVIRON(environ);
+    }
+
+    env_ary_encode(ary, enc);
+    for (long i = 0; i < RARRAY_LEN(ary); i += 2) {
+        if (i > 0) {
+            rb_str_buf_cat2(str, ", ");
+        }
+        if (!NIL_P(RARRAY_AREF(ary, i))) {
+            rb_str_buf_append(str, rb_str_inspect(RARRAY_AREF(ary, i)));
+            rb_str_buf_cat2(str, " => ");
+            rb_str_buf_append(str, rb_str_inspect(RARRAY_AREF(ary, i+1)));
+        }
     }
 
     rb_str_buf_cat2(str, "}");
@@ -6521,14 +6666,17 @@ env_to_a(VALUE _)
         while (*env) {
             char *s = strchr(*env, '=');
             if (s) {
-                rb_ary_push(ary, rb_assoc_new(env_str_new(*env, s-*env, enc),
-                                              env_str_new2(s+1, enc)));
+                rb_ary_push(ary, rb_assoc_new(rb_str_new(*env, s-*env),
+                                              rb_str_new_cstr(s+1)));
             }
             env++;
         }
         FREE_ENVIRON(environ);
     }
 
+    for (long i = 0; i < RARRAY_LEN(ary); i++) {
+        env_ary_encode(RARRAY_AREF(ary, i), enc);
+    }
     return ary;
 }
 
@@ -6778,7 +6926,7 @@ env_key(VALUE dmy, VALUE value)
             if (s++) {
                 rb_len_t len = strlen(s);
                 if (RSTRING_LEN(value) == len && strncmp(s, RSTRING_PTR(value), len) == 0) {
-                    str = env_str_new(*env, s-*env-1, enc);
+                    str = rb_str_new(*env, s-*env-1);
                     break;
                 }
             }
@@ -6787,7 +6935,7 @@ env_key(VALUE dmy, VALUE value)
         FREE_ENVIRON(environ);
     }
 
-    return str;
+    return env_str_encode(str, enc);
 }
 
 static inline size_t
@@ -6804,23 +6952,28 @@ environ_size(char **env)
 static VALUE
 env_to_hash(void)
 {
-    VALUE hash;
+    VALUE ary;
 
     rb_encoding *enc = env_encoding();
     ENV_LOCKING() {
         char **env = GET_ENVIRON(environ);
-        hash = rb_hash_new_capa(environ_size(env));
+        ary = rb_ary_new_capa(environ_size(env) * 2);
         while (*env) {
             char *s = strchr(*env, '=');
             if (s) {
-                rb_hash_aset(hash, env_str_new(*env, s-*env, enc),
-                             env_str_new2(s+1, enc));
+                rb_ary_push(ary, rb_str_new(*env, s-*env));
+                rb_ary_push(ary, rb_str_new_cstr(s+1));
             }
             env++;
         }
         FREE_ENVIRON(environ);
     }
 
+    VALUE hash = rb_hash_new_capa(RARRAY_LEN(ary) / 2);
+    for (long i = 0; i < RARRAY_LEN(ary); i += 2) {
+        rb_hash_aset(hash, env_str_encode(RARRAY_AREF(ary, i), enc),
+                     env_str_encode(RARRAY_AREF(ary, i+1), enc));
+    }
     return hash;
 }
 
@@ -6956,29 +7109,27 @@ env_freeze(VALUE self)
 static VALUE
 env_shift(VALUE _)
 {
-    VALUE result = Qnil;
     VALUE key = Qnil;
 
-    rb_encoding *enc = env_encoding();
     ENV_LOCKING() {
         char **env = GET_ENVIRON(environ);
         if (*env) {
             const char *p = *env;
             const char *s = strchr(p, '=');
             if (s) {
-                key = env_str_new(p, s-p, enc);
-                VALUE val = env_str_new2(getenv(RSTRING_PTR(key)), enc);
-                result = rb_assoc_new(key, val);
+                key = rb_str_new(p, s-p);
             }
         }
         FREE_ENVIRON(environ);
     }
 
-    if (!NIL_P(key)) {
-        env_delete(key);
-    }
+    if (NIL_P(key)) return Qnil;
 
-    return result;
+    key = env_str_encode(key, env_encoding());
+    VALUE val = getenv_with_lock(RSTRING_PTR(key));
+    env_delete(key);
+
+    return rb_assoc_new(key, val);
 }
 
 /*
@@ -7656,6 +7807,7 @@ Init_Hash(void)
     rb_include_module(rb_cHash, rb_mEnumerable);
 
     rb_define_alloc_func(rb_cHash, empty_hash_alloc);
+    rb_define_singleton_method(rb_cHash, "new", rb_hash_s_new, -1);
     rb_define_singleton_method(rb_cHash, "[]", rb_hash_s_create, -1);
     rb_define_singleton_method(rb_cHash, "try_convert", rb_hash_s_try_convert, 1);
     rb_define_method(rb_cHash, "initialize_copy", rb_hash_replace, 1);

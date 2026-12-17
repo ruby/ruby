@@ -39,9 +39,18 @@ module Bundler
       raise GemfileNotFound, "#{gemfile} not found" unless gemfile.file?
 
       Plugin.hook(Plugin::Events::GEM_BEFORE_EVAL, gemfile, lockfile)
-      Dsl.evaluate(gemfile, lockfile, unlock).tap do |definition|
-        Plugin.hook(Plugin::Events::GEM_AFTER_EVAL, definition)
+      definition = Dsl.evaluate(gemfile, lockfile, unlock.dup)
+
+      # A checkout without a plugin index has the plugin gems but does not load
+      # them. Evaluate again once they are registered, so their hooks and DSL
+      # methods apply to this Gemfile.
+      if Plugin.register_installed_plugins(definition.dependencies, gemfile, definition.lockfile)
+        Plugin.hook(Plugin::Events::GEM_BEFORE_EVAL, gemfile, lockfile)
+        definition = Dsl.evaluate(gemfile, lockfile, unlock)
       end
+
+      Plugin.hook(Plugin::Events::GEM_AFTER_EVAL, definition)
+      definition
     end
 
     #
@@ -104,13 +113,17 @@ module Bundler
       @new_platforms = []
       @removed_platforms = []
       @originally_invalid_platforms = []
+      @new_ruby_abis = []
+      @removed_ruby_abis = []
 
       if lockfile_exists?
         @lockfile_contents = Bundler.read_file(lockfile)
-        @locked_gems = LockfileParser.new(@lockfile_contents, strict: strict)
+        @locked_gems = LockfileParser.new(@lockfile_contents, strict: strict, lockfile_path: SharedHelpers.relative_path_to(lockfile))
         @locked_platforms = @locked_gems.platforms
         @most_specific_locked_platform = @locked_gems.most_specific_locked_platform
         @platforms = @locked_platforms.dup
+        @locked_ruby_abis = @locked_gems.ruby_abis
+        @ruby_abis = @locked_ruby_abis.dup
         @locked_bundler_version = @locked_gems.bundler_version
         @locked_ruby_version = @locked_gems.ruby_version
         @locked_deps = @locked_gems.dependencies
@@ -139,7 +152,9 @@ module Bundler
         @locked_gems = nil
         @locked_platforms = []
         @most_specific_locked_platform = nil
-        @platforms      = []
+        @platforms = []
+        @locked_ruby_abis = []
+        @ruby_abis = []
         @locked_deps    = {}
         @locked_specs   = SpecSet.new([])
         @locked_sources = []
@@ -153,7 +168,11 @@ module Bundler
       end
       @unlocking ||= @unlocking_ruby ||= (!@locked_ruby_version ^ !@ruby_version)
 
+      @excluded_ruby_abis = @ruby_version && content_addressing_supported? ? @ruby_abis.select {|ruby_abi| ruby_abi_excluded?(ruby_abi) } : []
+      @ruby_abis -= @excluded_ruby_abis
+
       @current_platform_missing = add_current_platform unless Bundler.frozen_bundle?
+      @current_ruby_abi_missing = add_current_ruby_abi unless Bundler.frozen_bundle?
 
       @source_changes = converge_sources
       @path_changes = converge_paths
@@ -167,6 +186,7 @@ module Bundler
 
       @dependency_changes = converge_dependencies
       @local_changes = converge_locals
+      @override_changes = converge_overrides
 
       check_lockfile
     end
@@ -202,7 +222,8 @@ module Bundler
         sources.remote!
         true
       else
-        Bundler.settings.set_command_option(:jobs, 1) unless install_needed? # to avoid the overhead of Bundler::Worker
+        # A locked local install skips the missing specs check that preloads Git sources.
+        preload_git_sources if options[:local] && no_resolve_needed?
         sources.local!
         false
       end
@@ -369,6 +390,7 @@ module Bundler
         start_resolution
       end
       warn_inert_overrides(@resolve)
+      @resolve.assign_content_addresses!(@ruby_abis, local: sources.local_mode?) if @removed_ruby_abis.any?
       @resolve
     end
 
@@ -477,6 +499,11 @@ module Bundler
       @resolved_bundler_version || Bundler.gem_version
     end
 
+    # The lines for the OVERRIDES section of Gemfile.lock.
+    def overrides_to_lock
+      @overrides.map(&:to_lock).uniq
+    end
+
     def to_lock
       require_relative "lockfile_generator"
       LockfileGenerator.generate(self)
@@ -537,6 +564,32 @@ module Bundler
       resolve.normalize_platforms!(current_dependencies, platforms)
 
       @resolve = SpecSet.new(resolve.for(current_dependencies, @platforms))
+      @resolve.assign_content_addresses!(@ruby_abis, normalize: true)
+    end
+
+    def ruby_abis
+      return [] unless content_addressing_supported? || content_addresses_carried_over?
+
+      @ruby_abis.sort_by {|ruby_abi| Gem::Version.new(ruby_abi) }
+    end
+
+    def add_ruby_abi(ruby_abi)
+      ensure_content_addressing_supported!
+      if @ruby_version && ruby_abi_excluded?(ruby_abi)
+        raise InvalidOption, "Unable to add the Ruby ABI `#{ruby_abi}` since your Gemfile requires #{@ruby_version}"
+      end
+      return if @locked_ruby_abis.include?(ruby_abi) || @new_ruby_abis.include?(ruby_abi)
+
+      @new_ruby_abis << ruby_abi
+      @ruby_abis |= [ruby_abi]
+    end
+
+    def remove_ruby_abi(ruby_abi)
+      ensure_content_addressing_supported!
+      raise InvalidOption, "Unable to remove the Ruby ABI `#{ruby_abi}` since the only Ruby ABIs are #{ruby_abis.join(", ")}" unless @ruby_abis.include?(ruby_abi)
+
+      @removed_ruby_abis << ruby_abi
+      @ruby_abis.delete(ruby_abi)
     end
 
     def add_platform(platform)
@@ -595,9 +648,16 @@ module Bundler
 
       added.concat @new_platforms.map {|p| "* platform: #{p}" }
       deleted.concat @removed_platforms.map {|p| "* platform: #{p}" }
+      added.concat @new_ruby_abis.map {|abi| "* ruby abi: #{abi}" }
+      deleted.concat @removed_ruby_abis.map {|abi| "* ruby abi: #{abi}" }
 
       added.concat new_deps.map {|d| "* #{pretty_dep(d)}" } if new_deps.any?
       deleted.concat deleted_deps.map {|d| "* #{pretty_dep(d)}" } if deleted_deps.any?
+
+      if @override_changes
+        added.concat((overrides_to_lock - locked_overrides_to_lock).sort.map {|o| "* override #{o}" })
+        deleted.concat((locked_overrides_to_lock - overrides_to_lock).sort.map {|o| "* override #{o}" })
+      end
 
       both_sources = Hash.new {|h, k| h[k] = [] }
       current_dependencies.each {|d| both_sources[d.name][0] = d }
@@ -649,6 +709,9 @@ module Bundler
         @dependency_changes ||
         @current_platform_missing ||
         @new_platforms.any? ||
+        @current_ruby_abi_missing ||
+        @new_ruby_abis.any? ||
+        @excluded_ruby_abis.any? ||
         @path_changes ||
         @local_changes ||
         @missing_lockfile_dep ||
@@ -776,7 +839,9 @@ module Bundler
       loop do
         break if incomplete_specs.empty?
 
-        Bundler.ui.debug("The lockfile does not have all gems needed for the current platform though, Bundler will still re-resolve dependencies")
+        Bundler.ui.debug("The lockfile does not have all gems needed for the current platform (#{Bundler.local_platform}) though, " \
+                         "Bundler will still re-resolve dependencies. The following locked gems could not be materialized for it: " \
+                         "#{incomplete_specs.map(&:full_name).join(", ")}")
         sources.remote!
         reresolve_without(incomplete_specs)
         specs = resolve.materialize(dependencies)
@@ -790,9 +855,13 @@ module Bundler
         incomplete_specs = still_incomplete_specs
       end
 
+      check_content_address_fallback_checksums!(specs)
+
       insecurely_materialized_specs = resolve.insecurely_materialized_specs
 
       if insecurely_materialized_specs.any?
+        check_insecurely_materialized_checksums!(insecurely_materialized_specs)
+
         Bundler.ui.warn "The following platform specific gems are getting installed, yet the lockfile includes only their generic ruby version:\n" \
                         " * #{insecurely_materialized_specs.map(&:full_name).join("\n * ")}\n" \
                         "Please run `bundle lock --normalize-platforms` and commit the resulting lockfile.\n" \
@@ -803,6 +872,41 @@ module Bundler
       specs["bundler"] = bundler
 
       specs
+    end
+
+    # The lockfile writes no CHECKSUMS entry for a platform gem it locks only
+    # content-addressed gems of, so nothing would verify the platform gem a
+    # frozen bundle falls back to under a Ruby ABI the lockfile does not cover.
+    def check_content_address_fallback_checksums!(specs)
+      return unless Bundler.frozen_bundle? && @locked_checksums
+
+      unchecksummed_specs = specs.select do |spec|
+        !spec.is_a?(StubSpecification) &&
+          !Gem::ContentAddress.content_addressed?(spec, validate_ruby_abi: false) &&
+          resolve[spec.name].any? {|locked_spec| locked_spec.content_addresses.any? } &&
+          !spec.source.checksum_store.locked?(spec)
+      end
+      return if unchecksummed_specs.empty?
+
+      raise ProductionError, "Your lockfile has no checksum for #{unchecksummed_specs.map(&:full_name).join(", ")}, " \
+                             "which would be installed in place of the content-addressed gems it locks, " \
+                             "but frozen mode is set.\n\n" \
+                             "Run `bundle install` elsewhere and add the updated Gemfile.lock to version control."
+    end
+
+    # Checksums are stored by full name, so the digest of a row locked only to
+    # ruby never verifies the platform gem a bundle installs in its place.
+    def check_insecurely_materialized_checksums!(insecurely_materialized_specs)
+      return unless Bundler.frozen_bundle? && @locked_checksums
+
+      unchecksummed_specs = insecurely_materialized_specs.reject {|spec| spec.source.checksum_store.locked?(spec) }
+      return if unchecksummed_specs.empty?
+
+      raise ProductionError, "Your lockfile has no checksum for #{unchecksummed_specs.map(&:full_name).join(", ")}, " \
+                             "which would be installed in place of the generic ruby version it locks, " \
+                             "but frozen mode is set.\n\n" \
+                             "Run `bundle lock --add-platform #{unchecksummed_specs.map(&:platform).uniq.join(" ")}` elsewhere " \
+                             "and add the updated Gemfile.lock to version control."
     end
 
     def reresolve_without(incomplete_specs)
@@ -821,10 +925,10 @@ module Bundler
       @resolved_bundler_version = result.find {|spec| spec.name == "bundler" }&.version
 
       @new_platforms.each do |platform|
-        incomplete_specs = result.incomplete_specs_for_platform(current_dependencies, platform)
+        incomplete_specs = result.incomplete_specs_for_platform(dependencies, platform)
 
         if incomplete_specs.any?
-          resolver.raise_incomplete! incomplete_specs
+          resolver.raise_incomplete! incomplete_specs, platform
         end
       end
 
@@ -837,12 +941,27 @@ module Bundler
       end
 
       if should_add_extra_platforms?
-        result.add_extra_platforms!(platforms)
+        result.add_extra_platforms!(platforms, prefer_local: @prefer_local)
       elsif @originally_invalid_platforms.any?
         result.add_originally_invalid_platforms!(platforms, @originally_invalid_platforms)
       end
 
-      SpecSet.new(result.for(dependencies, @platforms | [Gem::Platform::RUBY]))
+      specs = SpecSet.new(result.for(dependencies, @platforms | [Gem::Platform::RUBY]))
+      specs.assign_content_addresses!(@ruby_abis, local: sources.local_mode?)
+
+      if sources.local_mode?
+        # Only installed gems are in reach, so a Ruby is recorded once every row
+        # has its gem; the running Ruby otherwise waits for the next online resolution.
+        @ruby_abis.delete(Gem.ruby_abi) if @current_ruby_abi_missing && !specs.content_addresses_cover?(Gem.ruby_abi)
+
+        @new_ruby_abis.each do |ruby_abi|
+          next if specs.content_addresses_cover?(ruby_abi)
+
+          raise GemNotFound, "Could not find content-addressed gems for Ruby ABI #{ruby_abi} in locally installed gems"
+        end
+      end
+
+      specs
     end
 
     def precompute_source_requirements_for_indirect_dependencies?
@@ -883,6 +1002,66 @@ module Bundler
       true
     end
 
+    def add_current_ruby_abi
+      return unless content_addressing_supported?
+      return if @ruby_abis.include?(Gem.ruby_abi)
+
+      @ruby_abis << Gem.ruby_abi
+      @locked_specs.any? {|spec| spec.content_addresses.any? }
+    end
+
+    # RubyGems before 4.1 can't lock content-addressed gems, so changing the
+    # locked Ruby ABIs there would leave CONTENT ADDRESSES out of step with them.
+    def content_addressing_supported?
+      Bundler.rubygems.provides?(">= 4.1.0.a")
+    end
+
+    def ensure_content_addressing_supported!
+      return if content_addressing_supported?
+
+      raise InvalidOption, "Changing the Ruby ABIs in the lockfile requires RubyGems 4.1.0 or later, but you are using RubyGems #{Bundler.rubygems.version}"
+    end
+
+    # Older RubyGems resolves platform gems without the content addresses the
+    # lockfile had for them, and may swap a locked one for its ruby variant. Unless
+    # every platform gem comes through as locked, the lockfile then drops its Ruby
+    # ABIs, so that RubyGems 4.1 resolves again and records the content addresses
+    # instead of falling back.
+    def content_addresses_carried_over?
+      locked = @originally_locked_specs.select {|spec| spec.platform != Gem::Platform::RUBY && resolve[spec.name].any? }
+      resolved = resolve.select {|spec| spec.platform != Gem::Platform::RUBY }
+
+      locked.to_h {|spec| [spec.full_name, spec.content_addresses] } == resolved.to_h {|spec| [spec.full_name, spec.content_addresses] }
+    end
+
+    def ruby_abi_excluded?(ruby_abi)
+      comparators = Gem::Requirement.new(@ruby_version.versions).requirements +
+                    Gem::ContentAddress.ruby_abi_requirement(ruby_abi).requirements
+
+      lower = []
+      upper = []
+      comparators.each do |op, version|
+        case op
+        when ">=" then lower << [version, true]
+        when ">" then lower << [version, false]
+        when "<=" then upper << [version, true]
+        when "<" then upper << [version, false]
+        when "="
+          lower << [version, true]
+          upper << [version, true]
+        when "~>"
+          lower << [version, true]
+          upper << [Gem::Version.new("#{version.bump}.A"), false]
+        end
+      end
+      return false if lower.empty? || upper.empty?
+
+      min, min_inclusive = lower.max_by {|version, inclusive| [version, inclusive ? 0 : 1] }
+      max, max_inclusive = upper.min_by {|version, inclusive| [version, inclusive ? 1 : 0] }
+
+      min > max || (min == max && !(min_inclusive && max_inclusive))
+    end
+
     def find_most_specific_locked_platform
       return unless current_platform_locked?
 
@@ -908,6 +1087,8 @@ module Bundler
         else
           lockfile_changed_reason
         end
+      elsif @override_changes
+        "the overrides in your gemfile changed"
       else
         "some dependencies were deleted from your gemfile"
       end
@@ -935,6 +1116,9 @@ module Bundler
         [@dependency_changes, "the dependencies in your gemfile changed"],
         [@current_platform_missing, "your lockfile is missing the current platform"],
         [@new_platforms.any?, "you are adding a new platform to your lockfile"],
+        [@new_ruby_abis.any?, "you are adding a new Ruby ABI to your lockfile"],
+        [@current_ruby_abi_missing, "your lockfile does not cover the current Ruby ABI"],
+        [@excluded_ruby_abis.any?, "your Gemfile's ruby directive rules out Ruby ABIs in your lockfile"],
         [@path_changes, "the gemspecs for path gems changed"],
         [@local_changes, "the gemspecs for git local gems changed"],
         [@missing_lockfile_dep, "your lockfile is missing \"#{@missing_lockfile_dep}\""],
@@ -943,6 +1127,7 @@ module Bundler
         [@locked_spec_with_empty_checksums, "your lockfile has an empty CHECKSUMS entry for \"#{@locked_spec_with_empty_checksums}\""],
         [@locked_spec_with_missing_deps, "your lockfile includes \"#{@locked_spec_with_missing_deps}\" but not some of its dependencies"],
         [@locked_spec_with_invalid_deps, "your lockfile does not satisfy dependencies of \"#{@locked_spec_with_invalid_deps}\""],
+        [@override_changes, "the overrides in your gemfile changed"],
       ].select(&:first).map(&:last).join(", ")
     end
 
@@ -1115,7 +1300,7 @@ module Bundler
     end
 
     # The lockfile keeps the upstream dependencies of every gem, so a gem that
-    # a `from:`/`to:` override cut loose stays locked until a resolution drops
+    # a `with:`/`in:` override cut loose stays locked until a resolution drops
     # it.
     def converge_rewritten_dependencies
       @overrides.each do |override|
@@ -1135,7 +1320,7 @@ module Bundler
       end
     end
 
-    # A misspelled `from:` gem leaves the override with nothing to rewrite.
+    # A misspelled `in:` gem leaves the override with nothing to rewrite.
     def warn_inert_overrides(specs)
       @overrides.each do |override|
         next unless override.from
@@ -1145,13 +1330,29 @@ module Bundler
       end
     end
 
+    # The lockfile records the Gemfile's overrides, so a change to them is a
+    # change to the lockfile even when every locked version still satisfies
+    # them. Rewriting the section needs no resolution, so this stays out of
+    # #something_changed?. #write_lock rewrites it because the generated
+    # contents differ, and the frozen check reports it.
+    def converge_overrides
+      return false unless @locked_gems
+
+      overrides_to_lock.sort != locked_overrides_to_lock.sort
+    end
+
+    def locked_overrides_to_lock
+      Array(@locked_gems&.overrides).map(&:to_lock).uniq
+    end
+
     def converge_overrides_outside_dependencies
       @overrides.each do |override|
-        # :all and metadata overrides are intentionally not pre-unlocked. The
-        # lockfile does not record overrides, so unlocking for them would
-        # re-resolve on every run and reject every frozen install. Install-time
-        # compatibility checks already honor them for locked specs, and they
-        # affect resolution on a fresh lock or when the user runs `bundle update`.
+        # :all and metadata overrides are intentionally not pre-unlocked.
+        # Unlocking for them would re-resolve gems the user did not ask to
+        # move. Install-time compatibility checks already honor them for locked
+        # specs, and they affect resolution on a fresh lock or when the user
+        # runs `bundle update`. Changing one still rewrites the OVERRIDES
+        # section (see #converge_overrides).
         next unless override.target.is_a?(String) && override.field == :version
 
         name = override.target
@@ -1266,7 +1467,7 @@ module Bundler
     def preload_git_source_worker
       workers = Bundler.settings.installation_parallelization
 
-      @preload_git_source_worker ||= Bundler::Worker.new(workers, "Git source preloading", ->(source, _) { source.specs })
+      @preload_git_source_worker ||= Bundler::Worker.new(workers, "Git source preloading", ->(sources, _) { sources.each(&:specs) })
     end
 
     def preload_git_sources
@@ -1277,7 +1478,13 @@ module Bundler
       end
 
       begin
-        needed_git_sources.each {|source| preload_git_source_worker.enq(source) }
+        # Sources from the same repository share one cache directory, and
+        # running git in that directory from two workers at once makes the
+        # fetches collide. Preload sources that share a cache in one job, one
+        # after the other, and run the separate caches in parallel.
+        needed_git_sources.group_by(&:cache_path).each_value do |sources|
+          preload_git_source_worker.enq(sources)
+        end
       ensure
         preload_git_source_worker.stop
       end
