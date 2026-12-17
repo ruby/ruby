@@ -123,6 +123,33 @@ require_relative 'psych/class_loader'
 #     file.write(Psych.dump(['a', 'b']))
 #   end
 #
+# ==== Custom classes
+#
+# To choose which fields appear in the YAML mapping, define +encode_with+
+# and write the entries to its Psych::Coder. When loading the object, Psych
+# calls +init_with+ on a newly allocated instance, passing a coder that
+# contains the mapping. It does not call +initialize+.
+#
+#   class Point
+#     attr_reader :x, :y
+#
+#     def initialize(x, y)
+#       @x, @y = x, y
+#     end
+#
+#     def encode_with(coder)
+#       coder['coordinates'] = [x, y]
+#     end
+#
+#     def init_with(coder)
+#       @x, @y = coder['coordinates']
+#     end
+#   end
+#
+#   yaml = Psych.dump(Point.new(3, 4))
+#   point = Psych.safe_load(yaml, permitted_classes: [Point])
+#   [point.x, point.y] # => [3, 4]
+#
 # == Mid-level API
 #
 # === Parsing
