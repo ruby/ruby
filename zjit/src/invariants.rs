@@ -2,7 +2,7 @@
 
 use std::{collections::{HashMap, HashSet}, ffi::c_void, mem, ptr::NonNull};
 
-use crate::{backend::lir::{Assembler, asm_comment}, cruby::{ID, IseqPtr, RedefinitionFlag, VALUE, iseq_name, rb_callable_method_entry_t, rb_gc_location, rb_jit_class_set_singleton_class_tracked, ruby_basic_operators, src_loc, with_vm_lock, with_vm_lock_lazy_barrier}, hir::Invariant, options::debug, state::{ZJITState, zjit_enabled_p, trace_invalidation}, virtualmem::CodePtr};
+use crate::{backend::lir::{Assembler, asm_comment}, cruby::{ID, IseqPtr, RedefinitionFlag, VALUE, iseq_name, rb_callable_method_entry_t, rb_gc_location, rb_jit_class_set_singleton_class_tracked, ruby_basic_operators, src_loc, with_vm_lock_lazy_barrier, with_vm_lock_no_gc_disable}, hir::Invariant, options::debug, state::{ZJITState, zjit_enabled_p, trace_invalidation}, virtualmem::CodePtr};
 use crate::payload::{IseqVersionRef, get_or_create_iseq_payload};
 use crate::codegen::invalidate_iseq_version;
 use crate::cruby::{rb_iseq_reset_jit_func, rb_jit_iseq_ep_escape_recorded_p, rb_jit_iseq_mark_ep_escape_recorded};
@@ -277,7 +277,7 @@ pub extern "C" fn rb_zjit_bop_redefined(klass: RedefinitionFlag, bop: ruby_basic
         return;
     }
 
-    with_vm_lock(src_loc!(), || {
+    with_vm_lock_no_gc_disable(src_loc!(), || {
         let invariants = ZJITState::get_invariants();
         if let Some(patch_points) = invariants.bop_patch_points.remove(&(klass, bop)) {
             let cb = ZJITState::get_code_block();
@@ -296,7 +296,7 @@ pub extern "C" fn rb_zjit_bop_redefined(klass: RedefinitionFlag, bop: ruby_basic
 /// equal to base pointer.
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_invalidate_no_ep_escape(iseq: IseqPtr) {
-    with_vm_lock(src_loc!(), || {
+    with_vm_lock_no_gc_disable(src_loc!(), || {
         // Remember that this ISEQ may escape EP
         unsafe { rb_jit_iseq_mark_ep_escape_recorded(iseq) };
         let invariants = ZJITState::get_invariants();
@@ -467,7 +467,7 @@ pub extern "C" fn rb_zjit_cme_invalidate(cme: *const rb_callable_method_entry_t)
         if !ZJITState::get_invariants().cme_patch_points.contains_key(&cme) {
             return;
         }
-        lock.barrier_and_disable_gc();
+        lock.barrier();
         let invariants = ZJITState::get_invariants();
         // Get the CMD's jumps and remove the entry from the map as it has been invalidated
         if let Some(patch_points) = invariants.cme_patch_points.remove(&cme) {
@@ -498,7 +498,6 @@ pub extern "C" fn rb_zjit_constant_state_changed(id: ID, klass: VALUE) {
             return;
         }
         // Stop other Ractors before reading ancestors, which `include` changes without the VM lock.
-        // Disable GC only when there's code to patch, since every patch point may be kept.
         lock.barrier();
         let invariants = ZJITState::get_invariants();
         if let Some(patch_points) = invariants.constant_state_patch_points.remove(&id) {
@@ -516,7 +515,6 @@ pub extern "C" fn rb_zjit_constant_state_changed(id: ID, klass: VALUE) {
             if invalidated.is_empty() {
                 return;
             }
-            lock.barrier_and_disable_gc();
 
             let cb = ZJITState::get_code_block();
             debug!("Constant state changed: {id:?}: {}", id.contents_lossy());
@@ -542,7 +540,7 @@ pub extern "C" fn rb_zjit_iseq_cref_rebound(iseq: IseqPtr) {
         return;
     }
 
-    with_vm_lock(src_loc!(), || {
+    with_vm_lock_no_gc_disable(src_loc!(), || {
         incr_counter!(iseq_cref_rebound_count);
         let invariants = ZJITState::get_invariants();
         let mut crefs = HashSet::new();
@@ -608,7 +606,7 @@ pub extern "C" fn rb_zjit_invalidate_single_ractor() {
         return;
     }
 
-    with_vm_lock(src_loc!(), || {
+    with_vm_lock_no_gc_disable(src_loc!(), || {
         let cb = ZJITState::get_code_block();
         let patch_points = mem::take(&mut ZJITState::get_invariants().single_ractor_patch_points);
 
@@ -642,7 +640,7 @@ pub extern "C" fn rb_zjit_tracing_invalidate_all() {
     }
 
     // Stop other ractors since we are going to patch machine code.
-    with_vm_lock(src_loc!(), || {
+    with_vm_lock_no_gc_disable(src_loc!(), || {
         debug!("Invalidating all ZJIT compiled code due to TracePoint");
 
         for_each_iseq(|iseq| {
@@ -688,7 +686,7 @@ pub extern "C" fn rb_zjit_invalidate_newobj_hook() {
         return;
     }
 
-    with_vm_lock(src_loc!(), || {
+    with_vm_lock_no_gc_disable(src_loc!(), || {
         let cb = ZJITState::get_code_block();
         let patch_points = mem::take(&mut ZJITState::get_invariants().no_newobj_hook_patch_points);
 
@@ -727,7 +725,7 @@ pub extern "C" fn rb_zjit_invalidate_root_box() {
         return;
     }
 
-    with_vm_lock(src_loc!(), || {
+    with_vm_lock_no_gc_disable(src_loc!(), || {
         let invariants = ZJITState::get_invariants();
         invariants.non_root_box_created = true;
 
@@ -767,7 +765,7 @@ pub extern "C" fn rb_zjit_invalidate_no_singleton_class(klass: VALUE) {
         if !needs_barrier {
             return;
         }
-        lock.barrier_and_disable_gc();
+        lock.barrier();
         let invariants = ZJITState::get_invariants();
         match invariants.no_singleton_class_patch_points.get_mut(&klass) {
             Some(patch_points) => {

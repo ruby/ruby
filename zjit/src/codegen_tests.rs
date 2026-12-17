@@ -2843,7 +2843,7 @@ fn test_stub_hit_keeps_gc_enabled_only_for_uncompilable_callees() {
 // This test depends on how the GC paces lazy sweeping, so it may go flaky when that changes.
 // It only checks a performance property, so feel free to remove it then.
 #[test]
-fn test_constant_state_changed_disables_gc_only_to_patch() {
+fn test_constant_state_changed_keeps_gc_enabled() {
     set_call_threshold(100);
     assert_snapshot!(inspect(r#"
         def lazy_sweep_pending?
@@ -2870,11 +2870,72 @@ fn test_constant_state_changed_disables_gc_only_to_patch() {
         other.const_set(:HookTestPatched, 2)
         all_kept = [pending, GC.latest_gc_info(:state)]
 
-        # Patching the code that reads the constant takes the barrier, which disables the GC
+        # Patching the code that reads the constant keeps GC enabled
         pending = lazy_sweep_pending?
         Object.send(:remove_const, :HookTestPatched)
-        [nothing_to_patch, all_kept, [pending, GC.latest_gc_info(:state)]]
-    "#), @"[[true, :sweeping], [true, :sweeping], [true, :none]]");
+        patched = [pending, GC.latest_gc_info(:state)]
+        invalidated = begin
+          read_const
+        rescue NameError
+          true
+        end
+        [nothing_to_patch, all_kept, patched, invalidated]
+    "#), @"[[true, :sweeping], [true, :sweeping], [true, :sweeping], true]");
+}
+
+#[test]
+fn test_non_compiling_paths_keep_gc_enabled() {
+    set_inline_threshold(0);
+    set_call_threshold(4);
+    assert_snapshot!(inspect(r#"
+        def lazy_sweep_pending?
+          10.times do
+            100_000.times { "x" * 20 }
+            GC.start(immediate_sweep: false)
+            return true if GC.latest_gc_info(:state) == :sweeping
+          end
+          false
+        end
+
+        def compiled_callee(x) = x + 1
+        def call_compiled(run, x) = run ? compiled_callee(x) : nil
+        call_compiled(true, 1)
+        4.times { compiled_callee(1) }
+        5.times { call_compiled(false, 0) }
+
+        def unprofiled_callee(x) = x + 2
+        def call_unprofiled(run, x) = run ? unprofiled_callee(x) : nil
+        call_unprofiled(true, 1)
+        5.times { call_unprofiled(false, 0) }
+
+        def with_rescue(flag)
+          raise if flag
+          :ok
+        rescue
+          :rescued
+        end
+        5.times { with_rescue(false) }
+        3.times { with_rescue(true) }
+
+        def redefined_target = 1
+        def call_redefined = redefined_target
+        5.times { call_redefined }
+
+        p1 = lazy_sweep_pending?
+        r1 = [p1, call_compiled(true, 1), GC.latest_gc_info(:state)]
+
+        p2 = lazy_sweep_pending?
+        r2 = [p2, call_unprofiled(true, 1), GC.latest_gc_info(:state)]
+
+        p3 = lazy_sweep_pending?
+        r3 = [p3, with_rescue(true), GC.latest_gc_info(:state)]
+
+        p4 = lazy_sweep_pending?
+        def redefined_target = 2
+        r4 = [p4, GC.latest_gc_info(:state), call_redefined]
+
+        [r1, r2, r3, r4]
+    "#), @"[[true, 2, :sweeping], [true, 3, :sweeping], [true, :rescued, :sweeping], [true, :sweeping, 2]]");
 }
 
 #[test]
@@ -10821,6 +10882,30 @@ fn test_keep_version_invalidated_after_code_region_is_full() {
     assert_eq!(payload.versions.len(), 1);
     assert!(matches!(unsafe { payload.versions.last().unwrap().as_ref() }.status, IseqStatus::Compiled(_)));
     assert_snapshot!(inspect("[test, test]"), @"[2, 2]");
+}
+
+#[test]
+fn test_patch_compiled_stub_when_code_region_is_full() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    eval("
+        def callee(x) = x + 1
+        def kaller(run, x) = run ? callee(x) : nil
+        kaller(true, 1)
+        callee(1)
+        3.times { kaller(false, 0) }
+    ");
+    set_mem_bytes(crate::stats::total_mem_bytes());
+    eval("
+        def other = 1
+        other; other
+    ");
+    assert!(crate::state::ZJITState::get_code_block().has_dropped_bytes());
+
+    assert_snapshot!(inspect("[kaller(true, 1), kaller(true, 2)]"), @"[2, 3]");
+    let payload = get_or_create_iseq_payload(get_method_iseq("self", "callee"));
+    let version = unsafe { payload.versions.last().unwrap().as_ref() };
+    assert_eq!(version.incoming.len(), 1);
 }
 
 #[test]
