@@ -446,7 +446,7 @@ impl Type {
 
     pub fn has_value(&self, val: Const) -> bool {
         match (self.spec(), val) {
-            (_, Const::Value(v1)) if self.ruby_object().is_some_and(|v2| v2 == v1) => true,
+            (_, Const::Value(v1)) => self.ruby_object().is_some_and(|v2| v2 == v1),
             (Specialization::Int(v1), Const::CBool(v2)) if self.is_subtype(types::CBool) => v1 == (v2 as u64),
             (Specialization::Int(v1), Const::CInt8(v2)) if self.is_subtype(types::CInt8) => v1 == (v2 as u64),
             (Specialization::Int(v1), Const::CInt16(v2)) if self.is_subtype(types::CInt16) => v1 == (v2 as u64),
