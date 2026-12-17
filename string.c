@@ -6388,6 +6388,7 @@ static VALUE
 str_gsub(int argc, VALUE *argv, VALUE str, int bang)
 {
     VALUE pat, val = Qnil, repl, match0 = Qnil, dest, hash = Qnil, match = Qnil;
+    const rb_callable_method_entry_t *eql_cme = NULL;
     long beg, beg0, end0;
     long offset, blen, slen, len, last;
     enum {STR, ITER, FAST_MAP, MAP} mode = STR;
@@ -6406,7 +6407,8 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
         if (NIL_P(hash)) {
             StringValue(repl);
         }
-        else if (rb_hash_default_unredefined(hash) && !FL_TEST_RAW(hash, RHASH_PROC_DEFAULT)) {
+        else if (rb_hash_default_unredefined(hash) && !FL_TEST_RAW(hash, RHASH_PROC_DEFAULT) &&
+                 (eql_cme = rb_callable_method_entry(rb_cString, idEqlP)) && METHOD_ENTRY_BASIC(eql_cme)) {
             mode = FAST_MAP;
         }
         else {
@@ -6456,7 +6458,8 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
                 struct RString fake_str = {RBASIC_INIT};
                 VALUE key;
                 if (mode == FAST_MAP) {
-                    if (UNLIKELY(!rb_hash_default_unredefined(hash) || FL_TEST_RAW(hash, RHASH_PROC_DEFAULT))) {
+                    if (UNLIKELY(!rb_hash_default_unredefined(hash) || FL_TEST_RAW(hash, RHASH_PROC_DEFAULT) ||
+                                 METHOD_ENTRY_INVALIDATED(eql_cme))) {
                         mode = MAP;
                     }
                 }
