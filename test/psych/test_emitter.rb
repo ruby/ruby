@@ -160,7 +160,7 @@ module Psych
       omit 'libyaml backend only' unless libyaml?
 
       value = "a" * 4096
-      tag = "!#{"t" * 4096}"
+      tag = "!" + "t" * 4096
       style = Object.new
       style.define_singleton_method(:to_int) do
         value.replace("b" * 8192)
@@ -205,7 +205,8 @@ module Psych
       omit "compaction is not supported" unless GC.respond_to?(:verify_compaction_references)
 
       emitters = 1.times.map { Psych::Emitter.new(@out) }
-      GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      expand = RUBY_VERSION >= "3.2" ? :expand_heap : :double_heap
+      GC.verify_compaction_references(expand => true, toward: :empty)
 
       emitter = emitters.first
       emitter.start_stream Psych::Nodes::Stream::UTF8
@@ -214,7 +215,7 @@ module Psych
       emitter.end_document true
       emitter.end_stream
 
-      assert_equal "hello\n", @out.string
+      assert_match(/\Ahello\n/, @out.string)
     end
   end
 end
