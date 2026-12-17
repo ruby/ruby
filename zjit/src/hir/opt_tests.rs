@@ -5067,7 +5067,38 @@ mod hir_opt_tests {
     }
 
     #[test]
-    fn const_send_direct_integer() {
+    fn inline_integer_zero_p() {
+        eval("
+            def test(x) = x.zero?
+            test(1)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint MethodRedefined(Integer@0x1008, zero?@0x1010, cme:0x1018)
+          v24:Fixnum = GuardType v10, Fixnum recompile
+          v25:Fixnum[0] = Const Value(0)
+          v26:CBool = IsBitEqual v24, v25
+          v27:BoolExact = BoxBool v26
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v27
+        ");
+    }
+
+    #[test]
+    fn const_fold_send_integer_zero_p() {
         eval("
             def test(x) = 1.zero?
         ");
@@ -5087,10 +5118,10 @@ mod hir_opt_tests {
         bb3(v9:BasicObject, v10:BasicObject):
           v14:Fixnum[1] = Const Value(1)
           PatchPoint MethodRedefined(Integer@0x1008, zero?@0x1010, cme:0x1018)
-          v25:BoolExact = InvokeBuiltin leaf <inline_expr>, v14
+          v29:FalseClass = Const Value(false)
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v25
+          Return v29
         ");
     }
 
