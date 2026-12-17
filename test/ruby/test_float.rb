@@ -459,6 +459,11 @@ class TestFloat < Test::Unit::TestCase
     assert_raise(FloatDomainError) { inf.ceil }
     assert_raise(FloatDomainError) { inf.round }
     assert_raise(FloatDomainError) { inf.truncate }
+
+    [:up, :down, :even].each do |half|
+      assert_raise_with_message(FloatDomainError, "Infinity", half) { inf.round(half: half) }
+      assert_raise_with_message(FloatDomainError, "-Infinity", half) { (-inf).round(half: half) }
+    end
   end
 
   def test_round_with_precision
