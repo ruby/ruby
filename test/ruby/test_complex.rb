@@ -1007,6 +1007,8 @@ class Complex_Test < Test::Unit::TestCase
     assert_complex_with_exception(TypeError, Object.new)
     assert_complex_with_exception(TypeError, 1, nil)
     assert_complex_with_exception(TypeError, 1, Object.new)
+    assert_complex_with_exception(TypeError, Object.new, 1)
+    assert_complex_with_exception(TypeError, :sym, 1.0)
 
     o = Object.new
     def o.to_c; raise; end
