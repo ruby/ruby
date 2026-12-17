@@ -2508,6 +2508,25 @@ class TestString < Test::Unit::TestCase
     assert_equal('aBcDEf', S('abcdef').gsub(/de|b/, "b" => "B", "de" => "DE"))
   end
 
+  def test_gsub_hash_with_redefined_eql
+    assert_separately([], <<~'RUBY')
+      class String
+        alias _orig_eq ==
+        def ==(other) = _orig_eq(other)
+        alias _orig_eql? eql?
+        def eql?(other)
+          ($keys ||= []) << self
+          _orig_eql?(other)
+        end
+      end
+      h = { Class.new(String).new("a") => "x" }
+      assert_equal("xbx", "aba".gsub(/a/, h))
+      20.times { Array.new(100) { "q" * 50 } }
+      GC.start
+      assert_equal(["a", "a"], $keys)
+    RUBY
+  end
+
   def test_hash
     assert_equal(S("hello").hash, S("hello").hash)
     assert_not_equal(S("hello").hash, S("helLO").hash)
