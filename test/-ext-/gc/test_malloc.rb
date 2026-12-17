@@ -153,4 +153,37 @@ class Test_GCMalloc < Test::Unit::TestCase
       end
     RUBY
   end
+
+  def test_gc_swept_frees_reduce_malloc_increase_during_lazy_sweep
+    malloc_limit = 8 * MIB
+    env = {
+      'RUBY_GC_MALLOC_LIMIT' => malloc_limit.to_s,
+      'RUBY_GC_MALLOC_LIMIT_MAX' => malloc_limit.to_s,
+      'RUBY_GC_OLDMALLOC_LIMIT' => (1024 * MIB).to_s,
+      'RUBY_GC_OLDMALLOC_LIMIT_MAX' => (1024 * MIB).to_s,
+      'RUBY_GC_HEAP_OLDOBJECT_LIMIT_FACTOR' => '1000',
+    }
+
+    # Ruby 4.0 lets lazy-sweep frees reduce malloc_increase before deciding
+    # whether another malloc GC is needed. Keep the child free of test/unit's
+    # boot allocations to make the sweep window deterministic.
+    assert_in_out_err([env, '-W0', '-r-test-/gc/malloc'], <<~RUBY, ['sweeping:0:5000'], [])
+      begin
+        GC.disable
+        strings = Array.new(10_000) { String.new(capacity: 4096) }
+        kept = strings.each_slice(2).map(&:first)
+        strings = nil
+        GC.enable
+
+        GC.start(immediate_sweep: false)
+        state = GC.latest_gc_info(:state)
+        count = GC.count
+        Bug::GC::Malloc.allocate(#{malloc_limit * 2})
+        puts "\#{state}:\#{GC.count - count}:\#{kept.length}"
+      ensure
+        GC.enable
+        Bug::GC::Malloc.deallocate
+      end
+    RUBY
+  end
 end
