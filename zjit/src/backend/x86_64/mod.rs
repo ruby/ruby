@@ -719,38 +719,17 @@ impl Assembler {
                 }
             }
 
-            // If the truthy value is a memory operand
-            if let Opnd::Mem(_) = truthy {
-                // If out aliases truthy, we must load truthy into the scratch
-                // register first to avoid clobbering it with the falsy mov.
-                if aliases_reg(&truthy, out_reg) {
-                    mov(cb, SCRATCH0_OPND.into(), truthy.into());
-                    if out != falsy {
-                        mov(cb, out.into(), falsy.into());
-                    }
-                    cmov_fn(cb, out.into(), SCRATCH0_OPND.into());
-                } else {
-                    if out != falsy {
-                        mov(cb, out.into(), falsy.into());
-                    }
-                    cmov_fn(cb, out.into(), truthy.into());
-                }
+            // Moving truthy into out would clobber falsy if falsy aliases out. Moving falsy
+            // first is safe then, since x86_scratch_split never leaves both operands in memory.
+            let (first, second, cmov) = if out != truthy && aliases_reg(&falsy, out_reg) {
+                (falsy, truthy, cmov_fn)
             } else {
-                // If out aliases falsy, we must load falsy into the scratch
-                // register first to avoid clobbering it with the truthy mov.
-                if aliases_reg(&falsy, out_reg) {
-                    mov(cb, SCRATCH0_OPND.into(), falsy.into());
-                    if out != truthy {
-                        mov(cb, out.into(), truthy.into());
-                    }
-                    cmov_neg(cb, out.into(), SCRATCH0_OPND.into());
-                } else {
-                    if out != truthy {
-                        mov(cb, out.into(), truthy.into());
-                    }
-                    cmov_neg(cb, out.into(), falsy.into());
-                }
+                (truthy, falsy, cmov_neg)
+            };
+            if out != first {
+                mov(cb, out.into(), first.into());
             }
+            cmov(cb, out.into(), second.into());
         }
 
         fn emit_load_gc_value(cb: &mut CodeBlock, gc_offsets: &mut Vec<CodePtr>, dest_reg: X86Opnd, value: VALUE) {
@@ -2836,6 +2815,42 @@ mod tests {
         0x9: mov qword ptr [rbp - 8], r11
         ");
         assert_snapshot!(cb.hexdump(), @"4c8b5df24c0f445df84c895df8");
+    }
+
+    #[test]
+    fn test_csel_split_stack_indirect_falsy_with_memory_out() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let _ = asm.csel_e(CFP, stack_indirect_mem(1));
+        asm.compile_with_num_regs(&mut cb, 0);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov r11, qword ptr [rbp - 0x10]
+        0x4: mov r11, qword ptr [r11]
+        0x7: cmove r11, r13
+        0xb: mov qword ptr [rbp - 8], r11
+        ");
+        assert_snapshot!(cb.hexdump(), @"4c8b5df04d8b1b4d0f44dd4c895df8");
+    }
+
+    #[test]
+    fn test_csel_out_reg_used_as_memory_base() {
+        let (mut asm, _) = setup_asm();
+        asm.push_insn(Insn::CSelE { truthy: Opnd::mem(64, CFP, 8), falsy: SP, out: CFP });
+        let block_order = asm.block_order();
+        asm.x86_scratch_split(&block_order);
+        let mut asm = asm.linearize();
+        let mut cb = CodeBlock::new_dummy();
+        for name in &asm.label_names {
+            cb.new_label(*name);
+        }
+        assert!(asm.x86_emit(&mut cb).is_ok());
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov r13, qword ptr [r13 + 8]
+        0x4: cmovne r13, rbx
+        ");
+        assert_snapshot!(cb.hexdump(), @"4d8b6d084c0f45eb");
     }
 
     #[test]
