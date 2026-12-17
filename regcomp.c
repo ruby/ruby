@@ -2515,6 +2515,7 @@ get_max_match_length(Node* node, OnigDistance *max, ScanEnv* env)
         break;
 
       case ENCLOSE_ABSENT:
+        *max = ONIG_INFINITE_DISTANCE;
         break;
       }
     }
