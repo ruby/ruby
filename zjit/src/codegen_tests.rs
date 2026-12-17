@@ -2637,11 +2637,13 @@ fn test_proc_iseq_dynamic() {
     eval("
         def test(p, x) = p.call(x, a: 2, b: 3)
         def test_with_stack(p, x) = 100 + p.call(x, a: 2, b: 3)
+        def test_array_aset(ary, p, x) = ary[0] = p.call(x, a: 2, b: 3)
+        @ary = [0]
         @l1 = ->(x, a:, b:) { tmp = x + a; tmp + b }
         @l2 = ->(x, a:, b:) { -> { x + a + b }.call }
-        2.times { test(@l1, 1); test(@l2, 1); test_with_stack(@l1, 1) }
+        2.times { test(@l1, 1); test(@l2, 1); test_with_stack(@l1, 1); test_array_aset(@ary, @l1, 1) }
     ");
-    assert_snapshot!(assert_compiles("[test(@l1, 10), test(@l2, 20), test_with_stack(@l1, 10)]"), @"[15, 25, 115]");
+    assert_snapshot!(assert_compiles("[test(@l1, 10), test(@l2, 20), test_with_stack(@l1, 10), test_array_aset(@ary, @l1, 30)]"), @"[15, 25, 115, 35]");
 }
 
 #[test]

@@ -3711,6 +3711,7 @@ impl Function {
         let fallback = self.new_block(insn_idx);
         let join = self.new_block(insn_idx);
         let result = self.push_insn(join, Insn::Param);
+        self.insn_types[result] = types::BasicObject;
         self.push_insn(block, Insn::CondBranch {
             val: is_null,
             if_true: BranchEdge { target: fallback, args: vec![] },
