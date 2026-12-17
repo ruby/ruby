@@ -4959,7 +4959,7 @@ impl Function {
         self.profiled_type_union_at(val, state).is_some_and(|union| union.is_subtype(ty))
     }
 
-    /// Union of the types in `insn`'s profile at `state`, if the profile saw all of its types (i.e. not megamorphic).
+    /// Union of the types in `insn`'s profile at `state`, if the profile has a complete record of all types observed (i.e. not megamorphic).
     fn profiled_type_union_at(&self, insn: InsnId, state: InsnId) -> Option<Type> {
         let summary = self.profile_summary(self.profiles.as_ref()?, insn, state);
         // A megamorphic profile counts some of its types only in `other`, not in the buckets
