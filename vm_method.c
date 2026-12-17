@@ -948,6 +948,7 @@ rb_method_table_insert0(VALUE klass, struct rb_id_table *table, ID method_id, co
         table_owner = RBASIC(table_owner)->klass;
     }
     VM_ASSERT_TYPE3(table_owner, T_CLASS, T_ICLASS, T_MODULE);
+    VM_ASSERT(!RB_TYPE_P(table_owner, T_MODULE) || me->defined_class == 0);
     rb_id_table_insert(table, method_id, (VALUE)me);
     RB_OBJ_WRITTEN(table_owner, Qundef, (VALUE)me);
 }
@@ -3163,18 +3164,16 @@ rb_add_alias(VALUE klass, ID alias_name, ID original_name, rb_method_visibility_
         method_entry_warnings_emit(&warnings);
         method_added(target_klass, alias_name, alias_me);
     }
+    else if (RB_TYPE_P(target_klass, T_MODULE)) {
+        // defined_class should not be set for Modules
+        rb_method_entry_set(target_klass, alias_name, orig_me, visi);
+    }
     else {
         rb_method_entry_t *alias_me;
 
         alias_me = method_entry_set(target_klass, alias_name, orig_me, visi, orig_me->owner);
         RB_OBJ_WRITE(alias_me, &alias_me->owner, target_klass);
-
-        if (RB_TYPE_P(target_klass, T_MODULE)) {
-            // defined_class should not be set
-        }
-        else {
-            RB_OBJ_WRITE(alias_me, &alias_me->defined_class, orig_me->defined_class);
-        }
+        RB_OBJ_WRITE(alias_me, &alias_me->defined_class, orig_me->defined_class);
     }
 }
 
