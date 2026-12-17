@@ -1997,6 +1997,43 @@ stack_double(OnigStackType** arg_stk_base, OnigStackType** arg_stk_end,
   }\
 } while(0)
 
+#ifdef USE_MONOMANIAC_CHECK_CAPTURES_IN_ENDLESS_REPEAT
+/* 0: continue the repeat, 1: finish, -1: backtrack */
+static inline int
+empty_repeat_status(const OnigStackType* stk_base, const OnigStackType* marker,
+                    const OnigStackType* stk, const OnigStackIndex* mem_start_stk,
+                    const OnigStackIndex* mem_end_stk, const regex_t* reg,
+                    const UChar* s)
+{
+  if (marker->u.null_check.pstr != s) return 0;
+
+  int status = 1;
+  for (const OnigStackType* k = marker + 1; k < stk; k++) {
+    if (k->type != STK_MEM_START) continue;
+
+    int mem = k->u.mem.num;
+    if (k->u.mem.end == INVALID_STACK_INDEX) return 0;
+    int stacked_end = BIT_STATUS_AT(reg->bt_mem_end, mem);
+    const UChar* old_end = stacked_end
+      ? STACK_AT(k->u.mem.end)->u.mem.pstr : (const UChar*)k->u.mem.end;
+    const UChar* old_start = STACK_AT(k->u.mem.start)->u.mem.pstr;
+
+    if (old_start == old_end) {
+      /* empty capture, backtrack if moved, unless another capture worked */
+      if (old_end != s) status = -1;
+      continue;
+    }
+
+    /* assertions can capture text without moving the repeat */
+    OnigStackIndex start = mem_start_stk[mem], end = mem_end_stk[mem];
+    if (start == INVALID_STACK_INDEX || end == INVALID_STACK_INDEX) return 0;
+    const UChar* current_end = stacked_end
+      ? STACK_AT(end)->u.mem.pstr : (const UChar*)end;
+    if (STACK_AT(start)->u.mem.pstr != old_start || current_end != old_end) return 0;
+  }
+  return status;
+}
+
 #define STACK_NULL_CHECK_MEMST(isnull,id,s,reg) do {\
   OnigStackType* k = STACK_AT((stk-1)->null_check)+1;\
   while (1) {\
@@ -2004,33 +2041,8 @@ stack_double(OnigStackType** arg_stk_base, OnigStackType** arg_stk_end,
     STACK_BASE_CHECK(k, "STACK_NULL_CHECK_MEMST"); \
     if (k->type == STK_NULL_CHECK_START) {\
       if (k->u.null_check.num == (id)) {\
-        if (k->u.null_check.pstr != (s)) {\
-          (isnull) = 0;\
-          break;\
-        }\
-        else {\
-          UChar* endp;\
-          (isnull) = 1;\
-          while (k < stk) {\
-            if (k->type == STK_MEM_START) {\
-              if (k->u.mem.end == INVALID_STACK_INDEX) {\
-                (isnull) = 0; break;\
-              }\
-              if (BIT_STATUS_AT(reg->bt_mem_end, k->u.mem.num))\
-                endp = STACK_AT(k->u.mem.end)->u.mem.pstr;\
-              else\
-                endp = (UChar* )k->u.mem.end;\
-              if (STACK_AT(k->u.mem.start)->u.mem.pstr != endp) {\
-                (isnull) = 0; break;\
-              }\
-              else if (endp != s) {\
-                (isnull) = -1; /* empty, but position changed */ \
-              }\
-            }\
-            k++;\
-          }\
-          break;\
-        }\
+        (isnull) = empty_repeat_status(stk_base, k, stk, mem_start_stk, mem_end_stk, reg, s);\
+        break;\
       }\
     }\
   }\
@@ -2045,33 +2057,8 @@ stack_double(OnigStackType** arg_stk_base, OnigStackType** arg_stk_end,
     if (k->type == STK_NULL_CHECK_START) {\
       if (k->u.null_check.num == (id)) {\
         if (level == 0) {\
-          if (k->u.null_check.pstr != (s)) {\
-            (isnull) = 0;\
-            break;\
-          }\
-          else {\
-            UChar* endp;\
-            (isnull) = 1;\
-            while (k < stk) {\
-              if (k->type == STK_MEM_START) {\
-                if (k->u.mem.end == INVALID_STACK_INDEX) {\
-                  (isnull) = 0; break;\
-                }\
-                if (BIT_STATUS_AT(reg->bt_mem_end, k->u.mem.num))\
-                  endp = STACK_AT(k->u.mem.end)->u.mem.pstr;\
-                else\
-                  endp = (UChar* )k->u.mem.end;\
-                if (STACK_AT(k->u.mem.start)->u.mem.pstr != endp) {\
-                  (isnull) = 0; break;\
-                }\
-                else if (endp != s) {\
-                  (isnull) = -1; /* empty, but position changed */ \
-                }\
-              }\
-              k++;\
-            }\
-            break;\
-          }\
+          (isnull) = empty_repeat_status(stk_base, k, stk, mem_start_stk, mem_end_stk, reg, s);\
+          break;\
         }\
         else {\
           level--;\
@@ -2083,6 +2070,8 @@ stack_double(OnigStackType** arg_stk_base, OnigStackType** arg_stk_end,
     }\
   }\
 } while(0)
+
+#endif /* USE_MONOMANIAC_CHECK_CAPTURES_IN_ENDLESS_REPEAT */
 
 #define STACK_GET_REPEAT(id, k) do {\
   int level = 0;\
