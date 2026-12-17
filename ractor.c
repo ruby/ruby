@@ -2937,11 +2937,11 @@ courier_capture_hooked(struct courier_build *b, VALUE obj, uint32_t id, enum cou
     b->c->nodes[id].u.hooked.payload_id = payload_id;
 }
 
-/* A move carries the singleton class with its object; a copy drops it, like #dup. */
+/* Both a copy and a move drop the singleton class, like #dup. */
 static inline VALUE
 courier_klass(struct courier_build *b, VALUE obj)
 {
-    return b->copy ? rb_obj_class(obj) : RBASIC_CLASS(obj);
+    return rb_obj_class(obj);
 }
 
 /* Capture obj into the courier, recurse into its children, return its node id.  The id
@@ -3214,13 +3214,6 @@ move_preflight(VALUE obj, struct move_preflight_ctx *ctx)
     st_insert(seen, (st_data_t)obj, 0);
     ctx->nodes++;
 
-    /* The receiver takes over a materialized singleton class, so its contents have to
-     * be movable too. */
-    VALUE klass = RBASIC_CLASS(obj);
-    if (RB_UNLIKELY(klass && FL_TEST_RAW(klass, FL_SINGLETON))) {
-        rb_class_check_singleton_movable(klass);
-    }
-
     switch (BUILTIN_TYPE(obj)) {
       case T_STRING:
       case T_OBJECT:
@@ -3451,19 +3444,13 @@ rb_ractor_courier_build_move(VALUE obj, struct rb_ractor_courier **slot)
     return c;
 }
 
-/* Shells are created with the base/real class, so re-attach the original subclass or
- * singleton class (classes are shareable; the reference is safe).  A singleton's
- * attached object still points at the sender's source: re-attach it to the shell. */
+/* Shells are created with the base class, so set the original subclass (classes are
+ * shareable; the reference is safe). */
 static void
 courier_apply_klass(VALUE shell, VALUE klass)
 {
     if (klass != RBASIC_CLASS(shell)) {
         RBASIC_SET_CLASS(shell, klass);
-    }
-    if (RB_UNLIKELY(FL_TEST_RAW(klass, FL_SINGLETON))) {
-        rb_singleton_class_attached(klass, shell);
-        /* the singleton class follows its object, which is now this Ractor's */
-        rb_class_take_ownership(klass);
     }
 }
 
@@ -3500,8 +3487,6 @@ rb_ractor_courier_materialize(struct rb_ractor_courier *c)
             courier_apply_klass(shell, n->u.hash.klass);
             break;
           case COURIER_KIND_OBJECT:
-            /* A singleton class cannot allocate, so make an instance of the real class
-             * and re-attach it afterwards */
             shell = rb_obj_alloc(rb_class_real(n->u.obj.klass));
             courier_apply_klass(shell, n->u.obj.klass);
             break;
