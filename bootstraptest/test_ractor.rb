@@ -3531,6 +3531,49 @@ assert_equal 'ok', <<~'RUBY'
   result
 RUBY
 
+assert_equal 'ok', <<~'RUBY'
+  $VERBOSE = nil
+  module StaleJITConst
+    V = 0
+  end
+
+  reports = Queue.new
+  Thread.new { loop { reports << Ractor.receive } }
+
+  result = :ok
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+  while result == :ok && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+    StaleJITConst.const_set(:V, 0)
+    rs = eval(<<~'CODE')
+      4.times.map do
+        Ractor.new do
+          reads = 0
+          loop do
+            v = StaleJITConst::V
+            sleep 0.001 if (reads += 1) % 1000 == 0
+            break if v == :stop
+            if v == -1
+              Ractor.main << :ok
+              break
+            end
+          end
+        end
+      end
+    CODE
+    10.times { |i| StaleJITConst.const_set(:V, i) }
+    StaleJITConst.const_set(:V, -1)
+    rs.size.times do
+      unless reports.pop(timeout: 5)
+        result = "a Ractor never saw V = -1"
+        break
+      end
+    end
+    StaleJITConst.const_set(:V, :stop)
+    rs.each(&:join)
+  end
+  result
+RUBY
+
 # Constant cache tracking and invalidation are race free
 assert_equal 'ok', <<~'RUBY'
   $VERBOSE = nil
