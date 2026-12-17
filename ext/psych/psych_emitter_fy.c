@@ -198,12 +198,12 @@ static VALUE start_document_try(VALUE d)
         Check_Type(tags, T_ARRAY);
         len = RARRAY_LEN(tags);
         if (len > 0) {
-            /* Ruby array keeps the exported strings reachable for the GC while
-             * their C pointers live in tag_storage. */
+            rb_len_t count;
+
+            /* Convert every tag before taking any pointer: to_str can run
+             * arbitrary code, and the converted strings must stay reachable. */
             guard = rb_ary_new_capa(len * 2);
-            data->tag_storage = xcalloc((size_t)len, sizeof(struct fy_tag));
-            data->tag_ptrs = xcalloc((size_t)len + 1, sizeof(struct fy_tag *));
-            for (i = 0; i < len; i++) {
+            for (i = 0; i < len && i < RARRAY_LEN(tags); i++) {
                 VALUE tuple = RARRAY_AREF(tags, i);
                 VALUE name, value;
                 Check_Type(tuple, T_ARRAY);
@@ -214,15 +214,21 @@ static VALUE start_document_try(VALUE d)
                 value = RARRAY_AREF(tuple, 1);
                 StringValue(name);
                 StringValue(value);
-                name  = rb_str_export_to_enc(name, encoding);
-                value = rb_str_export_to_enc(value, encoding);
-                rb_ary_push(guard, name);
-                rb_ary_push(guard, value);
+                rb_ary_push(guard, rb_str_export_to_enc(name, encoding));
+                rb_ary_push(guard, rb_str_export_to_enc(value, encoding));
+            }
+
+            count = RARRAY_LEN(guard) / 2;
+            data->tag_storage = xcalloc((size_t)count + 1, sizeof(struct fy_tag));
+            data->tag_ptrs = xcalloc((size_t)count + 1, sizeof(struct fy_tag *));
+            for (i = 0; i < count; i++) {
+                VALUE name = RARRAY_AREF(guard, i * 2);
+                VALUE value = RARRAY_AREF(guard, i * 2 + 1);
                 data->tag_storage[i].handle = StringValueCStr(name);
                 data->tag_storage[i].prefix = StringValueCStr(value);
                 data->tag_ptrs[i] = &data->tag_storage[i];
             }
-            data->tag_ptrs[len] = NULL;
+            data->tag_ptrs[count] = NULL;
         }
     }
 

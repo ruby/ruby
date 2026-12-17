@@ -201,6 +201,46 @@ module Psych
       assert_not_include @out.string, "%YAML"
     end
 
+    def test_tag_directive_mutated_by_later_to_str
+      prefix = "tag:" + "a" * 4000
+      handle = Object.new
+      handle.define_singleton_method(:to_str) do
+        prefix.replace("tag:short")
+        Array.new(100) { "tag:other" + "b" * 3990 }
+        "!b!"
+      end
+
+      @emitter.start_stream Psych::Nodes::Stream::UTF8
+      @emitter.start_document [], [["!a!", prefix], [handle, "tag:b.example,2000:"]], false
+      @emitter.scalar "x", nil, nil, true, false, 1
+      @emitter.end_document true
+      @emitter.end_stream
+
+      assert_include @out.string, "%TAG !a! tag:short\n"
+    end
+
+    def test_transcoded_tag_directive_survives_gc
+      prefix = "tag:" + "a" * 4000
+      handle = Object.new
+      handle.define_singleton_method(:to_str) do
+        GC.start
+        Array.new(100) { "tag:other" + "b" * 3990 }
+        "!b!"
+      end
+      tags = [
+        ["!a!".encode("UTF-16LE"), prefix.encode("UTF-16LE")],
+        [handle, "tag:b.example,2000:"],
+      ]
+
+      @emitter.start_stream Psych::Nodes::Stream::UTF8
+      @emitter.start_document [], tags, false
+      @emitter.scalar "x", nil, nil, true, false, 1
+      @emitter.end_document true
+      @emitter.end_stream
+
+      assert_include @out.string, "%TAG !a! #{prefix}\n"
+    end
+
     def test_emitter_survives_compaction
       omit "compaction is not supported" unless GC.respond_to?(:verify_compaction_references)
 

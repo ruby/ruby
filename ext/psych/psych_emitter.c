@@ -170,6 +170,7 @@ static VALUE start_document_try(VALUE d)
     yaml_event_t event;
     yaml_version_directive_t version_directive;
     yaml_version_directive_t * version_ptr = NULL;
+    VALUE strings = Qnil;
     TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
 
     Check_Type(version, T_ARRAY);
@@ -186,14 +187,16 @@ static VALUE start_document_try(VALUE d)
     if(RTEST(tags)) {
         rb_len_t i = 0;
         rb_len_t len;
+        rb_len_t count;
         rb_encoding * encoding = rb_utf8_encoding();
 
         Check_Type(tags, T_ARRAY);
 
         len = RARRAY_LEN(tags);
-        data->head = xcalloc((size_t)len, sizeof(yaml_tag_directive_t));
-        tail = data->head;
+        strings = rb_ary_new_capa(len * 2);
 
+        /* Convert every tag before taking any pointer: to_str can run
+         * arbitrary code, and the converted strings must stay reachable. */
         for(i = 0; i < len && i < RARRAY_LEN(tags); i++) {
             VALUE tuple = RARRAY_AREF(tags, i);
             VALUE name;
@@ -209,8 +212,17 @@ static VALUE start_document_try(VALUE d)
             value = RARRAY_AREF(tuple, 1);
             StringValue(name);
             StringValue(value);
-            name = rb_str_export_to_enc(name, encoding);
-            value = rb_str_export_to_enc(value, encoding);
+            rb_ary_push(strings, rb_str_export_to_enc(name, encoding));
+            rb_ary_push(strings, rb_str_export_to_enc(value, encoding));
+        }
+
+        count = RARRAY_LEN(strings) / 2;
+        data->head = xcalloc((size_t)count, sizeof(yaml_tag_directive_t));
+        tail = data->head;
+
+        for(i = 0; i < count; i++) {
+            VALUE name = RARRAY_AREF(strings, i * 2);
+            VALUE value = RARRAY_AREF(strings, i * 2 + 1);
 
             tail->handle = (yaml_char_t *)StringValueCStr(name);
             tail->prefix = (yaml_char_t *)StringValueCStr(value);
@@ -228,6 +240,7 @@ static VALUE start_document_try(VALUE d)
             )) {
         rb_raise(rb_eRuntimeError, "failed to initialize document start event");
     }
+    RB_GC_GUARD(strings);
 
     emit(emitter, &event);
 
