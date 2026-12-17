@@ -195,6 +195,29 @@ class TestThreadQueue < Test::Unit::TestCase
     t2&.kill&.join
   end
 
+  def test_sized_queue_push_timeout_expired_after_wakeup
+    q = Thread::SizedQueue.new(1)
+    q << 1
+
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    t1 = Thread.new { q.push(2, timeout: 0.05) }
+    sleep 0.01 until t1.stop?
+    t2 = Thread.new { q.push(3) }
+    sleep 0.01 until t2.stop?
+
+    # Keep running until t1's timeout has expired, so that the pop below
+    # wakes t1 when it is already past its deadline.
+    nil while Process.clock_gettime(Process::CLOCK_MONOTONIC) < start + 0.1
+    assert_equal 1, q.pop
+
+    assert_equal t1, t1.join(10)
+    q.pop if t1.value
+    assert_equal t2, t2.join(10), "a free slot must not be left while a pusher waits"
+  ensure
+    t1&.kill&.join
+    t2&.kill&.join
+  end
+
   def test_sized_queue_push_interrupt
     q = Thread::SizedQueue.new(1)
     q.push(1)
