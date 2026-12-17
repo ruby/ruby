@@ -2318,7 +2318,7 @@ io_fwritev(int argc, const VALUE *argv, rb_io_t *fptr)
         if (converted)
             OBJ_FREEZE(str);
 
-        tmp = rb_str_tmp_frozen_acquire(str);
+        tmp = rb_str_no_gvl_safe_acquire(str);
         tmp_array[i] = tmp;
 
         /* iov[0] is reserved for buffer of fptr */
@@ -2330,7 +2330,7 @@ io_fwritev(int argc, const VALUE *argv, rb_io_t *fptr)
     if (v1) ALLOCV_END(v1);
 
     for (i = 0; i < argc; i++) {
-        rb_str_tmp_frozen_release(argv[i], tmp_array[i]);
+        rb_str_no_gvl_safe_release(argv[i], tmp_array[i]);
     }
 
     if (v2) ALLOCV_END(v2);
@@ -6396,11 +6396,11 @@ rb_io_syswrite(VALUE io, VALUE str)
         rb_warn("syswrite for buffered IO");
     }
 
-    tmp = rb_str_tmp_frozen_acquire(str);
+    tmp = rb_str_no_gvl_safe_acquire(str);
     RSTRING_GETMEM(tmp, ptr, len);
     n = rb_io_write_memory(fptr, ptr, len);
     if (n < 0) rb_sys_fail_path(fptr->pathv);
-    rb_str_tmp_frozen_release(str, tmp);
+    rb_str_no_gvl_safe_release(str, tmp);
 
     return LEN2NUM(n);
 }
@@ -6650,13 +6650,13 @@ rb_io_pwrite(VALUE io, VALUE str, VALUE offset)
     arg.io = fptr;
     arg.fd = fptr->fd;
 
-    tmp = rb_str_tmp_frozen_acquire(str);
+    tmp = rb_str_no_gvl_safe_acquire(str);
     arg.buf = RSTRING_PTR(tmp);
     arg.count = (size_t)RSTRING_LEN(tmp);
 
     n = (ssize_t)pwrite_internal_call((VALUE)&arg);
     if (n < 0) rb_sys_fail_path(fptr->pathv);
-    rb_str_tmp_frozen_release(str, tmp);
+    rb_str_no_gvl_safe_release(str, tmp);
 
     return SSIZET2NUM(n);
 }
