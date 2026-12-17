@@ -2274,6 +2274,23 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal(0, /x(?<d>[a-z]*)/.match("x0d42").integer_at(:d))
   end
 
+  def test_match_integer_at_ascii_incompatible_encoding
+    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |enc|
+      re = Regexp.new('(\d+)'.encode(enc))
+      m = re.match("abc 42 xyz".encode(enc))
+      assert_raise(Encoding::CompatibilityError, enc) { m.integer_at(1) }
+      assert_raise(Encoding::CompatibilityError, enc) { m.integer_at(0) }
+
+      re_empty = Regexp.new('(\d*)'.encode(enc))
+      m_empty = re_empty.match("abc".encode(enc))
+      assert_raise(Encoding::CompatibilityError, enc) { m_empty.integer_at(1) }
+
+      re_opt = Regexp.new('(\d+)?'.encode(enc))
+      m_unmatched = re_opt.match("abc".encode(enc))
+      assert_nil(m_unmatched.integer_at(1), enc)
+    end
+  end
+
   def test_regexp_popped
     EnvUtil.suppress_warning do
       assert_nothing_raised { eval("a = 1; /\#{ a }/; a") }
