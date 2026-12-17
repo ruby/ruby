@@ -5428,7 +5428,7 @@ proc_ruby2_keywords(VALUE procval)
  * in one block.
  *
  *     %w[test me please].each { puts _1.upcase } # prints TEST, ME, PLEASE
- *     {a: 100, b: 200}.map { "#{_1} = #{_2}" } # => "a = 100", "b = 200"
+ *     {a: 100, b: 200}.map { "#{_1} = #{_2}" } # => ["a = 100", "b = 200"]
  *
  * Parameter names from +_1+ to +_9+ are supported:
  *
