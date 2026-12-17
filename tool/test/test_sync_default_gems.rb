@@ -25,16 +25,15 @@ module Test_SyncDefaultGems
   class TestMessageFilter < Test::Unit::TestCase
     def assert_message_filter(expected, trailers, input, repo = "ruby/test", sha = "0123456789")
       subject, *expected = expected
+      expected.reject!(&:empty?)
       expected = [
         "[#{repo}] #{subject}\n",
+        *("\n" unless expected.empty?),
         *expected.map {_1+"\n"},
         "\n",
-        "https://github.com/#{repo}/commit/#{sha[0, 10]}\n",
+        *trailers&.map {_1+"\n"},
+        "Upstream-commit: https://github.com/#{repo}/commit/#{sha[0, 10]}\n",
       ]
-      if trailers
-        expected << "\n"
-        expected.concat(trailers.map {_1+"\n"})
-      end
 
       out = SyncDefaultGems.message_filter(repo, sha, input)
       assert_pattern_list(expected, out)
@@ -75,6 +74,21 @@ module Test_SyncDefaultGems
       assert_message_filter(expected, trailers, [expected, "", trailers, ""].join("\n"))
     end
 
+    def test_other_trailers
+      expected = [
+        "commit something",
+      ]
+      trailers = [
+        "Reported-by: nobody",
+        "Signed-off-by: svn <svn@ruby-lang.org>",
+        "Reviewed-by: reviewer <reviewer@ruby-lang.org>",
+        "Refs: #1",
+        "Fixes: [Bug #0]",
+        "Co-Authored-By: git <git@ruby-lang.org>",
+      ]
+      assert_message_filter(expected, trailers, [expected, "", trailers, ""].join("\n"))
+    end
+
     def test_co_authored_by_no_newline
       expected = [
         "commit something",
@@ -92,6 +106,13 @@ module Test_SyncDefaultGems
         "- next body line",
       ]
       assert_message_filter(expected, nil, [expected[0], expected[2], ""].join("\n"))
+    end
+
+    def test_multiline_subject
+      expected = [
+        "folded subject lines",
+      ]
+      assert_message_filter(expected, nil, "folded subject\n  lines")
     end
   end
 
@@ -226,7 +247,7 @@ module Test_SyncDefaultGems
       assert_equal("# OK!\n", File.read("src/lib/common.rb"))
       log = top_commit("src", format: "%B").lines
       assert_equal("[ruby/#@target] OK\n", log.first, out)
-      assert_match(%r[/ruby/#{@target}/commit/\h+$], log.last, out)
+      assert_match(%r[Upstream-commit: https://github.com/ruby/#{@target}/commit/\h+$], log.last, out)
       assert_operator(top_commit(@target), :start_with?, log.last[/\h+$/], out)
     end
 
