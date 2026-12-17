@@ -351,6 +351,7 @@ module Psych
         when /^!ruby\/marshalable:(.*)$/
           name = $1
           klass = resolve_class(name)
+          class_loader.check_marshalable(name)
           obj = register(o, klass.allocate)
 
           if obj.respond_to?(:init_with)

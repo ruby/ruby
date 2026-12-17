@@ -300,6 +300,10 @@ module Psych
   # String or Hash is listed in +permitted_classes+; otherwise a
   # Psych::DisallowedInstanceVariables exception is raised.
   #
+  # The <tt>!ruby/marshalable</tt> tag is never loaded, even for a permitted
+  # class; a Psych::DisallowedMarshalable exception is raised instead.  Use
+  # Psych.unsafe_load to load such objects from trusted input.
+  #
   # Permitting a class lets the YAML set arbitrary instance variables on
   # instances of that class.  Each new instance variable name creates a
   # symbol that is never garbage collected, so untrusted input loaded with
