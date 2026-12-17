@@ -2222,6 +2222,28 @@ class TestIOBuffer < Test::Unit::TestCase
     end
   end
 
+  def test_resize_private_file_mapping_beyond_end_of_file
+    Tempfile.create(%w"buffer .txt") do |file|
+      file.write("Hello World")
+      file.flush
+
+      buffer = IO::Buffer.map(file, nil, 0, IO::Buffer::PRIVATE)
+      begin
+        buffer.set_string("J")
+        size = IO::Buffer::PAGE_SIZE * 3
+        buffer.resize(size)
+        assert_equal size, buffer.size
+        assert_equal "Jello World", buffer.get_string(0, 11)
+        assert_equal "\0" * (size - 11), buffer.get_string(11)
+
+        file.seek(0)
+        assert_equal "Hello World", file.read
+      ensure
+        buffer&.free
+      end
+    end
+  end
+
   def test_empty_views_do_not_overlap_nonempty_masks
     buffer = IO::Buffer.new(8)
     buffer.set_string("abcdefgh")
