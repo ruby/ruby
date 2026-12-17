@@ -1832,7 +1832,6 @@ impl Assembler {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "disasm")]
     use crate::disasms_with;
     use crate::{assert_disasm_snapshot, hexdumps};
 
@@ -2346,7 +2345,6 @@ mod tests {
     /// - Instruction addresses are left out, and branches to instructions in the listing
     ///   use labels instead.
     /// - Each run of nops is collapsed into one `nop sled`.
-    #[cfg(feature = "disasm")]
     fn stable_disasm(cb: &CodeBlock, target: CodePtr) -> String {
         fn parse_imm(imm: &str) -> Option<u64> {
             match imm.strip_prefix("0x") {

@@ -28,7 +28,7 @@ mod cast;
 mod virtualmem;
 mod asm;
 mod backend;
-#[cfg(feature = "disasm")]
+#[cfg(any(test, feature = "disasm"))]
 mod disasm;
 mod options;
 mod perf;
