@@ -626,6 +626,9 @@ rb_zjit_weak_references_new(void)
 // a small cap to bound per-call-site code size without a runtime LIR loop.
 #define ZJIT_MAX_DYNAMIC_PROC_EXTRA_LOCALS 8
 
+extern bool rb_zjit_stats_p;
+bool rb_zjit_iseq_compiled_p(const rb_iseq_t *iseq);
+
 // Return `rb_proc_t *` if `recv` is a compiled lambda ISEQ whose `jit_entry`
 // can be entered directly with caller arguments in caller order, else NULL.
 const rb_proc_t *
@@ -643,6 +646,11 @@ rb_zjit_resolve_proc_iseq_dynamic(VALUE recv, const struct rb_call_data *cd)
     const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
     // NULL covers both uncompiled ISEQs and invalidated ones (rb_iseq_reset_jit_func() clears jit_entry).
     if (body->jit_entry == NULL) {
+        return NULL;
+    }
+    // Under --zjit-stats, failed compilations install gen_compile_error_counter() into jit_entry.
+    // It returns Qundef without materializing JIT frames, so JIT code must not call it directly.
+    if (rb_zjit_stats_p && !rb_zjit_iseq_compiled_p(iseq)) {
         return NULL;
     }
 

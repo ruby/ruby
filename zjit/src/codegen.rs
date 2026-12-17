@@ -2108,6 +2108,20 @@ unsafe extern "C" {
     ) -> *const rb_proc_t;
 }
 
+/// Return true if `iseq`'s latest version is [`IseqStatus::Compiled`].
+#[unsafe(no_mangle)]
+pub extern "C" fn rb_zjit_iseq_compiled_p(iseq: IseqPtr) -> bool {
+    let payload = get_iseq_payload_ptr(iseq);
+    if payload.is_null() {
+        return false;
+    }
+    let versions = unsafe { &*std::ptr::addr_of!((*payload).versions) };
+    matches!(
+        versions.last().map(|version| &unsafe { version.as_ref() }.status),
+        Some(IseqStatus::Compiled(_))
+    )
+}
+
 /// Emit a direct call to a runtime-resolved lambda ISEQ's interpreter entry
 /// (`ISEQ_BODY(iseq)->jit_entry`) via trampoline (see `ZJITState::get_jit_entry_call_trampoline`).
 ///
