@@ -912,6 +912,27 @@ class Rational_Test < Test::Unit::TestCase
     assert_equal(1e-23, Rational(1, 10**23).to_f, "Bug #14637")
   end
 
+  def test_float_conversion_with_large_rational
+    n = (2**1024) - (2**970)
+    [n - 1, n, -n, -(n + 1)].each do |numerator|
+      rational = Rational(numerator, numerator + 1)
+      assert_equal(1.0, Float(rational))
+      assert_equal(1.0, rational.to_f)
+      assert_equal(1.0, Math.sqrt(rational))
+      assert_equal(1.0, rational ** 0.5)
+    end
+
+    assert_equal(Float::INFINITY, Float(Rational(2**1100, 1)))
+    assert_equal(Float::INFINITY, Rational(2**1100, 1).to_f)
+    assert_equal(Float::INFINITY, Math.sqrt(Rational(2**1100, 1)))
+    assert_equal(Float::INFINITY, Rational(2**1100, 1) ** 0.5)
+
+    assert_equal(0.0, Float(Rational(1, 2**1100)))
+    assert_equal(0.0, Rational(1, 2**1100).to_f)
+    assert_equal(0.0, Math.sqrt(Rational(1, 2**1100)))
+    assert_equal(0.0, Rational(1, 2**1100) ** 0.5)
+  end
+
   def test_to_c
     assert_equal(Complex(Rational(3,2)), Rational(3,2).to_c)
     assert_equal(Complex(Rational(3,2)), Complex(Rational(3,2)))

@@ -3765,7 +3765,7 @@ rat2dbl_without_to_f(VALUE x)
 {
     VALUE num = rb_rational_num(x);
     VALUE den = rb_rational_den(x);
-    return num2dbl_without_to_f(num) / num2dbl_without_to_f(den);
+    return rb_int_fdiv_double(num, den);
 }
 
 #define special_const_to_float(val, pre, post) \
