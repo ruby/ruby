@@ -1497,60 +1497,25 @@ assert_equal 'true', %q{
   end.value
 }
 
-# A moved object takes its singleton class's ownership with it, so the receiver
-# can keep defining singleton methods on it
-assert_equal '[:from_main, :from_ractor]', %q{
+# A move drops the singleton class, like a copy (and #dup) does, even one holding
+# unshareable values
+assert_equal '[Object, [], false]', %q{
   o = Object.new
-  def o.foo = :from_main   # materializes the singleton class here, in the main Ractor
+  def o.foo = :from_main
+  o.singleton_class.instance_variable_set(:@iv, +'sender')
+  k = o.singleton_class
 
   r = Ractor.new do
     x = Ractor.receive
-    def x.bar = :from_ractor
-    [x.foo, x.bar]
+    [x.class, x.singleton_methods, x.singleton_class.equal?(Ractor.receive)]
   end
   r.send(o, move: true)
+  r.send(k)
   r.value.inspect
 }
 
-# ... the whole eigenclass chain goes with it, so `class << obj.singleton_class`
-# keeps working for the receiver
-assert_equal 'true', %q{
-  o = Object.new
-  def o.foo = :main
-  o.singleton_class.singleton_class    # materialize it here, in the main Ractor
-
-  port = Ractor::Port.new
-  r = Ractor.new(port) do |port|
-    x = Ractor.receive
-    x.singleton_class.singleton_class.define_method(:mm) { :sub }
-    port << x.singleton_class.mm
-  end
-  r.send(o, move: true)
-  res = port.receive
-  r.join
-  (res == :sub).to_s
-}
-
-# ... but the move is refused when that singleton class holds unshareable values,
-# which the sender would keep while the receiver became their owner
-assert_equal 'can not move an object whose singleton class has variable @iv referring to an unshareable object', <<~'RUBY', frozen_string_literal: false
-  o = Object.new
-  o.singleton_class.instance_variable_set(:@iv, 'sender')
-
-  r = Ractor.new { Ractor.receive }
-  msg = begin
-    r.send(o, move: true)
-    'no error'
-  rescue Ractor::IsolationError => e
-    e.message
-  end
-  r.send(1)
-  r.join
-  msg
-  RUBY
-
-# ... and it comes back when the object is moved back
-assert_equal '[:from_main, :from_ractor, :from_main_again]', %q{
+# ... and the moved object can get new singleton methods on either side
+assert_equal '[false, false, :from_main_again]', %q{
   o = Object.new
   def o.foo = :from_main
 
@@ -1564,7 +1529,7 @@ assert_equal '[:from_main, :from_ractor, :from_main_again]', %q{
 
   back = port.receive
   def back.baz = :from_main_again
-  [back.foo, back.bar, back.baz].inspect
+  [back.respond_to?(:foo), back.respond_to?(:bar), back.baz].inspect
 }
 
 # A Ractor has full use of the cvars of a class it created, unshareable values included
@@ -2768,7 +2733,7 @@ assert_equal 'ok', %q{
       when Struct
         obj.a == 'a'
       when Object
-        obj.a == 'a'
+        obj.instance_variable_get(:@a) == 'a'
       end
       port << val
     end
@@ -3371,10 +3336,8 @@ assert_equal '["MyStr", "MyAry", "MyHash"]', %q{
   r.value.inspect
 }
 
-# Moving an object with a singleton class must keep its singleton methods and reattach the
-# rebuilt singleton class to the new object; otherwise it keeps pointing at the original the
-# sender's attach invalidated.  Covers T_OBJECT, String and Struct.
-assert_equal '[[:obj, true], [:str, true], [:strct, true]]', %q{
+# Moving an object with a singleton class drops it, for T_OBJECT, String and Struct
+assert_equal '[[[], false], [[], false], [[], false]]', %q{
   o = Object.new
   def o.m; :obj end
   s = +"str"
@@ -3385,7 +3348,7 @@ assert_equal '[[:obj, true], [:str, true], [:strct, true]]', %q{
     3.times.map do
       v = Ractor.receive
       GC.start
-      [v.m, v.method(:m).owner.attached_object.equal?(v)]
+      [v.singleton_methods, v.respond_to?(:m)]
     end
   end
   [o, s, st].each { |x| r.send(x, move: true) }
