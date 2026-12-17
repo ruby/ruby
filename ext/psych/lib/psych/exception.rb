@@ -32,6 +32,12 @@ module Psych
     end
   end
 
+  class DisallowedMarshalable < Exception
+    def initialize klass_name
+      super "Tried to load a marshalable object: #{klass_name}"
+    end
+  end
+
   class DisallowedInstanceVariables < Exception
     def initialize klass_name
       super "Tried to set instance variables on unspecified class: #{klass_name}"

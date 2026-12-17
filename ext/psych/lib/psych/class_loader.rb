@@ -40,6 +40,11 @@ module Psych
     def check_ivars obj
     end
 
+    # Raises if objects may not be loaded through marshal_load. The
+    # unrestricted loader allows it for any class.
+    def check_marshalable klassname
+    end
+
     constants.each do |const|
       konst = const_get const
       class_eval <<~RUBY, __FILE__, __LINE__ + 1
@@ -108,6 +113,10 @@ module Psych
         if BUILTIN_CLASSES.include?(klass) && !@classes.include?(klass.name)
           raise DisallowedInstanceVariables.new(klass.name)
         end
+      end
+
+      def check_marshalable klassname
+        raise DisallowedMarshalable.new(klassname)
       end
 
       private
