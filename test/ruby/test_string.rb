@@ -1341,123 +1341,53 @@ class TestString < Test::Unit::TestCase
   def test_concat_chilled_string_warning
     return unless @cls == String
 
-    assert_separately([], "#{<<-"{#"}\n#{<<-'};'}")
-    $target = "abcdefghij"
-    END {
-      $target << $target
-      assert_equal("\\xff\\xfe\\xfd\\xff\\xfe\\xfd".b, $target)
-    }
-    {#
-      module ReplaceReceiverWarning
-        def warn(message, category: nil, **kwargs)
-          if category == :deprecated
-            $target.replace("\xff\xfe\xfd".b)
-            return nil
-          end
-          super
-        end
-      end
-      Warning.extend(ReplaceReceiverWarning)
-    };
+    target = eval('"abcdefghij"')
+    with_chilled_string_warning(proc {target.replace("\xff\xfe\xfd".b)}) do
+      target << target
+      assert_equal("\xff\xfe\xfd\xff\xfe\xfd".b, target)
+    end
   end
 
   def test_initialize_capacity_chilled_string_warning
     return unless @cls == String
 
-    assert_separately(["-W:deprecated"], "#{<<-"{#"}\n#{<<-'};'}")
-    $target = "abcd"
-    END {
-      $target.__send__(:initialize, capacity: 4096)
-      $target << ("\0\0\0D" * 1024).force_encoding(Encoding::UTF_32BE)
-      assert_equal(Encoding::UTF_32BE, $target.encoding)
-      assert_equal(4096, $target.bytesize)
-    }
-    {#
-      module ChangeEncodingWarning
-        def warn(message, category: nil, **kwargs)
-          if category == :deprecated
-            $target.force_encoding(Encoding::UTF_32BE)
-            return nil
-          end
-          super
-        end
-      end
-      Warning.extend(ChangeEncodingWarning)
-    };
+    target = eval('"abcd"')
+    with_chilled_string_warning(proc {target.force_encoding(Encoding::UTF_32BE)}) do
+      target.__send__(:initialize, capacity: 4096)
+      target << ("\0\0\0D" * 1024).force_encoding(Encoding::UTF_32BE)
+      assert_equal(Encoding::UTF_32BE, target.encoding)
+      assert_equal(4096, target.bytesize)
+    end
   end
 
   def test_append_as_bytes_chilled_string_warning
     return unless @cls == String
     # The argument grows inside the chilled string warning: the capacity
     # reserved for the append must match what is actually copied.
-    assert_separately([], "#{<<-"{#"}\n#{<<-'};'}")
-    $target = "abcdefghij"      # chilled string
-    $value = "x" * 200
-    END {
-      $target.append_as_bytes($value, 0x41, $value)
-      assert_equal("abcdefghij" + "w" * 100_000 + "A" + "w" * 100_000, $target)
-    }
-    {#
-      module GrowArgumentWarning
-        def warn(message, category: nil, **kwargs)
-          if category == :deprecated
-            $value.replace("w" * 100_000)
-            return nil
-          end
-          super
-        end
-      end
-      Warning.extend(GrowArgumentWarning)
-    };
+
+    target = eval('"abcdefghij"') # chilled string
+    value = "x" * 200
+    with_chilled_string_warning(proc {value.replace("w" * 100_000)}) do
+      target.append_as_bytes(value, 0x41, value)
+      assert_equal("abcdefghij" + "w" * 100_000 + "A" + "w" * 100_000, target)
+    end
   end
 
   def assert_bit_op_chilled_string_warning(op, *args)
-    assert_separately([], "#{<<-"{#"}\n#{<<-'};'}")
-    $target = <<~STR            # chilled string
-    #{("A"*63+"\n")*128}        # 64*128 = 8192
+    target = eval(<<~STR)       # chilled string
+    "#{("A"*63+"\n")*128}"      # 64*128 = 8192
     STR
-    END {
-      assert_raise(IndexError) {$target.#{op}(#{args.map(&:inspect).join(", ")})}
-    }
-    {#
-      $reentered = false
-
-      module ReallocateWarning
-        def warn(message, category: nil, **kwargs)
-          if category == :deprecated && !$reentered
-            $reentered = true
-            $target.clear
-            $target << ("B" * 1024)
-            return nil
-          end
-
-          super
-        end
-      end
-
-      Warning.extend(ReallocateWarning)
-    };
+    with_chilled_string_warning(proc {target.clear; target << ("B" * 1024)}) do
+      assert_raise(IndexError) {target.__send__(op, *args)}
+    end
   end
 
   def test_modify_chilled_string_in_warning
-    assert_separately([], "#{<<-"{#"}\n#{<<-'};'}")
-    $target = "abcdefghij"
-    END {
-      $target[0, 2] = ""
-      assert_equal("B" * 998, $target)
-    }
-    {#
-      module ShrinkWarning
-        def warn(message, category: nil, **kwargs)
-          if category == :deprecated
-            $target.replace("B" * 1_000)
-            return nil
-          end
-          super
-        end
-      end
-      Warning.extend(ShrinkWarning)
-    };
+    target = eval('"abcdefghij"')
+    with_chilled_string_warning(proc {target.replace("B" * 1_000)}) do
+      target[0, 2] = ""
+      assert_equal("B" * 998, target)
+    end
   end
 
   def test_bit_error_messages
