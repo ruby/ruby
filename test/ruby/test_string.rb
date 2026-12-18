@@ -2072,6 +2072,15 @@ class TestString < Test::Unit::TestCase
     assert_raise(TypeError) { S("\x00").bitwise_or(Object.new) }
     assert_raise(FrozenError) { S("\x00").freeze.bitwise_not! }
     assert_raise(FrozenError) { S("\x00").freeze.bitwise_xor!(S("\x00")) }
+
+    n = 4_194_304
+    all_assertions_foreach(%w[and or xor]) do |op|
+      other = "C" * n
+      target = eval("'#{'A' * n}'") # chilled string literal, size n
+      EnvUtil.with_chilled_string_warning(proc {other.clear}) do
+        assert_raise(ArgumentError) {target.__send__("bitwise_#{op}!", other)}
+      end
+    end
   end
 
   def test_each_codepoint
