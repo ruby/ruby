@@ -378,12 +378,12 @@ module EnvUtil
   def under_gc_compact_stress(val = :empty, &block)
     if GC.respond_to?(:auto_compact)
       auto_compact = GC.auto_compact
-      GC.auto_compact = val
+      suppress_warning { GC.auto_compact = val }
     end
 
     under_gc_stress(&block)
   ensure
-    GC.auto_compact = auto_compact if GC.respond_to?(:auto_compact)
+    suppress_warning { GC.auto_compact = auto_compact } if GC.respond_to?(:auto_compact)
   end
   module_function :under_gc_compact_stress
 

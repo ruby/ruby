@@ -22,11 +22,32 @@ class TestGCCompact < Test::Unit::TestCase
   class AutoCompact < Test::Unit::TestCase
     include OmitUnlessCompactSupported
 
+    def setup
+      super
+      @experimental = Warning[:experimental]
+      Warning[:experimental] = false
+    end
+
+    def teardown
+      Warning[:experimental] = @experimental
+      super
+    end
+
     def test_enable_autocompact
       before = GC.auto_compact
       GC.auto_compact = true
       assert_predicate GC, :auto_compact
     ensure
+      GC.auto_compact = before
+    end
+
+    def test_enable_autocompact_warns_experimental
+      before = GC.auto_compact
+      Warning[:experimental] = true
+      assert_warn(/GC\.auto_compact is experimental/) { GC.auto_compact = true }
+      assert_warn("") { GC.auto_compact = false }
+    ensure
+      Warning[:experimental] = false
       GC.auto_compact = before
     end
 
