@@ -584,6 +584,8 @@ module SyncDefaultGems
     end
   end
 
+  MESSAGE_ABBREVIATION_LENGTH = 12
+
   def message_filter(repo, sha, log, context: nil)
     unless repo.count("/") == 1 and /\A\S+\z/ =~ repo
       raise ArgumentError, "invalid repository: #{repo}"
@@ -606,7 +608,7 @@ module SyncDefaultGems
         "#{repo_url}/pull/"
       }
       mod |= true if s.gsub!(%r{(?<![-\[\](){}\w@/])(?:(\w+(?:-\w+)*/\w+(?:-\w+)*)@)?(\h{10,40})\b}) {|c|
-        "https://github.com/#{$1 || repo}/commit/#{$2[0,12]}"
+        "https://github.com/#{$1 || repo}/commit/#{$2[0, MESSAGE_ABBREVIATION_LENGTH]}"
       }
       mod
     end
@@ -633,7 +635,8 @@ module SyncDefaultGems
       log = "#{log}\n\n#{context}"
       log = "#{log}\n\n#{trailers}" unless trailers.empty?
     end
-    log = interpret_trailers(log, "--trailer", "Upstream-commit: #{repo_url}/commit/#{sha[0, 10]}")
+    abbr = sha[0, MESSAGE_ABBREVIATION_LENGTH]
+    log = interpret_trailers(log, "--trailer", "Upstream-commit: #{repo_url}/commit/#{abbr}")
     log.delete_suffix!("\n") if trailers.empty?
     log
   end
