@@ -2242,6 +2242,16 @@ pm_node_flag_unset(pm_node_t *node, pm_node_flags_t flag) {
 }
 
 /**
+ * Mark a literal string as frozen regardless of frozen_string_literal.
+ */
+static PRISM_INLINE void
+pm_node_flag_set_frozen_string(pm_node_t *node) {
+    PRISM_ASSERT(PM_NODE_TYPE_P(node, PM_STRING_NODE));
+    pm_node_flag_unset(node, PM_STRING_FLAGS_MUTABLE);
+    pm_node_flag_set(node, PM_NODE_FLAG_STATIC_LITERAL | PM_STRING_FLAGS_FROZEN);
+}
+
+/**
  * Set the repeated parameter flag on the given node.
  */
 static PRISM_INLINE void
@@ -2722,7 +2732,7 @@ pm_assoc_node_create(pm_parser_t *parser, pm_node_t *key, const pm_token_t *oper
 
     // Literal string keys are frozen regardless of frozen_string_literal.
     if (PM_NODE_TYPE_P(key, PM_STRING_NODE)) {
-        key->flags |= PM_STRING_FLAGS_FROZEN | PM_NODE_FLAG_STATIC_LITERAL;
+        pm_node_flag_set_frozen_string(key);
     }
 
     pm_node_flags_t flags = 0;
@@ -4999,7 +5009,7 @@ static void
 pm_interpolated_part_flags(pm_node_flags_t *flags, pm_node_t *part, bool unwrap_begin) {
     switch (PM_NODE_TYPE(part)) {
         case PM_STRING_NODE:
-            pm_node_flag_set(part, PM_NODE_FLAG_STATIC_LITERAL | PM_STRING_FLAGS_FROZEN);
+            pm_node_flag_set_frozen_string(part);
             break;
         case PM_EMBEDDED_STATEMENTS_NODE: {
             pm_embedded_statements_node_t *cast = (pm_embedded_statements_node_t *) part;
@@ -5014,7 +5024,7 @@ pm_interpolated_part_flags(pm_node_flags_t *flags, pm_node_t *part, bool unwrap_
             } else if (PM_NODE_TYPE_P(embedded, PM_STRING_NODE)) {
                 // If the embedded statement is a string, then we can keep the
                 // static literal flag and mark the string as frozen.
-                pm_node_flag_set(embedded, PM_NODE_FLAG_STATIC_LITERAL | PM_STRING_FLAGS_FROZEN);
+                pm_node_flag_set_frozen_string(embedded);
             } else if (PM_NODE_TYPE_P(embedded, PM_INTERPOLATED_STRING_NODE) && PM_NODE_FLAG_P(embedded, PM_INTERPOLATED_STRING_NODE_FLAGS_STATIC_VALUE)) {
                 /* An interpolated string whose value is known while parsing
                  * keeps the static literal flag, frozen or not, since only its
@@ -5165,7 +5175,7 @@ pm_interpolated_string_node_create(pm_parser_t *parser, const pm_token_t *openin
                 if (!PM_NODE_FLAG_P(part, PM_STRING_FLAGS_FROZEN)) {
                     flags &= (pm_node_flags_t) ~PM_NODE_FLAG_STATIC_LITERAL;
                 }
-                part->flags = (pm_node_flags_t) ((part->flags | PM_NODE_FLAG_STATIC_LITERAL | PM_STRING_FLAGS_FROZEN) & ~PM_STRING_FLAGS_MUTABLE);
+                pm_node_flag_set_frozen_string(part);
                 break;
             case PM_INTERPOLATED_STRING_NODE:
                 if (PM_NODE_FLAG_P(part, PM_NODE_FLAG_STATIC_LITERAL)) {
@@ -5193,7 +5203,7 @@ pm_interpolated_string_node_create(pm_parser_t *parser, const pm_token_t *openin
                     // If the embedded statement is a string, then we can make that
                     // string as frozen and static literal, and not touch the static
                     // literal status of this string.
-                    embedded->flags = (pm_node_flags_t) ((embedded->flags | PM_NODE_FLAG_STATIC_LITERAL | PM_STRING_FLAGS_FROZEN) & ~PM_STRING_FLAGS_MUTABLE);
+                    pm_node_flag_set_frozen_string(embedded);
 
                     if (flags & PM_NODE_FLAG_STATIC_LITERAL) {
                         MUTABLE_FLAGS();
@@ -14379,12 +14389,6 @@ parse_assocs(pm_parser_t *parser, pm_static_literals_t *literals, pm_hash_elemen
             default: {
                 pm_node_t *key = parse_value_expression(parser, PM_BINDING_POWER_DEFINED, PM_PARSE_ACCEPTS_DO_BLOCK | PM_PARSE_ACCEPTS_LABEL, PM_ERR_HASH_KEY, (uint16_t) (depth + 1));
 
-                // Hash keys that are strings are automatically frozen. We will
-                // mark that here.
-                if (PM_NODE_TYPE_P(key, PM_STRING_NODE)) {
-                    pm_node_flag_set(key, PM_STRING_FLAGS_FROZEN | PM_NODE_FLAG_STATIC_LITERAL);
-                }
-
                 pm_hash_key_static_literals_add(parser, literals, key);
 
                 pm_token_t operator = { 0 };
@@ -18620,7 +18624,7 @@ parse_case(pm_parser_t *parser, uint16_t depth) {
                     /* If this is a string node, then we need to mark it as
                      * frozen because when clause strings are frozen. */
                     if (PM_NODE_TYPE_P(condition, PM_STRING_NODE)) {
-                        pm_node_flag_set(condition, PM_STRING_FLAGS_FROZEN | PM_NODE_FLAG_STATIC_LITERAL);
+                        pm_node_flag_set_frozen_string(condition);
                     } else if (PM_NODE_TYPE_P(condition, PM_SOURCE_FILE_NODE) && parser->version < PM_OPTIONS_VERSION_CRUBY_4_1) {
                         pm_node_flag_set(condition, PM_NODE_FLAG_STATIC_LITERAL);
                     }

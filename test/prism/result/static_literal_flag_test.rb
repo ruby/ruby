@@ -132,6 +132,21 @@ module Ruby::Prism
       end
     end
 
+    def test_forced_frozen_strings
+      pair = Ruby::Prism.parse_statement('{"key" => "value"}', frozen_string_literal: false).elements.first
+      condition = Ruby::Prism.parse_statement('case x; when "condition"; end', frozen_string_literal: false).conditions.first
+      regexp = Ruby::Prism.parse_statement('/prefix#{"part"}/', frozen_string_literal: false)
+
+      [pair.key, condition.conditions.first, regexp.parts.first, regexp.parts.last.statements.body.first].each do |string|
+        assert_predicate string, :static_literal?, string.slice
+        assert_predicate string, :frozen?, string.slice
+        refute_predicate string, :mutable?, string.slice
+      end
+
+      assert_predicate pair.value, :mutable?
+      refute_predicate pair.value, :frozen?
+    end
+
     def test_interpolation_and_text_split_by_a_heredoc
       [':"a#{"b"}"', ':"a#@b"', '/a#{"b"}/', '/a#@b/'].each do |literal|
         assert_predicate Ruby::Prism.parse_statement(literal), :contains_interpolation?
