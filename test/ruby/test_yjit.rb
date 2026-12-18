@@ -2466,6 +2466,21 @@ class TestYJIT < Test::Unit::TestCase
     assert_equal 2, stats[:invalidate_no_singleton_class]
   end
 
+  # Invalidated blocks must not keep the method entries they assumed alive [Bug #22618]
+  def test_invalidated_block_does_not_keep_method_entry
+    assert_compiles(<<~RUBY, result: true, exits: :any)
+      class Captured; end
+      class Foo; end
+      100.times do
+        captured = Captured.new
+        Foo.define_method(:bar) { 1 }
+        Foo.new.bar
+      end
+      GC.start
+      ObjectSpace.each_object(Captured).count < 10
+    RUBY
+  end
+
   private
 
   # entry(false) compiles `str + ...` to rb_str_plus() without a class guard by assuming
