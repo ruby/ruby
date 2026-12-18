@@ -3433,9 +3433,10 @@ fn gen_definedivar(
     if comptime_receiver.special_const_p() || comptime_receiver.shape_complex() || asm.ctx.get_chain_depth() >= GET_IVAR_MAX_DEPTH {
         // Fall back to calling rb_ivar_defined
 
-        // Save the PC and SP because the callee may allocate
+        // For a class owned by another Ractor, rb_ivar_defined waits for the owner, which
+        // can run interrupts and raise.
         // Note that this modifies REG_SP, which is why we do it first
-        jit_prepare_call_with_gc(jit, asm);
+        jit_prepare_non_leaf_call(jit, asm);
 
         // Call rb_ivar_defined(recv, ivar_name)
         let def_result = asm.ccall(rb_ivar_defined as *const u8, vec![recv, ivar_name.into()]);

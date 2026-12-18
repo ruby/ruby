@@ -681,11 +681,11 @@ typedef struct rb_objspace {
     /* Moved out of the per-Ractor newobj cache: allocation state is per objspace. */
     size_t incremental_mark_step_allocated_slots;
 
-    /* Inputs of the global GC trigger, all owned by this objspace's thread.
-     * shareable_objects is the live population of shareable objects; exceeding the
-     * limit requests a global GC. */
-    size_t shareable_objects;
-    size_t shareable_objects_limit;
+    /* Inputs of the global GC trigger, all owned by this objspace.
+     * rlgc_retained_objects counts the shareable objects and shrefs: what only a global
+     * GC can reclaim. Exceeding the limit requests a global GC. */
+    size_t rlgc_retained_objects;
+    size_t rlgc_retained_objects_limit;
     /* Whether the last mark ran the pinned walk; the sweep asserts on it. */
     unsigned char last_cycle_pinned;
 
@@ -932,10 +932,10 @@ tdata_deferred_free_count_load(void)
     return rbimpl_atomic_size_load(&global_objspace->tdata_deferred_free_count, RBIMPL_ATOMIC_RELAXED);
 }
 
-/* The floor keeps a global GC from running as soon as a few shareable objects appear;
- * the factor follows the rule used for the old-generation limit. */
-#define SHAREABLE_OBJECTS_LIMIT_MIN (1 << 16)
-#define SHAREABLE_OBJECTS_LIMIT_FACTOR 2.0
+/* The floor keeps a global GC from running as soon as a few retained objects appear.
+ * Retained = shareable | shref. The factor follows the rule used for the old-generation limit. */
+#define RLGC_RETAINED_OBJECTS_LIMIT_MIN (1 << 16)
+#define RLGC_RETAINED_OBJECTS_LIMIT_FACTOR 2.0
 /* Start a global GC once terminated, uninherited Ractors hold this many heap pages.  A
  * small Ractor's objspace is about 13 pages, so discarding many of them still stays
  * below it, while a single fat zombie crosses it. */
@@ -1302,7 +1302,7 @@ gc_page_add_shareable(struct heap_page *page, VALUE obj)
     GC_ASSERT(RB_FL_TEST_RAW(obj, RUBY_FL_SHAREABLE));
     _MARK_IN_BITMAP(page->shareable_bits, page, obj);
     page->flags.has_shareable_objects = TRUE;
-    page->objspace->shareable_objects++;
+    page->objspace->rlgc_retained_objects++;
 }
 
 static int
@@ -8635,6 +8635,7 @@ rb_gc_impl_writebarrier(void *objspace_ptr, VALUE a, VALUE b)
         if (!_MARKED_IN_BITMAP(bpage->shref_bits, bpage, b)) {
             _MARK_IN_BITMAP(bpage->shref_bits, bpage, b);
             bpage->flags.has_shref_objects = TRUE;
+            bpage->objspace->rlgc_retained_objects++;
         }
     }
     else {
@@ -8681,6 +8682,21 @@ rb_gc_impl_obj_became_shareable(void *objspace_ptr, VALUE obj)
     if (_MARKED_IN_BITMAP(page->shref_bits, page, obj)) {
         _CLEAR_IN_BITMAP(page->shref_bits, page, obj);
         // NOTE: page->has_shref_objects could become stale here (value is true even though logically false)
+        if (page->objspace->rlgc_retained_objects > 0) page->objspace->rlgc_retained_objects--;
+    }
+}
+
+void
+rb_gc_impl_shref_forget(void *objspace_ptr, VALUE obj)
+{
+    /* Like the write barrier that set it, only obj's owner writes this. A foreign obj
+     * keeps it until a global GC. */
+    if (gc_foreign_object_p((rb_objspace_t *)objspace_ptr, obj)) return;
+    struct heap_page *page = GET_HEAP_PAGE(obj);
+    if (_MARKED_IN_BITMAP(page->shref_bits, page, obj)) {
+        _CLEAR_IN_BITMAP(page->shref_bits, page, obj);
+        // obj is no longer retained: a local GC frees it
+        if (page->objspace->rlgc_retained_objects > 0) page->objspace->rlgc_retained_objects--;
     }
 }
 
@@ -9010,7 +9026,7 @@ gc_start_record(rb_objspace_t *objspace, unsigned int reason, bool full_mark)
 static bool gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool allow_skip);
 
 /* Decide whether this collection has to be global.  A local GC can reclaim neither
- * shareable objects nor zombie objspaces, so once those grow past their limits only a
+ * shareable objects, shrefs, nor zombie objspaces, so once those grow past their limits only a
  * global GC makes progress.  All inputs belong to this objspace. */
 static bool
 gc_need_global_p(rb_objspace_t *objspace)
@@ -9018,7 +9034,7 @@ gc_need_global_p(rb_objspace_t *objspace)
     if (rb_gc_single_objspace_p()) return false;
     /* A Ractor's death must not stop the world, so the retire GC stays local. */
     if (objspace->flags.during_postmortem) return false;
-    if (objspace->shareable_objects > objspace->shareable_objects_limit) return true;
+    if (objspace->rlgc_retained_objects > objspace->rlgc_retained_objects_limit) return true;
     /* A zombie's garbage only a global cycle reclaims, but what survived the last one
      * is live data, so retrigger only once TRIGGER more pages accumulate on top of it.
      * Otherwise one live-heavy unjoined zombie turns every GC stop-the-world forever. */
@@ -10063,24 +10079,27 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
         }
     }
 
-    /* Recount the surviving shareable objects (the sweep already folded the dead ones out of
-     * shareable_bits) and reset each trigger limit. */
+    /* Recount the surviving shareable objects and shrefs (the sweep already folded the dead
+     * ones out of shareable_bits and shref_bits) and reset each trigger limit. The two
+     * bitmaps are disjoint: a shref is unshareable. */
     for (size_t i = 0; i < global_objspace->global_gc.n_objspaces; i++) {
         rb_objspace_t *objspace = global_objspace->global_gc.objspaces[i];
         size_t survivors = 0;
         for (int h = 0; h < HEAP_COUNT; h++) {
             struct heap_page *page = NULL;
             ccan_list_for_each(&heaps[h].pages, page, page_node) {
-                if (!page->flags.has_shareable_objects) continue;
-                for (int j = 0; j < HEAP_PAGE_BITMAP_LIMIT; j++) {
-                    survivors += rb_popcount_intptr(page->shareable_bits[j]);
+                if (page->flags.has_shareable_objects || page->flags.has_shref_objects) {
+                    for (int j = 0; j < HEAP_PAGE_BITMAP_LIMIT; j++) {
+                        survivors += rb_popcount_intptr(page->shareable_bits[j]) +
+                                     rb_popcount_intptr(page->shref_bits[j]);
+                    }
                 }
             }
         }
-        objspace->shareable_objects = survivors;
-        size_t new_limit = (size_t)(survivors * SHAREABLE_OBJECTS_LIMIT_FACTOR);
-        if (new_limit < SHAREABLE_OBJECTS_LIMIT_MIN) new_limit = SHAREABLE_OBJECTS_LIMIT_MIN;
-        objspace->shareable_objects_limit = new_limit;
+        objspace->rlgc_retained_objects = survivors;
+        size_t new_limit = (size_t)(survivors * RLGC_RETAINED_OBJECTS_LIMIT_FACTOR);
+        if (new_limit < RLGC_RETAINED_OBJECTS_LIMIT_MIN) new_limit = RLGC_RETAINED_OBJECTS_LIMIT_MIN;
+        objspace->rlgc_retained_objects_limit = new_limit;
     }
 
     /* Deferred non-thread-safe frees: the world is already stopped here, so reap them
@@ -10382,7 +10401,7 @@ objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src)
     dst->rgengc.old_objects += src->rgengc.old_objects;
     dst->rgengc.uncollectible_wb_unprotected_objects += src->rgengc.uncollectible_wb_unprotected_objects;
     dst->rgengc.collectible_wb_unprotected_objects += src->rgengc.collectible_wb_unprotected_objects;
-    dst->shareable_objects += src->shareable_objects;
+    dst->rlgc_retained_objects += src->rlgc_retained_objects;
 
     /* Merged pages carry src's mark/age state, so dst rebuilds its view at the next
      * collection. Note that this can be worked around by calling `GC.config(rgengc_allow_full_mark: false)`,
@@ -13547,7 +13566,7 @@ rb_gc_impl_objspace_init(void *objspace_ptr)
     gc_config_full_mark_set(TRUE);
 
     malloc_limit = gc_params.malloc_limit_min;
-    objspace->shareable_objects_limit = SHAREABLE_OBJECTS_LIMIT_MIN;
+    objspace->rlgc_retained_objects_limit = RLGC_RETAINED_OBJECTS_LIMIT_MIN;
     /* Shared by every objspace.  preregister deduplicates on (func, data). */
     objspace->finalize_deferred_pjob = rb_postponed_job_preregister(0, gc_finalize_deferred, NULL);
     if (objspace->finalize_deferred_pjob == POSTPONED_JOB_HANDLE_INVALID) {

@@ -836,10 +836,11 @@ rb_ractor_main_alloc(void)
 
 #if defined(HAVE_WORKING_FORK)
 // Set up the main Ractor for the VM after fork.
-// Puts us in "single Ractor mode"
+// Puts us in "single Ractor mode" if the parent was in it
 void
 rb_ractor_atfork(rb_vm_t *vm, rb_thread_t *th)
 {
+    const bool multi_ractor = rb_multi_ractor_p();
     // initialize as a main ractor
     vm->ractor.cnt = 0;
     vm->ractor.blocking_cnt = 0;
@@ -862,6 +863,10 @@ rb_ractor_atfork(rb_vm_t *vm, rb_thread_t *th)
 
     VM_ASSERT(vm->ractor.blocking_cnt == 0);
     VM_ASSERT(vm->ractor.cnt == 1);
+    /* The objspaces of the parent's other Ractors are still here, and reading their
+     * objects needs the VM lock, which single-Ractor mode does not take. A parent that
+     * never left that mode has none, and its JIT code still assumes it. */
+    if (multi_ractor) ruby_single_main_ractor = NULL;
 }
 
 void
@@ -4397,6 +4402,12 @@ struct class_field_shareable_p {
     struct ccan_list_node inflight;
     struct class_field_shareable_p *next; // in the owner's shareable_p_requests
     VALUE val; // what the reader read: the owner makes it shareable rather than re-reading the field
+    // A field request (klass set) instead: the reader has no value, only the field's name.
+    // The owner reads it from klass's fields_obj in ext and answers val (shareable) or nothing.
+    VALUE klass;
+    rb_classext_t *ext;
+    ID id;
+    int answer; // enum rb_class_field_answer, written before DONE
     VALUE reader; // with port_id and reply, set by a reader that waits
     st_data_t port_id;
     struct ractor_basket *reply; // the reply to send; owned by the reader until it waits
@@ -4454,6 +4465,7 @@ rb_ractor_mark_shareable_p_inflight(const struct rb_gc_mark_ctx *ctx)
     rb_native_mutex_lock(&shareable_p_inflight_lock);
     ccan_list_for_each(&shareable_p_inflight, c, inflight) {
         rb_gc_mark_ctx(ctx, c->val);
+        rb_gc_mark_ctx(ctx, c->klass);
         rb_gc_mark_ctx(ctx, c->reader);
     }
     rb_native_mutex_unlock(&shareable_p_inflight_lock);
@@ -4517,19 +4529,68 @@ shareable_p_pop(rb_ractor_t *cr)
     return head;
 }
 
+struct class_field_resolve {
+    VALUE klass;
+    rb_classext_t *ext;
+    ID id; // 0: answer pub_fields_obj itself, built if missing
+    VALUE val;
+    int answer;
+    struct rb_ractor_error_chain chain;
+};
+
+// by klass's owner, or by whoever holds a dead owner's objspace
+static VALUE
+class_field_resolve_body(VALUE arg)
+{
+    struct class_field_resolve *const k = (struct class_field_resolve *)arg;
+    k->answer = RB_CLASS_FIELD_NONE;
+    k->val = Qundef;
+    VALUE pub = rb_class_pub_fields_ensure(k->klass, k->ext);
+    if (!k->id) {
+        k->val = pub;
+        return Qnil;
+    }
+    VALUE val;
+    if (!rb_class_owner_field_get(k->ext, k->id, &val)) return Qnil;
+    if (!rb_ractor_shareable_p_chain(val, &k->chain)) {
+        if (!RB_VM_LOCKED_P()) rb_ractor_error_chain_str(&k->chain);
+        k->answer = RB_CLASS_FIELD_UNSHAREABLE;
+        return Qnil;
+    }
+    rb_class_pub_field_shared(k->klass, k->ext, k->id, val);
+    k->val = val;
+    k->answer = RB_CLASS_FIELD_SHAREABLE;
+    return Qnil;
+}
+
 static void
 ractor_shareable_p_one(struct class_field_shareable_p *c)
 {
     // off the list now, so this stack holds them
     VALUE val = c->val, reader = c->reader;
     int state;
-    struct shareable_p_check k = { val, { .str = Qnil, .no_ruby = true } };
-    const VALUE result = rb_protect(shareable_p_check_body, (VALUE)&k, &state);
-    // any non-local exit answers "not shareable": a postponed job cannot propagate it
-    if (state) rb_set_errinfo(Qnil);
-    c->shareable = !state && RTEST(result);
-    if (!state && !c->shareable && RB_TYPE_P(k.chain.str, T_STRING)) shareable_p_set_chain(c, k.chain.str);
-    RB_GC_GUARD(k.chain.str);
+    if (c->klass) {
+        struct class_field_resolve k = { c->klass, c->ext, c->id, Qundef, RB_CLASS_FIELD_NONE, { .str = Qnil, .no_ruby = true } };
+        rb_protect(class_field_resolve_body, (VALUE)&k, &state);
+        if (state) {
+            rb_set_errinfo(Qnil);
+            k.answer = RB_CLASS_FIELD_UNSHAREABLE;
+            k.val = Qundef;
+        }
+        c->val = k.val;
+        c->answer = k.answer;
+        if (k.answer == RB_CLASS_FIELD_UNSHAREABLE && RB_TYPE_P(k.chain.str, T_STRING)) shareable_p_set_chain(c, k.chain.str);
+        RB_GC_GUARD(k.chain.str);
+    }
+    else {
+        struct shareable_p_check k = { val, { .str = Qnil, .no_ruby = true } };
+        const VALUE result = rb_protect(shareable_p_check_body, (VALUE)&k, &state);
+        // any non-local exit answers "not shareable": a postponed job cannot propagate it
+        if (state) rb_set_errinfo(Qnil);
+        c->shareable = !state && RTEST(result);
+        if (!state && !c->shareable && RB_TYPE_P(k.chain.str, T_STRING)) shareable_p_set_chain(c, k.chain.str);
+        RB_GC_GUARD(k.chain.str);
+    }
     // a reader not waiting yet takes the answer from c; only a waiting one needs the port
     rb_atomic_t st = RUBY_ATOMIC_CAS(c->state, SHAREABLE_P_PENDING, SHAREABLE_P_DONE);
     if (st == SHAREABLE_P_WAITING) {
@@ -4668,6 +4729,8 @@ shareable_p_wait_release(VALUE arg)
     return Qnil;
 }
 
+static bool shareable_p_finish(struct class_field_shareable_p *c, VALUE *chain_out);
+
 // returns the owner's answer once it has given one, and frees c
 static bool
 shareable_p_wait(struct class_field_shareable_p *c, VALUE *chain_out)
@@ -4676,6 +4739,13 @@ shareable_p_wait(struct class_field_shareable_p *c, VALUE *chain_out)
         struct shareable_p_wait w = { c, Qfalse };
         rb_ensure(shareable_p_wait_body, (VALUE)&w, shareable_p_wait_release, (VALUE)&w);
     }
+    return shareable_p_finish(c, chain_out);
+}
+
+// the owner has answered c: takes the answer and frees c
+static bool
+shareable_p_finish(struct class_field_shareable_p *c, VALUE *chain_out)
+{
     const bool shareable = c->shareable;
     char *const buf = c->chain;
     const long len = c->chain_len;
@@ -4736,7 +4806,12 @@ rb_class_field_shareable_p(VALUE klass, VALUE val, VALUE *chain_out)
     if (!RB_OBJ_FROZEN_RAW(val)) return false;
 
     VM_ASSERT(!rb_class_owned_p(klass));
-    ASSERT_vm_unlocking();
+    // Waiting for the owner with the VM lock held can deadlock: the owner may need the
+    // lock before it answers. We believe only a C extension can get here, by reading a
+    // constant or field of another Ractor's class while holding the lock.
+    if (UNLIKELY(RB_VM_LOCKED_P())) {
+        rb_bug("Cannot read a constant or field of a class owned by another Ractor with the VM lock held");
+    }
 
     rb_ractor_t *const cr = GET_RACTOR();
     struct class_field_shareable_p *const c = shareable_p_new(cr, val);
@@ -4797,6 +4872,118 @@ rb_class_field_shareable_p(VALUE klass, VALUE val, VALUE *chain_out)
     }
 }
 
+// a field request's answer once the owner has given one; frees c
+static int
+class_field_wait(struct class_field_shareable_p *c, VALUE *val, VALUE *chain_out)
+{
+    if (RUBY_ATOMIC_LOAD(c->state) != SHAREABLE_P_DONE) {
+        struct shareable_p_wait w = { c, Qfalse };
+        rb_ensure(shareable_p_wait_body, (VALUE)&w, shareable_p_wait_release, (VALUE)&w);
+    }
+    const int answer = c->answer;
+    *val = c->val; // shareable, or Qundef
+    shareable_p_finish(c, chain_out);
+    return answer;
+}
+
+static rb_ractor_t *
+ractor_living_by_id_walk(rb_serial_t id)
+{
+    ASSERT_vm_locking();
+    rb_vm_t *const vm = GET_VM();
+    if (id == 0) return vm->ractor.main_ractor;
+    rb_ractor_t *r;
+    ccan_list_for_each(&vm->ractor.set, r, vmlr_node) {
+        if (rb_ractor_id(r) == id) return r;
+    }
+    return NULL;
+}
+
+// who answers for klass's fields: its owner, or (NULL: a zombie's page) whoever holds a dead owner's objspace
+static rb_ractor_t *
+class_field_answerer(VALUE klass, rb_classext_t *ext, bool multi_objspace)
+{
+    ASSERT_vm_locking();
+    const rb_serial_t owner = RCLASS_OWNER_RACTOR_ID(klass);
+    if (!multi_objspace) return ractor_living_by_id_walk(owner);
+
+    if (RCLASS_SINGLETON_P(klass)) {
+        // A singleton class is on the pages of the Ractor that first asked for it, which
+        // need not be its owner.
+        rb_ractor_t *const r = ractor_living_by_id_walk(owner);
+        if (r) return r;
+        // a dead owner's fields are on its pages, unlike klass
+        const VALUE fields_obj = RCLASSEXT_FIELDS_OBJ(ext);
+        if (fields_obj) return rb_gc_obj_ractor(fields_obj);
+    }
+
+    // klass is on its owner's pages, so any other holder has absorbed the dead owner's objspace
+    return rb_gc_obj_ractor(klass);
+}
+
+/* id of klass's fields in ext, for a Ractor that does not own klass: asks the owner, which
+ * builds pub_fields_obj if missing and makes the value shareable if it can. id 0 asks for
+ * pub_fields_obj itself, answered in *val. */
+int
+rb_ractor_class_field_ask(VALUE klass, rb_classext_t *ext, ID id, VALUE *val, VALUE *chain_out)
+{
+    // Waiting for the owner with the VM lock held can deadlock: the owner may need the
+    // lock before it answers. We believe only a C extension can get here, by reading a
+    // field of another Ractor's class while holding the lock.
+    if (UNLIKELY(RB_VM_LOCKED_P())) {
+        rb_bug("Cannot read a field of a class owned by another Ractor with the VM lock held");
+    }
+    rb_ractor_t *const cr = GET_RACTOR();
+    const bool multi_objspace = rb_gc_multi_objspace_p();
+
+    while (1) {
+        enum { HERE, DONE, PUSHED, RETRY } st;
+        struct class_field_resolve k = { klass, ext, id, Qundef, RB_CLASS_FIELD_NONE, { .str = Qnil } };
+        struct class_field_shareable_p *const c = shareable_p_new(cr, Qundef);
+        c->klass = klass;
+        c->ext = ext;
+        c->id = id;
+        int state = 0;
+        RB_VM_LOCKING() {
+            rb_ractor_t *const r = class_field_answerer(klass, ext, multi_objspace);
+            if (r == cr) {
+                st = HERE; // this Ractor absorbed a dead owner
+            }
+            else if (!r) {
+                // a zombie's page: the VM lock keeps out its absorption and a global GC
+                rb_protect(class_field_resolve_body, (VALUE)&k, &state);
+                st = DONE;
+            }
+            else {
+                st = shareable_p_push(r, c) ? PUSHED : RETRY;
+            }
+        }
+        switch (st) {
+          case HERE:
+            shareable_p_free(c);
+            class_field_resolve_body((VALUE)&k);
+            goto answer;
+          case DONE:
+            shareable_p_free(c);
+            if (state) rb_jump_tag(state); // outside the lock
+          answer:
+            *val = k.val;
+            if (chain_out && k.answer == RB_CLASS_FIELD_UNSHAREABLE && !NIL_P(k.chain.str)) {
+                *chain_out = rb_ractor_error_chain_str(&k.chain);
+            }
+            return k.answer;
+          case PUSHED:
+            return class_field_wait(c, val, chain_out);
+          case RETRY:
+            shareable_p_free(c);
+            break;
+        }
+        // the owner has not started, or is between closing and parking the objspace as a zombie
+        rb_protect(shareable_p_sleep, Qnil, &state);
+        if (state) rb_jump_tag(state);
+    }
+}
+
 void
 rb_ractor_check_cvar_read(VALUE klass, ID id, VALUE val)
 {
@@ -4805,17 +4992,6 @@ rb_ractor_check_cvar_read(VALUE klass, ID id, VALUE val)
         rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain,
             "can not read non-shareable class variable %"PRIsVALUE" of %"PRIsVALUE", which was created by another Ractor",
             rb_id2str(id), klass);
-    }
-}
-
-void
-rb_ractor_check_class_ivar_read(VALUE klass, ID id, VALUE val)
-{
-    VALUE chain = Qnil;
-    if (!rb_class_field_shareable_p(klass, val, &chain)) {
-        rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain,
-            "can not get unshareable values from instance variables of classes/modules created by "
-            "another Ractor (%"PRIsVALUE" from %"PRIsVALUE")", rb_id2str(id), rb_class_path(klass));
     }
 }
 
