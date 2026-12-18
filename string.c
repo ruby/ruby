@@ -1703,12 +1703,18 @@ rb_str_tmp_frozen_acquire(VALUE orig)
     return str_new_frozen_buffer(0, orig, FALSE);
 }
 
+/* rb_fstring may replace the buffer of a frozen shared or non-bare string. */
+static inline bool
+str_no_gvl_safe_p(VALUE str)
+{
+    return OBJ_FROZEN_RAW(str) && BARE_STRING_P(str) &&
+        !STR_EMBED_P(str) && !STR_SHARED_P(str);
+}
+
 VALUE
 rb_str_no_gvl_safe_acquire(VALUE orig)
 {
-    /* rb_fstring may replace the buffer of a frozen shared or non-bare string. */
-    if (OBJ_FROZEN_RAW(orig) && BARE_STRING_P(orig) &&
-            !STR_EMBED_P(orig) && !STR_SHARED_P(orig)) return orig;
+    if (str_no_gvl_safe_p(orig)) return orig;
     if (STR_SHARED_P(orig) &&
             !STR_EMBED_P(RSTRING(orig)->as.heap.aux.shared) &&
             !STR_EMBEDDABLE_P(RSTRING_LEN(orig), 1)) {
@@ -1762,12 +1768,11 @@ const char *
 rb_str_no_gvl_safe_ptr(VALUE str, char *buf, size_t bufsize, rb_len_t *lenp, VALUE *tmp)
 {
     rb_len_t len = RSTRING_LEN(str);
-    bool embedded_root = STR_SHARED_P(str) && STR_EMBED_P(RSTRING(str)->as.heap.aux.shared);
 
     *tmp = Qfalse;
     *lenp = len;
 
-    if (OBJ_FROZEN_RAW(str) && !STR_EMBED_P(str) && !embedded_root) {
+    if (str_no_gvl_safe_p(str)) {
         return RSTRING_PTR(str);
     }
     if ((size_t)len <= bufsize) {
