@@ -129,6 +129,36 @@ class TestGc < Test::Unit::TestCase
     RUBY
   end
 
+  def test_gc_config_disable_major_keeps_need_major_by
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+
+    assert_separately([], __FILE__, __LINE__, <<~RUBY)
+      GC.start
+      GC.config(rgengc_allow_full_mark: false)
+      major_count = GC.stat(:major_gc_count)
+
+      # Grow malloc memory until a major GC is requested (by oldmalloc).
+      keep = []
+      until GC.latest_gc_info(:need_major_by)
+        keep << "x" * (1 << 20)
+        flunk "a major GC was never requested" if keep.size > 512
+        GC.start(full_mark: false)
+      end
+
+      # The request must survive minor GCs: it is how the application learns it has
+      # to run a major GC itself.
+      20.times do
+        GC.start(full_mark: false)
+        assert_not_nil GC.latest_gc_info(:need_major_by)
+        assert_nil GC.latest_gc_info(:major_by)
+      end
+      assert_equal major_count, GC.stat(:major_gc_count)
+
+      GC.start
+      assert_nil GC.latest_gc_info(:need_major_by)
+    RUBY
+  end
+
   def test_gc_config_implementation
     omit unless /darwin|linux/.match(RUBY_PLATFORM)
 

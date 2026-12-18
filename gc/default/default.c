@@ -1576,7 +1576,7 @@ total_final_slots_count(rb_objspace_t *objspace)
 #define is_sweeping(objspace)            (gc_mode(objspace) == gc_mode_sweeping)
 #define is_full_marking(objspace)        ((objspace)->flags.during_minor_gc == FALSE)
 #define is_incremental_marking(objspace) ((objspace)->zjit_during_incremental_marking != FALSE)
-#define will_be_incremental_marking(objspace) ((objspace)->rgengc.need_major_gc != GPR_FLAG_NONE)
+#define will_be_incremental_marking(objspace) ((objspace)->rgengc.need_major_gc != GPR_FLAG_NONE && (objspace)->gc_config.full_mark)
 
 static void
 gc_set_incremental_marking(rb_objspace_t *objspace, unsigned int value)
@@ -9208,7 +9208,7 @@ gc_start(rb_objspace_t *objspace, unsigned int reason)
         objspace->flags.immediate_sweep = !(flag & (1<<gc_stress_no_immediate_sweep));
     }
 
-    if (gc_needs_major_flags) {
+    if (gc_needs_major_flags && gc_config_full_mark_val) {
         reason |= gc_needs_major_flags;
         do_full_mark = TRUE;
     }
@@ -9217,7 +9217,11 @@ gc_start(rb_objspace_t *objspace, unsigned int reason)
     if (!gc_config_full_mark_val) {
         do_full_mark = FALSE;
     }
-    gc_needs_major_flags = GPR_FLAG_NONE;
+
+    /* A request made while majors are disabled stays pending until a full mark runs. */
+    if (do_full_mark) {
+        gc_needs_major_flags = GPR_FLAG_NONE;
+    }
 
     if (do_full_mark && (reason & GPR_FLAG_MAJOR_MASK) == 0) {
         reason |= GPR_FLAG_MAJOR_BY_FORCE; /* GC by CAPI, METHOD, and so on. */
