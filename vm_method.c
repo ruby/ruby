@@ -2231,7 +2231,7 @@ negative_cme(ID mid)
 const rb_callable_method_entry_t *
 rb_cached_callable_method_entry(VALUE klass, ID mid)
 {
-    VALUE cc_tbl = RUBY_ATOMIC_VALUE_LOAD(RCLASS_WRITABLE_CC_TBL(klass));
+    VALUE cc_tbl = RCLASS_EXISTING_CC_TBL(klass);
     if (cc_tbl) {
         VALUE ccs_data;
         if (rb_managed_id_table_lookup(cc_tbl, mid, &ccs_data)) {
