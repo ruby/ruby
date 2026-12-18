@@ -1554,6 +1554,7 @@ impl Insn {
             FixnumLShift { .. } => true,
             FixnumRShift { .. } => true,
             FixnumAref { .. } => true,
+            BoolNegate { .. } => true,
             _ => false,
         }
     }
@@ -1590,6 +1591,7 @@ impl std::cmp::PartialEq for Insn {
             (FixnumLShift { left: l1, right: r1, .. }, FixnumLShift { left: l2, right: r2, .. }) => l1 == l2 && r1 == r2,
             (FixnumRShift { left: l1, right: r1 }, FixnumRShift { left: l2, right: r2 }) => l1 == l2 && r1 == r2,
             (FixnumAref { recv: r1, index: i1 }, FixnumAref { recv: r2, index: i2 }) => r1 == r2 && i1 == i2,
+            (BoolNegate { val: v1 }, BoolNegate { val: v2 }) => v1 == v2,
             _ => false,
         }
     }
@@ -1653,6 +1655,7 @@ impl std::hash::Hash for Insn {
                 recv.hash(state);
                 index.hash(state);
             }
+            BoolNegate { val } => val.hash(state),
             _ => {
                 unimplemented!("Hashing not implemented for {self}");
             }

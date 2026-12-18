@@ -31924,9 +31924,7 @@ mod hir_opt_tests {
           v58:BoolExact = BoolNegate v114
           PatchPoint NoEPEscape(!=)
           PopInlineFrame
-          v79:BoolExact = BoolNegate v114
-          v100:BoolExact = BoolNegate v114
-          v32:ArrayExact = NewArray v58, v79, v100
+          v32:ArrayExact = NewArray v58, v58, v58
           CheckInterrupts
           Return v32
         ");
@@ -32452,8 +32450,7 @@ mod hir_opt_tests {
           v52:BoolExact = BoolNegate v88
           PatchPoint NoEPEscape(!=)
           PopInlineFrame
-          v73:BoolExact = BoolNegate v88
-          v27:ArrayExact = NewArray v52, v73
+          v27:ArrayExact = NewArray v52, v52
           CheckInterrupts
           Return v27
         ");
