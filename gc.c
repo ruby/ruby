@@ -4254,15 +4254,12 @@ rb_gc_zjit_writebarrier_required_offset(void)
     return rb_gc_impl_zjit_writebarrier_required_offset();
 }
 
-/*
- * NOTE: `obj` must be from the current objspace.
- */
 void
 rb_gc_register_mark_object(VALUE obj)
 {
-    if (rb_gc_impl_live_object_p(rb_gc_get_objspace(), (void *)obj)) {
-        rb_vm_register_global_object(obj);
-    }
+    if (SPECIAL_CONST_P(obj)) return;
+
+    rb_vm_register_global_object(obj);
 }
 
 static rb_ractor_t *
