@@ -21,6 +21,7 @@
 #include "internal/rational.h"
 #include "internal/re.h"
 #include "internal/set.h"
+#include "internal/sort.h"
 #include "ruby/util.h"
 #include "ruby_assert.h"
 #include "symbol.h"
@@ -1456,175 +1457,115 @@ sort_by_cmp(const void *ap, const void *bp, void *data)
 
 
 /*
-    This is parts of uniform sort
-*/
+ * Sorting by the keys which are all Fixnums or Floats, without calling
+ * <=>.  The order of the pairs with equal keys is not specified.
+ */
 
-#define uless rb_uniform_is_less
-#define UNIFORM_SWAP(a,b)\
-    do{struct rb_uniform_sort_data tmp = a; a = b; b = tmp;}  while(0)
-
-struct rb_uniform_sort_data {
-    VALUE v;
-    VALUE i;
-};
-
-static inline bool
-rb_uniform_is_less(VALUE a, VALUE b)
+static void
+sort_by_keys(VALUE *ptr, rb_len_t len)
 {
+    rb_numsort(ptr, len, 2);
+}
 
-    if (FIXNUM_P(a) && FIXNUM_P(b)) {
-        return (SIGNED_VALUE)a < (SIGNED_VALUE)b;
+/*
+ * Compares a double other than NaN with the value of a Fixnum exactly.
+ * The conversion to double is monotonic, so they are in the same order
+ * as the doubles unless those are equal; and if those are equal, the
+ * double is integral and fits in SIGNED_VALUE (a Fixnum has a tag bit).
+ */
+static inline int
+sort_by_dbl_fix_cmp(double d, SIGNED_VALUE n)
+{
+    const double dn = (double)n;
+
+    if (d != dn) return d < dn ? -1 : 1;
+    return ((SIGNED_VALUE)d > n) - ((SIGNED_VALUE)d < n);
+}
+
+/* Compares Fixnums and Floats other than NaN, as <=> does. */
+static int
+sort_by_num_cmp(const void *ap, const void *bp, void *dummy)
+{
+    VALUE a = *(const VALUE *)ap, b = *(const VALUE *)bp;
+
+    if (FIXNUM_P(a)) {
+        if (FIXNUM_P(b)) {
+            return ((SIGNED_VALUE)a > (SIGNED_VALUE)b) - ((SIGNED_VALUE)a < (SIGNED_VALUE)b);
+        }
+        return -sort_by_dbl_fix_cmp(rb_float_value(b), FIX2LEN(a));
     }
-    else if (FIXNUM_P(a)) {
-        RUBY_ASSERT(RB_FLOAT_TYPE_P(b));
-        return rb_float_cmp(b, a) > 0;
+    else if (FIXNUM_P(b)) {
+        return sort_by_dbl_fix_cmp(rb_float_value(a), FIX2LEN(b));
     }
     else {
-        RUBY_ASSERT(RB_FLOAT_TYPE_P(a));
-        return rb_float_cmp(a, b) < 0;
+        const double x = rb_float_value(a), y = rb_float_value(b);
+        return (x > y) - (x < y);
     }
 }
 
-static inline bool
-rb_uniform_is_larger(VALUE a, VALUE b)
-{
-
-    if (FIXNUM_P(a) && FIXNUM_P(b)) {
-        return (SIGNED_VALUE)a > (SIGNED_VALUE)b;
-    }
-    else if (FIXNUM_P(a)) {
-        RUBY_ASSERT(RB_FLOAT_TYPE_P(b));
-        return rb_float_cmp(b, a) < 0;
-    }
-    else {
-        RUBY_ASSERT(RB_FLOAT_TYPE_P(a));
-        return rb_float_cmp(a, b) > 0;
-    }
-}
-
-#define med3_val(a,b,c) (uless(a,b)?(uless(b,c)?b:uless(c,a)?a:c):(uless(c,b)?b:uless(a,c)?a:c))
-
+/*
+ * Sorts +len+ pairs of a key and a value at +ptr+ by the keys, which are
+ * all Fixnums or Floats as +uniformed+ tells.  +len+ must be 2 or more.
+ * The keys other than Fixnums are not kept, as only the values are used
+ * after the sort.
+ */
 static void
-rb_uniform_insertionsort_2(struct rb_uniform_sort_data* ptr_begin,
-                           struct rb_uniform_sort_data* ptr_end)
+sort_by_uniform(VALUE *ptr, rb_len_t len, int uniformed)
 {
-    if ((ptr_end - ptr_begin) < 2) return;
-    struct rb_uniform_sort_data tmp, *j, *k,
-                                *index = ptr_begin+1;
-    for (; index < ptr_end; index++) {
-        tmp = *index;
-        j = k = index;
-        if (uless(tmp.v, ptr_begin->v)) {
-            while (ptr_begin < j) {
-                *j = *(--k);
-                j = k;
-            }
-        }
-        else {
-            while (uless(tmp.v, (--k)->v)) {
-                *j = *k;
-                j = k;
-            }
-        }
-        *j = tmp;
-    }
-}
+    /* whether all the keys are doubles exactly */
+#if RB_NUMSORT_DOUBLE_KEY
+    bool exact = rb_numsort_double_layout_p();
+#else
+    const bool exact = false;
+#endif
+    rb_len_t i;
 
-static inline void
-rb_uniform_heap_down_2(struct rb_uniform_sort_data* ptr_begin,
-                       size_t offset, size_t len)
-{
-    size_t c;
-    struct rb_uniform_sort_data tmp = ptr_begin[offset];
-    while ((c = (offset<<1)+1) <= len) {
-        if (c < len && uless(ptr_begin[c].v, ptr_begin[c+1].v)) {
-            c++;
-        }
-        if (!uless(tmp.v, ptr_begin[c].v)) break;
-        ptr_begin[offset] = ptr_begin[c];
-        offset = c;
-    }
-    ptr_begin[offset] = tmp;
-}
-
-static void
-rb_uniform_heapsort_2(struct rb_uniform_sort_data* ptr_begin,
-                      struct rb_uniform_sort_data* ptr_end)
-{
-    size_t n = ptr_end - ptr_begin;
-    if (n < 2) return;
-
-    for (size_t offset = n>>1; offset > 0;) {
-        rb_uniform_heap_down_2(ptr_begin, --offset, n-1);
-    }
-    for (size_t offset = n-1; offset > 0;) {
-        UNIFORM_SWAP(*ptr_begin, ptr_begin[offset]);
-        rb_uniform_heap_down_2(ptr_begin, 0, --offset);
-    }
-}
-
-
-static void
-rb_uniform_quicksort_intro_2(struct rb_uniform_sort_data* ptr_begin,
-                             struct rb_uniform_sort_data* ptr_end, size_t d)
-{
-
-    if (ptr_end - ptr_begin <= 16) {
-        rb_uniform_insertionsort_2(ptr_begin, ptr_end);
-        return;
-    }
-    if (d == 0) {
-        rb_uniform_heapsort_2(ptr_begin, ptr_end);
+    if (uniformed & SORT_BY_UNIFORMED(0, 0, 1)) {
+        /* Fixnums are in the order of their VALUEs as signed integers */
+        sort_by_keys(ptr, len);
         return;
     }
 
-    VALUE x = med3_val(ptr_begin->v,
-                       ptr_begin[(ptr_end - ptr_begin)>>1].v,
-                       ptr_end[-1].v);
-    struct rb_uniform_sort_data *i = ptr_begin;
-    struct rb_uniform_sort_data *j = ptr_end-1;
-
-    do {
-        while (uless(i->v, x)) i++;
-        while (uless(x, j->v)) j--;
-        if (i <= j) {
-            UNIFORM_SWAP(*i, *j);
-            i++;
-            j--;
+    for (i = 0; i < len; i++) {
+        VALUE key = ptr[i*2];
+        if (FLONUM_P(key)) continue; /* NaN is never a flonum */
+        if (FIXNUM_P(key)) {
+#if RB_NUMSORT_DOUBLE_KEY
+            if (!rb_numsort_double_exact_p(FIX2LEN(key))) exact = false;
+#endif
         }
-    } while (i <= j);
-    j++;
-    if (ptr_end - j > 1)   rb_uniform_quicksort_intro_2(j, ptr_end, d-1);
-    if (i - ptr_begin > 1) rb_uniform_quicksort_intro_2(ptr_begin, i, d-1);
-}
-
-/**
- * Direct primitive data compare sort. Implement with intro sort.
- * @param[in]     ptr_begin  The begin address of target rb_ary's raw pointer.
- * @param[in]     ptr_end    The end address of target rb_ary's raw pointer.
-**/
-static void
-rb_uniform_intro_sort_2(struct rb_uniform_sort_data* ptr_begin,
-                        struct rb_uniform_sort_data* ptr_end)
-{
-    size_t n = ptr_end - ptr_begin;
-    size_t d = CHAR_BIT * sizeof(n) - nlz_intptr(n) - 1;
-    bool sorted_flag = true;
-
-    for (struct rb_uniform_sort_data* ptr = ptr_begin+1; ptr < ptr_end; ptr++) {
-        if (rb_uniform_is_larger((ptr-1)->v, (ptr)->v)) {
-            sorted_flag = false;
-            break;
+        else if (isnan(RFLOAT_VALUE(key))) {
+            /* fail as comparing it with the adjacent key does */
+            rb_len_t j = i > 0 ? i : 1;
+            VALUE a = ptr[(j-1)*2], b = ptr[j*2];
+            if (FIXNUM_P(a)) rb_cmperr_reason(b, a, "comparator returned nil");
+            rb_cmperr_reason(a, b, "comparator returned nil");
         }
     }
 
-    if (sorted_flag) {
+    if (!exact) {
+        /* No binary64 keys, or an integer outside the exact range. */
+        ruby_qsort(ptr, len, 2*sizeof(VALUE), sort_by_num_cmp, 0);
         return;
     }
-    rb_uniform_quicksort_intro_2(ptr_begin, ptr_end, d<<1);
-}
 
-#undef uless
+#if RB_NUMSORT_DOUBLE_KEY
+    /*
+     * The keys are replaced with the integers in the same order as the
+     * numbers.  No Ruby calls, GC or interrupt checks are allowed
+     * until the keys are cleared.  Only the key slots are disposable.
+     */
+    for (i = 0; i < len; i++) {
+        VALUE key = ptr[i*2];
+        double d = FIXNUM_P(key) ? (double)FIX2LEN(key) : rb_float_value(key);
+        ptr[i*2] = rb_numsort_double_key(d);
+    }
+    sort_by_keys(ptr, len);
+    for (i = 0; i < len; i++) {
+        ptr[i*2] = Qnil;
+    }
+#endif
+}
 
 
 /*
@@ -1749,8 +1690,7 @@ enum_sort_by(VALUE obj)
             SORT_BY_UNIFORMED((cmp_float && cmp_integer), cmp_float, cmp_integer);
         if (uniformed) {
             RARRAY_PTR_USE(ary, ptr,
-                           rb_uniform_intro_sort_2((struct rb_uniform_sort_data*)ptr,
-                                                   (struct rb_uniform_sort_data*)(ptr + RARRAY_LEN(ary))));
+                           sort_by_uniform(ptr, RARRAY_LEN(ary)/2, uniformed));
         }
         else {
             RARRAY_PTR_USE(ary, ptr,
