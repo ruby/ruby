@@ -5057,7 +5057,7 @@ nodes:
     flags: StringFlags
     fields:
       - name: filepath
-        type: string
+        type: filepath
         comment: Represents the file path being parsed. This corresponds directly to the `filepath` option given to the various `Prism.parse*` APIs.
     comment: |
       Represents the use of the `__FILE__` keyword.

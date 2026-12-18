@@ -196,8 +196,9 @@ module Ruby::Prism # :nodoc:
     # This object represents source code to be parsed. For strings it wraps a
     # pointer directly; for files it uses a pm_source_t under the hood.
     class PrismSource # :nodoc:
+      # JRuby opens files through Java and uses UTF-8 filenames on Linux too.
       PLATFORM_EXPECTS_UTF8 =
-        RbConfig::CONFIG["host_os"].match?(/cygwin|mingw|mswin|darwin/i)
+        RUBY_ENGINE == "jruby" || RbConfig::CONFIG["host_os"].match?(/cygwin|mingw|mswin|darwin/i)
 
       attr_reader :pointer, :length
 
@@ -224,24 +225,30 @@ module Ruby::Prism # :nodoc:
         end
       end
 
-      # Coerce the positional path and encode it for the filesystem.
+      # Encode the positional path for the filesystem.
       def self.encode_filepath(filepath)
-        # File.path can return the caller's mutable string. String.new gives us
-        # a plain String whose path checks use the built-in methods and whose
-        # contents stay stable while we convert the keyword options.
-        filepath = String.new(File.path(filepath))
         raise ArgumentError, "path name contains null byte" if filepath.include?("\0")
 
-        if PLATFORM_EXPECTS_UTF8 && (encoding = filepath.encoding) != Encoding::ASCII_8BIT && encoding != Encoding::UTF_8
-          filepath = filepath.encode(Encoding::UTF_8)
-        end
+        return filepath unless PLATFORM_EXPECTS_UTF8
+        return filepath if filepath.encoding == Encoding::ASCII_8BIT || filepath.encoding == Encoding::UTF_8
+
+        filepath.encode(Encoding::UTF_8)
+      rescue Encoding::InvalidByteSequenceError, Encoding::UndefinedConversionError, Encoding::ConverterNotFoundError
+        # rb_str_encode_ospath uses the original bytes when conversion fails.
         filepath
       end
 
       # Yields a PrismSource to the given block, backed by a pm_source_t.
       def self.with_file(filepath)
+        # JRuby can change its working directory independently of the process.
+        # On POSIX, preserve the path bytes and let the OS resolve symlinks and "..".
+        native_path = filepath
+        if RUBY_ENGINE == "jruby" && !filepath.empty? && !File.absolute_path?(filepath)
+          native_path = File::ALT_SEPARATOR ? File.absolute_path(filepath) : Dir.pwd.b.delete_suffix("/") + "/" + filepath.b
+        end
+
         FFI::MemoryPointer.new(:int) do |result_ptr|
-          pm_source = LibRubyParser.pm_source_mapped_new(filepath, 0, result_ptr)
+          pm_source = LibRubyParser.pm_source_mapped_new(native_path, 0, result_ptr)
 
           case SOURCE_INIT_RESULT[result_ptr.read_int]
           when :PM_SOURCE_INIT_SUCCESS
@@ -417,9 +424,10 @@ module Ruby::Prism # :nodoc:
     end
 
     def with_file_options(path, options)
-      filepath = LibRubyParser::PrismSource.encode_filepath(path)
+      filepath = String.new(File.path(path))
+      ospath = LibRubyParser::PrismSource.encode_filepath(filepath)
       serialized = serialize_options(options, filepath)
-      LibRubyParser::PrismSource.with_file(serialized.filepath) { |string| yield string, serialized }
+      LibRubyParser::PrismSource.with_file(ospath) { |string| yield string, serialized }
     end
 
     def profile_common(string, serialized) # :nodoc:
@@ -739,10 +747,17 @@ module Ruby::Prism # :nodoc:
       # Option conversions may have changed the filepath. Snapshot it now with
       # String.new so packing uses the built-in bytesize even if the caller's
       # String subclass overrides it.
-      filepath = filepath ? String.new(filepath) : ""
-      bytes = [
-        filepath.bytesize,
-        filepath,
+      bytes =
+        if filepath
+          filepath = String.new(filepath)
+          filepath_encoding = filepath.encoding
+          name = filepath_encoding.name
+          [filepath.bytesize, filepath, 1, name.bytesize, name, filepath_encoding.ascii_compatible? ? 1 : 0].pack("L a* C L a* C")
+        else
+          [0, 0].pack("L C")
+        end
+
+      bytes << [
         line,
         encoding.bytesize,
         encoding,
@@ -754,10 +769,10 @@ module Ruby::Prism # :nodoc:
         partial_script,
         freeze_result ? 1 : 0,
         attach_comments
-      ].pack("L a* l L a* c C7")
+      ].pack("l L a* c C7")
 
       bytes << (scopes || [0].pack("L"))
-      SerializedOptions.new(bytes, format_type, filepath, freeze_result)
+      SerializedOptions.new(bytes, format_type, filepath || "", freeze_result)
     end
   end
 

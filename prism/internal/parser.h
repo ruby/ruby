@@ -838,6 +838,15 @@ struct pm_parser_t {
      */
     pm_string_t filepath;
 
+    /* A filepath can use a different encoding from the source text. */
+    pm_string_t filepath_encoding;
+
+    /*
+     * Whether the filepath encoding is ASCII-compatible. This is only relevant
+     * if a filepath encoding is supplied.
+     */
+    bool filepath_encoding_ascii_compatible;
+
     /*
      * This constant pool keeps all of the constants defined throughout the file
      * so that we can reference them later.

@@ -11,6 +11,7 @@
 #include "prism/internal/integer.h"
 #include "prism/internal/line_offset_list.h"
 #include "prism/internal/memequal.h"
+#include "prism/internal/node.h"
 #include "prism/internal/oom.h"
 #include "prism/internal/overflow.h"
 #include "prism/internal/parser.h"
@@ -80,10 +81,8 @@ node_hash(const pm_parser_t *parser, const pm_node_t *node) {
         case PM_STRING_NODE: {
             const pm_string_node_t *cast = (const pm_string_node_t *) node;
 
-            pm_node_flags_t mask = PM_STRING_FLAGS_FORCED_BINARY_ENCODING;
-            if (parser->encoding != PM_ENCODING_UTF_8_ENTRY) mask |= PM_STRING_FLAGS_FORCED_UTF8_ENCODING;
-
-            return key_hash(PM_STRING_NODE, pm_xxh3(pm_string_source(&cast->unescaped), pm_string_length(&cast->unescaped)), node->flags & mask);
+            /* __FILE__ and a string literal can compare equal across encodings. */
+            return key_hash(PM_STRING_NODE, pm_xxh3(pm_string_source(&cast->unescaped), pm_string_length(&cast->unescaped)), 0);
         }
         case PM_SOURCE_FILE_NODE: {
             const pm_source_file_node_t *cast = (const pm_source_file_node_t *) node;
@@ -175,8 +174,7 @@ string_value(const pm_node_t *node) {
  * literal) sets FORCED_UTF8 whether or not the file is already UTF-8. So in a
  * UTF-8 file a `\u00E9` escape and a literal e-acute carry different flags
  * while being the same string, and the flag is left out of the mask for them
- * to compare equally. A source file node never carries a FORCED_* flag, because
- * every instance of __FILE__ in a parse resolves to the same encoding.
+ * to compare equally.
  */
 static bool
 string_nodes_equal(const pm_node_t *left, const pm_node_t *right, pm_node_flags_t mask) {
@@ -185,6 +183,38 @@ string_nodes_equal(const pm_node_t *left, const pm_node_t *right, pm_node_flags_
     const pm_string_t *left_string = string_value(left);
     const pm_string_t *right_string = string_value(right);
     return left_string->length == right_string->length && pm_memequal(left_string->source, right_string->source, left_string->length);
+}
+
+/**
+ * Compare an ordinary string literal with either another string or __FILE__.
+ * Empty strings compare equal in every encoding. Other strings can compare
+ * equal across encodings when both are ASCII-compatible and all bytes are ASCII.
+ */
+static bool
+string_literal_equal(const pm_parser_t *parser, const pm_string_node_t *string, const pm_node_t *other) {
+    const pm_string_t *value = string_value(other);
+
+    if (string->unescaped.length != value->length) {
+        return false;
+    } else if (value->length == 0) {
+        return true;
+    } else if (!pm_memequal(string->unescaped.source, value->source, value->length)) {
+        return false;
+    } else {
+        const pm_encoding_t *encoding = pm_string_node_encoding(string, parser->encoding);
+
+        if (PM_NODE_TYPE_P(other, PM_SOURCE_FILE_NODE)) {
+            if (pm_encoding_name_equal(encoding, pm_parser_filepath_encoding_name(parser))) {
+                return true;
+            } else if (parser->filepath_encoding.length && !parser->filepath_encoding_ascii_compatible) {
+                return false;
+            }
+        } else if (encoding == pm_string_node_encoding((const pm_string_node_t *) other, parser->encoding)) {
+            return true;
+        }
+
+        return pm_string_ascii_only_p(value);
+    }
 }
 
 /**
@@ -228,9 +258,11 @@ nodes_equal(const pm_parser_t *parser, const pm_node_t *left, const pm_node_t *r
                    !pm_integer_compare(&left_rational->numerator, &right_rational->numerator);
         }
         case PM_STRING_NODE: {
-            pm_node_flags_t mask = PM_STRING_FLAGS_FORCED_BINARY_ENCODING;
-            if (parser->encoding != PM_ENCODING_UTF_8_ENTRY) mask |= PM_STRING_FLAGS_FORCED_UTF8_ENCODING;
-            return string_nodes_equal(left, right, mask);
+            if (PM_NODE_TYPE_P(left, PM_SOURCE_FILE_NODE)) {
+                return PM_NODE_TYPE_P(right, PM_SOURCE_FILE_NODE) || string_literal_equal(parser, (const pm_string_node_t *) right, left);
+            }
+
+            return string_literal_equal(parser, (const pm_string_node_t *) left, right);
         }
         case PM_SYMBOL_NODE: {
             pm_node_flags_t mask = PM_SYMBOL_FLAGS_FORCED_BINARY_ENCODING | PM_SYMBOL_FLAGS_FORCED_US_ASCII_ENCODING;

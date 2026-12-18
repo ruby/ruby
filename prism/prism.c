@@ -23063,6 +23063,10 @@ pm_parser_init(pm_arena_t *arena, pm_parser_t *parser, const uint8_t *source, si
             parser->filepath = options->filepath;
         }
 
+        // filepath encoding option
+        parser->filepath_encoding = options->filepath_encoding;
+        parser->filepath_encoding_ascii_compatible = options->filepath_encoding_ascii_compatible;
+
         // line option
         parser->start_line = options->line;
 
@@ -23455,12 +23459,14 @@ pm_parse_stream(pm_parser_t **parser, pm_arena_t *arena, pm_source_t *source, co
 #ifndef PRISM_EXCLUDE_SERIALIZATION
 
 static PRISM_INLINE void
-pm_serialize_header(pm_buffer_t *buffer) {
+pm_serialize_header(pm_buffer_t *buffer, const pm_string_t *filepath_encoding) {
     PM_BUFFER_APPEND_LITERAL(buffer, "PRISM");
     pm_buffer_append_byte(buffer, PRISM_VERSION_MAJOR);
     pm_buffer_append_byte(buffer, PRISM_VERSION_MINOR);
     pm_buffer_append_byte(buffer, PRISM_VERSION_PATCH);
     pm_buffer_append_byte(buffer, PRISM_SERIALIZE_ONLY_SEMANTICS_FIELDS ? 1 : 0);
+    pm_buffer_append_byte(buffer, filepath_encoding != NULL ? 1 : 0);
+    if (filepath_encoding) pm_serialize_string(filepath_encoding, buffer);
 }
 
 /**
@@ -23468,7 +23474,8 @@ pm_serialize_header(pm_buffer_t *buffer) {
  */
 void
 pm_serialize(pm_parser_t *parser, pm_node_t *node, pm_buffer_t *buffer) {
-    pm_serialize_header(buffer);
+    const pm_string_t *encoding = &parser->filepath_encoding;
+    pm_serialize_header(buffer, encoding->length && !pm_encoding_name_equal(parser->encoding, *encoding) ? encoding : NULL);
     pm_serialize_content(parser, node, buffer);
     pm_buffer_append_byte(buffer, '\0');
 }
@@ -23488,9 +23495,7 @@ pm_serialize_parse(pm_buffer_t *buffer, const uint8_t *source, size_t size, cons
 
     pm_node_t *node = pm_parse(&parser);
 
-    pm_serialize_header(buffer);
-    pm_serialize_content(&parser, node, buffer);
-    pm_buffer_append_byte(buffer, '\0');
+    pm_serialize(&parser, node, buffer);
 
     pm_parser_cleanup(&parser);
     pm_arena_cleanup(&arena);
@@ -23509,9 +23514,7 @@ pm_serialize_parse_stream(pm_buffer_t *buffer, pm_source_t *source, const char *
     pm_options_read(&options, data);
 
     pm_node_t *node = pm_parse_stream(&parser, &arena, source, &options);
-    pm_serialize_header(buffer);
-    pm_serialize_content(parser, node, buffer);
-    pm_buffer_append_byte(buffer, '\0');
+    pm_serialize(parser, node, buffer);
 
     pm_parser_free(parser);
     pm_arena_cleanup(&arena);
@@ -23564,7 +23567,7 @@ pm_serialize_parse_comments(pm_buffer_t *buffer, const uint8_t *source, size_t s
     pm_parser_init(&arena, &parser, source, size, &options);
 
     pm_parse(&parser);
-    pm_serialize_header(buffer);
+    pm_serialize_header(buffer, NULL);
     pm_serialize_encoding(parser.encoding, buffer);
     pm_buffer_append_varsint(buffer, parser.start_line);
     pm_buffer_append_uint64(buffer, pm_parser_checksum(&parser));

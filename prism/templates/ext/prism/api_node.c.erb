@@ -139,7 +139,7 @@ pm_ast_constant(const pm_constant_t *constant, rb_encoding *encoding) {
 }
 
 VALUE
-pm_ast_new(const pm_parser_t *parser, const pm_node_t *node, rb_encoding *encoding, VALUE source, bool freeze) {
+pm_ast_new(const pm_parser_t *parser, const pm_node_t *node, rb_encoding *encoding, rb_encoding *filepath_encoding, VALUE source, bool freeze) {
     size_t constants_size = pm_parser_constants_size(parser);
     VALUE constants = rb_ary_new_capa((long) constants_size);
 
@@ -224,6 +224,9 @@ pm_ast_new(const pm_parser_t *parser, const pm_node_t *node, rb_encoding *encodi
                         rb_ary_push(argv[<%= index %>], rb_ary_pop(value_stack));
                     }
                     if (freeze) rb_obj_freeze(argv[<%= index %>]);
+                    <%- when Ruby::Prism::Template::FilepathField -%>
+#line <%= __LINE__ + 1 %> "prism/templates/ext/prism/<%= File.basename(__FILE__) %>"
+                    argv[<%= index %>] = pm_string_new(&cast-><%= field.name %>, filepath_encoding ? filepath_encoding : encoding);
                     <%- when Ruby::Prism::Template::StringField -%>
 #line <%= __LINE__ + 1 %> "prism/templates/ext/prism/<%= File.basename(__FILE__) %>"
                     argv[<%= index %>] = pm_string_new(&cast-><%= field.name %>, encoding);

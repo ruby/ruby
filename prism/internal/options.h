@@ -70,6 +70,16 @@ struct pm_options_t {
     /* The name of the file that is currently being parsed. */
     pm_string_t filepath;
 
+    /* The name of the encoding of the filepath if one was set. */
+    pm_string_t filepath_encoding;
+
+    /*
+     * Whether the encoding of the filepath is ASCII-compatible. This matters
+     * when trying to determine if there are duplicate keys in hashes, because
+     * it changes how strings are compared.
+     */
+    bool filepath_encoding_ascii_compatible;
+
     /*
      * The line within the file that the parse starts on. This value is
      * 1-indexed.
@@ -210,14 +220,15 @@ void pm_options_cleanup(pm_options_t *options);
  * | ------- | -------------------------- |
  * | `4`     | the length of the filepath |
  * | ...     | the filepath bytes         |
+ * | `1`     | `1` if a filepath encoding is present, `0` if the filepath uses the source encoding |
+ * | `4`     | byte length of the encoding name, present only when a filepath encoding is supplied |
+ * | ...     | encoding name bytes, present only when a filepath encoding is supplied |
+ * | `1`     | whether that encoding is ASCII-compatible, present only when a filepath encoding is supplied |
  * | `4`     | the line number            |
- * | `4`     | the length the encoding    |
+ * | `4`     | the length of the source encoding name |
  * | ...     | the encoding bytes         |
  * | `1`     | frozen string literal      |
- * | `1`     | -p command line option     |
- * | `1`     | -n command line option     |
- * | `1`     | -l command line option     |
- * | `1`     | -a command line option     |
+ * | `1`     | command line flags         |
  * | `1`     | the version                |
  * | `1`     | encoding locked            |
  * | `1`     | main script                |
