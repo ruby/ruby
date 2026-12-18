@@ -568,55 +568,79 @@ rb_yjit_threshold_hit(struct rb_iseq_jit_data *jit_data)
 //     blocks called by a Ruby frame that isn't compiled or side-exited).
 //     The current frame doesn't have VM_FRAME_FLAG_FINISH. The current
 //     vm_exec does NOT stop whether JIT code returns Qundef or not.
+NOINLINE(static rb_jit_func_t yjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq));
+
+static rb_jit_func_t
+yjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq)
+{
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_ensure(iseq);
+    jit_data->entry_calls++;
+    if (rb_yjit_threshold_hit(jit_data)) {
+        rb_yjit_compile_iseq(iseq, ec, false);
+        return ISEQ_BODY(iseq)->jit_entry;
+    }
+    return NULL;
+}
+
 static inline rb_jit_func_t
 yjit_compile(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
-    rb_jit_func_t jit_entry = jit_data ? jit_data->jit_entry : NULL;
+    rb_jit_func_t jit_entry = ISEQ_BODY(iseq)->jit_entry;
+
+    if (RB_LIKELY(jit_entry != NULL)) {
+        return jit_entry;
+    }
 
     // Increment the ISEQ's call counter and trigger JIT compilation if not compiled.
     // Stop incrementing when not compiling (out of executable memory) so that
     // ISEQs that failed to compile don't keep dirtying CoW pages after fork.
-    if (jit_entry == NULL && rb_yjit_compiling_p) {
-        if (!jit_data) jit_data = rb_iseq_jit_data_alloc(iseq);
-        jit_data->entry_calls++;
-        if (rb_yjit_threshold_hit(jit_data)) {
-            rb_yjit_compile_iseq(iseq, ec, false);
-            jit_entry = jit_data->jit_entry;
-        }
+    if (RB_UNLIKELY(rb_yjit_compiling_p)) {
+        return yjit_compile_slowpath(ec, iseq);
     }
-    return jit_entry;
+    return NULL;
 }
 #else
 # define yjit_compile(ec) ((rb_jit_func_t)0)
 #endif
 
 #if USE_ZJIT
+NOINLINE(static rb_jit_func_t zjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq));
+
+static rb_jit_func_t
+zjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq)
+{
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_ensure(iseq);
+    unsigned int entry_calls = ++jit_data->entry_calls;
+
+    // At profile-threshold, rewrite some of the YARV instructions
+    // to zjit_* instructions to profile these instructions.
+    if (entry_calls == rb_zjit_profile_threshold) {
+        rb_zjit_profile_enable(iseq);
+    }
+
+    // At call-threshold, compile the ISEQ with ZJIT.
+    if (entry_calls == rb_zjit_call_threshold) {
+        rb_zjit_compile_iseq(iseq, ec, false);
+        return ISEQ_BODY(iseq)->jit_entry;
+    }
+    return NULL;
+}
+
 static inline rb_jit_func_t
 zjit_compile(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
-    rb_jit_func_t jit_entry = jit_data ? jit_data->jit_entry : NULL;
+    rb_jit_func_t jit_entry = ISEQ_BODY(iseq)->jit_entry;
 
-    if (jit_entry == NULL && rb_zjit_compiling_p) {
-        if (!jit_data) jit_data = rb_iseq_jit_data_alloc(iseq);
-        unsigned int entry_calls = ++jit_data->entry_calls;
-
-        // At profile-threshold, rewrite some of the YARV instructions
-        // to zjit_* instructions to profile these instructions.
-        if (entry_calls == rb_zjit_profile_threshold) {
-            rb_zjit_profile_enable(iseq);
-        }
-
-        // At call-threshold, compile the ISEQ with ZJIT.
-        if (entry_calls == rb_zjit_call_threshold) {
-            rb_zjit_compile_iseq(iseq, ec, false);
-            jit_entry = jit_data->jit_entry;
-        }
+    if (RB_LIKELY(jit_entry != NULL)) {
+        return jit_entry;
     }
-    return jit_entry;
+
+    if (RB_UNLIKELY(rb_zjit_compiling_p)) {
+        return zjit_compile_slowpath(ec, iseq);
+    }
+    return NULL;
 }
 #else
 # define zjit_compile(ec) ((rb_jit_func_t)0)
