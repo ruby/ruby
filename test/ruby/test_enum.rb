@@ -489,6 +489,23 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal([[3, 2], [2, 1], [2, 4], [1, 0], [1, 3]], @obj.each_with_index.sort_by(&cond))
   end
 
+  def test_sort_by_redefined_cmp_during_iteration
+    assert_separately([], <<~'RUBY')
+      [[1, 3, 2], [1.0, 3.0, 2.0]].each do |values|
+        sorted = values.sort_by do |x|
+          if x == values.last
+            x.class.class_eval do
+              alias_method :orig_cmp, :<=>
+              def <=>(other) = -orig_cmp(other)
+            end
+          end
+          x
+        end
+        assert_equal(values.values_at(1, 2, 0), sorted)
+      end
+    RUBY
+  end
+
   def test_sort_by_saved_block
     blk = nil
     key = Object.new

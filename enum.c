@@ -1733,9 +1733,7 @@ enum_sort_by(VALUE obj)
     RB_OBJ_WRITE(memo, &data->ary, ary);
     RB_OBJ_WRITE(memo, &data->buf, buf);
     data->n = 0;
-    data->primitive_uniformed = SORT_BY_UNIFORMED((CMP_OPTIMIZABLE(FLOAT) && CMP_OPTIMIZABLE(INTEGER)),
-                                                  CMP_OPTIMIZABLE(FLOAT),
-                                                  CMP_OPTIMIZABLE(INTEGER));
+    data->primitive_uniformed = SORT_BY_UNIFORMED(1, 1, 1);
     rb_block_call(obj, id_each, 0, 0, sort_by_i, (VALUE)memo);
     ary = data->ary;
     buf = data->buf;
@@ -1744,7 +1742,12 @@ enum_sort_by(VALUE obj)
         rb_ary_concat(ary, buf);
     }
     if (RARRAY_LEN(ary) > 2) {
-        if (data->primitive_uniformed) {
+        /* The block or each may have redefined <=> while collecting keys. */
+        const bool cmp_float = CMP_OPTIMIZABLE(FLOAT);
+        const bool cmp_integer = CMP_OPTIMIZABLE(INTEGER);
+        const int uniformed = data->primitive_uniformed &
+            SORT_BY_UNIFORMED((cmp_float && cmp_integer), cmp_float, cmp_integer);
+        if (uniformed) {
             RARRAY_PTR_USE(ary, ptr,
                            rb_uniform_intro_sort_2((struct rb_uniform_sort_data*)ptr,
                                                    (struct rb_uniform_sort_data*)(ptr + RARRAY_LEN(ary))));
