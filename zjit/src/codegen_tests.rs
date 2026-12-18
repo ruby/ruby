@@ -113,6 +113,7 @@ fn test_breakpoint_hir_codegen() {
         function.num_insns(),
         function.num_blocks(),
         0,
+        0,
     );
     let mut asm = Assembler::new();
     asm.new_block_without_id("test");
@@ -10564,6 +10565,154 @@ fn test_stack_overflow() {
         rescue SystemStackError
         end
     "), @"nil");
+}
+
+#[test]
+fn test_stack_overflow_in_nested_inline_frames() {
+    let result = with_inlining(|| assert_inlines_allowing_exits("
+        def so_leaf(n) = n.zero? ? 0 : so_recurse(n - 1)
+        def so_middle(n) = so_leaf(n)
+        def so_recurse(n) = so_middle(n) + 1
+        so_recurse(2); so_recurse(2); so_recurse(2)
+        depth = 0
+        begin
+          depth = so_recurse(depth + 100) while true
+        rescue SystemStackError
+        end
+        [so_recurse(depth) == depth + 1, depth > 1000]
+    "));
+    assert_snapshot!(result, @"[true, true]");
+}
+
+#[test]
+fn test_stack_overflow_at_method_entry() {
+    let result = with_rubyvm(|| {
+        let before = crate::state::ZJITState::get_counters().exit_stackoverflow;
+        let out = assert_compiles_allowing_exits(r#"
+            eval "def so_big(x)\n#{(0...50).map { |i| "l#{i} = x\n" }.join}l0\nend"
+            pad = (0...20).map { |i| "_l#{i} = 0\n" }.join
+
+            def so_opt(n, a = 10, b = a + 20)
+              extra = nil
+              return [a, b, extra] if n == 0
+              so_big(n)
+            end
+            eval "def so_opt_interp(n, *args)\n#{pad}n == 0 ? __send__(:so_opt, 0, *args) : so_opt_interp(n - 1, *args)\nend"
+            eval "def so_opt_jit0(n)\n#{pad}n == 0 ? so_opt(0) : so_opt_jit0(n - 1)\nend"
+            eval "def so_opt_jit1(n)\n#{pad}n == 0 ? so_opt(0, 7) : so_opt_jit1(n - 1)\nend"
+            eval "def so_opt_jit2(n)\n#{pad}n == 0 ? so_opt(0, 7, 8) : so_opt_jit2(n - 1)\nend"
+
+            def so_many(n, a1, a2, a3, a4, a5, a6, a7, a8, a9) = n == 0 ? [a1, a2, a3, a4, a5, a6, a7, a8, a9] : so_big(n)
+            eval "def so_many_drv(n)\n#{pad}n == 0 ? so_many(0, 1, 2, 3, 4, 5, 6, 7, 8, 9) : so_many_drv(n - 1)\nend"
+
+            def so_kw(n, a = 10, post, k1:, k2: 20, k3: k2 + 3) = n == 0 ? [a, post, k1, k2, k3] : so_big(n)
+            eval "def so_kw_drv0(n)\n#{pad}n == 0 ? so_kw(0, 99, k1: 5) : so_kw_drv0(n - 1)\nend"
+            eval "def so_kw_drv1(n)\n#{pad}n == 0 ? so_kw(0, 11, 99, k1: 5, k2: 30) : so_kw_drv1(n - 1)\nend"
+
+            $so_fwd_big = false
+            def so_fwd_sink(a, b, c: 3) = [a, b, c]
+            def so_fwd_wrap(...)
+              extra = nil
+              return so_big(1) if $so_fwd_big
+              [so_fwd_sink(...), extra]
+            end
+            eval "def so_fwd_drv(n)\n#{pad}n == 0 ? so_fwd_wrap(10, 20, c: 30) : so_fwd_drv(n - 1)\nend"
+
+            def so_ep(n, a, b, do_escape)
+              proc { [a, b] } if do_escape
+              return [a, b] if n == 0
+              so_big(n)
+            end
+            eval "def so_ep_drv(n)\n#{pad}n == 0 ? so_ep(0, 42, 99, false) : so_ep_drv(n - 1)\nend"
+
+            def so_dead(n, dead1, dead2, live)
+              dead1 = 777
+              return [dead1, live] if n == 0
+              so_big(n)
+            end
+            eval "def so_dead_drv(n)\n#{pad}n == 0 ? so_dead(0, :x, :y, 55) : so_dead_drv(n - 1)\nend"
+
+            $so_fwd_big = true
+            3.times { so_fwd_wrap(1, 2) }
+            $so_fwd_big = false
+            so_ep(1, 1, 2, true)
+            3.times do
+              so_opt(1); so_opt(0); so_opt(0, 7); so_opt(0, 7, 8)
+              so_opt_interp(2); so_opt_interp(2, 7); so_opt_interp(2, 7, 8)
+              so_opt_jit0(2); so_opt_jit1(2); so_opt_jit2(2)
+              so_many(1, 1, 2, 3, 4, 5, 6, 7, 8, 9); so_many_drv(2)
+              so_kw(1, 99, k1: 5); so_kw_drv0(2); so_kw_drv1(2)
+              so_fwd_drv(2)
+              so_ep(1, 1, 2, false); so_ep_drv(2)
+              so_dead(1, :x, :y, 55); so_dead_drv(2)
+            end
+
+            def so_probe(expected)
+              lo, hi = 0, 1
+              loop do
+                raise unless yield(hi) == expected
+                lo, hi = hi, hi * 2
+              rescue SystemStackError
+                break
+              end
+              while hi - lo > 1
+                mid = (lo + hi) / 2
+                begin
+                  raise unless yield(mid) == expected
+                  lo = mid
+                rescue SystemStackError
+                  hi = mid
+                end
+              end
+              d = lo - 5
+              while d <= lo
+                return false unless yield(d) == expected
+                d += 1
+              end
+              true
+            end
+
+            [
+              so_probe([10, 30, nil]) { |n| so_opt_interp(n) },
+              so_probe([7, 27, nil]) { |n| so_opt_interp(n, 7) },
+              so_probe([7, 8, nil]) { |n| so_opt_interp(n, 7, 8) },
+              so_probe([10, 30, nil]) { |n| so_opt_jit0(n) },
+              so_probe([7, 27, nil]) { |n| so_opt_jit1(n) },
+              so_probe([7, 8, nil]) { |n| so_opt_jit2(n) },
+              so_probe([1, 2, 3, 4, 5, 6, 7, 8, 9]) { |n| so_many_drv(n) },
+              so_probe([10, 99, 5, 20, 23]) { |n| so_kw_drv0(n) },
+              so_probe([11, 99, 5, 30, 33]) { |n| so_kw_drv1(n) },
+              so_probe([[10, 20, 30], nil]) { |n| so_fwd_drv(n) },
+              so_probe([42, 99]) { |n| so_ep_drv(n) },
+              so_probe([777, 55]) { |n| so_dead_drv(n) },
+            ].all?
+        "#);
+        assert!(crate::state::ZJITState::get_counters().exit_stackoverflow > before);
+        out
+    });
+    assert_snapshot!(result, @"true");
+}
+
+#[test]
+fn test_leaf_method_has_no_stack_overflow_check() {
+    with_rubyvm(|| {
+        eval("
+            def so_leaf_only(x) = x + 1
+            def so_non_leaf(x) = so_leaf_only(x)
+            so_non_leaf(1); so_non_leaf(2)
+        ");
+        let leaf_iseq = get_method_iseq("self", "so_leaf_only");
+        unsafe { crate::cruby::rb_zjit_profile_disable(leaf_iseq) };
+        let mut leaf_fn = iseq_to_hir(leaf_iseq).unwrap();
+        leaf_fn.optimize();
+        assert_eq!(leaf_fn.max_stack_overflow_bytes(), 0);
+
+        let caller_iseq = get_method_iseq("self", "so_non_leaf");
+        unsafe { crate::cruby::rb_zjit_profile_disable(caller_iseq) };
+        let mut caller_fn = iseq_to_hir(caller_iseq).unwrap();
+        caller_fn.optimize();
+        assert!(caller_fn.max_stack_overflow_bytes() > 0);
+    });
 }
 
 #[test]
