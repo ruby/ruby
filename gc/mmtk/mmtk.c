@@ -1382,6 +1382,12 @@ rb_gc_impl_obj_became_shareable(void *objspace_ptr, VALUE obj)
 }
 
 void
+rb_gc_impl_shref_forget(void *objspace_ptr, VALUE obj)
+{
+    /* MMTk has no shref bits. */
+}
+
+void
 rb_gc_impl_writebarrier_remember(void *objspace_ptr, VALUE obj)
 {
     struct objspace *objspace = objspace_ptr;

@@ -8816,6 +8816,16 @@ rb_gc_impl_obj_became_shareable(void *objspace_ptr, VALUE obj)
 }
 
 void
+rb_gc_impl_shref_forget(void *objspace_ptr, VALUE obj)
+{
+    /* Like the write barrier that set it, only obj's owner writes this.  A foreign obj
+     * (a moved object's singleton class changed hands) keeps it until a global GC. */
+    if (gc_foreign_object_p((rb_objspace_t *)objspace_ptr, obj)) return;
+    struct heap_page *page = GET_HEAP_PAGE(obj);
+    _CLEAR_IN_BITMAP(page->shref_bits, page, obj);
+}
+
+void
 rb_gc_impl_writebarrier_unprotect(void *objspace_ptr, VALUE obj)
 {
     rb_objspace_t *objspace = objspace_ptr;

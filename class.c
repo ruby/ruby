@@ -675,6 +675,11 @@ rb_class_take_ownership(VALUE klass)
     // and up the eigenclass chain: each one belongs to the class below it
     do {
         RCLASS_SET_OWNER_RACTOR_ID(klass, id);
+        // fields_obj is the owner's alone, and the old one lives in the sender's objspace
+        VALUE fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(klass);
+        if (fields_obj && rb_gc_obj_foreign_p(fields_obj)) {
+            RCLASS_WRITABLE_SET_FIELDS_OBJ(klass, rb_imemo_fields_clone(fields_obj));
+        }
     } while ((klass = class_own_metaclass(klass)) != 0);
 }
 
