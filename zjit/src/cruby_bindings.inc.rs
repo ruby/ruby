@@ -1317,7 +1317,7 @@ pub struct rb_iseq_struct__bindgen_ty_1__bindgen_ty_2 {
 #[repr(align(8))]
 #[derive(Debug, Copy, Clone)]
 pub struct rb_iseq_jit_data {
-    pub _bindgen_opaque_blob: [u64; 5usize],
+    pub _bindgen_opaque_blob: [u64; 4usize],
 }
 #[repr(C)]
 pub struct rb_captured_block {

@@ -175,7 +175,7 @@ rb_zjit_compile_iseq(const rb_iseq_t *iseq, rb_execution_context_t *ec, bool jit
             rb_iseq_jit_data_must(iseq)->jit_exception = (rb_jit_func_t)code_ptr;
         }
         else {
-            rb_iseq_jit_data_must(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
+            ISEQ_BODY(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
         }
     }
 }
@@ -184,7 +184,7 @@ rb_zjit_compile_iseq(const rb_iseq_t *iseq, rb_execution_context_t *ec, bool jit
 void
 rb_zjit_iseq_set_jit_entry(const rb_iseq_t *iseq, void *code_ptr)
 {
-    rb_iseq_jit_data_must(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
+    ISEQ_BODY(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
 }
 
 extern VALUE *rb_vm_base_ptr(struct rb_control_frame_struct *cfp);

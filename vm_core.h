@@ -602,6 +602,11 @@ struct rb_iseq_constant_body {
 
     const ID *local_table;		/* must free, followed by the keyword default values, see iseq_param_kw_default_values() */
 
+#if USE_YJIT || USE_ZJIT
+    // Function pointer for JIT code on jit_exec(), kept here to avoid a pointer chase into rb_iseq_jit_data.
+    rb_jit_func_t jit_entry;
+#endif
+
     /* End of the fields read when pushing a frame. */
 
     rb_iseq_location_t location;
@@ -943,7 +948,6 @@ struct rb_iseq_struct {
 #if USE_YJIT || USE_ZJIT
 // JIT state of an executable iseq, allocated on its first jit_exec().
 struct rb_iseq_jit_data {
-    rb_jit_func_t jit_entry; // JIT code on jit_exec()
     rb_jit_func_t jit_exception; // JIT code on jit_exec_exception()
     void *payload;
     unsigned int entry_calls; // calls on jit_exec()
