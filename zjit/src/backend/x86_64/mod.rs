@@ -243,10 +243,6 @@ impl Assembler {
                         Opnd::UImm(_) | Opnd::Imm(_) => {
                             *truthy = asm.load(*truthy);
                         },
-                        // Opnd::Value could have already been split
-                        Opnd::Value(_) if !matches!(truthy, Opnd::VReg { .. }) => {
-                            *truthy = asm.load(*truthy);
-                        },
                         _ => {}
                     }
 
