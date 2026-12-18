@@ -39,6 +39,13 @@ WPROGRAM = $(RUBYW_INSTALL_NAME)$(EXEEXT)
 
 include $(srcdir)/template/GNUmakefile.in
 
+ifneq ($(filter mingw%,$(target_os)),)
+# The leak test on MINGW should check libruby only,
+# since the DLL is built with a DEF file.
+override COMMONOBJS_FOR_LEAKED_GLOBALS := $(LIBRUBY_A)
+override LIBRUBY_FOR_LEAKED_GLOBALS :=
+endif
+
 SOLIBS := $(DLL_BASE_NAME).res.$(OBJEXT) $(SOLIBS)
 override EXTOBJS += $(if $(filter-out $(RUBYW_INSTALL_NAME),$(@:$(EXEEXT)=)),$(RUBY_INSTALL_NAME),$(@:$(EXEEXT)=)).res.$(OBJEXT)
 RCFILES = $(RUBY_INSTALL_NAME).rc $(RUBYW_INSTALL_NAME).rc $(DLL_BASE_NAME).rc

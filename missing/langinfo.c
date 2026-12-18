@@ -61,7 +61,7 @@
 static char buf[16];
 
 const char *
-nl_langinfo_codeset(void)
+ruby_nl_langinfo_codeset(void)
 {
   const char *l, *p;
   int n;
@@ -130,7 +130,7 @@ char *nl_langinfo(nl_item item)
   const char *codeset;
   if (item != CODESET)
     return NULL;
-  codeset = nl_langinfo_codeset();
+  codeset = ruby_nl_langinfo_codeset();
   if (!codeset) codeset = C_CODESET;
   return (char *)codeset;
 }

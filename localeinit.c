@@ -42,8 +42,8 @@ locale_charmap(VALUE (*conv)(const char *))
 #if defined _WIN32 || defined __CYGWIN__
     char cp[SIZEOF_CP_NAME];
 # ifdef __CYGWIN__
-    const char *nl_langinfo_codeset(void);
-    codeset = nl_langinfo_codeset();
+    const char *ruby_nl_langinfo_codeset(void);
+    codeset = ruby_nl_langinfo_codeset();
 # endif
     if (!codeset) {
         UINT codepage = ruby_w32_codepage[0];
