@@ -3887,24 +3887,26 @@ rb_ary_sort_bang(VALUE ary)
     rb_ary_modify(ary);
     RUBY_ASSERT(!ARY_SHARED_P(ary));
     if (RARRAY_LEN(ary) > 1) {
-        VALUE tmp = ary_make_substitution(ary); /* only ary refers tmp */
+        VALUE tmp;
         struct ary_sort_data data;
         rb_len_t len = RARRAY_LEN(ary);
+        const bool block_given = rb_block_given_p();
+        if (!block_given) {
+            bool sorted;
+            /* rb_ary_modify has checked for freezing and detached shared storage. */
+            RARRAY_PTR_USE(ary, ptr, {
+                sorted = ary_sort_numeric(ptr, len);
+            }); /* WB: no new reference */
+            if (sorted) {
+                ary_verify(ary);
+                return ary;
+            }
+        }
+        tmp = ary_make_substitution(ary); /* only ary refers tmp */
         RBASIC_CLEAR_CLASS(tmp);
         data.ary = tmp;
         data.receiver = ary;
-        if (rb_block_given_p()) {
-            rb_ary_merge_sort(tmp, len, 1, sort_1, &data);
-        }
-        else {
-            bool sorted;
-            RARRAY_PTR_USE(tmp, ptr, {
-                sorted = ary_sort_numeric(ptr, len);
-            }); /* WB: no new reference */
-            if (!sorted) {
-                rb_ary_merge_sort(tmp, len, 1, sort_2, &data);
-            }
-        }
+        rb_ary_merge_sort(tmp, len, 1, block_given ? sort_1 : sort_2, &data);
         rb_ary_modify(ary);
         if (ARY_EMBED_P(tmp)) {
             if (ARY_SHARED_P(ary)) { /* ary might be destructively operated in the given block */

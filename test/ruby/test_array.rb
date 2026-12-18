@@ -2138,6 +2138,51 @@ class TestArray < Test::Unit::TestCase
     RUBY
   end
 
+  def test_sort_bang_numeric_frozen
+    [[], [1], [3, 1, 2], [3.0, 1.0, 2.0]].each do |values|
+      a = @cls[*values].freeze
+      assert_raise(FrozenError) { a.sort! }
+      assert_equal(values.sort {|x, y| x <=> y }, a.sort)
+      assert_equal(values, a)
+    end
+  end
+
+  def test_sort_bang_numeric_shared
+    ints = (1..300).to_a.reverse
+    [ints, ints.map(&:to_f)].each do |values|
+      a = @cls[*values]
+      copy = a.dup
+      slice = a[10, 200]
+      assert_same(a, a.sort!)
+      assert_instance_of(@cls, a)
+      assert_equal(values.reverse, a)
+      assert_equal(values, copy)
+      assert_equal(values[10, 200], slice)
+      slice.sort!
+      assert_equal(values[10, 200].reverse, slice)
+      assert_equal(values, copy)
+      prefix = copy.shift(50)
+      copy.sort!
+      assert_equal(values.first(50), prefix)
+      assert_equal(values.drop(50).reverse, copy)
+    end
+  end
+
+  def test_sort_bang_numeric_shareable
+    assert_ractor(<<~'RUBY')
+      source = Ractor.make_shareable((1..300).map(&:to_f).reverse)
+      r = Ractor.new(source) do |a|
+        begin
+          a.sort!
+        rescue FrozenError
+          a.sort
+        end
+      end
+      assert_equal((1..300).map(&:to_f), r.value)
+      assert_equal((1..300).map(&:to_f).reverse, source)
+    RUBY
+  end
+
   def test_sort_with_callcc
     need_continuation
     n = 1000
