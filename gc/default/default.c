@@ -9914,60 +9914,6 @@ gc_global_snapshot_objspaces(void)
 /* Global GC: stop every Ractor and clear/mark/sweep all objspaces as one heap.  It is the
  * only collector that can free shareable objects and decide cross-objspace reachability
  * precisely. */
-/* The global GC's generic_fields weak pass, after the unified mark fixpoint, before the
- * sweep.  Per-object rb_mark_generic_ivar is a no-op during a global GC (the driver has
- * GET_RACTOR() != owner); the whole table is swept here instead.  Weak-KEY: mark the val
- * (fields_obj, a strong child) only for a live key, drain dead keys' entries.  Marking a
- * val can make another key live, so repeat to a fixpoint. */
-struct genfields_mark_arg {
-    rb_objspace_t *objspace;
-    bool progress;
-};
-
-static int
-genfields_mark_i(VALUE key, VALUE val, void *arg)
-{
-    struct genfields_mark_arg *a = (struct genfields_mark_arg *)arg;
-    if (RB_SPECIAL_CONST_P(val) || !RVALUE_MARKED_BITMAP(key)) {
-        return ST_CONTINUE;
-    }
-    /* Record the old(key)->young(val) edge with the host (key) as parent, even when val
-     * is already marked: a conservative machine-stack scan can mark a fresh fields_obj
-     * parentless before this pass, and branching on the mark bit would leave the key
-     * unremembered, so the next minor GC misses the young val ("WB miss (O->Y)").
-     * gc_mark runs rgengc_check_relation before its already-marked return: call always. */
-    bool newly = !RVALUE_MARKED_BITMAP(val);
-    gc_mark_set_parent(a->objspace, key);
-    gc_mark(a->objspace, val);
-    if (newly) a->progress = true;
-    return ST_CONTINUE;
-}
-
-static bool
-genfields_dead_p(VALUE key)
-{
-    return RVALUE_MARKED_BITMAP(key) == 0;
-}
-
-static void
-gc_global_mark_generic_fields(rb_objspace_t *driver)
-{
-    struct genfields_mark_arg arg = { driver, false };
-    do {
-        arg.progress = false;
-        /* Each entry's mark sets parent=key (genfields_mark_i) so the generational WB is
-         * recorded correctly.  gc_mark_stacked_objects_all sets its own per-object parent,
-         * so restore the invalid parent (the poison contract) before calling it. */
-        rb_gc_vm_generic_fields_mark_foreach(genfields_mark_i, &arg);
-        gc_mark_set_parent_invalid(driver);
-        if (arg.progress) {
-            gc_mark_stacked_objects_all(driver);
-        }
-    } while (arg.progress);
-
-    rb_gc_vm_generic_fields_drain_dead(genfields_dead_p);
-}
-
 /* Two Ractors choosing a global GC at once are serialized by the VM lock in gc_enter. If two
  * globals start concurrently, only one global will run and the other will run a local GC after
  * the barrier ends. */
@@ -9990,10 +9936,8 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
 
     gc_global_snapshot_objspaces();
 
-    /* Mark every objspace as in a global GC before step 3 settles the lazy sweeps: the
-     * settle frees other objspaces' garbage on the driver thread, and
-     * rb_free_generic_ivar must see "global GC in progress" to defer generic_fields
-     * removal to the weak-pass drain. */
+    /* Mark every objspace as in a global GC before step 3 settles the lazy sweeps, which
+     * free other objspaces' garbage on the driver thread. */
     for (size_t i = 0; i < global_objspace->global_gc.n_objspaces; i++) {
         global_objspace->global_gc.objspaces[i]->flags.during_global_gc = TRUE;
     }
@@ -10088,11 +10032,6 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
 
     mark_roots(driver, NULL);
     gc_mark_stacked_objects_all(driver);
-
-    /* Run the generic_fields weak pass after the mark fixpoint: mark the vals (fields_obj)
-     * of live keys and drain the entries of dead ones.  The per-object rb_mark_generic_ivar
-     * is a no-op during a global GC, so this is the only path that marks generic_fields. */
-    gc_global_mark_generic_fields(driver);
 
     gc_event_hook(driver, RUBY_INTERNAL_EVENT_GC_END_MARK);
 
