@@ -443,9 +443,9 @@ They are still available on rubygems.org and can be installed with
 * un 0.4.0
   * 0.3.0 to [v0.4.0][un-v0.4.0]
 * uri 1.1.4
-  * 1.1.1 to [v1.1.2][uri-v1.1.2], [v1.1.3][uri-v1.1.3]
+  * 1.1.1 to [v1.1.2][uri-v1.1.2], [v1.1.3][uri-v1.1.3], [v1.1.4][uri-v1.1.4]
 * zlib 3.3.3
-  * 3.2.2 to [v3.2.3][zlib-v3.2.3], [v3.2.4][zlib-v3.2.4], [v3.3.0][zlib-v3.3.0], [v3.3.1][zlib-v3.3.1]
+  * 3.2.2 to [v3.2.3][zlib-v3.2.3], [v3.2.4][zlib-v3.2.4], [v3.3.0][zlib-v3.3.0], [v3.3.1][zlib-v3.3.1], [v3.3.2][zlib-v3.3.2], [v3.3.3][zlib-v3.3.3]
 
 ### The following bundled gems are updated.
 
@@ -1350,10 +1350,13 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [un-v0.4.0]: https://github.com/ruby/un/releases/tag/v0.4.0
 [uri-v1.1.2]: https://github.com/ruby/uri/releases/tag/v1.1.2
 [uri-v1.1.3]: https://github.com/ruby/uri/releases/tag/v1.1.3
+[uri-v1.1.4]: https://github.com/ruby/uri/releases/tag/v1.1.4
 [zlib-v3.2.3]: https://github.com/ruby/zlib/releases/tag/v3.2.3
 [zlib-v3.2.4]: https://github.com/ruby/zlib/releases/tag/v3.2.4
 [zlib-v3.3.0]: https://github.com/ruby/zlib/releases/tag/v3.3.0
 [zlib-v3.3.1]: https://github.com/ruby/zlib/releases/tag/v3.3.1
+[zlib-v3.3.2]: https://github.com/ruby/zlib/releases/tag/v3.3.2
+[zlib-v3.3.3]: https://github.com/ruby/zlib/releases/tag/v3.3.3
 [power_assert-v3.1.0]: https://github.com/ruby/power_assert/releases/tag/v3.1.0
 [power_assert-v3.1.1]: https://github.com/ruby/power_assert/releases/tag/v3.1.1
 [rake-v13.4.0]: https://github.com/ruby/rake/releases/tag/v13.4.0
