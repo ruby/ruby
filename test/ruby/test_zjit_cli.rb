@@ -373,6 +373,22 @@ class TestZJITCLI < Test::Unit::TestCase
     RUBY
   end
 
+  def test_send_on_method_entry_with_box
+    assert_separately([{ 'RUBY_BOX' => '1' }, '--zjit-call-threshold=3', '--zjit-stats'], <<~RUBY, ignore_stderr: true)
+      class A; end
+      class B; end
+      def m(o) = o.then { 1 }
+      m(A.new); m(B.new); m(A.new)
+      r = Rational(1, 2)
+      assert_equal 1, m(r)
+      assert_equal 1, m(r)
+      stats = RubyVM::ZJIT.stats
+      assert_operator stats[:ccall_rb_zjit_cached_cme], :>=, 2
+      assert_equal 1, stats[:send_fallback_send_method_entry_miss]
+      assert_operator stats[:ccall_rb_zjit_cached_cme], :>, stats[:send_fallback_send_method_entry_miss]
+    RUBY
+  end
+
   # tool/ruby_vm/views/*.erb relies on the zjit instructions a) being contiguous and
   # b) being reliably ordered after all the other instructions.
   def test_instruction_order
