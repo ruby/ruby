@@ -1342,7 +1342,7 @@ class TestString < Test::Unit::TestCase
     return unless @cls == String
 
     target = eval('"abcdefghij"')
-    with_chilled_string_warning(proc {target.replace("\xff\xfe\xfd".b)}) do
+    EnvUtil.with_chilled_string_warning(proc {target.replace("\xff\xfe\xfd".b)}) do
       target << target
       assert_equal("\xff\xfe\xfd\xff\xfe\xfd".b, target)
     end
@@ -1352,7 +1352,7 @@ class TestString < Test::Unit::TestCase
     return unless @cls == String
 
     target = eval('"abcd"')
-    with_chilled_string_warning(proc {target.force_encoding(Encoding::UTF_32BE)}) do
+    EnvUtil.with_chilled_string_warning(proc {target.force_encoding(Encoding::UTF_32BE)}) do
       target.__send__(:initialize, capacity: 4096)
       target << ("\0\0\0D" * 1024).force_encoding(Encoding::UTF_32BE)
       assert_equal(Encoding::UTF_32BE, target.encoding)
@@ -1367,7 +1367,7 @@ class TestString < Test::Unit::TestCase
 
     target = eval('"abcdefghij"') # chilled string
     value = "x" * 200
-    with_chilled_string_warning(proc {value.replace("w" * 100_000)}) do
+    EnvUtil.with_chilled_string_warning(proc {value.replace("w" * 100_000)}) do
       target.append_as_bytes(value, 0x41, value)
       assert_equal("abcdefghij" + "w" * 100_000 + "A" + "w" * 100_000, target)
     end
@@ -1377,14 +1377,14 @@ class TestString < Test::Unit::TestCase
     target = eval(<<~STR)       # chilled string
     "#{("A"*63+"\n")*128}"      # 64*128 = 8192
     STR
-    with_chilled_string_warning(proc {target.clear; target << ("B" * 1024)}) do
+    EnvUtil.with_chilled_string_warning(proc {target.clear; target << ("B" * 1024)}) do
       assert_raise(IndexError) {target.__send__(op, *args)}
     end
   end
 
   def test_modify_chilled_string_in_warning
     target = eval('"abcdefghij"')
-    with_chilled_string_warning(proc {target.replace("B" * 1_000)}) do
+    EnvUtil.with_chilled_string_warning(proc {target.replace("B" * 1_000)}) do
       target[0, 2] = ""
       assert_equal("B" * 998, target)
     end

@@ -245,7 +245,7 @@ class TestSocket_BasicSocket < Test::Unit::TestCase
 
   def test_recv_chilled_buffer_encoding_changed_by_warning
     buf = eval('""')
-    with_chilled_string_warning(proc {buf.force_encoding(Encoding::UTF_32BE)}) do
+    EnvUtil.with_chilled_string_warning(proc {buf.force_encoding(Encoding::UTF_32BE)}) do
       r = UDPSocket.new
       r.bind("127.0.0.1", 0)
       s = UDPSocket.new
