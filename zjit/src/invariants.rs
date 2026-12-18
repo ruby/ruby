@@ -2,9 +2,9 @@
 
 use std::{collections::{HashMap, HashSet}, ffi::c_void, mem, ptr::NonNull};
 
-use crate::{backend::lir::{Assembler, asm_comment}, cruby::{ID, IseqPtr, RedefinitionFlag, VALUE, iseq_name, rb_callable_method_entry_t, rb_gc_location, rb_jit_class_set_singleton_class_tracked, ruby_basic_operators, src_loc, with_vm_lock, with_vm_lock_lazy_barrier}, hir::Invariant, options::debug, state::{ZJITState, zjit_enabled_p, trace_invalidation}, virtualmem::CodePtr};
-use crate::payload::{IseqVersionRef, get_or_create_iseq_payload};
-use crate::codegen::invalidate_iseq_version;
+use crate::{asm::CodeBlock, backend::lir::{Assembler, asm_comment}, cruby::{ID, IseqPtr, RedefinitionFlag, VALUE, iseq_name, rb_callable_method_entry_t, rb_gc_location, rb_jit_class_set_singleton_class_tracked, ruby_basic_operators, src_loc, with_vm_lock, with_vm_lock_lazy_barrier}, hir::Invariant, options::debug, state::{ZJITState, zjit_enabled_p, trace_invalidation}, virtualmem::CodePtr};
+use crate::payload::{IseqStatus, IseqVersionRef, get_iseq_payload_ptr, get_or_create_iseq_payload, payload_ptr_as_mut};
+use crate::codegen::{invalidate_compiled_version, invalidate_iseq_version};
 use crate::cruby::{rb_iseq_reset_jit_func, rb_jit_iseq_ep_escape_recorded_p, rb_jit_iseq_mark_ep_escape_recorded};
 use crate::cruby::{rb_const_path_t, const_path_ids, const_path_absolute_p};
 use crate::stats::{Counter, incr_counter, incr_counter_by, with_time_stat};
@@ -530,6 +530,28 @@ pub extern "C" fn rb_zjit_constant_state_changed(id: ID, klass: VALUE) {
     });
 }
 
+/// Clear `self_is_heap_object` on `iseq` and invalidate any version compiled with it.
+fn invalidate_self_is_heap_object(cb: &mut CodeBlock, iseq: IseqPtr) -> bool {
+    let payload_ptr = get_iseq_payload_ptr(iseq);
+    if payload_ptr.is_null() {
+        return false;
+    }
+    let payload = payload_ptr_as_mut(payload_ptr);
+    if !payload.self_is_heap_object {
+        return false;
+    }
+    payload.self_is_heap_object = false;
+
+    let mut invalidated = false;
+    for version in &mut payload.versions {
+        if matches!(unsafe { version.as_ref() }.status, IseqStatus::Compiled(_)) {
+            invalidate_compiled_version(cb, iseq, version);
+            invalidated = true;
+        }
+    }
+    invalidated
+}
+
 /// Called when `iseq` is bound to a second cref (rb_zjit_iseq_cref_bound()). The crefs recorded for
 /// it and for the blocks in it are not the lexical scope of all their frames anymore, so the patch
 /// points with one of these crefs give up on it: invalidate the ones that the cref has kept on a
@@ -573,12 +595,15 @@ pub extern "C" fn rb_zjit_iseq_cref_rebound(iseq: IseqPtr) {
                 }
             }).collect();
         }
-        if invalidated.is_empty() {
+        let cb = ZJITState::get_code_block();
+        let self_invalidated = invalidate_self_is_heap_object(cb, iseq);
+        if invalidated.is_empty() && !self_invalidated {
             return;
         }
 
-        let cb = ZJITState::get_code_block();
-        compile_patch_points!(cb, invalidated, Const, "An ISEQ is bound to another cref");
+        if !invalidated.is_empty() {
+            compile_patch_points!(cb, invalidated, Const, "An ISEQ is bound to another cref");
+        }
 
         cb.mark_all_executable();
     });

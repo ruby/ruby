@@ -177,8 +177,8 @@ define_split_jumps! {
 /// typed precisely. Must be called while holding the VM lock (it writes the payload).
 fn update_self_is_heap_object(iseq: IseqPtr, cfp: CfpPtr) {
     let cme = unsafe { rb_vm_frame_method_entry(cfp) };
-    let self_is_heap_object = !cme.is_null()
-        && iseq_self_is_heap_object(iseq, unsafe { (*cme).owner });
+    let self_is_heap_object = !cme.is_null() && !unsafe { (*cme).def }.is_null()
+        && iseq_self_is_heap_object(iseq, unsafe { rb_get_def_original_module((*cme).def) });
     get_or_create_iseq_payload(iseq).self_is_heap_object = self_is_heap_object;
 }
 
@@ -267,6 +267,19 @@ fn gen_iseq_entry_point(cb: &mut CodeBlock, iseq: IseqPtr, jit_exception: bool) 
     })
 }
 
+/// Unconditionally invalidate a compiled ISEQ version and re-stub its incoming JIT-to-JIT calls.
+pub fn invalidate_compiled_version(cb: &mut CodeBlock, iseq: IseqPtr, version: &mut IseqVersionRef) {
+    unsafe { version.as_mut() }.status = IseqStatus::Invalidated;
+    unsafe { rb_iseq_reset_jit_func(iseq) };
+
+    // Recompile JIT-to-JIT calls into the invalidated ISEQ
+    for incoming in unsafe { version.as_ref() }.incoming.iter() {
+        if let Err(err) = gen_iseq_call(cb, incoming) {
+            debug!("{err:?}: gen_iseq_call failed during invalidation: {}", iseq_get_location(incoming.iseq.get(), 0));
+        }
+    }
+}
+
 /// Invalidate an ISEQ version and allow it to be recompiled on the next call.
 /// Both PatchPoint invalidation and exit-profiling recompilation go through this
 /// function, serving as the central point for all invalidation/recompile decisions.
@@ -283,15 +296,7 @@ pub fn invalidate_iseq_version(cb: &mut CodeBlock, iseq: IseqPtr, version: &mut 
         && payload.versions.len() < max_iseq_versions()
         && !cb.has_dropped_bytes()
     {
-        unsafe { version.as_mut() }.status = IseqStatus::Invalidated;
-        unsafe { rb_iseq_reset_jit_func(iseq) };
-
-        // Recompile JIT-to-JIT calls into the invalidated ISEQ
-        for incoming in unsafe { version.as_ref() }.incoming.iter() {
-            if let Err(err) = gen_iseq_call(cb, incoming) {
-                debug!("{err:?}: gen_iseq_call failed during invalidation: {}", iseq_get_location(incoming.iseq.get(), 0));
-            }
-        }
+        invalidate_compiled_version(cb, iseq, version);
         true
     } else {
         false
@@ -4223,12 +4228,8 @@ c_callable! {
             // A call from JIT code compiles the callee here, not in rb_zjit_iseq_gen_entry_point(), so
             // record the lexical scope of the callee frame here as well for its folded constant paths.
             update_cref(iseq, unsafe { rb_zjit_frame_cref(cfp) });
+            update_self_is_heap_object(iseq, cfp);
             let payload = get_or_create_iseq_payload(iseq);
-            // cfp is the callee's (this ISEQ's) frame here, so its method entry gives
-            // the owning class and thus whether `self` is always a heap object.
-            let cme = unsafe { rb_vm_frame_method_entry(cfp) };
-            payload.self_is_heap_object = !cme.is_null()
-                && iseq_self_is_heap_object(iseq, unsafe { (*cme).owner });
             let last_status = payload.versions.last().map(|version| &unsafe { version.as_ref() }.status);
             let compile_error = match last_status {
                 Some(IseqStatus::CantCompile(err)) => Some(err),
