@@ -5268,12 +5268,11 @@ impl Function {
         }
     }
 
-    /// Try to specialize the Send `insn_id` for receivers of class `klass`. `profiled_type` is the
-    /// profiled receiver type to guard on, or None if `klass` is known statically. Returns the
-    /// replacement on success or fallback reason on failure.
-    fn type_specialize_send(&mut self, block: BlockId, insn_id: InsnId, klass: VALUE, profiled_type: Option<ProfiledType>) -> Result<InsnId, SendFallbackReason> {
+    /// Resolve `insn_id` and look up its target method entry for `klass`, checking visibility
+    /// and following aliases. Returns `(send, def_type)` or a fallback reason.
+    fn lookup_send_specialization(&mut self, insn_id: InsnId, klass: VALUE, profiled_type: Option<ProfiledType>) -> Result<(SendSpecialization, rb_method_type_t), SendFallbackReason> {
         let (recv, cd, state, send_block, caller_splat_length, args) = match self.resolve(insn_id).insn(self) {
-            &Insn::Send { recv, cd, state, block, caller_splat_length, ref args, .. } => (recv, cd, state, block, caller_splat_length, args.to_vec()),
+            &Insn::Send { recv, cd, state, block, caller_splat_length, ref args, .. } => (recv, cd, state, block, caller_splat_length, args),
             insn => panic!("Expected Send instruction, got {insn:?}"),
         };
         let ci = unsafe { (*cd).ci }; // info about the call site
@@ -5303,17 +5302,25 @@ impl Function {
             cme = unsafe { rb_aliased_callable_method_entry(cme) };
             def_type = unsafe { get_cme_def_type(cme) };
         }
+        let send = SendSpecialization { insn_id, recv, cd, ci, flags, mid, args: args.to_vec(), send_block, caller_splat_length, state, klass, profiled_type, lookup_cme, cme };
+        Ok((send, def_type))
+    }
+
+    /// Try to specialize the Send `insn_id` for receivers of class `klass`. `profiled_type` is the
+    /// profiled receiver type to guard on, or None if `klass` is known statically. Returns the
+    /// replacement on success or fallback reason on failure.
+    fn type_specialize_send(&mut self, block: BlockId, insn_id: InsnId, klass: VALUE, profiled_type: Option<ProfiledType>) -> Result<InsnId, SendFallbackReason> {
+        let (send, def_type) = self.lookup_send_specialization(insn_id, klass, profiled_type)?;
 
         // If the call site info indicates that the call site has overly complex arguments, then do not optimize into a `SendDirect`.
         // Optimized methods(`VM_METHOD_TYPE_OPTIMIZED`) and C methods handle their own argument constraints (e.g., kw_splat for Proc call).
         // ISEQ methods check after handling a nil or Proc block arg.
-        if def_type != VM_METHOD_TYPE_ISEQ && def_type != VM_METHOD_TYPE_OPTIMIZED && def_type != VM_METHOD_TYPE_CFUNC && unspecializable_call_type(flags) {
-            self.count_complex_call_features(block, insn_id, flags, state);
+        if def_type != VM_METHOD_TYPE_ISEQ && def_type != VM_METHOD_TYPE_OPTIMIZED && def_type != VM_METHOD_TYPE_CFUNC && unspecializable_call_type(send.flags) {
+            self.count_complex_call_features(block, insn_id, send.flags, send.state);
             return Err(ComplexArgPass);
         }
 
-        let has_block = send_block.is_some();
-        let send = SendSpecialization { insn_id, recv, cd, ci, flags, mid, args, send_block, caller_splat_length, state, klass, profiled_type, lookup_cme, cme };
+        let has_block = send.send_block.is_some();
         match def_type {
             VM_METHOD_TYPE_ISEQ => self.type_specialize_iseq(block, send),
             VM_METHOD_TYPE_BMETHOD if !has_block => self.type_specialize_bmethod(block, send),
@@ -5327,6 +5334,12 @@ impl Function {
 
     /// Specialize a Send to an ISEQ method into a SendDirect, and try to inline it.
     fn type_specialize_iseq(&mut self, block: BlockId, send: SendSpecialization) -> Result<InsnId, SendFallbackReason> {
+        let send_direct = self.specialize_iseq_send(block, send)?;
+        Ok(self.try_inline_send_direct(block, Insn::SendDirect(Box::new(send_direct))))
+    }
+
+    /// Specialize an ISEQ Send into [`SendDirectData`].
+    fn specialize_iseq_send(&mut self, block: BlockId, send: SendSpecialization) -> Result<SendDirectData, SendFallbackReason> {
         let SendSpecialization { insn_id, cd, ci, flags, mid, state, klass, lookup_cme, cme, caller_splat_length, .. } = send;
         // Check if we can optimize `foo(&block)` to a direct send: either `block` is
         // nil (strip it and send without a block) or `block` is monomorphically an
@@ -5461,7 +5474,7 @@ impl Function {
 
         let SendDirectArgs { state: send_state, args: send_args, jit_entry_idx } =
             self.emit_send_direct_args(block, call, &args, send_frame_state, state);
-        Ok(self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: send_block }))))
+        Ok(SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: send_block })
     }
 
     /// Specialize a Send to a method whose body is a block (`define_method`) into a SendDirect.
