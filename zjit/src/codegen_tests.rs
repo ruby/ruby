@@ -9821,6 +9821,26 @@ fn test_module_name_with_guard_side_exit() {
 }
 
 #[test]
+fn test_module_name_temporary_string_subclass() {
+    assert_snapshot!(inspect(r#"
+        class MyStr < String
+          def bytesize = 999
+          def empty? = :custom
+          def upcase = "CUSTOM"
+        end
+        m = Module.new
+        m.set_temporary_name(MyStr.new("hello").freeze)
+        def test(mod)
+          n = mod.name
+          n ? [n.bytesize, n.empty?, n.upcase] : nil
+        end
+        test(Enumerable)
+        test(Enumerable)
+        test(m)
+    "#), @r#"[999, :custom, "CUSTOM"]"#);
+}
+
+#[test]
 fn test_objtostring_calls_to_s_on_non_strings() {
     assert_snapshot!(inspect(r##"
         results = []
