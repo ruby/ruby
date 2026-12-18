@@ -3384,6 +3384,8 @@ fn block_iseq_has_return(iseq: IseqPtr) -> bool {
 /// non-local return) unless `allow_throw`. Anything else falls back to the generic
 /// `invokeblock` dispatch, with the returned reason attached to the fallback instruction.
 fn can_direct_invoke_block_iseq(iseq: IseqPtr, argc: usize, allow_throw: bool) -> Result<(), SendFallbackReason> {
+    // Materialize a lazily loaded block before reading its body
+    unsafe { rb_jit_iseq_check(iseq) };
     if !unsafe { rb_simple_iseq_p(iseq) } {
         return Err(InvokeBlockNotSpecialized);
     }
@@ -10052,6 +10054,9 @@ fn add_iseq_to_hir(
     iseq: *const rb_iseq_t,
     mode: AddIseqMode,
 ) -> Result<AddIseqResult, ParseError> {
+    // Literal blocks are analyzed (e.g. for the locals they access) before
+    // they run, so materialize any that are lazily loaded.
+    unsafe { rb_jit_iseq_check_children(iseq) };
     let payload = get_or_create_iseq_payload(iseq);
     // An ISEQ that is bound to a cref again may run with another cref than the recorded one
     let cref = ZJITState::get_invariants().iseq_cref(iseq).filter(|_| !unsafe { rb_zjit_iseq_cref_rebound_p(iseq) });

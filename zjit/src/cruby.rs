@@ -867,7 +867,7 @@ impl IseqAccess for IseqPtr {
 
     /// Scan the iseq and its children for outer variable accesses. See [`OuterVariables`].
     unsafe fn outer_variables(self) -> OuterVariables {
-        OuterVariables(unsafe { rb_iseq_outer_variables(self) })
+        OuterVariables(unsafe { rb_jit_iseq_outer_variables(self) })
     }
 }
 

@@ -977,20 +977,24 @@ ISEQ_LOCAL(const rb_iseq_t *iseq)
     return body->has_parent ? ISEQ_PARENT_LINK(body)->local_iseq : (rb_iseq_t *)iseq;
 }
 
-#if !defined(USE_LAZY_LOAD) || !(USE_LAZY_LOAD+0)
-#define USE_LAZY_LOAD 0
+/* Support for lazily loaded binary ISeqs
+ * (RubyVM::InstructionSequence.load_from_binary(bin, lazy: true)).  A lazily
+ * loaded ISeq has a NULL body until rb_iseq_check() completes it. */
+#ifndef USE_LAZY_LOAD
+#define USE_LAZY_LOAD 1
 #endif
 
-#if !USE_LAZY_LOAD
+#if USE_LAZY_LOAD
+const rb_iseq_t *rb_iseq_complete(const rb_iseq_t *iseq);
+#else
 static inline const rb_iseq_t *rb_iseq_complete(const rb_iseq_t *iseq) {return 0;}
 #endif
-const rb_iseq_t *rb_iseq_complete(const rb_iseq_t *iseq);
 
 static inline const rb_iseq_t *
 rb_iseq_check(const rb_iseq_t *iseq)
 {
-    if (USE_LAZY_LOAD && ISEQ_BODY(iseq) == NULL) {
-        rb_iseq_complete((rb_iseq_t *)iseq);
+    if (USE_LAZY_LOAD && RB_UNLIKELY(ISEQ_BODY(iseq) == NULL)) {
+        rb_iseq_complete(iseq);
     }
     return iseq;
 }
@@ -1011,12 +1015,21 @@ def_iseq_ptr(rb_method_definition_t *def)
     return rb_iseq_check(def->body.iseq.iseqptr);
 }
 
+#if USE_LAZY_LOAD
+const struct rb_iseq_constant_body *rb_method_def_iseq_body_load(const rb_method_definition_t *def);
+#endif
+
 static inline const struct rb_iseq_constant_body *
 def_iseq_body(const rb_method_definition_t *def)
 {
     VM_ASSERT(def->type == VM_METHOD_TYPE_ISEQ);
-    VM_ASSERT(def->body.iseq.body == ISEQ_BODY(def->body.iseq.iseqptr));
-    return def->body.iseq.body;
+    const struct rb_iseq_constant_body *body = def->body.iseq.body;
+#if USE_LAZY_LOAD
+    /* NULL until the first call when the ISeq was lazily loaded */
+    if (RB_UNLIKELY(body == NULL)) return rb_method_def_iseq_body_load(def);
+#endif
+    VM_ASSERT(body == ISEQ_BODY(def->body.iseq.iseqptr));
+    return body;
 }
 
 enum ruby_special_exceptions {
