@@ -32382,4 +32382,40 @@ mod hir_opt_tests {
           Return v46
         ");
     }
+
+    #[test]
+    fn test_deduplicate_fixnum_aref() {
+        eval(r#"
+            def test(x, i) = x[i] + x[i]
+            test(5, 70)
+            test(6, 71)
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          v4:BasicObject = LoadField v2, :i@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :x@1
+          v9:BasicObject = LoadArg :i@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          PatchPoint MethodRedefined(Integer@0x1008, []@0x1010, cme:0x1018)
+          v40:Fixnum = GuardType v12, Fixnum recompile
+          v41:Fixnum = GuardType v13, Fixnum recompile
+          v42:Fixnum = FixnumAref v40, v41
+          PatchPoint NoEPEscape(test)
+          v47:Fixnum = FixnumAref v40, v41
+          PatchPoint MethodRedefined(Integer@0x1008, +@0x1040, cme:0x1048)
+          v51:Fixnum = FixnumAdd v42, v47
+          CheckInterrupts
+          Return v51
+        ");
+    }
 }
