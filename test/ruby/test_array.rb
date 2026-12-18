@@ -2202,6 +2202,17 @@ class TestArray < Test::Unit::TestCase
     TEST
   end
 
+  def test_sort_raising_comparator_memory_leak
+    assert_no_memory_leak([], <<-PREP, <<-TEST, rss: true, limit: 1.5, timeout: 120)
+      ary = [*1..50000].shuffle
+      ary[25000] = nil
+      def t(ary); ary.sort!; rescue ArgumentError; end
+      2000.times {t(ary)}
+    PREP
+      2000.times {t(ary)}
+    TEST
+  end
+
   def test_sort_uncomparable
     assert_raise(ArgumentError) {[1, Float::NAN].sort}
     assert_raise(ArgumentError) {[1.0, Float::NAN].sort}
