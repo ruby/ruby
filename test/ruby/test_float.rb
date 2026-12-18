@@ -1019,6 +1019,19 @@ class TestFloat < Test::Unit::TestCase
     assert_equal(11, ((-0.24901079128550474)...(-340.25008088980684)).step(-34.00010700985213).to_a.size)
   end
 
+  def test_float_exponent_boundaries
+    # Exercise both sides of the flonum exponent range and the zero encoding.
+    [0x0000000000000000, 0x2fffffffffffffff, 0x3000000000000000,
+     0x3000000000000001, 0x3fffffffffffffff, 0x4000000000000000,
+     0x4fffffffffffffff, 0x5000000000000000].each do |bits|
+      [bits, bits | (1 << 63)].each do |word|
+        bytes = [word].pack("Q>")
+        f = bytes.unpack1("G")
+        assert_equal bytes, [f * 1.0].pack("G")
+      end
+    end
+  end
+
   def test_singleton_method
     # flonum on 64bit platform
     assert_raise(TypeError) { a = 1.0; def a.foo; end }
