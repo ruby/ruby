@@ -1971,12 +1971,6 @@ pub extern "C" fn rb_yjit_iseq_mark(payload: *mut c_void) {
             mark_block(block, cb, false);
         }
     }
-    // Mark dead blocks, since there could be stubs pointing at them
-    for blockref in &payload.dead_blocks {
-        // SAFETY: dead blocks come from version_map, which only have initialized blocks
-        let block = unsafe { blockref.as_ref() };
-        mark_block(block, cb, true);
-    }
 
     return;
 
@@ -2062,12 +2056,6 @@ pub extern "C" fn rb_yjit_iseq_update_references(iseq: IseqPtr) {
             let block = unsafe { version.as_ref() };
             block_update_references(block, cb, false);
         }
-    }
-    // Update dead blocks, since there could be stubs pointing at them
-    for blockref in &payload.dead_blocks {
-        // SAFETY: dead blocks come from version_map, which only have initialized blocks
-        let block = unsafe { blockref.as_ref() };
-        block_update_references(block, cb, true);
     }
 
     return;
