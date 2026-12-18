@@ -4,6 +4,14 @@
 #include <ruby.h>
 #include <ruby/encoding.h>
 
+#ifndef RUBY_ASSERT
+#define RUBY_ASSERT(expr) ((void)0)
+#endif
+
+#ifndef RBOOL
+#define RBOOL(v) ((v) ? Qtrue : Qfalse)
+#endif
+
 #ifndef HAVE_RB_LEN_T
 typedef long rb_len_t;
 #endif
