@@ -809,6 +809,8 @@ class URI::TestGeneric < Test::Unit::TestCase
     assert_equal('http://foo:bar@baz', uri.to_s)
     assert_equal(['foo'], uri.userinfo = ['foo'])
     assert_equal('http://foo@baz', uri.to_s)
+    assert_nil(uri.userinfo = nil)
+    assert_equal('http://baz', uri.to_s)
     assert_equal('zab', uri.host = 'zab')
     assert_equal('http://zab', uri.to_s)
     uri.userinfo = ['foo', 'bar']

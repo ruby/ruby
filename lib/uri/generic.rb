@@ -440,6 +440,7 @@ module URI
     #
     def userinfo=(userinfo)
       if userinfo.nil?
+        set_userinfo(nil)
         return nil
       end
       check_userinfo(*userinfo)
