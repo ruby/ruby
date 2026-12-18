@@ -49,6 +49,7 @@ module Psych
     def initialize handler = Handler.new
       @handler = handler
       @external_encoding = ANY
+      @parsing = false
     end
 
     ###
