@@ -710,10 +710,10 @@ typedef struct rb_objspace {
     size_t incremental_mark_step_allocated_slots;
 
     /* Inputs of the global GC trigger, all owned by this objspace's thread.
-     * shareable_objects is the live population of shareable objects; exceeding the
-     * limit requests a global GC. */
-    size_t shareable_objects;
-    size_t shareable_objects_limit;
+     * rlgc_retained_objects counts the shareable objects and shrefs (tombstones included):
+     * what only a global GC can reclaim. Exceeding the limit requests a global GC. */
+    size_t rlgc_retained_objects;
+    size_t rlgc_retained_objects_limit;
     /* Whether the last mark ran the pinned walk; the sweep asserts on it. */
     unsigned char last_cycle_pinned;
 
@@ -960,10 +960,10 @@ tdata_deferred_free_count_load(void)
     return rbimpl_atomic_size_load(&global_objspace->tdata_deferred_free_count, RBIMPL_ATOMIC_RELAXED);
 }
 
-/* The floor keeps a global GC from running as soon as a few shareable objects appear;
- * the factor follows the rule used for the old-generation limit. */
-#define SHAREABLE_OBJECTS_LIMIT_MIN (1 << 16)
-#define SHAREABLE_OBJECTS_LIMIT_FACTOR 2.0
+/* The floor keeps a global GC from running as soon as a few retained objects appear.
+ * The factor follows the rule used for the old-generation limit. */
+#define RLGC_RETAINED_OBJECTS_LIMIT_MIN (1 << 16)
+#define RLGC_RETAINED_OBJECTS_LIMIT_FACTOR 2.0
 /* Start a global GC once terminated, uninherited Ractors hold this many heap pages.  A
  * small Ractor's objspace is about 13 pages, so discarding many of them still stays
  * below it, while a single fat zombie crosses it. */
@@ -1184,6 +1184,8 @@ struct heap_page {
         unsigned int has_shref_objects : 1;
         unsigned int has_shareable_objects : 1;
         unsigned int body_zeroed : 1;
+        /* Set by pinned_roots_mark and cleared by pinned_shrefs_retire, both in one full mark. */
+        unsigned int has_tombstone_candidates : 1;
     } flags;
 
     rb_heap_t *heap;
@@ -1302,6 +1304,13 @@ slot_offset_aligned_p(const struct heap_page *page, uintptr_t p)
 #define GET_HEAP_SHREF_BITS(x)          (&GET_HEAP_PAGE(x)->shref_bits[0])
 #define GET_HEAP_OBJSPACE(x)            (GET_HEAP_PAGE(x)->objspace)
 
+/* On a shref'd object: some referring shareable object lives in another objspace, which
+ * this objspace's local GC cannot trace.  Without it, every referrer is local, so a local
+ * full mark that does not reach the object proves no shareable slot holds it any more and
+ * it can be retired to a tombstone (pinned_shrefs_retire).  Written only by the owner
+ * (write barrier) or a global GC; a stale set bit only delays reclamation. */
+#define GC_FL_FOREIGN_SHREF RUBY_FL_UNUSED6
+
 /* obj lives on a page of another objspace, not the current one (i.e. it is foreign). */
 static inline bool
 gc_foreign_object_p(const rb_objspace_t *objspace, VALUE obj)
@@ -1330,7 +1339,7 @@ gc_page_add_shareable(struct heap_page *page, VALUE obj)
     GC_ASSERT(RB_FL_TEST_RAW(obj, RUBY_FL_SHAREABLE));
     _MARK_IN_BITMAP(page->shareable_bits, page, obj);
     page->flags.has_shareable_objects = TRUE;
-    page->objspace->shareable_objects++;
+    page->objspace->rlgc_retained_objects++;
 }
 
 static int
@@ -6666,7 +6675,11 @@ gc_mark(rb_objspace_t *objspace, VALUE obj)
     if (RB_UNLIKELY(objspace->flags.during_global_gc)) {
         /* Recompute the shref of every shareable -> unshareable edge, within and across
          * objspaces: the clear pass dropped all shref bits and the write barrier
-         * maintains them from here on. */
+         * maintains them from here on.  The foreign flag is recomputed the same way,
+         * dropping a stale one on the first visit. */
+        if (RB_FL_TEST_RAW(obj, GC_FL_FOREIGN_SHREF) && !RVALUE_MARKED_BITMAP(obj)) {
+            RB_FL_UNSET_RAW(obj, GC_FL_FOREIGN_SHREF);
+        }
         VALUE parent = objspace->rgengc.parent_object;
         if (!UNDEF_P(parent) && parent != Qfalse &&
             RB_FL_TEST_RAW(parent, RUBY_FL_SHAREABLE) &&
@@ -6674,6 +6687,9 @@ gc_mark(rb_objspace_t *objspace, VALUE obj)
             struct heap_page *page = GET_HEAP_PAGE(obj);
             _MARK_IN_BITMAP(page->shref_bits, page, obj);
             page->flags.has_shref_objects = TRUE;
+            if (GET_HEAP_OBJSPACE(parent) != page->objspace) {
+                RB_FL_SET_RAW(obj, GC_FL_FOREIGN_SHREF);
+            }
         }
     }
 
@@ -6831,7 +6847,8 @@ gc_mark_set_parent_invalid(rb_objspace_t *objspace)
     asan_poison_memory_region(&objspace->rgengc.parent_object_old_p, sizeof(objspace->rgengc.parent_object_old_p));
 }
 
-static void pinned_roots_mark(rb_objspace_t *objspace, rb_heap_t *heap);
+static bool pinned_roots_mark(rb_objspace_t *objspace, rb_heap_t *heap);
+static void pinned_shrefs_retire(rb_objspace_t *objspace);
 
 static void
 mark_roots(rb_objspace_t *objspace, const char **categoryp)
@@ -7908,6 +7925,9 @@ rb_gc_impl_handle_weak_references_alive_p(void *objspace_ptr, VALUE obj)
     bool marked = RVALUE_MARKED(objspace, obj);
 
     if (marked) {
+        /* A tombstone is kept only for racing readers of its flags; to a weak
+         * reference it is dead. */
+        if (RB_UNLIKELY(rb_gc_obj_tombstone_p(obj))) return false;
         rgengc_check_relation(objspace, obj);
     }
 
@@ -8010,11 +8030,16 @@ gc_marks_finish(rb_objspace_t *objspace)
     if (!rb_gc_single_objspace_p() && !objspace->flags.during_global_gc) {
         objspace->last_cycle_pinned = 1;
         gc_mark_set_parent_raw(objspace, Qundef, false);
+        bool tombstone_candidates = false;
         for (int i = 0; i < HEAP_COUNT; i++) {
-            pinned_roots_mark(objspace, &heaps[i]);
+            tombstone_candidates |= pinned_roots_mark(objspace, &heaps[i]);
         }
         /* And everything they keep alive. */
         gc_mark_stacked_objects_all(objspace);
+
+        if (tombstone_candidates) {
+            pinned_shrefs_retire(objspace);
+        }
     }
 
     gc_update_weak_references(objspace);
@@ -8327,6 +8352,19 @@ gc_marks_continue(rb_objspace_t *objspace, rb_heap_t *heap)
     return marking_finished;
 }
 
+/* gc_mark, but a leaf is not pushed: its only child is its class, which is shareable and
+ * so rooted by pinned_roots_mark itself. */
+static void
+pinned_mark(rb_objspace_t *objspace, VALUE obj)
+{
+    if (rb_gc_obj_leaf_p(obj)) {
+        if (gc_mark_set(objspace, obj)) gc_aging(objspace, obj);
+    }
+    else {
+        gc_mark(objspace, obj);
+    }
+}
+
 /* Mark the following as roots of this objspace.
  * - Every shareable object: another objspace may hold the only reference, invisible to a
  *   local GC.  Marking them rather than skipping them in the sweep preserves the
@@ -8336,23 +8374,32 @@ gc_marks_continue(rb_objspace_t *objspace, rb_heap_t *heap)
  *   shareable object can live in another objspace or in an in-flight message queue.  The
  *   write barrier maintains them.
  * Skipped while the VM has a single Ractor: a local GC is then a whole-world GC and
- * shareable objects may die normally. */
-static void
+ * shareable objects may die normally.
+ *
+ * A full mark traverses the shareable objects too and leaves the tombstoneable shrefs
+ * whose referrers are all local (no GC_FL_FOREIGN_SHREF) to pinned_shrefs_retire: tracing
+ * decides whether one is still referenced.  The other shrefs are kept whole, so they are
+ * rooted here and what they reach is never tombstoned.  Returns whether any page got
+ * has_tombstone_candidates. */
+static bool
 pinned_roots_mark(rb_objspace_t *objspace, rb_heap_t *heap)
 {
     struct heap_page *page = NULL;
+    const bool full_mark = is_full_marking(objspace);
+    bool tombstone_candidates = false;
 
-    /* Runs before mark_roots, so rgengc_check_relation sees a valid (absent) parent rather
-     * than the poison left by the previous GC. */
+    /* These roots have no parent object, so rgengc_check_relation must not see the last
+     * object traversed by ordinary marking (or the previous GC's poison) as one. */
     gc_mark_set_parent_raw(objspace, Qundef, false);
 
-    /* A local GC never frees or traverses a shareable object, and keeps its unshareable
-     * children alive through their shref bits, so:
-     *   - a shareable object only gets its mark bit set (like an old object), which keeps
-     *     the sweep off it, and is not traversed;
-     *   - a shref is marked and traversed, like a remembered old->young target: without
-     *     that, the referring shareable object is never walked and it would look
-     *     unreachable.
+    /* A local GC never frees a shareable object, and keeps its unshareable children alive
+     * through their shref bits.  A minor mark therefore:
+     *   - only sets a shareable object's mark bit (like an old object), which keeps the
+     *     sweep off it, and does not traverse it;
+     *   - marks and traverses a shref, like a remembered old->young target: without that,
+     *     the referring shareable object is never walked and it would look unreachable.
+     * A full mark traverses the shareable objects instead, so a shref with only local
+     * referrers is kept by tracing alone (see above).
      * Objects can become shareable between GCs, so this pass scans the bitmaps in every
      * mark (gc_marks_finish) instead of maintaining a pin set across the sweep. */
     ccan_list_for_each(&heap->pages, page, page_node) {
@@ -8383,14 +8430,24 @@ pinned_roots_mark(rb_objspace_t *objspace, rb_heap_t *heap)
                           default:
                             gc_report(2, objspace, "pinned_roots_mark: mark %s\n", rb_obj_info(obj));
                             if (sr_bits & 1) {
-                                gc_mark(objspace, obj);          /* shref: root + traverse */
+                                if (!full_mark || RB_FL_TEST_RAW(obj, GC_FL_FOREIGN_SHREF) ||
+                                        !rb_gc_obj_tombstoneable_p(obj)) {
+                                    // This also marks tombstones, as those are not tombstoneable (IMEMO)
+                                    pinned_mark(objspace, obj);  /* shref: root + traverse */
+                                }
+                                else {
+                                    page->flags.has_tombstone_candidates = TRUE;
+                                    tombstone_candidates = true;
+                                }
                             }
-                            else if (gc_mark_set(objspace, obj)) {
-                                gc_aging(objspace, obj);         /* shareable: mark, no traverse */
-                                /* Pin as well when compaction runs alongside: if a shareable
-                                 * object moved, the C-struct slots of other Ractors (a
-                                 * port in sync, say) are not updated and go stale. */
+                            // major GC, shareable object: mark + traverse
+                            else if (full_mark) {
+                                pinned_mark(objspace, obj);
                                 gc_pin(objspace, obj);
+                            }
+                            // minor GC, shareable object: just mark, no traverse
+                            else if (gc_mark_set(objspace, obj)) {
+                                gc_aging(objspace, obj);
                             }
                             break;
                         }
@@ -8401,6 +8458,60 @@ pinned_roots_mark(rb_objspace_t *objspace, rb_heap_t *heap)
                 sr_bits >>= 1;
             }
             p += BITS_BITLENGTH * slot_size;
+        }
+    }
+
+    return tombstone_candidates;
+}
+
+/* After a full local mark, a shref still unmarked has only local referrers (the foreign
+ * ones were rooted by pinned_roots_mark) and none of them holds it any more. Its children
+ * belong to nothing and can be swept. The object itself may still be in another Ractor's
+ * hands, loaded from a shareable slot just before the overwrite, so its slot is kept as a
+ * tombstone until a global GC. A shref that cannot be tombstoned (including an existing
+ * tombstone) was rooted by pinned_roots_mark, so every one left here can be. */
+static void
+pinned_shrefs_retire(rb_objspace_t *objspace)
+{
+    gc_mark_set_parent_raw(objspace, Qundef, false);
+
+    for (int i = 0; i < HEAP_COUNT; i++) {
+        struct heap_page *page = NULL;
+        ccan_list_for_each(&heaps[i].pages, page, page_node) {
+            if (!page->flags.has_tombstone_candidates) continue;
+            page->flags.has_tombstone_candidates = FALSE;
+
+            uintptr_t p = page->start;
+            short slot_size = page->slot_size;
+            int bitmap_plane_count = CEILDIV(page->total_slots, BITS_BITLENGTH);
+
+            for (int j = 0; j < bitmap_plane_count; j++) {
+                bits_t bitset = page->shref_bits[j] & ~page->mark_bits[j];
+                uintptr_t pp = p;
+                while (bitset) {
+                    if (bitset & 1) {
+                        VALUE obj = (VALUE)pp;
+                        asan_unpoisoning_object(obj) {
+                            switch (BUILTIN_TYPE(obj)) {
+                              case T_NONE:
+                              case T_ZOMBIE:
+                              case T_MOVED:
+                                break;
+                              default:
+                                GC_ASSERT(!RB_FL_TEST_RAW(obj, GC_FL_FOREIGN_SHREF));
+                                GC_ASSERT(rb_gc_obj_tombstoneable_p(obj));
+                                gc_report(2, objspace, "pinned_shrefs_retire: %s\n", rb_obj_info(obj));
+                                rb_gc_obj_make_tombstone(objspace, obj);
+                                pinned_mark(objspace, obj);
+                                break;
+                            }
+                        }
+                    }
+                    pp += slot_size;
+                    bitset >>= 1;
+                }
+                p += BITS_BITLENGTH * slot_size;
+            }
         }
     }
 }
@@ -8766,6 +8877,10 @@ rb_gc_impl_writebarrier(void *objspace_ptr, VALUE a, VALUE b)
         if (!_MARKED_IN_BITMAP(bpage->shref_bits, bpage, b)) {
             _MARK_IN_BITMAP(bpage->shref_bits, bpage, b);
             bpage->flags.has_shref_objects = TRUE;
+            bpage->objspace->rlgc_retained_objects++;
+        }
+        if (RB_UNLIKELY(GET_HEAP_OBJSPACE(a) != bpage->objspace)) {
+            RB_FL_SET_RAW(b, GC_FL_FOREIGN_SHREF);
         }
     }
     else {
@@ -8799,20 +8914,19 @@ rb_gc_impl_writebarrier(void *objspace_ptr, VALUE a, VALUE b)
 void
 rb_gc_impl_obj_became_shareable(void *objspace_ptr, VALUE obj)
 {
-    /* An object becomes shareable on its owner thread, so this page update is
-     * single-writer. */
     struct heap_page *page = GET_HEAP_PAGE(obj);
+    // a zombie's object is flagged by a reader holding the VM lock (rb_class_field_shareable_p)
+    GC_ASSERT(!gc_foreign_object_p((rb_objspace_t *)objspace_ptr, obj) || page->objspace->flags.ownerless);
 
     if (_MARKED_IN_BITMAP(page->shareable_bits, page, obj)) return;
     gc_page_add_shareable(page, obj);
 
-    /* The shref bits recorded while the object was unshareable are now covered by the
-     * shareable pin, and a shref only points at an unshareable object.  The owner thread is
-     * the only writer, so a plain clear is enough. */
     if (_MARKED_IN_BITMAP(page->shref_bits, page, obj)) {
         _CLEAR_IN_BITMAP(page->shref_bits, page, obj);
         // NOTE: page->has_shref_objects could become stale here (value is true even though logically false)
+        if (page->objspace->rlgc_retained_objects > 0) page->objspace->rlgc_retained_objects--;
     }
+    RB_FL_UNSET_RAW(obj, GC_FL_FOREIGN_SHREF);
 }
 
 void
@@ -9131,7 +9245,7 @@ gc_start_record(rb_objspace_t *objspace, unsigned int reason, bool full_mark)
 static bool gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool allow_skip);
 
 /* Decide whether this collection has to be global.  A local GC can reclaim neither
- * shareable objects nor zombie objspaces, so once those grow past their limits only a
+ * shareable objects, shrefs, nor zombie objspaces, so once those grow past their limits only a
  * global GC makes progress.  All inputs belong to this objspace. */
 static bool
 gc_need_global_p(rb_objspace_t *objspace)
@@ -9139,7 +9253,7 @@ gc_need_global_p(rb_objspace_t *objspace)
     if (rb_gc_single_objspace_p()) return false;
     /* A Ractor's death must not stop the world, so the retire GC stays local. */
     if (objspace->flags.during_postmortem) return false;
-    if (objspace->shareable_objects > objspace->shareable_objects_limit) return true;
+    if (objspace->rlgc_retained_objects > objspace->rlgc_retained_objects_limit) return true;
     /* A zombie's garbage only a global cycle reclaims, but what survived the last one
      * is live data, so retrigger only once TRIGGER more pages accumulate on top of it.
      * Otherwise one live-heavy unjoined zombie turns every GC stop-the-world forever. */
@@ -10245,24 +10359,27 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
         }
     }
 
-    /* Recount the surviving shareable objects (the sweep already folded the dead ones out of
-     * shareable_bits) and reset each trigger limit. */
+    /* Recount the surviving shareable objects and shrefs (the sweep already folded the dead
+     * ones out of shareable_bits and shref_bits) and reset each trigger limit. The two
+     * bitmaps are disjoint: a shref is unshareable. */
     for (size_t i = 0; i < global_objspace->global_gc.n_objspaces; i++) {
         rb_objspace_t *objspace = global_objspace->global_gc.objspaces[i];
         size_t survivors = 0;
         for (int h = 0; h < HEAP_COUNT; h++) {
             struct heap_page *page = NULL;
             ccan_list_for_each(&heaps[h].pages, page, page_node) {
-                if (!page->flags.has_shareable_objects) continue;
-                for (int j = 0; j < HEAP_PAGE_BITMAP_LIMIT; j++) {
-                    survivors += rb_popcount_intptr(page->shareable_bits[j]);
+                if (page->flags.has_shareable_objects || page->flags.has_shref_objects) {
+                    for (int j = 0; j < HEAP_PAGE_BITMAP_LIMIT; j++) {
+                        survivors += rb_popcount_intptr(page->shareable_bits[j]) +
+                                     rb_popcount_intptr(page->shref_bits[j]);
+                    }
                 }
             }
         }
-        objspace->shareable_objects = survivors;
-        size_t new_limit = (size_t)(survivors * SHAREABLE_OBJECTS_LIMIT_FACTOR);
-        if (new_limit < SHAREABLE_OBJECTS_LIMIT_MIN) new_limit = SHAREABLE_OBJECTS_LIMIT_MIN;
-        objspace->shareable_objects_limit = new_limit;
+        objspace->rlgc_retained_objects = survivors;
+        size_t new_limit = (size_t)(survivors * RLGC_RETAINED_OBJECTS_LIMIT_FACTOR);
+        if (new_limit < RLGC_RETAINED_OBJECTS_LIMIT_MIN) new_limit = RLGC_RETAINED_OBJECTS_LIMIT_MIN;
+        objspace->rlgc_retained_objects_limit = new_limit;
     }
 
     /* Deferred non-thread-safe frees: the world is already stopped here, so reap them
@@ -10564,7 +10681,7 @@ objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src)
     dst->rgengc.old_objects += src->rgengc.old_objects;
     dst->rgengc.uncollectible_wb_unprotected_objects += src->rgengc.uncollectible_wb_unprotected_objects;
     dst->rgengc.collectible_wb_unprotected_objects += src->rgengc.collectible_wb_unprotected_objects;
-    dst->shareable_objects += src->shareable_objects;
+    dst->rlgc_retained_objects += src->rlgc_retained_objects;
 
     /* Merged pages carry src's mark/age state, so dst rebuilds its view at the next
      * collection. Note that this can be worked around by calling `GC.config(rgengc_allow_full_mark: false)`,
@@ -13760,7 +13877,7 @@ rb_gc_impl_objspace_init(void *objspace_ptr)
     gc_config_full_mark_set(TRUE);
 
     malloc_limit = gc_params.malloc_limit_min;
-    objspace->shareable_objects_limit = SHAREABLE_OBJECTS_LIMIT_MIN;
+    objspace->rlgc_retained_objects_limit = RLGC_RETAINED_OBJECTS_LIMIT_MIN;
 #ifdef MALLOC_COUNTERS_NEED_LOCK
     rb_native_mutex_initialize(&objspace->malloc_counters.lock);
 #endif
