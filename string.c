@@ -6544,6 +6544,8 @@ rb_str_subpat_set(VALUE str, VALUE re, VALUE backref, VALUE val)
     rb_len_t start, end, len;
     rb_encoding *enc;
 
+    str_modifiable(str);
+
     if (rb_reg_search(re, str, 0, 0) < 0) {
         rb_raise(rb_eIndexError, "regexp not matched");
     }
