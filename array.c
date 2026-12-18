@@ -7354,7 +7354,11 @@ static VALUE
 descending_factorial(rb_len_t from, rb_len_t how_many)
 {
     VALUE cnt;
-    if (how_many > 0) {
+    if (how_many > from) {
+        /* the product has a zero factor; don't loop up to how_many */
+        cnt = INT2FIX(0);
+    }
+    else if (how_many > 0) {
         cnt = LEN2NUM(from);
         while (--how_many > 0) {
             rb_len_t v = --from;
