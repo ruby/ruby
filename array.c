@@ -7042,6 +7042,7 @@ rb_ary_shuffle_bang(rb_execution_context_t *ec, VALUE ary, VALUE randgen)
             if (len != RARRAY_LEN(ary) || ptr != RARRAY_CONST_PTR(ary)) {
                 rb_raise(rb_eRuntimeError, "modified during shuffle");
             }
+            rb_ary_modify_check(ary);
             tmp = ptr[--i];
             ptr[i] = ptr[j];
             ptr[j] = tmp;
