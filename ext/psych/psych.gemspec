@@ -31,6 +31,7 @@ DESCRIPTION
     "ext/psych/extconf.rb", "ext/psych/psych.c", "ext/psych/psych.h",
     "ext/psych/psych_emitter.c", "ext/psych/psych_emitter.h",
     "ext/psych/psych_parser.c", "ext/psych/psych_parser.h",
+    "ext/psych/psych_parser_binding.c",
     "ext/psych/psych_to_ruby.c", "ext/psych/psych_to_ruby.h",
     "ext/psych/psych_yaml_tree.c", "ext/psych/psych_yaml_tree.h",
     "lib/psych.rb", "lib/psych/class_loader.rb", "lib/psych/coder.rb",
