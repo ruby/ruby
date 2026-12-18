@@ -5,6 +5,7 @@ require 'open3'
 
 class TestLastRev < Test::Unit::TestCase
   def setup
+    omit '/bin/sh is not available' unless File.executable?('/bin/sh')
     omit 'git command is not available' unless system('git', '--version', out: File::NULL, err: File::NULL)
 
     @tmpdir = Dir.mktmpdir
