@@ -3575,8 +3575,6 @@ fn branch_stub_hit_body(branch_ptr: *const c_void, target_idx: u32, ec: EcPtr) -
         let original_interp_sp = get_cfp_sp(cfp);
 
         let running_iseq = get_cfp_iseq(cfp);
-        assert_eq!(running_iseq, target_blockid.iseq as _, "each stub expects a particular iseq");
-
         let reconned_pc = rb_iseq_pc_at_idx(running_iseq, target_blockid.idx.into());
         let reconned_sp = original_interp_sp.offset(target_ctx.sp_offset.into());
         // Unlike in the interpreter, our `leave` doesn't write to the caller's
@@ -3612,6 +3610,7 @@ fn branch_stub_hit_body(branch_ptr: *const c_void, target_idx: u32, ec: EcPtr) -
             return CodegenGlobals::get_stub_exit_code().raw_ptr(cb);
         }
 
+        assert_eq!(running_iseq, target_blockid.iseq as _, "live stubs expects a particular iseq");
         (cfp, original_interp_sp)
     };
 
