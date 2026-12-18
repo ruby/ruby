@@ -114,6 +114,21 @@ class TestGc < Test::Unit::TestCase
     GC.start
   end
 
+  def test_gc_config_disable_major_gc_start_minor_does_not_age
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+
+    assert_separately(%w[-robjspace], __FILE__, __LINE__, <<~RUBY)
+      GC.config(rgengc_allow_full_mark: false)
+      major_count = GC.stat(:major_gc_count)
+
+      obj = Object.new
+      4.times { GC.start(full_mark: false) }
+
+      assert_equal major_count, GC.stat(:major_gc_count)
+      assert_not_include ObjectSpace.dump(obj), '"old":true'
+    RUBY
+  end
+
   def test_gc_config_implementation
     omit unless /darwin|linux/.match(RUBY_PLATFORM)
 
@@ -590,7 +605,6 @@ class TestGc < Test::Unit::TestCase
       GC.stat(before, process: true)
       GC.enable
 
-      # Only one: it sets need_major_by, and an explicit GC.start re-allows majors.
       GC.start(full_mark: false, immediate_sweep: true)
       after = GC.stat(process: true)
 
