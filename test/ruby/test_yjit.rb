@@ -1930,6 +1930,21 @@ class TestYJIT < Test::Unit::TestCase
     end
   end
 
+  # Invalidated blocks must not keep the method entries they assumed alive [Bug #22618]
+  def test_invalidated_block_does_not_keep_method_entry
+    assert_compiles(<<~RUBY, result: true, exits: :any)
+      class Captured; end
+      class Foo; end
+      100.times do
+        captured = Captured.new
+        Foo.define_method(:bar) { 1 }
+        Foo.new.bar
+      end
+      GC.start
+      ObjectSpace.each_object(Captured).count < 10
+    RUBY
+  end
+
   def test_invalidate_after_failed_block_series
     assert_ruby_status(%w[--disable-all --yjit --yjit-call-threshold=2 --yjit-exec-mem-size=1], <<~'RUBY')
       class A; def m(esc) = esc ? 2 : 1; end
