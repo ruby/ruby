@@ -170,6 +170,23 @@ class TestRange < Test::Unit::TestCase
     assert_raise(FrozenError) { r.instance_eval { initialize_copy 3..4 } }
   end
 
+  def test_initialize_copy
+    r = Range.allocate
+    assert_raise(TypeError) { r.send(:initialize_copy, 1) }
+    assert_raise(TypeError) { r.send(:initialize_copy, nil) }
+
+    sub = Class.new(Range).new(1, 2, true)
+    assert_raise(TypeError) { r.send(:initialize_copy, sub) }
+    assert_not_predicate(r, :exclude_end?)
+    assert_nothing_raised { r.send(:initialize, 1, 2) }
+    assert_equal(1..2, r)
+
+    r2 = Range.allocate
+    r2.send(:initialize_copy, 1...2)
+    assert_equal(1...2, r2)
+    assert_predicate(r2, :exclude_end?)
+  end
+
   def test_uninitialized_range
     r = Range.allocate
     s = Marshal.dump(r)
