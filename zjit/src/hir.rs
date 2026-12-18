@@ -4188,24 +4188,6 @@ impl Function {
         // Fill entry parameter types
         self.copy_param_types();
 
-        let rpo = self.reverse_post_order();
-        self.num_instructions = self.infer_types_in_rpo(self.entries_block, &rpo).0;
-    }
-
-    /// Infer types for instructions from `entry` until `stop`, returning reachable blocks in RPO.
-    fn infer_types_until(&mut self, entry: BlockId, stop: BlockId) -> Vec<BlockId> {
-        let rpo = self.reverse_post_order_from(entry, Some(stop));
-        for &block in &rpo {
-            for &id in self.blocks[block].params.iter().chain(&self.blocks[block].insns) {
-                self.insn_types[id] = types::Empty;
-            }
-        }
-        let (_, reachable) = self.infer_types_in_rpo(entry, &rpo);
-        rpo.into_iter().filter(|&b| reachable.get(b)).collect()
-    }
-
-    /// Infer types for instructions in `rpo`, starting reachability from `entry`.
-    fn infer_types_in_rpo(&mut self, entry: BlockId, rpo: &[BlockId]) -> (usize, BlockSet) {
         // Assign `new_type` to `insn` if it differs from the recorded type.
         // Returns `true` if a write actually happened, `false` if the type
         // Macro instead of closure so the borrow checker sees individual field
@@ -4226,7 +4208,7 @@ impl Function {
         }
 
         let mut reachable = BlockSet::with_capacity(self.blocks.len());
-        reachable.insert(entry);
+        reachable.insert(self.entries_block);
 
         // Repeatedly walk the graph in RPO order, computing types until fixpoint. For each
         // iteration over the CFG, track the following two attributes to detect the fixpoint:
@@ -4241,6 +4223,7 @@ impl Function {
         // be propagated forwards. It follows that a node's type can only be inferred from its
         // predecessors. RPO ordering ensures all of a node's predecessors have been processed;
         // therefore, a single walk of the RPO ordering will reach the fixpoint.
+        let rpo = self.reverse_post_order();
         // Map BlockId -> rpo index. Used to detect back edge traversal. If an edge targets a block
         // with rpo index <= the current rpo index it's a back edge. Note that `rpo_order` must be
         // of size `self.blocks.len()` to support all possible block IDs; however, `rpo` only
@@ -4329,9 +4312,6 @@ impl Function {
                             continue;
                         }
                         &Insn::Jump(BranchEdge { target, ref args }) => {
-                            if rpo_order[target] == usize::MAX {
-                                continue;
-                            }
                             reachable.insert(target);
                             let arg_types: Vec<Type> = args.iter().map(|a| self.type_of(*a)).collect();
                             for (idx, arg_type) in arg_types.into_iter().enumerate() {
@@ -4354,7 +4334,8 @@ impl Function {
                 }
             }
             if !changed || !traversed_back_edge {
-                return (num_instructions, reachable);
+                self.num_instructions = num_instructions;
+                break;
             }
         }
     }
@@ -5573,6 +5554,29 @@ impl Function {
         Ok((block, SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: send_block }))
     }
 
+    /// Specialize a returning-block `Insn::Send` to [`SendDirectData`] for same-pass inlining.
+    fn specialize_returning_block_send(&mut self, block: BlockId, send: ResolvedInsnId) -> Option<SendDirectData> {
+        let &Insn::Send { recv, state, .. } = send.insn(self) else {
+            return None;
+        };
+        let recv_type = match self.type_of(recv) {
+            ty if ty.bit_equal(types::Any) && !matches!(self.find_ref(recv), Insn::Param) => self.infer_type(self.find_id(recv)),
+            ty => ty,
+        };
+        let (klass, profiled_type) = match self.resolve_receiver_type(recv, recv_type, state) {
+            ReceiverTypeResolution::StaticallyKnown { class } => (class, None),
+            ReceiverTypeResolution::Monomorphic { profiled_type }
+            | ReceiverTypeResolution::SkewedPolymorphic { profiled_type } => (profiled_type.class(), Some(profiled_type)),
+            _ => return None,
+        };
+        let (send, VM_METHOD_TYPE_ISEQ) = self.lookup_send_specialization(send.0, klass, profiled_type).ok()? else {
+            return None;
+        };
+        let (next_block, send_direct) = self.specialize_iseq_send(block, send).ok()?;
+        assert_eq!(next_block, block);
+        Some(send_direct)
+    }
+
     /// Specialize a Send to a method whose body is a block (`define_method`) into a SendDirect.
     fn type_specialize_bmethod(&mut self, block: BlockId, send: SendSpecialization) -> Result<InsnId, SendFallbackReason> {
         let SendSpecialization { insn_id, cd, ci, mid, state, klass, lookup_cme, cme, .. } = send;
@@ -5927,13 +5931,7 @@ impl Function {
     /// Also try and inline constant caches, specialize object allocations, and more.
     fn type_specialize(&mut self) {
         let send_counters = std::mem::take(&mut self.send_counters);
-        self.type_specialize_blocks(self.reverse_post_order(), &send_counters, |_, _| true);
-        crate::stats::trace_compile_phase("infer_types", || self.infer_types());
-    }
-
-    /// Specialize the instructions in `blocks` that `filter` accepts. See [`Function::type_specialize`].
-    fn type_specialize_blocks(&mut self, blocks: Vec<BlockId>, send_counters: &HashMap<InsnId, InsnId>, filter: impl Fn(&Self, &Insn) -> bool) {
-        for mut block in blocks {
+        for mut block in self.reverse_post_order() {
             let old_insns = std::mem::take(&mut self.blocks[block].insns);
             assert!(self.blocks[block].insns.is_empty());
             for insn_id in old_insns {
@@ -5946,10 +5944,6 @@ impl Function {
                     continue;
                 }
                 let resolved = self.resolve(insn_id);
-                if !filter(self, resolved.insn(self)) {
-                    self.push_insn_id(block, insn_id);
-                    continue;
-                }
                 match resolved.insn(self) {
                     &Insn::Send { recv, state, .. } => {
                         let (klass, profiled_type) = match self.resolve_receiver_type(recv, self.type_of(recv), state) {
@@ -6411,6 +6405,7 @@ impl Function {
                 }
             }
         }
+        crate::stats::trace_compile_phase("infer_types", || self.infer_types());
     }
 
     /// Check whether a callee ISEQ can be inlined.
@@ -6532,10 +6527,15 @@ impl Function {
         // NOT enqueued: any Sends they contain are next-level work that only becomes
         // inlinable after a later type_specialize pass promotes them to SendDirect.
         // The exceptions are a callee with a literal block that may throw, whose `yield`s inline the
-        // block in this pass, and one whose literal block may `return`. See inlined_block_throw_targets.
-        // Each entry pairs a block with whether callees inlined from it may also inline returning blocks,
-        // bounding each pass to at most three levels (method, yielder, block).
-        let mut worklist: VecDeque<(BlockId, bool)> = self.reverse_post_order().into_iter().map(|b| (b, true)).collect();
+        // block in this pass, and one whose literal block may `return`, whose returning-block Sends
+        // are specialized and inlined here. See inlined_block_throw_targets.
+        // Each worklist entry carries an InlineWork state bounding each pass to at most three levels.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum InlineWork { TopLevel, ReturningBlockCaller, Yielder }
+        let mut worklist: VecDeque<(BlockId, InlineWork)> = self.reverse_post_order()
+            .into_iter()
+            .map(|b| (b, InlineWork::TopLevel))
+            .collect();
 
         // Method frames inlined in this pass with a literal block that may throw, keyed by the
         // caller Snapshot that FrameStates in the frame point to. See inlined_block_throw_targets.
@@ -6543,7 +6543,7 @@ impl Function {
         // Return blocks of method frames inlined in this pass whose literal block may `return`, keyed the same way
         let mut return_blocks: HashMap<InsnId, BlockId> = HashMap::new();
 
-        while let Some((block, inline_returning_block)) = worklist.pop_front() {
+        while let Some((block, work)) = worklist.pop_front() {
             // Walk this block looking for an inlinable SendDirect. Under the
             // basic-block invariant, the terminator is the last instruction in
             // the block and SendDirect is never a terminator (it has an
@@ -6556,25 +6556,55 @@ impl Function {
             // inlinable SendDirect in the same block still gets a chance.
             let mut search_start = 0;
             loop {
-                let Some(offset) = self.blocks[block].insns[search_start..].iter()
-                    .position(|&id| self.is_send_direct(id) || self.is_invoke_block_iseq_direct(id))
-                else {
+                let Some(offset) = self.blocks[block].insns[search_start..].iter().position(|&id| {
+                    self.is_send_direct(id)
+                        || self.is_invoke_block_iseq_direct(id)
+                        || (work == InlineWork::ReturningBlockCaller && matches!(
+                            self.find_ref(id),
+                            Insn::Send { block: Some(BlockHandler::BlockIseq(bi)), .. } if block_iseq_has_return(*bi)
+                        ))
+                }) else {
                     break;
                 };
                 let send_pos = search_start + offset;
 
-                let send_insn_id = self.blocks[block].insns[send_pos];
+                // Split `block` at `send_pos` and save lengths so that newly emitted instructions
+                // land before the call, and rejected calls can roll back.
+                let pre_insns_len = self.insns.len();
+                let pre_insn_types_len = self.insn_types.len();
+                let pre_blocks_len = self.blocks.len();
+                let tail = self.blocks[block].insns.split_off(send_pos);
+                macro_rules! rollback {
+                    () => {
+                        self.blocks[block].insns.truncate(send_pos);
+                        self.blocks[block].insns.extend(tail);
+                        self.insns.truncate(pre_insns_len);
+                        self.insn_types.truncate(pre_insn_types_len);
+                        self.blocks.truncate(pre_blocks_len);
+                        self.send_counters.retain(|&id, _| (id.0 as usize) < pre_insns_len);
+                    };
+                }
+
+                let send_insn_id = tail[0];
                 let send = self.resolve(send_insn_id);
-                let (inline_call, cme, iseq, jit_entry_idx, call_block, state, exit_state, args_len) = match send.insn(self) {
+                let (inline_call, cme, iseq, jit_entry_idx, call_block, state, exit_state, args) = match send.insn(self) {
                     Insn::SendDirect(data) => {
                         let SendDirectData { recv, cme, iseq, jit_entry_idx, block, state, exit_state, .. } = **data;
-                        (InlineCall::Send { recv }, cme, iseq, jit_entry_idx, block, state, exit_state, data.args.len())
+                        (InlineCall::Send { recv }, cme, iseq, jit_entry_idx, block, state, exit_state, data.args.to_vec())
                     }
                     // `can_direct_invoke_block_iseq` only accepts blocks with lead parameters, so it uses
                     // JIT entry 0 (no optional arguments). A stack overflow exists with `state` to rerun the `yield`.
                     &Insn::InvokeBlockIseqDirect { iseq, captured, ref args, state } =>
-                        (InlineCall::InvokeBlock { captured }, ptr::null(), iseq, 0, None, state, state, args.len()),
-                    _ => unreachable!("position {send_insn_id} is not a SendDirect or InvokeBlockIseqDirect"),
+                        (InlineCall::InvokeBlock { captured }, ptr::null(), iseq, 0, None, state, state, args.clone()),
+                    Insn::Send { .. } => {
+                        let Some(data) = self.specialize_returning_block_send(block, send) else {
+                            rollback!();
+                            search_start = send_pos + 1;
+                            continue;
+                        };
+                        (InlineCall::Send { recv: data.recv }, data.cme, data.iseq, data.jit_entry_idx, data.block, data.state, data.exit_state, data.args.to_vec())
+                    }
+                    _ => unreachable!("position {send_insn_id} is not an inlinable call"),
                 };
                 // TODO(max): If we accept BlockArg here, we need to change the folding of Defined
                 // in HIR construction for the defined opcode to check the send flags of the method
@@ -6582,6 +6612,7 @@ impl Function {
                 assert!(!matches!(call_block, Some(BlockHandler::BlockArg)), "BlockArg in SendDirect");
                 // Inlining assumes a known block, but a specval block handler is only known at run time.
                 if matches!(call_block, Some(BlockHandler::SpecVal(_))) {
+                    rollback!();
                     search_start = send_pos + 1;
                     continue;
                 }
@@ -6589,30 +6620,17 @@ impl Function {
                 // For an inlined block, find where its `break` and non-local `return` can go.
                 let throw_targets = match inline_call {
                     InlineCall::Send { .. } => None,
-                    InlineCall::InvokeBlock { .. } => self.inlined_block_throw_targets(&yielders, &return_blocks, InlineFramePop { iseq, argc: args_len, state }),
+                    InlineCall::InvokeBlock { .. } => self.inlined_block_throw_targets(&yielders, &return_blocks, InlineFramePop { iseq, argc: args.len(), state }),
                 };
 
                 // Apply the cheap optimization heuristics (size, budget, denylist)
                 // before can_inline's more expensive elibility checks. This allows
                 // oversized callees to bail out early. Both guards must pass.
                 if !self.should_inline(iseq, cme, throw_targets.as_ref(), insns_at_pass_start) || !Self::can_inline(iseq) {
+                    rollback!();
                     search_start = send_pos + 1;
                     continue;
                 }
-
-                // Snapshot the caller's HIR length so we can roll back if compiling
-                // the callee fails or its body has no return paths. add_iseq_to_hir
-                // appends to the caller in place, so on rejection we truncate the
-                // instruction, type, and block tables back to these lengths,
-                // discarding the partial translation. Union-find needs no snapshot:
-                // HIR construction only appends instructions and never calls
-                // make_equal_to or find, so the forwarding table is untouched between
-                // here and the rejection points below. The original block isn't
-                // touched until we commit to the inline below, so rejection paths
-                // only need to advance the search cursor without restoring it.
-                let pre_insns_len = self.insns.len();
-                let pre_insn_types_len = self.insn_types.len();
-                let pre_blocks_len = self.blocks.len();
 
                 // Pick the callee body entry matching how many optional parameters
                 // the caller actually filled. Entry index `k` is where execution
@@ -6649,7 +6667,7 @@ impl Function {
                 // The callee's perspective of the stack is with the receiver and arguments popped off.
                 // Unlike a method call, `yield` has no receiver on the stack.
                 let recv_slots = usize::from(matches!(inline_call, InlineCall::Send { .. }));
-                let caller_stack_size = call_state.stack_size() - args_len - recv_slots;
+                let caller_stack_size = call_state.stack_size() - args.len() - recv_slots;
                 let post_send_caller = self.new_insn(Insn::Snapshot { state: Box::new(call_state.with_stack_size(caller_stack_size)) });
                 let mode = AddIseqMode::Inlined {
                     return_block: continuation,
@@ -6667,24 +6685,16 @@ impl Function {
                 let add_result = match add_iseq_to_hir(self, iseq, mode) {
                     Ok(r) => r,
                     Err(_) => {
-                        self.insns.truncate(pre_insns_len);
-                        self.insn_types.truncate(pre_insn_types_len);
-                        self.blocks.truncate(pre_blocks_len);
+                        rollback!();
                         incr_counter!(inline_reject_compile_failure);
                         search_start = send_pos + 1;
                         continue;
                     }
                 };
 
-                let has_returning_block = inline_returning_block
+                let has_returning_block = work == InlineWork::TopLevel
                     && matches!(inline_call, InlineCall::Send { .. })
                     && iseq_has_literal_block_with_return(iseq);
-                if has_returning_block && did_inline {
-                    // Refresh caller types before splitting `block`, while the call is still a
-                    // SendDirect and all previous inlined methods have closed return blocks.
-                    self.infer_types();
-                }
-                let has_returning_block = has_returning_block && !self.type_of(send_insn_id).bit_equal(types::Empty);
 
                 // Bump the rough estimate of new instructions added by inlining this function
                 self.num_instructions += self.insns.len() - pre_insns_len;
@@ -6700,30 +6710,12 @@ impl Function {
                     _ => None,
                 };
                 if let Some(blockiseq) = throwing_blockiseq {
-                    let pop = InlineFramePop { iseq, argc: args_len, state };
+                    let pop = InlineFramePop { iseq, argc: args.len(), state };
                     yielders.insert(post_send_caller, InlinedYielder { blockiseq, return_block: continuation, pop });
                 }
                 if has_returning_block {
                     return_blocks.insert(post_send_caller, continuation);
                 }
-
-                let args = match send.insn(self) {
-                    Insn::SendDirect(data) => data.args.to_vec(),
-                    Insn::InvokeBlockIseqDirect { args, .. } => args.clone(),
-                    _ => unreachable!("position {send_insn_id} is not a SendDirect or InvokeBlockIseqDirect"),
-                };
-
-                // Split the original block at the SendDirect's position. Pre-Send
-                // instructions stay in `block`; the SendDirect itself is consumed
-                // (we alias its uses to the continuation's return-value Param
-                // below); everything after, including the original terminator,
-                // moves onto the continuation. We split before adding new
-                // instructions to either block so that the param-initialization
-                // constants land in `block` at the correct position (after the
-                // pre-Send body, before the PushLightweightFrame and Jump we add
-                // last).
-                let tail = self.blocks[block].insns.split_off(send_pos);
-                debug_assert!(self.is_send_direct(tail[0]) || self.is_invoke_block_iseq_direct(tail[0]));
 
                 let omitted_opt_num = opt_num - passed_opt_num;
                 // SendDirect passes the hidden kw_bits local as the argument after the keywords.
@@ -6777,7 +6769,6 @@ impl Function {
                     } else if i < lead_num + opt_num {
                         // Unfilled optional: nil-initialized; default-init code will overwrite.
                         let nil = self.push_insn(block, Insn::Const { val: Const::Value(Qnil) });
-                        self.insn_types[nil] = self.infer_type(nil);
                         self.make_equal_to(param_id, nil);
                     } else if i < param_args_end {
                         // Post-required, keyword, or kw_bits local: the arg sits compactly
@@ -6787,7 +6778,6 @@ impl Function {
                     } else if i < num_locals {
                         // Non-parameter local: nil-initialized.
                         let nil = self.push_insn(block, Insn::Const { val: Const::Value(Qnil) });
-                        self.insn_types[nil] = self.infer_type(nil);
                         self.make_equal_to(param_id, nil);
                     }
                 }
@@ -6842,36 +6832,28 @@ impl Function {
                 }
 
                 // The post-Send tail now lives in `continuation` and may itself
-                // contain further inlinable SendDirects. Queue it at the same level as
+                // contain further inlinable calls. Queue it at the same level as
                 // `block`; nested callee blocks are pushed to the front so each method's
                 // returning blocks finish before the next top-level call is inlined.
-                if inline_returning_block {
-                    worklist.push_back((continuation, true));
+                if work == InlineWork::TopLevel {
+                    worklist.push_back((continuation, work));
                 } else {
-                    worklist.push_front((continuation, false));
+                    worklist.push_front((continuation, work));
                 }
 
-                // The callee's `yield`s to a literal block are InvokeBlockIseqDirect already.
-                // If the block may throw, inline it in this pass, while the frames that its
-                // `break` or non-local `return` unwinds are known.
-                let callee_blocks = if has_returning_block {
-                    let blocks = self.infer_types_until(callee_entry_body_block, continuation);
-                    // Specialize returning-block calls with known receiver types now, so the block's
-                    // `return` can jump to `continuation` before any pass optimizes it.
-                    self.type_specialize_blocks(blocks.clone(), &HashMap::new(), |fun, insn| matches!(
-                        insn,
-                        &Insn::Send { recv, state, block: Some(BlockHandler::BlockIseq(blockiseq)), .. }
-                            if block_iseq_has_return(blockiseq)
-                                && !matches!(fun.resolve_receiver_type(recv, fun.type_of(recv), state), ReceiverTypeResolution::NoProfile)
-                    ));
-                    blocks
+                // Inline the callee's returning-block calls (or throwing-block `yield`s)
+                // in this pass, while the frames their `break`/`return` unwind are known.
+                let callee_work = if has_returning_block {
+                    Some(InlineWork::ReturningBlockCaller)
                 } else if throwing_blockiseq.is_some() {
-                    (pre_blocks_len..self.blocks.len()).map(BlockId::from).filter(|&b| b != continuation).collect()
+                    Some(InlineWork::Yielder)
                 } else {
-                    vec![]
+                    None
                 };
-                for callee_block in callee_blocks.into_iter().rev() {
-                    worklist.push_front((callee_block, false));
+                if let Some(callee_work) = callee_work {
+                    for callee_block in (pre_blocks_len..self.blocks.len()).map(BlockId::from).filter(|&b| b != continuation).rev() {
+                        worklist.push_front((callee_block, callee_work));
+                    }
                 }
 
                 // Done with this block: the rest of it is in `continuation`.
@@ -8448,10 +8430,10 @@ impl Function {
 
     /// Return a traversal of the `Function`'s `BlockId`s in reverse post-order.
     pub fn reverse_post_order(&self) -> Vec<BlockId> {
-        self.reverse_post_order_from(self.entries_block, None)
+        self.reverse_post_order_from(self.entries_block)
     }
 
-    fn reverse_post_order_from(&self, start: BlockId, stop: Option<BlockId>) -> Vec<BlockId> {
+    fn reverse_post_order_from(&self, start: BlockId) -> Vec<BlockId> {
         #[derive(PartialEq)]
         enum Action {
             VisitEdges,
@@ -8459,9 +8441,6 @@ impl Function {
         }
         let mut result = vec![];
         let mut seen = BlockSet::with_capacity(self.blocks.len());
-        if let Some(stop) = stop {
-            seen.insert(stop);
-        }
         let mut stack = vec![(start, Action::VisitEdges)];
         while let Some((block, action)) = stack.pop() {
             if action == Action::VisitSelf {
