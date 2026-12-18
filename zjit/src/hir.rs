@@ -1553,6 +1553,7 @@ impl Insn {
             IsBlockParamModified { .. } => true,
             FixnumLShift { .. } => true,
             FixnumRShift { .. } => true,
+            FixnumAref { .. } => true,
             _ => false,
         }
     }
@@ -1588,6 +1589,7 @@ impl std::cmp::PartialEq for Insn {
             (IsBlockParamModified { flags: f1 }, IsBlockParamModified { flags: f2 }) => f1 == f2,
             (FixnumLShift { left: l1, right: r1, .. }, FixnumLShift { left: l2, right: r2, .. }) => l1 == l2 && r1 == r2,
             (FixnumRShift { left: l1, right: r1 }, FixnumRShift { left: l2, right: r2 }) => l1 == l2 && r1 == r2,
+            (FixnumAref { recv: r1, index: i1 }, FixnumAref { recv: r2, index: i2 }) => r1 == r2 && i1 == i2,
             _ => false,
         }
     }
@@ -1638,7 +1640,6 @@ impl std::hash::Hash for Insn {
             UnboxFixnum { val } => val.hash(state),
             BoxFixnum { val, .. } => val.hash(state),
             BoxBool { val } => val.hash(state),
-            // TODO(max): Add FixnumAref
             IsBlockParamModified { flags } => flags.hash(state),
             FixnumLShift { left, right, .. } => {
                 left.hash(state);
@@ -1647,6 +1648,10 @@ impl std::hash::Hash for Insn {
             FixnumRShift { left, right } => {
                 left.hash(state);
                 right.hash(state);
+            }
+            FixnumAref { recv, index } => {
+                recv.hash(state);
+                index.hash(state);
             }
             _ => {
                 unimplemented!("Hashing not implemented for {self}");
