@@ -2347,7 +2347,10 @@ get_min_match_length(Node* node, OnigDistance *min, ScanEnv* env)
   case NT_STR:
     {
       StrNode* sn = NSTR(node);
-      *min = sn->end - sn->s;
+      if (NSTRING_IS_DONT_GET_OPT_INFO(node))
+        *min = case_fold_rem_string_min_len(env->enc, sn->s, sn->end);
+      else
+        *min = sn->end - sn->s;
     }
     break;
 
@@ -2440,7 +2443,13 @@ get_max_match_length(Node* node, OnigDistance *max, ScanEnv* env)
   case NT_STR:
     {
       StrNode* sn = NSTR(node);
-      *max = sn->end - sn->s;
+      if (NSTRING_IS_DONT_GET_OPT_INFO(node)) {
+        /* case folded: a character of the subject can be longer */
+        int n = onigenc_strlen(env->enc, sn->s, sn->end);
+        *max = (OnigDistance )ONIGENC_MBC_MAXLEN_DIST(env->enc) * (OnigDistance )n;
+      }
+      else
+        *max = sn->end - sn->s;
     }
     break;
 
