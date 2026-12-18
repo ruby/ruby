@@ -11,6 +11,7 @@
 #include "id.h"
 #include "id_table.h"           /* for struct rb_id_table */
 #include "internal/box.h"
+#include "internal/gc.h"        /* for rb_gc_shref_forget */
 #include "internal/object.h"
 #include "internal/serial.h"    /* for rb_serial_t */
 #include "ractor_core.h"        /* for rb_ractor_main_p */
@@ -41,6 +42,9 @@ struct rb_classext_struct {
     const rb_box_t *box;
     VALUE super;
     VALUE fields_obj; // Fields are either ivar or other internal properties stored inline
+    // Read by other Ractors instead of fields_obj, which only the owner touches: the same
+    // fields, holding Qshref where the value is unshareable.  0 until one asks the owner.
+    VALUE pub_fields_obj;
     struct rb_id_table *m_tbl;
     struct rb_id_table *const_tbl;
     VALUE callable_m_tbl; /* a marked id table, replaced (copy-on-write) when shared */
@@ -111,9 +115,11 @@ struct RClass_and_rb_classext_t {
 };
 
 #if SIZEOF_VALUE >= SIZEOF_LONG_LONG
-// Assert that classes can be embedded in heaps[3] (256B slot size on 64-bit).
+// A class/module without the optional struct_inline_field fits the 160B slot on 64-bit.
+// If it needs to grow beyond this then the assertion can change, but at least you'll be
+// aware.
 // On 32bit platforms there is no variable width allocation so it doesn't matter.
-STATIC_ASSERT(sizeof_rb_classext_t, sizeof(struct RClass_and_rb_classext_t) <= 256);
+STATIC_ASSERT(sizeof_rb_classext_t, sizeof(struct RClass_and_rb_classext_t) <= 160);
 #endif
 
 struct RClass_boxable {
@@ -121,6 +127,11 @@ struct RClass_boxable {
     st_table *box_classext_tbl; // box_object -> (rb_classext_t *)
     /* VALUE struct_inline_field (optional) */
 };
+
+#if SIZEOF_VALUE >= SIZEOF_LONG_LONG
+// The largest class, boxable with the struct_inline_field, fits the 256B slot.
+STATIC_ASSERT(sizeof_rclass_boxable, sizeof(struct RClass_boxable) + sizeof(VALUE) <= 256);
+#endif
 
 static const uint16_t RCLASS_MAX_SUPERCLASS_DEPTH = ((uint16_t)-1);
 
@@ -177,6 +188,10 @@ static inline rb_classext_t * RCLASS_EXT_WRITABLE(VALUE obj);
 #define RCLASSEXT_BOX(ext) (ext->box)
 #define RCLASSEXT_SUPER(ext) (ext->super)
 #define RCLASSEXT_FIELDS_OBJ(ext) rbimpl_atomic_value_load(&(ext)->fields_obj, RBIMPL_ATOMIC_ACQUIRE)
+#define RCLASSEXT_PUB_FIELDS_OBJ(ext) rbimpl_atomic_value_load(&(ext)->pub_fields_obj, RBIMPL_ATOMIC_ACQUIRE)
+// In a pub_fields_obj: the value is unshareable, or not yet known to be shareable; ask the owner.
+// An unused special constant, so it is never marked and never a real field value.
+#define Qshref ((VALUE)(USE_FLONUM ? 0x34 : 0x12))
 #define RCLASSEXT_M_TBL(ext) (ext->m_tbl)
 #define RCLASSEXT_CONST_TBL(ext) (ext->const_tbl)
 #define RCLASSEXT_CALLABLE_M_TBL(ext) (ext->callable_m_tbl)
@@ -573,10 +588,19 @@ RCLASS_WRITE_SUPER(VALUE klass, VALUE super)
     RB_OBJ_WRITE(klass, &RCLASSEXT_SUPER(RCLASS_EXT_WRITABLE(klass)), super);
 }
 
+bool rb_class_fields_accessible_p(VALUE klass); // for assertions: may this Ractor touch fields_obj
+// for klass's owner (or a dead owner's successor): see class_pub_fields in variable.c
+VALUE rb_class_pub_fields_ensure(VALUE klass, rb_classext_t *ext);
+void rb_class_pub_fields_keep(VALUE klass, rb_classext_t *ext);
+void rb_class_pub_ivar_written(VALUE klass, attr_index_t index, VALUE val, bool new_ivar);
+bool rb_class_owner_field_get(rb_classext_t *ext, ID id, VALUE *val);
+void rb_class_pub_field_shared(VALUE klass, rb_classext_t *ext, ID id, VALUE val);
+
 static inline VALUE
 RCLASS_WRITABLE_FIELDS_OBJ(VALUE obj)
 {
     RUBY_ASSERT(RB_TYPE_P(obj, RUBY_T_CLASS) || RB_TYPE_P(obj, RUBY_T_MODULE));
+    RUBY_ASSERT(rb_class_fields_accessible_p(obj));
     return RCLASSEXT_FIELDS_OBJ(RCLASS_EXT_WRITABLE(obj));
 }
 
@@ -584,6 +608,7 @@ static inline VALUE
 RCLASS_READABLE_FIELDS_OBJ(VALUE obj)
 {
     RUBY_ASSERT(RB_TYPE_P(obj, RUBY_T_CLASS) || RB_TYPE_P(obj, RUBY_T_MODULE));
+    RUBY_ASSERT(rb_class_fields_accessible_p(obj));
     return RCLASSEXT_FIELDS_OBJ(RCLASS_EXT_READABLE(obj));
 }
 
@@ -592,7 +617,19 @@ RCLASSEXT_SET_FIELDS_OBJ(VALUE obj, rb_classext_t *ext, VALUE fields_obj)
 {
     RUBY_ASSERT(RB_TYPE_P(obj, RUBY_T_CLASS) || RB_TYPE_P(obj, RUBY_T_MODULE));
 
+    const VALUE old = ext->fields_obj;
     RB_OBJ_ATOMIC_WRITE(obj, &ext->fields_obj, fields_obj);
+    // a new fields_obj may have another shape: other Ractors ask the owner for a new copy
+    rbimpl_atomic_value_store(&ext->pub_fields_obj, 0, RBIMPL_ATOMIC_RELEASE);
+    // only the owner ever saw old, so no other Ractor can still be reading it
+    if (old && old != fields_obj) rb_gc_shref_forget(old);
+    rb_class_pub_fields_keep(obj, ext);
+}
+
+static inline void
+RCLASSEXT_SET_PUB_FIELDS_OBJ(VALUE obj, rb_classext_t *ext, VALUE pub_fields_obj)
+{
+    RB_OBJ_ATOMIC_WRITE(obj, &ext->pub_fields_obj, pub_fields_obj);
 }
 
 static inline void

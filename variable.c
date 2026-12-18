@@ -1263,8 +1263,9 @@ rb_alias_variable(ID name1, ID name2)
 static void
 class_ivar_set_ractor_check(VALUE klass, ID id)
 {
-    if (rb_is_instance_id(id) && // check only normal ivars
-        UNLIKELY(!rb_class_owned_p(klass))) {
+    if (LIKELY(rb_class_owned_p(klass))) return;
+
+    if (rb_is_instance_id(id)) {
         rb_raise(
             rb_eRactorIsolationError,
             "can not set instance variables of classes/modules "
@@ -1273,6 +1274,8 @@ class_ivar_set_ractor_check(VALUE klass, ID id)
             rb_class_path(klass)
         );
     }
+    // an internal field lives in fields_obj too, which only the owner may touch
+    rb_class_owner_check(klass);
 }
 
 // klass is the class the variable is stored in, not the receiver: which one that
@@ -1381,6 +1384,273 @@ obj_use_generic_fields_tbl_p(VALUE obj)
     }
 }
 
+/* A class's fields_obj is its owner's alone, so the owner can overwrite and free a value
+ * with no other Ractor in the middle of reading it.  The others read pub_fields_obj: the
+ * same fields with Qshref for each value not shareable when written, which they ask the
+ * owner for (rb_ractor_class_field_ask). */
+
+bool
+rb_class_fields_accessible_p(VALUE klass)
+{
+    // a Ractor that has absorbed a dead owner's objspace answers under the VM lock
+    return rb_class_owned_p(klass) || RB_VM_LOCKED_P();
+}
+
+// a pub_fields_obj's slot is written in place by its owner, so loads are atomic
+static bool
+imemo_fields_lookup(VALUE fields_obj, ID id, VALUE *val)
+{
+    shape_id_t shape_id = RBASIC_SHAPE_ID(fields_obj);
+    if (rb_shape_complex_p(shape_id)) {
+        return rb_st_lookup(rb_imemo_fields_complex_tbl(fields_obj), (st_data_t)id, (st_data_t *)val);
+    }
+    attr_index_t index;
+    if (!rb_shape_get_iv_index(shape_id, id, &index)) return false;
+    *val = rbimpl_atomic_value_load(&rb_imemo_fields_ptr(fields_obj)[index], RBIMPL_ATOMIC_ACQUIRE);
+    return true;
+}
+
+// An internal field (neither @ivar nor @@cvar) is read by C code in any Ractor, as before:
+// it stays a shref, kept until a global GC.
+static inline VALUE
+pub_field_value(ID id, VALUE val)
+{
+    if (RB_SPECIAL_CONST_P(val) || RB_FL_TEST_RAW(val, RUBY_FL_SHAREABLE)) return val;
+    return !id || rb_is_instance_id(id) || rb_is_class_id(id) ? Qshref : val; // 0: an @ivar
+}
+
+/* A reader builds the copy for a dead owner whose objspace nobody has absorbed, under the
+ * VM lock. A raw unshareable value then lives in that objspace, where only its owner may
+ * record a shref. It already is one, through the copy this one replaces, so skip the write
+ * barrier as obj_traverse_body does for a zombie's object. */
+static inline bool
+pub_field_zombie_p(VALUE val)
+{
+    return !RB_SPECIAL_CONST_P(val) && !RB_FL_TEST_RAW(val, RUBY_FL_SHAREABLE) &&
+        RB_VM_LOCKED_P() && rb_gc_obj_in_zombie_objspace_p(val);
+}
+
+static int
+pub_fields_complex_i(st_data_t key, st_data_t value, st_data_t arg)
+{
+    VALUE pub = (VALUE)arg;
+    VALUE val = pub_field_value((ID)key, (VALUE)value);
+    st_insert(rb_imemo_fields_complex_tbl(pub), key, (st_data_t)val);
+    if (!pub_field_zombie_p(val)) RB_OBJ_WRITTEN(pub, Qundef, val);
+    return ST_CONTINUE;
+}
+
+struct pub_fields_copy {
+    VALUE pub;
+    const VALUE *src;
+};
+
+static int
+pub_fields_copy_i(shape_id_t shape_id, void *data)
+{
+    const struct pub_fields_copy *const d = data;
+    const attr_index_t index = RSHAPE_INDEX(shape_id);
+    VALUE *slot = &rb_imemo_fields_ptr(d->pub)[index];
+    VALUE val = pub_field_value(RSHAPE_EDGE_NAME(shape_id), d->src[index]);
+    if (pub_field_zombie_p(val)) {
+        *slot = val;
+    }
+    else {
+        RB_OBJ_WRITE(d->pub, slot, val);
+    }
+    return ST_CONTINUE;
+}
+
+// by the owner, or by whoever holds a dead owner's objspace (under the VM lock)
+VALUE
+rb_class_pub_fields_ensure(VALUE klass, rb_classext_t *ext)
+{
+    VALUE pub = RCLASSEXT_PUB_FIELDS_OBJ(ext);
+    if (pub) return pub;
+
+    VALUE fields_obj = RCLASSEXT_FIELDS_OBJ(ext);
+    shape_id_t shape_id = fields_obj ? RBASIC_SHAPE_ID(fields_obj) : ROOT_SHAPE_ID;
+
+    if (rb_shape_complex_p(shape_id)) {
+        st_table *src = rb_imemo_fields_complex_tbl(fields_obj);
+        // ROOT_COMPLEX_SHAPE_ID until filled, as in rb_imemo_fields_clone
+        pub = rb_imemo_fields_new_complex(klass, ROOT_COMPLEX_SHAPE_ID, rb_st_table_size(src), true);
+        st_foreach(src, pub_fields_complex_i, (st_data_t)pub);
+        RBASIC_SET_FULL_SHAPE_ID(pub, shape_id);
+    }
+    else {
+        pub = rb_imemo_fields_new(klass, shape_id, true);
+        if (fields_obj) {
+            struct pub_fields_copy d = { pub, rb_imemo_fields_ptr(fields_obj) };
+            rb_shape_foreach_field(shape_id, pub_fields_copy_i, &d);
+        }
+    }
+    RCLASSEXT_SET_PUB_FIELDS_OBJ(klass, ext, pub);
+    return pub;
+}
+
+static int
+internal_field_p_i(shape_id_t shape_id, void *data)
+{
+    ID id = RSHAPE_EDGE_NAME(shape_id);
+    if (rb_is_instance_id(id) || rb_is_class_id(id)) return ST_CONTINUE;
+    *(bool *)data = true;
+    return ST_STOP;
+}
+
+static int
+internal_field_key_p_i(st_data_t key, st_data_t value, st_data_t data)
+{
+    ID id = (ID)key;
+    if (rb_is_instance_id(id) || rb_is_class_id(id)) return ST_CONTINUE;
+    *(bool *)data = true;
+    return ST_STOP;
+}
+
+/* C code reads internal fields (refinements, struct members) holding the VM lock, so it
+ * cannot ask the owner: a class with one always has its pub_fields_obj. */
+void
+rb_class_pub_fields_keep(VALUE klass, rb_classext_t *ext)
+{
+    if (RCLASSEXT_PUB_FIELDS_OBJ(ext)) return;
+    VALUE fields_obj = RCLASSEXT_FIELDS_OBJ(ext);
+    if (!fields_obj) return;
+
+    bool internal = false;
+    shape_id_t shape_id = RBASIC_SHAPE_ID(fields_obj);
+    if (rb_shape_complex_p(shape_id)) {
+        st_foreach(rb_imemo_fields_complex_tbl(fields_obj), internal_field_key_p_i, (st_data_t)&internal);
+    }
+    else {
+        rb_shape_foreach_field(shape_id, internal_field_p_i, &internal);
+    }
+    if (internal) rb_class_pub_fields_ensure(klass, ext);
+}
+
+// by the owner: id's value in its own fields
+bool
+rb_class_owner_field_get(rb_classext_t *ext, ID id, VALUE *val)
+{
+    VALUE fields_obj = RCLASSEXT_FIELDS_OBJ(ext);
+    if (!fields_obj) return false;
+    return imemo_fields_lookup(fields_obj, id, val);
+}
+
+// by the owner: val, read from id and shareable now, need not be asked for again
+void
+rb_class_pub_field_shared(VALUE klass, rb_classext_t *ext, ID id, VALUE val)
+{
+    VALUE pub = RCLASSEXT_PUB_FIELDS_OBJ(ext);
+    VALUE fields_obj = RCLASSEXT_FIELDS_OBJ(ext);
+    attr_index_t index;
+
+    if (pub && fields_obj &&
+        !rb_shape_complex_p(RBASIC_SHAPE_ID(pub)) &&
+        RBASIC_SHAPE_ID(pub) == RBASIC_SHAPE_ID(fields_obj) &&
+        rb_shape_get_iv_index(RBASIC_SHAPE_ID(pub), id, &index)) {
+        RB_OBJ_ATOMIC_WRITE(pub, &rb_imemo_fields_ptr(pub)[index], val);
+    }
+    else {
+        // readers never see a complex pub change: build another one
+        rbimpl_atomic_value_store(&ext->pub_fields_obj, 0, RBIMPL_ATOMIC_RELEASE);
+        rb_class_pub_fields_ensure(klass, ext);
+    }
+}
+
+// by the owner after changing the shape of fields_obj in place: pub has the old shape, so
+// the next reader asks for a new one
+static void
+class_pub_fields_reset(VALUE klass, rb_classext_t *ext)
+{
+    if (!RCLASSEXT_PUB_FIELDS_OBJ(ext)) return;
+    rbimpl_atomic_value_store(&ext->pub_fields_obj, 0, RBIMPL_ATOMIC_RELEASE);
+    rb_class_pub_fields_keep(klass, ext);
+}
+
+// by the owner after writing val at index of the fields_obj pub was copied from
+static void
+class_pub_field_written(VALUE klass, rb_classext_t *ext, ID id, attr_index_t index, VALUE val, bool new_ivar)
+{
+    VALUE pub = RCLASSEXT_PUB_FIELDS_OBJ(ext);
+    if (!pub) return;
+
+    if (new_ivar || index == ATTR_INDEX_NOT_SET) {
+        class_pub_fields_reset(klass, ext);
+    }
+    else {
+        RB_OBJ_ATOMIC_WRITE(pub, &rb_imemo_fields_ptr(pub)[index], pub_field_value(id, val));
+    }
+}
+
+// by the owner after the setivar inline cache wrote @ivar val at index of its fields_obj
+void
+rb_class_pub_ivar_written(VALUE klass, attr_index_t index, VALUE val, bool new_ivar)
+{
+    rb_classext_t *ext = RCLASS_EXT_WRITABLE(klass);
+    if (UNLIKELY(RCLASSEXT_PUB_FIELDS_OBJ(ext))) {
+        class_pub_field_written(klass, ext, 0, index, val, new_ivar);
+    }
+}
+
+// what a Ractor that does not own klass reads in place of its fields_obj
+static VALUE
+class_pub_fields(VALUE klass)
+{
+    rb_classext_t *ext = RCLASS_EXT_READABLE(klass);
+    VALUE pub = RCLASSEXT_PUB_FIELDS_OBJ(ext);
+    while (!pub) {
+        VALUE val = Qundef, chain = Qnil;
+        rb_ractor_class_field_ask(klass, ext, 0, &val, &chain);
+        // the copy the owner answered, even if the class has dropped it again meanwhile
+        pub = UNDEF_P(val) ? RCLASSEXT_PUB_FIELDS_OBJ(ext) : val;
+    }
+    return pub;
+}
+
+NORETURN(static void class_field_unshareable_error(VALUE, ID, VALUE));
+static void
+class_field_unshareable_error(VALUE klass, ID id, VALUE chain)
+{
+    if (rb_is_instance_id(id)) {
+        rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain,
+            "can not get unshareable values from instance variables of classes/modules created by "
+            "another Ractor (%"PRIsVALUE" from %"PRIsVALUE")", rb_id2str(id), rb_class_path(klass));
+    }
+    else if (rb_is_class_id(id)) {
+        rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain,
+            "can not read non-shareable class variable %"PRIsVALUE" of %"PRIsVALUE", which was created by another Ractor",
+            rb_id2str(id), klass);
+    }
+    else {
+        rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain,
+            "can not get an unshareable internal field of %"PRIsVALUE" created by another Ractor", klass);
+    }
+}
+
+// for a Ractor that does not own klass and read Qshref for id: the value if it is
+// shareable by now, undef if id was removed meanwhile, or raises
+static VALUE
+class_foreign_shref_resolve(VALUE klass, ID id, VALUE undef)
+{
+    VALUE val, chain = Qnil;
+    switch (rb_ractor_class_field_ask(klass, RCLASS_EXT_READABLE(klass), id, &val, &chain)) {
+      case RB_CLASS_FIELD_SHAREABLE: return val;
+      case RB_CLASS_FIELD_NONE: return undef;
+      default: class_field_unshareable_error(klass, id, chain);
+    }
+    UNREACHABLE_RETURN(undef);
+}
+
+// id's value in klass's fields for a Ractor that does not own klass: shareable, or raises
+static VALUE
+class_foreign_field_get(VALUE klass, ID id, VALUE undef)
+{
+    VALUE val;
+    if (!imemo_fields_lookup(class_pub_fields(klass), id, &val)) return undef;
+    if (LIKELY(val != Qshref)) return val;
+    return class_foreign_shref_resolve(klass, id, undef);
+}
+
 static VALUE
 obj_fields_get(VALUE obj)
 {
@@ -1397,7 +1667,12 @@ obj_fields_get(VALUE obj)
 
       case T_CLASS:
       case T_MODULE:
-        return RCLASS_WRITABLE_FIELDS_OBJ(obj);
+        if (LIKELY(rb_class_owned_p(obj))) {
+            return RCLASS_WRITABLE_FIELDS_OBJ(obj);
+        }
+        else {
+            return class_pub_fields(obj);
+        }
 
       case T_DATA:
         return rbimpl_atomic_value_load(&RTYPEDDATA(obj)->fields_obj, RBIMPL_ATOMIC_ACQUIRE);
@@ -1669,6 +1944,10 @@ rb_ivar_lookup(VALUE obj, ID id, VALUE undef)
 
     int type = BUILTIN_TYPE(obj);
     bool is_class = type == T_CLASS || type == T_MODULE;
+    if (is_class && UNLIKELY(!rb_class_owned_p(obj))) {
+        return class_foreign_field_get(obj, id, undef);
+    }
+
     VALUE fields_obj = rb_obj_fields(obj, is_class ? 0 : id);
 
     if (!fields_obj) {
@@ -1690,10 +1969,6 @@ rb_ivar_lookup(VALUE obj, ID id, VALUE undef)
             return undef;
         }
         val = rb_imemo_fields_ptr(fields_obj)[index];
-    }
-
-    if (is_class && val != undef && rb_is_instance_id(id) && UNLIKELY(!rb_class_owned_p(obj))) {
-        rb_ractor_check_class_ivar_read(obj, id, val);
     }
 
     return val;
@@ -1719,14 +1994,13 @@ rb_ivar_get_at(VALUE obj, attr_index_t index, ID id)
       case T_CLASS:
       case T_MODULE:
         {
-            VALUE fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(obj);
-            VALUE val = rb_imemo_fields_ptr(fields_obj)[index];
-
             if (UNLIKELY(!rb_class_owned_p(obj))) {
-                rb_ractor_check_class_ivar_read(obj, id, val);
+                // index is for the owner's fields_obj
+                return class_foreign_field_get(obj, id, Qnil);
             }
 
-            return val;
+            VALUE fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(obj);
+            return rb_imemo_fields_ptr(fields_obj)[index];
         }
       default:
         {
@@ -1772,15 +2046,10 @@ rb_ivar_delete(VALUE obj, ID id, VALUE undef)
     rb_check_frozen(obj);
 
     VALUE val = undef;
-    bool concurrent = false;
     int type = BUILTIN_TYPE(obj);
 
     if (type == T_CLASS || type == T_MODULE) {
         class_ivar_set_ractor_check(obj, id);
-
-        if (rb_multi_ractor_p()) {
-            concurrent = true;
-        }
     }
 
     VALUE fields_obj = rb_obj_fields(obj, id);
@@ -1788,10 +2057,8 @@ rb_ivar_delete(VALUE obj, ID id, VALUE undef)
         return undef;
     }
 
+    // no other Ractor reads a class's fields_obj, so it is written in place
     const VALUE original_fields_obj = fields_obj;
-    if (concurrent) {
-        fields_obj = rb_imemo_fields_clone(fields_obj);
-    }
 
     shape_id_t old_shape_id = RBASIC_SHAPE_ID(fields_obj);
     shape_id_t removed_shape_id;
@@ -1860,6 +2127,9 @@ rb_ivar_delete(VALUE obj, ID id, VALUE undef)
             break;
         }
     }
+    else if (type == T_CLASS || type == T_MODULE) {
+        class_pub_fields_reset(obj, RCLASS_EXT_WRITABLE(obj));
+    }
 
     if (type == T_OBJECT) {
         if (!fields_obj || fields_obj == obj) {
@@ -1919,6 +2189,13 @@ rb_imemo_fields_record_shrefs(VALUE fields_obj)
     rb_field_foreach(fields_obj, imemo_fields_shref_i, (st_data_t)fields_obj, false);
 }
 
+// a class's fields_obj is its owner's alone (see class_pub_fields)
+static inline bool
+fields_obj_shareable_p(VALUE owner)
+{
+    return RB_OBJ_SHAREABLE_P(owner) && !RB_TYPE_P(owner, T_CLASS) && !RB_TYPE_P(owner, T_MODULE);
+}
+
 static VALUE
 imemo_fields_complex_from_obj(VALUE owner, VALUE source, shape_id_t shape_id, bool ivar_only, int extra_capa)
 {
@@ -1926,7 +2203,7 @@ imemo_fields_complex_from_obj(VALUE owner, VALUE source, shape_id_t shape_id, bo
     int capa = (len + extra_capa);
     RUBY_ASSERT(capa >= 0);
 
-    VALUE fields_obj = rb_imemo_fields_new_complex(owner, shape_id, capa, RB_OBJ_SHAREABLE_P(owner));
+    VALUE fields_obj = rb_imemo_fields_new_complex(owner, shape_id, capa, fields_obj_shareable_p(owner));
 
     rb_field_foreach(source, imemo_fields_complex_from_obj_i, (st_data_t)fields_obj, ivar_only);
 
@@ -1951,7 +2228,7 @@ imemo_fields_copy_append(VALUE owner, VALUE source_fields_obj, shape_id_t curren
 {
     attr_index_t fields_count = RSHAPE_LEN(current_shape_id);
 
-    VALUE fields_obj = rb_imemo_fields_new(owner, target_shape_id, RB_OBJ_SHAREABLE_P(owner));
+    VALUE fields_obj = rb_imemo_fields_new(owner, target_shape_id, fields_obj_shareable_p(owner));
 
     VALUE *fields = rb_imemo_fields_ptr(fields_obj);
 
@@ -2177,7 +2454,7 @@ rb_obj_freeze_inline(VALUE x)
                     rb_obj_freeze_inline(fields_obj);
                 }
                 else {
-                    fields_obj = rb_imemo_fields_new(x, ROOT_SHAPE_ID, true);
+                    fields_obj = rb_imemo_fields_new(x, ROOT_SHAPE_ID, false);
                     rb_obj_freeze_inline(fields_obj);
                     RCLASS_WRITABLE_SET_FIELDS_OBJ(x, fields_obj);
                 }
@@ -2290,7 +2567,7 @@ rb_ivar_defined(VALUE obj, ID id)
       case T_CLASS:
       case T_MODULE:
         {
-            VALUE fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(obj);
+            VALUE fields_obj = obj_fields_get(obj);
             if (fields_obj) {
                 defined = ivar_defined0(fields_obj, id);
             }
@@ -2340,7 +2617,8 @@ iterate_over_shapes_callback(shape_id_t shape_id, void *data)
 
     RUBY_ASSERT(itr_data->shape_id == RBASIC_SHAPE_ID(itr_data->obj));
 
-    VALUE val = fields[RSHAPE_INDEX(shape_id)];
+    // a class's owner writes its pub_fields_obj in place while another Ractor walks it
+    VALUE val = rbimpl_atomic_value_load(&fields[RSHAPE_INDEX(shape_id)], RBIMPL_ATOMIC_ACQUIRE);
     int ret = itr_data->func(RSHAPE_EDGE_NAME(shape_id), val, itr_data->arg);
 
     RUBY_ASSERT(itr_data->shape_id == RBASIC_SHAPE_ID(itr_data->obj));
@@ -2500,9 +2778,9 @@ rb_field_foreach(VALUE obj, rb_ivar_foreach_callback_func *func, st_data_t arg, 
       case T_CLASS:
       case T_MODULE:
         {
-            // No owner check: every caller of this walk uses the names only for a
-            // class/module.  Values are checked where they are read (rb_ivar_lookup).
-            VALUE fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(obj);
+            // Another Ractor walks pub_fields_obj, whose unshareable values are Qshref:
+            // only for callers that use the names. rb_ivar_foreach resolves the values.
+            VALUE fields_obj = obj_fields_get(obj);
             if (fields_obj) {
                 imemo_fields_each(fields_obj, func, arg, ivar_only);
             }
@@ -2534,15 +2812,50 @@ collect_ivar_i(ID id, VALUE val, st_data_t arg)
     return ST_CONTINUE;
 }
 
+static inline bool
+class_foreign_p(VALUE obj)
+{
+    return (RB_TYPE_P(obj, T_CLASS) || RB_TYPE_P(obj, T_MODULE)) && !rb_class_owned_p(obj);
+}
+
+struct class_foreign_ivar_walk {
+    VALUE klass;
+    rb_ivar_foreach_callback_func *func;
+    st_data_t arg;
+};
+
+// pub_fields_obj never changes shape once published, so asking the owner mid-walk is fine
+static int
+class_foreign_ivar_i(ID id, VALUE val, st_data_t arg)
+{
+    struct class_foreign_ivar_walk *w = (struct class_foreign_ivar_walk *)arg;
+    if (val == Qshref) {
+        val = class_foreign_shref_resolve(w->klass, id, Qundef);
+        if (UNDEF_P(val)) return ST_CONTINUE;
+    }
+    return w->func(id, val, w->arg);
+}
+
 void
 rb_ivar_foreach(VALUE obj, rb_ivar_foreach_callback_func *func, st_data_t arg)
 {
-    rb_field_foreach(obj, func, arg, true);
+    if (class_foreign_p(obj)) {
+        struct class_foreign_ivar_walk w = { obj, func, arg };
+        rb_field_foreach(obj, class_foreign_ivar_i, (st_data_t)&w, true);
+    }
+    else {
+        rb_field_foreach(obj, func, arg, true);
+    }
 }
 
 void
 rb_ivar_foreach_buffered(VALUE obj, rb_ivar_foreach_callback_func *func, st_data_t arg)
 {
+    VALUE foreign_klass = 0;
+    if (class_foreign_p(obj)) {
+        foreign_klass = obj;
+        obj = class_pub_fields(obj); // the owner may replace it between the count and the walk
+    }
     st_index_t count = rb_ivar_count(obj);
     if (count == 0) return;
 
@@ -2554,7 +2867,12 @@ rb_ivar_foreach_buffered(VALUE obj, rb_ivar_foreach_callback_func *func, st_data
     RUBY_ASSERT((st_index_t)(pos - buf) == count);
 
     for (st_index_t i = 0; i < count; i++) {
-        if (func(buf[i].name, buf[i].val, arg) == ST_STOP) break;
+        VALUE val = buf[i].val;
+        if (foreign_klass && val == Qshref) {
+            val = class_foreign_shref_resolve(foreign_klass, buf[i].name, Qundef);
+            if (UNDEF_P(val)) continue;
+        }
+        if (func(buf[i].name, val, arg) == ST_STOP) break;
     }
 
     ALLOCV_END(tmpbuf);
@@ -2567,17 +2885,19 @@ rb_ivar_count(VALUE obj)
 
     st_index_t iv_count = 0;
     VALUE fields_obj = rb_obj_fields_no_ractor_check(obj);
+    // a class's own shape follows the owner's fields_obj, not the pub_fields_obj others get
+    VALUE shape_holder = (RB_TYPE_P(obj, T_CLASS) || RB_TYPE_P(obj, T_MODULE)) && fields_obj ? fields_obj : obj;
 
     if (fields_obj) {
         if (rb_obj_shape_complex_p(fields_obj)) {
             iv_count = rb_st_table_size(rb_imemo_fields_complex_tbl(fields_obj));
         }
         else {
-            iv_count = RBASIC_FIELDS_COUNT(obj);
+            iv_count = RBASIC_FIELDS_COUNT(shape_holder);
         }
     }
 
-    if (rb_obj_shape_has_id(obj)) {
+    if (rb_obj_shape_has_id(shape_holder)) {
         iv_count--;
     }
 
@@ -2616,7 +2936,7 @@ VALUE
 rb_obj_instance_variables(VALUE obj)
 {
     VALUE ary = rb_ary_new_capa(rb_ivar_count(obj));
-    rb_ivar_foreach(obj, ivar_i, ary);
+    rb_field_foreach(obj, ivar_i, ary, true); // names only: no need to ask a class's owner
     return ary;
 }
 
@@ -4298,6 +4618,20 @@ original_module(VALUE c)
     return c;
 }
 
+// Without asking the owner: a class's shape word follows the shape of its fields (see
+// rb_obj_shape_id), so a name missing from it is not set. False when that cannot be told.
+static bool
+class_foreign_field_absent_p(VALUE klass, ID id)
+{
+    if (rb_box_available() && !RCLASS_PRIME_CLASSEXT_READABLE_P(klass)) return false;
+
+    shape_id_t shape_id = RBASIC_SHAPE_ID(klass);
+    if (rb_shape_complex_p(shape_id)) return false;
+
+    attr_index_t index;
+    return !rb_shape_get_iv_index(shape_id, id, &index);
+}
+
 static int
 cvar_lookup_at(VALUE klass, ID id, st_data_t *v)
 {
@@ -4311,10 +4645,16 @@ cvar_lookup_at(VALUE klass, ID id, st_data_t *v)
         }
     }
 
+    // most ancestors do not hold the variable: do not ask each one's owner
+    if (UNLIKELY(class_foreign_p(klass) && class_foreign_field_absent_p(klass, id))) return 0;
+
+    // without v only whether it is there: another Ractor reading an unshareable value raises
+    if (!v) return RTEST(rb_ivar_defined(klass, id));
+
     VALUE n = rb_ivar_lookup(klass, id, Qundef);
     if (UNDEF_P(n)) return 0;
 
-    if (v) *v = n;
+    *v = n;
     return 1;
 }
 
@@ -4524,7 +4864,7 @@ mod_cvar_at(VALUE mod, void *data)
     }
     mod = original_module(mod);
 
-    rb_ivar_foreach(mod, cv_i, (st_data_t)tbl);
+    rb_field_foreach(mod, cv_i, (st_data_t)tbl, true); // names only
     return tbl;
 }
 
@@ -4671,7 +5011,7 @@ static attr_index_t
 class_fields_ivar_set(VALUE klass, VALUE fields_obj, ID id, VALUE val, bool concurrent, VALUE *new_fields_obj, bool *new_ivar_out)
 {
     const VALUE original_fields_obj = fields_obj;
-    fields_obj = original_fields_obj ? original_fields_obj : rb_imemo_fields_new(klass, ROOT_SHAPE_ID, true);
+    fields_obj = original_fields_obj ? original_fields_obj : rb_imemo_fields_new(klass, ROOT_SHAPE_ID, false);
 
     shape_id_t current_shape_id = RBASIC_SHAPE_ID(fields_obj);
     shape_id_t next_shape_id = current_shape_id; // for complex
@@ -4750,10 +5090,16 @@ class_ivar_set(VALUE obj, ID id, VALUE val, bool *new_ivar)
     const VALUE original_fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(obj);
     VALUE new_fields_obj = 0;
 
-    attr_index_t index = class_fields_ivar_set(obj, original_fields_obj, id, val, rb_multi_ractor_p(), &new_fields_obj, new_ivar);
+    // no other Ractor reads fields_obj, so it is written in place
+    attr_index_t index = class_fields_ivar_set(obj, original_fields_obj, id, val, false, &new_fields_obj, new_ivar);
 
     if (new_fields_obj != original_fields_obj) {
-        RCLASS_WRITABLE_SET_FIELDS_OBJ(obj, new_fields_obj);
+        RCLASS_WRITABLE_SET_FIELDS_OBJ(obj, new_fields_obj); // drops pub_fields_obj
+    }
+    else {
+        rb_classext_t *ext = RCLASS_EXT_WRITABLE(obj);
+        class_pub_field_written(obj, ext, id, index, val, *new_ivar);
+        if (!rb_is_instance_id(id) && !rb_is_class_id(id)) rb_class_pub_fields_keep(obj, ext);
     }
 
     // TODO: What should we set as the T_CLASS shape_id?
@@ -4774,12 +5120,63 @@ rb_class_ivar_set(VALUE obj, ID id, VALUE val)
     return new_ivar;
 }
 
+// Without asking the owner: klass's shape word says it has no fields. False when that
+// cannot be told.
+static bool
+class_foreign_fields_empty_p(VALUE klass)
+{
+    if (rb_box_available() && !RCLASS_PRIME_CLASSEXT_READABLE_P(klass)) return false;
+
+    shape_id_t shape_id = RBASIC_SHAPE_ID(klass);
+    return !rb_shape_complex_p(shape_id) && RSHAPE_LEN(shape_id) == 0;
+}
+
+struct class_foreign_fields_copy {
+    VALUE dst;
+    VALUE src;
+};
+
+static int
+class_foreign_fields_copy_i(ID id, VALUE val, st_data_t arg)
+{
+    struct class_foreign_fields_copy *c = (struct class_foreign_fields_copy *)arg;
+    if (val == Qshref) {
+        val = class_foreign_shref_resolve(c->src, id, Qundef);
+        if (UNDEF_P(val)) return ST_CONTINUE;
+    }
+    else if (!RB_SPECIAL_CONST_P(val) && !RB_FL_TEST_RAW(val, RUBY_FL_SHAREABLE)) {
+        // an internal field's raw value is the owner's, like any other unshareable one
+        class_field_unshareable_error(c->src, id, Qnil);
+    }
+    rb_class_ivar_set(c->dst, id, val);
+    return ST_CONTINUE;
+}
+
+// src belongs to another Ractor: dst gets the shareable values of its public copy
+static void
+class_foreign_fields_copy(VALUE dst, VALUE src)
+{
+    VALUE pub = RCLASSEXT_PUB_FIELDS_OBJ(RCLASS_EXT_READABLE(src));
+    if (!pub) {
+        if (class_foreign_fields_empty_p(src)) return;
+        pub = class_pub_fields(src);
+    }
+    struct class_foreign_fields_copy c = { dst, src };
+    rb_field_foreach(pub, class_foreign_fields_copy_i, (st_data_t)&c, false);
+    RB_GC_GUARD(pub);
+}
+
 void
 rb_fields_tbl_copy(VALUE dst, VALUE src)
 {
     RUBY_ASSERT(rb_type(dst) == rb_type(src));
     RUBY_ASSERT(RB_TYPE_P(dst, T_CLASS) || RB_TYPE_P(dst, T_MODULE));
     RUBY_ASSERT(RSHAPE_TYPE_P(RBASIC_SHAPE_ID(dst), SHAPE_ROOT));
+
+    if (UNLIKELY(!rb_class_owned_p(src))) {
+        class_foreign_fields_copy(dst, src);
+        return;
+    }
 
     VALUE fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(src);
     if (fields_obj) {

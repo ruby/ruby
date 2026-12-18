@@ -1588,6 +1588,11 @@ rb_gc_impl_obj_became_shareable(void *objspace_ptr, VALUE obj)
 {
 }
 
+void
+rb_gc_impl_shref_forget(void *objspace_ptr, VALUE obj)
+{
+}
+
 int32_t
 rb_gc_impl_zjit_writebarrier_required_offset(void)
 {
