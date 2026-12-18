@@ -4700,6 +4700,12 @@ match_equal(VALUE match1, VALUE match2)
  *  ```
  *
  *  Returns `nil` if there were no captures.
+ *  Like String#to_i, returns `0` if the capture has no leading digits:
+ *
+ *  ```ruby
+ *  /(\w+)/.match('foo').integer_at(1) # => 0
+ *  /(\d*)/.match('foo').integer_at(1) # => 0
+ *  ```
  *
  *  For both forms above, the string is converted in the given `radix`:
  *
@@ -4747,8 +4753,11 @@ match_integer_at(int argc, VALUE *argv, VALUE match)
     RUBY_ASSERT(end <= RSTRING_LEN(str), "%"PRIdLEN" > %"PRIdLEN, end, RSTRING_LEN(str));
 
     char *endp;
-    return rb_int_parse_cstr(RSTRING_PTR(str) + start, end - start, &endp, NULL,
-                             base, RB_INT_PARSE_DEFAULT);
+    VALUE num = rb_int_parse_cstr(RSTRING_PTR(str) + start, end - start, &endp, NULL,
+                                  base, RB_INT_PARSE_DEFAULT);
+    /* A matched capture without digits is 0, as with String#to_i. */
+    if (NIL_P(num)) num = INT2FIX(0);
+    return num;
 }
 
 static VALUE

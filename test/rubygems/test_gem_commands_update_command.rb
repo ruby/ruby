@@ -253,7 +253,7 @@ class TestGemCommandsUpdateCommand < Gem::TestCase
     assert_equal 1, @ui.error.scan("publish times").size
   end
 
-  def test_execute_system_cooldown
+  def util_setup_system_cooldown_repo
     spec_fetcher
 
     ru8, ru8_gem = util_gem "rubygems-update", 8 do |s|
@@ -271,6 +271,10 @@ class TestGemCommandsUpdateCommand < Gem::TestCase
     add_to_fetcher ru9, ru9_gem
 
     Gem::SpecFetcher.fetcher = nil
+  end
+
+  def test_execute_system_cooldown
+    util_setup_system_cooldown_repo
 
     @cmd.options[:args]     = []
     @cmd.options[:system]   = true
@@ -330,6 +334,63 @@ class TestGemCommandsUpdateCommand < Gem::TestCase
     assert_equal "RubyGems system software updated", out.shift
 
     assert_empty out
+  end
+
+  def explain_system_update(*arguments)
+    @cmd.handle_options ["--system", *arguments, "--explain"]
+    @cmd.stub(:install_rubygems, ->(*) { flunk "preview ran the installer" }) do
+      use_ui(@ui) { @cmd.execute }
+    end
+  end
+
+  def test_explain_system_with_cooldown
+    util_setup_system_cooldown_repo
+    explain_system_update("--cooldown", "7")
+
+    assert_equal "Gems to update:\n  rubygems-update-8\n", @ui.output
+    assert_empty Gem::Specification.find_all_by_name("rubygems-update")
+  end
+
+  def test_explain_system_with_installed_updater
+    spec_fetcher do |fetcher|
+      fetcher.spec "rubygems-update", 8
+    end
+
+    explain_system_update("8", "--local")
+
+    assert_equal "Gems to update:\n  rubygems-update-8\n", @ui.output
+    assert_empty @ui.error
+  end
+
+  def test_explain_system_with_compatible_older_updater
+    spec_fetcher do |fetcher|
+      fetcher.download "rubygems-update", 9 do |s|
+        s.required_ruby_version = "> 9"
+      end
+      fetcher.download "rubygems-update", 8
+    end
+
+    explain_system_update
+
+    assert_equal "Gems to update:\n  rubygems-update-8\n", @ui.output
+    assert_empty @ui.error
+    assert_empty Gem::Specification.find_all_by_name("rubygems-update")
+  end
+
+  def test_explain_system_with_unavailable_version
+    explain_system_update("9")
+
+    assert_empty @ui.output
+    assert_match(/Unable to resolve dependency:.*rubygems-update/, @ui.error)
+  end
+
+  def test_explain_system_at_latest
+    assert_raise Gem::MockGemUi::SystemExitException do
+      explain_system_update(Gem::VERSION)
+    end
+
+    assert_equal "Latest version already installed. Done.\n", @ui.output
+    assert_empty @ui.error
   end
 
   def test_execute_system_at_latest

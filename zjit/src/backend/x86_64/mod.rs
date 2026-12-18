@@ -229,15 +229,6 @@ impl Assembler {
                     }
                     asm.push_insn(insn);
                 },
-                // These instructions modify their input operand in-place, so we
-                // need to load the input value to preserve it
-                Insn::LShift { opnd, .. } |
-                Insn::RShift { opnd, .. } |
-                Insn::URShift { opnd, .. } |
-                Insn::ByteSwap { opnd, .. } => {
-                    *opnd = asm.load(*opnd);
-                    asm.push_insn(insn);
-                },
                 Insn::CSelZ { truthy, falsy, .. } |
                 Insn::CSelNZ { truthy, falsy, .. } |
                 Insn::CSelE { truthy, falsy, .. } |
@@ -279,25 +270,6 @@ impl Assembler {
                     } else {
                         asm.mov(*dest, *src);
                     }
-                },
-                Insn::Not { opnd, .. } => {
-                    match *opnd {
-                        // If we have an instruction output whose live range
-                        // spans beyond this instruction, we have to load it.
-                        Opnd::VReg { idx: _, .. } => {
-                            if true /* conservatively assume vreg outlives insn */ {
-                                *opnd = asm.load(*opnd);
-                            }
-                        },
-                        // We have to load memory and register operands to avoid
-                        // corrupting them.
-                        Opnd::Mem(_) | Opnd::Reg(_) => {
-                            *opnd = asm.load(*opnd);
-                        },
-                        // Otherwise we can just reuse the existing operand.
-                        _ => {},
-                    };
-                    asm.push_insn(insn);
                 },
                 Insn::CCall { .. } => {
                     // CCall argument setup is handled by handle_caller_saved_regs.
@@ -567,14 +539,17 @@ impl Assembler {
                     Insn::LShift { opnd, out, .. } |
                     Insn::RShift { opnd, out, .. } |
                     Insn::URShift { opnd, out, .. } => {
-                        if let Opnd::Mem(_) = opnd {
-                            let scratch = SCRATCH0_OPND.with_num_bits(opnd.rm_num_bits());
-                            asm.mov(scratch, lower_stack_membase(asm, *opnd));
-                            *opnd = scratch;
-                        }
-                        let (opnd, out) = (*opnd, lower_stack_membase(asm, *out));
+                        // These instructions modify their operand in place, so move opnd into out and modify out.
+                        // Modify SCRATCH0 for a memory out instead, since bswap can't modify memory.
+                        *out = lower_stack_membase(asm, *out);
+                        let mem_out = split_memory_write(out, SCRATCH0_OPND);
+                        let src = split_stack_membase(asm, *opnd, SCRATCH0_OPND);
+                        asm_mov(asm, *out, src, SCRATCH0_OPND);
+                        *opnd = *out;
                         asm.push_insn(insn);
-                        asm_mov(asm, out, opnd, SCRATCH0_OPND);
+                        if let Some(mem_out) = mem_out {
+                            asm.store(mem_out, SCRATCH0_OPND.with_num_bits(mem_out.rm_num_bits()));
+                        }
                     }
                     Insn::Test { left, right } |
                     Insn::Cmp { left, right } => {
@@ -744,38 +719,17 @@ impl Assembler {
                 }
             }
 
-            // If the truthy value is a memory operand
-            if let Opnd::Mem(_) = truthy {
-                // If out aliases truthy, we must load truthy into the scratch
-                // register first to avoid clobbering it with the falsy mov.
-                if aliases_reg(&truthy, out_reg) {
-                    mov(cb, SCRATCH0_OPND.into(), truthy.into());
-                    if out != falsy {
-                        mov(cb, out.into(), falsy.into());
-                    }
-                    cmov_fn(cb, out.into(), SCRATCH0_OPND.into());
-                } else {
-                    if out != falsy {
-                        mov(cb, out.into(), falsy.into());
-                    }
-                    cmov_fn(cb, out.into(), truthy.into());
-                }
+            // Moving truthy into out would clobber falsy if falsy aliases out. Moving falsy
+            // first is safe then, since x86_scratch_split never leaves both operands in memory.
+            let (first, second, cmov) = if out != truthy && aliases_reg(&falsy, out_reg) {
+                (falsy, truthy, cmov_fn)
             } else {
-                // If out aliases falsy, we must load falsy into the scratch
-                // register first to avoid clobbering it with the truthy mov.
-                if aliases_reg(&falsy, out_reg) {
-                    mov(cb, SCRATCH0_OPND.into(), falsy.into());
-                    if out != truthy {
-                        mov(cb, out.into(), truthy.into());
-                    }
-                    cmov_neg(cb, out.into(), SCRATCH0_OPND.into());
-                } else {
-                    if out != truthy {
-                        mov(cb, out.into(), truthy.into());
-                    }
-                    cmov_neg(cb, out.into(), falsy.into());
-                }
+                (truthy, falsy, cmov_neg)
+            };
+            if out != first {
+                mov(cb, out.into(), first.into());
             }
+            cmov(cb, out.into(), second.into());
         }
 
         fn emit_load_gc_value(cb: &mut CodeBlock, gc_offsets: &mut Vec<CodePtr>, dest_reg: X86Opnd, value: VALUE) {
@@ -1707,10 +1661,9 @@ mod tests {
 
         assert_disasm_snapshot!(cb.disasm(), @"
         0x0: mov di, word ptr [rbx]
-        0x3: mov di, di
-        0x6: rol di, 8
+        0x3: rol di, 8
         ");
-        assert_snapshot!(cb.hexdump(), @"668b3b6689ff66c1c708");
+        assert_snapshot!(cb.hexdump(), @"668b3b66c1c708");
     }
 
     #[test]
@@ -1723,10 +1676,9 @@ mod tests {
 
         assert_disasm_snapshot!(cb.disasm(), @"
         0x0: mov edi, dword ptr [rbx]
-        0x2: mov edi, edi
-        0x4: bswap edi
+        0x2: bswap edi
         ");
-        assert_snapshot!(cb.hexdump(), @"8b3b89ff0fcf");
+        assert_snapshot!(cb.hexdump(), @"8b3b0fcf");
     }
 
     #[test]
@@ -1739,10 +1691,9 @@ mod tests {
 
         assert_disasm_snapshot!(cb.disasm(), @"
         0x0: mov rdi, qword ptr [rbx]
-        0x3: mov rdi, rdi
-        0x6: bswap rdi
+        0x3: bswap rdi
         ");
-        assert_snapshot!(cb.hexdump(), @"488b3b4889ff480fcf");
+        assert_snapshot!(cb.hexdump(), @"488b3b480fcf");
     }
 
     #[test]
@@ -1758,14 +1709,12 @@ mod tests {
         0x0: mov r11d, 1
         0x6: mov qword ptr [rbp - 8], r11
         0xa: mov r11, qword ptr [rbp - 8]
-        0xe: mov qword ptr [rbp - 0x10], r11
-        0x12: mov r11, qword ptr [rbp - 0x10]
-        0x16: bswap r11
-        0x19: mov qword ptr [rbp - 0x18], r11
-        0x1d: mov r11, qword ptr [rbp - 0x18]
-        0x21: mov qword ptr [rbx], r11
+        0xe: bswap r11
+        0x11: mov qword ptr [rbp - 0x10], r11
+        0x15: mov r11, qword ptr [rbp - 0x10]
+        0x19: mov qword ptr [rbx], r11
         ");
-        assert_snapshot!(cb.hexdump(), @"41bb010000004c895df84c8b5df84c895df04c8b5df0490fcb4c895de84c8b5de84c891b");
+        assert_snapshot!(cb.hexdump(), @"41bb010000004c895df84c8b5df8490fcb4c895df04c8b5df04c891b");
     }
 
     #[test]
@@ -2866,6 +2815,42 @@ mod tests {
         0x9: mov qword ptr [rbp - 8], r11
         ");
         assert_snapshot!(cb.hexdump(), @"4c8b5df24c0f445df84c895df8");
+    }
+
+    #[test]
+    fn test_csel_split_stack_indirect_falsy_with_memory_out() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let _ = asm.csel_e(CFP, stack_indirect_mem(1));
+        asm.compile_with_num_regs(&mut cb, 0);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov r11, qword ptr [rbp - 0x10]
+        0x4: mov r11, qword ptr [r11]
+        0x7: cmove r11, r13
+        0xb: mov qword ptr [rbp - 8], r11
+        ");
+        assert_snapshot!(cb.hexdump(), @"4c8b5df04d8b1b4d0f44dd4c895df8");
+    }
+
+    #[test]
+    fn test_csel_out_reg_used_as_memory_base() {
+        let (mut asm, _) = setup_asm();
+        asm.push_insn(Insn::CSelE { truthy: Opnd::mem(64, CFP, 8), falsy: SP, out: CFP });
+        let block_order = asm.block_order();
+        asm.x86_scratch_split(&block_order);
+        let mut asm = asm.linearize();
+        let mut cb = CodeBlock::new_dummy();
+        for name in &asm.label_names {
+            cb.new_label(*name);
+        }
+        assert!(asm.x86_emit(&mut cb).is_ok());
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov r13, qword ptr [r13 + 8]
+        0x4: cmovne r13, rbx
+        ");
+        assert_snapshot!(cb.hexdump(), @"4d8b6d084c0f45eb");
     }
 
     #[test]

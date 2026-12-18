@@ -90,6 +90,14 @@ class URI::TestParser < Test::Unit::TestCase
     assert_raise(URI::InvalidURIError) do
       URI.parse("foo@example:foo")
     end
+
+    assert_equal([nil, nil, nil, nil, nil, "/foo//bar", nil, nil, nil], URI.split("/foo//bar"))
+    assert_raise(URI::InvalidURIError) do
+      URI.parse("//foo@bar@example.net/baz")
+    end
+    assert_raise(URI::InvalidURIError) do
+      URI.parse("//example.net:foo/bar")
+    end
   end
 
   def test_rfc2822_parse_relative_uri
@@ -129,5 +137,23 @@ class URI::TestParser < Test::Unit::TestCase
     end
     assert Regexp.linear_time?(URI::RFC2396_PARSER.make_regexp)
     assert Regexp.linear_time?(URI::RFC2396_PARSER.make_regexp(%w[http https]))
+  end
+
+  def test_rfc2396_split_unterminated_ipv6_reference
+    # Regression guard for the engines where
+    # test_rfc2396_regexp_linear_time is omitted: hex4 has to match "12"
+    # or "123" in only one way, or "(?:hex4:)*" backtracks exponentially
+    # without the match cache.  The sizes stop at 10**4 because
+    # TruffleRuby 40.1.1 raises "backtracking stack limit exceeded" for
+    # this input from about 77,000 groups, with or without the nesting.
+    parser = URI::RFC2396_Parser.new
+    %w[12: 123:].each do |group|
+      pre = ->(n) {"http://[" + group * n + "x"}
+      assert_linear_performance((1..4).map {|i| 10**i}, pre: pre) do |uri|
+        assert_raise(URI::InvalidURIError) do
+          parser.split(uri)
+        end
+      end
+    end
   end
 end

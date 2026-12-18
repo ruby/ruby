@@ -32,6 +32,8 @@
 class Gem::Ext::CmakeBuilder < Gem::Ext::Builder
   attr_accessor :runner, :profile
   def initialize
+    require_relative "../command"
+
     @runner = self.class.method(:run)
     @profile = :release
   end

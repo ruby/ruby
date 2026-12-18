@@ -1,6 +1,7 @@
 #include "ruby/ruby.h"
 #include "ruby/debug.h"
 #include "ruby/atomic.h"
+#include "ruby/ractor.h"
 
 VALUE tp_mBug;
 
@@ -109,21 +110,26 @@ tracepoint_count_gc_enter_exit(VALUE self)
 }
 
 static rb_atomic_t self_disabled_count;
+static rb_ractor_local_key_t enabling_ractor_key;
 
 static void
 tracepoint_disable_self_i(VALUE tpval, void *data)
 {
     /* Runs inside the GC, possibly of another Ractor */
     rb_tracepoint_disable(tpval);
-    RUBY_ATOMIC_INC(self_disabled_count);
+    if (!rb_ractor_local_storage_ptr(enabling_ractor_key)) {
+        RUBY_ATOMIC_INC(self_disabled_count);
+    }
 }
 
-/* Enable a GC_ENTER/GC_EXIT TracePoint which disables itself from its callback */
+/* Enable a GC_ENTER/GC_EXIT TracePoint which disables itself from its callback,
+ * counted only when that happens in another Ractor than the enabling one */
 static VALUE
 tracepoint_enable_self_disabling_gc_hook(VALUE self)
 {
     VALUE tpval = rb_tracepoint_new(0, RUBY_INTERNAL_EVENT_GC_ENTER | RUBY_INTERNAL_EVENT_GC_EXIT,
                                     tracepoint_disable_self_i, NULL);
+    rb_ractor_local_storage_ptr_set(enabling_ractor_key, (void *)1);
     rb_tracepoint_enable(tpval);
     return tpval;
 }
@@ -148,6 +154,7 @@ void
 Init_tracepoint(void)
 {
     tp_mBug = rb_define_module("Bug"); // GC root
+    enabling_ractor_key = rb_ractor_local_storage_ptr_newkey(NULL);
     Init_gc_hook(tp_mBug);
     rb_define_module_function(tp_mBug, "tracepoint_track_objspace_events", tracepoint_track_objspace_events, 0);
     rb_define_module_function(tp_mBug, "tracepoint_count_gc_enter_exit", tracepoint_count_gc_enter_exit, 0);
