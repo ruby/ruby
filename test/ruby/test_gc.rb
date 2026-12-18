@@ -1929,6 +1929,29 @@ class TestGc < Test::Unit::TestCase
     RUBY
   end
 
+  def test_global_gc_settling_lazy_sweep_frees_generic_ivars
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~'RUBY', timeout: 120)
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |port|
+        loop do
+          Array.new(200_000) { |i| s = "str#{i}"; s.instance_variable_set(:@a, i); s }.clear
+          GC.start(immediate_sweep: false, global: false)
+          port << :swept_lazily
+          break if Ractor.receive == :stop
+        end
+      end
+      20.times do |i|
+        port.receive
+        # Settles r's lazy sweep, which frees the strings and empties their pages
+        GC.start
+        GC.start
+        r << (i == 19 ? :stop : :go)
+      end
+      r.join
+    RUBY
+  end
+
   def test_stat_global_gc_counts_in_driver
     omit 'default GC only' unless GC.config[:implementation] == 'default'
     assert_ractor(<<~'RUBY')

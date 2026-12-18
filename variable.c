@@ -67,8 +67,7 @@ static st_table *generic_fields_tbl_;
 /* Mutex guarding the single global generic_fields table (all hosts, every Ractor).  A
  * dedicated mutex (vm->ractor.generic_fields_lock) because a local GC's marking reads
  * the table and must not wait for the VM lock: joining a barrier mid-mark would expose
- * a half-collected heap.  The global GC's weak pass cleans the table under the barrier,
- * lock-free.  Sections that may allocate disable GC first: no self-re-entry. */
+ * a half-collected heap.  Sections that may allocate disable GC first: no self-re-entry. */
 
 typedef int rb_ivar_foreach_callback_func(ID key, VALUE val, st_data_t arg);
 static void rb_field_foreach(VALUE obj, rb_ivar_foreach_callback_func *func, st_data_t arg, bool ivar_only);
@@ -1337,13 +1336,6 @@ gf_unlock(void)
 void
 rb_mark_generic_ivar(VALUE obj)
 {
-    /* Under a multi-objspace global GC (stop-the-world) there is no per-object
-     * lookup: after marking, rb_gc_vm_generic_fields_mark_foreach marks the values of
-     * the live keys.  A single-objspace impl (mmtk) has no such pass, so mark here. */
-    if (rb_gc_during_global_gc_p() && rb_gc_multi_objspace_p()) {
-        return;
-    }
-
     /* Per-object marking for a local GC or for compaction (single objspace).  gf_lock
      * excludes writers in other Ractors. */
     VALUE data = 0;
@@ -1470,13 +1462,8 @@ rb_free_generic_ivar(VALUE obj)
                     ec->gen_fields_cache.obj = Qundef;
                     ec->gen_fields_cache.fields_obj = Qundef;
                 }
-                /* A write from the mutator or from a local GC sweep (the host's
-                 * obj_free), taking the table's mutex; never from a global GC sweep
-                 * (the during_global_gc guard below). */
-                if (rb_gc_during_global_gc_p() || ruby_vm_during_cleanup) {
-                    /* Leave dead keys to the weak pass's drain (same reasoning as the
-                     * skip in rb_mark_generic_ivar); VM destruct's free-at-exit walk
-                     * discards the whole table, needing no per-entry removal either. */
+                if (ruby_vm_during_cleanup) {
+                    /* VM destruct's free-at-exit walk discards the whole table. */
                     break;
                 }
                 int deleted = 0;
@@ -2436,8 +2423,8 @@ rb_generic_fields_shared_table_foreach(void (*cb)(struct st_table *tbl, void *ar
 }
 
 /* Call cb(tbl, arg) for the single global generic_fields table.  Used by the global
- * GC's weak pass and by compaction's reference update; both run under the barrier, so
- * the walk needs no lock. */
+ * GC's compaction reference update, which runs under the barrier, so the walk needs
+ * no lock. */
 void
 rb_generic_fields_tables_foreach(void (*cb)(struct st_table *tbl, void *arg), void *arg)
 {
