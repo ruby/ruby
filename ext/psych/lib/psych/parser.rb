@@ -103,6 +103,9 @@ module Psych
       # The extension is a cursor over the events.  This loop moves it along,
       # reads what each event carries, and hands that to the handler.
       def parse_events handler, yaml, path
+        internal = Encoding.default_internal
+        handler = Transcoder.new(handler, internal) if internal && internal != Encoding::UTF_8
+
         set_input yaml
 
         while true
@@ -145,6 +148,76 @@ module Psych
         end
       end
 
+      # The extension hands out UTF-8.  When there is an
+      # Encoding.default_internal the handler gets its strings in that.
+      class Transcoder
+        def initialize handler, encoding
+          @handler = handler
+          @encoding = encoding
+        end
+
+        def event_location start_line, start_column, end_line, end_column
+          @handler.event_location start_line, start_column, end_line, end_column
+        end
+
+        def start_stream encoding
+          @handler.start_stream encoding
+        end
+
+        def start_document version, tag_directives, implicit
+          tag_directives = tag_directives.map do |handle, prefix|
+            [transcode(handle), transcode(prefix)]
+          end
+          @handler.start_document version, tag_directives, implicit
+        end
+
+        def end_document implicit
+          @handler.end_document implicit
+        end
+
+        def alias anchor
+          @handler.alias transcode(anchor)
+        end
+
+        def scalar value, anchor, tag, plain, quoted, style
+          @handler.scalar transcode(value), transcode(anchor), transcode(tag), plain, quoted, style
+        end
+
+        def start_sequence anchor, tag, implicit, style
+          @handler.start_sequence transcode(anchor), transcode(tag), implicit, style
+        end
+
+        def end_sequence
+          @handler.end_sequence
+        end
+
+        def start_mapping anchor, tag, implicit, style
+          @handler.start_mapping transcode(anchor), transcode(tag), implicit, style
+        end
+
+        def end_mapping
+          @handler.end_mapping
+        end
+
+        def empty
+          @handler.empty
+        end
+
+        def end_stream
+          @handler.end_stream
+        end
+
+        private
+
+        def transcode string
+          return unless string
+          return string.force_encoding(@encoding) if @encoding == Encoding::BINARY
+
+          string.encode @encoding
+        end
+      end
+      private_constant :Transcoder
+
       def document_version
         _document_has_version ? [_document_version_major, _document_version_minor] : []
       end
@@ -170,9 +243,11 @@ module Psych
         end
       end
 
+      # The bytes of a binary String are read as UTF-8.
       STRING_ENCODINGS = {
         Encoding::UTF_8 => UTF8,
         Encoding::US_ASCII => UTF8,
+        Encoding::BINARY => UTF8,
         Encoding::UTF_16LE => UTF16LE,
         Encoding::UTF_16BE => UTF16BE,
       }.freeze
@@ -184,7 +259,7 @@ module Psych
         encoding = STRING_ENCODINGS[string.encoding]
         return if encoding && accepted?(_set_string(frozen(string), encoding))
 
-        accepted?(_set_string(frozen(to_utf8(string)), UTF8)) or
+        accepted?(_set_string(frozen(string.encode(Encoding::UTF_8)), UTF8)) or
           raise Psych::Exception, "the parser cannot read UTF-8"
       end
 
@@ -199,13 +274,6 @@ module Psych
       # only takes one that cannot change underneath it.
       def frozen string
         string.frozen? ? string : string.dup.freeze
-      end
-
-      # A String that cannot be transcoded is parsed as it is.
-      def to_utf8 string
-        string.encode Encoding::UTF_8
-      rescue EncodingError
-        string
       end
 
       def io_encoding io

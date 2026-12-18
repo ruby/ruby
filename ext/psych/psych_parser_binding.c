@@ -66,19 +66,8 @@ static psych_parser_t *unbox_parser(VALUE self)
     return unbox(self)->parser;
 }
 
-/* The libraries hand out UTF-8.  This transcodes to Encoding.default_internal
- * when there is one. */
-static VALUE box_string(const char *ptr, size_t length)
-{
-    return rb_external_str_new_with_enc(ptr, (rb_len_t)length, rb_utf8_encoding());
-}
-
+/* The libraries hand out UTF-8. */
 static VALUE box_cstring(const char *ptr)
-{
-    return ptr ? box_string(ptr, strlen(ptr)) : Qnil;
-}
-
-static VALUE box_message(const char *ptr)
 {
     return ptr ? rb_utf8_str_new_cstr(ptr) : Qnil;
 }
@@ -160,8 +149,8 @@ READER(mark_column, SIZET2NUM)
 READER(error_line, SIZET2NUM)
 READER(error_column, SIZET2NUM)
 READER(error_offset, SIZET2NUM)
-READER(error_problem, box_message)
-READER(error_context, box_message)
+READER(error_problem, box_cstring)
+READER(error_context, box_cstring)
 
 READER(stream_encoding, INT2NUM)
 
@@ -180,7 +169,7 @@ static VALUE scalar_value(VALUE self)
 {
     psych_parser_t *parser = unbox_parser(self);
 
-    return box_string(psych_parser_scalar_value(parser), psych_parser_scalar_length(parser));
+    return rb_utf8_str_new(psych_parser_scalar_value(parser), (rb_len_t)psych_parser_scalar_length(parser));
 }
 
 READER(scalar_anchor, box_cstring)
