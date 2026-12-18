@@ -8311,11 +8311,85 @@ impl Function {
         }
     }
 
+    /// Return `(stack_growth_slots, state)` if `insn` pushes a VM control frame.
+    fn frame_push_stack_growth(&self, insn: &Insn) -> Option<(usize, InsnId)> {
+        match insn {
+            &Insn::PushInlineFrame { iseq, state, .. } => {
+                let local_size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
+                let slots = self.frame_state_ref(state).stack_size()
+                    + local_size
+                    + unsafe { get_iseq_body_stack_max(iseq) }.to_usize();
+                Some((slots, state))
+            }
+            Insn::CCallWithFrame(data) => {
+                Some((self.frame_state_ref(data.state).stack_size(), data.state))
+            }
+            Insn::CCallVariadic(data) => {
+                Some((self.frame_state_ref(data.state).stack_size(), data.state))
+            }
+            Insn::SendDirect(data) => {
+                let forwarded_argc = if unsafe { data.iseq.params().flags.forwardable() } { data.args.len() } else { 0 };
+                let local_size = unsafe { get_iseq_body_local_table_size(data.iseq) }.to_usize() + forwarded_argc;
+                let slots = self.frame_state_ref(data.state).stack_size()
+                    + local_size
+                    + unsafe { get_iseq_body_stack_max(data.iseq) }.to_usize();
+                Some((slots, data.state))
+            }
+            &Insn::InvokeBlockIseqDirect { iseq, state, .. } => {
+                let local_size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
+                let slots = self.frame_state_ref(state).stack_size()
+                    + local_size
+                    + unsafe { get_iseq_body_stack_max(iseq) }.to_usize();
+                Some((slots, state))
+            }
+            _ => None,
+        }
+    }
+
+    /// Return total `(frames, slots)` required from the top-level frame, including inlined frames.
+    fn total_stack_growth(&self, slots: usize, state: InsnId) -> (usize, usize) {
+        let mut current = self.frame_state_ref(state);
+        let total_frames = 1 + current.depth;
+        let mut total_slots = slots;
+        while let Some(caller) = current.caller() {
+            let caller_state = self.frame_state_ref(caller);
+            let local_size = unsafe { get_iseq_body_local_table_size(current.iseq) }.to_usize();
+            total_slots += caller_state.stack_size()
+                + usize::from(caller_state.inlined_frame_has_receiver())
+                + local_size
+                + VM_ENV_DATA_SIZE.to_usize();
+            current = caller_state;
+        }
+        debug_assert_eq!(current.depth, 0);
+        (total_frames, total_slots)
+    }
+
+    /// Return the peak VM stack overflow margin in bytes across all reachable frame pushes,
+    /// or 0 for leaf functions that push no VM control frames.
+    pub fn max_stack_overflow_bytes(&self) -> usize {
+        let mut max_bytes = 0;
+        for block_id in self.reverse_post_order() {
+            for &insn_id in &self.blocks[block_id].insns {
+                if let Some((slots, state)) = self.frame_push_stack_growth(self.find_ref(insn_id)) {
+                    let (frames, total_slots) = self.total_stack_growth(slots, state);
+                    // CHECK_VM_STACK_OVERFLOW0 adds one extra control frame margin with `&bounds[1]`.
+                    let bytes = (frames + 1) * RUBY_SIZEOF_CONTROL_FRAME + total_slots * SIZEOF_VALUE;
+                    max_bytes = max_bytes.max(bytes);
+                }
+            }
+        }
+        max_bytes
+    }
+
     /// Return a list that has entry_block and then jit_entry_blocks
     fn entry_blocks(&self) -> Vec<BlockId> {
         let mut entry_blocks = self.jit_entry_blocks.clone();
         entry_blocks.insert(0, self.entry_block);
         entry_blocks
+    }
+
+    pub fn jit_entry_block(&self, jit_entry_idx: usize) -> BlockId {
+        self.jit_entry_blocks[jit_entry_idx]
     }
 
     pub fn is_entry_block(&self, block_id: BlockId) -> bool {
@@ -9524,6 +9598,13 @@ impl FrameState {
     /// Get the YARV instruction index for the current instruction
     pub fn insn_idx(&self) -> YarvInsnIdx {
         self.insn_idx
+    }
+
+    /// Whether an inlined frame called from this state has its receiver below its local table.
+    /// A method call does, while an inlined block called by `invokeblock` doesn't.
+    pub fn inlined_frame_has_receiver(&self) -> bool {
+        let caller_opcode = unsafe { rb_iseq_bare_opcode_at_pc(self.iseq, self.pc) } as u32;
+        caller_opcode != YARVINSN_invokeblock
     }
 
     /// Return itself without stack. Used by leaf calls with GC to reset SP to the base pointer.
