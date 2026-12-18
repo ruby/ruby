@@ -7,6 +7,7 @@ use crate::stats::{CompileError, trace_compile_phase};
 use crate::virtualmem::CodePtr;
 use crate::cruby::*;
 use crate::backend::lir::*;
+use crate::backend::parcopy;
 use crate::cast::*;
 use crate::options::asm_dump;
 
@@ -91,7 +92,7 @@ impl From<&Opnd> for X86Opnd {
 
 /// List of registers that can be used for register allocation.
 /// This has the same number of registers for x86_64 and arm64.
-/// SCRATCH0_OPND is excluded.
+/// SCRATCH0_OPND and SCRATCH1_OPND are excluded.
 pub const ALLOC_REGS: &[Reg] = &[
     RDI_REG,
     RSI_REG,
@@ -102,13 +103,13 @@ pub const ALLOC_REGS: &[Reg] = &[
     RAX_REG,
 ];
 
-/// Special scratch register for intermediate processing. It should be used only by
+/// Special scratch registers for intermediate processing. They should be used only by
 /// [`Assembler::x86_scratch_split`] or [`Assembler::new_with_scratch_reg`].
 const SCRATCH0_OPND: Opnd = Opnd::Reg(R11_REG);
 const SCRATCH1_OPND: Opnd = Opnd::Reg(R10_REG);
 
-/// A scratch register available for use by resolve_ssa to break register copy cycles.
-/// Must not overlap with ALLOC_REGS or other preserved registers.
+/// A scratch register for `handle_caller_saved_regs` to save a CCall return value
+/// across survivor pops. Must not overlap with ALLOC_REGS or other preserved registers.
 pub const SCRATCH_REG: Reg = R11_REG;
 
 impl Assembler {
@@ -124,6 +125,7 @@ impl Assembler {
     /// Return true if opnd contains a scratch reg
     pub fn has_scratch_reg(opnd: Opnd) -> bool {
         Self::has_reg(opnd, SCRATCH0_OPND.unwrap_reg())
+            || Self::has_reg(opnd, SCRATCH1_OPND.unwrap_reg())
     }
 
     /// Get the list of registers from which we can allocate on this platform
@@ -421,8 +423,9 @@ impl Assembler {
         fn asm_mov(asm: &mut Assembler, dst: Opnd, src: Opnd, scratch_opnd: Opnd) {
             if dst != src {
                 if let (Opnd::Mem(_), Opnd::Mem(_)) = (dst, src) {
-                    asm.mov(scratch_opnd, src);
-                    asm.mov(dst, scratch_opnd);
+                    let scratch = scratch_opnd.with_num_bits(src.rm_num_bits());
+                    asm.mov(scratch, src);
+                    asm.mov(dst, scratch);
                 } else if let (Opnd::Mem(_), Opnd::Value(value)) = (dst, src) {
                     if imm_num_bits(value.as_i64()) > 32 {
                         asm.mov(scratch_opnd, src);
@@ -619,6 +622,33 @@ impl Assembler {
                         let dest = split_stack_membase(asm, dest, SCRATCH1_OPND);
                         let src = split_stack_membase(asm, src, SCRATCH0_OPND);
                         asm_mov(asm, dest, src, SCRATCH0_OPND);
+                    }
+                    Insn::ParallelMov { moves } => {
+                        // Use SCRATCH0_OPND to break cycles and SCRATCH1_OPND to legalize each move.
+                        for copy in parcopy::sequentialize_register(moves, Some(SCRATCH0_OPND)).unwrap() {
+                            let src = split_stack_membase(asm, copy.source, SCRATCH1_OPND);
+                            let dest = lower_stack_membase(asm, copy.destination);
+                            let dest = if dest == SCRATCH0_OPND { dest.with_num_bits(src.rm_num_bits()) } else { dest };
+                            let src = if src == SCRATCH0_OPND { src.with_num_bits(dest.rm_num_bits()) } else { src };
+                            match src {
+                                Opnd::Value(val) if val.heap_object_p() => {
+                                    let mut dest = dest;
+                                    let mem_out = split_memory_write(&mut dest, SCRATCH1_OPND);
+                                    asm.load_into(dest, src);
+                                    if let Some(mem_out) = mem_out {
+                                        asm.store(mem_out, SCRATCH1_OPND.with_num_bits(mem_out.rm_num_bits()));
+                                    }
+                                }
+                                _ => {
+                                    let src = if matches!(dest, Opnd::Mem(_)) && !is_narrow_op_imm(dest, src) {
+                                        split_64bit_immediate(asm, src, SCRATCH1_OPND)
+                                    } else {
+                                        src
+                                    };
+                                    asm_mov(asm, dest, src, SCRATCH1_OPND);
+                                }
+                            }
+                        }
                     }
                     // Handle various operand combinations for spills on compile_exits.
                     &mut Insn::Store { dest, src } => {
@@ -1072,6 +1102,7 @@ impl Assembler {
 
                 Insn::Joz(..) | Insn::Jonz(..) => unreachable!("Joz/Jonz should be unused for now"),
 
+                Insn::ParallelMov { .. } => unreachable!("ParallelMov should have been lowered in x86_scratch_split"),
                 Insn::PatchPoint(..) => unreachable!("PatchPoint should have been lowered to PatchPointPad in x86_scratch_split"),
                 Insn::PatchPointPad(side_exit) => {
                     if !patch_point_shares_address(last_patch_point, cb.get_write_pos(), *side_exit) {
@@ -3133,6 +3164,62 @@ mod tests {
             for (case, left, right, out) in alias_mem_base_cases {
                 assert_split_binop_case(kind, left, right, out, case);
             }
+        }
+    }
+
+    fn emit_parallel_mov(moves: Vec<parcopy::RegisterCopy<Opnd>>) -> (Assembler, CodeBlock, Vec<CodePtr>) {
+        let (mut asm, mut cb) = setup_asm();
+        asm.parallel_mov(moves);
+        let block_order = asm.block_order();
+        asm.x86_scratch_split(&block_order);
+        let mut asm = asm.linearize();
+        for name in &asm.label_names {
+            cb.new_label(*name);
+        }
+        let gc_offsets = asm.x86_emit(&mut cb).unwrap();
+        (asm, cb, gc_offsets)
+    }
+
+    #[test]
+    fn test_parallel_mov_spill_cycle() {
+        let (asm, cb, _) = emit_parallel_mov(vec![
+            parcopy::RegisterCopy { source: stack_mem(1), destination: stack_mem(0) },
+            parcopy::RegisterCopy { source: Opnd::Reg(RDX_REG), destination: stack_mem(1) },
+            parcopy::RegisterCopy { source: stack_mem(0), destination: Opnd::Reg(RDX_REG) },
+        ]);
+        assert_eq!(asm.stack_state.stack_slot_count(), 0);
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov r11, qword ptr [rbp - 8]
+        0x4: mov r10, qword ptr [rbp - 0x10]
+        0x8: mov qword ptr [rbp - 8], r10
+        0xc: mov qword ptr [rbp - 0x10], rdx
+        0x10: mov rdx, r11
+        ");
+    }
+
+    #[test]
+    fn test_parallel_mov_special_sources_and_widths() {
+        let heap_val = VALUE(0x0000_7fff_1234_5600);
+        assert!(heap_val.heap_object_p());
+        let (asm, cb, gc_offsets) = emit_parallel_mov(vec![
+            parcopy::RegisterCopy { source: stack_mem(1), destination: stack_mem(0) },
+            parcopy::RegisterCopy { source: stack_mem(0), destination: stack_mem(1) },
+            parcopy::RegisterCopy { source: Opnd::UImm(0x1234_5678_9abc_def0), destination: stack_mem(2) },
+            parcopy::RegisterCopy { source: Opnd::Value(heap_val), destination: stack_mem(3) },
+            parcopy::RegisterCopy { source: stack_indirect_mem(4), destination: stack_mem(5) },
+        ]);
+        assert_eq!(asm.stack_state.stack_slot_count(), 0);
+        assert_eq!(gc_offsets.len(), 1);
+        assert!(!cb.has_dropped_bytes());
+
+        for num_bits in [8u8, 16, 32] {
+            let s0 = Opnd::Mem(Mem { base: MemBase::Stack { stack_idx: 0, num_bits }, disp: 0, num_bits });
+            let s1 = Opnd::Mem(Mem { base: MemBase::Stack { stack_idx: 1, num_bits }, disp: 0, num_bits });
+            let (_asm, cb, _) = emit_parallel_mov(vec![
+                parcopy::RegisterCopy { source: s1, destination: s0 },
+                parcopy::RegisterCopy { source: s0, destination: s1 },
+            ]);
+            assert!(!cb.has_dropped_bytes());
         }
     }
 }
