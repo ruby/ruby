@@ -4600,11 +4600,12 @@ dupfd(HANDLE hDup, int flags, int minfd)
     int filled = 0;
 
     do {
-        ret = _open_osfhandle((intptr_t)hDup, flags | FOPEN);
+        ret = _open_osfhandle((intptr_t)hDup, 0);
         if (ret == -1) {
             goto close_fds_and_return;
         }
         if (ret >= minfd) {
+            _set_osflags(ret, flags | FOPEN);
             goto close_fds_and_return;
         }
         fds[filled++] = ret;
