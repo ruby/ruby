@@ -238,13 +238,6 @@ impl Assembler {
                 Insn::CSelG { truthy, falsy, .. } |
                 Insn::CSelGE { truthy, falsy, .. } => {
                     match *truthy {
-                        // If we have an instruction output whose live range
-                        // spans beyond this instruction, we have to load it.
-                        Opnd::VReg { idx: _, .. } => {
-                            if true /* conservatively assume vreg outlives insn */ {
-                                *truthy = asm.load(*truthy);
-                            }
-                        },
                         Opnd::UImm(_) | Opnd::Imm(_) => {
                             *truthy = asm.load(*truthy);
                         },
