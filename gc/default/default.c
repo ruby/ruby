@@ -10631,7 +10631,7 @@ rb_gc_impl_start(void *objspace_ptr, bool full_mark, bool immediate_mark, bool i
                            GPR_FLAG_METHOD);
 
     int full_marking_p = gc_config_full_mark_val;
-    gc_config_full_mark_set(TRUE);
+    if (full_mark || compact) gc_config_full_mark_set(TRUE);
 
     /* For now, compact implies full mark / sweep, so ignore other flags */
     if (compact) {
