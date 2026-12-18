@@ -32417,4 +32417,45 @@ mod hir_opt_tests {
           Return v51
         ");
     }
+
+    #[test]
+    fn test_deduplicate_bool_negate() {
+        eval(r#"
+            def test(a, b) = [a != b, a != b]
+            o = Object.new
+            test(o, o)
+            test(o, Object.new)
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :a@0x1000
+          v4:BasicObject = LoadField v2, :b@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :a@1
+          v9:BasicObject = LoadArg :b@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          PatchPoint NoSingletonClass(Object@0x1008)
+          PatchPoint MethodRedefined(Object@0x1008, !=@0x1010, cme:0x1018)
+          v35:ObjectExact = GuardType v12, ObjectExact recompile
+          PushInlineFrame :!=, v35 (0x1040), num_args=1
+          PatchPoint MethodRedefined(Object@0x1008, ==@0x1060, cme:0x1068)
+          v87:CBool = IsBitEqual v35, v13
+          v88:BoolExact = BoxBool v87
+          v52:BoolExact = BoolNegate v88
+          PatchPoint NoEPEscape(!=)
+          PopInlineFrame
+          v73:BoolExact = BoolNegate v88
+          v27:ArrayExact = NewArray v52, v73
+          CheckInterrupts
+          Return v27
+        ");
+    }
 }
