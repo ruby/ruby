@@ -587,6 +587,7 @@ bool rb_class_fields_accessible_p(VALUE klass); // for assertions: may this Ract
 // for klass's owner (or a dead owner's successor): see class_pub_fields in variable.c
 VALUE rb_class_pub_fields_ensure(VALUE klass, rb_classext_t *ext);
 void rb_class_pub_fields_keep(VALUE klass, rb_classext_t *ext);
+void rb_class_pub_ivar_written(VALUE klass, attr_index_t index, VALUE val, bool new_ivar);
 bool rb_class_owner_field_get(rb_classext_t *ext, ID id, VALUE *val);
 void rb_class_pub_field_shared(VALUE klass, rb_classext_t *ext, ID id, VALUE val);
 

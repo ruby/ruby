@@ -1508,6 +1508,8 @@ vm_setivar_class(VALUE obj, VALUE val, rb_setivar_cache cache)
         RBASIC_SET_SHAPE_ID_ATOMIC(obj, dest_shape_id);
         RBASIC_SET_SHAPE_ID(fields_obj, dest_shape_id);
     }
+    // other Ractors read the public copy of fields_obj
+    rb_class_pub_ivar_written(obj, cache.index, val, shape_id != dest_shape_id);
 
     RB_DEBUG_COUNTER_INC(ivar_set_ic_hit);
 

@@ -1421,7 +1421,7 @@ static inline VALUE
 pub_field_value(ID id, VALUE val)
 {
     if (RB_SPECIAL_CONST_P(val) || RB_FL_TEST_RAW(val, RUBY_FL_SHAREABLE)) return val;
-    return rb_is_instance_id(id) || rb_is_class_id(id) ? Qshref : val;
+    return !id || rb_is_instance_id(id) || rb_is_class_id(id) ? Qshref : val; // 0: an @ivar
 }
 
 static int
@@ -1559,6 +1559,16 @@ class_pub_field_written(VALUE klass, rb_classext_t *ext, ID id, attr_index_t ind
     }
     else {
         RB_OBJ_ATOMIC_WRITE(pub, &rb_imemo_fields_ptr(pub)[index], pub_field_value(id, val));
+    }
+}
+
+// by the owner after the setivar inline cache wrote @ivar val at index of its fields_obj
+void
+rb_class_pub_ivar_written(VALUE klass, attr_index_t index, VALUE val, bool new_ivar)
+{
+    rb_classext_t *ext = RCLASS_EXT_WRITABLE(klass);
+    if (UNLIKELY(RCLASSEXT_PUB_FIELDS_OBJ(ext))) {
+        class_pub_field_written(klass, ext, 0, index, val, new_ivar);
     }
 }
 

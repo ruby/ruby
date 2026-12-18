@@ -365,6 +365,63 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  # A class's overwritten unshareable ivar values are freed by a local GC: no other
+  # Ractor holds them.
+  def test_class_ivar_overwritten_value_freed_by_local_gc
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class C; end
+      r = Ractor.new { Ractor.receive }
+      C.instance_variable_get(:@a) # make sure another Ractor exists while writing
+      wm = ObjectSpace::WeakMap.new
+      global = GC.stat(:global_gc_count)
+      [false, true].each do |full|
+        GC.disable
+        200.times do |i|
+          v = [Object.new]
+          wm[v] = i
+          C.instance_variable_set(:@a, v)
+          C.instance_variable_set(:"@b#{i}", i) if full # also replaces C's fields now and then
+        end
+        C.instance_variable_set(:@a, nil)
+        GC.enable
+        GC.start(full_mark: full, global: false)
+        assert_equal 0, wm.size, "full_mark: #{full}"
+      end
+      assert_equal global, GC.stat(:global_gc_count)
+      r << :done
+      r.join
+    RUBY
+  end
+
+  # Another Ractor reads a class's ivars from a copy its owner keeps current, also
+  # when the owner writes through the setivar inline cache.
+  def test_class_ivar_write_seen_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class C
+        @x = 0
+        @frozen_later = [1]
+        def self.set_x(v) = (@x = v)
+      end
+      r = Ractor.new { loop { klass, ivar, port = Ractor.receive; port.send(klass.instance_variable_get(ivar)) rescue port.send($!.class) } }
+      port = Ractor::Port.new
+      ask = ->(klass, ivar) { r.send([klass, ivar, port]); port.receive }
+
+      assert_equal (0...30).to_a, 30.times.map { |i| C.set_x(i); ask.(C, :@x) }
+
+      added = 20.times.map do |i|
+        k = Class.new { @a = 0; def self.add(v) = (@later = v) }
+        ask.(k, :@a)
+        k.add(i)
+        ask.(k, :@later)
+      end
+      assert_equal (0...20).to_a, added
+
+      assert_equal Ractor::IsolationError, ask.(C, :@frozen_later)
+      C.instance_variable_get(:@frozen_later).freeze
+      assert_equal [1], ask.(C, :@frozen_later)
+    RUBY
+  end
+
   # A Proc#refined made by one Ractor and called by another runs under the recipe's
   # crefs, so they must have been made shareable.
   def test_proc_refined_from_another_ractor_uses_shareable_crefs
