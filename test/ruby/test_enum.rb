@@ -3,6 +3,7 @@ require 'test/unit'
 EnvUtil.suppress_warning {require 'continuation'}
 require 'stringio'
 require 'delegate'
+require_relative "sort_patterns"
 
 class TestEnumerable < Test::Unit::TestCase
   def setup
@@ -542,6 +543,78 @@ class TestEnumerable < Test::Unit::TestCase
         assert_equal(values.values_at(1, 2, 0), sorted)
       end
     RUBY
+  end
+
+  def assert_numeric_sort_by(keys)
+    # Use distinct payloads even for duplicate keys.
+    pairs = keys.each_with_index.to_a
+    sorted = pairs.sort_by(&:first)
+    assert_equal(keys.sort {|x, y| x <=> y }, sorted.map(&:first))
+    assert_equal(pairs.tally({}.compare_by_identity), sorted.tally({}.compare_by_identity))
+  end
+
+  def test_sort_by_numeric
+    SortPatterns.each do |ints|
+      assert_numeric_sort_by(ints)
+      assert_numeric_sort_by(ints.map {|x| x * 0.5 })
+      assert_numeric_sort_by(ints.map {|x| x * 1e100 })
+      assert_numeric_sort_by(ints.map.with_index {|x, i| i.odd? ? x : x.to_f })
+    end
+    assert_equal(%i[c a b], {a: 1, b: 2.5, c: -1.5}.sort_by {|_, v| v }.map(&:first))
+  end
+
+  def test_sort_by_numeric_redefined_cmp
+    assert_separately([], <<~'RUBY')
+      [Integer, Float].each do |klass|
+        klass.class_eval do
+          alias_method :orig_cmp, :<=>
+          def <=>(other) = -orig_cmp(other)
+        end
+      end
+      assert_equal([3, 2.0, 1], [1, 3, 2.0].sort_by(&:itself))
+      assert_equal([3, 2, 1], [1, 3, 2].sort_by {|i| i * 1e100 })
+    RUBY
+  end
+
+  def test_sort_by_numeric_ties
+    # Exercise pivot sampling without requiring stability or a particular permutation.
+    values = (0...512).to_a
+    expected = values.sort_by {|i| i * 17 % 31 }
+    3.times { assert_equal(expected, values.sort_by {|i| i * 17 % 31 }) }
+    assert_in_out_err([], <<~'RUBY', [expected.inspect], [], success: true)
+      p (0...512).to_a.sort_by {|i| i * 17 % 31 }
+    RUBY
+  end
+
+  def test_sort_by_numeric_precision
+    assert_numeric_sort_by([0, -0.0, 0.0, 0.0.next_float, -Float::INFINITY, Float::INFINITY])
+    [2**53, 2**60, 2**62].each do |n|
+      [n, -n].each do |k|
+        f = k.to_f
+        near = k.positive? ? k - 1 : k + 1
+        assert_numeric_sort_by([f, near, f.next_float, f.prev_float, 2**53 + 1, -2**53 - 1])
+      end
+    end
+    assert_numeric_sort_by([2**64, 2.5, 1, -2**64])
+  end
+
+  def test_sort_by_numeric_nan
+    nan = Float::NAN
+    assert_same(nan, [nan].sort_by(&:itself).first)
+    [[nan, nan], [1, nan], [nan, 1], [1.0, 2.0, nan]].each do |values|
+      assert_raise_with_message(ArgumentError, /comparator returned nil/) { values.sort_by(&:itself) }
+    end
+    assert_equal([1, 2], [[2, nan], [1, nan]].sort_by(&:first).map(&:first))
+  end
+
+  def test_sort_by_numeric_gc
+    # Interleaved runs force a merge of movable string payloads.
+    values = (0...300).partition(&:even?).flatten.map(&:to_s)
+    expected = (0...300).map(&:to_s)
+    sorted = EnvUtil.under_gc_stress { values.sort_by {|s| s.to_i * 1e100 } }
+    assert_equal(expected, sorted)
+    sorted = EnvUtil.under_gc_compact_stress { values.sort_by {|s| s.to_i } }
+    assert_equal(expected, sorted)
   end
 
   def test_sort_by_saved_block
