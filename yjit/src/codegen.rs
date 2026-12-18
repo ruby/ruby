@@ -565,7 +565,7 @@ fn gen_counter_incr_without_pc(asm: &mut Assembler, counter: Counter) {
 
     if get_option!(gen_stats) {
         asm_comment!(asm, "increment counter {}", counter.get_name());
-        let ptr = get_counter_ptr(&counter.get_name());
+        let ptr = get_counter_ptr(counter.get_name());
         let ptr_reg = asm.load(Opnd::const_ptr(ptr as *const u8));
         let counter_opnd = Opnd::mem(64, ptr_reg, 0);
 
