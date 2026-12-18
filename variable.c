@@ -1386,8 +1386,11 @@ obj_fields_get(VALUE obj)
 {
     switch (BUILTIN_TYPE(obj)) {
       case T_IMEMO:
-        RUBY_ASSERT(IMEMO_TYPE_P(obj, imemo_fields));
-        return obj;
+        if (IMEMO_TYPE_P(obj, imemo_fields)) {
+            return obj;
+        }
+        /* Non-field imemos store their fields in the generic fields table. */
+        break;
 
       case T_OBJECT:
         return ROBJECT_FIELDS_OBJ(obj);
@@ -1403,25 +1406,25 @@ obj_fields_get(VALUE obj)
         return RSTRUCT_FIELDS_OBJ(obj);
 
       default:
-        {
-            VALUE fields_obj = 0;
+        break;
+    }
 
-            if (rb_obj_shape_has_fields(obj)) {
-                rb_execution_context_t *ec = GET_EC();
-                if (ec->gen_fields_cache.obj == obj && !UNDEF_P(ec->gen_fields_cache.fields_obj) && rb_imemo_fields_owner(ec->gen_fields_cache.fields_obj) == obj) {
-                    fields_obj = ec->gen_fields_cache.fields_obj;
-                    RUBY_ASSERT(fields_obj == rb_obj_fields_generic_uncached(obj));
-                }
-                else {
-                    fields_obj = rb_obj_fields_generic_uncached(obj);
-                    ec->gen_fields_cache.fields_obj = fields_obj;
-                    ec->gen_fields_cache.obj = obj;
-                }
-            }
+    VALUE fields_obj = 0;
 
-            return fields_obj;
+    if (rb_obj_shape_has_fields(obj)) {
+        rb_execution_context_t *ec = GET_EC();
+        if (ec->gen_fields_cache.obj == obj && !UNDEF_P(ec->gen_fields_cache.fields_obj) && rb_imemo_fields_owner(ec->gen_fields_cache.fields_obj) == obj) {
+            fields_obj = ec->gen_fields_cache.fields_obj;
+            RUBY_ASSERT(fields_obj == rb_obj_fields_generic_uncached(obj));
+        }
+        else {
+            fields_obj = rb_obj_fields_generic_uncached(obj);
+            ec->gen_fields_cache.fields_obj = fields_obj;
+            ec->gen_fields_cache.obj = obj;
         }
     }
+
+    return fields_obj;
 }
 
 VALUE

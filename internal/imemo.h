@@ -20,14 +20,17 @@ struct rb_gc_mark_ctx;          /* internal/gc.h */
 #define IMEMO_MASK   (FL_USER0 | FL_USER1 | FL_USER2 | FL_USER3 | FL_USER4)
 
 /* FL_USER0 to FL_USER4 is for type */
-#define IMEMO_FL_USHIFT (FL_USHIFT + 5)
-#define IMEMO_FL_USER0 FL_USER5
-#define IMEMO_FL_USER1 FL_USER6
-#define IMEMO_FL_USER2 FL_USER7
-#define IMEMO_FL_USER3 FL_USER8
-#define IMEMO_FL_USER4 FL_USER9
-#define IMEMO_FL_USER5 FL_USER10
-#define IMEMO_FL_USER6 FL_USER11
+
+#define IMEMO_FL_HAS_GEN_FIELDS FL_USER5
+
+#define IMEMO_FL_USHIFT (FL_USHIFT + 6)
+#define IMEMO_FL_USER0 FL_USER6
+#define IMEMO_FL_USER1 FL_USER7
+#define IMEMO_FL_USER2 FL_USER8
+#define IMEMO_FL_USER3 FL_USER9
+#define IMEMO_FL_USER4 FL_USER10
+#define IMEMO_FL_USER5 FL_USER11
+#define IMEMO_FL_USER6 FL_USER12
 
 enum imemo_type {
     imemo_env            =  0,
