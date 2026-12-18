@@ -210,7 +210,7 @@ runs:
 
     - name: clean
       if: inputs.clean == 'true'
-      uses: gacts/run-and-post-run@0af4f1e29c809efef1cc51a443b4fbaa7c260414 # v1.5.0
+      uses: gacts/run-and-post-run@0c4e346fbf5a0441c28435d804613aa2b3e8ba3d # v2.0.0
       env:
         INPUT_BUILDDIR: ${{ inputs.builddir }}
         INPUT_SRCDIR: ${{ inputs.srcdir }}
