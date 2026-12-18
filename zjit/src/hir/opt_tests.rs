@@ -32376,9 +32376,8 @@ mod hir_opt_tests {
           v37:Fixnum = GuardType v10, Fixnum recompile
           v38:Fixnum = FixnumRShift v37, v15
           PatchPoint NoEPEscape(test)
-          v42:Fixnum = FixnumRShift v37, v15
           PatchPoint MethodRedefined(Integer@0x1008, +@0x1040, cme:0x1048)
-          v46:Fixnum = FixnumAdd v38, v42
+          v46:Fixnum = FixnumAdd v38, v38
           CheckInterrupts
           Return v46
         ");

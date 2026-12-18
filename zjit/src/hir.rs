@@ -1552,6 +1552,7 @@ impl Insn {
             BoxBool { .. } => true,
             IsBlockParamModified { .. } => true,
             FixnumLShift { .. } => true,
+            FixnumRShift { .. } => true,
             _ => false,
         }
     }
@@ -1586,6 +1587,7 @@ impl std::cmp::PartialEq for Insn {
             (BoxBool { val: v1 }, BoxBool { val: v2 }) => v1 == v2,
             (IsBlockParamModified { flags: f1 }, IsBlockParamModified { flags: f2 }) => f1 == f2,
             (FixnumLShift { left: l1, right: r1, .. }, FixnumLShift { left: l2, right: r2, .. }) => l1 == l2 && r1 == r2,
+            (FixnumRShift { left: l1, right: r1 }, FixnumRShift { left: l2, right: r2 }) => l1 == l2 && r1 == r2,
             _ => false,
         }
     }
@@ -1639,6 +1641,10 @@ impl std::hash::Hash for Insn {
             // TODO(max): Add FixnumAref
             IsBlockParamModified { flags } => flags.hash(state),
             FixnumLShift { left, right, .. } => {
+                left.hash(state);
+                right.hash(state);
+            }
+            FixnumRShift { left, right } => {
                 left.hash(state);
                 right.hash(state);
             }
