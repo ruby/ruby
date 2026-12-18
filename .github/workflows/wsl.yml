@@ -28,12 +28,12 @@ jobs:
 
     steps:
       - name: Install or update WSL
-        uses: Ubuntu/WSL/.github/actions/wsl-install@main
+        uses: Ubuntu/WSL/.github/actions/wsl-install@c1984d32aea99733825250f86df5f9f6d7e284c3 # main
         with:
           distro: Ubuntu-24.04
 
       - name: Install dependencies
-        uses: Ubuntu/WSL/.github/actions/wsl-bash@main
+        uses: Ubuntu/WSL/.github/actions/wsl-bash@c1984d32aea99733825250f86df5f9f6d7e284c3 # main
         with:
          distro: Ubuntu-24.04
          working-dir: /tmp/github/
@@ -42,14 +42,14 @@ jobs:
             DEBIAN_FRONTEND=noninteractive sudo apt install -y ruby build-essential autoconf libssl-dev libyaml-dev zlib1g-dev libgmp-dev libffi-dev
 
       - name: Check out the repository
-        uses: Ubuntu/WSL/.github/actions/wsl-checkout@main
+        uses: Ubuntu/WSL/.github/actions/wsl-checkout@c1984d32aea99733825250f86df5f9f6d7e284c3 # main
         with:
           distro: Ubuntu-24.04
           working-dir: /tmp/github/
           submodules: true
 
       - name: Build
-        uses: Ubuntu/WSL/.github/actions/wsl-bash@main
+        uses: Ubuntu/WSL/.github/actions/wsl-bash@c1984d32aea99733825250f86df5f9f6d7e284c3 # main
         with:
          distro: Ubuntu-24.04
          working-dir: /tmp/github/
@@ -61,7 +61,7 @@ jobs:
             make -j4
 
       - name: Test
-        uses: Ubuntu/WSL/.github/actions/wsl-bash@main
+        uses: Ubuntu/WSL/.github/actions/wsl-bash@c1984d32aea99733825250f86df5f9f6d7e284c3 # main
         with:
          distro: Ubuntu-24.04
          working-dir: /tmp/github/
