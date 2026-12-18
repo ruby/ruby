@@ -1545,7 +1545,8 @@ impl Insn {
             IntOr { .. } => true,
             Test { .. } => true,
             LoadEC => true,
-            LoadSP => true,
+            // LoadSP is not numberable: it reads the SP register, which PushInlineFrame and
+            // PopInlineFrame change, so two LoadSP in different frames are different values.
             UnboxFixnum { .. } => true,
             BoxFixnum { .. } => true,
             BoxBool { .. } => true,
@@ -1579,7 +1580,6 @@ impl std::cmp::PartialEq for Insn {
             (IntOr { left: l1, right: r1 }, IntOr { left: l2, right: r2 }) => l1 == l2 && r1 == r2,
             (Test { val: v1 }, Test { val: v2 }) => v1 == v2,
             (LoadEC, LoadEC) => true,
-            (LoadSP, LoadSP) => true,
             (UnboxFixnum { val: v1 }, UnboxFixnum { val: v2 }) => v1 == v2,
             (BoxFixnum { val: v1, .. }, BoxFixnum { val: v2, .. }) => v1 == v2,
             (BoxBool { val: v1 }, BoxBool { val: v2 }) => v1 == v2,
@@ -1631,7 +1631,6 @@ impl std::hash::Hash for Insn {
             }
             Test { val } => val.hash(state),
             LoadEC => {}
-            LoadSP => {}
             UnboxFixnum { val } => val.hash(state),
             BoxFixnum { val, .. } => val.hash(state),
             BoxBool { val } => val.hash(state),

@@ -2609,9 +2609,10 @@ mod hir_opt_tests {
           v124:CInt64 = UnboxFixnum v93
           v125:BasicObject = ArrayAref v25, v124
           PatchPoint NoEPEscape(map)
-          StoreField v71, :i@0x1080, v93
-          StoreField v71, :result@0x1081, v76
-          StoreField v71, :value@0x1000, v125
+          v140:CPtr = LoadSP
+          StoreField v140, :i@0x1080, v93
+          StoreField v140, :result@0x1081, v76
+          StoreField v140, :value@0x1000, v125
           v145:BasicObject = InvokeBuiltin rb_jit_ary_push, v25, v76, v125
           PatchPoint NoEPEscape(map)
           v151:Fixnum[1] = Const Value(1)
@@ -5984,7 +5985,8 @@ mod hir_opt_tests {
           StoreField v18, :a@0x1000, v13
           PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, foo@0x1010, cme:0x1018)
           v35:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v8, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
-          v23:BasicObject = LoadField v18, :a@0x1000
+          v22:CPtr = LoadSP
+          v23:BasicObject = LoadField v22, :a@0x1000
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v23
@@ -13521,9 +13523,10 @@ mod hir_opt_tests {
           v182:Fixnum = GuardType v121, Fixnum recompile
           v183:Fixnum = FixnumMult v182, v168
           PopInlineFrame
-          StoreField v67, :i@0x1080, v89
-          StoreField v67, :result@0x1081, v72
-          StoreField v67, :value@0x1082, v183
+          v136:CPtr = LoadSP
+          StoreField v136, :i@0x1080, v89
+          StoreField v136, :result@0x1081, v72
+          StoreField v136, :value@0x1082, v183
           v141:BasicObject = InvokeBuiltin rb_jit_ary_push, v11, v72, v183
           PatchPoint NoEPEscape(map)
           v147:Fixnum[1] = Const Value(1)
@@ -30109,7 +30112,8 @@ mod hir_opt_tests {
           v34:BasicObject = Send v10, 0x1060, :foo # SendFallbackReason: Send: polymorphic fallback
           Jump bb4(v34)
         bb4(v18:BasicObject):
-          v37:BasicObject = LoadField v15, :obj@0x1000
+          v36:CPtr = LoadSP
+          v37:BasicObject = LoadField v36, :obj@0x1000
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v18
@@ -30944,7 +30948,8 @@ mod hir_opt_tests {
           v40:CInt64 = IntAnd v38, v39
           v41:BasicObject = InvokeBlockIseqDirect (0x1060), v40
           PopInlineFrame
-          v20:BasicObject = LoadField v15, :x@0x1000
+          v19:CPtr = LoadSP
+          v20:BasicObject = LoadField v19, :x@0x1000
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v41
