@@ -571,6 +571,10 @@ STATIC_ASSERT(sizeof_iseq_param_word, sizeof(union rb_iseq_param_word) == sizeof
 struct rb_iseq_constant_body {
     /* Fields read when pushing a frame for this iseq come first, so that a
      * call touches a single cache line of the body. */
+#if USE_YJIT || USE_ZJIT
+    // Function pointer for JIT code on jit_exec(), kept here to avoid a pointer chase into rb_iseq_jit_data.
+    rb_jit_func_t jit_entry;
+#endif
     VALUE *iseq_encoded; /* preceded by the `opt_table`, see iseq_param_opt_table(), and followed by the mark bits, see ISEQ_MARK_BITS() */
     unsigned int stack_max; /* for stack overflow check */
     unsigned int local_table_size;
@@ -601,11 +605,6 @@ struct rb_iseq_constant_body {
     union rb_iseq_param_word param;
 
     const ID *local_table;		/* must free, followed by the keyword default values, see iseq_param_kw_default_values() */
-
-#if USE_YJIT || USE_ZJIT
-    // Function pointer for JIT code on jit_exec(), kept here to avoid a pointer chase into rb_iseq_jit_data.
-    rb_jit_func_t jit_entry;
-#endif
 
     /* End of the fields read when pushing a frame. */
 
