@@ -6616,6 +6616,26 @@ gc_aging(rb_objspace_t *objspace, VALUE obj)
     page->objspace->marked_slots++;
 }
 
+static inline bool
+gc_weak_reference_survives_minor_p(rb_objspace_t *objspace, VALUE obj)
+{
+    return RB_SPECIAL_CONST_P(obj) || gc_skip_foreign_object_p(objspace, obj) || RVALUE_OLD_P(objspace, obj);
+}
+
+/* A minor GC cannot free an old object, so a callcache whose class and method entry
+ * are both old has nothing to handle. */
+NOINLINE(static bool gc_minor_weak_references_skippable_p(rb_objspace_t *objspace, VALUE obj));
+static bool
+gc_minor_weak_references_skippable_p(rb_objspace_t *objspace, VALUE obj)
+{
+    VALUE klass, cme;
+
+    if (!rb_gc_callcache_weak_references(obj, &klass, &cme)) return false;
+
+    return gc_weak_reference_survives_minor_p(objspace, klass) &&
+        gc_weak_reference_survives_minor_p(objspace, cme);
+}
+
 static void
 gc_grey(rb_objspace_t *objspace, VALUE obj)
 {
@@ -6628,7 +6648,8 @@ gc_grey(rb_objspace_t *objspace, VALUE obj)
         MARK_IN_BITMAP(GET_HEAP_MARKING_BITS(obj), obj);
     }
 
-    if (RB_FL_TEST_RAW(obj, RUBY_FL_WEAK_REFERENCE)) {
+    if (RB_FL_TEST_RAW(obj, RUBY_FL_WEAK_REFERENCE) &&
+            (is_full_marking(objspace) || !gc_minor_weak_references_skippable_p(objspace, obj))) {
         rb_darray_append_without_gc(&objspace->weak_references, obj);
     }
 

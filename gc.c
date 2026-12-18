@@ -1541,6 +1541,17 @@ void rb_iseq_handle_weak_references(rb_iseq_t *iseq, void *objspace);
 void rb_iseq_handle_env_weak_references(rb_env_t *env, void *objspace);
 void rb_iseq_stop_weak_references(VALUE obj);
 
+bool
+rb_gc_callcache_weak_references(VALUE obj, VALUE *klass, VALUE *cme)
+{
+    if (!IMEMO_TYPE_P(obj, imemo_callcache)) return false;
+
+    const struct rb_callcache *cc = (const struct rb_callcache *)obj;
+    *klass = cc->klass;
+    *cme = UNDEF_P(cc->klass) ? Qundef : (VALUE)cc->cme_;
+    return true;
+}
+
 void
 rb_gc_handle_weak_references(void *objspace, VALUE obj)
 {
