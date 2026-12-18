@@ -5641,6 +5641,208 @@ class TestString < Test::Unit::TestCase
     end
   end
 
+  # rb_memsearch(): the substring search behind index, include?, split, ...
+
+  MEMSEARCH_OFFSETS = [0, 1, 15, 16, 31, 32, 63, 64].freeze
+
+  # Every needle length up to 64 in every haystack length up to 256, with the
+  # match at each vector block boundary and at the very end of the haystack.
+  def test_memsearch_short_lengths
+    shapes = {
+      text: ->(m) { [("A".."Z").cycle.take(m).join, "#"] },
+      run:  ->(m) { ["a" * (m - 1) + "b", "a"] },          # a^k b in a^n
+      nul:  ->(m) { ["\0\xFF".b * (m / 2) + "\x01".b * (m % 2), "\0".b] },
+    }
+    (0..64).each do |m|
+      shapes.each do |shape, gen|
+        next if m < 2 and shape != :text
+        needle, fill = gen[m]
+        needle = needle.b
+        bad = []
+        (0..256).each do |n|
+          hay = S(fill.b * n)
+          absent = (m == 0 ? 0 : nil)
+          bad << [n, :absent] unless hay.byteindex(needle) == absent
+          next if m > n or m == 0
+          (MEMSEARCH_OFFSETS + [n - m]).each do |pos|
+            next if pos > n - m
+            hay = S(fill.b * n)
+            hay[pos, m] = needle
+            bad << [n, pos] unless hay.byteindex(needle) == pos and hay.include?(needle)
+          end
+        end
+        assert_empty(bad, "m=#{m} #{shape}: wrong result at [n, pos]")
+      end
+    end
+  end
+
+  def test_memsearch_m17n
+    {
+      "cjk" => ["日本語のテキスト検索", "あいうえお"],
+      "cyrillic" => ["Привет, мир", "абвгд"],
+      "emoji" => ["😀🎉🚀💩", "😃😄"],
+      "latin" => ["résumé naïve", "abc "],
+    }.each do |name, (needle_src, fill)|
+      (1..needle_src.size).each do |len|
+        needle = needle_src[0, len]
+        [0, 1, 5, 6, 21, 22, 70, 300].each do |k|
+          hay = S(fill * k + needle + fill * 3)
+          at = fill.size * k
+          msg = "#{name} len=#{len} k=#{k}"
+          assert_equal(at, hay.index(needle), msg)
+          assert_equal(fill.bytesize * k, hay.byteindex(needle), msg)
+          assert_equal(true, hay.include?(needle), msg)
+          assert_equal([fill * k, needle, fill * 3], hay.partition(needle), msg)
+          assert_equal([fill * k, fill * 3], hay.split(needle, -1), msg)
+          assert_equal(fill * (k + 3), hay.sub(needle, ""), msg)
+          assert_equal(fill * (k + 3), hay.gsub(needle, ""), msg)
+          assert_equal([needle], hay.scan(needle), msg)
+          assert_equal(needle, hay[needle], msg)
+          assert_equal([fill * k + needle, fill * 3], hay.each_line(needle).to_a, msg)
+          assert_nil(S(fill * (k + 3)).index(needle), msg)
+          assert_nil(hay.index(needle + "\u3000"), msg)
+        end
+      end
+    end
+
+    # A match inside a character is not a match: the search has to go on.
+    a = "\xA4\xA2\xA4\xA4".dup.force_encoding("EUC-JP")
+    needle = "\xA2\xA4".dup.force_encoding("EUC-JP")
+    assert_nil(S(a * 40).index(needle))
+    assert_equal(80, S(a * 40 + needle + a).index(needle))
+    assert_equal([a * 40, a], S(a * 40 + needle + a).split(needle))
+
+    # Encodings with wider code units keep their own search.
+    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |enc|
+      hay = S(("\u6162\u6364" * 50 + "\u6461\u0041").encode(enc))
+      assert_equal(100, hay.index("\u6461".encode(enc)), enc)
+      assert_equal(101, hay.index("A".encode(enc)), enc)
+      assert_nil(hay.index("\u6263".encode(enc)), enc)
+    end
+
+    # All byte values, embedded NULs included.
+    bin = S((0..255).map(&:chr).join.b * 3)
+    256.times do |b|
+      [2, 3, 5, 9, 17, 33].each do |len|
+        needle = bin.to_s.byteslice(b, len)
+        assert_equal(b, bin.byteindex(needle), "byte #{b} len #{len}")
+        assert_equal(b + 256, bin.byteindex(needle, b + 1), "byte #{b} len #{len}")
+      end
+    end
+    assert_equal(7, S("\0\0\0\0\0\0\0\0\0\0\1".b).byteindex("\0\0\0\1".b))
+    assert_nil(S("\0".b * 300).byteindex("\0\0\1\0".b))
+  end
+
+  # Compare with Regexp, whose literal search shares no code with rb_memsearch.
+  def test_memsearch_random
+    rng = Random.new(20261218)
+    alphabets = ["ab", "abc", "ACGT", "aaaaaaab", " etaoinshr", "\0\1".b, "あい😀ж"]
+    2000.times do
+      chars = alphabets[rng.rand(alphabets.size)].chars
+      hay = Array.new(rng.rand(600)) { chars[rng.rand(chars.size)] }.join
+      if hay.size > 0 and rng.rand(3) > 0
+        from = rng.rand(hay.size)
+        needle = hay[from, 1 + rng.rand(40)]
+        needle[rng.rand(needle.size)] = chars[rng.rand(chars.size)] if rng.rand(2) == 0
+      else
+        needle = Array.new(1 + rng.rand(12)) { chars[rng.rand(chars.size)] }.join
+      end
+      re = Regexp.new(Regexp.escape(needle))
+      assert_equal(hay.index(re), S(hay).index(needle), -> { "#{needle.inspect} in #{hay.inspect}" })
+      assert_equal(hay.split(re, -1), S(hay).split(needle, -1), -> { "#{needle.inspect} in #{hay.inspect}" })
+    end
+  end
+
+  private def memsearch_fibonacci(n)
+    a, b = "a", "ab"
+    a, b = b, b + a while b.size < n
+    b[0, n]
+  end
+
+  private def memsearch_thue_morse(n)
+    s = +"a"
+    s << s.tr("ab", "ba") while s.size < n
+    s[0, n]
+  end
+
+  # Inputs on which a search by shifting alone is quadratic, with the answers
+  # known by construction.
+  def test_memsearch_adversarial
+    assert_nil(S("a" * 200_000).index("a" * 50_000 + "b"))
+    assert_equal(150_000, S("a" * 200_000 + "b").index("a" * 50_000 + "b"))
+    assert_nil(S("a" * 200_000).index("a" * 25_000 + "b" + "a" * 25_000))
+    assert_equal(100_000, S("a" * 125_000 + "b" + "a" * 75_000).index("a" * 25_000 + "b" + "a" * 25_000))
+    assert_nil(S("ab" * 100_000).index("ab" * 20_000 + "aa"))
+    assert_equal(160_000, S("ab" * 100_000 + "aa").index("ab" * 20_000 + "aa"))
+
+    fib = memsearch_fibonacci(200_000)
+    tm = memsearch_thue_morse(200_000)
+    [fib, tm].each do |text|
+      [3, 8, 21, 144, 2_584, 46_368].each do |m|
+        tail = text[-m, m]
+        # A foreign byte makes the suffix match unique.
+        assert_equal(text.size - m, S(text + "c").index(tail + "c"), "m=#{m}")
+        assert_nil(S(text).index(tail + "c"), "m=#{m}")
+        assert_nil(S(text).index("c" + tail), "m=#{m}")
+        assert_nil(S(text).index(tail[0, m / 2] + "c" + tail[m / 2, m]), "m=#{m}")
+        assert_equal(tail, text[S(text).index(tail), m], "m=#{m}")
+      end
+    end
+
+    # Anchor traps: the rare bytes of the needle are everywhere in the
+    # haystack, only not in the right combination.
+    trap = "z" + "e" * 30 + "q"
+    decoy = "z" + "e" * 30 + "x" + "q" + "e" * 30
+    assert_nil(S(decoy * 2_000).index(trap))
+    assert_equal(decoy.size * 2_000, S(decoy * 2_000 + trap).index(trap))
+    assert_nil(S("zq" * 100_000).index("zqzqzqzqqz"))
+    assert_equal(200_000 - 8, S("zq" * 100_000 + "qz").index("zqzqzqzqqz"))
+
+    # Deterministic transitions: Two-Way handoff, anchor promotion, and demotion.
+    [
+      ["a",               "abaaaa",   8,   40],
+      ["bcbaccaab",       "bbbbcbca", 267, 328],
+      ["aaaacabcaababac", "aacaacc",  820, 839],
+    ].each do |unit, needle, pos, size|
+      hay = S((unit * (size / unit.size + 1))[0, size])
+      hay[pos, needle.size] = needle
+      assert_equal(pos, hay.byteindex(needle), "unit=#{unit} pos=#{pos}")
+    end
+
+    # Nonzero memchr prefix across the lean/adaptive (256) and 64-byte group (320) boundaries.
+    [255, 256, 257, 319, 320].each do |rel|
+      hay = S("#" * 17 + "a" * (rel + 1) + "b")
+      assert_equal(17 + rel, hay.byteindex("ab"), "rel=#{rel}")
+    end
+  end
+
+  def test_memsearch_linear_time
+    killers = {
+      "a^k b" => ->(n) { ["a" * n, "a" * (n / 4) + "b"] },
+      "a^k b a^k" => ->(n) { ["a" * n, "a" * (n / 8) + "b" + "a" * (n / 8)] },
+      "(ab)^k aa" => ->(n) { ["ab" * (n / 2), "ab" * (n / 8) + "aa"] },
+      "fibonacci" => ->(n) { f = memsearch_fibonacci(n); [f, f[-(n / 4), n / 4] + "c"] },
+      "thue-morse" => ->(n) { t = memsearch_thue_morse(n); [t, t[-(n / 4), n / 4] + "c"] },
+    }
+    # Compare equal volumes of work. Measure the mix as a whole because
+    # different sizes can select different anchors for an individual input.
+    # A quadratic search costs about 128 times as much in the large batch.
+    now = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+    small, large = [128, 1].map do |runs|
+      pairs = killers.map do |name, gen|
+        hay, needle = gen.call(524_288 / runs)
+        assert_nil(hay.index(needle), name)
+        [hay, needle]
+      end
+      Array.new(3) do
+        start = now.call
+        runs.times { pairs.each { |hay, needle| hay.index(needle) } }
+        now.call - start
+      end.min
+    end
+    assert_operator(large, :<=, 20 * small)
+  end
+
   private
 
   def assert_bytesplice_result(expected, s, *args)
