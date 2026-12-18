@@ -1424,6 +1424,14 @@ struct sort_by_data {
     uint8_t primitive_uniformed;
 };
 
+static void
+sort_by_reentered(VALUE ary)
+{
+    if (RBASIC(ary)->klass) {
+        rb_raise(rb_eRuntimeError, "sort_by reentered");
+    }
+}
+
 static VALUE
 sort_by_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, _data))
 {
@@ -1435,9 +1443,7 @@ sort_by_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, _data))
 
     v = enum_yield(argc, i);
 
-    if (RBASIC(ary)->klass) {
-        rb_raise(rb_eRuntimeError, "sort_by reentered");
-    }
+    sort_by_reentered(ary);
     if (RARRAY_LEN(data->buf) != SORT_BY_BUFSIZE*2) {
         rb_raise(rb_eRuntimeError, "sort_by reentered");
     }
@@ -1455,14 +1461,6 @@ sort_by_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, _data))
         data->n = 0;
     }
     return Qnil;
-}
-
-static void
-sort_by_reentered(VALUE ary)
-{
-    if (RBASIC(ary)->klass) {
-        rb_raise(rb_eRuntimeError, "sort_by reentered");
-    }
 }
 
 static int
@@ -1713,6 +1711,10 @@ enum_sort_by(VALUE obj)
     rb_block_call(obj, id_each, 0, 0, sort_by_i, (VALUE)memo);
     ary = data->ary;
     buf = data->buf;
+    sort_by_reentered(ary);
+    if (RARRAY_LEN(buf) != SORT_BY_BUFSIZE*2) {
+        rb_raise(rb_eRuntimeError, "sort_by reentered");
+    }
     rb_ary_resize(buf, data->n*2);
     if (data->n) {
         rb_ary_concat(ary, buf);
@@ -1731,9 +1733,7 @@ enum_sort_by(VALUE obj)
             rb_ary_merge_sort(ary, RARRAY_LEN(ary)/2, 2, sort_by_cmp, (void *)ary);
         }
     }
-    if (RBASIC(ary)->klass) {
-        rb_raise(rb_eRuntimeError, "sort_by reentered");
-    }
+    sort_by_reentered(ary);
     for (i=1; i<RARRAY_LEN(ary); i+=2) {
         RARRAY_ASET(ary, i/2, RARRAY_AREF(ary, i));
     }

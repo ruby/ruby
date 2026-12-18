@@ -574,6 +574,18 @@ class TestEnumerable < Test::Unit::TestCase
       assert_equal([3, 2.0, 1], [1, 3, 2.0].sort_by(&:itself))
       assert_equal([3, 2, 1], [1, 3, 2].sort_by {|i| i * 1e100 })
     RUBY
+
+    assert_separately([], <<~'RUBY')
+      source = Object.new.extend(Enumerable)
+      source.define_singleton_method(:each) do |&emit|
+        [1, 3, 2].each(&emit)
+        Integer.class_eval do
+          alias_method :orig_cmp, :<=>
+          def <=>(other) = -orig_cmp(other)
+        end
+      end
+      assert_equal([3, 2, 1], source.sort_by(&:itself))
+    RUBY
   end
 
   def test_sort_by_numeric_ties
@@ -588,6 +600,8 @@ class TestEnumerable < Test::Unit::TestCase
 
   def test_sort_by_numeric_precision
     assert_numeric_sort_by([0, -0.0, 0.0, 0.0.next_float, -Float::INFINITY, Float::INFINITY])
+    assert_numeric_sort_by([(2**53).to_f, 2**53 + 1])
+    assert_numeric_sort_by([2**53 + 1, (2**53).to_f])
     [2**53, 2**60, 2**62].each do |n|
       [n, -n].each do |k|
         f = k.to_f
@@ -601,7 +615,7 @@ class TestEnumerable < Test::Unit::TestCase
   def test_sort_by_numeric_nan
     nan = Float::NAN
     assert_same(nan, [nan].sort_by(&:itself).first)
-    [[nan, nan], [1, nan], [nan, 1], [1.0, 2.0, nan]].each do |values|
+    [[nan, nan], [1, nan], [nan, 1], [1.0, 2.0, nan], [2**53 + 1, 1.0, nan]].each do |values|
       assert_raise_with_message(ArgumentError, /comparator returned nil/) { values.sort_by(&:itself) }
     end
     assert_equal([1, 2], [[2, nan], [1, nan]].sort_by(&:first).map(&:first))
@@ -615,6 +629,10 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal(expected, sorted)
     sorted = EnvUtil.under_gc_compact_stress { values.sort_by {|s| s.to_i } }
     assert_equal(expected, sorted)
+    # 4-cursor merge of movable payloads (two 256-element runs within scratch cap).
+    runs = (0...1024).map(&:to_s)
+    sorted_runs = EnvUtil.under_gc_stress { runs.sort_by {|s| s.to_i % 256 } }
+    assert_equal(runs.sort_by {|s| s.to_i % 256 }, sorted_runs)
   end
 
   def test_sort_by_saved_block
@@ -1162,6 +1180,96 @@ class TestEnumerable < Test::Unit::TestCase
       o.define_singleton_method(:<=>) {|x| cmp}
       [o, o].min(1)
       c.call
+    end
+  end
+
+  def test_sort_by_reentered_after_each
+    omit 'requires callcc support' unless respond_to?(:callcc, true)
+
+    [16, 17].each do |n|
+      [true, false].each do |freeze_result|
+        saved = {}
+        source = Object.new.extend(Enumerable)
+        source.define_singleton_method(:each) do |&emit|
+          1.upto(n) {|i| emit.call(i) }
+          callcc {|cc| saved[:cc] = cc }
+          nil
+        end
+
+        assert_raise_with_message(RuntimeError, "sort_by reentered") do
+          result = source.sort_by {|i| -i.to_f }
+          flunk "sort_by returned twice" if saved.key?(:result)
+          result.freeze if freeze_result
+          saved[:result] = result
+          saved[:expected] = result.map(&:itself)
+          saved.fetch(:cc).call
+        end
+        assert_equal(n.downto(1).to_a, saved.fetch(:result))
+        assert_equal(saved.fetch(:expected), saved.fetch(:result))
+      end
+    end
+
+    # Resuming after each following a failed comparison must raise reentered, not re-compare.
+    saved = {}
+    cmps = 0
+    bad = Object.new
+    bad.define_singleton_method(:<=>) {|_| cmps += 1; raise ZeroDivisionError }
+    source = Object.new.extend(Enumerable)
+    source.define_singleton_method(:each) do |&emit|
+      17.times {|i| emit.call(i) }
+      callcc {|cc| saved[:cc] = cc }
+      nil
+    end
+    first_err = nil
+    assert_raise_with_message(RuntimeError, "sort_by reentered") do
+      begin
+        source.sort_by { bad }
+      rescue ZeroDivisionError => e
+        first_err = e
+      end
+      saved.fetch(:cc).call
+    end
+    assert_instance_of(ZeroDivisionError, first_err)
+    assert_equal(1, cmps)
+  end
+
+  def test_sort_by_reentered_from_cmp
+    omit 'requires callcc support' unless respond_to?(:callcc, true)
+
+    # Capture inside <=> (or a non-Integer comparator result's >) and resume with a
+    # positive result after freezing the returned array.
+    [false, true].each do |via_gt|
+      saved = {}
+      resumed = false
+      make_key = lambda do
+        k = Object.new
+        k.define_singleton_method(:<=>) do |_|
+          if via_gt
+            cmp_res = Object.new
+            cmp_res.define_singleton_method(:>) do |_|
+              callcc {|cc| saved[:cc] ||= cc }
+              resumed
+            end
+            cmp_res.define_singleton_method(:<) {|_| false }
+            cmp_res
+          else
+            callcc {|cc| saved[:cc] ||= cc }
+            resumed ? 1 : 0
+          end
+        end
+        k
+      end
+      items = [[:first, make_key.call], [:second, make_key.call]]
+
+      assert_raise_with_message(RuntimeError, "sort_by reentered") do
+        result = items.sort_by(&:last)
+        flunk "sort_by returned twice" if saved.key?(:result)
+        saved[:expected] = result.map(&:first)
+        saved[:result] = result.freeze
+        resumed = true
+        saved.fetch(:cc).call
+      end
+      assert_equal(saved.fetch(:expected), saved.fetch(:result).map(&:first))
     end
   end
 
