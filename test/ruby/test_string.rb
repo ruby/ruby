@@ -1390,6 +1390,37 @@ class TestString < Test::Unit::TestCase
     end
   end
 
+  def test_subpat_set_chilled_string_in_warning
+    target = eval('"' + "A" * 1000 + '"')
+    EnvUtil.with_chilled_string_warning(proc {target.replace("X" * 100)}) do
+      target[/\w+/] = "B" * 1000
+      assert_equal("B" * 1000, target)
+    end
+
+    target = eval('"' + "A" * 1000 + '"')
+    value = "B" * 1000
+    EnvUtil.with_chilled_string_warning(proc {value.replace("C" * 10)}) do
+      target[/\w+/] = value
+      assert_equal("C" * 10, target)
+    end
+  end
+
+  def test_tr_chilled_string_in_warning
+    target = eval('"abc"')
+    EnvUtil.with_chilled_string_warning(proc {target.replace("a\xE3")}) do
+      assert_raise(ArgumentError) { target.tr!("a", "b") }
+      assert_equal("a\xE3", target)
+    end
+  end
+
+  def test_squeeze_chilled_string_in_warning
+    target = eval('"aa"')
+    EnvUtil.with_chilled_string_warning(proc {target.replace("\uFFFF")}) do
+      target.squeeze!
+      assert_equal("\uFFFF", target)
+    end
+  end
+
   def test_bit_error_messages
     # A message shows the offending Fixnum, as "index 5 out of string" does.
     assert_raise_with_message(IndexError, "bit offset 8 out of string") { S("\x00").bit_set(8) }
