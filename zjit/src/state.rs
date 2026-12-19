@@ -1,7 +1,7 @@
 //! Runtime state of ZJIT.
 
 use crate::codegen::{gen_entry_trampoline, gen_exit_trampoline, gen_function_stub_hit_trampoline, gen_materialize_exit_trampoline, gen_materialize_exit_trampoline_with_counter, trace_compile_size};
-use crate::cruby::{self, rb_bug_panic_hook, rb_vm_insn_count, src_loc, EcPtr, Qnil, Qtrue, rb_profile_frames, rb_profile_frame_full_label, rb_profile_frame_absolute_path, rb_profile_frame_path, VALUE, VM_INSTRUCTION_SIZE, with_vm_lock, rust_str_to_id, rb_funcallv, rb_const_get, rb_cRubyVM};
+use crate::cruby::{self, rb_bug_panic_hook, rb_vm_insn_count, src_loc, EcPtr, Qnil, Qtrue, rb_profile_frames, rb_profile_frame_full_label, rb_profile_frame_absolute_path, rb_profile_frame_path, VALUE, VM_INSTRUCTION_SIZE, with_gc_disabled, with_vm_lock, rust_str_to_id, rb_funcallv, rb_const_get, rb_cRubyVM};
 use crate::cruby_methods;
 use cruby::{ID, rb_callable_method_entry, get_def_method_serial, rb_gc_register_mark_object, rb_zjit_weak_references_new, ruby_str_to_rust_string_result};
 use std::sync::atomic::Ordering;
@@ -653,8 +653,9 @@ pub fn trace_invalidation<RF, F, R>(reason_func: RF, func: F) -> R
         return func();
     }
 
-    // Capture backtrace and emit begin event before patching
-    let frames = capture_ruby_frames();
+    // Capture backtrace and emit begin event before patching; rb_profile_frame_full_label()
+    // allocates Ruby Strings, so keep GC disabled while resolving frames.
+    let frames = with_gc_disabled(capture_ruby_frames);
     let mut reason: String = "".into();
     if let Some(tracer) = ZJITState::get_tracer() {
         let ts = tracer.elapsed_ns();

@@ -208,9 +208,9 @@ pub extern "C" fn rb_zjit_iseq_gen_entry_point(iseq: IseqPtr, ec: EcPtr, jit_exc
         return std::ptr::null();
     }
 
-    // Take a lock to avoid writing to ISEQ in parallel with Ractors.
-    // with_vm_lock() does nothing if the program doesn't use Ractors.
-    with_vm_lock(src_loc!(), || {
+    // Take a lock to avoid writing to ISEQ in parallel with Ractors. Keep GC enabled until we
+    // compile, because rb_gc_disable() finishes lazy sweeping on every call.
+    with_vm_lock_no_gc_disable(src_loc!(), || {
         if !can_start_compile() {
             return std::ptr::null();
         }
@@ -252,19 +252,10 @@ fn gen_iseq_entry_point(cb: &mut CodeBlock, iseq: IseqPtr, jit_exception: bool) 
         return gen_exception_handler_counter(cb);
     }
 
-    trace_compile_phase_with(|| iseq_get_location(iseq, 0), || {
-        // Compile ISEQ into High-level IR
-        let function = crate::stats::with_time_stat(Counter::compile_hir_time_ns, || compile_iseq(iseq).inspect_err(|_| {
-            incr_counter!(failed_iseq_count);
-        }))?;
-
-        // Compile the High-level IR
-        let IseqCodePtrs { start_ptr, .. } = gen_iseq(cb, iseq, Some(&function)).inspect_err(|err| {
-            debug!("{err:?}: gen_iseq failed: {}", iseq_get_location(iseq, 0));
-        })?;
-
-        Ok(start_ptr)
-    })
+    let IseqCodePtrs { start_ptr, .. } = gen_iseq(cb, iseq).inspect_err(|err| {
+        debug!("{err:?}: gen_iseq failed: {}", iseq_get_location(iseq, 0));
+    })?;
+    Ok(start_ptr)
 }
 
 /// Invalidate an ISEQ version and allow it to be recompiled on the next call.
@@ -358,7 +349,7 @@ pub fn gen_entry_trampoline(cb: &mut CodeBlock) -> Result<CodePtr, CompileError>
 }
 
 /// Compile an ISEQ into machine code if not compiled yet
-fn gen_iseq(cb: &mut CodeBlock, iseq: IseqPtr, function: Option<&Function>) -> Result<IseqCodePtrs, CompileError> {
+fn gen_iseq(cb: &mut CodeBlock, iseq: IseqPtr) -> Result<IseqCodePtrs, CompileError> {
     // Return an existing pointer if it's already compiled
     let payload = get_or_create_iseq_payload(iseq);
     let last_status = payload.versions.last().map(|version| &unsafe { version.as_ref() }.status);
@@ -372,15 +363,12 @@ fn gen_iseq(cb: &mut CodeBlock, iseq: IseqPtr, function: Option<&Function>) -> R
         return Err(CompileError::IseqVersionLimitReached);
     }
 
-    // Compile the ISEQ. When function is None, this is a lazy compile
-    // from a stub hit -- wrap in a trace event covering the full compile.
+    // Compiling needs GC disabled (see with_vm_lock()).
     let mut version = IseqVersion::new(iseq);
     let start_pos = cb.get_write_pos();
-    let code_ptrs = if function.is_none() {
-        trace_compile_phase_with(|| iseq_get_location(iseq, 0), || gen_iseq_body(cb, iseq, version, function))
-    } else {
-        gen_iseq_body(cb, iseq, version, function)
-    };
+    let code_ptrs = with_gc_disabled(|| {
+        trace_compile_phase_with(|| iseq_get_location(iseq, 0), || gen_iseq_body(cb, iseq, version))
+    });
     match &code_ptrs {
         Ok(code_ptrs) => {
             unsafe { version.as_mut() }.status = IseqStatus::Compiled(code_ptrs.clone());
@@ -421,23 +409,20 @@ pub fn trace_compile_size_with<S: AsRef<str>>(cb: &CodeBlock, name: impl FnOnce(
 }
 
 /// Compile an ISEQ into machine code
-fn gen_iseq_body(cb: &mut CodeBlock, iseq: IseqPtr, mut version: IseqVersionRef, function: Option<&Function>) -> Result<IseqCodePtrs, CompileError> {
+fn gen_iseq_body(cb: &mut CodeBlock, iseq: IseqPtr, mut version: IseqVersionRef) -> Result<IseqCodePtrs, CompileError> {
     // If we ran out of code region, we shouldn't attempt to generate new code.
     if cb.has_dropped_bytes() {
         return Err(CompileError::OutOfMemory);
     }
 
-    // Convert ISEQ into optimized High-level IR if not given
-    let function = match function {
-        Some(function) => function,
-        None => &crate::stats::with_time_stat(Counter::compile_hir_time_ns, || compile_iseq(iseq))?,
-    };
+    // Convert ISEQ into optimized High-level IR
+    let function = crate::stats::with_time_stat(Counter::compile_hir_time_ns, || compile_iseq(iseq))?;
 
     // Compile the High-level IR
     let (iseq_code_ptrs, gc_offsets, iseq_calls) =
         trace_compile_phase("codegen", || {
             let (iseq_code_ptrs, gc_offsets, iseq_calls) =
-                crate::stats::with_time_stat(Counter::compile_lir_time_ns, || gen_function(cb, iseq, version, function))?;
+                crate::stats::with_time_stat(Counter::compile_lir_time_ns, || gen_function(cb, iseq, version, &function))?;
 
             // Stub callee ISEQs for JIT-to-JIT calls
             trace_compile_phase("generate_jit_jit_stubs", || {
@@ -4091,7 +4076,7 @@ c_callable! {
             }
         }
 
-        with_vm_lock(src_loc!(), || {
+        with_vm_lock_no_gc_disable(src_loc!(), || {
             let compiled_iseq: IseqPtr = compiled_iseq_raw.as_iseq();
             let payload = get_or_create_iseq_payload(compiled_iseq);
             if let Some(version) = payload.versions.last_mut() {
@@ -4134,7 +4119,8 @@ c_callable! {
             unsafe { rb_set_cfp_sp(cfp, sp) };
         }
 
-        let stub_hit = || {
+        // Keep GC enabled across non-compiling paths so stub hits don't finish lazy sweeping.
+        with_vm_lock_no_gc_disable(src_loc!(), || {
             // Reclaim the stub's Rc under the VM lock since Rc's refcount is not atomic.
             // Recreating it lets us move the reference into `incoming` or drop it to free memory.
             let iseq_call = unsafe { Rc::from_raw(iseq_call_ptr as *const IseqCall) };
@@ -4215,9 +4201,7 @@ c_callable! {
             }
 
             // If we already know we can't compile the ISEQ, or there is insufficient native
-            // stack space, fail early without cb.mark_all_executable().
-            // TODO: Alan thinks the payload status part of this check can happen without the VM lock, since the whole
-            // code path can be made read-only. But you still need the check as is while holding the VM lock in any case.
+            // stack space, fail early without cb.mark_all_executable() or disabling GC.
             let cb = ZJITState::get_code_block();
             let native_stack_full = unsafe { rb_ec_stack_check(ec as _) } != 0;
             // A call from JIT code compiles the callee here, not in rb_zjit_iseq_gen_entry_point(), so
@@ -4230,13 +4214,17 @@ c_callable! {
             payload.self_is_heap_object = !cme.is_null()
                 && iseq_self_is_heap_object(iseq, unsafe { (*cme).owner });
             let last_status = payload.versions.last().map(|version| &unsafe { version.as_ref() }.status);
+            let is_compiled = matches!(last_status, Some(IseqStatus::Compiled(_)));
             let compile_error = match last_status {
-                Some(IseqStatus::CantCompile(err)) => Some(err),
-                _ if !can_start_compile() => Some(&CompileError::OutOfMemory),
+                // Checked first: running the callee in the interpreter needs the native stack too
                 _ if native_stack_full => {
                     incr_counter!(skipped_native_stack_full);
                     Some(&CompileError::NativeStackTooLarge)
                 },
+                Some(IseqStatus::Compiled(_)) => None,
+                Some(IseqStatus::CantCompile(err)) => Some(err),
+                _ if !can_start_compile() => Some(&CompileError::OutOfMemory),
+                _ if payload.versions.len() >= max_iseq_versions() => Some(&CompileError::IseqVersionLimitReached),
                 _ => None,
             };
             if let Some(compile_error) = compile_error {
@@ -4248,7 +4236,7 @@ c_callable! {
             }
 
             // Exit to the interpreter until the callee ISEQ collects enough profiles.
-            if !unsafe { rb_zjit_iseq_has_profiled_enough(iseq) } {
+            if !is_compiled && !unsafe { rb_zjit_iseq_has_profiled_enough(iseq) } {
                 // Preserve the reference owned by the stub when iseq_call is dropped.
                 unsafe { Rc::increment_strong_count(iseq_call_ptr as *const IseqCall); }
                 prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, None);
@@ -4272,33 +4260,6 @@ c_callable! {
             });
             cb.mark_all_executable();
             code_ptr.raw_ptr(cb)
-        };
-
-        // Skip disabling GC until we figure out whether stub_hit() would compile the ISEQ.
-        // Disabling GC would finish any lazy sweep here.
-        with_vm_lock_no_gc_disable(src_loc!(), || {
-            let payload = get_iseq_payload_ptr(unsafe { &*(iseq_call_ptr as *const IseqCall) }.iseq.get());
-            let cant_compile = !payload.is_null() && matches!(
-                unsafe { &*payload }.versions.last().map(|version| &unsafe { version.as_ref() }.status),
-                Some(IseqStatus::CantCompile(_)));
-
-            // If we know we can't compile the ISEQ, call stub_hit() without disabling GC.
-            if cant_compile || ZJITState::get_code_block().has_dropped_bytes() {
-                #[cfg(debug_assertions)]
-                let gc_count = unsafe { rb_gc_count() };
-                let code_ptr = stub_hit();
-                #[cfg(debug_assertions)]
-                assert_eq!(gc_count, unsafe { rb_gc_count() }, "GC must not run in function_stub_hit with the GC enabled");
-                return code_ptr;
-            }
-
-            // A compile needs the GC disabled. See: with_vm_lock()
-            let gc_disabled = unsafe { rb_gc_disable() }.test();
-            let code_ptr = stub_hit();
-            if !gc_disabled {
-                unsafe { rb_gc_enable(); }
-            }
-            code_ptr
         })
     }
 }
@@ -4306,7 +4267,7 @@ c_callable! {
 /// Compile an ISEQ for a function stub
 fn function_stub_hit_body(cb: &mut CodeBlock, iseq_call: &IseqCallRef) -> Result<CodePtr, CompileError> {
     // Compile the stubbed ISEQ
-    let IseqCodePtrs { start_ptr, jit_entry_ptrs } = gen_iseq(cb, iseq_call.iseq.get(), None).inspect_err(|err| {
+    let IseqCodePtrs { start_ptr, jit_entry_ptrs } = gen_iseq(cb, iseq_call.iseq.get()).inspect_err(|err| {
         debug!("{err:?}: gen_iseq failed: {}", iseq_get_location(iseq_call.iseq.get(), 0));
     })?;
 
