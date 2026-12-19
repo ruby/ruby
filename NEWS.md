@@ -130,10 +130,9 @@ Note: We're only listing outstanding class updates.
     * Global compaction no longer counts overlapping CPU intervals in scalar GC
       timing statistics. Profiler wall-time intervals are unchanged.
       [[GH-18976]]
-    * `GC.stat` reports new keys `:total_malloc_bytes`, `:total_free_bytes`
-      and `:collectible_wb_unprotected_objects`.  `:heap_allocatable_slots`
-      was replaced by `:heap_allocatable_bytes`.
-      [[GH-16919]] [[GH-19890]] [[GH-16508]]
+    * `GC.stat` reports the new key `:collectible_wb_unprotected_objects`.
+      `:heap_allocatable_slots` was replaced by `:heap_allocatable_bytes`.
+      [[GH-19890]] [[GH-16508]]
     * On 64-bit platforms, the default GC has 12 size pools instead of 5,
       as reported by `GC.stat_heap`.  [[GH-16282]]
     * `GC.latest_gc_info(:retained_weak_references_count)` was removed.
@@ -1125,7 +1124,6 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [GH-16322]: https://github.com/ruby/ruby/pull/16322
 [GH-16470]: https://github.com/ruby/ruby/pull/16470
 [GH-16508]: https://github.com/ruby/ruby/pull/16508
-[GH-16919]: https://github.com/ruby/ruby/pull/16919
 [GH-16966]: https://github.com/ruby/ruby/pull/16966
 [GH-17014]: https://github.com/ruby/ruby/pull/17014
 [GH-17100]: https://github.com/ruby/ruby/pull/17100
