@@ -91,5 +91,102 @@ class TestMethodCache < Test::Unit::TestCase
       assert_equal :shadowed, call_bar.(c1.new)
     RUBY
   end
+
+  def test_leaf_class_caches_after_warmup
+    assert_separately([], <<~'RUBY')
+      base = Class.new { def foo = :base; def bar(a, b = 1) = [a, b]; def method_missing(*) = :missing }
+      leaf = Class.new(base)
+      obj = leaf.new
+      call_foo = ->(o) { o.foo }
+      call_bar = ->(o) { o.bar(1) }
+      call_baz = ->(o) { o.baz }
+      assert_equal :base, call_foo.(obj)
+      assert_equal [1, 1], call_bar.(obj)
+      assert_equal :missing, call_baz.(obj)
+      assert_not_respond_to obj, :baz
+      Process.warmup
+
+      assert_equal [1, 2], obj.bar(1, 2)
+      assert_equal [1, 1], call_bar.(obj)
+      leaf.class_eval { def foo = :leaf; def baz = :baz }
+      assert_equal :leaf, call_foo.(obj)
+      assert_equal :baz, call_baz.(obj)
+      assert_respond_to obj, :baz
+      leaf.class_eval { remove_method :foo }
+      assert_equal :base, call_foo.(obj)
+      leaf.class_eval { undef_method :foo }
+      assert_equal :missing, call_foo.(obj)
+      leaf.class_eval { def foo = :again }
+      assert_equal :again, call_foo.(obj)
+      assert_equal [1, 1], call_bar.(obj)
+      assert_equal [1, 2], obj.bar(1, 2)
+    RUBY
+  end
+
+  def test_singleton_caches_after_warmup
+    assert_separately([], <<~'RUBY')
+      $VERBOSE = nil
+      obj = Object.new
+      def obj.foo = :old
+      call_foo = ->(o) { o.foo }
+      call_to_s = ->(o) { o.to_s }
+      assert_equal :old, call_foo.(obj)
+      call_to_s.(obj)
+      Process.warmup
+
+      def obj.foo = :new
+      def obj.to_s = "custom"
+      assert_equal :new, call_foo.(obj)
+      assert_equal "custom", call_to_s.(obj)
+      obj.singleton_class.send(:remove_method, :to_s)
+      assert_not_equal "custom", call_to_s.(obj)
+    RUBY
+  end
+
+  def test_caches_after_warmup_survive_compaction_and_rewarmup
+    assert_separately([], <<~'RUBY')
+      $VERBOSE = nil
+      klasses = Array.new(50) { |i| Class.new { define_method(:v) { i }; def w(a, k: 0) = a + k } }
+      objs = klasses.map(&:new)
+      call_v = ->(o) { o.v }
+      call_w = ->(o) { o.w(1) }
+      objs.each { |o| call_v.(o); call_w.(o) }
+      Process.warmup
+
+      objs.each_with_index do |o, i|
+        assert_equal 3, o.w(1, k: 2)
+        klasses[i].class_eval { define_method(:v) { -i } } if i.even?
+      end
+      GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      objs.each_with_index do |o, i|
+        assert_equal(i.even? ? -i : i, call_v.(o))
+        assert_equal 1, call_w.(o)
+      end
+
+      Process.warmup
+      klasses.each_with_index { |k, i| k.class_eval { define_method(:v) { i * 10 } } if i.odd? }
+      objs.each_with_index do |o, i|
+        assert_equal(i.even? ? -i : i * 10, call_v.(o))
+        assert_equal 3, o.w(1, k: 2)
+      end
+    RUBY
+  end
+
+  def test_caches_after_warmup_with_ractor
+    assert_separately([], <<~'RUBY')
+      $VERBOSE = nil
+      class WarmupRactorCache; def foo = :old; def bar = :bar; end
+      obj = WarmupRactorCache.new
+      obj.foo
+      obj.bar
+      Process.warmup
+
+      class WarmupRactorCache; def foo = :new; end
+      assert_equal [:new, :bar], Ractor.new { o = WarmupRactorCache.new; [o.foo, o.bar] }.value
+      assert_equal :new, obj.foo
+      class WarmupRactorCache; def bar = :bar2; end
+      assert_equal [:new, :bar2], Ractor.new { o = WarmupRactorCache.new; [o.foo, o.bar] }.value
+    RUBY
+  end
 end
 

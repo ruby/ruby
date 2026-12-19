@@ -2192,8 +2192,8 @@ vm_populate_cc(VALUE klass, const struct rb_callinfo * const ci, ID mid)
         // Is this possible after rb_callable_method_entry ?
         cc_tbl = rb_vm_cc_table_create(1);
     }
-    else if (rb_multi_ractor_p()) {
-        cc_tbl = rb_vm_cc_table_dup(cc_tbl);
+    else {
+        cc_tbl = rb_vm_cc_table_writable(cc_tbl);
     }
 
     VM_ASSERT(cme == rb_callable_method_entry(klass, mid));
@@ -2204,11 +2204,12 @@ vm_populate_cc(VALUE klass, const struct rb_callinfo * const ci, ID mid)
 
     struct rb_class_cc_entries *ccs = NULL;
     {
-        VALUE ccs_obj;
-        if (UNLIKELY(rb_managed_id_table_lookup(cc_tbl, mid, &ccs_obj))) {
-            ccs = (struct rb_class_cc_entries *)ccs_obj;
+        bool in_base;
+        ccs = vm_cc_table_lookup(cc_tbl, mid, &in_base);
+        if (UNLIKELY(ccs && in_base)) {
+            ccs = ccs->cme == cme ? rb_vm_ccs_copy(cc_tbl, mid, ccs) : NULL;
         }
-        else {
+        if (!ccs) {
             // Most methods are only called with one argc/flag shape per class.
             ccs = vm_ccs_create(klass, cc_tbl, mid, cme, 1);
         }
@@ -2243,12 +2244,14 @@ retry:
         // CCS data is keyed on method id, so we don't need the method id
         // for doing comparisons in the `for` loop below.
 
-        VALUE ccs_obj;
-        if (rb_managed_id_table_lookup(cc_tbl, mid, &ccs_obj)) {
-            ccs = (struct rb_class_cc_entries *)ccs_obj;
+        bool in_base;
+        if ((ccs = vm_cc_table_lookup(cc_tbl, mid, &in_base))) {
             const int ccs_len = ccs->len;
 
             if (UNLIKELY(METHOD_ENTRY_INVALIDATED(ccs->cme))) {
+                if (in_base || rb_vm_cc_table_sealed_p(cc_tbl)) {
+                    return NULL;
+                }
                 RB_VM_LOCKING() {
                     vm_evict_cc(klass, cc_tbl, mid);
                 }
