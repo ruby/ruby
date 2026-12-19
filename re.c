@@ -22,6 +22,7 @@
 #include "internal/gc.h"
 #include "internal/hash.h"
 #include "internal/imemo.h"
+#include "internal/memsearch.h"
 #include "internal/re.h"
 #include "internal/string.h"
 #include "internal/object.h"
@@ -136,129 +137,6 @@ rb_memcicmp(const void *x, const void *y, rb_len_t len)
     return 0;
 }
 
-#if defined(HAVE_MEMMEM) && !defined(__APPLE__)
-static inline rb_len_t
-rb_memsearch_ss(const unsigned char *xs, rb_len_t m, const unsigned char *ys, rb_len_t n)
-{
-    const unsigned char *y;
-
-    if ((y = memmem(ys, n, xs, m)) != NULL)
-        return y - ys;
-    else
-        return -1;
-}
-#else
-static inline rb_len_t
-rb_memsearch_ss(const unsigned char *xs, rb_len_t m, const unsigned char *ys, rb_len_t n)
-{
-    const unsigned char *x = xs, *xe = xs + m;
-    const unsigned char *y = ys, *ye = ys + n;
-#define VALUE_MAX ((VALUE)~(VALUE)0)
-    VALUE hx, hy, mask = VALUE_MAX >> ((SIZEOF_VALUE - m) * CHAR_BIT);
-
-    if (m > SIZEOF_VALUE)
-        rb_bug("!!too long pattern string!!");
-
-    if (!(y = memchr(y, *x, n - m + 1)))
-        return -1;
-
-    /* Prepare hash value */
-    for (hx = *x++, hy = *y++; x < xe; ++x, ++y) {
-        hx <<= CHAR_BIT;
-        hy <<= CHAR_BIT;
-        hx |= *x;
-        hy |= *y;
-    }
-    /* Searching */
-    while (hx != hy) {
-        if (y == ye)
-            return -1;
-        hy <<= CHAR_BIT;
-        hy |= *y;
-        hy &= mask;
-        y++;
-    }
-    return y - ys - m;
-}
-#endif
-
-static inline rb_len_t
-rb_memsearch_qs(const unsigned char *xs, rb_len_t m, const unsigned char *ys, rb_len_t n)
-{
-    const unsigned char *x = xs, *xe = xs + m;
-    const unsigned char *y = ys;
-    VALUE i, qstable[256];
-
-    /* Preprocessing */
-    for (i = 0; i < 256; ++i)
-        qstable[i] = m + 1;
-    for (; x < xe; ++x)
-        qstable[*x] = xe - x;
-    /* Searching */
-    for (; y + m <= ys + n; y += *(qstable + y[m])) {
-        if (*xs == *y && memcmp(xs, y, m) == 0)
-            return y - ys;
-    }
-    return -1;
-}
-
-static inline unsigned int
-rb_memsearch_qs_utf8_hash(const unsigned char *x, const unsigned char *e)
-{
-    register const unsigned int mix = 8353;
-    register unsigned int h = *x;
-    if (h < 0xC0) {
-        return h + 256;
-    }
-    else if (e - x < (h < 0xE0 ? 2 : h < 0xF0 ? 3 : 4)) {
-        return h + 256;
-    }
-    else if (h < 0xE0) {
-        h *= mix;
-        h += x[1];
-    }
-    else if (h < 0xF0) {
-        h *= mix;
-        h += x[1];
-        h *= mix;
-        h += x[2];
-    }
-    else if (h < 0xF5) {
-        h *= mix;
-        h += x[1];
-        h *= mix;
-        h += x[2];
-        h *= mix;
-        h += x[3];
-    }
-    else {
-        return h + 256;
-    }
-    return (unsigned char)h;
-}
-
-static inline rb_len_t
-rb_memsearch_qs_utf8(const unsigned char *xs, rb_len_t m, const unsigned char *ys, rb_len_t n)
-{
-    const unsigned char *x = xs, *xe = xs + m;
-    const unsigned char *y = ys;
-    VALUE i, qstable[512];
-
-    /* Preprocessing */
-    for (i = 0; i < 512; ++i) {
-        qstable[i] = m + 1;
-    }
-    for (; x < xe; ++x) {
-        qstable[rb_memsearch_qs_utf8_hash(x, xe)] = xe - x;
-    }
-    /* Searching */
-    for (; y + m <= ys + n; y += qstable[rb_memsearch_qs_utf8_hash(y+m, ys+n)]) {
-        if (*xs == *y && memcmp(xs, y, m) == 0)
-            return y - ys;
-    }
-    return -1;
-}
-
 static inline rb_len_t
 rb_memsearch_with_char_size(const unsigned char *xs, rb_len_t m, const unsigned char *ys, rb_len_t n, int char_size)
 {
@@ -289,35 +167,31 @@ rb_memsearch(const void *x0, rb_len_t m, const void *y0, rb_len_t n, rb_encoding
     const unsigned char *x = x0, *y = y0;
 
     if (m > n) return -1;
-    else if (m == n) {
-        return memcmp(x0, y0, m) == 0 ? 0 : -1;
-    }
     else if (m < 1) {
         return 0;
     }
+    else if (m == n) {
+        return memcmp(x0, y0, (size_t)m) == 0 ? 0 : -1;
+    }
     else if (m == 1) {
-        const unsigned char *ys = memchr(y, *x, n);
+        const unsigned char *ys = memchr(y, *x, (size_t)n);
 
         if (ys)
             return ys - y;
         else
             return -1;
     }
-    else if (LIKELY(rb_enc_mbminlen(enc) == 1)) {
-        if (m <= SIZEOF_VALUE) {
-            return rb_memsearch_ss(x0, m, y0, n);
-        }
-        else if (enc == rb_utf8_encoding()){
-            return rb_memsearch_qs_utf8(x0, m, y0, n);
-        }
-    }
-    else if (LIKELY(rb_enc_mbminlen(enc) == 2)) {
+    else if (UNLIKELY(rb_enc_mbminlen(enc) == 2)) {
         return rb_memsearch_wchar(x0, m, y0, n);
     }
-    else if (LIKELY(rb_enc_mbminlen(enc) == 4)) {
+    else if (UNLIKELY(rb_enc_mbminlen(enc) == 4)) {
         return rb_memsearch_qchar(x0, m, y0, n);
     }
-    return rb_memsearch_qs(x0, m, y0, n);
+    else {
+        const size_t pos = rb_memsearch_iatw(x, (size_t)m, y, (size_t)n);
+
+        return pos == IATW_NPOS ? -1 : (rb_len_t)pos;
+    }
 }
 
 static int
