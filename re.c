@@ -4751,6 +4751,7 @@ match_integer_at(int argc, VALUE *argv, VALUE match)
 
     VALUE str = RMATCH(match)->str;
     RUBY_ASSERT(end <= RSTRING_LEN(str), "%"PRIdLEN" > %"PRIdLEN, end, RSTRING_LEN(str));
+    rb_must_asciicompat(str);
 
     char *endp;
     VALUE num = rb_int_parse_cstr(RSTRING_PTR(str) + start, end - start, &endp, NULL,
