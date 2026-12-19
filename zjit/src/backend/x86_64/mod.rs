@@ -511,20 +511,32 @@ impl Assembler {
                     Insn::Mul { left, right, out } => {
                         assert_out_is_phys_reg_or_stack_mem(*out);
 
+                        // imul modifies its first operand in place, so move left into out and modify out.
+                        // Modify SCRATCH0 for a memory out instead, since imul can't modify memory.
+                        // Swap left and right if the move would clobber right, as multiplication commutes.
+                        if let Opnd::Reg(out_reg) = *out {
+                            let out = *out;
+                            let clobbers = |src: Opnd, opnd: Opnd| src != out && Self::has_reg(opnd, out_reg);
+                            if clobbers(*left, *right) {
+                                if clobbers(*right, *left) {
+                                    asm.mov(SCRATCH1_OPND, *right);
+                                    *right = SCRATCH1_OPND;
+                                } else {
+                                    mem::swap(left, right);
+                                }
+                            }
+                        }
+                        *out = lower_stack_membase(asm, *out);
+                        let mem_out = split_memory_write(out, SCRATCH0_OPND);
                         *left = split_stack_membase(asm, *left, SCRATCH0_OPND);
-                        *left = split_if_both_memory(asm, *left, *right, SCRATCH0_OPND);
                         *right = split_stack_membase(asm, *right, SCRATCH1_OPND);
                         *right = split_64bit_immediate(asm, *right, SCRATCH1_OPND);
-                        *out = lower_stack_membase(asm, *out);
-
-                        // imul doesn't have (Mem, Reg) encoding. Swap left and right in that case.
-                        if let (Opnd::Mem(_), Opnd::Reg(_)) = (&left, &right) {
-                            mem::swap(left, right);
-                        }
-
-                        let (out, left) = (*out, *left);
+                        asm_mov(asm, *out, *left, SCRATCH0_OPND);
+                        *left = *out;
                         asm.push_insn(insn);
-                        asm_mov(asm, out, left, SCRATCH0_OPND);
+                        if let Some(mem_out) = mem_out {
+                            asm.store(mem_out, SCRATCH0_OPND);
+                        }
                     }
                     Insn::Not { opnd, out } |
                     Insn::ByteSwap { opnd, out } |
@@ -1336,6 +1348,7 @@ mod tests {
         And,
         Or,
         Xor,
+        Mul,
     }
 
     fn split_binop(kind: BinOpKind, left: Opnd, right: Opnd, out: Opnd) -> Assembler {
@@ -1346,6 +1359,7 @@ mod tests {
             BinOpKind::And => asm.push_insn(Insn::And { left, right, out }),
             BinOpKind::Or => asm.push_insn(Insn::Or { left, right, out }),
             BinOpKind::Xor => asm.push_insn(Insn::Xor { left, right, out }),
+            BinOpKind::Mul => asm.push_insn(Insn::Mul { left, right, out }),
         }
         let block_order = asm.block_order();
         asm.x86_scratch_split(&block_order);
@@ -1359,6 +1373,7 @@ mod tests {
             BinOpKind::And => "and",
             BinOpKind::Or => "or",
             BinOpKind::Xor => "xor",
+            BinOpKind::Mul => "imul",
         }
     }
 
@@ -3088,6 +3103,62 @@ mod tests {
             mov r10, qword ptr [r13 + 0x10]
             mov r13d, 7
             add r13, r10
+        ");
+    }
+
+    #[test]
+    #[cfg(feature = "disasm")]
+    fn test_mul_split_preserves_left() {
+        let lines = split_binop_disasm_lines(BinOpKind::Mul, CFP, C_RET_OPND, C_ARG_OPNDS[0]);
+
+        assert_snapshot!(lines.join("\n"), @"
+            mov rdi, r13
+            imul rdi, rax
+        ");
+    }
+
+    #[test]
+    #[cfg(feature = "disasm")]
+    fn test_mul_split_when_right_equals_out() {
+        let lines = split_binop_disasm_lines(BinOpKind::Mul, CFP, C_ARG_OPNDS[0], C_ARG_OPNDS[0]);
+
+        assert_snapshot!(lines.join("\n"), @"imul rdi, r13");
+    }
+
+    #[test]
+    #[cfg(feature = "disasm")]
+    fn test_mul_split_when_left_equals_out() {
+        let lines = split_binop_disasm_lines(BinOpKind::Mul, CFP, Opnd::mem(64, CFP, 16), CFP);
+
+        assert_snapshot!(lines.join("\n"), @"imul r13, qword ptr [r13 + 0x10]");
+    }
+
+    #[test]
+    #[cfg(feature = "disasm")]
+    fn test_mul_split_output_reg_reused_as_both_memory_bases() {
+        let lines = split_binop_disasm_lines(
+            BinOpKind::Mul,
+            Opnd::mem(64, CFP, 8),
+            Opnd::mem(64, CFP, 16),
+            CFP,
+        );
+
+        assert_snapshot!(lines.join("\n"), @"
+            mov r10, qword ptr [r13 + 0x10]
+            mov r13, qword ptr [r13 + 8]
+            imul r13, r10
+        ");
+    }
+
+    #[test]
+    #[cfg(feature = "disasm")]
+    fn test_mul_split_mem_output() {
+        let lines = split_binop_disasm_lines(BinOpKind::Mul, CFP, C_RET_OPND, stack_mem(2));
+
+        assert_snapshot!(lines.join("\n"), @"
+            mov r11, r13
+            imul r11, rax
+            mov qword ptr [rbp - 0x18], r11
         ");
     }
 
