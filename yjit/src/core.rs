@@ -1799,6 +1799,7 @@ impl IseqPayload {
     pub fn delayed_deallocation(&mut self, blockref: BlockRef) {
         block_assumptions_free(blockref);
         unsafe { blockref.as_ref() }.set_iseq_null();
+        unsafe { blockref.as_ref() }.clear_cme_dependencies();
         self.dead_blocks.push(blockref);
     }
 }
@@ -2523,6 +2524,14 @@ impl Block {
     /// Mark this block as dead by setting its iseq to null.
     pub fn set_iseq_null(&self) {
         self.iseq.replace(ptr::null());
+    }
+
+    /// Drop the method entries of a dead block. Dead blocks no longer track
+    /// them as assumptions, so they should not keep them alive.
+    pub fn clear_cme_dependencies(&self) {
+        for cme_dep in self.cme_dependencies.iter() {
+            cme_dep.set(ptr::null());
+        }
     }
 
     // Compute the size of the block code
