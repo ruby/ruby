@@ -771,6 +771,138 @@ static VALUE
 rb_reg_preprocess(const char *p, const char *end, rb_encoding *enc,
         rb_encoding **fixed_enc, onig_errmsg_buffer err, int options);
 
+static inline int
+next_char(const char **pp, const char *e, rb_encoding *enc, bool fast)
+{
+    const char *p = *pp;
+    if (LIKELY(fast)) {
+        if (p >= e) return -1;
+        int c = *p++;
+        *pp = p;
+        return ISASCII(c) ? c : -1;
+    }
+    else {
+        int r = rb_enc_precise_mbclen(p, e, enc);
+        if (MBCLEN_CHARFOUND_P(r)) {
+            *pp += MBCLEN_CHARFOUND_LEN(r);
+            return rb_enc_mbc_to_codepoint(p, e, enc);
+        }
+        else {
+            *pp += 1;
+            return -1;
+        }
+    }
+}
+
+static rb_len_t
+rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, int options)
+{
+    const char *p = (const char *)ptr, *end = p + len;
+    VALUE groups_tmp;
+    uint8_t *groups = ALLOCV_N(uint8_t, groups_tmp, (size_t)(len / 2 / rb_enc_mbminlen(enc) + 8) / 8);
+    size_t ngroups = 0, class_depth = 0;
+    int class_start = 0, extended = (options & ONIG_OPTION_EXTEND) != 0;
+    rb_len_t result = len;
+    const bool fast = rb_str_encindex_fastpath(rb_enc_to_index(enc));
+
+#define NEXT(p) next_char(&(p), end, enc, fast)
+    while (p < end) {
+        const char *start = p;
+        int c = NEXT(p);
+        if (c == -1) {
+            if (class_depth) class_start = 0;
+        }
+        else if (c == '\\') {
+            while (p < end) {
+                c = NEXT(p);
+                if (c == 'c' ||
+                    ((c == 'C' || c == 'M') && NEXT(p) == '-')) {
+                    if (NEXT(p) == '\\') {
+                        continue;
+                    }
+                }
+                break;
+            }
+            if (class_depth) class_start = 0;
+        }
+        else if (class_depth) {
+            if (c == '[') {
+                class_depth++;
+                class_start = 1;
+            }
+            else if (c == ']' && !class_start) {
+                class_depth--;
+                class_start = 0;
+            }
+            else if (c == '^' && class_start == 1) {
+                class_start = 2;
+            }
+            else {
+                class_start = 0;
+            }
+        }
+        else if (c == '[' /* ']' */) {
+            class_depth++;
+            class_start = 1;
+        }
+        else if (c == '#') {
+            if (!extended) continue;
+            do {
+                if (p >= end) {
+                    result = start - (const char *)ptr;
+                    break;
+                }
+            } while (NEXT(p) != '\n');
+        }
+        else if (c == '(') {
+            const char *q = p;
+            int next_extended = extended, negative = 0, has_option = 0;
+            if (q < end && NEXT(q) == '?' && q < end) {
+                c = NEXT(q);
+                if (c == '#') {
+                    p = q;
+                    while (p < end && /*'(' '?' '#'*/(c = NEXT(p)) != ')') {
+                        if (c == '\\' && p < end) NEXT(p);
+                    }
+                    continue;
+                }
+                while (c == '-' || char_to_option(c)) {
+                    if (c == '-') negative = 1;
+                    else {
+                        has_option = 1;
+                        if (c == 'x') next_extended = !negative;
+                    }
+                    if (q == end) break;
+                    c = NEXT(q);
+                }
+                if (c == ':') {
+                    p = q;
+                }
+                else if (/*'(' '?'...*/ c == ')' && has_option) {
+                    p = q;
+                    extended = next_extended;
+                    continue;
+                }
+                else next_extended = extended; /* (? ... ) */
+            }
+            if (ngroups > (size_t)len / 2)
+                rb_raise(rb_eRegexpError, "too many open parentheses");
+            size_t idx = ngroups / 8, bits = ngroups % 8;
+            uint8_t g = (bits ? groups[idx] & ~(~0u << bits) : 0);
+            groups[idx] = g | (extended << bits);
+            ngroups++;
+            extended = next_extended;
+        }
+        else if (c == ')' && ngroups) {
+            --ngroups;
+            extended = (groups[ngroups / 8] >> (ngroups % 8)) & 1;
+        }
+    }
+#undef NEXT
+    ALLOCV_END(groups_tmp);
+    return result;
+}
+
 static VALUE
 rb_reg_str_with_term(VALUE re, int term)
 {
@@ -862,8 +994,14 @@ rb_reg_str_with_term(VALUE re, int term)
     }
 
     rb_str_buf_cat2(str, ":");
+    const rb_len_t src_len = len;
     if (rb_enc_asciicompat(enc)) {
+        len = rb_reg_trailing_comment_start(ptr, len, enc, options);
         rb_reg_expr_str(str, (char*)ptr, len, enc, NULL, term);
+        if (len < src_len) {
+            rb_reg_expr_str(str, (char*)ptr + len, src_len - len, enc, NULL, term);
+            rb_str_cat_cstr(str, "\n");
+        }
         rb_str_buf_cat2(str, ")");
     }
     else {
@@ -883,7 +1021,13 @@ rb_reg_str_with_term(VALUE re, int term)
         memcpy(paren, s, n);
         rb_str_resize(str, RSTRING_LEN(str) - n);
 
+        len = rb_reg_trailing_comment_start(ptr, len, enc, options);
         rb_reg_expr_str(str, (char*)ptr, len, enc, NULL, term);
+        if (len < src_len) {
+            rb_reg_expr_str(str, (char*)ptr + len, src_len - len, enc, NULL, term);
+            rb_str_cat_conv_enc_opts(str, RSTRING_LEN(str),
+                                     "\n", 1, rb_usascii_encoding(), 0, Qnil);
+        }
         rb_str_buf_cat(str, paren, n);
     }
     rb_enc_copy(str, re);
