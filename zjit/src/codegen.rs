@@ -2210,17 +2210,13 @@ fn gen_invoke_proc_iseq_dynamic(
     asm.stack_map(stack_map, jit_frame, state.depth);
 
     // Push callee environment and control frame with dynamic local_table_size.
-    asm_comment!(asm, "push dynamic proc block frame");
-    let local_bytes = asm.lshift(local_table_size, Opnd::UImm(SIZEOF_VALUE.trailing_zeros() as u64));
-    let sp_plus_locals = asm.add(SP, local_bytes);
-    let ep = asm.add(sp_plus_locals, Opnd::UImm(((stack_size + VM_ENV_DATA_SIZE.to_usize() - 1) * SIZEOF_VALUE) as u64));
-    asm.store(Opnd::mem(64, ep, -2 * SIZEOF_VALUE_I32), 0.into());
-    asm.store(Opnd::mem(64, ep, -SIZEOF_VALUE_I32), specval);
-    asm.store(Opnd::mem(64, ep, 0), (VM_FRAME_MAGIC_BLOCK | VM_FRAME_FLAG_LAMBDA).into());
-
-    asm.mov(ControlFrame::CALLEE.block_code(), 0.into());
-    asm.mov(ControlFrame::CALLEE.self_(), captured_self);
-    asm.mov(ControlFrame::CALLEE.ep(), ep);
+    let ep = gen_push_frame(asm, PushFrameLayout::DynamicIseq { base: stack_size, local_size: local_table_size }, PushFrameArgs {
+        recv: captured_self,
+        cme: std::ptr::null(),
+        frame_type: VM_FRAME_MAGIC_BLOCK | VM_FRAME_FLAG_LAMBDA,
+        specval,
+        write_block_code: true,
+    });
 
     asm_comment!(asm, "switch to new SP register");
     let new_sp = asm.add(ep, (SIZEOF_VALUE as i64).into());
@@ -3992,6 +3988,19 @@ fn gen_prepare_non_leaf_call_with_operand_stack(
     asm.stack_map(stack_map, jit_frame, state.depth);
 }
 
+/// Layout of a frame pushed by gen_push_frame()
+#[derive(Clone, Copy)]
+enum PushFrameLayout {
+    Static(FrameLayout),
+    DynamicIseq { base: usize, local_size: Opnd },
+}
+
+impl From<FrameLayout> for PushFrameLayout {
+    fn from(layout: FrameLayout) -> Self {
+        Self::Static(layout)
+    }
+}
+
 /// Frame metadata written by gen_push_frame()
 struct PushFrameArgs {
     recv: Opnd,
@@ -4005,51 +4014,73 @@ struct PushFrameArgs {
     write_block_code: bool,
 }
 
-/// Compile an interpreter frame
-fn gen_push_frame(asm: &mut Assembler, layout: FrameLayout, frame: PushFrameArgs) {
+/// Compile an interpreter frame and return its EP operand.
+fn gen_push_frame(asm: &mut Assembler, layout: impl Into<PushFrameLayout>, frame: PushFrameArgs) -> Opnd {
+    let layout = layout.into();
     // Locals are written by the callee frame on side-exits or non-leaf calls
 
     // See vm_push_frame() for details
     asm_comment!(asm, "push cme, specval, frame type");
-    // ep[-2]: CME
-    asm.store(layout.env_slot(EnvField::MeCref), VALUE::from(frame.cme).into());
+    let ep = match layout {
+        PushFrameLayout::Static(_) => None,
+        PushFrameLayout::DynamicIseq { base, local_size } => {
+            let local_bytes = asm.lshift(local_size, Opnd::UImm(u64::from(SIZEOF_VALUE.trailing_zeros())));
+            let sp_plus_locals = asm.add(SP, local_bytes);
+            let disp = u64::try_from((base + VM_ENV_DATA_SIZE.to_usize() - 1) * SIZEOF_VALUE).unwrap();
+            Some(asm.add(sp_plus_locals, Opnd::UImm(disp)))
+        }
+    };
+    let env_slot = |field: EnvField| match layout {
+        PushFrameLayout::Static(layout) => layout.env_slot(field),
+        PushFrameLayout::DynamicIseq { .. } => Opnd::mem(VALUE_BITS, ep.unwrap(), field.disp()),
+    };
+    // ep[-2]: CME (or 0 for block/proc)
+    asm.store(env_slot(EnvField::MeCref), VALUE::from(frame.cme).into());
     // ep[-1]: specval
-    asm.store(layout.env_slot(EnvField::Specval), frame.specval);
+    asm.store(env_slot(EnvField::Specval), frame.specval);
     // ep[0]: ENV_FLAGS
-    asm.store(layout.env_slot(EnvField::Flags), frame.frame_type.into());
+    asm.store(env_slot(EnvField::Flags), frame.frame_type.into());
 
     asm_comment!(asm, "push callee control frame");
 
-    if layout.has_iseq() {
-        // PC, SP, and ISEQ are written lazily by the callee on side-exits, non-leaf calls, or GC.
-        // cfp->jit_return will be written by gen_entry_point() on the callee after this frame push.
-        if frame.write_block_code {
-            asm_comment!(asm, "write block_code for iseq that may use it");
+    match layout {
+        PushFrameLayout::Static(layout) if !layout.has_iseq() => {
+            // C frames don't have a PC and ISEQ in normal operation. ISEQ frames set PC on gen_write_jit_frame().
+            // When runtime checks are enabled we poison the PC for C frames so accidental reads stand out.
+            if let Some(pc) = PC_POISON {
+                asm.mov(ControlFrame::CALLEE.pc(), Opnd::const_ptr(pc));
+            }
+            let new_sp = asm.lea(layout.sp());
+            asm.mov(ControlFrame::CALLEE.sp(), new_sp);
+            // block_code must be written explicitly because the interpreter reads
+            // captured->code.ifunc directly from cfp->block_code (not through JITFrame).
+            // Without this, stale data from a previous frame occupying this CFP slot
+            // can be used as an ifunc pointer, causing a segfault.
             asm.mov(ControlFrame::CALLEE.block_code(), 0.into());
+            // C frames share a single static JITFrame (rb_zjit_c_frame). Setting
+            // cfp->jit_return to the ZJIT_JIT_RETURN_C_FRAME sentinel tells
+            // CFP_ZJIT_FRAME() to use that shared frame, so we don't need to
+            // allocate a per-call JITFrame for C method pushes.
+            asm.mov(ControlFrame::CALLEE.jit_return(), (ZJIT_JIT_RETURN_C_FRAME as usize).into());
         }
-    } else {
-        // C frames don't have a PC and ISEQ in normal operation. ISEQ frames set PC on gen_write_jit_frame().
-        // When runtime checks are enabled we poison the PC for C frames so accidental reads stand out.
-        if let Some(pc) = PC_POISON {
-            asm.mov(ControlFrame::CALLEE.pc(), Opnd::const_ptr(pc));
+        PushFrameLayout::Static(_) | PushFrameLayout::DynamicIseq { .. } => {
+            // PC, SP, and ISEQ are written lazily by the callee on side-exits, non-leaf calls, or GC.
+            // cfp->jit_return will be written by gen_entry_point() on the callee after this frame push.
+            if frame.write_block_code {
+                asm_comment!(asm, "write block_code for iseq that may use it");
+                asm.mov(ControlFrame::CALLEE.block_code(), 0.into());
+            }
         }
-        let new_sp = asm.lea(layout.sp());
-        asm.mov(ControlFrame::CALLEE.sp(), new_sp);
-        // block_code must be written explicitly because the interpreter reads
-        // captured->code.ifunc directly from cfp->block_code (not through JITFrame).
-        // Without this, stale data from a previous frame occupying this CFP slot
-        // can be used as an ifunc pointer, causing a segfault.
-        asm.mov(ControlFrame::CALLEE.block_code(), 0.into());
-        // C frames share a single static JITFrame (rb_zjit_c_frame). Setting
-        // cfp->jit_return to the ZJIT_JIT_RETURN_C_FRAME sentinel tells
-        // CFP_ZJIT_FRAME() to use that shared frame, so we don't need to
-        // allocate a per-call JITFrame for C method pushes.
-        asm.mov(ControlFrame::CALLEE.jit_return(), (ZJIT_JIT_RETURN_C_FRAME as usize).into());
     }
 
     asm.mov(ControlFrame::CALLEE.self_(), frame.recv);
-    let ep = asm.lea(layout.ep());
+    let ep = ep.unwrap_or_else(|| match layout {
+        PushFrameLayout::Static(layout) => asm.lea(layout.ep()),
+        PushFrameLayout::DynamicIseq { .. } => unreachable!(),
+    });
     asm.mov(ControlFrame::CALLEE.ep(), ep);
+
+    ep
 }
 
 /// Jump to `target` if CFP <= SP + peak_bytes.
