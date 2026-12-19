@@ -819,35 +819,6 @@ rb_int_zero_p(VALUE num)
 
 /*
  *  call-seq:
- *    nonzero?  ->  self or nil
- *
- *  Returns +self+ if +self+ is not a zero value, +nil+ otherwise;
- *  uses method <tt>zero?</tt> for the evaluation.
- *
- *  The returned +self+ allows the method to be chained:
- *
- *    a = %w[z Bb bB bb BB a aA Aa AA A]
- *    a.sort {|a, b| (a.downcase <=> b.downcase).nonzero? || a <=> b }
- *    # => ["A", "a", "AA", "Aa", "aA", "BB", "Bb", "bB", "bb", "z"]
- *
- *  Of the Core and Standard Library classes,
- *  Integer, Float, Rational, and Complex use this implementation.
- *
- *  Related: #zero?
- *
- */
-
-static VALUE
-num_nonzero_p(VALUE num)
-{
-    if (RTEST(num_funcall0(num, rb_intern("zero?")))) {
-        return Qnil;
-    }
-    return num;
-}
-
-/*
- *  call-seq:
  *    to_int -> integer
  *
  *  Returns +self+ as an integer;
@@ -6529,7 +6500,6 @@ Init_Numeric(void)
     rb_define_method(rb_cNumeric, "to_int", num_to_int, 0);
 
     rb_define_method(rb_cNumeric, "zero?", num_zero_p, 0);
-    rb_define_method(rb_cNumeric, "nonzero?", num_nonzero_p, 0);
 
     rb_define_method(rb_cNumeric, "floor", num_floor, -1);
     rb_define_method(rb_cNumeric, "ceil", num_ceil, -1);

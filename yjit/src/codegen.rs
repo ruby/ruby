@@ -5463,6 +5463,31 @@ fn jit_rb_int_equal(
     true
 }
 
+fn jit_rb_int_zero_p(
+    _jit: &mut JITState,
+    asm: &mut Assembler,
+    _ci: *const rb_callinfo,
+    _cme: *const rb_callable_method_entry_t,
+    _block: Option<BlockHandler>,
+    _argc: i32,
+    _known_recv_class: Option<VALUE>,
+) -> bool {
+    let recv_type = asm.ctx.get_opnd_type(StackOpnd(0));
+    let recv = asm.stack_pop(1);
+    if recv_type != Type::Fixnum {
+        asm_comment!(asm, "guard object is fixnum");
+        asm.test(recv, Opnd::Imm(RUBY_FIXNUM_FLAG as i64));
+        asm.jz(Target::side_exit(Counter::opt_zero_p_not_fixnum));
+    }
+
+    asm_comment!(asm, "Integer#zero?");
+    asm.cmp(recv, Opnd::UImm(VALUE::fixnum_from_usize(0).as_u64()));
+    let ret = asm.csel_e(Qtrue.into(), Qfalse.into());
+    let dst = asm.stack_push(Type::UnknownImm);
+    asm.mov(dst, ret);
+    true
+}
+
 fn jit_rb_int_succ(
     _jit: &mut JITState,
     asm: &mut Assembler,
@@ -7834,6 +7859,17 @@ fn gen_send_iseq(
             // Pop empty splat array which passes nothing
             if let Some(0) = splat_array_length {
                 asm.stack_pop(1);
+            }
+
+            if block_arg_type.is_none() && !kw_splat && splat_array_length.is_none() {
+                if let Some(known_codegen) = lookup_cfunc_codegen(unsafe { (*cme).def }) {
+                    let expected_stack_after = asm.ctx.get_stack_size() as i32 - argc;
+                    if asm.with_leaf_ccall(|asm| known_codegen(jit, asm, ci, cme, None, argc, None)) {
+                        assert_eq!(expected_stack_after, asm.ctx.get_stack_size() as i32);
+                        gen_counter_incr(jit, asm, Counter::num_send_iseq_inline);
+                        return jump_to_next_insn(jit, asm);
+                    }
+                }
             }
 
             asm_comment!(asm, "inlined leaf builtin");
@@ -11084,6 +11120,7 @@ pub fn yjit_reg_method_codegen_fns() {
         reg_method_codegen(rb_cInteger, "===", jit_rb_int_equal);
 
         reg_method_codegen(rb_cInteger, "succ", jit_rb_int_succ);
+        reg_method_codegen(rb_cInteger, "zero?", jit_rb_int_zero_p);
         reg_method_codegen(rb_cInteger, "pred", jit_rb_int_pred);
         reg_method_codegen(rb_cInteger, "/", jit_rb_int_div);
         reg_method_codegen(rb_cInteger, "<<", jit_rb_int_lshift);
@@ -11152,8 +11189,8 @@ fn reg_method_codegen(klass: VALUE, method_name: &str, gen_fn: MethodGenFn) {
         panic!("undefined optimized method!: {method_name}");
     }
 
-    // For now, only cfuncs are supported (me->cme cast fine since it's just me->def->type).
-    debug_assert_eq!(VM_METHOD_TYPE_CFUNC, unsafe { get_cme_def_type(me.cast()) });
+    // Only cfuncs and leaf builtin ISEQs are supported (me->cme cast fine since it's just me->def->type).
+    debug_assert!(matches!(unsafe { get_cme_def_type(me.cast()) }, VM_METHOD_TYPE_CFUNC | VM_METHOD_TYPE_ISEQ));
 
     let method_serial = unsafe {
         let def = (*me).def;
