@@ -1552,6 +1552,19 @@ sort_by_uniform(VALUE *ptr, rb_len_t len, int uniformed)
 
     if (!exact) {
         /* No binary64 keys, or an integer outside the exact range. */
+        if (len <= NUMSORT_NET_MAX) {
+            for (i = 1; i < len; i++) {
+                VALUE k = ptr[2 * i], v = ptr[2 * i + 1];
+                rb_len_t j = i;
+                for (; j > 0 && sort_by_num_cmp(&k, &ptr[2 * (j - 1)], 0) < 0; j--) {
+                    ptr[2 * j] = ptr[2 * (j - 1)];
+                    ptr[2 * j + 1] = ptr[2 * (j - 1) + 1];
+                }
+                ptr[2 * j] = k;
+                ptr[2 * j + 1] = v;
+            }
+            return;
+        }
         ruby_qsort(ptr, len, 2*sizeof(VALUE), sort_by_num_cmp, 0);
         return;
     }
