@@ -8519,10 +8519,23 @@ mod hir_opt_tests {
           v49:BasicObject = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
           Jump bb6(v49, v10)
         bb6(v16:BasicObject, v17:BasicObject):
-          v52:BasicObject = Send v14, &block, :then, v16 # SendFallbackReason: Send: block argument is not nil
+          PatchPoint MethodRedefined(Integer@0x1010, then@0x1018, cme:0x1020)
+          v63:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          v64:CBool = IsBitEqual v16, v63
+          CondBranch v64, bb14(), bb15()
+        bb14():
+          v66:CPtr = GetEP 0
+          v67:CInt64 = LoadField v66, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb16(v67)
+        bb15():
+          v69:NilClass = GuardBitEquals v16, Value(nil) recompile
+          v70:CInt64[0] = Const CInt64(0)
+          Jump bb16(v70)
+        bb16(v72:CInt64):
+          v73:BasicObject = SendDirect v14, specval:v72, :then (0x1048)
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v52
+          Return v73
         ");
     }
 
@@ -13634,7 +13647,132 @@ mod hir_opt_tests {
     }
 
     #[test]
-    fn test_do_not_optimize_send_with_block_forwarding() {
+    fn test_forward_block_param_proxy_or_nil_to_iseq() {
+        eval("
+            def callee = block_given? ? yield : :none
+            def test(&block) = callee(&block)
+            test { }; test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :block@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :block@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v17:CPtr = GetEP 0
+          v18:CUInt64 = LoadField v17, :VM_ENV_DATA_INDEX_FLAGS@0x1001
+          v19:CBool = IsBlockParamModified v18
+          CondBranch v19, bb4(), bb5()
+        bb4():
+          v21:BasicObject = LoadField v17, :block@0x1002
+          Jump bb6(v21, v21)
+        bb5():
+          v23:CInt64 = LoadField v17, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          v24:CInt64[1] = Const CInt64(1)
+          v25:CInt64 = IntAnd v23, v24
+          v26:CBool = IsBitEqual v25, v24
+          CondBranch v26, bb7(), bb8()
+        bb7():
+          v28:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          Jump bb6(v28, v10)
+        bb8():
+          v30:CInt64[0] = Const CInt64(0)
+          v31:CBool = IsBitEqual v23, v30
+          CondBranch v31, bb9(), bb10()
+        bb9():
+          v33:NilClass = Const Value(nil)
+          Jump bb6(v33, v10)
+        bb10():
+          v35:CInt64[255] = Const CInt64(255)
+          v36:CInt64 = IntAnd v23, v35
+          v37:CInt64[12] = Const CInt64(12)
+          v38:CBool = IsBitEqual v36, v37
+          CondBranch v38, bb11(), bb12()
+        bb12():
+          v40:CUInt64 = LoadField v23, :RBASIC_FLAGS@0x1001
+          v41:CUInt64[31] = Const CUInt64(31)
+          v42:CInt64 = IntAnd v40, v41
+          v43:CUInt64[20] = Const CUInt64(20)
+          v44:CBool = IsBitEqual v42, v43
+          CondBranch v44, bb11(), bb13()
+        bb11():
+          v46:BasicObject = SymToProc :block, l0, EP@3
+          Jump bb6(v46, v46)
+        bb13():
+          v48:BasicObject = LoadField v17, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb6(v48, v10)
+        bb6(v15:BasicObject, v16:BasicObject):
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1010, callee@0x1018, cme:0x1020)
+          v61:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          v62:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          v63:CBool = IsBitEqual v15, v62
+          CondBranch v63, bb14(), bb15()
+        bb14():
+          v65:CPtr = GetEP 0
+          v66:CInt64 = LoadField v65, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb16(v66)
+        bb15():
+          v68:NilClass = GuardBitEquals v15, Value(nil) recompile
+          v69:CInt64[0] = Const CInt64(0)
+          Jump bb16(v69)
+        bb16(v71:CInt64):
+          v72:BasicObject = SendDirect v61, specval:v71, :callee (0x1048)
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v72
+        ");
+    }
+
+    #[test]
+    fn test_forward_block_param_proxy_with_caller_splat() {
+        eval("
+            def callee(a, b) = block_given? ? yield(a + b) : -(a + b)
+            def test(*args, &block) = callee(*args, &block)
+            test(1, 2) { |v| v * 10 }; test(3, 4)
+        ");
+        let hir = hir_string("test");
+        assert!(hir.contains("rb_jit_ruby2_keywords_splat_p"), "expected splat guard in:\n{hir}");
+        assert!(hir.contains("SendDirect") && hir.contains("specval:"), "expected specval SendDirect in:\n{hir}");
+    }
+
+    #[test]
+    fn test_forward_block_param_proxy_to_forwardable() {
+        eval("
+            def leaf(x) = block_given? ? yield(x) : -x
+            def mid(...) = leaf(...)
+            def test_pos(x, &block) = mid(x, &block)
+            def test_splat(*args, &block) = mid(*args, &block)
+            test_pos(1) { |x| x }; test_pos(2) { |x| x }
+            test_splat(1) { |x| x }; test_splat(2) { |x| x }
+        ");
+        let hir_pos = hir_string("test_pos");
+        assert!(hir_pos.contains("SendDirect") && hir_pos.contains("specval:"), "expected specval SendDirect in:\n{hir_pos}");
+        let hir_splat = hir_string("test_splat");
+        assert!(!hir_splat.contains("specval:"), "unexpected specval for splat to forwardable in:\n{hir_splat}");
+    }
+
+    #[test]
+    fn test_dont_forward_block_param_proxy_to_accepts_no_block() {
+        eval("
+            def callee(&nil) = 1
+            def test(&block) = callee(&block)
+            test; test
+        ");
+        let hir = hir_string("test");
+        assert!(!hir.contains("specval:"), "unexpected specval in:\n{hir}");
+        assert!(hir.contains("GuardBitEquals"), "expected nil guard in:\n{hir}");
+    }
+
+    #[test]
+    fn test_optimize_send_with_block_forwarding() {
         eval(r#"
             def test(&block) = [].map(&block)
             test { |x| x }; test { |x| x }
@@ -13697,10 +13835,24 @@ mod hir_opt_tests {
           v49:BasicObject = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
           Jump bb6(v49, v10)
         bb6(v16:BasicObject, v17:BasicObject):
-          v52:BasicObject = Send v14, &block, :map, v16 # SendFallbackReason: Send: block argument is not nil
+          PatchPoint NoSingletonClass(Array@0x1010)
+          PatchPoint MethodRedefined(Array@0x1010, map@0x1018, cme:0x1020)
+          v64:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          v65:CBool = IsBitEqual v16, v64
+          CondBranch v65, bb14(), bb15()
+        bb14():
+          v67:CPtr = GetEP 0
+          v68:CInt64 = LoadField v67, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb16(v68)
+        bb15():
+          v70:NilClass = GuardBitEquals v16, Value(nil) recompile
+          v71:CInt64[0] = Const CInt64(0)
+          Jump bb16(v71)
+        bb16(v73:CInt64):
+          v74:BasicObject = SendDirect v14, specval:v73, :map (0x1048)
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v52
+          Return v74
         ");
     }
 
@@ -20771,10 +20923,24 @@ mod hir_opt_tests {
           v49:BasicObject = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
           Jump bb6(v49, v10)
         bb6(v16:BasicObject, v17:BasicObject):
-          v52:BasicObject = Send v14, &block, :map, v16 # SendFallbackReason: Send: block argument is not nil
+          PatchPoint NoSingletonClass(Array@0x1010)
+          PatchPoint MethodRedefined(Array@0x1010, map@0x1018, cme:0x1020)
+          v64:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          v65:CBool = IsBitEqual v16, v64
+          CondBranch v65, bb14(), bb15()
+        bb14():
+          v67:CPtr = GetEP 0
+          v68:CInt64 = LoadField v67, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb16(v68)
+        bb15():
+          v70:NilClass = GuardBitEquals v16, Value(nil) recompile
+          v71:CInt64[0] = Const CInt64(0)
+          Jump bb16(v71)
+        bb16(v73:CInt64):
+          v74:BasicObject = SendDirect v14, specval:v73, :map (0x1048)
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v52
+          Return v74
         ");
     }
 
@@ -29530,12 +29696,25 @@ mod hir_opt_tests {
           v69:BasicObject = LoadField v38, :VM_ENV_DATA_INDEX_SPECVAL@0x1082
           Jump bb8(v69, v78)
         bb8(v36:BasicObject, v37:BasicObject):
-          v72:BasicObject = Send v25, &block, :inner, v10, v36 # SendFallbackReason: Send: block argument is not nil
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, inner@0x1090, cme:0x1098)
+          v86:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1088))
+          v87:CBool = IsBitEqual v36, v86
+          CondBranch v87, bb16(), bb17()
+        bb16():
+          v89:CPtr = GetEP 0
+          v90:CInt64 = LoadField v89, :VM_ENV_DATA_INDEX_SPECVAL@0x1082
+          Jump bb18(v90)
+        bb17():
+          v92:NilClass = GuardBitEquals v36, Value(nil) recompile
+          v93:CInt64[0] = Const CInt64(0)
+          Jump bb18(v93)
+        bb18(v95:CInt64):
+          v96:BasicObject = SendDirect v25, specval:v95, :inner (0x10c0), v10
           PatchPoint NoEPEscape(callee)
           PopInlineFrame
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v72
+          Return v96
         ");
     }
 
