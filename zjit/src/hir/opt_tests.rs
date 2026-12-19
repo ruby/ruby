@@ -9164,15 +9164,14 @@ mod hir_opt_tests {
         fn test@<compiled>:3:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
-          v10:HeapBasicObject = GuardType v6, HeapBasicObject
-          v12:CShape = LoadField v10, :shape_id@0x1000
+        bb3(v6:HeapBasicObject):
+          v12:CShape = LoadField v6, :shape_id@0x1000
           v13:CShape[0x1001] = Const CShape(0x1001)
           v14:CBool = IsBitEqual v12, v13
           CondBranch v14, bb5(), bb6()
@@ -9180,7 +9179,7 @@ mod hir_opt_tests {
           v16:NilClass = Const Value(nil)
           Jump bb4(v16)
         bb6():
-          v18:CShape = LoadField v10, :shape_id@0x1000
+          v18:CShape = LoadField v6, :shape_id@0x1000
           v19:CShape[0x1002] = Const CShape(0x1002)
           v20:CBool = IsBitEqual v18, v19
           CondBranch v20, bb7(), bb8()
@@ -9188,7 +9187,7 @@ mod hir_opt_tests {
           v22:StringExact[VALUE(0x1008)] = Const Value(VALUE(0x1008))
           Jump bb4(v22)
         bb8():
-          v24:StringExact|NilClass = DefinedIvar v10, :@a
+          v24:StringExact|NilClass = DefinedIvar v6, :@a
           Jump bb4(v24)
         bb4(v11:StringExact|NilClass):
           CheckInterrupts
@@ -9218,19 +9217,18 @@ mod hir_opt_tests {
             obj.test
             TEST = C.instance_method(:test)
         ");
-        assert_snapshot!(hir_string_proc("TEST"), @r"
+        assert_snapshot!(hir_string_proc("TEST"), @"
         fn test@<compiled>:3:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
-          v10:HeapBasicObject = GuardType v6, HeapBasicObject
-          v12:CShape = LoadField v10, :shape_id@0x1000
+        bb3(v6:HeapBasicObject):
+          v12:CShape = LoadField v6, :shape_id@0x1000
           v13:CShape[0x1001] = Const CShape(0x1001)
           v14:CBool = IsBitEqual v12, v13
           CondBranch v14, bb5(), bb6()
@@ -9238,7 +9236,7 @@ mod hir_opt_tests {
           v16:StringExact[VALUE(0x1008)] = Const Value(VALUE(0x1008))
           Jump bb4(v16)
         bb6():
-          v18:CShape = LoadField v10, :shape_id@0x1000
+          v18:CShape = LoadField v6, :shape_id@0x1000
           v19:CShape[0x1010] = Const CShape(0x1010)
           v20:CBool = IsBitEqual v18, v19
           CondBranch v20, bb7(), bb8()
@@ -9246,10 +9244,10 @@ mod hir_opt_tests {
           v22:StringExact[VALUE(0x1008)] = Const Value(VALUE(0x1008))
           Jump bb4(v22)
         bb8():
-          v24:StringExact|NilClass = DefinedIvar v10, :@a
+          v24:StringExact|NilClass = DefinedIvar v6, :@a
           Jump bb4(v24)
         bb4(v11:StringExact|NilClass):
-          v29:CShape = LoadField v10, :shape_id@0x1000
+          v29:CShape = LoadField v6, :shape_id@0x1000
           v30:CShape[0x1001] = Const CShape(0x1001)
           v31:CBool = IsBitEqual v29, v30
           CondBranch v31, bb10(), bb11()
@@ -9257,7 +9255,7 @@ mod hir_opt_tests {
           v33:StringExact[VALUE(0x1008)] = Const Value(VALUE(0x1008))
           Jump bb9(v33)
         bb11():
-          v35:CShape = LoadField v10, :shape_id@0x1000
+          v35:CShape = LoadField v6, :shape_id@0x1000
           v36:CShape[0x1010] = Const CShape(0x1010)
           v37:CBool = IsBitEqual v35, v36
           CondBranch v37, bb12(), bb13()
@@ -9265,7 +9263,7 @@ mod hir_opt_tests {
           v39:StringExact[VALUE(0x1008)] = Const Value(VALUE(0x1008))
           Jump bb9(v39)
         bb13():
-          v41:StringExact|NilClass = DefinedIvar v10, :@b
+          v41:StringExact|NilClass = DefinedIvar v6, :@b
           Jump bb9(v41)
         bb9(v28:StringExact|NilClass):
           v44:ArrayExact = NewArray v11, v28
@@ -9458,13 +9456,13 @@ mod hir_opt_tests {
         fn test@<compiled>:3:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
+        bb3(v6:HeapBasicObject):
           v10:StringExact|NilClass = DefinedIvar v6, :@a
           CheckInterrupts
           Return v10
@@ -9520,20 +9518,19 @@ mod hir_opt_tests {
         fn test@<compiled>:4:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           v2:CPtr = LoadSP
           v3:BasicObject = LoadField v2, :value@0x1000
           Jump bb3(v1, v3)
         bb2():
           EntryPoint JIT(0)
-          v6:BasicObject = LoadArg :self@0
+          v6:HeapBasicObject = LoadArg :self@0
           v7:BasicObject = LoadArg :value@1
           Jump bb3(v6, v7)
-        bb3(v9:BasicObject, v10:BasicObject):
-          v16:HeapBasicObject = GuardType v9, HeapBasicObject
-          v17:CShape = LoadField v16, :shape_id@0x1001
+        bb3(v9:HeapBasicObject, v10:BasicObject):
+          v17:CShape = LoadField v9, :shape_id@0x1001
           v18:CShape[0x1002] = GuardBitEquals v17, CShape(0x1002) recompile
-          v19:IMemo = LoadField v16, :as_heap@0x1003
+          v19:IMemo = LoadField v9, :as_heap@0x1003
           StoreField v19, :@v0@0x1003, v10
           WriteBarrier v19, v10
           PatchPoint NoEPEscape(test)
@@ -9619,24 +9616,23 @@ mod hir_opt_tests {
         fn test@<compiled>:4:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
+        bb3(v6:HeapBasicObject):
           v10:Fixnum[1] = Const Value(1)
-          v12:HeapBasicObject = GuardType v6, HeapBasicObject
-          v13:CShape = LoadField v12, :shape_id@0x1000
+          v13:CShape = LoadField v6, :shape_id@0x1000
           v14:CShape[0x1001] = GuardBitEquals v13, CShape(0x1001) recompile
-          StoreField v12, :@foo@0x1002, v10
+          StoreField v6, :@foo@0x1002, v10
           v17:CShape[0x1003] = Const CShape(0x1003)
-          StoreField v12, :shape_id@0x1000, v17
+          StoreField v6, :shape_id@0x1000, v17
           v22:Fixnum[2] = Const Value(2)
-          StoreField v12, :@bar@0x1004, v22
+          StoreField v6, :@bar@0x1004, v22
           v30:CShape[0x1005] = Const CShape(0x1005)
-          StoreField v12, :shape_id@0x1000, v30
+          StoreField v6, :shape_id@0x1000, v30
           CheckInterrupts
           Return v22
         ");
@@ -9690,27 +9686,26 @@ mod hir_opt_tests {
         fn test@<compiled>:3:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
+        bb3(v6:HeapBasicObject):
           v10:Fixnum[5] = Const Value(5)
-          v13:HeapBasicObject = GuardType v6, HeapBasicObject
-          v14:CShape = LoadField v13, :shape_id@0x1000
+          v14:CShape = LoadField v6, :shape_id@0x1000
           v15:CShape[0x1001] = Const CShape(0x1001)
           v16:CBool = IsBitEqual v14, v15
           CondBranch v16, bb5(), bb6()
         bb5():
-          StoreField v13, :@a@0x1002, v10
+          StoreField v6, :@a@0x1002, v10
           v20:CShape[0x1003] = Const CShape(0x1003)
-          StoreField v13, :shape_id@0x1000, v20
+          StoreField v6, :shape_id@0x1000, v20
           Jump bb4()
         bb6():
           v23:CShape[0x1004] = GuardBitEquals v14, CShape(0x1004) recompile
-          StoreField v13, :@a@0x1005, v10
+          StoreField v6, :@a@0x1005, v10
           Jump bb4()
         bb4():
           CheckInterrupts
@@ -9738,13 +9733,13 @@ mod hir_opt_tests {
         fn test@<compiled>:3:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
+        bb3(v6:HeapBasicObject):
           v10:Fixnum[5] = Const Value(5)
           SetIvar v6, :@a, v10
           CheckInterrupts
@@ -9769,13 +9764,13 @@ mod hir_opt_tests {
         fn test@<compiled>:3:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
+        bb3(v6:HeapBasicObject):
           v10:Fixnum[5] = Const Value(5)
           SetIvar v6, :@abc, v10
           CheckInterrupts
@@ -12045,7 +12040,7 @@ mod hir_opt_tests {
         fn initialize@<compiled>:4:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           v2:CPtr = LoadSP
           v3:BasicObject = LoadField v2, :a@0x1000
           v4:BasicObject = LoadField v2, :b@0x1001
@@ -12053,28 +12048,27 @@ mod hir_opt_tests {
           Jump bb3(v1, v3, v4, v5)
         bb2():
           EntryPoint JIT(0)
-          v8:BasicObject = LoadArg :self@0
+          v8:HeapBasicObject = LoadArg :self@0
           v9:BasicObject = LoadArg :a@1
           v10:BasicObject = LoadArg :b@2
           v11:BasicObject = LoadArg :c@3
           Jump bb3(v8, v9, v10, v11)
-        bb3(v13:BasicObject, v14:BasicObject, v15:BasicObject, v16:BasicObject):
-          v21:HeapBasicObject = GuardType v13, HeapBasicObject
-          v22:CShape = LoadField v21, :shape_id@0x1003
+        bb3(v13:HeapBasicObject, v14:BasicObject, v15:BasicObject, v16:BasicObject):
+          v22:CShape = LoadField v13, :shape_id@0x1003
           v23:CShape[0x1004] = GuardBitEquals v22, CShape(0x1004) recompile
-          StoreField v21, :@a@0x1005, v14
-          WriteBarrier v21, v14
+          StoreField v13, :@a@0x1005, v14
+          WriteBarrier v13, v14
           v26:CShape[0x1006] = Const CShape(0x1006)
-          StoreField v21, :shape_id@0x1003, v26
+          StoreField v13, :shape_id@0x1003, v26
           PatchPoint NoEPEscape(initialize)
-          StoreField v21, :@b@0x1007, v15
-          WriteBarrier v21, v15
+          StoreField v13, :@b@0x1007, v15
+          WriteBarrier v13, v15
           v39:CShape[0x1008] = Const CShape(0x1008)
-          StoreField v21, :shape_id@0x1003, v39
-          StoreField v21, :@c@0x1009, v16
-          WriteBarrier v21, v16
+          StoreField v13, :shape_id@0x1003, v39
+          StoreField v13, :@c@0x1009, v16
+          WriteBarrier v13, v16
           v53:CShape[0x100a] = Const CShape(0x100a)
-          StoreField v21, :shape_id@0x1003, v53
+          StoreField v13, :shape_id@0x1003, v53
           CheckInterrupts
           Return v16
         ");
@@ -12176,7 +12170,7 @@ mod hir_opt_tests {
     }
 
     // The following tests pin down the soundness boundary of the `self:
-    // HeapBasicObject` inference (see `iseq_self_is_heap_object`). A `def` method
+    // HeapBasicObject` inference (see `rb_zjit_iseq_self_is_heap_object_p`). A `def` method
     // gets `self: HeapBasicObject` only when its owning class can never produce an
     // immediate receiver. For each class below, `self` must stay `BasicObject`:
     // the six immediate classes have no default allocator, and Object/BasicObject/
@@ -12909,17 +12903,16 @@ mod hir_opt_tests {
         fn test@<compiled>:4:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
-          v10:HeapBasicObject = GuardType v6, HeapBasicObject
-          v11:CShape = LoadField v10, :shape_id@0x1000
+        bb3(v6:HeapBasicObject):
+          v11:CShape = LoadField v6, :shape_id@0x1000
           v12:CShape[0x1001] = GuardBitEquals v11, CShape(0x1001) recompile
-          v13:BasicObject = LoadField v10, :@foo@0x1002
+          v13:BasicObject = LoadField v6, :@foo@0x1002
           CheckInterrupts
           Return v13
         ");
@@ -13071,24 +13064,23 @@ mod hir_opt_tests {
         fn foo@<compiled>:15:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
-          v10:HeapBasicObject = GuardType v6, HeapBasicObject
-          v11:CShape = LoadField v10, :shape_id@0x1000
+        bb3(v6:HeapBasicObject):
+          v11:CShape = LoadField v6, :shape_id@0x1000
           v13:CShape[0x1001] = Const CShape(0x1001)
           v14:CBool = IsBitEqual v11, v13
           CondBranch v14, bb5(), bb6()
         bb5():
-          v16:BasicObject = LoadField v10, :@foo@0x1002
+          v16:BasicObject = LoadField v6, :@foo@0x1002
           Jump bb4(v16)
         bb6():
           v18:CShape[0x1003] = GuardBitEquals v11, CShape(0x1003) recompile
-          v20:IMemo = LoadField v10, :fields_obj@0x1004
+          v20:IMemo = LoadField v6, :fields_obj@0x1004
           v21:BasicObject = LoadField v20, :@foo@0x1004
           Jump bb4(v21)
         bb4(v12:BasicObject):
@@ -13137,25 +13129,24 @@ mod hir_opt_tests {
         fn foo@<compiled>:15:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
-          v10:HeapBasicObject = GuardType v6, HeapBasicObject
-          v11:CShape = LoadField v10, :shape_id@0x1000
+        bb3(v6:HeapBasicObject):
+          v11:CShape = LoadField v6, :shape_id@0x1000
           v13:CShape[0x1001] = Const CShape(0x1001)
           v14:CBool = IsBitEqual v11, v13
           CondBranch v14, bb5(), bb6()
         bb5():
-          v16:IMemo = LoadField v10, :fields_obj@0x1002
+          v16:IMemo = LoadField v6, :fields_obj@0x1002
           v17:BasicObject = LoadField v16, :@foo@0x1002
           Jump bb4(v17)
         bb6():
           v19:CShape[0x1003] = GuardBitEquals v11, CShape(0x1003) recompile
-          v21:BasicObject = LoadField v10, :@foo@0x1004
+          v21:BasicObject = LoadField v6, :@foo@0x1004
           Jump bb4(v21)
         bb4(v12:BasicObject):
           v24:Fixnum[1] = Const Value(1)
@@ -13195,24 +13186,23 @@ mod hir_opt_tests {
         fn foo@<compiled>:7:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
-          v10:HeapBasicObject = GuardType v6, HeapBasicObject
-          v11:CShape = LoadField v10, :shape_id@0x1000
+        bb3(v6:HeapBasicObject):
+          v11:CShape = LoadField v6, :shape_id@0x1000
           v13:CShape[0x1001] = Const CShape(0x1001)
           v14:CBool = IsBitEqual v11, v13
           CondBranch v14, bb5(), bb6()
         bb5():
-          v16:BasicObject = LoadField v10, :@foo@0x1002
+          v16:BasicObject = LoadField v6, :@foo@0x1002
           Jump bb4(v16)
         bb6():
           v18:CShape[0x1003] = GuardBitEquals v11, CShape(0x1003) recompile
-          v20:BasicObject = LoadField v10, :@foo@0x1002
+          v20:BasicObject = LoadField v6, :@foo@0x1002
           Jump bb4(v20)
         bb4(v12:BasicObject):
           v23:Fixnum[1] = Const Value(1)
@@ -22976,18 +22966,18 @@ mod hir_opt_tests {
         fn run@<compiled>:7:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           v2:CPtr = LoadSP
           v3:BasicObject = LoadField v2, :a@0x1000
           v4:BasicObject = LoadField v2, :b@0x1001
           Jump bb3(v1, v3, v4)
         bb2():
           EntryPoint JIT(0)
-          v7:BasicObject = LoadArg :self@0
+          v7:HeapBasicObject = LoadArg :self@0
           v8:BasicObject = LoadArg :a@1
           v9:BasicObject = LoadArg :b@2
           Jump bb3(v7, v8, v9)
-        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+        bb3(v11:HeapBasicObject, v12:BasicObject, v13:BasicObject):
           PatchPoint MethodRedefined(SuperFwdBase@0x1008, run@0x1010, cme:0x1018)
           v29:CPtr = GetEP 0
           v30:RubyValue = LoadField v29, :VM_ENV_DATA_INDEX_ME_CREF@0x1040
@@ -23057,13 +23047,13 @@ mod hir_opt_tests {
         fn initialize@<compiled>:9:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
+        bb3(v6:HeapBasicObject):
           PatchPoint NoSingletonClass(C@0x1000)
           PatchPoint MethodRedefined(C@0x1000, class@0x1008, cme:0x1010)
           v41:ObjectSubclass[class_exact:C] = GuardType v6, ObjectSubclass[class_exact:C] recompile
@@ -24342,13 +24332,13 @@ mod hir_opt_tests {
         fn callprivate@<compiled>:3:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
+        bb3(v6:HeapBasicObject):
           PatchPoint NoSingletonClass(C@0x1000)
           PatchPoint MethodRedefined(C@0x1000, secret@0x1008, cme:0x1010)
           v19:ObjectSubclass[class_exact:C] = GuardType v6, ObjectSubclass[class_exact:C] recompile
@@ -24484,13 +24474,13 @@ mod hir_opt_tests {
         fn callprotected@<compiled>:3:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
+        bb3(v6:HeapBasicObject):
           PatchPoint NoSingletonClass(C@0x1000)
           PatchPoint MethodRedefined(C@0x1000, secret@0x1008, cme:0x1010)
           v19:ObjectSubclass[class_exact:C] = GuardType v6, ObjectSubclass[class_exact:C] recompile
@@ -25263,13 +25253,13 @@ mod hir_opt_tests {
         fn initialize@<compiled>:4:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
+        bb3(v6:HeapBasicObject):
           PatchPoint MethodRedefined(BasicObject@0x1000, initialize@0x1008, cme:0x1010)
           v18:CPtr = GetEP 0
           v19:RubyValue = LoadField v18, :VM_ENV_DATA_INDEX_ME_CREF@0x1038
@@ -25419,16 +25409,16 @@ mod hir_opt_tests {
         fn foo=@<compiled>:8:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           v2:CPtr = LoadSP
           v3:BasicObject = LoadField v2, :val@0x1000
           Jump bb3(v1, v3)
         bb2():
           EntryPoint JIT(0)
-          v6:BasicObject = LoadArg :self@0
+          v6:HeapBasicObject = LoadArg :self@0
           v7:BasicObject = LoadArg :val@1
           Jump bb3(v6, v7)
-        bb3(v9:BasicObject, v10:BasicObject):
+        bb3(v9:HeapBasicObject, v10:BasicObject):
           v16:Fixnum[2] = Const Value(2)
           v18:BasicObject = InvokeSuper v9, 0x1008, v10, v16 # SendFallbackReason: Argument count does not match parameter count
           PatchPoint NoEPEscape(foo=)
@@ -26718,21 +26708,20 @@ mod hir_opt_tests {
         fn initialize@<compiled>:4:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v5:BasicObject = LoadArg :self@0
+          v5:HeapBasicObject = LoadArg :self@0
           Jump bb3(v5)
-        bb3(v8:BasicObject):
+        bb3(v8:HeapBasicObject):
           v45:NilClass = Const Value(nil)
           v13:Fixnum[1] = Const Value(1)
-          v18:HeapBasicObject = GuardType v8, HeapBasicObject
-          v19:CShape = LoadField v18, :shape_id@0x1000
+          v19:CShape = LoadField v8, :shape_id@0x1000
           v20:CShape[0x1001] = GuardBitEquals v19, CShape(0x1001) recompile
-          StoreField v18, :@a@0x1002, v13
+          StoreField v8, :@a@0x1002, v13
           v23:CShape[0x1003] = Const CShape(0x1003)
-          StoreField v18, :shape_id@0x1000, v23
+          StoreField v8, :shape_id@0x1000, v23
           PatchPoint NoEPEscape(initialize)
           CheckInterrupts
           Return v13
@@ -26758,22 +26747,21 @@ mod hir_opt_tests {
         fn initialize@<compiled>:4:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v6:BasicObject = LoadArg :self@0
+          v6:HeapBasicObject = LoadArg :self@0
           Jump bb3(v6)
-        bb3(v10:BasicObject):
+        bb3(v10:HeapBasicObject):
           v64:NilClass = Const Value(nil)
           v63:NilClass = Const Value(nil)
           v16:Fixnum[1] = Const Value(1)
-          v21:HeapBasicObject = GuardType v10, HeapBasicObject
-          v22:CShape = LoadField v21, :shape_id@0x1000
+          v22:CShape = LoadField v10, :shape_id@0x1000
           v23:CShape[0x1001] = GuardBitEquals v22, CShape(0x1001) recompile
-          StoreField v21, :@a@0x1002, v16
+          StoreField v10, :@a@0x1002, v16
           v26:CShape[0x1003] = Const CShape(0x1003)
-          StoreField v21, :shape_id@0x1000, v26
+          StoreField v10, :shape_id@0x1000, v26
           PatchPoint NoEPEscape(initialize)
           v33:Fixnum[5] = Const Value(5)
           PatchPoint MethodRedefined(Integer@0x1008, +@0x1010, cme:0x1018)
@@ -26801,21 +26789,20 @@ mod hir_opt_tests {
         fn initialize@<compiled>:4:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v5:BasicObject = LoadArg :self@0
+          v5:HeapBasicObject = LoadArg :self@0
           Jump bb3(v5)
-        bb3(v8:BasicObject):
+        bb3(v8:HeapBasicObject):
           v56:NilClass = Const Value(nil)
           v13:Fixnum[1] = Const Value(1)
-          v18:HeapBasicObject = GuardType v8, HeapBasicObject
-          v19:CShape = LoadField v18, :shape_id@0x1000
+          v19:CShape = LoadField v8, :shape_id@0x1000
           v20:CShape[0x1001] = GuardBitEquals v19, CShape(0x1001) recompile
-          StoreField v18, :@a@0x1002, v13
+          StoreField v8, :@a@0x1002, v13
           v23:CShape[0x1003] = Const CShape(0x1003)
-          StoreField v18, :shape_id@0x1000, v23
+          StoreField v8, :shape_id@0x1000, v23
           PatchPoint NoEPEscape(initialize)
           CheckInterrupts
           Return v13
@@ -27076,13 +27063,13 @@ mod hir_opt_tests {
         fn each@<compiled>:5:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
+        bb3(v6:HeapBasicObject):
           v10:Fixnum[1] = Const Value(1)
           v12:CPtr = GetEP 0
           v13:CInt64 = LoadField v12, :VM_ENV_DATA_INDEX_SPECVAL@0x1000
@@ -30109,17 +30096,16 @@ mod hir_opt_tests {
         fn wait_one_clock@<compiled>:11:
         bb1():
           EntryPoint interpreter
-          v1:BasicObject = LoadSelf
+          v1:HeapBasicObject = LoadSelf
           Jump bb3(v1)
         bb2():
           EntryPoint JIT(0)
-          v4:BasicObject = LoadArg :self@0
+          v4:HeapBasicObject = LoadArg :self@0
           Jump bb3(v4)
-        bb3(v6:BasicObject):
-          v10:HeapBasicObject = GuardType v6, HeapBasicObject
-          v11:CShape = LoadField v10, :shape_id@0x1000
+        bb3(v6:HeapBasicObject):
+          v11:CShape = LoadField v6, :shape_id@0x1000
           v12:CShape[0x1001] = GuardBitEquals v11, CShape(0x1001) recompile
-          v13:IMemo = LoadField v10, :fields_obj@0x1002
+          v13:IMemo = LoadField v6, :fields_obj@0x1002
           v14:BasicObject = LoadField v13, :@hclk@0x1003
           v16:Fixnum[1] = Const Value(1)
           PatchPoint MethodRedefined(Integer@0x1008, +@0x1010, cme:0x1018)
@@ -30134,7 +30120,7 @@ mod hir_opt_tests {
         bb5():
           PatchPoint NoSingletonClass(C@0x1070)
           PatchPoint MethodRedefined(C@0x1070, foo@0x1078, cme:0x1080)
-          v75:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
+          v75:ObjectSubclass[class_exact:C] = GuardType v6, ObjectSubclass[class_exact:C] recompile
           v76:Fixnum[4] = Const Value(4)
           CheckInterrupts
           Return v76
