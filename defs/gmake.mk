@@ -201,6 +201,10 @@ $(SCRIPTBINDIR):
 encdb.h: $(wildcard $(srcdir)/enc/*.[ch])
 transdb.h: $(wildcard $(srcdir)/enc/trans/*.trans)
 
+parse.c: $(wildcard $(tooldir)/lrama/exe/lrama $(tooldir)/lrama/lib/lrama.rb \
+	$(addprefix $(tooldir)/lrama/lib/lrama/,*.rb */*.rb */*/*.rb grammar/stdlib.y) \
+	$(tooldir)/lrama/template/bison/*)
+
 .PHONY: commit
 COMMIT_PREPARE := $(subst :,\:,$(filter-out commit do-commit,$(MAKECMDGOALS))) up
 

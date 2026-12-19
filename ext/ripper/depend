@@ -18,6 +18,7 @@ src: ripper.c ripper_init.c eventids1.c eventids1.h eventids2table.c
 ripper.c ripper_init.c eventids1.c eventids1.h eventids2table.c: depend
 
 ripper.o: ripper.c
+ripper.c: $(LRAMA_SRCS)
 
 .y.c:
 	$(ECHO) compiling compiler $<
@@ -26,7 +27,7 @@ ripper.o: ripper.c
 all: check
 static: check
 
-ripper.y: $(srcdir)/tools/preproc.rb $(srcdir)/tools/dsl.rb $(top_srcdir)/parse.y $(top_srcdir)/defs/id.def
+ripper.y: $(srcdir)/tools/preproc.rb $(srcdir)/tools/dsl.rb $(top_srcdir)/parse.y $(top_srcdir)/defs/id.def $(top_srcdir)/tool/id2token.rb
 	$(ECHO) extracting $@ from $(top_srcdir)/parse.y
 	$(Q) $(RUBY) $(top_srcdir)/tool/id2token.rb $(top_srcdir)/parse.y | \
 	$(RUBY) $(srcdir)/tools/preproc.rb --output=$@ - ripper.y
