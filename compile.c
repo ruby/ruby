@@ -547,6 +547,7 @@ static int iseq_set_parameters_lvar_state(const rb_iseq_t *iseq);
 
 static int compile_defined_expr(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, VALUE needstr, bool ignore);
 static int compile_hash(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *node, int method_call_keywords, int popped);
+static VALUE iseq_regx_val(rb_iseq_t *iseq, const NODE *node);
 
 /*
  * To make Array to LinkedList, use link_anchor
@@ -2110,7 +2111,7 @@ iseq_set_arguments_keywords(rb_iseq_t *iseq, LINK_ANCHOR *const optargs,
                 dv = rb_node_sym_string_val(val_node);
                 break;
               case NODE_REGX:
-                dv = rb_node_regx_string_val(val_node);
+                dv = iseq_regx_val(iseq, val_node);
                 break;
               case NODE_LINE:
                 dv = rb_node_line_lineno_val(val_node);
@@ -3590,7 +3591,8 @@ static VALUE
 iseq_reg_compile(rb_iseq_t *iseq, VALUE str, int options, const char *sourcefile, int sourceline)
 {
     VALUE errinfo = rb_errinfo();
-    VALUE re = rb_reg_compile(str, options, sourcefile, sourceline);
+    VALUE re = rb_reg_compile_with_feature_set(str, options, ISEQ_COMPILE_DATA(iseq)->option->regexp_feature_set,
+                                               sourcefile, sourceline);
     if (NIL_P(re)) {
         VALUE message = rb_attr_get(rb_errinfo(), idMesg);
         rb_set_errinfo(errinfo);
@@ -3600,6 +3602,19 @@ iseq_reg_compile(rb_iseq_t *iseq, VALUE str, int options, const char *sourcefile
         RB_OBJ_SET_SHAREABLE(re);
     }
     return re;
+}
+
+static VALUE
+iseq_regx_val(rb_iseq_t *iseq, const NODE *node)
+{
+#ifdef USE_NARAKU
+    /* The parser does not look up the names in the pattern, so compiling it can fail. */
+    VALUE path = rb_iseq_path(iseq);
+    return iseq_reg_compile(iseq, rb_str_new_parser_string(RNODE_REGX(node)->string), RNODE_REGX(node)->options,
+                            RSTRING_PTR(path), nd_line(node));
+#else
+    return RB_OBJ_SET_SHAREABLE(rb_node_regx_string_val(node));
+#endif
 }
 
 static int
@@ -4168,6 +4183,9 @@ iseq_peephole_optimize(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_EL
             if (OPERAND_AT(next, 1) == INT2FIX(1)) {
                 VALUE src = OPERAND_AT(iobj, 0);
                 int opt = (int)FIX2LONG(OPERAND_AT(next, 0));
+#ifdef USE_NARAKU
+                opt &= ~RB_REG_CONSTANT_INTERPOLATION;
+#endif
                 VALUE path = rb_iseq_path(iseq);
                 int line = iobj->insn_info.line_no;
                 VALUE re = iseq_reg_compile(iseq, src, opt, RSTRING_PTR(path), line);
@@ -4928,6 +4946,8 @@ static int
 append_dstr_fragment(struct dstr_ctxt *args, const NODE *const node, rb_parser_string_t *str)
 {
     VALUE s = rb_str_new_mutable_parser_string(str);
+    /* With Naraku, parse.y checks the text of a regexp literal unless it is the universal parser. */
+#if !defined USE_NARAKU || defined UNIVERSAL_PARSER
     if (args->dregx) {
         VALUE error = rb_reg_check_preprocess(s);
         if (!NIL_P(error)) {
@@ -4935,6 +4955,7 @@ append_dstr_fragment(struct dstr_ctxt *args, const NODE *const node, rb_parser_s
             return COMPILE_NG;
         }
     }
+#endif
     if (NIL_P(args->lit)) {
         args->lit = s;
         args->lit_node = node;
@@ -5043,6 +5064,29 @@ compile_dstr(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node)
     return COMPILE_OK;
 }
 
+#ifdef USE_NARAKU
+static bool
+constant_path_p(const NODE *node)
+{
+    while (node && nd_type_p(node, NODE_COLON2)) node = RNODE_COLON2(node)->nd_head;
+    return node && (nd_type_p(node, NODE_CONST) || nd_type_p(node, NODE_COLON3));
+}
+
+/* Whether the string interpolates only constants and literals. */
+static bool
+constant_interpolation_p(const NODE *node)
+{
+    for (const struct RNode_LIST *list = RNODE_DSTR(node)->nd_next; list; list = (struct RNode_LIST *)list->nd_next) {
+        const NODE *const head = list->nd_head;
+        if (nd_type_p(head, NODE_STR)) continue;
+        if (nd_type_p(head, NODE_DSTR) && constant_interpolation_p(head)) continue;
+        if (nd_type_p(head, NODE_EVSTR) && constant_path_p(RNODE_EVSTR(head)->nd_body)) continue;
+        return false;
+    }
+    return true;
+}
+#endif
+
 static int
 compile_dregx(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, int popped)
 {
@@ -5060,6 +5104,9 @@ compile_dregx(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
     }
 
     CHECK(compile_dstr_fragments(iseq, ret, node, &cnt, TRUE));
+#ifdef USE_NARAKU
+    if (constant_interpolation_p(node)) cflag |= RB_REG_CONSTANT_INTERPOLATION;
+#endif
     ADD_INSN2(ret, node, toregexp, INT2FIX(cflag), INT2FIX(cnt));
 
     if (popped) {
@@ -5427,7 +5474,7 @@ static_literal_value(const NODE *node, rb_iseq_t *iseq)
       case NODE_SYM:
         return rb_node_sym_string_val(node);
       case NODE_REGX:
-        return RB_OBJ_SET_SHAREABLE(rb_node_regx_string_val(node));
+        return iseq_regx_val(iseq, node);
       case NODE_LINE:
         return rb_node_line_lineno_val(node);
       case NODE_ENCODING:
@@ -10618,8 +10665,7 @@ compile_match(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
     switch ((int)type) {
       case NODE_MATCH:
         {
-            VALUE re = rb_node_regx_string_val(node);
-            RB_OBJ_SET_FROZEN_SHAREABLE(re);
+            VALUE re = iseq_regx_val(iseq, node);
             ADD_INSN1(recv, node, putobject, re);
             ADD_INSN2(val, node, getspecial, INT2FIX(0),
                       INT2FIX(0));
@@ -10996,7 +11042,7 @@ compile_shareable_literal_constant(rb_iseq_t *iseq, LINK_ANCHOR *ret, enum rb_pa
         *value_p = rb_node_sym_string_val(node);
         goto compile;
       case NODE_REGX:
-        *value_p = rb_node_regx_string_val(node);
+        *value_p = iseq_regx_val(iseq, node);
         goto compile;
       case NODE_LINE:
         *value_p = rb_node_line_lineno_val(node);
@@ -11715,8 +11761,7 @@ iseq_compile_each0(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const no
         break;
       case NODE_REGX:{
         if (!popped) {
-            VALUE lit = rb_node_regx_string_val(node);
-            RB_OBJ_SET_SHAREABLE(lit);
+            VALUE lit = iseq_regx_val(iseq, node);
             ADD_INSN1(ret, node, putobject, lit);
             RB_OBJ_WRITTEN(iseq, Qundef, lit);
         }
@@ -14181,6 +14226,7 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     ibf_dump_header_field(&header, body->stack_max);
     ibf_dump_header_optional(&header, body->builtin_attrs);
     ibf_dump_header_field(&header, body->prism ? 1 : 0);
+    ibf_dump_header_field(&header, ISEQ_REGEXP_FEATURE_SET(iseq));
     ibf_dump_header_write(dump, &header);
 
 #undef IBF_BODY_OFFSET
@@ -14296,6 +14342,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     const unsigned int stack_max = (unsigned int)ibf_load_small_value(load, &reading_pos);
     const unsigned int builtin_attrs = (unsigned int)ibf_load_header_optional(load, &reading_pos, &present);
     const bool prism = (bool)ibf_load_small_value(load, &reading_pos);
+    const unsigned int regexp_feature_set = (unsigned int)ibf_load_small_value(load, &reading_pos);
 
     const bool has_parent = parent_iseq_index != -1 || (iseq_index == 0 && load->root_has_parent);
     struct rb_iseq_constant_body *load_body = ISEQ_BODY(iseq) = rb_iseq_constant_body_alloc(has_parent);
@@ -14397,6 +14444,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     load_body->location.code_location.end_pos.column = location_code_location_end_pos_column;
     load_body->builtin_attrs = builtin_attrs;
     load_body->prism = prism;
+    if (regexp_feature_set) rb_iseq_variable_ensure(iseq)->regexp_feature_set = regexp_feature_set;
 
     rb_iseq_set_cache_sizes(iseq, ic_size, ivc_size, icvarc_size, ci_size);
 
@@ -14750,6 +14798,7 @@ ibf_dump_object_regexp(struct ibf_dump *dump, VALUE obj)
 
     ibf_dump_write_byte(dump, (unsigned char)regexp.option);
     ibf_dump_write_small_value(dump, regexp.srcstr);
+    ibf_dump_write_small_value(dump, rb_reg_feature_set(obj));
 }
 
 static VALUE
@@ -14758,9 +14807,10 @@ ibf_load_object_regexp(const struct ibf_load *load, const struct ibf_object_head
     struct ibf_object_regexp regexp;
     regexp.option = ibf_load_byte(load, &offset);
     regexp.srcstr = ibf_load_small_value(load, &offset);
+    unsigned int feature_set = (unsigned int)ibf_load_small_value(load, &offset);
 
     VALUE srcstr = ibf_load_object(load, regexp.srcstr);
-    VALUE reg = rb_reg_compile(srcstr, (int)regexp.option, NULL, 0);
+    VALUE reg = rb_reg_compile_with_feature_set(srcstr, (int)regexp.option, feature_set, NULL, 0);
 
     if (header->internal) rb_obj_hide(reg);
     if (header->frozen) RB_OBJ_SET_SHAREABLE(rb_obj_freeze(reg));

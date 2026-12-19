@@ -1200,9 +1200,9 @@ eom
   def test_invalid_regexp
     bug20295 = '[ruby-core:116913] [Bug #20295]'
 
-    assert_syntax_error("/[/=~s", /premature end of char-class/, bug20295)
-    assert_syntax_error("/(?<>)/=~s", /group name is empty/, bug20295)
-    assert_syntax_error("/(?<a>[)/=~s", /premature end of char-class/, bug20295)
+    assert_syntax_error("/[/=~s", /premature end of char-class|unterminated character class/, bug20295)
+    assert_syntax_error("/(?<>)/=~s", /group name is empty|empty group name/, bug20295)
+    assert_syntax_error("/(?<a>[)/=~s", /premature end of char-class|unterminated character class/, bug20295)
   end
 
   def test_lineno_operation_brace_block

@@ -1,0 +1,9 @@
+/\k<n>(?<n>a)/
+/(?<n>a)\k<m>/
+        ^~~~~ undefined group: /(?<n>a)\k<m>/
+/(a)\k<-2>/
+       ^~ undefined group: /(a)\k<-2>/
+/(?(<n>)b)(?<n>a)/
+/(a)\g<-2>/
+       ^~ undefined group: /(a)\g<-2>/
+

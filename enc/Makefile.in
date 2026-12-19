@@ -55,7 +55,10 @@ warnflags = @warnflags@
 CCDLFLAGS = @CCDLFLAGS@
 INCFLAGS = -I. -I$(arch_hdrdir) -I$(hdrdir) -I$(top_srcdir) @incflags@
 DEFS = @DEFS@
-CPPFLAGS = @CPPFLAGS@ -DONIG_ENC_REGISTER=rb_enc_register
+LIBNARAKU_CPPFLAGS = -I$(top_srcdir)/naraku/include \
+		-DNARAKU_SHARED_DATA='__attribute__((__visibility__("default"))) extern' \
+		-DONIG_EXTERN='__attribute__((__visibility__("default"))) extern'
+CPPFLAGS = @CPPFLAGS@ @NARAKU_CPPFLAGS@ -DONIG_ENC_REGISTER=rb_enc_register
 LDFLAGS = @LDFLAGS@
 LDSHARED = @LDSHARED@
 POSTLINK = @POSTLINK@

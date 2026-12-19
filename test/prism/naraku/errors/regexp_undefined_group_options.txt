@@ -1,0 +1,15 @@
+/(?-a)/
+    ^ group option is not boolean: /(?-a)/
+/(?i-u)/
+     ^ group option is not boolean: /(?i-u)/
+/(?a-a)/
+     ^ group option is not boolean: /(?a-a)/
+/(?iz)/
+    ^ undefined group option: /(?iz)/
+/(?i-mz:a)/
+      ^ undefined group option: /(?i-mz:a)/
+/(?i/
+ ^~~ unterminated group: /(?i/
+/(?i-/
+ ^~~~ unterminated group: /(?i-/
+

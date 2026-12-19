@@ -44,12 +44,21 @@ describe "String#swapcase" do
       "aiS".swapcase(:turkic).should == "Aİs"
     end
 
-    it "allows Lithuanian as an extra option" do
-      "aiS".swapcase(:turkic, :lithuanian).should == "Aİs"
+    ruby_version_is ""..."4.1" do
+      it "allows Lithuanian as an extra option" do
+        "aiS".swapcase(:turkic, :lithuanian).should == "Aİs"
+      end
+
+      it "does not allow any other additional option" do
+        -> { "aiS".swapcase(:turkic, :ascii) }.should.raise(ArgumentError)
+      end
     end
 
-    it "does not allow any other additional option" do
-      -> { "aiS".swapcase(:turkic, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        "aiS".swapcase(:turkic, :lithuanian).should == "AIs"
+        "aiS".swapcase(:turkic, :ascii).should == "AIs"
+      end
     end
   end
 
@@ -62,8 +71,16 @@ describe "String#swapcase" do
       "iS".swapcase(:lithuanian, :turkic).should == "İs"
     end
 
-    it "does not allow any other additional option" do
-      -> { "aiS".swapcase(:lithuanian, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is ""..."4.1" do
+      it "does not allow any other additional option" do
+        -> { "aiS".swapcase(:lithuanian, :ascii) }.should.raise(ArgumentError)
+      end
+    end
+
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        "aiS".swapcase(:lithuanian, :ascii).should == "AIs"
+      end
     end
   end
 
@@ -139,14 +156,27 @@ describe "String#swapcase!" do
       a.should == "Aİs"
     end
 
-    it "allows Lithuanian as an extra option" do
-      a = "aiS"
-      a.swapcase!(:turkic, :lithuanian)
-      a.should == "Aİs"
+    ruby_version_is ""..."4.1" do
+      it "allows Lithuanian as an extra option" do
+        a = "aiS"
+        a.swapcase!(:turkic, :lithuanian)
+        a.should == "Aİs"
+      end
+
+      it "does not allow any other additional option" do
+        -> { a = "aiS"; a.swapcase!(:turkic, :ascii) }.should.raise(ArgumentError)
+      end
     end
 
-    it "does not allow any other additional option" do
-      -> { a = "aiS"; a.swapcase!(:turkic, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        a = "aiS"
+        a.swapcase!(:turkic, :lithuanian)
+        a.should == "AIs"
+        a = "aiS"
+        a.swapcase!(:turkic, :ascii)
+        a.should == "AIs"
+      end
     end
   end
 
@@ -163,8 +193,18 @@ describe "String#swapcase!" do
       a.should == "İs"
     end
 
-    it "does not allow any other additional option" do
-      -> { a = "aiS"; a.swapcase!(:lithuanian, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is ""..."4.1" do
+      it "does not allow any other additional option" do
+        -> { a = "aiS"; a.swapcase!(:lithuanian, :ascii) }.should.raise(ArgumentError)
+      end
+    end
+
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        a = "aiS"
+        a.swapcase!(:lithuanian, :ascii)
+        a.should == "AIs"
+      end
     end
   end
 

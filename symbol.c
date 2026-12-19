@@ -29,6 +29,10 @@
 #include "builtin.h"
 #include "ruby/internal/attr/nonstring.h"
 
+#ifdef USE_NARAKU
+#include <naraku/encoding.h>
+#endif
+
 #if defined(SYMBOL_DEBUG) && (SYMBOL_DEBUG+0)
 # undef SYMBOL_DEBUG
 # define SYMBOL_DEBUG 1
@@ -679,14 +683,18 @@ rb_enc_symname_p(const char *name, rb_encoding *enc)
 static int
 rb_sym_constant_char_p(const char *name, rb_len_t nlen, rb_encoding *enc)
 {
-    int c, len;
+    int c;
     const char *end = name + nlen;
 
     if (nlen < 1) return FALSE;
     if (ISASCII(*name)) return ISUPPER(*name);
     c = rb_enc_precise_mbclen(name, end, enc);
     if (!MBCLEN_CHARFOUND_P(c)) return FALSE;
-    len = MBCLEN_CHARFOUND_LEN(c);
+#ifdef USE_NARAKU
+    c = rb_enc_mbc_to_codepoint(name, end, enc);
+    return nk_encoding_starts_constant(enc->naraku_encoding, NK_CHARSET_COMPAT, c);
+#else
+    int len = MBCLEN_CHARFOUND_LEN(c);
     c = rb_enc_mbc_to_codepoint(name, end, enc);
     if (rb_enc_isupper(c, enc)) return TRUE;
     if (rb_enc_islower(c, enc)) return FALSE;
@@ -710,6 +718,7 @@ rb_sym_constant_char_p(const char *name, rb_len_t nlen, rb_encoding *enc)
             return TRUE;
     }
     return FALSE;
+#endif
 }
 
 struct enc_synmane_type_leading_chars_tag {

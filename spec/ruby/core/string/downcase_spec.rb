@@ -43,12 +43,21 @@ describe "String#downcase" do
       "İ".downcase(:turkic).should == "i"
     end
 
-    it "allows Lithuanian as an extra option" do
-      "İ".downcase(:turkic, :lithuanian).should == "i"
+    ruby_version_is ""..."4.1" do
+      it "allows Lithuanian as an extra option" do
+        "İ".downcase(:turkic, :lithuanian).should == "i"
+      end
+
+      it "does not allow any other additional option" do
+        -> { "İ".downcase(:turkic, :ascii) }.should.raise(ArgumentError)
+      end
     end
 
-    it "does not allow any other additional option" do
-      -> { "İ".downcase(:turkic, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        "İ".downcase(:turkic, :lithuanian).should == "i\u{307}"
+        "İS".downcase(:turkic, :ascii).should == "İs"
+      end
     end
   end
 
@@ -61,8 +70,16 @@ describe "String#downcase" do
       "İS".downcase(:lithuanian, :turkic).should == "is"
     end
 
-    it "does not allow any other additional option" do
-      -> { "İS".downcase(:lithuanian, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is ""..."4.1" do
+      it "does not allow any other additional option" do
+        -> { "İS".downcase(:lithuanian, :ascii) }.should.raise(ArgumentError)
+      end
+    end
+
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        "İS".downcase(:lithuanian, :ascii).should == "İs"
+      end
     end
   end
 
@@ -134,14 +151,27 @@ describe "String#downcase!" do
       a.should == "i"
     end
 
-    it "allows Lithuanian as an extra option" do
-      a = "İ"
-      a.downcase!(:turkic, :lithuanian)
-      a.should == "i"
+    ruby_version_is ""..."4.1" do
+      it "allows Lithuanian as an extra option" do
+        a = "İ"
+        a.downcase!(:turkic, :lithuanian)
+        a.should == "i"
+      end
+
+      it "does not allow any other additional option" do
+        -> { a = "İ"; a.downcase!(:turkic, :ascii) }.should.raise(ArgumentError)
+      end
     end
 
-    it "does not allow any other additional option" do
-      -> { a = "İ"; a.downcase!(:turkic, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        a = "İ"
+        a.downcase!(:turkic, :lithuanian)
+        a.should == "i\u{307}"
+        a = "İS"
+        a.downcase!(:turkic, :ascii)
+        a.should == "İs"
+      end
     end
   end
 
@@ -158,8 +188,18 @@ describe "String#downcase!" do
       a.should == "is"
     end
 
-    it "does not allow any other additional option" do
-      -> { a = "İS"; a.downcase!(:lithuanian, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is ""..."4.1" do
+      it "does not allow any other additional option" do
+        -> { a = "İS"; a.downcase!(:lithuanian, :ascii) }.should.raise(ArgumentError)
+      end
+    end
+
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        a = "İS"
+        a.downcase!(:lithuanian, :ascii)
+        a.should == "İs"
+      end
     end
   end
 

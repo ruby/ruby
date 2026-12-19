@@ -9,13 +9,13 @@ class TestCaseFold < Test::Unit::TestCase
   UNICODE_DATA_PATH = File.directory?("#{path}/ucd") ? "#{path}/ucd" : path
   CaseTest = Struct.new :source, :target, :kind, :line
 
-  def check_downcase_properties(expected, start, *flags)
-    assert_equal expected, start.downcase(*flags)
+  def check_foldcase_properties(expected, start, *flags)
+    assert_equal expected, start.foldcase(*flags)
     temp = start.dup
-    assert_equal expected, temp.downcase!(*flags)
-    assert_equal expected, expected.downcase(*flags)
+    assert_equal expected, temp.foldcase!(*flags)
+    assert_equal expected, expected.foldcase(*flags)
     temp = expected
-    assert_nil   temp.downcase!(*flags)
+    assert_nil   temp.foldcase!(*flags)
   end
 
   def read_tests
@@ -89,9 +89,9 @@ class TestCaseFold < Test::Unit::TestCase
     end
   end
 
-  def test_downcase_fold
+  def test_foldcase
     @@tests.each do |test|
-      check_downcase_properties test.target, test.source, :fold
+      check_foldcase_properties test.target, test.source
     end
   end
 

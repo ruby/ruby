@@ -4660,6 +4660,45 @@ m4_foreach(parser, [available_parsers],
 # Use the ruby allocator for prism. See prism/defines.h
 RUBY_APPEND_OPTIONS(XCFLAGS, -DPRISM_XALLOCATOR)
 
+AC_ARG_WITH([naraku],
+  [AS_HELP_STRING([--with-naraku],[use Naraku (naraku/) for the encodings and the regular expressions instead of Onigmo])],
+  [with_naraku=$withval], [with_naraku=no])
+AS_CASE(["$with_naraku"],
+  [no], [
+    ENCODING_OBJ='encoding.$(OBJEXT)'
+    RE_OBJS='$(ONIGMO_RE_OBJS)'
+    NARAKU_OBJS= NARAKU_PRISM_OBJS= NARAKU_CPPFLAGS= NARAKU_HDRS= NARAKU_ENCDB=
+    RBCONFIG_UNICODE_VERSION='$(UNICODE_VERSION)'
+    RBCONFIG_UNICODE_EMOJI_VERSION='$(UNICODE_EMOJI_VERSION)'
+  ],
+  [yes], [
+    AC_DEFINE(USE_NARAKU, 1)
+    ENCODING_OBJ='naraku_encoding.$(OBJEXT)'
+    RE_OBJS='naraku_re.$(OBJEXT)'
+    NARAKU_OBJS='$(LIBNARAKU_OBJS)'
+    NARAKU_PRISM_OBJS='$(LIBNARAKU_PRISM_OBJS)'
+    RUBY_APPEND_OPTIONS(XCFLAGS, -DPRISM_BUILD_NARAKU)
+    NARAKU_CPPFLAGS='$(LIBNARAKU_CPPFLAGS)'
+    NARAKU_HDRS='$(LIBNARAKU_HDRS)'
+    NARAKU_ENCDB='--naraku=$(srcdir)/naraku/sources.mk'
+    naraku_unicode_version=`sed -n ['s/^@%:@define NK_UNICODE_VERSION 0x\([0-9A-Fa-f][0-9A-Fa-f]\)\([0-9A-Fa-f][0-9A-Fa-f]\)\([0-9A-Fa-f][0-9A-Fa-f]\)$/0x\1 0x\2 0x\3/p'] \
+	"$srcdir/naraku/include/naraku/unicode_versions.h"`
+    AS_IF([test -z "$naraku_unicode_version"], [AC_MSG_ERROR([the Unicode version of Naraku not found])])
+    RBCONFIG_UNICODE_VERSION=`printf '%d.%d.%d' $naraku_unicode_version`
+    RBCONFIG_UNICODE_EMOJI_VERSION=`echo "$RBCONFIG_UNICODE_VERSION" | sed 's/\.0$//'`
+  ],
+  [AC_MSG_ERROR([--with-naraku takes no value: $with_naraku])])
+AC_SUBST(USE_NARAKU, [$with_naraku])dnl "yes" if Naraku is used
+AC_SUBST(X_ENCODING_OBJ, [$ENCODING_OBJ])dnl the object of the Encoding class and the functions of the encodings
+AC_SUBST(X_RE_OBJS, [$RE_OBJS])dnl the objects of Regexp and the regular expressions
+AC_SUBST(X_NARAKU_OBJS, [$NARAKU_OBJS])dnl the objects of Naraku in libruby, if Naraku is used
+AC_SUBST(X_NARAKU_PRISM_OBJS, [$NARAKU_PRISM_OBJS])dnl the objects of Naraku that prism needs in libruby, if Naraku is used
+AC_SUBST(NARAKU_CPPFLAGS)dnl the flags of the preprocessor for Naraku, if Naraku is used
+AC_SUBST(X_NARAKU_HDRS, [$NARAKU_HDRS])dnl the headers of Naraku for the extension libraries, if Naraku is used
+AC_SUBST(X_NARAKU_ENCDB, [$NARAKU_ENCDB])dnl the option of template/encdb.h.tmpl for the encoding libraries of Naraku, if Naraku is used
+AC_SUBST(X_RBCONFIG_UNICODE_VERSION, [$RBCONFIG_UNICODE_VERSION])dnl the Unicode version of the encodings, for RbConfig
+AC_SUBST(X_RBCONFIG_UNICODE_EMOJI_VERSION, [$RBCONFIG_UNICODE_EMOJI_VERSION])dnl the Unicode emoji version of the encodings, for RbConfig
+
 arch_hdrdir="${EXTOUT}/include/${arch}/ruby"
 AS_MKDIR_P("${arch_hdrdir}")
 config_h="${arch_hdrdir}/config.h"
@@ -4681,6 +4720,7 @@ BUILTIN_ENCS=["`sed -n -e '/^BUILTIN_ENCS[ 	]*=/{' \
 	-e s/// -e :l -e '/\\\\$/N' -e 's/\\\\\\n/ /' -e 't l' -e p \
 	-e '}' "${srcdir}/enc/Makefile.in"`"]
 BUILTIN_ENCOBJS=
+AS_IF([test "$with_naraku" = yes], [BUILTIN_ENCS=])
 for e in $BUILTIN_ENCS; do BUILTIN_ENCOBJS="$BUILTIN_ENCOBJS "`echo $e | sed 's/\.c$/.$(OBJEXT)/'`; done
 AC_SUBST(BUILTIN_ENCOBJS)
 
@@ -4857,6 +4897,7 @@ config_summary "RUSTC_FLAGS"         "$RUSTC_FLAGS"
 config_summary "man page type"       "$MANTYPE"
 config_summary "search path"         "$search_path"
 config_summary "static-linked-ext"   ${EXTSTATIC:+"yes"}
+config_summary "with naraku"         ${NARAKU_OBJS:+"yes"}
 config_summary "BASERUBY -v"         "$BASERUBY_VERSION"
 echo ""
 echo "---"

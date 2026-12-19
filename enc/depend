@@ -6,6 +6,9 @@
 % enable_shared = CONFIG['ENABLE_SHARED'] == 'yes'
 % deffile = (true if /\$\(DEFFILE\)/ =~ CONFIG["LINK_SO"])
 % dependencies = ENCS + TRANS
+% naraku_obj = proc {|src| "enc/naraku/#{src.chomp(".c")}.$(OBJEXT)"}
+% naraku_encobjs = NARAKU_ENC_SOURCES.transform_values {|srcs| srcs.map(&naraku_obj)}
+% naraku_srcs = NARAKU_ENC_SOURCES.values.flatten.uniq.sort
 % cleanlibs = Shellwords.shellwords(CONFIG["cleanlibs"] || "")
 % cleanobjs = Shellwords.shellwords(CONFIG["cleanobjs"] || "")
 % cleanobjs << "$*.def" if deffile
@@ -32,6 +35,7 @@ else
 end %> <%=CONFIG['LIBS']%> $(EXTLIBS)
 
 ENCOBJS =<%ENCS.map {|e|%> enc/<%=e%>.$(OBJEXT) \
+         <%}%><%naraku_srcs.map {|src|%> <%=naraku_obj[src]%> \
          <%}%> #
 ENCSOS =<%ENCS.map {|e|%> $(ENCSODIR)/<%=e%>.$(DLEXT) \
         <%}%> #
@@ -130,9 +134,10 @@ enc/<%=e%>.$(OBJEXT): <%=deps.map {|n| rule_subst % n}.join(' ')%>
 %     target = "$(ENCSODIR)/#{e}"
 %     mesg = "encoding"
 %   end
-<%=target%>.$(DLEXT): <%=obj%>
+%   objs = [obj, *naraku_encobjs[e]].join(" ")
+<%=target%>.$(DLEXT): <%=objs%>
 	$(ECHO) linking <%=mesg%> $(@F)
-%   cmd = link_so.sub(/\$\(OBJS\)/) {obj}
+%   cmd = link_so.sub(/\$\(OBJS\)/) {objs}
 %   base = File.basename(e)
 %   if df
 	$(Q)echo> <%=df%> EXPORTS
@@ -144,12 +149,20 @@ enc/<%=e%>.$(OBJEXT): <%=deps.map {|n| rule_subst % n}.join(' ')%>
 
 % end
 % dependencies.each do |e|
-<%="enc/#{e}.$(OBJEXT)"%>: <%="$(encsrcdir)/#{e}.c"%>
-	$(ECHO) compiling <%= "$(encsrcdir)/#{e}.c"%>
-	$(Q)<%=COMPILE_C.gsub(/\$(\()?<(\:[^)]+)?(\))?/){"$(encsrcdir)/#{e}.c"}%>
+%   src = NARAKU_ENC_LIBS.include?(e) ? "enc/naraku/#{e}.c" : "$(encsrcdir)/#{e}.c"
+<%="enc/#{e}.$(OBJEXT)"%>: <%=src%>
+	$(ECHO) compiling <%=src%>
+	$(Q)<%=COMPILE_C.gsub(/\$(\()?<(\:[^)]+)?(\))?/){src}%>
 
 % end
 
+% naraku_srcs.each do |src|
+%   obj = naraku_obj[src]
+<%=obj%>: <%=["$(top_srcdir)/naraku/#{src}", *NARAKU_HEADERS[src].map {|h| "$(top_srcdir)/naraku/#{h}"}].join(" ")%>
+	$(ECHO) compiling <%="$(top_srcdir)/naraku/#{src}"%>
+	$(Q)$(MAKEDIRS) $(@D)
+	$(Q)<%=COMPILE_C.gsub(/\$(\()?<(\:[^)]+)?(\))?/){"$(top_srcdir)/naraku/#{src}"}%>
+% end
 enc/encdb.$(OBJEXT): encdb.h
 enc/trans/transdb.$(OBJEXT): transdb.h
 
@@ -161,6 +174,9 @@ clean:
 	$(Q)$(RM) enc/unicode/*/casefold.h enc/unicode/*/name2ctype.h
 	$(Q)$(RM) enc/trans/newline.c enc/jis/props.h
 	-$(Q)$(RMDIR) enc/trnas enc/unicode<%=ignore_error%>
+% end
+% naraku_srcs.map {|src| File.dirname(naraku_obj[src])}.uniq.each do |d|
+	-$(Q)$(RMDIRS) <%=pathrep[d]%><%=ignore_error%>
 % end
 % workdirs.reverse_each do|d|
 	-$(Q)$(RMDIR) <%=pathrep[d]%><%=ignore_error%>

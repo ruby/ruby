@@ -1,3 +1,11 @@
+#ifdef PRISM_BUILD_NARAKU
+
+/* src/encoding_naraku.c answers the questions about the characters of the
+ * encodings in the build with Naraku. */
+typedef int pm_encoding_unused_t;
+
+#else
+
 #include "prism/internal/encoding.h"
 
 #include "prism/internal/assert.h"
@@ -1651,3 +1659,5 @@ pm_encoding_find(const uint8_t *start, const uint8_t *end) {
     // If we didn't match any encodings, return NULL.
     return NULL;
 }
+
+#endif

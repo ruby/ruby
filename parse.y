@@ -77,7 +77,13 @@ syntax_error_new(void)
 }
 #endif
 
+#ifdef USE_NARAKU
+/* Naraku parses a regexp literal without compiling it, so compiling it later reports the errors of the names. */
+# define REG_CHECK_WITH_NARAKU 1
+static NODE *reg_named_capture_assign(struct parser_params* p, rb_node_regx_t *regx, const YYLTYPE *loc, rb_parser_assignable_func assignable);
+#else
 static NODE *reg_named_capture_assign(struct parser_params* p, VALUE regexp, const YYLTYPE *loc, rb_parser_assignable_func assignable);
+#endif
 
 #define compile_callback rb_suppress_tracing
 #endif /* !UNIVERSAL_PARSER */
@@ -614,6 +620,9 @@ struct parser_params {
 #endif
     /* compile_option */
     signed int frozen_string_literal:2; /* -1: not specified, 0: false, 1: true */
+#ifdef REG_CHECK_WITH_NARAKU
+    unsigned int regexp_feature_set;
+#endif
 
     unsigned int command_start:1;
     unsigned int eofp: 1;
@@ -1537,7 +1546,13 @@ static NODE *match_op(struct parser_params*,NODE*,NODE*,const YYLTYPE*,const YYL
 
 static rb_ast_id_table_t *local_tbl(struct parser_params*);
 
+#ifdef REG_CHECK_WITH_NARAKU
+static void reg_check(struct parser_params*, rb_parser_string_t*, int, const YYLTYPE*);
+static void reg_check_interpolated(struct parser_params*, rb_node_dregx_t*, int, bool, const YYLTYPE*, const YYLTYPE*);
+#else
 static VALUE reg_compile(struct parser_params*, rb_parser_string_t*, int);
+# define reg_check(p, str, options, loc) ((void)reg_compile(p, str, options))
+#endif
 static void reg_fragment_setenc(struct parser_params*, rb_parser_string_t*, int);
 
 static int literal_concat0(struct parser_params *p, rb_parser_string_t *head, rb_parser_string_t *tail);
@@ -7728,6 +7743,10 @@ yycompile0(VALUE arg)
         prelude = block_append(p, p->eval_tree_begin, body);
         RNODE_SCOPE(tree)->nd_body = prelude;
         p->ast->body.frozen_string_literal = p->frozen_string_literal;
+#ifdef REG_CHECK_WITH_NARAKU
+        p->ast->body.has_regexp_feature_set = 1;
+        p->ast->body.regexp_feature_set = p->regexp_feature_set;
+#endif
         p->ast->body.coverage_enabled = cov;
         if (p->keep_tokens) {
             p->ast->node_buffer->tokens = tokens;
@@ -9685,6 +9704,24 @@ parser_set_frozen_string_literal(struct parser_params *p, const char *name, cons
     p->frozen_string_literal = b;
 }
 
+#ifdef REG_CHECK_WITH_NARAKU
+static void
+parser_set_regexp_feature_set(struct parser_params *p, const char *name, const char *val, long len)
+{
+    unsigned int feature_set;
+
+    if (p->token_seen) {
+        rb_warning1("'%s' is ignored after any tokens", WARN_S(name));
+        return;
+    }
+    if (!rb_reg_feature_set_parse(val, len, &feature_set)) {
+        parser_invalid_pragma_value(p, name, val);
+        return;
+    }
+    p->regexp_feature_set = feature_set;
+}
+#endif
+
 static void
 parser_set_shareable_constant_value(struct parser_params *p, const char *name, const char *val, long len)
 {
@@ -9743,6 +9780,9 @@ static const struct magic_comment magic_comments[] = {
     {"frozen_string_literal", parser_set_frozen_string_literal},
     {"shareable_constant_value", parser_set_shareable_constant_value},
     {"warn_indent", parser_set_token_info},
+#ifdef REG_CHECK_WITH_NARAKU
+    {"regexp_feature_set", parser_set_regexp_feature_set},
+#endif
 # if WARN_PAST_SCOPE
     {"warn_past_scope", parser_set_past_scope},
 # endif
@@ -13224,6 +13264,12 @@ match_op(struct parser_params *p, NODE *node1, NODE *node2, const YYLTYPE *op_lo
 
           case NODE_REGX:
             {
+#ifdef REG_CHECK_WITH_NARAKU
+                NODE *match = NEW_MATCH2(node1, node2, loc);
+                RNODE_MATCH2(match)->nd_args = reg_named_capture_assign(p, RNODE_REGX(n), loc, assignable);
+                nd_set_line(match, line);
+                return match;
+#else
                 const VALUE lit = rb_node_regx_string_val(n);
                 if (!NIL_P(lit)) {
                     NODE *match = NEW_MATCH2(node1, node2, loc);
@@ -13231,6 +13277,7 @@ match_op(struct parser_params *p, NODE *node1, NODE *node2, const YYLTYPE *op_lo
                     nd_set_line(match, line);
                     return match;
                 }
+#endif
             }
         }
     }
@@ -13476,6 +13523,7 @@ symbol_append(struct parser_params *p, NODE *symbols, NODE *symbol)
     return list_append(p, symbols, symbol);
 }
 
+#ifndef REG_CHECK_WITH_NARAKU
 static void
 dregex_fragment_setenc(struct parser_params *p, rb_node_dregx_t *const dreg, int options)
 {
@@ -13492,6 +13540,7 @@ dregex_fragment_setenc(struct parser_params *p, rb_node_dregx_t *const dreg, int
         }
     }
 }
+#endif
 
 static NODE *
 new_regexp(struct parser_params *p, NODE *node, int options, const YYLTYPE *loc, const YYLTYPE *opening_loc, const YYLTYPE *content_loc, const YYLTYPE *closing_loc)
@@ -13499,15 +13548,21 @@ new_regexp(struct parser_params *p, NODE *node, int options, const YYLTYPE *loc,
     if (!node) {
         /* Check string is valid regex */
         rb_parser_string_t *str = STRING_NEW0();
-        reg_compile(p, str, options);
+        reg_check(p, str, options, content_loc);
         node = NEW_REGX(str, options, loc, opening_loc, content_loc, closing_loc);
         return node;
     }
+#ifdef REG_CHECK_WITH_NARAKU
+    /* The string at the head is the text of the literal, or the value of an interpolation if a NODE_DSTR does not begin at the content. */
+    bool head_written = !nd_type_p(node, NODE_DSTR) ||
+        (node->nd_loc.beg_pos.lineno == content_loc->beg_pos.lineno &&
+         node->nd_loc.beg_pos.column == content_loc->beg_pos.column);
+#endif
     switch (nd_type(node)) {
       case NODE_STR:
         {
             /* Check string is valid regex */
-            reg_compile(p, RNODE_STR(node)->string, options);
+            reg_check(p, RNODE_STR(node)->string, options, content_loc);
             node = str2regx(p, node, options, loc, opening_loc, content_loc, closing_loc);
         }
         break;
@@ -13519,9 +13574,13 @@ new_regexp(struct parser_params *p, NODE *node, int options, const YYLTYPE *loc,
         nd_set_loc(node, loc);
         rb_node_dregx_t *const dreg = RNODE_DREGX(node);
         dreg->as.nd_cflag = options & RE_OPTION_MASK;
+#ifdef REG_CHECK_WITH_NARAKU
+        reg_check_interpolated(p, dreg, options, head_written, content_loc, loc);
+#else
         if (dreg->nd_next) {
             dregex_fragment_setenc(p, dreg, options);
         }
+#endif
         if (options & RE_OPTION_ONCE) {
             node = NEW_ONCE(node, loc);
         }
@@ -15785,9 +15844,11 @@ rb_reg_fragment_setenc(struct parser_params* p, rb_parser_string_t *str, int opt
         }
         rb_parser_enc_associate(p, str, rb_ascii8bit_encoding());
     }
+#ifndef REG_CHECK_WITH_NARAKU
     else if (rb_is_usascii_enc(p->enc)) {
         rb_parser_enc_associate(p, str, rb_ascii8bit_encoding());
     }
+#endif
     return 0;
 
   error:
@@ -15811,6 +15872,34 @@ typedef struct {
     rb_parser_assignable_func assignable;
 } reg_named_capture_assign_t;
 
+#ifdef REG_CHECK_WITH_NARAKU
+static void
+reg_named_capture_assign_name(const char *name, long len, rb_encoding *enc, void *arg0)
+{
+    reg_named_capture_assign_t *arg = (reg_named_capture_assign_t*)arg0;
+
+    rb_reg_named_capture_assign_iter_impl(arg->parser, name, len, enc, &arg->succ_block, arg->loc, arg->assignable);
+}
+
+static NODE *
+reg_named_capture_assign(struct parser_params* p, rb_node_regx_t *regx, const YYLTYPE *loc, rb_parser_assignable_func assignable)
+{
+    reg_named_capture_assign_t arg;
+    rb_parser_string_t *str = regx->string;
+    long error_offset, error_length;
+
+    arg.parser = p;
+    arg.enc = rb_parser_str_get_encoding(str);
+    arg.succ_block = 0;
+    arg.loc = loc;
+    arg.assignable = assignable;
+    rb_reg_check_literal(str->ptr, str->len, arg.enc, regx->options & RE_OPTION_MASK, p->regexp_feature_set,
+                         reg_named_capture_assign_name, &arg, &error_offset, &error_length);
+
+    if (!arg.succ_block) return 0;
+    return RNODE_BLOCK(arg.succ_block)->nd_next;
+}
+#else
 static int
 reg_named_capture_assign_iter(const OnigUChar *name, const OnigUChar *name_end,
           int back_num, int *back_refs, OnigRegex regex, void *arg0)
@@ -15840,6 +15929,7 @@ reg_named_capture_assign(struct parser_params* p, VALUE regexp, const YYLTYPE *l
     if (!arg.succ_block) return 0;
     return RNODE_BLOCK(arg.succ_block)->nd_next;
 }
+#endif
 #endif
 
 #ifndef RIPPER
@@ -15880,6 +15970,238 @@ rb_reg_named_capture_assign_iter_impl(struct parser_params *p, const char *s, lo
 }
 #endif
 
+#ifdef REG_CHECK_WITH_NARAKU
+#ifndef RIPPER
+/* The position of a byte of the pattern in the source, counting the bytes of the pattern from the beginning of the literal. */
+static rb_code_position_t
+reg_source_position(rb_code_position_t pos, const char *ptr, long offset)
+{
+    for (long i = 0; i < offset; i++) {
+        if (ptr[i] == '\n') {
+            pos.lineno++;
+            pos.column = 0;
+        }
+        else {
+            pos.column++;
+        }
+    }
+    return pos;
+}
+#endif
+
+static void
+reg_check(struct parser_params* p, rb_parser_string_t *str, int options, const YYLTYPE *content_loc)
+{
+    long error_offset, error_length;
+
+    reg_fragment_setenc(p, str, options);
+    VALUE err = rb_reg_check_literal(str->ptr, str->len, rb_parser_str_get_encoding(str), options & RE_OPTION_MASK,
+                                     p->regexp_feature_set, NULL, NULL, &error_offset, &error_length);
+    if (NIL_P(err)) return;
+
+    VALUE m = rb_attr_get(err, idMesg);
+#ifndef RIPPER
+    YYLTYPE loc;
+    loc.beg_pos = reg_source_position(content_loc->beg_pos, str->ptr, error_offset);
+    loc.end_pos = reg_source_position(loc.beg_pos, str->ptr + error_offset, error_length);
+    parser_compile_error(p, &loc, "%"PRIsVALUE, m);
+    parser_show_error_line(p, &loc);
+#else
+    compile_error(p, "%"PRIsVALUE, m);
+#endif
+}
+
+enum reg_part_kind {
+    REG_PART_WRITTEN,
+    REG_PART_VALUE,
+    REG_PART_UNKNOWN,
+};
+
+/* A part of a regexp literal with interpolations: text written in it, the value of an interpolation known while parsing, or an interpolation whose value is not known. */
+struct reg_part {
+    enum reg_part_kind kind;
+    rb_parser_string_t *str;
+    rb_code_position_t beg_pos;
+};
+
+#ifndef RIPPER
+static rb_encoding *
+reg_written_encoding(struct parser_params *p, int options)
+{
+    int c = RE_OPTION_ENCODING_IDX(options);
+    if (c) {
+        int opt, idx;
+        char_to_option_kcode(c, &opt, &idx);
+        return kcode_to_enc(p, idx);
+    }
+    if (RE_OPTION_ENCODING_NONE(options)) return rb_ascii8bit_encoding();
+    return p->enc;
+}
+
+/* Checks the text written in a regexp literal with interpolations, whose interpolations all cut it. */
+static bool
+reg_check_written(struct parser_params *p, const struct reg_part *parts, long num_parts, int options)
+{
+    struct rb_reg_fragment *fragments = ALLOC_N(struct rb_reg_fragment, num_parts);
+    long *part_indexes = ALLOC_N(long, num_parts);
+    long num_fragments = 0;
+    bool after_interpolation = false;
+    for (long i = 0; i < num_parts; i++) {
+        if (parts[i].kind != REG_PART_WRITTEN) {
+            after_interpolation = true;
+            continue;
+        }
+        fragments[num_fragments] = (struct rb_reg_fragment){parts[i].str->ptr, parts[i].str->len, after_interpolation};
+        part_indexes[num_fragments++] = i;
+        after_interpolation = false;
+    }
+
+    long error_index, error_offset, error_length;
+    VALUE err = Qnil;
+    if (num_fragments > 0) {
+        err = rb_reg_check_fragments(fragments, num_fragments, reg_written_encoding(p, options), options & RE_OPTION_MASK,
+                                     p->regexp_feature_set, &error_index, &error_offset, &error_length);
+    }
+    if (!NIL_P(err)) {
+        const struct reg_part *part = &parts[part_indexes[error_index]];
+        long length = error_length < part->str->len - error_offset ? error_length : part->str->len - error_offset;
+        YYLTYPE loc;
+        loc.beg_pos = reg_source_position(part->beg_pos, part->str->ptr, error_offset);
+        loc.end_pos = reg_source_position(loc.beg_pos, part->str->ptr + error_offset, length);
+        VALUE m = rb_attr_get(err, idMesg);
+        parser_compile_error(p, &loc, "%"PRIsVALUE, m);
+        parser_show_error_line(p, &loc);
+    }
+    xfree(part_indexes);
+    xfree(fragments);
+    return NIL_P(err);
+}
+
+/* Checks the pattern that the parts of a regexp literal join to, in the encoding of the string literal of the same content, or that of the encoding option. */
+static void
+reg_check_joined(struct parser_params *p, rb_node_dregx_t *dreg, const struct reg_part *parts, long num_parts, int options,
+                 const YYLTYPE *loc)
+{
+    rb_encoding *written_enc = RE_OPTION_ENCODING_IDX(options) ? reg_written_encoding(p, options) : p->enc;
+    rb_encoding *enc = NULL;
+    long len = 0;
+    for (long i = 0; i < num_parts; i++) {
+        if (!rb_parser_is_ascii_string(p, parts[i].str)) {
+            rb_encoding *part_enc = parts[i].kind == REG_PART_WRITTEN ? written_enc : rb_parser_str_get_encoding(parts[i].str);
+            /* compile.c raises the error of joining the strings. */
+            if (enc && enc != part_enc) return;
+            enc = part_enc;
+        }
+        len += parts[i].str->len;
+    }
+    if (!enc) {
+        enc = written_enc;
+        /* compile.c joins the strings of ASCII only in the encoding of the first one. */
+        rb_parser_enc_associate(p, dreg->string, enc);
+    }
+
+    char *pattern = ALLOC_N(char, len + 1);
+    for (long i = 0, offset = 0; i < num_parts; offset += parts[i].str->len, i++) {
+        MEMCPY(pattern + offset, parts[i].str->ptr, char, parts[i].str->len);
+    }
+    long error_offset, error_length;
+    VALUE err = rb_reg_check_literal(pattern, len, enc, options & RE_OPTION_MASK, p->regexp_feature_set,
+                                     NULL, NULL, &error_offset, &error_length);
+    xfree(pattern);
+    if (NIL_P(err)) return;
+
+    VALUE m = rb_attr_get(err, idMesg);
+    parser_compile_error(p, loc, "%"PRIsVALUE, m);
+    parser_show_error_line(p, loc);
+}
+
+/* Checks the text written in a regexp literal with interpolations, and also the pattern that the parts join to if all their values are known. */
+static void
+reg_check_parts(struct parser_params *p, rb_node_dregx_t *dreg, const struct reg_part *parts, long num_parts, int options,
+                const YYLTYPE *loc)
+{
+    bool known = true, cut = false;
+    for (long i = 0; i < num_parts; i++) {
+        if (parts[i].kind == REG_PART_UNKNOWN) known = false;
+        if (i > 0 && parts[i].kind == REG_PART_WRITTEN && parts[i - 1].kind == REG_PART_WRITTEN) cut = true;
+    }
+    /* Text that the lexer cut at an invalid character, which it has reported, is not checked further. */
+    if (cut && p->error_p) return;
+    if (reg_check_written(p, parts, num_parts, options) && known) {
+        reg_check_joined(p, dreg, parts, num_parts, options, loc);
+    }
+}
+#endif
+
+static bool
+reg_setenc_written(struct parser_params *p, const struct reg_part *parts, long num_parts, int options)
+{
+    bool valid = true;
+    for (long i = 0; i < num_parts; i++) {
+        if (parts[i].kind != REG_PART_WRITTEN) continue;
+        int c = rb_reg_fragment_setenc(p, parts[i].str, options);
+        if (c) {
+            reg_fragment_enc_error(p, parts[i].str, c);
+            valid = false;
+        }
+    }
+    return valid;
+}
+
+/* Sets the encoding of the text written in a regexp literal with interpolations, and checks the literal. */
+static void
+reg_check_interpolated(struct parser_params *p, rb_node_dregx_t *dreg, int options, bool head_written,
+                       const YYLTYPE *content_loc, const YYLTYPE *loc)
+{
+    long num_parts = dreg->string ? 1 : 0;
+    for (struct RNode_LIST *list = dreg->nd_next; list; list = RNODE_LIST(list->nd_next)) {
+        num_parts++;
+    }
+    struct reg_part *parts = ALLOC_N(struct reg_part, num_parts);
+    long n = 0;
+
+    if (dreg->string) {
+        parts[n++] = (struct reg_part){head_written ? REG_PART_WRITTEN : REG_PART_VALUE, dreg->string, content_loc->beg_pos};
+    }
+    for (struct RNode_LIST *list = dreg->nd_next; list; list = RNODE_LIST(list->nd_next)) {
+        NODE *frag = list->nd_head;
+        struct reg_part *part = &parts[n++];
+        part->beg_pos = frag->nd_loc.beg_pos;
+        if (nd_type_p(frag, NODE_STR)) {
+            part->kind = REG_PART_WRITTEN;
+            part->str = RNODE_STR(frag)->string;
+        }
+        else if (nd_type_p(frag, NODE_DSTR) && !RNODE_DSTR(frag)->nd_next) {
+            part->kind = REG_PART_VALUE;
+            part->str = RNODE_DSTR(frag)->string;
+        }
+        else {
+            part->kind = REG_PART_UNKNOWN;
+            part->str = NULL;
+        }
+    }
+
+    if (reg_setenc_written(p, parts, num_parts, options)) {
+#ifndef RIPPER
+        reg_check_parts(p, dreg, parts, num_parts, options, loc);
+#endif
+    }
+    xfree(parts);
+
+#ifndef RIPPER
+    /* The strings join at run time in the encoding of the first one, which has to be that of the encoding option. */
+    if (RE_OPTION_ENCODING_IDX(options) && !RE_OPTION_ENCODING_NONE(options) && !(dreg->string && head_written)) {
+        rb_encoding *enc = reg_written_encoding(p, options);
+        if (!dreg->string) {
+            dreg->string = rb_parser_encoding_string_new(p, NULL, 0, enc);
+        }
+        else if (rb_parser_is_ascii_string(p, dreg->string)) {
+            rb_parser_enc_associate(p, dreg->string, enc);
+        }
+    }
+#endif
+}
+#else
 static VALUE
 parser_reg_compile(struct parser_params* p, rb_parser_string_t *str, int options)
 {
@@ -15913,6 +16235,7 @@ reg_compile(struct parser_params* p, rb_parser_string_t *str, int options)
     }
     return re;
 }
+#endif
 
 #ifndef RIPPER
 void

@@ -1,6 +1,10 @@
 #ifndef PRISM_INTERNAL_REGEXP_H
 #define PRISM_INTERNAL_REGEXP_H
 
+#ifdef PRISM_BUILD_NARAKU
+#include "prism/internal/regexp_naraku.h"
+#else
+
 #include "prism/ast.h"
 #include "prism/compiler/inline.h"
 #include "prism/internal/parser.h"
@@ -66,5 +70,7 @@ PRISM_EXPORTED_FUNCTION pm_node_flags_t pm_regexp_parse(pm_parser_t *parser, pm_
  * evaluation needs a fresh regexp.
  */
 void pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expression_node_t *node);
+
+#endif
 
 #endif

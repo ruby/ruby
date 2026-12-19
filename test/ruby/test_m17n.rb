@@ -525,19 +525,31 @@ class TestM17N < Test::Unit::TestCase
   end
 
   def test_regexp_embed
-    r = eval(e("/\xc2\xa1/"))
-    assert_raise(RegexpError) { eval(s("/\xc2\xa1\#{r}/s")) }
-    assert_raise(RegexpError) { eval(s("/\#{r}\xc2\xa1/s")) }
+    if Ruby::REGEXP_ENGINE == "naraku"
+      r = eval(e("/\xc2\xa1/"))
+      assert_raise(Encoding::CompatibilityError) { eval(s("/\xc2\xa1\#{r}/s")) }
+      assert_raise(Encoding::CompatibilityError) { eval(s("/\#{r}\xc2\xa1/s")) }
+      assert_equal(Encoding::EUC_JP, (/\xc2\xa1#{r}/s).encoding)
 
-    r = /\xc2\xa1/e
-    assert_raise(RegexpError) { eval(s("/\xc2\xa1\#{r}/s")) }
-    assert_raise(RegexpError) { eval(s("/\#{r}\xc2\xa1/s")) }
+      r = /\xc2\xa1/e
+      assert_equal(Encoding::Windows_31J, eval(s("/\xc2\xa1\#{r}/s")).encoding)
+      assert_equal(Encoding::Windows_31J, eval(s("/\#{r}\xc2\xa1/s")).encoding)
+      assert_equal(Encoding::Windows_31J, (/\xc2\xa1#{r}/s).encoding)
+    else
+      r = eval(e("/\xc2\xa1/"))
+      assert_raise(RegexpError) { eval(s("/\xc2\xa1\#{r}/s")) }
+      assert_raise(RegexpError) { eval(s("/\#{r}\xc2\xa1/s")) }
 
-    r = eval(e("/\xc2\xa1/"))
-    assert_raise(RegexpError) { /\xc2\xa1#{r}/s }
+      r = /\xc2\xa1/e
+      assert_raise(RegexpError) { eval(s("/\xc2\xa1\#{r}/s")) }
+      assert_raise(RegexpError) { eval(s("/\#{r}\xc2\xa1/s")) }
 
-    r = /\xc2\xa1/e
-    assert_raise(RegexpError) { /\xc2\xa1#{r}/s }
+      r = eval(e("/\xc2\xa1/"))
+      assert_raise(RegexpError) { /\xc2\xa1#{r}/s }
+
+      r = /\xc2\xa1/e
+      assert_raise(RegexpError) { /\xc2\xa1#{r}/s }
+    end
 
     r1 = Regexp.new('foo'.force_encoding("ascii-8bit"))
     r2 = eval('/bar#{r1}/'.force_encoding('ascii-8bit'))
@@ -754,7 +766,11 @@ class TestM17N < Test::Unit::TestCase
     assert_raise(SyntaxError) { eval('/\xc2#{ }/e') }
     assert_raise(SyntaxError) { eval('/#{ }\xc2/e') }
     assert_raise(SyntaxError) { eval('/\xc2#{ }\xa1/e') }
-    assert_raise(ArgumentError) { s1, s2 = e('\xc2'), e('\xa1'); /#{s1}#{s2}/ }
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_regexp_fixed_eucjp(begin s1, s2 = e('\xc2'), e('\xa1'); /#{s1}#{s2}/ end)
+    else
+      assert_raise(ArgumentError) { s1, s2 = e('\xc2'), e('\xa1'); /#{s1}#{s2}/ }
+    end
   end
 
   def test_dynamic_sjis_regexp
@@ -764,7 +780,11 @@ class TestM17N < Test::Unit::TestCase
     assert_raise(SyntaxError) { eval('/\x81#{ }/s') }
     assert_raise(SyntaxError) { eval('/#{ }\x81/s') }
     assert_raise(SyntaxError) { eval('/\x81#{ }\xa1/s') }
-    assert_raise(ArgumentError) { s1, s2 = s('\x81'), s('\xa1'); /#{s1}#{s2}/ }
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_regexp_fixed_sjis(begin s1, s2 = s('\x81'), s('\xa1'); /#{s1}#{s2}/ end)
+    else
+      assert_raise(ArgumentError) { s1, s2 = s('\x81'), s('\xa1'); /#{s1}#{s2}/ }
+    end
   end
 
   def test_dynamic_utf8_regexp
@@ -774,7 +794,11 @@ class TestM17N < Test::Unit::TestCase
     assert_raise(SyntaxError) { eval('/\xc2#{ }/u') }
     assert_raise(SyntaxError) { eval('/#{ }\xc2/u') }
     assert_raise(SyntaxError) { eval('/\xc2#{ }\xa1/u') }
-    assert_raise(ArgumentError) { s1, s2 = u('\xc2'), u('\xa1'); /#{s1}#{s2}/ }
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_regexp_fixed_utf8(begin s1, s2 = u('\xc2'), u('\xa1'); /#{s1}#{s2}/ end)
+    else
+      assert_raise(ArgumentError) { s1, s2 = u('\xc2'), u('\xa1'); /#{s1}#{s2}/ }
+    end
   end
 
   def test_regexp_unicode
@@ -1527,7 +1551,7 @@ class TestM17N < Test::Unit::TestCase
       [__LINE__, '//', Encoding::US_ASCII],
       [__LINE__, '/#{ }/', Encoding::US_ASCII],
       [__LINE__, '/#{"a"}/', Encoding::US_ASCII],
-      [__LINE__, '/#{%q"\x80"}/', Encoding::US_ASCII],
+      [__LINE__, '/#{%q"\x80"}/', Ruby::REGEXP_ENGINE == "naraku" ? Encoding::ASCII_8BIT : Encoding::US_ASCII],
       [__LINE__, '/#{"\x80"}/', Encoding::ASCII_8BIT],
 
       [__LINE__, '/a/', Encoding::US_ASCII],
@@ -1549,7 +1573,7 @@ class TestM17N < Test::Unit::TestCase
       [__LINE__, '/\u1234#{%q"\x80"}/', nil, SyntaxError],
       [__LINE__, '/\u1234#{"\x80"}/', nil, SyntaxError],
       [__LINE__, '/\u1234\x80/', nil, SyntaxError],
-      [__LINE__, '/\u1234#{ }\x80/', nil, RegexpError],
+      [__LINE__, '/\u1234#{ }\x80/', nil, Ruby::REGEXP_ENGINE == "naraku" ? SyntaxError : RegexpError],
     ]
     all_assertions_foreach(nil, *tests) do |line, r, enc, ex|
       code = "# -*- encoding: US-ASCII -*-\n#{r}.encoding"

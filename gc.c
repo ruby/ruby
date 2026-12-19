@@ -117,7 +117,9 @@
 #include "internal/variable.h"
 #include "internal/warnings.h"
 #include "probes.h"
+#ifndef USE_NARAKU
 #include "regint.h"
+#endif
 #include "ruby/debug.h"
 #include "ruby/io.h"
 #include "ruby/re.h"
@@ -1876,14 +1878,7 @@ rb_gc_obj_free(void *objspace, VALUE obj)
         break;
       case T_REGEXP:
         if (FL_TEST_RAW(obj, RREGEXP_INITIALIZED)) {
-            onig_free_body(RREGEXP_PTR(obj));
-            struct rb_regexp_variant *variant = RREGEXP(obj)->variants;
-            while (variant) {
-                struct rb_regexp_variant *next = variant->next;
-                onig_free_body(&variant->reg);
-                SIZED_FREE(variant);
-                variant = next;
-            }
+            rb_reg_free(obj);
             RB_DEBUG_COUNTER_INC(obj_regexp_ptr);
         }
         break;
@@ -2727,14 +2722,7 @@ rb_obj_memsize_of(VALUE obj)
         }
         break;
       case T_REGEXP:
-        if (RREGEXP_PTR(obj)) {
-            /* regex_t is in the slot */
-            size += onig_memsize(RREGEXP_PTR(obj)) - sizeof(regex_t);
-            for (struct rb_regexp_variant *variant = RUBY_ATOMIC_PTR_LOAD(RREGEXP(obj)->variants);
-                 variant; variant = variant->next) {
-                size += sizeof(*variant) - sizeof(variant->reg) + onig_memsize(&variant->reg);
-            }
-        }
+        size += rb_reg_memsize(obj);
         break;
       case T_DATA:
         size += rb_objspace_data_type_memsize(obj);

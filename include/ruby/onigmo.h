@@ -30,6 +30,10 @@
  * SUCH DAMAGE.
  */
 
+#ifdef USE_NARAKU
+#include <naraku_onigmo.h>
+#else
+
 #ifdef __cplusplus
 extern "C" {
 # if 0
@@ -954,5 +958,7 @@ RUBY_SYMBOL_EXPORT_END
 # endif
 }
 #endif
+
+#endif /* USE_NARAKU */
 
 #endif /* ONIGMO_H */

@@ -201,4 +201,36 @@ describe 'String#casecmp? independent of case' do
     ''.b.should.casecmp?('')
     ''.b.should.casecmp?(''.encode("UTF-32LE"))
   end
+
+  ruby_version_is "4.1" do
+    describe "with the options of String#foldcase" do
+      it "case folds with the options" do
+        "ß".casecmp?("SS", :ascii).should == false
+        "I".casecmp?("ı").should == false
+        "I".casecmp?("ı", :turkic).should == true
+        "I".casecmp?("i", :turkic).should == false
+      end
+
+      it "uses the last of the tailoring options" do
+        "I".casecmp?("ı", :ascii, :turkic).should == true
+        "I".casecmp?("i", :turkic, :ascii).should == true
+      end
+
+      it "returns nil if other can't be converted to a string" do
+        "abc".casecmp?(mock('abc'), :turkic).should == nil
+      end
+
+      it "returns nil if incompatible encodings" do
+        "あれ".casecmp?("れ".encode(Encoding::EUC_JP), :turkic).should == nil
+      end
+
+      it "does not allow the :fold option" do
+        -> { "abc".casecmp?("ABC", :fold) }.should.raise(ArgumentError)
+      end
+
+      it "does not allow invalid options" do
+        -> { "abc".casecmp?("ABC", :invalid_option) }.should.raise(ArgumentError)
+      end
+    end
+  end
 end

@@ -1,0 +1,17 @@
+/\ca\ca(/
+       ^ unterminated group: /\x01\x01(/
+/\C-a\C-a(?z)/
+           ^ undefined group option: /\x01\x01(?z)/
+/a\
+(?<>a)/
+^~~~ empty group name: /a(?<>a)/
+%r!\!\![]!
+       ^~ empty character class: /!![]/
+/\/\/(?z)/
+       ^ undefined group option: /\/\/(?z)/
+/\ca\u{zz}/
+       ^ invalid hexadecimal digit in escape sequence: /\x01\u{zz}/
+/a\
+(/
+^ unterminated group: /a(/
+

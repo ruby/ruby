@@ -12,6 +12,7 @@
 #include "prism/diagnostic.h"
 #include "prism/errors_format.h"
 #include "prism/json.h"
+#include "prism/naraku.h"
 #include "prism/node.h"
 #include "prism/options.h"
 #include "prism/parser.h"

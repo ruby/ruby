@@ -9,6 +9,11 @@ module Ruby::Prism
     base = File.expand_path("errors", __dir__)
     filepaths = Dir[ENV.fetch("FOCUS", "**/*.txt"), base: base]
 
+    # The build with Naraku expects the errors in naraku/errors where they
+    # differ, and no errors from Naraku's parser for these sources.
+    naraku_base = File.expand_path("naraku/errors", __dir__)
+    filepaths -= ["regexp_property_not_in_encoding.txt"] if naraku?
+
     PARSE_Y_EXCLUDES = [
       # https://bugs.ruby-lang.org/issues/20409
       "#{base}/4.1/end_block_exit.txt"
@@ -17,7 +22,8 @@ module Ruby::Prism
     filepaths.each do |filepath|
       ruby_versions_for(filepath).each do |version|
         define_method(:"test_#{version}_#{File.basename(filepath, ".txt")}") do
-          assert_errors(File.join(base, filepath), version)
+          naraku_filepath = File.join(naraku_base, filepath)
+          assert_errors(TestCase.naraku? && File.exist?(naraku_filepath) ? naraku_filepath : File.join(base, filepath), version)
         end
       end
     end

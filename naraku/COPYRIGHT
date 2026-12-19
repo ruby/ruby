@@ -1,0 +1,335 @@
+Naraku is distributed under the license in LICENSE. This file holds the
+notices of the works that Naraku is derived from: the code of Onigmo,
+Oniguruma and Ruby, and the third-party data in the repository and the files
+generated from it ("Third-party data" below).
+
+
+
+Onigmo (Oniguruma-mod) LICENSE
+------------------------------
+
+Copyright (c) 2002-2018  K.Kosako  <kkosako0@gmail.com>
+Copyright (c) 2011-2019  K.Takata  <kentkt AT csc DOT jp>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+
+
+Oniguruma LICENSE
+-----------------
+
+Copyright (c) 2002-2018  K.Kosako  <kkosako0@gmail.com>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+
+
+Ruby BSDL
+---------
+Copyright (C) 1993-2013 Yukihiro Matsumoto. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+
+
+Third-party data
+================
+
+The mapping tables in data/mappings/ are kept as their sources published
+them (data/mappings/README.md lists their URLs, the dates of retrieval and
+their SHA-256); only the files of cns11643/ are renamed. Some data are not in
+the repository: `rake data:unicode` downloads the Unicode Character
+Database into data/unicode/, and `rake data:mappings` downloads the
+mapping tables that are not redistributed (GB12345.TXT, the tables of
+eucJP-ms and the table of Big5-UAO, below) into data/mappings/downloaded/.
+The files generated from these data are in the repository:
+
+- the files of src/encoding/charset/generated/ and src/encoding/generated/
+  (the header of each file names its charset, and
+  data/mappings/README.md lists the tables of each charset);
+- include/naraku/prop_names.h, include/naraku/unicode_versions.h and
+  docs/api/c/naraku/prop_names.md;
+- test/cases/char_names_ucd.txt, test/cases/grapheme_break_test.txt,
+  test/cases/normalization_test.txt and
+  test/cases/normalization_test_unchanged.txt.
+
+The other documents cited in data/mappings/README.md (the lists of
+the emoji of NTT docomo, KDDI and SoftBank, the sources of Emacs, the
+conversion tables of Ruby, and others) are not in the repository: only facts
+such as code positions and their ranges are taken from them.
+
+
+Unicode, Inc.
+-------------
+
+Files:
+
+- The Unicode Character Database and the emoji data
+  (https://www.unicode.org/Public/), © Unicode, Inc., and the files generated
+  from them (above).
+- The mapping tables of https://www.unicode.org/Public/MAPPINGS/ in
+  data/mappings/:
+  - © Unicode, Inc.: 8859-1.TXT, single_byte/8859-*.TXT, JIS0201.TXT,
+    JIS0208.TXT, JIS0212.TXT, KSX1001.TXT, BIG5.TXT, single_byte/KOI8-R.TXT
+    and single_byte/KOI8-U.TXT;
+  - the tables of Microsoft (VENDORS/MICSFT): CP932.TXT, CP936.TXT,
+    CP949.TXT, CP950.TXT and single_byte/CP*.TXT;
+  - the tables of Apple (VENDORS/APPLE), © 1994-2002, 2005 Apple Computer,
+    Inc.: JAPANESE.TXT and single_byte/APPLE-*.TXT.
+- GB2312.TXT in data/mappings/, and GB12345.TXT (not in the
+  repository: `rake data:mappings` downloads it; the generated files of
+  the charsets of GB12345, *gb12345*, are derived from it): tables once in
+  https://www.unicode.org/Public/MAPPINGS/OBSOLETE/EASTASIA/GB/ (retrieved
+  through the Internet Archive), © 1991-1999 and © 1991-1994 Unicode, Inc.
+- single_byte/ibm-720_P100-1997.ucm in data/mappings/: from ICU
+  (https://github.com/unicode-org/icu), © 2016 and later Unicode, Inc. and
+  others; © 1995-2007 International Business Machines Corporation and others.
+- The 18 mappings of GB 18030-2022 in tools/lib/compat/simplified_chinese.rb
+  (GB18030_2022_CHANGES): from the data attached to L2/23-003R, "Industry
+  Recommendations for GB 18030 Testing & Certification", Unicode Technical
+  Committee, 2023-01-17
+  (https://www.unicode.org/L2/L2023/23003r-gb18030-recommendations.pdf).
+
+The Terms of Use of Unicode (https://www.unicode.org/copyright.html) put the
+data files of https://www.unicode.org/Public/ and
+https://github.com/unicode-org/ under the Unicode License v3 below, unless a
+file states other terms. GB2312.TXT and KSX1001.TXT state that Unicode, Inc.
+"grants the right to freely use the information supplied in this file in the
+creation of products supporting the Unicode Standard, and to make copies of
+this file in any form for internal or external distribution as long as this
+notice remains attached". GB12345.TXT grants "the right to make copies in any
+form for internal distribution and to freely use the information supplied in
+the creation of products supporting Unicode", and "specifically excludes the
+right to re-distribute this file directly to third parties or other
+organizations whether for profit or not": the repository does not contain it,
+and uses its information for the generated tables only. The notices are in
+the files.
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+
+WHATWG Encoding Standard
+------------------------
+
+Files: index-gb18030.txt, index-gb18030-ranges.txt and index-big5.txt in
+data/mappings/ (not modified), and the generated files of the
+charsets of GB18030 (*gb18030*).
+
+The index files are part of the Encoding Standard
+(https://encoding.spec.whatwg.org/), Copyright © WHATWG (Apple, Google,
+Mozilla, Microsoft), licensed under a Creative Commons Attribution 4.0
+International License (https://creativecommons.org/licenses/by/4.0/). To the
+extent portions of it are incorporated into source code, such portions in the
+source code are licensed under the BSD 3-Clause License instead:
+
+Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from this
+   software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+
+Project X0213
+-------------
+
+Files: euc-jis-2004-std.txt and sjis-0213-2004-std.txt in
+data/mappings/ (https://x0213.org/codetable/), and the generated
+files of the charsets of EUC-JIS-2004, Shift_JIS-2004 and Emacs-Mule
+(*euc_jis_2004*, *shift_jis_2004*, *emacs_mule*).
+
+    Copyright (C) 2001 earthian@tama.or.jp, All Rights Reserved.
+    Copyright (C) 2001 I'O, All Rights Reserved.
+    Copyright (C) 2006, 2009 Project X0213, All Rights Reserved.
+    You can use, modify, distribute this table freely.
+
+
+Hong Kong Supplementary Character Set
+-------------------------------------
+
+Files: hkscs/HKSCS2016.json in data/mappings/, and the generated
+files of the charsets of Big5-HKSCS and CP951 (*big5_hkscs*, *cp951*).
+
+Source: "Hong Kong Supplementary Character Set related information"
+(HKSCS-2016), Digital Policy Office, the Government of the Hong Kong Special
+Administrative Region, from DATA.GOV.HK
+(https://data.gov.hk/en-data/dataset/hk-ogcio-ogcio_hp-hong-kong-supplementary-character-set-related-information).
+The Government of the Hong Kong Special Administrative Region owns the
+intellectual property rights in the data. The data are used and
+redistributed under the Terms and Conditions of DATA.GOV.HK
+(https://data.gov.hk/en/terms-and-conditions).
+
+
+CNS 11643 (全字庫)
+------------------
+
+Files: the files of cns11643/ in data/mappings/ (renamed without
+spaces), and the generated files of the charset of EUC-TW (*euc_tw*).
+
+Source: CNS11643中文標準交換碼全字庫 (the CNS 11643 full character set),
+數位發展部 (Ministry of Digital Affairs, Taiwan),
+https://data.gov.tw/dataset/5961 (MapingTables.zip and Properties.zip).
+
+此開放資料依政府資料開放授權條款 (Open Government Data License) 進行公眾釋出，
+使用者於遵守本條款各項規定之前提下，得利用之。
+政府資料開放授權條款：https://data.gov.tw/license
+
+The Open Data is made available to the public under the Open Government
+Data License, User can make use of it when complying to the condition and
+obligation of its terms. Open Government Data License:
+https://data.gov.tw/license
+
+
+eucJP-ms
+--------
+
+Files: the generated files of the charset of eucJP-ms (*eucjp_ms*), derived
+from the tables of eucjp-ms/ (not in the repository: `rake data:mappings`
+downloads them).
+
+Source: the tables of the appendix (添付資料) of "Unicode とユーザ定義文字・
+ベンダ定義文字に関する問題点と解決策", TOG/JVC CDE/Motif 技術検討 WG,
+1996-10-25 (revised up to 1997-07-15),
+http://www.opengroup.or.jp/jvc/cde/ucs-conv.html and
+http://www.opengroup.or.jp/jvc/cde/appendix.html (retrieved through the
+Internet Archive). The source states no terms of use.
+
+
+Big5-UAO
+--------
+
+Files: the generated files of the charset of Big5-UAO (*big5_uao*), derived
+from uao250-b2u.txt (not in the repository: `rake data:mappings` downloads
+it).
+
+Source: the table of Big5-UAO 2.50 of the Unicode 補完計畫 (Unicode-at-on),
+as published by MozTW at https://moztw.org/docs/big5/ ("感謝 UAO / witchfive
+提供 / UAO 安裝程式中取出"). No terms are stated for the table; the content of
+the site of MozTW is under CC BY-SA 3.0 TW unless otherwise noted.
+
+
+RFC 1456
+--------
+
+Files: rfc1456.txt in data/mappings/ (not modified), and the
+generated files of the charset of Emacs-Mule (*emacs_mule*).
+
+RFC 1456, "Conventions for Encoding the Vietnamese Language",
+Vietnamese Standardization Working Group, May 1993: "Distribution of this
+memo is unlimited."

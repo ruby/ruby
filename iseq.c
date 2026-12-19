@@ -1234,6 +1234,7 @@ prepare_iseq_build(rb_iseq_t *iseq,
         body->variable->flip_count = 0;
         RB_OBJ_WRITE(iseq, &body->variable->script_lines, Qnil);
         RB_OBJ_WRITE(iseq, &body->variable->coverage, Qnil);
+        body->variable->regexp_feature_set = 0;
     }
 
     if (!NIL_P(script_lines)) {
@@ -1250,6 +1251,10 @@ prepare_iseq_build(rb_iseq_t *iseq,
     ISEQ_COMPILE_DATA(iseq)->isolated_depth = isolated_depth;
     ISEQ_COMPILE_DATA(iseq)->option = option;
     ISEQ_COMPILE_DATA(iseq)->ivar_cache_table = NULL;
+    /* Few files have the magic comment, so the body does not keep it. */
+    if (option->regexp_feature_set) {
+        rb_iseq_variable_ensure(iseq)->regexp_feature_set = option->regexp_feature_set;
+    }
     ISEQ_COMPILE_DATA(iseq)->builtin_function_table = GET_VM()->builtin_function_table;
 
     if (option->coverage_enabled) {
@@ -1542,6 +1547,9 @@ set_compile_option_from_ast(rb_compile_option_t *option, const rb_ast_body_t *as
     if (ast->frozen_string_literal >= 0) {
         option->frozen_string_literal = ast->frozen_string_literal;
     }
+    if (ast->has_regexp_feature_set) {
+        option->regexp_feature_set = ast->regexp_feature_set;
+    }
     return option;
 }
 
@@ -1558,6 +1566,7 @@ make_compile_option(rb_compile_option_t *option, VALUE opt)
         int i;
         for (i = 0; i < (int)(sizeof(rb_compile_option_t) / sizeof(int)); ++i)
             ((int *)option)[i] = 1;
+        option->regexp_feature_set = 0;
     }
     else if (RB_TYPE_P(opt, T_HASH)) {
         *option = COMPILE_OPTION_DEFAULT;
@@ -1796,6 +1805,7 @@ pm_iseq_build(pm_scope_node_t *node, VALUE name, VALUE path, VALUE realpath,
 
     next_option = *option;
     next_option.coverage_enabled = node->coverage_enabled < 0 ? 0 : node->coverage_enabled > 0;
+    next_option.regexp_feature_set = pm_parser_reg_feature_set(node->parser);
     option = &next_option;
 
     pm_location_t *location = &node->base.location;
