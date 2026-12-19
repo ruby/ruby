@@ -5,7 +5,7 @@ use std::{collections::{HashMap, HashSet}, ffi::c_void, mem, ptr::NonNull};
 use crate::{backend::lir::{Assembler, asm_comment}, cruby::{ID, IseqPtr, RedefinitionFlag, VALUE, iseq_name, rb_callable_method_entry_t, rb_gc_location, rb_jit_class_set_singleton_class_tracked, ruby_basic_operators, src_loc, with_vm_lock, with_vm_lock_lazy_barrier}, hir::Invariant, options::debug, state::{ZJITState, zjit_enabled_p, trace_invalidation}, virtualmem::CodePtr};
 use crate::payload::{IseqVersionRef, get_or_create_iseq_payload};
 use crate::codegen::invalidate_iseq_version;
-use crate::cruby::{rb_iseq_reset_jit_func, rb_jit_iseq_ep_escape_recorded_p, rb_jit_iseq_mark_ep_escape_recorded};
+use crate::cruby::{rb_iseq_reset_jit_func, rb_jit_iseq_ep_escape_recorded_p, rb_jit_iseq_mark_ep_escape_recorded, ruby_box_enabled};
 use crate::cruby::{rb_const_path_t, const_path_ids, const_path_absolute_p};
 use crate::stats::{Counter, incr_counter, incr_counter_by, with_time_stat};
 use crate::stats::Counter::invalidation_time_ns;
@@ -152,6 +152,11 @@ pub struct Invariants {
 }
 
 impl Invariants {
+    pub fn new() -> Self {
+        // Main-box creation predates ZJIT enabling, so its invalidation callback records nothing.
+        Self { non_root_box_created: unsafe { ruby_box_enabled }, ..Self::default() }
+    }
+
     /// Update object references in Invariants
     pub fn update_references(&mut self) {
         self.update_no_ep_escape_iseq_patch_points();
