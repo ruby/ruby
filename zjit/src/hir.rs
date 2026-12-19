@@ -4388,11 +4388,22 @@ impl Function {
             return false;
         };
         let summary = self.profile_summary(profiles, block_arg, state);
+        if summary.is_megamorphic() || summary.is_skewed_megamorphic() {
+            return false;
+        }
         let proxy_class = unsafe { rb_block_param_proxy }.class_of();
-        let profiled: Vec<_> = summary.buckets().iter().filter(|profiled_type| !profiled_type.is_empty()).collect();
-        !summary.is_megamorphic() && !summary.is_skewed_megamorphic()
-            && profiled.iter().any(|profiled_type| profiled_type.class() == proxy_class)
-            && profiled.iter().all(|profiled_type| profiled_type.is_nil() || profiled_type.class() == proxy_class)
+        summary.buckets().iter()
+            .filter(|profiled_type| !profiled_type.is_empty())
+            .try_fold(false, |saw_proxy, profiled_type| {
+                if profiled_type.class() == proxy_class {
+                    Some(true)
+                } else if profiled_type.is_nil() {
+                    Some(saw_proxy)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(false)
     }
 
     /// Compute the specval that `foo(&block_arg)` passes like vm_caller_setup_arg_block(): the
