@@ -873,6 +873,33 @@ class TestMarshal < Test::Unit::TestCase
     assert_same loaded, loaded.first
   end
 
+  def test_stack_overflow
+    assert_separately([], "#{<<-"begin;"}\n#{<<-'end;'}")
+    begin;
+      a = []
+      100_000.times { a = [a] }
+      th = Thread.new do
+        Thread.current.report_on_exception = false
+        Marshal.dump(a)
+      end
+      assert_raise(SystemStackError) { th.join }
+
+      data = "\x04\x08".b + "[\x06".b * 100_000 + "[\x00".b
+      th = Thread.new do
+        Thread.current.report_on_exception = false
+        Marshal.load(data)
+      end
+      assert_raise(SystemStackError) { th.join }
+
+      data = "\x04\x08".b + "I:\x06a\x06".b * 100_000 + ":\x06E".b + "T".b * 100_000
+      th = Thread.new do
+        Thread.current.report_on_exception = false
+        Marshal.load(data)
+      end
+      assert_raise(SystemStackError) { th.join }
+    end;
+  end
+
   def test_marshal_load_extended_class_crash
     assert_separately([], "#{<<-"begin;"}\n#{<<-"end;"}")
     begin;
