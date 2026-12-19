@@ -690,7 +690,7 @@ fn inline_string_setbyte(fun: &mut hir::Function, block: hir::BlockId, recv: hir
         use crate::hir::SideExitReason;
         let _ = fun.push_insn(block, hir::Insn::GuardGreaterEq { left: unboxed_index, right: zero, reason: Box::new(SideExitReason::GuardGreaterEq), state });
         // We know that all String are HeapObject, so no need to insert a GuardType(HeapObject).
-        fun.guard_not_frozen(block, recv, state);
+        fun.guard_str_independent(block, recv, state);
         let _ = fun.push_insn(block, hir::Insn::StringSetbyteFixnum { string: recv, index, value });
         // String#setbyte returns the fixnum provided as its `value` argument back to the caller.
         Some(value)
@@ -1133,6 +1133,11 @@ fn inline_struct_initialize(fun: &mut hir::Function, block: hir::BlockId, recv: 
     // (1) the receiver class is a known class
     let class = fun.type_of(recv).exact_ruby_class()?;
 
+    // The exact class is the singleton class when the receiver has one. rb_struct_initialize_m
+    // looks up keyword_init and the members through rb_obj_class(self), so ask the struct helpers
+    // about that class too rather than rely on them resolving a singleton class for us.
+    let class = unsafe { rb_class_real(class) };
+
     // (2) with a known number of members
     let num_members = unsafe { rb_zjit_struct_num_members(class) };
     debug_assert!(num_members >= 0, "rb_zjit_struct_num_members returned a negative value");
@@ -1270,8 +1275,9 @@ fn inline_kernel_respond_to_p(
     };
 
     let result = match (visibility, allow_priv) {
-        // Method undefined; check `respond_to_missing?`
-        (METHOD_VISI_UNDEF, _) => {
+        // Method undefined, or private with include_all=false. Either way,
+        // `respond_to?` falls back to `respond_to_missing?`
+        (METHOD_VISI_UNDEF, _) | (METHOD_VISI_PRIVATE, false) => {
             let respond_to_missing = ID!(respond_to_missing);
             if unsafe { rb_method_basic_definition_p(recv_class, respond_to_missing) } == 0 {
                 return None; // Custom definition of respond_to_missing?, so cannot inline
@@ -1299,8 +1305,6 @@ fn inline_kernel_respond_to_p(
             );
             Qfalse
         }
-        // Private method with allow priv=false, so `respond_to?` returns false
-        (METHOD_VISI_PRIVATE, false) => Qfalse,
         // Public method or allow_priv=true: check if implemented
         (METHOD_VISI_PUBLIC, _) | (_, true) => {
             if cme_def_type == VM_METHOD_TYPE_NOTIMPLEMENTED {

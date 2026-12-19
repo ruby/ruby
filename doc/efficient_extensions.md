@@ -485,5 +485,5 @@ Why:
 2. With the flag (+ freezing + `Ractor.make_shareable`), the object can be read from any Ractor.
 
 This requires the instance and its fields to be immutable, see
-https://github.com/ruby/ruby/blob/master/doc/extension.rdoc#appendix-f-ractor-support for details.
+https://github.com/ruby/ruby/blob/master/doc/extension.rdoc#user-content-appendix-f-ractor-support for details.
 `Ractor.make_shareable(obj)` will then make the TypedData instance and every Ruby object it refers to shareable (immutable).

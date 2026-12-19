@@ -127,10 +127,6 @@ rb_iclass_classext_free(VALUE klass, rb_classext_t *ext, bool is_prime)
         rb_id_table_free(RCLASSEXT_M_TBL(ext));
     }
 
-    if (RCLASSEXT_CALLABLE_M_TBL(ext) != NULL) {
-        rb_id_table_free(RCLASSEXT_CALLABLE_M_TBL(ext));
-    }
-
     if (!is_prime) { // the prime classext will be freed with RClass
         SIZED_FREE(ext);
     }
@@ -142,10 +138,6 @@ iclass_free_orphan_classext(VALUE klass, rb_classext_t *ext)
     if (RCLASSEXT_ICLASS_IS_ORIGIN(ext) && !RCLASSEXT_ICLASS_ORIGIN_SHARED_MTBL(ext)) {
         /* Method table is not shared for origin iclasses of classes */
         rb_id_table_free(RCLASSEXT_M_TBL(ext));
-    }
-
-    if (RCLASSEXT_CALLABLE_M_TBL(ext) != NULL) {
-        rb_id_table_free(RCLASSEXT_CALLABLE_M_TBL(ext));
     }
 
     SIZED_FREE(ext);
@@ -400,7 +392,7 @@ rb_class_duplicate_classext(rb_classext_t *orig, VALUE klass, const rb_box_t *bo
          *
          * Subclasses are only in the prime classext, so read from orig.
          */
-        VALUE subs_v = RCLASSEXT_SUBCLASSES(orig);
+        VALUE subs_v = RCLASSEXT_SUBCLASSES_LIST(orig);
         if (subs_v) {
             struct rb_subclasses *subs = (struct rb_subclasses *)subs_v;
             VALUE *entries = rb_imemo_subclasses_entries(subs_v);
@@ -487,7 +479,7 @@ push_subclass_entry_to_list(VALUE super, VALUE klass)
             );
 
     RB_VM_LOCKING() {
-        VALUE subs_v = RCLASS_SUBCLASSES(super);
+        VALUE subs_v = RCLASS_SUBCLASSES_LIST(super);
         struct rb_subclasses *subs = (struct rb_subclasses *)subs_v;
 
         if (!subs || subs->count == subs->capacity) {
@@ -543,7 +535,7 @@ rb_module_add_to_subclasses_list(VALUE module, VALUE iclass)
 void
 rb_class_foreach_subclass(VALUE klass, void (*f)(VALUE, VALUE), VALUE arg)
 {
-    VALUE subs_v = RCLASS_SUBCLASSES(klass);
+    VALUE subs_v = RCLASS_SUBCLASSES_LIST(klass);
     if (!subs_v) return;
 
     struct rb_subclasses *subs = (struct rb_subclasses *)subs_v;
@@ -664,28 +656,6 @@ class_owner_name(VALUE klass)
     return (RB_TYPE_P(obj, T_CLASS) || RB_TYPE_P(obj, T_MODULE)) ? rb_class_path(obj) : rb_any_to_s(obj);
 }
 
-/* The eigenclass of klass, if it has one of its own, else 0. */
-static VALUE
-class_own_metaclass(VALUE klass)
-{
-    VALUE meta = METACLASS_OF(klass);
-    return (RCLASS_SINGLETON_P(meta) && RCLASS_ATTACHED_OBJECT(meta) == klass) ? meta : 0;
-}
-
-/* Only for a singleton class whose attached object has just changed hands through
- * Ractor#send(move: true).  Deliberately unreachable from Ruby. */
-void
-rb_class_take_ownership(VALUE klass)
-{
-    // keep class_alloc0's "0 means main" encoding
-    rb_serial_t id = rb_ractor_main_p() ? 0 : rb_ractor_id(GET_RACTOR());
-
-    // and up the eigenclass chain: each one belongs to the class below it
-    do {
-        RCLASS_SET_OWNER_RACTOR_ID(klass, id);
-    } while ((klass = class_own_metaclass(klass)) != 0);
-}
-
 void
 rb_class_owner_check(VALUE klass)
 {
@@ -706,9 +676,12 @@ class_associate_super(VALUE klass, VALUE super, bool init)
         if (RB_TYPE_P(klass, T_CLASS) && RB_TYPE_P(super, T_CLASS)) {
             if (RCLASS_SINGLETON_P(klass)) {
                 // Instead of adding singleton classes to the subclass list,
-                // just set a flag so that method cache invalidation takes the
-                // tree path.
-                FL_SET_RAW(super, RCLASS_HAS_SUBCLASSES);
+                // just make subclasses non-zero so that method cache
+                // invalidation takes the tree path. If a list is already
+                // there (or is being added under the VM lock) leave it be.
+                if (!RCLASS_SUBCLASSES(super)) {
+                    RUBY_ATOMIC_VALUE_CAS(RCLASS_EXT_PRIME(super)->subclasses, 0, RCLASS_SUBCLASSES_SINGLETON_ONLY);
+                }
             }
             else {
                 class_switch_superclass(super, klass);
@@ -826,12 +799,17 @@ rb_class_update_superclasses(VALUE klass)
     }
 
     super_depth = RCLASS_SUPERCLASS_DEPTH(super);
-    if (RCLASS_SUPERCLASSES_WITH_SELF_P(super)) {
-        superclasses = RCLASS_SUPERCLASSES(super);
-    }
-    else {
-        superclasses = class_superclasses_including_self(super);
-        RCLASS_WRITE_SUPERCLASSES(super, super_depth, superclasses, true);
+    // Other Ractors may be subclassing super at the same time
+    RB_VM_LOCKING() {
+        if (RCLASS_SUPERCLASSES_WITH_SELF_P(super)) {
+            superclasses = RCLASS_SUPERCLASSES(super);
+        }
+        else {
+            superclasses = class_superclasses_including_self(super);
+            rb_classext_t *ext = RCLASS_EXT_PRIME(super);
+            RCLASSEXT_SUPERCLASSES_WITH_SELF(ext) = true;
+            rbimpl_atomic_ptr_store((volatile void **)&RCLASSEXT_SUPERCLASSES(ext), superclasses, RBIMPL_ATOMIC_RELEASE);
+        }
     }
 
     size_t depth = super_depth == RCLASS_MAX_SUPERCLASS_DEPTH ? super_depth : super_depth + 1;
@@ -1023,7 +1001,7 @@ void
 rb_class_set_initialized(VALUE klass)
 {
     RUBY_ASSERT(RB_TYPE_P(klass, T_CLASS) || RB_TYPE_P(klass, T_MODULE));
-    FL_SET_RAW(klass, RCLASS_IS_INITIALIZED);
+    rb_obj_flags_update_atomic(klass, RCLASS_IS_INITIALIZED, 0);
     /* no more re-initialization */
 }
 
@@ -1033,42 +1011,6 @@ rb_module_check_initializable(VALUE mod)
     if (RCLASS_INITIALIZED_P(mod)) {
         rb_raise(rb_eTypeError, "already initialized module");
     }
-}
-
-static enum rb_id_table_iterator_result
-move_check_const_i(ID id, VALUE v, void *data)
-{
-    const rb_const_entry_t *ce = (const rb_const_entry_t *)v;
-    if (!UNDEF_P(ce->value) && !rb_ractor_shareable_p(ce->value)) {
-        rb_raise(rb_eRactorIsolationError,
-                 "can not move an object whose singleton class has constant %"PRIsVALUE
-                 " referring to an unshareable object", rb_id2str(id));
-    }
-    return ID_TABLE_CONTINUE;
-}
-
-static int
-move_check_field_i(ID id, VALUE val, st_data_t arg)
-{
-    if ((rb_is_instance_id(id) || rb_is_class_id(id)) && !rb_ractor_shareable_p(val)) {
-        rb_raise(rb_eRactorIsolationError,
-                 "can not move an object whose singleton class has variable %"PRIsVALUE
-                 " referring to an unshareable object", rb_id2str(id));
-    }
-    return ST_CONTINUE;
-}
-
-/* The receiver of a moved object becomes the owner of its singleton class
- * (rb_class_take_ownership), so nothing the sender keeps may stay readable there. */
-void
-rb_class_check_singleton_movable(VALUE klass)
-{
-    do {
-        if (RCLASS_CONST_TBL(klass)) {
-            rb_id_table_foreach(RCLASS_CONST_TBL(klass), move_check_const_i, NULL);
-        }
-        rb_ivar_foreach_buffered(klass, move_check_field_i, 0);
-    } while ((klass = class_own_metaclass(klass)) != 0);
 }
 
 // the copy would carry the owner's field values, which only the owner may read
@@ -1795,7 +1737,7 @@ rb_include_module(VALUE klass, VALUE module)
         rb_raise(rb_eArgError, "cyclic include detected");
 
     if (RB_TYPE_P(klass, T_MODULE)) {
-        VALUE subs_v = RCLASS_SUBCLASSES(klass);
+        VALUE subs_v = RCLASS_SUBCLASSES_LIST(klass);
         if (subs_v) {
             struct rb_subclasses *subs = (struct rb_subclasses *)subs_v;
             VALUE *entries = rb_imemo_subclasses_entries(subs_v);
@@ -2059,7 +2001,7 @@ rb_prepend_module(VALUE klass, VALUE module)
         rb_vm_check_redefinition_by_prepend(klass);
     }
     if (RB_TYPE_P(klass, T_MODULE)) {
-        VALUE subs_v = RCLASS_SUBCLASSES(klass);
+        VALUE subs_v = RCLASS_SUBCLASSES_LIST(klass);
         VALUE klass_origin = RCLASS_ORIGIN(klass);
         struct rb_id_table *klass_m_tbl = RCLASS_M_TBL(klass);
         struct rb_id_table *klass_origin_m_tbl = RCLASS_M_TBL(klass_origin);

@@ -1,6 +1,7 @@
 #ifndef RUBY_EVAL_INTERN_H
 #define RUBY_EVAL_INTERN_H
 
+#include "internal/object.h"
 #include "ruby/ruby.h"
 #include "vm_core.h"
 #include "zjit.h"
@@ -275,7 +276,7 @@ CREF_OMOD_SHARED(const rb_cref_t *cref)
 static inline void
 CREF_OMOD_SHARED_SET(rb_cref_t *cref)
 {
-    cref->flags |= CREF_FL_OMOD_SHARED;
+    rb_obj_flags_update_atomic((VALUE)cref, CREF_FL_OMOD_SHARED, 0);
 }
 
 static inline int

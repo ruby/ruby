@@ -277,8 +277,11 @@ fn gen_iseq_entry_point(cb: &mut CodeBlock, iseq: IseqPtr, jit_exception: bool) 
 /// Returns whether `version` was invalidated by this call.
 pub fn invalidate_iseq_version(cb: &mut CodeBlock, iseq: IseqPtr, version: &mut IseqVersionRef) -> bool {
     let payload = get_or_create_iseq_payload(iseq);
+    // Once the code region is full, a new version can't be compiled, so keep this one as at the
+    // version limit: its patch points exit, but its other paths and callers keep running JIT code.
     if !unsafe { version.as_ref() }.is_invalidated()
         && payload.versions.len() < max_iseq_versions()
+        && !cb.has_dropped_bytes()
     {
         unsafe { version.as_mut() }.status = IseqStatus::Invalidated;
         unsafe { rb_iseq_reset_jit_func(iseq) };
@@ -574,6 +577,24 @@ fn gen_function(cb: &mut CodeBlock, iseq: IseqPtr, version: IseqVersionRef, func
                         };
 
                         gen_cond_branch_has_type(&mut jit, &mut asm, val_opnd, val_type, *expected, true_branch, false_branch);
+
+                        assert!(asm.current_block().insns.last().unwrap().is_terminator());
+                        Ok(())
+                    }
+                    Insn::CondBranchTest { val, if_true, if_false } => {
+                        let val_opnd = jit.get_opnd(*val);
+
+                        let true_branch = lir::BranchEdge {
+                            target: hir_to_lir[if_true.target].unwrap(),
+                            args: if_true.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
+                        };
+
+                        let false_branch = lir::BranchEdge {
+                            target: hir_to_lir[if_false.target].unwrap(),
+                            args: if_false.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
+                        };
+
+                        gen_cond_branch_test(&mut asm, val_opnd, true_branch, false_branch);
 
                         assert!(asm.current_block().insns.last().unwrap().is_terminator());
                         Ok(())
@@ -878,7 +899,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::ArrayMax { ref elements, state } => gen_array_max(jit, asm, function, opnds!(elements), &function.frame_state(state)),
         &Insn::ArrayMin { ref elements, state } => gen_array_min(jit, asm, function, opnds!(elements), &function.frame_state(state)),
         &Insn::Throw { throw_state, val, state } => no_output!(gen_throw(jit, asm, function, throw_state, opnd!(val), &function.frame_state(state))),
-        &Insn::CondBranch { .. } | &Insn::CondBranchHasType { .. }
+        &Insn::CondBranch { .. } | &Insn::CondBranchHasType { .. } | &Insn::CondBranchTest { .. }
         | &Insn::Jump { .. } | Insn::Entries { .. } => unreachable!(),
     };
 
@@ -2715,11 +2736,29 @@ fn gen_dup_array_include(
 }
 
 fn gen_is_a(jit: &mut JITState, asm: &mut Assembler, obj: Opnd, class: Opnd) -> lir::Opnd {
-    let builtin_type = match class {
-        Opnd::Value(value) if value == unsafe { rb_cString } => Some(RUBY_T_STRING),
-        Opnd::Value(value) if value == unsafe { rb_cArray } => Some(RUBY_T_ARRAY),
-        Opnd::Value(value) if value == unsafe { rb_cHash } => Some(RUBY_T_HASH),
+    // nil, true, and false are the only instances of their classes.
+    let special_const = match class {
+        Opnd::Value(value) if value == unsafe { rb_cNilClass } => Some((Qnil, "nil")),
+        Opnd::Value(value) if value == unsafe { rb_cTrueClass } => Some((Qtrue, "true")),
+        Opnd::Value(value) if value == unsafe { rb_cFalseClass } => Some((Qfalse, "false")),
         _ => None
+    };
+    if let Some((special_const, name)) = special_const {
+        asm_comment!(asm, "IsA by matching {name}");
+        let val = asm.load_mem(obj);
+        asm.cmp(val, special_const.into());
+        return asm.csel_e(Qtrue.into(), Qfalse.into());
+    }
+
+    // Instances of these classes are the immediates of the type, if any, and heap objects of the builtin type.
+    let (immediate, builtin_type) = match class {
+        Opnd::Value(value) if value == unsafe { rb_cString } => (None, Some(RUBY_T_STRING)),
+        Opnd::Value(value) if value == unsafe { rb_cArray } => (None, Some(RUBY_T_ARRAY)),
+        Opnd::Value(value) if value == unsafe { rb_cHash } => (None, Some(RUBY_T_HASH)),
+        Opnd::Value(value) if value == unsafe { rb_cInteger } => (Some(types::Fixnum), Some(RUBY_T_BIGNUM)),
+        Opnd::Value(value) if value == unsafe { rb_cFloat } => (Some(types::Flonum), Some(RUBY_T_FLOAT)),
+        Opnd::Value(value) if value == unsafe { rb_cSymbol } => (Some(types::StaticSymbol), Some(RUBY_T_SYMBOL)),
+        _ => (None, None)
     };
 
     if let Some(builtin_type) = builtin_type {
@@ -2736,11 +2775,26 @@ fn gen_is_a(jit: &mut JITState, asm: &mut Assembler, obj: Opnd, class: Opnd) -> 
 
         let val = asm.load_mem(obj);
 
-        // Immediate -> definitely not String/Array/Hash
+        // Same checks as gen_guard_type
+        if let Some(immediate) = immediate {
+            if immediate.is_subtype(types::Fixnum) {
+                asm.test(val, Opnd::UImm(RUBY_FIXNUM_FLAG as u64));
+                asm.jnz(jit, result_edge(Qtrue.into()));
+            } else if immediate.is_subtype(types::Flonum) {
+                let masked = asm.and(val, Opnd::UImm(RUBY_FLONUM_MASK as u64));
+                asm.cmp(masked, Opnd::UImm(RUBY_FLONUM_FLAG as u64));
+                asm.je(jit, result_edge(Qtrue.into()));
+            } else {
+                asm.cmp(val.with_num_bits(8), Opnd::UImm(RUBY_SYMBOL_FLAG as u64));
+                asm.je(jit, result_edge(Qtrue.into()));
+            }
+        }
+
+        // Other immediates -> definitely not the class
         asm.test(val, Opnd::UImm(RUBY_IMMEDIATE_MASK as u64));
         asm.jnz(jit, result_edge(Qfalse.into()));
 
-        // Qfalse -> definitely not String/Array/Hash
+        // Qfalse -> definitely not the class
         asm.cmp(val, Qfalse.into());
         asm.je(jit, result_edge(Qfalse.into()));
 
@@ -3230,6 +3284,15 @@ fn gen_bool_negate(asm: &mut Assembler, val: lir::Opnd, val_type: Type) -> lir::
         asm.test(val, Opnd::Imm(!Qnil.as_i64()));
         asm.csel_e(Qtrue.into(), Qfalse.into())
     }
+}
+
+/// Branch to `if_true` if `val` is truthy (neither nil nor false) and to `if_false` otherwise,
+/// using only the condition flags like gen_test does, without materializing 0/1 and testing it again.
+fn gen_cond_branch_test(asm: &mut Assembler, val: lir::Opnd, if_true: lir::BranchEdge, if_false: lir::BranchEdge) {
+    // Test if any bit (outside of the Qnil bit) is on. See RB_TEST().
+    asm.test(val, Opnd::Imm(!Qnil.as_i64()));
+    asm.push_insn(lir::Insn::Jnz(Target::Block(Box::new(if_true))));
+    asm.jmp(Target::Block(Box::new(if_false)));
 }
 
 /// Branch to `if_true` if `val` has type `ty` and to `if_false` otherwise, using only the
@@ -3997,7 +4060,7 @@ macro_rules! c_callable {
 pub(crate) use c_callable;
 
 c_callable! {
-    /// Called from JIT side-exit code to invalidate the compiled unit for recompilation.
+    /// Called from JIT side-exit code to invalidate an [`IseqVersion`] for recompilation.
     ///
     /// `compiled_iseq_raw` is the ISEQ that was actually compiled. For an exit out
     /// of inlined code, the inliner folds the callee's body into the outer ISEQ, so
@@ -4008,16 +4071,15 @@ c_callable! {
     /// Invalidation resets the ISEQ's call counter and re-stubs incoming JIT-to-JIT calls,
     /// so every entry runs the profiling window in the interpreter before the next compile.
     pub(crate) fn exit_recompile(compiled_iseq_raw: VALUE) {
-        // Fast check before taking the VM lock: skip if the compiled unit is already
-        // invalidated or at the version limit. This avoids expensive lock acquisition
-        // on every shape guard exit taken by frames still running the invalidated code.
-        // The check is on the compiled unit because that is the version we invalidate.
+        // Fast check before taking the VM lock: skip if compiled_iseq's latest version is
+        // invalidated, at the version limit, or kept because the code region is full.
         {
             let compiled_iseq: IseqPtr = compiled_iseq_raw.as_iseq();
             let payload = get_or_create_iseq_payload(compiled_iseq);
             let already_done = payload.versions.last()
                 .map_or(false, |v| unsafe { v.as_ref() }.is_invalidated())
-                || payload.versions.len() >= max_iseq_versions();
+                || payload.versions.len() >= max_iseq_versions()
+                || ZJITState::get_code_block().has_dropped_bytes();
             if already_done {
                 return;
             }
@@ -4049,8 +4111,9 @@ c_callable! {
     fn function_stub_hit(iseq_call_ptr: *const c_void, cfp: CfpPtr, sp: *mut VALUE, ec: EcPtr) -> *const u8 {
         // Make sure cfp is ready to be scanned by other Ractors and GC before taking the barrier
         {
-            unsafe { Rc::increment_strong_count(iseq_call_ptr as *const IseqCall); }
-            let iseq_call = unsafe { Rc::from_raw(iseq_call_ptr as *const IseqCall) };
+            // Borrow the IseqCall without touching its reference count: Rc counts aren't atomic, and
+            // other Ractors may run this block for the same stub before we take the VM lock.
+            let iseq_call = unsafe { &*(iseq_call_ptr as *const IseqCall) };
             let iseq = iseq_call.iseq.get();
             let opt_table = unsafe { iseq.opt_table_slice() };
             let entry_idx = iseq_call.jit_entry_idx.to_usize();
@@ -4072,8 +4135,8 @@ c_callable! {
         }
 
         let stub_hit = || {
-            // Re-create the Rc inside the VM lock because IseqCall's interior
-            // mutability (Cell<IseqPtr>) requires exclusive access.
+            // Reclaim the stub's Rc under the VM lock since Rc's refcount is not atomic.
+            // Recreating it lets us move the reference into `incoming` or drop it to free memory.
             let iseq_call = unsafe { Rc::from_raw(iseq_call_ptr as *const IseqCall) };
             let iseq = iseq_call.iseq.get();
             let argc = iseq_call.argc;
@@ -4543,7 +4606,7 @@ fn gen_string_byteslice(asm: &mut Assembler, string: Opnd, beg: Opnd, len: Opnd,
 }
 
 fn gen_string_setbyte_fixnum(asm: &mut Assembler, string: Opnd, index: Opnd, value: Opnd) -> Opnd {
-    // rb_str_setbyte is not leaf, but we guard types and index ranges in HIR
+    // rb_str_setbyte is not leaf, but we guard types, index ranges, and string flags in HIR
     asm_ccall!(asm, rb_str_setbyte, string, index, value)
 }
 

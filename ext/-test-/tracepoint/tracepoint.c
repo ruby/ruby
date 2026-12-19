@@ -1,5 +1,7 @@
 #include "ruby/ruby.h"
 #include "ruby/debug.h"
+#include "ruby/atomic.h"
+#include "ruby/ractor.h"
 
 VALUE tp_mBug;
 
@@ -78,6 +80,66 @@ tracepoint_track_objspace_events(VALUE self)
     return result;
 }
 
+static rb_atomic_t gc_enter_count, gc_exit_count;
+
+static void
+tracepoint_count_gc_enter_exit_i(VALUE tpval, void *data)
+{
+    rb_trace_arg_t *tparg = rb_tracearg_from_tracepoint(tpval);
+    /* Can run on other Ractors' threads, for their GCs */
+    if (rb_tracearg_event_flag(tparg) == RUBY_INTERNAL_EVENT_GC_ENTER) {
+        RUBY_ATOMIC_INC(gc_enter_count);
+    }
+    else {
+        RUBY_ATOMIC_INC(gc_exit_count);
+    }
+}
+
+static VALUE
+tracepoint_count_gc_enter_exit(VALUE self)
+{
+    VALUE tpval = rb_tracepoint_new(0, RUBY_INTERNAL_EVENT_GC_ENTER | RUBY_INTERNAL_EVENT_GC_EXIT,
+                                    tracepoint_count_gc_enter_exit_i, NULL);
+    RUBY_ATOMIC_SET(gc_enter_count, 0);
+    RUBY_ATOMIC_SET(gc_exit_count, 0);
+
+    rb_tracepoint_enable(tpval);
+    rb_ensure(rb_yield, Qundef, rb_tracepoint_disable, tpval);
+
+    return rb_assoc_new(UINT2NUM(RUBY_ATOMIC_LOAD(gc_enter_count)), UINT2NUM(RUBY_ATOMIC_LOAD(gc_exit_count)));
+}
+
+static rb_atomic_t self_disabled_count;
+static rb_ractor_local_key_t enabling_ractor_key;
+
+static void
+tracepoint_disable_self_i(VALUE tpval, void *data)
+{
+    /* Runs inside the GC, possibly of another Ractor */
+    rb_tracepoint_disable(tpval);
+    if (!rb_ractor_local_storage_ptr(enabling_ractor_key)) {
+        RUBY_ATOMIC_INC(self_disabled_count);
+    }
+}
+
+/* Enable a GC_ENTER/GC_EXIT TracePoint which disables itself from its callback,
+ * counted only when that happens in another Ractor than the enabling one */
+static VALUE
+tracepoint_enable_self_disabling_gc_hook(VALUE self)
+{
+    VALUE tpval = rb_tracepoint_new(0, RUBY_INTERNAL_EVENT_GC_ENTER | RUBY_INTERNAL_EVENT_GC_EXIT,
+                                    tracepoint_disable_self_i, NULL);
+    rb_ractor_local_storage_ptr_set(enabling_ractor_key, (void *)1);
+    rb_tracepoint_enable(tpval);
+    return tpval;
+}
+
+static VALUE
+tracepoint_self_disabled_count(VALUE self)
+{
+    return UINT2NUM(RUBY_ATOMIC_LOAD(self_disabled_count));
+}
+
 static VALUE
 tracepoint_specify_normal_and_internal_events(VALUE self)
 {
@@ -92,7 +154,11 @@ void
 Init_tracepoint(void)
 {
     tp_mBug = rb_define_module("Bug"); // GC root
+    enabling_ractor_key = rb_ractor_local_storage_ptr_newkey(NULL);
     Init_gc_hook(tp_mBug);
     rb_define_module_function(tp_mBug, "tracepoint_track_objspace_events", tracepoint_track_objspace_events, 0);
+    rb_define_module_function(tp_mBug, "tracepoint_count_gc_enter_exit", tracepoint_count_gc_enter_exit, 0);
+    rb_define_module_function(tp_mBug, "tracepoint_enable_self_disabling_gc_hook", tracepoint_enable_self_disabling_gc_hook, 0);
+    rb_define_module_function(tp_mBug, "tracepoint_self_disabled_count", tracepoint_self_disabled_count, 0);
     rb_define_module_function(tp_mBug, "tracepoint_specify_normal_and_internal_events", tracepoint_specify_normal_and_internal_events, 0);
 }

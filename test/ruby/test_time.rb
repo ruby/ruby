@@ -905,6 +905,19 @@ class TestTime < Test::Unit::TestCase
     assert_equal("123456789", t.strftime("%0N"))
   end
 
+  def test_strftime_subsec_wide_precision
+    assert_equal("3" * 1000, Time.at(Rational(1, 3)).strftime("%1000N"))
+    assert_equal("6" * 1000, Time.at(Rational(-1, 3)).strftime("%1000N"))
+    assert_equal("0" * 999 + "1", Time.at(Rational(1, 10**1000)).strftime("%1000N"))
+  end
+
+  def test_strftime_subsec_wide_precision_performance
+    pre = ->(n) {[Time.at(Rational(1, 10**n)), "%#{n}N"]}
+    assert_linear_performance([1_000, 10_000, 100_000], rehearsal: 10, pre: pre) do |t, fmt|
+      t.strftime(fmt)
+    end
+  end
+
   def test_strftime_sec
     t = get_t2000.getlocal
     assert_equal("000", t.strftime("%3S"))

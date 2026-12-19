@@ -736,9 +736,10 @@ struct ractor_monitor {
     struct ccan_list_node node;
 };
 
-/* Mark the Ractors monitoring r.  ractor_notify_exit sends the exit token through each
- * entry's port, so the monitoring Ractor's struct must outlive r, and its wrapper is
- * what keeps it alive. */
+/* Mark the Ractors monitoring r.  ractor_send_exit_tokens locks each entry's Ractor
+ * from r's last thread, after r's ports are freed, so they must stay alive until then.
+ * The list goes with r's struct rather than its ports, so ractor_mark marks it: r's
+ * wrapper is rooted by vm->ractor.set until after the tokens are sent. */
 static void
 ractor_mark_monitors(const struct rb_gc_mark_ctx *ctx, rb_ractor_t *r)
 {
@@ -932,7 +933,6 @@ ractor_sync_mark(const struct rb_gc_mark_ctx *ctx, rb_ractor_t *r)
         {
             ractor_queue_mark(ctx, r->sync.recv_queue);
             st_foreach(r->sync.ports, ractor_mark_ports_i, (st_data_t)ctx);
-            ractor_mark_monitors(ctx, r);
         }
         if (!world_stopped) RACTOR_UNLOCK_SELF(r);
 
@@ -1110,19 +1110,6 @@ ractor_value(rb_execution_context_t *ec, VALUE self)
 }
 
 static VALUE
-ractor_marshal_dump_body(VALUE obj)
-{
-    return rb_marshal_dump(obj, Qnil);
-}
-
-static VALUE
-ractor_marshal_dump_rescue(VALUE obj, VALUE errinfo)
-{
-    rb_raise(rb_eRactorError, "can not copy %"PRIsVALUE" object.", rb_class_of(obj));
-    UNREACHABLE_RETURN(Qnil);
-}
-
-static VALUE
 ractor_prepare_payload(rb_execution_context_t *ec, VALUE obj, enum ractor_basket_type *ptype,
                        struct rb_ractor_courier **pcourier)
 {
@@ -1148,11 +1135,11 @@ ractor_prepare_payload(rb_execution_context_t *ec, VALUE obj, enum ractor_basket
     }
 }
 
-#if RBIMPL_COMPILER_IS(GCC) && defined(__OPTIMIZE__)
-/* GCC produces false-positive -Wclobbered warnings after inlining
- * this function into ractor_basket_new(). */
+/* Keep this out of ractor_basket_new(), which calls it under EC_PUSH_TAG.  Inlined,
+ * clang can reuse the stack slot holding ec for one of this function's locals, so
+ * after a raise longjmps back EC_JUMP_TAG reads a stale ec.  GCC also warns
+ * (-Wclobbered) when this is inlined. */
 NOINLINE(static void ractor_basket_build_payload(rb_execution_context_t *ec, struct ractor_basket *b, VALUE obj, enum ractor_basket_type type, bool exc));
-#endif
 static void
 ractor_basket_build_payload(rb_execution_context_t *ec, struct ractor_basket *b, VALUE obj,
                             enum ractor_basket_type type, bool exc)

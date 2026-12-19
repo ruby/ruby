@@ -2023,6 +2023,8 @@ io_binwrite(const char *ptr, rb_len_t len, rb_io_t *fptr, int nosync)
                                         MODE_BTMODE(d, e, f) : \
                                         MODE_BTMODE(a, b, c))
 
+#define COMPACT_SAFE_STACK_BUF_SIZE 256
+
 static VALUE
 do_writeconv(VALUE str, rb_io_t *fptr, int *converted)
 {
@@ -2087,6 +2089,7 @@ io_fwrite(VALUE str, rb_io_t *fptr, int nosync)
     VALUE tmp;
     rb_len_t n, len;
     const char *ptr;
+    char buf[COMPACT_SAFE_STACK_BUF_SIZE];
 
 #ifdef _WIN32
     if (fptr->mode & FMODE_TTY) {
@@ -2098,10 +2101,10 @@ io_fwrite(VALUE str, rb_io_t *fptr, int nosync)
     if (converted)
         OBJ_FREEZE(str);
 
-    tmp = rb_str_no_gvl_safe_acquire(str);
-    RSTRING_GETMEM(tmp, ptr, len);
+    ptr = rb_str_no_gvl_safe_ptr(str, buf, sizeof(buf), &len, &tmp);
     n = io_binwrite(ptr, len, fptr, nosync);
-    rb_str_no_gvl_safe_release(str, tmp);
+    if (tmp) rb_str_no_gvl_safe_release(str, tmp);
+    RB_GC_GUARD(str);
 
     return n;
 }
@@ -2303,12 +2306,14 @@ static rb_len_t
 io_fwritev(int argc, const VALUE *argv, rb_io_t *fptr)
 {
     int i, converted, iovcnt = argc + 1;
-    rb_len_t n;
+    rb_len_t n, len;
     VALUE v1, v2, str, tmp, *tmp_array;
     struct iovec *iov;
+    char buf[COMPACT_SAFE_STACK_BUF_SIZE];
+    size_t buf_used = 0;
 
     iov = ALLOCV_N(struct iovec, v1, iovcnt);
-    tmp_array = ALLOCV_N(VALUE, v2, argc);
+    tmp_array = ALLOCV_N(VALUE, v2, argc * 2);
 
     for (i = 0; i < argc; i++) {
         str = rb_obj_as_string(argv[i]);
@@ -2318,19 +2323,21 @@ io_fwritev(int argc, const VALUE *argv, rb_io_t *fptr)
         if (converted)
             OBJ_FREEZE(str);
 
-        tmp = rb_str_tmp_frozen_acquire(str);
+        const char *ptr = rb_str_no_gvl_safe_ptr(str, buf + buf_used, sizeof(buf) - buf_used, &len, &tmp);
+        if (ptr == buf + buf_used) buf_used += len;
         tmp_array[i] = tmp;
+        tmp_array[argc + i] = str;
 
         /* iov[0] is reserved for buffer of fptr */
-        iov[i+1].iov_base = RSTRING_PTR(tmp);
-        iov[i+1].iov_len = RSTRING_LEN(tmp);
+        iov[i+1].iov_base = (void *)ptr;
+        iov[i+1].iov_len = len;
     }
 
     n = io_binwritev(iov, iovcnt, fptr);
     if (v1) ALLOCV_END(v1);
 
     for (i = 0; i < argc; i++) {
-        rb_str_tmp_frozen_release(argv[i], tmp_array[i]);
+        if (tmp_array[i]) rb_str_no_gvl_safe_release(tmp_array[argc + i], tmp_array[i]);
     }
 
     if (v2) ALLOCV_END(v2);
@@ -6384,6 +6391,7 @@ rb_io_syswrite(VALUE io, VALUE str)
     rb_io_t *fptr;
     rb_len_t n, len;
     const char *ptr;
+    char buf[COMPACT_SAFE_STACK_BUF_SIZE];
 
     if (!RB_TYPE_P(str, T_STRING))
         str = rb_obj_as_string(str);
@@ -6396,11 +6404,11 @@ rb_io_syswrite(VALUE io, VALUE str)
         rb_warn("syswrite for buffered IO");
     }
 
-    tmp = rb_str_tmp_frozen_acquire(str);
-    RSTRING_GETMEM(tmp, ptr, len);
+    ptr = rb_str_no_gvl_safe_ptr(str, buf, sizeof(buf), &len, &tmp);
     n = rb_io_write_memory(fptr, ptr, len);
     if (n < 0) rb_sys_fail_path(fptr->pathv);
-    rb_str_tmp_frozen_release(str, tmp);
+    if (tmp) rb_str_no_gvl_safe_release(str, tmp);
+    RB_GC_GUARD(str);
 
     return LEN2NUM(n);
 }
@@ -6637,6 +6645,8 @@ rb_io_pwrite(VALUE io, VALUE str, VALUE offset)
     ssize_t n;
     struct prdwr_internal_arg arg;
     VALUE tmp;
+    rb_len_t len;
+    char buf[COMPACT_SAFE_STACK_BUF_SIZE];
 
     if (!RB_TYPE_P(str, T_STRING))
         str = rb_obj_as_string(str);
@@ -6650,13 +6660,13 @@ rb_io_pwrite(VALUE io, VALUE str, VALUE offset)
     arg.io = fptr;
     arg.fd = fptr->fd;
 
-    tmp = rb_str_tmp_frozen_acquire(str);
-    arg.buf = RSTRING_PTR(tmp);
-    arg.count = (size_t)RSTRING_LEN(tmp);
+    arg.buf = (void *)rb_str_no_gvl_safe_ptr(str, buf, sizeof(buf), &len, &tmp);
+    arg.count = (size_t)len;
 
     n = (ssize_t)pwrite_internal_call((VALUE)&arg);
     if (n < 0) rb_sys_fail_path(fptr->pathv);
-    rb_str_tmp_frozen_release(str, tmp);
+    if (tmp) rb_str_no_gvl_safe_release(str, tmp);
+    RB_GC_GUARD(str);
 
     return SSIZET2NUM(n);
 }
@@ -12239,6 +12249,23 @@ rb_io_s_pipe(int argc, VALUE *argv, VALUE klass)
     VALUE ret;
 
     argc = rb_scan_args(argc, argv, "02:", &v1, &v2, &opt);
+    if (!NIL_P(opt)) {
+        rb_encoding *enc, *enc2;
+        if (rb_io_extract_encoding_option(opt, &enc, &enc2, NULL)) {
+            if (!NIL_P(v1)) {
+                rb_raise(rb_eArgError, "encoding specified twice");
+            }
+            /* io_encoding_set() reads the encodings only from v1 and v2 */
+            if (enc2) {
+                v1 = rb_enc_from_encoding(enc2);
+                v2 = rb_enc_from_encoding(enc);
+            }
+            else {
+                /* same encoding twice means no transcoding */
+                v1 = v2 = rb_enc_from_encoding(enc ? enc : rb_default_external_encoding());
+            }
+        }
+    }
     if (rb_pipe(pipes) < 0)
         rb_sys_fail(0);
 

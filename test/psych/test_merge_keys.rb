@@ -54,6 +54,14 @@ eoyml
       assert_equal expected, Psych.load('{"a": "x", "<<": {"a": "y"}}')
     end
 
+    def test_tagged_string
+      expected = { "a" => "x", "<<" => { "a" => "y" } }
+      assert_equal expected, Psych.load("a: x\n!!binary PDw=: { a: y }\n")
+      assert_equal expected, Psych.load("a: x\n!!str <<: { a: y }\n")
+      assert_equal expected, Psych.load("a: x\n! <<: { a: y }\n")
+      assert_equal({ "a" => "y" }, Psych.load("a: x\n!!merge <<: { a: y }\n"))
+    end
+
     def test_mergekey_with_object
       s = <<-eoyml
 foo: &foo

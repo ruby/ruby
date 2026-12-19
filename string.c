@@ -131,8 +131,6 @@ VALUE rb_cSymbol;
 #define STR_PRECOMPUTED_HASH FL_USER4
 #define STR_SHARED_ROOT FL_USER5
 #define STR_BORROWED FL_USER6
-#define STR_TMPLOCK FL_USER7
-#define STR_NOFREE FL_USER18
 
 #define STR_SET_NOEMBED(str) do {\
     FL_SET((str), STR_NOEMBED);\
@@ -182,7 +180,7 @@ VALUE rb_cSymbol;
         RB_OBJ_WRITE((str), &RSTRING(str)->as.heap.aux.shared, (shared_str)); \
         FL_SET((str), STR_SHARED); \
         rb_gc_register_pinning_obj(str); \
-        FL_SET((shared_str), STR_SHARED_ROOT); \
+        if (!FL_TEST_RAW((shared_str), STR_SHARED_ROOT)) FL_SET((shared_str), STR_SHARED_ROOT); \
         if (RBASIC_CLASS((shared_str)) == 0) /* for CoW-friendliness */ \
             FL_SET_RAW((shared_str), STR_BORROWED); \
     } \
@@ -275,6 +273,14 @@ bool
 rb_str_embedded_shared_root_p(VALUE str)
 {
     return STR_EMBED_P(str) && FL_TEST(str, STR_SHARED_ROOT);
+}
+
+void
+rb_str_mark_shared_root(VALUE str)
+{
+    if (!STR_SHARED_P(str)) {
+        FL_SET_RAW(str, STR_SHARED_ROOT);
+    }
 }
 
 static inline size_t
@@ -435,15 +441,39 @@ BARE_STRING_P(VALUE str)
     return RBASIC_CLASS(str) == rb_cString && !rb_obj_shape_has_ivars(str);
 }
 
+// Set in a string hash when the encoding was mixed in, so the fstring table can
+// derive a coderange-independent hash from rb_str_hash or a precomputed hash.
+#define STR_HASH_ENCODING_MIXED ((st_index_t)1 << (sizeof(st_index_t) * CHAR_BIT - 1))
+
+static inline st_index_t
+str_mix_encoding_hash(st_index_t h, int e)
+{
+    return rb_hash_end(rb_hash_uint32(h, (uint32_t)e)) | STR_HASH_ENCODING_MIXED;
+}
+
+static inline st_index_t
+str_bytes_hash(VALUE str)
+{
+    return rb_memhash((const void *)RSTRING_PTR(str), RSTRING_LEN(str)) & ~STR_HASH_ENCODING_MIXED;
+}
+
 static inline st_index_t
 str_do_hash(VALUE str)
 {
-    st_index_t h = rb_memhash((const void *)RSTRING_PTR(str), RSTRING_LEN(str));
+    st_index_t h = str_bytes_hash(str);
     int e = RSTRING_LEN(str) ? ENCODING_GET(str) : 0;
     if (e && !is_ascii_string(str)) {
-        h = rb_hash_end(rb_hash_uint32(h, (uint32_t)e));
+        h = str_mix_encoding_hash(h, e);
     }
     return h;
+}
+
+static inline st_index_t
+str_precomputed_hash(VALUE str)
+{
+    st_index_t hash;
+    memcpy(&hash, RSTRING_END(str) + TERM_LEN(str), sizeof(hash));
+    return hash;
 }
 
 static VALUE
@@ -518,21 +548,25 @@ static VALUE fstring_table_obj;
 static VALUE
 fstring_concurrent_set_hash(VALUE str)
 {
-#ifdef PRECOMPUTED_FAKESTR_HASH
+    // Always mix in the encoding, whatever the coderange: the hash must stay stable
+    // even if a bug changes an fstring's coderange, or the GC fails to delete it.
     st_index_t h;
+#ifdef PRECOMPUTED_FAKESTR_HASH
     if (FL_TEST_RAW(str, STR_FAKESTR)) {
         // register_fstring precomputes the hash and stores it in capa for fake strings
         h = (st_index_t)RSTRING(str)->as.heap.aux.capa;
     }
-    else {
-        h = rb_str_hash(str);
-    }
-    // rb_str_hash doesn't include the encoding for ascii only strings, so
-    // we add it to avoid common collisions between `:sym.name` (ASCII) and `"sym"` (UTF-8)
-    return (VALUE)rb_hash_end(rb_hash_uint32(h, (uint32_t)ENCODING_GET_INLINED(str)));
-#else
-    return (VALUE)rb_str_hash(str);
+    else
 #endif
+    if (FL_TEST_RAW(str, STR_PRECOMPUTED_HASH)) {
+        h = str_precomputed_hash(str);
+    }
+    else {
+        return (VALUE)str_mix_encoding_hash(str_bytes_hash(str), ENCODING_GET(str));
+    }
+
+    if (h & STR_HASH_ENCODING_MIXED) return (VALUE)h;
+    return (VALUE)str_mix_encoding_hash(h, ENCODING_GET(str));
 }
 
 static bool
@@ -611,8 +645,8 @@ fstring_concurrent_set_create(VALUE str, void *data)
         }
     }
 
-    if ((int)ENC_CODERANGE(str) != coderange) ENC_CODERANGE_SET(str, coderange);
-    RBASIC(str)->flags |= RSTRING_FSTR;
+    if (!RB_OBJ_SHAREABLE_P(str) && (int)ENC_CODERANGE(str) != coderange) ENC_CODERANGE_SET(str, coderange);
+    rb_obj_flags_update_atomic(str, RSTRING_FSTR, 0);
     if (!RB_OBJ_SHAREABLE_P(str)) {
         RB_OBJ_SET_SHAREABLE(str);
     }
@@ -1279,9 +1313,9 @@ rb_str_new_static(const char *ptr, rb_len_t len)
     return str_new_static(rb_cString, ptr, len, 0);
 }
 
-/* Take an xmalloc'd buffer as the String's body.  If capa fits in an embedded slot,
- * copy the bytes into one with the same capacity (MMTk can embed arbitrarily large
- * strings); otherwise the String takes ownership of the buffer.  ptr must hold capa
+/* Take an xmalloc'd buffer as the String's body.  If len fits in an embedded slot,
+ * copy the bytes into one and free the buffer, however much spare capacity it has;
+ * otherwise the String takes ownership of the buffer.  ptr must hold capa
  * bytes plus the terminator for encindex, which is what a Ractor courier's string
  * node carries. */
 VALUE
@@ -1292,10 +1326,9 @@ rb_str_new_owned(char *ptr, rb_len_t len, rb_len_t capa, int encindex)
     int termlen = rb_enc_mbminlen(enc);
 
     VALUE str;
-    if (STR_EMBEDDABLE_P(capa, termlen)) {
-        RUBY_ASSERT(capa >= len);
-
-        str = str_alloc_embed(rb_cString, capa + termlen);
+    RUBY_ASSERT(capa >= len);
+    if (STR_EMBEDDABLE_P(len, termlen)) {
+        str = str_alloc_embed(rb_cString, len + termlen);
         if (len > 0) memcpy(RSTRING_PTR(str), ptr, len);
         STR_SET_LEN(str, len);
         TERM_FILL(RSTRING_PTR(str) + len, termlen);
@@ -1670,11 +1703,23 @@ rb_str_tmp_frozen_acquire(VALUE orig)
     return str_new_frozen_buffer(0, orig, FALSE);
 }
 
+/* rb_fstring may replace the buffer of a frozen shared or non-bare string. */
+static inline bool
+str_no_gvl_safe_p(VALUE str)
+{
+    return OBJ_FROZEN_RAW(str) && BARE_STRING_P(str) &&
+        !STR_EMBED_P(str) && !STR_SHARED_P(str);
+}
+
 VALUE
 rb_str_no_gvl_safe_acquire(VALUE orig)
 {
-    if (OBJ_FROZEN_RAW(orig) && !STR_EMBED_P(orig)) return orig;
-    if (STR_SHARED_P(orig) && !STR_EMBED_P(RSTRING(orig)->as.heap.aux.shared)) return rb_str_tmp_frozen_acquire(orig);
+    if (str_no_gvl_safe_p(orig)) return orig;
+    if (STR_SHARED_P(orig) &&
+            !STR_EMBED_P(RSTRING(orig)->as.heap.aux.shared) &&
+            !STR_EMBEDDABLE_P(RSTRING_LEN(orig), 1)) {
+        return str_new_frozen_buffer(0, orig, FALSE);
+    }
 
     VALUE str = str_alloc_heap(0);
     OBJ_FREEZE(str);
@@ -1717,6 +1762,27 @@ void
 rb_str_no_gvl_safe_release(VALUE orig, VALUE tmp)
 {
     rb_str_tmp_frozen_release(orig, tmp);
+}
+
+const char *
+rb_str_no_gvl_safe_ptr(VALUE str, char *buf, size_t bufsize, rb_len_t *lenp, VALUE *tmp)
+{
+    rb_len_t len = RSTRING_LEN(str);
+
+    *tmp = Qfalse;
+    *lenp = len;
+
+    if (str_no_gvl_safe_p(str)) {
+        return RSTRING_PTR(str);
+    }
+    if ((size_t)len <= bufsize) {
+        memcpy(buf, RSTRING_PTR(str), len);
+        return buf;
+    }
+
+    *tmp = rb_str_no_gvl_safe_acquire(str);
+    *lenp = RSTRING_LEN(*tmp);
+    return RSTRING_PTR(*tmp);
 }
 
 void
@@ -2262,6 +2328,9 @@ str_init(VALUE str, VALUE orig, VALUE venc, VALUE vcapa)
             }
             else if (STR_HEAP_SIZE(str) != (size_t)capa + termlen) {
                 str_heap_realloc(str, capa, termlen);
+            }
+            if (!STR_EMBED_P(str)) {
+                RSTRING(str)->as.heap.aux.capa = capa;
             }
             STR_SET_LEN(str, len);
             char *buf = RSTRING_PTR(str);
@@ -2825,9 +2894,6 @@ rb_check_lockedtmp(VALUE str)
     }
 }
 
-// If none of these flags are set, we know we have an modifiable string.
-// If any is set, we need to do more detailed checks.
-#define STR_UNMODIFIABLE_MASK (FL_FREEZE | STR_TMPLOCK | STR_CHILLED)
 static inline void
 str_modifiable(VALUE str)
 {
@@ -2853,9 +2919,6 @@ str_dependent_p(VALUE str)
     }
 }
 
-// If none of these flags are set, we know we have an independent string.
-// If any is set, we need to do more detailed checks.
-#define STR_DEPENDANT_MASK (STR_UNMODIFIABLE_MASK | STR_SHARED | STR_NOFREE)
 static inline int
 str_independent(VALUE str)
 {
@@ -2880,6 +2943,7 @@ str_make_independent_expand(VALUE str, rb_len_t len, rb_len_t expand, const int 
     if (len > capa) len = capa;
 
     if (!STR_EMBED_P(str) && str_embed_capa(str) >= capa + termlen) {
+        RUBY_ASSERT(FL_TEST_RAW(str, STR_SHARED|STR_NOFREE) || !RSTRING(str)->as.heap.ptr);
         ptr = RSTRING(str)->as.heap.ptr;
         STR_SET_EMBED(str);
         memcpy(RSTRING(str)->as.embed.ary, ptr, len);
@@ -2931,7 +2995,7 @@ rb_str_modify_expand(VALUE str, rb_len_t expand)
     if (!independent) {
         str_make_independent_expand(str, len, expand, termlen);
     }
-    else if (expand > 0) {
+    else if (expand > 0 && str_capacity(str, termlen) < (size_t)(len + expand)) {
         RESIZE_CAPA_TERM(str, len + expand, termlen);
     }
     ENC_CODERANGE_CLEAR(str);
@@ -4435,9 +4499,7 @@ st_index_t
 rb_str_hash(VALUE str)
 {
     if (FL_TEST_RAW(str, STR_PRECOMPUTED_HASH)) {
-        st_index_t precomputed_hash;
-        memcpy(&precomputed_hash, RSTRING_END(str) + TERM_LEN(str), sizeof(precomputed_hash));
-
+        st_index_t precomputed_hash = str_precomputed_hash(str);
         RUBY_ASSERT(precomputed_hash == str_do_hash(str));
         return precomputed_hash;
     }
@@ -6438,6 +6500,8 @@ rb_str_update_0(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
 void
 rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
 {
+    str_modifiable(str);
+
     rb_len_t slen;
     char *p, *e;
     rb_encoding *enc;
@@ -7163,6 +7227,7 @@ static VALUE
 str_gsub(int argc, VALUE *argv, VALUE str, int bang)
 {
     VALUE pat, val = Qnil, repl, match0 = Qnil, dest, hash = Qnil, match = Qnil;
+    const rb_callable_method_entry_t *eql_cme = NULL;
     rb_len_t beg, beg0, end0;
     rb_len_t offset, blen, slen, len, last;
     enum {STR, ITER, FAST_MAP, MAP} mode = STR;
@@ -7182,7 +7247,8 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
             if (NIL_P(hash)) {
                 StringValue(repl);
             }
-            else if (rb_hash_default_unredefined(hash) && !FL_TEST_RAW(hash, RHASH_PROC_DEFAULT)) {
+            else if (rb_hash_default_unredefined(hash) && !FL_TEST_RAW(hash, RHASH_PROC_DEFAULT) &&
+                     (eql_cme = rb_callable_method_entry(rb_cString, idEqlP)) && METHOD_ENTRY_BASIC(eql_cme)) {
                 mode = FAST_MAP;
             }
             else {
@@ -7233,15 +7299,23 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
                 struct RString fake_str = {RBASIC_INIT};
                 VALUE key;
                 if (mode == FAST_MAP) {
-                    // It is safe to use a fake_str here because we established that it won't escape,
-                    // as it's only used for `rb_hash_aref` and we checked the hash doesn't have a
-                    // default proc.
+                    if (UNLIKELY(!rb_hash_default_unredefined(hash) || FL_TEST_RAW(hash, RHASH_PROC_DEFAULT) ||
+                                 METHOD_ENTRY_INVALIDATED(eql_cme))) {
+                        mode = MAP;
+                    }
+                }
+                if (mode == FAST_MAP) {
+                    // It is safe to use a fake_str here because it is only used for `rb_hash_aref`
+                    // and the hash doesn't have a default proc.
                     key = setup_fake_str(&fake_str, sp + beg0, end0 - beg0, ENCODING_GET_INLINED(str));
                 }
                 else {
                     key = rb_str_subseq(str, beg0, end0 - beg0);
                 }
                 val = rb_hash_aref(hash, key);
+                if (mode == FAST_MAP && !RB_TYPE_P(val, T_STRING)) {
+                    mode = MAP;
+                }
                 val = rb_obj_as_string(val);
             }
             str_mod_check(str, sp, slen);
@@ -9163,8 +9237,8 @@ rb_str_bitwise_not_bang(VALUE str)
         rb_len_t len;                                                       \
         unsigned char *ptr;                                                 \
         StringValue(other);                                                 \
-        str_check_bitwise_length(str, other);                               \
         rb_str_modify(str);                                                 \
+        str_check_bitwise_length(str, other);                               \
         len = RSTRING_LEN(str);                                             \
         ptr = (unsigned char *)RSTRING_PTR(str);                            \
         str_bitwise_##name(ptr, ptr,                                        \
@@ -9423,6 +9497,8 @@ rb_str_bytesplice(int argc, VALUE *argv, VALUE str)
 {
     rb_len_t beg, len, vbeg, vlen;
     VALUE val;
+
+    str_modifiable(str);
 
     rb_check_arity(argc, 2, 5);
     if (!(argc == 2 || argc == 3 || argc == 5)) {
@@ -11333,6 +11409,11 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
                 c = c0;
                 if (enc != e1) may_modify = 1;
             }
+            if (tlen <= 0) {
+                /* c is not a character of enc */
+                str_heap_free_ptr(buf, (size_t)max + termlen);
+                rb_raise(rb_eArgError, "invalid character in %s", rb_enc_name(enc));
+            }
             if ((offset = t - buf) + tlen > max) {
                 size_t MAYBE_UNUSED(old) = max + termlen;
                 max = offset + tlen + (send - s);
@@ -11413,6 +11494,11 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
             else {
                 c = c0;
                 if (enc != e1) may_modify = 1;
+            }
+            if (tlen <= 0) {
+                /* c is not a character of enc */
+                str_heap_free_ptr(buf, (size_t)max + termlen);
+                rb_raise(rb_eArgError, "invalid character in %s", rb_enc_name(enc));
             }
             if ((offset = t - buf) + tlen > max) {
                 size_t MAYBE_UNUSED(old) = max + termlen;

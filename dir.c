@@ -4381,19 +4381,19 @@ Init_Dir(void)
     rb_define_singleton_method(rb_cFile,"fnmatch", file_s_fnmatch, -1);
     rb_define_singleton_method(rb_cFile,"fnmatch?", file_s_fnmatch, -1);
 
-    /* {File::FNM_NOESCAPE}[rdoc-ref:File::Constants@File-3A-3AFNM_NOESCAPE] */
+    /* See {File::FNM_NOESCAPE}[rdoc-ref:File::Constants@File::FNM_NOESCAPE]. */
     rb_file_const("FNM_NOESCAPE", INT2FIX(FNM_NOESCAPE));
-    /* {File::FNM_PATHNAME}[rdoc-ref:File::Constants@File-3A-3AFNM_PATHNAME] */
+    /* See {File::FNM_PATHNAME}[rdoc-ref:File::Constants@File::FNM_PATHNAME]. */
     rb_file_const("FNM_PATHNAME", INT2FIX(FNM_PATHNAME));
-    /* {File::FNM_DOTMATCH}[rdoc-ref:File::Constants@File-3A-3AFNM_DOTMATCH] */
+    /* See {File::FNM_DOTMATCH}[rdoc-ref:File::Constants@File::FNM_DOTMATCH]. */
     rb_file_const("FNM_DOTMATCH", INT2FIX(FNM_DOTMATCH));
-    /* {File::FNM_CASEFOLD}[rdoc-ref:File::Constants@File-3A-3AFNM_CASEFOLD] */
+    /* See {File::FNM_CASEFOLD}[rdoc-ref:File::Constants@File::FNM_CASEFOLD]. */
     rb_file_const("FNM_CASEFOLD", INT2FIX(FNM_CASEFOLD));
-    /* {File::FNM_EXTGLOB}[rdoc-ref:File::Constants@File-3A-3AFNM_EXTGLOB] */
+    /* See {File::FNM_EXTGLOB}[rdoc-ref:File::Constants@File::FNM_EXTGLOB]. */
     rb_file_const("FNM_EXTGLOB", INT2FIX(FNM_EXTGLOB));
-    /* {File::FNM_SYSCASE}[rdoc-ref:File::Constants@File-3A-3AFNM_SYSCASE] */
+    /* See {File::FNM_SYSCASE}[rdoc-ref:File::Constants@File::FNM_SYSCASE]. */
     rb_file_const("FNM_SYSCASE", INT2FIX(FNM_SYSCASE));
-    /* {File::FNM_SHORTNAME}[rdoc-ref:File::Constants@File-3A-3AFNM_SHORTNAME] */
+    /* See {File::FNM_SHORTNAME}[rdoc-ref:File::Constants@File::FNM_SHORTNAME]. */
     rb_file_const("FNM_SHORTNAME", INT2FIX(FNM_SHORTNAME));
 }
 

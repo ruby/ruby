@@ -632,6 +632,33 @@ class TestISeq < Test::Unit::TestCase
     assert_equal(1, labels.uniq.size)
   end if (!defined?(Coverage) || !Coverage.running?)
 
+  def test_freed_class_body_ancestor
+    assert_separately([], <<-'end;', timeout: 30)
+      eval <<-EOS, nil, "freed.rb", 1
+        class FreedBody
+          P = proc { [caller_locations(0, 1)[0].label, caller_locations(0, 1)[0].base_label] }
+          N = proc { proc { caller_locations(0, 1)[0].label }.call }
+          E = proc { class_eval "def self.made = proc { caller_locations(0, 1)[0].label }.call"; made }
+          B = proc { binding }
+          module Inner
+            Q = proc { (undefined_local rescue $!).local_variables }
+          end
+        end
+      EOS
+      4.times { GC.start(full_mark: true, immediate_sweep: true) }
+      GC.compact if GC.respond_to?(:compact)
+      GC.start
+
+      assert_equal(["block in <class:FreedBody>", "<class:FreedBody>"], FreedBody::P.call)
+      assert_equal("block (2 levels) in <class:FreedBody>", FreedBody::N.call)
+      assert_equal("block in FreedBody.made", FreedBody::E.call)
+      assert_equal("block (2 levels) in <class:FreedBody>",
+                   FreedBody::B.call.eval("proc { caller_locations(0, 1)[0].label }").call)
+      assert_equal(3, FreedBody::B.call.eval("1 + 2"))
+      assert_equal([], FreedBody::Inner::Q.call)
+    end;
+  end
+
   def test_parent_iseq_mark
     assert_separately([], <<-'end;', timeout: 20)
       ->{
@@ -953,6 +980,32 @@ class TestISeq < Test::Unit::TestCase
     assert_iseq_to_binary("@x ||= (1..2)")
   end
 
+  def test_load_from_binary_static_symbol_loaded_as_dynamic_symbol
+    bin = iseq_to_binary(compile("def foo = :iseq_load_dsym_operand\n"))
+    assert_separately(%w[-robjspace], <<~RUBY)
+      dsym = ("iseq_load_dsym_" + "operand").to_sym
+      RubyVM::InstructionSequence.load_from_binary(#{bin.dump}).eval
+      assert_same(dsym, foo)
+      wrapper = RubyVM::InstructionSequence.of(method(:foo))
+      iseq = ObjectSpace.reachable_objects_from(wrapper).grep(ObjectSpace::InternalObjectWrapper).first
+      assert_include(ObjectSpace.reachable_objects_from(iseq), dsym)
+    RUBY
+  end
+
+  def test_load_from_binary_dynamic_symbol_loaded_as_static_symbol
+    ("iseq_dump_dsym_" + "operand").to_sym
+    dsym_bin = iseq_to_binary(compile("def dsym = :iseq_dump_dsym_operand\n"))
+    ssym_bin = iseq_to_binary(compile("def ssym = :iseq_dump_ssym_operand\n"))
+    assert_separately(%w[-robjspace], <<~RUBY)
+      RubyVM::InstructionSequence.load_from_binary(#{dsym_bin.dump}).eval
+      RubyVM::InstructionSequence.load_from_binary(#{ssym_bin.dump}).eval
+      dsym_iseq = RubyVM::InstructionSequence.of(method(:dsym))
+      ssym_iseq = RubyVM::InstructionSequence.of(method(:ssym))
+      assert_equal(ObjectSpace.memsize_of(ssym_iseq), ObjectSpace.memsize_of(dsym_iseq))
+      assert_equal(:iseq_dump_dsym_operand, dsym)
+    RUBY
+  end
+
   def test_to_binary_with_many_keywords
     # More keyword parameters than fit in the packed parameter word.
     req = Array.new(128) {|i| "r#{i}:" }.join(", ")
@@ -1073,6 +1126,38 @@ class TestISeq < Test::Unit::TestCase
     lines = collect_from_binary_tracepoint_lines(:return, filename)
 
     assert_equal [9], lines, '[Bug #14702]'
+  end
+
+  def assert_after_failed_binary_load(args, after)
+    assert_separately(args, <<~'RUBY' + after)
+      bin = RubyVM::InstructionSequence.compile("1 + 1").to_binary
+      size = bin.unpack1("L", offset: 12)
+      iseq_list_offset = bin.unpack1("L", offset: 28)
+      # Point the top iseq at a truncated small value so its load raises before
+      # allocating the body.
+      bin << "\0"
+      bin[12, 4] = [size + 1].pack("L")
+      bin[iseq_list_offset, 4] = [size].pack("L")
+
+      GC.disable
+      assert_raise_with_message(RuntimeError, "invalid byte sequence") do
+        RubyVM::InstructionSequence.load_from_binary(bin)
+      end
+    RUBY
+  end
+
+  def test_yjit_tracepoint_after_failed_binary_load
+    omit "YJIT not built" unless defined?(RubyVM::YJIT)
+    assert_after_failed_binary_load(["--yjit"], "TracePoint.new(:line) {}.enable {}\n")
+  end
+
+  def test_zjit_tracepoint_after_failed_binary_load
+    omit "ZJIT not built" unless defined?(RubyVM::ZJIT)
+    assert_after_failed_binary_load(["--zjit"], "TracePoint.new(:line) {}.enable {}\n")
+  end
+
+  def test_coverage_result_after_failed_binary_load
+    assert_after_failed_binary_load(["-rcoverage"], "Coverage.start\nCoverage.result\n")
   end
 
   def test_to_binary_b_call_tracepoint
@@ -1383,6 +1468,53 @@ class TestISeq < Test::Unit::TestCase
     RUBY
   end
 
+  def test_return_value_preserves_stack_in_rescue
+    ["return yield(:a, :b) rescue :fallback",
+     "begin; return yield(:a, :b); rescue; :fallback; end"].each do |expression|
+      source = <<~RUBY
+        Class.new do
+          def run(prefix)
+            [prefix, (#{expression})]
+          end
+        end.new
+      RUBY
+
+      run = compile(source).eval.method(:run)
+      # The array element must stay live while both arguments to yield are on the stack.
+      assert_operator(ISeq.of(run).to_a[4][:stack_max], :>=, 3, expression)
+      assert_equal([:a, :b], run.call(:prefix) { |a, b| [a, b] })
+    end
+  end
+
+  def test_top_level_return_with_rescue_modifier
+    assert_equal(12, compile('return Integer("12") rescue :fallback').eval)
+    assert_equal(:fallback, compile('return Integer("x") rescue :fallback').eval)
+  end
+
+  def test_return_in_argument_with_rescue_and_ensure
+    source = <<~RUBY
+      runner = Class.new do
+        def run(events)
+          events.push(begin
+            return :returned
+          rescue StandardError
+            events << :rescued
+          ensure
+            events << :ensured
+          end)
+          :unreachable
+        end
+      end.new
+
+      events = []
+      [runner.run(events), events]
+    RUBY
+
+    each_compiler(source) do |iseq|
+      assert_equal([:returned, [:ensured]], iseq.eval)
+    end
+  end
+
   def test_short_circuited_return_in_ensure_does_not_cover_preceding_code
     assert_in_out_err(["--parser=parse.y"], <<~'RUBY', ["pre", "0"], success: true)
       $ensure_runs = 0
@@ -1417,30 +1549,6 @@ class TestISeq < Test::Unit::TestCase
       p m
       p $ensure_runs
     RUBY
-  end
-
-  def test_return_in_argument_with_rescue_and_ensure
-    source = <<~RUBY
-      runner = Class.new do
-        def run(events)
-          events.push(begin
-            return :returned
-          rescue StandardError
-            events << :rescued
-          ensure
-            events << :ensured
-          end)
-          :unreachable
-        end
-      end.new
-
-      events = []
-      [runner.run(events), events]
-    RUBY
-
-    each_compiler(source) do |iseq|
-      assert_equal([:returned, [:ensured]], iseq.eval)
-    end
   end
 
   def test_break_in_ensure_overrides_return_in_loop
@@ -1504,6 +1612,17 @@ class TestISeq < Test::Unit::TestCase
 
   def test_unreachable_find_pattern_in_else_branch
     assert_in_out_err([], "if []; else; a => [*, 42, *]; end")
+  end
+
+  def test_unreachable_nested_find_pattern_keeps_its_input
+    iseq = compile(<<~RUBY)
+      emit(file, line, column, message, true || (rows in [*, [*, ^(needle), *], *]))
+    RUBY
+
+    # The optimizer may drop the entire match. If it keeps the inner loop,
+    # it must also keep the call that supplies the outer loop's input.
+    calls = iseq.to_a.last.grep(Array).filter_map { |_, operand| operand[:mid] if Hash === operand }
+    assert_not_include(calls.take_while { |mid| mid != :rows }, :needle)
   end
 
   def test_serialize_outer_variable_access

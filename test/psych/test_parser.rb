@@ -153,6 +153,25 @@ module Psych
       assert_equal 0, handler.empty_calls
     end
 
+    def test_modify_input_during_parse
+      doc = "--- #{"x" * 100}\n"
+      yaml = doc * 2000
+      docs = []
+      Psych.parse_stream(yaml) do |node|
+        yaml.tr!("x", "y")
+        docs << node.to_ruby
+      end
+      assert_equal ["x" * 100] * 2000, docs
+
+      yaml = doc * 2000
+      count = 0
+      Psych.parse_stream(yaml) do |node|
+        yaml.clear
+        count += 1
+      end
+      assert_equal 2000, count
+    end
+
     def test_multiparse
       3.times do
         @parser.parse '--- foo'

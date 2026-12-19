@@ -675,6 +675,20 @@ if defined? Zlib
       assert_equal src, inflated + rest
     end
 
+    def test_inflate_buffer_then_addstr_itself
+      src = Random.new(0).bytes(20_000).unpack1("H*")
+      deflated = Zlib::Deflate.deflate(src)
+      half = deflated.bytesize / 2
+
+      z = Zlib::Inflate.new
+      buf = String.new
+      z.inflate(deflated.byteslice(0, half), buffer: buf) {}
+      z << deflated.byteslice(half..)
+      len = buf.bytesize
+      z << buf
+      assert_equal src.byteslice(-len..) * 2, buf
+    end
+
     def test_inflate_buffer_after_finished
       src = "0" * 100_000
       deflated = Zlib::Deflate.deflate(src)
@@ -693,6 +707,35 @@ if defined? Zlib
       z.inflate("tail", buffer: buf) { |chunk| inflated << chunk }
       z.inflate(nil, buffer: buf) { |chunk| inflated << chunk }
       assert_equal src + "tail", inflated
+    end
+
+    def test_inflate_buffer_same_as_input
+      src = "A" * 100_000
+      deflated = Zlib::Deflate.deflate(src)
+      expected = deflated.dup
+      message = "cannot inflate into the input string"
+
+      z = Zlib::Inflate.new
+      assert_raise_with_message(ArgumentError, message) { z.inflate(deflated, buffer: deflated) }
+      assert_equal expected, deflated
+      assert_equal src, z.inflate(deflated, buffer: String.new)
+
+      assert_predicate z, :finished?
+      tail = "tail".dup
+      assert_raise_with_message(ArgumentError, message) { z.inflate(tail, buffer: tail) }
+      assert_equal "tail", tail
+
+      wrapper = Object.new
+      wrapper.define_singleton_method(:to_str) { deflated }
+      assert_raise_with_message(ArgumentError, message) { Zlib::Inflate.new.inflate(wrapper, buffer: deflated) }
+      assert_equal expected, deflated
+
+      z = Zlib::Inflate.new
+      buf = String.new
+      z.inflate(deflated.byteslice(0, deflated.bytesize / 2), buffer: buf) {}
+      pending = buf.dup
+      assert_raise_with_message(ArgumentError, message) { z.inflate(buf, buffer: buf) {} }
+      assert_equal pending, buf
     end
 
     def test_inflate_buffer_dropped_while_handling_need_dict
@@ -742,6 +785,23 @@ if defined? Zlib
       assert_equal "A" * 12_000, z.inflate("", buffer: buf)
     end
 
+    def test_inflate_buffer_frozen_while_handling_need_dict
+      dict = "dictionary-" * 4
+      d = Zlib::Deflate.new
+      d.set_dictionary(dict)
+      deflated = d.deflate("A" * 12_000, Zlib::FINISH)
+
+      # Kernel#freeze keeps the spare capacity that String#freeze trims, so
+      # the retry has room to write without growing the buffer.
+      z = Zlib::Inflate.new
+      buf = "\0".b * (1 << 15)
+      assert_raise(Zlib::NeedDict) { z.inflate(deflated, buffer: buf) }
+      z.set_dictionary(dict)
+      Kernel.instance_method(:freeze).bind_call(buf)
+      assert_raise(FrozenError) { z.inflate("", buffer: buf) }
+      assert_equal "A" * 12_000, z.inflate("", buffer: String.new)
+    end
+
     def test_inflate_buffer_locked_by_another_thread
       omit 'IO#read does not lock the buffer' if RUBY_ENGINE == 'truffleruby'
 
@@ -750,25 +810,37 @@ if defined? Zlib
       d.set_dictionary(dict)
       deflated = d.deflate("A" * 12_000, Zlib::FINISH)
 
-      # The buffer is kept across NeedDict, so the retry locks it without
-      # modifying it first. It is long enough that the first call keeps its
-      # capacity, and it gets a few bytes so that IO#read up to Ruby 3.1
-      # does not resize it.
-      z = Zlib::Inflate.new
-      buf = "\0".b * (1 << 15)
-      assert_raise(Zlib::NeedDict) { z.inflate(deflated, buffer: buf) }
-      z.set_dictionary(dict)
-      buf << "...."
+      # The buffer is kept across NeedDict. It is long enough that the first
+      # call keeps its capacity, and it gets a few bytes so that IO#read up
+      # to Ruby 3.1 does not resize it.
+      [false, true].each do |lock_in_to_str|
+        z = Zlib::Inflate.new
+        buf = "\0".b * (1 << 15)
+        assert_raise(Zlib::NeedDict) { z.inflate(deflated, buffer: buf) }
+        z.set_dictionary(dict)
+        buf << "...."
 
-      IO.pipe do |r, w|
-        reader = Thread.new { r.read(3, buf) }
-        Thread.pass until reader.stop?
-        assert_raise(RuntimeError) { z.inflate("", buffer: buf) }
-        w.write("foo")
-        assert_equal "foo", reader.value
+        IO.pipe do |r, w|
+          reader = nil
+          lock = -> do
+            reader = Thread.new { r.read(3, buf) }
+            Thread.pass until reader.stop?
+          end
+          src = ""
+          if lock_in_to_str
+            # lock the buffer while the input is converted
+            src = Object.new
+            src.define_singleton_method(:to_str) { lock.(); "" }
+          else
+            lock.()
+          end
+          assert_raise(RuntimeError) { z.inflate(src, buffer: buf) }
+          w.write("foo")
+          assert_equal "foo", reader.value
+        end
+        buf.clear
+        assert_equal "A" * 12_000, z.inflate("", buffer: buf)
       end
-      buf.clear
-      assert_equal "A" * 12_000, z.inflate("", buffer: buf)
     end
 
     def test_inflate_chunked_break
@@ -1392,6 +1464,39 @@ if defined? Zlib
       assert_empty data.delete("A"), data
     end
 
+    def test_read_rest_after_gets
+      rest = "b" * 10000
+      gz = Zlib.gzip("a\n" + rest)
+
+      r = Zlib::GzipReader.new(StringIO.new(gz))
+      r.gets
+      assert_equal(rest, r.read(20000, "".b))
+
+      r = Zlib::GzipReader.new(StringIO.new(gz))
+      r.gets
+      assert_equal(rest, r.readpartial(20000, "".b))
+
+      r = Zlib::GzipReader.new(StringIO.new(gz))
+      r.gets
+      r.ungetc("")
+      assert_equal(rest, r.read)
+    end
+
+    def test_ungetc_after_gets
+      rest = "b" * 10000
+      gz = Zlib.gzip("a\n" + rest)
+
+      r = Zlib::GzipReader.new(StringIO.new(gz))
+      r.gets
+      r.ungetc("xy")
+      assert_equal("xy" + rest, r.read)
+
+      r = Zlib::GzipReader.new(StringIO.new(gz))
+      r.gets
+      r.ungetc("xyz")
+      assert_equal("xyz" + rest, r.read)
+    end
+
     def test_open
       Tempfile.create("test_zlib_gzip_reader_open") {|t|
         t.close
@@ -1856,6 +1961,29 @@ if defined? Zlib
       end
     end
 
+    def test_header_crc
+      gz = Zlib.gzip("foo").b
+      header = gz.byteslice(0, 10) + "\x02\x00ab" + "X\0" + "Y\0"
+      header.setbyte(3, 0x1e) # FHCRC, FEXTRA, FNAME, FCOMMENT
+      crc = Zlib.crc32(header) & 0xffff
+      src = header + [crc].pack("v") + gz.byteslice(10..)
+      Zlib::GzipReader.wrap(StringIO.new(src)) do |r|
+        assert_equal("X", r.orig_name)
+        assert_equal("Y", r.comment)
+        assert_equal("foo", r.read)
+      end
+
+      e = assert_raise(Zlib::GzipFile::Error) do
+        Zlib::GzipReader.new(StringIO.new(header + [crc ^ 1].pack("v") + gz.byteslice(10..)))
+      end
+      assert_equal("header crc mismatch", e.message)
+
+      e = assert_raise(Zlib::GzipFile::Error) do
+        Zlib::GzipReader.new(StringIO.new(header + [crc].pack("v").byteslice(0, 1)))
+      end
+      assert_equal("unexpected end of file", e.message)
+    end
+
     def test_encoding
       Tempfile.create("test_zlib_gzip_reader_encoding") {|t|
         t.binmode
@@ -2298,6 +2426,27 @@ if defined? Zlib
           Zlib.gunzip([hex].pack("H*"))
         end
       end
+    end
+
+    def test_gunzip_header_crc
+      gz = Zlib.gzip("foo").b
+      header = gz.byteslice(0, 10)
+      header.setbyte(3, 0x02)
+      crc = Zlib.crc32(header) & 0xffff
+      assert_equal("foo", Zlib.gunzip(header + [crc].pack("v") + gz.byteslice(10..)))
+
+      e = assert_raise(Zlib::GzipFile::Error) do
+        Zlib.gunzip(header + [crc ^ 1].pack("v") + gz.byteslice(10..))
+      end
+      assert_equal("header crc mismatch", e.message)
+
+      assert_raise(Zlib::GzipFile::Error) { Zlib.gunzip(header + [crc].pack("v").byteslice(0, 1)) }
+    end
+
+    def test_gunzip_unknown_flags
+      src = %w[1f8b08800000000000034bcbcf07002165738c03000000].pack("H*")
+      e = assert_raise(Zlib::GzipFile::Error) { Zlib.gunzip(src) }
+      assert_equal("unknown flags 0x80", e.message)
     end
 
     # Zlib.gunzip input is always considered a binary string, regardless of its String#encoding.

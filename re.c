@@ -612,12 +612,15 @@ rb_reg_to_s(VALUE re)
 #ifdef ONIG_THREAD_LOCAL
 static ONIG_THREAD_LOCAL int reg_onig_depth;
 static ONIG_THREAD_LOCAL int reg_onig_interrupt_state;
-static ONIG_THREAD_LOCAL struct {
-    char *buf; /* the messages, each terminated by NUL */
+/* The kept warnings are on the heap, to keep libruby's TLS block small: on
+ * glibc the whole block is in static TLS (see RB_THREAD_LOCAL_INITIAL_EXEC). */
+struct reg_onig_warnings {
     size_t len, capa;
     const char *sourcefile;
     int sourceline;
-} reg_onig_warnings;
+    char buf[FLEX_ARY_LEN]; /* the messages, each terminated by NUL */
+};
+static ONIG_THREAD_LOCAL struct reg_onig_warnings *reg_onig_warnings;
 #endif
 
 static inline void
@@ -699,20 +702,23 @@ rb_reg_warn(const char *sourcefile, int sourceline, const char *msg)
 {
 #ifdef ONIG_THREAD_LOCAL
     if (reg_onig_depth > 0) {
+        struct reg_onig_warnings *w = reg_onig_warnings;
         size_t n = strlen(msg) + 1;
+        size_t len = w ? w->len : 0, capa = w ? w->capa : 0;
 
-        if (reg_onig_warnings.capa - reg_onig_warnings.len < n) {
-            size_t capa = reg_onig_warnings.capa * 2 + n;
+        if (capa - len < n) {
+            capa = capa * 2 + n;
             /* not ruby_xrealloc(), which raises */
-            char *buf = realloc(reg_onig_warnings.buf, capa);
-            if (!buf) return;
-            reg_onig_warnings.buf = buf;
-            reg_onig_warnings.capa = capa;
+            w = realloc(w, offsetof(struct reg_onig_warnings, buf) + capa);
+            if (!w) return;
+            w->len = len;
+            w->capa = capa;
+            reg_onig_warnings = w;
         }
-        memcpy(reg_onig_warnings.buf + reg_onig_warnings.len, msg, n);
-        reg_onig_warnings.len += n;
-        reg_onig_warnings.sourcefile = sourcefile;
-        reg_onig_warnings.sourceline = sourceline;
+        memcpy(w->buf + w->len, msg, n);
+        w->len += n;
+        w->sourcefile = sourcefile;
+        w->sourceline = sourceline;
         return;
     }
 #endif
@@ -724,19 +730,19 @@ static void
 reg_warn_kept(void)
 {
 #ifdef ONIG_THREAD_LOCAL
-    if (reg_onig_warnings.len == 0) return;
+    struct reg_onig_warnings *w = reg_onig_warnings;
+    if (!w) return;
 
-    const char *sourcefile = reg_onig_warnings.sourcefile;
-    int sourceline = reg_onig_warnings.sourceline;
+    const char *sourcefile = w->sourcefile;
+    int sourceline = w->sourceline;
     VALUE msgs = rb_ary_new();
-    const char *p = reg_onig_warnings.buf, *e = p + reg_onig_warnings.len;
+    const char *p = w->buf, *e = p + w->len;
 
     for (; p < e; p += strlen(p) + 1) {
         rb_ary_push(msgs, rb_str_new_cstr(p));
     }
-    free(reg_onig_warnings.buf);
-    reg_onig_warnings.buf = NULL;
-    reg_onig_warnings.len = reg_onig_warnings.capa = 0;
+    reg_onig_warnings = NULL;
+    free(w);
 
     for (long i = 0; i < RARRAY_LEN(msgs); i++) {
         reg_warn_now(sourcefile, sourceline, RSTRING_PTR(RARRAY_AREF(msgs, i)));
@@ -749,9 +755,8 @@ static void
 reg_warn_discard(void)
 {
 #ifdef ONIG_THREAD_LOCAL
-    free(reg_onig_warnings.buf);
-    reg_onig_warnings.buf = NULL;
-    reg_onig_warnings.len = reg_onig_warnings.capa = 0;
+    free(reg_onig_warnings);
+    reg_onig_warnings = NULL;
 #endif
 }
 
@@ -2208,7 +2213,9 @@ match_nth_length(VALUE match, VALUE n)
 void
 rb_match_busy(VALUE match)
 {
-    FL_SET(match, MATCH_BUSY);
+    if (RB_FL_ABLE(match)) {
+        rb_obj_flags_update_atomic(match, MATCH_BUSY, 0);
+    }
 }
 
 void
@@ -3175,7 +3182,7 @@ match_aref(int argc, VALUE *argv, VALUE match)
         else if (beg > num_regs) {
             return Qnil;
         }
-        if (beg+len > num_regs) {
+        if (len > num_regs - beg) {
             len = num_regs - beg;
         }
         return match_ary_subseq(match, beg, len, Qnil);
@@ -3892,6 +3899,18 @@ unescape_unicode_bmp(const char **pp, const char *end,
 }
 
 static int
+fix_comment_encoding(rb_encoding *enc, rb_encoding **encp, onig_errmsg_buffer err)
+{
+    if (*encp == 0)
+        *encp = enc;
+    else if (*encp != enc) {
+        errcpy(err, "non ASCII character in UTF-8 regexp");
+        return -1;
+    }
+    return 0;
+}
+
+static int
 unescape_nonascii0(const char **pp, const char *end, rb_encoding *enc,
         VALUE buf, rb_encoding **encp, int *has_property,
         onig_errmsg_buffer err, int options, int recurse)
@@ -4018,8 +4037,8 @@ escape_asis:
             if (extended_mode && !in_char_class) {
                 /* consume and ignore comment in extended regexp */
                 while ((p < end) && ((c = *p++) != '\n')) {
-                    if ((c & 0x80) && !*encp && enc == rb_utf8_encoding()) {
-                        *encp = enc;
+                    if ((c & 0x80) && fix_comment_encoding(enc, encp, err) != 0) {
+                        return -1;
                     }
                 }
                 rb_str_buf_cat(buf, "(?#)", 4);
@@ -4057,15 +4076,15 @@ escape_asis:
                         switch (c = *p++) {
                           default:
                             if (!(c & 0x80)) break;
-                            if (!*encp && enc == rb_utf8_encoding()) {
-                                *encp = enc;
-                            }
                             --p;
                             /* fallthrough */
                           case '\\':
                             chlen = rb_enc_precise_mbclen(p, end, enc);
                             if (!MBCLEN_CHARFOUND_P(chlen)) {
                                 goto invalid_multibyte;
+                            }
+                            if ((*p & 0x80) && fix_comment_encoding(enc, encp, err) != 0) {
+                                return -1;
                             }
                             p += MBCLEN_CHARFOUND_LEN(chlen);
                             break;
@@ -4681,6 +4700,12 @@ match_equal(VALUE match1, VALUE match2)
  *  ```
  *
  *  Returns `nil` if there were no captures.
+ *  Like String#to_i, returns `0` if the capture has no leading digits:
+ *
+ *  ```ruby
+ *  /(\w+)/.match('foo').integer_at(1) # => 0
+ *  /(\d*)/.match('foo').integer_at(1) # => 0
+ *  ```
  *
  *  For both forms above, the string is converted in the given `radix`:
  *
@@ -4728,8 +4753,11 @@ match_integer_at(int argc, VALUE *argv, VALUE match)
     RUBY_ASSERT(end <= RSTRING_LEN(str), "%"PRIdLEN" > %"PRIdLEN, end, RSTRING_LEN(str));
 
     char *endp;
-    return rb_int_parse_cstr(RSTRING_PTR(str) + start, end - start, &endp, NULL,
-                             base, RB_INT_PARSE_DEFAULT);
+    VALUE num = rb_int_parse_cstr(RSTRING_PTR(str) + start, end - start, &endp, NULL,
+                                  base, RB_INT_PARSE_DEFAULT);
+    /* A matched capture without digits is 0, as with String#to_i. */
+    if (NIL_P(num)) num = INT2FIX(0);
+    return num;
 }
 
 static VALUE

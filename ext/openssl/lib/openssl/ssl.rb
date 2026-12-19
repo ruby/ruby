@@ -323,13 +323,13 @@ module OpenSSL
 
       # See RFC 6125, section 6.4.1
       # Matching is case-insensitive.
-      san_parts = san.downcase.split(".")
-
-      # TODO: this behavior should probably be more strict
-      return san == hostname if san_parts.size < 2
+      san_parts = san.downcase.split(".", -1)
 
       # Matching is case-insensitive.
-      host_parts = hostname.downcase.split(".")
+      host_parts = hostname.downcase.delete_suffix(".").split(".", -1)
+
+      # TODO: this behavior should probably be more strict
+      return san_parts == host_parts if san_parts.size < 2
 
       # RFC 6125, section 6.4.3, subitem 2.
       # If the wildcard character is the only character of the left-most

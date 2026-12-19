@@ -86,6 +86,37 @@ class TestGemUninstaller < Gem::InstallerTestCase
     refute File.exist? executable
   end
 
+  def test_remove_executables_cleans_escape_sequences
+    pend "control characters are invalid in Windows file names" if Gem.win_platform?
+
+    @user_spec.executables = ["executable\e[2J\e]52;c;payload\a"]
+
+    uninstaller = Gem::Uninstaller.new nil
+
+    ui = Gem::MockGemUi.new "y\n"
+
+    use_ui ui do
+      uninstaller.remove_executables @user_spec
+    end
+
+    refute_match(/\e/, ui.output)
+    assert_match(/executable\.\[2J\.\]52;c;payload\./, ui.output)
+  end
+
+  def test_remove_executables_cleans_invalid_bytes_and_line_breaks
+    @user_spec.executables = ["executable\xFF\nfake".dup.force_encoding(Encoding::UTF_8)]
+
+    uninstaller = Gem::Uninstaller.new nil
+
+    ui = Gem::MockGemUi.new "n\n"
+
+    use_ui ui do
+      uninstaller.remove_executables @user_spec
+    end
+
+    assert_includes ui.output, "\texecutable\u{FFFD}.fake\n"
+  end
+
   def test_remove_executables_force_remove_missing_bin_dir
     uninstaller = Gem::Uninstaller.new nil, executables: true
 

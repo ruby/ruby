@@ -1426,8 +1426,7 @@ fiber_free(void *ptr)
 
     /* Root fiber of the thread running the final self collection: saved_ec is the ec
      * that thread still executes on, so the thread frees the struct itself at its
-     * last step (rb_ractor_postmortem_free).  cont.self == 0 already means "no
-     * wrapper" (rb_threadptr_root_fiber_release). */
+     * last step (rb_ractor_postmortem_free). */
     if (&fiber->cont.saved_ec == rb_current_execution_context(false)) {
         fiber->cont.self = 0;
         return;
@@ -1803,11 +1802,11 @@ cont_restore_thread(rb_context_t *cont)
         if (sec->fiber_ptr != NULL) {
             fiber = sec->fiber_ptr;
         }
-        else if (th->root_fiber) {
+        else {
             fiber = th->root_fiber;
         }
 
-        if (fiber && th->ec != &fiber->cont.saved_ec) {
+        if (th->ec != &fiber->cont.saved_ec) {
             ec_switch(th, fiber);
         }
 
@@ -2867,6 +2866,7 @@ rb_threadptr_root_fiber_setup(rb_thread_t *th)
     coroutine_initialize_main(&fiber->context);
 
     th->ec = &fiber->cont.saved_ec;
+    th->root_fiber = fiber;
 
     cont_init_jit_cont(&fiber->cont);
 }
@@ -2878,26 +2878,6 @@ rb_root_fiber_obj_setup(rb_thread_t *th, void *objspace)
     VALUE fiber_value = fiber_alloc_in(rb_cFiber, objspace);
     DATA_PTR(fiber_value) = fiber;
     fiber->cont.self = fiber_value;
-}
-
-void
-rb_threadptr_root_fiber_release(rb_thread_t *th)
-{
-    if (th->root_fiber) {
-        /* ignore. A root fiber object will free th->ec */
-    }
-    else {
-        rb_execution_context_t *ec = rb_current_execution_context(false);
-
-        VM_ASSERT(th->ec->fiber_ptr->cont.type == FIBER_CONTEXT);
-        VM_ASSERT(th->ec->fiber_ptr->cont.self == 0);
-
-        if (ec && th->ec == ec) {
-            rb_ractor_set_current_ec(th->ractor, NULL);
-        }
-        fiber_free(th->ec->fiber_ptr);
-        th->ec = NULL;
-    }
 }
 
 void
@@ -2985,10 +2965,7 @@ fiber_switch(rb_fiber_t *fiber, int argc, const VALUE *argv, int kw_splat, rb_fi
     rb_context_t *cont = &fiber->cont;
     rb_thread_t *th = GET_THREAD();
 
-    /* make sure the root_fiber object is available */
-    if (th->root_fiber == NULL) {
-        th->root_fiber = th->ec->fiber_ptr;
-    }
+    VM_ASSERT(th->root_fiber != NULL);
 
     if (th->ec->fiber_ptr == fiber) {
         /* ignore fiber context switch
@@ -3282,7 +3259,7 @@ rb_fiber_yield(int argc, const VALUE *argv)
 void
 rb_fiber_reset_root_local_storage(rb_thread_t *th)
 {
-    if (th->root_fiber && th->root_fiber != th->ec->fiber_ptr) {
+    if (th->root_fiber != th->ec->fiber_ptr) {
         th->ec->local_storage = th->root_fiber->cont.saved_ec.local_storage;
     }
 }
@@ -3670,14 +3647,12 @@ fiber_to_s(VALUE fiber_value)
 void
 rb_fiber_atfork(rb_thread_t *th)
 {
-    if (th->root_fiber) {
-        if (&th->root_fiber->cont.saved_ec != th->ec) {
-            th->root_fiber = th->ec->fiber_ptr;
-        }
-        th->root_fiber->prev = 0;
-        th->root_fiber->blocking = 1;
-        th->blocking = 1;
+    if (&th->root_fiber->cont.saved_ec != th->ec) {
+        th->root_fiber = th->ec->fiber_ptr;
     }
+    th->root_fiber->prev = 0;
+    th->root_fiber->blocking = 1;
+    th->blocking = 1;
 }
 #endif
 

@@ -56,14 +56,14 @@ calc_pos(const rb_iseq_t *iseq, const VALUE *pc, int *lineno, int *node_id)
     else {
         VM_ASSERT(ISEQ_BODY(iseq));
         VM_ASSERT(ISEQ_BODY(iseq)->iseq_encoded);
-        VM_ASSERT(ISEQ_BODY(iseq)->iseq_size);
+        VM_ASSERT(iseq_body_iseq_size(ISEQ_BODY(iseq)));
 
         ptrdiff_t n = pc - ISEQ_BODY(iseq)->iseq_encoded;
         VM_ASSERT(n >= 0);
 #if SIZEOF_PTRDIFF_T > SIZEOF_INT
         VM_ASSERT(n <= (ptrdiff_t)UINT_MAX);
 #endif
-        VM_ASSERT((unsigned int)n <= ISEQ_BODY(iseq)->iseq_size);
+        VM_ASSERT((unsigned int)n <= iseq_body_iseq_size(ISEQ_BODY(iseq)));
         ASSUME(n >= 0);
         size_t pos = n; /* no overflow */
         int line;
@@ -241,6 +241,9 @@ retry:
       case ISEQ_TYPE_PLAIN: {
         int level = 0;
         const rb_iseq_t *orig_iseq = iseq;
+        if (ISEQ_LOCAL(orig_iseq) == rb_iseq_freed_root) {
+            return ISEQ_BODY(orig_iseq)->location.label;
+        }
         if (ISEQ_PARENT(orig_iseq) != 0) {
             while (ISEQ_LOCAL(orig_iseq) != iseq) {
                 if (ISEQ_BODY(iseq)->type == ISEQ_TYPE_BLOCK) {
@@ -259,6 +262,9 @@ retry:
       case ISEQ_TYPE_RESCUE:
       case ISEQ_TYPE_ENSURE:
       case ISEQ_TYPE_EVAL:
+        if (ISEQ_PARENT(iseq) == rb_iseq_freed_root) {
+            return ISEQ_BODY(iseq)->location.label;
+        }
         iseq = ISEQ_PARENT(iseq);
         goto retry;
       default:
@@ -2144,7 +2150,7 @@ thread_profile_frames(rb_execution_context_t *ec, int start, int limit, VALUE *b
             if (lines) {
                 const VALUE *pc = CFP_PC(cfp);
                 VALUE *iseq_encoded = ISEQ_BODY(iseq)->iseq_encoded;
-                VALUE *pc_end = iseq_encoded + ISEQ_BODY(iseq)->iseq_size;
+                VALUE *pc_end = iseq_encoded + iseq_body_iseq_size(ISEQ_BODY(iseq));
 
                 // The topmost frame may have an invalid PC because the JIT
                 // may leave it uninitialized for speed. JIT code must update the PC

@@ -107,14 +107,6 @@ jobs:
           sudo launchctl disable system/com.apple.ReportCrash.Root 2>/dev/null || true
         continue-on-error: true
 
-      - name: Delete unused SDKs
-        # To free up disk space to not run out during the run
-        run: |
-          sudo rm -rf ~/.dotnet
-          sudo rm -rf /Library/Android
-          sudo rm -rf /Library/Developer/CoreSimulator
-        continue-on-error: true
-
       - name: Run configure
         run: ../src/configure -C --disable-install-doc ${PREFIX:+--prefix="$PREFIX"} ${ruby_configure_args} ${{ matrix.configure_args }}
 

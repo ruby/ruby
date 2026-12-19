@@ -79,7 +79,7 @@ requiring to see why it does not behave as you expect.
       end
     end
 
-    result
+    result.uniq
   end
 
   def usage # :nodoc:

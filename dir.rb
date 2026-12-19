@@ -124,7 +124,7 @@
 #   (both files and directories) of the given directory,
 #   including <tt>.</tt> and <tt>..</tt>.
 # - ::exist?: Returns whether the given path is a directory.
-# - ::getwd (aliased as #pwd): Returns the path to the current working directory.
+# - ::getwd (aliased as ::pwd): Returns the path to the current working directory.
 # - ::glob: Returns an array of file paths matching the given pattern and flags.
 # - ::home: Returns the home directory path for a given user or the current user.
 # - #children: Returns an array of names of the children
@@ -258,6 +258,10 @@ class Dir
   #   Dir.rmdir('bar')
   #   Dir.rmdir('baz')
   #
+  # ----
+  #
+  # The following feature is currently experimental and subject to change.
+  #
   # If +parents+ is +true+, creates missing parent directories and returns 0
   # if +dirpath+ is already a directory. An existing file raises an error.
   # The +permissions+ argument applies only to the final directory;
@@ -266,10 +270,12 @@ class Dir
   #
   #   Dir.mkdir('zot')
   #   Dir.mkdir('zot')                          # Raises Errno::EEXIST
-  #   Dir.mkdir('zot', parents: true)            # => 0
+  #   Dir.mkdir('zot', parents: true)           # => 0
   #   Dir.mkdir('zot/foo/bar')                  # Raises Errno::ENOENT
-  #   Dir.mkdir('zot/foo/bar', parents: true)    # => 0
+  #   Dir.mkdir('zot/foo/bar', parents: true)   # => 0
   #   Dir.exist?('zot/foo/bar')                 # => true
+  #
+  # ----
   #
   # See {File Permissions}[rdoc-ref:File@File+Permissions].
   # Argument +permissions+ is ignored on Windows.
@@ -295,28 +301,40 @@ class Dir
   #
   # Raises an exception if the directory is not empty.
   #
-  # If +parents+ is +true+, also removes successive empty parent directories:
+  # ----
   #
-  #   Dir.mkdir('foo/bar/baz', parents: true)
-  #   Dir.rmdir('foo/bar/baz', parents: true) # => 0
-  #   Dir.exist?('foo')                      # => false
+  # The following features are currently experimental and subject to change.
+  #
+  # If `parents` is `true`, also removes successive empty parent directories:
+  #
+  # ```ruby
+  # Dir.mkdir('foo/bar/baz', parents: true)
+  # Dir.rmdir('foo/bar/baz', parents: true) # => 0
+  # Dir.exist?('foo')                       # => false
+  # ```
   #
   # Raises an exception if a parent directory cannot be removed.
   # A filesystem root and the relative parent path <tt>.</tt> are not removed.
   # Directories already removed stay removed if an exception is raised.
   #
-  # If +ignore_non_empty+ is +true+, returns 0 and stops when +dirpath+
+  # If `ignore_non_empty` is `true`, returns 0 and stops when `dirpath`
   # or a parent directory is not empty. Other errors still raise exceptions:
   #
-  #   Dir.mkdir('foo/bar', parents: true)
-  #   Dir.rmdir('foo', ignore_non_empty: true) # => 0
-  #   Dir.exist?('foo/bar')                    # => true
+  # ```ruby
+  # Dir.mkdir('foo/bar', parents: true)
+  # Dir.rmdir('foo', ignore_non_empty: true) # => 0
+  # Dir.exist?('foo/bar')                    # => true
+  # ```
   #
-  # If +ignore_non_empty+ is +:parents+, +dirpath+ must be removed successfully,
+  # If `ignore_non_empty` is `:parents`, `dirpath` must be removed successfully,
   # but parent directories that are not empty or no longer exist are ignored,
-  # as with FileUtils.rmdir. This value has no effect unless +parents+ is +true+:
+  # as with FileUtils.rmdir. This value has no effect unless `parents` is `true`:
   #
-  #   Dir.rmdir('foo/bar', parents: true, ignore_non_empty: :parents) # => 0
+  # ```ruby
+  # Dir.rmdir('foo/bar', parents: true, ignore_non_empty: :parents) # => 0
+  # ```
+  #
+  # ----
   def self.rmdir(dirpath, parents: false, ignore_non_empty: false)
     Primitive.dir_s_rmdir(dirpath, parents, ignore_non_empty)
   end

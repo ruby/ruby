@@ -19,7 +19,14 @@
 #define STR_SHARED                  FL_USER0 /* = ELTS_SHARED */
 #define STR_NOEMBED                 FL_USER1
 #define STR_CHILLED         FL_USER2
+#define STR_TMPLOCK                 FL_USER7
+#define STR_NOFREE                  FL_USER18
 #define STR_FAKESTR                 FL_USER19
+
+// If none of these flags are set, str_modifiable() and str_independent()
+// can skip their respective slow paths.
+#define STR_UNMODIFIABLE_MASK (FL_FREEZE | STR_TMPLOCK | STR_CHILLED)
+#define STR_DEPENDANT_MASK (STR_UNMODIFIABLE_MASK | STR_SHARED | STR_NOFREE)
 
 enum ruby_rstring_private_flags {
     RSTRING_CHILLED = STR_CHILLED,
@@ -96,6 +103,7 @@ VALUE rb_str_upto_each(VALUE, VALUE, int, int (*each)(VALUE, VALUE), VALUE);
 size_t rb_str_size_as_embedded(VALUE);
 bool rb_str_reembeddable_p(VALUE);
 bool rb_str_embedded_shared_root_p(VALUE);
+void rb_str_mark_shared_root(VALUE);
 VALUE rb_str_upto_endless_each(VALUE, int (*each)(VALUE, VALUE), VALUE);
 VALUE rb_str_with_debug_created_info(VALUE, VALUE, int);
 VALUE rb_chilled_str_with_debug_created_info(VALUE, VALUE, int);
@@ -122,6 +130,7 @@ void rb_str_tmp_frozen_release(VALUE str, VALUE tmp);
 VALUE rb_setup_fake_str(struct RString *fake_str, const char *name, rb_len_t len, rb_encoding *enc);
 RUBY_SYMBOL_EXPORT_END
 
+const char *rb_str_no_gvl_safe_ptr(VALUE str, char *buf, size_t bufsize, rb_len_t *lenp, VALUE *tmp);
 VALUE rb_fstring_new(const char *ptr, rb_len_t len);
 void rb_gc_free_fstring(VALUE obj);
 bool rb_obj_is_fstring_table(VALUE obj);

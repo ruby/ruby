@@ -181,7 +181,7 @@ module Psych
 
         case o.tag
         when /^!ruby\/struct:?(.*)?$/
-          klass = resolve_class($1) if $1
+          klass = resolve_subclass($1, Struct) if $1
 
           if klass
             s = register(o, klass.allocate)
@@ -224,6 +224,7 @@ module Psych
                 revive_hash(ivars, vars)
               end
             end
+            data ||= allocate_anon_data(o, members)
             ivars.each do |ivar, v|
               data.instance_variable_set ivar, v
             end
@@ -279,6 +280,7 @@ module Psych
               members[key] = value
             end
           end
+          raise TypeError, "Invalid tag: missing str" if string.nil? && !members.empty?
           init_with(string, members.map { |k,v| [k.to_s.sub(/^@/, ''),v] }, o)
         when /^!ruby\/array:(.*)$/
           klass = resolve_subclass($1, Array)
@@ -406,7 +408,7 @@ module Psych
           key = accept(k)
           val = accept(v)
 
-          if key == '<<' && k.tag != "tag:yaml.org,2002:str" && !k.quoted
+          if key == '<<' && merge_key?(k)
             case v
             when Nodes::Alias, Nodes::Mapping
               begin
@@ -439,6 +441,11 @@ module Psych
 
         }
         hash
+      end
+
+      def merge_key? node
+        node.is_a?(Nodes::Scalar) && !node.quoted &&
+          (node.tag.nil? || node.tag == "tag:yaml.org,2002:merge")
       end
 
       if RUBY_VERSION < '2.7'
