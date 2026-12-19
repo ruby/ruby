@@ -1730,6 +1730,23 @@ class TestM17N < Test::Unit::TestCase
         "?\x00".force_encoding('UTF-16LE')
       end
     end
+
+    str = "\xFFabc\xE3\x80".force_encoding('UTF-8')
+    assert_raise(RuntimeError) {str.scrub{|_| str.setbyte(1, 0x78); "?" }}
+
+    str = "abc\xE3\x80".force_encoding('UTF-8')
+    assert_raise(RuntimeError) {str.scrub{|_| str.setbyte(0, 0x78); "?" }}
+
+    str = "\xFFabc\xE3\x80".force_encoding('UTF-8')
+    assert_raise(RuntimeError) {str.scrub{|_| str.force_encoding('BINARY'); "?" }}
+
+    str = "\x00\xD8\x42\x30".force_encoding(Encoding::UTF_16LE)
+    assert_raise(RuntimeError) do
+      str.scrub do |_|
+        str.setbyte(2, 0x43)
+        "?\x00".force_encoding('UTF-16LE')
+      end
+    end
   end
 
   def test_scrub_replace_default

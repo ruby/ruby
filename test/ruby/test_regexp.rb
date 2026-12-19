@@ -1195,6 +1195,20 @@ class TestRegexp < Test::Unit::TestCase
     assert_nothing_raised { s << "x" }
   end
 
+  def test_match_allows_freezing_string
+    s, result, th = match_with_thread_in_match { |str| {str => 1}; -str; str.freeze }
+    th.join
+    assert_equal(false, result)
+    assert_predicate(s, :frozen?)
+  end
+
+  def test_match_disallows_locktmp
+    require "-test-/string"
+    _, result, th = match_with_thread_in_match { |str| Bug::String.locktmp(str) }
+    assert_equal(false, result)
+    assert_raise_with_message(RuntimeError, /already locked/) { th.join }
+  end
+
   def test_match_concurrently_on_same_string
     re = /(\w)\1*\d/
     # the main thread takes the lock, the other matches without it

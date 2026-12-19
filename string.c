@@ -98,6 +98,10 @@ VALUE rb_cSymbol;
  * 2:     STR_CHILLED (will be frozen in a future version)
  *            The string was allocated as a literal in a file without an explicit `frozen_string_literal` comment.
  *            It emits a deprecation warning when mutated for the first time.
+ * 3:     STR_READLOCK
+ *            The contents are being read while other Ruby code may run. Any
+ *            modification is prohibited, but the string can still be frozen
+ *            or shared, which does not change the contents.
  * 4:     STR_PRECOMPUTED_HASH
  *            The string is embedded and has its precomputed hashcode stored
  *            after the terminator.
@@ -530,13 +534,13 @@ rb_fstring(VALUE str)
         }
     }
 
-    if (!FL_TEST_RAW(str, FL_FREEZE | STR_NOFREE | STR_CHILLED))
+    if (!FL_TEST_RAW(str, FL_FREEZE | STR_NOFREE | STR_CHILLED | STR_READLOCK))
         rb_str_resize(str, RSTRING_LEN(str));
 
     fstr = register_fstring(str, false, false);
 
     if (!bare) {
-        str_replace_shared_without_enc(str, fstr);
+        if (!FL_TEST_RAW(str, STR_READLOCK)) str_replace_shared_without_enc(str, fstr);
         OBJ_FREEZE(str);
         return str;
     }
@@ -1109,6 +1113,77 @@ str_mod_check(VALUE s, const char *p, rb_len_t len)
     if (RSTRING_PTR(s) != p || RSTRING_LEN(s) != len){
         rb_raise(rb_eRuntimeError, "string modified");
     }
+}
+
+static VALUE
+str_try_lock(VALUE str)
+{
+    if (!str || FL_TEST_RAW(str, FL_FREEZE | STR_TMPLOCK | STR_READLOCK)) return 0;
+    FL_SET_RAW(str, STR_READLOCK);
+    return str;
+}
+
+struct str_lock {
+    VALUE str;
+    VALUE str2;
+};
+
+static void
+str_lock(struct str_lock *lock, VALUE str, VALUE str2)
+{
+    lock->str = str_try_lock(str);
+    lock->str2 = str_try_lock(str2);
+}
+
+static VALUE
+str_unlock(VALUE arg)
+{
+    const struct str_lock *lock = (const struct str_lock *)arg;
+    if (lock->str) FL_UNSET_RAW(lock->str, STR_READLOCK);
+    if (lock->str2) FL_UNSET_RAW(lock->str2, STR_READLOCK);
+    return Qnil;
+}
+
+static inline VALUE
+str_lock_and_call(struct str_lock *lock, VALUE str, VALUE (*func)(VALUE), VALUE arg)
+{
+    lock->str = str_try_lock(str);
+    VALUE result = (*func)(arg);
+    if (lock->str) {
+        FL_UNSET_RAW(lock->str, STR_READLOCK);
+        lock->str = 0;
+    }
+    return result;
+}
+
+static VALUE
+str_locked_call_slow(VALUE str, VALUE str2, VALUE (*func)(VALUE), VALUE arg)
+{
+    struct str_lock lock = {str, str2};
+    return rb_ensure(func, arg, str_unlock, (VALUE)&lock);
+}
+
+static inline VALUE
+str_locked_call(VALUE str, VALUE str2, VALUE (*func)(VALUE), VALUE arg)
+{
+    str = str_try_lock(str);
+    str2 = str_try_lock(str2);
+    if (!str && !str2) return (*func)(arg);
+    return str_locked_call_slow(str, str2, func, arg);
+}
+
+struct str_repl_arg {
+    VALUE hash;
+    VALUE key;
+    VALUE val;
+};
+
+static VALUE
+str_repl_call(VALUE arg)
+{
+    struct str_repl_arg *args = (struct str_repl_arg *)arg;
+    args->val = NIL_P(args->hash) ? rb_yield(args->key) : rb_hash_aref(args->hash, args->key);
+    return rb_obj_as_string(args->val);
 }
 
 static size_t
@@ -2889,7 +2964,7 @@ rb_str_format_m(VALUE str, VALUE arg)
 static inline void
 rb_check_lockedtmp(VALUE str)
 {
-    if (FL_TEST(str, STR_TMPLOCK)) {
+    if (FL_TEST(str, STR_TMPLOCK | STR_READLOCK)) {
         rb_raise(rb_eRuntimeError, "can't modify string; temporarily locked");
     }
 }
@@ -3567,7 +3642,7 @@ rb_str_freeze(VALUE str)
     }
 
     if (OBJ_FROZEN(str)) return str;
-    rb_str_resize(str, RSTRING_LEN(str));
+    if (!FL_TEST_RAW(str, STR_READLOCK)) rb_str_resize(str, RSTRING_LEN(str));
     return rb_obj_freeze(str);
 }
 
@@ -3643,7 +3718,7 @@ VALUE
 rb_str_locktmp(VALUE str)
 {
     rb_check_frozen(str);
-    if (FL_TEST(str, STR_TMPLOCK)) {
+    if (FL_TEST(str, STR_TMPLOCK | STR_READLOCK)) {
         rb_raise(rb_eRuntimeError, "temporal locking already locked string");
     }
     FL_SET(str, STR_TMPLOCK);
@@ -3687,19 +3762,19 @@ str_keep_buffer(VALUE str)
  * unlock and modify it meanwhile: keep the buffer instead.  Returns Qtrue if
  * this locked str, otherwise the root keeping the buffer or Qfalse. */
 VALUE
-rb_str_try_locktmp(VALUE str)
+rb_str_try_readlock(VALUE str)
 {
     if (OBJ_FROZEN_RAW(str)) return Qfalse;
-    if (FL_TEST_RAW(str, STR_TMPLOCK)) return str_keep_buffer(str);
-    FL_SET_RAW(str, STR_TMPLOCK);
+    if (FL_TEST_RAW(str, STR_TMPLOCK | STR_READLOCK)) return str_keep_buffer(str);
+    FL_SET_RAW(str, STR_READLOCK);
     return Qtrue;
 }
 
 void
-rb_str_try_unlocktmp(VALUE str, VALUE lock)
+rb_str_try_readunlock(VALUE str, VALUE lock)
 {
     if (lock == Qtrue) {
-        FL_UNSET_RAW(str, STR_TMPLOCK);
+        FL_UNSET_RAW(str, STR_READLOCK);
     }
     else if (lock) {
         rb_str_tmp_frozen_release(str, lock);
@@ -7112,15 +7187,9 @@ rb_str_sub_bang(int argc, VALUE *argv, VALUE str)
         }
 
         if (iter || !NIL_P(hash)) {
+            struct str_repl_arg arg = {hash, iter ? match0 : rb_str_subseq(str, beg0, end0 - beg0)};
             p = RSTRING_PTR(str); len = RSTRING_LEN(str);
-
-            if (iter) {
-                repl = rb_obj_as_string(rb_yield(match0));
-            }
-            else {
-                repl = rb_hash_aref(hash, rb_str_subseq(str, beg0, end0 - beg0));
-                repl = rb_obj_as_string(repl);
-            }
+            repl = str_locked_call(str, 0, str_repl_call, (VALUE)&arg);
             str_mod_check(str, p, len);
             rb_check_frozen(str);
         }
@@ -7223,17 +7292,32 @@ rb_str_sub(int argc, VALUE *argv, VALUE str)
     return str;
 }
 
+enum str_gsub_mode {STR, ITER, FAST_MAP, MAP};
+
+struct str_gsub_args {
+    VALUE str;
+    VALUE pat;
+    VALUE repl;
+    VALUE hash;
+    const rb_callable_method_entry_t *eql_cme;
+    VALUE match;
+    rb_len_t beg;
+    enum str_gsub_mode mode;
+    int need_backref_str;
+    int bang;
+    struct str_lock lock;
+};
+
+static VALUE str_gsub_each(VALUE data);
+
 static VALUE
 str_gsub(int argc, VALUE *argv, VALUE str, int bang)
 {
-    VALUE pat, val = Qnil, repl, match0 = Qnil, dest, hash = Qnil, match = Qnil;
+    VALUE pat, repl = Qnil, hash = Qnil, match = Qnil;
     const rb_callable_method_entry_t *eql_cme = NULL;
-    rb_len_t beg, beg0, end0;
-    rb_len_t offset, blen, slen, len, last;
-    enum {STR, ITER, FAST_MAP, MAP} mode = STR;
-    char *sp, *cp;
+    rb_len_t beg;
+    enum str_gsub_mode mode = STR;
     int need_backref_str = -1;
-    rb_encoding *str_enc;
 
     switch (argc) {
       case 1:
@@ -7269,6 +7353,25 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
     }
     if (bang) str_modify_keep_cr(str);
 
+    struct str_gsub_args args = {str, pat, repl, hash, eql_cme, match, beg, mode, need_backref_str, bang};
+    if (mode == STR || OBJ_FROZEN(str)) return str_gsub_each((VALUE)&args);
+    return rb_ensure(str_gsub_each, (VALUE)&args, str_unlock, (VALUE)&args.lock);
+}
+
+static VALUE
+str_gsub_each(VALUE data)
+{
+    struct str_gsub_args *args = (struct str_gsub_args *)data;
+    VALUE str = args->str, pat = args->pat, repl = args->repl, hash = args->hash, match = args->match;
+    const rb_callable_method_entry_t *eql_cme = args->eql_cme;
+    VALUE val = Qnil, match0 = Qnil, dest;
+    rb_len_t beg = args->beg, beg0, end0;
+    rb_len_t offset, blen, slen, len, last;
+    enum str_gsub_mode mode = args->mode;
+    char *sp, *cp;
+    int need_backref_str = args->need_backref_str, bang = args->bang;
+    rb_encoding *str_enc;
+
     offset = 0;
     blen = RSTRING_LEN(str) + 30; /* len + margin */
     dest = rb_str_buf_new(blen);
@@ -7292,31 +7395,25 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
         }
 
         if (mode != STR) {
-            if (mode == ITER) {
-                val = rb_obj_as_string(rb_yield(match0));
-            }
-            else {
-                struct RString fake_str = {RBASIC_INIT};
-                VALUE key;
-                if (mode == FAST_MAP) {
-                    if (UNLIKELY(!rb_hash_default_unredefined(hash) || FL_TEST_RAW(hash, RHASH_PROC_DEFAULT) ||
-                                 METHOD_ENTRY_INVALIDATED(eql_cme))) {
-                        mode = MAP;
-                    }
-                }
-                if (mode == FAST_MAP) {
-                    // It is safe to use a fake_str here because it is only used for `rb_hash_aref`
-                    // and the hash doesn't have a default proc.
-                    key = setup_fake_str(&fake_str, sp + beg0, end0 - beg0, ENCODING_GET_INLINED(str));
-                }
-                else {
-                    key = rb_str_subseq(str, beg0, end0 - beg0);
-                }
-                val = rb_hash_aref(hash, key);
-                if (mode == FAST_MAP && !RB_TYPE_P(val, T_STRING)) {
+            struct RString fake_str = {RBASIC_INIT};
+            struct str_repl_arg arg = {hash, match0};
+            if (mode == FAST_MAP) {
+                if (UNLIKELY(!rb_hash_default_unredefined(hash) || FL_TEST_RAW(hash, RHASH_PROC_DEFAULT) ||
+                             METHOD_ENTRY_INVALIDATED(eql_cme))) {
                     mode = MAP;
                 }
-                val = rb_obj_as_string(val);
+            }
+            if (mode == FAST_MAP) {
+                // It is safe to use a fake_str here because it is only used for `rb_hash_aref`
+                // and the hash doesn't have a default proc.
+                arg.key = setup_fake_str(&fake_str, sp + beg0, end0 - beg0, ENCODING_GET_INLINED(str));
+            }
+            else if (mode == MAP) {
+                arg.key = rb_str_subseq(str, beg0, end0 - beg0);
+            }
+            val = str_lock_and_call(&args->lock, str, str_repl_call, (VALUE)&arg);
+            if (mode == FAST_MAP && !RB_TYPE_P(arg.val, T_STRING)) {
+                mode = MAP;
             }
             str_mod_check(str, sp, slen);
             if (val == dest) { 	/* paranoid check [ruby-dev:24827] */
@@ -12803,6 +12900,22 @@ literal_split_pattern(VALUE spat, split_type_t default_type)
     return default_type;
 }
 
+static VALUE str_split(int argc, VALUE *argv, VALUE str, VALUE result, struct str_lock *lock);
+
+struct str_split_args {
+    int argc;
+    VALUE *argv;
+    VALUE str;
+    struct str_lock *lock;
+};
+
+static VALUE
+str_split_call(VALUE arg)
+{
+    const struct str_split_args *args = (const struct str_split_args *)arg;
+    return str_split(args->argc, args->argv, args->str, Qfalse, args->lock);
+}
+
 /*
  *  call-seq:
  *    split(field_sep = $;, limit = 0) -> array_of_substrings
@@ -12915,15 +13028,29 @@ literal_split_pattern(VALUE spat, split_type_t default_type)
 static VALUE
 rb_str_split_m(int argc, VALUE *argv, VALUE str)
 {
+    VALUE result = rb_block_given_p() ? Qfalse : Qnil;
+    VALUE sep = argc > 0 && !NIL_P(argv[0]) ? argv[0] : rb_fs;
+    if (NIL_P(result) ||
+        (OBJ_FROZEN(str) && (NIL_P(sep) || RB_TYPE_P(sep, T_REGEXP) ||
+                             (RB_TYPE_P(sep, T_STRING) && OBJ_FROZEN(sep))))) {
+        return str_split(argc, argv, str, result, NULL);
+    }
+    struct str_lock lock = {0};
+    struct str_split_args args = {argc, argv, str, &lock};
+    return rb_ensure(str_split_call, (VALUE)&args, str_unlock, (VALUE)&lock);
+}
+
+static VALUE
+str_split(int argc, VALUE *argv, VALUE str, VALUE result, struct str_lock *lock)
+{
     rb_encoding *enc;
     VALUE spat;
     VALUE limit;
     split_type_t split_type;
     rb_len_t beg, end, i = 0, empty_count = -1;
     int lim = 0;
-    VALUE result, tmp;
+    VALUE tmp;
 
-    result = rb_block_given_p() ? Qfalse : Qnil;
     if (rb_scan_args(argc, argv, "02", &spat, &limit) == 2) {
         lim = NUM2INT(limit);
         if (lim <= 0) limit = Qnil;
@@ -12977,7 +13104,10 @@ rb_str_split_m(int argc, VALUE *argv, VALUE str)
         }
     }
 
+    const VALUE split_sep = split_type == SPLIT_TYPE_STRING ? spat : 0;
+    bool lock_pending = lock != NULL;
 #define SPLIT_STR(beg, len) ( \
+        lock_pending && (str_lock(lock, str, split_sep), lock_pending = false), \
         empty_count = split_string(result, str, beg, len, empty_count), \
         str_mod_check(str, str_start, str_len))
 
@@ -13199,16 +13329,14 @@ get_rs(void)
 #define rb_rs get_rs()
 
 static VALUE
-rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
+str_enumerate_lines(VALUE str, VALUE ary, VALUE rs, VALUE opts, struct str_lock *lock)
 {
     rb_encoding *enc;
-    VALUE line, rs, orig = str, opts = Qnil, chomp = Qfalse;
+    VALUE line, orig = str, chomp = Qfalse;
     const char *pend, *subptr, *subend, *rsptr, *hit, *adjusted, *search;
     rb_len_t pos, rslen;
     int rsnewline = 0;
 
-    if (rb_scan_args(argc, argv, "01:", &rs, &opts) == 0)
-        rs = rb_rs;
     if (!NIL_P(opts)) {
         static ID keywords[1];
         if (!keywords[0]) {
@@ -13291,6 +13419,7 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
         rslen = RSTRING_LEN(rs);
     }
 
+    if (lock) str_lock(lock, rs, 0);
     search = subptr;
     while (search < pend) {
         pos = rb_memsearch(rsptr, rslen, search, pend - search, enc);
@@ -13340,6 +13469,34 @@ rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
         return ary;
     else
         return orig;
+}
+
+struct str_lines_args {
+    VALUE str;
+    VALUE rs;
+    VALUE opts;
+    struct str_lock *lock;
+};
+
+static VALUE
+str_enumerate_lines_call(VALUE arg)
+{
+    const struct str_lines_args *args = (const struct str_lines_args *)arg;
+    return str_enumerate_lines(args->str, 0, args->rs, args->opts, args->lock);
+}
+
+static VALUE
+rb_str_enumerate_lines(int argc, VALUE *argv, VALUE str, VALUE ary)
+{
+    VALUE rs, opts = Qnil;
+    if (rb_scan_args(argc, argv, "01:", &rs, &opts) == 0)
+        rs = rb_rs;
+    if (ary || NIL_P(rs) || (RB_TYPE_P(rs, T_STRING) && OBJ_FROZEN(rs))) {
+        return str_enumerate_lines(str, ary, rs, opts, NULL);
+    }
+    struct str_lock lock = {0};
+    struct str_lines_args args = {str, rs, opts, &lock};
+    return rb_ensure(str_enumerate_lines_call, (VALUE)&args, str_unlock, (VALUE)&lock);
 }
 
 /*
@@ -14758,6 +14915,33 @@ scan_once(VALUE str, VALUE pat, rb_len_t *start, int set_backref_str)
     return result;
 }
 
+struct str_scan_args {
+    VALUE str;
+    VALUE pat;
+    VALUE result;
+    rb_len_t start;
+    const char *ptr;
+    rb_len_t len;
+    struct str_lock lock;
+};
+
+static VALUE
+str_scan_each(VALUE data)
+{
+    struct str_scan_args *args = (struct str_scan_args *)data;
+    VALUE str = args->str, pat = args->pat, result = args->result;
+    rb_len_t start = args->start, last, prev = 0;
+
+    do {
+        last = prev;
+        prev = start;
+        str_lock_and_call(&args->lock, str, rb_yield, result);
+        str_mod_check(str, args->ptr, args->len);
+    } while (!NIL_P(result = scan_once(str, pat, &start, 1)));
+    rb_pat_search(pat, str, last, 1);
+    return str;
+}
+
 
 /*
  *  call-seq:
@@ -14828,14 +15012,10 @@ rb_str_scan(VALUE str, VALUE pat)
         return ary;
     }
 
-    while (!NIL_P(result = scan_once(str, pat, &start, 1))) {
-        last = prev;
-        prev = start;
-        rb_yield(result);
-        str_mod_check(str, p, len);
-    }
-    if (last >= 0) rb_pat_search(pat, str, last, 1);
-    return str;
+    if (NIL_P(result = scan_once(str, pat, &start, 1))) return str;
+    struct str_scan_args args = {str, pat, result, start, p, len};
+    if (OBJ_FROZEN(str)) return str_scan_each((VALUE)&args);
+    return rb_ensure(str_scan_each, (VALUE)&args, str_unlock, (VALUE)&args.lock);
 }
 
 
@@ -15136,6 +15316,14 @@ rb_str_ord(VALUE s)
     c = rb_enc_codepoint(RSTRING_PTR(s), RSTRING_END(s), STR_ENC_GET(s));
     return UINT2NUM(c);
 }
+
+static VALUE
+str_sum_add(VALUE arg)
+{
+    const VALUE *args = (const VALUE *)arg;
+    return rb_funcall(args[0], '+', 1, args[1]);
+}
+
 /*
  *  call-seq:
  *    sum(n = 16) -> integer
@@ -15173,7 +15361,8 @@ rb_str_sum(int argc, VALUE *argv, VALUE str)
 
     while (p < pend) {
         if (FIXNUM_MAX - UCHAR_MAX < sum0) {
-            sum = rb_funcall(sum, '+', 1, LONG2FIX(sum0));
+            VALUE args[2] = {sum, LONG2FIX(sum0)};
+            sum = str_locked_call(str, 0, str_sum_add, (VALUE)args);
             str_mod_check(str, ptr, len);
             sum0 = 0;
         }
@@ -16203,7 +16392,7 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
                     if (!rep7bit_p) cr = ENC_CODERANGE_VALID;
                 }
                 else {
-                    repl = rb_yield(rb_enc_str_new(p, clen, enc));
+                    repl = str_locked_call(str, 0, rb_yield, rb_enc_str_new(p, clen, enc));
                     str_mod_check(str, sp, slen);
                     repl = str_compat_and_valid(repl, enc);
                     rb_str_buf_cat(buf, RSTRING_PTR(repl), RSTRING_LEN(repl));
@@ -16238,7 +16427,7 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
                 if (!rep7bit_p) cr = ENC_CODERANGE_VALID;
             }
             else {
-                repl = rb_yield(rb_enc_str_new(p, e-p, enc));
+                repl = str_locked_call(str, 0, rb_yield, rb_enc_str_new(p, e-p, enc));
                 str_mod_check(str, sp, slen);
                 repl = str_compat_and_valid(repl, enc);
                 rb_str_buf_cat(buf, RSTRING_PTR(repl), RSTRING_LEN(repl));
@@ -16304,7 +16493,7 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
                     rb_str_buf_cat(buf, rep, replen);
                 }
                 else {
-                    repl = rb_yield(rb_enc_str_new(p, clen, enc));
+                    repl = str_locked_call(str, 0, rb_yield, rb_enc_str_new(p, clen, enc));
                     str_mod_check(str, sp, slen);
                     repl = str_compat_and_valid(repl, enc);
                     rb_str_buf_cat(buf, RSTRING_PTR(repl), RSTRING_LEN(repl));
@@ -16331,7 +16520,7 @@ enc_str_scrub(rb_encoding *enc, VALUE str, VALUE repl, int cr)
                 rb_str_buf_cat(buf, rep, replen);
             }
             else {
-                repl = rb_yield(rb_enc_str_new(p, e-p, enc));
+                repl = str_locked_call(str, 0, rb_yield, rb_enc_str_new(p, e-p, enc));
                 str_mod_check(str, sp, slen);
                 repl = str_compat_and_valid(repl, enc);
                 rb_str_buf_cat(buf, RSTRING_PTR(repl), RSTRING_LEN(repl));

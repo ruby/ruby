@@ -2485,11 +2485,11 @@ rb_reg_onig_match(VALUE re, VALUE str,
      * modify str.  The match always returns, as interrupts raise after it. */
     const char *const ptr = RSTRING_PTR(str);
     const rb_len_t len = RSTRING_LEN(str);
-    VALUE lock = rb_str_try_locktmp(str);
+    VALUE lock = rb_str_try_readlock(str);
     reg_onig_begin();
     OnigPosition result = match(reg, str, regs, args);
     reg_onig_end();
-    rb_str_try_unlocktmp(str, lock);
+    rb_str_try_readunlock(str, lock);
 
     RB_GC_GUARD(re);
     RB_GC_GUARD(str);

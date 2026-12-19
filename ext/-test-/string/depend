@@ -8,6 +8,7 @@ enc_dummy.o: enc_dummy.c
 enc_str_buf_cat.o: enc_str_buf_cat.c
 fstring.o: fstring.c
 init.o: init.c
+locktmp.o: locktmp.c
 modify.o: modify.c
 new.o: new.c
 nofree.o: nofree.c
