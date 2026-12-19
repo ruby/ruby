@@ -137,6 +137,13 @@ struct rb_io {
 
     // The fork generation of the blocking operations list.
     rb_serial_t fork_generation;
+
+    /**
+     * A Ruby level mutex that serializes filling ::rb_io_t::rbuf, so that
+     * several threads or fibers reading from this IO at once don't read into
+     * the same buffer.
+     */
+    VALUE read_lock;
 };
 
 /* io.c */
