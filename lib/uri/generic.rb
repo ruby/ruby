@@ -920,9 +920,6 @@ module URI
     end
 
     #
-    # Checks the fragment +v+ component against the +parser+ Regexp for :FRAGMENT.
-    #
-    #
     # == Args
     #
     # +v+::
@@ -930,8 +927,7 @@ module URI
     #
     # == Description
     #
-    # Public setter for the fragment component +v+
-    # (with validation).
+    # Public setter for the fragment component +v+.
     #
     # == Usage
     #
