@@ -1186,14 +1186,12 @@ fn gen_ccall_with_frame(
         VM_BLOCK_HANDLER_NONE.into()
     };
 
-    gen_push_frame(asm, args_with_recv_len, state, ControlFrame {
+    gen_push_frame(asm, caller_stack_size, ControlFrame {
         recv,
-        iseq: None,
+        kind: FrameKind::CFrame,
         cme,
         frame_type: VM_FRAME_MAGIC_CFUNC | VM_FRAME_FLAG_CFRAME | VM_ENV_FLAG_LOCAL,
         specval: block_handler_specval,
-        write_block_code: false,
-        forwarded_argc: None, // cfunc doesn't support forwarded arguments
     });
 
     asm_comment!(asm, "switch to new SP register");
@@ -1299,14 +1297,12 @@ fn gen_ccall_variadic(
         VM_BLOCK_HANDLER_NONE.into()
     };
 
-    gen_push_frame(asm, args_with_recv_len, state, ControlFrame {
+    gen_push_frame(asm, caller_stack_size, ControlFrame {
         recv,
-        iseq: None,
+        kind: FrameKind::CFrame,
         cme,
         frame_type: VM_FRAME_MAGIC_CFUNC | VM_FRAME_FLAG_CFRAME | VM_ENV_FLAG_LOCAL,
         specval: block_handler_specval,
-        write_block_code: false,
-        forwarded_argc: None, // cfunc doesn't support forwarded arguments
     });
 
     asm_comment!(asm, "switch to new SP register");
@@ -1835,14 +1831,15 @@ fn gen_push_inline_frame(
         (VM_FRAME_MAGIC_METHOD | VM_ENV_FLAG_LOCAL, specval)
     };
 
-    gen_push_frame(asm, num_args.to_usize(), state, ControlFrame {
+    gen_push_frame(asm, state.stack().len() - num_args.to_usize(), ControlFrame {
         recv,
-        iseq: Some(iseq),
+        kind: FrameKind::Iseq {
+            local_size,
+            write_block_code: iseq_may_write_block_code(iseq),
+        },
         cme,
         frame_type,
         specval,
-        write_block_code: iseq_may_write_block_code(iseq),
-        forwarded_argc: None, // `can_inline` rejects forwardable callees
     });
 
     // Publish the inlined callee's entry JITFrame before the inlined body runs.
@@ -1976,14 +1973,15 @@ fn gen_send_iseq_direct(
 
     // Set up the new frame
     // TODO: Lazily materialize caller frames on side exits or when needed
-    gen_push_frame(asm, args.len(), state, ControlFrame {
+    gen_push_frame(asm, state.stack().len() - args.len(), ControlFrame {
         recv,
-        iseq: Some(iseq),
+        kind: FrameKind::Iseq {
+            local_size,
+            write_block_code: iseq_may_write_block_code(iseq),
+        },
         cme,
         frame_type,
         specval,
-        write_block_code: iseq_may_write_block_code(iseq),
-        forwarded_argc: Some(forwarded_argc),
     });
 
     // A forwardable callee reads its arguments out of the VM stack using memcpy on rb_vm_sendforward
@@ -2256,20 +2254,13 @@ fn gen_invoke_proc_iseq_dynamic(
     asm.stack_map(stack_map, jit_frame, state.depth);
 
     // Push callee environment and control frame with dynamic local_table_size.
-    asm_comment!(asm, "push dynamic proc block frame");
-    let local_bytes = asm.lshift(local_table_size, Opnd::UImm(SIZEOF_VALUE.trailing_zeros() as u64));
-    let sp_plus_locals = asm.add(SP, local_bytes);
-    let ep = asm.add(sp_plus_locals, Opnd::UImm(((stack_size + VM_ENV_DATA_SIZE.to_usize() - 1) * SIZEOF_VALUE) as u64));
-    asm.store(Opnd::mem(64, ep, -2 * SIZEOF_VALUE_I32), 0.into());
-    asm.store(Opnd::mem(64, ep, -SIZEOF_VALUE_I32), specval);
-    asm.store(Opnd::mem(64, ep, 0), (VM_FRAME_MAGIC_BLOCK | VM_FRAME_FLAG_LAMBDA).into());
-
-    fn cfp_opnd(offset: i32) -> Opnd {
-        Opnd::mem(64, CFP, offset - (RUBY_SIZEOF_CONTROL_FRAME as i32))
-    }
-    asm.mov(cfp_opnd(RUBY_OFFSET_CFP_BLOCK_CODE), 0.into());
-    asm.mov(cfp_opnd(RUBY_OFFSET_CFP_SELF), captured_self);
-    asm.mov(cfp_opnd(RUBY_OFFSET_CFP_EP), ep);
+    let ep = gen_push_frame(asm, stack_size, ControlFrame {
+        recv: captured_self,
+        kind: FrameKind::DynamicIseq { local_size: local_table_size },
+        cme: std::ptr::null(),
+        frame_type: VM_FRAME_MAGIC_BLOCK | VM_FRAME_FLAG_LAMBDA,
+        specval,
+    });
 
     asm_comment!(asm, "switch to new SP register");
     let new_sp = asm.add(ep, (SIZEOF_VALUE as i64).into());
@@ -2333,14 +2324,15 @@ fn gen_invoke_block_iseq_direct(
 
     asm.stack_map(stack_map, jit_frame, state.depth);
 
-    gen_push_frame(asm, args.len(), state, ControlFrame {
+    gen_push_frame(asm, stack_size, ControlFrame {
         recv: captured_self,
-        iseq: Some(block_iseq),
+        kind: FrameKind::Iseq {
+            local_size,
+            write_block_code: iseq_may_write_block_code(block_iseq),
+        },
         cme: std::ptr::null(),
         frame_type: VM_FRAME_MAGIC_BLOCK,
         specval,
-        write_block_code: iseq_may_write_block_code(block_iseq),
-        forwarded_argc: None, // `...` is not allowed in block arguments
     });
 
     asm_comment!(asm, "switch to new SP register");
@@ -4036,42 +4028,59 @@ fn gen_prepare_non_leaf_call_with_operand_stack(
     asm.stack_map(stack_map, jit_frame, state.depth);
 }
 
+/// Kind of frame pushed by gen_push_frame()
+enum FrameKind {
+    CFrame,
+    Iseq {
+        local_size: usize,
+        /// True when the callee ISEQ may write to block_code (has send/invokesuper/invokeblock).
+        write_block_code: bool,
+    },
+    DynamicIseq {
+        local_size: Opnd,
+    },
+}
+
 /// Frame metadata written by gen_push_frame()
 struct ControlFrame {
     recv: Opnd,
-    iseq: Option<IseqPtr>,
+    kind: FrameKind,
     cme: *const rb_callable_method_entry_t,
     frame_type: u32,
     /// The [`VM_ENV_DATA_INDEX_SPECVAL`] slot of the frame.
     /// For the type of frames we push, block handler or the parent EP.
     specval: lir::Opnd,
-    /// Whether to write block_code = 0 at frame push time.
-    /// True when the callee ISEQ may write to block_code (has send/invokesuper/invokeblock).
-    write_block_code: bool,
-    /// Number of caller arguments a forwardable callee (`def foo(...)`) keeps below
-    /// the `...` local. `None` for non-forwardable callees.
-    forwarded_argc: Option<usize>,
 }
 
-/// Compile an interpreter frame
-fn gen_push_frame(asm: &mut Assembler, argc: usize, state: &FrameState, frame: ControlFrame) {
+/// Compile an interpreter frame and return its EP operand.
+fn gen_push_frame(asm: &mut Assembler, stack_size: usize, frame: ControlFrame) -> Opnd {
     // Locals are written by the callee frame on side-exits or non-leaf calls
 
     // See vm_push_frame() for details
     asm_comment!(asm, "push cme, specval, frame type");
-    // ep[-2]: cref of cme
-    let local_size = if let Some(iseq) = frame.iseq {
-        (unsafe { get_iseq_body_local_table_size(iseq) }) as i32 + frame.forwarded_argc.unwrap_or(0) as i32
-    } else {
-        0
+    let base_ep_offset = stack_size + VM_ENV_DATA_SIZE.to_usize() - 1;
+    let ep = match frame.kind {
+        FrameKind::CFrame => {
+            let disp = i32::try_from(base_ep_offset * SIZEOF_VALUE).unwrap();
+            asm.lea(Opnd::mem(64, SP, disp))
+        }
+        FrameKind::Iseq { local_size, .. } => {
+            let disp = i32::try_from((base_ep_offset + local_size) * SIZEOF_VALUE).unwrap();
+            asm.lea(Opnd::mem(64, SP, disp))
+        }
+        FrameKind::DynamicIseq { local_size } => {
+            let local_bytes = asm.lshift(local_size, Opnd::UImm(u64::from(SIZEOF_VALUE.trailing_zeros())));
+            let sp_plus_locals = asm.add(SP, local_bytes);
+            let disp = u64::try_from(base_ep_offset * SIZEOF_VALUE).unwrap();
+            asm.add(sp_plus_locals, Opnd::UImm(disp))
+        }
     };
-    let ep_offset = state.stack().len() as i32 + local_size - argc as i32 + VM_ENV_DATA_SIZE as i32 - 1;
-    // ep[-2]: CME
-    asm.store(Opnd::mem(64, SP, (ep_offset - 2) * SIZEOF_VALUE_I32), VALUE::from(frame.cme).into());
+    // ep[-2]: CME (or 0 for block/proc)
+    asm.store(Opnd::mem(64, ep, -2 * SIZEOF_VALUE_I32), VALUE::from(frame.cme).into());
     // ep[-1]: specval
-    asm.store(Opnd::mem(64, SP, (ep_offset - 1) * SIZEOF_VALUE_I32), frame.specval);
+    asm.store(Opnd::mem(64, ep, -SIZEOF_VALUE_I32), frame.specval);
     // ep[0]: ENV_FLAGS
-    asm.store(Opnd::mem(64, SP, ep_offset * SIZEOF_VALUE_I32), frame.frame_type.into());
+    asm.store(Opnd::mem(64, ep, 0), frame.frame_type.into());
 
     // Write to the callee CFP
     fn cfp_opnd(offset: i32) -> Opnd {
@@ -4080,20 +4089,20 @@ fn gen_push_frame(asm: &mut Assembler, argc: usize, state: &FrameState, frame: C
 
     asm_comment!(asm, "push callee control frame");
 
-    if frame.iseq.is_some() {
+    if !matches!(frame.kind, FrameKind::CFrame) {
         // PC, SP, and ISEQ are written lazily by the callee on side-exits, non-leaf calls, or GC.
         // cfp->jit_return will be written by gen_entry_point() on the callee after this frame push.
-        if frame.write_block_code {
+        if matches!(frame.kind, FrameKind::Iseq { write_block_code: true, .. } | FrameKind::DynamicIseq { .. }) {
             asm_comment!(asm, "write block_code for iseq that may use it");
             asm.mov(cfp_opnd(RUBY_OFFSET_CFP_BLOCK_CODE), 0.into());
         }
     } else {
         // C frames don't have a PC and ISEQ in normal operation. ISEQ frames set PC on gen_write_jit_frame().
         // When runtime checks are enabled we poison the PC for C frames so accidental reads stand out.
-        if let (None, Some(pc)) = (frame.iseq, PC_POISON) {
+        if let Some(pc) = PC_POISON {
             asm.mov(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_PC), Opnd::const_ptr(pc));
         }
-        let new_sp = asm.lea(Opnd::mem(64, SP, (ep_offset + 1) * SIZEOF_VALUE_I32));
+        let new_sp = asm.lea(Opnd::mem(64, ep, SIZEOF_VALUE_I32));
         asm.mov(cfp_opnd(RUBY_OFFSET_CFP_SP), new_sp);
         // block_code must be written explicitly because the interpreter reads
         // captured->code.ifunc directly from cfp->block_code (not through JITFrame).
@@ -4108,8 +4117,9 @@ fn gen_push_frame(asm: &mut Assembler, argc: usize, state: &FrameState, frame: C
     }
 
     asm.mov(cfp_opnd(RUBY_OFFSET_CFP_SELF), frame.recv);
-    let ep = asm.lea(Opnd::mem(64, SP, ep_offset * SIZEOF_VALUE_I32));
     asm.mov(cfp_opnd(RUBY_OFFSET_CFP_EP), ep);
+
+    ep
 }
 
 /// Stack overflow check: fails if CFP<=SP at any point in the callee.
