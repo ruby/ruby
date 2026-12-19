@@ -893,6 +893,7 @@ parser_token2char(struct parser_params *p, enum yytokentype tok)
 #define TOKEN2CHAR2(tok, name) case tok: return (name);
       TOKEN2CHAR2(' ', "word_sep");
       TOKEN2CHAR2('!', "!")
+      TOKEN2CHAR2('$', "$");
       TOKEN2CHAR2('%', "%");
       TOKEN2CHAR2('&', "&");
       TOKEN2CHAR2('*', "*");
@@ -985,6 +986,7 @@ parser_token2char(struct parser_params *p, enum yytokentype tok)
       TOKEN2CHAR(tSTRING_CONTENT);
       TOKEN2CHAR(tREGEXP_END);
       TOKEN2CHAR(tDUMNY_END);
+      case '\t': case '\f': case '\r': case '\v':
       TOKEN2CHAR(tSP);
       TOKEN2CHAR(tUPLUS);
       TOKEN2CHAR(tUMINUS);
@@ -10268,7 +10270,7 @@ parse_qmark(struct parser_params *p, int space_seen)
             const char *ptr = start;
             do {
                 int n = parser_precise_mbclen(p, ptr);
-                if (n < 0) return -1;
+                if (n < 0) return 0;
                 ptr += n;
             } while (!lex_eol_ptr_p(p, ptr) && is_identchar(p, ptr, p->lex.pend, p->enc));
             rb_warn2("'?' just followed by '%.*s' is interpreted as" \
