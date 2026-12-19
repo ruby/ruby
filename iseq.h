@@ -206,8 +206,10 @@ STATIC_ASSERT(iseq_trace_events_fit_in_iseq_events_t, (rb_iseq_events_t)ISEQ_TRA
 /* defineclass or a method definition bound this iseq to a cref; REBOUND when
  * it happened again, e.g. a class body that runs twice, so it has no single
  * lexical scope */
-#define ISEQ_CREF_BOUND       IMEMO_FL_USER5
-#define ISEQ_CREF_REBOUND     IMEMO_FL_USER6
+#define ISEQ_CREF_BOUND          IMEMO_FL_USER5
+#define ISEQ_CREF_REBOUND        IMEMO_FL_USER6
+/* set on first method binding when the owning class can only have heap instances */
+#define ISEQ_SELF_IS_HEAP_OBJECT FL_USER13
 #endif
 
 #if USE_YJIT || USE_ZJIT

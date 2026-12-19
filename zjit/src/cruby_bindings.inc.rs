@@ -2516,6 +2516,7 @@ unsafe extern "C" {
     ) -> bool;
     pub fn rb_zjit_frame_cref(cfp: *const rb_control_frame_t) -> *const rb_cref_t;
     pub fn rb_zjit_cme_cref(cme: *const rb_callable_method_entry_t) -> *const rb_cref_t;
+    pub fn rb_zjit_iseq_self_is_heap_object_p(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_zjit_iseq_cref_rebound_p(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_zjit_cref_may_search_class_p(cref: *const rb_cref_t, klass: VALUE) -> bool;
     pub fn rb_zjit_weak_references_new() -> VALUE;
@@ -2558,7 +2559,6 @@ unsafe extern "C" {
     ) -> *mut rb_method_cfunc_t;
     pub fn rb_get_def_method_serial(def: *const rb_method_definition_t) -> usize;
     pub fn rb_get_def_original_id(def: *const rb_method_definition_t) -> ID;
-    pub fn rb_get_def_original_module(def: *const rb_method_definition_t) -> VALUE;
     pub fn rb_get_def_bmethod_proc(def: *mut rb_method_definition_t) -> VALUE;
     pub fn rb_jit_get_proc_ptr(procv: VALUE) -> *mut rb_proc_t;
     pub fn rb_optimized_call(
