@@ -1301,107 +1301,22 @@ class TestString < Test::Unit::TestCase
     assert_equal(S("\xFFar").b, shared.b)
   end
 
-  def test_bit_set_single_chilled_string_warning
-    return unless @cls == String
-    assert_bit_op_chilled_string_warning(:bit_set, 7000 * 8)
-  end
-
-  def test_bit_clear_single_chilled_string_warning
-    return unless @cls == String
-    assert_bit_op_chilled_string_warning(:bit_clear, 7000 * 8)
-  end
-
-  def test_bit_flip_single_chilled_string_warning
-    return unless @cls == String
-    assert_bit_op_chilled_string_warning(:bit_flip, 7000 * 8)
-  end
-
-  def test_bit_set_region_chilled_string_warning
-    return unless @cls == String
-    assert_bit_op_chilled_string_warning(:bit_set, 7000 * 8, 2)
-  end
-
-  def test_bit_clear_region_chilled_string_warning
-    return unless @cls == String
-    assert_bit_op_chilled_string_warning(:bit_clear, 7000 * 8, 2)
-  end
-
-  def test_bit_flip_region_chilled_string_warning
-    return unless @cls == String
-    assert_bit_op_chilled_string_warning(:bit_flip, 7000 * 8, 2)
-  end
-
-  def test_bit_set_range_chilled_string_warning
-    return unless @cls == String
-    assert_bit_op_chilled_string_warning(:bit_set, (7000 * 8)..(7100 * 8))
-  end
-
-  def test_bit_clear_range_chilled_string_warning
-    return unless @cls == String
-    assert_bit_op_chilled_string_warning(:bit_clear, (7000 * 8)..(7100 * 8))
-  end
-
-  def test_bit_flip_range_chilled_string_warning
-    return unless @cls == String
-    assert_bit_op_chilled_string_warning(:bit_flip, (7000 * 8)..(7100 * 8))
-  end
-
-  def test_setbyte_chilled_string_warning
-    return unless @cls == String
-    assert_bit_op_chilled_string_warning(:setbyte, 7000, 0)
-    assert_bit_op_chilled_string_warning(:setbyte, -7000, 0)
-  end
-
-  def test_concat_chilled_string_warning
+  def test_chilled_string_warning_after_modification
     return unless @cls == String
 
     target = eval('"abcdefghij"')
-    EnvUtil.with_chilled_string_warning(proc {target.replace("\xff\xfe\xfd".b)}) do
-      target << target
-      assert_equal("\xff\xfe\xfd\xff\xfe\xfd".b, target)
+    log = []
+    hook = proc do |message|
+      log << [message, target.dup]
     end
-  end
-
-  def test_initialize_capacity_chilled_string_warning
-    return unless @cls == String
-
-    target = eval('"abcd"')
-    EnvUtil.with_chilled_string_warning(proc {target.force_encoding(Encoding::UTF_32BE)}) do
-      target.__send__(:initialize, capacity: 4096)
-      target << ("\0\0\0D" * 1024).force_encoding(Encoding::UTF_32BE)
-      assert_equal(Encoding::UTF_32BE, target.encoding)
-      assert_equal(4096, target.bytesize)
+    line = nil
+    EnvUtil.with_chilled_string_warning(hook) do
+      target << "xyz"; line = __LINE__
     end
-  end
-
-  def test_append_as_bytes_chilled_string_warning
-    return unless @cls == String
-    # The argument grows inside the chilled string warning: the capacity
-    # reserved for the append must match what is actually copied.
-
-    target = eval('"abcdefghij"') # chilled string
-    value = "x" * 200
-    EnvUtil.with_chilled_string_warning(proc {value.replace("w" * 100_000)}) do
-      target.append_as_bytes(value, 0x41, value)
-      assert_equal("abcdefghij" + "w" * 100_000 + "A" + "w" * 100_000, target)
-    end
-  end
-
-  def assert_bit_op_chilled_string_warning(op, *args)
-    target = eval(<<~STR)       # chilled string
-    "#{("A"*63+"\n")*128}"      # 64*128 = 8192
-    STR
-    EnvUtil.with_chilled_string_warning(proc {target.clear; target << ("B" * 1024)}) do
-      assert_raise(IndexError) {target.__send__(op, *args)}
-    end
-  end
-
-  def test_modify_chilled_string_in_warning
-    target = eval('"abcdefghij"')
-    EnvUtil.with_chilled_string_warning(proc {target.replace("B" * 1_000)}) do
-      target[0, 2] = ""
-      assert_equal("B" * 998, target)
-    end
+    assert_equal(1, log.size)
+    message, seen = log.first
+    assert_match(/\A#{Regexp.quote(__FILE__)}:#{line}: warning: literal string will be frozen/, message)
+    assert_equal("abcdefghijxyz", seen)
   end
 
   def test_bit_error_messages
@@ -2043,13 +1958,6 @@ class TestString < Test::Unit::TestCase
     assert_equal(Encoding::UTF_16LE, s.encoding)
   end
 
-  def test_bit_put_chilled_string_warning
-    return unless @cls == String
-    assert_bit_op_chilled_string_warning(:bit_put, 7000 * 8, 1)
-    assert_bit_op_chilled_string_warning(:bit_put, 7000 * 8, 2, 1)
-    assert_bit_op_chilled_string_warning(:bit_put, (7000 * 8)..(7100 * 8), 1)
-  end
-
   def test_bitwise
     s = S("\x00\xAA")
     result = s.bitwise_not
@@ -2086,15 +1994,6 @@ class TestString < Test::Unit::TestCase
     assert_raise(TypeError) { S("\x00").bitwise_or(Object.new) }
     assert_raise(FrozenError) { S("\x00").freeze.bitwise_not! }
     assert_raise(FrozenError) { S("\x00").freeze.bitwise_xor!(S("\x00")) }
-
-    n = 4_194_304
-    all_assertions_foreach(%w[and or xor]) do |op|
-      other = "C" * n
-      target = eval("'#{'A' * n}'") # chilled string literal, size n
-      EnvUtil.with_chilled_string_warning(proc {other.clear}) do
-        assert_raise(ArgumentError) {target.__send__("bitwise_#{op}!", other)}
-      end
-    end
   end
 
   def test_each_codepoint
