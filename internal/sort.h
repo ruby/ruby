@@ -543,10 +543,10 @@ numsort_merge(VALUE *lo, VALUE *mid, VALUE *hi, struct numsort_scratch *sc,
     }
 
     /* leave the elements at both ends that are in place already */
-    lo += numsort_bound(lo, (mid - lo) / w, mid[0], true, w) * w;
-    hi = mid + numsort_bound(mid, (hi - mid) / w, mid[-w], false, w) * w;
-    l = (mid - lo) / w;
-    r = (hi - mid) / w;
+    lo += numsort_bound(lo, (rb_len_t)((mid - lo) / w), mid[0], true, w) * w;
+    hi = mid + numsort_bound(mid, (rb_len_t)((hi - mid) / w), mid[-w], false, w) * w;
+    l = (rb_len_t)((mid - lo) / w);
+    r = (rb_len_t)((hi - mid) / w);
 
     const rb_len_t shorter = l < r ? l : r;
     const bool four = l + r >= NUMSORT_MERGE4_MIN && l + r <= sc->limit &&
@@ -1050,6 +1050,20 @@ rb_numsort(VALUE *const base, const rb_len_t len, const int w)
     int sp = 0;
 
     if (len < 2) return;
+    if (w == 2 && len <= NUMSORT_NET_MAX) {
+        /* Small sort_by inputs keep ties in input order, as before. */
+        rb_len_t i, j;
+        for (i = 1; i < len; i++) {
+            const VALUE k = base[2 * i], v = base[2 * i + 1];
+            for (j = i; j > 0 && numsort_lt(k, base[2 * (j - 1)]); j--) {
+                base[2 * j] = base[2 * (j - 1)];
+                base[2 * j + 1] = base[2 * (j - 1) + 1];
+            }
+            base[2 * j] = k;
+            base[2 * j + 1] = v;
+        }
+        return;
+    }
     if (len <= NUMSORT_SMALL_MAX) {
         /* For a single network the prescan costs as much as sorting. */
         if (len <= NUMSORT_NET_MAX || !numsort_small_run(base, len, w)) {

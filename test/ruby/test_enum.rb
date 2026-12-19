@@ -588,6 +588,25 @@ class TestEnumerable < Test::Unit::TestCase
     RUBY
   end
 
+  def test_sort_by_numeric_small_tie_order
+    assert_equal(%w[c b a], [["b", 1], ["a", 1], ["c", 0]].sort_by(&:last).map(&:first))
+    assert_equal(%w[fig pear kiwi plum date apple],
+                 %w[pear fig apple kiwi plum date].sort_by(&:size))
+    rng = Random.new(20921)
+    (2..16).each do |n|
+      cases = [
+        Array.new(n) { |i| [i, rng.rand(-2..2)] },
+        Array.new(n) { |i| [i, rng.rand(-2..2).to_f] },
+        Array.new(n) { |i| [i, i.even? ? rng.rand(-2..2) : rng.rand(-2..2).to_f] },
+      ]
+      cases << Array.new(n) { |i| [i, i.zero? ? (2**53 + 1) : rng.rand(-2..2).to_f] } if (2**53 + 1) <= FIXNUM_MAX
+      cases.each do |pairs|
+        expected = pairs.sort_by {|idx, key| [key, idx] }
+        assert_equal(expected, pairs.sort_by(&:last))
+      end
+    end
+  end
+
   def test_sort_by_numeric_ties
     # Exercise pivot sampling without requiring stability or a particular permutation.
     values = (0...512).to_a
