@@ -127,16 +127,12 @@ RBIMPL_ATTR_NONNULL(())
 unsigned long ruby_scan_hex(const char *str, size_t len, size_t *ret);
 
 /**
- * Reentrant implementation of  quick sort.  If your  system provides something
- * (like  C11 qsort_s),  this is  a thin  wrapper of  that routine.   Otherwise
- * resorts to our own version.
+ * Reentrant implementation of quick sort.  Unlike `qsort_r(3)`, it does not
+ * allocate memory, and the comparison function may leave it by a non-local
+ * exit.
  */
-#ifdef HAVE_GNU_QSORT_R
-# define ruby_qsort qsort_r
-#else
 void ruby_qsort(void *, const size_t, const size_t,
                 int (*)(const void *, const void *, void *), void *);
-#endif
 
 RBIMPL_ATTR_NONNULL((1))
 /**

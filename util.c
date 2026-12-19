@@ -9,14 +9,6 @@
 
 **********************************************************************/
 
-#if defined __MINGW32__ || defined __MINGW64__
-# define MINGW_HAS_SECURE_API 1
-#endif
-
-#ifndef __STDC_WANT_LIB_EXT1__
-#define __STDC_WANT_LIB_EXT1__ 1 /* for qsort_s() */
-#endif
-
 #include "ruby/internal/config.h"
 
 #include <ctype.h>
@@ -183,7 +175,6 @@ ruby_strtoul(const char *str, char **endptr, int base)
     }
 }
 
-#if !defined HAVE_GNU_QSORT_R
 #include <sys/types.h>
 #include <stdint.h>
 #ifdef HAVE_UNISTD_H
@@ -192,52 +183,10 @@ ruby_strtoul(const char *str, char **endptr, int base)
 
 typedef int (cmpfunc_t)(const void*, const void*, void*);
 
-#if defined HAVE_QSORT_S && defined RUBY_MSVCRT_VERSION
-/* In contrast to its name, Visual Studio qsort_s is incompatible with
- * C11 in the order of the comparison function's arguments, and same
- * as BSD qsort_r rather. */
-# define qsort_r(base, nel, size, arg, cmp) qsort_s(base, nel, size, cmp, arg)
-# define cmp_bsd_qsort cmp_ms_qsort
-# define HAVE_BSD_QSORT_R 1
-#endif
+/* Not qsort_r(3): the comparison may run Ruby code, which can leave or
+ * reenter the sort, or compact the array, and glibc's qsort_r then leaks or
+ * corrupts its buffer.  [Bug #20203] [Bug #22784] */
 
-#if defined HAVE_BSD_QSORT_R
-struct bsd_qsort_r_args {
-    cmpfunc_t *cmp;
-    void *arg;
-};
-
-static int
-cmp_bsd_qsort(void *d, const void *a, const void *b)
-{
-    const struct bsd_qsort_r_args *args = d;
-    return (*args->cmp)(a, b, args->arg);
-}
-
-void
-ruby_qsort(void* base, const size_t nel, const size_t size, cmpfunc_t *cmp, void *d)
-{
-    struct bsd_qsort_r_args args;
-    args.cmp = cmp;
-    args.arg = d;
-    qsort_r(base, nel, size, &args, cmp_bsd_qsort);
-}
-#elif defined HAVE_QSORT_S
-/* C11 qsort_s has the same arguments as GNU's, but uses
- * runtime-constraints handler. */
-void
-ruby_qsort(void* base, const size_t nel, const size_t size, cmpfunc_t *cmp, void *d)
-{
-    if (!nel || !size) return;  /* nothing to sort */
-
-    /* get rid of runtime-constraints handler for MT-safeness */
-    if (!base || !cmp) return;
-    if (nel > RSIZE_MAX || size > RSIZE_MAX) return;
-
-    qsort_s(base, nel, size, cmp, d);
-}
-# define HAVE_GNU_QSORT_R 1
-#else
 /* mm.c */
 
 #define mmtype long
@@ -504,8 +453,6 @@ ruby_qsort(void* base, const size_t nel, const size_t size, cmpfunc_t *cmp, void
     else goto nxt;                         /* need not to sort both sides */
   }
 }
-#endif
-#endif /* !HAVE_GNU_QSORT_R */
 
 char *
 ruby_strdup(const char *str)

@@ -2150,6 +2150,17 @@ class TestArray < Test::Unit::TestCase
     TEST
   end
 
+  def test_sort_raise_memory_leak
+    bug = '[Bug #22784]'
+    assert_no_memory_leak([], <<-PREP, <<-TEST, bug, limit: 1.3, timeout: 60)
+      ary = [*1..1000, nil]
+    PREP
+      2_000.times {ary.sort rescue nil}
+      2_000.times {ary.sort {|a, b| a <=> b} rescue nil}
+      2_000.times {ary.sort_by {|x| x} rescue nil}
+    TEST
+  end
+
   def test_sort_uncomparable
     assert_raise(ArgumentError) {[1, Float::NAN].sort}
     assert_raise(ArgumentError) {[1.0, Float::NAN].sort}

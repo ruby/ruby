@@ -205,6 +205,19 @@ class TestGCCompact < Test::Unit::TestCase
     end;
   end
 
+  def test_compact_in_sort_block
+    # [Bug #20203]
+    assert_separately([], <<~'RUBY')
+      src = Array.new(1000) {|i| "s#{(i * 7919) % 1000}"}
+      count = 0
+      sorted = src.sort do |a, b|
+        GC.verify_compaction_references(expand_heap: true, toward: :empty) if (count += 1) % 2000 == 0
+        a <=> b
+      end
+      assert_equal(src.sort, sorted)
+    RUBY
+  end
+
   def test_compact_count
     count = GC.stat(:compact_count)
     GC.compact
