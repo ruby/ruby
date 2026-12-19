@@ -3083,6 +3083,15 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal '1.2.3', '1.2.3'[/((?:\d|foo|bar)+)(\.\g<1>){2}/]
   end
 
+  def test_bug_22776 # [Bug #22776]
+    assert(/\B/.match?("\u00BD"))
+    assert(/\W/.match?("\u00BD"))
+    assert(/(?u:\W)/.match?("\u00BD"))
+    assert(!/\b/.match?("\u00BD"))
+    assert(!/\w/.match?("\u00BD"))
+    assert(!/(?u:\w)/.match?("\u00BD"))
+  end
+
   def test_search_bol_in_group_after_bounded_prefix
     assert_equal(16, /\s{0,5}(^end)/ =~ "def foo; bar end\nend\n")
     assert_equal(11, /(?:\r?\n){0,2}(^--)/ =~ "aaaaaaaa --\n--\n")
