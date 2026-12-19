@@ -6,7 +6,7 @@ mod gc_fastpath;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::ffi::{c_int, c_long, c_void};
+use std::ffi::{c_long, c_void};
 use std::slice;
 
 use crate::asm::LabelName;
@@ -31,6 +31,7 @@ use crate::hir::{BlockHandler, CCallVariadicData, CCallWithFrameData, CondBranch
 use crate::hir_type::{types, Type};
 use crate::options::{get_option, InlineDepth, DEFAULT_MAX_VERSIONS};
 use crate::cast::IntoUsize;
+use crate::vm_frame::{ArgumentLayout, BPSlot, ControlFrame, EP, EnvField, FrameLayout, LocalEPOffset, locals_base_bp_slot, sp_slot};
 
 /// Maximum number of compiled versions per ISEQ.
 /// Configurable via --zjit-max-versions.
@@ -914,7 +915,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
 // Get EP at `level` from CFP
 fn gen_get_ep(asm: &mut Assembler, level: u32) -> Opnd {
     // Load environment pointer EP from CFP into a register
-    let ep_opnd = Opnd::mem(64, CFP, RUBY_OFFSET_CFP_EP);
+    let ep_opnd = ControlFrame::CURRENT.ep();
     let mut ep_opnd = asm.load(ep_opnd);
 
     for _ in 0..level {
@@ -922,8 +923,7 @@ fn gen_get_ep(asm: &mut Assembler, level: u32) -> Opnd {
         // See GET_PREV_EP(ep) macro
         // VALUE *prev_ep = ((VALUE *)((ep)[VM_ENV_DATA_INDEX_SPECVAL] & ~0x03))
         const UNTAGGING_MASK: Opnd = Opnd::Imm(!0x03);
-        let offset = SIZEOF_VALUE_I32 * VM_ENV_DATA_INDEX_SPECVAL;
-        ep_opnd = asm.load(Opnd::mem(64, ep_opnd, offset));
+        ep_opnd = asm.load(EP(ep_opnd).specval());
         ep_opnd = asm.and(ep_opnd, UNTAGGING_MASK);
     }
 
@@ -936,7 +936,7 @@ fn gen_defined(jit: &JITState, asm: &mut Assembler, function: &Function, op_type
             // `lep_level` was precomputed at HIR construction so we can materialize the local EP
             // inline without walking the parent iseq chain here.
             let lep = gen_get_ep(asm, lep_level);
-            let block_handler = asm.load(Opnd::mem(64, lep, SIZEOF_VALUE_I32 * VM_ENV_DATA_INDEX_SPECVAL));
+            let block_handler = asm.load(EP(lep).specval());
             let pushval = asm.load(pushval.into());
             asm.cmp(block_handler, VM_BLOCK_HANDLER_NONE.into());
             asm.csel_e(Qnil.into(), pushval)
@@ -965,11 +965,10 @@ fn gen_unbox_fixnum(asm: &mut Assembler, val: Opnd) -> Opnd {
     asm.rshift(val, Opnd::UImm(1))
 }
 
-/// Set a local variable from a higher scope or the heap. `local_ep_offset` is in number of VALUEs.
-/// We generate this instruction with level=0 only when the local variable is on the heap, so we
-/// can't optimize the level=0 case using the SP register.
-fn gen_setlocal(asm: &mut Assembler, val: Opnd, val_type: Type, local_ep_offset: u32, level: u32) {
-    let local_ep_offset = c_int::try_from(local_ep_offset).unwrap_or_else(|_| panic!("Could not convert local_ep_offset {local_ep_offset} to i32"));
+/// Set a local variable from a higher scope or the heap. We generate this instruction with
+/// level=0 only when the local variable is on the heap, so we can't optimize the level=0
+/// case using the SP register.
+fn gen_setlocal(asm: &mut Assembler, val: Opnd, val_type: Type, ep_offset: LocalEPOffset, level: u32) {
     if level > 0 {
         gen_incr_counter(asm, Counter::vm_write_to_parent_iseq_local_count);
     }
@@ -978,13 +977,11 @@ fn gen_setlocal(asm: &mut Assembler, val: Opnd, val_type: Type, local_ep_offset:
     // When we've proved that we're writing an immediate,
     // we can skip the write barrier.
     if val_type.is_immediate() {
-        let offset = -(SIZEOF_VALUE_I32 * local_ep_offset);
-        asm.mov(Opnd::mem(64, ep, offset), val);
+        asm.mov(EP(ep).local(ep_offset), val);
     } else {
         // We're potentially writing a reference to an IMEMO/env object,
         // so take care of the write barrier with a function.
-        let local_index = -local_ep_offset;
-        asm_ccall!(asm, rb_vm_env_write, ep, local_index.into(), val);
+        asm_ccall!(asm, rb_vm_env_write, ep, ep_offset.ep_slot().into(), val);
     }
 }
 
@@ -996,7 +993,7 @@ fn gen_is_block_param_modified(asm: &mut Assembler, flags: Opnd) -> Opnd {
 
 /// Get the block parameter as a Proc, write it to the environment,
 /// and mark the flag as modified.
-fn gen_getblockparam(jit: &mut JITState, asm: &mut Assembler, function: &Function, ep_offset: u32, level: u32, state: &FrameState, known_symbol: bool) -> Opnd {
+fn gen_getblockparam(jit: &mut JITState, asm: &mut Assembler, function: &Function, ep_offset: LocalEPOffset, level: u32, state: &FrameState, known_symbol: bool) -> Opnd {
     unsafe extern "C" {
         fn rb_sym_to_proc(sym: VALUE) -> VALUE;
     }
@@ -1005,32 +1002,28 @@ fn gen_getblockparam(jit: &mut JITState, asm: &mut Assembler, function: &Functio
     // of locals here to handle environment escape.
     gen_prepare_non_leaf_call(jit, asm, function, state);
     // Bail out if write barrier is required.
-    let ep = gen_get_ep(asm, level);
-    let flags = Opnd::mem(VALUE_BITS, ep, SIZEOF_VALUE_I32 * (VM_ENV_DATA_INDEX_FLAGS as i32));
+    let ep = EP(gen_get_ep(asm, level));
+    let flags = ep.flags();
     asm.test(flags, VM_ENV_FLAG_WB_REQUIRED.into());
     asm.jnz(jit, side_exit(jit, function, state, SideExitReason::BlockParamWbRequired));
 
     // Convert block handler to Proc. When the caller proved the block handler is a symbol,
     // VM_BH_TO_SYMBOL() is an identity cast, so call rb_sym_to_proc() on it directly.
-    let block_handler = asm.load(Opnd::mem(VALUE_BITS, ep, SIZEOF_VALUE_I32 * VM_ENV_DATA_INDEX_SPECVAL));
+    let block_handler = asm.load(ep.specval());
     let proc = if known_symbol {
         asm_ccall!(asm, rb_sym_to_proc, block_handler)
     } else {
         asm_ccall!(asm, rb_vm_bh_to_procval, EC, block_handler)
     };
 
-    let local_ep_offset = c_int::try_from(ep_offset).unwrap_or_else(|_| {
-        panic!("Could not convert local_ep_offset {ep_offset} to i32")
-    });
-    let offset = -(SIZEOF_VALUE_I32 * local_ep_offset);
-    asm.mov(Opnd::mem(VALUE_BITS, ep, offset), proc);
+    let local = ep.local(ep_offset);
+    asm.mov(local, proc);
 
-    let flags = Opnd::mem(VALUE_BITS, ep, SIZEOF_VALUE_I32 * (VM_ENV_DATA_INDEX_FLAGS as i32));
     let flags_val = asm.load(flags);
     let modified = asm.or(flags_val, VM_FRAME_FLAG_MODIFIED_BLOCK_PARAM.into());
     asm.store(flags, modified);
 
-    asm.load(Opnd::mem(VALUE_BITS, ep, offset))
+    asm.load(local)
 }
 
 fn gen_guard_less(jit: &mut JITState, asm: &mut Assembler, function: &Function, left: Opnd, right: Opnd, reason: SideExitReason, state: &FrameState) -> Opnd {
@@ -1178,30 +1171,29 @@ fn gen_ccall_with_frame(
         // Change cfp->block_code in the current frame. See vm_caller_setup_arg_block().
         // VM_CFP_TO_CAPTURED_BLOCK then turns &cfp->self into a block handler.
         // rb_captured_block->code.iseq aliases with cfp->block_code.
-        asm.store(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_BLOCK_CODE), VALUE::from(block_iseq).into());
-        let cfp_self_addr = asm.lea(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SELF));
+        asm.store(ControlFrame::CURRENT.block_code(), VALUE::from(block_iseq).into());
+        let cfp_self_addr = asm.lea(ControlFrame::CURRENT.self_());
         asm.or(cfp_self_addr, Opnd::Imm(1))
     } else {
         VM_BLOCK_HANDLER_NONE.into()
     };
 
-    gen_push_frame(asm, args_with_recv_len, state, ControlFrame {
+    let layout = FrameLayout::for_cfunc(caller_stack_size);
+    gen_push_frame(asm, layout, PushFrameArgs {
         recv,
-        iseq: None,
         cme,
         frame_type: VM_FRAME_MAGIC_CFUNC | VM_FRAME_FLAG_CFRAME | VM_ENV_FLAG_LOCAL,
         specval: block_handler_specval,
         write_block_code: false,
-        forwarded_argc: None, // cfunc doesn't support forwarded arguments
     });
 
     asm_comment!(asm, "switch to new SP register");
-    let sp_offset = (caller_stack_size + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
+    let sp_offset = layout.sp_offset();
     let new_sp = asm.add(SP, sp_offset.into());
     asm.mov(SP, new_sp);
 
     asm_comment!(asm, "switch to new CFP");
-    let new_cfp = asm.sub(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
+    let new_cfp = asm.sub(CFP, ControlFrame::SIZE.into());
     asm.mov(CFP, new_cfp);
     asm.store(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
 
@@ -1211,7 +1203,7 @@ fn gen_ccall_with_frame(
     let result = asm.ccall(cfunc, cfunc_args);
 
     asm_comment!(asm, "pop C frame");
-    let new_cfp = asm.add(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
+    let new_cfp = asm.add(CFP, ControlFrame::SIZE.into());
     asm.mov(CFP, new_cfp);
     asm.store(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
 
@@ -1235,9 +1227,17 @@ fn gen_ccall(asm: &mut Assembler, cfunc: *const u8, name: ID, owner: VALUE, recv
 // VM_CFP_TO_CAPTURED_BLOCK then turns &cfp->self into a block handler.
 // rb_captured_block->code.iseq aliases with cfp->block_code.
 fn gen_block_handler_specval(asm: &mut Assembler, blockiseq: IseqPtr) -> lir::Opnd {
-    asm.store(Opnd::mem(VALUE_BITS, CFP, RUBY_OFFSET_CFP_BLOCK_CODE), VALUE::from(blockiseq).into());
-    let cfp_self_addr = asm.lea(Opnd::mem(VALUE_BITS, CFP, RUBY_OFFSET_CFP_SELF));
+    asm.store(ControlFrame::CURRENT.block_code(), VALUE::from(blockiseq).into());
+    let cfp_self_addr = asm.lea(ControlFrame::CURRENT.self_());
     asm.or(cfp_self_addr, Opnd::Imm(1))
+}
+
+/// Loads `captured->ep` and tags it the way VM_GUARDED_PREV_EP() does, which makes it the
+/// specval of a frame that runs the captured block.
+fn gen_captured_block_specval(asm: &mut Assembler, captured: Opnd) -> lir::Opnd {
+    let ep_offset = std::mem::offset_of!(rb_captured_block, ep).try_into().unwrap();
+    let captured_ep = asm.load(Opnd::mem(VALUE_BITS, captured, ep_offset));
+    asm.or(captured_ep, Opnd::Imm(0x1))
 }
 
 fn lower_block_handler(jit: &JITState, bh: BlockHandler) -> lir::BlockHandler {
@@ -1298,23 +1298,22 @@ fn gen_ccall_variadic(
         VM_BLOCK_HANDLER_NONE.into()
     };
 
-    gen_push_frame(asm, args_with_recv_len, state, ControlFrame {
+    let layout = FrameLayout::for_cfunc(caller_stack_size);
+    gen_push_frame(asm, layout, PushFrameArgs {
         recv,
-        iseq: None,
         cme,
         frame_type: VM_FRAME_MAGIC_CFUNC | VM_FRAME_FLAG_CFRAME | VM_ENV_FLAG_LOCAL,
         specval: block_handler_specval,
         write_block_code: false,
-        forwarded_argc: None, // cfunc doesn't support forwarded arguments
     });
 
     asm_comment!(asm, "switch to new SP register");
-    let sp_offset = (caller_stack_size + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
+    let sp_offset = layout.sp_offset();
     let new_sp = asm.add(SP, sp_offset.into());
     asm.mov(SP, new_sp);
 
     asm_comment!(asm, "switch to new CFP");
-    let new_cfp = asm.sub(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
+    let new_cfp = asm.sub(CFP, ControlFrame::SIZE.into());
     asm.mov(CFP, new_cfp);
     asm.store(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
 
@@ -1323,7 +1322,7 @@ fn gen_ccall_variadic(
     let result = asm.ccall(cfunc, vec![args.len().into(), argv_ptr, recv]);
 
     asm_comment!(asm, "pop C frame");
-    let new_cfp = asm.add(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
+    let new_cfp = asm.add(CFP, ControlFrame::SIZE.into());
     asm.mov(CFP, new_cfp);
     asm.store(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
 
@@ -1415,7 +1414,7 @@ fn gen_putspecialobject(jit: &JITState, asm: &mut Assembler, function: &Function
     gen_prepare_non_leaf_call(jit, asm, function, state);
 
     // Get the EP of the current CFP and load it into a register
-    let ep_opnd = Opnd::mem(64, CFP, RUBY_OFFSET_CFP_EP);
+    let ep_opnd = ControlFrame::CURRENT.ep();
     let ep_reg = asm.load(ep_opnd);
 
     asm_ccall!(asm, rb_vm_get_special_object, ep_reg, Opnd::UImm(u64::from(value_type)))
@@ -1559,7 +1558,7 @@ fn gen_array_extend(jit: &mut JITState, asm: &mut Assembler, function: &Function
 }
 
 fn gen_load_pc(asm: &mut Assembler) -> Opnd {
-    asm.load(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_PC))
+    asm.load(ControlFrame::CURRENT.pc())
 }
 
 fn gen_load_ec() -> Opnd {
@@ -1571,7 +1570,7 @@ fn gen_load_sp() -> Opnd {
 }
 
 fn gen_load_self(asm: &mut Assembler) -> Opnd {
-    asm.load(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SELF))
+    asm.load(ControlFrame::CURRENT.self_())
 }
 
 fn gen_load_field(asm: &mut Assembler, recv: Opnd, id: FieldName, offset: i32, num_bits: u8) -> Opnd {
@@ -1654,7 +1653,7 @@ fn gen_entry_prologue(asm: &mut Assembler) {
     asm.mov(CFP, C_ARG_OPNDS[1]);
 
     // Load the current SP from the CFP into REG_SP
-    asm.mov(SP, Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SP));
+    asm.mov(SP, ControlFrame::CURRENT.sp());
 }
 
 /// Compile a constant
@@ -1685,9 +1684,14 @@ fn gen_const_attr_index_t(val: attr_index_t) -> lir::Opnd {
 }
 
 /// Compile a basic block argument
-fn gen_param(asm: &mut Assembler, _idx: usize) -> lir::Opnd {
+fn gen_param(asm: &mut Assembler, idx: usize) -> lir::Opnd {
     let vreg = asm.new_block_param(VALUE_BITS);
-    asm.current_block().add_parameter(vreg);
+    let block = asm.current_block();
+
+    // The backend locates a parameter by its position in the block and never looks at `idx`.
+    // HIR records `idx` as the parameter's argument index, so the two have to agree.
+    assert_eq!(idx, block.parameters.len(), "block parameter is out of order");
+    block.add_parameter(vreg);
     vreg
 }
 
@@ -1800,8 +1804,9 @@ fn gen_push_inline_frame(
     block: Option<lir::BlockHandler>,
     captured: Option<Opnd>,
 ) {
-    let local_size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
-    let stack_growth = state.stack_size() + local_size + unsafe { get_iseq_body_stack_max(iseq) }.to_usize();
+    // The callee's frame starts at the caller's first argument slot.
+    let layout = FrameLayout::for_iseq(state.stack().len() - num_args.to_usize(), iseq, num_args.to_usize());
+    let stack_growth = state.stack_size() + layout.num_local_slots() + unsafe { get_iseq_body_stack_max(iseq) }.to_usize();
     gen_stack_overflow_check(jit, asm, function, exit_state, stack_growth);
 
     // Save cfp->pc and cfp->sp for the caller frame.
@@ -1816,9 +1821,8 @@ fn gen_push_inline_frame(
     let callee_is_bmethod = !cme.is_null() && VM_METHOD_TYPE_BMETHOD == unsafe { get_cme_def_type(cme) };
 
     let (frame_type, specval) = if let Some(captured) = captured {
-        // An inlined block, like vm_invoke_iseq_block_with_cref(): specval = VM_GUARDED_PREV_EP(captured->ep)
-        let captured_ep = asm.load(Opnd::mem(64, captured, SIZEOF_VALUE_I32)); // captured->ep
-        (VM_FRAME_MAGIC_BLOCK, asm.or(captured_ep, Opnd::Imm(0x1)))
+        // An inlined block, like vm_invoke_iseq_block_with_cref()
+        (VM_FRAME_MAGIC_BLOCK, gen_captured_block_specval(asm, captured))
     } else if callee_is_bmethod {
         // Extract EP from the Proc instance
         let procv = unsafe { rb_get_def_bmethod_proc((*cme).def) };
@@ -1834,14 +1838,12 @@ fn gen_push_inline_frame(
         (VM_FRAME_MAGIC_METHOD | VM_ENV_FLAG_LOCAL, specval)
     };
 
-    gen_push_frame(asm, num_args.to_usize(), state, ControlFrame {
+    gen_push_frame(asm, layout, PushFrameArgs {
         recv,
-        iseq: Some(iseq),
         cme,
         frame_type,
         specval,
         write_block_code: iseq_may_write_block_code(iseq),
-        forwarded_argc: None, // `can_inline` rejects forwardable callees
     });
 
     // Publish the inlined callee's entry JITFrame before the inlined body runs.
@@ -1869,29 +1871,25 @@ fn gen_push_inline_frame(
     // inlined body (reached via gen_prepare_call_with_gc or gen_prepare_leaf_call_with_gc
     // before any GC-triggering operation) installs the correct value. Side-exits write
     // cfp->sp themselves via compile_exit_save_state in lir.rs before returning Qundef.
-    fn cfp_opnd(offset: i32) -> Opnd {
-        Opnd::mem(64, CFP, offset - (RUBY_SIZEOF_CONTROL_FRAME as i32))
-    }
     let callee_depth = state.depth + 1;
     let callee_entry_pc = unsafe { rb_iseq_pc_at_idx(iseq, 0) };
     let callee_entry_frame = JITFrame::new_iseq(callee_entry_pc, iseq);
     asm_comment!(asm, "install entry JITFrame for inlined callee");
     asm.mov(Opnd::mem(64, NATIVE_BASE_PTR, jit_frame_slot_offset(callee_depth)), Opnd::const_ptr(callee_entry_frame));
     let callee_jit_return = cfp_jit_return_for_depth(asm, callee_depth);
-    asm.mov(cfp_opnd(RUBY_OFFSET_CFP_JIT_RETURN), callee_jit_return);
+    asm.mov(ControlFrame::CALLEE.jit_return(), callee_jit_return);
 
     // The callee's hidden `kw_bits` local does not need a runtime store here:
     // SendDirect passes it as a constant argument. On a side exit out of
     // the inlined body, FrameState materialization writes the local back to
     // the callee frame.
 
-    let sp_offset = (state.stack().len() + local_size - num_args.to_usize() + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
     asm_comment!(asm, "switch to inlined callee SP");
-    let new_sp = asm.add(SP, sp_offset.into());
+    let new_sp = asm.add(SP, layout.sp_offset().into());
     asm.mov(SP, new_sp);
 
     asm_comment!(asm, "switch to inlined callee CFP");
-    let new_cfp = asm.sub(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
+    let new_cfp = asm.sub(CFP, ControlFrame::SIZE.into());
     asm.mov(CFP, new_cfp);
     asm.store(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
 }
@@ -1903,14 +1901,15 @@ fn gen_pop_inline_frame(
     argc: usize,
     state: &FrameState,
 ) {
-    let local_size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
-    let sp_offset = (state.stack().len() + local_size - argc + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
+    // This has to be the same layout that gen_push_inline_frame() pushed the frame with, or the
+    // SP register won't land back where the caller left it.
+    let layout = FrameLayout::for_iseq(state.stack().len() - argc, iseq, argc);
 
     asm_comment!(asm, "restore caller SP after inline");
-    asm.sub_into(SP, sp_offset.into());
+    asm.sub_into(SP, layout.sp_offset().into());
 
     asm_comment!(asm, "restore caller CFP after inline");
-    asm.add_into(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
+    asm.add_into(CFP, ControlFrame::SIZE.into());
     asm.store(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
 }
 
@@ -1934,15 +1933,19 @@ fn gen_send_iseq_direct(
 ) -> lir::Opnd {
     gen_incr_counter(asm, Counter::iseq_optimized_send_count);
 
+    let arg_layout = ArgumentLayout::new(iseq, jit_entry_idx.to_usize());
+
     // The ISEQ of `def foo(...)` takes only 1 parameter for the forwarded callinfo, but the callee
     // frame's local_size is increased by the callinfo's argc (see vm_call_iseq_forwardable()) to
     // keep the caller's arguments as part of the callee's extra locals.
     let forwarding = unsafe { rb_get_iseq_flags_forwardable(iseq) };
-    let forwarded_argc = if forwarding { args.len() } else { 0 };
     // Bake the callinfo as a GC offset since a non-packed (`vm_ci_packed_p`) callinfo is a movable imemo_callinfo.
     let forwarded_ci = Opnd::Value(unsafe { (*cd).ci }.into());
-    let local_size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize() + forwarded_argc;
-    let stack_growth = state.stack_size() + local_size + unsafe { get_iseq_body_stack_max(iseq) }.to_usize();
+
+    // The callee's frame starts at the caller's first argument slot. A forwardable callee keeps
+    // the arguments there, below its local table.
+    let layout = FrameLayout::for_iseq(state.stack().len() - args.len(), iseq, args.len());
+    let stack_growth = state.stack_size() + layout.num_local_slots() + unsafe { get_iseq_body_stack_max(iseq) }.to_usize();
     gen_stack_overflow_check(jit, asm, function, exit_state, stack_growth);
 
     // Save cfp->pc and cfp->sp for the caller frame
@@ -1975,14 +1978,12 @@ fn gen_send_iseq_direct(
 
     // Set up the new frame
     // TODO: Lazily materialize caller frames on side exits or when needed
-    gen_push_frame(asm, args.len(), state, ControlFrame {
+    gen_push_frame(asm, layout, PushFrameArgs {
         recv,
-        iseq: Some(iseq),
         cme,
         frame_type,
         specval,
         write_block_code: iseq_may_write_block_code(iseq),
-        forwarded_argc: Some(forwarded_argc),
     });
 
     // A forwardable callee reads its arguments out of the VM stack using memcpy on rb_vm_sendforward
@@ -1990,36 +1991,28 @@ fn gen_send_iseq_direct(
     // goes into the `...` local, which sits directly above them.
     if forwarding {
         asm_comment!(asm, "copy forwarded arguments to callee frame");
-        let locals_base = state.stack().len() - args.len();
         for (idx, &arg) in args.iter().enumerate() {
-            asm.store(Opnd::mem(64, SP, ((locals_base + idx) * SIZEOF_VALUE) as i32), arg);
+            asm.store(layout.forwarded_arg(idx), arg);
         }
         // The `...` local on top of the above argument is a method parameter of the callee, so
         // the callee will spill the callinfo passed as part of `c_args` into the `...` local.
     }
 
     asm_comment!(asm, "switch to new SP register");
-    let sp_offset = (state.stack().len() + local_size - args.len() + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
-    let new_sp = asm.add(SP, sp_offset.into());
+    let new_sp = asm.add(SP, layout.sp_offset().into());
     asm.mov(SP, new_sp);
 
     asm_comment!(asm, "switch to new CFP");
-    let new_cfp = asm.sub(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
+    let new_cfp = asm.sub(CFP, ControlFrame::SIZE.into());
     asm.mov(CFP, new_cfp); // will be published at `ec->cfp` after callee's entrypoint
-
-    let params = unsafe { iseq.params() };
 
     // For &block, the JIT entrypoint expects the block_handler as an argument
     // This HIR param is not actually used, things read from specval from the VM frame today.
     // TODO: Remove unused param from HIR, or pass specval through c_args.
     // See https://github.com/ruby/ruby/pull/15911#discussion_r2710544982
-    let needs_block = params.flags.has_block();
+    let needs_block = arg_layout.has_block_param();
 
-    // Set up arguments
-    let mut c_args = Vec::with_capacity({
-        // This is a heuristic to avoid re-allocation, not necessary for correctness
-        1 /* recv */ + args.len() + if needs_block { 1 } else { 0 }
-    });
+    let mut c_args = Vec::with_capacity(arg_layout.native_arg_count());
     c_args.push(recv);
     if forwarding {
         // The JIT entry of a forwardable ISEQ takes exactly one parameter, the `...` local.
@@ -2040,8 +2033,8 @@ fn gen_send_iseq_direct(
     }
 
     // Make a method call. The target address will be rewritten once compiled.
-    let call_argc = if forwarding { 1 } else { args.len() };
-    let iseq_call = IseqCall::new(iseq, jit_entry_idx, call_argc.try_into().expect("checked in HIR"));
+    assert_eq!(c_args.len(), arg_layout.native_arg_count(), "direct call disagrees with callee entry");
+    let iseq_call = IseqCall::new(iseq, jit_entry_idx);
     let dummy_ptr = cb.get_write_ptr().raw_ptr(cb);
     jit.iseq_calls.push(iseq_call.clone());
     let ret = asm.ccall_with_iseq_call(dummy_ptr, c_args, &iseq_call);
@@ -2055,7 +2048,7 @@ fn gen_send_iseq_direct(
     asm.je(jit, ZJITState::get_exit_trampoline().into());
 
     asm_comment!(asm, "restore SP register for the caller");
-    let new_sp = asm.sub(SP, sp_offset.into());
+    let new_sp = asm.sub(SP, layout.sp_offset().into());
     asm.mov(SP, new_sp);
 
     ret
@@ -2163,18 +2156,18 @@ fn gen_invoke_block_iseq_direct(
 ) -> lir::Opnd {
     gen_incr_counter(asm, Counter::block_iseq_direct_optimized_send_count);
 
-    let local_size = unsafe { get_iseq_body_local_table_size(block_iseq) }.to_usize();
-    let stack_growth = state.stack_size() + local_size + unsafe { get_iseq_body_stack_max(block_iseq) }.to_usize();
+    // The block's frame starts at the caller's first argument slot.
+    let layout = FrameLayout::for_iseq(state.stack().len() - args.len(), block_iseq, args.len());
+    let stack_growth = state.stack_size() + layout.num_local_slots() + unsafe { get_iseq_body_stack_max(block_iseq) }.to_usize();
     gen_stack_overflow_check(jit, asm, function, state, stack_growth);
 
     // `captured` is the guarded `struct rb_captured_block *` (block handler with the ISEQ tag
     // masked off). The HIR builder loaded it from the LEP and guarded the tag + iseq identity.
     // TODO: During inlining, captured->self can be known. It should be put into HIR.
-    let captured_self = asm.load(Opnd::mem(64, captured, 0)); // captured->self
+    let self_offset = std::mem::offset_of!(rb_captured_block, self_).try_into().unwrap();
+    let captured_self = asm.load(Opnd::mem(VALUE_BITS, captured, self_offset));
     // TODO: During inlining, captured->ep can sometimes also be known.
-    let captured_ep = asm.load(Opnd::mem(64, captured, SIZEOF_VALUE_I32)); // captured->ep
-    // specval = VM_GUARDED_PREV_EP(captured->ep) = captured->ep | 0x01
-    let specval = asm.or(captured_ep, Opnd::Imm(0x1));
+    let specval = gen_captured_block_specval(asm, captured);
 
     let stack_size = state.stack().len() - args.len();
     let stack_map = build_stack_map(jit, function, &state.with_stack_size(stack_size));
@@ -2183,23 +2176,20 @@ fn gen_invoke_block_iseq_direct(
 
     asm.stack_map(stack_map, jit_frame, state.depth);
 
-    gen_push_frame(asm, args.len(), state, ControlFrame {
+    gen_push_frame(asm, layout, PushFrameArgs {
         recv: captured_self,
-        iseq: Some(block_iseq),
         cme: std::ptr::null(),
         frame_type: VM_FRAME_MAGIC_BLOCK,
         specval,
         write_block_code: iseq_may_write_block_code(block_iseq),
-        forwarded_argc: None, // `...` is not allowed in block arguments
     });
 
     asm_comment!(asm, "switch to new SP register");
-    let sp_offset = (stack_size + local_size + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
-    let new_sp = asm.add(SP, sp_offset.into());
+    let new_sp = asm.add(SP, layout.sp_offset().into());
     asm.mov(SP, new_sp);
 
     asm_comment!(asm, "switch to new CFP");
-    let new_cfp = asm.sub(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
+    let new_cfp = asm.sub(CFP, ControlFrame::SIZE.into());
     asm.mov(CFP, new_cfp); // will be published at `ec->cfp` after callee's entrypoint
 
     // JIT-to-JIT convention: self as c_args[0], then positional args. The block is
@@ -2208,7 +2198,8 @@ fn gen_invoke_block_iseq_direct(
     c_args.push(captured_self);
     c_args.extend(&args);
 
-    let iseq_call = IseqCall::new(block_iseq, 0, args.len().try_into().expect("checked in HIR"));
+    assert_eq!(c_args.len(), ArgumentLayout::new(block_iseq, 0).native_arg_count(), "block call disagrees with callee entry");
+    let iseq_call = IseqCall::new(block_iseq, 0);
     let dummy_ptr = cb.get_write_ptr().raw_ptr(cb);
     jit.iseq_calls.push(iseq_call.clone());
     let ret = asm.ccall_with_iseq_call(dummy_ptr, c_args, &iseq_call);
@@ -2219,7 +2210,7 @@ fn gen_invoke_block_iseq_direct(
     asm.je(jit, ZJITState::get_exit_trampoline().into());
 
     asm_comment!(asm, "restore SP register for the caller");
-    let new_sp = asm.sub(SP, sp_offset.into());
+    let new_sp = asm.sub(SP, layout.sp_offset().into());
     asm.mov(SP, new_sp);
 
     ret
@@ -2588,7 +2579,7 @@ fn gen_opt_newarray_hash(
     // After gen_prepare_non_leaf_call, the elements are spilled to the Ruby stack.
     // Get a pointer to the first element on the Ruby stack.
     let stack_bottom = state.stack().len() - elements.len();
-    let elements_ptr = asm.lea(Opnd::mem(64, SP, stack_bottom as i32 * SIZEOF_VALUE_I32));
+    let elements_ptr = asm.lea(sp_slot(stack_bottom));
 
     unsafe extern "C" {
         fn rb_vm_opt_newarray_hash(ec: EcPtr, array_len: u32, elts: *const VALUE) -> VALUE;
@@ -2615,7 +2606,7 @@ fn gen_array_max(
     // After gen_prepare_non_leaf_call, the elements are spilled to the Ruby stack.
     // Get a pointer to the first element on the Ruby stack.
     let stack_bottom = state.stack().len() - elements.len();
-    let elements_ptr = asm.lea(Opnd::mem(VALUE_BITS, SP, stack_bottom as i32 * SIZEOF_VALUE_I32));
+    let elements_ptr = asm.lea(sp_slot(stack_bottom));
 
     unsafe extern "C" {
         fn rb_vm_opt_newarray_max(ec: EcPtr, num: u32, elts: *const VALUE) -> VALUE;
@@ -2642,7 +2633,7 @@ fn gen_array_min(
     // After gen_prepare_non_leaf_call, the elements are spilled to the Ruby stack.
     // Get a pointer to the first element on the Ruby stack.
     let stack_bottom = state.stack().len() - elements.len();
-    let elements_ptr = asm.lea(Opnd::mem(VALUE_BITS, SP, stack_bottom as i32 * SIZEOF_VALUE_I32));
+    let elements_ptr = asm.lea(sp_slot(stack_bottom));
 
     unsafe extern "C" {
         fn rb_vm_opt_newarray_min(ec: EcPtr, num: u32, elts: *const VALUE) -> VALUE;
@@ -2670,7 +2661,7 @@ fn gen_array_include(
     // The elements are at the bottom of the virtual stack, followed by the target.
     // Get a pointer to the first element on the Ruby stack.
     let stack_bottom = state.stack().len() - elements.len() - 1;
-    let elements_ptr = asm.lea(Opnd::mem(64, SP, stack_bottom as i32 * SIZEOF_VALUE_I32));
+    let elements_ptr = asm.lea(sp_slot(stack_bottom));
 
     unsafe extern "C" {
         fn rb_vm_opt_newarray_include_p(ec: EcPtr, num: c_long, elts: *const VALUE, target: VALUE) -> VALUE;
@@ -2703,7 +2694,7 @@ fn gen_array_pack_buffer(
     } else {
         state.stack().len() - elements.len() - 1
     };
-    let elements_ptr = asm.lea(Opnd::mem(64, SP, stack_bottom as i32 * SIZEOF_VALUE_I32));
+    let elements_ptr = asm.lea(sp_slot(stack_bottom));
 
     unsafe extern "C" {
         fn rb_vm_opt_newarray_pack_buffer(ec: EcPtr, num: c_long, elts: *const VALUE, fmt: VALUE, buffer: VALUE) -> VALUE;
@@ -3022,7 +3013,7 @@ fn gen_entry_point(jit: &mut JITState, asm: &mut Assembler, jit_entry_idx: Optio
     // slots in gen_push_inline_frame().
     let jit_frame = JITFrame::new_iseq(entry_pc(jit.iseq(), jit_entry_idx), jit.iseq());
     asm.mov(Opnd::mem(64, NATIVE_BASE_PTR, -SIZEOF_VALUE_I32), Opnd::const_ptr(jit_frame));
-    asm.mov(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_JIT_RETURN), NATIVE_BASE_PTR);
+    asm.mov(ControlFrame::CURRENT.jit_return(), NATIVE_BASE_PTR);
 
     // Direct JIT-to-JIT callers switch the CFP register before calling this entry
     // point, but they leave ec->cfp pointing at the caller until cfp->jit_return
@@ -3035,7 +3026,7 @@ fn gen_return(asm: &mut Assembler, val: lir::Opnd) {
     // Pop the current frame (ec->cfp++)
     // Note: the return PC is already in the previous CFP
     asm_comment!(asm, "pop stack frame");
-    let incr_cfp = asm.add(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
+    let incr_cfp = asm.add(CFP, ControlFrame::SIZE.into());
     asm.mov(CFP, incr_cfp);
     asm.mov(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
 
@@ -3720,8 +3711,8 @@ fn gen_save_sp(asm: &mut Assembler, stack_size: usize) {
     // an extra register for asm.lea(), but you'll need to manage the SP offset like YJIT does.
     gen_incr_counter(asm, Counter::vm_write_sp_count);
     asm_comment!(asm, "save SP to CFP: {}", stack_size);
-    let sp_addr = asm.lea(Opnd::mem(64, SP, stack_size as i32 * SIZEOF_VALUE_I32));
-    let cfp_sp = Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SP);
+    let sp_addr = asm.lea(sp_slot(stack_size));
+    let cfp_sp = ControlFrame::CURRENT.sp();
     asm.mov(cfp_sp, sp_addr);
 }
 
@@ -3732,30 +3723,30 @@ fn gen_spill_stack(jit: &JITState, asm: &mut Assembler, function: &Function, sta
     gen_incr_counter(asm, Counter::vm_write_stack_count);
     asm_comment!(asm, "spill stack");
 
-    let mut offset = state.stack_size() as i32;
+    let mut slot = BPSlot::try_from(state.stack_size()).expect("stack size does not fit in i32");
     // Whether the cursor is in a frame's locals area; see StackMapEntry::SkipVmEnvData.
     let mut locals_area = false;
     for entry in build_stack_map(jit, function, state) {
         match entry {
             // Skip over locals in stack memory
             StackMapEntry::Opnd(_) if locals_area => {
-                offset -= 1;
+                slot -= 1;
             }
             StackMapEntry::Opnd(opnd) => {
-                offset -= 1;
-                asm.mov(Opnd::mem(64, SP, offset * SIZEOF_VALUE_I32), opnd);
+                slot -= 1;
+                asm.mov(sp_slot(slot), opnd);
             }
             StackMapEntry::Skip(skip) => {
-                offset -= skip as i32;
+                slot -= skip;
             }
             StackMapEntry::SkipVmEnvData => {
-                offset -= VM_ENV_DATA_SIZE as i32;
+                slot -= VM_ENV_DATA_SIZE.to_usize();
                 locals_area = true;
             }
             StackMapEntry::PrevFrame { receiver } => {
                 // The inlined callee's receiver slot, if any. Like Skip(receiver as usize),
                 // but it also switches frames on the decoder side.
-                offset -= i32::from(receiver);
+                slot -= usize::from(receiver);
                 locals_area = false;
             }
             // Only gen_prepare_non_leaf_call() prepends this, and it doesn't spill.
@@ -3887,9 +3878,8 @@ fn gen_prepare_non_leaf_call_with_operand_stack(
 }
 
 /// Frame metadata written by gen_push_frame()
-struct ControlFrame {
+struct PushFrameArgs {
     recv: Opnd,
-    iseq: Option<IseqPtr>,
     cme: *const rb_callable_method_entry_t,
     frame_type: u32,
     /// The [`VM_ENV_DATA_INDEX_SPECVAL`] slot of the frame.
@@ -3898,68 +3888,53 @@ struct ControlFrame {
     /// Whether to write block_code = 0 at frame push time.
     /// True when the callee ISEQ may write to block_code (has send/invokesuper/invokeblock).
     write_block_code: bool,
-    /// Number of caller arguments a forwardable callee (`def foo(...)`) keeps below
-    /// the `...` local. `None` for non-forwardable callees.
-    forwarded_argc: Option<usize>,
 }
 
 /// Compile an interpreter frame
-fn gen_push_frame(asm: &mut Assembler, argc: usize, state: &FrameState, frame: ControlFrame) {
+fn gen_push_frame(asm: &mut Assembler, layout: FrameLayout, frame: PushFrameArgs) {
     // Locals are written by the callee frame on side-exits or non-leaf calls
 
     // See vm_push_frame() for details
     asm_comment!(asm, "push cme, specval, frame type");
-    // ep[-2]: cref of cme
-    let local_size = if let Some(iseq) = frame.iseq {
-        (unsafe { get_iseq_body_local_table_size(iseq) }) as i32 + frame.forwarded_argc.unwrap_or(0) as i32
-    } else {
-        0
-    };
-    let ep_offset = state.stack().len() as i32 + local_size - argc as i32 + VM_ENV_DATA_SIZE as i32 - 1;
     // ep[-2]: CME
-    asm.store(Opnd::mem(64, SP, (ep_offset - 2) * SIZEOF_VALUE_I32), VALUE::from(frame.cme).into());
+    asm.store(layout.env_slot(EnvField::MeCref), VALUE::from(frame.cme).into());
     // ep[-1]: specval
-    asm.store(Opnd::mem(64, SP, (ep_offset - 1) * SIZEOF_VALUE_I32), frame.specval);
+    asm.store(layout.env_slot(EnvField::Specval), frame.specval);
     // ep[0]: ENV_FLAGS
-    asm.store(Opnd::mem(64, SP, ep_offset * SIZEOF_VALUE_I32), frame.frame_type.into());
-
-    // Write to the callee CFP
-    fn cfp_opnd(offset: i32) -> Opnd {
-        Opnd::mem(64, CFP, offset - (RUBY_SIZEOF_CONTROL_FRAME as i32))
-    }
+    asm.store(layout.env_slot(EnvField::Flags), frame.frame_type.into());
 
     asm_comment!(asm, "push callee control frame");
 
-    if frame.iseq.is_some() {
+    if layout.has_iseq() {
         // PC, SP, and ISEQ are written lazily by the callee on side-exits, non-leaf calls, or GC.
         // cfp->jit_return will be written by gen_entry_point() on the callee after this frame push.
         if frame.write_block_code {
             asm_comment!(asm, "write block_code for iseq that may use it");
-            asm.mov(cfp_opnd(RUBY_OFFSET_CFP_BLOCK_CODE), 0.into());
+            asm.mov(ControlFrame::CALLEE.block_code(), 0.into());
         }
     } else {
         // C frames don't have a PC and ISEQ in normal operation. ISEQ frames set PC on gen_write_jit_frame().
         // When runtime checks are enabled we poison the PC for C frames so accidental reads stand out.
-        if let (None, Some(pc)) = (frame.iseq, PC_POISON) {
-            asm.mov(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_PC), Opnd::const_ptr(pc));
+        if let Some(pc) = PC_POISON {
+            asm.mov(ControlFrame::CALLEE.pc(), Opnd::const_ptr(pc));
         }
-        let new_sp = asm.lea(Opnd::mem(64, SP, (ep_offset + 1) * SIZEOF_VALUE_I32));
-        asm.mov(cfp_opnd(RUBY_OFFSET_CFP_SP), new_sp);
+        let new_sp = asm.lea(layout.sp());
+        asm.mov(ControlFrame::CALLEE.sp(), new_sp);
         // block_code must be written explicitly because the interpreter reads
         // captured->code.ifunc directly from cfp->block_code (not through JITFrame).
         // Without this, stale data from a previous frame occupying this CFP slot
         // can be used as an ifunc pointer, causing a segfault.
-        asm.mov(cfp_opnd(RUBY_OFFSET_CFP_BLOCK_CODE), 0.into());
+        asm.mov(ControlFrame::CALLEE.block_code(), 0.into());
         // C frames share a single static JITFrame (rb_zjit_c_frame). Setting
         // cfp->jit_return to the ZJIT_JIT_RETURN_C_FRAME sentinel tells
         // CFP_ZJIT_FRAME() to use that shared frame, so we don't need to
         // allocate a per-call JITFrame for C method pushes.
-        asm.mov(cfp_opnd(RUBY_OFFSET_CFP_JIT_RETURN), (ZJIT_JIT_RETURN_C_FRAME as usize).into());
+        asm.mov(ControlFrame::CALLEE.jit_return(), (ZJIT_JIT_RETURN_C_FRAME as usize).into());
     }
 
-    asm.mov(cfp_opnd(RUBY_OFFSET_CFP_SELF), frame.recv);
-    let ep = asm.lea(Opnd::mem(64, SP, ep_offset * SIZEOF_VALUE_I32));
-    asm.mov(cfp_opnd(RUBY_OFFSET_CFP_EP), ep);
+    asm.mov(ControlFrame::CALLEE.self_(), frame.recv);
+    let ep = asm.lea(layout.ep());
+    asm.mov(ControlFrame::CALLEE.ep(), ep);
 }
 
 /// Stack overflow check: fails if CFP<=SP at any point in the callee.
@@ -3967,10 +3942,9 @@ fn gen_stack_overflow_check(jit: &mut JITState, asm: &mut Assembler, function: &
     asm_comment!(asm, "stack overflow check");
     // vm_push_frame() checks it against a decremented cfp, and CHECK_VM_STACK_OVERFLOW0
     // adds to the margin another control frame with `&bounds[1]`.
-    const { assert!(RUBY_SIZEOF_CONTROL_FRAME % SIZEOF_VALUE == 0, "sizeof(rb_control_frame_t) is a multiple of sizeof(VALUE)"); }
-    let cfp_growth = 2 * (RUBY_SIZEOF_CONTROL_FRAME / SIZEOF_VALUE);
-    let peak_offset = (cfp_growth + stack_growth) * SIZEOF_VALUE;
-    let stack_limit = asm.lea(Opnd::mem(64, SP, peak_offset as i32));
+    const { assert!(ControlFrame::SIZE % SIZEOF_VALUE == 0, "sizeof(rb_control_frame_t) is a multiple of sizeof(VALUE)"); }
+    let cfp_growth = 2 * (ControlFrame::SIZE / SIZEOF_VALUE);
+    let stack_limit = asm.lea(sp_slot(cfp_growth + stack_growth));
     asm.cmp(CFP, stack_limit);
     asm.jbe(jit, side_exit(jit, function, state, StackOverflow));
 }
@@ -4139,12 +4113,13 @@ c_callable! {
             // Recreating it lets us move the reference into `incoming` or drop it to free memory.
             let iseq_call = unsafe { Rc::from_raw(iseq_call_ptr as *const IseqCall) };
             let iseq = iseq_call.iseq.get();
-            let argc = iseq_call.argc;
             let num_opts_filled = iseq_call.jit_entry_idx;
 
             // JIT-to-JIT calls don't eagerly fill nils to non-parameter locals.
             // If we side-exit from function_stub_hit (before JIT code runs), we need to set them here.
-            fn prepare_for_exit(iseq: IseqPtr, cfp: CfpPtr, sp: *mut VALUE, argc: u16, num_opts_filled: u16, compile_error: Option<&CompileError>) {
+            // The stub has already spilled each argument into its interpreter local, so the only
+            // other slots to fill are the optional parameters the caller omitted.
+            fn prepare_for_exit(iseq: IseqPtr, cfp: CfpPtr, sp: *mut VALUE, num_opts_filled: u16, compile_error: Option<&CompileError>) {
                 unsafe {
                     // Caller frames are materialized by the materialize_exit trampoline before unwinding native frames.
                     // The current frame's pc and iseq are already set by function_stub_hit before this point.
@@ -4152,58 +4127,11 @@ c_callable! {
                     // Set SP which gen_push_frame() doesn't set
                     rb_set_cfp_sp(cfp, sp);
 
-                    let local_size = get_iseq_body_local_table_size(iseq).to_usize();
-                    let params = iseq.params();
-                    let params_size = params.size.to_usize();
-                    let frame_base = sp.offset(-local_size_and_idx_to_bp_offset(local_size, 0) as isize);
-                    let locals = slice::from_raw_parts_mut(frame_base, local_size);
-                    // Fill nils to uninitialized (non-parameter) locals
-                    locals.get_mut(params_size..).unwrap_or_default().fill(Qnil);
-
-                    // SendDirect packs args without gaps for unfilled optionals.
-                    // When we exit to the interpreter, we need to shift args right
-                    // to create the gap and nil-fill the unfilled optional slots.
-                    //
-                    // Example: def target(req, a = a, b = b, kw:); target(1, kw: 2)
-                    //   lead_num=1, opt_num=2, opts_filled=0, argc=2
-                    //
-                    //   locals[] as placed by SendDirect (argc=2, no gaps):
-                    //     [req, kw_val, ?, ?, ?, ...]
-                    //      0    1
-                    //      ^----caller's args----^
-                    //
-                    //   locals[] expected by interpreter (params_size=4):
-                    //     [req,  a,   b,  kw_val, ?, ...]
-                    //      0     1    2   3
-                    //            ^nil ^nil^--moved--^
-                    //
-                    //   gap_start = lead_num + opts_filled = 1
-                    //   gap_end   = lead_num + opt_num     = 3
-                    //   We move locals[gap_start..argc] to locals[gap_end..], then
-                    //   nil-fill locals[gap_start..gap_end].
-                    let opt_num: usize = params.opt_num.try_into().expect("ISEQ opt_num should be non-negative");
-                    let opts_filled = num_opts_filled.to_usize();
-                    let opts_unfilled = opt_num.saturating_sub(opts_filled);
-                    if opts_unfilled > 0 {
-                        let argc = argc.to_usize();
-                        let lead_num: usize = params.lead_num.try_into().expect("ISEQ lead_num should be non-negative");
-                        let param_locals = &mut locals[..params_size];
-                        // Gap of unspecified optional parameters
-                        let gap_start = lead_num + opts_filled;
-                        let gap_end = lead_num + opt_num;
-                        // When there are arguments in the gap, shift them past the gap
-                        let args_overlapping_gap = gap_start..argc;
-                        if !args_overlapping_gap.is_empty() {
-                            assert!(
-                                gap_end.checked_add(args_overlapping_gap.len())
-                                    .is_some_and(|new_end| new_end <= param_locals.len()) ,
-                                "shift past gap out-of-bounds. params={params:#?} args_overlapping_gap={args_overlapping_gap:?}"
-                            );
-                            param_locals.copy_within(args_overlapping_gap, gap_end);
-                        }
-                        // Nil-fill the now-vacant optional parameter slots
-                        param_locals[gap_start..gap_end].fill(Qnil);
-                    }
+                    let args = ArgumentLayout::new(iseq, num_opts_filled.to_usize());
+                    let frame_base = locals_base_bp_slot(args.num_locals()).ptr_from(sp);
+                    let locals = slice::from_raw_parts_mut(frame_base, args.num_locals());
+                    locals[args.omitted_optionals()].fill(Qnil);
+                    locals[args.extra_locals()].fill(Qnil);
                 }
 
                 // Increment a compile error counter for --zjit-stats
@@ -4243,7 +4171,7 @@ c_callable! {
                 // We'll use this Rc again, so increment the ref count decremented by from_raw.
                 unsafe { Rc::increment_strong_count(iseq_call_ptr as *const IseqCall); }
 
-                prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, Some(compile_error));
+                prepare_for_exit(iseq, cfp, sp, num_opts_filled, Some(compile_error));
                 return ZJITState::get_materialize_exit_trampoline_with_counter().raw_ptr(cb);
             }
 
@@ -4251,7 +4179,7 @@ c_callable! {
             if !unsafe { rb_zjit_iseq_has_profiled_enough(iseq) } {
                 // Preserve the reference owned by the stub when iseq_call is dropped.
                 unsafe { Rc::increment_strong_count(iseq_call_ptr as *const IseqCall); }
-                prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, None);
+                prepare_for_exit(iseq, cfp, sp, num_opts_filled, None);
                 incr_exit_counter(Counter::exit_function_stub_not_profiled);
                 return ZJITState::get_materialize_exit_trampoline().raw_ptr(cb);
             }
@@ -4267,7 +4195,7 @@ c_callable! {
                 // We'll use this Rc again, so increment the ref count decremented by from_raw.
                 unsafe { Rc::increment_strong_count(iseq_call_ptr as *const IseqCall); }
 
-                prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, Some(&compile_error));
+                prepare_for_exit(iseq, cfp, sp, num_opts_filled, Some(&compile_error));
                 ZJITState::get_materialize_exit_trampoline_with_counter()
             });
             cb.mark_all_executable();
@@ -4333,27 +4261,13 @@ fn gen_function_stub(cb: &mut CodeBlock, iseq_call: IseqCallRef) -> Result<CodeP
     asm.new_block_without_id("gen_function_stub");
     asm_comment!(asm, "Stub: {}", iseq_get_location(iseq_call.iseq.get(), 0));
 
-    // If the stubbed ISEQ fails to compile, function_stub_hit exits to the
-    // interpreter with this callee frame. Direct JIT-to-JIT calls pass arguments
-    // in C argument registers and the rest on the native stack, so spill the
-    // packed argument locals first. prepare_for_exit() will reshape these around
-    // any optional positional gaps.
-    let argc = iseq_call.argc.to_usize();
-    let local_size = unsafe { get_iseq_body_local_table_size(iseq_call.iseq.get()) }.to_usize();
-
-    // Mirror the argument layout of gen_send_direct: self, then the packed
-    // positional arguments, and the block handler if it exists.
-    // TODO: Unify the argument order to avoid having to manually keep in sync
-    let params = unsafe { iseq_call.iseq.get().params() };
-    let block_spill = params.flags.has_block().then(|| {
-        let block_local_idx: usize = params.block_start.try_into()
-            .expect("ISEQ block_start should be non-negative");
-        (argc + 1, block_local_idx) // +1 for self
-    });
-
-    let spills = (0..argc).map(|arg_idx| (arg_idx + 1, arg_idx)) // +1 for self
-        .chain(block_spill);
-    for (c_arg_idx, local_idx) in spills {
+    // If the stubbed ISEQ fails to compile, function_stub_hit exits to the interpreter with
+    // this callee frame. Direct JIT-to-JIT calls pass their arguments in C argument registers
+    // and on the native stack, so we spill them before calling function_stub_hit. They go
+    // straight into the local slots the interpreter expects, so the exit path only has to fill
+    // the slots that no argument initializes.
+    let args = ArgumentLayout::new(iseq_call.iseq.get(), iseq_call.jit_entry_idx.to_usize());
+    for (c_arg_idx, destination) in args.spills() {
         let src = match lir::c_arg_location(c_arg_idx) {
             CArgLocation::Reg(reg) => reg,
             CArgLocation::StackSlot(slot) => {
@@ -4365,10 +4279,7 @@ fn gen_function_stub(cb: &mut CodeBlock, iseq_call: IseqCallRef) -> Result<CodeP
                 scratch_reg
             }
         };
-        asm.store(
-            Opnd::mem(64, SP, -local_size_and_idx_to_bp_offset(local_size, local_idx) * SIZEOF_VALUE_I32),
-            src,
-        );
+        asm.store(sp_slot(destination), src);
     }
 
     // Call function_stub_hit using the shared trampoline. See `gen_function_stub_hit_trampoline`.
@@ -4758,9 +4669,6 @@ pub struct IseqCall {
     /// Index that corresponds to an entry in [crate::cruby::IseqAccess::opt_table_slice]
     jit_entry_idx: u16,
 
-    /// Argument count passing to the HIR function
-    argc: u16,
-
     /// Position where the call instruction starts
     start_addr: Cell<Option<CodePtr>>,
 
@@ -4776,14 +4684,13 @@ pub type IseqCallRef = Rc<IseqCall>;
 
 impl IseqCall {
     /// Allocate a new IseqCall
-    fn new(iseq: IseqPtr, jit_entry_idx: u16, argc: u16) -> IseqCallRef {
+    fn new(iseq: IseqPtr, jit_entry_idx: u16) -> IseqCallRef {
         let iseq_call = IseqCall {
             iseq: Cell::new(iseq),
             start_addr: Cell::new(None),
             end_addr: Cell::new(None),
             stub_addr: Cell::new(None),
             jit_entry_idx,
-            argc,
         };
         Rc::new(iseq_call)
     }
