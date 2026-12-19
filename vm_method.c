@@ -30,6 +30,7 @@ mark_cc_entry_i(VALUE ccs_ptr, void *data)
 {
     struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)ccs_ptr;
 
+    if (!ccs) return ID_TABLE_CONTINUE;
     VM_ASSERT(vm_ccs_p(ccs));
 
     if (METHOD_ENTRY_INVALIDATED(ccs->cme)) {
@@ -58,9 +59,10 @@ mark_cc_entry_i(VALUE ccs_ptr, void *data)
 static void
 vm_cc_table_mark(void *data)
 {
-    struct rb_id_table *tbl = (struct rb_id_table *)data;
-    if (tbl) {
-        rb_id_table_foreach_values(tbl, mark_cc_entry_i, NULL);
+    struct rb_vm_cc_table *table = (struct rb_vm_cc_table *)data;
+    if (table) {
+        rb_id_table_foreach_values(&table->tbl, mark_cc_entry_i, NULL);
+        if (table->base) rb_gc_mark_movable(table->base);
     }
 }
 
@@ -68,6 +70,7 @@ static enum rb_id_table_iterator_result
 cc_table_free_i(VALUE ccs_ptr, void *data)
 {
     struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)ccs_ptr;
+    if (!ccs) return ID_TABLE_CONTINUE;
     VM_ASSERT(vm_ccs_p(ccs));
 
     ruby_xfree_sized(ccs, vm_ccs_alloc_size(ccs->capa));
@@ -89,6 +92,7 @@ cc_table_memsize_i(VALUE ccs_ptr, void *data_ptr)
 {
     size_t *total_size = data_ptr;
     struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)ccs_ptr;
+    if (!ccs) return ID_TABLE_CONTINUE;
     *total_size += sizeof(*ccs);
     *total_size += sizeof(ccs->entries[0]) * ccs->capa;
     return ID_TABLE_CONTINUE;
@@ -108,6 +112,7 @@ compact_cc_entry_i(VALUE ccs_ptr, void *data)
 {
     struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)ccs_ptr;
 
+    if (!ccs) return ID_TABLE_CONTINUE;
     rb_gc_update_moved_ptr(&ccs->cme);
     VM_ASSERT(vm_ccs_p(ccs));
 
@@ -121,8 +126,9 @@ compact_cc_entry_i(VALUE ccs_ptr, void *data)
 static void
 vm_cc_table_compact(void *data)
 {
-    struct rb_id_table *tbl = (struct rb_id_table *)data;
-    rb_id_table_foreach_values(tbl, compact_cc_entry_i, NULL);
+    struct rb_vm_cc_table *table = (struct rb_vm_cc_table *)data;
+    rb_id_table_foreach_values(&table->tbl, compact_cc_entry_i, NULL);
+    if (table->base) table->base = rb_gc_location(table->base);
 }
 
 static const rb_data_type_t cc_table_type = {
@@ -140,7 +146,65 @@ static const rb_data_type_t cc_table_type = {
 VALUE
 rb_vm_cc_table_create(size_t capa)
 {
-    return rb_managed_id_table_create(&cc_table_type, capa);
+    struct rb_vm_cc_table *table;
+    VALUE obj = TypedData_Make_Struct(0, struct rb_vm_cc_table, &cc_table_type, table);
+    RB_OBJ_SET_SHAREABLE(obj);
+    rb_id_table_init(&table->tbl, capa);
+    return obj;
+}
+
+bool
+rb_vm_cc_table_sealed_p(VALUE table)
+{
+    return OBJ_FROZEN_RAW(table);
+}
+
+static VALUE
+cc_table_overlay(VALUE base)
+{
+    VM_ASSERT(!vm_cc_table_ptr(base)->base);
+    VALUE table = rb_vm_cc_table_create(1);
+    RB_OBJ_WRITE(table, &vm_cc_table_ptr(table)->base, base);
+    return table;
+}
+
+VALUE
+rb_vm_cc_table_writable(VALUE table)
+{
+    ASSERT_vm_locking();
+    if (rb_vm_cc_table_sealed_p(table)) return cc_table_overlay(table);
+    if (rb_multi_ractor_p()) return rb_vm_cc_table_dup(table);
+    return table;
+}
+
+struct rb_class_cc_entries *
+rb_vm_ccs_copy(VALUE table, ID mid, const struct rb_class_cc_entries *src)
+{
+    size_t memsize = vm_ccs_alloc_size(src->capa);
+    struct rb_class_cc_entries *ccs = ruby_xmalloc(memsize);
+    memcpy(ccs, src, memsize);
+#if VM_CHECK_MODE > 0
+    ccs->debug_sig = ~(VALUE)ccs;
+#endif
+    rb_managed_id_table_insert(table, mid, (VALUE)ccs);
+    RB_OBJ_WRITTEN(table, Qundef, (VALUE)ccs->cme);
+    for (int i = 0; i < ccs->len; i++) {
+        RB_OBJ_WRITTEN(table, Qundef, ccs->entries[i].cc);
+    }
+    return ccs;
+}
+
+static void
+cc_table_remove(VALUE table, ID mid)
+{
+    VALUE base = vm_cc_table_ptr(table)->base;
+    VALUE ccs;
+    if (base && rb_managed_id_table_lookup(base, mid, &ccs)) {
+        rb_managed_id_table_insert(table, mid, 0);
+    }
+    else {
+        rb_managed_id_table_delete(table, mid);
+    }
 }
 
 static void vm_ccs_invalidate(struct rb_class_cc_entries *ccs);
@@ -151,6 +215,11 @@ vm_cc_table_dup_i(ID key, VALUE old_ccs_ptr, void *data)
     VALUE new_table = (VALUE)data;
     struct rb_class_cc_entries *old_ccs = (struct rb_class_cc_entries *)old_ccs_ptr;
 
+    if (!old_ccs) {
+        rb_managed_id_table_insert(new_table, key, 0);
+        return ID_TABLE_CONTINUE;
+    }
+
     if (METHOD_ENTRY_INVALIDATED(old_ccs->cme)) {
         // At this point, old_ccs is valid and hasn't been freed.
         // However once we allocate below, mark_cc_entry_i may free the entries
@@ -159,27 +228,16 @@ vm_cc_table_dup_i(ID key, VALUE old_ccs_ptr, void *data)
         // may not be marked.
         // We don't want to copy this anyways since it's invalidated.
         vm_ccs_invalidate(old_ccs);
+        cc_table_remove(new_table, key);
         return ID_TABLE_CONTINUE;
     }
 
-    size_t memsize = vm_ccs_alloc_size(old_ccs->capa);
-    struct rb_class_cc_entries *new_ccs = ruby_xcalloc(1, memsize);
-    rb_managed_id_table_insert(new_table, key, (VALUE)new_ccs);
+    rb_vm_ccs_copy(new_table, key, old_ccs);
 
     // We hold the VM lock, so invalidation should not have happened between
     // our earlier invalidation check and now.
     VM_ASSERT(!METHOD_ENTRY_INVALIDATED(old_ccs->cme));
 
-    memcpy(new_ccs, old_ccs, memsize);
-
-#if VM_CHECK_MODE > 0
-    new_ccs->debug_sig = ~(VALUE)new_ccs;
-#endif
-
-    RB_OBJ_WRITTEN(new_table, Qundef, (VALUE)new_ccs->cme);
-    for (int index = 0; index < new_ccs->len; index++) {
-        RB_OBJ_WRITTEN(new_table, Qundef, new_ccs->entries[index].cc);
-    }
     return ID_TABLE_CONTINUE;
 }
 
@@ -188,6 +246,7 @@ rb_vm_cc_table_dup(VALUE old_table)
 {
     ASSERT_vm_locking();
     VALUE new_table = rb_vm_cc_table_create(rb_managed_id_table_size(old_table));
+    RB_OBJ_WRITE(new_table, &vm_cc_table_ptr(new_table)->base, vm_cc_table_ptr(old_table)->base);
     rb_managed_id_table_foreach(old_table, vm_cc_table_dup_i, (void *)new_table);
     return new_table;
 }
@@ -215,17 +274,85 @@ void
 rb_vm_cc_table_delete(VALUE table, ID mid)
 {
     VALUE ccs_obj;
-    if (rb_managed_id_table_lookup(table, mid, &ccs_obj)) {
+    if (rb_managed_id_table_lookup(table, mid, &ccs_obj) && ccs_obj) {
         struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)ccs_obj;
-        rb_managed_id_table_delete(table, mid);
+        cc_table_remove(table, mid);
         rb_vm_ccs_invalidate_and_free(ccs);
     }
+}
+
+static enum rb_id_table_iterator_result
+cc_table_merge_i(ID mid, VALUE ccs_ptr, void *data)
+{
+    VALUE base = (VALUE)data;
+    struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)ccs_ptr;
+    VALUE old;
+
+    if (rb_managed_id_table_lookup(base, mid, &old)) {
+        struct rb_class_cc_entries *old_ccs = (struct rb_class_cc_entries *)old;
+        if (!ccs || old_ccs->cme != ccs->cme) {
+            rb_vm_ccs_invalidate_and_free(old_ccs);
+        }
+        else {
+            ruby_xfree_sized(old_ccs, vm_ccs_alloc_size(old_ccs->capa));
+        }
+    }
+
+    if (ccs) {
+        rb_managed_id_table_insert(base, mid, ccs_ptr);
+        RB_OBJ_WRITTEN(base, Qundef, (VALUE)ccs->cme);
+        for (int i = 0; i < ccs->len; i++) {
+            RB_OBJ_WRITTEN(base, Qundef, ccs->entries[i].cc);
+        }
+    }
+    else {
+        rb_managed_id_table_delete(base, mid);
+    }
+    return ID_TABLE_CONTINUE;
+}
+
+static int
+cc_table_seal_i(void *vstart, void *vend, size_t stride, void *data)
+{
+    for (VALUE v = (VALUE)vstart; v != (VALUE)vend; v += stride) {
+        void *poisoned = rb_asan_poisoned_object_p(v);
+        rb_asan_unpoison_object(v, false);
+
+        if ((RB_TYPE_P(v, T_CLASS) || RB_TYPE_P(v, T_ICLASS)) && !rb_objspace_garbage_object_p(v)) {
+            VALUE table = RCLASS_PRIME_CC_TBL(v);
+            if (table) {
+                VALUE base = vm_cc_table_ptr(table)->base;
+                if (base) {
+                    rb_managed_id_table_foreach(table, cc_table_merge_i, (void *)base);
+                    rb_id_table_clear(&vm_cc_table_ptr(table)->tbl);
+                    RB_OBJ_WRITE(v, &RCLASS_PRIME_CC_TBL(v), base);
+                    table = base;
+                }
+                if (!OBJ_FROZEN_RAW(table)) RB_OBJ_FREEZE(table);
+            }
+        }
+
+        asan_poison_object_if(poisoned, v);
+    }
+    return 0;
+}
+
+void
+rb_vm_cc_tables_seal(void)
+{
+    ASSERT_vm_locking();
+    if (rb_multi_ractor_p() || rb_box_available()) return;
+
+    VALUE gc_disabled = rb_gc_disable_no_rest();
+    rb_objspace_each_objects(cc_table_seal_i, NULL);
+    if (!RTEST(gc_disabled)) rb_gc_enable();
 }
 
 static enum rb_id_table_iterator_result
 vm_ccs_dump_i(ID mid, VALUE val, void *data)
 {
     const struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)val;
+    if (!ccs) return ID_TABLE_CONTINUE;
     fprintf(stderr,     "  | %s (len:%d) ", rb_id2name(mid), ccs->len);
     rp(ccs->cme);
 
@@ -393,16 +520,25 @@ static const rb_callable_method_entry_t *complemented_callable_method_entry(VALU
 static const rb_callable_method_entry_t *lookup_overloaded_cme(const rb_callable_method_entry_t *cme);
 
 static void
-invalidate_method_cache_in_cc_table(VALUE tbl, ID mid)
+invalidate_method_cache_in_cc_table(VALUE klass, rb_classext_t *ext, ID mid)
 {
-    VALUE ccs_data;
-    if (tbl && rb_managed_id_table_lookup(tbl, mid, &ccs_data)) {
-        struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)ccs_data;
+    VALUE tbl = RCLASSEXT_CC_TBL(ext);
+    bool in_base;
+    struct rb_class_cc_entries *ccs;
+    if (tbl && (ccs = vm_cc_table_lookup(tbl, mid, &in_base))) {
         rb_yjit_cme_invalidate((rb_callable_method_entry_t *)ccs->cme);
         rb_zjit_cme_invalidate((rb_callable_method_entry_t *)ccs->cme);
         if (NIL_P(ccs->cme->owner)) invalidate_negative_cache(mid);
-        rb_vm_ccs_invalidate_and_free(ccs);
-        rb_managed_id_table_delete(tbl, mid);
+        if (in_base || rb_vm_cc_table_sealed_p(tbl)) {
+            vm_ccs_invalidate(ccs);
+            VALUE overlay = in_base ? tbl : cc_table_overlay(tbl);
+            rb_managed_id_table_insert(overlay, mid, 0);
+            if (overlay != tbl) RB_OBJ_ATOMIC_WRITE(klass, &RCLASSEXT_CC_TBL(ext), overlay);
+        }
+        else {
+            rb_vm_ccs_invalidate_and_free(ccs);
+            cc_table_remove(tbl, mid);
+        }
         RB_DEBUG_COUNTER_INC(cc_invalidate_leaf_ccs);
     }
 }
@@ -529,9 +665,9 @@ clear_method_cache_by_id_in_class(VALUE klass, ID mid)
 
             // invalidate CCs
             VALUE cc_tbl = RCLASS_WRITABLE_CC_TBL(klass);
-            invalidate_method_cache_in_cc_table(cc_tbl, mid);
+            invalidate_method_cache_in_cc_table(klass, RCLASS_EXT_WRITABLE(klass), mid);
             if (RCLASS_CC_TBL_NOT_PRIME_P(klass, cc_tbl)) {
-                invalidate_method_cache_in_cc_table(RCLASS_PRIME_CC_TBL(klass), mid);
+                invalidate_method_cache_in_cc_table(klass, RCLASS_EXT_PRIME(klass), mid);
             }
 
             // remove from callable_m_tbl, if exists
@@ -2154,10 +2290,10 @@ cached_callable_method_entry(VALUE klass, ID mid)
     ASSERT_vm_locking();
 
     VALUE cc_tbl = RCLASS_WRITABLE_CC_TBL(klass);
-    VALUE ccs_data;
+    struct rb_class_cc_entries *ccs;
+    bool in_base;
 
-    if (cc_tbl && rb_managed_id_table_lookup(cc_tbl, mid, &ccs_data)) {
-        struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)ccs_data;
+    if (cc_tbl && (ccs = vm_cc_table_lookup(cc_tbl, mid, &in_base))) {
         VM_ASSERT(vm_ccs_p(ccs));
 
         if (LIKELY(!METHOD_ENTRY_INVALIDATED(ccs->cme))) {
@@ -2165,10 +2301,10 @@ cached_callable_method_entry(VALUE klass, ID mid)
             RB_DEBUG_COUNTER_INC(ccs_found);
             return ccs->cme;
         }
-        else {
+        else if (!in_base && !rb_vm_cc_table_sealed_p(cc_tbl)) {
             rb_vm_barrier();
 
-            rb_managed_id_table_delete(cc_tbl, mid);
+            cc_table_remove(cc_tbl, mid);
             rb_vm_ccs_invalidate_and_free(ccs);
         }
     }
@@ -2191,20 +2327,18 @@ cache_callable_method_entry(VALUE klass, ID mid, const rb_callable_method_entry_
         RCLASS_WRITE_CC_TBL(klass, cc_tbl);
     }
 
-    if (rb_managed_id_table_lookup(cc_tbl, mid, &ccs_data)) {
+    if (rb_managed_id_table_lookup(cc_tbl, mid, &ccs_data) && ccs_data &&
+        !METHOD_ENTRY_INVALIDATED(((struct rb_class_cc_entries *)ccs_data)->cme)) {
 #if VM_CHECK_MODE > 0
         struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)ccs_data;
         VM_ASSERT(ccs->cme == cme);
 #endif
     }
     else {
-        if (rb_multi_ractor_p()) {
-            VALUE new_cc_tbl = rb_vm_cc_table_dup(cc_tbl);
-            vm_ccs_create(klass, new_cc_tbl, mid, cme, 0);
+        VALUE new_cc_tbl = rb_vm_cc_table_writable(cc_tbl);
+        vm_ccs_create(klass, new_cc_tbl, mid, cme, 0);
+        if (new_cc_tbl != cc_tbl) {
             RB_OBJ_ATOMIC_WRITE(klass, &RCLASSEXT_CC_TBL(RCLASS_EXT_WRITABLE(klass)), new_cc_tbl);
-        }
-        else {
-            vm_ccs_create(klass, cc_tbl, mid, cme, 0);
         }
     }
 }
@@ -2250,9 +2384,9 @@ callable_method_entry_or_negative(VALUE klass, ID mid, VALUE *defined_class_ptr)
     /* Fast path: lock-free read from cache */
     VALUE cc_tbl = RUBY_ATOMIC_VALUE_LOAD(RCLASS_WRITABLE_CC_TBL(klass));
     if (cc_tbl) {
-        VALUE ccs_data;
-        if (rb_managed_id_table_lookup(cc_tbl, mid, &ccs_data)) {
-            struct rb_class_cc_entries *ccs = (struct rb_class_cc_entries *)ccs_data;
+        bool in_base;
+        struct rb_class_cc_entries *ccs = vm_cc_table_lookup(cc_tbl, mid, &in_base);
+        if (ccs) {
             VM_ASSERT(vm_ccs_p(ccs));
 
             if (LIKELY(!METHOD_ENTRY_INVALIDATED(ccs->cme))) {

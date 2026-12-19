@@ -8723,6 +8723,7 @@ proc_warmup(VALUE _)
     rb_eager_load_detailed_message_extension();
 
     RB_VM_LOCKING() {
+        rb_vm_cc_tables_seal();
         rb_gc_prepare_heap();
         rb_method_entries_assumed_cached = true;
     }

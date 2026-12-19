@@ -342,6 +342,8 @@ cc_check_class(VALUE klass)
 VALUE rb_vm_cc_table_create(size_t capa);
 VALUE rb_vm_cc_table_dup(VALUE old_table);
 void rb_vm_cc_table_delete(VALUE table, ID mid);
+bool rb_vm_cc_table_sealed_p(VALUE table);
+VALUE rb_vm_cc_table_writable(VALUE table);
 
 static inline void vm_cc_attr_index_set(const struct rb_callcache *cc, uint64_t packed_cache);
 
@@ -638,6 +640,35 @@ vm_ccs_alloc_size(size_t capa)
 {
     return offsetof(struct rb_class_cc_entries, entries) + (sizeof(struct rb_class_cc_entries_entry) * capa);
 }
+
+struct rb_vm_cc_table {
+    struct rb_id_table tbl;
+    VALUE base;
+};
+
+static inline struct rb_vm_cc_table *
+vm_cc_table_ptr(VALUE cc_tbl)
+{
+    return (struct rb_vm_cc_table *)RTYPEDDATA_GET_DATA(cc_tbl);
+}
+
+static inline struct rb_class_cc_entries *
+vm_cc_table_lookup(VALUE cc_tbl, ID mid, bool *in_base)
+{
+    VALUE ccs;
+    *in_base = false;
+    if (rb_managed_id_table_lookup(cc_tbl, mid, &ccs)) {
+        return (struct rb_class_cc_entries *)ccs;
+    }
+    VALUE base = vm_cc_table_ptr(cc_tbl)->base;
+    if (base && rb_managed_id_table_lookup(base, mid, &ccs)) {
+        *in_base = true;
+        return (struct rb_class_cc_entries *)ccs;
+    }
+    return NULL;
+}
+
+struct rb_class_cc_entries *rb_vm_ccs_copy(VALUE table, ID mid, const struct rb_class_cc_entries *src);
 
 #if VM_CHECK_MODE > 0
 
