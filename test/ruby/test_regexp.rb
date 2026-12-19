@@ -273,6 +273,16 @@ class TestRegexp < Test::Unit::TestCase
     RUBY
   end
 
+  def test_extended_mode_after_nested_extended_group
+    re = Regexp.new('(?x:(?-x:a))#b')
+    assert_match(re, 'a#b')
+    assert_not_match(re, 'a')
+
+    re = Regexp.new('\A(?x:(?-x:\w+))#\d+\z')
+    assert_match(re, 'abc#123')
+    assert_not_match(re, 'abc')
+  end
+
   def test_utf8_comment_in_usascii_extended_regexp_bug_19455
     assert_separately([], <<-RUBY)
       assert_equal(Encoding::UTF_8, /(?#\u1000)/x.encoding)
