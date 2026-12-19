@@ -2,6 +2,7 @@
 require 'test/unit'
 EnvUtil.suppress_warning {require 'continuation'}
 require 'stringio'
+require_relative "sort_patterns"
 
 class TestEnumerable < Test::Unit::TestCase
   def setup
@@ -487,6 +488,131 @@ class TestEnumerable < Test::Unit::TestCase
 
     cond = ->(x, i) { [-x, i] }
     assert_equal([[3, 2], [2, 1], [2, 4], [1, 0], [1, 3]], @obj.each_with_index.sort_by(&cond))
+  end
+
+  def test_sort_by_redefined_cmp_during_iteration
+    assert_separately([], <<~'RUBY')
+      [[1, 3, 2], [1.0, 3.0, 2.0]].each do |values|
+        sorted = values.sort_by do |x|
+          if x == values.last
+            x.class.class_eval do
+              alias_method :orig_cmp, :<=>
+              def <=>(other) = -orig_cmp(other)
+            end
+          end
+          x
+        end
+        assert_equal(values.values_at(1, 2, 0), sorted)
+      end
+    RUBY
+  end
+
+  def assert_numeric_sort_by(keys)
+    # Use distinct payloads even for duplicate keys.
+    pairs = keys.each_with_index.to_a
+    sorted = pairs.sort_by(&:first)
+    assert_equal(keys.sort {|x, y| x <=> y }, sorted.map(&:first))
+    assert_equal(pairs.tally({}.compare_by_identity), sorted.tally({}.compare_by_identity))
+  end
+
+  def test_sort_by_numeric
+    SortPatterns.each do |ints|
+      assert_numeric_sort_by(ints)
+      assert_numeric_sort_by(ints.map {|x| x * 0.5 })
+      assert_numeric_sort_by(ints.map {|x| x * 1e100 })
+      assert_numeric_sort_by(ints.map.with_index {|x, i| i.odd? ? x : x.to_f })
+    end
+    assert_equal(%i[c a b], {a: 1, b: 2.5, c: -1.5}.sort_by {|_, v| v }.map(&:first))
+  end
+
+  def test_sort_by_numeric_redefined_cmp
+    assert_separately([], <<~'RUBY')
+      [Integer, Float].each do |klass|
+        klass.class_eval do
+          alias_method :orig_cmp, :<=>
+          def <=>(other) = -orig_cmp(other)
+        end
+      end
+      assert_equal([3, 2.0, 1], [1, 3, 2.0].sort_by(&:itself))
+      assert_equal([3, 2, 1], [1, 3, 2].sort_by {|i| i * 1e100 })
+    RUBY
+
+    assert_separately([], <<~'RUBY')
+      source = Object.new.extend(Enumerable)
+      source.define_singleton_method(:each) do |&emit|
+        [1, 3, 2].each(&emit)
+        Integer.class_eval do
+          alias_method :orig_cmp, :<=>
+          def <=>(other) = -orig_cmp(other)
+        end
+      end
+      assert_equal([3, 2, 1], source.sort_by(&:itself))
+    RUBY
+  end
+
+  def test_sort_by_numeric_small_tie_order
+    assert_equal(%w[c b a], [["b", 1], ["a", 1], ["c", 0]].sort_by(&:last).map(&:first))
+    assert_equal(%w[fig pear kiwi plum date apple],
+                 %w[pear fig apple kiwi plum date].sort_by(&:size))
+    rng = Random.new(20921)
+    (2..16).each do |n|
+      [
+        Array.new(n) { |i| [i, rng.rand(-2..2)] },
+        Array.new(n) { |i| [i, rng.rand(-2..2).to_f] },
+        Array.new(n) { |i| [i, i.even? ? rng.rand(-2..2) : rng.rand(-2..2).to_f] },
+        Array.new(n) { |i| [i, i.zero? ? (2**53 + 1) : rng.rand(-2..2).to_f] },
+      ].each do |pairs|
+        expected = pairs.sort_by {|idx, key| [key, idx] }
+        assert_equal(expected, pairs.sort_by(&:last))
+      end
+    end
+  end
+
+  def test_sort_by_numeric_ties
+    # Exercise pivot sampling without requiring stability or a particular permutation.
+    values = (0...512).to_a
+    expected = values.sort_by {|i| i * 17 % 31 }
+    3.times { assert_equal(expected, values.sort_by {|i| i * 17 % 31 }) }
+    assert_in_out_err([], <<~'RUBY', [expected.inspect], [], success: true)
+      p (0...512).to_a.sort_by {|i| i * 17 % 31 }
+    RUBY
+  end
+
+  def test_sort_by_numeric_precision
+    assert_numeric_sort_by([0, -0.0, 0.0, 0.0.next_float, -Float::INFINITY, Float::INFINITY])
+    assert_numeric_sort_by([(2**53).to_f, 2**53 + 1])
+    assert_numeric_sort_by([2**53 + 1, (2**53).to_f])
+    [2**53, 2**60, 2**62].each do |n|
+      [n, -n].each do |k|
+        f = k.to_f
+        near = k.positive? ? k - 1 : k + 1
+        assert_numeric_sort_by([f, near, f.next_float, f.prev_float, 2**53 + 1, -2**53 - 1])
+      end
+    end
+    assert_numeric_sort_by([2**64, 2.5, 1, -2**64])
+  end
+
+  def test_sort_by_numeric_nan
+    nan = Float::NAN
+    assert_same(nan, [nan].sort_by(&:itself).first)
+    [[nan, nan], [1, nan], [nan, 1], [1.0, 2.0, nan], [2**53 + 1, 1.0, nan]].each do |values|
+      assert_raise_with_message(ArgumentError, /comparator returned nil/) { values.sort_by(&:itself) }
+    end
+    assert_equal([1, 2], [[2, nan], [1, nan]].sort_by(&:first).map(&:first))
+  end
+
+  def test_sort_by_numeric_gc
+    # Interleaved runs force a merge of movable string payloads.
+    values = (0...300).partition(&:even?).flatten.map(&:to_s)
+    expected = (0...300).map(&:to_s)
+    sorted = EnvUtil.under_gc_stress { values.sort_by {|s| s.to_i * 1e100 } }
+    assert_equal(expected, sorted)
+    sorted = EnvUtil.under_gc_compact_stress { values.sort_by {|s| s.to_i } }
+    assert_equal(expected, sorted)
+    # 4-cursor merge of movable payloads (two 256-element runs within scratch cap).
+    runs = (0...1024).map(&:to_s)
+    sorted_runs = EnvUtil.under_gc_stress { runs.sort_by {|s| s.to_i % 256 } }
+    assert_equal(runs.sort_by {|s| s.to_i % 256 }, sorted_runs)
   end
 
   def test_sort_by_saved_block
@@ -1010,6 +1136,96 @@ class TestEnumerable < Test::Unit::TestCase
       o.define_singleton_method(:<=>) {|x| cmp}
       [o, o].min(1)
       c.call
+    end
+  end
+
+  def test_sort_by_reentered_after_each
+    omit 'requires callcc support' unless respond_to?(:callcc, true)
+
+    [16, 17].each do |n|
+      [true, false].each do |freeze_result|
+        saved = {}
+        source = Object.new.extend(Enumerable)
+        source.define_singleton_method(:each) do |&emit|
+          1.upto(n) {|i| emit.call(i) }
+          callcc {|cc| saved[:cc] = cc }
+          nil
+        end
+
+        assert_raise_with_message(RuntimeError, "sort_by reentered") do
+          result = source.sort_by {|i| -i.to_f }
+          flunk "sort_by returned twice" if saved.key?(:result)
+          result.freeze if freeze_result
+          saved[:result] = result
+          saved[:expected] = result.map(&:itself)
+          saved.fetch(:cc).call
+        end
+        assert_equal(n.downto(1).to_a, saved.fetch(:result))
+        assert_equal(saved.fetch(:expected), saved.fetch(:result))
+      end
+    end
+
+    # Resuming after each following a failed comparison must raise reentered, not re-compare.
+    saved = {}
+    cmps = 0
+    bad = Object.new
+    bad.define_singleton_method(:<=>) {|_| cmps += 1; raise ZeroDivisionError }
+    source = Object.new.extend(Enumerable)
+    source.define_singleton_method(:each) do |&emit|
+      17.times {|i| emit.call(i) }
+      callcc {|cc| saved[:cc] = cc }
+      nil
+    end
+    first_err = nil
+    assert_raise_with_message(RuntimeError, "sort_by reentered") do
+      begin
+        source.sort_by { bad }
+      rescue ZeroDivisionError => e
+        first_err = e
+      end
+      saved.fetch(:cc).call
+    end
+    assert_instance_of(ZeroDivisionError, first_err)
+    assert_equal(1, cmps)
+  end
+
+  def test_sort_by_reentered_from_cmp
+    omit 'requires callcc support' unless respond_to?(:callcc, true)
+
+    # Capture inside <=> (or a non-Integer comparator result's >) and resume with a
+    # positive result after freezing the returned array.
+    [false, true].each do |via_gt|
+      saved = {}
+      resumed = false
+      make_key = lambda do
+        k = Object.new
+        k.define_singleton_method(:<=>) do |_|
+          if via_gt
+            cmp_res = Object.new
+            cmp_res.define_singleton_method(:>) do |_|
+              callcc {|cc| saved[:cc] ||= cc }
+              resumed
+            end
+            cmp_res.define_singleton_method(:<) {|_| false }
+            cmp_res
+          else
+            callcc {|cc| saved[:cc] ||= cc }
+            resumed ? 1 : 0
+          end
+        end
+        k
+      end
+      items = [[:first, make_key.call], [:second, make_key.call]]
+
+      assert_raise_with_message(RuntimeError, "sort_by reentered") do
+        result = items.sort_by(&:last)
+        flunk "sort_by returned twice" if saved.key?(:result)
+        saved[:expected] = result.map(&:first)
+        saved[:result] = result.freeze
+        resumed = true
+        saved.fetch(:cc).call
+      end
+      assert_equal(saved.fetch(:expected), saved.fetch(:result).map(&:first))
     end
   end
 

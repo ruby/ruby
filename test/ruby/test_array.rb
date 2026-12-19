@@ -3,6 +3,7 @@
 require 'test/unit'
 require "delegate"
 require "rbconfig/sizeof"
+require_relative "sort_patterns"
 
 class TestArray < Test::Unit::TestCase
   def setup
@@ -2075,6 +2076,103 @@ class TestArray < Test::Unit::TestCase
     assert_raise(FrozenError) do
       array.sort!
     end
+  end
+
+  def test_sort_numeric
+    SortPatterns.each do |ints|
+      [ints, ints.map {|x| x * 0.5 }].each do |values|
+        a = @cls[*values]
+        expected = values.sort {|x, y| x <=> y }
+        sorted = a.sort
+        assert_instance_of(Array, sorted)
+        assert_equal(expected, sorted)
+        assert_equal(values, a)
+        assert_same(a, a.sort!)
+        assert_equal(expected, a)
+      end
+    end
+  end
+
+  def test_sort_numeric_boundaries
+    # The lowest positive flonum encoding is reserved for +0.0.
+    lo, first, hi = [0x3000000000000000, 0x3000000000000001, 0x4fffffffffffffff].pack("Q>*").unpack("G*")
+    inputs = [
+      [hi, first, -lo, -hi, 0.0],
+      [0.0, -0.0, Float::INFINITY, -Float::INFINITY, 0.0.next_float, lo],
+      [1.5, -2.5, 0.5, 0], [2, -1, 0, 1.5], [2, -1, 0, 2**100],
+    ]
+    inputs.each do |values|
+      expected = values.sort {|x, y| x <=> y }
+      a = @cls[*values]
+      [a.sort, a.sort!].each do |sorted|
+        assert_equal(expected, sorted)
+        assert_equal(values.map(&:object_id).tally, sorted.map(&:object_id).tally)
+        assert_equal(values.map {|x| [x].pack("G") }.tally, sorted.map {|x| [x].pack("G") }.tally)
+      end
+    end
+    nan = Float::NAN
+    assert_same(nan, @cls[nan].sort!.first)
+    assert_raise(ArgumentError) { @cls[1.0, nan].sort }
+    assert_raise(ArgumentError) { @cls[nan, nan].sort! }
+    assert_raise(ArgumentError) { @cls[1, 2, nil].sort }
+  end
+
+  def test_sort_numeric_redefined_cmp
+    assert_separately([], <<~'RUBY')
+      [[1, 2, 3], [1.0, 2.0, 3.0]].each do |values|
+        values.first.class.class_eval do
+          alias_method :orig_cmp, :<=>
+          def <=>(other) = -orig_cmp(other)
+        end
+        assert_equal(values.reverse, values.sort)
+        assert_equal(values.reverse, values.sort!)
+      end
+    RUBY
+  end
+
+  def test_sort_bang_numeric_frozen
+    [[], [1], [3, 1, 2], [3.0, 1.0, 2.0]].each do |values|
+      a = @cls[*values].freeze
+      assert_raise(FrozenError) { a.sort! }
+      assert_equal(values.sort {|x, y| x <=> y }, a.sort)
+      assert_equal(values, a)
+    end
+  end
+
+  def test_sort_bang_numeric_shared
+    ints = (1..300).to_a.reverse
+    [ints, ints.map(&:to_f)].each do |values|
+      a = @cls[*values]
+      copy = a.dup
+      slice = a[10, 200]
+      assert_same(a, a.sort!)
+      assert_instance_of(@cls, a)
+      assert_equal(values.reverse, a)
+      assert_equal(values, copy)
+      assert_equal(values[10, 200], slice)
+      slice.sort!
+      assert_equal(values[10, 200].reverse, slice)
+      assert_equal(values, copy)
+      prefix = copy.shift(50)
+      copy.sort!
+      assert_equal(values.first(50), prefix)
+      assert_equal(values.drop(50).reverse, copy)
+    end
+  end
+
+  def test_sort_bang_numeric_shareable
+    assert_ractor(<<~'RUBY')
+      source = Ractor.make_shareable((1..300).map(&:to_f).reverse)
+      r = Ractor.new(source) do |a|
+        begin
+          a.sort!
+        rescue FrozenError
+          a.sort
+        end
+      end
+      assert_equal((1..300).map(&:to_f), r.value)
+      assert_equal((1..300).map(&:to_f).reverse, source)
+    RUBY
   end
 
   def test_sort_with_callcc

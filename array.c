@@ -25,6 +25,7 @@
 #include "internal/proc.h"
 #include "internal/rational.h"
 #include "internal/set.h"
+#include "internal/sort.h"
 #include "internal/string.h"
 #include "internal/vm.h"
 #include "probes.h"
@@ -3648,6 +3649,69 @@ sort_2(const void *ap, const void *bp, void *dummy)
 }
 
 /*
+ * An array that consists solely of Fixnums, or solely of flonums, is
+ * sorted without calling <=>.  Two such elements that compare equal are
+ * the identical VALUE, so the result does not depend on the algorithm.
+ */
+
+static void
+sort_numeric_keys(VALUE *ptr, rb_len_t len)
+{
+    rb_numsort(ptr, len, 1);
+}
+
+/*
+ * Sorts +len+ elements at +ptr+ and returns true, if they are all
+ * Fixnums or all flonums and <=> of the class is not redefined.
+ * Otherwise returns false, leaving the elements untouched.  +len+ must
+ * be 2 or more.
+ *
+ * No Ruby calls, GC or interrupt checks are allowed while the array
+ * holds encoded keys.  Merge scratch comes from the system allocator.
+ */
+static bool
+ary_sort_numeric(VALUE *ptr, rb_len_t len)
+{
+    /* the bits that all the elements have, and that any of them has */
+    VALUE all = ptr[0];
+    rb_len_t i;
+
+    if (FIXNUM_P(ptr[0])) {
+        if (!CMP_OPTIMIZABLE(INTEGER)) return false;
+        /* with no early exit, so that compilers vectorize the loop */
+        for (i = 1; i < len; i++) {
+            all &= ptr[i];
+        }
+        if (!FIXNUM_P(all)) return false;
+        /* Fixnums are in the order of their VALUEs as signed integers */
+        sort_numeric_keys(ptr, len);
+        return true;
+    }
+#if USE_FLONUM
+    if (FLONUM_P(ptr[0])) {
+        VALUE any = ptr[0];
+        /* NaN is never a flonum */
+        if (!CMP_OPTIMIZABLE(FLOAT)) return false;
+        for (i = 1; i < len; i++) {
+            all &= ptr[i];
+            any |= ptr[i];
+        }
+        if (!(all & RUBY_FLONUM_FLAG) || (any & RUBY_FIXNUM_FLAG)) return false;
+        /* GC does not run until the keys are flonums again */
+        for (i = 0; i < len; i++) {
+            ptr[i] = rb_numsort_flonum_key(ptr[i]);
+        }
+        sort_numeric_keys(ptr, len);
+        for (i = 0; i < len; i++) {
+            ptr[i] = rb_numsort_flonum_from_key(ptr[i]);
+        }
+        return true;
+    }
+#endif
+    return false;
+}
+
+/*
  *  call-seq:
  *    sort! -> self
  *    sort! {|a, b| ... } -> self
@@ -3663,15 +3727,28 @@ rb_ary_sort_bang(VALUE ary)
     rb_ary_modify(ary);
     RUBY_ASSERT(!ARY_SHARED_P(ary));
     if (RARRAY_LEN(ary) > 1) {
-        VALUE tmp = ary_make_substitution(ary); /* only ary refers tmp */
+        VALUE tmp;
         struct ary_sort_data data;
         rb_len_t len = RARRAY_LEN(ary);
+        const bool block_given = rb_block_given_p();
+        if (!block_given) {
+            bool sorted;
+            /* rb_ary_modify has checked for freezing and detached shared storage. */
+            RARRAY_PTR_USE(ary, ptr, {
+                sorted = ary_sort_numeric(ptr, len);
+            }); /* WB: no new reference */
+            if (sorted) {
+                ary_verify(ary);
+                return ary;
+            }
+        }
+        tmp = ary_make_substitution(ary); /* only ary refers tmp */
         RBASIC_CLEAR_CLASS(tmp);
         data.ary = tmp;
         data.receiver = ary;
         RARRAY_PTR_USE(tmp, ptr, {
             ruby_qsort(ptr, len, sizeof(VALUE),
-                       rb_block_given_p()?sort_1:sort_2, &data);
+                       block_given ? sort_1 : sort_2, &data);
         }); /* WB: no new reference */
         rb_ary_modify(ary);
         if (ARY_EMBED_P(tmp)) {
