@@ -216,12 +216,6 @@ rb_get_def_original_id(const rb_method_definition_t *def)
 }
 
 VALUE
-rb_get_def_original_module(const rb_method_definition_t *def)
-{
-    return def->original_module;
-}
-
-VALUE
 rb_get_def_bmethod_proc(rb_method_definition_t *def)
 {
     RUBY_ASSERT(def->type == VM_METHOD_TYPE_BMETHOD);

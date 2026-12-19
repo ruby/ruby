@@ -530,17 +530,13 @@ pub extern "C" fn rb_zjit_constant_state_changed(id: ID, klass: VALUE) {
     });
 }
 
-/// Clear `self_is_heap_object` on `iseq` and invalidate any version compiled with it.
+/// Invalidate any compiled version of `iseq` that assumed `self_is_heap_object`.
 fn invalidate_self_is_heap_object(cb: &mut CodeBlock, iseq: IseqPtr) -> bool {
     let payload_ptr = get_iseq_payload_ptr(iseq);
     if payload_ptr.is_null() {
         return false;
     }
     let payload = payload_ptr_as_mut(payload_ptr);
-    if !payload.self_is_heap_object {
-        return false;
-    }
-    payload.self_is_heap_object = false;
 
     let mut invalidated = false;
     for version in &mut payload.versions {
@@ -558,7 +554,7 @@ fn invalidate_self_is_heap_object(cb: &mut CodeBlock, iseq: IseqPtr) -> bool {
 /// change, and let any change invalidate the others. A class body and the methods defined in it
 /// share a cref, so this covers more patch points than the ones that came from `iseq`.
 #[unsafe(no_mangle)]
-pub extern "C" fn rb_zjit_iseq_cref_rebound(iseq: IseqPtr) {
+pub extern "C" fn rb_zjit_iseq_cref_rebound(iseq: IseqPtr, had_self_is_heap_object: bool) {
     // If ZJIT isn't enabled, do nothing
     if !zjit_enabled_p() {
         return;
@@ -595,8 +591,11 @@ pub extern "C" fn rb_zjit_iseq_cref_rebound(iseq: IseqPtr) {
                 }
             }).collect();
         }
+        if invalidated.is_empty() && !had_self_is_heap_object {
+            return;
+        }
         let cb = ZJITState::get_code_block();
-        let self_invalidated = invalidate_self_is_heap_object(cb, iseq);
+        let self_invalidated = had_self_is_heap_object && invalidate_self_is_heap_object(cb, iseq);
         if invalidated.is_empty() && !self_invalidated {
             return;
         }

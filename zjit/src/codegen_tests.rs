@@ -12602,3 +12602,41 @@ fn test_defined_module_method_immediate_self() {
         [a.bar_mod, a.bar_mod, a.bar_mod, 1.foo_mod]
     "#), @"[42, 42, 42, nil]");
 }
+
+#[test]
+fn test_rebound_class_body_iseq_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        i = 0
+        r = nil
+        while i < 2
+          Object.send(:remove_const, :ReboundClassBody) if Object.const_defined?(:ReboundClassBody)
+          ReboundClassBody = i == 0 ? Class.new : Integer
+          class ReboundClassBody
+            def foo_rebound_body = @x
+          end
+          if i == 0
+            a = ReboundClassBody.new
+            a.instance_variable_set(:@x, 42)
+            r = [a.foo_rebound_body, a.foo_rebound_body, a.foo_rebound_body]
+          end
+          i += 1
+        end
+        r << 1.foo_rebound_body
+    "#), @"[42, 42, 42, nil]");
+}
+
+#[test]
+fn test_rebound_iseq_eval_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        iseq = RubyVM::InstructionSequence.compile("class ReboundIseqEval; def foo_iseq_eval = @x; end")
+        ReboundIseqEval = Class.new
+        iseq.eval
+        a = ReboundIseqEval.new
+        a.instance_variable_set(:@x, 42)
+        r = [a.foo_iseq_eval, a.foo_iseq_eval, a.foo_iseq_eval]
+        Object.send(:remove_const, :ReboundIseqEval)
+        ReboundIseqEval = Integer
+        iseq.eval
+        r << 1.foo_iseq_eval
+    "#), @"[42, 42, 42, nil]");
+}
