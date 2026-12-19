@@ -12536,3 +12536,107 @@ fn test_spilled_vreg_parallel_copy_cycle() {
         [test(1, 2, 3, 1), test(1, 2, 3, 2), test(1, 2, 3, 5)]
     "#), @"[[2, 3, 1], [3, 1, 2], [3, 1, 2]]");
 }
+
+#[test]
+fn test_shared_class_eval_iseq_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        class A; end
+        [A, Integer].each do |klass|
+          klass.class_eval do
+            def foo = @x
+          end
+        end
+        a = A.new
+        a.instance_variable_set(:@x, 42)
+        [a.foo, a.foo, a.foo, 1.foo]
+    "#), @"[42, 42, 42, nil]");
+}
+
+#[test]
+fn test_rebound_class_eval_iseq_after_compile_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        class A; end
+        define_foo = proc do |klass|
+          klass.class_eval do
+            def foo = @x
+          end
+        end
+        define_foo.call(A)
+        a = A.new
+        a.instance_variable_set(:@x, 42)
+        r = [a.foo, a.foo, a.foo]
+        define_foo.call(Integer)
+        r << 1.foo
+    "#), @"[42, 42, 42, nil]");
+}
+
+#[test]
+fn test_aliased_object_method_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        class Object
+          def foo_obj = @x
+        end
+        class A
+          alias_method :bar_obj, :foo_obj
+        end
+        a = A.new
+        a.instance_variable_set(:@x, 42)
+        [a.bar_obj, a.bar_obj, a.bar_obj, 1.foo_obj]
+    "#), @"[42, 42, 42, nil]");
+}
+
+#[test]
+fn test_defined_module_method_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        module M
+          def foo_mod = @x
+        end
+        class A
+          define_method(:bar_mod, M.instance_method(:foo_mod))
+        end
+        class Integer
+          include M
+        end
+        a = A.new
+        a.instance_variable_set(:@x, 42)
+        [a.bar_mod, a.bar_mod, a.bar_mod, 1.foo_mod]
+    "#), @"[42, 42, 42, nil]");
+}
+
+#[test]
+fn test_rebound_class_body_iseq_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        i = 0
+        r = nil
+        while i < 2
+          Object.send(:remove_const, :ReboundClassBody) if Object.const_defined?(:ReboundClassBody)
+          ReboundClassBody = i == 0 ? Class.new : Integer
+          class ReboundClassBody
+            def foo_rebound_body = @x
+          end
+          if i == 0
+            a = ReboundClassBody.new
+            a.instance_variable_set(:@x, 42)
+            r = [a.foo_rebound_body, a.foo_rebound_body, a.foo_rebound_body]
+          end
+          i += 1
+        end
+        r << 1.foo_rebound_body
+    "#), @"[42, 42, 42, nil]");
+}
+
+#[test]
+fn test_rebound_iseq_eval_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        iseq = RubyVM::InstructionSequence.compile("class ReboundIseqEval; def foo_iseq_eval = @x; end")
+        ReboundIseqEval = Class.new
+        iseq.eval
+        a = ReboundIseqEval.new
+        a.instance_variable_set(:@x, 42)
+        r = [a.foo_iseq_eval, a.foo_iseq_eval, a.foo_iseq_eval]
+        Object.send(:remove_const, :ReboundIseqEval)
+        ReboundIseqEval = Integer
+        iseq.eval
+        r << 1.foo_iseq_eval
+    "#), @"[42, 42, 42, nil]");
+}
