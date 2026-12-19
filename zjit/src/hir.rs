@@ -4382,9 +4382,8 @@ impl Function {
         !callee_params.flags.accepts_no_block() && callee_params.flags.use_block() && local_params.flags.has_block()
     }
 
-    /// Whether a block arg has been profiled only as the block param proxy, which getblockparamproxy
-    /// pushes for an unmodified block param with a block, or as nil, at least once as the proxy.
-    fn is_block_param_proxy_or_nil(&self, block_arg: InsnId, state: InsnId) -> bool {
+    /// Whether `block_arg` was profiled as `rb_block_param_proxy` (and optionally `nil`).
+    fn is_resolvable_block_param_proxy(&self, block_arg: InsnId, state: InsnId) -> bool {
         let Some(profiles) = self.profiles.as_ref() else {
             return false;
         };
@@ -5394,7 +5393,7 @@ impl Function {
                 let original_argc = args.len();
                 let statically_nil = self.is_a(block_arg, types::NilClass);
                 let forward_block_specval = !statically_nil
-                    && self.is_block_param_proxy_or_nil(block_arg, state)
+                    && self.is_resolvable_block_param_proxy(block_arg, state)
                     && Self::can_forward_block_specval(cme, self.frame_state_iseq(state));
                 let allowed_flags = if forward_block_specval {
                     VM_CALL_ARGS_BLOCKARG | VM_CALL_ARGS_SPLAT
