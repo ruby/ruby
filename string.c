@@ -524,8 +524,7 @@ rb_fstring(VALUE str)
             return str;
         }
 
-        if (FL_TEST_RAW(str, STR_SHARED_ROOT | STR_SHARED) == STR_SHARED_ROOT) {
-            RUBY_ASSERT(OBJ_FROZEN(str));
+        if (OBJ_FROZEN_RAW(str)) {
             return str;
         }
     }
@@ -634,6 +633,12 @@ fstring_concurrent_set_create(VALUE str, void *data)
     else {
         if (!OBJ_FROZEN(str) || CHILLED_STRING_P(str)) {
             str = str_new_frozen(rb_cString, str);
+        }
+        else if (STR_SHARED_P(str)) {
+            VALUE copy = str_new(rb_cString, RSTRING_PTR(str), RSTRING_LEN(str));
+            rb_enc_copy(copy, str);
+            OBJ_FREEZE(copy);
+            str = copy;
         }
         if (STR_SHARED_P(str)) { /* str should not be shared */
             /* shared substring  */
