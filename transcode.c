@@ -64,6 +64,8 @@ static VALUE sym_finished;
 static VALUE sym_after_output;
 static VALUE sym_incomplete_input;
 
+static inline VALUE str_encode_associate(VALUE str, int encidx);
+
 static unsigned char *
 allocate_converted_string(const char *sname, const char *dname,
         const unsigned char *str, size_t len,
@@ -2903,9 +2905,13 @@ str_transcode0(int argc, VALUE *argv, VALUE *self, int ecflags, VALUE ecopts)
     else {
         if (senc && denc && !rb_enc_asciicompat(senc) && !rb_enc_asciicompat(denc)) {
             rb_encoding *utf8 = rb_utf8_encoding();
-            str = rb_enc_associate(rb_str_dup(str), senc);
-            str = rb_str_encode(str, rb_enc_from_encoding(utf8),
-                                ecflags & ECONV_ERROR_HANDLER_MASK, ecopts);
+            VALUE encs[] = {rb_enc_from_encoding(utf8), rb_enc_from_encoding(senc)};
+            VALUE newstr = str;
+            int encidx = str_transcode0(numberof(encs), encs, &newstr,
+                                        ecflags & ECONV_ERROR_HANDLER_MASK, ecopts);
+            if (encidx >= 0 && newstr != str) {
+                str = str_encode_associate(newstr, encidx);
+            }
             senc = utf8;
             sname = "UTF-8";
         }
