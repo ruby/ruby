@@ -85,11 +85,33 @@ class TestThreadQueue < Test::Unit::TestCase
     end
   end
 
+  def test_queue_initialize_twice
+    q = Thread::Queue.new([1, 2])
+    assert_raise_with_message(RuntimeError, /twice/) { q.send(:initialize) }
+    assert_raise_with_message(RuntimeError, /twice/) { q.send(:initialize, [3]) }
+    assert_equal(2, q.size)
+    assert_equal(1, q.pop)
+
+    q = Thread::Queue.allocate
+    obj = Object.new
+    obj.define_singleton_method(:to_a) { q.send(:initialize); [1] }
+    assert_raise_with_message(RuntimeError, /twice/) { q.send(:initialize, obj) }
+    assert_equal(0, q.size)
+  end
+
   def test_sized_queue_initialize
     q = Thread::SizedQueue.new(1)
     assert_equal 1, q.max
     assert_raise(ArgumentError) { Thread::SizedQueue.new(0) }
     assert_raise(ArgumentError) { Thread::SizedQueue.new(-1) }
+  end
+
+  def test_sized_queue_initialize_twice
+    q = Thread::SizedQueue.new(2)
+    q.push(1)
+    assert_raise_with_message(RuntimeError, /twice/) { q.send(:initialize, 3) }
+    assert_equal(2, q.max)
+    assert_equal(1, q.pop)
   end
 
   def test_sized_queue_assign_max
