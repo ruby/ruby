@@ -592,6 +592,7 @@ class TestRubyLiteral < Test::Unit::TestCase
       ->(h) { {**h, **nil, **h} },
       ->(h) { {b: 2, **h} },
       ->(h) { kw.(**h, a: 1) },
+      ->(h) { kw.(**h, **{}) },
       ->(h) { kw.(**h, **nil) },
       ->(h) { kw.(**nil, **h) },
     ]
