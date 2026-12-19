@@ -740,19 +740,9 @@ impl Assembler {
                 }
             }
 
-            /// Check if an operand aliases the given register (either as a
-            /// register operand or as a memory base).
-            fn aliases_reg(opnd: &Opnd, reg: Reg) -> bool {
-                match opnd {
-                    Opnd::Reg(r) => r.reg_no == reg.reg_no,
-                    Opnd::Mem(Mem { base: MemBase::Reg(reg_no), .. }) => *reg_no == reg.reg_no,
-                    _ => false,
-                }
-            }
-
             // Moving truthy into out would clobber falsy if falsy aliases out. Moving falsy
             // first is safe then, since x86_scratch_split never leaves both operands in memory.
-            let (first, second, cmov) = if out != truthy && aliases_reg(&falsy, out_reg) {
+            let (first, second, cmov) = if out != truthy && Assembler::has_reg(falsy, out_reg) {
                 (falsy, truthy, cmov_fn)
             } else {
                 (truthy, falsy, cmov_neg)
