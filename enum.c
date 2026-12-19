@@ -1437,21 +1437,23 @@ sort_by_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, _data))
     return Qnil;
 }
 
-static int
-sort_by_cmp(const void *ap, const void *bp, void *data)
+static void
+sort_by_reentered(VALUE ary)
 {
-    VALUE a;
-    VALUE b;
-    VALUE ary = (VALUE)data;
-
     if (RBASIC(ary)->klass) {
         rb_raise(rb_eRuntimeError, "sort_by reentered");
     }
+}
 
-    a = *(VALUE *)ap;
-    b = *(VALUE *)bp;
-
-    return OPTIMIZED_CMP(a, b);
+/* A continuation can resume a comparison after sort_by has returned.  By then
+ * ary has been resized and the sort's pointers into it are stale, so check
+ * before handing control back to the sort. */
+static int
+sort_by_cmpint(VALUE ary, VALUE cmp, VALUE a, VALUE b)
+{
+    int ret = rb_cmpint(cmp, a, b);
+    sort_by_reentered(ary);
+    return ret;
 }
 
 
@@ -1626,6 +1628,25 @@ rb_uniform_intro_sort_2(struct rb_uniform_sort_data* ptr_begin,
 
 #undef uless
 
+/* Pairs whose keys are not uniform need a general comparison, which can call
+ * Ruby code and so must not run inside qsort_r. */
+static inline bool
+rb_sort_by_pair_is_less(struct rb_uniform_sort_data a,
+                        struct rb_uniform_sort_data b, void *arg)
+{
+    VALUE ary = (VALUE)arg;
+
+    sort_by_reentered(ary);
+#define rb_cmpint(cmp, a, b) sort_by_cmpint(ary, cmp, a, b)
+    return OPTIMIZED_CMP(a.v, b.v) < 0;
+#undef rb_cmpint
+}
+
+#define SORT_NAME rb_sort_by_pair
+#define SORT_ELEM struct rb_uniform_sort_data
+#define SORT_LESS(a, b, arg) rb_sort_by_pair_is_less(a, b, arg)
+#include "sort_template.h"
+
 
 /*
  *  call-seq:
@@ -1751,8 +1772,9 @@ enum_sort_by(VALUE obj)
         }
         else {
             RARRAY_PTR_USE(ary, ptr,
-                           ruby_qsort(ptr, RARRAY_LEN(ary)/2, 2*sizeof(VALUE),
-                                      sort_by_cmp, (void *)ary));
+                           rb_sort_by_pair_sort((struct rb_uniform_sort_data*)ptr,
+                                                (struct rb_uniform_sort_data*)(ptr + RARRAY_LEN(ary)),
+                                                (void *)ary));
         }
     }
     if (RBASIC(ary)->klass) {
@@ -1997,6 +2019,33 @@ nmin_block_cmp(const void *ap, const void *bp, void *_data)
     return cmpint_reenter_check(data, cmp, a, b);
 }
 
+/* nmin_cmp and nmin_block_cmp both read only the first VALUE of an element, so
+ * one instantiation per layout covers either of them. */
+static inline bool
+nmin_value_is_less(VALUE a, VALUE b, void *arg)
+{
+    struct nmin_data *data = arg;
+    return (*data->cmpfunc)(&a, &b, data) < 0;
+}
+
+#define SORT_NAME nmin_value
+#define SORT_ELEM VALUE
+#define SORT_LESS(a, b, arg) nmin_value_is_less(a, b, arg)
+#include "sort_template.h"
+
+static inline bool
+nmin_pair_is_less(struct rb_uniform_sort_data a,
+                  struct rb_uniform_sort_data b, void *arg)
+{
+    struct nmin_data *data = arg;
+    return (*data->cmpfunc)(&a, &b, data) < 0;
+}
+
+#define SORT_NAME nmin_pair
+#define SORT_ELEM struct rb_uniform_sort_data
+#define SORT_LESS(a, b, arg) nmin_pair_is_less(a, b, arg)
+#include "sort_template.h"
+
 static void
 nmin_filter(struct nmin_data *data)
 {
@@ -2175,10 +2224,9 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
     if (by) {
         rb_len_t i;
         RARRAY_PTR_USE(result, ptr, {
-            ruby_qsort(ptr,
-                       RARRAY_LEN(result)/2,
-                       sizeof(VALUE)*2,
-                       m->cmpfunc, (void *)m);
+            nmin_pair_sort((struct rb_uniform_sort_data *)ptr,
+                           (struct rb_uniform_sort_data *)(ptr + RARRAY_LEN(result)),
+                           m);
             for (i=1; i<RARRAY_LEN(result); i+=2) {
                 ptr[i/2] = ptr[i];
             }
@@ -2187,8 +2235,7 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
     }
     else {
         RARRAY_PTR_USE(result, ptr, {
-            ruby_qsort(ptr, RARRAY_LEN(result), sizeof(VALUE),
-                       m->cmpfunc, (void *)m);
+            nmin_value_sort(ptr, ptr + RARRAY_LEN(result), m);
         });
     }
     if (rev) {
