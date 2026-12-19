@@ -2930,8 +2930,8 @@ const FORWARDABLE_CALLEE_BLOCKERS: u32 =
     // case: pass `...` to a `...` callee, which sets the caller's callinfo into the callee's `...`
     // local variable. It needs to be specialized differently.
     VM_CALL_FORWARDING
-    // We only support `def foo(...)` cases for now.
-    | VM_CALL_ARGS_SPLAT | VM_CALL_KW_SPLAT | VM_CALL_ARGS_BLOCKARG;
+    // We only support `def foo(...)` cases for now (`&block` is already stripped before `can_direct_send`).
+    | VM_CALL_ARGS_SPLAT | VM_CALL_KW_SPLAT;
 
 /// Check if we can emit SendDirect to the given ISEQ with the given arguments.
 fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_block: bool, caller_splat: Option<CallerSplat>) -> Result<(), SendDirectFailure> {
@@ -5489,10 +5489,7 @@ impl Function {
         // Only specialize positional-positional calls
         // TODO(max): Handle other kinds of parameter passing
         let iseq = unsafe { get_def_iseq_ptr((*cme).def) };
-        let mut caller_args = CallerArguments::new(&args, ci);
-        if block_specval_arg.is_some() {
-            caller_args.flags &= !VM_CALL_ARGS_BLOCKARG;
-        }
+        let caller_args = CallerArguments::new(&args, ci);
         let caller_splat = if let Some(arg_idx) = caller_args.splat_arg_idx {
             // Count the profile shape for every caller-splat execution;
             // complex_arg_pass_caller_splat separately tracks fallbacks.
