@@ -1221,7 +1221,7 @@ error:
 #ifdef FLOATING_POINT
 
 extern char *BSD__dtoa(double, int, int, int *, int *, char **);
-extern char *BSD__hdtoa(double, const char *, int, int *, int *, char **);
+extern int BSD__hdtoa(double, const char *, int, int *, int *, char *);
 
 static char *
 cvt(double value, int ndigits, int flags, char *sign, int *decpt, int ch, int *length, char *buf)
@@ -1243,17 +1243,19 @@ cvt(double value, int ndigits, int flags, char *sign, int *decpt, int ch, int *l
 	    *sign = '\000';
 	}
 	if (ch == 'a' || ch =='A') {
-	    digits = BSD__hdtoa(value,
+	    int n = BSD__hdtoa(value,
 		    ch == 'a' ? lower_hexdigits : upper_hexdigits,
-		    ndigits, decpt, &dsgn, &rve);
+		    ndigits, decpt, &dsgn, buf);
+	    buf[n] = 0;
+	    rve = buf + n;
 	}
 	else {
 	    digits = BSD__dtoa(value, mode, ndigits, decpt, &dsgn, &rve);
+	    buf[0] = 0; /* rve - digits may be 0 */
+	    memcpy(buf, digits, rve - digits);
+	    rve = buf + (rve - digits);
+	    free(digits);
 	}
-	buf[0] = 0; /* rve - digits may be 0 */
-	memcpy(buf, digits, rve - digits);
-	rve = buf + (rve - digits);
-	free(digits);
 	digits = buf;
 	if (flags & ALT) {	/* Print trailing zeros */
 		bp = digits + ndigits;

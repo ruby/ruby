@@ -194,6 +194,25 @@ class TestFloat < Test::Unit::TestCase
     assert_equal(1.0, x, ->{"%a" % x})
   end
 
+  def test_strtod_hex_rounding
+    # Digits beyond the 53 bits of a double round to nearest, ties to even
+    assert_equal(1.0, Float("0x1.00000000000008p0"))
+    assert_equal(1.0.next_float.next_float, Float("0x1.00000000000018p0"))
+    assert_equal(1.0.next_float, Float("0x1.0000000000000801p0"))
+
+    # Subnormals round to a multiple of 2**-1074
+    assert_equal(1.0e-323, Float("0x1.8p-1074"))
+    assert_equal(5.0e-324, Float("0x1.7ffffffffffffffp-1074"))
+    assert_equal(0.0, Float("0x1p-1075"))
+    assert_equal(5.0e-324, Float("0x1.0000000000000000001p-1075"))
+
+    # Rounding up past Float::MAX gives Infinity
+    assert_equal(Float::MAX, Float("0x1.fffffffffffff7ffp1023"))
+    suppress_warning do
+      assert_equal(Float::INFINITY, Float("0x1.fffffffffffff8p1023"))
+    end
+  end
+
   def test_divmod
     assert_equal([2, 3.5], 11.5.divmod(4))
     assert_equal([-3, -0.5], 11.5.divmod(-4))
