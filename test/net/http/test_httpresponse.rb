@@ -57,6 +57,26 @@ EOS
     end
   end
 
+  def test_read_body_content_range_without_content_length
+    io = dummy_io(<<EOS)
+HTTP/1.1 206 Partial Content
+Connection: close
+Content-Range: bytes 0-4/100
+
+hello, world
+EOS
+
+    res = Net::HTTPResponse.read_new(io)
+
+    body = nil
+
+    res.reading_body io, true do
+      body = res.read_body
+    end
+
+    assert_equal "hello, world\r\n", body
+  end
+
   def test_chunk_size_line_too_long
     io = endless_io("HTTP/1.1 200 OK\nTransfer-Encoding: chunked\n\n")
     res = Net::HTTPResponse.read_new(io)

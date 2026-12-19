@@ -628,11 +628,6 @@ class Net::HTTPResponse
           @socket.read clen, dest, @ignore_eof
           return
         end
-        clen = range_length()
-        if clen
-          @socket.read clen, dest
-          return
-        end
       end
       @socket.read_all dest
     end
