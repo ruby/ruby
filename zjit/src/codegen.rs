@@ -411,12 +411,12 @@ pub fn trace_compile_size(cb: &CodeBlock, name: &'static str, start_pos: usize) 
 /// Like [`trace_compile_size`], but only builds the name when tracing is enabled.
 pub fn trace_compile_size_with<S: AsRef<str>>(cb: &CodeBlock, name: impl FnOnce() -> S, start_pos: usize) {
     if get_option!(trace_compiles, false) {
-        if let Some(tracer) = ZJITState::get_tracer() {
+        ZJITState::with_tracer(|tracer| {
             let end_pos = cb.get_write_pos();
             let size = end_pos.saturating_sub(start_pos) as u64;
             tracer.write_compile_size(name().as_ref(), size, end_pos as u64);
             tracer.write_code_size_counter(size, end_pos as u64);
-        }
+        });
     }
 }
 
