@@ -2432,6 +2432,13 @@ class TestTranscode < Test::Unit::TestCase
     assert_equal("\"\uFFFD x\uFFFD\"".encode("UTF-16LE"), s.encode("UTF-16LE", xml: :attr, invalid: :replace, newline: :crlf))
   end
 
+  def test_newline_decorator_with_replacement
+    assert_equal("\r\n x", "\u00E9 x".encode("US-ASCII", newline: :crlf, undef: :replace, replace: "\n"))
+    assert_equal("\r x", "\u00E9 x".encode("US-ASCII", newline: :cr, undef: :replace, replace: "\n"))
+    assert_equal("a\n?", "a\r\u2661".encode("US-ASCII", newline: :universal, undef: :replace))
+    assert_equal("a\n?", "a\r\u2661".encode("US-ASCII", newline: :lf, undef: :replace))
+  end
+
   def test_ractor_lazy_load_encoding
     assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
     begin;
