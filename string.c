@@ -4648,16 +4648,13 @@ str_rindex(VALUE str, VALUE sub, const char *s, rb_encoding *enc)
     c = *t & 0xff;
     searchlen = s - sbeg + 1;
 
-    if (s + slen <= e && memcmp(s, t, slen) == 0) {
-        return s - sbeg;
-    }
-
     do {
         hit = memrchr(sbeg, c, searchlen);
         if (!hit) break;
         adjusted = rb_enc_left_char_head(sbeg, hit, e, enc);
         if (hit != adjusted) {
-            searchlen = adjusted - sbeg;
+            /* hit is inside a character, which could still start a match */
+            searchlen = adjusted - sbeg + 1;
             continue;
         }
         if (hit + slen <= e && memcmp(hit, t, slen) == 0)
@@ -6125,6 +6122,7 @@ rb_str_slice_bang(int argc, VALUE *argv, VALUE str)
             slen -= len;
             STR_SET_LEN(str, slen);
             TERM_FILL(&sptr[slen], TERM_LEN(str));
+            ENC_CODERANGE_CLEAR(str);
         }
     }
     return result;
