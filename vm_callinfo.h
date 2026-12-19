@@ -342,6 +342,7 @@ cc_check_class(VALUE klass)
 VALUE rb_vm_cc_table_create(size_t capa);
 VALUE rb_vm_cc_table_dup(VALUE old_table);
 void rb_vm_cc_table_delete(VALUE table, ID mid);
+void rb_vm_trim_metaclass_cc_table(VALUE klass);
 
 static inline void vm_cc_attr_index_set(const struct rb_callcache *cc, uint64_t packed_cache);
 
