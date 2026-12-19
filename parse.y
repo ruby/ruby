@@ -6832,7 +6832,11 @@ assocs		: assoc
                             if (!RNODE_LIST(tail)->nd_head && nd_type_p(n, NODE_LIST) &&
                                 nd_type_p((n = RNODE_LIST(n)->nd_head), NODE_HASH)) {
                                 /* DSTAR */
-                                tail = RNODE_HASH(n)->nd_head;
+                                NODE *hash = RNODE_HASH(n)->nd_head;
+                                /* A second splat makes the compiler build a fresh keyword hash. */
+                                if (hash || RNODE_LIST(assocs)->nd_head || RNODE_LIST(assocs)->as.nd_alen != 2) {
+                                    tail = hash;
+                                }
                             }
                             if (tail) {
                                 assocs = list_concat(assocs, tail);
