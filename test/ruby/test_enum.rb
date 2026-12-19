@@ -1425,6 +1425,23 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal(12, not_a_range.new.sum)
   end
 
+  def test_range_sum_init_type
+    bug22783 = '[Bug #22783]'
+    assert_equal(55r, (1..10).sum(0r), bug22783)
+    assert_kind_of(Rational, (1..10).sum(0r), bug22783)
+    assert_equal(91/2r, (1...10).sum(1/2r), bug22783)
+    assert_equal(0r, (5..1).sum(0r), bug22783)
+    assert_equal((1..10**20).sum + 1/3r, (1..10**20).sum(1/3r), bug22783)
+    assert_equal(Complex(55, 1), (1..10).sum(Complex(0, 1)), bug22783)
+
+    money = Struct.new(:amount) do
+      def +(other) = self.class.new(amount + other)
+    end
+    assert_equal(money.new(6), (1..3).sum(money.new(0)), bug22783)
+
+    assert_raise_with_message(TypeError, /Integer into String/, bug22783) {(1..3).sum("1.5")}
+  end
+
   def test_uniq
     src = [1, 1, 1, 1, 2, 2, 3, 4, 5, 6]
     assert_equal([1, 2, 3, 4, 5, 6], src.uniq.to_a)
