@@ -1,3 +1,5 @@
+# frozen-string-literal: true
+
 # Ractor.new creates a new \Ractor, which can run in parallel with other ractors.
 #
 #     # The simplest ractor
@@ -393,13 +395,14 @@ class Ractor
   alias << send
 
   def inspect
-    loc  = __builtin_cexpr! %q{ RACTOR_PTR(self)->loc }
+    str = __builtin_cexpr! %q{ rb_sprintf("#<Ractor:#%llu", rb_ractor_id(RACTOR_PTR(self))) }
+    sep = " "
     name = __builtin_cexpr! %q{ RACTOR_PTR(self)->name }
-    id   = __builtin_cexpr! %q{ ULL2NUM(rb_ractor_id(RACTOR_PTR(self))) }
-    status = __builtin_cexpr! %q{
-      rb_str_new2(RACTOR_PTR(self)->status_ == ractor_terminated ? "terminated" : "running")
-    }
-    "#<Ractor:##{id}#{name ? ' '+name : ''}#{loc ? " " + loc : ''} #{status}>"
+    str << sep << name if name
+    loc  = __builtin_cexpr! %q{ RACTOR_PTR(self)->loc }
+    str << sep << loc if loc
+    terminated = __builtin_cexpr! %q{ RBOOL(RACTOR_PTR(self)->status_ == ractor_terminated) }
+    str << sep << (terminated ? "terminated" : "running")  << ">"
   end
 
   #
@@ -884,11 +887,11 @@ class Ractor
     # call-seq:
     #    port.inspect -> string
     def inspect
-      "#<Ractor::Port to:\##{
-        __builtin_cexpr! "ULL2NUM(rb_ractor_id(RACTOR_PORT_PTR(self)->r))"
-      } id:#{
-        __builtin_cexpr! "SIZET2NUM(ractor_port_id(RACTOR_PORT_PTR(self)))"
-      }>"
+      __builtin.cexpr! %q{
+        rb_sprintf("#<Ractor::Port to:#%llu id:%zd>",
+                   rb_ractor_id(RACTOR_PORT_PTR(self)->r),
+                   ractor_port_id(RACTOR_PORT_PTR(self)))
+      }
     end
   end
 end
