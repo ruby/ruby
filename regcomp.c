@@ -2265,6 +2265,20 @@ quantifiers_memory_node_info(Node* node)
 }
 #endif /* USE_MONOMANIAC_CHECK_CAPTURES_IN_ENDLESS_REPEAT */
 
+/* The minimum length of a subject that matches a case folded string made by
+ * expand_case_fold_make_rem_string().  A character of the subject can fold
+ * into up to ONIGENC_MAX_COMP_CASE_FOLD_CODE_LEN characters, e.g. U+0390
+ * into U+03B9 U+0308 U+0301. */
+static OnigDistance
+case_fold_rem_string_min_len(OnigEncoding enc, const UChar* s, const UChar* end)
+{
+  int n = onigenc_strlen(enc, s, end);
+  int m = (n + ONIGENC_MAX_COMP_CASE_FOLD_CODE_LEN - 1)
+          / ONIGENC_MAX_COMP_CASE_FOLD_CODE_LEN;
+
+  return (OnigDistance )ONIGENC_MBC_MINLEN(enc) * (OnigDistance )m;
+}
+
 static int
 get_min_match_length(Node* node, OnigDistance *min, ScanEnv* env)
 {
@@ -2333,7 +2347,10 @@ get_min_match_length(Node* node, OnigDistance *min, ScanEnv* env)
   case NT_STR:
     {
       StrNode* sn = NSTR(node);
-      *min = sn->end - sn->s;
+      if (NSTRING_IS_DONT_GET_OPT_INFO(node))
+        *min = case_fold_rem_string_min_len(env->enc, sn->s, sn->end);
+      else
+        *min = sn->end - sn->s;
     }
     break;
 
@@ -2426,7 +2443,13 @@ get_max_match_length(Node* node, OnigDistance *max, ScanEnv* env)
   case NT_STR:
     {
       StrNode* sn = NSTR(node);
-      *max = sn->end - sn->s;
+      if (NSTRING_IS_DONT_GET_OPT_INFO(node)) {
+        /* case folded: a character of the subject can be longer */
+        int n = onigenc_strlen(env->enc, sn->s, sn->end);
+        *max = (OnigDistance )ONIGENC_MBC_MAXLEN_DIST(env->enc) * (OnigDistance )n;
+      }
+      else
+        *max = sn->end - sn->s;
     }
     break;
 
@@ -5078,7 +5101,7 @@ optimize_node_left(Node* node, NodeOptInfo* opt, OptEnv* env)
 
         if (NSTRING_IS_DONT_GET_OPT_INFO(node)) {
           int n = onigenc_strlen(env->enc, sn->s, sn->end);
-          min = (OnigDistance )ONIGENC_MBC_MINLEN(env->enc) * (OnigDistance)n;
+          min = case_fold_rem_string_min_len(env->enc, sn->s, sn->end);
           max = (OnigDistance )ONIGENC_MBC_MAXLEN_DIST(env->enc) * (OnigDistance)n;
         }
         else {

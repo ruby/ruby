@@ -2604,6 +2604,29 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal(0, /kkkk\z/i =~ "\u212a" * 4)
   end
 
+  def test_ignorecase_multi_char_fold_length_estimate
+    assert_equal(0, /k\u0390\z/i =~ "k\u0390")
+    assert_equal(1, /k\u0390\z/i =~ "x\u212a\u0390")
+    assert_equal(0, /k\u0390\Z/i =~ "k\u0390\n")
+    assert_equal(0, /\u023e\u0390\z/i =~ "\u023e\u0390")
+    assert_equal(0, /\u00df\u0390\z/i =~ "\u00df\u0390")
+    assert_equal(15, ("z" * 15 + "\u00df\u0390").rindex(/\u00df\u0390\z/i))
+    assert_nil(/k\u0390\z/i =~ "k\u0390x")
+    assert_equal(0, /(?i:\u00df\u0390)x/ =~ "\u00df\u0390x")
+    %w[UTF-16LE UTF-32BE ISO-8859-1].each do |enc|
+      re = Regexp.new("\u00df\u00df\\z".encode(enc), Regexp::IGNORECASE)
+      assert_equal(0, re =~ "\u00df\u00df".encode(enc), enc)
+    end
+  end
+
+  def test_backref_to_multi_char_fold_length_estimate
+    assert_equal(0, /(?i:(k\u0390))\1\z/ =~ "k\u0390k\u0390")
+    assert_equal(0, /(?i:(\u00df\u0390))\1\z/ =~ "\u00df\u0390\u00df\u0390")
+    assert_equal(0, /(?i:(\u00df\u0390))\1x/ =~ "\u00df\u0390\u00df\u0390x")
+    assert_equal(0, /(?i:(kk))\1\z/ =~ "\u212a" * 4)
+    assert_nil(/(?i:(k\u0390))\1\z/ =~ "k\u0390K\u0390")
+  end
+
   def test_match_cache_large_table
     # The match cache table has a bit for each point (about 200,000 here) at
     # each position; past 64 MB it is sparse.  It had no bound: a large pattern
