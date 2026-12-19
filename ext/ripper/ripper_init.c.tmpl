@@ -26,10 +26,7 @@ enum lex_type {
 struct ripper {
     rb_parser_t *p;
     enum lex_type type;
-    union {
-       struct lex_pointer_string ptr_str;
-       VALUE val;
-    } data;
+    VALUE src;
 };
 
 static void
@@ -38,18 +35,7 @@ ripper_parser_mark2(void *ptr)
     struct ripper *r = (struct ripper*)ptr;
     if (r->p) {
         ripper_parser_mark(r->p);
-
-        switch (r->type) {
-          case lex_type_str:
-            rb_gc_mark(r->data.ptr_str.str);
-            break;
-          case lex_type_io:
-            rb_gc_mark(r->data.val);
-            break;
-          case lex_type_generic:
-            rb_gc_mark(r->data.val);
-            break;
-        }
+        rb_gc_mark(r->src);
     }
 }
 
@@ -79,6 +65,14 @@ static const rb_data_type_t parser_data_type = {
 };
 
 static rb_parser_string_t *
+ripper_lex_line_from_str(struct parser_params *p, VALUE str)
+{
+    rb_parser_string_t *line = ripper_lex_line_new(p, RSTRING_PTR(str), RSTRING_LEN(str), rb_enc_get(str));
+    RB_GC_GUARD(str);
+    return line;
+}
+
+static rb_parser_string_t *
 ripper_lex_get_generic(struct parser_params *p, rb_parser_input_data input, int line_count)
 {
     VALUE src = (VALUE)input;
@@ -89,7 +83,7 @@ ripper_lex_get_generic(struct parser_params *p, rb_parser_input_data input, int 
                  "gets returned %"PRIsVALUE" (expected String or nil)",
                  rb_obj_class(line));
     }
-    return rb_str_to_parser_string(p, line);
+    return ripper_lex_line_from_str(p, line);
 }
 
 void
@@ -111,13 +105,7 @@ ripper_lex_io_get(struct parser_params *p, rb_parser_input_data input, int line_
     VALUE src = (VALUE)input;
     VALUE line = rb_io_gets(src);
     if (NIL_P(line)) return 0;
-    return rb_str_to_parser_string(p, line);
-}
-
-static rb_parser_string_t *
-ripper_lex_get_str(struct parser_params *p, rb_parser_input_data input, int line_count)
-{
-    return rb_parser_lex_get_str(p, (struct lex_pointer_string *)input);
+    return ripper_lex_line_from_str(p, line);
 }
 
 static VALUE
@@ -357,22 +345,24 @@ ripper_initialize(int argc, VALUE *argv, VALUE self)
     if (RB_TYPE_P(src, T_FILE)) {
         gets = ripper_lex_io_get;
         r->type = lex_type_io;
-        r->data.val = src;
+        r->src = src;
         input = (rb_parser_input_data)src;
     }
     else if (rb_respond_to(src, id_gets)) {
         gets = ripper_lex_get_generic;
         r->type = lex_type_generic;
-        r->data.val = src;
+        r->src = src;
         input = (rb_parser_input_data)src;
     }
     else {
         StringValue(src);
-        gets = ripper_lex_get_str;
+        /* Lines are cut out of a frozen copy, which ripper_parser_mark2()
+         * pins, so that changes to src do not affect them. */
+        src = rb_str_new_frozen(src);
+        gets = NULL; /* src is given as a buffer below */
         r->type = lex_type_str;
-        r->data.ptr_str.str = src;
-        r->data.ptr_str.ptr = 0;
-        input = (rb_parser_input_data)&r->data.ptr_str;
+        r->src = src;
+        input = (rb_parser_input_data)src;
     }
     if (NIL_P(fname)) {
         fname = STR_NEW2("(ripper)");
@@ -389,6 +379,9 @@ ripper_initialize(int argc, VALUE *argv, VALUE self)
     sourceline = NIL_P(lineno) ? 0 : NUM2INT(lineno) - 1;
 
     rb_ruby_parser_ripper_initialize(p, gets, input, sourcefile_string, sourcefile, sourceline);
+    if (r->type == lex_type_str) {
+        ripper_set_lex_buffer(p, RSTRING_PTR(src), RSTRING_LEN(src), rb_enc_get(src));
+    }
 
     return Qnil;
 }
