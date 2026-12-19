@@ -744,9 +744,10 @@ un-runnable:
 	$(Q) exit 1
 
 LIBRUBY_FOR_LEAKED_GLOBALS = $(enable_shared:no=)
+COMMONOBJS_FOR_LEAKED_GLOBALS = $(COMMONOBJS)
 yes-test-basic: $(DOT_WAIT) test-leaked-globals
 leaked-globals: test-leaked-globals
-yes-test-leaked-globals-precheck: $(COMMONOBJS) prog $(tooldir)/leaked-globals
+yes-test-leaked-globals-precheck: $(COMMONOBJS_FOR_LEAKED_GLOBALS) prog $(tooldir)/leaked-globals
 test-leaked-globals: yes-test-leaked-globals
 yes-test-leaked-globals: yes-test-leaked-globals-precheck
 	$(ACTIONS_GROUP)
@@ -755,7 +756,7 @@ yes-test-leaked-globals: yes-test-leaked-globals-precheck
 	  SYMBOLS_IN_EMPTYLIB="@XSYMBOLS_IN_EMPTYLIB@" \
 	  EXTSTATIC="$(EXTSTATIC)" \
 	  PLATFORM=$(hdrdir)/ruby/$(PLATFORM_DIR).h $(srcdir)/configure.ac \
-	  $(COMMONOBJS) $(LIBRUBY_FOR_LEAKED_GLOBALS:yes=$(LIBRUBY_SO))
+	  $(COMMONOBJS_FOR_LEAKED_GLOBALS) $(LIBRUBY_FOR_LEAKED_GLOBALS:yes=$(LIBRUBY_SO))
 	$(ACTIONS_ENDGROUP)
 
 yesterday:
