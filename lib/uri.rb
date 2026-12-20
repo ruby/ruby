@@ -44,7 +44,7 @@
 #
 # == RFC References
 #
-# A good place to view an RFC spec is http://www.ietf.org/rfc.html.
+# A good place to view an RFC spec is http://www.ietf.org.
 #
 # Here is a list of all related RFC's:
 # - RFC822[https://www.rfc-editor.org/rfc/rfc822]
