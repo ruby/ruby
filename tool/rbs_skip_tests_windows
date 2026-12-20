@@ -144,3 +144,14 @@ test_write_binary(GemSingletonTest)
 
 # Error: test_link(FileSingletonTest): Errno::EACCES: Permission denied @ apply2files - new_name
 test_link(FileSingletonTest)
+
+# NameError: uninitialized constant Socket::AncillaryData
+test_ip_pktinfo(AncillaryDataSingletonTest)
+test_ipv6_pktinfo(AncillaryDataSingletonTest)
+test_new(AncillaryDataSingletonTest)
+
+# NameError: uninitialized constant Fcntl::F_GETFL
+test_fcntl(IOWaitTest)
+
+# NameError: uninitialized constant Process::PRIO_PROCESS
+test_setpriority(ProcessSingletonTest)
