@@ -87,6 +87,7 @@ typedef struct iseq_label_data {
     unsigned int rescued: 2;
     unsigned int unremovable: 1;
     unsigned int sp_from_jump: 1;
+    unsigned int may_have_backedge: 1;
 } LABEL;
 
 typedef struct iseq_insn_data {
@@ -206,8 +207,9 @@ const ID rb_iseq_shared_exc_local_tbl[] = {idERROR_INFO};
 
 #define LVAR_ERRINFO (1)
 
-/* create new label */
-#define NEW_LABEL(l) new_label_body(iseq, (l))
+/* Use NEW_LABEL_WITH_BACKEDGE when a later instruction can branch back to the label. */
+#define NEW_LABEL(l) new_label_body(iseq, (l), false)
+#define NEW_LABEL_WITH_BACKEDGE(l) new_label_body(iseq, (l), true)
 #define LABEL_FORMAT "<L%03d>"
 
 #define NEW_ISEQ(node, name, type, line_no) \
@@ -523,7 +525,7 @@ static int insn_data_length(INSN *iobj);
 static int calc_sp_depth(int depth, INSN *iobj);
 
 static INSN *new_insn_body(rb_iseq_t *iseq, int line_no, int node_id, enum ruby_vminsn_type insn_id, int argc, ...);
-static LABEL *new_label_body(rb_iseq_t *iseq, long line);
+static LABEL *new_label_body(rb_iseq_t *iseq, long line, bool may_have_backedge);
 static ADJUST *new_adjust_body(rb_iseq_t *iseq, LABEL *label, int line);
 static TRACE *new_trace_body(rb_iseq_t *iseq, rb_iseq_events_t event, long data);
 
@@ -941,6 +943,8 @@ rb_iseq_compile_node(rb_iseq_t *iseq, const NODE *node)
     /* assume node is T_NODE */
     else if (nd_type_p(node, NODE_SCOPE)) {
         /* iseq type of top, method, class, block */
+        const NODE *parent = RNODE_SCOPE(node)->nd_parent;
+        ISEQ_COMPILE_DATA(iseq)->for_loop_block = parent && nd_type_p(parent, NODE_FOR);
         iseq_set_local_table(iseq, RNODE_SCOPE(node)->nd_tbl, (NODE *)RNODE_SCOPE(node)->nd_args);
         iseq_set_arguments(iseq, ret, (NODE *)RNODE_SCOPE(node)->nd_args);
         iseq_set_parameters_lvar_state(iseq);
@@ -948,7 +952,7 @@ rb_iseq_compile_node(rb_iseq_t *iseq, const NODE *node)
         switch (ISEQ_BODY(iseq)->type) {
           case ISEQ_TYPE_BLOCK:
             {
-                LABEL *start = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL(0);
+                LABEL *start = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL_WITH_BACKEDGE(0);
                 LABEL *end = ISEQ_COMPILE_DATA(iseq)->end_label = NEW_LABEL(0);
 
                 start->rescued = LABEL_RESCUE_BEG;
@@ -1429,7 +1433,7 @@ new_trace_body(rb_iseq_t *iseq, rb_iseq_events_t event, long data)
 }
 
 static LABEL *
-new_label_body(rb_iseq_t *iseq, long line)
+new_label_body(rb_iseq_t *iseq, long line, bool may_have_backedge)
 {
     LABEL *labelobj = compile_data_alloc_label(iseq);
 
@@ -1444,6 +1448,7 @@ new_label_body(rb_iseq_t *iseq, long line)
     labelobj->rescued = LABEL_RESCUE_NONE;
     labelobj->unremovable = 0;
     labelobj->sp_from_jump = 0;
+    labelobj->may_have_backedge = may_have_backedge;
     labelobj->position = -1;
     return labelobj;
 }
@@ -2925,7 +2930,9 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                         {
                             /* label(destination position) */
                             LABEL *lobj = (LABEL *)operands[j];
-                            generated_iseq[code_index + 1 + j] = lobj->position - (code_index + len);
+                            int offset = lobj->position - (code_index + len);
+                            RUBY_ASSERT(offset >= 0 || lobj->may_have_backedge);
+                            generated_iseq[code_index + 1 + j] = offset;
                             break;
                         }
                       case TS_CDHASH:
@@ -3294,6 +3301,8 @@ replace_destination(INSN *dobj, INSN *nobj)
     if (dl == nl) return false;
     --dl->refcnt;
     ++nl->refcnt;
+    /* Threading through a backward jump can make the new edge backward. */
+    nl->may_have_backedge |= dl->may_have_backedge;
     OPERAND_AT(dobj, 0) = (VALUE)nl;
     if (!dl->refcnt) ELEM_REMOVE(&dl->link);
     return true;
@@ -3339,7 +3348,7 @@ unreachable_unref_increment(const struct unreachable_unref *unref, const LABEL *
 static int
 remove_unreachable_chunk(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_ELEMENT *i)
 {
-    LINK_ELEMENT *first = i, *end, *scan, *pending_end = 0;
+    LINK_ELEMENT *first = i, *end, *scan;
     LABEL *pending = 0;
 
     if (!i) return 0;
@@ -3355,7 +3364,6 @@ remove_unreachable_chunk(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_
         LABEL *lab;
         if (IS_INSN(scan)) {
             if (IS_INSN_ID(scan, leave)) {
-                if (pending) break;
                 end = scan;
                 break;
             }
@@ -3368,28 +3376,28 @@ remove_unreachable_chunk(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_
         }
         else if (IS_LABEL(scan)) {
             lab = (LABEL *)scan;
-            if (lab->unremovable) {
-                if (pending) break;
-                return 0;
-            }
+            if (lab->unremovable) return 0;
             if (lab->refcnt > unreachable_unref_count(unref, lab)) {
                 if (pending) break;
+                /* Without a back edge, scanning past this label cannot
+                 * account for its remaining references. */
+                if (!lab->may_have_backedge) {
+                    if (scan == first) return 0;
+                    break;
+                }
                 pending = lab;
-                pending_end = (scan == first) ? 0 : end;
             }
             continue;
         }
         else if (IS_ADJUST(scan)) {
-            if (pending) break;
             return 0;
         }
-        if (!pending) end = scan;
+        end = scan;
     } while ((scan = scan->next) != 0);
 
-    if (pending) {
-        if (!pending_end) return 0;
-        end = pending_end;
-    }
+    /* A back edge may be the only remaining reference to pending. Keep
+     * the fallthrough path that establishes its stack depth. */
+    if (pending) return 0;
     i = first;
     do {
         if (IS_INSN(i)) {
@@ -3549,6 +3557,7 @@ optimize_checktype(rb_iseq_t *iseq, INSN *iobj)
     }
     INSERT_AFTER_INSN1(iobj, line, node_id, jump, dest);
     LABEL_REF(dest);
+    dest->may_have_backedge = 1;
     if (!dup) INSERT_AFTER_INSN(iobj, line, node_id, pop);
     return TRUE;
 }
@@ -4197,6 +4206,7 @@ iseq_peephole_optimize(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_EL
                     OPERAND_AT(jump, 0) = (VALUE)label;
                 }
                 label->refcnt++;
+                label->may_have_backedge = 1;
                 ELEM_INSERT_NEXT(next, &label->link);
                 CHECK(iseq_peephole_optimize(iseq, unref, get_next_insn(jump), do_tailcallopt));
             }
@@ -6836,21 +6846,32 @@ push_ensure_entry(rb_iseq_t *iseq,
 }
 
 static void
-add_ensure_range(rb_iseq_t *iseq, struct ensure_range *erange,
+add_ensure_range(rb_iseq_t *iseq, struct iseq_compile_data_ensure_node_stack *e,
+                 struct iseq_compile_data_ensure_node_stack *enl,
                  LABEL *lstart, LABEL *lend)
 {
-    struct ensure_range *ne =
-        compile_data_alloc_type(iseq, struct ensure_range);
+    // Exclude the range from the ensure bodies already copied above, not only
+    // from the innermost one: the copy below runs while a jump unwinds, so one
+    // of those ensures catching a jump inside it would run its body a second
+    // time.  Ensures further out still need to catch it and run their bodies.
+    // [Bug #20917]
+    do {
+        struct ensure_range *erange = e->erange;
+        if (erange) {
+            struct ensure_range *ne =
+                compile_data_alloc_type(iseq, struct ensure_range);
 
-    while (erange->next != 0) {
-        erange = erange->next;
-    }
-    ne->next = 0;
-    ne->begin = lend;
-    ne->end = erange->end;
-    erange->end = lstart;
+            while (erange->next != 0) {
+                erange = erange->next;
+            }
+            ne->next = 0;
+            ne->begin = lend;
+            ne->end = erange->end;
+            erange->end = lstart;
 
-    erange->next = ne;
+            erange->next = ne;
+        }
+    } while (e != enl && (e = e->prev, 1));
 }
 
 static bool
@@ -6872,8 +6893,9 @@ can_add_ensure_iseq(const rb_iseq_t *iseq)
 static bool
 can_inline_return(const rb_iseq_t *iseq, enum rb_iseq_type type)
 {
-    return type == ISEQ_TYPE_METHOD &&
-        ((!ISEQ_COMPILE_DATA(iseq)->in_rescue && !ISEQ_COMPILE_DATA(iseq)->redo_label) || !has_ensure_iseq(iseq));
+    /* If the return value raises, rescue can resume with the pending operands. */
+    return type == ISEQ_TYPE_METHOD && !ISEQ_COMPILE_DATA(iseq)->in_rescue &&
+        (!ISEQ_COMPILE_DATA(iseq)->redo_label || !has_ensure_iseq(iseq));
 }
 
 static void
@@ -6894,7 +6916,7 @@ add_ensure_iseq(LINK_ANCHOR *const ret, rb_iseq_t *iseq, int is_return)
             LABEL *lend = NEW_LABEL(0);
             INIT_ANCHOR(ensure_part);
 
-            add_ensure_range(iseq, enlp->erange, lstart, lend);
+            add_ensure_range(iseq, prev_enlp, enlp, lstart, lend);
 
             ISEQ_COMPILE_DATA(iseq)->ensure_node_stack = enlp->prev;
             ADD_LABEL(ensure_part, lstart);
@@ -7851,7 +7873,7 @@ iseq_compile_pattern_each(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *c
         ADD_INSNL(ret, line_node, branchunless, match_failed);
 
         {
-            LABEL *while_begin = NEW_LABEL(nd_line(node));
+            LABEL *while_begin = NEW_LABEL_WITH_BACKEDGE(nd_line(node));
             LABEL *next_loop = NEW_LABEL(nd_line(node));
             LABEL *find_succeeded = NEW_LABEL(line);
             LABEL *find_failed = NEW_LABEL(nd_line(node));
@@ -8700,8 +8722,8 @@ compile_loop(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
 
     struct iseq_compile_data_ensure_node_stack enl;
 
-    LABEL *next_label = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL(line);	/* next  */
-    LABEL *redo_label = ISEQ_COMPILE_DATA(iseq)->redo_label = NEW_LABEL(line);	/* redo  */
+    LABEL *next_label = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL_WITH_BACKEDGE(line);	/* next  */
+    LABEL *redo_label = ISEQ_COMPILE_DATA(iseq)->redo_label = NEW_LABEL_WITH_BACKEDGE(line);	/* redo  */
     LABEL *break_label = ISEQ_COMPILE_DATA(iseq)->end_label = NEW_LABEL(line);	/* break */
     LABEL *end_label = NEW_LABEL(line);
     LABEL *adjust_label = NEW_LABEL(line);
@@ -8947,11 +8969,26 @@ compile_break(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
     return COMPILE_OK;
 }
 
+/* next and redo can use a catch entry in a loop or a block body. Block
+ * parameter defaults run before that entry. A for index runs in a generated
+ * block and can use a catch entry in the enclosing scope. */
+static int
+block_exit_throw_flag(const rb_iseq_t *iseq)
+{
+    for (; iseq && ISEQ_COMPILE_DATA(iseq); iseq = ISEQ_PARENT(iseq)) {
+        const struct iseq_compile_data *data = ISEQ_COMPILE_DATA(iseq);
+        if (data->start_label) return VM_THROW_NO_ESCAPE_FLAG;
+        enum rb_iseq_type type = ISEQ_BODY(iseq)->type;
+        if (type == ISEQ_TYPE_BLOCK && !data->for_loop_block) break;
+        if (type == ISEQ_TYPE_EVAL || type == ISEQ_TYPE_METHOD) break;
+    }
+    return 0;
+}
+
 static int
 compile_next(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, int popped)
 {
     const NODE *line_node = node;
-    unsigned long throw_flag = 0;
 
     if (ISEQ_COMPILE_DATA(iseq)->redo_label != 0 && can_add_ensure_iseq(iseq)) {
         LABEL *splabel = NEW_LABEL(0);
@@ -8989,7 +9026,6 @@ compile_next(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
                 break;
             }
 
-            throw_flag = VM_THROW_NO_ESCAPE_FLAG;
             if (ISEQ_COMPILE_DATA(ip)->redo_label != 0) {
                 /* while loop */
                 break;
@@ -9006,7 +9042,7 @@ compile_next(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
         }
         if (ip != 0) {
             CHECK(COMPILE(ret, "next val", RNODE_NEXT(node)->nd_stts));
-            ADD_INSN1(ret, line_node, throw, INT2FIX(throw_flag | TAG_NEXT));
+            ADD_INSN1(ret, line_node, throw, INT2FIX(block_exit_throw_flag(ip) | TAG_NEXT));
 
             if (popped) {
                 ADD_INSN(ret, line_node, pop);
@@ -9075,7 +9111,7 @@ compile_redo(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
         }
         if (ip != 0) {
             ADD_INSN(ret, line_node, putnil);
-            ADD_INSN1(ret, line_node, throw, INT2FIX(VM_THROW_NO_ESCAPE_FLAG | TAG_REDO));
+            ADD_INSN1(ret, line_node, throw, INT2FIX(block_exit_throw_flag(ip) | TAG_REDO));
 
             if (popped) {
                 ADD_INSN(ret, line_node, pop);
@@ -11017,7 +11053,7 @@ compile_shareable_literal_constant(rb_iseq_t *iseq, LINK_ANCHOR *ret, enum rb_pa
 
       case NODE_ZLIST:{
         VALUE lit = rb_ary_new();
-        OBJ_FREEZE(lit);
+        RB_OBJ_SET_FROZEN_SHAREABLE(lit);
         ADD_INSN1(ret, node, putobject, lit);
         RB_OBJ_WRITTEN(iseq, Qundef, lit);
         *value_p = lit;
@@ -12230,7 +12266,8 @@ register_label(rb_iseq_t *iseq, struct st_table *labels_table, VALUE obj)
     obj = rb_to_symbol_type(obj);
 
     if (st_lookup(labels_table, obj, &tmp) == 0) {
-        label = NEW_LABEL(0);
+        /* Loaded bytecode can branch to any label in either direction. */
+        label = NEW_LABEL_WITH_BACKEDGE(0);
         st_insert(labels_table, obj, (st_data_t)label);
     }
     else {

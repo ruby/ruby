@@ -162,6 +162,17 @@ class TestObjSpace < Test::Unit::TestCase
   end
 
 
+  def test_internal_object_id_does_not_modify_internal_objects
+    def objspace_test_method = "hello"
+    method = method(:objspace_test_method)
+
+    ObjectSpace.reachable_objects_from(method).each do |obj|
+      obj.internal_object_id if ObjectSpace::InternalObjectWrapper === obj
+    end
+
+    assert_equal("hello", method.call)
+  end
+
   def test_reachable_objects_from_root
     root_objects = ObjectSpace.reachable_objects_from_root
 

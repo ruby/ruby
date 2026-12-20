@@ -894,6 +894,9 @@ queue_closed_result(VALUE self, struct rb_queue *q)
 static inline void
 ring_buffer_init(struct rb_queue *q, rb_len_t initial_capa)
 {
+    if (q->buffer) {
+        rb_raise(rb_eRuntimeError, "cannot initialize twice");
+    }
     q->buffer = ALLOC_N(VALUE, initial_capa);
     q->capa = initial_capa;
 }
@@ -946,7 +949,6 @@ static VALUE
 queue_initialize(rb_execution_context_t *ec, VALUE self, VALUE initial)
 {
     struct rb_queue *q = raw_queue_ptr(self);
-    ccan_list_head_init(&q->waitq);
     if (NIL_P(initial)) {
         ring_buffer_init(q, QUEUE_INITIAL_CAPA);
     }

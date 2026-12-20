@@ -736,9 +736,10 @@ struct ractor_monitor {
     struct ccan_list_node node;
 };
 
-/* Mark the Ractors monitoring r.  ractor_notify_exit sends the exit token through each
- * entry's port, so the monitoring Ractor's struct must outlive r, and its wrapper is
- * what keeps it alive. */
+/* Mark the Ractors monitoring r.  ractor_send_exit_tokens locks each entry's Ractor
+ * from r's last thread, after r's ports are freed, so they must stay alive until then.
+ * The list goes with r's struct rather than its ports, so ractor_mark marks it: r's
+ * wrapper is rooted by vm->ractor.set until after the tokens are sent. */
 static void
 ractor_mark_monitors(const struct rb_gc_mark_ctx *ctx, rb_ractor_t *r)
 {
@@ -932,7 +933,6 @@ ractor_sync_mark(const struct rb_gc_mark_ctx *ctx, rb_ractor_t *r)
         {
             ractor_queue_mark(ctx, r->sync.recv_queue);
             st_foreach(r->sync.ports, ractor_mark_ports_i, (st_data_t)ctx);
-            ractor_mark_monitors(ctx, r);
         }
         if (!world_stopped) RACTOR_UNLOCK_SELF(r);
 

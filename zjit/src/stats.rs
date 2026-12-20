@@ -818,14 +818,26 @@ pub extern "C" fn rb_zjit_stats(_ec: EcPtr, _self: VALUE, target_key: VALUE) -> 
         return Qnil;
     }
 
+    let (hash, target_name) = if target_key.nil_p() {
+        (unsafe { rb_hash_new() }, None)
+    } else if target_key.symbol_p() {
+        let name = unsafe { rb_sym2str(target_key) };
+        let name = unsafe { std::slice::from_raw_parts(rb_RSTRING_PTR(name) as *const u8, rb_RSTRING_LEN(name) as usize) };
+        (Qnil, Some(name))
+    } else {
+        return Qnil;
+    };
+
+    // Compare names rather than interning every stat name to find the requested key.
     macro_rules! set_stat {
         ($hash:ident, $key:expr, $value:expr) => {
-            let key = rust_str_to_sym($key);
-            if key == target_key {
-                return $value;
-            } else if $hash != Qnil {
+            if let Some(target_name) = target_name {
+                if target_name == $key.as_bytes() {
+                    return $value;
+                }
+            } else {
                 #[allow(unused_unsafe)]
-                unsafe { rb_hash_aset($hash, key, $value); }
+                unsafe { rb_hash_aset($hash, rust_str_to_sym($key), $value); }
             }
         };
     }
@@ -841,12 +853,6 @@ pub extern "C" fn rb_zjit_stats(_ec: EcPtr, _self: VALUE, target_key: VALUE) -> 
             set_stat!($hash, $key, unsafe { rb_float_new($value) })
         }
     }
-
-    let hash = if target_key.nil_p() {
-        unsafe { rb_hash_new() }
-    } else {
-        Qnil
-    };
 
     // Set default counters
     for &counter in DEFAULT_COUNTERS {

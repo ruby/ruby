@@ -226,6 +226,7 @@ static void ractor_local_storage_mark(rb_ractor_t *r);
 static void ractor_local_storage_free(rb_ractor_t *r);
 
 static void ractor_sync_mark(const struct rb_gc_mark_ctx *ctx, rb_ractor_t *r);
+static void ractor_mark_monitors(const struct rb_gc_mark_ctx *ctx, rb_ractor_t *r);
 static void ractor_sync_free(rb_ractor_t *r);
 static size_t ractor_sync_memsize(const rb_ractor_t *r);
 static void ractor_sync_init(rb_ractor_t *r);
@@ -352,6 +353,11 @@ ractor_mark(void *ptr)
          * root.  A global GC stops the world and marks every objspace together, which is
          * what lets the shareable wrapper reach an unshareable value at all. */
         rb_ractor_mark_terminated_join_value(r);
+    }
+    /* Only a GC that can free a shareable object can free a monitoring Ractor, and
+     * that one stops the world (or there is only one Ractor), so no lock. */
+    if (rb_gc_during_global_gc_p() || rb_gc_single_objspace_p()) {
+        ractor_mark_monitors(&ctx, r);
     }
 }
 

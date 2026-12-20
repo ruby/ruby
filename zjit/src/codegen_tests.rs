@@ -5474,6 +5474,26 @@ fn test_string_eq_nil_respond_to_missing_defined() {
 }
 
 #[test]
+fn test_respond_to_private_respond_to_missing_defined() {
+    eval("
+        class C
+          private def foo = 1
+        end
+        def test(o) = o.respond_to?(:foo)
+        test(C.new)
+    ");
+    assert_contains_opcode("test", YARVINSN_opt_send_without_block);
+    // respond_to? falls back to respond_to_missing? for private methods
+    assert_snapshot!(assert_compiles("
+        result = [test(C.new)]
+        class C
+          def respond_to_missing?(name, include_private) = name == :foo || super
+        end
+        result << test(C.new)
+    "), @"[false, true]");
+}
+
+#[test]
 fn test_opt_neq_truthy_result_with_overridden_not() {
     eval(r#"
         class TruthyResult
@@ -12770,4 +12790,21 @@ fn test_string_setbyte_chilled_literal() {
         Fiber.new { wrapper("hello") }.resume
         $labels
     "#), @r#"["String#setbyte", "Object#set_b"]"#);
+}
+
+#[test]
+fn test_spilled_vreg_parallel_copy_cycle() {
+    assert_snapshot!(assert_compiles(r#"
+        def test(a, b, c, n)
+          i = 0
+          while i < n
+            a, b, c = b, c, a
+            i += 1
+          end
+          [a, b, c]
+        end
+        test(1, 2, 3, 4)
+        test(1, 2, 3, 4)
+        [test(1, 2, 3, 1), test(1, 2, 3, 2), test(1, 2, 3, 5)]
+    "#), @"[[2, 3, 1], [3, 1, 2], [3, 1, 2]]");
 }

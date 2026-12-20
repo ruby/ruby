@@ -2962,6 +2962,14 @@ EOS
     end;
   end
 
+  def test_warmup_after_failed_string_new_with_capacity
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      assert_raise(TypeError) { String.new(1, capacity: 4096) }
+      Process.warmup
+    end;
+  end
+
   def test_warmup_frees_pages
     assert_separately([{"RUBY_GC_HEAP_FREE_SLOTS_MAX_RATIO" => "1.0"}, "-W0"], "#{<<~"begin;"}\n#{<<~'end;'}")
     begin;

@@ -2985,6 +2985,23 @@ assert_equal 'ok', %q{
   'ok'
 }
 
+# A global GC while the monitored Ractor exits must not free the monitoring
+# Ractors before the exit tokens are sent to them
+assert_equal 'ok', %q{
+  10.times do
+    long = Ractor.new { Ractor.receive }
+    20.times { Ractor.new(long) { |t| t.monitor(Ractor::Port.new) }.value }
+    gc = Ractor.new do
+      t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      GC.start while Process.clock_gettime(Process::CLOCK_MONOTONIC) - t < 0.05
+    end
+    long.send(:bye)
+    long.join
+    gc.join
+  end
+  'ok'
+}
+
 ## Ractor#join
 
 # Ractor#join returns self when the Ractor is terminated.

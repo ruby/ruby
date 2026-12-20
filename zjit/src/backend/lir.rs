@@ -15,6 +15,7 @@ use crate::jit_frame::PendingJITFrame;
 use crate::stats::{exit_counter_ptr, exit_counter_ptr_for_opcode, side_exit_counter, CompileError};
 use crate::virtualmem::CodePtr;
 use crate::asm::{CodeBlock, Label, LabelName};
+use crate::backend::parcopy::{self, RegisterCopy};
 use crate::state::{ZJITState, rb_zjit_record_exit_stack};
 use crate::cast::IntoUsize;
 
@@ -944,6 +945,9 @@ pub enum Insn {
     // binary OR operation.
     Or { left: Opnd, right: Opnd, out: Opnd },
 
+    /// Parallel moves between physical locations, lowered in `{arch}_scratch_split`.
+    ParallelMov { moves: Vec<RegisterCopy<Opnd>> },
+
     /// Patch point that will be rewritten to a jump to a side exit on invalidation.
     /// Cold fields are boxed (see `PatchPointData`) to keep `Insn` small.
     PatchPoint(Box<PatchPointData>),
@@ -1119,6 +1123,12 @@ macro_rules! for_each_operand_impl {
                     }
                 }
             }
+            Insn::ParallelMov { moves } => {
+                for copy in moves {
+                    visit_one!($reborrow!(copy.destination));
+                    visit_one!($reborrow!(copy.source));
+                }
+            }
             // only iterate over preserved in the const iterator
             #[allow(unused_variables)]
             Insn::FrameSetup { preserved, .. } |
@@ -1248,6 +1258,7 @@ impl Insn {
             Insn::Mov { .. } => "Mov",
             Insn::Not { .. } => "Not",
             Insn::Or { .. } => "Or",
+            Insn::ParallelMov { .. } => "ParallelMov",
             Insn::PatchPoint(..) => "PatchPoint",
             Insn::PatchPointPad(_) => "PatchPointPad",
             Insn::PosMarker(_) => "PosMarker",
@@ -1995,7 +2006,7 @@ impl Assembler
     /// Return true if `opnd` is or depends on `reg`
     pub fn has_reg(opnd: Opnd, reg: Reg) -> bool {
         match opnd {
-            Opnd::Reg(opnd_reg) => opnd_reg == reg,
+            Opnd::Reg(opnd_reg) => opnd_reg.reg_no == reg.reg_no,
             Opnd::Mem(Mem { base: MemBase::Reg(reg_no), .. }) => reg_no == reg.reg_no,
             _ => false,
         }
@@ -2436,13 +2447,9 @@ impl Assembler
         num_stack_slots
     }
 
-    /// Resolve SSA block parameters by inserting sequentialized move instructions
-    /// at block boundaries. This is SSA deconstruction: after linear_scan assigns
-    /// registers/stack slots, we lower block parameter passing to explicit moves.
+    /// Resolve SSA block parameters by inserting `Insn::ParallelMov` instructions
+    /// at block boundaries; `{arch}_scratch_split` sequentializes them later.
     pub fn resolve_ssa(&mut self, intervals: &[Interval], regs: &RegPool) {
-        use crate::backend::parcopy;
-        use crate::backend::current::SCRATCH_REG;
-
         // Count predecessors for each block
         let mut num_predecessors: HashMap<BlockId, usize> = HashMap::new();
         let block_order = self.block_order();
@@ -2480,23 +2487,12 @@ impl Assembler
                     .filter(|copy| copy.source != copy.destination)
                     .collect();
 
-                // Sequentialize register copies.
-                // Copies must use physical registers, not VRegs, so the
-                // parcopy algorithm can detect physical register conflicts.
                 debug_assert!(reg_copies.iter().all(|c| !c.source.is_vreg() && !c.destination.is_vreg()),
                     "parcopy must operate on physical registers, not VRegs");
-                let sequentialized = parcopy::sequentialize_register(&reg_copies, Opnd::Reg(SCRATCH_REG));
-                let moves: Vec<Insn> = sequentialized
-                    .iter()
-                    .map(|copy| match copy.source {
-                        Opnd::Value(_) => Insn::LoadInto { dest: copy.destination, opnd: copy.source },
-                        _ => Insn::Mov { dest: copy.destination, src: copy.source },
-                    })
-                    .collect();
-
-                if moves.is_empty() {
+                if reg_copies.is_empty() {
                     continue;
                 }
+                let parmov = Insn::ParallelMov { moves: reg_copies };
 
                 let num_preds = *num_predecessors.get(&successor).unwrap_or(&0);
                 if num_preds > 1 && num_successors > 1 {
@@ -2504,9 +2500,7 @@ impl Assembler
                     let new_block_id = self.new_block(pred_hir_block_id, false, pred_rpo_index);
                     let label = self.new_label("split");
                     self.basic_blocks[new_block_id.0].push_insn(Insn::Label(label));
-                    for mov in moves {
-                        self.basic_blocks[new_block_id.0].push_insn(mov);
-                    }
+                    self.basic_blocks[new_block_id.0].push_insn(parmov);
                     self.basic_blocks[new_block_id.0].push_insn(Insn::Jmp(Target::Block(Box::new(BranchEdge {
                         target: successor,
                         args: vec![],
@@ -2527,18 +2521,14 @@ impl Assembler
                     }
                 } else if num_successors > 1 {
                     // Multi-succ: insert at start of successor (after Label)
-                    for (i, mov) in moves.into_iter().enumerate() {
-                        self.basic_blocks[successor.0].insns.insert(1 + i, mov);
-                        self.basic_blocks[successor.0].insn_ids.insert(1 + i, None);
-                    }
+                    self.basic_blocks[successor.0].insns.insert(1, parmov);
+                    self.basic_blocks[successor.0].insn_ids.insert(1, None);
                 } else {
                     assert_eq!(num_successors, 1);
                     // Single-succ: insert at end of predecessor before terminator
                     let len = self.basic_blocks[pred_id.0].insns.len();
-                    for (i, mov) in moves.into_iter().enumerate() {
-                        self.basic_blocks[pred_id.0].insns.insert(len - 1 + i, mov);
-                        self.basic_blocks[pred_id.0].insn_ids.insert(len - 1 + i, None);
-                    }
+                    self.basic_blocks[pred_id.0].insns.insert(len - 1, parmov);
+                    self.basic_blocks[pred_id.0].insn_ids.insert(len - 1, None);
                 }
             }
         }
@@ -2565,20 +2555,9 @@ impl Assembler
 
             debug_assert!(copies.iter().all(|c| !c.source.is_vreg() && !c.destination.is_vreg()),
                 "parcopy must operate on physical locations, not VRegs");
-            let sequentialized = parcopy::sequentialize_register(&copies, Opnd::Reg(SCRATCH_REG));
-            let moves: Vec<Insn> = sequentialized
-                .iter()
-                .map(|copy| match copy.source {
-                    Opnd::Value(_) => Insn::LoadInto {
-                        dest: copy.destination,
-                        opnd: copy.source,
-                    },
-                    _ => Insn::Mov {
-                        dest: copy.destination,
-                        src: copy.source,
-                    },
-                })
-                .collect();
+            if copies.is_empty() {
+                continue;
+            }
 
             // Find the position after FrameSetup to insert moves. They must come
             // after FrameSetup (not before) because spilled destinations and
@@ -2590,15 +2569,12 @@ impl Assembler
                 .or_else(|| self.basic_blocks[block_id.0].insns.iter().position(|insn| matches!(insn, Insn::Label(_))).map(|idx| idx + 1))
                 .unwrap_or(0);
 
-            for (i, mov) in moves.into_iter().enumerate() {
-                self.basic_blocks[block_id.0].insns.insert(insert_pos + i, mov);
-                self.basic_blocks[block_id.0].insn_ids.insert(insert_pos + i, None);
-            }
+            self.basic_blocks[block_id.0].insns.insert(insert_pos, Insn::ParallelMov { moves: copies });
+            self.basic_blocks[block_id.0].insn_ids.insert(insert_pos, None);
         }
 
         // Clear edge args on all branch instructions since the moves have been
-        // materialized as explicit Mov instructions. This prevents
-        // linearize_instructions from generating redundant ParallelMov instructions.
+        // materialized as ParallelMov instructions.
         for block_id in &block_order {
             for insn in &mut self.basic_blocks[block_id.0].insns {
                 if let Some(Target::Block(edge)) = insn.target_mut() {
@@ -2627,7 +2603,6 @@ impl Assembler
         alloc_regs: &RegPool,
         c_arg_regs: &[Reg],
     ) {
-        use crate::backend::parcopy;
         use crate::backend::current::{C_RET_OPND, SCRATCH_REG, NATIVE_STACK_PTR};
 
         for block_id in self.block_order() {
@@ -2756,7 +2731,7 @@ impl Assembler
 
                     // Extract arguments from CCall, clear opnds
 
-                    // Sequentialize argument moves: each arg goes to c_arg_regs[i].
+                    // Emit parallel argument moves: each arg goes to c_arg_regs[i].
                     // zip() drops the stack arguments handled above.
                     let reg_copies: Vec<parcopy::RegisterCopy<Opnd>> = opnds
                         .iter()
@@ -2770,13 +2745,8 @@ impl Assembler
 
                     debug_assert!(reg_copies.iter().all(|c| !c.source.is_vreg() && !c.destination.is_vreg()),
                         "parcopy must operate on physical registers, not VRegs");
-                    let sequentialized = parcopy::sequentialize_register(&reg_copies, Opnd::Reg(SCRATCH_REG));
-
-                    for copy in sequentialized {
-                        new_insns.push(match copy.source {
-                            Opnd::Value(_) => Insn::LoadInto { dest: copy.destination, opnd: copy.source },
-                            _ => Insn::Mov { dest: copy.destination, src: copy.source },
-                        });
+                    if !reg_copies.is_empty() {
+                        new_insns.push(Insn::ParallelMov { moves: reg_copies });
                         new_ids.push(None);
                     }
 
@@ -3770,6 +3740,12 @@ impl fmt::Display for Assembler {
                                 }
                                 _ => {}
                             }
+                        } else if let Insn::ParallelMov { moves } = insn {
+                            let mut sep = " ";
+                            for copy in moves {
+                                write!(f, "{sep}{} <- {}", copy.destination, copy.source)?;
+                                sep = ", ";
+                            }
                         } else if insn.opnd_count() > 0 {
                             let mut sep = " ";
                             insn.try_for_each_operand(|opnd| {
@@ -4158,6 +4134,10 @@ impl Assembler {
         self.push_insn(Insn::Mov { dest, src });
     }
 
+    pub fn parallel_mov(&mut self, moves: Vec<RegisterCopy<Opnd>>) {
+        self.push_insn(Insn::ParallelMov { moves });
+    }
+
     #[must_use]
     pub fn not(&mut self, opnd: Opnd) -> Opnd {
         let out = self.new_vreg(Opnd::match_num_bits(&[opnd]));
@@ -4298,6 +4278,17 @@ impl Assembler {
             for insn in insns {
                 match insn {
                     Insn::Mov { dest, src } if src == dest => {}
+                    Insn::ParallelMov { moves } => {
+                        let sequentialized = parcopy::sequentialize_register(&moves, None)
+                            .expect("cannot resolve ParallelMov cycle without scratch register");
+                        for copy in sequentialized {
+                            block.push_insn(match copy.destination {
+                                Opnd::Reg(_) => Insn::LoadInto { dest: copy.destination, opnd: copy.source },
+                                Opnd::Mem(_) => Insn::Store { dest: copy.destination, src: copy.source },
+                                _ => Insn::Mov { dest: copy.destination, src: copy.source },
+                            });
+                        }
+                    }
                     _ => block.push_insn(insn),
                 }
             }
@@ -5021,15 +5012,14 @@ mod tests {
 
         // Edge b1->b2 (single succ): args=[UImm(1), v1], params=[v2, v3]
         // v1->Reg(1), v2->Reg(1), v3->Reg(2)
-        // Reg copy: Reg(1)->Reg(2) -> Mov(regs[2], regs[1])
-        // Imm move: Mov(regs[1], UImm(1))
-        // Inserted in b1 before Jmp: [Label, Mov, Mov, Jmp]
+        // Inserted in b1 before Jmp: [Label, ParallelMov, Jmp]
         let b1_insns = &asm.basic_blocks[b1.0].insns;
-        assert_eq!(b1_insns.len(), 4);
-        assert!(matches!(&b1_insns[1], Insn::Mov { dest, src }
-            if *dest == Opnd::Reg(regs[2]) && *src == Opnd::Reg(regs[1])));
-        assert!(matches!(&b1_insns[2], Insn::Mov { dest, src }
-            if *dest == Opnd::Reg(regs[1]) && *src == Opnd::UImm(1)));
+        assert_eq!(b1_insns.len(), 3);
+        assert!(matches!(&b1_insns[1], Insn::ParallelMov { moves }
+            if moves == &[
+                RegisterCopy { source: Opnd::UImm(1), destination: Opnd::Reg(regs[1]) },
+                RegisterCopy { source: Opnd::Reg(regs[1]), destination: Opnd::Reg(regs[2]) },
+            ]));
 
         // Edge b3->b2 (single succ): args=[v4, v5], params=[v2, v3]
         // v4->Reg(1), v5->Reg(2), v2->Reg(1), v3->Reg(2)
@@ -5067,19 +5057,15 @@ mod tests {
 
         asm.resolve_ssa(&intervals, &regs);
 
-        // After resolve_ssa, b1 should still have the same number of insns
-        // (plus any edge moves, but no entry param moves since they're all self-moves).
-        // Edge b1->b2 inserts 2 moves before Jmp: [Label, Mov, Mov, Jmp] = 4 insns
+        // Edge b1->b2 inserts a ParallelMov before Jmp: [Label, ParallelMov, Jmp] = 3 insns
         // No additional entry param moves.
         let b1_insns = &asm.basic_blocks[b1.0].insns;
-        assert_eq!(b1_insns.len(), 4);
-        // Verify the moves are edge moves (not entry param moves)
-        assert!(matches!(&b1_insns[1], Insn::Mov { .. }));
-        assert!(matches!(&b1_insns[2], Insn::Mov { .. }));
+        assert_eq!(b1_insns.len(), 3);
+        assert!(matches!(&b1_insns[1], Insn::ParallelMov { moves } if moves.len() == 2));
 
         // After resolve_ssa, edge args are cleared since the moves have been
-        // materialized as explicit Mov instructions.
-        if let Insn::Jmp(Target::Block(edge)) = &b1_insns[3] {
+        // materialized as ParallelMov instructions.
+        if let Insn::Jmp(Target::Block(edge)) = &b1_insns[2] {
             assert!(edge.args.is_empty(), "Edge args should be cleared after resolve_ssa");
         } else {
             panic!("Expected Jmp at end of b1");
@@ -5124,7 +5110,10 @@ mod tests {
         assert!(!insns.iter().any(|insn| matches!(insn, Insn::Abort)), "no entry should abort");
         let expected_src = Opnd::mem(64, NATIVE_BASE_PTR, Assembler::frame_size());
         assert!(
-            insns.iter().any(|insn| matches!(insn, Insn::Mov { src, .. } if *src == expected_src)),
+            insns.iter().any(|insn| matches!(
+                insn,
+                Insn::ParallelMov { moves } if moves.iter().any(|copy| copy.source == expected_src)
+            )),
             "expected a load from {expected_src:?}, got: {insns:?}"
         );
     }
@@ -5217,17 +5206,16 @@ mod tests {
             panic!("Expected Jmp(b3) at end of split block");
         }
 
-        // The split block should have a Mov for v1->v4
-        let has_mov = split_insns.iter().any(|insn| matches!(insn, Insn::Mov { .. }));
-        assert!(has_mov, "Expected Mov in split block for v1->v4");
+        // The split block should have a ParallelMov for v1->v4
+        let has_mov = split_insns.iter().any(|insn| matches!(insn, Insn::ParallelMov { .. }));
+        assert!(has_mov, "Expected ParallelMov in split block for v1->v4");
 
         // b2->b3 is not a critical edge (b2 has single succ), so moves go before Jmp in b2
         let v3_alloc = intervals[v3.vreg_idx()].assigned.get().unwrap();
         let b2_insns = &asm.basic_blocks[b2.0].insns;
         if v3_alloc != v4_alloc {
-            // Check that a Mov was inserted before the Jmp in b2
             let second_last = &b2_insns[b2_insns.len() - 2];
-            assert!(matches!(second_last, Insn::Mov { .. }), "Expected Mov before Jmp in b2");
+            assert!(matches!(second_last, Insn::ParallelMov { .. }), "Expected ParallelMov before Jmp in b2");
         }
     }
 
@@ -5388,5 +5376,33 @@ mod tests {
         assert_eq!(2, num_side_exits);
         // Only a side exit whose code gets compiled allocates a JITFrame.
         assert_eq!(2, num_jit_frames);
+    }
+
+    #[test]
+    fn test_resolve_parallel_mov_pass() {
+        let mut asm = Assembler::new();
+        asm.new_block_without_id("test");
+        asm.parallel_mov(vec![
+            RegisterCopy { source: C_ARG_OPNDS[1], destination: C_ARG_OPNDS[0] },
+            RegisterCopy { source: SP, destination: C_ARG_OPNDS[1] },
+        ]);
+        asm.resolve_parallel_mov_pass();
+
+        let insns = &asm.basic_blocks[0].insns;
+        assert_eq!(insns.len(), 3);
+        assert!(matches!(insns[1], Insn::LoadInto { dest, opnd } if dest == C_ARG_OPNDS[0] && opnd == C_ARG_OPNDS[1]));
+        assert!(matches!(insns[2], Insn::LoadInto { dest, opnd } if dest == C_ARG_OPNDS[1] && opnd == SP));
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot resolve ParallelMov cycle without scratch register")]
+    fn test_resolve_parallel_mov_pass_rejects_cycle() {
+        let mut asm = Assembler::new();
+        asm.new_block_without_id("test");
+        asm.parallel_mov(vec![
+            RegisterCopy { source: C_ARG_OPNDS[1], destination: C_ARG_OPNDS[0] },
+            RegisterCopy { source: C_ARG_OPNDS[0], destination: C_ARG_OPNDS[1] },
+        ]);
+        asm.resolve_parallel_mov_pass();
     }
 }
