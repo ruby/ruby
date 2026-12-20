@@ -3194,16 +3194,23 @@ rb_mod_define_method_with_visibility(int argc, VALUE *argv, VALUE mod, const str
 
     if (is_method) {
         struct METHOD *method = (struct METHOD *)RTYPEDDATA_GET_DATA(body);
-        if (method->me->owner != mod && !RB_TYPE_P(method->me->owner, T_MODULE) &&
-            !RTEST(rb_class_inherited_p(mod, method->me->owner))) {
-            if (RCLASS_SINGLETON_P(method->me->owner)) {
+        VALUE owner = method->me->owner;
+        if (owner != mod && refinement_module_p(owner)) {
+            /* A method of a refinement of a class takes instances of that
+             * class, same as in convert_umethod_to_method_components(). */
+            VALUE refined_class = rb_refinement_module_get_refined_class(owner);
+            if (!NIL_P(refined_class)) owner = refined_class;
+        }
+        if (owner != mod && !RB_TYPE_P(owner, T_MODULE) &&
+            !RTEST(rb_class_inherited_p(mod, owner))) {
+            if (RCLASS_SINGLETON_P(owner)) {
                 rb_raise(rb_eTypeError,
                          "can't bind singleton method to a different class");
             }
             else {
                 rb_raise(rb_eTypeError,
                          "bind argument must be a subclass of % "PRIsVALUE,
-                         method->me->owner);
+                         owner);
             }
         }
         rb_method_entry_set(mod, id, method->me, scope_visi->method_visi);

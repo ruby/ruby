@@ -4780,6 +4780,20 @@ class TestRefinement < Test::Unit::TestCase
     end
   end
 
+  def test_define_method_with_method_of_refinement
+    array_first = Array.instance_method(:first)
+    refinement = nil
+    Module.new { refinement = refine(Array) { define_method(:foo, array_first) } }
+    foo = refinement.instance_method(:foo)
+
+    # If this were allowed, then the method owner would leave no trace
+    # that this method only works on arrays, and would then allow bind_call
+    # without typecheck. [Bug #22781]
+    assert_raise_with_message(TypeError, "bind argument must be a subclass of Array") do
+      Module.new { define_method(:foo, foo) }
+    end
+  end
+
   def test_bind_method_of_refinement
     base = EnvUtil.labeled_class("Base")
     refined = EnvUtil.labeled_class("Refined", base)
