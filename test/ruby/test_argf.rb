@@ -159,6 +159,16 @@ class TestArgf < Test::Unit::TestCase
     f.close
   end
 
+  def test_allocate_readlines
+    assert_in_out_err(["-e", "p ARGF.class.allocate.argv"], "", ["[]"], [], timeout: 10)
+    assert_in_out_err(["-e", "p ARGF.class.allocate.readlines"], "a\n", ['["a\n"]'], [], timeout: 10)
+    assert_in_out_err(["-e", "p ARGF.class.allocate.to_a"], "", ["[]"], [], timeout: 10)
+  end
+
+  def test_initialize_copy_from_allocated
+    assert_in_out_err(["-e", "ARGF.send(:initialize_copy, ARGF.class.allocate); p ARGF.readlines"], "a\n", ['["a\n"]'], [], timeout: 10)
+  end
+
   def test_inplace
     assert_in_out_err(["-", @t1.path, @t2.path, @t3.path],
                       "#{<<~"{#"}\n#{<<~'};'}")

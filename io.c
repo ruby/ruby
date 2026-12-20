@@ -10378,7 +10378,7 @@ argf_alloc(VALUE klass)
     struct argf *p;
     VALUE argf = TypedData_Make_Struct(klass, struct argf, &argf_type, p);
 
-    argf_init(argf, p, Qnil);
+    argf_init(argf, p, rb_ary_new());
     return argf;
 }
 
