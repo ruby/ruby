@@ -1696,7 +1696,7 @@ rbimpl_exc_new_cstr(VALUE exc, const char *str)
 #define rb_str_buf_new2 rb_str_buf_new_cstr          /**< @old{rb_str_buf_new_cstr} */
 #define rb_usascii_str_new2 rb_usascii_str_new_cstr  /**< @old{rb_usascii_str_new_cstr} */
 #define rb_str_buf_cat rb_str_cat                    /**< @alias{rb_str_cat} */
-#define rb_str_buf_cat2 rb_str_cat_cstr              /**< @old{rb_usascii_str_new_cstr} */
+#define rb_str_buf_cat2 rb_str_cat_cstr              /**< @old{rb_str_cat_cstr} */
 #define rb_str_cat2 rb_str_cat_cstr                  /**< @old{rb_str_cat_cstr} */
 
 /**
