@@ -599,7 +599,7 @@ rb_struct_define_under(VALUE outer, const char *class_name, ...)
  *  (not nested in class \Struct).
  *
  *  The last form is quite different;
- *  it calls method \::new on a class that was returned by \Struct::new,
+ *  it calls method `\\::new` on a class that was returned by \Struct::new,
  *  and returns a new instance of that class.
  *  See [Instantiating the Created Class](rdoc-ref:Struct@Instantiating+the+Created+Class)
  *
