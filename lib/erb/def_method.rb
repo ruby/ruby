@@ -4,7 +4,7 @@
 #
 # Utility module to define eRuby script as instance method.
 #
-# === Example
+# == Example
 #
 # example.rhtml:
 #   <% for item in @items %>
