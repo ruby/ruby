@@ -1681,7 +1681,7 @@ has_redirection(const char *cmd, UINT cp)
 static inline WCHAR *
 skipspace(WCHAR *ptr)
 {
-    while (ISSPACE(*ptr))
+    while (*ptr == L' ' || *ptr == L'\t')
         ptr++;
     return ptr;
 }
@@ -1703,7 +1703,7 @@ w32_cmdvector(const WCHAR *cmd, char ***vec, UINT cp, rb_encoding *enc)
     //
     // just return if we don't have a command line
     //
-    while (ISSPACE(*cmd))
+    while (*cmd == L' ' || *cmd == L'\t')
         cmd++;
     if (!*cmd) {
         *vec = NULL;
@@ -1738,7 +1738,6 @@ w32_cmdvector(const WCHAR *cmd, char ***vec, UINT cp, rb_encoding *enc)
 
               case L' ':
               case L'\t':
-              case L'\n':
                 //
                 // if we're not in a string, then we're finished with this
                 // element

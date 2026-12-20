@@ -26,6 +26,20 @@ RSpec.describe Bundler::Plugin::Index do
       expect(index.load_paths(plugin_name)).to eq([lib_path(plugin_name).join("lib").to_s])
     end
 
+    it "is not registered when the index cannot be saved" do
+      path = lib_path("unsaved-plugin")
+      allow(index).to receive(:save_index).and_raise(Bundler::PermissionError.new(index.index_file))
+
+      expect do
+        index.register_plugin("unsaved-plugin", path.to_s, [path.join("lib").to_s], ["unsaved"], ["unsaved"], ["after-bar"])
+      end.to raise_error(Bundler::PermissionError)
+
+      expect(index.installed?("unsaved-plugin")).to be_nil
+      expect(index.command_plugin("unsaved")).to be_nil
+      expect(index.source_plugin("unsaved")).to be_nil
+      expect(index.hook_plugins("after-bar")).to be_empty
+    end
+
     it "is persistent" do
       new_index = Index.new
       expect(new_index.plugin_path(plugin_name)).to eq(lib_path(plugin_name))

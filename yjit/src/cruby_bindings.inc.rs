@@ -1059,7 +1059,7 @@ pub type defined_type = u32;
 pub type rb_iseq_callback = ::std::option::Option<
     unsafe extern "C" fn(arg1: *const rb_iseq_t, arg2: *mut ::std::os::raw::c_void),
 >;
-pub const YJIT_ISEQ_TRANSLATED: yjit_bindgen_constants = 1048576;
+pub const YJIT_ISEQ_TRANSLATED: yjit_bindgen_constants = 2097152;
 pub type yjit_bindgen_constants = u32;
 pub const RSTRUCT_EMBED_LEN_MASK: ruby_rstruct_flags = 1040384;
 pub const RSTRUCT_EMBED_LEN_SHIFT: ruby_rstruct_flags = 13;

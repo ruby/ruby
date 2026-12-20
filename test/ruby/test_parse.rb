@@ -682,6 +682,8 @@ class TestParse < Test::Unit::TestCase
     assert_syntax_error("?\v", /unexpected/)
     assert_syntax_error("?\r", /unexpected/)
     assert_syntax_error("?\f", /unexpected/)
+    error = assert_syntax_error(" ?\x8a".force_encoding("utf-8"), /invalid multibyte char/)
+    assert_equal(1, error.message.scan(/invalid multibyte char/).size)
     assert_syntax_error(" ?a\x8a".force_encoding("utf-8"), /invalid multibyte/)
     assert_syntax_error("?\xA0".force_encoding("utf-8"), /invalid multibyte/)
     assert_equal("\xA0".force_encoding("iso-8859-1"), eval("# encoding: iso-8859-1\n?\xA0"))
@@ -1432,6 +1434,69 @@ x = __ENCODING__
     assert_syntax_error('1e', /expecting end-of-input/)
   end
 
+  def test_unexpected_eof_reports_unclosed_keyword
+    code = <<~RUBY
+      if true
+      else
+    RUBY
+    assert_syntax_error(code, /test:1: unterminated 'if' meets end of file/, "test",
+                        verbose: true, parser: :parsey)
+  end
+
+  def test_unexpected_eof_reports_shallow_end
+    code = <<~RUBY
+      class Foo
+        def a
+          if x
+            1
+        end
+      end
+    RUBY
+    assert_syntax_error(code, /test:3: 'if' may be missing its 'end'; the 'end' at line 5 is indented less/,
+                        "test", parser: :parsey)
+  end
+
+  def test_unexpected_eof_ignores_aligned_end_and_shallow_brace
+    code = <<~RUBY
+      def a
+        x = if true
+          1
+        end
+        -> {
+      }
+    RUBY
+    assert_syntax_error(code, /test:1: unterminated 'def' meets end of file/, "test", parser: :parsey)
+  end
+
+  def test_unexpected_eof_ignores_closed_keyword_stack
+    code = <<~RUBY
+      class Foo
+        def a
+          if x
+        end
+        end
+        def b
+    RUBY
+    assert_syntax_error(code, /test:6: unterminated 'def' meets end of file/, "test", parser: :parsey)
+  end
+
+  def test_unexpected_eof_missing_brace_only
+    ["-> {\n  if ok\nend\n", "def f = -> {", "def self.f() = -> {"].each do |code|
+      e = assert_syntax_error(code, /unexpected end-of-input/, "test", parser: :parsey)
+      assert_not_match(/may be missing its 'end'|unterminated 'def'/, e.message)
+    end
+  end
+
+  def test_unexpected_eof_uses_line_indent
+    code = "def f\n\tif <<A; end; if y\n\#{if z; end}\nA\n"
+    assert_syntax_error(code + "       end\n", /test:2: 'if' may be missing its 'end'/, "test", parser: :parsey)
+    assert_syntax_error(code + "        end\n", /test:1: unterminated 'def' meets end of file/, "test", parser: :parsey)
+  end
+
+  def test_unexpected_eof_reports_lambda_do
+    assert_syntax_error("-> do\n", /test:1: unterminated 'do' meets end of file/, "test", parser: :parsey)
+  end
+
   def test_broken_numeric
     assert_syntax_error('undef.0when', /0when/)
   end
@@ -1721,8 +1786,36 @@ x = __ENCODING__
     assert_ractor_shareable(a[0])
   end
 
+  def test_shareable_constant_value_empty_array
+    # A debug build checks the shareable flag when emitting putobject.
+    assert_ruby_status(%w[--parser=parse.y], <<~'RUBY')
+      # shareable_constant_value: literal
+      A = []
+    RUBY
+  end
+
+  def test_shareable_constant_value_after_endless_def
+    a, b, c = eval_separately(<<~'end;')
+      def foo = 1
+      # shareable_constant_value: literal
+      A = []
+      def self.bar = 2
+      # shareable_constant_value: none
+      B = []
+      def baz = (
+        # shareable_constant_value: literal
+        3
+      )
+      C = []
+      [A, B, C]
+    end;
+    assert_ractor_shareable(a)
+    assert_not_ractor_shareable(b)
+    assert_not_ractor_shareable(c)
+  end
+
   def test_shareable_constant_value_hash_with_keyword_splat
-    a, b = eval_separately("#{<<~"begin;"}\n#{<<~'end;'}")
+    a, b, c = eval_separately("#{<<~"begin;"}\n#{<<~'end;'}")
     begin;
       # shareable_constant_value: experimental_everything
       # [Bug #20927]
@@ -1730,12 +1823,15 @@ x = __ENCODING__
       y = { y: {} }
       A = { **x }
       B = { x: {}, **y }
-      [A, B]
+      C = { **y, x: {} }
+      [A, B, C]
     end;
     assert_ractor_shareable(a)
     assert_ractor_shareable(b)
+    assert_ractor_shareable(c)
     assert_equal({ x: {}}, a)
     assert_equal({ x: {}, y: {}}, b)
+    assert_equal({ y: {}, x: {}}, c)
   end
 
   def test_shareable_constant_value_copy_with_braceless_hash

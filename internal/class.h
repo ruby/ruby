@@ -83,11 +83,11 @@ struct rb_classext_struct {
     /* make_singleton_class() must call the JIT's no-singleton-class invalidation hook for
      * this class. The enabled JIT has code assuming its instances have no singleton class. */
     bool jit_singleton_class_tracked;
+    bool superclasses_with_self; // not a bit field: other Ractors set the ones below without the VM lock
     bool permanent_classpath : 1;
     bool shared_const_tbl : 1;
     bool iclass_is_origin : 1;
     bool iclass_origin_shared_mtbl : 1;
-    bool superclasses_with_self : 1;
     bool expect_no_ivar : 1;
     bool has_struct_inline_field : 1; // See RCLASS_STRUCT_INLINE_FIELD.
 };
@@ -157,8 +157,6 @@ RCLASS_JIT_SINGLETON_CLASS_TRACKED_P(VALUE klass)
 
 bool rb_class_owned_by_ractor_p(rb_serial_t owner_id); // rb_class_owned_p's slow half
 void rb_class_owner_check(VALUE klass);      // raise Ractor::IsolationError unless rb_class_owned_p(klass)
-void rb_class_take_ownership(VALUE klass);   // for a moved object's singleton class only
-void rb_class_check_singleton_movable(VALUE klass); // raise if it holds unshareable values
 
 // true if the current Ractor created klass.  Inline because the class ivar and
 // constant read paths take it on every access.
@@ -232,7 +230,7 @@ static inline void RCLASSEXT_SET_INCLUDER(rb_classext_t *ext, VALUE klass, VALUE
 
 // Superclasses can't be changed after initialization
 #define RCLASS_SUPERCLASS_DEPTH(c) (RCLASS_EXT_PRIME(c)->superclass_depth)
-#define RCLASS_SUPERCLASSES(c) (RCLASS_EXT_PRIME(c)->superclasses)
+#define RCLASS_SUPERCLASSES(c) ((VALUE *)rbimpl_atomic_ptr_load((void **)&RCLASS_EXT_PRIME(c)->superclasses, RBIMPL_ATOMIC_ACQUIRE))
 #define RCLASS_SUPERCLASSES_WITH_SELF_P(c) (RCLASS_EXT_PRIME(c)->superclasses_with_self)
 
 // Ruby Box doesn't make changes on these refined_class/attached_object/includer
@@ -762,8 +760,8 @@ RCLASS_WRITE_SUPERCLASSES(VALUE klass, size_t depth, VALUE *superclasses, bool w
 
     rb_classext_t *ext = RCLASS_EXT_PRIME(klass);
     RCLASSEXT_SUPERCLASS_DEPTH(ext) = depth;
-    RCLASSEXT_SUPERCLASSES(ext) = superclasses;
     RCLASSEXT_SUPERCLASSES_WITH_SELF(ext) = with_self;
+    rbimpl_atomic_ptr_store((volatile void **)&RCLASSEXT_SUPERCLASSES(ext), superclasses, RBIMPL_ATOMIC_RELEASE);
 }
 
 static inline void

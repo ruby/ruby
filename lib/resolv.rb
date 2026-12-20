@@ -35,7 +35,7 @@ require 'rbconfig'
 class Resolv
 
   # The version string
-  VERSION = "0.8.2"
+  VERSION = "0.8.3"
 
   ##
   # Looks up the first IP address for +name+.
@@ -549,11 +549,14 @@ class Resolv
           msg.rd = 1
           msg.add_question(candidate, typeclass)
 
+          # Connecting to the nameserver comes out of the same interval as the
+          # request itself.
+          timelimit = Process.clock_gettime(Process::CLOCK_MONOTONIC) + tout
           requester = requesters.fetch([nameserver, port]) do
             if !truncated[candidate] && udp_requester
               udp_requester
             else
-              requesters[[nameserver, port]] = make_tcp_requester(nameserver, port)
+              requesters[[nameserver, port]] = make_tcp_requester(nameserver, port, tout)
             end
           end
 
@@ -563,7 +566,8 @@ class Resolv
             senders[[candidate, requester, nameserver, port]] = sender
           end
           begin
-            reply, reply_name = requester.request(sender, tout)
+            remaining = timelimit - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            reply, reply_name = requester.request(sender, remaining)
           rescue ResolvTimeout
             # Giving up part way through a frame loses stream sync, and a peer
             # seen going away leaves the socket dead.  Either way the requester
@@ -606,12 +610,12 @@ class Resolv
       end
     end
 
-    def make_tcp_requester(host, port) # :nodoc:
-      return Requester::TCP.new(host, port)
-    rescue Errno::ECONNREFUSED
-      # Treat a refused TCP connection attempt to a nameserver like a timeout,
-      # as Resolv::DNS::Config#resolv considers ResolvTimeout exceptions as a
-      # hint to try the next nameserver:
+    def make_tcp_requester(host, port, timeout = nil) # :nodoc:
+      return Requester::TCP.new(host, port, timeout)
+    rescue Errno::ECONNREFUSED, Errno::ETIMEDOUT
+      # Treat a refused or timed out TCP connection attempt to a nameserver
+      # like a timeout, as Resolv::DNS::Config#resolv considers ResolvTimeout
+      # exceptions as a hint to try the next nameserver:
       raise ResolvTimeout
     end
 
@@ -626,24 +630,26 @@ class Resolv
       n0 = Name.create(name)
       msg.each_resource {|n, ttl, data|
         if n0 == n
-          case data
-          when typeclass
+          if resource_of_type?(data, typeclass)
             yield data
             yielded = true
-          when Resource::CNAME
+          elsif Resource::CNAME === data
             n0 = data.name
           end
         end
       }
       return if yielded
       msg.each_resource {|n, ttl, data|
-        if n0 == n
-          case data
-          when typeclass
-            yield data
-          end
+        if n0 == n && resource_of_type?(data, typeclass)
+          yield data
         end
       }
+    end
+
+    # Decoding makes a fresh class for each resource of an unregistered type,
+    # so a class from Generic.create never matches such a resource by identity.
+    private def resource_of_type?(data, typeclass) # :nodoc:
+      typeclass === data || Resource::Generic.type_class_equal?(data.class, typeclass)
     end
 
     def self.random(arg) # :nodoc:
@@ -661,6 +667,9 @@ class Resolv
       id = nil
       RequestIDMutex.synchronize {
         h = (RequestID[[host, port]] ||= {})
+        if h.size > 0xffff
+          raise ResolvError, "no request ID is available for #{host}:#{port}"
+        end
         begin
           id = random(0x0000..0xffff)
         end while h[id]
@@ -771,6 +780,10 @@ class Resolv
             # Don't wait anymore.
             raise ResolvTimeout
           end
+          # A socket can be reported readable without a datagram to read, for
+          # example when the kernel drops one with a bad checksum.  Wait again
+          # for whatever time is left.
+          next unless reply
           begin
             msg = Message.decode(reply)
           rescue DecodeError
@@ -842,7 +855,9 @@ class Resolv
 
         def recv_reply(readable_socks, timelimit = nil)
           lazy_initialize
-          reply, from = readable_socks[0].recvfrom(UDPSize)
+          result = readable_socks[0].recvfrom_nonblock(UDPSize, exception: false)
+          return nil if result == :wait_readable
+          reply, from = result
           return reply, [from[3],from[1]]
         end
 
@@ -915,8 +930,12 @@ class Resolv
 
         def recv_reply(readable_socks, timelimit = nil)
           lazy_initialize
-          reply = readable_socks[0].recv(UDPSize)
-          return reply, nil
+          # JRuby's recv_nonblock with exception: false returns nil in place of
+          # ECONNREFUSED and leaves the socket nonblocking. recvfrom_nonblock does
+          # neither.
+          result = readable_socks[0].recvfrom_nonblock(UDPSize, exception: false)
+          return nil if result == :wait_readable
+          return result[0], nil
         rescue Errno::ECONNREFUSED, Errno::ECONNRESET
           # The kernel reports these from an ICMP message, and a second one for
           # the same pair of endpoints is not always passed on: macOS 26.1 and
@@ -995,11 +1014,12 @@ class Resolv
       end
 
       class TCP < Requester # :nodoc:
-        def initialize(host, port=Port)
+        def initialize(host, port=Port, timeout=nil)
           super()
           @host = host
           @port = port
-          sock = TCPSocket.new(@host, @port)
+          # TCPSocket.new takes connect_timeout: only since Ruby 3.0.
+          sock = Addrinfo.tcp(@host, @port).connect(timeout: timeout)
           @socks = [sock]
           @senders = {}
           @reusable = true
@@ -1260,7 +1280,12 @@ class Resolv
           [name]
         else
           abs = Name.new(name.to_a)
-          search = @search.map {|domain| Name.new(name.to_a + domain)}
+          search = @search.map {|domain| name.to_a + domain}
+          # A search domain can push a candidate past 255 octets even though
+          # the name itself fits. No reply can carry such a name, so skip it
+          # and leave the other candidates to be tried. [RFC 1035 3.1]
+          search.reject! {|labels| labels.inject(1) {|size, label| size + 1 + label.string.bytesize} > 255}
+          search.map! {|labels| Name.new(labels)}
           if @ndots <= name.length - 1
             [abs, *search].uniq
           else
@@ -1360,9 +1385,11 @@ class Resolv
 
     module Label # :nodoc:
       def self.split(arg)
-        labels = []
-        arg.scan(/[^\.]+/) {labels << Str.new($&)}
-        return labels
+        labels = (arg.end_with?(".") ? arg.chop : arg).split(".", -1)
+        if labels.include?("")
+          raise ArgumentError.new("DNS name has an empty label: #{arg.inspect}")
+        end
+        return labels.map {|label| Str.new(label) }
       end
 
       class Str # :nodoc:
@@ -1662,7 +1689,7 @@ class Resolv
 
       class MessageEncoder # :nodoc:
         def initialize
-          @data = ''.dup
+          @data = ''.dup.b
           @names = {}
           yield self
         end
@@ -1672,7 +1699,7 @@ class Resolv
         end
 
         def put_bytes(d)
-          @data << d
+          @data << d.b
         end
 
         def put_pack(template, *d)
@@ -1701,7 +1728,7 @@ class Resolv
             raise ArgumentError, "character-string is too long (#{s.bytesize} bytes, max 255): #{s.inspect}"
           end
           self.put_pack("C", s.bytesize)
-          @data << s
+          @data << s.b
         end
 
         def put_string_list(ds)

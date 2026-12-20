@@ -30,9 +30,17 @@ if functions.empty?
 end
 
 json = JSON.dump({version: 1, functions: functions})
-# Get zjit_iongraph.html from the sibling file next to this script
+# The JSON is inlined into a <script> element. HIR is full of text like
+# `#<Class:Foo>` and can contain `</script>` or `<!--`, either of which would
+# end or confuse the script, so write every `<` as a JSON escape instead.
+# Don't HTML-escape here: iongraph renders opcodes as text, not as HTML.
+json.gsub!("<", '\u003c')
+# Get zjit_iongraph.html from the sibling file next to this script. It is
+# generated; see its header for how to update it.
 html = File.read(File.join(File.dirname(__FILE__), "zjit_iongraph.html"))
-html.sub!("{{ IONJSON }}", json)
+# Use the block form so backslashes in the JSON are not treated as
+# backreferences.
+html.sub!("{{ IONJSON }}") { json } or raise "No {{ IONJSON }} placeholder in zjit_iongraph.html"
 output_path = "zjit_iongraph_#{pid}.html"
 File.write(output_path, html)
 puts "Wrote iongraph to #{output_path}"

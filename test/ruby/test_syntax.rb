@@ -898,6 +898,13 @@ class TestSyntax < Test::Unit::TestCase
         end
       }, binding, "filename"
     }
+    assert_warning(/#{w[3]}/) {
+      eval %q{
+        case 0.0
+        when 0.0, -0.0
+        end
+      }
+    }
   end
 
   def test_duplicated_when_check_option
@@ -1509,6 +1516,21 @@ eom
     end
     assert_warning('') do
       eval('1 if !:"#{"foo".upcase}"')
+    end
+  end
+
+  def test_warning_line_for_literals_in_condition
+    assert_warning(<<~WARN) do
+      test:2: warning: symbol literal in condition
+      test:3: warning: string literal in flip-flop
+    WARN
+      eval(<<~RUBY, nil, "test")
+        if (
+          :c &&
+          (""..false)
+        )
+        end
+      RUBY
     end
   end
 

@@ -341,6 +341,8 @@ rb_clear_constant_cache_for_id_in(ID id, VALUE klass)
     rb_vm_t *vm = GET_VM();
 
     RB_VM_LOCKING() {
+        RUBY_ATOMIC_SIZE_INC(vm->constant_state_serial);
+
         if (rb_id_table_lookup(&vm->constant_cache, id, &lookup_result)) {
             if (CONSTANT_CACHE_SINGLE_P(lookup_result)) {
                 CONSTANT_CACHE_SINGLE_IC(lookup_result)->entry = NULL;
@@ -386,7 +388,7 @@ invalidate_negative_cache(ID mid)
     }
 }
 
-const rb_method_entry_t * rb_method_entry_clone(const rb_method_entry_t *src_me);
+static const rb_method_entry_t *method_entry_clone(const rb_method_entry_t *src_me, bool replacement);
 static const rb_callable_method_entry_t *complemented_callable_method_entry(VALUE klass, ID id);
 static const rb_callable_method_entry_t *lookup_overloaded_cme(const rb_callable_method_entry_t *cme);
 
@@ -488,7 +490,7 @@ static void
 invalidate_callable_method_entry_in_every_m_table(VALUE klass, ID mid, const rb_callable_method_entry_t *cme)
 {
     // The argument cme must be invalidated later in the caller side
-    const rb_method_entry_t *newer = rb_method_entry_clone((const rb_method_entry_t *)cme);
+    const rb_method_entry_t *newer = method_entry_clone((const rb_method_entry_t *)cme, true);
     struct invalidate_callable_method_entry_foreach_arg arg = {
         .klass = klass,
         .mid = mid,
@@ -948,6 +950,7 @@ rb_method_table_insert0(VALUE klass, struct rb_id_table *table, ID method_id, co
         table_owner = RBASIC(table_owner)->klass;
     }
     VM_ASSERT_TYPE3(table_owner, T_CLASS, T_ICLASS, T_MODULE);
+    VM_ASSERT(!RB_TYPE_P(table_owner, T_MODULE) || me->defined_class == 0);
     rb_id_table_insert(table, method_id, (VALUE)me);
     RB_OBJ_WRITTEN(table_owner, Qundef, (VALUE)me);
 }
@@ -1340,12 +1343,11 @@ rb_method_entry_create(ID called_id, VALUE klass, rb_method_visibility_t visi, r
     return me;
 }
 
-// Return a cloned ME that's not invalidated (MEs are disposable for caching).
-const rb_method_entry_t *
-rb_method_entry_clone(const rb_method_entry_t *src_me)
+static const rb_method_entry_t *
+method_entry_clone(const rb_method_entry_t *src_me, bool replacement)
 {
     rb_method_definition_t *src_def = rb_method_entry_def_acquire(src_me);
-    rb_method_entry_t *me = rb_method_entry_alloc(src_me->called_id, src_me->owner, src_me->defined_class, src_def, METHOD_ENTRY_COMPLEMENTED(src_me));
+    rb_method_entry_t *me = rb_method_entry_alloc(src_me->called_id, src_me->owner, src_me->defined_class, src_def, replacement || METHOD_ENTRY_COMPLEMENTED(src_me));
 
     METHOD_ENTRY_FLAGS_COPY(me, src_me);
 
@@ -1357,7 +1359,7 @@ rb_method_entry_clone(const rb_method_entry_t *src_me)
         VM_ASSERT(orig_me->def->type != VM_METHOD_TYPE_REFINED);
 
         rb_method_entry_t *orig_clone = rb_method_entry_alloc(orig_me->called_id,
-                orig_me->owner, orig_me->defined_class, orig_me->def, METHOD_ENTRY_COMPLEMENTED(orig_me));
+                orig_me->owner, orig_me->defined_class, orig_me->def, replacement || METHOD_ENTRY_COMPLEMENTED(orig_me));
         METHOD_ENTRY_FLAGS_COPY(orig_clone, orig_me);
 
         // Clone definition, since writing a VALUE to a shared definition
@@ -1367,6 +1369,13 @@ rb_method_entry_clone(const rb_method_entry_t *src_me)
         rb_method_definition_set(me, clone_def, orig_clone);
     }
     return me;
+}
+
+// Return a cloned ME that's not invalidated (MEs are disposable for caching).
+const rb_method_entry_t *
+rb_method_entry_clone(const rb_method_entry_t *src_me)
+{
+    return method_entry_clone(src_me, false);
 }
 
 const rb_callable_method_entry_t *
@@ -1643,6 +1652,8 @@ rb_method_entry_make(VALUE klass, ID mid, VALUE defined_class, rb_method_visibil
             METHOD_ENTRY_FLAGS_SET(old_me, visi, FALSE);
             if (visi_changed) {
                 rb_clear_method_cache(klass, mid);
+                /* Clearing the cache can replace the entry with a clone */
+                if (rb_id_table_lookup(mtbl, mid, &data)) old_me = (rb_method_entry_t *)data;
             }
             return old_me;
         }
@@ -3163,18 +3174,16 @@ rb_add_alias(VALUE klass, ID alias_name, ID original_name, rb_method_visibility_
         method_entry_warnings_emit(&warnings);
         method_added(target_klass, alias_name, alias_me);
     }
+    else if (RB_TYPE_P(target_klass, T_MODULE)) {
+        // defined_class should not be set for Modules
+        rb_method_entry_set(target_klass, alias_name, orig_me, visi);
+    }
     else {
         rb_method_entry_t *alias_me;
 
         alias_me = method_entry_set(target_klass, alias_name, orig_me, visi, orig_me->owner);
         RB_OBJ_WRITE(alias_me, &alias_me->owner, target_klass);
-
-        if (RB_TYPE_P(target_klass, T_MODULE)) {
-            // defined_class should not be set
-        }
-        else {
-            RB_OBJ_WRITE(alias_me, &alias_me->defined_class, orig_me->defined_class);
-        }
+        RB_OBJ_WRITE(alias_me, &alias_me->defined_class, orig_me->defined_class);
     }
 }
 

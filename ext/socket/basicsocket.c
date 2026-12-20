@@ -572,19 +572,19 @@ VALUE
 rsock_bsock_send(int argc, VALUE *argv, VALUE socket)
 {
     struct rsock_send_arg arg;
-    VALUE flags, to;
+    VALUE mesg, flags, to, tmp_to = Qnil;
     rb_io_t *fptr;
     rb_blocking_function_t *func;
     const char *funcname;
 
-    rb_scan_args(argc, argv, "21", &arg.mesg, &flags, &to);
+    rb_scan_args(argc, argv, "21", &mesg, &flags, &to);
 
-    StringValue(arg.mesg);
+    StringValue(mesg);
     if (!NIL_P(to)) {
         SockAddrStringValue(to);
-        to = rb_str_new4(to);
-        arg.to = (struct sockaddr *)RSTRING_PTR(to);
-        arg.tolen = RSTRING_SOCKLEN(to);
+        tmp_to = rb_str_no_gvl_safe_acquire(to);
+        arg.to = (struct sockaddr *)RSTRING_PTR(tmp_to);
+        arg.tolen = RSTRING_SOCKLEN(tmp_to);
         func = rsock_sendto_blocking;
         funcname = "sendto(2)";
     }
@@ -597,6 +597,7 @@ rsock_bsock_send(int argc, VALUE *argv, VALUE socket)
 
     arg.fd = fptr->fd;
     arg.flags = NUM2INT(flags);
+    arg.mesg = rb_str_no_gvl_safe_acquire(mesg);
 
     while (true) {
 #ifdef RSOCK_WAIT_BEFORE_BLOCKING
@@ -605,7 +606,11 @@ rsock_bsock_send(int argc, VALUE *argv, VALUE socket)
 
         ssize_t n = (ssize_t)rb_io_blocking_region(fptr, func, &arg);
 
-        if (n >= 0) return SSIZET2NUM(n);
+        if (n >= 0) {
+            rb_str_no_gvl_safe_release(mesg, arg.mesg);
+            if (!NIL_P(tmp_to)) rb_str_no_gvl_safe_release(to, tmp_to);
+            return SSIZET2NUM(n);
+        }
 
         if (rb_io_maybe_wait_writable(errno, socket, RUBY_IO_TIMEOUT_DEFAULT)) {
             continue;

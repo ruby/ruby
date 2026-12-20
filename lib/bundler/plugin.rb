@@ -154,24 +154,33 @@ module Bundler
     # locked gems are already installed, as in a fresh checkout of an image
     # whose gems were installed at build time. Nothing is fetched or installed.
     #
-    # @param [Array<Dependency>] dependencies from the evaluated Gemfile
+    # @param [Array<Dependency>, nil] dependencies from the evaluated Gemfile,
+    #   or nil to take the plugins the Gemfile declares when it cannot be
+    #   evaluated without them
     # @param [Pathname] gemfile path
     # @param [Pathname] lockfile path
     # @return [Boolean] whether any plugin was registered
     def register_installed_plugins(dependencies, gemfile, lockfile)
       return false unless Bundler.settings[:plugins]
 
-      names = dependencies.select(&:plugin?).map(&:name).reject {|name| index.installed?(name) }
-      return false if names.empty?
+      if dependencies
+        names = dependencies.select(&:plugin?).map(&:name).reject {|name| index.installed?(name) }
+        return false if names.empty?
+      end
 
       @gemfile_parse = true
       builder = DSL.new
       builder.eval_gemfile(gemfile)
+      names ||= builder.dependencies.map(&:name).reject {|name| index.installed?(name) }
+      return false if names.empty?
+
       definition = builder.to_definition(lockfile, {})
       return false if definition.missing_specs?
 
       specs = definition.specs.each_with_object({}) {|spec, hash| hash[spec.name] = spec }
-      save_plugins specs.slice(*names), builder.inferred_plugins
+      # Without optional plugins a conflict fails the registration instead of
+      # removing the gem, which may belong to the shared gem environment.
+      save_plugins specs.slice(*names)
       names.any? {|name| index.installed?(name) }
     rescue BundlerError => e
       Bundler.ui.debug "Could not register the installed plugins #{names&.join(", ")}: #{e.message}"
