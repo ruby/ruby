@@ -5861,11 +5861,13 @@ tm_initialize(int argc, VALUE *argv, VALUE time)
 {
     struct vtm vtm;
     wideval_t t;
+    struct time_object *tobj;
 
     if (rb_check_arity(argc, 1, 7) > 6) argc = 6;
     time_arg(argc, argv, &vtm);
     t = timegmw(&vtm);
-    struct time_object *tobj = RTYPEDDATA_GET_DATA(time);
+    time_modify(time);
+    GetNewTimeval(time, tobj);
     time_set_timew(time, tobj, t);
     time_set_vtm(time, tobj, vtm);
     TZMODE_SET_UTC(tobj);
