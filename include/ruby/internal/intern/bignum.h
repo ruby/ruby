@@ -249,7 +249,7 @@ unsigned long rb_big2ulong(VALUE x);
  * @exception  rb_eRangeError  `x` is out of range of `long long`.
  * @return     The passed value converted into C's `long long`.
  */
-LONG_LONG rb_big2ll(VALUE);
+LONG_LONG rb_big2ll(VALUE x);
 
 /**
  * Converts a bignum into C's `unsigned long long`.
@@ -265,7 +265,7 @@ LONG_LONG rb_big2ll(VALUE);
  * function yields C's  13,835,058,055,282,163,711 on my machine.   This is how
  * it has been.  Cannot change any longer.
  */
-unsigned LONG_LONG rb_big2ull(VALUE);
+unsigned LONG_LONG rb_big2ull(VALUE x);
 
 #endif  /* HAVE_LONG_LONG */
 
