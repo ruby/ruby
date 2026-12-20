@@ -3887,7 +3887,8 @@ str_buf_cat4(VALUE str, const char *ptr, rb_len_t len, bool keep_cr)
     }
     total = olen + len;
     if (capa < total) {
-        if (total >= RB_LEN_MAX / 2) {
+        /* Leave room for the terminator when doubling. */
+        if (total >= RB_LEN_MAX / 2 - termlen) {
             capa = total;
         }
         while (total > capa) {
@@ -4425,7 +4426,6 @@ rb_str_concat(VALUE str1, VALUE str2)
         rb_str_buf_cat_byte(str1, (unsigned char)code);
     }
     else {
-        rb_len_t pos = RSTRING_LEN(str1);
         int cr = ENC_CODERANGE(str1);
         int len;
         char buf[ONIGENC_CODE_TO_MBC_MAXLEN];
@@ -4446,8 +4446,15 @@ rb_str_concat(VALUE str1, VALUE str2)
         if (rb_enc_precise_mbclen(buf, buf + len, enc) != len) {
             rb_raise(rb_eRangeError, "invalid codepoint 0x%X in %s", code, rb_enc_name(enc));
         }
-        rb_str_resize(str1, pos+len);
-        memcpy(RSTRING_PTR(str1) + pos, buf, len);
+        /* str_buf_cat4 checks only the payload size, not the terminator. */
+        rb_len_t pos = RSTRING_LEN(str1);
+        if (RB_UNLIKELY(pos > RB_LEN_MAX - len - rb_enc_mbminlen(enc))) {
+            if (pos > RB_LEN_MAX - len) {
+                rb_raise(rb_eArgError, "negative string size (or size too big)");
+            }
+            rb_raise(rb_eArgError, "string size too big");
+        }
+        str_buf_cat4(str1, buf, len, true);
         if (cr == ENC_CODERANGE_7BIT && code > 127) {
             cr = ENC_CODERANGE_VALID;
         }
