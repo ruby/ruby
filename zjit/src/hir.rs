@@ -9020,6 +9020,11 @@ impl Function {
                 self.assert_subtype(insn_id, index, types::CInt64)?;
                 self.assert_subtype(insn_id, val, types::BasicObject)
             }
+            Insn::ArrayAset { array, index, val } => {
+                self.assert_subtype(insn_id, array, types::ArrayExact)?;
+                self.assert_subtype(insn_id, index, types::CInt64)?;
+                self.assert_subtype(insn_id, val, types::BasicObject)
+            }
             Insn::AdjustBounds { index, length } => {
                 self.assert_subtype(insn_id, index, types::CInt64)?;
                 self.assert_subtype(insn_id, length, types::CInt64)
@@ -12531,6 +12536,32 @@ mod validation_tests {
             }
             Ok(_) => panic!("Expected validation error"),
         }
+    }
+
+    #[test]
+    fn array_aset_value_must_be_basic_object() {
+        let mut function = Function::new(std::ptr::null());
+        let entry = function.entry_block;
+        let state = function.push_insn(entry, Insn::Snapshot {
+            state: Box::new(FrameState::new(std::ptr::null())),
+        });
+        let array = function.push_insn(entry, Insn::NewArray { elements: vec![], state });
+        let index = function.push_insn(entry, Insn::Const { val: Const::CInt64(0) });
+        let val = function.push_insn(entry, Insn::Const { val: Const::CPtr(std::ptr::null()) });
+        let aset = function.push_insn(entry, Insn::ArrayAset { array, index, val });
+        function.push_insn(entry, Insn::Return { val: array });
+        function.seal_entries();
+        function.infer_types();
+
+        assert_matches_err(
+            function.validate_insn_type(aset),
+            ValidationError::MismatchedOperandType(
+                aset,
+                val,
+                format!("{}", types::BasicObject),
+                format!("{}", function.type_of(val)),
+            ),
+        );
     }
 
     #[test]
