@@ -428,13 +428,19 @@ enumerator_init(VALUE enum_obj, VALUE obj, VALUE meth, int argc, const VALUE *ar
 
     RB_OBJ_WRITE(enum_obj, &ptr->obj, obj);
     ptr->meth = rb_to_id(meth);
-    if (argc) RB_OBJ_WRITE(enum_obj, &ptr->args, rb_ary_new4(argc, argv));
+    if (argc) {
+        RB_OBJ_WRITE(enum_obj, &ptr->args, rb_ary_new4(argc, argv));
+    }
+    else {
+        ptr->args = 0;
+    }
     ptr->fib = 0;
     ptr->dst = Qnil;
     ptr->lookahead = Qundef;
     ptr->feedvalue = Qundef;
     ptr->stop_exc = Qfalse;
     RB_OBJ_WRITE(enum_obj, &ptr->size, size);
+    ptr->procs = 0;
     ptr->size_fn = size_fn;
     ptr->kw_splat = kw_splat;
 
@@ -523,7 +529,9 @@ enumerator_init_copy(VALUE obj, VALUE orig)
     ptr1->lookahead  = Qundef;
     ptr1->feedvalue  = Qundef;
     RB_OBJ_WRITE(obj, &ptr1->size, ptr0->size);
+    RB_OBJ_WRITE(obj, &ptr1->procs, ptr0->procs);
     ptr1->size_fn  = ptr0->size_fn;
+    ptr1->kw_splat = ptr0->kw_splat;
 
     return obj;
 }
