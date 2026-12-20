@@ -112,6 +112,11 @@ accent_array = combining_class.keys + composition_table.keys.collect {|key| key.
 
 composition_starters = composition_table.keys.collect {|key| key.first}
 
+decomposition_table.each do |k, v|
+  # include characters that decompose so that the first part is an accent (Tibetan)
+  accent_array << k if combining_class[v.first]
+end
+
 hangul_no_trailing = []
 0xAC00.step(0xD7A3, 28) {|c| hangul_no_trailing << c}
 

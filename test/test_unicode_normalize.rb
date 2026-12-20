@@ -210,6 +210,14 @@ class TestUnicodeNormalize
     assert_equal true, ascii_string.unicode_normalized?(:nfkd)
   end
 
+  def test_bug_22664
+    str = "\u0FB2\u0591\u0F81\u0061"
+    assert_equal "\u0FB2\u0F71\u0F80\u0591\u0061", str.unicode_normalize(:nfd)
+
+    str = "\u00C0\u0591\u0F81"
+    assert_equal "\u0041\u0F71\u0F80\u0591\u0300", str.unicode_normalize(:nfd)
+  end
+
   def test_canonical_ordering
     a = "\u03B1\u0313\u0300\u0345"
     a_unordered1 = "\u03B1\u0345\u0313\u0300"
