@@ -206,6 +206,21 @@ class TestInteger < Test::Unit::TestCase
       def o.to_int; raise; end
       assert_equal(nil, Integer(o, exception: false))
     }
+
+    bug22080 = '[Bug #22080]'
+    o = Object.new
+    def o.to_int; "1"; end
+    assert_raise_with_message(TypeError, /Object#to_int gives String/, bug22080) {
+      Integer(o, exception: false)
+    }
+    def o.to_i; 42; end
+    assert_equal(42, Integer(o, exception: false), bug22080)
+    o = Object.new
+    def o.to_str; 1; end
+    assert_raise_with_message(TypeError, /Object#to_str gives Integer/, bug22080) {
+      Integer(o, exception: false)
+    }
+
     assert_nothing_raised(FloatDomainError) {
       assert_equal(nil, Integer(Float::INFINITY, exception: false))
     }

@@ -3447,6 +3447,12 @@ rb_check_to_int(VALUE val)
 }
 
 static VALUE
+try_to_int_without_raise(VALUE val)
+{
+    return try_to_int(val, idTo_int, FALSE);
+}
+
+static VALUE
 rb_check_to_i(VALUE val)
 {
     if (RB_INTEGER_TYPE_P(val)) return val;
@@ -3490,8 +3496,8 @@ rb_convert_to_integer(VALUE val, int base, int raise_exception)
         rb_cant_convert(val, "Integer");
     }
 
-    tmp = rb_protect(rb_check_to_int, val, NULL);
-    if (RB_INTEGER_TYPE_P(tmp)) return tmp;
+    VALUE to_int = rb_protect(try_to_int_without_raise, val, NULL);
+    if (RB_INTEGER_TYPE_P(to_int)) return to_int;
     rb_set_errinfo(Qnil);
     if (!NIL_P(tmp = rb_check_string_type(val))) {
         return rb_str_convert_to_inum(tmp, base, TRUE, raise_exception);
@@ -3500,6 +3506,10 @@ rb_convert_to_integer(VALUE val, int base, int raise_exception)
     if (!raise_exception) {
         VALUE result = rb_protect(rb_check_to_i, val, NULL);
         rb_set_errinfo(Qnil);
+        /* exception: false does not hide a #to_int that returns the wrong type. */
+        if (NIL_P(result) && !NIL_P(to_int)) {
+            rb_cant_convert_invalid_return(val, "Integer", "to_int", to_int);
+        }
         return result;
     }
 
