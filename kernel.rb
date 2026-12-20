@@ -271,8 +271,10 @@ module Kernel
   # - Raises TypeError if +object+ is +nil+.
   # - Raises ArgumentError if +object+ is an invalid string.
   #
-  # With +exception+ given as +false+, an exception of any kind is suppressed
-  # and +nil+ is returned.
+  # With +exception+ given as +false+, +nil+ is returned instead when +object+
+  # cannot be converted. A TypeError is still raised if +object.to_str+
+  # returns a non-String, or if +object.to_int+ returns a non-Integer and
+  # +object.to_i+ does not return an Integer.
   #
   def Integer(arg, base = 0, exception: true)
     if Primitive.mandatory_only?
