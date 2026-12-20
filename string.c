@@ -15568,8 +15568,7 @@ rb_str_rpartition(VALUE str, VALUE sep)
     }
     else {
         /* str may have been modified by #to_str above */
-        pos = rb_str_sublen(str, RSTRING_LEN(str));
-        pos = rb_str_rindex(str, sep, pos);
+        pos = rb_str_byterindex(str, sep, RSTRING_LEN(str));
         if (pos < 0) {
             goto failed;
         }
