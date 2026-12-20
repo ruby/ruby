@@ -5341,7 +5341,7 @@ impl Function {
 
         // If the call site info indicates that the call site has overly complex arguments, then do not optimize into a `SendDirect`.
         // Optimized methods(`VM_METHOD_TYPE_OPTIMIZED`) and C methods handle their own argument constraints (e.g., kw_splat for Proc call).
-        // ISEQ methods check after handling a nil or Proc block arg.
+        // ISEQ methods check after handling a nil, Proc, or Symbol block arg.
         if def_type != VM_METHOD_TYPE_ISEQ && def_type != VM_METHOD_TYPE_OPTIMIZED && def_type != VM_METHOD_TYPE_CFUNC && unspecializable_call_type(flags) {
             self.count_complex_call_features(block, insn_id, flags, state);
             return Err(ComplexArgPass);
