@@ -1505,6 +1505,55 @@ obj_set_full_shape_id(VALUE obj, shape_id_t shape_id)
 }
 
 static void
+generic_fields_tbl_insert(VALUE obj, VALUE fields_obj)
+{
+    /* st_insert may malloc: disable this Ractor's GC first, or our own
+     * local GC's marking takes gf_lock again and self-deadlocks.  Growing
+     * can still raise NoMemoryError, and leaking gf_lock hangs every later
+     * generic-fields access: unwind through a tag. */
+    bool gc_disabled = RTEST(rb_gc_local_disable_no_rest());
+    rb_execution_context_t *insert_ec = GET_EC();
+    enum ruby_tag_type state;
+    gf_lock();
+    EC_PUSH_TAG(insert_ec);
+    if ((state = EC_EXEC_TAG()) == TAG_NONE) {
+        st_insert(generic_fields_tbl_, (st_data_t)obj, (st_data_t)fields_obj);
+    }
+    EC_POP_TAG();
+    gf_unlock();
+    if (!gc_disabled) rb_gc_local_enable();
+    if (state != TAG_NONE) EC_JUMP_TAG(insert_ec, state);
+}
+
+/*
+ * An imemo_fields object carries its owner's shape, which describes the fields
+ * stored in it, so it cannot also store fields of its own (its object_id).
+ * Like other imemos, it keeps those in the generic fields table instead,
+ * flagged by IMEMO_FL_HAS_GEN_FIELDS.
+ */
+VALUE
+rb_imemo_fields_gen_fields(VALUE fields_obj)
+{
+    RUBY_ASSERT(IMEMO_TYPE_P(fields_obj, imemo_fields));
+
+    if (!FL_TEST_RAW(fields_obj, IMEMO_FL_HAS_GEN_FIELDS)) return 0;
+    return rb_obj_fields_generic_uncached(fields_obj);
+}
+
+void
+rb_imemo_fields_set_gen_fields(VALUE fields_obj, VALUE gen_fields)
+{
+    RUBY_ASSERT(IMEMO_TYPE_P(fields_obj, imemo_fields));
+    RUBY_ASSERT(IMEMO_TYPE_P(gen_fields, imemo_fields));
+    RUBY_ASSERT(!FL_TEST_RAW(fields_obj, IMEMO_FL_HAS_GEN_FIELDS));
+
+    generic_fields_tbl_insert(fields_obj, gen_fields);
+    /* Set only once the entry exists: marking looks it up through this flag. */
+    FL_SET_RAW(fields_obj, IMEMO_FL_HAS_GEN_FIELDS);
+    RB_OBJ_WRITTEN(fields_obj, Qundef, gen_fields);
+}
+
+static void
 rb_obj_set_fields(VALUE obj, VALUE fields_obj, ID field_name, VALUE original_fields_obj)
 {
     ivar_ractor_assert(obj, field_name);
@@ -1535,22 +1584,7 @@ rb_obj_set_fields(VALUE obj, VALUE fields_obj, ID field_name, VALUE original_fie
 
           default:
             {
-                /* st_insert may malloc: disable this Ractor's GC first, or our own
-                 * local GC's marking takes gf_lock again and self-deadlocks.  Growing
-                 * can still raise NoMemoryError, and leaking gf_lock hangs every later
-                 * generic-fields access: unwind through a tag. */
-                bool gc_disabled = RTEST(rb_gc_local_disable_no_rest());
-                rb_execution_context_t *insert_ec = GET_EC();
-                enum ruby_tag_type state;
-                gf_lock();
-                EC_PUSH_TAG(insert_ec);
-                if ((state = EC_EXEC_TAG()) == TAG_NONE) {
-                    st_insert(generic_fields_tbl_, (st_data_t)obj, (st_data_t)fields_obj);
-                }
-                EC_POP_TAG();
-                gf_unlock();
-                if (!gc_disabled) rb_gc_local_enable();
-                if (state != TAG_NONE) EC_JUMP_TAG(insert_ec, state);
+                generic_fields_tbl_insert(obj, fields_obj);
                 RB_OBJ_WRITTEN(obj, original_fields_obj, fields_obj);
 
                 rb_execution_context_t *ec = GET_EC();

@@ -2479,6 +2479,30 @@ shareable_data_object_id(VALUE obj)
     return rb_imemo_fields_field_get(fields_obj, object_id_field_shape(shape_id));
 }
 
+// The shape of an imemo_fields describes the fields of its owner, which it
+// stores, so its own object id goes in the generic fields table instead.
+static VALUE
+imemo_fields_object_id(VALUE obj)
+{
+    VALUE id;
+    unsigned int lock_lev = RB_GC_VM_LOCK();
+
+    VALUE id_fields = rb_imemo_fields_gen_fields(obj);
+    if (id_fields) {
+        id = object_id_get(id_fields, RBASIC_SHAPE_ID(id_fields));
+    }
+    else {
+        shape_id_t shape_id = rb_shape_transition_object_id(ROOT_SHAPE_ID);
+        id = generate_next_object_id();
+        id_fields = rb_imemo_fields_new(obj, shape_id, RB_OBJ_SHAREABLE_P(obj));
+        RB_OBJ_WRITE(id_fields, &rb_imemo_fields_ptr(id_fields)[RSHAPE_INDEX(shape_id)], id);
+        rb_imemo_fields_set_gen_fields(obj, id_fields);
+    }
+
+    RB_GC_VM_UNLOCK(lock_lev);
+    return id;
+}
+
 static VALUE
 object_id(VALUE obj)
 {
@@ -2490,6 +2514,9 @@ object_id(VALUE obj)
         // in fields.
         return class_object_id(obj);
       case T_IMEMO:
+        if (IMEMO_TYPE_P(obj, imemo_fields)) {
+            return imemo_fields_object_id(obj);
+        }
         break;
       default:
         break;
@@ -2620,6 +2647,9 @@ rb_obj_id(VALUE obj)
 bool
 rb_obj_id_p(VALUE obj)
 {
+    if (IMEMO_TYPE_P(obj, imemo_fields)) {
+        return FL_TEST_RAW(obj, IMEMO_FL_HAS_GEN_FIELDS);
+    }
     return rb_obj_shape_has_id(obj);
 }
 
