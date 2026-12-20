@@ -2616,7 +2616,7 @@ mnew_internal(const rb_method_entry_t *me, VALUE klass, VALUE iclass,
         }
     }
     if (me->def->type == VM_METHOD_TYPE_ZSUPER ||
-            (me->def->type == VM_METHOD_TYPE_CFUNC && me->def->body.cfunc.func == (rb_cfunc_t)rb_zsuper_to_super)) {
+        METHOD_ENTRY_CFUNC_EQL_P(me, rb_zsuper_to_super)) {
         if (me->def->type == VM_METHOD_TYPE_ZSUPER && me->defined_class) {
             VALUE klass = RCLASS_SUPER(RCLASS_ORIGIN(me->defined_class));
             id = me->def->original_id;
@@ -3825,8 +3825,8 @@ original_method_entry(VALUE mod, ID id)
         const rb_method_definition_t *def = me->def;
 
         if (def->type != VM_METHOD_TYPE_ZSUPER &&
-            (def->type != VM_METHOD_TYPE_CFUNC ||
-             def->body.cfunc.func != (rb_cfunc_t)rb_zsuper_to_super)) break;
+            !METHOD_DEF_CFUNC_EQL_P(def, rb_zsuper_to_super))
+            break;
 
         mod = RCLASS_SUPER(me->owner);
         id = def->original_id;
