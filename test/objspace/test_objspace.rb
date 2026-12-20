@@ -173,6 +173,23 @@ class TestObjSpace < Test::Unit::TestCase
     assert_equal("hello", method.call)
   end
 
+  def test_internal_object_id_of_fields_object
+    assert_separately(%w[-robjspace], <<~'RUBY')
+      klass = Class.new do
+        def initialize = 6.times { |i| instance_variable_set(:"@v#{i}", i) }
+      end
+      obj = klass.new
+      fields = ObjectSpace.reachable_objects_from(obj)
+        .grep(ObjectSpace::InternalObjectWrapper).first
+
+      id = fields.internal_object_id
+      assert_equal(id, fields.internal_object_id)
+      GC.start
+
+      assert_not_equal(id, obj.object_id)
+    RUBY
+  end
+
   def test_reachable_objects_from_root
     root_objects = ObjectSpace.reachable_objects_from_root
 
