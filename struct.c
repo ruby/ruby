@@ -2331,6 +2331,7 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *
  *  The created class:
  *
+ *  - Inherits from class \Struct.
  *  - Inherits from [class Object](rdoc-ref:Object@Whats+Here).
  *  - Includes [module Enumerable](rdoc-ref:Enumerable@Whats+Here),
  *    which provides dozens of additional methods.
