@@ -7867,6 +7867,7 @@ rb_stat_init(VALUE obj, VALUE fname)
 {
     rb_io_stat_data st;
 
+    rb_check_frozen(obj);
     FilePathValue(fname);
     fname = rb_str_encode_ospath(fname);
     if (STATX(StringValueCStr(fname), &st, STATX_ALL) == -1) {

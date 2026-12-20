@@ -284,6 +284,12 @@ class TestFile < Test::Unit::TestCase
     assert_nothing_raised { File::Stat.allocate.inspect }
   end
 
+  def test_stat_reinitialize_frozen
+    st = File::Stat.new(__FILE__).freeze
+    assert_raise(FrozenError) { st.send(:initialize, __dir__) }
+    assert_predicate(st, :file?)
+  end
+
   def test_realpath
     Dir.mktmpdir('rubytest-realpath') {|tmpdir|
       realdir = File.realpath(tmpdir)
