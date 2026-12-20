@@ -3777,6 +3777,8 @@ date_initialize(int argc, VALUE *argv, VALUE self)
 	rb_raise(rb_eTypeError, "Date expected");
     }
 
+    rb_check_frozen(self);
+
     rb_scan_args(argc, argv, "04", &vy, &vm, &vd, &vsg);
 
     y = INT2FIX(-4712);
