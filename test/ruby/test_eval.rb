@@ -1,5 +1,6 @@
 # frozen_string_literal: false
 require 'test/unit'
+require 'tmpdir'
 
 class TestEval < Test::Unit::TestCase
 
@@ -71,6 +72,19 @@ class TestEval < Test::Unit::TestCase
       assert_equal 14,  eval("$gvar__eval")
       assert_equal 15,  eval("Const")
     }
+  end
+
+  def test_eval_binding_stops_at_module_scope
+    bind = Module.new.module_eval(<<~'RUBY')
+      _outer = :outer
+      module Nested
+        _inner = :inner
+        :block.then { |value| binding }
+      end
+    RUBY
+
+    assert_nil(bind.eval("defined?(_outer)"))
+    assert_equal([:inner, :block], bind.eval("[_inner, value]"))
   end
 
   def test_module_eval_string_basic
@@ -535,6 +549,12 @@ class TestEval < Test::Unit::TestCase
     assert_equal(fname, eval("__FILE__", nil, fname, 1))
   end
 
+  def test_file_name_with_nul
+    assert_raise_with_message(ArgumentError, "string contains null byte") {eval("1", nil, "a\0b.rb")}
+    assert_raise_with_message(ArgumentError, "string contains null byte") {binding.eval("1", "a\0b.rb")}
+    assert_raise_with_message(ArgumentError, "invalid source encoding") {eval("1".encode("UTF-16LE"), nil, "a\0b.rb")}
+  end
+
   def test_eval_invalid_block_exit_bug_20597
     assert_raise(SyntaxError){eval("break if false")}
     assert_raise(SyntaxError){eval("next if false")}
@@ -614,9 +634,9 @@ class TestEval < Test::Unit::TestCase
   end
 
   def test_syntax_error_no_memory_leak
-    assert_no_memory_leak([], "#{<<~'begin;'}", "#{<<~'end;'}", rss: true)
+    assert_no_memory_leak([], "#{<<~'begin;'}", "#{<<~'end;'}", rss: true, samples: 5)
     begin;
-      100_000.times do
+      20_000.times do
         eval("/[/=~s")
       rescue SyntaxError
       else
@@ -639,7 +659,6 @@ class TestEval < Test::Unit::TestCase
 
   def test_outer_local_variable_under_gc_compact_stress
     omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
-    omit "compaction is not supported on s390x" if /s390x/ =~ RUBY_PLATFORM
 
     assert_separately([], <<~RUBY)
       o = Object.new

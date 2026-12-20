@@ -39,9 +39,9 @@ struct queue_sleep_arg {
 #define MUTEX_ALLOW_TRAP FL_USER1
 
 static void
-sync_wakeup(struct ccan_list_head *head, long max)
+sync_wakeup(struct ccan_list_head *head, rb_len_t max)
 {
-    RUBY_DEBUG_LOG("max:%ld", max);
+    RUBY_DEBUG_LOG("max:%"PRIdLEN, max);
 
     struct sync_waiter *cur = 0, *next;
 
@@ -72,7 +72,7 @@ wakeup_one(struct ccan_list_head *head)
 static void
 wakeup_all(struct ccan_list_head *head)
 {
-    sync_wakeup(head, LONG_MAX);
+    sync_wakeup(head, RB_LEN_MAX);
 }
 
 #if defined(HAVE_WORKING_FORK)
@@ -473,11 +473,9 @@ rb_mutex_unlock_th(rb_mutex_t *mutex, rb_thread_t *th, rb_serial_t ec_serial)
                 rb_threadptr_interrupt(cur->th);
                 return NULL;
               case THREAD_STOPPED: /* probably impossible */
-                rb_bug("unexpected THREAD_STOPPED");
-              case THREAD_KILLED:
-                /* not sure about this, possible in exit GC? */
-                rb_bug("unexpected THREAD_KILLED");
-                continue;
+              case THREAD_KILLED: /* not sure about this, possible in exit GC? */
+                /* MSVC 14.52 for ARM64 crashes with /Os on two separate rb_bug calls here */
+                rb_bug("unexpected %s", cur->th->status == THREAD_STOPPED ? "THREAD_STOPPED" : "THREAD_KILLED");
             }
         }
     }
@@ -504,13 +502,6 @@ do_mutex_unlock_safe(VALUE args)
     return Qnil;
 }
 
-/*
- * call-seq:
- *    mutex.unlock    -> self
- *
- * Releases the lock.
- * Raises +ThreadError+ if +mutex+ wasn't locked by the current thread.
- */
 VALUE
 rb_mutex_unlock(VALUE self)
 {
@@ -670,9 +661,9 @@ rb_mutex_allow_trap(VALUE self, int val)
 struct rb_queue {
     struct ccan_list_head waitq;
     rb_serial_t fork_gen;
-    long capa;
-    long len;
-    long offset;
+    rb_len_t capa;
+    rb_len_t len;
+    rb_len_t offset;
     VALUE *buffer;
     int num_waiting;
 };
@@ -684,7 +675,7 @@ struct rb_szqueue {
     struct rb_queue q;
     int num_waiting_push;
     struct ccan_list_head pushq;
-    long max;
+    rb_len_t max;
 };
 
 static void
@@ -692,7 +683,7 @@ queue_mark_and_move(void *ptr)
 {
     struct rb_queue *q = ptr;
     /* no need to mark threads in waitq, they are on stack */
-    for (long index = 0; index < q->len; index++) {
+    for (rb_len_t index = 0; index < q->len; index++) {
         rb_gc_mark_and_move(&q->buffer[((q->offset + index) % q->capa)]);
     }
 }
@@ -901,8 +892,11 @@ queue_closed_result(VALUE self, struct rb_queue *q)
 #define QUEUE_INITIAL_CAPA 8
 
 static inline void
-ring_buffer_init(struct rb_queue *q, long initial_capa)
+ring_buffer_init(struct rb_queue *q, rb_len_t initial_capa)
 {
+    if (q->buffer) {
+        rb_raise(rb_eRuntimeError, "cannot initialize twice");
+    }
     q->buffer = ALLOC_N(VALUE, initial_capa);
     q->capa = initial_capa;
 }
@@ -928,7 +922,7 @@ ring_buffer_push(VALUE self, struct rb_queue *q, VALUE obj)
         ring_buffer_expand(q);
     }
     RUBY_ASSERT(q->capa > q->len);
-    long index = (q->offset + q->len) % q->capa;
+    rb_len_t index = (q->offset + q->len) % q->capa;
     q->len++;
     RB_OBJ_WRITE(self, &q->buffer[index], obj);
 }
@@ -955,20 +949,22 @@ static VALUE
 queue_initialize(rb_execution_context_t *ec, VALUE self, VALUE initial)
 {
     struct rb_queue *q = raw_queue_ptr(self);
-    ccan_list_head_init(&q->waitq);
     if (NIL_P(initial)) {
         ring_buffer_init(q, QUEUE_INITIAL_CAPA);
     }
     else {
         initial = rb_to_array(initial);
-        long len = RARRAY_LEN(initial);
-        long initial_capa = QUEUE_INITIAL_CAPA;
+        rb_len_t len = RARRAY_LEN(initial);
+        rb_len_t initial_capa = QUEUE_INITIAL_CAPA;
         while (initial_capa < len) {
             initial_capa *= 2;
         }
         ring_buffer_init(q, initial_capa);
         MEMCPY(q->buffer, RARRAY_CONST_PTR(initial), VALUE, len);
         q->len = len;
+        /* The elements were copied without write barriers, and the queue
+         * may have been promoted by GCs that ran in rb_to_array above. */
+        rb_gc_writebarrier_remember(self);
     }
     return self;
 }
@@ -1086,7 +1082,7 @@ queue_clear(struct rb_queue *q)
 static VALUE
 szqueue_initialize(rb_execution_context_t *ec, VALUE self, VALUE vmax)
 {
-    long max = NUM2LONG(vmax);
+    rb_len_t max = NUM2LEN(vmax);
     struct rb_szqueue *sq = raw_szqueue_ptr(self);
 
     if (max <= 0) {
@@ -1281,7 +1277,7 @@ static void
 monitor_compact(void *ptr)
 {
     struct rb_monitor *mc = ptr;
-    mc->mutex = rb_gc_location(mc->mutex);
+    rb_gc_update_moved(&mc->mutex);
 }
 
 static const rb_data_type_t monitor_data_type = {
@@ -1361,6 +1357,8 @@ monitor_enter0(struct monitor_args *args)
         args->mc->count = 0;
     }
     args->mc->count++;
+    /* mc is embedded in the monitor, which nothing else keeps on the stack while the lock blocks */
+    RB_GC_GUARD(args->monitor);
 }
 
 static VALUE

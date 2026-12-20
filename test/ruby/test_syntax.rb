@@ -342,6 +342,82 @@ class TestSyntax < Test::Unit::TestCase
     assert_equal([h, {:a=>2}], [h, **h, **{}, a: 2])
   end
 
+  def test_splat_array_kwsplat_hash
+    bug22706 = '[Bug #22706]'
+    h = {a: 1}
+    a = [1]
+    m = Object.new
+    def m.call(*a, **k) = [a, k]
+    def m.[](*a, **k) = [a, k]
+    def m.[]=(*a, **k)
+      @set = [a, k]
+    end
+    def m.set = @set
+
+    assert_equal([[5, h], {}], m.call(5, *[**h]), bug22706)
+    assert_equal([[1, h], {}], m.call(*a, *[**h]), bug22706)
+    assert_equal([[1, 1, h], {}], m.call(*a, 1, *[**h]), bug22706)
+    assert_equal([[5, 8], {}], m.call(5, *[**{}], 8), bug22706)
+    assert_equal([[8], {}], m.call(*[**{}], 8), bug22706)
+    assert_equal([[5, h], {}], m.call(5, *[a: 1]), bug22706)
+    assert_equal([[5], h], m.call(5, *[**{}], **h), bug22706)
+    assert_equal([[5, 1, h], {}], m.call(5, *[1, **h]), bug22706)
+
+    assert_equal([[h], {}], m.call(*[a: 1]), bug22706)
+    assert_equal([[], {}], m.call(*[**{}]), bug22706)
+    assert_equal([[h, [{b: 2}]], {}], m.call(*[a: 1], [b: 2]), bug22706)
+    assert_equal([[5, h, []], {}], m.call(5, *[**h], [**{}]), bug22706)
+    assert_equal([[1, [h]], {}], m.call(*a, [**h]), bug22706)
+    assert_equal([[h, [h]], {b: 2}], m.call(*[**h], [a: 1], b: 2), bug22706)
+
+    assert_equal([5, 8], [5, *[**{}], 8], bug22706)
+    assert_equal([5, 1, 8], [5, *[1, **{}], 8], bug22706)
+
+    x = 5, *[**{}], 8
+    assert_equal([5, 8], x, bug22706)
+    assert_equal(:miss, (case {}; when 5, *[**{}] then :hit; else :miss; end), bug22706)
+    assert_equal(:miss, (case {}; when 5, *[1, **{}] then :hit; else :miss; end), bug22706)
+    assert_equal(:miss, (case {}; when 5, *[*a, **{}] then :hit; else :miss; end), bug22706)
+    assert_equal(:miss, (case {}; when 5, *[*a, 1, **{}] then :hit; else :miss; end), bug22706)
+    assert_equal(:hit, (case h; when 5, *[*a, **h] then :hit; else :miss; end), bug22706)
+    assert_equal(:rescued, (begin; raise TypeError; rescue *[**{}], TypeError; :rescued; end), bug22706)
+
+    assert_equal([[5, h], {}], m[5, *[**h]], bug22706)
+    assert_equal([[h, [h]], {}], m[*[a: 1], [a: 1]], bug22706)
+    m[*[a: 1], [a: 1]] += [8]
+    assert_equal([[h, [h], [[h, [h]], {}, 8]], {}], m.set, bug22706)
+    m[5, *[**{}]] = 8
+    assert_equal([[5, 8], {}], m.set, bug22706)
+    m[5, *[**h]] = 8
+    assert_equal([[5, h, 8], {}], m.set, bug22706)
+    m[*a, *[**h]] = 8
+    assert_equal([[1, h, 8], {}], m.set, bug22706)
+    m[5, *[1, **h]] = 8
+    assert_equal([[5, 1, h, 8], {}], m.set, bug22706)
+    m[5, *[**{}]] += [8]
+    assert_equal([[5, [[5], {}, 8]], {}], m.set, bug22706)
+    m[5, *[**h]] += [8]
+    assert_equal([[5, h, [[5, h], {}, 8]], {}], m.set, bug22706)
+    m[5, *[a: 1]] = 8
+    assert_equal([[5, h, 8], {}], m.set, bug22706)
+    m[5, *[*a, **h]] = 8
+    assert_equal([[5, 1, h, 8], {}], m.set, bug22706)
+    m[5, *[*a, **{}]] = 8
+    assert_equal([[5, 1, 8], {}], m.set, bug22706)
+    m[5, *[*a, a: 1]] = 8
+    assert_equal([[5, 1, h, 8], {}], m.set, bug22706)
+    m[*a, *[*a, **h]] = 8
+    assert_equal([[1, 1, h, 8], {}], m.set, bug22706)
+    m[5, *[*a, 1, **h]] = 8
+    assert_equal([[5, 1, 1, h, 8], {}], m.set, bug22706)
+
+    message = /keyword arg given in index assignment/
+    assert_syntax_error(%q{m[5, *[**h], k: 1] = 8}, message, bug22706)
+    assert_syntax_error(%q{m[5, *[*a, **h], **h] = 8}, message, bug22706)
+    assert_syntax_error(%q{m[5, *a, 1, **h] = 8}, message, bug22706)
+    assert_syntax_error(%q{m[5, *a, 1, k: 1] = 8}, message, bug22706)
+  end
+
   def test_normal_argument
     assert_valid_syntax('def foo(x) end')
     assert_syntax_error('def foo(X) end', /constant/)
@@ -821,6 +897,13 @@ class TestSyntax < Test::Unit::TestCase
         when "filename", "filename"
         end
       }, binding, "filename"
+    }
+    assert_warning(/#{w[3]}/) {
+      eval %q{
+        case 0.0
+        when 0.0, -0.0
+        end
+      }
     }
   end
 
@@ -1333,6 +1416,8 @@ eom
         a
       end
     end;
+
+    assert_syntax_error("a\n&&=\n1", /operator/)
   end
 
   def test_fluent_or
@@ -1356,6 +1441,8 @@ eom
         a
       end
     end;
+
+    assert_syntax_error("a\n||=\n1", /operator/)
   end
 
   def test_safe_call_in_massign_lhs
@@ -1429,6 +1516,21 @@ eom
     end
     assert_warning('') do
       eval('1 if !:"#{"foo".upcase}"')
+    end
+  end
+
+  def test_warning_line_for_literals_in_condition
+    assert_warning(<<~WARN) do
+      test:2: warning: symbol literal in condition
+      test:3: warning: string literal in flip-flop
+    WARN
+      eval(<<~RUBY, nil, "test")
+        if (
+          :c &&
+          (""..false)
+        )
+        end
+      RUBY
     end
   end
 
@@ -1533,17 +1635,14 @@ eom
   end
 
   def test_invalid_symbol_in_hash_memory_leak
-    assert_no_memory_leak([], "#{<<-'begin;'}", "#{<<-'end;'}", rss: true)
+    assert_no_memory_leak([], "#{<<-'begin;'}", "#{<<-'end;'}", rss: true, samples: 2..1_000)
       str = '{"\xC3": 1}'.force_encoding("UTF-8")
-      code = proc do
+    begin;
+      1_000.times do
         eval(str)
         raise "unreachable"
       rescue SyntaxError
       end
-
-      1_000.times(&code)
-    begin;
-      1_000_000.times(&code)
     end;
   end
 
@@ -1713,6 +1812,28 @@ eom
         break
       end
     end;
+  end
+
+  def test_retry_after_class
+    all_assertions_foreach(nil, *"#{<<~"{#"}#{<<~'};'}".lines) do |code|
+      {#
+        class << self; end
+        class TmpC; end
+        module TmpM; end
+        def tmp_x; ensure; end
+      };
+      assert_valid_syntax("#{<<~"begin#"}\n#{<<~"end;"}")
+      begin#
+        n = 0
+        begin
+          n += 1
+          raise if n == 1
+        rescue
+          #{code}
+          retry
+        end
+      end;
+    end
   end
 
   def test_syntax_error_at_newline
@@ -1906,9 +2027,27 @@ eom
     assert_valid_syntax('while def foo a = tap do end; end; break; end')
   end
 
+  def test_redo_in_modifier_loop_body_before_endless_method_condition
+    assert_valid_syntax('(redo) while (def f = 1)', parser: :*)
+    assert_syntax_error('def f; redo; end', /Invalid redo/, parser: :*)
+  end
+
   def test_classdef_in_cond
     assert_valid_syntax('while class Foo; tap do end; end; break; end')
     assert_valid_syntax('while class Foo a = tap do end; end; break; end')
+  end
+
+  def test_lambda_in_cond
+    assert_valid_syntax('while -> do tap do end end; break; end', parser: :*)
+    assert_valid_syntax('until -> do tap do end end do end', parser: :*)
+    assert_valid_syntax('for x in -> do tap do end end do end', parser: :*)
+    assert_valid_syntax('while -> a = -> do tap do end end do end; break; end', parser: :*)
+  end
+
+  def test_numbered_parameter_after_nested_block_using_it
+    assert_syntax_error("tap { it; it = it; (m do end) ? it : _2 }",
+                        /numbered parameters are not allowed when 'it' is already used/,
+                        parser: :*)
   end
 
   def test_while_until_conditional_bug_22002
@@ -1957,8 +2096,19 @@ eom
     assert_valid_syntax('a.b (;),(),()', bug19281)
   end
 
-  def test_command_do_block_call_with_empty_args_brace_block
-    assert_valid_syntax('cmd 1, 2 do end.m() { blk_body }')
+  def test_command_do_block_call_with_paren_args_brace_block
+    assert_valid_syntax('cmd 1, 2 do end.m() { blk_body }', parser: :*)
+    assert_valid_syntax('build 10 do end.transform () {}', parser: :*)
+    assert_valid_syntax('build 10 do end.transform (1) {}', parser: :*)
+  end
+
+  def test_command_as_the_only_argument_with_paren
+    bug21168 = '[Bug #21168]'
+    assert_valid_syntax('foo(bar baz do end)', bug21168)
+    assert_syntax_error('foo[bar baz do end]', /unexpected 'do'/, bug21168)
+    assert_syntax_error('foo[bar baz do end] = 1', /unexpected 'do'/, bug21168)
+    assert_syntax_error('foo[bar baz do end] += 1', /unexpected 'do'/, bug21168)
+    assert_syntax_error('a, foo[bar baz do end] = 1, 2', /unexpected 'do'/, bug21168)
   end
 
   def test_numbered_parameter
@@ -2008,6 +2158,9 @@ eom
     assert_valid_syntax("proc {def foo(_);end;_1}")
     assert_valid_syntax("p { [_1 **2] }")
     assert_valid_syntax("proc {_1;def foo();end;_1}")
+
+    assert_syntax_error('m do _9; ->{ /(?<_1>)/ =~ g } end', /_1 is reserved for numbered parameter/)
+    assert_syntax_error('->{ _9; ->(a, (b, _9)) do end }', /_9 is reserved for numbered parameter/)
   end
 
   def test_it
@@ -2471,16 +2624,15 @@ eom
   end
 
   def test_argument_forwarding_with_super_memory_leak
-    assert_no_memory_leak([], "#{<<-'begin;'}", "#{<<-'end;'}", rss: true)
+    assert_no_memory_leak([], "#{<<-'begin;'}", "#{<<-'end;'}", rss: true, samples: 2..100)
       code = proc do
         eval("def foo(...) super(...) {}; end")
         raise "unreachable"
       rescue SyntaxError
       end
 
-      1_000.times(&code)
     begin;
-      100_000.times(&code)
+      1_000.times(&code)
     end;
   end
 

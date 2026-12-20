@@ -38,7 +38,7 @@ class TestArgf < Test::Unit::TestCase
   end
 
   def no_safe_rename
-    /cygwin|mswin|mingw|bccwin/ =~ RUBY_PLATFORM
+    /cygwin|mswin|mingw/ =~ RUBY_PLATFORM
   end
 
   def assert_src_expected(src, args = nil, line: caller_locations(1, 1)[0].lineno+1)
@@ -383,7 +383,7 @@ class TestArgf < Test::Unit::TestCase
   end
 
   def test_inplace_bug_17117
-    assert_in_out_err(["-", @t1.path], "#{<<~"{#"}#{<<~'};'}")
+    assert_in_out_err(["-", @t1.path], "#{<<~"{#"}#{<<~'};'}", timeout: 60)
     {#
       #!/usr/bin/ruby -pi.bak
       BEGIN {
@@ -948,6 +948,12 @@ class TestArgf < Test::Unit::TestCase
     end
   end
 
+  def test_closed_without_opened_file
+    argf = ARGF.class.new(File.join(@tmpdir, "nonexistent"))
+    assert_raise(Errno::ENOENT) { argf.closed? }
+    assert_predicate(argf, :closed?)
+  end
+
   def test_argv
     ruby('-e', "p ARGF.argv; p $*", @t1.path, @t2.path, @t3.path) do |f|
       assert_equal([@t1.path, @t2.path, @t3.path].inspect, f.gets.chomp)
@@ -1093,12 +1099,69 @@ class TestArgf < Test::Unit::TestCase
     end
   end
 
+  def test_read_nonblock_file
+    t = make_tempfile
+    argf = ARGF.class.new(t.path)
+    assert_equal("foo", argf.read_nonblock(3))
+  ensure
+    argf.close
+  end
+
   def test_wrong_type
     assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
     {#
       bug11610 = '[ruby-core:71140] [Bug #11610]'
       ARGV[0] = nil
       assert_raise(TypeError, bug11610) {gets}
+    };
+  end
+
+  def test_stdin_not_io
+    assert_in_out_err(["-rstringio", "-e", '$stdin = StringIO.new("x\n"); p readlines', "-"],
+                      "", ['["x\n"]'], [])
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      buf = "\xff".b * 200
+      o = Object.new
+      o.instance_variable_set(:@buf, buf)
+      o.instance_variable_set(:@lines, ["x\n"])
+      def o.gets(*) = @lines.shift
+      $stdin = o
+      ARGV.replace(["-"])
+      assert_equal(["x\n", nil], [gets, gets])
+      assert_equal("\xff".b * 200, buf)
+    };
+  end
+
+  def test_binmode_stdin_not_io
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      buf = "\0".b * 200
+      o = Object.new
+      o.instance_variable_set(:@buf, buf)
+      def o.binmode = self
+      def o.gets(*) = nil
+      $stdin = o
+      ARGV.replace(["-"])
+      ARGF.binmode
+      assert_nil(gets)
+      assert_equal("\0".b * 200, buf)
+    };
+  end
+
+  def test_set_encoding_stdin_not_io
+    assert_separately(["-rstringio"], "#{<<~"{#"}\n#{<<~"};"}")
+    {#
+      $stdin = StringIO.new("x\n")
+      ARGV.replace(["-", #{@t1.path.dump}])
+      ARGF.set_encoding("UTF-8")
+      assert_equal(["x\n", "1\n", "2\n"], ARGF.readlines)
+    };
+    assert_separately(["-rstringio"], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      $stdin = StringIO.new("x\n")
+      ARGF.set_encoding("UTF-8")
+      assert_equal(["x\n"], ARGF.readlines)
     };
   end
 
@@ -1131,7 +1194,9 @@ class TestArgf < Test::Unit::TestCase
   def test_puts
     t = make_tempfile("argf-#{__method__}", 'bar')
     err = "#{@tmpdir}/errout"
-    ruby('-pi-', '-W2', '-e', "print ARGF.puts('foo')", t.path, {err: err}) do |f|
+    # -W:no-experimental because -W2 turns the category back on, and Ruby::Box
+    # warns at startup when it is enabled.
+    ruby('-pi-', '-W2', '-W:no-experimental', '-e', "print ARGF.puts('foo')", t.path, {err: err}) do |f|
     end
     assert_equal("foo\nbar\n", File.read(t.path))
     assert_empty File.read(err)

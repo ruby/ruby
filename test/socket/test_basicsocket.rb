@@ -142,6 +142,23 @@ class TestSocket_BasicSocket < Test::Unit::TestCase
     end
   end
 
+  def test_close_write_flushes_buffered_data
+    socks do |sserv, ssock, csock|
+      ssock.sync = false
+      ssock.write("buffered")
+
+      # close_write must flush the buffered bytes to the peer instead of
+      # silently dropping them and leaving them to be re-sent (and fail)
+      # on the subsequent #close.
+      ssock.close_write
+      assert_equal "buffered", csock.read(8)
+
+      # #close after #close_write must not raise Errno::EPIPE from trying
+      # to flush an orphaned write buffer into the shutdown socket.
+      assert_nothing_raised { ssock.close }
+    end
+  end
+
   def test_for_fd
     assert_raise(Errno::EBADF, '[ruby-core:72418] [Bug #11854]') do
       BasicSocket.for_fd(-1)
@@ -223,6 +240,22 @@ class TestSocket_BasicSocket < Test::Unit::TestCase
       assert_equal 4, ssock.write_nonblock("ello")
       ssock.close
       assert_equal "hello", csock.read(5)
+    end
+  end
+
+  def test_recv_chilled_buffer_encoding_changed_by_warning
+    buf = eval('""')
+    EnvUtil.with_chilled_string_warning(proc {buf.force_encoding(Encoding::UTF_32BE)}) do
+      r = UDPSocket.new
+      r.bind("127.0.0.1", 0)
+      s = UDPSocket.new
+      s.send("D" * 4096, 0, "127.0.0.1", r.addr[1])
+      r.recv(4096, 0, buf)
+      assert_equal(Encoding::UTF_32BE, buf.encoding)
+      assert_equal(4096, buf.bytesize)
+    ensure
+      r&.close
+      s&.close
     end
   end
 end if defined?(BasicSocket)

@@ -22,6 +22,9 @@
 #else
 #define RUBY_TYPED_FROZEN_SHAREABLE 0
 #endif
+#if !defined(RUBY_TYPED_THREAD_SAFE_FREE)
+#define RUBY_TYPED_THREAD_SAFE_FREE RUBY_TYPED_FREE_IMMEDIATELY
+#endif
 
 #include <openssl/opensslv.h>
 
@@ -92,14 +95,39 @@ extern VALUE eOSSLError;
     }\
 } while (0)
 
+void ossl_want_uninitialized(VALUE self, const rb_data_type_t *type);
+
 /*
  * Type conversions
  */
+#ifndef HAVE_RB_LEN_T /* Ruby 4.1 */
+typedef long rb_len_t;
+# define SIZEOF_RB_LEN_T SIZEOF_LONG
+# define RB_LEN_MAX LONG_MAX
+# define PRIdLEN "ld"
+# define NUM2LEN NUM2LONG
+# define LEN2NUM LONG2NUM
+static inline long
+rb_len2long(rb_len_t n)
+{
+#if SIZEOF_RB_LEN_T > SIZEOF_LONG
+    if (n > LONG_MAX || n < LONG_MIN) {
+        rb_raise(rb_eRangeError,
+                 "integer %"PRIdLEN" too %s to convert to 'long'",
+                 n, n < 0 ? "small" : "big");
+    }
+#endif
+    return (long)n;
+}
+#endif
+
 #if !defined(NUM2UINT64T) /* in case Ruby starts to provide */
 #  if SIZEOF_LONG == 8
 #    define NUM2UINT64T(x) ((uint64_t)NUM2ULONG(x))
+#    define UINT64T2NUM(x) ULONG2NUM(x)
 #  elif defined(HAVE_LONG_LONG) && SIZEOF_LONG_LONG == 8
 #    define NUM2UINT64T(x) ((uint64_t)NUM2ULL(x))
+#    define UINT64T2NUM(x) ULL2NUM(x)
 #  else
 #    error "unknown platform; no 64-bit width integer"
 #  endif
@@ -113,11 +141,11 @@ STACK_OF(X509) *ossl_protect_x509_ary2sk(VALUE,int*);
 VALUE ossl_x509_sk2ary(const STACK_OF(X509) *certs);
 VALUE ossl_x509crl_sk2ary(const STACK_OF(X509_CRL) *crl);
 VALUE ossl_x509name_sk2ary(const STACK_OF(X509_NAME) *names);
-VALUE ossl_buf2str(char *buf, int len);
-VALUE ossl_str_new(const char *, long, int *);
+VALUE ossl_str_new(const char *ptr, rb_len_t len, int *pstate);
+VALUE ossl_buf2str(char *buf);
 #define ossl_str_adjust(str, p) \
 do{\
-    long newlen = (long)((p) - (unsigned char*)RSTRING_PTR(str));\
+    rb_len_t newlen = (rb_len_t)((p) - (unsigned char*)RSTRING_PTR(str));\
     assert(newlen <= RSTRING_LEN(str));\
     rb_str_set_len((str), newlen);\
 }while(0)
@@ -126,6 +154,22 @@ do{\
  * ensuring out has (2 * len) bytes of capacity.
  */
 void ossl_bin2hex(const unsigned char *in, char *out, size_t len);
+
+void *ossl_nogvl(void *(*func)(void *), void *data1,
+                 rb_unblock_function_t *ubf, void *data2, int *state);
+
+/*
+ * Use Fiber-local storage for rb_protect() states. This is fragile!
+ */
+void ossl_cb_state_begin(void);
+int ossl_cb_state_end(void);
+int ossl_cb_state_get(void);
+void ossl_cb_state_set(int state);
+/*
+ * Equivalent to rb_protect(func, args, NULL) except that this restores
+ * errinfo to the state before the call.
+ */
+void ossl_suppress(VALUE (*func)(VALUE args), VALUE args);
 
 /*
  * Our default PEM callback
@@ -155,6 +199,24 @@ PRINTF_ARGS(NORETURN(void ossl_raise(VALUE, const char *, ...)), 2, 3);
 VALUE ossl_make_error(VALUE exc, VALUE str);
 /* Clear OpenSSL error queue. If dOSSL is set, rb_warn() them. */
 void ossl_clear_error(void);
+
+/*
+ * Note that marks set by ERR_set_mark() are lost.
+ */
+struct ossl_err_state {
+#ifdef HAVE_OSSL_ERR_STATE_NEW
+    ERR_STATE *err_state;
+#else
+    size_t len;
+    struct ossl_err_state_entry {
+        unsigned long code;
+        int line;
+        char *file, *func, *data;
+    } entries[16/* ERR_NUM_ERRORS */];
+#endif
+};
+void ossl_err_state_save(struct ossl_err_state *state);
+void ossl_err_state_restore(struct ossl_err_state *state);
 
 /*
  * String to DER String

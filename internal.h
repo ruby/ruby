@@ -64,9 +64,10 @@
 /* internal/symbol.h */
 #define rb_sym_intern_ascii_cstr(...) rb_nonexistent_symbol(__VA_ARGS__)
 
-/* internal/vm.h */
-#define rb_funcallv(...) rb_nonexistent_symbol(__VA_ARGS__)
-#define rb_method_basic_definition_p(...) rb_nonexistent_symbol(__VA_ARGS__)
+#ifdef _WIN32
+/* win32/win32.c */
+void rb_w32_init_long_paths(void);
+#endif
 
 
 /* MRI debug support */
@@ -97,6 +98,17 @@ RUBY_SYMBOL_EXPORT_END
 
 #define RBOOL(v) ((v) ? Qtrue : Qfalse)
 #define RB_BIGNUM_TYPE_P(x) RB_TYPE_P((x), T_BIGNUM)
+
+static inline VALUE
+rb_id2sym_inline(ID id)
+{
+    const ID ID_STATIC_SYM = 0x1;
+    if (RB_LIKELY(id & ID_STATIC_SYM)) {
+        return ((VALUE)id << RUBY_SPECIAL_SHIFT) | RUBY_SYMBOL_FLAG;
+    }
+    return (rb_id2sym)(id);
+}
+#define rb_id2sym(id) rb_id2sym_inline(id)
 
 #ifndef __MINGW32__
 #undef memcpy

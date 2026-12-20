@@ -1,9 +1,10 @@
 #include "prism/internal/arena.h"
 
 #include "prism/internal/allocator.h"
+#include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 
-#include <assert.h>
-#include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 /**
@@ -12,8 +13,13 @@
  */
 #define PM_ARENA_BLOCK_SIZE(data_size) (offsetof(pm_arena_block_t, data) + (data_size))
 
-/** Initial block data size: 8 KB. */
+/**
+ * Initial block data size: 8 KB. An embedder on a small heap can define a
+ * smaller one; a parse of a short program then takes blocks of that size.
+ */
+#ifndef PM_ARENA_INITIAL_SIZE
 #define PM_ARENA_INITIAL_SIZE 8192
+#endif
 
 /** Double the block size every this many blocks. */
 #define PM_ARENA_GROWTH_INTERVAL 8
@@ -22,40 +28,70 @@
 #define PM_ARENA_MAX_SIZE (1024 * 1024)
 
 /**
+ * An allocation that does not fit in the current block and is larger than this
+ * fraction of the next block gets a block of its own. The current block keeps
+ * its free space for the allocations after it, so a block is only given up
+ * when a small allocation does not fit, with less than that much left unused.
+ */
+#define PM_ARENA_LARGE_DIVISOR 2
+
+/**
  * Compute the data size for the next block.
  */
 static size_t
-pm_arena_next_block_size(const pm_arena_t *arena, size_t min_size) {
+pm_arena_next_block_size(const pm_arena_t *arena) {
     size_t size = PM_ARENA_INITIAL_SIZE;
 
-    for (size_t exp = PM_ARENA_GROWTH_INTERVAL; exp <= arena->block_count; exp += PM_ARENA_GROWTH_INTERVAL) {
-        if (size < PM_ARENA_MAX_SIZE) size *= 2;
+    for (size_t exp = PM_ARENA_GROWTH_INTERVAL; exp <= arena->block_count && size < PM_ARENA_MAX_SIZE; exp += PM_ARENA_GROWTH_INTERVAL) {
+        size *= 2;
     }
 
-    return size > min_size ? size : min_size;
+    return size;
 }
 
 /**
- * Allocate a new block with the given data capacity and initial usage, link it
- * into the arena, and return it. Aborts on allocation failure.
+ * Allocate an empty block with the given data capacity, linked to
+ * the given previous block. Aborts on allocation failure.
  */
 static pm_arena_block_t *
-pm_arena_block_new(pm_arena_t *arena, size_t data_size, size_t initial_used) {
-    assert(initial_used <= data_size);
-    pm_arena_block_t *block = (pm_arena_block_t *) xmalloc(PM_ARENA_BLOCK_SIZE(data_size));
-
-    if (block == NULL) {
-        fprintf(stderr, "prism: out of memory; aborting\n");
-        abort();
+pm_arena_block_alloc(pm_arena_block_t *prev, size_t data_size) {
+    if (PRISM_UNLIKELY(data_size > SIZE_MAX - PM_ARENA_BLOCK_SIZE(0))) {
+        pm_overflow();
     }
 
+    pm_arena_block_t *block = (pm_arena_block_t *) xmalloc(PM_ARENA_BLOCK_SIZE(data_size));
+    if (block == NULL) PRISM_OOM();
+
     block->capacity = data_size;
-    block->used = initial_used;
-    block->prev = arena->current;
-    arena->current = block;
-    arena->block_count++;
+    block->used = 0;
+    block->prev = prev;
 
     return block;
+}
+
+/**
+ * Allocate an empty block with the given data capacity, make it
+ * the current block, and return it.
+ */
+static pm_arena_block_t *
+pm_arena_block_new(pm_arena_t *arena, size_t data_size) {
+    if (PRISM_UNLIKELY(arena->block_count == SIZE_MAX)) pm_overflow();
+    pm_arena_block_t *block = pm_arena_block_alloc(arena->current, data_size);
+    arena->current = block;
+    arena->block_count++;
+    return block;
+}
+
+/**
+ * Free every block in a chain linked through prev.
+ */
+static void
+pm_arena_blocks_free(pm_arena_block_t *block) {
+    while (block != NULL) {
+        pm_arena_block_t *prev = block->prev;
+        xfree_sized(block, PM_ARENA_BLOCK_SIZE(block->capacity));
+        block = prev;
+    }
 }
 
 /**
@@ -67,18 +103,32 @@ void
 pm_arena_reserve(pm_arena_t *arena, size_t capacity) {
     if (capacity <= PM_ARENA_INITIAL_SIZE) return;
     if (arena->current != NULL && (arena->current->capacity - arena->current->used) >= capacity) return;
-    pm_arena_block_new(arena, capacity, 0);
+    pm_arena_block_new(arena, capacity);
 }
 
 /**
- * Slow path for pm_arena_alloc: allocate a new block and return a pointer to
- * the first `size` bytes. Called when the current block has insufficient space.
+ * A new block's address is unknown until it is allocated. Allow for the
+ * maximum padding when choosing its capacity, then consume the actual padding.
  */
 void *
-pm_arena_alloc_slow(pm_arena_t *arena, size_t size) {
-    size_t block_data_size = pm_arena_next_block_size(arena, size);
-    pm_arena_block_t *block = pm_arena_block_new(arena, block_data_size, size);
-    return block->data;
+pm_arena_alloc_slow(pm_arena_t *arena, size_t size, size_t alignment) {
+    size_t max_padding = alignment - 1;
+    if (PRISM_UNLIKELY(size > SIZE_MAX - max_padding)) pm_overflow();
+
+    size_t needed = size + max_padding;
+    size_t block_data_size = pm_arena_next_block_size(arena);
+
+    pm_arena_block_t *block;
+    if (needed > block_data_size / PM_ARENA_LARGE_DIVISOR) {
+        block = pm_arena_block_alloc(arena->large, needed);
+        arena->large = block;
+    } else {
+        block = pm_arena_block_new(arena, block_data_size);
+    }
+
+    size_t padding = pm_arena_padding(block->data, alignment);
+    block->used = padding + size;
+    return block->data + padding;
 }
 
 /**
@@ -87,7 +137,7 @@ pm_arena_alloc_slow(pm_arena_t *arena, size_t size) {
 pm_arena_t *
 pm_arena_new(void) {
     pm_arena_t *arena = (pm_arena_t *) xcalloc(1, sizeof(pm_arena_t));
-    if (arena == NULL) abort();
+    if (arena == NULL) PRISM_OOM();
     return arena;
 }
 
@@ -96,14 +146,8 @@ pm_arena_new(void) {
  */
 void
 pm_arena_cleanup(pm_arena_t *arena) {
-    pm_arena_block_t *block = arena->current;
-
-    while (block != NULL) {
-        pm_arena_block_t *prev = block->prev;
-        xfree_sized(block, PM_ARENA_BLOCK_SIZE(block->capacity));
-        block = prev;
-    }
-
+    pm_arena_blocks_free(arena->current);
+    pm_arena_blocks_free(arena->large);
     *arena = (pm_arena_t) { 0 };
 }
 

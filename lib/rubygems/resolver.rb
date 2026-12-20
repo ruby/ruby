@@ -35,6 +35,19 @@ class Gem::Resolver
   attr_accessor :ignore_dependencies
 
   ##
+  # The Gem::Cooldown applied to release candidates, if any.
+
+  attr_accessor :cooldown
+
+  ##
+  # Per-gem summary entries for the newest versions the cooldown kept out
+  # of a successful resolution.  See Gem::Cooldown.output_skipped_summary.
+
+  def cooldown_skipped
+    @cooldown_skipped || []
+  end
+
+  ##
   # Hash of gems to skip resolution.  Keyed by gem name, with arrays of
   # gem specifications as values.
 
@@ -94,6 +107,7 @@ class Gem::Resolver
     @set = set || Gem::Resolver::IndexSet.new
     @needed = needed
 
+    @cooldown            = nil
     @development         = false
     @development_shallow = false
     @ignore_dependencies = false
@@ -104,6 +118,7 @@ class Gem::Resolver
     @root_version = Gem::PubGrub::Package.root_version
 
     @packages = {}
+    @stable_version_available = {}
 
     @unfiltered_specs = Hash.new {|h, name| h[name] = find_unfiltered_specs_for(name) }
     @all_specs = Hash.new {|h, name| h[name] = filter_specs(@unfiltered_specs[name]) }
@@ -158,13 +173,17 @@ class Gem::Resolver
 
     # Convert to Array<ActivationRequest>
     needed_by_name = @needed.group_by(&:name)
-    result.filter_map do |package, version|
+    requests = result.filter_map do |package, version|
       next if Gem::PubGrub::Package.root?(package)
       spec = spec_for(package.to_s, version)
       dep = needed_by_name[package.to_s]&.first || Gem::Dependency.new(package.to_s)
       dep_request = DependencyRequest.new(dep, nil)
       ActivationRequest.new(spec, dep_request)
     end
+
+    @cooldown_skipped = cooldown_skipped_summary(requests) if @cooldown&.active?
+
+    requests
   rescue Gem::PubGrub::SolveFailure => e
     extended = extract_extended_explanation(e.incompatibility)
     if extended
@@ -222,7 +241,9 @@ class Gem::Resolver
          (@set.respond_to?(:prerelease) && @set.prerelease) ||
          range_admits_prerelease?(range)
         candidates
-      elsif @all_versions[package].any? {|v| !v.prerelease? }
+      elsif candidates.none?(&:prerelease?)
+        candidates
+      elsif stable_version_available?(package)
         candidates.reject(&:prerelease?)
       else
         # Only prereleases exist for this gem; fall back to them so
@@ -252,6 +273,10 @@ class Gem::Resolver
   end
 
   def incompatibilities_for(package, version)
+    if (unmet = unmet_metadata_incompatibility(package, version))
+      return [unmet]
+    end
+
     package_deps = @cached_dependencies[package]
     sorted_versions = @sorted_versions[package]
     package_deps[version].filter_map do |dep_package_name, dep_constraint|
@@ -261,6 +286,7 @@ class Gem::Resolver
 
       # find version low such that all >= low share the same dep
       while low > 0 &&
+            dependencies_loaded?(package, sorted_versions[low - 1]) &&
             package_deps[sorted_versions[low - 1]][dep_package_name] == dep_constraint
         low -= 1
       end
@@ -273,6 +299,7 @@ class Gem::Resolver
 
       # find version high such that all < high share the same dep
       while high < sorted_versions.length &&
+            dependencies_loaded?(package, sorted_versions[high]) &&
             package_deps[sorted_versions[high]][dep_package_name] == dep_constraint
         high += 1
       end
@@ -366,14 +393,147 @@ class Gem::Resolver
 
     unless @soft_missing
       filtered = filtered.select do |s|
-        s.required_ruby_version.satisfied_by?(Gem.ruby_version) &&
-          s.required_rubygems_version.satisfied_by?(Gem.rubygems_version)
-      rescue StandardError
-        true
+        deferred_metadata?(s) || metadata_satisfied?(s)
       end
     end
 
+    filtered = filter_cooldown_specs(filtered) if @cooldown&.active?
+
     filtered
+  end
+
+  def metadata_satisfied?(spec)
+    spec.required_ruby_version.satisfied_by?(Gem.ruby_version) &&
+      spec.required_rubygems_version.satisfied_by?(Gem.rubygems_version)
+  rescue StandardError
+    true
+  end
+
+  ##
+  # A legacy index lists only name, version and platform, so reading the Ruby
+  # and RubyGems requirements of its specs downloads their gemspecs.
+  # #filter_specs keeps them, and #unmet_metadata_incompatibility checks a
+  # version only when the solver tries it.  A local .gem needs no download.
+
+  def deferred_metadata?(spec)
+    Gem::Resolver::IndexSpecification === spec && !(Gem::Source::Local === spec.source)
+  end
+
+  ##
+  # An unmet candidate gives way to another one of the same version, and the
+  # version is rejected when none is left.
+
+  def unmet_metadata_incompatibility(package, version)
+    return if @soft_missing || Gem::PubGrub::Package.root?(package)
+
+    name = package.to_s
+    unmet = nil
+    while deferred_metadata?(spec = spec_for(name, version)) && !metadata_satisfied?(spec)
+      unmet = spec
+      @all_specs[name].delete_if {|s| s.equal?(spec) }
+      @spec_for_cache[name] = build_spec_for_cache(name)
+    end
+    return unless unmet && spec.nil?
+
+    requirements = []
+    unless unmet.required_ruby_version.satisfied_by?(Gem.ruby_version)
+      requirements << "Ruby #{unmet.required_ruby_version} (you have #{Gem.ruby_version})"
+    end
+    unless unmet.required_rubygems_version.satisfied_by?(Gem.rubygems_version)
+      requirements << "RubyGems #{unmet.required_rubygems_version} (you have #{Gem.rubygems_version})"
+    end
+
+    constraint = Gem::PubGrub::VersionConstraint.exact(package, version)
+    Gem::Resolver::Incompatibility.new(
+      [Gem::PubGrub::Term.new(constraint, true)],
+      cause: Gem::PubGrub::Incompatibility::NoVersions.new(constraint),
+      custom_explanation: "#{name} #{version} requires #{requirements.join(" and ")}"
+    )
+  end
+
+  def dependencies_loaded?(package, version)
+    @cached_dependencies[package].key?(version) ||
+      !deferred_metadata?(spec_for(package.to_s, version))
+  end
+
+  ##
+  # Whether a stable version that fits this Ruby and RubyGems exists, for
+  # #versions_for to drop prereleases.  Deferred ones are read newest first
+  # and only until one fits.
+
+  def stable_version_available?(package)
+    @stable_version_available.fetch(package) do
+      stable = @all_specs[package.to_s].reject {|s| s.version.prerelease? }
+      @stable_version_available[package] =
+        stable.any? {|s| @soft_missing || !deferred_metadata?(s) } ||
+        stable.sort_by(&:version).reverse_each.any? {|s| metadata_satisfied?(s) }
+    end
+  end
+
+  ##
+  # Rejects specs published within the cooldown period.  Specs with an
+  # unknown publish time (installed gems, lockfiles, sources without
+  # timestamps) are kept, so the cooldown fails open.
+
+  def filter_cooldown_specs(specs)
+    remote = specs.select do |s|
+      Gem::Resolver::APISpecification === s || Gem::Resolver::IndexSpecification === s
+    end
+    if remote.any? && remote.none?(&:created_at)
+      Gem::Cooldown.warn_missing_created_at remote.first.source
+    end
+
+    specs.reject do |s|
+      next false unless @cooldown.skip?(s.created_at)
+
+      (@cooldown_skipped_specs ||= {})[[s.name, s.version]] ||= s
+      true
+    end
+  end
+
+  ##
+  # Reports, per gem, the newest version that the cooldown kept out of a
+  # successful resolution.  A skipped version is only worth reporting when
+  # it is newer than the resolved version and satisfies every requirement
+  # the final resolution places on that gem, so we don't claim a version
+  # the resolver could never have picked anyway.
+
+  def cooldown_skipped_summary(requests)
+    skipped_specs = @cooldown_skipped_specs || {}
+    return [] if skipped_specs.empty?
+
+    requirements = Hash.new {|h, name| h[name] = [] }
+    @needed.each {|dep| requirements[dep.name] << dep.requirement }
+    requests.each do |request|
+      request.spec.dependencies.each do |dep|
+        next if dep.type == :development && !@development
+        requirements[dep.name] << dep.requirement
+      end
+    end
+
+    resolved = {}
+    requests.each do |request|
+      version = resolved[request.spec.name]
+      resolved[request.spec.name] = request.spec.version if version.nil? || request.spec.version > version
+    end
+
+    newest_skipped = {}
+    skipped_specs.each do |(name, version), spec|
+      resolved_version = resolved[name]
+      next unless resolved_version && version > resolved_version
+      next unless requirements[name].all? {|req| req.satisfied_by?(version) }
+      newest = newest_skipped[name]
+      newest_skipped[name] = spec if newest.nil? || version > newest.version
+    end
+
+    newest_skipped.values.sort_by(&:name).map do |spec|
+      {
+        name: spec.name,
+        version: spec.version,
+        resolved: resolved[spec.name],
+        available_in_days: @cooldown.remaining_days(spec.created_at),
+      }
+    end
   end
 
   def spec_for(name, version)
@@ -396,10 +556,15 @@ class Gem::Resolver
       next installed.first if installed.length == 1
       candidates = installed if installed.any?
 
-      # Among remaining candidates, prefer the most specific platform, then the
-      # earlier-supplied source.
+      # Among remaining candidates, prefer a content-addressed candidate
+      # built for the running Ruby, then the most specific platform, then the
+      # earlier-supplied source. The Ruby ABI ranks before platform
+      # specificity so that gem install and bundle install choose the same
+      # artifact: Bundler prefers compatible content-addressed candidates
+      # before sorting by platform.
       candidates.min_by do |s|
-        [Gem::Platform.platform_specificity_match(s.platform, Gem::Platform.local),
+        [Gem::ContentAddress.ruby_abi_specificity_match(s),
+         Gem::Platform.platform_specificity_match(s.platform, Gem::Platform.local),
          source_rank[s.source]]
       end
     end
@@ -484,6 +649,17 @@ class Gem::Resolver
       actual = sample.respond_to?(:spec) ? sample.spec : sample
       ruby_req = actual.required_ruby_version
       hints << "#{name} #{versions.join(", ")} requires Ruby #{ruby_req} (you have #{Gem.ruby_version})"
+    end
+
+    # Check for specs filtered by the cooldown period
+    if @cooldown&.active?
+      cooldown_specs = installable.select do |s|
+        constraint.range.include?(s.version) && @cooldown.skip?(s.created_at)
+      end
+      if cooldown_specs.any?
+        versions = cooldown_specs.map(&:version).uniq.sort.reverse.first(3)
+        hints << "#{name} #{versions.join(", ")} published within the cooldown period (#{@cooldown.days} days). Use --cooldown 0 to bypass it."
+      end
     end
 
     # Check for specs filtered by prerelease status

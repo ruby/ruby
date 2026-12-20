@@ -3,13 +3,15 @@ require 'test/unit'
 
 class TestFnmatch < Test::Unit::TestCase
 
-  def bracket_test(s, t) # `s' should start with neither '!' nor '^'
+  def assert_bracket(s, t) # `s' should start with neither '!' nor '^'
     0x21.upto(0x7E) do |i|
-      assert_equal(t.include?(i.chr), File.fnmatch("[#{s}]", i.chr, File::FNM_DOTMATCH))
-      assert_equal(t.include?(i.chr), !File.fnmatch("[^#{s}]", i.chr, File::FNM_DOTMATCH))
-      assert_equal(t.include?(i.chr), !File.fnmatch("[!#{s}]", i.chr, File::FNM_DOTMATCH))
+      i = i.chr
+      assert_equal(t.include?(i), File.fnmatch("[#{s}]", i, File::FNM_DOTMATCH), "[#{s}] : #{i}")
+      assert_equal(t.include?(i), !File.fnmatch("[^#{s}]", i, File::FNM_DOTMATCH), "[^#{s}] : #{i}")
+      assert_equal(t.include?(i), !File.fnmatch("[!#{s}]", i, File::FNM_DOTMATCH), "[!#{s}] : #{i}")
     end
   end
+  alias bracket_test assert_bracket
 
   def test_fnmatch
     assert_file.for("[ruby-dev:22819]").fnmatch('\[1\]' , '[1]')
@@ -56,6 +58,7 @@ class TestFnmatch < Test::Unit::TestCase
     # [seq] : matches any character listed between bracket
     # [!seq] or [^seq] : matches any character except those listed between bracket
     bracket_test("bd-gikl-mosv-x", "bdefgiklmosvwx")
+    bracket_test("]", "]")
   end
 
   def test_escape
@@ -159,6 +162,16 @@ class TestFnmatch < Test::Unit::TestCase
   def test_unicode
     assert_file.fnmatch("[a-\u3042]*", "\u3042")
     assert_file.not_fnmatch("[a-\u3042]*", "\u3043")
+  end
+
+  def test_fnm_casefold_large_code
+    # GB18030 has codes of 0x80000000 and above, negative as int
+    a = "\x81\x30\x90\x32".force_encoding("GB18030")
+    b = "\x81\x30\x90\x33".force_encoding("GB18030")
+    assert_file.not_fnmatch(a, b, File::FNM_CASEFOLD)
+    assert_file.not_fnmatch("[#{a}]", b, File::FNM_CASEFOLD)
+    assert_file.fnmatch("[#{a}-#{b}]", b, File::FNM_CASEFOLD)
+    assert_file.fnmatch("#{a}x", "#{a}X".force_encoding("GB18030"), File::FNM_CASEFOLD)
   end
 
   def test_nullchar

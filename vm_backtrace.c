@@ -14,15 +14,20 @@
 #include "internal/class.h"
 #include "internal/error.h"
 #include "internal/object.h"
+#include "internal/proc.h"
+#include "internal/ruby_parser.h"
 #include "internal/vm.h"
 #include "iseq.h"
+#include "prism_compile.h"
 #include "ruby/debug.h"
 #include "ruby/encoding.h"
+#include "ruby/internal/intern/io.h"
 #include "vm_core.h"
 #include "zjit.h"
 
 static VALUE rb_cBacktrace;
 static VALUE rb_cBacktraceLocation;
+static VALUE cfunc_str;
 
 static VALUE
 id2str(ID id)
@@ -45,39 +50,38 @@ calc_pos(const rb_iseq_t *iseq, const VALUE *pc, int *lineno, int *node_id)
             return 0;
         }
         if (lineno) *lineno = ISEQ_BODY(iseq)->location.first_lineno;
-#ifdef USE_ISEQ_NODE_ID
         if (node_id) *node_id = ISEQ_BODY(iseq)->location.node_id;
-#endif
         return 1;
     }
     else {
         VM_ASSERT(ISEQ_BODY(iseq));
         VM_ASSERT(ISEQ_BODY(iseq)->iseq_encoded);
-        VM_ASSERT(ISEQ_BODY(iseq)->iseq_size);
+        VM_ASSERT(iseq_body_iseq_size(ISEQ_BODY(iseq)));
 
         ptrdiff_t n = pc - ISEQ_BODY(iseq)->iseq_encoded;
         VM_ASSERT(n >= 0);
 #if SIZEOF_PTRDIFF_T > SIZEOF_INT
         VM_ASSERT(n <= (ptrdiff_t)UINT_MAX);
 #endif
-        VM_ASSERT((unsigned int)n <= ISEQ_BODY(iseq)->iseq_size);
+        VM_ASSERT((unsigned int)n <= iseq_body_iseq_size(ISEQ_BODY(iseq)));
         ASSUME(n >= 0);
         size_t pos = n; /* no overflow */
+        int line;
         if (LIKELY(pos)) {
-            /* use pos-1 because PC points next instruction at the beginning of instruction */
+            /* PC points to the next instruction, so use the one ending at pos */
+            line = rb_iseq_previous_lineno(iseq, pos);
             pos--;
         }
-#if VMDEBUG && defined(HAVE_BUILTIN___BUILTIN_TRAP)
         else {
+#if VMDEBUG && defined(HAVE_BUILTIN___BUILTIN_TRAP)
             /* SDR() is not possible; that causes infinite loop. */
             rb_print_backtrace(stderr);
             __builtin_trap();
+#endif
+            line = rb_iseq_line_no(iseq, pos);
         }
-#endif
-        if (lineno) *lineno = rb_iseq_line_no(iseq, pos);
-#ifdef USE_ISEQ_NODE_ID
+        if (lineno) *lineno = line;
         if (node_id) *node_id = rb_iseq_node_id(iseq, pos);
-#endif
         return 1;
     }
 }
@@ -90,7 +94,6 @@ calc_lineno(const rb_iseq_t *iseq, const VALUE *pc)
     return 0;
 }
 
-#ifdef USE_ISEQ_NODE_ID
 inline static int
 calc_node_id(const rb_iseq_t *iseq, const VALUE *pc)
 {
@@ -98,7 +101,6 @@ calc_node_id(const rb_iseq_t *iseq, const VALUE *pc)
     if (calc_pos(iseq, pc, NULL, &node_id)) return node_id;
     return -1;
 }
-#endif
 
 int
 rb_vm_get_sourceline(const rb_control_frame_t *cfp)
@@ -140,7 +142,7 @@ static void
 location_ref_update(void *ptr)
 {
     struct valued_frame_info *vfi = ptr;
-    vfi->btobj = rb_gc_location(vfi->btobj);
+    rb_gc_update_moved(&vfi->btobj);
 }
 
 static void
@@ -195,7 +197,7 @@ location_lineno(rb_backtrace_location_t *loc)
 static VALUE
 location_lineno_m(VALUE self)
 {
-    return INT2FIX(location_lineno(location_ptr(self)));
+    return INT2NUM(location_lineno(location_ptr(self)));
 }
 
 VALUE rb_mod_name0(VALUE klass, bool *permanent);
@@ -239,12 +241,15 @@ retry:
       case ISEQ_TYPE_PLAIN: {
         int level = 0;
         const rb_iseq_t *orig_iseq = iseq;
-        if (ISEQ_BODY(orig_iseq)->parent_iseq != 0) {
-            while (ISEQ_BODY(orig_iseq)->local_iseq != iseq) {
+        if (ISEQ_LOCAL(orig_iseq) == rb_iseq_freed_root) {
+            return ISEQ_BODY(orig_iseq)->location.label;
+        }
+        if (ISEQ_PARENT(orig_iseq) != 0) {
+            while (ISEQ_LOCAL(orig_iseq) != iseq) {
                 if (ISEQ_BODY(iseq)->type == ISEQ_TYPE_BLOCK) {
                     level++;
                 }
-                iseq = ISEQ_BODY(iseq)->parent_iseq;
+                iseq = ISEQ_PARENT(iseq);
             }
         }
         if (level <= 1) {
@@ -257,7 +262,10 @@ retry:
       case ISEQ_TYPE_RESCUE:
       case ISEQ_TYPE_ENSURE:
       case ISEQ_TYPE_EVAL:
-        iseq = ISEQ_BODY(iseq)->parent_iseq;
+        if (ISEQ_PARENT(iseq) == rb_iseq_freed_root) {
+            return ISEQ_BODY(iseq)->location.label;
+        }
+        iseq = ISEQ_PARENT(iseq);
         goto retry;
       default:
         rb_bug("calculate_iseq_label: unreachable");
@@ -289,18 +297,47 @@ location_cfunc_p(rb_backtrace_location_t *loc)
     }
 }
 
+/* Return the module where the running method body was actually defined.
+ *
+ * For an alias or a method installed via define_method(UnboundMethod), the CME's
+ * owner points at the site where the alias/copy was installed, not where the body
+ * was originally defined. Combined with the method name (taken from the original
+ * definition) that yields a "Class#method" pair which never existed -- e.g. an
+ * alias in a subclass reported as Child#original instead of Parent#original, or
+ * define_method(Original.instance_method(:m)) reported as A#m instead of
+ * Original#m ([Bug #22197]).
+ *
+ * The definition module is recorded once on the (reference-counted, shared)
+ * method definition when the body is first created, so every alias/define_method
+ * copy keeps pointing at the original module.
+ *
+ * The exception is module_function, which installs the instance method's *shared*
+ * def onto the module's singleton class as well: that copy must be labeled as a
+ * class method of the module (M.f), i.e. by its owner. Such a copy is exactly the
+ * one whose owner is the singleton class of the definition module. */
+static VALUE
+location_original_module(const rb_callable_method_entry_t *cme)
+{
+    if (!cme || !cme->def) return Qnil;
+    VALUE owner = cme->owner;
+    VALUE defined_in = cme->def->original_module;
+    if (!defined_in) return owner;
+    if (defined_in != owner &&
+            RB_TYPE_P(owner, T_CLASS) && RCLASS_SINGLETON_P(owner) &&
+            RCLASS_ATTACHED_OBJECT(owner) == defined_in) {
+        return owner;
+    }
+    return defined_in;
+}
+
 static VALUE
 location_label(rb_backtrace_location_t *loc)
 {
     if (location_cfunc_p(loc)) {
-        return rb_gen_method_name(loc->cme->owner, rb_id2str(loc->cme->def->original_id));
+        return rb_gen_method_name(location_original_module(loc->cme), rb_id2str(loc->cme->def->original_id));
     }
     else {
-        VALUE owner = Qnil;
-        if (loc->cme) {
-            owner = loc->cme->owner;
-        }
-        return calculate_iseq_label(owner, loc->iseq);
+        return calculate_iseq_label(location_original_module(loc->cme), loc->iseq);
     }
 }
 /*
@@ -342,7 +379,7 @@ location_base_label(rb_backtrace_location_t *loc)
         return rb_id2str(loc->cme->def->original_id);
     }
 
-    return ISEQ_BODY(loc->iseq)->location.base_label;
+    return rb_iseq_base_label(loc->iseq);
 }
 
 /*
@@ -398,7 +435,6 @@ location_path_m(VALUE self)
     return iseq ? rb_iseq_path(iseq) : Qnil;
 }
 
-#ifdef USE_ISEQ_NODE_ID
 static int
 location_node_id(rb_backtrace_location_t *loc)
 {
@@ -407,17 +443,242 @@ location_node_id(rb_backtrace_location_t *loc)
     }
     return -1;
 }
-#endif
+
+extern VALUE rb_e_script;
+
+static bool
+location_source_end_marker_p(const uint8_t *line, size_t length)
+{
+    return (length == 7 && memcmp(line, "__END__", 7) == 0) ||
+        (length == 8 && memcmp(line, "__END__\n", 8) == 0) ||
+        (length == 9 && memcmp(line, "__END__\r\n", 9) == 0);
+}
+
+static bool
+location_source_hash_matches(VALUE source, uint64_t source_hash)
+{
+    StringValue(source);
+    const uint8_t *bytes = (const uint8_t *)RSTRING_PTR(source);
+    size_t length = (size_t)RSTRING_LEN(source);
+    size_t line_start = 0;
+    rb_source_hash_state_t state;
+    rb_source_hash_init(&state);
+
+    for (size_t index = 0; index < length; index++) {
+        if (bytes[index] != '\n') continue;
+
+        size_t line_length = index + 1 - line_start;
+        rb_source_hash_update(&state, bytes + line_start, line_length);
+        if (location_source_end_marker_p(bytes + line_start, line_length) &&
+            rb_source_hash_finalize(&state) == source_hash) {
+            return true;
+        }
+        line_start = index + 1;
+    }
+
+    if (line_start < length) {
+        size_t line_length = length - line_start;
+        rb_source_hash_update(&state, bytes + line_start, line_length);
+        if (location_source_end_marker_p(bytes + line_start, line_length) &&
+            rb_source_hash_finalize(&state) == source_hash) {
+            return true;
+        }
+    }
+
+    return rb_source_hash_finalize(&state) == source_hash;
+}
+
+static VALUE
+location_source_read(VALUE io)
+{
+    VALUE source = rb_str_buf_new(0);
+    VALUE line;
+
+    while (!NIL_P(line = rb_io_gets(io))) {
+        rb_str_buf_append(source, line);
+    }
+    return source;
+}
+
+static VALUE
+location_source_read_file(VALUE path)
+{
+    VALUE file = rb_file_open_str(path, "rb");
+    return rb_ensure(location_source_read, file, rb_io_close, file);
+}
+
+static bool
+location_code_location_equal(const rb_code_location_t *left, const rb_code_location_t *right)
+{
+    return left->beg_pos.lineno == right->beg_pos.lineno &&
+        left->beg_pos.column == right->beg_pos.column &&
+        left->end_pos.lineno == right->end_pos.lineno &&
+        left->end_pos.column == right->end_pos.column;
+}
+
+static bool
+iseq_from_e_script_p(const rb_iseq_t *iseq, VALUE path, uint64_t source_hash)
+{
+    if (!RB_TYPE_P(path, T_STRING) ||
+        RSTRING_LEN(path) != 2 ||
+        memcmp(RSTRING_PTR(path), "-e", 2) != 0 ||
+        !RTEST(rb_e_script)) {
+        return false;
+    }
+    bool matches = ISEQ_BODY(iseq)->prism ?
+        pm_source_hash_matches(rb_e_script, path, source_hash) :
+        location_source_hash_matches(rb_e_script, source_hash);
+    if (!matches) return false;
+
+    const rb_iseq_t *source_iseq = iseq;
+    for (; source_iseq; source_iseq = ISEQ_PARENT(source_iseq)) {
+        if (ISEQ_BODY(source_iseq)->type == ISEQ_TYPE_EVAL) return false;
+        if (ISEQ_BODY(source_iseq)->type == ISEQ_TYPE_MAIN) return true;
+    }
+
+    int node_id = ISEQ_BODY(iseq)->location.node_id;
+    if (node_id == -1) return false;
+
+    rb_code_location_t source_location;
+    bool found;
+    if (ISEQ_BODY(iseq)->prism) {
+        found = pm_node_source_location(rb_e_script, path, 1, node_id, source_hash, &source_location);
+    }
+    else {
+        found = rb_ast_node_source_location(
+            rb_e_script,
+            path,
+            1,
+            node_id,
+            ISEQ_BODY(iseq)->type == ISEQ_TYPE_BLOCK,
+            node_id,
+            &source_location
+        );
+    }
+
+    return found && location_code_location_equal(
+        &source_location, &ISEQ_BODY(iseq)->location.code_location);
+}
+
+static int
+location_source_first_lineno(const rb_iseq_t *iseq, VALUE script_lines)
+{
+    const rb_iseq_t *source_iseq = iseq;
+
+    while (ISEQ_PARENT(source_iseq)) {
+        const rb_iseq_t *parent = ISEQ_PARENT(source_iseq);
+        if (ISEQ_SCRIPT_LINES(parent) != script_lines) break;
+        source_iseq = parent;
+    }
+
+    return ISEQ_BODY(source_iseq)->location.first_lineno;
+}
+
+/*
+ * call-seq:
+ *    location.source_range  -> Ruby::SourceRange
+ *
+ * Returns the Ruby::SourceRange for the Ruby expression associated with this
+ * backtrace location.
+ *
+ * On CRuby, this method re-reads and re-parses the source file to determine
+ * the range. File errors encountered while reading the source are propagated.
+ * RuntimeError is raised if required source location information is
+ * unavailable, or if the source has changed.
+ *
+ * RubyVM.keep_script_lines = true can be used to retain source files in
+ * memory and avoid re-reading them from the filesystem.
+ *
+ * Locations from eval'd code are only available with
+ * RubyVM.keep_script_lines = true.
+ */
+static VALUE
+location_source_range_m(VALUE self)
+{
+    rb_backtrace_location_t *backtrace_location = location_ptr(self);
+    const rb_iseq_t *iseq = location_iseq(backtrace_location);
+    if (!iseq) {
+        rb_raise(rb_eRuntimeError, "cannot get source range for location without Ruby bytecode");
+    }
+
+    rb_iseq_check(iseq);
+    int node_id = location_node_id(backtrace_location);
+    if (node_id == -1) {
+        rb_raise(rb_eRuntimeError, "cannot get source range for location without a node ID");
+    }
+    if (!ISEQ_BODY(iseq)->source_hash) {
+        rb_raise(rb_eRuntimeError, "cannot get source range because the source hash is unavailable");
+    }
+    uint64_t source_hash = ISEQ_BODY(iseq)->source_hash;
+
+    VALUE path = rb_iseq_path(iseq);
+    VALUE absolute_path = rb_iseq_realpath(iseq);
+    VALUE script_lines = ISEQ_SCRIPT_LINES(iseq);
+    VALUE source;
+    VALUE parser_path = path;
+    int first_lineno = 1;
+
+    if (!NIL_P(script_lines)) {
+        source = rb_ary_join(script_lines, Qnil);
+        first_lineno = location_source_first_lineno(iseq, script_lines);
+    }
+    else if (iseq_from_e_script_p(iseq, path, source_hash)) {
+        source = rb_e_script;
+    }
+    else if (!NIL_P(absolute_path)) {
+        source = location_source_read_file(absolute_path);
+        parser_path = absolute_path;
+    }
+    else {
+        rb_raise(rb_eArgError, "cannot get source range for location in eval");
+    }
+
+    if (NIL_P(parser_path)) {
+        parser_path = rb_str_new_cstr("(eval)");
+    }
+    // Prism hashes the source itself, so for prism-compiled code the source
+    // hash is checked by pm_node_source_location.
+    if (!ISEQ_BODY(iseq)->prism && !location_source_hash_matches(source, source_hash)) {
+        rb_raise(rb_eRuntimeError, "source has been modified");
+    }
+
+    rb_code_location_t code_location;
+    bool found;
+
+    if (ISEQ_BODY(iseq)->prism) {
+        found = pm_node_source_location(
+            source,
+            parser_path,
+            first_lineno,
+            node_id,
+            source_hash,
+            &code_location
+        );
+    }
+    else {
+        found = rb_ast_node_source_location(
+            source,
+            parser_path,
+            first_lineno,
+            node_id,
+            ISEQ_BODY(iseq)->type == ISEQ_TYPE_BLOCK,
+            ISEQ_BODY(iseq)->location.node_id,
+            &code_location
+        );
+    }
+
+    if (!found) {
+        rb_raise(rb_eRuntimeError, "cannot find node ID %d in parsed source", node_id);
+    }
+
+    return rb_source_range_new(path, absolute_path, &code_location);
+}
 
 int
 rb_get_node_id_from_frame_info(VALUE obj)
 {
-#ifdef USE_ISEQ_NODE_ID
     rb_backtrace_location_t *loc = location_ptr(obj);
     return location_node_id(loc);
-#else
-    return -1;
-#endif
 }
 
 const rb_iseq_t *
@@ -452,7 +713,7 @@ location_absolute_path_m(VALUE self)
 static VALUE
 location_format(VALUE file, int lineno, VALUE name)
 {
-    VALUE s = rb_enc_sprintf(rb_enc_compatible(file, name), "%s", RSTRING_PTR(file));
+    VALUE s = rb_enc_sprintf(rb_enc_compatible(file, name), "%"PRIsVALUE, file);
     if (lineno != 0) {
         rb_str_catf(s, ":%d", lineno);
     }
@@ -461,7 +722,7 @@ location_format(VALUE file, int lineno, VALUE name)
         rb_str_cat_cstr(s, "unknown method");
     }
     else {
-        rb_str_catf(s, "'%s'", RSTRING_PTR(name));
+        rb_str_catf(s, "'%"PRIsVALUE"'", name);
     }
     RB_GC_GUARD(name);
     return s;
@@ -482,13 +743,13 @@ location_to_str(rb_backtrace_location_t *loc)
             file = GET_VM()->progname;
             lineno = 0;
         }
-        name = rb_gen_method_name(loc->cme->owner, rb_id2str(loc->cme->def->original_id));
+        name = rb_gen_method_name(location_original_module(loc->cme), rb_id2str(loc->cme->def->original_id));
     }
     else {
         file = rb_iseq_path(loc->iseq);
         lineno = calc_lineno(loc->iseq, loc->pc);
         if (loc->cme) {
-            owner = loc->cme->owner;
+            owner = location_original_module(loc->cme);
         }
         name = calculate_iseq_label(owner, loc->iseq);
     }
@@ -538,9 +799,9 @@ backtrace_mark(void *ptr)
 static void
 location_update_entry(rb_backtrace_location_t *fi)
 {
-    fi->cme = (rb_callable_method_entry_t *)rb_gc_location((VALUE)fi->cme);
+    rb_gc_update_moved_ptr(&fi->cme);
     if (fi->iseq) {
-        fi->iseq = (rb_iseq_t *)rb_gc_location((VALUE)fi->iseq);
+        rb_gc_update_moved_ptr(&fi->iseq);
     }
 }
 
@@ -553,8 +814,8 @@ backtrace_update(void *ptr)
     for (i=0; i<s; i++) {
         location_update_entry(&bt->backtrace[i]);
     }
-    bt->strary = rb_gc_location(bt->strary);
-    bt->locary = rb_gc_location(bt->locary);
+    rb_gc_update_moved(&bt->strary);
+    rb_gc_update_moved(&bt->locary);
 }
 
 static const rb_data_type_t backtrace_data_type = {
@@ -578,7 +839,7 @@ rb_backtrace_p(VALUE obj)
 }
 
 static VALUE
-backtrace_alloc_capa(long num_frames, rb_backtrace_t **backtrace)
+backtrace_alloc_capa(rb_len_t num_frames, rb_backtrace_t **backtrace)
 {
     size_t memsize = offsetof(rb_backtrace_t, backtrace) + num_frames * sizeof(rb_backtrace_location_t);
     VALUE btobj = rb_data_typed_object_zalloc(rb_cBacktrace, memsize, &backtrace_data_type);
@@ -586,6 +847,71 @@ backtrace_alloc_capa(long num_frames, rb_backtrace_t **backtrace)
     return btobj;
 }
 
+/* Duplicate the backtrace so an exception copy carries no raw pointer to the sender's.
+ * A frame only references shareable iseq / method-entry imemos, so duplicating is safe;
+ * the lazily built strings and location array are regenerated on the receiving side. */
+VALUE
+rb_backtrace_dup(VALUE btobj)
+{
+    rb_backtrace_t *src, *dst;
+    TypedData_Get_Struct(btobj, rb_backtrace_t, &backtrace_data_type, src);
+
+    VALUE dupobj = backtrace_alloc_capa(src->backtrace_size, &dst);
+    dst->backtrace_size = src->backtrace_size;
+    MEMCPY(dst->backtrace, src->backtrace, rb_backtrace_location_t, src->backtrace_size);
+    for (int i = 0; i < dst->backtrace_size; i++) {
+        const rb_backtrace_location_t *fi = &dst->backtrace[i];
+        if (fi->cme) RB_OBJ_WRITTEN(dupobj, Qundef, (VALUE)fi->cme);
+        if (fi->iseq) RB_OBJ_WRITTEN(dupobj, Qundef, (VALUE)fi->iseq);
+    }
+    return dupobj;
+}
+
+
+/* Copy a backtrace's frames into an off-heap blob for a Ractor copy courier.  A frame
+ * only references shareable iseq / method-entry imemos, so the blob can carry them as
+ * they are.  It has no compaction update hook, so rb_backtrace_blob_mark_ctx pins them
+ * (rb_gc_mark_ctx, not _movable) for as long as the message is in flight. */
+void *
+rb_backtrace_blob_dump(VALUE btobj, int *size_out)
+{
+    rb_backtrace_t *bt;
+    TypedData_Get_Struct(btobj, rb_backtrace_t, &backtrace_data_type, bt);
+
+    int size = bt->backtrace_size;
+    *size_out = size;
+    rb_backtrace_location_t *blob = ALLOC_N(rb_backtrace_location_t, size > 0 ? size : 1);
+    MEMCPY(blob, bt->backtrace, rb_backtrace_location_t, size);
+    return blob;
+}
+
+VALUE
+rb_backtrace_blob_load(const void *blob_, int size)
+{
+    const rb_backtrace_location_t *blob = blob_;
+    rb_backtrace_t *dst;
+    VALUE btobj = backtrace_alloc_capa(size, &dst);
+
+    dst->backtrace_size = size;
+    MEMCPY(dst->backtrace, blob, rb_backtrace_location_t, size);
+    for (int i = 0; i < size; i++) {
+        const rb_backtrace_location_t *fi = &dst->backtrace[i];
+        if (fi->cme) RB_OBJ_WRITTEN(btobj, Qundef, (VALUE)fi->cme);
+        if (fi->iseq) RB_OBJ_WRITTEN(btobj, Qundef, (VALUE)fi->iseq);
+    }
+    /* strary / locary stay unset: the receiver rebuilds them lazily. */
+    return btobj;
+}
+
+void
+rb_backtrace_blob_mark_ctx(const struct rb_gc_mark_ctx *ctx, const void *blob_, int size)
+{
+    const rb_backtrace_location_t *blob = blob_;
+    for (int i = 0; i < size; i++) {
+        if (blob[i].cme) rb_gc_mark_ctx(ctx, (VALUE)blob[i].cme);
+        if (blob[i].iseq) rb_gc_mark_ctx(ctx, (VALUE)blob[i].iseq);
+    }
+}
 
 static long
 backtrace_size(const rb_execution_context_t *ec)
@@ -635,7 +961,7 @@ bt_yield_loc(rb_backtrace_location_t *loc, long num_frames, VALUE btobj)
 }
 
 static VALUE
-rb_ec_partial_backtrace_object(const rb_execution_context_t *ec, long start_frame, long num_frames, int* start_too_large, bool skip_internal, bool do_yield)
+rb_ec_partial_backtrace_object(const rb_execution_context_t *ec, rb_len_t start_frame, rb_len_t num_frames, int* start_too_large, bool skip_internal, bool do_yield)
 {
     const rb_control_frame_t *cfp = ec->cfp;
     const rb_control_frame_t *end_cfp = RUBY_VM_END_CONTROL_FRAME(ec);
@@ -857,10 +1183,10 @@ rb_location_ary_to_backtrace(VALUE ary)
     }
 
     rb_backtrace_t *new_backtrace;
-    long num_frames = RARRAY_LEN(ary);
+    rb_len_t num_frames = RARRAY_LEN(ary);
     VALUE btobj = backtrace_alloc_capa(num_frames, &new_backtrace);
 
-    for (long index = 0; index < RARRAY_LEN(ary); index++) {
+    for (rb_len_t index = 0; index < RARRAY_LEN(ary); index++) {
         VALUE locobj = RARRAY_AREF(ary, index);
 
         if (!rb_frame_info_p(locobj)) {
@@ -1114,12 +1440,13 @@ oldbt_print(void *data, VALUE file, int lineno, VALUE name)
     FILE *fp = (FILE *)data;
 
     if (NIL_P(name)) {
-        fprintf(fp, "\tfrom %s:%d:in unknown method\n",
-                RSTRING_PTR(file), lineno);
+        fprintf(fp, "\tfrom %.*s:%d:in unknown method\n",
+                RSTRING_LENINT(file), RSTRING_PTR(file), lineno);
     }
     else {
-        fprintf(fp, "\tfrom %s:%d:in '%s'\n",
-                RSTRING_PTR(file), lineno, RSTRING_PTR(name));
+        fprintf(fp, "\tfrom %.*s:%d:in '%.*s'\n",
+                RSTRING_LENINT(file), RSTRING_PTR(file), lineno,
+                RSTRING_LENINT(name), RSTRING_PTR(name));
     }
 }
 
@@ -1148,16 +1475,20 @@ oldbt_bugreport(void *arg, VALUE file, int line, VALUE method)
     struct oldbt_bugreport_arg *p = arg;
     FILE *fp = p->fp;
     const char *filename = NIL_P(file) ? "ruby" : RSTRING_PTR(file);
+    int filename_len = NIL_P(file) ? 4 : RSTRING_LENINT(file);
     if (!p->count) {
         fprintf(fp, "-- Ruby level backtrace information "
                 "----------------------------------------\n");
         p->count = 1;
     }
     if (NIL_P(method)) {
-        fprintf(fp, "%s:%d:in unknown method\n", filename, line);
+        fprintf(fp, "%.*s:%d:in unknown method\n",
+                filename_len, filename, line);
     }
     else {
-        fprintf(fp, "%s:%d:in '%s'\n", filename, line, RSTRING_PTR(method));
+        fprintf(fp, "%.*s:%d:in '%.*s'\n",
+                filename_len, filename, line,
+                RSTRING_LENINT(method), RSTRING_PTR(method));
     }
 }
 
@@ -1226,11 +1557,11 @@ rb_make_backtrace(void)
     return rb_ec_backtrace_str_ary(GET_EC(), RUBY_BACKTRACE_START, RUBY_ALL_BACKTRACE_LINES);
 }
 
-static long
-ec_backtrace_range(const rb_execution_context_t *ec, int argc, const VALUE *argv, int lev_default, int lev_plus, long *len_ptr)
+static rb_len_t
+ec_backtrace_range(const rb_execution_context_t *ec, int argc, const VALUE *argv, int lev_default, int lev_plus, rb_len_t *len_ptr)
 {
     VALUE level, vn, opts;
-    long lev, n;
+    rb_len_t lev, n;
 
     rb_scan_args(argc, argv, "02:", &level, &vn, &opts);
 
@@ -1246,12 +1577,12 @@ ec_backtrace_range(const rb_execution_context_t *ec, int argc, const VALUE *argv
         break;
       case 1:
         {
-            long beg, len, bt_size = backtrace_size(ec);
+            rb_len_t beg, len, bt_size = backtrace_size(ec);
             switch (rb_range_beg_len(level, &beg, &len, bt_size - lev_plus, 0)) {
               case Qfalse:
-                lev = NUM2LONG(level);
+                lev = NUM2LEN(level);
                 if (lev < 0) {
-                    rb_raise(rb_eArgError, "negative level (%ld)", lev);
+                    rb_raise(rb_eArgError, "negative level (%"PRIdLEN")", lev);
                 }
                 lev += lev_plus;
                 n = RUBY_ALL_BACKTRACE_LINES;
@@ -1266,13 +1597,13 @@ ec_backtrace_range(const rb_execution_context_t *ec, int argc, const VALUE *argv
             break;
         }
       case 2:
-        lev = NUM2LONG(level);
-        n = NUM2LONG(vn);
+        lev = NUM2LEN(level);
+        n = NUM2LEN(vn);
         if (lev < 0) {
-            rb_raise(rb_eArgError, "negative level (%ld)", lev);
+            rb_raise(rb_eArgError, "negative level (%"PRIdLEN")", lev);
         }
         if (n < 0) {
-            rb_raise(rb_eArgError, "negative size (%ld)", n);
+            rb_raise(rb_eArgError, "negative size (%"PRIdLEN")", n);
         }
         lev += lev_plus;
         break;
@@ -1288,7 +1619,7 @@ ec_backtrace_range(const rb_execution_context_t *ec, int argc, const VALUE *argv
 static VALUE
 ec_backtrace_to_ary(const rb_execution_context_t *ec, int argc, const VALUE *argv, int lev_default, int lev_plus, int to_str)
 {
-    long lev, n;
+    rb_len_t lev, n;
     VALUE btval, r;
     int too_large;
 
@@ -1433,7 +1764,7 @@ static VALUE
 each_caller_location(int argc, VALUE *argv, VALUE _)
 {
     rb_execution_context_t *ec = GET_EC();
-    long n, lev = ec_backtrace_range(ec, argc, argv, 1, 1, &n);
+    rb_len_t n, lev = ec_backtrace_range(ec, argc, argv, 1, 1, &n);
     if (lev >= 0 && n != 0) {
         rb_ec_partial_backtrace_object(ec, lev, n, NULL, FALSE, TRUE);
     }
@@ -1452,6 +1783,9 @@ backtrace_no_allocator(VALUE klass)
 void
 Init_vm_backtrace(void)
 {
+    cfunc_str = rb_fstring_lit("<cfunc>");
+    rb_vm_register_global_object(cfunc_str);
+
     /*
      *  An internal representation of the backtrace. The user will never interact with
      *  objects of this class directly, but class methods can be used to get backtrace
@@ -1525,6 +1859,7 @@ Init_vm_backtrace(void)
     rb_define_method(rb_cBacktraceLocation, "base_label", location_base_label_m, 0);
     rb_define_method(rb_cBacktraceLocation, "path", location_path_m, 0);
     rb_define_method(rb_cBacktraceLocation, "absolute_path", location_absolute_path_m, 0);
+    rb_define_method(rb_cBacktraceLocation, "source_range", location_source_range_m, 0);
     rb_define_method(rb_cBacktraceLocation, "to_s", location_to_str_m, 0);
     rb_define_method(rb_cBacktraceLocation, "inspect", location_inspect_m, 0);
 
@@ -1717,7 +2052,7 @@ rb_debug_inspector_open(rb_debug_inspector_func_t func, void *data)
 }
 
 static VALUE
-frame_get(const rb_debug_inspector_t *dc, long index)
+frame_get(const rb_debug_inspector_t *dc, rb_len_t index)
 {
     if (index < 0 || index >= RARRAY_LEN(dc->contexts)) {
         rb_raise(rb_eArgError, "no such frame");
@@ -1726,28 +2061,28 @@ frame_get(const rb_debug_inspector_t *dc, long index)
 }
 
 VALUE
-rb_debug_inspector_frame_self_get(const rb_debug_inspector_t *dc, long index)
+rb_debug_inspector_frame_self_get(const rb_debug_inspector_t *dc, rb_len_t index)
 {
     VALUE frame = frame_get(dc, index);
     return rb_ary_entry(frame, CALLER_BINDING_SELF);
 }
 
 VALUE
-rb_debug_inspector_frame_class_get(const rb_debug_inspector_t *dc, long index)
+rb_debug_inspector_frame_class_get(const rb_debug_inspector_t *dc, rb_len_t index)
 {
     VALUE frame = frame_get(dc, index);
     return rb_ary_entry(frame, CALLER_BINDING_CLASS);
 }
 
 VALUE
-rb_debug_inspector_frame_binding_get(const rb_debug_inspector_t *dc, long index)
+rb_debug_inspector_frame_binding_get(const rb_debug_inspector_t *dc, rb_len_t index)
 {
     VALUE frame = frame_get(dc, index);
     return rb_ary_entry(frame, CALLER_BINDING_BINDING);
 }
 
 VALUE
-rb_debug_inspector_frame_iseq_get(const rb_debug_inspector_t *dc, long index)
+rb_debug_inspector_frame_iseq_get(const rb_debug_inspector_t *dc, rb_len_t index)
 {
     VALUE frame = frame_get(dc, index);
     VALUE iseq = rb_ary_entry(frame, CALLER_BINDING_ISEQ);
@@ -1756,7 +2091,7 @@ rb_debug_inspector_frame_iseq_get(const rb_debug_inspector_t *dc, long index)
 }
 
 VALUE
-rb_debug_inspector_frame_depth(const rb_debug_inspector_t *dc, long index)
+rb_debug_inspector_frame_depth(const rb_debug_inspector_t *dc, rb_len_t index)
 {
     VALUE frame = frame_get(dc, index);
     return rb_ary_entry(frame, CALLER_BINDING_DEPTH);
@@ -1815,16 +2150,12 @@ thread_profile_frames(rb_execution_context_t *ec, int start, int limit, VALUE *b
             if (lines) {
                 const VALUE *pc = CFP_PC(cfp);
                 VALUE *iseq_encoded = ISEQ_BODY(iseq)->iseq_encoded;
-                VALUE *pc_end = iseq_encoded + ISEQ_BODY(iseq)->iseq_size;
+                VALUE *pc_end = iseq_encoded + iseq_body_iseq_size(ISEQ_BODY(iseq));
 
                 // The topmost frame may have an invalid PC because the JIT
                 // may leave it uninitialized for speed. JIT code must update the PC
                 // before entering a non-leaf method (so that `caller` will work),
                 // so only the topmost frame could possibly have an out-of-date PC.
-                // ZJIT doesn't set `cfp->jit_return`, so it's not a reliable signal.
-                // TODO(zjit): lightweight frames potentially makes more than
-                //             the top most frame invalid.
-                //
                 // Avoid passing invalid PC to calc_lineno() to avoid crashing.
                 if (cfp == top && (pc < iseq_encoded || pc > pc_end)) {
                     lines[i] = 0;
@@ -1936,11 +2267,6 @@ VALUE
 rb_profile_frame_absolute_path(VALUE frame)
 {
     if (cframe(frame)) {
-        static VALUE cfunc_str = Qfalse;
-        if (!cfunc_str) {
-            cfunc_str = rb_str_new_literal("<cfunc>");
-            rb_vm_register_global_object(cfunc_str);
-        }
         return cfunc_str;
     }
     const rb_iseq_t *iseq = frame2iseq(frame);
@@ -2070,9 +2396,9 @@ rb_profile_frame_full_label(VALUE frame)
         return label;
     }
     else {
-        long label_length = RSTRING_LEN(label);
-        long base_label_length = RSTRING_LEN(base_label);
-        int prefix_len = rb_long2int(label_length - base_label_length);
+        rb_len_t label_length = RSTRING_LEN(label);
+        rb_len_t base_label_length = RSTRING_LEN(base_label);
+        int prefix_len = rb_len2int(label_length - base_label_length);
 
         return rb_sprintf("%.*s%"PRIsVALUE, prefix_len, RSTRING_PTR(label), qualified_method_name);
     }

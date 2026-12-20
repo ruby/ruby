@@ -20,7 +20,7 @@
 #include "eval_intern.h"
 #include "internal.h"
 #include "internal/class.h"
-#include "internal/cont.h"
+#include "internal/jit.h"
 #include "internal/error.h"
 #include "internal/eval.h"
 #include "internal/gc.h"
@@ -30,6 +30,7 @@
 #include "internal/object.h"
 #include "internal/thread.h"
 #include "internal/variable.h"
+#include "internal/vm.h"
 #include "ruby/fiber/scheduler.h"
 #include "iseq.h"
 #include "probes.h"
@@ -77,7 +78,12 @@ ruby_setup(void)
 #if defined(__linux__) && defined(PR_SET_THP_DISABLE)
     prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
 #endif
+#if defined(_WIN32)
+    rb_w32_init_long_paths();
+#endif
     Init_BareVM();
+    Init_default_shapes();
+    Init_default_const_path();
     rb_vm_encoded_insn_data_table_init();
     Init_enable_box();
     Init_vm_objects();
@@ -147,15 +153,26 @@ rb_ec_fiber_scheduler_finalize(rb_execution_context_t *ec)
 static void
 rb_ec_teardown(rb_execution_context_t *ec)
 {
+    enum ruby_tag_type state = TAG_NONE;
+    volatile VALUE trap_errinfo = Qnil;
+
     // If the user code defined a scheduler for the top level thread, run it:
     rb_ec_fiber_scheduler_finalize(ec);
 
     EC_PUSH_TAG(ec);
-    if (EC_EXEC_TAG() == TAG_NONE) {
+    if ((state = EC_EXEC_TAG()) == TAG_NONE) {
         rb_vm_trap_exit(rb_ec_vm_ptr(ec));
+    }
+    else {
+        trap_errinfo = ec->errinfo;
+        ec->errinfo = Qnil;
     }
     EC_POP_TAG();
     rb_ec_exec_end_proc(ec);
+    if (!NIL_P(trap_errinfo)) {
+        error_handle(ec, trap_errinfo, state);
+        ec->errinfo = trap_errinfo;
+    }
     rb_ec_clear_all_trace_func(ec);
 }
 
@@ -441,6 +458,7 @@ rb_class_modify_check(VALUE klass)
         }
         rb_error_frozen_object(klass);
     }
+    rb_class_owner_check(klass);
 }
 
 NORETURN(static void rb_longjmp(rb_execution_context_t *, enum ruby_tag_type, volatile VALUE, VALUE));
@@ -686,10 +704,7 @@ static int
 extract_raise_options(int argc, VALUE *argv, VALUE *cause)
 {
     // Keyword arguments:
-    static ID keywords[1] = {0};
-    if (!keywords[0]) {
-        CONST_ID(keywords[0], "cause");
-    }
+    ID keywords[1] = {id_cause};
 
     if (argc > 0) {
         VALUE options;
@@ -749,6 +764,12 @@ rb_exception_setup(int argc, VALUE *argv)
 
         // Prevent self-referential cause (e.g. `raise $!`):
         if (resolved_cause == exception) {
+            resolved_cause = Qnil;
+        }
+
+        // A non-local exit in flight keeps its throw data in errinfo, and
+        // throw data is not an exception:
+        if (THROW_DATA_P(resolved_cause)) {
             resolved_cause = Qnil;
         }
     }
@@ -1056,12 +1077,14 @@ rb_rescue2(VALUE (* b_proc) (VALUE), VALUE data1,
 
 VALUE
 rb_vrescue2(VALUE (* b_proc) (VALUE), VALUE data1,
-            VALUE (* r_proc) (VALUE, VALUE), VALUE data2,
+            VALUE (* r_proc_arg) (VALUE, VALUE), VALUE data2_arg,
             va_list args)
 {
     enum ruby_tag_type state;
     rb_execution_context_t * volatile ec = GET_EC();
     rb_control_frame_t *volatile cfp = ec->cfp;
+    VALUE (* volatile r_proc)(VALUE, VALUE) = r_proc_arg;
+    volatile VALUE data2 = data2_arg;
     volatile VALUE result = Qfalse;
     volatile VALUE e_info = ec->errinfo;
 
@@ -1123,12 +1146,13 @@ rb_rescue(VALUE (* b_proc)(VALUE), VALUE data1,
 }
 
 VALUE
-rb_protect(VALUE (* proc) (VALUE), VALUE data, int *pstate)
+rb_protect(VALUE (* proc) (VALUE), VALUE data, int *pstate_arg)
 {
     volatile VALUE result = Qnil;
     volatile enum ruby_tag_type state;
     rb_execution_context_t * volatile ec = GET_EC();
     rb_control_frame_t *volatile cfp = ec->cfp;
+    int * volatile pstate = pstate_arg;
 
     EC_PUSH_TAG(ec);
     if ((state = EC_EXEC_TAG()) == TAG_NONE) {
@@ -1144,9 +1168,12 @@ rb_protect(VALUE (* proc) (VALUE), VALUE data, int *pstate)
 }
 
 VALUE
-rb_ec_ensure(rb_execution_context_t *ec, VALUE (*b_proc)(VALUE), VALUE data1, VALUE (*e_proc)(VALUE), VALUE data2)
+rb_ec_ensure(rb_execution_context_t *ec_arg, VALUE (*b_proc)(VALUE), VALUE data1, VALUE (*e_proc_arg)(VALUE), VALUE data2_arg)
 {
     enum ruby_tag_type state;
+    rb_execution_context_t * volatile ec = ec_arg;
+    VALUE (* volatile e_proc)(VALUE) = e_proc_arg;
+    volatile VALUE data2 = data2_arg;
     volatile VALUE result = Qnil;
     VALUE errinfo;
     EC_PUSH_TAG(ec);
@@ -1308,8 +1335,8 @@ rb_mod_include(int argc, VALUE *argv, VALUE module)
         }
     }
     while (argc--) {
-        rb_funcall(argv[argc], id_append_features, 1, module);
-        rb_funcall(argv[argc], id_included, 1, module);
+        rb_funcallv_uncached(argv[argc], id_append_features, 1, &module);
+        rb_funcallv_uncached(argv[argc], id_included, 1, &module);
     }
     return module;
 }
@@ -1365,8 +1392,8 @@ rb_mod_prepend(int argc, VALUE *argv, VALUE module)
         }
     }
     while (argc--) {
-        rb_funcall(argv[argc], id_prepend_features, 1, module);
-        rb_funcall(argv[argc], id_prepended, 1, module);
+        rb_funcallv_uncached(argv[argc], id_prepend_features, 1, &module);
+        rb_funcallv_uncached(argv[argc], id_prepended, 1, &module);
     }
     return module;
 }
@@ -1384,10 +1411,7 @@ ensure_class_or_module(VALUE obj)
 static VALUE
 hidden_identity_hash_new(void)
 {
-    VALUE hash = rb_ident_hash_new();
-
-    RBASIC_CLEAR_CLASS(hash); /* hide from ObjectSpace */
-    return hash;
+    return rb_obj_hide(rb_ident_hash_new());
 }
 
 static VALUE
@@ -1431,6 +1455,27 @@ rb_using_refinement(rb_cref_t *cref, VALUE klass, VALUE module)
             }
         }
     }
+
+    /* Reuse the refinement iclass created by an earlier using/Proc#refined
+     * of the same refinement on the same superclass */
+    ID id_using_iclasses;
+    CONST_ID(id_using_iclasses, "__using_iclasses__");
+    VALUE cache = rb_attr_get(module, id_using_iclasses);
+    VALUE cache_key = superclass;
+
+    if (!NIL_P(cache)) {
+        RB_VM_LOCKING() {
+            iclass = rb_wmap_lookup(cache, cache_key);
+        }
+        if (!UNDEF_P(iclass) &&
+                RCLASS_M_TBL(iclass) == RCLASS_M_TBL(module) &&
+                (cache_key != klass || !RB_TYPE_P(klass, T_MODULE) ||
+                 RCLASS_M_TBL(RCLASS_SUPER(iclass)) == RCLASS_WRITABLE_M_TBL(RCLASS_ORIGIN(klass)))) {
+            rb_hash_aset(CREF_REFINEMENTS(cref), klass, iclass);
+            return;
+        }
+    }
+
     superclass = refinement_superclass(superclass);
     c = iclass = rb_include_class_new(module, superclass);
     RCLASS_SET_REFINED_CLASS(c, klass);
@@ -1440,6 +1485,12 @@ rb_using_refinement(rb_cref_t *cref, VALUE klass, VALUE module)
     rb_class_subclass_add(klass, iclass);
 
     rb_hash_aset(CREF_REFINEMENTS(cref), klass, iclass);
+
+    if (!NIL_P(cache)) {
+        RB_VM_LOCKING() {
+            rb_wmap_aset(cache, cache_key, iclass);
+        }
+    }
 }
 
 static int
@@ -1451,15 +1502,20 @@ using_refinement(VALUE klass, VALUE module, VALUE arg)
     return ST_CONTINUE;
 }
 
-static void
-using_module_recursive(const rb_cref_t *cref, VALUE klass)
+/*!
+ * \private
+ * rb_using_module without the refinement method cache flush, for a fresh
+ * cref that no call site references yet (Proc#refined).
+ */
+void
+rb_using_module_recursive(rb_cref_t *cref, VALUE klass)
 {
     ID id_refinements;
     VALUE super, module, refinements;
 
     super = RCLASS_SUPER(klass);
     if (super) {
-        using_module_recursive(cref, super);
+        rb_using_module_recursive(cref, super);
     }
     switch (BUILTIN_TYPE(klass)) {
       case T_MODULE:
@@ -1485,17 +1541,28 @@ using_module_recursive(const rb_cref_t *cref, VALUE klass)
  * \private
  */
 static void
-rb_using_module(const rb_cref_t *cref, VALUE module)
+rb_using_module(rb_cref_t *cref, VALUE module)
 {
     Check_Type(module, T_MODULE);
-    using_module_recursive(cref, module);
+    if (RB_OBJ_SHAREABLE_P((VALUE)cref)) {
+        /* Other Ractors may already be reading this cref's refinements, so fill in a
+         * private copy and publish it shareable, as rb_vm_cref_make_shareable would. */
+        rb_cref_t *tmp = rb_vm_cref_dup_without_refinements(cref);
+        VALUE refs = CREF_REFINEMENTS(cref);
+        if (!NIL_P(refs)) CREF_REFINEMENTS_SET(tmp, rb_hash_dup(refs));
+        rb_using_module_recursive(tmp, module);
+        refs = CREF_REFINEMENTS(tmp);
+        if (!NIL_P(refs)) {
+            OBJ_FREEZE(refs);
+            RB_OBJ_SET_SHAREABLE(refs);
+            CREF_REFINEMENTS_SET(cref, refs);
+            CREF_OMOD_SHARED_SET(cref);
+        }
+    }
+    else {
+        rb_using_module_recursive(cref, module);
+    }
     rb_clear_all_refinement_method_cache();
-}
-
-void
-rb_vm_using_module(VALUE module)
-{
-    rb_using_module(rb_vm_cref_replace_with_duplicated_cref(), module);
 }
 
 /*
@@ -1555,7 +1622,7 @@ rb_refinement_setup(struct rb_refinements_data *data, VALUE module, VALUE klass)
 {
     VALUE refinement;
     ID id_refinements, id_activated_refinements,
-       id_refined_class, id_defined_at;
+       id_refined_class, id_defined_at, id_using_iclasses;
     VALUE refinements, activated_refinements;
 
     CONST_ID(id_refinements, "__refinements__");
@@ -1567,7 +1634,12 @@ rb_refinement_setup(struct rb_refinements_data *data, VALUE module, VALUE klass)
     CONST_ID(id_activated_refinements, "__activated_refinements__");
     activated_refinements = rb_attr_get(module, id_activated_refinements);
     if (NIL_P(activated_refinements)) {
+        /* This becomes the refinements table of every refine block's cref and so of any
+         * cref under them, which other Ractors can reach.  Later refine calls add to it
+         * in place, so it can't be frozen like other published tables, but its entries
+         * are all refinement iclasses (shareable), so it can be shareable from the start. */
         activated_refinements = hidden_identity_hash_new();
+        RB_OBJ_SET_SHAREABLE(activated_refinements);
         rb_ivar_set(module, id_activated_refinements,
                     activated_refinements);
     }
@@ -1582,6 +1654,8 @@ rb_refinement_setup(struct rb_refinements_data *data, VALUE module, VALUE klass)
         rb_ivar_set(refinement, id_refined_class, klass);
         CONST_ID(id_defined_at, "__defined_at__");
         rb_ivar_set(refinement, id_defined_at, module);
+        CONST_ID(id_using_iclasses, "__using_iclasses__");
+        rb_ivar_set(refinement, id_using_iclasses, rb_wmap_new_hidden_shareable());
         rb_hash_aset(refinements, klass, refinement);
         add_activated_refinement(activated_refinements, klass, refinement);
     }
@@ -1616,6 +1690,11 @@ rb_mod_refine(VALUE module, VALUE klass)
 
     ensure_class_or_module(klass);
 
+    // refine installs refined method entries into the target's method table, and
+    // rb_refinement_setup writes the refinement tables into the receiver
+    rb_class_owner_check(module);
+    rb_class_owner_check(klass);
+
     rb_refinement_setup(&data, module, klass);
 
     rb_yield_refine_block(data.refinement, data.refinements);
@@ -1631,6 +1710,21 @@ ignored_block(VALUE module, const char *klass)
         anon = ", maybe for Module.new";
     }
     rb_warn("%s""using doesn't call the given block""%s.", klass, anon);
+}
+
+/* Reject `using` anywhere inside a refined proc's body: the procs sharing
+ * the memoized iseq copy (and its call caches) must all run under the same
+ * refinement set. */
+static void
+check_not_refined_proc_scope(const char *using_name)
+{
+    const rb_cref_t *cref;
+    for (cref = rb_vm_cref(); cref; cref = CREF_NEXT(cref)) {
+        if (CREF_REFINED_PROC(cref)) {
+            rb_raise(rb_eRuntimeError,
+                     "%s is not permitted in a proc with refinements", using_name);
+        }
+    }
 }
 
 /*
@@ -1656,6 +1750,7 @@ mod_using(VALUE self, VALUE module)
     if (rb_block_given_p()) {
         ignored_block(module, "Module#");
     }
+    check_not_refined_proc_scope("Module#using");
     rb_using_module(rb_vm_cref_replace_with_duplicated_cref(), module);
     return self;
 }
@@ -1805,9 +1900,6 @@ struct refinement_import_methods_arg {
     VALUE module;
 };
 
-/* vm.c */
-rb_cref_t *rb_vm_cref_dup_without_refinements(const rb_cref_t *cref);
-
 static enum rb_id_table_iterator_result
 refinement_import_methods_i(ID key, VALUE value, void *data)
 {
@@ -1946,8 +2038,8 @@ rb_obj_extend(int argc, VALUE *argv, VALUE obj)
         }
     }
     while (argc--) {
-        rb_funcall(argv[argc], id_extend_object, 1, obj);
-        rb_funcall(argv[argc], id_extended, 1, obj);
+        rb_funcallv_uncached(argv[argc], id_extend_object, 1, &obj);
+        rb_funcallv_uncached(argv[argc], id_extended, 1, &obj);
     }
     return obj;
 }
@@ -1999,6 +2091,7 @@ top_using(VALUE self, VALUE module)
     if (rb_block_given_p()) {
         ignored_block(module, "main.");
     }
+    check_not_refined_proc_scope("main.using");
     rb_using_module(rb_vm_cref_replace_with_duplicated_cref(), module);
     return self;
 }

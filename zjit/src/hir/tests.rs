@@ -7,12 +7,85 @@ mod size_tests {
 
     #[test]
     fn test_size_of_insn() {
-        assert_eq!(std::mem::size_of::<Insn>(), 88);
+        assert_eq!(std::mem::size_of::<Insn>(), 72);
     }
 
     #[test]
     fn test_size_of_type() {
         assert_eq!(std::mem::size_of::<Type>(), 16);
+    }
+
+    #[test]
+    fn test_size_of_send_fallback_reason() {
+        assert_eq!(std::mem::size_of::<SendFallbackReason>(), 4);
+    }
+}
+
+#[cfg(test)]
+mod printer_tests {
+    use super::*;
+
+    fn print_same_cfunc_twice(make_insn: impl Fn() -> Insn) -> (String, String) {
+        let mut ptr_map = PtrPrintMap::identity();
+        ptr_map.map_ptrs = true;
+
+        // Keep both printers alive so their cloned instructions cannot reuse storage.
+        let first = make_insn().print(&ptr_map, None);
+        let second = make_insn().print(&ptr_map, None);
+        (format!("{first}"), format!("{second}"))
+    }
+
+    #[test]
+    fn cfunc_pointer_printing_uses_the_pointer_value() {
+        let printed = crate::cruby::with_rubyvm(|| {
+            let cfunc = std::ptr::without_provenance::<u8>(0x1234);
+            let name = ID!(to_s);
+            let cme = unsafe { rb_callable_method_entry(rb_cInteger, name) };
+            assert!(!cme.is_null());
+
+            let ccall = print_same_cfunc_twice(|| Insn::CCall {
+                cfunc,
+                recv: InsnId(0),
+                args: vec![],
+                name,
+                owner: Qnil,
+                return_type: types::Any,
+                elidable: false,
+            });
+            let ccall_with_frame = print_same_cfunc_twice(|| {
+                Insn::CCallWithFrame(Box::new(CCallWithFrameData {
+                    cd: std::ptr::null(),
+                    cfunc,
+                    recv: InsnId(0),
+                    args: vec![],
+                    cme,
+                    name,
+                    state: InsnId(0),
+                    return_type: types::Any,
+                    elidable: false,
+                    block: None,
+                }))
+            });
+            let ccall_variadic = print_same_cfunc_twice(|| {
+                Insn::CCallVariadic(Box::new(CCallVariadicData {
+                    cfunc,
+                    recv: InsnId(0),
+                    args: vec![],
+                    cme,
+                    name,
+                    state: InsnId(0),
+                    return_type: types::Any,
+                    elidable: false,
+                    block: None,
+                }))
+            });
+
+            [ccall, ccall_with_frame, ccall_variadic]
+        });
+
+        for (first, second) in printed {
+            assert_eq!(first, second);
+        }
     }
 }
 
@@ -60,11 +133,11 @@ mod snapshot_tests {
           Jump bb3(v4)
         bb3(v6:BasicObject):
           v8:Any = Snapshot FrameState { pc: 0x1000, stack: [], locals: [] }
-          PatchPoint NoTracePoint
+          PatchPoint NoTracePoint, v8
           v10:Fixnum[1] = Const Value(1)
           v12:Fixnum[2] = Const Value(2)
           v13:Any = Snapshot FrameState { pc: 0x1008, stack: [v10, v12], locals: [] }
-          PatchPoint MethodRedefined(Integer@0x1010, +@0x1018, cme:0x1020)
+          PatchPoint MethodRedefined(Integer@0x1010, +@0x1018, cme:0x1020), v13
           v35:Fixnum[6] = Const Value(6)
           v21:Any = Snapshot FrameState { pc: 0x1048, stack: [v35], locals: [] }
           CheckInterrupts
@@ -95,12 +168,12 @@ mod snapshot_tests {
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           v14:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [a=v12, b=v13] }
           v15:Any = Snapshot FrameState { pc: 0x1010, stack: [], locals: [a=v12, b=v13] }
-          PatchPoint NoTracePoint
+          PatchPoint NoTracePoint, v15
           v17:Any = Snapshot FrameState { pc: 0x1018, stack: [v12], locals: [a=v12, b=v13] }
           v18:Any = Snapshot FrameState { pc: 0x1020, stack: [v12, v13], locals: [a=v12, b=v13] }
           v19:ArrayExact = NewArray v12, v13
           v20:Any = Snapshot FrameState { pc: 0x1028, stack: [v19], locals: [a=v12, b=v13] }
-          PatchPoint NoTracePoint
+          PatchPoint NoTracePoint, v20
           CheckInterrupts
           Return v19
         ");
@@ -128,22 +201,23 @@ mod snapshot_tests {
           Jump bb3(v4)
         bb3(v6:BasicObject):
           v8:Any = Snapshot FrameState { pc: 0x1000, stack: [], locals: [] }
-          PatchPoint NoTracePoint
+          PatchPoint NoTracePoint, v8
           v11:Fixnum[3] = Const Value(3)
           v13:Fixnum[1] = Const Value(1)
           v15:Fixnum[2] = Const Value(2)
           v16:Any = Snapshot FrameState { pc: 0x1008, stack: [v6, v11, v13, v15], locals: [] }
-          v23:Any = Snapshot FrameState { pc: 0x1008, stack: [v6, v13, v15, v11], locals: [] }
-          PatchPoint MethodRedefined(Object@0x1010, foo@0x1018, cme:0x1020)
-          v25:ObjectSubclass[class_exact*:Object@VALUE(0x1010)] = GuardType v6, ObjectSubclass[class_exact*:Object@VALUE(0x1010)] recompile
-          v43:Fixnum[0] = Const Value(0)
-          PushInlineFrame v25 (0x1048), v13, v15, v11
-          v37:Any = Snapshot FrameState { pc: 0x1050, stack: [v13, v15, v11], locals: [a=v13, b=v15, c=v11, ID(0)=v43], caller: v23 }
-          v38:ArrayExact = NewArray v13, v15, v11
-          v39:Any = Snapshot FrameState { pc: 0x1058, stack: [v38], locals: [a=v13, b=v15, c=v11, ID(0)=v43], caller: v23 }
-          CheckInterrupts
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1010, foo@0x1018, cme:0x1020), v16
+          v24:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v6, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          v25:Fixnum[0] = Const Value(0)
+          v26:Any = Snapshot FrameState { pc: 0x1008, stack: [v24, v13, v15, v11, v25], locals: [] }
+          v28:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [] }
+          PushInlineFrame :foo, v24 (0x1048), num_args=4
+          v39:Any = Snapshot FrameState { pc: 0x1068, stack: [v13, v15, v11], locals: [a=v13, b=v15, c=v11, ID(0)=v25], caller: v28 }
+          v40:ArrayExact = NewArray v13, v15, v11
           PopInlineFrame
-          Return v38
+          v18:Any = Snapshot FrameState { pc: 0x1070, stack: [v40], locals: [] }
+          CheckInterrupts
+          Return v40
         ");
     }
 
@@ -169,20 +243,22 @@ mod snapshot_tests {
           Jump bb3(v4)
         bb3(v6:BasicObject):
           v8:Any = Snapshot FrameState { pc: 0x1000, stack: [], locals: [] }
-          PatchPoint NoTracePoint
+          PatchPoint NoTracePoint, v8
           v11:Fixnum[1] = Const Value(1)
           v13:Fixnum[2] = Const Value(2)
           v14:Any = Snapshot FrameState { pc: 0x1008, stack: [v6, v11, v13], locals: [] }
-          PatchPoint MethodRedefined(Object@0x1010, foo@0x1018, cme:0x1020)
-          v22:ObjectSubclass[class_exact*:Object@VALUE(0x1010)] = GuardType v6, ObjectSubclass[class_exact*:Object@VALUE(0x1010)] recompile
-          v38:Fixnum[0] = Const Value(0)
-          PushInlineFrame v22 (0x1048), v11, v13
-          v32:Any = Snapshot FrameState { pc: 0x1050, stack: [v11, v13], locals: [a=v11, b=v13, ID(0)=v38], caller: v14 }
-          v33:ArrayExact = NewArray v11, v13
-          v34:Any = Snapshot FrameState { pc: 0x1058, stack: [v33], locals: [a=v11, b=v13, ID(0)=v38], caller: v14 }
-          CheckInterrupts
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1010, foo@0x1018, cme:0x1020), v14
+          v22:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v6, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          v23:Fixnum[0] = Const Value(0)
+          v24:Any = Snapshot FrameState { pc: 0x1008, stack: [v22, v11, v13, v23], locals: [] }
+          v26:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [] }
+          PushInlineFrame :foo, v22 (0x1048), num_args=3
+          v35:Any = Snapshot FrameState { pc: 0x1068, stack: [v11, v13], locals: [a=v11, b=v13, ID(0)=v23], caller: v26 }
+          v36:ArrayExact = NewArray v11, v13
           PopInlineFrame
-          Return v33
+          v16:Any = Snapshot FrameState { pc: 0x1070, stack: [v36], locals: [] }
+          CheckInterrupts
+          Return v36
         ");
     }
 
@@ -208,7 +284,7 @@ mod snapshot_tests {
           Jump bb3(v4)
         bb3(v6:BasicObject):
           v8:Any = Snapshot FrameState { pc: 0x1000, stack: [], locals: [] }
-          PatchPoint NoTracePoint
+          PatchPoint NoTracePoint, v8
           v11:Fixnum[5] = Const Value(5)
           v13:Fixnum[6] = Const Value(6)
           v15:Fixnum[4] = Const Value(4)
@@ -218,11 +294,68 @@ mod snapshot_tests {
           v23:Fixnum[7] = Const Value(7)
           v25:Fixnum[8] = Const Value(8)
           v26:Any = Snapshot FrameState { pc: 0x1008, stack: [v6, v11, v13, v15, v17, v19, v21, v23, v25], locals: [] }
-          v27:BasicObject = Send v6, :foo, v11, v13, v15, v17, v19, v21, v23, v25 # SendFallbackReason: Too many arguments for LIR
-          v28:Any = Snapshot FrameState { pc: 0x1010, stack: [v27], locals: [] }
-          PatchPoint NoTracePoint
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1010, foo@0x1018, cme:0x1020), v26
+          v34:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v6, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          v35:Fixnum[0] = Const Value(0)
+          v36:Any = Snapshot FrameState { pc: 0x1008, stack: [v34, v11, v13, v19, v21, v17, v15, v23, v25, v35], locals: [] }
+          v38:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [] }
+          PushInlineFrame :foo, v34 (0x1048), num_args=9
+          v59:Any = Snapshot FrameState { pc: 0x1068, stack: [v19, v21, v17, v15, v11, v13, v23, v25], locals: [five=v11, six=v13, a=v19, b=v21, c=v17, d=v15, e=v23, f=v25, ID(0)=v35], caller: v38 }
+          v60:ArrayExact = NewArray v19, v21, v17, v15, v11, v13, v23, v25
+          PopInlineFrame
+          v28:Any = Snapshot FrameState { pc: 0x1070, stack: [v60], locals: [] }
           CheckInterrupts
-          Return v27
+          Return v60
+        ");
+    }
+
+    #[test]
+    fn test_no_ep_escape_patch_point_snapshot_points_after_send() {
+        // Send's snapshot is at pc 0x1028. The NoEPEscape snapshot must be at 0x1030,
+        // the instruction after the send, with the send result on the stack.
+        eval("
+            def test(o)
+              y = 1
+              o.foo
+              y
+            end
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb0():
+          Entries bb1, bb2
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          v4:NilClass = Const Value(nil)
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :o@1
+          v9:NilClass = Const Value(nil)
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:NilClass):
+          v14:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [o=v12, y=v13] }
+          v15:Any = Snapshot FrameState { pc: 0x1010, stack: [], locals: [o=v12, y=v13] }
+          PatchPoint NoTracePoint, v15
+          v17:Fixnum[1] = Const Value(1)
+          v18:Any = Snapshot FrameState { pc: 0x1018, stack: [v17], locals: [o=v12, y=v13] }
+          v19:Any = Snapshot FrameState { pc: 0x1020, stack: [], locals: [o=v12, y=v17] }
+          PatchPoint NoTracePoint, v19
+          v21:Any = Snapshot FrameState { pc: 0x1028, stack: [v12], locals: [o=v12, y=v17] }
+          v22:BasicObject = Send v12, :foo # SendFallbackReason: Uncategorized(opt_send_without_block)
+          v23:Any = Snapshot FrameState { pc: 0x1030, stack: [v22], locals: [o=v12, y=v17] }
+          PatchPoint NoEPEscape(test), v23
+          v25:Any = Snapshot FrameState { pc: 0x1030, stack: [v22], locals: [o=v12, y=v17] }
+          v26:Any = Snapshot FrameState { pc: 0x1038, stack: [], locals: [o=v12, y=v17] }
+          PatchPoint NoTracePoint, v26
+          v28:Any = Snapshot FrameState { pc: 0x1040, stack: [v17], locals: [o=v12, y=v17] }
+          PatchPoint NoTracePoint, v28
+          CheckInterrupts
+          Return v17
         ");
     }
 }
@@ -401,23 +534,22 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           v14:NilClass = Const Value(nil)
-          PatchPoint SingleRactorMode
           PatchPoint StableConstantNames(0x1008, Integer)
-          v20:ClassSubclass[Integer@0x1010] = Const Value(VALUE(0x1010))
-          v22:BasicObject = CheckMatch v10, v20, CASE
+          v19:ClassSubclass[Integer@0x1010] = Const Value(VALUE(0x1010))
+          PatchPoint NoEPEscape(test)
+          v23:BasicObject = CheckMatch v10, v19, CASE
+          PatchPoint NoEPEscape(test)
+          v27:Truthy = RefineType v23, Truthy
+          CondBranchTest v23, bb4(v9, v10, v14, v10), bb5()
+        bb4(v39:BasicObject, v40:BasicObject, v41:NilClass, v42:BasicObject):
+          v47:Fixnum[1] = Const Value(1)
           CheckInterrupts
-          v25:CBool = Test v22
-          v26:Truthy = RefineType v22, Truthy
-          CondBranch v25, bb4(v9, v10, v14, v10), bb5()
-        bb4(v38:BasicObject, v39:BasicObject, v40:NilClass, v41:BasicObject):
-          v46:Fixnum[1] = Const Value(1)
-          CheckInterrupts
-          Return v46
+          Return v47
         bb5():
-          v28:Falsy = RefineType v22, Falsy
-          v33:Fixnum[2] = Const Value(2)
+          v29:Falsy = RefineType v23, Falsy
+          v34:Fixnum[2] = Const Value(2)
           CheckInterrupts
-          Return v33
+          Return v34
         ");
     }
 
@@ -452,10 +584,9 @@ pub(crate) mod hir_build_tests {
           v16:ArrayExact[VALUE(0x1008)] = Const Value(VALUE(0x1008))
           v17:ArrayExact = ArrayDup v16
           v19:BasicObject = CheckMatch v10, v17, CASE|ARRAY
-          CheckInterrupts
-          v22:CBool = Test v19
+          PatchPoint NoEPEscape(test)
           v23:Truthy = RefineType v19, Truthy
-          CondBranch v22, bb4(v9, v10, v10), bb5()
+          CondBranchTest v19, bb4(v9, v10, v10), bb5()
         bb4(v34:BasicObject, v35:BasicObject, v36:BasicObject):
           v41:Fixnum[1] = Const Value(1)
           CheckInterrupts
@@ -497,19 +628,17 @@ pub(crate) mod hir_build_tests {
           v12:ArrayExact[VALUE(0x1000)] = Const Value(VALUE(0x1000))
           v13:ArrayExact = ArrayDup v12
           v15:BasicObject = CheckMatch v10, v13, WHEN|ARRAY
+          v17:Truthy = RefineType v15, Truthy
+          CondBranchTest v15, bb4(v6), bb5()
+        bb4(v27:BasicObject):
+          v31:Fixnum[1] = Const Value(1)
           CheckInterrupts
-          v18:CBool = Test v15
-          v19:Truthy = RefineType v15, Truthy
-          CondBranch v18, bb4(v6), bb5()
-        bb4(v29:BasicObject):
-          v33:Fixnum[1] = Const Value(1)
-          CheckInterrupts
-          Return v33
+          Return v31
         bb5():
-          v21:Falsy = RefineType v15, Falsy
-          v24:Fixnum[2] = Const Value(2)
+          v19:Falsy = RefineType v15, Falsy
+          v22:Fixnum[2] = Const Value(2)
           CheckInterrupts
-          Return v24
+          Return v22
         ");
     }
 
@@ -604,6 +733,7 @@ pub(crate) mod hir_build_tests {
         bb3(v9:BasicObject, v10:BasicObject):
           v15:Fixnum[10] = Const Value(10)
           v17:RangeExact = NewRange v10 NewRangeInclusive v15
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v17
         ");
@@ -630,6 +760,7 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v7, v8, v9)
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           v19:RangeExact = NewRange v12 NewRangeInclusive v13
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v19
         ");
@@ -655,6 +786,7 @@ pub(crate) mod hir_build_tests {
         bb3(v9:BasicObject, v10:BasicObject):
           v15:Fixnum[10] = Const Value(10)
           v17:RangeExact = NewRange v10 NewRangeExclusive v15
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v17
         ");
@@ -681,6 +813,7 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v7, v8, v9)
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           v19:RangeExact = NewRange v12 NewRangeExclusive v13
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v19
         ");
@@ -774,6 +907,7 @@ pub(crate) mod hir_build_tests {
           v17:StaticSymbol[:a] = Const Value(VALUE(0x1008))
           v20:StaticSymbol[:b] = Const Value(VALUE(0x1010))
           v23:HashExact = NewHash v17: v12, v20: v13
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v23
         ");
@@ -1129,6 +1263,38 @@ pub(crate) mod hir_build_tests {
     }
 
     #[test]
+    fn test_setlocal_getlocal_no_operands_unification() {
+        eval_with_options("
+            def test(a)
+              x = a
+              x = 2
+              x
+            end
+        ", "{ operands_unification: false }");
+        assert_contains_opcodes("test", &[YARVINSN_getlocal, YARVINSN_setlocal]);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :a@0x1000
+          v4:NilClass = Const Value(nil)
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :a@1
+          v9:NilClass = Const Value(nil)
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:NilClass):
+          v20:Fixnum[2] = Const Value(2)
+          CheckInterrupts
+          Return v20
+        ");
+    }
+
+    #[test]
     fn test_nested_setlocal_getlocal() {
         eval("
           l3 = 3
@@ -1378,19 +1544,17 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v4)
         bb3(v6:BasicObject):
           v10:TrueClass|NilClass = DefinedIvar v6, :@foo
-          CheckInterrupts
-          v13:CBool = Test v10
-          v14:NilClass = RefineType v10, Falsy
-          CondBranch v13, bb5(), bb4(v6)
+          v12:NilClass = RefineType v10, Falsy
+          CondBranchTest v10, bb5(), bb4(v6)
         bb5():
-          v16:TrueClass = RefineType v10, Truthy
-          v19:Fixnum[3] = Const Value(3)
+          v14:TrueClass = RefineType v10, Truthy
+          v17:Fixnum[3] = Const Value(3)
           CheckInterrupts
-          Return v19
-        bb4(v24:BasicObject):
-          v28:Fixnum[4] = Const Value(4)
+          Return v17
+        bb4(v22:BasicObject):
+          v26:Fixnum[4] = Const Value(4)
           CheckInterrupts
-          Return v28
+          Return v26
         ");
     }
 
@@ -1496,19 +1660,17 @@ pub(crate) mod hir_build_tests {
           v7:BasicObject = LoadArg :cond@1
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
-          CheckInterrupts
-          v16:CBool = Test v10
-          v17:Falsy = RefineType v10, Falsy
-          CondBranch v16, bb5(), bb4(v9, v17)
+          v15:Falsy = RefineType v10, Falsy
+          CondBranchTest v10, bb5(), bb4(v9, v15)
         bb5():
-          v19:Truthy = RefineType v10, Truthy
-          v22:Fixnum[3] = Const Value(3)
+          v17:Truthy = RefineType v10, Truthy
+          v20:Fixnum[3] = Const Value(3)
           CheckInterrupts
-          Return v22
-        bb4(v27:BasicObject, v28:Falsy):
-          v32:Fixnum[4] = Const Value(4)
+          Return v20
+        bb4(v25:BasicObject, v26:Falsy):
+          v30:Fixnum[4] = Const Value(4)
           CheckInterrupts
-          Return v32
+          Return v30
         ");
     }
 
@@ -1540,21 +1702,18 @@ pub(crate) mod hir_build_tests {
           v9:NilClass = Const Value(nil)
           Jump bb3(v7, v8, v9)
         bb3(v11:BasicObject, v12:BasicObject, v13:NilClass):
-          CheckInterrupts
-          v19:CBool = Test v12
-          v20:Falsy = RefineType v12, Falsy
-          CondBranch v19, bb6(), bb4(v11, v20, v13)
+          v18:Falsy = RefineType v12, Falsy
+          CondBranchTest v12, bb6(), bb4(v11, v18, v13)
         bb6():
-          v22:Truthy = RefineType v12, Truthy
-          v25:Fixnum[3] = Const Value(3)
+          v20:Truthy = RefineType v12, Truthy
+          v23:Fixnum[3] = Const Value(3)
+          Jump bb5(v11, v20, v23)
+        bb4(v27:BasicObject, v28:Falsy, v29:NilClass):
+          v33:Fixnum[4] = Const Value(4)
+          Jump bb5(v27, v28, v33)
+        bb5(v36:BasicObject, v37:BasicObject, v38:Fixnum):
           CheckInterrupts
-          Jump bb5(v11, v22, v25)
-        bb4(v30:BasicObject, v31:Falsy, v32:NilClass):
-          v36:Fixnum[4] = Const Value(4)
-          Jump bb5(v30, v31, v36)
-        bb5(v39:BasicObject, v40:BasicObject, v41:Fixnum):
-          CheckInterrupts
-          Return v41
+          Return v38
         ");
     }
 
@@ -1669,6 +1828,7 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v7, v8, v9)
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           v20:BasicObject = Send v12, :/, v13 # SendFallbackReason: Uncategorized(opt_div)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v20
         ");
@@ -1698,6 +1858,7 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v7, v8, v9)
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           v20:BasicObject = Send v12, :%, v13 # SendFallbackReason: Uncategorized(opt_mod)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v20
         ");
@@ -1849,6 +2010,136 @@ pub(crate) mod hir_build_tests {
     }
 
     #[test]
+    fn test_local_read_at_merge_point_after_non_leaf_call_in_one_branch() {
+        eval("
+            def test(s)
+              y = 1
+              binding.local_variable_set(:y, s) if s
+              y
+            end
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :s@0x1000
+          v4:NilClass = Const Value(nil)
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :s@1
+          v9:NilClass = Const Value(nil)
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:NilClass):
+          v17:Fixnum[1] = Const Value(1)
+          v22:Falsy = RefineType v12, Falsy
+          CondBranchTest v12, bb5(), bb4(v11, v22, v17)
+        bb5():
+          v24:Truthy = RefineType v12, Truthy
+          v27:BasicObject = Send v11, :binding # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
+          v31:StaticSymbol[:y] = Const Value(VALUE(0x1008))
+          v34:BasicObject = Send v27, :local_variable_set, v31, v24 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
+          Jump bb4(v11, v24, v17)
+        bb4(v39:BasicObject, v40:BasicObject, v41:Fixnum[1]):
+          CheckInterrupts
+          Return v41
+        ");
+    }
+
+    #[test]
+    fn test_local_read_at_merge_point_after_eval_in_one_branch() {
+        eval("
+            def test(s)
+              y = 1
+              eval(s) if s
+              y
+            end
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :s@0x1000
+          v4:NilClass = Const Value(nil)
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :s@1
+          v9:NilClass = Const Value(nil)
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:NilClass):
+          v17:Fixnum[1] = Const Value(1)
+          v22:Falsy = RefineType v12, Falsy
+          CondBranchTest v12, bb5(), bb4(v11, v22, v17)
+        bb5():
+          v24:Truthy = RefineType v12, Truthy
+          v28:BasicObject = Send v11, :eval, v24 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
+          Jump bb4(v11, v24, v17)
+        bb4(v33:BasicObject, v34:BasicObject, v35:Fixnum[1]):
+          CheckInterrupts
+          Return v35
+        ");
+    }
+
+    #[test]
+    fn test_one_patch_point_per_send_when_both_branches_call_before_merge_point() {
+        eval("
+            def test(s)
+              y = 1
+              if s
+                eval(s)
+              else
+                eval('1')
+              end
+              y
+            end
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :s@0x1000
+          v4:NilClass = Const Value(nil)
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :s@1
+          v9:NilClass = Const Value(nil)
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:NilClass):
+          v17:Fixnum[1] = Const Value(1)
+          v22:Falsy = RefineType v12, Falsy
+          CondBranchTest v12, bb6(), bb4(v11, v22, v17)
+        bb6():
+          v24:Truthy = RefineType v12, Truthy
+          v29:BasicObject = Send v11, :eval, v24 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
+          Jump bb5(v11, v24, v17)
+        bb4(v35:BasicObject, v36:Falsy, v37:Fixnum[1]):
+          v42:StringExact[VALUE(0x1008)] = Const Value(VALUE(0x1008))
+          v43:StringExact = StringCopy v42
+          v45:BasicObject = Send v35, :eval, v43 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
+          Jump bb5(v35, v36, v37)
+        bb5(v50:BasicObject, v51:BasicObject, v52:Fixnum[1]):
+          CheckInterrupts
+          Return v52
+        ");
+    }
+
+    #[test]
     fn test_loop() {
         eval("
             def test
@@ -1879,26 +2170,24 @@ pub(crate) mod hir_build_tests {
         bb3(v10:BasicObject, v11:NilClass, v12:NilClass):
           v16:Fixnum[0] = Const Value(0)
           v20:Fixnum[10] = Const Value(10)
-          CheckInterrupts
           Jump bb5(v10, v16, v20)
-        bb5(v26:BasicObject, v27:BasicObject, v28:BasicObject):
-          v32:Fixnum[0] = Const Value(0)
-          v35:BasicObject = Send v28, :>, v32 # SendFallbackReason: Uncategorized(opt_gt)
+        bb5(v25:BasicObject, v26:BasicObject, v27:BasicObject):
+          v31:Fixnum[0] = Const Value(0)
+          v34:BasicObject = Send v27, :>, v31 # SendFallbackReason: Uncategorized(opt_gt)
           CheckInterrupts
-          v38:CBool = Test v35
-          v39:Truthy = RefineType v35, Truthy
-          CondBranch v38, bb4(v26, v27, v28), bb6()
-        bb4(v51:BasicObject, v52:BasicObject, v53:BasicObject):
-          v58:Fixnum[1] = Const Value(1)
-          v61:BasicObject = Send v52, :+, v58 # SendFallbackReason: Uncategorized(opt_plus)
-          v66:Fixnum[1] = Const Value(1)
-          v69:BasicObject = Send v53, :-, v66 # SendFallbackReason: Uncategorized(opt_minus)
-          Jump bb5(v51, v61, v69)
+          v37:Truthy = RefineType v34, Truthy
+          CondBranchTest v34, bb4(v25, v26, v27), bb6()
+        bb4(v49:BasicObject, v50:BasicObject, v51:BasicObject):
+          v56:Fixnum[1] = Const Value(1)
+          v59:BasicObject = Send v50, :+, v56 # SendFallbackReason: Uncategorized(opt_plus)
+          v64:Fixnum[1] = Const Value(1)
+          v67:BasicObject = Send v51, :-, v64 # SendFallbackReason: Uncategorized(opt_minus)
+          Jump bb5(v49, v59, v67)
         bb6():
-          v41:Falsy = RefineType v35, Falsy
-          v43:NilClass = Const Value(nil)
+          v39:Falsy = RefineType v34, Falsy
+          v41:NilClass = Const Value(nil)
           CheckInterrupts
-          Return v27
+          Return v26
         ");
     }
 
@@ -1957,19 +2246,17 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v5, v6)
         bb3(v8:BasicObject, v9:NilClass):
           v13:TrueClass = Const Value(true)
-          CheckInterrupts
-          v19:CBool[true] = Test v13
-          v20 = RefineType v13, Falsy
-          CondBranch v19, bb5(), bb4(v8, v20)
+          v18 = RefineType v13, Falsy
+          CondBranchTest v13, bb5(), bb4(v8, v18)
         bb5():
-          v22:TrueClass = RefineType v13, Truthy
-          v25:Fixnum[3] = Const Value(3)
+          v20:TrueClass = RefineType v13, Truthy
+          v23:Fixnum[3] = Const Value(3)
           CheckInterrupts
-          Return v25
-        bb4(v30, v31):
-          v35 = Const Value(4)
+          Return v23
+        bb4(v28, v29):
+          v33 = Const Value(4)
           CheckInterrupts
-          Return v35
+          Return v33
         ");
     }
 
@@ -2030,10 +2317,299 @@ pub(crate) mod hir_build_tests {
         bb3(v9:BasicObject, v10:BasicObject):
           v15:BasicObject = Send v10, 0x1008, :each # SendFallbackReason: Uncategorized(send)
           PatchPoint NoEPEscape(test)
-          v18:CPtr = LoadSP
-          v19:BasicObject = LoadField v18, :a@0x1000
           CheckInterrupts
           Return v15
+        ");
+    }
+
+    #[test]
+    fn test_send_with_block_reloads_only_written_locals() {
+        eval("
+            def foo = yield
+            def test
+              a = 1
+              b = 2
+              foo { a = 3 }
+              a + b
+            end
+            test
+        ");
+        // Only `a` is reloaded after the call; `b` is never written by the block,
+        // so it keeps its SSA value (the Fixnum constant) and is not reloaded.
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:NilClass = Const Value(nil)
+          v3:NilClass = Const Value(nil)
+          Jump bb3(v1, v2, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:NilClass = Const Value(nil)
+          v8:NilClass = Const Value(nil)
+          Jump bb3(v6, v7, v8)
+        bb3(v10:BasicObject, v11:NilClass, v12:NilClass):
+          v16:Fixnum[1] = Const Value(1)
+          v20:Fixnum[2] = Const Value(2)
+          v25:CPtr = LoadSP
+          StoreField v25, :a@0x1000, v16
+          v28:BasicObject = Send v10, 0x1008, :foo # SendFallbackReason: Uncategorized(send)
+          v29:CPtr = LoadSP
+          v30:BasicObject = LoadField v29, :a@0x1000
+          PatchPoint NoEPEscape(test)
+          v39:BasicObject = Send v30, :+, v20 # SendFallbackReason: Uncategorized(opt_plus)
+          CheckInterrupts
+          Return v39
+        ");
+    }
+
+    #[test]
+    fn test_send_with_block_does_not_reload_read_only_local() {
+        eval("
+            def foo = yield
+            def test
+              a = 1
+              foo { a }
+              a
+            end
+            test
+        ");
+        // The block only reads `a`; it never assigns it, so `a` keeps its SSA value
+        // and is not reloaded after the call.
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:NilClass = Const Value(nil)
+          Jump bb3(v1, v2)
+        bb2():
+          EntryPoint JIT(0)
+          v5:BasicObject = LoadArg :self@0
+          v6:NilClass = Const Value(nil)
+          Jump bb3(v5, v6)
+        bb3(v8:BasicObject, v9:NilClass):
+          v13:Fixnum[1] = Const Value(1)
+          v18:CPtr = LoadSP
+          StoreField v18, :a@0x1000, v13
+          v21:BasicObject = Send v8, 0x1008, :foo # SendFallbackReason: Uncategorized(send)
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v13
+        ");
+    }
+
+    #[test]
+    fn test_send_reloads_referenced_block_param() {
+        eval("
+            def take(x) = x
+            def consume = yield
+            def test(&block)
+              consume { take(block) }
+              ::RubyVM::ZJIT.induce_side_exit!
+            end
+            test { 1 }
+        ");
+        // The block reads `block` (passed as a regular argument), so it references the
+        // block param. `getblockparam` is recorded as a read, but reading the block param
+        // materializes the captured block into its slot, so the block param must be
+        // reloaded after the call (this is the lazy_load_hooks miscompile scenario).
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :block@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :block@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:CPtr = LoadSP
+          StoreField v15, :block@0x1000, v10
+          v18:BasicObject = Send v9, 0x1008, :consume # SendFallbackReason: Uncategorized(send)
+          v19:CPtr = LoadSP
+          v20:BasicObject = LoadField v19, :block@0x1000
+          PatchPoint NoEPEscape(test)
+          PatchPoint StableConstantNames(0x1028, ::RubyVM::ZJIT)
+          v27:ModuleSubclass[RubyVM::ZJIT@0x1030] = Const Value(VALUE(0x1030))
+          PatchPoint NoEPEscape(test)
+          SideExit DirectiveInduced
+        ");
+    }
+
+    #[test]
+    fn test_send_does_not_reload_unreferenced_block_param() {
+        eval("
+            def consume = yield
+            def test(&block)
+              a = 1
+              consume { a }
+              ::RubyVM::ZJIT.induce_side_exit!
+            end
+            test { 1 }
+        ");
+        // The block only references `a`, never the block param, so the block param
+        // cannot have been materialized by the call and is not reloaded. (Before the
+        // reload filter was refined, the block param was reloaded after every
+        // send-with-block, even when the block could not have touched it.)
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :block@0x1000
+          v4:NilClass = Const Value(nil)
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :block@1
+          v9:NilClass = Const Value(nil)
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:NilClass):
+          v17:Fixnum[1] = Const Value(1)
+          v22:CPtr = LoadSP
+          StoreField v22, :a@0x1001, v17
+          v25:BasicObject = Send v11, 0x1008, :consume # SendFallbackReason: Uncategorized(send)
+          PatchPoint NoEPEscape(test)
+          PatchPoint StableConstantNames(0x1028, ::RubyVM::ZJIT)
+          v32:ModuleSubclass[RubyVM::ZJIT@0x1030] = Const Value(VALUE(0x1030))
+          PatchPoint NoEPEscape(test)
+          SideExit DirectiveInduced
+        ");
+    }
+
+    #[test]
+    fn test_send_with_anonymous_block_param() {
+        eval("
+            def consume = yield
+            def test(&)
+              consume { consume(&) }
+              consume(&)
+            end
+            test { 1 }
+        ");
+        assert_contains_opcode("test", YARVINSN_send);
+        // An anonymous `&` block param can only be forwarded with `&`, which compiles to
+        // `getblockparamproxy` and reads the block from the EP. It never materializes the
+        // param into its slot, so the block param is read directly from the EP after the
+        // call and is not reloaded -- there is nothing a reload could recover.
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :&@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :&@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:BasicObject = Send v9, 0x1008, :consume # SendFallbackReason: Uncategorized(send)
+          PatchPoint NoEPEscape(test)
+          v24:CPtr = GetEP 0
+          v25:CUInt64 = LoadField v24, :VM_ENV_DATA_INDEX_FLAGS@0x1028
+          v26:CBool = IsBlockParamModified v25
+          CondBranch v26, bb4(), bb5()
+        bb4():
+          v28:BasicObject = LoadField v24, :&@0x1029
+          Jump bb6(v28, v28)
+        bb5():
+          v30:CInt64 = LoadField v24, :VM_ENV_DATA_INDEX_SPECVAL@0x102a
+          v31:CInt64[1] = Const CInt64(1)
+          v32:CInt64 = IntAnd v30, v31
+          v33:CBool = IsBitEqual v32, v31
+          CondBranch v33, bb7(), bb8()
+        bb7():
+          v35:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1030))
+          Jump bb6(v35, v10)
+        bb8():
+          v37:CInt64[0] = Const CInt64(0)
+          v38:CBool = IsBitEqual v30, v37
+          CondBranch v38, bb9(), bb10()
+        bb9():
+          v40:NilClass = Const Value(nil)
+          Jump bb6(v40, v10)
+        bb10():
+          v42:CInt64[255] = Const CInt64(255)
+          v43:CInt64 = IntAnd v30, v42
+          v44:CInt64[12] = Const CInt64(12)
+          v45:CBool = IsBitEqual v43, v44
+          CondBranch v45, bb11(), bb12()
+        bb12():
+          v47:CUInt64 = LoadField v30, :RBASIC_FLAGS@0x1028
+          v48:CUInt64[31] = Const CUInt64(31)
+          v49:CInt64 = IntAnd v47, v48
+          v50:CUInt64[20] = Const CUInt64(20)
+          v51:CBool = IsBitEqual v49, v50
+          CondBranch v51, bb11(), bb13()
+        bb11():
+          v53:BasicObject = SymToProc :&, l0, EP@3
+          Jump bb6(v53, v53)
+        bb13():
+          v55:BasicObject = LoadField v24, :VM_ENV_DATA_INDEX_SPECVAL@0x102a
+          Jump bb6(v55, v10)
+        bb6(v22:BasicObject, v23:BasicObject):
+          v58:BasicObject = Send v9, &block, :consume, v22 # SendFallbackReason: Uncategorized(send)
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v58
+        ");
+    }
+
+    #[test]
+    fn test_send_reloads_local_written_by_nested_block() {
+        eval("
+            def foo = yield
+            def test
+              a = 1
+              b = 2
+              foo { foo { a = 3 } }
+              a + b
+            end
+            test
+        ");
+        assert_contains_opcode("test", YARVINSN_send);
+        // `a` is assigned only from a block nested inside the block argument, but the
+        // outer block's outer variables still include that write (the scan
+        // looks into nested blocks), so `a` is reloaded while the
+        // untouched `b` keeps its SSA value.
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:NilClass = Const Value(nil)
+          v3:NilClass = Const Value(nil)
+          Jump bb3(v1, v2, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:NilClass = Const Value(nil)
+          v8:NilClass = Const Value(nil)
+          Jump bb3(v6, v7, v8)
+        bb3(v10:BasicObject, v11:NilClass, v12:NilClass):
+          v16:Fixnum[1] = Const Value(1)
+          v20:Fixnum[2] = Const Value(2)
+          v25:CPtr = LoadSP
+          StoreField v25, :a@0x1000, v16
+          v28:BasicObject = Send v10, 0x1008, :foo # SendFallbackReason: Uncategorized(send)
+          v29:CPtr = LoadSP
+          v30:BasicObject = LoadField v29, :a@0x1000
+          PatchPoint NoEPEscape(test)
+          v39:BasicObject = Send v30, :+, v20 # SendFallbackReason: Uncategorized(opt_plus)
+          CheckInterrupts
+          Return v39
         ");
     }
 
@@ -2058,21 +2634,27 @@ pub(crate) mod hir_build_tests {
         bb3(v6:BasicObject):
           v10:StringExact[VALUE(0x1000)] = Const Value(VALUE(0x1000))
           v12:Fixnum[123] = Const Value(123)
-          v15:CBool[false] = HasType v12, String
-          CondBranch v15, bb4(), bb5()
+          CondBranchHasType v12, String, bb4(), bb5()
         bb4():
-          v17 = RefineType v12, String
-          Jump bb6(v17)
+          v16 = RefineType v12, String
+          Jump bb6(v16)
         bb5():
-          v19:Fixnum[123] = RefineType v12, NotString
-          v20:BasicObject = Send v19, :to_s # SendFallbackReason: ObjToString: result is not a string
-          Jump bb6(v20)
-        bb6(v22:BasicObject):
-          v24:String = AnyToString v12, str: v22
-          v26:StringExact = StringConcat v10, v24
-          v28:Symbol = StringIntern v26
+          v18:Fixnum[123] = RefineType v12, NotString
+          v19:BasicObject = Send v18, :to_s # SendFallbackReason: ObjToString: result is not a string
+          Jump bb6(v19)
+        bb6(v21:BasicObject):
+          CondBranchHasType v21, String, bb7(), bb8()
+        bb7():
+          v24:String = RefineType v21, String
+          Jump bb9(v24)
+        bb8():
+          v26:StringExact = AnyToString v12
+          Jump bb9(v26)
+        bb9(v28:String):
+          v30:StringExact = StringConcat v10, v28
+          v32:Symbol = StringIntern v30
           CheckInterrupts
-          Return v28
+          Return v32
         ");
     }
 
@@ -2126,9 +2708,11 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           v16:ArrayExact = ToArray v10
-          v18:BasicObject = Send v9, :foo, v16 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
+          v20:BasicObject = Send v9, :foo, v16 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v18
+          Return v20
         ");
     }
 
@@ -2152,6 +2736,7 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           v16:BasicObject = Send v9, &block, :foo, v10 # SendFallbackReason: Uncategorized(send)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v16
         ");
@@ -2178,6 +2763,7 @@ pub(crate) mod hir_build_tests {
         bb3(v9:BasicObject, v10:BasicObject):
           v15:Fixnum[1] = Const Value(1)
           v17:BasicObject = Send v9, :foo, v15 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v17
         ");
@@ -2203,6 +2789,7 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           v16:BasicObject = Send v9, :foo, v10 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v16
         ");
@@ -2239,6 +2826,39 @@ pub(crate) mod hir_build_tests {
         ");
         assert_snapshot!(hir_string("test"), @"
         fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v11:BasicObject = InvokeSuper v6, 0x1000 # SendFallbackReason: Uncategorized(invokesuper)
+          CheckInterrupts
+          Return v11
+        ");
+    }
+
+    #[test]
+    fn test_cant_compile_super_in_basic_object_method() {
+        // BasicObject has no superclass to search.
+        eval("
+            class BasicObject
+              def no_super = super()
+            end
+
+            def test
+              Object.new.no_super
+            rescue NoMethodError
+              nil
+            end
+
+            test # profile invokesuper
+        ");
+        assert_snapshot!(hir_string("no_super"), @"
+        fn no_super@<compiled>:3:
         bb1():
           EntryPoint interpreter
           v1:BasicObject = LoadSelf
@@ -2297,6 +2917,7 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           v16:BasicObject = InvokeSuperForward v9, 0x1008, v10 # SendFallbackReason: InvokeSuperForward: not yet specialized
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v16
         ");
@@ -2323,8 +2944,6 @@ pub(crate) mod hir_build_tests {
         bb3(v9:BasicObject, v10:BasicObject):
           v16:BasicObject = InvokeSuperForward v9, 0x1008, v10 # SendFallbackReason: InvokeSuperForward: not yet specialized
           PatchPoint NoEPEscape(test)
-          v19:CPtr = LoadSP
-          v20:BasicObject = LoadField v19, :...@0x1000
           CheckInterrupts
           Return v16
         ");
@@ -2350,10 +2969,11 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           v16:BasicObject = InvokeSuperForward v9, 0x1008, v10 # SendFallbackReason: InvokeSuperForward: not yet specialized
-          v18:Fixnum[1] = Const Value(1)
-          v21:BasicObject = Send v16, :+, v18 # SendFallbackReason: Uncategorized(opt_plus)
+          PatchPoint NoEPEscape(test)
+          v20:Fixnum[1] = Const Value(1)
+          v23:BasicObject = Send v16, :+, v20 # SendFallbackReason: Uncategorized(opt_plus)
           CheckInterrupts
-          Return v21
+          Return v23
         ");
     }
 
@@ -2378,6 +2998,7 @@ pub(crate) mod hir_build_tests {
         bb3(v9:BasicObject, v10:BasicObject):
           v15:Fixnum[1] = Const Value(1)
           v18:BasicObject = InvokeSuperForward v9, 0x1008, v15, v10 # SendFallbackReason: InvokeSuperForward: not yet specialized
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v18
         ");
@@ -2430,14 +3051,17 @@ pub(crate) mod hir_build_tests {
           v15:ClassSubclass[VMFrozenCore] = Const Value(VALUE(0x1008))
           v17:HashExact = NewHash
           PatchPoint NoEPEscape(test)
-          v22:BasicObject = Send v15, :core#hash_merge_kwd, v17, v10 # SendFallbackReason: Uncategorized(opt_send_without_block)
-          v24:ClassSubclass[VMFrozenCore] = Const Value(VALUE(0x1008))
-          v27:StaticSymbol[:b] = Const Value(VALUE(0x1010))
-          v29:Fixnum[1] = Const Value(1)
-          v31:BasicObject = Send v24, :core#hash_merge_ptr, v22, v27, v29 # SendFallbackReason: Uncategorized(opt_send_without_block)
-          v33:BasicObject = Send v9, :foo, v31 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          v22:BasicObject = Send v15, :core#hash_merge_bang_kwd, v17, v10 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
+          v26:ClassSubclass[VMFrozenCore] = Const Value(VALUE(0x1008))
+          v29:StaticSymbol[:b] = Const Value(VALUE(0x1010))
+          v31:Fixnum[1] = Const Value(1)
+          v33:BasicObject = Send v26, :core#hash_merge_bang_ptr, v22, v29, v31 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
+          v37:BasicObject = Send v9, :foo, v33 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v33
+          Return v37
         ");
     }
 
@@ -2461,13 +3085,15 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           v16:ArrayExact = ToNewArray v10
-          v18:Fixnum[1] = Const Value(1)
-          v20:CUInt64 = LoadField v16, :RBASIC_FLAGS@0x1001
-          v21:CUInt64 = GuardNoBitsSet v20, RUBY_FL_FREEZE=CUInt64(2048)
-          ArrayPush v16, v18
-          v24:BasicObject = Send v9, :foo, v16 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
+          v20:Fixnum[1] = Const Value(1)
+          v22:CUInt64 = LoadField v16, :RBASIC_FLAGS@0x1001
+          v23:CUInt64 = GuardNoBitsSet v22, RUBY_FL_FREEZE=CUInt64(2048)
+          ArrayPush v16, v20
+          v26:BasicObject = Send v9, :foo, v16 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v24
+          Return v26
         ");
     }
 
@@ -2491,6 +3117,7 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           v16:BasicObject = SendForward v9, 0x1008, :foo, v10 # SendFallbackReason: SendForward: not yet specialized
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v16
         ");
@@ -2534,11 +3161,53 @@ pub(crate) mod hir_build_tests {
           Jump bb6(v40, v40)
         bb5():
           v42:CInt64 = LoadField v36, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
-          v43:CInt64 = GuardAnyBitSet v42, CUInt64(1) recompile
-          v44:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
-          Jump bb6(v44, v21)
+          v43:CInt64[1] = Const CInt64(1)
+          v44:CInt64 = IntAnd v42, v43
+          v45:CBool = IsBitEqual v44, v43
+          CondBranch v45, bb7(), bb8()
+        bb7():
+          v47:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          Jump bb6(v47, v21)
+        bb8():
+          v49:CInt64[0] = Const CInt64(0)
+          v50:CBool = IsBitEqual v42, v49
+          CondBranch v50, bb9(), bb10()
+        bb9():
+          v52:NilClass = Const Value(nil)
+          Jump bb6(v52, v21)
+        bb10():
+          v54:CInt64[255] = Const CInt64(255)
+          v55:CInt64 = IntAnd v42, v54
+          v56:CInt64[12] = Const CInt64(12)
+          v57:CBool = IsBitEqual v55, v56
+          CondBranch v57, bb11(), bb12()
+        bb12():
+          v59:CUInt64 = LoadField v42, :RBASIC_FLAGS@0x1004
+          v60:CUInt64[31] = Const CUInt64(31)
+          v61:CInt64 = IntAnd v59, v60
+          v62:CUInt64[20] = Const CUInt64(20)
+          v63:CBool = IsBitEqual v61, v62
+          CondBranch v63, bb11(), bb13()
+        bb11():
+          v65:BasicObject = SymToProc :&, l0, EP@4
+          Jump bb6(v65, v65)
+        bb13():
+          v67:BasicObject = LoadField v36, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
+          Jump bb6(v67, v21)
         bb6(v34:BasicObject, v35:BasicObject):
-          SideExit SplatKwNotProfiled
+          CondBranchHasType v20, NilClass, bb14(), bb15()
+        bb14():
+          v72:NilClass = RefineType v20, NilClass
+          Jump bb16(v72)
+        bb15():
+          v74:Hash = GuardType v20, Hash
+          Jump bb16(v74)
+        bb16(v70:NilClass|Hash):
+          PatchPoint NoEPEscape(test)
+          v79:BasicObject = Send v17, &block, :foo, v18, v29, v70, v34 # SendFallbackReason: Uncategorized(send)
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v79
         ");
     }
 
@@ -2560,21 +3229,20 @@ pub(crate) mod hir_build_tests {
           v4:BasicObject = LoadArg :self@0
           Jump bb3(v4)
         bb3(v6:BasicObject):
-          v10:BasicObject = GetConstantPath 0x1000
-          v12:NilClass = Const Value(nil)
-          v15:CBool = IsMethodCFunc v10, :new
-          CondBranch v15, bb6(), bb4(v6, v12, v10)
+          v10:NilClass = Const Value(nil)
+          v12:BasicObject = GetConstantPath 0x1000
+          v14:CBool = IsMethodCFunc v12, :new
+          CondBranch v14, bb6(), bb4(v6, v10, v12)
         bb6():
-          v17:HeapBasicObject = ObjectAlloc v10
-          v19:BasicObject = Send v17, :initialize # SendFallbackReason: Uncategorized(opt_send_without_block)
+          v16:HeapBasicObject = ObjectAlloc v12
+          v18:BasicObject = Send v16, :initialize # SendFallbackReason: Uncategorized(opt_send_without_block)
+          Jump bb5(v6, v16, v18)
+        bb4(v21:BasicObject, v22:NilClass, v23:BasicObject):
+          v26:BasicObject = Send v23, :new # SendFallbackReason: Uncategorized(opt_send_without_block)
+          Jump bb5(v21, v26, v22)
+        bb5(v29:BasicObject, v30:BasicObject, v31:BasicObject):
           CheckInterrupts
-          Jump bb5(v6, v17, v19)
-        bb4(v23:BasicObject, v24:NilClass, v25:BasicObject):
-          v28:BasicObject = Send v25, :new # SendFallbackReason: Uncategorized(opt_send_without_block)
-          Jump bb5(v23, v28, v24)
-        bb5(v31:BasicObject, v32:BasicObject, v33:BasicObject):
-          CheckInterrupts
-          Return v32
+          Return v30
         ");
     }
 
@@ -2627,6 +3295,7 @@ pub(crate) mod hir_build_tests {
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           PatchPoint BOPRedefined(ARRAY_REDEFINED_OP_FLAG, BOP_MAX)
           v20:BasicObject = ArrayMax v12, v13
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v20
         ");
@@ -2714,6 +3383,7 @@ pub(crate) mod hir_build_tests {
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           PatchPoint BOPRedefined(ARRAY_REDEFINED_OP_FLAG, BOP_MIN)
           v20:BasicObject = ArrayMin v12, v13
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v20
         ");
@@ -3119,6 +3789,7 @@ pub(crate) mod hir_build_tests {
         bb3(v9:BasicObject, v10:BasicObject):
           PatchPoint BOPRedefined(ARRAY_REDEFINED_OP_FLAG, BOP_INCLUDE_P)
           v16:BoolExact = DupArrayInclude VALUE(0x1008) | v10
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v16
         ");
@@ -3238,6 +3909,7 @@ pub(crate) mod hir_build_tests {
         bb3(v9:BasicObject, v10:BasicObject):
           v15:FalseClass = Const Value(false)
           v17:BasicObject = GetConstant v10, :ARGV, v15
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v17
         ");
@@ -3261,13 +3933,12 @@ pub(crate) mod hir_build_tests {
           v4:BasicObject = LoadArg :self@0
           Jump bb3(v4)
         bb3(v6:BasicObject):
-          PatchPoint SingleRactorMode
-          v11:HeapBasicObject = GuardType v6, HeapBasicObject
-          v12:CShape = LoadField v11, :shape_id@0x1000
-          v13:CShape[0x1001] = GuardBitEquals v12, CShape(0x1001) recompile
-          v14:NilClass = Const Value(nil)
+          v10:HeapBasicObject = GuardType v6, HeapBasicObject
+          v11:CShape = LoadField v10, :shape_id@0x1000
+          v12:CShape[0x1001] = GuardBitEquals v11, CShape(0x1001) recompile
+          v13:NilClass = Const Value(nil)
           CheckInterrupts
-          Return v14
+          Return v13
         ");
     }
 
@@ -3290,15 +3961,14 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v4)
         bb3(v6:BasicObject):
           v10:Fixnum[1] = Const Value(1)
-          PatchPoint SingleRactorMode
-          v14:HeapBasicObject = GuardType v6, HeapBasicObject
-          v15:CShape = LoadField v14, :shape_id@0x1000
-          v16:CShape[0x1001] = GuardBitEquals v15, CShape(0x1001) recompile
-          StoreField v14, :@foo@0x1002, v10
-          WriteBarrier v14, v10
-          v19:CShape[0x1003] = Const CShape(0x1003)
-          StoreField v14, :shape_id@0x1000, v19
-          v21:HeapBasicObject = RefineType v6, HeapBasicObject
+          v13:HeapBasicObject = GuardType v6, HeapBasicObject
+          v14:CShape = LoadField v13, :shape_id@0x1000
+          v15:CShape[0x1001] = GuardBitEquals v14, CShape(0x1001) recompile
+          StoreField v13, :@foo@0x1002, v10
+          WriteBarrier v13, v10
+          v18:CShape[0x1003] = Const CShape(0x1003)
+          StoreField v13, :shape_id@0x1000, v18
+          v20:HeapBasicObject = RefineType v6, HeapBasicObject
           CheckInterrupts
           Return v10
         ");
@@ -3499,13 +4169,44 @@ pub(crate) mod hir_build_tests {
           Jump bb6(v21, v21)
         bb5():
           v23:CInt64 = LoadField v17, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
-          v24:CInt64 = GuardAnyBitSet v23, CUInt64(1) recompile
-          v25:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
-          Jump bb6(v25, v10)
+          v24:CInt64[1] = Const CInt64(1)
+          v25:CInt64 = IntAnd v23, v24
+          v26:CBool = IsBitEqual v25, v24
+          CondBranch v26, bb7(), bb8()
+        bb7():
+          v28:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          Jump bb6(v28, v10)
+        bb8():
+          v30:CInt64[0] = Const CInt64(0)
+          v31:CBool = IsBitEqual v23, v30
+          CondBranch v31, bb9(), bb10()
+        bb9():
+          v33:NilClass = Const Value(nil)
+          Jump bb6(v33, v10)
+        bb10():
+          v35:CInt64[255] = Const CInt64(255)
+          v36:CInt64 = IntAnd v23, v35
+          v37:CInt64[12] = Const CInt64(12)
+          v38:CBool = IsBitEqual v36, v37
+          CondBranch v38, bb11(), bb12()
+        bb12():
+          v40:CUInt64 = LoadField v23, :RBASIC_FLAGS@0x1001
+          v41:CUInt64[31] = Const CUInt64(31)
+          v42:CInt64 = IntAnd v40, v41
+          v43:CUInt64[20] = Const CUInt64(20)
+          v44:CBool = IsBitEqual v42, v43
+          CondBranch v44, bb11(), bb13()
+        bb11():
+          v46:BasicObject = SymToProc :block, l0, EP@3
+          Jump bb6(v46, v46)
+        bb13():
+          v48:BasicObject = LoadField v17, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb6(v48, v10)
         bb6(v15:BasicObject, v16:BasicObject):
-          v28:BasicObject = Send v9, &block, :tap, v15 # SendFallbackReason: Uncategorized(send)
+          v51:BasicObject = Send v9, &block, :tap, v15 # SendFallbackReason: Uncategorized(send)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v28
+          Return v51
         ");
     }
 
@@ -3542,14 +4243,45 @@ pub(crate) mod hir_build_tests {
           v22:BasicObject = LoadField v18, :block@0x1002
           Jump bb6(v22, v22)
         bb5():
-          v24:BasicObject = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
-          v25:BasicObject = CCall v24, :rb_obj_is_proc@0x1008
-          v26:TrueClass = GuardBitEquals v25, Value(true) recompile
-          Jump bb6(v24, v10)
+          v24:CInt64 = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          v25:CInt64[1] = Const CInt64(1)
+          v26:CInt64 = IntAnd v24, v25
+          v27:CBool = IsBitEqual v26, v25
+          CondBranch v27, bb7(), bb8()
+        bb7():
+          v29:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          Jump bb6(v29, v10)
+        bb8():
+          v31:CInt64[0] = Const CInt64(0)
+          v32:CBool = IsBitEqual v24, v31
+          CondBranch v32, bb9(), bb10()
+        bb9():
+          v34:NilClass = Const Value(nil)
+          Jump bb6(v34, v10)
+        bb10():
+          v36:CInt64[255] = Const CInt64(255)
+          v37:CInt64 = IntAnd v24, v36
+          v38:CInt64[12] = Const CInt64(12)
+          v39:CBool = IsBitEqual v37, v38
+          CondBranch v39, bb11(), bb12()
+        bb12():
+          v41:CUInt64 = LoadField v24, :RBASIC_FLAGS@0x1001
+          v42:CUInt64[31] = Const CUInt64(31)
+          v43:CInt64 = IntAnd v41, v42
+          v44:CUInt64[20] = Const CUInt64(20)
+          v45:CBool = IsBitEqual v43, v44
+          CondBranch v45, bb11(), bb13()
+        bb11():
+          v47:BasicObject = SymToProc :block, l0, EP@3
+          Jump bb6(v47, v47)
+        bb13():
+          v49:BasicObject = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb6(v49, v10)
         bb6(v16:BasicObject, v17:BasicObject):
-          v29:BasicObject = Send v14, &block, :then, v16 # SendFallbackReason: Uncategorized(send)
+          v52:BasicObject = Send v14, &block, :then, v16 # SendFallbackReason: Uncategorized(send)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v29
+          Return v52
         ");
     }
 
@@ -3598,13 +4330,44 @@ pub(crate) mod hir_build_tests {
           Jump bb9(v36, v36)
         bb8():
           v38:CInt64 = LoadField v32, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
-          v39:CInt64 = GuardAnyBitSet v38, CUInt64(1) recompile
-          v40:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
-          Jump bb9(v40, v17)
+          v39:CInt64[1] = Const CInt64(1)
+          v40:CInt64 = IntAnd v38, v39
+          v41:CBool = IsBitEqual v40, v39
+          CondBranch v41, bb10(), bb11()
+        bb10():
+          v43:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          Jump bb9(v43, v17)
+        bb11():
+          v45:CInt64[0] = Const CInt64(0)
+          v46:CBool = IsBitEqual v38, v45
+          CondBranch v46, bb12(), bb13()
+        bb12():
+          v48:NilClass = Const Value(nil)
+          Jump bb9(v48, v17)
+        bb13():
+          v50:CInt64[255] = Const CInt64(255)
+          v51:CInt64 = IntAnd v38, v50
+          v52:CInt64[12] = Const CInt64(12)
+          v53:CBool = IsBitEqual v51, v52
+          CondBranch v53, bb14(), bb15()
+        bb15():
+          v55:CUInt64 = LoadField v38, :RBASIC_FLAGS@0x1001
+          v56:CUInt64[31] = Const CUInt64(31)
+          v57:CInt64 = IntAnd v55, v56
+          v58:CUInt64[20] = Const CUInt64(20)
+          v59:CBool = IsBitEqual v57, v58
+          CondBranch v59, bb14(), bb16()
+        bb14():
+          v61:BasicObject = SymToProc :block, l0, EP@4
+          Jump bb9(v61, v61)
+        bb16():
+          v63:BasicObject = LoadField v32, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb9(v63, v17)
         bb9(v30:BasicObject, v31:BasicObject):
-          v43:BasicObject = Send v11, &block, :tap, v30 # SendFallbackReason: Uncategorized(send)
+          v66:BasicObject = Send v11, &block, :tap, v30 # SendFallbackReason: Uncategorized(send)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v43
+          Return v66
         ");
     }
 
@@ -3651,13 +4414,44 @@ pub(crate) mod hir_build_tests {
           Jump bb9(v31)
         bb8():
           v33:CInt64 = LoadField v27, :VM_ENV_DATA_INDEX_SPECVAL@0x1002
-          v34:CInt64 = GuardAnyBitSet v33, CUInt64(1) recompile
-          v35:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
-          Jump bb9(v35)
+          v34:CInt64[1] = Const CInt64(1)
+          v35:CInt64 = IntAnd v33, v34
+          v36:CBool = IsBitEqual v35, v34
+          CondBranch v36, bb10(), bb11()
+        bb10():
+          v38:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          Jump bb9(v38)
+        bb11():
+          v40:CInt64[0] = Const CInt64(0)
+          v41:CBool = IsBitEqual v33, v40
+          CondBranch v41, bb12(), bb13()
+        bb12():
+          v43:NilClass = Const Value(nil)
+          Jump bb9(v43)
+        bb13():
+          v45:CInt64[255] = Const CInt64(255)
+          v46:CInt64 = IntAnd v33, v45
+          v47:CInt64[12] = Const CInt64(12)
+          v48:CBool = IsBitEqual v46, v47
+          CondBranch v48, bb14(), bb15()
+        bb15():
+          v50:CUInt64 = LoadField v33, :RBASIC_FLAGS@0x1000
+          v51:CUInt64[31] = Const CUInt64(31)
+          v52:CInt64 = IntAnd v50, v51
+          v53:CUInt64[20] = Const CUInt64(20)
+          v54:CBool = IsBitEqual v52, v53
+          CondBranch v54, bb14(), bb16()
+        bb14():
+          v56:BasicObject = SymToProc :block, l1, EP@3
+          Jump bb9(v56)
+        bb16():
+          v58:BasicObject = LoadField v27, :VM_ENV_DATA_INDEX_SPECVAL@0x1002
+          Jump bb9(v58)
         bb9(v26:BasicObject):
-          v38:BasicObject = Send v8, &block, :tap, v26 # SendFallbackReason: Uncategorized(send)
+          v61:BasicObject = Send v8, &block, :tap, v26 # SendFallbackReason: Uncategorized(send)
+          PatchPoint NoEPEscape(block in test)
           CheckInterrupts
-          Return v38
+          Return v61
         ");
     }
 
@@ -3700,23 +4494,41 @@ pub(crate) mod hir_build_tests {
           v25:CInt64[1] = Const CInt64(1)
           v26:CInt64 = IntAnd v24, v25
           v27:CBool = IsBitEqual v26, v25
-          CondBranch v27, bb7(), bb9()
+          CondBranch v27, bb7(), bb8()
         bb7():
           v29:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
           Jump bb6(v29, v10)
-        bb9():
+        bb8():
           v31:CInt64[0] = Const CInt64(0)
           v32:CBool = IsBitEqual v24, v31
-          CondBranch v32, bb8(), bb10()
-        bb8():
+          CondBranch v32, bb9(), bb10()
+        bb9():
           v34:NilClass = Const Value(nil)
           Jump bb6(v34, v10)
-        bb6(v16:BasicObject, v17:BasicObject):
-          v38:BasicObject = Send v14, &block, :then, v16 # SendFallbackReason: Uncategorized(send)
-          CheckInterrupts
-          Return v38
         bb10():
-          SideExit BlockParamProxyProfileNotCovered
+          v36:CInt64[255] = Const CInt64(255)
+          v37:CInt64 = IntAnd v24, v36
+          v38:CInt64[12] = Const CInt64(12)
+          v39:CBool = IsBitEqual v37, v38
+          CondBranch v39, bb11(), bb12()
+        bb12():
+          v41:CUInt64 = LoadField v24, :RBASIC_FLAGS@0x1001
+          v42:CUInt64[31] = Const CUInt64(31)
+          v43:CInt64 = IntAnd v41, v42
+          v44:CUInt64[20] = Const CUInt64(20)
+          v45:CBool = IsBitEqual v43, v44
+          CondBranch v45, bb11(), bb13()
+        bb11():
+          v47:BasicObject = SymToProc :block, l0, EP@3
+          Jump bb6(v47, v47)
+        bb13():
+          v49:BasicObject = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb6(v49, v10)
+        bb6(v16:BasicObject, v17:BasicObject):
+          v52:BasicObject = Send v14, &block, :then, v16 # SendFallbackReason: Uncategorized(send)
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v52
         ");
     }
 
@@ -3757,36 +4569,44 @@ pub(crate) mod hir_build_tests {
           Jump bb6(v22, v22)
         bb5():
           v24:CInt64 = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
-          Jump bb10()
-        bb10():
-          v26:BasicObject = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
-          v27:BasicObject = CCall v26, :rb_obj_is_proc@0x1008
-          v28:TrueClass = Const Value(true)
-          v29:CBool = IsBitEqual v27, v28
-          CondBranch v29, bb7(), bb11()
+          v25:CInt64[1] = Const CInt64(1)
+          v26:CInt64 = IntAnd v24, v25
+          v27:CBool = IsBitEqual v26, v25
+          CondBranch v27, bb7(), bb8()
         bb7():
-          Jump bb6(v26, v10)
-        bb11():
-          v32:CInt64[0] = Const CInt64(0)
-          v33:CBool = IsBitEqual v24, v32
-          CondBranch v33, bb8(), bb12()
+          v29:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          Jump bb6(v29, v10)
         bb8():
-          v35:NilClass = Const Value(nil)
-          Jump bb6(v35, v10)
-        bb12():
-          v37:CInt64[1] = Const CInt64(1)
-          v38:CInt64 = IntAnd v24, v37
-          v39:CBool = IsBitEqual v38, v37
-          CondBranch v39, bb9(), bb13()
+          v31:CInt64[0] = Const CInt64(0)
+          v32:CBool = IsBitEqual v24, v31
+          CondBranch v32, bb9(), bb10()
         bb9():
-          v41:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1010))
-          Jump bb6(v41, v10)
-        bb6(v16:BasicObject, v17:BasicObject):
-          v45:BasicObject = Send v14, &block, :then, v16 # SendFallbackReason: Uncategorized(send)
-          CheckInterrupts
-          Return v45
+          v34:NilClass = Const Value(nil)
+          Jump bb6(v34, v10)
+        bb10():
+          v36:CInt64[255] = Const CInt64(255)
+          v37:CInt64 = IntAnd v24, v36
+          v38:CInt64[12] = Const CInt64(12)
+          v39:CBool = IsBitEqual v37, v38
+          CondBranch v39, bb11(), bb12()
+        bb12():
+          v41:CUInt64 = LoadField v24, :RBASIC_FLAGS@0x1001
+          v42:CUInt64[31] = Const CUInt64(31)
+          v43:CInt64 = IntAnd v41, v42
+          v44:CUInt64[20] = Const CUInt64(20)
+          v45:CBool = IsBitEqual v43, v44
+          CondBranch v45, bb11(), bb13()
+        bb11():
+          v47:BasicObject = SymToProc :block, l0, EP@3
+          Jump bb6(v47, v47)
         bb13():
-          SideExit BlockParamProxyProfileNotCovered
+          v49:BasicObject = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb6(v49, v10)
+        bb6(v16:BasicObject, v17:BasicObject):
+          v52:BasicObject = Send v14, &block, :then, v16 # SendFallbackReason: Uncategorized(send)
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v52
         ");
     }
 
@@ -3893,7 +4713,7 @@ pub(crate) mod hir_build_tests {
     }
 
     #[test]
-    fn test_splatkw_unprofiled_side_exits() {
+    fn test_splatkw_emits_nil_check_and_hash_guard() {
         eval("
             def foo(**kw, &b) = kw
             def test(**kw, &b) = foo(**kw, &b)
@@ -3924,245 +4744,53 @@ pub(crate) mod hir_build_tests {
           Jump bb6(v25, v25)
         bb5():
           v27:CInt64 = LoadField v21, :VM_ENV_DATA_INDEX_SPECVAL@0x1004
-          v28:CInt64 = GuardAnyBitSet v27, CUInt64(1) recompile
-          v29:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
-          Jump bb6(v29, v13)
+          v28:CInt64[1] = Const CInt64(1)
+          v29:CInt64 = IntAnd v27, v28
+          v30:CBool = IsBitEqual v29, v28
+          CondBranch v30, bb7(), bb8()
+        bb7():
+          v32:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          Jump bb6(v32, v13)
+        bb8():
+          v34:CInt64[0] = Const CInt64(0)
+          v35:CBool = IsBitEqual v27, v34
+          CondBranch v35, bb9(), bb10()
+        bb9():
+          v37:NilClass = Const Value(nil)
+          Jump bb6(v37, v13)
+        bb10():
+          v39:CInt64[255] = Const CInt64(255)
+          v40:CInt64 = IntAnd v27, v39
+          v41:CInt64[12] = Const CInt64(12)
+          v42:CBool = IsBitEqual v40, v41
+          CondBranch v42, bb11(), bb12()
+        bb12():
+          v44:CUInt64 = LoadField v27, :RBASIC_FLAGS@0x1002
+          v45:CUInt64[31] = Const CUInt64(31)
+          v46:CInt64 = IntAnd v44, v45
+          v47:CUInt64[20] = Const CUInt64(20)
+          v48:CBool = IsBitEqual v46, v47
+          CondBranch v48, bb11(), bb13()
+        bb11():
+          v50:BasicObject = SymToProc :b, l0, EP@3
+          Jump bb6(v50, v50)
+        bb13():
+          v52:BasicObject = LoadField v21, :VM_ENV_DATA_INDEX_SPECVAL@0x1004
+          Jump bb6(v52, v13)
         bb6(v19:BasicObject, v20:BasicObject):
-          SideExit SplatKwNotProfiled
-        ");
-    }
-
-    #[test]
-    fn test_splatkw_nil_guards_nil() {
-        eval("
-            def foo(a, ...) = a
-            def test(a, ...) = foo(a, ...)
-            test(1)
-        ");
-        assert_contains_opcode("test", YARVINSN_splatkw);
-        assert_snapshot!(hir_string("test"), @"
-        fn test@<compiled>:3:
-        bb1():
-          EntryPoint interpreter
-          v1:BasicObject = LoadSelf
-          v2:CPtr = LoadSP
-          v3:BasicObject = LoadField v2, :a@0x1000
-          v4:ArrayExact = LoadField v2, :*@0x1001
-          v5:BasicObject = LoadField v2, :**@0x1002
-          v6:BasicObject = LoadField v2, :&@0x1003
-          v7:NilClass = Const Value(nil)
-          Jump bb3(v1, v3, v4, v5, v6, v7)
-        bb2():
-          EntryPoint JIT(0)
-          v10:BasicObject = LoadArg :self@0
-          v11:BasicObject = LoadArg :a@1
-          v12:BasicObject = LoadArg :*@2
-          v13:BasicObject = LoadArg :**@3
-          v14:BasicObject = LoadArg :&@4
-          v15:NilClass = Const Value(nil)
-          Jump bb3(v10, v11, v12, v13, v14, v15)
-        bb3(v17:BasicObject, v18:BasicObject, v19:BasicObject, v20:BasicObject, v21:BasicObject, v22:NilClass):
-          v29:ArrayExact = ToArray v19
+          CondBranchHasType v12, NilClass, bb14(), bb15()
+        bb14():
+          v57:NilClass = RefineType v12, NilClass
+          Jump bb16(v57)
+        bb15():
+          v59:Hash = GuardType v12, Hash
+          Jump bb16(v59)
+        bb16(v55:NilClass|Hash):
           PatchPoint NoEPEscape(test)
-          v36:CPtr = GetEP 0
-          v37:CUInt64 = LoadField v36, :VM_ENV_DATA_INDEX_FLAGS@0x1004
-          v38:CBool = IsBlockParamModified v37
-          CondBranch v38, bb4(), bb5()
-        bb4():
-          v40:BasicObject = LoadField v36, :&@0x1005
-          Jump bb6(v40, v40)
-        bb5():
-          v42:CInt64 = LoadField v36, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
-          v43:CInt64[0] = GuardBitEquals v42, CInt64(0) recompile
-          v44:NilClass = Const Value(nil)
-          Jump bb6(v44, v21)
-        bb6(v34:BasicObject, v35:BasicObject):
-          v47:NilClass = GuardType v20, NilClass
-          v49:BasicObject = Send v17, &block, :foo, v18, v29, v47, v34 # SendFallbackReason: Uncategorized(send)
-          CheckInterrupts
-          Return v49
-        ");
-    }
-
-    #[test]
-    fn test_splatkw_empty_hash_guards_hash() {
-        eval("
-            def foo(**kw, &b) = kw
-            def test(**kw, &b) = foo(**kw, &b)
-            test(&proc {})
-        ");
-        assert_contains_opcode("test", YARVINSN_splatkw);
-        assert_snapshot!(hir_string("test"), @"
-        fn test@<compiled>:3:
-        bb1():
-          EntryPoint interpreter
-          v1:BasicObject = LoadSelf
-          v2:CPtr = LoadSP
-          v3:BasicObject = LoadField v2, :kw@0x1000
-          v4:BasicObject = LoadField v2, :b@0x1001
-          Jump bb3(v1, v3, v4)
-        bb2():
-          EntryPoint JIT(0)
-          v7:BasicObject = LoadArg :self@0
-          v8:BasicObject = LoadArg :kw@1
-          v9:BasicObject = LoadArg :b@2
-          Jump bb3(v7, v8, v9)
-        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
-          v21:CPtr = GetEP 0
-          v22:CUInt64 = LoadField v21, :VM_ENV_DATA_INDEX_FLAGS@0x1002
-          v23:CBool = IsBlockParamModified v22
-          CondBranch v23, bb4(), bb5()
-        bb4():
-          v25:BasicObject = LoadField v21, :b@0x1003
-          Jump bb6(v25, v25)
-        bb5():
-          v27:BasicObject = LoadField v21, :VM_ENV_DATA_INDEX_SPECVAL@0x1004
-          v28:BasicObject = CCall v27, :rb_obj_is_proc@0x1008
-          v29:TrueClass = GuardBitEquals v28, Value(true) recompile
-          Jump bb6(v27, v13)
-        bb6(v19:BasicObject, v20:BasicObject):
-          v32:HashExact = GuardType v12, HashExact
-          v34:BasicObject = Send v11, &block, :foo, v32, v19 # SendFallbackReason: Uncategorized(send)
-          CheckInterrupts
-          Return v34
-        ");
-    }
-
-    #[test]
-    fn test_splatkw_hash_guards_hash() {
-        eval("
-            def foo(**kw, &b) = kw
-            def test(**kw, &b) = foo(**kw, &b)
-            test(a: 1, &proc {})
-        ");
-        assert_contains_opcode("test", YARVINSN_splatkw);
-        assert_snapshot!(hir_string("test"), @"
-        fn test@<compiled>:3:
-        bb1():
-          EntryPoint interpreter
-          v1:BasicObject = LoadSelf
-          v2:CPtr = LoadSP
-          v3:BasicObject = LoadField v2, :kw@0x1000
-          v4:BasicObject = LoadField v2, :b@0x1001
-          Jump bb3(v1, v3, v4)
-        bb2():
-          EntryPoint JIT(0)
-          v7:BasicObject = LoadArg :self@0
-          v8:BasicObject = LoadArg :kw@1
-          v9:BasicObject = LoadArg :b@2
-          Jump bb3(v7, v8, v9)
-        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
-          v21:CPtr = GetEP 0
-          v22:CUInt64 = LoadField v21, :VM_ENV_DATA_INDEX_FLAGS@0x1002
-          v23:CBool = IsBlockParamModified v22
-          CondBranch v23, bb4(), bb5()
-        bb4():
-          v25:BasicObject = LoadField v21, :b@0x1003
-          Jump bb6(v25, v25)
-        bb5():
-          v27:BasicObject = LoadField v21, :VM_ENV_DATA_INDEX_SPECVAL@0x1004
-          v28:BasicObject = CCall v27, :rb_obj_is_proc@0x1008
-          v29:TrueClass = GuardBitEquals v28, Value(true) recompile
-          Jump bb6(v27, v13)
-        bb6(v19:BasicObject, v20:BasicObject):
-          v32:HashExact = GuardType v12, HashExact
-          v34:BasicObject = Send v11, &block, :foo, v32, v19 # SendFallbackReason: Uncategorized(send)
-          CheckInterrupts
-          Return v34
-        ");
-    }
-
-    #[test]
-    fn test_splatkw_polymorphic_side_exits() {
-        set_call_threshold(3);
-        eval("
-            def foo(a, ...) = a
-            def test(a, ...) = foo(a, ...)
-            test(1)
-            test(1, b: 2)
-        ");
-        assert_contains_opcode("test", YARVINSN_splatkw);
-        assert_snapshot!(hir_string("test"), @"
-        fn test@<compiled>:3:
-        bb1():
-          EntryPoint interpreter
-          v1:BasicObject = LoadSelf
-          v2:CPtr = LoadSP
-          v3:BasicObject = LoadField v2, :a@0x1000
-          v4:ArrayExact = LoadField v2, :*@0x1001
-          v5:BasicObject = LoadField v2, :**@0x1002
-          v6:BasicObject = LoadField v2, :&@0x1003
-          v7:NilClass = Const Value(nil)
-          Jump bb3(v1, v3, v4, v5, v6, v7)
-        bb2():
-          EntryPoint JIT(0)
-          v10:BasicObject = LoadArg :self@0
-          v11:BasicObject = LoadArg :a@1
-          v12:BasicObject = LoadArg :*@2
-          v13:BasicObject = LoadArg :**@3
-          v14:BasicObject = LoadArg :&@4
-          v15:NilClass = Const Value(nil)
-          Jump bb3(v10, v11, v12, v13, v14, v15)
-        bb3(v17:BasicObject, v18:BasicObject, v19:BasicObject, v20:BasicObject, v21:BasicObject, v22:NilClass):
-          v29:ArrayExact = ToArray v19
+          v64:BasicObject = Send v11, &block, :foo, v55, v19 # SendFallbackReason: Uncategorized(send)
           PatchPoint NoEPEscape(test)
-          v36:CPtr = GetEP 0
-          v37:CUInt64 = LoadField v36, :VM_ENV_DATA_INDEX_FLAGS@0x1004
-          v38:CBool = IsBlockParamModified v37
-          CondBranch v38, bb4(), bb5()
-        bb4():
-          v40:BasicObject = LoadField v36, :&@0x1005
-          Jump bb6(v40, v40)
-        bb5():
-          v42:CInt64 = LoadField v36, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
-          v43:CInt64[0] = GuardBitEquals v42, CInt64(0) recompile
-          v44:NilClass = Const Value(nil)
-          Jump bb6(v44, v21)
-        bb6(v34:BasicObject, v35:BasicObject):
-          SideExit SplatKwPolymorphic
-        ");
-    }
-
-    #[test]
-    fn test_splatkw_with_non_hash_side_exits() {
-        eval("
-            def foo(a:) = a
-            def test(obj, &block) = foo(**obj, &block)
-            obj = Object.new
-            def obj.to_hash = { a: 1 }
-            test(obj) { 2 }
-        ");
-        assert_contains_opcode("test", YARVINSN_splatkw);
-        assert_snapshot!(hir_string("test"), @"
-        fn test@<compiled>:3:
-        bb1():
-          EntryPoint interpreter
-          v1:BasicObject = LoadSelf
-          v2:CPtr = LoadSP
-          v3:BasicObject = LoadField v2, :obj@0x1000
-          v4:BasicObject = LoadField v2, :block@0x1001
-          Jump bb3(v1, v3, v4)
-        bb2():
-          EntryPoint JIT(0)
-          v7:BasicObject = LoadArg :self@0
-          v8:BasicObject = LoadArg :obj@1
-          v9:BasicObject = LoadArg :block@2
-          Jump bb3(v7, v8, v9)
-        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
-          v21:CPtr = GetEP 0
-          v22:CUInt64 = LoadField v21, :VM_ENV_DATA_INDEX_FLAGS@0x1002
-          v23:CBool = IsBlockParamModified v22
-          CondBranch v23, bb4(), bb5()
-        bb4():
-          v25:BasicObject = LoadField v21, :block@0x1003
-          Jump bb6(v25, v25)
-        bb5():
-          v27:CInt64 = LoadField v21, :VM_ENV_DATA_INDEX_SPECVAL@0x1004
-          v28:CInt64 = GuardAnyBitSet v27, CUInt64(1) recompile
-          v29:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
-          Jump bb6(v29, v13)
-        bb6(v19:BasicObject, v20:BasicObject):
-          SideExit SplatKwNotNilOrHash
+          CheckInterrupts
+          Return v64
         ");
     }
 
@@ -4187,6 +4815,7 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           v15:ArrayExact = ToNewArray v10
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v15
         ");
@@ -4216,6 +4845,7 @@ pub(crate) mod hir_build_tests {
           v16:ArrayExact = NewArray v14
           v19:ArrayExact = ToArray v10
           ArrayExtend v16, v19
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v16
         ");
@@ -4242,10 +4872,11 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           v15:ArrayExact = ToNewArray v10
-          v17:Fixnum[1] = Const Value(1)
-          v19:CUInt64 = LoadField v15, :RBASIC_FLAGS@0x1001
-          v20:CUInt64 = GuardNoBitsSet v19, RUBY_FL_FREEZE=CUInt64(2048)
-          ArrayPush v15, v17
+          PatchPoint NoEPEscape(test)
+          v19:Fixnum[1] = Const Value(1)
+          v21:CUInt64 = LoadField v15, :RBASIC_FLAGS@0x1001
+          v22:CUInt64 = GuardNoBitsSet v21, RUBY_FL_FREEZE=CUInt64(2048)
+          ArrayPush v15, v19
           CheckInterrupts
           Return v15
         ");
@@ -4272,14 +4903,15 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           v15:ArrayExact = ToNewArray v10
-          v17:Fixnum[1] = Const Value(1)
-          v19:Fixnum[2] = Const Value(2)
-          v21:Fixnum[3] = Const Value(3)
-          v23:CUInt64 = LoadField v15, :RBASIC_FLAGS@0x1001
-          v24:CUInt64 = GuardNoBitsSet v23, RUBY_FL_FREEZE=CUInt64(2048)
-          ArrayPush v15, v17
+          PatchPoint NoEPEscape(test)
+          v19:Fixnum[1] = Const Value(1)
+          v21:Fixnum[2] = Const Value(2)
+          v23:Fixnum[3] = Const Value(3)
+          v25:CUInt64 = LoadField v15, :RBASIC_FLAGS@0x1001
+          v26:CUInt64 = GuardNoBitsSet v25, RUBY_FL_FREEZE=CUInt64(2048)
           ArrayPush v15, v19
           ArrayPush v15, v21
+          ArrayPush v15, v23
           CheckInterrupts
           Return v15
         ");
@@ -4310,6 +4942,7 @@ pub(crate) mod hir_build_tests {
           v17:NilClass = Const Value(nil)
           v21:Fixnum[1] = Const Value(1)
           v25:BasicObject = Send v12, :[]=, v13, v21 # SendFallbackReason: Uncategorized(opt_aset)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v21
         ");
@@ -4338,6 +4971,7 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v7, v8, v9)
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           v20:BasicObject = Send v12, :[], v13 # SendFallbackReason: Uncategorized(opt_aref)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v20
         ");
@@ -4500,6 +5134,7 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v7, v8, v9)
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           v20:BasicObject = Send v12, :=~, v13 # SendFallbackReason: Uncategorized(opt_regexpmatch2)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v20
         ");
@@ -4568,16 +5203,8 @@ pub(crate) mod hir_build_tests {
           v10:NilClass = Const Value(nil)
           Jump bb3(v7, v8, v9, v10)
         bb3(v12:BasicObject, v13:NilClass, v14:NilClass, v15:NilClass):
-          PatchPoint SingleRactorMode
-          v20:BasicObject = GetIvar v12, :@a
-          PatchPoint SingleRactorMode
-          v23:BasicObject = GetIvar v12, :@b
-          PatchPoint SingleRactorMode
-          v26:BasicObject = GetIvar v12, :@c
-          PatchPoint NoEPEscape(reverse_odd)
-          v38:ArrayExact = NewArray v20, v23, v26
-          CheckInterrupts
-          Return v38
+          v19:HeapBasicObject = GuardType v12, HeapBasicObject
+          SideExit NoProfileGetIvar recompile
 
         fn reverse_even@<compiled>:8:
         bb1():
@@ -4597,18 +5224,8 @@ pub(crate) mod hir_build_tests {
           v12:NilClass = Const Value(nil)
           Jump bb3(v8, v9, v10, v11, v12)
         bb3(v14:BasicObject, v15:NilClass, v16:NilClass, v17:NilClass, v18:NilClass):
-          PatchPoint SingleRactorMode
-          v23:BasicObject = GetIvar v14, :@a
-          PatchPoint SingleRactorMode
-          v26:BasicObject = GetIvar v14, :@b
-          PatchPoint SingleRactorMode
-          v29:BasicObject = GetIvar v14, :@c
-          PatchPoint SingleRactorMode
-          v32:BasicObject = GetIvar v14, :@d
-          PatchPoint NoEPEscape(reverse_even)
-          v46:ArrayExact = NewArray v23, v26, v29, v32
-          CheckInterrupts
-          Return v46
+          v22:HeapBasicObject = GuardType v14, HeapBasicObject
+          SideExit NoProfileGetIvar recompile
         ");
     }
 
@@ -4632,14 +5249,13 @@ pub(crate) mod hir_build_tests {
           v7:BasicObject = LoadArg :x@1
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
-          CheckInterrupts
-          v17:CBool = HasType v10, NilClass
-          v18:NilClass = Const Value(nil)
-          CondBranch v17, bb4(v9, v18, v18), bb5()
+          v16:NilClass = Const Value(nil)
+          CondBranchHasType v10, NilClass, bb4(v9, v16, v16), bb5()
         bb5():
-          v20:NotNil = RefineType v10, NotNil
-          v22:BasicObject = Send v20, :itself # SendFallbackReason: Uncategorized(opt_send_without_block)
-          Jump bb4(v9, v20, v22)
+          v18:NotNil = RefineType v10, NotNil
+          v20:BasicObject = Send v18, :itself # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
+          Jump bb4(v9, v18, v20)
         bb4(v24:BasicObject, v25:BasicObject, v26:BasicObject):
           CheckInterrupts
           Return v26
@@ -4673,27 +5289,24 @@ pub(crate) mod hir_build_tests {
           v7:BasicObject = LoadArg :x@1
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
-          CheckInterrupts
-          v16:CBool = Test v10
-          v17:Falsy = RefineType v10, Falsy
-          CondBranch v16, bb6(), bb4(v9, v17)
+          v15:Falsy = RefineType v10, Falsy
+          CondBranchTest v10, bb6(), bb4(v9, v15)
         bb6():
-          v19:Truthy = RefineType v10, Truthy
-          CheckInterrupts
-          v25:CBool[false] = HasType v19, NilClass
-          v26:NilClass = Const Value(nil)
-          CondBranch v25, bb5(v9, v26, v26), bb7()
+          v17:Truthy = RefineType v10, Truthy
+          v22:NilClass = Const Value(nil)
+          CondBranchHasType v17, NilClass, bb5(v9, v22, v22), bb7()
         bb7():
-          v28:Truthy = RefineType v19, NotNil
-          v30:BasicObject = Send v28, :itself # SendFallbackReason: Uncategorized(opt_send_without_block)
+          v24:Truthy = RefineType v17, NotNil
+          v26:BasicObject = Send v24, :itself # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v30
-        bb4(v35:BasicObject, v36:Falsy):
-          v40:Fixnum[4] = Const Value(4)
-          Jump bb5(v35, v36, v40)
-        bb5(v42:BasicObject, v43:Falsy, v44:Fixnum[4]):
+          Return v26
+        bb4(v33:BasicObject, v34:Falsy):
+          v38:Fixnum[4] = Const Value(4)
+          Jump bb5(v33, v34, v38)
+        bb5(v40:BasicObject, v41:Falsy, v42:Fixnum[4]):
           CheckInterrupts
-          Return v44
+          Return v42
         ");
     }
 
@@ -4730,44 +5343,38 @@ pub(crate) mod hir_build_tests {
           v7:BasicObject = LoadArg :x@1
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
-          CheckInterrupts
-          v16:CBool = Test v10
-          v17:Falsy = RefineType v10, Falsy
-          CondBranch v16, bb7(), bb6(v9, v17)
+          v15:Falsy = RefineType v10, Falsy
+          CondBranchTest v10, bb7(), bb6(v9, v15)
         bb7():
-          v19:Truthy = RefineType v10, Truthy
-          CheckInterrupts
-          v24:CBool[true] = Test v19
-          v25 = RefineType v19, Falsy
-          CondBranch v24, bb8(), bb5(v9, v25)
+          v17:Truthy = RefineType v10, Truthy
+          v21 = RefineType v17, Falsy
+          CondBranchTest v17, bb8(), bb5(v9, v21)
         bb8():
-          v27:Truthy = RefineType v19, Truthy
-          CheckInterrupts
-          v32:CBool[true] = Test v27
-          v33 = RefineType v27, Falsy
-          CondBranch v32, bb9(), bb4(v9, v33)
+          v23:Truthy = RefineType v17, Truthy
+          v27 = RefineType v23, Falsy
+          CondBranchTest v23, bb9(), bb4(v9, v27)
         bb9():
-          v35:Truthy = RefineType v27, Truthy
-          v38:Fixnum[3] = Const Value(3)
+          v29:Truthy = RefineType v23, Truthy
+          v32:Fixnum[3] = Const Value(3)
           CheckInterrupts
-          Return v38
-        bb4(v63, v64):
-          v68 = Const Value(4)
+          Return v32
+        bb4(v57, v58):
+          v62 = Const Value(4)
           CheckInterrupts
-          Return v68
-        bb5(v53, v54):
-          v58 = Const Value(5)
+          Return v62
+        bb5(v47, v48):
+          v52 = Const Value(5)
           CheckInterrupts
-          Return v58
-        bb6(v43:BasicObject, v44:Falsy):
-          v48:Fixnum[6] = Const Value(6)
+          Return v52
+        bb6(v37:BasicObject, v38:Falsy):
+          v42:Fixnum[6] = Const Value(6)
           CheckInterrupts
-          Return v48
+          Return v42
         ");
     }
 
     #[test]
-    fn test_invokebuiltin_delegate_annotated() {
+    fn test_invokebuiltin_delegate_annotated_float() {
         assert_contains_opcode("Float", YARVINSN_opt_invokebuiltin_delegate_leave);
         assert_snapshot!(hir_string("Float"), @"
         fn Float@<internal:kernel>:
@@ -4784,15 +5391,72 @@ pub(crate) mod hir_build_tests {
           v8:BasicObject = LoadArg :self@0
           v9:BasicObject = LoadArg :arg@1
           v10:BasicObject = LoadArg :exception@2
-          v11:CPtr = GetEP 0
-          v12:BasicObject = LoadField v11, :<empty>@0x1003
-          Jump bb3(v8, v9, v10, v12)
-        bb3(v14:BasicObject, v15:BasicObject, v16:BasicObject, v17:BasicObject):
-          v21:Float = InvokeBuiltin rb_f_float, v14, v15, v16
-          Jump bb4(v14, v15, v16, v17, v21)
-        bb4(v23:BasicObject, v24:BasicObject, v25:BasicObject, v26:BasicObject, v27:Float):
+          v11:BasicObject = LoadArg :<empty>@3
+          Jump bb3(v8, v9, v10, v11)
+        bb3(v13:BasicObject, v14:BasicObject, v15:BasicObject, v16:BasicObject):
+          v20:CPtr = LoadSP
+          StoreField v20, :arg@0x1000, v14
+          StoreField v20, :exception@0x1001, v15
+          StoreField v20, :<empty>@0x1002, v16
+          v25:NilClass|Float = InvokeBuiltin rb_f_float, v13, v14, v15
+          PatchPoint NoEPEscape(Float)
+          Jump bb4(v13, v14, v15, v16, v25)
+        bb4(v29:BasicObject, v30:BasicObject, v31:BasicObject, v32:BasicObject, v33:NilClass|Float):
           CheckInterrupts
-          Return v27
+          Return v33
+        ");
+    }
+
+    #[test]
+    fn test_invokebuiltin_delegate_annotated_integer() {
+        assert_contains_opcode("Integer", YARVINSN_opt_invokebuiltin_delegate_leave);
+        assert_snapshot!(hir_string("Integer"), @"
+        fn Integer@<internal:kernel>:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :arg@0x1000
+          v4:BasicObject = LoadField v2, :base@0x1001
+          v5:BasicObject = LoadField v2, :exception@0x1002
+          v6:BasicObject = LoadField v2, :<empty>@0x1003
+          v7:CPtr = LoadPC
+          v8:CPtr[CPtr(0x1004)] = Const CPtr(0x1004)
+          v9:CBool = IsBitEqual v7, v8
+          CondBranch v9, bb3(v1, v3, v4, v5, v6), bb7()
+        bb7():
+          Jump bb5(v1, v3, v4, v5, v6)
+        bb2():
+          EntryPoint JIT(0)
+          v13:BasicObject = LoadArg :self@0
+          v14:BasicObject = LoadArg :arg@1
+          v15:NilClass = Const Value(nil)
+          v16:BasicObject = LoadArg :exception@2
+          v17:BasicObject = LoadArg :<empty>@3
+          Jump bb3(v13, v14, v15, v16, v17)
+        bb3(v26:BasicObject, v27:BasicObject, v28:BasicObject, v29:BasicObject, v30:BasicObject):
+          v33:Fixnum[0] = Const Value(0)
+          Jump bb5(v26, v27, v33, v29, v30)
+        bb4():
+          EntryPoint JIT(1)
+          v20:BasicObject = LoadArg :self@0
+          v21:BasicObject = LoadArg :arg@1
+          v22:BasicObject = LoadArg :base@2
+          v23:BasicObject = LoadArg :exception@3
+          v24:BasicObject = LoadArg :<empty>@4
+          Jump bb5(v20, v21, v22, v23, v24)
+        bb5(v36:BasicObject, v37:BasicObject, v38:BasicObject, v39:BasicObject, v40:BasicObject):
+          v44:CPtr = LoadSP
+          StoreField v44, :arg@0x1000, v37
+          StoreField v44, :base@0x1001, v38
+          StoreField v44, :exception@0x1002, v39
+          StoreField v44, :<empty>@0x1003, v40
+          v50:NilClass|Integer = InvokeBuiltin rb_f_integer, v36, v37, v38, v39
+          PatchPoint NoEPEscape(Integer)
+          Jump bb6(v36, v37, v38, v39, v40, v50)
+        bb6(v54:BasicObject, v55:BasicObject, v56:BasicObject, v57:BasicObject, v58:BasicObject, v59:NilClass|Integer):
+          CheckInterrupts
+          Return v59
         ");
     }
 
@@ -4841,40 +5505,105 @@ pub(crate) mod hir_build_tests {
           v10:BasicObject = LoadArg :self@0
           v11:BasicObject = LoadArg :name@1
           v12:BasicObject = LoadArg :encoding@2
-          v13:CPtr = GetEP 0
-          v14:BasicObject = LoadField v13, :<empty>@0x1003
-          v15:BasicObject = LoadArg :block@3
-          v16:NilClass = Const Value(nil)
-          Jump bb3(v10, v11, v12, v14, v15, v16)
-        bb3(v18:BasicObject, v19:BasicObject, v20:BasicObject, v21:BasicObject, v22:BasicObject, v23:NilClass):
-          v27:BasicObject = InvokeBuiltin dir_s_open, v18, v19, v20
-          PatchPoint NoEPEscape(open)
-          v35:CPtr = GetEP 0
-          v36:CUInt64 = LoadField v35, :VM_ENV_DATA_INDEX_FLAGS@0x1004
-          v37:CBool = IsBlockParamModified v36
-          CondBranch v37, bb6(), bb7()
+          v13:BasicObject = LoadArg :<empty>@3
+          v14:BasicObject = LoadArg :block@4
+          v15:NilClass = Const Value(nil)
+          Jump bb3(v10, v11, v12, v13, v14, v15)
+        bb3(v17:BasicObject, v18:BasicObject, v19:BasicObject, v20:BasicObject, v21:BasicObject, v22:NilClass):
+          v29:CPtr = GetEP 0
+          v30:CUInt64 = LoadField v29, :VM_ENV_DATA_INDEX_FLAGS@0x1004
+          v31:CBool = IsBlockParamModified v30
+          CondBranch v31, bb5(), bb6()
+        bb5():
+          v33:BasicObject = LoadField v29, :block@0x1005
+          Jump bb7(v33)
         bb6():
-          v39:BasicObject = LoadField v35, :block@0x1005
-          Jump bb8(v39, v39)
-        bb7():
-          v41:CInt64 = LoadField v35, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
-          v42:CInt64 = GuardAnyBitSet v41, CUInt64(1) recompile
-          v43:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
-          Jump bb8(v43, v22)
-        bb8(v33:BasicObject, v34:BasicObject):
-          CheckInterrupts
-          v47:CBool = Test v33
-          v48:Falsy = RefineType v33, Falsy
-          CondBranch v47, bb9(), bb4(v18, v19, v20, v21, v34, v27)
+          v35:BasicObject = GetBlockParam :block, l0, EP@4
+          Jump bb7(v35)
+        bb7(v28:BasicObject):
+          v38:CPtr = LoadSP
+          StoreField v38, :name@0x1000, v18
+          StoreField v38, :encoding@0x1001, v19
+          StoreField v38, :<empty>@0x1002, v20
+          StoreField v38, :block@0x1003, v28
+          StoreField v38, :dir@0x1005, v22
+          v45:BasicObject = InvokeBuiltin dir_s_open, v17, v18, v19, v28
+          PatchPoint NoEPEscape(open)
+          v53:CPtr = GetEP 0
+          v54:CUInt64 = LoadField v53, :VM_ENV_DATA_INDEX_FLAGS@0x1004
+          v55:CBool = IsBlockParamModified v54
+          CondBranch v55, bb9(), bb10()
         bb9():
-          v50:Truthy = RefineType v33, Truthy
-          v54:BasicObject = InvokeBlock v27 # SendFallbackReason: InvokeBlock: not yet specialized
-          v57:BasicObject = InvokeBuiltin dir_s_close, v18, v27
+          v57:BasicObject = LoadField v53, :block@0x1005
+          Jump bb11(v57, v57)
+        bb10():
+          v59:CInt64 = LoadField v53, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
+          v60:CInt64[1] = Const CInt64(1)
+          v61:CInt64 = IntAnd v59, v60
+          v62:CBool = IsBitEqual v61, v60
+          CondBranch v62, bb12(), bb13()
+        bb12():
+          v64:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          Jump bb11(v64, v28)
+        bb13():
+          v66:CInt64[0] = Const CInt64(0)
+          v67:CBool = IsBitEqual v59, v66
+          CondBranch v67, bb14(), bb15()
+        bb14():
+          v69:NilClass = Const Value(nil)
+          Jump bb11(v69, v28)
+        bb15():
+          v71:CInt64[255] = Const CInt64(255)
+          v72:CInt64 = IntAnd v59, v71
+          v73:CInt64[12] = Const CInt64(12)
+          v74:CBool = IsBitEqual v72, v73
+          CondBranch v74, bb16(), bb17()
+        bb17():
+          v76:CUInt64 = LoadField v59, :RBASIC_FLAGS@0x1004
+          v77:CUInt64[31] = Const CUInt64(31)
+          v78:CInt64 = IntAnd v76, v77
+          v79:CUInt64[20] = Const CUInt64(20)
+          v80:CBool = IsBitEqual v78, v79
+          CondBranch v80, bb16(), bb18()
+        bb16():
+          v82:BasicObject = SymToProc :block, l0, EP@4
+          Jump bb11(v82, v82)
+        bb18():
+          v84:BasicObject = LoadField v53, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
+          Jump bb11(v84, v28)
+        bb11(v51:BasicObject, v52:BasicObject):
+          v87:Falsy = RefineType v51, Falsy
+          CondBranchTest v51, bb19(), bb4(v17, v18, v19, v20, v52, v45)
+        bb19():
+          v89:Truthy = RefineType v51, Truthy
+          v93:CPtr = GetEP 0
+          v94:CInt64 = LoadField v93, :VM_ENV_DATA_INDEX_SPECVAL@0x1006
+          v95:CInt64[3] = Const CInt64(3)
+          v96:CInt64 = IntAnd v94, v95
+          v97:CInt64[3] = Const CInt64(3)
+          v98:CBool = IsBitEqual v96, v97
+          CondBranch v98, bb21(), bb22()
+        bb21():
+          v101:BasicObject = InvokeBlockIfunc v94, v45
+          Jump bb20(v101)
+        bb22():
+          v103:BasicObject = InvokeBlock v45 # SendFallbackReason: InvokeBlock: not yet specialized
+          Jump bb20(v103)
+        bb20(v99:BasicObject):
+          PatchPoint NoEPEscape(open)
+          v109:CPtr = LoadSP
+          StoreField v109, :name@0x1000, v18
+          StoreField v109, :encoding@0x1001, v19
+          StoreField v109, :<empty>@0x1002, v20
+          StoreField v109, :block@0x1003, v52
+          StoreField v109, :dir@0x1005, v45
+          v116:BasicObject = InvokeBuiltin dir_s_close, v17, v45
+          PatchPoint NoEPEscape(open)
           CheckInterrupts
-          Return v54
-        bb4(v63:BasicObject, v64:BasicObject, v65:BasicObject, v66:BasicObject, v67:BasicObject, v68:BasicObject):
+          Return v99
+        bb4(v124:BasicObject, v125:BasicObject, v126:BasicObject, v127:BasicObject, v128:BasicObject, v129:BasicObject):
           CheckInterrupts
-          Return v68
+          Return v129
         ");
     }
 
@@ -4916,22 +5645,30 @@ pub(crate) mod hir_build_tests {
           v3:BasicObject = LoadField v2, :full_mark@0x1000
           v4:BasicObject = LoadField v2, :immediate_mark@0x1001
           v5:BasicObject = LoadField v2, :immediate_sweep@0x1002
-          v6:BasicObject = LoadField v2, :<empty>@0x1003
-          Jump bb3(v1, v3, v4, v5, v6)
+          v6:BasicObject = LoadField v2, :global@0x1003
+          v7:BasicObject = LoadField v2, :<empty>@0x1004
+          Jump bb3(v1, v3, v4, v5, v6, v7)
         bb2():
           EntryPoint JIT(0)
-          v9:BasicObject = LoadArg :self@0
-          v10:BasicObject = LoadArg :full_mark@1
-          v11:BasicObject = LoadArg :immediate_mark@2
-          v12:BasicObject = LoadArg :immediate_sweep@3
-          v13:CPtr = GetEP 0
-          v14:BasicObject = LoadField v13, :<empty>@0x1004
-          Jump bb3(v9, v10, v11, v12, v14)
-        bb3(v16:BasicObject, v17:BasicObject, v18:BasicObject, v19:BasicObject, v20:BasicObject):
-          v27:FalseClass = Const Value(false)
-          v29:BasicObject = InvokeBuiltin gc_start_internal, v16, v17, v18, v19, v27
+          v10:BasicObject = LoadArg :self@0
+          v11:BasicObject = LoadArg :full_mark@1
+          v12:BasicObject = LoadArg :immediate_mark@2
+          v13:BasicObject = LoadArg :immediate_sweep@3
+          v14:BasicObject = LoadArg :global@4
+          v15:BasicObject = LoadArg :<empty>@5
+          Jump bb3(v10, v11, v12, v13, v14, v15)
+        bb3(v17:BasicObject, v18:BasicObject, v19:BasicObject, v20:BasicObject, v21:BasicObject, v22:BasicObject):
+          v29:FalseClass = Const Value(false)
+          v32:CPtr = LoadSP
+          StoreField v32, :full_mark@0x1000, v18
+          StoreField v32, :immediate_mark@0x1001, v19
+          StoreField v32, :immediate_sweep@0x1002, v20
+          StoreField v32, :global@0x1003, v21
+          StoreField v32, :<empty>@0x1004, v22
+          v39:BasicObject = InvokeBuiltin gc_start_internal, v17, v18, v19, v20, v29, v21
+          PatchPoint NoEPEscape(start)
           CheckInterrupts
-          Return v29
+          Return v39
         ");
     }
 
@@ -4940,7 +5677,7 @@ pub(crate) mod hir_build_tests {
         let iseq = crate::cruby::with_rubyvm(|| get_instance_method_iseq("Symbol", "name"));
         let function = iseq_to_hir(iseq).unwrap();
         assert_snapshot!(hir_string_function(&function), @"
-        fn name@<internal:symbol>:
+        fn to_s@<internal:symbol>:
         bb1():
           EntryPoint interpreter
           v1:BasicObject = LoadSelf
@@ -5005,17 +5742,17 @@ pub(crate) mod hir_build_tests {
           v17:Fixnum[0] = Const Value(0)
           v19:Fixnum[1] = Const Value(1)
           v22:BasicObject = Send v10, :[], v17, v19 # SendFallbackReason: Uncategorized(opt_send_without_block)
-          CheckInterrupts
-          v26:CBool = Test v22
+          PatchPoint NoEPEscape(test)
           v27:Truthy = RefineType v22, Truthy
-          CondBranch v26, bb4(v9, v10, v14, v10, v17, v19, v27), bb5()
-        bb4(v41:BasicObject, v42:BasicObject, v43:NilClass, v44:BasicObject, v45:Fixnum[0], v46:Fixnum[1], v47:Truthy):
+          CondBranchTest v22, bb4(v9, v10, v14, v10, v17, v19, v27), bb5()
+        bb4(v43:BasicObject, v44:BasicObject, v45:NilClass, v46:BasicObject, v47:Fixnum[0], v48:Fixnum[1], v49:Truthy):
           CheckInterrupts
-          Return v47
+          Return v49
         bb5():
           v29:Falsy = RefineType v22, Falsy
           v32:Fixnum[2] = Const Value(2)
           v35:BasicObject = Send v10, :[]=, v17, v19, v32 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v32
         ");
@@ -5040,20 +5777,26 @@ pub(crate) mod hir_build_tests {
         bb3(v6:BasicObject):
           v10:StringExact[VALUE(0x1000)] = Const Value(VALUE(0x1000))
           v12:Fixnum[1] = Const Value(1)
-          v15:CBool[false] = HasType v12, String
-          CondBranch v15, bb4(), bb5()
+          CondBranchHasType v12, String, bb4(), bb5()
         bb4():
-          v17 = RefineType v12, String
-          Jump bb6(v17)
+          v16 = RefineType v12, String
+          Jump bb6(v16)
         bb5():
-          v19:Fixnum[1] = RefineType v12, NotString
-          v20:BasicObject = Send v19, :to_s # SendFallbackReason: ObjToString: result is not a string
-          Jump bb6(v20)
-        bb6(v22:BasicObject):
-          v24:String = AnyToString v12, str: v22
-          v26:StringExact = StringConcat v10, v24
+          v18:Fixnum[1] = RefineType v12, NotString
+          v19:BasicObject = Send v18, :to_s # SendFallbackReason: ObjToString: result is not a string
+          Jump bb6(v19)
+        bb6(v21:BasicObject):
+          CondBranchHasType v21, String, bb7(), bb8()
+        bb7():
+          v24:String = RefineType v21, String
+          Jump bb9(v24)
+        bb8():
+          v26:StringExact = AnyToString v12
+          Jump bb9(v26)
+        bb9(v28:String):
+          v30:StringExact = StringConcat v10, v28
           CheckInterrupts
-          Return v26
+          Return v30
         ");
     }
 
@@ -5074,45 +5817,64 @@ pub(crate) mod hir_build_tests {
           v4:BasicObject = LoadArg :self@0
           Jump bb3(v4)
         bb3(v6:BasicObject):
-          v10:Fixnum[1] = Const Value(1)
-          v13:CBool[false] = HasType v10, String
-          CondBranch v13, bb4(), bb5()
+          v10:StringExact[VALUE(0x1000)] = Const Value(VALUE(0x1000))
+          v12:Fixnum[1] = Const Value(1)
+          CondBranchHasType v12, String, bb4(), bb5()
         bb4():
-          v15 = RefineType v10, String
-          Jump bb6(v15)
+          v16 = RefineType v12, String
+          Jump bb6(v16)
         bb5():
-          v17:Fixnum[1] = RefineType v10, NotString
-          v18:BasicObject = Send v17, :to_s # SendFallbackReason: ObjToString: result is not a string
-          Jump bb6(v18)
-        bb6(v20:BasicObject):
-          v22:String = AnyToString v10, str: v20
-          v24:Fixnum[2] = Const Value(2)
-          v27:CBool[false] = HasType v24, String
-          CondBranch v27, bb7(), bb8()
+          v18:Fixnum[1] = RefineType v12, NotString
+          v19:BasicObject = Send v18, :to_s # SendFallbackReason: ObjToString: result is not a string
+          Jump bb6(v19)
+        bb6(v21:BasicObject):
+          CondBranchHasType v21, String, bb7(), bb8()
         bb7():
-          v29 = RefineType v24, String
-          Jump bb9(v29)
+          v24:String = RefineType v21, String
+          Jump bb9(v24)
         bb8():
-          v31:Fixnum[2] = RefineType v24, NotString
-          v32:BasicObject = Send v31, :to_s # SendFallbackReason: ObjToString: result is not a string
-          Jump bb9(v32)
-        bb9(v34:BasicObject):
-          v36:String = AnyToString v24, str: v34
-          v38:Fixnum[3] = Const Value(3)
-          v41:CBool[false] = HasType v38, String
-          CondBranch v41, bb10(), bb11()
+          v26:StringExact = AnyToString v12
+          Jump bb9(v26)
+        bb9(v28:String):
+          v30:Fixnum[2] = Const Value(2)
+          CondBranchHasType v30, String, bb10(), bb11()
         bb10():
-          v43 = RefineType v38, String
-          Jump bb12(v43)
+          v34 = RefineType v30, String
+          Jump bb12(v34)
         bb11():
-          v45:Fixnum[3] = RefineType v38, NotString
-          v46:BasicObject = Send v45, :to_s # SendFallbackReason: ObjToString: result is not a string
-          Jump bb12(v46)
-        bb12(v48:BasicObject):
-          v50:String = AnyToString v38, str: v48
-          v52:StringExact = StringConcat v22, v36, v50
+          v36:Fixnum[2] = RefineType v30, NotString
+          v37:BasicObject = Send v36, :to_s # SendFallbackReason: ObjToString: result is not a string
+          Jump bb12(v37)
+        bb12(v39:BasicObject):
+          CondBranchHasType v39, String, bb13(), bb14()
+        bb13():
+          v42:String = RefineType v39, String
+          Jump bb15(v42)
+        bb14():
+          v44:StringExact = AnyToString v30
+          Jump bb15(v44)
+        bb15(v46:String):
+          v48:Fixnum[3] = Const Value(3)
+          CondBranchHasType v48, String, bb16(), bb17()
+        bb16():
+          v52 = RefineType v48, String
+          Jump bb18(v52)
+        bb17():
+          v54:Fixnum[3] = RefineType v48, NotString
+          v55:BasicObject = Send v54, :to_s # SendFallbackReason: ObjToString: result is not a string
+          Jump bb18(v55)
+        bb18(v57:BasicObject):
+          CondBranchHasType v57, String, bb19(), bb20()
+        bb19():
+          v60:String = RefineType v57, String
+          Jump bb21(v60)
+        bb20():
+          v62:StringExact = AnyToString v48
+          Jump bb21(v62)
+        bb21(v64:String):
+          v66:StringExact = StringConcat v10, v28, v46, v64
           CheckInterrupts
-          Return v52
+          Return v66
         ");
     }
 
@@ -5135,20 +5897,26 @@ pub(crate) mod hir_build_tests {
         bb3(v6:BasicObject):
           v10:StringExact[VALUE(0x1000)] = Const Value(VALUE(0x1000))
           v12:NilClass = Const Value(nil)
-          v15:CBool[false] = HasType v12, String
-          CondBranch v15, bb4(), bb5()
+          CondBranchHasType v12, String, bb4(), bb5()
         bb4():
-          v17 = RefineType v12, String
-          Jump bb6(v17)
+          v16 = RefineType v12, String
+          Jump bb6(v16)
         bb5():
-          v19:NilClass = RefineType v12, NotString
-          v20:BasicObject = Send v19, :to_s # SendFallbackReason: ObjToString: result is not a string
-          Jump bb6(v20)
-        bb6(v22:BasicObject):
-          v24:String = AnyToString v12, str: v22
-          v26:StringExact = StringConcat v10, v24
+          v18:NilClass = RefineType v12, NotString
+          v19:BasicObject = Send v18, :to_s # SendFallbackReason: ObjToString: result is not a string
+          Jump bb6(v19)
+        bb6(v21:BasicObject):
+          CondBranchHasType v21, String, bb7(), bb8()
+        bb7():
+          v24:String = RefineType v21, String
+          Jump bb9(v24)
+        bb8():
+          v26:StringExact = AnyToString v12
+          Jump bb9(v26)
+        bb9(v28:String):
+          v30:StringExact = StringConcat v10, v28
           CheckInterrupts
-          Return v26
+          Return v30
         ");
     }
 
@@ -5170,44 +5938,62 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v4)
         bb3(v6:BasicObject):
           v10:Fixnum[1] = Const Value(1)
-          v13:CBool[false] = HasType v10, String
-          CondBranch v13, bb4(), bb5()
+          CondBranchHasType v10, String, bb4(), bb5()
         bb4():
-          v15 = RefineType v10, String
-          Jump bb6(v15)
+          v14 = RefineType v10, String
+          Jump bb6(v14)
         bb5():
-          v17:Fixnum[1] = RefineType v10, NotString
-          v18:BasicObject = Send v17, :to_s # SendFallbackReason: ObjToString: result is not a string
-          Jump bb6(v18)
-        bb6(v20:BasicObject):
-          v22:String = AnyToString v10, str: v20
-          v24:Fixnum[2] = Const Value(2)
-          v27:CBool[false] = HasType v24, String
-          CondBranch v27, bb7(), bb8()
+          v16:Fixnum[1] = RefineType v10, NotString
+          v17:BasicObject = Send v16, :to_s # SendFallbackReason: ObjToString: result is not a string
+          Jump bb6(v17)
+        bb6(v19:BasicObject):
+          CondBranchHasType v19, String, bb7(), bb8()
         bb7():
-          v29 = RefineType v24, String
-          Jump bb9(v29)
+          v22:String = RefineType v19, String
+          Jump bb9(v22)
         bb8():
-          v31:Fixnum[2] = RefineType v24, NotString
-          v32:BasicObject = Send v31, :to_s # SendFallbackReason: ObjToString: result is not a string
-          Jump bb9(v32)
-        bb9(v34:BasicObject):
-          v36:String = AnyToString v24, str: v34
-          v38:Fixnum[3] = Const Value(3)
-          v41:CBool[false] = HasType v38, String
-          CondBranch v41, bb10(), bb11()
+          v24:StringExact = AnyToString v10
+          Jump bb9(v24)
+        bb9(v26:String):
+          v28:Fixnum[2] = Const Value(2)
+          CondBranchHasType v28, String, bb10(), bb11()
         bb10():
-          v43 = RefineType v38, String
-          Jump bb12(v43)
+          v32 = RefineType v28, String
+          Jump bb12(v32)
         bb11():
-          v45:Fixnum[3] = RefineType v38, NotString
-          v46:BasicObject = Send v45, :to_s # SendFallbackReason: ObjToString: result is not a string
-          Jump bb12(v46)
-        bb12(v48:BasicObject):
-          v50:String = AnyToString v38, str: v48
-          v52:RegexpExact = ToRegexp v22, v36, v50
+          v34:Fixnum[2] = RefineType v28, NotString
+          v35:BasicObject = Send v34, :to_s # SendFallbackReason: ObjToString: result is not a string
+          Jump bb12(v35)
+        bb12(v37:BasicObject):
+          CondBranchHasType v37, String, bb13(), bb14()
+        bb13():
+          v40:String = RefineType v37, String
+          Jump bb15(v40)
+        bb14():
+          v42:StringExact = AnyToString v28
+          Jump bb15(v42)
+        bb15(v44:String):
+          v46:Fixnum[3] = Const Value(3)
+          CondBranchHasType v46, String, bb16(), bb17()
+        bb16():
+          v50 = RefineType v46, String
+          Jump bb18(v50)
+        bb17():
+          v52:Fixnum[3] = RefineType v46, NotString
+          v53:BasicObject = Send v52, :to_s # SendFallbackReason: ObjToString: result is not a string
+          Jump bb18(v53)
+        bb18(v55:BasicObject):
+          CondBranchHasType v55, String, bb19(), bb20()
+        bb19():
+          v58:String = RefineType v55, String
+          Jump bb21(v58)
+        bb20():
+          v60:StringExact = AnyToString v46
+          Jump bb21(v60)
+        bb21(v62:String):
+          v64:RegexpExact = ToRegexp v26, v44, v62
           CheckInterrupts
-          Return v52
+          Return v64
         ");
     }
 
@@ -5229,32 +6015,44 @@ pub(crate) mod hir_build_tests {
           Jump bb3(v4)
         bb3(v6:BasicObject):
           v10:Fixnum[1] = Const Value(1)
-          v13:CBool[false] = HasType v10, String
-          CondBranch v13, bb4(), bb5()
+          CondBranchHasType v10, String, bb4(), bb5()
         bb4():
-          v15 = RefineType v10, String
-          Jump bb6(v15)
+          v14 = RefineType v10, String
+          Jump bb6(v14)
         bb5():
-          v17:Fixnum[1] = RefineType v10, NotString
-          v18:BasicObject = Send v17, :to_s # SendFallbackReason: ObjToString: result is not a string
-          Jump bb6(v18)
-        bb6(v20:BasicObject):
-          v22:String = AnyToString v10, str: v20
-          v24:Fixnum[2] = Const Value(2)
-          v27:CBool[false] = HasType v24, String
-          CondBranch v27, bb7(), bb8()
+          v16:Fixnum[1] = RefineType v10, NotString
+          v17:BasicObject = Send v16, :to_s # SendFallbackReason: ObjToString: result is not a string
+          Jump bb6(v17)
+        bb6(v19:BasicObject):
+          CondBranchHasType v19, String, bb7(), bb8()
         bb7():
-          v29 = RefineType v24, String
-          Jump bb9(v29)
+          v22:String = RefineType v19, String
+          Jump bb9(v22)
         bb8():
-          v31:Fixnum[2] = RefineType v24, NotString
-          v32:BasicObject = Send v31, :to_s # SendFallbackReason: ObjToString: result is not a string
-          Jump bb9(v32)
-        bb9(v34:BasicObject):
-          v36:String = AnyToString v24, str: v34
-          v38:RegexpExact = ToRegexp v22, v36, MULTILINE|IGNORECASE|EXTENDED|NOENCODING
+          v24:StringExact = AnyToString v10
+          Jump bb9(v24)
+        bb9(v26:String):
+          v28:Fixnum[2] = Const Value(2)
+          CondBranchHasType v28, String, bb10(), bb11()
+        bb10():
+          v32 = RefineType v28, String
+          Jump bb12(v32)
+        bb11():
+          v34:Fixnum[2] = RefineType v28, NotString
+          v35:BasicObject = Send v34, :to_s # SendFallbackReason: ObjToString: result is not a string
+          Jump bb12(v35)
+        bb12(v37:BasicObject):
+          CondBranchHasType v37, String, bb13(), bb14()
+        bb13():
+          v40:String = RefineType v37, String
+          Jump bb15(v40)
+        bb14():
+          v42:StringExact = AnyToString v28
+          Jump bb15(v42)
+        bb15(v44:String):
+          v46:RegexpExact = ToRegexp v26, v44, MULTILINE|IGNORECASE|EXTENDED|NOENCODING
           CheckInterrupts
-          Return v38
+          Return v46
         ");
     }
 
@@ -5313,9 +6111,22 @@ pub(crate) mod hir_build_tests {
           v4:BasicObject = LoadArg :self@0
           Jump bb3(v4)
         bb3(v6:BasicObject):
-          v10:BasicObject = InvokeBlock # SendFallbackReason: InvokeBlock: not yet specialized
+          v10:CPtr = GetEP 0
+          v11:CInt64 = LoadField v10, :VM_ENV_DATA_INDEX_SPECVAL@0x1000
+          v12:CInt64[3] = Const CInt64(3)
+          v13:CInt64 = IntAnd v11, v12
+          v14:CInt64[3] = Const CInt64(3)
+          v15:CBool = IsBitEqual v13, v14
+          CondBranch v15, bb5(), bb6()
+        bb5():
+          v18:BasicObject = InvokeBlockIfunc v11
+          Jump bb4(v18)
+        bb6():
+          v20:BasicObject = InvokeBlock # SendFallbackReason: InvokeBlock: not yet specialized
+          Jump bb4(v20)
+        bb4(v16:BasicObject):
           CheckInterrupts
-          Return v10
+          Return v16
         ");
     }
 
@@ -5342,9 +6153,23 @@ pub(crate) mod hir_build_tests {
           v9:BasicObject = LoadArg :y@2
           Jump bb3(v7, v8, v9)
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
-          v19:BasicObject = InvokeBlock v12, v13 # SendFallbackReason: InvokeBlock: not yet specialized
+          v19:CPtr = GetEP 0
+          v20:CInt64 = LoadField v19, :VM_ENV_DATA_INDEX_SPECVAL@0x1002
+          v21:CInt64[3] = Const CInt64(3)
+          v22:CInt64 = IntAnd v20, v21
+          v23:CInt64[3] = Const CInt64(3)
+          v24:CBool = IsBitEqual v22, v23
+          CondBranch v24, bb5(), bb6()
+        bb5():
+          v27:BasicObject = InvokeBlockIfunc v20, v12, v13
+          Jump bb4(v27)
+        bb6():
+          v29:BasicObject = InvokeBlock v12, v13 # SendFallbackReason: InvokeBlock: not yet specialized
+          Jump bb4(v29)
+        bb4(v25:BasicObject):
+          PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v19
+          Return v25
         ");
     }
 
@@ -5376,12 +6201,10 @@ pub(crate) mod hir_build_tests {
         bb3(v13:BasicObject, v14:BasicObject, v15:NilClass, v16:NilClass):
           v22:ArrayExact = GuardType v14, ArrayExact
           v23:CInt64 = ArrayLength v22
-          v24:CInt64[2] = Const CInt64(2)
-          v25:CInt64 = GuardGreaterEq v23, v24
-          v26:CInt64[1] = Const CInt64(1)
-          v27:BasicObject = ArrayAref v22, v26
-          v28:CInt64[0] = Const CInt64(0)
-          v29:BasicObject = ArrayAref v22, v28
+          v24:CInt64[1] = Const CInt64(1)
+          v25:BasicObject = ArrayArefChecked v22, v24, v23
+          v26:CInt64[0] = Const CInt64(0)
+          v27:BasicObject = ArrayArefChecked v22, v26, v23
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v14
@@ -5414,7 +6237,26 @@ pub(crate) mod hir_build_tests {
           v11:NilClass = Const Value(nil)
           Jump bb3(v8, v9, v10, v11)
         bb3(v13:BasicObject, v14:BasicObject, v15:NilClass, v16:NilClass):
-          SideExit UnhandledYARVInsn(expandarray)
+          v22:ArrayExact = GuardType v14, ArrayExact
+          v23:CInt64 = ArrayLength v22
+          v24:ArrayExact = NewArray
+          v25:CInt64[1] = Const CInt64(1)
+          v26:CInt64[1] = Const CInt64(1)
+          Jump bb4(v25)
+        bb4(v28:CInt64):
+          v29:CBool = IntLt v28, v23
+          CondBranch v29, bb5(), bb6()
+        bb5():
+          v31:BasicObject = ArrayAref v22, v28
+          ArrayPush v24, v31
+          v33:CInt64 = IntAdd v28, v26
+          Jump bb4(v33)
+        bb6():
+          v35:CInt64[0] = Const CInt64(0)
+          v36:BasicObject = ArrayArefChecked v22, v35, v23
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v14
         ");
     }
 
@@ -5446,7 +6288,141 @@ pub(crate) mod hir_build_tests {
           v13:NilClass = Const Value(nil)
           Jump bb3(v9, v10, v11, v12, v13)
         bb3(v15:BasicObject, v16:BasicObject, v17:NilClass, v18:NilClass, v19:NilClass):
+          v25:ArrayExact = GuardType v16, ArrayExact
+          v26:CInt64 = ArrayLength v25
+          v27:ArrayExact = NewArray
+          v28:CInt64[1] = Const CInt64(1)
+          v29:CInt64[1] = Const CInt64(1)
+          Jump bb4(v28)
+        bb4(v31:CInt64):
+          v32:CBool = IntLt v31, v26
+          CondBranch v32, bb5(), bb6()
+        bb5():
+          v34:BasicObject = ArrayAref v25, v31
+          ArrayPush v27, v34
+          v36:CInt64 = IntAdd v31, v29
+          Jump bb4(v36)
+        bb6():
+          v38:CInt64[0] = Const CInt64(0)
+          v39:BasicObject = ArrayArefChecked v25, v38, v26
+          PatchPoint NoEPEscape(test)
           SideExit UnhandledYARVInsn(expandarray)
+        ");
+    }
+
+    #[test]
+    fn test_expandarray_nil() {
+        eval(r#"
+            def test(x)
+              a, b = x
+            end
+            test(nil)
+        "#);
+        assert_contains_opcode("test", YARVINSN_expandarray);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          v4:NilClass = Const Value(nil)
+          v5:NilClass = Const Value(nil)
+          Jump bb3(v1, v3, v4, v5)
+        bb2():
+          EntryPoint JIT(0)
+          v8:BasicObject = LoadArg :self@0
+          v9:BasicObject = LoadArg :x@1
+          v10:NilClass = Const Value(nil)
+          v11:NilClass = Const Value(nil)
+          Jump bb3(v8, v9, v10, v11)
+        bb3(v13:BasicObject, v14:BasicObject, v15:NilClass, v16:NilClass):
+          PatchPoint MethodRedefined(NilClass@0x1008, to_ary@0x1010, cme:0x1018)
+          PatchPoint MethodRedefined(NilClass@0x1008, respond_to?@0x1040, cme:0x1048)
+          PatchPoint MethodRedefined(NilClass@0x1008, respond_to_missing?@0x1070, cme:0x1078)
+          PatchPoint MethodRedefined(NilClass@0x1008, method_missing@0x10a0, cme:0x10a8)
+          v26:NilClass = GuardType v14, NilClass recompile
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v14
+        ");
+    }
+
+    #[test]
+    fn test_expandarray_nil_splat() {
+        eval(r#"
+            def test(x)
+              a, *b = x
+            end
+            test(nil)
+        "#);
+        assert_contains_opcode("test", YARVINSN_expandarray);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          v4:NilClass = Const Value(nil)
+          v5:NilClass = Const Value(nil)
+          Jump bb3(v1, v3, v4, v5)
+        bb2():
+          EntryPoint JIT(0)
+          v8:BasicObject = LoadArg :self@0
+          v9:BasicObject = LoadArg :x@1
+          v10:NilClass = Const Value(nil)
+          v11:NilClass = Const Value(nil)
+          Jump bb3(v8, v9, v10, v11)
+        bb3(v13:BasicObject, v14:BasicObject, v15:NilClass, v16:NilClass):
+          PatchPoint MethodRedefined(NilClass@0x1008, to_ary@0x1010, cme:0x1018)
+          PatchPoint MethodRedefined(NilClass@0x1008, respond_to?@0x1040, cme:0x1048)
+          PatchPoint MethodRedefined(NilClass@0x1008, respond_to_missing?@0x1070, cme:0x1078)
+          PatchPoint MethodRedefined(NilClass@0x1008, method_missing@0x10a0, cme:0x10a8)
+          v26:NilClass = GuardType v14, NilClass recompile
+          v27:ArrayExact = NewArray
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v14
+        ");
+    }
+
+    #[test]
+    fn test_expandarray_profiled_array() {
+        eval(r#"
+            def test(x)
+              a, b = x
+            end
+            test([1, 2])
+        "#);
+        assert_contains_opcode("test", YARVINSN_expandarray);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          v4:NilClass = Const Value(nil)
+          v5:NilClass = Const Value(nil)
+          Jump bb3(v1, v3, v4, v5)
+        bb2():
+          EntryPoint JIT(0)
+          v8:BasicObject = LoadArg :self@0
+          v9:BasicObject = LoadArg :x@1
+          v10:NilClass = Const Value(nil)
+          v11:NilClass = Const Value(nil)
+          Jump bb3(v8, v9, v10, v11)
+        bb3(v13:BasicObject, v14:BasicObject, v15:NilClass, v16:NilClass):
+          v22:ArrayExact = GuardType v14, ArrayExact
+          v23:CInt64 = ArrayLength v22
+          v24:CInt64[1] = Const CInt64(1)
+          v25:BasicObject = ArrayArefChecked v22, v24, v23
+          v26:CInt64[0] = Const CInt64(0)
+          v27:BasicObject = ArrayArefChecked v22, v26, v23
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v14
         ");
     }
 
@@ -5469,24 +6445,21 @@ pub(crate) mod hir_build_tests {
           EntryPoint JIT(0)
           v7:BasicObject = LoadArg :self@0
           v8:BasicObject = LoadArg :kw@1
-          v9:CPtr = GetEP 0
-          v10:BasicObject = LoadField v9, :<empty>@0x1002
-          Jump bb3(v7, v8, v10)
-        bb3(v12:BasicObject, v13:BasicObject, v14:BasicObject):
-          v17:BoolExact = FixnumBitCheck v14, 0
-          CheckInterrupts
-          v20:CBool = Test v17
-          v21:TrueClass = RefineType v17, Truthy
-          CondBranch v20, bb4(v12, v13, v14), bb5()
+          v9:BasicObject = LoadArg :<empty>@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          v16:BoolExact = FixnumBitCheck v13, 0
+          v18:TrueClass = RefineType v16, Truthy
+          CondBranchTest v16, bb4(v11, v12, v13), bb5()
         bb5():
-          v23:FalseClass = RefineType v17, Falsy
-          v25:Fixnum[1] = Const Value(1)
-          v27:Fixnum[1] = Const Value(1)
-          v30:BasicObject = Send v25, :+, v27 # SendFallbackReason: Uncategorized(opt_plus)
-          Jump bb4(v12, v30, v14)
-        bb4(v33:BasicObject, v34:BasicObject, v35:BasicObject):
+          v20:FalseClass = RefineType v16, Falsy
+          v22:Fixnum[1] = Const Value(1)
+          v24:Fixnum[1] = Const Value(1)
+          v27:BasicObject = Send v22, :+, v24 # SendFallbackReason: Uncategorized(opt_plus)
+          Jump bb4(v11, v27, v13)
+        bb4(v30:BasicObject, v31:BasicObject, v32:BasicObject):
           CheckInterrupts
-          Return v34
+          Return v31
         ");
     }
 
@@ -5579,10 +6552,9 @@ pub(crate) mod hir_build_tests {
           v70:BasicObject = LoadArg :k31@31
           v71:BasicObject = LoadArg :k32@32
           v72:BasicObject = LoadArg :k33@33
-          v73:CPtr = GetEP 0
-          v74:BasicObject = LoadField v73, :<empty>@0x1022
-          Jump bb3(v39, v40, v41, v42, v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v62, v63, v64, v65, v66, v67, v68, v69, v70, v71, v72, v74)
-        bb3(v76:BasicObject, v77:BasicObject, v78:BasicObject, v79:BasicObject, v80:BasicObject, v81:BasicObject, v82:BasicObject, v83:BasicObject, v84:BasicObject, v85:BasicObject, v86:BasicObject, v87:BasicObject, v88:BasicObject, v89:BasicObject, v90:BasicObject, v91:BasicObject, v92:BasicObject, v93:BasicObject, v94:BasicObject, v95:BasicObject, v96:BasicObject, v97:BasicObject, v98:BasicObject, v99:BasicObject, v100:BasicObject, v101:BasicObject, v102:BasicObject, v103:BasicObject, v104:BasicObject, v105:BasicObject, v106:BasicObject, v107:BasicObject, v108:BasicObject, v109:BasicObject, v110:BasicObject):
+          v73:BasicObject = LoadArg :<empty>@34
+          Jump bb3(v39, v40, v41, v42, v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v62, v63, v64, v65, v66, v67, v68, v69, v70, v71, v72, v73)
+        bb3(v75:BasicObject, v76:BasicObject, v77:BasicObject, v78:BasicObject, v79:BasicObject, v80:BasicObject, v81:BasicObject, v82:BasicObject, v83:BasicObject, v84:BasicObject, v85:BasicObject, v86:BasicObject, v87:BasicObject, v88:BasicObject, v89:BasicObject, v90:BasicObject, v91:BasicObject, v92:BasicObject, v93:BasicObject, v94:BasicObject, v95:BasicObject, v96:BasicObject, v97:BasicObject, v98:BasicObject, v99:BasicObject, v100:BasicObject, v101:BasicObject, v102:BasicObject, v103:BasicObject, v104:BasicObject, v105:BasicObject, v106:BasicObject, v107:BasicObject, v108:BasicObject, v109:BasicObject):
           SideExit TooManyKeywordParameters
         ");
     }
@@ -5604,43 +6576,60 @@ pub(crate) mod hir_build_tests {
         bb3(v8:BasicObject, v9:NilClass):
           v13:NilClass = Const Value(nil)
           v15:TrueClass|NilClass = Defined yield, v13
-          v17:CBool = Test v15
-          v18:NilClass = RefineType v15, Falsy
-          CondBranch v17, bb9(), bb4(v8, v9)
+          v17:NilClass = RefineType v15, Falsy
+          CondBranchTest v15, bb9(), bb4(v8, v9)
         bb9():
-          v20:TrueClass = RefineType v15, Truthy
+          v19:TrueClass = RefineType v15, Truthy
           Jump bb6(v8, v9)
-        bb6(v30:BasicObject, v31:NilClass):
-          v35:Fixnum[0] = Const Value(0)
-          Jump bb8(v30, v35)
-        bb8(v48:BasicObject, v49:Fixnum):
-          v52:Array = RefineType v48, Array
-          v53:CInt64 = ArrayLength v52
-          v54:Fixnum = BoxFixnum v53
-          v55:BoolExact = FixnumGe v49, v54
-          v57:CBool = Test v55
-          v58:FalseClass = RefineType v55, Falsy
-          CondBranch v57, bb11(), bb7(v48, v49)
-        bb11():
-          v60:TrueClass = RefineType v55, Truthy
-          v62:NilClass = Const Value(nil)
-          CheckInterrupts
-          Return v48
-        bb7(v70:BasicObject, v71:Fixnum):
-          v75:Array = RefineType v70, Array
-          v76:CInt64 = UnboxFixnum v71
-          v77:BasicObject = ArrayAref v75, v76
-          v79:BasicObject = InvokeBlock v77 # SendFallbackReason: InvokeBlock: not yet specialized
-          v83:Fixnum[1] = Const Value(1)
-          v84:Fixnum = FixnumAdd v71, v83
+        bb6(v34:BasicObject, v35:NilClass):
+          v39:Fixnum[0] = Const Value(0)
+          Jump bb8(v34, v39)
+        bb8(v52:BasicObject, v53:Fixnum):
+          v56:Array = RefineType v52, Array
+          v57:CInt64 = ArrayLength v56
+          v58:Fixnum = BoxFixnum v57
+          v59:BoolExact = FixnumGe v53, v58
           PatchPoint NoEPEscape(each)
-          Jump bb8(v70, v84)
-        bb4(v23:BasicObject, v24:NilClass):
-          v28:BasicObject = InvokeBuiltin <inline_expr>, v23
-          Jump bb5(v23, v24, v28)
-        bb5(v40:BasicObject, v41:NilClass, v42:BasicObject):
+          v63:FalseClass = RefineType v59, Falsy
+          CondBranchTest v59, bb11(), bb7(v52, v53)
+        bb11():
+          v65:TrueClass = RefineType v59, Truthy
+          v67:NilClass = Const Value(nil)
           CheckInterrupts
-          Return v42
+          Return v52
+        bb7(v75:BasicObject, v76:Fixnum):
+          v80:Array = RefineType v75, Array
+          v81:CInt64 = UnboxFixnum v76
+          v82:BasicObject = ArrayAref v80, v81
+          PatchPoint NoEPEscape(each)
+          v86:CPtr = GetEP 0
+          v87:CInt64 = LoadField v86, :VM_ENV_DATA_INDEX_SPECVAL@0x1000
+          v88:CInt64[3] = Const CInt64(3)
+          v89:CInt64 = IntAnd v87, v88
+          v90:CInt64[3] = Const CInt64(3)
+          v91:CBool = IsBitEqual v89, v90
+          CondBranch v91, bb13(), bb14()
+        bb13():
+          v94:BasicObject = InvokeBlockIfunc v87, v82
+          Jump bb12(v94)
+        bb14():
+          v96:BasicObject = InvokeBlock v82 # SendFallbackReason: InvokeBlock: not yet specialized
+          Jump bb12(v96)
+        bb12(v92:BasicObject):
+          PatchPoint NoEPEscape(each)
+          v103:Fixnum[1] = Const Value(1)
+          v104:Fixnum = FixnumAdd v76, v103
+          PatchPoint NoEPEscape(each)
+          Jump bb8(v75, v104)
+        bb4(v22:BasicObject, v23:NilClass):
+          v27:CPtr = LoadSP
+          StoreField v27, :i@0x1001, v23
+          v30:BasicObject = InvokeBuiltin <inline_expr>, v22
+          PatchPoint NoEPEscape(each)
+          Jump bb5(v22, v23, v30)
+        bb5(v44:BasicObject, v45:NilClass, v46:BasicObject):
+          CheckInterrupts
+          Return v46
         ");
     }
 
@@ -5668,7 +6657,7 @@ pub(crate) mod hir_build_tests {
         bb3(v6:BasicObject):
           v10:BasicObject = GetConstantPath 0x1000
           v12:BasicObject = Send v10, :induce_side_exit! # SendFallbackReason: Uncategorized(opt_send_without_block)
-          v16:BasicObject = GetConstantPath 0x1000
+          v16:BasicObject = GetConstantPath 0x1010
           SideExit DirectiveInduced
         ");
     }
@@ -5812,9 +6801,11 @@ pub(crate) mod hir_build_tests {
       bb3(v9:BasicObject, v10:BasicObject):
         v15:RegexpExact[VALUE(0x1008)] = Const Value(VALUE(0x1008))
         v18:BasicObject = Send v10, :=~, v15 # SendFallbackReason: Uncategorized(opt_regexpmatch2)
-        v22:StringExact|NilClass = GetSpecialNumber 2
+        PatchPoint NoEPEscape(test)
+        v24:StringExact|NilClass = GetSpecialNumber 2
+        PatchPoint NoEPEscape(test)
         CheckInterrupts
-        Return v22
+        Return v24
       ");
     }
 
@@ -5842,10 +6833,127 @@ pub(crate) mod hir_build_tests {
       bb3(v9:BasicObject, v10:BasicObject):
         v15:RegexpExact[VALUE(0x1008)] = Const Value(VALUE(0x1008))
         v18:BasicObject = Send v10, :=~, v15 # SendFallbackReason: Uncategorized(opt_regexpmatch2)
-        v22:StringExact|NilClass = GetSpecialSymbol LastMatch
+        PatchPoint NoEPEscape(test)
+        v24:StringExact|NilClass = GetSpecialSymbol LastMatch
+        PatchPoint NoEPEscape(test)
         CheckInterrupts
-        Return v22
+        Return v24
       ");
+    }
+
+    #[test]
+    fn test_once_not_done_side_exits() {
+        eval("
+            def test = /#{'a'.upcase}/o
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          SideExit OnceNotDone recompile
+        ");
+        // Running the method fills in the once cache, so a recompile sees the
+        // cached value instead of side-exiting.
+        eval("test");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:RegexpExact[VALUE(0x1000)] = Const Value(VALUE(0x1000))
+          CheckInterrupts
+          Return v10
+        ");
+    }
+
+    #[test]
+    fn test_once_done_returns_value() {
+        eval("
+            def test = /#{'a'.upcase}/o
+            test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:RegexpExact[VALUE(0x1000)] = Const Value(VALUE(0x1000))
+          CheckInterrupts
+          Return v10
+        ");
+    }
+
+    #[test]
+    fn test_opt_case_dispatch() {
+        eval("
+            def test(o)
+              case o
+              when 1 then :one
+              when 2 then :two
+              else :other
+              end
+            end
+        ");
+        assert_contains_opcode("test", YARVINSN_opt_case_dispatch);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v17:Fixnum[1] = Const Value(1)
+          v20:BasicObject = Send v17, :===, v10 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
+          v24:Truthy = RefineType v20, Truthy
+          CondBranchTest v20, bb4(v9, v10, v10), bb6()
+        bb4(v46:BasicObject, v47:BasicObject, v48:BasicObject):
+          v53:StaticSymbol[:one] = Const Value(VALUE(0x1008))
+          CheckInterrupts
+          Return v53
+        bb6():
+          v26:Falsy = RefineType v20, Falsy
+          v28:Fixnum[2] = Const Value(2)
+          v31:BasicObject = Send v28, :===, v10 # SendFallbackReason: Uncategorized(opt_send_without_block)
+          PatchPoint NoEPEscape(test)
+          v35:Truthy = RefineType v31, Truthy
+          CondBranchTest v31, bb5(v9, v10, v10), bb7()
+        bb5(v58:BasicObject, v59:BasicObject, v60:BasicObject):
+          v65:StaticSymbol[:two] = Const Value(VALUE(0x1010))
+          CheckInterrupts
+          Return v65
+        bb7():
+          v37:Falsy = RefineType v31, Falsy
+          v41:StaticSymbol[:other] = Const Value(VALUE(0x1018))
+          CheckInterrupts
+          Return v41
+        ");
     }
 }
 
@@ -5879,7 +6987,7 @@ pub(crate) mod hir_build_tests {
 
         assert!(cfi.is_preceded_by(bb1, bb2));
         assert!(cfi.is_succeeded_by(bb2, bb1));
-        assert!(cfi.predecessors(bb3).eq([bb2]));
+        assert!(cfi.predecessors(bb3).eq(&[bb2]));
      }
 
      #[test]
@@ -5926,8 +7034,8 @@ pub(crate) mod hir_build_tests {
          function.seal_entries();
          let cfi = ControlFlowInfo::new(&function);
 
-         assert_eq!(cfi.predecessors(bb1).collect::<Vec<_>>().len(), 1);
-         assert_eq!(cfi.successors(bb0).collect::<Vec<_>>().len(), 1);
+         assert_eq!(cfi.predecessors(bb1).len(), 1);
+         assert_eq!(cfi.successors(bb0).len(), 1);
      }
  }
 
@@ -5944,7 +7052,7 @@ pub(crate) mod hir_build_tests {
      fn assert_dominators_contains_self(function: &Function, dominators: &Dominators) {
          for (i, _) in function.blocks.iter().enumerate() {
              // Ensure that each dominating set contains the block itself.
-             assert!(dominators.is_dominated_by(BlockId(i), BlockId(i)));
+             assert!(dominators.is_dominated_by(BlockId::from(i), BlockId::from(i)));
          }
      }
 
@@ -6238,9 +7346,8 @@ mod loop_info_tests {
         function.push_insn(bb1, Insn::Jump(edge(bb2)));
 
         function.seal_entries();
-        let cfi = ControlFlowInfo::new(&function);
         let dominators = Dominators::new(&function);
-        let loop_info = LoopInfo::new(&cfi, &dominators);
+        let loop_info = LoopInfo::new(&dominators);
 
         assert_snapshot!(format!("{}", FunctionPrinter::without_snapshot(&function)), @"
         fn <manual>:
@@ -6304,9 +7411,8 @@ mod loop_info_tests {
         let _ = function.push_insn(bb4, Insn::Return { val: retval });
 
         function.seal_entries();
-        let cfi = ControlFlowInfo::new(&function);
         let dominators = Dominators::new(&function);
-        let loop_info = LoopInfo::new(&cfi, &dominators);
+        let loop_info = LoopInfo::new(&dominators);
 
         assert_snapshot!(format!("{}", FunctionPrinter::without_snapshot(&function)), @"
         fn <manual>:
@@ -6386,9 +7492,8 @@ mod loop_info_tests {
         let _ = function.push_insn(bb6, Insn::Return { val: retval });
 
         function.seal_entries();
-        let cfi = ControlFlowInfo::new(&function);
         let dominators = Dominators::new(&function);
-        let loop_info = LoopInfo::new(&cfi, &dominators);
+        let loop_info = LoopInfo::new(&dominators);
 
         assert_snapshot!(format!("{}", FunctionPrinter::without_snapshot(&function)), @"
         fn <manual>:
@@ -6457,9 +7562,8 @@ mod loop_info_tests {
         let _ = function.push_insn(bb2, Insn::Return { val: retval });
 
         function.seal_entries();
-        let cfi = ControlFlowInfo::new(&function);
         let dominators = Dominators::new(&function);
-        let loop_info = LoopInfo::new(&cfi, &dominators);
+        let loop_info = LoopInfo::new(&dominators);
 
         assert_snapshot!(format!("{}", FunctionPrinter::without_snapshot(&function)), @"
         fn <manual>:
@@ -6549,9 +7653,8 @@ mod loop_info_tests {
           Unreachable
         ");
 
-        let cfi = ControlFlowInfo::new(&function);
         let dominators = Dominators::new(&function);
-        let loop_info = LoopInfo::new(&cfi, &dominators);
+        let loop_info = LoopInfo::new(&dominators);
 
         assert!(!loop_info.is_back_edge_source(bb0));
         assert!(!loop_info.is_back_edge_source(bb1));

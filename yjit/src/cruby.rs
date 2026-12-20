@@ -86,7 +86,7 @@ use std::convert::From;
 use std::ffi::{CString, CStr};
 use std::fmt::{Debug, Formatter};
 use std::os::raw::{c_char, c_int, c_uint};
-use std::panic::{catch_unwind, UnwindSafe};
+use std::panic::{catch_unwind, AssertUnwindSafe, UnwindSafe};
 
 // We check that we can do this with the configure script and a couple of
 // static asserts. u64 and not usize to play nice with lowering to x86.
@@ -105,6 +105,19 @@ mod autogened {
 }
 pub use autogened::*;
 
+#[cfg(not(test))]
+pub fn const_path_ids(const_path: rb_const_path_t) -> impl Iterator<Item = ID> {
+    (0..)
+        .map(move |idx| unsafe { rb_jit_const_path_aref(const_path, idx) })
+        .take_while(|&id| id != 0)
+}
+
+/// Avoid linking the C function in `cargo test`
+#[cfg(test)]
+pub fn const_path_ids(_const_path: rb_const_path_t) -> impl Iterator<Item = ID> {
+    std::iter::empty()
+}
+
 // TODO: For #defines that affect memory layout, we need to check for them
 // on build and fail if they're wrong. e.g. USE_FLONUM *must* be true.
 
@@ -117,6 +130,9 @@ extern "C" {
         me: *const rb_callable_method_entry_t,
         ci: *const rb_callinfo,
     ) -> *const rb_callable_method_entry_t;
+
+    pub fn rb_jit_iseq_mark_ep_escape_recorded(iseq: IseqPtr);
+    pub fn rb_jit_iseq_ep_escape_recorded_p(iseq: IseqPtr) -> bool;
 
     // Floats within range will be encoded without creating objects in the heap.
     // (Range is 0x3000000000000001 to 0x4fffffffffffffff (1.7272337110188893E-77 to 2.3158417847463237E+77).
@@ -187,7 +203,10 @@ pub use rb_get_iseq_flags_has_block as get_iseq_flags_has_block;
 pub use rb_get_iseq_flags_ambiguous_param0 as get_iseq_flags_ambiguous_param0;
 pub use rb_get_iseq_flags_accepts_no_kwarg as get_iseq_flags_accepts_no_kwarg;
 pub use rb_get_iseq_body_local_table_size as get_iseq_body_local_table_size;
-pub use rb_get_iseq_body_param_keyword as get_iseq_body_param_keyword;
+pub use rb_get_iseq_body_param_kw_num as get_iseq_body_param_kw_num;
+pub use rb_get_iseq_body_param_kw_required_num as get_iseq_body_param_kw_required_num;
+pub use rb_get_iseq_body_param_kw_default_values as get_iseq_body_param_kw_default_values;
+pub use rb_get_iseq_body_param_keyword_table as get_iseq_body_param_keyword_table;
 pub use rb_get_iseq_body_param_size as get_iseq_body_param_size;
 pub use rb_get_iseq_body_param_lead_num as get_iseq_body_param_lead_num;
 pub use rb_get_iseq_body_param_opt_num as get_iseq_body_param_opt_num;
@@ -204,7 +223,6 @@ pub use rb_FL_TEST_RAW as FL_TEST_RAW;
 pub use rb_RB_TYPE_P as RB_TYPE_P;
 pub use rb_BASIC_OP_UNREDEFINED_P as BASIC_OP_UNREDEFINED_P;
 pub use rb_RSTRUCT_LEN as RSTRUCT_LEN;
-pub use rb_RSTRUCT_SET as RSTRUCT_SET;
 pub use rb_vm_ci_argc as vm_ci_argc;
 pub use rb_vm_ci_mid as vm_ci_mid;
 pub use rb_vm_ci_flag as vm_ci_flag;
@@ -279,6 +297,16 @@ pub fn vm_stack_canary() -> u64 {
 pub fn vm_stack_canary() -> u64 {
     0
 }
+
+/// Must only be called under a VM barrier; see rb_jit_class_set_singleton_class_tracked().
+#[cfg(not(test))]
+pub fn set_jit_singleton_class_tracked(klass: VALUE, tracked: bool) {
+    unsafe { rb_jit_class_set_singleton_class_tracked(klass, tracked) }
+}
+
+/// Avoid linking the C function in `cargo test`
+#[cfg(test)]
+pub fn set_jit_singleton_class_tracked(_klass: VALUE, _tracked: bool) {}
 
 /// Opaque execution-context type from vm_core.h
 #[repr(C)]
@@ -453,9 +481,7 @@ impl VALUE {
     }
 
     pub fn embedded_p(self) -> bool {
-        unsafe {
-            FL_TEST_RAW(self, VALUE(ROBJECT_HEAP as usize)) == VALUE(0)
-        }
+        unsafe { rb_yjit_shape_obj_embedded_p(self) }
     }
 
     pub fn as_isize(self) -> isize {
@@ -607,7 +633,7 @@ pub unsafe fn cfp_env_has_escaped(cfp: *mut rb_control_frame_struct) -> bool {
 
 /// Produce a Ruby string from a Rust string slice
 pub fn rust_str_to_ruby(str: &str) -> VALUE {
-    unsafe { rb_utf8_str_new(str.as_ptr() as *const _, str.len() as i64) }
+    unsafe { rb_utf8_str_new(str.as_ptr() as *const _, str.len().try_into().unwrap()) }
 }
 
 /// Produce a Ruby symbol from a Rust string slice
@@ -713,6 +739,59 @@ where
     ret
 }
 
+/// The VM lock held while running [with_vm_lock_lazy_barrier]'s closure.
+pub struct VmLock {
+    barrier: bool,
+}
+
+impl VmLock {
+    /// Stop other Ractors so code can be patched. Releases the VM lock while waiting for
+    /// them, so recheck anything read under it before this call.
+    pub fn take_barrier(&mut self) {
+        if !self.barrier {
+            unsafe { rb_vm_barrier() };
+            self.barrier = true;
+        }
+    }
+}
+
+/// Acquire the VM lock without stopping other Ruby threads and run `func`. Enough to read or
+/// update YJIT bookkeeping guarded by the VM lock; `func` must call [VmLock::take_barrier]
+/// before patching code.
+pub fn with_vm_lock_lazy_barrier<F, R>(loc: SourceLocation, func: F) -> R
+where
+    F: FnOnce(&mut VmLock) -> R,
+{
+    let file = loc.file.as_ptr();
+    let line = loc.line;
+    let mut recursive_lock_level: c_uint = 0;
+
+    unsafe { rb_jit_vm_lock(&mut recursive_lock_level, file, line) };
+    let mut lock = VmLock { barrier: false };
+
+    let ret = match catch_unwind(AssertUnwindSafe(|| func(&mut lock))) {
+        Ok(result) => result,
+        Err(_) => {
+            // Theoretically we can recover from some of these panics,
+            // but it's too late if the unwind reaches here.
+
+            let _ = catch_unwind(|| {
+                // IO functions can panic too.
+                eprintln!(
+                    "YJIT panicked while holding VM lock acquired at {}:{}. Aborting...",
+                    loc.file.to_string_lossy(),
+                    line,
+                );
+            });
+            std::process::abort();
+        }
+    };
+
+    unsafe { rb_jit_vm_unlock(&mut recursive_lock_level, file, line) };
+
+    ret
+}
+
 // Non-idiomatic capitalization for consistency with CRuby code
 #[allow(non_upper_case_globals)]
 pub const Qfalse: VALUE = VALUE(RUBY_Qfalse as usize);
@@ -749,12 +828,6 @@ mod manual_defs {
     pub const VM_CALL_ZSUPER : u32 = 1 << VM_CALL_ZSUPER_bit;
     pub const VM_CALL_OPT_SEND : u32 = 1 << VM_CALL_OPT_SEND_bit;
 
-    // From internal/struct.h - in anonymous enum, so we can't easily import it
-    pub const RSTRUCT_EMBED_LEN_MASK: usize = (RUBY_FL_USER7 | RUBY_FL_USER6 | RUBY_FL_USER5 | RUBY_FL_USER4 | RUBY_FL_USER3 |RUBY_FL_USER2 | RUBY_FL_USER1) as usize;
-
-    // From iseq.h - via a different constant, which seems to confuse bindgen
-    pub const ISEQ_TRANSLATED: usize = RUBY_FL_USER7 as usize;
-
     // We'll need to encode a lot of Ruby struct/field offsets as constants unless we want to
     // redeclare all the Ruby C structs and write our own offsetof macro. For now, we use constants.
     pub const RUBY_OFFSET_RBASIC_FLAGS: i32 = 0; // struct RBasic, field "flags"
@@ -763,8 +836,8 @@ mod manual_defs {
     pub const RUBY_OFFSET_RARRAY_AS_HEAP_PTR: i32 = 32; // struct RArray, subfield "as.heap.ptr"
     pub const RUBY_OFFSET_RARRAY_AS_ARY: i32 = 16; // struct RArray, subfield "as.ary"
 
-    pub const RUBY_OFFSET_RSTRUCT_AS_HEAP_PTR: i32 = 24; // struct RStruct, subfield "as.heap.ptr"
-    pub const RUBY_OFFSET_RSTRUCT_AS_ARY: i32 = 16; // struct RStruct, subfield "as.ary"
+    pub const RUBY_OFFSET_RSTRUCT_AS_HEAP_PTR: i32 = 32; // struct RStruct, subfield "as.heap.ptr"
+    pub const RUBY_OFFSET_RSTRUCT_AS_ARY: i32 = 24; // struct RStruct, subfield "as.ary"
 
     pub const RUBY_OFFSET_RSTRING_AS_HEAP_PTR: i32 = 24; // struct RString, subfield "as.heap.ptr"
     pub const RUBY_OFFSET_RSTRING_AS_ARY: i32 = 24; // struct RString, subfield "as.embed.ary"

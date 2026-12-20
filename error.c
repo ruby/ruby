@@ -27,10 +27,6 @@
 # include <sys/wait.h>
 #endif
 
-#if defined __APPLE__
-# include <AvailabilityMacros.h>
-#endif
-
 #include "internal.h"
 #include "internal/class.h"
 #include "internal/error.h"
@@ -47,6 +43,7 @@
 #include "ruby/encoding.h"
 #include "ruby/st.h"
 #include "ruby/util.h"
+#include "internal/vm.h"
 #include "ruby_assert.h"
 #include "vm_core.h"
 #include "yjit.h"
@@ -365,7 +362,7 @@ rb_warn_category(VALUE str, VALUE category)
     else {
         VALUE args[2];
         args[0] = str;
-        args[1] = rb_hash_new();
+        args[1] = rb_hash_new_capa(1);
         rb_hash_aset(args[1], sym_category, category);
         return rb_funcallv_kw(rb_mWarning, id_warn, 2, args, RB_PASS_KEYWORDS);
     }
@@ -544,7 +541,7 @@ deprecation_warning_enabled(void)
 }
 
 static void
-warn_deprecated(VALUE mesg, const char *removal, const char *suggest)
+warn_deprecated(VALUE mesg, const char *removal, const char *suggest, VALUE category)
 {
     rb_str_set_len(mesg, RSTRING_LEN(mesg) - 1);
     rb_str_cat_cstr(mesg, " is deprecated");
@@ -553,7 +550,7 @@ warn_deprecated(VALUE mesg, const char *removal, const char *suggest)
     }
     if (suggest) rb_str_catf(mesg, "; use %s instead", suggest);
     rb_str_cat_cstr(mesg, "\n");
-    rb_warn_category(mesg, ID2SYM(id_deprecated));
+    rb_warn_category(mesg, category);
 }
 
 void
@@ -562,7 +559,7 @@ rb_warn_deprecated(const char *fmt, const char *suggest, ...)
     if (!deprecation_warning_enabled()) return;
 
     with_warning_string_from(mesg, 0, fmt, suggest) {
-        warn_deprecated(mesg, NULL, suggest);
+        warn_deprecated(mesg, NULL, suggest, ID2SYM(id_deprecated));
     }
 }
 
@@ -572,7 +569,17 @@ rb_warn_deprecated_to_remove(const char *removal, const char *fmt, const char *s
     if (!deprecation_warning_enabled()) return;
 
     with_warning_string_from(mesg, 0, fmt, suggest) {
-        warn_deprecated(mesg, removal, suggest);
+        warn_deprecated(mesg, removal, suggest, ID2SYM(id_deprecated));
+    }
+}
+
+void
+rb_warn_to_remove(const char *removal, const char *fmt, const char *suggest, ...)
+{
+    if (NIL_P(ruby_verbose)) return;
+
+    with_warning_string_from(mesg, 0, fmt, suggest) {
+        warn_deprecated(mesg, removal, suggest, Qnil);
     }
 }
 
@@ -953,11 +960,6 @@ bug_important_message(FILE *out, const char *const msg, size_t len)
     fwrite(p, 1, endmsg - p, out);
 }
 
-#undef CRASH_REPORTER_MAY_BE_CREATED
-#if defined(__APPLE__) && \
-    (!defined(MAC_OS_X_VERSION_10_6) || MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_6 || defined(__POWERPC__)) /* 10.6 PPC case */
-# define CRASH_REPORTER_MAY_BE_CREATED
-#endif
 static void
 preface_dump(FILE *out)
 {
@@ -966,10 +968,6 @@ preface_dump(FILE *out)
         "-- Crash Report log information "
         "--------------------------------------------\n"
         "   See Crash Report log file in one of the following locations:\n"
-# ifdef CRASH_REPORTER_MAY_BE_CREATED
-        "     * ~/Library/Logs/CrashReporter\n"
-        "     * /Library/Logs/CrashReporter\n"
-# endif
         "     * ~/Library/Logs/DiagnosticReports\n"
         "     * /Library/Logs/DiagnosticReports\n"
         "   for more details.\n"
@@ -991,9 +989,6 @@ postscript_dump(FILE *out)
         "[IMPORTANT]"
         /*" ------------------------------------------------"*/
         "\n""Don't forget to include the Crash Report log file under\n"
-# ifdef CRASH_REPORTER_MAY_BE_CREATED
-        "CrashReporter or "
-# endif
         "DiagnosticReports directory in bug reports.\n"
         /*"------------------------------------------------------------\n"*/
         "\n";
@@ -1041,9 +1036,41 @@ bug_report_end(FILE *out, rb_pid_t pid)
     finish_report(out, pid);
 }
 
+/* Only the first thread to get here writes a report.  A second one -- another Ractor
+ * failing the same assertion, say -- would interleave into it and leave both
+ * unreadable [Bug #21146], so it waits for the writer to abort the process instead.
+ * The writer is let through again, for the crash-while-reporting path. */
+static const rb_execution_context_t *bug_reporter_ec;
+static rb_atomic_t bug_reporter_claimed;
+
+static bool
+bug_report_claim(void)
+{
+    const rb_execution_context_t *ec = rb_current_execution_context(false);
+
+    if (RUBY_ATOMIC_CAS(bug_reporter_claimed, 0, 1) == 0) {
+        bug_reporter_ec = ec;
+        return true;
+    }
+    if (ec != NULL && ec == bug_reporter_ec) {
+        return true;
+    }
+
+    /* Bounded, so a writer that hangs ends as a crash and not as a hang. */
+    for (int i = 0; i < 100; i++) {
+#ifdef _WIN32
+        Sleep(100);
+#else
+        struct timespec ts = { 0, 100 * 1000 * 1000 };
+        nanosleep(&ts, NULL);
+#endif
+    }
+    return false;
+}
+
 #define report_bug(file, line, fmt, ctx) do { \
     rb_pid_t pid = -1; \
-    FILE *out = bug_report_file(file, line, &pid); \
+    FILE *out = bug_report_claim() ? bug_report_file(file, line, &pid) : NULL; \
     if (out) { \
         bug_report_begin(out, fmt); \
         rb_vm_bugreport(ctx, out); \
@@ -1053,7 +1080,7 @@ bug_report_end(FILE *out, rb_pid_t pid)
 
 #define report_bug_valist(file, line, fmt, ctx, args) do { \
     rb_pid_t pid = -1; \
-    FILE *out = bug_report_file(file, line, &pid); \
+    FILE *out = bug_report_claim() ? bug_report_file(file, line, &pid) : NULL; \
     if (out) { \
         bug_report_begin_valist(out, fmt, args); \
         rb_vm_bugreport(ctx, out); \
@@ -1206,7 +1233,7 @@ rb_assert_failure_detail(const char *file, int line, const char *name, const cha
                          const char *fmt, ...)
 {
     rb_pid_t pid = -1;
-    FILE *out = bug_report_file(file, line, &pid);
+    FILE *out = bug_report_claim() ? bug_report_file(file, line, &pid) : NULL;
     if (out) {
         fputs("Assertion Failed: ", out);
         if (name) fprintf(out, "%s:", name);
@@ -1465,7 +1492,7 @@ static ID id_private_call_p, id_top, id_bottom;
 #undef rb_exc_new_cstr
 
 VALUE
-rb_exc_new(VALUE etype, const char *ptr, long len)
+rb_exc_new(VALUE etype, const char *ptr, rb_len_t len)
 {
     VALUE mesg = rb_str_new(ptr, len);
     return rb_class_new_instance(1, &mesg, etype);
@@ -1586,7 +1613,7 @@ exc_to_s(VALUE exc)
 /* FIXME: Include eval_error.c */
 void rb_error_write(VALUE errinfo, VALUE emesg, VALUE errat, VALUE str, VALUE opt, VALUE highlight, VALUE reverse);
 
-VALUE
+static VALUE
 rb_get_message(VALUE exc)
 {
     VALUE e = rb_check_funcall(exc, id_message, 0, 0);
@@ -1733,7 +1760,7 @@ exc_full_message(int argc, VALUE *argv, VALUE exc)
     order = check_order_keyword(opt);
 
     {
-        if (NIL_P(opt)) opt = rb_hash_new();
+        if (NIL_P(opt)) opt = rb_hash_new_capa(1);
         rb_hash_aset(opt, sym_highlight, highlight);
     }
 
@@ -1758,6 +1785,56 @@ static VALUE
 exc_message(VALUE exc)
 {
     return rb_funcallv(exc, idTo_s, 0, 0);
+}
+
+static VALUE
+load_decoration_gem(VALUE name)
+{
+    // Fire the autoload, which waits for a concurrent load to complete.
+    return rb_autoload_load(rb_cObject, (ID)name);
+}
+
+// Require error_highlight, did_you_mean, and syntax_suggest.
+// rb_define_gem_modules registers an autoload entry for each enabled gem.
+static void
+require_decoration_gems(void)
+{
+    // Loading must not disturb the caller's $!: it is called while
+    // displaying an exception. rb_protect does not preserve errinfo, so
+    // save and restore it around the requires, leaving $! untouched
+    // whether or not a require raises.
+    VALUE saved_errinfo = rb_errinfo();
+    static const char *const gems[] = {"ErrorHighlight", "DidYouMean", "SyntaxSuggest"};
+    for (size_t i = 0; i < numberof(gems); i++) {
+        int state;
+        rb_protect(load_decoration_gem, (VALUE)rb_intern(gems[i]), &state);
+        (void)state;
+    }
+    rb_set_errinfo(saved_errinfo);
+}
+
+// Load the decoration gems on the first error display instead of at boot.
+// In non-main Ractors rb_autoload_load delegates the load to the main
+// Ractor, so this works from any Ractor.
+// Returns whether the caller should re-dispatch to pick up the
+// detailed_message decorators the gems prepend.
+static bool
+lazy_load_decoration_gems(VALUE exc)
+{
+    // Re-dispatch only if the load has just prepended a decorator.
+    bool before = rb_method_basic_definition_p(CLASS_OF(exc), id_detailed_message);
+    require_decoration_gems();
+    bool after = rb_method_basic_definition_p(CLASS_OF(exc), id_detailed_message);
+    return before && !after;
+}
+
+// Load the decoration gems eagerly, e.g. from Process.warmup before a
+// pre-forking server forks, so the prepended detailed_message decorators
+// land in shared memory and do not bust method caches at runtime.
+void
+rb_eager_load_detailed_message_extension(void)
+{
+    require_decoration_gems();
 }
 
 /*
@@ -1808,6 +1885,10 @@ exc_message(VALUE exc)
 static VALUE
 exc_detailed_message(int argc, VALUE *argv, VALUE exc)
 {
+    if (lazy_load_decoration_gems(exc)) {
+        return rb_funcallv_kw(exc, id_detailed_message, argc, argv, RB_PASS_CALLED_KEYWORDS);
+    }
+
     VALUE opt;
 
     rb_scan_args(argc, argv, "0:", &opt);
@@ -1984,7 +2065,7 @@ exc_backtrace_locations(VALUE exc)
 static VALUE
 rb_check_backtrace(VALUE bt)
 {
-    long i;
+    rb_len_t i;
     static const char err[] = "backtrace must be an Array of String or an Array of Thread::Backtrace::Location";
 
     if (!NIL_P(bt)) {
@@ -2624,6 +2705,8 @@ name_err_mesg_to_str(VALUE obj)
         int state = 0;
         rb_encoding *usascii = rb_usascii_encoding();
 
+#define rb_memsearch_lit(str, v) \
+    rb_memsearch((str), rb_strlen_lit(str), RSTRING_PTR(v), RSTRING_LEN(v), rb_enc_get(v))
 #define FAKE_CSTR(v, str) rb_setup_fake_str((v), (str), rb_strlen_lit(str), usascii)
         c = s = FAKE_CSTR(&s_str, "");
         obj = ptr->recv;
@@ -2638,7 +2721,7 @@ name_err_mesg_to_str(VALUE obj)
             c = d = FAKE_CSTR(&d_str, "false");
             break;
           default:
-            if (strstr(RSTRING_PTR(mesg), "%2$s")) {
+            if (rb_memsearch_lit("%2$s", mesg) >= 0) {
                 d = rb_protect(name_err_mesg_receiver_name, obj, &state);
                 if (state || NIL_OR_UNDEF_P(d))
                     d = rb_protect(rb_inspect, obj, &state);
@@ -3453,6 +3536,13 @@ syserr_eqq(VALUE self, VALUE exc)
  */
 
 /*
+ *  Document-class: AbstractMethodError
+ *
+ *  Raised when an abstract method is called without being implemented
+ *  by a subclass.
+ */
+
+/*
  *  Document-class: NameError
  *
  *  Raised when a given name is invalid or undefined.
@@ -3742,6 +3832,7 @@ Init_Exception(void)
     rb_attr(rb_eLoadError, path, TRUE, FALSE, FALSE);
 
     rb_eNotImpError = rb_define_class("NotImplementedError", rb_eScriptError);
+    rb_define_class("AbstractMethodError", rb_eScriptError);
 
     rb_eNameError     = rb_define_class("NameError", rb_eStandardError);
     rb_define_method(rb_eNameError, "initialize", name_err_initialize, -1);
@@ -4269,15 +4360,6 @@ rb_warn_unchilled_literal(VALUE obj)
         }
         rb_warn_category(mesg, rb_warning_category_to_name(category));
     }
-}
-
-void
-rb_warn_unchilled_symbol_to_s(VALUE obj)
-{
-    rb_category_warn(
-        RB_WARN_CATEGORY_DEPRECATED,
-        "string returned by :%s.to_s will be frozen in the future", RSTRING_PTR(obj)
-    );
 }
 
 #undef rb_check_frozen

@@ -93,7 +93,7 @@ options and the extension's build options:
   [build fails]
   Gem files will remain installed in \\
   /path/to/gems/some_extension_gem-1.0 for inspection.
-  Results logged to /path/to/gems/some_extension_gem-1.0/gem_make.out
+  Results logged to /path/to/build_info/some_extension_gem-1.0.gem_make.out
   $ gem install some_extension_gem -- --with-extension-lib=/path/to/lib
   [build succeeds]
   $ gem list some_extension_gem
@@ -110,7 +110,7 @@ to write the specification by hand.  For example:
   [build fails]
   Gem files will remain installed in \\
   /path/to/gems/some_extension_gem-1.0 for inspection.
-  Results logged to /path/to/gems/some_extension_gem-1.0/gem_make.out
+  Results logged to /path/to/build_info/some_extension_gem-1.0.gem_make.out
   $ [cd /path/to/gems/some_extension_gem-1.0]
   $ [edit files or what-have-you and run make]
   $ gem spec ../../cache/some_extension_gem-1.0.gem --ruby > \\
@@ -152,6 +152,7 @@ You can use `i` command instead of `install`.
     end
 
     @installed_specs = []
+    @cooldown_skipped = []
 
     ENV.delete "GEM_PATH" if options[:install_dir].nil?
 
@@ -162,6 +163,8 @@ You can use `i` command instead of `install`.
     exit_code = install_gems
 
     show_installed
+
+    Gem::Cooldown.output_skipped_summary @cooldown_skipped
 
     say update_suggestion if eligible_for_update?
 
@@ -184,10 +187,12 @@ You can use `i` command instead of `install`.
 
     @installed_specs = specs
 
+    Gem::Cooldown.output_skipped_summary rs.resolver&.cooldown_skipped
+
     terminate_interaction
   end
 
-  def install_gem(name, version) # :nodoc:
+  def install_gem(name, version, compact_indexes = {}) # :nodoc:
     return if options[:conservative] &&
               !Gem::Dependency.new(name, version).matching_specs.empty?
 
@@ -195,7 +200,9 @@ You can use `i` command instead of `install`.
 
     dinst = Gem::DependencyInstaller.new options
 
-    request_set = dinst.resolve_dependencies name, req
+    request_set = dinst.resolve_dependencies name, req, compact_indexes: compact_indexes
+
+    dinst.fallback_messages.each {|message| say message }
 
     if options[:explain]
       say "Gems to install:"
@@ -207,11 +214,14 @@ You can use `i` command instead of `install`.
       @installed_specs.concat request_set.install options
     end
 
+    (@cooldown_skipped ||= []).concat dinst.cooldown_skipped
+
     show_install_errors dinst.errors
   end
 
   def install_gems # :nodoc:
     exit_code = 0
+    compact_indexes = {}
 
     get_all_gem_names_and_versions.each do |gem_name, gem_version|
       gem_version ||= options[:version]
@@ -220,7 +230,7 @@ You can use `i` command instead of `install`.
       suppress_suggestions = (domain == :local)
 
       begin
-        install_gem gem_name, gem_version
+        install_gem gem_name, gem_version, compact_indexes
       rescue Gem::InstallError => e
         alert_error "Error installing #{gem_name}:\n\t#{e.message}"
         exit_code |= 1

@@ -37,13 +37,20 @@ typedef struct rb_strterm_literal_struct {
     int term;	    /* ')' of `%q(...)` */
 } rb_strterm_literal_t;
 
+typedef struct {
+    int offset; /* bytes scanned */
+    int column; /* column after expanding tabs */
+    int line_indent; /* column of the first nonblank byte, if seen */
+} rb_parser_token_indent_t;
+
 typedef struct rb_strterm_heredoc_struct {
     rb_parser_string_t *lastline;	/* the string of line that contains `<<"END"` */
-    long offset;	/* the column of END in `<<"END"` */
+    rb_len_t offset;	/* the column of END in `<<"END"` */
     int sourceline;	/* lineno of the line that contains `<<"END"` */
     unsigned length;	/* the length of END in `<<"END"` */
     uint8_t quote;
     uint8_t func;
+    rb_parser_token_indent_t token_indent;
 } rb_strterm_heredoc_t;
 
 #define HERETERM_LENGTH_MAX UINT_MAX

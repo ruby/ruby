@@ -5,11 +5,12 @@ use std::ptr::addr_of_mut;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 use std::collections::HashMap;
+use std::ffi::CStr;
 
 use crate::codegen::CodegenGlobals;
 use crate::cruby::*;
 use crate::options::*;
-use crate::yjit::{yjit_enabled_p, YJIT_INIT_TIME};
+use crate::yjit::{yjit_enabled_p, rb_yjit_compiling_p, out_of_memory_p, YJIT_INIT_TIME};
 
 #[cfg(feature = "stats_allocator")]
 #[path = "../../jit/src/lib.rs"]
@@ -22,6 +23,14 @@ pub static mut rb_yjit_live_iseq_count: u64 = 0;
 /// Monotonically increasing total of how many ISEQs were allocated
 #[no_mangle]
 pub static mut rb_yjit_iseq_alloc_count: u64 = 0;
+
+/// Monotonically increasing total of time spent compiling.
+#[no_mangle]
+pub static mut rb_yjit_total_compile_time_ns: u64 = 0;
+
+// Time allocated for compilation. When going over, compilation is paused.
+#[no_mangle]
+pub static mut rb_yjit_max_compile_time_ns: u64 = 0;
 
 /// The number of bytes YJIT has allocated on the Rust heap.
 pub fn yjit_alloc_size() -> usize {
@@ -215,9 +224,9 @@ macro_rules! make_counters {
             }
 
             /// Get a counter name string
-            pub fn get_name(&self) -> String {
+            pub fn get_name(&self) -> &'static str {
                 match self {
-                    $( Counter::$counter_name => stringify!($counter_name).to_string() ),+
+                    $( Counter::$counter_name => stringify!($counter_name) ),+
                 }
             }
         }
@@ -332,7 +341,11 @@ make_counters! {
     send_ivar_set_method,
     send_zsuper_method,
     send_undef_method,
-    send_optimized_method_block_call,
+    send_bpp_dispatch,
+    send_bpp_not_simple,
+    send_bpp_megamorphic,
+    send_bpp_not_iseq_block,
+    send_bpp_arg0_splat,
     send_call_block,
     send_call_kwarg,
     send_call_multi_ractor,
@@ -376,6 +389,7 @@ make_counters! {
     send_args_splat_bmethod,
     send_args_splat_aref,
     send_args_splat_aset,
+    send_struct_aset_offset_too_large,
     send_args_splat_opt_call,
     send_iseq_splat_arity_error,
     send_splat_too_long,
@@ -416,6 +430,7 @@ make_counters! {
     invokeblock_iseq_arg0_wrong_len,
     invokeblock_iseq_not_inlined,
     invokeblock_ifunc_args_splat,
+    invokeblock_ifunc_kwarg,
     invokeblock_ifunc_kw_splat,
     invokeblock_proc,
     invokeblock_symbol,
@@ -440,11 +455,14 @@ make_counters! {
     guard_send_not_string,
     guard_send_respond_to_mid_mismatch,
     guard_send_str_aref_not_fixnum,
+    guard_send_str_bytesize_overflow,
+    guard_send_ary_length_overflow,
 
     guard_send_cfunc_bad_splat_vargs,
     guard_send_cfunc_block_not_nil,
 
     guard_invokesuper_me_changed,
+    guard_invokesuper_self_not_kind_of,
 
     guard_invokeblock_tag_changed,
     guard_invokeblock_iseq_block_changed,
@@ -691,7 +709,6 @@ pub extern "C" fn rb_yjit_get_exit_locations(_ec: EcPtr, _ruby_self: VALUE) -> V
 /// Warning: this is not fast because it requires a hash lookup, so don't use in tight loops
 #[no_mangle]
 pub extern "C" fn rb_yjit_incr_counter(counter_name: *const std::os::raw::c_char) {
-    use std::ffi::CStr;
     let counter_name = unsafe { CStr::from_ptr(counter_name).to_str().unwrap() };
     let counter_ptr = get_counter_ptr(counter_name);
     unsafe { *counter_ptr += 1 };
@@ -704,26 +721,34 @@ fn rb_yjit_gen_stats_dict(key: VALUE) -> VALUE {
         return Qnil;
     }
 
-    let hash = if key == Qnil {
-        unsafe { rb_hash_new() }
+    let (hash, key_name) = if key == Qnil {
+        (unsafe { rb_hash_new() }, None)
     } else {
-        Qnil
+        let name = unsafe { CStr::from_ptr(rb_id2name(rb_sym2id(key))) };
+        (Qnil, Some(name.to_bytes()))
     };
 
+    // Compare names rather than interning every stat name to find the requested key.
     macro_rules! set_stat {
         ($hash:ident, $name:expr, $value:expr) => {
-            let rb_key = rust_str_to_sym($name);
-            if key == rb_key {
-                return $value;
-            } else if hash != Qnil {
-                rb_hash_aset($hash, rb_key, $value);
+            if let Some(key_name) = key_name {
+                if key_name == $name.as_bytes() {
+                    return $value;
+                }
+            } else {
+                rb_hash_aset($hash, rust_str_to_sym($name), $value);
             }
         }
     }
 
+    extern "C" {
+        fn rb_uint2inum(n: usize) -> VALUE;
+    }
+
+    // Stats can be out of the Fixnum range, which is 31 bits on LLP64 (Windows)
     macro_rules! set_stat_usize {
         ($hash:ident, $name:expr, $value:expr) => {
-            set_stat!($hash, $name, VALUE::fixnum_from_usize($value));
+            set_stat!($hash, $name, rb_uint2inum($value));
         }
     }
 
@@ -745,14 +770,18 @@ fn rb_yjit_gen_stats_dict(key: VALUE) -> VALUE {
         set_stat_usize!(hash, "outlined_code_size", ocb.unwrap().code_size());
 
         // GCed pages
-        let freed_page_count = cb.num_freed_pages();
-        set_stat_usize!(hash, "freed_page_count", freed_page_count);
+        let mut freed_page_count_cache = None;
+        let mut freed_page_count = || {
+            let count = freed_page_count_cache.get_or_insert_with(|| cb.num_freed_pages());
+            *count
+        };
+        set_stat_usize!(hash, "freed_page_count", freed_page_count());
 
         // GCed code size
-        set_stat_usize!(hash, "freed_code_size", freed_page_count * cb.page_size());
+        set_stat_usize!(hash, "freed_code_size", freed_page_count() * cb.page_size());
 
         // Live pages
-        set_stat_usize!(hash, "live_page_count", cb.num_mapped_pages() - freed_page_count);
+        set_stat_usize!(hash, "live_page_count", cb.num_mapped_pages() - freed_page_count());
 
         // Size of memory region allocated for JIT code
         set_stat_usize!(hash, "code_region_size", cb.mapped_region_size());
@@ -783,14 +812,8 @@ fn rb_yjit_gen_stats_dict(key: VALUE) -> VALUE {
     // If we're not generating stats, put only default counters
     if !get_option!(gen_stats) {
         for counter in DEFAULT_COUNTERS {
-            // Get the counter value
-            let counter_ptr = get_counter_ptr(&counter.get_name());
-            let counter_val = unsafe { *counter_ptr };
-
-            // Put counter into hash
-            let key = &counter.get_name();
-            let value = VALUE::fixnum_from_usize(counter_val as usize);
-            unsafe { set_stat!(hash, key, value); }
+            let name = counter.get_name();
+            unsafe { set_stat!(hash, name, rb_uint2inum(*get_counter_ptr(name) as usize)); }
         }
 
         return hash;
@@ -823,12 +846,12 @@ fn rb_yjit_gen_stats_dict(key: VALUE) -> VALUE {
 
         set_stat_usize!(hash, "side_exit_count", side_exits as usize);
 
-        let total_exits = side_exits + *get_counter_ptr(&Counter::leave_interp_return.get_name());
+        let total_exits = side_exits + *get_counter_ptr(Counter::leave_interp_return.get_name());
         set_stat_usize!(hash, "total_exit_count", total_exits as usize);
 
         // Number of instructions that finish executing in YJIT.
         // See :count-placement: about the subtraction.
-        let retired_in_yjit = *get_counter_ptr(&Counter::yjit_insns_count.get_name()) - side_exits;
+        let retired_in_yjit = *get_counter_ptr(Counter::yjit_insns_count.get_name()) - side_exits;
 
         // Average length of instruction sequences executed by YJIT
         let avg_len_in_yjit: f64 = if total_exits > 0 {
@@ -871,7 +894,7 @@ fn rb_yjit_gen_stats_dict(key: VALUE) -> VALUE {
                 // Add the pairs to the dict
                 for (name, call_count) in pairs {
                     let key = rust_str_to_sym(name);
-                    let value = VALUE::fixnum_from_usize(call_count as usize);
+                    let value = unsafe { rb_uint2inum(call_count as usize) };
                     unsafe { rb_hash_aset(calls_hash, key, value); }
                 }
             }
@@ -1034,6 +1057,21 @@ pub extern "C" fn rb_yjit_reset_stats_bang(_ec: EcPtr, _ruby_self: VALUE) -> VAL
 }
 
 #[no_mangle]
+pub extern "C" fn rb_yjit_update_max_compile_time_ns(max_compile_time_ns: u64) {
+    unsafe {
+        rb_yjit_max_compile_time_ns = max_compile_time_ns;
+
+        if yjit_enabled_p() {
+            if rb_yjit_max_compile_time_ns == 0 || rb_yjit_max_compile_time_ns > rb_yjit_total_compile_time_ns {
+                rb_yjit_compiling_p = !out_of_memory_p();
+            } else {
+                rb_yjit_compiling_p = false;
+            }
+        }
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn rb_yjit_collect_binding_alloc() {
     incr_counter!(binding_allocations);
 }
@@ -1064,5 +1102,9 @@ pub fn with_compile_time<F, R>(func: F) -> R where F: FnOnce() -> R {
     let ret = func();
     let nanos = Instant::now().duration_since(start).as_nanos();
     incr_counter_by!(compile_time_ns, nanos);
+
+    unsafe {
+        rb_yjit_total_compile_time_ns += nanos as u64;
+    }
     ret
 }

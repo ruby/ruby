@@ -71,6 +71,27 @@ class TestVariable < Test::Unit::TestCase
     assert_equal "Athena", Zeus.class_variable_get(:@@rule)
   end
 
+  def test_raw_object_smallest_slot
+    assert_separately([], <<-"end;")
+      require 'objspace'
+      base_size = ObjectSpace.memsize_of(Object.new)
+
+      assert_equal base_size, ObjectSpace.memsize_of(Object.new)
+
+      object = Object.new
+      10.times do |i|
+        object.instance_variable_set("@iv_\#{i}", i)
+      end
+
+      assert_equal base_size, ObjectSpace.memsize_of(Object.new)
+
+      class TestClass
+      end
+
+      assert_equal base_size, ObjectSpace.memsize_of(TestClass.new)
+    end;
+  end
+
   def test_singleton_class_included_class_variable
     c = Class.new
     c.extend(Olympians)
@@ -155,6 +176,16 @@ class TestVariable < Test::Unit::TestCase
     n.class_variable_set(:@@x, 2)
     error = assert_raise(RuntimeError) { b.x }
     assert_match(/class variable @@x of .+ is overtaken by .+/, error.message)
+  end
+
+  def test_cvar_cache_invalidated_by_remove_class_variable
+    c = Class.new do
+      class_variable_set(:@@x, 1)
+      class_eval "def self.x; @@x; end"
+    end
+    assert_equal 1, c.x # warm cache
+    assert_equal 1, c.remove_class_variable(:@@x)
+    assert_raise_with_message(NameError, /uninitialized class variable @@x/) { c.x }
   end
 
   def test_cvar_overtaken_by_module
@@ -500,7 +531,6 @@ class TestVariable < Test::Unit::TestCase
   end
 
   def test_exivar_resize_with_compaction_stress
-    omit "compaction doesn't work well on s390x" if RUBY_PLATFORM =~ /s390x/ # https://github.com/ruby/ruby/pull/5077
     objs = 10_000.times.map do
       ExIvar.new
     end

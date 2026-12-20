@@ -45,7 +45,11 @@ class Gem::Commands::CertCommand < Gem::Command
     end
 
     add_option("-A", "--key-algorithm ALGORITHM",
-               "Select which key algorithm to use for --build") do |algorithm, options|
+               "Select key algorithm for --build from",
+               "RSA, DSA, EC, ML-DSA-44, ML-DSA-65,",
+               "or ML-DSA-87. Defaults to "\
+               "#{Gem::Security::DEFAULT_KEY_ALGORITHM},",
+               "or RSA where it is unavailable.") do |algorithm, options|
       options[:key_algorithm] = algorithm
     end
 
@@ -96,13 +100,12 @@ class Gem::Commands::CertCommand < Gem::Command
     check_openssl
     passphrase = ENV["GEM_PRIVATE_KEY_PASSPHRASE"]
     key = OpenSSL::PKey.read File.read(key_file), passphrase
-    raise Gem::OptionParser::InvalidArgument,
-      "#{key_file}: private key not found" unless key.private?
     key
   rescue Errno::ENOENT
     raise Gem::OptionParser::InvalidArgument, "#{key_file}: does not exist"
   rescue OpenSSL::PKey::PKeyError, ArgumentError
-    raise Gem::OptionParser::InvalidArgument, "#{key_file}: invalid RSA, DSA, or EC key"
+    raise Gem::OptionParser::InvalidArgument, "#{key_file}: invalid "\
+      "RSA, DSA, EC, ML-DSA-44, ML-DSA-65, or ML-DSA-87 key"
   end
 
   def execute
@@ -140,33 +143,30 @@ class Gem::Commands::CertCommand < Gem::Command
       raise Gem::CommandLineError, "Invalid email address #{email}"
     end
 
-    key, key_path = build_key
-    cert_path = build_cert email, key
+    if options[:key]
+      key = options[:key]
+      cert = build_cert email, key
+    else
+      passphrase = ask_for_new_passphrase
+      key, cert, algorithm = build_key_and_cert email
+    end
 
+    cert_path = Gem::Security.write_certificate cert, "gem-public_cert.pem"
     say "Certificate: #{cert_path}"
 
-    if key_path
-      say "Private Key: #{key_path}"
-      say "Don't forget to move the key file to somewhere private!"
-    end
+    return if options[:key]
+
+    key_path = Gem::Security.write_private_key key, "gem-private_key.pem", 0o600, passphrase
+    say "Private Key: #{key_path}"
+    say "Don't forget to move the key file to somewhere private!"
+
+    return unless algorithm.downcase.start_with?("ml-dsa")
+
+    alert "Installing gems signed with this key under a trust policy (-P) " \
+          "needs RubyGems 4.1 or later and OpenSSL 3.5 or later."
   end
 
-  def build_cert(email, key) # :nodoc:
-    expiration_length_days = options[:expiration_length_days] ||
-                             Gem.configuration.cert_expiration_length_days
-
-    cert = Gem::Security.create_cert_email(
-      email,
-      key,
-      Gem::Security::ONE_DAY * expiration_length_days
-    )
-
-    Gem::Security.write cert, "gem-public_cert.pem"
-  end
-
-  def build_key # :nodoc:
-    return options[:key] if options[:key]
-
+  def ask_for_new_passphrase # :nodoc:
     passphrase = ask_for_password "Passphrase for your Private Key:"
     say "\n"
 
@@ -176,11 +176,32 @@ class Gem::Commands::CertCommand < Gem::Command
     raise Gem::CommandLineError,
           "Passphrase and passphrase confirmation don't match" unless passphrase == passphrase_confirmation
 
+    passphrase
+  end
+
+  def build_cert(email, key) # :nodoc:
+    expiration_length_days = options[:expiration_length_days] ||
+                             Gem.configuration.cert_expiration_length_days
+
+    Gem::Security.create_cert_email(
+      email,
+      key,
+      Gem::Security::ONE_DAY * expiration_length_days
+    )
+  end
+
+  def build_key_and_cert(email) # :nodoc:
     algorithm = options[:key_algorithm] || Gem::Security::DEFAULT_KEY_ALGORITHM
     key = Gem::Security.create_key(algorithm)
-    key_path = Gem::Security.write key, "gem-private_key.pem", 0o600, passphrase
+    [key, build_cert(email, key), algorithm]
+  rescue Gem::Security::Exception => e
+    raise if options[:key_algorithm]
 
-    [key, key_path]
+    fallback = Gem::Security::DEFAULT_FALLBACK_KEY_ALGORITHM
+    alert_warning "#{e.message} Falling back to #{fallback}. " \
+                  "Use --key-algorithm to choose the algorithm."
+    key = Gem::Security.create_key(fallback)
+    [key, build_cert(email, key), fallback]
   end
 
   def certificates_matching(filter)
@@ -298,7 +319,7 @@ For further reading on signing gems see `ri Gem::Security`.
 
     cert = Gem::Security.sign cert, issuer_key, issuer_cert
 
-    Gem::Security.write cert, cert_file, permissions
+    Gem::Security.write_certificate cert, cert_file, permissions
   end
 
   def sign_certificates # :nodoc:

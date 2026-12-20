@@ -9,7 +9,7 @@ bundle-outdated(1) -- List installed gems with newer versions available
                         [--filter-strict | --strict]
                         [--update-strict]
                         [--parseable | --porcelain]
-                        [--group=GROUP]
+                        [--group=GROUP[ GROUP...]]
                         [--groups]
                         [--patch|--minor|--major]
                         [--filter-major]
@@ -45,8 +45,9 @@ are up to date, Bundler will exit with a status of 0. Otherwise, it will exit 1.
 * `--parseable`, `--porcelain`:
    Use minimal formatting for more parseable output.
 
-* `--group=GROUP`:
-  List gems from a specific group.
+* `--group=<list>`:
+  A space-separated list of groups of gems to list. Name gems before this
+  option, as in `bundle outdated rails --group default`.
 
 * `--groups`:
   List gems organized by groups.
@@ -55,7 +56,7 @@ are up to date, Bundler will exit with a status of 0. Otherwise, it will exit 1.
   Prefer updating only to next minor version.
 
 * `--major`:
-  Prefer updating to next major version (default).
+  Prefer updating to latest major version (default).
 
 * `--patch`:
   Prefer updating only to next patch version.
@@ -76,7 +77,13 @@ are up to date, Bundler will exit with a status of 0. Otherwise, it will exit 1.
   Annotate (rather than hide) versions that are still inside the
   cooldown window of <number> days. The prose output appends "in
   cooldown for Nd more days" and the table form adds "(cooldown Nd)" to
-  the Latest column. See `cooldown` in bundle-config(1).
+  the Latest column. When a version outside the window is newer than the
+  installed one, the prose output also appends "newest out of cooldown
+  X" and the table form becomes "(cooldown Nd, X out of cooldown)".
+  With `--filter-strict` (or `--patch`, `--minor`, `--major`, which
+  imply it), "newest" is already the cooldown-filtered resolved version,
+  so none of these annotations appear. See `cooldown` in
+  bundle-config(1).
 
 ## PATCH LEVEL OPTIONS
 

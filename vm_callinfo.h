@@ -27,6 +27,7 @@ enum vm_call_flag_bits {
     VM_CALL_KW_SPLAT_MUT_bit,   // kw splat hash can be modified (to avoid allocating a new one)
     VM_CALL_ARGS_SPLAT_MUT_bit, // args splat can be modified (to avoid allocating a new one)
     VM_CALL_FORWARDING_bit,     // m(...)
+    VM_CALL_IGNORE_REFINEMENTS_bit, // internal flag: ignore the caller's refinements (initialize call of opt_new)
     VM_CALL__END
 };
 
@@ -44,6 +45,7 @@ enum vm_call_flag_bits {
 #define VM_CALL_KW_SPLAT_MUT    (0x01 << VM_CALL_KW_SPLAT_MUT_bit)
 #define VM_CALL_ARGS_SPLAT_MUT  (0x01 << VM_CALL_ARGS_SPLAT_MUT_bit)
 #define VM_CALL_FORWARDING      (0x01 << VM_CALL_FORWARDING_bit)
+#define VM_CALL_IGNORE_REFINEMENTS (0x01 << VM_CALL_IGNORE_REFINEMENTS_bit)
 
 struct rb_callinfo_kwarg {
     int keyword_len;
@@ -324,10 +326,11 @@ enum vm_cc_type {
     cc_type_refinement,
 };
 
-extern const struct rb_callcache *rb_vm_empty_cc(void);
-extern const struct rb_callcache *rb_vm_empty_cc_for_super(void);
+extern const struct rb_callcache rb_vm_empty_cc;
+extern const struct rb_callcache rb_vm_empty_cc_for_super;
+extern const struct rb_callcache rb_vm_uncached_cc;
 
-#define vm_cc_empty() rb_vm_empty_cc()
+#define vm_cc_empty() (&rb_vm_empty_cc)
 
 static inline VALUE
 cc_check_class(VALUE klass)
@@ -439,11 +442,26 @@ vm_cc_valid(const struct rb_callcache *cc)
     return !UNDEF_P(cc->klass);
 }
 
+/* Whether another ractor may have invalidated this cc mid-use (see
+ * vm_cc_invalidate()). Extensions cannot use rb_multi_ractor_p() here: with
+ * assertions enabled at -O0 (e.g. --enable-yjit=dev on macOS) the inline
+ * materializes references to core-internal globals (ruby_current_vm_ptr,
+ * ruby_single_main_ractor) that are not exported to them, and objspace.bundle
+ * fails to load. RUBY_EXPORT marks a core TU. */
+#ifdef RUBY_EXPORT
+# define VM_CC_RACED_P() rb_multi_ractor_p()
+#else
+# define VM_CC_RACED_P() true
+#endif
+
 static inline const struct rb_callable_method_entry_struct *
 vm_cc_cme(const struct rb_callcache *cc)
 {
     VM_ASSERT(IMEMO_TYPE_P(cc, imemo_callcache));
-    VM_ASSERT(cc->klass != Qundef || !vm_cc_markable(cc) || vm_cc_invalid_super(cc));
+    // VM_CC_RACED_P(): another ractor can invalidate this cc (klass = Qundef)
+    // while a call using it is in flight; cme_/call_ stay intact, so the call
+    // proceeds with the method resolved before the redefinition.
+    VM_ASSERT(cc->klass != Qundef || !vm_cc_markable(cc) || vm_cc_invalid_super(cc) || VM_CC_RACED_P());
     VM_ASSERT(cc_check_class(cc->klass));
     VM_ASSERT(cc->call_ == NULL   || // not initialized yet
               !vm_cc_markable(cc) ||
@@ -458,7 +476,7 @@ vm_cc_call(const struct rb_callcache *cc)
 {
     VM_ASSERT(IMEMO_TYPE_P(cc, imemo_callcache));
     VM_ASSERT(cc->call_ != NULL);
-    VM_ASSERT(cc->klass != Qundef || !vm_cc_markable(cc) || vm_cc_invalid_super(cc));
+    VM_ASSERT(cc->klass != Qundef || !vm_cc_markable(cc) || vm_cc_invalid_super(cc) || VM_CC_RACED_P());
     VM_ASSERT(cc_check_class(cc->klass));
     return cc->call_;
 }
@@ -517,7 +535,7 @@ vm_cc_call_set(const struct rb_callcache *cc, vm_call_handler call)
 static inline void
 set_vm_cc_ivar(const struct rb_callcache *cc)
 {
-    *(VALUE *)&cc->flags |= VM_CALLCACHE_IVAR;
+    rb_obj_flags_update_atomic((VALUE)cc, VM_CALLCACHE_IVAR, 0);
 }
 
 static inline bool
@@ -565,7 +583,7 @@ vm_cc_bf_set(const struct rb_callcache *cc, const struct rb_builtin_function *bf
     VM_ASSERT(IMEMO_TYPE_P(cc, imemo_callcache));
     VM_ASSERT(cc != vm_cc_empty());
     *(const struct rb_builtin_function **)&cc->aux_.bf = bf;
-    *(VALUE *)&cc->flags |= VM_CALLCACHE_BF;
+    rb_obj_flags_update_atomic((VALUE)cc, VM_CALLCACHE_BF, 0);
 }
 
 static inline bool
@@ -601,11 +619,19 @@ struct rb_class_cc_entries {
     int len;
     const struct rb_callable_method_entry_struct *cme;
     struct rb_class_cc_entries_entry {
-        unsigned int argc;
-        unsigned int flag;
         const struct rb_callcache *cc;
+        unsigned int argc;
+        unsigned short flag;
+        unsigned short kw_len;
     } entries[FLEX_ARY_LEN];
 };
+
+/* entries[].flag is an unsigned short, so every VM_CALL flag bit must fit in 16 bits. */
+STATIC_ASSERT(cc_entries_flag_fits_in_short, VM_CALL__END <= 16);
+
+/* entries[].kw_len is an unsigned short, so a call site cannot carry, nor a method
+   declare, more keyword arguments than this.  Enforced at compile time. */
+#define VM_CALL_KW_LEN_MAX UINT16_MAX
 
 static inline size_t
 vm_ccs_alloc_size(size_t capa)
@@ -625,12 +651,23 @@ vm_ccs_p(const struct rb_class_cc_entries *ccs)
 }
 
 static inline bool
+vm_cc_check_cme_unlocked(const struct rb_callcache *cc, const rb_callable_method_entry_t *cme)
+{
+    return vm_cc_cme(cc) == cme ||
+        (cme->def->iseq_overload && vm_cc_cme(cc) == rb_vm_lookup_overloaded_cme(cme));
+}
+
+static inline bool
 vm_cc_check_cme(const struct rb_callcache *cc, const rb_callable_method_entry_t *cme)
 {
     bool valid;
-    RB_VM_LOCKING_NO_BARRIER() {
-        valid = vm_cc_cme(cc) == cme ||
-            (cme->def->iseq_overload && vm_cc_cme(cc) == rb_vm_lookup_overloaded_cme(cme));
+    if (rb_current_execution_context(false) == NULL) {
+        valid = vm_cc_check_cme_unlocked(cc, cme);
+    }
+    else {
+        RB_VM_LOCKING_NO_BARRIER() {
+            valid = vm_cc_check_cme_unlocked(cc, cme);
+        }
     }
     if (valid) {
         return true;
@@ -640,8 +677,8 @@ vm_cc_check_cme(const struct rb_callcache *cc, const rb_callable_method_entry_t 
 
         fprintf(stderr, "iseq_overload:%d, cme:%p (def:%p), cm_cc_cme(cc):%p (def:%p)\n",
                 (int)cme->def->iseq_overload,
-                cme, cme->def,
-                vm_cc_cme(cc), vm_cc_cme(cc)->def);
+                (void *)cme, (void *)cme->def,
+                (void *)vm_cc_cme(cc), (void *)vm_cc_cme(cc)->def);
         rp(cme);
         rp(vm_cc_cme(cc));
         rp(rb_vm_lookup_overloaded_cme(cme));

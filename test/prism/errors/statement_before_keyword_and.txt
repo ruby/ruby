@@ -1,0 +1,13 @@
+alias x y and z
+          ^~~ unexpected 'and', expecting end-of-input
+          ^~~ unexpected 'and', ignoring it
+alias $x $y and z
+            ^~~ unexpected 'and', expecting end-of-input
+            ^~~ unexpected 'and', ignoring it
+undef x and z
+        ^~~ unexpected 'and', expecting end-of-input
+        ^~~ unexpected 'and', ignoring it
+END {} and z
+       ^~~ unexpected 'and', expecting end-of-input
+       ^~~ unexpected 'and', ignoring it
+

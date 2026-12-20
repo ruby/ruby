@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 require 'test/unit'
 require 'date'
+require 'rbconfig/sizeof'
 
 class TestDateStrftime < Test::Unit::TestCase
 
@@ -186,15 +187,14 @@ class TestDateStrftime < Test::Unit::TestCase
     (-24..24).collect{|x| '%+.2d' % x}.each do |hh|
       %w(00 30).each do |mm|
 	r = hh + mm
-	next if r.end_with?('2430')
+	next if r.end_with?('2400', '2430')
 	d = DateTime.parse(s + hh + mm)
 	assert_equal(r, d.strftime('%z'))
       end
     end
-    %w[+2430 -2430].each do |r|
-      assert_warning(/invalid offset/) do
-        DateTime.parse(s + r)
-      end
+    %w[+2400 -2400 +2430 -2430].each do |r|
+      d = DateTime.parse(s + r)
+      assert_equal(0, d.offset)
     end
   end
 
@@ -332,12 +332,33 @@ class TestDateStrftime < Test::Unit::TestCase
     assert_equal('01234567890', d.strftime('%_11N'))
   end
 
+  def test_strftime__wide_precision_N
+    assert_equal('3' * 1000, DateTime.new(2001, 2, 3, 4, 5, Rational(1, 3)).strftime('%1000N'))
+    assert_equal('0' * 999 + '1', DateTime.new(2001, 2, 3, 4, 5, Rational(1, 10**1000)).strftime('%1000N'))
+  end
+
+  def test_strftime__wide_precision_N_performance
+    pre = ->(n) {[DateTime.new(2001, 2, 3, 4, 5, Rational(1, 10**n)), "%#{n}N" + " " * (n / 1000)]}
+    assert_linear_performance([1_000, 10_000, 100_000], rehearsal: 10, pre: pre) do |d, fmt|
+      d.strftime(fmt)
+    end
+  end
+
   def test_strftime__gnuext_z # coreutils
     d = DateTime.parse('2006-08-08T23:15:33+09:08:07')
     assert_equal('+0908', d.strftime('%z'))
     assert_equal('+09:08', d.strftime('%:z'))
     assert_equal('+09:08:07', d.strftime('%::z'))
     assert_equal('+09:08:07', d.strftime('%:::z'))
+
+    d = DateTime.parse('2001-02-03T04:05:06+09:00')
+    assert_equal('+' + '0' * 16380 + '9', d.strftime('%16382:::z'))
+    assert_equal(' ' * 16380 + '+9', d.strftime('%_16382:::z'))
+
+    max = RbConfig::LIMITS["INT_MAX"]
+    all_assertions_foreach(nil, *%W[%#{max}z %#{max}:z %#{max}::z %#{max}:::z]) do |z|
+      assert_raise(Errno::ERANGE) {d.strftime(z)}
+    end
   end
 
   def test_strftime__gnuext_complex
@@ -382,6 +403,10 @@ class TestDateStrftime < Test::Unit::TestCase
     assert_equal('Sat, 03 Feb 2001 00:00:00 GMT', d.httpdate)
     assert_equal('H13.02.03T00:00:00+00:00', d.jisx0301)
 
+    d = DateTime.new(2001,2,3,23,59,59,'+09:00')
+    assert_equal('Sat, 3 Feb 2001 23:59:59 +0900', d.rfc2822)
+    assert_equal('Sat, 03 Feb 2001 14:59:59 GMT', d.httpdate)
+
     d2 = DateTime.parse('2001-02-03T04:05:06.123456')
     assert_equal('2001-02-03T04:05:06.123+00:00', d2.iso8601(3))
     assert_equal('2001-02-03T04:05:06.123+00:00', d2.rfc3339(3))
@@ -411,6 +436,7 @@ class TestDateStrftime < Test::Unit::TestCase
     assert_equal('H18.09.01', Date.parse('2006-09-01').jisx0301)
     assert_equal('H31.04.30', Date.parse('2019-04-30').jisx0301)
     assert_equal('R01.05.01', Date.parse('2019-05-01').jisx0301)
+    assert_equal('R100.05.01', Date.new(2118,5,1).jisx0301)
 
     assert_equal(d2, DateTime.iso8601('2001-02-03T04:05:06.123456+00:00', limit: 64))
     assert_equal(d2, DateTime.rfc3339('2001-02-03T04:05:06.123456+00:00', limit: 64))
@@ -443,6 +469,9 @@ class TestDateStrftime < Test::Unit::TestCase
     }
     assert_raise(ArgumentError, Errno::ERANGE) {
       DateTime.new(2000,1,1).strftime("%2147483647c")
+    }
+    assert_raise(ArgumentError, Errno::ERANGE) {
+      Date.new(2000,1,1).strftime("%99Y%924Y%1024Y%2048Y%4096Y%8192Y%16384Y%32768Y%Y")
     }
   end
 end

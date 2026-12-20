@@ -29,7 +29,6 @@ class IseqDisassembler:
     TS_IVC      = b'A'[0]
     TS_ICVARC   = b'J'[0]
     TS_ID       = b'I'[0]
-    TS_ISE      = b'T'[0]
     TS_ISEQ     = b'S'[0]
     TS_OFFSET   = b'O'[0]
     TS_VALUE    = b'V'[0]
@@ -46,7 +45,6 @@ class IseqDisassembler:
             TS_VALUE: "(VALUE)%0#x",
             TS_OFFSET: "%d",
             TS_ISEQ: "(rb_iseq_t *)%0#x",
-            TS_ISE: "(iseq_inline_storage_entry *)%0#x",
             TS_ID: "ID: %0#x",
             TS_IVC: "(struct iseq_inline_iv_cache_entry *)%0#x",
             TS_ICVARC: "(struct iseq_inline_cvar_cache_entry *)%0#x",

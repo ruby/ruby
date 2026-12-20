@@ -13,7 +13,6 @@
 
 **********************************************************************/
 
-#include "internal.h"
 #include "internal/gc.h"
 #include "ruby/debug.h"
 #include "objspace.h"
@@ -28,7 +27,7 @@ struct traceobj_arg {
 };
 
 static const char *
-make_unique_str(st_table *tbl, const char *str, long len)
+make_unique_str(st_table *tbl, const char *str, rb_len_t len)
 {
     if (!str) {
         return NULL;
@@ -95,11 +94,10 @@ newobj_i(VALUE tpval, void *data)
     st_data_t v;
 
     if (st_lookup(arg->object_table, (st_data_t)obj, &v)) {
-        /* keep_remains kept this slot's entry after its object was freed. The
-         * allocator has now reused that address, so recycle the dead entry's
-         * info. A living entry here would mean two live objects at one address. */
+        /* The allocator reused this address: recycle the stale entry.  It can still
+         * be marked living -- an object in a non-main objspace dies without a
+         * FREEOBJ hook (they are restricted to the main objspace). */
         info = (struct allocation_info *)v;
-        assert(!info->living);
         delete_unique_str(arg->str_table, info->path);
         delete_unique_str(arg->str_table, info->class_path);
     }
@@ -162,13 +160,19 @@ allocation_info_tracer_memsize(const void *ptr)
     return size;
 }
 
+struct allocation_info_weak_reference_arg {
+    struct traceobj_arg *arg;
+    void *objspace;
+};
+
 static int
 allocation_info_tracer_weak_reference_i(st_data_t key, st_data_t value, st_data_t data)
 {
-    struct traceobj_arg *arg = (struct traceobj_arg *)data;
+    struct allocation_info_weak_reference_arg *wrarg = (struct allocation_info_weak_reference_arg *)data;
+    struct traceobj_arg *arg = wrarg->arg;
     struct allocation_info *info = (struct allocation_info *)value;
 
-    if (rb_gc_handle_weak_references_alive_p((VALUE)key)) {
+    if (rb_gc_handle_weak_references_alive_p(wrarg->objspace, (VALUE)key)) {
         return ST_CONTINUE;
     }
 
@@ -186,11 +190,12 @@ allocation_info_tracer_weak_reference_i(st_data_t key, st_data_t value, st_data_
 }
 
 static void
-allocation_info_tracer_weak_reference(void *ptr)
+allocation_info_tracer_weak_reference(void *ptr, void *objspace)
 {
     struct traceobj_arg *arg = (struct traceobj_arg *)ptr;
+    struct allocation_info_weak_reference_arg wrarg = {arg, objspace};
 
-    st_foreach(arg->object_table, allocation_info_tracer_weak_reference_i, (st_data_t)arg);
+    st_foreach(arg->object_table, allocation_info_tracer_weak_reference_i, (st_data_t)&wrarg);
 }
 
 static int
@@ -390,7 +395,7 @@ object_allocations_reporter_i(st_data_t key, st_data_t val, st_data_t ptr)
     fprintf(out, "@%s:%lu", info->path ? info->path : "", info->line);
     if (!NIL_P(info->mid)) {
         VALUE m = rb_sym2str(info->mid);
-        fprintf(out, " (%s)", RSTRING_PTR(m));
+        fprintf(out, " (%.*s)", RSTRING_LENINT(m), RSTRING_PTR(m));
     }
     fprintf(out, ")\n");
 
@@ -477,7 +482,7 @@ allocation_sourceline(VALUE self, VALUE obj)
     struct allocation_info *info = lookup_allocation_info(obj);
 
     if (info) {
-        return INT2FIX(info->line);
+        return LONG2NUM(info->line);
     }
     else {
         return Qnil;

@@ -1,8 +1,9 @@
 #ifndef RUBY_SHAPE_H
 #define RUBY_SHAPE_H
 
+#include "internal/symbol.h"
 #include "internal/gc.h"
-#include "internal/struct.h"
+#include "internal/imemo.h"
 
 typedef uint8_t attr_index_t;
 typedef uint32_t shape_id_t;
@@ -29,11 +30,14 @@ STATIC_ASSERT(shape_id_num_bits, SHAPE_ID_NUM_BITS == sizeof(shape_id_t) * CHAR_
 //      26 SHAPE_ID_FL_COMPLEX
 //              The object is backed by a `st_table`.
 //      27 SHAPE_ID_FL_FROZEN
-//              Whether the object is frozen or not.
+//              Whether field writes are refused: either the object is frozen, or it
+//              became shareable while unfrozen (see rb_obj_set_shareable in ractor.c).
 //      28 SHAPE_ID_FL_HAS_OBJECT_ID
 //              Whether the object has an `SHAPE_OBJ_ID` transition.
 //      29-30 SHAPE_ID_LAYOUT_MASK
 //              The object's physical field layout.
+
+STATIC_ASSERT(robject_rdata_fields_offset, offsetof(struct RObject, as.extended) == offsetof(struct RTypedData, fields_obj));
 
 enum shape_id_fl_type {
 #define RBIMPL_SHAPE_ID_FL(n) (1<<(SHAPE_ID_FL_USHIFT+n))
@@ -52,19 +56,25 @@ enum shape_id_fl_type {
     // are found in the fields_obj found on the rclass struct
     SHAPE_ID_LAYOUT_RCLASS = RBIMPL_SHAPE_ID_FL(3),
 
-    // Means this object is an RData or RTypedData and IVs are found in the
-    // fields_obj found on the RData/RTypedData struct
-    SHAPE_ID_LAYOUT_RDATA = RBIMPL_SHAPE_ID_FL(4),
+    // Means this object is an extened RObject or a RTypedData and IVs are found in the
+    // fields_obj found on the RObject/RTypedData struct at offset `sizeof(VALUE) * 2`.
+    SHAPE_ID_LAYOUT_EXTENDED = RBIMPL_SHAPE_ID_FL(4),
+    SHAPE_ID_LAYOUT_RDATA = SHAPE_ID_LAYOUT_EXTENDED,
 
     // Means this is a complicated object: boxable classes, structs, objects
     // that store IVs on the geniv table
-    SHAPE_ID_LAYOUT_OTHER = SHAPE_ID_LAYOUT_RCLASS | SHAPE_ID_LAYOUT_RDATA,
+    SHAPE_ID_LAYOUT_OTHER = SHAPE_ID_LAYOUT_RCLASS | SHAPE_ID_LAYOUT_EXTENDED,
 
     SHAPE_ID_LAYOUT_MASK = SHAPE_ID_LAYOUT_OTHER,
 
     SHAPE_ID_FL_NON_CANONICAL_MASK = SHAPE_ID_FL_FROZEN | SHAPE_ID_FL_HAS_OBJECT_ID,
     SHAPE_ID_FLAGS_MASK = SHAPE_ID_CAPACITY_MASK | SHAPE_ID_FL_NON_CANONICAL_MASK | SHAPE_ID_FL_COMPLEX | SHAPE_ID_LAYOUT_MASK,
 
+    // These parts of the shape id are specific to the object.
+    // Typically, when replicating a shape transition from an object to
+    // its IMEMO/fields, these bits should be stripped.
+    // All other bits are shared between an IMEMO/fields and its owner.
+    SHAPE_ID_FL_PRIVATE_MASK = SHAPE_ID_LAYOUT_MASK|SHAPE_ID_CAPACITY_MASK,
 #undef RBIMPL_SHAPE_ID_FL
 };
 
@@ -89,17 +99,8 @@ typedef uint32_t redblack_id_t;
 
 #define SHAPE_MAX_VARIATIONS 8
 
-// TODO: Fix this so that the max capacity does not depend on the CPU architecture
-#if RBASIC_SHAPE_ID_FIELD
-# define SHAPE_MAX_CAPACITY 125
-#else
-# define SHAPE_MAX_CAPACITY 126
-#endif
-
 #define INVALID_SHAPE_ID (SHAPE_BUFFER_SIZE - 1)
 #define ATTR_INDEX_NOT_SET ((attr_index_t)-1)
-
-STATIC_ASSERT(shape_max_capacity, SHAPE_MAX_CAPACITY <= SHAPE_ID_CAPACITY_MAX);
 
 #define ROOT_SHAPE_ID                   0x0
 #define ROOT_SHAPE_WITH_OBJ_ID          0x1
@@ -109,12 +110,12 @@ STATIC_ASSERT(shape_max_capacity, SHAPE_MAX_CAPACITY <= SHAPE_ID_CAPACITY_MAX);
 enum shape_type {
     SHAPE_ROOT,
     SHAPE_IVAR,
-    SHAPE_OBJ_ID,
+    SHAPE_OBJ_ID
 };
 
 struct rb_shape {
     VALUE edges; // id_table from ID (ivar) to next shape
-    ID edge_name; // ID (ivar) for transition from parent to rb_shape
+    rb_id_serial_t edge_serial; // rb_id_serial_t (ivar) for transition from parent to rb_shape
     redblack_id_t ancestor_index;
     shape_id_t parent_offset;
     attr_index_t next_field_index; // Fields are either ivars or internal properties like `object_id`
@@ -134,6 +135,9 @@ enum shape_flags {
 
 typedef struct {
     rb_shape_t *shape_list;
+    attr_index_t max_capacity;
+    ID id_object_id;
+    rb_id_serial_t serial_object_id;
 } rb_shape_tree_t;
 
 RUBY_SYMBOL_EXPORT_BEGIN
@@ -143,12 +147,20 @@ RUBY_SYMBOL_EXPORT_END
 size_t rb_shapes_cache_size(void);
 size_t rb_shapes_count(void);
 
+static inline attr_index_t
+rb_shape_max_capacity(void)
+{
+    return rb_shape_tree.max_capacity;
+}
+
 static inline shape_id_t
 RBASIC_SHAPE_ID(VALUE obj)
 {
     RUBY_ASSERT(!RB_SPECIAL_CONST_P(obj));
-    RUBY_ASSERT(!RB_TYPE_P(obj, T_IMEMO) || IMEMO_TYPE_P(obj, imemo_fields));
 #if RBASIC_SHAPE_ID_FIELD
+    if (UNLIKELY(RB_TYPE_P(obj, T_IMEMO) && !IMEMO_TYPE_P(obj, imemo_fields))) {
+        return SHAPE_ID_LAYOUT_OTHER | ((RBASIC(obj)->flags & IMEMO_FL_HAS_GEN_FIELDS) ? (ROOT_SHAPE_WITH_OBJ_ID | SHAPE_ID_FL_HAS_OBJECT_ID) : ROOT_SHAPE_ID);
+    }
     return (shape_id_t)((RBASIC(obj)->shape_id));
 #else
     return (shape_id_t)((RBASIC(obj)->flags) >> SHAPE_FLAG_SHIFT);
@@ -168,9 +180,21 @@ bool rb_shape_verify_consistency(VALUE obj, shape_id_t shape_id);
 #endif
 
 static inline void
-RBASIC_SET_SHAPE_ID_NO_CHECKS(VALUE obj, shape_id_t shape_id)
+RBASIC_SET_FULL_SHAPE_ID_NO_CHECKS(VALUE obj, shape_id_t shape_id)
 {
 #if RBASIC_SHAPE_ID_FIELD
+    if (UNLIKELY(RB_TYPE_P(obj, T_IMEMO) && !IMEMO_TYPE_P(obj, imemo_fields))) {
+        RUBY_ASSERT(!(shape_id & SHAPE_ID_FL_COMPLEX));
+        RUBY_ASSERT(((shape_id & ~(SHAPE_ID_FL_PRIVATE_MASK | SHAPE_ID_FL_FROZEN)) == ROOT_SHAPE_ID) ||
+                    ((shape_id & ~(SHAPE_ID_FL_PRIVATE_MASK | SHAPE_ID_FL_FROZEN)) == (ROOT_SHAPE_WITH_OBJ_ID | SHAPE_ID_FL_HAS_OBJECT_ID)));
+        if (shape_id & SHAPE_ID_FL_HAS_OBJECT_ID) {
+            RBASIC(obj)->flags |= IMEMO_FL_HAS_GEN_FIELDS;
+        }
+        else {
+            RBASIC(obj)->flags &= ~IMEMO_FL_HAS_GEN_FIELDS;
+        }
+        return;
+    }
     RBASIC(obj)->shape_id = (VALUE)shape_id;
 #else
     // Object shapes are occupying top bits
@@ -185,16 +209,61 @@ rb_shape_layout(shape_id_t shape_id)
     return shape_id & SHAPE_ID_LAYOUT_MASK;
 }
 
+static inline bool
+rb_shape_embedded_p(shape_id_t shape_id)
+{
+    return rb_shape_layout(shape_id) == SHAPE_ID_LAYOUT_ROBJECT;
+}
+
+static inline bool
+rb_shape_extended_p(shape_id_t shape_id)
+{
+    return rb_shape_layout(shape_id) == SHAPE_ID_LAYOUT_EXTENDED;
+}
+
+static inline bool
+rb_obj_shape_embedded_p(VALUE obj)
+{
+    return rb_shape_embedded_p(RBASIC_SHAPE_ID(obj));
+}
+
+static inline bool
+rb_obj_shape_extended_p(VALUE obj)
+{
+    return rb_shape_extended_p(RBASIC_SHAPE_ID(obj));
+}
+
+// Assigns the entire shape_id.
+// shape_id_t is composed of two parts:
+//  - The layout and capacity part, which never changes except on GC compaction.
+//  - All the other bits that regularly change.
+// In the overwhelming majority of cases, you want to use RBASIC_SET_SHAPE_ID
+// which preserves the object's layout and capacity bits.
+// In rare cases you may want to set all bits.
 static inline void
-RBASIC_SET_SHAPE_ID_WITH_CAPACITY(VALUE obj, shape_id_t shape_id)
+RBASIC_SET_FULL_SHAPE_ID(VALUE obj, shape_id_t shape_id)
 {
     RUBY_ASSERT(!RB_SPECIAL_CONST_P(obj));
-    RUBY_ASSERT(!RB_TYPE_P(obj, T_IMEMO) || IMEMO_TYPE_P(obj, imemo_fields));
-    RUBY_ASSERT(!IMEMO_TYPE_P(obj, imemo_fields) || rb_shape_layout(shape_id) == SHAPE_ID_LAYOUT_ROBJECT);
 
-    RBASIC_SET_SHAPE_ID_NO_CHECKS(obj, shape_id);
+    RBASIC_SET_FULL_SHAPE_ID_NO_CHECKS(obj, shape_id);
 
     RUBY_ASSERT(rb_shape_verify_consistency(obj, shape_id));
+}
+
+static inline shape_id_t rb_shape_transition_layout(shape_id_t, shape_id_t);
+
+static inline shape_id_t
+rb_shape_id_with_layout(shape_id_t current_shape_id, shape_id_t target_shape_id, shape_id_t layout)
+{
+    RUBY_ASSERT((layout & SHAPE_ID_LAYOUT_MASK) == layout);
+    current_shape_id = rb_shape_transition_layout(current_shape_id, layout);
+    return (current_shape_id & SHAPE_ID_FL_PRIVATE_MASK) | (target_shape_id & ~SHAPE_ID_FL_PRIVATE_MASK);
+}
+
+static inline void
+RBASIC_SET_SHAPE_ID_WITH_LAYOUT(VALUE obj, shape_id_t target_shape_id, shape_id_t layout)
+{
+    RBASIC_SET_FULL_SHAPE_ID(obj, rb_shape_id_with_layout(RBASIC_SHAPE_ID(obj), target_shape_id, layout));
 }
 
 static inline void
@@ -202,9 +271,37 @@ RBASIC_SET_SHAPE_ID(VALUE obj, shape_id_t shape_id)
 {
     RUBY_ASSERT(!RB_SPECIAL_CONST_P(obj));
 
-    shape_id = (shape_id & ~SHAPE_ID_CAPACITY_MASK) | (RBASIC_SHAPE_ID(obj) & SHAPE_ID_CAPACITY_MASK);
-    RBASIC_SET_SHAPE_ID_WITH_CAPACITY(obj, shape_id);
+    RBASIC_SET_FULL_SHAPE_ID(obj, (
+        (shape_id & ~SHAPE_ID_FL_PRIVATE_MASK) |
+        (RBASIC_SHAPE_ID(obj) & SHAPE_ID_FL_PRIVATE_MASK)
+    ));
 }
+
+#if RBASIC_SHAPE_ID_FIELD
+#define RBASIC_SET_SHAPE_ID_ATOMIC(obj, shape_id) RBASIC_SET_SHAPE_ID((obj), (shape_id))
+#define RBASIC_SET_FULL_SHAPE_ID_ATOMIC(obj, shape_id) RBASIC_SET_FULL_SHAPE_ID((obj), (shape_id))
+#else
+#define RBASIC_SET_SHAPE_ID_ATOMIC(obj, shape_id) do { \
+    VALUE rbimpl_set_shape_obj = (obj); \
+    shape_id_t rbimpl_set_shape_id = (shape_id); \
+    RUBY_ASSERT(!RB_SPECIAL_CONST_P(rbimpl_set_shape_obj)); \
+    rb_obj_flags_update_atomic( \
+        rbimpl_set_shape_obj, \
+        (VALUE)(rbimpl_set_shape_id & ~SHAPE_ID_FL_PRIVATE_MASK) << SHAPE_FLAG_SHIFT, \
+        (VALUE)(shape_id_t)~SHAPE_ID_FL_PRIVATE_MASK << SHAPE_FLAG_SHIFT); \
+    RUBY_ASSERT(rb_shape_verify_consistency(rbimpl_set_shape_obj, RBASIC_SHAPE_ID(rbimpl_set_shape_obj))); \
+} while (0)
+#define RBASIC_SET_FULL_SHAPE_ID_ATOMIC(obj, shape_id) do { \
+    VALUE rbimpl_set_shape_obj = (obj); \
+    shape_id_t rbimpl_set_shape_id = (shape_id); \
+    RUBY_ASSERT(!RB_SPECIAL_CONST_P(rbimpl_set_shape_obj)); \
+    rb_obj_flags_update_atomic( \
+        rbimpl_set_shape_obj, \
+        (VALUE)rbimpl_set_shape_id << SHAPE_FLAG_SHIFT, \
+        ~(VALUE)SHAPE_FLAG_MASK); \
+    RUBY_ASSERT(rb_shape_verify_consistency(rbimpl_set_shape_obj, rbimpl_set_shape_id)); \
+} while (0)
+#endif
 
 static inline shape_id_t
 RSHAPE_FLAGS(shape_id_t shape_id)
@@ -241,7 +338,6 @@ shape_id_t rb_shape_transition_add_ivar_no_warnings(shape_id_t shape_id, ID id, 
 shape_id_t rb_shape_object_id(shape_id_t original_shape_id);
 shape_id_t rb_shape_rebuild(shape_id_t initial_shape_id, shape_id_t dest_shape_id);
 void rb_shape_copy_fields(VALUE dest, VALUE *dest_buf, shape_id_t dest_shape_id, VALUE *src_buf, shape_id_t src_shape_id);
-void rb_shape_copy_complex_ivars(VALUE dest, VALUE obj, shape_id_t src_shape_id, st_table *fields_table);
 
 static inline bool
 rb_shape_frozen_p(shape_id_t shape_id)
@@ -273,35 +369,42 @@ rb_shape_canonical_p(shape_id_t shape_id)
     return !(shape_id & SHAPE_ID_FL_NON_CANONICAL_MASK);
 }
 
-static inline shape_id_t
-rb_shape_id_with_robject_layout(shape_id_t shape_id)
-{
-    return (shape_id & ~SHAPE_ID_LAYOUT_MASK) | SHAPE_ID_LAYOUT_ROBJECT;
-}
-
 static inline attr_index_t
-rb_shape_capacity(shape_id_t shape_id)
+rb_shape_embedded_capacity(shape_id_t shape_id)
 {
     return (attr_index_t)((shape_id & SHAPE_ID_CAPACITY_MASK) >> SHAPE_ID_CAPACITY_OFFSET);
 }
 
-static inline shape_id_t
-rb_shape_id_with_capacity(size_t capacity)
+static inline size_t
+rb_shape_slot_size(shape_id_t shape_id)
 {
-    shape_id_t capacity_flags = (shape_id_t)capacity << SHAPE_ID_CAPACITY_OFFSET;
+    return sizeof(struct RBasic) + (rb_shape_embedded_capacity(shape_id) * sizeof(VALUE));
+}
 
-    RUBY_ASSERT(capacity <= SHAPE_ID_CAPACITY_MAX);
-    RUBY_ASSERT((capacity_flags & SHAPE_ID_CAPACITY_MASK) == capacity_flags);
-    RUBY_ASSERT(rb_shape_capacity(capacity_flags) == capacity);
+static inline size_t
+rb_obj_shape_slot_size(VALUE obj)
+{
+    RUBY_ASSERT(!RB_TYPE_P(obj, T_IMEMO) || IMEMO_TYPE_P(obj, imemo_fields));
 
-    return ROOT_SHAPE_ID | capacity_flags;
+    shape_id_t shape_id = RBASIC_SHAPE_ID(obj);
+    size_t slot_size = rb_shape_slot_size(shape_id);
+
+    if (rb_shape_embedded_capacity(shape_id) == SHAPE_ID_CAPACITY_MAX) {
+        size_t gc_slot_size = rb_gc_obj_slot_size(obj);
+        RUBY_ASSERT(gc_slot_size >= slot_size);
+        return gc_slot_size;
+    }
+
+    return slot_size;
 }
 
 static inline attr_index_t
 rb_shape_capacity_for_slot_size(size_t slot_size)
 {
     size_t capacity = (slot_size - sizeof(struct RBasic)) / sizeof(VALUE);
-    RUBY_ASSERT(capacity <= SHAPE_ID_CAPACITY_MAX);
+    if (capacity > SHAPE_ID_CAPACITY_MAX) {
+        capacity = SHAPE_ID_CAPACITY_MAX;
+    }
     return (attr_index_t)capacity;
 }
 
@@ -332,7 +435,7 @@ RSHAPE_TYPE_P(shape_id_t shape_id, enum shape_type type)
 static inline attr_index_t
 RSHAPE_CAPACITY(shape_id_t shape_id)
 {
-    attr_index_t embedded_capacity = rb_shape_capacity(shape_id);
+    attr_index_t embedded_capacity = rb_shape_embedded_capacity(shape_id);
 
     if (embedded_capacity > RSHAPE(shape_id)->capacity) {
         return embedded_capacity;
@@ -358,62 +461,18 @@ RSHAPE_INDEX(shape_id_t shape_id)
 static inline ID
 RSHAPE_EDGE_NAME(shape_id_t shape_id)
 {
-    return RSHAPE(shape_id)->edge_name;
+    return rb_id_serial_to_id(RSHAPE(shape_id)->edge_serial);
 }
 
-static inline uint32_t
-ROBJECT_FIELDS_CAPACITY(VALUE obj)
+static inline VALUE *
+rb_imemo_fields_ptr(VALUE fields_obj)
 {
-    RBIMPL_ASSERT_TYPE(obj, RUBY_T_OBJECT);
-    // Asking for capacity doesn't make sense when the object is using
-    // a hash table for storing instance variables
-    RUBY_ASSERT(!rb_obj_shape_complex_p(obj));
-    return RSHAPE_CAPACITY(RBASIC_SHAPE_ID(obj));
-}
-
-static inline st_table *
-ROBJECT_FIELDS_HASH(VALUE obj)
-{
-    RBIMPL_ASSERT_TYPE(obj, RUBY_T_OBJECT);
-    RUBY_ASSERT(rb_obj_shape_complex_p(obj));
-    RUBY_ASSERT(FL_TEST_RAW(obj, ROBJECT_HEAP));
-
-    return ROBJECT(obj)->as.hash;
-}
-
-static inline void
-ROBJECT_SET_FIELDS_HASH(VALUE obj, st_table *tbl)
-{
-    RBIMPL_ASSERT_TYPE(obj, RUBY_T_OBJECT);
-    RUBY_ASSERT(rb_obj_shape_complex_p(obj));
-    RUBY_ASSERT(FL_TEST_RAW(obj, ROBJECT_HEAP));
-
-    ROBJECT(obj)->as.hash = tbl;
-}
-
-static inline uint32_t
-ROBJECT_FIELDS_COUNT_COMPLEX(VALUE obj)
-{
-    return (uint32_t)rb_st_table_size(ROBJECT_FIELDS_HASH(obj));
-}
-
-static inline uint32_t
-ROBJECT_FIELDS_COUNT_NOT_COMPLEX(VALUE obj)
-{
-    RBIMPL_ASSERT_TYPE(obj, RUBY_T_OBJECT);
-    RUBY_ASSERT(!rb_obj_shape_complex_p(obj));
-    return RSHAPE(RBASIC_SHAPE_ID(obj))->next_field_index;
-}
-
-static inline uint32_t
-ROBJECT_FIELDS_COUNT(VALUE obj)
-{
-    if (rb_obj_shape_complex_p(obj)) {
-        return ROBJECT_FIELDS_COUNT_COMPLEX(obj);
+    if (!fields_obj) {
+        return NULL;
     }
-    else {
-        return ROBJECT_FIELDS_COUNT_NOT_COMPLEX(obj);
-    }
+
+    RUBY_ASSERT(rb_obj_shape_embedded_p(fields_obj));
+    return IMEMO_OBJ_FIELDS(fields_obj)->as.embed.fields;
 }
 
 static inline uint32_t
@@ -460,30 +519,31 @@ rb_obj_gen_fields_p(VALUE obj)
         case T_OBJECT:
         case T_CLASS:
         case T_MODULE:
-        case T_IMEMO:
           return false;
+        case T_IMEMO:
+          return IMEMO_TYPE_P(obj, imemo_fields) ? false : rb_obj_shape_has_fields(obj);
         default:
           break;
     }
     return rb_obj_shape_has_fields(obj);
 }
 
-static inline bool
-rb_obj_using_gen_fields_table_p(VALUE obj)
+static inline shape_id_t
+rb_shape_transition_layout(shape_id_t shape_id, shape_id_t layout)
 {
-    switch (BUILTIN_TYPE(obj)) {
-      case T_DATA:
-        return false;
+    return (shape_id & (~SHAPE_ID_LAYOUT_MASK)) | layout;
+}
 
-      case T_STRUCT:
-        if (!FL_TEST_RAW(obj, RSTRUCT_GEN_FIELDS)) return false;
-        break;
+static inline shape_id_t
+rb_shape_transition_robject(shape_id_t shape_id)
+{
+    return rb_shape_transition_layout(shape_id, SHAPE_ID_LAYOUT_ROBJECT);
+}
 
-      default:
-        break;
-    }
-
-    return rb_obj_gen_fields_p(obj);
+static inline shape_id_t
+rb_shape_transition_extended(shape_id_t shape_id)
+{
+    return rb_shape_transition_layout(shape_id, SHAPE_ID_LAYOUT_EXTENDED);
 }
 
 static inline shape_id_t
@@ -519,10 +579,20 @@ rb_shape_transition_offset(shape_id_t shape_id, shape_id_t offset)
 static inline shape_id_t
 rb_shape_transition_capacity(shape_id_t shape_id, size_t capacity)
 {
-    return (shape_id & (~SHAPE_ID_CAPACITY_MASK)) | rb_shape_id_with_capacity(capacity);
+    RUBY_ASSERT(capacity <= SHAPE_ID_CAPACITY_MAX);
+
+    shape_id_t capacity_flags = (shape_id_t)capacity << SHAPE_ID_CAPACITY_OFFSET;
+    return (shape_id & (~SHAPE_ID_CAPACITY_MASK)) | capacity_flags;
+}
+
+static inline shape_id_t
+rb_shape_transition_slot_size(shape_id_t shape_id, size_t slot_size)
+{
+    return rb_shape_transition_capacity(shape_id, rb_shape_capacity_for_slot_size(slot_size));
 }
 
 shape_id_t rb_shape_transition_object_id(shape_id_t shape_id);
+bool rb_shape_object_id_child_exists_p(shape_id_t shape_id);
 
 static inline shape_id_t
 rb_obj_shape_transition_frozen(VALUE obj)
@@ -541,6 +611,12 @@ static inline shape_id_t
 rb_obj_shape_transition_capacity(VALUE obj, size_t capacity)
 {
     return rb_shape_transition_capacity(RBASIC_SHAPE_ID(obj), capacity);
+}
+
+static inline shape_id_t
+rb_obj_shape_transition_slot_size(VALUE obj, size_t slot_size)
+{
+    return rb_shape_transition_slot_size(RBASIC_SHAPE_ID(obj), slot_size);
 }
 
 static inline shape_id_t
@@ -661,6 +737,44 @@ rb_setivar_cache_revalidate(shape_id_t shape_id, shape_id_t fields_shape_id, rb_
 
     // We use the cached offset, but combined with the current shape flags.
     return rb_shape_transition_offset(shape_id, cache.dest_shape_offset);
+}
+
+static inline st_table *
+rb_imemo_fields_complex_tbl(VALUE fields_obj)
+{
+    if (!fields_obj) {
+        return NULL;
+    }
+
+    RUBY_ASSERT(IMEMO_TYPE_P(fields_obj, imemo_fields));
+
+    // Some codepaths unconditionally access the fields_ptr, and assume it can be used as st_table if the
+    // shape is complex.
+    RUBY_ASSERT((st_table *)rb_imemo_fields_ptr(fields_obj) == &IMEMO_OBJ_FIELDS(fields_obj)->as.complex.table);
+
+    return &IMEMO_OBJ_FIELDS(fields_obj)->as.complex.table;
+}
+
+static inline VALUE
+ROBJECT_FIELDS_OBJ(VALUE obj)
+{
+    RBIMPL_ASSERT_TYPE(obj, RUBY_T_OBJECT);
+
+    return rb_obj_shape_embedded_p(obj) ? obj : ROBJECT(obj)->as.extended;
+}
+
+static inline VALUE *
+ROBJECT_EMBEDDED_FIELDS(VALUE obj)
+{
+    return ROBJECT(obj)->as.ary;
+}
+
+static inline VALUE *
+ROBJECT_FIELDS(VALUE obj)
+{
+    RBIMPL_ASSERT_TYPE(obj, RUBY_T_OBJECT);
+
+    return ROBJECT_EMBEDDED_FIELDS(ROBJECT_FIELDS_OBJ(obj));
 }
 
 #endif

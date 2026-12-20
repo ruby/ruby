@@ -44,14 +44,14 @@
 //! during the mutator phase is correctly attributed. For generational plans
 //! we skip nursery-only GCs, consistent with MemBalancer.
 
+use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
 
+use mmtk::MMTK;
+use mmtk::Plan;
 use mmtk::util::heap::GCTriggerPolicy;
 use mmtk::util::heap::SpaceStats;
-use mmtk::Plan;
-use mmtk::MMTK;
 use once_cell::sync::OnceCell;
 
 use crate::Ruby;
@@ -163,19 +163,19 @@ impl GCTriggerPolicy<Ruby> for CpuHeapTrigger {
         plan.collection_required(space_full, space)
     }
 
-    fn on_gc_start(&self, _mmtk: &'static MMTK<Ruby>) {
+    fn on_pause_start(&self, _mmtk: &'static MMTK<Ruby>) {
         let mut state = self.state.lock().unwrap();
         state.gc_start_wall = Some(std::time::Instant::now());
     }
 
-    fn on_gc_end(&self, mmtk: &'static MMTK<Ruby>) {
+    fn on_pause_end(&self, mmtk: &'static MMTK<Ruby>) {
         // Skip nursery-only GCs for generational plans. The heap resizing
         // decision is driven by the (much more expensive) full collections
         // where the signal-to-noise ratio is high enough to be useful.
-        if let Some(gen_plan) = mmtk.get_plan().generational() {
-            if gen_plan.is_current_gc_nursery() {
-                return;
-            }
+        if let Some(gen_plan) = mmtk.get_plan().generational()
+            && gen_plan.is_current_gc_nursery()
+        {
+            return;
         }
 
         let cfg = Self::get_config();

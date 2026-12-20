@@ -100,26 +100,49 @@ class TC_IPAddr < Test::Unit::TestCase
     assert_equal("0:0:0:1::", IPAddr.new("0:0:0:1::").to_s)
     assert_equal("2001:200:300::", IPAddr.new("2001:200:300::/48").to_s)
 
-    assert_equal("2001:200:300::", IPAddr.new("[2001:200:300::]/48").to_s)
+    assert_warning(/will raise IPAddr::InvalidAddressError/) {
+      assert_equal("2001:200:300::", IPAddr.new("[2001:200:300::]/48").to_s)
+    }
     assert_equal("1:2:3:4:5:6:7:0", IPAddr.new("1:2:3:4:5:6:7::").to_s)
     assert_equal("0:2:3:4:5:6:7:8", IPAddr.new("::2:3:4:5:6:7:8").to_s)
+    assert_equal("0:1:2:3:4:5:102:304", IPAddr.new("::1:2:3:4:5:1.2.3.4").to_s)
+    assert_equal("1:0:2:3:4:5:102:304", IPAddr.new("1::2:3:4:5:1.2.3.4").to_s)
 
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("::1:2:3:4:5:6:1.2.3.4") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("1:2:3:4:5:6::1.2.3.4") }
     assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("192.168.0.256") }
     assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("192.168.0.011") }
     assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("fe80::1%") }
     assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("fe80::1%]") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("[192.168.1.2]") }
     assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("[192.168.1.2]/120") }
     assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("[2001:200:300::]\nINVALID") }
     assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("192.168.0.1/32\nINVALID") }
     assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("192.168.0.1/32/20") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("192.168.1.2", Socket::AF_INET6) }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("[192.168.1.2]", Socket::AF_INET6) }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("[192.168.1.2]", Socket::AF_INET) }
     assert_raise(IPAddr::InvalidPrefixError) { IPAddr.new("192.168.0.1/032") }
     assert_raise(IPAddr::InvalidPrefixError) { IPAddr.new("::1/0128") }
     assert_raise(IPAddr::InvalidPrefixError) { IPAddr.new("::1/255.255.255.0") }
     assert_raise(IPAddr::InvalidPrefixError) { IPAddr.new("::1/129") }
     assert_raise(IPAddr::InvalidPrefixError) { IPAddr.new("192.168.0.1/33") }
     assert_raise(IPAddr::InvalidPrefixError) { IPAddr.new("192.168.0.1/255.255.255.1") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("192.168.0.1/255.255.255.0/8") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("3ffe:505::1/ffff:ffff::/16") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("fe80::1/ffff::%eth0") }
+    assert_equal(IPAddr.new("fe80::/16"), IPAddr.new("fe80::1/[ffff::]"))
+    assert_equal(16, IPAddr.new("fe80::1/[ffff::]").prefix)
+    assert_equal(IPAddr.new("fe80::/16"), IPAddr.new("fe80::1/16"))
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("fe80::1/[ffff::]%eth0") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("fe80::1/[ffff::") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("fe80::1/ffff::]") }
+    assert_raise(IPAddr::InvalidAddressError) { IPAddr.new("192.168.0.1/[255.255.255.0]") }
     assert_raise(IPAddr::AddressFamilyError) { IPAddr.new(1) }
     assert_raise(IPAddr::AddressFamilyError) { IPAddr.new("::ffff:192.168.1.2/120", Socket::AF_INET) }
+    assert_raise(IPAddr::AddressFamilyError) { IPAddr.new("[::]", Socket::AF_INET) }
+    assert_raise(IPAddr::AddressFamilyError) { IPAddr.new("::%eth0", Socket::AF_INET) }
+    assert_raise(IPAddr::AddressFamilyError) { IPAddr.new("[::%eth0]", Socket::AF_INET) }
   end
 
   def test_s_new_ntoh
@@ -173,6 +196,23 @@ class TC_IPAddr < Test::Unit::TestCase
     assert_raise(IPAddr::InvalidAddressError) {
       IPAddr.ntop("\xFE\x80\x00\x00\x00\x00\x00\x00\xF0\x9F\x99\x85\xF0\x9F\x99\x86")
     }
+  end
+
+  def test_class_netmask
+    assert_equal("0.0.0.0", IPAddr.netmask(0, Socket::AF_INET))
+    assert_equal("255.255.255.0", IPAddr.netmask(24, Socket::AF_INET))
+    assert_equal("255.255.255.255", IPAddr.netmask(32, Socket::AF_INET))
+    assert_raise(IPAddr::InvalidPrefixError) { IPAddr.netmask(33, Socket::AF_INET) }
+    assert_raise(IPAddr::InvalidPrefixError) { IPAddr.netmask(-1, Socket::AF_INET) }
+
+    assert_equal("0000:0000:0000:0000:0000:0000:0000:0000", IPAddr.netmask(0, Socket::AF_INET6))
+    assert_equal("ffff:ffff:ffff:ffff:0000:0000:0000:0000", IPAddr.netmask(64, Socket::AF_INET6))
+    assert_equal("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", IPAddr.netmask(128, Socket::AF_INET6))
+    assert_raise(IPAddr::InvalidPrefixError) { IPAddr.netmask(129, Socket::AF_INET6) }
+    assert_raise(IPAddr::InvalidPrefixError) { IPAddr.netmask(-1, Socket::AF_INET6) }
+
+    assert_raise(IPAddr::AddressFamilyError) { IPAddr.netmask(24) }
+    assert_raise(IPAddr::AddressFamilyError) { IPAddr.netmask(24, Socket::AF_UNSPEC) }
   end
 
   def test_ipv4_compat
@@ -287,6 +327,44 @@ class TC_IPAddr < Test::Unit::TestCase
     assert_equal("3ffe:505:2::1", IPAddr.new("3ffe:505:2::1").to_s)
   end
 
+  def test_to_s_with_zone_id
+    assert_equal("::%eth0", IPAddr.new("::%eth0").to_s)
+    assert_equal("::ffff:192.168.1.2%eth0", IPAddr.new("::ffff:192.168.1.2%eth0").to_s)
+    assert_equal("::192.168.1.2%eth0", IPAddr.new("::192.168.1.2%eth0").to_s)
+    assert_equal("fe80::1%0ab", IPAddr.new("fe80::1%0ab").to_s)
+    assert_equal("fe80::1%0012", IPAddr.new("fe80::1%0012").to_s)
+    assert_equal("fe80::1%eth0.100", IPAddr.new("fe80::1%eth0.100").to_s)
+    assert_equal("fe80::1%br-lan", IPAddr.new("fe80::1%br-lan").to_s)
+    assert_equal("fe80::%a~b/64", IPAddr.new("fe80::1%a~b/64").cidr)
+  end
+
+  def test_to_bits
+    assert_equal("11000000101010000000000100000001", IPAddr.new("192.168.1.1").to_bits)
+    assert_equal("00000000000000000000000000000000", IPAddr.new("0.0.0.0").to_bits)
+    assert_equal("00111111111111100000010100000101" + "00000000000000100000000000000000" +
+                 "00000000000000000000000000000000" + "00000000000000000000000000000001",
+                 IPAddr.new("3ffe:505:2::1").to_bits)
+    assert_equal("00000001001000110100010101100111" + "10001001101010111100110111101111" +
+                 "00001010101111001101111011110000" + "00010010001101000101011001111000",
+                 IPAddr.new("123:4567:89ab:cdef:0abc:def0:1234:5678").to_bits)
+    assert_equal("00000000000000000000000000000000" + "00000000000000000000000000000000" +
+                 "00000000000000000000000000000000" + "00000000000000000000000000000000",
+                 IPAddr.new("::").to_bits)
+    assert_equal("11111111111111111111111111111111" + "11111111111111111111111111111111" +
+                 "11111111111111111111111111111111" + "11111111111111111111111111111111",
+                 IPAddr.new("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff").to_bits)
+  end
+
+  def test_to_hex
+    assert_equal("c0a80101", IPAddr.new("192.168.1.1").to_hex)
+    assert_equal("00000000", IPAddr.new("0.0.0.0").to_hex)
+    assert_equal("ffffffff", IPAddr.new("255.255.255.255").to_hex)
+    assert_equal("3ffe0505000200000000000000000001", IPAddr.new("3ffe:505:2::1").to_hex)
+    assert_equal("0123456789abcdef0abcdef012345678", IPAddr.new("123:4567:89ab:cdef:0abc:def0:1234:5678").to_hex)
+    assert_equal("00000000000000000000000000000000", IPAddr.new("::").to_hex)
+    assert_equal("ffffffffffffffffffffffffffffffff", IPAddr.new("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff").to_hex)
+  end
+
   def test_as_json
     assert_equal("192.168.1.2", IPAddr.new("192.168.1.2").as_json)
     assert_equal("192.168.1.0/24", IPAddr.new("192.168.1.2/24").as_json)
@@ -345,6 +423,12 @@ class TC_IPAddr < Test::Unit::TestCase
     assert_equal('%ab0', a.zone_id)
     assert_equal("1:2:3:4:5:6:7:8%ab0", a.to_s)
     assert_raise(IPAddr::InvalidAddressError) { a.zone_id = '%' }
+    a.zone_id = '%eth0.100'
+    assert_equal("1:2:3:4:5:6:7:8%eth0.100", a.to_s)
+    a.zone_id = '%br-lan'
+    assert_equal('%br-lan', a.zone_id)
+    assert_raise(IPAddr::InvalidAddressError) { a.zone_id = '%a b' }
+    assert_raise(IPAddr::InvalidAddressError) { a.zone_id = '%a/b' }
   end
 
   def test_to_range
@@ -495,6 +579,17 @@ class TC_Operator < Test::Unit::TestCase
     assert_equal("192.168.2.0", a.to_s)
     assert_raise(IPAddr::InvalidPrefixError) {a.mask("255.255.0.255")}
     assert_raise(IPAddr::InvalidPrefixError) {@a.mask("ffff:1::")}
+    assert_raise(IPAddr::InvalidAddressError) {a.mask("255.255.255.0/8")}
+    assert_raise(IPAddr::InvalidAddressError) {@a.mask("ffff:ffff::/16")}
+    assert_raise(IPAddr::InvalidAddressError) {@a.mask("ffff:ffff::%eth0")}
+    assert_equal("3ffe:505::", @a.mask("[ffff:ffff::]").to_s)
+    assert_equal(IPAddr.new("fe80::/16"), IPAddr.new("fe80::1").mask("[ffff::]"))
+    assert_raise(IPAddr::InvalidAddressError) {IPAddr.new("fe80::1").mask("ffff::%eth0")}
+    assert_equal("3ffe:505::", @a.mask("32").to_s)
+    assert_raise(IPAddr::InvalidAddressError) {@a.mask("[ffff:ffff::]%eth0")}
+    assert_raise(IPAddr::InvalidAddressError) {@a.mask("[ffff:ffff::")}
+    assert_raise(IPAddr::InvalidAddressError) {@a.mask("ffff:ffff::]")}
+    assert_raise(IPAddr::InvalidAddressError) {a.mask("[255.255.255.0]")}
   end
 
   def test_include?
@@ -520,24 +615,137 @@ class TC_Operator < Test::Unit::TestCase
     assert_equal(IPAddr.new("0.0.0.2/255.255.255.255").to_range, IPAddr.new("::2").native.to_range)
   end
 
+  def test_native_drops_zone_id
+    a = IPAddr.new("::ffff:192.168.1.2%eth0")
+    b = a.native
+    c = IPAddr.new("192.168.1.2")
+    assert_equal(Socket::AF_INET, b.family)
+    assert_equal(c, b)
+    assert_equal(true, b.eql?(c))
+    assert_equal(c.hash, b.hash)
+    assert_equal(1, [b, c].uniq.size)
+    assert_equal("%eth0", a.zone_id)
+
+    b = IPAddr.new("::192.168.1.2%eth0").native
+    assert_equal(true, b.eql?(c))
+    assert_equal(c.hash, b.hash)
+  end
+
+  def test_new_ipaddr_from_frozen
+    a = IPAddr.new("192.168.1.0/24").freeze
+    assert_equal(IPAddr.new("192.168.1.1"), a.succ)
+    assert_equal(IPAddr.new("192.168.1.5"), a + 5)
+    assert_equal(IPAddr.new("192.168.0.255"), a - 1)
+    assert_equal(IPAddr.new("192.168.0.0/16"), a.mask(16))
+    assert_equal(16, a.mask(16).prefix)
+    assert_equal(IPAddr.new("192.0.0.0"), a & "255.0.0.0")
+    assert_equal(IPAddr.new("192.168.1.255"), a | "0.0.0.255")
+    assert_equal(IPAddr.new("63.87.254.255"), ~a)
+    assert_equal(IPAddr.new("129.80.2.0"), a << 1)
+    assert_equal(IPAddr.new("96.84.0.128"), a >> 1)
+    assert_equal(IPAddr.new("::ffff:192.168.1.0/120"), a.ipv4_mapped)
+    assert_warning(/obsolete/) {
+      assert_equal(IPAddr.new("::192.168.1.0/120"), a.ipv4_compat)
+    }
+
+    a2 = IPAddr.new("192.168.0.1/16")
+    range = IPAddr.new("192.168.0.0")..IPAddr.new("192.168.255.255")
+    assert_equal(range, a2.freeze.to_range)
+
+    expected_error = defined?(FrozenError) ? FrozenError : RuntimeError
+    assert_raise(expected_error) { IPAddr.new("192.168.0.1/24").freeze.prefix = 16 }
+    assert_raise(expected_error) { IPAddr.new("::1").freeze.zone_id = "%eth0" }
+
+    assert_not_predicate(a.succ, :frozen?)
+    assert_equal(IPAddr.new("192.168.1.0/24"), a)
+    assert_equal(24, a.prefix)
+
+    b = IPAddr.new("::ffff:192.168.1.2").freeze
+    assert_equal(IPAddr.new("192.168.1.2"), b.native)
+  end
+
+  def test_new_ipaddr_with_positional_initialize_clone
+    subclass = Class.new(IPAddr) do
+      attr_reader :cloned_from
+
+      private
+
+      def initialize_clone(original)
+        super
+        @cloned_from = original
+      end
+    end
+
+    a = subclass.new("192.0.2.1")
+    mapped = subclass.new("::ffff:192.0.2.1")
+    operations = [
+      [a, :succ],
+      [a, :+, 1],
+      [a, :-, 1],
+      [a, :mask, 24],
+      [a, :&, "255.255.255.0"],
+      [a, :|, "0.0.0.2"],
+      [a, :~],
+      [a, :<<, 1],
+      [a, :>>, 1],
+      [a, :ipv4_mapped],
+      [a, :ipv4_compat],
+      [mapped, :native],
+    ]
+    assert_warning(/obsolete/) {
+      operations.each do |original, operation, *args|
+        result = original.public_send(operation, *args)
+        assert_instance_of(subclass, result, operation.to_s)
+        assert_same(original, result.cloned_from, operation.to_s)
+      end
+    }
+  end
+
   def test_loopback?
     assert_equal(true,  IPAddr.new('127.0.0.1').loopback?)
     assert_equal(true,  IPAddr.new('127.127.1.1').loopback?)
     assert_equal(false, IPAddr.new('0.0.0.0').loopback?)
     assert_equal(false, IPAddr.new('192.168.2.0').loopback?)
     assert_equal(false, IPAddr.new('255.0.0.0').loopback?)
+    assert_equal(true,  IPAddr.new('127.0.0.0/8').loopback?)
+    assert_equal(false, IPAddr.new('127.0.0.0/7').loopback?)
     assert_equal(true,  IPAddr.new('::1').loopback?)
     assert_equal(false, IPAddr.new('::').loopback?)
     assert_equal(false, IPAddr.new('3ffe:505:2::1').loopback?)
+    assert_equal(true,  IPAddr.new('::1/128').loopback?)
+    assert_equal(false, IPAddr.new('::1/127').loopback?)
 
     assert_equal(true,  IPAddr.new('::ffff:127.0.0.1').loopback?)
     assert_equal(true,  IPAddr.new('::ffff:127.127.1.1').loopback?)
+    assert_equal(true,  IPAddr.new('::ffff:127.0.0.0/104').loopback?)
+    assert_equal(false, IPAddr.new('::ffff:127.0.0.0/103').loopback?)
     assert_equal(false, IPAddr.new('::ffff:0.0.0.0').loopback?)
     assert_equal(false, IPAddr.new('::ffff:192.168.2.0').loopback?)
     assert_equal(false, IPAddr.new('::ffff:255.0.0.0').loopback?)
 
     # Global unicast addresses with 0xffff in group 5 must not be mistaken for ::ffff:127.x.x.x
     assert_equal(false, IPAddr.new('2001:db8:1:1:0:ffff:7f00:1').loopback?)
+  end
+
+  def test_unspecified?
+    assert_equal(true,  IPAddr.new('0.0.0.0').unspecified?)
+    assert_equal(true,  IPAddr.new('0.0.0.0/32').unspecified?)
+    assert_equal(false, IPAddr.new('0.0.0.0/31').unspecified?)
+    assert_equal(false, IPAddr.new('0.0.0.0/0').unspecified?)
+    assert_equal(false, IPAddr.new('127.0.0.1').unspecified?)
+    assert_equal(false, IPAddr.new('8.8.8.8').unspecified?)
+
+    assert_equal(true,  IPAddr.new('::').unspecified?)
+    assert_equal(true,  IPAddr.new('::/128').unspecified?)
+    assert_equal(false, IPAddr.new('::/127').unspecified?)
+    assert_equal(false, IPAddr.new('::/0').unspecified?)
+    assert_equal(false, IPAddr.new('::1').unspecified?)
+    assert_equal(false, IPAddr.new('3ffe:505:2::1').unspecified?)
+
+    assert_equal(true,  IPAddr.new('::ffff:0.0.0.0').unspecified?)
+    assert_equal(true,  IPAddr.new('::ffff:0.0.0.0/128').unspecified?)
+    assert_equal(false, IPAddr.new('::ffff:0.0.0.0/127').unspecified?)
+    assert_equal(false, IPAddr.new('::ffff:127.0.0.1').unspecified?)
   end
 
   def test_private?
@@ -548,16 +756,23 @@ class TC_Operator < Test::Unit::TestCase
     assert_equal(true,  IPAddr.new('10.0.0.0').private?)
     assert_equal(true,  IPAddr.new('10.255.255.255').private?)
     assert_equal(false, IPAddr.new('11.255.1.1').private?)
+    assert_equal(true,  IPAddr.new('10.0.0.0/8').private?)
+    assert_equal(false, IPAddr.new('10.0.0.0/7').private?)
 
     assert_equal(false, IPAddr.new('172.15.255.255').private?)
     assert_equal(true,  IPAddr.new('172.16.0.0').private?)
     assert_equal(true,  IPAddr.new('172.31.255.255').private?)
     assert_equal(false, IPAddr.new('172.32.0.0').private?)
+    assert_equal(true,  IPAddr.new('172.16.0.0/12').private?)
+    assert_equal(false, IPAddr.new('172.16.0.0/11').private?)
 
     assert_equal(false, IPAddr.new('190.168.0.0').private?)
     assert_equal(true,  IPAddr.new('192.168.0.0').private?)
     assert_equal(true,  IPAddr.new('192.168.255.255').private?)
     assert_equal(false, IPAddr.new('192.169.0.0').private?)
+    assert_equal(true,  IPAddr.new('192.168.0.0/16').private?)
+    assert_equal(true,  IPAddr.new('192.168.1.0/24').private?)
+    assert_equal(false, IPAddr.new('192.168.0.0/15').private?)
 
     assert_equal(false, IPAddr.new('169.254.0.1').private?)
 
@@ -568,6 +783,9 @@ class TC_Operator < Test::Unit::TestCase
     assert_equal(true,  IPAddr.new('fc84:8bf7:e905::1').private?)
     assert_equal(true,  IPAddr.new('fd84:8bf7:e905::1').private?)
     assert_equal(false, IPAddr.new('fe84:8bf7:e905::1').private?)
+    assert_equal(true,  IPAddr.new('fc00::/7').private?)
+    assert_equal(true,  IPAddr.new('fd00::/8').private?)
+    assert_equal(false, IPAddr.new('fc00::/6').private?)
 
     assert_equal(false, IPAddr.new('::ffff:0.0.0.0').private?)
     assert_equal(false, IPAddr.new('::ffff:127.0.0.1').private?)
@@ -576,16 +794,22 @@ class TC_Operator < Test::Unit::TestCase
     assert_equal(true,  IPAddr.new('::ffff:10.0.0.0').private?)
     assert_equal(true,  IPAddr.new('::ffff:10.255.255.255').private?)
     assert_equal(false, IPAddr.new('::ffff:11.255.1.1').private?)
+    assert_equal(true,  IPAddr.new('::ffff:10.0.0.0/104').private?)
+    assert_equal(false, IPAddr.new('::ffff:10.0.0.0/103').private?)
 
     assert_equal(false, IPAddr.new('::ffff:172.15.255.255').private?)
     assert_equal(true,  IPAddr.new('::ffff:172.16.0.0').private?)
     assert_equal(true,  IPAddr.new('::ffff:172.31.255.255').private?)
     assert_equal(false, IPAddr.new('::ffff:172.32.0.0').private?)
+    assert_equal(true,  IPAddr.new('::ffff:172.16.0.0/108').private?)
+    assert_equal(false, IPAddr.new('::ffff:172.16.0.0/107').private?)
 
     assert_equal(false, IPAddr.new('::ffff:190.168.0.0').private?)
     assert_equal(true,  IPAddr.new('::ffff:192.168.0.0').private?)
     assert_equal(true,  IPAddr.new('::ffff:192.168.255.255').private?)
     assert_equal(false, IPAddr.new('::ffff:192.169.0.0').private?)
+    assert_equal(true,  IPAddr.new('::ffff:192.168.0.0/112').private?)
+    assert_equal(false, IPAddr.new('::ffff:192.168.0.0/111').private?)
 
     assert_equal(false, IPAddr.new('::ffff:169.254.0.1').private?)
 
@@ -603,12 +827,16 @@ class TC_Operator < Test::Unit::TestCase
 
     assert_equal(true,  IPAddr.new('169.254.1.1').link_local?)
     assert_equal(true,  IPAddr.new('169.254.254.255').link_local?)
+    assert_equal(true,  IPAddr.new('169.254.0.0/16').link_local?)
+    assert_equal(false, IPAddr.new('169.254.0.0/15').link_local?)
 
     assert_equal(false, IPAddr.new('::1').link_local?)
     assert_equal(false, IPAddr.new('::').link_local?)
     assert_equal(false, IPAddr.new('fb84:8bf7:e905::1').link_local?)
 
     assert_equal(true,  IPAddr.new('fe80::dead:beef:cafe:1234').link_local?)
+    assert_equal(true,  IPAddr.new('fe80::/10').link_local?)
+    assert_equal(false, IPAddr.new('fe80::/9').link_local?)
 
     assert_equal(false, IPAddr.new('::ffff:0.0.0.0').link_local?)
     assert_equal(false, IPAddr.new('::ffff:127.0.0.1').link_local?)
@@ -618,9 +846,73 @@ class TC_Operator < Test::Unit::TestCase
 
     assert_equal(true,  IPAddr.new('::ffff:169.254.1.1').link_local?)
     assert_equal(true,  IPAddr.new('::ffff:169.254.254.255').link_local?)
+    assert_equal(true,  IPAddr.new('::ffff:169.254.0.0/112').link_local?)
+    assert_equal(false, IPAddr.new('::ffff:169.254.0.0/111').link_local?)
 
     # Global unicast addresses with 0xffff in group 5 must not be mistaken for ::ffff:169.254.x.x
     assert_equal(false, IPAddr.new('2001:db8:1:1:0:ffff:a9fe:101').link_local?)
+  end
+
+  def test_multicast?
+    assert_equal(true, IPAddr.new('224.0.0.0').multicast?)
+    assert_equal(true, IPAddr.new('225.0.0.0').multicast?)
+    assert_equal(true, IPAddr.new('224.0.0.0/4').multicast?)
+    assert_equal(false, IPAddr.new('224.0.0.0/3').multicast?)
+
+    assert_equal(false, IPAddr.new('240.0.0.0').multicast?)
+    assert_equal(false, IPAddr.new('240.0.0.0/4').multicast?)
+    assert_equal(false, IPAddr.new('192.168.0.0').multicast?)
+    assert_equal(false, IPAddr.new('169.254.1.1').multicast?)
+    assert_equal(false, IPAddr.new('169.254.254.255').multicast?)
+
+    assert_equal(true, IPAddr.new('ff00::').multicast?)
+    assert_equal(true, IPAddr.new('ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff').multicast?)
+    assert_equal(true, IPAddr.new('ff00::/8').multicast?)
+    assert_equal(false, IPAddr.new('ff00::/7').multicast?)
+
+    assert_equal(false, IPAddr.new('feff::').multicast?)
+    assert_equal(false, IPAddr.new('feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff').multicast?)
+    assert_equal(false, IPAddr.new('fe00::/8').multicast?)
+    assert_equal(false, IPAddr.new('::1').multicast?)
+    assert_equal(false, IPAddr.new('::').multicast?)
+
+    assert_equal(true, IPAddr.new('::ffff:224.0.0.0').multicast?)
+    assert_equal(false, IPAddr.new('::ffff:240.0.0.0').multicast?)
+    assert_equal(true, IPAddr.new('::ffff:224.0.0.0/100').multicast?)
+    assert_equal(false, IPAddr.new('::ffff:224.0.0.0/99').multicast?)
+  end
+
+  def test_link_local_multicast?
+    assert_equal(true, IPAddr.new('224.0.0.0').link_local_multicast?)
+    assert_equal(true, IPAddr.new('224.0.0.0/24').link_local_multicast?)
+    assert_equal(true, IPAddr.new('224.0.0.255').link_local_multicast?)
+
+    assert_equal(false, IPAddr.new('224.0.1.1').link_local_multicast?)
+    assert_equal(false, IPAddr.new('224.1.0.0').link_local_multicast?)
+    assert_equal(false, IPAddr.new('224.0.0.0/23').link_local_multicast?)
+
+    assert_equal(false, IPAddr.new('225.0.0.0').link_local_multicast?)
+    assert_equal(false, IPAddr.new('225.0.0.0/24').link_local_multicast?)
+    assert_equal(false, IPAddr.new('192.168.0.0').link_local_multicast?)
+    assert_equal(false, IPAddr.new('169.254.1.1').link_local_multicast?)
+    assert_equal(false, IPAddr.new('169.254.254.255').link_local_multicast?)
+
+    assert_equal(true, IPAddr.new('ff02::1').link_local_multicast?)
+    assert_equal(true, IPAddr.new('ff02::/16').link_local_multicast?)
+    assert_equal(false, IPAddr.new('ff02::/15').link_local_multicast?)
+
+    assert_equal(false, IPAddr.new('ff00::').link_local_multicast?)
+    assert_equal(false, IPAddr.new('ff03::1').link_local_multicast?)
+    assert_equal(false, IPAddr.new('ff03::/16').link_local_multicast?)
+    assert_equal(false, IPAddr.new('::1').link_local_multicast?)
+    assert_equal(false, IPAddr.new('::').link_local_multicast?)
+
+    assert_equal(true, IPAddr.new('::ffff:224.0.0.0').link_local_multicast?)
+    assert_equal(true, IPAddr.new('::ffff:224.0.0.255').link_local_multicast?)
+    assert_equal(false, IPAddr.new('::ffff:224.0.1.1').link_local_multicast?)
+    assert_equal(false, IPAddr.new('::ffff:224.1.0.0').link_local_multicast?)
+    assert_equal(false, IPAddr.new('::ffff:225.0.0.0').link_local_multicast?)
+    assert_equal(true, IPAddr.new('::ffff:224.0.0.0/120').link_local_multicast?)
   end
 
   def test_hash
@@ -666,5 +958,17 @@ class TC_Operator < Test::Unit::TestCase
       IPAddr.new('INVALID')
     end
     assert_equal('invalid address: INVALID', e.message)
+  end
+
+  def test_s_new_bracketed_with_prefix_is_deprecated
+    assert_warning(/will raise IPAddr::InvalidAddressError/) {
+      assert_equal("2001:db8::", IPAddr.new("[2001:db8::]/32").to_s)
+    }
+    assert_warning(/will raise IPAddr::InvalidAddressError/) {
+      assert_equal("2001:db8::", IPAddr.new("[2001:db8::]/ffff:ffff::").to_s)
+    }
+
+    assert_warning("") { assert_equal("2001:db8::", IPAddr.new("[2001:db8::]").to_s) }
+    assert_warning("") { assert_equal("2001:db8::", IPAddr.new("2001:db8::/32").to_s) }
   end
 end

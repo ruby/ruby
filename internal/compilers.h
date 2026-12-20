@@ -18,9 +18,6 @@
 #include "ruby/internal/has/warning.h"
 #include "ruby/backward/2/gcc_version_since.h"
 
-#define MSC_VERSION_SINCE(_)   RBIMPL_COMPILER_SINCE(MSVC, (_) / 100, (_) % 100, 0)
-#define MSC_VERSION_BEFORE(_)  RBIMPL_COMPILER_BEFORE(MSVC, (_) / 100, (_) % 100, 0)
-
 #ifndef __has_attribute
 # define __has_attribute(...) RBIMPL_HAS_ATTRIBUTE(__VA_ARGS__)
 #endif
@@ -83,7 +80,7 @@ rb_obj_builtin_type(VALUE obj)
 #endif
 
 /* A macro for defining a flexible array, like: VALUE ary[FLEX_ARY_LEN]; */
-#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)
+#if (defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)) || defined(_MSC_VER)
 # define FLEX_ARY_LEN   /* VALUE ary[]; */
 #elif defined(__GNUC__) && !defined(__STRICT_ANSI__)
 # define FLEX_ARY_LEN 0 /* VALUE ary[0]; */
@@ -98,10 +95,29 @@ rb_obj_builtin_type(VALUE obj)
  *      ...
  *   };
  */
-#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L) && !defined(_MSC_VER)
 # define BITFIELD(type, name, size) type name : size
 #else
 # define BITFIELD(type, name, size) unsigned int name : size
 #endif
+
+/*
+ * RUBY_DEBUG_EXPORT(name, target) gives `target`, a function or variable
+ * defined in the same file, the additional exported name `name`, so that
+ * tools outside the process, such as profilers, can still find it after
+ * libruby is stripped.  Ruby itself keeps using `target`, so its generated
+ * code does not change.  These names are best-effort debugging aids, not an
+ * API, and may change or disappear at any time.
+ */
+#if defined(__linux__) && defined(HAVE_ATTRIBUTE_FUNCTION_ALIAS)
+# define RUBY_DEBUG_EXPORT_DECL(decl, target) \
+    extern decl __attribute__((__alias__(STRINGIZE(target)), __visibility__("protected")));
+#else
+# define RUBY_DEBUG_EXPORT_DECL(decl, target) /* not supported */
+#endif
+#define RUBY_DEBUG_EXPORT(name, target) \
+    RUBY_DEBUG_EXPORT_DECL(__typeof__(target) name, target)
+#define RUBY_DEBUG_EXPORT_TLS(name, target) \
+    RUBY_DEBUG_EXPORT_DECL(RB_THREAD_LOCAL_SPECIFIER __typeof__(target) name, target)
 
 #endif /* INTERNAL_COMPILERS_H */

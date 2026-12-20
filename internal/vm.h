@@ -24,9 +24,11 @@
 
 struct rb_callable_method_entry_struct; /* in method.h */
 struct rb_method_definition_struct;     /* in method.h */
+struct rb_cref_struct;                  /* in method.h */
 struct rb_execution_context_struct;     /* in vm_core.h */
 struct rb_control_frame_struct;         /* in vm_core.h */
 struct rb_callinfo;                     /* in vm_core.h */
+struct rb_gc_mark_ctx;                  /* in internal/gc.h */
 
 enum method_missing_reason {
     MISSING_NOENTRY   = 0x00,
@@ -41,6 +43,7 @@ enum method_missing_reason {
 
 /* vm_insnhelper.h */
 VALUE rb_vm_push_frame_fname(struct rb_execution_context_struct *ec, VALUE fname);
+void rb_vm_push_frame_dummy(struct rb_execution_context_struct *ec, VALUE dmy_iseq);
 
 /* vm.c */
 VALUE rb_obj_is_thread(VALUE obj);
@@ -55,12 +58,17 @@ void rb_vm_pop_cfunc_frame(void);
 void rb_vm_check_redefinition_by_prepend(VALUE klass);
 int rb_vm_check_optimizable_mid(VALUE mid);
 VALUE rb_yield_refine_block(VALUE refinement, VALUE refinements);
+struct rb_cref_struct *rb_vm_cref_dup(const struct rb_cref_struct *cref);
+struct rb_cref_struct *rb_vm_cref_dup_without_refinements(const struct rb_cref_struct *cref);
+void rb_vm_cref_make_shareable(const struct rb_cref_struct *cref);
 VALUE ruby_vm_special_exception_copy(VALUE);
+void rb_vm_init_redefined_flag(void);
 
 void rb_lastline_set_up(VALUE val, unsigned int up);
 
 /* vm_eval.c */
 VALUE rb_current_realfilepath(void);
+VALUE rb_current_filepath(void);
 VALUE rb_check_block_call(VALUE, ID, int, const VALUE *, rb_block_call_func_t, VALUE);
 typedef void rb_check_funcall_hook(int, VALUE, ID, int, const VALUE *, VALUE);
 VALUE rb_check_funcall_with_hook_kw(VALUE recv, ID mid, int argc, const VALUE *argv,
@@ -79,6 +87,7 @@ void rb_check_stack_overflow(void);
 VALUE rb_block_call2(VALUE obj, ID mid, int argc, const VALUE *argv, rb_block_call_func_t bl_proc, VALUE data2, long flags);
 struct vm_ifunc *rb_current_ifunc(void);
 VALUE rb_gccct_clear_table(void);
+VALUE rb_funcallv_uncached(VALUE recv, ID mid, int argc, const VALUE *argv);
 VALUE rb_eval_cmd_call_kw(VALUE cmd, int argc, const VALUE *argv, int kw_splat);
 
 #if USE_YJIT || USE_ZJIT
@@ -99,6 +108,7 @@ struct rb_iseq_struct;
 const struct rb_callcache *rb_vm_search_method_slowpath(const struct rb_callinfo *ci, VALUE klass);
 
 /* vm_method.c */
+void rb_clear_constant_cache_for_id_in(ID id, VALUE klass);
 int rb_ec_obj_respond_to(struct rb_execution_context_struct *ec, VALUE obj, ID id, int priv);
 
 /* vm_dump.c */
@@ -112,6 +122,10 @@ VALUE rb_vm_backtrace_locations(int argc, const VALUE * argv, struct rb_executio
 VALUE rb_make_backtrace(void);
 void rb_backtrace_print_as_bugreport(FILE*);
 int rb_backtrace_p(VALUE obj);
+VALUE rb_backtrace_dup(VALUE btobj);
+void *rb_backtrace_blob_dump(VALUE btobj, int *size_out);
+VALUE rb_backtrace_blob_load(const void *blob, int size);
+void rb_backtrace_blob_mark_ctx(const struct rb_gc_mark_ctx *ctx, const void *blob, int size);
 VALUE rb_backtrace_to_str_ary(VALUE obj);
 VALUE rb_backtrace_to_location_ary(VALUE obj);
 VALUE rb_location_ary_to_backtrace(VALUE ary);

@@ -1,7 +1,12 @@
 #include "prism/internal/source.h"
 
+#include "prism/compiler/branch.h"
 #include "prism/internal/allocator.h"
 #include "prism/internal/buffer.h"
+#include "prism/internal/memchr.h"
+#include "prism/internal/memequal.h"
+#include "prism/internal/oom.h"
+#include "prism/internal/overflow.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +31,7 @@ static const uint8_t empty_source[] = "";
 static pm_source_t *
 pm_source_alloc(const uint8_t *source, size_t length, pm_source_type_t type) {
     pm_source_t *result = xmalloc(sizeof(pm_source_t));
-    if (result == NULL) abort();
+    if (result == NULL) PRISM_OOM();
 
     *result = (struct pm_source_t) {
         .source = source,
@@ -202,7 +207,17 @@ pm_source_mapped_new(const char *filepath, int open_flags, pm_source_init_result
     }
 
     /* mmap the file descriptor to virtually get the contents. */
+    if (sb.st_size < 0) {
+        close(fd);
+        *result = PM_SOURCE_INIT_ERROR_GENERIC;
+        return NULL;
+    }
+
     size_t size = (size_t) sb.st_size;
+    if (PRISM_UNLIKELY((uintmax_t) size != (uintmax_t) sb.st_size)) {
+        close(fd);
+        pm_overflow();
+    }
 
     if (size == 0) {
         close(fd);
@@ -304,7 +319,18 @@ pm_source_file_new(const char *filepath, pm_source_init_result_t *result) {
     }
 
     /* Check the size to see if it's empty. */
+    if (sb.st_size < 0) {
+        close(fd);
+        *result = PM_SOURCE_INIT_ERROR_GENERIC;
+        return NULL;
+    }
+
     size_t size = (size_t) sb.st_size;
+    if (PRISM_UNLIKELY((uintmax_t) size != (uintmax_t) sb.st_size)) {
+        close(fd);
+        pm_overflow();
+    }
+
     if (size == 0) {
         close(fd);
         *result = PM_SOURCE_INIT_SUCCESS;
@@ -356,82 +382,166 @@ pm_source_stream_new(void *stream, pm_source_stream_fgets_t *fgets, pm_source_st
 }
 
 /**
+ * Find a nonempty literal in a source line, which can contain NUL bytes.
+ */
+static const uint8_t *
+pm_source_line_find(const uint8_t *line, size_t length, const char *value, size_t value_length) {
+    if (length >= value_length) {
+        const uint8_t *end = line + (length - value_length + 1);
+        for (; (line = pm_memchr(line, (uint8_t) value[0], (size_t) (end - line))); line++) {
+            if (pm_memequal(line + 1, value + 1, value_length - 1)) return line;
+        }
+    }
+
+    return NULL;
+}
+
+/* Scan a line of the source and fill in a pm_source_line_t. */
+void
+pm_source_line_scan(pm_source_line_t *line, const uint8_t *start, size_t length, bool first_line) {
+    *line = (pm_source_line_t) { .shebang = PM_OPTIONS_SHEBANG_NONE };
+    bool newline = length > 0 && start[length - 1] == '\n';
+
+    /* A BOM can precede __END__, but a shebang must start at the first byte. */
+    if (first_line && length >= 3 && pm_memequal(start, "\xef\xbb\xbf", 3)) {
+        line->bom = true;
+        start += 3;
+        length -= 3;
+    }
+
+    /* A shebang needs a byte after #!, which can be the newline itself. */
+    bool shebang = !line->bom && length > 2 && pm_memequal(start, "#!", 2);
+    if (newline) length--;
+
+    if (!shebang) {
+        if (newline && length > 0 && start[length - 1] == '\r') length--;
+        line->__end__ = length == 7 && pm_memequal(start, "__END__", 7);
+        return;
+    }
+
+    const uint8_t *engine = pm_source_line_find(start, length, "ruby", 4);
+    if (engine == NULL) {
+        /* If we have no "ruby" in the shebang, then it is possible we will
+         * search further into the file for a "ruby" shebang. */
+        line->shebang = PM_OPTIONS_SHEBANG_OTHER;
+    } else {
+        /* Otherwise we found one, so we also need to check if there are command
+         * line switches that may impact compilation that we need to call out to
+         * the embedder to handle. */
+        line->shebang = PM_OPTIONS_SHEBANG_RUBY;
+
+        const uint8_t *end = start + length;
+        const uint8_t *switches = pm_source_line_find(engine + 4, (size_t) (end - (engine + 4)), " -", 2);
+
+        if (switches) {
+            line->switches = (pm_string_t) { .source = switches + 1, .length = (size_t) (end - (switches + 1)) };
+        }
+    }
+}
+
+/**
  * Read from the stream into the source's internal buffer until __END__ is
  * encountered or EOF is reached. Updates the source pointer and length.
  *
  * Returns true if EOF was reached, false if __END__ was encountered.
  */
 bool
-pm_source_stream_read(pm_source_t *source) {
+pm_source_stream_read(pm_source_t *source, const pm_options_t *options) {
     pm_buffer_t *buffer = source->stream.buffer;
+    size_t line_start = buffer->length;
+
+    bool eof = true;
+    bool search_shebang = false;
 
 #define LINE_SIZE 4096
     char line[LINE_SIZE];
 
-    while (memset(line, '\n', LINE_SIZE), source->stream.fgets(line, LINE_SIZE, source->stream.stream) != NULL) {
-        size_t length = LINE_SIZE;
-        while (length > 0 && line[length - 1] == '\n') length--;
+    /*
+     * A chunk read from the stream may legitimately contain embedded NUL bytes,
+     * so the NUL terminator written by fgets cannot be located with strlen.
+     * Instead we prefill the buffer with a non-NUL sentinel before each read;
+     * the terminator is then the only NUL at or after the data, so it can be
+     * found by scanning from the end. The value only needs to differ from '\0'.
+     */
+#define LINE_FILL 0xff
 
-        if (length == LINE_SIZE) {
-            /*
-             * If we read a line that is the maximum size and it doesn't end
-             * with a newline, then we'll just append it to the buffer and
-             * continue reading.
-             */
-            length--;
-            pm_buffer_append_string(buffer, line, length);
+    /*
+     * The fgets and feof members share their names with standard library
+     * functions, which <stdio.h> may define as function-like macros (newlib on
+     * Cygwin does this for feof). Parenthesizing the member access keeps those
+     * macros from expanding at the call sites.
+     */
+    while (memset(line, LINE_FILL, LINE_SIZE), (source->stream.fgets)(line, LINE_SIZE, source->stream.stream) != NULL) {
+        /*
+         * Locate the NUL terminator written by fgets (the last NUL in the
+         * buffer) to recover the length of the chunk, then drop the terminator.
+         */
+        size_t length = LINE_SIZE;
+        while (length > 0 && line[length - 1] != '\0') length--;
+        if (length > 0) length--;
+
+        /*
+         * An empty chunk means the stream returned an empty string instead of
+         * signaling EOF (a well-behaved stream never does this). We can't make
+         * progress on it, so stop reading rather than spinning forever.
+         */
+        if (length == 0) {
+            break;
+        }
+
+        /* Append the chunk to the buffer. */
+        pm_buffer_append_string(buffer, line, length);
+
+        bool newline = (line[length - 1] == '\n');
+
+        /*
+         * A chunk with no trailing newline is either a line longer than the
+         * read buffer (keep reading the rest of it) or the final line at EOF.
+         * This is the only place the stream's EOF state changes what we do
+         * next, so it is the only place we ask the stream whether it has hit
+         * EOF. A newline-terminated line needs no such check: if it happens to
+         * be the last line, the next fgets returns NULL and ends the loop.
+         */
+        if (!newline && !(source->stream.feof)(source->stream.stream)) {
             continue;
         }
 
-        /* Append the line to the buffer. */
-        length--;
-        pm_buffer_append_string(buffer, line, length);
+        /* Match complete lines, including lines split across multiple reads. */
+        const uint8_t *start = (const uint8_t *) buffer->value + line_start;
+        bool first_line = line_start == 0;
 
-        /*
-         * Check if the line matches the __END__ marker. If it does, then stop
-         * reading and return false. In most circumstances, this means we should
-         * stop reading from the stream so that the DATA constant can pick it
-         * up.
-         */
-        switch (length) {
-            case 7:
-                if (strncmp(line, "__END__", 7) == 0) {
-                    source->source = (const uint8_t *) pm_buffer_value(buffer);
-                    source->length = pm_buffer_length(buffer);
-                    return false;
-                }
-                break;
-            case 8:
-                if (strncmp(line, "__END__\n", 8) == 0) {
-                    source->source = (const uint8_t *) pm_buffer_value(buffer);
-                    source->length = pm_buffer_length(buffer);
-                    return false;
-                }
-                break;
-            case 9:
-                if (strncmp(line, "__END__\r\n", 9) == 0) {
-                    source->source = (const uint8_t *) pm_buffer_value(buffer);
-                    source->length = pm_buffer_length(buffer);
-                    return false;
-                }
-                break;
+        pm_source_line_t info;
+        pm_source_line_scan(&info, start, buffer->length - line_start, first_line);
+        line_start = buffer->length;
+
+        if (first_line) {
+            search_shebang = pm_options_shebang_search_p(options, info.shebang);
+        } else if (info.shebang == PM_OPTIONS_SHEBANG_RUBY) {
+            search_shebang = false;
+        }
+
+        if (info.__end__ && !search_shebang) {
+            eof = false;
+            break;
         }
 
         /*
-         * All data should be read via gets. If the string returned by gets
-         * _doesn't_ end with a newline, then we assume we hit EOF condition.
+         * A chunk that reached here without a trailing newline is the final
+         * line at EOF (the check above would have continued otherwise), so
+         * there is nothing more to read.
          */
-        if (source->stream.feof(source->stream.stream)) {
+        if (!newline) {
             break;
         }
     }
 
+#undef LINE_FILL
 #undef LINE_SIZE
 
-    source->stream.eof = true;
+    source->stream.eof = eof;
     source->source = (const uint8_t *) pm_buffer_value(buffer);
     source->length = pm_buffer_length(buffer);
-    return true;
+    return eof;
 }
 
 /**

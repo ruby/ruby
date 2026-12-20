@@ -87,9 +87,10 @@ use std::convert::From;
 use std::ffi::{c_void, CString, CStr};
 use std::fmt::{Debug, Display, Formatter};
 use std::os::raw::{c_char, c_int, c_long, c_uint};
-use std::panic::{catch_unwind, UnwindSafe};
+use std::panic::{catch_unwind, AssertUnwindSafe, UnwindSafe};
+use std::ptr::NonNull;
 
-use crate::cast::IntoUsize as _;
+use crate::cast::IntoUsize;
 
 // We check that we can do this with the configure script and a couple of
 // static asserts. u64 and not usize to play nice with lowering to x86.
@@ -101,7 +102,9 @@ pub type RedefinitionFlag = u32;
 
 #[allow(unsafe_op_in_unsafe_fn)]
 #[allow(dead_code)]
+#[allow(non_snake_case)] // bindgen names bitfield raw accessors like `type__raw`
 #[allow(clippy::all)] // warning meant to help with reading; not useful for generated code
+#[allow(unknown_lints, unnecessary_transmutes)] // bindgen converts bool bitfields with transmute
 mod autogened {
     use super::*;
     // Textually include output from rust-bindgen as suggested by its user guide.
@@ -120,6 +123,9 @@ unsafe extern "C" {
         me: *const rb_callable_method_entry_t,
         ci: *const rb_callinfo,
     ) -> *const rb_callable_method_entry_t;
+
+    pub fn rb_jit_iseq_mark_ep_escape_recorded(iseq: IseqPtr);
+    pub fn rb_jit_iseq_ep_escape_recorded_p(iseq: IseqPtr) -> bool;
 
     // Floats within range will be encoded without creating objects in the heap.
     // (Range is 0x3000000000000001 to 0x4fffffffffffffff (1.7272337110188893E-77 to 2.3158417847463237E+77).
@@ -175,7 +181,6 @@ pub use rb_get_ec_cfp as get_ec_cfp;
 pub use rb_get_cfp_iseq as get_cfp_iseq;
 pub use rb_get_cfp_pc as get_cfp_pc;
 pub use rb_get_cfp_sp as get_cfp_sp;
-pub use rb_get_cfp_ep_level as get_cfp_ep_level;
 pub use rb_get_cme_def_type as get_cme_def_type;
 pub use rb_get_cme_def_body_attr_id as get_cme_def_body_attr_id;
 pub use rb_get_cme_def_body_optimized_type as get_cme_def_body_optimized_type;
@@ -201,6 +206,27 @@ pub use rb_vm_ci_flag as vm_ci_flag;
 pub use rb_METHOD_ENTRY_VISI as METHOD_ENTRY_VISI;
 pub use rb_RCLASS_ORIGIN as RCLASS_ORIGIN;
 pub use rb_jit_fix_mod_fix as rb_fix_mod_fix;
+
+/// A YARV instruction opcode (`ruby_vminsn_type`), stored as a `u16` since there are only
+/// `VM_INSTRUCTION_SIZE` (~259) instructions. Keeps enums that embed an opcode (e.g.
+/// `SendFallbackReason::Uncategorized`) small.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VmInsnType(u16);
+
+const _: () = assert!(VM_INSTRUCTION_SIZE <= u16::MAX as u32);
+
+impl From<ruby_vminsn_type> for VmInsnType {
+    fn from(opcode: ruby_vminsn_type) -> Self {
+        assert!(opcode < VM_INSTRUCTION_SIZE, "opcode {opcode} out of range for a YARV instruction");
+        Self(opcode as u16)
+    }
+}
+
+impl IntoUsize for VmInsnType {
+    fn to_usize(self) -> usize {
+        self.0.to_usize()
+    }
+}
 
 /// Helper so we can get a Rust string for insn_name()
 pub fn insn_name(opcode: usize) -> String {
@@ -262,7 +288,7 @@ pub struct ShapeId(pub u32);
 pub enum ShapeLayout {
     RObject,
     RClass,
-    RData,
+    Extended,
     Other,
 }
 
@@ -285,7 +311,7 @@ impl ShapeId {
         match self.0 & SHAPE_ID_LAYOUT_MASK {
             SHAPE_ID_LAYOUT_ROBJECT => ShapeLayout::RObject,
             SHAPE_ID_LAYOUT_RCLASS => ShapeLayout::RClass,
-            SHAPE_ID_LAYOUT_RDATA => ShapeLayout::RData,
+            SHAPE_ID_LAYOUT_EXTENDED => ShapeLayout::Extended,
             SHAPE_ID_LAYOUT_OTHER => ShapeLayout::Other,
             layout => unreachable!("unknown shape layout bits: {layout:#x}"),
         }
@@ -329,12 +355,54 @@ pub fn iseq_supports_jit_entry(iseq: IseqPtr) -> bool {
 
 /// Index of the local variable that has a rest parameter if any
 pub fn iseq_rest_param_idx(params: &IseqParameters) -> Option<i32> {
-    // TODO(alan): replace with `params.rest_start`
-    if params.flags.has_rest() != 0 {
-        Some(params.opt_num + params.lead_num)
+    if params.flags.has_rest() {
+        Some(params.rest_start())
     } else {
         None
     }
+}
+
+/// Compute the index of a local variable from its slot index
+pub fn ep_offset_to_local_idx(iseq: IseqPtr, ep_offset: u32) -> usize {
+    // Layout illustration
+    // This is an array of VALUE
+    //                                           | VM_ENV_DATA_SIZE |
+    //                                           v                  v
+    // low addr <+-------+-------+-------+-------+------------------+
+    //           |local 0|local 1|  ...  |local n|       ....       |
+    //           +-------+-------+-------+-------+------------------+
+    //           ^       ^                       ^                  ^
+    //           +-------+---local_table_size----+         cfp->ep--+
+    //                   |                                          |
+    //                   +------------------ep_offset---------------+
+    //
+    // See usages of local_var_name() from iseq.c for similar calculation.
+
+    // Equivalent of iseq->body->local_table_size
+    let local_table_size: i32 = unsafe { get_iseq_body_local_table_size(iseq) }
+        .try_into()
+        .unwrap();
+    let op = (ep_offset - VM_ENV_DATA_SIZE) as i32;
+    let local_idx = local_table_size - op - 1;
+    assert!(local_idx >= 0 && local_idx < local_table_size);
+    local_idx.try_into().unwrap()
+}
+
+/// Inverse of ep_offset_to_local_idx(). See [`ep_offset_to_local_idx`] for details.
+pub fn local_idx_to_ep_offset(iseq: IseqPtr, local_idx: usize) -> i32 {
+    let local_size = unsafe { get_iseq_body_local_table_size(iseq) };
+    local_size_and_idx_to_ep_offset(local_size.to_usize(), local_idx)
+}
+
+/// Convert the number of locals and a local index to an offset from the EP
+pub fn local_size_and_idx_to_ep_offset(local_size: usize, local_idx: usize) -> i32 {
+    local_size as i32 - local_idx as i32 - 1 + VM_ENV_DATA_SIZE as i32
+}
+
+/// Convert the number of locals and a local index to an offset from the BP.
+/// We don't move the SP register after entry, so we often use SP as BP.
+pub fn local_size_and_idx_to_bp_offset(local_size: usize, local_idx: usize) -> i32 {
+    local_size_and_idx_to_ep_offset(local_size, local_idx) + 1
 }
 
 /// Iterate over all existing ISEQs
@@ -350,15 +418,8 @@ pub fn for_each_iseq<F: FnMut(IseqPtr)>(mut callback: F) {
 }
 
 /// Return a poison value to be set above the stack top to verify leafness.
-#[cfg(not(test))]
 pub fn vm_stack_canary() -> u64 {
     unsafe { rb_vm_stack_canary() }.as_u64()
-}
-
-/// Avoid linking the C function in `cargo test`
-#[cfg(test)]
-pub fn vm_stack_canary() -> u64 {
-    0
 }
 
 /// Opaque execution-context type from vm_core.h
@@ -609,10 +670,8 @@ impl VALUE {
         }
     }
 
-    pub fn embedded_p(self) -> bool {
-        unsafe {
-            FL_TEST_RAW(self, VALUE(ROBJECT_HEAP as usize)) == VALUE(0)
-        }
+    pub fn layout(self) ->  ShapeLayout {
+        self.shape_id_of().layout()
     }
 
     pub fn struct_embedded_p(self) -> bool {
@@ -697,6 +756,12 @@ impl VALUE {
         unsafe { rb_IMEMO_TYPE_P(self, imemo_ment) == 1 }
     }
 
+    /// Return true if `self` is an ISEQ (`imemo_iseq`)
+    pub fn iseq_p(self) -> bool {
+        if self == VALUE(0) { return false; }
+        unsafe { rb_IMEMO_TYPE_P(self, imemo_iseq) == 1 }
+    }
+
     /// Assert that `self` is a method entry in debug builds
     pub fn as_cme(self) -> *const rb_callable_method_entry_t {
         let ptr: *const rb_callable_method_entry_t = self.as_ptr();
@@ -731,35 +796,90 @@ impl VALUE {
     }
 }
 
-pub type IseqParameters = rb_iseq_constant_body_rb_iseq_parameters;
+pub type IseqParameters = rb_iseq_parameters;
+
+/// How a block iseq refers to a variable in an enclosing scope, as found by
+/// `rb_iseq_outer_variables()`, which also looks into nested blocks and backs
+/// `Ractor.shareable_proc`'s isolation checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OuterLocalAccess {
+    /// The variable is read but never assigned to.
+    ReadOnly,
+    /// The variable is assigned to and maybe also read.
+    ReadWrite,
+}
+
+/// Table returned by `rb_iseq_outer_variables()`, which describes
+/// how a block iseq refers to a variable in an enclosing scope.
+pub struct OuterVariables(rb_id_table);
+
+impl Drop for OuterVariables {
+    fn drop(&mut self) {
+        unsafe { rb_id_table_free_items(&mut self.0) };
+    }
+}
+
+impl OuterVariables {
+    /// Look up how the enclosing-scope local `id` is accessed by the iseq (or any
+    /// iseq nested within it). Returns `None` when the variable isn't referenced.
+    pub fn local_access(&self, id: ID) -> Option<OuterLocalAccess> {
+        let mut write = VALUE(0);
+        // rb_id_table_lookup() takes a mutable pointer but doesn't write through it.
+        let table = (&raw const self.0).cast_mut();
+        // Non-zero return means there's a table entry, i.e. the variable is referenced.
+        if unsafe { rb_id_table_lookup(table, id, &mut write) } == 0 {
+            return None;
+        }
+        // Non-zero means write
+        Some(if write != VALUE(0) { OuterLocalAccess::ReadWrite } else { OuterLocalAccess::ReadOnly })
+    }
+}
 
 /// Extension trait to enable method calls on [`IseqPtr`]
 pub trait IseqAccess {
-    unsafe fn params<'a>(self) -> &'a IseqParameters;
+    unsafe fn params(self) -> IseqParameters;
+    unsafe fn opt_table_slice(self) -> &'static [VALUE];
+    unsafe fn outer_variables(self) -> OuterVariables;
 }
 
 impl IseqAccess for IseqPtr {
     /// Get a description of the ISEQ's signature. Analogous to `ISEQ_BODY(iseq)->param` in C.
-    unsafe fn params<'a>(self) -> &'a IseqParameters {
-        unsafe { &*((*self).body.byte_add(ISEQ_BODY_OFFSET_PARAM.to_usize()) as *const IseqParameters) }
+    unsafe fn params(self) -> IseqParameters {
+        unsafe { rb_zjit_iseq_params(self) }
     }
-}
 
-impl IseqParameters {
     /// The `opt_table` is a mapping where `opt_table[number_of_optional_parameters_filled]`
     /// gives the YARV entry point of ISeq as an index of the iseq_encoded array.
     /// This method gives over the table that additionally works when `opt_num==0`,
     /// when the table is stored as `NULL` and implicit.
     /// The table stores the indexes as raw VALUE integers; they are not tagged as fixnum.
-    pub fn opt_table_slice(&self) -> &[VALUE] {
-        let opt_num: usize = self.opt_num.try_into().expect("ISeq opt_num should always >=0");
+    /// The slice is only valid while the ISEQ is alive.
+    unsafe fn opt_table_slice(self) -> &'static [VALUE] {
+        let opt_num: usize = unsafe { rb_get_iseq_body_param_opt_num(self) }.try_into().expect("ISeq opt_num should always >=0");
         if opt_num > 0 {
             // The table has size=opt_num+1 because opt_table[opt_num] is valid (all optionals filled)
-            unsafe { std::slice::from_raw_parts(self.opt_table, opt_num + 1) }
+            unsafe { std::slice::from_raw_parts(rb_get_iseq_body_param_opt_table(self), opt_num + 1) }
         } else {
             // The ISeq entry point is index 0 when there are no optional parameters
             &[VALUE(0)]
         }
+    }
+
+    /// Scan the iseq and its children for outer variable accesses. See [`OuterVariables`].
+    unsafe fn outer_variables(self) -> OuterVariables {
+        OuterVariables(unsafe { rb_iseq_outer_variables(self) })
+    }
+}
+
+impl IseqParameters {
+    /// `iseq_param_rest_start(const struct rb_iseq_constant_body *body)`.
+    pub fn rest_start(&self) -> i32 {
+        self.lead_num + self.opt_num
+    }
+
+    /// `iseq_param_post_start(const struct rb_iseq_constant_body *body)`.
+    pub fn post_start(&self) -> i32 {
+        self.rest_start() + self.flags.has_rest() as i32
     }
 }
 
@@ -785,6 +905,18 @@ impl From<*const rb_callable_method_entry_t> for VALUE {
     /// For `.into()` convenience
     fn from(cme: *const rb_callable_method_entry_t) -> Self {
         VALUE(cme as usize)
+    }
+}
+
+impl From<*const rb_callinfo> for VALUE {
+    fn from(ci: *const rb_callinfo) -> Self {
+        VALUE(ci as usize)
+    }
+}
+
+impl From<NonNull<rb_cref_t>> for VALUE {
+    fn from(cref: NonNull<rb_cref_t>) -> Self {
+        VALUE(cref.as_ptr() as usize)
     }
 }
 
@@ -886,6 +1018,16 @@ pub fn cstr_to_rust_string(c_char_ptr: *const c_char) -> Option<String> {
         Ok(rust_str) => Some(rust_str.to_string()),
         Err(_) => None
     }
+}
+
+pub fn const_path_ids(const_path: rb_const_path_t) -> impl Iterator<Item = ID> {
+    (0..)
+        .map(move |idx| unsafe { rb_jit_const_path_aref(const_path, idx) })
+        .take_while(|id| id.0 != 0)
+}
+
+pub fn const_path_absolute_p(const_path: rb_const_path_t) -> bool {
+    unsafe { rb_jit_const_path_absolute_p(const_path) }
 }
 
 pub fn iseq_name(iseq: IseqPtr) -> String {
@@ -998,6 +1140,21 @@ pub fn with_vm_lock<F, R>(loc: SourceLocation, func: F) -> R
 where
     F: FnOnce() -> R + UnwindSafe,
 {
+    with_vm_lock_impl(loc, true, func)
+}
+
+/// Like [with_vm_lock], but leaves the GC enabled. `func` must not allocate on the Ruby heap.
+pub fn with_vm_lock_no_gc_disable<F, R>(loc: SourceLocation, func: F) -> R
+where
+    F: FnOnce() -> R + UnwindSafe,
+{
+    with_vm_lock_impl(loc, false, func)
+}
+
+fn with_vm_lock_impl<F, R>(loc: SourceLocation, disable_gc: bool, func: F) -> R
+where
+    F: FnOnce() -> R + UnwindSafe,
+{
     let file = loc.file.as_ptr();
     let line = loc.line;
     let mut recursive_lock_level: c_uint = 0;
@@ -1010,7 +1167,7 @@ where
     //   2. If we yield to the GC while compiling, it re-enters our mark and update functions.
     //      This breaks `&mut` exclusivity since mark functions derive fresh `&mut` from statics
     //      while there is a stack frame below it that has an overlapping `&mut`. That's UB.
-    let gc_disabled_pre_call = unsafe { rb_gc_disable() }.test();
+    let gc_disabled_pre_call = !disable_gc || unsafe { rb_gc_disable() }.test();
 
     let ret = match catch_unwind(func) {
         Ok(result) => result,
@@ -1036,6 +1193,79 @@ where
         }
         rb_jit_vm_unlock(&mut recursive_lock_level, file, line);
     };
+
+    ret
+}
+
+/// The VM lock held while running [with_vm_lock_lazy_barrier]'s closure.
+pub struct VmLock {
+    barrier: bool,
+    gc_disabled: bool,
+    gc_was_disabled: bool,
+}
+
+impl VmLock {
+    /// Stop other Ractors, e.g. to read classes that they may change without the VM lock.
+    /// Releases the VM lock while waiting for them, so recheck anything read under it
+    /// before this call.
+    pub fn barrier(&mut self) {
+        if !self.barrier {
+            unsafe { rb_vm_barrier() };
+            self.barrier = true;
+        }
+    }
+
+    /// Stop other Ractors so code can be patched and disable GC, as [with_vm_lock] does.
+    /// Disabling GC finishes lazy sweeping, so call [VmLock::barrier] instead when there may
+    /// be no code to patch.
+    pub fn barrier_and_disable_gc(&mut self) {
+        self.barrier();
+        if !self.gc_disabled {
+            self.gc_was_disabled = unsafe { rb_gc_disable() }.test();
+            self.gc_disabled = true;
+        }
+    }
+}
+
+/// Acquire the VM lock without stopping other Ractors and run `func`. Enough to read or
+/// update [crate::invariants::Invariants], whose writers all hold the VM lock; `func` must
+/// call [VmLock::barrier_and_disable_gc] before patching code. GC stays enabled until then, so
+/// `func` must not allocate Ruby objects before it.
+pub fn with_vm_lock_lazy_barrier<F, R>(loc: SourceLocation, func: F) -> R
+where
+    F: FnOnce(&mut VmLock) -> R,
+{
+    let file = loc.file.as_ptr();
+    let line = loc.line;
+    let mut recursive_lock_level: c_uint = 0;
+
+    unsafe { rb_jit_vm_lock(&mut recursive_lock_level, file, line) };
+    let mut lock = VmLock { barrier: false, gc_disabled: false, gc_was_disabled: false };
+
+    let ret = match catch_unwind(AssertUnwindSafe(|| func(&mut lock))) {
+        Ok(result) => result,
+        Err(_) => {
+            // Theoretically we can recover from some of these panics,
+            // but it's too late if the unwind reaches here.
+
+            let _ = catch_unwind(|| {
+                // IO functions can panic too.
+                eprintln!(
+                    "ZJIT panicked while holding VM lock acquired at {}:{}. Aborting...",
+                    loc.file.to_string_lossy(),
+                    line,
+                );
+            });
+            std::process::abort();
+        }
+    };
+
+    unsafe {
+        if lock.gc_disabled && !lock.gc_was_disabled {
+            rb_gc_enable();
+        }
+        rb_jit_vm_unlock(&mut recursive_lock_level, file, line);
+    }
 
     ret
 }
@@ -1121,12 +1351,6 @@ mod manual_defs {
     pub const VM_CALL_ZSUPER : u32 = 1 << VM_CALL_ZSUPER_bit;
     pub const VM_CALL_OPT_SEND : u32 = 1 << VM_CALL_OPT_SEND_bit;
 
-    // From internal/struct.h - in anonymous enum, so we can't easily import it
-    pub const RSTRUCT_EMBED_LEN_MASK: usize = (RUBY_FL_USER7 | RUBY_FL_USER6 | RUBY_FL_USER5 | RUBY_FL_USER4 | RUBY_FL_USER3 |RUBY_FL_USER2 | RUBY_FL_USER1) as usize;
-
-    // From iseq.h - via a different constant, which seems to confuse bindgen
-    pub const ISEQ_TRANSLATED: usize = RUBY_FL_USER7 as usize;
-
     // We'll need to encode a lot of Ruby struct/field offsets as constants unless we want to
     // redeclare all the Ruby C structs and write our own offsetof macro. For now, we use constants.
     pub const RUBY_OFFSET_RBASIC_FLAGS: i32 = 0; // struct RBasic, field "flags"
@@ -1135,8 +1359,9 @@ mod manual_defs {
     pub const RUBY_OFFSET_RARRAY_AS_HEAP_PTR: i32 = 32; // struct RArray, subfield "as.heap.ptr"
     pub const RUBY_OFFSET_RARRAY_AS_ARY: i32 = 16; // struct RArray, subfield "as.ary"
 
-    pub const RUBY_OFFSET_RSTRUCT_AS_HEAP_PTR: i32 = 24; // struct RStruct, subfield "as.heap.ptr"
-    pub const RUBY_OFFSET_RSTRUCT_AS_ARY: i32 = 16; // struct RStruct, subfield "as.ary"
+    pub const RUBY_OFFSET_RSTRUCT_AS_HEAP_PTR: i32 = 32; // struct RStruct, subfield "as.heap.ptr"
+    pub const RUBY_OFFSET_RSTRUCT_FIELDS_OBJ: i32 = 16; // struct RStruct, field "fields_obj"
+    pub const RUBY_OFFSET_RSTRUCT_AS_ARY: i32 = 24; // struct RStruct, subfield "as.ary"
 
     pub const RUBY_OFFSET_RSTRING_AS_HEAP_PTR: i32 = 24; // struct RString, subfield "as.heap.ptr"
     pub const RUBY_OFFSET_RSTRING_AS_ARY: i32 = 24; // struct RString, subfield "as.embed.ary"
@@ -1157,6 +1382,9 @@ mod manual_defs {
     // Constants from iseq_inline_constant_cache (IC) and iseq_inline_constant_cache_entry (ICE) in vm_core.h
     pub const RUBY_OFFSET_IC_ENTRY: i32 = 0;
     pub const RUBY_OFFSET_ICE_VALUE: i32 = 8;
+
+    // IVAR_CACHE_INIT in shape.h
+    pub const IVAR_CACHE_INIT: u64 = u64::MAX;
 }
 pub use manual_defs::*;
 
@@ -1164,7 +1392,7 @@ pub use manual_defs::*;
 pub mod test_utils {
     use std::{ptr::null, sync::Once};
 
-    use crate::{options::{rb_zjit_call_threshold, rb_zjit_prepare_options, set_call_threshold, DEFAULT_CALL_THRESHOLD}, state::{rb_zjit_entry, ZJITState}};
+    use crate::{options::{DEFAULT_CALL_THRESHOLD, rb_zjit_call_threshold, rb_zjit_prepare_options, set_call_threshold}, state::{ZJITState, rb_zjit_compiling_p, rb_zjit_entry}};
 
     use super::*;
 
@@ -1216,12 +1444,21 @@ pub mod test_utils {
         let zjit_entry = ZJITState::init();
 
         // Enable zjit_* instructions
-        unsafe { rb_zjit_entry = zjit_entry; }
+        unsafe {
+            rb_zjit_entry = zjit_entry;
+            rb_zjit_compiling_p = true;
+        }
+    }
+
+    /// Make sure the Ruby VM is booted and ZJITState is initialized. Test helpers that
+    /// touch ZJITState or ZJIT stats before running any Ruby code must call this first.
+    pub fn ensure_rubyvm() {
+        RUBY_VM_INIT.call_once(boot_rubyvm);
     }
 
     /// Make sure the Ruby VM is set up and run a given callback with rb_protect()
     pub fn with_rubyvm<T>(mut func: impl FnMut() -> T) -> T {
-        RUBY_VM_INIT.call_once(boot_rubyvm);
+        ensure_rubyvm();
 
         // Invoke callback through rb_protect() so exceptions don't crash the process.
         // "Fun" double pointer dance to get a thin function pointer to pass through C
@@ -1289,10 +1526,21 @@ pub mod test_utils {
     #[track_caller]
     pub fn assert_compiles_allowing_exits(program: &str) -> String {
         use crate::state::ZJITState;
+        ensure_rubyvm(); // ZJITState is not available until the VM is booted
         ZJITState::enable_assert_compiles();
         let result = inspect(program);
         ZJITState::disable_assert_compiles();
+        assert_side_exit_count_matches_exit_counters();
         result
+    }
+
+    /// Assert that side_exit_count, which is counted by materialize_exit_trampoline, increased
+    /// by the same amount as the per-reason exit counters.
+    #[track_caller]
+    pub fn assert_side_exit_count_matches_exit_counters() {
+        let exits = crate::stats::total_exit_count();
+        let side_exit_count = crate::state::ZJITState::get_counters().side_exit_count;
+        assert_eq!(exits, side_exit_count, "side_exit_count should match the sum of exit counters");
     }
 
     /// Like inspect, but also asserts that all compilations triggered by this program succeed and
@@ -1300,11 +1548,16 @@ pub mod test_utils {
     #[track_caller]
     pub fn assert_compiles(program: &str) -> String {
         use crate::state::ZJITState;
-        let exits_before = crate::stats::total_exit_count();
+        fn non_entry_point_side_exit_count() -> u64 {
+            let counters = ZJITState::get_counters();
+            counters.side_exit_count
+        }
+        ensure_rubyvm(); // ZJITState is not available until the VM is booted
+        let side_exit_count_before = ZJITState::get_counters().side_exit_count;
         ZJITState::enable_assert_compiles();
         let result = inspect(program);
         ZJITState::disable_assert_compiles();
-        assert_eq!(exits_before, crate::stats::total_exit_count(), "Program side-exited");
+        assert_eq!(side_exit_count_before, ZJITState::get_counters().side_exit_count, "Program side-exited");
         result
     }
 
@@ -1438,8 +1691,24 @@ pub mod test_utils {
 pub use test_utils::*;
 
 /// Get class name from a class pointer. For anonymous classes, includes the
-/// superclass name for context (e.g. `#<Class(String):0x00007f...>`).
+/// superclass name for context (e.g. `#<Class(String):0x00007f...>`). For
+/// singleton classes, includes the attached object (e.g. `#<Class:Foo>`)
+/// instead of collapsing to `Class` like `rb_class2name` does.
 pub fn get_class_name(class: VALUE) -> String {
+    // For singleton classes, rb_class2name resolves through rb_class_real and
+    // would just say "Class". Mirror Ruby's inspect instead: #<Class:Foo> for the
+    // singleton class of a class/module, #<Class:#<Foo>> for that of an instance.
+    if class.is_singleton_class() {
+        let attached = unsafe { rb_class_attached_object(class) };
+        let attached_name = if unsafe { RB_TYPE_P(attached, RUBY_T_CLASS) || RB_TYPE_P(attached, RUBY_T_MODULE) } {
+            get_class_name(attached)
+        } else {
+            // rb_obj_class skips singleton classes; class_of() would return `class` and recurse forever.
+            format!("#<{}>", get_class_name(unsafe { rb_obj_class(attached) }))
+        };
+        return format!("#<Class:{attached_name}>");
+    }
+
     // type checks for rb_class2name()
     let name = if unsafe { RB_TYPE_P(class, RUBY_T_MODULE) || RB_TYPE_P(class, RUBY_T_CLASS) } {
         Some(class)
@@ -1521,13 +1790,46 @@ mod class_name_tests {
         });
     }
 
+    #[test]
+    fn singleton_class_of_class() {
+        with_rubyvm(|| {
+            assert_eq!(get_class_name(eval("String.singleton_class")), "#<Class:String>");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_module() {
+        with_rubyvm(|| {
+            assert_eq!(get_class_name(eval("Kernel.singleton_class")), "#<Class:Kernel>");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_singleton_class() {
+        with_rubyvm(|| {
+            assert_eq!(get_class_name(eval("String.singleton_class.singleton_class")), "#<Class:#<Class:String>>");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_instance() {
+        with_rubyvm(|| {
+            assert_eq!(get_class_name(eval("Object.new.singleton_class")), "#<Class:#<Object>>");
+        });
+    }
+
+    #[test]
+    fn singleton_class_of_anonymous_class() {
+        with_rubyvm(|| {
+            let name = get_class_name(eval("Class.new(String).singleton_class"));
+            assert!(name.starts_with("#<Class:#<Class(String):0x"), "got: {name}");
+        });
+    }
+
 }
 
 pub fn class_has_leaf_allocator(class: VALUE) -> bool {
-    // We need to check if the class is initialized and not a singleton before
-    // trying to read the allocator, otherwise it will raise.
-    // Because of this they should be considered non-leaf anyways.
-    if !unsafe { rb_zjit_class_initialized_p(class) } { return false; }
+    // Reading a singleton class's allocator raises, which makes it non-leaf.
     if unsafe { rb_zjit_singleton_class_p(class) } { return false; }
 
     // empty_hash_alloc
@@ -1538,6 +1840,9 @@ pub fn class_has_leaf_allocator(class: VALUE) -> bool {
     if class == unsafe { rb_cString } { return true; }
     // rb_reg_s_alloc
     if class == unsafe { rb_cRegexp } { return true; }
+    // struct_alloc, used by every Struct subclass, is leaf: it reads the members kept in the
+    // inline field of the class and allocates, without calling into Ruby or writing anything.
+    if unsafe { rb_zjit_class_has_struct_allocator(class) } { return true; }
     // rb_class_allocate_instance
     unsafe { rb_zjit_class_has_default_allocator(class) }
 }
@@ -1561,10 +1866,9 @@ pub fn class_has_leaf_allocator(class: VALUE) -> bool {
 pub fn iseq_self_is_heap_object(iseq: IseqPtr, owner: VALUE) -> bool {
     if unsafe { rb_get_iseq_body_type(iseq) } != ISEQ_TYPE_METHOD { return false; }
     if !unsafe { RB_TYPE_P(owner, RUBY_T_CLASS) } { return false; }
-    // Check initialized + non-singleton before reading the allocator (reading it otherwise
+    // Check non-singleton before reading the allocator (reading it otherwise
     // aborts).
     // TODO(max): Determine if we can loosen this to allow methods defined on singleton classes.
-    if !unsafe { rb_zjit_class_initialized_p(owner) } { return false; }
     if unsafe { rb_zjit_singleton_class_p(owner) } { return false; }
     if !unsafe { rb_zjit_class_has_default_allocator(owner) } { return false; }
     // Exclude Object/BasicObject/Numeric and friends: classes that use the default
@@ -1608,11 +1912,14 @@ pub(crate) mod ids {
     def_ids! {
         name: NULL               content: b""
         name: respond_to_missing content: b"respond_to_missing?"
+        name: respond_to         content: b"respond_to?"
+        name: method_missing
         name: eq                 content: b"=="
         name: string_eq          content: b"String#=="
         name: include_p          content: b"include?"
         name: to_ary
         name: to_s
+        name: to_str
         name: compile
         name: eval
         name: plus               content: b"+"
@@ -1631,10 +1938,18 @@ pub(crate) mod ids {
         name: freeze
         name: minusat            content: b"-@"
         name: aref               content: b"[]"
-        name: rb_obj_is_proc
         name: rb_ivar_get_at_no_ractor_check
+        name: rb_jit_io_buffer_readable_ptr
+        name: rb_jit_ruby2_keywords_splat_p
+        name: rb_mod_name
         name: RUBY_FL_FREEZE
         name: RUBY_ELTS_SHARED
+        name: STR_DEPENDANT_MASK
+        name: U8
+        name: u16
+        name: U16
+        name: u32
+        name: U32
         name: RubyVM
         name: ZJIT
         name: induce_side_exit_bang       content: b"induce_side_exit!"

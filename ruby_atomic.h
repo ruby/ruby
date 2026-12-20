@@ -2,6 +2,7 @@
 #define INTERNAL_ATOMIC_H
 
 #include "ruby/atomic.h"
+#include "ruby/internal/stdalign.h"
 #ifdef HAVE_STDATOMIC_H
 # include <stdatomic.h>
 #endif
@@ -39,6 +40,8 @@ rbimpl_atomic_u64_load_relaxed(const volatile rbimpl_atomic_uint64_t *value)
 {
 #if defined(HAVE_GCC_ATOMIC_BUILTINS_64)
     return __atomic_load_n(value, __ATOMIC_RELAXED);
+#elif defined(_M_X64) && !defined(_M_ARM64EC)
+    return *value;
 #elif defined(_WIN32)
     uint64_t val = *value;
     return InterlockedCompareExchange64(RBIMPL_CAST((uint64_t *)value), val, val);
@@ -59,7 +62,7 @@ rbimpl_atomic_u64_set_relaxed(volatile rbimpl_atomic_uint64_t *address, uint64_t
 #if defined(HAVE_GCC_ATOMIC_BUILTINS_64)
     __atomic_store_n(address, value, __ATOMIC_RELAXED);
 #elif defined(_WIN32)
-    InterlockedExchange64(address, value);
+    InterlockedExchange64(RBIMPL_CAST((LONG64 *)address), value);
 #elif defined(__sun) && defined(HAVE_ATOMIC_H) && (defined(_LP64) || defined(_I32LPx))
     atomic_swap_64(address, value);
 #else

@@ -1,9 +1,15 @@
 #![allow(dead_code)]
 #![allow(static_mut_refs)]
 
+#![deny(clippy::useless_conversion)]
+#![deny(clippy::unnecessary_cast)]
 #![allow(clippy::enum_variant_names)]
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::needless_bool)]
+
+// We make things public for doc-test to reach them,
+// and don't mind linking to private items in docs.
+#![allow(rustdoc::private_intra_doc_links)]
 
 // Add std docs to cargo doc.
 #[doc(inline)]
@@ -13,7 +19,7 @@ mod state;
 mod distribution;
 mod cruby;
 mod cruby_methods;
-mod hir;
+pub mod hir;
 mod hir_type;
 mod hir_effect;
 mod codegen;
@@ -25,6 +31,7 @@ mod backend;
 #[cfg(feature = "disasm")]
 mod disasm;
 mod options;
+mod perf;
 mod profile;
 mod invariants;
 mod bitset;

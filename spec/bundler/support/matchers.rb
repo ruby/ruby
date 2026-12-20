@@ -75,28 +75,6 @@ module Spec
       end
     end
 
-    RSpec::Matchers.define :be_sorted do
-      diffable
-      attr_reader :expected
-      match do |actual|
-        expected = block_arg ? actual.sort_by(&block_arg) : actual.sort
-        actual.==(expected).tap do
-          # HACK: since rspec won't show a diff when everything is a string
-          differ = RSpec::Support::Differ.new
-          @actual = differ.send(:object_to_string, actual)
-          @expected = differ.send(:object_to_string, expected)
-        end
-      end
-    end
-
-    RSpec::Matchers.define :be_well_formed do
-      match(&:empty?)
-
-      failure_message do |actual|
-        actual.join("\n")
-      end
-    end
-
     define_compound_matcher :read_as, [exist] do |file_contents|
       diffable
 
@@ -170,6 +148,7 @@ module Spec
         opts[:raise_on_error] = false
         @errors = names.filter_map do |name|
           name, version = name.split(/\s+/, 2)
+          require_path = name.tr("-", "/")
           ruby <<-R, opts
             begin
               require 'bundler'
@@ -179,7 +158,7 @@ module Spec
             end
 
             begin
-              require '#{name}'
+              require '#{require_path}'
               name_constant = #{Spec::Builders.constantize(name)}
               if #{version.nil?} || name_constant == '#{version}'
                 exit 64

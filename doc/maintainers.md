@@ -63,6 +63,14 @@ consensus on ruby-core/ruby-dev.
 
 * Martin J. Dürst ([duerst])
 
+#### lib/ruby/prism.rb, lib/ruby/prism/*, prism/*
+
+* Kevin Newton ([kddnewton])
+* Eileen Uchitelle ([eileencodes])
+* Aaron Patterson ([tenderlove])
+* Earlopain ([earlopain])
+* https://github.com/ruby/prism
+
 ### Standard Library(Extensions) Maintainers
 
 #### set.c
@@ -126,7 +134,7 @@ consensus on ruby-core/ruby-dev.
 
 * *No maintainer*
 * https://github.com/ruby/English
-* https://rubygems.org/gems/English
+* https://rubygems.org/gems/english
 
 #### lib/delegate.rb
 
@@ -148,8 +156,8 @@ consensus on ruby-core/ruby-dev.
 
 #### lib/erb.rb
 
-* Masatoshi SEKI ([seki])
 * Takashi Kokubun ([k0kubun])
+* Jean Boussier ([byroot])
 * https://github.com/ruby/erb
 * https://rubygems.org/gems/erb
 
@@ -180,6 +188,7 @@ consensus on ruby-core/ruby-dev.
 #### lib/ipaddr.rb
 
 * Akinori MUSHA ([knu])
+* Taketo Takashima ([taketo1113])
 * https://github.com/ruby/ipaddr
 * https://rubygems.org/gems/ipaddr
 
@@ -224,15 +233,6 @@ consensus on ruby-core/ruby-dev.
 * Tanaka Akira ([akr])
 * https://github.com/ruby/prettyprint
 * https://rubygems.org/gems/prettyprint
-
-#### lib/prism.rb
-
-* Kevin Newton ([kddnewton])
-* Eileen Uchitelle ([eileencodes])
-* Aaron Patterson ([tenderlove])
-* Earlopain ([earlopain])
-* https://github.com/ruby/prism
-* https://rubygems.org/gems/prism
 
 #### lib/resolv.rb
 
@@ -390,7 +390,7 @@ consensus on ruby-core/ruby-dev.
 
 ## Bundled gems upstream repositories and maintainers
 
-The maintanance policy of bundled gems is different from Module Maintainers above.
+The maintenance policy of bundled gems is different from Module Maintainers above.
 Please check the policies for each repository.
 
 The ruby core team tries to maintain the repositories with no maintainers.
@@ -630,6 +630,15 @@ It may needs to make consensus on ruby-core/ruby-dev before making major changes
 * Nakamura Usaku ([unak])
 * https://github.com/ruby/win32-registry
 * https://rubygems.org/gems/win32-registry
+
+#### prism
+
+* Kevin Newton ([kddnewton])
+* Eileen Uchitelle ([eileencodes])
+* Aaron Patterson ([tenderlove])
+* Earlopain ([earlopain])
+* https://github.com/ruby/prism
+* https://rubygems.org/gems/prism
 
 ## Platform Maintainers
 

@@ -1,15 +1,77 @@
 # frozen_string_literal: true
 #
-# A \Pathname object contains a string directory path or filepath;
-# it does not represent a corresponding actual file or directory
-# -- which in fact may or may not exist.
+# A \Pathname object stores a string:
+#
+#   pn = Pathname('README.md') # => #<Pathname:README.md>
+#   pn.to_s                    # => "README.md"
+#
+# The string is usually an actual or potential path to an entry in the filesystem:
+#
+#   Pathname('lib')            # =>  #<Pathname:lib>        # Relative path.
+#   Pathname('/usr/lib')       # => #<Pathname:/usr/lib>    # Absolute path.
+#   Pathname('nosuch/foo')     # => #<Pathname:nosuch/foo>  # Need not exist.
+#   Pathname('!@#$%^&*()')     # => #<Pathname:!@#$%^&*()>  # Need not be a valid path.
+#
+# Through its many instance methods, the pathname object
+# provides a consistent and convenient interface
+# to numerous methods in other classes and modules:
+#
+# - Wraps almost all methods in class File and module FileTest.
+# - Wraps some methods in class Dir and module FileUtils.
+#
+# Advantages of using a pathname instead of these others:
+#
+# - You don't have to know which class or module has which methods.
+# - You don't have to keep typing the class name and path variable.
+#
+# Without pathnames:
+#
+#   filepath = 'README.md'
+#   File.exist?(filepath)    # => true
+#   File.file?(filepath)     # => true
+#   File.writable?(filepath) # => true
+#   dirpath = 'tempdir'
+#   Dir.mkdir(dirpath)
+#   Dir.rmdir(dirpath)
+#
+# With pathnames:
+#
+#   pn = Pathname('README.md')
+#   pn.exist?    # => true
+#   pn.file?     # => true
+#   pn.writable? # => true
+#   pn = Pathname('tempdir')
+#   pn.mkdir
+#   pn.rmdir
+#
+# In addition to its wrapper methods,
+# \Pathname has certain "core" methods that are not simple wrappers:
+#
+# - #absolute?
+# - #children
+# - #cleanpath
+# - #each_child
+# - #each_filename
+# - #join
+# - #mountpoint?
+# - #parent
+# - #relative?
+# - #relative_path_from
+# - #root?
+# - +
+#
+# Of particular interest may be #cleanpath, which reduces a "noisy" path
+# to a simpler form.
+#
+# Some pathname methods return pathnames, which may be chained:
+#
+#   Pathname("/usr")
+#     .join("local")
+#     .join("bin")
+#     .exist?
+#   # => true
 #
 # A \Pathname object is immutable (except for method #freeze).
-#
-# A pathname may be relative or absolute:
-#
-#   Pathname.new('lib')            # => #<Pathname:lib>
-#   Pathname.new('/usr/local/bin') # => #<Pathname:/usr/local/bin>
 #
 # == About the Examples
 #
@@ -17,202 +79,282 @@
 #
 #  :include: doc/examples/files.rdoc
 #
-# == Convenience Methods
+# == What's Here
 #
-# The class provides *all* functionality from class File and module FileTest,
-# along with some functionality from class Dir and module FileUtils.
+# First, what's elsewhere. Class \Pathname:
 #
-# Here's an example string path and corresponding \Pathname object:
+# - Inherits from {class Object}[rdoc-ref:Object@Whats+Here].
 #
-#   path = 'lib/fileutils.rb'
-#   pn = Pathname.new(path) # => #<Pathname:lib/fileutils.rb>
+# Here, class \Pathname provides methods that are useful for:
 #
-# Each of these method pairs (\Pathname vs. \File) gives exactly the same result:
+# - {Creating a \Pathname object}[rdoc-ref:Pathname@Creating].
+# - {Querying}[rdoc-ref:Pathname@Querying].
+# - {Comparing}[rdoc-ref:Pathname@Comparing].
+# - {Analyzing}[rdoc-ref:Pathname@Analyzing].
+# - {Converting}[rdoc-ref:Pathname@Converting].
+# - {Ownership and Permissions}[rdoc-ref:Pathname@Ownership+and+Permissions].
+# - {Reading and Writing}[rdoc-ref:Pathname@Reading+and+Writing].
+# - {Times}[rdoc-ref:Pathname@Times].
+# - {Iterating}[rdoc-ref:Pathname@Iterating].
+# - {Other}[rdoc-ref:Pathname@Other].
 #
-#   pn.size               # => 83777
-#   File.size(path)       # => 83777
+# === Creating
 #
-#   pn.directory?         # => false
-#   File.directory?(path) # => false
+# - ::getwd (aliased as ::pwd):
+#   Returns a new \Pathname object containing the path to the current working directory.
+# - ::mktmpdir:
+#   Creates a \Pathname object containing the path to a new temporary directory;
+#   returns it or passes it to the block.
+# - ::new:
+#   Returns a new \Pathname object based on the given path.
 #
-#   pn.read.size          # => 81074
-#   File.read(path).size# # => 81074
+# === Querying
 #
-# Each of these method pairs gives similar results,
-# but each \Pathname method returns a more versatile \Pathname object,
-# instead of a string:
+# - ::glob:
+#   Selects filesystem entries; creates a pathname for each;
+#   returns them or passes them to the block.
+# - #absolute?:
+#   Returns whether +self+ contains an absolute path.
+# - #blockdev?:
+#   Returns whether the entry at the path in +self+ is a block device.
+#   (i.e., a direct-access device).
+# - #chardev?:
+#   Returns whether entry at the path in +self+ is a character device.
+#   (i.e., a sequential-access device).
+# - #directory?:
+#   Returns whether the entry at the path in +self+ is a directory.
+# - #empty?:
+#   Returns whether the entry at the path in +self+ exists and is empty.
+# - #entries:
+#   Returns an array of pathnames, one for each entry in the directory at the path in +self+.
+# - #executable?:
+#   Returns whether the entry at the path in +self+ is executable.
+# - #executable_real?:
+#   Returns whether the entry at the path in +self+ is executable by the real user
+#   and group id of the current process.
+# - #exist?:
+#   Returns whether the entry at the path in +self+ exists.
+# - #extname:
+#   Returns the filename extension of +self+.
+# - #file?:
+#   Returns whether the entry at the path in +self+ exists and is a regular file.
+# - #find:
+#   Performs a depth-first traversal of the path in +self+;
+#   calls the block with each found path.
+# - #fnmatch:
+#   Returns whether the given pattern matches against the path in +self+.
+# - #fnmatch?:
+#   Same as #fnmatch.
+# - #ftype:
+#   Returns the string type of the entry at the path in +self+.
+# - #glob:
+#   Finds entries and returns or yields pathnames.
+# - #grpowned?:
+#   Returns whether the entry for the path in +self+ exists,
+#   and the effective group id of the calling process is the owner of the entry.
+# - #lstat:
+#   Returns a File::Stat entry for the path in +self+,
+#   but does not follow symbolic links,
+#   and therefore returns the stat object for the entry at the path in +self+.
+# - #mountpoint?:
+#   Returns whether the entry at the path in +self+ is a mountpoint.
+# - #owned?:
+#   Returns whether the entry at the path in +self+ exists
+#   and is owned by the user of the current process.
+# - #parent:
+#   Returns a new pathname containing the path to the parent directory
+#   of the entry in +self+.
+# - #pipe?:
+#   Returns whether the entry at the path in +self+ is a pipe.
+# - #readable?:
+#   Returns whether the entry at the path in +self+ is readable
+#   by the owner and group of the current process.
+# - #readable_real?:
+#   Like readable?, but checks against the real user and group ids
+#   instead of the effective ids.
+# - #relative?:
+#   Returns whether +self+ contains a relative path.
+# - #root?:
+#   Returns whether the entry at the path in +self+ is a root directory.
+# - #setgid?:
+#   Returns whether the setgid bit is set in the permissions
+#   for the entry at the path in +self+.
+# - #setuid?:
+#   Returns whether the setuid bit is set in the permissions
+#   for the entry at the path in +self+.
+# - #size:
+#   Returns the size of the entry at the path in +self+.
+# - #size?:
+#   Returns the size of the entry at the path in +self+
+#   if the entry exists and has non-zero size; +nil+ otherwise.
+# - #socket?:
+#   Returns whether the entry at the path in +self+ is a socket.
+# - #split:
+#   Returns a 2-element array containing the #dirname and #basename of the path in +self+.
+# - #stat:
+#   Returns a File::Stat object for the entry at the path in +self+.
+# - #sticky?:
+#   Returns whether the sticky bit is set for the entry at the path in +self+.
+# - #symlink?:
+#   Returns whether the entry at the path in +self+ is a symbolic link.
+# - #world_readable?:
+#   If the entry at the path in +self+ is readable by others,
+#   returns the integer permissions for the entry.
+# - #world_writable?:
+#   If the entry at the path in +self+ is writable by others,
+#   returns the integer permissions for the entry.
+# - #writable?:
+#   Returns whether the file entry at the path in +self+ is writable
+#   by the effective user and group id of this process.
+# - #writable_real?:
+#   Like #writable?,
+#   but checks against the real user and group ids instead of the effective ids.
+# - #zero?:
+#   Returns whether the entry at the path in +self+ exists and has size zero.
 #
-#   pn.dirname          # => #<Pathname:lib>
-#   File.dirname(path)  # => "lib"
+# === Comparing
 #
-#   pn.basename         # => #<Pathname:fileutils.rb>
-#   File.basename(path) # => "fileutils.rb"
+# - #<=>:
+#   Compares the contents of +self+ and the given object as strings.
+# - #== (aliased as #=== and #eql?):
+#   Returns whether the paths in +self+ and the given object are equal.
 #
-#   pn.split            # => [#<Pathname:lib>, #<Pathname:fileutils.rb>]
-#   File.split(path)    # => ["lib", "fileutils.rb"]
+# === Analyzing
 #
-# Each of these methods takes a block:
+# - #ascend:
+#   Yields +self+ to the block, then yields a new pathname for each successive dirname
+#   in the path in +self+.
+# - #basename:
+#   Returns all or part of the last component of the path in +self+.
+# - #children:
+#   Returns an array of pathnames,
+#   each containing the path to a child of the entry at the path in +self+.
+# - #descend:
+#   Yields to the block a new pathname for each successive dirname in the path in +self+.
+# - #dirname:
+#   Returns all but the last component of the path in +self+.
+# - #each_filename:
+#   Calls the block with each component of the path in +self+.
 #
-#   pn.open do |file|
-#     p file
-#   end
-#   File.open(path) do |file|
-#     p file
-#   end
+# === Converting
 #
-# The outputs for each:
+# - #+ (aliased as #/):
+#   Returns a new \Pathname object based on the content of +self+ and the given object.
+# - #cleanpath:
+#   Returns a new pathname,
+#   “cleaned” of unnecessary separators, single-dot entries, and double-dot entries.
+# - #expand_path:
+#   Returns a new pathname containing the absolute path for +self+.
+# - #join:
+#   Joins the string-converted given objects to the string path in +self+;
+#   returns the joined string as a pathname.
+# - #readlink:
+#   Returns a new pathname containing the path to the entry referenced by +self+.
+# - #realdirpath:
+#   Returns a new pathname containing the real (absolute) path
+#   of the directory entry at the path in +self+.
+# - #realpath:
+#   Returns a new pathname containing the real (absolute) path
+#   of the file entry at the path in +self+.
+# - #relative_path_from:
+#   Returns a new pathname containing the relative path from the given directory path
+#   to the path in +self+.
+# - #sub:
+#   Returns a new pathname whose path is the path in +self+, after specified substitutions.
+# - #sub_ext:
+#   Returns a new pathname whose path is the path in +self+, after specified changes.
+# - #to_s (aliased as #to_path):
+#   Returns a copy of the path in +self+.
 #
-#   #<File:lib/fileutils.rb (closed)>
-#   #<File:lib/fileutils.rb (closed)>
+# === Ownership and Permissions
 #
-# Each of these methods takes a block:
+# - #chmod:
+#   Changes the mode (i.e., permissions) of the entry at the path in +self+.
+# - #chown:
+#   Changes the owner and group of an entry (directory or file).
+# - #lchmod:
+#   Like #chmod, but does not follow symbolic links,
+#   and therefore changes the mode of the entry at the path in +self+.
+# - #lchown:
+#   Like #chown, but does not follow symbolic links,
+#   and therefore changes the ownership of the entry at the path in +self+.
 #
-#   pn.each_line do |line|
-#     p line
-#     break
-#   end
-#   File.foreach(path) do |line|
-#     p line
-#     break
-#   end
+# === Reading and Writing
 #
-# The outputs for each:
+# - #binread:
+#   Behaves like #read, except that the file is opened in binary mode
+#   with ASCII-8BIT encoding.
+# - #binwrite:
+#   Behaves like #write, except that the file is opened in binary mode
+#   with ASCII-8BIT encoding.
+# - #make_link:
+#   Creates a new entry at the path in +self+ for the existing entry at path
+#   using a hard link.
+# - #make_symlink:
+#   Creates a symbolic link at the path in +self+ to the entry at path.
+# - #mkdir:
+#   Creates a directory entry at the path in +self+.
+# - #mkpath:
+#   Creates a directory entry at the path in +self+;
+#   creates intermediate directories as needed.
+# - #open:
+#   Opens the file at the entry in +self+ for reading or writing.
+# - #opendir:
+#   Creates and opens a Dir object for the directory at the path in +self+;
+#   either returns the Dir object or calls the block with it.
+# - #read:
+#   Reads and returns some or all of the content of the file entry at the path in +self+.
+# - #readlines:
+#   Returns an array of all lines read from file entry at the path in +self+.
+# - #rename:
+#   Renames the entry at the path in +self+.
+# - #rmdir:
+#   Deletes the directory entry at the path in +self+.
+# - #rmtree:
+#   Deletes the entire filetree at the path in +self+.
+# - #sysopen:
+#   Opens the file at the path in +self+; returns the integer file descriptor.
+# - #truncate:
+#   Adjusts the size of file at the path in +self+ to the given size.
+# - #unlink (aliased as #delete):
+#   Removes the entry at the path in +self+.
+# - #write:
+#   Opens the file at the entry at the path in +self+,
+#   writes given data to it, and closes the file.
 #
-#   "# frozen_string_literal: true\n"
-#   "# frozen_string_literal: true\n"
+# === Times
 #
-# == More Methods
+# - #atime:
+#   Returns the access time of the entry at the path in +self+.
+# - #birthtime:
+#   Returns the birth time of the entry at the path in +self+.
+# - #ctime:
+#   On Windows, returns the birthtime.
+#   On other systems, returns a new Time object containing the time
+#   of the most recent metadata change to the entry at the path in +self+.
+# - #lutime:
+#   Like Pathname#utime, but does not follow symbolic links,
+#   and therefore changes the times of the entry at the path in +self+.
+# - #mtime:
+#   Returns a Time object containing the time of the most recent modification
+#   to the entry at the path in +self+.
+# - #utime:
+#   For the entry at the path in +self+,
+#   updates its access time and its modification time to the given times.
 #
-# Here is a sampling of other available methods:
+# === Iterating
 #
-#   p1 = Pathname.new('/usr/lib')  # => #<Pathname:/usr/lib>
-#   p1.absolute?                   # => true
-#   p2 = p1 + 'ruby/4.0'           # => #<Pathname:/usr/lib/ruby/4.0>
-#   p3 = p1.parent                 # => #<Pathname:/usr>
-#   p4 = p2.relative_path_from(p3) # => #<Pathname:lib/ruby/4.0>
-#   p4.absolute?                   # => false
-#   p5 = Pathname.new('.')         # => #<Pathname:.>
-#   p6 = p5 + 'usr/../var'         # => #<Pathname:usr/../var>
-#   p6.cleanpath                   # => #<Pathname:var>
-#   p6.realpath                    # => #<Pathname:/var>
-#   p6.children.take(2)
-#   # => [#<Pathname:usr/../var/local>, #<Pathname:usr/../var/spool>]
+# - #each_child:
+#   Calls the block with a new pathname for each child of the entry at the path in +self+.
+# - #each_entry:
+#   Calls the block with a new pathname for each entry in the entry at the path in +self+.
+# - #each_line:
+#   Calls the block with each line from the file at the path in +self+.
 #
-# == Breakdown of functionality
+# === Other
 #
-# === Core methods
-#
-# These methods are effectively manipulating a String, because that's
-# all a path is.  None of these access the file system except for
-# #mountpoint?, #children, #each_child, #realdirpath and #realpath.
-#
-# - +
-# - #join
-# - #parent
-# - #root?
-# - #absolute?
-# - #relative?
-# - #relative_path_from
-# - #each_filename
-# - #cleanpath
-# - #realpath
-# - #realdirpath
-# - #children
-# - #each_child
-# - #mountpoint?
-#
-# === File status predicate methods
-#
-# These methods are a facade for FileTest:
-# - #blockdev?
-# - #chardev?
-# - #directory?
-# - #executable?
-# - #executable_real?
-# - #exist?
-# - #file?
-# - #grpowned?
-# - #owned?
-# - #pipe?
-# - #readable?
-# - #world_readable?
-# - #readable_real?
-# - #setgid?
-# - #setuid?
-# - #size
-# - #size?
-# - #socket?
-# - #sticky?
-# - #symlink?
-# - #writable?
-# - #world_writable?
-# - #writable_real?
-# - #zero?
-#
-# === File property and manipulation methods
-#
-# These methods are a facade for File:
-# - #each_line(*args, &block)
-# - #read(*args)
-# - #binread(*args)
-# - #readlines(*args)
-# - #sysopen(*args)
-# - #write(*args)
-# - #binwrite(*args)
-# - #atime
-# - #birthtime
-# - #ctime
-# - #mtime
-# - #chmod(mode)
-# - #lchmod(mode)
-# - #chown(owner, group)
-# - #lchown(owner, group)
-# - #fnmatch(pattern, *args)
-# - #fnmatch?(pattern, *args)
-# - #ftype
-# - #make_link(old)
-# - #open(*args, &block)
-# - #readlink
-# - #rename(to)
-# - #stat
-# - #lstat
-# - #make_symlink(old)
-# - #truncate(length)
-# - #utime(atime, mtime)
-# - #lutime(atime, mtime)
-# - #basename(*args)
-# - #dirname
-# - #extname
-# - #expand_path(*args)
-# - #split
-#
-# === Directory methods
-#
-# These methods are a facade for Dir:
-# - Pathname.glob(*args)
-# - Pathname.getwd / Pathname.pwd
-# - #rmdir
-# - #entries
-# - #each_entry(&block)
-# - #mkdir(*args)
-# - #opendir(*args)
-#
-# === Utilities
-#
-# These methods are a mixture of Find, FileUtils, and others:
-# - #find(&block)
-# - #mkpath
-# - #rmtree
-# - #unlink / #delete
-#
-#
-# == Method documentation
-#
-# As the above section shows, most of the methods in Pathname are facades.  The
-# documentation for these methods generally just says, for instance, "See
-# FileTest.writable?", as you should be familiar with the original method
-# anyway, and its documentation (e.g. through +ri+) will contain more
-# information.  In some cases, a brief description will follow.
+# - #freeze:
+#   Freezes +self+, preventing further modifications.
 #
 class Pathname
 
@@ -281,12 +423,21 @@ class Pathname
     @path.hash
   end
 
-  # Return the path as a String.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   to_s -> string
+  #
+  # Returns a copy of the string path in `self`:
+  #
+  # ```ruby
+  # Pathname('nosuch/foo/bar').to_s # => "nosuch/foo/bar"
+  # ```
+  #
   def to_s
     @path.dup
   end
 
-  # to_path is implemented so Pathname objects are usable with File.open, etc.
   alias to_path to_s
 
   def inspect # :nodoc:
@@ -296,7 +447,7 @@ class Pathname
   # :markup: markdown
   #
   # call-seq:
-  #   mkpath(permissions = 0775) -> self
+  #   mkpath(mode: nil) -> self
   #
   # Creates a directory at the path in `self`;
   # creates intermediate directories as needed:
@@ -309,7 +460,7 @@ class Pathname
   # pn.rmtree     # Clean up.
   # ```
   #
-  # Directories are created with the given permissions;
+  # When `mode` is given, directories are created with those permissions;
   # see {File Permissions}[rdoc-ref:File@File+Permissions].
   # The permissions for already-existing directories are not changed.
   def mkpath(mode: nil)
@@ -563,7 +714,7 @@ class Pathname
   # call-seq:
   #   mountpoint? -> true or false
   #
-  # Returns whether the path in `self` points to a mountpoint:
+  # Returns whether entry at the path in `self` is a mountpoint:
   #
   # ```ruby
   # Pathname('/').mountpoint?      # => true
@@ -581,17 +732,25 @@ class Pathname
     end
   end
 
-  # The opposite of Pathname#absolute?
+  # :markup: markdown
   #
-  # It returns +false+ if the pathname begins with a slash.
+  # call-seq:
+  #   relative? -> true or false
   #
-  #   p = Pathname.new('/im/sure')
-  #   p.relative?
-  #       #=> false
+  # Returns whether `self` contains a relative path:
   #
-  #   p = Pathname.new('not/so/sure')
-  #   p.relative?
-  #       #=> true
+  # ```ruby
+  # Pathname('lib').relative?   # => true
+  # Pathname('/home').relative? # => false
+  # ```
+  #
+  # The result is OS-dependent for some paths:
+  #
+  # ```ruby
+  # Pathname('C:/').relative?   # => false # On Windows.
+  # Pathname('C:/').relative?   # => true  # Elsewhere.
+  # ```
+  #
   def relative?
     !absolute?
   end
@@ -796,16 +955,25 @@ class Pathname
   end
   private :plus
 
-  # call-seq:
-  #   join(*objects) -> new_pathname
+  # :markup: markdown
   #
-  # Joins the string-converted given +objects+ to the string path in +self+;
+  # call-seq:
+  #   join(*components) -> self or new_pathname
+  #
+  # With no arguments, returns `self`.
+  #
+  # With arguments, joins the given `components` to the string path in `self`
+  # with character `'/'`;
   # returns a new pathname containing the joined string:
   #
-  #   Pathname('foo').join                  # => #<Pathname:foo>
-  #   Pathname('foo').join('bar')           # => #<Pathname:foo/bar>
-  #   Pathname('foo').join('bar', 'baz')    # => #<Pathname:foo/bar/baz>
-  #   Pathname('foo').join(Pathname('bar')) # => #<Pathname:foo/bar>
+  # ```ruby
+  # pn = Pathname('foo')                      # => #<Pathname:foo>
+  # # String arguments.
+  # pn.join('bar')                            # => #<Pathname:foo/bar>
+  # pn.join(*%w[bar baz bat])                 # => #<Pathname:foo/bar/baz/bat>
+  # # Pathname arguments.
+  # pn.join(Pathname('bar'), Pathname('baz')) # => #<Pathname:foo/bar/baz>
+  # ```
   #
   def join(*args)
     return self if args.empty?
@@ -895,19 +1063,41 @@ class Pathname
     children(with_directory).each(&b)
   end
 
+  # :markup: markdown
   #
-  # Returns a relative path from the given +base_directory+ to the receiver.
+  # call-seq:
+  #   relative_path_from(source) -> new_pathname
   #
-  # If +self+ is absolute, then +base_directory+ must be absolute too.
+  # Returns a pathname containing the relative filesystem path from the given `source`
+  # to the path in `self`;
+  # `source` must be a directory path or a pathname containing a directory path:
   #
-  # If +self+ is relative, then +base_directory+ must be relative too.
+  # ```ruby
+  # Pathname('.').relative_path_from('doc/language')   # => #<Pathname:../..>
+  # Pathname('doc/language').relative_path_from('.')   # => #<Pathname:doc/language>
+  # Pathname('doc').relative_path_from('doc/language') # => #<Pathname:..>
+  # ```
   #
-  # This method doesn't access the filesystem.  It assumes no symlinks.
+  # The paths need not exist:
   #
-  # ArgumentError is raised when it cannot find a relative path.
+  # ```ruby
+  # Pathname('nosuch').relative_path_from('nosuch/foo/bar/baz')
+  # # => #<Pathname:../../..>
+  # ```
   #
-  # Note that this method does not handle situations where the case sensitivity
-  # of the filesystem in use differs from the operating system default.
+  # The two paths must be either both absolute or both relative:
+  #
+  # ```ruby
+  # Pathname('/var').relative_path_from('/etc') # => #<Pathname:../var>
+  # Pathname('/var').relative_path_from('doc')  # Raises ArgumentError
+  # Pathname('doc').relative_path_from('/etc')  # Raises ArgumentError
+  # ```
+  #
+  # Raises an exception if there is no such relative path:
+  #
+  # ```ruby
+  # Pathname('foo').relative_path_from('..')    # Raises ArgumentError
+  # ```
   #
   def relative_path_from(base_directory)
     base_directory = Pathname.new(base_directory) unless base_directory.is_a? Pathname
@@ -952,10 +1142,10 @@ class Pathname    # * File *
   # :markup: markdown
   #
   # call-seq:
-  #   each_line(sep = $/, **opts) {|line| ... } → nil
-  #   each_line(limit, **opts) {|line| ... } → nil
-  #   each_line(sep, limit, **opts) {|line| ... } → nil
-  #   each_line(...) → new_enumerator
+  #   each_line(sep = $/, **opts) {|line| ... } -> nil
+  #   each_line(limit, **opts) {|line| ... } -> nil
+  #   each_line(sep, limit, **opts) {|line| ... } -> nil
+  #   each_line(...) -> new_enumerator
   #
   # With a block given, calls the block with each line
   # from the file represented by `self`;
@@ -1047,10 +1237,86 @@ class Pathname    # * File *
   #
   def binread(...) File.binread(@path, ...) end
 
-  # See <tt>File.readlines</tt>.  Returns all the lines from the file.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   readlines(sep = $/, **options) -> array
+  #   readlines(limit, **options) -> array
+  #   readlines(sep, limit, **options) -> array
+  #
+  # Returns an array of all lines read from the source at the path in `self`,
+  # which must be the path to a file.
+  #
+  # Examples here use a file defined
+  # at [IO Example Files](rdoc-ref:IO@Example+Files).
+  #
+  # With no arguments given, parses lines from the file at the given path,
+  # as determined by the default line separator, and returns those lines in an array:
+  #
+  # ```ruby
+  # pn = Pathname('t.txt')
+  # ppn.readlines
+  # # => ["First line\n", "Second line\n", "\n", "Fourth line\n", "Fifth line\n"]
+  # ```
+  #
+  # With argument `sep` given,
+  # parses lines as determined by that line separator
+  # (see [IO Line Separator](rdoc-ref:IO@Line+Separator)):
+  #
+  # ```ruby
+  # pn.readlines('li')
+  # # => ["First li", "ne\nSecond li", "ne\n\nFourth li", "ne\nFifth li", "ne\n"]
+  # pn.readlines('')  # Special "paragraphs" separator value.
+  # # => ["First line\nSecond line\n\n", "Fourth line\nFifth line\n"]
+  # pn.readlines(nil) # Special "slurp" separator value.
+  # # => ["First line\nSecond line\n\nFourth line\nFifth line\n"]
+  # ```
+  #
+  # With argument `limit` given, parses lines as determined by the default line separator
+  # and the given line-length `limit`
+  # (see [IO Line Separator](rdoc-ref:IO@Line+Separator)
+  # and [IO Line Limit](rdoc-ref:IO@Line+Limit)):
+  #
+  # ```ruby
+  # pn.readlines(7)
+  # # => ["First l", "ine\n", "Second ", "line\n", "\n", "Fourth ", "line\n", "Fifth l", "ine\n"]
+  # ```
+  #
+  # With arguments `sep` and `limit` given, combines the two behaviors
+  # (see [IO Line Separator and Line Limit](rdoc-ref:IO@Line+Separator+and+Line+Limit)).
+  #
+  # Optional keyword arguments `options` specify:
+  #
+  # - {IO Open Options}[rdoc-ref:IO@Open+Options].
+  # - {Encoding options}[rdoc-ref:encodings.rdoc@Encoding+Options].
+  # - {IO Line Input Options}[rdoc-ref:IO@Line+Input+Options].
+  #
   def readlines(...) File.readlines(@path, ...) end
 
-  # See <tt>File.sysopen</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   sysopen(mode = 'r', permissions = 0666) -> integer
+  #
+  # Opens the file at the path in `self` with the given mode and permissions;
+  # returns the integer file descriptor.
+  #
+  # If the file is to be readable, it must exist;
+  # if the file is to be writable and does not exist,
+  # it is created with the given permissions:
+  #
+  # ```ruby
+  # pn = Pathname('doc/t.tmp')
+  # pn.write('foo')
+  # fd = pn.sysopen             # => 5
+  # IO.new(fd).close
+  # fd = pn.sysopen('w')        # => 5
+  # IO.new(fd).close
+  # fd = pn.sysopen('r', 0o644) # => 5
+  # IO.new(fd).close
+  # pn.delete
+  # ```
+  #
   def sysopen(...) File.sysopen(@path, ...) end
 
   # call-seq:
@@ -1071,7 +1337,7 @@ class Pathname    # * File *
   #   pn.write('bar')
   #   File.read(path) # => "bar"
   #
-  # If +offset+ in within the file content, the file is partly overwritten:
+  # If +offset+ is within the file content, the file is partly overwritten:
   #
   #   pn.write('foobarbaz')
   #   pn.write('BAR', 3)
@@ -1100,35 +1366,38 @@ class Pathname    # * File *
   # :markup: markdown
   #
   # call-seq:
-  #   atime -> new_time
+  #   atime -> time
   #
-  # Returns a Time object containing the access time
-  # of the entry represented by `self`, as reported by the filesystem;
-  # see {File System Access Time}[rdoc-ref:file/timestamps.md@Access+Time]:
+  # Returns a new Time object containing the access time
+  # of the entry at the path in `self`, as reported by the filesystem;
+  # see {File System Access Time}[rdoc-ref:file/timestamps.md@Access+Time].
+  #
+  # For a file, the access time is established when the file is created,
+  # and may be updated with the file content is read:
   #
   # ```ruby
-  # # Pathname for a (non-existent) directory.
-  # dir_pn = Pathname('doc/foo')   # => #<Pathname:doc/foo>
-  # # Create directory; establishes atime for directory.
-  # dir_pn.mkdir
-  # dir_pn.atime                   # => 2026-06-17 10:10:20.801115774 -0500
-  # # Pathname for a (non-existent) file in the directory.
-  # file_pn = dir_pn.join('t.tmp') # => #<Pathname:doc/foo/t.tmp>
-  # # Create file; establishes atime for file, updates atime for directory.
-  # file_pn.write('foo')
-  # file_pn.atime                  # => 2026-06-17 10:11:40.987171568 -0500
-  # dir_pn.atime                   # => 2026-06-17 10:11:40.96617277 -0500
-  # # Write file; updates atime for file,but not directory.
-  # file_pn.write('bar')
-  # file_pn.atime                  # => 2026-06-17 10:13:22.062904563 -0500
-  # dir_pn.atime                   # => 2026-06-17 10:11:40.96617277 -0500
-  # # Read file; may update atime for file, but not directory.
-  # file_pn.read
-  # file_pn.atime                  # => 2026-06-17 10:13:22.062904563 -0500
-  # dir_pn.atime                   # => 2026-06-17 10:11:40.96617277 -0500
-  # # Clean up.
-  # file_pn.delete
-  # dir_pn.rmdir
+  # filepath = '/tmp/t.tmp'
+  # pn = Pathname(filepath)
+  # pn.atime        # Raises Errno::ENOENT: No such file or directory.
+  # pn.write('foo') # Establishes access time.
+  # pn.atime        # => 2026-10-04 15:15:10.628255551 -0500
+  # pn.read         # Updates access time.
+  # pn.atime        # => 2026-10-04 15:15:19.770249225 -0500
+  # pn.delete       # Clean up.
+  # ```
+  #
+  # For a directory, the access time is established when the directory is created,
+  # and may be updated when its entries are read:
+  #
+  # ```ruby
+  # dirpath = '/tmp/dir'
+  # pn = Pathname(dirpath)
+  # pn.atime   # Raises Errno::ENOENT: No such file or directory.
+  # pn.mkdir   # Establishes access time.
+  # pn.atime   # => 2026-10-04 15:19:49.957848452 -0500
+  # pn.entries # Updates access time.
+  # pn.atime   # => 2026-10-04 15:20:05.677814625 -0500
+  # pn.delete  # Clean up.
   # ```
   #
   def atime() File.atime(@path) end
@@ -1138,30 +1407,17 @@ class Pathname    # * File *
   # call-seq:
   #   birthtime -> new_time
   #
-  # Returns a new Time object containing the create time of the entry
-  # represented by `self`;
+  # Returns a new Time object containing the creation time of the entry
+  # at the path in `self`;
   # see [File System Timestamps](rdoc-ref:file/timestamps.md):
   #
   # ```ruby
-  # # A directory and its Pathname.
-  # dir_path = 'doc/foo'
-  # dir_pn = Pathname(dir_path)
-  # # Create directory; directory birthtime established.
-  # dir_pn.mkdir
-  # dir_pn.birthtime  # => 2026-06-16 17:06:10.779192552 -0500
-  # # A file therein and its Pathname.
-  # file_path = dir_pn.join('t.tmp')
-  # file_pn = Pathname(file_path)
-  # # Create file; file birthtime established; directory birthtime not updated.
-  # file_pn.write('foo')
-  # dir_pn.birthtime  # => 2026-06-16 17:06:10.779192552 -0500
-  # file_pn.birthtime # => 2026-06-16 17:07:59.339330622 -0500
-  # # Modify file; neither birthtime updated.
-  # file_pn.write('bar')
-  # dir_pn.birthtime  # => 2026-06-16 17:06:10.779192552 -0500
-  # file_pn.birthtime # => 2026-06-16 17:07:59.339330622 -0500
-  # # Clean up.
-  # dir_pn.rmtree
+  # filepath = '/tmp/t.tmp'
+  # pn = Pathname(filepath)
+  # pn.birthtime # Raises Errno::ENOENT: No such file or directory.
+  # pn.write('foo')
+  # pn.birthtime # => 2026-10-05 13:45:54.459480484 -0500
+  # pn.delete    # Clean up.
   # ```
   #
   def birthtime() File.birthtime(@path) end
@@ -1171,37 +1427,36 @@ class Pathname    # * File *
   # call-seq:
   #   ctime -> new_time
   #
-  # On Windows, returns the #birthtime.
+  # On Windows, returns the birthtime for the path in `self`.
   #
   # On other systems,
   # returns a new Time object containing the time of the most recent
   # metadata change to the entry represented by `self`;
-  # see {File System Timestamps}[rdoc-ref:file/timestamps.md]:
+  # see [File System Timestamps](rdoc-ref:file/timestamps.md):
   #
   # ```ruby
   # # A directory and its Pathname.
-  # dir_path = 'doc/foo'
+  # dir_path = '/tmp/dir'
   # dir_pn = Pathname(dir_path)
-  # # Create directory; directory ctime established.
+  # # Create directory; establishes directory ctime.
   # dir_pn.mkdir
-  # dir_pn.ctime  # => 2026-06-16 16:44:15.86720572 -0500
+  # dir_pn.ctime                     # => 2026-10-05 16:36:52.738405306 -0500
   # # A file therein and its Pathname.
-  # file_path = dir_pn.join('t.tmp')
+  # file_path = dir_pn.join('t.tmp') # => #<Pathname:/tmp/dir/t.tmp>
   # file_pn = Pathname(file_path)
-  # # Create file; file ctime established; directory ctime updated.
+  # # Create file; establishes file ctime; updates directory ctime.
   # file_pn.write('foo')
-  # file_pn.ctime # => 2026-06-16 16:46:00.734974872 -0500
-  # dir_pn.ctime  # => 2026-06-16 16:46:00.734974872 -0500
-  # # Write file; file ctime updated; directory ctime not updated.
+  # file_pn.ctime                    # => 2026-10-05 16:38:35.076588258 -0500
+  # dir_pn.ctime                     # => 2026-10-05 16:38:35.076588258 -0500
+  # # Write file; updates file ctime; does not update directory ctime..
   # file_pn.write('bar')
-  # file_pn.ctime # => 2026-06-16 16:49:11.421204188 -0500
-  # dir_pn.ctime  # => 2026-06-16 16:46:00.734974872 -0500
-  # # Read file; neither ctime updated.
+  # file_pn.ctime                    # => 2026-10-05 16:39:57.842776244 -0500
+  # dir_pn.ctime                     # => 2026-10-05 16:38:35.076588258 -0500
+  # # Read file; updates neither ctime.
   # file_pn.read
-  # file_pn.ctime # => 2026-06-16 16:49:11.421204188 -0500
-  # dir_pn.ctime  # => 2026-06-16 16:46:00.734974872 -0500
-  # # Clean up.
-  # dir_pn.rmtree
+  # file_pn.ctime                    # => 2026-10-05 16:39:57.842776244 -0500
+  # dir_pn.ctime                     # => 2026-10-05 16:38:35.076588258 -0500
+  # dir_pn.rmtree                    # Clean up.
   # ```
   #
   def ctime() File.ctime(@path) end
@@ -1211,28 +1466,28 @@ class Pathname    # * File *
   # call-seq:
   #   mtime -> time
   #
-  # Returns a Time object containing the time of the most recent
-  # modification to the entry represented by `self`;
-  # see {File System Timestamps}[rdoc-ref:file/timestamps.md]:
+  # Returns a Time object containing
+  # the [modification time](rdoc-ref:file/timestamps.md@Modification+Time):
+  # of the entry represented by `self`;
   #
   # ```ruby
   # # A directory and its Pathname.
-  # dir_path = 'doc/foo'
-  # dir_pn = Pathname(dir_path)
-  # # Create directory; directory mtime established.
+  # dirpath = '/tmp/dir'
+  # dir_pn = Pathname(dirpath)
+  # # Create directory; establishes directory mtime.
   # dir_pn.mkdir
-  # dir_pn.mtime  # => 2026-06-28 16:38:02.675780521 -0500
+  # dir_pn.mtime                    # => 2026-10-13 10:33:38.577013286 -0500
   # # A file therein and its Pathname.
-  # file_path = dir_pn.join('t.tmp')
-  # file_pn = Pathname(file_path)
-  # # Create file; file mtime established; directory mtime updated.
-  # file_pn.write('foo')
-  # dir_pn.mtime  # => 2026-06-28 16:41:23.107750483 -0500
-  # file_pn.mtime # => 2026-06-28 16:41:23.107750483 -0500
-  # # Modify file; file mtime updated; directory mtime unchanged.
+  # filepath = dir_pn.join('t.tmp') # => #<Pathname:/tmp/dir/t.tmp>
+  # file_pn = Pathname(filepath)
+  # # Create file; establishes file mtime; updates directory mtime.
+  # ffile_pn.write('foo')
+  # dir_pn.mtime                    # => 2026-10-13 10:36:36.187307549 -0500
+  # file_pn.mtime                   # => 2026-10-13 10:36:36.187307549 -0500
+  # # Modify file; updates file mtime; does not update directory mtime.
   # file_pn.write('bar')
-  # dir_pn.mtime  # => 2026-06-28 16:41:23.107750483 -0500
-  # file_pn.mtime # => 2026-06-28 16:42:48.869163049 -0500
+  # dir_pn.mtime                    # => 2026-10-13 10:36:36.187307549 -0500
+  # file_pn.mtime                   # => 2026-10-13 10:37:53.71175227 -0500
   # # Clean up.
   # dir_pn.rmtree
   # ```
@@ -1245,31 +1500,24 @@ class Pathname    # * File *
   # call-seq:
   #   chmod(mode) -> 1
   #
-  # Changes the mode (i.e., permissions) of the entry represented by `self`;
-  # see {File Permissions}[rdoc-ref:File@File+Permissions]:
+  #  Changes the mode of the entry at the path in `self`;  returns `1`.
+  #  See {Filesystem Modes}[rdoc-ref:file/filesystem_modes.md]
+  #  and especially {Setting a Mode}[rdoc-ref:file/filesystem_modes.md@Setting+a+Mode].
   #
   # ```ruby
-  # # Pathname for a (non-existent) directory.
-  # dir_pn = Pathname('doc/foo') # => #<Pathname:doc/foo>
-  # # Create the directory and fetch its mode.
-  # dir_pn.mkdir
-  # dir_pn.stat.mode.to_s(8) # => "40775"
-  # # Change the directory mode and fetch the new mode.
-  # dir_pn.chmod(0777)
-  # dir_pn.stat.mode.to_s(8) # => "40777"
-  #
-  # # Pathname for a (non-existent) file in the directory.
-  # file_pn = dir_pn.join('t.tmp') # => #<Pathname:doc/foo/t.tmp>
-  # # Create the file and fetch its mode.
-  # file_pn.write('foo')
+  # dirpath = 'doc/foo'
+  # dir_pn = Pathname(dirpath)
+  # dir_pn.mkdir              # Create directory.
+  # dir_pn.stat.mode.to_s(8)  # => "40775"
+  # filepath = File.join(dirpath, 't.tmp')
+  # file_pn = Pathname(filepath)
+  # file_pn.write('bar')      # Create file.
   # file_pn.stat.mode.to_s(8) # => "100664"
-  # # Change the file mode and fetch its new mode.
-  # file_pn.chmod(0777)
-  # file_pn.stat.mode.to_s(8) # => "100777"
-  #
-  # # Clean up.
-  # file_pn.delete
-  # dir_pn.rmdir
+  # file_pn.chmod(0755)       # Change file mode.
+  # file_pn.stat.mode.to_s(8) # => "100755"
+  # dir_pn.chmod(0644)        # Change directory mode.
+  # dir_pn.stat.mode.to_s(8)  # => "40644"
+  # dir_pn.rmtree             # Clean up.
   # ```
   #
   def chmod(mode) File.chmod(mode, @path) end
@@ -1277,25 +1525,27 @@ class Pathname    # * File *
   #  :markup: markdown
   #
   #  call-seq:
-  #    Pathname.lchmod(mode) -> 1
+  #    lchmod(mode) -> 1
   #
-  #  Not supported on some platforms (raises Errno:: ENOTSUP).
+  #  Not supported on Linux or Windows (raises NotImplementedError).
   #
-  #  When supported: like Pathname::chmod, but does not follow symbolic links,
+  #  When supported: like Pathname#chmod,
+  #  but does not follow [symbolic links](rdoc-ref:file/symbolic_links.md),
   #  and therefore changes the mode of the entry specified by `self`:
   #
   #  ```ruby
-  #  File.write('t.tmp', '')
+  #  file = Pathname('t.tmp')
+  #  file.write('')
   #  File.symlink('t.tmp', 'link')
-  #  File.stat('t.tmp').mode.to_s(8) # => "100664"
-  #  File.stat('link').mode.to_s(8)  # => "100664"
-  #  Pathname('link').lchmod(0777)
-  #  File.stat('t.tmp').mode.to_s(8) # => "100664"
-  #  File.stat('link').mode.to_s(8)  # => "100777"
-  #  File.delete('t.tmp')
-  #  File.delete('link')
-  #  ```
-  #
+  #  symlink = Pathname('link')
+  #  file.lstat.mode.to_s(8) # => "100644"
+  #  symlink.lstat.mode.to_s(8) # => "120755"
+  #  symlink.lchmod(0777)
+  #  file.lstat.mode.to_s(8) # => "100644"
+  #  symlink.lstat.mode.to_s(8) # => "120777"
+  #  file.delete
+  #  symlink.delete
+  #  ````
   def lchmod(mode) File.lchmod(mode, @path) end
 
   # :markup: markdown
@@ -1360,7 +1610,8 @@ class Pathname    # * File *
   #
   #  Calling process must have superuser privileges.
   #
-  #  When supported: like Pathname#chown, but does not follow symbolic links,
+  #  When supported: like Pathname#chown,
+  #  but does not follow [symbolic links](rdoc-ref:file/symbolic_links.md),
   #  and therefore changes the ownership of the entry at the path in `self`:
   #
   # ```ruby
@@ -1399,37 +1650,58 @@ class Pathname    # * File *
   # :markup: markdown
   #
   # call-seq:
-  #   File.fnmatch(pattern, flags = 0) -> true or false
+  #   fnmatch(pattern, flags = 0) -> true or false
   #
   # Returns whether string `pattern` matches against the string path in `self`,
   # under the control of the given `flags`;
   # see [Filename Matching](rdoc-ref:file/filename_matching.md).
   def fnmatch(pattern, ...) File.fnmatch(pattern, @path, ...) end
 
-  # See <tt>File.fnmatch?</tt> (same as #fnmatch).
+  # :markup: markdown
+  #
+  # call-seq:
+  #   fnmatch?(pattern, flags = 0) -> true or false
+  #
+  # Same as #fnmatch.
   def fnmatch?(pattern, ...) File.fnmatch?(pattern, @path, ...) end
 
+  #  :markup: markdown
+  #
   #  call-seq:
-  #    pathname.ftype -> string
+  #    ftype -> string
   #
-  #  Returns the string type of the object at the path in +self+:
+  #  Returns the string type of the object at the path in `self`, one of:
   #
-  #    Pathname('README.md').ftype   # => "file"
-  #    Pathname('lib').ftype         # => "directory"
-  #    Pathname('/dev/null').ftype   # => "characterSpecial"
-  #    Pathname('/dev/loop0').ftype  # => "blockSpecial"
+  #  - `'file'`.
+  #  - `'directory'`.
+  #  - `'characterSpecial'`.
+  #  - `'blockSpecial'`.
+  #  - `'fifo'`.
+  #  - `'link'`.
+  #  - `'socket'`.
   #
-  #    File.mkfifo('/tmp/pipe', 0666)
-  #    Pathname('/tmp/pipe').ftype   # => "fifo"
+  #  Examples:
   #
-  #    File.symlink('lib', 'lib_link')
-  #    Pathname('lib_link').ftype    # => "link"
+  #  ```ruby
+  #  Pathname('/etc/passwd').ftype # => "file"
+  #  Pathname('/etc').ftype        # => "directory"
+  #  Pathname('/dev/null').ftype   # => "characterSpecial"
+  #  Pathname('/dev/loop0').ftype  # => "blockSpecial"
   #
-  #    require 'socket'
-  #    UNIXServer.new('/tmp/socket')
-  #    Pathname('/tmp/socket').ftype # => "socket"
+  #  File.mkfifo('/tmp/pipe', 0o666)
+  #  Pathname('/tmp/pipe').ftype   # => "fifo"
   #
-  #  Returns <tt>'unknown'</tt> if the type cannot be determined.
+  #  File.symlink('/etc/passwd', '/tmp/link')
+  #  Pathname('/tmp/link').ftype   # => "link"
+  #
+  #  require 'socket'
+  #  UNIXServer.new('/tmp/socket')
+  #  Pathname('/tmp/socket').ftype # => "socket"
+  #
+  #  File.delete('/tmp/link', '/tmp/pipe', '/tmp/socket') # Clean up.
+  #  ```
+  #
+  #  Returns `'unknown'` if the type cannot be determined.
   def ftype() File.ftype(@path) end
 
   # :markup: markdown
@@ -1456,7 +1728,30 @@ class Pathname    # * File *
   # Raises an exception if the entry at the path in `self` exists.
   def make_link(old) File.link(old, @path) end
 
-  # See <tt>File.open</tt>.  Opens the file for reading or writing.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   open(mode = 'r', permissions = 0666, **options) {|file| ... } -> object
+  #   open(mode = 'r', permissions = 0666, **options) -> file
+  #
+  # Creates a File object for the entry at the path in `self` and opens the file;
+  # see File.new for details.
+  #
+  # With a block given, calls the block with the file;
+  # closes the file on block exit:
+  #
+  # ```ruby
+  # Pathname('README.md').open {|file| file.size } # => 3469
+  # ```
+  #
+  # With no block given, returns the file:
+  #
+  # ```ruby
+  # file = Pathname('README.md').open # => #<File:README.md>
+  # file.size                         # => 3469
+  # file.close
+  # ```
+  #
   def open(...) # :yield: file
     File.open(@path, ...)
   end
@@ -1466,49 +1761,142 @@ class Pathname    # * File *
   # call-seq:
   #   readlink -> new_pathname
   #
-  # Returns a new pathname containing the string path to the entry referenced by `self`:
+  # Returns a new pathname containing the path stored
+  # in the [symbolic link](rdoc-ref:file/symbolic_links.md) entry
+  # at the path stored in `self`:
   #
   # ```ruby
-  # # Create Pathnames.
-  # file_pn = Pathname('doc/extension.rdoc') # => #<Pathname:doc/extension.rdoc>
-  # target_pn = Pathname('..').join(file_pn) # => #<Pathname:../doc/extension.rdoc>
-  # link_pn = Pathname('lib/u.tmp')          # => #<Pathname:lib/u.tmp>
-  # link_pn.make_symlink(target_pn)
-  # link_pn.readlink                         # => #<Pathname:../doc/extension.rdoc>
-  # link_pn.delete
+  # file_pn = Pathname('doc/maintainers.md')
+  # link_pn = Pathname('/tmp/link')
+  # link_pn.make_symlink(file_pn)
+  # link_pn.readlink # => #<Pathname:doc/maintainers.md>
+  # link_pn.delete   # Clean up.
   # ```
   #
+  # Raises Errno::EINVAL if the path in `self` is not the path to a symbolic link.
   def readlink() self.class.new(File.readlink(@path)) end
 
-  # See <tt>File.rename</tt>.  Rename the file.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   rename(new_path) -> 0
+  #
+  # Moves the entry at the path in `self` to the given `new_path`,
+  # which may be either a path or another pathname.
+  #
+  # Does not follow [symbolic links](rdoc-ref:file/symbolic_links.md);
+  # if the entry is a symlink, the link itself is renamed.
+  #
+  # The examples below use two temporary directories:
+  #
+  # ```ruby
+  # pn_srcdir = Pathname('/tmp/src/')  # => #<Pathname:/tmp/src/>
+  # pn_dstdir = Pathname('/tmp/dst/')  # => #<Pathname:/tmp/dst/>
+  # pn_srcdir.mkdir
+  # pn_dstdir.mkdir
+  # ```
+  #
+  # The entry to be renamed may be a file:
+  #
+  # ```ruby
+  # # Create source pathname and file.
+  # pn_srcfile = pn_srcdir.join('t.tmp') # => #<Pathname:/tmp/src/t.tmp>
+  # pn_srcfile.write('foo')
+  # # Create destination file pathname.
+  # pn_dstfile = pn_dstdir.join('u.tmp') # => #<Pathname:/tmp/dst/u.tmp>
+  # # Rename source file as destination file.
+  # pn_srcfile.rename(pn_dstfile)
+  # pn_srcfile.exist?                    # => false
+  # pn_dstfile.exist?                    # => true
+  # pn_srcfile                           # => #<Pathname:/tmp/src/t.tmp> # Not changed.
+  # pn_dstfile.delete                    # Clean up.
+  # ```
+  #
+  # The entry to be renames may be a symbolic link:
+  #
+  # ```ruby
+  # # Create source pathname and file.
+  # pn_srcfile = pn_srcdir.join('t.tmp') # => #<Pathname:/tmp/src/t.tmp>
+  # pn_srcfile.write('foo')
+  # # Create link pathname and link.
+  # pn_lnkfile = pn_dstdir.join('u.tmp') pn_lnkfile = pn_dstdir.join('u.tmp')
+  # pn_lnkfile.make_symlink(pn_srcfile)
+  # pn_lnkfile.readlink                  # => #<Pathname:/tmp/src/t.tmp>
+  # pn_renamed = Pathname('lib/v.tmp')   # => #<Pathname:lib/v.tmp>
+  # pn_lnkfile.rename(pn_renamed)        # Symlink not followed.
+  # pn_renamed.symlink?                  # => true
+  # pn_renamed.readlink                  # => #<Pathname:/tmp/src/t.tmp>
+  # pn_lnkfile                           # => #<Pathname:/tmp/dst/u.tmp>  # Not changed.
+  # # Clean up.
+  # pn_renamed.delete
+  # pn_srcfile.delete
+  # ```
+  #
+  # The entry to be renamed may be a directory:
+  #
+  # ```ruby
+  # pn_renamed = Pathname('/tmp/foo') # => #<Pathname:/tmp/foo>
+  # pn_dstdir.rename(pn_renamed)
+  # ```
+  #
+  # Clean up:
+  #
+  # ```ruby
+  # pn_renamed.rmtree                 # => #<Pathname:/tmp/foo>
+  # pn_srcdir.rmtree                  # => #<Pathname:/tmp/src/>
+  # ```
+  #
+  #
+  # Raises SystemCallError if the entry cannot be renamed.
   def rename(to) File.rename(@path, to) end
 
-  # See <tt>File.stat</tt>.  Returns a <tt>File::Stat</tt> object.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   stat -> stat
+  #
+  # Returns a new File::Stat object for the entry at the path in `self`.
+  # Unlike Pathname#lstat, _does follow_ [symbolic links](file/symbolic_links.md);
+  # therefore if the entry is a symbolic link,
+  # the returned object contains information for the target entry, not the symbolic link:
+  #
+  # ```ruby
+  # file_pn = Pathname('/etc/passwd')
+  # link_pn = Pathname('/tmp/foo')
+  # link_pn.make_symlink(file_pn)
+  # # Method stat follows the symlink, so the birthtimes are the same.
+  # file_pn.stat.birthtime  # => 2025-06-10 11:10:47.358999941 -0500
+  # link_pn.stat.birthtime  # => 2025-06-10 11:10:47.358999941 -0500
+  # # Method lstat does not follow the symlink, so the birthtimes are different.
+  # file_pn.lstat.birthtime # => 2025-06-10 11:10:47.358999941 -0500
+  # link_pn.lstat.birthtime # => 2026-09-23 14:12:00.978946471 -0500
+  # link_pn.delete          # Clean up.
+  # ```
+  #
   def stat() File.stat(@path) end
 
   #
   #  :markup: markdown
   #
   #  call-seq:
-  #    lstat -> new_stat
+  #    lstat -> stat
   #
-  #  Returns a File::Stat object for the path in `self`;
-  #  does not follow symbolic links,
-  #  and therefore returns the stat object for that path,
+  #  Returns a new File::Stat object for the entry at the path in `self`.
+  #  Unlike Pathname#stat, _does not follow_ [symbolic links](file/symbolic_links.md);
+  #  therefore the returned object contains information for that entry,
   #  regardless of whether it is a symbolic link:
   #
   #  ```ruby
-  #  File.write('t.tmp', '')
-  #  sleep(1)
-  #  File.symlink('t.tmp', 'link')
-  #  pn = Pathname('link')
-  #  # => #<Pathname:link>
-  #  # Method stat: follows link to 't.tmp'.
-  #  pn.stat.ctime  # => 2026-06-13 15:02:46.562620885 -0500
-  #  # Method lstat; does not follow link.
-  #  pn.lstat.ctime # => 2026-06-13 15:02:47.563619647 -0500
-  #  File.delete('t.tmp')
-  #  File.delete('link')
+  #  file_pn = Pathname('/etc/passwd')
+  #  link_pn = Pathname('/tmp/foo')
+  #  link_pn.make_symlink(file_pn)
+  #  # Method lstat does not follow the symlink, so the birthtimes are different.
+  #  file_pn.lstat.birthtime # => 2025-06-10 11:10:47.358999941 -0500
+  #  link_pn.lstat.birthtime # => 2026-09-23 14:12:00.978946471 -0500
+  #  # Method stat follows the symlink, so the birthtimes are the same.
+  #  file_pn.stat.birthtime  # => 2025-06-10 11:10:47.358999941 -0500
+  #  link_pn.stat.birthtime  # => 2025-06-10 11:10:47.358999941 -0500
+  #  link_pn.delete          # Clean up.
   #  ```
   #
   def lstat() File.lstat(@path) end
@@ -1516,28 +1904,92 @@ class Pathname    # * File *
   # :markup: markdown
   #
   # call-seq:
-  #   make_symlink(path) -> 0
+  #   make_symlink(target_path) -> 0
   #
-  # Creates a symbolic link at the path in `self` to the entry at `path`:
+  # Not supported on some platforms.
+  #
+  #
+  # Creates a [symbolic link](rdoc-ref:file/symbolic_links.md)
+  # at the path in `self` to the entry at `target_path`:
   #
   # ```ruby
-  # # Create Pathnames.
-  # file_pn = Pathname('doc/extension.rdoc') # => #<Pathname:doc/extension.rdoc>
-  # target_pn = Pathname('..').join(file_pn) # => #<Pathname:../doc/extension.rdoc>
-  # link_pn = Pathname('lib/u.tmp')          # => #<Pathname:lib/u.tmp>
-  # # Create link and verify.
-  # link_pn.make_symlink(target_pn)
-  # file_pn.read == link_pn.read             # => true
-  # link_pn.delete                           # Clean up.
+  # file_pn = Pathname('/etc/passwd')
+  # link_pn = Pathname('/tmp/foo')
+  # link_pn.make_symlink(file_pn)
+  # link_pn.readlink             # => #<Pathname:/etc/passwd>
+  # file_pn.read == link_pn.read # => true
   # ```
   #
-  # See also: #read, #readlink, #symlink?.
+  # If the entry at `target_path` is itself a symbolic link,
+  # that link is _not_ followed:
+  #
+  # ```ruby
+  # link2_pn = Pathname('/tmp/bar')
+  # link2_pn.make_symlink(link_pn)
+  # link2_pn.readlink             # => #<Pathname:/tmp/foo>
+  # link2_pn.read == file_pn.read # => true
+  # # Clean up.
+  # link_pn.delete
+  # link2_pn.delete
+  # ```
+  #
   def make_symlink(old) File.symlink(old, @path) end
 
-  # See <tt>File.truncate</tt>.  Truncate the file to +length+ bytes.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   truncate(size) -> 0
+  #
+  # Adjusts the size of file at the path in `self` to the given `size`:
+  #
+  # ```ruby
+  # pn = Pathname('/tmp/t.tmp')
+  # pn.write('0123456789')
+  # pn.read   # => "0123456789"
+  # pn.truncate(5)
+  # pn.read   # => "01234"
+  # ```
+  #
+  # Pads with null characters if necessary:
+  #
+  # ```ruby
+  # pn.truncate(10)
+  # pn.read   # => "01234\u0000\u0000\u0000\u0000\u0000"
+  # pn.delete # Clean up.
+  # ```
+  #
   def truncate(length) File.truncate(@path, length) end
 
-  # See <tt>File.utime</tt>.  Update the access and modification times.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   utime(atime, mtime) -> 1
+  #
+  # For the entry at the path in `self`,
+  # updates its access time to the given `atime`
+  # and its modification time to the given `mtime`;
+  # each given time may be a Time object, an integer representing a time,
+  # or `nil` (meaning Time.now):
+  #
+  # ```ruby
+  # pn = Pathname('/tmp/t.tmp')
+  # pn.write('foo')
+  # pn.atime  # => 2026-09-30 09:00:02.465505713 -0500
+  # pn.mtime  # => 2026-09-30 09:00:02.465505713 -0500
+  # time = Time.now
+  # pn.utime(time, time)
+  # pn.atime  # => 2026-09-30 09:00:23.848023883 -0500
+  # pn.mtime  # => 2026-09-30 09:00:23.848023883 -0500
+  # pn.utime(0, 0)
+  # pn.atime  # => 1969-12-31 18:00:00 -0600
+  # pn.mtime  # => 1969-12-31 18:00:00 -0600
+  # pn.utime(nil, nil)
+  # pn.atime  # => 2026-09-30 09:01:02.492202169 -0500
+  # pn.mtime  # => 2026-09-30 09:01:02.492202169 -0500
+  # pn.delete # Clean up.
+  # ```
+  #
+  # Follows symbolic links; use Pathname#lutime to update the times for a symbolic link.
   def utime(atime, mtime) File.utime(atime, mtime, @path) end
 
   # :markup: markdown
@@ -1545,7 +1997,8 @@ class Pathname    # * File *
   # call-seq:
   #   lutime(atime, mtime) -> 1
   #
-  # Like Pathname#utime, but does not follow symbolic links,
+  # Like Pathname#utime,
+  # but does not follow [symbolic links](rdoc-ref:file/symbolic_links.md),
   # and therefore changes the times of the entry in `self`,
   # regardless of whether it is a symbolic link:
   #
@@ -1628,7 +2081,23 @@ class Pathname    # * File *
   #
   def basename(...) self.class.new(File.basename(@path, ...)) end
 
-  # See <tt>File.dirname</tt>.  Returns all but the last component of the path.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   dirname -> new_pathname
+  #
+  # Returns a new pathname whose path is all but the last component of the path in `self`:
+  #
+  # ```ruby
+  # Pathname('/usr/lib/linux').basename # => #<Pathname:linux>
+  # Pathname('/usr').basename           # => #<Pathname:usr>
+  # Pathname('/').basename              # => #<Pathname:/>
+  # Pathname('lib/').basename           # => #<Pathname:lib>
+  # Pathname('nosuch').basename         # => #<Pathname:nosuch>
+  # ```
+  #
+  # Components are delimited by File::SEPARATOR and, if non-+nil+, File::ALT_SEPARATOR.
+
   def dirname() self.class.new(File.dirname(@path)) end
 
   # :markup: markdown
@@ -1708,26 +2177,81 @@ class Pathname    # * File *
   #
   def expand_path(...) self.class.new(File.expand_path(@path, ...)) end
 
-  # See <tt>File.split</tt>.  Returns the #dirname and the #basename in an
-  # Array.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   split -> array_of_pathnames
+  #
+  # Returns a 2-element array of pathnames containing the #dirname and #basename
+  # of the path in `self`:
+  #
+  # ```ruby
+  # Pathname('doc/maintainers.md').split # => [#<Pathname:doc>, #<Pathname:maintainers.md>]
+  # Pathname('doc/').split               # => [#<Pathname:.>, #<Pathname:doc>]
+  # Pathname('README.md').split          # => [#<Pathname:.>, #<Pathname:README.md>]
+  # Pathname('/tmp/nosuch').split        # => [#<Pathname:/tmp>, #<Pathname:nosuch>]
+  # Pathname('@@##$$/%%^^&&').split      # => [#<Pathname:@@##$$>, #<Pathname:%%^^&&>]
+  # ```
+  #
   def split()
     array = File.split(@path)
     raise TypeError, 'wrong argument type nil (expected Array)' unless Array === array
     array.map {|f| self.class.new(f) }
   end
 
-  # Returns the real (absolute) pathname for +self+ in the actual filesystem.
+  # :markup: markdown
   #
-  # Does not contain symlinks or useless dots, +..+ and +.+.
+  # call-seq:
+  #   realpath -> new_pathname
   #
-  # All components of the pathname must exist when this method is called.
+  # Returns a new pathname containing the real (absolute) pathname
+  # of the path in `self`;
+  # the new path is the path in the actual filesystem,
+  # and does not contain useless dot-entries (`'.'` or `'..'`)
+  # or symbolic links:
+  #
+  # ```ruby
+  # Pathname('/etc/./passwd/../../var').realpath
+  # # => #<Pathname:/var>
+  # ```
+  #
+  # All components of the new path must exist:
+  #
+  # ```ruby
+  # Pathname('/etc/./passwd/../../var/nosuch').realpath
+  # # Raises Errno::ENOENT: No such file or directory.
+  # ```
+  #
+  # \Method #realdirpath is similar, but does not require the last component to exist.
   def realpath(...) self.class.new(File.realpath(@path, ...)) end
 
-  # Returns the real (absolute) pathname of +self+ in the actual filesystem.
+
+  # :markup: markdown
   #
-  # Does not contain symlinks or useless dots, +..+ and +.+.
+  # call-seq:
+  #   realdirpath -> new_pathname
   #
-  # The last component of the real pathname can be nonexistent.
+  # Returns a new pathname containing the real (absolute) pathname
+  # of the path in `self`;
+  # the new path is the path in the actual filesystem,
+  # and does not contain useless dot-entries (`'.'` or `'..'`)
+  # or symbolic links:
+  #
+  # ```ruby
+  # Pathname('/etc/./passwd/../../var').realdirpath
+  # # => #<Pathname:/var>
+  # ```
+  #
+  # Only the last component of the new path may be nonexistent:
+  #
+  # ```ruby
+  # Pathname('/etc/./passwd/../../var/nosuch').realdirpath
+  # # => #<Pathname:/var/nosuch>
+  # Pathname('/etc/./passwd/../../var/nosuch/nosuch').realdirpath
+  # # Raises Errno::ENOENT: No such file or directory.
+  # ```
+  #
+  # \Method #realpath is similar, but requires all components to exist.
   def realdirpath(...) self.class.new(File.realdirpath(@path, ...)) end
 end
 
@@ -1739,7 +2263,7 @@ class Pathname    # * FileTest *
   # call-seq:
   #   blockdev? => true or false
   #
-  # Returns whether `self` represents a path to a block device
+  # Returns whether the path in `self` points to a block device
   # (i.e., a direct-access device):
   #
   # ```ruby
@@ -1751,7 +2275,7 @@ class Pathname    # * FileTest *
   # Pathname($stdin).blockdev?         # => false
   # ```
   #
-  # The returned value is OS-dependent; on Windows, almost always `false`.
+  # The returned value is filesystem-dependent; returns `false` on Windows or MacOS.
   def blockdev?() FileTest.blockdev?(@path) end
 
   # :markup: markdown
@@ -1771,7 +2295,7 @@ class Pathname    # * FileTest *
   # Pathname('nosuch').chardev?       # => false
   # ```
   #
-  # The returned value is OS-dependent; on Windows, almost always `false`.
+  # The returned value is filesystem-dependent; on Windows, always `false`.
   def chardev?() FileTest.chardev?(@path) end
 
   # :markup: markdown
@@ -1812,14 +2336,19 @@ class Pathname    # * FileTest *
   # call-seq:
   #   executable? -> true or false
   #
-  # Returns whether the entry represented by `self` is executable;
-  # calls FileTest.executable? with argument `self.to_s`:
+  # Returns whether the entry represented by `self` exists
+  # and is [executable](rdoc-ref:file/filesystem_modes.md@Executable+Files)
+  # by the effective owner/group of the current process.
   #
   # ```ruby
-  # Pathname('bin/gem').executable?   # => true
-  # Pathname('README.md').executable? # => false
+  # Pathname('/bin/ruby').executable?   # => true
+  # Pathname('/etc').executable?        # => true
+  # Pathname('/etc/passwd').executable? # => false
+  # Pathname('nosuch').executable?      # => false
   # ```
   #
+  # Note that some filesystem settings may cause this method to return `true`
+  # even though the entry is not executable by the effective owner/group.
   def executable?() FileTest.executable?(@path) end
 
   # :markup: markdown
@@ -1827,18 +2356,8 @@ class Pathname    # * FileTest *
   # call-seq:
   #   executable_real? -> true or false
   #
-  # Returns whether the entry represented by `self` is executable
-  # by the real user and group id of the current process;
-  # calls FileTest.executable_real? with argument `self.to_s`:
-  #
-  # ```ruby
-  # pn = Pathname('example')
-  # pn.write('')
-  # pn.executable_real? # => false
-  # pn.chmod(0100)
-  # pn.executable_real? # => true
-  # ```
-  #
+  # Like Pathname#executable?, but checks against the real owner/group
+  # instead of the effective owner/group.
   def executable_real?() FileTest.executable_real?(@path) end
 
   # :markup: markdown
@@ -1856,18 +2375,26 @@ class Pathname    # * FileTest *
   #
   def exist?() FileTest.exist?(@path) end
 
+  # :markup: markdown
+  #
   # call-seq:
-  #   grpowned?(path) -> true or false
+  #   grpowned? -> true or false
   #
-  # Returns whether the filesystem entry for the path stored in +self+ exists,
-  # and the effective group id of the calling process is the owner of the entry:
+  # Returns `false` on Windows.
   #
-  #   Pathname('README.md').grpowned?   # => true
-  #   Pathname('lib').grpowned?         # => true
-  #   Pathname('/etc/passwd').grpowned? # => false
-  #   Pathname('nosuch').grpowned?      # => false
+  # On other systems, returns whether the effective group id of the calling process
+  # is the owner of the entry at the path in `self`:
   #
-  # Returns +false+ on Windows.
+  # ```ruby
+  # # => "/tmp/t.tmp"
+  # File.write(filepath, 'foo')
+  # Pathname(filepath).grpowned?      # => true
+  # Pathname('/etc').grpowned?        # => false
+  # Pathname('/etc/passwd').grpowned? # => false
+  # Pathname('nosuch').grpowned?      # => false
+  # File.delete(filepath)             # Clean up.
+  # ```
+  #
   def grpowned?() FileTest.grpowned?(@path) end
 
   # :markup: markdown
@@ -1878,21 +2405,77 @@ class Pathname    # * FileTest *
   # Returns whether the entry represented by `self` is a directory:
   #
   # ```ruby
-  # Pathname('/etc').directory?      # => true
-  # Pathname('lib').directory?       # => true
-  # Pathname('README.md').directory? # => false
-  # Pathname('nosuch').directory?    # => false
+  # Pathname('/etc').directory?        # => true
+  # Pathname('/etc/passwd').directory? # => false
+  # Pathname($stdin).directory?        # => false
+  # Pathname('nosuch').directory?      # => false
   # ```
   #
   def directory?() FileTest.directory?(@path) end
 
-  # See <tt>FileTest.file?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   file? -> true or false
+  #
+  # Returns whether the entry at the path in `self` exists and is a regular file;
+  # see Pathname#ftype:
+  #
+  # ```ruby
+  # Pathname('/etc/passwd').file? # => true
+  # Pathname('/etc').file?        # => false
+  # Pathname('nosuch').file?      # => false
+  # ```
+  #
   def file?() FileTest.file?(@path) end
 
-  # See <tt>FileTest.pipe?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   pipe? -> true or false
+  #
+  # Returns whether the entry at the path in `self` is a pipe:
+  #
+  # ```ruby
+  # pipepath = '/tmp/pipe'
+  # pn = Pathname(pipepath)
+  # pn.pipe?                      # => false  # Non-existent.
+  # File.mkfifo(pipepath)
+  # pn.pipe?                      # => true
+  # Pathname('/etc').pipe?        # => false  # Directory.
+  # Pathname('/etc/passwd').pipe? # => false  # Regular file.
+  # pn.delete                     # Clean up.
+  # ```
+  #
   def pipe?() FileTest.pipe?(@path) end
 
-  # See <tt>FileTest.socket?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   socket? -> true or false
+  #
+  # Returns whether entry at the path in `self` is a socket:
+  #
+  # ```ruby
+  # require 'socket'
+  # socket_path = '/tmp/socket'
+  # socket_pn = Pathname(socket_path)
+  # socket_pn.exist?  # => false
+  # socket_pn.socket? # => false
+  # server = UNIXServer.new(socket_path)
+  # socket_pn.exist?  # => true
+  # socket_pn.socket? # => true
+  # # Clean up.
+  # server.close
+  # socket_pn.delete
+  # file_path = '/etc/passwd'
+  # file_pn = Pathname(file_path)
+  # file_pn.file?     # => true
+  # file_pn.socket?   # => false
+  # ```
+  #
+  # Returns `false` on Windows.
+  #
   def socket?() FileTest.socket?(@path) end
 
   # :markup: markdown
@@ -1901,43 +2484,181 @@ class Pathname    # * FileTest *
   #   owned? -> true or false
   #
   # Returns whether the entry at the path represented by `self`
-  # exists and is owned by the user of the current process:
+  # exists and is owned by the owner of the current process:
   #
   # ```ruby
-  # pn = Pathname('doc/t.tmp')
-  # pn.write('foo')
-  # pn.owned?               # => true
-  # pn.delete
-  # pn = Pathname('doc/tmp')
-  # pn.mkdir
-  # pn.owned?               # => true
-  # pn.rmdir
-  # Pathname('/etc').owned? # => false
+  # dir_pn = Pathname('/tmp/dir')
+  # dir_pn.mkdir
+  # dir_pn.owned?             # => true
+  # file_pn = dir_pn.join('t.tmp')
+  # file_pn.write('foo')
+  # file_pn.owned?            # => true
+  # Pathname('/tmp').owned?   # => false
+  # Pathname('nosuch').owned? # => false
+  # dir_pn.rmtree             # Clean up.
   # ```
   #
   def owned?() FileTest.owned?(@path) end
 
-  # See <tt>FileTest.readable?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   readable? -> true or false
+  #
+  # Returns whether the entry at the path in `self`
+  # exists and is readable by the owner and group of the current process;
+  # see [Permissions](rdoc-ref:file/filesystem_modes.md@Permissions):
+  #
+  # ```ruby
+  # pn = Pathname('/tmp/secret.txt')
+  # pn.write('foo')
+  # pn.readable?                 # => true
+  # pn.chmod(0o000)
+  # pn.readable?                 # => false
+  # pn.delete                    # Clean up.
+  # Pathname('nosuch').readable? # => false
+  # ```
+  #
   def readable?() FileTest.readable?(@path) end
 
-  # See <tt>FileTest.world_readable?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   world_readable? -> integer or nil
+  #
+  # Returns the integer [permissions](rdoc-ref:file/filesystem_modes.md@Permissions)
+  # for the entry at the path in `self` if the entry exists and is readable by others;
+  # otherwise, returns `nil`:
+  #
+  # ```ruby
+  # pn = Pathname('/tmp/t.tmp')
+  # pn.world_readable?                    # => nil    # Does not exist.
+  # pn.write('foo')                                   # Create file.
+  # pn.world_readable?.to_s(8)            # => "664"  # World-readable.
+  # pn.chmod(0o000)                                   # Change to unreadable.
+  # pn.world_readable?                    # => nil    # Not readable.
+  # pn.delete                                         # Clean up.
+  # Pathname('.').world_readable?.to_s(8) # => "775"  # Directory.
+  # ```
+  #
   def world_readable?() File.world_readable?(@path) end
 
-  # See <tt>FileTest.readable_real?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   readable_real? -> true or false
+  #
+  # Like #readable?, but checks against the real owners and group ids
+  # instead of the effective ids.
   def readable_real?() FileTest.readable_real?(@path) end
 
-  # See <tt>FileTest.setuid?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   setuid? -> true or false
+  #
+  # Returns whether the setuid bit is set
+  # in the [special bits](rdoc-ref:file/filesystem_modes.md@Special+Bits)
+  # for the entry at the path in `self`:
+  #
+  # ```ruby
+  # pn = Pathname('/tmp/t.tmp')
+  # pn.write('foo')
+  # mode = pn.stat.mode.to_s(8) # => "100664"
+  # pn.setuid?                  # => false
+  # pn.chmod(0o4644)            # Set the bit.
+  # mode = pn.stat.mode.to_s(8) # => "104644"
+  # pn.setuid?                  # => true
+  # pn.delete                   # Clean up.
+  # ```
+  #
+  # On Windows, the bit is never set; the method always returns `false`.
   def setuid?() FileTest.setuid?(@path) end
 
-  # See <tt>FileTest.setgid?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   setgid? -> true or false
+  #
+  # Returns whether the setgid bit is set
+  # in the [special bits](rdoc-ref:file/filesystem_modes.md@Special+Bits)
+  # for the entry at the path in `self`:
+  #
+  # ```ruby
+  # pn = Pathname('/tmp/t.tmp')
+  # pn.write('foo')
+  # mode = pn.stat.mode.to_s(8) # => "100664"
+  # pn.setgid?                  # => false
+  # pn.chmod(0o2644)            # Set the bit.
+  # mode = pn.stat.mode.to_s(8) # => "102644"
+  # pn.setgid?                  # => true
+  # pn.delete                   # Clean up.
+  # ```
+  #
+  # On Windows, the bit is never set; the method always returns `false`.
   def setgid?() FileTest.setgid?(@path) end
 
-  # See <tt>FileTest.size</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   size -> integer
+  #
+  # Returns the size in bytes of the entry at the path in `self`:
+  #
+  # ```ruby
+  # Pathname('/etc/passwd').size # => 3092   # Regular file.
+  # Pathname('/etc').size        # => 12288  # Directory.
+  # ```
+  #
   def size() FileTest.size(@path) end
 
-  # See <tt>FileTest.size?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   size? -> integer or nil
+  #
+  # Returns the size in bytes of the entry at the path in `self`
+  # if the entry exists and has non-zero size, `nil` otherwise:
+  #
+  # ```ruby
+  # # Regular file.
+  # file_pn = Pathname('/tmp/t.tmp')
+  # file_pn.write('foo')
+  # file_pn.size? # => 3     # Non-zero size.
+  # file_pn.write('')
+  # file_pn.size? # => nil   # Zero size.
+  # file_pn.delete           # Clean up.
+  # file_pn.size? # => nil   # Non-existent.
+  # # Directory.
+  # dir_pn = Pathname('/tmp/dir')
+  # dir_pn.mkdir
+  # dir_pn.size? # => 4096  # Non-zero size.
+  # dir_pn.delete           # Clean up.
+  # dir_pn.size? # => nil   # Non-existent.
+  # ```
+  #
   def size?() FileTest.size?(@path) end
-  # See <tt>FileTest.sticky?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   sticky? -> true or false
+  #
+  # Returns whether the sticky bit is set
+  # in the [special bits](rdoc-ref:file/filesystem_modes.md@Special+Bits)
+  # for the entry at the path in `self`:
+  #
+  # ```ruby
+  # pn = Pathname('/tmp/t.tmp')
+  # pn.write('foo')
+  # pn.stat.mode.to_s(8) # => "100664"
+  # pn.sticky?           # => false
+  # pn.chmod(01644)      # Set sticky bit.
+  # pn.stat.mode.to_s(8) #  => "101644"
+  # pn.sticky?           # => true
+  # pn.delete # => 1     # Clean up.
+  # ```
+  #
+  # Returns `false` on Windows.
   def sticky?() FileTest.sticky?(@path) end
 
   # :markup: markdown
@@ -1945,40 +2666,126 @@ class Pathname    # * FileTest *
   # call-seq:
   #   symlink? -> true or false
   #
-  # Returns whether the entry at the path in `self` is a symbolic link:
+  # Returns whether the entry at the path in `self`
+  # is a [symbolic link](rdoc-ref:file/symbolic_links.md):
   #
   # ```ruby
-  # # Create Pathnames.
-  # file_pn = Pathname('doc/extension.rdoc') # => #<Pathname:doc/extension.rdoc>
-  # target_pn = Pathname('..').join(file_pn) # => #<Pathname:../doc/extension.rdoc>
-  # link_pn = Pathname('lib/u.tmp')          # => #<Pathname:lib/u.tmp>
-  # link_pn.symlink?                         # => false
-  # # Create link.
-  # link_pn.make_symlink(target_pn)
-  # link_pn.symlink?                         # => true
-  # link_pn.delete                           # Clean up.
+  # file_pn = Pathname('/etc/passwd')
+  # link_pn = Pathname('/tmp/foo')
+  # link_pn.make_symlink(file_pn)
+  # file_pn.symlink? # => false
+  # link_pn.symlink? # => true
+  # link_pn.delete   # Clean up.
   # ```
   #
   def symlink?() FileTest.symlink?(@path) end
 
-  # See <tt>FileTest.writable?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   writable? => true or false
+  #
+  # Returns whether entry at the path in `self`
+  # exists and is writable by the effective owner and group of the current process:
+  #
+  # ```ruby
+  # pn = Pathname('/tmp/secret.txt')
+  # pn.writable?                # => false  # Non-existent.
+  # pn.write('foo')                         # Create the file.
+  # pn.writable?                # => true   # Writable.
+  # pn.chmod(0o000)                         # Make non-writable.
+  # pn.writable?                # => false  # Not writable.
+  # pn.delete                               # Clean up.
+  # Pathname('/etc/').writable? # => false  # Directory.
+  # ```
+  # Note that filesystem security features may cause this method to return true
+  # even when the entry is not writable by the effective owner and group.
+  #
   def writable?() FileTest.writable?(@path) end
 
-  # See <tt>FileTest.world_writable?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   world_writable? -> integer or nil
+  #
+  # If the entry at the path in `self` exists and is writable by others,
+  # returns the integer [permissions](rdoc-ref:file/filesystem_modes.md@Permissions)
+  # for the entry;
+  # otherwise, returns `nil`:
+  #
+  # ```ruby
+  # pn = Pathname('/tmp/t.tmp')
+  # pn.world_writable?                        # => nil    # Non-existent.
+  # pn.write('foo')                                       # Create file.
+  # pn.world_writable?                        # => nil    # Not world-writable.
+  # pn.chmod(0o777)                                       # Make world-writable.
+  # pn.world_writable?.to_s(8)                # => "511"  # World-writable.
+  # pn.delete                                             # Clean up.
+  # Pathname('/tmp').world_writable?.to_s(8)  # => "777"  # Directory.
+  # ```
+  #
   def world_writable?() File.world_writable?(@path) end
 
-  # See <tt>FileTest.writable_real?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   writable_real? -> true or false
+  #
+  # Like Pathname#writable?, but checks against the real owner and group
+  # instead of the effective owner and group.
+  #
+  # Note that filesystem security features may cause this method to return `true`
+  # even when the entry at the path in `self` is not writable by the real owner and group.
   def writable_real?() FileTest.writable_real?(@path) end
 
-  # See <tt>FileTest.zero?</tt>.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   zero? -> true or false
+  #
+  # Returns whether the entry at the path in `self` exists and has size zero.
+  #
+  # The entry may be a file:
+  #
+  # ```ruby
+  # pn = Pathname('/tmp/t.tmp')
+  # pn.write('foo')
+  # pn.zero?                # => false
+  # pn.truncate(0) pn.zero? # => true
+  # pn.delete               # Clean up.
+  # ```
+  #
+  # The entry may be a directory:
+  #
+  # ```ruby
+  # dir_pn = Pathname('/tmp/foo')
+  # dir_pn.mkdir
+  # dir_pn.children.size       # => 0
+  # # Size is filesystem-dependent; may or may not be zero.
+  # dir_pn.size                # => 4096
+  # dir_pn.zero?               # => false
+  # file_pn = dir_pn / 't.tmp' # => #<Pathname:/tmp/foo/t.tmp>
+  # file_pn.write('foo')       # Add a file.
+  # dir_pn.children.size       # => 1
+  # dir_pn.size                # => 4096
+  # dir_pn.zero?               # => false
+  # dir_pn.rmtree
+  # ```
+  #
+  # The entry may be neither of the above:
+  #
+  # ```ruby
+  # Pathname('nosuch').zero?   # => false
+  # ```
+  #
   def zero?() FileTest.zero?(@path) end
 end
 
 
 class Pathname
   # call-seq:
-  #   glob(patterns, base: '.', flags: 0, sort: true) → array_of_pathnames
-  #   glob(patterns, base: '.', flags: 0, sort: true) {|pathname| ... } → nil
+  #   glob(patterns, base: '.', flags: 0, sort: true) -> array_of_pathnames
+  #   glob(patterns, base: '.', flags: 0, sort: true) {|pathname| ... } -> nil
   #
   # Selects filesystem entries
   # based on the given keyword arguments +base+, +flags+, and +sort+;
@@ -1988,7 +2795,7 @@ class Pathname
   # each based on a selected filesystem entry.
   #
   # With a block given, calls the block with pathnames,
-  # each based on a selected filesytem entry.
+  # each based on a selected filesystem entry.
   #
   def Pathname.glob(*args, **kwargs) # :yield: pathname
     if block_given?
@@ -2093,7 +2900,23 @@ class Pathname
   # Argument `permissions` is ignored on Windows.
   def mkdir(...) Dir.mkdir(@path, ...) end
 
-  # See <tt>Dir.rmdir</tt>.  Remove the referenced directory.
+  # :markup: markdown
+  #
+  # call-seq:
+  #   rmdir -> 0
+  #
+  # Deletes the directory at the path in `self`; returns `0`:
+  #
+  # ```ruby
+  # pn = Pathname('doc/foo')
+  # pn.mkdir
+  # pn.rmdir
+  # ```
+  #
+  # Raises an exception if the entry at the path in `self` is not a directory,
+  # or if the directory is not empty.
+  #
+  # Use method #rmtree to delete the entire filetree at the path.
   def rmdir() Dir.rmdir(@path) end
 
   # :markup: markdown
@@ -2132,18 +2955,36 @@ class Pathname    # * mixed *
   # :markup: markdown
   #
   # call-seq:
-  #   unlink -> 1 or 0
+  #   unlink -> 0 or 1
   #
-  # Removes the file or directory represented by `self`, using:
-  #
-  # - File.unlink, if `self` represents a file; returns `1`.
-  # - Dir.unlink, if `self` represents a directory; returns `0`.
-  #
-  # Examples:
+  # Removes the entry ([hard link](rdoc-ref:file/hard_links.md))
+  # at the path in `self`;
+  # returns `0` if a directory, `1` otherwise:
   #
   # ```ruby
-  # Pathname(Tempfile.create).unlink   # => 1
-  # Pathname(Pathname.mktmpdir).unlink # => 0
+  # pn_file = Pathname('/tmp/t.txt')
+  # pn_file.write('foo')
+  # pn_file.unlink # => 1
+  # pn_dir = Pathname('/tmp/foo')
+  # pn_dir.mkdir
+  # pn_dir.unlink  # => 0
+  # ```
+  #
+  # If the removed hard link is the last one associated the inode,
+  # also removes the inode; otherwise, not.
+  # See [Unlinking](rdoc-ref:file/hard_links.md@Unlinking).
+  #
+  # Does not follow [symbolic links](rdoc-ref:file/symbolic_links.md);
+  # if the entry is a symbolic link, removes the entry itself (not the link target).
+  #
+  # ```ruby
+  # pn_file = Pathname('/tmp/t.txt')
+  # pn_link = Pathname('/tmp/link')
+  # pn_file.write('foo')
+  # pn_link.make_symlink(pn_file)
+  # pn_link.unlink # => 1
+  # pn_file.exist? # => true  # Link was not followed.
+  # pn_file.unlink # => 1
   # ```
   #
   def unlink()

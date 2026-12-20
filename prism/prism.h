@@ -6,14 +6,11 @@
 #ifndef PRISM_H
 #define PRISM_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 #include "prism/arena.h"
 #include "prism/ast.h"
 #include "prism/buffer.h"
 #include "prism/diagnostic.h"
+#include "prism/errors_format.h"
 #include "prism/json.h"
 #include "prism/node.h"
 #include "prism/options.h"
@@ -114,7 +111,7 @@ extern "C" {
  *     pm_buffer_t *buffer = pm_buffer_new();
  *
  *     pm_prettyprint(buffer, parser, root);
- *     printf("%*.s\n", (int) pm_buffer_length(buffer), pm_buffer_value(buffer));
+ *     fwrite(pm_buffer_value(buffer), 1, pm_buffer_length(buffer), stdout);
  *
  *     pm_buffer_free(buffer);
  *     pm_parser_free(parser);
@@ -122,9 +119,5 @@ extern "C" {
  * }
  * ```
  */
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif

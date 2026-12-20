@@ -1,16 +1,16 @@
 use std::sync::Mutex;
 
+use mmtk::MMTK;
 use mmtk::memory_manager;
 use mmtk::scheduler::GCWork;
 use mmtk::scheduler::GCWorker;
 use mmtk::scheduler::WorkBucketStage;
 use mmtk::util::ObjectReference;
 use mmtk::util::VMWorkerThread;
-use mmtk::MMTK;
 
+use crate::Ruby;
 use crate::abi::GCThreadTLS;
 use crate::upcalls;
-use crate::Ruby;
 
 pub struct PinningRegistry {
     pinning_objs: Mutex<Vec<ObjectReference>>,
@@ -28,6 +28,13 @@ impl PinningRegistry {
     pub fn register(&self, object: ObjectReference) {
         let mut pinning_objs = self.pinning_objs.lock().unwrap();
         pinning_objs.push(object);
+    }
+
+    pub fn register_pinned_obj(&self, object: ObjectReference) {
+        if memory_manager::pin_object(object) {
+            let mut pinned_objs = self.pinned_objs.lock().unwrap();
+            pinned_objs.push(object);
+        }
     }
 
     pub fn pin_children(&self, tls: VMWorkerThread) {
@@ -99,6 +106,8 @@ struct PinPinningChildren {
 
 impl GCWork<Ruby> for PinPinningChildren {
     fn do_work(&mut self, worker: &mut GCWorker<Ruby>, _mmtk: &'static MMTK<Ruby>) {
+        let num_pinning_objs = self.pinning_objs.len();
+
         let gc_tls = unsafe { GCThreadTLS::from_vwt_check(worker.tls) };
         let mut pinned_objs = vec![];
         let mut newly_pinned_objs = vec![];
@@ -125,15 +134,27 @@ impl GCWork<Ruby> for PinPinningChildren {
             .set_temporarily_and_run_code(visit_object, || {
                 for obj in self.pinning_objs.iter().cloned() {
                     log::trace!("  Pinning: {}", obj);
-                    (upcalls().call_gc_mark_children)(obj);
+                    upcalls::call_gc_mark_children(obj);
                 }
             });
+
+        let num_pinned_objs = pinned_objs.len();
 
         for target_object in pinned_objs {
             if memory_manager::pin_object(target_object) {
                 newly_pinned_objs.push(target_object);
             }
         }
+
+        let num_newly_pinned_objs = newly_pinned_objs.len();
+
+        probe::probe!(
+            ruby_mmtk,
+            pin_pinning_children,
+            num_pinning_objs,
+            num_pinned_objs,
+            num_newly_pinned_objs
+        );
 
         let mut pinned_objs = crate::binding()
             .pinning_registry
@@ -158,7 +179,7 @@ impl GCWork<Ruby> for RemoveDeadPinnings {
                 .expect("PinningRegistry should not have races during GC.");
 
             pinning_objs.retain_mut(|obj| {
-                if obj.is_live() {
+                if obj.is_reachable() {
                     let new_obj = obj.get_forwarded_object().unwrap_or(*obj);
                     *obj = new_obj;
                     true

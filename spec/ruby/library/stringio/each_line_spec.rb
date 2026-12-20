@@ -39,11 +39,22 @@ describe "StringIO#each_line when passed a separator" do
     seen.should == ["2 1 2 1 2"]
   end
 
-  it "yields each paragraph with all separation characters when passed an empty String as separator" do
-    seen = []
-    io = StringIO.new("para1\n\npara2\n\n\npara3")
-    io.each_line("") {|s| seen << s}
-    seen.should == ["para1\n\n", "para2\n\n\n", "para3"]
+  version_is StringIO::VERSION, ""..."3.2.1" do
+    it "yields each paragraph with all separation characters when passed an empty String as separator" do
+      seen = []
+      io = StringIO.new("para1\n\npara2\n\n\npara3")
+      io.each_line("") {|s| seen << s}
+      seen.should == ["para1\n\n", "para2\n\n\n", "para3"]
+    end
+  end
+
+  version_is StringIO::VERSION, "3.2.1" do
+    it "yields each paragraph with two newlines when passed an empty String as separator" do
+      seen = []
+      io = StringIO.new("para1\n\npara2\n\n\npara3")
+      io.each_line("") {|s| seen << s}
+      seen.should == ["para1\n\n", "para2\n\n", "para3"]
+    end
   end
 end
 
@@ -151,6 +162,12 @@ describe "StringIO#each_line when passed limit" do
     seen = []
     @io.each_line(4) { |s| seen << s }
     seen.should == ["a b ", "c d ", "e\n", "1 2 ", "3 4 ", "5"]
+  end
+
+  it "does not split a multi-byte character" do
+    seen = []
+    StringIO.new("ééé").each_line(3) { |s| seen << s }
+    seen.should == ["éé", "é"]
   end
 end
 

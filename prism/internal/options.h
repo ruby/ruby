@@ -46,6 +46,13 @@ typedef enum {
     PM_OPTIONS_VERSION_LATEST = PM_OPTIONS_VERSION_CRUBY_4_1
 } pm_options_version_t;
 
+/*
+ * Read the version of Ruby that the given string names, such as "3.4", "4.0.1",
+ * or "latest", into the given version. NULL names the latest version. Returns
+ * false, leaving the version alone, if prism does not support the version.
+ */
+bool pm_options_version_parse(const char *version, size_t length, pm_options_version_t *result);
+
 /* The options that can be passed to the parser. */
 struct pm_options_t {
     /*
@@ -74,6 +81,15 @@ struct pm_options_t {
      * correspond to a name that can be found with Encoding.find in Ruby.
      */
     pm_string_t encoding;
+
+    /*
+     * The number of bytes of C stack that the parser may use, measured from
+     * where pm_parse is called. When the recursive descent goes past it, the
+     * parser reports that the stack is exhausted instead of overflowing it.
+     * SIZE_MAX means no budget was given, in which case only
+     * PRISM_DEPTH_MAXIMUM bounds the recursion.
+     */
+    size_t stack_budget;
 
     /* The number of scopes surrounding the code that is being parsed. */
     size_t scopes_count;
@@ -106,6 +122,18 @@ struct pm_options_t {
     int8_t frozen_string_literal;
 
     /*
+     * Whether or not the parser should raise an error when it encounters an
+     * error. By default this is off, but can be turned on in the case that you
+     * want nicely formatted syntax errors. The values that this can be set to
+     * are:
+     *  - 0 - do not raise an error, just return the errors in the result
+     *  - PM_ERRORS_FORMAT_PLAIN - raise a plain error with no formatting
+     *  - PM_ERRORS_FORMAT_STYLE - raise an error with bold formatting
+     *  - PM_ERRORS_FORMAT_COLOR - raise an error with color formatting
+     */
+    uint8_t raise_error;
+
+    /*
      * Whether or not the encoding magic comments should be respected. This is a
      * niche use-case where you want to parse a file with a specific encoding
      * but ignore any encoding magic comments at the top of the file.
@@ -135,7 +163,35 @@ struct pm_options_t {
      * between concurrency primitives.
      */
     bool freeze;
+
+    /*
+     * Whether or not the parser should attach comments to the nodes that own
+     * them after parsing. When this is set, the parser's comment list is
+     * sorted by start offset and every comment is assigned an owning node.
+     */
+    bool attach_comments;
 };
+
+/* The kind of shebang found on a source line. */
+typedef enum {
+    PM_OPTIONS_SHEBANG_NONE,
+    PM_OPTIONS_SHEBANG_OTHER,
+    PM_OPTIONS_SHEBANG_RUBY
+} pm_options_shebang_type_t;
+
+/* Whether to search past the first line for a Ruby shebang. */
+static inline bool
+pm_options_shebang_search_p(const pm_options_t *options, pm_options_shebang_type_t shebang) {
+    return (
+        (options != NULL) &&
+        !(options->command_line & PM_OPTIONS_COMMAND_LINE_E) &&
+        (shebang != PM_OPTIONS_SHEBANG_RUBY) &&
+        (
+            (options->command_line & PM_OPTIONS_COMMAND_LINE_X) ||
+            (shebang == PM_OPTIONS_SHEBANG_OTHER && options->main_script && !options->scopes_count)
+        )
+    );
+}
 
 /* Free the internal memory associated with the options. */
 void pm_options_cleanup(pm_options_t *options);
@@ -167,6 +223,7 @@ void pm_options_cleanup(pm_options_t *options);
  * | `1`     | main script                |
  * | `1`     | partial script             |
  * | `1`     | freeze                     |
+ * | `1`     | attach comments            |
  * | `4`     | the number of scopes       |
  * | ...     | the scopes                 |
  *

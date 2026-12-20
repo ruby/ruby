@@ -739,8 +739,9 @@ static struct {
 } w32_tz;
 
 static char *
-get_tzname(int dst)
+get_tzname(int dst, rb_encoding **enc)
 {
+    *enc = NULL;
     if (w32_tz.use_tzkey) {
         if (w32_tz.name[0]) {
             return w32_tz.name;
@@ -765,6 +766,11 @@ get_tzname(int dst)
             }
         }
     }
+    /* CRT timezone names are encoded in the active code page, which
+     * may differ from the locale (console) code page */
+    char cp[(sizeof(UINT) * 8 / 3) + 4];
+    snprintf(cp, sizeof(cp), "CP%u", GetACP());
+    *enc = rb_enc_find(cp);
     return _tzname[_daylight && dst];
 }
 #endif
@@ -1002,7 +1008,7 @@ timegmw_noleapsecond(struct vtm *vtm)
 }
 
 static VALUE
-zone_str(const char *zone)
+zone_str_enc(const char *zone, rb_encoding *enc)
 {
     const char *p;
     int ascii_only = 1;
@@ -1023,6 +1029,9 @@ zone_str(const char *zone)
     if (ascii_only) {
         return rb_enc_interned_str(zone, len, rb_usascii_encoding());
     }
+    else if (enc) {
+        return rb_enc_interned_str(zone, len, enc);
+    }
     else {
 #ifdef _WIN32
         VALUE str = rb_utf8_str_new(zone, len);
@@ -1034,6 +1043,8 @@ zone_str(const char *zone)
 #endif
     }
 }
+
+#define zone_str(zone) zone_str_enc(zone, NULL)
 
 static void
 gmtimew_noleapsecond(wideval_t timew, struct vtm *vtm)
@@ -1402,6 +1413,7 @@ gmtimew(wideval_t timew, struct vtm *result)
     result->wday = tm.tm_wday;
     result->yday = tm.tm_yday+1;
     result->isdst = tm.tm_isdst;
+    result->zone = str_utc;
 
     return result;
 }
@@ -1730,7 +1742,9 @@ localtime_with_gmtoff_zone(const time_t *t, struct tm *result, long *gmtoff, VAL
 #if defined(HAVE_TM_ZONE)
             *zone = zone_str(tm.tm_zone);
 #elif defined(_WIN32)
-            *zone = zone_str(get_tzname(tm.tm_isdst));
+            rb_encoding *enc;
+            const char *name = get_tzname(tm.tm_isdst, &enc);
+            *zone = zone_str_enc(name, enc);
 #elif defined(HAVE_TZNAME) && defined(HAVE_DAYLIGHT)
             /* this needs tzset or localtime, instead of localtime_r */
             *zone = zone_str(tzname[daylight && tm.tm_isdst]);
@@ -2233,6 +2247,10 @@ invalid_utc_offset(VALUE zone)
 static VALUE
 utc_offset_arg(VALUE arg)
 {
+    if (RB_INTEGER_TYPE_P(arg)) {
+        return arg;
+    }
+
     VALUE tmp;
     if (!NIL_P(tmp = rb_check_string_type(arg))) {
         int n = 0;
@@ -2365,7 +2383,7 @@ extract_vtm(VALUE time, VALUE orig_time, struct time_object *orig_tobj, VALUE su
 
 #define EXTRACT_VTM() do { \
         VALUE subsecx; \
-        vtm->year = obj2vint(AREF(year)); \
+        RB_OBJ_WRITE_UNALIGNED(orig_time, &vtm->year, obj2vint(AREF(year))); \
         vtm->mon = month_arg(AREF(mon)); \
         vtm->mday = obj2ubits(AREF(mday), 5); \
         vtm->hour = obj2ubits(AREF(hour), 5); \
@@ -2479,6 +2497,34 @@ find_timezone(VALUE time, VALUE zone)
     return rb_check_funcall_default(klass, id_find_timezone, 1, &zone, Qnil);
 }
 
+/* Normalize month-mday for months with fewer than 31 days.
+ * e.g. April 31 -> May 1, Feb 29 (non-leap) -> Mar 1 */
+static void
+vtm_normalize_month_mday(struct vtm *vtm)
+{
+    switch (vtm->mon) {
+      case 2:
+        {
+            /* this drops higher bits but it's not a problem to calc leap year */
+            unsigned int mday2 = leap_year_v_p(vtm->year) ? 29 : 28;
+            if (vtm->mday > mday2) {
+                vtm->mday -= mday2;
+                vtm->mon++;
+            }
+        }
+        break;
+      case 4:
+      case 6:
+      case 9:
+      case 11:
+        if (vtm->mday == 31) {
+            vtm->mon++;
+            vtm->mday = 1;
+        }
+        break;
+    }
+}
+
 /* Turn the special case 24:00:00 of already validated vtm into
  * 00:00:00 the next day */
 static void
@@ -2555,23 +2601,28 @@ time_init_vtm(VALUE time, struct vtm vtm, VALUE zone)
     }
 
     validate_vtm(&vtm);
+    vtm_normalize_month_mday(&vtm);
 
     time_modify(time);
     GetNewTimeval(time, tobj);
 
     if (!NIL_P(zone)) {
         time_set_timew(time, tobj, timegmw(&vtm));
-        vtm_day_wraparound(&vtm);
-        time_set_vtm(time, tobj, vtm);
+        struct vtm tvtm = vtm;
+        vtm_day_wraparound(&tvtm);
+        time_set_vtm(time, tobj, tvtm);
         tobj->vtm.tm_got = 1;
         TZMODE_SET_LOCALTIME(tobj);
         if (zone_timelocal(zone, time)) {
             return time;
         }
-        else if (NIL_P(vtm.utc_offset = utc_offset_arg(zone))) {
+        else if (NIL_P(utc = utc_offset_arg(zone))) {
             if (NIL_P(zone = find_timezone(time, zone)) || !zone_timelocal(zone, time))
                 invalid_utc_offset(arg);
+            return time;
         }
+        vtm.utc_offset = utc == UTC_ZONE ? INT2FIX(0) : utc;
+        validate_utc_offset(vtm.utc_offset);
     }
 
     if (utc == UTC_ZONE) {
@@ -2638,13 +2689,14 @@ time_init_parse(rb_execution_context_t *ec, VALUE time, VALUE str, VALUE zone, V
         rb_raise(rb_eArgError, "time string should have ASCII compatible encoding");
     }
 
+    size_t prec = NIL_P(precision) ? SIZE_MAX : NUM2SIZET(precision);
+
     const char *const begin = RSTRING_PTR(str);
     const char *const end = RSTRING_END(str);
     const char *ptr = begin;
     VALUE year = Qnil, subsec = Qnil;
     int mon = -1, mday = -1, hour = -1, min = -1, sec = -1;
     size_t ndigits;
-    size_t prec = NIL_P(precision) ? SIZE_MAX : NUM2SIZET(precision);
 
     if ((ptr < end) && (ISSPACE(*ptr) || ISSPACE(*(end-1)))) {
         rb_raise(rb_eArgError, "can't parse: %+"PRIsVALUE, str);
@@ -2904,6 +2956,9 @@ time_timespec(VALUE num, int interval)
     else if (RB_FLOAT_TYPE_P(num)) {
         double x = RFLOAT_VALUE(num);
         arg_range_check(x);
+        if (isnan(x)) {
+            rb_raise(rb_eRangeError, "%f out of Time range", x);
+        }
         {
             double f, d;
 
@@ -2919,10 +2974,10 @@ time_timespec(VALUE num, int interval)
                 t.tv_nsec = 1000000000 - t.tv_nsec;
                 f -= 1;
             }
-            t.tv_sec = (time_t)f;
-            if (f != t.tv_sec) {
+            if (!(f >= (double)TIMET_MIN && f < (double)TIMET_MAX + 1.0)) {
                 rb_raise(rb_eRangeError, "%f out of Time range", x);
             }
+            t.tv_sec = (time_t)f;
         }
     }
     else if (RB_BIGNUM_TYPE_P(num)) {
@@ -3237,28 +3292,7 @@ time_arg(int argc, const VALUE *argv, struct vtm *vtm)
         vtm->mday = obj2ubits(v[2], 5);
     }
 
-    /* normalize month-mday */
-    switch (vtm->mon) {
-      case 2:
-        {
-            /* this drops higher bits but it's not a problem to calc leap year */
-            unsigned int mday2 = leap_year_v_p(vtm->year) ? 29 : 28;
-            if (vtm->mday > mday2) {
-                vtm->mday -= mday2;
-                vtm->mon++;
-            }
-        }
-        break;
-      case 4:
-      case 6:
-      case 9:
-      case 11:
-        if (vtm->mday == 31) {
-            vtm->mon++;
-            vtm->mday = 1;
-        }
-        break;
-    }
+    vtm_normalize_month_mday(vtm);
 
     vtm->hour = NIL_P(v[3])?0:obj2ubits(v[3], 5);
 
@@ -4140,7 +4174,7 @@ static VALUE
 time_zonelocal(VALUE time, VALUE off)
 {
     VALUE zone = off;
-    if (zone_localtime(zone, time)) return time;
+    if (maybe_tzobj_p(zone) && zone_localtime(zone, time)) return time;
 
     if (NIL_P(off = utc_offset_arg(off))) {
         off = zone;
@@ -4159,20 +4193,19 @@ time_zonelocal(VALUE time, VALUE off)
 
 /*
  *  call-seq:
- *    localtime -> self or new_time
- *    localtime(zone) -> new_time
+ *    localtime -> self
+ *    localtime(zone) -> self
  *
  *  With no argument given:
  *
- *  - Returns +self+ if +self+ is a local time.
- *  - Otherwise returns a new +Time+ in the user's local timezone:
+ *  - Returns +self+ if +self+ is already a local time.
+ *  - Otherwise returns +self+, converted to the user's local timezone:
  *
  *      t = Time.utc(2000, 1, 1, 20, 15, 1) # => 2000-01-01 20:15:01 UTC
  *      t.localtime                         # => 2000-01-01 14:15:01 -0600
  *
  *  With argument +zone+ given,
- *  returns the new +Time+ object created by converting
- *  +self+ to the given time zone:
+ *  returns +self+, converted to the given time zone:
  *
  *    t = Time.utc(2000, 1, 1, 20, 15, 1) # => 2000-01-01 20:15:01 UTC
  *    t.localtime("-09:00")               # => 2000-01-01 11:15:01 -0900
@@ -4430,7 +4463,7 @@ time_inspect(VALUE time)
     if (subsec == INT2FIX(0)) {
     }
     else if (FIXNUM_P(subsec) && FIX2LONG(subsec) < TIME_SCALE) {
-        long len;
+        rb_len_t len;
         rb_str_catf(str, ".%09ld", FIX2LONG(subsec));
         for (len=RSTRING_LEN(str); RSTRING_PTR(str)[len-1] == '0' && len > 0; len--)
             ;
@@ -5182,13 +5215,13 @@ time_deconstruct_keys(VALUE time, VALUE keys)
 {
     struct time_object *tobj;
     VALUE h;
-    long i;
+    rb_len_t i;
 
     GetTimeval(time, tobj);
     MAKE_TM_ENSURE(time, tobj, tobj->vtm.yday != 0);
 
     if (NIL_P(keys)) {
-        h = rb_hash_new_with_size(11);
+        h = rb_hash_new_capa(11);
 
         rb_hash_aset(h, sym_year, tobj->vtm.year);
         rb_hash_aset(h, sym_month, INT2FIX(tobj->vtm.mon));
@@ -5212,7 +5245,7 @@ time_deconstruct_keys(VALUE time, VALUE keys)
 
     }
 
-    h = rb_hash_new_with_size(RARRAY_LEN(keys));
+    h = rb_hash_new_capa(RARRAY_LEN(keys));
 
     for (i=0; i<RARRAY_LEN(keys); i++) {
         VALUE key = RARRAY_AREF(keys, i);
@@ -5279,7 +5312,7 @@ time_strftime(VALUE time, VALUE format)
 {
     struct time_object *tobj;
     const char *fmt;
-    long len;
+    rb_len_t len;
     rb_encoding *enc;
     VALUE tmp;
 
@@ -5407,7 +5440,7 @@ time_xmlschema(int argc, VALUE *argv, VALUE time)
         }
         else {
             subsecx = rb_int2str(subsecx, 10);
-            long len = RSTRING_LEN(subsecx);
+            rb_len_t len = RSTRING_LEN(subsecx);
             if (fraction_digits > len) {
                 memset(ptr, '0', fraction_digits - len);
             }
@@ -5436,7 +5469,7 @@ time_xmlschema(int argc, VALUE *argv, VALUE time)
     return str;
 }
 
-int ruby_marshal_write_long(long x, char *buf);
+int ruby_marshal_write_long(rb_len_t x, char *buf);
 
 enum {base_dump_size = 8};
 
@@ -5522,8 +5555,8 @@ time_mdump(VALUE time)
          */
         size_t ysize = rb_absint_size(year_extend, NULL);
         char *p, *const buf_year_extend = buf + base_dump_size;
-        if (ysize > LONG_MAX ||
-            (i = ruby_marshal_write_long((long)ysize, buf_year_extend)) < 0) {
+        if (ysize > RB_LEN_MAX ||
+            (i = ruby_marshal_write_long((rb_len_t)ysize, buf_year_extend)) < 0) {
             rb_raise(rb_eArgError, "year too %s to marshal: %"PRIsVALUE" UTC",
                      (year == 1900 ? "small" : "big"), vtm.year);
         }
@@ -5614,7 +5647,7 @@ mload_zone(VALUE time, VALUE zone)
     return z;
 }
 
-long ruby_marshal_read_long(const char **buf, long len);
+long ruby_marshal_read_long(const char **buf, rb_len_t len);
 
 /* :nodoc: */
 static VALUE
@@ -5680,7 +5713,7 @@ time_mload(VALUE time, VALUE str)
             year = INT2FIX(((int)(p >> 14) & 0xffff) + 1900);
         }
         if (RSTRING_LEN(str) > base_dump_size) {
-            long len = RSTRING_LEN(str) - base_dump_size;
+            rb_len_t len = RSTRING_LEN(str) - base_dump_size;
             long ysize = 0;
             VALUE year_extend;
             const char *ybuf = (const char *)(buf += base_dump_size);
@@ -5722,7 +5755,7 @@ time_mload(VALUE time, VALUE str)
         }
         else if (submicro != Qnil) { /* for Ruby 1.9.1 compatibility */
             unsigned char *ptr;
-            long len;
+            rb_len_t len;
             int digit;
             ptr = (unsigned char*)StringValuePtr(submicro);
             len = RSTRING_LEN(submicro);

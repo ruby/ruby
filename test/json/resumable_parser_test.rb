@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+
 require_relative 'test_helper'
 
 class JSONResumageParserTest < Test::Unit::TestCase
@@ -105,6 +106,14 @@ class JSONResumageParserTest < Test::Unit::TestCase
     end
   end
 
+  def test_on_load_method
+    on_load = ->(value) { Integer === value ? value + 1 : value }.method(:call)
+    parser = new_parser(on_load: on_load)
+    parser << '[1]'
+    assert parser.parse
+    assert_equal [2], parser.value
+  end
+
   def test_parse_document_direct
     @parser << '[true]'
     assert_equal true, @parser.parse
@@ -161,6 +170,7 @@ class JSONResumageParserTest < Test::Unit::TestCase
     assert_resumed_parsing('{    }')
     assert_resumed_parsing('{"test" : true}')
     assert_resumed_parsing('{  "test":12, "value" : { "key": 42}  }')
+    assert_resumed_parsing('{"te\u0000st":true}')
   end
 
   def test_parse_byte_by_byte_string
@@ -169,10 +179,54 @@ class JSONResumageParserTest < Test::Unit::TestCase
     assert_resumed_parsing('"te\\u2028st"')
     assert_resumed_parsing(JSON.generate("te\u2028st"))
     assert_resumed_parsing(JSON.generate("te \u2028 st"))
+
+    parser = JSON::ResumableParser.new
+    parser << '"\u12"'
+    assert_raise JSON::ParserError do
+      parser.parse
+    end
   end
 
   def test_parse_byte_by_byte_numbers
     assert_resumed_parsing('123 ', trailing_bytes: 1)
+  end
+
+  def test_large_numbers_split_across_feeds_are_decoded_correctly
+    {
+      '12345678901234567890123456789012345678901234567890 ' => 12345678901234567890123456789012345678901234567890,
+      '-98765432109876543210987654321 ' => -98765432109876543210987654321,
+      '3.14159265358979323846264338327950288 ' => 3.14159265358979323846264338327950288,
+      '-1.5e-300 ' => -1.5e-300,
+    }.each do |doc, expected|
+      parser = new_parser
+      value = nil
+      doc.each_char do |char|
+        parser << char
+        value = parser.value if parser.parse
+      end
+      assert_equal expected, value, doc.inspect
+    end
+  end
+
+  def test_integer_boundaries_split_across_feeds
+    [
+      '9999999999999999999',   # widest 19 digits
+      '-9223372036854775808',  # INT64_MIN
+      '18446744073709551615',  # UINT64_MAX exactly
+      '18446744073709551616',  # 2**64, wraps the accumulator to 0
+      '99999999999999999999',  # widest 20 digits
+      '-18446744073709551616',
+      '100000000000000000000', # 21 digits
+    ].each do |literal|
+      doc = "#{literal} "
+      parser = new_parser
+      value = nil
+      doc.each_char do |char|
+        parser << char
+        value = parser.value if parser.parse
+      end
+      assert_equal Integer(literal, 10), value, doc.inspect
+    end
   end
 
   def test_nul_byte_is_a_syntax_error
@@ -185,6 +239,18 @@ class JSONResumageParserTest < Test::Unit::TestCase
     assert_parse_error "{\x00}"         # object key
     assert_parse_error "{\"a\":1\x00}"  # after an object value (',' or '}' expected)
     assert_parse_error "{\"a\":1,\x00}" # object key after ','
+  end
+
+  def test_nul_after_backslash_in_object_key_is_a_syntax_error
+    assert_parse_error "{\"key\\\x00\":1}"
+    assert_parse_error "{\"a\":1,\"key\\\x00\":2}"
+  end
+
+  def test_nul_after_backslash_in_object_key_across_feeds
+    @parser << "{\"key\\"
+    refute @parser.parse
+    @parser << "\x00\":1}"
+    assert_raise(JSON::ParserError) { @parser.parse }
   end
 
   def test_incomplete_input_at_structural_positions_resumes
@@ -239,6 +305,105 @@ class JSONResumageParserTest < Test::Unit::TestCase
     values << parser.value while parser.parse
 
     assert_equal [[1], [3]], values
+  end
+
+  def test_trailing_comma_split_across_feed_boundary
+    # With allow_trailing_comma the closing bracket may arrive in a later chunk
+    # than the comma; consuming the comma must not lose the ability to close.
+    parser = new_parser(allow_trailing_comma: true)
+    parser << '[1,'
+    refute parser.parse
+    parser << ']'
+    assert parser.parse
+    assert_equal [1], parser.value
+
+    parser = new_parser(allow_trailing_comma: true)
+    parser << '{"a":1,'
+    refute parser.parse
+    parser << '}'
+    assert parser.parse
+    assert_equal({ "a" => 1 }, parser.value)
+
+    # The boundary can also fall after an inner comma, then after the outer one.
+    parser = new_parser(allow_trailing_comma: true)
+    parser << '[[1,'
+    refute parser.parse
+    parser << '],]'
+    assert parser.parse
+    assert_equal [[1]], parser.value
+  end
+
+  def test_trailing_comma_byte_by_byte
+    parser = new_parser(allow_trailing_comma: true)
+    '[1, 2, ]'.each_char { |c| parser << c; parser.parse }
+    assert_equal [1, 2], parser.value
+
+    parser = new_parser(allow_trailing_comma: true)
+    '{ "a": 1, }'.each_char { |c| parser << c; parser.parse }
+    assert_equal({ "a" => 1 }, parser.value)
+  end
+
+  def test_comment_after_comma_split_across_feed_boundary
+    # A comment right after a ',' straddling a feed boundary must not drop the
+    # comma: the value/key it separates must still be parsed on resume.
+    # The array case needs allow_trailing_comma: without it the array comma path
+    # commits its phase before eating the comment, so only the trailing-comma
+    # path exercises the eat-before-commit bug (the object path always did).
+    parser = new_parser(allow_comments: true, allow_trailing_comma: true)
+    parser << '[1,/*'
+    refute parser.parse
+    parser << '*/2]'
+    assert parser.parse
+    assert_equal [1, 2], parser.value
+
+    parser = new_parser(allow_comments: true)
+    parser << '{"a":1,/*'
+    refute parser.parse
+    parser << '*/"b":2}'
+    assert parser.parse
+    assert_equal({ "a" => 1, "b" => 2 }, parser.value)
+  end
+
+  def test_comment_after_container_open_split_across_feed_boundary
+    # A comment right after '[' or '{' straddling a feed boundary must not drop
+    # the opening token: it is consumed before its frame is pushed, so the
+    # suspension must resume from the bracket, not from inside the comment.
+    parser = new_parser(allow_comments: true)
+    parser << '[/*'
+    refute parser.parse
+    parser << '*/1]'
+    assert parser.parse
+    assert_equal [1], parser.value
+
+    parser = new_parser(allow_comments: true)
+    parser << '{/*'
+    refute parser.parse
+    parser << '*/"a":1}'
+    assert parser.parse
+    assert_equal({ "a" => 1 }, parser.value)
+
+    parser = new_parser(allow_comments: true)
+    parser << '[ /*'
+    refute parser.parse
+    parser << '*/ ]'
+    assert parser.parse
+    assert_equal [], parser.value
+
+    # The boundary can even split the comment marker itself.
+    parser = new_parser(allow_comments: true)
+    parser << '[/'
+    refute parser.parse
+    parser << '**/1]'
+    assert parser.parse
+    assert_equal [1], parser.value
+
+    # Line comments suspend the same way when their newline hasn't arrived.
+    parser = new_parser(allow_comments: true)
+    parser << '[//'
+    refute parser.parse
+    parser << "x\n1]"
+    assert parser.parse
+    assert_equal [1], parser.value
   end
 
   def test_rest
@@ -504,11 +669,10 @@ class JSONResumageParserTest < Test::Unit::TestCase
 
   def test_spill_frames_stack
     json = '[' * 1000 + ']' * 1000
-    expected = JSON.parse(json, max_nesting: 1000)
     @parser = new_parser(max_nesting: 1000)
     @parser << json
     assert @parser.parse
-    assert_equal expected, @parser.value
+    assert_equal json, JSON.generate(@parser.value, max_nesting: 1000)
   end
 
   def test_buffer_shrink
@@ -550,6 +714,16 @@ class JSONResumageParserTest < Test::Unit::TestCase
     error = assert_parse_error("\n\n[plop\nfoo", "unexpected character: 'plop'")
     assert_equal 0, error.line
     assert_equal 0, error.column
+  end
+
+  def test_prevent_double_initialize
+    assert_raise TypeError do
+      @parser.send(:initialize)
+    end
+  end
+
+  def test_zero_mantissa_and_leading_zero_exponents
+    assert_resumed_parsing('[0e2147483647, -0e2147483647, 0.0e9999999999, 1e00000000000000000001, 1e00000000000000000000, 1e-00000000000000000001, 1e-00000000000000000000]')
   end
 
   private

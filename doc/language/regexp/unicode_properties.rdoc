@@ -1,9 +1,9 @@
-== \Regexps Based on Unicode Properties
+= \Regexps Based on Unicode Properties
 
 The properties shown here are those currently supported in Ruby.
 Older versions may not support all of these.
 
-=== POSIX brackets
+== POSIX brackets
 
 - <tt>\p{ASCII}</tt>
 - <tt>\p{Alnum}</tt>
@@ -21,12 +21,12 @@ Older versions may not support all of these.
 - <tt>\p{XDigit}</tt>
 - <tt>\p{XPosixPunct}</tt>
 
-=== Special
+== Special
 
 - <tt>\p{Any}</tt>
 - <tt>\p{Assigned}</tt>
 
-=== Major and General Categories
+== Major and General Categories
 
 - <tt>\p{Cased_Letter}</tt>, <tt>\p{LC}</tt>
 - <tt>\p{Close_Punctuation}</tt>, <tt>\p{Pe}</tt>
@@ -67,7 +67,7 @@ Older versions may not support all of these.
 - <tt>\p{Unassigned}</tt>, <tt>\p{Cn}</tt>
 - <tt>\p{Uppercase_Letter}</tt>, <tt>\p{Lu}</tt>
 
-=== Prop List
+== Prop List
 
 - <tt>\p{ASCII_Hex_Digit}</tt>, <tt>\p{AHex}</tt>
 - <tt>\p{Bidi_Control}</tt>, <tt>\p{Bidi_C}</tt>
@@ -108,7 +108,7 @@ Older versions may not support all of these.
 - <tt>\p{Variation_Selector}</tt>, <tt>\p{VS}</tt>
 - <tt>\p{White_Space}</tt>, <tt>\p{WSpace}</tt>
 
-=== Derived Core Properties
+== Derived Core Properties
 
 - <tt>\p{Alphabetic}</tt>, <tt>\p{Alpha}</tt>
 - <tt>\p{Case_Ignorable}</tt>, <tt>\p{CI}</tt>
@@ -133,7 +133,7 @@ Older versions may not support all of these.
 - <tt>\p{XID_Continue}</tt>, <tt>\p{XIDC}</tt>
 - <tt>\p{XID_Start}</tt>, <tt>\p{XIDS}</tt>
 
-=== Scripts
+== Scripts
 
 - <tt>\p{Adlam}</tt>, <tt>\p{Adlm}</tt>
 - <tt>\p{Ahom}</tt>
@@ -197,6 +197,7 @@ Older versions may not support all of these.
 - <tt>\p{Inscriptional_Pahlavi}</tt>, <tt>\p{Phli}</tt>
 - <tt>\p{Inscriptional_Parthian}</tt>, <tt>\p{Prti}</tt>
 - <tt>\p{Javanese}</tt>, <tt>\p{Java}</tt>
+- <tt>\p{Jurchen}</tt>, <tt>\p{Jurc}</tt>
 - <tt>\p{Kaithi}</tt>, <tt>\p{Kthi}</tt>
 - <tt>\p{Kannada}</tt>, <tt>\p{Knda}</tt>
 - <tt>\p{Katakana}</tt>, <tt>\p{Kana}</tt>
@@ -263,11 +264,13 @@ Older versions may not support all of these.
 - <tt>\p{Pau_Cin_Hau}</tt>, <tt>\p{Pauc}</tt>
 - <tt>\p{Phags_Pa}</tt>, <tt>\p{Phag}</tt>
 - <tt>\p{Phoenician}</tt>, <tt>\p{Phnx}</tt>
+- <tt>\p{Proto_Cuneiform}</tt>, <tt>\p{Pcun}</tt>
 - <tt>\p{Psalter_Pahlavi}</tt>, <tt>\p{Phlp}</tt>
 - <tt>\p{Rejang}</tt>, <tt>\p{Rjng}</tt>
 - <tt>\p{Runic}</tt>, <tt>\p{Runr}</tt>
 - <tt>\p{Samaritan}</tt>, <tt>\p{Samr}</tt>
 - <tt>\p{Saurashtra}</tt>, <tt>\p{Saur}</tt>
+- <tt>\p{Seal}</tt>
 - <tt>\p{Sharada}</tt>, <tt>\p{Shrd}</tt>
 - <tt>\p{Shavian}</tt>, <tt>\p{Shaw}</tt>
 - <tt>\p{Siddham}</tt>, <tt>\p{Sidd}</tt>
@@ -311,7 +314,7 @@ Older versions may not support all of these.
 - <tt>\p{Yi}</tt>, <tt>\p{Yiii}</tt>
 - <tt>\p{Zanabazar_Square}</tt>, <tt>\p{Zanb}</tt>
 
-=== Blocks
+== Blocks
 
 - <tt>\p{In_Adlam}</tt>
 - <tt>\p{In_Aegean_Numbers}</tt>
@@ -330,6 +333,7 @@ Older versions may not support all of these.
 - <tt>\p{In_Arabic_Presentation_Forms_A}</tt>
 - <tt>\p{In_Arabic_Presentation_Forms_B}</tt>
 - <tt>\p{In_Arabic_Supplement}</tt>
+- <tt>\p{In_Archaic_Cuneiform_Numerals}</tt>
 - <tt>\p{In_Armenian}</tt>
 - <tt>\p{In_Arrows}</tt>
 - <tt>\p{In_Avestan}</tt>
@@ -340,6 +344,7 @@ Older versions may not support all of these.
 - <tt>\p{In_Bassa_Vah}</tt>
 - <tt>\p{In_Batak}</tt>
 - <tt>\p{In_Bengali}</tt>
+- <tt>\p{In_Bengali_Supplement}</tt>
 - <tt>\p{In_Beria_Erfe}</tt>
 - <tt>\p{In_Bhaiksuki}</tt>
 - <tt>\p{In_Block_Elements}</tt>
@@ -461,6 +466,8 @@ Older versions may not support all of these.
 - <tt>\p{In_Inscriptional_Pahlavi}</tt>
 - <tt>\p{In_Inscriptional_Parthian}</tt>
 - <tt>\p{In_Javanese}</tt>
+- <tt>\p{In_Jurchen}</tt>
+- <tt>\p{In_Jurchen_Radicals}</tt>
 - <tt>\p{In_Kaithi}</tt>
 - <tt>\p{In_Kaktovik_Numerals}</tt>
 - <tt>\p{In_Kana_Extended_A}</tt>
@@ -524,6 +531,7 @@ Older versions may not support all of these.
 - <tt>\p{In_Miscellaneous_Symbols}</tt>
 - <tt>\p{In_Miscellaneous_Symbols_Supplement}</tt>
 - <tt>\p{In_Miscellaneous_Symbols_and_Arrows}</tt>
+- <tt>\p{In_Miscellaneous_Symbols_and_Arrows_Extended}</tt>
 - <tt>\p{In_Miscellaneous_Symbols_and_Pictographs}</tt>
 - <tt>\p{In_Miscellaneous_Technical}</tt>
 - <tt>\p{In_Modi}</tt>
@@ -533,6 +541,7 @@ Older versions may not support all of these.
 - <tt>\p{In_Mro}</tt>
 - <tt>\p{In_Multani}</tt>
 - <tt>\p{In_Musical_Symbols}</tt>
+- <tt>\p{In_Musical_Symbols_Supplement}</tt>
 - <tt>\p{In_Myanmar}</tt>
 - <tt>\p{In_Myanmar_Extended_A}</tt>
 - <tt>\p{In_Myanmar_Extended_B}</tt>
@@ -581,6 +590,7 @@ Older versions may not support all of these.
 - <tt>\p{In_Runic}</tt>
 - <tt>\p{In_Samaritan}</tt>
 - <tt>\p{In_Saurashtra}</tt>
+- <tt>\p{In_Seal}</tt>
 - <tt>\p{In_Sharada}</tt>
 - <tt>\p{In_Sharada_Supplement}</tt>
 - <tt>\p{In_Shavian}</tt>
@@ -661,7 +671,7 @@ Older versions may not support all of these.
 - <tt>\p{In_Zanabazar_Square}</tt>
 - <tt>\p{In_Znamenny_Musical_Notation}</tt>
 
-=== Emoji
+== Emoji
 
 - <tt>\p{Emoji}</tt>
 - <tt>\p{Emoji_Component}</tt>, <tt>\p{EComp}</tt>
@@ -670,7 +680,7 @@ Older versions may not support all of these.
 - <tt>\p{Emoji_Presentation}</tt>, <tt>\p{EPres}</tt>
 - <tt>\p{Extended_Pictographic}</tt>, <tt>\p{ExtPict}</tt>
 
-=== Graphemes
+== Graphemes
 
 - <tt>\p{Grapheme_Cluster_Break_CR}</tt>
 - <tt>\p{Grapheme_Cluster_Break_Control}</tt>
@@ -686,7 +696,7 @@ Older versions may not support all of these.
 - <tt>\p{Grapheme_Cluster_Break_V}</tt>
 - <tt>\p{Grapheme_Cluster_Break_ZWJ}</tt>
 
-=== Derived Ages
+== Derived Ages
 
 - <tt>\p{Age_10_0}</tt>
 - <tt>\p{Age_11_0}</tt>
@@ -698,6 +708,7 @@ Older versions may not support all of these.
 - <tt>\p{Age_15_1}</tt>
 - <tt>\p{Age_16_0}</tt>
 - <tt>\p{Age_17_0}</tt>
+- <tt>\p{Age_18_0}</tt>
 - <tt>\p{Age_1_1}</tt>
 - <tt>\p{Age_2_0}</tt>
 - <tt>\p{Age_2_1}</tt>

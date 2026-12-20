@@ -163,6 +163,26 @@ class TestSetTraceFunc < Test::Unit::TestCase
     assert_equal([], events)
   end
 
+  def test_tracepoint_class_end_singleton_class
+    events = []
+    name = "#{self.class}\##{__method__}"
+    tp = TracePoint.new(:class, :end) { |t|
+      events << [t.event, t.lineno, t.self] if t.path == name
+    }
+    obj = Object.new
+    tp.enable do
+      eval <<-EOF.gsub(/^.*?: /, ""), binding, name, 1
+       1: class << obj
+       2:   def foo; end
+       3: end
+      EOF
+    end
+    assert_equal([
+      [:class, 1, obj.singleton_class],
+      [:end, 3, obj.singleton_class],
+    ], events)
+  end
+
   def test_class
     events = []
     name = "#{self.class}\##{__method__}"
@@ -386,6 +406,19 @@ class TestSetTraceFunc < Test::Unit::TestCase
   def test_raise_in_trace
     set_trace_func proc {raise rescue nil}
     assert_equal(42, (raise rescue 42), '[ruby-core:24118]')
+  end
+
+  def test_raise_from_raise_hook_keeps_interrupts
+    tp = TracePoint.new(:raise) {|t| raise "inner" if t.raised_exception.message == "outer" }
+    assert_raise_with_message(RuntimeError, "inner") do
+      tp.enable { raise "outer" }
+    end
+
+    th = Thread.current
+    assert_raise_with_message(RuntimeError, "interrupt") do
+      Thread.new { Thread.pass until th.stop?; th.raise "interrupt" }
+      sleep 10
+    end
   end
 
   def test_thread_trace
@@ -652,12 +685,7 @@ class TestSetTraceFunc < Test::Unit::TestCase
 
   # Bug #18264
   def test_tracepoint_memory_leak
-    assert_no_memory_leak([], <<-PREP, <<-CODE, rss: true)
-code = proc { TracePoint.new(:line) { } }
-1_000.times(&code)
-PREP
-1_000_000.times(&code)
-CODE
+    assert_no_memory_leak([], "", "10_000.times {TracePoint.new(:line) { }}", rss: true, samples: 2..100)
   end
 
   def test_tracepoint_bmethod_memory_leak
@@ -669,6 +697,42 @@ CODE
     begin;
       1_000_000.times do
         tp.enable(target: bmethod) {}
+      end
+    end;
+  end
+
+  def test_tracepoint_disable_target_in_global_hook_memory_leak
+    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true)
+      def foo
+        1
+      end
+      target = method(:foo)
+      targeted = TracePoint.new(:line) {}
+      global = TracePoint.new(:line) { |tp| targeted.disable if tp.method_id == :foo }
+      global.enable
+    begin;
+      1_000_000.times do
+        targeted.enable(target: target)
+        foo # the global hook disables the targeted TracePoint on its own line event
+      end
+    end;
+  end
+
+  def test_tracepoint_throw_in_global_hook_with_target_memory_leak
+    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true)
+      def foo
+        1
+      end
+      target = method(:foo)
+      targeted = TracePoint.new(:line) {}
+      global = TracePoint.new(:line) { |tp| throw :tp if tp.method_id == :foo }
+    begin;
+      1_000_000.times do
+        targeted.enable(target: target)
+        global.enable
+        catch(:tp) { foo } # the global hook exits non-locally on the targeted line event
+        global.disable
+        targeted.disable
       end
     end;
   end
@@ -1296,7 +1360,7 @@ CODE
       end
     }
     assert_normal_exit src % %q{obj.zip({}) {}}, bug7774
-    if respond_to?(:callcc)
+    if respond_to?(:callcc, true)
       assert_normal_exit src % %q{
         require 'continuation'
         begin
@@ -2772,6 +2836,48 @@ CODE
     tp_line.enable(target: method(:bar))
     bar
     EOS
+
+    # When another event fires at the same pc as a targeted :line hook (here,
+    # COVERAGE_LINE alongside LINE while Coverage is running), disabling the
+    # last targeted TracePoint on the iseq from inside the line hook must not
+    # leave vm_trace() dispatching the remaining event through the freed hook
+    # list.
+    assert_normal_exit(<<-'EOS', 'targeted TracePoint freed mid-dispatch')
+    require "coverage"
+    require "tempfile"
+
+    Coverage.start
+
+    file = Tempfile.new(["cov_tp", ".rb"])
+    50.times { |i| file.puts "def tracee#{i}; 1 + 1; end" }
+    file.close
+    require file.path
+
+    50.times do |i|
+      tp = TracePoint.new(:line) { tp.disable }
+      tp.enable(target: method("tracee#{i}"))
+      send("tracee#{i}")
+    end
+    EOS
+
+    # Same hazard for a bmethod's def-local hook list: a targeted :return
+    # TracePoint on the bmethod fires from vm_trace()'s special RETURN dispatch,
+    # which runs after the b_return event. A targeted :b_return hook that
+    # disables the :return TP frees that list before the special RETURN uses it.
+    assert_normal_exit(<<-'EOS', 'targeted bmethod TracePoint freed mid-dispatch')
+    50.times do
+      obj = Object.new
+      obj.define_singleton_method(:m) { 1 }
+
+      ret_tp = TracePoint.new(:return) { }
+      ret_tp.enable(target: obj.method(:m))
+
+      bret_tp = TracePoint.new(:b_return) { ret_tp.disable }
+      bret_tp.enable(target: obj.method(:m))
+
+      obj.m
+    end
+    EOS
   end
 
   def test_stat_exists
@@ -2806,6 +2912,62 @@ CODE
       end
     }
     assert_equal [__LINE__ - 5, __LINE__ - 4, __LINE__ - 3], lines, 'Bug #17868'
+  end
+
+  def test_line_event_after_guard_before_while
+    lines = []
+    while_line = body_line = nil
+
+    TracePoint.new(:line) {|tp|
+      next unless target_thread?
+      lines << tp.lineno
+    }.enable {
+      raise if 1 == 2
+      while_line = __LINE__ + 1
+      while true
+        body_line = __LINE__ + 1
+        break
+      end
+    }
+
+    assert_include lines, while_line
+    assert_include lines, body_line
+    assert_operator lines.index(while_line), :<, lines.index(body_line)
+  end
+
+  def test_line_event_after_guard_before_while_predicate
+    parent = Class.new do
+      def read
+        @values.shift
+      end
+    end
+
+    child = Class.new(parent) do
+      def initialize
+        @values = ["chunk", nil]
+      end
+    end
+
+    start_line = __LINE__ + 2
+    while_line = start_line + 2
+    child.class_eval <<~RUBY, __FILE__, start_line
+      def read
+        return if @finished
+        while chunk = super
+          chunk.upcase
+        end
+      end
+    RUBY
+
+    lines = []
+    TracePoint.new(:line) {|tp|
+      next unless target_thread?
+      lines << tp.lineno
+    }.enable {
+      child.new.read
+    }
+
+    assert_include lines, while_line
   end
 
   def test_allow_reentry

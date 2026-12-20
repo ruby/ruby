@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "../cooldown"
+
 ##
 # Represents a specification retrieved via the Compact Index API.
 #
@@ -18,6 +20,8 @@ class Gem::Resolver::APISpecification < Gem::Resolver::Specification
     @@cache[cache_key] = super
   end
 
+  attr_reader :checksum # :nodoc:
+
   ##
   # Creates an APISpecification for the given +set+ from the Compact Index API
   # +api_data+.
@@ -31,14 +35,14 @@ class Gem::Resolver::APISpecification < Gem::Resolver::Specification
     @set = set
     @name = api_data[:name]
     @version = Gem::Version.new(api_data[:number]).freeze
-    @platform = Gem::Platform.new(api_data[:platform]).freeze
-    @original_platform = api_data[:platform].freeze
     @dependencies = api_data[:dependencies].map do |name, ver|
       Gem::Dependency.new(name, ver.split(/\s*,\s*/)).freeze
     end.freeze
     @required_ruby_version = Gem::Requirement.new(api_data.dig(:requirements, :ruby)).freeze
     @required_rubygems_version = Gem::Requirement.new(api_data.dig(:requirements, :rubygems)).freeze
     @created_at = parse_created_at(api_data.dig(:requirements, :created_at))&.freeze
+    @checksum = parse_checksum(api_data.dig(:requirements, :checksum))
+    assign_platform(api_data)
   end
 
   def ==(other) # :nodoc:
@@ -46,15 +50,17 @@ class Gem::Resolver::APISpecification < Gem::Resolver::Specification
       @set          == other.set &&
       @name         == other.name &&
       @version      == other.version &&
-      @platform     == other.platform
+      @platform     == other.platform &&
+      @content_address == other.content_address
   end
 
   def hash
-    @set.hash ^ @name.hash ^ @version.hash ^ @platform.hash
+    @set.hash ^ @name.hash ^ @version.hash ^ @platform.hash ^ @content_address.hash
   end
 
   def fetch_development_dependencies # :nodoc:
-    spec = source.fetch_spec Gem::NameTuple.new @name, @version, @platform
+    suffix = @content_address || @platform
+    spec = source.fetch_spec Gem::NameTuple.new @name, @version, suffix
 
     @dependencies = spec.dependencies
   end
@@ -99,6 +105,7 @@ class Gem::Resolver::APISpecification < Gem::Resolver::Specification
       s.original_platform = @original_platform
       s.required_ruby_version = @required_ruby_version
       s.required_rubygems_version = @required_rubygems_version
+      s.content_address = @content_address
 
       @dependencies.each do |dependency|
         s.add_runtime_dependency dependency.name, *dependency.requirement.as_list
@@ -110,17 +117,57 @@ class Gem::Resolver::APISpecification < Gem::Resolver::Specification
     @set.source
   end
 
+  def download(options) # :nodoc:
+    dir = options[:install_dir] || Gem.dir
+
+    Gem.ensure_gem_subdirectories dir
+
+    source.download spec, dir, checksum: @checksum
+  end
+
   private
+
+  def assign_platform(api_data)
+    suffix = api_data[:suffix]
+    required_platform = required_platform_from(api_data.dig(:requirements, :platform))
+
+    if Gem::ContentAddress.content_addressed_row?(suffix, required_platform, @required_ruby_version)
+      @content_address = suffix.freeze
+      @platform = required_platform.freeze
+      @original_platform = required_platform.to_s.freeze
+    else
+      @content_address = nil
+      @platform = Gem::Platform.new(suffix).freeze
+      @original_platform = suffix.freeze
+    end
+  end
+
+  def required_platform_from(requirement)
+    platform = Array(requirement).last
+    return if platform.nil? || platform.empty?
+
+    Gem::Platform.new(platform)
+  end
 
   def parse_created_at(value)
     value = value.first if value.is_a?(Array)
-    return unless value.is_a?(String)
 
-    require "time"
-    begin
-      Time.iso8601(value)
-    rescue ArgumentError
-      nil
+    Gem::Cooldown.parse_created_at(value)
+  end
+
+  # The SHA256 comes as hex, or as base64 from rubygems-generate_index. Any
+  # other value is ignored as if the source published no checksum.
+
+  def parse_checksum(value)
+    value = value.first if value.is_a?(Array)
+    return unless value
+
+    if value.match?(/\A\h{64}\z/)
+      value.downcase.freeze
+    elsif value.match?(%r{\A[-\w+/]{43}=\z})
+      value.tr("-_", "+/").unpack1("m0").unpack1("H*").freeze
     end
+  rescue ArgumentError
+    nil
   end
 end

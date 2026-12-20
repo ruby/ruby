@@ -98,6 +98,98 @@ fn test_cmp() {
     check_bytes("493b1424", |cb| cmp(cb, RDX, mem_opnd(64, R12, 0)));
     check_bytes("4883f802", |cb| cmp(cb, RAX, imm_opnd(2)));
     check_bytes("81f900000080", |cb| cmp(cb, ECX, uimm_opnd(0x8000_0000)));
+    check_bytes("4883f8ff", |cb| cmp(cb, RAX, imm_opnd(-1)));
+    check_bytes("4883f8ff", |cb| cmp(cb, RAX, uimm_opnd(u64::MAX)));
+}
+
+#[test]
+fn test_cmp_narrow_with_imm_fitting_only_unsigned() {
+    check_bytes("803880",       |cb| cmp(cb, mem_opnd(8, RAX, 0),         imm_opnd(0x80)));
+    check_bytes("803880",       |cb| cmp(cb, mem_opnd(8, RAX, 0),        uimm_opnd(0x80)));
+    check_bytes("80f980",       |cb| cmp(cb, CL,                          imm_opnd(0x80)));
+    check_bytes("80f980",       |cb| cmp(cb, CL,                         uimm_opnd(0x80)));
+
+    check_bytes("6681380080",   |cb| cmp(cb, mem_opnd(16, RAX, 0),      imm_opnd(0x8000)));
+    check_bytes("6681380080",   |cb| cmp(cb, mem_opnd(16, RAX, 0),     uimm_opnd(0x8000)));
+    check_bytes("6681f90080",   |cb| cmp(cb, CX,                        imm_opnd(0x8000)));
+    check_bytes("6681f90080",   |cb| cmp(cb, CX,                       uimm_opnd(0x8000)));
+
+    check_bytes("813800000080", |cb| cmp(cb, mem_opnd(32, RAX, 0), imm_opnd(0x8000_0000)));
+    check_bytes("813800000080", |cb| cmp(cb, mem_opnd(32, RAX, 0), uimm_opnd(0x8000_0000)));
+    check_bytes("81f900000080", |cb| cmp(cb, ECX,                  imm_opnd(0x8000_0000)));
+    check_bytes("81f900000080", |cb| cmp(cb, ECX,                  uimm_opnd(0x8000_0000)));
+}
+
+#[test]
+fn test_cmp_16_picks_sign_extended_imm8() {
+    check_bytes("6683f9806683f9806683f9806683f97f6683f97f", |cb| {
+        for imm in [imm_opnd(-0x80), uimm_opnd(0xff80), imm_opnd(0xff80), imm_opnd(0x7f), uimm_opnd(0x7f)] { cmp(cb, CX, imm) }
+        assert_eq!(cb.get_write_pos(), 5 * 4, "0x66 + opcode + ModR/M + imm8 for each");
+    });
+    check_bytes("6681f980006681f980006681f97fff6681f97fff", |cb| {
+        for imm in [imm_opnd(0x80), uimm_opnd(0x80), imm_opnd(-0x81), uimm_opnd(0xff7f)] { cmp(cb, CX, imm) }
+        assert_eq!(cb.get_write_pos(), 4 * 5, "0x66 + opcode + ModR/M + imm16 for each");
+    });
+}
+
+#[test]
+fn test_cmp_32_picks_sign_extended_imm8() {
+    check_bytes("83f98083f98083f98083f97f83f97f", |cb| {
+        for imm in [imm_opnd(-0x80), uimm_opnd(0xffff_ff80), imm_opnd(0xffff_ff80), imm_opnd(0x7f), uimm_opnd(0x7f)] { cmp(cb, ECX, imm) }
+        assert_eq!(cb.get_write_pos(), 5 * 3, "opcode + ModR/M + imm8 for each");
+    });
+    check_bytes("81f98000000081f98000000081f97fffffff81f97fffffff", |cb| {
+        for imm in [imm_opnd(0x80), uimm_opnd(0x80), imm_opnd(-0x81), uimm_opnd(0xffff_ff7f)] { cmp(cb, ECX, imm) }
+        assert_eq!(cb.get_write_pos(), 4 * 6, "opcode + ModR/M + imm32 for each");
+    });
+}
+
+#[test]
+fn test_cmp_64_picks_sign_extended_imm8() {
+    check_bytes("4883f9804883f9804883f97f4883f97f", |cb| {
+        for imm in [imm_opnd(-0x80), uimm_opnd(0xffff_ffff_ffff_ff80), imm_opnd(0x7f), uimm_opnd(0x7f)] { cmp(cb, RCX, imm) }
+        assert_eq!(cb.get_write_pos(), 4 * 4, "REX + opcode + ModR/M + imm8 for each");
+    });
+    check_bytes("4881f9800000004881f9800000004881f97fffffff4881f97fffffff", |cb| {
+        for imm in [imm_opnd(0x80), uimm_opnd(0x80), imm_opnd(-0x81), uimm_opnd(0xffff_ffff_ffff_ff7f)] { cmp(cb, RCX, imm) }
+        assert_eq!(cb.get_write_pos(), 4 * 7, "REX + opcode + ModR/M + imm32 for each");
+    });
+}
+
+#[test]
+#[should_panic]
+fn test_cmp_8_uimm_all_ones() {
+    check_bytes("ff", |cb| cmp(cb, CL, uimm_opnd(u64::MAX)));
+}
+
+#[test]
+#[should_panic]
+fn test_cmp_16_uimm_too_large() {
+    check_bytes("ff", |cb| cmp(cb, CX, uimm_opnd(0x1_0000)));
+}
+
+#[test]
+#[should_panic]
+fn test_cmp_16_imm_too_small() {
+    check_bytes("ff", |cb| cmp(cb, CX, imm_opnd(-0x8001)));
+}
+
+#[test]
+#[should_panic]
+fn test_cmp_32_uimm_all_ones() {
+    check_bytes("ff", |cb| cmp(cb, ECX, uimm_opnd(u64::MAX)));
+}
+
+#[test]
+#[should_panic]
+fn test_cmp_64_uimm_too_large() {
+    check_bytes("ff", |cb| cmp(cb, RCX, uimm_opnd(0x8000_0000)));
+}
+
+#[test]
+#[should_panic]
+fn test_cmp_64_imm_too_small() {
+    check_bytes("ff", |cb| cmp(cb, RCX, imm_opnd(i32::MIN as i64 - 1)));
 }
 
 #[test]
@@ -172,6 +264,8 @@ fn test_mov() {
     check_bytes("89d8", |cb| mov(cb, EAX, EBX));
     check_bytes("89c8", |cb| mov(cb, EAX, ECX));
     check_bytes("8b9380000000", |cb| mov(cb, EDX, mem_opnd(32, RBX, 128)));
+    check_bytes("488b8100000100", |cb| mov(cb, RAX, mem_opnd(64, RCX, 0x10000)));
+    check_bytes("488b810000ffff", |cb| mov(cb, RAX, mem_opnd(64, RCX, -0x10000)));
     check_bytes("488b442404", |cb| mov(cb, RAX, mem_opnd(64, RSP, 4)));
 
     // Test `mov rax, 3` => `mov eax, 3` optimization

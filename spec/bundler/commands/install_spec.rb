@@ -1369,8 +1369,16 @@ RSpec.describe "bundle install with gem sources" do
           s.extensions = extension
 
           s.write(extension, extconf_code)
+          # A successful build no longer leaves gem_make.out behind. Force the
+          # build to fail at the make stage so the make command line, including
+          # the jobserver `-j`, is recorded in build_info for these assertions.
+          s.write("ext/mypsych/mypsych.c", "#error forced build failure for test")
         end
       end
+    end
+
+    def gem_make_out
+      File.read(File.join(@gemspec.build_info_dir, "#{@gemspec.full_name}.gem_make.out"))
     end
 
     after do
@@ -1381,41 +1389,51 @@ RSpec.describe "bundle install with gem sources" do
       end
     end
 
-    it "doesn't pass down -j to make when MAKEFLAGS is set" do
+    it "doesn't pass down -j to make when MAKEFLAGS is set", rubygems: ">= 4.1.0.a" do
       ENV["MAKEFLAGS"] = "-j1"
 
-      install_gemfile(<<~G, env: { "BUNDLE_JOBS" => "8" })
+      install_gemfile(<<~G, env: { "BUNDLE_JOBS" => "8" }, raise_on_error: false)
         source "https://gem.repo4"
         gem "mypsych"
       G
-
-      gem_make_out = File.read(File.join(@gemspec.extension_dir, "gem_make.out"))
 
       expect(gem_make_out).not_to include("make -j8")
     end
 
-    it "uses 3 slots from the available pool when running the compilation of an extension" do
+    it "uses 3 slots from the available pool when running the compilation of an extension", rubygems: ">= 4.1.0.a" do
       ENV.delete("MAKEFLAGS")
 
-      install_gemfile(<<~G, env: { "BUNDLE_JOBS" => "8" })
+      install_gemfile(<<~G, env: { "BUNDLE_JOBS" => "8" }, raise_on_error: false)
         source "https://gem.repo4"
         gem "mypsych"
       G
-
-      gem_make_out = File.read(File.join(@gemspec.extension_dir, "gem_make.out"))
 
       expect(gem_make_out).to include("make -j3")
     end
 
-    it "consumes 3 slots from the pool when BUNDLE_JOBS isn't set" do
+    it "uses the requested number of jobs to build a cached copy of a default gem", rubygems: ">= 4.1.0.a" do
       ENV.delete("MAKEFLAGS")
 
-      install_gemfile(<<~G)
+      gemfile <<~G
         source "https://gem.repo4"
         gem "mypsych"
       G
+      bundle "lock"
+      cache_gems "mypsych-4.0.6", gem_repo: gem_repo4
+      build_gem "mypsych", "4.0.6", to_system: true, default: true
 
-      gem_make_out = File.read(File.join(@gemspec.extension_dir, "gem_make.out"))
+      bundle "install --jobs 2", env: { "BUNDLER_GEM_DEFAULT_DIR" => system_gem_path.to_s }, raise_on_error: false
+
+      expect(gem_make_out).to include("make -j2")
+    end
+
+    it "consumes 3 slots from the pool when BUNDLE_JOBS isn't set", rubygems: ">= 4.1.0.a" do
+      ENV.delete("MAKEFLAGS")
+
+      install_gemfile(<<~G, raise_on_error: false)
+        source "https://gem.repo4"
+        gem "mypsych"
+      G
 
       expect(gem_make_out).to include("make -j3")
     end
@@ -1816,6 +1834,49 @@ RSpec.describe "bundle install with gem sources" do
         system_gems "foo-1.0.0", path: default_bundle_path, gem_repo: gem_repo4
       end
 
+      it "uses the installed ruby gem when a more specific platform gem is available remotely" do
+        build_repo4 do
+          %w[arm64-darwin x86_64-linux].each do |platform|
+            build_gem("foo", "1.0.0") {|s| s.platform = platform }
+          end
+        end
+
+        simulate_platform "arm64-darwin-23" do
+          install_gemfile <<~G, "prefer-local": true
+            source "https://gem.repo4"
+            gem "foo"
+          G
+
+          expect(out).not_to include("Fetching foo")
+          expect(the_bundle).to include_gems("foo 1.0.0")
+          expect(lockfile).to include("foo (1.0.0-x86_64-linux)")
+        end
+      end
+
+      it "keeps a version-specific installed gem and locks a remote gem for other OS versions" do
+        build_repo4 do
+          %w[arm64-darwin-23 arm64-darwin].each do |platform|
+            build_gem("native", "1.0") {|s| s.platform = platform }
+          end
+        end
+
+        simulate_platform "arm64-darwin-23" do
+          system_gems "native-1.0-arm64-darwin-23", gem_repo: gem_repo4
+          install_gemfile <<~G, "prefer-local": true
+            source "https://gem.repo4"
+            gem "native"
+          G
+
+          expect(the_bundle).to include_gems("native 1.0 arm64-darwin-23")
+        end
+
+        simulate_platform "arm64-darwin-24" do
+          bundle "install", env: { "BUNDLE_FROZEN" => "true" }
+
+          expect(the_bundle).to include_gems("native 1.0 arm64-darwin")
+        end
+      end
+
       it "fetches remote sources when not available locally" do
         install_gemfile <<-G, "prefer-local": true, verbose: true
           source "https://gem.repo4"
@@ -2060,6 +2121,41 @@ RSpec.describe "bundle install with gem sources" do
     expected_executables = [vendored_gems("bin/kamal").to_s]
     expected_executables << vendored_gems("bin/kamal.bat").to_s if Gem.win_platform?
     expect(Dir.glob(vendored_gems("bin/*"))).to eq(expected_executables)
+  end
+
+  it "preserves bundled native extensions when BUNDLE_CLEAN removes another gem" do
+    # The command-line/RUBYOPT -r bypasses gem activation under RUBY_BOX=1
+    # (https://bugs.ruby-lang.org/issues/22295)
+    skip "-r cannot activate gems under Ruby::Box" if defined?(Ruby::Box) && Ruby::Box.enabled?
+
+    build_repo4 do
+      build_gem "native_child", "1.0", &:add_c_extension
+      build_gem "native_parent", "1.0" do |s|
+        s.add_dependency "native_child", "1.0"
+      end
+      build_gem "cleanup_target", "1.0"
+      build_gem "cleanup_target", "2.0"
+    end
+
+    system_gems %w[native_child-1.0 native_parent-1.0 cleanup_target-1.0], gem_repo: gem_repo4
+
+    install_gemfile <<~G, env: { "BUNDLE_CLEAN" => "false", "BUNDLE_PATH" => "vendor/bundle" }
+      source "https://gem.repo4"
+      gem "native_parent"
+      gem "cleanup_target", "1.0"
+    G
+
+    extension_dir = Pathname.glob("#{vendored_gems}/extensions/*/*/native_child-1.0").first
+    expect(extension_dir).to exist
+
+    install_gemfile <<~G, env: { "BUNDLE_CLEAN" => "true", "BUNDLE_PATH" => "vendor/bundle", "RUBYOPT" => "-rnative_child" }
+      source "https://gem.repo4"
+      gem "native_parent"
+      gem "cleanup_target", "2.0"
+    G
+
+    expect(out).to include("Removing cleanup_target (1.0)")
+    expect(extension_dir).to exist
   end
 
   it "preserves lockfile versions conservatively" do

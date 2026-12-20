@@ -24,6 +24,7 @@
 #endif
 
 #include "ruby/internal/config.h"
+#include "internal/thread.h"
 
 #include <errno.h>
 
@@ -35,17 +36,18 @@
 
 #ifdef RIPPER
 #define STATIC_ID2SYM p->config->static_id2sym
-#define rb_str_coderange_scan_restartable p->config->str_coderange_scan_restartable
 #endif
 
 #else
 
 #include "internal.h"
+#include "internal/array.h"
 #include "internal/compile.h"
 #include "internal/compilers.h"
 #include "internal/complex.h"
 #include "internal/encoding.h"
 #include "internal/error.h"
+#include "internal/gc.h"
 #include "internal/hash.h"
 #include "internal/io.h"
 #include "internal/numeric.h"
@@ -55,7 +57,6 @@
 #include "internal/ruby_parser.h"
 #include "internal/symbol.h"
 #include "internal/thread.h"
-#include "internal/variable.h"
 #include "node.h"
 #include "parser_node.h"
 #include "probes.h"
@@ -99,8 +100,20 @@ node_integer_cmp(rb_node_integer_t *n1, rb_node_integer_t *n2)
 }
 
 static int
+float_literal_zero_p(const char *val)
+{
+    for (; *val && *val != 'e' && *val != 'E'; val++) {
+        if ('1' <= *val && *val <= '9') return FALSE;
+    }
+    return TRUE;
+}
+
+static int
 node_float_cmp(rb_node_float_t *n1, rb_node_float_t *n2)
 {
+    if (float_literal_zero_p(n1->val) && float_literal_zero_p(n2->val)) {
+        return 0;
+    }
     return (n1->minus != n2->minus ||
             strcmp(n1->val, n2->val));
 }
@@ -188,6 +201,9 @@ literal_hash(st_data_t a)
       case NODE_INTEGER:
         return rb_char_p_hash(RNODE_INTEGER(node)->val);
       case NODE_FLOAT:
+        if (float_literal_zero_p(RNODE_FLOAT(node)->val)) {
+            return rb_char_p_hash("0");
+        }
         return rb_char_p_hash(RNODE_FLOAT(node)->val);
       case NODE_RATIONAL:
         return rb_char_p_hash(RNODE_RATIONAL(node)->val);
@@ -305,6 +321,7 @@ enum rescue_context {
     before_rescue,
     after_rescue,
     after_else,
+    after_else_in_rescue,
     after_ensure,
 };
 
@@ -316,7 +333,8 @@ struct lex_context {
     unsigned int in_class: 1;
     unsigned int has_trailing_semicolon: 1;
     BITFIELD(enum rb_parser_shareability, shareable_constant_value, 2);
-    BITFIELD(enum rescue_context, in_rescue, 2);
+    BITFIELD(enum rescue_context, in_rescue, 3);
+    unsigned int rescue_block_nest: 16; /* blocks between retry and its rescue */
     unsigned int cant_return: 1;
     unsigned int in_alt_pattern: 1;
     unsigned int capture_in_pattern: 1;
@@ -382,9 +400,19 @@ RBIMPL_WARNING_POP()
     rb_parser_set_location(p, &(Current))
 #define RUBY_INIT_YYLLOC() \
     { \
-        {p->ruby_sourceline, (int)(p->lex.ptok - p->lex.pbeg)}, \
-        {p->ruby_sourceline, (int)(p->lex.pcur - p->lex.pbeg)}, \
+        {p->ruby_sourceline, parser_column(p->lex.ptok - p->lex.pbeg)}, \
+        {p->ruby_sourceline, parser_column(p->lex.pcur - p->lex.pbeg)}, \
     }
+
+/* Saturate instead of wrapping to a column before the line. */
+static inline int
+parser_column(rb_len_t pos)
+{
+#if SIZEOF_INT < SIZEOF_RB_LEN_T
+    if (pos > INT_MAX) return INT_MAX;
+#endif
+    return (int)pos;
+}
 
 #define IS_lex_state_for(x, ls)	((x) & (ls))
 #define IS_lex_state_all_for(x, ls) (((x) & (ls)) == (ls))
@@ -399,7 +427,7 @@ typedef VALUE stack_type;
 
 static const rb_code_location_t NULL_LOC = { {0, -1}, {0, -1} };
 
-# define SHOW_BITSTACK(stack, name) (p->debug ? rb_parser_show_bitstack(p, stack, name, __LINE__) : (void)0)
+# define SHOW_BITSTACK(stack, name) (UNLIKELY(p->debug) ? rb_parser_show_bitstack(p, stack, name, __LINE__) : (void)0)
 # define BITSTACK_PUSH(stack, n) (((p->stack) = ((p->stack)<<1)|((n)&1)), SHOW_BITSTACK(p->stack, #stack"(push)"))
 # define BITSTACK_POP(stack)	 (((p->stack) = (p->stack) >> 1), SHOW_BITSTACK(p->stack, #stack"(pop)"))
 # define BITSTACK_SET_P(stack)	 (SHOW_BITSTACK(p->stack, #stack), (p->stack)&1)
@@ -462,6 +490,16 @@ typedef struct token_info {
     int indent;
     int nonspc;
     struct token_info *next;
+    const char *opening_token;
+    rb_code_position_t opening_pos;
+    int opening_indent;
+#ifndef RIPPER
+    struct {
+        const char *token;
+        rb_code_position_t beg;
+        int end_lineno;
+    } indent_mismatch;
+#endif
 } token_info;
 
 typedef struct end_expect_token_locations {
@@ -507,6 +545,8 @@ struct parser_params {
         const char *pcur;
         const char *pend;
         const char *ptok;
+        /* Resume indentation checks at the previous token on this line. */
+        rb_parser_token_indent_t token_indent;
         enum lex_state_e state;
         /* track the nest level of any parens "()[]{}" */
         int paren_nest;
@@ -515,6 +555,14 @@ struct parser_params {
         /* track the nest level of only braces "{}" */
         int brace_nest;
     } lex;
+    /* Cache the tail of the and/or chain most recently built by logop(), so a
+     * left-associative chain does not rescan its right branch on every
+     * operator. head is the chain's top node, tail the node whose nd_2nd is the
+     * next insertion point. */
+    struct {
+        NODE *head;
+        NODE *tail;
+    } logop;
     stack_type cond_stack;
     stack_type cmdarg_stack;
     int tokidx;
@@ -534,6 +582,7 @@ struct parser_params {
     token_info *token_info;
     st_table *case_labels;
     rb_node_exits_t *exits;
+    int stack_depth;
 
     VALUE debug_buffer;
     VALUE debug_output;
@@ -565,6 +614,7 @@ struct parser_params {
 #endif
     /* compile_option */
     signed int frozen_string_literal:2; /* -1: not specified, 0: false, 1: true */
+    signed int pending_shareable_constant_value:3; /* -1: not specified */
 
     unsigned int command_start:1;
     unsigned int eofp: 1;
@@ -578,6 +628,9 @@ struct parser_params {
 # endif
     unsigned int error_p: 1;
     unsigned int cr_seen: 1;
+
+    /* Streaming hash state of the source bytes read so far. */
+    rb_source_hash_state_t source_hash;
 
 #ifndef RIPPER
     /* Ruby core only */
@@ -622,87 +675,78 @@ numparam_id_p(struct parser_params *p, ID id)
     unsigned int idx = NUMPARAM_ID_TO_IDX(id);
     return idx > 0 && idx <= NUMPARAM_MAX;
 }
-static void numparam_name(struct parser_params *p, ID id);
+static bool numparam_name(struct parser_params *p, ID id);
 
-#ifdef RIPPER
+static void reduce_block_exits(struct parser_params *p);
+
 static void
 after_shift(struct parser_params *p)
 {
-    if (p->debug) {
+    p->stack_depth++;
+#ifdef RIPPER
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "after-shift: %+"PRIsVALUE"\n", p->s_value);
     }
     rb_ary_push(p->s_value_stack, p->s_value);
     p->s_value = Qnil;
+#endif
 }
 
 static void
 before_reduce(int len, struct parser_params *p)
 {
+    p->stack_depth -= len;
+    if (UNLIKELY(p->exits && p->exits->nd_chain)) reduce_block_exits(p);
+#ifdef RIPPER
     // Initialize $$ with $1.
     if (len) p->s_lvalue = rb_ary_entry(p->s_value_stack, -len);
+#endif
 }
 
 static void
 after_reduce(int len, struct parser_params *p)
 {
+    p->stack_depth++;
+#ifdef RIPPER
     for (int i = 0; i < len; i++) {
         VALUE tos = rb_ary_pop(p->s_value_stack);
-        if (p->debug) {
+        if (UNLIKELY(p->debug)) {
             rb_parser_printf(p, "after-reduce pop: %+"PRIsVALUE"\n", tos);
         }
     }
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "after-reduce push: %+"PRIsVALUE"\n", p->s_lvalue);
     }
     rb_ary_push(p->s_value_stack, p->s_lvalue);
     p->s_lvalue = Qnil;
+#endif
 }
 
 static void
 after_shift_error_token(struct parser_params *p)
 {
-    if (p->debug) {
+    p->stack_depth++;
+#ifdef RIPPER
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "after-shift-error-token:\n");
     }
     rb_ary_push(p->s_value_stack, Qnil);
+#endif
 }
 
 static void
 after_pop_stack(int len, struct parser_params *p)
 {
+    p->stack_depth -= len;
+#ifdef RIPPER
     for (int i = 0; i < len; i++) {
         VALUE tos = rb_ary_pop(p->s_value_stack);
-        if (p->debug) {
+        if (UNLIKELY(p->debug)) {
             rb_parser_printf(p, "after-pop-stack pop: %+"PRIsVALUE"\n", tos);
         }
     }
-}
-#else
-static void
-after_shift(struct parser_params *p)
-{
-}
-
-static void
-before_reduce(int len, struct parser_params *p)
-{
-}
-
-static void
-after_reduce(int len, struct parser_params *p)
-{
-}
-
-static void
-after_shift_error_token(struct parser_params *p)
-{
-}
-
-static void
-after_pop_stack(int len, struct parser_params *p)
-{
-}
 #endif
+}
 
 #define intern_cstr(n,l,en) rb_intern3(n,l,en)
 
@@ -719,7 +763,7 @@ after_pop_stack(int len, struct parser_params *p)
 static inline int
 char_at_end(struct parser_params *p, VALUE str, int when_empty)
 {
-    long len = RSTRING_LEN(str);
+    rb_len_t len = RSTRING_LEN(str);
     return len > 0 ? (unsigned char)RSTRING_PTR(str)[len-1] : when_empty;
 }
 #endif
@@ -757,9 +801,9 @@ string_buffer_append(struct parser_params *p, rb_parser_string_t *str)
 {
     parser_string_buffer_t *buf = &p->lex.string_buffer;
 
-    if (buf->head->used >= buf->head->len) {
+    if (buf->last->used >= buf->last->len) {
         parser_string_buffer_elem_t *elem;
-        long n = buf->head->len * 2;
+        long n = buf->last->len * 2;
         const size_t size = offsetof(parser_string_buffer_elem_t, buf) + sizeof(rb_parser_string_t *) * n;
 
         elem = xmalloc(size);
@@ -795,7 +839,7 @@ static void flush_debug_buffer(struct parser_params *p, VALUE out, VALUE str);
 static void
 debug_end_expect_token_locations(struct parser_params *p, const char *name)
 {
-    if(p->debug) {
+    if (UNLIKELY(p->debug)) {
         VALUE mesg = rb_sprintf("%s: [", name);
         int i = 0;
         for (end_expect_token_locations_t *loc = p->end_expect_token_locations; loc; loc = loc->prev) {
@@ -1031,12 +1075,14 @@ static int parser_yyerror0(struct parser_params*, const char*);
 #define yyerror(yylloc, p, msg) parser_yyerror(p, yylloc, msg)
 #define token_flush(ptr) ((ptr)->lex.ptok = (ptr)->lex.pcur)
 #define lex_goto_eol(p) ((p)->lex.pcur = (p)->lex.pend)
-#define lex_eol_p(p) lex_eol_n_p(p, 0)
+#define lex_eol_p(p) lex_eol_ptr_p(p, (p)->lex.pcur)
 #define lex_eol_n_p(p,n) lex_eol_ptr_n_p(p, (p)->lex.pcur, n)
-#define lex_eol_ptr_p(p,ptr) lex_eol_ptr_n_p(p,ptr,0)
+#define lex_eol_ptr_p(p,ptr) ((ptr) >= (p)->lex.pend)
 #define lex_eol_ptr_n_p(p,ptr,n) ((ptr)+(n) >= (p)->lex.pend)
 
-static void token_info_setup(token_info *ptinfo, const char *ptr, const rb_code_location_t *loc);
+static enum yytokentype parser_variable_name_p(const struct parser_params *p);
+
+static int token_info_setup(token_info *ptinfo, struct parser_params *p, const rb_code_location_t *loc);
 static void token_info_push(struct parser_params*, const char *token, const rb_code_location_t *loc);
 static void token_info_pop(struct parser_params*, const char *token, const rb_code_location_t *loc);
 static void token_info_warn(struct parser_params *p, const char *token, token_info *ptinfo_beg, int same, const rb_code_location_t *loc);
@@ -1300,6 +1346,11 @@ parser_node_name(int node)
     }
 }
 
+struct numparam_save {
+    NODE *inner;
+    NODE *it;
+};
+
 /* This node is parse.y internal */
 struct RNode_DEF_TEMP {
     NODE node;
@@ -1311,7 +1362,8 @@ struct RNode_DEF_TEMP {
 
     struct {
         int max_numparam;
-        NODE *numparam_save;
+        struct numparam_save numparam_save;
+        rb_node_exits_t *exits;
         struct lex_context ctxt;
     } save;
 };
@@ -1413,7 +1465,7 @@ static NODE *list_append(struct parser_params*,NODE*,NODE*);
 static NODE *list_concat(NODE*,NODE*);
 static NODE *arg_append(struct parser_params*,NODE*,NODE*,const YYLTYPE*);
 static NODE *last_arg_append(struct parser_params *p, NODE *args, NODE *last_arg, const YYLTYPE *loc);
-static NODE *rest_arg_append(struct parser_params *p, NODE *args, NODE *rest_arg, const YYLTYPE *loc);
+static NODE *rest_arg_append(struct parser_params *p, NODE *args, NODE *splat, const YYLTYPE *loc);
 static NODE *literal_concat(struct parser_params*,NODE*,NODE*,const YYLTYPE*);
 static NODE *new_evstr(struct parser_params*,NODE*,const YYLTYPE*,const YYLTYPE*,const YYLTYPE*);
 static NODE *new_dstr(struct parser_params*,NODE*,const YYLTYPE*);
@@ -1521,6 +1573,7 @@ RUBY_SYMBOL_EXPORT_END
 
 static void flush_string_content(struct parser_params *p, rb_encoding *enc, size_t back);
 static void error_duplicate_pattern_variable(struct parser_params *p, ID id, const YYLTYPE *loc);
+static int pattern_has_capture(struct parser_params *p, NODE *node);
 static void error_duplicate_pattern_key(struct parser_params *p, ID id, const YYLTYPE *loc);
 static VALUE formal_argument_error(struct parser_params*, ID);
 static ID shadowing_lvar(struct parser_params*,ID);
@@ -1550,8 +1603,8 @@ static int dvar_curr(struct parser_params*,ID);
 
 static int lvar_defined(struct parser_params*, ID);
 
-static NODE *numparam_push(struct parser_params *p);
-static void numparam_pop(struct parser_params *p, NODE *prev_inner);
+static struct numparam_save *numparam_push(struct parser_params *p);
+static void numparam_pop(struct parser_params *p, struct numparam_save *save);
 
 #define METHOD_NOT '!'
 
@@ -1663,9 +1716,38 @@ static void restore_block_exit(struct parser_params *p, rb_node_exits_t *exits);
 static void clear_block_exit(struct parser_params *p, bool error);
 
 static void
-next_rescue_context(struct lex_context *next, const struct lex_context *outer, enum rescue_context def)
+enter_rescue(struct parser_params *p)
 {
-    next->in_rescue = outer->in_rescue == after_rescue ? after_rescue : def;
+    p->ctxt.in_rescue = after_rescue;
+    p->ctxt.rescue_block_nest = 0;
+}
+
+static void
+restore_rescue(struct parser_params *p, struct lex_context ctxt)
+{
+    p->ctxt.in_rescue = ctxt.in_rescue;
+    p->ctxt.rescue_block_nest = ctxt.rescue_block_nest;
+}
+
+static bool
+retry_allowed(const struct lex_context *ctxt)
+{
+    return !ctxt->rescue_block_nest &&
+        (ctxt->in_rescue == after_rescue || ctxt->in_rescue == after_else_in_rescue);
+}
+
+static rb_node_exits_t *
+enter_block(struct parser_params *p)
+{
+    p->ctxt.rescue_block_nest++;
+    return allow_block_exit(p);
+}
+
+static void
+leave_block(struct parser_params *p, rb_node_exits_t *exits)
+{
+    p->ctxt.rescue_block_nest--;
+    restore_block_exit(p, exits);
 }
 
 static void
@@ -1676,9 +1758,11 @@ restore_defun(struct parser_params *p, rb_node_def_temp_t *temp)
     p->ctxt.in_def = ctxt.in_def;
     p->ctxt.shareable_constant_value = ctxt.shareable_constant_value;
     p->ctxt.in_rescue = ctxt.in_rescue;
+    p->ctxt.cant_return = ctxt.cant_return;
     p->max_numparam = temp->save.max_numparam;
-    numparam_pop(p, temp->save.numparam_save);
+    numparam_pop(p, &temp->save.numparam_save);
     clear_block_exit(p, true);
+    restore_block_exit(p, temp->save.exits);
 }
 
 static void
@@ -1691,7 +1775,7 @@ endless_method_name(struct parser_params *p, ID mid, const YYLTYPE *loc)
 }
 
 #define debug_token_line(p, name, line) do { \
-        if (p->debug) { \
+        if (UNLIKELY(p->debug)) { \
             const char *const pcur = p->lex.pcur; \
             const char *const ptok = p->lex.ptok; \
             rb_parser_printf(p, name ":%d (%d: %"PRIdPTRDIFF"|%"PRIdPTRDIFF"|%"PRIdPTRDIFF")\n", \
@@ -1755,18 +1839,10 @@ extern const ID id_warn, id_warning, id_gets, id_assoc;
 # define PRIsWARN PRIsVALUE
 # define WARN_ARGS(fmt,n) p->value, id_warn, n, rb_usascii_str_new_lit(fmt)
 # define WARN_ARGS_L(l,fmt,n) WARN_ARGS(fmt,n)
-# ifdef HAVE_VA_ARGS_MACRO
 # define WARN_CALL(...) rb_funcall(__VA_ARGS__)
-# else
-# define WARN_CALL rb_funcall
-# endif
 # define WARNING_ARGS(fmt,n) p->value, id_warning, n, rb_usascii_str_new_lit(fmt)
 # define WARNING_ARGS_L(l, fmt,n) WARNING_ARGS(fmt,n)
-# ifdef HAVE_VA_ARGS_MACRO
 # define WARNING_CALL(...) rb_funcall(__VA_ARGS__)
-# else
-# define WARNING_CALL rb_funcall
-# endif
 # define compile_error ripper_compile_error
 #else
 # define WARN_S_L(s,l) s
@@ -1786,6 +1862,41 @@ PRINTF_ARGS(static void parser_compile_error(struct parser_params*, const rb_cod
 
 #define RNODE_EXITS(node) ((rb_node_exits_t*)(node))
 
+/* Group exits by parser stack depth since heredocs can reverse source order. */
+struct block_exits {
+    rb_node_exits_t list;
+    struct block_exits *outer;
+    int depth;
+};
+
+static struct block_exits *
+push_block_exits(struct parser_params *p, struct block_exits *outer)
+{
+    struct block_exits *exits = NODE_NEW_INTERNAL(NODE_EXITS, struct block_exits);
+    exits->list.nd_chain = 0;
+    exits->list.nd_stts = RNODE(exits);
+    exits->outer = outer;
+    p->exits = &exits->list;
+    return exits;
+}
+
+static void
+reduce_block_exits(struct parser_params *p)
+{
+    struct block_exits *exits = (struct block_exits *)p->exits;
+    if (exits->depth <= p->stack_depth) return;
+
+    /* All exits in the reduced symbols now belong to a single symbol. */
+    while (exits->outer && exits->outer->depth >= p->stack_depth) {
+        struct block_exits *outer = exits->outer;
+        RNODE_EXITS(outer->list.nd_stts)->nd_chain = exits->list.nd_chain;
+        outer->list.nd_stts = exits->list.nd_stts;
+        exits = outer;
+    }
+    exits->depth = p->stack_depth;
+    p->exits = &exits->list;
+}
+
 static NODE *
 add_block_exit(struct parser_params *p, NODE *node)
 {
@@ -1799,12 +1910,14 @@ add_block_exit(struct parser_params *p, NODE *node)
         compile_error(p, "add_block_exit: unexpected node: %s", parser_node_name(nd_type(node)));
         return node;
     }
-    if (!p->ctxt.in_defined) {
-        rb_node_exits_t *exits = p->exits;
-        if (exits) {
-            RNODE_EXITS(exits->nd_stts)->nd_chain = node;
-            exits->nd_stts = node;
+    if (!p->ctxt.in_defined && p->exits) {
+        struct block_exits *exits = (struct block_exits *)p->exits;
+        if (exits->list.nd_chain && exits->depth < p->stack_depth) {
+            exits = push_block_exits(p, exits);
         }
+        exits->depth = p->stack_depth;
+        RNODE_EXITS(exits->list.nd_stts)->nd_chain = node;
+        exits->list.nd_stts = node;
     }
     return node;
 }
@@ -1813,10 +1926,7 @@ static rb_node_exits_t *
 init_block_exit(struct parser_params *p)
 {
     rb_node_exits_t *old = p->exits;
-    rb_node_exits_t *exits = NODE_NEW_INTERNAL(NODE_EXITS, rb_node_exits_t);
-    exits->nd_chain = 0;
-    exits->nd_stts = RNODE(exits);
-    p->exits = exits;
+    push_block_exits(p, 0);
     return old;
 }
 
@@ -1838,8 +1948,17 @@ static void
 clear_block_exit(struct parser_params *p, bool error)
 {
     rb_node_exits_t *exits = p->exits;
-    if (!exits) return;
-    if (error) {
+    if (!exits || !exits->nd_chain) return;
+    if (!error) {
+        /* A loop modifier can only clear exits in the current reduction. */
+        struct block_exits *group = (struct block_exits *)exits;
+        if (group->depth < p->stack_depth) return;
+        if (group->outer) {
+            p->exits = &group->outer->list;
+            return;
+        }
+    }
+    else {
         for (NODE *e = RNODE(exits); (e = RNODE_EXITS(e)->nd_chain) != 0; ) {
             switch (nd_type(e)) {
               case NODE_BREAK:
@@ -1985,7 +2104,7 @@ djb2(const uint8_t *str, size_t len)
 }
 
 static st_index_t
-parser_memhash(const void *ptr, long len)
+parser_memhash(const void *ptr, rb_len_t len)
 {
     return djb2(ptr, len);
 }
@@ -2014,12 +2133,12 @@ parser_string_char_at_end(struct parser_params *p, rb_parser_string_t *str, int 
 }
 
 static rb_parser_string_t *
-rb_parser_string_new(rb_parser_t *p, const char *ptr, long len)
+rb_parser_string_new(rb_parser_t *p, const char *ptr, rb_len_t len)
 {
     rb_parser_string_t *str;
 
     if (len < 0) {
-        rb_bug("negative string size (or size too big): %ld", len);
+        rb_bug("negative string size (or size too big): %"PRIdLEN, len);
     }
 
     str = xcalloc(1, sizeof(rb_parser_string_t));
@@ -2034,7 +2153,7 @@ rb_parser_string_new(rb_parser_t *p, const char *ptr, long len)
 }
 
 static rb_parser_string_t *
-rb_parser_encoding_string_new(rb_parser_t *p, const char *ptr, long len, rb_encoding *enc)
+rb_parser_encoding_string_new(rb_parser_t *p, const char *ptr, rb_len_t len, rb_encoding *enc)
 {
     rb_parser_string_t *str = rb_parser_string_new(p, ptr, len);
     str->coderange = RB_PARSER_ENC_CODERANGE_UNKNOWN;
@@ -2157,7 +2276,7 @@ rb_parser_search_nonascii(const char *p, const char *e)
 }
 
 static int
-rb_parser_coderange_scan(struct parser_params *p, const char *ptr, long len, rb_encoding *enc)
+rb_parser_coderange_scan(struct parser_params *p, const char *ptr, rb_len_t len, rb_encoding *enc)
 {
     const char *e = ptr + len;
 
@@ -2265,13 +2384,13 @@ rb_parser_str_modify(rb_parser_string_t *str)
 }
 
 static void
-rb_parser_str_set_len(struct parser_params *p, rb_parser_string_t *str, long len)
+rb_parser_str_set_len(struct parser_params *p, rb_parser_string_t *str, rb_len_t len)
 {
-    long capa;
+    rb_len_t capa;
     const int termlen = STRING_TERM_LEN(str);
 
-    if (len > (capa = (long)(rb_parser_str_capacity(str, termlen))) || len < 0) {
-        rb_bug("probable buffer overflow: %ld for %ld", len, capa);
+    if (len > (capa = (rb_len_t)(rb_parser_str_capacity(str, termlen))) || len < 0) {
+        rb_bug("probable buffer overflow: %"PRIdLEN" for %"PRIdLEN, len, capa);
     }
 
     int cr = PARSER_ENC_CODERANGE(str);
@@ -2294,12 +2413,12 @@ rb_parser_str_set_len(struct parser_params *p, rb_parser_string_t *str, long len
 }
 
 static rb_parser_string_t *
-rb_parser_str_buf_cat(struct parser_params *p, rb_parser_string_t *str, const char *ptr, long len)
+rb_parser_str_buf_cat(struct parser_params *p, rb_parser_string_t *str, const char *ptr, rb_len_t len)
 {
     rb_parser_str_modify(str);
     if (len == 0) return 0;
 
-    long total, olen, off = -1;
+    rb_len_t total, olen, off = -1;
     char *sptr;
     const int termlen = STRING_TERM_LEN(str);
 
@@ -2308,7 +2427,7 @@ rb_parser_str_buf_cat(struct parser_params *p, rb_parser_string_t *str, const ch
         off = ptr - sptr;
     }
 
-    if (olen > LONG_MAX - len) {
+    if (olen > RB_LEN_MAX - len) {
         compile_error(p, "string sizes too big");
         return 0;
     }
@@ -2329,7 +2448,7 @@ rb_parser_str_buf_cat(struct parser_params *p, rb_parser_string_t *str, const ch
 #define parser_str_cat_cstr(str, lit) rb_parser_str_buf_cat(p, str, lit, strlen(lit))
 
 static rb_parser_string_t *
-rb_parser_enc_cr_str_buf_cat(struct parser_params *p, rb_parser_string_t *str, const char *ptr, long len,
+rb_parser_enc_cr_str_buf_cat(struct parser_params *p, rb_parser_string_t *str, const char *ptr, rb_len_t len,
     rb_encoding *ptr_enc, int ptr_cr, int *ptr_cr_ret)
 {
     int str_cr, res_cr;
@@ -2392,6 +2511,7 @@ rb_parser_enc_cr_str_buf_cat(struct parser_params *p, rb_parser_string_t *str, c
 
     if (len < 0) {
         compile_error(p, "negative string size (or size too big)");
+        return 0;
     }
     parser_str_cat(str, ptr, len);
     PARSER_ENCODING_CODERANGE_SET(str, res_enc, res_cr);
@@ -2400,12 +2520,11 @@ rb_parser_enc_cr_str_buf_cat(struct parser_params *p, rb_parser_string_t *str, c
   incompatible:
     compile_error(p, "incompatible character encodings: %s and %s",
                   rb_enc_name(str_enc), rb_enc_name(ptr_enc));
-    UNREACHABLE_RETURN(0);
-
+    return 0;
 }
 
 static rb_parser_string_t *
-rb_parser_enc_str_buf_cat(struct parser_params *p, rb_parser_string_t *str, const char *ptr, long len,
+rb_parser_enc_str_buf_cat(struct parser_params *p, rb_parser_string_t *str, const char *ptr, rb_len_t len,
     rb_encoding *ptr_enc)
 {
     return rb_parser_enc_cr_str_buf_cat(p, str, ptr, len, ptr_enc, RB_PARSER_ENC_CODERANGE_UNKNOWN, NULL);
@@ -2425,20 +2544,20 @@ rb_parser_str_buf_append(struct parser_params *p, rb_parser_string_t *str, rb_pa
 }
 
 static rb_parser_string_t *
-rb_parser_str_resize(struct parser_params *p, rb_parser_string_t *str, long len)
+rb_parser_str_resize(struct parser_params *p, rb_parser_string_t *str, rb_len_t len)
 {
     if (len < 0) {
         rb_bug("negative string size (or size too big)");
     }
 
-    long slen = PARSER_STRING_LEN(str);
+    rb_len_t slen = PARSER_STRING_LEN(str);
 
     if (slen > len && PARSER_ENC_CODERANGE(str) != RB_PARSER_ENC_CODERANGE_7BIT) {
         PARSER_ENC_CODERANGE_CLEAR(str);
     }
 
     {
-        long capa;
+        rb_len_t capa;
         const int termlen = STRING_TERM_LEN(str);
 
         if ((capa = slen) < len) {
@@ -2459,7 +2578,7 @@ rb_parser_str_resize(struct parser_params *p, rb_parser_string_t *str, long len)
 static int
 rb_parser_string_hash_cmp(rb_parser_string_t *str1, rb_parser_string_t *str2)
 {
-    long len1, len2;
+    rb_len_t len1, len2;
     const char *ptr1, *ptr2;
     rb_encoding *enc1, *enc2;
 
@@ -2656,11 +2775,15 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
 %destructor {
     if (CASE_LABELS_ENABLED_P($$)) st_free_table($$);
 } <labels>
+%destructor { ruby_xfree($$); } <numparam_save>
 
 %lex-param {struct parser_params *p}
 %parse-param {struct parser_params *p}
 %initial-action
 {
+    /* Ripper::Lexer can parse again after releasing the previous AST. */
+    p->exits = 0;
+    p->stack_depth = 0;
     RUBY_SET_YYLLOC_OF_NONE(@$);
 };
 %after-shift after_shift
@@ -2671,6 +2794,7 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
 
 %union {
     NODE *node;
+    struct numparam_save *numparam_save;
     rb_node_fcall_t *node_fcall;
     rb_node_args_t *node_args;
     rb_node_args_aux_t *node_args_aux;
@@ -2765,14 +2889,14 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
 %type <node> words symbols symbol_list qwords qsymbols word_list qword_list qsym_list word
 %type <node> literal numeric simple_numeric ssym dsym symbol cpath
 %type <node_def_temp> defn_head defs_head k_def
-%type <node_exits> block_open k_while k_until k_for allow_exits
+%type <node_exits> block_open k_while k_until k_for allow_exits block_exits
 %type <node> top_stmts top_stmt begin_block endless_arg endless_command
 %type <node> bodystmt stmts stmt_or_begin stmt expr arg ternary primary
 %type <node> command command_call command_call_value method_call
 %type <node> expr_value expr_value_do arg_value primary_value rel_expr
 %type <node_fcall> fcall
-%type <node> if_tail opt_else case_body case_args cases opt_rescue exc_list exc_var opt_ensure
-%type <node> args arg_splat call_args opt_call_args
+%type <node> if_tail opt_else case_body when_arg cases opt_rescue exc_list exc_var opt_ensure
+%type <node> args splat arg_splat call_args opt_call_args
 %type <node> paren_args opt_paren_args
 %type <node_args> args_tail block_args_tail
 %type <node> command_args aref_args
@@ -2780,7 +2904,7 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
 %type <node> var_ref var_lhs
 %type <node> command_rhs arg_rhs
 %type <node> command_asgn mrhs mrhs_arg superclass block_call block_command
-%type <node_args> f_arglist f_opt_paren_args f_paren_args f_args f_empty_arg
+%type <node_args> f_arglist f_endless_args f_opt_paren_args f_paren_args f_args f_empty_arg
 %type <node_args_aux> f_arg f_arg_item
 %type <node> f_marg f_rest_marg
 %type <node_masgn> f_margs
@@ -2803,11 +2927,11 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
 %type <id>   f_kwrest f_label f_arg_asgn call_op call_op2 reswords relop dot_or_colon
 %type <id>   p_kwrest p_kwnorest p_any_kwrest p_kw_label
 %type <id>   f_no_kwarg f_any_kwrest args_forward excessed_comma nonlocal_var def_name
-%type <ctxt> lex_ctxt begin_defined k_class k_module k_END k_rescue k_ensure after_rescue
-%type <ctxt> p_in_kwarg
+%type <ctxt> lex_ctxt begin_defined k_class k_module k_END after_rescue
+%type <ctxt> p_in_kwarg p_alt_begin
 %type <tbl>  p_lparen p_lbracket p_pktbl p_pvtbl
 %type <num>  max_numparam
-%type <node> numparam
+%type <numparam_save> numparam
 %type <id>   it_id
 %token END_OF_INPUT 0	"end-of-input"
 %token <id> '.'
@@ -2957,7 +3081,7 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
                 ;
 
 %rule def_endless_method(bodystmt) <node>
-                : defn_head[head] f_opt_paren_args[args] '=' bodystmt
+                : defn_head[head] f_endless_args[args] '=' bodystmt
                     {
                         endless_method_name(p, $head->nd_mid, &@head);
                         restore_defun(p, $head);
@@ -2968,7 +3092,7 @@ rb_parser_ary_free(rb_parser_t *p, rb_parser_ary_t *ary)
                     /*% ripper: def!($:head, $:args, $:$) %*/
                         local_pop(p);
                     }
-                | defs_head[head] f_opt_paren_args[args] '=' bodystmt
+                | defs_head[head] f_endless_args[args] '=' bodystmt
                     {
                         endless_method_name(p, $head->nd_mid, &@head);
                         restore_defun(p, $head);
@@ -3241,25 +3365,23 @@ bodystmt	: compstmt(stmts)[body]
                   k_else
                     {
                         if (!$opt_rescue) yyerror1(&@k_else, "else without rescue is useless");
-                        next_rescue_context(&p->ctxt, &$ctxt, after_else);
+                        /* An else can retry an enclosing rescue in the same scope. */
+                        restore_rescue(p, $ctxt);
+                        p->ctxt.in_rescue = retry_allowed(&$ctxt) ? after_else_in_rescue : after_else;
                     }
                   compstmt(stmts)[elsebody]
-                    {
-                        next_rescue_context(&p->ctxt, &$ctxt, after_ensure);
-                    }
                   opt_ensure
                     {
+                        restore_rescue(p, $ctxt);
                         $$ = new_bodystmt(p, $body, $opt_rescue, $elsebody, $opt_ensure, &@$);
                     /*% ripper: bodystmt!($:body, $:opt_rescue, $:elsebody, $:opt_ensure) %*/
                     }
                 | compstmt(stmts)[body]
                   lex_ctxt[ctxt]
                   opt_rescue
-                    {
-                        next_rescue_context(&p->ctxt, &$ctxt, after_ensure);
-                    }
                   opt_ensure
                     {
+                        restore_rescue(p, $ctxt);
                         $$ = new_bodystmt(p, $body, $opt_rescue, 0, $opt_ensure, &@$);
                     /*% ripper: bodystmt!($:body, $:opt_rescue, Qnil, $:opt_ensure) %*/
                     }
@@ -3294,6 +3416,7 @@ stmt_or_begin	: stmt
                 ;
 
 allow_exits	: {$$ = allow_block_exit(p);};
+block_exits	: {$$ = enter_block(p);};
 
 k_END		: keyword_END lex_ctxt
                     {
@@ -3375,7 +3498,7 @@ stmt		: keyword_alias[kw] fitem[new] {SET_LEX_STATE(EXPR_FNAME|EXPR_FITEM);} fit
                     }
                 | stmt[body] modifier_rescue[mod] after_rescue[ctxt] stmt[resbody]
                     {
-                        p->ctxt.in_rescue = $ctxt.in_rescue;
+                        restore_rescue(p, $ctxt);
                         NODE *resq;
                         YYLTYPE loc = code_loc_gen(&@mod, &@resbody);
                         resq = NEW_RESBODY(0, 0, remove_begin($resbody), 0, &loc);
@@ -3404,7 +3527,7 @@ stmt		: keyword_alias[kw] fitem[new] {SET_LEX_STATE(EXPR_FNAME|EXPR_FITEM);} fit
                 | mlhs[lhs] '=' lex_ctxt[lex_ctxt] mrhs_arg[mrhs_arg] modifier_rescue[modifier_rescue]
                   after_rescue[after_rescue] stmt[resbody]
                     {
-                        p->ctxt.in_rescue = $after_rescue.in_rescue;
+                        restore_rescue(p, $after_rescue);
                         YYLTYPE loc = code_loc_gen(&@modifier_rescue, &@resbody);
                         $resbody = NEW_RESBODY(0, 0, remove_begin($resbody), 0, &loc);
                         loc.beg_pos = @mrhs_arg.beg_pos;
@@ -3433,7 +3556,7 @@ command_asgn	: asgn(command_rhs)
 endless_command : command
                 | endless_command modifier_rescue after_rescue arg
                     {
-                        p->ctxt.in_rescue = $3.in_rescue;
+                        restore_rescue(p, $3);
                         $$ = rescued_expr(p, $1, $4, &@1, &@2, &@4);
                     /*% ripper: rescue_mod!($:1, $:4) %*/
                     }
@@ -3447,7 +3570,7 @@ endless_command : command
 command_rhs	: command_call_value   %prec tOP_ASGN
                 | command_call_value modifier_rescue after_rescue stmt
                     {
-                        p->ctxt.in_rescue = $3.in_rescue;
+                        restore_rescue(p, $3);
                         YYLTYPE loc = code_loc_gen(&@2, &@4);
                         $$ = NEW_RESCUE($1, NEW_RESBODY(0, 0, remove_begin($4), 0, &loc), 0, &@$);
                     /*% ripper: rescue_mod!($:1, $:4) %*/
@@ -3641,20 +3764,23 @@ command		: fcall command_args       %prec tLOWEST
                         fixpos($$, $2);
                     /*% ripper: yield!($:2) %*/
                     }
-                | k_return call_args
+                | k_return_arg call_args
                     {
+                        CMDARG_POP();
                         $$ = NEW_RETURN(ret_args(p, $2), &@$, &@1);
                     /*% ripper: return!($:2) %*/
                     }
-                | keyword_break call_args
+                | k_break_arg call_args
                     {
+                        CMDARG_POP();
                         NODE *args = 0;
                         args = ret_args(p, $2);
                         $$ = add_block_exit(p, NEW_BREAK(args, &@$, &@1));
                     /*% ripper: break!($:2) %*/
                     }
-                | keyword_next call_args
+                | k_next_arg call_args
                     {
+                        CMDARG_POP();
                         NODE *args = 0;
                         args = ret_args(p, $2);
                         $$ = add_block_exit(p, NEW_NEXT(args, &@$, &@1));
@@ -4080,7 +4206,7 @@ ternary		: arg '?' arg '\n'? ':' arg
 endless_arg	: arg %prec modifier_rescue
                 | endless_arg modifier_rescue after_rescue arg
                     {
-                        p->ctxt.in_rescue = $3.in_rescue;
+                        restore_rescue(p, $3);
                         $$ = rescued_expr(p, $1, $4, &@1, &@2, &@4);
                     /*% ripper: rescue_mod!($:1, $:4) %*/
                     }
@@ -4125,7 +4251,7 @@ begin_defined	: lex_ctxt
 
 after_rescue	: lex_ctxt
                     {
-                        p->ctxt.in_rescue = after_rescue;
+                        enter_rescue(p);
                         $$ = $1;
                     }
                 ;
@@ -4154,7 +4280,7 @@ arg_rhs 	: arg   %prec tOP_ASGN
                     }
                 | arg modifier_rescue after_rescue arg
                     {
-                        p->ctxt.in_rescue = $3.in_rescue;
+                        restore_rescue(p, $3);
                         value_expr(p, $1);
                         $$ = rescued_expr(p, $1, $4, &@1, &@2, &@4);
                     /*% ripper: rescue_mod!($:1, $:4) %*/
@@ -4185,6 +4311,11 @@ paren_args	: '(' opt_call_args rparen
                             $$ = new_args_forward_call(p, 0, &@2, &@$);
                         /*% ripper: arg_paren!($:2) %*/
                         }
+                    }
+                | '(' value_expr(block_command) rparen
+                    {
+                        $$ = NEW_LIST($2, &@2);
+                    /*% ripper: arg_paren!(args_add!(args_new!, $:2)) %*/
                     }
                 ;
 
@@ -4322,17 +4453,20 @@ args		: arg_value
                     }
                 | args[non_last_args] ',' arg_splat
                     {
-                        $$ = rest_arg_append(p, $non_last_args, RNODE_SPLAT($arg_splat)->nd_head, &@$);
+                        $$ = rest_arg_append(p, $non_last_args, $arg_splat, &@$);
                     /*% ripper: args_add_star!($:non_last_args, $:arg_splat) %*/
                     }
                 ;
 
 /* value */
-arg_splat	: tSTAR arg_value
+splat		: tSTAR arg_value
                     {
                         $$ = NEW_SPLAT($arg_value, &@$, &@tSTAR);
                     /*% ripper: $:arg_value %*/
                     }
+                ;
+
+arg_splat	: splat
                 | tSTAR /* none */
                     {
                         forwarding_arg_check(p, idFWD_REST, idFWD_ALL, "rest");
@@ -4352,15 +4486,15 @@ mrhs		: args ',' arg_value
                         $$ = last_arg_append(p, $args, $arg_value, &@$);
                     /*% ripper: mrhs_add!(mrhs_new_from_args!($:args), $:arg_value) %*/
                     }
-                | args ',' tSTAR arg_value
+                | args ',' splat
                     {
-                        $$ = rest_arg_append(p, $args, $arg_value, &@$);
-                    /*% ripper: mrhs_add_star!(mrhs_new_from_args!($:args), $:arg_value) %*/
+                        $$ = rest_arg_append(p, $args, $splat, &@$);
+                    /*% ripper: mrhs_add_star!(mrhs_new_from_args!($:args), $:splat) %*/
                     }
-                | tSTAR arg_value
+                | splat
                     {
-                        $$ = NEW_SPLAT($arg_value, &@$, &@tSTAR);
-                    /*% ripper: mrhs_add_star!(mrhs_new!, $:arg_value) %*/
+                        $$ = $splat;
+                    /*% ripper: mrhs_add_star!(mrhs_new!, $:splat) %*/
                     }
                 ;
 
@@ -4540,7 +4674,7 @@ primary		: inline_primary
               case_body[body]
               k_end[k_end]
                 {
-                    if (p->case_labels) st_free_table(p->case_labels);
+                    if (CASE_LABELS_ENABLED_P(p->case_labels)) st_free_table(p->case_labels);
                     p->case_labels = $labels;
                     $$ = NEW_CASE2($body, &@$, &@k_case, &@k_end);
                 /*% ripper: case!(Qnil, $:body) %*/
@@ -4553,11 +4687,20 @@ primary		: inline_primary
                 /*% ripper: case!($:expr, $:body) %*/
                 }
             | k_for[k_for] for_var[for_var] keyword_in[keyword_in]
-              {COND_PUSH(1);} expr_value[expr_value] do[do] {COND_POP();}
+                {
+                    COND_PUSH(1);
+                    /* the collection is evaluated outside the loop */
+                    leave_block(p, $k_for);
+                }
+              expr_value[expr_value] do[do]
+                {
+                    COND_POP();
+                    $$ = enter_block(p);
+                }[exits]<node_exits>
               compstmt(stmts)[compstmt]
               k_end[k_end]
                 {
-                    restore_block_exit(p, $k_for);
+                    leave_block(p, $exits);
                     /*
                      *  for a, b, c in e
                      *  #=>
@@ -4618,9 +4761,11 @@ primary		: inline_primary
                     p->ctxt.in_class = $k_class.in_class;
                     p->ctxt.cant_return = $k_class.cant_return;
                     p->ctxt.shareable_constant_value = $k_class.shareable_constant_value;
+                    p->ctxt.in_rescue = $k_class.in_rescue;
                 }
-            | k_class tLSHFT expr_value
+            | k_class tLSHFT {p->ctxt = $k_class;} expr_value
                 {
+                    p->ctxt.in_rescue = before_rescue;
                     begin_definition("", &@k_class, &@tLSHFT);
                 }
               term
@@ -4637,6 +4782,7 @@ primary		: inline_primary
                     p->ctxt.in_class = $k_class.in_class;
                     p->ctxt.cant_return = $k_class.cant_return;
                     p->ctxt.shareable_constant_value = $k_class.shareable_constant_value;
+                    p->ctxt.in_rescue = $k_class.in_rescue;
                 }
             | k_module cpath
                 {
@@ -4654,6 +4800,7 @@ primary		: inline_primary
                     p->ctxt.in_class = $k_module.in_class;
                     p->ctxt.cant_return = $k_module.cant_return;
                     p->ctxt.shareable_constant_value = $k_module.shareable_constant_value;
+                    p->ctxt.in_rescue = $k_module.in_rescue;
                 }
             | defn_head[head]
               f_arglist[args]
@@ -4702,10 +4849,11 @@ primary		: inline_primary
                 }
             | keyword_retry[kw]
                 {
-                    if (!p->ctxt.in_defined) {
+                    if (!p->ctxt.in_defined && !retry_allowed(&p->ctxt)) {
                         switch (p->ctxt.in_rescue) {
+                          case after_rescue:
                           case before_rescue: yyerror1(&@kw, "Invalid retry without rescue"); break;
-                          case after_rescue: /* ok */ break;
+                          case after_else_in_rescue:
                           case after_else: yyerror1(&@kw, "Invalid retry after else"); break;
                           case after_ensure: yyerror1(&@kw, "Invalid retry after ensure"); break;
                         }
@@ -4729,8 +4877,10 @@ k_if		: keyword_if
                     {
                         WARN_EOL("if");
                         token_info_push(p, "if", &@$);
-                        if (p->token_info && p->token_info->nonspc &&
-                            p->token_info->next && !strcmp(p->token_info->next->token, "else")) {
+                        if (p->token_info_enabled && p->token_info && p->token_info->nonspc &&
+                            p->token_info->next && !strcmp(p->token_info->next->token, "else") &&
+                            p->token_info->next->beg.lineno == p->ruby_sourceline &&
+                            p->lex.ptok - p->lex.pbeg >= (ptrdiff_t)rb_strlen_lit("if")) {
                             const char *tok = p->lex.ptok - rb_strlen_lit("if");
                             const char *beg = p->lex.pbeg + p->token_info->next->beg.column;
                             beg += rb_strlen_lit("else");
@@ -4773,9 +4923,9 @@ k_case		: keyword_case
                     }
                 ;
 
-k_for		: keyword_for[kw] allow_exits
+k_for		: keyword_for[kw] block_exits
                     {
-                        $$ = $allow_exits;
+                        $$ = $block_exits;
                         token_info_push(p, "for", &@$);
                         push_end_expect_token_locations(p, &@kw.beg_pos);
                     }
@@ -4824,15 +4974,14 @@ k_do_block	: keyword_do_block
 k_rescue	: keyword_rescue
                     {
                         token_info_warn(p, "rescue", p->token_info, 1, &@$);
-                        $$ = p->ctxt;
-                        p->ctxt.in_rescue = after_rescue;
+                        enter_rescue(p);
                     }
                 ;
 
 k_ensure	: keyword_ensure
                     {
                         token_info_warn(p, "ensure", p->token_info, 1, &@$);
-                        $$ = p->ctxt;
+                        p->ctxt.in_rescue = after_ensure;
                     }
                 ;
 
@@ -4847,11 +4996,10 @@ k_else		: keyword_else
                         token_info *ptinfo_beg = p->token_info;
                         int same = ptinfo_beg && strcmp(ptinfo_beg->token, "case") != 0;
                         token_info_warn(p, "else", p->token_info, same, &@$);
-                        if (same) {
-                            token_info e;
-                            e.next = ptinfo_beg->next;
+                        if (same && p->token_info_enabled) {
+                            token_info e = *ptinfo_beg;
                             e.token = "else";
-                            token_info_setup(&e, p->lex.pbeg, &@$);
+                            token_info_setup(&e, p, &@$);
                             if (!e.nonspc) *ptinfo_beg = e;
                         }
                     }
@@ -4879,6 +5027,24 @@ k_return	: keyword_return
                     {
                         if (p->ctxt.cant_return && !dyna_in_block(p))
                             yyerror1(&@1, "Invalid return in class/module body");
+                    }
+                ;
+
+k_return_arg	: k_return
+                    {
+                        CMDARG_PUSH(0);
+                    }
+                ;
+
+k_break_arg	: keyword_break
+                    {
+                        CMDARG_PUSH(0);
+                    }
+                ;
+
+k_next_arg	: keyword_next
+                    {
+                        CMDARG_PUSH(0);
                     }
                 ;
 
@@ -5082,7 +5248,7 @@ lambda		: tLAMBDA[lpar]
                         token_info_push(p, "->", &@lpar);
                         $$ = dyna_push(p);
                     }[dyna]<vars>
-                  max_numparam numparam it_id allow_exits
+                  max_numparam numparam it_id block_exits
                   f_larglist[args]
                     {
                         CMDARG_PUSH(0);
@@ -5094,7 +5260,7 @@ lambda		: tLAMBDA[lpar]
                         p->lex.lpar_beg = $lpar;
                         p->max_numparam = $max_numparam;
                         p->it_id = $it_id;
-                        restore_block_exit(p, $allow_exits);
+                        leave_block(p, $block_exits);
                         CMDARG_POP();
                         $args = args_with_numbered(p, $args, max_numparam, it_id);
                         {
@@ -5107,6 +5273,7 @@ lambda		: tLAMBDA[lpar]
                         }
                     /*% ripper: lambda!($:args, $:body) %*/
                         numparam_pop(p, $numparam);
+                        ruby_xfree($numparam);
                         dyna_pop(p, $dyna);
                     }
                 ;
@@ -5135,10 +5302,21 @@ lambda_body	: tLAMBEG compstmt(stmts) '}'
                     }
                 | keyword_do_LAMBDA
                     {
+#ifndef RIPPER
+                        token_info *info = p->token_info;
+                        if (info && !strcmp(info->token, "->")) {
+                            token_info opener;
+                            info->opening_token = "do";
+                            info->opening_pos = @1.beg_pos;
+                            info->opening_indent = token_info_setup(&opener, p, &@1);
+                        }
+#endif
+                        COND_PUSH(0);
                         push_end_expect_token_locations(p, &@1.beg_pos);
                     }
                   bodystmt k_end
                     {
+                        COND_POP();
                         $$ = new_locations_lambda_body(p, $3, &@3, &@1, &@4);
                     /*% ripper: $:3 %*/
                     }
@@ -5175,6 +5353,11 @@ block_call	: command do_block
                     /*% ripper: method_add_block!(command_call!($:1, $:2, $:3, $:4), $:5) %*/
                     }
                 | block_call call_op2 operation2 command_args do_block
+                    {
+                        $$ = new_command_qcall(p, $2, $1, $3, $4, $5, &@3, &@$);
+                    /*% ripper: method_add_block!(command_call!($:1, $:2, $:3, $:4), $:5) %*/
+                    }
+                | block_call call_op2 operation2 command_args cmd_brace_block
                     {
                         $$ = new_command_qcall(p, $2, $1, $3, $4, $5, &@3, &@$);
                     /*% ripper: method_add_block!(command_call!($:1, $:2, $:3, $:4), $:5) %*/
@@ -5260,7 +5443,7 @@ brace_block	: '{' brace_body '}'
                 ;
 
 brace_body	: {$$ = dyna_push(p);}[dyna]<vars>
-                  max_numparam numparam it_id allow_exits
+                  max_numparam numparam it_id block_exits
                   opt_block_param_def[args] compstmt(stmts)
                     {
                         int max_numparam = p->max_numparam;
@@ -5270,8 +5453,9 @@ brace_body	: {$$ = dyna_push(p);}[dyna]<vars>
                         $args = args_with_numbered(p, $args, max_numparam, it_id);
                         $$ = NEW_ITER($args, $compstmt, &@$);
                     /*% ripper: brace_block!($:args, $:compstmt) %*/
-                        restore_block_exit(p, $allow_exits);
+                        leave_block(p, $block_exits);
                         numparam_pop(p, $numparam);
+                        ruby_xfree($numparam);
                         dyna_pop(p, $dyna);
                     }
                 ;
@@ -5280,7 +5464,7 @@ do_body 	:   {
                         $$ = dyna_push(p);
                         CMDARG_PUSH(0);
                     }[dyna]<vars>
-                  max_numparam numparam it_id allow_exits
+                  max_numparam numparam it_id block_exits
                   opt_block_param_def[args] bodystmt
                     {
                         int max_numparam = p->max_numparam;
@@ -5291,37 +5475,46 @@ do_body 	:   {
                         $$ = NEW_ITER($args, $bodystmt, &@$);
                     /*% ripper: do_block!($:args, $:bodystmt) %*/
                         CMDARG_POP();
-                        restore_block_exit(p, $allow_exits);
+                        leave_block(p, $block_exits);
                         numparam_pop(p, $numparam);
+                        ruby_xfree($numparam);
                         dyna_pop(p, $dyna);
                     }
                 ;
 
-case_args	: arg_value
+when_arg	: arg_value
                     {
                         check_literal_when(p, $arg_value, &@arg_value);
-                        $$ = NEW_LIST($arg_value, &@$);
-                    /*% ripper: args_add!(args_new!, $:arg_value) %*/
-                    }
-                | tSTAR arg_value
-                    {
-                        $$ = NEW_SPLAT($arg_value, &@$, &@tSTAR);
-                    /*% ripper: args_add_star!(args_new!, $:arg_value) %*/
-                    }
-                | case_args[non_last_args] ',' arg_value
-                    {
-                        check_literal_when(p, $arg_value, &@arg_value);
-                        $$ = last_arg_append(p, $non_last_args, $arg_value, &@$);
-                    /*% ripper: args_add!($:non_last_args, $:arg_value) %*/
-                    }
-                | case_args[non_last_args] ',' tSTAR arg_value
-                    {
-                        $$ = rest_arg_append(p, $non_last_args, $arg_value, &@$);
-                    /*% ripper: args_add_star!($:non_last_args, $:arg_value) %*/
+                        $$ = $arg_value;
                     }
                 ;
 
-case_body	: k_when case_args then
+/* Match each condition separately, but evaluate a splatted array in full
+ * before testing its elements.  Keep the splat even for literal arrays. */
+%rule match_args(item, star) <node>
+                : item
+                    {
+                        $$ = NEW_LIST($1, &@$);
+                    /*% ripper: args_add!(args_new!, $:1) %*/
+                    }
+                | star
+                    {
+                        $$ = $1;
+                    /*% ripper: args_add_star!(args_new!, $:1) %*/
+                    }
+                | match_args(item, star) ',' item
+                    {
+                        $$ = arg_append(p, $1, $3, &@$);
+                    /*% ripper: args_add!($:1, $:3) %*/
+                    }
+                | match_args(item, star) ',' star
+                    {
+                        $$ = NEW_ARGSCAT($1, $3, &@$);
+                    /*% ripper: args_add_star!($:1, $:3) %*/
+                    }
+                ;
+
+case_body	: k_when match_args(when_arg, splat) then
                   compstmt(stmts)
                   cases
                     {
@@ -5428,20 +5621,25 @@ p_as		: p_expr tASSOC p_variable
                 | p_alt
                 ;
 
-p_alt		: p_alt[left] '|'[alt]
+p_alt		: p_alt[left] '|'[alt] p_alt_begin[ctxt] p_expr_basic[right]
                     {
-                        p->ctxt.in_alt_pattern = 1;
-                    }
-                  p_expr_basic[right]
-                    {
-                        if (p->ctxt.capture_in_pattern) {
+                        /* `capture_in_pattern` is only a cheap pre-filter: it is set by any
+                         * binding in the whole `in` clause, so verify the left operand
+                         * actually contains a binding before rejecting (like Prism does). */
+                        if (p->ctxt.capture_in_pattern && pattern_has_capture(p, $left)) {
                             yyerror1(&@alt, "alternative pattern after variable capture");
                         }
-                        p->ctxt.in_alt_pattern = 0;
+                        p->ctxt.in_alt_pattern = $ctxt.in_alt_pattern;
                         $$ = NEW_OR($left, $right, &@$, &@alt);
                     /*% ripper: binary!($:left, ID2VAL(idOr), $:right) %*/
                     }
                 | p_expr_basic
+                ;
+
+p_alt_begin	:   {
+                        $$ = p->ctxt;
+                        p->ctxt.in_alt_pattern = 1;
+                    }
                 ;
 
 p_lparen	: '(' p_pktbl
@@ -5707,6 +5905,7 @@ p_kw_label	: tLABEL
 
 p_kwrest	: kwrest_mark tIDENTIFIER
                     {
+                        error_duplicate_pattern_variable(p, $2, &@2);
                         $$ = $2;
                     /*% ripper: var_field!($:2) %*/
                     }
@@ -5827,9 +6026,20 @@ exc_list	: arg_value
                         $$ = NEW_LIST($1, &@$);
                     /*% ripper: rb_ary_new3(1, $:1) %*/
                     }
-                | mrhs
+                | match_args(arg_value, arg_splat) ',' arg_value
                     {
-                        if (!($$ = splat_array($1))) $$ = $1;
+                        $$ = arg_append(p, $1, $3, &@$);
+                    /*% ripper: mrhs_add!(mrhs_new_from_args!($:1), $:3) %*/
+                    }
+                | match_args(arg_value, arg_splat) ',' splat
+                    {
+                        $$ = NEW_ARGSCAT($1, $3, &@$);
+                    /*% ripper: mrhs_add_star!(mrhs_new_from_args!($:1), $:3) %*/
+                    }
+                | splat
+                    {
+                        $$ = $1;
+                    /*% ripper: mrhs_add_star!(mrhs_new!, $:1) %*/
                     }
                 | none
                 ;
@@ -5844,7 +6054,6 @@ exc_var		: tASSOC lhs
 
 opt_ensure	: k_ensure stmts terms?
                     {
-                        p->ctxt.in_rescue = $1.in_rescue;
                         $$ = $2;
                         void_expr(p, void_stmts(p, $$));
                     /*% ripper: ensure!($:2) %*/
@@ -5919,7 +6128,7 @@ word_list	: /* none */
                     }
                 | word_list word ' '+
                     {
-                        $$ = list_append(p, $1, evstr2dstr(p, $2));
+                        $$ = $2 ? list_append(p, $1, evstr2dstr(p, $2)) : $2;
                     /*% ripper: words_add!($:1, $:2) %*/
                     }
                 ;
@@ -5943,7 +6152,7 @@ symbol_list	: /* none */
                     }
                 | symbol_list word ' '+
                     {
-                        $$ = symbol_append(p, $1, evstr2dstr(p, $2));
+                        $$ = $2 ? symbol_append(p, $1, evstr2dstr(p, $2)) : $2;
                     /*% ripper: symbols_add!($:1, $:2) %*/
                     }
                 ;
@@ -6063,6 +6272,10 @@ string_content	: tSTRING_CONTENT[content]
                         p->lex.brace_nest = 0;
                     }[brace]<num>
                     {
+                        $$ = p->lex.lpar_beg;
+                        p->lex.lpar_beg = -1;
+                    }[lpar]<num>
+                    {
                         $$ = p->heredoc_indent;
                         p->heredoc_indent = 0;
                     }[indent]<num>
@@ -6073,6 +6286,7 @@ string_content	: tSTRING_CONTENT[content]
                         p->lex.strterm = $term;
                         SET_LEX_STATE($state);
                         p->lex.brace_nest = $brace;
+                        p->lex.lpar_beg = $lpar;
                         p->heredoc_indent = $indent;
                         p->heredoc_line_indent = -1;
                         if ($compstmt) nd_unset_fl_newline($compstmt);
@@ -6197,6 +6411,15 @@ superclass	: '<'
                     /*% ripper: $:3 %*/
                     }
                 | none
+                ;
+
+f_endless_args	: f_opt_paren_args
+                    {
+                        /* The '=' lookahead rules out an 'end', even if the body is incomplete. */
+                        if (p->token_info) p->token_info->opening_token = NULL;
+                        $$ = $1;
+                    /*% ripper: $:1 %*/
+                    }
                 ;
 
 f_opt_paren_args: f_paren_args
@@ -6553,6 +6776,7 @@ singleton	: value_expr(singleton_expr)
                           case NODE_DXSTR:
                           case NODE_REGX:
                           case NODE_DREGX:
+                          case NODE_ONCE:
                           case NODE_SYM:
                           case NODE_LINE:
                           case NODE_FILE:
@@ -6605,13 +6829,11 @@ assocs		: assoc
                             assocs = tail;
                         }
                         else if (tail) {
-                            if (RNODE_LIST(assocs)->nd_head) {
-                                NODE *n = RNODE_LIST(tail)->nd_next;
-                                if (!RNODE_LIST(tail)->nd_head && nd_type_p(n, NODE_LIST) &&
-                                    nd_type_p((n = RNODE_LIST(n)->nd_head), NODE_HASH)) {
-                                    /* DSTAR */
-                                    tail = RNODE_HASH(n)->nd_head;
-                                }
+                            NODE *n = RNODE_LIST(tail)->nd_next;
+                            if (!RNODE_LIST(tail)->nd_head && nd_type_p(n, NODE_LIST) &&
+                                nd_type_p((n = RNODE_LIST(n)->nd_head), NODE_HASH)) {
+                                /* DSTAR */
+                                tail = RNODE_HASH(n)->nd_head;
                             }
                             if (tail) {
                                 assocs = list_concat(assocs, tail);
@@ -6817,7 +7039,7 @@ rb_parser_str_escape(struct parser_params *p, rb_parser_string_t *str)
             if (pend < ptr + n)
                 n = (int)(pend - ptr);
             while (n--) {
-                c = *ptr & 0xf0 >> 4;
+                c = ((unsigned char)*ptr >> 4) & 0x0f;
                 charbuf[2] = (c < 10) ? '0' + c : 'A' + c - 10;
                 c = *ptr & 0x0f;
                 charbuf[3] = (c < 10) ? '0' + c : 'A' + c - 10;
@@ -6863,7 +7085,7 @@ parser_append_tokens(struct parser_params *p, rb_parser_string_t *str, enum yyto
     rb_parser_ary_push_ast_token(p, p->tokens, token);
     p->token_id++;
 
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_string_t *str_escaped = rb_parser_str_escape(p, str);
         rb_parser_printf(p, "Append tokens (line: %d) [%d, :%s, \"%s\", [%d, %d, %d, %d]]\n",
                             line, token->id, token->type_name, str_escaped->ptr,
@@ -6992,23 +7214,44 @@ parser_isascii(struct parser_params *p)
     return ISASCII(*(p->lex.pcur-1));
 }
 
-static void
-token_info_setup(token_info *ptinfo, const char *ptr, const rb_code_location_t *loc)
+static int
+token_info_setup(token_info *ptinfo, struct parser_params *p, const rb_code_location_t *loc)
 {
-    int column = 1, nonspc = 0, i;
-    for (i = 0; i < loc->beg_pos.column; i++, ptr++) {
+    const char *ptr = p->lex.pbeg;
+    unsigned long long column = 1, line_indent = 0;
+    rb_parser_token_indent_t *indent = &p->lex.token_indent;
+    int i = indent->offset;
+
+    ptinfo->beg = loc->beg_pos;
+    ptinfo->indent = 0;
+    ptinfo->nonspc = 1;
+    if (!ptr || ptinfo->beg.lineno != p->ruby_sourceline ||
+        ptinfo->beg.column < 0 || ptinfo->beg.column > p->lex.pend - ptr) return 0;
+
+    if (i > 0 && i <= ptinfo->beg.column) {
+        column = indent->column;
+        line_indent = indent->line_indent;
+        ptr += i;
+    }
+    else {
+        i = 0;
+    }
+    for (; i < ptinfo->beg.column; i++, ptr++) {
         if (*ptr == '\t') {
             column = (((column - 1) / TAB_WIDTH) + 1) * TAB_WIDTH;
         }
-        column++;
-        if (*ptr != ' ' && *ptr != '\t') {
-            nonspc = 1;
+        else if (*ptr != ' ' && !line_indent) {
+            line_indent = column;
         }
+        column++;
     }
 
-    ptinfo->beg = loc->beg_pos;
-    ptinfo->indent = column;
-    ptinfo->nonspc = nonspc;
+    indent->offset = i;
+    indent->column = column > INT_MAX ? INT_MAX : (int)column;
+    indent->line_indent = line_indent > INT_MAX ? INT_MAX : (int)line_indent;
+    ptinfo->indent = indent->column;
+    ptinfo->nonspc = line_indent != 0;
+    return line_indent ? indent->line_indent : ptinfo->indent;
 }
 
 static void
@@ -7016,14 +7259,47 @@ token_info_push(struct parser_params *p, const char *token, const rb_code_locati
 {
     token_info *ptinfo;
 
+#ifdef RIPPER
     if (!p->token_info_enabled) return;
+#endif
     ptinfo = ALLOC(token_info);
     ptinfo->token = token;
     ptinfo->next = p->token_info;
-    token_info_setup(ptinfo, p->lex.pbeg, loc);
+    ptinfo->opening_token = token[0] == '-' ? NULL : token;
+    ptinfo->opening_pos = loc->beg_pos;
+    ptinfo->opening_indent = token_info_setup(ptinfo, p, loc);
+#ifndef RIPPER
+    ptinfo->indent_mismatch.token = NULL;
+#endif
 
     p->token_info = ptinfo;
 }
+
+#ifndef RIPPER
+static void
+token_info_record_mismatch(struct parser_params *p, const token_info *opener, const rb_code_location_t *loc)
+{
+    token_info end;
+
+    token_info *outer = p->token_info;
+    if (!outer->opening_token || !opener->opening_token ||
+        opener->opening_pos.lineno == loc->beg_pos.lineno ||
+        loc->beg_pos.column >= opener->opening_indent - 1) return;
+
+    token_info_setup(&end, p, loc);
+    if (end.nonspc || end.indent >= opener->opening_indent) return;
+
+    /* Carry the innermost candidate through consecutive shallow ends only. */
+    if (opener->indent_mismatch.token) {
+        outer->indent_mismatch = opener->indent_mismatch;
+    }
+    else {
+        outer->indent_mismatch.token = opener->opening_token;
+        outer->indent_mismatch.beg = opener->opening_pos;
+        outer->indent_mismatch.end_lineno = end.beg.lineno;
+    }
+}
+#endif
 
 static void
 token_info_pop(struct parser_params *p, const char *token, const rb_code_location_t *loc)
@@ -7036,6 +7312,11 @@ token_info_pop(struct parser_params *p, const char *token, const rb_code_locatio
     token_info_warn(p, token, ptinfo_beg, 1, loc);
 
     p->token_info = ptinfo_beg->next;
+#ifndef RIPPER
+    if (p->token_info && strcmp(token, "end") == 0) {
+        token_info_record_mismatch(p, ptinfo_beg, loc);
+    }
+#endif
     ruby_xfree_sized(ptinfo_beg, sizeof(*ptinfo_beg));
 }
 
@@ -7065,7 +7346,7 @@ token_info_warn(struct parser_params *p, const char *token, token_info *ptinfo_b
     token_info ptinfo_end_body, *ptinfo_end = &ptinfo_end_body;
     if (!p->token_info_enabled) return;
     if (!ptinfo_beg) return;
-    token_info_setup(ptinfo_end, p->lex.pbeg, loc);
+    token_info_setup(ptinfo_end, p, loc);
     if (ptinfo_beg->beg.lineno == ptinfo_end->beg.lineno) return; /* ignore one-line block */
     if (ptinfo_beg->nonspc || ptinfo_end->nonspc) return; /* ignore keyword in the middle of a line */
     if (ptinfo_beg->indent == ptinfo_end->indent) return; /* the indents are matched */
@@ -7120,6 +7401,24 @@ parser_yyerror(struct parser_params *p, const rb_code_location_t *yylloc, const 
 #endif
     parser_compile_error(p, yylloc, "%s", msg);
     parser_show_error_line(p, yylloc);
+
+    static const char eof_error[] = "syntax error, unexpected end-of-input";
+    if (!p->eofp || !p->token_info || strncmp(msg, eof_error, sizeof(eof_error) - 1) != 0) return 0;
+
+    const token_info *open = p->token_info;
+    while (open && !open->opening_token) open = open->next;
+    if (!open) return 0;
+
+    if (open->indent_mismatch.token) {
+        YYLTYPE loc = {open->indent_mismatch.beg, open->indent_mismatch.beg};
+        parser_compile_error(p, &loc,
+                             "'%s' may be missing its 'end'; the 'end' at line %d is indented less",
+                             open->indent_mismatch.token, open->indent_mismatch.end_lineno);
+    }
+    else {
+        YYLTYPE loc = {open->opening_pos, open->opening_pos};
+        parser_compile_error(p, &loc, "unterminated '%s' meets end of file", open->opening_token);
+    }
     return 0;
 }
 
@@ -7289,7 +7588,7 @@ vtable_alloc_gen(struct parser_params *p, int line, struct vtable *prev)
     tbl->tbl = ALLOC_N(ID, tbl->capa);
     tbl->prev = prev;
 #ifndef RIPPER
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "vtable_alloc:%d: %p\n", line, (void *)tbl);
     }
 #endif
@@ -7302,7 +7601,7 @@ vtable_free_gen(struct parser_params *p, int line, const char *name,
                 struct vtable *tbl)
 {
 #ifndef RIPPER
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "vtable_free:%d: %s(%p)\n", line, name, (void *)tbl);
     }
 #endif
@@ -7320,7 +7619,7 @@ vtable_add_gen(struct parser_params *p, int line, const char *name,
                struct vtable *tbl, ID id)
 {
 #ifndef RIPPER
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "vtable_add:%d: %s(%p), %s\n",
                          line, name, (void *)tbl, rb_id2name(id));
     }
@@ -7341,7 +7640,7 @@ static void
 vtable_pop_gen(struct parser_params *p, int line, const char *name,
                struct vtable *tbl, int n)
 {
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         rb_parser_printf(p, "vtable_pop:%d: %s(%p), %d\n",
                          line, name, (void *)tbl, n);
     }
@@ -7459,6 +7758,8 @@ yycompile(struct parser_params *p, VALUE fname, int line)
 
     p->ast = ast = rb_ast_new();
     compile_callback(yycompile0, (VALUE)p);
+    ast->body.source_hash = rb_source_hash_finalize(&p->source_hash);
+    ast->body.has_source_hash = 1;
     p->ast = 0;
 
     while (p->lvtbl) {
@@ -7485,6 +7786,7 @@ lex_getline(struct parser_params *p)
     rb_parser_string_t *line = (*p->lex.gets)(p, p->lex.input, p->line_count);
     if (!line) return 0;
     p->line_count++;
+    rb_source_hash_update(&p->source_hash, (const uint8_t *)line->ptr, (size_t)line->len);
     string_buffer_append(p, line);
     must_be_ascii_compatible(p, line);
     return line;
@@ -7525,7 +7827,7 @@ enum string_type {
 };
 
 static rb_parser_string_t *
-parser_str_new(struct parser_params *p, const char *ptr, long len, rb_encoding *enc, int func, rb_encoding *enc0)
+parser_str_new(struct parser_params *p, const char *ptr, rb_len_t len, rb_encoding *enc, int func, rb_encoding *enc0)
 {
     rb_parser_string_t *pstr;
 
@@ -7592,11 +7894,11 @@ parser_add_delayed_token(struct parser_params *p, const char *tok, const char *e
             p->delayed.token = rb_parser_string_new(p, 0, 0);
             rb_parser_enc_associate(p, p->delayed.token, p->enc);
             p->delayed.beg_line = p->ruby_sourceline;
-            p->delayed.beg_col = rb_long2int(tok - p->lex.pbeg);
+            p->delayed.beg_col = rb_len2int(tok - p->lex.pbeg);
         }
         parser_str_cat(p->delayed.token, tok, end - tok);
         p->delayed.end_line = p->ruby_sourceline;
-        p->delayed.end_col = rb_long2int(end - p->lex.pbeg);
+        p->delayed.end_col = rb_len2int(end - p->lex.pbeg);
         p->lex.ptok = end;
     }
 }
@@ -7607,6 +7909,7 @@ set_lastline(struct parser_params *p, rb_parser_string_t *str)
     p->lex.pbeg = p->lex.pcur = PARSER_STRING_PTR(str);
     p->lex.pend = p->lex.pcur + PARSER_STRING_LEN(str);
     p->lex.lastline = str;
+    p->lex.token_indent.offset = 0;
 }
 
 static int
@@ -7690,7 +7993,17 @@ pushback(struct parser_params *p, int c)
     }
 }
 
-#define was_bol(p) ((p)->lex.pcur == (p)->lex.pbeg + 1)
+static inline bool
+was_bol(struct parser_params *p)
+{
+    switch (p->lex.pcur - p->lex.pbeg) {
+      case 1:
+        return true;
+      case 2:
+        return *(p->lex.pcur-1) == '\n';
+    }
+    return false;
+}
 
 #define tokfix(p) ((p)->tokenbuf[(p)->tokidx]='\0')
 #define tok(p) (p)->tokenbuf
@@ -7731,7 +8044,7 @@ tokspace(struct parser_params *p, int n)
     p->tokidx += n;
 
     if (p->tokidx >= p->toksiz) {
-        do {p->toksiz *= 2;} while (p->toksiz < p->tokidx);
+        do {p->toksiz *= 2;} while (p->toksiz <= p->tokidx);
         REALLOC_N(p->tokenbuf, char, p->toksiz);
     }
     return &p->tokenbuf[p->tokidx-n];
@@ -7752,7 +8065,7 @@ tok_hex(struct parser_params *p, size_t *numlen)
 {
     int c;
 
-    c = (int)ruby_scan_hex(p->lex.pcur, 2, numlen);
+    c = (int)ruby_scan_digits(p->lex.pcur, 2, 16, numlen, &c);
     if (!*numlen) {
         flush_string_content(p, p->enc, rb_strlen_lit("\\x"));
         yyerror0("invalid hex escape");
@@ -7800,8 +8113,8 @@ tokadd_codepoint(struct parser_params *p, rb_encoding **encp,
                  int regexp_literal, const char *begin)
 {
     const int wide = !begin;
-    size_t numlen;
-    int codepoint = (int)ruby_scan_hex(p->lex.pcur, wide ? p->lex.pend - p->lex.pcur : 4, &numlen);
+    size_t numlen = wide ? p->lex.pend - p->lex.pcur : 4;
+    int ov, codepoint = (int)ruby_scan_digits(p->lex.pcur, numlen, 16, &numlen, &ov);
 
     p->lex.pcur += numlen;
     if (p->lex.strterm == NULL ||
@@ -7884,7 +8197,8 @@ tokadd_utf8(struct parser_params *p, rb_encoding **encp,
              * does its own validation and will catch any issues.
              */
             tokadd(p, open_brace);
-            while (!lex_eol_ptr_p(p, ++p->lex.pcur)) {
+            ++p->lex.pcur;
+            while (!lex_eol_p(p)) {
                 int c = peekc(p);
                 if (c == close_brace) {
                     tokadd(p, c);
@@ -7898,6 +8212,7 @@ tokadd_utf8(struct parser_params *p, rb_encoding **encp,
                     tokadd(p, c);
                     c = *++p->lex.pcur;
                 }
+                ++p->lex.pcur;
                 tokadd_mbchar(p, c);
             }
         }
@@ -7988,7 +8303,8 @@ read_escape(struct parser_params *p, int flags, const char *begin)
       case '0': case '1': case '2': case '3': /* octal constant */
       case '4': case '5': case '6': case '7':
         pushback(p, c);
-        c = (int)ruby_scan_oct(p->lex.pcur, 3, &numlen);
+        int ov;
+        c = (int)ruby_scan_digits(p->lex.pcur, 3, 8, &numlen, &ov);
         p->lex.pcur += numlen;
         return c;
 
@@ -8117,7 +8433,8 @@ tokadd_escape(struct parser_params *p)
       case '0': case '1': case '2': case '3': /* octal constant */
       case '4': case '5': case '6': case '7':
         {
-            ruby_scan_oct(--p->lex.pcur, 3, &numlen);
+            int ov;
+            ruby_scan_digits(--p->lex.pcur, 3, 8, &numlen, &ov);
             if (numlen == 0) goto eof;
             p->lex.pcur += numlen;
             tokcopy(p, (int)numlen + 1);
@@ -8227,6 +8544,7 @@ regx_options(struct parser_params *p)
             tokadd(p, c);
         }
     }
+    if (kopt & ARG_ENCODING_NONE) kcode = 0;
     options |= kopt;
     pushback(p, c);
     if (toklen(p)) {
@@ -8356,12 +8674,9 @@ tokadd_string(struct parser_params *p,
             }
             --*nest;
         }
-        else if ((func & STR_FUNC_EXPAND) && c == '#' && !lex_eol_p(p)) {
-            unsigned char c2 = *p->lex.pcur;
-            if (c2 == '$' || c2 == '@' || c2 == '{') {
-                pushback(p, c);
-                break;
-            }
+        else if ((func & STR_FUNC_EXPAND) && c == '#' && parser_variable_name_p(p)) {
+            pushback(p, c);
+            break;
         }
         else if (c == '\\') {
             c = nextc(p);
@@ -8489,7 +8804,7 @@ flush_string_content(struct parser_params *p, rb_encoding *enc, size_t back)
         if (len > 0) {
             rb_parser_enc_str_buf_cat(p, p->delayed.token, p->lex.ptok, len, enc);
             p->delayed.end_line = p->ruby_sourceline;
-            p->delayed.end_col = rb_long2int(p->lex.pcur - p->lex.pbeg);
+            p->delayed.end_col = rb_len2int(p->lex.pcur - p->lex.pbeg);
         }
         dispatch_delayed_token(p, tSTRING_CONTENT);
         p->lex.ptok = p->lex.pcur;
@@ -8521,6 +8836,18 @@ const uint_least32_t ruby_global_name_punct_bits[] = {
 static enum yytokentype
 parser_peek_variable_name(struct parser_params *p)
 {
+    enum yytokentype t = parser_variable_name_p(p);
+    if (t == tSTRING_DBEG) {
+        p->lex.pcur++;
+        p->command_start = TRUE;
+        yylval.state = p->lex.state;
+    }
+    return t;
+}
+
+static enum yytokentype
+parser_variable_name_p(const struct parser_params *p)
+{
     int c;
     const char *ptr = p->lex.pcur;
 
@@ -8543,9 +8870,6 @@ parser_peek_variable_name(struct parser_params *p)
         }
         break;
       case '{':
-        p->lex.pcur = ptr;
-        p->command_start = TRUE;
-        yylval.state = p->lex.state;
         return tSTRING_DBEG;
       default:
         return 0;
@@ -8675,7 +8999,7 @@ heredoc_identifier(struct parser_params *p)
      * term_len is length of `<<"END"` except `END`,
      * in this case term_len is 4 (<, <, " and ").
      */
-    long len, offset = p->lex.pcur - p->lex.pbeg;
+    rb_len_t len, offset = p->lex.pcur - p->lex.pbeg;
     int c = nextc(p), term, func = 0, quote = 0;
     enum yytokentype token = tSTRING_BEG;
     int indent = 0;
@@ -8732,19 +9056,23 @@ heredoc_identifier(struct parser_params *p)
     }
 
     len = p->lex.pcur - (p->lex.pbeg + offset) - quote;
-    if ((unsigned long)len >= HERETERM_LENGTH_MAX)
+    if ((rb_ulen_t)len >= HERETERM_LENGTH_MAX)
         yyerror0("too long here document identifier");
     dispatch_scan_event(p, tHEREDOC_BEG);
     lex_goto_eol(p);
 
     p->lex.strterm = new_heredoc(p);
     rb_strterm_heredoc_t *here = &p->lex.strterm->u.heredoc;
-    here->offset = offset;
+    here->offset = offset + (p->lex.pbeg - PARSER_STRING_PTR(p->lex.lastline));
     here->sourceline = p->ruby_sourceline;
     here->length = (unsigned)len;
     here->quote = quote;
     here->func = func;
     here->lastline = p->lex.lastline;
+    /* A BOM can shift pbeg relative to the line restored after the heredoc. */
+    if (p->lex.pbeg == PARSER_STRING_PTR(here->lastline)) {
+        here->token_indent = p->lex.token_indent;
+    }
 
     token_flush(p);
     p->heredoc_indent = indent;
@@ -8755,14 +9083,11 @@ heredoc_identifier(struct parser_params *p)
 static void
 heredoc_restore(struct parser_params *p, rb_strterm_heredoc_t *here)
 {
-    rb_parser_string_t *line;
     rb_strterm_t *term = p->lex.strterm;
 
     p->lex.strterm = 0;
-    line = here->lastline;
-    p->lex.lastline = line;
-    p->lex.pbeg = PARSER_STRING_PTR(line);
-    p->lex.pend = p->lex.pbeg + PARSER_STRING_LEN(line);
+    set_lastline(p, here->lastline);
+    p->lex.token_indent = here->token_indent;
     p->lex.pcur = p->lex.pbeg + here->offset + here->length + here->quote;
     p->lex.ptok = p->lex.pbeg + here->offset - here->quote;
     p->heredoc_end = p->ruby_sourceline;
@@ -8773,7 +9098,7 @@ heredoc_restore(struct parser_params *p, rb_strterm_heredoc_t *here)
 }
 
 static int
-dedent_string_column(const char *str, long len, int width)
+dedent_string_column(const char *str, rb_len_t len, int width)
 {
     int i, col = 0;
 
@@ -8798,7 +9123,7 @@ static int
 dedent_string(struct parser_params *p, rb_parser_string_t *string, int width)
 {
     char *str;
-    long len;
+    rb_len_t len;
     int i;
 
     len = PARSER_STRING_LEN(string);
@@ -9174,12 +9499,7 @@ static int
 arg_ambiguous(struct parser_params *p, char c)
 {
 #ifndef RIPPER
-    if (c == '/') {
-        rb_warning1("ambiguity between regexp and two divisions: wrap regexp in parentheses or add a space after '%c' operator", WARN_I(c));
-    }
-    else {
-        rb_warning1("ambiguous first argument; put parentheses or a space even after '%c' operator", WARN_I(c));
-    }
+    rb_warning1("ambiguous first argument; put parentheses or a space even after '%c' operator", WARN_I(c));
 #else
     dispatch1(arg_ambiguous, rb_usascii_str_new(&c, 1));
 #endif
@@ -9244,7 +9564,7 @@ parser_encode_length(struct parser_params *p, const char *name, long len)
 }
 
 static void
-parser_set_encode(struct parser_params *p, const char *name)
+parser_set_encode(struct parser_params *p, const char *name, long len)
 {
     rb_encoding *enc;
     VALUE excargs[3];
@@ -9257,6 +9577,7 @@ parser_set_encode(struct parser_params *p, const char *name)
       case 'f': case 'F': wrong = "filesystem"; break;
       case 'l': case 'L': wrong = "locale"; break;
     }
+    if (memchr(name, '\0', len)) goto unknown;
     if (wrong && STRCASECMP(name, wrong) == 0) goto unknown;
     idx = rb_enc_find_index(name);
     if (idx < 0) {
@@ -9298,30 +9619,36 @@ comment_at_top(struct parser_params *p)
 }
 
 typedef long (*rb_magic_comment_length_t)(struct parser_params *p, const char *name, long len);
-typedef void (*rb_magic_comment_setter_t)(struct parser_params *p, const char *name, const char *val);
+typedef void (*rb_magic_comment_setter_t)(struct parser_params *p, const char *name, const char *val, long len);
 
 static int parser_invalid_pragma_value(struct parser_params *p, const char *name, const char *val);
 
 static void
-magic_comment_encoding(struct parser_params *p, const char *name, const char *val)
+magic_comment_encoding(struct parser_params *p, const char *name, const char *val, long len)
 {
     if (!comment_at_top(p)) {
         return;
     }
-    parser_set_encode(p, val);
+    parser_set_encode(p, val, len);
 }
 
 static int
-parser_get_bool(struct parser_params *p, const char *name, const char *val)
+magic_comment_value_eq(const char *val, long len, const char *str)
+{
+    return len == (long)strlen(str) && STRNCASECMP(val, str, len) == 0;
+}
+
+static int
+parser_get_bool(struct parser_params *p, const char *name, const char *val, long len)
 {
     switch (*val) {
       case 't': case 'T':
-        if (STRCASECMP(val, "true") == 0) {
+        if (magic_comment_value_eq(val, len, "true")) {
             return TRUE;
         }
         break;
       case 'f': case 'F':
-        if (STRCASECMP(val, "false") == 0) {
+        if (magic_comment_value_eq(val, len, "false")) {
             return FALSE;
         }
         break;
@@ -9337,14 +9664,14 @@ parser_invalid_pragma_value(struct parser_params *p, const char *name, const cha
 }
 
 static void
-parser_set_token_info(struct parser_params *p, const char *name, const char *val)
+parser_set_token_info(struct parser_params *p, const char *name, const char *val, long len)
 {
-    int b = parser_get_bool(p, name, val);
+    int b = parser_get_bool(p, name, val, len);
     if (b >= 0) p->token_info_enabled = b;
 }
 
 static void
-parser_set_frozen_string_literal(struct parser_params *p, const char *name, const char *val)
+parser_set_frozen_string_literal(struct parser_params *p, const char *name, const char *val, long len)
 {
     int b;
 
@@ -9353,14 +9680,14 @@ parser_set_frozen_string_literal(struct parser_params *p, const char *name, cons
         return;
     }
 
-    b = parser_get_bool(p, name, val);
+    b = parser_get_bool(p, name, val, len);
     if (b < 0) return;
 
     p->frozen_string_literal = b;
 }
 
 static void
-parser_set_shareable_constant_value(struct parser_params *p, const char *name, const char *val)
+parser_set_shareable_constant_value(struct parser_params *p, const char *name, const char *val, long len)
 {
     for (const char *s = p->lex.pbeg, *e = p->lex.pcur; s < e; ++s) {
         if (*s == ' ' || *s == '\t') continue;
@@ -9371,24 +9698,24 @@ parser_set_shareable_constant_value(struct parser_params *p, const char *name, c
 
     switch (*val) {
       case 'n': case 'N':
-        if (STRCASECMP(val, "none") == 0) {
-            p->ctxt.shareable_constant_value = rb_parser_shareable_none;
+        if (magic_comment_value_eq(val, len, "none")) {
+            p->pending_shareable_constant_value = rb_parser_shareable_none;
             return;
         }
         break;
       case 'l': case 'L':
-        if (STRCASECMP(val, "literal") == 0) {
-            p->ctxt.shareable_constant_value = rb_parser_shareable_literal;
+        if (magic_comment_value_eq(val, len, "literal")) {
+            p->pending_shareable_constant_value = rb_parser_shareable_literal;
             return;
         }
         break;
       case 'e': case 'E':
-        if (STRCASECMP(val, "experimental_copy") == 0) {
-            p->ctxt.shareable_constant_value = rb_parser_shareable_copy;
+        if (magic_comment_value_eq(val, len, "experimental_copy")) {
+            p->pending_shareable_constant_value = rb_parser_shareable_copy;
             return;
         }
-        if (STRCASECMP(val, "experimental_everything") == 0) {
-            p->ctxt.shareable_constant_value = rb_parser_shareable_everything;
+        if (magic_comment_value_eq(val, len, "experimental_everything")) {
+            p->pending_shareable_constant_value = rb_parser_shareable_everything;
             return;
         }
         break;
@@ -9398,9 +9725,9 @@ parser_set_shareable_constant_value(struct parser_params *p, const char *name, c
 
 # if WARN_PAST_SCOPE
 static void
-parser_set_past_scope(struct parser_params *p, const char *name, const char *val)
+parser_set_past_scope(struct parser_params *p, const char *name, const char *val, long len)
 {
-    int b = parser_get_bool(p, name, val);
+    int b = parser_get_bool(p, name, val, len);
     if (b >= 0) p->past_scope_enabled = b;
 }
 # endif
@@ -9541,19 +9868,21 @@ parser_magic_comment(struct parser_params *p, const char *str, long len)
         for (i = 0; i < n; ++i) {
             if (s[i] == '-') s[i] = '_';
         }
-        do {
-            if (STRNCASECMP(mc->name, s, n) == 0 && !mc->name[n]) {
-                n = vend - vbeg;
-                if (mc->length) {
-                    n = (*mc->length)(p, vbeg, n);
+        if (!memchr(s, '\0', n)) {
+            do {
+                if (STRNCASECMP(mc->name, s, n) == 0 && !mc->name[n]) {
+                    n = vend - vbeg;
+                    if (mc->length) {
+                        n = (*mc->length)(p, vbeg, n);
+                    }
+                    str_copy(val, vbeg, n);
+                    p->lex.ptok = tok_beg;
+                    p->lex.pcur = tok_end;
+                    (*mc->func)(p, mc->name, RSTRING_PTR(val), RSTRING_LEN(val));
+                    break;
                 }
-                str_copy(val, vbeg, n);
-                p->lex.ptok = tok_beg;
-                p->lex.pcur = tok_end;
-                (*mc->func)(p, mc->name, RSTRING_PTR(val));
-                break;
-            }
-        } while (++mc < magic_comments + numberof(magic_comments));
+            } while (++mc < magic_comments + numberof(magic_comments));
+        }
 #ifdef RIPPER
         str_copy(val, vbeg, vend - vbeg);
         dispatch2(magic_comment, name, val);
@@ -9605,7 +9934,7 @@ set_file_encoding(struct parser_params *p, const char *str, const char *send)
     s = rb_str_new(beg, parser_encode_length(p, beg, str - beg));
     p->lex.ptok = beg;
     p->lex.pcur = str;
-    parser_set_encode(p, RSTRING_PTR(s));
+    parser_set_encode(p, RSTRING_PTR(s), RSTRING_LEN(s));
     rb_str_resize(s, 0);
 }
 
@@ -9619,7 +9948,7 @@ parser_prepare(struct parser_params *p)
         if (peek(p, '!')) p->has_shebang = 1;
         break;
       case 0xef:		/* UTF-8 BOM marker */
-        if (!lex_eol_n_p(p, 2) &&
+        if (!lex_eol_n_p(p, 1) &&
             (unsigned char)p->lex.pcur[0] == 0xbb &&
             (unsigned char)p->lex.pcur[1] == 0xbf) {
             p->enc = rb_utf8_encoding();
@@ -9887,6 +10216,7 @@ parse_numeric(struct parser_params *p, int c)
             type = tRATIONAL;
         }
         else {
+            errno = 0;
             strtod(tok(p), 0);
             if (errno == ERANGE) {
                 rb_warning1("Float %s out of range", WARN_S(tok(p)));
@@ -9916,7 +10246,7 @@ parse_qmark(struct parser_params *p, int space_seen)
         compile_error(p, "incomplete character syntax");
         return 0;
     }
-    if (rb_enc_isspace(c, p->enc)) {
+    if (ISSPACE(c)) {
         if (!IS_ARG()) {
             int c2 = escaped_control_code(c);
             if (c2) {
@@ -9931,6 +10261,7 @@ parse_qmark(struct parser_params *p, int space_seen)
     newtok(p);
     enc = p->enc;
     int w = parser_precise_mbclen(p, start);
+    if (w < 0) return 0;
     if (is_identchar(p, start, p->lex.pend, p->enc) &&
         !(lex_eol_ptr_n_p(p, start, w) || !is_identchar(p, start + w, p->lex.pend, p->enc))) {
         if (space_seen) {
@@ -10342,13 +10673,13 @@ parse_ident(struct parser_params *p, int c, int cmd_state)
     if (peek_end_expect_token_locations(p)) {
         const rb_code_position_t *end_pos;
         int lineno, column;
-        int beg_pos = (int)(p->lex.ptok - p->lex.pbeg);
+        int beg_pos = parser_column(p->lex.ptok - p->lex.pbeg);
 
         end_pos = peek_end_expect_token_locations(p)->pos;
         lineno = end_pos->lineno;
         column = end_pos->column;
 
-        if (p->debug) {
+        if (UNLIKELY(p->debug)) {
             rb_parser_printf(p, "enforce_keyword_end check. current: (%d, %d), peek: (%d, %d)\n",
                                 p->ruby_sourceline, beg_pos, lineno, column);
         }
@@ -10357,7 +10688,7 @@ parse_ident(struct parser_params *p, int c, int cmd_state)
             const struct kwtable *kw;
 
             if ((IS_lex_state(EXPR_DOT)) && (kw = rb_reserved_word(tok(p), toklen(p))) && (kw && kw->id[0] == keyword_end)) {
-                if (p->debug) rb_parser_printf(p, "enforce_keyword_end is enabled\n");
+                if (UNLIKELY(p->debug)) rb_parser_printf(p, "enforce_keyword_end is enabled\n");
                 enforce_keyword_end = 1;
             }
         }
@@ -10557,10 +10888,10 @@ parser_yylex(struct parser_params *p)
                 if (peek_word_at(p, "r", 1, 0)) goto leading_logical;
                 goto bol;
               case '|':
-                if (peek(p, '|')) goto leading_logical;
+                if (peek(p, '|') && !peek_n(p, '=', 1)) goto leading_logical;
                 goto bol;
               case '&':
-                if (peek(p, '&')) {
+                if (peek(p, '&') && !peek_n(p, '=', 1)) {
                   leading_logical:
                     pushback(p, c);
                     dispatch_delayed_token(p, tIGNORED_NL);
@@ -10940,6 +11271,7 @@ parser_yylex(struct parser_params *p)
             else {
                 yyerror0("no .<digit> floating literal anymore; put 0 before dot");
             }
+            set_yylval_id(idNULL);
             SET_LEX_STATE(EXPR_END);
             p->lex.ptok = p->lex.pcur;
             goto retry;
@@ -11019,7 +11351,6 @@ parser_yylex(struct parser_params *p)
         }
         pushback(p, c);
         if (IS_SPCARG(c)) {
-            arg_ambiguous(p, '/');
             p->lex.strterm = NEW_STRTERM(str_regexp, '/', 0);
             return tREGEXP_BEG;
         }
@@ -11186,6 +11517,12 @@ yylex(YYSTYPE *lval, YYLTYPE *yylloc, struct parser_params *p)
     p->yylloc = yylloc;
 
     t = parser_yylex(p);
+
+    /* Newline lookahead can read a directive before an endless def's scope is closed. */
+    if (UNLIKELY(p->pending_shareable_constant_value >= 0) && t != '\n') {
+        p->ctxt.shareable_constant_value = p->pending_shareable_constant_value;
+        p->pending_shareable_constant_value = -1;
+    }
 
     if (has_delayed_token(p))
         dispatch_delayed_token(p, t);
@@ -12429,7 +12766,9 @@ static rb_node_def_temp_t *
 rb_node_def_temp_new(struct parser_params *p, const YYLTYPE *loc)
 {
     rb_node_def_temp_t *n = NODE_NEWNODE((enum node_type)NODE_DEF_TEMP, rb_node_def_temp_t, loc);
-    n->save.numparam_save = 0;
+    n->save.numparam_save.inner = 0;
+    n->save.numparam_save.it = 0;
+    n->save.exits = 0;
     n->save.max_numparam = 0;
     n->save.ctxt = p->ctxt;
     n->nd_def = 0;
@@ -12441,8 +12780,11 @@ rb_node_def_temp_new(struct parser_params *p, const YYLTYPE *loc)
 static rb_node_def_temp_t *
 def_head_save(struct parser_params *p, rb_node_def_temp_t *n)
 {
-    n->save.numparam_save = numparam_push(p);
+    struct numparam_save *save = numparam_push(p);
+    n->save.numparam_save = *save;
+    ruby_xfree(save);
     n->save.max_numparam = p->max_numparam;
+    n->save.exits = init_block_exit(p);
     return n;
 }
 
@@ -13279,7 +13621,7 @@ id_is_var(struct parser_params *p, ID id)
 static inline enum lex_state_e
 parser_set_lex_state(struct parser_params *p, enum lex_state_e ls, int line)
 {
-    if (p->debug) {
+    if (UNLIKELY(p->debug)) {
         ls = rb_parser_trace_lex_state(p, p->lex.state, ls, line);
     }
     return p->lex.state = ls;
@@ -13411,9 +13753,9 @@ YYLTYPE *
 rb_parser_set_location_from_strterm_heredoc(struct parser_params *p, rb_strterm_heredoc_t *here, YYLTYPE *yylloc)
 {
     int sourceline = here->sourceline;
-    int beg_pos = (int)here->offset - here->quote
-        - (rb_strlen_lit("<<-") - !(here->func & STR_FUNC_INDENT));
-    int end_pos = (int)here->offset + here->length + here->quote;
+    int beg_pos = parser_column(here->offset - here->quote
+        - (rb_strlen_lit("<<-") - !(here->func & STR_FUNC_INDENT)));
+    int end_pos = parser_column(here->offset + here->length + here->quote);
 
     return rb_parser_set_pos(yylloc, sourceline, beg_pos, end_pos);
 }
@@ -13433,8 +13775,8 @@ YYLTYPE *
 rb_parser_set_location_of_heredoc_end(struct parser_params *p, YYLTYPE *yylloc)
 {
     int sourceline = p->ruby_sourceline;
-    int beg_pos = (int)(p->lex.ptok - p->lex.pbeg);
-    int end_pos = (int)(p->lex.pend - p->lex.pbeg);
+    int beg_pos = parser_column(p->lex.ptok - p->lex.pbeg);
+    int end_pos = parser_column(p->lex.pend - p->lex.pbeg);
     return rb_parser_set_pos(yylloc, sourceline, beg_pos, end_pos);
 }
 
@@ -13450,8 +13792,8 @@ YYLTYPE *
 rb_parser_set_location_of_none(struct parser_params *p, YYLTYPE *yylloc)
 {
     int sourceline = p->ruby_sourceline;
-    int beg_pos = (int)(p->lex.ptok - p->lex.pbeg);
-    int end_pos = (int)(p->lex.ptok - p->lex.pbeg);
+    int beg_pos = parser_column(p->lex.ptok - p->lex.pbeg);
+    int end_pos = parser_column(p->lex.ptok - p->lex.pbeg);
     return rb_parser_set_pos(yylloc, sourceline, beg_pos, end_pos);
 }
 
@@ -13459,8 +13801,8 @@ YYLTYPE *
 rb_parser_set_location(struct parser_params *p, YYLTYPE *yylloc)
 {
     int sourceline = p->ruby_sourceline;
-    int beg_pos = (int)(p->lex.ptok - p->lex.pbeg);
-    int end_pos = (int)(p->lex.pcur - p->lex.pbeg);
+    int beg_pos = parser_column(p->lex.ptok - p->lex.pbeg);
+    int end_pos = parser_column(p->lex.pcur - p->lex.pbeg);
     return rb_parser_set_pos(yylloc, sourceline, beg_pos, end_pos);
 }
 #endif /* !RIPPER */
@@ -13500,6 +13842,7 @@ assignable0(struct parser_params *p, ID id, const char **err)
                               NUMPARAM_ID_TO_IDX(id));
                 return -1;
             }
+            if (numparam_name(p, id)) return -1;
             if (dvar_curr(p, id)) return NODE_DASGN;
             if (dvar_defined(p, id)) return NODE_DASGN;
             if (local_id(p, id)) return NODE_LASGN;
@@ -13606,27 +13949,38 @@ new_bv(struct parser_params *p, ID name)
     }
 }
 
+static NODE *
+last_keyword_arg(NODE *args)
+{
+    NODE *last;
+    if (!args) return 0;
+    if (nd_type_p(args, NODE_ARGSPUSH)) {
+        last = RNODE_ARGSPUSH(args)->nd_body;
+    }
+    else {
+        if (nd_type_p(args, NODE_ARGSCAT)) {
+            args = RNODE_ARGSCAT(args)->nd_body;
+        }
+        if (!nd_type_p(args, NODE_LIST)) return 0;
+        if (RNODE_LIST(args)->nd_next) {
+            args = RNODE_LIST(RNODE_LIST(args)->nd_next)->as.nd_end;
+        }
+        last = RNODE_LIST(args)->nd_head;
+    }
+    if (last && nd_type_p(last, NODE_HASH) && !RNODE_HASH(last)->nd_brace) return last;
+    return 0;
+}
+
 static void
 aryset_check(struct parser_params *p, NODE *args)
 {
-    NODE *block = 0, *kwds = 0;
+    NODE *block = 0;
     if (args && nd_type_p(args, NODE_BLOCK_PASS)) {
         block = RNODE_BLOCK_PASS(args)->nd_body;
         args = RNODE_BLOCK_PASS(args)->nd_head;
     }
-    if (args && nd_type_p(args, NODE_ARGSCAT)) {
-        args = RNODE_ARGSCAT(args)->nd_body;
-    }
-    if (args && nd_type_p(args, NODE_ARGSPUSH)) {
-        kwds = RNODE_ARGSPUSH(args)->nd_body;
-    }
-    else {
-        for (NODE *next = args; next && nd_type_p(next, NODE_LIST);
-             next = RNODE_LIST(next)->nd_next) {
-            kwds = RNODE_LIST(next)->nd_head;
-        }
-    }
-    if (kwds && nd_type_p(kwds, NODE_HASH) && !RNODE_HASH(kwds)->nd_brace) {
+    NODE *kwds = last_keyword_arg(args);
+    if (kwds) {
         yyerror1(&kwds->nd_loc, "keyword arg given in index assignment");
     }
     if (block) {
@@ -13710,15 +14064,19 @@ arg_concat(struct parser_params *p, NODE *node1, NODE *node2, const YYLTYPE *loc
         else
             RNODE_LIST(node1)->nd_head = NEW_LIST(node2, loc);
         return node1;
-      case NODE_ARGSPUSH:
+      case NODE_ARGSPUSH: {
         if (!nd_type_p(node2, NODE_LIST)) break;
-        RNODE_ARGSPUSH(node1)->nd_body = list_concat(NEW_LIST(RNODE_ARGSPUSH(node1)->nd_body, loc), node2);
+        NODE *body = RNODE_ARGSPUSH(node1)->nd_body;
+        RNODE_ARGSPUSH(node1)->nd_body = list_concat(NEW_LIST(body, &body->nd_loc), node2);
+        nd_set_last_loc(node1, nd_last_loc(node2));
         nd_set_type(node1, NODE_ARGSCAT);
         return node1;
+      }
       case NODE_ARGSCAT:
         if (!nd_type_p(node2, NODE_LIST) ||
             !nd_type_p(RNODE_ARGSCAT(node1)->nd_body, NODE_LIST)) break;
         RNODE_ARGSCAT(node1)->nd_body = list_concat(RNODE_ARGSCAT(node1)->nd_body, node2);
+        nd_set_last_loc(node1, nd_last_loc(node2));
         return node1;
     }
     return NEW_ARGSCAT(node1, node2, loc);
@@ -13735,11 +14093,14 @@ last_arg_append(struct parser_params *p, NODE *args, NODE *last_arg, const YYLTY
 }
 
 static NODE *
-rest_arg_append(struct parser_params *p, NODE *args, NODE *rest_arg, const YYLTYPE *loc)
+rest_arg_append(struct parser_params *p, NODE *args, NODE *splat, const YYLTYPE *loc)
 {
-    NODE *n1;
-    if ((nd_type_p(rest_arg, NODE_LIST)) && (n1 = splat_array(args)) != 0) {
-        return list_concat(n1, rest_arg);
+    NODE *rest_arg = RNODE_SPLAT(splat)->nd_head;
+    if (nd_type_p(rest_arg, NODE_LIST)) {
+        /* Flattening a trailing hash would turn it into keyword arguments. */
+        if (last_keyword_arg(rest_arg)) return arg_concat(p, args, splat, loc);
+        NODE *list = splat_array(args);
+        if (list) return list_concat(list, rest_arg);
     }
     return arg_concat(p, args, rest_arg, loc);
 }
@@ -13748,7 +14109,7 @@ static NODE *
 splat_array(NODE* node)
 {
     if (nd_type_p(node, NODE_SPLAT)) node = RNODE_SPLAT(node)->nd_head;
-    if (nd_type_p(node, NODE_LIST)) return node;
+    if (nd_type_p(node, NODE_LIST) && !last_keyword_arg(node)) return node;
     return 0;
 }
 
@@ -13919,8 +14280,10 @@ value_expr_check(struct parser_params *p, NODE *node)
 
           case NODE_AND:
           case NODE_OR:
-            node = RNODE_AND(node)->nd_1st;
-            break;
+            /* The left operand was already checked for a value when logop()
+             * built this node, so stop here instead of re-reporting the same
+             * void value once per operator in a chain. */
+            return NULL;
 
           case NODE_LASGN:
           case NODE_DASGN:
@@ -14087,8 +14450,12 @@ reduce_nodes(struct parser_params *p, NODE **body)
     while (node) {
         int newline = (int)nd_fl_newline(node);
         switch (nd_type(node)) {
-          end:
           case NODE_NIL:
+            // Keep an explicit nil in a method's tail (value) position when it
+            // is on its own line, so it still emits a :line event and records
+            // line coverage for that line. [Bug #22302]
+            if (newline) return;
+          end:
             *body = 0;
             return;
           case NODE_BEGIN:
@@ -14192,11 +14559,11 @@ enum cond_type {
     COND_IN_FF
 };
 
-#define SWITCH_BY_COND_TYPE(t, w, arg) do { \
+#define SWITCH_BY_COND_TYPE(t, w, arg, node) do { \
     switch (t) { \
       case COND_IN_OP: break; \
-      case COND_IN_COND: rb_##w##0(arg "literal in condition"); break; \
-      case COND_IN_FF: rb_##w##0(arg "literal in flip-flop"); break; \
+      case COND_IN_COND: rb_##w##0L(nd_line(node), arg "literal in condition"); break; \
+      case COND_IN_FF: rb_##w##0L(nd_line(node), arg "literal in flip-flop"); break; \
     } \
 } while (0)
 
@@ -14223,6 +14590,7 @@ static NODE*
 cond0(struct parser_params *p, NODE *node, enum cond_type type, const YYLTYPE *loc, bool top)
 {
     if (node == 0) return 0;
+    NODE *original = node;
     if (!(node = nd_once_body(node))) return 0;
     assign_in_cond(p, node);
 
@@ -14235,18 +14603,19 @@ cond0(struct parser_params *p, NODE *node, enum cond_type type, const YYLTYPE *l
       case NODE_EVSTR:
       case NODE_STR:
       case NODE_FILE:
-        SWITCH_BY_COND_TYPE(type, warn, "string ");
+        SWITCH_BY_COND_TYPE(type, warn, "string ", node);
         break;
 
       case NODE_REGX:
-        if (!e_option_supplied(p)) SWITCH_BY_COND_TYPE(type, warn, "regex ");
+        if (!e_option_supplied(p)) SWITCH_BY_COND_TYPE(type, warn, "regex ", node);
         nd_set_type(node, NODE_MATCH);
         break;
 
       case NODE_DREGX:
-        if (!e_option_supplied(p)) SWITCH_BY_COND_TYPE(type, warning, "regex ");
+        if (!e_option_supplied(p)) SWITCH_BY_COND_TYPE(type, warning, "regex ", node);
 
-        return NEW_MATCH2(node, NEW_GVAR(idLASTLINE, loc), loc);
+        /* Preserve the NODE_ONCE wrapper around interpolated /o regexps. */
+        return NEW_MATCH2(original, NEW_GVAR(idLASTLINE, loc), loc);
 
       case NODE_BLOCK:
         {
@@ -14284,7 +14653,7 @@ cond0(struct parser_params *p, NODE *node, enum cond_type type, const YYLTYPE *l
 
       case NODE_SYM:
       case NODE_DSYM:
-        SWITCH_BY_COND_TYPE(type, warning, "symbol ");
+        SWITCH_BY_COND_TYPE(type, warning, "symbol ", node);
         break;
 
       case NODE_LINE:
@@ -14293,7 +14662,7 @@ cond0(struct parser_params *p, NODE *node, enum cond_type type, const YYLTYPE *l
       case NODE_FLOAT:
       case NODE_RATIONAL:
       case NODE_IMAGINARY:
-        SWITCH_BY_COND_TYPE(type, warning, "");
+        SWITCH_BY_COND_TYPE(type, warning, "", node);
         break;
 
       default:
@@ -14341,25 +14710,70 @@ new_unless(struct parser_params *p, NODE *cc, NODE *left, NODE *right, const YYL
 
 #define NEW_AND_OR(type, f, s, loc, op_loc) (type == NODE_AND ? NEW_AND(f,s,loc,op_loc) : NEW_OR(f,s,loc,op_loc))
 
+/* A cached logop tail is usable only if it is still a node of the chain's type
+ * whose nd_2nd is the insertion point, i.e. not itself another node of that
+ * type. This rejects a stale cache left over from an earlier parse. */
+static int
+logop_valid_tail(NODE *tail, enum node_type type)
+{
+    NODE *second;
+    return tail && nd_type_p(tail, type) &&
+        ((second = RNODE_AND(tail)->nd_2nd) == 0 || !nd_type_p(second, type));
+}
+
 static NODE*
 logop(struct parser_params *p, ID id, NODE *left, NODE *right,
           const YYLTYPE *op_loc, const YYLTYPE *loc)
 {
     enum node_type type = id == idAND || id == idANDOP ? NODE_AND : NODE_OR;
     NODE *op;
+    /* Snapshot the cache from the previous logop() call before overwriting it. */
+    NODE *prev_head = p->logop.head;
+    NODE *prev_tail = p->logop.tail;
+    NODE *node, *second;
     value_expr(p, left);
     if (left && nd_type_p(left, type)) {
-        NODE *node = left, *second;
-        while ((second = RNODE_AND(node)->nd_2nd) != 0 && nd_type_p(second, type)) {
-            node = second;
+        /* The insertion point is the far end of left's right branch.
+         * Reusing the cached tail keeps a chain such as `a && a && ... && a`
+         * linear instead of rescanning the whole branch on every operator. The
+         * cache is validated (its nd_2nd is not another node of the same type)
+         * so a stale entry falls back to the scan. */
+        if (left == prev_head && logop_valid_tail(prev_tail, type)) {
+            node = prev_tail;
         }
+        else {
+            node = left;
+            while ((second = RNODE_AND(node)->nd_2nd) != 0 && nd_type_p(second, type)) {
+                node = second;
+            }
+        }
+        second = RNODE_AND(node)->nd_2nd;
         RNODE_AND(node)->nd_2nd = NEW_AND_OR(type, second, right, loc, op_loc);
         nd_set_line(RNODE_AND(node)->nd_2nd, op_loc->beg_pos.lineno);
         left->nd_loc.end_pos = loc->end_pos;
+        p->logop.head = left;
+        p->logop.tail = RNODE_AND(node)->nd_2nd;
         return left;
     }
     op = NEW_AND_OR(type, left, right, loc, op_loc);
     nd_set_line(op, op_loc->beg_pos.lineno);
+    /* Record where the next operator will extend op, mirroring the scan the
+     * chained branch above would perform: if right is itself a chain of the
+     * same type (from parentheses), its far end; otherwise op itself. */
+    p->logop.head = op;
+    if (right == prev_head && logop_valid_tail(prev_tail, type)) {
+        p->logop.tail = prev_tail;
+    }
+    else if (right && nd_type_p(right, type)) {
+        node = right;
+        while ((second = RNODE_AND(node)->nd_2nd) != 0 && nd_type_p(second, type)) {
+            node = second;
+        }
+        p->logop.tail = node;
+    }
+    else {
+        p->logop.tail = op;
+    }
     return op;
 }
 
@@ -14698,7 +15112,8 @@ warn_duplicate_keys(struct parser_params *p, NODE *hash)
 
         /* keyword splat, e.g. {k: 1, **z, k: 2} */
         if (!head) {
-            head = value;
+            hash = next;
+            continue;
         }
 
         if (nd_type_st_key_enable_p(head)) {
@@ -14742,6 +15157,39 @@ error_duplicate_pattern_variable(struct parser_params *p, ID id, const YYLTYPE *
     }
 }
 
+/* Does the pattern node bind any (non-private) local variable? */
+static int
+pattern_has_capture(struct parser_params *p, NODE *node)
+{
+    if (!node || node == NODE_SPECIAL_NO_NAME_REST || node == NODE_SPECIAL_NO_REST_KEYWORD) return 0;
+    switch (nd_type(node)) {
+      case NODE_LASGN:
+        return !is_private_local_id(p, RNODE_LASGN(node)->nd_vid);
+      case NODE_DASGN:
+        return !is_private_local_id(p, RNODE_DASGN(node)->nd_vid);
+      case NODE_LIST:
+        for (; node; node = RNODE_LIST(node)->nd_next) {
+            if (pattern_has_capture(p, RNODE_LIST(node)->nd_head)) return 1;
+        }
+        return 0;
+      case NODE_HASH: /* `pattern => var` and hash pattern key/value list */
+        return pattern_has_capture(p, RNODE_HASH(node)->nd_head);
+      case NODE_ARYPTN:
+        return pattern_has_capture(p, RNODE_ARYPTN(node)->pre_args) ||
+            pattern_has_capture(p, RNODE_ARYPTN(node)->rest_arg) ||
+            pattern_has_capture(p, RNODE_ARYPTN(node)->post_args);
+      case NODE_FNDPTN:
+        return pattern_has_capture(p, RNODE_FNDPTN(node)->pre_rest_arg) ||
+            pattern_has_capture(p, RNODE_FNDPTN(node)->args) ||
+            pattern_has_capture(p, RNODE_FNDPTN(node)->post_rest_arg);
+      case NODE_HSHPTN:
+        return pattern_has_capture(p, RNODE_HSHPTN(node)->nd_pkwargs) ||
+            pattern_has_capture(p, RNODE_HSHPTN(node)->nd_pkwrestarg);
+      default: /* values, constants, pins (`^x`, `^(expr)`) bind nothing */
+        return 0;
+    }
+}
+
 static void
 error_duplicate_pattern_key(struct parser_params *p, VALUE key, const YYLTYPE *loc)
 {
@@ -14769,19 +15217,25 @@ new_op_assign(struct parser_params *p, NODE *lhs, ID op, NODE *rhs, struct lex_c
     if (lhs) {
         ID vid = get_nd_vid(p, lhs);
         YYLTYPE lhs_loc = lhs->nd_loc;
+        /* A constant read can raise NameError. Prism has no separate read node
+         * for `Const op= value` and reports the whole expression, so give the
+         * NODE_CONST the location of the whole operator assignment as well,
+         * for consistent Thread::Backtrace::Location#source_range between both
+         * parsers. */
+        const YYLTYPE *read_loc = nd_type_p(lhs, NODE_CDECL) ? loc : &lhs_loc;
         if (op == tOROP) {
             set_nd_value(p, lhs, rhs);
             nd_set_loc(lhs, loc);
-            asgn = NEW_OP_ASGN_OR(gettable(p, vid, &lhs_loc), lhs, loc);
+            asgn = NEW_OP_ASGN_OR(gettable(p, vid, read_loc), lhs, loc);
         }
         else if (op == tANDOP) {
             set_nd_value(p, lhs, rhs);
             nd_set_loc(lhs, loc);
-            asgn = NEW_OP_ASGN_AND(gettable(p, vid, &lhs_loc), lhs, loc);
+            asgn = NEW_OP_ASGN_AND(gettable(p, vid, read_loc), lhs, loc);
         }
         else {
             asgn = lhs;
-            rhs = NEW_CALL(gettable(p, vid, &lhs_loc), op, NEW_LIST(rhs, &rhs->nd_loc), loc);
+            rhs = NEW_CALL(gettable(p, vid, read_loc), op, NEW_LIST(rhs, &rhs->nd_loc), loc);
             set_nd_value(p, asgn, rhs);
             nd_set_loc(asgn, loc);
         }
@@ -14990,12 +15444,13 @@ local_tbl(struct parser_params *p)
     return tbl;
 }
 
-static void
+static bool
 numparam_name(struct parser_params *p, ID id)
 {
-    if (!NUMPARAM_ID_P(id)) return;
+    if (!NUMPARAM_ID_P(id)) return false;
     compile_error(p, "_%d is reserved for numbered parameter",
         NUMPARAM_ID_TO_IDX(id));
+    return true;
 }
 
 static void
@@ -15114,33 +15569,35 @@ new_args_forward_call(struct parser_params *p, NODE *leading, const YYLTYPE *loc
     NODE *rest = NEW_LVAR(idFWD_REST, loc);
     NODE *kwrest = list_append(p, NEW_LIST(0, loc), NEW_LVAR(idFWD_KWREST, loc));
     rb_node_block_pass_t *block = NEW_BLOCK_PASS(NEW_LVAR(idFWD_BLOCK, loc), argsloc, &NULL_LOC);
-    NODE *args = leading ? rest_arg_append(p, leading, rest, argsloc) : NEW_SPLAT(rest, loc, &NULL_LOC);
+    NODE *args = leading ? arg_concat(p, leading, rest, argsloc) : NEW_SPLAT(rest, loc, &NULL_LOC);
     block->forwarding = TRUE;
     args = arg_append(p, args, new_hash(p, kwrest, loc), argsloc);
     return arg_blk_pass(args, block);
 }
 
-static NODE *
+static struct numparam_save *
 numparam_push(struct parser_params *p)
 {
     struct local_vars *local = p->lvtbl;
-    NODE *inner = local->numparam.inner;
+    struct numparam_save *save = ruby_xmalloc(sizeof(*save));
+    save->inner = local->numparam.inner;
+    save->it = local->it;
     if (!local->numparam.outer) {
         local->numparam.outer = local->numparam.current;
     }
     local->numparam.inner = 0;
     local->numparam.current = 0;
     local->it = 0;
-    return inner;
+    return save;
 }
 
 static void
-numparam_pop(struct parser_params *p, NODE *prev_inner)
+numparam_pop(struct parser_params *p, struct numparam_save *save)
 {
     struct local_vars *local = p->lvtbl;
-    if (prev_inner) {
+    if (save->inner) {
         /* prefer first one */
-        local->numparam.inner = prev_inner;
+        local->numparam.inner = save->inner;
     }
     else if (local->numparam.current) {
         /* current and inner are exclusive */
@@ -15155,7 +15612,7 @@ numparam_pop(struct parser_params *p, NODE *prev_inner)
         /* no numbered parameter */
         local->numparam.current = 0;
     }
-    local->it = 0;
+    local->it = save->it;
 }
 
 static const struct vtable *
@@ -15385,6 +15842,7 @@ reg_named_capture_assign(struct parser_params* p, VALUE regexp, const YYLTYPE *l
     arg.loc = loc;
     arg.assignable = assignable;
     onig_foreach_name(RREGEXP_PTR(regexp), reg_named_capture_assign_iter, &arg);
+    RB_GC_GUARD(regexp);
 
     if (!arg.succ_block) return 0;
     return RNODE_BLOCK(arg.succ_block)->nd_next;
@@ -15406,11 +15864,18 @@ rb_reg_named_capture_assign_iter_impl(struct parser_params *p, const char *s, lo
     NODE *node, *succ;
 
     if (!len) return ST_CONTINUE;
+
+    if (UNLIKELY(p->enc != enc)) {
+        int cr = ENC_CODERANGE_7BIT;
+        rb_str_coderange_scan_restartable(s, s + len, rb_ascii8bit_encoding(), &cr);
+        if (UNLIKELY(cr != ENC_CODERANGE_7BIT)) return ST_CONTINUE;
+    }
+
     if (!VALID_SYMNAME_P(s, len, enc, ID_LOCAL))
         return ST_CONTINUE;
 
     var = intern_cstr(s, len, enc);
-    if (len < MAX_WORD_LENGTH && rb_reserved_word(s, (int)len)) {
+    if (len <= MAX_WORD_LENGTH && rb_reserved_word(s, (int)len)) {
         if (!lvar_defined(p, var)) return ST_CONTINUE;
     }
     node = node_assign(p, assignable(p, var, 0, loc), NEW_SYM(rb_id2str(var), loc), NO_LEX_CTXT, loc);
@@ -15530,6 +15995,8 @@ parser_initialize(struct parser_params *p)
     p->node_id = 0;
     p->delayed.token = NULL;
     p->frozen_string_literal = -1; /* not specified */
+    p->pending_shareable_constant_value = -1;
+    rb_source_hash_init(&p->source_hash);
 #ifndef RIPPER
     p->error_buffer = Qfalse;
     p->end_expect_token_locations = NULL;
@@ -15545,7 +16012,6 @@ parser_initialize(struct parser_params *p)
     p->debug_buffer = Qnil;
     p->debug_output = rb_ractor_stdout();
     p->enc = rb_utf8_encoding();
-    p->exits = 0;
 }
 
 #ifdef RIPPER
@@ -15918,7 +16384,7 @@ parser_compile_error(struct parser_params *p, const rb_code_location_t *loc, con
     }
     else {
         lineno = p->ruby_sourceline;
-        column = rb_long2int(p->lex.pcur - p->lex.pbeg);
+        column = rb_len2int(p->lex.pcur - p->lex.pbeg);
     }
 
     rb_io_flush(p->debug_output);

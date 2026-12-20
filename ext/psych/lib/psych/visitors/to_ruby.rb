@@ -48,7 +48,9 @@ module Psych
           end
         end
 
-        result = deduplicate(result).freeze if @freeze
+        # Classes and modules named by !ruby/class and !ruby/module are shared
+        # by the whole process, not created by this load, so leave them alone.
+        result = deduplicate(result).freeze if @freeze && !(Module === result)
         result
       end
 
@@ -151,8 +153,13 @@ module Psych
         when nil
           register_empty(o)
         when '!omap', 'tag:yaml.org,2002:omap'
-          map = register(o, Psych::Omap.new)
+          map = register(o, class_loader.psych_omap.new)
           o.children.each { |a|
+            # An entry with a single child would be built twice, as key and
+            # as value, which is exponential when such entries are nested.
+            unless a.children&.length == 2
+              raise TypeError, "Invalid !omap entry: expected a single key/value pair"
+            end
             map[accept(a.children.first)] = accept a.children.last
           }
           map
@@ -174,7 +181,7 @@ module Psych
 
         case o.tag
         when /^!ruby\/struct:?(.*)?$/
-          klass = resolve_class($1) if $1
+          klass = resolve_subclass($1, Struct) if $1
 
           if klass
             s = register(o, klass.allocate)
@@ -217,6 +224,7 @@ module Psych
                 revive_hash(ivars, vars)
               end
             end
+            data ||= allocate_anon_data(o, members)
             ivars.each do |ivar, v|
               data.instance_variable_set ivar, v
             end
@@ -259,6 +267,12 @@ module Psych
               if klass
                 string = klass.allocate.replace value
               else
+                # The value node can carry any tag, for example !ruby/class.
+                # Without this check the instance variables below would be
+                # set on whatever shared object that tag resolved to.
+                unless value.is_a?(String)
+                  raise TypeError, "Invalid tag: expected a String for str, got #{value.class}"
+                end
                 string = value
               end
               register(o, string)
@@ -266,6 +280,7 @@ module Psych
               members[key] = value
             end
           end
+          raise TypeError, "Invalid tag: missing str" if string.nil? && !members.empty?
           init_with(string, members.map { |k,v| [k.to_s.sub(/^@/, ''),v] }, o)
         when /^!ruby\/array:(.*)$/
           klass = resolve_subclass($1, Array)
@@ -274,7 +289,9 @@ module Psych
           members = Hash[o.children.map { |c| accept c }.each_slice(2).to_a]
           list.replace members['internal']
 
-          members['ivars'].each do |ivar, v|
+          ivars = members['ivars']
+          class_loader.check_ivars(list) unless ivars.empty?
+          ivars.each do |ivar, v|
             list.instance_variable_set ivar, v
           end
           list
@@ -309,6 +326,7 @@ module Psych
             when 'elements'
               revive_hash hash, value
             when 'ivars'
+              class_loader.check_ivars(hash) unless value.children.empty?
               value.children.each_slice(2) do |k,v|
                 hash.instance_variable_set accept(k), accept(v)
               end
@@ -390,7 +408,7 @@ module Psych
           key = accept(k)
           val = accept(v)
 
-          if key == '<<' && k.tag != "tag:yaml.org,2002:str"
+          if key == '<<' && merge_key?(k)
             case v
             when Nodes::Alias, Nodes::Mapping
               begin
@@ -425,6 +443,11 @@ module Psych
         hash
       end
 
+      def merge_key? node
+        node.is_a?(Nodes::Scalar) && !node.quoted &&
+          (node.tag.nil? || node.tag == "tag:yaml.org,2002:merge")
+      end
+
       if RUBY_VERSION < '2.7'
         def deduplicate key
           if key.is_a?(String)
@@ -445,9 +468,6 @@ module Psych
         end
       end
 
-      def merge_key hash, key, val
-      end
-
       def revive klass, node
         s = register(node, klass.allocate)
         init_with(s, revive_hash({}, node, true), node)
@@ -460,6 +480,7 @@ module Psych
         if o.respond_to?(:init_with)
           o.init_with c
         else
+          class_loader.check_ivars(o) unless h.empty?
           h.each { |k,v| o.instance_variable_set(:"@#{k}", v) }
         end
         o

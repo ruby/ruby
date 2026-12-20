@@ -364,10 +364,10 @@ class Gem::RequestSet::GemDependencyAPI
 
     source_set = false
 
-    source_set ||= gem_path       name, options
-    source_set ||= gem_git        name, options
-    source_set ||= gem_git_source name, options
-    source_set ||= gem_source     name, options
+    source_set ||= gem_path name, options
+    source_set ||= git = gem_git(name, options)
+    source_set ||= git = gem_git_source(name, options)
+    source_set ||= gem_source name, options
 
     duplicate = @dependencies.include? name
 
@@ -386,6 +386,8 @@ class Gem::RequestSet::GemDependencyAPI
 
     return unless (groups & @without_groups).empty?
 
+    @git_set.add_git_gem name, *git if git
+
     pin_gem_source name, :default unless source_set
 
     gem_requires name, options
@@ -402,7 +404,8 @@ Gem dependencies file #{@path} requires #{name} more than once.
   ##
   # Handles the git: option from +options+ for gem +name+.
   #
-  # Returns +true+ if the gist or git option was handled.
+  # Returns the repository, reference and submodules to register in the git
+  # set if the gist or git option was handled.
 
   def gem_git(name, options) # :nodoc:
     if gist = options.delete(:gist)
@@ -417,9 +420,7 @@ Gem dependencies file #{@path} requires #{name} more than once.
 
     submodules = options.delete :submodules
 
-    @git_set.add_git_gem name, repository, reference, submodules
-
-    true
+    [repository, reference, submodules]
   end
 
   ##
@@ -457,7 +458,7 @@ Gem dependencies file #{@path} includes git reference for both ref/branch and ta
   # Handles a git gem option from +options+ for gem +name+ for a git source
   # registered through git_source.
   #
-  # Returns +true+ if the custom source option was handled.
+  # Returns what gem_git returns if the custom source option was handled.
 
   def gem_git_source(name, options) # :nodoc:
     return unless git_source = (@git_sources.keys & options.keys).last
@@ -470,8 +471,6 @@ Gem dependencies file #{@path} includes git reference for both ref/branch and ta
     options[:git] = git_url
 
     gem_git name, options
-
-    true
   end
 
   private :gem_git_source

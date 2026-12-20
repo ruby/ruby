@@ -46,6 +46,11 @@ class TestArity < Test::Unit::TestCase
     assert_arity(%w[1 2+],    :f, 1)
   end
 
+  def test_method_splat_err_mess
+    assert_arity(%w[2 0])    { a(1, 2, *[]) }
+    assert_arity(%w[5 0])    { a(1, 2, 3, *[4, 5]) }
+  end
+
   def test_proc_err_mess
     assert_arity(%w[0 1..2],  ->(b, c=42){}, 0)
     assert_arity(%w[1 2+],    ->(a, b, c=42, *d){}, 1)

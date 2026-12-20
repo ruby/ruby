@@ -147,7 +147,7 @@ class Gem::FakeFetcher
     data.respond_to?(:call) ? data.call : data.length
   end
 
-  def download(spec, source_uri, install_dir = Gem.dir)
+  def download(spec, source_uri, install_dir = Gem.dir, checksum: nil)
     name = File.basename spec.cache_file
     path = if Dir.pwd == install_dir # see fetch_command
       install_dir

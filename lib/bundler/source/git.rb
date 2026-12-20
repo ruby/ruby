@@ -1,18 +1,17 @@
 # frozen_string_literal: true
 
-require_relative "../vendored_fileutils"
-
 module Bundler
   class Source
     class Git < Path
       autoload :GitProxy, File.expand_path("git/git_proxy", __dir__)
 
-      attr_reader :uri, :ref, :branch, :options, :glob, :submodules
+      attr_reader :uri, :ref, :branch, :options, :glob, :submodules, :sparse_checkout
 
       def initialize(options)
         @options = options
         @checksum_store = Checksum::Store.new
-        @glob = options["glob"] || DEFAULT_GLOB
+        @sparse_checkout = normalize_sparse_checkout(options)
+        @glob = options["glob"] || sparse_checkout_glob || DEFAULT_GLOB
 
         @allow_cached = false
         @allow_remote = false
@@ -30,6 +29,7 @@ module Bundler
 
         @copied     = false
         @local      = false
+        @cached_app_cache_path = nil
       end
 
       def remote!
@@ -57,12 +57,13 @@ module Bundler
         %w[ref branch tag submodules].each do |opt|
           out << "  #{opt}: #{options[opt]}\n" if options[opt]
         end
+        @sparse_checkout&.each {|dir| out << "  sparse_checkout: #{dir}\n" }
         out << "  glob: #{@glob}\n" unless default_glob?
         out << "  specs:\n"
       end
 
       def to_gemfile
-        specifiers = %w[ref branch tag submodules glob].map do |opt|
+        specifiers = %w[ref branch tag submodules glob sparse_checkout].map do |opt|
           "#{opt}: #{options[opt]}" if options[opt]
         end
 
@@ -70,14 +71,15 @@ module Bundler
       end
 
       def hash
-        [self.class, uri, ref, branch, name, glob, submodules].hash
+        [self.class, uri, ref, branch, name, glob, submodules, sparse_checkout].hash
       end
 
       def eql?(other)
         other.is_a?(Git) && uri == other.uri && ref == other.ref &&
           branch == other.branch && name == other.name &&
           glob == other.glob &&
-          submodules == other.submodules
+          submodules == other.submodules &&
+          sparse_checkout == other.sparse_checkout
       end
 
       alias_method :==, :eql?
@@ -86,14 +88,15 @@ module Bundler
         other.is_a?(Git) && uri == other.uri &&
           name == other.name &&
           glob == other.glob &&
-          submodules == other.submodules
+          submodules == other.submodules &&
+          sparse_checkout == other.sparse_checkout
       end
 
       def to_s
         begin
-          at = humanized_ref || current_branch
-
-          rev = "at #{at}@#{shortref_for_display(revision)}"
+          at = humanized_ref
+          at = "#{at}@" if at
+          rev = "at #{at}#{shortref_for_display(revision)}"
         rescue GitError
           ""
         end
@@ -151,7 +154,14 @@ module Bundler
 
         original_path = path
         path = Pathname.new(path)
-        path = path.expand_path(Bundler.root) unless path.relative?
+        begin
+          # An empty value would expand to Bundler.root itself
+          path = path.expand_path(Bundler.root) unless path.to_s.empty?
+        rescue ArgumentError => e
+          Bundler.ui.debug(e)
+          raise GitError, "Cannot use local override for #{name} at #{path} because #{e.message}. Run " \
+            "`bundle config unset local.#{override_for(original_path)}` to remove the local override"
+        end
 
         unless branch || Bundler.settings[:disable_local_branch_check]
           raise GitError, "Cannot use local override for #{name} at #{path} because " \
@@ -277,6 +287,11 @@ module Bundler
 
         app_cache_path = app_cache_path(custom_path)
 
+        # When several gems share a single git source, this is called once per
+        # gem. Copying the repository is expensive for large repos, so skip it
+        # if we already populated this cache during the same command.
+        return if @cached_app_cache_path == app_cache_path
+
         migrate = try_migrate ? bare_repo?(app_cache_path) : false
 
         set_cache_path!(nil) if migrate
@@ -288,10 +303,12 @@ module Bundler
         git_proxy.checkout if migrate || requires_checkout?
         git_proxy.copy_to(app_cache_path, @submodules)
         serialize_gemspecs_in(app_cache_path)
+
+        @cached_app_cache_path = app_cache_path
       end
 
       def checkout
-        Bundler.ui.debug "  * Checking out revision: #{ref}"
+        Bundler.ui.debug ref ? "  * Checking out revision: #{ref}" : "  * Checking out revision"
         if use_app_cache? && !bare_repo?(app_cache_path)
           SharedHelpers.filesystem_access(install_path.dirname) do |p|
             FileUtils.mkdir_p(p)
@@ -325,7 +342,7 @@ module Bundler
 
       def serialize_gemspecs_in(destination)
         destination = destination.expand_path(Bundler.root) if destination.relative?
-        Dir["#{destination}/#{@glob}"].each do |spec_path|
+        SharedHelpers.glob_files_in_dir(@glob, destination.to_s).each do |spec_path|
           # Evaluate gemspecs and cache the result. Gemspecs
           # in git might require git or other dependencies.
           # The gemspecs we cache should already be evaluated.
@@ -381,7 +398,30 @@ module Bundler
       end
 
       def shortref_for_path(ref)
-        ref[0..11]
+        shortref = ref[0..11]
+        return shortref unless @sparse_checkout
+
+        # Checkouts of the same revision with different cones hold different files
+        "#{shortref}-#{Bundler::Digest.sha1(@sparse_checkout.join("\n"))[0..7]}"
+      end
+
+      def normalize_sparse_checkout(options)
+        return unless options["sparse_checkout"]
+
+        dirs = Array(options["sparse_checkout"])
+        unless dirs.any? && dirs.all? {|dir| dir.is_a?(String) && !dir.empty? }
+          raise GemfileError, "The :sparse_checkout option must be a directory or an array of directories, " \
+            "but #{options["sparse_checkout"].inspect} was given"
+        end
+
+        options["sparse_checkout"] = dirs
+      end
+
+      def sparse_checkout_glob
+        return unless @sparse_checkout
+
+        dirs = @sparse_checkout.size == 1 ? @sparse_checkout.first : "{#{@sparse_checkout.join(",")}}"
+        "#{dirs}/#{DEFAULT_GLOB}"
       end
 
       def glob_for_display
@@ -410,10 +450,6 @@ module Bundler
         options["revision"]
       end
 
-      def cached?
-        cache_path.exist?
-      end
-
       def git_proxy
         @git_proxy ||= GitProxy.new(cache_path, uri, options, locked_revision, self)
       end
@@ -428,10 +464,12 @@ module Bundler
       def validate_spec(_spec); end
 
       def load_gemspec(file)
-        dirname = Pathname.new(file).dirname
-        SharedHelpers.chdir(dirname.to_s) do
-          stub = Gem::StubSpecification.gemspec_stub(file, install_path.parent, install_path.parent)
-          stub.full_gem_path = dirname.expand_path(root).to_s
+        # Expand the path before the chdir below, since resolving it inside the
+        # block would base it on the gemspec directory instead of `root`.
+        gemspec_path = Pathname.new(file).expand_path(root)
+        SharedHelpers.chdir(gemspec_path.dirname.to_s) do
+          stub = Gem::StubSpecification.gemspec_stub(gemspec_path.to_s, install_path.parent, install_path.parent)
+          stub.full_gem_path = gemspec_path.dirname.to_s
           StubSpecification.from_stub(stub)
         end
       end

@@ -127,8 +127,8 @@ The affected global variables are:
   Note that <tt>$0</tt> is quite different;
   it returns the name of the currently executing program.
 
-These variables, except for <tt>$~</tt>, are shorthands for methods of
-<tt>$~</tt>.  See MatchData@Global+variables+equivalence.
+These variables, except for <tt>$~</tt>, are shorthands for instance methods
+in class MatchData.
 
 Examples:
 
@@ -452,7 +452,7 @@ ex. (?<=a|bc) is OK. (?<=aaa(?:b|cd)) is not allowed.
     /ab\Kc/.match('abc')    # => #<MatchData "c">
     /(?<=ab)c/.match('abc') # => #<MatchData "c">
 
-  These match same string and <tt>$&</tt> equals <tt>'c'</tt>,
+  These match the same string and <tt>$&</tt> equals <tt>'c'</tt>,
   while the matched position is different.
 
   As are the following two regexps:
@@ -560,10 +560,7 @@ Quantifier matching may be greedy, lazy, or possessive:
 
 More:
 
-- About greedy and lazy matching, see
-  {Choosing Minimal or Maximal Repetition}[https://www.oreilly.com/library/view/regular-expressions-cookbook/9780596802837/ch02s13.html].
-- About possessive matching, see
-  {Eliminate Needless Backtracking}[https://www.oreilly.com/library/view/regular-expressions-cookbook/9780596802837/ch02s14.html].
+- See {Mastering Quantifiers}[https://www.rexegg.com/regex-quantifiers.php].
 
 === Groups and Captures
 
@@ -634,14 +631,16 @@ such a reference is called a +backreference+:
 This table shows how each subexpression in the regexp above
 matches a substring in the target string:
 
-  | Subexpression in Regexp   | Matching Substring in Target String |
-  |---------------------------|-------------------------------------|
-  |       First '[csh]'       |            Character 'c'            |
-  |          '(..)'           |        First substring 'at'         |
-  |      First space ' '      |      First space character ' '      |
-  |       Second '[csh]'      |            Character 's'            |
-  | '\1' (backreference 'at') |        Second substring 'at'        |
-  |           ' in'           |            Substring ' in'          |
+  ┌───────────────────────────┬─────────────────────────────────────┐
+  │ Subexpression in Regexp   │ Matching Substring in Target String │
+  ├───────────────────────────┼─────────────────────────────────────┤
+  │       First '[csh]'       │            Character 'c'            │
+  │          '(..)'           │        First substring 'at'         │
+  │      First space ' '      │      First space character ' '      │
+  │       Second '[csh]'      │            Character 's'            │
+  │ '\1' (backreference 'at') │        Second substring 'at'        │
+  │           ' in'           │            Substring ' in'          │
+  └───────────────────────────┴─────────────────────────────────────┘
 
 A regexp may contain any number of groups:
 
@@ -703,7 +702,7 @@ unless the entire subexpression must be abandoned and subsequently revisited.
 
 In this way _subexpression_ is treated as a non-divisible whole.
 Atomic grouping is typically used to optimise patterns
-to prevent needless backtracking .
+to prevent needless backtracking.
 
 Example (without atomic grouping):
 
@@ -885,10 +884,10 @@ Letters:
 
 - +L+, +Letter+: +LC+, +Lm+, or +Lo+.
 - +LC+, +Cased_Letter+: +Ll+, +Lt+, or +Lu+.
-- {Lu, Lowercase_Letter}[https://www.compart.com/en/unicode/category/Ll].
-- {Lu, Modifier_Letter}[https://www.compart.com/en/unicode/category/Lm].
-- {Lu, Other_Letter}[https://www.compart.com/en/unicode/category/Lo].
-- {Lu, Titlecase_Letter}[https://www.compart.com/en/unicode/category/Lt].
+- {Ll, Lowercase_Letter}[https://www.compart.com/en/unicode/category/Ll].
+- {Lm, Modifier_Letter}[https://www.compart.com/en/unicode/category/Lm].
+- {Lo, Other_Letter}[https://www.compart.com/en/unicode/category/Lo].
+- {Lt, Titlecase_Letter}[https://www.compart.com/en/unicode/category/Lt].
 - {Lu, Uppercase_Letter}[https://www.compart.com/en/unicode/category/Lu].
 
 Marks:
@@ -896,7 +895,7 @@ Marks:
 - +M+, +Mark+: +Mc+, +Me+, or +Mn+.
 - {Mc, Spacing_Mark}[https://www.compart.com/en/unicode/category/Mc].
 - {Me, Enclosing_Mark}[https://www.compart.com/en/unicode/category/Me].
-- {Mn, Nonapacing_Mark}[https://www.compart.com/en/unicode/category/Mn].
+- {Mn, Nonspacing_Mark}[https://www.compart.com/en/unicode/category/Mn].
 
 Numbers:
 
@@ -999,7 +998,7 @@ The POSIX bracket expressions:
 
 - <tt>/[[:print:]]/</tt>: Matches <tt>/[[:graph:]]/</tt> or space character.
 
-- <tt>/[[:punct:]]/</tt>: Matches any (Unicode punctuation character}[https://www.compart.com/en/unicode/category/Po]:
+- <tt>/[[:punct:]]/</tt>: Matches any {Unicode punctuation character}[https://www.compart.com/en/unicode/category/Po]:
 
 Ruby also supports these (non-POSIX) bracket expressions:
 
@@ -1020,8 +1019,7 @@ Ruby also supports these (non-POSIX) bracket expressions:
 
 A comment may be included in a regexp pattern
 using the <tt>(?#</tt>_comment_<tt>)</tt> construct,
-where _comment_ is a substring that is to be ignored.
-arbitrary text ignored by the regexp engine:
+where _comment_ is arbitrary text ignored by the regexp engine:
 
   /foo(?#Ignore me)bar/.match('foobar') # => #<MatchData "foobar">
 
@@ -1221,11 +1219,23 @@ in the second argument for Regexp.new:
   s.encoding   # => #<Encoding:UTF-8>
   re.match(s)  # Raises Encoding::CompatibilityError.
 
+== Untrusted Patterns
+
+Passing untrusted input as a pattern is generally not recommended.
+This applies wherever a string is compiled into a regexp:
+Regexp.new and Regexp.compile, interpolation in a regexp literal,
+and methods that compile a string argument, such as String#match and String#match?.
+
+See {Untrusted patterns}[rdoc-ref:security/security.rdoc@Untrusted+patterns].
+
 == Timeouts
 
-When either a regexp source or a target string comes from untrusted input,
-malicious values could become a denial-of-service attack;
-to prevent such an attack, it is wise to set a timeout.
+When using a regexp to match untrusted input, you should set a timeout
+to avoid excessive backtracking;
+otherwise, a malicious user can provide a target string
+that causes a denial-of-service attack.
+Note that the timeout is not set by default
+because an appropriate limit highly depends on an application requirement and context.
 
 \Regexp has two timeout values:
 
@@ -1244,11 +1254,13 @@ to prevent such an attack, it is wise to set a timeout.
 When regexp.timeout is +nil+, the timeout "falls through" to Regexp.timeout;
 when regexp.timeout is non-+nil+, that value controls timing out:
 
-  | regexp.timeout Value | Regexp.timeout Value |            Result           |
-  |----------------------|----------------------|-----------------------------|
-  |         nil          |          nil         |       Never times out.      |
-  |         nil          |         Float        | Times out in Float seconds. |
-  |        Float         |          Any         | Times out in Float seconds. |
+  ┌──────────────────────┬──────────────────────┬─────────────────────────────┐
+  │ regexp.timeout Value │ Regexp.timeout Value │            Result           │
+  ├──────────────────────┼──────────────────────┼─────────────────────────────┤
+  │         nil          │          nil         │       Never times out.      │
+  │         nil          │         Float        │ Times out in Float seconds. │
+  │        Float         │          Any         │ Times out in Float seconds. │
+  └──────────────────────┴──────────────────────┴─────────────────────────────┘
 
 == Optimization
 

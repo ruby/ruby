@@ -3,10 +3,12 @@ use crate::asm::arm64::*;
 use crate::codegen::split_patch_point;
 use crate::cruby::*;
 use crate::backend::lir::*;
+use crate::backend::parcopy;
 use crate::options::asm_dump;
 use crate::stats::{CompileError, trace_compile_phase};
 use crate::virtualmem::CodePtr;
 use crate::cast::*;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 // Use the arm64 register type for this platform
 pub type Reg = A64Reg;
@@ -22,13 +24,15 @@ pub const EC: Opnd = Opnd::Reg(X20_REG);
 pub const SP: Opnd = Opnd::Reg(X21_REG);
 
 // C argument registers on this platform
-pub const C_ARG_OPNDS: [Opnd; 6] = [
+pub const C_ARG_OPNDS: [Opnd; 8] = [
     Opnd::Reg(X0_REG),
     Opnd::Reg(X1_REG),
     Opnd::Reg(X2_REG),
     Opnd::Reg(X3_REG),
     Opnd::Reg(X4_REG),
-    Opnd::Reg(X5_REG)
+    Opnd::Reg(X5_REG),
+    Opnd::Reg(X6_REG),
+    Opnd::Reg(X7_REG)
 ];
 
 // Make sure we're using the same c args everywhere
@@ -51,14 +55,12 @@ impl CodeBlock {
     pub fn jmp_ptr_bytes(&self) -> usize {
         // b instruction's offset is encoded as imm26 times 4. It can jump to
         // +/-128MiB, so this can be used when --zjit-exec-mem-size <= 128.
-        /*
-        let num_insns = if b_offset_fits_bits(self.virtual_region_size() as i64 / 4) {
+        // The widest in-region branch spans the region minus one instruction.
+        let num_insns = if b_offset_fits_bits((self.virtual_region_size() as i64 - 4) / 4) {
             1 // b instruction
         } else {
             5 // 4 instructions to load a 64-bit absolute address + br instruction
         };
-        */
-        let num_insns = 5; // TODO: support virtual_region_size() check
         num_insns * 4
     }
 
@@ -101,44 +103,22 @@ impl From<&Opnd> for A64Opnd {
     }
 }
 
-/// Call emit_jmp_ptr and immediately invalidate the written range.
-/// This is needed when next_page also moves other_cb that is not invalidated
-/// by compile_with_regs. Doing it here allows you to avoid invalidating a lot
-/// more than necessary when other_cb jumps from a position early in the page.
-/// This invalidates a small range of cb twice, but we accept the small cost.
-fn emit_jmp_ptr_with_invalidation(cb: &mut CodeBlock, dst_ptr: CodePtr) {
-    let start = cb.get_write_ptr();
-    emit_jmp_ptr(cb, dst_ptr, true);
-    let end = cb.get_write_ptr();
-    unsafe { rb_jit_icache_invalidate(start.raw_ptr(cb) as _, end.raw_ptr(cb) as _) };
-}
-
-fn emit_jmp_ptr(cb: &mut CodeBlock, dst_ptr: CodePtr, padding: bool) {
-    let src_addr = cb.get_write_ptr().as_offset();
-    let dst_addr = dst_ptr.as_offset();
+fn emit_jmp_ptr(cb: &mut CodeBlock, dst_ptr: CodePtr) {
+    let src_offset = cb.get_write_ptr().as_offset();
+    let dst_offset = dst_ptr.as_offset();
 
     // If the offset is short enough, then we'll use the
     // branch instruction. Otherwise, we'll move the
     // destination into a register and use the branch
     // register instruction.
-    let num_insns = if b_offset_fits_bits((dst_addr - src_addr) / 4) {
-        b(cb, InstructionOffset::from_bytes((dst_addr - src_addr) as i32));
+    if b_offset_fits_bits((dst_offset - src_offset) / 4) {
+        b(cb, InstructionOffset::from_bytes((dst_offset - src_offset) as i32));
         1
     } else {
-        let num_insns = emit_load_value(cb, Assembler::EMIT_OPND, dst_addr as u64);
+        let num_insns = emit_load_value(cb, Assembler::EMIT_OPND, dst_ptr.raw_ptr(cb).addr().as_u64());
         br(cb, Assembler::EMIT_OPND);
         num_insns + 1
     };
-
-    if padding {
-        // Make sure it's always a consistent number of
-        // instructions in case it gets patched and has to
-        // use the other branch.
-        assert!(num_insns * 4 <= cb.jmp_ptr_bytes());
-        for _ in num_insns..(cb.jmp_ptr_bytes() / 4) {
-            nop(cb);
-        }
-    }
 }
 
 /// Emit the required instructions to load the given value into the
@@ -192,8 +172,7 @@ fn emit_load_value(cb: &mut CodeBlock, rd: A64Opnd, value: u64) -> usize {
 }
 
 /// List of registers that can be used for register allocation.
-/// This has the same number of registers for x86_64 and arm64.
-/// SCRATCH_OPND, SCRATCH1_OPND, and EMIT_OPND are excluded.
+/// SCRATCH0_OPND, SCRATCH1_OPND, SCRATCH2_OPND, and EMIT_OPND are excluded.
 pub const ALLOC_REGS: &[Reg] = &[
     X0_REG,
     X1_REG,
@@ -201,6 +180,8 @@ pub const ALLOC_REGS: &[Reg] = &[
     X3_REG,
     X4_REG,
     X5_REG,
+    X6_REG,
+    X7_REG,
     X11_REG,
     X12_REG,
 ];
@@ -209,11 +190,31 @@ pub const ALLOC_REGS: &[Reg] = &[
 /// [`Assembler::arm64_scratch_split`] or [`Assembler::new_with_scratch_reg`].
 const SCRATCH0_OPND: Opnd = Opnd::Reg(X15_REG);
 const SCRATCH1_OPND: Opnd = Opnd::Reg(X17_REG);
-
-/// A scratch register available for use by resolve_ssa to break register copy cycles.
-/// Must not overlap with ALLOC_REGS or other preserved registers.
-pub const SCRATCH_REG: Reg = X15_REG;
 const SCRATCH2_OPND: Opnd = Opnd::Reg(X14_REG);
+
+/// Cached answer to whether the CPU implements FEAT_LSE (the Armv8.1 Large System Extensions),
+/// which provides single-instruction atomic add. Tests store to it directly to pick a lowering.
+static CPU_HAS_LSE: AtomicU8 = AtomicU8::new(LSE_UNKNOWN);
+const LSE_UNKNOWN: u8 = 0;
+const LSE_ABSENT: u8 = 1;
+const LSE_PRESENT: u8 = 2;
+
+/// Return true if the CPU implements FEAT_LSE, detecting it on first use.
+fn cpu_has_lse() -> bool {
+    // Relaxed is enough: std has a Sync cache anyways.
+    match CPU_HAS_LSE.load(Ordering::Relaxed) {
+        LSE_UNKNOWN => {
+            let has_lse = std::arch::is_aarch64_feature_detected!("lse");
+            CPU_HAS_LSE.store(if has_lse { LSE_PRESENT } else { LSE_ABSENT }, Ordering::Relaxed);
+            has_lse
+        }
+        state => state == LSE_PRESENT,
+    }
+}
+
+/// A scratch register for `handle_caller_saved_regs` to save a CCall return value
+/// across survivor pops. Must not overlap with ALLOC_REGS or other preserved registers.
+pub const SCRATCH_REG: Reg = X15_REG;
 
 impl Assembler {
     const MAX_FRAME_STACK_SLOTS: usize = 2048;
@@ -230,6 +231,8 @@ impl Assembler {
     /// Return true if opnd contains a scratch reg
     pub fn has_scratch_reg(opnd: Opnd) -> bool {
         Self::has_reg(opnd, SCRATCH0_OPND.unwrap_reg())
+            || Self::has_reg(opnd, SCRATCH1_OPND.unwrap_reg())
+            || Self::has_reg(opnd, SCRATCH2_OPND.unwrap_reg())
     }
 
     /// Get the list of registers from which we will allocate on this platform
@@ -304,7 +307,7 @@ impl Assembler {
                 Opnd::Mem(_) => split_load_operand(asm, opnd),
                 Opnd::Imm(imm) => {
                     if imm == 0 {
-                        Opnd::Reg(XZR_REG)
+                        Opnd::Reg(if dest_num_bits < 64 { WZR_REG } else { XZR_REG })
                     } else if (dest_num_bits == 64 &&
                                 BitmaskImmediate::try_from(imm as u64).is_ok()) ||
                             (dest_num_bits == 32 &&
@@ -549,28 +552,13 @@ impl Assembler {
                     }
                 },
                 Insn::Load { opnd, .. } |
-                Insn::LoadInto { opnd, .. } => {
+                Insn::LoadInto { opnd, .. } |
+                Insn::LoadSExt { opnd, .. } => {
                     *opnd = match opnd {
                         Opnd::Mem(_) => split_memory_address(asm, *opnd),
                         _ => *opnd
                     };
                     asm.push_insn(insn);
-                },
-                Insn::LoadSExt { opnd, out } => {
-                    match opnd {
-                        // We only want to sign extend if the operand is a
-                        // register, instruction output, or memory address that
-                        // is 32 bits. Otherwise we'll just load the value
-                        // directly since there's no need to sign extend.
-                        Opnd::Reg(Reg { num_bits: 32, .. }) |
-                        Opnd::VReg { num_bits: 32, .. } |
-                        Opnd::Mem(Mem { num_bits: 32, .. }) => {
-                            asm.push_insn(insn);
-                        },
-                        _ => {
-                            asm.push_insn(Insn::Load { opnd: *opnd, out: *out });
-                        }
-                    };
                 },
                 Insn::Mov { dest, src } => {
                     match (&dest, &src) {
@@ -606,6 +594,7 @@ impl Assembler {
                             let value = match *src {
                                 // Unlike other instructions, we can avoid splitting this case, using movz.
                                 Opnd::UImm(uimm) if uimm <= 0xffff => *src,
+                                 Opnd::Imm( imm) if  imm <= 0xffff => *src,
                                 _ => split_bitmask_immediate(asm, *src, dest.rm_num_bits()),
                             };
                             asm.mov(*dest, value);
@@ -624,7 +613,8 @@ impl Assembler {
                 },
                 Insn::LShift { opnd, .. } |
                 Insn::RShift { opnd, .. } |
-                Insn::URShift { opnd, .. } => {
+                Insn::URShift { opnd, .. } |
+                Insn::ByteSwap { opnd, .. } => {
                     // The operand must be in a register, so
                     // if we get anything else we need to load it first.
                     *opnd = split_load_operand(asm, *opnd);
@@ -666,8 +656,7 @@ impl Assembler {
     /// VRegs, most splits should happen in [`Self::arm64_split`]. However, some instructions
     /// need to be split with registers after `alloc_regs`, e.g. for `compile_exits`, so this
     /// splits them and uses scratch registers for it.
-    /// Linearizes all blocks into a single giant block.
-    fn arm64_scratch_split(self) -> Assembler {
+    fn arm64_scratch_split(&mut self, block_order: &[BlockId]) {
         /// If opnd is Opnd::Mem with a too large disp, make the disp smaller using lea.
         fn split_large_disp(asm: &mut Assembler, opnd: Opnd, scratch_opnd: Opnd) -> Opnd {
             match opnd {
@@ -726,6 +715,20 @@ impl Assembler {
             }
         }
 
+        /// Lower a CPushPair operand into something STP can encode: a register,
+        /// or a zero immediate (the zero register). Anything else is loaded
+        /// into scratch_opnd.
+        fn split_push_operand(asm: &mut Assembler, opnd: Opnd, scratch_opnd: Opnd) -> Opnd {
+            match opnd {
+                Opnd::Reg(_) | Opnd::UImm(0) | Opnd::Imm(0) => opnd,
+                Opnd::Mem(_) => split_memory_read(asm, opnd, scratch_opnd),
+                _ => {
+                    asm.load_into(scratch_opnd, opnd);
+                    scratch_opnd
+                }
+            }
+        }
+
         /// If opnd is Opnd::Mem, set scratch_reg to *opnd. Return Some(Opnd::Mem) if it needs to be written back from scratch_reg.
         fn split_memory_write(opnd: &mut Opnd, scratch_opnd: Opnd) -> Option<Opnd> {
             if let Opnd::Mem(_) = opnd {
@@ -737,169 +740,228 @@ impl Assembler {
             }
         }
 
-        let mut asm_local = Assembler::new_with_asm_without_blocks(&self);
-        asm_local.accept_scratch_reg = true;
+        self.accept_scratch_reg = true;
 
-        // Create one giant block to linearize everything into
-        asm_local.new_block_without_id("linearized");
+        // Split each block in place
+        for &block_id in block_order {
+            self.set_current_block(block_id);
 
-        let asm = &mut asm_local;
+            // Take the block's instructions out so the block can be rebuilt
+            // in place with push_insn while we iterate over the old ones.
+            let insns = std::mem::take(&mut self.basic_blocks[block_id.0].insns);
+            self.basic_blocks[block_id.0].insn_ids.clear();
 
-        // Get linearized instructions with branch parameters expanded into ParallelMov
-        let linearized_insns = self.linearize_instructions();
+            let asm = &mut *self;
 
-        // Process each linearized instruction
-        for (idx, insn) in linearized_insns.iter().enumerate() {
-            let mut insn = insn.clone();
-            match &mut insn {
-                Insn::Add { left, right, out } |
-                Insn::Sub { left, right, out } |
-                Insn::And { left, right, out } |
-                Insn::Or { left, right, out } |
-                Insn::Xor { left, right, out } |
-                Insn::CSelZ  { truthy: left, falsy: right, out } |
-                Insn::CSelNZ { truthy: left, falsy: right, out } |
-                Insn::CSelE  { truthy: left, falsy: right, out } |
-                Insn::CSelNE { truthy: left, falsy: right, out } |
-                Insn::CSelL  { truthy: left, falsy: right, out } |
-                Insn::CSelLE { truthy: left, falsy: right, out } |
-                Insn::CSelG  { truthy: left, falsy: right, out } |
-                Insn::CSelGE { truthy: left, falsy: right, out } => {
-                    *left = split_memory_read(asm, *left, SCRATCH0_OPND);
-                    *right = split_memory_read(asm, *right, SCRATCH1_OPND);
-                    let mem_out = split_memory_write(out, SCRATCH0_OPND);
+            for (idx, insn) in insns.iter().enumerate() {
+                let mut insn = insn.clone();
+                match &mut insn {
+                    Insn::Add { left, right, out } |
+                    Insn::Sub { left, right, out } |
+                    Insn::And { left, right, out } |
+                    Insn::Or { left, right, out } |
+                    Insn::Xor { left, right, out } |
+                    Insn::CSelZ  { truthy: left, falsy: right, out } |
+                    Insn::CSelNZ { truthy: left, falsy: right, out } |
+                    Insn::CSelE  { truthy: left, falsy: right, out } |
+                    Insn::CSelNE { truthy: left, falsy: right, out } |
+                    Insn::CSelL  { truthy: left, falsy: right, out } |
+                    Insn::CSelLE { truthy: left, falsy: right, out } |
+                    Insn::CSelG  { truthy: left, falsy: right, out } |
+                    Insn::CSelGE { truthy: left, falsy: right, out } => {
+                        *left = split_memory_read(asm, *left, SCRATCH0_OPND);
+                        *right = split_memory_read(asm, *right, SCRATCH1_OPND);
+                        let mem_out = split_memory_write(out, SCRATCH0_OPND);
 
-                    asm.push_insn(insn);
+                        asm.push_insn(insn);
 
-                    if let Some(mem_out) = mem_out {
-                        let mem_out = split_stack_membase(asm, mem_out, SCRATCH1_OPND);
-                        asm.store(mem_out, SCRATCH0_OPND);
-                    }
-                }
-                Insn::Mul { left, right, out } => {
-                    *left = split_memory_read(asm, *left, SCRATCH0_OPND);
-                    *right = split_memory_read(asm, *right, SCRATCH1_OPND);
-                    let mem_out = split_memory_write(out, SCRATCH0_OPND);
-                    let reg_out = out.clone();
-
-                    asm.push_insn(insn);
-
-                    if let Some(mem_out) = mem_out {
-                        let mem_out = split_stack_membase(asm, mem_out, SCRATCH1_OPND);
-                        asm.store(mem_out, SCRATCH0_OPND);
-                    };
-
-                    // If the next instruction is JoMul
-                    if idx + 1 < linearized_insns.len() && matches!(linearized_insns[idx + 1], Insn::JoMul(_)) {
-                        // Produce a register that is all zeros or all ones
-                        // Based on the sign bit of the 64-bit mul result
-                        asm.push_insn(Insn::RShift { out: SCRATCH0_OPND, opnd: reg_out, shift: Opnd::UImm(63) });
-                    }
-                }
-                Insn::LShift { opnd, out, .. } |
-                Insn::RShift { opnd, out, .. } => {
-                    *opnd = split_memory_read(asm, *opnd, SCRATCH0_OPND);
-                    let mem_out = split_memory_write(out, SCRATCH0_OPND);
-
-                    asm.push_insn(insn);
-
-                    if let Some(mem_out) = mem_out {
-                        let mem_out = split_stack_membase(asm, mem_out, SCRATCH1_OPND);
-                        asm.store(mem_out, SCRATCH0_OPND);
-                    }
-                }
-                Insn::Cmp { left, right } |
-                Insn::Test { left, right } => {
-                    *left = split_memory_read(asm, *left, SCRATCH0_OPND);
-                    *right = split_memory_read(asm, *right, SCRATCH1_OPND);
-                    asm.push_insn(insn);
-                }
-                // For compile_exits, support splitting simple C arguments here
-                Insn::CCall { data } if !data.opnds.is_empty() => {
-                    for (i, opnd) in data.opnds.iter().enumerate() {
-                        asm.load_into(C_ARG_OPNDS[i], *opnd);
-                    }
-                    data.opnds = vec![];
-                    asm.push_insn(insn);
-                }
-                // For compile_exits, support splitting simple return values here
-                Insn::CRet(opnd) => {
-                    match opnd {
-                        Opnd::Reg(C_RET_REG) => {},
-                        _ => asm.load_into(C_RET_OPND, *opnd),
-                    }
-                    asm.cret(C_RET_OPND);
-                }
-                Insn::Lea { opnd, out } => {
-                    *opnd = split_only_stack_membase(asm, *opnd, SCRATCH0_OPND);
-                    let mem_out = split_memory_write(out, SCRATCH0_OPND);
-
-                    asm.push_insn(insn);
-
-                    if let Some(mem_out) = mem_out {
-                        let mem_out = split_stack_membase(asm, mem_out, SCRATCH1_OPND);
-                        asm.store(mem_out, SCRATCH0_OPND);
-                    }
-                }
-                Insn::Load { opnd, out } |
-                Insn::LoadInto { opnd, dest: out } => {
-                    *opnd = split_stack_membase(asm, *opnd, SCRATCH0_OPND);
-                    *out = split_stack_membase(asm, *out, SCRATCH1_OPND);
-
-                    if let Opnd::Mem(_) = out {
-                        // If NATIVE_STACK_PTR is used as a source for Store, it's handled as xzr, storeing zero.
-                        // To save the content of NATIVE_STACK_PTR, we need to load it into another register first.
-                        if *opnd == NATIVE_STACK_PTR {
-                            asm.load_into(SCRATCH0_OPND, NATIVE_STACK_PTR);
-                            *opnd = SCRATCH0_OPND;
-                        }
-                        asm.store(*out, *opnd);
-                    } else {
-                        // If in and out are the same, this is a redundant mov
-                        if opnd != out {
-                            asm.push_insn(insn);
+                        if let Some(mem_out) = mem_out {
+                            let mem_out = split_stack_membase(asm, mem_out, SCRATCH1_OPND);
+                            asm.store(mem_out, SCRATCH0_OPND);
                         }
                     }
-                }
-                &mut Insn::IncrCounter { mem, value } => {
-                    // Convert Opnd::const_ptr into Opnd::Mem.
-                    // It's split here to support IncrCounter in compile_exits.
-                    assert!(matches!(mem, Opnd::UImm(_)));
-                    asm.load_into(SCRATCH0_OPND, mem);
-                    asm.lea_into(SCRATCH0_OPND, Opnd::mem(64, SCRATCH0_OPND, 0));
+                    Insn::Mul { left, right, out } => {
+                        *left = split_memory_read(asm, *left, SCRATCH0_OPND);
+                        *right = split_memory_read(asm, *right, SCRATCH1_OPND);
+                        let mem_out = split_memory_write(out, SCRATCH0_OPND);
+                        let reg_out = out.clone();
 
-                    // Create a local loop to atomically increment a counter using SCRATCH1_OPND to check if it succeeded.
-                    // Note that arm64_emit will peek at the next Cmp to set a status into SCRATCH1_OPND on IncrCounter.
-                    let label = asm.new_label("incr_counter_loop");
-                    asm.write_label(label.clone());
-                    asm.incr_counter(SCRATCH0_OPND, value);
-                    asm.cmp(SCRATCH1_OPND, 0.into());
-                    asm.push_insn(Insn::Jne(label));
-                }
-                Insn::Store { dest, src } => {
-                    *dest = split_stack_membase(asm, *dest, SCRATCH0_OPND);
-                    *src = split_stack_membase(asm, *src, SCRATCH1_OPND);
-                    asm.push_insn(insn);
-                }
-                Insn::Mov { dest, src } => {
-                    *src = split_stack_membase(asm, *src, SCRATCH0_OPND);
-                    *dest = split_stack_membase(asm, *dest, SCRATCH1_OPND);
-                    match dest {
-                        Opnd::Reg(_) => asm.load_into(*dest, *src),
-                        Opnd::Mem(_) => asm.store(*dest, *src),
-                        _ => asm.push_insn(insn),
+                        asm.push_insn(insn);
+
+                        if let Some(mem_out) = mem_out {
+                            let mem_out = split_stack_membase(asm, mem_out, SCRATCH1_OPND);
+                            asm.store(mem_out, SCRATCH0_OPND);
+                        };
+
+                        // If the next instruction is JoMul
+                        if idx + 1 < insns.len() && matches!(insns[idx + 1], Insn::JoMul(_)) {
+                            // Produce a register that is all zeros or all ones
+                            // Based on the sign bit of the 64-bit mul result
+                            asm.push_insn(Insn::RShift { out: SCRATCH0_OPND, opnd: reg_out, shift: Opnd::UImm(63) });
+                        }
                     }
-                }
-                &mut Insn::PatchPoint(ref data) => {
-                    split_patch_point(asm, &data.target, data.invariant, data.version);
-                }
-                _ => {
-                    asm.push_insn(insn);
+                    Insn::LShift { opnd, out, .. } |
+                    Insn::RShift { opnd, out, .. } |
+                    Insn::URShift { opnd, out, .. } |
+                    Insn::Not { opnd, out } |
+                    Insn::ByteSwap { opnd, out } => {
+                        *opnd = split_memory_read(asm, *opnd, SCRATCH0_OPND);
+                        let mem_out = split_memory_write(out, SCRATCH0_OPND);
+
+                        asm.push_insn(insn);
+
+                        if let Some(mem_out) = mem_out {
+                            let mem_out = split_stack_membase(asm, mem_out, SCRATCH1_OPND);
+                            asm.store(mem_out, SCRATCH0_OPND);
+                        }
+                    }
+                    Insn::LoadSExt { opnd, out } => {
+                        *opnd = split_stack_membase(asm, *opnd, SCRATCH0_OPND);
+                        let mem_out = split_memory_write(out, SCRATCH0_OPND);
+
+                        asm.push_insn(insn);
+
+                        if let Some(mem_out) = mem_out {
+                            let mem_out = split_stack_membase(asm, mem_out, SCRATCH1_OPND);
+                            asm.store(mem_out, SCRATCH0_OPND);
+                        }
+                    }
+                    Insn::Cmp { left, right } |
+                    Insn::Test { left, right } => {
+                        *left = split_memory_read(asm, *left, SCRATCH0_OPND);
+                        *right = split_memory_read(asm, *right, SCRATCH1_OPND);
+                        asm.push_insn(insn);
+                    }
+                    // For compile_exits, support splitting simple C arguments here
+                    Insn::CCall { data } if !data.opnds.is_empty() => {
+                        for (i, opnd) in data.opnds.iter().enumerate() {
+                            asm.load_into(C_ARG_OPNDS[i], *opnd);
+                        }
+                        data.opnds = vec![];
+                        asm.push_insn(insn);
+                    }
+                    Insn::CPushPair(opnd0, opnd1) => {
+                        if let Some(opnd0) = opnd0 {
+                            *opnd0 = split_push_operand(asm, *opnd0, SCRATCH0_OPND);
+                        }
+                        *opnd1 = split_push_operand(asm, *opnd1, SCRATCH1_OPND);
+                        asm.push_insn(insn);
+                    }
+                    // For compile_exits, support splitting simple return values here
+                    Insn::CRet(opnd) => {
+                        match opnd {
+                            Opnd::Reg(C_RET_REG) => {},
+                            _ => asm.load_into(C_RET_OPND, *opnd),
+                        }
+                        asm.cret(C_RET_OPND);
+                    }
+                    Insn::Lea { opnd, out } => {
+                        *opnd = split_only_stack_membase(asm, *opnd, SCRATCH0_OPND);
+                        let mem_out = split_memory_write(out, SCRATCH0_OPND);
+
+                        asm.push_insn(insn);
+
+                        if let Some(mem_out) = mem_out {
+                            let mem_out = split_stack_membase(asm, mem_out, SCRATCH1_OPND);
+                            asm.store(mem_out, SCRATCH0_OPND);
+                        }
+                    }
+                    Insn::Load { opnd, out } |
+                    Insn::LoadInto { opnd, dest: out } => {
+                        *opnd = split_stack_membase(asm, *opnd, SCRATCH0_OPND);
+                        *out = split_stack_membase(asm, *out, SCRATCH1_OPND);
+
+                        if let Opnd::Mem(_) = out {
+                            // If NATIVE_STACK_PTR is used as a source for Store, it's handled as xzr, storeing zero.
+                            // To save the content of NATIVE_STACK_PTR, we need to load it into another register first.
+                            if *opnd == NATIVE_STACK_PTR {
+                                asm.load_into(SCRATCH0_OPND, NATIVE_STACK_PTR);
+                                *opnd = SCRATCH0_OPND;
+                            }
+                            asm.store(*out, *opnd);
+                        } else {
+                            // If in and out are the same, this is a redundant mov
+                            if opnd != out {
+                                asm.push_insn(insn);
+                            }
+                        }
+                    }
+                    &mut Insn::IncrCounter { mem, value } => {
+                        // It's split here to support IncrCounter in compile_exits.
+                        assert!(matches!(mem, Opnd::UImm(_)));
+                        asm.load_into(SCRATCH0_OPND, mem);
+
+                        if cpu_has_lse() {
+                            // With FEAT_LSE, a single relaxed STADD increments the counter atomically.
+                            // Counters need atomicity only, not ordering. STADD takes the addend in a
+                            // register, so put it in SCRATCH1_OPND unless it already is in one.
+                            let value = match value {
+                                Opnd::Reg(_) => value,
+                                _ => {
+                                    asm.load_into(SCRATCH1_OPND, value);
+                                    SCRATCH1_OPND
+                                }
+                            };
+                            asm.incr_counter(SCRATCH0_OPND, value);
+                        } else {
+                            // Create a local loop to atomically increment a counter using SCRATCH1_OPND to check if it succeeded.
+                            // Note that arm64_emit will peek at the next Cmp to set a status into SCRATCH1_OPND on IncrCounter.
+                            let label = asm.new_label("incr_counter_loop");
+                            asm.write_label(label.clone());
+                            asm.incr_counter(SCRATCH0_OPND, value);
+                            asm.cmp(SCRATCH1_OPND, 0.into());
+                            asm.push_insn(Insn::Jne(label));
+                        }
+                    }
+                    Insn::Store { dest, src } => {
+                        *dest = split_stack_membase(asm, *dest, SCRATCH0_OPND);
+                        *src = split_stack_membase(asm, *src, SCRATCH1_OPND);
+                        asm.push_insn(insn);
+                    }
+                    Insn::Mov { dest, src } => {
+                        *src = split_stack_membase(asm, *src, SCRATCH0_OPND);
+                        *dest = split_stack_membase(asm, *dest, SCRATCH1_OPND);
+                        match dest {
+                            Opnd::Reg(_) => asm.load_into(*dest, *src),
+                            Opnd::Mem(_) => asm.store(*dest, *src),
+                            _ => asm.push_insn(insn),
+                        }
+                    }
+                    Insn::ParallelMov { moves } => {
+                        // Use SCRATCH0_OPND for cycles, SCRATCH1_OPND for src, and SCRATCH2_OPND for dest.
+                        for copy in parcopy::sequentialize_register(moves, Some(SCRATCH0_OPND)).unwrap() {
+                            let src = match copy.source {
+                                Opnd::Value(val) if val.special_const_p() => Opnd::UImm(val.as_u64()),
+                                src => split_stack_membase(asm, src, SCRATCH1_OPND),
+                            };
+                            let dest = split_stack_membase(asm, copy.destination, SCRATCH2_OPND);
+                            let dest = if dest == SCRATCH0_OPND { dest.with_num_bits(src.rm_num_bits()) } else { dest };
+                            let src = if src == SCRATCH0_OPND { src.with_num_bits(dest.rm_num_bits()) } else { src };
+                            match dest {
+                                Opnd::Reg(_) => asm.load_into(dest, src),
+                                Opnd::Mem(_) => {
+                                    // Store treats NATIVE_STACK_PTR as xzr (zero); load into SCRATCH1_OPND first.
+                                    let src = if src == NATIVE_STACK_PTR {
+                                        asm.load_into(SCRATCH1_OPND, NATIVE_STACK_PTR);
+                                        SCRATCH1_OPND
+                                    } else {
+                                        src
+                                    };
+                                    asm.store(dest, src);
+                                }
+                                _ => unreachable!("unexpected ParallelMov destination: {dest:?}"),
+                            }
+                        }
+                    }
+                    &mut Insn::PatchPoint(ref data) => {
+                        split_patch_point(asm, &data.target, data.invariant, data.version);
+                    }
+                    _ => {
+                        asm.push_insn(insn);
+                    }
                 }
             }
         }
-
-        asm_local
     }
 
     /// Emit platform-specific machine code
@@ -928,20 +990,22 @@ impl Assembler {
         /// Emit a conditional jump instruction to a specific target. This is
         /// called when lowering any of the conditional jump instructions.
         fn emit_conditional_jump<const CONDITION: u8>(asm: &Assembler, cb: &mut CodeBlock, target: Target) {
-            fn generate_branch<const CONDITION: u8>(cb: &mut CodeBlock, src_addr: i64, dst_addr: i64) {
-                let num_insns = if bcond_offset_fits_bits((dst_addr - src_addr) / 4) {
+            fn generate_branch<const CONDITION: u8>(cb: &mut CodeBlock, dst_ptr: CodePtr) {
+                let dst_offset = dst_ptr.as_offset();
+                let src_offset = cb.get_write_ptr().as_offset();
+                let num_insns = if bcond_offset_fits_bits((dst_offset - src_offset) / 4) {
                     // If the jump offset fits into the conditional jump as
                     // an immediate value and it's properly aligned, then we
                     // can use the b.cond instruction directly. We're safe
                     // to use as i32 here since we already checked that it
                     // fits.
-                    let bytes = (dst_addr - src_addr) as i32;
+                    let bytes = (dst_offset - src_offset) as i32;
                     bcond(cb, CONDITION, InstructionOffset::from_bytes(bytes));
 
                     // Here we're going to return 1 because we've only
                     // written out 1 instruction.
                     1
-                } else if b_offset_fits_bits((dst_addr - (src_addr + 4)) / 4) { // + 4 for bcond
+                } else if b_offset_fits_bits((dst_offset - (src_offset + 4)) / 4) { // + 4 for bcond
                     // If the jump offset fits into the unconditional jump as
                     // an immediate value, we can use inverse b.cond + b.
                     //
@@ -949,20 +1013,21 @@ impl Assembler {
                     // that if it doesn't match it will skip over the
                     // instruction used for branching.
                     bcond(cb, Condition::inverse(CONDITION), 2.into());
-                    b(cb, InstructionOffset::from_bytes((dst_addr - (src_addr + 4)) as i32)); // + 4 for bcond
+                    b(cb, InstructionOffset::from_bytes((dst_offset - (src_offset + 4)) as i32)); // + 4 for bcond
 
                     // We've only written out 2 instructions.
                     2
                 } else {
                     // Otherwise, we need to load the address into a
                     // register and use the branch register instruction.
-                    let load_insns: i32 = emit_load_size(dst_addr as u64).into();
+                    let dst_addr = dst_ptr.raw_ptr(cb).addr().as_u64();
+                    let load_insns: i32 = emit_load_size(dst_addr).into();
 
                     // We're going to write out the inverse condition so
                     // that if it doesn't match it will skip over the
                     // instructions used for branching.
                     bcond(cb, Condition::inverse(CONDITION), (load_insns + 2).into());
-                    emit_load_value(cb, Assembler::EMIT_OPND, dst_addr as u64);
+                    emit_load_value(cb, Assembler::EMIT_OPND, dst_addr);
                     br(cb, Assembler::EMIT_OPND);
 
                     // Here we'll return the number of instructions that it
@@ -980,9 +1045,7 @@ impl Assembler {
 
             let label = match target {
                 Target::CodePtr(dst_ptr) => {
-                    let dst_addr = dst_ptr.as_offset();
-                    let src_addr = cb.get_write_ptr().as_offset();
-                    generate_branch::<CONDITION>(cb, src_addr, dst_addr);
+                    generate_branch::<CONDITION>(cb, dst_ptr);
                     return;
                 },
                 Target::Label(l) => l,
@@ -1092,14 +1155,23 @@ impl Assembler {
             ldr_post(cb, opnd, A64Opnd::new_mem(64, C_SP_REG, C_SP_STEP));
         }
 
+        /// Fill nops until a jump written at the last patch point can no longer reach
+        /// past the current write position.
+        fn emit_pad_after_patch_point(cb: &mut CodeBlock, last_patch_point: Option<PatchPointSite>) {
+            let Some(PatchPointSite { pos: last_patch_pos, .. }) = last_patch_point else { return };
+            while cb.get_write_pos().saturating_sub(last_patch_pos) < cb.jmp_ptr_bytes() && !cb.has_dropped_bytes() {
+                nop(cb);
+            }
+        }
+
         // List of GC offsets
         let mut gc_offsets: Vec<CodePtr> = Vec::new();
 
         // Buffered list of PosMarker callbacks to fire if codegen is successful
         let mut pos_markers: Vec<(usize, CodePtr)> = vec![];
 
-        // The write_pos for the last Insn::PatchPoint, if any
-        let mut last_patch_pos: Option<usize> = None;
+        // The write_pos and the side exit of the last Insn::PatchPoint, if any
+        let mut last_patch_point: Option<PatchPointSite> = None;
 
         // For each instruction
         // NOTE: At this point, the assembler should have been linearized into a single giant block
@@ -1120,6 +1192,9 @@ impl Assembler {
                 Insn::PosMarker(..) => {
                     pos_markers.push((insn_idx, cb.get_write_ptr()))
                 }
+                Insn::PosMarkerAtBlockEnd(..) => {
+                    unreachable!("PosMarkerAtBlockEnd should have been lowered by linearize_instructions");
+                },
                 Insn::BakeString(text) => {
                     for byte in text.as_bytes() {
                         cb.write_byte(*byte);
@@ -1159,12 +1234,18 @@ impl Assembler {
                         slot_count += 1
                     }
                     if slot_count > 0 {
-                        let slot_offset = (slot_count * SIZEOF_VALUE) as u64;
-                        // Bail when asked to reserve too many slots in one instruction.
-                        if ShiftedImmediate::try_from(slot_offset).is_err() {
-                            return Err(CompileError::NativeStackTooLarge);
+                        let mut slot_offset = (slot_count * SIZEOF_VALUE) as u64;
+                        // Loop when asked to reserve too many slots in one instruction.
+                        // TODO(max): Use a scratch reg instead of iterated subtraction
+                        while slot_offset > 0 {
+                            let reserve_step = if ShiftedImmediate::try_from(slot_offset).is_ok() {
+                                slot_offset
+                            } else {
+                                ShiftedImmediate::MAX
+                            };
+                            sub(cb, C_SP_REG, C_SP_REG, A64Opnd::new_uimm(reserve_step));
+                            slot_offset = slot_offset.saturating_sub(reserve_step);
                         }
-                        sub(cb, C_SP_REG, C_SP_REG, A64Opnd::new_uimm(slot_offset));
                     }
                 }
                 Insn::FrameTeardown { preserved } => {
@@ -1247,6 +1328,15 @@ impl Assembler {
                 },
                 Insn::Not { opnd, out } => {
                     mvn(cb, out.into(), opnd.into());
+                },
+                Insn::ByteSwap { opnd, out } => {
+                    // Arm has no 16-bit operands, so a halfword swap runs on the
+                    // 32-bit register and leaves the upper halfword unused.
+                    if opnd.rm_num_bits() == 16 {
+                        rev16(cb, out.with_num_bits(32).into(), opnd.with_num_bits(32).into());
+                    } else {
+                        rev(cb, out.into(), opnd.into());
+                    }
                 },
                 Insn::RShift { opnd, shift, out } => {
                     asr(cb, out.into(), opnd.into(), shift.into());
@@ -1339,9 +1429,21 @@ impl Assembler {
                 },
                 Insn::LoadSExt { opnd, out } => {
                     match *opnd {
+                        // Arm has no 16-bit operands, so a 16-bit register is
+                        // sign extended out of its 32-bit register.
+                        Opnd::Reg(Reg { num_bits: 16, .. }) |
+                        Opnd::VReg { num_bits: 16, .. } => {
+                            sxth(cb, out.into(), opnd.with_num_bits(32).into());
+                        },
                         Opnd::Reg(Reg { num_bits: 32, .. }) |
                         Opnd::VReg { num_bits: 32, .. } => {
                             sxtw(cb, out.into(), opnd.into());
+                        },
+                        Opnd::Mem(Mem { num_bits: 8, .. }) => {
+                            ldursb(cb, out.into(), opnd.into());
+                        },
+                        Opnd::Mem(Mem { num_bits: 16, .. }) => {
+                            ldursh(cb, out.into(), opnd.into());
                         },
                         Opnd::Mem(Mem { num_bits: 32, .. }) => {
                             ldursw(cb, out.into(), opnd.into());
@@ -1409,10 +1511,17 @@ impl Assembler {
                     emit_push(cb, opnd.into());
                 },
                 Insn::CPushPair(opnd0, opnd1) => {
-                    let first_push = if let Opnd::UImm(0) | Opnd::Imm(0) = opnd0 { X31 } else { opnd0.into() };
                     let second_push = if let Opnd::UImm(0) | Opnd::Imm(0) = opnd1 { X31 } else { opnd1.into() };
-                    // Second operand ends up at the lower stack address
-                    stp_pre(cb, second_push, first_push, A64Opnd::new_mem(64, C_SP_REG, -C_SP_STEP));
+                    match opnd0 {
+                        Some(opnd0) => {
+                            let first_push = if let Opnd::UImm(0) | Opnd::Imm(0) = opnd0 { X31 } else { opnd0.into() };
+                            // Second operand ends up at the lower stack address
+                            stp_pre(cb, second_push, first_push, A64Opnd::new_mem(64, C_SP_REG, -C_SP_STEP));
+                        }
+                        // With no first operand, write only the lower slot while
+                        // still reserving the pair with a single pre-indexed store.
+                        None => emit_push(cb, second_push),
+                    }
                 },
                 Insn::CPop { out } => {
                     emit_pop(cb, out.into());
@@ -1469,7 +1578,7 @@ impl Assembler {
                 Insn::Jmp(target) => {
                     match *target {
                         Target::CodePtr(dst_ptr) => {
-                            emit_jmp_ptr(cb, dst_ptr, true);
+                            emit_jmp_ptr(cb, dst_ptr);
                         },
                         Target::Label(label_idx) => {
                             // Reserve space for a single B instruction
@@ -1534,15 +1643,24 @@ impl Assembler {
                 Insn::Jonz(opnd, target) => {
                     emit_cmp_zero_jump(cb, opnd.into(), false, target.clone());
                 },
-                Insn::PatchPoint(..) => unreachable!("PatchPoint should have been lowered to PadPatchPoint in arm64_scratch_split"),
-                Insn::PadPatchPoint => {
-                    // If patch points are too close to each other or the end of the block, fill nop instructions
-                    if let Some(last_patch_pos) = last_patch_pos {
-                        while cb.get_write_pos().saturating_sub(last_patch_pos) < cb.jmp_ptr_bytes() && !cb.has_dropped_bytes() {
-                            nop(cb);
-                        }
+                Insn::ParallelMov { .. } => unreachable!("ParallelMov should have been lowered in arm64_scratch_split"),
+                Insn::PatchPoint(..) => unreachable!("PatchPoint should have been lowered to PatchPointPad in arm64_scratch_split"),
+                Insn::PatchPointPad(side_exit) => {
+                    if !patch_point_shares_address(last_patch_point, cb.get_write_pos(), *side_exit) {
+                        emit_pad_after_patch_point(cb, last_patch_point);
                     }
-                    last_patch_pos = Some(cb.get_write_pos());
+                    // This position is itself where a jump gets written on invalidation, so it
+                    // becomes what following code has to keep its distance from.
+                    last_patch_point = Some(PatchPointSite { pos: cb.get_write_pos(), side_exit: *side_exit });
+                },
+                Insn::BoundaryPad => {
+                    // A boundary is never patched, so it doesn't become a position to keep away
+                    // from. The last patch point stays that, and the pad just gave it its room.
+                    emit_pad_after_patch_point(cb, last_patch_point);
+                },
+                Insn::IncrCounter { mem, value } if cpu_has_lse() => {
+                    // arm64_scratch_split put the addend in a register; see there.
+                    stadd(cb, value.into(), mem.into());
                 },
                 Insn::IncrCounter { mem, value } => {
                     // Get the status register allocated by arm64_scratch_split
@@ -1616,6 +1734,7 @@ impl Assembler {
     pub fn compile_with_regs(self, cb: &mut CodeBlock, regs: Vec<Reg>) -> Result<(CodePtr, Vec<CodePtr>), CompileError> {
         // The backend is allowed to use scratch registers only if it has not accepted them so far.
         let use_scratch_reg = !self.accept_scratch_reg;
+        let mut regs = RegPool::new(regs);
         asm_dump!(self, init);
 
         let mut asm = trace_compile_phase("split", || self.arm64_split());
@@ -1626,7 +1745,7 @@ impl Assembler {
             trace_compile_phase("number_instructions", || asm.number_instructions(0));
 
             let live_in = trace_compile_phase("analyze_liveness", || asm.analyze_liveness());
-            let intervals = trace_compile_phase("build_intervals", || asm.build_intervals(live_in));
+            let mut intervals = trace_compile_phase("build_intervals", || asm.build_intervals(live_in));
 
             // Dump live intervals if requested
             if let Some(crate::options::Options { dump_lir: Some(dump_lirs), .. }) = unsafe { crate::options::OPTIONS.as_ref() } {
@@ -1635,14 +1754,12 @@ impl Assembler {
                 }
             }
 
-            let preferred_registers = trace_compile_phase("preferred_registers", || asm.preferred_register_assignments(&intervals));
-            let (assignments, num_stack_slots) = trace_compile_phase("linear_scan", || asm.linear_scan(intervals.clone(), regs.len(), &preferred_registers));
+            trace_compile_phase("preferred_registers", || asm.preferred_register_assignments(&mut intervals, &mut regs));
+            let num_stack_slots = trace_compile_phase("linear_scan", || asm.linear_scan(&intervals, &regs));
 
             asm.stack_state.num_spill_slots = num_stack_slots;
+            asm.stack_state.num_side_exit_stack_map_slots = asm.side_exit_stack_map_slots(&intervals);
             let stack_slot_count = asm.stack_state.stack_slot_count();
-            if stack_slot_count > Self::MAX_FRAME_STACK_SLOTS {
-                return Err(CompileError::NativeStackTooLarge);
-            }
 
             // Dump vreg-to-physical-register mapping if requested
             if let Some(crate::options::Options { dump_lir: Some(dump_lirs), .. }) = unsafe { crate::options::OPTIONS.as_ref() } {
@@ -1650,22 +1767,20 @@ impl Assembler {
                     println!("LIR live_intervals:\n{}", crate::backend::lir::debug_intervals(&asm, &intervals));
 
                     println!("VReg assignments:");
-                    for (i, alloc) in assignments.iter().enumerate() {
-                        if let Some(alloc) = alloc {
-                            let range = &intervals[i].range;
+                    for (i, interval) in intervals.iter().enumerate() {
+                        if let Some(alloc) = interval.assigned.get() {
                             let alloc_str = match alloc {
-                                Allocation::Reg(n) => format!("{}", regs[*n]),
-                                Allocation::Fixed(reg) => format!("{}", reg),
+                                Allocation::Reg(n) => format!("{}", regs.reg_at(n)),
                                 Allocation::Stack(n) => format!("Stack[{}]", n),
                             };
-                            println!("  v{} => {} (range: {:?}..{:?})", i, alloc_str, range.start, range.end);
+                            println!("  v{} => {} (ranges: {})", i, alloc_str, interval.ranges_string());
                         }
                     }
                 }
             }
 
             // Update FrameSetup slot_count now that StackState knows the
-            // register allocator spill count.
+            // register allocator spill and side-exit capture counts.
             trace_compile_phase("count_stack_slots", || {
                 for block in asm.basic_blocks.iter_mut() {
                     for insn in block.insns.iter_mut() {
@@ -1677,8 +1792,8 @@ impl Assembler {
             });
 
             trace_compile_phase("resolve_ssa", || {
-                asm.handle_caller_saved_regs(&intervals, &assignments, &C_ARG_REGREGS);
-                asm.resolve_ssa(&intervals, &assignments);
+                asm.handle_caller_saved_regs(&intervals, &regs, &C_ARG_REGREGS);
+                asm.resolve_ssa(&intervals, &regs);
             });
 
             Ok(())
@@ -1690,33 +1805,39 @@ impl Assembler {
         // We put compile_exits after alloc_regs to avoid extending live ranges for VRegs spilled on side exits.
         // Exit code is compiled into a separate list of instructions that we append
         // to the last reachable block before scratch_split, so it gets linearized and split.
-        trace_compile_phase("compile_exits", || {
+        let block_order = trace_compile_phase("compile_exits", || {
             let exit_insns = asm.compile_exits();
+
+            let block_order = asm.block_order();
 
             // Append exit instructions to the last reachable block so they are
             // included in linearize_instructions and processed by scratch_split.
-            if let Some(&last_block) = asm.block_order().last() {
+            if let Some(&last_block) = block_order.last() {
                 for insn in exit_insns {
                     asm.basic_blocks[last_block.0].insns.push(insn);
                     asm.basic_blocks[last_block.0].insn_ids.push(None);
                 }
             }
+
+            block_order
         });
         asm_dump!(asm, compile_exits);
 
         if use_scratch_reg {
-            asm = trace_compile_phase("scratch_split", || asm.arm64_scratch_split());
+            trace_compile_phase("scratch_split", || asm.arm64_scratch_split(&block_order));
             asm_dump!(asm, scratch_split);
         } else {
             // For trampolines that use scratch registers, resolve ParallelMov without scratch_reg.
-            asm = trace_compile_phase("resolve_parallel_mov", || asm.resolve_parallel_mov_pass());
+            trace_compile_phase("resolve_parallel_mov", || asm.resolve_parallel_mov_pass());
             asm_dump!(asm, resolve_parallel_mov);
         }
+
+        asm = trace_compile_phase("linearize", || asm.linearize());
 
         trace_compile_phase("emit", || {
             // Create label instances in the code block
             for (idx, name) in asm.label_names.iter().enumerate() {
-                let label = cb.new_label(name.to_string());
+                let label = cb.new_label(*name);
                 assert_eq!(label, Label(idx));
             }
 
@@ -1726,9 +1847,14 @@ impl Assembler {
 
             cb.link_labels().or(Err(CompileError::LabelLinkingFailure))?;
 
-            // Invalidate icache for newly written out region so we don't run stale code.
-            unsafe { rb_jit_icache_invalidate(start_ptr.raw_ptr(cb) as _, cb.get_write_ptr().raw_ptr(cb) as _) };
+            trace_compile_phase("invalidate_icache", || {
+                // Invalidate icache for newly written out region so we don't run stale code.
+                unsafe { rb_jit_icache_invalidate(start_ptr.raw_ptr(cb) as _, cb.get_write_ptr().raw_ptr(cb) as _) };
+            });
 
+            if crate::state::ZJITState::has_instance() {
+                crate::stats::incr_counter_by(crate::stats::Counter::total_native_stack_bytes, (asm.stack_state.stack_slot_count() * (VALUE_BITS as usize)).try_into().unwrap());
+            }
             Ok((start_ptr, gc_offsets))
         })
     }
@@ -1760,8 +1886,141 @@ mod tests {
     }
 
     #[test]
+    fn test_jmp_ptr_bytes_at_b_range_boundary() {
+        // The widest branch in a 128MiB region spans 128MiB - 4 bytes, which is
+        // still the largest offset a b can encode, so one instruction is enough.
+        let cb = CodeBlock::new_dummy_sized(128 * 1024 * 1024);
+        assert_eq!(4, cb.jmp_ptr_bytes());
+
+        // One instruction further and a b can no longer span the region, so we
+        // have to reserve room for an absolute load-address plus br.
+        let cb = CodeBlock::new_dummy_sized(128 * 1024 * 1024 + 4);
+        assert_eq!(20, cb.jmp_ptr_bytes());
+    }
+
+    #[test]
+    fn test_fallthrough_to_a_patchpoint() {
+        // At one point, this generated unnecessary nop padding
+        use crate::cruby::test_utils::{compile_to_iseq, with_rubyvm};
+        use crate::hir::Invariant;
+        use crate::payload::IseqVersion;
+
+        let version = IseqVersion::new(compile_to_iseq("nil"));
+
+        // The PosMarker that split_patch_point() installs registers the patch point
+        // with ZJITState's invariant table while emitting, so the VM has to be booted.
+        let cb = with_rubyvm(|| {
+            crate::options::rb_zjit_prepare_options(); // Allow `get_option!` in Assembler
+            let mut asm = Assembler::new();
+            let mut cb = CodeBlock::new_dummy();
+
+            let bb0 = asm.new_block(crate::hir::BlockId(0), true, 0);
+            let bb1 = asm.new_block(crate::hir::BlockId(1), false, 1);
+
+            // The patch point's target only has to resolve to some address for the
+            // PosMarker that records it, so bb0 stands in for the side exit code.
+            let side_exit = asm.new_label("side_exit");
+
+            // bb0 falls through to bb1
+            asm.set_current_block(bb0);
+            let label_bb0 = asm.new_label("bb0");
+            asm.write_label(label_bb0);
+            asm.write_label(side_exit.clone());
+            asm.mov(Opnd::Reg(TEMP_REGS[0]), Opnd::UImm(1));
+            asm.push_insn(Insn::Jmp(Target::Block(Box::new(BranchEdge { target: bb1, args: vec![] }))));
+
+            asm.set_current_block(bb1);
+            let label_bb1 = asm.new_label("bb1");
+            asm.write_label(label_bb1);
+            asm.patch_point(side_exit.clone(), Invariant::SingleRactorMode, version);
+            asm.cret(Opnd::Reg(TEMP_REGS[0]));
+
+            asm.compile_with_num_regs(&mut cb, 0);
+            cb
+        });
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov x1, #1
+        0x4: mov x0, x1
+        0x8: ret
+        ");
+        assert_snapshot!(cb.hexdump(), @"210080d2e00301aac0035fd6");
+    }
+
+    #[test]
+    fn test_adjacent_patch_points_share_an_address_when_they_share_a_side_exit() {
+        use crate::cruby::test_utils::{compile_to_iseq, with_rubyvm};
+        use crate::hir::Invariant;
+        use crate::payload::IseqVersion;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let version = IseqVersion::new(compile_to_iseq("nil"));
+
+        // The disassembly doesn't show where each patch point is, so record it with a PosMarker,
+        // as split_patch_point does.
+        let patch_point_offsets = Rc::new(RefCell::new(Vec::new()));
+        let record_patch_point_offset = |asm: &mut Assembler| {
+            let patch_point_offsets = patch_point_offsets.clone();
+            asm.pos_marker(move |code_ptr, _| patch_point_offsets.borrow_mut().push(code_ptr.as_offset()));
+        };
+
+        let (cb, jmp_ptr_bytes) = with_rubyvm(|| {
+            crate::options::rb_zjit_prepare_options(); // Allow `get_option!` in Assembler
+            let mut asm = Assembler::new();
+            let mut cb = CodeBlock::new_dummy();
+
+            let bb0 = asm.new_block(crate::hir::BlockId(0), true, 0);
+            asm.set_current_block(bb0);
+
+            // The side exits only need to resolve to some address, so the start of bb0 stands in
+            // for both.
+            let side_exit_a = asm.new_label("side_exit_a");
+            let side_exit_b = asm.new_label("side_exit_b");
+            asm.write_label(side_exit_a.clone());
+            asm.write_label(side_exit_b.clone());
+            asm.mov(Opnd::Reg(TEMP_REGS[0]), Opnd::UImm(1));
+
+            // The first two patch points have the same side exit, so they can share an address.
+            // The third has a different one, so it has to be out of reach of the jump the first
+            // two would get patched with.
+            asm.patch_point(side_exit_a.clone(), Invariant::SingleRactorMode, version);
+            record_patch_point_offset(&mut asm);
+            asm.patch_point(side_exit_a.clone(), Invariant::NoTracePoint, version);
+            record_patch_point_offset(&mut asm);
+            asm.patch_point(side_exit_b.clone(), Invariant::RootBoxOnly, version);
+            record_patch_point_offset(&mut asm);
+            asm.cret(Opnd::Reg(TEMP_REGS[0]));
+
+            asm.compile_with_num_regs(&mut cb, 0);
+            let jmp_ptr_bytes = i64::try_from(cb.jmp_ptr_bytes()).unwrap();
+            (cb, jmp_ptr_bytes)
+        });
+
+        let [first, second, third] = patch_point_offsets.borrow()[..] else {
+            panic!("expected a recorded offset for each of the three patch points: {patch_point_offsets:?}");
+        };
+        assert_eq!(first, second, "patch points with the same side exit should share an address");
+        assert!(
+            third - second >= jmp_ptr_bytes,
+            "a patch point with a different side exit should leave room for the jump written at {second:#x}, but it is at {third:#x}",
+        );
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov x1, #1
+        0x4: nop
+        0x8: mov x0, x1
+        0xc: ret
+        ");
+    }
+
+    #[test]
     fn test_lir_string() {
+        use crate::cruby::test_utils::compile_to_iseq;
         use crate::hir::SideExitReason;
+        use crate::jit_frame::PendingJITFrame;
+
+        let iseq = compile_to_iseq("nil");
 
         let mut asm = Assembler::new();
         asm.new_block_without_id("test");
@@ -1774,7 +2033,20 @@ mod tests {
 
         let val64 = asm.add(CFP, Opnd::UImm(64));
         asm.store(Opnd::mem(64, SP, 0x10), val64);
-        let side_exit = Target::SideExit(Box::new(SideExitTarget { reason: SideExitReason::Interrupt, exit: SideExit { pc: 0.into(), iseq: std::ptr::null(), stack: vec![], locals: vec![], recompile: None } }));
+        let side_exit = Target::SideExit(Box::new(SideExitTarget {
+            reason: SideExitReason::Interrupt,
+            exit: SideExit {
+                pc: 0.into(),
+                iseq,
+                vm_stack_size: 0,
+                stack_map: SideExitStackMap {
+                    stack: vec![],
+                    frame_depth: 0,
+                    jit_frame: PendingJITFrame::new_iseq(std::ptr::null(), iseq),
+                },
+                recompile: None,
+            },
+        }));
         asm.push_insn(Insn::Joz(val64, side_exit));
         asm.mov(C_ARG_OPNDS[0], C_RET_OPND.with_num_bits(32));
         asm.mov(C_ARG_OPNDS[1], Opnd::mem(64, SP, -8));
@@ -1818,6 +2090,39 @@ mod tests {
         0x4: mul x1, x9, x0
         ");
         assert_snapshot!(cb.hexdump(), @"600080d2217d009b");
+    }
+
+    #[test]
+    fn test_incr_counter_with_lse() {
+        let (mut asm, mut cb) = setup_asm();
+        CPU_HAS_LSE.store(LSE_PRESENT, Ordering::Relaxed);
+        asm.incr_counter(Opnd::const_ptr(std::ptr::without_provenance::<u8>(0x1234)), 1.into());
+        asm.compile_with_num_regs(&mut cb, 0);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov x15, #0x1234
+        0x4: mov x17, #1
+        0x8: stadd x17, [x15]
+        ");
+        assert_snapshot!(cb.hexdump(), @"8f4682d2310080d2ff0131f8");
+    }
+
+    #[test]
+    fn test_incr_counter_without_lse() {
+        let (mut asm, mut cb) = setup_asm();
+        CPU_HAS_LSE.store(LSE_ABSENT, Ordering::Relaxed);
+        asm.incr_counter(Opnd::const_ptr(std::ptr::without_provenance::<u8>(0x1234)), 1.into());
+        asm.compile_with_num_regs(&mut cb, 0);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov x15, #0x1234
+        0x4: ldaxr x16, [x15]
+        0x8: add x16, x16, #1
+        0xc: stlxr w17, x16, [x15]
+        0x10: cmp x17, #0
+        0x14: b.ne #4
+        ");
+        assert_snapshot!(cb.hexdump(), @"8f4682d2f0fd5fc810060091f0fd11c83f0200f181ffff54");
     }
 
     #[test]
@@ -1918,10 +2223,10 @@ mod tests {
 
         // Assert that only 2 instructions were written.
         assert_disasm_snapshot!(cb.disasm(), @"
-        0x0: adds x0, x0, x1
-        0x4: stur x0, [x2]
+        0x0: adds x3, x0, x1
+        0x4: stur x3, [x2]
         ");
-        assert_snapshot!(cb.hexdump(), @"000001ab400000f8");
+        assert_snapshot!(cb.hexdump(), @"030001ab430000f8");
     }
 
     #[test]
@@ -2043,12 +2348,8 @@ mod tests {
         assert_disasm_snapshot!(cb.disasm(), @"
         0x0: b.eq #0x50
         0x4: nop
-        0x8: nop
-        0xc: nop
-        0x10: nop
-        0x14: nop
         ");
-        assert_snapshot!(cb.hexdump(), @"800200541f2003d51f2003d51f2003d51f2003d51f2003d5");
+        assert_snapshot!(cb.hexdump(), @"800200541f2003d5");
     }
 
     #[test]
@@ -2064,12 +2365,173 @@ mod tests {
         assert_disasm_snapshot!(cb.disasm(), @"
         0x0: b.ne #8
         0x4: b #0x200000
-        0x8: nop
-        0xc: nop
-        0x10: nop
-        0x14: nop
         ");
-        assert_snapshot!(cb.hexdump(), @"41000054ffff07141f2003d51f2003d51f2003d51f2003d5");
+        assert_snapshot!(cb.hexdump(), @"41000054ffff0714");
+    }
+
+    /// Disassemble in a form that doesn't depend on where the dummy CodeBlock is mapped or
+    /// on how many instructions it takes to load an address:
+    /// - Each mov/movk sequence is collapsed into an abridged pseudo mov. Additionally, if the loaded
+    ///   value matches `target` exactly, "target" is shown instead of the numeric value.
+    /// - Instruction addresses are left out, and branches to instructions in the listing
+    ///   use labels instead.
+    /// - Each run of nops is collapsed into one `nop sled`.
+    #[cfg(feature = "disasm")]
+    fn stable_disasm(cb: &CodeBlock, target: CodePtr) -> String {
+        fn parse_imm(imm: &str) -> Option<u64> {
+            match imm.strip_prefix("0x") {
+                Some(hex) => u64::from_str_radix(hex, 16).ok(),
+                None => imm.parse().ok(),
+            }
+        }
+        // Split a branch into the instruction up to its target and the target address
+        fn parse_branch(insn: &str) -> Option<(&str, u64)> {
+            let (head, imm) = insn.rsplit_once('#')?;
+            let op = head.split(' ').next()?;
+            if !matches!(op, "b" | "cbz" | "cbnz") && !op.starts_with("b.") {
+                return None;
+            }
+            Some((head, parse_imm(imm)?))
+        }
+
+        let disasm = cb.disasm();
+        let insns: Vec<(Option<u64>, &str)> = disasm.lines().map(|line| {
+            let line = line.trim();
+            match line.split_once(": ") {
+                Some((addr, insn)) if addr.starts_with("0x") => (parse_imm(addr), insn),
+                _ => (None, line),
+            }
+        }).collect();
+        let end_addr = insns.iter().filter_map(|&(addr, _)| addr).last().map_or(0, |addr| addr + 4);
+        let mut labels: Vec<u64> = vec![];
+        for (_, insn) in &insns {
+            if let Some((_, addr)) = parse_branch(insn) {
+                let in_listing = addr == end_addr || insns.iter().any(|&(insn_addr, _)| insn_addr == Some(addr));
+                if in_listing && !labels.contains(&addr) {
+                    labels.push(addr);
+                }
+            }
+        }
+        let label = |addr: u64| labels.iter().position(|&label| label == addr).map(|idx| format!("L{idx}"));
+
+        let target_addr = target.raw_ptr(cb).addr().as_u64();
+        let describe = |(reg, value): (&str, u64)| {
+            if value == target_addr {
+                format!("mov {reg}, target // abridged")
+            } else {
+                format!("mov {reg}, {value:#x} // abridged")
+            }
+        };
+        let mut out: Vec<String> = vec![];
+        // The register being loaded and the value it holds so far
+        let mut loading: Option<(&str, u64)> = None;
+        for &(addr, insn) in &insns {
+            if let Some(label) = addr.and_then(label) {
+                out.extend(loading.take().map(describe));
+                out.push(format!("{label}:"));
+            }
+            let load = insn.split_once(' ').and_then(|(op, rest)| {
+                let (reg, rest) = rest.split_once(", #")?;
+                let (imm, shift) = rest.split_once(", lsl #").unwrap_or((rest, "0"));
+                Some((op, reg, parse_imm(imm)?, shift.parse::<u32>().ok()?))
+            });
+            match (load, loading) {
+                (Some(("mov", reg, imm, shift)), _) => {
+                    out.extend(loading.map(describe));
+                    loading = Some((reg, imm << shift));
+                }
+                (Some(("movk", reg, imm, shift)), Some((loading_reg, value))) if reg == loading_reg => {
+                    loading = Some((reg, (value & !(0xffff << shift)) | (imm << shift)));
+                }
+                _ => {
+                    out.extend(loading.take().map(describe));
+                    if insn == "nop" {
+                        if out.last().map(String::as_str) != Some("nop sled") {
+                            out.push("nop sled".into());
+                        }
+                    } else if let Some(label) = parse_branch(insn).and_then(|(head, addr)| Some(format!("{head}{}", label(addr)?))) {
+                        out.push(label);
+                    } else {
+                        out.push(insn.to_string());
+                    }
+                }
+            }
+        }
+        out.extend(loading.map(describe));
+        out.extend(label(end_addr).map(|label| format!("{label}:")));
+        out.join("\n")
+    }
+
+    #[test]
+    fn test_emit_je_out_of_b_range() {
+        let (mut asm, _) = setup_asm();
+        let mut cb = CodeBlock::new_dummy_sized(512 * 1024 * 1024);
+
+        let target = cb.get_write_ptr().add_bytes(1 << 28);
+        asm.push_insn(Insn::Je(Target::CodePtr(target)));
+        asm.compile_with_num_regs(&mut cb, 0);
+
+        // A b can't reach 256MiB away, so the absolute address must be loaded for br.
+        assert_disasm_snapshot!(stable_disasm(&cb, target), @"
+        b.ne L0
+        mov x16, target // abridged
+        br x16
+        L0:
+        nop sled
+        ");
+    }
+
+    #[test]
+    fn test_emit_jmp_ptr_out_of_b_range() {
+        let (mut asm, _) = setup_asm();
+        let mut cb = CodeBlock::new_dummy_sized(512 * 1024 * 1024);
+
+        let target = cb.get_write_ptr().add_bytes(1 << 28);
+        asm.jmp(Target::CodePtr(target));
+        asm.compile_with_num_regs(&mut cb, 0);
+
+        // A b can't reach 256MiB away, so the absolute address must be loaded for br.
+        assert_disasm_snapshot!(stable_disasm(&cb, target), @"
+        mov x16, target // abridged
+        br x16
+        ");
+    }
+
+    #[test]
+    #[cfg(feature = "disasm")]
+    fn test_stable_disasm_names_target() {
+        let mut cb = CodeBlock::new_dummy();
+        let target = cb.get_write_ptr().add_bytes(1 << 28);
+        let target_addr = target.raw_ptr(&cb).addr().as_u64();
+        emit_load_value(&mut cb, A64Opnd::Reg(X0_REG), target_addr);
+
+        assert_snapshot!(stable_disasm(&cb, target), @"mov x0, target // abridged");
+    }
+
+    #[test]
+    #[cfg(feature = "disasm")]
+    fn test_stable_disasm_shows_other_values() {
+        let mut cb = CodeBlock::new_dummy();
+        let target = cb.get_write_ptr().add_bytes(1 << 28);
+        emit_load_value(&mut cb, A64Opnd::Reg(X1_REG), 0x1234_5678_9abc);
+
+        assert_snapshot!(stable_disasm(&cb, target), @"mov x1, 0x123456789abc // abridged");
+    }
+
+    #[test]
+    #[cfg(feature = "disasm")]
+    fn test_stable_disasm_labels_branches_and_collapses_nops() {
+        let mut cb = CodeBlock::new_dummy();
+        let target = cb.get_write_ptr();
+        bcond(&mut cb, Condition::NE, 3.into());
+        nop(&mut cb);
+        nop(&mut cb);
+
+        assert_snapshot!(stable_disasm(&cb, target), @"
+        b.ne L0
+        nop sled
+        L0:
+        ");
     }
 
     #[test]
@@ -2167,7 +2629,7 @@ mod tests {
         // Side exit code are compiled without the split pass, so we directly call emit here to
         // emulate that scenario.
         for name in &asm.label_names {
-            cb.new_label(name.to_string());
+            cb.new_label(*name);
         }
         let gc_offsets = asm.arm64_emit(&mut cb).unwrap();
         assert_eq!(1, gc_offsets.len(), "VALUE source operand should be reported as gc offset");
@@ -2307,6 +2769,74 @@ mod tests {
     }
 
     #[test]
+    fn test_emit_load_sext_mem_8() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let out = asm.load_sext(Opnd::mem(8, SP, 0));
+        asm.mov(C_RET_OPND, out);
+        asm.compile_with_num_regs(&mut cb, 2);
+
+        assert_disasm_snapshot!(cb.disasm(), @"  0x0: ldursb x0, [x21]");
+        assert_snapshot!(cb.hexdump(), @"a0028038");
+    }
+
+    #[test]
+    fn test_emit_load_sext_mem_16() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let out = asm.load_sext(Opnd::mem(16, SP, 0));
+        asm.mov(C_RET_OPND, out);
+        asm.compile_with_num_regs(&mut cb, 2);
+
+        assert_disasm_snapshot!(cb.disasm(), @"  0x0: ldursh x0, [x21]");
+        assert_snapshot!(cb.hexdump(), @"a0028078");
+    }
+
+    #[test]
+    fn test_emit_load_sext_mem_32() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let out = asm.load_sext(Opnd::mem(32, SP, 0));
+        asm.mov(C_RET_OPND, out);
+        asm.compile_with_num_regs(&mut cb, 2);
+
+        assert_disasm_snapshot!(cb.disasm(), @"  0x0: ldursw x0, [x21]");
+        assert_snapshot!(cb.hexdump(), @"a00280b8");
+    }
+
+    #[test]
+    fn test_emit_load_sext_reg_16() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd = asm.load(Opnd::mem(16, SP, 0));
+        let out = asm.load_sext(opnd.with_num_bits(16));
+        asm.mov(C_RET_OPND, out);
+        asm.compile_with_num_regs(&mut cb, 2);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: ldurh w0, [x21]
+        0x4: sxth x0, w0
+        ");
+        assert_snapshot!(cb.hexdump(), @"a0024078003c4093");
+    }
+
+    #[test]
+    fn test_emit_load_sext_reg_32() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd = asm.load(Opnd::mem(32, SP, 0));
+        let out = asm.load_sext(opnd.with_num_bits(32));
+        asm.mov(C_RET_OPND, out);
+        asm.compile_with_num_regs(&mut cb, 2);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: ldur w0, [x21]
+        0x4: sxtw x0, w0
+        ");
+        assert_snapshot!(cb.hexdump(), @"a00240b8007c4093");
+    }
+
+    #[test]
     fn test_emit_load_value_immediate() {
         let (mut asm, mut cb) = setup_asm();
 
@@ -2440,6 +2970,64 @@ mod tests {
         // Assert that only one instruction was written.
         assert_disasm_snapshot!(cb.disasm(), @"  0x0: tst x0, x1");
         assert_snapshot!(cb.hexdump(), @"1f0001ea");
+    }
+
+    #[test]
+    fn test_test_mem32_with_imm_zero() {
+        let (mut asm, mut cb) = setup_asm();
+
+        asm.test(Opnd::mem(32, Opnd::Reg(X20_REG), 0), 0_i64.into());
+        asm.compile_with_num_regs(&mut cb, 1);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: ldur w0, [x20]
+        0x4: tst w0, wzr
+        ");
+        assert_snapshot!(cb.hexdump(), @"800240b81f001f6a");
+    }
+
+    #[test]
+    fn test_store_zero_to_mem32() {
+        let (mut asm, mut cb) = setup_asm();
+
+        asm.mov(Opnd::mem(32, Opnd::Reg(X21_REG), 0), 0_i64.into());
+        asm.compile_with_num_regs(&mut cb, 0);
+
+        assert_disasm_snapshot!(cb.disasm(), @"  0x0: stur wzr, [x21]");
+        assert_snapshot!(cb.hexdump(), @"bf0200b8");
+    }
+
+    #[test]
+    fn test_mov_reg64_imm_zero() {
+        // Regression test: we used to encode this incorrectly as `add x1, sp, #0`.
+        let (mut asm, mut cb) = setup_asm();
+
+        asm.mov(Opnd::Reg(X1_REG), Opnd::Imm(0));
+        asm.compile_with_num_regs(&mut cb, 0);
+
+        assert_disasm_snapshot!(cb.disasm(), @"  0x0: mov x1, #0");
+        assert_snapshot!(cb.hexdump(), @"010080d2");
+    }
+
+    #[test]
+    fn test_and_reg32_with_imm_zero() {
+        // Regression test: this used to panic with "All operands must be of the same size".
+        let (mut asm, mut cb) = setup_asm();
+
+        let reg32 = Opnd::Reg(X0_REG.with_num_bits(32));
+        let out = asm.and(reg32, Opnd::Imm(0));
+        asm.mov(reg32, out);
+        let out = asm.or(reg32, Opnd::Imm(0));
+        asm.mov(reg32, out);
+        let out = asm.xor(reg32, Opnd::Imm(0));
+        asm.mov(reg32, out);
+
+        asm.compile_with_num_regs(&mut cb, 0);
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: and w0, w0, wzr
+        0x4: orr w0, w0, wzr
+        0x8: eor w0, w0, wzr
+        ");
     }
 
     #[test]
@@ -2853,6 +3441,137 @@ mod tests {
     }
 
     #[test]
+    fn test_ccall_eight_reg_args() {
+        let (mut asm, mut cb) = setup_asm();
+
+        // 8 arguments all fit in AAPCS64 argument registers: the last two are
+        // passed in x6 and x7, and the native SP is not touched.
+        let args: Vec<Opnd> = (1..=8).map(|i| asm.load(Opnd::UImm(i))).collect();
+        asm.ccall(0 as _, args);
+
+        asm.compile_with_num_regs(&mut cb, ALLOC_REGS.len());
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov x0, #1
+        0x4: mov x1, #2
+        0x8: mov x2, #3
+        0xc: mov x3, #4
+        0x10: mov x4, #5
+        0x14: mov x5, #6
+        0x18: mov x6, #7
+        0x1c: mov x7, #8
+        0x20: mov x16, #0
+        0x24: blr x16
+        ");
+        assert_snapshot!(cb.hexdump(), @"200080d2410080d2620080d2830080d2a40080d2c50080d2e60080d2070180d2100080d200023fd6");
+    }
+
+    #[test]
+    fn test_ccall_stack_args() {
+        let (mut asm, mut cb) = setup_asm();
+
+        // 9 arguments: 8 in registers, 1 on the stack. The outgoing-argument
+        // area is padded to 16 bytes to keep the SP aligned at the call.
+        let a0 = asm.load(Opnd::UImm(1));
+        let mut args: Vec<Opnd> = (2..=8).map(|i| asm.load(Opnd::UImm(i))).collect();
+        args.insert(0, a0);
+        args.push(a0);
+        asm.ccall(0 as _, args);
+
+        asm.compile_with_num_regs(&mut cb, ALLOC_REGS.len());
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov x0, #1
+        0x4: mov x1, #2
+        0x8: mov x2, #3
+        0xc: mov x3, #4
+        0x10: mov x4, #5
+        0x14: mov x5, #6
+        0x18: mov x6, #7
+        0x1c: mov x7, #8
+        0x20: str x0, [sp, #-0x10]!
+        0x24: mov x16, #0
+        0x28: blr x16
+        0x2c: add sp, sp, #0x10
+        ");
+        assert_snapshot!(cb.hexdump(), @"200080d2410080d2620080d2830080d2a40080d2c50080d2e60080d2070180d2e00f1ff8100080d200023fd6ff430091");
+    }
+
+    #[test]
+    fn test_ccall_stack_args_spilled_source() {
+        let (mut asm, mut cb) = setup_asm();
+
+        // 11 arguments with more live values than allocatable registers, so a
+        // stack argument's source is itself a frame-based spill slot.
+        let args: Vec<Opnd> = (1..=11).map(|i| asm.load(Opnd::UImm(i))).collect();
+        asm.ccall(0 as _, args);
+
+        asm.compile_with_num_regs(&mut cb, ALLOC_REGS.len());
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov x0, #1
+        0x4: mov x1, #2
+        0x8: mov x2, #3
+        0xc: mov x3, #4
+        0x10: mov x4, #5
+        0x14: mov x5, #6
+        0x18: mov x6, #7
+        0x1c: mov x7, #8
+        0x20: mov x11, #9
+        0x24: mov x12, #0xa
+        0x28: mov x16, #0xb
+        0x2c: stur x16, [x29, #-8]
+        0x30: ldur x17, [x29, #-8]
+        0x34: str x17, [sp, #-0x10]!
+        0x38: stp x11, x12, [sp, #-0x10]!
+        0x3c: mov x16, #0
+        0x40: blr x16
+        0x44: add sp, sp, #0x20
+        ");
+        assert_snapshot!(cb.hexdump(), @"200080d2410080d2620080d2830080d2a40080d2c50080d2e60080d2070180d22b0180d24c0180d2700180d2b0831ff8b1835ff8f10f1ff8eb33bfa9100080d200023fd6ff830091");
+    }
+
+    #[test]
+    fn test_ccall_stack_args_with_survivor() {
+        let (mut asm, mut cb) = setup_asm();
+
+        // 10 arguments (2 stack slots) with a value that survives the call.
+        // The survivor's push/pop must bracket the outgoing-argument area's
+        // sub/add: the bug that got GH-15312 reverted was stack-argument
+        // stores overlapping the survivor slots, so the pops restored the
+        // arguments instead of the saved registers.
+        let surv = asm.load(Opnd::UImm(0x42));
+        let a0 = asm.load(Opnd::UImm(1));
+        let a1 = asm.load(Opnd::UImm(2));
+        asm.ccall(0 as _, vec![a0, a1, a0, a1, a0, a1, a0, a1, a0, a1]);
+        _ = asm.add(surv, Opnd::UImm(1));
+
+        asm.compile_with_num_regs(&mut cb, ALLOC_REGS.len());
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov x0, #0x42
+        0x4: mov x1, #1
+        0x8: mov x2, #2
+        0xc: stp xzr, x0, [sp, #-0x10]!
+        0x10: stp x1, x2, [sp, #-0x10]!
+        0x14: mov x7, x2
+        0x18: mov x2, x1
+        0x1c: mov x1, x7
+        0x20: mov x6, x2
+        0x24: mov x5, x7
+        0x28: mov x4, x2
+        0x2c: mov x3, x7
+        0x30: mov x0, x2
+        0x34: mov x16, #0
+        0x38: blr x16
+        0x3c: add sp, sp, #0x10
+        0x40: ldp xzr, x0, [sp], #0x10
+        0x44: adds x0, x0, #1
+        ");
+        assert_snapshot!(cb.hexdump(), @"400880d2210080d2420080d2ff03bfa9e10bbfa9e70302aae20301aae10307aae60302aae50307aae40302aae30307aae00302aa100080d200023fd6ff430091ff03c1a8000400b1");
+    }
+
+    #[test]
     fn test_cpush_pair() {
         let (mut asm, mut cb) = setup_asm();
         let v0 = asm.load(1.into());
@@ -2903,6 +3622,96 @@ mod tests {
     }
 
     #[test]
+    fn test_split_spilled_byteswap() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd_vreg = asm.load(1.into());
+        let out_vreg = asm.byteswap(opnd_vreg);
+        asm.mov(Opnd::mem(64, SP, 0), out_vreg);
+        asm.compile_with_num_regs(&mut cb, 0); // spill every VReg
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov x16, #1
+        0x4: stur x16, [x29, #-8]
+        0x8: ldur x15, [x29, #-8]
+        0xc: rev x15, x15
+        0x10: stur x15, [x29, #-0x10]
+        0x14: ldur x16, [x29, #-0x10]
+        0x18: stur x16, [x21]
+        ");
+        assert_snapshot!(cb.hexdump(), @"300080d2b0831ff8af835ff8ef0dc0daaf031ff8b0035ff8b00200f8");
+    }
+
+    #[test]
+    fn test_split_spilled_load_sext() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let ptr_vreg = asm.load(1.into());
+        let out_vreg = asm.load_sext(Opnd::mem(32, ptr_vreg, 8));
+        asm.mov(Opnd::mem(64, SP, 0), out_vreg);
+        asm.compile_with_num_regs(&mut cb, 0); // spill every VReg
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov x16, #1
+        0x4: stur x16, [x29, #-8]
+        0x8: ldur x15, [x29, #-8]
+        0xc: ldursw x15, [x15, #8]
+        0x10: stur x15, [x29, #-0x10]
+        0x14: ldur x16, [x29, #-0x10]
+        0x18: stur x16, [x21]
+        ");
+        assert_snapshot!(cb.hexdump(), @"300080d2b0831ff8af835ff8ef8180b8af031ff8b0035ff8b00200f8");
+    }
+
+    #[test]
+    fn test_byteswap_16() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd = asm.load(Opnd::mem(16, SP, 0));
+        let out = asm.byteswap(opnd.with_num_bits(16));
+        asm.mov(C_RET_OPND, out.with_num_bits(64));
+        asm.compile_with_num_regs(&mut cb, 2);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: ldurh w0, [x21]
+        0x4: rev16 w0, w0
+        ");
+        assert_snapshot!(cb.hexdump(), @"a00240780004c05a");
+    }
+
+    #[test]
+    fn test_byteswap_32() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd = asm.load(Opnd::mem(32, SP, 0));
+        let out = asm.byteswap(opnd.with_num_bits(32));
+        asm.mov(C_RET_OPND, out.with_num_bits(64));
+        asm.compile_with_num_regs(&mut cb, 2);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: ldur w0, [x21]
+        0x4: rev w0, w0
+        ");
+        assert_snapshot!(cb.hexdump(), @"a00240b80008c05a");
+    }
+
+    #[test]
+    fn test_byteswap_64() {
+        let (mut asm, mut cb) = setup_asm();
+
+        let opnd = asm.load(Opnd::mem(64, SP, 0));
+        let out = asm.byteswap(opnd);
+        asm.mov(C_RET_OPND, out);
+        asm.compile_with_num_regs(&mut cb, 2);
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: ldur x0, [x21]
+        0x4: rev x0, x0
+        ");
+        assert_snapshot!(cb.hexdump(), @"a00240f8000cc0da");
+    }
+
+    #[test]
     fn test_split_load16_mem_mem_with_large_displacement() {
         let (mut asm, mut cb) = setup_asm();
 
@@ -2942,5 +3751,111 @@ mod tests {
         0x4: ldur x0, [x0]
         ");
         assert_snapshot!(cb.hexdump(), @"00000891000040f8");
+    }
+
+    #[test]
+    fn test_frame_setup() {
+        let (mut asm, mut cb) = setup_asm();
+
+        asm.stack_state.stack_base_idx = 16;
+        let _ = asm.frame_setup(&[]);
+        asm.compile(&mut cb).unwrap();
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: stp x29, x30, [sp, #-0x10]!
+        0x4: mov x29, sp
+        0x8: sub sp, sp, #0x80
+        ");
+        assert_snapshot!(cb.hexdump(), @"fd7bbfa9fd030091ff0302d1");
+    }
+
+    #[test]
+    fn test_frame_setup_with_large_frame_fits_in_immediate() {
+        let (mut asm, mut cb) = setup_asm();
+
+        asm.stack_state.stack_base_idx = ShiftedImmediate::MAX.to_usize();
+        let _ = asm.frame_setup(&[]);
+        asm.compile(&mut cb).unwrap();
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: stp x29, x30, [sp, #-0x10]!
+        0x4: mov x29, sp
+        0x8: sub sp, sp, #8, lsl #12
+        ");
+        assert_snapshot!(cb.hexdump(), @"fd7bbfa9fd030091ff2340d1");
+    }
+
+    #[test]
+    fn test_frame_setup_with_large_frame_too_big_for_immediate() {
+        let (mut asm, mut cb) = setup_asm();
+
+        asm.stack_state.stack_base_idx = (ShiftedImmediate::MAX + 8).to_usize();
+        let _ = asm.frame_setup(&[]);
+        asm.compile(&mut cb).unwrap();
+
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: stp x29, x30, [sp, #-0x10]!
+        0x4: mov x29, sp
+        0x8: sub sp, sp, #0xfff
+        0xc: sub sp, sp, #0xfff
+        0x10: sub sp, sp, #0xfff
+        0x14: sub sp, sp, #0xfff
+        0x18: sub sp, sp, #0xfff
+        0x1c: sub sp, sp, #0xfff
+        0x20: sub sp, sp, #0xfff
+        0x24: sub sp, sp, #0xfff
+        0x28: sub sp, sp, #0x48
+        ");
+        assert_snapshot!(cb.hexdump(), @"fd7bbfa9fd030091ffff3fd1ffff3fd1ffff3fd1ffff3fd1ffff3fd1ffff3fd1ffff3fd1ffff3fd1ff2301d1");
+    }
+
+    fn emit_parallel_mov(moves: Vec<parcopy::RegisterCopy<Opnd>>) -> (Assembler, CodeBlock, Vec<CodePtr>) {
+        let (mut asm, mut cb) = setup_asm();
+        asm.parallel_mov(moves);
+        let block_order = asm.block_order();
+        asm.arm64_scratch_split(&block_order);
+        let mut asm = asm.linearize();
+        for name in &asm.label_names {
+            cb.new_label(*name);
+        }
+        let gc_offsets = asm.arm64_emit(&mut cb).unwrap();
+        (asm, cb, gc_offsets)
+    }
+
+    #[test]
+    fn test_parallel_mov_large_disp_and_indirect() {
+        let stack = |stack_idx, num_bits| Opnd::Mem(Mem { base: MemBase::Stack { stack_idx, num_bits }, disp: 0, num_bits });
+        let indirect = |stack_idx| Opnd::Mem(Mem { base: MemBase::StackIndirect { stack_idx }, disp: 0, num_bits: 64 });
+        let heap_val = VALUE(0x0000_7fff_1234_5600);
+        assert!(!heap_val.special_const_p());
+        let (asm, cb, gc_offsets) = emit_parallel_mov(vec![
+            parcopy::RegisterCopy { source: stack(41, 64), destination: stack(40, 64) },
+            parcopy::RegisterCopy { source: stack(40, 64), destination: stack(41, 64) },
+            parcopy::RegisterCopy { source: Opnd::Value(heap_val), destination: stack(42, 64) },
+            parcopy::RegisterCopy { source: Opnd::Value(Qnil), destination: stack(43, 64) },
+            parcopy::RegisterCopy { source: indirect(44), destination: stack(45, 64) },
+        ]);
+        assert_eq!(asm.stack_state.stack_slot_count(), 0);
+        assert_eq!(gc_offsets.len(), 1);
+        assert!(!cb.has_dropped_bytes());
+
+        let insns = &asm.basic_blocks[0].insns[1..];
+        let park = insns.iter().position(|i| matches!(i, Insn::LoadInto { dest, .. } if *dest == SCRATCH0_OPND)).unwrap();
+        let restore = insns.iter().rposition(|i| matches!(i, Insn::Store { src, .. } if *src == SCRATCH0_OPND)).unwrap();
+        assert!(park < restore);
+        assert!(insns[park + 1..restore].iter().all(|i| !matches!(
+            i,
+            Insn::Lea { out, .. } | Insn::LoadInto { dest: out, .. } | Insn::Mov { dest: out, .. } if *out == SCRATCH0_OPND
+        )));
+        assert!(insns[park + 1..restore].iter().any(|i| matches!(i, Insn::Lea { out, .. } if *out == SCRATCH1_OPND)));
+        assert!(insns[park + 1..restore].iter().any(|i| matches!(i, Insn::Lea { out, .. } if *out == SCRATCH2_OPND)));
+
+        for num_bits in [8u8, 16, 32] {
+            let (_asm, cb, _) = emit_parallel_mov(vec![
+                parcopy::RegisterCopy { source: stack(1, num_bits), destination: stack(0, num_bits) },
+                parcopy::RegisterCopy { source: stack(0, num_bits), destination: stack(1, num_bits) },
+            ]);
+            assert!(!cb.has_dropped_bytes());
+        }
     }
 }

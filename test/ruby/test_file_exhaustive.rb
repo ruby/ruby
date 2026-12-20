@@ -8,8 +8,8 @@ require '-test-/file'
 class TestFileExhaustive < Test::Unit::TestCase
   ROOT_REGEXP = %r'\A(?:[a-z]:(?=(/))|//[^/]+/[^/]+)'i
   DRIVE = Dir.pwd[ROOT_REGEXP]
-  POSIX = /cygwin|mswin|bccwin|mingw|emx/ !~ RUBY_PLATFORM
-  NTFS = !(/mingw|mswin|bccwin/ !~ RUBY_PLATFORM)
+  POSIX = /cygwin|mswin|mingw/ !~ RUBY_PLATFORM
+  NTFS = !(/mingw|mswin/ !~ RUBY_PLATFORM)
 
   def assert_incompatible_encoding
     d = "\u{3042}\u{3044}".encode("utf-16le")
@@ -258,7 +258,7 @@ class TestFileExhaustive < Test::Unit::TestCase
       assert_integer_or_nil(fs1.rdev_minor)
       assert_integer(fs1.ino)
       assert_integer(fs1.mode)
-      unless /emx|mswin|mingw/ =~ RUBY_PLATFORM
+      unless /mswin|mingw/ =~ RUBY_PLATFORM
         # on Windows, nlink is always 1. but this behavior will be changed
         # in the future.
         assert_equal(hardlinkfile ? 2 : 1, fs1.nlink)
@@ -300,6 +300,55 @@ class TestFileExhaustive < Test::Unit::TestCase
       end
     end
   end if NTFS
+
+  def test_stat_dotted_infix # [Bug #12040]
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "x...y")
+      Dir.mkdir(path)
+      assert_nothing_raised { File.stat(path) }
+      assert_raise(Errno::ENOENT) { File.stat(File.join(path, "...")) }
+      assert_raise(Errno::ENOENT) { File.stat(File.join(path, "....")) }
+      assert_raise(Errno::ENOENT) { File.stat(File.join(path, "... ")) }
+    end
+  end if NTFS
+
+  def test_stat_dotted_infix_unlistable # [Bug #12040]
+    user = ENV["USERNAME"]
+    omit "USERNAME is not set or empty" if user.nil? or user.empty?
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "x...y")
+      Dir.mkdir(path)
+      # Imitate a mount point root, which exists but cannot be enumerated.
+      case system("icacls", path, "/deny", "#{user}:(RD)", out: File::NULL, err: File::NULL)
+      when nil then omit "icacls is not available"
+      when false then omit "icacls failed to deny the listing"
+      end
+      begin
+        Dir.children(path)
+      rescue Errno::EACCES
+        assert_nothing_raised { File.stat(path) }
+      else
+        omit "denying the listing did not take effect"
+      ensure
+        system("icacls", path, "/remove:d", user, out: File::NULL, err: File::NULL)
+      end
+    end
+  end if NTFS
+
+  def test_stat_symlink_loop
+    return unless symlinkfile
+    path = make_tmp_filename("symlink_loop")
+    File.symlink(File.basename(path), path)
+    assert_predicate(File.lstat(path), :symlink?)
+    assert_raise(Errno::ELOOP) { File.stat(path) }
+  end
+
+  def test_exist_p_symlink_loop
+    return unless symlinkfile
+    path = make_tmp_filename("symlink_loop")
+    File.symlink(File.basename(path), path)
+    assert_file.not_exist?(path)
+  end
 
   def test_lstat
     return unless symlinkfile
@@ -759,6 +808,39 @@ class TestFileExhaustive < Test::Unit::TestCase
     assert_equal(t, File.stat(regular_file).mtime)
   end
 
+  def test_utime_readonly_symlink_target
+    return unless link = symlinkfile
+    path = regular_file
+    mode = File.stat(path).mode
+    File.chmod(0444, path)
+    readonly_mode = File.stat(path).mode
+    link_mtime = File.lstat(link).mtime
+    t = Time.utc(2000)
+    assert_equal(1, File.utime(t, t, link))
+    assert_equal(t, File.mtime(path))
+    assert_equal(link_mtime, File.lstat(link).mtime)
+    assert_equal(readonly_mode, File.stat(path).mode)
+  ensure
+    File.chmod(mode, path) if mode
+  end if NTFS
+
+  def test_utime_checks_path_before_filetime_range
+    t = Time.utc(1600)
+    assert_raise(Errno::ENOENT) { File.utime(t, t, nofile) }
+    assert_raise(Errno::ENOENT) { File.utime(t, t, @dir + '/...') }
+  end if NTFS
+
+  def test_utime_directory_paths
+    t = Time.utc(2000)
+    assert_equal(1, File.utime(t, t, @dir + '/'))
+    assert_equal(t, File.mtime(@dir))
+    path = regular_file
+    mtime = File.mtime(path)
+    assert_raise(Errno::ENOTDIR, Errno::EINVAL) { File.utime(t, t, path + '/') }
+    assert_equal(mtime, File.mtime(path))
+    assert_raise(Errno::ENOENT) { File.utime(t, t, @dir + '/...') }
+  end if NTFS
+
   def test_lutime
     return unless File.respond_to?(:lutime)
     return unless symlinkfile
@@ -819,7 +901,7 @@ class TestFileExhaustive < Test::Unit::TestCase
   if NTFS
     def test_readlink_junction
       base = File.basename(nofile)
-      err = IO.popen(%W"cmd.exe /c mklink /j #{base} .", chdir: @dir, err: %i[child out], &:read)
+      err = IO.popen(%W"mklink /j #{base} .", chdir: @dir, err: %i[child out], &:read)
       omit err unless $?.success?
       assert_equal(@dir, File.readlink(nofile))
     end
@@ -833,7 +915,67 @@ class TestFileExhaustive < Test::Unit::TestCase
     ensure
       system("mountvol", mntpnt, "/d", chdir: @dir, out: IO::NULL, err: IO::NULL)
     end
+
+    def test_stat_dev_subst
+      drive = ("A".."Z").to_a.reverse.find {|l| !File.exist?("#{l}:/")}
+      omit "no free drive letter" unless drive
+      err = IO.popen(%W"subst #{drive}: #{@dir.tr('/', '\\')}", err: %i[child out], &:read)
+      omit err unless $?.success?
+      st1 = File.stat(regular_file)
+      st2 = File.stat("#{drive}:/#{File.basename(regular_file)}")
+      assert_equal([st1.dev, st1.ino], [st2.dev, st2.ino])
+    ensure
+      system("subst", "#{drive}:", "/d", out: IO::NULL, err: IO::NULL) if drive
+    end
+
+    def test_stat_dev_unc
+      unc = regular_file.sub(/\A([a-z]):/i) {"//localhost/#{$1}$"}
+      omit "#{regular_file} is not on a drive letter" if unc == regular_file
+      omit "#{unc} is not accessible" unless File.exist?(unc)
+      st1 = File.stat(regular_file)
+      st2 = File.stat(unc)
+      assert_equal([st1.dev, st1.ino], [st2.dev, st2.ino])
+    end
+
+    def test_stat_dev_fstat
+      st1 = File.stat(regular_file)
+      st2 = File.open(regular_file, &:stat)
+      assert_equal([st1.dev, st1.ino], [st2.dev, st2.ino])
+    end
   end
+
+  def test_realpath_drive_relative_path
+    bug14640 = '[Bug #14640]'
+    drive = @dir[/\A[a-z]:/i]
+    omit "#{@dir} is not on a drive letter" unless drive
+    make_file("", File.join(@dir, "t"))
+    Dir.mkdir(File.join(@dir, "~"))
+    make_file("", File.join(@dir, "~", "t"))
+    assert_equal(File.realpath("t", @dir), File.realpath("#{drive}t", @dir), bug14640)
+    Dir.chdir(@dir) do
+      assert_equal(File.realpath("t"), File.realpath("#{drive}t"), bug14640)
+      assert_equal(File.realpath("."), File.realpath(drive), bug14640)
+      assert_equal(File.realdirpath("nofile"), File.realdirpath("#{drive}nofile"), bug14640)
+      assert_equal(File.realpath("t"), File.realpath("t", drive), bug14640)
+      assert_equal(File.realpath("t", "~"), File.realpath("#{drive}t", "~"), bug14640)
+      assert_equal(File.realpath("~"), File.realpath("~", drive), bug14640)
+      if other = ("A".."Z").find {|d| !"#{d}:".casecmp?(drive) && File.directory?("#{d}:/")}
+        Dir.chdir("#{other}:/") do
+          assert_equal(File.realpath("t", @dir), File.realpath("#{drive}t"), bug14640)
+          assert_equal(File.realpath("t", @dir), File.realpath("#{drive}t", "#{other}:/"), bug14640)
+        end
+      end
+    end
+    Dir.mkdir(dir = File.join(@dir, "\u3042"))
+    make_file("", File.join(dir, "t"))
+    Dir.chdir(dir) do
+      %w[US-ASCII ASCII-8BIT].each do |enc|
+        t = "t".encode(enc)
+        assert_equal(File.realpath(t), File.realpath("#{drive}t".encode(enc)), bug14640)
+        assert_equal(File.realpath(t), File.realpath(t, drive.encode(enc)), bug14640)
+      end
+    end
+  end if DRIVE
 
   def test_unlink
     assert_equal(1, File.unlink(regular_file))
@@ -868,6 +1010,9 @@ class TestFileExhaustive < Test::Unit::TestCase
   def test_expand_path
     assert_equal(regular_file, File.expand_path(File.basename(regular_file), File.dirname(regular_file)))
     assert_equal(utf8_file, File.expand_path(File.basename(utf8_file), File.dirname(utf8_file)))
+    # On POSIX expand_path reaches the backward scan in strrdirsep too.  See
+    # test_extname for what that scan must not do.
+    assert_equal(File.expand_path("/" * 4096), File.expand_path("/" * 4096 + ".."))
   end
 
   if NTFS
@@ -1105,6 +1250,45 @@ class TestFileExhaustive < Test::Unit::TestCase
 
   def test_expand_path_removes_trailing_spaces_from_absolute_path
     assert_equal(File.join(rootdir, "a"), File.expand_path("#{rootdir}a "))
+  end if DRIVE
+
+  def test_expand_path_spaces_only
+    assert_equal(Dir.pwd, File.expand_path(" "))
+    assert_equal(Dir.pwd, File.expand_path("   "))
+    assert_equal(File.join(rootdir, "foo"), File.expand_path(" ", "#{rootdir}foo"))
+  end if DRIVE
+
+  def test_expand_path_too_long
+    name = "a" * 40_000
+    assert_equal(File.join(Dir.pwd, name), File.expand_path(name))
+    assert_equal(File.join(rootdir, name), File.expand_path("#{rootdir}#{name}"))
+    assert_equal(File.join(rootdir, name), File.expand_path(name, rootdir))
+    assert_equal("//host/share", File.expand_path("//host/share/#{name}/../.."))
+    assert_equal("//host/share/#{name}", File.expand_path("/#{name}", "//host/share/d"))
+    if /\A[a-z]:\z/i.match?(DRIVE)
+      assert_equal(File.join(File.expand_path(DRIVE), name), File.expand_path("#{DRIVE}#{name}"))
+    end
+  end if DRIVE
+
+  def test_expand_path_too_long_normalization
+    short = "#{rootdir}a"
+    long = "#{rootdir}#{"a" * 40_000}"
+    [
+      "", "/", "//", "\\", "\\\\", "/./", "/.", "/..", "/../..", "/../../..",
+      "/b", "/b/", "/b//c", "/b\\c", "/b/./c", "/b/../c", "/b/c/../..",
+      "/../b", "/../../b", "/b.", "/b..", "/b ", "/b. .", "/b./c", "/b /c",
+      "/b/.", "/b/..", "/.b", "/..b", "/b.c", "/b../c", "/b.../c", "/.../c",
+    ].each do |suffix|
+      expected = File.expand_path(short + suffix)
+      expected = expected.sub(/\A#{Regexp.quote(short)}(?=\/|\z)/i) {long}
+      assert_equal(expected, File.expand_path(long + suffix), suffix)
+    end
+
+    name = "a" * 40_000
+    %w[//?/ //./].each do |device|
+      assert_equal(File.expand_path("#{device}#{rootdir}a/../../b"),
+                   File.expand_path("#{device}#{rootdir}#{name}/../../b"), device)
+    end
   end if DRIVE
 
   def test_expand_path_converts_a_pathname_which_starts_with_a_slash_using_dir_s_drive
@@ -1371,6 +1555,20 @@ class TestFileExhaustive < Test::Unit::TestCase
     bug3175 = '[ruby-core:29627]'
     assert_equal(".rb", File.extname("/tmp//bla.rb"), bug3175)
 
+    assert_equal("", File.extname(""))
+
+    # A path consisting only of separators must not make the backward scan in
+    # strrdirsep read before the beginning of the string.  The return value is
+    # correct either way, so a regression shows up only on a sanitizer build,
+    # and only once the string is too long to be embedded in its RVALUE.
+    seps = [File::SEPARATOR, File::ALT_SEPARATOR].compact
+    seps.each do |sep|
+      [1, 2, 4096].each do |len|
+        path = sep * len
+        assert_equal("", File.extname(path), "File.extname(#{sep.inspect} * #{len})")
+      end
+    end
+
     assert_incompatible_encoding {|d| File.extname(d)}
   end
 
@@ -1466,8 +1664,6 @@ class TestFileExhaustive < Test::Unit::TestCase
   end
 
   def test_flock_exclusive
-    omit "[Bug #18613]" if /freebsd/ =~ RUBY_PLATFORM
-
     timeout = EnvUtil.apply_timeout_scale(1).to_s
     File.open(regular_file, "r+") do |f|
       f.flock(File::LOCK_EX)
@@ -1497,8 +1693,6 @@ class TestFileExhaustive < Test::Unit::TestCase
   end
 
   def test_flock_shared
-    omit "[Bug #18613]" if /freebsd/ =~ RUBY_PLATFORM
-
     timeout = EnvUtil.apply_timeout_scale(1).to_s
     File.open(regular_file, "r+") do |f|
       f.flock(File::LOCK_SH)
@@ -1673,6 +1867,13 @@ class TestFileExhaustive < Test::Unit::TestCase
     assert_nothing_raised do
       File::Stat.new(utf8_file)
     end
+  end
+
+  def test_stat_subclass_allocate
+    # [Bug #22411]
+    klass = Class.new(File::Stat)
+    assert_instance_of(klass, klass.allocate)
+    assert_instance_of(klass, klass.new(regular_file))
   end
 
   def test_stat_ftype

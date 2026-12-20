@@ -287,27 +287,27 @@ cd zjit && cargo insta review
 
 Test changes will be reviewed alongside code changes.
 
-### Running integration tests
+### Running smoke tests
 
-This command runs Ruby execution tests.
-
-```bash
-make test-all TESTS="test/ruby/test_zjit.rb"
-```
-
-You can also run a single test case by matching the method name:
-
-```bash
-make test-all TESTS="test/ruby/test_zjit.rb -n TestZJIT#test_putobject"
-```
-
-### Running all tests
-
-Runs both `make zjit-test` and `test/ruby/test_zjit.rb`:
+Runs both `make zjit-test` and `test/ruby/test_zjit_cli.rb`:
 
 ```bash
 make zjit-check
 ```
+
+### Integration testing
+
+A thorough test run will want to enable ZJIT on Ruby workloads. Some
+test suites written in Ruby in this repository accepts the `RUN_OPTS`
+Make macro for passing ruby(1) command-line arguments:
+
+```bash
+make test-all RUN_OPTS='--zjit-call-threshold=2'
+make btest RUN_OPTS='--zjit-call-threshold=1'
+```
+
+See [Testing Ruby](rdoc-ref:contributing/testing_ruby.md) for a list of
+test suites.
 
 ## Statistics Collection
 
@@ -325,6 +325,13 @@ Collect stats without printing (access via `RubyVM::ZJIT.stats` in Ruby):
 
 ```bash
 ./miniruby --zjit-stats=quiet script.rb
+```
+
+Dump stats to a file. Name the file with a `.json` extension to write the
+stats as pretty-printed JSON instead of the human-readable text format:
+
+```bash
+ruby --zjit-stats=stats.json script.rb
 ```
 
 ### Accessing Stats in Ruby
@@ -419,6 +426,15 @@ Note that this disables profiling. To inject interpreter profiles into ZJIT, con
 ```bash
 ./miniruby --zjit --zjit-dump-hir -e "30.times { 1 + 1 }"
 ```
+
+To write the dump to a file instead of stdout, pass an existing directory as the option value. Any value other than `all` or `debug` is treated as a directory name, and it composes with those format variants:
+
+```bash
+./miniruby --zjit --zjit-dump-hir=/tmp --zjit-call-threshold=1 -e "1 + 1"
+./miniruby --zjit --zjit-dump-hir=all --zjit-dump-hir=/tmp --zjit-call-threshold=1 -e "1 + 1"
+```
+
+The file `/tmp/hir-$PID` is truncated at startup and appended to as each method compiles.
 
 ### Viewing HIR in Iongraph
 

@@ -21,6 +21,7 @@ void rb_file_const(const char*, VALUE);
 int rb_file_load_ok(const char *);
 VALUE rb_file_expand_path_fast(VALUE, VALUE);
 VALUE rb_file_expand_path_internal(VALUE, VALUE, int, int, VALUE);
+VALUE rb_file_expand_path_generic(VALUE, VALUE, int, int, VALUE);
 VALUE rb_get_path_check_to_string(VALUE);
 VALUE rb_get_path_check_convert(VALUE);
 VALUE rb_get_path_check_no_convert(VALUE);
@@ -33,7 +34,7 @@ RUBY_SYMBOL_EXPORT_BEGIN
 VALUE rb_readlink(VALUE path, rb_encoding *enc);
 #endif
 #ifdef __APPLE__
-VALUE rb_str_normalize_ospath(const char *ptr, long len);
+VALUE rb_str_normalize_ospath(const char *ptr, rb_len_t len);
 #endif
 RUBY_SYMBOL_EXPORT_END
 

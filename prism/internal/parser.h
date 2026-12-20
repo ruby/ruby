@@ -2,11 +2,16 @@
 #define PRISM_INTERNAL_PARSER_H
 
 #include "prism/compiler/accel.h"
+#include "prism/compiler/inline.h"
+#include "prism/compiler/stack.h"
 
 #include "prism/internal/arena.h"
+#include "prism/internal/buffer.h"
+#include "prism/internal/comments.h"
 #include "prism/internal/constant_pool.h"
 #include "prism/internal/encoding.h"
 #include "prism/internal/list.h"
+#include "prism/internal/node.h"
 #include "prism/internal/options.h"
 #include "prism/internal/static_literals.h"
 #include "prism/internal/strpbrk.h"
@@ -18,6 +23,38 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+/*
+ * A place in the unescaped content of a regular expression where it stops
+ * lining up with the source, because the lexer dropped or rewrote an escape
+ * just before it. From here up to the next such place, each byte of the content
+ * is the byte at the same distance into the source.
+ */
+typedef struct {
+    /* The offset of the place in the unescaped content. */
+    uint32_t content;
+
+    /* The offset in the source of the byte at that place. */
+    uint32_t source;
+} pm_regexp_offset_t;
+
+/*
+ * The places where the unescaped content of a regular expression stops lining
+ * up with the source, in order. Before the first one, each byte of the content
+ * is the byte at the same distance from the start of the content in the source.
+ * The values are allocated in the scratch arena, since they are only read while
+ * the regular expression is validated.
+ */
+typedef struct {
+    /* The places, in order of their offsets in the content. */
+    pm_regexp_offset_t *values;
+
+    /* The number of places. */
+    size_t size;
+
+    /* The number of places that fit in the values before they must grow. */
+    size_t capacity;
+} pm_regexp_offsets_t;
 
 /*
  * This enum provides various bits that represent different kinds of states that
@@ -157,6 +194,22 @@ typedef struct pm_lex_mode {
             bool interpolation;
 
             /*
+             * Whether any token has been emitted from this list. A word
+             * separator delimits the opener from the first word, so one
+             * without source characters is emitted when the list does not
+             * start with whitespace.
+             */
+            bool started;
+
+            /*
+             * Whether the previously emitted token was a word separator. A
+             * word separator delimits the last word from the terminator, so
+             * one without source characters is emitted when the list does
+             * not end with whitespace.
+             */
+            bool separated;
+
+            /*
              * When lexing a list, it takes into account balancing the
              * terminator if the terminator is one of (), [], {}, or <>.
              */
@@ -208,6 +261,10 @@ typedef struct pm_lex_mode {
              */
             bool label_allowed;
 
+            /* Whether the final content token joined text after the last
+             * breakpoint, where this string used to split at EOF. */
+            bool joined_at_eof;
+
             /*
              * When lexing a string, it takes into account balancing the
              * terminator if the terminator is one of (), [], {}, or <>.
@@ -256,13 +313,6 @@ typedef struct pm_lex_mode {
 } pm_lex_mode_t;
 
 /*
- * We pre-allocate a certain number of lex states in order to avoid having to
- * call malloc too many times while parsing. You really shouldn't need more than
- * this because you only really nest deeply when doing string interpolation.
- */
-#define PM_LEX_STACK_SIZE 4
-
-/*
  * While parsing, we keep track of a stack of contexts. This is helpful for
  * error recovery so that we can pop back to a previous context when we hit a
  * token that is understood by a parent context but not by the current context.
@@ -274,32 +324,14 @@ typedef enum {
     /* a begin statement */
     PM_CONTEXT_BEGIN,
 
-    /* an ensure statement with an explicit begin */
-    PM_CONTEXT_BEGIN_ENSURE,
-
-    /* a rescue else statement with an explicit begin */
-    PM_CONTEXT_BEGIN_ELSE,
-
-    /* a rescue statement with an explicit begin */
-    PM_CONTEXT_BEGIN_RESCUE,
-
     /* expressions in block arguments using braces */
     PM_CONTEXT_BLOCK_BRACES,
 
     /* expressions in block arguments using do..end */
     PM_CONTEXT_BLOCK_KEYWORDS,
 
-    /* an ensure statement within a do..end block */
-    PM_CONTEXT_BLOCK_ENSURE,
-
-    /* a rescue else statement within a do..end block */
-    PM_CONTEXT_BLOCK_ELSE,
-
     /* expressions in block parameters `foo do |...| end ` */
     PM_CONTEXT_BLOCK_PARAMETERS,
-
-    /* a rescue statement within a do..end block */
-    PM_CONTEXT_BLOCK_RESCUE,
 
     /* a case when statements */
     PM_CONTEXT_CASE_WHEN,
@@ -310,26 +342,8 @@ typedef enum {
     /* a class declaration */
     PM_CONTEXT_CLASS,
 
-    /* an ensure statement within a class statement */
-    PM_CONTEXT_CLASS_ENSURE,
-
-    /* a rescue else statement within a class statement */
-    PM_CONTEXT_CLASS_ELSE,
-
-    /* a rescue statement within a class statement */
-    PM_CONTEXT_CLASS_RESCUE,
-
     /* a method definition */
     PM_CONTEXT_DEF,
-
-    /* an ensure statement within a method definition */
-    PM_CONTEXT_DEF_ENSURE,
-
-    /* a rescue else statement within a method definition */
-    PM_CONTEXT_DEF_ELSE,
-
-    /* a rescue statement within a method definition */
-    PM_CONTEXT_DEF_RESCUE,
 
     /* a method definition's parameters */
     PM_CONTEXT_DEF_PARAMS,
@@ -364,14 +378,8 @@ typedef enum {
     /* a lambda expression with do..end */
     PM_CONTEXT_LAMBDA_DO_END,
 
-    /* an ensure statement within a lambda expression */
-    PM_CONTEXT_LAMBDA_ENSURE,
-
-    /* a rescue else statement within a lambda expression */
-    PM_CONTEXT_LAMBDA_ELSE,
-
-    /* a rescue statement within a lambda expression */
-    PM_CONTEXT_LAMBDA_RESCUE,
+    /* expressions in lambda parameters */
+    PM_CONTEXT_LAMBDA_PARAMETERS,
 
     /* the predicate clause of a loop statement */
     PM_CONTEXT_LOOP_PREDICATE,
@@ -381,15 +389,6 @@ typedef enum {
 
     /* a module declaration */
     PM_CONTEXT_MODULE,
-
-    /* an ensure statement within a module statement */
-    PM_CONTEXT_MODULE_ENSURE,
-
-    /* a rescue else statement within a module statement */
-    PM_CONTEXT_MODULE_ELSE,
-
-    /* a rescue statement within a module statement */
-    PM_CONTEXT_MODULE_RESCUE,
 
     /* a multiple target expression */
     PM_CONTEXT_MULTI_TARGET,
@@ -406,20 +405,23 @@ typedef enum {
     /* a BEGIN block */
     PM_CONTEXT_PREEXE,
 
+    /* the exception expressions and assignment target of a rescue clause */
+    PM_CONTEXT_RESCUE_HEADER,
+
+    /* the statements of a rescue clause */
+    PM_CONTEXT_RESCUE,
+
+    /* the else clause following a rescue */
+    PM_CONTEXT_RESCUE_ELSE,
+
+    /* the statements of an ensure clause */
+    PM_CONTEXT_ENSURE,
+
     /* a modifier rescue clause */
     PM_CONTEXT_RESCUE_MODIFIER,
 
     /* a singleton class definition */
     PM_CONTEXT_SCLASS,
-
-    /* an ensure statement with a singleton class */
-    PM_CONTEXT_SCLASS_ENSURE,
-
-    /* a rescue else statement with a singleton class */
-    PM_CONTEXT_SCLASS_ELSE,
-
-    /* a rescue statement with a singleton class */
-    PM_CONTEXT_SCLASS_RESCUE,
 
     /* a ternary expression */
     PM_CONTEXT_TERNARY,
@@ -432,16 +434,20 @@ typedef enum {
 
     /* a while statement */
     PM_CONTEXT_WHILE,
+
+    /* the number of contexts, which is not itself a context */
+    PM_CONTEXT_MAXIMUM,
 } pm_context_t;
 
-/* This is a node in a linked list of contexts. */
-typedef struct pm_context_node {
-    /* The context that this node represents. */
+typedef struct {
     pm_context_t context;
 
-    /* A pointer to the previous context in the linked list. */
-    struct pm_context_node *prev;
-} pm_context_node_t;
+    /* Popping the outermost occurrence clears this context's membership bit. */
+    bool outermost;
+
+    /* The body's clauses now supply the recovery delimiters for this frame. */
+    bool scope_only;
+} pm_context_frame_t;
 
 /* The type of shareable constant value that can be set. */
 typedef uint8_t pm_shareable_constant_value_t;
@@ -452,7 +458,9 @@ static const pm_shareable_constant_value_t PM_SCOPE_SHAREABLE_CONSTANT_EXPERIMEN
 
 /*
  * This tracks an individual local variable in a certain lexical context, as
- * well as the number of times is it read.
+ * well as the number of times is it read. The locals of every live scope are
+ * kept on a single stack on the parser, since a local is only ever declared in
+ * the innermost scope and is discarded when that scope is popped.
  */
 typedef struct {
     /* The name of the local variable. */
@@ -461,38 +469,19 @@ typedef struct {
     /* The location of the local variable in the source. */
     pm_location_t location;
 
-    /* The index of the local variable in the local table. */
-    uint32_t index;
-
     /* The number of times the local variable is read. */
     uint32_t reads;
 
-    /* The hash of the local variable. */
-    uint32_t hash;
-} pm_local_t;
-
-/*
- * This is a set of local variables in a certain lexical context (method, class,
- * module, etc.). We need to track how many times these variables are read in
- * order to warn if they only get written.
- */
-typedef struct pm_locals {
-    /* The number of local variables in the set. */
-    uint32_t size;
-
-    /* The capacity of the local variables set. */
-    uint32_t capacity;
+    /* The level of the scope that declares the local variable. */
+    uint32_t level;
 
     /*
-     * A bloom filter over constant IDs stored in this set. Used to quickly
-     * reject lookups for names that are definitely not present, avoiding the
-     * cost of a linear scan or hash probe.
+     * The index in the locals stack of the local with the same name that this
+     * local hides while its scope is live, or 0 if it hides nothing. It is
+     * restored as the binding of the name when the scope is popped.
      */
-    uint32_t bloom;
-
-    /* The nullable allocated memory for the local variables in the set. */
-    pm_local_t *locals;
-} pm_locals_t;
+    uint32_t shadowed;
+} pm_local_t;
 
 /* The flags about scope parameters that can be set. */
 typedef uint8_t pm_scope_parameters_t;
@@ -513,8 +502,24 @@ typedef struct pm_scope {
     /* A pointer to the previous scope in the linked list. */
     struct pm_scope *previous;
 
-    /* The IDs of the locals in the given scope. */
-    pm_locals_t locals;
+    /*
+     * The index in the locals stack of the first local of this scope. The
+     * locals of this scope run from here to the top of the stack.
+     */
+    uint32_t locals_start;
+
+    /*
+     * The position of this scope in the scope stack, where the outermost scope
+     * is at level 1.
+     */
+    uint32_t level;
+
+    /*
+     * The locals_start of the nearest closed scope at or above this one. Every
+     * local below this index in the locals stack belongs to a scope that this
+     * scope cannot see into.
+     */
+    uint32_t floor;
 
     /*
      * This is a list of the implicit parameters contained within the block.
@@ -522,7 +527,7 @@ typedef struct pm_scope {
      * of parameters node that should be used and to check if any errors need to
      * be added.
      */
-    pm_node_list_t implicit_parameters;
+    pm_scratch_node_list_t implicit_parameters;
 
     /*
      * This is a bitfield that indicates the parameters that are being used in
@@ -559,9 +564,35 @@ typedef struct pm_scope {
 } pm_scope_t;
 
 /*
- * A struct that represents a stack of boolean values.
+ * A stack of boolean values with no fixed depth limit. The newest frames live
+ * in an inline word, so pushing and popping are usually a shift and a compare.
+ * When that word fills, it moves to the spill array and the inline word starts
+ * over empty. The spill array is only allocated once the nesting is more than
+ * 64 frames deep.
  */
-typedef uint32_t pm_state_stack_t;
+typedef struct {
+    /*
+     * The newest frames, with the top of the stack in bit 0. It holds between
+     * 1 and 64 frames while the stack is not empty, and is 0 when it is.
+     */
+    uint64_t top;
+
+    /*
+     * The number of frames on the whole stack. The inline word holds the
+     * frames above the last multiple of 64, so the spill array holds
+     * (depth - 1) / 64 words.
+     */
+    uint32_t depth;
+
+    /* The number of words the spill array has room for. */
+    uint32_t capacity;
+
+    /*
+     * Full words of 64 older frames each, oldest first, allocated from the
+     * scratch arena.
+     */
+    uint64_t *spill;
+} pm_state_stack_t;
 
 /*
  * This struct represents the overall parser. It contains a reference to the
@@ -573,8 +604,19 @@ struct pm_parser_t {
     /* The arena used for all AST-lifetime allocations. Caller-owned. */
     pm_arena_t *arena;
 
-    /* The arena used for parser metadata (comments, diagnostics, etc.). */
+    /*
+     * The arena used for parser metadata (comments, diagnostics, etc.), which
+     * lives as long as the parser.
+     */
     pm_arena_t metadata_arena;
+
+    /*
+     * The arena used for state that is only needed while parsing, such as
+     * scopes, locals, and contexts. It is released when pm_parse returns, so
+     * nothing allocated in it can be reachable from the tree or from the
+     * parser's metadata.
+     */
+    pm_arena_t scratch_arena;
 
     /*
      * The next node identifier that will be assigned. This is a unique
@@ -625,23 +667,39 @@ struct pm_parser_t {
      */
     pm_state_stack_t accepts_block_stack;
 
-    /* A stack of lex modes. */
+    /* A stack of lex modes, linked through their prev pointers. */
     struct {
         /* The current mode of the lexer. */
         pm_lex_mode_t *current;
 
-        /* The stack of lexer modes. */
-        pm_lex_mode_t stack[PM_LEX_STACK_SIZE];
+        /*
+         * The mode at the bottom of the stack, which is never popped. Every
+         * other mode is allocated from the scratch arena.
+         */
+        pm_lex_mode_t base;
 
-        /* The current index into the lexer mode stack. */
-        size_t index;
+        /*
+         * Lex modes that have been popped, kept for reuse by the next push.
+         * They are allocated from the scratch arena, so they are never freed
+         * individually.
+         */
+        pm_lex_mode_t *free;
     } lex_modes;
+
+    /*
+     * The chunks that open node lists are built in. They are carved from the
+     * scratch arena, so they are never freed individually.
+     */
+    pm_node_chunks_t node_chunks;
 
     /* The pointer to the start of the source. */
     const uint8_t *start;
 
-    /* The pointer to the end of the source. */
+    /* The end of the full input, including the data section. */
     const uint8_t *end;
+
+    /* The end of the Ruby code, at the start of the __END__ marker if present. */
+    const uint8_t *source_end;
 
     /* The previous token we were considering. */
     pm_token_t previous;
@@ -667,6 +725,12 @@ struct pm_parser_t {
     /* The list of comments that have been found while parsing. */
     pm_list_t comment_list;
 
+    /*
+     * The attachments of comments to the nodes that own them, populated after
+     * parsing when the attach_comments option is set.
+     */
+    pm_comment_attachments_t comment_attachments;
+
     /* The list of magic comments that have been found while parsing. */
     pm_list_t magic_comment_list;
 
@@ -686,17 +750,44 @@ struct pm_parser_t {
     /* The current local scope. */
     pm_scope_t *current_scope;
 
-    /* The current parsing context. */
-    pm_context_node_t *current_context;
+    /*
+     * The locals of every live scope, in the order they were declared. Index 0
+     * is never used, so that 0 can mean the absence of a local.
+     */
+    pm_local_t *locals;
+
+    /* The number of slots in use in locals, including the unused slot 0. */
+    uint32_t locals_size;
+
+    /* The number of slots allocated in locals. */
+    uint32_t locals_capacity;
 
     /*
-     * The hash keys for the hash that is currently being parsed. This is not
-     * usually necessary because it can pass it down the various call chains,
-     * but in the event that you're parsing a hash that is being directly
-     * pushed into another hash with **, we need to share the hash keys so that
-     * we can warn for the nested hash as well.
+     * The index in the locals stack of the innermost live local with each
+     * constant id as its name, or 0 if there is none. A local that is declared
+     * in a scope replaces the binding of its name, and the binding it replaced
+     * is restored when the scope is popped. Constant ids at or beyond the
+     * capacity have never been declared as locals, so they are unbound.
      */
-    pm_static_literals_t *current_hash_keys;
+    uint32_t *bindings;
+
+    /* The number of slots allocated in bindings. */
+    uint32_t bindings_capacity;
+
+    /*
+     * Scopes that have been popped, kept for reuse by the next push. Scopes
+     * are allocated from the scratch arena, so they are never freed
+     * individually.
+     */
+    pm_scope_t *free_scopes;
+
+    /* Slot 0 holds PM_CONTEXT_NONE. The depth indexes the current frame. */
+    pm_context_frame_t *contexts;
+    uint32_t context_depth;
+    uint32_t context_capacity;
+
+    /* One bit per context present anywhere on the stack. */
+    uint64_t context_mask;
 
     /*
      * The encoding functions for the current file is attached to the parser as
@@ -712,8 +803,8 @@ struct pm_parser_t {
     pm_encoding_changed_callback_t encoding_changed_callback;
 
     /*
-     * This pointer indicates where a comment must start if it is to be
-     * considered an encoding comment.
+     * Start of the source line that can contain an encoding comment, or NULL
+     * if there is no eligible line.
      */
     const uint8_t *encoding_comment_start;
 
@@ -767,15 +858,21 @@ struct pm_parser_t {
         pm_node_flags_t base;
 
         /*
-         * When lexing a decimal integer that fits in a uint32_t, we compute
-         * the value during lexing to avoid re-scanning the digits during
-         * parsing. If lexed is true, this holds the result and
+         * When lexing a decimal integer of at most 19 digits, which always
+         * fits in a uint64_t, or a plain 0, we compute the value during
+         * lexing to avoid re-scanning the digits during parsing. If start is
+         * set, this holds the result for the token that begins there and
          * pm_integer_parse can be skipped.
          */
-        uint32_t value;
+        uint64_t value;
 
-        /* Whether value holds a valid pre-computed integer. */
-        bool lexed;
+        /*
+         * The start of the token whose value is held in value, or NULL before
+         * any has been. The parser creates the node for a token only after
+         * lexing the next one, which may be another integer that replaces the
+         * value, so node creation checks that it belongs to the token at hand.
+         */
+        const uint8_t *start;
     } integer;
 
     /*
@@ -783,6 +880,18 @@ struct pm_parser_t {
      * is particularly necessary because of escape sequences.
      */
     pm_string_t current_string;
+
+    /* Reusable workspace for rewriting escaped token content. */
+    pm_buffer_t lex_buffer;
+
+    /*
+     * Where current_string stops lining up with the source, when it is the
+     * content of a regular expression.
+     */
+    pm_regexp_offsets_t current_regexp_offsets;
+
+    /* Named captures from a regexp that may be the receiver of =~. */
+    const struct pm_regexp_match *regexp_match;
 
     /*
      * The line number at the start of the parse. This will be used to offset
@@ -832,7 +941,20 @@ struct pm_parser_t {
      * We use a pointer here because we don't want to keep a whole list attached
      * since this will only be used in the context of begin/end expressions.
      */
-    pm_node_list_t *current_block_exits;
+    pm_scratch_node_list_t *current_block_exits;
+
+    /*
+     * The address of the C stack when pm_parse was entered. The stack budget
+     * is measured as the distance from this address.
+     */
+    uintptr_t stack_base;
+
+    /*
+     * The number of bytes of C stack below stack_base that the recursive
+     * descent may use before it reports that the stack is exhausted. SIZE_MAX
+     * when no budget was given, so the check never fires.
+     */
+    size_t stack_budget;
 
     /* The version of prism that we should use to parse. */
     pm_options_version_t version;
@@ -862,6 +984,12 @@ struct pm_parser_t {
      * check jumps (next/break/etc.) for validity.
      */
     bool partial_script;
+
+    /*
+     * Whether or not comments should be attached to their owning nodes once
+     * parsing has finished.
+     */
+    bool attach_comments;
 
     /* Whether or not we're at the beginning of a command. */
     bool command_start;
@@ -899,13 +1027,8 @@ struct pm_parser_t {
      */
     bool encoding_changed;
 
-    /*
-     * This flag indicates that we are currently parsing a pattern matching
-     * expression and impacts that calculation of newlines.
-     */
-    bool pattern_matching_newlines;
-
-    /* This flag indicates that we are currently parsing a keyword argument. */
+    /* In bare method parameters and patterns, a newline after a label
+     * terminates the expression. Braced hash patterns clear this flag. */
     bool in_keyword_arg;
 
     /*
@@ -920,15 +1043,18 @@ struct pm_parser_t {
      */
     bool warn_mismatched_indentation;
 
-#if defined(PRISM_HAS_NEON) || defined(PRISM_HAS_SSSE3) || defined(PRISM_HAS_SWAR)
     /*
-     * Cached lookup tables for pm_strpbrk's SIMD fast path. Avoids rebuilding
-     * the nibble-based tables on every call when the charset hasn't changed
-     * (which is the common case during string/regex/list lexing).
+     * Whether the stack exhausted error has been reported. Once the budget is
+     * used up, every recursion that unwinds past it would report the error
+     * again, so it is only reported the first time.
      */
+    bool stack_exhausted_reported;
+
+#if defined(PRISM_HAS_NEON) || defined(PRISM_HAS_SSE2) || defined(PRISM_HAS_SWAR)
+    /* Breakpoint lookup tables shared by the ASCII and encoding-aware scanners. */
     struct {
-        /* The cached charset (null-terminated, max 11 chars + NUL). */
-        uint8_t charset[12];
+        /* The NUL-padded charset used to build the lookup tables. */
+        uint8_t charset[PM_STRPBRK_CACHE_SIZE];
 
         /* Nibble-based low lookup table for SIMD matching. */
         uint8_t low_lut[16];
@@ -936,11 +1062,16 @@ struct pm_parser_t {
         /* Nibble-based high lookup table for SIMD matching. */
         uint8_t high_lut[16];
 
-        /* Scalar fallback table (4 x 64-bit bitmasks covering all ASCII). */
+        /* One bit per byte for scalar breakpoint checks. */
         uint64_t table[4];
     } strpbrk_cache;
 #endif
 };
+
+static PRISM_INLINE bool
+pm_parser_context_p(const pm_parser_t *parser, pm_context_t context) {
+    return parser->context_mask & ((uint64_t) 1 << context);
+}
 
 /*
  * Initialize a parser with the given start and end pointers.
@@ -954,5 +1085,37 @@ void pm_parser_init(pm_arena_t *arena, pm_parser_t *parser, const uint8_t *sourc
  * parser.
  */
 void pm_parser_cleanup(pm_parser_t *parser);
+
+/* A non-ASCII source character or byte escape fixes the literal to the source
+ * encoding. A preceding Unicode escape may already have fixed it to UTF-8. */
+void pm_parser_explicit_encoding_set(pm_parser_t *parser, uint32_t start, uint32_t length);
+
+/*
+ * Returns true if the bytes between start and end spell a keyword, using the
+ * same lookup that the lexer does.
+ */
+bool pm_keyword_p(const uint8_t *start, const uint8_t *end);
+
+/*
+ * Returns true if parsing has used more C stack since pm_parse was entered than
+ * the stack budget allows. Every recursion that runs inside pm_parse checks
+ * this alongside its own depth limit, so that the budget bounds all of them.
+ * The distance is taken without assuming which direction the stack grows. With
+ * no budget the limit is SIZE_MAX, so this never fires.
+ */
+static PRISM_INLINE bool
+pm_parser_stack_exhausted(const pm_parser_t *parser) {
+    uintptr_t current = pm_stack_address();
+    uintptr_t used = current < parser->stack_base ? parser->stack_base - current : current - parser->stack_base;
+    return used > parser->stack_budget;
+}
+
+/*
+ * Reports that the stack budget has been used up, at the given location. This
+ * is a separate error from the nesting depth limit, with its own error level,
+ * because the source may be valid and parse with more stack. It is reported
+ * once per parse.
+ */
+void pm_parser_err_stack_exhausted(pm_parser_t *parser, uint32_t start, uint32_t length);
 
 #endif

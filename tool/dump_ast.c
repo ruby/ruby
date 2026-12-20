@@ -19,34 +19,76 @@ void *ruby_xrealloc_sized(void *ptr, size_t newsiz, size_t _oldsiz) { return rea
 #include "prism.h"
 
 static void
-print_error(const pm_diagnostic_t *diagnostic, void *data)
+usage(const char *prog)
 {
-    const pm_parser_t *parser = (const pm_parser_t *) data;
-    pm_location_t loc = pm_diagnostic_location(diagnostic);
-    const pm_line_column_t line_column = pm_line_offset_list_line_column(pm_parser_line_offsets(parser), loc.start, pm_parser_start_line(parser));
-    fprintf(stderr, "%" PRIi32 ":%" PRIu32 ":%s\n", line_column.line, line_column.column, pm_diagnostic_message(diagnostic));
+    fprintf(stderr, "Usage: %s [options]... <filename>\n"
+            "Options:\n"
+            "  -v, --version: show Prism version\n"
+            "  -h, --help: show this message\n"
+            "", prog);
 }
 
 int
-main(int argc, const char *argv[]) {
-    if (argc != 2) {
-        fprintf(stderr, "Usage: %s <filename>\n", argv[0]);
+main(int argc, const char *argv[])
+{
+    const char *filepath = 0;
+
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i];
+        if (arg[0] != '-') {
+            if (filepath) {
+                fprintf(stderr, "too many filename\n");
+                goto usage;
+            }
+            filepath = arg;
+        }
+        else if (arg[1] == '-') {
+            if (!arg[2]) break;
+            if (strcmp(arg + 2, "version") == 0) {
+              version:
+                fputs("Prism " PRISM_VERSION "\n", stdout);
+                return EXIT_SUCCESS;
+            }
+            if (strcmp(arg + 2, "help") == 0) {
+              help:
+                usage(argv[0]);
+                return EXIT_SUCCESS;
+            }
+            fprintf(stderr, "unknown option %s\n", arg);
+            goto usage;
+        }
+        else {
+            while (*++arg) {
+                switch (*arg) {
+                  case 'v':
+                    goto version;
+                  case 'h':
+                    goto help;
+                  default:
+                    fprintf(stderr, "unknown option -%c\n", *arg);
+                    goto usage;
+                }
+            }
+        }
+    }
+
+    if (!filepath) {
+      usage:
+        usage(argv[0]);
         return EXIT_FAILURE;
     }
 
-    const char *filepath = argv[1];
     pm_source_init_result_t init_result;
     pm_source_t *source = pm_source_mapped_new(filepath, 0, &init_result);
 
-    if (init_result != PM_SOURCE_INIT_SUCCESS)
-    {
+    if (init_result != PM_SOURCE_INIT_SUCCESS) {
         fprintf(stderr, "unable to map file: %s\n", filepath);
         return EXIT_FAILURE;
     }
 
     pm_options_t *options = pm_options_new();
     pm_options_line_set(options, 1);
-    pm_options_filepath_set(options, filepath);
+    pm_options_filepath_set(options, filepath, strlen(filepath));
 
     pm_arena_t *arena = pm_arena_new();
     pm_parser_t *parser = pm_parser_new(arena, pm_source_source(source), pm_source_length(source), options);
@@ -54,10 +96,19 @@ main(int argc, const char *argv[]) {
     pm_node_t *node = pm_parse(parser);
     int exit_status;
 
-    if (pm_parser_errors_size(parser) > 0)
-    {
+    if (pm_parser_errors_size(parser) > 0) {
         fprintf(stderr, "error parsing %s\n", filepath);
-        pm_parser_errors_each(parser, print_error, parser);
+
+        for (
+            const pm_diagnostic_t *diagnostic = pm_parser_errors_first(parser);
+            diagnostic != NULL;
+            diagnostic = pm_diagnostic_next(diagnostic)
+        ) {
+            pm_location_t loc = pm_diagnostic_location(diagnostic);
+            const pm_line_column_t line_column = pm_line_offset_list_line_column(pm_parser_line_offsets(parser), loc.start, pm_parser_start_line(parser));
+            fprintf(stderr, "%" PRIi32 ":%" PRIu32 ":%s\n", line_column.line, line_column.column, pm_diagnostic_message(diagnostic));
+        }
+
         exit_status = EXIT_FAILURE;
     }
     else {

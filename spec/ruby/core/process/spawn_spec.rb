@@ -131,12 +131,14 @@ describe "Process.spawn" do
   end
 
   describe "with a command array" do
-    it "uses the first element as the command name and the second as the argv[0] value" do
-      platform_is_not :windows do
-        -> { Process.wait Process.spawn(["/bin/sh", "argv_zero"], "-c", "echo $0") }.should output_to_fd("argv_zero\n")
-      end
-      platform_is :windows do
-        -> { Process.wait Process.spawn(["cmd.exe", "/C"], "/C", "echo", "argv_zero") }.should output_to_fd("argv_zero\n")
+    guard_not -> { ProcessSpecs.busybox_sh? } do
+      it "uses the first element as the command name and the second as the argv[0] value" do
+        platform_is_not :windows do
+          -> { Process.wait Process.spawn(["/bin/sh", "argv_zero"], "-c", "echo $0") }.should output_to_fd("argv_zero\n")
+        end
+        platform_is :windows do
+          -> { Process.wait Process.spawn(["cmd.exe", "/C"], "/C", "echo", "argv_zero") }.should output_to_fd("argv_zero\n")
+        end
       end
     end
 
@@ -153,15 +155,17 @@ describe "Process.spawn" do
       -> { Process.wait Process.spawn(["echo", "echo"], "a b  c   d") }.should output_to_fd(out)
     end
 
-    it "calls #to_ary to convert the argument to an Array" do
-      o = mock("to_ary")
-      platform_is_not :windows do
-        o.should_receive(:to_ary).and_return(["/bin/sh", "argv_zero"])
-        -> { Process.wait Process.spawn(o, "-c", "echo $0") }.should output_to_fd("argv_zero\n")
-      end
-      platform_is :windows do
-        o.should_receive(:to_ary).and_return(["cmd.exe", "/C"])
-        -> { Process.wait Process.spawn(o, "/C", "echo", "argv_zero") }.should output_to_fd("argv_zero\n")
+    guard_not -> { ProcessSpecs.busybox_sh? } do
+      it "calls #to_ary to convert the argument to an Array" do
+        o = mock("to_ary")
+        platform_is_not :windows do
+          o.should_receive(:to_ary).and_return(["/bin/sh", "argv_zero"])
+          -> { Process.wait Process.spawn(o, "-c", "echo $0") }.should output_to_fd("argv_zero\n")
+        end
+        platform_is :windows do
+          o.should_receive(:to_ary).and_return(["cmd.exe", "/C"])
+          -> { Process.wait Process.spawn(o, "/C", "echo", "argv_zero") }.should output_to_fd("argv_zero\n")
+        end
       end
     end
 
@@ -412,6 +416,12 @@ describe "Process.spawn" do
       -> do
         Process.wait Process.spawn(ruby_cmd("print Dir.pwd"), chdir: dir)
       end.should output_to_fd(@dir)
+    end
+
+    it "raises an Errno::ENOENT when a given path doesn't exist" do
+      -> do
+        Process.wait Process.spawn(ruby_cmd("print Dir.pwd"), chdir: "nonexistent")
+      end.should.raise(Errno::ENOENT, "No such file or directory - nonexistent")
     end
   end
 
@@ -765,6 +775,23 @@ describe "Process.spawn" do
 
   it "raises an ArgumentError when passed an unknown option key" do
     -> { Process.spawn("echo", nonesuch: :foo) }.should.raise(ArgumentError)
+  end
+
+  it "raises an ArgumentError if :unsetenv_others option is not a boolean or nil" do
+    -> { Process.spawn("true", unsetenv_others: 1) }.should.raise(ArgumentError, /expected true or false/)
+    -> { Process.spawn("true", unsetenv_others: "true") }.should.raise(ArgumentError, /expected true or false/)
+  end
+
+  it "raises an ArgumentError if :close_others option is not a boolean or nil" do
+    -> { Process.spawn("true", close_others: 1) }.should.raise(ArgumentError, /expected true or false/)
+    -> { Process.spawn("true", close_others: "true") }.should.raise(ArgumentError, /expected true or false/)
+  end
+
+  platform_is :windows do
+    it "raises an ArgumentError if :new_pgroup option is not a boolean or nil" do
+      -> { Process.spawn("true", new_pgroup: 1) }.should.raise(ArgumentError, /expected true or false/)
+      -> { Process.spawn("true", new_pgroup: "true") }.should.raise(ArgumentError, /expected true or false/)
+    end
   end
 
   platform_is_not :windows, :aix do

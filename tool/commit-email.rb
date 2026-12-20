@@ -195,7 +195,7 @@ class << CommitEmail
   end
 
   def sendmail(to, from, mail)
-    IO.popen([*SENDMAIL.shellsplit, to], 'w') do |f|
+    IO.popen([*SENDMAIL.shellsplit, '-i', to], 'w') do |f|
       f.print(mail)
     end
     unless $?.success?
@@ -280,43 +280,6 @@ class << CommitEmail
     changed_dirs('Modified', info.updated_dirs)
   end
 
-  def changed_dirs_info(info, uri)
-    (info.added_dirs.collect do |dir|
-       "  Added: #{dir}\n"
-     end + info.deleted_dirs.collect do |dir|
-       "  Deleted: #{dir}\n"
-     end + info.updated_dirs.collect do |dir|
-       "  Modified: #{dir}\n"
-     end).join("\n")
-  end
-
-  def diff_info(info, uri)
-    info.diffs.collect do |key, values|
-      [
-        key,
-        values.collect do |type, value|
-          case type
-          when :added
-            rev = "?revision=#{info.revision}&view=markup"
-          when :modified, :property_changed
-            prev_revision = (info.revision.is_a?(Integer) ? info.revision - 1 : "#{info.revision}^")
-            rev = "?r1=#{info.revision}&r2=#{prev_revision}&diff_format=u"
-          when :deleted, :copied
-            rev = ''
-          else
-            raise "unknown diff type: #{value[:type]}"
-          end
-
-          link = [uri, key.sub(/ .+/, '') || ''].join('/') + rev
-
-          desc = ''
-
-          [desc, link]
-        end
-      ]
-    end
-  end
-
   def make_header(to, from, info)
     <<~EOS
       Mime-Version: 1.0
@@ -352,7 +315,7 @@ class << CommitEmail
   end
 
   def make_mail(to, from, info, viewer_uri:)
-    make_header(to, from, info) + make_body(info, viewer_uri: viewer_uri)
+    make_header(to, from, info) + "\n" + make_body(info, viewer_uri: viewer_uri)
   end
 end
 

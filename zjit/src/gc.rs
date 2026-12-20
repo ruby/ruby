@@ -3,7 +3,7 @@
 use std::ptr::null;
 use std::{ffi::c_void, ops::Range};
 use crate::{cruby::*, state::ZJITState, stats::with_time_stat, virtualmem::CodePtr};
-use crate::payload::{IseqPayload, IseqVersionRef, get_or_create_iseq_payload};
+use crate::payload::{IseqPayload, IseqVersionRef, get_iseq_payload_ptr};
 use crate::stats::Counter::gc_time_ns;
 
 /// GC callback for marking GC objects in the per-ISEQ payload.
@@ -44,24 +44,38 @@ pub extern "C" fn rb_zjit_iseq_update_references(payload: *mut c_void) {
     with_time_stat(gc_time_ns, || iseq_update_references(payload));
 }
 
-/// GC callback for finalizing an ISEQ
+/// GC callback for finalizing an ISEQ. ISEQs are shareable, so sweeping one only happens during
+/// global GC or when there's 1 Ractor running so it doesn't have to be protected by a lock.
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_iseq_free(iseq: IseqPtr) {
     if !ZJITState::has_instance() {
         return;
     }
 
-    // TODO(Shopify/ruby#682): Free `IseqPayload`
-    let payload = get_or_create_iseq_payload(iseq);
-    for version in payload.versions.iter_mut() {
-        unsafe { version.as_mut() }.iseq = null();
+    ZJITState::get_invariants().forget_iseq(iseq);
+
+    // If ZJIT has never created a payload for this ISEQ, do nothing.
+    let payload_ptr = get_iseq_payload_ptr(iseq);
+    if payload_ptr.is_null() {
+        return;
     }
 
-    let invariants = ZJITState::get_invariants();
-    invariants.forget_iseq(iseq);
+    // Take ownership of the payload and unset it from the ISEQ.
+    let payload = unsafe { Box::from_raw(payload_ptr) };
+    unsafe { rb_iseq_clear_jit_payload(iseq) };
+
+    // Clear IseqVersion references. Patch points may hold raw pointers to them, so
+    // they have to outlive the ISEQ. They're dropped when the assumption is broken.
+    for &version in payload.versions.iter() {
+        unsafe { (*version.as_ptr()).iseq = null() };
+    }
+
+    // Free the IseqPayload.
+    drop(payload);
 }
 
-/// GC callback for finalizing a CME
+/// GC callback for finalizing a CME. CMEs are shareable, so sweeping one only happens during
+/// global GC or when there's 1 Ractor running so it doesn't have to be protected by a lock.
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_cme_free(cme: *const rb_callable_method_entry_struct) {
     if !ZJITState::has_instance() {
@@ -71,7 +85,8 @@ pub extern "C" fn rb_zjit_cme_free(cme: *const rb_callable_method_entry_struct) 
     invariants.forget_cme(cme);
 }
 
-/// GC callback for finalizing a class
+/// GC callback for finalizing a class. Classes are shareable, so sweeping one only happens during
+/// global GC or when there's 1 Ractor running so it doesn't have to be protected by a lock.
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_klass_free(klass: VALUE) {
     if !ZJITState::has_instance() {
@@ -79,6 +94,16 @@ pub extern "C" fn rb_zjit_klass_free(klass: VALUE) {
     }
     let invariants = ZJITState::get_invariants();
     invariants.forget_klass(klass);
+}
+
+/// GC callback after marking, for the object made by rb_zjit_weak_references_new().
+/// Drop the weak references to objects that the GC is going to free.
+#[unsafe(no_mangle)]
+pub extern "C" fn rb_zjit_handle_weak_references(objspace: *mut c_void) {
+    if !ZJITState::has_instance() {
+        return;
+    }
+    with_time_stat(gc_time_ns, || ZJITState::get_invariants().handle_weak_references(objspace));
 }
 
 /// GC callback for updating object references after all object moves
@@ -94,9 +119,15 @@ pub extern "C" fn rb_zjit_root_update_references() {
     // rb_execution_context_update only updates JITFrames currently on the stack,
     // but JITFrames not on the stack also need their iseq pointers updated
     // because the JIT code will reuse them on the next call.
+    // SAFETY: Only pointers to mutable memory from allocator(s) make it into the list.
     for &jit_frame in ZJITState::get_jit_frames().iter() {
         unsafe { &mut *jit_frame }.update_references();
     }
+    // The set is keyed by address, so rebuild it with the new addresses
+    let jit_frame_iseqs = ZJITState::get_jit_frame_iseqs();
+    *jit_frame_iseqs = jit_frame_iseqs.iter()
+        .map(|&iseq| unsafe { rb_gc_location(VALUE::from(iseq)) }.as_iseq())
+        .collect();
 }
 
 fn iseq_mark(payload: &IseqPayload) {
@@ -233,12 +264,56 @@ pub extern "C" fn rb_zjit_mark_all_executable() {
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_root_mark() {
     // Mark iseq pointers in all JITFrames. JITFrames that are currently on the
-    // stack are also marked via rb_execution_context_mark, but JITFrames not on
+    // stack are also marked via rb_execution_context_mark_ctx, but JITFrames not on
     // the stack still need their iseqs kept alive because JIT code will reuse them.
     if !ZJITState::has_instance() {
         return;
     }
-    for &jit_frame in ZJITState::get_jit_frames().iter() {
-        unsafe { &*jit_frame }.mark();
+    // There are far fewer distinct ISEQs than JITFrames, so mark the ISEQs without
+    // loading every JITFrame.
+    with_time_stat(gc_time_ns, || {
+        for &iseq in ZJITState::get_jit_frame_iseqs().iter() {
+            unsafe { rb_gc_mark_movable(VALUE::from(iseq)); }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::cruby::test_utils::{eval, with_rubyvm};
+    use crate::options::set_call_threshold;
+
+    /// Regression test that freeing an ISEQ must not leave an `IseqPayload` behind.
+    #[test]
+    fn test_freed_iseqs_do_not_retain_payloads() {
+        with_rubyvm(|| {
+            // A high call threshold to keep any ISEQs out of the JIT
+            let old_call_threshold = unsafe { crate::options::rb_zjit_call_threshold };
+            set_call_threshold(1_000_000);
+
+            eval(r#"
+                def zjit_eval_iseqs(n)
+                  n.times do |i|
+                    eval("def __zjit_churn#{i}(x) = x + 1", TOPLEVEL_BINDING, "zjit_churn#{i}.rb")
+                    send(:"__zjit_churn#{i}", i)
+                    Object.send(:remove_method, :"__zjit_churn#{i}")
+                  end
+                  3.times { GC.start }
+                end
+            "#);
+
+            // Each iteration creates and frees several ISEQs. It should not grow the heap usage.
+            let alloc_bytes_after_eval = |n: usize| {
+                eval(&format!("zjit_eval_iseqs({n})"));
+                crate::stats::zjit_alloc_bytes()
+            };
+            let small = alloc_bytes_after_eval(200);
+            let large = alloc_bytes_after_eval(2000);
+
+            set_call_threshold(old_call_threshold);
+
+            let alloc_growth = large.saturating_sub(small);
+            assert!(alloc_growth < 100_000, "zjit_alloc_bytes grew by {alloc_growth} bytes across freed ISEQs");
+        });
     }
 }

@@ -17,6 +17,10 @@ class TestGemResolver < Gem::TestCase
     StaticSet.new(specs)
   end
 
+  def fetched_gemspecs
+    @fetcher.paths.grep(/\.gemspec\.rz\z/).map {|path| File.basename(path, ".gemspec.rz") }.uniq.sort
+  end
+
   def assert_resolves_to(expected, resolver)
     actual = resolver.resolve
 
@@ -239,6 +243,167 @@ class TestGemResolver < Gem::TestCase
     refute_empty e.errors
   end
 
+  def test_resolve_index_set_fetches_only_selected_gemspecs
+    spec_fetcher do |fetcher|
+      %w[1 2 3 4].each do |version|
+        fetcher.spec "a", version do |s|
+          s.add_dependency "b", ">= 1"
+        end
+      end
+      fetcher.spec "b", 1
+      fetcher.spec "b", 2
+    end
+
+    res = Gem::Resolver.new [make_dep("a", "= 2")], Gem::Resolver::IndexSet.new
+
+    assert_equal %w[a-2 b-2], res.resolve.map(&:full_name).sort
+    assert_equal %w[a-2 b-2], fetched_gemspecs
+  end
+
+  def test_resolve_index_set_without_requirement_fetches_only_selected_gemspecs
+    spec_fetcher do |fetcher|
+      %w[1 2 3 4].each do |version|
+        fetcher.spec "a", version do |s|
+          s.add_dependency "b", ">= 1"
+        end
+      end
+      fetcher.spec "b", 1
+      fetcher.spec "b", 2
+    end
+
+    res = Gem::Resolver.new [make_dep("a")], Gem::Resolver::IndexSet.new
+
+    assert_equal %w[a-4 b-2], res.resolve.map(&:full_name).sort
+    assert_equal %w[a-4 b-2], fetched_gemspecs
+  end
+
+  def test_resolve_index_set_skips_version_with_unmet_ruby_version
+    spec_fetcher do |fetcher|
+      fetcher.spec "a", 1
+      fetcher.spec "a", 2
+      fetcher.spec "a", 3 do |s|
+        s.required_ruby_version = ">= 999.0"
+      end
+    end
+
+    res = Gem::Resolver.new [make_dep("a")], Gem::Resolver::IndexSet.new
+
+    assert_equal %w[a-2], res.resolve.map(&:full_name)
+    assert_equal %w[a-2 a-3], fetched_gemspecs
+  end
+
+  def test_resolve_index_set_skips_dependency_version_with_unmet_rubygems_version
+    spec_fetcher do |fetcher|
+      fetcher.spec "a", 1 do |s|
+        s.add_dependency "b", ">= 1"
+      end
+      fetcher.spec "b", 1
+      fetcher.spec "b", 2 do |s|
+        s.required_rubygems_version = ">= 999.0"
+      end
+    end
+
+    res = Gem::Resolver.new [make_dep("a")], Gem::Resolver::IndexSet.new
+
+    assert_equal %w[a-1 b-1], res.resolve.map(&:full_name).sort
+  end
+
+  def test_resolve_index_set_names_ruby_requirement_when_no_version_fits
+    spec_fetcher do |fetcher|
+      fetcher.spec "a", 1 do |s|
+        s.required_ruby_version = ">= 999.0"
+      end
+    end
+
+    res = Gem::Resolver.new [make_dep("a", "= 1")], Gem::Resolver::IndexSet.new
+
+    e = assert_raise Gem::DependencyResolutionError do
+      res.resolve
+    end
+
+    assert_match(/requires Ruby >= 999.0/, e.message)
+  end
+
+  def test_resolve_index_set_soft_missing_keeps_version_with_unmet_ruby_version
+    spec_fetcher do |fetcher|
+      fetcher.spec "a", 1
+      fetcher.spec "a", 2 do |s|
+        s.required_ruby_version = ">= 999.0"
+      end
+    end
+
+    res = Gem::Resolver.new [make_dep("a")], Gem::Resolver::IndexSet.new
+    res.soft_missing = true
+
+    assert_equal %w[a-2], res.resolve.map(&:full_name)
+  end
+
+  def test_resolve_index_set_falls_back_to_variant_of_same_version
+    spec_fetcher do |fetcher|
+      fetcher.spec "a", 1 do |s|
+        s.add_dependency "b", ">= 1"
+      end
+      fetcher.spec "b", 1
+      fetcher.spec "b", 2
+      fetcher.spec "b", 2 do |s|
+        s.platform = Gem::Platform.local
+        s.required_ruby_version = ">= 999.0"
+        s.add_dependency "c", ">= 1"
+      end
+    end
+
+    res = Gem::Resolver.new [make_dep("a")], Gem::Resolver::IndexSet.new
+
+    assert_equal %w[a-1 b-2], res.resolve.map(&:full_name).sort
+  end
+
+  def test_resolve_index_set_names_ruby_requirement_of_dependency
+    spec_fetcher do |fetcher|
+      fetcher.spec "a", 1 do |s|
+        s.add_dependency "b", "= 2"
+      end
+      fetcher.spec "b", 2 do |s|
+        s.required_ruby_version = ">= 999.0"
+        s.add_dependency "c", ">= 5"
+      end
+      fetcher.spec "c", 1
+    end
+
+    res = Gem::Resolver.new [make_dep("a")], Gem::Resolver::IndexSet.new
+
+    e = assert_raise Gem::DependencyResolutionError do
+      res.resolve
+    end
+
+    assert_match(/b 2 requires Ruby >= 999.0/, e.message)
+  end
+
+  def test_resolve_index_set_prerelease_when_stable_version_has_unmet_ruby_version
+    spec_fetcher do |fetcher|
+      fetcher.spec "a", 1 do |s|
+        s.add_dependency "b", ">= 2"
+      end
+      fetcher.spec "b", 1 do |s|
+        s.required_ruby_version = ">= 999.0"
+      end
+      fetcher.spec "b", "3.pre"
+    end
+
+    res = Gem::Resolver.new [make_dep("a")], Gem::Resolver::IndexSet.new
+
+    assert_equal %w[a-1 b-3.pre], res.resolve.map(&:full_name).sort
+  end
+
+  def test_deferred_metadata_excludes_local_gems
+    res = Gem::Resolver.new [make_dep("a")], Gem::Resolver::IndexSet.new
+    version = Gem::Version.new 1
+    local = Gem::Resolver::IndexSpecification.new nil, "a", version, Gem::Source::Local.new, "ruby"
+    remote = Gem::Resolver::IndexSpecification.new nil, "a", version, Gem::Source.new(@gem_repo), "ruby"
+
+    refute res.send(:deferred_metadata?, local)
+    assert res.send(:deferred_metadata?, remote)
+  end
+
   def test_no_overlap_specifically
     a = util_spec "a", "1"
     b = util_spec "b", "1"
@@ -320,6 +485,143 @@ class TestGemResolver < Gem::TestCase
     res = Gem::Resolver.new([ad], s)
 
     assert_resolves_to [a2_p1.spec], res
+  end
+
+  def test_prefers_content_addressed_gem_for_same_platform
+    ca_spec = util_spec "a", "1"
+    spec = util_spec "a", "1"
+
+    ca_spec.platform = Gem::Platform.local
+    ca_spec.content_address = "abc1234567"
+    spec.platform = Gem::Platform.local
+
+    s = set(spec, ca_spec)
+    dependency = make_dep "a"
+    resolver = Gem::Resolver.new([dependency], s)
+    assert_resolves_to [ca_spec], resolver
+  end
+
+  def test_prefers_compatible_content_addressed_gem_over_more_specific_platform
+    util_set_arch "arm64-darwin-27"
+    current_abi = Gem.ruby_abi
+    util_pin_ruby_to_abi current_abi
+
+    ca_spec = util_spec "a", "1"
+    fat_spec = util_spec "a", "1"
+
+    ca_spec.platform = "arm64-darwin"
+    ca_spec.required_ruby_version = "~> #{current_abi}.0"
+    ca_spec.content_address = "abc1234567"
+    fat_spec.platform = "arm64-darwin-27"
+
+    s = set(fat_spec, ca_spec)
+    dependency = make_dep "a"
+    resolver = Gem::Resolver.new([dependency], s)
+    assert_resolves_to [ca_spec], resolver
+  ensure
+    util_restore_RUBY_VERSION
+  end
+
+  def test_prefers_more_specific_platform_over_content_addressed_gem_for_another_ruby
+    util_set_arch "arm64-darwin-27"
+
+    ca_spec = util_spec "a", "1"
+    fat_spec = util_spec "a", "1"
+
+    ca_spec.platform = "arm64-darwin"
+    ca_spec.required_ruby_version = ">= 999"
+    ca_spec.content_address = "abc1234567"
+    fat_spec.platform = "arm64-darwin-27"
+
+    s = set(fat_spec, ca_spec)
+    dependency = make_dep "a"
+    resolver = Gem::Resolver.new([dependency], s)
+    assert_resolves_to [fat_spec], resolver
+  end
+
+  def test_falls_back_to_non_content_addressable_when_content_addressed_gem_requires_other_rubygems_version
+    ca_spec = util_spec "a", "1"
+    non_content_addressable_spec = util_spec "a", "1"
+
+    ca_spec.platform = Gem::Platform.local
+    ca_spec.content_address = "abc1234567"
+    ca_spec.required_rubygems_version = ">= 999"
+    non_content_addressable_spec.platform = Gem::Platform.local
+
+    s = set(non_content_addressable_spec, ca_spec)
+    dependency = make_dep "a"
+    resolver = Gem::Resolver.new([dependency], s)
+    assert_resolves_to [non_content_addressable_spec], resolver
+  end
+
+  def test_falls_back_to_source_when_content_addressed_gem_requires_other_ruby
+    ca_spec = util_spec "a", "1"
+    source_spec = util_spec "a", "1"
+
+    ca_spec.platform = Gem::Platform.local
+    ca_spec.content_address = "abc1234567"
+    ca_spec.required_ruby_version = ">= 999"
+    source_spec.platform = Gem::Platform::RUBY
+
+    s = set(source_spec, ca_spec)
+    dependency = make_dep "a"
+    resolver = Gem::Resolver.new([dependency], s)
+    assert_resolves_to [source_spec], resolver
+  end
+
+  def test_falls_back_to_non_content_addressable_before_source_when_content_addressed_gem_requires_other_ruby
+    ca_spec = util_spec "a", "1"
+    non_content_addressable_spec = util_spec "a", "1"
+    source_spec = util_spec "a", "1"
+
+    ca_spec.platform = Gem::Platform.local
+    ca_spec.content_address = "abc1234567"
+    ca_spec.required_ruby_version = ">= 999"
+    non_content_addressable_spec.platform = Gem::Platform.local
+    source_spec.platform = Gem::Platform::RUBY
+
+    s = set(source_spec, non_content_addressable_spec, ca_spec)
+    dependency = make_dep "a"
+    resolver = Gem::Resolver.new([dependency], s)
+    assert_resolves_to [non_content_addressable_spec], resolver
+  end
+
+  def test_prefers_compatible_content_addressed_gem_when_multiple_abis_available
+    current_abi = Gem.ruby_abi
+    util_pin_ruby_to_abi current_abi
+
+    ca_compatible = util_spec "a", "1"
+    ca_incompatible = util_spec "a", "1"
+
+    ca_compatible.platform = Gem::Platform.local
+    ca_compatible.content_address = "abc1234567"
+    ca_compatible.required_ruby_version = "~> #{current_abi}.0"
+    ca_incompatible.platform = Gem::Platform.local
+    ca_incompatible.content_address = "def1234567"
+    ca_incompatible.required_ruby_version = "~> 999.0.0"
+
+    s = set(ca_incompatible, ca_compatible)
+    dependency = make_dep "a"
+    resolver = Gem::Resolver.new([dependency], s)
+    assert_resolves_to [ca_compatible], resolver
+  ensure
+    util_restore_RUBY_VERSION
+  end
+
+  def test_raises_when_only_content_addressed_gem_is_incompatible
+    ca_spec = util_spec "a", "1"
+
+    ca_spec.platform = Gem::Platform.local
+    ca_spec.content_address = "abc1234567"
+    ca_spec.required_ruby_version = "~> 999.0.0"
+
+    s = set(ca_spec)
+    dependency = make_dep "a"
+    resolver = Gem::Resolver.new([dependency], s)
+
+    assert_raise Gem::DependencyResolutionError do
+      resolver.resolve
+    end
   end
 
   def test_does_not_pick_musl_variants_on_non_musl_linux
@@ -892,6 +1194,56 @@ class TestGemResolver < Gem::TestCase
     assert_resolves_to [a_stable, b_pre], r
   end
 
+  def test_resolve_prerelease_used_when_no_stable_versions_exist_with_soft_missing
+    a_stable = util_spec "a", "1.0" do |s|
+      s.add_dependency "b", "~> 3.1"
+    end
+
+    b_pre = util_spec "b", "3.1.9.dev"
+
+    s = set(a_stable, b_pre)
+
+    ad = make_dep "a"
+    r = Gem::Resolver.new([ad], s)
+    r.soft_missing = true
+
+    assert_resolves_to [a_stable, b_pre], r
+  end
+
+  def test_resolve_prerelease_not_considered_when_stable_exists_with_soft_missing
+    a_stable = util_spec "a", "1.0" do |s|
+      s.add_dependency "b", ">= 1.0"
+    end
+
+    b_stable = util_spec "b", "1.0"
+    b_pre = util_spec "b", "2.0.pre"
+
+    s = set(a_stable, b_stable, b_pre)
+
+    ad = make_dep "a"
+    r = Gem::Resolver.new([ad], s)
+    r.soft_missing = true
+
+    assert_resolves_to [a_stable, b_stable], r
+  end
+
+  def test_resolve_index_set_soft_missing_prefers_stable_version_with_unmet_ruby_version
+    spec_fetcher do |fetcher|
+      fetcher.spec "a", 1 do |s|
+        s.add_dependency "b", ">= 1"
+      end
+      fetcher.spec "b", 1 do |s|
+        s.required_ruby_version = ">= 999.0"
+      end
+      fetcher.spec "b", "3.pre"
+    end
+
+    res = Gem::Resolver.new [make_dep("a")], Gem::Resolver::IndexSet.new
+    res.soft_missing = true
+
+    assert_equal %w[a-1 b-1], res.resolve.map(&:full_name).sort
+  end
+
   def test_resolve_prerelease_required_by_exact_requirement
     # A root dep with an exact prerelease version must resolve to that
     # version even when stable versions of the same gem are in the set.
@@ -1090,6 +1442,18 @@ class TestGemResolver < Gem::TestCase
     # and resolution must backtrack to it rather than declaring every
     # version of 'a' invalid.
     assert_resolves_to [a1], r
+  end
+
+  def test_backtracks_when_all_versions_of_a_dependency_conflict
+    aa1 = util_spec "aa", "1.0.0"
+    aa2 = util_spec "aa", "2.0.0", "ff" => nil, "ll" => nil
+    ff1 = util_spec "ff", "1.0.0", "ll" => "< 1"
+    ff2 = util_spec "ff", "2.0.0", "ll" => "= 3"
+    ll = util_spec "ll", "2.0.0"
+
+    resolver = Gem::Resolver.new([make_dep("aa")], set(aa1, aa2, ff1, ff2, ll))
+
+    assert_resolves_to [aa1], resolver
   end
 
   def test_backtracks_over_band_of_bad_high_versions_to_clean_lower

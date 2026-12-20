@@ -233,7 +233,7 @@ class TestRipper::ParserEvents < Test::Unit::TestCase
 
   def test_arg_ambiguous
     thru_arg_ambiguous = false
-    parse('m //', :on_arg_ambiguous) {thru_arg_ambiguous = true}
+    parse('m +1', :on_arg_ambiguous) {thru_arg_ambiguous = true}
     assert_equal true, thru_arg_ambiguous
   end
 
@@ -931,6 +931,12 @@ class TestRipper::ParserEvents < Test::Unit::TestCase
     thru_magic_comment = false
     parse('# -*- bug-5753: ruby-dev:44984 -*-', :on_magic_comment) {|*x|thru_magic_comment = x}
     assert_equal [:on_magic_comment, "bug_5753", "ruby-dev:44984"], thru_magic_comment
+  end
+
+  def test_magic_comment_with_nul
+    thru_magic_comment = false
+    parse("# coding\0x: sjis\n", :on_magic_comment) {|*x|thru_magic_comment = x}
+    assert_equal [:on_magic_comment, "coding\0x", "sjis"], thru_magic_comment
   end
 
   def test_method_add_block
@@ -1752,7 +1758,7 @@ class TestRipper::ParserEvents < Test::Unit::TestCase
   end
 
   def test_return_out_of_compile_error_no_memory_leak
-    assert_no_memory_leak(%w(-rripper), "#{<<~'begin;'}", "#{<<~'end;'}", rss: true)
+    assert_no_memory_leak(%w(-rripper), "#{<<~'begin;'}", "#{<<~'end;'}", rss: true, samples: 10..100)
       class MyRipper < Ripper
         def initialize(src, &blk)
           super(src)
@@ -1767,14 +1773,14 @@ class TestRipper::ParserEvents < Test::Unit::TestCase
       # Check that call_parse does return a syntax error
       raise "call_parse should return a syntax error" unless call_parse
     begin;
-      100_000.times do
+      1_000.times do
         call_parse
       end
     end;
   end
 
-  def test_return_out_of_warn_no_memory_leak
-    assert_no_memory_leak(%w(-rripper), "#{<<~'begin;'}", "#{<<~'end;'}", rss: true)
+  def test_return_out_of_warn_dup_keys_no_memory_leak
+    assert_no_memory_leak(%w(-rripper), "#{<<~'begin;'}", "#{<<~'end;'}", rss: true, samples: 10..100)
       class MyRipper < Ripper
         def initialize(src, &blk)
           super(src)
@@ -1789,12 +1795,14 @@ class TestRipper::ParserEvents < Test::Unit::TestCase
       # Check that call_parse does warn
       raise "call_parse should warn" unless call_parse
     begin;
-      500_000.times do
+      1_000.times do
         call_parse
       end
     end;
+  end
 
-    assert_no_memory_leak(%w(-rripper), "#{<<~'begin;'}", "#{<<~'end;'}", rss: true)
+  def test_return_out_of_warn_token_info_no_memory_leak
+    assert_no_memory_leak(%w(-rripper), "#{<<~'begin;'}", "#{<<~'end;'}", rss: true, samples: 10..100)
       class MyRipper < Ripper
         def initialize(src, &blk)
           super(src)
@@ -1810,7 +1818,7 @@ class TestRipper::ParserEvents < Test::Unit::TestCase
       # Check that call_parse does warn
       raise "call_parse should warn" unless call_parse
     begin;
-      1_000_000.times do
+      1_000.times do
         call_parse
       end
     end;

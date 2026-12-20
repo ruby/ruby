@@ -347,6 +347,8 @@ int ruby_vsnprintf(char *str, size_t n, char const *fmt, va_list ap);
  * ```
  *
  * Which fixes the problem.
+ *
+ * @{
  */
 
 /**
@@ -393,7 +395,7 @@ rb_orig_errno_ptr(void)
 /** @cond INTERNAL_MACRO */
 #if RBIMPL_HAS_WARNING("-Wgnu-zero-variadic-macro-arguments")
 # /* Skip it; clang -pedantic doesn't like the following */
-#elif defined(__GNUC__) && defined(HAVE_VA_ARGS_MACRO) && defined(__OPTIMIZE__)
+#elif defined(__GNUC__) && defined(__OPTIMIZE__)
 # define rb_yield_values(argc, ...) \
 __extension__({ \
         const int rb_yield_values_argc = (argc); \
@@ -430,8 +432,13 @@ __extension__({ \
 # define RUBY__ASAN_DEFAULT_OPTIONS
 #endif
 
+#ifndef RUBY__UBSAN_DEFAULT_OPTIONS
+# define RUBY__UBSAN_DEFAULT_OPTIONS
+#endif
+
 #define RUBY_GLOBAL_SETUP \
     RUBY__ASAN_DEFAULT_OPTIONS \
+    RUBY__UBSAN_DEFAULT_OPTIONS \
     /* RUBY_GLOBAL_SETUP end */
 
 #if defined(__wasm__) && !defined(__EMSCRIPTEN__)

@@ -476,6 +476,100 @@ class TC_Set < Test::Unit::TestCase
     assert_equal(Set[1,2,3,4,5], set)
   end
 
+  def test_add_in_eql
+    set = nil
+    added = true
+    klass = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) do |_|
+        unless added
+          added = true
+          set << :x
+        end
+        false
+      end
+    end
+    (0..40).each do |n|
+      set = Set.new(0...n)
+      set << klass.new
+      added = false
+      obj = klass.new
+      set << obj
+      assert_equal(n + 3, set.size)
+      assert_equal(n + 3, set.to_a.size)
+      assert_include(set, :x)
+      assert_include(set, obj)
+    end
+  end
+
+  def test_delete_in_eql
+    set = nil
+    deleting = false
+    klass = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) do |other|
+        if deleting
+          deleting = false
+          set.delete(other)
+        end
+        true
+      end
+    end
+    (0..40).each do |n|
+      set = Set.new(0...n)
+      set << klass.new
+      deleting = true
+      assert_nil(set.delete?(klass.new))
+      assert_equal(n, set.size)
+      assert_equal((0...n).to_a, set.to_a)
+    end
+  end
+
+  def test_include_in_eql_reset
+    set = nil
+    resetting = false
+    klass = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) do |_|
+        if resetting
+          resetting = false
+          set.reset
+        end
+        false
+      end
+    end
+    (0..40).each do |n|
+      set = Set.new(0...n)
+      set << klass.new << klass.new
+      resetting = true
+      assert_not_include(set, klass.new)
+      assert_equal(n + 2, set.size)
+    end
+  end
+
+  def test_reset_hash_starts_iteration
+    [0, 20].each do |n|
+      fiber = nil
+      resuming = false
+      elem = Object.new
+      elem.define_singleton_method(:hash) do
+        if resuming
+          resuming = false
+          fiber.resume
+        end
+        0
+      end
+      set = Set[elem, *0...n]
+      set.reset
+      visited = []
+      fiber = Fiber.new { set.each { |e| visited << e; Fiber.yield } }
+      resuming = true
+      assert_raise(RuntimeError) { set.reset }
+      fiber.resume while fiber.alive?
+      assert_equal([elem, *0...n], visited)
+    end
+  end
+
   def test_delete
     set = Set[1,2,3]
 
@@ -564,6 +658,18 @@ class TC_Set < Test::Unit::TestCase
       end
     })
     assert_equal(Set[2,4,6,'A','B','C',nil], set)
+  end
+
+  def test_collect_bang_gc_stress
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      # The temporary set must stay alive while it is copied back.
+      set = Set.new
+      EnvUtil.under_gc_stress do
+        set.collect! { |i| i }
+      end
+      assert_empty(set)
+    end;
   end
 
   def test_reject!
@@ -687,6 +793,18 @@ class TC_Set < Test::Unit::TestCase
     ret = set & [2,4,6]
     assert_not_same(set, ret)
     assert_equal(Set[2,4], ret)
+
+    assert_separately([], "#{<<-"{#"}\n#{<<-'};'}")
+    {#
+      class << (obj = Object.new)
+        include Enumerable
+        attr_reader :block
+        def each(&block) = (@block = block)
+      end
+      assert_equal(Set[], Set[1, 2, 3] & obj)
+      GC.start
+      assert_nil(obj.block.call(1))
+    };
   end
 
   def test_xor
@@ -700,6 +818,32 @@ class TC_Set < Test::Unit::TestCase
       ret2 = set2 ^ [2,4,5,5]
       assert_instance_of(klass, ret2)
       assert_equal(klass[1,3,5], ret2)
+
+      # Set ^ Set should not mutate either operand and should be symmetric
+      a = klass[1,2,3,4]
+      b = klass[2,4,5]
+      a_copy = a.dup
+      b_copy = b.dup
+      ret3 = a ^ b
+      ret4 = b ^ a
+      assert_equal(klass[1,3,5], ret3)
+      assert_equal(ret3, ret4)
+      assert_equal(a_copy, a)
+      assert_equal(b_copy, b)
+      assert_instance_of(klass, ret3)
+      assert_instance_of(klass, ret4)
+
+      # compare_by_identity should keep distinct objects from enumerable RHS
+      iset = Set.new.compare_by_identity
+      x1 = +"x"
+      x2 = +"x"
+      ret5 = iset ^ [x1, x2]
+      assert_equal(2, ret5.size)
+      arr = ret5.to_a
+      assert_include(arr, x1)
+      assert_include(arr, x2)
+      assert_not_predicate(x1, :frozen?)
+      assert_not_predicate(x2, :frozen?)
     }
   end
 
@@ -712,6 +856,20 @@ class TC_Set < Test::Unit::TestCase
 
     assert_equal(original_b, b)
     assert_equal(Set[2], result)
+  end
+
+  def test_xor_compacts_result
+    require 'objspace'
+    set = Set.new(0..1000)
+    big = ObjectSpace.memsize_of(set)
+
+    ret_from_set = set ^ Set.new(0..999)
+    assert_equal(Set[1000], ret_from_set)
+    assert_operator(ObjectSpace.memsize_of(ret_from_set), :<, big / 10)
+
+    ret_from_ary = set ^ (0..999).to_a
+    assert_equal(Set[1000], ret_from_ary)
+    assert_operator(ObjectSpace.memsize_of(ret_from_ary), :<, big / 10)
   end
 
   def test_eq
@@ -813,6 +971,73 @@ class TC_Set < Test::Unit::TestCase
       set << 5
     }
     assert_equal 4, set.size
+  end
+
+  def test_freeze_initialize
+    set = Set[1,2,3].freeze
+    assert_raise(FrozenError) { set.send(:initialize, [4,5]) }
+    assert_equal(Set[1,2,3], set)
+  end
+
+  def test_freeze_initialize_copy
+    set = Set[1,2,3].freeze
+    assert_raise(FrozenError) { set.send(:initialize_copy, Set[4,5,6]) }
+    assert_equal(Set[1,2,3], set)
+  end
+
+  def test_freeze_in_delete_if_block
+    set = Set[1,2,3]
+    assert_raise(FrozenError) { set.delete_if { set.freeze } }
+    assert_equal(Set[1,2,3], set)
+
+    set = Set[1,2,3]
+    assert_raise(FrozenError) { set.reject! { set.freeze } }
+    assert_equal(Set[1,2,3], set)
+  end
+
+  def test_freeze_in_keep_if_block
+    set = Set[1,2,3]
+    assert_raise(FrozenError) { set.keep_if { set.freeze; false } }
+    assert_equal(Set[1,2,3], set)
+
+    set = Set[1,2,3]
+    assert_raise(FrozenError) { set.select! { set.freeze; false } }
+    assert_equal(Set[1,2,3], set)
+  end
+
+  def test_freeze_in_merge_enumerable
+    set = Set[1]
+    enum = Object.new
+    enum.instance_variable_set(:@set, set)
+    def enum.each
+      yield 2
+      @set.freeze
+      yield 3
+    end
+    assert_raise(FrozenError) { set.merge(enum) }
+    assert_predicate(set, :frozen?)
+    assert_equal(Set[1,2], set)
+  end
+
+  def test_freeze_in_replace_enumerable
+    set = Set[1,2,3]
+    enum = Object.new
+    enum.instance_variable_set(:@set, set)
+    def enum.respond_to_missing?(name, priv = false)
+      @set.freeze
+      false
+    end
+    def enum.each
+      yield 4
+    end
+    assert_raise(FrozenError) { set.replace(enum) }
+    assert_equal(Set[1,2,3], set)
+  end
+
+  def test_initialize_copy_non_set
+    set = Set[1,2,3]
+    assert_raise(TypeError) { set.send(:initialize_copy, [4,5,6]) }
+    assert_equal(Set[1,2,3], set)
   end
 
   def test_freeze_dup
@@ -934,6 +1159,35 @@ class TC_Set < Test::Unit::TestCase
     }
   end
 
+  def test_reset_raise
+    a = [1]
+    b = [2]
+    obj = Object.new
+    def obj.hash = @raise ? raise(ZeroDivisionError) : super
+    set = Set[a, b, obj]
+    obj.instance_variable_set(:@raise, true)
+
+    assert_raise(ZeroDivisionError) { set.reset }
+
+    obj.instance_variable_set(:@raise, false)
+    assert_equal(Set[[1], [2], obj], set)
+    a << 3
+    set.reset
+    assert_equal(Set[[1, 3], [2], obj], set)
+  end
+
+  def test_reset_raise_memory_leak
+    assert_no_memory_leak([], <<~PREP, <<~CODE, rss: true, samples: 5)
+      obj = Object.new
+      def obj.hash = @raise ? raise(ZeroDivisionError) : super
+      set = Set.new(1..100)
+      set << obj
+      obj.instance_variable_set(:@raise, true)
+    PREP
+      20_000.times { set.reset rescue nil }
+    CODE
+  end
+
   def test_set_gc_compact_does_not_allocate
     assert_in_out_err([], <<-"end;", [], [])
     def x
@@ -958,7 +1212,7 @@ class TC_Set < Test::Unit::TestCase
     set = set.dup
 
     10_000.times do |i|
-      assert_includes set, i
+      assert_include set, i
     end
   end
 
@@ -980,6 +1234,95 @@ class TC_Set < Test::Unit::TestCase
       end
     end
     assert_equal([2, 1], c[2].to_a)
+  end
+
+  def test_iteration_mutation_guards
+    set = Set[1, 2]
+    assert_raise(RuntimeError) { set.each { set.add(3) } }
+    assert_raise(RuntimeError) { set.each { set.merge([3]) } }
+    assert_raise(RuntimeError) { set.each { set.compare_by_identity } }
+    assert_raise(RuntimeError) { set.each { set.reset } }
+  end
+
+  def test_string_freezing_semantics
+    s = "foo"
+    set = Set.new
+    set << s
+    stored = set.to_a.first
+    assert_not_same(s, stored)
+    assert_predicate(stored, :frozen?)
+
+    s2 = "bar"
+    iset = Set.new.compare_by_identity
+    iset << s2
+    stored2 = iset.to_a.first
+    assert_same(s2, stored2)
+    assert_not_predicate(stored2, :frozen?)
+
+    sf = "baz".freeze
+    set2 = Set.new
+    set2 << sf
+    assert_same(sf, set2.to_a.first)
+  end
+
+  def test_compare_by_identity_hash_and_eq
+    a1, a2 = "a", "a"
+    set_default1 = Set[a1]
+    set_default2 = Set[a2]
+    assert_equal(set_default1, set_default2)
+    assert_equal(set_default1.hash, set_default2.hash)
+
+    iset = Set.new.compare_by_identity
+    iset.merge([a1, a2])
+    assert_not_equal(set_default1, iset)
+    refute_equal(set_default1.hash, iset.hash)
+  end
+
+  def test_insertion_order_preserved
+    set = Set[3, 1, 2]
+    assert_equal([3, 1, 2], set.to_a)
+
+    iset = Set.new.compare_by_identity
+    iset.merge([3, 1, 2])
+    assert_equal([3, 1, 2], iset.to_a)
+  end
+
+  def test_compare_by_identity_preservation
+    iset = Set.new.compare_by_identity
+
+    # 1. Intersection (&)
+    assert_predicate(iset & [1, 2], :compare_by_identity?)
+
+    # 2. Collect! / Map!
+    iset_collect = Set["a", "b"].compare_by_identity
+    iset_collect.collect! { |x| x }
+    assert_predicate(iset_collect, :compare_by_identity?)
+
+    # 3. Flatten / Flatten!
+    iset_flat = Set[Set[1, 2]].compare_by_identity
+    assert_predicate(iset_flat.flatten, :compare_by_identity?)
+    iset_flat.flatten!
+    assert_predicate(iset_flat, :compare_by_identity?)
+
+    # 4. Classify
+    iset_classify = Set["a", "b"].compare_by_identity
+    classified = iset_classify.classify { |x| x }
+    classified.each_value do |subset|
+      assert_predicate(subset, :compare_by_identity?)
+    end
+
+    # 5. Divide (arity 1 and arity 2)
+    iset_divide1 = Set["a", "b"].compare_by_identity
+    divided1 = iset_divide1.divide { |x| x }
+    divided1.each do |subset|
+      assert_predicate(subset, :compare_by_identity?)
+    end
+
+    iset_divide2 = Set["a", "b"].compare_by_identity
+    divided2 = iset_divide2.divide { |x, y| x == y }
+    divided2.each do |subset|
+      assert_predicate(subset, :compare_by_identity?)
+    end
   end
 
 end

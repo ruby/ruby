@@ -44,7 +44,7 @@
 #include "eval_intern.h"
 #include "internal.h"
 #include "internal/cmdlineopt.h"
-#include "internal/cont.h"
+#include "internal/coverage.h"
 #include "internal/error.h"
 #include "internal/file.h"
 #include "internal/inits.h"
@@ -56,6 +56,7 @@
 #include "internal/thread.h"
 #include "internal/ruby_parser.h"
 #include "internal/variable.h"
+#include "prism_compile.h"
 #include "ruby/encoding.h"
 #include "ruby/thread.h"
 #include "ruby/util.h"
@@ -458,11 +459,12 @@ ruby_push_include(const char *path, VALUE (*filter)(VALUE))
     if (path == 0) return;
     p = path;
     while (*p) {
-        long len;
+        rb_len_t len;
         while (is_path_sep(*p))
             p++;
         if (!*p) break;
-        for (s = p; *s && !is_path_sep(*s); s = CharNext(s));
+        /* separators never appear inside a multibyte character */
+        for (s = p; *s && !is_path_sep(*s); s++);
         len = s - p;
 #undef is_path_sep
 
@@ -523,7 +525,7 @@ expand_include_path(VALUE path)
     return rb_file_expand_path(path, Qnil);
 }
 
-void
+static void
 ruby_incpush_expand(const char *path)
 {
     ruby_push_include(path, expand_include_path);
@@ -827,7 +829,7 @@ static int
 process_sflag(int sflag)
 {
     if (sflag > 0) {
-        long n;
+        rb_len_t n;
         const VALUE *args;
         VALUE argv = rb_argv;
 
@@ -893,11 +895,11 @@ static long proc_options(long argc, char **argv, ruby_cmdline_options_t *opt, in
 static void
 moreswitches(const char *s, ruby_cmdline_options_t *opt, int envopt)
 {
-    long argc, i, len;
+    long argc, i;
+    rb_len_t len;
     char **argv, *p;
     const char *ap = 0;
     VALUE argstr, argary;
-    void *ptr;
 
     VALUE src_enc_name = opt->src.enc.name;
     VALUE ext_enc_name = opt->ext.enc.name;
@@ -934,7 +936,7 @@ moreswitches(const char *s, ruby_cmdline_options_t *opt, int envopt)
     rb_str_cat(argary, (char *)&ap, sizeof(ap));
 
     VALUE ptr_obj;
-    argv = ptr = RB_ALLOCV_N(char *, ptr_obj, argc);
+    argv = RB_ALLOCV_N(char *, ptr_obj, argc);
     MEMMOVE(argv, RSTRING_PTR(argary), char *, argc);
 
     while ((i = proc_options(argc, argv, opt, envopt)) > 1 && envopt && (argc -= i) > 0) {
@@ -1175,7 +1177,7 @@ dump_option(const char *str, int len, void *arg)
 }
 
 static void
-set_option_encoding_once(const char *type, VALUE *name, const char *e, long elen)
+set_option_encoding_once(const char *type, VALUE *name, const char *e, rb_len_t elen)
 {
     VALUE ename;
 
@@ -1501,7 +1503,7 @@ proc_long_options(ruby_cmdline_options_t *opt, const char *s, long argc, char **
         setup_yjit_options(s);
 #else
         rb_warn("Ruby was built without YJIT support."
-                " You may need to install rustc to build Ruby with YJIT.");
+                " You may need to install rustc and configure with --enable-yjit to build Ruby with YJIT.");
 #endif
     }
     else if (is_option_with_optarg("zjit", '-', true, false, false)) {
@@ -1791,6 +1793,7 @@ proc_options(long argc, char **argv, ruby_cmdline_options_t *opt, int envopt)
 }
 
 VALUE rb_define_gem_modules(VALUE, VALUE);
+void rb_prism_init_autoload(void);
 void Init_builtin_features(void);
 
 static void
@@ -1823,6 +1826,7 @@ ruby_opt_init(ruby_cmdline_options_t *opt)
 
     GET_VM()->running = 0;
     rb_call_builtin_inits();
+    rb_vm_init_redefined_flag();
     GET_VM()->running = 1;
     memset(ruby_vm_redefined_flag, 0, sizeof(ruby_vm_redefined_flag));
 
@@ -1835,6 +1839,12 @@ ruby_opt_init(ruby_cmdline_options_t *opt)
     extern void rb_zjit_init_builtin_cmes(void);
     rb_zjit_init_builtin_cmes();
 #endif
+
+    // Ruby::Prism is the parser that parsed the program; it is not
+    // exposed when parse.y is selected by --parser.
+    if (rb_ruby_prism_p()) {
+        rb_prism_init_autoload();
+    }
 
     /**
      * Initialize the root/main boxes before loading libraries to run them
@@ -2080,9 +2090,9 @@ show_help(const char *progname, int help)
         const char *pager_env = getenv("RUBY_PAGER");
         if (!pager_env) pager_env = getenv("PAGER");
         if (pager_env && *pager_env && isatty(0)) {
+            VALUE pager = rb_str_new_cstr(pager_env);
             const char *columns_env = getenv("COLUMNS");
             if (columns_env) columns = atoi(columns_env);
-            VALUE pager = rb_str_new_cstr(pager_env);
 #ifdef HAVE_WORKING_FORK
             int fds[2];
             if (rb_pipe(fds) == 0) {
@@ -2203,7 +2213,7 @@ prism_script_shebang_callback(pm_options_t *options, const uint8_t *source, size
 
     if (no_src_enc && opt->src.enc.name) {
         opt->src.enc.index = opt_enc_index(opt->src.enc.name);
-        pm_options_encoding_set(options, StringValueCStr(opt->ext.enc.name));
+        pm_options_encoding_set(options, RSTRING_PTR(opt->src.enc.name), RSTRING_LEN(opt->src.enc.name));
     }
     if (no_ext_enc && opt->ext.enc.name) {
         opt->ext.enc.index = opt_enc_index(opt->ext.enc.name);
@@ -2227,10 +2237,11 @@ prism_script(ruby_cmdline_options_t *opt, pm_parse_result_t *result)
     const bool read_stdin = (strcmp(opt->script, "-") == 0);
 
     if (read_stdin) {
-        pm_options_encoding_set(options, rb_enc_name(IF_UTF8_PATH(rb_utf8_encoding(), rb_locale_encoding())));
+        const char *encoding_name = rb_enc_name(IF_UTF8_PATH(rb_utf8_encoding(), rb_locale_encoding()));
+        pm_options_encoding_set(options, encoding_name, strlen(encoding_name));
     }
     if (opt->src.enc.name != 0) {
-        pm_options_encoding_set(options, StringValueCStr(opt->src.enc.name));
+        pm_options_encoding_set(options, RSTRING_PTR(opt->src.enc.name), RSTRING_LEN(opt->src.enc.name));
     }
 
     uint8_t command_line = prism_script_command_line(opt);
@@ -2238,7 +2249,7 @@ prism_script(ruby_cmdline_options_t *opt, pm_parse_result_t *result)
 
     if (read_stdin) {
         pm_options_command_line_set(options, command_line);
-        pm_options_filepath_set(options, "-");
+        pm_options_filepath_set(options, "-", 1);
         pm_options_shebang_callback_set(options, prism_script_shebang_callback, (void *) opt);
 
         ruby_opt_init(opt);
@@ -2383,7 +2394,7 @@ process_options(int argc, char **argv, ruby_cmdline_options_t *opt)
     int i = (int)proc_options(argc, argv, opt, 0);
     unsigned int dump = opt->dump & dump_exit_bits;
     const rb_box_t *box = rb_root_box();
-    const long loaded_before_enc = RARRAY_LEN(box->loaded_features);
+    const rb_len_t loaded_before_enc = RARRAY_LEN(box->loaded_features);
 
     if (opt->dump & (DUMP_BIT(usage)|DUMP_BIT(help))) {
         const char *const progname =
@@ -2416,12 +2427,6 @@ process_options(int argc, char **argv, ruby_cmdline_options_t *opt)
 #if USE_ZJIT
         if (!FEATURE_USED_P(opt->features, zjit) && env_var_truthy("RUBY_ZJIT_ENABLE")) {
             FEATURE_SET(opt->features, FEATURE_BIT(zjit));
-
-            // When the --zjit flag is specified, we would have call setup_zjit_options(""),
-            // which would have called rb_zjit_prepare_options() internally. This ensures we
-            // go through the same set up but with less overhead than setup_zjit_options("").
-            extern void rb_zjit_prepare_options();
-            rb_zjit_prepare_options();
         }
 #endif
     }
@@ -2438,6 +2443,9 @@ process_options(int argc, char **argv, ruby_cmdline_options_t *opt)
 #endif
 #if USE_ZJIT
     if (FEATURE_SET_P(opt->features, zjit)) {
+        // --enable=zjit, RUBY_ZJIT_ENABLE and --jit in ZJIT-only builds set the bit without parsing a --zjit* option.
+        extern void rb_zjit_prepare_options(void);
+        rb_zjit_prepare_options();
         bool rb_zjit_option_enable(void);
         opt->zjit = rb_zjit_option_enable(); // set opt->zjit for Init_ruby_description() and calling rb_zjit_init()
     }
@@ -2467,14 +2475,20 @@ process_options(int argc, char **argv, ruby_cmdline_options_t *opt)
                 opt->script = "-";
             }
             else if (opt->do_search && !has_dir_sep(opt->script)) {
-                const char *path = getenv("RUBYPATH");
+                /* copied, as dln_find_file_r may call getenv, which can
+                 * invalidate the previous result */
+                char *path = getenv("RUBYPATH");
 
                 opt->script = 0;
                 if (path) {
+                    path = ruby_strdup(path);
                     opt->script = dln_find_file_r(argv[0], path, fbuf, sizeof(fbuf));
+                    xfree(path);
                 }
                 if (!opt->script) {
-                    opt->script = dln_find_file_r(argv[0], getenv(PATH_ENV), fbuf, sizeof(fbuf));
+                    if ((path = getenv(PATH_ENV)) != 0) path = ruby_strdup(path);
+                    opt->script = dln_find_file_r(argv[0], path, fbuf, sizeof(fbuf));
+                    xfree(path);
                 }
                 if (!opt->script)
                     opt->script = argv[0];
@@ -2535,7 +2549,7 @@ process_options(int argc, char **argv, ruby_cmdline_options_t *opt)
 #endif
     rb_obj_freeze(opt->script_name);
     if (IF_UTF8_PATH(uenc != lenc, 1)) {
-        long i;
+        rb_len_t i;
         VALUE load_path = box->load_path;
         const ID id_initial_load_path_mark = INITIAL_LOAD_PATH_MARK;
         int modifiable = FALSE;
@@ -2565,7 +2579,7 @@ process_options(int argc, char **argv, ruby_cmdline_options_t *opt)
     {
         VALUE loaded_features = box->loaded_features;
         bool modified = false;
-        for (long i = loaded_before_enc; i < RARRAY_LEN(loaded_features); ++i) {
+        for (rb_len_t i = loaded_before_enc; i < RARRAY_LEN(loaded_features); ++i) {
             VALUE path = RARRAY_AREF(loaded_features, i);
             if (!(path = copy_str(path, IF_UTF8_PATH(uenc, lenc), true))) continue;
             if (!modified) {
@@ -2727,7 +2741,7 @@ process_options(int argc, char **argv, ruby_cmdline_options_t *opt)
 
 #ifndef DOSISH
 static void
-warn_cr_in_shebang(const char *str, long len)
+warn_cr_in_shebang(const char *str, rb_len_t len)
 {
     if (len > 1 && str[len-1] == '\n' && str[len-2] == '\r') {
         rb_warn("shebang line ending with \\r may cause problems");
@@ -2768,7 +2782,7 @@ load_file_internal(VALUE argp_v)
         VALUE c = 1;		/* something not nil */
         VALUE line;
         char *p, *str;
-        long len;
+        rb_len_t len;
         int no_src_enc = !opt->src.enc.name;
         int no_ext_enc = !opt->ext.enc.name;
         int no_int_enc = !opt->intern.enc.name;
@@ -2812,6 +2826,10 @@ load_file_internal(VALUE argp_v)
                     opt->warning = 0;
                     moreswitches(p + 1, opt, 0);
                 }
+                /* str and p point into line, which is referred to only from
+                 * this frame, and warn_cr_in_shebang and moreswitches may
+                 * trigger GC while they are used. */
+                RB_GC_GUARD(line);
 
                 /* push back shebang for pragma may exist in next line */
                 rb_io_ungetbyte(f, rb_str_new2("!\n"));
@@ -2906,7 +2924,7 @@ open_load_file(VALUE fname_v, int *xflag)
 {
     const char *fname = (fname_v = rb_str_encode_ospath(fname_v),
                          StringValueCStr(fname_v));
-    long flen = RSTRING_LEN(fname_v);
+    rb_len_t flen = RSTRING_LEN(fname_v);
     VALUE f;
     int e;
 
@@ -3311,5 +3329,16 @@ ruby_sysinit(int *argc, char ***argv)
 #ifdef RUBY_ASAN_ENABLED
 RUBY_SYMBOL_EXPORT_BEGIN
 const char ruby_asan_default_options[] = "use_sigaltstack=0:detect_leaks=0";
+RUBY_SYMBOL_EXPORT_END
+#endif
+
+#ifdef RUBY_UBSAN_ENABLED
+RUBY_SYMBOL_EXPORT_BEGIN
+const char ruby_ubsan_default_options[] = "print_stacktrace=1:halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0"
+#ifdef __APPLE__
+    /* tests that replace PATH must not make the runtime warn that atos is missing */
+    ":external_symbolizer_path=/usr/bin/atos"
+#endif
+    ;
 RUBY_SYMBOL_EXPORT_END
 #endif

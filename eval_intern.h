@@ -1,6 +1,7 @@
 #ifndef RUBY_EVAL_INTERN_H
 #define RUBY_EVAL_INTERN_H
 
+#include "internal/object.h"
 #include "ruby/ruby.h"
 #include "vm_core.h"
 #include "zjit.h"
@@ -106,11 +107,14 @@ extern int select_large_fdset(int, fd_set *, fd_set *, fd_set *, struct timeval 
   EC_SAVE_TAG_CFP(_tag, _ec); \
   rb_vm_tag_jmpbuf_init(&_tag.buf); \
 
-// Remember the CFP as of EC_PUSH_TAG so that ZJIT can materialize frames
-// only up to longjmp's target CFP. When a C method does longjmp inside it,
-// the target CFP may not be equal to the VM_FRAME_FLAG_FINISH frame.
+// Remember the CFP and whether it was already running in ZJIT as of
+// EC_PUSH_TAG. When a C method does longjmp inside it, the target CFP may not
+// be equal to the VM_FRAME_FLAG_FINISH frame. If its ZJIT frame predates this
+// tag, its native stack survives the jump and should not be materialized.
 #if USE_ZJIT
-# define EC_SAVE_TAG_CFP(_tag, _ec) _tag.cfp = _ec->cfp
+# define EC_SAVE_TAG_CFP(_tag, _ec) \
+    _tag.cfp = _ec->cfp; \
+    _tag.zjit_frame_active = CFP_ZJIT_FRAME_P(_ec->cfp)
 #else
 # define EC_SAVE_TAG_CFP(_tag, _ec)
 #endif
@@ -125,9 +129,8 @@ extern int select_large_fdset(int, fd_set *, fd_set *, fd_set *, struct timeval 
 
 #define EC_REPUSH_TAG() (void)(_ec->tag = &_tag)
 
-#if defined __GNUC__ && __GNUC__ == 4 && (__GNUC_MINOR__ >= 6 && __GNUC_MINOR__ <= 8) || defined __clang__
-/* This macro prevents GCC 4.6--4.8 from emitting maybe-uninitialized warnings.
- * This macro also prevents Clang from dumping core in EC_EXEC_TAG().
+#if defined __clang__
+/* This macro prevents Clang from dumping core in EC_EXEC_TAG().
  * (I confirmed Clang 4.0.1 and 5.0.0.)
  */
 # define VAR_FROM_MEMORY(var) __extension__(*(__typeof__(var) volatile *)&(var))
@@ -167,7 +170,7 @@ rb_ec_tag_jump(const rb_execution_context_t *ec, enum ruby_tag_type st)
 {
     RUBY_ASSERT(st > TAG_NONE && st <= TAG_FATAL, ": Invalid tag jump: %d", (int)st);
 #if USE_ZJIT
-    rb_zjit_materialize_frames(ec, ec->cfp);
+    rb_zjit_materialize_frames_for_longjmp(ec, ec->cfp);
 #endif
     ec->tag->state = st;
     ruby_longjmp(RB_VM_TAG_JMPBUF_GET(ec->tag->buf), 1);
@@ -190,6 +193,7 @@ rb_ec_tag_jump(const rb_execution_context_t *ec, enum ruby_tag_type st)
 #define CREF_FL_OMOD_SHARED      IMEMO_FL_USER2
 #define CREF_FL_SINGLETON        IMEMO_FL_USER3
 #define CREF_FL_DYNAMIC_CREF IMEMO_FL_USER4
+#define CREF_FL_REFINED_PROC IMEMO_FL_USER5
 
 static inline int CREF_SINGLETON(const rb_cref_t *cref);
 
@@ -272,7 +276,7 @@ CREF_OMOD_SHARED(const rb_cref_t *cref)
 static inline void
 CREF_OMOD_SHARED_SET(rb_cref_t *cref)
 {
-    cref->flags |= CREF_FL_OMOD_SHARED;
+    rb_obj_flags_update_atomic((VALUE)cref, CREF_FL_OMOD_SHARED, 0);
 }
 
 static inline int
@@ -291,6 +295,18 @@ static inline void
 CREF_OMOD_SHARED_UNSET(rb_cref_t *cref)
 {
     cref->flags &= ~CREF_FL_OMOD_SHARED;
+}
+
+static inline int
+CREF_REFINED_PROC(const rb_cref_t *cref)
+{
+    return cref->flags & CREF_FL_REFINED_PROC;
+}
+
+static inline void
+CREF_REFINED_PROC_SET(rb_cref_t *cref)
+{
+    cref->flags |= CREF_FL_REFINED_PROC;
 }
 
 enum {
@@ -337,22 +353,5 @@ VALUE rb_vm_cbase(void);
 VALUE rb_ec_backtrace_object(const rb_execution_context_t *ec);
 VALUE rb_ec_backtrace_str_ary(const rb_execution_context_t *ec, long lev, long n);
 VALUE rb_ec_backtrace_location_ary(const rb_execution_context_t *ec, long lev, long n, bool skip_internal);
-
-#ifndef CharNext		/* defined as CharNext[AW] on Windows. */
-# ifdef HAVE_MBLEN
-#  define CharNext(p) rb_char_next(p)
-static inline char *
-rb_char_next(const char *p)
-{
-    if (p) {
-        int len = mblen(p, RUBY_MBCHAR_MAXSIZE);
-        p += len > 0 ? len : 1;
-    }
-    return (char *)p;
-}
-# else
-#  define CharNext(p) ((p) + 1)
-# endif
-#endif
 
 #endif /* RUBY_EVAL_INTERN_H */

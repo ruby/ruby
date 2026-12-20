@@ -86,6 +86,34 @@ RSpec.describe "bundle install" do
         expect(out).to include("Foo's 1.1 post install message")
       end
 
+      it "replaces control characters in the post-install message" do
+        build_git "foo" do |s|
+          s.post_install_message = "Foo\e]0;title\a\e[31m message"
+        end
+        gemfile <<-G
+          source "https://gem.repo1"
+          gem 'foo', :git => '#{lib_path("foo-1.0")}'
+        G
+
+        bundle :install
+        expect(out).to include("Foo.]0;title..[31m message")
+        expect(out).not_to include("\e")
+      end
+
+      it "displays a post-install message with invalid bytes" do
+        build_git "foo" do |s|
+          s.post_install_message = "foo\xE9 message"
+        end
+        gemfile <<-G
+          source "https://gem.repo1"
+          gem 'foo', :git => '#{lib_path("foo-1.0")}'
+        G
+
+        bundle :install
+        expect(out).to include("foo\u{FFFD} message")
+        expect(bundled_app_lock).to exist
+      end
+
       it "should not display the post-install messages if repo is not updated" do
         build_git "foo" do |s|
           s.post_install_message = "Foo's post install message"

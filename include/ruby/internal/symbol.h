@@ -38,6 +38,7 @@
 #include "ruby/internal/dllexport.h"
 #include "ruby/internal/has/builtin.h"
 #include "ruby/internal/value.h"
+#include "ruby/atomic.h"
 
 #define RB_ID2SYM      rb_id2sym           /**< @alias{rb_id2sym} */
 #define RB_SYM2ID      rb_sym2id           /**< @alias{rb_sym2id} */
@@ -98,7 +99,7 @@ ID rb_intern(const char *name);
  *             is up  to you to avoid  memory leaks.  Think twice  before using
  *             it.
  */
-ID rb_intern2(const char *name, long len);
+ID rb_intern2(const char *name, rb_len_t len);
 
 /**
  * Identical to rb_intern(), except it takes a `T_STRING` object.
@@ -261,7 +262,7 @@ RBIMPL_ATTR_NONNULL(())
 VALUE rb_check_symbol(volatile VALUE *namep);
 RBIMPL_SYMBOL_EXPORT_END()
 
-RBIMPL_ATTR_PURE()
+RBIMPL_ATTR_NOALIAS()
 RBIMPL_ATTR_NONNULL(())
 /**
  * This  is a  "tiny  optimisation" over  rb_intern().  If  you  pass a  string
@@ -285,7 +286,7 @@ static inline ID
 rb_intern_const(const char *str)
 {
     size_t len = strlen(str);
-    return rb_intern2(str, RBIMPL_CAST((long)len));
+    return rb_intern2(str, RBIMPL_CAST((rb_len_t)len));
 }
 
 RBIMPL_ATTR_NOALIAS()
@@ -298,11 +299,18 @@ RBIMPL_ATTR_NONNULL(())
 static inline ID
 rbimpl_intern_const(ID *ptr, const char *str)
 {
-    while (! *ptr) {
-        *ptr = rb_intern_const(str);
+    /* Any Ractor may fill in the cache, so it is accessed atomically.  They
+     * all store the same ID.  The release store pairs with the acquire load
+     * so that whoever sees the ID also sees its entry in the symbol table. */
+    volatile VALUE *cache = RBIMPL_CAST((volatile VALUE *)ptr);
+    ID id = RBIMPL_CAST((ID)rbimpl_atomic_value_load(cache, RBIMPL_ATOMIC_ACQUIRE));
+
+    if (! id) {
+        id = rb_intern_const(str);
+        rbimpl_atomic_value_store(cache, RBIMPL_CAST((VALUE)id), RBIMPL_ATOMIC_RELEASE);
     }
 
-    return *ptr;
+    return id;
 }
 
 /**

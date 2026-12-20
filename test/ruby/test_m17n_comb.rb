@@ -872,7 +872,7 @@ class TestM17NComb < Test::Unit::TestCase
         assert_equal(s1.encoding, line.encoding)
         lines << line
       }
-      next if lines.size == 0
+      next if s1.empty?
       s2 = lines.join('')
       assert_equal(s1.encoding, s2.encoding)
       assert_equal(s1, s2)

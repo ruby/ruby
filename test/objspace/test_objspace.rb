@@ -1,6 +1,7 @@
 # frozen_string_literal: false
 require "test/unit"
 require "objspace"
+require_relative "../lib/jit_support"
 begin
   require "json"
 rescue LoadError
@@ -28,13 +29,28 @@ class TestObjSpace < Test::Unit::TestCase
                     ObjectSpace.memsize_of(//.match("")))
   end
 
+  STR_COPY_MAX_EMBED_SIZE = 256 - (RbConfig::SIZEOF["void*"] * 3) - 1 # From macro defined in string.c
+
   def test_memsize_of_root_shared_string
-    a = "a" * GC::INTERNAL_CONSTANTS[:RVARGC_MAX_ALLOCATE_SIZE]
+    a = "a" * (STR_COPY_MAX_EMBED_SIZE + 1)
     b = a.dup
     c = nil
     ObjectSpace.each_object(String) {|x| break c = x if a == x and x.frozen?}
     rv_size = Integer(ObjectSpace.dump(a)[/"slot_size":(\d+)/, 1])
-    assert_equal([rv_size, rv_size, a.length + 1 + rv_size], [a, b, c].map {|x| ObjectSpace.memsize_of(x)})
+    assert_equal([rv_size, GC::INTERNAL_CONSTANTS[:RVALUE_SIZE], rv_size], [a, b, c].map {|x| ObjectSpace.memsize_of(x)})
+  end
+
+  def test_memsize_of_regexp
+    re = Regexp.allocate
+    slot_size = Integer(ObjectSpace.dump(re)[/"slot_size":(\d+)/, 1])
+    assert_equal(slot_size, ObjectSpace.memsize_of(re))
+    assert_operator(ObjectSpace.memsize_of(Regexp.new("a")), :>, slot_size)
+  end
+
+  def test_memsize_of_split_chars_with_limit
+    ary = ("x" * 10_000).split("", 2)
+    assert_equal(2, ary.size)
+    assert_operator(ObjectSpace.memsize_of(ary), :<, 1_000) # capa of ary should also be 2
   end
 
   def test_argf_memsize
@@ -146,6 +162,17 @@ class TestObjSpace < Test::Unit::TestCase
   end
 
 
+  def test_internal_object_id_does_not_modify_internal_objects
+    def objspace_test_method = "hello"
+    method = method(:objspace_test_method)
+
+    ObjectSpace.reachable_objects_from(method).each do |obj|
+      obj.internal_object_id if ObjectSpace::InternalObjectWrapper === obj
+    end
+
+    assert_equal("hello", method.call)
+  end
+
   def test_reachable_objects_from_root
     root_objects = ObjectSpace.reachable_objects_from_root
 
@@ -168,6 +195,34 @@ class TestObjSpace < Test::Unit::TestCase
           assert_operator(size, :>=, 0)
         }
       }
+    end;
+  end
+
+  def test_reachable_objects_from_doesnt_break_ractor_containment
+    assert_ractor("#{<<-"begin;"}#{<<-'end;'}")
+    begin;
+      require "objspace"
+      port = Ractor::Port.new
+      ch = Ractor.new(port) do |port|
+        o = Object.new
+        def o.inspect = "unshareable!"
+        sc = o.singleton_class
+        port << [sc] # TODO: singleton classes of unshareables should not be shareable
+        Ractor.receive # wait
+      end
+
+      sc_ary = port.receive
+
+      found = false
+      ObjectSpace.reachable_objects_from(sc_ary).each do |obj|
+        if obj.inspect == "unshareable!"
+          found = true
+        end
+      end
+
+      ch.send(:go)
+      ch.join
+      refute found, "ObjectSpace.reachable_objects_from breaks ractor containment"
     end;
   end
 
@@ -375,6 +430,12 @@ class TestObjSpace < Test::Unit::TestCase
     JSON.parse(info) if defined?(JSON)
   end
 
+  def test_dump_flags_wb_protected
+    [Object.new, "str", [1], {a: 1}, (1..2), Struct.new(:a).new(1)].each do |obj|
+      assert_include(ObjectSpace.dump(obj), '"wb_protected":true', obj.class.name)
+    end
+  end
+
   def test_dump_flag_age
     EnvUtil.without_gc do
       o = Object.new
@@ -477,6 +538,17 @@ class TestObjSpace < Test::Unit::TestCase
     info = ObjectSpace.dump(arr)
     assert_include(info, '"length":10, "shared":true')
     assert_not_include(info, '"embedded":true')
+  end
+
+  def test_dump_hash
+    ar_hash = {}
+    info = ObjectSpace.dump(ar_hash)
+    assert_include(info, '"ar_table":true')
+
+    st_hash = {}
+    9.times { |i| st_hash[i] = i }
+    info = ObjectSpace.dump(st_hash)
+    assert_not_include(info, '"ar_table":true')
   end
 
   def test_dump_object
@@ -685,18 +757,80 @@ class TestObjSpace < Test::Unit::TestCase
       end;
       assert_empty error
       assert(output.count > 1)
-      assert_includes output.grep(/"imemo_type":"callinfo"/).join("\n"), '"mid":"baz"'
+      assert_include output.grep(/"imemo_type":"callinfo"/).join("\n"), '"mid":"baz"'
+    end
+  end
+
+  def test_dump_iseq_includes_jit_call_counter
+    if JITSupport.yjit_supported?
+      jit_options = %w[--yjit --yjit-call-threshold=2]
+    elsif JITSupport.zjit_supported?
+      jit_options = %w[--zjit --zjit-call-threshold=2]
+    else
+      omit "JIT is not supported"
+    end
+
+    assert_in_out_err(%w[-robjspace --disable-gems] + jit_options, "#{<<-"begin;"}\n#{<<-'end;'}") do |output, error|
+      begin;
+        def foo
+          42
+        end
+
+        5.times { foo }
+
+        ObjectSpace.dump_all(output: $stdout)
+      end;
+
+      assert_empty(error)
+      iseqs = output.filter_map do |line|
+        obj = JSON.parse(line)
+        obj if obj["type"] == "IMEMO" && obj["imemo_type"] == "iseq"
+      end
+      assert_operator iseqs.length, :>, 0
+      iseqs.each do |obj|
+        assert_kind_of(Integer, obj["jit_calls"])
+      end
+
+      threshold_reached = iseqs.select { |obj| obj["jit_threshold_reached"] }
+      assert_operator(threshold_reached.length, :>, 0)
+      threshold_reached.each do |obj|
+        assert_operator(obj["jit_calls"], :>=, 2)
+      end
+    end
+  end
+
+  def test_dump_iseq_omits_jit_call_counter_when_jit_disabled
+    omit "YJIT is force-enabled" if JITSupport.yjit_force_enabled? || ENV["RUBY_YJIT_ENABLE"]
+
+    assert_in_out_err(%w[-robjspace --disable-gems], "#{<<-"begin;"}\n#{<<-'end;'}") do |output, error|
+      begin;
+        def foo
+          42
+        end
+
+        foo
+
+        ObjectSpace.dump_all(output: $stdout)
+      end;
+
+      assert_empty(error)
+      iseqs = output.filter_map do |line|
+        obj = JSON.parse(line)
+        obj if obj["type"] == "IMEMO" && obj["imemo_type"] == "iseq"
+      end
+      assert_operator(iseqs.length, :>, 0)
+      assert(iseqs.none? { |obj| obj.key?("jit_calls") })
     end
   end
 
   def test_dump_string_coderange
-    assert_includes ObjectSpace.dump("TEST STRING"), '"coderange":"7bit"'
+    assert_include ObjectSpace.dump("TEST STRING"), '"coderange":"7bit"'
     unknown = "TEST STRING".dup.force_encoding(Encoding::UTF_16BE)
     2.times do # ensure that dumping the string doesn't mutate it
-      assert_includes ObjectSpace.dump(unknown), '"coderange":"unknown"'
+      assert_include ObjectSpace.dump(unknown), '"coderange":"unknown"'
     end
-    assert_includes ObjectSpace.dump("Fée"), '"coderange":"valid"'
-    assert_includes ObjectSpace.dump("\xFF"), '"coderange":"broken"'
+    assert_include ObjectSpace.dump("Fée"), '"coderange":"valid"'
+    assert_include ObjectSpace.dump("\xFF"), '"coderange":"broken"'
   end
 
   def test_dump_escapes_method_name
@@ -709,7 +843,7 @@ class TestObjSpace < Test::Unit::TestCase
     obj = klass.new.send(method_name)
 
     dump = ObjectSpace.dump(obj)
-    assert_includes dump, '"method":"foo\"bar"'
+    assert_include dump, '"method":"foo\"bar"'
 
     parsed = JSON.parse(dump)
     assert_equal "foo\"bar", parsed["method"]
@@ -722,7 +856,7 @@ class TestObjSpace < Test::Unit::TestCase
     obj = klass.new
     dump = ObjectSpace.dump(obj)
 
-    assert_includes dump, "\"slot_size\":#{GC.stat_heap(0, :slot_size) - GC::INTERNAL_CONSTANTS[:RVALUE_OVERHEAD]}"
+    assert_match /"slot_size":\d+/, dump
   end
 
   def test_dump_reference_addresses_match_dump_all_addresses
@@ -895,6 +1029,11 @@ class TestObjSpace < Test::Unit::TestCase
       bar
     rescue => err
       _, m = ObjectSpace.reachable_objects_from(err)
+
+      # The very first NameError allocated by a process is extended
+      if ObjectSpace::InternalObjectWrapper === m # T_IMEMO/fields_obj
+        m, _ = ObjectSpace.reachable_objects_from(m)
+      end
     end
     assert_equal(m, m.clone)
   end

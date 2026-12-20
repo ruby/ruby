@@ -52,7 +52,7 @@ module Bundler
       # @param [Array<String>] commands that are handled by the plugin
       # @param [Array<String>] sources that are handled by the plugin
       def register_plugin(name, path, load_paths, commands, sources, hooks)
-        old_commands = @commands.dup
+        old_state = [@commands.dup, @sources.dup, @hooks.transform_values(&:dup), @plugin_paths.dup, @load_paths.dup]
 
         common = commands & @commands.keys
         raise CommandConflict.new(name, common) unless common.empty?
@@ -71,7 +71,7 @@ module Bundler
         @load_paths[name] = load_paths
         save_index
       rescue StandardError
-        @commands = old_commands
+        @commands, @sources, @hooks, @plugin_paths, @load_paths = old_state
         raise
       end
 
@@ -171,14 +171,25 @@ module Bundler
 
           data = index_f.read
 
-          require_relative "../yaml_serializer"
-          index = YAMLSerializer.load(data)
+          require_relative "../../rubygems/yaml_serializer/core"
+          loaded = Gem::YAMLSerializer.load(data) || {}
+          # Empty sections load as nil from index files written by older
+          # Bundler versions, which dumped empty hashes as a bare key, and as
+          # the string "{}" once a gemrc has made RubyGems < 4.1 load its
+          # minimal serializer over the copy shipped with Bundler.
+          index = %w[commands hooks load_paths plugin_paths sources].to_h do |key|
+            [key, loaded[key].is_a?(Hash) ? loaded[key] : {}]
+          end
 
-          @commands.merge!(index["commands"])
-          @hooks.merge!(index["hooks"])
-          @load_paths.merge!(transform_index_paths(index["load_paths"]) {|p| absolutize_path(p, base) })
-          @plugin_paths.merge!(transform_index_paths(index["plugin_paths"]) {|p| absolutize_path(p, base) })
-          @sources.merge!(index["sources"]) unless global
+          escaping = escaping_plugins(index, base)
+          hooks = index["hooks"].transform_values {|names| Array(names) - escaping }
+
+          @commands.merge!(owned_by(index["commands"], escaping))
+          # An event whose plugins all escaped is left out rather than merged in empty.
+          @hooks.merge!(hooks.reject {|_, names| names.empty? })
+          @load_paths.merge!(named(transform_index_paths(index["load_paths"]) {|p| absolutize_path(p, base) }, escaping))
+          @plugin_paths.merge!(named(transform_index_paths(index["plugin_paths"]) {|p| absolutize_path(p, base) }, escaping))
+          @sources.merge!(owned_by(index["sources"], escaping)) unless global
         end
       end
 
@@ -196,10 +207,12 @@ module Bundler
           "sources" => @sources,
         }
 
-        require_relative "../yaml_serializer"
+        require_relative "../../rubygems/yaml_serializer/core"
+        SharedHelpers.filesystem_access(index_file.dirname, :create) do |dir|
+          FileUtils.mkdir_p(dir)
+        end
         SharedHelpers.filesystem_access(index_file) do |index_f|
-          FileUtils.mkdir_p(index_f.dirname)
-          File.open(index_f, "w") {|f| f.puts YAMLSerializer.dump(index) }
+          File.open(index_f, "w") {|f| f.puts Gem::YAMLSerializer.dump(index) }
         end
       end
 
@@ -207,9 +220,42 @@ module Bundler
         global ? Plugin.global_root : Plugin.root
       end
 
-      def transform_index_paths(paths)
-        return {} unless paths
+      # A relative path only means anything inside the root, so an entry that escapes is not one Bundler installed.
+      def escaping_plugins(index, base)
+        names = []
 
+        %w[load_paths plugin_paths].each do |key|
+          index[key].each do |name, value|
+            escapes = Array(value).any? do |path|
+              !Pathname.new(path).absolute? && !contained_in?(absolutize_path(path, base), base)
+            end
+
+            names << name if escapes
+          end
+        end
+
+        names.uniq
+      end
+
+      # Expanded here, not by the caller: what gets stored stays joined, because
+      # #installed_in_plugin_root? matches it against Plugin.root as written.
+      def contained_in?(path, base)
+        path = File.expand_path(path)
+        base = File.expand_path(base)
+
+        path == base || path.start_with?("#{base}#{File::SEPARATOR}")
+      end
+
+      # commands and sources are keyed by what they provide, load_paths and plugin_paths by the plugin.
+      def owned_by(mapping, names)
+        mapping.reject {|_, plugin| names.include?(plugin) }
+      end
+
+      def named(mapping, names)
+        mapping.reject {|plugin, _| names.include?(plugin) }
+      end
+
+      def transform_index_paths(paths)
         paths.transform_values do |value|
           if value.is_a?(Array)
             value.map {|path| yield path }
@@ -223,12 +269,9 @@ module Bundler
         pathname = Pathname.new(path)
         return path unless pathname.absolute?
 
-        base_path = Pathname.new(base)
-        if pathname == base_path || pathname.to_s.start_with?(base_path.to_s + File::SEPARATOR)
-          pathname.relative_path_from(base_path).to_s
-        else
-          path
-        end
+        return path unless contained_in?(pathname.to_s, base)
+
+        pathname.relative_path_from(Pathname.new(base)).to_s
       end
 
       def absolutize_path(path, base)

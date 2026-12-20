@@ -81,6 +81,54 @@ describe "Dir.mkdir" do
   it "raises Errno::EEXIST if the argument points to the existing file" do
     -> { Dir.mkdir("#{DirSpecs.mock_dir}/file_one.ext") }.should.raise(Errno::EEXIST)
   end
+
+  platform_is :darwin do
+    it "accepts a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters" do
+      dir = tmp("dir_mkdir_\u{3042}")
+      non_utf8_dir = dir.encode(Encoding::Windows_31J)
+
+      begin
+        Dir.mkdir(non_utf8_dir).should == 0
+        File.directory?(dir).should == true
+      ensure
+        rm_r dir
+      end
+    end
+  end
+
+  ruby_version_is "4.1" do
+    it "creates parent directories" do
+      DirSpecs.clear_dirs
+      subdir = "#{DirSpecs.nonexistent}/subdir"
+      Dir.mkdir(subdir, parents: true).should == 0
+      File.should.exist?(subdir)
+    ensure
+      DirSpecs.clear_dirs
+    end
+
+    it "accepts permissions with the perm keyword" do
+      DirSpecs.clear_dirs
+      path = DirSpecs.nonexistent
+      Dir.mkdir(path, perm: 0o700).should == 0
+      File.should.directory?(path)
+      platform_is_not :windows do
+        (File.stat(path).mode & 0o777).should == (0o700 & ~File.umask)
+      end
+    ensure
+      DirSpecs.clear_dirs
+    end
+
+    platform_is_not :windows do
+      it "uses perm in preference to positional permissions" do
+        DirSpecs.clear_dirs
+        path = DirSpecs.nonexistent
+        Dir.mkdir(path, 0o777, perm: 0o700).should == 0
+        (File.stat(path).mode & 0o777).should == (0o700 & ~File.umask)
+      ensure
+        DirSpecs.clear_dirs
+      end
+    end
+  end
 end
 
 # The permissions flag are not supported on Windows as stated in documentation:

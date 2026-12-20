@@ -5,6 +5,19 @@
 #include "ruby/encoding.h"
 #include <stdint.h>
 
+#ifndef HAVE_RB_LEN_T
+typedef long rb_len_t;
+#endif
+#ifndef FIX2LEN
+# define FIX2LEN FIX2LONG
+#endif
+#ifndef LEN2NUM
+# define LEN2NUM LONG2NUM
+#endif
+#ifndef PRIdLEN
+# define PRIdLEN "ld"
+#endif
+
 #ifndef RBIMPL_ASSERT_OR_ASSUME
 # define RBIMPL_ASSERT_OR_ASSUME(x)
 #endif
@@ -179,5 +192,27 @@ static inline VALUE json_rb_catch_obj(VALUE tag, VALUE (*func)(VALUE args), VALU
 #define rb_catch_obj json_rb_catch_obj
 
 #endif // JSON_TRUFFLERUBY_RB_CATCH_BUG
+
+static inline void raise_argument_error_on_unknown_keywords(VALUE unknown_keywords)
+{
+    if (RB_UNLIKELY(unknown_keywords)) {
+        if (RARRAY_LEN(unknown_keywords) == 1) {
+            rb_raise(rb_eArgError, "unknown keyword: %" PRIsVALUE, RARRAY_AREF(unknown_keywords, 0));
+        }
+        else {
+            VALUE keywords = rb_ary_join(unknown_keywords, rb_utf8_str_new_cstr(", "));
+            rb_raise(rb_eArgError, "unknown keywords: %" PRIsVALUE, keywords);
+        }
+    }
+}
+
+static inline size_t json_num2size(VALUE num, const char *name)
+{
+    int value = NUM2INT(num);
+    if (RB_UNLIKELY(value < 0)) {
+        rb_raise(rb_eArgError, "%s must be >= 0 (got %d)", name, value);
+    }
+    return (size_t)value;
+}
 
 #endif // _JSON_H_

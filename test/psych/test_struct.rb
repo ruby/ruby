@@ -18,6 +18,24 @@ module Psych
       end
     end
 
+    class NotAStruct
+      attr_reader :foo
+
+      def members
+        [:foo]
+      end
+
+      def foo=(v)
+        @foo = v
+      end
+    end
+
+    def test_struct_tag_rejects_non_struct_class
+      assert_raise(ArgumentError) do
+        Psych.unsafe_load "--- !ruby/struct:#{NotAStruct}\nfoo: bar\n"
+      end
+    end
+
     def test_self_referential_struct
       ss = StructSubclass.new(nil, 'foo')
       ss.foo = ss

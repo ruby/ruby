@@ -102,7 +102,7 @@ rb_universal_newline = {
     1, /* input_unit_length */
     1, /* max_input */
     2, /* max_output */
-    asciicompat_converter, /* asciicompat_type */
+    asciicompat_encoder, /* asciicompat_type */
     2, universal_newline_init, universal_newline_init, /* state_size, state_init, state_fini */
     0, 0, 0, fun_so_universal_newline,
     universal_newline_finish
@@ -115,7 +115,7 @@ rb_crlf_newline = {
     1, /* input_unit_length */
     1, /* max_input */
     2, /* max_output */
-    asciicompat_converter, /* asciicompat_type */
+    asciicompat_encoder, /* asciicompat_type */
     0, 0, 0, /* state_size, state_init, state_fini */
     0, 0, 0, 0
 };
@@ -127,7 +127,7 @@ rb_cr_newline = {
     1, /* input_unit_length */
     1, /* max_input */
     1, /* max_output */
-    asciicompat_converter, /* asciicompat_type */
+    asciicompat_encoder, /* asciicompat_type */
     0, 0, 0, /* state_size, state_init, state_fini */
     0, 0, 0, 0
 };
@@ -139,7 +139,7 @@ rb_lf_newline = {
     1, /* input_unit_length */
     1, /* max_input */
     2, /* max_output */
-    asciicompat_converter, /* asciicompat_type */
+    asciicompat_encoder, /* asciicompat_type */
     2, universal_newline_init, universal_newline_init, /* state_size, state_init, state_fini */
     0, 0, 0, fun_so_universal_newline,
     universal_newline_finish

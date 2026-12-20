@@ -236,6 +236,58 @@ class TestPack < Test::Unit::TestCase
     assert_equal a, (a.pack("p") << "d").unpack("p*")
   end
 
+  def test_pack_p_address_survives_compaction
+    omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
+
+    embedded = +"alpha"
+    reembeddable = String.new("bravo", capacity: 100)
+    frozen = "charlie".freeze
+    packed_p = [embedded, reembeddable, frozen].pack("p*")
+    packed_P = [embedded].pack("P5")
+    packed_dup = packed_p.dup
+
+    GC.verify_compaction_references(expand_heap: true, toward: :empty)
+
+    unpacked = packed_p.unpack("p*")
+    assert_equal [embedded, reembeddable, frozen], unpacked
+    assert_same embedded, unpacked[0]
+    assert_same reembeddable, unpacked[1]
+    assert_same frozen, unpacked[2]
+    assert_equal [embedded, reembeddable, frozen], packed_dup.unpack("p*")
+    assert_equal [embedded], packed_P.unpack("P5")
+    assert_equal ["alp"], packed_P.unpack("P3")
+  end
+
+  def test_pack_p_survives_compaction_during_pack
+    omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
+
+    first = +"alpha"
+    trigger = Object.new
+    trigger.define_singleton_method(:to_str) do
+      GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      +"beta"
+    end
+
+    packed = [first, trigger].pack("pp")
+    unpacked = packed.unpack("p*")
+    assert_equal ["alpha", "beta"], unpacked
+    assert_same first, unpacked[0]
+  end
+
+  def test_pack_p_make_shareable
+    embedded = +"alpha"
+    packed = [embedded].pack("p")
+    Ractor.make_shareable(packed)
+
+    assert_predicate packed, :frozen?
+    assert_predicate embedded, :frozen?
+    assert_same embedded, packed.unpack1("p")
+    if GC.respond_to?(:compact)
+      GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      assert_same embedded, packed.unpack1("p")
+    end
+  end
+
   def test_format_string_modified
     fmt = "CC"
     o = Object.new
@@ -245,6 +297,37 @@ class TestPack < Test::Unit::TestCase
     assert_raise(RuntimeError) do
       [o, o].pack(fmt)
     end
+  end
+
+  def test_format_string_modified_by_to_str
+    fmt = "a" + " " * 1_000_000
+    o = Object.new
+    o.define_singleton_method(:to_str) do
+      fmt.clear
+      "A"
+    end
+    assert_raise_with_message(RuntimeError, /format string modified/) do
+      [o].pack(fmt)
+    end
+  end
+
+  def test_unpack_with_block_modifying_string
+    # [Bug #22315]
+    s = "C" * 4000
+    assert_raise_with_message(RuntimeError, /string modified/) {
+      s.unpack("L*") { s.clear }
+    }
+    s = "ABCD"
+    assert_raise_with_message(RuntimeError, /string modified/) {
+      s.unpack("C*") { s << "E" * 100 }
+    }
+  end
+
+  def test_unpack_with_block_modifying_format
+    fmt = "C" * 1_000_000
+    assert_raise_with_message(RuntimeError, /format string modified/) {
+      ("A" * 4000).unpack(fmt) { fmt.clear }
+    }
   end
 
   def test_comment
@@ -790,6 +873,14 @@ EXPECTED
     assert_equal([0x100000000], "\220\200\200\200\000".unpack("w"), [0x100000000])
   end
 
+  def test_pack_w_under_gc_stress
+    # Many integers, so the result grows and GC can free the buffer of an
+    # integer while it is appended.
+    ary = [2**64] * 40
+    expected = ary.pack("w*")
+    assert_equal(expected, EnvUtil.under_gc_stress {ary.pack("w*")})
+  end
+
   def test_length_too_big
     assert_raise(RangeError) { [].pack("C100000000000000000000") }
   end
@@ -858,6 +949,13 @@ EXPECTED
     end;
   end
 
+  def test_unpack_M_invalid_escape_coderange
+    s = "ab=ZZ\xFF".b.unpack1("M")
+    assert_equal("ab=ZZ\xFF".b, s)
+    assert_not_predicate(s, :ascii_only?)
+    assert_predicate("ab=ZZ".b.unpack1("M"), :ascii_only?)
+  end
+
   def test_pack_with_buffer
     buf = String.new(capacity: 100)
 
@@ -881,6 +979,10 @@ EXPECTED
     assert_equal "\xDE\xAD\xBE\xEF\xBA\xBE\xF0\x0D\0\0\xBA\xAD\xFA\xCE", buf
 
     assert_equal addr, [buf].pack('p')
+
+    s = [].pack("", buffer: "\xB0".b)
+    assert_not_predicate(s, :ascii_only?)
+    assert_predicate([].pack("", buffer: "ab".b), :ascii_only?)
 
     assert_packing_buffer_fail("b*")
     assert_packing_buffer_fail("B*")
@@ -939,6 +1041,21 @@ EXPECTED
     assert_equal [nil], "a".unpack("C", offset: 1)
   end
 
+  def test_pack_alignment
+    assert_equal "\x01\x00\x00\x00\x02".b, [1, 2].pack("C x!4 C")
+    assert_equal [1, 2], "\x01\x00\x00\x00\x02".b.unpack("C x!4 C")
+
+    buffer = +"z"
+    [1, 2].pack("C x!4 C", buffer: buffer)
+    assert_equal "z\x01\x00\x00\x00\x02".b, buffer
+    assert_equal [1, 2], buffer.unpack("C x!4 C", offset: 1)
+
+    buffer = +"z"
+    [1, 2].pack("C @!4 C", buffer: buffer)
+    assert_equal "z\x01\x00\x00\x02".b, buffer
+    assert_equal [1, 2], buffer.unpack("C @!4 C", offset: 1)
+  end
+
   def test_monkey_pack
     assert_separately([], <<-'end;')
       $-w = false
@@ -978,6 +1095,20 @@ EXPECTED
 
       assert_equal "oh no", v
     end;
+  end
+
+  def test_pack_modify_buffer_r_R
+    buf = "x" * 10_000
+    o = Object.new
+    o.define_singleton_method(:to_int) { buf.clear; 1 }
+    [o, 42].pack("R R", buffer: buf)
+    assert_equal "\x01\x2A".b, buf
+
+    buf = "x" * 10_000
+    o = Object.new
+    o.define_singleton_method(:to_int) { buf.clear; -2 }
+    [o].pack("r", buffer: buf)
+    assert_equal "\x7E".b, buf
   end
 
   def test_unpack_broken_R

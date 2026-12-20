@@ -16,6 +16,7 @@ struct pbkdf2_hmac_args {
     const EVP_MD *md;
     int len;
     unsigned char *out;
+    struct ossl_err_state es;
 };
 
 static void *
@@ -25,7 +26,8 @@ pbkdf2_hmac_nogvl(void *args_)
     int ret = PKCS5_PBKDF2_HMAC(args->pass, args->passlen, args->salt,
                                 args->saltlen, args->iters, args->md,
                                 args->len, args->out);
-    return (void *)(uintptr_t)ret;
+    ossl_err_state_save(&args->es);
+    return (void *)(intptr_t)ret;
 }
 
 /*
@@ -62,8 +64,9 @@ kdf_pbkdf2_hmac(int argc, VALUE *argv, VALUE self)
 {
     VALUE pass, salt, opts, kwargs[4], str, md_holder, pass_tmp, salt_tmp;
     static ID kwargs_ids[4];
-    int passlen, saltlen, iters, len;
+    int passlen, saltlen, iters, len, state;
     const EVP_MD *md;
+    void *ret;
 
     if (!kwargs_ids[0]) {
         kwargs_ids[0] = rb_intern_const("salt");
@@ -94,11 +97,17 @@ kdf_pbkdf2_hmac(int argc, VALUE *argv, VALUE self)
     };
     memcpy(args.pass, RSTRING_PTR(pass), passlen);
     memcpy(args.salt, RSTRING_PTR(salt), saltlen);
-    if (!rb_thread_call_without_gvl(pbkdf2_hmac_nogvl, &args, NULL, NULL))
-        ossl_raise(eKDF, "PKCS5_PBKDF2_HMAC");
+    ret = ossl_nogvl(pbkdf2_hmac_nogvl, &args, NULL, NULL, &state);
     OPENSSL_cleanse(args.pass, passlen);
     ALLOCV_END(pass_tmp);
     ALLOCV_END(salt_tmp);
+    ossl_err_state_restore(&args.es);
+    if (state) {
+        ossl_clear_error();
+        rb_jump_tag(state);
+    }
+    if (!ret)
+        ossl_raise(eKDF, "PKCS5_PBKDF2_HMAC");
     return str;
 }
 
@@ -111,6 +120,7 @@ struct scrypt_args {
     uint64_t N, r, p;
     size_t len;
     unsigned char *out;
+    struct ossl_err_state es;
 };
 
 static void *
@@ -126,7 +136,8 @@ scrypt_nogvl(void *args_)
     int ret = EVP_PBE_scrypt(args->pass, args->passlen,
                              args->salt, args->saltlen, args->N, args->r,
                              args->p, maxmem, args->out, args->len);
-    return (void *)(uintptr_t)ret;
+    ossl_err_state_save(&args->es);
+    return (void *)(intptr_t)ret;
 }
 
 /*
@@ -171,8 +182,10 @@ kdf_scrypt(int argc, VALUE *argv, VALUE self)
     VALUE pass, salt, opts, kwargs[5], str, pass_tmp, salt_tmp;
     static ID kwargs_ids[5];
     size_t passlen, saltlen;
-    long len;
+    rb_len_t len;
     uint64_t N, r, p;
+    int state;
+    void *ret;
 
     if (!kwargs_ids[0]) {
         kwargs_ids[0] = rb_intern_const("salt");
@@ -189,7 +202,7 @@ kdf_scrypt(int argc, VALUE *argv, VALUE self)
     N = NUM2UINT64T(kwargs[1]);
     r = NUM2UINT64T(kwargs[2]);
     p = NUM2UINT64T(kwargs[3]);
-    len = NUM2LONG(kwargs[4]);
+    len = NUM2LEN(kwargs[4]);
     passlen = RSTRING_LEN(pass);
     saltlen = RSTRING_LEN(salt);
     str = rb_str_new(NULL, len);
@@ -206,11 +219,17 @@ kdf_scrypt(int argc, VALUE *argv, VALUE self)
     };
     memcpy(args.pass, RSTRING_PTR(pass), passlen);
     memcpy(args.salt, RSTRING_PTR(salt), saltlen);
-    if (!rb_thread_call_without_gvl(scrypt_nogvl, &args, NULL, NULL))
-        ossl_raise(eKDF, "EVP_PBE_scrypt");
+    ret = ossl_nogvl(scrypt_nogvl, &args, NULL, NULL, &state);
     OPENSSL_cleanse(args.pass, passlen);
     ALLOCV_END(pass_tmp);
     ALLOCV_END(salt_tmp);
+    ossl_err_state_restore(&args.es);
+    if (state) {
+        ossl_clear_error();
+        rb_jump_tag(state);
+    }
+    if (!ret)
+        ossl_raise(eKDF, "EVP_PBE_scrypt");
     return str;
 }
 #endif
@@ -270,12 +289,12 @@ kdf_hkdf(int argc, VALUE *argv, VALUE self)
     saltlen = RSTRING_LENINT(salt);
     info = StringValue(kwargs[1]);
     infolen = RSTRING_LENINT(info);
-    len = (size_t)NUM2LONG(kwargs[2]);
-    if (len > LONG_MAX)
+    len = (size_t)NUM2LEN(kwargs[2]);
+    if (len > RB_LEN_MAX)
         rb_raise(rb_eArgError, "length must be non-negative");
     md = ossl_evp_md_fetch(kwargs[3], &md_holder);
 
-    str = rb_str_new(NULL, (long)len);
+    str = rb_str_new(NULL, (rb_len_t)len);
     pctx = EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, NULL);
     if (!pctx)
         ossl_raise(eKDF, "EVP_PKEY_CTX_new_id");
@@ -306,7 +325,7 @@ kdf_hkdf(int argc, VALUE *argv, VALUE self)
         EVP_PKEY_CTX_free(pctx);
         ossl_raise(eKDF, "EVP_PKEY_derive");
     }
-    rb_str_set_len(str, (long)len);
+    rb_str_set_len(str, (rb_len_t)len);
     EVP_PKEY_CTX_free(pctx);
 
     return str;

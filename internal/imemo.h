@@ -15,17 +15,22 @@
 #include "ruby/internal/stdbool.h"     /* for bool */
 #include "ruby/ruby.h"          /* for rb_block_call_func_t */
 
-#define IMEMO_MASK   0x0f
+struct rb_gc_mark_ctx;          /* internal/gc.h */
 
-/* FL_USER0 to FL_USER3 is for type */
-#define IMEMO_FL_USHIFT (FL_USHIFT + 4)
-#define IMEMO_FL_USER0 FL_USER4
-#define IMEMO_FL_USER1 FL_USER5
-#define IMEMO_FL_USER2 FL_USER6
-#define IMEMO_FL_USER3 FL_USER7
-#define IMEMO_FL_USER4 FL_USER8
-#define IMEMO_FL_USER5 FL_USER9
-#define IMEMO_FL_USER6 FL_USER10
+#define IMEMO_MASK   (FL_USER0 | FL_USER1 | FL_USER2 | FL_USER3 | FL_USER4)
+
+/* FL_USER0 to FL_USER4 is for type */
+
+#define IMEMO_FL_HAS_GEN_FIELDS FL_USER5
+
+#define IMEMO_FL_USHIFT (FL_USHIFT + 6)
+#define IMEMO_FL_USER0 FL_USER6
+#define IMEMO_FL_USER1 FL_USER7
+#define IMEMO_FL_USER2 FL_USER8
+#define IMEMO_FL_USER3 FL_USER9
+#define IMEMO_FL_USER4 FL_USER10
+#define IMEMO_FL_USER5 FL_USER11
+#define IMEMO_FL_USER6 FL_USER12
 
 enum imemo_type {
     imemo_env            =  0,
@@ -44,6 +49,7 @@ enum imemo_type {
     imemo_fields         = 13,
     imemo_subclasses     = 14,
     imemo_cdhash         = 15,
+    imemo_once_storage   = 16,
 };
 
 /* CREF (Class REFerence) is defined in method.h */
@@ -105,8 +111,15 @@ struct rb_imemo_cdhash {
     st_table tbl;
 };
 
+/*! Storage for the `once` instruction (see vm_once_dispatch). */
+struct rb_imemo_once_storage {
+    VALUE flags;
+    const VALUE value;
+    struct rb_thread_struct *running_thread;
+};
+
 /* Set on imemo_memo when u3 holds a VALUE that GC must mark.
- * When unset, u3 is a non-VALUE (cnt/state). */
+ * When unset, u3 is a non-VALUE (cnt/ucnt/state). */
 #define MEMO_U3_IS_VALUE IMEMO_FL_USER0
 
 /*! MEMO
@@ -118,7 +131,8 @@ struct MEMO {
     const VALUE v1;
     const VALUE v2;
     union {
-        long cnt;
+        rb_len_t cnt;
+        rb_ulen_t ucnt;
         long state;
         const VALUE value;
     } u3;
@@ -143,7 +157,7 @@ struct MEMO {
 typedef struct rb_imemo_tmpbuf_struct rb_imemo_tmpbuf_t;
 #endif
 VALUE rb_imemo_new(enum imemo_type type, VALUE v0, size_t size, bool is_shareable);
-struct MEMO *rb_imemo_memo_new(VALUE a, VALUE b, long c);
+struct MEMO *rb_imemo_memo_new(VALUE a, VALUE b, rb_len_t c);
 struct MEMO *rb_imemo_memo_new_value(VALUE a, VALUE b, VALUE c);
 struct vm_ifunc *rb_vm_ifunc_new(rb_block_call_func_t func, const void *data, int min_argc, int max_argc);
 static inline enum imemo_type imemo_type(VALUE imemo);
@@ -155,17 +169,23 @@ static inline void MEMO_V1_SET(struct MEMO *m, VALUE v);
 static inline void MEMO_V2_SET(struct MEMO *m, VALUE v);
 
 size_t rb_imemo_memsize(VALUE obj);
-void rb_imemo_mark_and_move(VALUE obj, bool reference_updating);
+void rb_imemo_mark_and_move(const struct rb_gc_mark_ctx *ctx, VALUE obj, bool reference_updating);
 void rb_imemo_free(VALUE obj);
 
 RUBY_SYMBOL_EXPORT_BEGIN
 const char *rb_imemo_name(enum imemo_type type);
+ID rb_imemo_callinfo_mid(VALUE obj);
+struct rb_imemo_callcache_data {
+    VALUE klass;
+    ID called_id;
+};
+bool rb_imemo_callcache_get_data(VALUE obj, struct rb_imemo_callcache_data *data);
 RUBY_SYMBOL_EXPORT_END
 
 static inline enum imemo_type
 imemo_type(VALUE imemo)
 {
-    return (RBASIC(imemo)->flags >> FL_USHIFT) & IMEMO_MASK;
+    return (RBASIC(imemo)->flags & IMEMO_MASK) >> FL_USHIFT;
 }
 
 static inline int
@@ -173,7 +193,7 @@ imemo_type_p(VALUE imemo, enum imemo_type imemo_type)
 {
     if (LIKELY(!RB_SPECIAL_CONST_P(imemo))) {
         /* fixed at compile time if imemo_type is given. */
-        const VALUE mask = (IMEMO_MASK << FL_USHIFT) | RUBY_T_MASK;
+        const VALUE mask = IMEMO_MASK | RUBY_T_MASK;
         const VALUE expected_type = (imemo_type << FL_USHIFT) | T_IMEMO;
         /* fixed at runtime. */
         return expected_type == (RBASIC(imemo)->flags & mask);
@@ -230,6 +250,7 @@ MEMO_V2_SET(struct MEMO *m, VALUE v)
 }
 
 VALUE rb_imemo_cdhash_new(size_t size, const struct st_hash_type *type);
+VALUE rb_imemo_once_storage_new(void);
 
 static inline st_table *
 rb_imemo_cdhash_tbl(VALUE obj)
@@ -245,23 +266,14 @@ struct rb_fields {
             VALUE fields[1];
         } embed;
         struct {
-            VALUE *ptr;
-        } external;
-        struct {
-            // Note: the st_table could be embedded, but complex T_CLASS should be rare to
-            // non-existent, so not really worth the trouble.
-            st_table *table;
+            st_table table;
         } complex;
     } as;
 };
 
 // IMEMO/fields and T_OBJECT have exactly the same layout.
 // This is useful for JIT and common codepaths.
-#define OBJ_FIELD_HEAP ROBJECT_HEAP
-STATIC_ASSERT(imemo_fields_flags, OBJ_FIELD_HEAP == IMEMO_FL_USER0);
 STATIC_ASSERT(imemo_fields_embed_offset, offsetof(struct RObject, as.ary) == offsetof(struct rb_fields, as.embed.fields));
-STATIC_ASSERT(imemo_fields_external_offset, offsetof(struct RObject, as.heap.fields) == offsetof(struct rb_fields, as.external.ptr));
-STATIC_ASSERT(imemo_fields_complex_offset, offsetof(struct RObject, as.heap.fields) == offsetof(struct rb_fields, as.complex.table));
 
 #define IMEMO_OBJ_FIELDS(fields) ((struct rb_fields *)fields)
 
@@ -287,7 +299,7 @@ rb_imemo_subclasses_entries(VALUE v)
 VALUE rb_imemo_fields_new(VALUE owner, /* shape_id_t */ uint32_t shape_id, bool shareable);
 VALUE rb_imemo_subclasses_new(uint32_t capacity);
 VALUE rb_imemo_fields_new_complex(VALUE owner, /* shape_id_t */ uint32_t shape_id, size_t capa, bool shareable);
-VALUE rb_imemo_fields_new_complex_tbl(VALUE owner, /* shape_id_t */ uint32_t shape_id, st_table *tbl, bool shareable);
+VALUE rb_imemo_fields_new_complex_empty(VALUE owner);
 VALUE rb_imemo_fields_clone(VALUE fields_obj);
 void rb_imemo_fields_clear(VALUE fields_obj);
 
@@ -297,40 +309,6 @@ rb_imemo_fields_owner(VALUE fields_obj)
     RUBY_ASSERT(IMEMO_TYPE_P(fields_obj, imemo_fields));
 
     return CLASS_OF(fields_obj);
-}
-
-static inline VALUE *
-rb_imemo_fields_ptr(VALUE fields_obj)
-{
-    if (!fields_obj) {
-        return NULL;
-    }
-
-    RUBY_ASSERT(IMEMO_TYPE_P(fields_obj, imemo_fields) || RB_TYPE_P(fields_obj, T_OBJECT));
-
-    if (UNLIKELY(FL_TEST_RAW(fields_obj, OBJ_FIELD_HEAP))) {
-        return IMEMO_OBJ_FIELDS(fields_obj)->as.external.ptr;
-    }
-    else {
-        return IMEMO_OBJ_FIELDS(fields_obj)->as.embed.fields;
-    }
-}
-
-static inline st_table *
-rb_imemo_fields_complex_tbl(VALUE fields_obj)
-{
-    if (!fields_obj) {
-        return NULL;
-    }
-
-    RUBY_ASSERT(IMEMO_TYPE_P(fields_obj, imemo_fields) || RB_TYPE_P(fields_obj, T_OBJECT));
-    RUBY_ASSERT(FL_TEST_RAW(fields_obj, OBJ_FIELD_HEAP));
-
-    // Some codepaths unconditionally access the fields_ptr, and assume it can be used as st_table if the
-    // shape is complex.
-    RUBY_ASSERT((st_table *)rb_imemo_fields_ptr(fields_obj) == IMEMO_OBJ_FIELDS(fields_obj)->as.complex.table);
-
-    return IMEMO_OBJ_FIELDS(fields_obj)->as.complex.table;
 }
 
 #endif /* INTERNAL_IMEMO_H */

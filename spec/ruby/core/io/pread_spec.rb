@@ -1,5 +1,6 @@
 # -*- encoding: utf-8 -*-
 require_relative '../../spec_helper'
+require_relative 'fixtures/classes'
 
 describe "IO#pread" do
   before :each do
@@ -58,23 +59,20 @@ describe "IO#pread" do
     @file.pread(0, 4).should == ""
   end
 
-  it "returns a buffer for maxlen = 0 when buffer specified" do
-    buffer = +"foo"
-    @file.pread(0, 4, buffer).should.equal?(buffer)
-    buffer.should == "foo"
-  end
-
   it "ignores the offset for maxlen = 0, even if it is out of file bounds" do
     @file.pread(0, 400).should == ""
   end
 
-  it "does not reset the buffer when reading with maxlen = 0" do
-    buffer = +"foo"
-    @file.pread(0, 4, buffer)
-    buffer.should == "foo"
+  ruby_version_is "4.1" do
+    it "clears and returns the given buffer when reading with maxlen = 0" do
+      buffer = +"foo"
+      @file.pread(0, 4, buffer).should.equal?(buffer)
+      buffer.should == ""
 
-    @file.pread(0, 400, buffer)
-    buffer.should == "foo"
+      buffer = +"foo"
+      @file.pread(0, 400, buffer).should.equal?(buffer)
+      buffer.should == ""
+    end
   end
 
   it "converts maxlen to Integer using #to_int" do
@@ -108,7 +106,7 @@ describe "IO#pread" do
   end
 
   it "raises ArgumentError for negative values of maxlen" do
-    -> { @file.pread(-4, 0) }.should.raise(ArgumentError, 'negative string size (or size too big)')
+    -> { @file.pread(-4, 0) }.should.raise(ArgumentError)
   end
 
   it "raised Errno::EINVAL for negative values of offset" do
@@ -131,8 +129,19 @@ describe "IO#pread" do
   end
 
   it "raises IOError when file is closed" do
-    file = File.open(@fname, "r+")
-    file.close
-    -> { file.pread(1, 1) }.should.raise(IOError)
+    @file.close
+    -> { @file.pread(1, 1) }.should.raise(IOError)
+  end
+
+  it "clears the buffer if end-of-file is reached" do
+    buffer = +"existing content"
+    -> { @file.pread(1, 10, buffer) }.should.raise(EOFError)
+    buffer.should.empty?
+  end
+
+  it "does not modify the buffer if a read error (other than EOF) occurs" do
+    buffer = +"existing content"
+    -> { IOSpecs.closed_io.pread(1, 0, buffer) }.should.raise(IOError)
+    buffer.should == "existing content"
   end
 end

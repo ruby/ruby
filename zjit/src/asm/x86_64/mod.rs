@@ -144,7 +144,7 @@ impl X86Opnd {
                     }
 
                     // x86 can only encode 8-bit and 32-bit displacements
-                    if num_bits == 16 { 32 } else { 8 }
+                    if num_bits > 8 { 32 } else { 8 }
                 } else if mem.base_reg_no == RBP_REG_NO || mem.base_reg_no == R13_REG_NO {
                     // If EBP or RBP or R13 is used as the base, displacement must be encoded
                     8
@@ -511,7 +511,7 @@ fn write_rm_unary(cb: &mut CodeBlock, op_mem_reg_8: u8, op_mem_reg_pref: u8, op_
     }
 }
 
-// Encode an add-like RM instruction with multiple possible encodings
+// Encode an ADD-like, "Group 1", RM instruction with multiple possible encodings.
 fn write_rm_multi(cb: &mut CodeBlock, op_mem_reg8: u8, op_mem_reg_pref: u8, op_reg_mem8: u8, op_reg_mem_pref: u8, op_mem_imm8: u8, op_mem_imm_sml: u8, op_mem_imm_lrg: u8, op_ext_imm: Option<u8>, opnd0: X86Opnd, opnd1: X86Opnd) {
     assert!(matches!(opnd0, X86Opnd::Reg(_) | X86Opnd::Mem(_)), "unexpected opnd0: {opnd0:?}, {opnd1:?}");
 
@@ -523,13 +523,48 @@ fn write_rm_multi(cb: &mut CodeBlock, op_mem_reg8: u8, op_mem_reg_pref: u8, op_r
     match opnd1 {
         X86Opnd::Reg(reg) => assert_eq!(reg.num_bits, opnd_size),
         X86Opnd::Mem(mem) => assert_eq!(mem.num_bits, opnd_size),
-        X86Opnd::Imm(imm) => assert!(imm.num_bits <= opnd_size),
-        X86Opnd::UImm(uimm) => assert!(uimm.num_bits <= opnd_size),
         _ => ()
     };
 
     let sz_pref = opnd_size == 16;
     let rex_w = opnd_size == 64;
+
+    let encode_with_imm_opnd = |cb: &mut CodeBlock, rm_opnd: X86Opnd, immediate: u64, signed: bool| {
+        let imm_twos_comp_bits = imm_num_bits(immediate as i64);
+
+        if opnd_size == 64 {
+            // 32-bit sign-extended immediate
+            let num_bits = imm_twos_comp_bits;
+            assert!(num_bits <= 32, "0x{immediate:x} does not fit in 32 bits as two's complement");
+        } else {
+            // Encoded immediate is the same size as operand size or less.
+            let mut num_bits = uimm_num_bits(immediate);
+            if signed {
+                // When the immediate is signed, also try dropping leading ones to fit.
+                // E.g. -1_i64 and u64::MAX have the same bit pattern, but we accept
+                // ADD mem8, -1 while we reject ADD mem8, 0xffffffffffffffff.
+                num_bits = num_bits.min(imm_twos_comp_bits);
+            }
+            assert!(num_bits <= opnd_size, "0x{immediate:x} takes {num_bits} bits but must fit in {opnd_size}");
+        }
+
+        // Now that we know the immediate fits the operand size, this is whether
+        // the lowest 8 bits, sign-extended to the operand size, match the original.
+        let opnd_size_mask = u64::MAX >> (64 - u32::from(opnd_size));
+        let fits_sign_extended_imm8 = immediate & opnd_size_mask == (immediate as u8 as i8 as i64 as u64) & opnd_size_mask;
+
+        if opnd_size == 8 {
+            write_rm(cb, false, false, X86Opnd::None, rm_opnd, op_ext_imm, &[op_mem_imm8]);
+            cb.write_int(immediate, 8);
+        } else if fits_sign_extended_imm8 {
+            // Use sign-extended imm8 form when it fits.
+            write_rm(cb, sz_pref, rex_w, X86Opnd::None, rm_opnd, op_ext_imm, &[op_mem_imm_sml]);
+            cb.write_int(immediate, 8);
+        } else {
+            write_rm(cb, sz_pref, rex_w, X86Opnd::None, rm_opnd, op_ext_imm, &[op_mem_imm_lrg]);
+            cb.write_int(immediate, if opnd_size == 16 { 16 } else { 32 });
+        }
+    };
 
     match (opnd0, opnd1) {
         // R/M + Reg
@@ -550,56 +585,11 @@ fn write_rm_multi(cb: &mut CodeBlock, op_mem_reg8: u8, op_mem_reg_pref: u8, op_r
         },
         // R/M + Imm
         (_, X86Opnd::Imm(imm)) => {
-            if imm.num_bits <= 8 {
-                // 8-bit immediate
-
-                if opnd_size == 8 {
-                    write_rm(cb, false, false, X86Opnd::None, opnd0, op_ext_imm, &[op_mem_imm8]);
-                } else {
-                    write_rm(cb, sz_pref, rex_w, X86Opnd::None, opnd0, op_ext_imm, &[op_mem_imm_sml]);
-                }
-
-                cb.write_int(imm.value as u64, 8);
-            } else if imm.num_bits <= 32 {
-                // 32-bit immediate
-
-                assert!(imm.num_bits <= opnd_size);
-                write_rm(cb, sz_pref, rex_w, X86Opnd::None, opnd0, op_ext_imm, &[op_mem_imm_lrg]);
-                cb.write_int(imm.value as u64, if opnd_size > 32 { 32 } else { opnd_size.into() });
-            } else {
-                panic!("immediate value too large");
-            }
+            encode_with_imm_opnd(cb, opnd0, imm.value as u64, /*signed=*/true);
         },
         // R/M + UImm
         (_, X86Opnd::UImm(uimm)) => {
-            // If the size of left hand operand equals the number of bits
-            // required to represent the right hand immediate, then we
-            // don't care about sign extension when calculating the immediate
-            let num_bits = if opnd0.num_bits() == uimm_num_bits(uimm.value) {
-                uimm_num_bits(uimm.value)
-            } else {
-                imm_num_bits(uimm.value.try_into().unwrap())
-            };
-
-            if num_bits <= 8 {
-                // 8-bit immediate
-
-                if opnd_size == 8 {
-                    write_rm(cb, false, false, X86Opnd::None, opnd0, op_ext_imm, &[op_mem_imm8]);
-                } else {
-                    write_rm(cb, sz_pref, rex_w, X86Opnd::None, opnd0, op_ext_imm, &[op_mem_imm_sml]);
-                }
-
-                cb.write_int(uimm.value, 8);
-            } else if num_bits <= 32 {
-                // 32-bit immediate
-
-                assert!(num_bits <= opnd_size);
-                write_rm(cb, sz_pref, rex_w, X86Opnd::None, opnd0, op_ext_imm, &[op_mem_imm_lrg]);
-                cb.write_int(uimm.value, if opnd_size > 32 { 32 } else { opnd_size.into() });
-            } else {
-                panic!("immediate value too large (num_bits={}, num={uimm:?})", num_bits);
-            }
+            encode_with_imm_opnd(cb, opnd0, uimm.value, /*signed=*/false);
         },
         _ => panic!("unknown encoding combo: {opnd0:?} {opnd1:?}")
     };
@@ -642,6 +632,23 @@ pub fn and(cb: &mut CodeBlock, opnd0: X86Opnd, opnd1: X86Opnd) {
         opnd0,
         opnd1
     );
+}
+
+/// bswap - Reverse the byte order of a register
+pub fn bswap(cb: &mut CodeBlock, opnd: X86Opnd) {
+    match opnd {
+        X86Opnd::Reg(reg) => {
+            assert!(reg.num_bits == 32 || reg.num_bits == 64, "bswap takes a 32-bit or 64-bit register");
+
+            if reg.num_bits == 64 || opnd.rex_needed() {
+                write_rex(cb, reg.num_bits == 64, 0, 0, reg.reg_no);
+            }
+
+            cb.write_byte(0x0f);
+            write_opcode(cb, 0xc8, reg);
+        },
+        _ => unreachable!("bswap only takes a register")
+    }
 }
 
 /// call - Call to a pointer with a 32-bit displacement offset
@@ -1196,6 +1203,19 @@ fn write_shift(cb: &mut CodeBlock, op_mem_one_pref: u8, op_mem_cl_pref: u8, op_m
     }
 }
 
+/// rol - Rotate left
+pub fn rol(cb: &mut CodeBlock, opnd0: X86Opnd, opnd1: X86Opnd) {
+    write_shift(
+        cb,
+        0xD1, // opMemOnePref,
+        0xD3, // opMemClPref,
+        0xC1, // opMemImmPref,
+        0x00,
+        opnd0,
+        opnd1
+    );
+}
+
 // sal - Shift arithmetic left
 pub fn sal(cb: &mut CodeBlock, opnd0: X86Opnd, opnd1: X86Opnd) {
     write_shift(
@@ -1265,54 +1285,51 @@ pub fn sub(cb: &mut CodeBlock, opnd0: X86Opnd, opnd1: X86Opnd) {
     );
 }
 
-fn resize_opnd(opnd: X86Opnd, num_bits: u8) -> X86Opnd {
-    match opnd {
-        X86Opnd::Reg(reg) => {
-            let mut cloned = reg;
-            cloned.num_bits = num_bits;
-            X86Opnd::Reg(cloned)
-        },
-        X86Opnd::Mem(mem) => {
-            let mut cloned = mem;
-            cloned.num_bits = num_bits;
-            X86Opnd::Mem(cloned)
-        },
-        _ => unreachable!()
-    }
-}
-
 /// test - Logical Compare
 pub fn test(cb: &mut CodeBlock, rm_opnd: X86Opnd, test_opnd: X86Opnd) {
     assert!(matches!(rm_opnd, X86Opnd::Reg(_) | X86Opnd::Mem(_)));
-    let rm_num_bits = rm_opnd.num_bits();
+
+    fn encode_with_imm_opnd(cb: &mut CodeBlock, rm_opnd: X86Opnd, immediate: u64, signed: bool) {
+        let operand_size = rm_opnd.num_bits();
+
+        // Sign extension of the 32 bits immediate happens only when the operand size is 64 bits.
+        // Otherwise, the immediate size matches the operand size.
+        if operand_size == 64 {
+            let num_bits = imm_num_bits(immediate as i64);
+            assert!(num_bits <= 32, "TEST: 0x{immediate:x} does not fit in 32 bits as two's complement");
+        } else {
+            let mut num_bits = uimm_num_bits(immediate);
+            if signed {
+                // When the immediate is signed, try dropping leading ones to fit.
+                // E.g. -1_i64 and u64::MAX have the same bit pattern, but we accept
+                // TEST mem8, -1 while we reject TEST mem8, 0xffffffffffffffff.
+                num_bits = num_bits.min(imm_num_bits(immediate as i64));
+            }
+            assert!(num_bits <= operand_size, "TEST: 0x{immediate:x} takes {num_bits} bits but must fit in {operand_size}");
+        }
+
+        if operand_size == 8 {
+            write_rm(cb, false, false, X86Opnd::None, rm_opnd, Some(0x00), &[0xf6]);
+            cb.write_int(immediate, 8);
+        } else {
+            // F7 /0 iz. The immediate is either 16 or 32 bits.
+            write_rm(cb, operand_size == 16, operand_size == 64, X86Opnd::None, rm_opnd, Some(0x00), &[0xf7]);
+            cb.write_int(immediate, if operand_size == 16 { 16 } else { 32 });
+        }
+    }
 
     match test_opnd {
         X86Opnd::UImm(uimm) => {
-            assert!(uimm.num_bits <= 32);
-            assert!(uimm.num_bits <= rm_num_bits);
-
-            // Use the smallest operand size possible
-            assert!(rm_num_bits % 8 == 0);
-            let rm_resized = resize_opnd(rm_opnd, uimm.num_bits);
-
-            if uimm.num_bits == 8 {
-                write_rm(cb, false, false, X86Opnd::None, rm_resized, Some(0x00), &[0xf6]);
-                cb.write_int(uimm.value, uimm.num_bits.into());
-            } else {
-                write_rm(cb, uimm.num_bits == 16, false, X86Opnd::None, rm_resized, Some(0x00), &[0xf7]);
-                cb.write_int(uimm.value, uimm.num_bits.into());
-            }
+            encode_with_imm_opnd(cb, rm_opnd, uimm.value, /*signed=*/false);
         },
         X86Opnd::Imm(imm) => {
-            // This mode only applies to 64-bit R/M operands with 32-bit signed immediates
-            assert!(imm.num_bits <= 32);
-            assert!(rm_num_bits == 64);
-
-            write_rm(cb, false, true, X86Opnd::None, rm_opnd, Some(0x00), &[0xf7]);
-            cb.write_int(imm.value as u64, 32);
+            // i64 as u64 preserves bit pattern
+            let immediate: i64 = imm.value;
+            encode_with_imm_opnd(cb, rm_opnd, immediate as u64, /*signed=*/true);
         },
         X86Opnd::Reg(reg) => {
-            assert!(reg.num_bits == rm_num_bits);
+            let rm_num_bits = rm_opnd.num_bits();
+            assert!(reg.num_bits == rm_num_bits, "{test_opnd:?} {rm_opnd:?}");
 
             if rm_num_bits == 8 {
                 write_rm(cb, false, false, test_opnd, rm_opnd, None, &[0x84]);

@@ -2,6 +2,7 @@
 require 'test/unit'
 EnvUtil.suppress_warning {require 'continuation'}
 require 'stringio'
+require 'delegate'
 
 class TestEnumerable < Test::Unit::TestCase
   def setup
@@ -489,6 +490,22 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal([[3, 2], [2, 1], [2, 4], [1, 0], [1, 3]], @obj.each_with_index.sort_by(&cond))
   end
 
+  def test_sort_by_saved_block
+    blk = nil
+    key = Object.new
+    key.define_singleton_method(:<=>) {|_| blk.call(nil) }
+    obj = Object.new.extend(Enumerable)
+    obj.define_singleton_method(:each) do |&block|
+      blk = block
+      # sort_by collects the elements 16 at a time
+      16.times { block.call(nil) }
+    end
+
+    assert_raise_with_message(RuntimeError, "sort_by reentered") do
+      obj.sort_by { key }
+    end
+  end
+
   def test_all
     assert_equal(true, @obj.all? {|x| x <= 3 })
     assert_equal(false, @obj.all? {|x| x < 3 })
@@ -654,6 +671,32 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal([nil, nil], [].minmax)
   end
 
+  %i[min max min_by max_by].each do |method|
+    define_method("test_#{method}_with_count_and_saved_block") do
+      with_block = method.end_with?("_by")
+      assert_separately([], <<~RUBY)
+        enum = Object.new
+        class << enum
+          include Enumerable
+          attr_reader :block
+
+          def each(&block)
+            @block = block
+          end
+        end
+
+        yielded = []
+        assert_equal([], enum.#{method}(2) { |x| yielded << x; x })
+        block = enum.block
+        assert_nil(block.call(1))
+        assert_equal(#{with_block ? '[1]' : '[]'}, yielded)
+        GC.start
+        assert_nil(block.call(2))
+        assert_equal(#{with_block ? '[1, 2]' : '[]'}, yielded)
+      RUBY
+    end
+  end
+
   def test_min_by
     assert_equal(3, @obj.min_by {|x| -x })
     cond = ->(x, i) { -x }
@@ -674,6 +717,70 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal(1, [2,3,1].max_by {|x| -x })
     assert_equal(%w[albatross horse], a.max_by(2) {|x| x.length })
     assert_equal([3, 2], [0, 0, 0, 0, 0, 0, 1, 3, 2].max_by(2) {|x| x})
+  end
+
+  def test_nmin_saved_block
+    elem = Struct.new(:v, :hook) do
+      def <=>(other)
+        hook&.call
+        v <=> other.v
+      end
+    end
+
+    n = 2
+    %i[min max min_by max_by].product([false, true]) do |meth, cmp_block|
+      next if cmp_block && meth.end_with?("_by")
+      call = proc do |obj|
+        if cmp_block
+          obj.__send__(meth, n) {|a, b| a <=> b }
+        elsif meth.end_with?("_by")
+          obj.__send__(meth, n) {|x| x }
+        else
+          obj.__send__(meth, n)
+        end
+      end
+
+      # The first comparison happens while the buffer of 4*n elements is
+      # filtered during #each, in the last filter after #each returned, or
+      # in the last sort, depending on the number of elements.
+      [4 * n, n + 1, n].each do |size|
+        msg = "#{meth}(#{n})#{' with block' if cmp_block} of #{size} elements"
+        blk = nil
+        hook = proc do
+          hook = nil
+          100.times {|i| blk.call(elem.new(-i - 1)) }
+        end
+        obj = Object.new.extend(Enumerable)
+        obj.define_singleton_method(:each) do |&b|
+          blk = b
+          size.times {|i| b.call(elem.new(i, proc { hook&.call })) }
+        end
+
+        if size == 4 * n
+          # the block is called again while #each is running
+          assert_raise_with_message(RuntimeError, "#{meth} reentered", msg) { call.(obj) }
+        else
+          # the block is ignored once #each has returned
+          result = call.(obj)
+          assert_nil(hook, msg)
+          expected = meth.start_with?("min") ? [0, 1] : [size - 1, size - 2]
+          assert_equal(expected, result.map(&:v), msg)
+        end
+      end
+
+      # the block is called after the method returned
+      next if cmp_block
+      blk = nil
+      obj = Object.new.extend(Enumerable)
+      obj.define_singleton_method(:each) do |&b|
+        blk = b
+        (4 * n - 1).times {|i| b.call(i) }
+      end
+      result = call.(obj)
+      expected = result.dup
+      (4 * n).times {|i| assert_nil(blk.call(-i - 1)) }
+      assert_equal(expected, result, "#{meth}(#{n}) after the saved block was called")
+    end
   end
 
   def test_minmax_by
@@ -843,7 +950,7 @@ class TestEnumerable < Test::Unit::TestCase
   end
 
   def test_callcc
-    omit 'requires callcc support' unless respond_to?(:callcc)
+    omit 'requires callcc support' unless respond_to?(:callcc, true)
 
     assert_raise(RuntimeError) do
       c = nil
@@ -890,6 +997,19 @@ class TestEnumerable < Test::Unit::TestCase
       end
       [o, o].min(1)
       assert_operator(i, :<=, 5, "infinite loop")
+      c.call
+    end
+
+    assert_raise_with_message(RuntimeError, /reentered/) do
+      c = nil
+      cmp = Object.new
+      cmp.define_singleton_method(:>) do |other|
+        callcc {|c2| c ||= c2}
+        true
+      end
+      o = Object.new
+      o.define_singleton_method(:<=>) {|x| cmp}
+      [o, o].min(1)
       c.call
     end
   end
@@ -1252,6 +1372,31 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal([1, [2], 3], [[1], [[2]], [3]].each.sum([]))
   end
 
+  [false, true].each do |with_block|
+    define_method("test_sum_with_saved_block#{'_and_block' if with_block}") do
+      assert_separately([], <<~RUBY)
+        enum = Object.new
+        class << enum
+          include Enumerable
+          attr_reader :block
+
+          def each(&block)
+            @block = block
+          end
+        end
+
+        yielded = []
+        assert_equal(0, enum.sum #{'{ |x| yielded << x; x * 2 }' if with_block})
+        block = enum.block
+        assert_nil(block.call(1))
+        assert_equal(#{with_block ? '[1]' : '[]'}, yielded)
+        GC.start
+        assert_nil(block.call(2))
+        assert_equal(#{with_block ? '[1, 2]' : '[]'}, yielded)
+      RUBY
+    end
+  end
+
   def test_hash_sum
     histogram = { 1 => 6, 2 => 4, 3 => 3, 4 => 7, 5 => 5, 6 => 4 }
     assert_equal(100, histogram.sum {|v, n| v * n })
@@ -1295,6 +1440,15 @@ class TestEnumerable < Test::Unit::TestCase
                  olympics.uniq{|k,v| v})
     assert_equal([1, 2, 3, 4, 5, 10], (1..100).uniq{|x| (x**2) % 10 }.first(6))
     assert_equal([1, [1, 2]], Foo.new.to_enum.uniq)
+
+    b = Struct.new(:block) do
+      def each(&blk)
+        self.block = blk
+        nil
+      end
+    end.new
+    b.uniq {|x| x}
+    assert_nil(b.block.call(:foo))
   end
 
   def test_compact

@@ -2,6 +2,7 @@
 
 require_relative "../command"
 require_relative "../command_manager"
+require_relative "../cooldown"
 require_relative "../dependency_installer"
 require_relative "../install_update_options"
 require_relative "../local_remote_options"
@@ -87,6 +88,22 @@ command to remove old versions.
     end
   end
 
+  def handle_options(args) # :nodoc:
+    config_args = add_extra_args([])
+    check_deprecated_options(config_args + args)
+    @options = Gem::Util.deep_dup @defaults
+
+    # setup.rb reads the configuration again, so only --[no-]env-shebang
+    # given on the command line is passed on and setup's own settings win.
+    parser.parse!(config_args)
+    config_env_shebang = @options.delete(:env_shebang)
+    parser.parse!(args)
+    @cli_env_shebang = @options[:env_shebang]
+    @options[:env_shebang] = config_env_shebang if @cli_env_shebang.nil? && !config_env_shebang.nil?
+
+    @options[:args] = config_args + args
+  end
+
   def check_update_arguments # :nodoc:
     unless options[:args].empty?
       alert_error "Gem names are not allowed with the --system option"
@@ -95,8 +112,12 @@ command to remove old versions.
   end
 
   def execute
+    @cooldown = Gem::Cooldown.from_options options
+    @cooldown_skipped = []
+
     if options[:system]
       update_rubygems
+      output_cooldown_skipped_summary unless options[:explain]
       return
     end
 
@@ -132,6 +153,8 @@ command to remove old versions.
     end
     say "Gems already up-to-date: #{up_to_date_names.join(" ")}" unless up_to_date_names.empty?
     say "Gems not currently installed: #{not_installed_names.join(" ")}" unless not_installed_names.empty?
+
+    output_cooldown_skipped_summary
   end
 
   def fetch_remote_gems(spec) # :nodoc:
@@ -140,7 +163,12 @@ command to remove old versions.
 
     fetcher = Gem::SpecFetcher.fetcher
 
-    spec_tuples, errors = fetcher.search_for_dependency dependency
+    # The default indexes carry only the newest version of each gem, which
+    # leaves nothing to fall back to when the cooldown excludes it, so
+    # search the full index instead.
+    type = dependency.prerelease? ? :complete : :released if @cooldown&.active?
+
+    spec_tuples, errors = fetcher.search_for_dependency dependency, type: type
 
     error = errors.find {|e| e.respond_to? :exception }
 
@@ -153,9 +181,9 @@ command to remove old versions.
     hig = {} # highest installed gems
 
     # Get only gem specifications installed as --user-install
-    Gem::Specification.dirs = Gem.user_dir if options[:user_install]
+    specification_record = options[:user_install] ? Gem::SpecificationRecord.from_path(Gem.user_dir) : Gem::Specification.specification_record
 
-    Gem::Specification.each do |spec|
+    specification_record.each do |spec|
       if hig[spec.name].nil? || hig[spec.name].version < spec.version
         hig[spec.name] = spec
       end
@@ -167,10 +195,76 @@ command to remove old versions.
   def highest_remote_name_tuple(spec) # :nodoc:
     spec_tuples = fetch_remote_gems spec
 
-    highest_remote_gem = spec_tuples.max
+    highest_remote_gem = filter_cooldown_tuples(spec_tuples).max
     return unless highest_remote_gem
 
     highest_remote_gem.first
+  end
+
+  ##
+  # Rejects [NameTuple, Gem::Source] pairs published within the cooldown
+  # period.  Tuples with an unknown publish time are kept, so the cooldown
+  # fails open.
+
+  def filter_cooldown_tuples(spec_tuples) # :nodoc:
+    return spec_tuples unless @cooldown&.active?
+
+    with_times = spec_tuples.map do |tup, source|
+      [tup, source, source.created_at_for_tuple(tup)]
+    end
+
+    if !with_times.empty? && with_times.none? {|_, _, created_at| created_at }
+      Gem::Cooldown.warn_missing_created_at with_times.first[1]
+    end
+
+    with_times.reject do |tup, _, created_at|
+      next false unless @cooldown.skip?(created_at)
+
+      (@cooldown_skipped_tuples ||= {})[[tup.name, tup.version]] ||= created_at
+      true
+    end.map {|tup, source, _| [tup, source] }
+  end
+
+  ##
+  # Summary entries for tuples the cooldown kept out of the update, kept
+  # only when newer than the version the update actually settled on (the
+  # updated version, or the one already installed when nothing moved).
+
+  def cooldown_skipped_tuple_entries # :nodoc:
+    skipped = @cooldown_skipped_tuples
+    return [] unless skipped
+
+    resolved = {}
+    @updated.each do |spec|
+      version = resolved[spec.name]
+      resolved[spec.name] = spec.version if version.nil? || spec.version > version
+    end
+
+    skipped.filter_map do |(name, version), created_at|
+      resolved_version = resolved[name] || resolved_fallback_version(name)
+      next unless resolved_version && version > resolved_version
+
+      {
+        name: name,
+        version: version,
+        resolved: resolved_version,
+        available_in_days: @cooldown.remaining_days(created_at),
+      }
+    end
+  end
+
+  def resolved_fallback_version(name) # :nodoc:
+    if name == "rubygems-update"
+      Gem::Version.new Gem::VERSION
+    else
+      Gem::Specification.find_all_by_name(name).map(&:version).max
+    end
+  end
+
+  def output_cooldown_skipped_summary # :nodoc:
+    entries = (@cooldown_skipped || []) + cooldown_skipped_tuple_entries
+
+    Gem::Cooldown.output_skipped_summary entries
   end
 
   def install_rubygems(spec) # :nodoc:
@@ -179,17 +273,23 @@ command to remove old versions.
 
     update_dir = File.join spec.base_dir, "gems", "rubygems-update-#{version}"
 
-    Dir.chdir update_dir do
+    installed = Dir.chdir update_dir do
       say "Installing RubyGems #{version}" unless options[:silent]
 
-      installed = preparing_gem_layout_for(version) do
-        system Gem.ruby, "--disable-gems", "setup.rb", *args
-      end
-
-      unless options[:silent]
-        say "RubyGems system software updated" if installed
+      preparing_gem_layout_for(version) do
+        # Gem.ruby is quoted if it contains whitespace, so split it into argv
+        # elements to keep the quotes out of the spawned command.
+        require "shellwords"
+        system(*Shellwords.split(Gem.ruby), "--disable-gems", "setup.rb", *args)
       end
     end
+
+    unless installed
+      alert_error "RubyGems #{version} could not be installed"
+      terminate_interaction 1
+    end
+
+    say "RubyGems system software updated" unless options[:silent]
   end
 
   def preparing_gem_layout_for(version)
@@ -245,7 +345,10 @@ command to remove old versions.
 
     say "Updating #{name}" unless options[:system]
     begin
-      @installer.install name, Gem::Requirement.new(version)
+      requirement = Gem::Requirement.new(version)
+      return @installer.resolve_dependencies(name, requirement).sorted_requests if options[:explain]
+
+      @installer.install name, requirement
     rescue Gem::InstallError, Gem::DependencyError => e
       alert_error "Error installing #{name}:\n\t#{e.message}"
     end
@@ -253,6 +356,10 @@ command to remove old versions.
     @installer.installed_gems.each do |spec|
       @updated << spec
     end
+
+    (@cooldown_skipped ||= []).concat @installer.cooldown_skipped
+
+    @installer.installed_gems
   end
 
   def update_gems(gems_to_update)
@@ -284,7 +391,13 @@ command to remove old versions.
     installed_gems = update_gem("rubygems-update", requirement) if installed_gems.empty? || installed_gems.first.version != version
     return if installed_gems.empty?
 
-    install_rubygems installed_gems.first
+    if options[:explain]
+      updater = installed_gems.find {|spec| spec.name == "rubygems-update" }
+      say "Gems to update:"
+      say "  #{updater.full_name}"
+    else
+      install_rubygems installed_gems.first
+    end
   end
 
   def update_rubygems_arguments # :nodoc:
@@ -293,6 +406,7 @@ command to remove old versions.
     args << "--prefix" << Gem.prefix if Gem.prefix
     args << "--no-document" unless options[:document].include?("rdoc") || options[:document].include?("ri")
     args << "--no-format-executable" if options[:no_format_executable]
+    args << (@cli_env_shebang ? "--env-shebang" : "--no-env-shebang") unless @cli_env_shebang.nil?
     args << "--previous-version" << Gem::VERSION
     args
   end

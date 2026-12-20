@@ -34,11 +34,37 @@ class TestFileUtils < Test::Unit::TestCase
 
   m = Module.new do
     def have_drive_letter?
-      /mswin(?!ce)|mingw|bcc|emx/ =~ RUBY_PLATFORM
+      /mswin|mingw/ =~ RUBY_PLATFORM
     end
 
     def have_file_perm?
-      /mswin|mingw|bcc|emx/ !~ RUBY_PLATFORM
+      /mswin|mingw/ !~ RUBY_PLATFORM
+    end
+
+    @@assignable_groups = nil
+
+    # Filter the given group IDs down to those the current process can actually
+    # assign to a file with chown.  Some environments (e.g. user-namespace
+    # containers) report supplementary groups such as the overflow GID
+    # (65534/nobody) that the kernel refuses to chgrp to; without this the
+    # group-ownership tests would fail with EPERM instead of being skipped.
+    def assignable_groups(groups)
+      @@assignable_groups ||= {}
+      groups.select do |gid|
+        @@assignable_groups.fetch(gid) do
+          Dir.mktmpdir("fileutils") do |dir|
+            probe = File.join(dir, "probe")
+            File.write(probe, "")
+            @@assignable_groups[gid] =
+              begin
+                File.chown(nil, gid, probe)
+                true
+              rescue Errno::EPERM
+                false
+              end
+          end
+        end
+      end
     end
 
     @@have_symlink = nil
@@ -182,7 +208,7 @@ class TestFileUtils < Test::Unit::TestCase
 
   def setup
     @prevdir = Dir.pwd
-    @groups = [Process.gid] | Process.groups if have_file_perm?
+    @groups = assignable_groups([Process.gid] | Process.groups) if have_file_perm?
     tmproot = @tmproot = Dir.mktmpdir "fileutils"
     Dir.chdir tmproot
     my_rm_rf 'data'; mymkdir 'data'
@@ -283,6 +309,15 @@ class TestFileUtils < Test::Unit::TestCase
     TARGETS.each do |fname|
       assert cmp(fname, fname), 'not same?'
     end
+
+    File.write('tmp/same', "contents\n")
+    File.write('tmp/copy', "contents\n")
+    File.write('tmp/different', "content!\n")
+    File.write('tmp/shorter', "content")
+    assert(cmp('tmp/same', 'tmp/copy'))
+    assert_equal(false, cmp('tmp/same', 'tmp/different'))
+    assert_equal(false, cmp('tmp/same', 'tmp/shorter'))
+
     assert_raise(ArgumentError) {
       cmp TARGETS[0], TARGETS[0], :undefinedoption => true
     }
@@ -449,6 +484,32 @@ class TestFileUtils < Test::Unit::TestCase
     assert_equal 'SLdest', File.readlink('tmp/cpr_dest2/symlink')
   end if have_symlink?
 
+  def test_cp_r_into_self_through_symlink
+    mkdir 'tmp/src'
+    # Older Windows Rubies resolve a relative target from the current directory
+    # and make a file symlink, so name it absolutely.
+    ln_s File.expand_path('tmp/src'), 'tmp/alias'
+
+    # Bound the recursion if the copy creates the destination inside src.
+    # TruffleRuby rejects call events and JRuby does not report this call, so
+    # the copy goes unbounded on both.
+    unless RUBY_ENGINE == 'truffleruby'
+      guard = TracePoint.new(:c_call, :call) do |event|
+        if event.method_id == :mkdir && File.directory?('tmp/src/nested')
+          raise 'recursive copy'
+        end
+      end
+    end
+    assert_raise(ArgumentError) do
+      if guard
+        guard.enable { cp_r 'tmp/src', 'tmp/alias/nested' }
+      else
+        cp_r 'tmp/src', 'tmp/alias/nested'
+      end
+    end
+    assert_file_not_exist 'tmp/src/nested'
+  end if have_symlink?
+
   def test_cp_r_symlink_preserve
     mkdir 'tmp/cross'
     mkdir 'tmp/cross/a'
@@ -556,6 +617,11 @@ class TestFileUtils < Test::Unit::TestCase
   def test_mv
     check_singleton :mv
 
+    File.write('tmp/source', "contents\n")
+    assert_equal(0, FileUtils.mv('tmp/source', 'tmp/destination'))
+    assert_file_not_exist('tmp/source')
+    assert_equal("contents\n", File.read('tmp/destination'))
+
     mkdir 'tmp/dest'
     TARGETS.each do |fname|
       cp fname, 'tmp/mvsrc'
@@ -649,6 +715,11 @@ class TestFileUtils < Test::Unit::TestCase
 
   def test_rm_f
     check_singleton :rm_f
+
+    File.write('tmp/file', "contents\n")
+    assert_equal(['tmp/file'], FileUtils.rm_f('tmp/file'))
+    assert_file_not_exist('tmp/file')
+    assert_equal(['tmp/missing'], FileUtils.rm_f('tmp/missing'))
 
     TARGETS.each do |fname|
       cp fname, 'tmp/rmsrc'
@@ -769,7 +840,7 @@ class TestFileUtils < Test::Unit::TestCase
   def test_rm_r_no_permissions
     check_singleton :rm_rf
 
-    return if /mswin|mingw/ =~ RUBY_PLATFORM
+    return if root_in_posix?
 
     mkdir 'tmpdatadir'
     touch 'tmpdatadir/tmpdata'
@@ -902,6 +973,8 @@ class TestFileUtils < Test::Unit::TestCase
     TARGETS.each do |fname|
       ln fname, 'tmp/lndest'
       assert_same_file fname, 'tmp/lndest'
+      assert_same_entry fname, 'tmp/lndest'
+      assert_file.identical?(fname, 'tmp/lndest')
       File.unlink 'tmp/lndest'
     end
 
@@ -955,9 +1028,24 @@ class TestFileUtils < Test::Unit::TestCase
   def test_ln_s
     check_singleton :ln_s
 
-    ln_s TARGETS, 'tmp'
-    each_srcdest do |fname, lnfname|
+    TARGETS.each do |fname|
+      fname = "../#{fname}"
+      lnfname = 'tmp/lnsdest'
+      assert_equal(0, ln_s(fname, lnfname))
+      assert_file.symlink?(lnfname)
       assert_equal fname, File.readlink(lnfname)
+      assert_file.exist?(lnfname)
+    ensure
+      rm_f lnfname
+    end
+  end if have_symlink?
+
+  def test_ln_s_multiple
+    ln_s TARGETS.map {|fname| "../#{fname}" }, 'tmp'
+    each_srcdest do |fname, lnfname|
+      assert_file.symlink?(lnfname)
+      assert_equal "../#{fname}", File.readlink(lnfname)
+      assert_file.exist?(lnfname)
     ensure
       rm_f lnfname
     end
@@ -967,23 +1055,48 @@ class TestFileUtils < Test::Unit::TestCase
       ln_s TARGETS, lnfname
     }
     assert_file.not_exist?(lnfname)
+  end if have_symlink?
 
-    TARGETS.each do |fname|
-      fname = "../#{fname}"
-      lnfname = 'tmp/lnsdest'
-      ln_s fname, lnfname
-      assert_file.symlink?(lnfname)
-      assert_equal fname, File.readlink(lnfname)
-    ensure
-      rm_f lnfname
+  def test_ln_s_relative_to_symlinked_directory
+    mkdir_p 'tmp/symlink_dir/.dotfiles/zsh'
+    mkdir_p 'tmp/symlink_dir/.config'
+
+    src = File.expand_path('tmp/symlink_dir/.dotfiles/zsh')
+    dest = File.expand_path('tmp/symlink_dir/.config/zsh')
+
+    assert_output_lines(["ln -s ../.dotfiles/zsh #{dest}"]) {
+      ln_s src, dest, relative: true, verbose: true, noop: true
+    }
+
+    ln_s src, dest, relative: true
+    assert_file.symlink?(dest)
+    assert_equal '../.dotfiles/zsh', File.readlink(dest)
+
+    lnfname = File.join(dest, 'zsh')
+
+    if /mingw|mswin/ =~ RUBY_PLATFORM
+      unless /<SYMLINKD>/ =~ IO.popen({"DIRCMD"=>nil}, "dir zsh", "rb", chdir: File.dirname(dest), &:read)
+        omit "[Bug #22338]"
+      end
     end
+
+    assert_output_lines(["ln -s ../../.dotfiles/zsh #{lnfname}"]) {
+      ln_s src, dest, relative: true, verbose: true, noop: true
+    }
+
+    ln_s src, dest, relative: true
+    assert_file.symlink?(lnfname)
+    assert_equal '../../.dotfiles/zsh', File.readlink(lnfname)
+    assert_equal File.realpath(src), File.realpath(lnfname)
   end if have_symlink? and !no_broken_symlink?
 
   def test_ln_s_broken_symlink
     assert_nothing_raised {
-      ln_s 'symlink', 'tmp/symlink'
+      ln_s 'missing', 'tmp/symlink'
     }
     assert_symlink 'tmp/symlink'
+    assert_equal 'missing', File.readlink('tmp/symlink')
+    assert_file.not_exist?('tmp/symlink')
   end if have_symlink? and !no_broken_symlink?
 
   def test_ln_s_pathname
@@ -1170,7 +1283,7 @@ class TestFileUtils < Test::Unit::TestCase
     )
     my_rm_rf 'tmpdir'
     dirs.each do |d|
-      mkdir_p d
+      assert_equal([d], mkdir_p(d))
       assert_directory d
       assert_file_not_exist "#{d}/a"
       assert_file_not_exist "#{d}/b"
@@ -1270,6 +1383,43 @@ class TestFileUtils < Test::Unit::TestCase
     assert_raise(ArgumentError) {
       install 'tmp/cptmp', 'tmp/cptmp'
     }
+  end
+
+  def test_install_mode_while_copying
+    return unless have_file_perm?
+    File.open('tmp/aaa', 'w') {|f| f.puts 'aaa' }
+    File.chmod 0644, 'tmp/aaa'
+    modes = []
+    IO.singleton_class.class_eval do
+      alias_method :__copy_stream_for_test, :copy_stream
+      define_method(:copy_stream) do |src, dst, *args|
+        modes << (File.stat(dst.path).mode & 0777)
+        __copy_stream_for_test(src, dst, *args)
+      end
+    end
+    begin
+      install 'tmp/aaa', 'tmp/bbb', mode: 0644
+    ensure
+      IO.singleton_class.class_eval do
+        alias_method :copy_stream, :__copy_stream_for_test
+        remove_method :__copy_stream_for_test
+      end
+    end
+    assert_equal [0600], modes
+    assert_filemode 0644, 'tmp/bbb', mask: 0777
+  end
+
+  def test_install_to_directory_path
+    File.open('tmp/aaa', 'w') {|f| f.puts 'aaa' }
+    t = Time.at(1_000_000_000)
+    File.utime t, t, 'tmp/aaa'
+    install 'tmp/aaa', 'tmp/new_dir/', mode: 0600, preserve: true
+    if have_file_perm?
+      assert_equal_filemode 'tmp', 'tmp/new_dir', mask: 0777
+      assert_filemode 0600, 'tmp/new_dir/aaa', mask: 0777
+    end
+    assert_equal "aaa\n", File.read('tmp/new_dir/aaa')
+    assert_equal_time t, File.mtime('tmp/new_dir/aaa')
   end
 
   def test_install_symlink
@@ -1826,12 +1976,15 @@ class TestFileUtils < Test::Unit::TestCase
 
   def test_compare_file
     check_singleton :compare_file
-    # FIXME
+    assert_equal(FileUtils.method(:cmp), FileUtils.method(:compare_file))
   end
 
   def test_compare_stream
     check_singleton :compare_stream
-    # FIXME
+
+    assert(FileUtils.compare_stream(StringIO.new("contents\n"), StringIO.new("contents\n")))
+    assert_not_equal(true, FileUtils.compare_stream(StringIO.new("contents\n"), StringIO.new("content!\n")))
+    assert_not_equal(true, FileUtils.compare_stream(StringIO.new("contents\n"), StringIO.new("content")))
   end
 
   class Stream
@@ -1875,30 +2028,44 @@ class TestFileUtils < Test::Unit::TestCase
 
   def test_cd
     check_singleton :cd
+
+    original = FileUtils.pwd
+    FileUtils.cd('tmp')
+    assert_equal(File.join(original, 'tmp'), FileUtils.pwd)
+  ensure
+    FileUtils.cd(original) if original
   end
 
   def test_cd_result
     assert_equal 42, cd('.') { 42 }
+
+    original = FileUtils.pwd
+    assert_equal('tmp', FileUtils.cd('tmp') {|dir|
+      assert_equal(File.join(original, 'tmp'), Dir.pwd)
+      dir
+    })
+    assert_equal(original, FileUtils.pwd)
   end
 
   def test_chdir
     check_singleton :chdir
+    assert_equal(FileUtils.method(:cd), FileUtils.method(:chdir))
   end
 
-  def test_chdir_verbose
+  def test_cd_verbose
     assert_output_lines(["cd .", "cd -"], FileUtils) do
-      FileUtils.chdir('.', verbose: true){}
+      FileUtils.cd('.', verbose: true){}
     end
   end
 
-  def test_chdir_verbose_frozen
+  def test_cd_verbose_frozen
     o = Object.new
     o.extend(FileUtils)
-    o.singleton_class.send(:public, :chdir)
+    o.singleton_class.send(:public, :cd)
     o.freeze
     orig_stdout = $stdout
     $stdout = StringIO.new
-    o.chdir('.', verbose: true){}
+    o.cd('.', verbose: true){}
     $stdout.rewind
     assert_equal(<<-END, $stdout.read)
 cd .
@@ -1910,30 +2077,42 @@ cd -
 
   def test_getwd
     check_singleton :getwd
+    assert_equal(FileUtils.method(:pwd), FileUtils.method(:getwd))
   end
 
   def test_identical?
     check_singleton :identical?
+    assert_equal(FileUtils.method(:cmp), FileUtils.method(:identical?))
   end
 
   def test_link
     check_singleton :link
+    assert_equal(FileUtils.method(:ln), FileUtils.method(:link))
   end
 
   def test_makedirs
     check_singleton :makedirs
+    assert_equal(FileUtils.method(:mkdir_p), FileUtils.method(:makedirs))
   end
 
   def test_mkpath
     check_singleton :mkpath
+    assert_equal(FileUtils.method(:mkdir_p), FileUtils.method(:mkpath))
   end
 
   def test_move
     check_singleton :move
+    assert_equal(FileUtils.method(:mv), FileUtils.method(:move))
   end
 
   def test_rm_rf
     check_singleton :rm_rf
+
+    FileUtils.mkdir_p('tmp/tree/child')
+    File.write('tmp/tree/child/file', "contents\n")
+    assert_equal(['tmp/tree'], FileUtils.rm_rf('tmp/tree'))
+    assert_file_not_exist('tmp/tree')
+    assert_equal(['tmp/missing'], FileUtils.rm_rf('tmp/missing'))
 
     return if /mswin|mingw/ =~ RUBY_PLATFORM
 
@@ -1986,33 +2165,85 @@ cd -
 
   def test_rmtree
     check_singleton :rmtree
+    assert_equal(FileUtils.method(:rm_rf), FileUtils.method(:rmtree))
   end
 
   def test_safe_unlink
     check_singleton :safe_unlink
+    assert_equal(FileUtils.method(:rm_f), FileUtils.method(:safe_unlink))
   end
 
   def test_symlink
     check_singleton :symlink
+    assert_equal(FileUtils.method(:ln_s), FileUtils.method(:symlink))
   end
 
   def test_touch
     check_singleton :touch
   end
 
+  def test_touch_verbose
+    assert_output_lines(["touch file"]) do
+      touch('file', verbose: true, noop: true)
+    end
+    assert_output_lines(["touch -c file"]) do
+      touch('file', verbose: true, noop: true, nocreate: true)
+    end
+    t = Time.new(2026, 5, 4, 3, 2, 1)
+    assert_output_lines(["touch -t 202605040302.01 file"]) do
+      touch('file', verbose: true, noop: true, mtime: t)
+    end
+  end
+
+  def test_touch_create
+    t0 = Time.now - 10          # discrepancies caused by remote file systems?
+    assert_file.not_exist?('file')
+    assert_raise(Errno::ENOENT) {touch('file', nocreate: true)}
+    assert_file.not_exist?('file')
+    touch('file')
+    assert_file.exist?('file')
+    t = File.mtime('file')
+    assert_operator(t, :>=, t0)
+    assert_operator(t, :<=, Time.now + 10)
+  end
+
+  def test_touch_mtime
+    t = Time.new(2026, 5, 4, 3, 2, 1)
+    touch('file', mtime: t)
+    assert_equal(t, File.mtime('file'))
+  end
+
   def test_collect_methods
+    assert_include(FileUtils.collect_method(:preserve), 'cp')
+    assert_include(FileUtils.collect_method(:preserve), 'install')
+    assert_include(FileUtils.collect_method(:secure), 'mv')
+    assert_not_include(FileUtils.collect_method(:secure), 'cp')
   end
 
   def test_commands
+    commands = FileUtils.commands
+    assert_include(commands, 'mv')
+    assert_include(commands, 'chdir')
+    assert_equal(commands.uniq, commands)
   end
 
   def test_have_option?
+    assert(FileUtils.have_option?(:mv, :force))
+    assert(FileUtils.have_option?('mv', :secure))
+    assert_not_equal(true, FileUtils.have_option?(:mv, :preserve))
+    assert_raise(ArgumentError) {FileUtils.have_option?(:missing, :noop)}
   end
 
   def test_options
+    options = FileUtils.options
+    assert_include(options, 'force')
+    assert_include(options, 'verbose')
+    assert_equal(options.uniq, options)
   end
 
   def test_options_of
+    assert_equal(%w[force noop verbose secure], FileUtils.options_of(:mv))
+    assert_equal(%w[force noop verbose secure], FileUtils.options_of('mv'))
   end
 
 end

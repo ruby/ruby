@@ -64,6 +64,8 @@ static VALUE sym_finished;
 static VALUE sym_after_output;
 static VALUE sym_incomplete_input;
 
+static inline VALUE str_encode_associate(VALUE str, int encidx);
+
 static unsigned char *
 allocate_converted_string(const char *sname, const char *dname,
         const unsigned char *str, size_t len,
@@ -1045,6 +1047,8 @@ rb_econv_open0(const char *sname, const char *dname, int ecflags)
             SIZED_FREE_N(entries, num_trans);
             return NULL;
         }
+        sname = entries[0]->sname;
+        dname = entries[num_trans-1]->dname;
     }
 
     ec = rb_econv_open_by_transcoder_entries(num_trans, entries);
@@ -1391,7 +1395,7 @@ rb_econv_convert0(rb_econv_t *ec,
         (flags & ECONV_AFTER_OUTPUT) &&
         *input_ptr != input_stop) {
         input_stop = *input_ptr;
-        res = rb_trans_conv(ec, input_ptr, input_stop, output_ptr, output_stop, flags, &result_position);
+        res = rb_trans_conv(ec, input_ptr, input_stop, output_ptr, output_stop, flags|ECONV_PARTIAL_INPUT, &result_position);
         if (res == econv_source_buffer_empty)
             res = econv_after_output;
     }
@@ -1622,6 +1626,15 @@ allocate_converted_string(const char *sname, const char *dname,
     return NULL;
 }
 
+/* Inserts ptr[0, len] at start, before the data in [start, *end_p). */
+static void
+insert_before(unsigned char *start, unsigned char **end_p, const unsigned char *ptr, size_t len)
+{
+    MEMMOVE(start + len, start, unsigned char, *end_p - start);
+    memcpy(start, ptr, len);
+    *end_p += len;
+}
+
 /* result: 0:success -1:failure */
 int
 rb_econv_insert_output(rb_econv_t *ec,
@@ -1632,7 +1645,7 @@ rb_econv_insert_output(rb_econv_t *ec,
     const unsigned char *insert_str = NULL;
     size_t insert_len, insert_bufsize;
 
-    int last_trans_index;
+    int last_trans_index, trans_index;
     rb_transcoding *tc;
 
     unsigned char **buf_start_p;
@@ -1661,6 +1674,15 @@ rb_econv_insert_output(rb_econv_t *ec,
     need = insert_len;
 
     last_trans_index = ec->num_trans-1;
+    trans_index = last_trans_index;
+    if (ec->last_error.error_tc) {
+        while (0 < trans_index && ec->elems[trans_index].tc != ec->last_error.error_tc)
+            trans_index--;
+    }
+    while (trans_index < last_trans_index &&
+           ec->elems[trans_index].tc->transcoder->asciicompat_type != asciicompat_encoder)
+        trans_index++;
+
     if (ec->num_trans == 0) {
         tc = NULL;
         buf_start_p = &ec->in_buf_start;
@@ -1668,19 +1690,19 @@ rb_econv_insert_output(rb_econv_t *ec,
         data_end_p = &ec->in_data_end;
         buf_end_p = &ec->in_buf_end;
     }
-    else if (ec->elems[last_trans_index].tc->transcoder->asciicompat_type == asciicompat_encoder) {
-        tc = ec->elems[last_trans_index].tc;
+    else if (ec->elems[trans_index].tc->transcoder->asciicompat_type == asciicompat_encoder) {
+        tc = ec->elems[trans_index].tc;
         need += tc->readagain_len;
         if (need < insert_len)
             goto fail;
-        if (last_trans_index == 0) {
+        if (trans_index == 0) {
             buf_start_p = &ec->in_buf_start;
             data_start_p = &ec->in_data_start;
             data_end_p = &ec->in_data_end;
             buf_end_p = &ec->in_buf_end;
         }
         else {
-            rb_econv_elem_t *ee = &ec->elems[last_trans_index-1];
+            rb_econv_elem_t *ee = &ec->elems[trans_index-1];
             buf_start_p = &ee->out_buf_start;
             data_start_p = &ee->out_data_start;
             data_end_p = &ee->out_data_end;
@@ -1712,7 +1734,7 @@ rb_econv_insert_output(rb_econv_t *ec,
             size_t s = (*data_end_p - *buf_start_p) + need;
             if (s < need)
                 goto fail;
-            buf = ruby_xrealloc_sized(*buf_start_p, s, buf_end_p - buf_start_p);
+            buf = ruby_xrealloc_sized(*buf_start_p, s, *buf_end_p - *buf_start_p);
             *data_start_p = buf;
             *data_end_p = buf + (*data_end_p - *buf_start_p);
             *buf_start_p = buf;
@@ -1720,12 +1742,21 @@ rb_econv_insert_output(rb_econv_t *ec,
         }
     }
 
-    memcpy(*data_end_p, insert_str, insert_len);
-    *data_end_p += insert_len;
     if (tc && tc->transcoder->asciicompat_type == asciicompat_encoder) {
-        memcpy(*data_end_p, TRANSCODING_READBUF(tc)+tc->recognized_len, tc->readagain_len);
-        *data_end_p += tc->readagain_len;
+        /*
+         * This transcoder is an encoder, so str goes to its input instead
+         * of the output of the converter.
+         * The input still in the buffer comes after the bytes that caused
+         * this insertion, so put str and the bytes that the transcoder
+         * reads again before it, not after.
+         */
+        insert_before(*data_start_p, data_end_p, TRANSCODING_READBUF(tc)+tc->recognized_len, tc->readagain_len);
+        insert_before(*data_start_p, data_end_p, insert_str, insert_len);
         tc->readagain_len = 0;
+    }
+    else {
+        memcpy(*data_end_p, insert_str, insert_len);
+        *data_end_p += insert_len;
     }
 
     if (insert_str != str && insert_str != insert_buf)
@@ -1873,7 +1904,7 @@ rb_econv_asciicompat_encoding(const char *ascii_incompat_name)
  * `dst`, `dst` may not be valid encoding.
  */
 VALUE
-rb_econv_append(rb_econv_t *ec, const char *ss, long len, VALUE dst, int flags)
+rb_econv_append(rb_econv_t *ec, const char *ss, rb_len_t len, VALUE dst, int flags)
 {
     unsigned const char *sp, *se;
     unsigned char *ds, *dp, *de;
@@ -1901,10 +1932,10 @@ rb_econv_append(rb_econv_t *ec, const char *ss, long len, VALUE dst, int flags)
 
     do {
         int cr;
-        long dlen = RSTRING_LEN(dst);
+        rb_len_t dlen = RSTRING_LEN(dst);
         if (rb_str_capacity(dst) - dlen < (size_t)len + max_output) {
-            unsigned long new_capa = (unsigned long)dlen + len + max_output;
-            if (LONG_MAX < new_capa)
+            rb_ulen_t new_capa = (rb_ulen_t)dlen + len + max_output;
+            if (RB_LEN_MAX < new_capa)
                 rb_raise(rb_eArgError, "too long string");
             rb_str_modify_expand(dst, new_capa - dlen);
         }
@@ -1936,7 +1967,7 @@ rb_econv_append(rb_econv_t *ec, const char *ss, long len, VALUE dst, int flags)
 }
 
 VALUE
-rb_econv_substr_append(rb_econv_t *ec, VALUE src, long off, long len, VALUE dst, int flags)
+rb_econv_substr_append(rb_econv_t *ec, VALUE src, rb_len_t off, rb_len_t len, VALUE dst, int flags)
 {
     src = rb_str_new_frozen(src);
     dst = rb_econv_append(ec, RSTRING_PTR(src) + off, len, dst, flags);
@@ -1951,7 +1982,7 @@ rb_econv_str_append(rb_econv_t *ec, VALUE src, VALUE dst, int flags)
 }
 
 VALUE
-rb_econv_substr_convert(rb_econv_t *ec, VALUE src, long byteoff, long bytesize, int flags)
+rb_econv_substr_convert(rb_econv_t *ec, VALUE src, rb_len_t byteoff, rb_len_t bytesize, int flags)
 {
     return rb_econv_substr_append(ec, src, byteoff, bytesize, Qnil, flags);
 }
@@ -2242,6 +2273,8 @@ more_output_buffer(
         unsigned char **out_stop_ptr)
 {
     size_t len = (*out_pos - *out_start_ptr);
+    if (len > (size_t)(RB_LEN_MAX / 2 - max_output))
+        rb_raise(rb_eArgError, "string size too big");
     size_t new_len = (len + max_output) * 2;
     *out_start_ptr = resize_destination(destination, len, new_len);
     *out_pos = *out_start_ptr + len;
@@ -2365,7 +2398,7 @@ transcode_loop_fallback_try(VALUE a)
 
     VALUE ret = args->fallback_func(args->fallback, args->rep);
 
-    if (!UNDEF_P(ret) && !NIL_P(ret)) {
+    if (!NIL_OR_UNDEF_P(ret)) {
         StringValue(ret);
     }
 
@@ -2380,7 +2413,8 @@ transcode_loop(const unsigned char **in_pos, unsigned char **out_pos,
                const char *src_encoding,
                const char *dst_encoding,
                int ecflags,
-               VALUE ecopts)
+               VALUE ecopts,
+               VALUE source)
 {
     rb_econv_t *ec;
     rb_transcoding *last_tc;
@@ -2390,6 +2424,8 @@ transcode_loop(const unsigned char **in_pos, unsigned char **out_pos,
     VALUE exc;
     VALUE fallback = Qnil;
     VALUE (*fallback_func)(VALUE, VALUE) = 0;
+    const unsigned char *source_start = *in_pos;
+    rb_len_t source_len = in_stop - *in_pos;
 
     ec = rb_econv_open_opts(src_encoding, dst_encoding, ecflags, ecopts);
     if (!ec)
@@ -2436,9 +2472,19 @@ transcode_loop(const unsigned char **in_pos, unsigned char **out_pos,
             rb_jump_tag(state);
         }
 
-        if (!UNDEF_P(rep) && !NIL_P(rep)) {
+        /* Ruby code run during the conversion (e.g. the fallback) may have
+         * modified the source string, invalidating the pointers into its
+         * buffer. */
+        if ((const unsigned char *)RSTRING_PTR(source) != source_start ||
+                RSTRING_LEN(source) != source_len) {
+            rb_econv_close(ec);
+            rb_raise(rb_eRuntimeError, "string modified");
+        }
+
+        if (!NIL_OR_UNDEF_P(rep)) {
             ret = rb_econv_insert_output(ec, (const unsigned char *)RSTRING_PTR(rep),
                     RSTRING_LEN(rep), rb_enc_name(rb_enc_get(rep)));
+            RB_GC_GUARD(rep); // insert_output may GC while reading rep's bytes
             if ((int)ret == -1) {
                 rb_econv_close(ec);
                 rb_raise(rb_eArgError, "too big fallback string");
@@ -2473,7 +2519,8 @@ transcode_loop(const unsigned char **in_pos, unsigned char **out_pos,
                const char *src_encoding,
                const char *dst_encoding,
                int ecflags,
-               VALUE ecopts)
+               VALUE ecopts,
+               VALUE source)
 {
     rb_econv_t *ec;
     rb_transcoding *last_tc;
@@ -2801,13 +2848,14 @@ str_transcode0(int argc, VALUE *argv, VALUE *self, int ecflags, VALUE ecopts)
     VALUE dest;
     VALUE str = *self;
     VALUE arg1, arg2;
-    long blen, slen;
+    rb_len_t blen, slen;
     unsigned char *buf, *bp, *sp;
     const unsigned char *fromp;
     rb_encoding *senc, *denc;
     const char *sname, *dname;
     int dencidx;
     int explicitly_invalid_replace = TRUE;
+    int decorator_only = FALSE;
 
     rb_check_arity(argc, 0, 2);
 
@@ -2857,13 +2905,20 @@ str_transcode0(int argc, VALUE *argv, VALUE *self, int ecflags, VALUE ecopts)
     else {
         if (senc && denc && !rb_enc_asciicompat(senc) && !rb_enc_asciicompat(denc)) {
             rb_encoding *utf8 = rb_utf8_encoding();
-            str = rb_str_conv_enc(str, senc, utf8);
+            VALUE encs[] = {rb_enc_from_encoding(utf8), rb_enc_from_encoding(senc)};
+            VALUE newstr = str;
+            int encidx = str_transcode0(numberof(encs), encs, &newstr,
+                                        ecflags & ECONV_ERROR_HANDLER_MASK, ecopts);
+            if (encidx >= 0 && newstr != str) {
+                str = str_encode_associate(newstr, encidx);
+            }
             senc = utf8;
             sname = "UTF-8";
         }
         if (encoding_equal(sname, dname)) {
             sname = "";
             dname = "";
+            decorator_only = TRUE;
         }
     }
 
@@ -2873,13 +2928,27 @@ str_transcode0(int argc, VALUE *argv, VALUE *self, int ecflags, VALUE ecopts)
     dest = rb_str_tmp_new(blen);
     bp = (unsigned char *)RSTRING_PTR(dest);
 
-    transcode_loop(&fromp, &bp, (sp+slen), (bp+blen), dest, str_transcoding_resize, sname, dname, ecflags, ecopts);
+    transcode_loop(&fromp, &bp, (sp+slen), (bp+blen), dest, str_transcoding_resize, sname, dname, ecflags, ecopts, str);
     if (fromp != sp+slen) {
         rb_raise(rb_eArgError, "not fully converted, %"PRIdPTRDIFF" bytes left", sp+slen-fromp);
     }
     buf = (unsigned char *)RSTRING_PTR(dest);
     *bp = '\0';
     rb_str_set_len(dest, bp - buf);
+
+    if (decorator_only && senc) {
+        /* No transcoder ran, so invalid bytes were passed through
+         * unchecked.  The decorators only add and remove ASCII bytes, which
+         * are never part of a multibyte character in an ASCII compatible
+         * encoding, so the result is exactly as valid as the source. */
+        rb_enc_associate(dest, senc);
+        if (rb_enc_get(str) == senc) {
+            ENC_CODERANGE_SET(dest, rb_enc_str_coderange(str));
+        }
+        else {
+            rb_enc_str_coderange(dest);
+        }
+    }
 
     /* set encoding */
     if (!denc) {
@@ -2913,7 +2982,12 @@ str_encode_associate(VALUE str, int encidx)
 
     rb_enc_associate_index(str, encidx);
 
-    /* transcoded string never be broken. */
+    /* str_transcode0 sets the coderange of output that didn't come from a
+     * transcoder. */
+    if (ENC_CODERANGE(str) != ENC_CODERANGE_UNKNOWN) return str;
+
+    /* A transcoder never produces broken strings, so only check for
+     * non-ASCII bytes. */
     if (rb_enc_asciicompat(rb_enc_from_index(encidx))) {
         rb_str_coderange_scan_restartable(RSTRING_PTR(str), RSTRING_END(str), 0, &cr);
     }
@@ -2961,7 +3035,56 @@ static VALUE encoded_dup(VALUE newstr, VALUE str, int encidx);
  *    encode(dst_encoding = Encoding.default_internal, **enc_opts) -> string
  *    encode(dst_encoding, src_encoding, **enc_opts)   -> string
  *
- *  :include: doc/string/encode.rdoc
+ *  Returns a copy of +self+ transcoded as determined by +dst_encoding+;
+ *  see {Encodings}[rdoc-ref:encodings.rdoc].
+ *
+ *  By default, raises an exception if +self+
+ *  contains an invalid byte or a character not defined in +dst_encoding+;
+ *  that behavior may be modified by encoding options; see below.
+ *
+ *  With no arguments:
+ *
+ *  - Uses the same encoding if <tt>Encoding.default_internal</tt> is +nil+
+ *    (the default):
+ *
+ *      Encoding.default_internal # => nil
+ *      s = "Ruby\x99".force_encoding('Windows-1252')
+ *      s.encoding                # => #<Encoding:Windows-1252>
+ *      s.bytes                   # => [82, 117, 98, 121, 153]
+ *      t = s.encode              # => "Ruby\x99"
+ *      t.encoding                # => #<Encoding:Windows-1252>
+ *      t.bytes                   # => [82, 117, 98, 121, 153]
+ *
+ *  - Otherwise, uses the encoding <tt>Encoding.default_internal</tt>:
+ *
+ *      Encoding.default_internal = 'UTF-8'
+ *      t = s.encode              # => "Ruby™"
+ *      t.encoding                # => #<Encoding:UTF-8>
+ *
+ *  With only argument +dst_encoding+ given, uses that encoding:
+ *
+ *    s = "Ruby\x99".force_encoding('Windows-1252')
+ *    s.encoding            # => #<Encoding:Windows-1252>
+ *    t = s.encode('UTF-8') # => "Ruby™"
+ *    t.encoding            # => #<Encoding:UTF-8>
+ *
+ *  With arguments +dst_encoding+ and +src_encoding+ given,
+ *  interprets +self+ using +src_encoding+, encodes the new string using +dst_encoding+:
+ *
+ *    s = "Ruby\x99"
+ *    t = s.encode('UTF-8', 'Windows-1252') # => "Ruby™"
+ *    t.encoding                            # => #<Encoding:UTF-8>
+ *
+ *  Optional keyword arguments +enc_opts+ specify encoding options;
+ *  see {Encoding Options}[rdoc-ref:encodings.rdoc@Encoding+Options].
+ *
+ *  Please note that, unless <code>invalid: :replace</code> option is
+ *  given, conversion from an encoding +enc+ to the same encoding +enc+
+ *  (independent of whether +enc+ is given explicitly or implicitly) is a
+ *  no-op, i.e. the string is simply copied without any changes, and no
+ *  exceptions are raised, even if there are invalid bytes.
+ *
+ *  Related: see {Converting to New String}[rdoc-ref:String@Converting+to+New+String].
  *
  */
 
@@ -3013,7 +3136,7 @@ econv_free(void *ptr)
 static size_t
 econv_memsize(const void *ptr)
 {
-    return sizeof(rb_econv_t);
+    return ptr ? rb_econv_memsize((rb_econv_t *)ptr) : 0;
 }
 
 static const rb_data_type_t econv_data_type = {
@@ -3314,7 +3437,7 @@ rb_econv_init_by_convpath(VALUE self, VALUE convpath,
     rb_encoding **senc_p, rb_encoding**denc_p)
 {
     rb_econv_t *ec;
-    long i;
+    rb_len_t i;
     int ret, first=1;
     VALUE elt;
     rb_encoding *senc = 0, *denc = 0;
@@ -3818,8 +3941,8 @@ econv_primitive_convert(int argc, VALUE *argv, VALUE self)
     rb_econv_result_t res;
     const unsigned char *ip, *is;
     unsigned char *op, *os;
-    long output_byteoffset, output_bytesize;
-    unsigned long output_byteend;
+    rb_len_t output_byteoffset, output_bytesize;
+    rb_ulen_t output_byteend;
     int flags;
 
     argc = rb_scan_args(argc, argv, "23:", &input, &output, &output_byteoffset_v, &output_bytesize_v, &flags_v, &opt);
@@ -3827,12 +3950,12 @@ econv_primitive_convert(int argc, VALUE *argv, VALUE self)
     if (NIL_P(output_byteoffset_v))
         output_byteoffset = 0; /* dummy */
     else
-        output_byteoffset = NUM2LONG(output_byteoffset_v);
+        output_byteoffset = NUM2LEN(output_byteoffset_v);
 
     if (NIL_P(output_bytesize_v))
         output_bytesize = 0; /* dummy */
     else
-        output_bytesize = NUM2LONG(output_bytesize_v);
+        output_bytesize = NUM2LEN(output_bytesize_v);
 
     if (!NIL_P(flags_v)) {
         if (!NIL_P(opt)) {
@@ -3858,6 +3981,9 @@ econv_primitive_convert(int argc, VALUE *argv, VALUE self)
     if (!NIL_P(input))
         StringValue(input);
     rb_str_modify(output);
+    if (input == output) {
+        rb_raise(rb_eArgError, "cannot convert into the source string");
+    }
 
     if (NIL_P(output_bytesize_v)) {
         output_bytesize = rb_str_capacity(output);
@@ -3880,11 +4006,11 @@ econv_primitive_convert(int argc, VALUE *argv, VALUE self)
     if (output_bytesize < 0)
         rb_raise(rb_eArgError, "negative output_bytesize");
 
-    output_byteend = (unsigned long)output_byteoffset +
-                     (unsigned long)output_bytesize;
+    output_byteend = (rb_ulen_t)output_byteoffset +
+                     (rb_ulen_t)output_bytesize;
 
-    if (output_byteend < (unsigned long)output_byteoffset ||
-        LONG_MAX < output_byteend)
+    if (output_byteend < (rb_ulen_t)output_byteoffset ||
+        RB_LEN_MAX < output_byteend)
         rb_raise(rb_eArgError, "output_byteoffset+output_bytesize too big");
 
     if (rb_str_capacity(output) < output_byteend)
@@ -3908,7 +4034,7 @@ econv_primitive_convert(int argc, VALUE *argv, VALUE self)
     }
 
     if (NIL_P(output_bytesize_v) && res == econv_destination_buffer_full) {
-        if (LONG_MAX / 2 < output_bytesize)
+        if (RB_LEN_MAX / 2 < output_bytesize)
             rb_raise(rb_eArgError, "too long conversion result");
         output_bytesize *= 2;
         output_byteoffset_v = Qnil;
@@ -4302,7 +4428,7 @@ econv_get_replacement(VALUE self)
     }
 
     enc = rb_enc_find(ec->replacement_enc);
-    return rb_enc_str_new((const char *)ec->replacement_str, (long)ec->replacement_len, enc);
+    return rb_enc_str_new((const char *)ec->replacement_str, (rb_len_t)ec->replacement_len, enc);
 }
 
 /*

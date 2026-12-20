@@ -2,7 +2,7 @@
 
 require_relative "test_helper"
 
-module Prism
+module Ruby::Prism
   module PercentDelimiterTests
     def test_newline_terminator_with_lf_crlf
       str = l "\n123456\r\n"
@@ -57,9 +57,17 @@ module Prism
   class PercentDelimiterStringTest < TestCase
     include PercentDelimiterTests
 
+    def test_escaped_carriage_return_in_non_interpolating_literals
+      %w[%s %q].each do |literal|
+        assert_equal "\r", Ruby::Prism.parse_statement("#{literal}\r\\\r\r").unescaped
+        assert_equal "\\\r", Ruby::Prism.parse_statement("#{literal}(\\\r)").unescaped
+        assert_equal "\\\n", Ruby::Prism.parse_statement("#{literal}\r\\\r\n\r").unescaped
+      end
+    end
+
     def find_node(str)
-      tree = Prism.parse str
-      tree.value.breadth_first_search { |x| Prism::StringNode === x }
+      tree = Ruby::Prism.parse str
+      tree.value.breadth_first_search { |x| Ruby::Prism::StringNode === x }
     end
 
     def l(str)
@@ -75,8 +83,8 @@ module Prism
     end
 
     def find_node(str)
-      tree = Prism.parse str
-      tree.value.breadth_first_search { |x| Prism::RegularExpressionNode === x }
+      tree = Ruby::Prism.parse str
+      tree.value.breadth_first_search { |x| Ruby::Prism::RegularExpressionNode === x }
     end
   end
 end

@@ -1,7 +1,11 @@
 # frozen_string_literal: true
 
+require "rubygems/text"
+
 module Bundler
   class CLI::Fund
+    include Gem::Text
+
     attr_reader :options
 
     def initialize(options)
@@ -22,7 +26,7 @@ module Bundler
       fund_info = deps.each_with_object([]) do |dep, arr|
         spec = Bundler.definition.specs[dep.name].first
         if spec.metadata.key?("funding_uri")
-          arr << "* #{spec.name} (#{spec.version})\n  Funding: #{spec.metadata["funding_uri"]}"
+          arr << "* #{spec.name} (#{spec.version})\n  Funding: #{clean_text(spec.metadata["funding_uri"].scrub)}"
         end
       end
 

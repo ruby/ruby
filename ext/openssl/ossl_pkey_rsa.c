@@ -84,12 +84,10 @@ ossl_rsa_initialize(int argc, VALUE *argv, VALUE self)
     VALUE arg, pass;
     int type;
 
-    TypedData_Get_Struct(self, EVP_PKEY, &ossl_evp_pkey_type, pkey);
-    if (pkey)
-        rb_raise(rb_eTypeError, "pkey already initialized");
+    rb_scan_args(argc, argv, "02", &arg, &pass);
+    ossl_want_uninitialized(self, &ossl_evp_pkey_type);
 
     /* The RSA.new(size, generator) form is handled by lib/openssl/pkey.rb */
-    rb_scan_args(argc, argv, "02", &arg, &pass);
     if (argc == 0) {
 #ifdef OSSL_HAVE_IMMUTABLE_PKEY
         rb_raise(rb_eArgError, "OpenSSL::PKey::RSA.new cannot be called " \
@@ -151,9 +149,7 @@ ossl_rsa_initialize_copy(VALUE self, VALUE other)
     const RSA *rsa;
     RSA *rsa_new;
 
-    TypedData_Get_Struct(self, EVP_PKEY, &ossl_evp_pkey_type, pkey);
-    if (pkey)
-        rb_raise(rb_eTypeError, "pkey already initialized");
+    ossl_want_uninitialized(self, &ossl_evp_pkey_type);
     GetRSA(other, rsa);
 
     rsa_new = (RSA *)ASN1_dup((i2d_of_void *)i2d_RSAPrivateKey,
@@ -376,7 +372,7 @@ ossl_rsa_sign_pss(int argc, VALUE *argv, VALUE self)
     buf_len = EVP_PKEY_size(pkey);
     md = ossl_evp_md_fetch(digest, &md_holder);
     StringValue(data);
-    signature = rb_str_new(NULL, (long)buf_len);
+    signature = rb_str_new(NULL, (rb_len_t)buf_len);
 
     md_ctx = EVP_MD_CTX_new();
     if (!md_ctx)
@@ -400,7 +396,7 @@ ossl_rsa_sign_pss(int argc, VALUE *argv, VALUE self)
     if (EVP_DigestSignFinal(md_ctx, (unsigned char *)RSTRING_PTR(signature), &buf_len) != 1)
         goto err;
 
-    rb_str_set_len(signature, (long)buf_len);
+    rb_str_set_len(signature, (rb_len_t)buf_len);
 
     EVP_MD_CTX_free(md_ctx);
     return signature;

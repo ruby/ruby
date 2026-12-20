@@ -4,13 +4,16 @@
 #include <stddef.h>
 #include "ruby/ruby.h"
 
-struct rb_id_item;
-
 struct rb_id_table {
     int capa;
     int num;
     int used;
-    struct rb_id_item *items;
+    /* The table body is a single buffer laid out as:
+     *
+     * [VALUE values[capa] | id_key_t keys[capa]]
+     *
+     * where each key carries a collision mark in its low bit. */
+    void *buf;
 };
 
 /* compatible with ST_* */
@@ -46,7 +49,9 @@ VALUE rb_managed_id_table_create(const rb_data_type_t *type, size_t capa);
 VALUE rb_managed_id_table_new(size_t capa);
 VALUE rb_managed_id_table_dup(VALUE table);
 int rb_managed_id_table_insert(VALUE table, ID id, VALUE val);
+int rb_managed_id_table_insert_serial(VALUE table, uint32_t /* rb_id_serial_t */ key, VALUE val);
 int rb_managed_id_table_lookup(VALUE table, ID id, VALUE *valp);
+int rb_managed_id_table_lookup_serial(VALUE table, uint32_t /* rb_id_serial_t */ key, VALUE *valp);
 size_t rb_managed_id_table_size(VALUE table);
 void rb_managed_id_table_foreach(VALUE table, rb_id_table_foreach_func_t *func, void *data);
 void rb_managed_id_table_foreach_values(VALUE table, rb_id_table_foreach_values_func_t *func, void *data);

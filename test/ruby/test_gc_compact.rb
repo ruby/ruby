@@ -1,11 +1,6 @@
 # frozen_string_literal: true
 require 'test/unit'
 
-if RUBY_PLATFORM =~ /s390x/
-  warn "Currently, it is known that the compaction does not work well on s390x; contribution is welcome https://github.com/ruby/ruby/pull/5077"
-  return
-end
-
 class TestGCCompact < Test::Unit::TestCase
   module CompactionSupportInspector
     def supports_compact?
@@ -108,6 +103,55 @@ class TestGCCompact < Test::Unit::TestCase
     def test_gc_verify_compaction_references_not_implemented
       assert_not_implemented(:verify_compaction_references)
     end
+  end
+
+  def test_global_compaction_cpu_intervals_do_not_overlap
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'stress' if GC.stress
+    omit 'thread CPU clock unavailable' unless Process.const_defined?(:CLOCK_THREAD_CPUTIME_ID)
+    begin
+      Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID, :nanosecond)
+      Process.clock_getres(Process::CLOCK_THREAD_CPUTIME_ID, :nanosecond)
+    rescue SystemCallError, ArgumentError, NotImplementedError
+      omit 'thread CPU clock unavailable'
+    end
+
+    assert_separately([{'RUBY_MN_THREADS' => '0'}], __FILE__, __LINE__, <<~'RUBY', timeout: 60)
+      Warning[:experimental] = false
+      GC.disable
+      GC.measure_total_time = true
+      ready = Ractor::Port.new
+      worker = Ractor.new(ready) do |reply|
+        GC.disable
+        GC.measure_total_time = true
+        _objects = Array.new(100_000) { Object.new }
+        before = GC.total_time
+        reply << :ready
+        Ractor.receive
+        GC.total_time - before
+      end
+      ready.receive
+
+      clock = Process::CLOCK_THREAD_CPUTIME_ID
+      res = Process.clock_getres(clock, :nanosecond)
+      cpu_before = Process.clock_gettime(clock, :nanosecond)
+      gc_before = GC.total_time
+      # GetThreadTimes advances in 15.625ms ticks and charges each tick to the
+      # interval it lands in, so a few short compactions may be charged nothing.
+      # Keep compacting until some ticks have been charged to this thread.
+      100.times do |i|
+        GC.compact
+        break if i >= 4 && Process.clock_gettime(clock, :nanosecond) - cpu_before >= 4 * res
+      end
+      gc_ns = GC.total_time - gc_before
+      cpu_ns = Process.clock_gettime(clock, :nanosecond) - cpu_before
+
+      worker.send(:finish)
+      gc_ns += worker.value
+      allowance_ns = [1_000_000, 64 * res].max
+      assert_operator gc_ns, :>, 0
+      assert_operator gc_ns, :<=, cpu_ns + allowance_ns
+    RUBY
   end
 
   def test_gc_compact_stats
@@ -418,6 +462,36 @@ class TestGCCompact < Test::Unit::TestCase
     end;
   end
 
+  def test_reembedding_empty_strings_frees_buffers
+    omit "default GC only" unless GC.config[:implementation] == "default"
+    omit if GC::INTERNAL_CONSTANTS[:HEAP_COUNT] == 1
+
+    assert_separately(%w[-robjspace], "#{<<~"begin;"}\n#{<<~"end;"}", timeout: 30)
+    begin;
+      STR_COUNT = 4096
+      PAYLOAD_SIZE = 128
+
+      # Build the strings in a fiber so that no references to them are left on
+      # the main stack, where conservative scanning would pin them in place.
+      # `delete!` empties each string but leaves its heap buffer allocated.
+      Fiber.new {
+        $ary = STR_COUNT.times.map { (+"" << "x" * PAYLOAD_SIZE).delete!("x") }
+      }.resume
+      GC.start
+
+      # Keep the strings alive so sweeping them can't account for the freed bytes.
+      before = GC.stat(:total_free_bytes)
+      stats = GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      freed = GC.stat(:total_free_bytes) - before
+
+      assert_operator(stats[:moved_up][:T_STRING], :>=, STR_COUNT - 25)
+
+      embedded = $ary.count { |s| ObjectSpace.dump(s).include?('"embedded":true') }
+      assert_operator(embedded, :>=, STR_COUNT - 25)
+      assert_operator(freed, :>=, embedded * PAYLOAD_SIZE)
+    end;
+  end
+
   def test_moving_hashes_down_heaps
     omit if GC::INTERNAL_CONSTANTS[:HEAP_COUNT] == 1
     # AR and ST hashes are in the same size pool on 32 bit
@@ -483,6 +557,55 @@ class TestGCCompact < Test::Unit::TestCase
 
       assert_equal(123, obj.instance_variable_get(:@fixnum))
       assert_equal("hello", obj.instance_variable_get(:@str))
+    RUBY
+  end
+
+  def test_object_reembedding
+    assert_separately([], <<~'RUBY')
+      GC.auto_compact = true
+
+      objs = []
+      30.times.map { Class.new }.map do |k|
+        50.times.each do
+          obj = k.new
+          rand(0..30).times do |i|
+            obj.instance_variable_set(:"@v#{i}", i)
+          end
+          objs << obj
+        end
+      end
+
+      GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      assert :ok
+    RUBY
+  end
+
+  # Regression test for [Bug #22237]
+  def test_str_and_ary_ptr_references_dont_go_stale_after_compaction
+    assert_separately([], <<~'RUBY')
+      input = "aaa"
+      iterations = 20_000
+      GC.auto_compact = true
+      Object.new # increases chance of memory corruption or segfault
+
+      iterations.times do |i|
+        s = input.tr("\u0080", "\u20AC").dup
+        assert_equal input, s
+      end
+    RUBY
+  end
+
+  def test_compact_with_ractor_blocked_in_receive
+    assert_normal_exit(<<~'RUBY', '[Bug #22389]', timeout: 30)
+      ready = Ractor::Port.new
+      Ractor.new(ready) do |port|
+        Array.new(10_000) { Object.new }
+        port << true
+        Ractor.receive
+      end
+      ready.receive
+      Thread.new { GC.compact }.join
+      GC.compact
     RUBY
   end
 end
