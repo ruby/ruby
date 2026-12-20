@@ -354,6 +354,8 @@ socklen_t rsock_unix_sockaddr_len(VALUE path);
 
 int rsock_socket(int domain, int type, int proto);
 int rsock_detect_cloexec(int fd);
+void rsock_check_not_initialized(VALUE sock);
+void rsock_check_not_initialized_or_close(VALUE sock, int fd);
 VALUE rsock_init_sock(VALUE sock, int fd);
 VALUE rsock_sock_s_socketpair(int argc, VALUE *argv, VALUE klass);
 VALUE rsock_init_inetsock(VALUE sock, VALUE remote_host, VALUE remote_serv, VALUE local_host, VALUE local_serv, int type, VALUE resolv_timeout, VALUE connect_timeout, VALUE open_timeout, VALUE fast_fallback, VALUE test_mode_settings);

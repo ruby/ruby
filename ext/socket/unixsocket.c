@@ -68,6 +68,7 @@ rsock_init_unixsock(VALUE self, VALUE path, int server)
     memcpy(sockaddr.sun_path, RSTRING_PTR(path), RSTRING_LEN(path));
     sockaddrlen = rsock_unix_sockaddr_len(path);
 
+    rsock_check_not_initialized(self);
     fd = rsock_socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) {
         rsock_sys_fail_path("socket(2)", path);
