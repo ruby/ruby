@@ -289,5 +289,15 @@ module Psych
         assert_raise_with_message(TypeError, /uninitialized/) { emitter.start_stream Psych::Nodes::Stream::UTF8 }
       RUBY
     end
+
+    def test_alias_nil
+      omit "C backends only" if RUBY_ENGINE == "jruby"
+
+      lib = File.expand_path("../../../lib", __FILE__)
+      assert_separately(["-I", lib, "-r", "psych", "-r", "stringio"], __FILE__, __LINE__ + 1, <<~'RUBY')
+        emitter = Psych::Emitter.new(StringIO.new)
+        assert_raise(TypeError) { emitter.alias(nil) }
+      RUBY
+    end
   end
 end

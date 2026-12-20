@@ -414,10 +414,10 @@ static VALUE alias(VALUE self, VALUE anchor)
     psych_fy_emitter_t *e;
     TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
 
-    if (!NIL_P(anchor)) { Check_Type(anchor, T_STRING); anchor = rb_str_export_to_enc(anchor, rb_utf8_encoding()); }
+    Check_Type(anchor, T_STRING);
+    anchor = rb_str_export_to_enc(anchor, rb_utf8_encoding());
 
-    do_emit(e, fy_emit_event_create(e->emit, FYET_ALIAS,
-            NIL_P(anchor) ? NULL : StringValueCStr(anchor)));
+    do_emit(e, fy_emit_event_create(e->emit, FYET_ALIAS, StringValueCStr(anchor)));
     RB_GC_GUARD(anchor);
     return self;
 }
