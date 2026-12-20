@@ -3901,7 +3901,7 @@ lchown_internal(const char *path, void *arg)
  *  File.lchown(1000, 1000, 'link') # => 1
  *  # Capture new statuses.
  *  fstat1 = File.stat('t.tmp')
- *  lstat1 = File.stat('link')
+ *  lstat1 = File.lstat('link')
  *  # User id and group id for file not changed..
  *  fstat1.uid # => 0
  *  fstat1.gid # => 0
