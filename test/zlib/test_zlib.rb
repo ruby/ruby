@@ -29,6 +29,23 @@ if defined? Zlib
       assert_raise(Zlib::StreamError) { Zlib::Deflate.new(10000) }
     end
 
+    def test_initialize_twice
+      z = Zlib::Deflate.new
+      s = z.deflate("foo")
+      assert_raise_with_message(Zlib::Error, "stream is already initialized") { z.send(:initialize) }
+      s << z.finish
+      assert_equal("foo", Zlib::Inflate.inflate(s))
+    end
+
+    def test_initialize_copy_initialized
+      z1 = Zlib::Deflate.new
+      z2 = Zlib::Deflate.new
+      s = z1.deflate("foo")
+      assert_raise_with_message(Zlib::Error, "stream is already initialized") { z1.send(:initialize_copy, z2) }
+      s << z1.finish
+      assert_equal("foo", Zlib::Inflate.inflate(s))
+    end
+
     def test_dup
       z1 = Zlib::Deflate.new
       s = z1.deflate("foo")
@@ -426,6 +443,13 @@ if defined? Zlib
       s = Zlib::Deflate.deflate("foo")
       z = Zlib::Inflate.new
       z << s << nil
+      assert_equal("foo", z.finish)
+    end
+
+    def test_initialize_twice
+      z = Zlib::Inflate.new
+      z << Zlib::Deflate.deflate("foo")
+      assert_raise_with_message(Zlib::Error, "stream is already initialized") { z.send(:initialize) }
       assert_equal("foo", z.finish)
     end
 
@@ -1472,6 +1496,12 @@ if defined? Zlib
       assert_equal("", Zlib::GzipReader.new(StringIO.new(D0)).read(0))
     end
 
+    def test_initialize_twice
+      gz = Zlib::GzipReader.new(StringIO.new(Zlib.gzip("foo")))
+      assert_raise_with_message(Zlib::Error, "stream is already initialized") { gz.send(:initialize, StringIO.new(Zlib.gzip("bar"))) }
+      assert_equal("foo", gz.read)
+    end
+
     def test_gets_separator_modified_by_io
       # a shared substring stays outside the object even with a GC that embeds
       # strings of any length (MMTk) and moves them to larger slots
@@ -2179,6 +2209,15 @@ if defined? Zlib
   end
 
   class TestZlibGzipWriter < Test::Unit::TestCase
+    def test_initialize_twice
+      s = +""
+      gz = Zlib::GzipWriter.new(StringIO.new(s))
+      gz.write("foo")
+      assert_raise_with_message(Zlib::Error, "stream is already initialized") { gz.send(:initialize, StringIO.new(+"")) }
+      gz.close
+      assert_equal("foo", Zlib.gunzip(s))
+    end
+
     def test_close_while_writing_in_another_thread
       gz = Zlib::GzipWriter.new(StringIO.new(+""))
       s = Random.new(0).bytes(1_000_000)
