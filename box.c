@@ -416,6 +416,10 @@ box_initialize(VALUE box_value)
         rb_raise(rb_eRuntimeError, "Ruby Box is disabled. Set RUBY_BOX=1 environment variable to use Ruby::Box.");
     }
 
+    if (!NIL_P(rb_attr_get(box_value, id_box_entry))) {
+        rb_raise(rb_eTypeError, "already initialized %"PRIsVALUE, rb_obj_class(box_value));
+    }
+
     entry = rb_class_new_instance_pass_kw(0, NULL, rb_cBoxEntry);
     box = get_box_struct_internal(entry);
 
