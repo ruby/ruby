@@ -882,6 +882,22 @@ class TestISeq < Test::Unit::TestCase
     assert_not_match(/^\d+ putnil\s*\n\d+ jump\s+\d+/m, disasm)
   end
 
+  def test_retry_in_singleton_class_receiver
+    source = <<~'RUBY'
+      n = 0
+      begin
+        n += 1
+        raise if n == 1
+      rescue
+        class << (begin; retry; rescue; end); end
+      end
+      n
+    RUBY
+    each_compiler(source) do |iseq|
+      assert_equal(2, iseq.eval)
+    end
+  end
+
   def test_short_circuited_break_in_ensure
     assert_in_out_err(["--parser=parse.y"], <<~'RUBY', %w[OK], success: true)
       while false
@@ -1030,6 +1046,12 @@ class TestISeq < Test::Unit::TestCase
   def test_compile_empty_under_gc_stress
     EnvUtil.under_gc_stress do
       RubyVM::InstructionSequence.compile_file(File::NULL)
+    end
+  end
+
+  def each_compiler(src)
+    COMPILE_METHODS.each do |compile|
+      yield ISeq.__send__("compile_#{compile}", src)
     end
   end
 end
