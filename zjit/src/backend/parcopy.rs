@@ -38,12 +38,14 @@ pub struct RegisterCopy<T> {
 // such that each output register contains the same value as if the copies were
 // parallel.
 // The `spare` register may be used to break cycles and should not be contained
-// in `parallel_copies`. The value of `spare` is undefined after the function
-// returns.
+// in `parallel_copies`. When `spare` is `None`, returns `None` on a cycle.
 //
 // Varies slightly from the original algorithm as it splits the copies between
 // pending and available to reduce state tracking.
-pub fn sequentialize_register<T: PartialEq + Eq + Hash + Ord + std::fmt::Debug + Clone + Copy>(parallel_copies: &[RegisterCopy<T>], spare: T) -> Vec<RegisterCopy<T>> {
+pub fn sequentialize_register<T: PartialEq + Eq + Hash + Ord + std::fmt::Debug + Clone + Copy>(
+    parallel_copies: &[RegisterCopy<T>],
+    spare: Option<T>,
+) -> Option<Vec<RegisterCopy<T>>> {
     let mut sequentialized = Vec::new();
     // `resource` in the original code, this point to the current register
     // holding a particular initial value.
@@ -57,8 +59,13 @@ pub fn sequentialize_register<T: PartialEq + Eq + Hash + Ord + std::fmt::Debug +
     let mut available = Vec::new();
 
     for copy in parallel_copies {
-        if copy.source == spare || copy.destination == spare {
-            panic!("Spare register cannot be a source or destination of a copy");
+        if let Some(spare) = spare {
+            if copy.source == spare || copy.destination == spare {
+                panic!("Spare register cannot be a source or destination of a copy");
+            }
+        }
+        if copy.source == copy.destination {
+            continue;
         }
         if let Some(_old_value) = pending.insert(copy.destination, copy) {
             panic!(
@@ -69,6 +76,9 @@ pub fn sequentialize_register<T: PartialEq + Eq + Hash + Ord + std::fmt::Debug +
         current_holder.insert(copy.source, copy.source);
     }
     for copy in parallel_copies {
+        if copy.source == copy.destination {
+            continue;
+        }
         // If we didn't record it, this means nothing depends on that register.
         if !current_holder.contains_key(&copy.destination) {
             pending.remove(&copy.destination);
@@ -87,7 +97,7 @@ pub fn sequentialize_register<T: PartialEq + Eq + Hash + Ord + std::fmt::Debug +
                     available.push(available_copy);
                     // Point to the new destination.
                     *source = copy.destination;
-                } else if *source == spare {
+                } else if Some(*source) == spare {
                     // Also point to new destination if we were copying from a
                     // spare, this lets us reuse spare for the next cycle.
                     *source = copy.destination;
@@ -99,6 +109,7 @@ pub fn sequentialize_register<T: PartialEq + Eq + Hash + Ord + std::fmt::Debug +
         // If we have anything left, break the cycle by using the spare register
         // on the first pending entry.
         if let Some((destination, copy)) = pending.iter().next() {
+            let spare = spare?;
             sequentialized.push(RegisterCopy {
                 source: copy.destination,
                 destination: spare,
@@ -112,7 +123,7 @@ pub fn sequentialize_register<T: PartialEq + Eq + Hash + Ord + std::fmt::Debug +
             break;
         }
     }
-    sequentialized
+    Some(sequentialized)
 }
 
 #[cfg(test)]
@@ -238,7 +249,7 @@ mod tests {
         ];
 
         let spare = Register(5);
-        let result = sequentialize_register(&copies, spare);
+        let result = sequentialize_register(&copies, Some(spare)).unwrap();
         let sequential_result = execute_sequential(&result);
         assert_eq!(
             sequential_result,
@@ -270,7 +281,7 @@ mod tests {
             },
         ];
         let spare = Register(4);
-        let result = sequentialize_register(&copies, spare);
+        let result = sequentialize_register(&copies, Some(spare)).unwrap();
         let mut sequential_result = execute_sequential(&result);
         assert!(matches!(sequential_result.remove(&spare), Some(_)));
         assert_eq!(
@@ -279,6 +290,24 @@ mod tests {
                 .into_iter()
                 .collect::<HashMap<_, _>>()
         );
+    }
+
+    #[test]
+    fn test_sequentialize_without_spare() {
+        let acyclic = [
+            RegisterCopy { source: Register(1), destination: Register(1) },
+            RegisterCopy { source: Register(1), destination: Register(2) },
+            RegisterCopy { source: Register(2), destination: Register(3) },
+        ];
+        let result = sequentialize_register(&acyclic, None).unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(execute_sequential(&result), execute_parallel(&acyclic));
+
+        let cyclic = [
+            RegisterCopy { source: Register(1), destination: Register(2) },
+            RegisterCopy { source: Register(2), destination: Register(1) },
+        ];
+        assert_eq!(sequentialize_register(&cyclic, None), None);
     }
 
     #[test]
@@ -294,7 +323,7 @@ mod tests {
             },
         ];
         let spare = Register(5);
-        let result = sequentialize_register(&copies, spare);
+        let result = sequentialize_register(&copies, Some(spare)).unwrap();
         let sequential_result = execute_sequential(&result);
         assert_eq!(
             sequential_result,
@@ -326,7 +355,7 @@ mod tests {
             },
         ];
         let spare = Register(4);
-        let result = sequentialize_register(&copies, spare);
+        let result = sequentialize_register(&copies, Some(spare)).unwrap();
         let sequential_result = execute_sequential(&result);
         assert_eq!(
             sequential_result,
@@ -358,7 +387,7 @@ mod tests {
 
             copies.shuffle(&mut rng);
             let spare = Register(num_copies);
-            let result = sequentialize_register(&copies, spare);
+            let result = sequentialize_register(&copies, Some(spare)).unwrap();
             let mut sequential_result = execute_sequential(&result);
             // remove the spare register from the result.
             sequential_result.remove(&spare);

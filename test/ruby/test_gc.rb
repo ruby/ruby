@@ -114,6 +114,51 @@ class TestGc < Test::Unit::TestCase
     GC.start
   end
 
+  def test_gc_config_disable_major_gc_start_minor_does_not_age
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+
+    assert_separately(%w[-robjspace], __FILE__, __LINE__, <<~RUBY)
+      GC.config(rgengc_allow_full_mark: false)
+      major_count = GC.stat(:major_gc_count)
+
+      obj = Object.new
+      4.times { GC.start(full_mark: false) }
+
+      assert_equal major_count, GC.stat(:major_gc_count)
+      assert_not_include ObjectSpace.dump(obj), '"old":true'
+    RUBY
+  end
+
+  def test_gc_config_disable_major_keeps_need_major_by
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+
+    assert_separately([], __FILE__, __LINE__, <<~RUBY)
+      GC.start
+      GC.config(rgengc_allow_full_mark: false)
+      major_count = GC.stat(:major_gc_count)
+
+      # Grow malloc memory until a major GC is requested (by oldmalloc).
+      keep = []
+      until GC.latest_gc_info(:need_major_by)
+        keep << "x" * (1 << 20)
+        flunk "a major GC was never requested" if keep.size > 512
+        GC.start(full_mark: false)
+      end
+
+      # The request must survive minor GCs: it is how the application learns it has
+      # to run a major GC itself.
+      20.times do
+        GC.start(full_mark: false)
+        assert_not_nil GC.latest_gc_info(:need_major_by)
+        assert_nil GC.latest_gc_info(:major_by)
+      end
+      assert_equal major_count, GC.stat(:major_gc_count)
+
+      GC.start
+      assert_nil GC.latest_gc_info(:need_major_by)
+    RUBY
+  end
+
   def test_gc_config_implementation
     omit unless /darwin|linux/.match(RUBY_PLATFORM)
 
@@ -590,7 +635,6 @@ class TestGc < Test::Unit::TestCase
       GC.stat(before, process: true)
       GC.enable
 
-      # Only one: it sets need_major_by, and an explicit GC.start re-allows majors.
       GC.start(full_mark: false, immediate_sweep: true)
       after = GC.stat(process: true)
 
@@ -1912,6 +1956,29 @@ class TestGc < Test::Unit::TestCase
         assert_operator after - before, :>=, 1
       end
       r.send(:done)
+    RUBY
+  end
+
+  def test_global_gc_settling_lazy_sweep_frees_generic_ivars
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~'RUBY', timeout: 120)
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |port|
+        loop do
+          Array.new(200_000) { |i| s = "str#{i}"; s.instance_variable_set(:@a, i); s }.clear
+          GC.start(immediate_sweep: false, global: false)
+          port << :swept_lazily
+          break if Ractor.receive == :stop
+        end
+      end
+      20.times do |i|
+        port.receive
+        # Settles r's lazy sweep, which frees the strings and empties their pages
+        GC.start
+        GC.start
+        r << (i == 19 ? :stop : :go)
+      end
+      r.join
     RUBY
   end
 

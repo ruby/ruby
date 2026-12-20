@@ -199,23 +199,25 @@ udp_send_internal(VALUE v)
 static VALUE
 udp_send(int argc, VALUE *argv, VALUE sock)
 {
-    VALUE flags, host, port;
+    VALUE mesg, flags, host, port;
     struct udp_send_arg arg;
     VALUE ret;
 
     if (argc == 2 || argc == 3) {
         return rsock_bsock_send(argc, argv, sock);
     }
-    rb_scan_args(argc, argv, "4", &arg.sarg.mesg, &flags, &host, &port);
+    rb_scan_args(argc, argv, "4", &mesg, &flags, &host, &port);
 
-    StringValue(arg.sarg.mesg);
+    StringValue(mesg);
     GetOpenFile(sock, arg.fptr);
     arg.sarg.fd = arg.fptr->fd;
     arg.sarg.flags = NUM2INT(flags);
     arg.res = rsock_addrinfo(host, port, rsock_fd_family(arg.fptr->fd), SOCK_DGRAM, 0, Qnil);
+    arg.sarg.mesg = rb_str_no_gvl_safe_acquire(mesg);
     ret = rb_ensure(udp_send_internal, (VALUE)&arg,
                     rsock_freeaddrinfo, (VALUE)arg.res);
     if (!ret) rsock_sys_fail_host_port("sendto(2)", host, port);
+    rb_str_no_gvl_safe_release(mesg, arg.sarg.mesg);
     return ret;
 }
 

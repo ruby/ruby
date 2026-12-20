@@ -47,6 +47,17 @@ class TestRipper::Sexp < Test::Unit::TestCase
     assert_equal 'exit', search_sexp(:@ident, search_sexp(:paren, sexp))[1], '[Bug #18988]'
   end
 
+  def test_regexp_named_capture_under_gc_stress
+    # Names not interned yet, so interning each of them allocates while the
+    # names of the Regexp made from the literal are walked.
+    names = (1..20).map {|i| "ripper_named_capture_#{i}"}
+    src = "/#{names.map {|n| "(?<#{n}>.)?"}.join}/ =~ ''; #{names.join('; ')}"
+    sexp = EnvUtil.under_gc_stress {Ripper.sexp(src)}
+    _, (_, *stmts) = sexp
+    assert_equal(names.map {|n| [:var_ref, n]},
+                 stmts.map {|type, (_, name)| [type, name]})
+  end
+
   def test_heredoc_content
     sexp = Ripper.sexp("<<E\nfoo\nE")
     assert_equal "foo\n", search_sexp(:@tstring_content, sexp)[1]

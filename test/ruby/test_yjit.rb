@@ -1121,6 +1121,36 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_super_in_block_self_switch
+    # [Bug #22562] Compile `super` in a block with a `self` that passes the
+    # is-a check, then run the same code with `self` switched to an Integer.
+    test_src = <<~'RUBY'
+      module SelfSwitchFirst
+        def first(new_self) = new_self.instance_exec { super() }
+      end
+
+      class SuperSelfSwitch < Array
+        include SelfSwitchFirst
+      end
+
+      obj = SuperSelfSwitch.new.push(:elem)
+      obj.first(obj)
+      result = [obj.first(obj)]
+      begin
+        obj.first(0)
+      rescue TypeError => e
+        result << e.message[/\w+ \(expected \w+\)/]
+      end
+      result
+    RUBY
+    stats = assert_compiles(
+      test_src,
+      result: [:elem, "Integer (expected Array)"],
+      exits: { invokesuper: 1 }
+    )
+    assert_equal(1, stats[:guard_invokesuper_self_not_kind_of])
+  end
+
   def test_bmethod_super_block_forwarding
     # super() in a block method forwards the block handler of environment
     # it is in. In this test, the block is in a class, which never has

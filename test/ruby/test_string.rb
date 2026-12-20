@@ -109,6 +109,15 @@ class TestString < Test::Unit::TestCase
     }
   end
 
+  def test_new_capacity_without_super
+    klass = Class.new(String) { def initialize(*) = nil }
+    str = klass.new(capacity: 4096)
+    assert_equal("", str)
+    assert_predicate(str, :ascii_only?)
+    assert_equal('""', str.inspect)
+    assert_equal("", str.encode(Encoding::UTF_8))
+  end
+
   def test_initialize_memory_leak
     return unless @cls == String
 
@@ -1342,7 +1351,7 @@ class TestString < Test::Unit::TestCase
     return unless @cls == String
 
     target = eval('"abcdefghij"')
-    with_chilled_string_warning(proc {target.replace("\xff\xfe\xfd".b)}) do
+    EnvUtil.with_chilled_string_warning(proc {target.replace("\xff\xfe\xfd".b)}) do
       target << target
       assert_equal("\xff\xfe\xfd\xff\xfe\xfd".b, target)
     end
@@ -1352,7 +1361,7 @@ class TestString < Test::Unit::TestCase
     return unless @cls == String
 
     target = eval('"abcd"')
-    with_chilled_string_warning(proc {target.force_encoding(Encoding::UTF_32BE)}) do
+    EnvUtil.with_chilled_string_warning(proc {target.force_encoding(Encoding::UTF_32BE)}) do
       target.__send__(:initialize, capacity: 4096)
       target << ("\0\0\0D" * 1024).force_encoding(Encoding::UTF_32BE)
       assert_equal(Encoding::UTF_32BE, target.encoding)
@@ -1367,7 +1376,7 @@ class TestString < Test::Unit::TestCase
 
     target = eval('"abcdefghij"') # chilled string
     value = "x" * 200
-    with_chilled_string_warning(proc {value.replace("w" * 100_000)}) do
+    EnvUtil.with_chilled_string_warning(proc {value.replace("w" * 100_000)}) do
       target.append_as_bytes(value, 0x41, value)
       assert_equal("abcdefghij" + "w" * 100_000 + "A" + "w" * 100_000, target)
     end
@@ -1377,14 +1386,14 @@ class TestString < Test::Unit::TestCase
     target = eval(<<~STR)       # chilled string
     "#{("A"*63+"\n")*128}"      # 64*128 = 8192
     STR
-    with_chilled_string_warning(proc {target.clear; target << ("B" * 1024)}) do
+    EnvUtil.with_chilled_string_warning(proc {target.clear; target << ("B" * 1024)}) do
       assert_raise(IndexError) {target.__send__(op, *args)}
     end
   end
 
   def test_modify_chilled_string_in_warning
     target = eval('"abcdefghij"')
-    with_chilled_string_warning(proc {target.replace("B" * 1_000)}) do
+    EnvUtil.with_chilled_string_warning(proc {target.replace("B" * 1_000)}) do
       target[0, 2] = ""
       assert_equal("B" * 998, target)
     end
@@ -2072,6 +2081,15 @@ class TestString < Test::Unit::TestCase
     assert_raise(TypeError) { S("\x00").bitwise_or(Object.new) }
     assert_raise(FrozenError) { S("\x00").freeze.bitwise_not! }
     assert_raise(FrozenError) { S("\x00").freeze.bitwise_xor!(S("\x00")) }
+
+    n = 4_194_304
+    all_assertions_foreach(%w[and or xor]) do |op|
+      other = "C" * n
+      target = eval("'#{'A' * n}'") # chilled string literal, size n
+      EnvUtil.with_chilled_string_warning(proc {other.clear}) do
+        assert_raise(ArgumentError) {target.__send__("bitwise_#{op}!", other)}
+      end
+    end
   end
 
   def test_each_codepoint
@@ -2506,6 +2524,25 @@ class TestString < Test::Unit::TestCase
     assert_equal('a[\&]c', S('abc').gsub(/b/, "b" => '[\&]'))
     assert_equal('aBcaBc', S('abcabc').gsub(/b/, Hash.new {|h, k| h[k] = k.upcase }))
     assert_equal('aBcDEf', S('abcdef').gsub(/de|b/, "b" => "B", "de" => "DE"))
+  end
+
+  def test_gsub_hash_with_redefined_eql
+    assert_separately([], <<~'RUBY')
+      class String
+        alias _orig_eq ==
+        def ==(other) = _orig_eq(other)
+        alias _orig_eql? eql?
+        def eql?(other)
+          ($keys ||= []) << self
+          _orig_eql?(other)
+        end
+      end
+      h = { Class.new(String).new("a") => "x" }
+      assert_equal("xbx", "aba".gsub(/a/, h))
+      20.times { Array.new(100) { "q" * 50 } }
+      GC.start
+      assert_equal(["a", "a"], $keys)
+    RUBY
   end
 
   def test_hash

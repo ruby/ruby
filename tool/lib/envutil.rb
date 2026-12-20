@@ -437,6 +437,25 @@ module EnvUtil
   end
   module_function :labeled_class
 
+  def with_chilled_string_warning(hook)
+    return unless RUBY_ENGINE == "ruby" and RUBY_VERSION >= "3.4."
+    deprecated = Warning[:deprecated]
+    Warning.define_singleton_method(:warn) do |message, category: nil, **|
+      next unless category == :deprecated
+      next unless message.include?("literal string will be frozen")
+      hook.call(message)
+      nil
+    end
+    begin
+      Warning[:deprecated] = true
+      yield
+    ensure
+      Warning[:deprecated] = deprecated
+      Warning.singleton_class.remove_method(:warn)
+    end
+  end
+  module_function :with_chilled_string_warning
+
   if /darwin/ =~ RUBY_PLATFORM
     DIAGNOSTIC_REPORTS_PATH = File.expand_path("~/Library/Logs/DiagnosticReports")
     DIAGNOSTIC_REPORTS_TIMEFORMAT = '%Y-%m-%d-%H%M%S'

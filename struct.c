@@ -326,8 +326,7 @@ static bool
 data_initialize_default_p(VALUE klass)
 {
     const rb_callable_method_entry_t *cme = rb_callable_method_entry(klass, idInitialize);
-    return cme && cme->def->type == VM_METHOD_TYPE_CFUNC &&
-        cme->def->body.cfunc.func == (rb_cfunc_t)rb_data_initialize_m;
+    return cme && METHOD_ENTRY_CFUNC_EQL_P(cme, rb_data_initialize_m);
 }
 
 static VALUE

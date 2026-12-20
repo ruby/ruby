@@ -7,9 +7,10 @@ module Gem
       # literal unless preceded by a space (which would start a comment).
       # Like Psych, spaces and tabs may separate the ":" from the value.
       MAPPING_KEY_RE = /\G((?:[^#:\s]|:[^ \t])(?:[^#:]|:[^ \t]|(?<=[^ ])#)*):(?:[ \t]+(.*))?$/
-      # A quoted mapping key followed by ":". A whole-line quoted scalar
-      # cannot match because its closing quote is at the end of the line.
-      QUOTED_KEY_RE = /\G("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'):(?:[ \t]+(.*))?$/
+      # A quoted mapping key, optionally tagged with "!", followed by ":".
+      # A whole-line quoted scalar cannot match because its closing quote is
+      # at the end of the line.
+      QUOTED_KEY_RE = /\G(?:! )?("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'):(?:[ \t]+(.*))?$/
       # An entry of a flow sequence. A quoted entry may contain commas.
       FLOW_SEQUENCE_ENTRY_RE = /"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,\s](?:[^,]*[^,\s])?/
       SEQUENCE_ENTRY_RE = /\G-(?: |\z)/
@@ -147,10 +148,11 @@ module Gem
         elsif QUOTED_KEY_RE.match?(line, pos)
           # A mapping whose key is quoted, e.g. '"have: colon": value'.
           parse_mapping(indent, anchor)
-        elsif (/\G"/.match?(line, pos) && line.end_with?("\"")) ||
-              (/\G'/.match?(line, pos) && line.end_with?("'"))
-          # A whole-line quoted scalar, e.g. '"system: foo: bar"'. It may
-          # contain ": ", so it must be checked before MAPPING_KEY_RE.
+        elsif (/\G(?:! )?"/.match?(line, pos) && line.end_with?("\"")) ||
+              (/\G(?:! )?'/.match?(line, pos) && line.end_with?("'"))
+          # A whole-line quoted scalar, e.g. '"system: foo: bar"' or
+          # "! 'pg: foo'". It may contain ": ", so it must be checked before
+          # MAPPING_KEY_RE.
           parse_plain_scalar(indent, anchor)
         elsif MAPPING_KEY_RE.match?(line, pos) && !RUBY_OBJECT_TAG_RE.match?(line, pos)
           parse_mapping(indent, anchor)
@@ -348,7 +350,9 @@ module Gem
       def fold_quoted_lines(val, indent)
         open = OPEN_QUOTED_RE.match(val)
         breaks = +""
-        while open && @lines.any? && (BLANK_RE.match?(@lines[0]) || current_indent > indent)
+        # Old Psych wrote the closing quote of a scalar ending with a line
+        # break at column 0, whatever the indentation of its key.
+        while open && @lines.any? && (BLANK_RE.match?(@lines[0]) || current_indent > indent || @lines[0] == val[0])
           line = @lines.shift.strip
           next breaks << "\n" if line.empty?
 

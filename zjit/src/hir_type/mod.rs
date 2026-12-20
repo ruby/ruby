@@ -446,7 +446,7 @@ impl Type {
 
     pub fn has_value(&self, val: Const) -> bool {
         match (self.spec(), val) {
-            (Specialization::Object(v1), Const::Value(v2)) => v1 == v2,
+            (_, Const::Value(v1)) => self.ruby_object().is_some_and(|v2| v2 == v1),
             (Specialization::Int(v1), Const::CBool(v2)) if self.is_subtype(types::CBool) => v1 == (v2 as u64),
             (Specialization::Int(v1), Const::CInt8(v2)) if self.is_subtype(types::CInt8) => v1 == (v2 as u64),
             (Specialization::Int(v1), Const::CInt16(v2)) if self.is_subtype(types::CInt16) => v1 == (v2 as u64),
@@ -1238,5 +1238,34 @@ mod tests {
         assert!(!types::CInt8.has_value(Const::CInt8(42)));
         assert!(!types::CBool.has_value(Const::CBool(true)));
         assert!(!types::CShape.has_value(Const::CShape(crate::cruby::ShapeId(0x1234))));
+
+        // nil/true/false: singleton types with no Object specialization still have one value
+        assert!(types::NilClass.has_value(Const::Value(Qnil)));
+        assert!(!types::NilClass.has_value(Const::Value(Qtrue)));
+        assert!(!types::NilClass.has_value(Const::Value(Qfalse)));
+
+        assert!(types::TrueClass.has_value(Const::Value(Qtrue)));
+        assert!(!types::TrueClass.has_value(Const::Value(Qnil)));
+        assert!(!types::TrueClass.has_value(Const::Value(Qfalse)));
+
+        assert!(types::FalseClass.has_value(Const::Value(Qfalse)));
+        assert!(!types::FalseClass.has_value(Const::Value(Qnil)));
+        assert!(!types::FalseClass.has_value(Const::Value(Qtrue)));
+        assert!(!types::Empty.has_value(Const::Value(Qfalse)));
+
+        // Same through from_value
+        assert!(Type::from_value(Qnil).has_value(Const::Value(Qnil)));
+        assert!(Type::from_value(Qtrue).has_value(Const::Value(Qtrue)));
+        assert!(Type::from_value(Qfalse).has_value(Const::Value(Qfalse)));
+
+        // A Ruby true is not a C bool
+        assert!(!types::TrueClass.has_value(Const::CBool(true)));
+        assert!(!types::FalseClass.has_value(Const::CBool(false)));
+
+        // Unions don't have a single value
+        assert!(!types::BoolExact.has_value(Const::Value(Qtrue)));
+        assert!(!types::BoolExact.has_value(Const::Value(Qfalse)));
+        assert!(!types::NilClass.union(types::FalseClass).has_value(Const::Value(Qnil)));
+        assert!(!types::NilClass.union(types::FalseClass).has_value(Const::Value(Qfalse)));
     }
 }
