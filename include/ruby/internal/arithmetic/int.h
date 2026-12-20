@@ -89,8 +89,10 @@ long rb_fix2int(VALUE num);
  *
  * @param[in]  num             Something numeric.
  * @exception  rb_eTypeError   `num` is not a numeric.
- * @exception  rb_eRangeError  `num` is out of range of `unsigned int`.
+ * @exception  rb_eRangeError  `num` is out of range.  For integers, the
+ *                             accepted range is `[INT_MIN, UINT_MAX]`.
  * @return     The passed value converted into C's `unsigned long`.
+ * @note       Negative integers are converted modulo `ULONG_MAX + 1`.
  *
  * @internal
  *
@@ -98,6 +100,28 @@ long rb_fix2int(VALUE num);
  * the value is out  of `unsigned int`.  This seems to be due  to the fact that
  * Matz  favoured K&R  before, and  his  machine at  that moment  was an  ILP32
  * architecture.
+ *
+ * It is  also strange that  it raises for  some negative value  while silently
+ * takes others  modulo.  An interesting tidbit  is that this function  did not
+ * always behave this way historically.
+ *
+ * - Before even  rb_num2int() was  introduced, #NUM2UINT  used to  just accept
+ *   negative values.
+ *
+ * - 045eb9773e37dbe31c5ff595d380beb71ac6286 introduced this function.  At this
+ *   point rb_num2uint() accepted `[LONG_MIN, UINT_MAX]` (strange).
+ *
+ * - @akr noticed this behaviour in `[ruby-dev:33683]`.
+ *
+ * - @matz replied  that accepting  negative values  "could be  intentional" in
+ *   `[ruby-dev:35344]`, while he never revealed the actual intention itself.
+ *
+ * - 6852eaaf0d69bc8f1b394cd63f2742e8da5cb67b fixed the range.
+ *
+ * - There  was   also  an   off-by-one  error   in  it,   and  was   fixed  in
+ *   74a13c76349b3b463514f60beb9f02c2ba301ad6.
+ *
+ * The test that comes with 74a13c7 effectively defined the current behaviour.
  */
 unsigned long rb_num2uint(VALUE num);
 
@@ -106,13 +130,19 @@ unsigned long rb_num2uint(VALUE num);
  *
  * @param[in]  num             Something numeric.
  * @exception  rb_eTypeError   `num` is not a numeric.
- * @exception  rb_eRangeError  `num` is out of range of `unsigned int`.
+ * @exception  rb_eRangeError  `num` is out of range. For integers, the
+ *                             accepted range is `[INT_MIN, UINT_MAX]`.
  * @return     The passed value converted into C's `unsigned long`.
+ * @note       Negative integers are converted modulo `ULONG_MAX + 1`.
  *
  * @internal
  *
  * This function seems to be a complete  waste of disk space.  @shyouhei has no
- * idea why this is a different thing from rb_num2short().
+ * idea why this is a different thing from rb_num2uint().
+ *
+ * It is  also strange  that it raises  for some negative  value while  not for
+ * others.   The  way  it  behaves  follows  the  same  historical  changes  as
+ * rb_num2uint().
  */
 unsigned long rb_fix2uint(VALUE num);
 RBIMPL_SYMBOL_EXPORT_END()
@@ -177,8 +207,17 @@ rb_num2int_inline(VALUE x)
  *
  * @param[in]  x               Something numeric.
  * @exception  rb_eTypeError   `x` is not a numeric.
- * @exception  rb_eRangeError  `x` is out of range of `unsigned int`.
+ * @exception  rb_eRangeError  `x` is out of range. For integers, the
+ *                             accepted range is `[INT_MIN, UINT_MAX]`.
  * @return     The passed value converted into C's `unsigned int`.
+ * @note       Negative integers are converted modulo `UINT_MAX + 1`.
+ *
+ * @internal
+ *
+ * This (some  negative numbers  become large unsigned  int while  others raise
+ * exceptions) has been THE behaviour of  this function.  It is strange, but we
+ * can no longer  change how it works at  this moment.  We have to  get by with
+ * it.
  */
 RBIMPL_ATTR_ARTIFICIAL()
 static inline unsigned int
@@ -198,11 +237,21 @@ RB_NUM2UINT(VALUE x)
 
 RBIMPL_ATTR_ARTIFICIAL()
 /**
- * Converts a Fixnum into C's `int`.
+ * Converts a Fixnum into C's `unsigned int`.
  *
- * @param[in]  x  Some Fixnum.
+ * @param[in]  x               Some Fixnum.
+ * @exception  rb_eRangeError  `x` is outside `[INT_MIN, UINT_MAX]`.
  * @pre        Must not pass anything other than a Fixnum.
- * @return     The passed value converted into C's `int`.
+ * @return     The passed value converted into C's `unsigned int`.
+ * @note       Negative integers are converted modulo `UINT_MAX + 1`.
+ *
+ * @internal
+ *
+ * This (some  negative numbers  become large unsigned  int while  others raise
+ * exceptions) has  been THE behaviour  of this  function.  The way  it behaves
+ * followed the same  historical changes as rb_num2uint().  It  is strange, but
+ * we can no longer change how it works at this moment.  We have to get by with
+ * it.
  */
 static inline unsigned int
 RB_FIX2UINT(VALUE x)

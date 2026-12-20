@@ -226,8 +226,9 @@ long rb_big2long(VALUE x);
  * Converts a bignum into C's `unsigned long`.
  *
  * @param[in]  x               A bignum.
- * @exception  rb_eRangeError  `x` is out of range of `unsigned long`.
+ * @exception  rb_eRangeError  `x` is outside `[LONG_MIN, ULONG_MAX]`.
  * @return     The passed value converted into C's `unsigned long`.
+ * @note       Negative values are converted modulo `ULONG_MAX + 1`.
  *
  * @internal
  *
@@ -255,8 +256,9 @@ LONG_LONG rb_big2ll(VALUE x);
  * Converts a bignum into C's `unsigned long long`.
  *
  * @param[in]  x               A bignum.
- * @exception  rb_eRangeError  `x` is out of range of `unsigned long long`.
+ * @exception  rb_eRangeError  `x` is outside `[LLONG_MIN, ULLONG_MAX]`.
  * @return     The passed value converted into C's `unsigned long long`.
+ * @note       Negative values are converted modulo `ULLONG_MAX + 1`.
  *
  * @internal
  *

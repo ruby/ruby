@@ -102,8 +102,17 @@ long rb_num2long(VALUE num);
  *
  * @param[in]  num             Something numeric.
  * @exception  rb_eTypeError   `num` is not a numeric.
- * @exception  rb_eRangeError  `num` is out of range of `unsigned long`.
+ * @exception  rb_eRangeError  `num` is out of range. For integers, the
+ *                             accepted range is `[LONG_MIN, ULONG_MAX]`.
  * @return     The passed value converted into C's `unsigned long`.
+ * @note       Negative integers are converted modulo `ULONG_MAX + 1`.
+ *
+ * @internal
+ *
+ * This (some  negative numbers become  large unsigned long while  others raise
+ * exceptions) has been THE behaviour of  this function.  It is strange, but we
+ * can no longer  change how it works at  this moment.  We have to  get by with
+ * it.
  */
 unsigned long rb_num2ulong(VALUE num);
 RBIMPL_SYMBOL_EXPORT_END()
@@ -160,17 +169,18 @@ rb_num2long_inline(VALUE x)
  *
  * @param[in]  x               Something numeric.
  * @exception  rb_eTypeError   `x` is not a numeric.
- * @exception  rb_eRangeError  `x` is out of range of `unsigned long`.
+ * @exception  rb_eRangeError  `x` is out of range. For integers, the
+ *                             accepted range is `[LONG_MIN, ULONG_MAX]`.
  * @return     The passed value converted into C's `unsigned long`.
+ * @note       Negative integers are converted modulo `ULONG_MAX + 1`.
+ * @see        https://bugs.ruby-lang.org/issues/9089
  *
  * @internal
  *
- * This  (negative fixnum  would become  a large  unsigned long  while negative
- * bignum  is an  exception)  has been  THE behaviour  of  NUM2ULONG since  the
- * beginning.  It is strange, but we can  no longer change how it works at this
- * moment.  We have to get by with it.
- *
- * @see https://bugs.ruby-lang.org/issues/9089
+ * This (some  negative numbers become  large unsigned long while  others raise
+ * exceptions) has been THE behaviour of  this function.  It is strange, but we
+ * can no longer  change how it works at  this moment.  We have to  get by with
+ * it.
  */
 static inline unsigned long
 rb_num2ulong_inline(VALUE x)
