@@ -18,6 +18,11 @@ static ID id_canonical;
 
 static void emit(yaml_emitter_t * emitter, yaml_event_t * event)
 {
+    if(!emitter->write_handler) {
+        yaml_event_delete(event);
+        rb_raise(rb_eTypeError, "uninitialized Psych::Emitter");
+    }
+
     if(!yaml_emitter_emit(emitter, event))
         rb_raise(rb_eRuntimeError, "%s", emitter->problem);
 }
@@ -90,6 +95,9 @@ static VALUE initialize(int argc, VALUE *argv, VALUE self)
     VALUE canonical;
 
     TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+
+    if(emitter->write_handler)
+        rb_raise(rb_eTypeError, "already initialized Psych::Emitter");
 
     if (rb_scan_args(argc, argv, "11", &io, &options) == 2) {
         line_width = rb_funcall(options, id_line_width, 0);
