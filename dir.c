@@ -580,18 +580,6 @@ opendir_without_gvl(const char *path)
 }
 
 static void
-close_dir_data(struct dir_data *dp)
-{
-    if (dp->dir) {
-        if (closedir(dp->dir) < 0) {
-            dp->dir = NULL;
-            rb_sys_fail("closedir");
-        }
-        dp->dir = NULL;
-    }
-}
-
-static void
 check_closedir(DIR *dirp)
 {
     if (closedir(dirp) < 0)
@@ -611,9 +599,11 @@ dir_initialize(rb_execution_context_t *ec, VALUE dir, VALUE dirname, VALUE enc)
     dirname = rb_str_encode_ospath(dirname);
     dirname = rb_str_dup_frozen(dirname);
 
+    rb_check_frozen(dir);
     TypedData_Get_Struct(dir, struct dir_data, &dir_data_type, dp);
-    close_dir_data(dp);
-    RB_OBJ_WRITE(dir, &dp->path, Qnil);
+    if (dp->dir || RTEST(dp->path) || dp->using_thread) {
+        rb_raise(rb_eTypeError, "already initialized %"PRIsVALUE, rb_obj_class(dir));
+    }
     dp->enc = fsenc;
     path = RSTRING_PTR(dirname);
     dp->dir = opendir_without_gvl(path);

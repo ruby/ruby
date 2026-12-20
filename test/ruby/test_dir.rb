@@ -248,6 +248,37 @@ class TestDir < Test::Unit::TestCase
     assert_raise(IOError) { d.scan { |*| d.close } }
   end
 
+  def test_reinitialize
+    d = Dir.new(@root)
+    assert_raise(TypeError) { d.send(:initialize, @root) }
+    assert_equal(@root, d.path)
+    d.close
+    assert_raise(TypeError) { d.send(:initialize, @root) }
+
+    d = Dir.new(@root).freeze
+    assert_raise(FrozenError) { d.send(:initialize, "/") }
+    assert_equal(@root, d.path)
+
+    d = Dir.allocate.freeze
+    assert_raise(FrozenError) { d.send(:initialize, @root) }
+  end
+
+  def test_reinitialize_while_iterating
+    d = Dir.new(@root)
+    count = 0
+    assert_raise(TypeError) do
+      d.each { count += 1; d.send(:initialize, @root) }
+    end
+    assert_equal(1, count)
+    d.close
+
+    d = Dir.new(@root)
+    assert_raise(TypeError) do
+      d.each_child { d.send(:initialize, @root) }
+    end
+    d.close
+  end
+
   def test_mkdir_parents
     Dir.mktmpdir do |dirname|
       assert_raise(Errno::EEXIST) {Dir.mkdir(dirname)}
