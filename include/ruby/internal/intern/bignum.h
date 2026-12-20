@@ -239,7 +239,7 @@ long rb_big2long(VALUE x);
  */
 unsigned long rb_big2ulong(VALUE x);
 
-/** @alias{rb_big2long} */
+/** @alias{rb_big2ulong} */
 #define rb_big2uint(x) rb_big2ulong(x)
 
 #if HAVE_LONG_LONG
