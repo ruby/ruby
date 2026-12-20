@@ -1717,7 +1717,9 @@ rb_str_no_gvl_safe_acquire(VALUE orig)
     if (str_no_gvl_safe_p(orig)) return orig;
     if (STR_SHARED_P(orig) &&
             !STR_EMBED_P(RSTRING(orig)->as.heap.aux.shared) &&
-            !STR_EMBEDDABLE_P(RSTRING_LEN(orig), 1)) {
+            !STR_EMBEDDABLE_P(RSTRING_LEN(orig), 1) &&
+            (!SHARABLE_MIDDLE_SUBSTRING ||
+                zero_filled(RSTRING_END(orig), TERM_LEN(orig)))) {
         return str_new_frozen_buffer(0, orig, FALSE);
     }
 
@@ -1726,15 +1728,20 @@ rb_str_no_gvl_safe_acquire(VALUE orig)
     /* Always set the STR_SHARED_ROOT to ensure it does not get re-embedded. */
     FL_SET(str, STR_SHARED_ROOT);
 
-    size_t capa = str_capacity(orig, TERM_LEN(orig));
+    rb_len_t len = RSTRING_LEN(orig);
+    int termlen = TERM_LEN(orig);
+    size_t capa = str_capacity(orig, termlen);
 
     /* If the string is embedded then we want to create a copy that is heap
      * allocated. If the string is shared then the shared root must be
      * embedded, so we want to create a copy. If the string is a shared root
      * then it must be embedded, so we want to create a copy. */
     if (STR_EMBED_P(orig) || FL_TEST_RAW(orig, STR_SHARED | STR_SHARED_ROOT | RSTRING_FSTR)) {
-        RSTRING(str)->as.heap.ptr = str_heap_alloc_buffer(capa, TERM_LEN(orig));
-        memcpy(RSTRING(str)->as.heap.ptr, RSTRING_PTR(orig), capa);
+        /* The capacity of a shared string is its length, so copying it would
+         * leave out the terminator. Write the terminator explicitly. */
+        RSTRING(str)->as.heap.ptr = str_heap_alloc_buffer(capa, termlen);
+        memcpy(RSTRING(str)->as.heap.ptr, RSTRING_PTR(orig), len);
+        TERM_FILL(RSTRING(str)->as.heap.ptr + len, termlen);
     }
     else {
         /* orig must be heap allocated and not shared, so we can safely transfer
@@ -1752,8 +1759,8 @@ rb_str_no_gvl_safe_acquire(VALUE orig)
         }
     }
 
-    RSTRING(str)->len = RSTRING(orig)->len;
-    RSTRING(str)->as.heap.aux.capa = capa + (TERM_LEN(orig) - TERM_LEN(str));
+    RSTRING(str)->len = len;
+    RSTRING(str)->as.heap.aux.capa = capa + (termlen - TERM_LEN(str));
 
     return str;
 }
@@ -15561,8 +15568,7 @@ rb_str_rpartition(VALUE str, VALUE sep)
     }
     else {
         /* str may have been modified by #to_str above */
-        pos = rb_str_sublen(str, RSTRING_LEN(str));
-        pos = rb_str_rindex(str, sep, pos);
+        pos = rb_str_byterindex(str, sep, RSTRING_LEN(str));
         if (pos < 0) {
             goto failed;
         }

@@ -10,7 +10,7 @@ minitest            6.1.0  https://github.com/minitest/minitest
 power_assert        3.1.1   https://github.com/ruby/power_assert
 rake                13.4.2  https://github.com/ruby/rake
 test-unit           3.8.0   https://github.com/test-unit/test-unit
-rexml               3.4.8   https://github.com/ruby/rexml
+rexml               3.4.9   https://github.com/ruby/rexml
 rss                 0.3.4   https://github.com/ruby/rss
 net-imap            0.7.0   https://github.com/ruby/net-imap
 net-smtp            0.5.2   https://github.com/ruby/net-smtp
@@ -18,7 +18,7 @@ matrix              0.4.3   https://github.com/ruby/matrix
 prime               0.1.4   https://github.com/ruby/prime
 rbs                 4.3.0   https://github.com/ruby/rbs
 typeprof            0.33.2  https://github.com/ruby/typeprof
-debug               1.12.0  https://github.com/ruby/debug
+debug               1.13.2  https://github.com/ruby/debug
 racc                1.8.1   https://github.com/ruby/racc
 mutex_m             0.3.0   https://github.com/ruby/mutex_m
 getoptlong          0.2.1   https://github.com/ruby/getoptlong

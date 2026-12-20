@@ -2439,6 +2439,13 @@ class TestTranscode < Test::Unit::TestCase
     assert_equal("a\n?", "a\r\u2661".encode("US-ASCII", newline: :lf, undef: :replace))
   end
 
+  def test_replacement_for_invalid_utf8_mac
+    s = "\x9F".b.force_encoding("UTF8-MAC")
+    assert_equal("\u3042".encode("EUC-JP"), s.encode("EUC-JP", invalid: :replace, replace: "\u3042"))
+    s = "ab\x9Fcd".b.force_encoding("UTF8-MAC")
+    assert_equal("ab\u3013cd".encode("Shift_JIS"), s.encode("Shift_JIS", invalid: :replace, replace: "\u3013"))
+  end
+
   def test_ractor_lazy_load_encoding
     assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
     begin;

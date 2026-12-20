@@ -1660,6 +1660,25 @@ rb_econv_insert_output(rb_econv_t *ec,
     if (len == 0)
         return 0;
 
+    /* Find where to insert: the first encoder from the failed transcoder on. */
+    last_trans_index = ec->num_trans-1;
+    trans_index = last_trans_index;
+    if (ec->last_error.error_tc) {
+        while (0 < trans_index && ec->elems[trans_index].tc != ec->last_error.error_tc)
+            trans_index--;
+    }
+    while (trans_index < last_trans_index &&
+           ec->elems[trans_index].tc->transcoder->asciicompat_type != asciicompat_encoder)
+        trans_index++;
+
+    /* Use the input encoding of that transcoder if it is in the middle of the chain. */
+    if (0 <= trans_index && trans_index < last_trans_index) {
+        const rb_transcoder *tr = ec->elems[trans_index].tc->transcoder;
+        if (!DECORATOR_P(tr->src_encoding, tr->dst_encoding))
+            insert_encoding = tr->src_encoding;
+    }
+
+    /* Convert str to that encoding. */
     if (encoding_equal(insert_encoding, str_encoding)) {
         insert_str = str;
         insert_len = len;
@@ -1672,16 +1691,6 @@ rb_econv_insert_output(rb_econv_t *ec,
     }
 
     need = insert_len;
-
-    last_trans_index = ec->num_trans-1;
-    trans_index = last_trans_index;
-    if (ec->last_error.error_tc) {
-        while (0 < trans_index && ec->elems[trans_index].tc != ec->last_error.error_tc)
-            trans_index--;
-    }
-    while (trans_index < last_trans_index &&
-           ec->elems[trans_index].tc->transcoder->asciicompat_type != asciicompat_encoder)
-        trans_index++;
 
     if (ec->num_trans == 0) {
         tc = NULL;

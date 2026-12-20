@@ -471,6 +471,7 @@ ignored_char_p(const char *p, const char *e, rb_encoding *enc)
 struct apply_filename {
     const char *ptr;
     VALUE path;
+    VALUE tmp;
 };
 
 struct apply_arg {
@@ -520,11 +521,15 @@ apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg,
         VALUE path = rb_get_path(argv[aa->i]);
 
         path = rb_str_encode_ospath(path);
-        aa->fn[aa->i].ptr = RSTRING_PTR(path);
         aa->fn[aa->i].path = path;
+        aa->fn[aa->i].tmp = rb_str_no_gvl_safe_acquire(path);
+        aa->fn[aa->i].ptr = RSTRING_PTR(aa->fn[aa->i].tmp);
     }
 
     int result = IO_WITHOUT_GVL_INT(no_gvl_apply2files, aa);
+    for (int i = 0; i < argc; i++) {
+        rb_str_no_gvl_safe_release(aa->fn[i].path, aa->fn[i].tmp);
+    }
     if (result < 0) {
         VALUE path = aa->fn[aa->i].path;
         result = aa->errnum;
@@ -3901,7 +3906,7 @@ lchown_internal(const char *path, void *arg)
  *  File.lchown(1000, 1000, 'link') # => 1
  *  # Capture new statuses.
  *  fstat1 = File.stat('t.tmp')
- *  lstat1 = File.stat('link')
+ *  lstat1 = File.lstat('link')
  *  # User id and group id for file not changed..
  *  fstat1.uid # => 0
  *  fstat1.gid # => 0
