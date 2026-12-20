@@ -312,6 +312,12 @@ module Random::Formatter
   #   prng.choose([*'0'..'9'], 5)  #=> "27309"
   private def choose(source, n)
     size = source.size
+    if size < 2
+      # The loops below pack digits in base +size+, which needs at least
+      # two characters; with fewer, the first loop never ends.
+      raise ArgumentError, "empty character list" if size == 0
+      return 0 < n ? source.join('') * n : ''.dup
+    end
     m = 1
     limit = size
     while limit * size <= 0x100000000
