@@ -457,11 +457,11 @@ They are still available on rubygems.org and can be installed with
 * test-unit 3.8.0
   * 3.7.5 to [3.7.6][test-unit-3.7.6], [3.7.7][test-unit-3.7.7], [3.7.8][test-unit-3.7.8], [3.7.9][test-unit-3.7.9], [3.8.0][test-unit-3.8.0]
 * rexml 3.4.9
-  * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6], [v3.4.7][rexml-v3.4.7], [v3.4.8][rexml-v3.4.8]
+  * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6], [v3.4.7][rexml-v3.4.7], [v3.4.8][rexml-v3.4.8], [v3.4.9][rexml-v3.4.9]
 * rss 0.3.4
   * 0.3.2 to [0.3.3][rss-0.3.3], [0.3.4][rss-0.3.4]
 * net-imap 0.7.0
-  * 0.6.2 to [v0.6.3][net-imap-v0.6.3], [v0.6.4][net-imap-v0.6.4], [v0.6.4.1][net-imap-v0.6.4.1], [v0.6.5][net-imap-v0.6.5], [v0.6.6][net-imap-v0.6.6], [v0.6.7][net-imap-v0.6.7], [v0.6.8][net-imap-v0.6.8], [v0.6.9][net-imap-v0.6.9]
+  * 0.6.2 to [v0.6.3][net-imap-v0.6.3], [v0.6.4][net-imap-v0.6.4], [v0.6.4.1][net-imap-v0.6.4.1], [v0.6.5][net-imap-v0.6.5], [v0.6.6][net-imap-v0.6.6], [v0.6.7][net-imap-v0.6.7], [v0.6.8][net-imap-v0.6.8], [v0.6.9][net-imap-v0.6.9], [v0.6.10][net-imap-v0.6.10], [v0.7.0][net-imap-v0.7.0]
 * net-smtp 0.5.2
   * 0.5.1 to [v0.5.2][net-smtp-v0.5.2]
 * rbs 4.3.0
@@ -493,8 +493,9 @@ They are still available on rubygems.org and can be installed with
 * irb 1.19.0
   * 1.16.0 to [v1.17.0][irb-v1.17.0], [v1.18.0][irb-v1.18.0], [v1.19.0][irb-v1.19.0]
 * reline 0.8.0
-  * 0.6.3 to [v0.7.0][reline-v0.7.0]
+  * 0.6.3 to [v0.7.0][reline-v0.7.0], [v0.8.0][reline-v0.8.0]
 * fiddle 1.1.9
+  * 1.1.8 to [v1.1.9][fiddle-v1.1.9]
 
 ### RubyGems and Bundler
 
@@ -1371,6 +1372,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [rexml-v3.4.6]: https://github.com/ruby/rexml/releases/tag/v3.4.6
 [rexml-v3.4.7]: https://github.com/ruby/rexml/releases/tag/v3.4.7
 [rexml-v3.4.8]: https://github.com/ruby/rexml/releases/tag/v3.4.8
+[rexml-v3.4.9]: https://github.com/ruby/rexml/releases/tag/v3.4.9
 [rss-0.3.3]: https://github.com/ruby/rss/releases/tag/0.3.3
 [rss-0.3.4]: https://github.com/ruby/rss/releases/tag/0.3.4
 [net-imap-v0.6.3]: https://github.com/ruby/net-imap/releases/tag/v0.6.3
@@ -1381,6 +1383,8 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [net-imap-v0.6.7]: https://github.com/ruby/net-imap/releases/tag/v0.6.7
 [net-imap-v0.6.8]: https://github.com/ruby/net-imap/releases/tag/v0.6.8
 [net-imap-v0.6.9]: https://github.com/ruby/net-imap/releases/tag/v0.6.9
+[net-imap-v0.6.10]: https://github.com/ruby/net-imap/releases/tag/v0.6.10
+[net-imap-v0.7.0]: https://github.com/ruby/net-imap/releases/tag/v0.7.0
 [net-smtp-v0.5.2]: https://github.com/ruby/net-smtp/releases/tag/v0.5.2
 [rbs-v3.10.1]: https://github.com/ruby/rbs/releases/tag/v3.10.1
 [rbs-v3.10.2]: https://github.com/ruby/rbs/releases/tag/v3.10.2
@@ -1442,3 +1446,5 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [irb-v1.18.0]: https://github.com/ruby/irb/releases/tag/v1.18.0
 [irb-v1.19.0]: https://github.com/ruby/irb/releases/tag/v1.19.0
 [reline-v0.7.0]: https://github.com/ruby/reline/releases/tag/v0.7.0
+[reline-v0.8.0]: https://github.com/ruby/reline/releases/tag/v0.8.0
+[fiddle-v1.1.9]: https://github.com/ruby/fiddle/releases/tag/v1.1.9
