@@ -342,6 +342,23 @@ char_to_option(int c)
     return val;
 }
 
+static inline bool
+char_type_option_p(int c)
+{
+    switch (c) {
+      case 'a': case 'd': case 'u': return true;
+    }
+    return false;
+}
+
+static inline bool
+embeddable_option_p(int c, int inverse)
+{
+    if (char_to_option(c)) return true;
+    if (inverse) return false;
+    return char_type_option_p(c);
+}
+
 enum { OPTBUF_SIZE = 4 };
 
 static char *
@@ -866,15 +883,18 @@ rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, 
                     }
                     continue;
                 }
-                while (c == '-' || char_to_option(c)) {
-                    if (c == '-') negative = 1;
-                    else {
-                        has_option = 1;
-                        if (c == 'x') next_extended = !negative;
+                do {
+                    if (c == '-') {
+                        negative = 1;
                     }
-                    if (q == end) break;
-                    c = NEXT(q);
-                }
+                    else if (c == 'x') {
+                        next_extended = !negative;
+                    }
+                    else if (!embeddable_option_p(c, negative)) {
+                        break;
+                    }
+                    has_option = 1;
+                } while (q < end && (c = NEXT(q), 1));
                 if (c == ':') {
                     p = q;
                 }
@@ -909,7 +929,8 @@ rb_reg_str_with_term(VALUE re, int term)
     int options, opt;
     const int embeddable = ONIG_OPTION_MULTILINE|ONIG_OPTION_IGNORECASE|ONIG_OPTION_EXTEND;
     VALUE str = rb_str_buf_new2("(?");
-    char optbuf[OPTBUF_SIZE + 1]; /* for '-' */
+    char optbuf[OPTBUF_SIZE + 2]; /* for '-' and 'a/d/u' */
+    char char_type = 0;
     rb_encoding *enc = rb_enc_get(re);
 
     rb_reg_check(re);
@@ -928,6 +949,9 @@ rb_reg_str_with_term(VALUE re, int term)
                 opt = char_to_option((int )*ptr);
                 if (opt != 0) {
                     options |= opt;
+                }
+                else if (char_type_option_p(*ptr)) {
+                    char_type = *ptr; /* char_type is exclusive */
                 }
                 else {
                     break;
@@ -982,10 +1006,12 @@ rb_reg_str_with_term(VALUE re, int term)
             options = RREGEXP_PTR(re)->options;
             ptr = (UChar*)RREGEXP_SRC_PTR(re);
             len = RREGEXP_SRC_LEN(re);
+            char_type = 0;
         }
     }
 
     if (*option_to_str(optbuf, options)) rb_str_buf_cat2(str, optbuf);
+    if (char_type) rb_str_buf_cat(str, &char_type, 1);
 
     if ((options & embeddable) != embeddable) {
         optbuf[0] = '-';
@@ -4298,14 +4324,10 @@ escape_asis:
                                 extended_mode = local_extend == 1;
                                 goto fallthrough;
                             }
-                          case 'i':
-                          case 'm':
-                          case 'a':
-                          case 'd':
-                          case 'u':
-                            /* other option flags, ignored during scanning */
                             break;
                           default:
+                            /* other option flags, ignored during scanning */
+                            if (embeddable_option_p(*s, invert)) break;
                             /* other character, no extended flag change*/
                             goto fallthrough;
                         }
