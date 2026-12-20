@@ -855,6 +855,39 @@ class TestGc < Test::Unit::TestCase
     end
   end
 
+  def test_gc_parameter_oldobject_min_reclaim_ratio
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+
+    script = <<~RUBY
+      keep = Array.new(100_000) { Object.new }
+      4.times { GC.start }
+      forced = -> { GC.stat_heap.sum { |_, heap| heap[:force_major_gc_count] } }
+      grow = ->(n) { n.times { keep << Array.new(5_000) { Object.new } } }
+      count = forced.call
+      grow.call(60)
+      p forced.call - count
+      3.times { GC.start }
+      60.times { keep.pop }
+      GC.start
+      count = forced.call
+      grow.call(240)
+      p forced.call - count
+    RUBY
+
+    env = {"RUBY_GC_HEAP_GROWTH_FACTOR" => "1.1", "RUBY_GC_HEAP_OLDOBJECT_MIN_RECLAIM_RATIO" => "0"}
+    assert_in_out_err([env, "-W0", "-e", script]) do |out, err|
+      assert_empty err
+      assert_operator Integer(out[0]), :>, 0
+    end
+
+    env["RUBY_GC_HEAP_OLDOBJECT_MIN_RECLAIM_RATIO"] = "0.05"
+    assert_in_out_err([env, "-W0", "-e", script]) do |out, err|
+      assert_empty err
+      assert_equal 0, Integer(out[0])
+      assert_operator Integer(out[1]), :>, 0
+    end
+  end
+
   def test_gc_parameter_init_bytes
     omit "[Bug #21203] This test is flaky and intermittently failing now"
 

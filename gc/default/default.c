@@ -194,6 +194,9 @@ rb_hrtime_sub(rb_hrtime_t a, rb_hrtime_t b)
 #ifndef GC_HEAP_OLDOBJECT_LIMIT_FACTOR
 #define GC_HEAP_OLDOBJECT_LIMIT_FACTOR 2.0
 #endif
+#ifndef GC_HEAP_OLDOBJECT_MIN_RECLAIM_RATIO
+#define GC_HEAP_OLDOBJECT_MIN_RECLAIM_RATIO 0.05
+#endif
 
 #ifndef GC_HEAP_FREE_SLOTS_MIN_RATIO
 #define GC_HEAP_FREE_SLOTS_MIN_RATIO  0.20
@@ -296,6 +299,7 @@ typedef struct {
     double heap_free_slots_max_ratio;
     double uncollectible_wb_unprotected_objects_limit_ratio;
     double oldobject_limit_factor;
+    double oldobject_min_reclaim_ratio;
 
     size_t malloc_limit_min;
     size_t malloc_limit_max;
@@ -318,6 +322,7 @@ static ruby_gc_params_t gc_params = {
     GC_HEAP_FREE_SLOTS_MAX_RATIO,
     GC_HEAP_REMEMBERED_WB_UNPROTECTED_OBJECTS_LIMIT_RATIO,
     GC_HEAP_OLDOBJECT_LIMIT_FACTOR,
+    GC_HEAP_OLDOBJECT_MIN_RECLAIM_RATIO,
 
     GC_MALLOC_LIMIT_MIN,
     GC_MALLOC_LIMIT_MAX,
@@ -812,6 +817,9 @@ typedef struct rb_objspace {
         size_t collectible_wb_unprotected_objects;
         size_t old_objects;
         size_t old_objects_limit;
+        size_t old_objects_before_major;
+        size_t old_objects_survived;
+        int last_major_ineffective;
 
 #if RGENGC_ESTIMATE_OLDMALLOC
         size_t oldmalloc_increase_limit;
@@ -5938,8 +5946,13 @@ gc_sweep_finish_heap(rb_objspace_t *objspace, rb_heap_t *heap)
             else if (total_slots >= init_slots &&
                      swept_slots < min_free_slots * 7 / 8 &&
                      objspace->heap_pages.allocatable_bytes < (min_free_slots * 7 / 8 - swept_slots) * heap->slot_size) {
-                gc_needs_major_flags |= GPR_FLAG_MAJOR_BY_NOFREE;
-                heap->force_major_gc_count++;
+                if (objspace->rgengc.last_major_ineffective) {
+                    heap_allocatable_bytes_expand(objspace, heap, swept_slots, heap->total_slots, heap->slot_size);
+                }
+                else {
+                    gc_needs_major_flags |= GPR_FLAG_MAJOR_BY_NOFREE;
+                    heap->force_major_gc_count++;
+                }
             }
         }
     }
@@ -6609,6 +6622,7 @@ gc_aging(rb_objspace_t *objspace, VALUE obj)
         else if (is_full_marking(objspace)) {
             GC_ASSERT(RVALUE_PAGE_UNCOLLECTIBLE(page, obj) == FALSE);
             RVALUE_PAGE_OLD_UNCOLLECTIBLE_SET(objspace, page, obj);
+            page->objspace->rgengc.old_objects_survived++;
         }
     }
     check_rvalue_consistency(objspace, obj);
@@ -8052,7 +8066,7 @@ gc_marks_finish(rb_objspace_t *objspace)
                 if (objspace->profile.count - objspace->rgengc.last_major_gc < RVALUE_OLD_AGE) {
                     full_marking = TRUE;
                 }
-                else {
+                else if (!objspace->rgengc.last_major_ineffective) {
                     gc_report(1, objspace, "gc_marks_finish: next is full GC!!)\n");
                     gc_needs_major_flags |= GPR_FLAG_MAJOR_BY_NOFREE;
                 }
@@ -8061,6 +8075,15 @@ gc_marks_finish(rb_objspace_t *objspace)
             if (full_marking) {
                 heap_allocatable_bytes_expand(objspace, NULL, sweep_slots, total_slots, heaps[0].slot_size);
             }
+        }
+
+        if (is_full_marking(objspace)) {
+            size_t before = objspace->rgengc.old_objects_before_major;
+            size_t survived = objspace->rgengc.old_objects_survived;
+            size_t reclaimed = before > survived ? before - survived : 0;
+            objspace->rgengc.last_major_ineffective =
+                gc_params.oldobject_min_reclaim_ratio > 0.0 && before > 0 &&
+                reclaimed < (size_t)(before * gc_params.oldobject_min_reclaim_ratio);
         }
 
         if (full_marking) {
@@ -8427,6 +8450,8 @@ gc_marks_start(rb_objspace_t *objspace, int full_mark)
         }
         objspace->profile.major_gc_count++;
         objspace->rgengc.uncollectible_wb_unprotected_objects = 0;
+        objspace->rgengc.old_objects_before_major = objspace->rgengc.old_objects;
+        objspace->rgengc.old_objects_survived = 0;
         objspace->rgengc.old_objects = 0;
         objspace->rgengc.last_major_gc = objspace->profile.count;
         objspace->marked_slots = 0;
@@ -9988,6 +10013,8 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
         objspace->rgengc.uncollectible_wb_unprotected_objects = 0;
         objspace->rgengc.collectible_wb_unprotected_objects = 0;
         objspace->rgengc.old_objects = 0;
+        objspace->rgengc.old_objects_before_major = 0;
+        objspace->rgengc.last_major_ineffective = FALSE;
         objspace->profile.count++;
         objspace->profile.global_gc_count++;
         objspace->rgengc.last_major_gc = objspace->profile.count;
@@ -10279,6 +10306,8 @@ gc_make_mid_mark_objspace_absorbable(rb_objspace_t *src)
         gc_bitmaps_clear(objspace, &heaps[h], false);
     }
     objspace->rgengc.old_objects = 0;
+    objspace->rgengc.old_objects_before_major = 0;
+    objspace->rgengc.last_major_ineffective = FALSE;
     objspace->rgengc.uncollectible_wb_unprotected_objects = 0;
     objspace->rgengc.collectible_wb_unprotected_objects = 0;
     objspace->marked_slots = 0;
@@ -11900,6 +11929,7 @@ rb_gc_impl_set_params(void *objspace_ptr)
     get_envparam_double("RUBY_GC_HEAP_FREE_SLOTS_GOAL_RATIO", &gc_params.heap_free_slots_goal_ratio,
                         gc_params.heap_free_slots_min_ratio, gc_params.heap_free_slots_max_ratio, TRUE);
     get_envparam_double("RUBY_GC_HEAP_OLDOBJECT_LIMIT_FACTOR", &gc_params.oldobject_limit_factor, 0.0, 0.0, TRUE);
+    get_envparam_double("RUBY_GC_HEAP_OLDOBJECT_MIN_RECLAIM_RATIO", &gc_params.oldobject_min_reclaim_ratio, 0.0, 1.0, TRUE);
     get_envparam_double("RUBY_GC_HEAP_REMEMBERED_WB_UNPROTECTED_OBJECTS_LIMIT_RATIO", &gc_params.uncollectible_wb_unprotected_objects_limit_ratio, 0.0, 0.0, TRUE);
 
     if (get_envparam_size("RUBY_GC_MALLOC_LIMIT", &gc_params.malloc_limit_min, 0)) {
