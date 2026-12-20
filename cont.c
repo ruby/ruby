@@ -1108,6 +1108,11 @@ fiber_entry(struct coroutine_context * from, struct coroutine_context * to)
     ruby_thread_set_native(thread);
 #endif
 
+#if defined(COROUTINE_PTHREAD_CONTEXT) && defined(USE_SIGALTSTACK)
+    char altstack[16 * 1024]; // As RUBY_SIGALTSTACK_SIZE in signal.c.
+    sigaltstack(&(stack_t){.ss_sp = altstack, .ss_size = sizeof(altstack)}, NULL);
+#endif
+
     fiber_restore_thread(thread, fiber);
 
     rb_fiber_start(fiber);

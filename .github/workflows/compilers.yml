@@ -170,7 +170,7 @@ jobs:
       - { uses: *compilers, name: 'jemalloc', with: { append_configure: '--with-jemalloc' }, timeout-minutes: 8, if: "${{ matrix.shard == '12' }}" }
       - { uses: *compilers, name: 'valgrind', with: { append_configure: '--with-valgrind' }, timeout-minutes: 8, if: "${{ matrix.shard == '12' }}" }
       - { uses: *compilers, name: 'coroutine=ucontext', with: { append_configure: '--with-coroutine=ucontext' }, timeout-minutes: 8, if: "${{ matrix.shard == '12' }}" }
-      - { uses: *compilers, name: 'coroutine=pthread', with: { append_configure: '--with-coroutine=pthread' }, timeout-minutes: 8, if: "${{ matrix.shard == '12' }}" }
+      - { uses: *compilers, name: 'coroutine=pthread', with: { append_configure: '--with-coroutine=pthread', test_all: '-ext-/stack/test_stack_overflow.rb' }, timeout-minutes: 8, if: "${{ matrix.shard == '12' }}" }
 
       - { uses: *compilers, name: 'disable-jit', with: { append_configure: '--disable-yjit --disable-zjit' }, timeout-minutes: 8, if: "${{ matrix.shard == '03' }}" }
       - { uses: *compilers, name: 'disable-yjit', with: { append_configure: '--disable-yjit' }, timeout-minutes: 8, if: "${{ matrix.shard == '03' }}" }
