@@ -2533,9 +2533,11 @@ typedef union {
     VALUE (*fm1)(int, union { VALUE *x; const VALUE *y; } __attribute__((__transparent_union__)), VALUE);
 } __attribute__((__transparent_union__)) cfunc_type;
 # define make_cfunc_type(f) (cfunc_type){.anyargs = (VALUE (*)(ANYARGS))(f)}
+# define to_cfunc_t(f) (f).anyargs
 #else
-typedef VALUE (*cfunc_type)(ANYARGS);
+typedef rb_cfunc_t cfunc_type;
 # define make_cfunc_type(f) (cfunc_type)(f)
+# define to_cfunc_t(f) (f)
 #endif
 
 static inline bool
@@ -2557,11 +2559,7 @@ cfunc_equal(const rb_callable_method_entry_t *me, cfunc_type func)
 {
     VM_ASSERT(cfunc_p(me));
 
-#if __has_attribute(transparent_union)
-            return me->def->body.cfunc.func == func.anyargs;
-#else
-            return me->def->body.cfunc.func == func;
-#endif
+    return me->def->body.cfunc.func == to_cfunc_t(func);
 }
 
 static inline bool
