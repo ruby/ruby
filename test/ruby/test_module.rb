@@ -1957,6 +1957,24 @@ class TestModule < Test::Unit::TestCase
     assert_match(/: warning: previous definition of foo/, stderr)
   end
 
+  def test_method_redefinition_after_cache_invalidation
+    a = Class.new { def foo; end }
+    b = Class.new(a)
+    obj = b.new
+    obj.singleton_class
+    obj.foo
+
+    b.class_eval { def foo; end }
+
+    line = __LINE__+3
+    stderr = EnvUtil.verbose_warning do
+      a.class_eval do
+        def foo; end
+      end
+    end
+    assert_match(/:#{line}: warning: method redefined; discarding old foo/, stderr, '[Bug #22779]')
+  end
+
   def test_module_function_inside_method
     assert_warn(/calling module_function without arguments inside a method may not have the intended effect/, '[ruby-core:79751]') do
       Module.new do
