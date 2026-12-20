@@ -1591,7 +1591,12 @@ sort_by_uniform(VALUE *ptr, rb_len_t len, int uniformed)
             }
             return;
         }
-        ruby_qsort(ptr, len, 2*sizeof(VALUE), sort_by_num_cmp, 0);
+        for (i = 1; i < len; i++) {
+            if (sort_by_num_cmp(&ptr[2 * i], &ptr[2 * (i - 1)], 0) < 0) {
+                ruby_qsort(ptr, len, 2*sizeof(VALUE), sort_by_num_cmp, 0);
+                break;
+            }
+        }
         return;
     }
 
