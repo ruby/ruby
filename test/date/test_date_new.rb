@@ -402,6 +402,12 @@ class TestDateNew < Test::Unit::TestCase
     assert_in_delta(t, t2, t - z + 2)
   end
 
+  def test_initialize_frozen
+    d = Date.new(2001, 2, 3).freeze
+    assert_raise(FrozenError) { d.__send__(:initialize, 1990) }
+    assert_equal(Date.new(2001, 2, 3), d)
+  end
+
   def test_memsize
     require 'objspace'
     t = DateTime.now
