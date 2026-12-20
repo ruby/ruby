@@ -2429,6 +2429,9 @@ rb_copy_generic_ivar(VALUE dest, VALUE obj)
             return;
         }
 
+        /* The allocator may have set ivars on dest, the original's ones replace them. */
+        rb_free_generic_ivar(dest);
+
         shape_id_t initial_shape_id = rb_obj_shape_id(dest);
         shape_id_t dest_shape_id = rb_shape_rebuild(initial_shape_id, src_shape_id);
 
