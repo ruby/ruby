@@ -73,7 +73,7 @@ formatter =
   case @format
   when :changed, nil
     Proc.new {|last, changed|
-      changed || ""
+      "#{changed}"
     }
   when :revision_h
     Proc.new {|last, changed, modified, branch, title|
