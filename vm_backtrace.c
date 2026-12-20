@@ -1285,12 +1285,7 @@ backtrace_limit(VALUE self)
 static VALUE
 backtrace_clone(VALUE self)
 {
-    rb_backtrace_t *bt;
-    TypedData_Get_Struct(self, rb_backtrace_t, &backtrace_data_type, bt);
-
-    rb_backtrace_t *other_bt;
-    VALUE clone = backtrace_alloc_capa(bt->backtrace_size, &other_bt);
-
+    VALUE clone = rb_backtrace_dup(self);
     rb_obj_clone_setup(self, clone, Qfalse);
 
     return clone;
@@ -1303,23 +1298,6 @@ backtrace_dup(VALUE self)
     rb_notimplement();
 
     UNREACHABLE_RETURN(Qnil);
-}
-
-/* :nodoc: */
-static VALUE
-backtrace_initialize_copy(VALUE self, VALUE original)
-{
-    rb_backtrace_t *bt;
-    TypedData_Get_Struct(self, rb_backtrace_t, &backtrace_data_type, bt);
-
-    rb_backtrace_t *original_bt;
-    TypedData_Get_Struct(original, rb_backtrace_t, &backtrace_data_type, original_bt);
-
-    bt->backtrace_size = original_bt->backtrace_size;
-    MEMCPY(bt->backtrace, original_bt->backtrace, rb_backtrace_location_t, original_bt->backtrace_size);
-    rb_gc_writebarrier_remember(self);
-
-    return Qnil;
 }
 
 VALUE
@@ -1802,7 +1780,6 @@ Init_vm_backtrace(void)
 
     rb_define_method(rb_cBacktrace, "clone", backtrace_clone, 0);
     rb_define_method(rb_cBacktrace, "dup", backtrace_dup, 0);
-    rb_define_method(rb_cBacktrace, "initialize_copy", backtrace_initialize_copy, 1);
 
     /*
      *	An object representation of a stack frame, initialized by
