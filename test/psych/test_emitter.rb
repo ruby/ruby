@@ -258,5 +258,36 @@ module Psych
 
       assert_match(/\Ahello\n/, @out.string)
     end
+
+    def test_initialize_twice
+      omit "libyaml backend only" unless libyaml?
+
+      lib = File.expand_path("../../../lib", __FILE__)
+      assert_separately(["-I", lib, "-r", "psych"], __FILE__, __LINE__ + 1, <<~'RUBY')
+        emitter = Psych::Emitter.new(+"")
+        assert_raise_with_message(TypeError, /already initialized/) { emitter.send(:initialize, +"") }
+      RUBY
+    end
+
+    def test_uninitialized
+      omit "libyaml backend only" unless libyaml?
+
+      lib = File.expand_path("../../../lib", __FILE__)
+      assert_separately(["-I", lib, "-r", "psych"], __FILE__, __LINE__ + 1, <<~'RUBY')
+        emitter = Psych::Emitter.allocate
+        assert_raise_with_message(TypeError, /uninitialized/) { emitter.start_stream Psych::Nodes::Stream::UTF8 }
+        assert_raise_with_message(TypeError, /uninitialized/) { emitter.end_stream }
+      RUBY
+    end
+
+    def test_dup_is_uninitialized
+      omit "libyaml backend only" unless libyaml?
+
+      lib = File.expand_path("../../../lib", __FILE__)
+      assert_separately(["-I", lib, "-r", "psych", "-r", "stringio"], __FILE__, __LINE__ + 1, <<~'RUBY')
+        emitter = Psych::Emitter.new(StringIO.new).dup
+        assert_raise_with_message(TypeError, /uninitialized/) { emitter.start_stream Psych::Nodes::Stream::UTF8 }
+      RUBY
+    end
   end
 end
