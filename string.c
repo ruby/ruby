@@ -2394,9 +2394,14 @@ rb_str_alloc_enc_capa(VALUE klass, VALUE encoding, VALUE capacity)
     if (STR_EMBEDDABLE_P(capa, termlen)) {
         return str_alloc_embed(klass, capa + termlen);
     }
-    else {
-        return str_alloc_heap(klass);
-    }
+
+    VALUE str = str_alloc_heap(klass);
+
+    RSTRING(str)->as.heap.aux.capa = capa;
+    RSTRING(str)->as.heap.ptr = str_heap_alloc_buffer(capa, 1);
+    RSTRING(str)->as.heap.ptr[0] = '\0';
+
+    return str;
 }
 /* :nodoc: */
 VALUE
