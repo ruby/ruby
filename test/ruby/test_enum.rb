@@ -1431,7 +1431,8 @@ class TestEnumerable < Test::Unit::TestCase
     assert_kind_of(Rational, (1..10).sum(0r), bug22783)
     assert_equal(91/2r, (1...10).sum(1/2r), bug22783)
     assert_equal(0r, (5..1).sum(0r), bug22783)
-    assert_equal((1..10**20).sum + 1/3r, (1..10**20).sum(1/3r), bug22783)
+    # Too many elements to iterate: the formula must still be used, and the result stay exact.
+    assert_equal(15000000000000000000150000000000000000001/3r, (1..10**20).sum(1/3r), bug22783)
     assert_equal(Complex(55, 1), (1..10).sum(Complex(0, 1)), bug22783)
 
     money = Struct.new(:amount) do
