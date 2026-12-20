@@ -91,6 +91,33 @@ class TestEncodingConverter < Test::Unit::TestCase
     assert_not_include(encoding_list, name2)
   end
 
+  def test_initialize_reentrant
+    ec = Encoding::Converter.allocate
+    sname = Object.new
+    sname.define_singleton_method(:to_str) do
+      ec.send(:initialize, "UTF-8", "EUC-JP")
+      "UTF-8"
+    end
+    assert_raise_with_message(TypeError, "already initialized") {
+      ec.send(:initialize, sname, "ISO-8859-1")
+    }
+    assert_equal(Encoding::EUC_JP, ec.destination_encoding)
+    assert_equal("\xA4\xA2".force_encoding("EUC-JP"), ec.convert("\u3042"))
+  end
+
+  def test_initialize_reentrant_convpath
+    ec = Encoding::Converter.allocate
+    convpath = Object.new
+    convpath.define_singleton_method(:to_ary) do
+      ec.send(:initialize, "UTF-8", "EUC-JP")
+      [["UTF-8", "ISO-8859-1"]]
+    end
+    assert_raise_with_message(TypeError, "already initialized") {
+      ec.send(:initialize, convpath)
+    }
+    assert_equal(Encoding::EUC_JP, ec.destination_encoding)
+  end
+
   def test_newline_converter_with_ascii_incompatible
     assert_nothing_raised {
       Encoding::Converter.new("UTF-8", "UTF-16BE", Encoding::Converter::UNIVERSAL_NEWLINE_DECORATOR)
