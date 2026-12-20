@@ -52,8 +52,17 @@ short rb_num2short(VALUE num);
  *
  * @param[in]  num             Something numeric.
  * @exception  rb_eTypeError   `num` is not a numeric.
- * @exception  rb_eRangeError  `num` is out of range of `unsigned short`.
+ * @exception  rb_eRangeError  `num` is out of range. For integers, the
+ *                             accepted range is `[SHRT_MIN, USHRT_MAX]`.
  * @return     The passed value converted into C's `unsigned short`.
+ * @note       Negative integers are converted modulo `USHRT_MAX + 1`.
+ *
+ * @internal
+ *
+ * This (some negative  numbers become large unsigned short  while others raise
+ * exceptions) has been THE behaviour of  this function.  It is strange, but we
+ * can no longer  change how it works at  this moment.  We have to  get by with
+ * it.
  */
 unsigned short rb_num2ushort(VALUE num);
 
@@ -77,8 +86,10 @@ short rb_fix2short(VALUE num);
  *
  * @param[in]  num             Something numeric.
  * @exception  rb_eTypeError   `num` is not a numeric.
- * @exception  rb_eRangeError  `num` is out of range of `unsigned short`.
+ * @exception  rb_eRangeError  `num` is out of range. For integers, the
+ *                            accepted range is `[SHRT_MIN, USHRT_MAX]`.
  * @return     The passed value converted into C's `unsigned short`.
+ * @note       Negative integers are converted modulo `USHRT_MAX + 1`.
  *
  * @internal
  *
