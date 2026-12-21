@@ -446,16 +446,18 @@ RBIMPL_ATTR_NONNULL(())
  */
 void *rb_alloc_tmp_buffer(volatile VALUE *store, rb_len_t len, bool mark);
 
+RBIMPL_ATTR_NONNULL(())
 /**
  * @private
  *
  * This is an implementation detail of #RB_ALLOCV_END().  People don't use this
  * directly.
  *
- * @param[out]  store  Pointer to a variable.
- * @pre         `store` is a NULL, or a pointer to a tmp buffer object.
- * @post        `*store` is ::RUBY_Qfalse.
- * @post        The object formerly stored in `store` is destroyed.
+ * @param[in,out]  store  Non-NULL pointer to a variable.
+ * @pre            `*store` is ::RUBY_Qfalse or a temporary buffer object.
+ * @post           `*store` is ::RUBY_Qfalse.
+ * @post           The  storage associated  with  the  former temporary  buffer
+ *                 object is freed.
  */
 void rb_free_tmp_buffer(volatile VALUE *store);
 
