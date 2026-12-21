@@ -540,13 +540,14 @@ int rb_enc_ascget(const char *p, const char *e, int *len, rb_encoding *enc);
  * Queries  the  code  point  of  character  pointed  by  the  passed  pointer.
  * Exceptions happen in case of broken input.
  *
- * @param[in]  p             Pointer to the character's first byte.
- * @param[in]  e             End of the string that has `p`.
- * @param[in]  len           Return buffer.
- * @param[in]  enc           Encoding of the string.
- * @exception  rb_eArgError  `p` is broken.
- * @return     Code point of the character pointed by `p`.
- * @post       `len` (if set) is the number of bytes of `p`.
+ * @param[in]   p             Pointer to the character's first byte.
+ * @param[in]   e             Pointer just past the last byte of the string.
+ * @param[out]  len           Return buffer, or NULL.
+ * @param[in]   enc           Encoding of the string.
+ * @exception   rb_eArgError  `p` is broken.
+ * @return      Code point of the character pointed by `p`.
+ * @post        If `len` is  non-NULL, `*len` is set to the  number of bytes of
+ *              the character.
  */
 unsigned int rb_enc_codepoint_len(const char *p, const char *e, int *len, rb_encoding *enc);
 
