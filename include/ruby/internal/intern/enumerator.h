@@ -124,24 +124,31 @@ int rb_arithmetic_sequence_extract(VALUE as, rb_arithmetic_sequence_components_t
 
 RBIMPL_ATTR_NONNULL(())
 /**
- * Identical   to  rb_range_beg_len(),   except   it  takes   an  instance   of
- * `Enumerator::ArithmericSequence`.
+ * Calculates a starting offset, length and step for a sequence.
  *
- * @param[in]   as              An `Enumerator::ArithmericSequence` instance.
- * @param[out]  begp            Return value buffer.
- * @param[out]  lenp            Return value buffer.
- * @param[out]  stepp           Return value buffer.
- * @param[in]   len             Updated length.
- * @param[in]   err             In case `len` is out of range...
- *                                - `0`: returns ::RUBY_Qnil.
- *                                - `1`: raises  ::rb_eRangeError.
- *                                - `2`: `beg` and `len` expanded accordingly.
- * @exception   rb_eRangeError  `as` cannot fit into ::rb_len_t.
- * @retval      RUBY_Qfalse     `as` is not `Enumerator::ArithmericSequence`.
- * @retval      RUBY_Qnil       `len` is out of `as` but `err` is zero.
- * @retval      RUBY_Qtrue      Otherwise.
- * @post        `beg` is the (possibly updated) left endpoint.
- * @post        `len` is the (possibly updated) length of the range.
+ * @param[in]   as              An `Enumerator::ArithmeticSequence` or a range-
+ *                              like object accepted by rb_range_values().
+ * @param[out]  begp            Return buffer for the starting offset.
+ * @param[out]  lenp            Return buffer for the length.
+ * @param[out]  stepp           Return buffer for the step.
+ * @param[in]   len             Length of the sequence to which `as` applies.
+ * @param[in]   err             How to handle out-of-range endpoints:
+ *                                - `0`: truncate the end to `len`. If the step
+ *                                  is less than  -1 or greater than  1, do not
+ *                                  truncate the end; raise ::rb_eRangeError if
+ *                                  the  beginning  is  out  of  range  or  the
+ *                                  calculated length exceeds `len`.
+ *                                - `1`: allow the beginning  and end to exceed
+ *                                  `len`.
+ *                                - `2`: truncate the end to `len`.
+ * @exception   rb_eRangeError  An endpoint or step cannot fit into ::rb_len_t,
+ *                              or mode 0 fails for a step outside [-1, 1].
+ * @retval      RUBY_Qfalse     The components of `as` could not be extracted.
+ * @retval      RUBY_Qnil       The  beginning  is  out of  range  (except  the
+ *                              special case for mode 0 described above).
+ * @retval      RUBY_Qtrue      Success.
+ * @post        On  success, `*begp`,  `*lenp` and  `*stepp` hold  the starting
+ *              offset, length and step, respectively.
  *
  * @internal
  *
