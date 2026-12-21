@@ -98,8 +98,6 @@ size_t rb_hash_size_num(VALUE hash);
  * directly.
  *
  * @param[in]  hash  An instance of RHash.
- * @param[in]  file  The `__FILE__`.
- * @param[in]  line  The `__LINE__`.
  * @pre        `hash` must be of ::RUBY_T_HASH.
  * @return     Table that has the contents of the hash.
  */
