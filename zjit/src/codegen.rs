@@ -2203,8 +2203,8 @@ fn gen_invoke_block_iseq_direct(
     let new_cfp = asm.sub(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
     asm.mov(CFP, new_cfp); // will be published at `ec->cfp` after callee's entrypoint
 
-    // JIT-to-JIT convention: self as c_args[0], then positional args. The block is
-    // gated to simple + lead-only + exact arity, so there are no optionals/kw/block.
+    // JIT-to-JIT convention: self as c_args[0], then positional args. Surplus args are
+    // dropped in HIR, so the block receives lead-only exact arity (no optionals/kw/block).
     let mut c_args = Vec::with_capacity(1 + args.len());
     c_args.push(captured_self);
     c_args.extend(&args);

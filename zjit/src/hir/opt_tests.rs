@@ -5376,9 +5376,13 @@ mod hir_opt_tests {
         bb3(v6:BasicObject):
           PatchPoint MethodRedefined(#<Class:#<Object>>@0x1000, foo@0x1008, cme:0x1010)
           v18:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v6, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
-          v45:Fixnum[4] = Const Value(4)
+          PushInlineFrame :foo, v18 (0x1038), num_args=0, block=0x1058
+          v25:Fixnum[1] = Const Value(1)
+          PatchPoint NoEPEscape(foo)
+          v46:Fixnum[4] = Const Value(4)
+          PopInlineFrame
           CheckInterrupts
-          Return v45
+          Return v46
         ");
     }
 
