@@ -14,6 +14,7 @@
 #include "ruby/internal/stdbool.h"     /* for bool */
 #include "ruby/encoding.h"      /* for rb_encoding */
 #include "ruby/ruby.h"          /* for VALUE */
+#include "internal.h"           /* for overwritten rb_fstring_cstr */
 #include "encindex.h"
 
 #define STR_SHARED                  FL_USER0 /* = ELTS_SHARED */
