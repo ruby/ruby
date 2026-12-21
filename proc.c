@@ -5406,11 +5406,11 @@ proc_ruby2_keywords(VALUE procval)
  * implicit parameter (though this style is obviously confusing):
  *
  *      [1, 2, 3].each {
- *        # takes a value of implicit parameter "it" and uses it to
- *        # define a local variable with the same name
- *        it = it**2
- *        p it
+ *        p it   # the implicit parameter "it"
+ *        it = 5
+ *        p it   # the local variable "it"
  *      }
+ *      # Prints 1, 5, 2, 5, 3, 5
  *
  * In a block with explicit parameters defined +it+ usage raises an exception:
  *
