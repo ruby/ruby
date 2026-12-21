@@ -6064,14 +6064,19 @@ rb_gc_impl_location(void *objspace_ptr, VALUE value)
     rb_objspace_t *objspace = objspace_ptr;
     VALUE destination;
 
-    /* A local (single-objspace) compaction never moves another objspace's objects, so
-     * leave foreign references alone.  A compacting global GC moves objects everywhere
-     * under the barrier, so there every objspace's heap is searched for forwarding. */
-    if (RB_UNLIKELY(objspace->flags.during_global_gc)
-            ? !gc_global_pointer_to_heap_p((void *)value)
-            : !is_pointer_to_heap(objspace_ptr, (void *)value)) {
+    /* value must be a live object, but not necessarily one of this objspace's: this is
+     * also called outside of GC, e.g. by ObjectSpace.dump_all walking every Ractor's
+     * objects.  Outside a global GC, another objspace's objects cannot have moved, so
+     * leave them alone rather than read them. */
+    if (gc_skip_foreign_object_p(objspace, value)) {
         return value;
     }
+
+    /* A local compaction only runs with a single objspace; a compacting global GC stops
+     * every objspace and moves objects in all of them. */
+    GC_ASSERT(objspace->flags.during_global_gc
+              ? gc_global_pointer_to_heap_p((void *)value)
+              : is_pointer_to_heap(objspace, (void *)value));
 
     asan_unpoisoning_object(value) {
         if (BUILTIN_TYPE(value) == T_MOVED) {
