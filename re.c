@@ -1466,7 +1466,7 @@ match_char_offsets(VALUE match)
     struct RMatch *rm = RMATCH(match);
     struct rmatch_offset *offsets = RUBY_ATOMIC_PTR_LOAD(rm->char_offset);
     struct rmatch_offset *published;
-    int i, num_regs, num_pos;
+    int i, num_regs, num_pos, cr;
     rb_len_t c;
     char *s, *p, *q;
     rb_encoding *enc;
@@ -1477,8 +1477,11 @@ match_char_offsets(VALUE match)
 
     num_regs = RMATCH_NREGS(match);
     enc = rb_enc_get(RMATCH(match)->str);
+    /* Only read the coderange.  Computing an unknown one would scan the
+     * whole string, even for a match near its start. */
+    cr = ENC_CODERANGE(RMATCH(match)->str);
 
-    if (rb_enc_mbmaxlen(enc) == 1) {
+    if (rb_enc_mbmaxlen(enc) == 1 || cr == ENC_CODERANGE_7BIT) {
         offsets = ALLOC_N(struct rmatch_offset, num_regs);
         for (i = 0; i < num_regs; i++) {
             offsets[i].beg = RMATCH_BEG(match, i);
@@ -1501,7 +1504,7 @@ match_char_offsets(VALUE match)
     c = 0;
     for (i = 0; i < num_pos; i++) {
         q = s + pairs[i].byte_pos;
-        c += rb_enc_strlen(p, q, enc);
+        c += rb_enc_strlen_known_cr(p, q, enc, cr);
         pairs[i].char_pos = c;
         p = q;
     }

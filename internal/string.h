@@ -64,6 +64,7 @@ rb_str_enc_get(VALUE str)
 
 /* string.c */
 VALUE rb_str_dup_m(VALUE str);
+rb_len_t rb_enc_strlen_known_cr(const char *p, const char *e, rb_encoding *enc, int cr);
 VALUE rb_fstring(VALUE);
 VALUE rb_fstring_cstr(const char *str);
 VALUE rb_fstring_enc_new(const char *ptr, rb_len_t len, rb_encoding *enc);
