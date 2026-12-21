@@ -18,7 +18,7 @@
 
 /* util.c */
 char *ruby_dtoa(double d_, int mode, int ndigits, int *decpt, int *sign, char **rve);
-char *ruby_hdtoa(double d, const char *xdigs, int ndigits, int *decpt, int *sign, char **rve);
+int ruby_hdtoa(double d, const char *xdigs, int ndigits, int *decpt, int *sign, char *buf);
 
 RUBY_SYMBOL_EXPORT_BEGIN
 /* util.c (export) */
