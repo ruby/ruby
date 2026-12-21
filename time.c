@@ -5866,9 +5866,9 @@ tm_initialize(int argc, VALUE *argv, VALUE time)
     time_arg(argc, argv, &vtm);
     t = timegmw(&vtm);
     struct time_object *tobj = RTYPEDDATA_GET_DATA(time);
-    TZMODE_SET_UTC(tobj);
     time_set_timew(time, tobj, t);
     time_set_vtm(time, tobj, vtm);
+    TZMODE_SET_UTC(tobj);
 
     return time;
 }
