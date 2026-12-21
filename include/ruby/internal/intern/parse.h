@@ -118,7 +118,7 @@ RBIMPL_ATTR_CONST()
  * @retval     1   It is a junk.
  * @retval     0   It isn't.
  */
-int rb_is_junk_id(ID);
+int rb_is_junk_id(ID id);
 
 RBIMPL_ATTR_NONNULL(())
 /**
