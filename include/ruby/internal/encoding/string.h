@@ -311,12 +311,13 @@ rb_enc_str_coderange_inline(VALUE str)
  * be different among encodings.  This API is used to detect broken contents to
  * properly mark them as such.
  *
- * @param[in]   str  String to scan.
- * @param[in]   end  End of `str`.
- * @param[in]   enc  `str`'s encoding.
- * @param[out]  cr   Return buffer.
- * @return      Distance between `str` and first such byte where broken.
- * @post        `cr` has the code range type.
+ * @param[in]      str  String to scan.
+ * @param[in]      end  Pointer just past the last byte of the string.
+ * @param[in]      enc  `str`'s encoding.
+ * @param[in,out]  cr   Pointer    to   the    current    code   range.     Use
+ *                      ::RUBY_ENC_CODERANGE_UNKNOWN for an initial scan.
+ * @return         Distance between `str` and first such byte where broken.
+ * @post           `*cr` has the updated code range type.
  */
 rb_len_t rb_str_coderange_scan_restartable(const char *str, const char *end, rb_encoding *enc, int *cr);
 
