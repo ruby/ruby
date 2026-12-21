@@ -71,6 +71,10 @@ class TestRegexp < Test::Unit::TestCase
 
   def test_to_s
     assert_equal '(?-mix:\x00)', Regexp.new("\0").to_s
+    assert_equal "(?x-mi:a#comment\n)", /a#comment/x.to_s
+    assert_equal "(?x-mi:a#comment\n)", /a#comment#{"\n"}/x.to_s
+    assert_equal 'a', Regexp.new(/a#/x.to_s).match('a')[0]
+    assert_equal '(?-mix:a#comment)', /(?-x:a#comment)/x.to_s
 
     str = "abcd\u3042"
     [:UTF_16BE, :UTF_16LE, :UTF_32BE, :UTF_32LE].each do |es|
@@ -84,6 +88,38 @@ class TestRegexp < Test::Unit::TestCase
   def test_to_s_comment_in_char_class
     re = EnvUtil.suppress_warning { Regexp.new('(?:[](?#\x{7FFFFFFF})])') }
     assert_equal('(?-mix:[](?#\x{7FFFFFFF})])', EnvUtil.suppress_warning { re.to_s })
+  end
+
+  def test_to_s_extended_comment_multibyte
+    src = "\u8868#comment".encode(Encoding::Windows_31J)
+    assert_equal "(?x-mi:\u8868#comment\n)".encode(src.encoding), Regexp.new(src, Regexp::EXTENDED).to_s
+    assert_equal "(?x-mi:a#comment\nb)", Regexp.new("a#comment\nb", Regexp::EXTENDED).to_s
+  end
+
+  def test_to_s_extended_comment_nested
+    assert_equal '(?x-mi:[a&&[b]#])', /[a&&[b]#]/x.to_s
+    assert_equal '(?x-mi:\\c#foo)', Regexp.new('\\c#foo', Regexp::EXTENDED).to_s
+    assert_equal "(?x-mi:a(?-x:#)(?x:b#comment\nc))", Regexp.new("a(?-x:#)(?x:b#comment\nc)", Regexp::EXTENDED).to_s
+    assert_equal "(?-mix:a(?x:b#comment\nc))", Regexp.new("a(?x:b#comment\nc)").to_s
+  end
+
+  def test_to_s_character_type_options
+    assert_equal "(?xa-mi:a#comment\n)", /(?ax)a#comment/.to_s
+    assert_equal "(?xd-mi:a#comment\n)", /(?dx)a#comment/.to_s
+    assert_equal "(?xu-mi:a#comment\n)", /(?ux)a#comment/.to_s
+    assert_equal "(?a-mix:a#comment)", /(?a-x)a#comment/x.to_s
+    assert_equal "(?d-mix:a#comment)", /(?d-x)a#comment/x.to_s
+    assert_equal "(?u-mix:a#comment)", /(?u-x)a#comment/x.to_s
+    assert_equal '(?u-mix:\\w+)', /(?adu)\w+/.to_s
+
+    re = /(?a:foo)|[[:alpha:]]/
+    assert_equal '(?-mix:(?a:foo)|[[:alpha:]])', re.to_s
+    assert_match Regexp.new(re.to_s), "\u00e9"
+  end
+
+  def test_to_s_comment_in_interpolated_char_class
+    part = /"(?:[a#b])"/
+    assert_equal '(?-mix:a(?-mix:"(?:[a#b])"))', /a#{part}/.to_s
   end
 
   def test_to_s_escape_in_extended_comment
@@ -2239,6 +2275,12 @@ class TestRegexp < Test::Unit::TestCase
     re = /[a-z]+|(\d+)/
     assert_equal(123, re.match("123").integer_at(1))
     assert_equal(nil, re.match("abc").integer_at(1))
+
+    # A matched capture without digits is 0, like String#to_i
+    assert_equal(0, /(\w+)/.match("foo").integer_at(1))
+    assert_equal(0, /(\d*)/.match("foo").integer_at(1))
+    assert_equal(0, /(\w+)/.match("_1").integer_at(1))
+    assert_equal(0, /(\w+)/.match("0x").integer_at(1, 0))
   end
 
   def test_match_integer_at_name
@@ -2262,10 +2304,10 @@ class TestRegexp < Test::Unit::TestCase
   def test_match_integer_at_empty_capture
     # An empty capture must not parse bytes after it, even when those bytes
     # form a 0x/0b/0o/0d prefix for the requested base. [Bug #NNNNN]
-    assert_nil(/(?<h>[g-z]*)/.match("0xff").integer_at(:h, 16))
-    assert_nil(/(?<b>[2-9]*)/.match("0b11").integer_at(:b, 2))
-    assert_nil(/(?<o>[89]*)/.match("0o17").integer_at(:o, 8))
-    assert_nil(/x(?<d>[a-z]*)/.match("x0d42").integer_at(:d))
+    assert_equal(0, /(?<h>[g-z]*)/.match("0xff").integer_at(:h, 16))
+    assert_equal(0, /(?<b>[2-9]*)/.match("0b11").integer_at(:b, 2))
+    assert_equal(0, /(?<o>[89]*)/.match("0o17").integer_at(:o, 8))
+    assert_equal(0, /x(?<d>[a-z]*)/.match("x0d42").integer_at(:d))
   end
 
   def test_regexp_popped

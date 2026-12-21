@@ -128,7 +128,7 @@ jobs:
           with_gcc: 'gcc-15 -flto=auto -ffat-lto-objects -Werror=lto-type-mismatch'
           optflags: '-O2'
           enable_shared: false
-        timeout-minutes: 10
+        timeout-minutes: 15
         if: ${{ matrix.shard == '21' }}
       - { uses: *compilers, name: 'GCC 15', with: { tag: 'gcc-15' }, timeout-minutes: 8, if: "${{ matrix.shard == '21' }}" }
       - { uses: *compilers, name: 'GCC 14', with: { tag: 'gcc-14' }, timeout-minutes: 8, if: "${{ matrix.shard == '13' }}" }

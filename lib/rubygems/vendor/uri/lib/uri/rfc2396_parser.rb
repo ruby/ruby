@@ -33,7 +33,7 @@ module Gem::URI
       #                         "a" | "b" | "c" | "d" | "e" | "f"
       HEX     = "a-fA-F\\d"
       # escaped       = "%" hex hex
-      ESCAPED = "%[#{HEX}]{2}"
+      ESCAPED = "%[#{HEX}][#{HEX}]"
       # mark          = "-" | "_" | "." | "!" | "~" | "*" | "'" |
       #                 "(" | ")"
       # unreserved    = alphanum | mark
@@ -374,9 +374,19 @@ module Gem::URI
       # allowed too.  Here is a replacement.
       #
       # IPv4address = 1*3DIGIT "." 1*3DIGIT "." 1*3DIGIT "." 1*3DIGIT
-      ret[:IPV4ADDR] = ipv4addr = "\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}"
+      #
+      # The optional digits of dig3 and hex4 are nested, so that each of
+      # them can match a run of digits in only one way.  "h h? h? h?" can
+      # match "12" in three ways, and "(?:hex4:)*" then takes exponential
+      # time where the regexp match cache does not apply (JRuby, CRuby 3.1
+      # and older, regexps with look-arounds on CRuby 3.2).  A bounded
+      # repeat such as "h{1,4}" would keep these regexps out of the match
+      # cache on CRuby 3.3+; see test_rfc2396_regexp_linear_time.
+      dig3 = "\\d(?:\\d\\d?)?"
+      ret[:IPV4ADDR] = ipv4addr = "#{dig3}\\.#{dig3}\\.#{dig3}\\.#{dig3}"
       # hex4     = 1*4HEXDIG
-      hex4 = "[#{PATTERN::HEX}]{1,4}"
+      hex = "[#{PATTERN::HEX}]"
+      hex4 = "#{hex}(?:#{hex}(?:#{hex}#{hex}?)?)?"
       # lastpart = hex4 | IPv4address
       lastpart = "(?:#{hex4}|#{ipv4addr})"
       # hexseq1  = *( hex4 ":" ) hex4

@@ -465,7 +465,7 @@ class Gem::Resolver
     @stable_version_available.fetch(package) do
       stable = @all_specs[package.to_s].reject {|s| s.version.prerelease? }
       @stable_version_available[package] =
-        @soft_missing || stable.any? {|s| !deferred_metadata?(s) } ||
+        stable.any? {|s| @soft_missing || !deferred_metadata?(s) } ||
         stable.sort_by(&:version).reverse_each.any? {|s| metadata_satisfied?(s) }
     end
   end

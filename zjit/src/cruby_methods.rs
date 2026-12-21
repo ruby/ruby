@@ -1275,8 +1275,9 @@ fn inline_kernel_respond_to_p(
     };
 
     let result = match (visibility, allow_priv) {
-        // Method undefined; check `respond_to_missing?`
-        (METHOD_VISI_UNDEF, _) => {
+        // Method undefined, or private with include_all=false. Either way,
+        // `respond_to?` falls back to `respond_to_missing?`
+        (METHOD_VISI_UNDEF, _) | (METHOD_VISI_PRIVATE, false) => {
             let respond_to_missing = ID!(respond_to_missing);
             if unsafe { rb_method_basic_definition_p(recv_class, respond_to_missing) } == 0 {
                 return None; // Custom definition of respond_to_missing?, so cannot inline
@@ -1304,8 +1305,6 @@ fn inline_kernel_respond_to_p(
             );
             Qfalse
         }
-        // Private method with allow priv=false, so `respond_to?` returns false
-        (METHOD_VISI_PRIVATE, false) => Qfalse,
         // Public method or allow_priv=true: check if implemented
         (METHOD_VISI_PUBLIC, _) | (_, true) => {
             if cme_def_type == VM_METHOD_TYPE_NOTIMPLEMENTED {

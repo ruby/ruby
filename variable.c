@@ -67,8 +67,7 @@ static st_table *generic_fields_tbl_;
 /* Mutex guarding the single global generic_fields table (all hosts, every Ractor).  A
  * dedicated mutex (vm->ractor.generic_fields_lock) because a local GC's marking reads
  * the table and must not wait for the VM lock: joining a barrier mid-mark would expose
- * a half-collected heap.  The global GC's weak pass cleans the table under the barrier,
- * lock-free.  Sections that may allocate disable GC first: no self-re-entry. */
+ * a half-collected heap.  Sections that may allocate disable GC first: no self-re-entry. */
 
 typedef int rb_ivar_foreach_callback_func(ID key, VALUE val, st_data_t arg);
 static void rb_field_foreach(VALUE obj, rb_ivar_foreach_callback_func *func, st_data_t arg, bool ivar_only);
@@ -1337,13 +1336,6 @@ gf_unlock(void)
 void
 rb_mark_generic_ivar(VALUE obj)
 {
-    /* Under a multi-objspace global GC (stop-the-world) there is no per-object
-     * lookup: after marking, rb_gc_vm_generic_fields_mark_foreach marks the values of
-     * the live keys.  A single-objspace impl (mmtk) has no such pass, so mark here. */
-    if (rb_gc_during_global_gc_p() && rb_gc_multi_objspace_p()) {
-        return;
-    }
-
     /* Per-object marking for a local GC or for compaction (single objspace).  gf_lock
      * excludes writers in other Ractors. */
     VALUE data = 0;
@@ -1394,8 +1386,11 @@ obj_fields_get(VALUE obj)
 {
     switch (BUILTIN_TYPE(obj)) {
       case T_IMEMO:
-        RUBY_ASSERT(IMEMO_TYPE_P(obj, imemo_fields));
-        return obj;
+        if (IMEMO_TYPE_P(obj, imemo_fields)) {
+            return obj;
+        }
+        /* Non-field imemos store their fields in the generic fields table. */
+        break;
 
       case T_OBJECT:
         return ROBJECT_FIELDS_OBJ(obj);
@@ -1411,25 +1406,25 @@ obj_fields_get(VALUE obj)
         return RSTRUCT_FIELDS_OBJ(obj);
 
       default:
-        {
-            VALUE fields_obj = 0;
+        break;
+    }
 
-            if (rb_obj_shape_has_fields(obj)) {
-                rb_execution_context_t *ec = GET_EC();
-                if (ec->gen_fields_cache.obj == obj && !UNDEF_P(ec->gen_fields_cache.fields_obj) && rb_imemo_fields_owner(ec->gen_fields_cache.fields_obj) == obj) {
-                    fields_obj = ec->gen_fields_cache.fields_obj;
-                    RUBY_ASSERT(fields_obj == rb_obj_fields_generic_uncached(obj));
-                }
-                else {
-                    fields_obj = rb_obj_fields_generic_uncached(obj);
-                    ec->gen_fields_cache.fields_obj = fields_obj;
-                    ec->gen_fields_cache.obj = obj;
-                }
-            }
+    VALUE fields_obj = 0;
 
-            return fields_obj;
+    if (rb_obj_shape_has_fields(obj)) {
+        rb_execution_context_t *ec = GET_EC();
+        if (ec->gen_fields_cache.obj == obj && !UNDEF_P(ec->gen_fields_cache.fields_obj) && rb_imemo_fields_owner(ec->gen_fields_cache.fields_obj) == obj) {
+            fields_obj = ec->gen_fields_cache.fields_obj;
+            RUBY_ASSERT(fields_obj == rb_obj_fields_generic_uncached(obj));
+        }
+        else {
+            fields_obj = rb_obj_fields_generic_uncached(obj);
+            ec->gen_fields_cache.fields_obj = fields_obj;
+            ec->gen_fields_cache.obj = obj;
         }
     }
+
+    return fields_obj;
 }
 
 VALUE
@@ -1470,13 +1465,8 @@ rb_free_generic_ivar(VALUE obj)
                     ec->gen_fields_cache.obj = Qundef;
                     ec->gen_fields_cache.fields_obj = Qundef;
                 }
-                /* A write from the mutator or from a local GC sweep (the host's
-                 * obj_free), taking the table's mutex; never from a global GC sweep
-                 * (the during_global_gc guard below). */
-                if (rb_gc_during_global_gc_p() || ruby_vm_during_cleanup) {
-                    /* Leave dead keys to the weak pass's drain (same reasoning as the
-                     * skip in rb_mark_generic_ivar); VM destruct's free-at-exit walk
-                     * discards the whole table, needing no per-entry removal either. */
+                if (ruby_vm_during_cleanup) {
+                    /* VM destruct's free-at-exit walk discards the whole table. */
                     break;
                 }
                 int deleted = 0;
@@ -2436,8 +2426,8 @@ rb_generic_fields_shared_table_foreach(void (*cb)(struct st_table *tbl, void *ar
 }
 
 /* Call cb(tbl, arg) for the single global generic_fields table.  Used by the global
- * GC's weak pass and by compaction's reference update; both run under the barrier, so
- * the walk needs no lock. */
+ * GC's compaction reference update, which runs under the barrier, so the walk needs
+ * no lock. */
 void
 rb_generic_fields_tables_foreach(void (*cb)(struct st_table *tbl, void *arg), void *arg)
 {
@@ -3984,10 +3974,10 @@ const_set(VALUE klass, ID id, VALUE val)
         if (!tbl) {
             tbl = rb_id_table_create(0);
             RCLASS_WRITE_CONST_TBL(klass, tbl, false);
-            rb_clear_constant_cache_for_id_in(id, klass);
             ce = ZALLOC(rb_const_entry_t);
             rb_id_table_insert(tbl, id, (VALUE)ce);
             setup_const_entry(ce, klass, val, CONST_PUBLIC);
+            rb_clear_constant_cache_for_id_in(id, klass);
         }
         else {
             struct autoload_const ac = {
@@ -4077,10 +4067,9 @@ const_tbl_update(struct autoload_const *ac, int autoload_force, struct const_war
             VALUE autoload_const_value = autoload_const_value_for_named_constant(klass, id, &ac);
 
             if (!autoload_force && autoload_const_value) {
-                rb_clear_constant_cache_for_id_in(id, klass);
-
                 RB_OBJ_WRITE(autoload_const_value, &ac->value, val);
                 RB_OBJ_WRITE(autoload_const_value, &ac->file, rb_source_location(&ac->line));
+                rb_clear_constant_cache_for_id_in(id, klass);
             }
             else {
                 /* otherwise autoloaded constant, allow to override */
@@ -4101,16 +4090,16 @@ const_tbl_update(struct autoload_const *ac, int autoload_force, struct const_war
             warning->file = ce->u.file;
             warning->line = ce->line;
         }
-        rb_clear_constant_cache_for_id_in(id, klass);
         setup_const_entry(ce, klass, val, visibility);
+        rb_clear_constant_cache_for_id_in(id, klass);
     }
     else {
         tbl = RCLASS_WRITABLE_CONST_TBL(klass);
-        rb_clear_constant_cache_for_id_in(id, klass);
 
         ce = ZALLOC(rb_const_entry_t);
         rb_id_table_insert(tbl, id, (VALUE)ce);
         setup_const_entry(ce, klass, val, visibility);
+        rb_clear_constant_cache_for_id_in(id, klass);
     }
 }
 

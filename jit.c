@@ -699,9 +699,11 @@ void
 rb_iseq_reset_jit_func(const rb_iseq_t *iseq)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
+    if (ISEQ_BODY(iseq)) {
+        ISEQ_BODY(iseq)->jit_entry = NULL;
+    }
     struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
     if (jit_data) {
-        jit_data->jit_entry = NULL;
         jit_data->jit_exception = NULL;
         // Enable re-compiling this ISEQ. Event when it's invalidated for TracePoint,
         // we'd like to re-compile ISEQs that haven't been converted to trace_* insns.

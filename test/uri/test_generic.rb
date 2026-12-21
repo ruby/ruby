@@ -37,6 +37,13 @@ class URI::TestGeneric < Test::Unit::TestCase
     assert_equal "http://h:8080/rel_path", uri.to_s
     uri.host = nil
     assert_equal "http::8080/rel_path", uri.to_s
+
+    assert_equal "////example.net/foo", URI("////example.net/foo").to_s
+    assert_equal "////example.net/foo", URI("//://example.net/foo").to_s
+    assert_equal "////example.net/foo", URI::Generic.build(path: "//example.net/foo").to_s
+    uri = URI("http://example.com//example.net/foo")
+    uri.host = nil
+    assert_equal "http:////example.net/foo", uri.to_s
   end
 
   def test_parse
@@ -323,6 +330,11 @@ class URI::TestGeneric < Test::Unit::TestCase
     u0 = URI.parse('http://other@example.net')
     u1 = u.merge('//other@example.net')
     assert_equal(u0, u1)
+
+    u = URI.parse('http://example.com/a/b')
+    assert_equal('http:////example.net/foo', u.merge('//:80//example.net/foo').to_s)
+    assert_equal('http://:8080//example.net/foo', u.merge('//:8080//example.net/foo').to_s)
+    assert_equal('http://example.com/foo', URI.join('http://example.com/', '//', 'foo').to_s)
   end
 
   def test_route
@@ -843,6 +855,11 @@ class URI::TestGeneric < Test::Unit::TestCase
     assert_raise(URI::InvalidComponentError) { uri.opaque = '/baz' }
     uri.opaque = 'xyzzy'
     assert_equal('foo:xyzzy', uri.to_s)
+
+    uri = URI.parse('foo')
+    assert_raise(URI::InvalidComponentError) { uri.path = 'a:b' }
+    assert_equal('./a:b', uri.path = './a:b')
+    assert_equal('./a:b', uri.to_s)
   end
 
   def test_bad_password_component
@@ -912,6 +929,11 @@ class URI::TestGeneric < Test::Unit::TestCase
     assert_equal("http://[::1]/bar/baz", u.to_s)
     assert_equal("[::1]", u.host)
     assert_equal("::1", u.hostname)
+
+    assert_raise(URI::InvalidComponentError) { URI::Generic.build(path: "a:b") }
+    assert_raise(URI::InvalidComponentError) { URI::Generic.build(path: ":a") }
+    assert_equal("a/b:c", URI::Generic.build(path: "a/b:c").to_s)
+    assert_equal("./a:b", URI::Generic.build(path: "./a:b").to_s)
 
     assert_raise_with_message(ArgumentError, /URI::Generic/) {
       URI::Generic.build(nil)
@@ -1057,6 +1079,26 @@ class URI::TestGeneric < Test::Unit::TestCase
       ['127.0.0.1', '127.0.0.1', 80, '10.224.0.0/22', true],
       ['10.224.1.1', '10.224.1.1', 80, '10.224.1.1', false],
       ['10.224.1.1', '10.224.1.1', 80, '10.224.0.0/22', false],
+      # IPv6: bare address in no_proxy
+      ['2001:db8::1', '2001:db8::1', 80, '2001:db8::1', false],
+      # IPv6: bracketed address in no_proxy
+      ['2001:db8::1', '2001:db8::1', 80, '[2001:db8::1]', false],
+      # IPv6: bracketed address with matching port
+      ['2001:db8::1', '2001:db8::1', 80, '[2001:db8::1]:80', false],
+      # IPv6: bracketed address with non-matching port
+      ['2001:db8::1', '2001:db8::1', 80, '[2001:db8::1]:443', true],
+      # IPv6: CIDR notation
+      ['2001:db8::1', '2001:db8::1', 80, '2001:db8::/32', false],
+      # IPv6: address not in no_proxy
+      ['2001:db8::2', '2001:db8::2', 80, '2001:db8::1', true],
+      # IPv6: multiple entries including IPv6
+      ['2001:db8::1', '2001:db8::1', 80, 'example.com,2001:db8::1', false],
+      # IPv6: zone ID stripped before matching (::1%eth0 should match ::1)
+      ['::1', '::1', 80, '::1%eth0', false],
+      # IPv6: zone ID stripped from bracketed form too ([::1%eth0]:80 should match ::1 on port 80)
+      ['::1', '::1', 80, '[::1%eth0]:80', false],
+      # Trailing colon treated as no-port (regression guard)
+      ['example.com', nil, 80, 'example.com:', false],
     ].each do |hostname, addr, port, no_proxy, expected|
       assert_equal expected, URI::Generic.use_proxy?(hostname, addr, port, no_proxy),
         "use_proxy?('#{hostname}', '#{addr}', #{port}, '#{no_proxy}')"

@@ -272,6 +272,14 @@ class Net::HTTPGenericRequest
 
   # :stopdoc:
 
+  def validate_field_name(key)
+    super
+    unless /\A[\w!$%&'*+\-.^`|~#]+\z/n.match?(key.to_s.b)
+      uplevel = caller_locations(1).index { |loc| !loc.path.start_with?(__dir__) }
+      warn "net/http: header field name should be a token: #{key.to_s[0, 30].inspect}; this will be an error in a future version", uplevel: uplevel ? uplevel + 1 : 1
+    end
+  end
+
   class Chunker #:nodoc:
     def initialize(sock)
       @sock = sock

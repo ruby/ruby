@@ -1703,14 +1703,24 @@ rb_str_tmp_frozen_acquire(VALUE orig)
     return str_new_frozen_buffer(0, orig, FALSE);
 }
 
+/* rb_fstring may replace the buffer of a frozen shared or non-bare string. */
+static inline bool
+str_no_gvl_safe_p(VALUE str)
+{
+    return OBJ_FROZEN_RAW(str) && BARE_STRING_P(str) &&
+        !STR_EMBED_P(str) && !STR_SHARED_P(str);
+}
+
 VALUE
 rb_str_no_gvl_safe_acquire(VALUE orig)
 {
-    bool embedded_root = STR_SHARED_P(orig) && STR_EMBED_P(RSTRING(orig)->as.heap.aux.shared);
-
-    if (OBJ_FROZEN_RAW(orig) && !STR_EMBED_P(orig) && !embedded_root) return orig;
-    if (STR_SHARED_P(orig) && !embedded_root && !STR_EMBEDDABLE_P(RSTRING_LEN(orig), 1)) {
-        return rb_str_tmp_frozen_acquire(orig);
+    if (str_no_gvl_safe_p(orig)) return orig;
+    if (STR_SHARED_P(orig) &&
+            !STR_EMBED_P(RSTRING(orig)->as.heap.aux.shared) &&
+            !STR_EMBEDDABLE_P(RSTRING_LEN(orig), 1) &&
+            (!SHARABLE_MIDDLE_SUBSTRING ||
+                zero_filled(RSTRING_END(orig), TERM_LEN(orig)))) {
+        return str_new_frozen_buffer(0, orig, FALSE);
     }
 
     VALUE str = str_alloc_heap(0);
@@ -1718,15 +1728,20 @@ rb_str_no_gvl_safe_acquire(VALUE orig)
     /* Always set the STR_SHARED_ROOT to ensure it does not get re-embedded. */
     FL_SET(str, STR_SHARED_ROOT);
 
-    size_t capa = str_capacity(orig, TERM_LEN(orig));
+    rb_len_t len = RSTRING_LEN(orig);
+    int termlen = TERM_LEN(orig);
+    size_t capa = str_capacity(orig, termlen);
 
     /* If the string is embedded then we want to create a copy that is heap
      * allocated. If the string is shared then the shared root must be
      * embedded, so we want to create a copy. If the string is a shared root
      * then it must be embedded, so we want to create a copy. */
     if (STR_EMBED_P(orig) || FL_TEST_RAW(orig, STR_SHARED | STR_SHARED_ROOT | RSTRING_FSTR)) {
-        RSTRING(str)->as.heap.ptr = str_heap_alloc_buffer(capa, TERM_LEN(orig));
-        memcpy(RSTRING(str)->as.heap.ptr, RSTRING_PTR(orig), capa);
+        /* The capacity of a shared string is its length, so copying it would
+         * leave out the terminator. Write the terminator explicitly. */
+        RSTRING(str)->as.heap.ptr = str_heap_alloc_buffer(capa, termlen);
+        memcpy(RSTRING(str)->as.heap.ptr, RSTRING_PTR(orig), len);
+        TERM_FILL(RSTRING(str)->as.heap.ptr + len, termlen);
     }
     else {
         /* orig must be heap allocated and not shared, so we can safely transfer
@@ -1744,8 +1759,8 @@ rb_str_no_gvl_safe_acquire(VALUE orig)
         }
     }
 
-    RSTRING(str)->len = RSTRING(orig)->len;
-    RSTRING(str)->as.heap.aux.capa = capa + (TERM_LEN(orig) - TERM_LEN(str));
+    RSTRING(str)->len = len;
+    RSTRING(str)->as.heap.aux.capa = capa + (termlen - TERM_LEN(str));
 
     return str;
 }
@@ -1754,6 +1769,27 @@ void
 rb_str_no_gvl_safe_release(VALUE orig, VALUE tmp)
 {
     rb_str_tmp_frozen_release(orig, tmp);
+}
+
+const char *
+rb_str_no_gvl_safe_ptr(VALUE str, char *buf, size_t bufsize, rb_len_t *lenp, VALUE *tmp)
+{
+    rb_len_t len = RSTRING_LEN(str);
+
+    *tmp = Qfalse;
+    *lenp = len;
+
+    if (str_no_gvl_safe_p(str)) {
+        return RSTRING_PTR(str);
+    }
+    if ((size_t)len <= bufsize) {
+        memcpy(buf, RSTRING_PTR(str), len);
+        return buf;
+    }
+
+    *tmp = rb_str_no_gvl_safe_acquire(str);
+    *lenp = RSTRING_LEN(*tmp);
+    return RSTRING_PTR(*tmp);
 }
 
 void
@@ -2365,9 +2401,14 @@ rb_str_alloc_enc_capa(VALUE klass, VALUE encoding, VALUE capacity)
     if (STR_EMBEDDABLE_P(capa, termlen)) {
         return str_alloc_embed(klass, capa + termlen);
     }
-    else {
-        return str_alloc_heap(klass);
-    }
+
+    VALUE str = str_alloc_heap(klass);
+
+    RSTRING(str)->as.heap.aux.capa = capa;
+    RSTRING(str)->as.heap.ptr = str_heap_alloc_buffer(capa, 1);
+    RSTRING(str)->as.heap.ptr[0] = '\0';
+
+    return str;
 }
 /* :nodoc: */
 VALUE
@@ -6471,6 +6512,8 @@ rb_str_update_0(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
 void
 rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
 {
+    str_modifiable(str);
+
     rb_len_t slen;
     char *p, *e;
     rb_encoding *enc;
@@ -7196,6 +7239,7 @@ static VALUE
 str_gsub(int argc, VALUE *argv, VALUE str, int bang)
 {
     VALUE pat, val = Qnil, repl, match0 = Qnil, dest, hash = Qnil, match = Qnil;
+    const rb_callable_method_entry_t *eql_cme = NULL;
     rb_len_t beg, beg0, end0;
     rb_len_t offset, blen, slen, len, last;
     enum {STR, ITER, FAST_MAP, MAP} mode = STR;
@@ -7215,7 +7259,8 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
             if (NIL_P(hash)) {
                 StringValue(repl);
             }
-            else if (rb_hash_default_unredefined(hash) && !FL_TEST_RAW(hash, RHASH_PROC_DEFAULT)) {
+            else if (rb_hash_default_unredefined(hash) && !FL_TEST_RAW(hash, RHASH_PROC_DEFAULT) &&
+                     (eql_cme = rb_callable_method_entry(rb_cString, idEqlP)) && METHOD_ENTRY_BASIC(eql_cme)) {
                 mode = FAST_MAP;
             }
             else {
@@ -7266,7 +7311,8 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
                 struct RString fake_str = {RBASIC_INIT};
                 VALUE key;
                 if (mode == FAST_MAP) {
-                    if (UNLIKELY(!rb_hash_default_unredefined(hash) || FL_TEST_RAW(hash, RHASH_PROC_DEFAULT))) {
+                    if (UNLIKELY(!rb_hash_default_unredefined(hash) || FL_TEST_RAW(hash, RHASH_PROC_DEFAULT) ||
+                                 METHOD_ENTRY_INVALIDATED(eql_cme))) {
                         mode = MAP;
                     }
                 }
@@ -9203,8 +9249,8 @@ rb_str_bitwise_not_bang(VALUE str)
         rb_len_t len;                                                       \
         unsigned char *ptr;                                                 \
         StringValue(other);                                                 \
-        str_check_bitwise_length(str, other);                               \
         rb_str_modify(str);                                                 \
+        str_check_bitwise_length(str, other);                               \
         len = RSTRING_LEN(str);                                             \
         ptr = (unsigned char *)RSTRING_PTR(str);                            \
         str_bitwise_##name(ptr, ptr,                                        \
@@ -9463,6 +9509,8 @@ rb_str_bytesplice(int argc, VALUE *argv, VALUE str)
 {
     rb_len_t beg, len, vbeg, vlen;
     VALUE val;
+
+    str_modifiable(str);
 
     rb_check_arity(argc, 2, 5);
     if (!(argc == 2 || argc == 3 || argc == 5)) {
@@ -15520,8 +15568,7 @@ rb_str_rpartition(VALUE str, VALUE sep)
     }
     else {
         /* str may have been modified by #to_str above */
-        pos = rb_str_sublen(str, RSTRING_LEN(str));
-        pos = rb_str_rindex(str, sep, pos);
+        pos = rb_str_byterindex(str, sep, RSTRING_LEN(str));
         if (pos < 0) {
             goto failed;
         }

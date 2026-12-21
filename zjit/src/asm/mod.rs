@@ -335,7 +335,7 @@ impl CodeBlock {
 
     /// Call a func with the disasm of generated code for testing
     #[allow(unused_variables)]
-    #[cfg(all(test, feature = "disasm"))]
+    #[cfg(any(test, feature = "disasm"))]
     pub fn disasm(&self) -> String {
         let start_addr = self.get_ptr(0).raw_addr(self);
         let end_addr = self.get_write_ptr().raw_addr(self);
@@ -355,14 +355,13 @@ impl CodeBlock {
 #[macro_export]
 macro_rules! assert_disasm_snapshot {
     ($actual: expr, @$($tt: tt)*) => {{
-        #[cfg(feature = "disasm")]
         assert_snapshot!($actual, @$($tt)*)
     }};
 }
 
 /// Combine multiple cb.disasm() results to match all of them at once, which allows
 /// us to avoid running the set of zjit-test -> zjit-test-update multiple times.
-#[cfg(all(test, feature = "disasm"))]
+#[cfg(test)]
 #[macro_export]
 macro_rules! disasms {
     ($( $cb:expr ),+ $(,)?) => {{
@@ -371,7 +370,7 @@ macro_rules! disasms {
 }
 
 /// Basically `disasms!` but allows a non-"" delimiter, such as "\n"
-#[cfg(all(test, feature = "disasm"))]
+#[cfg(test)]
 #[macro_export]
 macro_rules! disasms_with {
     ($join:expr, $( $cb:expr ),+ $(,)?) => {{

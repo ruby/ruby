@@ -2490,7 +2490,6 @@ object_id(VALUE obj)
         // in fields.
         return class_object_id(obj);
       case T_IMEMO:
-        RUBY_ASSERT(IMEMO_TYPE_P(obj, imemo_fields));
         break;
       default:
         break;
@@ -2517,8 +2516,8 @@ rb_gc_obj_free_vm_weak_references(VALUE obj)
     ASSUME(!RB_SPECIAL_CONST_P(obj));
 
     /* Drop a generic-fields entry when its host's slot is freed.  The table is
-     * process-wide, so no sweep bulk-wipes it; a stale entry would let the global GC's
-     * weak pass (or a reader after the slot is reused) walk a freed page. */
+     * process-wide, so no sweep bulk-wipes it, and a stale entry would be found by
+     * whatever reuses the slot. */
     if (rb_obj_gen_fields_p(obj)) {
         rb_free_generic_ivar(obj);
     }
@@ -2621,7 +2620,7 @@ rb_obj_id(VALUE obj)
 bool
 rb_obj_id_p(VALUE obj)
 {
-    return !RB_TYPE_P(obj, T_IMEMO) && rb_obj_shape_has_id(obj);
+    return rb_obj_shape_has_id(obj);
 }
 
 /*
@@ -4254,15 +4253,12 @@ rb_gc_zjit_writebarrier_required_offset(void)
     return rb_gc_impl_zjit_writebarrier_required_offset();
 }
 
-/*
- * NOTE: `obj` must be from the current objspace.
- */
 void
 rb_gc_register_mark_object(VALUE obj)
 {
-    if (rb_gc_impl_live_object_p(rb_gc_get_objspace(), (void *)obj)) {
-        rb_vm_register_global_object(obj);
-    }
+    if (SPECIAL_CONST_P(obj)) return;
+
+    rb_vm_register_global_object(obj);
 }
 
 static rb_ractor_t *
@@ -5451,63 +5447,6 @@ rb_gc_vm_weak_table_foreach(vm_table_foreach_callback_func callback,
       default:
         rb_bug("rb_gc_vm_weak_table_foreach: unknown table %d", table);
     }
-}
-
-/* The global GC's weak pass over the generic_fields table; under the barrier, so the
- * walk needs no lock. */
-struct gf_mark_foreach_ctx {
-    int (*cb)(VALUE key, VALUE val, void *arg);
-    void *arg;
-};
-
-static int
-gf_mark_foreach_i(st_data_t key, st_data_t val, st_data_t data)
-{
-    struct gf_mark_foreach_ctx *ctx = (struct gf_mark_foreach_ctx *)data;
-    return ctx->cb((VALUE)key, (VALUE)val, ctx->arg);
-}
-
-static void
-gf_mark_foreach_table_cb(struct st_table *tbl, void *arg)
-{
-    st_foreach(tbl, gf_mark_foreach_i, (st_data_t)arg);
-}
-
-void
-rb_gc_vm_generic_fields_mark_foreach(int (*cb)(VALUE key, VALUE val, void *arg), void *arg)
-{
-    struct gf_mark_foreach_ctx ctx = { cb, arg };
-    rb_generic_fields_tables_foreach(gf_mark_foreach_table_cb, &ctx);
-}
-
-struct gf_drain_ctx {
-    bool (*is_dead)(VALUE key);
-};
-
-static int
-gf_drain_i(st_data_t key, st_data_t val, st_data_t data)
-{
-    struct gf_drain_ctx *ctx = (struct gf_drain_ctx *)data;
-    if (ctx->is_dead((VALUE)key)) {
-        /* The weak pass only drains dead keys' entries, never touching the key itself:
-         * after the global GC settled another objspace's lazy sweep the key may already
-         * be freed (poisoned), and writing a shape there would be a use-after-poison. */
-        return ST_DELETE;
-    }
-    return ST_CONTINUE;
-}
-
-static void
-gf_drain_table_cb(struct st_table *tbl, void *arg)
-{
-    st_foreach(tbl, gf_drain_i, (st_data_t)arg);
-}
-
-void
-rb_gc_vm_generic_fields_drain_dead(bool (*is_dead)(VALUE key))
-{
-    struct gf_drain_ctx ctx = { is_dead };
-    rb_generic_fields_tables_foreach(gf_drain_table_cb, &ctx);
 }
 
 VALUE

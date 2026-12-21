@@ -1497,60 +1497,25 @@ assert_equal 'true', %q{
   end.value
 }
 
-# A moved object takes its singleton class's ownership with it, so the receiver
-# can keep defining singleton methods on it
-assert_equal '[:from_main, :from_ractor]', %q{
+# A move drops the singleton class, like a copy (and #dup) does, even one holding
+# unshareable values
+assert_equal '[Object, [], false]', %q{
   o = Object.new
-  def o.foo = :from_main   # materializes the singleton class here, in the main Ractor
+  def o.foo = :from_main
+  o.singleton_class.instance_variable_set(:@iv, +'sender')
+  k = o.singleton_class
 
   r = Ractor.new do
     x = Ractor.receive
-    def x.bar = :from_ractor
-    [x.foo, x.bar]
+    [x.class, x.singleton_methods, x.singleton_class.equal?(Ractor.receive)]
   end
   r.send(o, move: true)
+  r.send(k)
   r.value.inspect
 }
 
-# ... the whole eigenclass chain goes with it, so `class << obj.singleton_class`
-# keeps working for the receiver
-assert_equal 'true', %q{
-  o = Object.new
-  def o.foo = :main
-  o.singleton_class.singleton_class    # materialize it here, in the main Ractor
-
-  port = Ractor::Port.new
-  r = Ractor.new(port) do |port|
-    x = Ractor.receive
-    x.singleton_class.singleton_class.define_method(:mm) { :sub }
-    port << x.singleton_class.mm
-  end
-  r.send(o, move: true)
-  res = port.receive
-  r.join
-  (res == :sub).to_s
-}
-
-# ... but the move is refused when that singleton class holds unshareable values,
-# which the sender would keep while the receiver became their owner
-assert_equal 'can not move an object whose singleton class has variable @iv referring to an unshareable object', <<~'RUBY', frozen_string_literal: false
-  o = Object.new
-  o.singleton_class.instance_variable_set(:@iv, 'sender')
-
-  r = Ractor.new { Ractor.receive }
-  msg = begin
-    r.send(o, move: true)
-    'no error'
-  rescue Ractor::IsolationError => e
-    e.message
-  end
-  r.send(1)
-  r.join
-  msg
-  RUBY
-
-# ... and it comes back when the object is moved back
-assert_equal '[:from_main, :from_ractor, :from_main_again]', %q{
+# ... and the moved object can get new singleton methods on either side
+assert_equal '[false, false, :from_main_again]', %q{
   o = Object.new
   def o.foo = :from_main
 
@@ -1564,7 +1529,7 @@ assert_equal '[:from_main, :from_ractor, :from_main_again]', %q{
 
   back = port.receive
   def back.baz = :from_main_again
-  [back.foo, back.bar, back.baz].inspect
+  [back.respond_to?(:foo), back.respond_to?(:bar), back.baz].inspect
 }
 
 # A Ractor has full use of the cvars of a class it created, unshareable values included
@@ -1992,6 +1957,15 @@ assert_equal '[false, false, true, true]', %q{
   r << Ractor.shareable?(o1) # true
   r << (o1.object_id == o3.object_id) # false
   r
+}
+
+# Ractor.make_shareable(obj, copy: true) copies T_DATA alongside shareable objects
+assert_equal '[true, false, false, true, true, true]', %q{
+  pr = Ractor.shareable_proc { 1 }
+  t = Time.at(0)
+  a = [1]
+  o = Ractor.make_shareable([t, Set[a], pr, Ractor.current, ["3"]], copy: true)
+  [Ractor.shareable?(o), o[0].equal?(t), t.frozen?, o[2].equal?(pr), o[3].equal?(Ractor.current), o[1].include?([1]) && !a.frozen?]
 }
 
 # TracePoint with normal Proc should be Ractor local
@@ -2768,7 +2742,7 @@ assert_equal 'ok', %q{
       when Struct
         obj.a == 'a'
       when Object
-        obj.a == 'a'
+        obj.instance_variable_get(:@a) == 'a'
       end
       port << val
     end
@@ -3008,6 +2982,23 @@ assert_equal 'ok', %q{
   end
   long.send(:bye)
   long.join
+  'ok'
+}
+
+# A global GC while the monitored Ractor exits must not free the monitoring
+# Ractors before the exit tokens are sent to them
+assert_equal 'ok', %q{
+  10.times do
+    long = Ractor.new { Ractor.receive }
+    20.times { Ractor.new(long) { |t| t.monitor(Ractor::Port.new) }.value }
+    gc = Ractor.new do
+      t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      GC.start while Process.clock_gettime(Process::CLOCK_MONOTONIC) - t < 0.05
+    end
+    long.send(:bye)
+    long.join
+    gc.join
+  end
   'ok'
 }
 
@@ -3371,10 +3362,8 @@ assert_equal '["MyStr", "MyAry", "MyHash"]', %q{
   r.value.inspect
 }
 
-# Moving an object with a singleton class must keep its singleton methods and reattach the
-# rebuilt singleton class to the new object; otherwise it keeps pointing at the original the
-# sender's attach invalidated.  Covers T_OBJECT, String and Struct.
-assert_equal '[[:obj, true], [:str, true], [:strct, true]]', %q{
+# Moving an object with a singleton class drops it, for T_OBJECT, String and Struct
+assert_equal '[[[], false], [[], false], [[], false]]', %q{
   o = Object.new
   def o.m; :obj end
   s = +"str"
@@ -3385,7 +3374,7 @@ assert_equal '[[:obj, true], [:str, true], [:strct, true]]', %q{
     3.times.map do
       v = Ractor.receive
       GC.start
-      [v.m, v.method(:m).owner.attached_object.equal?(v)]
+      [v.singleton_methods, v.respond_to?(:m)]
     end
   end
   [o, s, st].each { |x| r.send(x, move: true) }
@@ -3556,6 +3545,49 @@ assert_equal 'ok', <<~'RUBY'
   end
   StaleIC.const_set(:V, :stop)
   rs.each(&:join)
+  result
+RUBY
+
+assert_equal 'ok', <<~'RUBY'
+  $VERBOSE = nil
+  module StaleJITConst
+    V = 0
+  end
+
+  reports = Queue.new
+  Thread.new { loop { reports << Ractor.receive } }
+
+  result = :ok
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+  while result == :ok && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+    StaleJITConst.const_set(:V, 0)
+    rs = eval(<<~'CODE')
+      4.times.map do
+        Ractor.new do
+          reads = 0
+          loop do
+            v = StaleJITConst::V
+            sleep 0.001 if (reads += 1) % 1000 == 0
+            break if v == :stop
+            if v == -1
+              Ractor.main << :ok
+              break
+            end
+          end
+        end
+      end
+    CODE
+    10.times { |i| StaleJITConst.const_set(:V, i) }
+    StaleJITConst.const_set(:V, -1)
+    rs.size.times do
+      unless reports.pop(timeout: 5)
+        result = "a Ractor never saw V = -1"
+        break
+      end
+    end
+    StaleJITConst.const_set(:V, :stop)
+    rs.each(&:join)
+  end
   result
 RUBY
 

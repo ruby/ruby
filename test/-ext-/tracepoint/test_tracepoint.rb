@@ -73,14 +73,18 @@ class TestTracepointObj < Test::Unit::TestCase
     omit 'Ractor-local GC and GC_ENTER/GC_EXIT events are specific to the default GC' unless GC.config[:implementation] == 'default'
     assert_ractor(<<~'RUBY', require: '-test-/tracepoint', timeout: 60)
       def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      stop = now + 1
+      running = Ractor::Port.new
       ractors = 4.times.map do
-        Ractor.new(stop) { |stop| GC.start(global: false) while Process.clock_gettime(Process::CLOCK_MONOTONIC) < stop }
+        Ractor.new(running) { |running| GC.start(global: false) until running.closed? }
       end
-      while now < stop
+      # Not a fixed window: on a loaded machine, the threads of new Ractors can wait over a second to first run
+      stop = now + 1
+      done = -> { now >= stop && Bug.tracepoint_self_disabled_count > 0 }
+      until done.()
         tp = Bug.tracepoint_enable_self_disabling_gc_hook
-        Thread.pass while tp.enabled? && now < stop
+        Thread.pass while tp.enabled? && !done.()
       end
+      running.close
       tp.disable if tp.enabled?
       ractors.each(&:join)
       assert_operator Bug.tracepoint_self_disabled_count, :>, 0

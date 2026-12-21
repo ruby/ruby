@@ -356,6 +356,11 @@ module Spec
       end
     end
 
+    # Adds a trusted certificate
+    def trust_cert(cert_file)
+      sys_exec "#{gem_cmd} cert --add #{cert_file}"
+    end
+
     def uninstall_gem(name, options = {})
       require "rubygems/uninstaller"
 
