@@ -114,11 +114,13 @@ RBIMPL_ATTR_NONNULL(())
  * Extracts components of the passed arithmetic  sequence.  This can be seen as
  * an extended version of rb_range_values().
  *
- * @param[in]   as   Target instance of `Enumerator::ArithmericSequence`.
+ * @param[in]   as   An `Enumerator::ArithmeticSequence` or a range-like object
+ *                   accepted by rb_range_values().
  * @param[out]  buf  Decomposed results buffer.
- * @return      0    `as` is not `Enumerator::ArithmericSequence`.
- * @return      1    Success.
- * @post        `buf` is filled.
+ * @retval      0    The components could not be extracted.
+ * @retval      1    Success.
+ * @post        On success, `buf` is filled.  For a range-like object, the step
+ *              is set to one.
  */
 int rb_arithmetic_sequence_extract(VALUE as, rb_arithmetic_sequence_components_t *buf);
 
