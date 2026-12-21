@@ -45,21 +45,32 @@ RBIMPL_ATTR_NONNULL(())
  * Deconstructs a  numerical range.  As the arguments are ::rb_len_t based, it
  * expects everything are in the ::rb_len_t domain.
  *
- * @param[in]   range           A range of numerical endpoints.
- * @param[out]  begp            Return value buffer.
- * @param[out]  lenp            Return value buffer.
- * @param[in]   len             Updated length.
- * @param[in]   err             In case `len` is out of range...
- *                                - `0`: returns ::RUBY_Qnil.
- *                                - `1`: raises  ::rb_eRangeError.
- *                                - `2`: `beg` and `len` expanded accordingly.
- * @exception   rb_eTypeError   `range` is not a numerical range.
- * @exception   rb_eRangeError  `range` cannot fit into ::rb_len_t.
- * @retval      RUBY_Qfalse     `range` is not an ::rb_cRange.
- * @retval      RUBY_Qnil       `len` is out of `range` but `err` is zero.
- * @retval      RUBY_Qtrue      Otherwise.
- * @post        `beg` is the (possibly updated) left endpoint.
- * @post        `len` is the (possibly updated) length of the range.
+ * @param[in]   range           A  range or  range-like  object with  numerical
+ *                              endpoints.
+ * @param[out]  begp            Return buffer for the starting offset.
+ * @param[out]  lenp            Return buffer for the length of the range.
+ * @param[in]   len             Length  of  the  sequence to  which  the  range
+ *                              applies.
+ * @param[in]   err             How to handle out-of-range endpoints:
+ *                                - `0`: truncate  the end to `len`,  or return
+ *                                  ::RUBY_Qnil  if  the  beginning is  out  of
+ *                                  range.
+ *                                - `1`: allow the beginning  and end to exceed
+ *                                  `len`;   raise   ::rb_eRangeError  if   the
+ *                                  adjusted beginning is negative.
+ *                                - `2`: truncate  the end  to `len`,  or raise
+ *                                  ::rb_eRangeError if the beginning is out of
+ *                                  range.
+ * @exception   rb_eTypeError   An endpoint cannot be converted to an integer.
+ * @exception   rb_eRangeError  An endpoint  is out  of range for  the selected
+ *                              mode or cannot fit into ::rb_len_t.
+ * @retval      RUBY_Qfalse     rb_range_values()   could   not   extract   the
+ *                              endpoints.
+ * @retval      RUBY_Qnil       The  beginning is  out  of range  and `err`  is
+ *                              zero.
+ * @retval      RUBY_Qtrue      Success.
+ * @post        On  success, `*begp`  and  `*lenp` hold  the adjusted  starting
+ *              offset and length, respectively.
  *
  * @internal
  *
