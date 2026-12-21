@@ -436,8 +436,11 @@ RBIMPL_ATTR_NONNULL(())
  * This is  an implementation  detail of #RB_ALLOCV().   People don't  use this
  * directly.
  *
- * @param[out]  store  Pointer to a variable.
- * @param[in]   len    Requested number of bytes to allocate.
+ * @param[out]  store         Pointer to a variable.
+ * @param[in]   len           Requested number of bytes to allocate.
+ * @param[in]   mark          Whether  the GC  should  conservatively scan  the
+ *                            buffer for Ruby objects or not.
+ * @exception   rb_eArgError  `len` is negative.
  * @return      Allocated `len` bytes array.
  * @post        `store` holds the corresponding tmp buffer object.
  */
