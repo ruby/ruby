@@ -178,14 +178,43 @@ class TestStringIO < Test::Unit::TestCase
     end
   end
 
+  def test_read_from_inside_a_character_at_an_ascii_byte
+    # The second byte of this GB18030 character is "0".
+    str = "\u0080".encode("GB18030")
+    str.valid_encoding?
+    f = StringIO.new(str)
+    f.pos = 1
+    assert_not_predicate(f.read, :valid_encoding?)
+  end
+
   def test_gets_separator_inside_a_character
     # U+3042 is E3 81 82 in UTF-8, so "\x81" matches its second byte.
     str = "\u3042\u3042"
     str.valid_encoding?
     lines = StringIO.new(str).each_line("\x81".b.force_encoding("UTF-8")).to_a
-    assert_equal(["\xE3\x81".b, "\x82\xE3\x81".b, "\x82".b], lines.map(&:b))
-    lines.each do |line|
-      assert_not_predicate(line, :valid_encoding?, line.dump)
+    assert_equal([str], lines)
+    assert_predicate(lines[0], :valid_encoding?)
+  end
+
+  def test_gets_separator_inside_a_double_byte_character
+    # "\x83\x5C" is one character in Shift_JIS whose second byte is "\\".
+    c = "\x83\x5C".force_encoding("Shift_JIS")
+    str = "a#{c}b\\c#{c}"
+    assert_equal(["a#{c}b\\", "c#{c}"], StringIO.new(str).each_line("\\").to_a)
+    assert_equal(["a#{c}b", "c#{c}"], StringIO.new(str).each_line("\\", chomp: true).to_a)
+    assert_equal(["a#{c}Zb\\Z", "c"], StringIO.new("a#{c}Zb\\Zc").each_line("\\Z").to_a)
+    long = "x" * 1024
+    assert_equal(["#{long}#{c}Zb\\Z", "c"], StringIO.new("#{long}#{c}Zb\\Zc").each_line("\\Z").to_a)
+  end
+
+  def test_gets_utf_16_newline_across_characters
+    # "\u0A41\u4E00" contains "\n" across the two characters in UTF-16LE
+    # and UTF-32LE (41 0A 00 4E), and "\u4E00\u0A41" in UTF-16BE and
+    # UTF-32BE (4E 00 0A 41).
+    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |name|
+      lines = ["x\u0A41\u4E00\u0A41y\n", "z"].map {|line| line.encode(name)}
+      assert_equal(lines, StringIO.new(lines.join).each_line.to_a, name)
+      assert_equal(lines, StringIO.new(lines.join).readlines, name)
     end
   end
 
@@ -194,6 +223,39 @@ class TestStringIO < Test::Unit::TestCase
     f.string.valid_encoding?
     assert_predicate(f.gets, :ascii_only?)
     assert_predicate(f.gets, :valid_encoding?)
+  end
+
+  def test_gets_paragraph_extra_newlines
+    # Like IO, return the paragraph with only one empty line and skip
+    # the rest.
+    stringio = StringIO.new("abc\n\n\n\ndef\n\n\n")
+    assert_equal("abc\n\n", stringio.gets(""))
+    assert_equal(7, stringio.pos)
+    assert_equal("def\n\n", stringio.gets(""))
+    assert_equal(13, stringio.pos)
+    assert_nil(stringio.gets(""))
+    assert_equal(["abc\n\n", "def\n\n"], StringIO.new("abc\n\n\n\ndef\n\n\n").readlines(""))
+    assert_equal(["abc", "def"], StringIO.new("abc\n\n\n\ndef\n\n\n").readlines("", chomp: true))
+  end
+
+  def test_gets_paragraph_only_newlines
+    stringio = StringIO.new("\n\n\n")
+    assert_nil(stringio.gets(""))
+    assert_equal(3, stringio.pos)
+  end
+
+  def test_gets_paragraph_limit
+    # Like IO, the limit starts after the leading newlines.
+    stringio = StringIO.new("\n\nabc\n\ndef")
+    assert_equal("a", stringio.gets("", 1))
+    assert_equal("bc", stringio.gets("", 2))
+    # and the empty lines after a line cut by the limit are skipped.
+    assert_equal(7, stringio.pos)
+    assert_equal("def", stringio.gets("", 5))
+    assert_nil(stringio.gets("", 1))
+
+    assert_equal("\u3042", StringIO.new("\n\n\u3042\u3044").gets("", 1))
+    assert_equal("abc\n\n", StringIO.new("abc\n\n\n\nd").gets("", 5))
   end
 
   def test_gets_utf_16
@@ -228,6 +290,22 @@ class TestStringIO < Test::Unit::TestCase
     end
   end
 
+  def test_getc_at_truncated_char
+    # The last character is truncated: only 2 bytes of a 3-byte UTF-8
+    # character remain.  IO#getc returns the remaining bytes of the
+    # incomplete character together, not one byte at a time.
+    stringio = StringIO.new("a\xE3\x81".dup.force_encoding(Encoding::UTF_8))
+    assert_equal("a", stringio.getc)
+    assert_equal("\xE3\x81".dup.force_encoding(Encoding::UTF_8), stringio.getc)
+    assert_nil(stringio.getc)
+  end
+
+  def test_readchar_at_truncated_char
+    stringio = StringIO.new("\xE3\x81".dup.force_encoding(Encoding::UTF_8))
+    assert_equal("\xE3\x81".dup.force_encoding(Encoding::UTF_8), stringio.readchar)
+    assert_raise(EOFError) { stringio.readchar }
+  end
+
   def test_gets_chomp
     assert_equal(nil, StringIO.new("").gets(chomp: true))
     assert_equal("", StringIO.new("\n").gets(chomp: true))
@@ -260,10 +338,21 @@ class TestStringIO < Test::Unit::TestCase
     assert_equal("a", StringIO.new("a\r\nb").gets(chomp: true))
     assert_equal("abc", StringIO.new("abc\r\n\r\ndef\r\n").gets(chomp: true))
     assert_equal("abc\r\n\r\ndef\r\n", StringIO.new("abc\r\n\r\ndef\r\n").gets(nil, chomp: true))
-    assert_equal("abc", StringIO.new("abc\r\n\r\ndef\r\n").gets("", chomp: true))
+    # Like IO, "\r\n" isn't a newline in paragraph mode.
     stringio = StringIO.new("abc\r\n\r\ndef\r\n")
-    assert_equal("abc", stringio.gets("", chomp: true))
-    assert_equal("def\r\n", stringio.gets("", chomp: true))
+    assert_equal("abc\r\n\r\ndef\r\n", stringio.gets("", chomp: true))
+    assert_nil(stringio.gets("", chomp: true))
+    stringio = StringIO.new("abc\r\n\ndef")
+    assert_equal("abc\r", stringio.gets("", chomp: true))
+    assert_equal("def", stringio.gets("", chomp: true))
+  end
+
+  def test_readlines_past_end
+    f = StringIO.new("a")
+    f.pos = 2
+    assert_equal([], f.readlines)
+    assert_raise(ArgumentError) { f.readlines(0) }
+    assert_raise(ArgumentError) { f.each_line(0) {} }
   end
 
   def test_readlines
@@ -607,6 +696,79 @@ class TestStringIO < Test::Unit::TestCase
     f.close unless f.closed?
   end
 
+  def test_seek_symbol_whence
+    stringio = StringIO.new("1234")
+    stringio.seek(1, :SET)
+    assert_equal(1, stringio.pos)
+    stringio.seek(1, :CUR)
+    assert_equal(2, stringio.pos)
+    stringio.seek(-1, :END)
+    assert_equal(3, stringio.pos)
+    assert_raise(TypeError) {stringio.seek(0, :UNKNOWN)}
+  end
+
+  def test_convert_integer_argument_before_frozen_check
+    stringio = StringIO.new("abc").freeze
+    assert_raise(TypeError) {stringio.pos = Object.new}
+    assert_raise(TypeError) {stringio.seek(Object.new)}
+    assert_raise(TypeError) {stringio.truncate(Object.new)}
+  end
+
+  def test_lineno_closed
+    stringio = StringIO.new("abc")
+    stringio.close
+    assert_raise(IOError) {stringio.lineno = 1}
+    assert_equal(0, stringio.lineno)
+  end
+
+  def test_lineno_write_only
+    stringio = StringIO.new("abc", "w")
+    assert_raise(IOError) {stringio.lineno = 1}
+    assert_equal(0, stringio.lineno)
+  end
+
+  def test_set_encoding_closed
+    stringio = StringIO.new("abc")
+    stringio.close
+    assert_raise(IOError) {stringio.set_encoding("EUC-JP")}
+    assert_equal(Encoding::UTF_8, stringio.external_encoding)
+  end
+
+  def test_lineno_check_frozen_before_conversion
+    stringio = StringIO.new("abc").freeze
+    assert_raise(FrozenError) {stringio.lineno = Object.new}
+  end
+
+  def test_write_convert_argument_before_closed_check
+    stringio = StringIO.new("abc")
+    stringio.close
+    arg = Object.new
+    arg.define_singleton_method(:to_s) {raise TypeError}
+    assert_raise(TypeError) {stringio.write(arg)}
+    assert_raise(TypeError) {stringio.putc(Object.new)}
+  end
+
+  def test_write_convert_argument_before_frozen_check
+    stringio = StringIO.new("abc").freeze
+    arg = Object.new
+    arg.define_singleton_method(:to_s) {raise TypeError}
+    assert_raise(TypeError) {stringio.write(arg)}
+    assert_raise(TypeError) {stringio.putc(Object.new)}
+  end
+
+  def test_truncate_convert_argument_before_writable_check
+    stringio = StringIO.new("abc")
+    stringio.close
+    assert_raise(TypeError) {stringio.truncate(Object.new)}
+  end
+
+  def test_seek_closed_after_whence_conversion
+    stringio = StringIO.new("1234")
+    stringio.close
+    assert_raise(TypeError) {stringio.seek(0, Object.new)}
+    assert_raise(IOError) {stringio.seek(0, :SET)}
+  end
+
   def test_each_byte
     f = StringIO.new("1234")
     a = []
@@ -623,6 +785,26 @@ class TestStringIO < Test::Unit::TestCase
     assert_raise(IOError) do
       f.each_byte { f.close }
     end
+  end
+
+  def test_each_byte_append_in_block
+    stringio = StringIO.new("a")
+    bytes = []
+    stringio.each_byte do |byte|
+      bytes << byte
+      stringio.string << "b" if bytes.size == 1
+    end
+    assert_equal("ab".bytes, bytes)
+  end
+
+  def test_each_byte_set_string_in_block
+    stringio = StringIO.new("ab")
+    bytes = []
+    stringio.each_byte do |byte|
+      bytes << byte
+      stringio.string = "xyz" if bytes.size == 1
+    end
+    assert_equal("axyz".bytes, bytes)
   end
 
   def test_getbyte
@@ -722,6 +904,47 @@ class TestStringIO < Test::Unit::TestCase
     end
   end
 
+  def test_reopen_in_each_byte_block
+    stringio = StringIO.new("ab")
+    target = StringIO.new("xy")
+    bytes = []
+    stringio.each_byte {|byte| bytes << byte; stringio.reopen(target)}
+    assert_equal("axy".bytes, bytes)
+  end
+
+  def test_reopen_in_each_codepoint_block
+    stringio = StringIO.new("ab")
+    target = StringIO.new("xy")
+    codepoints = []
+    stringio.each_codepoint {|codepoint| codepoints << codepoint; stringio.reopen(target)}
+    assert_equal("axy".codepoints, codepoints)
+  end
+
+  def test_close_in_last_each_byte_block
+    stringio = StringIO.new("a")
+    assert_raise(IOError) {stringio.each_byte {stringio.close}}
+  end
+
+  def test_each_codepoint_append_in_block
+    stringio = StringIO.new("a")
+    codepoints = []
+    stringio.each_codepoint do |codepoint|
+      codepoints << codepoint
+      stringio.string << "b" if codepoints.size == 1
+    end
+    assert_equal("ab".codepoints, codepoints)
+  end
+
+  def test_each_codepoint_set_string_in_block
+    stringio = StringIO.new("ab")
+    codepoints = []
+    stringio.each_codepoint do |codepoint|
+      codepoints << codepoint
+      stringio.string = "xyz" if codepoints.size == 1
+    end
+    assert_equal("axyz".codepoints, codepoints)
+  end
+
   def test_each_codepoint_enumerator
     io = StringIO.new('你好построить')
 
@@ -767,17 +990,41 @@ class TestStringIO < Test::Unit::TestCase
     f.rewind
     assert_equal(["foo", "bar", "baz"], f.each(chomp: true).to_a)
     f = StringIO.new("foo\nbar\n\n\nbaz\n")
-    assert_equal(["foo\nbar\n\n\n", "baz\n"], f.each("").to_a)
+    assert_equal(["foo\nbar\n\n", "baz\n"], f.each("").to_a)
     f.rewind
     assert_equal(["foo\nbar", "baz\n"], f.each("", chomp: true).to_a)
 
-    f = StringIO.new("foo\r\nbar\r\n\r\n\r\nbaz\r\n")
-    assert_equal(["foo\r\nbar\r\n\r\n\r\n", "baz\r\n"], f.each("").to_a)
+    f = StringIO.new("foo\r\n\r\nbar\r\n\n\nbaz\r\n")
+    assert_equal(["foo\r\n\r\nbar\r\n\n", "baz\r\n"], f.each("").to_a)
     f.rewind
-    assert_equal(["foo\r\nbar", "baz\r\n"], f.each("", chomp: true).to_a)
+    assert_equal(["foo\r\n\r\nbar\r", "baz\r\n"], f.each("", chomp: true).to_a)
 
     f = StringIO.new("abc\n\ndef\n")
     assert_equal(["ab", "c\n", "\nd", "ef", "\n"], f.each(nil, 2, chomp: true).to_a)
+  end
+
+  def test_close_in_each_line_block
+    f = StringIO.new("a\nb\n")
+    lines = []
+    assert_raise(IOError) {f.each_line {|l| lines << l; f.close}}
+    assert_equal(["a\n"], lines)
+  end
+
+  def test_each_line_without_block_on_closed_stream
+    f = StringIO.new("a\nb\n")
+    f.close
+    enum = f.each_line
+    assert_raise(IOError) {enum.next}
+  end
+
+  def test_getline_methods_convert_arguments_before_readable_check
+    f = StringIO.new("a\nb\n")
+    f.close
+    c = Object.new
+    c.define_singleton_method(:to_str) {raise TypeError, "converted"}
+    assert_raise_with_message(TypeError, "converted") {f.gets(c)}
+    assert_raise_with_message(TypeError, "converted") {f.readlines(c)}
+    assert_raise_with_message(TypeError, "converted") {f.each_line(c) {}}
   end
 
   def test_putc
@@ -940,6 +1187,23 @@ class TestStringIO < Test::Unit::TestCase
     assert_nothing_raised { StringIO.new("pread").freeze.pread(3, 0)}
   end
 
+  def test_read_convert_arguments_before_readable_check
+    stringio = StringIO.new("abc")
+    stringio.close
+    assert_raise(TypeError) {stringio.read(Object.new)}
+    assert_raise(TypeError) {stringio.read(1, Object.new)}
+    assert_raise(IOError) {stringio.read(nil, Object.new)}
+    assert_raise(TypeError) {stringio.pread(Object.new, 0)}
+    assert_raise(TypeError) {stringio.pread(1, 0, Object.new)}
+  end
+
+  def test_read_check_length_before_converting_buffer
+    stringio = StringIO.new("abc")
+    assert_raise(ArgumentError) {stringio.read(-1, Object.new)}
+    assert_raise(ArgumentError) {stringio.pread(-1, Object.new)}
+    assert_raise(TypeError) {stringio.pread(1, -1, Object.new)}
+  end
+
   def test_size
     f = StringIO.new("1234")
     assert_equal(4, f.size)
@@ -1051,6 +1315,17 @@ class TestStringIO < Test::Unit::TestCase
     assert_match(/\A(?:abc){30}bc(?:abc){6}\z/, s.string)
   end
 
+  def test_unget_frozen
+    stringio = StringIO.new("abc")
+    stringio.getc
+    stringio.freeze
+    assert_raise(FrozenError) {stringio.ungetc("x")}
+    assert_raise(FrozenError) {stringio.ungetbyte(0x79)}
+    assert_raise(FrozenError) {stringio.ungetc(nil)}
+    assert_raise(FrozenError) {stringio.ungetbyte(nil)}
+    assert_equal(["abc", 1], [stringio.string, stringio.pos])
+  end
+
   def test_ungetbyte_pos
     b = '\\b00010001 \\B00010001 \\b1 \\B1 \\b000100011'
     s = StringIO.new( b )
@@ -1122,6 +1397,30 @@ class TestStringIO < Test::Unit::TestCase
     assert_raise(exception_class, bug) {s.puts("foo")}
     assert_raise(exception_class, bug) {s.string = "foo"}
     assert_raise(exception_class, bug) {s.reopen("")}
+  end
+
+  def test_frozen_read
+    stringio = StringIO.new("abc\ndef\n")
+    stringio.getc
+    stringio.freeze
+    assert_raise(FrozenError) {stringio.getc}
+    assert_raise(FrozenError) {stringio.getbyte}
+    assert_raise(FrozenError) {stringio.read}
+    assert_raise(FrozenError) {stringio.gets}
+    assert_raise(FrozenError) {stringio.each_line {}}
+    assert_raise(FrozenError) {stringio.each_byte {}}
+    assert_raise(FrozenError) {stringio.each_codepoint {}}
+    assert_equal([1, 0], [stringio.pos, stringio.lineno])
+  end
+
+  def test_frozen_query
+    stringio = StringIO.new("abc\ndef\n")
+    stringio.getc
+    stringio.freeze
+    assert_equal([1, 0, false, false, 8, "abc\ndef\n"],
+                 [stringio.pos, stringio.lineno, stringio.eof?,
+                  stringio.closed?, stringio.size, stringio.string])
+    assert_equal("ab", stringio.pread(2, 0))
   end
 
   def test_frozen_string
@@ -1226,6 +1525,47 @@ class TestStringIO < Test::Unit::TestCase
     assert_not_predicate(s.string, :ascii_only?)
     s.write('aaaa')
     assert_predicate(s.string, :ascii_only?)
+  end
+
+  def test_coderange_after_ungetc
+    s = StringIO.new("1234")
+    assert_predicate(s.string, :ascii_only?)
+    s.pos = 2
+    s.ungetc("\u{3c6}")
+    assert_not_predicate(s.string, :ascii_only?)
+    assert_equal(["\u{3c6}", "3", "4"], s.string.chars)
+
+    s = StringIO.new("1234")
+    assert_predicate(s.string, :ascii_only?)
+    s.pos = 2
+    s.ungetc(0x3c6)
+    assert_not_predicate(s.string, :ascii_only?)
+
+    s = StringIO.new("\u{3c6 3c6}")
+    assert_predicate(s.string, :valid_encoding?)
+    s.pos = 1
+    s.ungetc("a")
+    assert_not_predicate(s.string, :valid_encoding?)
+  end
+
+  def test_coderange_after_ungetbyte
+    s = StringIO.new("1234")
+    assert_predicate(s.string, :ascii_only?)
+    s.pos = 2
+    s.ungetbyte("\u{3c6}")
+    assert_not_predicate(s.string, :ascii_only?)
+
+    s = StringIO.new("1234")
+    assert_predicate(s.string, :ascii_only?)
+    s.pos = 1
+    s.ungetbyte(0xff)
+    assert_not_predicate(s.string, :valid_encoding?)
+
+    s = StringIO.new("\u{3c6 3c6}")
+    assert_predicate(s.string, :valid_encoding?)
+    s.pos = 1
+    s.ungetbyte(0x61)
+    assert_not_predicate(s.string, :valid_encoding?)
   end
 
   def test_coderange_after_read_into_buffer
@@ -1339,10 +1679,251 @@ class TestStringIO < Test::Unit::TestCase
     end;
   end
 
+  def test_set_string_conversion_error
+    stringio = StringIO.new("hello")
+    assert_raise(TypeError) {stringio.string = Object.new}
+    assert_equal([false, false], [stringio.closed_read?, stringio.closed_write?])
+  end
+
   def test_new_during_mode_conversion
     mode = Object.new
     mode.define_singleton_method(:to_str) {StringIO.new("", "a"); "r"}
     assert_predicate(StringIO.new("".dup, mode), :closed_write?)
+  end
+
+  def test_reopen_during_argument_conversion
+    ops = [
+      ->(stringio, arg) {stringio.read(arg)},
+      ->(stringio, arg) {stringio.read(5, arg)},
+      ->(stringio, arg) {stringio.pread(5, arg)},
+      ->(stringio, arg) {stringio.pread(5, 0, arg)},
+      ->(stringio, arg) {stringio.pos = arg},
+      ->(stringio, arg) {stringio.seek(arg)},
+      ->(stringio, arg) {stringio.lineno = arg},
+      ->(stringio, arg) {stringio.truncate(arg)},
+      ->(stringio, arg) {stringio.write(arg)},
+      ->(stringio, arg) {stringio.putc(arg)},
+      ->(stringio, arg) {stringio.print(arg)},
+      ->(stringio, arg) {stringio << arg},
+      ->(stringio, arg) {stringio.syswrite(arg)},
+      ->(stringio, arg) {stringio.write_nonblock(arg)},
+      ->(stringio, arg) {stringio.ungetc(arg)},
+      ->(stringio, arg) {stringio.ungetbyte(arg)},
+      ->(stringio, arg) {stringio.string = arg},
+      ->(stringio, arg) {stringio.reopen("", arg)},
+      ->(stringio, arg) {stringio.send(:initialize, arg)},
+      ->(stringio, arg) {stringio.gets(arg)},
+      ->(stringio, arg) {stringio.gets(nil, arg)},
+      ->(stringio, arg) {stringio.readlines(arg)},
+      ->(stringio, arg) {stringio.each_line(arg) {}},
+    ]
+    ops.each do |op|
+      # Applies op to stringio.  stringio is reopened to target during
+      # the argument conversion if target is given.
+      run = ->(stringio, target) do
+        arg = Object.new
+        arg.define_singleton_method(:to_int) {stringio.reopen(target) if target; 5}
+        arg.define_singleton_method(:to_str) {stringio.reopen(target) if target; "r"}
+        arg.define_singleton_method(:to_s) {stringio.reopen(target) if target; "r"}
+        result = op.call(stringio, arg)
+        result = nil if result.equal?(arg) or result.equal?(stringio)
+        [result, stringio.pos, stringio.lineno, stringio.string]
+      end
+      message = op.source_location.join(":")
+      stringio = StringIO.new("hello\n" * 10)
+      target = StringIO.new("world\n" * 10)
+      actual = run.call(stringio, target)
+      assert_same(target.string, stringio.string, message)
+      # The operation must be applied to the reopened stream.
+      expected = run.call(StringIO.new("world\n" * 10), nil)
+      assert_equal(expected, actual, message)
+    end
+  end
+
+  def test_reopen_during_argument_conversion_to_underlying_string
+    ops = [
+      ->(stringio, arg, target) {stringio.read(arg, target.string)},
+      ->(stringio, arg, target) {stringio.read(5, arg)},
+      ->(stringio, arg, target) {stringio.pread(5, 0, arg)},
+    ]
+    ops.each do |op|
+      stringio = StringIO.new("hello")
+      target = StringIO.new("world")
+      arg = Object.new
+      arg.define_singleton_method(:to_int) {stringio.reopen(target); 5}
+      arg.define_singleton_method(:to_str) {stringio.reopen(target); target.string}
+      assert_raise(ArgumentError, op.source_location.join(":")) do
+        op.call(stringio, arg, target)
+      end
+    end
+  end
+
+  # Loading a transcoder or an encoding calls #to_path of objects in
+  # $LOAD_PATH.  This must run in a separate process because it's
+  # called only when they aren't loaded yet.
+  def assert_reopen_during_load(prepare, operate)
+    omit "JRuby doesn't load transcoders and encodings" if RUBY_ENGINE == "jruby"
+    assert_separately(%w[-rstringio], "#{<<-"begin;"}\n#{<<-"end;"}")
+    begin;
+      stringio, target = #{prepare}
+      reopening = stringio
+      path = Object.new
+      path.define_singleton_method(:to_path) do
+        if reopening
+          reopening.reopen(target)
+          reopening = nil
+          GC.start
+        end
+        "/nonexistent"
+      end
+      $LOAD_PATH.unshift(path)
+      begin
+        actual = #{operate}
+      ensure
+        $LOAD_PATH.delete(path)
+      end
+      stringio, = #{prepare}
+      expected = #{operate}
+      assert_equal(expected, actual)
+    end;
+  end
+
+  def test_reopen_during_transcoder_load_in_write
+    assert_reopen_during_load(<<-'PREPARE', <<-'OPERATE')
+      2.times.map {StringIO.new("".encode("EUC-JP"))}
+    PREPARE
+      [stringio.write("\u3042"), stringio.string]
+    OPERATE
+  end
+
+  def test_reopen_during_transcoder_load_in_ungetc
+    assert_reopen_during_load(<<-'PREPARE', <<-'OPERATE')
+      2.times.map {StringIO.new("abc".encode("EUC-JP"))}
+    PREPARE
+      [stringio.ungetc("\u3042"), stringio.string]
+    OPERATE
+  end
+
+  def test_reopen_during_encoding_load_in_set_encoding_by_bom
+    assert_reopen_during_load(<<-'PREPARE', <<-'OPERATE')
+      2.times.map {StringIO.new("\xFE\xFFab".b)}
+    PREPARE
+      [stringio.set_encoding_by_bom, stringio.pos, stringio.string.encoding]
+    OPERATE
+  end
+
+  def test_reopen_during_integer_and_in_ungetbyte
+    omit "JRuby doesn't call Integer#&" if RUBY_ENGINE == "jruby"
+    assert_separately(%w[-rstringio], "#{<<-"begin;"}\n#{<<-"end;"}")
+    begin;
+      stringio = StringIO.new("hello".dup)
+      target = StringIO.new("world".dup)
+      reopening = stringio
+      Integer.class_eval do
+        alias_method :and_without_reopen, :&
+        define_method(:&) do |other|
+          if reopening
+            reopening.reopen(target)
+            reopening = nil
+            GC.start
+          end
+          and_without_reopen(other)
+        end
+      end
+      stringio.ungetbyte(0x41)
+      assert_equal("A", stringio.read(1))
+    end;
+  end
+
+  def test_reopen_to_other_encoding_during_separator_conversion
+    ops = [
+      ->(stringio, arg) {stringio.gets(arg)},
+      ->(stringio, arg) {stringio.readlines(arg)},
+      ->(stringio, arg) {stringio.each_line(arg) {}},
+    ]
+    ops.each do |op|
+      stringio = StringIO.new("a\nb\n")
+      target = StringIO.new("x\ny\n".encode("UTF-16LE"))
+      arg = Object.new
+      arg.define_singleton_method(:to_str) {stringio.reopen(target); "\n"}
+      assert_raise(ArgumentError, op.source_location.join(":")) do
+        op.call(stringio, arg)
+      end
+    end
+  end
+
+  def test_reopen_during_set_encoding_conversion
+    stringio = StringIO.new("hello")
+    target = StringIO.new("world")
+    arg = Object.new
+    arg.define_singleton_method(:to_str) {stringio.reopen(target); "US-ASCII"}
+    stringio.set_encoding(arg)
+    assert_equal(Encoding::US_ASCII, target.external_encoding)
+  end
+
+  def test_reopen_to_closed_during_set_encoding_conversion
+    stringio = StringIO.new("hello")
+    target = StringIO.new("world")
+    target.close
+    arg = Object.new
+    arg.define_singleton_method(:to_str) {stringio.reopen(target); "EUC-JP"}
+    assert_raise(IOError) {stringio.set_encoding(arg)}
+    assert_equal(Encoding::UTF_8, target.external_encoding)
+  end
+
+  def test_set_encoding_check_frozen_before_conversion
+    stringio = StringIO.new("abc").freeze
+    arg = Object.new
+    arg.define_singleton_method(:to_str) {raise TypeError}
+    assert_raise(FrozenError) {stringio.set_encoding(arg)}
+  end
+
+  def test_set_string_reopen_during_conversion_keeps_shared_stream
+    stringio = StringIO.new("hello")
+    shared = stringio.dup
+    target = StringIO.new("world")
+    arg = Object.new
+    arg.define_singleton_method(:to_str) {stringio.reopen(target); "new"}
+    stringio.string = arg
+    assert_equal(["new", "hello"], [target.string, shared.read])
+  end
+
+  def test_reopen_to_unreadable_during_ungetc_conversion
+    stringio = StringIO.new("hello")
+    target = StringIO.new("world")
+    target.close_read
+    arg = Object.new
+    arg.define_singleton_method(:to_str) {stringio.reopen(target); "x"}
+    assert_raise(IOError) {stringio.ungetc(arg)}
+    assert_equal("world", target.string)
+  end
+
+  def test_reopen_to_unreadable_during_ungetbyte_conversion
+    stringio = StringIO.new("hello")
+    target = StringIO.new("world")
+    target.close_read
+    arg = Object.new
+    arg.define_singleton_method(:to_str) {stringio.reopen(target); "x"}
+    assert_raise(IOError) {stringio.ungetbyte(arg)}
+    assert_equal("world", target.string)
+  end
+
+  def test_reopen_to_unwritable_during_write_conversion
+    stringio = StringIO.new("hello")
+    target = StringIO.new("world", "r")
+    arg = Object.new
+    arg.define_singleton_method(:to_s) {stringio.reopen(target); "XY"}
+    assert_raise(IOError) {stringio.write(arg)}
+    assert_equal("world", target.string)
+  end
+
+  def test_reopen_to_unwritable_during_truncate_conversion
+    stringio = StringIO.new("hello")
+    target = StringIO.new("world", "r")
+    arg = Object.new
+    arg.define_singleton_method(:to_int) {stringio.reopen(target); 0}
+    assert_raise(IOError) {stringio.truncate(arg)}
+    assert_equal("world", target.string)
   end
 
   def test_reopen_freeze_during_argument_conversion
@@ -1374,6 +1955,15 @@ class TestStringIO < Test::Unit::TestCase
     f.freeze
     assert_raise(FrozenError) {f.send(:initialize_copy, StringIO.new("world"))}
     assert_equal("hello", f.string)
+    # Like Object#initialize_copy, copying from itself does nothing.
+    assert_same(f, f.send(:initialize_copy, f))
+  end
+
+  def test_dup_and_clone_frozen
+    f = StringIO.new("hello")
+    f.freeze
+    assert_equal(["hello", false], [f.dup.string, f.dup.frozen?])
+    assert_equal(["hello", true], [f.clone.string, f.clone.frozen?])
   end
 
   def test_write_null_device_with_encoding
@@ -1386,6 +1976,34 @@ class TestStringIO < Test::Unit::TestCase
     assert_nil(StringIO.new(nil).set_encoding_by_bom)
     assert_nil(StringIO.new(nil, "r:BOM|UTF-8").string)
   end
+
+  def test_reopen_during_chilled_string_warning
+    verbose = $VERBOSE
+    deprecated = Warning[:deprecated]
+    Warning[:deprecated] = true
+    other = StringIO.new(+"other")
+    cases = {
+      write: [StringIO.new(eval('""')), ->(io) { io.write("A") }],
+      ungetc: [StringIO.new(eval('"abc"')), ->(io) { io.getc; io.ungetc(0x41) }],
+      reopen: [StringIO.new(+"x"), ->(io) { io.reopen(eval('"y"'), "w") }],
+      bom: [StringIO.new(eval('"\\u{feff}abc"')), ->(io) { io.set_encoding_by_bom }],
+    }
+
+    cases.each do |name, (victim, operation)|
+      Warning.define_singleton_method(:warn) do |_message, category: nil, **|
+        victim.reopen(other) if category == :deprecated && victim
+        nil
+      end
+      assert_raise(IOError, name.to_s) do
+        operation.call(victim)
+      end
+    end
+  ensure
+    wclass = Warning.singleton_class
+    wclass.remove_method(:warn) if wclass.method_defined?(:warn, false)
+    Warning[:deprecated] = deprecated
+    $VERBOSE = verbose
+  end if RUBY_ENGINE == "ruby" and RUBY_VERSION >= "3.4."
 
   private
 

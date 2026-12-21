@@ -283,6 +283,24 @@ fn test_jmp_ptr()
     asm.compile_with_num_regs(&mut cb, 0);
 }
 
+/// Padding for invalidation patching brings the code up to the size of a
+/// jump, so asking for it more than once should not make the code any larger.
+#[test]
+fn test_pad_inval_patch_idempotent() {
+    fn padded_size(num_pads: usize) -> usize {
+        let (mut asm, mut cb) = setup_asm();
+        for _ in 0..num_pads {
+            asm.pad_inval_patch();
+        }
+        asm.compile_with_num_regs(&mut cb, 0);
+        cb.get_write_pos()
+    }
+
+    // Repeating the pad gives the same size as padding once
+    assert_eq!(padded_size(1), padded_size(2));
+    assert_eq!(padded_size(1), padded_size(5));
+}
+
 #[test]
 fn test_jo()
 {

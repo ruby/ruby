@@ -2422,6 +2422,30 @@ class TestTranscode < Test::Unit::TestCase
                  "a\xE1\r\nb\xC3".force_encoding("UTF-8").encode("UTF-16LE", invalid: :replace, universal_newline: true))
   end
 
+  def test_xml_attr_with_replacement_at_start
+    assert_equal("\"&#xE9; x\"", "\u00E9 x".encode("US-ASCII", xml: :attr, newline: :crlf))
+    assert_equal("\"&#xE9; x\"".force_encoding("ISO-2022-JP"), "\u00E9 x".encode("ISO-2022-JP", xml: :attr))
+    s = "\xFF x".force_encoding("Shift_JIS")
+    assert_equal("\"\uFFFD x\"".encode("UTF-16LE"), s.encode("UTF-16LE", xml: :attr, invalid: :replace))
+    s = "\xFF x\xFF".force_encoding("UTF-8")
+    assert_equal("\"\uFFFD x\uFFFD\"".encode("UTF-16LE"), s.encode("UTF-16LE", xml: :attr, invalid: :replace))
+    assert_equal("\"\uFFFD x\uFFFD\"".encode("UTF-16LE"), s.encode("UTF-16LE", xml: :attr, invalid: :replace, newline: :crlf))
+  end
+
+  def test_newline_decorator_with_replacement
+    assert_equal("\r\n x", "\u00E9 x".encode("US-ASCII", newline: :crlf, undef: :replace, replace: "\n"))
+    assert_equal("\r x", "\u00E9 x".encode("US-ASCII", newline: :cr, undef: :replace, replace: "\n"))
+    assert_equal("a\n?", "a\r\u2661".encode("US-ASCII", newline: :universal, undef: :replace))
+    assert_equal("a\n?", "a\r\u2661".encode("US-ASCII", newline: :lf, undef: :replace))
+  end
+
+  def test_replacement_for_invalid_utf8_mac
+    s = "\x9F".b.force_encoding("UTF8-MAC")
+    assert_equal("\u3042".encode("EUC-JP"), s.encode("EUC-JP", invalid: :replace, replace: "\u3042"))
+    s = "ab\x9Fcd".b.force_encoding("UTF8-MAC")
+    assert_equal("ab\u3013cd".encode("Shift_JIS"), s.encode("Shift_JIS", invalid: :replace, replace: "\u3013"))
+  end
+
   def test_ractor_lazy_load_encoding
     assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
     begin;

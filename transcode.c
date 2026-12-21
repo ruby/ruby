@@ -64,6 +64,8 @@ static VALUE sym_finished;
 static VALUE sym_after_output;
 static VALUE sym_incomplete_input;
 
+static inline VALUE str_encode_associate(VALUE str, int encidx);
+
 static unsigned char *
 allocate_converted_string(const char *sname, const char *dname,
         const unsigned char *str, size_t len,
@@ -1643,7 +1645,7 @@ rb_econv_insert_output(rb_econv_t *ec,
     const unsigned char *insert_str = NULL;
     size_t insert_len, insert_bufsize;
 
-    int last_trans_index;
+    int last_trans_index, trans_index;
     rb_transcoding *tc;
 
     unsigned char **buf_start_p;
@@ -1658,6 +1660,25 @@ rb_econv_insert_output(rb_econv_t *ec,
     if (len == 0)
         return 0;
 
+    /* Find where to insert: the first encoder from the failed transcoder on. */
+    last_trans_index = ec->num_trans-1;
+    trans_index = last_trans_index;
+    if (ec->last_error.error_tc) {
+        while (0 < trans_index && ec->elems[trans_index].tc != ec->last_error.error_tc)
+            trans_index--;
+    }
+    while (trans_index < last_trans_index &&
+           ec->elems[trans_index].tc->transcoder->asciicompat_type != asciicompat_encoder)
+        trans_index++;
+
+    /* Use the input encoding of that transcoder if it is in the middle of the chain. */
+    if (0 <= trans_index && trans_index < last_trans_index) {
+        const rb_transcoder *tr = ec->elems[trans_index].tc->transcoder;
+        if (!DECORATOR_P(tr->src_encoding, tr->dst_encoding))
+            insert_encoding = tr->src_encoding;
+    }
+
+    /* Convert str to that encoding. */
     if (encoding_equal(insert_encoding, str_encoding)) {
         insert_str = str;
         insert_len = len;
@@ -1671,7 +1692,6 @@ rb_econv_insert_output(rb_econv_t *ec,
 
     need = insert_len;
 
-    last_trans_index = ec->num_trans-1;
     if (ec->num_trans == 0) {
         tc = NULL;
         buf_start_p = &ec->in_buf_start;
@@ -1679,19 +1699,19 @@ rb_econv_insert_output(rb_econv_t *ec,
         data_end_p = &ec->in_data_end;
         buf_end_p = &ec->in_buf_end;
     }
-    else if (ec->elems[last_trans_index].tc->transcoder->asciicompat_type == asciicompat_encoder) {
-        tc = ec->elems[last_trans_index].tc;
+    else if (ec->elems[trans_index].tc->transcoder->asciicompat_type == asciicompat_encoder) {
+        tc = ec->elems[trans_index].tc;
         need += tc->readagain_len;
         if (need < insert_len)
             goto fail;
-        if (last_trans_index == 0) {
+        if (trans_index == 0) {
             buf_start_p = &ec->in_buf_start;
             data_start_p = &ec->in_data_start;
             data_end_p = &ec->in_data_end;
             buf_end_p = &ec->in_buf_end;
         }
         else {
-            rb_econv_elem_t *ee = &ec->elems[last_trans_index-1];
+            rb_econv_elem_t *ee = &ec->elems[trans_index-1];
             buf_start_p = &ee->out_buf_start;
             data_start_p = &ee->out_data_start;
             data_end_p = &ee->out_data_end;
@@ -1733,8 +1753,8 @@ rb_econv_insert_output(rb_econv_t *ec,
 
     if (tc && tc->transcoder->asciicompat_type == asciicompat_encoder) {
         /*
-         * The last transcoder encodes into an ASCII-incompatible encoding,
-         * so str goes to its input instead of the output of the converter.
+         * This transcoder is an encoder, so str goes to its input instead
+         * of the output of the converter.
          * The input still in the buffer comes after the bytes that caused
          * this insertion, so put str and the bytes that the transcoder
          * reads again before it, not after.
@@ -2894,9 +2914,13 @@ str_transcode0(int argc, VALUE *argv, VALUE *self, int ecflags, VALUE ecopts)
     else {
         if (senc && denc && !rb_enc_asciicompat(senc) && !rb_enc_asciicompat(denc)) {
             rb_encoding *utf8 = rb_utf8_encoding();
-            str = rb_enc_associate(rb_str_dup(str), senc);
-            str = rb_str_encode(str, rb_enc_from_encoding(utf8),
-                                ecflags & ECONV_ERROR_HANDLER_MASK, ecopts);
+            VALUE encs[] = {rb_enc_from_encoding(utf8), rb_enc_from_encoding(senc)};
+            VALUE newstr = str;
+            int encidx = str_transcode0(numberof(encs), encs, &newstr,
+                                        ecflags & ECONV_ERROR_HANDLER_MASK, ecopts);
+            if (encidx >= 0 && newstr != str) {
+                str = str_encode_associate(newstr, encidx);
+            }
             senc = utf8;
             sname = "UTF-8";
         }

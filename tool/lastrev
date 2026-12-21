@@ -72,7 +72,7 @@ set _ `${git} -C "${gitdir}" log -1 --no-show-signature "--format=%<($limit,trun
 branch="$2"
 
 title=`${git} -C "${gitdir}" log -1 --no-show-signature "--format=%s" "${head}@{upstream}..${head}" 2>/dev/null |
-       sed 's/"/\\"/g'`
+       sed 's/"/\\\\"/g'`
 
 set _ `${git} -C "${gitdir}" log -1 --no-show-signature "--abbrev=${width}" \
      "--date=format-local:%FT%TZ %Y %m %d" "--format=%h %H %${date_type}" "${head}" -- 2>/dev/null`

@@ -50,6 +50,12 @@ STATIC_ASSERT(size_t_no_padding_bits, sizeof(size_t) == sizeof(uint64_t));
 // support one scheme for simplicity.
 STATIC_ASSERT(pointer_tagging_scheme, USE_FLONUM);
 
+// YJIT's hand-written control frame size doesn't include bp_check, so YJIT
+// would get the size of a control frame wrong in a build that has it.
+#if VM_DEBUG_BP_CHECK
+#error "YJIT does not support VM_DEBUG_BP_CHECK"
+#endif
+
 // The bindings declare rb_len_t as i64, and codegen reads String and Array
 // lengths at that width.
 STATIC_ASSERT(rb_len_t_matches_bindings, sizeof(rb_len_t) == sizeof(int64_t));
@@ -211,7 +217,7 @@ static bool
 invokebuiltin_delegate_leave_p(const rb_iseq_t *iseq)
 {
     int insn1 = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[0]);
-    if ((int)ISEQ_BODY(iseq)->iseq_size != insn_len(insn1) + insn_len(BIN(leave))) {
+    if ((int)iseq_body_iseq_size(ISEQ_BODY(iseq)) != insn_len(insn1) + insn_len(BIN(leave))) {
         return false;
     }
     int insn2 = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_len(insn1)]);
@@ -362,7 +368,7 @@ rb_yjit_compile_iseq(const rb_iseq_t *iseq, rb_execution_context_t *ec, bool jit
         uintptr_t code_ptr = (uintptr_t)rb_yjit_iseq_gen_entry_point(iseq, ec, jit_exception);
 
         if (jit_exception) {
-            ISEQ_BODY(iseq)->jit_exception = (rb_jit_func_t)code_ptr;
+            rb_iseq_jit_data_must(iseq)->jit_exception = (rb_jit_func_t)code_ptr;
         }
         else {
             ISEQ_BODY(iseq)->jit_entry = (rb_jit_func_t)code_ptr;

@@ -471,6 +471,7 @@ ignored_char_p(const char *p, const char *e, rb_encoding *enc)
 struct apply_filename {
     const char *ptr;
     VALUE path;
+    VALUE tmp;
 };
 
 struct apply_arg {
@@ -520,11 +521,15 @@ apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg,
         VALUE path = rb_get_path(argv[aa->i]);
 
         path = rb_str_encode_ospath(path);
-        aa->fn[aa->i].ptr = RSTRING_PTR(path);
         aa->fn[aa->i].path = path;
+        aa->fn[aa->i].tmp = rb_str_no_gvl_safe_acquire(path);
+        aa->fn[aa->i].ptr = RSTRING_PTR(aa->fn[aa->i].tmp);
     }
 
     int result = IO_WITHOUT_GVL_INT(no_gvl_apply2files, aa);
+    for (int i = 0; i < argc; i++) {
+        rb_str_no_gvl_safe_release(aa->fn[i].path, aa->fn[i].tmp);
+    }
     if (result < 0) {
         VALUE path = aa->fn[aa->i].path;
         result = aa->errnum;
@@ -863,7 +868,7 @@ rb_stat_mode(VALUE self)
  *  stat1.nlink # => 2             # Updated nlink count.
  *  File.unlink(linkpath)          # Remove one hard link.
  *  stat1.nlink # => 2             # Snapshot not updated.
- *  stat2 = File.stat(filepath)    # Take new shapshot.
+ *  stat2 = File.stat(filepath)    # Take new snapshot.
  *  stat2.nlink # => 1             # Updated nlink count.
  *  File.unlink(filepath)          # Clean up.
  *  ```
@@ -3901,7 +3906,7 @@ lchown_internal(const char *path, void *arg)
  *  File.lchown(1000, 1000, 'link') # => 1
  *  # Capture new statuses.
  *  fstat1 = File.stat('t.tmp')
- *  lstat1 = File.stat('link')
+ *  lstat1 = File.lstat('link')
  *  # User id and group id for file not changed..
  *  fstat1.uid # => 0
  *  fstat1.gid # => 0
@@ -9961,7 +9966,7 @@ Init_File(void)
      * There are two families of constants here:
      *
      * - Those having to do with [file access](rdoc-ref:File::Constants@File+Access).
-     * - Those having to do with [filename globbing](rdoc-ref:File::Constants@Filename+Globbing+Constants+-28File-3A-3AFNM_-2A-29).
+     * - Those having to do with [filename globbing](rdoc-ref:File::Constants@Filename+Globbing+Constants+-28File::FNM_-2A-29).
      *
      * \File constants defined for the local process may be retrieved
      * with method File::Constants.constants:
@@ -9997,201 +10002,211 @@ Init_File(void)
      *
      * Any combination of the constants in this section may be specified.
      *
-     * - File::RDONLY:
-     *   Specifies the stream should be opened for reading only:
+     * #### \File::RDONLY
      *
-     *     ```
-     *     filepath = '/tmp/t.tmp'
-     *     f = File.new(filepath, File::RDONLY)
-     *     f.write('Foo') # Raises IOError (not opened for writing).
-     *     ```
+     * Specifies the stream should be opened for reading only:
      *
-     * - File::WRONLY:
-     *   Specifies that the stream should be opened for writing only:
+     * ```
+     * filepath = '/tmp/t.tmp'
+     * f = File.new(filepath, File::RDONLY)
+     * f.write('Foo') # Raises IOError (not opened for writing).
+     * ```
      *
-     *     ```
-     *     f = File.new(filepath, File::WRONLY)
-     *     f.read # Raises IOError (not opened for reading).
-     *     ```
+     * #### \File::WRONLY
      *
-     * - File::RDWR:
-     *   Specifies that the stream should be opened
-     *   for both reading and writing:
+     * Specifies that the stream should be opened for writing only:
      *
-     *     ```
-     *     f = File.new(filepath, File::RDWR)
-     *     f.write('Foo') # => 3
-     *     f.rewind       # => 0
-     *     f.read         # => "Foo"
-     *     ```
+     * ```
+     * f = File.new(filepath, File::WRONLY)
+     * f.read # Raises IOError (not opened for reading).
+     * ```
+     *
+     * #### \File::RDWR
+     *
+     * Specifies that the stream should be opened
+     * for both reading and writing:
+     *
+     * ```
+     * f = File.new(filepath, File::RDWR)
+     * f.write('Foo') # => 3
+     * f.rewind       # => 0
+     * f.read         # => "Foo"
+     * ```
      *
      * ### \File Positioning
      *
-     * - File::APPEND:
-     *   Specifies that the stream should be opened
-     *   in append mode.
+     * #### \File::APPEND
      *
-     *     Before each write operation, the position is set to end-of-stream.
-     *     The modification of the position and the following write operation
-     *     are performed as a single atomic step.
+     * Specifies that the stream should be opened
+     * in append mode.
      *
-     * - File::TRUNC:
-     *   Specifies that the stream should be truncated
-     *   at its beginning.
-     *   If the file exists and is successfully opened for writing,
-     *   it is to be truncated to position zero;
-     *   its ctime and mtime are updated.
+     * Before each write operation, the position is set to end-of-stream.
+     * The modification of the position and the following write operation
+     * are performed as a single atomic step.
      *
-     *     There is no effect on a FIFO special file or a terminal device.
-     *     The effect on other file types is implementation-defined.
-     *     The result of using File::TRUNC with File::RDONLY is undefined.
+     * #### \File::TRUNC
+     *
+     * Specifies that the stream should be truncated
+     * at its beginning.
+     * If the file exists and is successfully opened for writing,
+     * it is to be truncated to position zero;
+     * its ctime and mtime are updated.
+     *
+     * There is no effect on a FIFO special file or a terminal device.
+     * The effect on other file types is implementation-defined.
+     * The result of using [File::TRUNC]
+     * with [File::RDONLY] is undefined.
      *
      * ### Creating and Preserving
      *
-     * - File::CREAT:
-     *   Specifies that the stream should be created
-     *   if it does not already exist.
+     * #### \File::CREAT
      *
-     *     If the file exists:
+     * Specifies that the stream should be created
+     * if it does not already exist.
      *
-     *     - Raise an exception if File::EXCL is also specified.
-     *     - Otherwise, do nothing.
+     * If the file exists:
      *
-     *     If the file does not exist, then it is created.
-     *     Upon successful completion, the atime, ctime, and mtime of the file are updated,
-     *     and the ctime and mtime of the parent directory are updated.
+     * - Raises an exception if [File::EXCL] is also specified.
+     * - Otherwise, does nothing.
      *
-     * - File::EXCL:
-     *   Specifies that the stream should not already exist;
-     *   If flags File::CREAT and File::EXCL are both specified
-     *   and the stream already exists, an exception is raised.
+     * If the file does not exist, then it is created.
+     * Upon successful completion, the atime, ctime, and mtime of the file are updated,
+     * and the ctime and mtime of the parent directory are updated.
      *
-     *     The check for the existence and creation of the file is performed as an
-     *     atomic operation.
+     * #### \File::EXCL
      *
-     *     If both File::EXCL and File::CREAT are specified and the path names a symbolic link,
-     *     an exception is raised regardless of the contents of the symbolic link.
+     * Specifies that the stream should not already exist;
+     * If flags [File::CREAT] and [File::EXCL] are both specified
+     * and the stream already exists, an exception is raised.
      *
-     *     If File::EXCL is specified and File::CREAT is not specified,
-     *     the result is undefined.
+     * The check for the existence and creation of the file is performed as an
+     * atomic operation.
+     *
+     * If both [File::EXCL] and [File::CREAT] are specified and the path names a symbolic link,
+     * an exception is raised regardless of the contents of the symbolic link.
+     *
+     * If [File::EXCL] is specified and [File::CREAT] is not specified,
+     * the result is undefined.
      *
      * ### POSIX \File \Constants
      *
-     * Some file-access constants are defined only on POSIX-compliant systems;
-     * those are:
+     * Some file-access constants are defined only on POSIX-compliant systems.
      *
-     * - File::SYNC.
-     * - File::DSYNC.
-     * - File::RSYNC.
-     * - File::DIRECT.
-     * - File::NOATIME.
-     * - File::NOCTTY.
-     * - File::NOFOLLOW.
-     * - File::TMPFILE.
+     * #### \Constants for POSIX Synchronization
      *
-     * - File::SYNC, File::RSYNC, and File::DSYNC:
-     *   Specify synchronization of I/O operations with the underlying file system.
+     * \Constants [File::SYNC], [File::RSYNC], and [File::DSYNC]:
+     * Specify synchronization of I/O operations with the underlying file system.
      *
-     *   These flags are valid only for POSIX-compliant systems.
+     * Note that the behavior of these flags may vary slightly
+     * depending on the operating system and filesystem being used.
      *
-     *   - File::SYNC specifies that all write operations (both data and metadata)
-     *     are immediately to be flushed to the underlying storage device.
-     *     This means that the data is written to the storage device,
-     *     and the file's metadata (e.g., file size, timestamps, permissions)
-     *     are also synchronized.
-     *     This guarantees that data is safely stored on the storage medium
-     *     before returning control to the calling program.
-     *     This flag can have a significant impact on performance
-     *     since it requires synchronous writes, which can be slower
-     *     compared to asynchronous writes.
+     * Additionally, using these flags can have an impact on performance
+     * due to the synchronous nature of the I/O operations,
+     * so they should be used judiciously,
+     * especially in performance-critical applications.
      *
-     *   - File::RSYNC specifies that any read operations on the file will not return
-     *     until all outstanding write operations
-     *     (those that have been issued but not completed) are also synchronized.
-     *     This is useful when you want to read the most up-to-date data,
-     *     which may still be in the process of being written.
+     * ##### \File::SYNC
      *
-     *   - File::DSYNC specifies that all _data_ write operations
-     *     are immediately to be flushed to the underlying storage device;
-     *     this differs from File::SYNC, which requires that _metadata_
-     *     also be synchronized.
+     * Specifies that all write operations (both data and metadata)
+     * are immediately to be flushed to the underlying storage device.
+     * This means that the data is written to the storage device,
+     * and the file's metadata (e.g., file size, timestamps, permissions)
+     * are also synchronized.
      *
-     *   Note that the behavior of these flags may vary slightly
-     *   depending on the operating system and filesystem being used.
-     *   Additionally, using these flags can have an impact on performance
-     *   due to the synchronous nature of the I/O operations,
-     *   so they should be used judiciously,
-     *   especially in performance-critical applications.
+     * This guarantees that data is safely stored on the storage medium
+     * before returning control to the calling program.
+     * This flag can have a significant impact on performance
+     * since it requires synchronous writes, which can be slower
+     * compared to asynchronous writes.
      *
-     * - File::NOCTTY:
-     *   Specifies that if the stream is a terminal device,
-     *   that device does not become the controlling terminal for the process.
+     * ##### \File::RSYNC
      *
-     *     Defined only for POSIX-compliant systems.
+     * Specifies that any read operations on the file will not return
+     * until all outstanding write operations
+     * (those that have been issued but not completed) are also synchronized.
+     * This is useful when you want to read the most up-to-date data,
+     * which may still be in the process of being written.
      *
-     * - File::DIRECT:
-     *   Requests that cache effects of the I/O to and from the stream
-     *   be minimized.
+     * ##### \File::DSYNC
      *
-     *     Defined only for POSIX-compliant systems.
+     * Specifies that all _data_ write operations
+     * are immediately to be flushed to the underlying storage device;
+     * this differs from File::SYNC, which requires that _metadata_
+     * also be synchronized.
      *
-     * - File::NOATIME:
-     *   Specifies that act of opening the stream
-     *   should not modify its access time (atime).
+     * #### Other POSIX-Compliant \Constants
      *
-     *     Defined only for POSIX-compliant systems.
+     * ##### \File::NOCTTY
      *
-     * - File::NOFOLLOW:
-     *   Specifies that if path is a symbolic link,
-     *   it should not be followed.
+     * Specifies that if the stream is a terminal device,
+     * that device does not become the controlling terminal for the process.
      *
-     *     Defined only for POSIX-compliant systems.
+     * ##### \File::DIRECT
      *
-     * - File::TMPFILE:
-     *   Specifies that the opened stream
-     *   should be a new temporary file.
+     * Requests that cache effects of the I/O to and from the stream
+     * be minimized.
      *
-     *     Defined only for POSIX-compliant systems.
+     * ##### \File::NOATIME
+     *
+     * Specifies that act of opening the stream
+     * should not modify its access time (atime).
+     *
+     * ##### \File::NOFOLLOW
+     *
+     * Specifies that if path is a symbolic link,
+     * it should not be followed.
+     *
+     * ##### \File::TMPFILE
+     *
+     * Specifies that the opened stream
+     * should be a new temporary file.
      *
      * ### Other File-Access \Constants
      *
-     * - File::NONBLOCK:
-     *   When possible, the file is opened in nonblocking mode.
-     *   Neither the open operation nor any subsequent I/O operations on
-     *   the file will cause the calling process to wait.
+     * #### \File::NONBLOCK
      *
-     * - File::BINARY:
-     *   Specifies that the stream is to be accessed in binary mode.
+     * When possible, the file is opened in nonblocking mode.
+     * Neither the open operation nor any subsequent I/O operations on
+     * the file will cause the calling process to wait.
      *
-     * - File::SHARE_DELETE:
-     *   Enables other processes to open the stream
-     *   with delete access.
+     * #### \File::BINARY
      *
-     *     Windows only.
+     * Specifies that the stream is to be accessed in binary mode.
      *
-     *     If the stream is opened for (local) delete access without File::SHARE_DELETE,
-     *     and another process attempts to open it with delete access,
-     *     the attempt fails and the stream is not opened for that process.
+     * #### \File::SHARE_DELETE
+     *
+     * Enables other processes to open the stream
+     * with delete access.
+     *
+     * Windows only.
+     *
+     * If the stream is opened for (local) delete access without File::SHARE_DELETE,
+     * and another process attempts to open it with delete access,
+     * the attempt fails and the stream is not opened for that process.
      *
      * ## Locking
      *
      * Four file constants relate to stream locking;
      * see File#flock:
      *
-     * - File::LOCK_EX:
-     *   Specifies an exclusive lock;
-     *   only one process a a time may lock the stream.
+     * ### \File::LOCK_EX
      *
-     * - File::LOCK_NB:
-     *   Specifies non-blocking locking for the stream;
-     *   may be combined with File::LOCK_EX or File::LOCK_SH.
+     * Specifies an exclusive lock;
+     * only one process a a time may lock the stream.
      *
-     * - File::LOCK_SH:
-     *   Specifies that multiple processes may lock
-     *   the stream at the same time.
+     * ### \File::LOCK_NB
      *
-     * - File::LOCK_UN:
-     *   Specifies that the stream is not to be locked.
+     * Specifies non-blocking locking for the stream;
+     * may be combined with File::LOCK_EX or File::LOCK_SH.
+     *
+     * ### \File::LOCK_SH
+     *
+     * Specifies that multiple processes may lock
+     * the stream at the same time.
+     *
+     * ### \File::LOCK_UN
+     *
+     * Specifies that the stream is not to be locked.
      *
      * ## Filename Globbing \Constants (File::FNM_*)
      *
@@ -10206,131 +10221,150 @@ Init_File(void)
      *
      * The constants are:
      *
-     * - File::FNM_CASEFOLD:
-     *   Makes patterns case insensitive
-     *   for File.fnmatch (but not Dir.glob).
+     * ### \File::FNM_CASEFOLD
      *
-     * - File::FNM_DOTMATCH:
-     *   Makes the <tt>'*'</tt> pattern
-     *   match a filename starting with `'.'`.
+     * Makes patterns case insensitive
+     * for File.fnmatch (but not Dir.glob).
      *
-     * - File::FNM_EXTGLOB:
-     *   Enables pattern `'{a,b}'`,
-     *   which matches pattern '_a_' and pattern '_b_';
-     *   behaves like
-     *   a {regexp union}[rdoc-ref:Regexp.union]
-     *   (e.g., `'(?:a|b)'`):
+     * ### \File::FNM_DOTMATCH
      *
-     *     ```
-     *     pattern = '{LEGAL,BSDL}'
-     *     Dir.glob(pattern)      # => ["LEGAL", "BSDL"]
-     *     Pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
-     *     pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
-     *     ```
+     * Makes the <tt>'*'</tt> pattern
+     * match a filename starting with `'.'`.
      *
-     * - File::FNM_NOESCAPE:
-     *   Disables `'\'` escaping.
+     * ### \File::FNM_EXTGLOB
      *
-     * - File::FNM_PATHNAME:
-     *   Specifies that patterns `'*'` and `'?'`
-     *   do not match the directory separator
-     *   (the value of constant File::SEPARATOR).
+     * Enables pattern `'{a,b}'`,
+     * which matches pattern '_a_' and pattern '_b_';
+     * behaves like
+     * a {regexp union}[rdoc-ref:Regexp.union]
+     * (e.g., `'(?:a|b)'`):
      *
-     * - File::FNM_SHORTNAME:
-     *   Allows patterns to match short names if they exist.
+     * ```
+     * pattern = '{LEGAL,BSDL}'
+     * Dir.glob(pattern)      # => ["LEGAL", "BSDL"]
+     * Pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
+     * pathname.glob(pattern) # => [#<Pathname:LEGAL>, #<Pathname:BSDL>]
+     * ```
      *
-     *     Windows only.
+     * ### \File::FNM_NOESCAPE
      *
-     * - File::FNM_SYSCASE:
-     *   Specifies that case sensitivity
-     *   is the same as in the underlying operating system;
-     *   effective for File.fnmatch, but not Dir.glob.
+     * Disables `'\'` escaping.
+     *
+     * ### \File::FNM_PATHNAME
+     *
+     * Specifies that patterns `'*'` and `'?'`
+     * do not match the directory separator
+     * (the value of constant File::SEPARATOR).
+     *
+     * ### \File::FNM_SHORTNAME
+     *
+     * Allows patterns to match short names if they exist.
+     *
+     * Windows only.
+     *
+     * ### \File::FNM_SYSCASE
+     *
+     * Specifies that case sensitivity
+     * is the same as in the underlying operating system;
+     * effective for File.fnmatch, but not Dir.glob.
      *
      * ## Other \Constants
      *
-     * - File::NULL:
-     *   Contains the string value of the null device:
+     * ### \File::NULL
      *
-     *   - On a Unix-like OS, `'/dev/null'`.
-     *   - On Windows, `'NUL'`.
+     * Contains the string value of the null device:
+     *
+     * - On a Unix-like OS, `'/dev/null'`.
+     * - On Windows, `'NUL'`.
+     *
+     * [File::APPEND]:  #module-file-constants-fileappend
+     * [File::CREAT]:  #module-file-constants-filecreat
+     * [File::DSYNC]:   #module-file-constants-filedsync
+     * [File::EXCL]:  #module-file-constants-fileexcl
+     * [File::RDONLY]:  #module-file-constants-filerdonly
+     * [File::RDWR]:    #module-file-constants-filerdwr
+     * [File::RSYNC]:   #module-file-constants-filersync
+     * [File::SYNC]:   #module-file-constants-filesync
+     * [File::TRUNC]:   #module-file-constants-filetrunc
+     * [File::WRONLY]:  #module-file-constants-filewronly
      *
      */
     rb_mFConst = rb_define_module_under(rb_cFile, "Constants");
     rb_include_module(rb_cIO, rb_mFConst);
-    /* {File::RDONLY}[rdoc-ref:File::Constants@File-3A-3ARDONLY] */
+    /* See {File::RDONLY}[rdoc-ref:File::Constants@File::RDONLY]. */
     rb_define_const(rb_mFConst, "RDONLY", INT2FIX(O_RDONLY));
-    /* {File::WRONLY}[rdoc-ref:File::Constants@File-3A-3AWRONLY] */
+    /* See {File::WRONLY}[rdoc-ref:File::Constants@File::WRONLY]. */
     rb_define_const(rb_mFConst, "WRONLY", INT2FIX(O_WRONLY));
-    /* {File::RDWR}[rdoc-ref:File::Constants@File-3A-3ARDWR] */
+    /* See {File::RDWR}[rdoc-ref:File::Constants@File::RDWR]. */
     rb_define_const(rb_mFConst, "RDWR", INT2FIX(O_RDWR));
-    /* {File::APPEND}[rdoc-ref:File::Constants@File-3A-3AAPPEND] */
+    /* See {File::APPEND}[rdoc-ref:File::Constants@File::APPEND]. */
     rb_define_const(rb_mFConst, "APPEND", INT2FIX(O_APPEND));
-    /* {File::CREAT}[rdoc-ref:File::Constants@File-3A-3ACREAT] */
+    /* See {File::CREAT}[rdoc-ref:File::Constants@File::CREAT]. */
     rb_define_const(rb_mFConst, "CREAT", INT2FIX(O_CREAT));
-    /* {File::EXCL}[rdoc-ref:File::Constants@File-3A-3AEXCL] */
+    /* See {File::EXCL}[rdoc-ref:File::Constants@File::EXCL]. */
     rb_define_const(rb_mFConst, "EXCL", INT2FIX(O_EXCL));
 #if defined(O_NDELAY) || defined(O_NONBLOCK)
 # ifndef O_NONBLOCK
 #   define O_NONBLOCK O_NDELAY
 # endif
-    /* {File::NONBLOCK}[rdoc-ref:File::Constants@File-3A-3ANONBLOCK] */
+    /* See {File::NONBLOCK}[rdoc-ref:File::Constants@File::NONBLOCK]. */
     rb_define_const(rb_mFConst, "NONBLOCK", INT2FIX(O_NONBLOCK));
 #endif
-    /* {File::TRUNC}[rdoc-ref:File::Constants@File-3A-3ATRUNC] */
+    /* See {File::TRUNC}[rdoc-ref:File::Constants@File::TRUNC]. */
     rb_define_const(rb_mFConst, "TRUNC", INT2FIX(O_TRUNC));
 #ifdef O_NOCTTY
-    /* {File::NOCTTY}[rdoc-ref:File::Constants@File-3A-3ANOCTTY] */
+    /* See {File::NOCTTY}[rdoc-ref:File::Constants@File::NOCTTY]. */
     rb_define_const(rb_mFConst, "NOCTTY", INT2FIX(O_NOCTTY));
 #endif
 #ifndef O_BINARY
 # define  O_BINARY 0
 #endif
-    /* {File::BINARY}[rdoc-ref:File::Constants@File-3A-3ABINARY] */
+    /* See {File::BINARY}[rdoc-ref:File::Constants@File::BINARY]. */
     rb_define_const(rb_mFConst, "BINARY", INT2FIX(O_BINARY));
 #ifndef O_SHARE_DELETE
 # define O_SHARE_DELETE 0
 #endif
-    /* {File::SHARE_DELETE}[rdoc-ref:File::Constants@File-3A-3ASHARE_DELETE] */
+    /* See {File::SHARE_DELETE}[rdoc-ref:File::Constants@File::SHARE_DELETE]. */
     rb_define_const(rb_mFConst, "SHARE_DELETE", INT2FIX(O_SHARE_DELETE));
 #ifdef O_SYNC
-    /* {File::SYNC}[rdoc-ref:File::Constants@File-3A-3ASYNC-2C+File-3A-3ARSYNC-2C+and+File-3A-3ADSYNC] */
+    /* See {File::SYNC}[rdoc-ref:File::Constants@File::SYNC]. */
     rb_define_const(rb_mFConst, "SYNC", INT2FIX(O_SYNC));
 #endif
 #ifdef O_DSYNC
-    /* {File::DSYNC}[rdoc-ref:File::Constants@File-3A-3ASYNC-2C+File-3A-3ARSYNC-2C+and+File-3A-3ADSYNC] */
+    /* See {File::DSYNC}[rdoc-ref:File::Constants@File::DSYNC]. */
     rb_define_const(rb_mFConst, "DSYNC", INT2FIX(O_DSYNC));
 #endif
 #ifdef O_RSYNC
-    /* {File::RSYNC}[rdoc-ref:File::Constants@File-3A-3ASYNC-2C+File-3A-3ARSYNC-2C+and+File-3A-3ADSYNC] */
+    /* See {File::RSYNC}[rdoc-ref:File::Constants@File::RSYNC]. */
     rb_define_const(rb_mFConst, "RSYNC", INT2FIX(O_RSYNC));
 #endif
 #ifdef O_NOFOLLOW
-    /* {File::NOFOLLOW}[rdoc-ref:File::Constants@File-3A-3ANOFOLLOW] */
+    /* See {File::NOFOLLOW}[rdoc-ref:File::Constants@File::NOFOLLOW]. */
     rb_define_const(rb_mFConst, "NOFOLLOW", INT2FIX(O_NOFOLLOW)); /* FreeBSD, Linux */
 #endif
 #ifdef O_NOATIME
-    /* {File::NOATIME}[rdoc-ref:File::Constants@File-3A-3ANOATIME] */
+    /* See {File::NOATIME}[rdoc-ref:File::Constants@File::NOATIME]. */
     rb_define_const(rb_mFConst, "NOATIME", INT2FIX(O_NOATIME)); /* Linux */
 #endif
 #ifdef O_DIRECT
-    /* {File::DIRECT}[rdoc-ref:File::Constants@File-3A-3ADIRECT] */
+    /* See {File::DIRECT}[rdoc-ref:File::Constants@File::DIRECT]. */
     rb_define_const(rb_mFConst, "DIRECT", INT2FIX(O_DIRECT));
 #endif
 #ifdef O_TMPFILE
-    /* {File::TMPFILE}[rdoc-ref:File::Constants@File-3A-3ATMPFILE] */
+    /* See {File::TMPFILE}[rdoc-ref:File::Constants@File::TMPFILE]. */
     rb_define_const(rb_mFConst, "TMPFILE", INT2FIX(O_TMPFILE));
 #endif
 
-    /* {File::LOCK_SH}[rdoc-ref:File::Constants@File-3A-3ALOCK_SH] */
+    /* See {File::LOCK_SH}[rdoc-ref:File::Constants@File::LOCK_SH]. */
     rb_define_const(rb_mFConst, "LOCK_SH", INT2FIX(LOCK_SH));
-    /* {File::LOCK_EX}[rdoc-ref:File::Constants@File-3A-3ALOCK_EX] */
+    /* See {File::LOCK_EX}[rdoc-ref:File::Constants@File::LOCK_EX]. */
     rb_define_const(rb_mFConst, "LOCK_EX", INT2FIX(LOCK_EX));
-    /* {File::LOCK_UN}[rdoc-ref:File::Constants@File-3A-3ALOCK_UN] */
+    /* See {File::LOCK_UN}[rdoc-ref:File::Constants@File::LOCK_UN]. */
     rb_define_const(rb_mFConst, "LOCK_UN", INT2FIX(LOCK_UN));
-    /* {File::LOCK_NB}[rdoc-ref:File::Constants@File-3A-3ALOCK_NB] */
+    /* See {File::LOCK_NB}[rdoc-ref:File::Constants@File::LOCK_NB]. */
     rb_define_const(rb_mFConst, "LOCK_NB", INT2FIX(LOCK_NB));
 
-    /* {File::NULL}[rdoc-ref:File::Constants@File-3A-3ANULL] */
+    /* See {File::NULL}[rdoc-ref:File::Constants@File::NULL]. */
     rb_define_const(rb_mFConst, "NULL", rb_fstring_cstr(ruby_null_device));
 
     rb_define_global_function("test", rb_f_test, -1);

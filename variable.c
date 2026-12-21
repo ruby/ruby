@@ -67,8 +67,7 @@ static st_table *generic_fields_tbl_;
 /* Mutex guarding the single global generic_fields table (all hosts, every Ractor).  A
  * dedicated mutex (vm->ractor.generic_fields_lock) because a local GC's marking reads
  * the table and must not wait for the VM lock: joining a barrier mid-mark would expose
- * a half-collected heap.  The global GC's weak pass cleans the table under the barrier,
- * lock-free.  Sections that may allocate disable GC first: no self-re-entry. */
+ * a half-collected heap.  Sections that may allocate disable GC first: no self-re-entry. */
 
 typedef int rb_ivar_foreach_callback_func(ID key, VALUE val, st_data_t arg);
 static void rb_field_foreach(VALUE obj, rb_ivar_foreach_callback_func *func, st_data_t arg, bool ivar_only);
@@ -1337,13 +1336,6 @@ gf_unlock(void)
 void
 rb_mark_generic_ivar(VALUE obj)
 {
-    /* Under a multi-objspace global GC (stop-the-world) there is no per-object
-     * lookup: after marking, rb_gc_vm_generic_fields_mark_foreach marks the values of
-     * the live keys.  A single-objspace impl (mmtk) has no such pass, so mark here. */
-    if (rb_gc_during_global_gc_p() && rb_gc_multi_objspace_p()) {
-        return;
-    }
-
     /* Per-object marking for a local GC or for compaction (single objspace).  gf_lock
      * excludes writers in other Ractors. */
     VALUE data = 0;
@@ -1394,8 +1386,11 @@ obj_fields_get(VALUE obj)
 {
     switch (BUILTIN_TYPE(obj)) {
       case T_IMEMO:
-        RUBY_ASSERT(IMEMO_TYPE_P(obj, imemo_fields));
-        return obj;
+        if (IMEMO_TYPE_P(obj, imemo_fields)) {
+            return obj;
+        }
+        /* Non-field imemos store their fields in the generic fields table. */
+        break;
 
       case T_OBJECT:
         return ROBJECT_FIELDS_OBJ(obj);
@@ -1411,25 +1406,25 @@ obj_fields_get(VALUE obj)
         return RSTRUCT_FIELDS_OBJ(obj);
 
       default:
-        {
-            VALUE fields_obj = 0;
+        break;
+    }
 
-            if (rb_obj_shape_has_fields(obj)) {
-                rb_execution_context_t *ec = GET_EC();
-                if (ec->gen_fields_cache.obj == obj && !UNDEF_P(ec->gen_fields_cache.fields_obj) && rb_imemo_fields_owner(ec->gen_fields_cache.fields_obj) == obj) {
-                    fields_obj = ec->gen_fields_cache.fields_obj;
-                    RUBY_ASSERT(fields_obj == rb_obj_fields_generic_uncached(obj));
-                }
-                else {
-                    fields_obj = rb_obj_fields_generic_uncached(obj);
-                    ec->gen_fields_cache.fields_obj = fields_obj;
-                    ec->gen_fields_cache.obj = obj;
-                }
-            }
+    VALUE fields_obj = 0;
 
-            return fields_obj;
+    if (rb_obj_shape_has_fields(obj)) {
+        rb_execution_context_t *ec = GET_EC();
+        if (ec->gen_fields_cache.obj == obj && !UNDEF_P(ec->gen_fields_cache.fields_obj) && rb_imemo_fields_owner(ec->gen_fields_cache.fields_obj) == obj) {
+            fields_obj = ec->gen_fields_cache.fields_obj;
+            RUBY_ASSERT(fields_obj == rb_obj_fields_generic_uncached(obj));
+        }
+        else {
+            fields_obj = rb_obj_fields_generic_uncached(obj);
+            ec->gen_fields_cache.fields_obj = fields_obj;
+            ec->gen_fields_cache.obj = obj;
         }
     }
+
+    return fields_obj;
 }
 
 VALUE
@@ -1470,13 +1465,8 @@ rb_free_generic_ivar(VALUE obj)
                     ec->gen_fields_cache.obj = Qundef;
                     ec->gen_fields_cache.fields_obj = Qundef;
                 }
-                /* A write from the mutator or from a local GC sweep (the host's
-                 * obj_free), taking the table's mutex; never from a global GC sweep
-                 * (the during_global_gc guard below). */
-                if (rb_gc_during_global_gc_p() || ruby_vm_during_cleanup) {
-                    /* Leave dead keys to the weak pass's drain (same reasoning as the
-                     * skip in rb_mark_generic_ivar); VM destruct's free-at-exit walk
-                     * discards the whole table, needing no per-entry removal either. */
+                if (ruby_vm_during_cleanup) {
+                    /* VM destruct's free-at-exit walk discards the whole table. */
                     break;
                 }
                 int deleted = 0;
@@ -1489,6 +1479,28 @@ rb_free_generic_ivar(VALUE obj)
             }
         }
         RBASIC_SET_SHAPE_ID(obj, ROOT_SHAPE_ID);
+    }
+}
+
+static void
+obj_set_shape_id(VALUE obj, shape_id_t shape_id)
+{
+    if (RB_OBJ_SHAREABLE_P(obj)) {
+        RBASIC_SET_SHAPE_ID_ATOMIC(obj, shape_id);
+    }
+    else {
+        RBASIC_SET_SHAPE_ID(obj, shape_id);
+    }
+}
+
+static void
+obj_set_full_shape_id(VALUE obj, shape_id_t shape_id)
+{
+    if (RB_OBJ_SHAREABLE_P(obj)) {
+        RBASIC_SET_FULL_SHAPE_ID_ATOMIC(obj, shape_id);
+    }
+    else {
+        RBASIC_SET_FULL_SHAPE_ID(obj, shape_id);
     }
 }
 
@@ -1556,10 +1568,10 @@ rb_obj_set_fields(VALUE obj, VALUE fields_obj, ID field_name, VALUE original_fie
     }
 
     if (type == T_OBJECT) {
-        RBASIC_SET_SHAPE_ID_WITH_LAYOUT(obj, RBASIC_SHAPE_ID(fields_obj), SHAPE_ID_LAYOUT_EXTENDED);
+        obj_set_full_shape_id(obj, rb_shape_id_with_layout(RBASIC_SHAPE_ID(obj), RBASIC_SHAPE_ID(fields_obj), SHAPE_ID_LAYOUT_EXTENDED));
     }
     else {
-        RBASIC_SET_SHAPE_ID(obj, RBASIC_SHAPE_ID(fields_obj));
+        obj_set_shape_id(obj, RBASIC_SHAPE_ID(fields_obj));
     }
 }
 
@@ -1705,7 +1717,7 @@ rb_obj_convert_too_complex(VALUE obj, VALUE fields_obj, shape_id_t shape_id)
     shape_id = rb_shape_transition_complex(shape_id);
     VALUE new_fields_obj = imemo_fields_evacutate_to_complex(obj, fields_obj, shape_id, 1);
     ROBJECT_SET_EXTENDED(obj, new_fields_obj);
-    RBASIC_SET_SHAPE_ID_WITH_LAYOUT(obj, shape_id, SHAPE_ID_LAYOUT_EXTENDED);
+    obj_set_full_shape_id(obj, rb_shape_id_with_layout(RBASIC_SHAPE_ID(obj), shape_id, SHAPE_ID_LAYOUT_EXTENDED));
     return shape_id;
 }
 
@@ -2021,9 +2033,9 @@ obj_field_set(VALUE obj, shape_id_t target_shape_id, ID field_name, VALUE val)
         st_insert(rb_imemo_fields_complex_tbl(fields_obj), (st_data_t)field_name, (st_data_t)val);
         RB_OBJ_WRITTEN(fields_obj, Qundef, val);
 
-        RBASIC_SET_SHAPE_ID(obj, target_shape_id);
+        obj_set_shape_id(obj, target_shape_id);
         if (obj != fields_obj) {
-            RBASIC_SET_SHAPE_ID(fields_obj, target_shape_id);
+            obj_set_shape_id(fields_obj, target_shape_id);
         }
 
         return ATTR_INDEX_NOT_SET;
@@ -2042,15 +2054,15 @@ obj_field_set(VALUE obj, shape_id_t target_shape_id, ID field_name, VALUE val)
         if (UNLIKELY(index >= RSHAPE_CAPACITY(current_shape_id))) {
             fields_obj = imemo_fields_copy_append(obj, fields_obj, current_shape_id, target_shape_id, val);
             ROBJECT_SET_EXTENDED(obj, fields_obj);
-            RBASIC_SET_FULL_SHAPE_ID(obj, rb_shape_transition_layout(target_shape_id, SHAPE_ID_LAYOUT_EXTENDED));
+            obj_set_full_shape_id(obj, rb_shape_transition_layout(target_shape_id, SHAPE_ID_LAYOUT_EXTENDED));
         }
         else {
             RB_OBJ_WRITE(fields_obj, &rb_imemo_fields_ptr(fields_obj)[index], val);
-            RBASIC_SET_SHAPE_ID(obj, target_shape_id);
+            obj_set_shape_id(obj, target_shape_id);
         }
 
         if (obj != fields_obj) {
-            RBASIC_SET_SHAPE_ID(fields_obj, target_shape_id);
+            obj_set_shape_id(fields_obj, target_shape_id);
         }
 
         return index;
@@ -2100,7 +2112,11 @@ void
 rb_obj_freeze_inline(VALUE x)
 {
     if (RB_FL_ABLE(x)) {
-        RB_FL_SET_RAW(x, RUBY_FL_FREEZE);
+        unsigned int lev = 0;
+        bool locked = RB_OBJ_SHAREABLE_P(x) && rb_multi_ractor_p();
+        if (locked) RB_VM_LOCK_ENTER_LEV(&lev);
+
+        rb_obj_flags_update_atomic(x, RUBY_FL_FREEZE, 0);
         if (TYPE(x) == T_STRING) {
             RB_FL_UNSET_RAW(x, FL_USER2); // STR_CHILLED
         }
@@ -2122,12 +2138,14 @@ rb_obj_freeze_inline(VALUE x)
                 }
             }
             // FIXME: How to do multi-shape?
-            RBASIC_SET_SHAPE_ID(x, shape_id);
+            RBASIC_SET_SHAPE_ID_ATOMIC(x, shape_id);
             break;
           default:
-            RBASIC_SET_SHAPE_ID(x, shape_id);
+            RBASIC_SET_SHAPE_ID_ATOMIC(x, shape_id);
             break;
         }
+
+        if (locked) RB_VM_LOCK_LEAVE_LEV(&lev);
 
         if (RBASIC_CLASS(x) && RCLASS_SINGLETON_P(RBASIC_CLASS(x))) {
             rb_freeze_singleton_class(x);
@@ -2408,8 +2426,8 @@ rb_generic_fields_shared_table_foreach(void (*cb)(struct st_table *tbl, void *ar
 }
 
 /* Call cb(tbl, arg) for the single global generic_fields table.  Used by the global
- * GC's weak pass and by compaction's reference update; both run under the barrier, so
- * the walk needs no lock. */
+ * GC's compaction reference update, which runs under the barrier, so the walk needs
+ * no lock. */
 void
 rb_generic_fields_tables_foreach(void (*cb)(struct st_table *tbl, void *arg), void *arg)
 {
@@ -3351,6 +3369,12 @@ rb_autoload_load(VALUE module, ID name)
     // This confirms whether autoloading is required or not:
     if (autoload_const_value == Qfalse) return autoload_const_value;
 
+    // Re-lookup ce: autoload_load_needed() may have run Ruby code or switched threads.
+    ce = rb_const_lookup(module, name);
+    if (!ce || !UNDEF_P(ce->value) || autoload_entry(module, name) != autoload_const_value) {
+        return Qfalse;
+    }
+
     arguments.flag = ce->flag & (CONST_DEPRECATED | CONST_VISIBILITY_MASK);
 
     // Only one thread will enter here at a time:
@@ -3950,10 +3974,10 @@ const_set(VALUE klass, ID id, VALUE val)
         if (!tbl) {
             tbl = rb_id_table_create(0);
             RCLASS_WRITE_CONST_TBL(klass, tbl, false);
-            rb_clear_constant_cache_for_id_in(id, klass);
             ce = ZALLOC(rb_const_entry_t);
             rb_id_table_insert(tbl, id, (VALUE)ce);
             setup_const_entry(ce, klass, val, CONST_PUBLIC);
+            rb_clear_constant_cache_for_id_in(id, klass);
         }
         else {
             struct autoload_const ac = {
@@ -4043,10 +4067,9 @@ const_tbl_update(struct autoload_const *ac, int autoload_force, struct const_war
             VALUE autoload_const_value = autoload_const_value_for_named_constant(klass, id, &ac);
 
             if (!autoload_force && autoload_const_value) {
-                rb_clear_constant_cache_for_id_in(id, klass);
-
                 RB_OBJ_WRITE(autoload_const_value, &ac->value, val);
                 RB_OBJ_WRITE(autoload_const_value, &ac->file, rb_source_location(&ac->line));
+                rb_clear_constant_cache_for_id_in(id, klass);
             }
             else {
                 /* otherwise autoloaded constant, allow to override */
@@ -4067,16 +4090,16 @@ const_tbl_update(struct autoload_const *ac, int autoload_force, struct const_war
             warning->file = ce->u.file;
             warning->line = ce->line;
         }
-        rb_clear_constant_cache_for_id_in(id, klass);
         setup_const_entry(ce, klass, val, visibility);
+        rb_clear_constant_cache_for_id_in(id, klass);
     }
     else {
         tbl = RCLASS_WRITABLE_CONST_TBL(klass);
-        rb_clear_constant_cache_for_id_in(id, klass);
 
         ce = ZALLOC(rb_const_entry_t);
         rb_id_table_insert(tbl, id, (VALUE)ce);
         setup_const_entry(ce, klass, val, visibility);
+        rb_clear_constant_cache_for_id_in(id, klass);
     }
 }
 
@@ -4639,7 +4662,7 @@ class_fields_ivar_set(VALUE klass, VALUE fields_obj, ID id, VALUE val, bool conc
 
         if (new_ivar) {
             RUBY_ASSERT(rb_shape_layout(next_shape_id) == SHAPE_ID_LAYOUT_ROBJECT);
-            RBASIC_SET_SHAPE_ID(fields_obj, next_shape_id);
+            RBASIC_SET_SHAPE_ID_ATOMIC(fields_obj, next_shape_id);
         }
     }
 

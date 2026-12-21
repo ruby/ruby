@@ -16,9 +16,10 @@ ruby_version_is "4.1" do
       md.integer_at(1).should == nil
     end
 
-    it "returns nil on non-integer matches" do
+    it "returns 0 on matches without leading digits, like String#to_i" do
       md = /(\w)?/.match("THX1138.")
-      md.integer_at(1).should == nil
+      md.integer_at(1).should == 0
+      /(\d*)/.match("THX1138.").integer_at(1).should == 0
     end
 
     it "converts the match to an Integer in the given base" do

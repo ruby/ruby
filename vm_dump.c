@@ -141,7 +141,7 @@ control_frame_dump(const rb_execution_context_t *ec, const rb_control_frame_t *c
                 pc = CFP_PC(cfp) - ISEQ_BODY(iseq)->iseq_encoded;
                 iseq_name = RSTRING_PTR(ISEQ_BODY(iseq)->location.label);
                 iseq_name_len = RSTRING_LENINT(ISEQ_BODY(iseq)->location.label);
-                if (pc >= 0 && (size_t)pc <= ISEQ_BODY(iseq)->iseq_size) {
+                if (pc >= 0 && (size_t)pc <= iseq_body_iseq_size(ISEQ_BODY(iseq))) {
                     line = rb_vm_get_sourceline(cfp);
                 }
                 if (line) {
@@ -366,7 +366,7 @@ box_env_dump(const rb_execution_context_t *ec, const VALUE *env, const rb_contro
         else if (!RUBY_VM_IFUNC_P(resolved_iseq) && CFP_PC(cfp)) {
             iseq = resolved_iseq;
             pc = CFP_PC(cfp) - ISEQ_BODY(iseq)->iseq_encoded;
-            if (pc >= 0 && (size_t)pc <= ISEQ_BODY(iseq)->iseq_size) {
+            if (pc >= 0 && (size_t)pc <= iseq_body_iseq_size(ISEQ_BODY(iseq))) {
                 line = rb_vm_get_sourceline(cfp);
             }
             if (line) {

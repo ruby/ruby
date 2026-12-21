@@ -650,9 +650,9 @@ module Gem::Net   #:nodoc:
   # - {:extra_chain_cert=}[rdoc-ref:Gem::Net::HTTP#extra_chain_cert=]:
   #   Sets the extra X509 certificates to be added to the certificate chain.
   # - {:key}[rdoc-ref:Gem::Net::HTTP#key]:
-  #   Returns the OpenSSL::PKey::RSA or OpenSSL::PKey::DSA object.
+  #   Returns the client certificate's private key (OpenSSL::PKey::PKey).
   # - {:key=}[rdoc-ref:Gem::Net::HTTP#key=]:
-  #   Sets the OpenSSL::PKey::RSA or OpenSSL::PKey::DSA object.
+  #   Sets the client certificate's private key (OpenSSL::PKey::PKey).
   # - {:max_version}[rdoc-ref:Gem::Net::HTTP#max_version]:
   #   Returns the maximum SSL version.
   # - {:max_version=}[rdoc-ref:Gem::Net::HTTP#max_version=]:
@@ -727,7 +727,7 @@ module Gem::Net   #:nodoc:
   class HTTP < Protocol
 
     # :stopdoc:
-    VERSION = "0.10.0"
+    VERSION = "0.11.1"
     HTTPVersion = '1.1'
     begin
       require 'zlib'
@@ -1116,6 +1116,8 @@ module Gem::Net   #:nodoc:
         if p_addr && p_no_proxy && !Gem::URI::Generic.use_proxy?(address, address, port, p_no_proxy)
           p_addr = nil
           p_port = nil
+          p_user = nil
+          p_pass = nil
         end
         http.proxy_address = p_addr
         http.proxy_port    = p_port || default_port
@@ -1389,6 +1391,11 @@ module Gem::Net   #:nodoc:
     # Gem::Timeout::Error.
     # The initial value is 1.
     #
+    # A request whose body comes from an IO, set through
+    # Gem::Net::HTTPGenericRequest#body_stream= or as a value given to
+    # Gem::Net::HTTPHeader#set_form, is not retried: the first attempt may have read
+    # from the IO, so a retry would send only what is left.
+    #
     # Argument +retries+ must be a non-negative numeric value:
     #
     #   http = Gem::Net::HTTP.new(hostname)
@@ -1583,7 +1590,7 @@ module Gem::Net   #:nodoc:
     # See {OpenSSL::SSL::SSLContext#add_certificate}[rdoc-ref:OpenSSL::SSL::SSLContext#add_certificate].
     attr_accessor :extra_chain_cert
 
-    # Sets or returns the OpenSSL::PKey::RSA or OpenSSL::PKey::DSA object.
+    # Sets or returns the client certificate's private key (OpenSSL::PKey::PKey).
     attr_accessor :key
 
     # Sets or returns the SSL timeout seconds.
@@ -1722,6 +1729,12 @@ module Gem::Net   #:nodoc:
                                       write_timeout: @write_timeout,
                                       continue_timeout: @continue_timeout,
                                       debug_output: @debug_output)
+          if /[\r\n]/.match?("#{conn_address}:#{@port}")
+            raise ArgumentError, "address and port cannot include CR/LF"
+          end
+          if /[\r\n]/.match?(@address)
+            raise ArgumentError, "address cannot include CR/LF"
+          end
           buf = +"CONNECT #{conn_address}:#{@port} HTTP/#{HTTPVersion}\r\n" \
             "Host: #{@address}:#{@port}\r\n"
           if proxy_user
@@ -2478,7 +2491,7 @@ module Gem::Net   #:nodoc:
           return request(req, body, &block)
         }
       end
-      if proxy_user()
+      if proxy? && proxy_user()
         req.proxy_basic_auth proxy_user(), proxy_pass() unless use_ssl?
       end
       req.set_body_internal body
@@ -2509,11 +2522,14 @@ module Gem::Net   #:nodoc:
 
     def transport_request(req)
       count = 0
+      finished = false
       begin
+        body_sent = false
         begin_transport req
         res = catch(:response) {
           begin
             req.exec @socket, @curr_http_version, edit_path(req.path)
+            body_sent = true
           rescue Errno::EPIPE
             # Failure when writing full request, but we can probably
             # still read the received response.
@@ -2549,23 +2565,25 @@ module Gem::Net   #:nodoc:
              # avoid a dependency on OpenSSL
              defined?(OpenSSL::SSL) ? OpenSSL::SSL::SSLError : IOError,
              Gem::Timeout::Error => exception
-        if count < max_retries && IDEMPOTENT_METHODS_.include?(req.method)
+        if count < max_retries && IDEMPOTENT_METHODS_.include?(req.method) && req.body_replayable?
           count += 1
           @socket.close if @socket
           debug "Conn close because of error #{exception}, and retry"
           retry
         end
         debug "Conn close because of error #{exception}"
-        @socket.close if @socket
         raise
       end
 
+      @socket.close unless body_sent
       end_transport req, res
+      finished = true
       res
     rescue => exception
       debug "Conn close because of error #{exception}"
-      @socket.close if @socket
       raise exception
+    ensure
+      @socket.close if !finished && @socket && !@socket.closed?
     end
 
     def begin_transport(req)
@@ -2576,10 +2594,17 @@ module Gem::Net   #:nodoc:
           debug 'Conn close because of keep_alive_timeout'
           @socket.close
           connect
-        elsif @socket.io.to_io.wait_readable(0) && @socket.eof?
-          debug "Conn close because of EOF"
-          @socket.close
-          connect
+        elsif @socket.io.to_io.wait_readable(0)
+          # Check for EOF without blocking.
+          # With TLS 1.3, servers may send NewSessionTicket after responses,
+          # making the socket appear readable when only handshake data is
+          # pending. Using eof? here would block waiting for app data.
+          # See: https://bugs.ruby-lang.org/issues/19017
+          if eof_without_blocking?
+            debug "Conn close because of EOF"
+            @socket.close
+            connect
+          end
         end
       end
 
@@ -2605,6 +2630,19 @@ module Gem::Net   #:nodoc:
       else
         debug 'Conn close'
         @socket.close
+      end
+    end
+
+    def eof_without_blocking?
+      result = @socket.io.read_nonblock(1, exception: false)
+      case result
+      when nil
+        true
+      when :wait_readable, :wait_writable
+        false
+      when String
+        @socket.io.ungetc(result)
+        false
       end
     end
 

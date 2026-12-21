@@ -273,3 +273,25 @@ fn test_no_pos_marker_callback_when_compile_fails() {
     let cb = &mut CodeBlock::new_dummy_sized(8);
     assert!(asm.compile(cb).is_err(), "should fail due to tiny size limit");
 }
+
+// Test instructions whose operand and output are both spilled
+#[test]
+fn test_spilled_opnd_and_out()
+{
+    let (mut asm, mut cb) = setup_asm();
+
+    let opnd = asm.load(Opnd::mem(64, SP, 0));
+    let outs = [
+        asm.lshift(opnd, Opnd::UImm(1)),
+        asm.rshift(opnd, Opnd::UImm(1)),
+        asm.urshift(opnd, Opnd::UImm(1)),
+        asm.not(opnd),
+        asm.byteswap(opnd),
+        asm.load_sext(opnd.with_num_bits(32)),
+    ];
+    for out in outs {
+        asm.mov(Opnd::mem(64, SP, 0), out);
+    }
+
+    asm.compile_with_num_regs(&mut cb, 0);
+}

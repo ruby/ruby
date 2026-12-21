@@ -484,6 +484,32 @@ class TestFileUtils < Test::Unit::TestCase
     assert_equal 'SLdest', File.readlink('tmp/cpr_dest2/symlink')
   end if have_symlink?
 
+  def test_cp_r_into_self_through_symlink
+    mkdir 'tmp/src'
+    # Older Windows Rubies resolve a relative target from the current directory
+    # and make a file symlink, so name it absolutely.
+    ln_s File.expand_path('tmp/src'), 'tmp/alias'
+
+    # Bound the recursion if the copy creates the destination inside src.
+    # TruffleRuby rejects call events and JRuby does not report this call, so
+    # the copy goes unbounded on both.
+    unless RUBY_ENGINE == 'truffleruby'
+      guard = TracePoint.new(:c_call, :call) do |event|
+        if event.method_id == :mkdir && File.directory?('tmp/src/nested')
+          raise 'recursive copy'
+        end
+      end
+    end
+    assert_raise(ArgumentError) do
+      if guard
+        guard.enable { cp_r 'tmp/src', 'tmp/alias/nested' }
+      else
+        cp_r 'tmp/src', 'tmp/alias/nested'
+      end
+    end
+    assert_file_not_exist 'tmp/src/nested'
+  end if have_symlink?
+
   def test_cp_r_symlink_preserve
     mkdir 'tmp/cross'
     mkdir 'tmp/cross/a'
@@ -1357,6 +1383,43 @@ class TestFileUtils < Test::Unit::TestCase
     assert_raise(ArgumentError) {
       install 'tmp/cptmp', 'tmp/cptmp'
     }
+  end
+
+  def test_install_mode_while_copying
+    return unless have_file_perm?
+    File.open('tmp/aaa', 'w') {|f| f.puts 'aaa' }
+    File.chmod 0644, 'tmp/aaa'
+    modes = []
+    IO.singleton_class.class_eval do
+      alias_method :__copy_stream_for_test, :copy_stream
+      define_method(:copy_stream) do |src, dst, *args|
+        modes << (File.stat(dst.path).mode & 0777)
+        __copy_stream_for_test(src, dst, *args)
+      end
+    end
+    begin
+      install 'tmp/aaa', 'tmp/bbb', mode: 0644
+    ensure
+      IO.singleton_class.class_eval do
+        alias_method :copy_stream, :__copy_stream_for_test
+        remove_method :__copy_stream_for_test
+      end
+    end
+    assert_equal [0600], modes
+    assert_filemode 0644, 'tmp/bbb', mask: 0777
+  end
+
+  def test_install_to_directory_path
+    File.open('tmp/aaa', 'w') {|f| f.puts 'aaa' }
+    t = Time.at(1_000_000_000)
+    File.utime t, t, 'tmp/aaa'
+    install 'tmp/aaa', 'tmp/new_dir/', mode: 0600, preserve: true
+    if have_file_perm?
+      assert_equal_filemode 'tmp', 'tmp/new_dir', mask: 0777
+      assert_filemode 0600, 'tmp/new_dir/aaa', mask: 0777
+    end
+    assert_equal "aaa\n", File.read('tmp/new_dir/aaa')
+    assert_equal_time t, File.mtime('tmp/new_dir/aaa')
   end
 
   def test_install_symlink

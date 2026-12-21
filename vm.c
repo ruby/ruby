@@ -524,13 +524,14 @@ static unsigned int yjit_total_entry_hits = 0;
 
 /// Test whether we are ready to compile an ISEQ or not
 static inline bool
-rb_yjit_threshold_hit(const rb_iseq_t *iseq, unsigned int entry_calls)
+rb_yjit_threshold_hit(struct rb_iseq_jit_data *jit_data)
 {
+    unsigned int entry_calls = jit_data->entry_calls;
     yjit_total_entry_hits += 1;
 
     // Record the number of calls at the beginning of the interval
     if (entry_calls + YJIT_CALL_COUNT_INTERV == rb_yjit_call_threshold) {
-        ISEQ_BODY(iseq)->yjit_calls_at_interv = yjit_total_entry_hits;
+        jit_data->yjit_calls_at_interv = yjit_total_entry_hits;
     }
 
     // Try to estimate the total time taken (total number of calls) to reach 20 calls to this ISEQ
@@ -541,7 +542,7 @@ rb_yjit_threshold_hit(const rb_iseq_t *iseq, unsigned int entry_calls)
             return true;
         }
 
-        unsigned int num_calls = yjit_total_entry_hits - ISEQ_BODY(iseq)->yjit_calls_at_interv;
+        unsigned int num_calls = yjit_total_entry_hits - jit_data->yjit_calls_at_interv;
 
         // Reject ISEQs that don't get called often enough
         if (num_calls > rb_yjit_cold_threshold) {
@@ -555,7 +556,7 @@ rb_yjit_threshold_hit(const rb_iseq_t *iseq, unsigned int entry_calls)
     return false;
 }
 #else
-#define rb_yjit_threshold_hit(iseq, entry_calls) false
+#define rb_yjit_threshold_hit(jit_data) false
 #endif
 
 #if USE_YJIT
@@ -567,49 +568,79 @@ rb_yjit_threshold_hit(const rb_iseq_t *iseq, unsigned int entry_calls)
 //     blocks called by a Ruby frame that isn't compiled or side-exited).
 //     The current frame doesn't have VM_FRAME_FLAG_FINISH. The current
 //     vm_exec does NOT stop whether JIT code returns Qundef or not.
+NOINLINE(static rb_jit_func_t yjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq));
+
+static rb_jit_func_t
+yjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq)
+{
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_ensure(iseq);
+    jit_data->entry_calls++;
+    if (rb_yjit_threshold_hit(jit_data)) {
+        rb_yjit_compile_iseq(iseq, ec, false);
+        return ISEQ_BODY(iseq)->jit_entry;
+    }
+    return NULL;
+}
+
 static inline rb_jit_func_t
 yjit_compile(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    rb_jit_func_t jit_entry = ISEQ_BODY(iseq)->jit_entry;
+
+    if (RB_LIKELY(jit_entry != NULL)) {
+        return jit_entry;
+    }
 
     // Increment the ISEQ's call counter and trigger JIT compilation if not compiled.
     // Stop incrementing when not compiling (out of executable memory) so that
     // ISEQs that failed to compile don't keep dirtying CoW pages after fork.
-    if (body->jit_entry == NULL && rb_yjit_compiling_p) {
-        body->jit_entry_calls++;
-        if (rb_yjit_threshold_hit(iseq, body->jit_entry_calls)) {
-            rb_yjit_compile_iseq(iseq, ec, false);
-        }
+    if (RB_UNLIKELY(rb_yjit_compiling_p)) {
+        return yjit_compile_slowpath(ec, iseq);
     }
-    return body->jit_entry;
+    return NULL;
 }
 #else
 # define yjit_compile(ec) ((rb_jit_func_t)0)
 #endif
 
 #if USE_ZJIT
+NOINLINE(static rb_jit_func_t zjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq));
+
+static rb_jit_func_t
+zjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq)
+{
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_ensure(iseq);
+    unsigned int entry_calls = ++jit_data->entry_calls;
+
+    // At profile-threshold, rewrite some of the YARV instructions
+    // to zjit_* instructions to profile these instructions.
+    if (entry_calls == rb_zjit_profile_threshold) {
+        rb_zjit_profile_enable(iseq);
+    }
+
+    // At call-threshold, compile the ISEQ with ZJIT.
+    if (entry_calls == rb_zjit_call_threshold) {
+        rb_zjit_compile_iseq(iseq, ec, false);
+        return ISEQ_BODY(iseq)->jit_entry;
+    }
+    return NULL;
+}
+
 static inline rb_jit_func_t
 zjit_compile(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    rb_jit_func_t jit_entry = ISEQ_BODY(iseq)->jit_entry;
 
-    if (body->jit_entry == NULL && rb_zjit_compiling_p) {
-        body->jit_entry_calls++;
-
-        // At profile-threshold, rewrite some of the YARV instructions
-        // to zjit_* instructions to profile these instructions.
-        if (body->jit_entry_calls == rb_zjit_profile_threshold) {
-            rb_zjit_profile_enable(iseq);
-        }
-
-        // At call-threshold, compile the ISEQ with ZJIT.
-        if (body->jit_entry_calls == rb_zjit_call_threshold) {
-            rb_zjit_compile_iseq(iseq, ec, false);
-        }
+    if (RB_LIKELY(jit_entry != NULL)) {
+        return jit_entry;
     }
-    return body->jit_entry;
+
+    if (RB_UNLIKELY(rb_zjit_compiling_p)) {
+        return zjit_compile_slowpath(ec, iseq);
+    }
+    return NULL;
 }
 #else
 # define zjit_compile(ec) ((rb_jit_func_t)0)
@@ -670,22 +701,26 @@ static inline rb_jit_func_t
 jit_compile_exception(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    if (!(rb_zjit_compiling_p || rb_yjit_compiling_p)) {
+        struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+        return jit_data ? jit_data->jit_exception : NULL;
+    }
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_ensure(iseq);
 
 #if USE_ZJIT
     // rb_zjit_compiling_p is false until ZJIT is enabled, so no
     // rb_zjit_enabled_p check is needed here.
-    if (body->jit_exception == NULL && rb_zjit_compiling_p) {
-        body->jit_exception_calls++;
+    if (jit_data->jit_exception == NULL && rb_zjit_compiling_p) {
+        jit_data->exception_calls++;
 
         // At profile-threshold, rewrite some of the YARV instructions
         // to zjit_* instructions to profile these instructions.
-        if (body->jit_exception_calls == rb_zjit_profile_threshold) {
+        if (jit_data->exception_calls == rb_zjit_profile_threshold) {
             rb_zjit_profile_enable(iseq);
         }
 
         // At call-threshold, compile the ISEQ with ZJIT.
-        if (body->jit_exception_calls == rb_zjit_call_threshold) {
+        if (jit_data->exception_calls == rb_zjit_call_threshold) {
             rb_zjit_compile_iseq(iseq, ec, true);
         }
     }
@@ -694,14 +729,14 @@ jit_compile_exception(rb_execution_context_t *ec)
 #if USE_YJIT
     // Increment the ISEQ's call counter and trigger JIT compilation if not compiled.
     // Like the ZJIT branch above, no rb_yjit_enabled_p check is needed here.
-    if (body->jit_exception == NULL && rb_yjit_compiling_p) {
-        body->jit_exception_calls++;
-        if (body->jit_exception_calls == rb_yjit_call_threshold) {
+    if (jit_data->jit_exception == NULL && rb_yjit_compiling_p) {
+        jit_data->exception_calls++;
+        if (jit_data->exception_calls == rb_yjit_call_threshold) {
             rb_yjit_compile_iseq(iseq, ec, true);
         }
     }
 #endif
-    return body->jit_exception;
+    return jit_data->jit_exception;
 }
 
 // Execute JIT code compiled by jit_compile_exception()
@@ -760,11 +795,11 @@ rb_ractor_t *ruby_single_main_ractor;
 bool ruby_vm_keep_script_lines;
 
 #ifdef RB_THREAD_LOCAL_SPECIFIER
-RB_THREAD_LOCAL_SPECIFIER rb_execution_context_t *ruby_current_ec;
+RB_THREAD_LOCAL_INITIAL_EXEC rb_execution_context_t *ruby_current_ec;
 RUBY_DEBUG_EXPORT_TLS(ruby_debug_current_ec, ruby_current_ec)
 
 #ifdef RUBY_NT_SERIAL
-RB_THREAD_LOCAL_SPECIFIER rb_atomic_t ruby_nt_serial;
+RB_THREAD_LOCAL_INITIAL_EXEC rb_atomic_t ruby_nt_serial;
 #endif
 
 // no-inline decl on vm_core.h
@@ -1230,7 +1265,7 @@ vm_make_env_each(const rb_execution_context_t * const ec, rb_control_frame_t *co
         // below leaves the on-stack ep in a state that is unsafe to GC.
         // Once the enabled JIT has recorded this iseq's escape, the invalidations
         // are no longer useful and can slow down Ractors.
-        if (!rbimpl_atomic_load(&ISEQ_BODY(iseq)->jit_ep_escape_recorded, RBIMPL_ATOMIC_RELAXED)) {
+        if (!FL_TEST_RAW((VALUE)iseq, ISEQ_JIT_EP_ESCAPE_RECORDED)) {
             if (rb_yjit_enabled_p) rb_yjit_invalidate_ep_is_bp(iseq);
             if (rb_zjit_enabled_p) rb_zjit_invalidate_no_ep_escape(iseq);
         }
@@ -4287,7 +4322,6 @@ void rb_fiber_mark_self(const struct rb_gc_mark_ctx *ctx, const rb_fiber_t *fib)
 void rb_fiber_update_self(rb_fiber_t *fib);
 void rb_threadptr_root_fiber_setup(rb_thread_t *th);
 void rb_root_fiber_obj_setup(rb_thread_t *th, void *objspace);
-void rb_threadptr_root_fiber_release(rb_thread_t *th);
 
 static void
 thread_compact(void *ptr)
@@ -4347,6 +4381,7 @@ thread_mark(void *ptr)
      * rb_ractor_t), so an inherited Thread keeps a dead Ractor alive just as it does
      * upstream. */
     if (th->ractor) rb_gc_mark_ctx(&ctx, rb_ractor_self(th->ractor));
+    // root_fiber is NULL when setting up the thread in rb_threadptr_root_fiber_setup, like ec
     if (th->root_fiber) rb_fiber_mark_self(&ctx, th->root_fiber);
 
     RUBY_ASSERT(th->ec == NULL || th->ec == rb_fiberptr_get_ec(th->ec->fiber_ptr));
@@ -4413,9 +4448,6 @@ thread_memsize(const void *ptr)
     const rb_thread_t *th = ptr;
     size_t size = sizeof(rb_thread_t);
 
-    if (!th->root_fiber) {
-        size += th->ec->vm_stack_size * sizeof(VALUE);
-    }
     if (th->ec->local_storage) {
         size += rb_id_table_memsize(th->ec->local_storage);
     }
@@ -5334,7 +5366,7 @@ rb_vm_register_global_object(VALUE obj)
         if (FL_TEST(obj, RCLASS_IS_ROOT)) {
             return;
         }
-        FL_SET(obj, RCLASS_IS_ROOT);
+        rb_obj_flags_update_atomic(obj, RCLASS_IS_ROOT, 0);
         break;
       default:
         break;

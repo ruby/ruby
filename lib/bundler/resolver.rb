@@ -335,6 +335,8 @@ module Bundler
       locked_requirement = base_requirements[name]
       results = filter_matching_specs(results, locked_requirement) if locked_requirement
 
+      ruby_fallback = ruby_fallback_useful?
+
       results.group_by(&:version).reduce([]) do |groups, (version, specs)|
         if rejected = @incompatible_specs[name]
           compatible = specs.reject do |s|
@@ -375,7 +377,8 @@ module Bundler
         end
 
         platform_specs = platform_specs.flatten.uniq
-        platform_group = Resolver::SpecGroup.new((platform_specs + ruby_specs).uniq)
+        fallback_specs = ruby_fallback ? ruby_specs : []
+        platform_group = Resolver::SpecGroup.new((platform_specs + fallback_specs).uniq)
         next groups if platform_group == ruby_group
 
         groups << Resolver::Candidate.new(version, group: platform_group, priority: 1)
@@ -570,14 +573,11 @@ module Bundler
     # `--update` targets, and the from-scratch retries after a conflict unlocks a
     # gem. In those passes the locked version is the only candidate, so filtering
     # it out makes an unrelated operation impossible whenever every published
-    # version matching the requirement sits inside the cooldown window.
-    #
-    # Gems named on a `bundle update GEM` command are the exception: the user
-    # asked to move them, so they stay subject to cooldown and a locked-but-fresh
-    # release is pushed back to an older one (or fails loudly when none exists).
+    # version matching the requirement sits inside the cooldown window. Gems
+    # named on a `bundle update GEM` command get no exception: an update command
+    # must never downgrade a gem.
     def locked_by_lockfile?(spec)
       return false unless defined?(@base) && @base
-      return false if @base.explicitly_unlocked?(spec.name)
       @base.locked_specs[spec.name].any? {|locked| locked.version == spec.version }
     end
 
@@ -644,6 +644,12 @@ module Bundler
       else
         specs
       end
+    end
+
+    # A java variant is JRuby's own implementation rather than a precompiled
+    # build, so only a resolution for some other platform needs the ruby fallback.
+    def ruby_fallback_useful?
+      @base.platforms.any? {|platform| Gem::Platform.generic(platform) != Gem::Platform::JAVA }
     end
 
     # Ignore versions that depend on themselves incorrectly

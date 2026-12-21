@@ -124,6 +124,23 @@ class TestResolvDNS < Test::Unit::TestCase
     assert_equal ['example.com', 'example.com.local'], candidates.map(&:to_s)
   end
 
+  def test_conf_search_skips_candidate_over_255_octets
+    # 246 octets encoded, so a search domain may add at most 9 more.
+    name = (["a" * 63] * 3 + ["a" * 52]).join(".")
+    conf = Resolv::DNS::Config.new(nameserver: '127.0.0.1', search: ['b' * 9, 'c' * 8], ndots: 1)
+    conf.lazy_initialize
+    candidates = conf.generate_candidates(name)
+    assert_equal [name, "#{name}.#{'c' * 8}"], candidates.map(&:to_s)
+    msg = Resolv::DNS::Message.new
+    msg.add_question(candidates[1], Resolv::DNS::Resource::IN::A)
+    assert_equal candidates[1], Resolv::DNS::Message.decode(msg.encode).question[0][0]
+
+    conf = Resolv::DNS::Config.new(nameserver: '127.0.0.1', search: ['b' * 9], ndots: 5)
+    conf.lazy_initialize
+    candidates = conf.generate_candidates(name)
+    assert_equal [name], candidates.map(&:to_s)
+  end
+
   def test_query_ipv4_address
     begin
       OpenSSL
@@ -512,6 +529,66 @@ class TestResolvDNS < Test::Unit::TestCase
     }
   end
 
+  def test_request_id_not_leaked_with_non_ascii_name
+    with_udp("127.0.0.1", 0) {|u1|
+      with_udp("127.0.0.1", 0) {|u2|
+        servers = [u1, u2].map {|u| _, port, _, host = u.addr; [host, port] }
+        [servers[0, 1], servers].each {|nameserver_port|
+          10.times {
+            Resolv::DNS.open(:nameserver_port => nameserver_port, :search => [], :ndots => 1) {|dns|
+              dns.timeouts = 0.01
+              dns.getresources("caf\u00e9.example.org", Resolv::DNS::Resource::IN::A)
+            }
+          }
+          nameserver_port.each {|key|
+            assert_nil(Resolv::DNS::RequestID[key])
+          }
+        }
+      }
+    }
+  end
+
+  def test_allocate_request_id_when_exhausted
+    key = ["192.0.2.1", 53]
+    Resolv::DNS::RequestID[key] = (0..0xffff).map {|id| [id, true] }.to_h
+    Timeout.timeout(5) {
+      assert_raise(Resolv::ResolvError) { Resolv::DNS.allocate_request_id(*key) }
+    }
+  ensure
+    Resolv::DNS::RequestID.delete(key)
+  end
+
+  def test_udp_readable_without_datagram
+    with_udp('127.0.0.1', 0) {|u|
+      _, port, _, host = u.addr
+      [
+        Resolv::DNS::Requester::ConnectedUDP.new(host, port),
+        Resolv::DNS::Requester::UnconnectedUDP.new([host, port]),
+      ].each do |requester|
+        begin
+          requester.lazy_initialize
+          sock = requester.instance_variable_get(:@socks).first
+          # Report the socket readable once, with no datagram to read.
+          def sock.wait_readable(*)
+            return super if @spent
+            @spent = true
+          end
+          msg = Resolv::DNS::Message.new
+          msg.rd = 1
+          msg.add_question('example.org', Resolv::DNS::Resource::IN::A)
+          sender = requester.sender(msg, msg, host, port)
+          assert_raise(Resolv::ResolvTimeout, requester.class.name) do
+            Timeout.timeout(EnvUtil.apply_timeout_scale(10)) do
+              requester.request(sender, 0.2)
+            end
+          end
+        ensure
+          requester.close
+        end
+      end
+    }
+  end
+
   def test_no_server
     omit if /mswin/ =~ RUBY_PLATFORM && ENV.key?('GITHUB_ACTIONS') # not working from the beginning
     u = UDPSocket.new
@@ -535,6 +612,33 @@ class TestResolvDNS < Test::Unit::TestCase
         raise Timeout::Error
       end
     end
+  end
+
+  def test_internationalized_domain_name_query
+    bug19697 = '[Bug #19697]'
+    with_udp('127.0.0.1', 0) {|u|
+      _, server_port, _, server_address = u.addr
+      client_thread = Thread.new {
+        Resolv::DNS.open(:nameserver_port => [[server_address, server_port]], :search => [], :ndots => 0) {|dns|
+          dns.getresources("\uC6B0\uD3B8.\uB2F7\uCEF4", Resolv::DNS::Resource::IN::MX)
+        }
+      }
+      server_thread = Thread.new {
+        msg, (_, client_port, _, client_address) = Timeout.timeout(5) {u.recvfrom(4096)}
+        query = Resolv::DNS::Message.decode(msg)
+        reply = Resolv::DNS::Message.new(query.id)
+        reply.qr = 1
+        reply.rd = query.rd
+        reply.ra = 1
+        query.each_question {|name, typeclass|
+          reply.add_question(name, typeclass)
+        }
+        u.send(reply.encode, 0, client_address, client_port)
+      }
+      resources = client_thread.value
+      server_thread.join
+      assert_equal([], resources, bug19697)
+    }
   end
 
   def test_invalid_byte_comment
@@ -705,6 +809,16 @@ class TestResolvDNS < Test::Unit::TestCase
     assert_nothing_raised { Resolv::DNS::Name.create("a" * 63) }
     assert_raise_with_message(Resolv::ResolvError, /DNS label is too long/) do
       Resolv::DNS::Name.create("a" * 64)
+    end
+  end
+
+  def test_name_create_rejects_empty_label
+    assert_nothing_raised { Resolv::DNS::Name.create(".") }
+    assert_nothing_raised { Resolv::DNS::Name.create("example.com.") }
+    ["example.com..attacker.test", ".example.com", "example.com.."].each do |name|
+      assert_raise_with_message(Resolv::ResolvError, /empty label/, name) do
+        Resolv::DNS::Name.create(name)
+      end
     end
   end
 
@@ -1630,6 +1744,98 @@ class TestResolvDNS < Test::Unit::TestCase
         result, = assert_join_threads([client_thread, udp_server1_thread,
                                        tcp_server1_thread, tcp_server2_thread])
         assert_equal(['192.0.2.1'], result.map {|rr| rr.address.to_s })
+      end
+    end
+  end
+
+  # Fills the accept queue of +t+ so that a further connection attempt to it
+  # is left waiting, as Linux does by dropping the SYN.  Omits the test where
+  # the kernel completes or refuses such an attempt instead.
+  def with_accept_queue_full(t)
+    _, port, _, address = t.addr
+    sockaddr = Socket.sockaddr_in(port, address)
+    queued = []
+    begin
+      8.times do
+        s = Socket.new(:INET, :STREAM)
+        queued << s
+        begin
+          next unless s.connect_nonblock(sockaddr, exception: false) == :wait_writable
+        rescue SystemCallError
+          next
+        end
+        return yield unless s.wait_writable(EnvUtil.apply_timeout_scale(0.5))
+      end
+      omit('cannot leave a connection attempt waiting')
+    ensure
+      queued.each(&:close)
+    end
+  end
+
+  def test_truncated_tcp_fallback_gives_up_connecting_after_the_timeout
+    with_udp_and_tcp('127.0.0.1', 0) do |u, t|
+      _, server_port, _, server_address = u.addr
+      with_accept_queue_full(t) do
+        client_thread = Thread.new do
+          Resolv::DNS.open(nameserver_port: [[server_address, server_port]],
+                           raise_timeout_errors: true) do |dns|
+            dns.timeouts = EnvUtil.apply_timeout_scale(0.5)
+            assert_raise(Resolv::ResolvError) do
+              Timeout.timeout(EnvUtil.apply_timeout_scale(10)) do
+                dns.getresources('foo.example.org', Resolv::DNS::Resource::IN::A)
+              end
+            end
+          end
+        end
+
+        udp_server_thread = Thread.new { answer_truncated(u) }
+
+        assert_join_threads([client_thread, udp_server_thread])
+      end
+    end
+  end
+
+  def test_truncated_tcp_fallback_moves_on_when_connecting_times_out
+    with_udp_and_tcp('127.0.0.1', 0) do |u1, t1|
+      with_udp_and_tcp('127.0.0.1', 0) do |u2, t2|
+        u2.close # only the TCP side of the second nameserver is used
+        _, server1_port, _, server1_address = u1.addr
+        _, server2_port, _, server2_address = t2.addr
+        with_accept_queue_full(t1) do
+          done = Thread::Queue.new
+
+          client_thread = Thread.new do
+            begin
+              Resolv::DNS.open(nameserver_port: [[server1_address, server1_port],
+                                                 [server2_address, server2_port]],
+                               raise_timeout_errors: true) do |dns|
+                dns.timeouts = [EnvUtil.apply_timeout_scale(0.5),
+                                EnvUtil.apply_timeout_scale(5)]
+                Timeout.timeout(EnvUtil.apply_timeout_scale(10)) do
+                  dns.getresources('foo.example.org', Resolv::DNS::Resource::IN::A)
+                end
+              end
+            ensure
+              done.push(true)
+            end
+          end
+
+          udp_server1_thread = Thread.new { answer_truncated(u1) }
+
+          tcp_server2_thread = Thread.new do
+            ct = accept_within_timeout(t2)
+            begin
+              ct.write(framed(reply_for_query(read_framed_query(ct), '192.0.2.1')))
+              done.pop
+            ensure
+              ct.close
+            end
+          end
+
+          result, = assert_join_threads([client_thread, udp_server1_thread,
+                                         tcp_server2_thread])
+          assert_equal(['192.0.2.1'], result.map {|rr| rr.address.to_s })
+        end
       end
     end
   end

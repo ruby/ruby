@@ -1944,6 +1944,7 @@ pub(crate) mod ids {
         name: rb_mod_name
         name: RUBY_FL_FREEZE
         name: RUBY_ELTS_SHARED
+        name: STR_DEPENDANT_MASK
         name: U8
         name: u16
         name: U16

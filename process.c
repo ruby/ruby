@@ -8708,6 +8708,8 @@ static VALUE rb_mProcID_Syscall;
  *  * Frees all empty heap pages and increments the allocatable pages counter
  *    by the number of pages freed.
  *  * Invoke +malloc_trim+ if available to free empty malloc pages.
+ *  * Stops marking methods as cached when first called, so that calling them
+ *    in a forked child does not write to memory shared with the parent.
  *  * Eagerly loads the +error_highlight+, +did_you_mean+, and +syntax_suggest+
  *    gems, which are otherwise loaded lazily on the first error display.
  */
@@ -8722,6 +8724,7 @@ proc_warmup(VALUE _)
 
     RB_VM_LOCKING() {
         rb_gc_prepare_heap();
+        rb_method_entries_assumed_cached = true;
     }
     return Qtrue;
 }

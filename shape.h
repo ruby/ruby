@@ -157,8 +157,10 @@ static inline shape_id_t
 RBASIC_SHAPE_ID(VALUE obj)
 {
     RUBY_ASSERT(!RB_SPECIAL_CONST_P(obj));
-    RUBY_ASSERT(!RB_TYPE_P(obj, T_IMEMO) || IMEMO_TYPE_P(obj, imemo_fields));
 #if RBASIC_SHAPE_ID_FIELD
+    if (UNLIKELY(RB_TYPE_P(obj, T_IMEMO) && !IMEMO_TYPE_P(obj, imemo_fields))) {
+        return SHAPE_ID_LAYOUT_OTHER | ((RBASIC(obj)->flags & IMEMO_FL_HAS_GEN_FIELDS) ? (ROOT_SHAPE_WITH_OBJ_ID | SHAPE_ID_FL_HAS_OBJECT_ID) : ROOT_SHAPE_ID);
+    }
     return (shape_id_t)((RBASIC(obj)->shape_id));
 #else
     return (shape_id_t)((RBASIC(obj)->flags) >> SHAPE_FLAG_SHIFT);
@@ -181,6 +183,18 @@ static inline void
 RBASIC_SET_FULL_SHAPE_ID_NO_CHECKS(VALUE obj, shape_id_t shape_id)
 {
 #if RBASIC_SHAPE_ID_FIELD
+    if (UNLIKELY(RB_TYPE_P(obj, T_IMEMO) && !IMEMO_TYPE_P(obj, imemo_fields))) {
+        RUBY_ASSERT(!(shape_id & SHAPE_ID_FL_COMPLEX));
+        RUBY_ASSERT(((shape_id & ~(SHAPE_ID_FL_PRIVATE_MASK | SHAPE_ID_FL_FROZEN)) == ROOT_SHAPE_ID) ||
+                    ((shape_id & ~(SHAPE_ID_FL_PRIVATE_MASK | SHAPE_ID_FL_FROZEN)) == (ROOT_SHAPE_WITH_OBJ_ID | SHAPE_ID_FL_HAS_OBJECT_ID)));
+        if (shape_id & SHAPE_ID_FL_HAS_OBJECT_ID) {
+            RBASIC(obj)->flags |= IMEMO_FL_HAS_GEN_FIELDS;
+        }
+        else {
+            RBASIC(obj)->flags &= ~IMEMO_FL_HAS_GEN_FIELDS;
+        }
+        return;
+    }
     RBASIC(obj)->shape_id = (VALUE)shape_id;
 #else
     // Object shapes are occupying top bits
@@ -230,7 +244,6 @@ static inline void
 RBASIC_SET_FULL_SHAPE_ID(VALUE obj, shape_id_t shape_id)
 {
     RUBY_ASSERT(!RB_SPECIAL_CONST_P(obj));
-    RUBY_ASSERT(!RB_TYPE_P(obj, T_IMEMO) || IMEMO_TYPE_P(obj, imemo_fields));
 
     RBASIC_SET_FULL_SHAPE_ID_NO_CHECKS(obj, shape_id);
 
@@ -239,14 +252,18 @@ RBASIC_SET_FULL_SHAPE_ID(VALUE obj, shape_id_t shape_id)
 
 static inline shape_id_t rb_shape_transition_layout(shape_id_t, shape_id_t);
 
+static inline shape_id_t
+rb_shape_id_with_layout(shape_id_t current_shape_id, shape_id_t target_shape_id, shape_id_t layout)
+{
+    RUBY_ASSERT((layout & SHAPE_ID_LAYOUT_MASK) == layout);
+    current_shape_id = rb_shape_transition_layout(current_shape_id, layout);
+    return (current_shape_id & SHAPE_ID_FL_PRIVATE_MASK) | (target_shape_id & ~SHAPE_ID_FL_PRIVATE_MASK);
+}
+
 static inline void
 RBASIC_SET_SHAPE_ID_WITH_LAYOUT(VALUE obj, shape_id_t target_shape_id, shape_id_t layout)
 {
-    RUBY_ASSERT((layout & SHAPE_ID_LAYOUT_MASK) == layout);
-    shape_id_t current_shape_id = RBASIC_SHAPE_ID(obj);
-    current_shape_id = rb_shape_transition_layout(current_shape_id, layout);
-    current_shape_id = (current_shape_id & SHAPE_ID_FL_PRIVATE_MASK) | (target_shape_id & ~SHAPE_ID_FL_PRIVATE_MASK);
-    RBASIC_SET_FULL_SHAPE_ID(obj, current_shape_id);
+    RBASIC_SET_FULL_SHAPE_ID(obj, rb_shape_id_with_layout(RBASIC_SHAPE_ID(obj), target_shape_id, layout));
 }
 
 static inline void
@@ -262,6 +279,7 @@ RBASIC_SET_SHAPE_ID(VALUE obj, shape_id_t shape_id)
 
 #if RBASIC_SHAPE_ID_FIELD
 #define RBASIC_SET_SHAPE_ID_ATOMIC(obj, shape_id) RBASIC_SET_SHAPE_ID((obj), (shape_id))
+#define RBASIC_SET_FULL_SHAPE_ID_ATOMIC(obj, shape_id) RBASIC_SET_FULL_SHAPE_ID((obj), (shape_id))
 #else
 #define RBASIC_SET_SHAPE_ID_ATOMIC(obj, shape_id) do { \
     VALUE rbimpl_set_shape_obj = (obj); \
@@ -272,6 +290,16 @@ RBASIC_SET_SHAPE_ID(VALUE obj, shape_id_t shape_id)
         (VALUE)(rbimpl_set_shape_id & ~SHAPE_ID_FL_PRIVATE_MASK) << SHAPE_FLAG_SHIFT, \
         (VALUE)(shape_id_t)~SHAPE_ID_FL_PRIVATE_MASK << SHAPE_FLAG_SHIFT); \
     RUBY_ASSERT(rb_shape_verify_consistency(rbimpl_set_shape_obj, RBASIC_SHAPE_ID(rbimpl_set_shape_obj))); \
+} while (0)
+#define RBASIC_SET_FULL_SHAPE_ID_ATOMIC(obj, shape_id) do { \
+    VALUE rbimpl_set_shape_obj = (obj); \
+    shape_id_t rbimpl_set_shape_id = (shape_id); \
+    RUBY_ASSERT(!RB_SPECIAL_CONST_P(rbimpl_set_shape_obj)); \
+    rb_obj_flags_update_atomic( \
+        rbimpl_set_shape_obj, \
+        (VALUE)rbimpl_set_shape_id << SHAPE_FLAG_SHIFT, \
+        ~(VALUE)SHAPE_FLAG_MASK); \
+    RUBY_ASSERT(rb_shape_verify_consistency(rbimpl_set_shape_obj, rbimpl_set_shape_id)); \
 } while (0)
 #endif
 
@@ -491,8 +519,9 @@ rb_obj_gen_fields_p(VALUE obj)
         case T_OBJECT:
         case T_CLASS:
         case T_MODULE:
-        case T_IMEMO:
           return false;
+        case T_IMEMO:
+          return IMEMO_TYPE_P(obj, imemo_fields) ? false : rb_obj_shape_has_fields(obj);
         default:
           break;
     }

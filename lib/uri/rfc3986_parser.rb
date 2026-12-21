@@ -61,7 +61,7 @@ module URI
           (?::(?<port>\d*+))?
         )
         (?<path-abempty>(?:/\g<seg>*+)?)
-      | (?<path-absolute>/\g<seg>*+)
+      | (?<path-absolute>/((?!/)\g<seg>++)?)
       | (?<path-noscheme>#{SEG_NC}++(?:/\g<seg>*+)?)
       | (?<path-empty>)
       )
@@ -183,7 +183,7 @@ module URI
         USERINFO: %r[\A#{USERINFO}\z]o,
         HOST: %r[\A#{HOST}\z]o,
         ABS_PATH: %r[\A/#{SEG}*+\z]o,
-        REL_PATH: %r[\A(?!/)#{SEG}++\z]o,
+        REL_PATH: %r[\A#{SEG_NC}++(?:/#{SEG}*+)?\z]o,
         QUERY: %r[\A(?:%\h\h|[!$&-.0-9:;=@A-Z_a-z~/?])*+\z],
         FRAGMENT: %r[\A#{FRAGMENT}\z]o,
         OPAQUE: %r[\A(?:[^/].*)?\z],

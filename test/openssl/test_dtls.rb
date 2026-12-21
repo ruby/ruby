@@ -268,6 +268,32 @@ class OpenSSL::TestDTLS < OpenSSL::SSLTestCase
     end
   end
 
+  def test_srtp_profiles
+    unless OpenSSL::SSL::SSLContext.method_defined?(:srtp_profiles=)
+      omit "SRTP is disabled by a compile-time option"
+    end
+
+    cctx = OpenSSL::SSL::SSLContext.dtls
+    assert_raise(OpenSSL::SSL::SSLError) { cctx.srtp_profiles = "BOGUS" }
+    cctx.srtp_profiles = "SRTP_AES128_CM_SHA1_80"
+    sctx = make_server_context
+    sctx.srtp_profiles = "SRTP_AEAD_AES_128_GCM:SRTP_AES128_CM_SHA1_80"
+    socketpair do |csock, ssock|
+      dtls_pair(csock, ssock, cctx, sctx) do |c, s|
+        assert_equal("SRTP_AES128_CM_SHA1_80", c.srtp_profile)
+        assert_equal("SRTP_AES128_CM_SHA1_80", s.srtp_profile)
+      end
+    end
+
+    # The server is not configured for SRTP
+    socketpair do |csock, ssock|
+      dtls_pair(csock, ssock, cctx) do |c, s|
+        assert_nil(c.srtp_profile)
+        assert_nil(s.srtp_profile)
+      end
+    end
+  end
+
   def test_event_timeout
     socketpair do |csock, ssock|
       obj = make_io_like(ssock)
@@ -315,6 +341,31 @@ class OpenSSL::TestDTLS < OpenSSL::SSLTestCase
         assert_equal("abc", s.sysread(100))
       end
     end
+  end
+
+  def test_mtu
+    sctx = make_server_context
+    sctx.options |= OpenSSL::SSL::OP_NO_QUERY_MTU
+    # The largest datagram that the server sends in the handshake
+    max_sizes = [300, 1200].map do |mtu|
+      socketpair do |csock, ssock|
+        obj = make_io_like(ssock)
+        sizes = []
+        obj.define_singleton_method(:write_nonblock) { |str, **kwargs|
+          sizes << str.bytesize
+          super(str, **kwargs)
+        }
+        c = OpenSSL::SSL::DTLSSocket.new(csock)
+        s = OpenSSL::SSL::DTLSSocket.new(obj, sctx)
+        assert_raise(OpenSSL::SSL::SSLError) { s.mtu = 0 }
+        s.mtu = mtu
+        start_threads(proc { s.accept }) { c.connect }
+        sizes.max
+      end
+    end
+    assert_operator(max_sizes[0], :<=, 300)
+    assert_operator(max_sizes[1], :>, 300)
+    assert_operator(max_sizes[1], :<=, 1200)
   end
 
   def test_connect_timeout

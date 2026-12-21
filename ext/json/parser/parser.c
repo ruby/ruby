@@ -1176,6 +1176,10 @@ static inline VALUE json_decode_float(JSON_ParserConfig *config, uint64_t mantis
     }
 
     if (RB_UNLIKELY(exponent >= (int64_t)INT32_MAX)) {
+        if (RB_UNLIKELY(mantissa == 0)) {
+            // Either an actual zero, or a mantissa that wrapped around uint64_t.
+            return json_decode_large_float(start, end - start);
+        }
         return negative ? CMinusInfinity : CInfinity;
     }
 
@@ -1512,14 +1516,19 @@ static inline VALUE json_parse_number(JSON_ParserState *state, JSON_ParserConfig
             state->cursor++;
         }
 
+        const char *exponent_start = state->cursor;
+        while (peek(state) == '0') {
+            state->cursor++;
+        }
+
         uint64_t abs_exponent = 0;
         ssize_t exponent_digits = json_parse_digits(state, &abs_exponent);
 
-        if (RB_UNLIKELY(!exponent_digits)) {
+        if (RB_UNLIKELY(state->cursor == exponent_start)) {
             return Qundef;
         }
 
-        if (RB_UNLIKELY(exponent_digits >= 20 || abs_exponent > (uint64_t)INT64_MAX)) {
+        if (RB_UNLIKELY(exponent_digits >= 11 || abs_exponent > (uint64_t)INT32_MAX)) {
             exponent = negative_exponent ? INT32_MIN : INT32_MAX;
         } else {
             exponent = negative_exponent ? -(int64_t)abs_exponent : (int64_t)abs_exponent;
@@ -1721,6 +1730,9 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
 
                 const char next = peek(state);
                 if (next == ']') {
+                    // Note: Yes nesting wasn't checked, it's a deliberate small performance
+                    // optimization. `max_nesting` is meant to protect against resource
+                    // exhaustion, not enforcing a precise depth.
                     state->cursor++;
                     value = json_decode_array(state, config, 0);
                     break;
@@ -1750,6 +1762,9 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                 json_eat_whitespace_resume_at(state, config, true, value_start);
 
                 if (peek(state) == '}') {
+                    // Note: Yes nesting wasn't checked, it's a deliberate small performance
+                    // optimization. `max_nesting` is meant to protect against resource
+                    // exhaustion, not enforcing a precise depth.
                     state->cursor++;
                     value = json_decode_object(state, config, 0);
                     break;

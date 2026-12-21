@@ -181,7 +181,7 @@ end
 #
 module FileUtils
   # The version number.
-  VERSION = "1.8.1"
+  VERSION = "1.8.2"
 
   def self.private_module_function(name)   #:nodoc:
     module_function name
@@ -1398,29 +1398,20 @@ module FileUtils
     # freeze tree root
     euid = Process.euid
     dot_file = fullpath + "/."
-    begin
+    identical = begin
       File.open(dot_file) {|f|
-        unless fu_stat_identical_entry?(st, f.stat)
-          # symlink (TOC-to-TOU attack?)
-          File.unlink fullpath
-          return
-        end
+        next false unless fu_stat_identical_entry?(st, f.stat)
         f.chown euid, -1
         f.chmod 0700
       }
-    rescue Errno::EISDIR # JRuby in non-native mode can't open files as dirs
-      File.lstat(dot_file).tap {|fstat|
-        unless fu_stat_identical_entry?(st, fstat)
-          # symlink (TOC-to-TOU attack?)
-          File.unlink fullpath
-          return
-        end
+    rescue Errno::EISDIR # can't open files as dirs on some platforms
+      if fu_stat_identical_entry?(st, File.lstat(dot_file))
         File.chown euid, -1, dot_file
         File.chmod 0700, dot_file
-      }
+      end
     end
 
-    unless fu_stat_identical_entry?(st, File.lstat(fullpath))
+    unless identical and fu_stat_identical_entry?(st, File.lstat(fullpath))
       # TOC-to-TOU attack?
       File.unlink fullpath
       return
@@ -1649,15 +1640,12 @@ module FileUtils
     gid = fu_get_gid(group)
     fu_each_src_dest(src, dest) do |s, d|
       st = File.stat(s)
+      d += File.basename(s) if d.end_with?('/')
       unless File.exist?(d) and compare_file(s, d)
         remove_file d, true
-        if d.end_with?('/')
-          mkdir_p d
-          copy_file s, d + File.basename(s)
-        else
-          mkdir_p File.expand_path('..', d)
-          copy_file s, d
-        end
+        mkdir_p File.expand_path('..', d)
+        File.open(d, File::WRONLY | File::CREAT | File::EXCL, 0600) {} if mode
+        copy_file s, d
         File.utime st.atime, st.mtime, d if preserve
         File.chmod fu_mode(mode, st), d if mode
         File.chown uid, gid, d if uid or gid
@@ -2474,11 +2462,15 @@ module FileUtils
     end
 
     def descendant_directory?(descendant, ascendant)
+      parent = File.dirname(descendant)
       if File::FNM_SYSCASE.nonzero?
-        File.expand_path(File.dirname(descendant)).casecmp(File.expand_path(ascendant)) == 0
+        return true if File.expand_path(parent).casecmp(File.expand_path(ascendant)) == 0
       else
-        File.expand_path(File.dirname(descendant)) == File.expand_path(ascendant)
+        return true if File.expand_path(parent) == File.expand_path(ascendant)
       end
+      # File.identical? is false where the file ID cannot be read, such as some
+      # SMB shares on Windows, so it only adds to the path comparison.
+      File.identical?(parent, ascendant)
     end
   end   # class Entry_
 
