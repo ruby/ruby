@@ -7747,20 +7747,14 @@ impl Function {
                             (_, Some(0)) => { self.make_equal_to(insn_id, left); continue; }
                             _ => {}
                         }
-                        self.fold_fixnum_bop(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => l.checked_add(r),
-                            _ => None,
-                        })
+                        self.fold_fixnum_bop(insn_id, left, right, |l, r| l?.checked_add(r?))
                     }
                     &Insn::FixnumSub { left, right, .. } => {
                         match (self.type_of(left).fixnum_value(), self.type_of(right).fixnum_value()) {
                             (_, Some(0)) => { self.make_equal_to(insn_id, left); continue; }
                             _ => {}
                         }
-                        self.fold_fixnum_bop(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => l.checked_sub(r),
-                            _ => None,
-                        })
+                        self.fold_fixnum_bop(insn_id, left, right, |l, r| l?.checked_sub(r?))
                     }
                     &Insn::FixnumMult { left, right, .. } => {
                         match (self.type_of(left).fixnum_value(), self.type_of(right).fixnum_value()) {
@@ -7829,54 +7823,22 @@ impl Function {
                             _ => None,
                         })
                     }
-                    &Insn::FixnumXor { left, right, .. } => {
-                        self.fold_fixnum_bop(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l ^ r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumAnd { left, right, .. } => {
-                        self.fold_fixnum_bop(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l & r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumOr { left, right, .. } => {
-                        self.fold_fixnum_bop(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l | r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumEq { left, right, .. } => {
-                        self.fold_fixnum_pred(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l == r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumLt { left, right, .. } => {
-                        self.fold_fixnum_pred(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l < r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumLe { left, right, .. } => {
-                        self.fold_fixnum_pred(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l <= r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumGt { left, right, .. } => {
-                        self.fold_fixnum_pred(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l > r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumGe { left, right, .. } => {
-                        self.fold_fixnum_pred(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l >= r),
-                            _ => None,
-                        })
-                    }
+                    &Insn::FixnumXor { left, right, .. } =>
+                        self.fold_fixnum_bop(insn_id, left, right, |l, r| Some(l? ^ r?)),
+                    &Insn::FixnumAnd { left, right, .. } =>
+                        self.fold_fixnum_bop(insn_id, left, right, |l, r| Some(l? & r?)),
+                    &Insn::FixnumOr { left, right, .. } =>
+                        self.fold_fixnum_bop(insn_id, left, right, |l, r| Some(l? | r?)),
+                    &Insn::FixnumEq { left, right, .. } =>
+                        self.fold_fixnum_pred(insn_id, left, right, |l, r| Some(l? == r?)),
+                    &Insn::FixnumLt { left, right, .. } =>
+                        self.fold_fixnum_pred(insn_id, left, right, |l, r| Some(l? < r?)),
+                    &Insn::FixnumLe { left, right, .. } =>
+                        self.fold_fixnum_pred(insn_id, left, right, |l, r| Some(l? <= r?)),
+                    &Insn::FixnumGt { left, right, .. } =>
+                        self.fold_fixnum_pred(insn_id, left, right, |l, r| Some(l? > r?)),
+                    &Insn::FixnumGe { left, right, .. } =>
+                        self.fold_fixnum_pred(insn_id, left, right, |l, r| Some(l? >= r?)),
                     &Insn::ArrayAref { array, index }
                         if self.type_of(array).ruby_object_known()
                             && self.type_of(index).is_subtype(types::CInt64) => {
