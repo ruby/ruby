@@ -167,13 +167,13 @@ VALUE rb_obj_encoding(VALUE obj);
  *
  * @param[out]  str                 Destination object.
  * @param[in]   ptr                 Contents to append.
- * @param[in]   len                 Length of `src`, in bytes.
+ * @param[in]   len                 Length of `ptr`, in bytes.
  * @param[in]   enc                 Encoding of `ptr`.
  * @exception   rb_eArgError        `len` is negative.
  * @exception   rb_eEncCompatError  `enc` is not compatible with `str`.
- * @return      The passed `dst`.
- * @post        The  contents  of  `ptr`  is copied,  transcoded  into  `dst`'s
- *              encoding, then pasted into `dst`'s end.
+ * @return      The passed `str`.
+ * @post        The bytes of  `ptr` are appended to  `str` without transcoding.
+ *              The encoding of `str` is updated as necessary.
  */
 VALUE rb_enc_str_buf_cat(VALUE str, const char *ptr, rb_len_t len, rb_encoding *enc);
 
