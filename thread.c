@@ -1805,29 +1805,14 @@ rb_nogvl(void *(*func)(void *), void *data1,
     }
 
     void *val = 0;
-    rb_vm_t *vm = rb_ec_vm_ptr(ec);
-    bool is_main_thread = vm->ractor.main_thread == th;
     int saved_errno = 0;
 
-    bool sentinel_ubf = rb_thread_resolve_unblock_function(&ubf, &data2, th);
+    rb_thread_resolve_unblock_function(&ubf, &data2, th);
 
-    if (ubf && rb_ractor_living_thread_num(th->ractor) == 1 && is_main_thread) {
-        // ubf_select, which the sentinel ubfs resolve to, takes ubf_list_lock
-        // and the ractor scheduler lock: not async-signal-safe, whatever the
-        // caller claims.
-        if ((flags & RB_NOGVL_UBF_ASYNC_SAFE) && !sentinel_ubf) {
-            vm->ubf_async_safe = 1;
-        }
-    }
-
-    rb_vm_t *volatile saved_vm = vm;
     BLOCKING_REGION(th, {
         val = func(data1);
         saved_errno = rb_errno();
     }, ubf, data2, flags);
-    vm = saved_vm;
-
-    if (is_main_thread) vm->ubf_async_safe = 0;
 
     if ((flags & RB_NOGVL_INTR_FAIL) == 0) {
         RUBY_VM_CHECK_INTS_BLOCKING(ec);
