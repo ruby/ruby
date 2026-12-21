@@ -5457,6 +5457,7 @@ rb_gc_vm_weak_table_foreach(vm_table_foreach_callback_func callback,
             {
                 for (size_t i = 0; i < foreach_data.gf_deferred_cnt; i++) {
                     struct gen_fields_deferred_insert *const d = &foreach_data.gf_deferred[i];
+                    RUBY_ASSERT(!st_lookup(foreach_data.gen_fields_current_tbl, d->k, NULL));
                     st_insert(foreach_data.gen_fields_current_tbl, d->k, d->v);
                 }
             }
