@@ -7386,6 +7386,7 @@ date_strftime_alloc(char **buf, const char *format,
     len = date_strftime(*buf, SMALLBUF, format, tmx);
     if (len != 0 || (**buf == '\0' && errno != ERANGE)) return len;
     for (size=1024; ; size*=2) {
+        int e;
 	*buf = xmalloc(size);
 	(*buf)[0] = '\0';
 	len = date_strftime(*buf, size, format, tmx);
@@ -7397,9 +7398,10 @@ date_strftime_alloc(char **buf, const char *format,
 	 * format string, it's not failing for lack of room.
 	 */
 	if (len > 0) break;
+        e = errno;
 	xfree(*buf);
 	if (size >= 1024 * flen) {
-	    rb_sys_fail(format);
+            rb_syserr_fail(e, format);
 	    break;
 	}
     }
