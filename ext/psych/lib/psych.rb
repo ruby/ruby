@@ -127,8 +127,9 @@ require_relative 'psych/class_loader'
 #
 # To choose which fields appear in the YAML mapping, define +encode_with+
 # and write the entries to its Psych::Coder. When loading the object, Psych
-# calls +init_with+ on a newly allocated instance, passing a coder that
-# contains the mapping. It does not call +initialize+.
+# allocates a new instance without calling +initialize+. If the object
+# defines +init_with+, Psych calls it with a coder that contains the mapping.
+# Otherwise, it sets an instance variable for each key in the mapping.
 #
 #   class Point
 #     attr_reader :x, :y
