@@ -34,7 +34,7 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
  * newline and what is not depends on the passed encoding.
  *
  * @param[in]  p          Pointer to a possibly-middle of a character.
- * @param[in]  end        End of the string.
+ * @param[in]  e          Pointer just past the last byte of the string.
  * @param[in]  enc        Encoding.
  * @retval     false      It isn't.
  * @retval     true       It is.
