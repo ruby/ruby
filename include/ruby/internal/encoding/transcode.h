@@ -186,13 +186,18 @@ rb_econv_t *rb_econv_open_opts(const char *source_encoding, const char *destinat
  * the converter to stop after output before input), or both of them.
  *
  * @param[in,out]  ec                      Conversion specification/state etc.
- * @param[in]      source_buffer_ptr       Target string.
- * @param[in]      source_buffer_end       End of target string.
- * @param[out]     destination_buffer_ptr  Return buffer.
- * @param[out]     destination_buffer_end  End of return buffer.
+ * @param[in,out]  source_buffer_ptr       Pointer   to   the   current   input
+ *                                         position, or NULL for empty input.
+ * @param[in]      source_buffer_end       Pointer just past the input buffer.
+ * @param[in,out]  destination_buffer_ptr  Pointer   to   the  current   output
+ *                                         position,  or  NULL   for  an  empty
+ *                                         output buffer.
+ * @param[in]      destination_buffer_end  Pointer just past the output buffer.
  * @param[in]      flags                   Flags (see above).
  * @return         The status of the conversion.
- * @post           `destination_buffer_ptr` holds conversion results.
+ * @post           If non-NULL, `*source_buffer_ptr` and
+ *                 `*destination_buffer_ptr` are advanced by the number of
+ *                 bytes consumed and produced, respectively.
  */
 rb_econv_result_t rb_econv_convert(rb_econv_t *ec,
     const unsigned char **source_buffer_ptr, const unsigned char *source_buffer_end,
