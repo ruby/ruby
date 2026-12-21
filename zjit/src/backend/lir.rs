@@ -1467,7 +1467,7 @@ pub struct Interval {
     pub state: Cell<IntervalState>,
 
     pub assigned: Cell<Option<Allocation>>,
-    pub preferred: Option<Allocation>,
+    pub preferred: Option<Preferred>,
 }
 
 impl Interval {
@@ -1593,6 +1593,13 @@ impl Allocation {
             Allocation::Stack(_) => None,
         }
     }
+}
+
+/// The register an interval should take when it is free
+pub enum Preferred {
+    Reg(usize),
+    /// The register assigned to this vreg, if allocatable
+    RegOf(VRegId),
 }
 
 /// The physical registers the register allocator hands out, partitioned by
@@ -2230,8 +2237,9 @@ impl Assembler
         Some(new_moves)
     }
 
-    /// Record a preferred physical register on vregs that should reuse one, such as a
-    /// newborn vreg immediately moved into a preg in the next instruction.
+    /// Record a preferred register on vregs that should reuse one, such as a newborn
+    /// vreg immediately moved into a preg in the next instruction, or block parameters
+    /// and their arguments.
     pub fn preferred_register_assignments(&self, intervals: &mut [Interval], regs: &mut RegPool) {
         for block in &self.basic_blocks {
             let mut prev_insn: Option<(InsnId, &Insn)> = None;
@@ -2255,12 +2263,33 @@ impl Assembler
                             {
                                 let regno = regs.find_or_add_index(*dest_reg);
                                 debug_assert!(intervals[*idx].preferred.is_none());
-                                intervals[*idx].preferred = Some(Allocation::Reg(regno));
+                                intervals[*idx].preferred = Some(Preferred::Reg(regno));
                             }
                         }
                     }
 
                     prev_insn = Some((*insn_id, insn));
+                }
+            }
+        }
+
+        self.prefer_block_param_registers(intervals);
+    }
+
+    /// Record preferred registers shared between block parameters and their
+    /// arguments so that edges need no moves.
+    fn prefer_block_param_registers(&self, intervals: &mut [Interval]) {
+        for block in &self.basic_blocks {
+            let EdgePair(edge1, edge2) = block.edges();
+            for edge in [edge1, edge2].into_iter().flatten() {
+                let params = &self.basic_blocks[edge.target.0].parameters;
+                for (arg, param) in edge.args.iter().zip(params) {
+                    let (&Opnd::VReg { idx: arg, .. }, &Opnd::VReg { idx: param, .. }) = (arg, param) else { continue; };
+                    if !intervals[param].has_bounds() { continue; }
+                    let (earlier, later) = if intervals[arg].start() < intervals[param].start() { (arg, param) } else { (param, arg) };
+                    if intervals[later].preferred.is_none() {
+                        intervals[later].preferred = Some(Preferred::RegOf(earlier));
+                    }
                 }
             }
         }
@@ -2373,7 +2402,12 @@ impl Assembler
 
             // If the current interval has a preferred allocation, use it if
             // that register is available until the interval end.
-            if let Some(Allocation::Reg(idx)) = cur.preferred {
+            let preferred_reg = match cur.preferred {
+                Some(Preferred::Reg(idx)) => Some(idx),
+                Some(Preferred::RegOf(vreg)) => intervals[vreg].assigned.get().and_then(|alloc| alloc.alloc_pool_index(regs)),
+                None => None,
+            };
+            if let Some(idx) = preferred_reg {
                 if free_registers[idx] >= cur_end {
                     cur.assigned.set(Some(Allocation::Reg(idx)));
                     cur.state.set(IntervalState::Active);
@@ -4958,7 +4992,7 @@ mod tests {
         asm.preferred_register_assignments(&mut intervals, &mut regs);
 
         let vreg_idx = new_sp.vreg_idx();
-        let Some(Allocation::Reg(regno)) = intervals[vreg_idx].preferred else {
+        let Some(Preferred::Reg(regno)) = intervals[vreg_idx].preferred else {
             panic!("expected a preferred register for v{vreg_idx}");
         };
         assert_eq!(regs.reg_at(regno), sp.unwrap_reg());
@@ -4967,6 +5001,44 @@ mod tests {
         assert_eq!(num_stack_slots, 0);
         assert_eq!(intervals[vreg_idx].assigned.get(), Some(Allocation::Reg(regno)));
         assert_eq!(intervals[vreg_idx].assigned.get().unwrap().assigned_reg(&regs), Some(sp.unwrap_reg()));
+    }
+
+    #[test]
+    fn test_block_param_and_args_share_register() {
+        let mut asm = Assembler::new();
+        let b1 = asm.new_block(hir::BlockId(0), true, 0);
+        let b2 = asm.new_block(hir::BlockId(1), false, 1);
+        let mem = Opnd::mem(64, SP, 0);
+
+        // b1: a = load; b = load; store a; jump b2(b)
+        asm.set_current_block(b1);
+        let label_b1 = asm.new_label("bb0");
+        asm.write_label(label_b1);
+        let a = asm.load(mem);
+        let b = asm.load(mem);
+        asm.mov(mem, a);
+        asm.basic_blocks[b1.0].push_insn(Insn::Jmp(Target::Block(Box::new(BranchEdge { target: b2, args: vec![b] }))));
+
+        // b2(p): store p; q = load; jump b2(q)
+        asm.set_current_block(b2);
+        let label_b2 = asm.new_label("bb1");
+        asm.write_label(label_b2);
+        let p = asm.new_vreg(64);
+        asm.basic_blocks[b2.0].add_parameter(p);
+        asm.mov(mem, p);
+        let q = asm.load(mem);
+        asm.basic_blocks[b2.0].push_insn(Insn::Jmp(Target::Block(Box::new(BranchEdge { target: b2, args: vec![q] }))));
+
+        let live_in = asm.analyze_liveness();
+        asm.number_instructions(0);
+        let mut intervals = asm.build_intervals(live_in);
+        let mut regs = alloc_reg_pool(2);
+        asm.preferred_register_assignments(&mut intervals, &mut regs);
+        asm.linear_scan(&intervals, &regs);
+
+        let reg = |v: Opnd| intervals[v.vreg_idx()].assigned.get();
+        assert_eq!(reg(p), reg(b));
+        assert_eq!(reg(q), reg(p));
     }
 
     #[test]
@@ -5161,9 +5233,8 @@ mod tests {
 
         let live_in = asm.analyze_liveness();
         asm.number_instructions(16);
-        let mut intervals = asm.build_intervals(live_in);
-        let mut regs = alloc_reg_pool(5);
-        asm.preferred_register_assignments(&mut intervals, &mut regs);
+        let intervals = asm.build_intervals(live_in);
+        let regs = alloc_reg_pool(5);
         asm.linear_scan(&intervals, &regs);
 
         assert_eq!(asm.basic_blocks.len(), 3);
