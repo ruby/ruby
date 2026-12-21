@@ -118,6 +118,29 @@ class TestEncodingConverter < Test::Unit::TestCase
     assert_equal(Encoding::EUC_JP, ec.destination_encoding)
   end
 
+  def test_initialize_reentrant_transcoder_load
+    assert_separately(%w[-rtmpdir -rrbconfig], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      feature = "enc/trans/japanese"
+      real = $LOAD_PATH.map {|d| File.join(d, "#{feature}.#{RbConfig::CONFIG["DLEXT"]}")}.find {|f| File.exist?(f)}
+      omit "#{feature} not found" unless real
+      Dir.mktmpdir do |dir|
+        Dir.mkdir(File.join(dir, "enc"))
+        Dir.mkdir(File.join(dir, "enc/trans"))
+        File.write(File.join(dir, "#{feature}.rb"), <<~RUBY)
+          $ec.send(:initialize, "", "", universal_newline: true)
+          require #{real.dump}
+        RUBY
+        $LOAD_PATH.unshift(dir)
+        $ec = Encoding::Converter.allocate
+        assert_raise_with_message(TypeError, "already initialized") {
+          $ec.send(:initialize, "EUC-JP", "Shift_JIS")
+        }
+        assert_equal(["universal_newline"], $ec.convpath)
+      end
+    end;
+  end
+
   def test_initialize_convpath_failure
     assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
     begin;

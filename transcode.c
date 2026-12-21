@@ -3656,6 +3656,11 @@ econv_init(int argc, VALUE *argv, VALUE self)
             rb_raise(rb_eTypeError, "already initialized");
         }
         ec = rb_econv_open_opts(sname, dname, ecflags, ecopts);
+        /* Loading a transcoder can run Ruby code. */
+        if (rb_check_typeddata(self, &econv_data_type)) {
+            if (ec) rb_econv_close(ec);
+            rb_raise(rb_eTypeError, "already initialized");
+        }
     }
 
     if (!ec) {
