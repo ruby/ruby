@@ -333,8 +333,7 @@ impl CodeBlock {
         self.mem_block.borrow_mut().mark_all_executable();
     }
 
-    /// Call a func with the disasm of generated code for testing
-    #[allow(unused_variables)]
+    /// Return the disasm of generated code for testing
     #[cfg(any(test, feature = "disasm"))]
     pub fn disasm(&self) -> String {
         let start_addr = self.get_ptr(0).raw_addr(self);
@@ -349,7 +348,7 @@ impl CodeBlock {
     }
 }
 
-/// Run assert_snapshot! only if cfg!(feature = "disasm").
+/// Run assert_snapshot! on disassembly.
 /// $actual can be not only `cb.disasm()` but also `disasms!(cb1, cb2, ...)`.
 #[cfg(test)]
 #[macro_export]
