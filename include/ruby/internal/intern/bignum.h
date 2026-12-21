@@ -40,21 +40,6 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
 /* bignum.c */
 
 /**
- * Allocates a bignum object.
- *
- * @param[in]  len   Length of the bignum's backend storage, in words.
- * @param[in]  sign  Sign of the bignum.
- * @return     An allocated new bignum instance.
- * @note       This only allocates an object, doesn't fill its value in.
- *
- * @internal
- *
- * @shyouhei  finds it  hard to  use from  extension libraries.   `len` is  per
- * `BDIGIT` but its definition is hidden.
- */
-VALUE rb_big_new(size_t len, int sign);
-
-/**
  * Queries if  the passed bignum  instance is a  "bigzero".  What is a bigzero?
  * Well, bignums  are for very big  integers, but can also  represent tiny ones
  * like -1,  0, 1.   Bigzero are  instances of bignums  whose values  are zero.

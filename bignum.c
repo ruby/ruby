@@ -3146,15 +3146,7 @@ bignew_1(VALUE klass, size_t len, int sign)
     return bigv;
 }
 
-VALUE
-rb_big_new(size_t len, int sign)
-{
-    VALUE obj = bignew_integer(len, sign != 0);
-    memset(BIGNUM_DIGITS(obj), 0, len * sizeof(BDIGIT));
-    return obj;
-}
-
-/* Like rb_big_new(), but the result is hidden.  The caller fills in the
+/* Allocates a hidden bignum of len zeroed digits.  The caller fills in the
  * digits and then gives it to rb_big_norm(). */
 VALUE
 rb_big_new_tmp(size_t len, int sign)
