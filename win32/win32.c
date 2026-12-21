@@ -8687,20 +8687,9 @@ rb_w32_uchmod(const char *path, int mode)
 
 /* License: Ruby's */
 static DWORD
-chmod_handle(HANDLE file, int mode)
+set_file_attributes(HANDLE file, DWORD attr, int mode)
 {
-    FILE_BASIC_INFO current, info = {0};
-    if (!GetFileInformationByHandleEx(file, FileBasicInfo, &current, sizeof(current))) {
-        return GetLastError();
-    }
-
-    /* Leave out the attributes that only the file system sets. */
-    DWORD attr = current.FileAttributes &
-        ~(FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE |
-          FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_REPARSE_POINT |
-          FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_ENCRYPTED |
-          FILE_ATTRIBUTE_INTEGRITY_STREAM | FILE_ATTRIBUTE_VIRTUAL |
-          FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS);
+    FILE_BASIC_INFO info = {0};
     if (mode & 0200)
         attr &= ~FILE_ATTRIBUTE_READONLY;
     else
@@ -8714,6 +8703,25 @@ chmod_handle(HANDLE file, int mode)
 }
 
 /* License: Ruby's */
+static DWORD
+chmod_handle(HANDLE file, int mode)
+{
+    FILE_BASIC_INFO current;
+    if (!GetFileInformationByHandleEx(file, FileBasicInfo, &current, sizeof(current))) {
+        return GetLastError();
+    }
+
+    /* Leave out the attributes that only the file system sets. */
+    DWORD attr = current.FileAttributes &
+        ~(FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE |
+          FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_REPARSE_POINT |
+          FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_ENCRYPTED |
+          FILE_ATTRIBUTE_INTEGRITY_STREAM | FILE_ATTRIBUTE_VIRTUAL |
+          FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS);
+    return set_file_attributes(file, attr, mode);
+}
+
+/* License: Ruby's */
 int
 fchmod(int fd, int mode)
 {
@@ -8724,7 +8732,8 @@ fchmod(int fd, int mode)
                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
         if (attr_file == INVALID_HANDLE_VALUE) {
-            error = GetLastError();
+            /* Without reading the attributes, replace them as before. */
+            error = set_file_attributes(file, 0, mode);
         }
         else {
             error = chmod_handle(attr_file, mode);
