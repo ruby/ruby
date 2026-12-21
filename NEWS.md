@@ -457,7 +457,7 @@ They are still available on rubygems.org and can be installed with
 * test-unit 3.8.0
   * 3.7.5 to [3.7.6][test-unit-3.7.6], [3.7.7][test-unit-3.7.7], [3.7.8][test-unit-3.7.8], [3.7.9][test-unit-3.7.9], [3.8.0][test-unit-3.8.0]
 * rexml 3.5.0
-  * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6], [v3.4.7][rexml-v3.4.7], [v3.4.8][rexml-v3.4.8], [v3.4.9][rexml-v3.4.9]
+  * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6], [v3.4.7][rexml-v3.4.7], [v3.4.8][rexml-v3.4.8], [v3.4.9][rexml-v3.4.9], [v3.5.0][rexml-v3.5.0]
 * rss 0.3.4
   * 0.3.2 to [0.3.3][rss-0.3.3], [0.3.4][rss-0.3.4]
 * net-imap 0.7.0
@@ -1373,6 +1373,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [rexml-v3.4.7]: https://github.com/ruby/rexml/releases/tag/v3.4.7
 [rexml-v3.4.8]: https://github.com/ruby/rexml/releases/tag/v3.4.8
 [rexml-v3.4.9]: https://github.com/ruby/rexml/releases/tag/v3.4.9
+[rexml-v3.5.0]: https://github.com/ruby/rexml/releases/tag/v3.5.0
 [rss-0.3.3]: https://github.com/ruby/rss/releases/tag/0.3.3
 [rss-0.3.4]: https://github.com/ruby/rss/releases/tag/0.3.4
 [net-imap-v0.6.3]: https://github.com/ruby/net-imap/releases/tag/v0.6.3
