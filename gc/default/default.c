@@ -2749,10 +2749,9 @@ page_pool_body_at(const struct arena_descriptor *arena, int i)
 #endif
 
 #ifdef HAVE_MMAP
-/* mmap a new arena to carve from.  Called with the pool lock held, at which point the
- * previous arena is always fully carved. */
-static bool
-page_pool_add_arena(rb_global_objspace_t *g)
+/* Map PAGE_POOL_ARENA_SIZE bytes aligned to HEAP_PAGE_ALIGN, or return NULL. */
+static char *
+page_pool_map_arena_memory(void)
 {
     GC_ASSERT(HEAP_PAGE_ALIGN % sysconf(_SC_PAGE_SIZE) == 0);
 
@@ -2760,7 +2759,7 @@ page_pool_add_arena(rb_global_objspace_t *g)
     char *ptr = mmap(NULL, mmap_size,
                      PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (ptr == MAP_FAILED) {
-        return false;
+        return NULL;
     }
 
     // If we are building `default.c` as part of the ruby executable, we
@@ -2783,7 +2782,7 @@ page_pool_add_arena(rb_global_objspace_t *g)
     GC_ASSERT(start_out_of_range_size % sysconf(_SC_PAGE_SIZE) == 0);
     if (start_out_of_range_size > 0) {
         if (munmap(ptr, start_out_of_range_size)) {
-            rb_bug("page_pool_add_arena: munmap failed for start");
+            rb_bug("page_pool_map_arena_memory: munmap failed for start");
         }
     }
 
@@ -2791,15 +2790,34 @@ page_pool_add_arena(rb_global_objspace_t *g)
     GC_ASSERT(end_out_of_range_size % sysconf(_SC_PAGE_SIZE) == 0);
     if (end_out_of_range_size > 0) {
         if (munmap(aligned + PAGE_POOL_ARENA_SIZE, end_out_of_range_size)) {
-            rb_bug("page_pool_add_arena: munmap failed for end");
+            rb_bug("page_pool_map_arena_memory: munmap failed for end");
         }
+    }
+
+    return aligned;
+}
+
+static void
+page_pool_unmap_arena_memory(char *start, size_t size)
+{
+    if (munmap(start, size)) {
+        rb_bug("page_pool_unmap_arena_memory: munmap failed");
+    }
+}
+
+/* Map a new arena to carve from.  Called with the pool lock held, at which point the
+ * previous arena is always fully carved. */
+static bool
+page_pool_add_arena(rb_global_objspace_t *g)
+{
+    char *aligned = page_pool_map_arena_memory();
+    if (aligned == NULL) {
+        return false;
     }
 
     struct arena_descriptor *arena = calloc1(sizeof(struct arena_descriptor));
     if (arena == NULL) {
-        if (munmap(aligned, PAGE_POOL_ARENA_SIZE)) {
-            rb_bug("page_pool_add_arena: munmap failed for arena");
-        }
+        page_pool_unmap_arena_memory(aligned, PAGE_POOL_ARENA_SIZE);
         return false;
     }
     arena->start = aligned;
@@ -2940,9 +2958,7 @@ static void
 page_pool_unmap_arena(rb_global_objspace_t *g, struct arena_descriptor *a)
 {
     ccan_list_del(&a->node);
-    if (munmap(a->start, a->size)) {
-        rb_bug("page_pool_unmap_arena: munmap failed");
-    }
+    page_pool_unmap_arena_memory(a->start, a->size);
     page_pool_decr_free_count(g, PAGE_POOL_ARENA_BODIES);
     page_pool_decr_advised_count(g, (int)rb_popcount32(a->advised_mask));
     page_pool_decr_full_count(g);
