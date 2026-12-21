@@ -165,6 +165,11 @@ STATIC_ASSERT(sizeof_long_and_sizeof_bdigit, SIZEOF_BDIGIT % SIZEOF_LONG == 0);
 #define bignew(len,sign) bignew_1(0,(len),(sign))
 #define bignew_integer(len,sign) bignew_1(rb_cInteger,(len),(sign))
 
+/* Checks an argument of an entry point of this file, which may be any object:
+ * if it is a bignum that has a class, it must be normalized. */
+#define ASSERT_BIG_ARG(x) \
+    RUBY_ASSERT(!RB_BIGNUM_TYPE_P(x) || rb_big_hidden_or_normalized_p(x))
+
 #define BDIGITS_ZERO(ptr, n) do { \
   BDIGIT *bdigitz_zero_ptr = (ptr); \
   size_t bdigitz_zero_n = (n); \
@@ -3124,13 +3129,18 @@ bignew_1(VALUE klass, size_t len, int sign)
         (void)VALGRIND_MAKE_MEM_UNDEFINED((void*)big->as.ary, len * sizeof(BDIGIT));
     }
     else {
-        NEWOBJ_OF(big, struct RBignum, klass, T_BIGNUM, sizeof(struct RBignum));
+        /* Allocating the digits may run the GC, which must not see a bignum
+         * that has a class and no digits, so the class is set afterwards. */
+        NEWOBJ_OF(big, struct RBignum, 0, T_BIGNUM, sizeof(struct RBignum));
         bigv = (VALUE)big;
         big->as.heap.digits = NULL;
         big->as.heap.len = 0;
         BIGNUM_SET_SIGN(bigv, sign);
         big->as.heap.digits = ALLOC_N(BDIGIT, len);
         big->as.heap.len = len;
+        /* The only class is rb_cInteger, which is never young, so no write
+         * barrier is needed. */
+        if (klass) RBASIC_SET_CLASS_RAW(bigv, klass);
     }
     OBJ_FREEZE(bigv);
     return bigv;
@@ -3140,6 +3150,16 @@ VALUE
 rb_big_new(size_t len, int sign)
 {
     VALUE obj = bignew_integer(len, sign != 0);
+    memset(BIGNUM_DIGITS(obj), 0, len * sizeof(BDIGIT));
+    return obj;
+}
+
+/* Like rb_big_new(), but the result is hidden.  The caller fills in the
+ * digits and then gives it to rb_big_norm(). */
+VALUE
+rb_big_new_tmp(size_t len, int sign)
+{
+    VALUE obj = bignew(len, sign != 0);
     memset(BIGNUM_DIGITS(obj), 0, len * sizeof(BDIGIT));
     return obj;
 }
@@ -5265,6 +5285,7 @@ rb_big2str_gmp(VALUE x, int base)
 static VALUE
 rb_big2str1(VALUE x, int base)
 {
+    ASSERT_BIG_ARG(x);
     BDIGIT *xds;
     size_t xn;
 
@@ -5339,6 +5360,7 @@ big2ulong(VALUE x, const char *type)
 unsigned long
 rb_big2ulong(VALUE x)
 {
+    ASSERT_BIG_ARG(x);
     unsigned long num = big2ulong(x, "unsigned long");
 
     if (BIGNUM_POSITIVE_P(x)) {
@@ -5354,6 +5376,7 @@ rb_big2ulong(VALUE x)
 long
 rb_big2long(VALUE x)
 {
+    ASSERT_BIG_ARG(x);
     unsigned long num = big2ulong(x, "long");
 
     if (BIGNUM_POSITIVE_P(x)) {
@@ -5398,6 +5421,7 @@ big2ull(VALUE x, const char *type)
 unsigned LONG_LONG
 rb_big2ull(VALUE x)
 {
+    ASSERT_BIG_ARG(x);
     unsigned LONG_LONG num = big2ull(x, "unsigned long long");
 
     if (BIGNUM_POSITIVE_P(x)) {
@@ -5413,6 +5437,7 @@ rb_big2ull(VALUE x)
 LONG_LONG
 rb_big2ll(VALUE x)
 {
+    ASSERT_BIG_ARG(x);
     unsigned LONG_LONG num = big2ull(x, "long long");
 
     if (BIGNUM_POSITIVE_P(x)) {
@@ -5527,6 +5552,7 @@ big2dbl(VALUE x)
 double
 rb_big2dbl(VALUE x)
 {
+    ASSERT_BIG_ARG(x);
     double d = big2dbl(x);
 
     if (isinf(d)) {
@@ -5630,6 +5656,8 @@ rb_integer_float_eq(VALUE x, VALUE y)
 VALUE
 rb_big_cmp(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     if (FIXNUM_P(y)) {
         x = bigfixize(x);
         if (FIXNUM_P(x)) {
@@ -5665,6 +5693,8 @@ enum big_op_t {
 static VALUE
 big_op(VALUE x, VALUE y, enum big_op_t op)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     VALUE rel;
     int n;
 
@@ -5735,6 +5765,8 @@ rb_big_le(VALUE x, VALUE y)
 VALUE
 rb_big_eq(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     if (FIXNUM_P(y)) {
         return RBOOL(bigfixize(x) == y);
     }
@@ -5754,6 +5786,8 @@ rb_big_eq(VALUE x, VALUE y)
 VALUE
 rb_big_eql(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     if (!RB_BIGNUM_TYPE_P(y)) return Qfalse;
     if (BIGNUM_SIGN(x) != BIGNUM_SIGN(y)) return Qfalse;
     if (BIGNUM_LEN(x) != BIGNUM_LEN(y)) return Qfalse;
@@ -5763,6 +5797,7 @@ rb_big_eql(VALUE x, VALUE y)
 VALUE
 rb_big_uminus(VALUE x)
 {
+    ASSERT_BIG_ARG(x);
     VALUE z = bigclone_tmp(x);
 
     BIGNUM_NEGATE(z);
@@ -5773,6 +5808,7 @@ rb_big_uminus(VALUE x)
 VALUE
 rb_big_comp(VALUE x)
 {
+    ASSERT_BIG_ARG(x);
     VALUE z = bigclone_tmp(x);
     BDIGIT *ds = BDIGITS(z);
     long n = BIGNUM_LEN(z);
@@ -6033,6 +6069,8 @@ bigadd(VALUE x, VALUE y, int sign)
 VALUE
 rb_big_plus(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     long n;
 
     if (FIXNUM_P(y)) {
@@ -6062,6 +6100,8 @@ rb_big_plus(VALUE x, VALUE y)
 VALUE
 rb_big_minus(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     long n;
 
     if (FIXNUM_P(y)) {
@@ -6146,6 +6186,8 @@ bigmul0(VALUE x, VALUE y)
 VALUE
 rb_big_mul(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     if (FIXNUM_P(y)) {
         y = rb_int2big_tmp(FIX2LONG(y));
     }
@@ -6273,6 +6315,8 @@ bigdivmod(VALUE x, VALUE y, volatile VALUE *divp, volatile VALUE *modp)
 static VALUE
 rb_big_divide(VALUE x, VALUE y, ID op)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     VALUE z;
 
     if (FIXNUM_P(y)) {
@@ -6316,6 +6360,8 @@ rb_big_idiv(VALUE x, VALUE y)
 VALUE
 rb_big_modulo(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     VALUE z;
 
     if (FIXNUM_P(y)) {
@@ -6332,6 +6378,8 @@ rb_big_modulo(VALUE x, VALUE y)
 VALUE
 rb_big_remainder(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     VALUE z;
 
     if (FIXNUM_P(y)) {
@@ -6348,6 +6396,8 @@ rb_big_remainder(VALUE x, VALUE y)
 VALUE
 rb_big_divmod(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     VALUE div, mod;
 
     if (FIXNUM_P(y)) {
@@ -6422,6 +6472,8 @@ big_fdiv_float(VALUE x, VALUE y)
 double
 rb_big_fdiv_double(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     double dx, dy;
     VALUE v;
 
@@ -6455,6 +6507,8 @@ rb_big_fdiv_double(VALUE x, VALUE y)
 VALUE
 rb_big_pow(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     double d;
     SIGNED_VALUE yy;
 
@@ -6574,6 +6628,8 @@ bigand_int(VALUE x, long xn, BDIGIT hibitsx, long y)
 VALUE
 rb_big_and(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     VALUE z;
     BDIGIT *ds1, *ds2, *zds;
     long i, xn, yn, n1, n2;
@@ -6693,6 +6749,8 @@ bigor_int(VALUE x, long xn, BDIGIT hibitsx, long y)
 VALUE
 rb_big_or(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     VALUE z;
     BDIGIT *ds1, *ds2, *zds;
     long i, xn, yn, n1, n2;
@@ -6787,6 +6845,8 @@ bigxor_int(VALUE x, long xn, BDIGIT hibitsx, long y)
 VALUE
 rb_big_xor(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     VALUE z;
     BDIGIT *ds1, *ds2, *zds;
     long i, xn, yn, n1, n2;
@@ -6835,6 +6895,8 @@ rb_big_xor(VALUE x, VALUE y)
 VALUE
 rb_big_lshift(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     int lshift_p;
     size_t shift_numdigits;
     int shift_numbits;
@@ -6865,6 +6927,8 @@ rb_big_lshift(VALUE x, VALUE y)
 VALUE
 rb_big_rshift(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     int lshift_p;
     size_t shift_numdigits;
     int shift_numbits;
@@ -6895,6 +6959,8 @@ rb_big_rshift(VALUE x, VALUE y)
 VALUE
 rb_big_aref(VALUE x, VALUE y)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(y);
     BDIGIT *xds;
     size_t shift;
     size_t i, s1, s2;
@@ -6940,6 +7006,9 @@ rb_big_aref(VALUE x, VALUE y)
 VALUE
 rb_big_aref2(VALUE x, VALUE beg, VALUE len)
 {
+    ASSERT_BIG_ARG(x);
+    ASSERT_BIG_ARG(beg);
+    ASSERT_BIG_ARG(len);
     BDIGIT *xds, *vds;
     VALUE v;
     size_t copy_begin, xn, shift;
@@ -7007,6 +7076,7 @@ rb_big_aref2(VALUE x, VALUE beg, VALUE len)
 VALUE
 rb_big_hash(VALUE x)
 {
+    ASSERT_BIG_ARG(x);
     st_index_t hash;
 
     hash = rb_memhash(BDIGITS(x), sizeof(BDIGIT)*BIGNUM_LEN(x)) ^ BIGNUM_SIGN(x);
@@ -7044,6 +7114,7 @@ rb_int_coerce(VALUE x, VALUE y)
 VALUE
 rb_big_abs(VALUE x)
 {
+    ASSERT_BIG_ARG(x);
     if (BIGNUM_NEGATIVE_P(x)) {
         x = rb_big_clone(x);
         BIGNUM_SET_POSITIVE_SIGN(x);
@@ -7054,12 +7125,14 @@ rb_big_abs(VALUE x)
 int
 rb_big_sign(VALUE x)
 {
+    ASSERT_BIG_ARG(x);
     return BIGNUM_SIGN(x);
 }
 
 size_t
 rb_big_size(VALUE big)
 {
+    ASSERT_BIG_ARG(big);
     return BIGSIZE(big);
 }
 
@@ -7072,6 +7145,7 @@ rb_big_size_m(VALUE big)
 VALUE
 rb_big_bit_length(VALUE big)
 {
+    ASSERT_BIG_ARG(big);
     int nlz_bits;
     size_t numbytes;
 
@@ -7113,6 +7187,7 @@ rb_big_bit_length(VALUE big)
 VALUE
 rb_big_bit_count(VALUE big)
 {
+    ASSERT_BIG_ARG(big);
     if (BIGNUM_NEGATIVE_P(big))
         rb_raise(rb_eArgError, "bit_count is undefined for negative integers");
 
@@ -7130,12 +7205,14 @@ rb_big_bit_count(VALUE big)
 VALUE
 rb_big_odd_p(VALUE num)
 {
+    ASSERT_BIG_ARG(num);
     return RBOOL(BIGNUM_LEN(num) != 0 && BDIGITS(num)[0] & 1);
 }
 
 VALUE
 rb_big_even_p(VALUE num)
 {
+    ASSERT_BIG_ARG(num);
     if (BIGNUM_LEN(num) != 0 && BDIGITS(num)[0] & 1) {
         return Qfalse;
     }
@@ -7158,6 +7235,7 @@ BDIGIT rb_bdigit_dbl_isqrt(BDIGIT_DBL);
 VALUE
 rb_big_isqrt(VALUE n)
 {
+    ASSERT_BIG_ARG(n);
     BDIGIT *nds = BDIGITS(n);
     size_t len = BIGNUM_LEN(n);
 

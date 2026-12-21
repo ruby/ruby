@@ -200,6 +200,7 @@ vm_call0_cfunc_with_frame(rb_execution_context_t* ec, struct rb_calling_info *ca
         val = (*cfunc->invoker)(recv, argc, argv, cfunc->func);
 
         CHECK_CFP_CONSISTENCY("vm_call0_cfunc_with_frame");
+        VM_ASSERT(vm_cfunc_returned_integer_ok_p(val));
         rb_vm_pop_frame(ec);
     }
     EXEC_EVENT_HOOK(ec, RUBY_EVENT_C_RETURN, recv, me->def->original_id, mid, me->owner, val);

@@ -186,7 +186,7 @@ VALUE rb_big_le(VALUE x, VALUE y);
 VALUE rb_int_powm(int const argc, VALUE * const argv, VALUE const num);
 VALUE rb_big_isqrt(VALUE n);
 bool rb_big_normalized_p(VALUE x);
-VALUE rb_int2big_tmp(intptr_t n);
+VALUE rb_big_new_tmp(size_t len, int sign);
 static inline bool BIGNUM_SIGN(VALUE b);
 static inline bool BIGNUM_POSITIVE_P(VALUE b);
 static inline bool BIGNUM_NEGATIVE_P(VALUE b);
@@ -199,6 +199,7 @@ static inline bool BIGNUM_EMBED_P(VALUE b);
 
 RUBY_SYMBOL_EXPORT_BEGIN
 /* bignum.c (export) */
+VALUE rb_int2big_tmp(intptr_t n);
 VALUE rb_big_mul_normal(VALUE x, VALUE y);
 VALUE rb_big_mul_balance(VALUE x, VALUE y);
 VALUE rb_big_mul_karatsuba(VALUE x, VALUE y);
@@ -227,6 +228,15 @@ VALUE rb_ll2big(LONG_LONG n);
 VALUE rb_uint128t2big(uint128_t n);
 VALUE rb_int128t2big(int128_t n);
 #endif
+
+/* The invariant on a T_BIGNUM: one that has a class is normalized.  A hidden
+ * one is an intermediate value, which only bignum.c gets to see until it is
+ * normalized. */
+static inline bool
+rb_big_hidden_or_normalized_p(VALUE x)
+{
+    return !RBASIC_CLASS(x) || rb_big_normalized_p(x);
+}
 
 /* sign: positive:1, negative:0 */
 static inline bool

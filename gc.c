@@ -3930,7 +3930,10 @@ gc_mark_children_ctx(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 
     switch (BUILTIN_TYPE(obj)) {
       case T_FLOAT:
+        return;
+
       case T_BIGNUM:
+        RUBY_ASSERT(rb_big_hidden_or_normalized_p(obj));
         return;
 
       case T_NIL:

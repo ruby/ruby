@@ -5,7 +5,7 @@ static VALUE
 big(VALUE x)
 {
     if (FIXNUM_P(x))
-        return rb_int2big(FIX2LONG(x));
+        return rb_int2big_tmp(FIX2LONG(x)); /* hidden until normalized */
     if (RB_TYPE_P(x, T_BIGNUM))
         return x;
     rb_raise(rb_eTypeError, "can't convert %s to Bignum",

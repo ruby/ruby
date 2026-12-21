@@ -4013,6 +4013,13 @@ vm_method_cfunc_entry(const rb_callable_method_entry_t *me)
     return UNALIGNED_MEMBER_PTR(me->def, body.cfunc);
 }
 
+/* A bignum that a C function returns to Ruby has a class and is normalized. */
+static inline bool
+vm_cfunc_returned_integer_ok_p(VALUE val)
+{
+    return !RB_TYPE_P(val, T_BIGNUM) || (RBASIC_CLASS(val) && rb_big_normalized_p(val));
+}
+
 static VALUE
 vm_call_cfunc_with_frame_(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, struct rb_calling_info *calling,
                           int argc, VALUE *argv, VALUE *stack_bottom)
@@ -4048,6 +4055,7 @@ vm_call_cfunc_with_frame_(rb_execution_context_t *ec, rb_control_frame_t *reg_cf
     val = (*cfunc->invoker)(recv, argc, argv, cfunc->func);
 
     CHECK_CFP_CONSISTENCY("vm_call_cfunc");
+    VM_ASSERT(vm_cfunc_returned_integer_ok_p(val));
 
     rb_vm_pop_frame(ec);
 

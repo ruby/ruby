@@ -3634,12 +3634,12 @@ rb_uint128_to_numeric(rb_uint128_t n)
     if (n.parts.high == 0 && n.parts.low <= (uint64_t)RUBY_FIXNUM_MAX) {
         return LONG2FIX((long)n.parts.low);
     }
-    // Convert to bignum by building it from the two 64-bit parts
-    VALUE bignum = rb_ull2big(n.parts.low);
+    // Build the value from the two 64-bit parts.  Each part is a fixnum if
+    // it fits in one, so that no bignum here is left non-normalized.
+    VALUE bignum = ULL2NUM(n.parts.low);
     if (n.parts.high > 0) {
-        VALUE high_bignum = rb_ull2big(n.parts.high);
         // Multiply high part by 2^64 and add to low part
-        VALUE shifted_value = rb_int_lshift(high_bignum, INT2FIX(64));
+        VALUE shifted_value = rb_int_lshift(ULL2NUM(n.parts.high), INT2FIX(64));
         bignum = rb_int_plus(bignum, shifted_value);
     }
     return bignum;

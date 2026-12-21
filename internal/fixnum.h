@@ -23,6 +23,8 @@
 # define DLONG int128_t
 # define DL2NUM(x) (RB_FIXABLE(x) ? LONG2FIX(x) : rb_int128t2big(x))
 VALUE rb_int128t2big(int128_t n); /* in bignum.c */
+#else
+VALUE rb_int2big_tmp(intptr_t n); /* in bignum.c */
 #endif
 
 static inline long rb_overflowed_fix_to_int(long x);
@@ -106,7 +108,7 @@ rb_fix_mul_fix(VALUE x, VALUE y)
     return DL2NUM((DLONG)lx * (DLONG)ly);
 #else
     if (MUL_OVERFLOW_FIXNUM_P(lx, ly)) {
-        return rb_big_mul(rb_int2big(lx), rb_int2big(ly));
+        return rb_big_mul(rb_int2big_tmp(lx), rb_int2big_tmp(ly));
     }
     else {
         return LONG2FIX(lx * ly);

@@ -19,19 +19,21 @@ class TestBignum < Test::Unit::TestCase
   end
   BIGNUM_MIN_BITS = n
 
-  T_ZERO = Bug::Integer.to_bignum(0)
-  T_ONE  = Bug::Integer.to_bignum(1)
-  T_MONE = Bug::Integer.to_bignum(-1)
-  T31  = Bug::Integer.to_bignum(2**31)   # 2147483648
-  T31P = Bug::Integer.to_bignum(T31 - 1) # 2147483647
-  T32  = Bug::Integer.to_bignum(2**32)   # 4294967296
-  T32P = Bug::Integer.to_bignum(T32 - 1) # 4294967295
-  T64  = Bug::Integer.to_bignum(2**64)   # 18446744073709551616
-  T64P = Bug::Integer.to_bignum(T64 - 1) # 18446744073709551615
-  T128  = Bug::Integer.to_bignum(2**128)
-  T128P = Bug::Integer.to_bignum(T128 - 1)
-  T1024  = Bug::Integer.to_bignum(2**1024)
-  T1024P = Bug::Integer.to_bignum(T1024 - 1)
+  # A bignum is always normalized, so the ones that fit in a Fixnum are
+  # Fixnums.
+  T_ZERO = 0
+  T_ONE  = 1
+  T_MONE = -1
+  T31  = 2**31   # 2147483648
+  T31P = T31 - 1 # 2147483647
+  T32  = 2**32   # 4294967296
+  T32P = T32 - 1 # 4294967295
+  T64  = 2**64   # 18446744073709551616
+  T64P = T64 - 1 # 18446744073709551615
+  T128  = 2**128
+  T128P = T128 - 1
+  T1024  = 2**1024
+  T1024P = T1024 - 1
 
   def setup
     @verbose = $VERBOSE
@@ -56,13 +58,6 @@ class TestBignum < Test::Unit::TestCase
 
   def test_prepare
     assert_bignum(@big)
-    assert_bignum(T_ZERO)
-    assert_bignum(T_ONE)
-    assert_bignum(T_MONE)
-    assert_bignum(T31)
-    assert_bignum(T31P)
-    assert_bignum(T32)
-    assert_bignum(T32P)
     assert_bignum(T64)
     assert_bignum(T64P)
     assert_bignum(T1024)
@@ -870,7 +865,7 @@ class TestBignum < Test::Unit::TestCase
   end
 
   def test_digits
-    assert_equal([90, 78, 56, 34, 12], Bug::Integer.to_bignum(1234567890).digits(100))
+    assert_equal([90, 78, 56, 34, 12], 1234567890.digits(100))
     assert_equal([7215, 2413, 6242], T1024P.digits(10_000).first(3))
     assert_equal([11], 11.digits(T1024P))
     assert_equal([T1024P - 1, 1], (T1024P + T1024P - 1).digits(T1024P))
@@ -886,13 +881,12 @@ class TestBignum < Test::Unit::TestCase
   end
 
   def test_digits_for_invalid_base_numbers
-    assert_raise(ArgumentError) { Bug::Integer.to_bignum(T1024P).digits(0) }
-    assert_raise(ArgumentError) { Bug::Integer.to_bignum(T1024P).digits(-1) }
-    assert_raise(ArgumentError) { Bug::Integer.to_bignum(T1024P).digits(Bug::Integer.to_bignum(0)) }
-    assert_raise(ArgumentError) { Bug::Integer.to_bignum(T1024P).digits(Bug::Integer.to_bignum(1)) }
-    assert_raise(ArgumentError) { Bug::Integer.to_bignum(T1024P).digits(-T1024P) }
-    assert_raise(ArgumentError) { 10.digits(Bug::Integer.to_bignum(0)) }
-    assert_raise(ArgumentError) { 10.digits(Bug::Integer.to_bignum(1)) }
+    assert_raise(ArgumentError) { T1024P.digits(0) }
+    assert_raise(ArgumentError) { T1024P.digits(-1) }
+    assert_raise(ArgumentError) { T1024P.digits(1) }
+    assert_raise(ArgumentError) { T1024P.digits(-T1024P) }
+    assert_raise(ArgumentError) { 10.digits(0) }
+    assert_raise(ArgumentError) { 10.digits(1) }
   end
 
   def test_digits_for_non_integral_base_numbers
