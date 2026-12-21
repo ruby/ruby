@@ -360,10 +360,13 @@ RBIMPL_ATTR_DEPRECATED_EXT(("only for internal use"))
  * This is an  implementation detail of #RB_OBJ_FREEZE().  People  don't use it
  * directly.
  *
- * @param[out]  klass  A singleton class.
- * @post        `klass` gets frozen.
+ * @param[in]  attached_object  The object who has singleton class.
+ * @post       The  argument object's  singleton class,  and if  that singleton
+ *             class  itself  has  its  own   singleton  class  that  one,  and
+ *             repeatedly  all the  singleton  classes in  the singleton  class
+ *             chain, are all frozen.
  */
-void rb_freeze_singleton_class(VALUE klass);
+void rb_freeze_singleton_class(VALUE attached_object);
 
 RBIMPL_SYMBOL_EXPORT_END()
 
