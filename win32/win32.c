@@ -8672,6 +8672,19 @@ rb_w32_uchmod(const char *path, int mode)
     return ret;
 }
 
+#ifndef FILE_ATTRIBUTE_INTEGRITY_STREAM
+# define FILE_ATTRIBUTE_INTEGRITY_STREAM 0x00008000
+#endif
+#ifndef FILE_ATTRIBUTE_VIRTUAL
+# define FILE_ATTRIBUTE_VIRTUAL 0x00010000
+#endif
+#ifndef FILE_ATTRIBUTE_RECALL_ON_OPEN
+# define FILE_ATTRIBUTE_RECALL_ON_OPEN 0x00040000
+#endif
+#ifndef FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+# define FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS 0x00400000
+#endif
+
 /* License: Ruby's */
 static DWORD
 chmod_handle(HANDLE file, int mode)
@@ -8681,7 +8694,13 @@ chmod_handle(HANDLE file, int mode)
         return GetLastError();
     }
 
-    DWORD attr = current.FileAttributes & ~FILE_ATTRIBUTE_NORMAL;
+    /* Leave out the attributes that only the file system sets. */
+    DWORD attr = current.FileAttributes &
+        ~(FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE |
+          FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_REPARSE_POINT |
+          FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_ENCRYPTED |
+          FILE_ATTRIBUTE_INTEGRITY_STREAM | FILE_ATTRIBUTE_VIRTUAL |
+          FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS);
     if (mode & 0200)
         attr &= ~FILE_ATTRIBUTE_READONLY;
     else
