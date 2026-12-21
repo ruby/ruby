@@ -1284,7 +1284,6 @@ pub enum Insn {
     /// Get the EP at the given level from the current CFP.
     GetEP { level: u32 },
 
-    /// Get the cref for an EP.
     GetCref { ep: InsnId },
 
     /// Own a FrameState so that instructions can look up their dominating FrameState when
@@ -5413,7 +5412,6 @@ impl Function {
 
         // If the call site info indicates that the call site has overly complex arguments, then do not optimize into a `SendDirect`.
         // Optimized methods(`VM_METHOD_TYPE_OPTIMIZED`) and C methods handle their own argument constraints (e.g., kw_splat for Proc call).
-        // ISEQ methods check after handling a nil, Proc, or Symbol block arg.
         if def_type != VM_METHOD_TYPE_ISEQ && def_type != VM_METHOD_TYPE_OPTIMIZED && def_type != VM_METHOD_TYPE_CFUNC && unspecializable_call_type(flags) {
             self.count_complex_call_features(block, insn_id, flags, state);
             return Err(ComplexArgPass);
@@ -5435,10 +5433,6 @@ impl Function {
     /// Specialize a Send to an ISEQ method into a SendDirect, and try to inline it.
     fn type_specialize_iseq(&mut self, mut block: BlockId, send: SendSpecialization) -> Result<(BlockId, InsnId), SendFallbackReason> {
         let SendSpecialization { insn_id, cd, ci, flags, mid, state, klass, lookup_cme, cme, caller_splat_length, .. } = send;
-        // Check if we can optimize `foo(&block)` to a direct send: `block` is nil
-        // (strip it and send without a block), `block` is monomorphically an
-        // exact-class Proc (pass it through as the callee frame's specval), or `block`
-        // is a static Symbol (pass it through as the specval as well).
         // `state` keeps referring to the pre-send frame state (block arg still on the
         // stack). Any guard that side-exits before the call re-executes the `send` in
         // the interpreter, so it must reconstruct the stack with the block arg present.
@@ -5527,13 +5521,11 @@ impl Function {
                     let new_state = self.frame_state(state).with_replaced_args(&args, original_argc);
                     send_frame_state = self.push_insn(block, Insn::Snapshot { state: Box::new(new_state) });
                 } else {
-                    // Can't prove block arg is nil, a Proc, a static Symbol, or the block param proxy
                     return Err(SendBlockArgNotNil);
                 }
             }
         }
 
-        // Mask out ARGS_BLOCKARG only if we've already handled the block arg above.
         let mut flags_for_check = if stripped_block_arg { flags & !VM_CALL_ARGS_BLOCKARG } else { flags };
         // Caller splat specialization currently only supports ISEQ callees, so
         // skip the generic splat rejection here and validate its profile below.
@@ -5782,7 +5774,6 @@ impl Function {
         let method_id = unsafe { rb_vm_ci_mid(call_info) };
 
         let mut ci_flags = unsafe { vm_ci_flag(call_info) };
-        // Pass a static Symbol block arg through as the callee frame's specval.
         // `direct_state` has the block arg stripped from the stack; exits use `state`.
         let mut send_block = send.send_block;
         let mut direct_state = state;
@@ -5798,7 +5789,6 @@ impl Function {
                 }
             }
         }
-        // When seeing another &block argument, fall back to dynamic dispatch for now
         // TODO: Support block forwarding
         if unspecializable_c_call_type(ci_flags) {
             // Only count features NOT already counted in type_specialize.
@@ -7223,8 +7213,6 @@ impl Function {
         Ok(())
     }
 
-    /// Whether a `&:sym` block arg can become the callee frame's block handler; see
-    /// [`Self::gen_guards_for_symbol_block_arg`].
     fn can_send_symbol_block_arg(&self, block_arg: InsnId, state: InsnId) -> bool {
         (self.is_a(block_arg, types::StaticSymbol) || self.profiled_type_of_at(block_arg, state).is_some_and(|pt| pt.is_static_symbol()))
             && symbol_to_proc_is_basic()

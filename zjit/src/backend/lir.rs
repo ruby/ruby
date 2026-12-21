@@ -620,8 +620,7 @@ impl From<VALUE> for Opnd {
 }
 
 /// `hir::BlockHandler` lowered for codegen: a block ISEQ (encoded as a specval
-/// at frame push) or a block handler VALUE (an already-guarded Proc or
-/// static Symbol).
+/// at frame push) or a block handler VALUE.
 pub enum BlockHandler {
     Iseq(IseqPtr),
     Value(Opnd),
