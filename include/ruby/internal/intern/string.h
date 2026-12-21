@@ -1213,7 +1213,7 @@ rb_len_t rb_str_strlen(VALUE str);
  * @param[in]  str  Target string to query.
  * @return     Its number of characters.
  */
-VALUE rb_str_length(VALUE);
+VALUE rb_str_length(VALUE str);
 
 /**
  * "Inverse" of rb_str_sublen().  This function  scans the contents to find the
