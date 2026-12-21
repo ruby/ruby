@@ -390,7 +390,9 @@ VALUE rb_econv_substr_convert(rb_econv_t *ec, VALUE src, rb_len_t byteoff, rb_le
  *
  * @param[in,out]  ec                            Target converter.
  * @param[in]      src                           Source string.
- * @param[in]      dst                           Return buffer.
+ * @param[in,out]  dst                           Destination  string,  or  pass
+ *                                               ::RUBY_Qnil  to  create a  new
+ *                                               string.
  * @param[in]      flags                         Flags (see rb_econv_convert).
  * @exception      rb_eArgError                  Converted string is too long.
  * @exception      rb_eInvalidByteSequenceError  Invalid byte sequence.
@@ -409,7 +411,9 @@ VALUE rb_econv_str_append(rb_econv_t *ec, VALUE src, VALUE dst, int flags);
  * @param[in]      src                           Source string.
  * @param[in]      byteoff                       Number of bytes to seek.
  * @param[in]      bytesize                      Number of bytes to read.
- * @param[in]      dst                           Return buffer.
+ * @param[in,out]  dst                           Destination  string,  or  pass
+ *                                               ::RUBY_Qnil  to  create a  new
+ *                                               string.
  * @param[in]      flags                         Flags (see rb_econv_convert).
  * @exception      rb_eArgError                  Converted string is too long.
  * @exception      rb_eInvalidByteSequenceError  Invalid byte sequence.
@@ -426,7 +430,9 @@ VALUE rb_econv_substr_append(rb_econv_t *ec, VALUE src, rb_len_t byteoff, rb_len
  * @param[in,out]  ec                            Target converter.
  * @param[in]      bytesrc                       Target string.
  * @param[in]      bytesize                      Number of bytes of `bytesrc`.
- * @param[in]      dst                           Return buffer.
+ * @param[in,out]  dst                           Destination  string,  or  pass
+ *                                               ::RUBY_Qnil  to  create a  new
+ *                                               string.
  * @param[in]      flags                         Flags (see rb_econv_convert).
  * @exception      rb_eArgError                  Converted string is too long.
  * @exception      rb_eInvalidByteSequenceError  Invalid byte sequence.
