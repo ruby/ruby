@@ -31,9 +31,9 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
 /**
  * Creates a new Range.
  *
- * @param[in]  beg           "Left" or "lowest" endpoint of the range.
- * @param[in]  end           "Right" or "highest" endpoint of the range.
- * @param[in]  excl          Whether the range is open-ended.
+ * @param[in]  beg           Beginning endpoint of the range.
+ * @param[in]  end           Ending endpoint of the range.
+ * @param[in]  excl          Whether the end of the range is excluded.
  * @exception  rb_eArgError  `beg` and `end` are not comparable.
  * @note       These days both  endpoints can be ::RUBY_Qnil,  which means that
  *             endpoint is unbound.
