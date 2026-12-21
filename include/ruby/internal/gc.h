@@ -695,9 +695,9 @@ rb_obj_written(
  * This  is  the  implementation  of  #RB_OBJ_WRITE().   People  don't  use  it
  * directly.
  *
- * @param[in]   a         An old object.
- * @param[in]   slot      A pointer inside of `old`.
- * @param[out]  b         A young object.
+ * @param[in]   a         The object containing the reference.
+ * @param[out]  slot      A pointer to the reference inside of `a`.
+ * @param[in]   b         The value to write into `*slot`.
  * @param[in]   filename  C's `__FILE__` of the caller function.
  * @param[in]   line      C's `__LINE__` of the caller function.
  * @return      a
