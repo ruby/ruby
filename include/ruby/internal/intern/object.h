@@ -202,7 +202,7 @@ VALUE rb_obj_dup(VALUE obj);
  * @exception  rb_eTypeError    `dst` and `src` have different classes.
  * @return     Always returns `dst`.
  */
-VALUE rb_obj_init_copy(VALUE src, VALUE dst);
+VALUE rb_obj_init_copy(VALUE dst, VALUE src);
 
 /**
  * Same as RB_OBJ_FREEZE(), but returns the given object.
