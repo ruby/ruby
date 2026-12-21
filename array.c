@@ -3622,30 +3622,44 @@ sort_cmpint(struct ary_sort_data *data, VALUE cmp, VALUE a, VALUE b)
     return ret;
 }
 
-static int
-sort_1(const void *ap, const void *bp, void *dummy)
+static inline bool
+sort_1_less(VALUE a, VALUE b, void *dummy)
 {
     struct ary_sort_data *data = dummy;
-    VALUE a = *(const VALUE *)ap, b = *(const VALUE *)bp;
     VALUE args[2];
 
     args[0] = a;
     args[1] = b;
     sort_reentered(data->ary);
-    return sort_cmpint(data, rb_yield_values2(2, args), a, b);
+    return sort_cmpint(data, rb_yield_values2(2, args), a, b) < 0;
 }
 
-static int
-sort_2(const void *ap, const void *bp, void *dummy)
+static inline bool
+sort_2_less(VALUE a, VALUE b, void *dummy)
 {
     struct ary_sort_data *data = dummy;
-    VALUE a = *(const VALUE *)ap, b = *(const VALUE *)bp;
 
     sort_reentered(data->ary);
 #define rb_cmpint(cmp, a, b) sort_cmpint(data, cmp, a, b)
-    return OPTIMIZED_CMP(a, b);
+    return OPTIMIZED_CMP(a, b) < 0;
 #undef rb_cmpint
 }
+
+/* Array#sort with a block: the yield dominates, but sorting in Ruby's own
+ * introsort rather than qsort_r keeps a raising block from unwinding through
+ * libc and stranding its scratch buffer. */
+#define SORT_NAME ary_sort_block
+#define SORT_ELEM VALUE
+#define SORT_LESS(a, b, arg) sort_1_less(a, b, arg)
+#define SORT_BINARY_INSERTION
+#include "sort_template.h"
+
+/* Array#sort with no block. Expanding the comparison inline here is the point:
+ * behind qsort_r's function pointer it could never be. */
+#define SORT_NAME ary_sort_cmp
+#define SORT_ELEM VALUE
+#define SORT_LESS(a, b, arg) sort_2_less(a, b, arg)
+#include "sort_template.h"
 
 /*
  *  call-seq:
@@ -3670,8 +3684,12 @@ rb_ary_sort_bang(VALUE ary)
         data.ary = tmp;
         data.receiver = ary;
         RARRAY_PTR_USE(tmp, ptr, {
-            ruby_qsort(ptr, len, sizeof(VALUE),
-                       rb_block_given_p()?sort_1:sort_2, &data);
+            if (rb_block_given_p()) {
+                ary_sort_block_sort(ptr, ptr + len, &data);
+            }
+            else {
+                ary_sort_cmp_sort(ptr, ptr + len, &data);
+            }
         }); /* WB: no new reference */
         rb_ary_modify(ary);
         if (ARY_EMBED_P(tmp)) {
