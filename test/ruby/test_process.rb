@@ -552,6 +552,9 @@ class TestProcess < Test::Unit::TestCase
       assert_raise_with_message(Errno::ENOENT, %r"d/notexist") {
         Process.wait Process.spawn({name => "[Bug #22540]"}, *PWD, out: "child.out", chdir: "d/notexist")
       }
+      assert_raise_with_message(Errno::ENOENT, /chdir/) {
+        IO.popen([{name => "[Bug #22540]"}, *PWD, err: "child.out", chdir: "d/notexist"], &:read)
+      }
       STDOUT.puts "[Bug #22540]"
       STDOUT.reopen(stdout)
       stdout.close
