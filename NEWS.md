@@ -456,7 +456,7 @@ They are still available on rubygems.org and can be installed with
   * 13.3.1 to [v13.4.0][rake-v13.4.0], [v13.4.1][rake-v13.4.1], [v13.4.2][rake-v13.4.2]
 * test-unit 3.8.0
   * 3.7.5 to [3.7.6][test-unit-3.7.6], [3.7.7][test-unit-3.7.7], [3.7.8][test-unit-3.7.8], [3.7.9][test-unit-3.7.9], [3.8.0][test-unit-3.8.0]
-* rexml 3.4.9
+* rexml 3.5.0
   * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6], [v3.4.7][rexml-v3.4.7], [v3.4.8][rexml-v3.4.8], [v3.4.9][rexml-v3.4.9]
 * rss 0.3.4
   * 0.3.2 to [0.3.3][rss-0.3.3], [0.3.4][rss-0.3.4]
@@ -480,7 +480,7 @@ They are still available on rubygems.org and can be installed with
   * 0.2.0 to [v0.3.0][nkf-v0.3.0]
 * syslog 0.4.0
   * 0.3.0 to [v0.4.0][syslog-v0.4.0]
-* csv 3.3.7
+* csv 3.3.8
   * 3.3.5 to [v3.3.6][csv-v3.3.6], [v3.3.7][csv-v3.3.7]
 * repl_type_completor 0.1.18
   * 0.1.12 to [v0.1.13][repl_type_completor-v0.1.13], [v0.1.14][repl_type_completor-v0.1.14], [v0.1.15][repl_type_completor-v0.1.15], [v0.1.16][repl_type_completor-v0.1.16], [v0.1.17][repl_type_completor-v0.1.17]
