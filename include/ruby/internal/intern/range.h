@@ -87,11 +87,13 @@ RBIMPL_ATTR_NONNULL(())
  * @param[out]  begp         Return value buffer.
  * @param[out]  endp         Return value buffer.
  * @param[out]  exclp        Return value buffer.
- * @retval      RUBY_Qfalse  `range` is not an instance of ::rb_cRange.
+ * @retval      RUBY_Qfalse  The endpoints  could not be extracted,  or `range`
+ *                           is an `Enumerator::ArithmeticSequence`.
  * @retval      RUBY_Qtrue   Argument pointers are updated.
- * @post        `*begp` is the left endpoint of the range.
- * @post        `*endp` is the right endpoint of the range.
- * @post        `*exclp` is whether the range is open-ended or not.
+ * @post        On success, `*begp` holds the beginning of the range.
+ * @post        On success, `*endp` holds the end of the range.
+ * @post        On success, `*exclp`  is  whether  the  end  of  the  range  is
+ *              excluded.
  */
 int rb_range_values(VALUE range, VALUE *begp, VALUE *endp, int *exclp);
 
