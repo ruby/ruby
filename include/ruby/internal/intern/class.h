@@ -148,12 +148,12 @@ VALUE rb_mod_included_modules(VALUE mod);
  * as a routine to first call rb_mod_included_modules(), then see if the return
  * value contains the passed module.
  *
- * @param[in]  child          A Module.
- * @param[in]  parent         Another Module.
- * @exception  rb_eTypeError  `child` is not an instance of ::rb_cModule.
+ * @param[in]  child          A class or module.
+ * @param[in]  parent         A module.
+ * @exception  rb_eTypeError  `parent` is not of type ::RUBY_T_MODULE.
  * @retval     RUBY_Qtrue     `parent` is  either included or prepended  in any
- *                            of `child`'s ancestry tree (including itself).
- * @return     RUBY_Qfalse    Otherwise.
+ *                            of `child`'s ancestry tree.
+ * @retval     RUBY_Qfalse    Otherwise.
  */
 VALUE rb_mod_include_p(VALUE child, VALUE parent);
 
