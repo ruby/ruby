@@ -81,8 +81,8 @@ RBIMPL_ATTR_NONNULL((1))
  *
  * @pre         Continuous memory region  from `start` to `end`  shall be fully
  *              addressable.
- * @param[out]  start  Pointer to an array of objects.
- * @param[out]  end    Pointer that terminates the array of objects.
+ * @param[in]   start  Pointer to the first element of an array of objects.
+ * @param[in]   end    Pointer just past the last element of the array.
  * @post        Objects from `start` (included) to `end` (excluded) are marked.
  *
  * @internal
