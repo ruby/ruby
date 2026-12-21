@@ -19,8 +19,18 @@
 /* util.c */
 char *ruby_dtoa(double d_, int mode, int ndigits, int *decpt, int *sign, char **rve);
 char *ruby_hdtoa(double d, const char *xdigs, int ndigits, int *decpt, int *sign, char **rve);
+/* float_zmij.c: returns a span in buffer, or NULL when sprintf needs dtoa. */
+char *ruby_zmij_sprintf_integer_digits(double magnitude, int max_digits, char buffer[17], int *decpt, char **end);
 
 RUBY_SYMBOL_EXPORT_BEGIN
+/* util.c: returns NULL when zmij can supply the precision digits. */
+char *ruby_dtoa_legacy_digits(double value, int mode, int ndigits, int *decpt, int *sign, char **rve);
+/* float_dtoa.c: the result has the same ownership and layout as ruby_dtoa(). */
+char *ruby_zmij_dtoa(double value, int mode, int ndigits, int *decpt, int *sign, char **rve);
+/* float_zmij.c: positive exact integers below 2**53; max_digits >= 1. */
+char *ruby_zmij_integer_digits(double magnitude, int max_digits, char buffer[17], int *decpt, char **end);
+/* float_zmij.c: finite binary64, digits in [return value, *end). */
+char *ruby_zmij_shortest_digits(double value, char buffer[17], int *decpt, int *sign, char **end);
 /* util.c (export) */
 RUBY_SYMBOL_EXPORT_END
 

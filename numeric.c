@@ -965,7 +965,13 @@ flo_to_s(VALUE flt)
     else if (isnan(value))
         return rb_usascii_str_new2("NaN");
 
-    digits = ruby_dtoa(value, 0, 0, &decpt, &sign, &e);
+    char *allocated = NULL;
+#if SIZEOF_DOUBLE == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024 && FLT_RADIX == 2
+    char scratch[17];
+    digits = ruby_zmij_shortest_digits(value, scratch, &decpt, &sign, &e);
+#else
+    digits = allocated = ruby_dtoa(value, 0, 0, &decpt, &sign, &e);
+#endif
     digs = (int)(e - digits);
     if (sign) *p++ = '-';
     if (0 < decpt && decpt < digs) {
@@ -1017,7 +1023,7 @@ flo_to_s(VALUE flt)
         memcpy(p, ruby_decimal_digit_pairs[exponent % 100], 2);
         p += 2;
     }
-    free(digits);
+    free(allocated);
     return rb_usascii_str_new(buf, p - buf);
 }
 
