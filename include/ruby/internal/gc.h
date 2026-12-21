@@ -497,9 +497,9 @@ RBIMPL_SYMBOL_EXPORT_END()
  * from  "old"  generation  to  "young" generation.   It  writes  `young`  into
  * `*slot`, which is a pointer inside of `old`.
  *
- * @param[in]   old    An old object.
- * @param[in]   slot   A pointer inside of `old`.
- * @param[out]  young  A young object.
+ * @param[in]   old    The object containing the reference.
+ * @param[out]  slot   A pointer to the reference inside of `old`.
+ * @param[in]   young  The value to write into `*slot`.
  */
 #define RB_OBJ_WRITE(old, slot, young) \
     RBIMPL_CAST(rb_obj_write((VALUE)(old), (VALUE *)(slot), (VALUE)(young), __FILE__, __LINE__))
