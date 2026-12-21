@@ -303,13 +303,13 @@ double rb_int_pair_to_real(uint32_t a, uint32_t b, int excl);
  * Repeatedly calls  the passed function over  and over again until  the passed
  * buffer is filled with random bytes.
  *
- * @param[in]   func  Generator function.
- * @param[out]  prng  Passed as-is to `func`.
- * @param[out]  buff  Return buffer.
- * @param[in]   size  Number of words of `buff`.
- * @post        `buff` is filled with random bytes.
- * @post        `prng` is updated by `func`.
- * @see        ::rb_random_interface_t::get_bytes()
+ * @param[in]      func  Generator function.
+ * @param[in,out]  prng  Passed as-is to `func`.
+ * @param[out]     buff  Return buffer.
+ * @param[in]      size  Number of bytes of `buff`.
+ * @post           `buff` is filled with random bytes.
+ * @post           `prng` is updated by `func`.
+ * @see            ::rb_random_interface_t::get_bytes()
  */
 void rb_rand_bytes_int32(rb_random_get_int32_func *func, rb_random_t *prng, void *buff, size_t size);
 
