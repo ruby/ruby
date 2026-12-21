@@ -3267,6 +3267,140 @@ fn test_send_proc_subclass_block_arg_falls_back() {
 }
 
 #[test]
+fn test_forward_block_param_proxy() {
+    eval("
+        def yielder(x) = yield(x) + (block_given? ? 10 : 0)
+        def forward(x, &block) = yielder(x, &block)
+        def forward_twice(x, &block) = forward(x, &block)
+        def test = [forward(1) { _1 * 2 }, forward_twice(2) { _1 * 3 }]
+        test; test
+    ");
+    assert_snapshot!(inspect("test"), @"[12, 16]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_or_nil() {
+    eval("
+        def yielder = block_given? ? yield : :no_block
+        def forward(&block) = yielder(&block)
+        def forward_twice(&block) = forward(&block)
+        def test(i) = i % 3 == 0 ? forward_twice : forward_twice { :block }
+        6.times { test(_1) }
+    ");
+    assert_snapshot!(inspect("[test(0), test(1), test(3), test(4)]"), @"[:no_block, :block, :no_block, :block]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_after_reassignment() {
+    eval("
+        def given = block_given? ? yield : :none
+        def forward(mode, &block)
+          block = nil if mode == :nil
+          block = -> { :other } if mode == :other
+          given(&block)
+        end
+        3.times { forward(:keep) { :block } }
+    ");
+    assert_snapshot!(inspect("[forward(:keep) { :block }, forward(:nil) { :block }, forward(:other) { :block }, forward(:keep), forward(:keep, &-> { :lambda })]"),
+        @"[:block, :none, :other, :none, :lambda]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_with_break_and_return() {
+    eval("
+        def yielder = yield
+        def forward(&block) = yielder(&block)
+        def broken = forward { break :broken }
+        def returned
+          forward { return :returned }
+          :not_returned
+        end
+        3.times { broken; returned }
+    ");
+    assert_snapshot!(inspect("[broken, returned]"), @"[:broken, :returned]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_from_block() {
+    eval("
+        def yielder(x) = yield(x)
+        def forward(&block) = [1, 2].map { |x| yielder(x, &block) }
+        3.times { forward { _1 * 10 } }
+    ");
+    assert_snapshot!(inspect("forward { _1 * 100 }"), @"[100, 200]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_ifunc() {
+    assert_snapshot!(inspect("
+        class ForwardEach
+          include Enumerable
+          def initialize(a) = @a = a
+          def inner = yield(@a)
+          def each(&block) = inner(&block)
+        end
+        e = ForwardEach.new(3)
+        3.times { e.map { |x| x * 2 } }
+        e.map { |x| x * 2 }
+    "), @"[6]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_with_splat() {
+    eval("
+        def callee(a = 10, *r, z) = [a, r, z, block_given? ? yield(a + z) : :none]
+        def forward(*args, &block) = callee(*args, &block)
+        ruby2_keywords def kw_forward(*args, &block) = kw_callee(*args, &block)
+        def kw_callee(a, k: 0) = [a, k, block_given? ? yield(a + k) : :none]
+        3.times { forward(1, 2, 3) { _1 * 2 }; kw_forward(1) { _1 + 1 } }
+    ");
+    assert_snapshot!(inspect("
+        obj = Object.new
+        def obj.to_a = [4, 5]
+        [
+          forward(1, 2, 3) { _1 * 2 },
+          forward(7) { _1 * 2 },
+          forward(1, 2),
+          (forward { 1 } rescue $!.class),
+          forward(*obj) { _1 * 10 },
+          kw_forward(2, k: 5) { _1 * 3 },
+        ]
+    "), @"[[1, [2], 3, 8], [10, [], 7, 34], [1, [], 2, :none], ArgumentError, [4, [], 5, 90], [2, 5, 21]]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_to_forwardable() {
+    eval("
+        def leaf(x, k: 0) = [x, k, block_given? ? yield(x + k) : :none]
+        def mid(...) = leaf(...)
+        def forward(x, &block) = mid(x, k: 3, &block)
+        def splat_forward(*args, &block) = mid(*args, &block)
+        3.times { forward(1) { _1 * 2 }; splat_forward(1) { _1 * 2 } }
+    ");
+    assert_snapshot!(inspect("[forward(4) { _1 * 10 }, forward(4), splat_forward(5) { _1 * 3 }]"),
+        @"[[4, 3, 70], [4, 3, :none], [5, 0, 15]]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_with_ep_escape_and_compaction() {
+    eval("
+        def capture(&b) = b
+        def yielder(x) = yield(x)
+        def forward(escape, *args, &block)
+          b = binding if escape
+          [yielder(*args, &block), b.class]
+        end
+        def cap_forward(&block) = capture(&block)
+        3.times { forward(false, 1) { _1 + 2 }; cap_forward { |x| x + 1 } }
+    ");
+    assert_snapshot!(inspect("
+        GC.verify_compaction_references(expand_heap: true, toward: :empty)
+        pr = cap_forward { |x| x * 10 }
+        [forward(false, 5) { _1 + 2 }, forward(true, 6) { _1 + 2 }, pr.call(4)]
+    "), @"[[7, NilClass], [8, Binding], 40]");
+}
+
+#[test]
 fn test_send_symbol_block_arg() {
     assert_snapshot!(inspect("
         def test = [1, 2].map(&:to_s)
