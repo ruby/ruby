@@ -122,7 +122,7 @@ RB_ENC_CODERANGE_ASCIIONLY(VALUE obj)
  * Using this macro needs deep understanding of bit level object binary layout.
  *
  * @param[out]  obj  Target object.
- * @param[out]  cr   An enum ::ruby_coderange_type.
+ * @param[in]   cr   An enum ::ruby_coderange_type.
  * @post        `obj`'s code range is `cr`.
  */
 static inline void
