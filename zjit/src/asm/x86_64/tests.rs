@@ -2,7 +2,6 @@
 
 use insta::assert_snapshot;
 
-#[cfg(feature = "disasm")]
 use crate::disasms;
 use crate::{asm::x86_64::*, hexdumps, assert_disasm_snapshot};
 
@@ -1194,7 +1193,6 @@ fn test_xor() {
 }
 
 #[test]
-#[cfg(feature = "disasm")]
 fn basic_capstone_usage() -> std::result::Result<(), capstone::Error> {
     // Test drive Capstone with simple input
     use capstone::prelude::*;

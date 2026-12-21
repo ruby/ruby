@@ -2496,7 +2496,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_stable_disasm_names_target() {
         let mut cb = CodeBlock::new_dummy();
         let target = cb.get_write_ptr().add_bytes(1 << 28);
@@ -2507,7 +2506,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_stable_disasm_shows_other_values() {
         let mut cb = CodeBlock::new_dummy();
         let target = cb.get_write_ptr().add_bytes(1 << 28);
@@ -2517,7 +2515,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_stable_disasm_labels_branches_and_collapses_nops() {
         let mut cb = CodeBlock::new_dummy();
         let target = cb.get_write_ptr();
@@ -3157,7 +3154,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_simple_disasm() -> std::result::Result<(), capstone::Error> {
         // Test drive Capstone with simple input
         use capstone::prelude::*;
