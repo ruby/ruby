@@ -1416,9 +1416,11 @@ pub fn gen_single_block(
             gen_exit(jit.pc, &mut asm);
 
             // If this is the first instruction in the block, then
-            // the entry address is the address for block_entry_exit
+            // the entry address is the address for block_entry_exit.
             if insn_idx == jit.starting_insn_idx {
-                jit.block_entry_exit = Some(jit.output_ptr);
+                // The exit may already exist in case the codegen function
+                // takes an assumption then return None, e.g. with VM_CALL_TAILCALL.
+                let _ = jit.block_entry_exit.get_or_insert(jit.output_ptr);
             }
 
             break;
