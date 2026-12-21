@@ -660,9 +660,9 @@ rb_obj_wb_unprotect(
  * This  is  the implementation  of  #RB_OBJ_WRITTEN().   People don't  use  it
  * directly.
  *
- * @param[in]   a         An old object.
- * @param[in]   oldv      An object previously stored inside of `old`.
- * @param[out]  b         A young object.
+ * @param[in]   a         The object containing the reference.
+ * @param[in]   oldv      The value previously stored inside of `a`.
+ * @param[in]   b         The new value referenced from `a`.
  * @param[in]   filename  C's `__FILE__` of the caller function.
  * @param[in]   line      C's `__LINE__` of the caller function.
  * @return      a
