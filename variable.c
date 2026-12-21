@@ -1505,7 +1505,7 @@ obj_set_full_shape_id(VALUE obj, shape_id_t shape_id)
 }
 
 static void
-generic_fields_tbl_insert(VALUE obj, VALUE fields_obj)
+generic_fields_tbl_insert(VALUE obj, VALUE fields_obj, VALUE original_fields_obj)
 {
     /* st_insert may malloc: disable this Ractor's GC first, or our own
      * local GC's marking takes gf_lock again and self-deadlocks.  Growing
@@ -1517,6 +1517,11 @@ generic_fields_tbl_insert(VALUE obj, VALUE fields_obj)
     gf_lock();
     EC_PUSH_TAG(insert_ec);
     if ((state = EC_EXEC_TAG()) == TAG_NONE) {
+#if RUBY_DEBUG
+        st_data_t existing;
+        RUBY_ASSERT_ALWAYS(!st_lookup(generic_fields_tbl_, (st_data_t)obj, &existing) ||
+                           (VALUE)existing == original_fields_obj);
+#endif
         st_insert(generic_fields_tbl_, (st_data_t)obj, (st_data_t)fields_obj);
     }
     EC_POP_TAG();
@@ -1547,7 +1552,7 @@ rb_imemo_fields_set_gen_fields(VALUE fields_obj, VALUE gen_fields)
     RUBY_ASSERT(IMEMO_TYPE_P(gen_fields, imemo_fields));
     RUBY_ASSERT(!FL_TEST_RAW(fields_obj, IMEMO_FL_HAS_GEN_FIELDS));
 
-    generic_fields_tbl_insert(fields_obj, gen_fields);
+    generic_fields_tbl_insert(fields_obj, gen_fields, 0);
     /* Set only once the entry exists: marking looks it up through this flag. */
     FL_SET_RAW(fields_obj, IMEMO_FL_HAS_GEN_FIELDS);
     RB_OBJ_WRITTEN(fields_obj, Qundef, gen_fields);
@@ -1584,7 +1589,7 @@ rb_obj_set_fields(VALUE obj, VALUE fields_obj, ID field_name, VALUE original_fie
 
           default:
             {
-                generic_fields_tbl_insert(obj, fields_obj);
+                generic_fields_tbl_insert(obj, fields_obj, original_fields_obj);
                 RB_OBJ_WRITTEN(obj, original_fields_obj, fields_obj);
 
                 rb_execution_context_t *ec = GET_EC();
