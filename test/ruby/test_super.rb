@@ -647,6 +647,51 @@ class TestSuper < Test::Unit::TestCase
     assert_equal(*a)
   end
 
+  def test_zsuper_keyword_parameters
+    parent = Module.new do
+      def kw(**k)
+        result = [k.dup, k.frozen?, Hash.ruby2_keywords_hash?(k)]
+        k[:c] = 3
+        result
+      end
+    end
+    extend(parent)
+    extend(Module.new do
+      def kw(a:, b: 2)
+        a += 10
+        super
+      end
+    end)
+    assert_equal([{a: 11, b: 2}, false, false], kw(a: 1))
+    assert_equal([{a: 11, b: 5}, false, false], kw(a: 1, b: 5))
+  end
+
+  def test_zsuper_repeated_underscore_keyword_parameters
+    extend(Module.new{def kw(_a:) _a end})
+    extend(Module.new{def kw(_a: 1, _a: 2) super end})
+    assert_equal(1, kw)
+
+    assert_normal_exit(<<~RUBY)
+      5.times { RubyVM::InstructionSequence.compile("def f(_a: 1, _a: 2) = super") }
+      GC.start
+    RUBY
+  end
+
+  def test_zsuper_in_optional_parameter_default_with_keywords
+    assert_separately([], <<~'RUBY')
+      code = <<~'CODE'
+        c = Class.new(Class.new { def g = :ok }) do
+          def g(x = super, a: 1) = x
+        end
+        c.new.g
+      CODE
+      run = ->(&b) { [:ok, b.call] rescue [:error, $!.message] }
+      expected = run.call { eval(code) }
+      binary = RubyVM::InstructionSequence.compile(code).to_binary
+      assert_equal(expected, run.call { RubyVM::InstructionSequence.load_from_binary(binary).eval })
+    RUBY
+  end
+
   def test_from_eval
     bug10263 = '[ruby-core:65122] [Bug #10263a]'
     a = Class.new do
