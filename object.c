@@ -1042,34 +1042,28 @@ rb_class_search_ancestor(VALUE cl, VALUE c)
  *
  * Callback invoked whenever a subclass of the current class is created.
  *
- * The callback is only called on the immediate superclass of the new
- * subclass, and not further ancestors.
- * So if you want to propagate it, you'll have to manually call +super+.
+ * This is an ordinary method call on the direct superclass of the new class,
+ * so only the nearest definition of the hook runs. A definition in a subclass
+ * hides those of its ancestors unless it calls +super+.
  *
  * Example:
  *
- *    class GrandParent
+ *    class Foo
  *      def self.inherited(subclass)
- *        super
- *        puts "New GrandParent subclass: #{subclass}"
+ *        puts "New subclass: #{subclass}"
  *      end
  *    end
  *
- *    class Parent < GrandParent
- *      def self.inherited(subclass)
- *        super
- *        puts "New Parent subclass: #{subclass}"
- *      end
+ *    class Bar < Foo
  *    end
  *
- *    class Child < Parent
+ *    class Baz < Bar
  *    end
  *
  * <em>produces:</em>
  *
- *   New GrandParent subclass: Parent
- *   New GrandParent subclass: Child
- *   New Parent subclass: Child
+ *    New subclass: Bar
+ *    New subclass: Baz
  */
 #define rb_obj_class_inherited rb_obj_dummy1
 
