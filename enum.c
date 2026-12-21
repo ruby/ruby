@@ -305,10 +305,13 @@ enum_count(int argc, VALUE *argv, VALUE obj)
     VALUE item = Qnil;
     struct MEMO *memo;
     rb_block_call_func *func;
+    long flags = 0;
 
     if (argc == 0) {
         if (rb_block_given_p()) {
             func = count_iter_i;
+            if (rb_block_pair_yield_optimizable())
+                flags = RB_BLOCK_NO_USE_PACKED_ARGS;
         }
         else {
             func = count_all_i;
@@ -323,7 +326,7 @@ enum_count(int argc, VALUE *argv, VALUE obj)
     }
 
     memo = rb_imemo_memo_new(item, 0, 0);
-    rb_block_call(obj, id_each, 0, 0, func, (VALUE)memo);
+    rb_block_call2(obj, id_each, 0, 0, func, (VALUE)memo, flags);
     return imemo_count_value(memo);
 }
 
@@ -478,6 +481,16 @@ enum_find_index(int argc, VALUE *argv, VALUE obj)
 }
 
 static VALUE
+find_all_i_fast(RB_BLOCK_CALL_FUNC_ARGLIST(i, ary))
+{
+    if (RTEST(rb_yield_values2(argc, argv))) {
+        ENUM_WANT_SVALUE();
+        rb_ary_push(ary, i);
+    }
+    return Qnil;
+}
+
+static VALUE
 find_all_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, ary))
 {
     ENUM_WANT_SVALUE();
@@ -538,7 +551,10 @@ enum_find_all(VALUE obj)
     RETURN_SIZED_ENUMERATOR(obj, 0, 0, enum_size);
 
     ary = rb_ary_new();
-    rb_block_call(obj, id_each, 0, 0, find_all_i, ary);
+    if (rb_block_pair_yield_optimizable())
+        rb_block_call2(obj, id_each, 0, 0, find_all_i_fast, ary, RB_BLOCK_NO_USE_PACKED_ARGS);
+    else
+        rb_block_call(obj, id_each, 0, 0, find_all_i, ary);
 
     return ary;
 }
@@ -579,7 +595,8 @@ enum_filter_map(VALUE obj)
     RETURN_SIZED_ENUMERATOR(obj, 0, 0, enum_size);
 
     ary = rb_ary_new();
-    rb_block_call(obj, id_each, 0, 0, filter_map_i, ary);
+    rb_block_call2(obj, id_each, 0, 0, filter_map_i, ary,
+                   rb_block_pair_yield_optimizable() ? RB_BLOCK_NO_USE_PACKED_ARGS : 0);
 
     return ary;
 }
@@ -718,7 +735,8 @@ enum_flat_map(VALUE obj)
     RETURN_SIZED_ENUMERATOR(obj, 0, 0, enum_size);
 
     ary = rb_ary_new();
-    rb_block_call(obj, id_each, 0, 0, flat_map_i, ary);
+    rb_block_call2(obj, id_each, 0, 0, flat_map_i, ary,
+                   rb_block_pair_yield_optimizable() ? RB_BLOCK_NO_USE_PACKED_ARGS : 0);
 
     return ary;
 }
