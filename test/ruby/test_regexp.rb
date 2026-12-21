@@ -1287,10 +1287,6 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal("\\v", Regexp.quote("\v"))
     assert_equal("\u3042\\t", Regexp.quote("\u3042\t"))
     assert_equal("\\t\xff", Regexp.quote("\t" + [0xff].pack("C")))
-
-    bug13034 = '[ruby-core:78646] [Bug #13034]'
-    str = "\x00".force_encoding("UTF-16BE")
-    assert_equal(str, Regexp.quote(str), bug13034)
   end
 
   def test_try_convert
@@ -2356,6 +2352,11 @@ class TestRegexp < Test::Unit::TestCase
     error = assert_raise(SyntaxError) {eval('/\x/', nil, bug3539)}
     assert_match(/invalid hex escape/, error.message)
     assert_equal(1, error.message.scan(/.*invalid .*escape.*/i).size, bug3539)
+
+    str = "\x81".force_encoding(Encoding::Windows_31J)
+    assert_raise(RegexpError) {Regexp.escape(str)}
+    str = "\x00".force_encoding(Encoding::UTF_16BE)
+    assert_raise(RegexpError) {Regexp.escape(str)}
   end
 
   def test_raw_hyphen_and_tk_char_type_after_range

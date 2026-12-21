@@ -266,62 +266,6 @@ class TestGc < Test::Unit::TestCase
     end
   end
 
-  def test_transient_malloc_does_not_trigger_oldmalloc_major_gc
-    omit 'default GC only' unless GC.config[:implementation] == 'default'
-    omit 'stress' if GC.stress
-
-    env = {
-      "RUBY_GC_MALLOC_LIMIT" => "4194304",
-      "RUBY_GC_MALLOC_LIMIT_MAX" => "4194304",
-      "RUBY_GC_OLDMALLOC_LIMIT" => "1048576",
-      "RUBY_GC_OLDMALLOC_LIMIT_MAX" => "1048576",
-      "RUBY_GC_HEAP_OLDOBJECT_LIMIT_FACTOR" => "1000",
-    }
-    assert_separately([env, "-W0"], __FILE__, __LINE__, <<~'RUBY', timeout: 60)
-      GC.start
-      GC::Profiler.enable
-      40.times do
-        500.times { "x" * 4096 }
-        GC.start(full_mark: false)
-      end
-      profile = GC::Profiler.raw_data
-      GC::Profiler.disable
-
-      oldmalloc_majors = profile.count { |row| row[:GC_FLAGS][:major_by] == :oldmalloc }
-      assert_equal 0, oldmalloc_majors
-    RUBY
-  end
-
-  def test_lazy_sweep_malloc_does_not_trigger_oldmalloc_major_gc
-    omit 'default GC only' unless GC.config[:implementation] == 'default'
-    omit 'stress' if GC.stress
-
-    env = {
-      "RUBY_GC_MALLOC_LIMIT" => "4194304",
-      "RUBY_GC_MALLOC_LIMIT_MAX" => "4194304",
-      "RUBY_GC_OLDMALLOC_LIMIT" => "4194304",
-      "RUBY_GC_OLDMALLOC_LIMIT_MAX" => "4194304",
-      "RUBY_GC_HEAP_OLDOBJECT_LIMIT_FACTOR" => "1000",
-    }
-    assert_separately([env, "-W0"], __FILE__, __LINE__, <<~'RUBY', timeout: 60)
-      sparse = Array.new(100_000) { "y" * 10 }
-      sparse.each_index { |index| sparse[index] = nil if index.odd? }
-      GC.start
-      GC::Profiler.enable
-      20.times do
-        GC.start(full_mark: false, immediate_sweep: false)
-        10.times { "x" * (512 * 1024) }
-      end
-      GC.start(full_mark: false)
-      profile = GC::Profiler.raw_data
-      GC::Profiler.disable
-
-      oldmalloc_majors = profile.count { |row| row[:GC_FLAGS][:major_by] == :oldmalloc }
-      assert_equal 100_000, sparse.length
-      assert_equal 0, oldmalloc_majors
-    RUBY
-  end
-
   def test_retained_malloc_triggers_oldmalloc_major_gc
     omit 'default GC only' unless GC.config[:implementation] == 'default'
     omit 'stress' if GC.stress

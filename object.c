@@ -1042,6 +1042,10 @@ rb_class_search_ancestor(VALUE cl, VALUE c)
  *
  * Callback invoked whenever a subclass of the current class is created.
  *
+ * This is an ordinary method call on the direct superclass of the new class,
+ * so only the nearest definition of the hook runs. A definition in a subclass
+ * hides those of its ancestors unless it calls +super+.
+ *
  * Example:
  *
  *    class Foo

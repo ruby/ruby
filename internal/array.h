@@ -13,6 +13,7 @@
 #include "internal/static_assert.h" /* for STATIC_ASSERT */
 #include "ruby/internal/stdbool.h"         /* for bool */
 #include "ruby/ruby.h"              /* for RARRAY_LEN */
+#include "internal.h"               /* for overwritten rb_ary_new_from_args */
 
 #ifndef ARRAY_DEBUG
 # define ARRAY_DEBUG (0+RUBY_DEBUG)
