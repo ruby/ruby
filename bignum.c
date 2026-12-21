@@ -3291,18 +3291,14 @@ static VALUE
 bignorm(VALUE x)
 {
     if (RB_BIGNUM_TYPE_P(x)) {
-        VALUE big = x;
         x = bigfixize(x);
-        if (FIXNUM_P(x)) {
-            /* The bignum is discarded in favor of the fixnum; hide it (if
-             * it is not hidden already) so that any lingering use of it is
-             * easy to spot. */
-            RBASIC_CLEAR_CLASS(big);
-        }
-        else {
+        if (!FIXNUM_P(x)) {
             bigtrunc(x);
             big_reveal(x);
         }
+        /* When x fits in a fixnum the bignum is left as it is: if it was
+         * allocated in this file it is hidden and stays hidden, and
+         * otherwise it belongs to the caller, who may still be using it. */
         RUBY_ASSERT(rb_big_normalized_p(x));
     }
     return x;
