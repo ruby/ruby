@@ -1750,6 +1750,25 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_invalidate_block_replacing_deferred_block_exiting_on_entry
+    # The empty defer block is deleted only without --yjit-stats, and the tail call makes the new block exit on entry.
+    assert_ruby_status(%w[--disable-all --yjit --yjit-call-threshold=2], <<~'RUBY')
+      RubyVM::InstructionSequence.compile_option = {tailcall_optimization: true}
+      eval <<~'EVAL'
+        class Foo
+          def foo(x) = x
+        end
+        X = 1
+        def check(o) = o.foo(X)
+      EVAL
+      5.times { check(Foo.new) }
+      class Foo
+        def foo(x) = x + 1
+      end
+      check(Foo.new)
+    RUBY
+  end
+
   def test_leaf_builtin
     assert_compiles(code_gc_helpers + <<~'RUBY', exits: :any, result: 1)
       before = RubyVM::YJIT.runtime_stats[:num_send_iseq_leaf]
