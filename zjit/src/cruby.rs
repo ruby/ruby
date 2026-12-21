@@ -1167,7 +1167,7 @@ where
     //   2. If we yield to the GC while compiling, it re-enters our mark and update functions.
     //      This breaks `&mut` exclusivity since mark functions derive fresh `&mut` from statics
     //      while there is a stack frame below it that has an overlapping `&mut`. That's UB.
-    let gc_disabled_pre_call = !disable_gc || unsafe { rb_gc_disable() }.test();
+    let gc_disabled_pre_call = !disable_gc || unsafe { rb_gc_local_disable_no_rest() }.test();
 
     let ret = match catch_unwind(func) {
         Ok(result) => result,
@@ -1189,7 +1189,7 @@ where
 
     unsafe {
         if !gc_disabled_pre_call {
-            rb_gc_enable();
+            rb_gc_local_enable();
         }
         rb_jit_vm_unlock(&mut recursive_lock_level, file, line);
     };
@@ -1216,12 +1216,10 @@ impl VmLock {
     }
 
     /// Stop other Ractors so code can be patched and disable GC, as [with_vm_lock] does.
-    /// Disabling GC finishes lazy sweeping, so call [VmLock::barrier] instead when there may
-    /// be no code to patch.
     pub fn barrier_and_disable_gc(&mut self) {
         self.barrier();
         if !self.gc_disabled {
-            self.gc_was_disabled = unsafe { rb_gc_disable() }.test();
+            self.gc_was_disabled = unsafe { rb_gc_local_disable_no_rest() }.test();
             self.gc_disabled = true;
         }
     }
@@ -1262,7 +1260,7 @@ where
 
     unsafe {
         if lock.gc_disabled && !lock.gc_was_disabled {
-            rb_gc_enable();
+            rb_gc_local_enable();
         }
         rb_jit_vm_unlock(&mut recursive_lock_level, file, line);
     }

@@ -3086,8 +3086,10 @@ heap_page_allocate(rb_objspace_t *objspace)
 static void
 heap_add_page(rb_objspace_t *objspace, rb_heap_t *heap, struct heap_page *page)
 {
-    /* Adding to eden heap during incremental sweeping is forbidden */
-    GC_ASSERT(!heap->sweeping_page);
+    /* Adding to eden heap during incremental sweeping is only allowed when GC is
+     * locally disabled; prepend before heap->sweeping_page so lazy sweeping does
+     * not sweep newly allocated objects on this page. */
+    GC_ASSERT(!heap->sweeping_page || dont_gc_val());
     GC_ASSERT(heap_page_in_global_empty_pages_pool(objspace, page));
 
     /* Align start to slot_size boundary */
@@ -3130,11 +3132,17 @@ heap_add_page(rb_objspace_t *objspace, rb_heap_t *heap, struct heap_page *page)
     }
     asan_lock_freelist(page);
 
+    page->flags.before_sweep = FALSE;
     page->free_slots = slot_count;
 
     heap->total_allocated_pages++;
 
-    ccan_list_add_tail(&heap->pages, &page->page_node);
+    if (heap->sweeping_page) {
+        ccan_list_add(&heap->pages, &page->page_node);
+    }
+    else {
+        ccan_list_add_tail(&heap->pages, &page->page_node);
+    }
     heap->total_pages++;
     heap->total_slots += page->total_slots;
 }
@@ -3188,6 +3196,7 @@ static void
 gc_continue(rb_objspace_t *objspace, rb_heap_t *heap)
 {
     unsigned int lock_lev;
+    if (dont_gc_val()) return;
     bool needs_gc = is_incremental_marking(objspace) || needs_continue_sweeping(objspace, heap);
     if (!needs_gc) return;
 
@@ -3215,6 +3224,14 @@ heap_prepare(rb_objspace_t *objspace, rb_heap_t *heap)
     if (heap->total_slots < objspace_heap_init_bytes(objspace) / heap->slot_size &&
             heap->sweeping_page == NULL) {
         heap_page_allocate_and_initialize_force(objspace, heap);
+        GC_ASSERT(heap->free_pages != NULL);
+        return;
+    }
+
+    if (dont_gc_val()) {
+        if (!heap_page_allocate_and_initialize(objspace, heap)) {
+            heap_page_allocate_and_initialize_force(objspace, heap);
+        }
         GC_ASSERT(heap->free_pages != NULL);
         return;
     }
@@ -3587,7 +3604,7 @@ newobj_refill(rb_objspace_t *objspace, size_t heap_idx)
     if (is_incremental_marking(objspace)) {
         /* The fast path sends us here at every region, which is far more often than the
          * step size, so step only once the regions add up to it. */
-        if (objspace->incremental_mark_step_allocated_slots >= INCREMENTAL_MARK_STEP_ALLOCATIONS) {
+        if (!dont_gc_val() && objspace->incremental_mark_step_allocated_slots >= INCREMENTAL_MARK_STEP_ALLOCATIONS) {
             gc_continue(objspace, heap);
             objspace->incremental_mark_step_allocated_slots = 0;
         }

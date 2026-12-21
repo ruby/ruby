@@ -4295,10 +4295,10 @@ c_callable! {
             }
 
             // A compile needs the GC disabled. See: with_vm_lock()
-            let gc_disabled = unsafe { rb_gc_disable() }.test();
+            let gc_disabled = unsafe { rb_gc_local_disable_no_rest() }.test();
             let code_ptr = stub_hit();
             if !gc_disabled {
-                unsafe { rb_gc_enable(); }
+                unsafe { rb_gc_local_enable(); }
             }
             code_ptr
         })

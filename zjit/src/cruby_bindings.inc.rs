@@ -2192,8 +2192,6 @@ unsafe extern "C" {
     pub fn rb_gc_mark(obj: VALUE);
     pub fn rb_gc_mark_movable(obj: VALUE);
     pub fn rb_gc_location(obj: VALUE) -> VALUE;
-    pub fn rb_gc_enable() -> VALUE;
-    pub fn rb_gc_disable() -> VALUE;
     pub fn rb_gc_count() -> usize;
     pub fn rb_gc_register_mark_object(object: VALUE);
     pub fn rb_gc_writebarrier(old: VALUE, young: VALUE);
@@ -2329,6 +2327,8 @@ unsafe extern "C" {
         objspace: *mut ::std::os::raw::c_void,
         obj: VALUE,
     ) -> bool;
+    pub fn rb_gc_local_enable() -> VALUE;
+    pub fn rb_gc_local_disable_no_rest() -> VALUE;
     pub fn rb_gc_writebarrier_remember(obj: VALUE);
     pub fn rb_ec_stack_check(ec: *mut rb_execution_context_struct) -> ::std::os::raw::c_int;
     pub fn rb_id_table_free_items(tbl: *mut rb_id_table);
