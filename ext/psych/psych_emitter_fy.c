@@ -1,83 +1,66 @@
-#include <psych.h>
-
 #ifdef PSYCH_USE_LIBFYAML
+
 /*
- * Experimental libfyaml-backed emitter.  Only compiled when psych is built
- * with --enable-libfyaml.  Mirrors ext/psych/psych_emitter.c.
+ * Experimental emitter API on top of libfyaml.  Only compiled when psych is
+ * built with --enable-libfyaml.  No Ruby in this file.
  */
 
-#if !defined(RARRAY_CONST_PTR)
-#define RARRAY_CONST_PTR(s) (const VALUE *)RARRAY_PTR(s)
-#endif
-#if !defined(RARRAY_AREF)
-#define RARRAY_AREF(a, i) RARRAY_CONST_PTR(a)[i]
-#endif
+#include <stdio.h>
+#include <stdlib.h>
+#include <libfyaml.h>
+#include "psych_emitter.h"
 
-VALUE cPsychEmitter;
-static ID id_io;
-static ID id_write;
-static ID id_line_width;
-static ID id_indentation;
-static ID id_canonical;
-
-typedef struct {
+struct psych_emitter {
     struct fy_emitter *emit;
     struct fy_emitter_cfg cfg;
     int indent;
     int width;
-    int canonical;
-} psych_fy_emitter_t;
+    psych_write_function_t *write;
+    void *write_data;
+    const char *problem;
+};
 
-static int emitter_output(struct fy_emitter *emit, enum fy_emitter_write_type type,
-        const char *str, int len, void *userdata)
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noreturn))
+#endif
+static void out_of_memory(void)
 {
-    VALUE self = (VALUE)userdata;
-    VALUE io = rb_attr_get(self, id_io);
-    VALUE s = rb_enc_str_new(str, (rb_len_t)len, rb_utf8_encoding());
-    rb_funcall(io, id_write, 1, s);
-    return len;
+    fputs("psych: libfyaml could not allocate memory\n", stderr);
+    abort();
 }
 
-static void mark(void *ptr)
+psych_emitter_t *psych_emitter_new(void)
 {
-    psych_fy_emitter_t *e = (psych_fy_emitter_t *)ptr;
-    if (e->cfg.userdata) {
-        rb_gc_mark((VALUE)e->cfg.userdata);
+    psych_emitter_t *e = calloc(1, sizeof(psych_emitter_t));
+
+    if (!e) {
+        out_of_memory();
     }
+    e->indent = 2;
+    e->width = -1;
+
+    return e;
 }
 
-static void dealloc(void *ptr)
+void psych_emitter_free(psych_emitter_t *e)
 {
-    psych_fy_emitter_t *e = (psych_fy_emitter_t *)ptr;
     if (e->emit) {
         fy_emitter_destroy(e->emit);
     }
-    xfree(e);
+    free(e);
 }
 
-static const rb_data_type_t psych_emitter_type = {
-    "Psych/emitter",
-    {mark, dealloc, 0,},
-    0, 0,
-#ifdef RUBY_TYPED_FREE_IMMEDIATELY
-    RUBY_TYPED_FREE_IMMEDIATELY,
-#endif
-};
-
-static VALUE allocate(VALUE klass)
+/* The return value of write is ignored, as libfyaml has always done here. */
+static int emitter_output(struct fy_emitter *emit, enum fy_emitter_write_type type,
+        const char *str, int len, void *userdata)
 {
-    psych_fy_emitter_t *e;
-    VALUE obj = TypedData_Make_Struct(klass, psych_fy_emitter_t, &psych_emitter_type, e);
+    psych_emitter_t *e = userdata;
 
-    e->emit = NULL;
-    e->indent = 2;
-    e->width = -1;
-    e->canonical = 0;
-
-    return obj;
+    e->write(e->write_data, str, (size_t)len);
+    return len;
 }
 
-static unsigned int build_flags(psych_fy_emitter_t *e)
+static unsigned int build_flags(psych_emitter_t *e)
 {
     unsigned int flags = FYECF_MODE_ORIGINAL |
                          FYECF_DOC_START_MARK_AUTO | FYECF_DOC_END_MARK_AUTO;
@@ -91,9 +74,9 @@ static unsigned int build_flags(psych_fy_emitter_t *e)
     return flags;
 }
 
-/* (Re)create the underlying fy_emitter from the current option state.  Safe to
- * call before any event has been emitted. */
-static void rebuild_emitter(VALUE self, psych_fy_emitter_t *e)
+/* libfyaml takes its options when the emitter is created, so changing one
+ * creates it again.  Safe before any event has been emitted. */
+static void rebuild_emitter(psych_emitter_t *e)
 {
     if (e->emit) {
         fy_emitter_destroy(e->emit);
@@ -101,178 +84,120 @@ static void rebuild_emitter(VALUE self, psych_fy_emitter_t *e)
     }
     e->cfg.flags = build_flags(e);
     e->cfg.output = emitter_output;
-    e->cfg.userdata = (void *)self;
+    e->cfg.userdata = e;
     e->cfg.diag = NULL;
     e->emit = fy_emitter_create(&e->cfg);
     if (!e->emit) {
-        rb_raise(rb_eNoMemError, "could not create libfyaml emitter");
+        out_of_memory();
     }
 }
 
-static void do_emit(psych_fy_emitter_t *e, struct fy_event *event)
+void psych_emitter_set_output(psych_emitter_t *e, psych_write_function_t *write, void *data)
+{
+    e->write = write;
+    e->write_data = data;
+    rebuild_emitter(e);
+}
+
+int psych_emitter_line_width(const psych_emitter_t *e)
+{
+    return e->width;
+}
+
+void psych_emitter_set_line_width(psych_emitter_t *e, int width)
+{
+    e->width = width;
+    if (e->emit) rebuild_emitter(e);
+}
+
+int psych_emitter_indentation(const psych_emitter_t *e)
+{
+    return e->indent;
+}
+
+void psych_emitter_set_indentation(psych_emitter_t *e, int indentation)
+{
+    e->indent = indentation;
+    if (e->emit) rebuild_emitter(e);
+}
+
+int psych_emitter_canonical(const psych_emitter_t *e)
+{
+    return 0;
+}
+
+/* libfyaml has no canonical emit mode, so enabling it fails instead of
+ * silently producing non-canonical output. */
+int psych_emitter_set_canonical(psych_emitter_t *e, int canonical)
+{
+    if (canonical) {
+        e->problem = "canonical output is not supported by the libfyaml backend";
+        return 0;
+    }
+    return 1;
+}
+
+static int emit(psych_emitter_t *e, struct fy_event *event)
 {
     if (!event) {
-        rb_raise(rb_eRuntimeError, "libfyaml: could not create event");
+        e->problem = "libfyaml: could not create event";
+        return 0;
     }
     if (fy_emit_event(e->emit, event) != 0) {
-        rb_raise(rb_eRuntimeError, "libfyaml: emit failed");
+        e->problem = "libfyaml: emit failed";
+        return 0;
     }
+    return 1;
 }
 
-/* call-seq: Psych::Emitter.new(io, options = Psych::Emitter::OPTIONS) */
-static VALUE initialize(int argc, VALUE *argv, VALUE self)
+int psych_emitter_stream_start(psych_emitter_t *e, int encoding)
 {
-    psych_fy_emitter_t *e;
-    VALUE io, options;
-
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-
-    if (rb_scan_args(argc, argv, "11", &io, &options) == 2) {
-        e->width     = NUM2INT(rb_funcall(options, id_line_width, 0));
-        e->indent    = NUM2INT(rb_funcall(options, id_indentation, 0));
-        /* libfyaml has no canonical emit mode, so fail fast instead of
-         * silently producing non-canonical output. */
-        if (RTEST(rb_funcall(options, id_canonical, 0))) {
-            rb_raise(rb_eNotImpError,
-                     "canonical output is not supported by the libfyaml backend");
-        }
-    }
-
-    rb_ivar_set(self, id_io, io);
-    rebuild_emitter(self, e);
-
-    return self;
+    return emit(e, fy_emit_event_create(e->emit, FYET_STREAM_START));
 }
 
-static VALUE start_stream(VALUE self, VALUE encoding)
+int psych_emitter_stream_end(psych_emitter_t *e)
 {
-    psych_fy_emitter_t *e;
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-    Check_Type(encoding, T_FIXNUM);
-
-    do_emit(e, fy_emit_event_create(e->emit, FYET_STREAM_START));
-    return self;
+    return emit(e, fy_emit_event_create(e->emit, FYET_STREAM_END));
 }
 
-static VALUE end_stream(VALUE self)
+int psych_emitter_document_start(psych_emitter_t *e, const int *version,
+        const psych_tag_directive_t *tags, size_t tag_count, int implicit)
 {
-    psych_fy_emitter_t *e;
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-
-    do_emit(e, fy_emit_event_create(e->emit, FYET_STREAM_END));
-    return self;
-}
-
-struct start_document_data {
-    VALUE self;
-    VALUE version;
-    VALUE tags;
-    VALUE imp;
-    struct fy_tag *tag_storage;
-    const struct fy_tag **tag_ptrs;
-};
-
-static VALUE start_document_try(VALUE d)
-{
-    struct start_document_data *data = (struct start_document_data *)d;
-    VALUE version = data->version;
-    VALUE tags = data->tags;
-    psych_fy_emitter_t *e;
     struct fy_version ver;
-    const struct fy_version *verp = NULL;
-    VALUE guard = Qnil;
-    struct fy_event *event;
+    struct fy_tag *tag_storage = NULL;
+    const struct fy_tag **tag_ptrs = NULL;
+    size_t i;
+    int ok;
 
-    TypedData_Get_Struct(data->self, psych_fy_emitter_t, &psych_emitter_type, e);
-    Check_Type(version, T_ARRAY);
-
-    if (RARRAY_LEN(version) >= 2) {
-        ver.major = NUM2INT(rb_ary_entry(version, 0));
-        ver.minor = NUM2INT(rb_ary_entry(version, 1));
-        verp = &ver;
+    if (version) {
+        ver.major = version[0];
+        ver.minor = version[1];
     }
 
-    if (RTEST(tags)) {
-        rb_encoding *encoding = rb_utf8_encoding();
-        rb_len_t i, len;
-        Check_Type(tags, T_ARRAY);
-        len = RARRAY_LEN(tags);
-        if (len > 0) {
-            rb_len_t count;
-
-            /* Convert every tag before taking any pointer: to_str can run
-             * arbitrary code, and the converted strings must stay reachable. */
-            guard = rb_ary_new_capa(len * 2);
-            for (i = 0; i < len && i < RARRAY_LEN(tags); i++) {
-                VALUE tuple = RARRAY_AREF(tags, i);
-                VALUE name, value;
-                Check_Type(tuple, T_ARRAY);
-                if (RARRAY_LEN(tuple) < 2) {
-                    rb_raise(rb_eRuntimeError, "tag tuple must be of length 2");
-                }
-                name  = RARRAY_AREF(tuple, 0);
-                value = RARRAY_AREF(tuple, 1);
-                StringValue(name);
-                StringValue(value);
-                rb_ary_push(guard, rb_str_export_to_enc(name, encoding));
-                rb_ary_push(guard, rb_str_export_to_enc(value, encoding));
-            }
-
-            count = RARRAY_LEN(guard) / 2;
-            data->tag_storage = xcalloc((size_t)count + 1, sizeof(struct fy_tag));
-            data->tag_ptrs = xcalloc((size_t)count + 1, sizeof(struct fy_tag *));
-            for (i = 0; i < count; i++) {
-                VALUE name = RARRAY_AREF(guard, i * 2);
-                VALUE value = RARRAY_AREF(guard, i * 2 + 1);
-                data->tag_storage[i].handle = StringValueCStr(name);
-                data->tag_storage[i].prefix = StringValueCStr(value);
-                data->tag_ptrs[i] = &data->tag_storage[i];
-            }
-            data->tag_ptrs[count] = NULL;
+    if (tag_count > 0) {
+        tag_storage = calloc(tag_count, sizeof(struct fy_tag));
+        tag_ptrs = calloc(tag_count + 1, sizeof(struct fy_tag *));
+        if (!tag_storage || !tag_ptrs) {
+            out_of_memory();
+        }
+        for (i = 0; i < tag_count; i++) {
+            tag_storage[i].handle = tags[i].handle;
+            tag_storage[i].prefix = tags[i].prefix;
+            tag_ptrs[i] = &tag_storage[i];
         }
     }
 
-    event = fy_emit_event_create(e->emit, FYET_DOCUMENT_START,
-            data->imp ? 1 : 0, verp, data->tag_ptrs);
+    ok = emit(e, fy_emit_event_create(e->emit, FYET_DOCUMENT_START,
+                implicit, version ? &ver : NULL, tag_ptrs));
+    free(tag_storage);
+    free(tag_ptrs);
 
-    do_emit(e, event);
-    RB_GC_GUARD(guard);
-
-    return data->self;
+    return ok;
 }
 
-static VALUE start_document_ensure(VALUE d)
+int psych_emitter_document_end(psych_emitter_t *e, int implicit)
 {
-    struct start_document_data *data = (struct start_document_data *)d;
-
-    xfree(data->tag_storage);
-    xfree(data->tag_ptrs);
-
-    return Qnil;
-}
-
-static VALUE start_document(VALUE self, VALUE version, VALUE tags, VALUE imp)
-{
-    struct start_document_data data = {
-        .self = self,
-        .version = version,
-        .tags = tags,
-        .imp = imp,
-        .tag_storage = NULL,
-        .tag_ptrs = NULL,
-    };
-
-    return rb_ensure(start_document_try, (VALUE)&data,
-                     start_document_ensure, (VALUE)&data);
-}
-
-static VALUE end_document(VALUE self, VALUE imp)
-{
-    psych_fy_emitter_t *e;
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-
-    do_emit(e, fy_emit_event_create(e->emit, FYET_DOCUMENT_END, imp ? 1 : 0));
-    return self;
+    return emit(e, fy_emit_event_create(e->emit, FYET_DOCUMENT_END, implicit));
 }
 
 static enum fy_scalar_style psych_to_fyss(int style, int plain, int quoted)
@@ -303,207 +228,54 @@ static enum fy_node_style psych_to_fyns(int style)
     }
 }
 
-static VALUE scalar(VALUE self, VALUE value, VALUE anchor, VALUE tag,
-        VALUE plain, VALUE quoted, VALUE style)
+int psych_emitter_scalar(psych_emitter_t *e, const char *value, size_t length,
+        const char *anchor, const char *tag, int plain_implicit, int quoted_implicit, int style)
 {
-    psych_fy_emitter_t *e;
-    rb_encoding *encoding = rb_utf8_encoding();
-
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-    Check_Type(value, T_STRING);
-
-    value = rb_str_export_to_enc(value, encoding);
-    if (!NIL_P(anchor)) { Check_Type(anchor, T_STRING); anchor = rb_str_export_to_enc(anchor, encoding); }
-    if (!NIL_P(tag))    { Check_Type(tag, T_STRING);    tag    = rb_str_export_to_enc(tag, encoding); }
-
-    enum fy_scalar_style fyss = psych_to_fyss(NUM2INT(style), RTEST(plain), RTEST(quoted));
-
     /* libyaml omits the tag when plain_implicit (or quoted_implicit) is set,
      * since the value resolves to that tag on reload.  fy_emit_event_create()
      * has no implicit flag and would always print the tag (e.g. nil as
      * "!<tag:yaml.org,2002:null>"), so drop it here to match. */
-    int emit_tag = !NIL_P(tag) && !RTEST(plain) && !RTEST(quoted);
+    int emit_tag = tag && !plain_implicit && !quoted_implicit;
 
-    struct fy_event *event = fy_emit_event_create(e->emit, FYET_SCALAR,
-            fyss,
-            RSTRING_PTR(value), (size_t)RSTRING_LEN(value),
-            NIL_P(anchor) ? NULL : StringValueCStr(anchor),
-            emit_tag ? StringValueCStr(tag) : NULL);
-
-    do_emit(e, event);
-    RB_GC_GUARD(value);
-    RB_GC_GUARD(anchor);
-    RB_GC_GUARD(tag);
-    return self;
+    return emit(e, fy_emit_event_create(e->emit, FYET_SCALAR,
+                psych_to_fyss(style, plain_implicit, quoted_implicit),
+                value, length, anchor, emit_tag ? tag : NULL));
 }
 
-static VALUE start_sequence(VALUE self, VALUE anchor, VALUE tag,
-        VALUE implicit, VALUE style)
+/* An implicit tag can be omitted, matching libyaml; emitting it anyway would
+ * print a redundant (often verbose) tag. */
+int psych_emitter_sequence_start(psych_emitter_t *e, const char *anchor,
+        const char *tag, int implicit, int style)
 {
-    psych_fy_emitter_t *e;
-    rb_encoding *encoding = rb_utf8_encoding();
-    int node_style = NUM2INT(style);
-
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-
-    if (!NIL_P(anchor)) { Check_Type(anchor, T_STRING); anchor = rb_str_export_to_enc(anchor, encoding); }
-    if (!NIL_P(tag))    { Check_Type(tag, T_STRING);    tag    = rb_str_export_to_enc(tag, encoding); }
-
-    /* An implicit tag can be omitted, matching libyaml; emitting it anyway
-     * would print a redundant (often verbose) tag. */
-    int emit_tag = !NIL_P(tag) && !RTEST(implicit);
-
-    struct fy_event *event = fy_emit_event_create(e->emit, FYET_SEQUENCE_START,
-            psych_to_fyns(node_style),
-            NIL_P(anchor) ? NULL : StringValueCStr(anchor),
-            emit_tag ? StringValueCStr(tag) : NULL);
-
-    do_emit(e, event);
-    RB_GC_GUARD(anchor);
-    RB_GC_GUARD(tag);
-    return self;
+    return emit(e, fy_emit_event_create(e->emit, FYET_SEQUENCE_START,
+                psych_to_fyns(style), anchor, implicit ? NULL : tag));
 }
 
-static VALUE end_sequence(VALUE self)
+int psych_emitter_sequence_end(psych_emitter_t *e)
 {
-    psych_fy_emitter_t *e;
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-
-    do_emit(e, fy_emit_event_create(e->emit, FYET_SEQUENCE_END));
-    return self;
+    return emit(e, fy_emit_event_create(e->emit, FYET_SEQUENCE_END));
 }
 
-static VALUE start_mapping(VALUE self, VALUE anchor, VALUE tag,
-        VALUE implicit, VALUE style)
+int psych_emitter_mapping_start(psych_emitter_t *e, const char *anchor,
+        const char *tag, int implicit, int style)
 {
-    psych_fy_emitter_t *e;
-    rb_encoding *encoding = rb_utf8_encoding();
-    int node_style = NUM2INT(style);
-
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-
-    if (!NIL_P(anchor)) { Check_Type(anchor, T_STRING); anchor = rb_str_export_to_enc(anchor, encoding); }
-    if (!NIL_P(tag))    { Check_Type(tag, T_STRING);    tag    = rb_str_export_to_enc(tag, encoding); }
-
-    /* An implicit tag can be omitted, matching libyaml; emitting it anyway
-     * would print a redundant (often verbose) tag. */
-    int emit_tag = !NIL_P(tag) && !RTEST(implicit);
-
-    struct fy_event *event = fy_emit_event_create(e->emit, FYET_MAPPING_START,
-            psych_to_fyns(node_style),
-            NIL_P(anchor) ? NULL : StringValueCStr(anchor),
-            emit_tag ? StringValueCStr(tag) : NULL);
-
-    do_emit(e, event);
-    RB_GC_GUARD(anchor);
-    RB_GC_GUARD(tag);
-    return self;
+    return emit(e, fy_emit_event_create(e->emit, FYET_MAPPING_START,
+                psych_to_fyns(style), anchor, implicit ? NULL : tag));
 }
 
-static VALUE end_mapping(VALUE self)
+int psych_emitter_mapping_end(psych_emitter_t *e)
 {
-    psych_fy_emitter_t *e;
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-
-    do_emit(e, fy_emit_event_create(e->emit, FYET_MAPPING_END));
-    return self;
+    return emit(e, fy_emit_event_create(e->emit, FYET_MAPPING_END));
 }
 
-static VALUE alias(VALUE self, VALUE anchor)
+int psych_emitter_alias(psych_emitter_t *e, const char *anchor)
 {
-    psych_fy_emitter_t *e;
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-
-    Check_Type(anchor, T_STRING);
-    anchor = rb_str_export_to_enc(anchor, rb_utf8_encoding());
-
-    do_emit(e, fy_emit_event_create(e->emit, FYET_ALIAS, StringValueCStr(anchor)));
-    RB_GC_GUARD(anchor);
-    return self;
+    return emit(e, fy_emit_event_create(e->emit, FYET_ALIAS, anchor));
 }
 
-static VALUE set_canonical(VALUE self, VALUE style)
+const char *psych_emitter_error_problem(const psych_emitter_t *e)
 {
-    /* libfyaml has no canonical emit mode, so reject enabling it rather than
-     * pretending to honor the request. */
-    if (RTEST(style)) {
-        rb_raise(rb_eNotImpError,
-                 "canonical output is not supported by the libfyaml backend");
-    }
-    return style;
-}
-
-static VALUE canonical(VALUE self)
-{
-    psych_fy_emitter_t *e;
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-    return e->canonical ? Qtrue : Qfalse;
-}
-
-static VALUE set_indentation(VALUE self, VALUE level)
-{
-    psych_fy_emitter_t *e;
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-    e->indent = NUM2INT(level);
-    rebuild_emitter(self, e);
-    return level;
-}
-
-static VALUE indentation(VALUE self)
-{
-    psych_fy_emitter_t *e;
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-    return INT2NUM(e->indent);
-}
-
-static VALUE line_width(VALUE self)
-{
-    psych_fy_emitter_t *e;
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-    return INT2NUM(e->width);
-}
-
-static VALUE set_line_width(VALUE self, VALUE width)
-{
-    psych_fy_emitter_t *e;
-    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
-    e->width = NUM2INT(width);
-    rebuild_emitter(self, e);
-    return width;
-}
-
-void Init_psych_emitter(void)
-{
-#undef rb_intern
-    VALUE psych     = rb_define_module("Psych");
-    VALUE handler   = rb_define_class_under(psych, "Handler", rb_cObject);
-    cPsychEmitter   = rb_define_class_under(psych, "Emitter", handler);
-
-    rb_define_alloc_func(cPsychEmitter, allocate);
-
-    rb_define_method(cPsychEmitter, "initialize", initialize, -1);
-    rb_define_method(cPsychEmitter, "start_stream", start_stream, 1);
-    rb_define_method(cPsychEmitter, "end_stream", end_stream, 0);
-    rb_define_method(cPsychEmitter, "start_document", start_document, 3);
-    rb_define_method(cPsychEmitter, "end_document", end_document, 1);
-    rb_define_method(cPsychEmitter, "scalar", scalar, 6);
-    rb_define_method(cPsychEmitter, "start_sequence", start_sequence, 4);
-    rb_define_method(cPsychEmitter, "end_sequence", end_sequence, 0);
-    rb_define_method(cPsychEmitter, "start_mapping", start_mapping, 4);
-    rb_define_method(cPsychEmitter, "end_mapping", end_mapping, 0);
-    rb_define_method(cPsychEmitter, "alias", alias, 1);
-    rb_define_method(cPsychEmitter, "canonical", canonical, 0);
-    rb_define_method(cPsychEmitter, "canonical=", set_canonical, 1);
-    rb_define_method(cPsychEmitter, "indentation", indentation, 0);
-    rb_define_method(cPsychEmitter, "indentation=", set_indentation, 1);
-    rb_define_method(cPsychEmitter, "line_width", line_width, 0);
-    rb_define_method(cPsychEmitter, "line_width=", set_line_width, 1);
-
-    id_io          = rb_intern("io");
-    id_write       = rb_intern("write");
-    id_line_width  = rb_intern("line_width");
-    id_indentation = rb_intern("indentation");
-    id_canonical   = rb_intern("canonical");
+    return e->problem;
 }
 
 #endif /* PSYCH_USE_LIBFYAML */
