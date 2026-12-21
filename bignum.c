@@ -3261,8 +3261,17 @@ static VALUE
 bignorm(VALUE x)
 {
     if (RB_BIGNUM_TYPE_P(x)) {
+        VALUE big = x;
         x = bigfixize(x);
-        if (!FIXNUM_P(x)) bigtrunc(x);
+        if (FIXNUM_P(x)) {
+            /* The bignum is discarded in favor of the fixnum; hide it so
+             * that any lingering use of it is easy to spot. */
+            RBASIC_CLEAR_CLASS(big);
+        }
+        else {
+            bigtrunc(x);
+        }
+        RUBY_ASSERT(rb_big_normalized_p(x));
     }
     return x;
 }
@@ -3271,6 +3280,41 @@ VALUE
 rb_big_norm(VALUE x)
 {
     return bignorm(x);
+}
+
+/* Returns whether bignorm(x) would be a no-op: x is a fixnum, or a bignum
+ * with no leading zero digits whose value does not fit in a fixnum.  Unlike
+ * bignorm(), this does not modify x.  Mirrors bigfixize() and bigtrunc(). */
+bool
+rb_big_normalized_p(VALUE x)
+{
+    if (FIXNUM_P(x)) return true;
+    RUBY_ASSERT(RB_BIGNUM_TYPE_P(x));
+
+    size_t n = BIGNUM_LEN(x);
+    const BDIGIT *ds = BDIGITS(x);
+
+    /* bigtrunc() would shrink it (or bigfixize() would return 0) */
+    if (n == 0 || ds[n-1] == 0) return false;
+
+    /* bigfixize() would return a fixnum */
+#if SIZEOF_BDIGIT < SIZEOF_LONG
+    if (sizeof(long)/SIZEOF_BDIGIT < n) return true;
+    unsigned long u = 0;
+    while (n--) {
+        u = (unsigned long)(BIGUP(u) + ds[n]);
+    }
+#else /* SIZEOF_BDIGIT >= SIZEOF_LONG */
+    if (1 < n) return true;
+    BDIGIT u = ds[0];
+#endif
+
+    if (BIGNUM_POSITIVE_P(x)) {
+        return !POSFIXABLE(u);
+    }
+    else {
+        return !(u <= -FIXNUM_MIN);
+    }
 }
 
 VALUE
