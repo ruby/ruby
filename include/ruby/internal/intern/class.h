@@ -295,6 +295,7 @@ VALUE rb_obj_singleton_methods(int argc, const VALUE *argv, VALUE obj);
  * @param[in]   func   The method body.
  * @param[in]   arity  The number of parameters.  See @ref defmethod.
  * @note        There are in fact 18 different prototypes for func.
+ * @ingroup     defmethod
  * @see         ::ruby::backward::cxxanyargs::define_method::rb_define_method_id
  */
 void rb_define_method_id(VALUE klass, ID mid, VALUE (*func)(ANYARGS), int arity);
@@ -333,6 +334,7 @@ RBIMPL_ATTR_NONNULL(())
  * @param[in]   func   The method body.
  * @param[in]   arity  The number of parameters.  See @ref defmethod.
  * @note        There are in fact 18 different prototypes for func.
+ * @ingroup     defmethod
  * @see         ::ruby::backward::cxxanyargs::define_method::rb_define_protected_method
  */
 void rb_define_protected_method(VALUE klass, const char *mid, VALUE (*func)(ANYARGS), int arity);
@@ -346,6 +348,7 @@ RBIMPL_ATTR_NONNULL(())
  * @param[in]   func   The method body.
  * @param[in]   arity  The number of parameters.  See @ref defmethod.
  * @note        There are in fact 18 different prototypes for func.
+ * @ingroup     defmethod
  * @see         ::ruby::backward::cxxanyargs::define_method::rb_define_protected_method
  */
 void rb_define_private_method(VALUE klass, const char *mid, VALUE (*func)(ANYARGS), int arity);
@@ -359,6 +362,7 @@ RBIMPL_ATTR_NONNULL(())
  * @param[in]   func   The method body.
  * @param[in]   arity  The number of parameters.  See @ref defmethod.
  * @note        There are in fact 18 different prototypes for func.
+ * @ingroup     defmethod
  * @see         ::ruby::backward::cxxanyargs::define_method::rb_define_singleton_method
  */
 void rb_define_singleton_method(VALUE obj, const char *mid, VALUE(*func)(ANYARGS), int arity);

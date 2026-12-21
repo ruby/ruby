@@ -25,6 +25,9 @@
  * #ANYARGS for storages but why not check the consistencies if possible.  With
  * those complex macro overlays defined in  this header file, use of a function
  * pointer gets checked against the corresponding arity argument.
+ * @see @ref defmethod
+ *
+ * @internal
  *
  * ### Q&A ###
  *
@@ -341,7 +344,7 @@ RBIMPL_ANYARGS_DECL(rb_define_method, VALUE, const char *)
 #define rb_define_module_function(mod, mid, func, arity)    RBIMPL_ANYARGS_DISPATCH_rb_define_module_function((arity), (func))((mod), (mid), (func), (arity))
 
 /**
- * @brief  Defines ::rb_mKerbel \#mid.
+ * @brief  Defines ::rb_mKernel \#mid.
  * @see    ::rb_define_global_function
  * @param  mid    Name of the defining method.
  * @param  func   Implementation of ::rb_mKernel \#mid.

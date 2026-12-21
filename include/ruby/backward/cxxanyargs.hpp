@@ -10,6 +10,7 @@
 ///             meant to  be a backwards  compatibility shim.  Please  stick to
 ///             C++ 98 and never use newer features, like `constexpr`.
 /// @brief      Provides old prototypes for C++ programs.
+/// @see        @ref defmethod
 #include "ruby/internal/config.h"
 #include "ruby/internal/intern/class.h"
 #include "ruby/internal/intern/cont.h"
@@ -651,7 +652,7 @@ struct rb_define_global_function  : public driver0<const char *, ::rb_define_glo
 /// @copydetails  #rb_define_method
 #define rb_define_protected_method(klass, mid, func, arity) ::ruby::backward::cxxanyargs::define_method::rb_define_protected_method::specific<arity>::define(klass, mid, func)
 
-/// @brief        Defines klass.mid.(klass, mid, func, arity)
+/// @brief        Defines a singleton method on klass.
 /// @copydetails  #rb_define_method
 #define rb_define_singleton_method(klass, mid, func, arity) ::ruby::backward::cxxanyargs::define_method::rb_define_singleton_method::specific<arity>::define(klass, mid, func)
 
@@ -663,6 +664,7 @@ struct rb_define_global_function  : public driver0<const char *, ::rb_define_glo
 /// @param mid    Name of the defining method.
 /// @param func   Implementation of \#mid.
 /// @param arity  Arity of \#mid.
+/// @see @ref defmethod
 #define rb_define_global_function(mid, func, arity)         ::ruby::backward::cxxanyargs::define_method::rb_define_global_function::specific<arity>::define(mid, func)
 
 }}}}}
