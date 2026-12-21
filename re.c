@@ -5417,12 +5417,17 @@ rb_reg_quote(VALUE str)
     int c, clen;
     int ascii_only = rb_enc_str_asciionly_p(str);
 
+# define NEXT_LEN(clen, p, pend, enc) ( \
+    MBCLEN_CHARFOUND_P(clen = rb_enc_precise_mbclen(p, pend, enc)) ? \
+    MBCLEN_CHARFOUND_LEN(clen) : \
+    (rb_raise(rb_eRegexpError, "invalid multibyte character"), 0))
+
     s = RSTRING_PTR(str);
     send = s + RSTRING_LEN(str);
     while (s < send) {
         c = rb_enc_ascget(s, send, &clen, enc);
         if (c == -1) {
-            s += mbclen(s, send, enc);
+            s += NEXT_LEN(clen, s, send, enc);
             continue;
         }
         switch (c) {
@@ -5459,7 +5464,7 @@ rb_reg_quote(VALUE str)
     while (s < send) {
         c = rb_enc_ascget(s, send, &clen, enc);
         if (c == -1) {
-            int n = mbclen(s, send, enc);
+            int n = NEXT_LEN(clen, s, send, enc);
 
             while (n--)
                 *t++ = *s++;
