@@ -128,11 +128,12 @@ VALUE rb_enc_interned_str_cstr(const char *ptr, rb_encoding *enc);
  * invalid and/or broken.   This routine would scan from the  beginning til the
  * end, byte by byte, to seek out character boundaries.  Could be super slow.
  *
- * @param[in]  head  Leftmost pointer to the string.
- * @param[in]  tail  Rightmost pointer to the string.
+ * @param[in]  head  Pointer to the first byte of the string.
+ * @param[in]  tail  Pointer just past the last byte of the string.
  * @param[in]  enc   Encoding of the string.
- * @return     Number of characters exist in  `head` .. `tail`.  The definition
- *             of "character" depends on the passed `enc`.
+ * @return     Number   of  characters   from  `head`   (included)  to   `tail`
+ *             (excluded).  The definition of "character" depends on the passed
+ *             `enc`.
  */
 rb_len_t rb_enc_strlen(const char *head, const char *tail, rb_encoding *enc);
 
