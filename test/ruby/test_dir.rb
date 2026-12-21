@@ -258,9 +258,12 @@ class TestDir < Test::Unit::TestCase
     d = Dir.new(@root).freeze
     assert_raise(FrozenError) { d.send(:initialize, "/") }
     assert_equal(@root, d.path)
+    d.close
 
     d = Dir.allocate.freeze
     assert_raise(FrozenError) { d.send(:initialize, @root) }
+  ensure
+    d&.close
   end
 
   def test_reinitialize_while_iterating
