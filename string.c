@@ -12169,9 +12169,6 @@ tr_setup_table(VALUE str, char stable[TR_TABLE_SIZE], int first,
         }
         stable[TR_TABLE_MAX] = cflag;
     }
-    else if (stable[TR_TABLE_MAX] && !cflag) {
-        stable[TR_TABLE_MAX] = 0;
-    }
     for (i=0; i<TR_TABLE_MAX; i++) {
         buf[i] = cflag;
     }
@@ -12199,6 +12196,12 @@ tr_setup_table(VALUE str, char stable[TR_TABLE_SIZE], int first,
                 rb_hash_aset(table, key, Qtrue);
             }
         }
+    }
+    /* Narrowing the default for characters beyond stable[] has to happen after
+     * the loop above, which needs the previous value to tell whether the
+     * accumulated set can still contain such characters. */
+    if (!first && stable[TR_TABLE_MAX] && !cflag) {
+        stable[TR_TABLE_MAX] = 0;
     }
     for (i=0; i<TR_TABLE_MAX; i++) {
         stable[i] = stable[i] && buf[i];
