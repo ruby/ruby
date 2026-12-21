@@ -9761,10 +9761,9 @@ rb_io_buffer_init(struct rb_io_internal_buffer *buf)
     buf->capa = 0;
 }
 
-static inline rb_io_t *
-rb_io_fptr_new(void)
+static inline void
+rb_io_fptr_init(rb_io_t *fp)
 {
-    rb_io_t *fp = ALLOC(rb_io_t);
     fp->self = Qnil;
     fp->fd = -1;
     fp->stdio_file = NULL;
@@ -9793,23 +9792,34 @@ rb_io_fptr_new(void)
     fp->closing_ec = NULL;
     fp->wakeup_mutex = Qnil;
     fp->fork_generation = GET_VM()->fork_gen;
+}
+
+static inline rb_io_t *
+rb_io_fptr_new(void)
+{
+    rb_io_t *fp = ALLOC(rb_io_t);
+    rb_io_fptr_init(fp);
     return fp;
 }
 
 rb_io_t *
 rb_io_make_open_file(VALUE obj)
 {
-    rb_io_t *fp = 0;
+    rb_io_t *fp;
 
     Check_Type(obj, T_FILE);
     if (RFILE(obj)->fptr) {
         rb_io_close(obj);
-        rb_io_fptr_finalize(RFILE(obj)->fptr);
-        RFILE(obj)->fptr = 0;
+        fp = RFILE(obj)->fptr;
+        /* Methods may still hold fp across a block call, so reset it in place instead of freeing it. */
+        rb_io_fptr_cleanup_all(fp);
+        rb_io_fptr_init(fp);
     }
-    fp = rb_io_fptr_new();
+    else {
+        fp = rb_io_fptr_new();
+        RFILE(obj)->fptr = fp;
+    }
     fp->self = obj;
-    RFILE(obj)->fptr = fp;
     return fp;
 }
 
