@@ -4787,7 +4787,7 @@ mod hir_opt_tests {
           PatchPoint NoEPEscape(test)
           PatchPoint NoSingletonClass(Module@0x1010)
           PatchPoint MethodRedefined(Module@0x1010, name@0x1018, cme:0x1020)
-          v34:StringExact|NilClass = CCall v14, :Module#name@0x1048
+          v34:String|NilClass = CCall v14, :Module#name@0x1048
           v24:Fixnum[1] = Const Value(1)
           CheckInterrupts
           Return v24
@@ -22979,7 +22979,7 @@ mod hir_opt_tests {
           v30:ClassSubclass[C@0x1008] = Const Value(VALUE(0x1008))
           PatchPoint NoEPEscape(test)
           PatchPoint MethodRedefined(#<Class:C>@0x1040, name@0x1048, cme:0x1050)
-          v34:StringExact|NilClass = CCall v30, :Module#name@0x1078
+          v34:String|NilClass = CCall v30, :Module#name@0x1078
           CheckInterrupts
           Return v34
         ");
