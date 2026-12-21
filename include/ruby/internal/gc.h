@@ -561,8 +561,8 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
  * This  is  the  implementation  of  #RB_OBJ_WRITE().   People  don't  use  it
  * directly.
  *
- * @param[in]   old    An object that points to `young`.
- * @param[out]  young  An object that is referenced from `old`.
+ * @param[in]  old    An object that points to `young`.
+ * @param[in]  young  An object that is referenced from `old`.
  */
 void rb_gc_writebarrier(VALUE old, VALUE young);
 
