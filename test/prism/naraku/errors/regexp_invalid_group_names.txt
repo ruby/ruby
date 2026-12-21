@@ -1,0 +1,13 @@
+/(?<1a>x)/
+    ^~ invalid group name: /(?<1a>x)/
+/(?<-a>x)/
+    ^~ invalid group name: /(?<-a>x)/
+/(?'1a'x)/
+    ^~ invalid group name: /(?'1a'x)/
+/(?''x)/
+ ^~~~ empty group name: /(?''x)/
+/(?<a)b>x)/
+ ^~~ unterminated group name: /(?<a)b>x)/
+/(?<a/
+ ^~~ unterminated group name: /(?<a/
+

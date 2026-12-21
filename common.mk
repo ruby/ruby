@@ -106,6 +106,7 @@ LIBPRISM_OBJS = \
 		prism/diagnostic.$(OBJEXT) \
 		prism/double.$(OBJEXT) \
 		prism/encoding.$(OBJEXT) \
+		prism/encoding_naraku.$(OBJEXT) \
 		prism/errors_format.$(OBJEXT) \
 		prism/integer.$(OBJEXT) \
 		prism/json.$(OBJEXT) \
@@ -119,6 +120,7 @@ LIBPRISM_OBJS = \
 		prism/prettyprint.$(OBJEXT) \
 		prism/prism.$(OBJEXT) \
 		prism/regexp.$(OBJEXT) \
+		prism/regexp_naraku.$(OBJEXT) \
 		prism/serialize.$(OBJEXT) \
 		prism/source.$(OBJEXT) \
 		prism/static_literals.$(OBJEXT) \
@@ -140,6 +142,160 @@ PRISM_OBJS = $(LIBPRISM_OBJS) $(EXTPRISM_OBJS)
 # sources before the generated headers exist.
 $(LIBPRISM_OBJS): $(srcdir)/prism/ast.h $(srcdir)/prism/internal/diagnostic.h
 
+NARAKU_BUILD_DIR = naraku
+
+# The objects of Naraku (naraku/, synced by tool/sync_default_gems.rb) that
+# prism needs (NARAKU_PRISM_BUILD_SOURCES in naraku/prism_sources.mk), built
+# into libruby when configured with --with-naraku (NARAKU_PRISM_OBJS), which
+# also builds prism with PRISM_BUILD_NARAKU.
+LIBNARAKU_PRISM_OBJS = \
+		naraku/src/arena.$(OBJEXT) \
+		naraku/src/encoding/char_name_ascii.$(OBJEXT) \
+		naraku/src/encoding/charset/constant_start.$(OBJEXT) \
+		naraku/src/encoding/charset/unicode_upper_or_title.$(OBJEXT) \
+		naraku/src/encoding/scheme/encode.$(OBJEXT) \
+		naraku/src/encoding/scheme/info.$(OBJEXT) \
+		naraku/src/encoding/scheme/next.$(OBJEXT) \
+		naraku/src/prism/error.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_ascii.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_big5_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_big5_hkscs_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_big5_uao_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_cp949_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_emacs_mule_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_euc_jp_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_euc_kr_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_euc_tw_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_gb12345_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_gb18030_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_gb2312_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_gbk_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_10_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_11_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_13_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_14_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_15_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_16_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_1_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_2_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_3_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_4_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_5_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_6_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_7_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_8_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_iso_8859_9_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_koi8_r_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_koi8_u_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_shift_jis_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_windows_1250_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_windows_1251_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_windows_1252_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_windows_1253_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_windows_1254_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_windows_1255_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_windows_1256_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_windows_1257_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_windows_31j_compat.$(OBJEXT) \
+		naraku/src/prism/generated/constant_start_windows_874_compat.$(OBJEXT) \
+		naraku/src/prism/others.$(OBJEXT) \
+		naraku/src/prism/prism.$(OBJEXT) \
+		naraku/src/prism/regexp.$(OBJEXT) \
+		naraku/src/syntax/captures.$(OBJEXT) \
+		naraku/src/syntax/lex.$(OBJEXT) \
+		naraku/src/syntax/parse_light.$(OBJEXT) \
+		naraku/src/syntax/parser_state.$(OBJEXT) \
+		naraku/src/syntax/pbuf.$(OBJEXT) \
+		$(empty)
+
+# The other objects of Naraku built into libruby when configured with
+# --with-naraku (NARAKU_OBJS): the rest of the common sources, the light
+# parser that checks the regexp literals, the parser, the matching, the
+# compiler and the API of Onigmo (NARAKU_COMMON_SOURCES,
+# NARAKU_LIGHT_PARSER_SOURCES, NARAKU_SYNTAX_SOURCES, NARAKU_ENGINE_SOURCES,
+# NARAKU_COMPILER_SOURCES and NARAKU_ONIGMO_SOURCES in naraku/sources.mk), and
+# the sources of the builtin encodings (ASCII-8BIT, US-ASCII and UTF-8) with
+# their structures of the API of Onigmo.  The sources of the other encodings
+# are built into the encoding libraries (enc/depend).
+LIBNARAKU_OBJS = \
+		naraku/src/compiler/compiler.$(OBJEXT) \
+		naraku/src/compiler/pattern.$(OBJEXT) \
+		naraku/src/compiler/program_of.$(OBJEXT) \
+		naraku/src/encoding/char_name.$(OBJEXT) \
+		naraku/src/encoding/charset/generated/case_maps_ascii.$(OBJEXT) \
+		naraku/src/encoding/charset/generated/charset_ascii.$(OBJEXT) \
+		naraku/src/encoding/charset/mapped.$(OBJEXT) \
+		naraku/src/encoding/charset/table.$(OBJEXT) \
+		naraku/src/encoding/charset/unicode.$(OBJEXT) \
+		naraku/src/encoding/charset/unicode_ctype.$(OBJEXT) \
+		naraku/src/encoding/encoding.$(OBJEXT) \
+		naraku/src/encoding/generated/encoding_ascii_8bit.$(OBJEXT) \
+		naraku/src/encoding/generated/encoding_us_ascii.$(OBJEXT) \
+		naraku/src/encoding/generated/encoding_utf_8.$(OBJEXT) \
+		naraku/src/encoding/grapheme.$(OBJEXT) \
+		naraku/src/encoding/normalize.$(OBJEXT) \
+		naraku/src/encoding/prop.$(OBJEXT) \
+		naraku/src/encoding/scheme/head.$(OBJEXT) \
+		naraku/src/encoding/scheme/sequence.$(OBJEXT) \
+		naraku/src/encoding/string_prop.$(OBJEXT) \
+		naraku/src/engine/bytes.$(OBJEXT) \
+		naraku/src/engine/dfa.$(OBJEXT) \
+		naraku/src/engine/finding.$(OBJEXT) \
+		naraku/src/engine/matching.$(OBJEXT) \
+		naraku/src/engine/memo.$(OBJEXT) \
+		naraku/src/engine/pike.$(OBJEXT) \
+		naraku/src/engine/pike_find.$(OBJEXT) \
+		naraku/src/engine/program.$(OBJEXT) \
+		naraku/src/engine/program_cache.$(OBJEXT) \
+		naraku/src/engine/vm.$(OBJEXT) \
+		naraku/src/engine/vm_find.$(OBJEXT) \
+		naraku/src/error.$(OBJEXT) \
+		naraku/src/onigmo/api.$(OBJEXT) \
+		naraku/src/onigmo/encoding.$(OBJEXT) \
+		naraku/src/onigmo/generated/encoding_ascii_8bit.$(OBJEXT) \
+		naraku/src/onigmo/generated/encoding_us_ascii.$(OBJEXT) \
+		naraku/src/onigmo/generated/encoding_utf_8.$(OBJEXT) \
+		naraku/src/syntax/nodes.$(OBJEXT) \
+		naraku/src/syntax/parse.$(OBJEXT) \
+		naraku/src/syntax/postprocess.$(OBJEXT) \
+		$(empty)
+
+# The flags of the preprocessor for Naraku (NARAKU_CPPFLAGS, when configured
+# with --with-naraku; enc/Makefile.in has the same but the last): its headers,
+# the default visibility for the data in the common sources that the sources
+# of the encodings in the encoding libraries refer to, and for the API of
+# Onigmo that the extension libraries call, and the clock, the interrupt
+# check and the timeout of Ruby for the matchings by the API of Onigmo
+# (naraku_onigmo_xcheck.h).
+LIBNARAKU_CPPFLAGS = -I$(srcdir)/naraku/include \
+		-DNARAKU_SHARED_DATA='__attribute__((__visibility__("default"))) extern' \
+		-DONIG_EXTERN='__attribute__((__visibility__("default"))) extern' \
+		-DNARAKU_ONIGMO_XCHECK
+
+# The headers of Naraku that ruby/onigmo.h includes when configured with
+# --with-naraku (NARAKU_HDRS), for the extension libraries.
+LIBNARAKU_HDRS = $(arch_hdrdir)/naraku_onigmo.h $(arch_hdrdir)/naraku/common.h
+
+$(arch_hdrdir)/naraku_onigmo.h: $(srcdir)/naraku/include/naraku_onigmo.h
+	$(Q) $(MAKEDIRS) $(@D)
+	$(Q) $(CP) $(srcdir)/naraku/include/naraku_onigmo.h $@
+
+$(arch_hdrdir)/naraku/common.h: $(srcdir)/naraku/include/naraku/common.h
+	$(Q) $(MAKEDIRS) $(@D)
+	$(Q) $(CP) $(srcdir)/naraku/include/naraku/common.h $@
+
+# The objects of Regexp and of Onigmo (RE_OBJS, when configured without
+# --with-naraku).
+ONIGMO_RE_OBJS = \
+		re.$(OBJEXT) \
+		regcomp.$(OBJEXT) \
+		regenc.$(OBJEXT) \
+		regerror.$(OBJEXT) \
+		regexec.$(OBJEXT) \
+		regparse.$(OBJEXT) \
+		regsyntax.$(OBJEXT) \
+		$(empty)
+
 COMMONOBJS    = \
 		array.$(OBJEXT) \
 		ast.$(OBJEXT) \
@@ -156,7 +312,7 @@ COMMONOBJS    = \
 		debug_counter.$(OBJEXT) \
 		dir.$(OBJEXT) \
 		dln_find.$(OBJEXT) \
-		encoding.$(OBJEXT) \
+		$(ENCODING_OBJ) \
 		enum.$(OBJEXT) \
 		enumerator.$(OBJEXT) \
 		error.$(OBJEXT) \
@@ -187,13 +343,7 @@ COMMONOBJS    = \
 		random.$(OBJEXT) \
 		range.$(OBJEXT) \
 		rational.$(OBJEXT) \
-		re.$(OBJEXT) \
-		regcomp.$(OBJEXT) \
-		regenc.$(OBJEXT) \
-		regerror.$(OBJEXT) \
-		regexec.$(OBJEXT) \
-		regparse.$(OBJEXT) \
-		regsyntax.$(OBJEXT) \
+		$(RE_OBJS) \
 		ruby.$(OBJEXT) \
 		ruby_parser.$(OBJEXT) \
 		scheduler.$(OBJEXT) \
@@ -219,6 +369,8 @@ COMMONOBJS    = \
 		vm_trace.$(OBJEXT) \
 		weakmap.$(OBJEXT) \
 		$(PRISM_OBJS) \
+		$(NARAKU_PRISM_OBJS) \
+		$(NARAKU_OBJS) \
 		$(YJIT_OBJ) \
 		$(ZJIT_OBJ) \
 		$(JIT_OBJ) \
@@ -232,6 +384,23 @@ COMMONOBJS    = \
 $(PRISM_OBJS): $(PRISM_BUILD_DIR)/.time $(PRISM_BUILD_DIR)/util/.time
 
 $(PRISM_BUILD_DIR)/.time $(PRISM_BUILD_DIR)/util/.time:
+	$(Q) $(MAKEDIRS) $(@D)
+	@$(NULLCMD) > $@
+
+NARAKU_BUILD_DIR_STAMPS = \
+		$(NARAKU_BUILD_DIR)/src/compiler/generated/pass/ir/.time \
+		$(NARAKU_BUILD_DIR)/src/compiler/generated/pass/tree/.time \
+		$(NARAKU_BUILD_DIR)/src/encoding/charset/generated/.time \
+		$(NARAKU_BUILD_DIR)/src/encoding/generated/.time \
+		$(NARAKU_BUILD_DIR)/src/encoding/scheme/.time \
+		$(NARAKU_BUILD_DIR)/src/engine/.time \
+		$(NARAKU_BUILD_DIR)/src/onigmo/generated/.time \
+		$(NARAKU_BUILD_DIR)/src/prism/generated/.time \
+		$(NARAKU_BUILD_DIR)/src/syntax/.time
+
+$(LIBNARAKU_PRISM_OBJS) $(LIBNARAKU_OBJS): $(NARAKU_BUILD_DIR_STAMPS)
+
+$(NARAKU_BUILD_DIR_STAMPS):
 	$(Q) $(MAKEDIRS) $(@D)
 	@$(NULLCMD) > $@
 
@@ -704,12 +873,14 @@ clean-local:: clean-runnable
 	$(Q)$(RM) probes.h probes.$(OBJEXT) probes.stamp ruby-glommed.$(OBJEXT) ruby.imp ChangeLog $(STATIC_RUBY)$(EXEEXT)
 	$(Q)$(RM) GNUmakefile.old Makefile.old $(arch)-fake.rb bisect.sh $(ENC_TRANS_D) builtin_binary.rbbin
 	$(Q)$(RM) $(PRISM_BUILD_DIR)/.time $(PRISM_BUILD_DIR)/*/.time yjit_exit_locations.dump
+	$(Q)$(RM) $(LIBNARAKU_PRISM_OBJS) $(LIBNARAKU_OBJS) $(NARAKU_BUILD_DIR_STAMPS)
 	$(Q)$(RM) $(noarch_config_h)
 	-$(Q)$(RMALL) dump_ast$(BUILD_EXEEXT)*
 	-$(Q)$(RMALL) target
 	-$(Q) $(RMDIR) enc/jis enc/trans enc $(COROUTINE_H:/Context.h=) coroutine target \
 	  $(PRISM_BUILD_DIR)/*/ $(PRISM_BUILD_DIR) gc/default gc tmp \
 	2> $(NULL) || $(NULLCMD)
+	-$(Q) $(RMDIRS) $(NARAKU_BUILD_DIR_STAMPS:/.time=) 2> $(NULL) || $(NULLCMD)
 
 bin/clean-runnable:: PHONY
 	$(Q)$(CHDIR) bin 2>$(NULL) && $(RM) $(PROGRAM) $(WPROGRAM) $(GORUBY)$(EXEEXT) bin/*.$(DLEXT) 2>$(NULL) || $(NULLCMD)
@@ -989,8 +1160,8 @@ $(RBCONFIG):
 		-arch=$(arch) -version=$(RUBY_PROGRAM_VERSION) \
 		-install_name=$(RUBY_INSTALL_NAME) \
 		-so_name=$(RUBY_SO_NAME) \
-		-unicode_version=$(UNICODE_VERSION) \
-		-unicode_emoji_version=$(UNICODE_EMOJI_VERSION) \
+		-unicode_version=$(RBCONFIG_UNICODE_VERSION) \
+		-unicode_emoji_version=$(RBCONFIG_UNICODE_EMOJI_VERSION) \
 	| $(IFCHANGE) "--timestamp=$@" rbconfig.rb -
 
 test-rubyspec: test-spec
@@ -1035,7 +1206,8 @@ libtrans trans: {$(VPATH)}transdb.h
 ENC_HEADERS = $(srcdir)/enc/jis/props.h
 # Use MINIRUBY which loads fake.rb for cross compiling
 $(ENC_MK): $(srcdir)/enc/make_encmake.rb $(srcdir)/enc/Makefile.in $(srcdir)/enc/depend \
-	   $(srcdir)/enc/encinit.c.erb $(ENC_HEADERS) $(srcdir)/lib/mkmf.rb $(RBCONFIG) $(HAVE_BASERUBY)-fake
+	   $(srcdir)/enc/encinit.c.erb $(ENC_HEADERS) $(srcdir)/naraku/sources.mk \
+	   $(srcdir)/lib/mkmf.rb $(RBCONFIG) $(HAVE_BASERUBY)-fake
 	$(ECHO) generating $@
 	$(Q) $(BOOTSTRAPRUBY_COMMAND) $(srcdir)/enc/make_encmake.rb \
 	  --builtin-encs="$(BUILTIN_ENCOBJS)" --builtin-transes="$(BUILTIN_TRANSOBJS)" --module$(ENCSTATIC) $(ENCS) $@
@@ -1174,6 +1346,9 @@ verconf.h: $(srcdir)/template/verconf.h.tmpl $(tooldir)/generic_erb.rb rbconfig.
 ruby-glommed.$(OBJEXT): $(OBJS)
 
 $(OBJS):  {$(VPATH)}config.h {$(VPATH)}missing.h
+# The objects read the copies of the headers of Naraku in the architecture
+# headers, which come first in the paths of the headers.
+$(ALLOBJS): $(NARAKU_HDRS)
 
 INSNS2VMOPT = --srcdir="$(srcdir)"
 
@@ -1266,7 +1441,7 @@ srcs-enc: $(ENC_MK)
 	$(ECHO) making srcs under enc
 	$(Q) $(MAKE) $(MAKE_ENC) srcs
 
-all-incs: incs {$(VPATH)}encdb.h {$(VPATH)}transdb.h {$(VPATH)}probes.h
+all-incs: incs {$(VPATH)}encdb.h {$(VPATH)}transdb.h {$(VPATH)}probes.h $(NARAKU_HDRS)
 incs: $(INSNS) {$(VPATH)}node_name.inc {$(VPATH)}known_errors.inc \
       {$(VPATH)}vm_call_iseq_optimized.inc $(srcdir)/revision.h \
       $(REVISION_H) \
@@ -1289,9 +1464,9 @@ node_name.inc: $(tooldir)/node_name.rb $(srcdir)/rubyparser.h
 	$(ECHO) generating $@
 	$(Q) $(BASERUBY) -n $(tooldir)/node_name.rb < $(srcdir)/rubyparser.h > $@
 
-encdb.h: $(RBCONFIG) $(tooldir)/generic_erb.rb $(srcdir)/template/encdb.h.tmpl
+encdb.h: $(RBCONFIG) $(tooldir)/generic_erb.rb $(srcdir)/template/encdb.h.tmpl $(srcdir)/naraku/sources.mk
 	$(ECHO) generating $@
-	$(Q) $(BOOTSTRAPRUBY) $(tooldir)/generic_erb.rb -c -o $@ $(srcdir)/template/encdb.h.tmpl $(srcdir)/enc enc
+	$(Q) $(BOOTSTRAPRUBY) $(tooldir)/generic_erb.rb -c -o $@ $(srcdir)/template/encdb.h.tmpl $(NARAKU_ENCDB) $(srcdir)/enc enc
 
 transdb.h: $(RBCONFIG) srcs-enc $(tooldir)/generic_erb.rb $(srcdir)/template/transdb.h.tmpl
 	$(ECHO) generating $@
@@ -1347,14 +1522,14 @@ $(BUILTIN_BINARY:no=builtin)_binary.rbbin:
 
 $(BUILTIN_RB_INCS): $(tooldir)/mk_builtin_loader.rb $(DUMP_AST_TARGET)
 
-dump_ast$(BUILD_EXEEXT): $(tooldir)/dump_ast.c $(LIBPRISM_OBJS)
+dump_ast$(BUILD_EXEEXT): $(tooldir)/dump_ast.c $(LIBPRISM_OBJS) $(NARAKU_PRISM_OBJS)
 	$(ECHO) compiling $@
-	$(Q) $(CC) $(CFLAGS) $(OUTFLAG)$@ $(INCFLAGS) $(tooldir)/dump_ast.c $(LIBPRISM_OBJS)
+	$(Q) $(CC) $(CFLAGS) $(OUTFLAG)$@ $(INCFLAGS) $(tooldir)/dump_ast.c $(LIBPRISM_OBJS) $(NARAKU_PRISM_OBJS)
 
 build-tool/Makefile: $(tooldir)/dump_ast.mkmf.rb prism-srcs prism-incs
 	+$(BASERUBY) -s $(tooldir)/dump_ast.mkmf.rb \
 	    "-INCFLAGS=$(INCFLAGS)" "-make=$(MAKE)" "-objext=$(OBJEXT)" \
-	    build-tool $(tooldir)/dump_ast.c dump_ast.$(OBJEXT) $(LIBPRISM_OBJS)
+	    build-tool $(tooldir)/dump_ast.c dump_ast.$(OBJEXT) $(LIBPRISM_OBJS) $(NARAKU_PRISM_OBJS)
 
 build-tool/dump_ast$(BUILD_EXEEXT): build-tool/Makefile
 	cd build-tool && MAKEFLAGS= MFLAGS= && unset MAKEFLAGS MFLAGS && $(MAKE) Q=$(Q)

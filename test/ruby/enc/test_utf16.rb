@@ -362,6 +362,18 @@ EOT
     assert_match(rb, utf8_to_utf16("\u3042a\u3042a", "utf-16be"))
   end
 
+  def test_char_property
+    %w[utf-16le utf-16be].each do |e|
+      r = Regexp.new('\A\p{Han}+\p{Hiragana}\p{L}\P{L}\p{^Lu}\p{Alpha}[[:alpha:]]\s\z'.encode(e))
+      assert_equal(Encoding.find(e), r.encoding)
+      assert_match(r, "\u6f22\u5b57\u306e\u30661aBc ".encode(e))
+      assert_no_match(r, "\u6f22\u5b57\u306e\u30661ABc ".encode(e))
+      assert_match(Regexp.new('\A\p{ white_space }\z'.encode(e)), " ".encode(e))
+      assert_raise(RegexpError) { Regexp.new('\p{NoSuchProperty}'.encode(e)) }
+      assert_raise(RegexpError) { Regexp.new("\\p{H\u00e4n}".encode(e)) }
+    end
+  end
+
   def test_surrogate_pair
     sl = "\x42\xd8\xb7\xdf".force_encoding("utf-16le")
     sb = "\xd8\x42\xdf\xb7".force_encoding("utf-16be")

@@ -54,6 +54,9 @@ module Ruby::Prism
       end
 
       def snapshot_path
+        naraku_path = File.join(__dir__, "naraku", "snapshots", path)
+        return naraku_path if TestCase.naraku? && File.exist?(naraku_path)
+
         File.join(File.expand_path("../..", __dir__), "snapshots", path)
       end
 
@@ -254,6 +257,12 @@ module Ruby::Prism
           *(0xA1..0xB0).flat_map { |byte2| (0xA1..0xFF).flat_map { |byte3| (0xA1..0xFF).flat_map { |byte4| 0x8E << 24 | byte2 << 16 | byte3 << 8 | byte4 } } }
         ]
       end
+    end
+
+    # True if prism is built with Naraku, as the prism of Ruby built with
+    # Naraku is.
+    def self.naraku?
+      !!ENV["PRISM_BUILD_NARAKU"] || (defined?(Ruby::REGEXP_ENGINE) && Ruby::REGEXP_ENGINE == "naraku")
     end
 
     # True if the current platform is Windows.

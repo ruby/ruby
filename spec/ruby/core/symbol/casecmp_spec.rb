@@ -149,4 +149,22 @@ describe 'Symbol#casecmp?' do
   it "returns true for empty symbols in different encodings" do
     ''.to_sym.should.casecmp?(''.encode("UTF-32LE").to_sym)
   end
+
+  ruby_version_is "4.1" do
+    it "case folds with the options of Symbol#foldcase" do
+      :"ß".casecmp?(:SS, :ascii).should == false
+      :"Iö".casecmp?(:"ıÖ").should == false
+      :"Iö".casecmp?(:"ıÖ", :turkic).should == true
+      :"Iö".casecmp?(:"iÖ", :turkic, :ascii).should == false
+      :"Iö".casecmp?(:"iö", :turkic, :ascii).should == true
+    end
+
+    it "returns nil if other is not a Symbol" do
+      :abc.casecmp?("abc", :turkic).should == nil
+    end
+
+    it "does not allow the :fold option" do
+      -> { :abc.casecmp?(:ABC, :fold) }.should.raise(ArgumentError)
+    end
+  end
 end

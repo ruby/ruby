@@ -127,7 +127,7 @@ TestComprehensiveCaseMapping.data_files_available? and  class TestComprehensiveC
       CaseTest.new(:upcase,     [], upcase),
       CaseTest.new(:capitalize, [], titlecase, downcase),
       CaseTest.new(:swapcase,   [], swapcase),
-      CaseTest.new(:downcase,   [:fold],       casefold),
+      CaseTest.new(:foldcase,   [],            casefold),
       CaseTest.new(:upcase,     [:turkic],     turkic_upcase),
       CaseTest.new(:downcase,   [:turkic],     turkic_downcase),
       CaseTest.new(:capitalize, [:turkic],     turkic_titlecase, turkic_downcase),

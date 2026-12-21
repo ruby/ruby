@@ -404,6 +404,10 @@ ENCSTATIC ?= static
 else
 ENCOBJS = dmyenc.$(OBJEXT)
 endif
+ENCODING_OBJ = encoding.$(OBJEXT)
+RE_OBJS = $(ONIGMO_RE_OBJS)
+RBCONFIG_UNICODE_VERSION = $(UNICODE_VERSION)
+RBCONFIG_UNICODE_EMOJI_VERSION = $(UNICODE_EMOJI_VERSION)
 EXTOBJS = dmyext.$(OBJEXT)
 ifneq ($(EXTSTATIC),)
 PROGRAM_EXTS = exts
@@ -851,6 +855,8 @@ s,@DLEXT@,$(DLEXT),;t t
 s,@LIBEXT@,lib,;t t
 s,@STRIP@,$(STRIP),;t t
 s,@ENCSTATIC@,$(ENCSTATIC),;t t
+s,@USE_NARAKU@,no,;t t
+s,@NARAKU_CPPFLAGS@,,;t t
 s,@EXTSTATIC@,$(EXTSTATIC),;t t
 s,@setup@,Setup,;t t
 s,@MINIRUBY@,$(MINIRUBY),;t t

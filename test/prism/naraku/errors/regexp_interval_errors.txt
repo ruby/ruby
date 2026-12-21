@@ -1,0 +1,12 @@
+/a{3,2}/
+  ^~~~~ numbers in quantifier are out of order: /a{3,2}/
+/a{100001}/
+   ^~~~~~ number in quantifier is too large: /a{100001}/
+/a{1,100001/
+     ^~~~~~ number in quantifier is too large: /a{1,100001/
+/{3}/
+ ^~~ nothing to repeat: /{3}/
+/(?<>a){3,2}/
+ ^~~~ empty group name: /(?<>a){3,2}/
+       ^~~~~ numbers in quantifier are out of order: /(?<>a){3,2}/
+

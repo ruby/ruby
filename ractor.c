@@ -482,6 +482,9 @@ ractor_free(void *ptr)
     rb_thread_sched_destroy(&r->threads.sched);
     rb_native_mutex_destroy(&r->sync.lock);
     ractor_local_storage_free(r);
+#ifdef USE_NARAKU
+    if (r->reg_encoding_cache) rb_reg_encoding_cache_free(r->reg_encoding_cache);
+#endif
     rb_hook_list_free(&r->pub.hooks);
     rb_st_free_embedded_table(&r->pub.targeted_hooks);
 
@@ -2598,7 +2601,7 @@ enum courier_node_kind {
     COURIER_KIND_STRUCT,
     COURIER_KIND_MATCH,
     COURIER_KIND_IO,
-    COURIER_KIND_REGEXP,    /* recompiled from its source and options (copy only) */
+    COURIER_KIND_REGEXP,    /* recompiled from its source, options and settings (copy only) */
     COURIER_KIND_HOOKED,    /* rebuilt from its dump hook's payload by klass._load, marshal_load or _load_data */
 };
 
@@ -2640,7 +2643,7 @@ struct courier_node {
         struct { rb_len_t len; uint32_t *elems; VALUE klass; } strct; /* owns elems */
         struct { uint32_t regexp_id, str_id; int num_regs; void *regs; VALUE klass; } match; /* owns regs */
         struct { void *blob; int size; } bt;                                      /* the courier owns blob */
-        struct { VALUE src; int options; rb_hrtime_t timelimit; VALUE klass; } re; /* src is an fstring: shareable */
+        struct { VALUE src; int options; rb_hrtime_t timelimit; struct rb_reg_settings *settings; VALUE klass; } re; /* src is an fstring: shareable; owns settings */
         struct { VALUE klass; uint32_t payload_id; enum courier_hook hook; } hooked;
         struct {
             struct rb_io *fptr;  /* carried by pointer (it owns the fd) */
@@ -3141,11 +3144,15 @@ courier_capture(struct courier_build *b, VALUE obj)
             /* The source is an fstring (reg_set_source), so it can be carried as is. */
             VALUE src = RREGEXP_SRC(obj);
             VM_ASSERT(rb_ractor_shareable_p(src));
+            /* Both may raise, so they come before the node owns the settings. */
+            int options = rb_reg_options(obj);
+            struct rb_reg_settings *settings = rb_reg_settings_dump(obj);
             b->c->nodes[id].kind = COURIER_KIND_REGEXP;
             b->c->nodes[id].u.re.klass = courier_klass(b, obj);
             b->c->nodes[id].u.re.src = src;
-            b->c->nodes[id].u.re.options = rb_reg_options(obj);
+            b->c->nodes[id].u.re.options = options;
             b->c->nodes[id].u.re.timelimit = RREGEXP_PTR(obj)->timelimit;
+            b->c->nodes[id].u.re.settings = settings;
             break;
         }
         /* fall through */
@@ -3551,7 +3558,7 @@ rb_ractor_courier_materialize(struct rb_ractor_courier *c)
             for (uint32_t j = 0; j < n->niv; j++) {
                 rb_ivar_set(shell, n->iv_ids[j], courier_child(c, shells, n->iv_vals[j]));
             }
-            rb_reg_init_str(shell, n->u.re.src, n->u.re.options);
+            rb_reg_init_str_with_settings(shell, n->u.re.src, n->u.re.options, n->u.re.settings);
             RREGEXP_PTR(shell)->timelimit = n->u.re.timelimit;
             continue;
           case COURIER_KIND_ARRAY: {
@@ -3683,6 +3690,9 @@ rb_ractor_courier_free(struct rb_ractor_courier *c)
             break;
           case COURIER_KIND_BACKTRACE:
             ruby_xfree(n->u.bt.blob);
+            break;
+          case COURIER_KIND_REGEXP:
+            rb_reg_settings_free(n->u.re.settings);
             break;
           case COURIER_KIND_IO:
             /* A delivered IO left fptr == NULL (the rebuilt IO owns it).  An

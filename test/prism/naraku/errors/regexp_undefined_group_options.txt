@@ -1,0 +1,15 @@
+/(?-a)/
+    ^ inline flag after '-' is not boolean: /(?-a)/
+/(?i-u)/
+     ^ inline flag after '-' is not boolean: /(?i-u)/
+/(?a-a)/
+     ^ inline flag after '-' is not boolean: /(?a-a)/
+/(?iz)/
+    ^ undefined inline flag: /(?iz)/
+/(?i-mz:a)/
+      ^ undefined inline flag: /(?i-mz:a)/
+/(?i/
+ ^~~ unterminated group: /(?i/
+/(?i-/
+ ^~~~ unterminated group: /(?i-/
+

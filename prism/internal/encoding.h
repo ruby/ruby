@@ -1,6 +1,10 @@
 #ifndef PRISM_INTERNAL_ENCODING_H
 #define PRISM_INTERNAL_ENCODING_H
 
+#ifdef PRISM_BUILD_NARAKU
+#include "prism/internal/encoding_naraku.h"
+#else
+
 #include "prism/compiler/inline.h"
 #include "prism/excludes.h"
 #include "prism/internal/options.h"
@@ -342,5 +346,7 @@ extern const pm_encoding_t pm_encodings[PM_ENCODING_MAXIMUM];
  * encoding struct if one can be found, otherwise return NULL.
  */
 const pm_encoding_t * pm_encoding_find(const uint8_t *start, const uint8_t *end);
+
+#endif
 
 #endif

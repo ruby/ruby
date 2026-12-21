@@ -167,6 +167,11 @@ struct rb_ractor_struct {
     st_table *local_storage;
     struct rb_id_table *idkey_local_storage;
     VALUE local_storage_store_lock;
+#ifdef USE_NARAKU
+    /* The encoding cache of Naraku for the regexps, out of local_storage for the matchings to read it without a
+     * lookup; NULL until the first use. */
+    void *reg_encoding_cache;
+#endif
 
     /* 0 until first use: rb_ractor_stdin and friends build them lazily, with plain
      * stores (rooted via ractor_mark_unshareable_parts; a write barrier on the

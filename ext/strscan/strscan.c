@@ -862,16 +862,37 @@ strscan_do_scan(VALUE self, VALUE pattern, int succptr, int getstr, int headonly
     }
 
     if (RB_TYPE_P(pattern, T_REGEXP)) {
-        OnigPosition ret;
         RB_OBJ_WRITE(self, &p->regex, pattern);
-        ret = rb_reg_onig_match(p->regex,
-                                p->str,
-                                headonly ? strscan_match : strscan_search,
-                                (void *)p,
-                                &(p->regs));
+#ifdef HAVE_RB_REG_MATCH_AT
+        if (curr_char_head_p(p)) {
+            rb_len_t beg = p->fixed_anchor_p ? 0 : p->curr;
+            rb_len_t pos = p->fixed_anchor_p ? p->curr : 0;
+            rb_len_t ret = headonly ?
+                rb_reg_match_at(p->regex, p->str, beg, pos, &(p->regs)) :
+                rb_reg_search_from(p->regex, p->str, beg, pos, &(p->regs));
 
-        if (ret == ONIG_MISMATCH) {
-            return Qnil;
+            if (ret < 0) {
+                return Qnil;
+            }
+        }
+        else
+        /*
+         * In the middle of a character, strscan_match and strscan_search
+         * return ONIG_MISMATCH after rb_reg_onig_match checks the encodings
+         * of the regexp and the string, which may raise.
+         */
+#endif
+        {
+            OnigPosition ret;
+            ret = rb_reg_onig_match(p->regex,
+                                    p->str,
+                                    headonly ? strscan_match : strscan_search,
+                                    (void *)p,
+                                    &(p->regs));
+
+            if (ret == ONIG_MISMATCH) {
+                return Qnil;
+            }
         }
     }
     else {

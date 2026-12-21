@@ -1,0 +1,18 @@
+/[a/
+ ^ unterminated character class: /[a/
+/[b-a]/
+  ^~~ character class range out of order: /[b-a]/
+/[a-\d]/
+    ^~ invalid character class range: /[a-\d]/
+/[\d-a]/
+  ^~ invalid character class range: /[\d-a]/
+/[[:foo:]]/
+    ^~~ invalid POSIX bracket name: /[[:foo:]]/
+/[^]/
+ ^~~ empty character class: /[^]/
+/[]\x81\x5d/s
+ ^ unterminated character class: /[]\x81\x5d/
+/(?<>a)[b-a]/
+ ^~~~ empty group name: /(?<>a)[b-a]/
+        ^~~ character class range out of order: /(?<>a)[b-a]/
+

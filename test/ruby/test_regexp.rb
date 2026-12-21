@@ -11,6 +11,12 @@ class TestRegexp < Test::Unit::TestCase
     $VERBOSE = @verbose
   end
 
+  def test_regexp_engine
+    use_naraku = RbConfig::CONFIG["USE_NARAKU"] == "yes"
+    assert_equal(use_naraku ? "naraku" : "onigmo", Ruby::REGEXP_ENGINE)
+    assert_predicate(Ruby::REGEXP_ENGINE, :frozen?)
+  end
+
   def test_has_NOENCODING
     assert Regexp::NOENCODING
     re = //n
@@ -86,6 +92,10 @@ class TestRegexp < Test::Unit::TestCase
   end
 
   def test_to_s_comment_in_char_class
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_raise(RegexpError) { Regexp.new('(?:[](?#\x{7FFFFFFF})])') }
+      return
+    end
     re = EnvUtil.suppress_warning { Regexp.new('(?:[](?#\x{7FFFFFFF})])') }
     assert_equal('(?-mix:[](?#\x{7FFFFFFF})])', EnvUtil.suppress_warning { re.to_s })
   end
@@ -125,7 +135,11 @@ class TestRegexp < Test::Unit::TestCase
   def test_to_s_escape_in_extended_comment
     src = "(?x)(?-x:\\p{Alpha}[])]#(\n)#\\u0081)".force_encoding(Encoding::Shift_JIS)
     re = EnvUtil.suppress_warning { Regexp.new(src) }
-    assert_equal("(?-mix:".force_encoding(Encoding::Shift_JIS) + src + ")", EnvUtil.suppress_warning { re.to_s })
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_equal("(?-mix:\\p{Alpha}[])]#(\n)#\\u0081)", EnvUtil.suppress_warning { re.to_s })
+    else
+      assert_equal("(?-mix:".force_encoding(Encoding::Shift_JIS) + src + ")", EnvUtil.suppress_warning { re.to_s })
+    end
   end
 
   def test_to_s_no_warning_from_trial_compilation
@@ -288,13 +302,29 @@ class TestRegexp < Test::Unit::TestCase
   end
 
   def test_utf8_comment_in_usascii_extended_regexp_bug_19455
+    enc = Ruby::REGEXP_ENGINE == "naraku" ? "US_ASCII" : "UTF_8"
     assert_separately([], <<-RUBY)
-      assert_equal(Encoding::UTF_8, /(?#\u1000)/x.encoding)
-      assert_equal(Encoding::UTF_8, /#\u1000/x.encoding)
+      assert_equal(Encoding::#{enc}, /(?#\u1000)/x.encoding)
+      assert_equal(Encoding::#{enc}, /#\u1000/x.encoding)
     RUBY
   end
 
   def test_nonascii_comment_fixes_encoding
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_separately([], <<-'RUBY')
+        re = Regexp.new(("(?#\x81\\)(?<a>)" * 3).b)
+        assert_not_predicate(re, :fixed_encoding?)
+        assert_match(re, "\x82\xA0".dup.force_encoding("Shift_JIS"))
+        assert_equal([], re.names)
+
+        latin1 = Encoding::ISO_8859_1
+        assert_equal(Encoding::US_ASCII, Regexp.new("(?#\xE9)".dup.force_encoding(latin1)).encoding)
+        assert_equal(Encoding::US_ASCII, Regexp.new("(?#\\\xE9)".dup.force_encoding(latin1)).encoding)
+        assert_equal(Encoding::US_ASCII, Regexp.new("#\xE9".dup.force_encoding(latin1), Regexp::EXTENDED).encoding)
+        assert_raise(RegexpError) { Regexp.new("\\u3042(?#\xE9)".dup.force_encoding(latin1)) }
+      RUBY
+      return
+    end
     assert_separately([], <<-'RUBY')
       re = Regexp.new(("(?#\x81\\)(?<a>)" * 3).b)
       assert_raise(Encoding::CompatibilityError) { re.match("\x82\xA0".dup.force_encoding("Shift_JIS")) }
@@ -434,6 +464,16 @@ class TestRegexp < Test::Unit::TestCase
     assert_raise(IndexError, bug9903) {m[key.dup.force_encoding(Encoding::Shift_JIS)]}
   end
 
+  def test_named_capture_names_in_encoding_of_regexp
+    re = Regexp.new("(?<foo>a)".encode(Encoding::EUC_JP))
+    assert_equal(Encoding::US_ASCII, re.encoding)
+    assert_equal([Encoding::US_ASCII], re.names.map(&:encoding))
+    m = re.match("xa".encode(Encoding::EUC_JP))
+    assert_equal([Encoding::US_ASCII], m.names.map(&:encoding))
+    assert_equal([Encoding::US_ASCII], m.named_captures.keys.map(&:encoding))
+    assert_equal(Encoding::EUC_JP, m[:foo].encoding)
+  end
+
   def test_match_data_named_captures
     assert_equal({'a' => '1', 'b' => '2', 'c' => nil}, /^(?<a>.)(?<b>.)(?<c>.)?/.match('12').named_captures)
     assert_equal({'a' => '1', 'b' => '2', 'c' => '3'}, /^(?<a>.)(?<b>.)(?<c>.)?/.match('123').named_captures)
@@ -458,6 +498,14 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal("a", eval('1.times {|foo| /(?<foo>.)/ =~ "a"; break foo }'))
     assert_nothing_raised { eval('/(?<Foo>.)/ =~ "a"') }
     assert_nil(eval('/(?<Foo>.)/ =~ "a"; defined? Foo'))
+  end
+
+  def test_assign_named_capture_parse_y
+    assert_in_out_err(%w[--parser=parse.y], <<~'RUBY', ["\"a\"", "\"b\"", "nil"], [])
+      /(?<foo>.)(?<bar>.)(?<foo>.)?/ =~ "ab"
+      p foo, bar
+      p defined?(baz)
+    RUBY
   end
 
   def test_assign_named_capture_to_reserved_word
@@ -1034,28 +1082,35 @@ class TestRegexp < Test::Unit::TestCase
   end
 
   def test_unescape
-    assert_raise(ArgumentError) { s = '\\'; /#{ s }/ }
+    # Naraku compiles the pattern that the values join to, as Regexp.new does.
+    escape_error = Ruby::REGEXP_ENGINE == "naraku" ? RegexpError : ArgumentError
+    assert_raise(escape_error) { s = '\\'; /#{ s }/ }
     assert_equal(/\xFF/n, /#{ s="\\xFF" }/n)
     assert_equal(/\177/, (s = '\177'; /#{ s }/))
-    assert_raise(ArgumentError) { s = '\u'; /#{ s }/ }
-    assert_raise(ArgumentError) { s = '\u{ ffffffff }'; /#{ s }/ }
-    assert_raise(ArgumentError) { s = '\u{ ffffff }'; /#{ s }/ }
-    assert_raise(ArgumentError) { s = '\u{ ffff X }'; /#{ s }/ }
-    assert_raise(ArgumentError) { s = '\u{ }'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\u'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\u{ ffffffff }'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\u{ ffffff }'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\u{ ffff X }'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\u{ }'; /#{ s }/ }
     assert_equal("b", "abc"[(s = '\u{0062}'; /#{ s }/)])
     assert_equal("b", "abc"[(s = '\u0062'; /#{ s }/)])
-    assert_raise(ArgumentError) { s = '\u0'; /#{ s }/ }
-    assert_raise(ArgumentError) { s = '\u000X'; /#{ s }/ }
-    assert_raise(ArgumentError) { s = "\xff" + '\u3042'; /#{ s }/ }
-    assert_raise(ArgumentError) { s = '\u3042' + [0xff].pack("C"); /#{ s }/ }
+    assert_raise(escape_error) { s = '\u0'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\u000X'; /#{ s }/ }
+    assert_raise(escape_error) { s = "\xff" + '\u3042'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\u3042' + [0xff].pack("C"); /#{ s }/ }
     assert_raise(SyntaxError) { s = ''; eval(%q(/\u#{ s }/)) }
 
     assert_equal(/a/, eval(%q(s="\u0061";/#{s}/n)))
     assert_raise(RegexpError) { s = "\u3042"; eval(%q(/#{s}/n)) }
-    assert_raise(RegexpError) { s = "\u0061"; eval(%q(/\u3042#{s}/n)) }
-    assert_raise(RegexpError) { s1=[0xff].pack("C"); s2="\u3042"; eval(%q(/#{s1}#{s2}/)); [s1, s2] }
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_raise(SyntaxError) { s = "\u0061"; eval(%q(/\u3042#{s}/n)) }
+    else
+      assert_raise(RegexpError) { s = "\u0061"; eval(%q(/\u3042#{s}/n)) }
+    end
+    join_error = Ruby::REGEXP_ENGINE == "naraku" ? Encoding::CompatibilityError : RegexpError
+    assert_raise(join_error) { s1=[0xff].pack("C"); s2="\u3042"; eval(%q(/#{s1}#{s2}/)); [s1, s2] }
 
-    assert_raise(ArgumentError) { s = '\x'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\x'; /#{ s }/ }
 
     assert_equal("\xe1", [0x00, 0xe1, 0xff].pack("C*")[/\M-a/])
     assert_equal("\xdc", [0x00, 0xdc, 0xff].pack("C*")[/\M-\\/])
@@ -1068,21 +1123,25 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal("\x9b", [0x00, 0x9b, 0xff].pack("C*")[/\M-\e/])
     assert_equal("\x01", [0x00, 0x01, 0xff].pack("C*")[/\C-a/])
 
-    assert_raise(ArgumentError) { s = '\M'; /#{ s }/ }
-    assert_raise(ArgumentError) { s = '\M-\M-a'; /#{ s }/ }
-    assert_raise(ArgumentError) { s = '\M-\\'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\M'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\M-\M-a'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\M-\\'; /#{ s }/ }
 
-    assert_raise(ArgumentError) { s = '\C'; /#{ s }/ }
-    assert_raise(ArgumentError) { s = '\c'; /#{ s }/ }
-    assert_raise(ArgumentError) { s = '\C-\C-a'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\C'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\c'; /#{ s }/ }
+    assert_raise(escape_error) { s = '\C-\C-a'; /#{ s }/ }
 
-    assert_raise(ArgumentError) { s = '\M-\z'; /#{ s }/ }
-    assert_raise(ArgumentError) { s = '\M-\777'; /#{ s }/ }
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_equal(Encoding::ASCII_8BIT, (s = '\M-\z'; /#{ s }/).encoding)
+    else
+      assert_raise(ArgumentError) { s = '\M-\z'; /#{ s }/ }
+    end
+    assert_raise(escape_error) { s = '\M-\777'; /#{ s }/ }
 
     assert_equal("\u3042\u3042", "\u3042\u3042"[(s = "\u3042" + %q(\xe3\x81\x82); /#{s}/)])
-    assert_raise(ArgumentError) { s = "\u3042" + %q(\xe3); /#{s}/ }
-    assert_raise(ArgumentError) { s = "\u3042" + %q(\xe3\xe3); /#{s}/ }
-    assert_raise(ArgumentError) { s = '\u3042' + [0xff].pack("C"); /#{s}/ }
+    assert_raise(escape_error) { s = "\u3042" + %q(\xe3); /#{s}/ }
+    assert_raise(escape_error) { s = "\u3042" + %q(\xe3\xe3); /#{s}/ }
+    assert_raise(escape_error) { s = '\u3042' + [0xff].pack("C"); /#{s}/ }
 
     assert_raise(SyntaxError) { eval("/\u3042/n") }
 
@@ -1277,6 +1336,67 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal "b", re.match("bA")[:letter]
   end
 
+  def test_match_encodings_with_coderange_known_or_not
+    require 'objspace'
+    coderange = ->(str) { ObjectSpace.dump(str)[/"coderange":"(\w+)"/, 1] }
+    unscanned = ->(bytes, enc) {
+      [bytes].pack("a*").force_encoding(enc).tap {|str| assert_equal("unknown", coderange[str]) }
+    }
+    scanned = ->(bytes, enc) {
+      unscanned[bytes, enc].tap(&:valid_encoding?).tap {|str| assert_not_equal("unknown", coderange[str]) }
+    }
+
+    strings = [
+      ["ab", Encoding::UTF_8], ["\xE3\x81\x82b", Encoding::UTF_8], ["\xFFb", Encoding::UTF_8],
+      ["ab", Encoding::US_ASCII], ["\xE3b", Encoding::US_ASCII],
+      ["ab", Encoding::BINARY], ["\xE3\x81\x82b", Encoding::BINARY],
+      ["ab", Encoding::EUC_JP], ["\xA4\xA2b", Encoding::EUC_JP], ["\xFFb", Encoding::EUC_JP],
+    ]
+    utf8 = "\xE3\x81\x82"
+    eucjp = "\xA4\xA2"
+    invalid = ArgumentError
+    incompatible = Encoding::CompatibilityError
+    warning = %r{historical binary regexp match /\.\.\./n against}
+    in_string_encoding = ["a", utf8, invalid, "a", invalid, "a", "\xE3", "a", eucjp, invalid]
+    regexps = [
+      [Regexp.new(".".encode(Encoding::US_ASCII)), false, in_string_encoding],
+      [Regexp.new(".".encode(Encoding::UTF_8)), false, in_string_encoding],
+      [Regexp.new(".".encode(Encoding::EUC_JP)), false, in_string_encoding],
+      [Regexp.new(".", Regexp::NOENCODING), false,
+       ["a", [utf8, warning], invalid, "a", invalid, "a", "\xE3", "a", [eucjp, warning], invalid]],
+      [Regexp.new(".".encode(Encoding::UTF_8), Regexp::FIXEDENCODING), true,
+       ["a", utf8, invalid, "a", invalid, "a", incompatible, "a", incompatible, invalid]],
+      [Regexp.new(".".encode(Encoding::EUC_JP), Regexp::FIXEDENCODING), true,
+       ["a", incompatible, invalid, "a", invalid, "a", incompatible, "a", eucjp, invalid]],
+      [Regexp.new("\\xFF|.", Regexp::NOENCODING), true,
+       ["a", incompatible, invalid, "a", invalid, "a", "\xE3", "a", incompatible, invalid]],
+    ]
+
+    regexps.each do |re, fixed, results|
+      assert_equal(fixed, re.fixed_encoding?, re.inspect)
+      strings.zip(results) do |(bytes, enc), (expected, expected_warning)|
+        [unscanned, scanned].each do |string|
+          message = "#{re.inspect} =~ #{bytes.dump} in #{enc}"
+          if expected.is_a?(Class)
+            assert_raise(expected, message) { re.match?(string[bytes, enc]) }
+            assert_raise(expected, message) { re =~ string[bytes, enc] }
+          else
+            assert_warning(expected_warning || "", message) do
+              assert_equal(true, re.match?(string[bytes, enc]), message)
+            end
+            assert_warning(expected_warning || "", message) do
+              assert_equal(0, re =~ string[bytes, enc], message)
+            end
+            assert_equal(expected.b, $~[0].b, message)
+          end
+        end
+      end
+    end
+
+    assert_raise(TypeError) { Regexp.allocate.match?(scanned["ab", Encoding::UTF_8]) }
+    assert_raise(TypeError) { Regexp.allocate =~ scanned["\xE3\x81\x82b", Encoding::UTF_8] }
+  end
+
   def test_quote
     assert_equal("\xff", Regexp.quote([0xff].pack("C")))
     assert_equal("\\ ", Regexp.quote("\ "))
@@ -1315,6 +1435,159 @@ class TestRegexp < Test::Unit::TestCase
   def test_dup
     assert_equal(//, //.dup)
     assert_raise(FrozenError) { //.dup.instance_eval { initialize_copy(/a/) } }
+  end
+
+  def test_copies_outlive_original
+    assert_separately([], "#{<<-"begin;"}\n#{<<-'end;'}")
+    begin;
+      copies = 100.times.map {|i| Regexp.new(Regexp.new("(?<n>a+)#{i}")).dup }
+      GC.start
+      copies.each_with_index do |re, i|
+        assert_equal("aa", re.match("xaa#{i}")[:n])
+        assert_equal("aa".encode("EUC-JP"), re.match([0x3042].pack("U").encode("EUC-JP") + "aa#{i}")[:n])
+      end
+      copies = nil
+      GC.start
+    end;
+  end
+
+  def test_literals_share_program
+    omit "Onigmo compiles each literal" unless Ruby::REGEXP_ENGINE == "naraku"
+    assert_separately(%w[-robjspace], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      slot_size = ObjectSpace.memsize_of(Regexp.allocate)
+      src = "/(?<word>sh[a-z]+)red/"
+      a, b = Array.new(2) { eval(src) }
+      assert_not_same(a, b)
+      assert_operator(ObjectSpace.memsize_of(a), :>, slot_size)
+      assert_equal(slot_size, ObjectSpace.memsize_of(b))
+      assert_equal(%w[shared sha], a.match("a shared program").to_a)
+      assert_equal(%w[shared sha], b.match("a shared program").to_a)
+      assert_equal("sha".encode("EUC-JP"), b.match(([0x3042].pack("U") + "shared").encode("EUC-JP"))[:word])
+      assert_equal(%w[shared sha], b.dup.match("a shared program").to_a)
+
+      bin = RubyVM::InstructionSequence.compile(src).to_binary
+      c, d = Array.new(2) { RubyVM::InstructionSequence.load_from_binary(bin).eval }
+      assert_equal(slot_size, ObjectSpace.memsize_of(d))
+      assert_equal(c.match("a shared program").to_a, d.match("a shared program").to_a)
+
+      others = [
+        "#{src}i", "#{src}n", "#{src}u", "# encoding: euc-jp\n#{src}",
+        "# regexp_feature_set: 4.1\n#{src}",
+      ].map { |s| eval(s) }
+      others.each do |re|
+        assert_operator(ObjectSpace.memsize_of(re), :>, slot_size, re.inspect)
+        assert_equal("sha", re.match("a shared program")[:word])
+      end
+    end;
+  end
+
+  def test_literal_outlives_the_first_of_its_regexps
+    omit "Onigmo compiles each literal" unless Ruby::REGEXP_ENGINE == "naraku"
+    assert_separately(%w[-robjspace], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      slot_size = ObjectSpace.memsize_of(Regexp.allocate)
+      srcs = Array.new(100) { |i| "/(?<n>a+)#{i}/" }
+      firsts = srcs.map { |s| eval(s) }
+      seconds = srcs.map { |s| eval(s) }
+      seconds.each { |re| assert_equal(slot_size, ObjectSpace.memsize_of(re)) }
+      firsts.clear
+      GC.start
+      seconds.each_with_index do |re, i|
+        assert_equal("aa", re.match("xaa#{i}")[:n])
+        assert_equal("aa", eval(srcs[i]).match("xaa#{i}")[:n])
+      end
+      seconds = nil
+      GC.start
+      srcs.each_with_index { |s, i| assert_equal("aa", eval(s).match("xaa#{i}")[:n]) }
+    end;
+  end
+
+  def test_literals_in_ractors_share_program
+    omit "Onigmo compiles each literal" unless Ruby::REGEXP_ENGINE == "naraku"
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60, require: "objspace")
+    begin;
+      Warning[:experimental] = false
+      slot_size = ObjectSpace.memsize_of(Regexp.allocate)
+      srcs = Ractor.make_shareable(Array.new(50) { |i| "/(?<n>r+)#{i}/" })
+      firsts = srcs.map { |s| eval(s) }
+      rs = Array.new(4) do
+        Ractor.new(srcs) do |srcs|
+          Array.new(20) { srcs.map { |s| eval(s) } }.flatten
+        end
+      end
+      rs.each do |r|
+        r.value.each do |re|
+          i = Integer(re.source[/\d+/])
+          assert_equal(slot_size, ObjectSpace.memsize_of(re))
+          assert_equal("rr", re.match("xrr#{i}")[:n])
+        end
+      end
+      firsts.each_with_index { |re, i| assert_equal("rr", re.match("xrr#{i}")[:n]) }
+    end;
+  end
+
+  def test_constant_interpolation
+    mod = Module.new
+    mod.const_set(:A, "a+")
+    make = mod.module_eval('-> { /x#{A}/ }')
+    first = make.()
+    second = make.()
+    refute_same(first, second)
+    assert_predicate(second, :frozen?)
+    assert_equal("xa+", second.source)
+    assert_equal("xaa", second.match("-xaa")[0])
+    GC.start
+    assert_equal("xaa", make.().match("-xaa")[0])
+    mod.send(:remove_const, :A)
+    mod.const_set(:A, "b+")
+    assert_equal("xb+", make.().source)
+    assert_equal("xbb", make.().match("-xaxbb")[0])
+    assert_equal("xaa", first.match("-xaa")[0])
+  end
+
+  def test_constant_interpolation_warns_each_time
+    mod = Module.new
+    mod.const_set(:A, "a")
+    make = mod.module_eval('-> { /#{A}[bb]/ }')
+    2.times do
+      assert_warning(/duplicated range/) { make.() }
+    end
+  end
+
+  def test_constant_interpolation_in_ractors
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
+    begin;
+      Warning[:experimental] = false
+      makes = Array.new(100) do |i|
+        mod = Module.new
+        mod.const_set(:A, "(?<n>r+)#{i}".freeze)
+        Ractor.make_shareable(mod.module_eval('-> { /x#{A}/ }'))
+      end
+      rs = Array.new(4) do
+        Ractor.new(makes) do |makes|
+          Array.new(20) { makes.each_with_index.map { |make, i| make.().match("xrr#{i}")[:n] } }.flatten
+        end
+      end
+      rs.each { |r| r.value.each { |n| assert_equal("rr", n) } }
+    end;
+  end
+
+  def test_interpolation_in_encodings
+    x = "b"
+    re = /a#{x}c/
+    assert_equal(1, re =~ "xabc")
+    assert_equal(1, re =~ "xabc".b)
+    assert_equal(1, re =~ "\u3042abc")
+    re = /#{x}\u3042/
+    assert_equal(Encoding::UTF_8, re.encoding)
+    assert_equal(1, re =~ "ab\u3042")
+    assert_raise(Encoding::CompatibilityError) { re =~ "\xa4\xa2".force_encoding("EUC-JP") }
+    re = /#{x}\xff/n
+    assert_equal(Encoding::BINARY, re.encoding)
+    assert_equal(1, re =~ "ab\xff".b)
+    re = /(?<n>#{x}+)\k<n>/
+    assert_equal("bb", re.match("abbbb")[:n])
   end
 
   def test_regsub
@@ -1534,7 +1807,7 @@ class TestRegexp < Test::Unit::TestCase
     check(/\A\80\z/, "80", ["\100", ""])
     check(/\A\77\z/, "?")
     check(/\A\78\z/, "\7" + '8', ["\100", ""])
-    check(assert_warning(/Unknown escape/) {eval('/\A\Qfoo\E\z/')}, "QfooE")
+    check(assert_warning(/[Uu]nknown escape/) {eval('/\A\Qfoo\E\z/')}, "QfooE")
     check(/\Aa++\z/, "aaa")
     check('\Ax]\z', "x]")
     check(/x#foo/x, "x", "#foo")
@@ -1578,8 +1851,8 @@ class TestRegexp < Test::Unit::TestCase
     check(/^(A+|B(?>\g<1>)*)[AC]$/, %w(AAAC BBBAAAAC), %w(BBBAAA))
     check(/^()(?>\g<1>)*$/, "", "a")
     check(/^(?>(?=a)(#{ "a" * 1000 }|))++$/, ["a" * 1000, "a" * 2000, "a" * 3000], ["", "a" * 500, "b" * 1000])
-    check(assert_warning(/nested repeat operator/) {eval('/^(?:a?)?$/')}, ["", "a"], ["aa"])
-    check(assert_warning(/nested repeat operator/) {eval('/^(?:a+)?$/')}, ["", "a", "aa"], ["ab"])
+    check(assert_warning(/nested (?:repeat operator|quantifier)/) {eval('/^(?:a?)?$/')}, ["", "a"], ["aa"])
+    check(assert_warning(/nested (?:repeat operator|quantifier)/) {eval('/^(?:a+)?$/')}, ["", "a", "aa"], ["ab"])
     check(/^(?:a?)+?$/, ["", "a", "aa"], ["ab"])
     check(/^a??[ab]/, [["a", "a"], ["a", "aa"], ["b", "b"], ["a", "ab"]], ["c"])
     check(/^(?:a*){3,5}$/, ["", "a", "aa", "aaa", "aaaa", "aaaaa", "aaaaaa"], ["b"])
@@ -1589,8 +1862,13 @@ class TestRegexp < Test::Unit::TestCase
   def test_parse_look_behind
     check(/(?<=A)B(?=C)/, [%w(B ABC)], %w(aBC ABc aBc))
     check(/(?<!A)B(?!C)/, [%w(B aBc)], %w(ABC aBC ABc))
-    failcheck('(?<=.*)')
-    failcheck('(?<!.*)')
+    if Ruby::REGEXP_ENGINE == "naraku"
+      check('(?<=.*)', [["", "a"]])
+      check('(?<!.*)', [], ["", "a"])
+    else
+      failcheck('(?<=.*)')
+      failcheck('(?<!.*)')
+    end
     check(/(?<=A|B.)C/, [%w(C AC), %w(C BXC)], %w(C BC))
     check(/(?<!A|B.)C/, [%w(C C), %w(C BC)], %w(AC BXC))
 
@@ -1601,7 +1879,11 @@ class TestRegexp < Test::Unit::TestCase
   def test_parse_kg
     check(/\A(.)(.)\k<1>(.)\z/, %w(abac abab ....), %w(abcd aaba xxx))
     check(/\A(.)(.)\k<-1>(.)\z/, %w(abbc abba ....), %w(abcd aaba xxx))
-    check(/\A(?<n>.)(?<x>\g<n>){0}(?<y>\k<n+0>){0}\g<x>\g<y>\z/, "aba", "abb")
+    if Ruby::REGEXP_ENGINE == "naraku"
+      check(/\A(?<n>.)(?<x>\g<n>){0}(?<y>\k<n+0>){0}\g<x>\g<y>\z/, [], %w(aba abb))
+    else
+      check(/\A(?<n>.)(?<x>\g<n>){0}(?<y>\k<n+0>){0}\g<x>\g<y>\z/, "aba", "abb")
+    end
     check(/\A(?<n>.)(?<x>\g<n>){0}(?<y>\k<n+1>){0}\g<x>\g<y>\z/, "abb", "aba")
     check(/\A(?<x>..)\k<x>\z/, %w(abab ....), %w(abac abba xxx))
     check(/\A(.)(..)\g<-1>\z/, "abcde", %w(.... ......))
@@ -1618,7 +1900,11 @@ class TestRegexp < Test::Unit::TestCase
     check(/\A(?<x>.)(?<x>.)\k<x>\z/, %w(aba abb), %w(abc .. ....))
     check(/\A(?<x>.)(?<x>.)\k<x>\z/i, %w(aba ABa abb ABb), %w(abc .. ....))
     check('\k\g', "kg")
-    failcheck('(.\g<1>)')
+    if Ruby::REGEXP_ENGINE == "naraku"
+      check('(.\g<1>)', [], ["", "a", "aa"])
+    else
+      failcheck('(.\g<1>)')
+    end
     failcheck('(.\g<2>)')
     failcheck('(?=\g<1>)')
     failcheck('((?=\g<1>))')
@@ -1627,7 +1913,11 @@ class TestRegexp < Test::Unit::TestCase
     check(/(!)(?<=(a)|\g<1>)/, ["!"], %w(a))
     check(/^(a|b\g<1>c)$/, %w(a bac bbacc bbbaccc), %w(bbac bacc))
     check(/^(a|b\g<2>c)(B\g<1>C){0}$/, %w(a bBaCc bBbBaCcCc bBbBbBaCcCcCc), %w(bBbBaCcC BbBaCcCc))
-    check(/\A(?<n>.|X\g<n>)(?<x>\g<n>){0}(?<y>\k<n+0>){0}\g<x>\g<y>\z/, "XXaXbXXa", %w(XXabXa abb))
+    if Ruby::REGEXP_ENGINE == "naraku"
+      check(/\A(?<n>.|X\g<n>)(?<x>\g<n>){0}(?<y>\k<n+0>){0}\g<x>\g<y>\z/, "XXabXa", %w(XXaXbXXa abb))
+    else
+      check(/\A(?<n>.|X\g<n>)(?<x>\g<n>){0}(?<y>\k<n+0>){0}\g<x>\g<y>\z/, "XXaXbXXa", %w(XXabXa abb))
+    end
     check(/\A(?<n>.|X\g<n>)(?<x>\g<n>){0}(?<y>\k<n+1>){0}\g<x>\g<y>\z/, "XaXXbXXb", %w(aXXbXb aba))
     failcheck('(?<x>)(?<x>)(\g<x>)')
     check(/^(?<x>foo)(bar)\k<x>/, %w(foobarfoo), %w(foobar barfoo))
@@ -1733,11 +2023,17 @@ class TestRegexp < Test::Unit::TestCase
   end
 
   def test_keep_in_lookbehind
-    assert_equal([1, 3], /ab(?<=a\Kb)c/.match("abc").byteoffset(0))
-    assert_equal([2, 2], /(?<=a\Kb)/.match("abc").byteoffset(0))
-    assert_equal([2, 2], /(?<=a\Kb)/.match("abc", 2).byteoffset(0))
-    assert_equal([1, 2], /(?<=\Ka)a/.match("aaaa").byteoffset(0))
-    assert_equal([2, 3], /(?<=\Ka)a/.match("aaaa", 2).byteoffset(0))
+    if Ruby::REGEXP_ENGINE == "naraku"
+      ['ab(?<=a\Kb)c', '(?<=a\Kb)', '(?<=\Ka)a'].each do |source|
+        assert_raise(RegexpError) { Regexp.new(source) }
+      end
+      return
+    end
+    assert_equal([1, 3], Regexp.new('ab(?<=a\Kb)c').match("abc").byteoffset(0))
+    assert_equal([2, 2], Regexp.new('(?<=a\Kb)').match("abc").byteoffset(0))
+    assert_equal([2, 2], Regexp.new('(?<=a\Kb)').match("abc", 2).byteoffset(0))
+    assert_equal([1, 2], Regexp.new('(?<=\Ka)a').match("aaaa").byteoffset(0))
+    assert_equal([2, 3], Regexp.new('(?<=\Ka)a').match("aaaa", 2).byteoffset(0))
   end
 
   def test_char_type
@@ -1805,9 +2101,17 @@ class TestRegexp < Test::Unit::TestCase
     check(assert_warning(/duplicated range/) {eval('/\A[[:alpha\:]]\z/')}, %w(a l p h a :), %w(b 0 1 .))
     check(assert_warning(/duplicated range/) {eval('/\A[[:alpha:foo]0]\z/')}, %w(0 a), %w(1 .))
     check(/\A[[:xdigit:]&&[:alpha:]]\z/, "a", %w(g 0))
-    check('\A[[:abcdefghijklmnopqrstu:]]+\z', "[]")
+    if Ruby::REGEXP_ENGINE == "naraku"
+      failcheck('\A[[:abcdefghijklmnopqrstu:]]+\z')
+    else
+      check('\A[[:abcdefghijklmnopqrstu:]]+\z', "[]")
+    end
     failcheck('[[:alpha')
-    assert_warning(/duplicated range/) {failcheck('[[:alpha:')}
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_warning('') {failcheck('[[:alpha:')}
+    else
+      assert_warning(/duplicated range/) {failcheck('[[:alpha:')}
+    end
     failcheck('[[:alp:]]')
 
     assert_match(/\A[[:digit:]]+\z/, "\uff10\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18\uff19")
@@ -1821,6 +2125,7 @@ class TestRegexp < Test::Unit::TestCase
   end
 
   def test_too_many_multibyte_ranges_in_intersection
+    omit "The limit on the multibyte ranges in an intersection is Onigmo's" if Ruby::REGEXP_ENGINE == "naraku"
     chars = (0...9999).map {|i| (0x4e00 + 2 * i).chr("UTF-8") }.join
     cc = "[[:^ascii:][^#{chars}]&&[^\u9fff]&&x]"
     assert_raise(RegexpError) { Regexp.new(cc, Regexp::IGNORECASE) }
@@ -2319,9 +2624,127 @@ class TestRegexp < Test::Unit::TestCase
 
   def test_invalid_fragment
     bug2547 = '[ruby-core:27374]'
-    assert_raise(SyntaxError, bug2547) do
-      assert_warning(/ignored/) {eval('/#{"\\\\"}y/')}
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_warning(/unknown escape sequence/) {assert_match(eval('/#{"\\\\"}y/'), "y", bug2547)}
+    else
+      assert_raise(SyntaxError, bug2547) do
+        assert_warning(/ignored/) {eval('/#{"\\\\"}y/')}
+      end
     end
+  end
+
+
+  def assert_regexp_literal_error(message, code, at, length)
+    error = assert_raise(SyntaxError) { eval(code) }
+    assert_match(message, error.message.b)
+    lines = error.message.b.lines(chomp: true)
+    code_index = lines.index {|line| line.end_with?(code.lines.last) }
+    caret = lines[code_index + 1].match(/\^~*/)
+    column = caret.begin(0) - (lines[code_index].size - code.lines.last.size)
+    assert_equal([code.lines.last.index(at), length], [column, caret[0].size], error.message)
+  end
+
+  def test_regexp_literal_written_text_with_interpolations
+    omit "Onigmo checks the fragments" unless Ruby::REGEXP_ENGINE == "naraku"
+    utf_8 = "# encoding: utf-8\n"
+    assert_regexp_literal_error(/invalid escaped byte sequence/, utf_8 + 'x = 1; /#{x}\xff/', '\xff', 4)
+    assert_regexp_literal_error(/invalid escaped byte sequence/, utf_8 + 'x = 1; /[#{x}\xff]/', '\xff', 4)
+    assert_regexp_literal_error(/non-ASCII Unicode escape sequence in non-Unicode encoding/,
+                                "# encoding: us-ascii\n" + 'x = 1; /\u{3042}#{x}\x80/', '3042', 4)
+    assert_regexp_literal_error(/non-ASCII Unicode escape sequence in non-Unicode encoding/,
+                                'x = 1; /\u{3042}#{x}/n', '3042', 4)
+    assert_nothing_raised { eval(utf_8 + 'proc { x = 1; /\xA4\xA2#{x}/e }') }
+    assert_nothing_raised { eval(utf_8 + 'proc { x = 1; /#{x} # \xff/x }') }
+    assert_nothing_raised { eval(utf_8 + 'proc { x = 1; /(?# #{x} \xff)/ }') }
+    assert_raise(RegexpError) { eval('x = 1; /(#{x}/') }
+  end
+
+  def test_regexp_literal_values_of_interpolations_cut_written_text
+    omit "Onigmo checks the fragments" unless Ruby::REGEXP_ENGINE == "naraku"
+    utf_8 = "# encoding: utf-8\n"
+    assert_regexp_literal_error(/incomplete escaped byte sequence/, utf_8 + '/\xE3#{"\\\\x81\\\\x82"}/', '\xE3', 4)
+    assert_regexp_literal_error(/incomplete escaped byte sequence/,
+                                utf_8 + 'x = 1; /#{x}\xE3#{"\\\\x81\\\\x82"}/', '\xE3', 4)
+    assert_nothing_raised { eval('proc { x = 1; /#{x}#{"\\\\xZZ"}/ }') }
+    assert_nothing_raised { eval('proc { /(#{"a#{"b"}"}/ }') }
+    assert_raise(RegexpError) { eval('/(#{"a#{"b"}"}/') }
+  end
+
+  def test_regexp_literal_with_known_values
+    omit "Onigmo checks the fragments" unless Ruby::REGEXP_ENGINE == "naraku"
+    assert_regexp_literal_error(/unterminated group/, '/(#{"a"}/', '/(#{"a"}/', 9)
+    assert_regexp_literal_error(/incomplete \\x escape sequence/, '/a#{"\\\\xZZ"}/', '/a#{"\\\\xZZ"}/', 13)
+    assert_regexp_literal_error(/invalid escaped byte sequence/,
+                                "# encoding: us-ascii\n" + '/\x80#{"\u{3042}"}/', '/\x80#{"\u{3042}"}/', 19)
+  end
+
+  def test_regexp_literal_encoding_with_known_values
+    omit "Onigmo gives the known values other encodings" unless Ruby::REGEXP_ENGINE == "naraku"
+    us_ascii = "# encoding: us-ascii\n"
+    assert_equal(Encoding::UTF_8, eval(us_ascii + '/a#{"\u{3042}"}/').encoding)
+    assert_equal(Encoding::UTF_8, eval(us_ascii + '/#{"\u{3042}"}\p{Hiragana}/').encoding)
+    assert_equal(Encoding::ASCII_8BIT, eval(us_ascii + '/\x80#{"a"}/').encoding)
+    assert_equal(Encoding::ASCII_8BIT, eval(us_ascii + '/#{"\x80"}/').encoding)
+
+    utf_8 = "# encoding: utf-8\n"
+    assert_equal(Encoding::UTF_8, eval(utf_8 + '/#{"\u{3042}"}/e').encoding)
+    assert_equal(Encoding::UTF_8, eval(utf_8 + 'x = "\u{3042}"; /#{x}/e').encoding)
+    assert_equal(Encoding::UTF_8, eval(utf_8 + '/a#{"\u{3042}"}/s').encoding)
+    assert_equal(Encoding::UTF_8, eval(utf_8 + 'x = "\u{3042}"; /a#{x}/s').encoding)
+    assert_raise(SyntaxError) { eval(utf_8 + '/#{"\u{3042}"}/n') }
+    assert_raise(RegexpError) { eval(utf_8 + 'x = "\u{3042}"; /#{x}/n') }
+
+    assert_equal(Encoding::EUC_JP, eval(utf_8 + '/a#{"b"}/e').encoding)
+    assert_equal(Encoding::EUC_JP, eval(utf_8 + 'x = "b"; /a#{x}/e').encoding)
+    assert_equal(Encoding::EUC_JP, eval(utf_8 + '/#{"a"}/e').encoding)
+    assert_equal(Encoding::EUC_JP, eval(utf_8 + 'x = "a"; /#{x}/e').encoding)
+    assert_equal(Encoding::Windows_31J, eval(utf_8 + '/a#{"b"}/s').encoding)
+  end
+
+  def test_regexp_literal_encoding_with_runtime_values
+    omit "Onigmo preprocesses each part" unless Ruby::REGEXP_ENGINE == "naraku"
+    us_ascii = "# encoding: us-ascii\n" + 'u = "\u{3042}"; '
+    assert_equal(Encoding::UTF_8, eval(us_ascii + '/#{u}\p{Hiragana}/').encoding)
+    assert_equal(Encoding::UTF_8, eval(us_ascii + '/#{u}\xE3\x81\x82/').encoding)
+    assert_equal(Encoding::UTF_8, eval(us_ascii + '/a#{u}/').encoding)
+    assert_raise_with_message(RegexpError, /invalid escaped byte sequence/) { eval(us_ascii + '/\x80#{u}/') }
+
+    utf_8 = "# encoding: utf-8\n"
+    assert_raise(Encoding::CompatibilityError) do
+      eval(utf_8 + "x = \"\u{3042}\".encode(\"EUC-JP\"); /\u{e9}\#{x}/")
+    end
+    assert_equal(Encoding::EUC_JP, eval(utf_8 + 'x = "\u{3042}".encode("EUC-JP"); /a#{x}/').encoding)
+
+    x = "b"
+    assert_equal(Encoding::EUC_JP, eval(utf_8 + '/#{x}a/e').encoding)
+    assert_equal(Encoding::EUC_JP, eval(utf_8 + '/#{x}/e').encoding)
+    assert_equal(Encoding::EUC_JP, eval(utf_8 + '/a#{x}/e').encoding)
+    assert_equal(Encoding::EUC_JP, eval(utf_8 + '/#{"c"}#{x}/e').encoding)
+    assert_equal(Encoding::Windows_31J, eval(utf_8 + '/#{x}a/s').encoding)
+    assert_equal(Encoding::UTF_8, eval(utf_8 + '/#{"\u{3042}"}#{x}/e').encoding)
+    assert_equal(Encoding::US_ASCII, eval(utf_8 + '/#{x}a/n').encoding)
+  end
+
+  def test_regexp_literal_written_text_differs_from_encoding_option
+    utf_8 = "# encoding: utf-8\n"
+    assert_raise_with_message(SyntaxError, /regexp encoding option 'e' differs from source encoding 'UTF-8'/) do
+      eval(utf_8 + "/\u{e9}\#{\"a\"}/e")
+    end
+    assert_raise_with_message(SyntaxError, /regexp encoding option 'e' differs from source encoding 'UTF-8'/) do
+      eval(utf_8 + "x = 1; /\u{e9}\#{x}/e")
+    end
+  end
+
+  def test_regexp_literal_non_escaped_non_ascii_with_n
+    error = assert_raise(SyntaxError) { eval("# encoding: utf-8\n/\u{e9}(/n") }
+    assert_match(%r{/\.\.\./n has a non escaped non ASCII character in non ASCII-8BIT script}, error.message)
+    assert_not_match(/unterminated group|unmatched parenthesis/, error.message)
+  end
+
+  def test_regexp_literal_after_invalid_character
+    omit "Onigmo checks the pattern after an invalid character" unless Ruby::REGEXP_ENGINE == "naraku"
+    error = assert_raise(SyntaxError) { eval("# encoding: utf-8\n/\xE3\x81(/".force_encoding("UTF-8")) }
+    assert_not_match(/unterminated group|unmatched parenthesis/, error.message)
   end
 
   def test_dup_warn
@@ -2348,7 +2771,40 @@ class TestRegexp < Test::Unit::TestCase
   end
 
   def test_property_warn
-    assert_in_out_err('-w', 'x=/\p%s/', [], %r"warning: invalid Unicode Property \\p: /\\p%s/")
+    assert_in_out_err('-w', 'x=/\p%s/', [], %r"warning: (?:invalid Unicode Property \\p|unknown escape sequence): /\\p%s/")
+  end
+
+  def test_warning_of_pattern_by_verbose_level
+    src = 'Regexp.new("a]b"); Regexp.new("[aa]"); Regexp.new("\\\\q")'
+    bracket = %r"warning: (?:literal `\]` outside character class|regular expression has '\]' without escape): /a\]b/\z"
+    assert_in_out_err(%w[-W0], src, [], [])
+    assert_in_out_err(%w[-W1], src) do |stdout, stderr|
+      assert_equal(1, stderr.size, stderr.inspect)
+      assert_match(bracket, stderr[0])
+    end
+    assert_in_out_err(%w[-W2], src) do |stdout, stderr|
+      assert_equal(3, stderr.size, stderr.inspect)
+      assert_match(bracket, stderr[0])
+      assert_match(%r"warning: character class has duplicated range: /\[aa\]/\z", stderr[1])
+      assert_match(%r"warning: (?:unknown escape sequence|Unknown escape \\q is ignored): /\\q/\z", stderr[2])
+    end
+  end
+
+  def test_warning_of_long_pattern
+    assert_operator(EnvUtil.verbose_warning { Regexp.new("a" * 100_000 + "]") }.bytesize, :<, 512)
+    omit "Onigmo leaves out a long pattern" unless Ruby::REGEXP_ENGINE == "naraku"
+    bracket = "literal `]` outside character class: "
+    assert_warning(/: #{Regexp.quote(bracket)}\/#{"a" * 253}\]\/\n\z/) { Regexp.new("a" * 253 + "]") }
+    assert_warning(/: #{Regexp.quote(bracket)}\/#{"a" * 252}\.\.\.\n\z/) { Regexp.new("a" * 254 + "]") }
+    assert_warning(/: #{Regexp.quote(bracket)}\/\]#{"\\\\n" * 125}\.\.\.\n\z/) { Regexp.new("]" + "\n" * 200) }
+    assert_warning(/: #{Regexp.quote(bracket)}\/#{"a" * 252}\.\.\.\n\z/) { eval("/" + "a" * 300 + "]/") }
+  end
+
+  def test_no_warning_message_without_verbose
+    assert_separately(%w[-W0], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      Regexp.new("]" * 200_000)
+    end;
   end
 
   def test_invalid_escape_error
@@ -2358,10 +2814,208 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal(1, error.message.scan(/.*invalid .*escape.*/i).size, bug3539)
   end
 
+  def test_parse_y_error_of_property_name
+    assert_in_out_err(%w[--parser=parse.y], "x = 1\np(/\\p{Foo}/)\n", [], /-:2: invalid character property name/)
+  end
+
+  def test_parse_y_error_position_in_pattern
+    omit "parse.y compiles the pattern without Naraku" unless Ruby::REGEXP_ENGINE == "naraku"
+    assert_in_out_err(%w[--parser=parse.y], "x = /a)\nb/\n", [], /-:1: unmatched close parenthesis/)
+    assert_in_out_err(%w[--parser=parse.y], "x = 1\ny = /ab(c/\n") do |stdout, stderr|
+      assert_match(/-:2: unterminated group/, stderr[0])
+      assert_equal(["y = /ab(c/", "       ^"], stderr[1, 2])
+    end
+  end
+
+  def test_parse_y_warning_of_pattern
+    omit "parse.y compiles the pattern without Naraku" unless Ruby::REGEXP_ENGINE == "naraku"
+    assert_in_out_err(%w[-W0 --parser=parse.y], "p(/a**/)\n", ["/a**/"], [])
+    assert_in_out_err(%w[-W1 --parser=parse.y], "p(/a**/)\n", ["/a**/"], ["-:1: warning: redundant nested quantifier: /a**/"])
+    assert_in_out_err(%w[-W2 --parser=parse.y], "p(/a**/)\n", ["/a**/"], ["-:1: warning: redundant nested quantifier: /a**/"])
+  end
+
+  def test_regexp_feature_set
+    omit "Onigmo ignores the magic comment regexp_feature_set" unless Ruby::REGEXP_ENGINE == "naraku"
+    %w[parse.y prism].each do |parser|
+      assert_separately(["--parser=#{parser}"], "#{<<~"begin;"}\n#{<<~'end;'}")
+      begin;
+        $VERBOSE = nil
+        strict = "# regexp_feature_set: strict_escapes\n"
+        assert_raise(SyntaxError) { eval(strict + '/\q/') }
+        assert_raise(RegexpError) { eval(strict + 'Regexp.new("\\\\q")') }
+        assert_raise(RegexpError) { eval(strict + '"q".match("\\\\q")') }
+        assert_raise(RegexpError) { eval(strict + 'x = "\\\\q"; /#{x}/') }
+        assert_nothing_raised { eval(strict + 'eval("/\\\\q/")') }
+        assert_nothing_raised { eval("# regexp_feature_set: 4.1,-strict_escapes\n" + '/\q/') }
+        assert_nothing_raised { eval("# regexp_feature_set: none\n" + '/\q/') }
+        assert_raise(SyntaxError) { eval("# regexp_feature_set: none,possessive_intervals,strict_escapes\n" + '/\q/') }
+        assert_nothing_raised { eval('/[[a]-z]/') }
+        assert_raise(SyntaxError) { eval("# regexp_feature_set: strict_class_ranges\n" + '/[[a]-z]/') }
+        assert_raise(SyntaxError) { eval("# regexp_feature_set: 4.1\n" + '/[[a]-z]/') }
+
+        names = "# regexp_feature_set: character_names\n".encode("UTF-8")
+        assert_equal(0, eval(names + '/\N{LATIN SMALL LETTER A}/') =~ "a")
+        assert_nil(Regexp.new('\N{LATIN SMALL LETTER A}'.encode("UTF-8")) =~ "a")
+        root = RubyVM::AbstractSyntaxTree.parse(names + '/\N{LATIN SMALL LETTER A}/')
+        assert_equal(0, root.children[2].children[0] =~ "a")
+
+        re = eval(strict + "/a/")
+        assert_equal(["a", 0, "/a/", "(?-mix:a)"], [re.source, re.options, re.inspect, re.to_s])
+        assert_not_equal(/a/, re)
+        assert_not_equal(/a/.hash, re.hash)
+        assert_equal(re, re.dup)
+        assert_equal(re.hash, re.dup.hash)
+        assert_equal(re, re.clone)
+        assert_equal(re, Regexp.new(re))
+        assert_equal(re, Marshal.load(Marshal.dump(re)))
+        assert_equal(/a/, Marshal.load(Marshal.dump(/a/)))
+        assert_same(re, Regexp.union(re))
+        assert_equal(re, eval(strict + 'Regexp.union("a")'))
+        iseq = RubyVM::InstructionSequence.compile(strict + "/a/")
+        assert_equal(re, RubyVM::InstructionSequence.load_from_binary(iseq.to_binary).eval)
+
+        assert_equal(/(?-mix:a)|(?-mix:b)/, Regexp.union(re, /b/))
+        assert_equal(/(?-mix:a)/, /#{re}/)
+        _q = Regexp.new('\q')
+        assert_raise(RegexpError) { eval(strict + "Regexp.union(_q, /b/)") }
+        assert_raise(RegexpError) { eval(strict + '/#{_q}/') }
+
+        assert_warning(/invalid value for regexp_feature_set: 4\.0/) { eval("# regexp_feature_set: 4.0\n/a/") }
+        assert_warning(/invalid value for regexp_feature_set: -none/) { eval("# regexp_feature_set: -none\n/a/") }
+        assert_warning(/'regexp_feature_set' is ignored after any tokens/) { eval("1\n# regexp_feature_set: strict_escapes\n/a/") }
+      end;
+    end
+  end
+
+  def test_regexp_feature_set_in_string_methods
+    omit "Onigmo ignores the magic comment regexp_feature_set" unless Ruby::REGEXP_ENGINE == "naraku"
+    %w[parse.y prism].each do |parser|
+      assert_separately(["--parser=#{parser}"], "#{<<~"begin;"}\n#{<<~'end;'}")
+      begin;
+        consistent = "# regexp_feature_set: unicode_consistent\n"
+        kana = "\u{FF76 FF9E}".encode("Shift_JIS")
+        assert_equal([kana], eval(consistent + "kana.grapheme_clusters"))
+        assert_equal(kana.chars, eval(consistent + "kana.grapheme_clusters(unicode_consistent: false)"))
+        assert_equal(kana.chars, kana.grapheme_clusters)
+        sj = "\u{FF41}".encode("Shift_JIS")
+        assert_equal(sj.upcase(:unicode_consistent), eval(consistent + "sj.upcase"))
+        assert_not_equal(sj.upcase(:unicode_consistent), sj.upcase)
+      end;
+    end
+  end
+
+  def test_regexp_feature_set_of_callers
+    omit "Onigmo ignores the magic comment regexp_feature_set" unless Ruby::REGEXP_ENGINE == "naraku"
+    %w[parse.y prism].each do |parser|
+      assert_separately(["--parser=#{parser}"], "#{<<~"begin;"}\n#{<<~'end;'}")
+      begin;
+        consistent = "# regexp_feature_set: unicode_consistent\n"
+        kana = "\u{FF76 FF9E}".encode("Shift_JIS")
+        sj = "\u{FF41}".encode("Shift_JIS")
+        want = sj.upcase(:unicode_consistent)
+        assert_not_equal(want, sj.upcase)
+
+        e = eval(consistent + "kana.each_grapheme_cluster")
+        assert_equal([kana], e.to_a)
+        assert_equal(1, e.size)
+        assert_equal([kana], e.each.to_a)
+        assert_equal([kana], e.dup.to_a)
+        assert_equal(kana, e.next)
+        e = kana.each_grapheme_cluster
+        assert_equal([kana.chars, 2, kana[0]], eval(consistent + "[e.to_a, e.size, e.next]"))
+        assert_equal(kana.chars, eval(consistent + "kana.to_enum(:each_grapheme_cluster)").to_a)
+        e = kana.to_enum(:each_grapheme_cluster)
+        assert_equal([kana], eval(consistent + "e.to_a"))
+        assert_equal([sj.upcase], eval(consistent + "[sj].map").each(&:upcase))
+        e = [sj].map
+        assert_equal([want], eval(consistent + "e.each(&:upcase)"))
+
+        assert_equal(want, eval(consistent + "sj.then(&:upcase)"))
+        assert_equal(want, eval(consistent + "sj.then { _1.upcase }"))
+        assert_equal([want], eval(consistent + "[sj].map(&:upcase)"))
+        assert_equal(want, eval(consistent + "sj.send(:upcase)"))
+        assert_equal(want, eval(consistent + "sj.public_send(:upcase)"))
+        assert_equal(want, eval(consistent + "sj.method(:upcase).call"))
+
+        eval("def yield_it(x) = yield(x)")
+        assert_equal(sj.upcase, eval(consistent + "yield_it(sj, &:upcase)"))
+        assert_equal(want, eval(consistent + "yield_it(sj) { _1.upcase }"))
+      end;
+    end
+  end
+
+  def test_regexp_feature_set_on_onigmo
+    omit "Naraku reads the magic comment regexp_feature_set" if Ruby::REGEXP_ENGINE == "naraku"
+    %w[parse.y prism].each do |parser|
+      assert_separately(["--parser=#{parser}"], "#{<<~"begin;"}\n#{<<~'end;'}")
+      begin;
+        re = eval("# regexp_feature_set: 4.1\n/a/")
+        assert_equal(/a/, re)
+        assert_equal(Marshal.dump(/a/), Marshal.dump(re))
+        assert_warning("") { eval("# regexp_feature_set: nope\n/a/") }
+      end;
+    end
+  end
+
+  def test_unicode_consistent
+    assert_raise(ArgumentError) { Regexp.new("a", unicode_consistent: nil) }
+    assert_raise(ArgumentError) { Regexp.new("a", unicode_consistent: 1) }
+    assert_equal(false, /a/.unicode_consistent)
+    assert_equal(false, Regexp.new("a", unicode_consistent: false).unicode_consistent)
+    assert_not_respond_to(/a/, :unicode_consistent=)
+  end
+
+  def test_unicode_consistent_on_naraku
+    omit "Onigmo ignores unicode_consistent" unless Ruby::REGEXP_ENGINE == "naraku"
+    kana = "\u{FF76 FF9E}".encode("Shift_JIS")
+    src = '\A\X\z'.encode("Shift_JIS")
+    re = Regexp.new(src, unicode_consistent: true)
+    assert_equal(true, re.unicode_consistent)
+    assert_match(re, kana)
+    assert_no_match(Regexp.new(src), kana)
+    assert_equal([src, 0], [re.source, re.options])
+    assert_not_equal(Regexp.new(src), re)
+    assert_equal(Regexp.new(src, unicode_consistent: true), re)
+    assert_equal(Regexp.new(src, unicode_consistent: true).hash, re.hash)
+    assert_equal(re, re.dup)
+    assert_equal(re, Regexp.new(re))
+    assert_equal(re, Marshal.load(Marshal.dump(re)))
+    re = Regexp.new(re, unicode_consistent: false)
+    assert_equal(false, re.unicode_consistent)
+    assert_no_match(re, kana)
+  end
+
+  def test_unicode_consistent_on_onigmo
+    omit "Naraku has unicode_consistent" if Ruby::REGEXP_ENGINE == "naraku"
+    re = Regexp.new("a", unicode_consistent: true)
+    assert_equal(false, re.unicode_consistent)
+    assert_equal(/a/, re)
+  end
+
+  def test_regexp_feature_set_and_unicode_consistent
+    omit "Onigmo ignores the magic comment regexp_feature_set" unless Ruby::REGEXP_ENGINE == "naraku"
+    %w[parse.y prism].each do |parser|
+      assert_separately(["--parser=#{parser}"], "#{<<~"begin;"}\n#{<<~'end;'}")
+      begin;
+        consistent = "# regexp_feature_set: unicode_consistent\n"
+        assert_equal(true, eval(consistent + '/a/').unicode_consistent)
+        assert_equal(true, eval(consistent + 'Regexp.new("a")').unicode_consistent)
+        assert_equal(false, eval(consistent + 'Regexp.new("a", unicode_consistent: false)').unicode_consistent)
+        assert_equal(eval(consistent + '/a/'), Regexp.new("a", unicode_consistent: true))
+
+        strict = "# regexp_feature_set: strict_escapes\n"
+        assert_raise(RegexpError) { eval(strict + 'Regexp.new("\\\\q", unicode_consistent: true)') }
+        re = Regexp.new(eval(strict + '/a/'), unicode_consistent: true)
+        assert_equal(eval(strict + 'Regexp.new("a", unicode_consistent: true)'), re)
+        assert_not_equal(Regexp.new("a", unicode_consistent: true), re)
+      end;
+    end
+  end
+
   def test_raw_hyphen_and_tk_char_type_after_range
     bug6853 = '[ruby-core:47115]'
     # use Regexp.new instead of literal to ignore a parser warning.
-    re = assert_warning(/without escape/) {Regexp.new('[0-1-\\s]')}
+    re = assert_warning(/without escape|literal `-` in character class/) {Regexp.new('[0-1-\\s]')}
     check(re, [' ', '-'], ['2', 'a'], bug6853)
   end
 
@@ -2558,7 +3212,7 @@ class TestRegexp < Test::Unit::TestCase
         Bug::Regexp.parse_depth_limit = 10
         src = "[" * 100
         3.times do
-          assert_raise_with_message(RegexpError, /parse depth limit over/, bug) do
+          assert_raise_with_message(RegexpError, /parse depth limit over|unterminated character class/, bug) do
             Regexp.new(src)
           end
         end
@@ -2645,7 +3299,7 @@ class TestRegexp < Test::Unit::TestCase
     # each position; past 64 MB it is sparse.  It had no bound: a large pattern
     # and a long subject could ask for terabytes.
     re = /(?:a|a){0,100000}(?:a|a)*[bc]?\z/
-    assert_send([Regexp, :linear_time?, re])
+    EnvUtil.suppress_warning {assert_send([Regexp, :linear_time?, re])}
     assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
     begin;
       Regexp.timeout = 30
@@ -2655,7 +3309,7 @@ class TestRegexp < Test::Unit::TestCase
   end
 
   def test_backref_overrun
-    assert_raise_with_message(SyntaxError, /invalid backref number/) do
+    assert_raise_with_message(SyntaxError, /invalid backref number|capture number is too large/) do
       eval(%["".match(/(())(?<X>)((?(90000)))/)])
     end
   end
@@ -2669,23 +3323,23 @@ class TestRegexp < Test::Unit::TestCase
   def test_invalid_group
     assert_separately([], "#{<<-"begin;"}\n#{<<-'end;'}")
     begin;
-      assert_raise_with_message(RegexpError, /invalid conditional pattern/) do
+      assert_raise_with_message(RegexpError, /invalid conditional pattern|too many branches in conditional group/) do
         Regexp.new("((?(1)x|x|)x)+")
       end
     end;
   end
 
   def test_invalid_condition_in_alternation_and_call
-    assert_raise_with_message(RegexpError, /invalid conditional pattern/) do
+    assert_raise_with_message(RegexpError, /invalid conditional pattern|too many branches in conditional group/) do
       Regexp.new("(x)|(?(1)x|x|)")
     end
-    assert_raise_with_message(RegexpError, /invalid conditional pattern/) do
+    assert_raise_with_message(RegexpError, /invalid conditional pattern|too many branches in conditional group/) do
       Regexp.new("(?<b>x)(?<a>(?(<b>)x|x|))\\g<a>")
     end
   end
 
   def test_too_big_number_for_repeat_range
-    assert_raise_with_message(SyntaxError, /too big number for repeat range/) do
+    assert_raise_with_message(SyntaxError, /too big number for repeat range|number in quantifier is too large/) do
       eval(%[/|{1000000}/])
     end
   end
@@ -2832,9 +3486,14 @@ class TestRegexp < Test::Unit::TestCase
       def Warning.warn(msg, **) = raise(ArgumentError, msg)
       e = assert_raise(ArgumentError) { Regexp.new("[aa]") }
       assert_match(/character class has duplicated range: \/\[aa\]\//, e.message)
-      # the warning still comes before the error
-      e = assert_raise(ArgumentError) { Regexp.new("[aa](") }
-      assert_match(/character class has duplicated range/, e.message)
+      if Ruby::REGEXP_ENGINE == "naraku"
+        e = assert_raise(RegexpError) { Regexp.new("[aa](") }
+        assert_match(/unterminated group/, e.message)
+      else
+        # the warning still comes before the error
+        e = assert_raise(ArgumentError) { Regexp.new("[aa](") }
+        assert_match(/character class has duplicated range/, e.message)
+      end
       e = assert_raise(ArgumentError) { eval("/[bb]/", nil, "lit.rb", 3) }
       assert_match(/\Alit\.rb:3: warning: character class has duplicated range/, e.message)
     end;
@@ -2844,14 +3503,14 @@ class TestRegexp < Test::Unit::TestCase
     re = Regexp.new("^(a*)x$", timeout: 0.001)
 
     assert_raise(Regexp::TimeoutError) do
-      re =~ "a" * 1000000 + "x"
+      re =~ "a" * 10000000 + "x"
     end
   end
 
   def test_bug_20886
-    re = Regexp.new("d()*+|a*a*bc", timeout: 0.02)
+    re = Regexp.new("d()*+|(a*)a*\\2bc", timeout: 0.02)
     assert_raise(Regexp::TimeoutError) do
-      re === "b" + "a" * 1000
+      re === "b" + "a" * 1000 + "!bc"
     end
   end
 
@@ -2926,6 +3585,297 @@ class TestRegexp < Test::Unit::TestCase
     begin;
       100.times(&code)
     end;
+  end
+
+  def test_resource_options
+    re = Regexp.new("a", pattern_limits: {max_interval_bound: 100, unknown_key: 1},
+                    match_limits: {max_memo_table_size: 1 << 20, unknown_key: 1},
+                    match_options: {memo_table: :auto, unknown_key: 1},
+                    no_backtrack: false, must_be_memoizable: false)
+    assert_equal(/a/, re)
+    assert_nil(re.timeout)
+    assert_nil(Regexp.new("a", match_limits: {timeout: 1.5}).timeout)
+    assert_equal(1.0, Regexp.new("a", timeout: 1, match_limits: {timeout: 1.5}).timeout)
+    assert_raise(TypeError) { Regexp.new("a", pattern_limits: 1) }
+    assert_raise(TypeError) { Regexp.new("a", match_limits: 1) }
+    assert_raise(TypeError) { Regexp.new("a", match_options: 1) }
+    assert_raise(ArgumentError) { Regexp.new("a", no_backtrack: 1) }
+    assert_raise(ArgumentError) { Regexp.new("a", must_be_memoizable: 1) }
+  end
+
+  def test_resource_option_readers
+    re = Regexp.new("a", timeout: 1.5)
+    assert_not_include(re.match_limits.keys, :timeout)
+    assert_kind_of(Hash, re.pattern_limits)
+    assert_kind_of(Hash, re.match_options)
+    assert_equal(false, re.no_backtrack)
+    assert_equal(false, re.must_be_memoizable)
+    %i[pattern_limits= match_limits= match_options= no_backtrack= must_be_memoizable=].each do |name|
+      assert_not_respond_to(re, name)
+    end
+  end
+
+  def test_resource_options_on_naraku
+    omit "Onigmo ignores the resource options but the timeout" unless Ruby::REGEXP_ENGINE == "naraku"
+    assert_raise(RegexpError) { Regexp.new("(a)\\1", no_backtrack: true) }
+    assert_equal(/a+/, Regexp.new("a+", no_backtrack: true))
+    assert_raise(RegexpError) { Regexp.new("(a)\\1", must_be_memoizable: true) }
+    assert_raise(RegexpError) { Regexp.new(/(a)\1/, must_be_memoizable: true) }
+    assert_equal(/(a|a)*b/, Regexp.new("(a|a)*b", must_be_memoizable: true))
+    assert_raise(RegexpError) { Regexp.new("a{10}", pattern_limits: {max_interval_bound: 5}) }
+    assert_equal(/a{5}/, Regexp.new("a{5}", pattern_limits: {max_interval_bound: 5}))
+    assert_raise(ArgumentError) { Regexp.new("a", pattern_limits: {max_interval_bound: -1}) }
+    assert_raise(RangeError) { Regexp.new("a", pattern_limits: {max_interval_bound: 1 << 40}) }
+    assert_raise(ArgumentError) { Regexp.new("a", match_options: {memo_table: :unknown}) }
+    %i[upgrade_len upgrade_ticks].each do |key|
+      [-1, 1.0, "1", :a, 1 << 64].each do |value|
+        assert_raise_with_message(ArgumentError, "invalid #{key}: #{value.inspect}", key) do
+          Regexp.new("a", match_options: {key => value})
+        end
+      end
+      [0, 1, 1 << 20].each do |value|
+        re = Regexp.new("(a|b)*c", match_options: {key => value})
+        assert_equal(value, re.match_options[key], key)
+        assert_equal(0, re =~ "abac", key)
+        assert_equal(%w[abac abc], ["abac", "x" * 5000 + "abc"].map { re.match(it)[0] }, key)
+      end
+    end
+
+    re = Regexp.new("(?:a|aa)*\\z(?<=b)", match_limits: {max_memo_table_size: 16}, match_options: {memo_table: :keep_all})
+    str = "a" * 2000
+    assert_raise_with_message(Regexp::MemoryLimitError, /memo table/) { re =~ str }
+    assert_raise(Regexp::MemoryLimitError) { re.dup =~ str }
+    assert_raise(Regexp::MemoryLimitError) { re =~ "\u3042" + str }
+    assert_nil(Regexp.new(re) =~ str)
+    re = Regexp.new("(?:a|aa)*\\z(?<=b)", match_limits: {max_match_stack_size: 64})
+    assert_raise_with_message(Regexp::MemoryLimitError, /stack/) { re =~ str }
+  end
+
+  def test_memory_limit_error
+    assert_operator(Regexp::MemoryLimitError, :<, RegexpError)
+  end
+
+  def test_program_errors_on_naraku
+    omit "Onigmo compiles the program when it makes a regexp" unless Ruby::REGEXP_ENGINE == "naraku"
+    %w[parse.y prism].each do |parser|
+      assert_separately(["--parser=#{parser}"], "#{<<~"begin;"}\n#{<<~'end;'}")
+      begin;
+        re = eval('/(**no_backtrack)(a)\1/')
+        assert_equal(["(**no_backtrack)(a)\\1", []], [re.source, re.names])
+        assert_raise(RegexpError) { re =~ "aa" }
+        assert_raise(RegexpError) { "aa".scan(re) }
+        assert_raise(RegexpError) { re.dup =~ "aa" }
+        assert_raise(RegexpError) { Regexp.new(re, pattern_limits: {max_dfa_cache_size: 1 << 20}) }
+        assert_raise(RegexpError) { Regexp.new('(**no_backtrack)(a)\1') }
+        restored = Marshal.load(Marshal.dump(re))
+        assert_equal(re, restored)
+        assert_raise(RegexpError) { restored =~ "aa" }
+        Warning[:experimental] = false
+        sub = Class.new(Regexp).new(re)
+        assert_equal([sub.class, RegexpError], Ractor.new(sub) { |r| [r.class, (r =~ "aa" rescue $!.class)] }.value)
+        iseq = RubyVM::InstructionSequence.compile('/(**no_backtrack)(a)\1/')
+        restored = RubyVM::InstructionSequence.load_from_binary(iseq.to_binary).eval
+        assert_raise(RegexpError) { restored =~ "aa" }
+
+        re = eval('/(*class_sets)(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)[^[:alpha:]]/i'.encode("UTF-8"))
+        str = "abcdefghijk1".encode("UTF-8")
+        assert_raise(RegexpError) { re =~ str }
+        assert_equal(0, re =~ str.encode("EUC-JP"))
+        assert_equal(%w[a b c d e f g h i j k], $~.captures)
+        assert_equal([%w[a b c d e f g h i j k]], str.encode("EUC-JP").scan(re))
+        assert_raise(RegexpError) { re =~ str }
+        assert_raise(RegexpError) { Regexp.new('(*class_sets)[^[:alpha:]]'.encode("UTF-8"), Regexp::IGNORECASE) }
+        assert_equal(0, Regexp.new('(*class_sets)[^[:alpha:]]'.encode("EUC-JP"), Regexp::IGNORECASE) =~ "1")
+        assert_raise(RegexpError) { eval('/x#{re}/'.encode("UTF-8")) }
+        assert_raise(RegexpError) { Regexp.union(re, "\u00e9") }
+      end;
+    end
+  end
+
+  def test_ractor_copy_keeps_settings
+    omit "Onigmo ignores the magic comment regexp_feature_set" unless Ruby::REGEXP_ENGINE == "naraku"
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      Warning[:experimental] = false
+      def settings(re)
+        [re.timeout, re.pattern_limits, re.match_limits, re.match_options, re.no_backtrack, re.must_be_memoizable]
+      end
+      names = "# regexp_feature_set: character_names\n".encode("UTF-8")
+      klass = Class.new(Regexp)
+      re = eval(names + 'klass.new(%q[\N{LATIN SMALL LETTER A}], timeout: 1, pattern_limits: {max_interval_bound: 50}, ' \
+                        'match_limits: {max_memo_table_size: 1 << 20}, match_options: {memo_table: :keep_all}, ' \
+                        'no_backtrack: true, must_be_memoizable: true)')
+      kept = settings(re)
+      settings(Regexp.new("a")).zip(kept) { |default, setting| assert_not_equal(default, setting) }
+      assert_equal(0, re =~ "a")
+      copied, matched, copied_settings = Ractor.new(re) { |r| [r, r =~ "a", settings(r)] }.value
+      assert_equal([klass, 0, kept], [copied.class, matched, copied_settings])
+      assert_equal([re, 0, kept], [copied, copied =~ "a", settings(copied)])
+    end;
+  end
+
+  def test_warning_of_negated_class_with_strings
+    omit "Onigmo has no strings in a class" unless Ruby::REGEXP_ENGINE == "naraku"
+    warning = %r[strings in negated character class ignored: /\(\*string_escapes\)\[\^\\q\{ab\|c\}\]/]
+    re = assert_warning(warning) { Regexp.new('(*string_escapes)[^\q{ab|c}]') }
+    assert_equal([nil, 0, 0], [re =~ "c", re =~ "ab", re =~ "d"])
+    assert_warning(warning) { eval('/(*string_escapes)[^\q{ab|c}]/') }
+    assert_raise(RegexpError) { Regexp.new('(*string_escapes)(*class_sets)[^\q{ab|c}]') }
+  end
+
+  def test_resource_option_readers_on_naraku
+    omit "Onigmo ignores the resource options but the timeout" unless Ruby::REGEXP_ENGINE == "naraku"
+    re = Regexp.new("a", pattern_limits: {max_interval_bound: 5}, match_limits: {max_memo_table_size: 16},
+                    match_options: {memo_table: :keep_all}, no_backtrack: true, must_be_memoizable: true)
+    assert_equal(5, re.pattern_limits[:max_interval_bound])
+    assert_equal(16, re.match_limits[:max_memo_table_size])
+    assert_equal(:keep_all, re.match_options[:memo_table])
+    assert_equal(true, re.no_backtrack)
+    assert_equal(true, re.must_be_memoizable)
+    assert_equal(re.match_limits, re.dup.match_limits)
+    assert_equal(%i[max_interval_bound max_parse_depth max_parse_arena_size max_parse_stack_size max_nfa_size
+                    max_dfa_cache_size max_pike_cache_size], /a/.pattern_limits.keys)
+    assert_equal(%i[max_match_stack_size max_memo_table_size], /a/.match_limits.keys)
+    assert_equal({memo_table: :auto, upgrade_len: 4096, upgrade_ticks: 10000}, /a/.match_options)
+
+    str = "a" * 2000
+    re = Regexp.new("(**max_memo_table_size=16)(?:a|aa)*\\z(?<=b)",
+                    match_limits: {max_memo_table_size: 1 << 30}, match_options: {memo_table: :keep_all})
+    assert_raise(Regexp::MemoryLimitError) { re =~ str }
+    assert_equal(1 << 30, re.match_limits[:max_memo_table_size])
+  end
+
+  def test_upgrade_releases_fast_compile_on_naraku
+    omit "Onigmo has no fast compile" unless Ruby::REGEXP_ENGINE == "naraku"
+    assert_separately(%w[-robjspace -rstrscan], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      Warning[:deprecated] = false
+      upgrades = [
+        proc { it.match?("x" * 5000) },
+        proc { StringScanner.new("x" * 5000).scan_until(it) },
+        proc { Regexp.linear_time?(it) },
+      ]
+      kept = %w[(a|b)*c [a-z]+x].flat_map do |src|
+        upgrades.map do |upgrade|
+          full = Regexp.new(src, match_options: {upgrade_len: 0}).tap(&upgrade)
+          ObjectSpace.memsize_of(Regexp.new(src).tap(&upgrade)) - ObjectSpace.memsize_of(full)
+        end
+      end
+      assert_equal([kept[0]] * 6, kept)
+    end;
+  end
+
+  def test_match_in_ractors_at_once
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
+    begin;
+      re = /(a|b)*c/
+      strs = (1..40).map { |i| ["ab" * (i * 100) + "c", "ab" * (i * 100)] }
+      ractors = 4.times.map do
+        Ractor.new(re, strs) { |re, strs| strs.map { |hit, miss| [re.match?(hit), re =~ miss, hit.scan(re).size] } }
+      end
+      assert_equal([[[true, nil, 1]] * strs.size] * 4, ractors.map(&:value))
+    end;
+  end
+
+  def test_memsize_of_regexp_while_ractors_match
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60, require: "objspace")
+    begin;
+      re = /(a|b)*c/
+      str = "ab" * 100 + "c"
+      ractors = 4.times.map do
+        Ractor.new(re, str) do |re, str|
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+          count = 0
+          count += 1 while re.match?(str) && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+          count
+        end
+      end
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 0.5
+      sizes = []
+      sizes << ObjectSpace.memsize_of(re) while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+      assert_operator(sizes.min, :>, 0)
+      assert_operator(ractors.map(&:value).min, :>, 0)
+    end;
+  end
+
+  def test_stateless_program_in_ractors_on_naraku
+    omit "Onigmo runs a program in Ractors at once" unless Ruby::REGEXP_ENGINE == "naraku"
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60, require: "objspace")
+    begin;
+      re = /(a|b)*c/
+      long = "ab" * 1_000_000 + "c"
+      ractors = 4.times.map do
+        Ractor.new(re, long) do |re, long|
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 0.3
+          matched = true
+          matched &&= re.match?(long) while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+          matched
+        end
+      end
+      assert_equal([true] * 4, ractors.map(&:value))
+      lent = ObjectSpace.memsize_of(re)
+
+      ractors = 4.times.map do
+        Ractor.new(re) do |re|
+          10_000.times.map { [re.match?("ababc"), re =~ "abab", "abcabc".scan(re)] }.uniq
+        end
+      end
+      assert_equal([[[true, nil, [["b"], ["b"]]]]] * 4, ractors.map(&:value))
+      assert_equal(0, re =~ "ababc")
+      assert_operator(ObjectSpace.memsize_of(re), :<, lent)
+    end;
+  end
+
+  def test_program_over_cache_limits_in_ractors_on_naraku
+    omit "Onigmo has no limits of the caches" unless Ruby::REGEXP_ENGINE == "naraku"
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
+    begin;
+      re = Regexp.new('(?:a|b)*a(?:a|b){20}', pattern_limits: {max_dfa_cache_size: 65536})
+      hit = "a" + "b" * 20
+      miss = "b" * 30
+      ractors = 4.times.map do
+        Ractor.new(re, hit, miss) do |re, hit, miss|
+          5_000.times.map { [re.match?(hit), re =~ miss, (hit + miss).scan(re).size] }.uniq
+        end
+      end
+      assert_equal([[[true, nil, 1]]] * 4, ractors.map(&:value))
+    end;
+  end
+
+  def test_match_in_ractors_while_programs_are_freed
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
+    begin;
+      re = /(a|b)*c/
+      long = "ab" * 1_000_000 + "c"
+      ractors = 2.times.map do
+        Ractor.new(re, long) do |re, long|
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 0.5
+          results = []
+          results << re.match?(long) << (re =~ long) while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+          results.uniq
+        end
+      end
+      ractors += 2.times.map do
+        Ractor.new(re) do |re|
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 0.5
+          results = []
+          results << [re.match?("ababc"), re =~ "abab", "abcabc".scan(re).size] while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+          results.uniq
+        end
+      end
+      assert_equal([[true, 0]] * 2 + [[[true, nil, 2]]] * 2, ractors.map(&:value))
+    end;
+  end
+
+  def test_timeout_at_head_of_pattern
+    omit "Onigmo has no settings at the head of a pattern" unless Ruby::REGEXP_ENGINE == "naraku"
+    re = Regexp.new("(*timeout=0.01)(?:(a)|aa)*\\1\\z(?<=b)")
+    assert_nil(re.timeout)
+    assert_raise(Regexp::TimeoutError) { re =~ "a" * 2000 }
+    re = Regexp.new("(*timeout=0.01)(?:(a)|aa)*\\1\\z(?<=b)", timeout: 0.2)
+    t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_raise(Regexp::TimeoutError) { re =~ "a" * 2000 }
+    assert_operator(Process.clock_gettime(Process::CLOCK_MONOTONIC) - t, :>=, 0.2)
   end
 
   def test_match_cache_exponential
@@ -3126,22 +4076,33 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal(24, /\b.{0,3}(^abc)/ =~ ("x" * 20) + "abc\nabc\n")
   end
 
+  def test_linear_time_p_deprecated
+    assert_deprecated_warning(/Regexp\.linear_time\? is deprecated$/) {Regexp.linear_time?(/a/)}
+  end
+
   def test_linear_time_p
-    assert_send [Regexp, :linear_time?, /a/]
-    assert_send [Regexp, :linear_time?, 'a']
-    assert_send [Regexp, :linear_time?, 'a', Regexp::IGNORECASE]
-    assert_not_send [Regexp, :linear_time?, /(a)\1/]
-    assert_not_send [Regexp, :linear_time?, "(a)\\1"]
+    EnvUtil.suppress_warning do
+      assert_send [Regexp, :linear_time?, /a/]
+      assert_send [Regexp, :linear_time?, 'a']
+      assert_send [Regexp, :linear_time?, 'a', Regexp::IGNORECASE]
+      assert_not_send [Regexp, :linear_time?, /(a)\1/]
+      assert_not_send [Regexp, :linear_time?, "(a)\\1"]
 
-    assert_not_send [Regexp, :linear_time?, /(?=(a))/]
-    assert_not_send [Regexp, :linear_time?, /(?!(a))/]
+      if Ruby::REGEXP_ENGINE == "naraku"
+        assert_send [Regexp, :linear_time?, /(?=(a))/]
+        assert_send [Regexp, :linear_time?, /(?!(a))/]
+      else
+        assert_not_send [Regexp, :linear_time?, /(?=(a))/]
+        assert_not_send [Regexp, :linear_time?, /(?!(a))/]
+      end
 
-    assert_send [Regexp, :linear_time?, /(?:b{0,0}?a){2,3}/]
+      assert_send [Regexp, :linear_time?, /(?:b{0,0}?a){2,3}/]
 
-    assert_send [Regexp, :linear_time?, /(a\1){0}/]
+      assert_send [Regexp, :linear_time?, /(a\1){0}/]
 
-    assert_raise(TypeError) {Regexp.linear_time?(nil)}
-    assert_raise(TypeError) {Regexp.linear_time?(Regexp.allocate)}
+      assert_raise(TypeError) {Regexp.linear_time?(nil)}
+      assert_raise(TypeError) {Regexp.linear_time?(Regexp.allocate)}
+    end
   end
 
   def test_linear_performance
@@ -3165,12 +4126,14 @@ class TestRegexp < Test::Unit::TestCase
   end
 
   def test_too_many_range_repeat
+    omit "The limit on the range repeats is Onigmo's" if Ruby::REGEXP_ENGINE == "naraku"
     source = '(?:foobar){0,100}' * 100000
     assert_raise(RegexpError) { Regexp.new(source) }
     assert_raise(SyntaxError) { eval("/#{source}/") }
   end
 
   def test_too_many_null_check
+    omit "The limit on the empty loop checks is Onigmo's" if Ruby::REGEXP_ENGINE == "naraku"
     source = '(?:(?:foo)?|(?:bar)?)*' * 100000
     assert_raise(RegexpError) { Regexp.new(source) }
     assert_raise(SyntaxError) { eval("/#{source}/") }
@@ -3189,6 +4152,7 @@ class TestRegexp < Test::Unit::TestCase
   end
 
   def test_too_big_compiled_program_length
+    omit "The limit on the compiled program length is Onigmo's" if Ruby::REGEXP_ENGINE == "naraku"
     k, rest = (2**32 - 217).divmod(100_001)
     assert_raise_with_message(RegexpError, /too big compiled program/) do
       Regexp.new("(?:#{'.{100000,}' * k}.{#{rest - 1},})?")
@@ -3196,6 +4160,7 @@ class TestRegexp < Test::Unit::TestCase
   end
 
   def test_look_behind_length_overflow
+    omit "The limit on the look-behind length is Onigmo's" if Ruby::REGEXP_ENGINE == "naraku"
     ["(?<=(?:a{65536}){65536})b", "(?<=(?:a{32768}){65536})b", "(?<!(?:a{65536}){65536})b"].each do |src|
       assert_raise(RegexpError, src) { Regexp.new(src) }
     end

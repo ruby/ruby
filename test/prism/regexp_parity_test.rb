@@ -7,6 +7,8 @@ return unless RUBY_VERSION.to_i >= 4 && defined?(RubyVM::InstructionSequence.com
 
 require_relative "test_helper"
 
+return if Ruby::Prism::TestCase.naraku?
+
 module Ruby::Prism
   # Compares the errors and the encoding of regular expressions against CRuby's
   # own parser, which validates a regular expression in the same stages that

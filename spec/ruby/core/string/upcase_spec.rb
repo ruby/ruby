@@ -43,12 +43,21 @@ describe "String#upcase" do
       "i".upcase(:turkic).should == "İ"
     end
 
-    it "allows Lithuanian as an extra option" do
-      "i".upcase(:turkic, :lithuanian).should == "İ"
+    ruby_version_is ""..."4.1" do
+      it "allows Lithuanian as an extra option" do
+        "i".upcase(:turkic, :lithuanian).should == "İ"
+      end
+
+      it "does not allow any other additional option" do
+        -> { "i".upcase(:turkic, :ascii) }.should.raise(ArgumentError)
+      end
     end
 
-    it "does not allow any other additional option" do
-      -> { "i".upcase(:turkic, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        "i".upcase(:turkic, :lithuanian).should == "I"
+        "i".upcase(:turkic, :ascii).should == "I"
+      end
     end
   end
 
@@ -61,8 +70,16 @@ describe "String#upcase" do
       "iß".upcase(:lithuanian, :turkic).should == "İSS"
     end
 
-    it "does not allow any other additional option" do
-      -> { "iß".upcase(:lithuanian, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is ""..."4.1" do
+      it "does not allow any other additional option" do
+        -> { "iß".upcase(:lithuanian, :ascii) }.should.raise(ArgumentError)
+      end
+    end
+
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        "iß".upcase(:lithuanian, :ascii).should == "Iß"
+      end
     end
   end
 
@@ -137,14 +154,27 @@ describe "String#upcase!" do
       a.should == "İ"
     end
 
-    it "allows Lithuanian as an extra option" do
-      a = "i"
-      a.upcase!(:turkic, :lithuanian)
-      a.should == "İ"
+    ruby_version_is ""..."4.1" do
+      it "allows Lithuanian as an extra option" do
+        a = "i"
+        a.upcase!(:turkic, :lithuanian)
+        a.should == "İ"
+      end
+
+      it "does not allow any other additional option" do
+        -> { a = "i"; a.upcase!(:turkic, :ascii) }.should.raise(ArgumentError)
+      end
     end
 
-    it "does not allow any other additional option" do
-      -> { a = "i"; a.upcase!(:turkic, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        a = "i"
+        a.upcase!(:turkic, :lithuanian)
+        a.should == "I"
+        a = "i"
+        a.upcase!(:turkic, :ascii)
+        a.should == "I"
+      end
     end
   end
 
@@ -161,8 +191,18 @@ describe "String#upcase!" do
       a.should == "İSS"
     end
 
-    it "does not allow any other additional option" do
-      -> { a = "iß"; a.upcase!(:lithuanian, :ascii) }.should.raise(ArgumentError)
+    ruby_version_is ""..."4.1" do
+      it "does not allow any other additional option" do
+        -> { a = "iß"; a.upcase!(:lithuanian, :ascii) }.should.raise(ArgumentError)
+      end
+    end
+
+    ruby_version_is "4.1" do
+      it "uses the last of the tailoring options" do
+        a = "iß"
+        a.upcase!(:lithuanian, :ascii)
+        a.should == "Iß"
+      end
     end
   end
 

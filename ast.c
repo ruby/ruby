@@ -1,5 +1,6 @@
 /* indent-tabs-mode: nil */
 #include "internal.h"
+#include "internal/re.h"
 #include "internal/ruby_parser.h"
 #include "internal/symbol.h"
 #include "internal/warnings.h"
@@ -509,6 +510,27 @@ node_colon_name(const NODE *node)
 }
 
 static VALUE
+regx_val(VALUE ast_value, const NODE *node)
+{
+#ifdef USE_NARAKU
+    /* The parser does not look up the names in the pattern, so compiling it can fail. */
+    VALUE errinfo = rb_errinfo();
+    rb_parser_string_t *string = RNODE_REGX(node)->string;
+    VALUE re = rb_reg_compile_with_feature_set(rb_enc_str_new(string->ptr, string->len, string->enc),
+                                               RNODE_REGX(node)->options,
+                                               rb_ruby_ast_data_get(ast_value)->body.regexp_feature_set, NULL, 0);
+    if (NIL_P(re)) {
+        VALUE message = rb_attr_get(rb_errinfo(), idMesg);
+        rb_set_errinfo(errinfo);
+        rb_exc_raise(rb_exc_new_str(rb_eSyntaxError, message));
+    }
+    return re;
+#else
+    return rb_node_regx_string_val(node);
+#endif
+}
+
+static VALUE
 node_children(VALUE ast_value, const NODE *node)
 {
     char name[sizeof("$") + DECIMAL_SIZE_OF(long)];
@@ -673,7 +695,7 @@ node_children(VALUE ast_value, const NODE *node)
         name[2] = '\0';
         return rb_ary_new_from_args(1, ID2SYM(rb_intern(name)));
       case NODE_MATCH:
-        return rb_ary_new_from_args(1, rb_node_regx_string_val(node));
+        return rb_ary_new_from_args(1, regx_val(ast_value, node));
       case NODE_MATCH2:
         if (RNODE_MATCH2(node)->nd_args) {
             return rb_ary_new_from_node_args(ast_value, 3, RNODE_MATCH2(node)->nd_recv, RNODE_MATCH2(node)->nd_value, RNODE_MATCH2(node)->nd_args);
@@ -693,7 +715,7 @@ node_children(VALUE ast_value, const NODE *node)
       case NODE_IMAGINARY:
         return rb_ary_new_from_args(1, rb_node_imaginary_literal_val(node));
       case NODE_REGX:
-        return rb_ary_new_from_args(1, rb_node_regx_string_val(node));
+        return rb_ary_new_from_args(1, regx_val(ast_value, node));
       case NODE_ONCE:
         return rb_ary_new_from_node_args(ast_value, 1, RNODE_ONCE(node)->nd_body);
       case NODE_DSTR:

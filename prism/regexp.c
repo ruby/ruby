@@ -1,3 +1,11 @@
+#ifdef PRISM_BUILD_NARAKU
+
+/* src/regexp_naraku.c parses the patterns of regular expressions in the build
+ * with Naraku. */
+typedef int pm_regexp_unused_t;
+
+#else
+
 #include "prism/internal/regexp.h"
 
 #include "prism/compiler/branch.h"
@@ -3906,3 +3914,5 @@ pm_regexp_parse_interpolated(pm_parser_t *parser, pm_interpolated_regular_expres
 
     pm_buffer_cleanup(&joined.buffer);
 }
+
+#endif

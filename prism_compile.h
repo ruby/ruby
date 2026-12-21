@@ -200,6 +200,8 @@ VALUE pm_parse_string(pm_parse_result_t *result, VALUE source, VALUE filepath, V
 VALUE pm_parse_stdin(pm_parse_result_t *result);
 void pm_options_version_for_current_ruby_set(pm_options_t *options);
 void pm_parse_result_free(pm_parse_result_t *result);
+/* The switches of the magic comment regexp_feature_set that the parser read, as the bits of enum rb_reg_feature. */
+unsigned int pm_parser_reg_feature_set(const pm_parser_t *parser);
 bool pm_source_hash_matches(VALUE source, VALUE filepath, uint64_t source_hash);
 bool pm_node_source_location(VALUE source, VALUE filepath, int start_line,
                              int node_id, uint64_t source_hash,

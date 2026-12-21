@@ -1,0 +1,15 @@
+/\xFF(/
+ ^~~~ invalid escaped byte sequence: /\xFF(/
+     ^ unterminated group: /\xFF(/
+/\u{110000}(/
+    ^~~~~~ code point is out of range: /\u{110000}(/
+           ^ unterminated group: /\u{110000}(/
+/\u3042\xE3(/
+       ^~~~ incomplete escaped byte sequence: /\u3042\xE3(/
+           ^ unterminated group: /\u3042\xE3(/
+/\uzz(/
+ ^~ incomplete Unicode escape sequence: /\uzz(/
+     ^ unterminated group: /\uzz(/
+/a\u{61 zz}/
+        ^ invalid hexadecimal digit in escape sequence: /a\u{61 zz}/
+

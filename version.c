@@ -96,6 +96,11 @@ const char ruby_copyright[] = "ruby - Copyright (C) "
     RUBY_BIRTH_YEAR_STR "-" RUBY_RELEASE_YEAR_STR " "
     RUBY_AUTHOR;
 const char ruby_engine[] = "ruby";
+#ifdef USE_NARAKU
+static const char ruby_regexp_engine[] = "naraku";
+#else
+static const char ruby_regexp_engine[] = "onigmo";
+#endif
 
 // Might change after initialization
 const char *rb_dynamic_description = ruby_description;
@@ -172,6 +177,11 @@ Init_version(void)
      * The version of the engine or interpreter this ruby uses.
      */
     rb_define_const(mRuby, "ENGINE_VERSION", /* MKSTR(version) */ version);
+    /*
+     * The regular expression engine this ruby uses: "onigmo", or "naraku"
+     * when built with --with-naraku.
+     */
+    define_ruby_const(mRuby, "REGEXP_ENGINE", MKSTR(regexp_engine), false);
 
     rb_provide("ruby2_keywords.rb");
 }

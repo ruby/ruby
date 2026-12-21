@@ -208,6 +208,8 @@ struct enumerator {
     VALUE procs;
     rb_enumerator_size_func *size_fn;
     int kw_splat;
+    bool has_regexp_feature_set;
+    unsigned int regexp_feature_set;
 };
 
 RUBY_REFERENCES(enumerator_refs) = {
@@ -294,6 +296,24 @@ enumerator_ptr(VALUE obj)
         rb_raise(rb_eArgError, "uninitialized enumerator");
     }
     return ptr;
+}
+
+void
+rb_enumerator_set_regexp_feature_set(VALUE obj, unsigned int feature_set)
+{
+    struct enumerator *ptr = enumerator_ptr(obj);
+    ptr->has_regexp_feature_set = true;
+    ptr->regexp_feature_set = feature_set;
+}
+
+bool
+rb_enumerator_regexp_feature_set(VALUE obj, unsigned int *feature_set)
+{
+    if (!rb_typeddata_is_kind_of(obj, &enumerator_data_type)) return false;
+    const struct enumerator *ptr = RTYPEDDATA_GET_DATA(obj);
+    if (!ptr || !ptr->has_regexp_feature_set) return false;
+    *feature_set = ptr->regexp_feature_set;
+    return true;
 }
 
 static void
@@ -437,6 +457,7 @@ enumerator_init(VALUE enum_obj, VALUE obj, VALUE meth, int argc, const VALUE *ar
     RB_OBJ_WRITE(enum_obj, &ptr->size, size);
     ptr->size_fn = size_fn;
     ptr->kw_splat = kw_splat;
+    ptr->has_regexp_feature_set = false;
 
     return enum_obj;
 }
@@ -524,6 +545,8 @@ enumerator_init_copy(VALUE obj, VALUE orig)
     ptr1->feedvalue  = Qundef;
     RB_OBJ_WRITE(obj, &ptr1->size, ptr0->size);
     ptr1->size_fn  = ptr0->size_fn;
+    ptr1->has_regexp_feature_set = ptr0->has_regexp_feature_set;
+    ptr1->regexp_feature_set = ptr0->regexp_feature_set;
 
     return obj;
 }

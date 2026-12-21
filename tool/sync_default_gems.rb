@@ -183,6 +183,28 @@ module SyncDefaultGems
       ["test/.excludes-mmtk", "test/.excludes-mmtk"],
       ["test/mmtk", "test/mmtk"],
     ]),
+    # Naraku is not a gem: it is compiled into the interpreter and the
+    # encoding libraries when configured with --with-naraku, from the sources
+    # that sources.mk lists and the sources for prism that prism_sources.mk
+    # lists.
+    naraku: repo(["makenowjust/naraku", "main"], [
+      ["include/naraku", "naraku/include/naraku"],
+      ["include/naraku_onigmo.h", "naraku/include/naraku_onigmo.h"],
+      ["include/naraku_oniguruma.h", "naraku/include/naraku_oniguruma.h"],
+      ["include/naraku_prism.h", "naraku/include/naraku_prism.h"],
+      ["src/arena.c", "naraku/src/arena.c"],
+      ["src/compiler", "naraku/src/compiler"],
+      ["src/encoding", "naraku/src/encoding"],
+      ["src/engine", "naraku/src/engine"],
+      ["src/error.c", "naraku/src/error.c"],
+      ["src/onigmo", "naraku/src/onigmo"],
+      ["src/prism", "naraku/src/prism"],
+      ["src/syntax", "naraku/src/syntax"],
+      ["sources.mk", "naraku/sources.mk"],
+      ["prism_sources.mk", "naraku/prism_sources.mk"],
+      ["LICENSE", "naraku/LICENSE"],
+      ["COPYRIGHT", "naraku/COPYRIGHT"],
+    ]),
     open3: lib("ruby/open3", gemspec_in_subdir: true).tap {
       it.exclude << "lib/open3/*jruby*.rb"
     },
@@ -519,7 +541,7 @@ module SyncDefaultGems
   end
 
   def check_prerelease_version(gem)
-    return if ["rubygems", "mmtk", "Onigmo", "test-unit-ruby-core", "prism"].include?(gem)
+    return if ["rubygems", "mmtk", "Onigmo", "test-unit-ruby-core", "prism", "naraku"].include?(gem)
 
     require "net/https"
     require "json"

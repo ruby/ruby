@@ -1188,6 +1188,8 @@ typedef struct rb_ast_body_struct {
     signed int frozen_string_literal:2; /* -1: not specified, 0: false, 1: true */
     signed int coverage_enabled:2; /* -1: not specified, 0: false, 1: true */
     unsigned int has_source_hash:1;
+    unsigned int has_regexp_feature_set:1;
+    unsigned int regexp_feature_set;
     uint64_t source_hash;
 } rb_ast_body_t;
 typedef struct rb_ast_struct {

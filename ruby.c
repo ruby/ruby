@@ -1762,7 +1762,11 @@ proc_options(long argc, char **argv, ruby_cmdline_options_t *opt, int envopt)
             unsigned int c = (unsigned char)*s;
             if (r > 0) {
                 c = rb_enc_mbc_to_codepoint(s, e, enc);
+#ifdef USE_NARAKU
+                if (rb_enc_isctype(c, ONIGENC_CTYPE_GRAPH, enc) ||
+#else
                 if (ONIGENC_IS_CODE_GRAPH(enc, c) ||
+#endif
                     ((s = ruby_escaped_char(c)) != 0 &&
                      (r = (int)strlen(s), /* 3 at most */ 1))) {
                     rb_enc_raise(enc, rb_eRuntimeError,

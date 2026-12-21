@@ -4,7 +4,7 @@
 # Copyright Ayumu Nojima (野島 歩) and Martin J. Dürst (duerst@it.aoyama.ac.jp)
 
 require 'test/unit'
-require 'unicode_normalize/normalize'
+require 'unicode_normalize/normalize' unless Ruby::REGEXP_ENGINE == "naraku"
 
 class TestUnicodeNormalize < Test::Unit::TestCase
 
@@ -187,6 +187,14 @@ class TestUnicodeNormalize
     assert_raise(Encoding::CompatibilityError) { "abc".force_encoding('ISO-8859-1').unicode_normalized? }
   end
 
+  def test_raise_exception_for_invalid_byte_sequence
+    ["\xFF", "e\u0301\xFF", "\xFFe\u0301", "#{"a" * 100}e\u0301\xFF"].each do |str|
+      assert_raise(ArgumentError, str.dump) { str.unicode_normalize }
+      assert_raise(ArgumentError, str.dump) { str.dup.unicode_normalize! }
+      assert_raise(ArgumentError, str.dump) { str.unicode_normalized? }
+    end
+  end
+
   def test_reiwa
     assert_equal "\u4EE4\u548C", "\u32FF".unicode_normalize(:nfkc)
   end
@@ -225,6 +233,36 @@ class TestUnicodeNormalize
     assert_equal "\u{16121 16121 16121 16121 16121 1611E}", "\u{1611E 16121 16121 16121 16121 16121}".unicode_normalize
   end
 
+  def test_unicode_consistent
+    halfwidth = "\u{FF76 FF9E}".encode('Shift_JIS')
+    ga = "ガ".encode('Shift_JIS')
+    latin1 = "ª".encode('ISO-8859-1')
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_equal ga, halfwidth.unicode_normalize(:nfkc, unicode_consistent: true)
+      assert_equal halfwidth, halfwidth.unicode_normalize(:nfc, unicode_consistent: true)
+      assert_equal ga, halfwidth.dup.unicode_normalize!(:nfkc, unicode_consistent: true)
+      assert_equal false, halfwidth.unicode_normalized?(:nfkc, unicode_consistent: true)
+      assert_equal true, halfwidth.unicode_normalized?(:nfc, unicode_consistent: true)
+      # U+3099 of the decomposition is not in Shift_JIS.
+      assert_equal ga, ga.unicode_normalize(:nfd, unicode_consistent: true)
+      assert_equal 'a'.encode('ISO-8859-1'), latin1.unicode_normalize(:nfkc, unicode_consistent: true)
+      assert_equal Encoding::ISO_8859_1, latin1.unicode_normalize(:nfkc, unicode_consistent: true).encoding
+    else
+      assert_raise(Encoding::CompatibilityError) { halfwidth.unicode_normalize(:nfkc, unicode_consistent: true) }
+      assert_raise(Encoding::CompatibilityError) { halfwidth.dup.unicode_normalize!(:nfkc, unicode_consistent: true) }
+      assert_raise(Encoding::CompatibilityError) { halfwidth.unicode_normalized?(:nfkc, unicode_consistent: true) }
+    end
+    assert_raise(Encoding::CompatibilityError) { halfwidth.unicode_normalize(:nfkc) }
+    assert_raise(Encoding::CompatibilityError) { halfwidth.unicode_normalize(:nfkc, unicode_consistent: false) }
+
+    assert_equal "à", "à".unicode_normalize(unicode_consistent: true)
+    assert_equal "à", "à".unicode_normalize(:nfd, unicode_consistent: true)
+    assert_equal false, "à".unicode_normalized?(unicode_consistent: true)
+    assert_raise(ArgumentError) { "a".unicode_normalize(unicode_consistent: 1) }
+    assert_raise(ArgumentError) { "a".unicode_normalize(:nfc, unknown: true) }
+    assert_raise(ArgumentError) { "a".unicode_normalized?(:nfc, unicode_consistent: nil) }
+  end
+
   def test_ractor
     assert_ractor(<<~'RUBY')
       s = "D\u0307\u0323"
@@ -243,6 +281,7 @@ class TestUnicodeNormalize
   end
 
   def test_canonical_ordering
+    omit "lib/unicode_normalize is not used with Naraku" if Ruby::REGEXP_ENGINE == "naraku"
     a = "\u03B1\u0313\u0300\u0345"
     a_unordered1 = "\u03B1\u0345\u0313\u0300"
     a_unordered2 = "\u03B1\u0313\u0345\u0300"

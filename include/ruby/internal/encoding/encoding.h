@@ -587,6 +587,9 @@ rb_enc_codepoint(const char *p, const char *e, rb_encoding *enc)
  * @param[in]   enc  Encoding of the string.
  * @return      Code point of the character pointed by `p`.
  */
+#ifdef USE_NARAKU
+OnigCodePoint rb_enc_mbc_to_codepoint(const char *p, const char *e, rb_encoding *enc);
+#else
 static inline OnigCodePoint
 rb_enc_mbc_to_codepoint(const char *p, const char *e, rb_encoding *enc)
 {
@@ -595,6 +598,7 @@ rb_enc_mbc_to_codepoint(const char *p, const char *e, rb_encoding *enc)
 
     return ONIGENC_MBC_TO_CODE(enc, up, ue);
 }
+#endif
 
 /**
  * Queries the  number of bytes  requested to  represent the passed  code point
@@ -615,6 +619,9 @@ int rb_enc_codelen(int code, rb_encoding *enc);
  * @retval     0          `c` is invalid.
  * @return     otherwise  Number of bytes needed for `enc` to encode `c`.
  */
+#ifdef USE_NARAKU
+int rb_enc_code_to_mbclen(int c, rb_encoding *enc);
+#else
 static inline int
 rb_enc_code_to_mbclen(int c, rb_encoding *enc)
 {
@@ -622,6 +629,7 @@ rb_enc_code_to_mbclen(int c, rb_encoding *enc)
 
     return ONIGENC_CODE_TO_MBCLEN(enc, uc);
 }
+#endif
 
 /**
  * Identical to rb_enc_uint_chr(),  except it writes back to  the passed buffer
@@ -639,6 +647,9 @@ rb_enc_code_to_mbclen(int c, rb_encoding *enc)
  * The second argument  must be typed.  But its current  usages prevent us from
  * being any stricter than this. :FIXME:
  */
+#ifdef USE_NARAKU
+int rb_enc_mbcput(unsigned int c, void *buf, rb_encoding *enc);
+#else
 static inline int
 rb_enc_mbcput(unsigned int c, void *buf, rb_encoding *enc)
 {
@@ -647,6 +658,7 @@ rb_enc_mbcput(unsigned int c, void *buf, rb_encoding *enc)
 
     return ONIGENC_CODE_TO_MBC(enc, uc, ubuf);
 }
+#endif
 
 /**
  * Queries the previous (left) character.
@@ -658,6 +670,9 @@ rb_enc_mbcput(unsigned int c, void *buf, rb_encoding *enc)
  * @retval     NULL       No previous character.
  * @retval     otherwise  Pointer to the head of the previous character.
  */
+#ifdef USE_NARAKU
+char *rb_enc_prev_char(const char *s, const char *p, const char *e, rb_encoding *enc);
+#else
 static inline char *
 rb_enc_prev_char(const char *s, const char *p, const char *e, rb_encoding *enc)
 {
@@ -668,6 +683,7 @@ rb_enc_prev_char(const char *s, const char *p, const char *e, rb_encoding *enc)
 
     return RBIMPL_CAST((char *)ur);
 }
+#endif
 
 /**
  * Queries the  left boundary of  a character.   This function takes  a pointer
@@ -679,6 +695,9 @@ rb_enc_prev_char(const char *s, const char *p, const char *e, rb_encoding *enc)
  * @param[in]  enc        Encoding.
  * @return     Pointer to the head of the character that contains `p`.
  */
+#ifdef USE_NARAKU
+char *rb_enc_left_char_head(const char *s, const char *p, const char *e, rb_encoding *enc);
+#else
 static inline char *
 rb_enc_left_char_head(const char *s, const char *p, const char *e, rb_encoding *enc)
 {
@@ -689,6 +708,7 @@ rb_enc_left_char_head(const char *s, const char *p, const char *e, rb_encoding *
 
     return RBIMPL_CAST((char *)ur);
 }
+#endif
 
 /**
  * Queries the  right boundary of a  character.  This function takes  a pointer
@@ -700,6 +720,9 @@ rb_enc_left_char_head(const char *s, const char *p, const char *e, rb_encoding *
  * @param[in]  enc  Encoding.
  * @return     Pointer to the end of the character that contains `p`.
  */
+#ifdef USE_NARAKU
+char *rb_enc_right_char_head(const char *s, const char *p, const char *e, rb_encoding *enc);
+#else
 static inline char *
 rb_enc_right_char_head(const char *s, const char *p, const char *e, rb_encoding *enc)
 {
@@ -710,6 +733,7 @@ rb_enc_right_char_head(const char *s, const char *p, const char *e, rb_encoding 
 
     return RBIMPL_CAST((char *)ur);
 }
+#endif
 
 /**
  * Scans the string backwards for n characters.
@@ -722,6 +746,9 @@ rb_enc_right_char_head(const char *s, const char *p, const char *e, rb_encoding 
  * @retval     NULL       There are no `n` characters left.
  * @retval     otherwise  Pointer to `n` character before `p`.
  */
+#ifdef USE_NARAKU
+char *rb_enc_step_back(const char *s, const char *p, const char *e, int n, rb_encoding *enc);
+#else
 static inline char *
 rb_enc_step_back(const char *s, const char *p, const char *e, int n, rb_encoding *enc)
 {
@@ -732,6 +759,7 @@ rb_enc_step_back(const char *s, const char *p, const char *e, int n, rb_encoding
 
     return RBIMPL_CAST((char *)ur);
 }
+#endif
 
 /**
  * @private

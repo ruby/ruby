@@ -1,6 +1,22 @@
 require_relative '../../spec_helper'
 
 describe "Regexp.linear_time?" do
+  before :each do
+    @verbose, $VERBOSE = $VERBOSE, nil
+  end
+
+  after :each do
+    $VERBOSE = @verbose
+  end
+
+  ruby_version_is "4.1" do
+    it "is deprecated" do
+      -> {
+        Regexp.linear_time?(/a/)
+      }.should complain(/Regexp\.linear_time\? is deprecated/)
+    end
+  end
+
   it "returns true if matching can be done in linear time" do
     Regexp.linear_time?(/a/).should == true
     Regexp.linear_time?('a').should == true

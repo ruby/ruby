@@ -2268,7 +2268,52 @@ class TestString < Test::Unit::TestCase
 
   def test_byteslice_grapheme_clusters
     string = "안녕"
-    assert_equal(["안"], string.byteslice(0,4).grapheme_clusters)
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_equal(["안", "\xEB"], string.byteslice(0,4).grapheme_clusters)
+    else
+      assert_equal(["안"], string.byteslice(0,4).grapheme_clusters)
+    end
+  end
+
+  def test_grapheme_clusters_unicode_consistent
+    kana = "\u{FF76 FF9E}".encode("Shift_JIS")
+    assert_equal kana.chars, kana.grapheme_clusters
+    assert_equal 2, kana.each_grapheme_cluster.size
+    if Ruby::REGEXP_ENGINE == "naraku"
+      assert_equal [kana], kana.grapheme_clusters(unicode_consistent: true)
+      e = kana.each_grapheme_cluster(unicode_consistent: true)
+      assert_equal 1, e.size
+      assert_equal [kana], e.to_a
+      assert_equal 1, e.size
+      res = []
+      assert_same kana, kana.each_grapheme_cluster(unicode_consistent: true) {|g| res << g }
+      assert_equal [kana], res
+      gb = "é".encode("GB18030")
+      assert_equal [gb], gb.grapheme_clusters(unicode_consistent: true)
+    else
+      assert_equal kana.chars, kana.grapheme_clusters(unicode_consistent: true)
+      assert_equal 2, kana.each_grapheme_cluster(unicode_consistent: true).size
+    end
+    assert_equal kana.chars, kana.grapheme_clusters(unicode_consistent: false)
+
+    g = "é"
+    assert_equal [g], g.grapheme_clusters(unicode_consistent: true)
+    assert_equal 1, g.each_grapheme_cluster(unicode_consistent: true).size
+    assert_raise(ArgumentError) { g.grapheme_clusters(unicode_consistent: 1) }
+    assert_raise(ArgumentError) { g.grapheme_clusters(unicode_consistent: nil) }
+    assert_raise(ArgumentError) { g.each_grapheme_cluster(unicode_consistent: 1) }
+    assert_raise(ArgumentError) { g.grapheme_clusters(unknown: true) }
+    assert_raise(ArgumentError) { g.grapheme_clusters(true) }
+  end
+
+  def test_grapheme_clusters_crlf_not_unicode
+    omit "CR LF is split in an encoding that is not Unicode without Naraku" unless Ruby::REGEXP_ENGINE == "naraku"
+    s = "a\r\nb\r\r\n".encode("Shift_JIS")
+    assert_equal ["a", "\r\n", "b", "\r", "\r\n"], s.grapheme_clusters
+    assert_equal 5, s.each_grapheme_cluster.size
+    s = "\u{3042}\r\n".encode("EUC-JP")
+    assert_equal ["\u{3042}".encode("EUC-JP"), "\r\n"], s.grapheme_clusters
+    assert_equal 2, s.each_grapheme_cluster.size
   end
 
   def test_each_line
@@ -2427,14 +2472,22 @@ class TestString < Test::Unit::TestCase
   end
 
   def test_gsub_keep_in_lookbehind
-    assert_equal("axxx", S("aaaa").gsub(/(?<=\Ka)a/, "x"))
-    assert_equal("axxx", S("aaaa").gsub(/(?<=\Ka)a/) { "x" })
-    assert_equal("axxx", S("aaaa").gsub(/(?<=\Ka)a/, "a" => "x"))
-    assert_equal("aZZ", S("abc").gsub(/b|(?<=a\Kb)c/, "Z"))
-    assert_equal("abXc", S("abc").gsub(/(?<=a\Kb)/, "X"))
-    assert_equal(["ab", "c"], S("abc").split(/(?<=a\Kb)/))
-    assert_equal([""], S("abc").scan(/(?<=a\Kb)/))
-    assert_equal(2, S("aaaa").index(/(?<=\Ka)a/, 2))
+    if Ruby::REGEXP_ENGINE == "naraku"
+      ['(?<=\Ka)a', 'b|(?<=a\Kb)c', '(?<=a\Kb)'].each do |source|
+        assert_raise(RegexpError) { Regexp.new(source) }
+      end
+      return
+    end
+    keep_a = Regexp.new('(?<=\Ka)a')
+    keep_b = Regexp.new('(?<=a\Kb)')
+    assert_equal("axxx", S("aaaa").gsub(keep_a, "x"))
+    assert_equal("axxx", S("aaaa").gsub(keep_a) { "x" })
+    assert_equal("axxx", S("aaaa").gsub(keep_a, "a" => "x"))
+    assert_equal("aZZ", S("abc").gsub(Regexp.new('b|(?<=a\Kb)c'), "Z"))
+    assert_equal("abXc", S("abc").gsub(keep_b, "X"))
+    assert_equal(["ab", "c"], S("abc").split(keep_b))
+    assert_equal([""], S("abc").scan(keep_b))
+    assert_equal(2, S("aaaa").index(keep_a, 2))
   end
 
   def test_gsub
@@ -2887,14 +2940,64 @@ class TestString < Test::Unit::TestCase
     assert_equal(%w[1 2 3], S("a1 a2 a3").scan(/a\K./))
   end
 
+  def test_successive_matches_after_keep
+    omit "Onigmo skips a character after a match emptied by \\K" unless Ruby::REGEXP_ENGINE == "naraku"
+    assert_equal([S(""), S(""), S("")], S("aaa").scan(/a\K/))
+    assert_equal([[S("a")], [S("a")]], S("aa").scan(/(a)?\K/))
+    assert_equal([S(""), S("")], S("aa").scan(/a\K|/))
+    assert_equal(S("a:b:c:d: 1:2:3:4:5:6:"), S("abcd 123456").gsub(/\w\K/, ":"))
+    assert_equal(S("a--"), S("ab").gsub(/a\K|b/, "-"))
+  end
+
+  def test_successive_matches_g_anchor
+    omit "Onigmo matches \\G where each search begins" unless Ruby::REGEXP_ENGINE == "naraku"
+    assert_equal([S("a"), S("a")], S("aab").scan(/\Ga/))
+    assert_equal([S("")], S("ab").scan(/\G/))
+    assert_equal(S("-ab"), S("ab").gsub(/\G/, "-"))
+    assert_equal([S("ab")], S("ab").split(/\G/))
+  end
+
+  def test_last_match_after_successive_matches
+    S("abc").scan(/./) { "z" =~ /z/ }
+    assert_equal(S("c"), $~[0])
+    S("abc").gsub(/(.)/) { "z" =~ /z/; "" }
+    assert_equal(S("c"), $1)
+    assert_equal(S("abc"), $~.string)
+    S("aab").scan(/a*/)
+    assert_equal([3, 3], $~.offset(0))
+    S("a\nzzzz\na").scan(/.*a.*/) {}
+    assert_equal([7, 8], $~.offset(0))
+    S("a\nzzzz\na").scan(/.*a.*/)
+    assert_equal([7, 8], $~.offset(0))
+    S("a\nzzzz\na").gsub(/.*a.*/) { "" }
+    assert_equal([7, 8], $~.offset(0))
+  end
+
+  def test_successive_matches_after_force_encoding
+    s = S("ああ")
+    result = []
+    s.scan(/./) { |m| result << m; s.force_encoding(Encoding::BINARY) }
+    assert_equal([S("あ"), S("\xE3".b), S("\x81".b), S("\x82".b)], result)
+
+    s = S("ああ")
+    assert_equal(S("xxxx"), s.gsub(/./) { s.force_encoding(Encoding::BINARY); "x" })
+  end
+
+  def test_gsub_bang_of_shared_string
+    s = S("ab" * 400)
+    t = s.dup
+    assert_equal(S("-" + "a-b-" * 400), t.gsub!(//, "-"))
+    assert_equal(S("ab" * 400), s)
+  end
+
   def test_scan_timeout
-    re = Regexp.new('B{10}|(a|aa)+\\1Z', timeout: 0.01)
-    s = S("x" * 15 + "B" * 10 + "a" * 5000)
+    re = Regexp.new('B{10}|(a*)a*\\1Z', timeout: 0.01)
+    s = S("x" * 15 + "B" * 10 + "a" * 5000 + "!Z")
     /(A)/ =~ "A" * 1000
     assert_raise(Regexp::TimeoutError) { s.scan(re) }
     assert_equal("B" * 10, $&)
 
-    s = S("x" * 15 + "B" * 20 + "a" * 5000)
+    s = S("x" * 15 + "B" * 20 + "a" * 5000 + "!Z")
     assert_raise(Regexp::TimeoutError) { s.scan(re) }
     assert_equal(MatchData, $~.class)
     assert_equal("B" * 10, $&)
@@ -2907,6 +3010,15 @@ class TestString < Test::Unit::TestCase
     assert_equal(true, S("abc").start_with?(/ab/))
     assert_equal(MatchData, $~.class)
     assert_equal("ab", $&)
+  end
+
+  def test_gsub_block_sets_regexp_timeout
+    timeout = Regexp.timeout
+    Regexp.timeout = nil
+    s = S("B" + "a" * 5000 + "!Z")
+    assert_raise(Regexp::TimeoutError) { s.gsub(/B|(a*)a*\1Z/) { Regexp.timeout = 0.01; "" } }
+  ensure
+    Regexp.timeout = timeout
   end
 
   def test_scan_gc_compact_stress
@@ -3234,6 +3346,28 @@ class TestString < Test::Unit::TestCase
   def test_split_lookbehind
     assert_equal([S("ab"), S("d")], S("abcd").split(/(?<=b)c/))
     assert_equal([S("ab"), S("d")], S("abcd").split(/b\Kc/))
+  end
+
+  def test_split_fs_set_by_limit_memory_leak
+    return unless @cls == String
+
+    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true, samples: 2..100)
+      Warning[:deprecated] = false
+      # Many groups keep the positions of the matches on the heap.
+      $fs = Regexp.new("()" * 100 + ",")
+      limit = Object.new
+      def limit.to_int
+        $; = $fs
+        2
+      end
+    begin;
+      10_000.times do
+        $; = nil
+        "a,b".split(nil, limit) { break }
+        $; = nil
+        "a,b".split(nil, limit) { raise } rescue nil
+      end
+    end;
   end
 
   def test_squeeze
