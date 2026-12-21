@@ -73,8 +73,8 @@ enum ruby_encoding_consts {
  * must be  capable of  having inline  encoding.  Using  this macro  needs deep
  * understanding of bit level object binary layout.
  *
- * @param[out]  obj      Target object to modify.
- * @param[in]   ecindex  Encoding in encindex format.
+ * @param[out]  obj       Target object to modify.
+ * @param[in]   encindex  Encoding in encindex format.
  * @post        `obj`'s encoding is `encindex`.
  */
 static inline void
