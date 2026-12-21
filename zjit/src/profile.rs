@@ -243,7 +243,7 @@ fn profile_self_shape(profiler: &mut Profiler, profile: &mut IseqProfile) {
     entry.opnd_types[0].observe(ProfiledType::shape_only(obj));
 }
 
-/// Shape transitions use the real class (obj_get_owner_class()), so singletons can be recorded.
+/// Shape transitions use the real class (obj_get_owner_class()), so we can record singleton receivers.
 fn profile_self_real_class(profiler: &mut Profiler, profile: &mut IseqProfile) {
     let entry = profile.entry_mut(profiler.insn_idx);
     if entry.opnd_types.is_empty() {
