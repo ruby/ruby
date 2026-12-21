@@ -426,7 +426,7 @@ VALUE rb_ary_sort(VALUE ary);
  * Destructively sorts the  passed array in-place, according  to each elements'
  * `<=>` result.
  *
- * @param[in]  ary               Target array to modify.
+ * @param[out] ary               Target array to modify.
  * @exception  rb_eArgError      Comparison not defined among elements.
  * @exception  rb_eRuntimeError  Infinite recursion in `<=>`.
  * @return     Passed `ary`.
