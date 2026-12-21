@@ -1602,6 +1602,8 @@ rb_gc_handle_weak_references(void *objspace, VALUE obj)
 static inline bool
 rb_gc_imemo_needs_cleanup_p(VALUE obj)
 {
+    if (rb_obj_gen_fields_p(obj)) return true;
+
     switch (imemo_type(obj)) {
       case imemo_constcache:
       case imemo_cref:
