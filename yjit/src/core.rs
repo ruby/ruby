@@ -3674,14 +3674,10 @@ fn branch_stub_hit_body(branch_ptr: *const c_void, target_idx: u32, ec: EcPtr) -
             assert!(!(branch.gen_fn.get_shape() == target_branch_shape && new_block.start_addr != branch.end_addr.get()));
 
             // When block housing this branch is empty, try to free it
-            let transplanted = delete_empty_defer_block(branch, new_block, target_ctx, target_blockid);
+            delete_empty_defer_block(branch, new_block, target_ctx, target_blockid);
 
-            // Add this branch to the list of incoming branches for the target. A branch transplanted
-            // into the target is an empty fallthrough at its start, which invalidating the target would
-            // otherwise rewrite into a jump over the target's entry exit.
-            if !transplanted {
-                new_block.push_incoming(branch_ref);
-            }
+            // Add this branch to the list of incoming branches for the target
+            new_block.push_incoming(branch_ref);
 
             // Update the branch target address
             branch.targets[target_idx].set(Some(Box::new(BranchTarget::Block(new_block.into()))));
@@ -3731,8 +3727,8 @@ fn branch_stub_hit_body(branch_ptr: *const c_void, target_idx: u32, ec: EcPtr) -
 
 /// Part of branch_stub_hit().
 /// If we've hit a deferred branch, and the housing block consists solely of the branch, rewire
-/// incoming branches to the new block and delete the housing block. Return whether it did.
-fn delete_empty_defer_block(branch: &Branch, new_block: &Block, target_ctx: Context, target_blockid: BlockId) -> bool
+/// incoming branches to the new block and delete the housing block.
+fn delete_empty_defer_block(branch: &Branch, new_block: &Block, target_ctx: Context, target_blockid: BlockId)
 {
     // This &Block should be unique, relying on the VM lock
     let housing_block: &Block = unsafe { branch.block.get().as_ref() };
@@ -3777,9 +3773,6 @@ fn delete_empty_defer_block(branch: &Branch, new_block: &Block, target_ctx: Cont
         unsafe { free_block(housing_block, false) };
 
         incr_counter!(deleted_defer_block_count);
-        true
-    } else {
-        false
     }
 }
 
