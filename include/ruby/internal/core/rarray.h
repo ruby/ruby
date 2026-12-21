@@ -391,9 +391,9 @@ RBIMPL_AREF_PTR(VALUE ary, rb_len_t idx)
 /**
  * References an object in an array.
  *
- * @param[in]  ary  An object of ::RArray.
- * @param[in]  idx  Index to access ary
- * @return     The object at idx in ary
+ * @param[in]  a  An object of ::RArray.
+ * @param[in]  i  Index to access `a`.
+ * @return     The object at index `i` in `a`.
  */
 #define RARRAY_AREF(a, i) (*RBIMPL_AREF_PTR(a, i))
 
