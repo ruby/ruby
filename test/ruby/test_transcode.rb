@@ -2446,6 +2446,16 @@ class TestTranscode < Test::Unit::TestCase
     assert_equal("ab\u3013cd".encode("Shift_JIS"), s.encode("Shift_JIS", invalid: :replace, replace: "\u3013"))
   end
 
+  def test_unconvertible_replacement
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      assert_raise(Encoding::UndefinedConversionError) { "\u20ac".encode("CP50220", undef: :replace, replace: "\e") }
+      assert_raise(Encoding::UndefinedConversionError) { "\u20ac".encode("CP50221", undef: :replace, replace: "x\x0F".b) }
+      assert_raise(Encoding::InvalidByteSequenceError) { "\xFF".dup.force_encoding("UTF-8").encode("ISO-2022-JP-KDDI", invalid: :replace, replace: "\e") }
+      assert_equal("\e$B\".\e(B".b, "\u20ac".encode("CP50220", undef: :replace, replace: "\u3013").b)
+    end;
+  end
+
   def test_ractor_lazy_load_encoding
     assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
     begin;
