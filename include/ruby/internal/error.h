@@ -159,7 +159,7 @@ RBIMPL_ATTR_NONNULL(())
  * message from the passed errno.
  *
  * @param[in]  msg  Additional message to display.
- * @exception  err  C level errno.
+ * @param[in]  err  C level errno.
  * @note       It never returns.
  */
 void rb_bug_errno(const char *msg, int err);
