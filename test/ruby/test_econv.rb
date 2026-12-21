@@ -118,6 +118,18 @@ class TestEncodingConverter < Test::Unit::TestCase
     assert_equal(Encoding::EUC_JP, ec.destination_encoding)
   end
 
+  def test_initialize_convpath_failure
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      ec = Encoding::Converter.allocate
+      assert_raise(ArgumentError) {
+        ec.send(:initialize, [["UTF-8", "EUC-JP"], "no-such-decorator"])
+      }
+      assert_kind_of(String, ec.inspect)
+      assert_not_equal(Encoding::Converter.new("UTF-8", "EUC-JP"), ec)
+    end;
+  end
+
   def test_newline_converter_with_ascii_incompatible
     assert_nothing_raised {
       Encoding::Converter.new("UTF-8", "UTF-16BE", Encoding::Converter::UNIVERSAL_NEWLINE_DECORATOR)
