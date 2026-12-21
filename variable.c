@@ -1478,7 +1478,13 @@ rb_free_generic_ivar(VALUE obj)
                 }
             }
         }
-        RBASIC_SET_SHAPE_ID(obj, ROOT_SHAPE_ID);
+
+        if (IMEMO_TYPE_P(obj, imemo_fields)) {
+            FL_UNSET_RAW(obj, IMEMO_FL_HAS_GEN_FIELDS);
+        }
+        else {
+            RBASIC_SET_SHAPE_ID(obj, ROOT_SHAPE_ID);
+        }
     }
 }
 
