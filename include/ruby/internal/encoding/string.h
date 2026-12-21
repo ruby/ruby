@@ -141,8 +141,8 @@ rb_len_t rb_enc_strlen(const char *head, const char *tail, rb_encoding *enc);
  * or slow depending on the contents.   Don't expect characters to be uniformly
  * distributed across the entire string.
  *
- * @param[in]  head  Leftmost pointer to the string.
- * @param[in]  tail  Rightmost pointer to the string.
+ * @param[in]  head  Pointer to the first byte of the string.
+ * @param[in]  tail  Pointer just past the last byte of the string.
  * @param[in]  nth   Requested index of characters.
  * @param[in]  enc   Encoding of the string.
  * @return     Pointer  to  the first  byte  of  the  character that  is  `nth`
