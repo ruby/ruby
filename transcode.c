@@ -913,8 +913,8 @@ rb_econv_alloc(int n_hint)
 
     ec = ALLOC(rb_econv_t);
     ec->flags = 0;
-    ec->source_encoding_name = NULL;
-    ec->destination_encoding_name = NULL;
+    ec->source_encoding_name = "";
+    ec->destination_encoding_name = "";
     ec->started = 0;
     ec->replacement_str = NULL;
     ec->replacement_len = 0;
