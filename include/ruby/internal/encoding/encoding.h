@@ -525,13 +525,14 @@ int rb_enc_precise_mbclen(const char *p, const char *e, rb_encoding *enc);
  * This can be different from just looking  at the first byte.  For instance it
  * reads 2 bytes in case of UTF-16BE.
  *
- * @param[in]  p          Pointer to the character's first byte.
- * @param[in]  e          End of the string that has `p`.
- * @param[in]  len        Return buffer.
- * @param[in]  enc        Encoding of the string.
- * @retval     -1         The character at `p` is not i ASCII.
- * @retval     otherwise  A code point of the character at `p`.
- * @post       `len` (if set) is the number of bytes of `p`.
+ * @param[in]   p          Pointer to the character's first byte.
+ * @param[in]   e          Pointer just past the last byte of the string.
+ * @param[out]  len        Return buffer, or NULL.
+ * @param[in]   enc        Encoding of the string.
+ * @retval      -1         No ASCII character found at `p`.
+ * @retval      otherwise  A code point of the character at `p`.
+ * @post        On success,  and if  `len` is  non-NULL, `*len`  is set  to the
+ *              number of bytes of the character.
  */
 int rb_enc_ascget(const char *p, const char *e, int *len, rb_encoding *enc);
 
