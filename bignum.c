@@ -157,7 +157,13 @@ STATIC_ASSERT(sizeof_long_and_sizeof_bdigit, SIZEOF_BDIGIT % SIZEOF_LONG == 0);
 #define BIGNUM_SET_NEGATIVE_SIGN(b) BIGNUM_SET_SIGN(b, 0)
 #define BIGNUM_SET_POSITIVE_SIGN(b) BIGNUM_SET_SIGN(b, 1)
 
-#define bignew(len,sign) bignew_1(rb_cInteger,(len),(sign))
+/* Bignums allocated inside this file start out hidden (class 0): they are
+ * scratch values that may not be normalized yet.  bignorm() gives the class
+ * to the ones that survive normalization, so that a bignum which has a class
+ * is always a normalized one.  Use bignew_integer() only for the public
+ * constructors, which hand a bignum directly to the caller. */
+#define bignew(len,sign) bignew_1(0,(len),(sign))
+#define bignew_integer(len,sign) bignew_1(rb_cInteger,(len),(sign))
 
 #define BDIGITS_ZERO(ptr, n) do { \
   BDIGIT *bdigitz_zero_ptr = (ptr); \
@@ -197,6 +203,9 @@ static BDIGIT bigdivrem_single(BDIGIT *qds, const BDIGIT *xds, size_t xn, BDIGIT
 
 static VALUE bignew_1(VALUE klass, size_t len, int sign);
 static inline VALUE bigtrunc(VALUE x);
+static inline void big_reveal(VALUE x);
+static VALUE bignorm(VALUE x);
+static VALUE uint2big_1(VALUE klass, uintptr_t n);
 
 static VALUE bigsq(VALUE x);
 static inline VALUE power_cache_get_power(int base, int power_level, size_t *numdigits_ret);
@@ -2826,7 +2835,7 @@ rb_big_divrem_normal(VALUE x, VALUE y)
     BARY_TRUNC(xds, xn);
 
     if (xn < yn || (xn == yn && xds[xn - 1] < yds[yn - 1]))
-        return rb_assoc_new(LONG2FIX(0), x);
+        return rb_assoc_new(LONG2FIX(0), bignorm(x));
 
     qn = xn + BIGDIVREM_EXTRA_WORDS;
     q = bignew(qn, BIGNUM_SIGN(x)==BIGNUM_SIGN(y));
@@ -2844,7 +2853,7 @@ rb_big_divrem_normal(VALUE x, VALUE y)
     RB_GC_GUARD(x);
     RB_GC_GUARD(y);
 
-    return rb_assoc_new(q, r);
+    return rb_assoc_new(bignorm(q), bignorm(r));
 }
 
 #if USE_GMP
@@ -2906,7 +2915,7 @@ rb_big_divrem_gmp(VALUE x, VALUE y)
     BARY_TRUNC(xds, xn);
 
     if (xn < yn || (xn == yn && xds[xn - 1] < yds[yn - 1]))
-        return rb_assoc_new(LONG2FIX(0), x);
+        return rb_assoc_new(LONG2FIX(0), bignorm(x));
 
     qn = xn - yn + 1;
     q = bignew(qn, BIGNUM_SIGN(x)==BIGNUM_SIGN(y));
@@ -2924,7 +2933,7 @@ rb_big_divrem_gmp(VALUE x, VALUE y)
     RB_GC_GUARD(x);
     RB_GC_GUARD(y);
 
-    return rb_assoc_new(q, r);
+    return rb_assoc_new(bignorm(q), bignorm(r));
 }
 #endif
 
@@ -3130,7 +3139,7 @@ bignew_1(VALUE klass, size_t len, int sign)
 VALUE
 rb_big_new(size_t len, int sign)
 {
-    VALUE obj = bignew(len, sign != 0);
+    VALUE obj = bignew_integer(len, sign != 0);
     memset(BIGNUM_DIGITS(obj), 0, len * sizeof(BDIGIT));
     return obj;
 }
@@ -3140,6 +3149,17 @@ rb_big_clone(VALUE x)
 {
     size_t len = BIGNUM_LEN(x);
     VALUE z = bignew_1(CLASS_OF(x), len, BIGNUM_SIGN(x));
+
+    MEMCPY(BDIGITS(z), BDIGITS(x), BDIGIT, len);
+    return z;
+}
+
+/* A hidden copy of x, to be modified and then normalized. */
+static VALUE
+bigclone_tmp(VALUE x)
+{
+    size_t len = BIGNUM_LEN(x);
+    VALUE z = bignew(len, BIGNUM_SIGN(x));
 
     MEMCPY(BDIGITS(z), BDIGITS(x), BDIGIT, len);
     return z;
@@ -3181,7 +3201,7 @@ abs2twocomp(VALUE *xp, long *n_ret)
     BARY_TRUNC(ds, n);
 
     if (n != 0 && BIGNUM_NEGATIVE_P(x)) {
-        VALUE z = bignew_1(CLASS_OF(x), n, 0);
+        VALUE z = bignew(n, 0);
         MEMCPY(BDIGITS(z), ds, BDIGIT, n);
         bary_2comp(BDIGITS(z), n);
         hibits = BDIGMAX;
@@ -3257,6 +3277,16 @@ bigfixize(VALUE x)
     return x;
 }
 
+/* Gives the Integer class to a bignum that was allocated hidden. */
+static inline void
+big_reveal(VALUE x)
+{
+    if (!RBASIC_CLASS(x)) {
+        /* rb_cInteger is never young, so no write barrier is needed. */
+        RBASIC_SET_CLASS_RAW(x, rb_cInteger);
+    }
+}
+
 static VALUE
 bignorm(VALUE x)
 {
@@ -3264,12 +3294,14 @@ bignorm(VALUE x)
         VALUE big = x;
         x = bigfixize(x);
         if (FIXNUM_P(x)) {
-            /* The bignum is discarded in favor of the fixnum; hide it so
-             * that any lingering use of it is easy to spot. */
+            /* The bignum is discarded in favor of the fixnum; hide it (if
+             * it is not hidden already) so that any lingering use of it is
+             * easy to spot. */
             RBASIC_CLEAR_CLASS(big);
         }
         else {
             bigtrunc(x);
+            big_reveal(x);
         }
         RUBY_ASSERT(rb_big_normalized_p(x));
     }
@@ -3317,11 +3349,11 @@ rb_big_normalized_p(VALUE x)
     }
 }
 
-VALUE
-rb_uint2big(uintptr_t n)
+static VALUE
+uint2big_1(VALUE klass, uintptr_t n)
 {
     long i;
-    VALUE big = bignew(bdigit_roomof(SIZEOF_VALUE), 1);
+    VALUE big = bignew_1(klass, bdigit_roomof(SIZEOF_VALUE), 1);
     BDIGIT *digits = BDIGITS(big);
 
 #if SIZEOF_BDIGIT >= SIZEOF_VALUE
@@ -3340,7 +3372,13 @@ rb_uint2big(uintptr_t n)
 }
 
 VALUE
-rb_int2big(intptr_t n)
+rb_uint2big(uintptr_t n)
+{
+    return uint2big_1(rb_cInteger, n);
+}
+
+static VALUE
+int2big_1(VALUE klass, intptr_t n)
 {
     long neg = 0;
     VALUE u;
@@ -3353,11 +3391,26 @@ rb_int2big(intptr_t n)
     else {
         u = n;
     }
-    big = rb_uint2big(u);
+    big = uint2big_1(klass, u);
     if (neg) {
         BIGNUM_SET_NEGATIVE_SIGN(big);
     }
     return big;
+}
+
+VALUE
+rb_int2big(intptr_t n)
+{
+    return int2big_1(rb_cInteger, n);
+}
+
+/* Like rb_int2big(), but the result is hidden.  For promoting a fixnum
+ * operand to a bignum that is only used as an operand; n usually fits in a
+ * fixnum, so the result is not a normalized bignum and must not escape. */
+VALUE
+rb_int2big_tmp(intptr_t n)
+{
+    return int2big_1(0, n);
 }
 
 VALUE
@@ -3855,8 +3908,12 @@ rb_integer_unpack(const void *words, size_t numwords, size_t wordsize, size_t na
         sign = 0;
     BIGNUM_SET_SIGN(val, 0 <= sign);
 
-    if (flags & INTEGER_PACK_FORCE_BIGNUM)
-        return bigtrunc(val);
+    if (flags & INTEGER_PACK_FORCE_BIGNUM) {
+        /* The caller asked for a Bignum even if it fits in a fixnum. */
+        bigtrunc(val);
+        big_reveal(val);
+        return val;
+    }
     return bignorm(val);
 }
 
@@ -4349,7 +4406,7 @@ rb_int_parse_cstr(const char *str, ssize_t len, char **endp, size_t *ndigits,
             }
         }
         else {
-            VALUE big = rb_uint2big(val);
+            VALUE big = uint2big_1(0, val);
             BIGNUM_SET_SIGN(big, sign);
             return bignorm(big);
         }
@@ -4601,7 +4658,7 @@ VALUE
 rb_ull2big(unsigned LONG_LONG n)
 {
     long i;
-    VALUE big = bignew(bdigit_roomof(SIZEOF_LONG_LONG), 1);
+    VALUE big = bignew_integer(bdigit_roomof(SIZEOF_LONG_LONG), 1);
     BDIGIT *digits = BDIGITS(big);
 
 #if SIZEOF_BDIGIT >= SIZEOF_LONG_LONG
@@ -4661,7 +4718,7 @@ VALUE
 rb_uint128t2big(uint128_t n)
 {
     long i;
-    VALUE big = bignew(bdigit_roomof(SIZEOF_INT128_T), 1);
+    VALUE big = bignew_integer(bdigit_roomof(SIZEOF_INT128_T), 1);
     BDIGIT *digits = BDIGITS(big);
 
     for (i = 0; i < bdigit_roomof(SIZEOF_INT128_T); i++) {
@@ -5710,7 +5767,7 @@ rb_big_eql(VALUE x, VALUE y)
 VALUE
 rb_big_uminus(VALUE x)
 {
-    VALUE z = rb_big_clone(x);
+    VALUE z = bigclone_tmp(x);
 
     BIGNUM_NEGATE(z);
 
@@ -5720,7 +5777,7 @@ rb_big_uminus(VALUE x)
 VALUE
 rb_big_comp(VALUE x)
 {
-    VALUE z = rb_big_clone(x);
+    VALUE z = bigclone_tmp(x);
     BDIGIT *ds = BDIGITS(z);
     long n = BIGNUM_LEN(z);
 
@@ -6094,7 +6151,7 @@ VALUE
 rb_big_mul(VALUE x, VALUE y)
 {
     if (FIXNUM_P(y)) {
-        y = rb_int2big(FIX2LONG(y));
+        y = rb_int2big_tmp(FIX2LONG(y));
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
     }
@@ -6129,7 +6186,7 @@ bigdivrem(VALUE x, VALUE y, volatile VALUE *divp, volatile VALUE *modp)
     BARY_TRUNC(xds, xn);
 
     if (xn < yn || (xn == yn && xds[xn - 1] < yds[yn - 1])) {
-        if (divp) *divp = rb_int2big(0);
+        if (divp) *divp = rb_int2big_tmp(0);
         if (modp) *modp = x;
         return Qnil;
     }
@@ -6139,7 +6196,7 @@ bigdivrem(VALUE x, VALUE y, volatile VALUE *divp, volatile VALUE *modp)
         zds = BDIGITS(z);
         dd = bigdivrem_single(zds, xds, xn, dd);
         if (modp) {
-            *modp = rb_uint2big((uintptr_t)dd);
+            *modp = uint2big_1(0, (uintptr_t)dd);
             BIGNUM_SET_SIGN(*modp, BIGNUM_SIGN(x));
         }
         if (divp) *divp = z;
@@ -6208,7 +6265,7 @@ bigdivmod(VALUE x, VALUE y, volatile VALUE *divp, volatile VALUE *modp)
 
     bigdivrem(x, y, divp, &mod);
     if (BIGNUM_SIGN(x) != BIGNUM_SIGN(y) && !BIGZEROP(mod)) {
-        if (divp) *divp = bigadd(*divp, rb_int2big(1), 0);
+        if (divp) *divp = bigadd(*divp, rb_int2big_tmp(1), 0);
         if (modp) *modp = bigadd(mod, y, 1);
     }
     else if (modp) {
@@ -6223,7 +6280,7 @@ rb_big_divide(VALUE x, VALUE y, ID op)
     VALUE z;
 
     if (FIXNUM_P(y)) {
-        y = rb_int2big(FIX2LONG(y));
+        y = rb_int2big_tmp(FIX2LONG(y));
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
     }
@@ -6266,7 +6323,7 @@ rb_big_modulo(VALUE x, VALUE y)
     VALUE z;
 
     if (FIXNUM_P(y)) {
-        y = rb_int2big(FIX2LONG(y));
+        y = rb_int2big_tmp(FIX2LONG(y));
     }
     else if (!RB_BIGNUM_TYPE_P(y)) {
         return rb_num_coerce_bin(x, y, '%');
@@ -6282,7 +6339,7 @@ rb_big_remainder(VALUE x, VALUE y)
     VALUE z;
 
     if (FIXNUM_P(y)) {
-        y = rb_int2big(FIX2LONG(y));
+        y = rb_int2big_tmp(FIX2LONG(y));
     }
     else if (!RB_BIGNUM_TYPE_P(y)) {
         return rb_num_coerce_bin(x, y, rb_intern("remainder"));
@@ -6298,7 +6355,7 @@ rb_big_divmod(VALUE x, VALUE y)
     VALUE div, mod;
 
     if (FIXNUM_P(y)) {
-        y = rb_int2big(FIX2LONG(y));
+        y = rb_int2big_tmp(FIX2LONG(y));
     }
     else if (!RB_BIGNUM_TYPE_P(y)) {
         return rb_num_coerce_bin(x, y, idDivmod);
@@ -6376,7 +6433,7 @@ rb_big_fdiv_double(VALUE x, VALUE y)
     if (FIXNUM_P(y)) {
         dy = (double)FIX2LONG(y);
         if (isinf(dx) && dy != 0.0)
-            return big_fdiv_int(x, rb_int2big(FIX2LONG(y)));
+            return big_fdiv_int(x, rb_int2big_tmp(FIX2LONG(y)));
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
         return big_fdiv_int(x, y);
@@ -6407,7 +6464,7 @@ rb_big_pow(VALUE x, VALUE y)
 
   again:
     if (y == INT2FIX(0)) return INT2FIX(1);
-    if (y == INT2FIX(1)) return x;
+    if (y == INT2FIX(1)) return bignorm(x);
     if (RB_FLOAT_TYPE_P(y)) {
         d = RFLOAT_VALUE(y);
         if ((BIGNUM_NEGATIVE_P(x) && !BIGZEROP(x))) {
@@ -7162,10 +7219,10 @@ int_pow_tmp3(VALUE x, VALUE y, VALUE m, int nega_flg)
     size_t xn, yn, mn, zn;
 
     if (FIXNUM_P(x)) {
-       x = rb_int2big(FIX2LONG(x));
+       x = rb_int2big_tmp(FIX2LONG(x));
     }
     if (FIXNUM_P(y)) {
-       y = rb_int2big(FIX2LONG(y));
+       y = rb_int2big_tmp(FIX2LONG(y));
     }
     RUBY_ASSERT(RB_BIGNUM_TYPE_P(m));
     xn = BIGNUM_LEN(x);

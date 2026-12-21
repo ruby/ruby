@@ -4226,7 +4226,7 @@ fix_minus(VALUE x, VALUE y)
         return rb_fix_minus_fix(x, y);
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
-        x = rb_int2big(FIX2LONG(x));
+        x = rb_int2big_tmp(FIX2LONG(x));
         return rb_big_minus(x, y);
     }
     else if (RB_FLOAT_TYPE_P(y)) {
@@ -4336,12 +4336,12 @@ fix_fdiv_double(VALUE x, VALUE y)
     if (FIXNUM_P(y)) {
         long iy = FIX2LONG(y);
         if (!accurate_in_double(iy)) {
-            return rb_big_fdiv_double(rb_int2big(FIX2LONG(x)), rb_int2big(iy));
+            return rb_big_fdiv_double(rb_int2big_tmp(FIX2LONG(x)), rb_int2big_tmp(iy));
         }
         return double_div_double(FIX2LONG(x), iy);
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
-        return rb_big_fdiv_double(rb_int2big(FIX2LONG(x)), y);
+        return rb_big_fdiv_double(rb_int2big_tmp(FIX2LONG(x)), y);
     }
     else if (RB_FLOAT_TYPE_P(y)) {
         return double_div_double(FIX2LONG(x), RFLOAT_VALUE(y));
@@ -4424,7 +4424,7 @@ fix_divide(VALUE x, VALUE y, ID op)
         return rb_fix_div_fix(x, y);
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
-        x = rb_int2big(FIX2LONG(x));
+        x = rb_int2big_tmp(FIX2LONG(x));
         return rb_big_div(x, y);
     }
     else if (RB_FLOAT_TYPE_P(y)) {
@@ -4531,7 +4531,7 @@ fix_mod(VALUE x, VALUE y)
         return rb_fix_mod_fix(x, y);
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
-        x = rb_int2big(FIX2LONG(x));
+        x = rb_int2big_tmp(FIX2LONG(x));
         return rb_big_modulo(x, y);
     }
     else if (RB_FLOAT_TYPE_P(y)) {
@@ -4619,7 +4619,7 @@ int_remainder(VALUE x, VALUE y)
         else if (!RB_BIGNUM_TYPE_P(y)) {
             return num_remainder(x, y);
         }
-        x = rb_int2big(FIX2LONG(x));
+        x = rb_int2big_tmp(FIX2LONG(x));
     }
     else if (!RB_BIGNUM_TYPE_P(x)) {
         return Qnil;
@@ -4637,7 +4637,7 @@ fix_divmod(VALUE x, VALUE y)
         return rb_assoc_new(div, mod);
     }
     else if (RB_BIGNUM_TYPE_P(y)) {
-        x = rb_int2big(FIX2LONG(x));
+        x = rb_int2big_tmp(FIX2LONG(x));
         return rb_big_divmod(x, y);
     }
     else if (RB_FLOAT_TYPE_P(y)) {
@@ -4743,10 +4743,10 @@ int_pow(long x, unsigned long y)
 
     VALUE v;
   bignum:
-    v = rb_big_pow(rb_int2big(x), LONG2NUM(y));
+    v = rb_big_pow(rb_int2big_tmp(x), LONG2NUM(y));
     if (RB_FLOAT_TYPE_P(v)) /* infinity due to overflow */
         return v;
-    if (z != 1) v = rb_big_mul(rb_int2big(neg ? -z : z), v);
+    if (z != 1) v = rb_big_mul(rb_int2big_tmp(neg ? -z : z), v);
     return v;
 }
 
@@ -4797,7 +4797,7 @@ fix_pow(VALUE x, VALUE y)
         if (a == -1) return INT2FIX(int_even_p(y) ? 1 : -1);
         if (BIGNUM_NEGATIVE_P(y)) return fix_pow_inverted(x, rb_big_uminus(y));
         if (a == 0) return INT2FIX(0);
-        x = rb_int2big(FIX2LONG(x));
+        x = rb_int2big_tmp(FIX2LONG(x));
         return rb_big_pow(x, y);
     }
     else if (RB_FLOAT_TYPE_P(y)) {
@@ -5361,7 +5361,7 @@ rb_fix_lshift(VALUE x, VALUE y)
     val = NUM2LONG(x);
     if (!val) return (rb_to_int(y), INT2FIX(0));
     if (!FIXNUM_P(y))
-        return rb_big_lshift(rb_int2big(val), y);
+        return rb_big_lshift(rb_int2big_tmp(val), y);
     width = FIX2LONG(y);
     if (width < 0)
         return fix_rshift(val, (unsigned long)-width);
@@ -5373,7 +5373,7 @@ fix_lshift(long val, unsigned long width)
 {
     if (width > (SIZEOF_LONG*CHAR_BIT-1)
         || ((unsigned long)val)>>(SIZEOF_LONG*CHAR_BIT-1-width) > 0) {
-        return rb_big_lshift(rb_int2big(val), ULONG2NUM(width));
+        return rb_big_lshift(rb_int2big_tmp(val), ULONG2NUM(width));
     }
     val = val << width;
     return LONG2NUM(val);
@@ -5416,7 +5416,7 @@ rb_fix_rshift(VALUE x, VALUE y)
     val = FIX2LONG(x);
     if (!val) return (rb_to_int(y), INT2FIX(0));
     if (!FIXNUM_P(y))
-        return rb_big_rshift(rb_int2big(val), y);
+        return rb_big_rshift(rb_int2big_tmp(val), y);
     i = FIX2LONG(y);
     if (i == 0) return x;
     if (i < 0)

@@ -627,7 +627,7 @@ f_imul(long a, long b)
         return LONG2NUM(a);
 
     if (MUL_OVERFLOW_LONG_P(a, b))
-        r = rb_big_mul(rb_int2big(a), rb_int2big(b));
+        r = rb_big_mul(rb_int2big_tmp(a), rb_int2big_tmp(b));
     else
         r = LONG2NUM(a * b);
     return r;
