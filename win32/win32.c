@@ -380,15 +380,52 @@ flock_winnt(uintptr_t self, int argc, uintptr_t* argv)
 
 #undef LK_ERR
 
+/* License: Ruby's */
+static BOOL
+is_local_synchronous_handle(HANDLE h)
+{
+    enum {
+        file_mode_information = 16, file_synchronous_io = 0x30,
+        file_fs_device_information = 4, file_remote_device = 0x10
+    };
+    typedef long (WINAPI query_func)(HANDLE, void *, void *, ULONG, int);
+    static query_func *pNtQueryInformationFile = (query_func *)-1;
+    static query_func *pNtQueryVolumeInformationFile = (query_func *)-1;
+    struct {void *status; ULONG_PTR information;} iosb;
+    ULONG mode;
+    struct {ULONG device_type, characteristics;} dev;
+
+    if (pNtQueryInformationFile == (query_func *)-1)
+        pNtQueryInformationFile = (query_func *)get_proc_address("ntdll.dll", "NtQueryInformationFile", NULL);
+    if (pNtQueryVolumeInformationFile == (query_func *)-1)
+        pNtQueryVolumeInformationFile = (query_func *)get_proc_address("ntdll.dll", "NtQueryVolumeInformationFile", NULL);
+    if (!pNtQueryInformationFile || !pNtQueryVolumeInformationFile)
+        return FALSE;
+
+    if (pNtQueryInformationFile(h, &iosb, &mode, sizeof(mode), file_mode_information) ||
+        !(mode & file_synchronous_io))
+        return FALSE;
+    if (pNtQueryVolumeInformationFile(h, &iosb, &dev, sizeof(dev), file_fs_device_information) ||
+        (dev.characteristics & file_remote_device))
+        return FALSE;
+    return TRUE;
+}
+
 /* License: Artistic or GPL */
 int
 flock(int fd, int oper)
 {
     const asynchronous_func_t locker = flock_winnt;
+    const uintptr_t fh = (uintptr_t)_get_osfhandle(fd);
 
-    return rb_w32_asynchronize(locker,
-                              (VALUE)_get_osfhandle(fd), oper, NULL,
-                              (DWORD)-1);
+    /* Neither operation waits for other lock holders.  A remote file
+     * system still waits for its server, and an overlapped handle can
+     * complete later, so only local synchronous handles skip the
+     * interruptible waiter thread. */
+    if (((oper & LOCK_NB) || oper == LOCK_UN) && is_local_synchronous_handle((HANDLE)fh))
+        return (int)locker(fh, oper, NULL);
+
+    return rb_w32_asynchronize(locker, fh, oper, NULL, (DWORD)-1);
 }
 
 /* License: Ruby's */
