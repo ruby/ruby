@@ -398,7 +398,7 @@ RBIMPL_ATTR_NOEXCEPT(free(ptr))
 ;
 
 /**
- * Deallocates a storage instance of a specific ssize.
+ * Deallocates a storage instance of a specific size.
  *
  * @param[out]  ptr  Either
  *                     - NULL, or
@@ -408,6 +408,7 @@ RBIMPL_ATTR_NOEXCEPT(free(ptr))
  *                       - ruby_xcalloc(),
  *                       - ruby_xrealloc(), or
  *                       - ruby_xrealloc2().
+ * @param[in]   size  Size of the allocated storage instance in bytes.
  * @pre         The passed pointer must point to a valid live storage instance.
  *              It is a failure to pass an already freed pointer.
  * @pre         The passed size must be exactly equal to the size the pointer
