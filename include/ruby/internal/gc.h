@@ -506,12 +506,12 @@ RBIMPL_SYMBOL_EXPORT_END()
 
 /**
  * Identical to #RB_OBJ_WRITE(), except it doesn't write any values, but only a
- * WB declaration.   `oldv` is  replaced value  with `b`  (not used  in current
- * Ruby).
+ * WB  declaration.  `oldv`  is  the value  replaced by  `young`  (not used  in
+ * current Ruby).
  *
- * @param[in]   old    An old object.
- * @param[in]   oldv   An object previously stored inside of `old`.
- * @param[out]  young  A young object.
+ * @param[in]  old    The object containing the reference.
+ * @param[in]  oldv   The value previously stored inside of `old`.
+ * @param[in]  young  The new value referenced from `old`.
  */
 #define RB_OBJ_WRITTEN(old, oldv, young) \
     RBIMPL_CAST(rb_obj_written((VALUE)(old), (VALUE)(oldv), (VALUE)(young), __FILE__, __LINE__))
