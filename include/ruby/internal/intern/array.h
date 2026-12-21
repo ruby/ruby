@@ -570,7 +570,7 @@ VALUE rb_ary_rassoc(VALUE alist, VALUE key);
  * Queries if the passed array has the passed entry.
  *
  * @param[in]  ary          Target array to scan.
- * @param[in]  elem         Target array to find.
+ * @param[in]  elem         Arbitrary object to find.
  * @retval     RUBY_Qfalse  No element  in `ary`  is in `==`  relationship with
  *                          `elem`.
  * @retval     RUBY_Qtrue   There is at least one  element in `ary` which is in
